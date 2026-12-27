@@ -1,0 +1,1661 @@
+// [Documentation](../../../../docs/pascal/std/ui/gui/host.md#verification)
+
+unit Session.Parity;
+
+uses Std.Interop.C as C;
+uses Std.Test.Assert as Assert;
+uses Std.Test.Gui as TestGui;
+uses Std.Text.Format as Format;
+uses Std.Ui.Gui.Capture as Cap;
+uses Std.Ui.Gui.Desktop as Desktop;
+uses Std.Ui.Gui.Events as Events;
+uses Std.Ui.Gui.Feedback as Feedback;
+uses Std.Ui.Gui.Host.Core as Core;
+uses Std.Ui.Gui.Host.Platform as Platform;
+uses Std.Ui.Gui.Host.Router as Router;
+uses Std.Ui.Gui.Host.Session as GuiSession;
+uses Std.Ui.Gui.Layout as Layout;
+uses Std.Ui.Gui.Navigation as Nav;
+uses Std.Ui.Gui.Views as Views;
+uses Std.Ui.Mvu as Mvu;
+uses Std.Ui.Window as Window;
+
+type NoHost = enum
+  NoneReq;
+end enum;
+
+type ParityMsg = enum
+  Saved;
+  Reset;
+  NoteChanged(Value: string);
+  TagChanged(Value: string);
+  Agreed(Value: boolean);
+  ShortcutSave;
+  ShortcutPalette;
+  ZoneDropped(Paths: array of string);
+  ZoneBrowse;
+  GlobalDropped(Paths: array of string);
+end enum;
+
+type ParityModel = record
+  public Note: string := '';
+  public Tag: string := '';
+  public Agreed: boolean := false;
+  public SaveCount: int64 := 0;
+  public ResetCount: int64 := 0;
+  public ShortcutLog: array of ParityMsg := [];
+  public WidgetLog: array of ParityMsg := [];
+  public GlobalDrops: array of string := [];
+end record;
+
+type ScenarioMsg = enum
+  Clicked(Name: string);
+  EditedA(Value: string);
+  EditedB(Value: string);
+  ShortcutS;
+  ZoneDropped(Paths: array of string);
+  ZoneBrowse;
+  GlobalDropped(Paths: array of string);
+  ToggleAnim(Active: boolean);
+end enum;
+
+type ScenarioModel = record
+  public ValueA: string := '';
+  public ValueB: string := '';
+  public EditACount: int64 := 0;
+  public EditBCount: int64 := 0;
+  public Clicks: array of string := [];
+  public Shortcuts: int64 := 0;
+  public ZoneDrops: array of string := [];
+  public GlobalDrops: array of string := [];
+  public Animating: boolean := true;
+end record;
+
+@C.Layout
+type PresentSpyBox = record
+  public PresentCalls: int64;
+  public RetryCalls: int64;
+  public DeferNextPresent: boolean;
+  public DeferRetryAtMs: uint64;
+  public LastFrameNumber: int64;
+  public LastRevision: uint64;
+end record;
+
+@C.Layout
+type TabRouteBox = record
+  public ConsumeTab: boolean;
+  public ConsumedCount: int64;
+end record;
+
+procedure IgnoreHost of TModel(Model: TModel; Request: Mvu.HostRequest of NoHost);
+begin
+  discard Model;
+  discard Request;
+end procedure;
+
+procedure IgnoreLayout(Frame: Events.Completed);
+begin
+  discard Frame;
+end procedure;
+
+function AbsDiff(A: float32; B: float32): float32;
+begin
+  return if A >= B then
+    A - B
+  else
+    B - A
+  end if;
+end function;
+
+function RepeatText(UnitText: string; Count: int64): string;
+begin
+  var Out: string := '';
+  for Index: int64 := 1 to Count do
+    Out := Out + UnitText;
+  end for;
+
+  return Out;
+end function;
+
+function MakePaths(Count: int64): array of string;
+begin
+  var Out: array of string := [];
+  for Index: int64 := 1 to Count do
+    Out := Out + ['file_' + Format.Int64(Index, Format.Radix.Decimal) + '.txt'];
+  end for;
+
+  return Out;
+end function;
+
+function FindLaidOut(Completed: Events.Completed; Name: string): option of Events.LaidOut;
+begin
+  for Item: Events.LaidOut in Completed.Controls do
+    if Item.Name = Name then
+      return Some(Item);
+    end if;
+  end for;
+
+  return None;
+end function;
+
+function FocusedControlFromLayout(Completed: Events.Completed): option of string;
+begin
+  for Item: Events.LaidOut in Completed.Controls do
+    if Item.Focused then
+      return Some(Item.Name);
+    end if;
+  end for;
+
+  return None;
+end function;
+
+function FocusedControlFromSnapshot of TMsg(Shot: TestGui.Snapshot of TMsg): option of string;
+begin
+  for Item: TestGui.Control in Shot.Controls do
+    if Item.Focused then
+      return Some(Item.Name);
+    end if;
+  end for;
+
+  return None;
+end function;
+
+function ParityEditNote(Value: string): ParityMsg;
+begin
+  return ParityMsg.NoteChanged(Value);
+end function;
+
+function ParityEditTag(Value: string): ParityMsg;
+begin
+  return ParityMsg.TagChanged(Value);
+end function;
+
+function ParityToggleAgree(Value: boolean): ParityMsg;
+begin
+  return ParityMsg.Agreed(Value);
+end function;
+
+function ParityHandleDrop(Event: Cap.Event): ParityMsg;
+begin
+  return case Event of
+    when Cap.Event.Browse: ParityMsg.ZoneBrowse;
+    when Cap.Event.Files(const Paths: array of string): ParityMsg.ZoneDropped(Paths);
+  end case;
+end function;
+
+function ParityGlobalDrop(Paths: array of string): ParityMsg;
+begin
+  return ParityMsg.GlobalDropped(Paths);
+end function;
+
+function ParityShortcuts(): array of Events.PrimaryShortcut of ParityMsg;
+begin
+  return [
+    Events.PrimaryShortcut(Key := 'S', Activate := ParityMsg.ShortcutSave),
+    Events.PrimaryShortcut(Key := 'K', Activate := ParityMsg.ShortcutPalette)
+  ];
+end function;
+
+function ParityView(Model: ParityModel): Views.View of ParityMsg;
+begin
+  return Views.View.Column(
+    [
+      Views.View.Scope(
+        'actions',
+        Views.View.Row(
+          [
+            Views.View.Button('save', 'Save', ParityMsg.Saved, true),
+            Views.View.Gap(8.0),
+            Views.View.Button('reset', 'Reset', ParityMsg.Reset, true)
+          ]
+        )
+      ),
+      Views.View.Gap(8.0),
+      Views.View.TextInput('note', Model.Note, ParityEditNote),
+      Views.View.Gap(8.0),
+      Views.View.TextInput('tag', Model.Tag, ParityEditTag),
+      Views.View.Gap(8.0),
+      Views.View.Checkbox('agree', 'Agree', Model.Agreed, ParityToggleAgree),
+      Views.View.Gap(8.0),
+      Views.View.Dropzone(
+        'drop',
+        Cap.Drop(
+          Title := 'Drop files here',
+          Height := 80.0,
+          Width := Layout.Extent.Fixed(240.0)
+        ),
+        ParityHandleDrop
+      )
+    ]
+  );
+end function;
+
+function ApplyParityMessage(Model: ParityModel; Msg: ParityMsg): ParityModel;
+begin
+  return case Msg of
+    when ParityMsg.Saved: Model with
+      SaveCount := Model.SaveCount + 1;
+      WidgetLog := Model.WidgetLog + [Msg];
+    end with;
+    when ParityMsg.Reset: Model with
+      ResetCount := Model.ResetCount + 1;
+      WidgetLog := Model.WidgetLog + [Msg];
+    end with;
+    when ParityMsg.NoteChanged(const Value: string): Model with
+      Note := Value;
+      WidgetLog := Model.WidgetLog + [Msg];
+    end with;
+    when ParityMsg.TagChanged(const Value: string): Model with
+      Tag := Value;
+      WidgetLog := Model.WidgetLog + [Msg];
+    end with;
+    when ParityMsg.Agreed(const Value: boolean): Model with
+      Agreed := Value;
+      WidgetLog := Model.WidgetLog + [Msg];
+    end with;
+    when ParityMsg.ShortcutSave, ParityMsg.ShortcutPalette: Model with
+      ShortcutLog := Model.ShortcutLog + [Msg];
+    end with;
+    when ParityMsg.ZoneDropped(_), ParityMsg.ZoneBrowse: Model with
+      WidgetLog := Model.WidgetLog + [Msg];
+    end with;
+    when ParityMsg.GlobalDropped(const Paths: array of string): Model with
+      GlobalDrops := Model.GlobalDrops + Paths;
+    end with;
+  end case;
+end function;
+
+function ParityUpdate(
+  Model: ParityModel;
+  Msg: ParityMsg
+): Mvu.Transition of (ParityModel, ParityMsg, NoHost);
+begin
+  return Mvu.Transition(Model := ApplyParityMessage(Model, Msg));
+end function;
+
+function ParitySubscribe(Model: ParityModel): Events.Subscriptions of ParityMsg;
+begin
+  discard Model;
+  return Events.Subscriptions(
+    OnLayout := Some(IgnoreLayout),
+    FilesDropped := Some(ParityGlobalDrop),
+    Shortcuts := ParityShortcuts()
+  );
+end function;
+
+procedure CompareBounds(
+  Shot: TestGui.Snapshot of ParityMsg;
+  Completed: Events.Completed;
+  Names: array of string
+);
+begin
+  for Name: string in Names do
+    const HeadlessCtrl: TestGui.Control := TestGui.Find(Shot, Name).Unwrap();
+    const SessionCtrl: Events.LaidOut := FindLaidOut(Completed, Name).Unwrap();
+    Assert.IsTrue(AbsDiff(HeadlessCtrl.Area.X, SessionCtrl.X) <= 0.5);
+    Assert.IsTrue(AbsDiff(HeadlessCtrl.Area.Y, SessionCtrl.Y) <= 0.5);
+    Assert.IsTrue(AbsDiff(HeadlessCtrl.Area.Width, SessionCtrl.Width) <= 0.5);
+    Assert.IsTrue(AbsDiff(HeadlessCtrl.Area.Height, SessionCtrl.Height) <= 0.5);
+    Assert.Equal(HeadlessCtrl.Enabled, SessionCtrl.Enabled);
+    Assert.Equal(HeadlessCtrl.Focused, SessionCtrl.Focused);
+  end for;
+end procedure;
+
+// Test 1: Replay identical pointer, keyboard, Tab, text, Backspace, shortcut, drop, and resize
+// sequences through both Std.Test.Gui and Std.Ui.Gui.Host.Session and verify full parity.
+public function RunParityHeadlessVsSession(): boolean;
+ensures (Passed: boolean): Passed;
+  function Exercise(var Headless: TestGui.Driver): boolean;
+  begin
+    const Settings: GuiSession.Config := GuiSession.Config(
+      Title := 'Parity',
+      Width := 800,
+      Height := 600,
+      Scale := 1.0,
+      ReducedMotion := true,
+      ContentPadding := None
+    );
+    var Eng: GuiSession.Engine of (ParityModel, ParityMsg, NoHost) := GuiSession.Open(
+      ParityModel(),
+      ParityUpdate,
+      ParityView,
+      IgnoreHost,
+      ParitySubscribe,
+      Settings,
+      GuiSession.RecordingPresenter()
+    ).Unwrap();
+
+    var HeadlessModel: ParityModel := ParityModel();
+    var NowMs: uint64 := 1000;
+    const Shortcuts: array of Events.PrimaryShortcut of ParityMsg := ParityShortcuts();
+    const PrimaryMod: int32 := Core.PrimaryModifier();
+    const ControlNames: array of string := [
+      'actions/save', 'actions/reset', 'note', 'tag', 'agree', 'drop'
+    ];
+
+    // Step 1: Initial layout at 800x600.
+    const H1: TestGui.Snapshot of ParityMsg := TestGui.StepWithShortcuts(
+      var Headless, ParityView(HeadlessModel), [], 0.016, Shortcuts
+    );
+    const S1: GuiSession.FrameStep := GuiSession.Step(var Eng, NowMs, None).Unwrap();
+    Assert.IsTrue(S1.RanFrame and S1.Presented);
+    CompareBounds(H1, Eng.LastCompleted.Unwrap(), ControlNames);
+    Assert.Equal(
+      FocusedControlFromSnapshot(H1),
+      FocusedControlFromLayout(Eng.LastCompleted.Unwrap())
+    );
+    Assert.IsTrue(FocusedControlFromSnapshot(H1) is None);
+
+    // Step 2: Primary+S outside any editor triggers ShortcutSave identically in both hosts.
+    NowMs := NowMs + 16;
+    const H2: TestGui.Snapshot of ParityMsg := TestGui.StepWithShortcuts(
+      var Headless,
+      ParityView(HeadlessModel),
+      [TestGui.Input.Keyboard(33, true, PrimaryMod)],
+      0.016,
+      Shortcuts
+    );
+    for Msg: ParityMsg in H2.Messages do
+      HeadlessModel := ApplyParityMessage(HeadlessModel, Msg);
+    end for;
+
+    Router.Enqueue(var Eng.Router, Router.Input.Key(Core.Key.S, true, PrimaryMod, false));
+    const S2: GuiSession.FrameStep := GuiSession.Step(var Eng, NowMs, None).Unwrap();
+    Assert.Equal(1, S2.ShortcutMessages);
+    Assert.Equal(0, S2.WidgetMessages);
+    Assert.Equal(HeadlessModel.ShortcutLog, Mvu.Model(Eng.Mvu).ShortcutLog);
+    Assert.Equal(
+      FocusedControlFromSnapshot(H2),
+      FocusedControlFromLayout(Eng.LastCompleted.Unwrap())
+    );
+
+    // Step 3: Release S and trigger Primary+K outside an editor.
+    NowMs := NowMs + 16;
+    discard TestGui.StepWithShortcuts(
+      var Headless,
+      ParityView(HeadlessModel),
+      [TestGui.Input.Keyboard(33, false, 0)],
+      0.016,
+      Shortcuts
+    );
+    Router.Enqueue(var Eng.Router, Router.Input.Key(Core.Key.S, false, 0, false));
+    discard GuiSession.Step(var Eng, NowMs, None).Unwrap();
+
+    NowMs := NowMs + 16;
+    const H3: TestGui.Snapshot of ParityMsg := TestGui.StepWithShortcuts(
+      var Headless,
+      ParityView(HeadlessModel),
+      [TestGui.Input.Keyboard(25, true, PrimaryMod)],
+      0.016,
+      Shortcuts
+    );
+    for Msg: ParityMsg in H3.Messages do
+      HeadlessModel := ApplyParityMessage(HeadlessModel, Msg);
+    end for;
+
+    Router.Enqueue(var Eng.Router, Router.Input.Key(Core.Key.K, true, PrimaryMod, false));
+    const S3: GuiSession.FrameStep := GuiSession.Step(var Eng, NowMs, None).Unwrap();
+    Assert.Equal(1, S3.ShortcutMessages);
+    Assert.Equal(HeadlessModel.ShortcutLog, Mvu.Model(Eng.Mvu).ShortcutLog);
+
+    NowMs := NowMs + 16;
+    discard TestGui.StepWithShortcuts(
+      var Headless,
+      ParityView(HeadlessModel),
+      [TestGui.Input.Keyboard(25, false, 0)],
+      0.016,
+      Shortcuts
+    );
+    Router.Enqueue(var Eng.Router, Router.Input.Key(Core.Key.K, false, 0, false));
+    discard GuiSession.Step(var Eng, NowMs, None).Unwrap();
+
+    // Step 4: Click scoped button 'actions/save'.
+    const SaveCtrl: TestGui.Control := TestGui.Find(H1, 'actions/save').Unwrap();
+    const SaveX: float32 := SaveCtrl.Area.X + SaveCtrl.Area.Width * 0.5;
+    const SaveY: float32 := SaveCtrl.Area.Y + SaveCtrl.Area.Height * 0.5;
+    NowMs := NowMs + 16;
+    const H4: TestGui.Snapshot of ParityMsg := TestGui.StepWithShortcuts(
+      var Headless,
+      ParityView(HeadlessModel),
+      [
+        TestGui.Input.MoveTo(SaveX, SaveY),
+        TestGui.Input.Button(0, true),
+        TestGui.Input.Button(0, false)
+      ],
+      0.016,
+      Shortcuts
+    );
+    for Msg: ParityMsg in H4.Messages do
+      HeadlessModel := ApplyParityMessage(HeadlessModel, Msg);
+    end for;
+
+    const Rev1: uint64 := Eng.Surface.Revision;
+    Router.Enqueue(var Eng.Router, Router.Input.PointerMove(SaveX, SaveY, Rev1));
+    Router.Enqueue(
+      var Eng.Router, Router.Input.PointerButton(Core.MouseButton.Left, true, SaveX, SaveY, Rev1, 1)
+    );
+    Router.Enqueue(
+      var Eng.Router,
+      Router.Input.PointerButton(Core.MouseButton.Left, false, SaveX, SaveY, Rev1, 2)
+    );
+    const S4: GuiSession.FrameStep := GuiSession.Step(var Eng, NowMs, None).Unwrap();
+    Assert.Equal(1, S4.WidgetMessages);
+    Assert.Equal(HeadlessModel.WidgetLog, Mvu.Model(Eng.Mvu).WidgetLog);
+    Assert.Equal(
+      FocusedControlFromSnapshot(H4),
+      FocusedControlFromLayout(Eng.LastCompleted.Unwrap())
+    );
+
+    // Settle frame after mouse release before next press.
+    NowMs := NowMs + 16;
+    discard TestGui.StepWithShortcuts(
+      var Headless,
+      ParityView(HeadlessModel),
+      [],
+      0.016,
+      Shortcuts
+    );
+    discard GuiSession.Step(var Eng, NowMs, None).Unwrap();
+
+    // Step 5: Click checkbox 'agree'.
+    const AgreeCtrl: TestGui.Control := TestGui.Find(H1, 'agree').Unwrap();
+    const AgreeX: float32 := AgreeCtrl.Area.X + AgreeCtrl.Area.Width * 0.5;
+    const AgreeY: float32 := AgreeCtrl.Area.Y + AgreeCtrl.Area.Height * 0.5;
+    NowMs := NowMs + 16;
+    const H5: TestGui.Snapshot of ParityMsg := TestGui.StepWithShortcuts(
+      var Headless,
+      ParityView(HeadlessModel),
+      [
+        TestGui.Input.MoveTo(AgreeX, AgreeY),
+        TestGui.Input.Button(0, true),
+        TestGui.Input.Button(0, false)
+      ],
+      0.016,
+      Shortcuts
+    );
+    for Msg: ParityMsg in H5.Messages do
+      HeadlessModel := ApplyParityMessage(HeadlessModel, Msg);
+    end for;
+
+    Router.Enqueue(var Eng.Router, Router.Input.PointerMove(AgreeX, AgreeY, Rev1));
+    Router.Enqueue(
+      var Eng.Router,
+      Router.Input.PointerButton(Core.MouseButton.Left, true, AgreeX, AgreeY, Rev1, 3)
+    );
+    Router.Enqueue(
+      var Eng.Router,
+      Router.Input.PointerButton(Core.MouseButton.Left, false, AgreeX, AgreeY, Rev1, 4)
+    );
+    const S5: GuiSession.FrameStep := GuiSession.Step(var Eng, NowMs, None).Unwrap();
+    Assert.Equal(1, S5.WidgetMessages);
+    Assert.IsTrue(HeadlessModel.Agreed and Mvu.Model(Eng.Mvu).Agreed);
+    Assert.Equal(HeadlessModel.WidgetLog, Mvu.Model(Eng.Mvu).WidgetLog);
+    Assert.Equal(
+      FocusedControlFromSnapshot(H5),
+      FocusedControlFromLayout(Eng.LastCompleted.Unwrap())
+    );
+
+    // Settle frame before clicking 'note'.
+    NowMs := NowMs + 16;
+    discard TestGui.StepWithShortcuts(
+      var Headless,
+      ParityView(HeadlessModel),
+      [],
+      0.016,
+      Shortcuts
+    );
+    discard GuiSession.Step(var Eng, NowMs, None).Unwrap();
+
+    // Step 6: Click text input 'note' to focus it.
+    const NoteCtrl: TestGui.Control := TestGui.Find(H1, 'note').Unwrap();
+    const NoteX: float32 := NoteCtrl.Area.X + NoteCtrl.Area.Width * 0.5;
+    const NoteY: float32 := NoteCtrl.Area.Y + NoteCtrl.Area.Height * 0.5;
+    NowMs := NowMs + 16;
+    const H6: TestGui.Snapshot of ParityMsg := TestGui.StepWithShortcuts(
+      var Headless,
+      ParityView(HeadlessModel),
+      [
+        TestGui.Input.MoveTo(NoteX, NoteY),
+        TestGui.Input.Button(0, true),
+        TestGui.Input.Button(0, false)
+      ],
+      0.016,
+      Shortcuts
+    );
+    for Msg: ParityMsg in H6.Messages do
+      HeadlessModel := ApplyParityMessage(HeadlessModel, Msg);
+    end for;
+
+    Router.Enqueue(var Eng.Router, Router.Input.PointerMove(NoteX, NoteY, Rev1));
+    Router.Enqueue(
+      var Eng.Router,
+      Router.Input.PointerButton(Core.MouseButton.Left, true, NoteX, NoteY, Rev1, 5)
+    );
+    Router.Enqueue(
+      var Eng.Router,
+      Router.Input.PointerButton(Core.MouseButton.Left, false, NoteX, NoteY, Rev1, 6)
+    );
+    discard GuiSession.Step(var Eng, NowMs, None).Unwrap();
+    Assert.Equal(Some('note'), FocusedControlFromSnapshot(H6));
+    Assert.Equal(Some('note'), FocusedControlFromLayout(Eng.LastCompleted.Unwrap()));
+
+    // Step 7: Type 'hello!' into focused 'note'.
+    NowMs := NowMs + 16;
+    const H7: TestGui.Snapshot of ParityMsg := TestGui.StepWithShortcuts(
+      var Headless,
+      ParityView(HeadlessModel),
+      [TestGui.Input.EnterText('hello!')],
+      0.016,
+      Shortcuts
+    );
+    for Msg: ParityMsg in H7.Messages do
+      HeadlessModel := ApplyParityMessage(HeadlessModel, Msg);
+    end for;
+
+    Router.Enqueue(var Eng.Router, Router.Input.Text('hello!'));
+    const S7: GuiSession.FrameStep := GuiSession.Step(var Eng, NowMs, None).Unwrap();
+    Assert.Equal(1, S7.WidgetMessages);
+    Assert.Equal('hello!', HeadlessModel.Note);
+    Assert.Equal('hello!', Mvu.Model(Eng.Mvu).Note);
+    Assert.Equal(
+      FocusedControlFromSnapshot(H7),
+      FocusedControlFromLayout(Eng.LastCompleted.Unwrap())
+    );
+
+    // Step 8: Press Backspace inside 'note' to delete '!'.
+    NowMs := NowMs + 16;
+    const H8: TestGui.Snapshot of ParityMsg := TestGui.StepWithShortcuts(
+      var Headless,
+      ParityView(HeadlessModel),
+      [TestGui.Input.Keyboard(4, true, Core.ModNone)],
+      0.016,
+      Shortcuts
+    );
+    for Msg: ParityMsg in H8.Messages do
+      HeadlessModel := ApplyParityMessage(HeadlessModel, Msg);
+    end for;
+
+    Router.Enqueue(var Eng.Router, Router.Input.Key(Core.Key.Backspace, true, Core.ModNone, false));
+    discard GuiSession.Step(var Eng, NowMs, None).Unwrap();
+    Assert.Equal('hello', HeadlessModel.Note);
+    Assert.Equal('hello', Mvu.Model(Eng.Mvu).Note);
+
+    NowMs := NowMs + 16;
+    discard TestGui.StepWithShortcuts(
+      var Headless,
+      ParityView(HeadlessModel),
+      [TestGui.Input.Keyboard(4, false, Core.ModNone)],
+      0.016,
+      Shortcuts
+    );
+    Router.Enqueue(
+      var Eng.Router,
+      Router.Input.Key(Core.Key.Backspace, false, Core.ModNone, false)
+    );
+    discard GuiSession.Step(var Eng, NowMs, None).Unwrap();
+
+    // Step 9: Primary+S while inside focused editor 'note' must NOT fire ShortcutSave in either host.
+    const ShortcutsBeforeEditorKey: int64 := HeadlessModel.ShortcutLog.Length();
+    NowMs := NowMs + 16;
+    const H9: TestGui.Snapshot of ParityMsg := TestGui.StepWithShortcuts(
+      var Headless,
+      ParityView(HeadlessModel),
+      [TestGui.Input.Keyboard(33, true, PrimaryMod)],
+      0.016,
+      Shortcuts
+    );
+    for Msg: ParityMsg in H9.Messages do
+      HeadlessModel := ApplyParityMessage(HeadlessModel, Msg);
+    end for;
+
+    Router.Enqueue(var Eng.Router, Router.Input.Key(Core.Key.S, true, PrimaryMod, false));
+    const S9: GuiSession.FrameStep := GuiSession.Step(var Eng, NowMs, None).Unwrap();
+    Assert.Equal(0, S9.ShortcutMessages);
+    Assert.Equal(ShortcutsBeforeEditorKey, HeadlessModel.ShortcutLog.Length());
+    Assert.Equal(ShortcutsBeforeEditorKey, Mvu.Model(Eng.Mvu).ShortcutLog.Length());
+    Assert.Equal(Some('note'), FocusedControlFromSnapshot(H9));
+    Assert.Equal(Some('note'), FocusedControlFromLayout(Eng.LastCompleted.Unwrap()));
+
+    NowMs := NowMs + 16;
+    discard TestGui.StepWithShortcuts(
+      var Headless,
+      ParityView(HeadlessModel),
+      [TestGui.Input.Keyboard(33, false, 0)],
+      0.016,
+      Shortcuts
+    );
+    Router.Enqueue(var Eng.Router, Router.Input.Key(Core.Key.S, false, 0, false));
+    discard GuiSession.Step(var Eng, NowMs, None).Unwrap();
+
+    // Step 10: Tab traversal moves focus identically from 'note' to 'tag', then type 'v2'.
+    NowMs := NowMs + 16;
+    const H10: TestGui.Snapshot of ParityMsg := TestGui.StepWithShortcuts(
+      var Headless,
+      ParityView(HeadlessModel),
+      [TestGui.Input.Keyboard(1, true, Core.ModNone)],
+      0.016,
+      Shortcuts
+    );
+    Router.Enqueue(var Eng.Router, Router.Input.Key(Core.Key.Tab, true, Core.ModNone, false));
+    discard GuiSession.Step(var Eng, NowMs, None).Unwrap();
+    Assert.Equal(Some('tag'), FocusedControlFromSnapshot(H10));
+    Assert.Equal(Some('tag'), FocusedControlFromLayout(Eng.LastCompleted.Unwrap()));
+
+    NowMs := NowMs + 16;
+    discard TestGui.StepWithShortcuts(
+      var Headless,
+      ParityView(HeadlessModel),
+      [TestGui.Input.Keyboard(1, false, Core.ModNone)],
+      0.016,
+      Shortcuts
+    );
+    Router.Enqueue(var Eng.Router, Router.Input.Key(Core.Key.Tab, false, Core.ModNone, false));
+    discard GuiSession.Step(var Eng, NowMs, None).Unwrap();
+
+    NowMs := NowMs + 16;
+    const H11: TestGui.Snapshot of ParityMsg := TestGui.StepWithShortcuts(
+      var Headless,
+      ParityView(HeadlessModel),
+      [TestGui.Input.EnterText('v2')],
+      0.016,
+      Shortcuts
+    );
+    for Msg: ParityMsg in H11.Messages do
+      HeadlessModel := ApplyParityMessage(HeadlessModel, Msg);
+    end for;
+
+    Router.Enqueue(var Eng.Router, Router.Input.Text('v2'));
+    discard GuiSession.Step(var Eng, NowMs, None).Unwrap();
+    Assert.Equal('v2', HeadlessModel.Tag);
+    Assert.Equal('v2', Mvu.Model(Eng.Mvu).Tag);
+
+    // Step 11: Drop ['doc.txt'] inside Dropzone 'drop' — both emit identical widget drop message.
+    const DropCtrl: TestGui.Control := TestGui.Find(H1, 'drop').Unwrap();
+    const DropX: float32 := DropCtrl.Area.X + DropCtrl.Area.Width * 0.5;
+    const DropY: float32 := DropCtrl.Area.Y + DropCtrl.Area.Height * 0.5;
+    NowMs := NowMs + 16;
+    const H12: TestGui.Snapshot of ParityMsg := TestGui.StepWithShortcuts(
+      var Headless,
+      ParityView(HeadlessModel),
+      [TestGui.Input.DropFiles(['doc.txt'], DropX, DropY)],
+      0.016,
+      Shortcuts
+    );
+    for Msg: ParityMsg in H12.Messages do
+      HeadlessModel := ApplyParityMessage(HeadlessModel, Msg);
+    end for;
+
+    Router.Enqueue(var Eng.Router, Router.Input.FileDrop(['doc.txt'], DropX, DropY, Rev1));
+    const S12: GuiSession.FrameStep := GuiSession.Step(var Eng, NowMs, None).Unwrap();
+    Assert.Equal(1, S12.WidgetMessages);
+    Assert.Equal(0, S12.UnclaimedDropCount);
+    Assert.Equal(HeadlessModel.WidgetLog, Mvu.Model(Eng.Mvu).WidgetLog);
+    Assert.Equal(0, HeadlessModel.GlobalDrops.Length());
+    Assert.Equal(0, Mvu.Model(Eng.Mvu).GlobalDrops.Length());
+
+    // Step 12: Resize both to 640x480 and compare full layout bounds again.
+    NowMs := NowMs + 16;
+    const H13: TestGui.Snapshot of ParityMsg := TestGui.StepWithShortcuts(
+      var Headless,
+      ParityView(HeadlessModel),
+      [TestGui.Input.Resize(640.0, 480.0)],
+      0.016,
+      Shortcuts
+    );
+    const ResizedSurface: GuiSession.SurfaceState := Eng.Surface with
+      LogicalWidth := 640.0;
+      LogicalHeight := 480.0;
+      DrawableWidth := 640;
+      DrawableHeight := 480;
+      Revision := cast 2 as uint64;
+    end with;
+    GuiSession.UpdateSurface(var Eng, ResizedSurface);
+    const S13: GuiSession.FrameStep := GuiSession.Step(var Eng, NowMs, None).Unwrap();
+    Assert.IsTrue(S13.RanFrame and S13.Presented);
+    Assert.IsTrue(AbsDiff(H13.Width, Eng.LastCompleted.Unwrap().Size.Width) <= 0.5);
+    Assert.IsTrue(AbsDiff(H13.Height, Eng.LastCompleted.Unwrap().Size.Height) <= 0.5);
+    CompareBounds(H13, Eng.LastCompleted.Unwrap(), ControlNames);
+
+    // Verify full accumulated parity across editor contents, shortcuts, and widget messages.
+    const FinalSession: ParityModel := Mvu.Model(Eng.Mvu);
+    Assert.Equal(HeadlessModel.Note, FinalSession.Note);
+    Assert.Equal(HeadlessModel.Tag, FinalSession.Tag);
+    Assert.Equal(HeadlessModel.Agreed, FinalSession.Agreed);
+    Assert.Equal(HeadlessModel.SaveCount, FinalSession.SaveCount);
+    Assert.Equal(HeadlessModel.ShortcutLog, FinalSession.ShortcutLog);
+    Assert.Equal(HeadlessModel.WidgetLog, FinalSession.WidgetLog);
+
+    // Also verify global FilesDropped in Session for a drop outside the Dropzone.
+    NowMs := NowMs + 16;
+    const OutX: float32 := DropCtrl.Area.X + DropCtrl.Area.Width + 140.0;
+    const OutY: float32 := DropCtrl.Area.Y + DropCtrl.Area.Height + 100.0;
+    const Rev2: uint64 := Eng.Surface.Revision;
+    Router.Enqueue(var Eng.Router, Router.Input.FileDrop(['outside.txt'], OutX, OutY, Rev2));
+    const S14: GuiSession.FrameStep := GuiSession.Step(var Eng, NowMs, None).Unwrap();
+    Assert.Equal(0, S14.WidgetMessages);
+    Assert.Equal(1, S14.UnclaimedDropCount);
+    Assert.Equal(HeadlessModel.WidgetLog, Mvu.Model(Eng.Mvu).WidgetLog);
+    Assert.Equal(['outside.txt'], Mvu.Model(Eng.Mvu).GlobalDrops);
+
+    GuiSession.Close(var Eng);
+    return true;
+  end function;
+
+begin
+  return TestGui.Run(800.0, 600.0, Exercise);
+end function;
+
+function ScenarioEditA(Value: string): ScenarioMsg;
+begin
+  return ScenarioMsg.EditedA(Value);
+end function;
+
+function ScenarioEditB(Value: string): ScenarioMsg;
+begin
+  return ScenarioMsg.EditedB(Value);
+end function;
+
+function ScenarioHandleDrop(Event: Cap.Event): ScenarioMsg;
+begin
+  return case Event of
+    when Cap.Event.Browse: ScenarioMsg.ZoneBrowse;
+    when Cap.Event.Files(const Paths: array of string): ScenarioMsg.ZoneDropped(Paths);
+  end case;
+end function;
+
+function ScenarioGlobalDrop(Paths: array of string): ScenarioMsg;
+begin
+  return ScenarioMsg.GlobalDropped(Paths);
+end function;
+
+function ScenarioUpdate(
+  Model: ScenarioModel;
+  Msg: ScenarioMsg
+): Mvu.Transition of (ScenarioModel, ScenarioMsg, NoHost);
+begin
+  const Next: ScenarioModel := case Msg of
+    when ScenarioMsg.Clicked(const Name: string): Model with
+      Clicks := Model.Clicks + [Name];
+    end with;
+    when ScenarioMsg.EditedA(const Value: string): Model with
+      ValueA := Value;
+      EditACount := Model.EditACount + 1;
+    end with;
+    when ScenarioMsg.EditedB(const Value: string): Model with
+      ValueB := Value;
+      EditBCount := Model.EditBCount + 1;
+    end with;
+    when ScenarioMsg.ShortcutS: Model with
+      Shortcuts := Model.Shortcuts + 1;
+    end with;
+    when ScenarioMsg.ZoneDropped(const Paths: array of string): Model with
+      ZoneDrops := Model.ZoneDrops + Paths;
+    end with;
+    when ScenarioMsg.ZoneBrowse: Model;
+    when ScenarioMsg.GlobalDropped(const Paths: array of string): Model with
+      GlobalDrops := Model.GlobalDrops + Paths;
+    end with;
+    when ScenarioMsg.ToggleAnim(const Active: boolean): Model with
+      Animating := Active;
+    end with;
+  end case;
+  return Mvu.Transition(Model := Next);
+end function;
+
+function ScenarioSubscribeBasic(Model: ScenarioModel): Events.Subscriptions of ScenarioMsg;
+begin
+  discard Model;
+  return Events.Subscriptions(
+    OnLayout := Some(IgnoreLayout),
+    FilesDropped := Some(ScenarioGlobalDrop),
+    Shortcuts := [Events.PrimaryShortcut(Key := 'S', Activate := ScenarioMsg.ShortcutS)]
+  );
+end function;
+
+function TwoButtonsView(Model: ScenarioModel): Views.View of ScenarioMsg;
+begin
+  discard Model;
+  return Views.View.Column(
+    [
+      Views.View.Button('first', 'First', ScenarioMsg.Clicked('first'), true),
+      Views.View.Gap(8.0),
+      Views.View.Button('second', 'Second', ScenarioMsg.Clicked('second'), true)
+    ]
+  );
+end function;
+
+function TwoEditorsView(Model: ScenarioModel): Views.View of ScenarioMsg;
+begin
+  return Views.View.Column(
+    [
+      Views.View.TextInput('editorA', Model.ValueA, ScenarioEditA),
+      Views.View.Gap(12.0),
+      Views.View.TextInput('editorB', Model.ValueB, ScenarioEditB)
+    ]
+  );
+end function;
+
+function DropzoneView(Model: ScenarioModel): Views.View of ScenarioMsg;
+begin
+  discard Model;
+  return Views.View.Column(
+    [
+      Views.View.Dropzone(
+        'zone',
+        Cap.Drop(
+          Title := 'Drop files here',
+          Height := 120.0,
+          Width := Layout.Extent.Fixed(300.0)
+        ),
+        ScenarioHandleDrop
+      ),
+      Views.View.Gap(80.0),
+      Views.View.Text('Outside drop target')
+    ]
+  );
+end function;
+
+function ResponsiveTitleBarView(Model: ScenarioModel): Views.View of ScenarioMsg;
+begin
+  discard Model;
+  return Views.View.Column(
+    [
+      Views.View.TitleBar(
+        'tb',
+        [Views.View.Button('act', 'Act', ScenarioMsg.Clicked('act'), true)],
+        Nav.TitleBarStyle(Title := 'Deferred Resize', WindowButtons := true)
+      ),
+      Views.View.Gap(12.0),
+      Views.View.Responsive(
+        600.0,
+        Views.View.Button('narrowBtn', 'Narrow Action', ScenarioMsg.Clicked('narrow'), true),
+        Views.View.Button('wideBtn', 'Wide Action', ScenarioMsg.Clicked('wide'), true)
+      )
+    ]
+  );
+end function;
+
+function AnimationView(Model: ScenarioModel): Views.View of ScenarioMsg;
+begin
+  if Model.Animating then
+    return Views.View.Column(
+      [Views.View.Spinner(24.0, Feedback.SpinnerStyle.Arc, Layout.Color.Default)]
+    );
+  end if;
+
+  return Views.View.Column([Views.View.Text('Idle')]);
+end function;
+
+function OnTabRoute(
+  Ui: Core.Context;
+  User: cpointer of C.Untyped;
+  EventPtr: cpointer of Core.InputEvent
+): boolean;
+begin
+  discard Ui;
+  const Box: cpointer of TabRouteBox := C.Assume(User);
+  const Ev: Core.InputEvent := C.Load(EventPtr);
+  if (Ev.Kind = Core.InputEventKind.Key) and Ev.Down and (Ev.KeyCode = Core.Key.Tab)
+    and C.Load(Box.ConsumeTab)
+  then
+    C.Store(Box.ConsumedCount, C.Load(Box.ConsumedCount) + 1);
+    return true;
+  end if;
+
+  return false;
+end function;
+
+// Phase 0 Scenario 1 through Session.Engine: consume Tab via route vs allow Tab (0 vs 1 moves).
+public function RunScenario1TabRouting(): boolean;
+ensures (Passed: boolean): Passed;
+begin
+  const Settings: GuiSession.Config := GuiSession.Config(
+    Title := 'Scenario1',
+    Width := 800,
+    Height := 600,
+    Scale := 1.0,
+    ReducedMotion := true,
+    ContentPadding := None
+  );
+  var Eng: GuiSession.Engine of (ScenarioModel, ScenarioMsg, NoHost) := GuiSession.Open(
+    ScenarioModel(),
+    ScenarioUpdate,
+    TwoButtonsView,
+    IgnoreHost,
+    ScenarioSubscribeBasic,
+    Settings,
+    GuiSession.RecordingPresenter()
+  ).Unwrap();
+
+  var NowMs: uint64 := 1000;
+  discard GuiSession.Step(var Eng, NowMs, None).Unwrap();
+
+  // Focus 'first' via click so CUI establishes native widget focus cleanly.
+  const FirstCtrl: Events.LaidOut := FindLaidOut(Eng.LastCompleted.Unwrap(), 'first').Unwrap();
+  const FirstX: float32 := FirstCtrl.X + FirstCtrl.Width * 0.5;
+  const FirstY: float32 := FirstCtrl.Y + FirstCtrl.Height * 0.5;
+  const Rev: uint64 := Eng.Surface.Revision;
+  Router.Enqueue(var Eng.Router, Router.Input.PointerMove(FirstX, FirstY, Rev));
+  Router.Enqueue(
+    var Eng.Router, Router.Input.PointerButton(Core.MouseButton.Left, true, FirstX, FirstY, Rev, 1)
+  );
+  Router.Enqueue(
+    var Eng.Router, Router.Input.PointerButton(Core.MouseButton.Left, false, FirstX, FirstY, Rev, 2)
+  );
+  NowMs := NowMs + 16;
+  discard GuiSession.Step(var Eng, NowMs, None).Unwrap();
+  const FirstId: uint32 := Core.FocusedId(Eng.Ui);
+  Assert.IsTrue(FirstId <> 0);
+  Assert.Equal(Some('first'), FocusedControlFromLayout(Eng.LastCompleted.Unwrap()));
+
+  // Consume Tab via route callback: 0 focus moves, physical key held, default action blocked.
+  using const RouteSlot: C.Block of TabRouteBox := C.Allocate(1);
+  using const KeySlot: C.Block of Core.InputEvent := C.Allocate(1);
+  RouteSlot.Store(0, TabRouteBox(ConsumeTab := true, ConsumedCount := 0));
+  KeySlot.Store(
+    0,
+    Core.InputEvent(
+      Kind := Core.InputEventKind.Key,
+      KeyCode := Core.Key.Tab,
+      Down := true,
+      Mods := 0
+    )
+  );
+  Core.BeginFrame(Eng.Ui, 0.016);
+  Core.DispatchInput(
+    Eng.Ui,
+    KeySlot.Address(),
+    Some(C.Callback(OnTabRoute)),
+    Some(C.Erase(RouteSlot.Address()))
+  );
+  Assert.IsTrue(Core.KeyDown(Eng.Ui, Core.Key.Tab));
+  Assert.IsFalse(Core.KeyActionDown(Eng.Ui, Core.Key.Tab));
+  Assert.Equal(cast FirstId as int64, cast Core.FocusedId(Eng.Ui) as int64);
+  Core.EndFrame(Eng.Ui);
+  Assert.Equal(1, RouteSlot.Load(0).ConsumedCount);
+
+  // Release Tab through Session so physical key state returns to unpressed.
+  Router.Enqueue(var Eng.Router, Router.Input.Key(Core.Key.Tab, false, Core.ModNone, false));
+  NowMs := NowMs + 16;
+  discard GuiSession.Step(var Eng, NowMs, None).Unwrap();
+  Assert.IsFalse(Core.KeyDown(Eng.Ui, Core.Key.Tab));
+  Assert.Equal(Some('first'), FocusedControlFromLayout(Eng.LastCompleted.Unwrap()));
+
+  // Consume primary shortcut Primary+S through Session: shortcut fires, 0 focus moves.
+  Router.Enqueue(
+    var Eng.Router, Router.Input.Key(Core.Key.S, true, Core.PrimaryModifier(), false)
+  );
+  NowMs := NowMs + 16;
+  const ShortcutStep: GuiSession.FrameStep := GuiSession.Step(var Eng, NowMs, None).Unwrap();
+  Assert.Equal(1, ShortcutStep.ShortcutMessages);
+  Assert.Equal(1, Mvu.Model(Eng.Mvu).Shortcuts);
+  Assert.Equal(Some('first'), FocusedControlFromLayout(Eng.LastCompleted.Unwrap()));
+
+  Router.Enqueue(var Eng.Router, Router.Input.Key(Core.Key.S, false, 0, false));
+  NowMs := NowMs + 16;
+  discard GuiSession.Step(var Eng, NowMs, None).Unwrap();
+
+  // Allow Tab through Session.Engine: exactly 1 focus move from 'first' to 'second'.
+  Router.Enqueue(var Eng.Router, Router.Input.Key(Core.Key.Tab, true, Core.ModNone, false));
+  NowMs := NowMs + 16;
+  discard GuiSession.Step(var Eng, NowMs, None).Unwrap();
+  Assert.Equal(Some('second'), FocusedControlFromLayout(Eng.LastCompleted.Unwrap()));
+
+  Router.Enqueue(var Eng.Router, Router.Input.Key(Core.Key.Tab, false, Core.ModNone, false));
+  NowMs := NowMs + 16;
+  discard GuiSession.Step(var Eng, NowMs, None).Unwrap();
+  Assert.Equal(Some('second'), FocusedControlFromLayout(Eng.LastCompleted.Unwrap()));
+
+  GuiSession.Close(var Eng);
+  return true;
+end function;
+
+// Phase 0 Scenario 2 through Session.Engine: ordered clicks before text, 255-byte carryover,
+// multi-byte UTF-8 splitting without truncation, and explicit DropError.LimitExceeded(65, 64).
+public function RunScenario2OrderingLimitsAndUtf8(): boolean;
+ensures (Passed: boolean): Passed;
+begin
+  const Settings: GuiSession.Config := GuiSession.Config(
+    Title := 'Scenario2',
+    Width := 800,
+    Height := 600,
+    Scale := 1.0,
+    ReducedMotion := true,
+    ContentPadding := None
+  );
+  var Eng: GuiSession.Engine of (ScenarioModel, ScenarioMsg, NoHost) := GuiSession.Open(
+    ScenarioModel(),
+    ScenarioUpdate,
+    TwoEditorsView,
+    IgnoreHost,
+    ScenarioSubscribeBasic,
+    Settings,
+    GuiSession.RecordingPresenter()
+  ).Unwrap();
+
+  var NowMs: uint64 := 1000;
+  discard GuiSession.Step(var Eng, NowMs, None).Unwrap();
+  const CtrlA: Events.LaidOut := FindLaidOut(Eng.LastCompleted.Unwrap(), 'editorA').Unwrap();
+  const CtrlB: Events.LaidOut := FindLaidOut(Eng.LastCompleted.Unwrap(), 'editorB').Unwrap();
+  const Ax: float32 := CtrlA.X + CtrlA.Width * 0.5;
+  const Ay: float32 := CtrlA.Y + CtrlA.Height * 0.5;
+  const Bx: float32 := CtrlB.X + CtrlB.Width * 0.5;
+  const By: float32 := CtrlB.Y + CtrlB.Height * 0.5;
+  const Rev: uint64 := Eng.Surface.Revision;
+
+  // Enqueue click A, click B, and text commit together in one host queue.
+  Router.Enqueue(var Eng.Router, Router.Input.PointerMove(Ax, Ay, Rev));
+  Router.Enqueue(
+    var Eng.Router,
+    Router.Input.PointerButton(Core.MouseButton.Left, true, Ax, Ay, Rev, 1)
+  );
+  Router.Enqueue(
+    var Eng.Router,
+    Router.Input.PointerButton(Core.MouseButton.Left, false, Ax, Ay, Rev, 2)
+  );
+  Router.Enqueue(var Eng.Router, Router.Input.PointerMove(Bx, By, Rev));
+  Router.Enqueue(
+    var Eng.Router,
+    Router.Input.PointerButton(Core.MouseButton.Left, true, Bx, By, Rev, 3)
+  );
+  Router.Enqueue(
+    var Eng.Router,
+    Router.Input.PointerButton(Core.MouseButton.Left, false, Bx, By, Rev, 4)
+  );
+  Router.Enqueue(var Eng.Router, Router.Input.Text('ordered'));
+
+  var SawA: boolean := false;
+  var FrameA: int64 := 0;
+  var SawB: boolean := false;
+  var FrameB: int64 := 0;
+  var FrameText: int64 := 0;
+  while Eng.Router.Queue.Length() > 0 do
+    NowMs := NowMs + 16;
+    const Info: GuiSession.FrameStep := GuiSession.Step(var Eng, NowMs, None).Unwrap();
+    const Focused: option of string := FocusedControlFromLayout(Eng.LastCompleted.Unwrap());
+    if (not SawA) and (Focused = Some('editorA')) then
+      SawA := true;
+      FrameA := Info.FrameNumber;
+    elsif SawA and (not SawB) and (Focused = Some('editorB')) then
+      SawB := true;
+      FrameB := Info.FrameNumber;
+    end if;
+
+    if (FrameText = 0) and (Mvu.Model(Eng.Mvu).ValueB = 'ordered') then
+      FrameText := Info.FrameNumber;
+    end if;
+  end while;
+
+  Assert.IsTrue(SawA and SawB);
+  Assert.IsTrue(FrameA < FrameB);
+  Assert.IsTrue(FrameB < FrameText);
+  Assert.Equal('', Mvu.Model(Eng.Mvu).ValueA);
+  Assert.Equal('ordered', Mvu.Model(Eng.Mvu).ValueB);
+
+  // Part B: 200-byte commit + 100-byte commit carry over cleanly across two frames.
+  Mvu.Dispatch(var Eng.Mvu, ScenarioMsg.EditedB(''));
+  Eng.ModelDirty := true;
+  NowMs := NowMs + 16;
+  discard GuiSession.Step(var Eng, NowMs, None).Unwrap();
+
+  const Chunk200: string := RepeatText('a', 200);
+  const Chunk100: string := RepeatText('b', 100);
+  Router.Enqueue(var Eng.Router, Router.Input.Text(Chunk200));
+  Router.Enqueue(var Eng.Router, Router.Input.Text(Chunk100));
+
+  NowMs := NowMs + 16;
+  discard GuiSession.Step(var Eng, NowMs, None).Unwrap();
+  Assert.Equal(Chunk200, Mvu.Model(Eng.Mvu).ValueB);
+  Assert.Equal(1, Eng.Router.Queue.Length());
+
+  NowMs := NowMs + 16;
+  discard GuiSession.Step(var Eng, NowMs, None).Unwrap();
+  Assert.Equal(Chunk200 + Chunk100, Mvu.Model(Eng.Mvu).ValueB);
+  Assert.Equal(0, Eng.Router.Queue.Length());
+
+  // Part C: Single >255-byte multi-byte UTF-8 commit splits cleanly on scalar boundaries.
+  Mvu.Dispatch(var Eng.Mvu, ScenarioMsg.EditedB(''));
+  Eng.ModelDirty := true;
+  NowMs := NowMs + 16;
+  discard GuiSession.Step(var Eng, NowMs, None).Unwrap();
+
+  const OversizedUtf8: string := RepeatText('x', 254) + 'ä🚀éZ';
+  Assert.IsTrue(OversizedUtf8.ToUtf8Bytes().Length() > Router.MaxTextBytesPerFrame);
+  Router.Enqueue(var Eng.Router, Router.Input.Text(OversizedUtf8));
+  Assert.Equal(2, Eng.Router.Queue.Length());
+
+  var Utf8Frames: int64 := 0;
+  while Eng.Router.Queue.Length() > 0 do
+    Utf8Frames := Utf8Frames + 1;
+    NowMs := NowMs + 16;
+    discard GuiSession.Step(var Eng, NowMs, None).Unwrap();
+  end while;
+
+  Assert.Equal(2, Utf8Frames);
+  Assert.Equal(OversizedUtf8, Mvu.Model(Eng.Mvu).ValueB);
+
+  // Also test 4-byte emoji straddling byte 255.
+  Mvu.Dispatch(var Eng.Mvu, ScenarioMsg.EditedB(''));
+  Eng.ModelDirty := true;
+  NowMs := NowMs + 16;
+  discard GuiSession.Step(var Eng, NowMs, None).Unwrap();
+
+  const EmojiCrossing: string := RepeatText('y', 253) + '🚀!';
+  Router.Enqueue(var Eng.Router, Router.Input.Text(EmojiCrossing));
+  while Eng.Router.Queue.Length() > 0 do
+    NowMs := NowMs + 16;
+    discard GuiSession.Step(var Eng, NowMs, None).Unwrap();
+  end while;
+
+  Assert.Equal(EmojiCrossing, Mvu.Model(Eng.Mvu).ValueB);
+
+  // Part D: 65-path drop must be rejected explicitly as DropError.LimitExceeded(65, 64).
+  Router.Enqueue(var Eng.Router, Router.Input.FileDrop(MakePaths(65), 40.0, 40.0, Rev));
+  Assert.Equal(Router.DropError.LimitExceeded(65, 64), Eng.Router.DropFailure);
+  NowMs := NowMs + 16;
+  const DropStep: GuiSession.FrameStep := GuiSession.Step(var Eng, NowMs, None).Unwrap();
+  Assert.Equal(0, DropStep.UnclaimedDropCount);
+  Assert.Equal(0, Mvu.Model(Eng.Mvu).GlobalDrops.Length());
+
+  GuiSession.Close(var Eng);
+  return true;
+end function;
+
+// Phase 0 Scenario 3 through Session.Engine: Dropzone claims inside drop, FilesDropped gets outside.
+public function RunScenario3DropClaiming(): boolean;
+ensures (Passed: boolean): Passed;
+begin
+  const Settings: GuiSession.Config := GuiSession.Config(
+    Title := 'Scenario3',
+    Width := 800,
+    Height := 600,
+    Scale := 1.0,
+    ReducedMotion := true,
+    ContentPadding := None
+  );
+  var Eng: GuiSession.Engine of (ScenarioModel, ScenarioMsg, NoHost) := GuiSession.Open(
+    ScenarioModel(),
+    ScenarioUpdate,
+    DropzoneView,
+    IgnoreHost,
+    ScenarioSubscribeBasic,
+    Settings,
+    GuiSession.RecordingPresenter()
+  ).Unwrap();
+
+  var NowMs: uint64 := 1000;
+  discard GuiSession.Step(var Eng, NowMs, None).Unwrap();
+  const Zone: Events.LaidOut := FindLaidOut(Eng.LastCompleted.Unwrap(), 'zone').Unwrap();
+  const InX: float32 := Zone.X + Zone.Width * 0.5;
+  const InY: float32 := Zone.Y + Zone.Height * 0.5;
+  const Rev: uint64 := Eng.Surface.Revision;
+
+  // Inside drop: widget claims it, FilesDropped receives nothing.
+  Router.Enqueue(var Eng.Router, Router.Input.FileDrop(['inside.txt'], InX, InY, Rev));
+  NowMs := NowMs + 16;
+  const InsideStep: GuiSession.FrameStep := GuiSession.Step(var Eng, NowMs, None).Unwrap();
+  Assert.Equal(1, InsideStep.WidgetMessages);
+  Assert.Equal(0, InsideStep.UnclaimedDropCount);
+  Assert.Equal(['inside.txt'], Mvu.Model(Eng.Mvu).ZoneDrops);
+  Assert.Equal(0, Mvu.Model(Eng.Mvu).GlobalDrops.Length());
+
+  // Outside drop: widget receives nothing, FilesDropped receives unclaimed path.
+  const OutX: float32 := Zone.X + Zone.Width + 120.0;
+  const OutY: float32 := Zone.Y + Zone.Height + 120.0;
+  Router.Enqueue(var Eng.Router, Router.Input.FileDrop(['outside.txt'], OutX, OutY, Rev));
+  NowMs := NowMs + 16;
+  const OutsideStep: GuiSession.FrameStep := GuiSession.Step(var Eng, NowMs, None).Unwrap();
+  Assert.Equal(0, OutsideStep.WidgetMessages);
+  Assert.Equal(1, OutsideStep.UnclaimedDropCount);
+  Assert.Equal(['inside.txt'], Mvu.Model(Eng.Mvu).ZoneDrops);
+  Assert.Equal(['outside.txt'], Mvu.Model(Eng.Mvu).GlobalDrops);
+
+  GuiSession.Close(var Eng);
+  return true;
+end function;
+
+// Phase 0 Scenario 4 through Session.Engine: delayed Primary+V cancels on target or generation
+// change and replays exactly once when target and generation still match.
+public function RunScenario4DeferredPaste(): boolean;
+ensures (Passed: boolean): Passed;
+begin
+  const Settings: GuiSession.Config := GuiSession.Config(
+    Title := 'Scenario4',
+    Width := 800,
+    Height := 600,
+    Scale := 1.0,
+    ReducedMotion := true,
+    ContentPadding := None
+  );
+  var Eng: GuiSession.Engine of (ScenarioModel, ScenarioMsg, NoHost) := GuiSession.Open(
+    ScenarioModel(),
+    ScenarioUpdate,
+    TwoEditorsView,
+    IgnoreHost,
+    ScenarioSubscribeBasic,
+    Settings,
+    GuiSession.RecordingPresenter()
+  ).Unwrap();
+
+  var NowMs: uint64 := 1000;
+  discard GuiSession.Step(var Eng, NowMs, None).Unwrap();
+  const CtrlA: Events.LaidOut := FindLaidOut(Eng.LastCompleted.Unwrap(), 'editorA').Unwrap();
+  const CtrlB: Events.LaidOut := FindLaidOut(Eng.LastCompleted.Unwrap(), 'editorB').Unwrap();
+  const Ax: float32 := CtrlA.X + CtrlA.Width * 0.5;
+  const Ay: float32 := CtrlA.Y + CtrlA.Height * 0.5;
+  const Bx: float32 := CtrlB.X + CtrlB.Width * 0.5;
+  const By: float32 := CtrlB.Y + CtrlB.Height * 0.5;
+  const Rev: uint64 := Eng.Surface.Revision;
+  const PrimaryMod: int32 := Core.PrimaryModifier();
+
+  // Focus editorA.
+  Router.Enqueue(var Eng.Router, Router.Input.PointerMove(Ax, Ay, Rev));
+  Router.Enqueue(
+    var Eng.Router,
+    Router.Input.PointerButton(Core.MouseButton.Left, true, Ax, Ay, Rev, 1)
+  );
+  Router.Enqueue(
+    var Eng.Router,
+    Router.Input.PointerButton(Core.MouseButton.Left, false, Ax, Ay, Rev, 2)
+  );
+  NowMs := NowMs + 16;
+  discard GuiSession.Step(var Eng, NowMs, None).Unwrap();
+  const EditorAId: uint32 := Core.FocusedId(Eng.Ui);
+  Assert.IsTrue(EditorAId <> 0);
+  Assert.Equal(Some('editorA'), FocusedControlFromLayout(Eng.LastCompleted.Unwrap()));
+
+  // Subcase 4a: pending clipboard Gen 1, Primary+V deferred, focus changes to editorB -> cancelled.
+  discard GuiSession.NotifyClipboard(var Eng, cast 1 as uint64, false, '');
+  Router.Enqueue(var Eng.Router, Router.Input.Key(Core.Key.V, true, PrimaryMod, false));
+  Router.Enqueue(var Eng.Router, Router.Input.Key(Core.Key.V, false, PrimaryMod, false));
+  while Eng.Router.Queue.Length() > 0 do
+    NowMs := NowMs + 16;
+    discard GuiSession.Step(var Eng, NowMs, None).Unwrap();
+  end while;
+
+  Assert.IsTrue(Eng.Router.Deferred.Active);
+  Assert.Equal(cast EditorAId as int64, cast Eng.Router.Deferred.TargetId as int64);
+  Assert.Equal(1, cast Eng.Router.Deferred.Generation as int64);
+  Assert.IsTrue(Eng.Router.Deferred.KeyReleased);
+
+  // Switch focus to editorB before clipboard completes.
+  Router.Enqueue(var Eng.Router, Router.Input.PointerMove(Bx, By, Rev));
+  Router.Enqueue(
+    var Eng.Router,
+    Router.Input.PointerButton(Core.MouseButton.Left, true, Bx, By, Rev, 3)
+  );
+  Router.Enqueue(
+    var Eng.Router,
+    Router.Input.PointerButton(Core.MouseButton.Left, false, Bx, By, Rev, 4)
+  );
+  while Eng.Router.Queue.Length() > 0 do
+    NowMs := NowMs + 16;
+    discard GuiSession.Step(var Eng, NowMs, None).Unwrap();
+  end while;
+
+  Assert.Equal(Some('editorB'), FocusedControlFromLayout(Eng.LastCompleted.Unwrap()));
+  const ReplayedStaleTarget: boolean := GuiSession.NotifyClipboard(
+    var Eng, cast 1 as uint64, true, 'stale-target-text'
+  );
+  Assert.IsFalse(ReplayedStaleTarget);
+  Assert.IsFalse(Eng.Router.Deferred.Active);
+  NowMs := NowMs + 16;
+  discard GuiSession.Step(var Eng, NowMs, None).Unwrap();
+  Assert.Equal('', Mvu.Model(Eng.Mvu).ValueA);
+  Assert.Equal('', Mvu.Model(Eng.Mvu).ValueB);
+
+  // Subcase 4b: focus editorA, defer on Gen 2, complete stale Gen 3 mismatch -> cancelled.
+  Router.Enqueue(var Eng.Router, Router.Input.PointerMove(Ax, Ay, Rev));
+  Router.Enqueue(
+    var Eng.Router,
+    Router.Input.PointerButton(Core.MouseButton.Left, true, Ax, Ay, Rev, 5)
+  );
+  Router.Enqueue(
+    var Eng.Router,
+    Router.Input.PointerButton(Core.MouseButton.Left, false, Ax, Ay, Rev, 6)
+  );
+  while Eng.Router.Queue.Length() > 0 do
+    NowMs := NowMs + 16;
+    discard GuiSession.Step(var Eng, NowMs, None).Unwrap();
+  end while;
+
+  Assert.Equal(Some('editorA'), FocusedControlFromLayout(Eng.LastCompleted.Unwrap()));
+  discard GuiSession.NotifyClipboard(var Eng, cast 2 as uint64, false, '');
+  Router.Enqueue(var Eng.Router, Router.Input.Key(Core.Key.V, true, PrimaryMod, false));
+  Router.Enqueue(var Eng.Router, Router.Input.Key(Core.Key.V, false, PrimaryMod, false));
+  while Eng.Router.Queue.Length() > 0 do
+    NowMs := NowMs + 16;
+    discard GuiSession.Step(var Eng, NowMs, None).Unwrap();
+  end while;
+
+  Assert.IsTrue(Eng.Router.Deferred.Active);
+  const ReplayedWrongGen: boolean := GuiSession.NotifyClipboard(
+    var Eng, cast 3 as uint64, true, 'wrong-gen-text'
+  );
+  Assert.IsFalse(ReplayedWrongGen);
+  Assert.IsFalse(Eng.Router.Deferred.Active);
+  Assert.Equal('', Mvu.Model(Eng.Mvu).ValueA);
+
+  // Subcase 4c: same target (editorA) and matching generation (Gen 4) -> exactly 1 insertion.
+  discard GuiSession.NotifyClipboard(var Eng, cast 4 as uint64, false, '');
+  Router.Enqueue(var Eng.Router, Router.Input.Key(Core.Key.V, true, PrimaryMod, false));
+  Router.Enqueue(var Eng.Router, Router.Input.Key(Core.Key.V, false, PrimaryMod, false));
+  while Eng.Router.Queue.Length() > 0 do
+    NowMs := NowMs + 16;
+    discard GuiSession.Step(var Eng, NowMs, None).Unwrap();
+  end while;
+
+  Assert.IsTrue(Eng.Router.Deferred.Active);
+  const ReplayedMatch: boolean := GuiSession.NotifyClipboard(
+    var Eng, cast 4 as uint64, true, 'fresh-paste'
+  );
+  Assert.IsTrue(ReplayedMatch);
+  Assert.IsFalse(Eng.Router.Deferred.Active);
+  while Eng.Router.Queue.Length() > 0 do
+    NowMs := NowMs + 16;
+    discard GuiSession.Step(var Eng, NowMs, None).Unwrap();
+  end while;
+
+  Assert.Equal('fresh-paste', Mvu.Model(Eng.Mvu).ValueA);
+  Assert.Equal(1, Mvu.Model(Eng.Mvu).EditACount);
+  Assert.Equal('', Mvu.Model(Eng.Mvu).ValueB);
+  Assert.IsTrue(C.Load(Eng.Bridge.Box.GetClipboardCount) > 0);
+
+  GuiSession.Close(var Eng);
+  return true;
+end function;
+
+function MakeSpyPresenter(Box: cpointer of PresentSpyBox): GuiSession.Presenter;
+  function SpyPresent(
+    DrawData: option of cpointer of Core.DrawData;
+    FrameNumber: int64;
+    Revision: uint64;
+    Scale: float32;
+    WidthPx: int32;
+    HeightPx: int32
+  ): GuiSession.PresentOutcome;
+  begin
+    discard DrawData;
+    discard Scale;
+    discard WidthPx;
+    discard HeightPx;
+    C.Store(Box.PresentCalls, C.Load(Box.PresentCalls) + 1);
+    C.Store(Box.LastFrameNumber, FrameNumber);
+    C.Store(Box.LastRevision, Revision);
+    if C.Load(Box.DeferNextPresent) then
+      C.Store(Box.DeferNextPresent, false);
+      return GuiSession.PresentOutcome.Deferred(Some(C.Load(Box.DeferRetryAtMs)));
+    end if;
+
+    return GuiSession.PresentOutcome.Presented(None);
+  end function;
+
+  function SpyRetry(FrameNumber: int64; Revision: uint64): GuiSession.PresentOutcome;
+  begin
+    C.Store(Box.RetryCalls, C.Load(Box.RetryCalls) + 1);
+    C.Store(Box.LastFrameNumber, FrameNumber);
+    C.Store(Box.LastRevision, Revision);
+    return GuiSession.PresentOutcome.Presented(None);
+  end function;
+
+begin
+  return GuiSession.Presenter(
+    Backend := 'spy-headless',
+    Renderer := Events.Renderer.Software,
+    RefreshHz := 60,
+    BlockingPresent := false,
+    Present := SpyPresent,
+    Retry := SpyRetry
+  );
+end function;
+
+// Phase 0 Scenario 5 through Session.Engine: deferred resize blocks stale release click,
+// HitTestCaption uses saved displayed caption snapshot, and RetryPresent publishes Rev 2 cleanly.
+public function RunScenario5DeferredResizePresentation(): boolean;
+ensures (Passed: boolean): Passed;
+begin
+  using const SpySlot: C.Block of PresentSpyBox := C.Allocate(1);
+  SpySlot.Store(0, PresentSpyBox());
+
+  const Settings: GuiSession.Config := GuiSession.Config(
+    Title := 'Scenario5',
+    Width := 800,
+    Height := 600,
+    Scale := 1.0,
+    CustomTitleBar := true,
+    ReducedMotion := true,
+    ContentPadding := None
+  );
+  var Eng: GuiSession.Engine of (ScenarioModel, ScenarioMsg, NoHost) := GuiSession.Open(
+    ScenarioModel(),
+    ScenarioUpdate,
+    ResponsiveTitleBarView,
+    IgnoreHost,
+    ScenarioSubscribeBasic,
+    Settings,
+    MakeSpyPresenter(SpySlot.Address())
+  ).Unwrap();
+
+  // Frame 1 (Rev 1, 800x600): presents wideBtn and 800px title bar cleanly.
+  var NowMs: uint64 := 1000;
+  const F1: GuiSession.FrameStep := GuiSession.Step(var Eng, NowMs, None).Unwrap();
+  Assert.IsTrue(F1.RanFrame and F1.Presented);
+  Assert.Equal(1, cast Eng.Router.Displayed.Revision as int64);
+  Assert.IsTrue(GuiSession.HitTestCaption(Eng, 500.0, 16.0) = Window.CaptionHit.Caption);
+  const WideBtn: Events.LaidOut := FindLaidOut(Eng.LastCompleted.Unwrap(), 'wideBtn').Unwrap();
+  const PressX: float32 := WideBtn.X + WideBtn.Width * 0.5;
+  const PressY: float32 := WideBtn.Y + WideBtn.Height * 0.5;
+
+  // Frame 2 (Rev 1): press wideBtn without releasing yet.
+  Router.Enqueue(var Eng.Router, Router.Input.PointerMove(PressX, PressY, cast 1 as uint64));
+  Router.Enqueue(
+    var Eng.Router,
+    Router.Input.PointerButton(Core.MouseButton.Left, true, PressX, PressY, cast 1 as uint64, 1)
+  );
+  NowMs := NowMs + 16;
+  const F2: GuiSession.FrameStep := GuiSession.Step(var Eng, NowMs, None).Unwrap();
+  Assert.Equal(0, F2.WidgetMessages);
+  Assert.IsTrue(Eng.Router.PointerPressed);
+  Assert.Equal(1, cast Eng.Router.PressedRevision as int64);
+
+  // Frame 3 (Rev 2, 320x600): resize switches to narrowBtn and shorter title bar, but Defer!
+  NowMs := NowMs + 16;
+  C.Store(SpySlot.Address().DeferNextPresent, true);
+  C.Store(SpySlot.Address().DeferRetryAtMs, NowMs + cast 16 as uint64);
+  const NarrowSurface: GuiSession.SurfaceState := Eng.Surface with
+    LogicalWidth := 320.0;
+    LogicalHeight := 600.0;
+    DrawableWidth := 320;
+    DrawableHeight := 600;
+    Revision := cast 2 as uint64;
+  end with;
+  GuiSession.UpdateSurface(var Eng, NarrowSurface);
+  const F3: GuiSession.FrameStep := GuiSession.Step(var Eng, NowMs, None).Unwrap();
+  Assert.IsTrue(F3.RanFrame and F3.Deferred and not F3.Presented);
+  Assert.IsTrue(Eng.PendingPresent);
+  Assert.Equal(2, cast Eng.Router.LayoutRevision as int64);
+  Assert.Equal(1, cast Eng.Router.Displayed.Revision as int64);
+
+  // While wideBtn is held (active drag), Displayed.Caption.Dragging suppresses caption hits.
+  Assert.IsTrue(Eng.Router.Displayed.Caption.Dragging <> 0);
+  Assert.IsTrue(GuiSession.HitTestCaption(Eng, 500.0, 16.0) = Window.CaptionHit.Client);
+
+  const FrameBeforeDeferredRelease: int64 := Eng.FrameNumber;
+  const PresentCallsBeforeRetry: int64 := C.Load(SpySlot.Address().PresentCalls);
+  const SetCursorBeforeRetry: int64 := C.Load(Eng.Bridge.Box.SetCursorCount);
+
+  // Pointer release arrives while Rev 2 is deferred: cancelled without clicking narrowBtn.
+  Router.Enqueue(
+    var Eng.Router,
+    Router.Input.PointerButton(Core.MouseButton.Left, false, PressX, PressY, cast 1 as uint64, 2)
+  );
+  NowMs := NowMs + 8;
+  const F4: GuiSession.FrameStep := GuiSession.Step(var Eng, NowMs, None).Unwrap();
+  Assert.IsFalse(F4.RanFrame);
+  Assert.IsTrue(F4.Deferred);
+  Assert.Equal(FrameBeforeDeferredRelease, Eng.FrameNumber);
+  Assert.IsFalse(Eng.Router.PointerPressed);
+  Assert.IsTrue(Eng.Router.GestureCancelled);
+  Assert.Equal(0, Mvu.Model(Eng.Mvu).Clicks.Length());
+
+  // RetryPresent publishes Rev 2 without replaying input, widget messages, or platform commands.
+  NowMs := NowMs + 8;
+  const RetryOutcome: GuiSession.PresentOutcome := GuiSession.RetryPresent(
+    var Eng, NowMs
+  ).Unwrap();
+  Assert.IsTrue(RetryOutcome is GuiSession.PresentOutcome.Presented(_));
+  Assert.IsFalse(Eng.PendingPresent);
+  Assert.Equal(2, cast Eng.Router.Displayed.Revision as int64);
+  Assert.Equal(FrameBeforeDeferredRelease, Eng.FrameNumber);
+  Assert.Equal(PresentCallsBeforeRetry, C.Load(SpySlot.Address().PresentCalls));
+  Assert.Equal(1, C.Load(SpySlot.Address().RetryCalls));
+  Assert.Equal(SetCursorBeforeRetry, C.Load(Eng.Bridge.Box.SetCursorCount));
+  Assert.Equal(0, Mvu.Model(Eng.Mvu).Clicks.Length());
+
+  // Subsequent frame releases CUI pointer off-screen cleanly with zero clicks on narrowBtn/wideBtn.
+  NowMs := NowMs + 16;
+  const F5: GuiSession.FrameStep := GuiSession.Step(var Eng, NowMs, None).Unwrap();
+  Assert.IsTrue(F5.RanFrame and F5.Presented);
+  Assert.Equal(0, F5.WidgetMessages);
+  Assert.IsFalse(Eng.Router.GestureCancelled);
+  Assert.Equal(0, Mvu.Model(Eng.Mvu).Clicks.Length());
+
+  // Part B: Without an active button drag, HitTestCaption uses the saved displayed caption snapshot
+  // while a resize presentation is deferred, then switches to the new layout only on RetryPresent.
+  NowMs := NowMs + 16;
+  const WideSurface: GuiSession.SurfaceState := Eng.Surface with
+    LogicalWidth := 800.0;
+    LogicalHeight := 600.0;
+    DrawableWidth := 800;
+    DrawableHeight := 600;
+    Revision := cast 3 as uint64;
+  end with;
+  GuiSession.UpdateSurface(var Eng, WideSurface);
+  const F6: GuiSession.FrameStep := GuiSession.Step(var Eng, NowMs, None).Unwrap();
+  Assert.IsTrue(F6.RanFrame and F6.Presented);
+  Assert.Equal(0, cast Eng.Router.Displayed.Caption.Dragging as int64);
+  Assert.IsTrue(Core.TitleBarHitTest(Eng.Ui, 500.0, 16.0) = Core.TitleBarHit.Caption);
+  Assert.IsTrue(GuiSession.HitTestCaption(Eng, 500.0, 16.0) = Window.CaptionHit.Caption);
+
+  NowMs := NowMs + 16;
+  C.Store(SpySlot.Address().DeferNextPresent, true);
+  C.Store(SpySlot.Address().DeferRetryAtMs, NowMs + cast 16 as uint64);
+  const NarrowAgain: GuiSession.SurfaceState := Eng.Surface with
+    LogicalWidth := 320.0;
+    LogicalHeight := 600.0;
+    DrawableWidth := 320;
+    DrawableHeight := 600;
+    Revision := cast 4 as uint64;
+  end with;
+  GuiSession.UpdateSurface(var Eng, NarrowAgain);
+  const F7: GuiSession.FrameStep := GuiSession.Step(var Eng, NowMs, None).Unwrap();
+  Assert.IsTrue(F7.RanFrame and F7.Deferred and not F7.Presented);
+  Assert.Equal(4, cast Eng.Router.LayoutRevision as int64);
+  Assert.Equal(3, cast Eng.Router.Displayed.Revision as int64);
+  Assert.IsTrue(Core.TitleBarHitTest(Eng.Ui, 500.0, 16.0) = Core.TitleBarHit.NoneHit);
+  Assert.IsTrue(GuiSession.HitTestCaption(Eng, 500.0, 16.0) = Window.CaptionHit.Caption);
+
+  NowMs := NowMs + 16;
+  const Retry2: GuiSession.PresentOutcome := GuiSession.RetryPresent(var Eng, NowMs).Unwrap();
+  Assert.IsTrue(Retry2 is GuiSession.PresentOutcome.Presented(_));
+  Assert.Equal(4, cast Eng.Router.Displayed.Revision as int64);
+  Assert.IsTrue(GuiSession.HitTestCaption(Eng, 500.0, 16.0) = Window.CaptionHit.Client);
+
+  GuiSession.Close(var Eng);
+  return true;
+end function;
+
+// Phase 0 Scenario 6 through Session.Engine: non-blocking animation paces at 16 ms (never 0 ms
+// spin) and settles to ComputeDeadline = None once animation stops without timers.
+public function RunScenario6AnimationPacingAndIdle(): boolean;
+ensures (Passed: boolean): Passed;
+  function IgnoreReply(Reply: Desktop.Reply): ScenarioMsg;
+  begin
+    discard Reply;
+    return ScenarioMsg.ShortcutS;
+  end function;
+
+begin
+  const Settings: GuiSession.Config := GuiSession.Config(
+    Title := 'Scenario6',
+    Width := 800,
+    Height := 600,
+    Scale := 1.0,
+    ReducedMotion := false,
+    ContentPadding := None
+  );
+  var Eng: GuiSession.Engine of (ScenarioModel, ScenarioMsg, NoHost) := GuiSession.Open(
+    ScenarioModel(Animating := true),
+    ScenarioUpdate,
+    AnimationView,
+    IgnoreHost,
+    ScenarioSubscribeBasic,
+    Settings,
+    GuiSession.RecordingPresenter()
+  ).Unwrap();
+
+  var NowMs: uint64 := 1000;
+  for Tick: int64 := 1 to 4 do
+    NowMs := NowMs + 16;
+    const Info: GuiSession.FrameStep := GuiSession.Step(var Eng, NowMs, None).Unwrap();
+    Assert.IsTrue(Info.RanFrame and Info.Presented);
+    Assert.IsTrue(Core.NeedsRedraw(Eng.Ui));
+    case Info.NextDeadline of
+      when Some(const Target: uint64):
+        Assert.Equal(cast (NowMs + 16) as int64, cast Target as int64);
+        Assert.IsTrue(Target > NowMs);
+      when None:
+        Assert.Fail('Expected bounded 60 Hz pacing deadline while animating.');
+    end case;
+  end for;
+
+  // Stop animation and let CUI settle into indefinite idle wait (ComputeDeadline = None).
+  Mvu.Dispatch(var Eng.Mvu, ScenarioMsg.ToggleAnim(false));
+  Eng.ModelDirty := true;
+  var ReachedIdle: boolean := false;
+  for Settle: int64 := 1 to 6 do
+    NowMs := NowMs + 16;
+    const Info: GuiSession.FrameStep := GuiSession.Step(var Eng, NowMs, None).Unwrap();
+    if (not Core.NeedsRedraw(Eng.Ui)) and (Core.NextWakeup(Eng.Ui) < 0.0)
+      and (Info.NextDeadline is None)
+    then
+      ReachedIdle := true;
+      break;
+    end if;
+  end for;
+
+  Assert.IsTrue(ReachedIdle);
+  Assert.IsTrue(GuiSession.ComputeDeadline(Eng, NowMs) is None);
+
+  // Pending WindowCommand must wake immediately even when idle or minimized.
+  const PendingCmd: Desktop.Command of ScenarioMsg := Desktop.Command(
+    Operation := Desktop.Request.ReadWindowState,
+    Complete := IgnoreReply
+  );
+  Eng.Selected := Events.Subscriptions(WindowCommand := Some(PendingCmd));
+  Assert.Equal(Some(NowMs), GuiSession.ComputeDeadline(Eng, NowMs));
+  Eng.Surface := Eng.Surface with
+    WindowState := Window.WindowState.Minimized;
+  end with;
+  Assert.Equal(Some(NowMs), GuiSession.ComputeDeadline(Eng, NowMs));
+
+  GuiSession.Close(var Eng);
+  return true;
+end function;
+
+// Run Test 1 (Headless vs Session parity) and all 6 Phase 0 contract scenarios through Session.Engine.
+public function RunAll(): int64;
+ensures (Count: int64): Count = 7;
+begin
+  Assert.IsTrue(RunParityHeadlessVsSession());
+  Assert.IsTrue(RunScenario1TabRouting());
+  Assert.IsTrue(RunScenario2OrderingLimitsAndUtf8());
+  Assert.IsTrue(RunScenario3DropClaiming());
+  Assert.IsTrue(RunScenario4DeferredPaste());
+  Assert.IsTrue(RunScenario5DeferredResizePresentation());
+  Assert.IsTrue(RunScenario6AnimationPacingAndIdle());
+  return 7;
+end function;
+
+end unit;
+

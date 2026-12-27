@@ -19,6 +19,7 @@ begin
     'Std.Game.Loop.Host.Turns',
     'Std.Game.Loop.Desktop.Platform',
     'Std.Game.Loop.Desktop.Sound',
+    'Std.Game.Loop.Desktop.Overlay',
     'Std.Game.Loop.Desktop.Presentation',
     'Std.Game.Scene2D.Placement',
     'Std.Game.Scene2D.Acoustics',

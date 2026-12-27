@@ -1,0 +1,214 @@
+// [Documentation](../../../../../../docs/pascal/std/ui/gui/host.md)
+
+unit Std.Ui.Gui.Host.KeyMap;
+
+uses Std.Ui.Gui.Desktop as Desktop;
+uses Std.Ui.Gui.Host.Core as Core;
+uses Std.Ui.Window as Window;
+
+// Map a Linux/Win32 evdev physical scan code from Std.Ui.Window to a CUI Key.
+// Return Core.Key.NoneKey for unmapped or modifier-only codes.
+public function KeyFromWindow(PhysicalCode: int32): Core.Key;
+begin
+  return case PhysicalCode of
+    when 1: Core.Key.Escape;
+    when 2: Core.Key.Digit1;
+    when 3: Core.Key.Digit2;
+    when 4: Core.Key.Digit3;
+    when 5: Core.Key.Digit4;
+    when 6: Core.Key.Digit5;
+    when 7: Core.Key.Digit6;
+    when 8: Core.Key.Digit7;
+    when 9: Core.Key.Digit8;
+    when 10: Core.Key.Digit9;
+    when 11: Core.Key.Digit0;
+    when 12: Core.Key.Minus;
+    when 13: Core.Key.Equal;
+    when 14: Core.Key.Backspace;
+    when 15: Core.Key.Tab;
+    when 16: Core.Key.Q;
+    when 17: Core.Key.W;
+    when 18: Core.Key.E;
+    when 19: Core.Key.R;
+    when 20: Core.Key.T;
+    when 21: Core.Key.Y;
+    when 22: Core.Key.U;
+    when 23: Core.Key.I;
+    when 24: Core.Key.O;
+    when 25: Core.Key.P;
+    when 26: Core.Key.LeftBracket;
+    when 27: Core.Key.RightBracket;
+    when 28: Core.Key.Enter;
+    when 30: Core.Key.A;
+    when 31: Core.Key.S;
+    when 32: Core.Key.D;
+    when 33: Core.Key.F;
+    when 34: Core.Key.G;
+    when 35: Core.Key.H;
+    when 36: Core.Key.J;
+    when 37: Core.Key.K;
+    when 38: Core.Key.L;
+    when 39: Core.Key.Semicolon;
+    when 40: Core.Key.Apostrophe;
+    when 41: Core.Key.Grave;
+    when 43: Core.Key.Backslash;
+    when 44: Core.Key.Z;
+    when 45: Core.Key.X;
+    when 46: Core.Key.C;
+    when 47: Core.Key.V;
+    when 48: Core.Key.B;
+    when 49: Core.Key.N;
+    when 50: Core.Key.M;
+    when 51: Core.Key.Comma;
+    when 52: Core.Key.Period;
+    when 53: Core.Key.Slash;
+    when 57: Core.Key.Space;
+    when 59: Core.Key.F1;
+    when 60: Core.Key.F2;
+    when 61: Core.Key.F3;
+    when 62: Core.Key.F4;
+    when 63: Core.Key.F5;
+    when 64: Core.Key.F6;
+    when 65: Core.Key.F7;
+    when 66: Core.Key.F8;
+    when 67: Core.Key.F9;
+    when 68: Core.Key.F10;
+    when 87: Core.Key.F11;
+    when 88: Core.Key.F12;
+    when 96: Core.Key.Enter;
+    when 102: Core.Key.Home;
+    when 103: Core.Key.Up;
+    when 104: Core.Key.PageUp;
+    when 105: Core.Key.Left;
+    when 106: Core.Key.Right;
+    when 107: Core.Key.End;
+    when 108: Core.Key.Down;
+    when 109: Core.Key.PageDown;
+    when 110: Core.Key.NoneKey;
+    when 111: Core.Key.Delete;
+    else Core.Key.NoneKey;
+  end case;
+end function;
+
+// Build a CUI modifier bitmask from Std.Ui.Window Shift, Control, Alt, and Super flags.
+public function ModifiersFromWindow(
+  Shift: boolean;
+  Control: boolean;
+  Alt: boolean;
+  Super: boolean
+): int32;
+ensures (Mods: int32): (Mods >= 0) and (Mods <= 15);
+begin
+  var Mods: int32 := Core.ModNone;
+  if Shift then
+    Mods := Mods + Core.ModShift;
+  end if;
+
+  if Control then
+    Mods := Mods + Core.ModControl;
+  end if;
+
+  if Alt then
+    Mods := Mods + Core.ModAlt;
+  end if;
+
+  if Super then
+    Mods := Mods + Core.ModSuper;
+  end if;
+
+  return Mods;
+end function;
+
+// Map a Std.Ui.Window pointer button number (1=primary, 2=middle, 3=secondary) to Core.MouseButton.
+// Return None for auxiliary buttons outside 1..3.
+public function ButtonFromWindow(Code: int32): option of Core.MouseButton;
+ensures (Mapped: option of Core.MouseButton): (Mapped is Some(_)) = ((Code >= 1) and (Code <= 3));
+begin
+  return case Code of
+    when 1: Some(Core.MouseButton.Left);
+    when 2: Some(Core.MouseButton.Middle);
+    when 3: Some(Core.MouseButton.Right);
+    else None;
+  end case;
+end function;
+
+// Convert a 120-unit Std.Ui.Window wheel Delta to CUI scroll lines (3.0 lines per notch).
+public function WheelLines(Delta: int32): float32;
+ensures (Lines: float32): (Delta <> 0) or (Lines = 0.0);
+begin
+  return cast Delta as float32 / 40.0;
+end function;
+
+// Map a CUI cursor Shape to the corresponding Std.Ui.Window.Cursor value.
+public function CursorToWindow(Shape: Core.Cursor): Window.Cursor;
+begin
+  return case Shape of
+    when Core.Cursor.Arrow, Core.Cursor.Count: Window.Cursor.Arrow;
+    when Core.Cursor.Hand: Window.Cursor.Hand;
+    when Core.Cursor.Text: Window.Cursor.Text;
+    when Core.Cursor.ResizeEw: Window.Cursor.ResizeHorizontal;
+    when Core.Cursor.ResizeNs: Window.Cursor.ResizeVertical;
+    when Core.Cursor.Move: Window.Cursor.Move;
+    when Core.Cursor.NotAllowed: Window.Cursor.NotAllowed;
+  end case;
+end function;
+
+// Map a CUI title-bar Hit classification to Std.Ui.Window.CaptionHit.
+public function CaptionToWindow(Hit: Core.TitleBarHit): Window.CaptionHit;
+begin
+  return case Hit of
+    when Core.TitleBarHit.NoneHit: Window.CaptionHit.Client;
+    when Core.TitleBarHit.Caption: Window.CaptionHit.Caption;
+    when Core.TitleBarHit.Maximize: Window.CaptionHit.Maximize;
+  end case;
+end function;
+
+// Map a Std.Ui.Window.WindowState to Std.Ui.Gui.Desktop.WindowState, accounting for the
+// swapped Minimized and Maximized numeric discriminants.
+public function WindowStateToDesktop(State: Window.WindowState): Desktop.WindowState;
+begin
+  return case State of
+    when Window.WindowState.Normal: Desktop.WindowState.Normal;
+    when Window.WindowState.Minimized: Desktop.WindowState.Minimized;
+    when Window.WindowState.Maximized: Desktop.WindowState.Maximized;
+    when Window.WindowState.Fullscreen: Desktop.WindowState.Fullscreen;
+  end case;
+end function;
+
+// Map an uppercase ASCII shortcut Letter ('A'..'Z') to its corresponding Core.Key, or None.
+public function ShortcutKey(Letter: char): option of Core.Key;
+ensures (Mapped: option of Core.Key): (Mapped is Some(_)) = ((Letter >= 'A') and (Letter <= 'Z'));
+begin
+  return case Letter of
+    when 'A': Some(Core.Key.A);
+    when 'B': Some(Core.Key.B);
+    when 'C': Some(Core.Key.C);
+    when 'D': Some(Core.Key.D);
+    when 'E': Some(Core.Key.E);
+    when 'F': Some(Core.Key.F);
+    when 'G': Some(Core.Key.G);
+    when 'H': Some(Core.Key.H);
+    when 'I': Some(Core.Key.I);
+    when 'J': Some(Core.Key.J);
+    when 'K': Some(Core.Key.K);
+    when 'L': Some(Core.Key.L);
+    when 'M': Some(Core.Key.M);
+    when 'N': Some(Core.Key.N);
+    when 'O': Some(Core.Key.O);
+    when 'P': Some(Core.Key.P);
+    when 'Q': Some(Core.Key.Q);
+    when 'R': Some(Core.Key.R);
+    when 'S': Some(Core.Key.S);
+    when 'T': Some(Core.Key.T);
+    when 'U': Some(Core.Key.U);
+    when 'V': Some(Core.Key.V);
+    when 'W': Some(Core.Key.W);
+    when 'X': Some(Core.Key.X);
+    when 'Y': Some(Core.Key.Y);
+    when 'Z': Some(Core.Key.Z);
+    else None;
+  end case;
+end function;
+
+end unit;
+

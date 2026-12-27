@@ -11,7 +11,6 @@ Use this index for open work and deferred decisions. The [handbook](../pascal/RE
 | [CUI pull request checklist](cui-checklist.md) | Check regressions and evidence for a proposed upstream fix |
 | [Dogfooding gaps](dogfooding-gaps.md) | Gaps found in FPAS applications and tests |
 | [GUI behavior tests](gui-behavior-tests.md) | Test the public GUI driver and isolated widget behavior |
-| [GUI window migration](gui-window/README.md) | Use Std.Ui.Window for desktop applications and games and remove the CUI app layer from the SDK |
 | [Muse Glimmer agent review](muse-glimmer.md) | Agent-friendly language, CLI, documentation and dependency proposals |
 | [NemoChonk-Nano-95B-A7B agent review](nemochonk-nano-95b-a7b.md) | Agent-friendly language, CLI and documentation proposals |
 | [Pure functions and referential transparency](pure-functions/README.md) | Check effects, prove when a call can be replaced by its value and verify the guarantees across units and native targets |

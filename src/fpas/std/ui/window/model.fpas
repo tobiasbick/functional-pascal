@@ -2,6 +2,7 @@
 
 unit Std.Ui.Window.Model;
 
+uses Std.Interop.C as C;
 uses Std.Ui.Window.Display as Display;
 
 // Desktop protocol selected when a window opens.
@@ -16,6 +17,117 @@ public type Backend = enum
   Wayland;
 end enum;
 
+// Confirmed desktop presentation state of a top-level window.
+@C.Enum
+public type WindowState = enum
+  // Restored decorated or custom-framed window.
+  Normal = 0;
+  // Iconified or hidden by the desktop.
+  Minimized = 1;
+  // Expanded to the monitor work area.
+  Maximized = 2;
+  // Occupying the full output area.
+  Fullscreen = 3;
+end enum;
+
+// Saved window geometry and state in desktop logical coordinates.
+public type Placement = record
+  // Restored horizontal origin in desktop units when Positioned is true.
+  public X: int32 := 0;
+  // Restored vertical origin in desktop units when Positioned is true.
+  public Y: int32 := 0;
+  // Restored client width in logical units.
+  public Width: int32 := 0;
+  // Restored client height in logical units.
+  public Height: int32 := 0;
+  // Confirmed desktop window state.
+  public State: WindowState := WindowState.Normal;
+  // True when X and Y reflect compositor-accessible coordinates.
+  public Positioned: boolean := false;
+end record;
+
+// Standard pointer cursor shapes supported by desktop adapters.
+@C.Enum
+public type Cursor = enum
+  // Standard selection arrow.
+  Arrow = 0;
+  // Interactive link or button pointer.
+  Hand = 1;
+  // Text editing I-beam.
+  Text = 2;
+  // Horizontal resize arrows.
+  ResizeHorizontal = 3;
+  // Vertical resize arrows.
+  ResizeVertical = 4;
+  // Four-way move or grab pointer.
+  Move = 5;
+  // Action forbidden indicator.
+  NotAllowed = 6;
+end enum;
+
+// Hit-test classification returned for custom title bar coordinates.
+@C.Enum
+public type CaptionHit = enum
+  // Interactive client content.
+  Client = 0;
+  // Draggable window caption region.
+  Caption = 1;
+  // System maximize or restore button region.
+  Maximize = 2;
+end enum;
+
+// Caret bounding rectangle in client logical points for input method positioning.
+public type CaretRect = record
+  // Horizontal offset from the client left edge in logical points.
+  public X: float32 := 0.0;
+  // Vertical offset from the client top edge in logical points.
+  public Y: float32 := 0.0;
+  // Caret width in logical points.
+  public Width: float32 := 0.0;
+  // Caret height in logical points.
+  public Height: float32 := 0.0;
+end record;
+
+// Native display protocol family for a borrowed handle.
+public type NativeDisplayKind = enum
+  // Win32 HWND handle.
+  Win32;
+  // XCB connection pointer (xcb_connection_t *).
+  Xcb;
+  // Wayland display pointer (wl_display *).
+  Wayland;
+end enum;
+
+// Result of presenting a software pixel buffer to a native window surface.
+public type PresentStatus = enum
+  // The surface accepted the pixel buffer.
+  Presented;
+  // Presentation was deferred while suspended or waiting for a compositor buffer release.
+  Deferred;
+  // The window geometry or revision changed and requires a fresh frame.
+  Rebuild;
+end enum;
+
+// Pixel-space damage rectangle for partial software presentation updates.
+public type DamageRect = record
+  // Left pixel coordinate within the drawable.
+  public X: int32 := 0;
+  // Top pixel coordinate within the drawable.
+  public Y: int32 := 0;
+  // Damaged width in pixels.
+  public Width: int32 := 0;
+  // Damaged height in pixels.
+  public Height: int32 := 0;
+end record;
+
+// Borrowed native desktop handle valid only while the owning window remains open.
+public type NativeDisplay = record
+  // Protocol family describing Handle.
+  public Kind: NativeDisplayKind;
+  // Borrowed native connection or window pointer, or None when unavailable.
+  public Handle: option of cpointer of C.Untyped := None;
+end record;
+
 // Requested client geometry and desktop protocol.
 public type Options = record
   // Initial title without embedded NUL.
@@ -26,6 +138,14 @@ public type Options = record
   public Height: int32 := 540;
   // Require this protocol or let the host select one.
   public Desktop: Backend := Backend.Automatic;
+  // Minimum client width in logical units, or zero for unconstrained.
+  public MinWidth: int32 := 0;
+  // Minimum client height in logical units, or zero for unconstrained.
+  public MinHeight: int32 := 0;
+  // Open initially in desktop fullscreen mode when supported.
+  public Fullscreen: boolean := false;
+  // Request a borderless caption area controlled by the host.
+  public CustomTitleBar: boolean := false;
 end record;
 
 // Failures that a window owner can handle.
@@ -46,6 +166,12 @@ public type WindowError = error
   Busy = 'A display change is pending';
   // The old display or window state could not be restored.
   RestoreFailed(Original: int64; Restore: int64) = 'Display restoration failed';
+  // The desktop does not support this operation.
+  Unsupported = 'The desktop does not support this operation';
+  // The desktop transfer timed out.
+  Timeout = 'The desktop transfer timed out';
+  // The desktop transfer exceeded the size limit.
+  LimitExceeded = 'The desktop transfer exceeded the size limit';
   // Operation failed with the platform status Code.
   Native(Operation: string; Code: int64) = 'Native window operation failed';
 end error;
@@ -80,13 +206,23 @@ public type Snapshot = record
   public Visible: boolean;
   // Geometry generation used when presenting.
   public Revision: uint64;
+  // Confirmed desktop presentation state.
+  public State: WindowState := WindowState.Normal;
+  // True when the user can resize the window interactively.
+  public Resizable: boolean := true;
+  // Monitor scale factor equal to Dpi / 96.0.
+  public Scale: float32 := 1.0;
 end record;
 
 // Return whether Settings can be sent to a desktop without truncation.
 public function Valid(Settings: Options): boolean;
 begin
   return not (#0 in Settings.Title) and (Settings.Width > 0) and (Settings.Width <= 32768)
-    and (Settings.Height > 0) and (Settings.Height <= 32768);
+    and (Settings.Height > 0) and (Settings.Height <= 32768) and (Settings.MinWidth >= 0)
+    and (Settings.MinWidth <= 32768) and (Settings.MinHeight >= 0)
+    and (Settings.MinHeight <= 32768)
+    and ((Settings.MinWidth = 0) or (Settings.Width >= Settings.MinWidth))
+    and ((Settings.MinHeight = 0) or (Settings.Height >= Settings.MinHeight));
 end function;
 
 end unit;

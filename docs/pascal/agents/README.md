@@ -97,7 +97,7 @@ See [examples by task](../examples/README.md) and [language limits](../../limits
 | Draw sprites and map pointer input to world pixels | [`fpas doc Std.Graphics`](../std/graphics.md) and the [pixel art example](../std/graphics/texture.md) |
 | Decode JPEG images without a device | [`fpas doc Std.Graphics.Jpeg`](../std/graphics/jpeg.md) |
 | Decode a PNG atlas and draw ordered sprites | [`fpas doc Std.Graphics.Png`](../std/graphics/png.md) and the [harbor example](../std/graphics/harbor.md) |
-| Select a desktop renderer or draw a shader image | [Window renderers](../std/ui/gui/renderers.md) and [OpenGL](../std/ui/gui/opengl.md) |
+| Select a desktop renderer | [Window renderers](../std/ui/gui/renderers.md) and [desktop host](../std/ui/gui/host.md) |
 | Render while waiting for input | [Share terminal output with one task](../std/console.md#render-while-waiting-for-input) |
 | Build and test a terminal application | [First terminal application](../std/ui/tui/first-app.md) and [terminal tests](../program-structure/cli/terminal-testing.md) |
 | Validate, transform, save, or process data | [Application patterns](patterns.md) |

@@ -1,0 +1,323 @@
+// [Documentation](../../../../../../docs/pascal/std/ui/window/windows.md)
+
+unit Std.Ui.Window.Windows.Software;
+
+#if target.os = 'windows'
+uses Std.Interop.C as C;
+uses Std.Ui.Window.Model as Model;
+uses Std.Ui.Window.Storage as Storage;
+
+library User
+  windows 'user32.dll';
+end library;
+
+library Gdi
+  windows 'gdi32.dll';
+end library;
+
+library Memory
+  windows 'ucrtbase.dll';
+end library;
+
+@C.Layout
+type BitmapInfoHeader = record
+  Size: uint32;
+  Width: int32;
+  Height: int32;
+  Planes: uint16;
+  BitCount: uint16;
+  Compression: uint32;
+  SizeImage: uint32;
+  XPelsPerMeter: int32;
+  YPelsPerMeter: int32;
+  ClrUsed: uint32;
+  ClrImportant: uint32;
+end record;
+
+@C.Layout
+type BitmapInfo = record
+  Header: BitmapInfoHeader;
+  Colors: uint32;
+end record;
+
+// Reusable Win32 GDI DIB section backing software pixel presentation for one window.
+@C.Layout
+public type State = record
+  // Memory device context selecting Bitmap.
+  public MemDc: uint64;
+  // Top-down 32-bit BGRA DIB section handle.
+  public Bitmap: uint64;
+  // Previous bitmap restored into MemDc before release.
+  public OldBitmap: uint64;
+  // Direct pointer to the DIB section pixels, or None when unallocated.
+  public Bits: option of cpointer of uint8;
+  // Allocated DIB width in pixels.
+  public Width: int32;
+  // Allocated DIB height in pixels.
+  public Height: int32;
+end record;
+
+function GetDc(Hwnd: uint64): uint64 external User name 'GetDC';
+
+function ReleaseDc(Hwnd: uint64; Dc: uint64): int32 external User name 'ReleaseDC';
+
+function CreateCompatibleDc(Dc: uint64): uint64 external Gdi name 'CreateCompatibleDC';
+
+function DeleteDc(Dc: uint64): int32 external Gdi name 'DeleteDC';
+
+function CreateDibSection(
+  Dc: uint64;
+  Info: cpointer of BitmapInfo;
+  Usage: uint32;
+  var Bits: option of cpointer of uint8;
+  Section: uint64;
+  Offset: uint32
+): uint64 external Gdi name 'CreateDIBSection';
+
+function SelectObject(Dc: uint64; Obj: uint64): uint64 external Gdi name 'SelectObject';
+
+function DeleteObject(Obj: uint64): int32 external Gdi name 'DeleteObject';
+
+function BitBlt(
+  DestDc: uint64;
+  DestX: int32;
+  DestY: int32;
+  Width: int32;
+  Height: int32;
+  SrcDc: uint64;
+  SrcX: int32;
+  SrcY: int32;
+  Rop: uint32
+): int32 external Gdi name 'BitBlt';
+
+function SetDibitsToDevice(
+  Dc: uint64;
+  DestX: int32;
+  DestY: int32;
+  Width: uint32;
+  Height: uint32;
+  SrcX: int32;
+  SrcY: int32;
+  StartScan: uint32;
+  ScanLines: uint32;
+  Bits: cpointer of uint8;
+  Info: cpointer of BitmapInfo;
+  ColorUse: uint32
+): int32 external Gdi name 'SetDIBitsToDevice';
+
+function GdiFlush(): int32 external Gdi name 'GdiFlush';
+
+function RawCopy(
+  Dest: cpointer of uint8;
+  Source: cpointer of uint8;
+  Bytes: uint64
+): cpointer of uint8 external Memory name 'memcpy';
+
+// Release the cached DIB section and memory device context in Box.
+public procedure Close(Data: Storage.View; Box: cpointer of State);
+begin
+  discard Data;
+  const MemDc: uint64 := C.Load(Box.MemDc);
+  const OldBitmap: uint64 := C.Load(Box.OldBitmap);
+  if (MemDc <> 0) and (OldBitmap <> 0) then
+    discard SelectObject(MemDc, OldBitmap);
+    C.Store(Box.OldBitmap, cast 0 as uint64);
+  end if;
+
+  const Bitmap: uint64 := C.Load(Box.Bitmap);
+  if Bitmap <> 0 then
+    discard DeleteObject(Bitmap);
+    C.Store(Box.Bitmap, cast 0 as uint64);
+  end if;
+
+  if MemDc <> 0 then
+    discard DeleteDc(MemDc);
+    C.Store(Box.MemDc, cast 0 as uint64);
+  end if;
+
+  C.Store(Box.Bits, None);
+  C.Store(Box.Width, cast 0 as int32);
+  C.Store(Box.Height, cast 0 as int32);
+end procedure;
+
+function EnsureDib(
+  Data: Storage.View;
+  Box: cpointer of State;
+  WindowDc: uint64;
+  Width: int32;
+  Height: int32
+): boolean;
+begin
+  if (C.Load(Box.MemDc) <> 0) and (C.Load(Box.Bits) is Some(_))
+    and (C.Load(Box.Width) = Width) and (C.Load(Box.Height) = Height)
+  then
+    return true;
+  end if;
+
+  Close(Data, Box);
+  const MemDc: uint64 := CreateCompatibleDc(WindowDc);
+  if MemDc = 0 then
+    return false;
+  end if;
+
+  using const Info: C.Block of BitmapInfo := C.Allocate(1);
+  Info.Store(
+    0,
+    BitmapInfo(
+      Header := BitmapInfoHeader(
+        Size := 40,
+        Width := Width,
+        Height := -Height,
+        Planes := 1,
+        BitCount := 32,
+        Compression := 0
+      )
+    )
+  );
+  var Bits: option of cpointer of uint8 := None;
+  const Bitmap: uint64 := CreateDibSection(MemDc, Info.Address(), 0, var Bits, 0, 0);
+  if (Bitmap = 0) or (Bits is None) then
+    if Bitmap <> 0 then
+      discard DeleteObject(Bitmap);
+    end if;
+
+    discard DeleteDc(MemDc);
+    return false;
+  end if;
+
+  const Old: uint64 := SelectObject(MemDc, Bitmap);
+  C.Store(Box.MemDc, MemDc);
+  C.Store(Box.Bitmap, Bitmap);
+  C.Store(Box.OldBitmap, Old);
+  C.Store(Box.Bits, Bits);
+  C.Store(Box.Width, Width);
+  C.Store(Box.Height, Height);
+  return true;
+end function;
+
+// Present premultiplied BGRA8888 Pixels to the Win32 client area of Data.
+// When Damage is supplied, copy and blit only the clamped damaged rectangle.
+public function Present(
+  Data: Storage.View;
+  Box: cpointer of State;
+  Pixels: cpointer of uint8;
+  Width: int32;
+  Height: int32;
+  Stride: int32;
+  Damage: option of Model.DamageRect
+): result of (Model.PresentStatus, Model.WindowError);
+begin
+  const Hwnd: uint64 := C.Load(Data.Id);
+  if Hwnd = 0 then
+    return Error(Model.WindowError.Closed);
+  end if;
+
+  const WindowDc: uint64 := GetDc(Hwnd);
+  if WindowDc = 0 then
+    return Error(Model.WindowError.Native('GetDC', 0));
+  end if;
+
+  const Reused: boolean := (C.Load(Box.Width) = Width) and (C.Load(Box.Height) = Height)
+    and (C.Load(Box.Bits) is Some(_));
+  var Dx: int32 := 0;
+  var Dy: int32 := 0;
+  var Dw: int32 := Width;
+  var Dh: int32 := Height;
+  if Reused and (Damage is Some(_)) then
+    const Rect: Model.DamageRect := Damage.Unwrap();
+    const X0: int32 := if Rect.X < 0 then
+      0
+    else
+      Rect.X
+    end if;
+    const Y0: int32 := if Rect.Y < 0 then
+      0
+    else
+      Rect.Y
+    end if;
+    const X1: int32 := if Rect.X + Rect.Width > Width then
+      Width
+    else
+      Rect.X + Rect.Width
+    end if;
+    const Y1: int32 := if Rect.Y + Rect.Height > Height then
+      Height
+    else
+      Rect.Y + Rect.Height
+    end if;
+    if (X1 <= X0) or (Y1 <= Y0) then
+      discard ReleaseDc(Hwnd, WindowDc);
+      return Ok(Model.PresentStatus.Presented);
+    end if;
+
+    Dx := X0;
+    Dy := Y0;
+    Dw := X1 - X0;
+    Dh := Y1 - Y0;
+  end if;
+
+  if EnsureDib(Data, Box, WindowDc, Width, Height) then
+    const DestBase: cpointer of uint8 := C.Load(Box.Bits).Unwrap();
+    const DestStride: int64 := (cast Width as int64) * 4;
+    const SrcStride: int64 := cast Stride as int64;
+    const CopyBytes: uint64 := cast ((cast Dw as int64) * 4) as uint64;
+    if (Dx = 0) and (Dw = Width) and (SrcStride = DestStride) then
+      const RowOffset: int64 := (cast Dy as int64) * DestStride;
+      discard RawCopy(
+        C.Offset(DestBase, RowOffset),
+        C.Offset(Pixels, RowOffset),
+        cast ((cast Dh as int64) * DestStride) as uint64
+      );
+    else
+      const ColBytes: int64 := (cast Dx as int64) * 4;
+      for Row: int64 := cast Dy as int64 to cast (Dy + Dh - 1) as int64 do
+        discard RawCopy(
+          C.Offset(DestBase, Row * DestStride + ColBytes),
+          C.Offset(Pixels, Row * SrcStride + ColBytes),
+          CopyBytes
+        );
+      end for;
+    end if;
+
+    discard BitBlt(WindowDc, Dx, Dy, Dw, Dh, C.Load(Box.MemDc), Dx, Dy, $00CC0020);
+    discard GdiFlush();
+    discard ReleaseDc(Hwnd, WindowDc);
+    return Ok(Model.PresentStatus.Presented);
+  end if;
+
+  using const Info: C.Block of BitmapInfo := C.Allocate(1);
+  Info.Store(
+    0,
+    BitmapInfo(
+      Header := BitmapInfoHeader(
+        Size := 40,
+        Width := Stride div 4,
+        Height := -Height,
+        Planes := 1,
+        BitCount := 32,
+        Compression := 0
+      )
+    )
+  );
+  discard SetDibitsToDevice(
+    WindowDc,
+    0,
+    0,
+    cast Width as uint32,
+    cast Height as uint32,
+    0,
+    0,
+    0,
+    cast Height as uint32,
+    Pixels,
+    Info.Address(),
+    0
+  );
+  discard ReleaseDc(Hwnd, WindowDc);
+  return Ok(Model.PresentStatus.Presented);
+end function;
+
+#endif
+
+end unit;
+

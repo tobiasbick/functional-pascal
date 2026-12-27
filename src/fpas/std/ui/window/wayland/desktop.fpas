@@ -9,9 +9,12 @@ uses Std.Ui.Window.Model as Model;
 uses Std.Ui.Window.Storage as Storage;
 uses Std.Ui.Window.Wayland.Client as Client;
 uses Std.Ui.Window.Wayland.Connection as Connection;
+uses Std.Ui.Window.Wayland.Data_Device as DataDevice;
 uses Std.Ui.Window.Wayland.Layout as Layout;
 uses Std.Ui.Window.Wayland.Listeners as Listeners;
 uses Std.Ui.Window.Wayland.Protocol as Protocol;
+uses Std.Ui.Window.Wayland.Services as Services;
+uses Std.Ui.Window.Wayland.Text as Text;
 
 library Native
   linux 'libwayland-client.so.0';
@@ -45,6 +48,7 @@ begin
   if not C.Available(Connect) or not Client.Available() then
     return Some(Model.WindowError.Unavailable);
   end if;
+
   const Display: uint64 := Connect(0);
   if Display = 0 then
     return Some(Model.WindowError.Unavailable);
@@ -93,7 +97,11 @@ begin
 
   const Compositor: uint64 := C.Load(W.Compositor);
   const Surface: uint64 := Client.Request(
-    Compositor, 0, Some(Protocol.Surface), Client.Version(Compositor), 0,
+    Compositor,
+    0,
+    Some(Protocol.Surface),
+    Client.Version(Compositor),
+    0,
     [Protocol.Argument(Object := 0)]
   );
   C.Store(Data.Id, Surface);
@@ -101,8 +109,13 @@ begin
   if C.Load(W.Failed) then
     return Some(Model.WindowError.Unavailable);
   end if;
+
   const Role: uint64 := Client.Request(
-    C.Load(W.Base), 2, Some(C.Element(W.Shell.Classes, 1)), 1, 0,
+    C.Load(W.Base),
+    2,
+    Some(C.Element(W.Shell.Classes, 1)),
+    1,
+    0,
     [Protocol.Argument(Object := 0), Protocol.Argument(Object := Surface)]
   );
   C.Store(W.Role, Role);
@@ -110,6 +123,7 @@ begin
   if C.Load(W.Failed) then
     return Some(Model.WindowError.Unavailable);
   end if;
+
   const Top: uint64 := Client.Request(
     Role,
     1,
@@ -124,6 +138,16 @@ begin
     return Some(Model.WindowError.Unavailable);
   end if;
 
+  const MinW: int32 := C.Load(Data.MinWidth);
+  const MinH: int32 := C.Load(Data.MinHeight);
+  if (MinW > 0) or (MinH > 0) then
+    Client.Send(Top, 8, [Protocol.Argument(Signed := MinW), Protocol.Argument(Signed := MinH)]);
+  end if;
+
+  if Settings.Fullscreen then
+    Client.Send(Top, 11, [Protocol.Argument(Object := 0)]);
+  end if;
+
   Client.Send(Surface, 6, []);
   return Connection.Await(Data, false, Deadline);
 end function;
@@ -135,8 +159,13 @@ begin
   if Display = 0 then
     return;
   end if;
+
   const W: cpointer of Layout.State := Data.Wayland;
-  if ErrorCode(Display) = 0 then
+  const Healthy: boolean := ErrorCode(Display) = 0;
+  DataDevice.Close(Data, Healthy);
+  Text.Cleanup(Data);
+  Services.Cleanup(Data, Healthy);
+  if Healthy then
     Client.Release(W.Top, 0);
     Client.Release(W.Role, 0);
     Client.Release(Data.Id, 0);
@@ -156,6 +185,7 @@ begin
     Client.Drop(Item.Proxy);
   end for;
 
+  Client.Drop(W.Shm);
   Client.Drop(W.Compositor);
   Client.Drop(W.Sync);
   Client.Drop(W.Registry);

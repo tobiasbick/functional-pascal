@@ -1,0 +1,468 @@
+// [Documentation](../../../../../../docs/pascal/std/ui/window/x11.md)
+
+unit Std.Ui.Window.X11.Text;
+
+#if target.os = 'linux'
+uses Std.Interop.C as C;
+uses Std.Process as Process;
+uses Std.Ui.Window.Events as Events;
+uses Std.Ui.Window.Storage as Storage;
+
+library Xkb
+  linux 'libxkbcommon.so.0';
+end library;
+
+library XkbX11
+  linux 'libxkbcommon-x11.so.0';
+end library;
+
+library XcbXkb
+  linux 'libxcb-xkb.so.1';
+end library;
+
+@C.Layout
+type Cookie = record
+  Sequence: uint32;
+end record;
+
+function SetupExtension(
+  Connection: uint64;
+  Major: uint16;
+  Minor: uint16;
+  Flags: int32;
+  MajorOut: option of cpointer of uint16;
+  MinorOut: option of cpointer of uint16;
+  var EventBaseOut: uint8;
+  ErrorOut: option of cpointer of uint8
+): int32 external XkbX11 name 'xkb_x11_setup_xkb_extension';
+
+function CoreKeyboardDevice(
+  Connection: uint64
+): int32 external XkbX11 name 'xkb_x11_get_core_keyboard_device_id';
+
+function KeymapFromDevice(
+  Context: cpointer of C.Untyped;
+  Connection: uint64;
+  DeviceId: int32;
+  Flags: int32
+): option of cpointer of C.Untyped external XkbX11 name 'xkb_x11_keymap_new_from_device';
+
+function StateFromDevice(
+  Keymap: cpointer of C.Untyped;
+  Connection: uint64;
+  DeviceId: int32
+): option of cpointer of C.Untyped external XkbX11 name 'xkb_x11_state_new_from_device';
+
+function ContextNew(
+  Flags: int32
+): option of cpointer of C.Untyped external Xkb name 'xkb_context_new';
+
+procedure ContextUnref(Context: cpointer of C.Untyped) external Xkb name 'xkb_context_unref';
+
+procedure KeymapUnref(Keymap: cpointer of C.Untyped) external Xkb name 'xkb_keymap_unref';
+
+procedure StateUnref(State: cpointer of C.Untyped) external Xkb name 'xkb_state_unref';
+
+function StateUpdateMask(
+  State: cpointer of C.Untyped;
+  DepressedMods: uint32;
+  LatchedMods: uint32;
+  LockedMods: uint32;
+  DepressedLayout: uint32;
+  LatchedLayout: uint32;
+  LockedLayout: uint32
+): uint32 external Xkb name 'xkb_state_update_mask';
+
+function KeyGetOneSym(
+  State: cpointer of C.Untyped;
+  Key: uint32
+): uint32 external Xkb name 'xkb_state_key_get_one_sym';
+
+function KeyGetUtf8(
+  State: cpointer of C.Untyped;
+  Key: uint32;
+  Buffer: cpointer of C.Char;
+  Size: C.Size
+): int32 external Xkb name 'xkb_state_key_get_utf8';
+
+function ComposeTableNew(
+  Context: cpointer of C.Untyped;
+  Locale: string;
+  Flags: int32
+): option of cpointer of C.Untyped external Xkb name 'xkb_compose_table_new_from_locale';
+
+procedure ComposeTableUnref(
+  Table: cpointer of C.Untyped
+) external Xkb name 'xkb_compose_table_unref';
+
+function ComposeStateNew(
+  Table: cpointer of C.Untyped;
+  Flags: int32
+): option of cpointer of C.Untyped external Xkb name 'xkb_compose_state_new';
+
+procedure ComposeStateUnref(
+  State: cpointer of C.Untyped
+) external Xkb name 'xkb_compose_state_unref';
+
+function ComposeFeed(
+  State: cpointer of C.Untyped;
+  Symbol: uint32
+): int32 external Xkb name 'xkb_compose_state_feed';
+
+function ComposeGetStatus(
+  State: cpointer of C.Untyped
+): int32 external Xkb name 'xkb_compose_state_get_status';
+
+function ComposeGetUtf8(
+  State: cpointer of C.Untyped;
+  Buffer: cpointer of C.Char;
+  Size: C.Size
+): int32 external Xkb name 'xkb_compose_state_get_utf8';
+
+procedure ComposeReset(State: cpointer of C.Untyped) external Xkb name 'xkb_compose_state_reset';
+
+function SelectEvents(
+  Connection: uint64;
+  DeviceSpec: uint16;
+  AffectWhich: uint16;
+  Clear: uint16;
+  SelectAll: uint16;
+  AffectMap: uint16;
+  Map: uint16;
+  Details: option of cpointer of C.Untyped
+): Cookie external XcbXkb name 'xcb_xkb_select_events';
+
+function DetectLocale(): string;
+begin
+  case Process.Environment('LC_ALL') of
+    when Ok(const Value: string):
+      if Value <> '' then
+        return Value;
+      end if;
+    when Error(_):
+      null;
+  end case;
+
+  case Process.Environment('LC_CTYPE') of
+    when Ok(const Value: string):
+      if Value <> '' then
+        return Value;
+      end if;
+    when Error(_):
+      null;
+  end case;
+
+  case Process.Environment('LANG') of
+    when Ok(const Value: string):
+      if Value <> '' then
+        return Value;
+      end if;
+    when Error(_):
+      null;
+  end case;
+
+  return 'C.UTF-8';
+end function;
+
+function ReadKeyText(State: cpointer of C.Untyped; Keycode: uint32): string;
+begin
+  using const Small: C.Block of C.Char := C.Allocate(64);
+  const Length: int32 := KeyGetUtf8(State, Keycode, Small.Address(), C.ToSize(64));
+  if Length <= 0 then
+    return '';
+  end if;
+
+  if Length < 64 then
+    return C.CopyTextBytes(Small.Address(), cast Length as int64);
+  end if;
+
+  const Needed: int64 := cast Length as int64;
+  using const Large: C.Block of C.Char := C.Allocate(Needed + 1);
+  const Actual: int32 := KeyGetUtf8(State, Keycode, Large.Address(), C.ToSize(Needed + 1));
+  if Actual <= 0 then
+    return '';
+  end if;
+
+  const CopyLen: int64 := if (cast Actual as int64) <= Needed then
+    cast Actual as int64
+  else
+    Needed
+  end if;
+  return C.CopyTextBytes(Large.Address(), CopyLen);
+end function;
+
+function ReadComposeText(Compose: cpointer of C.Untyped): string;
+begin
+  using const Small: C.Block of C.Char := C.Allocate(64);
+  const Length: int32 := ComposeGetUtf8(Compose, Small.Address(), C.ToSize(64));
+  if Length <= 0 then
+    return '';
+  end if;
+
+  if Length < 64 then
+    return C.CopyTextBytes(Small.Address(), cast Length as int64);
+  end if;
+
+  const Needed: int64 := cast Length as int64;
+  using const Large: C.Block of C.Char := C.Allocate(Needed + 1);
+  const Actual: int32 := ComposeGetUtf8(Compose, Large.Address(), C.ToSize(Needed + 1));
+  if Actual <= 0 then
+    return '';
+  end if;
+
+  const CopyLen: int64 := if (cast Actual as int64) <= Needed then
+    cast Actual as int64
+  else
+    Needed
+  end if;
+  return C.CopyTextBytes(Large.Address(), CopyLen);
+end function;
+
+// Initialize xkbcommon-x11 keymap, keyboard state, compose state, and XKB event selection on Data.
+// Degrade cleanly without failing when optional XKB libraries or the XKB extension are absent.
+public procedure Open(Data: Storage.View);
+begin
+  C.Store(Data.X.XkbEventBase, cast 0 as uint8);
+  C.Store(Data.X.XkbDeviceId, cast -1 as int32);
+  if not C.Available(SetupExtension) or not C.Available(CoreKeyboardDevice)
+    or not C.Available(KeymapFromDevice) or not C.Available(StateFromDevice)
+    or not C.Available(ContextNew) or not C.Available(SelectEvents)
+  then
+    return;
+  end if;
+
+  const Connection: uint64 := C.Load(Data.Instance);
+  var EventBase: uint8 := 0;
+  if SetupExtension(Connection, 1, 0, 0, None, None, var EventBase, None) = 0 then
+    return;
+  end if;
+
+  const DeviceId: int32 := CoreKeyboardDevice(Connection);
+  if (DeviceId < 0) or (DeviceId > 65535) then
+    return;
+  end if;
+
+  const ContextFound: option of cpointer of C.Untyped := ContextNew(0);
+  if ContextFound is None then
+    return;
+  end if;
+
+  const Context: cpointer of C.Untyped := ContextFound.Unwrap();
+  const KeymapFound: option of cpointer of C.Untyped := KeymapFromDevice(
+    Context,
+    Connection,
+    DeviceId,
+    0
+  );
+  if KeymapFound is None then
+    ContextUnref(Context);
+    return;
+  end if;
+
+  const Keymap: cpointer of C.Untyped := KeymapFound.Unwrap();
+  const StateFound: option of cpointer of C.Untyped := StateFromDevice(
+    Keymap,
+    Connection,
+    DeviceId
+  );
+  if StateFound is None then
+    KeymapUnref(Keymap);
+    ContextUnref(Context);
+    return;
+  end if;
+
+  C.Store(Data.X.XkbEventBase, EventBase);
+  C.Store(Data.X.XkbDeviceId, DeviceId);
+  C.Store(Data.X.XkbContext, Some(Context));
+  C.Store(Data.X.XkbKeymap, Some(Keymap));
+  C.Store(Data.X.XkbState, StateFound);
+  discard SelectEvents(Connection, cast DeviceId as uint16, $07, 0, $07, $ff, $ff, None);
+
+  if C.Available(ComposeTableNew) and C.Available(ComposeStateNew) then
+    const Locale: string := DetectLocale();
+    var TableFound: option of cpointer of C.Untyped := ComposeTableNew(Context, Locale, 0);
+    if (TableFound is None) and (Locale <> 'C.UTF-8') then
+      TableFound := ComposeTableNew(Context, 'C.UTF-8', 0);
+    end if;
+
+    if TableFound is Some(_) then
+      const Table: cpointer of C.Untyped := TableFound.Unwrap();
+      const ComposeFound: option of cpointer of C.Untyped := ComposeStateNew(Table, 0);
+      if ComposeFound is Some(_) then
+        C.Store(Data.X.XkbComposeTable, TableFound);
+        C.Store(Data.X.XkbComposeState, ComposeFound);
+      else
+        ComposeTableUnref(Table);
+      end if;
+    end if;
+  end if;
+end procedure;
+
+// Release all xkbcommon and compose handles stored in Data.
+public procedure Close(Data: Storage.View);
+begin
+  const ComposeState: option of cpointer of C.Untyped := C.Load(Data.X.XkbComposeState);
+  if ComposeState is Some(_) then
+    ComposeStateUnref(ComposeState.Unwrap());
+    C.Store(Data.X.XkbComposeState, None);
+  end if;
+
+  const ComposeTable: option of cpointer of C.Untyped := C.Load(Data.X.XkbComposeTable);
+  if ComposeTable is Some(_) then
+    ComposeTableUnref(ComposeTable.Unwrap());
+    C.Store(Data.X.XkbComposeTable, None);
+  end if;
+
+  const State: option of cpointer of C.Untyped := C.Load(Data.X.XkbState);
+  if State is Some(_) then
+    StateUnref(State.Unwrap());
+    C.Store(Data.X.XkbState, None);
+  end if;
+
+  const Keymap: option of cpointer of C.Untyped := C.Load(Data.X.XkbKeymap);
+  if Keymap is Some(_) then
+    KeymapUnref(Keymap.Unwrap());
+    C.Store(Data.X.XkbKeymap, None);
+  end if;
+
+  const Context: option of cpointer of C.Untyped := C.Load(Data.X.XkbContext);
+  if Context is Some(_) then
+    ContextUnref(Context.Unwrap());
+    C.Store(Data.X.XkbContext, None);
+  end if;
+
+  C.Store(Data.X.XkbEventBase, cast 0 as uint8);
+  C.Store(Data.X.XkbDeviceId, cast -1 as int32);
+end procedure;
+
+// Rebuild the active XKB keymap and state for Data after NewKeyboardNotify or MapNotify.
+public procedure ReloadKeymap(Data: Storage.View; DeviceId: uint8);
+begin
+  const TargetId: int32 := C.Load(Data.X.XkbDeviceId);
+  const ContextFound: option of cpointer of C.Untyped := C.Load(Data.X.XkbContext);
+  if (ContextFound is None) or (TargetId < 0) or (cast DeviceId as int32 <> TargetId) then
+    return;
+  end if;
+
+  const Connection: uint64 := C.Load(Data.Instance);
+  const KeymapFound: option of cpointer of C.Untyped := KeymapFromDevice(
+    ContextFound.Unwrap(),
+    Connection,
+    TargetId,
+    0
+  );
+  if KeymapFound is None then
+    return;
+  end if;
+
+  const NextKeymap: cpointer of C.Untyped := KeymapFound.Unwrap();
+  const StateFound: option of cpointer of C.Untyped := StateFromDevice(
+    NextKeymap,
+    Connection,
+    TargetId
+  );
+  if StateFound is None then
+    KeymapUnref(NextKeymap);
+    return;
+  end if;
+
+  const OldState: option of cpointer of C.Untyped := C.Load(Data.X.XkbState);
+  if OldState is Some(_) then
+    StateUnref(OldState.Unwrap());
+  end if;
+
+  const OldKeymap: option of cpointer of C.Untyped := C.Load(Data.X.XkbKeymap);
+  if OldKeymap is Some(_) then
+    KeymapUnref(OldKeymap.Unwrap());
+  end if;
+
+  C.Store(Data.X.XkbKeymap, Some(NextKeymap));
+  C.Store(Data.X.XkbState, StateFound);
+end procedure;
+
+// Update active XKB modifier and layout masks on Data from an XCB XKB StateNotify event.
+public procedure UpdateState(
+  Data: Storage.View;
+  DeviceId: uint8;
+  BaseMods: uint8;
+  LatchedMods: uint8;
+  LockedMods: uint8;
+  BaseGroup: int16;
+  LatchedGroup: int16;
+  LockedGroup: uint8
+);
+begin
+  const TargetId: int32 := C.Load(Data.X.XkbDeviceId);
+  const StateFound: option of cpointer of C.Untyped := C.Load(Data.X.XkbState);
+  if (StateFound is None) or (TargetId < 0) or (cast DeviceId as int32 <> TargetId) then
+    return;
+  end if;
+
+  const DepressedLayout: uint32 := if BaseGroup >= 0 then
+    cast BaseGroup as uint32
+  else
+    cast 0 as uint32
+  end if;
+  const LatchedLayout: uint32 := if LatchedGroup >= 0 then
+    cast LatchedGroup as uint32
+  else
+    cast 0 as uint32
+  end if;
+  discard StateUpdateMask(
+    StateFound.Unwrap(),
+    cast BaseMods as uint32,
+    cast LatchedMods as uint32,
+    cast LockedMods as uint32,
+    DepressedLayout,
+    LatchedLayout,
+    cast LockedGroup as uint32
+  );
+end procedure;
+
+// Cancel any in-progress dead-key or compose sequence on Data (for example on focus loss).
+public procedure ResetCompose(Data: Storage.View);
+begin
+  const ComposeFound: option of cpointer of C.Untyped := C.Load(Data.X.XkbComposeState);
+  if ComposeFound is Some(_) then
+    ComposeReset(ComposeFound.Unwrap());
+  end if;
+end procedure;
+
+// Resolve Keycode and ModState on Data to filtered committed UTF-8 text, or empty when none.
+public function Resolve(Data: Storage.View; Keycode: uint32; ModState: uint16): string;
+begin
+  if (ModState and 76) <> 0 then
+    return '';
+  end if;
+
+  const StateFound: option of cpointer of C.Untyped := C.Load(Data.X.XkbState);
+  if StateFound is None then
+    return '';
+  end if;
+
+  const State: cpointer of C.Untyped := StateFound.Unwrap();
+  const ComposeFound: option of cpointer of C.Untyped := C.Load(Data.X.XkbComposeState);
+  if ComposeFound is Some(_) then
+    const Compose: cpointer of C.Untyped := ComposeFound.Unwrap();
+    const Symbol: uint32 := KeyGetOneSym(State, Keycode);
+    discard ComposeFeed(Compose, Symbol);
+    const Status: int32 := ComposeGetStatus(Compose);
+    if Status = 1 then
+      return '';
+    elsif Status = 2 then
+      const Composed: string := ReadComposeText(Compose);
+      ComposeReset(Compose);
+      return Events.FilterText(Composed);
+    elsif Status = 3 then
+      ComposeReset(Compose);
+      return '';
+    end if;
+  end if;
+
+  return Events.FilterText(ReadKeyText(State, Keycode));
+end function;
+
+#endif
+
+end unit;
+

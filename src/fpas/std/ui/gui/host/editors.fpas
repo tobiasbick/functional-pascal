@@ -4,6 +4,7 @@ unit Std.Ui.Gui.Host.Editors;
 
 uses Std.Collections.LinkedHashMap as Map;
 uses Std.Interop.C as C;
+uses Std.Ui.Gui.Host.Core as Core;
 uses Std.Ui.Gui.Host.Cui as Raw;
 
 library Memory
@@ -181,6 +182,25 @@ begin
       return Some(Buffer(Address := Address, Capacity := Capacity, Seen := 0));
   end case;
 end function;
+
+// Destroy all retained user image and profile photo textures on Ui before CUI teardown.
+public procedure ReleaseTextures(Ui: Core.Context; var Buffers: Table);
+begin
+  for Item: Map.Entry of (string, Texture) in Map.Entries(Buffers.Images) do
+    if Item.Value.Handle <> 0 then
+      Core.ImageDestroy(Ui, Item.Value.Handle);
+    end if;
+  end for;
+
+  for Item: Map.Entry of (string, uint64) in Map.Entries(Buffers.Photos) do
+    if Item.Value <> 0 then
+      Core.ImageDestroy(Ui, Item.Value);
+    end if;
+  end for;
+
+  Buffers.Images := Map.Empty(Map.HashText);
+  Buffers.Photos := Map.Empty(Map.HashText);
+end procedure;
 
 // Release buffers for controls absent in Frame. Frame zero releases the full table.
 public procedure Sweep(var Buffers: Table; Frame: int64);

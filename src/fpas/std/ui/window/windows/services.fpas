@@ -1,0 +1,273 @@
+// [Documentation](../../../../../../docs/pascal/std/ui/window/windows.md)
+
+unit Std.Ui.Window.Windows.Services;
+
+#if target.os = 'windows'
+uses Std.Interop.C as C;
+uses Std.Ui.Window.Display as Display;
+uses Std.Ui.Window.Events as Events;
+uses Std.Ui.Window.Model as Model;
+uses Std.Ui.Window.Storage as Storage;
+uses Std.Ui.Window.Windows.Input as Input;
+uses Std.Ui.Window.Windows.Layout as Layout;
+uses Std.Ui.Window.Windows.Messages as Messages;
+uses Std.Ui.Window.Windows.Modes as Modes;
+uses Std.Ui.Window.Windows.Text as Text;
+
+library User
+  windows 'user32.dll';
+end library;
+
+@C.Layout
+type HandleBits = union
+  Raw: uint64;
+  Pointer: cpointer of C.Untyped;
+end union;
+
+function ShowWindow(Id: uint64; Command: int32): int32 external User name 'ShowWindow';
+
+@C.SaveError
+function SetWindowPos(
+  Id: uint64;
+  After: uint64;
+  X: int32;
+  Y: int32;
+  Width: int32;
+  Height: int32;
+  Flags: uint32
+): int32 external User name 'SetWindowPos';
+
+@C.SaveError
+function GetWindowPlacement(
+  Id: uint64;
+  Placement: cpointer of Layout.Placement
+): int32 external User name 'GetWindowPlacement';
+
+function WindowStyle(Id: uint64; Index: int32): int64 external User name 'GetWindowLongPtrW';
+
+function WindowDpi(Id: uint64): uint32 external User name 'GetDpiForWindow';
+
+function AdjustRect(
+  var Area: Layout.Rect;
+  Style: uint32;
+  Menu: int32;
+  Extra: uint32;
+  Dpi: uint32
+): int32 external User name 'AdjustWindowRectExForDpi';
+
+function ReleaseCapture(): int32 external User name 'ReleaseCapture';
+
+function SendMessageW(
+  Id: uint64;
+  Message: uint32;
+  Key: uint64;
+  Param: int64
+): int64 external User name 'SendMessageW';
+
+function PointerFromUint64(Raw: uint64): option of cpointer of C.Untyped;
+begin
+  if Raw = 0 then
+    return None;
+  end if;
+
+  return Some(HandleBits(Raw := Raw).Pointer);
+end function;
+
+// Minimize the Win32 window in Data.
+public function Minimize(Data: Storage.View): result of (boolean, Model.WindowError);
+ensures (Outcome: result of (boolean, Model.WindowError)): not (Outcome is Ok(false));
+begin
+  discard ShowWindow(C.Load(Data.Id), 6);
+  return Ok(true);
+end function;
+
+// Maximize the Win32 window in Data.
+public function Maximize(Data: Storage.View): result of (boolean, Model.WindowError);
+ensures (Outcome: result of (boolean, Model.WindowError)): not (Outcome is Ok(false));
+begin
+  if C.Load(Data.Saved.Captured) or (C.Load(Data.Screens.Mode) <> Display.Mode.Windowed) then
+    const Status: int64 := Modes.Restore(Data);
+    if Status <> 0 then
+      return Error(Model.WindowError.RestoreFailed(0, Status));
+    end if;
+  end if;
+
+  discard ShowWindow(C.Load(Data.Id), 3);
+  return Ok(true);
+end function;
+
+// Restore the Win32 window in Data from minimized, maximized, or fullscreen state.
+public function Restore(Data: Storage.View): result of (boolean, Model.WindowError);
+ensures (Outcome: result of (boolean, Model.WindowError)): not (Outcome is Ok(false));
+begin
+  if C.Load(Data.Saved.Captured) or (C.Load(Data.Screens.Mode) <> Display.Mode.Windowed) then
+    const Status: int64 := Modes.Restore(Data);
+    if Status <> 0 then
+      return Error(Model.WindowError.RestoreFailed(0, Status));
+    end if;
+
+    C.Store(Data.Screens.Pending, false);
+    C.Store(Data.Screens.Completed, false);
+
+    if C.Load(Data.WindowState) <> Model.WindowState.Normal then
+      C.Store(Data.WindowState, Model.WindowState.Normal);
+      Storage.Push(
+        Data,
+        Events.Event(Kind := Events.Kind.State, State := Model.WindowState.Normal)
+      );
+    end if;
+
+    Storage.Redraw(Data);
+    return Ok(true);
+  end if;
+
+  discard ShowWindow(C.Load(Data.Id), 9);
+  return Ok(true);
+end function;
+
+// Move the Win32 window in Data to desktop coordinates (X, Y).
+public function SetPosition(
+  Data: Storage.View;
+  X: int32;
+  Y: int32
+): result of (boolean, Model.WindowError);
+ensures (Outcome: result of (boolean, Model.WindowError)): not (Outcome is Ok(false));
+begin
+  if SetWindowPos(C.Load(Data.Id), 0, X, Y, 0, 0, $15) = 0 then
+    return Error(Model.WindowError.Native('SetWindowPos', cast C.LastError() as int64));
+  end if;
+
+  return Ok(true);
+end function;
+
+// Resize the client area of the Win32 window in Data to (Width, Height) logical points.
+public function SetSize(
+  Data: Storage.View;
+  Width: int32;
+  Height: int32
+): result of (boolean, Model.WindowError);
+ensures (Outcome: result of (boolean, Model.WindowError)): not (Outcome is Ok(false));
+begin
+  if (Width <= 0) or (Height <= 0) or (Width > 32768) or (Height > 32768) then
+    return Error(Model.WindowError.InvalidOptions);
+  end if;
+
+  const Id: uint64 := C.Load(Data.Id);
+  const RawDpi: uint32 := WindowDpi(Id);
+  const Dpi: uint32 := if RawDpi > 0 then
+    RawDpi
+  else
+    96
+  end if;
+  const ClientW: int32 := cast ((cast Width as int64 * cast Dpi as int64 + 48) div 96) as int32;
+  const ClientH: int32 := cast ((cast Height as int64 * cast Dpi as int64 + 48) div 96) as int32;
+  var Frame: Layout.Rect := Layout.Rect(Left := 0, Top := 0, Right := ClientW, Bottom := ClientH);
+  if not C.Load(Data.CustomTitleBar) then
+    const Style: uint32 := cast (WindowStyle(Id, -16) and $ffffffff) as uint32;
+    const Extra: uint32 := cast (WindowStyle(Id, -20) and $ffffffff) as uint32;
+    discard AdjustRect(var Frame, Style, 0, Extra, Dpi);
+  end if;
+
+  const OuterW: int32 := Frame.Right - Frame.Left;
+  const OuterH: int32 := Frame.Bottom - Frame.Top;
+  if SetWindowPos(Id, 0, 0, 0, OuterW, OuterH, $16) = 0 then
+    return Error(Model.WindowError.Native('SetWindowPos', cast C.LastError() as int64));
+  end if;
+
+  Messages.Refresh(Data, Id);
+  Storage.Redraw(Data);
+  return Ok(true);
+end function;
+
+// Read the saved Win32 placement and current desktop state for Data.
+public function PlacementOf(Data: Storage.View): result of (Model.Placement, Model.WindowError);
+ensures (Outcome: result of (Model.Placement, Model.WindowError)): not Outcome.IsOk()
+  or ((Outcome.Unwrap().Width >= 0) and (Outcome.Unwrap().Height >= 0));
+begin
+  using const Block: C.Block of Layout.Placement := C.Allocate(1);
+  const Target: cpointer of Layout.Placement := Block.Address();
+  C.Store(Target.Size, cast 44 as uint32);
+  if GetWindowPlacement(C.Load(Data.Id), Target) = 0 then
+    return Error(Model.WindowError.Native('GetWindowPlacement', cast C.LastError() as int64));
+  end if;
+
+  const Normal: Layout.Rect := if C.Load(Data.Saved.Captured) then
+    C.Load(Data.Saved.Placement.Normal)
+  else
+    C.Load(Target.Normal)
+  end if;
+  const Width: int32 := if Normal.Right > Normal.Left then
+    Normal.Right - Normal.Left
+  else
+    0
+  end if;
+  const Height: int32 := if Normal.Bottom > Normal.Top then
+    Normal.Bottom - Normal.Top
+  else
+    0
+  end if;
+  return Ok(
+    Model.Placement(
+      X := Normal.Left,
+      Y := Normal.Top,
+      Width := Width,
+      Height := Height,
+      State := C.Load(Data.WindowState),
+      Positioned := true
+    )
+  );
+end function;
+
+// Apply cursor Shape to the Win32 window in Data.
+public function SetCursor(
+  Data: Storage.View;
+  Shape: Model.Cursor
+): result of (boolean, Model.WindowError);
+ensures (Outcome: result of (boolean, Model.WindowError)): not (Outcome is Ok(false));
+begin
+  C.Store(Data.Cursor, Shape);
+  Input.ApplyCursor(Shape);
+  return Ok(true);
+end function;
+
+// Update the Win32 IME candidate rectangle in client logical points for Data.
+public function SetTextInputRect(
+  Data: Storage.View;
+  Area: Model.CaretRect
+): result of (boolean, Model.WindowError);
+requires (Area.Width >= 0.0) and (Area.Height >= 0.0);
+ensures (Outcome: result of (boolean, Model.WindowError)): not (Outcome is Ok(false));
+begin
+  return Text.SetInputRect(Data, Area);
+end function;
+
+// Start an interactive window drag for Data using press Serial.
+public function BeginMove(
+  Data: Storage.View;
+  Serial: uint32
+): result of (boolean, Model.WindowError);
+ensures (Outcome: result of (boolean, Model.WindowError)): not (Outcome is Ok(false));
+begin
+  discard Serial;
+  discard ReleaseCapture();
+  discard SendMessageW(C.Load(Data.Id), $a1, 2, 0);
+  return Ok(true);
+end function;
+
+// Return the borrowed native Win32 handle for Data.
+public function NativeHandle(
+  Data: Storage.View
+): result of (Model.NativeDisplay, Model.WindowError);
+begin
+  return Ok(
+    Model.NativeDisplay(
+      Kind := Model.NativeDisplayKind.Win32,
+      Handle := PointerFromUint64(C.Load(Data.Id))
+    )
+  );
+end function;
+
+#endif
+
+end unit;
+

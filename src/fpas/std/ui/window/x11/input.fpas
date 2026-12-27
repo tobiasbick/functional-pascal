@@ -9,39 +9,198 @@ uses Std.Ui.Window.Linux.Signals as Signals;
 uses Std.Ui.Window.Model as Model;
 uses Std.Ui.Window.Storage as Storage;
 uses Std.Ui.Window.Transitions as Transitions;
+uses Std.Ui.Window.X11.Clipboard as X11Clipboard;
+uses Std.Ui.Window.X11.Dnd as Dnd;
 uses Std.Ui.Window.X11.Properties as Properties;
+uses Std.Ui.Window.X11.Text as Text;
 
 library Xcb
   linux 'libxcb.so.1';
 end library;
 
-// Core X11 events have a 32-byte wire prefix. XCB has already converted byte order.
+// Core X11 KeyPress, KeyRelease, ButtonPress, ButtonRelease, MotionNotify, EnterNotify,
+// and LeaveNotify share this exact 32-byte wire layout.
 @C.Layout
-type Packet = record
+type InputEvent = record
   Kind: uint8;
   Detail: uint8;
   Sequence: uint16;
-  First: uint32;
-  Second: uint32;
-  Third: uint32;
+  Time: uint32;
+  Root: uint32;
+  Event: uint32;
+  Child: uint32;
   RootX: int16;
   RootY: int16;
+  EventX: int16;
+  EventY: int16;
+  State: uint16;
+  SameScreen: uint8;
+  Pad0: uint8;
+end record;
+
+// XCB ConfigureNotify 32-byte wire layout.
+@C.Layout
+type ConfigureEvent = record
+  Kind: uint8;
+  Pad0: uint8;
+  Sequence: uint16;
+  Event: uint32;
+  Window: uint32;
+  Above: uint32;
   X: int16;
   Y: int16;
-  State: uint16;
-  Same: uint16;
-  Last: uint32;
+  Width: uint16;
+  Height: uint16;
+  Border: uint16;
+  OverrideRedirect: uint8;
+  Pad1: uint8;
+  Pad2: uint32;
 end record;
+
+// XCB PropertyNotify 32-byte wire layout.
+@C.Layout
+type PropertyEvent = record
+  Kind: uint8;
+  Pad0: uint8;
+  Sequence: uint16;
+  Window: uint32;
+  Atom: uint32;
+  Time: uint32;
+  State: uint8;
+  Pad1: uint8;
+  Pad2: uint16;
+  Pad3: uint32;
+  Pad4: uint32;
+  Pad5: uint32;
+end record;
+
+// XCB SelectionClear 32-byte wire layout.
+@C.Layout
+type SelectionClearEvent = record
+  Kind: uint8;
+  Pad0: uint8;
+  Sequence: uint16;
+  Time: uint32;
+  Owner: uint32;
+  Selection: uint32;
+  Pad1: uint32;
+  Pad2: uint32;
+  Pad3: uint32;
+  Pad4: uint32;
+end record;
+
+// XCB SelectionRequest 32-byte wire layout.
+@C.Layout
+type SelectionRequestEvent = record
+  Kind: uint8;
+  Pad0: uint8;
+  Sequence: uint16;
+  Time: uint32;
+  Owner: uint32;
+  Requestor: uint32;
+  Selection: uint32;
+  Target: uint32;
+  Property: uint32;
+  Pad1: uint32;
+end record;
+
+// XCB SelectionNotify 32-byte wire layout.
+@C.Layout
+type SelectionNotifyEvent = record
+  Kind: uint8;
+  Pad0: uint8;
+  Sequence: uint16;
+  Time: uint32;
+  Requestor: uint32;
+  Selection: uint32;
+  Target: uint32;
+  Property: uint32;
+  Pad1: uint32;
+  Pad2: uint32;
+end record;
+
+// XCB ClientMessage 32-byte wire layout for format-32 messages.
+@C.Layout
+type ClientMessageEvent = record
+  Kind: uint8;
+  Format: uint8;
+  Sequence: uint16;
+  Window: uint32;
+  MsgType: uint32;
+  Data0: uint32;
+  Data1: uint32;
+  Data2: uint32;
+  Data3: uint32;
+  Data4: uint32;
+end record;
+
+// XCB XKB StateNotify / NewKeyboardNotify / MapNotify 32-byte wire layout.
+@C.Layout
+type XkbStateEvent = record
+  Kind: uint8;
+  XkbType: uint8;
+  Sequence: uint16;
+  Time: uint32;
+  DeviceId: uint8;
+  Mods: uint8;
+  BaseMods: uint8;
+  LatchedMods: uint8;
+  LockedMods: uint8;
+  Group: uint8;
+  BaseGroup: int16;
+  LatchedGroup: int16;
+  LockedGroup: uint8;
+  CompatState: uint8;
+  GrabMods: uint8;
+  CompatGrabMods: uint8;
+  LookupMods: uint8;
+  CompatLookupMods: uint8;
+  PtrBtnState: uint16;
+  Changed: uint16;
+  Keycode: uint8;
+  EventType: uint8;
+  RequestMajor: uint8;
+  RequestMinor: uint8;
+end record;
+
+// XCB XFixes SelectionNotify 32-byte wire layout.
+@C.Layout
+type XFixesSelectionEvent = record
+  Kind: uint8;
+  Subtype: uint8;
+  Sequence: uint16;
+  Window: uint32;
+  Owner: uint32;
+  Selection: uint32;
+  TimeStamp: uint32;
+  SelectionTime: uint32;
+  Pad1: uint32;
+  Pad2: uint32;
+end record;
+
+// Union of all fixed 32-byte X11 wire events decoded by this adapter.
+@C.Layout
+type WireEvent = union
+  Input: InputEvent;
+  Configure: ConfigureEvent;
+  Property: PropertyEvent;
+  SelectionClear: SelectionClearEvent;
+  SelectionRequest: SelectionRequestEvent;
+  SelectionNotify: SelectionNotifyEvent;
+  Client: ClientMessageEvent;
+  Xkb: XkbStateEvent;
+  XFixes: XFixesSelectionEvent;
+end union;
 
 function Receive(
   Connection: uint64
-): option of cpointer of Packet external Xcb name 'xcb_poll_for_event';
+): option of cpointer of WireEvent external Xcb name 'xcb_poll_for_event';
 
 function ErrorCode(Connection: uint64): int32 external Xcb name 'xcb_connection_has_error';
 
 function Descriptor(Connection: uint64): int32 external Xcb name 'xcb_get_file_descriptor';
 
-procedure Key(Data: Storage.View; Item: Packet; Pressed: boolean; Repeated: boolean);
+procedure Key(Data: Storage.View; Item: InputEvent; Pressed: boolean; Repeated: boolean);
 begin
   const Native: int32 := cast Item.Detail as int32;
   const Code: int32 := if Native >= 8 then
@@ -49,21 +208,61 @@ begin
   else
     0
   end if;
+  if Pressed then
+    C.Store(Data.LastSerial, Item.Time);
+  end if;
+
   Storage.Push(
-    Data, Events.Event(
-      Kind := Events.Kind.Key, Code := Code, NativeCode := Native,
-      Pressed := Pressed, Repeated := Repeated, Alt := (Item.State and 8) <> 0
+    Data,
+    Events.Event(
+      Kind := Events.Kind.Key,
+      Code := Code,
+      NativeCode := Native,
+      Pressed := Pressed,
+      Repeated := Repeated,
+      Shift := (Item.State and 1) <> 0,
+      Control := (Item.State and 4) <> 0,
+      Alt := (Item.State and 8) <> 0,
+      Super := (Item.State and 64) <> 0,
+      Serial := Item.Time
     )
   );
+  if Pressed then
+    const Committed: string := Text.Resolve(Data, cast Item.Detail as uint32, Item.State);
+    if Committed <> '' then
+      Storage.Push(Data, Events.Event(Kind := Events.Kind.Text, Text := Committed));
+    end if;
+  end if;
 end procedure;
 
-procedure Pointer(Data: Storage.View; Item: Packet; Kind: uint8);
+procedure Pointer(Data: Storage.View; Item: InputEvent; Kind: uint8);
 begin
-  const X: int32 := cast Item.X as int32;
-  const Y: int32 := cast Item.Y as int32;
+  const X: int32 := cast Item.EventX as int32;
+  const Y: int32 := cast Item.EventY as int32;
   const Code: int32 := cast Item.Detail as int32;
+  const Shift: boolean := (Item.State and 1) <> 0;
+  const Control: boolean := (Item.State and 4) <> 0;
+  const Alt: boolean := (Item.State and 8) <> 0;
+  const Super: boolean := (Item.State and 64) <> 0;
+  C.Store(Data.LastPointerX, X);
+  C.Store(Data.LastPointerY, Y);
+  if Kind = 4 then
+    C.Store(Data.LastSerial, Item.Time);
+  end if;
+
   if Kind = 6 then
-    Storage.Push(Data, Events.Event(Kind := Events.Kind.Motion, X := X, Y := Y));
+    Storage.Push(
+      Data,
+      Events.Event(
+        Kind := Events.Kind.Motion,
+        X := X,
+        Y := Y,
+        Shift := Shift,
+        Control := Control,
+        Alt := Alt,
+        Super := Super
+      )
+    );
   elsif (Code >= 4) and (Code <= 7) then
     if Kind = 4 then
       const Horizontal: int32 := if Code = 6 then
@@ -87,25 +286,39 @@ begin
           DeltaX := Horizontal,
           DeltaY := Vertical,
           X := X,
-          Y := Y
+          Y := Y,
+          Shift := Shift,
+          Control := Control,
+          Alt := Alt,
+          Super := Super
         )
       );
     end if;
   else
     Storage.Push(
-      Data, Events.Event(
-        Kind := Events.Kind.Button, X := X, Y := Y,
+      Data,
+      Events.Event(
+        Kind := Events.Kind.Button,
+        X := X,
+        Y := Y,
         Code := if Code >= 8 then
           Code - 4
         else
           Code
-        end if, NativeCode := Code, Pressed := Kind = 4
+        end if,
+        NativeCode := Code,
+        Pressed := Kind = 4,
+        Shift := Shift,
+        Control := Control,
+        Alt := Alt,
+        Super := Super,
+        Serial := Item.Time
       )
     );
   end if;
 end procedure;
 
-function Dispatch(Data: Storage.View; Item: Packet; Kind: uint8): option of Model.WindowError;
+function Dispatch(Data: Storage.View; Item: WireEvent; Kind: uint8): option of Model.WindowError;
 begin
   const RandR: uint8 := C.Load(Data.X.RandR);
   if (RandR <> 0) and ((Kind = RandR) or (Kind = RandR + 1)) then
@@ -114,15 +327,57 @@ begin
     return None;
   end if;
 
+  const XkbBase: uint8 := C.Load(Data.X.XkbEventBase);
+  if (XkbBase <> 0) and (Kind = XkbBase) then
+    const Ev: XkbStateEvent := Item.Xkb;
+    if (Ev.XkbType = 0) or (Ev.XkbType = 1) then
+      Text.ReloadKeymap(Data, Ev.DeviceId);
+    elsif Ev.XkbType = 2 then
+      Text.UpdateState(
+        Data,
+        Ev.DeviceId,
+        Ev.BaseMods,
+        Ev.LatchedMods,
+        Ev.LockedMods,
+        Ev.BaseGroup,
+        Ev.LatchedGroup,
+        Ev.LockedGroup
+      );
+    end if;
+
+    return None;
+  end if;
+
+  const XFixesBase: uint8 := C.Load(Data.X.XFixesEventBase);
+  if (XFixesBase <> 0) and (Kind = XFixesBase) then
+    const Ev: XFixesSelectionEvent := Item.XFixes;
+    X11Clipboard.OnXFixesNotify(Data, Ev.Owner, Ev.Selection);
+    return None;
+  end if;
+
   case Kind of
     when 0:
-      return Some(Model.WindowError.Native('X11 event', cast Item.Detail as int64));
+      return Some(Model.WindowError.Native('X11 event', cast Item.Input.Detail as int64));
     when 2:
-      Key(Data, Item, true, false);
+      Key(Data, Item.Input, true, false);
     when 4, 5, 6:
-      Pointer(Data, Item, Kind);
-    when 9, 10:
-      Storage.Focus(Data, Kind = 9);
+      Pointer(Data, Item.Input, Kind);
+    when 7:
+      const Ev: InputEvent := Item.Input;
+      C.Store(Data.PointerInside, true);
+      C.Store(Data.LastPointerX, cast Ev.EventX as int32);
+      C.Store(Data.LastPointerY, cast Ev.EventY as int32);
+    when 8:
+      if Item.Input.Detail <> 2 then
+        C.Store(Data.PointerInside, false);
+        Storage.Push(Data, Events.Event(Kind := Events.Kind.Leave));
+      end if;
+    when 9:
+      Storage.Focus(Data, true);
+      X11Clipboard.OnFocusIn(Data);
+    when 10:
+      Text.ResetCompose(Data);
+      Storage.Focus(Data, false);
     when 12:
       Storage.Redraw(Data);
     when 17:
@@ -132,9 +387,9 @@ begin
       C.Store(Data.X.Mapped, Kind = 19);
       Storage.Resize(Data, C.Load(Data.Width), C.Load(Data.Height), 96, Kind = 19);
     when 22:
-      // ConfigureNotify carries unsigned width and height at bytes 20 and 22.
-      const Width: int32 := (cast Item.X as int32) and $ffff;
-      const Height: int32 := (cast Item.Y as int32) and $ffff;
+      const Ev: ConfigureEvent := Item.Configure;
+      const Width: int32 := cast Ev.Width as int32;
+      const Height: int32 := cast Ev.Height as int32;
       Storage.Resize(
         Data,
         Width,
@@ -144,14 +399,52 @@ begin
       );
       C.Store(Data.X.CheckMode, true);
     when 28:
-      if Item.Second = C.Load(Data.X.WindowState) then
+      const Ev: PropertyEvent := Item.Property;
+      if Ev.Atom = C.Load(Data.X.WindowState) then
+        Properties.ReadWindowState(Data);
         C.Store(Data.X.CheckMode, true);
+      elsif C.Load(Data.X.IncrActive) and (Ev.Atom = C.Load(Data.X.ClipProperty)) then
+        X11Clipboard.OnPropertyNotify(Data, Ev.Atom, Ev.State);
+      end if;
+    when 29:
+      const Ev: SelectionClearEvent := Item.SelectionClear;
+      X11Clipboard.OnSelectionClear(Data, Ev.Selection);
+    when 30:
+      const Ev: SelectionRequestEvent := Item.SelectionRequest;
+      X11Clipboard.OnSelectionRequest(
+        Data,
+        Ev.Time,
+        Ev.Requestor,
+        Ev.Selection,
+        Ev.Target,
+        Ev.Property
+      );
+    when 31:
+      const Ev: SelectionNotifyEvent := Item.SelectionNotify;
+      if Ev.Selection = C.Load(Data.X.ClipboardAtom) then
+        X11Clipboard.OnSelectionNotify(Data, Ev.Target, Ev.Property);
+      elsif (C.Load(
+        Data.X.XdndSelection
+      ) <> 0) and (Ev.Selection = C.Load(Data.X.XdndSelection))
+      then
+        Dnd.OnSelectionNotify(Data, Ev.Property);
       end if;
     when 33:
-      if (Item.Detail = 32) and (Item.First = cast C.Load(Data.Id) as uint32)
-        and (Item.Second = C.Load(Data.X.Protocols)) and (Item.Third = C.Load(Data.X.Delete))
+      const Ev: ClientMessageEvent := Item.Client;
+      if (Ev.Format = 32) and (Ev.Window = cast C.Load(Data.Id) as uint32)
+        and (Ev.MsgType = C.Load(Data.X.Protocols)) and (Ev.Data0 = C.Load(Data.X.Delete))
       then
         Storage.RequestClose(Data);
+      elsif Ev.Format = 32 then
+        discard Dnd.HandleClientMessage(
+          Data,
+          Ev.MsgType,
+          Ev.Data0,
+          Ev.Data1,
+          Ev.Data2,
+          Ev.Data3,
+          Ev.Data4
+        );
       end if;
     else
       null;
@@ -165,22 +458,23 @@ end function;
 public function Poll(Data: Storage.View): option of Model.WindowError;
 begin
   const Connection: uint64 := C.Load(Data.Instance);
-  var Release: option of Packet := None;
+  var Release: option of InputEvent := None;
   C.Store(Data.X.Buffered, true);
   for I: int64 := 1 to 64 do
-    const Found: option of cpointer of Packet := Receive(Connection);
+    const Found: option of cpointer of WireEvent := Receive(Connection);
     if Found is None then
       C.Store(Data.X.Buffered, false);
       break;
     end if;
-    const Item: Packet := C.Load(Found.Unwrap());
+
+    const Item: WireEvent := C.Load(Found.Unwrap());
     Properties.Free(C.Erase(Found.Unwrap()));
-    const Kind: uint8 := Item.Kind and $7f;
+    const Kind: uint8 := Item.Input.Kind and $7f;
     if Release is Some(_) then
-      const Last: Packet := Release.Unwrap();
+      const Last: InputEvent := Release.Unwrap();
       Release := None;
-      if (Kind = 2) and (Last.First = Item.First) and (Last.Detail = Item.Detail) then
-        Key(Data, Item, true, true);
+      if (Kind = 2) and (Last.Time = Item.Input.Time) and (Last.Detail = Item.Input.Detail) then
+        Key(Data, Item.Input, true, true);
         continue;
       end if;
 
@@ -188,9 +482,10 @@ begin
     end if;
 
     if Kind = 3 then
-      Release := Some(Item);
+      Release := Some(Item.Input);
       continue;
     end if;
+
     const Problem: option of Model.WindowError := Dispatch(Data, Item, Kind);
     if Problem is Some(_) then
       return Problem;
@@ -225,6 +520,7 @@ begin
   if Properties.Flush(Connection) <= 0 then
     return Some(Model.WindowError.Closed);
   end if;
+
   const Problem: option of Model.WindowError := Poll(Data);
   if (Problem is Some(_)) or C.Load(Data.X.Buffered) or C.Load(Data.Closing)
     or (Mapping and C.Load(Data.X.Mapped))

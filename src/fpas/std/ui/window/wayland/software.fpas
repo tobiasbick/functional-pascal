@@ -1,0 +1,433 @@
+// [Documentation](../../../../../../docs/pascal/std/ui/window/wayland.md)
+
+unit Std.Ui.Window.Wayland.Software;
+
+#if target.os = 'linux'
+uses Std.Interop.C as C;
+uses Std.Ui.Window.Model as Model;
+uses Std.Ui.Window.Storage as Storage;
+uses Std.Ui.Window.Wayland.Client as Client;
+uses Std.Ui.Window.Wayland.Protocol as Protocol;
+
+library Native
+  linux 'libwayland-client.so.0';
+end library;
+
+library System
+  linux 'libc.so.6';
+end library;
+
+@C.Layout
+type MapBits = union
+  Raw: int64;
+  Ptr: option of cpointer of uint8;
+end union;
+
+// One shared-memory wl_buffer slot owned by the Wayland software presenter.
+@C.Layout
+public type ShmSlot = record
+  // Wayland wl_buffer proxy handle, or zero when unallocated.
+  public Proxy: uint64;
+  // Mapped shared-memory BGRA pixel base, or None when unmapped.
+  public Pixels: option of cpointer of uint8;
+  // Mapped byte length of Pixels.
+  public Bytes: uint64;
+  // Buffer width in pixels.
+  public Width: int32;
+  // Buffer height in pixels.
+  public Height: int32;
+  // True while attached to the compositor awaiting wl_buffer.release.
+  public Busy: boolean;
+end record;
+
+// Triple-buffered wl_shm state backing Wayland software presentation for one surface.
+@C.Layout
+public type State = record
+  // Three rotating shared-memory buffer slots.
+  public Slots: array of ShmSlot length 3;
+  // True when presentation deferred while all slots were busy and awaits a release wakeup.
+  public DeferredWake: boolean;
+end record;
+
+function ErrorCode(Display: uint64): int32 external Native name 'wl_display_get_error';
+
+@C.SaveError
+function Flush(Display: uint64): int32 external Native name 'wl_display_flush';
+
+function MemfdCreate(Name: string; Flags: uint32): int32 external System name 'memfd_create';
+
+function Mkstemp(Template: cpointer of C.Char): int32 external System name 'mkstemp';
+
+function Unlink(Path: cpointer of C.Char): int32 external System name 'unlink';
+
+function TruncateFd(Fd: int32; Length: int64): int32 external System name 'ftruncate';
+
+function CloseFd(Fd: int32): int32 external System name 'close';
+
+function MapMemory(
+  Addr: uint64;
+  Length: uint64;
+  Prot: int32;
+  Flags: int32;
+  Fd: int32;
+  Offset: int64
+): int64 external System name 'mmap';
+
+function UnmapMemory(Addr: cpointer of uint8; Length: uint64): int32 external System name 'munmap';
+
+function RawCopy(
+  Dest: cpointer of uint8;
+  Source: cpointer of uint8;
+  Bytes: uint64
+): cpointer of uint8 external System name 'memcpy';
+
+function OnBufferEvent(
+  Tag: uint64;
+  Proxy: uint64;
+  Opcode: uint32;
+  Description: cpointer of Protocol.Message;
+  Args: Client.Arguments
+): int32;
+begin
+  discard Description;
+  discard Args;
+  if Opcode <> 0 then
+    return 0;
+  end if;
+
+  const Data: Storage.View := Client.Owner(Proxy);
+  const StatePtr: option of cpointer of C.Untyped := C.Load(Data.Wayland.SoftwareState);
+  if StatePtr is None then
+    return 0;
+  end if;
+
+  const Box: cpointer of State := C.Assume(StatePtr.Unwrap());
+  if Tag < 3 then
+    const Slot: cpointer of ShmSlot := C.Element(Box.Slots, cast Tag as int64);
+    if C.Load(Slot.Proxy) = Proxy then
+      C.Store(Slot.Busy, false);
+    end if;
+  end if;
+
+  if C.Load(Box.DeferredWake) then
+    C.Store(Box.DeferredWake, false);
+    Storage.Redraw(Data);
+  end if;
+
+  return 0;
+end function;
+
+procedure ReleaseSlot(Slot: cpointer of ShmSlot; Healthy: boolean);
+begin
+  if C.Load(Slot.Proxy) <> 0 then
+    if Healthy then
+      Client.Release(Slot.Proxy, 0);
+    else
+      Client.Drop(Slot.Proxy);
+    end if;
+  end if;
+
+  const Mapped: option of cpointer of uint8 := C.Load(Slot.Pixels);
+  if (Mapped is Some(_)) and (C.Load(Slot.Bytes) > 0) then
+    discard UnmapMemory(Mapped.Unwrap(), C.Load(Slot.Bytes));
+  end if;
+
+  C.Store(Slot, ShmSlot());
+end procedure;
+
+function OpenAnonymousFd(): int32;
+begin
+  if C.Available(MemfdCreate) then
+    const Fd: int32 := MemfdCreate('fpas-sw', 1);
+    if Fd >= 0 then
+      return Fd;
+    end if;
+  end if;
+
+  using const Path: C.Block of C.Char := C.TextBlock('/tmp/fpas-sw-XXXXXX');
+  const Fd: int32 := Mkstemp(Path.Address());
+  if Fd >= 0 then
+    discard Unlink(Path.Address());
+  end if;
+
+  return Fd;
+end function;
+
+function MakeSlot(
+  Data: Storage.View;
+  Box: cpointer of State;
+  Index: int64;
+  Width: int32;
+  Height: int32
+): boolean;
+begin
+  const Shm: uint64 := C.Load(Data.Wayland.Shm);
+  if (Shm = 0) or not Protocol.HasShmBuffers() or (Width <= 0) or (Height <= 0) then
+    return false;
+  end if;
+
+  const Stride64: int64 := (cast Width as int64) * 4;
+  const Bytes64: int64 := Stride64 * (cast Height as int64);
+  if (Bytes64 <= 0) or (Bytes64 > 2147483647) then
+    return false;
+  end if;
+
+  const Slot: cpointer of ShmSlot := C.Element(Box.Slots, Index);
+  const Display: uint64 := C.Load(Data.Instance);
+  const Healthy: boolean := (Display <> 0) and (ErrorCode(Display) = 0);
+  ReleaseSlot(Slot, Healthy);
+
+  const Fd: int32 := OpenAnonymousFd();
+  if Fd < 0 then
+    return false;
+  end if;
+
+  if TruncateFd(Fd, Bytes64) <> 0 then
+    discard CloseFd(Fd);
+    return false;
+  end if;
+
+  // PROT_READ | PROT_WRITE = 3, MAP_SHARED = 1.
+  const RawAddr: int64 := MapMemory(0, cast Bytes64 as uint64, 3, 1, Fd, 0);
+  if RawAddr = -1 then
+    discard CloseFd(Fd);
+    return false;
+  end if;
+
+  const Mapped: option of cpointer of uint8 := MapBits(Raw := RawAddr).Ptr;
+  if Mapped is None then
+    discard CloseFd(Fd);
+    return false;
+  end if;
+
+  const Pool: uint64 := Client.Request(
+    Shm,
+    0,
+    Some(Protocol.ShmPool),
+    1,
+    0,
+    [
+      Protocol.Argument(Object := 0),
+      Protocol.Argument(Signed := Fd),
+      Protocol.Argument(Signed := cast Bytes64 as int32)
+    ]
+  );
+  if Pool = 0 then
+    discard UnmapMemory(Mapped.Unwrap(), cast Bytes64 as uint64);
+    discard CloseFd(Fd);
+    return false;
+  end if;
+
+  // WL_SHM_FORMAT_XRGB8888 = 1 (opaque BGRA in little-endian memory).
+  const Buffer: uint64 := Client.Request(
+    Pool,
+    0,
+    Some(Protocol.Buffer),
+    1,
+    0,
+    [
+      Protocol.Argument(Object := 0),
+      Protocol.Argument(Signed := 0),
+      Protocol.Argument(Signed := Width),
+      Protocol.Argument(Signed := Height),
+      Protocol.Argument(Signed := cast Stride64 as int32),
+      Protocol.Argument(Number := 1)
+    ]
+  );
+  var PoolSlot: uint64 := Pool;
+  discard Client.Request(PoolSlot, 1, None, 1, 1, []);
+  discard CloseFd(Fd);
+  if Buffer = 0 then
+    discard UnmapMemory(Mapped.Unwrap(), cast Bytes64 as uint64);
+    return false;
+  end if;
+
+  Client.Listen(Data, Buffer, cast Index as uint64, C.Callback(OnBufferEvent));
+  C.Store(
+    Slot,
+    ShmSlot(
+      Proxy := Buffer,
+      Pixels := Mapped,
+      Bytes := cast Bytes64 as uint64,
+      Width := Width,
+      Height := Height,
+      Busy := false
+    )
+  );
+  return true;
+end function;
+
+// Release all Wayland wl_shm buffer slots in Box and detach the release callback state.
+public procedure Close(Data: Storage.View; Box: cpointer of State);
+begin
+  C.Store(Data.Wayland.SoftwareState, None);
+  const Display: uint64 := C.Load(Data.Instance);
+  const Healthy: boolean := (Display <> 0) and (ErrorCode(Display) = 0);
+  for I: int64 := 0 to 2 do
+    ReleaseSlot(C.Element(Box.Slots, I), Healthy);
+  end for;
+
+  C.Store(Box.DeferredWake, false);
+  if Healthy then
+    discard Flush(Display);
+  end if;
+end procedure;
+
+// Present premultiplied BGRA8888 Pixels to the Wayland surface of Data through wl_shm.
+// Defers presentation when all three buffers are held by the compositor and schedules a redraw
+// wake as soon as wl_buffer.release arrives.
+public function Present(
+  Data: Storage.View;
+  Box: cpointer of State;
+  Pixels: cpointer of uint8;
+  Width: int32;
+  Height: int32;
+  Stride: int32;
+  Damage: option of Model.DamageRect
+): result of (Model.PresentStatus, Model.WindowError);
+begin
+  const Display: uint64 := C.Load(Data.Instance);
+  const Surface: uint64 := C.Load(Data.Id);
+  if (Display = 0) or (Surface = 0) or (ErrorCode(Display) <> 0) then
+    return Error(Model.WindowError.Closed);
+  end if;
+
+  if (C.Load(Data.Wayland.Shm) = 0) or not Protocol.HasShmBuffers() then
+    return Error(Model.WindowError.Unsupported);
+  end if;
+
+  C.Store(Data.Wayland.SoftwareState, Some(C.Erase(Box)));
+  var Chosen: int64 := -1;
+  for I: int64 := 0 to 2 do
+    const Slot: cpointer of ShmSlot := C.Element(Box.Slots, I);
+    if (C.Load(Slot.Proxy) <> 0) and (not C.Load(Slot.Busy))
+      and (C.Load(Slot.Width) = Width) and (C.Load(Slot.Height) = Height)
+    then
+      Chosen := I;
+      break;
+    end if;
+  end for;
+
+  if Chosen < 0 then
+    for I: int64 := 0 to 2 do
+      const Slot: cpointer of ShmSlot := C.Element(Box.Slots, I);
+      if not C.Load(Slot.Busy) then
+        if MakeSlot(Data, Box, I, Width, Height) then
+          Chosen := I;
+        end if;
+
+        break;
+      end if;
+    end for;
+  end if;
+
+  if Chosen < 0 then
+    C.Store(Box.DeferredWake, true);
+    return Ok(Model.PresentStatus.Deferred);
+  end if;
+
+  const Slot: cpointer of ShmSlot := C.Element(Box.Slots, Chosen);
+  const DestBase: cpointer of uint8 := C.Load(Slot.Pixels).Unwrap();
+  const RowBytes: int64 := (cast Width as int64) * 4;
+  const SrcStride: int64 := cast Stride as int64;
+  if SrcStride = RowBytes then
+    discard RawCopy(DestBase, Pixels, cast (RowBytes * (cast Height as int64)) as uint64);
+  else
+    for Row: int64 := 0 to (cast Height as int64) - 1 do
+      discard RawCopy(
+        C.Offset(DestBase, Row * RowBytes),
+        C.Offset(Pixels, Row * SrcStride),
+        cast RowBytes as uint64
+      );
+    end for;
+  end if;
+
+  var Dx: int32 := 0;
+  var Dy: int32 := 0;
+  var Dw: int32 := Width;
+  var Dh: int32 := Height;
+  if Damage is Some(_) then
+    const Rect: Model.DamageRect := Damage.Unwrap();
+    const X0: int32 := if Rect.X < 0 then
+      0
+    else
+      Rect.X
+    end if;
+    const Y0: int32 := if Rect.Y < 0 then
+      0
+    else
+      Rect.Y
+    end if;
+    const X1: int32 := if Rect.X + Rect.Width > Width then
+      Width
+    else
+      Rect.X + Rect.Width
+    end if;
+    const Y1: int32 := if Rect.Y + Rect.Height > Height then
+      Height
+    else
+      Rect.Y + Rect.Height
+    end if;
+    if (X1 > X0) and (Y1 > Y0) then
+      Dx := X0;
+      Dy := Y0;
+      Dw := X1 - X0;
+      Dh := Y1 - Y0;
+    end if;
+  end if;
+
+  const Scale: int32 := if C.Load(Data.Wayland.Scale) > 0 then
+    C.Load(Data.Wayland.Scale)
+  else
+    1
+  end if;
+  if Client.Version(Surface) >= 3 then
+    Client.Send(Surface, 8, [Protocol.Argument(Signed := Scale)]);
+  end if;
+
+  Client.Send(
+    Surface,
+    1,
+    [
+      Protocol.Argument(Object := C.Load(Slot.Proxy)),
+      Protocol.Argument(Signed := 0),
+      Protocol.Argument(Signed := 0)
+    ]
+  );
+  if Client.Version(Surface) >= 4 then
+    Client.Send(
+      Surface,
+      9,
+      [
+        Protocol.Argument(Signed := Dx),
+        Protocol.Argument(Signed := Dy),
+        Protocol.Argument(Signed := Dw),
+        Protocol.Argument(Signed := Dh)
+      ]
+    );
+  else
+    Client.Send(
+      Surface,
+      2,
+      [
+        Protocol.Argument(Signed := 0),
+        Protocol.Argument(Signed := 0),
+        Protocol.Argument(Signed := 2147483647),
+        Protocol.Argument(Signed := 2147483647)
+      ]
+    );
+  end if;
+
+  Client.Send(Surface, 6, []);
+  C.Store(Slot.Busy, true);
+  if (Flush(Display) < 0) and (C.LastError() <> 11) then
+    return Error(Model.WindowError.Closed);
+  end if;
+
+  return Ok(Model.PresentStatus.Presented);
+end function;
+
+#endif
+
+end unit;
+

@@ -363,6 +363,12 @@ function Post(
   Data: int64
 ): int32 external User name 'PostMessageW';
 
+function Invalidate(
+  Id: uint64;
+  Area: uint64;
+  Erase: int32
+): int32 external User name 'InvalidateRect';
+
 function Bounds(Id: uint64; Rect: cpointer of int32): int32 external User name 'GetWindowRect';
 
 function Client(Id: uint64; Rect: cpointer of int32): int32 external User name 'GetClientRect';
@@ -427,7 +433,7 @@ begin
   end if;
 
   discard Focus(After);
-  if (Focused() <> After) or (Post(Id, 0, 0, 0) = 0) then
+  if (Focused() <> After) or (Invalidate(Id, 0, 0) = 0) then
     panic('Cannot change keyboard focus on the test desktop');
   end if;
 end procedure;
@@ -476,7 +482,7 @@ begin
   const Id: uint64 := Device.Window;
   if Op in [Action.Blur, Action.Restore] then
     discard VerifiedThread(Id, Device.Title, Device.ProcessId);
-    if Post(Id, 0, 0, 0) = 0 then
+    if Invalidate(Id, 0, 0) = 0 then
       panic('Cannot wake the window for a focus action');
     end if;
   elsif Op is Action.Resize(_, _) then

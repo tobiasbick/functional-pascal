@@ -1,0 +1,752 @@
+// [Documentation](../../../../docs/pascal/std/ui/gui/renderers.md)
+
+unit Rendering.Pixels;
+
+uses Std.Console as Console;
+uses Std.Graphics.Vulkan as Vulkan;
+uses Std.Interop.C as C;
+uses Std.Math as Math;
+uses Std.Test.Assert as Assert;
+uses Std.Text.Format as Format;
+uses Std.Ui.Gui.Host.Core as Core;
+uses Std.Ui.Gui.Host.Cui as Cui;
+uses Std.Ui.Gui.Host.Editors as Editors;
+uses Std.Ui.Gui.Host.Platform as Platform;
+uses Std.Ui.Gui.Host.Software as HostSoftware;
+uses Std.Ui.Gui.Host.Vulkan as HostVulkan;
+uses Std.Ui.Gui.Layout as Layout;
+uses Std.Ui.Gui.Navigation as Nav;
+uses Std.Ui.Gui.Rendering.Frame as Render;
+uses Std.Ui.Gui.Views as Views;
+uses Std.Ui.Window as Window;
+
+type PixelMsg = enum
+  Clicked;
+end enum;
+
+type DiffStats = record
+  public MaxDiff: int32 := 0;
+  public MeanAbs: float64 := 0.0;
+  public MismatchPixels: int64 := 0;
+end record;
+
+function AbsDiff(A: uint8; B: uint8): int32;
+begin
+  const Ia: int32 := cast A as int32;
+  const Ib: int32 := cast B as int32;
+  return if Ia >= Ib then
+    Ia - Ib
+  else
+    Ib - Ia
+  end if;
+end function;
+
+function CompareRgba(Ref: array of uint8; Actual: array of uint8): DiffStats;
+begin
+  Assert.Equal(Ref.Length(), Actual.Length());
+  var MaxD: int32 := 0;
+  var SumD: int64 := 0;
+  var Mismatch: int64 := 0;
+  const Pixels: int64 := Ref.Length() div 4;
+  for P: int64 := 0 to Pixels - 1 do
+    const Base: int64 := P * 4;
+    var PixMax: int32 := 0;
+    for Ch: int64 := 0 to 3 do
+      const D: int32 := AbsDiff(Ref[Base + Ch], Actual[Base + Ch]);
+      SumD := SumD + cast D as int64;
+      if D > PixMax then
+        PixMax := D;
+      end if;
+    end for;
+
+    if PixMax > MaxD then
+      MaxD := PixMax;
+    end if;
+
+    if PixMax > 2 then
+      Mismatch := Mismatch + 1;
+    end if;
+  end for;
+
+  const Mean: float64 := if Ref.Length() > 0 then
+    (cast SumD as float64) / (cast Ref.Length() as float64)
+  else
+    0.0
+  end if;
+  return DiffStats(MaxDiff := MaxD, MeanAbs := Mean, MismatchPixels := Mismatch);
+end function;
+
+function BuildTestTree(
+  DarkTheme: boolean;
+  AccentOn: boolean;
+  WideText: boolean
+): Views.View of PixelMsg;
+begin
+  const LabelText: string := if WideText then
+    'Rendering Check 12345 — ÄÖÜß Ω≈ç√∫˜µ≤≥÷ [Scale & Atlas Growth]'
+  else
+    'Rendering Check 12345'
+  end if;
+  return Views.View.Column(
+    [
+      Views.View.Heading(LabelText, 1),
+      Views.View.Gap(6.0),
+      Views.View.Heading(
+        if DarkTheme then
+          'Dark surface contrast, rounded borders, clipping and translucent edges.'
+        else
+          'Light surface contrast, rounded borders, clipping and translucent edges.'
+        end if,
+        3
+      ),
+      Views.View.Gap(8.0),
+      Views.View.Row(
+        [
+          Views.View.Button('apply', 'Apply', PixelMsg.Clicked, true),
+          Views.View.Gap(8.0),
+          Views.View.Button(
+            'state',
+            if AccentOn then
+              'Active'
+            else
+              'Idle'
+            end if,
+            PixelMsg.Clicked,
+            false
+          )
+        ]
+      )
+    ]
+  );
+end function;
+
+procedure PaintUiScene(
+  Ui: Core.Context;
+  var Buffers: Editors.Table;
+  DarkTheme: boolean;
+  AccentOn: boolean;
+  WideText: boolean;
+  LogicalW: float32;
+  LogicalH: float32;
+  Scale: float32;
+  FrameNo: int64
+);
+begin
+  Core.SetViewport(Ui, LogicalW, LogicalH, Scale);
+  Core.BeginFrame(Ui, 0.0);
+  const Inner: Views.View of PixelMsg := BuildTestTree(DarkTheme, AccentOn, WideText);
+  const Tree: Views.View of PixelMsg := Views.View.Appearance(
+    if DarkTheme then
+      Nav.Theme.Dark
+    else
+      Nav.Theme.Light
+    end if,
+    Nav.Accent.Blue,
+    Inner
+  );
+  const Painted: result of (array of PixelMsg, Render.PaintError) := Render.Paint(
+    Ui, Tree, var Buffers, FrameNo, None, false, Some(12.0), []
+  );
+  Assert.IsTrue(Painted.IsOk());
+  Core.EndFrame(Ui);
+  Editors.Sweep(var Buffers, FrameNo);
+end procedure;
+
+procedure WriteQuad(
+  Verts: cpointer of Core.DrawVertex;
+  Indices: cpointer of uint32;
+  QuadIdx: int64;
+  X: float32;
+  Y: float32;
+  W: float32;
+  H: float32;
+  U0: float32;
+  V0: float32;
+  U1: float32;
+  V1: float32;
+  Radius: float32;
+  BorderOrSigma: float32;
+  Mode: float32;
+  Fill: Core.Color;
+  BorderColor: Core.Color
+);
+begin
+  const VBase: int64 := QuadIdx * 4;
+  const IBase: int64 := QuadIdx * 6;
+  const Hw: float32 := W * 0.5;
+  const Hh: float32 := H * 0.5;
+
+  C.Store(
+    C.Offset(Verts, VBase + 0),
+    Core.DrawVertex(
+      X := X,
+      Y := Y,
+      U := U0,
+      V := V0,
+      LocalX := -Hw,
+      LocalY := -Hh,
+      HalfWidth := Hw,
+      HalfHeight := Hh,
+      RadiusTopLeft := Radius,
+      RadiusTopRight := Radius,
+      RadiusBottomRight := Radius,
+      RadiusBottomLeft := Radius,
+      Border := BorderOrSigma,
+      Mode := Mode,
+      Fill := Fill,
+      BorderColor := BorderColor
+    )
+  );
+  C.Store(
+    C.Offset(Verts, VBase + 1),
+    Core.DrawVertex(
+      X := X + W,
+      Y := Y,
+      U := U1,
+      V := V0,
+      LocalX := Hw,
+      LocalY := -Hh,
+      HalfWidth := Hw,
+      HalfHeight := Hh,
+      RadiusTopLeft := Radius,
+      RadiusTopRight := Radius,
+      RadiusBottomRight := Radius,
+      RadiusBottomLeft := Radius,
+      Border := BorderOrSigma,
+      Mode := Mode,
+      Fill := Fill,
+      BorderColor := BorderColor
+    )
+  );
+  C.Store(
+    C.Offset(Verts, VBase + 2),
+    Core.DrawVertex(
+      X := X + W,
+      Y := Y + H,
+      U := U1,
+      V := V1,
+      LocalX := Hw,
+      LocalY := Hh,
+      HalfWidth := Hw,
+      HalfHeight := Hh,
+      RadiusTopLeft := Radius,
+      RadiusTopRight := Radius,
+      RadiusBottomRight := Radius,
+      RadiusBottomLeft := Radius,
+      Border := BorderOrSigma,
+      Mode := Mode,
+      Fill := Fill,
+      BorderColor := BorderColor
+    )
+  );
+  C.Store(
+    C.Offset(Verts, VBase + 3),
+    Core.DrawVertex(
+      X := X,
+      Y := Y + H,
+      U := U0,
+      V := V1,
+      LocalX := -Hw,
+      LocalY := Hh,
+      HalfWidth := Hw,
+      HalfHeight := Hh,
+      RadiusTopLeft := Radius,
+      RadiusTopRight := Radius,
+      RadiusBottomRight := Radius,
+      RadiusBottomLeft := Radius,
+      Border := BorderOrSigma,
+      Mode := Mode,
+      Fill := Fill,
+      BorderColor := BorderColor
+    )
+  );
+
+  const V0u: uint32 := cast VBase as uint32;
+  C.Store(C.Offset(Indices, IBase + 0), V0u + cast 0 as uint32);
+  C.Store(C.Offset(Indices, IBase + 1), V0u + cast 1 as uint32);
+  C.Store(C.Offset(Indices, IBase + 2), V0u + cast 2 as uint32);
+  C.Store(C.Offset(Indices, IBase + 3), V0u + cast 0 as uint32);
+  C.Store(C.Offset(Indices, IBase + 4), V0u + cast 2 as uint32);
+  C.Store(C.Offset(Indices, IBase + 5), V0u + cast 3 as uint32);
+end procedure;
+
+// Verify incremental software rendering vs full render, damage reporting, and atlas/image teardown.
+procedure CheckSoftwareIncrementalAndDamage();
+begin
+  const SwOpt: option of Core.SwRenderer := Core.SwCreate();
+  Assert.IsTrue(SwOpt is Some(_));
+  const Sw: Core.SwRenderer := SwOpt.Unwrap();
+  const Iface: Core.RendererIface := Core.SwIface(Sw);
+  const Bridge: Platform.State := Platform.Open().Unwrap();
+  using const Desc: C.Block of Core.ContextDesc := C.Allocate(1);
+  Desc.Store(0, Core.ContextDesc(Renderer := Iface));
+  const Ui: Core.Context := Core.Create(Some(Desc.Address())).Unwrap();
+  Platform.BindWithRenderer(Ui, Bridge, Iface);
+  Core.SetReducedMotion(Ui, true);
+  var Buffers: Editors.Table := Editors.Open();
+
+  // Exercise image creation, partial update with padded stride > width*4, and replacement/destroy.
+  using const InitRgba: C.Block of uint8 := C.Allocate(8 * 8 * 4);
+  for I: int64 := 0 to 8 * 8 - 1 do
+    InitRgba.Store(I * 4 + 0, cast 40 as uint8);
+    InitRgba.Store(I * 4 + 1, cast 120 as uint8);
+    InitRgba.Store(I * 4 + 2, cast 220 as uint8);
+    InitRgba.Store(I * 4 + 3, cast 255 as uint8);
+  end for;
+  const Img1: uint64 := Core.ImageCreate(Ui, 8, 8, InitRgba.Address());
+  Assert.IsTrue(Img1 <> 0);
+
+  // Partial 4x4 update with padded row stride of 24 bytes (width 4 * 4 = 16 < 24).
+  using const PatchRgba: C.Block of uint8 := C.Allocate(24 * 4);
+  for Row: int64 := 0 to 3 do
+    for Col: int64 := 0 to 3 do
+      const Off: int64 := Row * 24 + Col * 4;
+      PatchRgba.Store(Off + 0, cast 240 as uint8);
+      PatchRgba.Store(Off + 1, cast 90 as uint8);
+      PatchRgba.Store(Off + 2, cast 30 as uint8);
+      PatchRgba.Store(Off + 3, cast 255 as uint8);
+    end for;
+  end for;
+
+  Core.ImageUpdate(Ui, Img1, 2, 2, 4, 4, PatchRgba.Address(), 24);
+  const Img2: uint64 := Core.ImageCreate(Ui, 4, 4, PatchRgba.Address());
+  Assert.IsTrue((Img2 <> 0) and (Img2 <> Img1));
+  Core.ImageDestroy(Ui, Img1);
+  Core.ImageDestroy(Ui, Img2);
+
+  const W: int32 := 320;
+  const H: int32 := 200;
+  const Bytes: int64 := (cast W as int64) * (cast H as int64) * 4;
+  using const IncBuf: C.Block of uint8 := C.Allocate(Bytes);
+
+  // Frame 1: initial full render with incremental enabled seeds CUI's tile cache.
+  PaintUiScene(Ui, var Buffers, false, false, false, 320.0, 200.0, 1.0, 1);
+  Core.SwSetIncremental(Sw, true);
+  Core.SwRender(
+    Sw,
+    Core.GetDrawData(Ui).Unwrap(),
+    C.Erase(IncBuf.Address()),
+    W,
+    H,
+    W * 4,
+    Core.SwFormat.Rgba
+  );
+  var Dx: int32 := 0;
+  var Dy: int32 := 0;
+  var Dw: int32 := 0;
+  var Dh: int32 := 0;
+  Assert.IsTrue(Core.SwLastDamage(Sw, var Dx, var Dy, var Dw, var Dh));
+  Assert.IsTrue((Dw > 0) and (Dh > 0));
+
+  // Frame 2: identical scene with incremental enabled -> no damage.
+  PaintUiScene(Ui, var Buffers, false, false, false, 320.0, 200.0, 1.0, 2);
+  Core.SwRender(
+    Sw,
+    Core.GetDrawData(Ui).Unwrap(),
+    C.Erase(IncBuf.Address()),
+    W,
+    H,
+    W * 4,
+    Core.SwFormat.Rgba
+  );
+  const ChangedIdle: boolean := Core.SwLastDamage(Sw, var Dx, var Dy, var Dw, var Dh);
+  Assert.IsFalse(ChangedIdle);
+
+  // Frame 3: toggle button/badge + wide text (triggers atlas growth) -> incremental must match fresh full render!
+  PaintUiScene(Ui, var Buffers, false, true, true, 320.0, 200.0, 1.0, 3);
+  Core.SwRender(
+    Sw,
+    Core.GetDrawData(Ui).Unwrap(),
+    C.Erase(IncBuf.Address()),
+    W,
+    H,
+    W * 4,
+    Core.SwFormat.Rgba
+  );
+  Assert.IsTrue(Core.SwLastDamage(Sw, var Dx, var Dy, var Dw, var Dh));
+
+  const IncPixels: array of uint8 := array.Generate(
+    Bytes,
+    function(I: int64): uint8 begin
+      return IncBuf.Load(I);
+    end function
+  );
+  // Fresh software render on a clean buffer must match pixel-for-pixel.
+  const FreshPixels: array of uint8 := HostSoftware.RenderRgba(Sw, Core.GetDrawData(Ui), W, H);
+  const Diff: DiffStats := CompareRgba(FreshPixels, IncPixels);
+  Assert.Equal(0, Diff.MaxDiff);
+
+  Editors.ReleaseTextures(Ui, var Buffers);
+  Editors.Sweep(var Buffers, 0);
+  Core.Destroy(Ui);
+  Platform.Dispose(Bridge);
+  Core.SwDestroy(Sw);
+end procedure;
+
+// Compare all 6 CUI shading modes, light/dark themes, clipping, and 1x/2x scale against cui_sw_render
+// on both Vulkan UNORM (37) and sRGB (43) offscreen targets.
+procedure CheckVulkanPixelParity(Layer: Vulkan.UiLayer);
+begin
+  // 1. Direct 6-mode shading verification (TEXT, RRECT, SHADOW, IMAGE w/ stride update, SOLID, DITHER) + clip.
+  const SwOpt: option of Core.SwRenderer := Core.SwCreate();
+  Assert.IsTrue(SwOpt is Some(_));
+  const Sw: Core.SwRenderer := SwOpt.Unwrap();
+  const SwIface: Core.RendererIface := Core.SwIface(Sw);
+
+  const W: int32 := 256;
+  const H: int32 := 192;
+
+  // Create an 8x8 R8 glyph texture and an 8x8 RGBA8 image texture on BOTH Software and Vulkan.
+  using const R8Data: C.Block of uint8 := C.Allocate(64);
+  for Y: int64 := 0 to 7 do
+    for X: int64 := 0 to 7 do
+      const Val: uint8 := if (X >= 1) and (X <= 6) and (Y >= 1) and (Y <= 6) then
+        cast 220 as uint8
+      else
+        cast 32 as uint8
+      end if;
+      R8Data.Store(Y * 8 + X, Val);
+    end for;
+  end for;
+
+  using const RgbaInit: C.Block of uint8 := C.Allocate(8 * 8 * 4);
+  for Y: int64 := 0 to 7 do
+    for X: int64 := 0 to 7 do
+      const Off: int64 := (Y * 8 + X) * 4;
+      RgbaInit.Store(Off + 0, cast (30 + X * 25) as uint8);
+      RgbaInit.Store(Off + 1, cast (40 + Y * 25) as uint8);
+      RgbaInit.Store(Off + 2, cast 180 as uint8);
+      RgbaInit.Store(Off + 3, cast 255 as uint8);
+    end for;
+  end for;
+
+  // Non-tight padded stride (24 bytes per row for a 4-pixel-wide RGBA patch).
+  using const PatchData: C.Block of uint8 := C.Allocate(24 * 4);
+  for Y: int64 := 0 to 3 do
+    for X: int64 := 0 to 3 do
+      const Off: int64 := Y * 24 + X * 4;
+      PatchData.Store(Off + 0, cast 240 as uint8);
+      PatchData.Store(Off + 1, cast 200 as uint8);
+      PatchData.Store(Off + 2, cast 40 as uint8);
+      PatchData.Store(Off + 3, cast 255 as uint8);
+    end for;
+  end for;
+
+  const CreateFn: Core.TextureCreateFn := SwIface.TextureCreate.Unwrap();
+  const UpdateFn: Core.TextureUpdateFn := SwIface.TextureUpdate.Unwrap();
+  const DestroyFn: Core.TextureDestroyFn := SwIface.TextureDestroy.Unwrap();
+  const SwUser: cpointer of C.Untyped := SwIface.User.Unwrap();
+  const SwR8: uint64 := CreateFn(
+    SwUser,
+    8,
+    8,
+    Core.TextureFormat.R8,
+    Some(C.Erase(R8Data.Address()))
+  );
+  const SwImg: uint64 := CreateFn(
+    SwUser, 8, 8, Core.TextureFormat.Rgba8, Some(C.Erase(RgbaInit.Address()))
+  );
+  UpdateFn(SwUser, SwImg, 2, 2, 4, 4, Some(C.Erase(PatchData.Address())), 24);
+
+  const VkR8: uint64 := Vulkan.UiCreateTexture(
+    Layer, 8, 8, Vulkan.UiPixelFormat.R8, Some(R8Data.Address())
+  ).Unwrap();
+  const VkImg: uint64 := Vulkan.UiCreateTexture(
+    Layer, 8, 8, Vulkan.UiPixelFormat.Rgba8, Some(RgbaInit.Address())
+  ).Unwrap();
+  Assert.IsTrue(
+    Vulkan.UiUpdateTexture(Layer, VkImg, 2, 2, 4, 4, PatchData.Address(), 24).IsOk()
+  );
+
+  // Build 6 quads (one for each shading mode) + 1 clipped quad.
+  using const Verts: C.Block of Core.DrawVertex := C.Allocate(28);
+  using const Indices: C.Block of uint32 := C.Allocate(42);
+  using const SwCmds: C.Block of Core.DrawCmd := C.Allocate(7);
+  using const VkCmds: C.Block of Core.DrawCmd := C.Allocate(7);
+
+  // Quad 0: mode 4 (SOLID translucent)
+  WriteQuad(
+    Verts.Address(), Indices.Address(), 0,
+    12.0, 12.0, 64.0, 48.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 4.0,
+    Core.Color(Red := 50, Green := 130, Blue := 220, Alpha := 200),
+    Core.Color()
+  );
+  // Quad 1: mode 1 (RRECT with rounded corners + border)
+  WriteQuad(
+    Verts.Address(), Indices.Address(), 1,
+    92.0, 12.0, 72.0, 48.0, 0.0, 0.0, 1.0, 1.0, 10.0, 2.0, 1.0,
+    Core.Color(Red := 230, Green := 90, Blue := 70, Alpha := 255),
+    Core.Color(Red := 30, Green := 40, Blue := 50, Alpha := 255)
+  );
+  // Quad 2: mode 2 (SHADOW)
+  WriteQuad(
+    Verts.Address(), Indices.Address(), 2,
+    176.0, 12.0, 64.0, 48.0, 0.0, 0.0, 1.0, 1.0, 8.0, 6.0, 2.0,
+    Core.Color(Red := 20, Green := 20, Blue := 30, Alpha := 180),
+    Core.Color()
+  );
+  // Quad 3: mode 0 (TEXT sampling R8 glyph atlas)
+  WriteQuad(
+    Verts.Address(), Indices.Address(), 3,
+    12.0, 80.0, 64.0, 64.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0,
+    Core.Color(Red := 240, Green := 240, Blue := 245, Alpha := 255),
+    Core.Color()
+  );
+  // Quad 4: mode 3 (IMAGE sampling partially-updated RGBA8 texture)
+  WriteQuad(
+    Verts.Address(), Indices.Address(), 4,
+    92.0, 80.0, 64.0, 64.0, 0.0, 0.0, 1.0, 1.0, 6.0, 0.0, 3.0,
+    Core.Color(Red := 255, Green := 255, Blue := 255, Alpha := 255),
+    Core.Color()
+  );
+  // Quad 5: mode 5 (DITHER Bayer 8x8)
+  WriteQuad(
+    Verts.Address(), Indices.Address(), 5,
+    176.0, 80.0, 64.0, 64.0, 0.0, 0.0, 64.0, 64.0, 4.0, 0.25, 5.0,
+    Core.Color(Red := 0, Green := 0, Blue := 0, Alpha := 190),
+    Core.Color(Red := 80, Green := 220, Blue := 120, Alpha := 255)
+  );
+  // Quad 6: mode 4 (SOLID clipped to half-width scissor)
+  WriteQuad(
+    Verts.Address(), Indices.Address(), 6,
+    12.0, 156.0, 220.0, 24.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 4.0,
+    Core.Color(Red := 250, Green := 180, Blue := 40, Alpha := 255),
+    Core.Color()
+  );
+
+  for Q: int64 := 0 to 6 do
+    const Clip: Core.Rect := if Q = 6 then
+      Core.Rect(X := 32.0, Y := 156.0, Width := 96.0, Height := 24.0)
+    else
+      Core.Rect(X := 0.0, Y := 0.0, Width := cast W as float32, Height := cast H as float32)
+    end if;
+    const SwTex: uint64 := if Q = 3 then
+      SwR8
+    elsif Q = 4 then
+      SwImg
+    else
+      0
+    end if;
+    const VkTex: uint64 := if Q = 3 then
+      VkR8
+    elsif Q = 4 then
+      VkImg
+    else
+      0
+    end if;
+    SwCmds.Store(
+      Q,
+      Core.DrawCmd(
+        Clip := Clip,
+        Texture := SwTex,
+        IndexOffset := cast (Q * 6) as uint32,
+        IndexCount := 6
+      )
+    );
+    VkCmds.Store(
+      Q,
+      Core.DrawCmd(
+        Clip := Clip,
+        Texture := VkTex,
+        IndexOffset := cast (Q * 6) as uint32,
+        IndexCount := 6
+      )
+    );
+  end for;
+
+  const BgDark: Core.Color := Core.Color(Red := 28, Green := 32, Blue := 40, Alpha := 255);
+  using const SwDraw: C.Block of Core.DrawData := C.Allocate(1);
+  SwDraw.Store(
+    0,
+    Core.DrawData(
+      Vertices := Some(Verts.Address()),
+      VertexCount := 28,
+      Indices := Some(Indices.Address()),
+      IndexCount := 42,
+      Commands := Some(SwCmds.Address()),
+      CommandCount := 7,
+      WidthPx := W,
+      HeightPx := H,
+      ClearColor := BgDark,
+      FontAtlas := SwR8
+    )
+  );
+  using const VkDraw: C.Block of Core.DrawData := C.Allocate(1);
+  VkDraw.Store(
+    0,
+    Core.DrawData(
+      Vertices := Some(Verts.Address()),
+      VertexCount := 28,
+      Indices := Some(Indices.Address()),
+      IndexCount := 42,
+      Commands := Some(VkCmds.Address()),
+      CommandCount := 7,
+      WidthPx := W,
+      HeightPx := H,
+      ClearColor := BgDark,
+      FontAtlas := VkR8
+    )
+  );
+
+  const Bytes: int64 := (cast W as int64) * (cast H as int64) * 4;
+  using const SwPixelsBuf: C.Block of uint8 := C.Allocate(Bytes);
+  Core.SwSetIncremental(Sw, false);
+  Core.SwRender(
+    Sw,
+    SwDraw.Address(),
+    C.Erase(SwPixelsBuf.Address()),
+    W,
+    H,
+    W * 4,
+    Core.SwFormat.Rgba
+  );
+  const SwRef: array of uint8 := array.Generate(
+    Bytes,
+    function(I: int64): uint8 begin
+      return SwPixelsBuf.Load(I);
+    end function
+  );
+
+  // UNORM (37) operates in the same direct sRGB-value premultiplied blending space as cui_sw_render.
+  const VkList: Vulkan.UiDrawList := HostVulkan.ToDrawList(VkDraw.Load(0));
+  const VkUnorm: array of uint8 := Vulkan.RenderUiOffscreen(Layer, VkList, 37).Unwrap();
+  const UnormDiff: DiffStats := CompareRgba(SwRef, VkUnorm);
+  Console.WriteLn(
+    'PARITY_6MODES_UNORM max=' + Format.Int64(
+      cast UnormDiff.MaxDiff as int64,
+      Format.Radix.Decimal
+    ) +
+    ' mean=' + Format.Float64(UnormDiff.MeanAbs, Format.RealStyle.Fixed(3))
+  );
+  Assert.IsTrue(UnormDiff.MaxDiff <= 4);
+  Assert.IsTrue(UnormDiff.MeanAbs <= 0.25);
+
+  // SRGB (43) decodes sRGB->linear before blending and encodes linear->sRGB on write.
+  // Opaque fills match closely; translucent edges blend in linear light (documented difference).
+  const VkSrgb: array of uint8 := Vulkan.RenderUiOffscreen(Layer, VkList, 43).Unwrap();
+  const SrgbDiff: DiffStats := CompareRgba(SwRef, VkSrgb);
+  Console.WriteLn(
+    'PARITY_6MODES_SRGB max=' + Format.Int64(cast SrgbDiff.MaxDiff as int64, Format.Radix.Decimal) +
+    ' mean=' + Format.Float64(SrgbDiff.MeanAbs, Format.RealStyle.Fixed(3))
+  );
+  // Check exact opaque pixels: clipped solid quad inside scissor (x=64, y=168) -> (250, 180, 40, 255).
+  const InsideIdx: int64 := (168 * (cast W as int64) + 64) * 4;
+  Assert.IsTrue(AbsDiff(VkSrgb[InsideIdx + 0], 250) <= 2);
+  Assert.IsTrue(AbsDiff(VkSrgb[InsideIdx + 1], 180) <= 2);
+  Assert.IsTrue(AbsDiff(VkSrgb[InsideIdx + 2], 40) <= 2);
+  // Check clipped-out pixel (x=18, y=168) remains background (28, 32, 40).
+  const OutsideIdx: int64 := (168 * (cast W as int64) + 18) * 4;
+  Assert.IsTrue(AbsDiff(VkSrgb[OutsideIdx + 0], 28) <= 2);
+  Assert.IsTrue(AbsDiff(VkSrgb[OutsideIdx + 1], 32) <= 2);
+  Assert.IsTrue(AbsDiff(VkSrgb[OutsideIdx + 2], 40) <= 2);
+  Assert.IsTrue(SrgbDiff.MeanAbs <= 8.0);
+
+  Vulkan.UiDestroyTexture(Layer, VkR8);
+  Vulkan.UiDestroyTexture(Layer, VkImg);
+  DestroyFn(SwUser, SwR8);
+  DestroyFn(SwUser, SwImg);
+
+  // 2. Full CUI widget tree parity at TWO scale factors (1.0 and 2.0) and light/dark themes.
+  const BridgeSw: Platform.State := Platform.Open().Unwrap();
+  using const SwDesc: C.Block of Core.ContextDesc := C.Allocate(1);
+  SwDesc.Store(0, Core.ContextDesc(Renderer := SwIface));
+  const UiSw: Core.Context := Core.Create(Some(SwDesc.Address())).Unwrap();
+  Platform.BindWithRenderer(UiSw, BridgeSw, SwIface);
+  Core.SetReducedMotion(UiSw, true);
+  var BufSw: Editors.Table := Editors.Open();
+
+  const TexBridge: HostVulkan.TextureBridge := HostVulkan.OpenTextureCallbacks(Layer).Unwrap();
+  const BridgeVk: Platform.State := Platform.Open().Unwrap();
+  using const VkDesc: C.Block of Core.ContextDesc := C.Allocate(1);
+  VkDesc.Store(0, Core.ContextDesc(Renderer := TexBridge.Iface));
+  const UiVk: Core.Context := Core.Create(Some(VkDesc.Address())).Unwrap();
+  Platform.BindWithRenderer(UiVk, BridgeVk, TexBridge.Iface);
+  Core.SetReducedMotion(UiVk, true);
+  var BufVk: Editors.Table := Editors.Open();
+
+  for CaseIdx: int64 := 0 to 3 do
+    const Dark: boolean := (CaseIdx mod 2) = 1;
+    const Scale: float32 := if CaseIdx < 2 then
+      1.0
+    else
+      2.0
+    end if;
+    const OutW: int32 := if CaseIdx < 2 then
+      280
+    else
+      560
+    end if;
+    const OutH: int32 := if CaseIdx < 2 then
+      180
+    else
+      360
+    end if;
+    PaintUiScene(UiSw, var BufSw, Dark, true, false, 280.0, 180.0, Scale, CaseIdx + 1);
+    PaintUiScene(UiVk, var BufVk, Dark, true, false, 280.0, 180.0, Scale, CaseIdx + 1);
+    const RefImg: array of uint8 := HostSoftware.RenderRgba(Sw, Core.GetDrawData(UiSw), OutW, OutH);
+    const VkData: Core.DrawData := C.Load(Core.GetDrawData(UiVk).Unwrap());
+    const VkImgUnorm: array of uint8 := Vulkan.RenderUiOffscreen(
+      Layer, HostVulkan.ToDrawList(VkData), 37
+    ).Unwrap();
+    const TreeDiff: DiffStats := CompareRgba(RefImg, VkImgUnorm);
+    Console.WriteLn(
+      'PARITY_WIDGETS case=' + Format.Int64(CaseIdx, Format.Radix.Decimal) +
+      ' max=' + Format.Int64(cast TreeDiff.MaxDiff as int64, Format.Radix.Decimal) +
+      ' mean=' + Format.Float64(TreeDiff.MeanAbs, Format.RealStyle.Fixed(3))
+    );
+    Assert.IsTrue(TreeDiff.MeanAbs <= 1.5);
+  end for;
+
+  Editors.ReleaseTextures(UiVk, var BufVk);
+  Editors.Sweep(var BufVk, 0);
+  Core.Destroy(UiVk);
+  Platform.Dispose(BridgeVk);
+  HostVulkan.CloseTextureCallbacks(TexBridge);
+
+  Editors.ReleaseTextures(UiSw, var BufSw);
+  Editors.Sweep(var BufSw, 0);
+  Core.Destroy(UiSw);
+  Platform.Dispose(BridgeSw);
+  Core.SwDestroy(Sw);
+end procedure;
+
+function RunVulkanParityInWindow(): result of (boolean, Window.WindowError);
+begin
+  using const Win: Window.Handle := try Window.Open(
+    Window.Options(Title := 'FPAS Phase 3 Pixel Parity', Width := 320, Height := 240)
+  );
+  const VkRun: result of (boolean, Vulkan.VulkanError) := Vulkan.WithUiPresentation(
+    Win,
+    Vulkan.Options(VSync := true),
+    function(HostWin: Window.Handle; View: Vulkan.Presenter; Layer: Vulkan.UiLayer): boolean begin
+      discard HostWin;
+      discard View;
+      CheckVulkanPixelParity(Layer);
+      return true;
+    end function
+  );
+  case VkRun of
+    when Ok(_):
+      Console.WriteLn('VULKAN_PIXEL_PARITY=ok');
+    when Error(_):
+      Console.WriteLn('VULKAN_PIXEL_PARITY=skipped_no_vulkan');
+  end case;
+
+  return Ok(true);
+end function;
+
+// Run software incremental/damage checks and Vulkan UNORM/sRGB offscreen pixel parity checks.
+public procedure RunAll();
+begin
+  CheckSoftwareIncrementalAndDamage();
+
+  case RunVulkanParityInWindow() of
+    when Ok(_):
+      null;
+    when Error(_):
+      Console.WriteLn('VULKAN_PIXEL_PARITY=skipped_no_window');
+  end case;
+end procedure;
+
+end unit;
+

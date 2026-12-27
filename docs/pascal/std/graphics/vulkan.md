@@ -49,8 +49,20 @@ Check `Info.ImmediateAvailable` or handle `Unsupported`.
 A false success value means the request must wait for a drawable window or an acquired image.
 Retry it explicitly. Read `Info.VSync` after success to report the effective [swapchain mode](vulkan/swapchain.md).
 
+## Present a UI draw list
+
+Use `Vulkan.WithUiPresentation(Owner, Settings, Body)` to claim Vulkan presentation together with a scoped `UiLayer`.
+Manage UI textures with `UiCreateTexture`, `UiUpdateTexture`, `UiDestroyTexture` and `UiSetHoldDeferred`.
+Call `PresentUi(Layer, Revision, List)` to clear to the UI background and draw indexed `UiVertex` and `UiCommand` batches in one pass.
+Call `RenderUiOffscreen(Layer, List, Format)` to render into an offscreen RGBA8 UNORM (`37`) or sRGB (`43`) target and read back RGBA8 pixels.
+Call `UiSurfaceRevision(Layer)` to read the confirmed window revision inside live-resize hooks.
+
 ## Source
 
 - [Options, frame status, colors, device information and errors](../../../../src/fpas/std/graphics/vulkan/model.fpas)
+- [UI draw list, vertex, command and sRGB helpers](../../../../src/fpas/std/graphics/vulkan/ui/model.fpas)
+- [UI SPIR-V shaders](../../../../src/fpas/std/graphics/vulkan/ui/shaders.fpas)
+- [UI Vulkan texture table and descriptors](../../../../src/fpas/std/graphics/vulkan/ui/textures.fpas)
+- [UI Vulkan pipeline and offscreen readback](../../../../src/fpas/std/graphics/vulkan/ui/pipeline.fpas)
 - [Shared Vulkan C struct definitions](../../../../src/fpas/std/graphics/vulkan/abi.fpas)
 - [Scoped presenter and public operations](../../../../src/fpas/std/graphics/vulkan.fpas)

@@ -3,8 +3,9 @@
 Build FPAS on x86-64 Linux or WSL with glibc, or on x86-64 Windows with MSVC.
 On WSL, check out the repository anywhere on the distribution's Linux filesystem and use Linux tools.
 Configure CMake in the ignored `.bootstrap/` directory.
-For the default Linux and WSL build, install the X11 development headers and library for CUI.
-See [CUI build options](cui-build.md) for other window backends and optional GPU renderers.
+CUI builds without window-system headers or GPU development libraries.
+Desktop applications select Wayland or X11 at runtime through [`Std.Ui.Window`](../../std/ui/window.md).
+See [CUI build](cui-build.md) for the core-only library configuration.
 The Linux bootstrap runtime requires OpenSSL 3 shared libraries.
 The Linux TLS integration tests also require the OpenSSL command-line tool.
 On Windows, the [TLS provider](../runtime/native-tls.md#windows) uses the system libraries.

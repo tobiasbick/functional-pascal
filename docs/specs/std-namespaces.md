@@ -167,7 +167,6 @@ The public catalogue is the `exports` list in
 | `Std.Ui.Gui.Desktop` | Describe menus, tabs, property groups, log lines and desktop commands |
 | `Std.Ui.Gui.Editors` | Describe curves, gradients, clips, tracks and timelines |
 | `Std.Ui.Gui.Events` | Desktop window event subscriptions and timers |
-| `Std.Ui.Gui.OpenGl` | Render a GLSL fragment shader to RGBA pixels |
 | `Std.Ui.Gui.Social` | Chat, comments, presence, changing figures, slide and image controls |
 | `Std.Ui.Gui.Planning` | Kanban columns, appointments, Gantt tasks and month selections |
 | `Std.Ui.Gui.Ai` | Conversation controls, agent plans, sources, suggestions and composer events |
@@ -266,7 +265,7 @@ Only that project can import units that are missing from its `exports` list.
 | `Std.Ui.Gui.Feedback.Native`, `Std.Ui.Gui.Feedback.Widgets` | `Std.Ui.Gui` |
 | `Std.Ui.Gui.Files.Native`, `Std.Ui.Gui.Files.Widgets` | `Std.Ui.Gui` |
 | `Std.Ui.Gui.Grid.Native`, `Std.Ui.Gui.Grid.Widgets` | `Std.Ui.Gui` |
-| `Std.Ui.Gui.Host.Cui`, `Std.Ui.Gui.Host.Editors`, `Std.Ui.Gui.Host.EventState`, `Std.Ui.Gui.Host.Live`, `Std.Ui.Gui.Host.Renderers` | `Std.Ui.Gui` |
+| `Std.Ui.Gui.Host.Core`, `Std.Ui.Gui.Host.Cui`, `Std.Ui.Gui.Host.Desktop`, `Std.Ui.Gui.Host.Editors`, `Std.Ui.Gui.Host.EventState`, `Std.Ui.Gui.Host.KeyMap`, `Std.Ui.Gui.Host.Platform`, `Std.Ui.Gui.Host.Router`, `Std.Ui.Gui.Host.Session`, `Std.Ui.Gui.Host.Software`, `Std.Ui.Gui.Host.Vulkan` | `Std.Ui.Gui` |
 | `Std.Ui.Gui.Inputs.Buffers`, `Std.Ui.Gui.Inputs.Native`, `Std.Ui.Gui.Inputs.Smart`, `Std.Ui.Gui.Inputs.Widgets` | `Std.Ui.Gui` |
 | `Std.Ui.Gui.Instruments.Native`, `Std.Ui.Gui.Instruments.Widgets` | `Std.Ui.Gui` |
 | `Std.Ui.Gui.Layout.Native`, `Std.Ui.Gui.Layout.Overlays`, `Std.Ui.Gui.Layout.Scroll`, `Std.Ui.Gui.Layout.Widgets` | `Std.Ui.Gui` |

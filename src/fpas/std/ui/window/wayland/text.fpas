@@ -1,0 +1,400 @@
+// [Documentation](../../../../../../docs/pascal/std/ui/window/wayland.md)
+
+unit Std.Ui.Window.Wayland.Text;
+
+#if target.os = 'linux'
+uses Std.Interop.C as C;
+uses Std.Ui.Window.Events as Events;
+uses Std.Ui.Window.Linux.Signals as Signals;
+uses Std.Ui.Window.Storage as Storage;
+uses Std.Ui.Window.Wayland.Layout as Layout;
+
+library System
+  linux 'libc.so.6';
+end library;
+
+library Xkb
+  linux 'libxkbcommon.so.0';
+end library;
+
+function Mmap(
+  Addr: uint64;
+  Length: uint64;
+  Prot: int32;
+  Flags: int32;
+  Fd: int32;
+  Offset: int64
+): uint64 external System name 'mmap';
+
+function Munmap(Addr: uint64; Length: uint64): int32 external System name 'munmap';
+
+function GetEnv(Name: string): option of cpointer of C.Char external System name 'getenv';
+
+function ContextNew(Flags: int32): uint64 external Xkb name 'xkb_context_new';
+
+procedure ContextUnref(Ctx: uint64) external Xkb name 'xkb_context_unref';
+
+function KeymapNewFromString(
+  Ctx: uint64;
+  Source: uint64;
+  Format: int32;
+  Flags: int32
+): uint64 external Xkb name 'xkb_keymap_new_from_string';
+
+procedure KeymapUnref(Keymap: uint64) external Xkb name 'xkb_keymap_unref';
+
+function StateNew(Keymap: uint64): uint64 external Xkb name 'xkb_state_new';
+
+procedure StateUnref(State: uint64) external Xkb name 'xkb_state_unref';
+
+function StateUpdateMask(
+  State: uint64;
+  Depressed: uint32;
+  Latched: uint32;
+  Locked: uint32;
+  DepressedLayout: uint32;
+  LatchedLayout: uint32;
+  LockedLayout: uint32
+): uint32 external Xkb name 'xkb_state_update_mask';
+
+function StateModNameIsActive(
+  State: uint64;
+  Name: string;
+  Kind: int32
+): int32 external Xkb name 'xkb_state_mod_name_is_active';
+
+function StateKeyGetOneSym(
+  State: uint64;
+  Key: uint32
+): uint32 external Xkb name 'xkb_state_key_get_one_sym';
+
+function StateKeyGetUtf8(
+  State: uint64;
+  Key: uint32;
+  Buffer: cpointer of C.Char;
+  Size: uint64
+): int32 external Xkb name 'xkb_state_key_get_utf8';
+
+function ComposeTableNew(
+  Ctx: uint64;
+  Locale: string;
+  Flags: int32
+): uint64 external Xkb name 'xkb_compose_table_new_from_locale';
+
+procedure ComposeTableUnref(Table: uint64) external Xkb name 'xkb_compose_table_unref';
+
+function ComposeStateNew(
+  Table: uint64;
+  Flags: int32
+): uint64 external Xkb name 'xkb_compose_state_new';
+
+procedure ComposeStateUnref(State: uint64) external Xkb name 'xkb_compose_state_unref';
+
+procedure ComposeStateReset(State: uint64) external Xkb name 'xkb_compose_state_reset';
+
+function ComposeStateFeed(
+  State: uint64;
+  KeySym: uint32
+): int32 external Xkb name 'xkb_compose_state_feed';
+
+function ComposeStateGetStatus(
+  State: uint64
+): int32 external Xkb name 'xkb_compose_state_get_status';
+
+function ComposeStateGetUtf8(
+  State: uint64;
+  Buffer: cpointer of C.Char;
+  Size: uint64
+): int32 external Xkb name 'xkb_compose_state_get_utf8';
+
+function CoreAvailable(): boolean;
+begin
+  return C.Available(Mmap) and C.Available(Munmap) and C.Available(ContextNew)
+    and C.Available(ContextUnref) and C.Available(KeymapNewFromString)
+    and C.Available(KeymapUnref) and C.Available(StateNew) and C.Available(StateUnref)
+    and C.Available(StateUpdateMask) and C.Available(StateModNameIsActive)
+    and C.Available(StateKeyGetUtf8);
+end function;
+
+function ComposeAvailable(): boolean;
+begin
+  return C.Available(StateKeyGetOneSym) and C.Available(ComposeTableNew)
+    and C.Available(ComposeTableUnref) and C.Available(ComposeStateNew)
+    and C.Available(ComposeStateUnref) and C.Available(ComposeStateReset)
+    and C.Available(ComposeStateFeed) and C.Available(ComposeStateGetStatus)
+    and C.Available(ComposeStateGetUtf8);
+end function;
+
+function ActiveLocale(): string;
+begin
+  if not C.Available(GetEnv) then
+    return 'C';
+  end if;
+
+  const Names: array of string := ['LC_ALL', 'LC_CTYPE', 'LANG'];
+  for Name: string in Names do
+    const Found: option of cpointer of C.Char := GetEnv(Name);
+    if Found is Some(_) then
+      const Value: string := C.CopyText(Found.Unwrap());
+      if Value <> '' then
+        return Value;
+      end if;
+    end if;
+  end for;
+
+  return 'C';
+end function;
+
+procedure ClearModifiers(W: cpointer of Layout.State);
+begin
+  C.Store(W.ModShift, false);
+  C.Store(W.ModControl, false);
+  C.Store(W.ModAlt, false);
+  C.Store(W.ModSuper, false);
+  C.Store(W.HasXkbModifiers, false);
+end procedure;
+
+procedure ReleaseKeymap(W: cpointer of Layout.State);
+begin
+  const State: uint64 := C.Load(W.XkbState);
+  if (State <> 0) and C.Available(StateUnref) then
+    StateUnref(State);
+  end if;
+
+  C.Store(W.XkbState, cast 0 as uint64);
+  const Keymap: uint64 := C.Load(W.XkbKeymap);
+  if (Keymap <> 0) and C.Available(KeymapUnref) then
+    KeymapUnref(Keymap);
+  end if;
+
+  C.Store(W.XkbKeymap, cast 0 as uint64);
+  ClearModifiers(W);
+end procedure;
+
+procedure EnsureCompose(W: cpointer of Layout.State; Ctx: uint64);
+begin
+  if (C.Load(W.XkbComposeState) <> 0) or not ComposeAvailable() then
+    return;
+  end if;
+
+  var Table: uint64 := C.Load(W.XkbComposeTable);
+  if Table = 0 then
+    Table := ComposeTableNew(Ctx, ActiveLocale(), 0);
+    if Table = 0 then
+      return;
+    end if;
+
+    C.Store(W.XkbComposeTable, Table);
+  end if;
+
+  const Compose: uint64 := ComposeStateNew(Table, 0);
+  if Compose <> 0 then
+    C.Store(W.XkbComposeState, Compose);
+  end if;
+end procedure;
+
+// Load a Wayland wl_keyboard.keymap descriptor into XKB state for Data and always close Fd.
+// Format must be 1 (XKB_V1) and Size must be positive and within 16 MiB to compile a keymap.
+public procedure LoadKeymap(Data: Storage.View; Format: uint32; Fd: int32; Size: uint32);
+begin
+  const W: cpointer of Layout.State := Data.Wayland;
+  ReleaseKeymap(W);
+  if (Format = 1) and (Size > 0) and (Size <= 16777216) and (Fd >= 0) and CoreAvailable() then
+    const ByteCount: uint64 := cast Size as uint64;
+    const Mapped: uint64 := Mmap(0, ByteCount, 1, 2, Fd, 0);
+    if (Mapped <> 0) and (Mapped <> $ffffffffffffffff) then
+      var Ctx: uint64 := C.Load(W.XkbContext);
+      if Ctx = 0 then
+        Ctx := ContextNew(0);
+        C.Store(W.XkbContext, Ctx);
+      end if;
+
+      if Ctx <> 0 then
+        const Keymap: uint64 := KeymapNewFromString(Ctx, Mapped, 1, 0);
+        if Keymap <> 0 then
+          const State: uint64 := StateNew(Keymap);
+          if State <> 0 then
+            C.Store(W.XkbKeymap, Keymap);
+            C.Store(W.XkbState, State);
+            EnsureCompose(W, Ctx);
+          else
+            KeymapUnref(Keymap);
+          end if;
+        end if;
+      end if;
+
+      discard Munmap(Mapped, ByteCount);
+    end if;
+  end if;
+
+  if Fd >= 0 then
+    discard Signals.CloseFd(Fd);
+  end if;
+end procedure;
+
+// Update the XKB modifier mask and layout Group for Data from wl_keyboard.modifiers.
+public procedure UpdateModifiers(
+  Data: Storage.View;
+  Depressed: uint32;
+  Latched: uint32;
+  Locked: uint32;
+  Group: uint32
+);
+begin
+  const W: cpointer of Layout.State := Data.Wayland;
+  const State: uint64 := C.Load(W.XkbState);
+  if (State = 0) or not C.Available(StateUpdateMask) or not C.Available(StateModNameIsActive) then
+    return;
+  end if;
+
+  discard StateUpdateMask(State, Depressed, Latched, Locked, 0, 0, Group);
+  C.Store(W.ModShift, StateModNameIsActive(State, 'Shift', 8) > 0);
+  C.Store(W.ModControl, StateModNameIsActive(State, 'Control', 8) > 0);
+  C.Store(W.ModAlt, StateModNameIsActive(State, 'Mod1', 8) > 0);
+  C.Store(W.ModSuper, StateModNameIsActive(State, 'Mod4', 8) > 0);
+  C.Store(W.HasXkbModifiers, true);
+end procedure;
+
+function ReadComposeUtf8(ComposeState: uint64): string;
+begin
+  using const Small: C.Block of C.Char := C.Allocate(64);
+  const Written: int32 := ComposeStateGetUtf8(ComposeState, Small.Address(), 64);
+  if Written <= 0 then
+    return '';
+  end if;
+
+  if Written < 64 then
+    return C.CopyTextBytes(Small.Address(), cast Written as int64);
+  end if;
+
+  using const Large: C.Block of C.Char := C.Allocate((cast Written as int64) + 1);
+  const Exact: int32 := ComposeStateGetUtf8(
+    ComposeState,
+    Large.Address(),
+    (cast Written as uint64) + 1
+  );
+  if Exact <= 0 then
+    return '';
+  end if;
+
+  const Count: int64 := if Exact <= Written then
+    cast Exact as int64
+  else
+    cast Written as int64
+  end if;
+  return C.CopyTextBytes(Large.Address(), Count);
+end function;
+
+function ReadKeyUtf8(State: uint64; XkbKey: uint32): string;
+begin
+  using const Small: C.Block of C.Char := C.Allocate(64);
+  const Written: int32 := StateKeyGetUtf8(State, XkbKey, Small.Address(), 64);
+  if Written <= 0 then
+    return '';
+  end if;
+
+  if Written < 64 then
+    return C.CopyTextBytes(Small.Address(), cast Written as int64);
+  end if;
+
+  using const Large: C.Block of C.Char := C.Allocate((cast Written as int64) + 1);
+  const Exact: int32 := StateKeyGetUtf8(
+    State,
+    XkbKey,
+    Large.Address(),
+    (cast Written as uint64) + 1
+  );
+  if Exact <= 0 then
+    return '';
+  end if;
+
+  const Count: int64 := if Exact <= Written then
+    cast Exact as int64
+  else
+    cast Written as int64
+  end if;
+  return C.CopyTextBytes(Large.Address(), Count);
+end function;
+
+// Resolve committed UTF-8 text for a Linux evdev key Code on Data, honoring active XKB layout
+// and compose state. Return an empty string for non-character keys, shortcuts, or control codes.
+public function ResolveKey(Data: Storage.View; Code: int32): string;
+begin
+  if (Code < 0) or (Code > 65527) then
+    return '';
+  end if;
+
+  const W: cpointer of Layout.State := Data.Wayland;
+  const State: uint64 := C.Load(W.XkbState);
+  if (State = 0) or not C.Available(StateKeyGetUtf8) then
+    return '';
+  end if;
+
+  if C.Load(
+    W.HasXkbModifiers
+  ) and (C.Load(W.ModControl) or C.Load(W.ModAlt) or C.Load(W.ModSuper))
+  then
+    return '';
+  end if;
+
+  const XkbKey: uint32 := cast (Code + 8) as uint32;
+  const Compose: uint64 := C.Load(W.XkbComposeState);
+  if (Compose <> 0) and ComposeAvailable() then
+    const Sym: uint32 := StateKeyGetOneSym(State, XkbKey);
+    if Sym <> 0 then
+      discard ComposeStateFeed(Compose, Sym);
+      const Status: int32 := ComposeStateGetStatus(Compose);
+      if (Status = 1) or (Status = 3) then
+        return '';
+      elsif Status = 2 then
+        const Composed: string := ReadComposeUtf8(Compose);
+        ComposeStateReset(Compose);
+        return Events.FilterText(Composed);
+      end if;
+    end if;
+  end if;
+
+  return Events.FilterText(ReadKeyUtf8(State, XkbKey));
+end function;
+
+// Reset any in-progress XKB dead-key composition and clear cached XKB modifier flags on Data.
+public procedure ResetCompose(Data: Storage.View);
+begin
+  const W: cpointer of Layout.State := Data.Wayland;
+  const Compose: uint64 := C.Load(W.XkbComposeState);
+  if (Compose <> 0) and C.Available(ComposeStateReset) then
+    ComposeStateReset(Compose);
+  end if;
+
+  ClearModifiers(W);
+end procedure;
+
+// Release all owned libxkbcommon state, keymap, compose, and context handles on Data.
+public procedure Cleanup(Data: Storage.View);
+begin
+  const W: cpointer of Layout.State := Data.Wayland;
+  const Compose: uint64 := C.Load(W.XkbComposeState);
+  if (Compose <> 0) and C.Available(ComposeStateUnref) then
+    ComposeStateUnref(Compose);
+  end if;
+
+  C.Store(W.XkbComposeState, cast 0 as uint64);
+  const Table: uint64 := C.Load(W.XkbComposeTable);
+  if (Table <> 0) and C.Available(ComposeTableUnref) then
+    ComposeTableUnref(Table);
+  end if;
+
+  C.Store(W.XkbComposeTable, cast 0 as uint64);
+  ReleaseKeymap(W);
+  const Ctx: uint64 := C.Load(W.XkbContext);
+  if (Ctx <> 0) and C.Available(ContextUnref) then
+    ContextUnref(Ctx);
+  end if;
+
+  C.Store(W.XkbContext, cast 0 as uint64);
+end procedure;
+
+#endif
+
+end unit;
+

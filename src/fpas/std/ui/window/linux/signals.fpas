@@ -24,6 +24,8 @@ public type Ready = record
   public Readable: boolean := false;
   // The Wayland outgoing queue can resume.
   public Writable: boolean := false;
+  // The optional extra descriptor (such as a clipboard pipe) is readable or at EOF.
+  public ExtraReadable: boolean := false;
 end record;
 
 @C.SaveError
@@ -109,12 +111,14 @@ begin
   end while;
 end function;
 
-// Wait on Connection and the wake signal in Data for Timeout milliseconds.
-// WatchWrite requests writable readiness too. The caller recomputes an interrupted timeout.
-public function Wait(
+// Wait on Connection, the wake signal in Data, and an optional ExtraFd for Timeout milliseconds.
+// WatchWrite requests writable readiness on Connection. ExtraFd < 0 disables the third descriptor.
+// POLLHUP or POLLERR on ExtraFd sets ExtraReadable without closing the window connection.
+public function WaitWithExtra(
   Data: Storage.View;
   Connection: int32;
   WatchWrite: boolean;
+  ExtraFd: int32;
   Timeout: int32
 ): result of (Ready, Model.WindowError);
 begin
@@ -122,7 +126,12 @@ begin
     return Error(Model.WindowError.Closed);
   end if;
 
-  using const Items: C.Block of Descriptor := C.Allocate(2);
+  const DescriptorCount: int64 := if ExtraFd >= 0 then
+    3
+  else
+    2
+  end if;
+  using const Items: C.Block of Descriptor := C.Allocate(DescriptorCount);
   Items.Store(
     0, Descriptor(
       Id := Connection, Events := if WatchWrite then
@@ -133,7 +142,11 @@ begin
     )
   );
   Items.Store(1, Descriptor(Id := cast (C.Load(Data.Signal) - 1) as int32, Events := 1));
-  const Count: int32 := Poll(Items.Address(), 2, Timeout);
+  if ExtraFd >= 0 then
+    Items.Store(2, Descriptor(Id := ExtraFd, Events := 1));
+  end if;
+
+  const Count: int32 := Poll(Items.Address(), cast DescriptorCount as uint64, Timeout);
   if Count < 0 then
     const Code: int32 := C.LastError();
     if Code = 4 then
@@ -142,6 +155,7 @@ begin
 
     return Error(Model.WindowError.Native('poll', cast Code as int64));
   end if;
+
   const Display: int16 := Items.Load(0).Returned;
   const Signal: int16 := Items.Load(1).Returned;
   if ((Display or Signal) and $38) <> 0 then
@@ -155,7 +169,30 @@ begin
     end if;
   end if;
 
-  return Ok(Ready(Readable := (Display and 1) <> 0, Writable := (Display and 4) <> 0));
+  const ExtraReady: boolean := if ExtraFd >= 0 then
+    (Items.Load(2).Returned and $19) <> 0
+  else
+    false
+  end if;
+  return Ok(
+    Ready(
+      Readable := (Display and 1) <> 0,
+      Writable := (Display and 4) <> 0,
+      ExtraReadable := ExtraReady
+    )
+  );
+end function;
+
+// Wait on Connection and the wake signal in Data for Timeout milliseconds.
+// WatchWrite requests writable readiness too. The caller recomputes an interrupted timeout.
+public function Wait(
+  Data: Storage.View;
+  Connection: int32;
+  WatchWrite: boolean;
+  Timeout: int32
+): result of (Ready, Model.WindowError);
+begin
+  return WaitWithExtra(Data, Connection, WatchWrite, -1, Timeout);
 end function;
 
 #endif

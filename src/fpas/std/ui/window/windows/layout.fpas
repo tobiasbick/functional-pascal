@@ -104,6 +104,10 @@ public type Saved = record
   public Original: Configuration;
   // Mode read back immediately after applying the change.
   public Applied: Configuration;
+  // True while the window is inside a modal Win32 size or move loop.
+  public InSizeMove: boolean;
+  // True while the window is registered as a Win32 clipboard format listener.
+  public ClipboardListener: boolean;
 end record;
 
 #endif

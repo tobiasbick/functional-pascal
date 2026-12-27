@@ -7,15 +7,11 @@ uses Std.Ui.Mvu as Mvu;
 
 // Window drawing engine. A completed frame always names a concrete renderer.
 public type Renderer = enum
-  // Let CUI select the renderer at window creation.
+  // Prefer hardware Vulkan and fall back to software when unavailable or CPU-only.
   Automatic;
   // Draw on the CPU with the CUI rasterizer.
   Software;
-  // Use the window's OpenGL context.
-  OpenGl;
-  // Use Direct3D 12 on Win32.
-  Direct3D12;
-  // Use Vulkan on X11 or Wayland.
+  // Require Vulkan presentation on the desktop window.
   Vulkan;
 end enum;
 

@@ -31,14 +31,10 @@ begin
   case Name of
     when '', 'software':
       Settings.Renderer := Desktop.Renderer.Software;
-    when 'opengl':
-      Settings.Renderer := Desktop.Renderer.OpenGl;
-    when 'd3d12':
-      Settings.Renderer := Desktop.Renderer.Direct3D12;
     when 'vulkan':
       Settings.Renderer := Desktop.Renderer.Vulkan;
     else
-      panic('Set CUI_RENDERER to software, opengl, d3d12 or vulkan.');
+      panic('Set CUI_RENDERER to software or vulkan.');
   end case;
 
   return Settings;

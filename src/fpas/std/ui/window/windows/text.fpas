@@ -1,0 +1,385 @@
+// [Documentation](../../../../../../docs/pascal/std/ui/window/windows.md)
+
+unit Std.Ui.Window.Windows.Text;
+
+#if target.os = 'windows'
+uses Std.Collections.ArrayList as ArrayList;
+uses Std.Interop.C as C;
+uses Std.Math as Math;
+uses Std.Text.Utf8 as Utf8;
+uses Std.Ui.Window.Events as Events;
+uses Std.Ui.Window.Model as Model;
+uses Std.Ui.Window.Storage as Storage;
+
+library Imm
+  windows 'imm32.dll';
+end library;
+
+@C.Layout
+type Point = record
+  X: int32;
+  Y: int32;
+end record;
+
+@C.Layout
+type Rect = record
+  Left: int32;
+  Top: int32;
+  Right: int32;
+  Bottom: int32;
+end record;
+
+@C.Layout
+type CompositionForm = record
+  Style: uint32;
+  CurrentPos: Point;
+  Area: Rect;
+end record;
+
+@C.Layout
+type CandidateForm = record
+  Index: uint32;
+  Style: uint32;
+  CurrentPos: Point;
+  Area: Rect;
+end record;
+
+function ImmGetContext(Id: uint64): uint64 external Imm name 'ImmGetContext';
+
+function ImmReleaseContext(
+  Id: uint64;
+  Context: uint64
+): int32 external Imm name 'ImmReleaseContext';
+
+function ImmGetCompositionStringW(
+  Context: uint64;
+  Index: uint32;
+  Buffer: option of cpointer of C.Untyped;
+  Bytes: uint32
+): int32 external Imm name 'ImmGetCompositionStringW';
+
+function ImmSetCompositionWindow(
+  Context: uint64;
+  var Form: CompositionForm
+): int32 external Imm name 'ImmSetCompositionWindow';
+
+function ImmSetCandidateWindow(
+  Context: uint64;
+  var Form: CandidateForm
+): int32 external Imm name 'ImmSetCandidateWindow';
+
+function Utf8Width(Scalar: int64): int64;
+begin
+  if Scalar < $80 then
+    return 1;
+  elsif Scalar < $800 then
+    return 2;
+  elsif Scalar < $10000 then
+    return 3;
+  else
+    return 4;
+  end if;
+end function;
+
+procedure AppendUtf8(var Out: ArrayList.Buffer of uint8; Scalar: int64);
+begin
+  if Scalar < $80 then
+    ArrayList.Append(var Out, cast Scalar as uint8);
+  elsif Scalar < $800 then
+    ArrayList.Append(var Out, cast ($C0 or (Scalar shr 6)) as uint8);
+    ArrayList.Append(var Out, cast ($80 or (Scalar and $3F)) as uint8);
+  elsif Scalar < $10000 then
+    ArrayList.Append(var Out, cast ($E0 or (Scalar shr 12)) as uint8);
+    ArrayList.Append(var Out, cast ($80 or ((Scalar shr 6) and $3F)) as uint8);
+    ArrayList.Append(var Out, cast ($80 or (Scalar and $3F)) as uint8);
+  else
+    ArrayList.Append(var Out, cast ($F0 or (Scalar shr 18)) as uint8);
+    ArrayList.Append(var Out, cast ($80 or ((Scalar shr 12) and $3F)) as uint8);
+    ArrayList.Append(var Out, cast ($80 or ((Scalar shr 6) and $3F)) as uint8);
+    ArrayList.Append(var Out, cast ($80 or (Scalar and $3F)) as uint8);
+  end if;
+end procedure;
+
+function RoundPx(Value: float32): int32;
+begin
+  const Raw: float64 := cast Value as float64;
+  if not (Raw = Raw) then
+    return 0;
+  elsif Raw >= 2147483000.0 then
+    return 2147483000;
+  elsif Raw <= -2147483000.0 then
+    return -2147483000;
+  else
+    return cast Math.RoundAwayFromZero(Raw) as int32;
+  end if;
+end function;
+
+procedure PushScalar(Data: Storage.View; Scalar: int64);
+begin
+  if (Scalar < 0) or (Scalar > $10FFFF) or ((Scalar >= $D800) and (Scalar <= $DFFF)) then
+    return;
+  end if;
+
+  const Clean: string := Events.FilterText(string.FromCodePoint(Scalar));
+  if Clean <> '' then
+    Storage.Push(Data, Events.Event(Kind := Events.Kind.Text, Text := Clean));
+  end if;
+end procedure;
+
+// Decode up to Count UTF-16 code units at Units into a UTF-8 string, combining valid surrogate
+// pairs and skipping unpaired surrogates. Stop at NUL when StopAtNul is true.
+// When MaxBytes is positive and the decoded UTF-8 exceeds MaxBytes, set Exceeded to true and
+// return an empty string.
+public function DecodeUtf16(
+  Units: cpointer of uint16;
+  Count: int64;
+  StopAtNul: boolean;
+  MaxBytes: int64;
+  var Exceeded: boolean
+): string;
+requires (Count >= 0) and (MaxBytes >= 0);
+begin
+  Exceeded := false;
+  if Count = 0 then
+    return '';
+  end if;
+
+  var Out: ArrayList.Buffer of uint8 := ArrayList.Empty();
+  var Written: int64 := 0;
+  var I: int64 := 0;
+  while I < Count do
+    const Unit: int64 := cast C.Load(C.Offset(Units, I)) as int64;
+    if StopAtNul and (Unit = 0) then
+      break;
+    end if;
+
+    var Scalar: int64 := -1;
+    if (Unit >= $D800) and (Unit <= $DBFF) then
+      if I + 1 < Count then
+        const Low: int64 := cast C.Load(C.Offset(Units, I + 1)) as int64;
+        if (Low >= $DC00) and (Low <= $DFFF) then
+          Scalar := $10000 + ((Unit - $D800) shl 10) + (Low - $DC00);
+          I := I + 2;
+        else
+          I := I + 1;
+        end if;
+      else
+        I := I + 1;
+      end if;
+    elsif (Unit >= $DC00) and (Unit <= $DFFF) then
+      I := I + 1;
+    else
+      Scalar := Unit;
+      I := I + 1;
+    end if;
+
+    if Scalar >= 0 then
+      const Width: int64 := Utf8Width(Scalar);
+      if (MaxBytes > 0) and (Written + Width > MaxBytes) then
+        Exceeded := true;
+        return '';
+      end if;
+
+      AppendUtf8(var Out, Scalar);
+      Written := Written + Width;
+    end if;
+  end while;
+
+  const Raw: array of uint8 := ArrayList.Finish(Out);
+  if Raw.Length() = 0 then
+    return '';
+  end if;
+
+  case Utf8.Decode(Raw) of
+    when Ok(const ResultText: string):
+      return ResultText;
+    when Error(_):
+      return '';
+  end case;
+end function;
+
+// Encode UTF-8 Text into a NUL-terminated UTF-16 code unit array including surrogate pairs.
+public function EncodeUtf16(Text: string): array of uint16;
+ensures (Units: array of uint16): (Units.Length() >= 1) and (Units[Units.Length() - 1] = 0);
+begin
+  const Bytes: array of uint8 := Text.ToUtf8Bytes();
+  var Units: ArrayList.Buffer of uint16 := ArrayList.Empty();
+  ArrayList.Reserve(var Units, Bytes.Length() + 1);
+  var Offset: int64 := 0;
+  while Offset < Bytes.Length() do
+    case Utf8.DecodeAt(Bytes, Offset) of
+      when Ok(const Decoded: Utf8.Scalar):
+        if Decoded.CodePoint <= $FFFF then
+          ArrayList.Append(var Units, cast Decoded.CodePoint as uint16);
+        else
+          const Adjusted: int64 := Decoded.CodePoint - $10000;
+          ArrayList.Append(var Units, cast ($D800 + (Adjusted shr 10)) as uint16);
+          ArrayList.Append(var Units, cast ($DC00 + (Adjusted and $3FF)) as uint16);
+        end if;
+
+        Offset := Decoded.NextOffset;
+      when Error(_):
+        Offset := Offset + 1;
+    end case;
+  end while;
+
+  ArrayList.Append(var Units, cast 0 as uint16);
+  return ArrayList.Finish(Units);
+end function;
+
+// Decode a Win32 WM_CHAR UTF-16 code unit in Key for Data, combining UTF-16 surrogate pairs
+// across consecutive messages and queueing non-empty filtered UTF-8 text.
+public procedure OnChar(Data: Storage.View; Key: uint64);
+begin
+  const Unit: int64 := cast (Key and $FFFF) as int64;
+  const High: int64 := cast C.Load(Data.HighSurrogate) as int64;
+  if (Unit >= $D800) and (Unit <= $DBFF) then
+    C.Store(Data.HighSurrogate, cast Unit as uint16);
+    return;
+  end if;
+
+  if (Unit >= $DC00) and (Unit <= $DFFF) then
+    C.Store(Data.HighSurrogate, cast 0 as uint16);
+    if (High >= $D800) and (High <= $DBFF) then
+      PushScalar(Data, $10000 + ((High - $D800) shl 10) + (Unit - $DC00));
+    end if;
+
+    return;
+  end if;
+
+  if High <> 0 then
+    C.Store(Data.HighSurrogate, cast 0 as uint16);
+  end if;
+
+  PushScalar(Data, Unit);
+end procedure;
+
+// Handle Win32 WM_UNICHAR with UTF-32 code point Key for Data.
+// Return 1 for UNICODE_NOCHAR ($FFFF) and 0 after consuming a scalar.
+public function OnUniChar(Data: Storage.View; Key: uint64): int64;
+begin
+  if Key = $FFFF then
+    return 1;
+  end if;
+
+  C.Store(Data.HighSurrogate, cast 0 as uint16);
+  if Key <= $10FFFF then
+    PushScalar(Data, cast Key as int64);
+  end if;
+
+  return 0;
+end function;
+
+// Extract committed UTF-16 result text on Win32 WM_IME_COMPOSITION for Id when GCS_RESULTSTR
+// ($0800) is present in Param, push it once to Data, and return Param with GCS_RESULTSTR cleared
+// so DefWindowProcW continues displaying preedit without duplicating WM_CHAR commits.
+public function OnImeComposition(Data: Storage.View; Id: uint64; Param: int64): int64;
+begin
+  const ResultBit: int64 := $0800;
+  if (Param and ResultBit) = 0 then
+    return Param;
+  end if;
+
+  const Context: uint64 := ImmGetContext(Id);
+  if Context <> 0 then
+    const ByteCount: int32 := ImmGetCompositionStringW(Context, $0800, None, 0);
+    if ByteCount > 0 then
+      const UnitCount: int64 := (cast ByteCount as int64) div 2;
+      if UnitCount > 0 then
+        using const Buffer: C.Block of uint16 := C.Allocate(UnitCount);
+        const ReadBytes: int32 := ImmGetCompositionStringW(
+          Context,
+          $0800,
+          Some(C.Erase(Buffer.Address())),
+          cast (UnitCount * 2) as uint32
+        );
+        if ReadBytes > 0 then
+          var Exceeded: boolean := false;
+          const Decoded: string := DecodeUtf16(
+            Buffer.Address(),
+            (cast ReadBytes as int64) div 2,
+            true,
+            0,
+            var Exceeded
+          );
+          const Clean: string := Events.FilterText(Decoded);
+          if Clean <> '' then
+            C.Store(Data.HighSurrogate, cast 0 as uint16);
+            Storage.Push(Data, Events.Event(Kind := Events.Kind.Text, Text := Clean));
+          end if;
+        end if;
+      end if;
+    end if;
+
+    discard ImmReleaseContext(Id, Context);
+  end if;
+
+  return Param and not ResultBit;
+end function;
+
+// Clear pending UTF-16 surrogate and IME reconciliation state in Data on WM_IME_ENDCOMPOSITION.
+public procedure OnImeEndComposition(Data: Storage.View);
+begin
+  C.Store(Data.HighSurrogate, cast 0 as uint16);
+  C.Store(Data.ImeResultCount, cast 0 as int32);
+end procedure;
+
+// Position the Win32 IME composition and candidate windows for Data using logical caret Area.
+public function SetInputRect(
+  Data: Storage.View;
+  Area: Model.CaretRect
+): result of (boolean, Model.WindowError);
+requires (Area.Width >= 0.0) and (Area.Height >= 0.0);
+ensures (Outcome: result of (boolean, Model.WindowError)): not (Outcome is Ok(false));
+begin
+  const RawDpi: int32 := C.Load(Data.Dpi);
+  const EffectiveDpi: int32 := if RawDpi > 0 then
+    RawDpi
+  else
+    96
+  end if;
+  const Scale: float32 := cast EffectiveDpi as float32 / 96.0;
+  const Left: int32 := RoundPx(Area.X * Scale);
+  const Top: int32 := RoundPx(Area.Y * Scale);
+  const WidthPx: int32 := RoundPx(Area.Width * Scale);
+  const HeightPx: int32 := RoundPx(Area.Height * Scale);
+  const Right: int32 := Left + (if WidthPx > 0 then
+    WidthPx
+  else
+    1
+  end if);
+  const Bottom: int32 := Top + (if HeightPx > 0 then
+    HeightPx
+  else
+    1
+  end if);
+
+  const Id: uint64 := C.Load(Data.Id);
+  const Context: uint64 := ImmGetContext(Id);
+  if Context <> 0 then
+    const Bounds: Rect := Rect(Left := Left, Top := Top, Right := Right, Bottom := Bottom);
+    const Anchor: Point := Point(X := Left, Y := Bottom);
+    var Comp: CompositionForm := CompositionForm(
+      Style := $0002,
+      CurrentPos := Anchor,
+      Area := Bounds
+    );
+    discard ImmSetCompositionWindow(Context, var Comp);
+
+    var Cand: CandidateForm := CandidateForm(
+      Index := 0,
+      Style := $0080,
+      CurrentPos := Anchor,
+      Area := Bounds
+    );
+    discard ImmSetCandidateWindow(Context, var Cand);
+    discard ImmReleaseContext(Id, Context);
+  end if;
+
+  return Ok(true);
+end function;
+
+#endif
+
+end unit;
+

@@ -1,0 +1,997 @@
+// [Documentation](../../../../../../docs/pascal/std/ui/gui/host.md)
+
+unit Std.Ui.Gui.Host.Router;
+
+uses Std.Collections.ArrayList as ArrayList;
+uses Std.Interop.C as C;
+uses Std.Text.Utf8 as Utf8;
+uses Std.Ui.Gui.Events as Events;
+uses Std.Ui.Gui.Host.Core as Core;
+uses Std.Ui.Gui.Host.Editors as Editors;
+uses Std.Ui.Gui.Host.KeyMap as KeyMap;
+uses Std.Ui.Gui.Host.Platform as Platform;
+uses Std.Ui.Window as Window;
+
+// Maximum UTF-8 bytes accepted by CUI's text_in[256] buffer per frame excluding NUL.
+public const MaxTextBytesPerFrame: int64 := 255;
+
+// Maximum dropped file paths accepted by CUI's drop_off[64] buffer per frame.
+public const MaxDroppedFilesPerFrame: int64 := 64;
+
+// Normalized host input queued in logical coordinates before CUI routing.
+public type Input = enum
+  // Move logical pointer coordinates at geometry Revision.
+  PointerMove(X: float32; Y: float32; Revision: uint64);
+  // Press or release a pointer Button at logical coordinates with Revision and Serial.
+  PointerButton(
+    Button: Core.MouseButton;
+    Down: boolean;
+    X: float32;
+    Y: float32;
+    Revision: uint64;
+    Serial: uint32
+  );
+  // Pointer exited the client area.
+  PointerLeave;
+  // Native pointer capture ended externally.
+  CaptureLost;
+  // Scroll wheel delta in logical lines at geometry Revision.
+  Scroll(Dx: float32; Dy: float32; Revision: uint64);
+  // Keyboard key transition routed through cui_dispatch_input.
+  Key(KeyCode: Core.Key; Down: boolean; Mods: int32; Repeated: boolean);
+  // Committed UTF-8 text chunk routed through cui_dispatch_input.
+  Text(Value: string);
+  // Window keyboard focus change routed through cui_dispatch_input.
+  Focus(Active: boolean);
+  // External file drag hover state at logical coordinates and geometry Revision.
+  FileHover(Active: boolean; X: float32; Y: float32; Revision: uint64);
+  // External file drop batch at logical coordinates and geometry Revision.
+  FileDrop(Paths: array of string; X: float32; Y: float32; Revision: uint64);
+end enum;
+
+// Pending deferred paste captured when Primary+V arrives before clipboard transfer completes.
+public type DeferredPaste = record
+  // True while a deferred paste awaits clipboard completion.
+  public Active: boolean := false;
+  // Focused native widget identifier at the moment Primary+V was intercepted.
+  public TargetId: uint32 := 0;
+  // Clipboard selection generation active when Primary+V was intercepted.
+  public Generation: uint64 := 0;
+  // Monotonic identifier assigned to this deferred paste request.
+  public RequestId: uint64 := 0;
+  // True once physical KeyV has been released so CUI's blocked_keys bit is clear.
+  public KeyReleased: boolean := false;
+end record;
+
+// Owned snapshot of the last successfully presented frame for hit testing and caption routing.
+public type DisplayedFrame = record
+  // True after at least one frame has been presented successfully.
+  public Valid: boolean := false;
+  // Monotonic CUI frame number of this presented frame.
+  public FrameNumber: int64 := 0;
+  // Geometry revision presented to the user.
+  public Revision: uint64 := 0;
+  // DPI scale factor used for this presented frame.
+  public Scale: float32 := 1.0;
+  // Logical viewport width in points.
+  public Width: float32 := 0.0;
+  // Logical viewport height in points.
+  public Height: float32 := 0.0;
+  // Active modal layer identifier, or zero when no modal dialog is active.
+  public ModalId: uint32 := 0;
+  // Owned copy of CUI hit regions from the presented frame.
+  public Hits: array of Core.HitRegion := [];
+  // Owned copy of custom title-bar caption bounds from the presented frame.
+  public Caption: Core.CaptionSnapshot := Core.CaptionSnapshot();
+  // True when Caption contains title-bar geometry for this frame.
+  public HasCaption: boolean := false;
+end record;
+
+// Explicit validation failure recorded for a rejected file drop batch.
+public type DropError = enum
+  // No drop validation error occurred.
+  NoneError;
+  // The drop batch exceeded CUI's per-frame Limit with Count paths.
+  LimitExceeded(Count: int64; Limit: int64);
+  // The drop batch was empty or contained an empty or NUL-containing path.
+  InvalidPath;
+end enum;
+
+// Persistent input router state shared by the desktop host and headless test driver.
+public type State = record
+  // Host-owned FIFO of normalized inputs awaiting batch delivery.
+  public Queue: array of Input := [];
+  // Latest surface geometry revision built or pending in CUI.
+  public LayoutRevision: uint64 := 0;
+  // Last successfully presented frame snapshot.
+  public Displayed: DisplayedFrame := DisplayedFrame();
+  // Active deferred paste request, if any.
+  public Deferred: DeferredPaste := DeferredPaste();
+  // Next monotonic deferred paste request identifier.
+  public NextPasteRequest: uint64 := 1;
+  // True while a pointer press gesture is currently held down.
+  public PointerPressed: boolean := false;
+  // Button that initiated the active pointer press gesture.
+  public PressedButton: Core.MouseButton := Core.MouseButton.Left;
+  // Displayed geometry revision active when the pointer press landed.
+  public PressedRevision: uint64 := 0;
+  // True after an obsolete gesture was cancelled and requires an off-screen release.
+  public GestureCancelled: boolean := false;
+  // True when the previous batch released a pointer button so the next press settles first.
+  public JustReleasedMouse: boolean := false;
+  // Latest clipboard selection generation published to the router.
+  public ClipboardGeneration: uint64 := 0;
+  // True when ready clipboard text is cached for ClipboardGeneration.
+  public ClipboardReady: boolean := false;
+  // Latest drop validation error recorded during Enqueue or ApplyPreFrame.
+  public DropFailure: DropError := DropError.NoneError;
+  // Most recent non-zero input serial observed on pointer button press.
+  public LastSerial: uint32 := 0;
+end record;
+
+// Bounded per-frame input batch separated into pre-frame and post-BeginFrame slices.
+public type Batch = record
+  // Pointer, wheel, hover, and file-drop inputs applied before Core.BeginFrame.
+  public PreFrame: array of Input := [];
+  // Key, text, and focus inputs dispatched via Core.DispatchInput after Core.BeginFrame.
+  public Dispatch: array of Input := [];
+  // True when PreFrame contains a pointer button release.
+  public HadMouseRelease: boolean := false;
+  // True when additional inputs remain queued for subsequent frames.
+  public HasMore: boolean := false;
+  // Explicit drop validation error surfaced on this batch, if any.
+  public DropFailure: DropError := DropError.NoneError;
+end record;
+
+// Result of routing key, text, and focus inputs through Core.DispatchInput.
+public type DispatchResult of TMsg = record
+  // Primary shortcut messages activated in declaration order.
+  public ShortcutMessages: array of TMsg := [];
+  // True when any registered shortcut key was outside uppercase ASCII A..Z.
+  public InvalidShortcut: boolean := false;
+  // True when Primary+V was intercepted and deferred awaiting clipboard completion.
+  public PasteDeferred: boolean := false;
+  // Number of key or text events consumed by the route callback before CUI defaults.
+  public ConsumedCount: int64 := 0;
+end record;
+
+type Utf8Split = record
+  Head: string;
+  Tail: string;
+end record;
+
+@C.Layout
+type RouteBox = record
+  public PrimaryMod: int32 := 0;
+  public ClipboardReady: boolean := false;
+  public ShortcutMask: uint32 := 0;
+  public Consumed: boolean := false;
+  public MatchedShortcut: boolean := false;
+  public MatchedKey: Core.Key := Core.Key.NoneKey;
+  public PasteDeferred: boolean := false;
+  public PasteTargetId: uint32 := 0;
+  public KeyVReleased: boolean := false;
+end record;
+
+function LetterIndex(KeyCode: Core.Key): int32;
+begin
+  return case KeyCode of
+    when Core.Key.A: 0;
+    when Core.Key.B: 1;
+    when Core.Key.C: 2;
+    when Core.Key.D: 3;
+    when Core.Key.E: 4;
+    when Core.Key.F: 5;
+    when Core.Key.G: 6;
+    when Core.Key.H: 7;
+    when Core.Key.I: 8;
+    when Core.Key.J: 9;
+    when Core.Key.K: 10;
+    when Core.Key.L: 11;
+    when Core.Key.M: 12;
+    when Core.Key.N: 13;
+    when Core.Key.O: 14;
+    when Core.Key.P: 15;
+    when Core.Key.Q: 16;
+    when Core.Key.R: 17;
+    when Core.Key.S: 18;
+    when Core.Key.T: 19;
+    when Core.Key.U: 20;
+    when Core.Key.V: 21;
+    when Core.Key.W: 22;
+    when Core.Key.X: 23;
+    when Core.Key.Y: 24;
+    when Core.Key.Z: 25;
+    when Core.Key.NoneKey, Core.Key.Tab, Core.Key.Enter, Core.Key.Escape, Core.Key.Backspace, Core.Key.Delete, Core.Key.Space, Core.Key.Left, Core.Key.Right, Core.Key.Up, Core.Key.Down, Core.Key.Home, Core.Key.End, Core.Key.PageUp, Core.Key.PageDown, Core.Key.Digit0, Core.Key.Digit1, Core.Key.Digit2, Core.Key.Digit3, Core.Key.Digit4, Core.Key.Digit5, Core.Key.Digit6, Core.Key.Digit7, Core.Key.Digit8, Core.Key.Digit9, Core.Key.Minus, Core.Key.Equal, Core.Key.Comma, Core.Key.Period, Core.Key.Slash, Core.Key.F1, Core.Key.F2, Core.Key.F3, Core.Key.F4, Core.Key.F5, Core.Key.F6, Core.Key.F7, Core.Key.F8, Core.Key.F9, Core.Key.F10, Core.Key.F11, Core.Key.F12, Core.Key.LeftBracket, Core.Key.RightBracket, Core.Key.Semicolon, Core.Key.Apostrophe, Core.Key.Backslash, Core.Key.Grave, Core.Key.Count: -1;
+  end case;
+end function;
+
+function SplitUtf8Chunk(Value: string; MaxBytes: int64): Utf8Split;
+begin
+  const Bytes: array of uint8 := Value.ToUtf8Bytes();
+  if Bytes.Length() <= MaxBytes then
+    return Utf8Split(Head := Value, Tail := '');
+  end if;
+
+  var SplitAt: int64 := MaxBytes;
+  while (SplitAt > 0) and ((Bytes[SplitAt] and $C0) = $80) do
+    SplitAt := SplitAt - 1;
+  end while;
+
+  if SplitAt = 0 then
+    return Utf8Split(Head := '', Tail := '');
+  end if;
+
+  const Head: string := case Utf8.Decode(Bytes[0..SplitAt - 1]) of
+    when Ok(const Decoded: string): Decoded;
+    when Error(_): '';
+  end case;
+  const Tail: string := case Utf8.Decode(Bytes[SplitAt..Bytes.Length() - 1]) of
+    when Ok(const Decoded: string): Decoded;
+    when Error(_): '';
+  end case;
+  return Utf8Split(Head := Head, Tail := Tail);
+end function;
+
+function ValidateDropPaths(Paths: array of string): DropError;
+begin
+  if Paths.Length() > MaxDroppedFilesPerFrame then
+    return DropError.LimitExceeded(Paths.Length(), MaxDroppedFilesPerFrame);
+  end if;
+
+  if Paths.Length() = 0 then
+    return DropError.InvalidPath;
+  end if;
+
+  for Path: string in Paths do
+    if (Path = '') or not Editors.ValidText(Path) then
+      return DropError.InvalidPath;
+    end if;
+  end for;
+
+  return DropError.NoneError;
+end function;
+
+function RectContains(Area: Core.Rect; X: float32; Y: float32): boolean;
+begin
+  return (Area.Width > 0.0) and (Area.Height > 0.0)
+    and (X >= Area.X) and (Y >= Area.Y)
+    and (X < Area.X + Area.Width) and (Y < Area.Y + Area.Height);
+end function;
+
+function SameRect(A: Core.Rect; B: Core.Rect): boolean;
+begin
+  return (A.X = B.X) and (A.Y = B.Y) and (A.Width = B.Width) and (A.Height = B.Height);
+end function;
+
+function OnRouteInput(
+  Ui: Core.Context;
+  User: cpointer of C.Untyped;
+  EventPtr: cpointer of Core.InputEvent
+): boolean;
+begin
+  const Box: cpointer of RouteBox := C.Assume(User);
+  const Ev: Core.InputEvent := C.Load(EventPtr);
+
+  case Ev.Kind of
+    when Core.InputEventKind.Focus:
+      C.Store(Box.Consumed, false);
+      return false;
+    when Core.InputEventKind.Key:
+      if (Ev.KeyCode = Core.Key.V) and not Ev.Down then
+        C.Store(Box.KeyVReleased, true);
+      end if;
+
+      const Primary: int32 := C.Load(Box.PrimaryMod);
+      const RelevantMods: int32 := Ev.Mods and 15;
+      if Ev.Down and (Ev.KeyCode = Core.Key.V) and ((RelevantMods and Primary) <> 0)
+        and Core.WantsKeyboard(Ui) and not C.Load(Box.ClipboardReady)
+      then
+        const Target: uint32 := Core.FocusedId(Ui);
+        if Target <> 0 then
+          C.Store(Box.Consumed, true);
+          C.Store(Box.PasteDeferred, true);
+          C.Store(Box.PasteTargetId, Target);
+          return true;
+        end if;
+      end if;
+
+      if Ev.Down and (not Core.WantsKeyboard(Ui)) and (RelevantMods = Primary) then
+        const Code: int32 := LetterIndex(Ev.KeyCode);
+        if (Code >= 0) and (Code < 26) then
+          const Bit: uint32 := (cast 1 as uint32) shl (cast Code as uint32);
+          if (C.Load(Box.ShortcutMask) and Bit) <> 0 then
+            C.Store(Box.Consumed, true);
+            C.Store(Box.MatchedShortcut, true);
+            C.Store(Box.MatchedKey, Ev.KeyCode);
+            return true;
+          end if;
+        end if;
+      end if;
+
+      C.Store(Box.Consumed, false);
+      return false;
+    when Core.InputEventKind.Text, Core.InputEventKind.MouseMove, Core.InputEventKind.MouseButton, Core.InputEventKind.MouseLeave, Core.InputEventKind.Scroll, Core.InputEventKind.Touch, Core.InputEventKind.TouchMove:
+      C.Store(Box.Consumed, false);
+      return false;
+  end case;
+end function;
+
+// Append Item to Router.Queue. Splits oversized UTF-8 Text commits on valid scalar boundaries
+// at or below 255 bytes and validates FileDrop batches against CUI's 64-path limit.
+public procedure Enqueue(var Router: State; Item: Input);
+begin
+  case Item of
+    when Input.Text(const Value: string):
+      if (Value = '') or not Editors.ValidText(Value) then
+        return;
+      end if;
+
+      if Value.ToUtf8Bytes().Length() <= MaxTextBytesPerFrame then
+        Router.Queue := Router.Queue + [Item];
+        return;
+      end if;
+
+      var Remaining: string := Value;
+      while Remaining <> '' do
+        const Parts: Utf8Split := SplitUtf8Chunk(Remaining, MaxTextBytesPerFrame);
+        if Parts.Head = '' then
+          break;
+        end if;
+
+        Router.Queue := Router.Queue + [Input.Text(Parts.Head)];
+        Remaining := Parts.Tail;
+      end while;
+    when Input.FileDrop(const Paths: array of string, _, _, _):
+      const Problem: DropError := ValidateDropPaths(Paths);
+      if Problem <> DropError.NoneError then
+        Router.DropFailure := Problem;
+        return;
+      end if;
+
+      Router.Queue := Router.Queue + [Item];
+    when Input.PointerButton(_, _, _, _, _, const Serial: uint32):
+      if Serial <> 0 then
+        Router.LastSerial := Serial;
+      end if;
+
+      Router.Queue := Router.Queue + [Item];
+    when Input.PointerMove(_, _, _), Input.PointerLeave, Input.CaptureLost, Input.Scroll(_, _, _), Input.Key(_, _, _, _), Input.Focus(_), Input.FileHover(_, _, _, _):
+      Router.Queue := Router.Queue + [Item];
+  end case;
+end procedure;
+
+// Translate a Std.Ui.Window.Event into normalized router inputs using receipt-time scale and KeyMap.
+public procedure EnqueueWindowEvent(var Router: State; Event: Window.Event);
+begin
+  const Scale: float32 := if Event.Scale > 0.0 then
+    Event.Scale
+  elsif Event.Dpi > 0 then
+    cast Event.Dpi as float32 / 96.0
+  else
+    1.0
+  end if;
+  const LogicalX: float32 := cast Event.X as float32 / Scale;
+  const LogicalY: float32 := cast Event.Y as float32 / Scale;
+
+  case Event.Kind of
+    when Window.Kind.Motion:
+      Enqueue(var Router, Input.PointerMove(LogicalX, LogicalY, Event.Revision));
+    when Window.Kind.Button:
+      case KeyMap.ButtonFromWindow(Event.Code) of
+        when Some(const Button: Core.MouseButton):
+          Enqueue(
+            var Router,
+            Input.PointerButton(
+              Button, Event.Pressed, LogicalX, LogicalY, Event.Revision, Event.Serial
+            )
+          );
+        when None:
+          null;
+      end case;
+    when Window.Kind.Leave:
+      Enqueue(var Router, Input.PointerLeave);
+    when Window.Kind.CaptureLost:
+      Enqueue(var Router, Input.CaptureLost);
+    when Window.Kind.Wheel:
+      Enqueue(
+        var Router,
+        Input.Scroll(
+          KeyMap.WheelLines(Event.DeltaX), KeyMap.WheelLines(Event.DeltaY), Event.Revision
+        )
+      );
+    when Window.Kind.Key:
+      const Mapped: Core.Key := KeyMap.KeyFromWindow(Event.Code);
+      const Mods: int32 := KeyMap.ModifiersFromWindow(
+        Event.Shift, Event.Control, Event.Alt, Event.Super
+      );
+      Enqueue(var Router, Input.Key(Mapped, Event.Pressed, Mods, Event.Repeated));
+    when Window.Kind.Text:
+      if Event.Text <> '' then
+        Enqueue(var Router, Input.Text(Event.Text));
+      end if;
+    when Window.Kind.Focus:
+      Enqueue(var Router, Input.Focus(Event.Focused));
+    when Window.Kind.FileHover:
+      Enqueue(var Router, Input.FileHover(Event.Hovering, LogicalX, LogicalY, Event.Revision));
+    when Window.Kind.FileDrop:
+      Enqueue(var Router, Input.FileDrop(Event.Paths, LogicalX, LogicalY, Event.Revision));
+    when Window.Kind.Close, Window.Kind.Redraw, Window.Kind.Geometry, Window.Kind.Wake, Window.Kind.Overflow, Window.Kind.Topology, Window.Kind.Mode, Window.Kind.Clipboard, Window.Kind.State:
+      null;
+  end case;
+end procedure;
+
+// Cancel any active deferred paste and reset pointer press and settle flags on focus loss or overflow.
+public procedure OnFocusLossOrOverflow(var Router: State);
+ensures (not Router.Deferred.Active) and (not Router.PointerPressed)
+  and (not Router.GestureCancelled) and (not Router.JustReleasedMouse);
+begin
+  Router.Deferred := DeferredPaste();
+  Router.PointerPressed := false;
+  Router.GestureCancelled := false;
+  Router.JustReleasedMouse := false;
+end procedure;
+
+// Extract one bounded per-frame Batch from Router.Queue enforcing Phase 0 layout-mismatch,
+// settle-frame, ordering, text-budget, and single-drop batch-splitting rules.
+public function TakeBatch(var Router: State): Batch;
+begin
+  var Out: Batch := Batch(DropFailure := Router.DropFailure);
+  Router.DropFailure := DropError.NoneError;
+
+  if Router.Displayed.Valid and (Router.LayoutRevision <> Router.Displayed.Revision) then
+    var Held: array of Input := [];
+    for Ev: Input in Router.Queue do
+      case Ev of
+        when Input.Focus(const Active: boolean):
+          Out.Dispatch := Out.Dispatch + [Ev];
+          if not Active then
+            Router.Deferred := DeferredPaste();
+            Router.PointerPressed := false;
+            Router.JustReleasedMouse := false;
+          end if;
+        when Input.PointerButton(const Button: Core.MouseButton, const Down: boolean, _, _, _, _):
+          if (not Down) and Router.PointerPressed and (Router.PressedButton = Button)
+            and (Router.PressedRevision <> Router.LayoutRevision)
+          then
+            Router.PointerPressed := false;
+            Router.GestureCancelled := true;
+          else
+            Held := Held + [Ev];
+          end if;
+        when Input.CaptureLost:
+          if Router.PointerPressed then
+            Router.PointerPressed := false;
+            Router.GestureCancelled := true;
+          end if;
+        when Input.PointerMove(_, _, _), Input.PointerLeave, Input.Scroll(_, _, _), Input.Key(_, _, _, _), Input.Text(_), Input.FileHover(_, _, _, _), Input.FileDrop(_, _, _, _):
+          Held := Held + [Ev];
+      end case;
+    end for;
+
+    Router.Queue := Held;
+    Out.HasMore := Held.Length() > 0;
+    return Out;
+  end if;
+
+  const PrevJustReleased: boolean := Router.JustReleasedMouse;
+  var HasPointer: boolean := false;
+  var HasPress: boolean := false;
+  var HasRelease: boolean := false;
+  var HasDrop: boolean := false;
+  var HasDispatch: boolean := false;
+  var HasKey: boolean := false;
+  var LastKeyCode: Core.Key := Core.Key.NoneKey;
+  var LastKeyMods: int32 := 0;
+  var BatchTextBytes: int64 := 0;
+  var Consumed: int64 := 0;
+  var ReplacementHead: option of Input := None;
+
+  for Index: int64 := 0 to Router.Queue.Length() - 1 do
+    const Ev: Input := Router.Queue[Index];
+    case Ev of
+      when Input.PointerMove(_, _, _):
+        if HasDispatch or HasRelease or HasDrop then
+          break;
+        end if;
+
+        Out.PreFrame := Out.PreFrame + [Ev];
+        HasPointer := true;
+        Consumed := Index + 1;
+      when Input.PointerButton(_, const Down: boolean, _, _, _, _):
+        if HasDispatch or HasDrop then
+          break;
+        end if;
+
+        if Down and (HasPress or HasRelease or PrevJustReleased) then
+          break;
+        end if;
+
+        if (not Down) and HasRelease then
+          break;
+        end if;
+
+        Out.PreFrame := Out.PreFrame + [Ev];
+        HasPointer := true;
+        if Down then
+          HasPress := true;
+        else
+          HasRelease := true;
+        end if;
+
+        Consumed := Index + 1;
+      when Input.PointerLeave, Input.CaptureLost, Input.Scroll(_, _, _), Input.FileHover(_, _, _, _):
+        if HasDispatch or HasDrop then
+          break;
+        end if;
+
+        Out.PreFrame := Out.PreFrame + [Ev];
+        HasPointer := true;
+        Consumed := Index + 1;
+      when Input.FileDrop(_, _, _, _):
+        if HasPointer or HasDispatch or HasDrop then
+          break;
+        end if;
+
+        Out.PreFrame := Out.PreFrame + [Ev];
+        HasDrop := true;
+        Consumed := Index + 1;
+        break;
+      when Input.Key(const Code: Core.Key, _, const Mods: int32, _):
+        if HasPress or HasRelease or HasDrop then
+          break;
+        end if;
+
+        if HasKey and ((LastKeyCode = Code) or (LastKeyCode = Core.Key.Tab)
+          or (LastKeyMods <> Mods))
+        then
+          break;
+        end if;
+
+        Out.Dispatch := Out.Dispatch + [Ev];
+        HasDispatch := true;
+        HasKey := true;
+        LastKeyCode := Code;
+        LastKeyMods := Mods;
+        Consumed := Index + 1;
+      when Input.Text(const Value: string):
+        if HasPress or HasRelease or HasDrop then
+          break;
+        end if;
+
+        const ByteLen: int64 := Value.ToUtf8Bytes().Length();
+        if ByteLen <= MaxTextBytesPerFrame then
+          if BatchTextBytes + ByteLen > MaxTextBytesPerFrame then
+            break;
+          end if;
+
+          Out.Dispatch := Out.Dispatch + [Ev];
+          BatchTextBytes := BatchTextBytes + ByteLen;
+          HasDispatch := true;
+          Consumed := Index + 1;
+        else
+          if BatchTextBytes > 0 then
+            break;
+          end if;
+
+          const Parts: Utf8Split := SplitUtf8Chunk(Value, MaxTextBytesPerFrame);
+          if Parts.Head <> '' then
+            Out.Dispatch := Out.Dispatch + [Input.Text(Parts.Head)];
+            HasDispatch := true;
+          end if;
+
+          Consumed := Index + 1;
+          if Parts.Tail <> '' then
+            ReplacementHead := Some(Input.Text(Parts.Tail));
+          end if;
+
+          break;
+        end if;
+      when Input.Focus(_):
+        if HasPress or HasRelease or HasDrop then
+          break;
+        end if;
+
+        Out.Dispatch := Out.Dispatch + [Ev];
+        HasDispatch := true;
+        Consumed := Index + 1;
+    end case;
+  end for;
+
+  var Remaining: array of Input := [];
+  case ReplacementHead of
+    when Some(const TailEv: Input):
+      Remaining := [TailEv];
+    when None:
+      null;
+  end case;
+
+  if Consumed < Router.Queue.Length() then
+    Remaining := Remaining + Router.Queue[Consumed..Router.Queue.Length() - 1];
+  end if;
+
+  Router.Queue := Remaining;
+  Out.HadMouseRelease := HasRelease;
+  Router.JustReleasedMouse := HasRelease;
+  Out.HasMore := Remaining.Length() > 0;
+  return Out;
+end function;
+
+// Forward pre-frame pointer, wheel, hover, and file-drop inputs to Ui before Core.BeginFrame.
+// Releases any previously cancelled pointer gesture off-screen before applying new inputs.
+public procedure ApplyPreFrame(Ui: Core.Context; var Router: State; Items: array of Input);
+begin
+  if Router.GestureCancelled then
+    Core.InputMouseMove(Ui, -10000.0, -10000.0);
+    Core.InputMouseButton(Ui, Router.PressedButton, false);
+    Core.InputMouseLeave(Ui);
+    Router.GestureCancelled := false;
+  end if;
+
+  for Ev: Input in Items do
+    case Ev of
+      when Input.PointerMove(const X: float32, const Y: float32, _):
+        Core.InputMouseMove(Ui, X, Y);
+      when Input.PointerButton(const Button: Core.MouseButton, const Down: boolean, const X: float32, const Y: float32, const Revision: uint64, const Serial: uint32):
+        Core.InputMouseMove(Ui, X, Y);
+        Core.InputMouseButton(Ui, Button, Down);
+        if Serial <> 0 then
+          Router.LastSerial := Serial;
+        end if;
+
+        if Down then
+          Router.PointerPressed := true;
+          Router.PressedButton := Button;
+          Router.PressedRevision := if Router.Displayed.Valid then
+            Router.Displayed.Revision
+          else
+            Revision
+          end if;
+        elsif Router.PressedButton = Button then
+          Router.PointerPressed := false;
+        end if;
+      when Input.PointerLeave:
+        Core.InputMouseLeave(Ui);
+      when Input.CaptureLost:
+        if Router.PointerPressed then
+          Core.InputMouseMove(Ui, -10000.0, -10000.0);
+          Core.InputMouseButton(Ui, Router.PressedButton, false);
+          Router.PointerPressed := false;
+        end if;
+
+        Core.InputMouseLeave(Ui);
+      when Input.Scroll(const Dx: float32, const Dy: float32, _):
+        Core.InputScroll(Ui, Dx, Dy);
+      when Input.FileHover(const Active: boolean, const X: float32, const Y: float32, _):
+        Core.InputFileHover(Ui, Active, X, Y);
+      when Input.FileDrop(const Paths: array of string, const X: float32, const Y: float32, _):
+        const Problem: DropError := ValidateDropPaths(Paths);
+        if Problem <> DropError.NoneError then
+          Router.DropFailure := Problem;
+        else
+          using const Slot: C.Block of cpointer of C.Char := C.Allocate(1);
+          for Path: string in Paths do
+            using const Name: C.Block of C.Char := C.TextBlock(Path);
+            Slot.Store(0, Name.Address());
+            Core.InputFileDrop(Ui, Slot.Address(), 1, X, Y);
+          end for;
+        end if;
+      when Input.Key(_, _, _, _), Input.Text(_), Input.Focus(_):
+        null;
+    end case;
+  end for;
+end procedure;
+
+// Route key, text, and focus events strictly through Core.DispatchInput after Core.BeginFrame.
+// Validates all Shortcuts upfront, intercepts deferred Primary+V when clipboard text is not ready,
+// and resolves PrimaryShortcuts outside editors without calling MVU inside CUI callbacks.
+public function DispatchEvents of TMsg(
+  Ui: Core.Context;
+  var Router: State;
+  Items: array of Input;
+  Shortcuts: array of Events.PrimaryShortcut of TMsg;
+  Bridge: option of Platform.State
+): DispatchResult of TMsg;
+begin
+  var ShortcutKeys: array of Core.Key := [];
+  var Mask: uint32 := 0;
+  for Item: Events.PrimaryShortcut of TMsg in Shortcuts do
+    case KeyMap.ShortcutKey(Item.Key) of
+      when Some(const Mapped: Core.Key):
+        ShortcutKeys := ShortcutKeys + [Mapped];
+        const Index: int32 := LetterIndex(Mapped);
+        if (Index >= 0) and (Index < 26) then
+          Mask := Mask or ((cast 1 as uint32) shl (cast Index as uint32));
+        end if;
+      when None:
+        return DispatchResult(InvalidShortcut := true);
+    end case;
+  end for;
+
+  var Outcome: DispatchResult of TMsg := DispatchResult();
+  if Items.Length() = 0 then
+    return Outcome;
+  end if;
+
+  const Primary: int32 := Core.PrimaryModifier();
+  const ClipReady: boolean := case Bridge of
+    when Some(const BridgeState: Platform.State): Router.ClipboardReady and C.Load(
+      BridgeState.Box.ClipboardReady
+    );
+    when None: Router.ClipboardReady;
+  end case;
+  const RouteFn: Core.InputRouteFn := C.Callback(OnRouteInput);
+  using const RouteSlot: C.Block of RouteBox := C.Allocate(1);
+  using const EventSlot: C.Block of Core.InputEvent := C.Allocate(1);
+  var LastDownKey: Core.Key := Core.Key.NoneKey;
+  var LastDownMods: int32 := 0;
+
+  for Ev: Input in Items do
+    RouteSlot.Store(
+      0,
+      RouteBox(PrimaryMod := Primary, ClipboardReady := ClipReady, ShortcutMask := Mask)
+    );
+
+    case Ev of
+      when Input.Key(const Code: Core.Key, const Down: boolean, const Mods: int32, _):
+        var EffectiveMods: int32 := Mods;
+        if Down then
+          LastDownKey := Code;
+          LastDownMods := Mods;
+        elsif (Code <> Core.Key.NoneKey) and (Code = LastDownKey) and (Mods = 0)
+          and (LastDownMods <> 0)
+        then
+          EffectiveMods := LastDownMods;
+        end if;
+
+        EventSlot.Store(
+          0,
+          Core.InputEvent(
+            Kind := Core.InputEventKind.Key,
+            KeyCode := Code,
+            Down := Down,
+            Mods := EffectiveMods
+          )
+        );
+        Core.DispatchInput(
+          Ui, EventSlot.Address(), Some(RouteFn), Some(C.Erase(RouteSlot.Address()))
+        );
+        const OutBox: RouteBox := RouteSlot.Load(0);
+        if OutBox.Consumed then
+          Outcome.ConsumedCount := Outcome.ConsumedCount + 1;
+        end if;
+
+        if (OutBox.KeyVReleased or ((Code = Core.Key.V) and not Down))
+          and Router.Deferred.Active
+        then
+          Router.Deferred.KeyReleased := true;
+        end if;
+
+        if OutBox.PasteDeferred then
+          const RequestId: uint64 := Router.NextPasteRequest;
+          Router.NextPasteRequest := RequestId + cast 1 as uint64;
+          Router.Deferred := DeferredPaste(
+            Active := true,
+            TargetId := OutBox.PasteTargetId,
+            Generation := Router.ClipboardGeneration,
+            RequestId := RequestId,
+            KeyReleased := false
+          );
+          Outcome.PasteDeferred := true;
+        end if;
+
+        if OutBox.MatchedShortcut then
+          for Index: int64 := 0 to Shortcuts.Length() - 1 do
+            if ShortcutKeys[Index] = OutBox.MatchedKey then
+              Outcome.ShortcutMessages := Outcome.ShortcutMessages + [Shortcuts[Index].Activate];
+            end if;
+          end for;
+        end if;
+      when Input.Text(const Value: string):
+        if (Value <> '') and Editors.ValidText(Value) then
+          using const TextBuf: C.Block of C.Char := C.TextBlock(Value);
+          EventSlot.Store(
+            0,
+            Core.InputEvent(Kind := Core.InputEventKind.Text, Text := Some(TextBuf.Address()))
+          );
+          Core.DispatchInput(
+            Ui, EventSlot.Address(), Some(RouteFn), Some(C.Erase(RouteSlot.Address()))
+          );
+          const OutBox: RouteBox := RouteSlot.Load(0);
+          if OutBox.Consumed then
+            Outcome.ConsumedCount := Outcome.ConsumedCount + 1;
+          end if;
+        end if;
+      when Input.Focus(const Active: boolean):
+        EventSlot.Store(
+          0,
+          Core.InputEvent(Kind := Core.InputEventKind.Focus, Focused := Active)
+        );
+        Core.DispatchInput(
+          Ui, EventSlot.Address(), Some(RouteFn), Some(C.Erase(RouteSlot.Address()))
+        );
+        if not Active then
+          OnFocusLossOrOverflow(var Router);
+        end if;
+      when Input.PointerMove(_, _, _), Input.PointerButton(_, _, _, _, _, _), Input.PointerLeave, Input.CaptureLost, Input.Scroll(_, _, _), Input.FileHover(_, _, _, _), Input.FileDrop(_, _, _, _):
+        null;
+    end case;
+  end for;
+
+  return Outcome;
+end function;
+
+// Update Router clipboard readiness for Generation and replay or cancel any active deferred paste.
+// Return true when a valid deferred paste was enqueued for single replay.
+public function OnClipboardUpdated(
+  var Router: State;
+  Ui: Core.Context;
+  Generation: uint64;
+  Ready: boolean
+): boolean;
+ensures not Router.Deferred.Active;
+begin
+  Router.ClipboardGeneration := Generation;
+  Router.ClipboardReady := Ready;
+  if not Router.Deferred.Active then
+    return false;
+  end if;
+
+  const CurrentFocus: uint32 := Core.FocusedId(Ui);
+  if (not Ready) or (Generation <> Router.Deferred.Generation) or (not Core.WindowFocused(Ui))
+    or (CurrentFocus <> Router.Deferred.TargetId) or (Router.Deferred.TargetId = 0)
+  then
+    Router.Deferred := DeferredPaste();
+    return false;
+  end if;
+
+  const Primary: int32 := Core.PrimaryModifier();
+  var Replay: array of Input := [];
+  if (not Router.Deferred.KeyReleased) or Core.KeyDown(Ui, Core.Key.V) then
+    Replay := Replay + [Input.Key(Core.Key.V, false, 0, false)];
+  end if;
+
+  Replay := Replay + [
+    Input.Key(Core.Key.V, true, Primary, false),
+    Input.Key(Core.Key.V, false, 0, false)
+  ];
+  Router.Queue := Replay + Router.Queue;
+  Router.Deferred := DeferredPaste();
+  return true;
+end function;
+
+// Copy completed hit regions, modal scope, and caption bounds from Ui into an owned snapshot.
+public function CaptureDisplayed(
+  Ui: Core.Context;
+  FrameNumber: int64;
+  Revision: uint64;
+  Scale: float32;
+  Width: float32;
+  Height: float32
+): DisplayedFrame;
+requires (FrameNumber >= 0) and (Scale > 0.0) and (Width >= 0.0) and (Height >= 0.0);
+ensures (Snapshot: DisplayedFrame): Snapshot.Valid and (Snapshot.FrameNumber = FrameNumber)
+  and (Snapshot.Revision = Revision);
+begin
+  const Count: int32 := Core.HitCount(Ui);
+  var HitsBuf: ArrayList.Buffer of Core.HitRegion := ArrayList.Empty();
+  if Count > 0 then
+    ArrayList.Reserve(var HitsBuf, cast Count as int64);
+    using const Slot: C.Block of Core.HitRegion := C.Allocate(1);
+    for Index: int32 := 0 to Count - 1 do
+      if Core.HitAt(Ui, Index, Slot.Address()) then
+        ArrayList.Append(var HitsBuf, Slot.Load(0));
+      end if;
+    end for;
+  end if;
+
+  using const CaptionSlot: C.Block of Core.CaptionSnapshot := C.Allocate(1);
+  const HasCaption: boolean := Core.CaptionSnapshotOf(Ui, CaptionSlot.Address());
+  const CaptionData: Core.CaptionSnapshot := if HasCaption then
+    CaptionSlot.Load(0)
+  else
+    Core.CaptionSnapshot()
+  end if;
+
+  return DisplayedFrame(
+    Valid := true,
+    FrameNumber := FrameNumber,
+    Revision := Revision,
+    Scale := Scale,
+    Width := Width,
+    Height := Height,
+    ModalId := Core.ModalId(Ui),
+    Hits := ArrayList.Finish(HitsBuf),
+    Caption := CaptionData,
+    HasCaption := HasCaption
+  );
+end function;
+
+// Classify logical coordinates (X, Y) against the displayed custom title bar.
+// Delegates directly to Core.TitleBarHitTest when layouts agree; falls back to Router.Displayed
+// when CUI holds a newer unpresented layout.
+public function HitTestCaption(
+  Router: State;
+  Ui: Core.Context;
+  X: float32;
+  Y: float32
+): Window.CaptionHit;
+begin
+  if Router.Displayed.Valid and (Router.LayoutRevision = Router.Displayed.Revision) then
+    return KeyMap.CaptionToWindow(Core.TitleBarHitTest(Ui, X, Y));
+  end if;
+
+  if (not Router.Displayed.Valid) or (not Router.Displayed.HasCaption)
+    or (Router.Displayed.Caption.Dragging <> 0)
+  then
+    return Window.CaptionHit.Client;
+  end if;
+
+  const Cap: Core.CaptionSnapshot := Router.Displayed.Caption;
+  const BarCount: int32 := if Cap.Count < 0 then
+    0
+  elsif Cap.Count > 4 then
+    4
+  else
+    Cap.Count
+  end if;
+  var OnBar: boolean := false;
+  for Index: int32 := 0 to BarCount - 1 do
+    if RectContains(Cap.Bars[cast Index as int64], X, Y) then
+      OnBar := true;
+      break;
+    end if;
+  end for;
+
+  if not OnBar then
+    return Window.CaptionHit.Client;
+  end if;
+
+  for Reverse: int64 := 0 to Router.Displayed.Hits.Length() - 1 do
+    const Hit: Core.HitRegion := Router.Displayed.Hits[
+      Router.Displayed.Hits.Length() - 1 - Reverse
+    ];
+    if ((Hit.Interactive <> 0) or (Hit.Blocker <> 0) or (Hit.Opaque <> 0))
+      and RectContains(Hit.Area, X, Y)
+    then
+      if (Cap.HasMaximize <> 0) and SameRect(Hit.Area, Cap.Maximize) then
+        return Window.CaptionHit.Maximize;
+      end if;
+
+      return Window.CaptionHit.Client;
+    end if;
+  end for;
+
+  if (Cap.HasMaximize <> 0) and RectContains(Cap.Maximize, X, Y) then
+    return Window.CaptionHit.Maximize;
+  end if;
+
+  return Window.CaptionHit.Caption;
+end function;
+
+// Return whether logical coordinates (X, Y) hit any visible interactive, blocker, or opaque GUI
+// region or are blocked by an active modal dialog in Displayed.
+public function HitTestGui(Displayed: DisplayedFrame; X: float32; Y: float32): boolean;
+begin
+  if not Displayed.Valid then
+    return false;
+  end if;
+
+  if Displayed.ModalId <> 0 then
+    return true;
+  end if;
+
+  for Reverse: int64 := 0 to Displayed.Hits.Length() - 1 do
+    const Hit: Core.HitRegion := Displayed.Hits[Displayed.Hits.Length() - 1 - Reverse];
+    if ((Hit.Interactive <> 0) or (Hit.Blocker <> 0) or (Hit.Opaque <> 0))
+      and RectContains(Hit.Area, X, Y)
+    then
+      return true;
+    end if;
+  end for;
+
+  return false;
+end function;
+
+end unit;
+

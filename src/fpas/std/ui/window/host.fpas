@@ -4,23 +4,31 @@ unit Std.Ui.Window.Host;
 
 uses Std.Interop.C as C;
 uses Std.Time as Time;
+uses Std.Ui.Window.Clipboard as Clipboard;
 uses Std.Ui.Window.Events as Events;
+uses Std.Ui.Window.Hooks as Hooks;
 uses Std.Ui.Window.Model as Model;
 uses Std.Ui.Window.Storage as Storage;
 #if target.os = 'windows'
+uses Std.Ui.Window.Windows.Clipboard as WinClipboard;
 uses Std.Ui.Window.Windows.Desktop as Desktop;
 uses Std.Ui.Window.Windows.Modes as Modes;
 uses Std.Ui.Window.Windows.Pump as Pump;
+uses Std.Ui.Window.Windows.Services as Services;
+uses Std.Ui.Window.Windows.Software as WinSoftware;
 #else
 uses Std.Ui.Window.Linux.Desktop as Desktop;
 uses Std.Ui.Window.Linux.Modes as Modes;
 uses Std.Ui.Window.Linux.Pump as Pump;
+uses Std.Ui.Window.Wayland.Software as WaylandSoftware;
+uses Std.Ui.Window.X11.Software as X11Software;
 #endif
 procedure Release(Data: Storage.View);
 begin
   discard Modes.Restore(Data);
   Desktop.Close(Data);
   Pump.Close(Data);
+  Storage.ReleasePayloads(Data);
   Storage.Dispose(Data);
 end procedure;
 
@@ -28,9 +36,11 @@ end procedure;
 public type Handle = record
   Data: Storage.View;
   Fallback: option of Model.WindowError;
+  HooksPin: Hooks.Pin;
 
   release procedure Close(Self: Handle);
   begin
+    Hooks.Detach(Self.Data.Hooks, Self.HooksPin.Handle());
     Release(Self.Data);
   end procedure;
 end record;
@@ -47,6 +57,19 @@ begin
   end if;
 
   const Data: Storage.View := Found.Unwrap();
+  C.Store(Data.MinWidth, Settings.MinWidth);
+  C.Store(Data.MinHeight, Settings.MinHeight);
+  C.Store(Data.CustomTitleBar, Settings.CustomTitleBar);
+  C.Store(
+    Data.WindowState,
+    if Settings.Fullscreen then
+      Model.WindowState.Fullscreen
+    else
+      Model.WindowState.Normal
+    end if
+  );
+  C.Store(Data.Cursor, Model.Cursor.Arrow);
+  C.Store(Data.Dpi, cast 96 as int32);
   case Time.MonotonicNanoseconds() of
     when Ok(const Stamp: uint64):
       C.Store(Data.WindowId, Stamp);
@@ -72,11 +95,12 @@ begin
     return Error(Failure.Unwrap());
   end if;
 
-  return Ok(Handle(Data := Data, Fallback := Fallback));
+  return Ok(Handle(Data := Data, Fallback := Fallback, HooksPin := Hooks.CreatePin()));
 end function;
 
-// Check the owner thread and the lifetime of Data before accessing a borrowed window.
-public function Access(Data: Storage.View): result of (Storage.View, Model.WindowError);
+// Check the owner thread and open lifetime of Data without rejecting synchronous hooks.
+// Used by read-only inspection and live-resize presentation on the owner thread.
+public function AccessOwner(Data: Storage.View): result of (Storage.View, Model.WindowError);
 begin
   if not Desktop.Owns(Data) then
     return Error(Model.WindowError.WrongThread);
@@ -84,6 +108,18 @@ begin
 
   if C.Load(Data.Id) = 0 then
     return Error(Model.WindowError.Closed);
+  end if;
+
+  return Ok(Data);
+end function;
+
+// Check the owner thread, re-entrancy guard, and lifetime of Data before accessing a borrowed
+// window.
+public function Access(Data: Storage.View): result of (Storage.View, Model.WindowError);
+begin
+  discard try AccessOwner(Data);
+  if C.Load(Data.Hooks.InHook) then
+    return Error(Model.WindowError.Busy);
   end if;
 
   return Ok(Data);
@@ -98,10 +134,124 @@ end function;
 // Return the latest native state and the original selection result of Owner.
 public function Inspect(Owner: Handle): result of (Model.Snapshot, Model.WindowError);
 begin
-  const Data: Storage.View := try Borrow(Owner);
+  const Data: Storage.View := try AccessOwner(Owner.Data);
   var Value: Model.Snapshot := Storage.Inspect(Data);
   Value.Fallback := Owner.Fallback;
   return Ok(Value);
+end function;
+
+@C.Layout
+type SoftStorage = record
+#if target.os = 'windows'
+  Win: WinSoftware.State;
+#else
+  X11: X11Software.State;
+  Wayland: WaylandSoftware.State;
+#endif
+end record;
+
+// Non-owning software pixel presenter handle valid inside a WithSoftware scope.
+public type SoftwarePresenter = record
+  Window: Storage.View;
+  Surface: cpointer of SoftStorage;
+end record;
+
+type SoftGuard = record
+  Window: Storage.View;
+  Surface: cpointer of SoftStorage;
+
+  release procedure Close(Self: SoftGuard);
+  begin
+#if target.os = 'windows'
+    WinSoftware.Close(Self.Window, Self.Surface.Win);
+#else
+    if C.Load(Self.Window.Protocol) = 3 then
+      WaylandSoftware.Close(Self.Window, Self.Surface.Wayland);
+    else
+      X11Software.Close(Self.Window, Self.Surface.X11);
+    end if;
+#endif
+    C.Store(Self.Window.Presenting, false);
+  end procedure;
+end record;
+
+// Claim exclusive software pixel presentation on Owner for the duration of Body.
+// Releases native GDI, XCB, or Wayland shared-memory resources before returning.
+public function WithSoftware of T(
+  Owner: Handle;
+  Body: function(HostWindow: Handle; Surface: SoftwarePresenter): T
+): result of (T, Model.WindowError);
+begin
+  const Data: Storage.View := try Borrow(Owner);
+  if C.Load(Data.Presenting) then
+    return Error(Model.WindowError.Busy);
+  end if;
+
+  using const Memory: C.Block of SoftStorage := C.Allocate(1);
+  using const Guard: SoftGuard := SoftGuard(Window := Data, Surface := Memory.Address());
+  C.Store(Data.Presenting, true);
+  C.Store(Data.PresentationId, C.Load(Data.PresentationId) + cast 1 as uint64);
+  const View: SoftwarePresenter := SoftwarePresenter(Window := Data, Surface := Memory.Address());
+  return Ok(Body(Owner, View));
+end function;
+
+// Present premultiplied BGRA8888 Pixels to Surface at confirmed geometry Revision.
+// Returns Deferred while suspended or awaiting a Wayland buffer release, and Rebuild on mismatch.
+public function PresentPixels(
+  Surface: SoftwarePresenter;
+  Pixels: cpointer of uint8;
+  Width: int32;
+  Height: int32;
+  Stride: int32;
+  Revision: uint64;
+  Damage: option of Model.DamageRect
+): result of (Model.PresentStatus, Model.WindowError);
+begin
+  const Data: Storage.View := try AccessOwner(Surface.Window);
+  if (Width <= 0) or (Height <= 0) or (Width > 32768) or (Height > 32768) then
+    return Error(Model.WindowError.InvalidOptions);
+  end if;
+
+  const MinStride: int64 := (cast Width as int64) * 4;
+  const Stride64: int64 := cast Stride as int64;
+  if (Stride64 < MinStride) or ((Stride64 mod 4) <> 0) then
+    return Error(Model.WindowError.InvalidOptions);
+  end if;
+
+  if (not C.Load(Data.Visible)) or C.Load(Data.Screens.Pending)
+    or (C.Load(Data.Width) <= 0) or (C.Load(Data.Height) <= 0)
+  then
+    return Ok(Model.PresentStatus.Deferred);
+  end if;
+
+  if (Revision <> C.Load(Data.Revision))
+    or (Width <> C.Load(Data.Width)) or (Height <> C.Load(Data.Height))
+  then
+    return Ok(Model.PresentStatus.Rebuild);
+  end if;
+
+#if target.os = 'windows'
+  return WinSoftware.Present(Data, Surface.Surface.Win, Pixels, Width, Height, Stride, Damage);
+#else
+  if C.Load(Data.Protocol) = 3 then
+    return WaylandSoftware.Present(
+      Data, Surface.Surface.Wayland, Pixels, Width, Height, Stride, Damage
+    );
+  end if;
+
+  return X11Software.Present(Data, Surface.Surface.X11, Pixels, Width, Height, Stride, Damage);
+#endif
+end function;
+
+// Return the confirmed geometry revision of Surface's window, or 0 if unavailable.
+public function SoftwareRevision(Surface: SoftwarePresenter): uint64;
+begin
+  case AccessOwner(Surface.Window) of
+    when Ok(const Data: Storage.View):
+      return C.Load(Data.Revision);
+    when Error(_):
+      return 0;
+  end case;
 end function;
 
 // Value a producer can signal until its owner closes.
@@ -132,6 +282,189 @@ begin
   return Pump.SetTitle(Data, Title);
 end function;
 
+// Minimize Owner on its creating thread.
+public function Minimize(Owner: Handle): result of (boolean, Model.WindowError);
+begin
+  const Data: Storage.View := try Borrow(Owner);
+#if target.os = 'windows'
+  return Services.Minimize(Data);
+#else
+  return Pump.Minimize(Data);
+#endif
+end function;
+
+// Maximize Owner on its creating thread.
+public function Maximize(Owner: Handle): result of (boolean, Model.WindowError);
+begin
+  const Data: Storage.View := try Borrow(Owner);
+#if target.os = 'windows'
+  return Services.Maximize(Data);
+#else
+  return Pump.Maximize(Data);
+#endif
+end function;
+
+// Restore Owner from minimized, maximized, or fullscreen state.
+public function Restore(Owner: Handle): result of (boolean, Model.WindowError);
+begin
+  const Data: Storage.View := try Borrow(Owner);
+#if target.os = 'windows'
+  return Services.Restore(Data);
+#else
+  return Pump.Restore(Data);
+#endif
+end function;
+
+// Move Owner to desktop coordinates (X, Y) when supported by the compositor.
+public function SetPosition(
+  Owner: Handle;
+  X: int32;
+  Y: int32
+): result of (boolean, Model.WindowError);
+begin
+  const Data: Storage.View := try Borrow(Owner);
+#if target.os = 'windows'
+  return Services.SetPosition(Data, X, Y);
+#else
+  return Pump.SetPosition(Data, X, Y);
+#endif
+end function;
+
+// Resize the client area of Owner to (Width, Height) logical points.
+public function SetSize(
+  Owner: Handle;
+  Width: int32;
+  Height: int32
+): result of (boolean, Model.WindowError);
+begin
+  if (Width <= 0) or (Height <= 0) or (Width > 32768) or (Height > 32768) then
+    return Error(Model.WindowError.InvalidOptions);
+  end if;
+
+  const Data: Storage.View := try Borrow(Owner);
+#if target.os = 'windows'
+  return Services.SetSize(Data, Width, Height);
+#else
+  return Pump.SetSize(Data, Width, Height);
+#endif
+end function;
+
+// Read the current placement and desktop state of Owner.
+public function PlacementOf(Owner: Handle): result of (Model.Placement, Model.WindowError);
+begin
+  const Data: Storage.View := try Borrow(Owner);
+#if target.os = 'windows'
+  return Services.PlacementOf(Data);
+#else
+  return Pump.PlacementOf(Data);
+#endif
+end function;
+
+// Set the pointer cursor Shape for Owner.
+public function SetCursor(
+  Owner: Handle;
+  Shape: Model.Cursor
+): result of (boolean, Model.WindowError);
+begin
+  const Data: Storage.View := try Borrow(Owner);
+#if target.os = 'windows'
+  return Services.SetCursor(Data, Shape);
+#else
+  return Pump.SetCursor(Data, Shape);
+#endif
+end function;
+
+// Report the caret rectangle Area in client logical points to the desktop input method.
+public function SetTextInputRect(
+  Owner: Handle;
+  Area: Model.CaretRect
+): result of (boolean, Model.WindowError);
+begin
+  const Data: Storage.View := try Borrow(Owner);
+#if target.os = 'windows'
+  return Services.SetTextInputRect(Data, Area);
+#else
+  return Pump.SetTextInputRect(Data, Area);
+#endif
+end function;
+
+// Start an interactive window move for Owner using press Serial or timestamp.
+public function BeginMove(Owner: Handle; Serial: uint32): result of (boolean, Model.WindowError);
+begin
+  const Data: Storage.View := try Borrow(Owner);
+#if target.os = 'windows'
+  return Services.BeginMove(Data, Serial);
+#else
+  return Pump.BeginMove(Data, Serial);
+#endif
+end function;
+
+// Return the borrowed native handle of Owner. Valid only while Owner remains open.
+public function NativeHandle(Owner: Handle): result of (Model.NativeDisplay, Model.WindowError);
+begin
+  const Data: Storage.View := try Borrow(Owner);
+#if target.os = 'windows'
+  return Services.NativeHandle(Data);
+#else
+  return Pump.NativeHandle(Data);
+#endif
+end function;
+
+// Read the cached clipboard snapshot of Owner without blocking.
+public function ClipboardSnapshot(Owner: Handle): result of (Clipboard.Snapshot, Model.WindowError);
+begin
+  const Data: Storage.View := try Borrow(Owner);
+  return Ok(Clipboard.Read(Data.Clipboard));
+end function;
+
+// Start or return a clipboard text transfer for Owner and return its selection generation.
+public function RequestClipboard(Owner: Handle): result of (uint64, Model.WindowError);
+begin
+  const Data: Storage.View := try Borrow(Owner);
+#if target.os = 'windows'
+  return WinClipboard.Request(Data);
+#else
+  return Pump.RequestClipboard(Data);
+#endif
+end function;
+
+// Publish UTF-8 Text to the clipboard for Owner. Reject an embedded NUL terminator.
+public function SetClipboard(Owner: Handle; Text: string): result of (boolean, Model.WindowError);
+begin
+  if #0 in Text then
+    return Error(Model.WindowError.InvalidOptions);
+  end if;
+
+  const Data: Storage.View := try Borrow(Owner);
+#if target.os = 'windows'
+  return WinClipboard.SetText(Data, Text);
+#else
+  return Pump.SetClipboard(Data, Text);
+#endif
+end function;
+
+// Install or clear the synchronous caption hit-test hook for Owner.
+public function SetCaptionHitTest(
+  Owner: Handle;
+  Callback: option of Hooks.CaptionHitTest
+): result of (boolean, Model.WindowError);
+begin
+  const Data: Storage.View := try Borrow(Owner);
+  Hooks.SetCaption(Data.Hooks, Owner.HooksPin.Handle(), Callback);
+  return Ok(true);
+end function;
+
+// Install or clear the synchronous live redraw hook for Owner.
+public function SetLiveRedraw(
+  Owner: Handle;
+  Callback: option of Hooks.LiveRedraw
+): result of (boolean, Model.WindowError);
+begin
+  const Data: Storage.View := try Borrow(Owner);
+  Hooks.SetRedraw(Data.Hooks, Owner.HooksPin.Handle(), Callback);
+  return Ok(true);
+end function;
+
 // Dispatch native input for Data if the callback queue has room for a new batch.
 function Drain(Data: Storage.View): option of Model.WindowError;
 begin
@@ -142,6 +475,16 @@ begin
     end if;
   end if;
 
+#if target.os = 'windows'
+  const ClipFailure: option of Model.WindowError := WinClipboard.Poll(Data);
+#else
+  const ClipFailure: option of Model.WindowError := Pump.PollClipboard(Data);
+#endif
+  if ClipFailure is Some(_) then
+    return ClipFailure;
+  end if;
+
+  discard Storage.CheckClipboardDeadline(Data);
   return Modes.Reconcile(Data);
 end function;
 
@@ -187,6 +530,13 @@ begin
     ) and ((Next is None) or (C.Load(Data.Screens.Deadline) < Next.Unwrap()))
     then
       Next := Some(C.Load(Data.Screens.Deadline));
+    end if;
+
+    const ClipAt: uint64 := C.Load(Data.Clipboard.Deadline);
+    if (C.Load(Data.Clipboard.StatusCode) = 1) and (ClipAt <> 0)
+      and ((Next is None) or (ClipAt < Next.Unwrap()))
+    then
+      Next := Some(ClipAt);
     end if;
 
     if Next is Some(_) then

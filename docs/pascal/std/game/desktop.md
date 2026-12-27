@@ -39,6 +39,7 @@ Use the model, action, effect and frame types of the simulation as the type para
 | `Assets` | [Named RGBA images](scene2d.md#name-images-once) to upload once per renderer. |
 | `Start` | Optional [host commands](host.md#send-commands) to send after startup. |
 | `Controls` | An optional [game UI binding](ui-input.md#bind-controls-to-a-game) for the model and action types. The default is `None`. |
+| `Overlay` | An optional CUI overlay created with `Desktop.BindOverlay`. Shares the game's Vulkan render pass. Default `None` leaves CUI unloaded. |
 | `Route(Event, State)` | Map one unconsumed window event and the latest committed state to an array of commands. Return an empty array to ignore the event. |
 | `Draw(Picture, View)` | Return a [scene](scene2d.md) for the frame description and the current neutral viewport. Use `View.Crop` to position the HUD. |
 | `Effect(Item)` | Handle one live effect after the update commits. Return a sound cue or `None`. |
@@ -63,6 +64,18 @@ A local change can request a redraw. An accepted command enters the queue with `
 In turn mode, the loop requests one step for all accepted UI commands in the same event batch.
 A world `Step` or `Animate` in that batch already supplies the step.
 In real time, the next tick processes the commands.
+
+### Connect a CUI overlay
+
+Set `Overlay` to `Some(Desktop.BindOverlay(Desktop.OverlaySpec(...)))` to render CUI widgets on top of the 2D scene in one Vulkan render pass and one presentation.
+When `Overlay` is `None`, the game never calls CUI and runs without `cui.dll` or `libcui.so`.
+
+Pointer events route against the last presented overlay `DisplayedFrame` before `Controls` and `Route`.
+A click on an overlay widget or active modal is consumed and never reaches the game world.
+Key, text and focus events dispatch through `cui_dispatch_input` when an overlay control or modal owns keyboard focus.
+Overlay updates emit `OverlayCommand.GameAction`, `SetPaused` or `Close` without storing CUI state in `TModel` or checkpoints.
+An overlay timer can redraw a paused game without advancing `Counters.Steps`.
+`Presentation.Draw` commits overlay hit geometry atomically with `Stats.Display` only after `Graphics.Status.Presented`.
 
 ### Route input
 
@@ -159,8 +172,8 @@ The [audio output](../audio/device.md) reports the buffer and period sizes of th
 To measure latency at the speakers, use a separate playback test.
 
 `Desktop.DesktopError` reports `InvalidOptions`, `Clock`, `SaveFailed` or `TimedOut`.
-The cases `Window`, `Graphics`, [`Scene`](scene2d.md#handle-scene-errors), [`Controls`](ui.md#handle-invalid-pages) and `Host` carry the original service error.
+The cases `Window`, `Graphics`, [`Scene`](scene2d.md#handle-scene-errors), [`Controls`](ui.md#handle-invalid-pages), `Overlay` and `Host` carry the original service error.
 On success or failure, the owner stops admission and settles the jobs before releasing audio.
 It releases the textures and renderer before closing the window and leaving the thread scope.
 
-[Desktop source](../../../../src/fpas/std/game/desktop.fpas) · [Settings and clocks](../../../../src/fpas/std/game/loop/desktop/platform.fpas) · [Presentation](../../../../src/fpas/std/game/loop/desktop/presentation.fpas) · [Audio adapter](../../../../src/fpas/std/game/loop/desktop/sound.fpas) · [Tests](testing.md)
+[Desktop source](../../../../src/fpas/std/game/desktop.fpas) · [Settings and clocks](../../../../src/fpas/std/game/loop/desktop/platform.fpas) · [Presentation](../../../../src/fpas/std/game/loop/desktop/presentation.fpas) · [GUI overlay](../../../../src/fpas/std/game/loop/desktop/overlay.fpas) · [Overlay test](../../../../tests/native/gui/rendering/overlay.fpas) · [Audio adapter](../../../../src/fpas/std/game/loop/desktop/sound.fpas) · [Tests](testing.md)

@@ -1,0 +1,583 @@
+// [Documentation](../../../docs/pascal/std/ui/window/testing.md)
+
+program WindowDesktopProbe;
+
+uses Std.Console as Console;
+uses Std.Process as Process;
+uses Std.Time as Time;
+uses Std.Ui.Window as Window;
+#if target.os = 'windows'
+uses Std.Execution.Mailboxes as Mailboxes;
+uses Std.Interop.C as C;
+
+library User
+  windows 'user32.dll';
+end library;
+
+library Kernel
+  windows 'kernel32.dll';
+end library;
+
+@C.Layout
+type WinPoint = record
+  X: int32;
+  Y: int32;
+end record;
+
+type RedrawReport = record
+  Width: int32;
+  Height: int32;
+  Dpi: int32;
+  NestedHit: int64;
+end record;
+
+function FindWindow(
+  ClassName: option of cpointer of uint16;
+  Title: C.WString
+): uint64 external User name 'FindWindowW';
+
+function ProcessId(): uint32 external Kernel name 'GetCurrentProcessId';
+
+function OwnerProcess(
+  Id: uint64;
+  var OwnerPid: uint32
+): uint32 external User name 'GetWindowThreadProcessId';
+
+function Send(
+  Id: uint64;
+  Number: uint32;
+  Key: uint64;
+  Param: int64
+): int64 external User name 'SendMessageW';
+
+function Post(
+  Id: uint64;
+  Number: uint32;
+  Key: uint64;
+  Param: int64
+): int32 external User name 'PostMessageW';
+
+function ToScreen(Id: uint64; var Where: WinPoint): int32 external User name 'ClientToScreen';
+
+function FindOwned(Title: string): uint64;
+begin
+  const Id: uint64 := FindWindow(None, cast Title as C.WString);
+  var Pid: uint32 := 0;
+  if Id = 0 then
+    panic('The desktop probe caption did not match');
+  end if;
+
+  if (OwnerProcess(Id, var Pid) = 0) or (Pid <> ProcessId()) then
+    panic('The desktop probe window owner did not match');
+  end if;
+
+  return Id;
+end function;
+
+function PackCoords(X: int32; Y: int32): int64;
+begin
+  const Low: int64 := cast (X and $ffff) as int64;
+  const High: int64 := cast (Y and $ffff) as int64;
+  return Low or (High shl 16);
+end function;
+
+function ScalePx(Logical: int32; Dpi: int32): int32;
+begin
+  return cast ((cast Logical as int64 * cast Dpi as int64 + 48) div 96) as int32;
+end function;
+
+function HitAt(Id: uint64; ClientX: int32; ClientY: int32): int64;
+begin
+  var Where: WinPoint := WinPoint(X := ClientX, Y := ClientY);
+  if ToScreen(Id, var Where) = 0 then
+    panic('ClientToScreen failed');
+  end if;
+
+  return Send(Id, $84, 0, PackCoords(Where.X, Where.Y));
+end function;
+#endif
+procedure Require(Value: boolean; Reason: string);
+begin
+  if not Value then
+    panic(Reason);
+  end if;
+end procedure;
+
+function Now(): uint64;
+begin
+  return Time.MonotonicMilliseconds().Unwrap();
+end function;
+
+function ParseBackend(): Window.Backend;
+begin
+  var Selected: Window.Backend := Window.Backend.Automatic;
+  for Arg: string in Process.Arguments() do
+    if Arg = '--backend=auto' then
+      Selected := Window.Backend.Automatic;
+    elsif Arg = '--backend=win32' then
+      Selected := Window.Backend.Win32;
+    elsif Arg = '--backend=x11' then
+      Selected := Window.Backend.X11;
+    elsif Arg = '--backend=wayland' then
+      Selected := Window.Backend.Wayland;
+    else
+      panic('Unsupported desktop probe argument: ' + Arg);
+    end if;
+  end for;
+
+  return Selected;
+end function;
+
+function BackendName(Value: Window.Backend): string;
+begin
+  return case Value of
+    when Window.Backend.Automatic: 'auto';
+    when Window.Backend.Win32: 'win32';
+    when Window.Backend.X11: 'x11';
+    when Window.Backend.Wayland: 'wayland';
+  end case;
+end function;
+
+function StateName(Value: Window.WindowState): string;
+begin
+  return case Value of
+    when Window.WindowState.Normal: 'normal';
+    when Window.WindowState.Minimized: 'minimized';
+    when Window.WindowState.Maximized: 'maximized';
+    when Window.WindowState.Fullscreen: 'fullscreen';
+  end case;
+end function;
+
+procedure DrainPending(Owner: Window.Handle);
+begin
+  for Step: int64 := 1 to 64 do
+    case Window.Poll(Owner).Unwrap() of
+      when Some(_):
+        null;
+      when None:
+        return;
+    end case;
+  end for;
+end procedure;
+
+function Expect(Owner: Window.Handle; Target: Window.Kind): Window.Event;
+ensures (Value: Window.Event): Value.Kind = Target;
+begin
+  const Until: uint64 := Now() + 3000;
+  while Now() < Until do
+    if not Window.Wait(Owner, Some(Until)).Unwrap() then
+      break;
+    end if;
+
+    const Item: Window.Event := Window.Poll(Owner).Unwrap().Unwrap();
+    Require(Item.WindowId = Window.Inspect(Owner).Unwrap().WindowId, 'wrong session');
+    if Item.Kind = Target then
+      return Item;
+    end if;
+  end while;
+
+  panic('Expected event did not arrive');
+end function;
+
+procedure ProbeCommonDesktop(Owner: Window.Handle; Requested: Window.Backend);
+begin
+  const Snap: Window.Snapshot := Window.Inspect(Owner).Unwrap();
+  if Requested <> Window.Backend.Automatic then
+    Require(Snap.Desktop = Requested, 'active backend did not match request');
+  end if;
+
+  Require(Snap.Dpi > 0, 'DPI must be positive');
+  Require(Snap.Scale > 0.0, 'Scale must be positive');
+  Require(Snap.State = Window.WindowState.Normal, 'initial window state must be Normal');
+  const BackendText: string := BackendName(Snap.Desktop);
+  const StateText: string := StateName(Snap.State);
+  Console.WriteLn($"backend={BackendText} dpi={Snap.Dpi} scale={Snap.Scale:F2} state={StateText}");
+
+  // Borrowed native handle must match active desktop backend.
+  const Native: Window.NativeDisplay := Window.NativeHandle(Owner).Unwrap();
+  case Snap.Desktop of
+    when Window.Backend.Win32:
+      Require(Native.Kind = Window.NativeDisplayKind.Win32, 'Win32 native display kind');
+    when Window.Backend.X11:
+      Require(Native.Kind = Window.NativeDisplayKind.Xcb, 'X11 native display kind');
+    when Window.Backend.Wayland:
+      Require(Native.Kind = Window.NativeDisplayKind.Wayland, 'Wayland native display kind');
+    when Window.Backend.Automatic:
+      panic('Inspect returned unresolved Automatic backend');
+  end case;
+
+  Require(Native.Handle is Some(_), 'native handle must be present');
+
+  // Saved placement and compositor positioning contract.
+  const Place: Window.Placement := Window.PlacementOf(Owner).Unwrap();
+  if Snap.Desktop = Window.Backend.Wayland then
+    Require(not Place.Positioned, 'Wayland placement must report Positioned=false');
+    Require(
+      Window.SetPosition(Owner, 100, 100) is Error(Window.WindowError.Unsupported),
+      'Wayland SetPosition must report Unsupported'
+    );
+  else
+    Require(Place.Positioned, 'Win32/X11 placement must report Positioned=true');
+    Require(
+      Window.SetPosition(Owner, Place.X + 8, Place.Y + 8) is Ok(true),
+      'Win32/X11 SetPosition failed'
+    );
+  end if;
+
+  // All 7 cursor shapes.
+  var CursorUnsupported: boolean := false;
+  for Shape: Window.Cursor in [
+    Window.Cursor.Arrow,
+    Window.Cursor.Hand,
+    Window.Cursor.Text,
+    Window.Cursor.ResizeHorizontal,
+    Window.Cursor.ResizeVertical,
+    Window.Cursor.Move,
+    Window.Cursor.NotAllowed
+  ] do
+    case Window.SetCursor(Owner, Shape) of
+      when Ok(const Applied: boolean):
+        Require(Applied, 'SetCursor returned false');
+      when Error(const Cause: Window.WindowError):
+        if (Snap.Desktop = Window.Backend.Wayland) and (Cause is
+          Window.WindowError.Unsupported)
+        then
+          CursorUnsupported := true;
+        else
+          panic('SetCursor failed');
+        end if;
+    end case;
+  end for;
+
+  if CursorUnsupported then
+    Console.WriteLn('cursor theme unavailable on headless Wayland');
+  end if;
+
+  // Input method caret rectangle.
+  const Caret: Window.CaretRect := Window.CaretRect(
+    X := 12.0,
+    Y := 24.0,
+    Width := 2.0,
+    Height := 18.0
+  );
+  if Snap.Desktop = Window.Backend.Win32 then
+    Require(Window.SetTextInputRect(Owner, Caret) is Ok(true), 'Win32 SetTextInputRect failed');
+  else
+    Require(
+      Window.SetTextInputRect(Owner, Caret) is Error(Window.WindowError.Unsupported),
+      'Linux SetTextInputRect must report Unsupported'
+    );
+  end if;
+
+  // Clipboard validation and roundtrip.
+  Require(
+    Window.SetClipboard(Owner, 'bad'#0'text') is Error(Window.WindowError.InvalidOptions),
+    'SetClipboard must reject embedded NUL'
+  );
+  const SampleText: string := 'FPAS · café · 🚀';
+  case Window.SetClipboard(Owner, SampleText) of
+    when Ok(const Stored: boolean):
+      Require(Stored, 'SetClipboard returned false');
+      const Gen: uint64 := Window.RequestClipboard(Owner).Unwrap();
+      const Clip: Window.ClipboardSnapshot := Window.Clipboard(Owner).Unwrap();
+      Require(Clip.Generation = Gen, 'clipboard generation mismatch');
+      Require(Clip.Status = Window.ClipboardStatus.Ready, 'clipboard status not Ready');
+      Require(Clip.Text = SampleText, 'clipboard UTF-8 roundtrip mismatch');
+    when Error(const Cause: Window.WindowError):
+      case Cause of
+        when Window.WindowError.Native(const Op: string, const Code: int64):
+          if (Snap.Desktop = Window.Backend.Win32) and (Code = 5) then
+            Console.WriteLn($"clipboard restricted in sandbox: Native({Op}, {Code})");
+          else
+            panic($"SetClipboard failed: Native({Op}, {Code})");
+          end if;
+        when Window.WindowError.Unsupported:
+          if Snap.Desktop = Window.Backend.Wayland then
+            Console.WriteLn('clipboard unavailable on Wayland without seat/data device');
+          else
+            panic('SetClipboard returned Unsupported');
+          end if;
+        when Window.WindowError.InvalidOptions, Window.WindowError.Unavailable, Window.WindowError.WrongThread, Window.WindowError.Closed, Window.WindowError.ModeUnsupported, Window.WindowError.ModeRejected, Window.WindowError.Busy, Window.WindowError.RestoreFailed(_, _), Window.WindowError.Timeout, Window.WindowError.LimitExceeded:
+          panic('SetClipboard failed unexpectedly');
+      end case;
+  end case;
+
+  // Maximize, restore, minimize, restore without hanging.
+  Require(Window.Maximize(Owner) is Ok(true), 'Maximize failed');
+  DrainPending(Owner);
+  Require(Window.Inspect(Owner).IsOk(), 'Inspect failed after Maximize');
+
+  Require(Window.Restore(Owner) is Ok(true), 'Restore after Maximize failed');
+  DrainPending(Owner);
+  Require(Window.Inspect(Owner).IsOk(), 'Inspect failed after Restore from Maximize');
+
+  Require(Window.Minimize(Owner) is Ok(true), 'Minimize failed');
+  DrainPending(Owner);
+  Require(Window.Inspect(Owner).IsOk(), 'Inspect failed after Minimize');
+
+  Require(Window.Restore(Owner) is Ok(true), 'Restore after Minimize failed');
+  DrainPending(Owner);
+  Require(Window.Inspect(Owner).IsOk(), 'Inspect failed after Restore from Minimize');
+end procedure;
+
+#if target.os = 'windows'
+procedure ProbeWin32Messages(Owner: Window.Handle; Title: string);
+begin
+  const Id: uint64 := FindOwned(Title);
+  DrainPending(Owner);
+
+  // 1. WM_CHAR accented 'é', non-BMP '🚀', stray low surrogate + 'A', control chars + 'B'.
+  Require(Post(Id, $102, $00e9, 0) <> 0, 'post accented WM_CHAR');
+  Require(Post(Id, $102, $d83d, 0) <> 0, 'post high surrogate WM_CHAR');
+  Require(Post(Id, $102, $de80, 0) <> 0, 'post low surrogate WM_CHAR');
+  Require(Post(Id, $102, $dc00, 0) <> 0, 'post stray low surrogate WM_CHAR');
+  Require(Post(Id, $102, $0041, 0) <> 0, 'post A WM_CHAR');
+  Require(Post(Id, $102, $0009, 0) <> 0, 'post tab WM_CHAR');
+  Require(Post(Id, $102, $000d, 0) <> 0, 'post CR WM_CHAR');
+  Require(Post(Id, $102, $001b, 0) <> 0, 'post ESC WM_CHAR');
+  Require(Post(Id, $102, $0042, 0) <> 0, 'post B WM_CHAR');
+
+  Require(Expect(Owner, Window.Kind.Text).Text = 'é', 'WM_CHAR accented é');
+  Require(Expect(Owner, Window.Kind.Text).Text = '🚀', 'WM_CHAR surrogate pair 🚀');
+  Require(Expect(Owner, Window.Kind.Text).Text = 'A', 'WM_CHAR stray low surrogate skip');
+  Require(Expect(Owner, Window.Kind.Text).Text = 'B', 'WM_CHAR control chars excluded');
+
+  // 2. WM_UNICHAR UNICODE_NOCHAR ($FFFF -> 1) and 'Ω' ($03A9 -> 0).
+  Require(Send(Id, $109, $ffff, 0) = 1, 'WM_UNICHAR UNICODE_NOCHAR must return 1');
+  Require(Send(Id, $109, $03a9, 0) = 0, 'WM_UNICHAR scalar must return 0');
+  Require(Expect(Owner, Window.Kind.Text).Text = 'Ω', 'WM_UNICHAR Ω');
+
+  // 3. Repeated key + focus loss during drag clears held state and emits Focus(false).
+  discard Send(Id, 7, 0, 0);
+  DrainPending(Owner);
+  Require(Post(Id, $100, 32, $00390001) <> 0, 'post space down');
+  Require(Post(Id, $100, 32, $40390001) <> 0, 'post space repeat');
+  Require(Post(Id, $201, 1, PackCoords(10, 20)) <> 0, 'post drag button down');
+  Require(Post(Id, 8, 0, 0) <> 0, 'post WM_KILLFOCUS');
+  Require(Post(Id, $100, 32, $00390001) <> 0, 'post space after killfocus');
+  Require(Post(Id, $101, 32, $c0390001) <> 0, 'post space up');
+
+  const FirstKey: Window.Event := Expect(Owner, Window.Kind.Key);
+  Require(
+    (FirstKey.Code = Window.Space) and FirstKey.Pressed and not FirstKey.Repeated,
+    'initial Space press'
+  );
+  const RepeatKey: Window.Event := Expect(Owner, Window.Kind.Key);
+  Require(
+    (RepeatKey.Code = Window.Space) and RepeatKey.Pressed and RepeatKey.Repeated,
+    'repeated Space press'
+  );
+  const DragDown: Window.Event := Expect(Owner, Window.Kind.Button);
+  Require(
+    (DragDown.Code = 1) and DragDown.Pressed and (DragDown.X = 10) and (DragDown.Y = 20),
+    'drag button press'
+  );
+  const LostFocus: Window.Event := Expect(Owner, Window.Kind.Focus);
+  Require(not LostFocus.Focused, 'WM_KILLFOCUS did not emit Focus(false)');
+  const FreshKey: Window.Event := Expect(Owner, Window.Kind.Key);
+  Require(
+    (FreshKey.Code = Window.Space) and FreshKey.Pressed and not FreshKey.Repeated,
+    'WM_KILLFOCUS did not clear held key state'
+  );
+  const UpKey: Window.Event := Expect(Owner, Window.Kind.Key);
+  Require((UpKey.Code = Window.Space) and not UpKey.Pressed, 'Space release');
+
+  // 4. WM_MOUSEMOVE + WM_MOUSELEAVE -> Leave; WM_CAPTURECHANGED -> CaptureLost.
+  discard Send(Id, $200, 0, PackCoords(25, 30));
+  discard Send(Id, $2a3, 0, 0);
+  discard Send(Id, $215, 0, 0);
+  const Moved: Window.Event := Expect(Owner, Window.Kind.Motion);
+  Require((Moved.X = 25) and (Moved.Y = 30), 'WM_MOUSEMOVE coordinates');
+  const Left: Window.Event := Expect(Owner, Window.Kind.Leave);
+  Require((Left.X = 25) and (Left.Y = 30), 'WM_MOUSELEAVE coordinates');
+  discard Expect(Owner, Window.Kind.CaptureLost);
+
+  // 5. Queue overflow during text input + Wake + Close + recovery with 'Z'.
+  DrainPending(Owner);
+  const Token: Window.Token := Window.WakeToken(Owner).Unwrap();
+  for I: int64 := 1 to 260 do
+    discard Send(Id, $102, $0078, 0);
+  end for;
+
+  Require(Window.Wake(Token) is Ok(true), 'Wake during overflow');
+  Require(Window.RequestClose(Owner) is Ok(true), 'RequestClose during overflow');
+
+  var SawClose: boolean := false;
+  var SawOverflow: boolean := false;
+  var SawWake: boolean := false;
+  for Step: int64 := 1 to 16 do
+    case Window.Poll(Owner).Unwrap() of
+      when Some(const Item: Window.Event):
+        if Item.Kind = Window.Kind.Close then
+          SawClose := true;
+        elsif Item.Kind = Window.Kind.Overflow then
+          SawOverflow := true;
+        elsif Item.Kind = Window.Kind.Wake then
+          SawWake := true;
+        end if;
+      when None:
+        break;
+    end case;
+  end for;
+
+  Require(SawClose and SawOverflow and SawWake, 'Close, Overflow, and Wake must all arrive');
+
+  discard Send(Id, $102, $005a, 0);
+  Require(Expect(Owner, Window.Kind.Text).Text = 'Z', 'text recovery after overflow');
+end procedure;
+
+procedure ProbeWin32CustomTitleBar();
+begin
+  const Title: string := 'FPAS Phase 1 custom titlebar probe';
+  using const Custom: Window.Handle := Window.Open(
+    Window.Options(
+      Title := Title,
+      Width := 480,
+      Height := 320,
+      MinWidth := 320,
+      MinHeight := 240,
+      CustomTitleBar := true
+    )
+  ).Unwrap();
+  const Id: uint64 := FindOwned(Title);
+  const Snap: Window.Snapshot := Window.Inspect(Custom).Unwrap();
+  const Dpi: int32 := Snap.Dpi;
+
+  const ReportLog: Mailboxes.Mailbox of RedrawReport := Mailboxes.Open(4);
+  Require(
+    Window.SetCaptionHitTest(
+      Custom,
+      Some(
+        function(X: float32; Y: float32): Window.CaptionHit begin
+          if (Y < 32.0) and (X >= 360.0) and (X < 420.0) then
+            return Window.CaptionHit.Maximize;
+          elsif Y < 32.0 then
+            return Window.CaptionHit.Caption;
+          else
+            return Window.CaptionHit.Client;
+          end if;
+        end function
+      )
+    ) is Ok(true),
+    'SetCaptionHitTest failed'
+  );
+
+  // Hit-test resize border, caption, maximize button, and client area.
+  const TopLeftHit: int64 := HitAt(Id, 2, 2);
+  const TopHit: int64 := HitAt(Id, ScalePx(100, Dpi), 2);
+  const CaptionHitVal: int64 := HitAt(Id, ScalePx(100, Dpi), ScalePx(16, Dpi));
+  const MaxHitVal: int64 := HitAt(Id, ScalePx(380, Dpi), ScalePx(16, Dpi));
+  const ClientHitVal: int64 := HitAt(Id, ScalePx(100, Dpi), ScalePx(100, Dpi));
+  Require(TopLeftHit = 13, 'WM_NCHITTEST top-left border must return HTTOPLEFT (13)');
+  Require(TopHit = 12, 'WM_NCHITTEST top border must return HTTOP (12)');
+  Require(CaptionHitVal = 2, 'WM_NCHITTEST caption must return HTCAPTION (2)');
+  Require(MaxHitVal = 9, 'WM_NCHITTEST maximize button must return HTMAXBUTTON (9)');
+  Require(ClientHitVal = 1, 'WM_NCHITTEST client area must return HTCLIENT (1)');
+
+  const CaptionClientX: int32 := ScalePx(100, Dpi);
+  const CaptionClientY: int32 := ScalePx(16, Dpi);
+  const SnapWidth: int32 := Snap.Width;
+  const SnapHeight: int32 := Snap.Height;
+  Require(
+    Window.SetLiveRedraw(
+      Custom,
+      Some(
+        procedure(Width: int32; Height: int32; CurDpi: int32) begin
+          // Re-entrancy guard (InHook = true) must suppress nested WM_NCHITTEST and nested WM_SIZE.
+          const NestedHit: int64 := HitAt(Id, CaptionClientX, CaptionClientY);
+          discard Send(Id, 5, 0, PackCoords(SnapWidth, SnapHeight));
+          discard Mailboxes.Offer(
+            ReportLog,
+            RedrawReport(
+              Width := Width,
+              Height := Height,
+              Dpi := CurDpi,
+              NestedHit := NestedHit
+            )
+          );
+        end procedure
+      )
+    ) is Ok(true),
+    'SetLiveRedraw failed'
+  );
+
+  discard Send(Id, $231, 0, 0);
+  discard Send(Id, 5, 0, PackCoords(Snap.Width, Snap.Height));
+  discard Send(Id, $232, 0, 0);
+
+  case Mailboxes.Receive(ReportLog, 0) of
+    when Mailboxes.Delivery.Received(const Report: RedrawReport):
+      Require((Report.Width > 0) and (Report.Height > 0) and (Report.Dpi > 0), 'live redraw dims');
+      Require(Report.NestedHit = 1, 'nested WM_NCHITTEST during LiveRedraw must return HTCLIENT');
+    when Mailboxes.Delivery.TimedOut, Mailboxes.Delivery.Closed:
+      panic('LiveRedraw hook did not run during WM_ENTERSIZEMOVE + WM_SIZE');
+  end case;
+
+  Require(
+    Mailboxes.Receive(ReportLog, 0) is Mailboxes.Delivery.TimedOut,
+    'nested WM_SIZE inside LiveRedraw must not re-enter LiveRedraw'
+  );
+
+  Require(Window.SetLiveRedraw(Custom, None) is Ok(true), 'clear LiveRedraw failed');
+  Require(Window.SetCaptionHitTest(Custom, None) is Ok(true), 'clear CaptionHitTest failed');
+  Mailboxes.Close(ReportLog);
+end procedure;
+
+procedure ProbeWin32Fullscreen();
+begin
+  using const Full: Window.Handle := Window.Open(
+    Window.Options(
+      Title := 'FPAS Phase 1 fullscreen probe',
+      Width := 480,
+      Height := 320,
+      Fullscreen := true
+    )
+  ).Unwrap();
+  Require(
+    Window.Inspect(Full).Unwrap().State = Window.WindowState.Fullscreen,
+    'initial fullscreen window must report WindowState.Fullscreen'
+  );
+  Require(Window.Restore(Full) is Ok(true), 'Restore from initial fullscreen failed');
+  Require(
+    Window.Inspect(Full).Unwrap().State = Window.WindowState.Normal,
+    'Restore from fullscreen must return to WindowState.Normal'
+  );
+end procedure;
+#endif
+procedure ProbeRejectedAndAcceptedClose(Owner: Window.Handle);
+begin
+  Require(Window.RequestClose(Owner) is Ok(true), 'first RequestClose failed');
+  discard Expect(Owner, Window.Kind.Close);
+  Require(Window.Inspect(Owner).IsOk(), 'window must remain open after ignored close');
+
+  Require(Window.RequestClose(Owner) is Ok(true), 'second RequestClose failed');
+  discard Expect(Owner, Window.Kind.Close);
+end procedure;
+
+begin
+  const Requested: Window.Backend := ParseBackend();
+  const Title: string := 'FPAS Phase 1 desktop probe';
+  using const Owner: Window.Handle := Window.Open(
+    Window.Options(
+      Title := Title,
+      Width := 480,
+      Height := 320,
+      MinWidth := 320,
+      MinHeight := 240,
+      Desktop := Requested
+    )
+  ).Unwrap();
+  ProbeCommonDesktop(Owner, Requested);
+#if target.os = 'windows'
+  ProbeWin32Messages(Owner, Title);
+#endif
+  ProbeRejectedAndAcceptedClose(Owner);
+#if target.os = 'windows'
+  ProbeWin32CustomTitleBar();
+  ProbeWin32Fullscreen();
+#endif
+  Console.WriteLn('desktop probe passed');
+end;
+
+end program;
+

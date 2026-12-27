@@ -252,7 +252,12 @@ begin
 
   discard Gui.RunWithSubscriptions(
     'start', Update, Describe, Notify,
-    Gui.Options(Title := Run.Title, Width := Run.Test.Width, Height := Run.Test.Height), Subscribe
+    Gui.Options(
+      Title := Run.Title,
+      Renderer := Gui.Renderer.Software,
+      Width := Run.Test.Width,
+      Height := Run.Test.Height
+    ), Subscribe
   ).Unwrap();
 end procedure;
 

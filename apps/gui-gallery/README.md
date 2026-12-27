@@ -15,7 +15,7 @@ Require **zero differing RGBA pixels**. Investigate differences before accepting
 Add the native FPAS SDK directory to `PATH`. On Windows, the same directory supplies `cui.dll`.
 On Linux, add the SDK directory to `LD_LIBRARY_PATH` for `libcui.so`.
 Use an X11 display for the default SDK or a Wayland session for a native Wayland build.
-See [window renderer tests](docs/verification.md#choose-a-window-renderer) to check OpenGL, Direct3D 12 and Vulkan.
+See [window renderer tests](docs/verification.md#choose-a-window-renderer) to check software and Vulkan.
 
 Run these commands from this directory on Linux.
 
@@ -451,7 +451,7 @@ On a mismatch, compare `reference.png` and `actual.png` in the failed capture di
 
 ### CUI reference
 
-For scenes without a fixed clock, the reference program calls `cui_app_run` and submits native CUI widgets. It draws the FPAS branding and Windows caption directly with CUI.
+For scenes without a fixed clock, the reference program runs `cui_sw_*` and `Std.Ui.Window` directly without `cui_app_*` and submits native CUI widgets. It draws the FPAS branding and Windows caption directly with CUI.
 The [Buttons reference](tests/reference/buttons.fpas) follows `page_buttons` in the pinned CUI gallery. It submits the initial controls and the open confirmation directly to CUI.
 The [scene table](tests/reference/scenes.fpas) maps command names to scenes. It adjusts mouse positions for the 40-point Windows caption.
 The [Planning reference](tests/reference/planningpage.fpas) calls CUI directly for `page_planning`. The [input driver](tests/reference/planninginput.fpas) checks card moves, time changes, task edges and month navigation.

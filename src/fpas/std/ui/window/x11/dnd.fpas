@@ -1,0 +1,461 @@
+// [Documentation](../../../../../../docs/pascal/std/ui/window/x11.md)
+
+unit Std.Ui.Window.X11.Dnd;
+
+#if target.os = 'linux'
+uses Std.Collections.ArrayList as ArrayList;
+uses Std.Interop.C as C;
+uses Std.Text.Utf8 as Utf8;
+uses Std.Ui.Window.Events as Events;
+uses Std.Ui.Window.Storage as Storage;
+uses Std.Ui.Window.X11.Properties as Properties;
+
+library Xcb
+  linux 'libxcb.so.1';
+end library;
+
+@C.Layout
+type ClientMessagePacket = record
+  Kind: uint8;
+  Format: uint8;
+  Sequence: uint16;
+  Window: uint32;
+  MsgType: uint32;
+  Data0: uint32;
+  Data1: uint32;
+  Data2: uint32;
+  Data3: uint32;
+  Data4: uint32;
+end record;
+
+@C.Layout
+type TranslateReply = record
+  Header: uint64;
+  Child: uint32;
+  X: int16;
+  Y: int16;
+end record;
+
+function SendMessage(
+  Connection: uint64;
+  Propagate: uint8;
+  Destination: uint32;
+  Mask: uint32;
+  var Event: ClientMessagePacket
+): Properties.Cookie external Xcb name 'xcb_send_event';
+
+function Translate(
+  Connection: uint64;
+  Source: uint32;
+  Destination: uint32;
+  X: int16;
+  Y: int16
+): Properties.Cookie external Xcb name 'xcb_translate_coordinates';
+
+function TranslateResult(
+  Connection: uint64;
+  Request: Properties.Cookie;
+  ErrorOut: uint64
+): option of cpointer of TranslateReply external Xcb name 'xcb_translate_coordinates_reply';
+
+function ConvertSelection(
+  Connection: uint64;
+  Requestor: uint32;
+  Selection: uint32;
+  Target: uint32;
+  Property: uint32;
+  TimeStamp: uint32
+): Properties.Cookie external Xcb name 'xcb_convert_selection';
+
+function Signed16(Raw: uint32): int16;
+begin
+  const Value: int32 := cast (Raw and $ffff) as int32;
+  return if Value >= 32768 then
+    cast (Value - 65536) as int16
+  else
+    cast Value as int16
+  end if;
+end function;
+
+function AsciiLower(Byte: uint8): uint8;
+begin
+  return if (Byte >= 65) and (Byte <= 90) then
+    Byte + 32
+  else
+    Byte
+  end if;
+end function;
+
+function HexDigit(Byte: uint8): int32;
+begin
+  if (Byte >= 48) and (Byte <= 57) then
+    return cast (Byte - 48) as int32;
+  elsif (Byte >= 65) and (Byte <= 70) then
+    return cast (Byte - 55) as int32;
+  elsif (Byte >= 97) and (Byte <= 102) then
+    return cast (Byte - 87) as int32;
+  end if;
+
+  return -1;
+end function;
+
+function MatchesAscii(
+  Bytes: cpointer of uint8;
+  Offset: int64;
+  Limit: int64;
+  Expected: string
+): boolean;
+begin
+  const Raw: array of uint8 := Expected.ToUtf8Bytes();
+  const Count: int64 := Raw.Length();
+  if Offset + Count > Limit then
+    return false;
+  end if;
+
+  for I: int64 := 0 to Count - 1 do
+    if AsciiLower(C.Load(C.Offset(Bytes, Offset + I))) <> Raw[I] then
+      return false;
+    end if;
+  end for;
+
+  return true;
+end function;
+
+function DecodeFileUri(Bytes: cpointer of uint8; Start: int64; Stop: int64): option of string;
+begin
+  var EndPos: int64 := Stop;
+  while (EndPos > Start) and (C.Load(C.Offset(Bytes, EndPos - 1)) = 13) do
+    EndPos := EndPos - 1;
+  end while;
+
+  if (EndPos <= Start) or (C.Load(C.Offset(Bytes, Start)) = 35) then
+    return None;
+  end if;
+
+  if not MatchesAscii(Bytes, Start, EndPos, 'file://') then
+    return None;
+  end if;
+
+  var PathStart: int64 := Start + 7;
+  if PathStart >= EndPos then
+    return None;
+  end if;
+
+  if C.Load(C.Offset(Bytes, PathStart)) = 47 then
+    null;
+  elsif MatchesAscii(Bytes, PathStart, EndPos, 'localhost/') then
+    PathStart := PathStart + 9;
+  else
+    return None;
+  end if;
+
+  var Decoded: ArrayList.Buffer of uint8 := ArrayList.Empty();
+  ArrayList.Reserve(var Decoded, EndPos - PathStart);
+  var I: int64 := PathStart;
+  while I < EndPos do
+    const Current: uint8 := C.Load(C.Offset(Bytes, I));
+    if (Current = 37) and (I + 2 < EndPos) then
+      const Hi: int32 := HexDigit(C.Load(C.Offset(Bytes, I + 1)));
+      const Lo: int32 := HexDigit(C.Load(C.Offset(Bytes, I + 2)));
+      if (Hi >= 0) and (Lo >= 0) then
+        const Combined: uint8 := cast ((Hi shl 4) or Lo) as uint8;
+        if Combined = 0 then
+          return None;
+        end if;
+
+        ArrayList.Append(var Decoded, Combined);
+        I := I + 3;
+        continue;
+      end if;
+    end if;
+
+    if Current = 0 then
+      return None;
+    end if;
+
+    ArrayList.Append(var Decoded, Current);
+    I := I + 1;
+  end while;
+
+  case Utf8.Decode(ArrayList.Finish(Decoded)) of
+    when Ok(const Text: string):
+      if Text <> '' then
+        return Some(Text);
+      end if;
+    when Error(_):
+      null;
+  end case;
+
+  return None;
+end function;
+
+function ParseUriList(Bytes: cpointer of uint8; ByteLen: int64): array of string;
+begin
+  var Paths: ArrayList.Buffer of string := ArrayList.Empty();
+  var LineStart: int64 := 0;
+  for I: int64 := 0 to ByteLen - 1 do
+    if C.Load(C.Offset(Bytes, I)) = 10 then
+      case DecodeFileUri(Bytes, LineStart, I) of
+        when Some(const Path: string):
+          ArrayList.Append(var Paths, Path);
+        when None:
+          null;
+      end case;
+
+      LineStart := I + 1;
+    end if;
+  end for;
+
+  if LineStart < ByteLen then
+    case DecodeFileUri(Bytes, LineStart, ByteLen) of
+      when Some(const Path: string):
+        ArrayList.Append(var Paths, Path);
+      when None:
+        null;
+    end case;
+  end if;
+
+  return ArrayList.Finish(Paths);
+end function;
+
+procedure SendFinished(Data: Storage.View; Source: uint32; Accepted: boolean);
+begin
+  const FinishedAtom: uint32 := C.Load(Data.X.XdndFinished);
+  if (Source = 0) or (FinishedAtom = 0) then
+    return;
+  end if;
+
+  const Connection: uint64 := C.Load(Data.Instance);
+  var Msg: ClientMessagePacket := ClientMessagePacket(
+    Kind := 33,
+    Format := 32,
+    Window := Source,
+    MsgType := FinishedAtom,
+    Data0 := cast C.Load(Data.Id) as uint32,
+    Data1 := if Accepted then
+      1
+    else
+      0
+    end if,
+    Data2 := if Accepted then
+      C.Load(Data.X.XdndActionCopy)
+    else
+      0
+    end if
+  );
+  discard SendMessage(Connection, 0, Source, 0, var Msg);
+  discard Properties.Flush(Connection);
+end procedure;
+
+// Advertise XDND version 5 awareness on the X11 window of Data.
+public procedure Open(Data: Storage.View);
+begin
+  const AwareAtom: uint32 := C.Load(Data.X.XdndAware);
+  if AwareAtom = 0 then
+    return;
+  end if;
+
+  const Connection: uint64 := C.Load(Data.Instance);
+  const Id: uint32 := cast C.Load(Data.Id) as uint32;
+  using const Version: C.Block of uint32 := C.Allocate(1);
+  Version.Store(0, cast 5 as uint32);
+  discard Properties.Status(
+    Connection,
+    Properties.Change(Connection, 0, Id, AwareAtom, 4, 32, 1, Some(C.Erase(Version.Address())))
+  );
+end procedure;
+
+// Handle one XDND ClientMessage on Data. Return true if MsgType belonged to XDND.
+public function HandleClientMessage(
+  Data: Storage.View;
+  MsgType: uint32;
+  D0: uint32;
+  D1: uint32;
+  D2: uint32;
+  D3: uint32;
+  D4: uint32
+): boolean;
+begin
+  const Connection: uint64 := C.Load(Data.Instance);
+  const Id: uint32 := cast C.Load(Data.Id) as uint32;
+  const UriListAtom: uint32 := C.Load(Data.X.UriList);
+
+  if (C.Load(Data.X.XdndEnter) <> 0) and (MsgType = C.Load(Data.X.XdndEnter)) then
+    var HasUri: boolean := false;
+    if UriListAtom <> 0 then
+      if (D1 and 1) <> 0 then
+        HasUri := Properties.Has(Connection, D0, C.Load(Data.X.XdndTypeList), UriListAtom);
+      else
+        HasUri := (D2 = UriListAtom) or (D3 = UriListAtom) or (D4 = UriListAtom);
+      end if;
+    end if;
+
+    C.Store(Data.X.XdndSource, D0);
+    C.Store(Data.X.XdndVersion, D1 shr 24);
+    C.Store(Data.X.XdndHasUriList, HasUri);
+    return true;
+  elsif (C.Load(Data.X.XdndPosition) <> 0) and (MsgType = C.Load(Data.X.XdndPosition)) then
+    const RootX: int16 := Signed16(D2 shr 16);
+    const RootY: int16 := Signed16(D2);
+    var ClientX: int32 := C.Load(Data.X.XdndX);
+    var ClientY: int32 := C.Load(Data.X.XdndY);
+    const Found: option of cpointer of TranslateReply := TranslateResult(
+      Connection,
+      Translate(Connection, C.Load(Data.X.Root), Id, RootX, RootY),
+      0
+    );
+    if Found is Some(_) then
+      const Reply: cpointer of TranslateReply := Found.Unwrap();
+      ClientX := cast C.Load(Reply.X) as int32;
+      ClientY := cast C.Load(Reply.Y) as int32;
+      Properties.Free(C.Erase(Reply));
+    end if;
+
+    C.Store(Data.X.XdndSource, D0);
+    C.Store(Data.X.XdndX, ClientX);
+    C.Store(Data.X.XdndY, ClientY);
+    const HasUri: boolean := C.Load(Data.X.XdndHasUriList);
+    if HasUri then
+      Storage.Push(
+        Data,
+        Events.Event(
+          Kind := Events.Kind.FileHover,
+          Hovering := true,
+          X := ClientX,
+          Y := ClientY
+        )
+      );
+    end if;
+
+    const StatusAtom: uint32 := C.Load(Data.X.XdndStatus);
+    if (D0 <> 0) and (StatusAtom <> 0) then
+      var Msg: ClientMessagePacket := ClientMessagePacket(
+        Kind := 33,
+        Format := 32,
+        Window := D0,
+        MsgType := StatusAtom,
+        Data0 := Id,
+        Data1 := if HasUri then
+          1
+        else
+          0
+        end if,
+        Data4 := if HasUri then
+          C.Load(Data.X.XdndActionCopy)
+        else
+          0
+        end if
+      );
+      discard SendMessage(Connection, 0, D0, 0, var Msg);
+      discard Properties.Flush(Connection);
+    end if;
+
+    return true;
+  elsif (C.Load(Data.X.XdndLeave) <> 0) and (MsgType = C.Load(Data.X.XdndLeave)) then
+    if C.Load(Data.X.XdndHasUriList) then
+      Storage.Push(
+        Data,
+        Events.Event(
+          Kind := Events.Kind.FileHover,
+          Hovering := false,
+          X := C.Load(Data.X.XdndX),
+          Y := C.Load(Data.X.XdndY)
+        )
+      );
+    end if;
+
+    C.Store(Data.X.XdndSource, cast 0 as uint32);
+    C.Store(Data.X.XdndHasUriList, false);
+    return true;
+  elsif (C.Load(Data.X.XdndDrop) <> 0) and (MsgType = C.Load(Data.X.XdndDrop)) then
+    const Source: uint32 := if D0 <> 0 then
+      D0
+    else
+      C.Load(Data.X.XdndSource)
+    end if;
+    C.Store(Data.X.XdndSource, Source);
+    const Selection: uint32 := C.Load(Data.X.XdndSelection);
+    const DestProp: uint32 := C.Load(Data.X.XdndProperty);
+    if C.Load(
+      Data.X.XdndHasUriList
+    ) and (Selection <> 0) and (UriListAtom <> 0) and (DestProp <> 0)
+    then
+      discard ConvertSelection(Connection, Id, Selection, UriListAtom, DestProp, D2);
+      discard Properties.Flush(Connection);
+    else
+      if C.Load(Data.X.XdndHasUriList) then
+        Storage.Push(
+          Data,
+          Events.Event(
+            Kind := Events.Kind.FileHover,
+            Hovering := false,
+            X := C.Load(Data.X.XdndX),
+            Y := C.Load(Data.X.XdndY)
+          )
+        );
+      end if;
+
+      SendFinished(Data, Source, false);
+      C.Store(Data.X.XdndSource, cast 0 as uint32);
+      C.Store(Data.X.XdndHasUriList, false);
+    end if;
+
+    return true;
+  end if;
+
+  discard D3;
+  return false;
+end function;
+
+// Decode the dropped text/uri-list payload from SelectionNotify on Data and send XdndFinished.
+public procedure OnSelectionNotify(Data: Storage.View; Property: uint32);
+begin
+  const Source: uint32 := C.Load(Data.X.XdndSource);
+  const X: int32 := C.Load(Data.X.XdndX);
+  const Y: int32 := C.Load(Data.X.XdndY);
+  const DestProp: uint32 := C.Load(Data.X.XdndProperty);
+  var Accepted: boolean := false;
+
+  if (Property <> 0) and (Property = DestProp) then
+    const Connection: uint64 := C.Load(Data.Instance);
+    const Id: uint32 := cast C.Load(Data.Id) as uint32;
+    const Found: option of cpointer of Properties.PropertyReply := Properties.Read(
+      Connection,
+      Properties.Get(Connection, 1, Id, DestProp, 0, 0, 1048576),
+      0
+    );
+    if Found is Some(_) then
+      const Reply: cpointer of Properties.PropertyReply := Found.Unwrap();
+      const ByteLen: int64 := cast Properties.ValueLength(Reply) as int64;
+      if ByteLen > 0 then
+        const Bytes: cpointer of uint8 := C.Assume(Properties.ValuePtr(Reply));
+        const Paths: array of string := ParseUriList(Bytes, ByteLen);
+        if Paths.Length() > 0 then
+          Accepted := true;
+          Storage.Push(
+            Data,
+            Events.Event(Kind := Events.Kind.FileDrop, X := X, Y := Y, Paths := Paths)
+          );
+        end if;
+      end if;
+
+      Properties.Free(C.Erase(Reply));
+    end if;
+  end if;
+
+  if not Accepted and C.Load(Data.X.XdndHasUriList) then
+    Storage.Push(
+      Data,
+      Events.Event(Kind := Events.Kind.FileHover, Hovering := false, X := X, Y := Y)
+    );
+  end if;
+
+  SendFinished(Data, Source, Accepted);
+  C.Store(Data.X.XdndSource, cast 0 as uint32);
+  C.Store(Data.X.XdndHasUriList, false);
+end procedure;
+
+#endif
+
+end unit;
+

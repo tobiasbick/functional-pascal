@@ -1,0 +1,517 @@
+// [Documentation](../../../../../docs/pascal/std/ui/window.md)
+
+unit Std.Ui.Window.Clipboard;
+
+uses Std.Interop.C as C;
+
+library Memory
+  windows 'ucrtbase.dll';
+  linux 'libc.so.6';
+end library;
+
+function RawAlloc(Bytes: uint64): option of cpointer of uint8 external Memory name 'malloc';
+
+procedure RawFree(Address: cpointer of uint8) external Memory name 'free';
+
+function RawCopy(
+  Dest: cpointer of uint8;
+  Source: cpointer of uint8;
+  Bytes: uint64
+): cpointer of uint8 external Memory name 'memcpy';
+
+// Default maximum UTF-8 clipboard transfer size in bytes (4 MiB).
+public const DefaultMaxBytes: int64 := 4194304;
+
+// Default asynchronous clipboard transfer timeout in milliseconds.
+public const DefaultTimeoutMs: uint64 := 1000;
+
+// Status of the cached clipboard text for the current selection generation.
+public type Status = enum
+  // No clipboard text has been loaded for this generation.
+  Empty;
+  // An asynchronous transfer is in flight for this generation.
+  Pending;
+  // Complete UTF-8 text is cached and ready to read synchronously.
+  Ready;
+  // The transfer for this generation timed out.
+  TimedOut;
+  // The transfer for this generation exceeded the configured byte limit.
+  TooLarge;
+  // The selection had no usable UTF-8 text or the owner failed to supply it.
+  Unavailable;
+end enum;
+
+// Non-blocking snapshot of the cached clipboard text and selection generation.
+public type Snapshot = record
+  // Monotonic selection generation incremented on every selection or ownership change.
+  public Generation: uint64 := 0;
+  // Current transfer status for Generation.
+  public Status: Status := Status.Empty;
+  // Cached UTF-8 text when Status is Ready; empty otherwise.
+  public Text: string := '';
+end record;
+
+// Portable clipboard selection and transfer state embedded in Storage.State.
+@C.Layout
+public type State = record
+  // Monotonic selection generation bumped on every selection or ownership change.
+  public Generation: uint64;
+  // Encoded status: 0=Empty, 1=Pending, 2=Ready, 3=TimedOut, 4=TooLarge, 5=Unavailable.
+  public StatusCode: int32;
+  // Selection generation of the active in-flight transfer.
+  public ActiveGeneration: uint64;
+  // Monotonic millisecond deadline for the active transfer, or zero when inactive.
+  public Deadline: uint64;
+  // Byte limit for the active transfer.
+  public MaxBytes: int64;
+  // Heap-owned UTF-8 bytes of Ready clipboard text.
+  public DataPtr: option of cpointer of uint8;
+  // Length in bytes of DataPtr.
+  public DataLen: int64;
+  // Heap-owned growable buffer for chunked X11 INCR or Wayland pipe reads.
+  public PendingPtr: option of cpointer of uint8;
+  // Valid byte count accumulated in PendingPtr.
+  public PendingLen: int64;
+  // Allocated capacity of PendingPtr in bytes.
+  public PendingCap: int64;
+  // Heap-owned UTF-8 bytes served when this window owns the selection.
+  public OwnedPtr: option of cpointer of uint8;
+  // Length in bytes of OwnedPtr.
+  public OwnedLen: int64;
+  // Encoded Linux pipe descriptor (fd + 1) while reading a Wayland selection, or zero.
+  public ReadFd: int32;
+  // Last observed Win32 clipboard sequence number.
+  public Sequence: uint32;
+  // True while this window owns the platform clipboard selection.
+  public OwnerActive: boolean;
+end record;
+
+function StatusFromCode(Code: int32): Status;
+begin
+  return case Code of
+    when 0: Status.Empty;
+    when 1: Status.Pending;
+    when 2: Status.Ready;
+    when 3: Status.TimedOut;
+    when 4: Status.TooLarge;
+    else Status.Unavailable;
+  end case;
+end function;
+
+function CodeFromStatus(Value: Status): int32;
+begin
+  return case Value of
+    when Status.Empty: 0;
+    when Status.Pending: 1;
+    when Status.Ready: 2;
+    when Status.TimedOut: 3;
+    when Status.TooLarge: 4;
+    when Status.Unavailable: 5;
+  end case;
+end function;
+
+procedure FreeData(Box: cpointer of State);
+begin
+  const Ptr: option of cpointer of uint8 := C.Load(Box.DataPtr);
+  if Ptr is Some(_) then
+    RawFree(Ptr.Unwrap());
+    C.Store(Box.DataPtr, None);
+  end if;
+
+  C.Store(Box.DataLen, cast 0 as int64);
+end procedure;
+
+procedure FreePending(Box: cpointer of State);
+begin
+  const Ptr: option of cpointer of uint8 := C.Load(Box.PendingPtr);
+  if Ptr is Some(_) then
+    RawFree(Ptr.Unwrap());
+    C.Store(Box.PendingPtr, None);
+  end if;
+
+  C.Store(Box.PendingLen, cast 0 as int64);
+  C.Store(Box.PendingCap, cast 0 as int64);
+end procedure;
+
+procedure FreeOwned(Box: cpointer of State);
+begin
+  const Ptr: option of cpointer of uint8 := C.Load(Box.OwnedPtr);
+  if Ptr is Some(_) then
+    RawFree(Ptr.Unwrap());
+    C.Store(Box.OwnedPtr, None);
+  end if;
+
+  C.Store(Box.OwnedLen, cast 0 as int64);
+end procedure;
+
+function AllocCopy(Bytes: array of uint8): option of cpointer of uint8;
+begin
+  const Count: int64 := Bytes.Length();
+  if Count = 0 then
+    return None;
+  end if;
+
+  const Found: option of cpointer of uint8 := RawAlloc(cast Count as uint64);
+  if Found is None then
+    return None;
+  end if;
+
+  const Dest: cpointer of uint8 := Found.Unwrap();
+  for I: int64 := 0 to Count - 1 do
+    C.Store(C.Offset(Dest, I), Bytes[I]);
+  end for;
+
+  return Some(Dest);
+end function;
+
+function ValidUtf8(Ptr: cpointer of uint8; Len: int64): boolean;
+begin
+  var I: int64 := 0;
+  while I < Len do
+    const B0: int64 := cast C.Load(C.Offset(Ptr, I)) as int64;
+    if B0 < $80 then
+      I := I + 1;
+      continue;
+    end if;
+
+    if (B0 < $C2) or (B0 > $F4) then
+      return false;
+    end if;
+
+    var Width: int64 := 2;
+    var Minimum: int64 := $80;
+    var Code: int64 := B0 and $1F;
+    if B0 >= $F0 then
+      Width := 4;
+      Minimum := $10000;
+      Code := B0 and 7;
+    elsif B0 >= $E0 then
+      Width := 3;
+      Minimum := $800;
+      Code := B0 and $0F;
+    end if;
+
+    if Width > Len - I then
+      return false;
+    end if;
+
+    for J: int64 := 1 to Width - 1 do
+      const Cont: int64 := cast C.Load(C.Offset(Ptr, I + J)) as int64;
+      if (Cont and $C0) <> $80 then
+        return false;
+      end if;
+
+      Code := (Code shl 6) or (Cont and $3F);
+    end for;
+
+    if (Code < Minimum) or (Code > $10FFFF) or ((Code >= $D800) and (Code <= $DFFF)) then
+      return false;
+    end if;
+
+    I := I + Width;
+  end while;
+
+  return true;
+end function;
+
+// Advance the selection generation in Box, drop cached and in-flight buffers, and cancel any
+// active transfer. Platform adapters must close any live ReadFd before calling Invalidate.
+public procedure Invalidate(Box: cpointer of State);
+begin
+  C.Store(Box.Generation, C.Load(Box.Generation) + cast 1 as uint64);
+  FreeData(Box);
+  FreePending(Box);
+  FreeOwned(Box);
+  C.Store(Box.StatusCode, cast 0 as int32);
+  C.Store(Box.ActiveGeneration, cast 0 as uint64);
+  C.Store(Box.Deadline, cast 0 as uint64);
+  C.Store(Box.OwnerActive, false);
+end procedure;
+
+// Start a pending transfer for the current selection generation in Box with a monotonic deadline
+// and byte limit. Return the generation bound to the transfer.
+public function BeginTransfer(
+  Box: cpointer of State;
+  NowMs: uint64;
+  TimeoutMs: uint64;
+  MaxBytes: int64
+): uint64;
+begin
+  const CurrentGen: uint64 := C.Load(Box.Generation);
+  const Limit: int64 := if MaxBytes > 0 then
+    MaxBytes
+  else
+    DefaultMaxBytes
+  end if;
+  const StopAt: uint64 := if TimeoutMs > 0 then
+    NowMs + TimeoutMs
+  else
+    cast 0 as uint64
+  end if;
+
+  FreePending(Box);
+  C.Store(Box.StatusCode, cast 1 as int32);
+  C.Store(Box.ActiveGeneration, CurrentGen);
+  C.Store(Box.MaxBytes, Limit);
+  C.Store(Box.Deadline, StopAt);
+  return CurrentGen;
+end function;
+
+// Append Count bytes from Bytes to the active chunked transfer for Generation in Box.
+// Ignore stale generations and transition to TooLarge if the transfer exceeds MaxBytes.
+public function AppendChunk(
+  Box: cpointer of State;
+  Generation: uint64;
+  Bytes: cpointer of uint8;
+  Count: int64
+): boolean;
+begin
+  if (Generation <> C.Load(Box.Generation)) or (Generation <> C.Load(Box.ActiveGeneration))
+    or (C.Load(Box.StatusCode) <> 1) or (Count < 0)
+  then
+    return false;
+  end if;
+
+  if Count = 0 then
+    return true;
+  end if;
+
+  const CurrentLen: int64 := C.Load(Box.PendingLen);
+  const Limit: int64 := C.Load(Box.MaxBytes);
+  if (Limit > 0) and (Count > Limit - CurrentLen) then
+    FreePending(Box);
+    C.Store(Box.StatusCode, cast 4 as int32);
+    C.Store(Box.Deadline, cast 0 as uint64);
+    return false;
+  end if;
+
+  const Needed: int64 := CurrentLen + Count;
+  var CurrentCap: int64 := C.Load(Box.PendingCap);
+  var Buffer: option of cpointer of uint8 := C.Load(Box.PendingPtr);
+  if (Buffer is None) or (Needed > CurrentCap) then
+    var NextCap: int64 := if CurrentCap > 0 then
+      CurrentCap
+    else
+      4096
+    end if;
+    while NextCap < Needed do
+      if NextCap >= 1073741824 then
+        NextCap := Needed;
+        break;
+      end if;
+
+      NextCap := NextCap * 2;
+    end while;
+
+    if (Limit > 0) and (NextCap > Limit) then
+      NextCap := Limit;
+    end if;
+
+    const Fresh: option of cpointer of uint8 := RawAlloc(cast NextCap as uint64);
+    if Fresh is None then
+      FreePending(Box);
+      C.Store(Box.StatusCode, cast 5 as int32);
+      C.Store(Box.Deadline, cast 0 as uint64);
+      return false;
+    end if;
+
+    const NextBuf: cpointer of uint8 := Fresh.Unwrap();
+    if (Buffer is Some(_)) and (CurrentLen > 0) then
+      discard RawCopy(NextBuf, Buffer.Unwrap(), cast CurrentLen as uint64);
+    end if;
+
+    if Buffer is Some(_) then
+      RawFree(Buffer.Unwrap());
+    end if;
+
+    C.Store(Box.PendingPtr, Some(NextBuf));
+    C.Store(Box.PendingCap, NextCap);
+    Buffer := Some(NextBuf);
+  end if;
+
+  discard RawCopy(C.Offset(Buffer.Unwrap(), CurrentLen), Bytes, cast Count as uint64);
+  C.Store(Box.PendingLen, Needed);
+  return true;
+end function;
+
+// Complete the transfer for Generation in Box with UTF-8 Text. Ignore stale generations and
+// reject payloads exceeding the configured byte limit.
+public function Complete(Box: cpointer of State; Generation: uint64; Text: string): boolean;
+begin
+  const StatusCode: int32 := C.Load(Box.StatusCode);
+  if (Generation <> C.Load(Box.Generation)) or (StatusCode = 3) or (StatusCode = 4) then
+    return false;
+  end if;
+
+  if (StatusCode = 1) and (Generation <> C.Load(Box.ActiveGeneration)) then
+    return false;
+  end if;
+
+  const Raw: array of uint8 := Text.ToUtf8Bytes();
+  const Limit: int64 := if C.Load(Box.MaxBytes) > 0 then
+    C.Load(Box.MaxBytes)
+  else
+    DefaultMaxBytes
+  end if;
+  if Raw.Length() > Limit then
+    FreePending(Box);
+    FreeData(Box);
+    C.Store(Box.StatusCode, cast 4 as int32);
+    C.Store(Box.Deadline, cast 0 as uint64);
+    return false;
+  end if;
+
+  FreePending(Box);
+  FreeData(Box);
+  if Raw.Length() > 0 then
+    const Stored: option of cpointer of uint8 := AllocCopy(Raw);
+    if Stored is None then
+      C.Store(Box.StatusCode, cast 5 as int32);
+      C.Store(Box.Deadline, cast 0 as uint64);
+      return false;
+    end if;
+
+    C.Store(Box.DataPtr, Stored);
+    C.Store(Box.DataLen, Raw.Length());
+  end if;
+
+  C.Store(Box.StatusCode, cast 2 as int32);
+  C.Store(Box.Deadline, cast 0 as uint64);
+  return true;
+end function;
+
+// Validate accumulated UTF-8 bytes in PendingPtr for Generation and promote them to Ready.
+public function CompletePending(Box: cpointer of State; Generation: uint64): boolean;
+begin
+  if (Generation <> C.Load(Box.Generation)) or (Generation <> C.Load(Box.ActiveGeneration))
+    or (C.Load(Box.StatusCode) <> 1)
+  then
+    return false;
+  end if;
+
+  const Len: int64 := C.Load(Box.PendingLen);
+  const Ptr: option of cpointer of uint8 := C.Load(Box.PendingPtr);
+  if Len > 0 then
+    if (Ptr is None) or not ValidUtf8(Ptr.Unwrap(), Len) then
+      FreePending(Box);
+      C.Store(Box.StatusCode, cast 5 as int32);
+      C.Store(Box.Deadline, cast 0 as uint64);
+      return false;
+    end if;
+
+    FreeData(Box);
+    C.Store(Box.DataPtr, Ptr);
+    C.Store(Box.DataLen, Len);
+    C.Store(Box.PendingPtr, None);
+    C.Store(Box.PendingLen, cast 0 as int64);
+    C.Store(Box.PendingCap, cast 0 as int64);
+  else
+    FreeData(Box);
+    FreePending(Box);
+  end if;
+
+  C.Store(Box.StatusCode, cast 2 as int32);
+  C.Store(Box.Deadline, cast 0 as uint64);
+  return true;
+end function;
+
+// Mark the current Generation in Box as failed with Code. Ignore stale generations.
+public function Fail(Box: cpointer of State; Generation: uint64; Code: Status): boolean;
+begin
+  if Generation <> C.Load(Box.Generation) then
+    return false;
+  end if;
+
+  FreePending(Box);
+  C.Store(Box.StatusCode, CodeFromStatus(Code));
+  C.Store(Box.Deadline, cast 0 as uint64);
+  return true;
+end function;
+
+// Transition an active transfer in Box to TimedOut when NowMs reaches Deadline.
+// Return true when the status transitioned so the caller can queue a Clipboard event.
+public function CheckDeadline(Box: cpointer of State; NowMs: uint64): boolean;
+begin
+  const Deadline: uint64 := C.Load(Box.Deadline);
+  if (C.Load(Box.StatusCode) = 1) and (Deadline > 0) and (NowMs >= Deadline) then
+    FreePending(Box);
+    C.Store(Box.StatusCode, cast 3 as int32);
+    C.Store(Box.Deadline, cast 0 as uint64);
+    return true;
+  end if;
+
+  return false;
+end function;
+
+// Record UTF-8 Text as owned by this window in Box, advance Generation, and cache it as Ready.
+public procedure SetOwned(Box: cpointer of State; Text: string);
+begin
+  C.Store(Box.Generation, C.Load(Box.Generation) + cast 1 as uint64);
+  FreeData(Box);
+  FreePending(Box);
+  FreeOwned(Box);
+  const Raw: array of uint8 := Text.ToUtf8Bytes();
+  if Raw.Length() > 0 then
+    const OwnedBuf: option of cpointer of uint8 := AllocCopy(Raw);
+    const DataBuf: option of cpointer of uint8 := AllocCopy(Raw);
+    if (OwnedBuf is None) or (DataBuf is None) then
+      if OwnedBuf is Some(_) then
+        RawFree(OwnedBuf.Unwrap());
+      end if;
+
+      if DataBuf is Some(_) then
+        RawFree(DataBuf.Unwrap());
+      end if;
+
+      C.Store(Box.StatusCode, cast 5 as int32);
+      C.Store(Box.ActiveGeneration, cast 0 as uint64);
+      C.Store(Box.Deadline, cast 0 as uint64);
+      C.Store(Box.OwnerActive, false);
+      return;
+    end if;
+
+    C.Store(Box.OwnedPtr, OwnedBuf);
+    C.Store(Box.OwnedLen, Raw.Length());
+    C.Store(Box.DataPtr, DataBuf);
+    C.Store(Box.DataLen, Raw.Length());
+  end if;
+
+  C.Store(Box.StatusCode, cast 2 as int32);
+  C.Store(Box.ActiveGeneration, cast 0 as uint64);
+  C.Store(Box.Deadline, cast 0 as uint64);
+  C.Store(Box.OwnerActive, true);
+end procedure;
+
+// Copy the cached clipboard snapshot from Box without blocking.
+public function Read(Box: cpointer of State): Snapshot;
+begin
+  const CurrentStatus: Status := StatusFromCode(C.Load(Box.StatusCode));
+  var Text: string := '';
+  if (CurrentStatus = Status.Ready) and (C.Load(Box.DataLen) > 0) then
+    const Ptr: option of cpointer of uint8 := C.Load(Box.DataPtr);
+    if Ptr is Some(_) then
+      Text := C.CopyTextBytes(C.Assume(C.Erase(Ptr.Unwrap())), C.Load(Box.DataLen));
+    end if;
+  end if;
+
+  return Snapshot(
+    Generation := C.Load(Box.Generation),
+    Status := CurrentStatus,
+    Text := Text
+  );
+end function;
+
+// Release all owned clipboard buffers in Box. Called during window teardown.
+public procedure Dispose(Box: cpointer of State);
+begin
+  FreeData(Box);
+  FreePending(Box);
+  FreeOwned(Box);
+  C.Store(Box.StatusCode, cast 0 as int32);
+  C.Store(Box.ActiveGeneration, cast 0 as uint64);
+  C.Store(Box.Deadline, cast 0 as uint64);
+  C.Store(Box.OwnerActive, false);
+end procedure;
+
+end unit;
+

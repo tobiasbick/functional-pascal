@@ -1,0 +1,274 @@
+// [Documentation](../../../../../../docs/pascal/std/ui/window/x11.md)
+
+unit Std.Ui.Window.X11.Software;
+
+#if target.os = 'linux'
+uses Std.Interop.C as C;
+uses Std.Ui.Window.Model as Model;
+uses Std.Ui.Window.Storage as Storage;
+uses Std.Ui.Window.X11.Properties as Properties;
+
+library Xcb
+  linux 'libxcb.so.1';
+end library;
+
+library Memory
+  linux 'libc.so.6';
+end library;
+
+// XCB graphics context and row-band staging buffer for software pixel presentation.
+@C.Layout
+public type State = record
+  // X11 graphics context ID allocated on the window connection.
+  public Gc: uint32;
+  // Optional packed staging buffer for sub-rectangle or strided uploads.
+  public Scratch: option of cpointer of uint8;
+  // Capacity of Scratch in bytes.
+  public ScratchCap: int64;
+end record;
+
+function GenerateId(Connection: uint64): uint32 external Xcb name 'xcb_generate_id';
+
+function CreateGc(
+  Connection: uint64;
+  Cid: uint32;
+  Drawable: uint32;
+  ValueMask: uint32;
+  ValueList: option of cpointer of uint32
+): Properties.Cookie external Xcb name 'xcb_create_gc';
+
+function FreeGc(Connection: uint64; Gc: uint32): Properties.Cookie external Xcb name 'xcb_free_gc';
+
+function MaxRequestLength(
+  Connection: uint64
+): uint32 external Xcb name 'xcb_get_maximum_request_length';
+
+function PutImage(
+  Connection: uint64;
+  Format: uint8;
+  Drawable: uint32;
+  Gc: uint32;
+  Width: uint16;
+  Height: uint16;
+  DstX: int16;
+  DstY: int16;
+  LeftPad: uint8;
+  Depth: uint8;
+  DataLen: uint32;
+  Data: cpointer of uint8
+): Properties.Cookie external Xcb name 'xcb_put_image';
+
+function Flush(Connection: uint64): int32 external Xcb name 'xcb_flush';
+
+function ConnectionError(Connection: uint64): int32 external Xcb name 'xcb_connection_has_error';
+
+function RawAlloc(Bytes: uint64): option of cpointer of uint8 external Memory name 'malloc';
+
+procedure RawFree(Address: cpointer of uint8) external Memory name 'free';
+
+function RawCopy(
+  Dest: cpointer of uint8;
+  Source: cpointer of uint8;
+  Bytes: uint64
+): cpointer of uint8 external Memory name 'memcpy';
+
+function EnsureScratch(Box: cpointer of State; Needed: int64): option of cpointer of uint8;
+begin
+  if (C.Load(Box.Scratch) is Some(_)) and (C.Load(Box.ScratchCap) >= Needed) then
+    return C.Load(Box.Scratch);
+  end if;
+
+  const Old: option of cpointer of uint8 := C.Load(Box.Scratch);
+  if Old is Some(_) then
+    RawFree(Old.Unwrap());
+    C.Store(Box.Scratch, None);
+    C.Store(Box.ScratchCap, cast 0 as int64);
+  end if;
+
+  const Fresh: option of cpointer of uint8 := RawAlloc(cast Needed as uint64);
+  if Fresh is Some(_) then
+    C.Store(Box.Scratch, Fresh);
+    C.Store(Box.ScratchCap, Needed);
+  end if;
+
+  return Fresh;
+end function;
+
+// Free the XCB graphics context and staging buffer in Box.
+public procedure Close(Data: Storage.View; Box: cpointer of State);
+begin
+  const Scratch: option of cpointer of uint8 := C.Load(Box.Scratch);
+  if Scratch is Some(_) then
+    RawFree(Scratch.Unwrap());
+    C.Store(Box.Scratch, None);
+    C.Store(Box.ScratchCap, cast 0 as int64);
+  end if;
+
+  const Gc: uint32 := C.Load(Box.Gc);
+  const Connection: uint64 := C.Load(Data.Instance);
+  if (Gc <> 0) and (Connection <> 0) and not C.Load(Data.X.Disconnected) then
+    discard FreeGc(Connection, Gc);
+    discard Flush(Connection);
+  end if;
+
+  C.Store(Box.Gc, cast 0 as uint32);
+end procedure;
+
+// Present premultiplied BGRA8888 Pixels to the X11 window of Data using xcb_put_image.
+// Splits tall transfers into row bands within xcb_get_maximum_request_length.
+public function Present(
+  Data: Storage.View;
+  Box: cpointer of State;
+  Pixels: cpointer of uint8;
+  Width: int32;
+  Height: int32;
+  Stride: int32;
+  Damage: option of Model.DamageRect
+): result of (Model.PresentStatus, Model.WindowError);
+begin
+  const Connection: uint64 := C.Load(Data.Instance);
+  const WindowId: uint32 := cast C.Load(Data.Id) as uint32;
+  if (Connection = 0) or (WindowId = 0) or C.Load(Data.X.Disconnected)
+    or (ConnectionError(Connection) <> 0)
+  then
+    return Error(Model.WindowError.Closed);
+  end if;
+
+  var Gc: uint32 := C.Load(Box.Gc);
+  if Gc = 0 then
+    Gc := GenerateId(Connection);
+    discard CreateGc(Connection, Gc, WindowId, 0, None);
+    C.Store(Box.Gc, Gc);
+  end if;
+
+  var Dx: int32 := 0;
+  var Dy: int32 := 0;
+  var Dw: int32 := Width;
+  var Dh: int32 := Height;
+  if Damage is Some(_) then
+    const Rect: Model.DamageRect := Damage.Unwrap();
+    const X0: int32 := if Rect.X < 0 then
+      0
+    else
+      Rect.X
+    end if;
+    const Y0: int32 := if Rect.Y < 0 then
+      0
+    else
+      Rect.Y
+    end if;
+    const X1: int32 := if Rect.X + Rect.Width > Width then
+      Width
+    else
+      Rect.X + Rect.Width
+    end if;
+    const Y1: int32 := if Rect.Y + Rect.Height > Height then
+      Height
+    else
+      Rect.Y + Rect.Height
+    end if;
+    if (X1 <= X0) or (Y1 <= Y0) then
+      return Ok(Model.PresentStatus.Presented);
+    end if;
+
+    Dx := X0;
+    Dy := Y0;
+    Dw := X1 - X0;
+    Dh := Y1 - Y0;
+  end if;
+
+  const Depth: uint8 := if C.Load(Data.X.Depth) > 0 then
+    C.Load(Data.X.Depth)
+  else
+    cast 24 as uint8
+  end if;
+  const RowBytes: int64 := (cast Dw as int64) * 4;
+  const RawMaxUnits: int64 := cast MaxRequestLength(Connection) as int64;
+  const RawMaxBytes: int64 := RawMaxUnits * 4 - 64;
+  const MaxBandBytes: int64 := if RawMaxBytes > 4194304 then
+    4194304
+  elsif RawMaxBytes < RowBytes then
+    RowBytes
+  else
+    RawMaxBytes
+  end if;
+  const MaxRows: int64 := if MaxBandBytes div RowBytes > 0 then
+    MaxBandBytes div RowBytes
+  else
+    1
+  end if;
+  const Direct: boolean := (Dx = 0) and (Dw = Width) and (cast Stride as int64 = RowBytes);
+  const SrcStride: int64 := cast Stride as int64;
+  const ColBytes: int64 := (cast Dx as int64) * 4;
+
+  var Row: int64 := cast Dy as int64;
+  const EndRow: int64 := cast (Dy + Dh) as int64;
+  while Row < EndRow do
+    const Remaining: int64 := EndRow - Row;
+    const BandRows: int64 := if Remaining < MaxRows then
+      Remaining
+    else
+      MaxRows
+    end if;
+    const BandBytes: int64 := BandRows * RowBytes;
+    if Direct then
+      const BandPtr: cpointer of uint8 := C.Offset(Pixels, Row * SrcStride);
+      discard PutImage(
+        Connection,
+        cast 2 as uint8,
+        WindowId,
+        Gc,
+        cast Dw as uint16,
+        cast BandRows as uint16,
+        cast Dx as int16,
+        cast Row as int16,
+        cast 0 as uint8,
+        Depth,
+        cast BandBytes as uint32,
+        BandPtr
+      );
+    else
+      const BufOpt: option of cpointer of uint8 := EnsureScratch(Box, BandBytes);
+      if BufOpt is None then
+        return Error(Model.WindowError.Native('malloc', 0));
+      end if;
+
+      const Buf: cpointer of uint8 := BufOpt.Unwrap();
+      for I: int64 := 0 to BandRows - 1 do
+        discard RawCopy(
+          C.Offset(Buf, I * RowBytes),
+          C.Offset(Pixels, (Row + I) * SrcStride + ColBytes),
+          cast RowBytes as uint64
+        );
+      end for;
+
+      discard PutImage(
+        Connection,
+        cast 2 as uint8,
+        WindowId,
+        Gc,
+        cast Dw as uint16,
+        cast BandRows as uint16,
+        cast Dx as int16,
+        cast Row as int16,
+        cast 0 as uint8,
+        Depth,
+        cast BandBytes as uint32,
+        Buf
+      );
+    end if;
+
+    Row := Row + BandRows;
+  end while;
+
+  if Flush(Connection) <= 0 then
+    return Error(Model.WindowError.Closed);
+  end if;
+
+  return Ok(Model.PresentStatus.Presented);
+end function;
+
+#endif
+
+end unit;
+

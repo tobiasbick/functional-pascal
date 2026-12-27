@@ -8,9 +8,12 @@ uses Std.Ui.Window.Storage as Storage;
 uses Std.Ui.Window.Transitions as Transitions;
 uses Std.Ui.Window.Wayland.Client as Client;
 uses Std.Ui.Window.Wayland.Configure as Configure;
+uses Std.Ui.Window.Wayland.Data_Device as DataDevice;
 uses Std.Ui.Window.Wayland.Input as Input;
 uses Std.Ui.Window.Wayland.Layout as Layout;
 uses Std.Ui.Window.Wayland.Protocol as Protocol;
+uses Std.Ui.Window.Wayland.Services as Services;
+uses Std.Ui.Window.Wayland.Text as Text;
 
 procedure Device(
   Data: Storage.View;
@@ -47,7 +50,10 @@ begin
       Client.Drop(Slot);
     end if;
 
-    if Tag = 10 then
+    if Tag = 9 then
+      C.Store(Data.PointerInside, false);
+    elsif Tag = 10 then
+      Text.Cleanup(Data);
       Storage.Focus(Data, false);
     end if;
   end if;
@@ -77,6 +83,23 @@ begin
     C.Store(Data.Wayland.BaseId, Name);
     C.Store(Data.Wayland.Base, Base);
     Client.Listen(Data, Base, 3, Callback);
+  elsif (Kind = 'wl_shm') and (C.Load(Data.Wayland.Shm) = 0) and Protocol.HasShm() then
+    C.Store(Data.Wayland.Shm, Client.Bind(Data, Name, Protocol.Shm, 1));
+    C.Store(Data.Wayland.ShmId, Name);
+  elsif (Kind = 'wl_data_device_manager') and (C.Load(Data.Wayland.DataDeviceManager) = 0)
+    and Protocol.HasDataDevice()
+  then
+    const Api: uint32 := if Version > 3 then
+      3
+    else
+      Version
+    end if;
+    C.Store(
+      Data.Wayland.DataDeviceManager,
+      Client.Bind(Data, Name, Protocol.DataDeviceManager, Api)
+    );
+    C.Store(Data.Wayland.DataDeviceManagerId, Name);
+    DataDevice.EnsureDevice(Data);
   elsif (Kind = 'wl_seat') and (C.Load(Data.Wayland.Seat) = 0) then
     const Seat: uint64 := Client.Bind(
       Data, Name, Protocol.Seat, if Version > 4 then
@@ -88,6 +111,7 @@ begin
     C.Store(Data.Wayland.SeatId, Name);
     C.Store(Data.Wayland.Seat, Seat);
     Client.Listen(Data, Seat, 8, Callback);
+    DataDevice.EnsureDevice(Data);
   elsif Kind = 'wl_output' then
     for I: int64 := 0 to 31 do
       const Item: cpointer of Layout.Output := C.Element(Data.Wayland.Outputs, I);
@@ -112,10 +136,20 @@ procedure Removed(Data: Storage.View; Name: uint32; Callback: Client.Dispatcher)
 begin
   if (Name = C.Load(Data.Wayland.CompositorId)) or (Name = C.Load(Data.Wayland.BaseId)) then
     C.Store(Data.Wayland.Failed, true);
-  elsif Name = C.Load(Data.Wayland.SeatId) then
+  elsif (C.Load(Data.Wayland.Seat) <> 0) and (Name = C.Load(Data.Wayland.SeatId)) then
+    DataDevice.SeatRemoved(Data);
+    Text.Cleanup(Data);
     SeatChanged(Data, 0, Callback);
     Client.Drop(Data.Wayland.Seat);
     C.Store(Data.Wayland.SeatId, cast 0 as uint32);
+  elsif (C.Load(Data.Wayland.Shm) <> 0) and (Name = C.Load(Data.Wayland.ShmId)) then
+    Services.Cleanup(Data, true);
+    Client.Drop(Data.Wayland.Shm);
+    C.Store(Data.Wayland.ShmId, cast 0 as uint32);
+  elsif (C.Load(Data.Wayland.DataDeviceManager) <> 0)
+    and (Name = C.Load(Data.Wayland.DataDeviceManagerId))
+  then
+    DataDevice.Close(Data, true);
   else
     for I: int64 := 0 to 31 do
       const Item: cpointer of Layout.Output := C.Element(Data.Wayland.Outputs, I);
@@ -140,6 +174,7 @@ public function Dispatch(
   Args: Client.Arguments
 ): int32;
 begin
+  discard Description;
   const Data: Storage.View := Client.Owner(Proxy);
   const Callback: Client.Dispatcher := C.Callback(Dispatch);
   case Tag of

@@ -5,6 +5,9 @@ unit Std.Ui.Window.Wayland.Configure;
 #if target.os = 'linux'
 uses Std.Interop.C as C;
 uses Std.Ui.Window.Display as Display;
+uses Std.Ui.Window.Events as Events;
+uses Std.Ui.Window.Hooks as Hooks;
+uses Std.Ui.Window.Model as Model;
 uses Std.Ui.Window.Storage as Storage;
 uses Std.Ui.Window.Transitions as Transitions;
 uses Std.Ui.Window.Wayland.Client as Client;
@@ -33,6 +36,7 @@ begin
   if (C.Load(Data.Id) = 0) or (Client.Version(C.Load(Data.Id)) < 3) then
     return;
   end if;
+
   var Factor: int32 := 1;
   for I: int64 := 0 to 31 do
     const Item: cpointer of Layout.Output := C.Element(Data.Wayland.Outputs, I);
@@ -104,12 +108,15 @@ public procedure Suggest(Data: Storage.View; Args: Client.Arguments);
 begin
   C.Store(Data.Wayland.Width, Client.At(Args, 0).Signed);
   C.Store(Data.Wayland.Height, Client.At(Args, 1).Signed);
+  C.Store(Data.Wayland.Maximized, false);
   C.Store(Data.Wayland.Full, false);
+  C.Store(Data.Wayland.Resizing, false);
   C.Store(Data.Wayland.Active, false);
   const States: option of cpointer of Protocol.Values := Client.At(Args, 2).ArrayValue;
   if States is None then
     return;
   end if;
+
   const Values: Protocol.Values := C.Load(States.Unwrap());
   if (Values.Data is None) or (Values.Size > 4096) then
     return;
@@ -117,8 +124,12 @@ begin
 
   for I: int64 := 0 to (cast Values.Size as int64) div 4 - 1 do
     case C.Load(C.Offset(Values.Data.Unwrap(), I)) of
+      when 1:
+        C.Store(Data.Wayland.Maximized, true);
       when 2:
         C.Store(Data.Wayland.Full, true);
+      when 3:
+        C.Store(Data.Wayland.Resizing, true);
       when 4:
         C.Store(Data.Wayland.Active, true);
       else
@@ -127,35 +138,63 @@ begin
   end for;
 end procedure;
 
-// Acknowledge Serial on Data before exposing the new geometry to the presenter.
+// Acknowledge Serial on Data before exposing the new geometry and state to the presenter.
 public procedure Apply(Data: Storage.View; Serial: uint32);
 begin
+  const WasConfigured: boolean := C.Load(Data.Wayland.Configured);
   Client.Send(C.Load(Data.Wayland.Role), 4, [Protocol.Argument(Number := Serial)]);
   const Full: boolean := C.Load(Data.Wayland.Full);
+  const Maximized: boolean := C.Load(Data.Wayland.Maximized);
+  const Resizing: boolean := C.Load(Data.Wayland.Resizing);
   const Width: int32 := C.Load(Data.Wayland.Width);
   const Height: int32 := C.Load(Data.Wayland.Height);
   if Width > 0 then
     C.Store(Data.Wayland.LogicalWidth, Width);
-  elsif not Full then
+  elsif not Full and not Maximized then
     C.Store(Data.Wayland.LogicalWidth, C.Load(Data.Wayland.SavedWidth));
   end if;
 
   if Height > 0 then
     C.Store(Data.Wayland.LogicalHeight, Height);
-  elsif not Full then
+  elsif not Full and not Maximized then
     C.Store(Data.Wayland.LogicalHeight, C.Load(Data.Wayland.SavedHeight));
   end if;
 
-  if not Full then
+  if not Full and not Maximized then
     C.Store(Data.Wayland.SavedWidth, C.Load(Data.Wayland.LogicalWidth));
     C.Store(Data.Wayland.SavedHeight, C.Load(Data.Wayland.LogicalHeight));
   end if;
 
   C.Store(Data.Wayland.Configured, true);
   Resize(Data);
+
+  const NextState: Model.WindowState := if Full then
+    Model.WindowState.Fullscreen
+  elsif Maximized then
+    Model.WindowState.Maximized
+  else
+    Model.WindowState.Normal
+  end if;
+  if C.Load(Data.WindowState) <> NextState then
+    C.Store(Data.WindowState, NextState);
+    Storage.Push(Data, Events.Event(Kind := Events.Kind.State, State := NextState));
+  end if;
+
+  if Resizing and WasConfigured then
+    const Factor: int32 := C.Load(Data.Wayland.Scale);
+    const LogicalW: int32 := C.Load(Data.Wayland.LogicalWidth);
+    const LogicalH: int32 := C.Load(Data.Wayland.LogicalHeight);
+    if (LogicalW > 0) and (LogicalH > 0) and (Factor > 0) and (LogicalW <= 2147483647 div Factor)
+      and (LogicalH <= 2147483647 div Factor)
+    then
+      Hooks.InvokeRedraw(Data.Hooks, LogicalW * Factor, LogicalH * Factor, Factor * 96);
+    end if;
+  end if;
+
   if C.Load(Data.Wayland.Keyboard) = 0 then
     Storage.Focus(Data, C.Load(Data.Wayland.Active));
   end if;
+
   const Actual: Display.Mode := if Full then
     Display.Mode.Borderless
   else

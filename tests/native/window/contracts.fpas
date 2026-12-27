@@ -53,8 +53,9 @@ end procedure;
 procedure WindowQueueAndDisplayLifecycle();
 begin
   var Names: array of string := [
-    'Std.Ui.Window.Display', 'Std.Ui.Window.Events', 'Std.Ui.Window.Model',
-    'Std.Ui.Window.Storage', 'Std.Ui.Window.Transitions'
+    'Std.Ui.Window.Clipboard', 'Std.Ui.Window.Display', 'Std.Ui.Window.Events',
+    'Std.Ui.Window.Hooks', 'Std.Ui.Window.Model', 'Std.Ui.Window.Storage',
+    'Std.Ui.Window.Transitions'
   ];
   if Process.Platform() = 'windows' then
     Names := Names + ['Std.Ui.Window.Windows.Layout'];
@@ -74,7 +75,7 @@ end procedure;
 procedure WindowProgramsBuildWithoutVulkan();
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();
-  for Name: string in ['lifetime', 'events', 'modes'] do
+  for Name: string in ['lifetime', 'events', 'modes', 'desktop'] do
     const Source: string := Harness.Join(
       Harness.Repository(),
       'tests/native/window/' + Name + '.fpas'

@@ -4,6 +4,7 @@ unit Std.Ui.Window.X11.Properties;
 
 #if target.os = 'linux'
 uses Std.Interop.C as C;
+uses Std.Ui.Window.Events as Events;
 uses Std.Ui.Window.Model as Model;
 uses Std.Ui.Window.Storage as Storage;
 
@@ -28,15 +29,23 @@ type AtomReply = record
   Atom: uint32;
 end record;
 
+// Header of an XCB xcb_get_property_reply_t structure.
 @C.Layout
-type PropertyReply = record
-  Response: uint8;
-  Format: uint8;
-  Sequence: uint16;
-  Length: uint32;
-  Kind: uint32;
-  Remaining: uint32;
-  Count: uint32;
+public type PropertyReply = record
+  // Reply response tag.
+  public Response: uint8;
+  // Property item width in bits (8, 16, or 32).
+  public Format: uint8;
+  // Request sequence number.
+  public Sequence: uint16;
+  // Reply length in 32-bit words beyond the 32-byte header.
+  public Length: uint32;
+  // Atom identifying the property type.
+  public Kind: uint32;
+  // Unread trailing bytes remaining on the server.
+  public Remaining: uint32;
+  // Number of Format-bit elements returned in this reply.
+  public Count: uint32;
 end record;
 
 function Check(
@@ -57,7 +66,8 @@ function AtomValue(
   ErrorOut: uint64
 ): option of cpointer of AtomReply external Xcb name 'xcb_intern_atom_reply';
 
-function Change(
+// Write a window property with checked error reporting on Connection.
+public function Change(
   Connection: uint64;
   Mode: uint8;
   Id: uint32;
@@ -65,10 +75,30 @@ function Change(
   Kind: uint32;
   Format: uint8;
   Length: uint32;
-  Value: cpointer of C.Untyped
+  Value: option of cpointer of C.Untyped
 ): Cookie external Xcb name 'xcb_change_property_checked';
 
-function Get(
+// Write a window property without checked error tracking (for external requestor windows).
+public function ChangeUnchecked(
+  Connection: uint64;
+  Mode: uint8;
+  Id: uint32;
+  Key: uint32;
+  Kind: uint32;
+  Format: uint8;
+  Length: uint32;
+  Value: option of cpointer of C.Untyped
+): Cookie external Xcb name 'xcb_change_property';
+
+// Delete property Key from window Id on Connection without checked error tracking.
+public function DeleteProperty(
+  Connection: uint64;
+  Id: uint32;
+  Key: uint32
+): Cookie external Xcb name 'xcb_delete_property';
+
+// Request property Key of window Id on Connection. Set Remove to 1 to delete on read.
+public function Get(
   Connection: uint64;
   Remove: uint8;
   Id: uint32;
@@ -78,15 +108,27 @@ function Get(
   Count: uint32
 ): Cookie external Xcb name 'xcb_get_property';
 
-function Read(
+// Wait for the reply to a property read Request on Connection.
+public function Read(
   Connection: uint64;
   Request: Cookie;
   ErrorOut: uint64
 ): option of cpointer of PropertyReply external Xcb name 'xcb_get_property_reply';
 
-function Words(
+// Return the 32-bit word payload pointer of Reply.
+public function Words(
   Reply: cpointer of PropertyReply
 ): cpointer of uint32 external Xcb name 'xcb_get_property_value';
+
+// Return the untyped payload pointer of Reply.
+public function ValuePtr(
+  Reply: cpointer of PropertyReply
+): cpointer of C.Untyped external Xcb name 'xcb_get_property_value';
+
+// Return the payload byte length of Reply.
+public function ValueLength(
+  Reply: cpointer of PropertyReply
+): int32 external Xcb name 'xcb_get_property_value_length';
 
 // Release an XCB reply, event or error object at Address.
 public procedure Free(Address: cpointer of C.Untyped) external System name 'free';
@@ -107,7 +149,8 @@ begin
   return cast Code as int64;
 end function;
 
-function Atom(Connection: uint64; Name: string): uint32;
+// Intern atom Name on Connection and return its identifier, or zero on failure.
+public function Atom(Connection: uint64; Name: string): uint32;
 begin
   const Request: Cookie := Intern(Connection, 0, cast Name.Length() as uint16, Name);
   const Found: option of cpointer of AtomReply := AtomValue(Connection, Request, 0);
@@ -123,6 +166,10 @@ end function;
 // Return whether the atom list at Key of Id on Connection contains Value.
 public function Has(Connection: uint64; Id: uint32; Key: uint32; Value: uint32): boolean;
 begin
+  if (Key = 0) or (Value = 0) then
+    return false;
+  end if;
+
   const Request: Cookie := Get(Connection, 0, Id, Key, 4, 0, 4096);
   const Found: option of cpointer of PropertyReply := Read(Connection, Request, 0);
   if Found is None then
@@ -146,6 +193,122 @@ begin
   return Present;
 end function;
 
+// Read _NET_WM_STATE on Data, update confirmed WindowState, and push a State event on change.
+public procedure ReadWindowState(Data: Storage.View);
+begin
+  const StateAtom: uint32 := C.Load(Data.X.WindowState);
+  if StateAtom = 0 then
+    return;
+  end if;
+
+  const Connection: uint64 := C.Load(Data.Instance);
+  const Id: uint32 := cast C.Load(Data.Id) as uint32;
+  const Found: option of cpointer of PropertyReply := Read(
+    Connection,
+    Get(Connection, 0, Id, StateAtom, 4, 0, 4096),
+    0
+  );
+  if Found is None then
+    return;
+  end if;
+
+  const Reply: cpointer of PropertyReply := Found.Unwrap();
+  var HasHidden: boolean := false;
+  var HasFullscreen: boolean := false;
+  var HasMaxHorz: boolean := false;
+  var HasMaxVert: boolean := false;
+  if (C.Load(Reply.Format) = 32) and (C.Load(Reply.Kind) = 4) and (C.Load(Reply.Count) <= 4096)
+    and (C.Load(Reply.Count) <= C.Load(Reply.Length))
+  then
+    const HiddenAtom: uint32 := C.Load(Data.X.Hidden);
+    const FullAtom: uint32 := C.Load(Data.X.Fullscreen);
+    const HorzAtom: uint32 := C.Load(Data.X.MaximizedHorz);
+    const VertAtom: uint32 := C.Load(Data.X.MaximizedVert);
+    const Items: cpointer of uint32 := Words(Reply);
+    for I: int64 := 0 to (cast C.Load(Reply.Count) as int64) - 1 do
+      const Item: uint32 := C.Load(C.Offset(Items, I));
+      if (HiddenAtom <> 0) and (Item = HiddenAtom) then
+        HasHidden := true;
+      elsif (FullAtom <> 0) and (Item = FullAtom) then
+        HasFullscreen := true;
+      elsif (HorzAtom <> 0) and (Item = HorzAtom) then
+        HasMaxHorz := true;
+      elsif (VertAtom <> 0) and (Item = VertAtom) then
+        HasMaxVert := true;
+      end if;
+    end for;
+  end if;
+
+  Free(C.Erase(Reply));
+
+  const NextState: Model.WindowState := if HasHidden then
+    Model.WindowState.Minimized
+  elsif HasFullscreen then
+    Model.WindowState.Fullscreen
+  elsif HasMaxHorz and HasMaxVert then
+    Model.WindowState.Maximized
+  else
+    Model.WindowState.Normal
+  end if;
+  if NextState <> C.Load(Data.WindowState) then
+    C.Store(Data.WindowState, NextState);
+    Storage.Push(Data, Events.Event(Kind := Events.Kind.State, State := NextState));
+  end if;
+end procedure;
+
+// Write ICCCM WM_NORMAL_HINTS minimum client dimensions on Data when MinWidth or MinHeight > 0.
+public function SetMinSize(
+  Data: Storage.View;
+  MinWidth: int32;
+  MinHeight: int32
+): result of (boolean, Model.WindowError);
+requires (MinWidth >= 0) and (MinHeight >= 0);
+begin
+  if (MinWidth = 0) and (MinHeight = 0) then
+    return Ok(true);
+  end if;
+
+  const Connection: uint64 := C.Load(Data.Instance);
+  const Id: uint32 := cast C.Load(Data.Id) as uint32;
+  using const Hints: C.Block of uint32 := C.Allocate(18);
+  Hints.Store(0, cast 16 as uint32);
+  Hints.Store(5, cast MinWidth as uint32);
+  Hints.Store(6, cast MinHeight as uint32);
+  const Code: int64 := Status(
+    Connection,
+    Change(Connection, 0, Id, 40, 41, 32, 18, Some(C.Erase(Hints.Address())))
+  );
+  if Code <> 0 then
+    return Error(Model.WindowError.Native('WM_NORMAL_HINTS', Code));
+  end if;
+
+  return Ok(true);
+end function;
+
+// Request initial desktop fullscreen via _NET_WM_STATE on Data before mapping.
+public function SetInitialFullscreen(Data: Storage.View): result of (boolean, Model.WindowError);
+begin
+  const StateAtom: uint32 := C.Load(Data.X.WindowState);
+  const FullAtom: uint32 := C.Load(Data.X.Fullscreen);
+  if (StateAtom = 0) or (FullAtom = 0) then
+    return Ok(true);
+  end if;
+
+  const Connection: uint64 := C.Load(Data.Instance);
+  const Id: uint32 := cast C.Load(Data.Id) as uint32;
+  const Code: int64 := Status(
+    Connection,
+    Change(Connection, 0, Id, StateAtom, 4, 32, 1, Some(C.Erase(Data.X.Fullscreen)))
+  );
+  if Code <> 0 then
+    return Error(Model.WindowError.Native('_NET_WM_STATE', Code));
+  end if;
+
+  C.Store(Data.WindowState, Model.WindowState.Fullscreen);
+  C.Store(Data.X.Full, true);
+  return Ok(true);
+end function;
+
 // Update the legacy and EWMH title properties of Data from the UTF-8 bytes of Title.
 public function SetTitle(Data: Storage.View; Title: string): result of (boolean, Model.WindowError);
 begin
@@ -153,7 +316,7 @@ begin
   const Id: uint32 := cast C.Load(Data.Id) as uint32;
   using const Text: C.Block of C.Char := C.TextBlock(Title);
   const Size: uint32 := cast (Text.Count() - 1) as uint32;
-  const Bytes: cpointer of C.Untyped := C.Erase(Text.Address());
+  const Bytes: option of cpointer of C.Untyped := Some(C.Erase(Text.Address()));
   const Legacy: int64 := Status(Connection, Change(Connection, 0, Id, 39, 31, 8, Size, Bytes));
   if Legacy <> 0 then
     return Error(Model.WindowError.Native('WM_NAME', Legacy));
@@ -169,7 +332,7 @@ begin
   return Ok(true);
 end function;
 
-// Register the close protocol and Title on Data before mapping. Discover EWMH support.
+// Register desktop atoms, close protocol, and Title on Data before mapping. Discover EWMH support.
 public function Open(Data: Storage.View; Title: string): result of (boolean, Model.WindowError);
 begin
   const Connection: uint64 := C.Load(Data.Instance);
@@ -179,6 +342,29 @@ begin
   C.Store(Data.X.Utf8, Atom(Connection, 'UTF8_STRING'));
   C.Store(Data.X.WindowState, Atom(Connection, '_NET_WM_STATE'));
   C.Store(Data.X.Fullscreen, Atom(Connection, '_NET_WM_STATE_FULLSCREEN'));
+  C.Store(Data.X.WmChangeState, Atom(Connection, 'WM_CHANGE_STATE'));
+  C.Store(Data.X.MaximizedHorz, Atom(Connection, '_NET_WM_STATE_MAXIMIZED_HORZ'));
+  C.Store(Data.X.MaximizedVert, Atom(Connection, '_NET_WM_STATE_MAXIMIZED_VERT'));
+  C.Store(Data.X.Hidden, Atom(Connection, '_NET_WM_STATE_HIDDEN'));
+  C.Store(Data.X.MoveResize, Atom(Connection, '_NET_WM_MOVERESIZE'));
+  C.Store(Data.X.ClipboardAtom, Atom(Connection, 'CLIPBOARD'));
+  C.Store(Data.X.TargetsAtom, Atom(Connection, 'TARGETS'));
+  C.Store(Data.X.IncrAtom, Atom(Connection, 'INCR'));
+  C.Store(Data.X.ClipProperty, Atom(Connection, 'FPAS_CLIPBOARD'));
+  C.Store(Data.X.StringAtom, Atom(Connection, 'STRING'));
+  C.Store(Data.X.XdndAware, Atom(Connection, 'XdndAware'));
+  C.Store(Data.X.XdndEnter, Atom(Connection, 'XdndEnter'));
+  C.Store(Data.X.XdndPosition, Atom(Connection, 'XdndPosition'));
+  C.Store(Data.X.XdndStatus, Atom(Connection, 'XdndStatus'));
+  C.Store(Data.X.XdndLeave, Atom(Connection, 'XdndLeave'));
+  C.Store(Data.X.XdndDrop, Atom(Connection, 'XdndDrop'));
+  C.Store(Data.X.XdndFinished, Atom(Connection, 'XdndFinished'));
+  C.Store(Data.X.XdndSelection, Atom(Connection, 'XdndSelection'));
+  C.Store(Data.X.XdndActionCopy, Atom(Connection, 'XdndActionCopy'));
+  C.Store(Data.X.XdndTypeList, Atom(Connection, 'XdndTypeList'));
+  C.Store(Data.X.UriList, Atom(Connection, 'text/uri-list'));
+  C.Store(Data.X.XdndProperty, Atom(Connection, 'FPAS_XDND'));
+
   const Support: uint32 := Atom(Connection, '_NET_SUPPORTED');
   C.Store(
     Data.X.Supported,
@@ -187,7 +373,7 @@ begin
   const Code: int64 := Status(
     Connection, Change(
       Connection, 0, cast C.Load(Data.Id) as uint32,
-      C.Load(Data.X.Protocols), 4, 32, 1, C.Erase(Data.X.Delete)
+      C.Load(Data.X.Protocols), 4, 32, 1, Some(C.Erase(Data.X.Delete))
     )
   );
   if Code <> 0 then

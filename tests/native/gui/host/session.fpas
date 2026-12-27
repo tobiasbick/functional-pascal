@@ -1,0 +1,123 @@
+// [Documentation](../../../../docs/pascal/std/ui/gui/host.md#verification)
+
+unit Tests.Native.Gui.Host.Session;
+
+uses Std.Io.Fs.Directory as Dir;
+uses Std.Io.Fs.File as File;
+uses Std.Process as Process;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Text.Strings as Strings;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+uses Tests.Native.Ffi.Foreign as Foreign;
+
+// Verify that Source contains no removed CUI app, OpenGL, GPU, or fragment symbols.
+procedure AssertNoLegacyCuiSymbols(Source: string);
+begin
+  for Symbol: string in [
+    'cui_app_',
+    'cui_gl_',
+    'cui_gpu_',
+    'fpas_cui_gpu',
+    'fpas_cui_renderer',
+    'fpas_cui_gl_',
+    'fpas_cui_fragment'
+  ] do
+    Assert.IsFalse(Symbol in Source);
+  end for;
+end procedure;
+
+// Verify that FPAS GUI host and binding units avoid removed CUI app, OpenGL, GPU, and fragment
+// symbols and pass full parity and lifecycle checks.
+@Test.Fact
+@Test.TimeLimit(300000)
+procedure VerifiesFpasGuiHostParityAndLifecycle();
+begin
+  const Root: string := Harness.Repository();
+
+  // Confirm host, binding, desktop, and test GUI units omit removed CUI symbols.
+  for RelPath: string in [
+    'src/fpas/std/ui/gui/host/core.fpas',
+    'src/fpas/std/ui/gui/host/keymap.fpas',
+    'src/fpas/std/ui/gui/host/platform.fpas',
+    'src/fpas/std/ui/gui/host/router.fpas',
+    'src/fpas/std/ui/gui/host/session.fpas',
+    'src/fpas/std/ui/gui/host/cui.fpas',
+    'src/fpas/std/ui/gui.fpas',
+    'src/fpas/std/ui/gui/desktop/host.fpas',
+    'src/fpas/std/test/gui.fpas'
+  ] do
+    AssertNoLegacyCuiSymbols(File.ReadText(Harness.Join(Root, RelPath)).Unwrap());
+  end for;
+
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const StdRoot: string := Harness.Join(Work.Directory, 'std');
+  discard Dir.CopyTree(Harness.Join(Root, 'bin/std'), StdRoot).Unwrap();
+
+  const ManifestPath: string := Harness.Join(StdRoot, 'core.fpasproj');
+  const Manifest: string := File.ReadText(ManifestPath).Unwrap();
+  const Start: string := '"exports": [';
+  Assert.ContainsText(Start, Manifest);
+  const ExtraUnits: array of string := [
+    'Std.Ui.Gui.Host.Core',
+    'Std.Ui.Gui.Host.KeyMap',
+    'Std.Ui.Gui.Host.Platform',
+    'Std.Ui.Gui.Host.Router',
+    'Std.Ui.Gui.Host.Session',
+    'Std.Ui.Gui.Host.EventState',
+    'Std.Ui.Gui.Host.Editors',
+    'Std.Ui.Gui.Rendering.Frame',
+    'Std.Ui.Gui.Rendering.Widgets'
+  ];
+  var Entries: string := Start;
+  for Name: string in ExtraUnits do
+    Entries := Entries + '"' + Name + '",';
+  end for;
+
+  discard File.WriteText(ManifestPath, Strings.Replace(Manifest, Start, Entries)).Unwrap();
+
+  const SourceDir: string := Harness.Join(Root, 'tests/native/gui/session');
+  const TargetDir: string := Harness.Join(Work.Directory, 'session');
+  discard Dir.CreateAll(TargetDir).Unwrap();
+  discard File.Copy(
+    Harness.Join(SourceDir, 'session.fpasproj'), Harness.Join(TargetDir, 'session.fpasproj')
+  ).Unwrap();
+
+  for Name: string in ['parity.fpas', 'lifecycle.fpas', 'main.fpas'] do
+    const SourceText: string := File.ReadText(Harness.Join(SourceDir, Name)).Unwrap();
+    AssertNoLegacyCuiSymbols(SourceText);
+    discard File.WriteText(Harness.Join(TargetDir, Name), SourceText).Unwrap();
+  end for;
+
+  const Library: string := Foreign.LibraryFileName('cui');
+  discard File.Copy(
+    Harness.Join(Root, 'bin/' + Library), Harness.Join(Work.Directory, Library)
+  ).Unwrap();
+
+  const Build: Harness.Execution := Harness.CompilerWithTimeout(
+    Work.Directory,
+    ['build', '--std-root=std', '--', 'session/session.fpasproj', 'sessionprobe.exe'],
+    0,
+    240000
+  );
+  Harness.ExpectText(Build.Diagnostic, []);
+
+  const Environment: dict of string to string := if Process.Platform() = 'windows' then
+    [:]
+  else
+    ['LD_LIBRARY_PATH': Work.Directory]
+  end if;
+  discard Harness.RunWithEnv(
+    Work.Directory,
+    'sessionprobe.exe',
+    [],
+    Environment,
+    [],
+    0,
+    'PASS Phase 2 GUI session parity and lifecycle' + #10
+  );
+end procedure;
+
+end unit;
+

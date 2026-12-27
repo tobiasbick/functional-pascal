@@ -69,7 +69,7 @@ Clear the source lines when `Event.ClearLog` arrives.
 ## Window and clipboard
 
 Supply a pending `Desktop.Command` in [Subscriptions](../subscriptions.md) through `WindowCommand`.
-The GUI thread executes the request and dispatches the result through `Complete`.
+The GUI thread executes the request through `Std.Ui.Window` and dispatches the result through `Complete`.
 Clear the pending command in that update to prevent repetition.
 Use `Maximize`, `Minimize`, `Fullscreen`, `Restore` or `Move` for the current window.
 `Fullscreen` keeps the display resolution. A repeated request has no effect.
@@ -78,10 +78,10 @@ On X11 the window manager must support fullscreen.
 `ReadWindowState` returns `Reply.State` with `WindowState.Normal`, `Maximized`, `Minimized` or `Fullscreen`.
 On Linux, allow time for the window manager to apply a request.
 `ReadPlacement` returns normal bounds and the state to restore (0 normal or 1 maximized).
-`SetSoftwareThreads(1)` draws on the window thread alone. CUI limits the total to 1 through 32.
-A `Done` reply confirms that the host sent the request. GPU renderers ignore the thread count.
+`SetSoftwareThreads(1)` draws on the window thread alone. The software renderer limits the total to 1 through 32.
+A `Done` reply confirms that the host sent the request. Vulkan ignores the thread count.
 Use the coordinates only when `Positioned` is true. The window manager can ignore move requests.
-`Copy` and `Paste` use the system text clipboard. Handle `Unavailable` for failed reads and invalid copy text.
+`Copy` and `Paste` use `Std.Ui.Window` clipboard services. Handle `Unavailable` for failed reads and invalid copy text.
 
 [Types](../../../../../../src/fpas/std/ui/gui/desktop.fpas) ·
 [Renderer](../../../../../../src/fpas/std/ui/gui/desktop/widgets.fpas) ·

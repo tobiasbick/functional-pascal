@@ -5,6 +5,8 @@ unit Std.Graphics.Vulkan.Canvas;
 uses Std.Graphics.Model as Graphics;
 uses Std.Graphics.Vulkan.Driver as Driver;
 uses Std.Graphics.Vulkan.Memory as Memory;
+uses Std.Graphics.Vulkan.Ui.Pipeline as UiPipeline;
+uses Std.Graphics.Vulkan.Ui.Textures as UiTextures;
 uses Std.Interop.C as C;
 
 // One texture slot. Its descriptor survives release and can be updated after retirement.
@@ -74,6 +76,10 @@ public type State = record
   public StreamReady: boolean;
   // Bounded slots for resource ownership.
   public Textures: array of Texture length 128;
+  // Optional lazy UI overlay texture table sharing the renderer's Vulkan device.
+  public UiTextures: UiTextures.State;
+  // Optional lazy UI overlay pipeline sharing the renderer's swapchain render pass.
+  public UiPipeline: UiPipeline.State;
 end record;
 
 // Address of the 2D resources for one presentation scope.

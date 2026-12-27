@@ -1,0 +1,577 @@
+// [Documentation](../../../../../../docs/pascal/std/ui/window/x11.md)
+
+unit Std.Ui.Window.X11.Services;
+
+#if target.os = 'linux'
+uses Std.Interop.C as C;
+uses Std.Ui.Window.Model as Model;
+uses Std.Ui.Window.Storage as Storage;
+uses Std.Ui.Window.X11.Properties as Properties;
+
+library Xcb
+  linux 'libxcb.so.1';
+end library;
+
+@C.Layout
+type ClientMessage = record
+  Kind: uint8;
+  Format: uint8;
+  Sequence: uint16;
+  Window: uint32;
+  MsgType: uint32;
+  Data0: uint32;
+  Data1: uint32;
+  Data2: uint32;
+  Data3: uint32;
+  Data4: uint32;
+end record;
+
+@C.Layout
+type GeometryReply = record
+  Response: uint8;
+  Depth: uint8;
+  Sequence: uint16;
+  Length: uint32;
+  Root: uint32;
+  X: int16;
+  Y: int16;
+  Width: uint16;
+  Height: uint16;
+  BorderWidth: uint16;
+  Pad0: uint16;
+end record;
+
+@C.Layout
+type TranslateReply = record
+  Header: uint64;
+  Child: uint32;
+  X: int16;
+  Y: int16;
+end record;
+
+@C.Layout
+type RawPointer = union
+  Address: uint64;
+  Pointer: option of cpointer of C.Untyped;
+end union;
+
+function AllocateId(Connection: uint64): uint32 external Xcb name 'xcb_generate_id';
+
+function SendEvent(
+  Connection: uint64;
+  Propagate: uint8;
+  Destination: uint32;
+  Mask: uint32;
+  var Event: ClientMessage
+): Properties.Cookie external Xcb name 'xcb_send_event_checked';
+
+function MapWindow(
+  Connection: uint64;
+  Id: uint32
+): Properties.Cookie external Xcb name 'xcb_map_window_checked';
+
+function ConfigureWindow(
+  Connection: uint64;
+  Id: uint32;
+  Mask: uint16;
+  Values: cpointer of C.Untyped
+): Properties.Cookie external Xcb name 'xcb_configure_window_checked';
+
+function GetGeometry(
+  Connection: uint64;
+  Drawable: uint32
+): Properties.Cookie external Xcb name 'xcb_get_geometry';
+
+function GetGeometryReply(
+  Connection: uint64;
+  Request: Properties.Cookie;
+  ErrorOut: uint64
+): option of cpointer of GeometryReply external Xcb name 'xcb_get_geometry_reply';
+
+function Translate(
+  Connection: uint64;
+  Source: uint32;
+  Destination: uint32;
+  X: int16;
+  Y: int16
+): Properties.Cookie external Xcb name 'xcb_translate_coordinates';
+
+function TranslateResult(
+  Connection: uint64;
+  Request: Properties.Cookie;
+  ErrorOut: uint64
+): option of cpointer of TranslateReply external Xcb name 'xcb_translate_coordinates_reply';
+
+function OpenFont(
+  Connection: uint64;
+  FontId: uint32;
+  NameLen: uint16;
+  Name: string
+): Properties.Cookie external Xcb name 'xcb_open_font_checked';
+
+function CloseFont(
+  Connection: uint64;
+  FontId: uint32
+): Properties.Cookie external Xcb name 'xcb_close_font';
+
+function CreateGlyphCursor(
+  Connection: uint64;
+  CursorId: uint32;
+  SourceFont: uint32;
+  MaskFont: uint32;
+  SourceChar: uint16;
+  MaskChar: uint16;
+  ForeRed: uint16;
+  ForeGreen: uint16;
+  ForeBlue: uint16;
+  BackRed: uint16;
+  BackGreen: uint16;
+  BackBlue: uint16
+): Properties.Cookie external Xcb name 'xcb_create_glyph_cursor_checked';
+
+function FreeCursor(
+  Connection: uint64;
+  CursorId: uint32
+): Properties.Cookie external Xcb name 'xcb_free_cursor';
+
+function ChangeAttributes(
+  Connection: uint64;
+  Id: uint32;
+  Mask: uint32;
+  var Value: uint32
+): Properties.Cookie external Xcb name 'xcb_change_window_attributes_checked';
+
+function UngrabPointer(
+  Connection: uint64;
+  TimeStamp: uint32
+): Properties.Cookie external Xcb name 'xcb_ungrab_pointer';
+
+function SendRootMessage(
+  Data: Storage.View;
+  MsgType: uint32;
+  Data0: uint32;
+  Data1: uint32;
+  Data2: uint32;
+  Data3: uint32;
+  Data4: uint32
+): int64;
+begin
+  const Connection: uint64 := C.Load(Data.Instance);
+  var Msg: ClientMessage := ClientMessage(
+    Kind := 33,
+    Format := 32,
+    Window := cast C.Load(Data.Id) as uint32,
+    MsgType := MsgType,
+    Data0 := Data0,
+    Data1 := Data1,
+    Data2 := Data2,
+    Data3 := Data3,
+    Data4 := Data4
+  );
+  return Properties.Status(
+    Connection,
+    SendEvent(Connection, 0, C.Load(Data.X.Root), $180000, var Msg)
+  );
+end function;
+
+function CursorIndex(Shape: Model.Cursor): int64;
+begin
+  return case Shape of
+    when Model.Cursor.Arrow: 0;
+    when Model.Cursor.Hand: 1;
+    when Model.Cursor.Text: 2;
+    when Model.Cursor.ResizeHorizontal: 3;
+    when Model.Cursor.ResizeVertical: 4;
+    when Model.Cursor.Move: 5;
+    when Model.Cursor.NotAllowed: 6;
+  end case;
+end function;
+
+function CursorGlyph(Shape: Model.Cursor): uint16;
+begin
+  return case Shape of
+    when Model.Cursor.Arrow: 68;
+    when Model.Cursor.Hand: 60;
+    when Model.Cursor.Text: 152;
+    when Model.Cursor.ResizeHorizontal: 108;
+    when Model.Cursor.ResizeVertical: 116;
+    when Model.Cursor.Move: 52;
+    when Model.Cursor.NotAllowed: 0;
+  end case;
+end function;
+
+function PointerFromUint64(Value: uint64): option of cpointer of C.Untyped;
+begin
+  if Value = 0 then
+    return None;
+  end if;
+
+  const Raw: RawPointer := RawPointer(Address := Value);
+  return Raw.Pointer;
+end function;
+
+// Minimize the X11 window in Data via WM_CHANGE_STATE (IconicState).
+public function Minimize(Data: Storage.View): result of (boolean, Model.WindowError);
+begin
+  const ChangeAtom: uint32 := C.Load(Data.X.WmChangeState);
+  if ChangeAtom = 0 then
+    return Error(Model.WindowError.Unsupported);
+  end if;
+
+  const Code: int64 := SendRootMessage(Data, ChangeAtom, 3, 0, 0, 0, 0);
+  if Code <> 0 then
+    return Error(Model.WindowError.Native('WM_CHANGE_STATE', Code));
+  end if;
+
+  discard Properties.Flush(C.Load(Data.Instance));
+  return Ok(true);
+end function;
+
+// Maximize the X11 window in Data via _NET_WM_STATE.
+public function Maximize(Data: Storage.View): result of (boolean, Model.WindowError);
+begin
+  const StateAtom: uint32 := C.Load(Data.X.WindowState);
+  const HorzAtom: uint32 := C.Load(Data.X.MaximizedHorz);
+  const VertAtom: uint32 := C.Load(Data.X.MaximizedVert);
+  if (StateAtom = 0) or (HorzAtom = 0) or (VertAtom = 0) then
+    return Error(Model.WindowError.Unsupported);
+  end if;
+
+  const Code: int64 := SendRootMessage(Data, StateAtom, 1, HorzAtom, VertAtom, 1, 0);
+  if Code <> 0 then
+    return Error(Model.WindowError.Native('_NET_WM_STATE', Code));
+  end if;
+
+  discard Properties.Flush(C.Load(Data.Instance));
+  return Ok(true);
+end function;
+
+// Restore the X11 window in Data from minimized, maximized, or fullscreen state.
+public function Restore(Data: Storage.View): result of (boolean, Model.WindowError);
+begin
+  const Connection: uint64 := C.Load(Data.Instance);
+  const Id: uint32 := cast C.Load(Data.Id) as uint32;
+  const StateAtom: uint32 := C.Load(Data.X.WindowState);
+  const HorzAtom: uint32 := C.Load(Data.X.MaximizedHorz);
+  const VertAtom: uint32 := C.Load(Data.X.MaximizedVert);
+  if (StateAtom <> 0) and (HorzAtom <> 0) and (VertAtom <> 0) then
+    const Code: int64 := SendRootMessage(Data, StateAtom, 0, HorzAtom, VertAtom, 1, 0);
+    if Code <> 0 then
+      return Error(Model.WindowError.Native('_NET_WM_STATE', Code));
+    end if;
+  end if;
+
+  const FullAtom: uint32 := C.Load(Data.X.Fullscreen);
+  if (StateAtom <> 0) and (FullAtom <> 0)
+    and ((C.Load(Data.WindowState) = Model.WindowState.Fullscreen) or C.Load(Data.X.Full))
+  then
+    const Code: int64 := SendRootMessage(Data, StateAtom, 0, FullAtom, 0, 1, 0);
+    if Code <> 0 then
+      return Error(Model.WindowError.Native('_NET_WM_STATE', Code));
+    end if;
+
+    C.Store(Data.X.CheckMode, true);
+  end if;
+
+  if (C.Load(Data.WindowState) = Model.WindowState.Minimized) or not C.Load(Data.X.Mapped) then
+    const Mapped: int64 := Properties.Status(Connection, MapWindow(Connection, Id));
+    if Mapped <> 0 then
+      return Error(Model.WindowError.Native('xcb_map_window', Mapped));
+    end if;
+  end if;
+
+  discard Properties.Flush(Connection);
+  return Ok(true);
+end function;
+
+// Move the X11 window in Data to desktop coordinates (X, Y).
+public function SetPosition(
+  Data: Storage.View;
+  X: int32;
+  Y: int32
+): result of (boolean, Model.WindowError);
+begin
+  const Connection: uint64 := C.Load(Data.Instance);
+  const Id: uint32 := cast C.Load(Data.Id) as uint32;
+  using const Coords: C.Block of int32 := C.Allocate(2);
+  Coords.Store(0, X);
+  Coords.Store(1, Y);
+  const Code: int64 := Properties.Status(
+    Connection,
+    ConfigureWindow(Connection, Id, $03, C.Erase(Coords.Address()))
+  );
+  if Code <> 0 then
+    return Error(Model.WindowError.Native('xcb_configure_window', Code));
+  end if;
+
+  discard Properties.Flush(Connection);
+  return Ok(true);
+end function;
+
+// Resize the client area of the X11 window in Data to (Width, Height) logical points.
+public function SetSize(
+  Data: Storage.View;
+  Width: int32;
+  Height: int32
+): result of (boolean, Model.WindowError);
+begin
+  if (Width <= 0) or (Height <= 0) or (Width > 32768) or (Height > 32768) then
+    return Error(Model.WindowError.InvalidOptions);
+  end if;
+
+  const Connection: uint64 := C.Load(Data.Instance);
+  const Id: uint32 := cast C.Load(Data.Id) as uint32;
+  const RawDpi: int32 := C.Load(Data.Dpi);
+  const Dpi: int32 := if RawDpi > 0 then
+    RawDpi
+  else
+    96
+  end if;
+  const PixelW: int32 := cast ((cast Width as int64 * cast Dpi as int64 + 48) div 96) as int32;
+  const PixelH: int32 := cast ((cast Height as int64 * cast Dpi as int64 + 48) div 96) as int32;
+  using const Dims: C.Block of uint32 := C.Allocate(2);
+  Dims.Store(0, cast PixelW as uint32);
+  Dims.Store(1, cast PixelH as uint32);
+  const Code: int64 := Properties.Status(
+    Connection,
+    ConfigureWindow(Connection, Id, $000C, C.Erase(Dims.Address()))
+  );
+  if Code <> 0 then
+    return Error(Model.WindowError.Native('xcb_configure_window', Code));
+  end if;
+
+  discard Properties.Flush(Connection);
+  Storage.Resize(Data, PixelW, PixelH, Dpi, C.Load(Data.Visible));
+  Storage.Redraw(Data);
+  return Ok(true);
+end function;
+
+// Read the current X11 placement and desktop state for Data.
+public function PlacementOf(Data: Storage.View): result of (Model.Placement, Model.WindowError);
+begin
+  const Connection: uint64 := C.Load(Data.Instance);
+  const Id: uint32 := cast C.Load(Data.Id) as uint32;
+  const Root: uint32 := C.Load(Data.X.Root);
+
+  const GeomFound: option of cpointer of GeometryReply := GetGeometryReply(
+    Connection,
+    GetGeometry(Connection, Id),
+    0
+  );
+  if GeomFound is None then
+    return Error(Model.WindowError.Native('xcb_get_geometry', 0));
+  end if;
+
+  const Geom: cpointer of GeometryReply := GeomFound.Unwrap();
+  const Width: int32 := cast C.Load(Geom.Width) as int32;
+  const Height: int32 := cast C.Load(Geom.Height) as int32;
+  Properties.Free(C.Erase(Geom));
+
+  const PosFound: option of cpointer of TranslateReply := TranslateResult(
+    Connection,
+    Translate(Connection, Id, Root, 0, 0),
+    0
+  );
+  if PosFound is None then
+    return Error(Model.WindowError.Native('xcb_translate_coordinates', 0));
+  end if;
+
+  const Pos: cpointer of TranslateReply := PosFound.Unwrap();
+  const OriginX: int32 := cast C.Load(Pos.X) as int32;
+  const OriginY: int32 := cast C.Load(Pos.Y) as int32;
+  Properties.Free(C.Erase(Pos));
+
+  return Ok(
+    Model.Placement(
+      X := OriginX,
+      Y := OriginY,
+      Width := Width,
+      Height := Height,
+      State := C.Load(Data.WindowState),
+      Positioned := true
+    )
+  );
+end function;
+
+// Apply cursor Shape to the X11 window in Data using cached core X11 glyph cursors.
+public function SetCursor(
+  Data: Storage.View;
+  Shape: Model.Cursor
+): result of (boolean, Model.WindowError);
+begin
+  const Connection: uint64 := C.Load(Data.Instance);
+  const Id: uint32 := cast C.Load(Data.Id) as uint32;
+  var FontId: uint32 := C.Load(Data.X.CursorFont);
+  if FontId = 0 then
+    FontId := AllocateId(Connection);
+    const Opened: int64 := Properties.Status(Connection, OpenFont(Connection, FontId, 6, 'cursor'));
+    if Opened <> 0 then
+      return Error(Model.WindowError.Native('xcb_open_font', Opened));
+    end if;
+
+    C.Store(Data.X.CursorFont, FontId);
+  end if;
+
+  const Index: int64 := CursorIndex(Shape);
+  const Slot: cpointer of uint32 := C.Element(Data.X.Cursors, Index);
+  var CursorId: uint32 := C.Load(Slot);
+  if CursorId = 0 then
+    const Glyph: uint16 := CursorGlyph(Shape);
+    CursorId := AllocateId(Connection);
+    const Created: int64 := Properties.Status(
+      Connection,
+      CreateGlyphCursor(
+        Connection,
+        CursorId,
+        FontId,
+        FontId,
+        Glyph,
+        Glyph + 1,
+        0,
+        0,
+        0,
+        65535,
+        65535,
+        65535
+      )
+    );
+    if Created <> 0 then
+      return Error(Model.WindowError.Native('xcb_create_glyph_cursor', Created));
+    end if;
+
+    C.Store(Slot, CursorId);
+  end if;
+
+  const Applied: int64 := Properties.Status(
+    Connection,
+    ChangeAttributes(Connection, Id, $4000, var CursorId)
+  );
+  if Applied <> 0 then
+    return Error(Model.WindowError.Native('xcb_change_window_attributes', Applied));
+  end if;
+
+  C.Store(Data.Cursor, Shape);
+  discard Properties.Flush(Connection);
+  return Ok(true);
+end function;
+
+// Release cached X11 cursors and the core cursor font for Data before disconnect.
+public procedure CloseCursors(Data: Storage.View);
+begin
+  const Connection: uint64 := C.Load(Data.Instance);
+  const Connected: boolean := (Connection <> 0) and not C.Load(Data.X.Disconnected);
+  for I: int64 := 0 to 6 do
+    const Slot: cpointer of uint32 := C.Element(Data.X.Cursors, I);
+    const CursorId: uint32 := C.Load(Slot);
+    if CursorId <> 0 then
+      if Connected then
+        discard FreeCursor(Connection, CursorId);
+      end if;
+
+      C.Store(Slot, cast 0 as uint32);
+    end if;
+  end for;
+
+  const FontId: uint32 := C.Load(Data.X.CursorFont);
+  if FontId <> 0 then
+    if Connected then
+      discard CloseFont(Connection, FontId);
+    end if;
+
+    C.Store(Data.X.CursorFont, cast 0 as uint32);
+  end if;
+end procedure;
+
+// Direct XCB has no XIM protocol; report Unsupported for input method caret positioning.
+public function SetTextInputRect(
+  Data: Storage.View;
+  Area: Model.CaretRect
+): result of (boolean, Model.WindowError);
+begin
+  discard Data;
+  discard Area;
+  return Error(Model.WindowError.Unsupported);
+end function;
+
+// Start an interactive X11 window move for Data via _NET_WM_MOVERESIZE.
+public function BeginMove(
+  Data: Storage.View;
+  Serial: uint32
+): result of (boolean, Model.WindowError);
+begin
+  const MoveAtom: uint32 := C.Load(Data.X.MoveResize);
+  if MoveAtom = 0 then
+    return Error(Model.WindowError.Unsupported);
+  end if;
+
+  const Connection: uint64 := C.Load(Data.Instance);
+  const Id: uint32 := cast C.Load(Data.Id) as uint32;
+  const Root: uint32 := C.Load(Data.X.Root);
+  var RootX: uint32 := 0;
+  var RootY: uint32 := 0;
+  const PointerX: int32 := C.Load(Data.LastPointerX);
+  const PointerY: int32 := C.Load(Data.LastPointerY);
+  const ClampedX: int16 := if PointerX < -32768 then
+    cast -32768 as int16
+  elsif PointerX > 32767 then
+    cast 32767 as int16
+  else
+    cast PointerX as int16
+  end if;
+  const ClampedY: int16 := if PointerY < -32768 then
+    cast -32768 as int16
+  elsif PointerY > 32767 then
+    cast 32767 as int16
+  else
+    cast PointerY as int16
+  end if;
+  const PosFound: option of cpointer of TranslateReply := TranslateResult(
+    Connection,
+    Translate(Connection, Id, Root, ClampedX, ClampedY),
+    0
+  );
+  if PosFound is Some(_) then
+    const Pos: cpointer of TranslateReply := PosFound.Unwrap();
+    const RawX: int16 := C.Load(Pos.X);
+    const RawY: int16 := C.Load(Pos.Y);
+    Properties.Free(C.Erase(Pos));
+    RootX := if RawX >= 0 then
+      cast RawX as uint32
+    else
+      cast 0 as uint32
+    end if;
+    RootY := if RawY >= 0 then
+      cast RawY as uint32
+    else
+      cast 0 as uint32
+    end if;
+  end if;
+
+  discard Serial;
+  discard UngrabPointer(Connection, 0);
+  const Code: int64 := SendRootMessage(Data, MoveAtom, RootX, RootY, 8, 1, 1);
+  if Code <> 0 then
+    return Error(Model.WindowError.Native('_NET_WM_MOVERESIZE', Code));
+  end if;
+
+  discard Properties.Flush(Connection);
+  return Ok(true);
+end function;
+
+// Return the borrowed native XCB connection handle for Data.
+public function NativeHandle(
+  Data: Storage.View
+): result of (Model.NativeDisplay, Model.WindowError);
+begin
+  return Ok(
+    Model.NativeDisplay(
+      Kind := Model.NativeDisplayKind.Xcb,
+      Handle := PointerFromUint64(C.Load(Data.Instance))
+    )
+  );
+end function;
+
+#endif
+
+end unit;
+

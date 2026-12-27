@@ -7,9 +7,13 @@ uses Std.Interop.C as C;
 uses Std.Time as Time;
 uses Std.Ui.Window.Model as Model;
 uses Std.Ui.Window.Storage as Storage;
+uses Std.Ui.Window.X11.Clipboard as X11Clipboard;
+uses Std.Ui.Window.X11.Dnd as Dnd;
 uses Std.Ui.Window.X11.Input as Input;
 uses Std.Ui.Window.X11.Properties as Properties;
 uses Std.Ui.Window.X11.RandR as RandR;
+uses Std.Ui.Window.X11.Services as Services;
+uses Std.Ui.Window.X11.Text as Text;
 
 library Xcb
   linux 'libxcb.so.1';
@@ -157,11 +161,12 @@ begin
   C.Store(Data.X.Root, Selected.Root);
   C.Store(Data.X.Width, Selected.Width);
   C.Store(Data.X.Height, Selected.Height);
+  C.Store(Data.X.Depth, Selected.Depth);
   C.Store(Data.Width, Settings.Width);
   C.Store(Data.Height, Settings.Height);
   C.Store(Data.Dpi, cast 96 as int32);
   const Id: uint32 := AllocateId(Connection);
-  var Mask: uint32 := $62804f;
+  var Mask: uint32 := $62807f;
   const Created: int64 := Properties.Status(
     Connection, Create(
       Connection,
@@ -191,6 +196,27 @@ begin
       null;
   end case;
 
+  if (Settings.MinWidth > 0) or (Settings.MinHeight > 0) then
+    case Properties.SetMinSize(Data, Settings.MinWidth, Settings.MinHeight) of
+      when Error(const Problem: Model.WindowError):
+        return Some(Problem);
+      when Ok(_):
+        null;
+    end case;
+  end if;
+
+  if Settings.Fullscreen then
+    case Properties.SetInitialFullscreen(Data) of
+      when Error(const Problem: Model.WindowError):
+        return Some(Problem);
+      when Ok(_):
+        null;
+    end case;
+  end if;
+
+  Text.Open(Data);
+  X11Clipboard.Open(Data);
+  Dnd.Open(Data);
   RandR.Discover(Data);
   const Mapped: int64 := Properties.Status(Connection, Map(Connection, Id));
   if Mapped <> 0 then
@@ -203,11 +229,13 @@ end function;
 // Destroy the mapped window in Data and release its connection after surface cleanup.
 public procedure Close(Data: Storage.View);
 begin
+  Text.Close(Data);
   const Connection: uint64 := C.Load(Data.Instance);
   if Connection = 0 then
     return;
   end if;
 
+  Services.CloseCursors(Data);
   if (C.Load(Data.Id) <> 0) and not C.Load(Data.X.Disconnected) then
     discard Properties.Status(Connection, Destroy(Connection, cast C.Load(Data.Id) as uint32));
   end if;

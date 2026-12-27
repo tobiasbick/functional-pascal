@@ -75,5 +75,109 @@ begin
   Assert.IsFalse(Output.Supports(Mode));
 end procedure;
 
+@Test.Fact
+procedure InvalidDesktopOptionsNeedNoDisplay();
+begin
+  for Options: Window.Options in [
+    Window.Options(MinWidth := -1),
+    Window.Options(MinHeight := -1),
+    Window.Options(MinWidth := 32769),
+    Window.Options(MinHeight := 32769),
+    Window.Options(Width := 400, MinWidth := 401),
+    Window.Options(Height := 300, MinHeight := 301)
+  ] do
+    using const Reply: result of (Window.Handle, Window.WindowError) := Window.Open(Options);
+    Assert.IsTrue(Reply is Error(Window.WindowError.InvalidOptions));
+  end for;
+end procedure;
+
+@Test.Fact
+procedure DesktopDefaultsAndValueTypes();
+begin
+  const Settings: Window.Options := Window.Options();
+  Assert.Equal('FPAS', Settings.Title);
+  Assert.Equal(cast 960 as int32, Settings.Width);
+  Assert.Equal(cast 540 as int32, Settings.Height);
+  Assert.IsTrue(Settings.Desktop = Window.Backend.Automatic);
+  Assert.Equal(cast 0 as int32, Settings.MinWidth);
+  Assert.Equal(cast 0 as int32, Settings.MinHeight);
+  Assert.IsFalse(Settings.Fullscreen);
+  Assert.IsFalse(Settings.CustomTitleBar);
+
+  const Place: Window.Placement := Window.Placement();
+  Assert.Equal(cast 0 as int32, Place.X);
+  Assert.Equal(cast 0 as int32, Place.Y);
+  Assert.Equal(cast 0 as int32, Place.Width);
+  Assert.Equal(cast 0 as int32, Place.Height);
+  Assert.IsTrue(Place.State = Window.WindowState.Normal);
+  Assert.IsFalse(Place.Positioned);
+
+  const Caret: Window.CaretRect := Window.CaretRect();
+  Assert.IsTrue(
+    (Caret.X = 0.0) and (Caret.Y = 0.0) and (Caret.Width = 0.0)
+    and (Caret.Height = 0.0)
+  );
+
+  const WinDisplay: Window.NativeDisplay := Window.NativeDisplay(
+    Kind := Window.NativeDisplayKind.Win32
+  );
+  const XcbDisplay: Window.NativeDisplay := Window.NativeDisplay(
+    Kind := Window.NativeDisplayKind.Xcb
+  );
+  const WaylandDisplay: Window.NativeDisplay := Window.NativeDisplay(
+    Kind := Window.NativeDisplayKind.Wayland
+  );
+  Assert.IsTrue((WinDisplay.Kind = Window.NativeDisplayKind.Win32) and (WinDisplay.Handle is None));
+  Assert.IsTrue((XcbDisplay.Kind = Window.NativeDisplayKind.Xcb) and (XcbDisplay.Handle is None));
+  Assert.IsTrue(
+    (WaylandDisplay.Kind = Window.NativeDisplayKind.Wayland) and (WaylandDisplay.Handle is None)
+  );
+
+  const Clip: Window.ClipboardSnapshot := Window.ClipboardSnapshot();
+  Assert.Equal(cast 0 as uint64, Clip.Generation);
+  Assert.IsTrue(Clip.Status = Window.ClipboardStatus.Empty);
+  Assert.Equal('', Clip.Text);
+
+  const States: array of Window.WindowState := [
+    Window.WindowState.Normal,
+    Window.WindowState.Minimized,
+    Window.WindowState.Maximized,
+    Window.WindowState.Fullscreen
+  ];
+  Assert.Equal(4, States.Length());
+  Assert.IsTrue(States[0] <> States[3]);
+
+  const Cursors: array of Window.Cursor := [
+    Window.Cursor.Arrow,
+    Window.Cursor.Hand,
+    Window.Cursor.Text,
+    Window.Cursor.ResizeHorizontal,
+    Window.Cursor.ResizeVertical,
+    Window.Cursor.Move,
+    Window.Cursor.NotAllowed
+  ];
+  Assert.Equal(7, Cursors.Length());
+  Assert.IsTrue(Cursors[0] <> Cursors[6]);
+
+  const Hits: array of Window.CaptionHit := [
+    Window.CaptionHit.Client,
+    Window.CaptionHit.Caption,
+    Window.CaptionHit.Maximize
+  ];
+  Assert.Equal(3, Hits.Length());
+  Assert.IsTrue(Hits[0] <> Hits[2]);
+
+  const Statuses: array of Window.ClipboardStatus := [
+    Window.ClipboardStatus.Empty,
+    Window.ClipboardStatus.Pending,
+    Window.ClipboardStatus.Ready,
+    Window.ClipboardStatus.TimedOut,
+    Window.ClipboardStatus.TooLarge,
+    Window.ClipboardStatus.Unavailable
+  ];
+  Assert.Equal(6, Statuses.Length());
+  Assert.IsTrue(Statuses[0] <> Statuses[5]);
+end procedure;
+
 end unit;
 

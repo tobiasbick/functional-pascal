@@ -1,0 +1,630 @@
+// [Documentation](../../../../../../docs/pascal/std/ui/window/x11.md)
+
+unit Std.Ui.Window.X11.Clipboard;
+
+#if target.os = 'linux'
+uses Std.Interop.C as C;
+uses Std.Time as Time;
+uses Std.Ui.Window.Clipboard as Clip;
+uses Std.Ui.Window.Events as Events;
+uses Std.Ui.Window.Model as Model;
+uses Std.Ui.Window.Storage as Storage;
+uses Std.Ui.Window.X11.Properties as Properties;
+
+library Xcb
+  linux 'libxcb.so.1';
+end library;
+
+library XFixes
+  linux 'libxcb-xfixes.so.0';
+end library;
+
+@C.Layout
+type ExtensionReply = record
+  Header: uint64;
+  Present: uint8;
+  Opcode: uint8;
+  Base: uint8;
+  ErrorBase: uint8;
+end record;
+
+@C.Layout
+type XFixesVersionReply = record
+  Header: uint64;
+  Major: uint32;
+  Minor: uint32;
+end record;
+
+@C.Layout
+type OwnerReply = record
+  Header: uint64;
+  Owner: uint32;
+end record;
+
+@C.Layout
+type SelectionNotifyPacket = record
+  Kind: uint8;
+  Pad0: uint8;
+  Sequence: uint16;
+  Time: uint32;
+  Requestor: uint32;
+  Selection: uint32;
+  Target: uint32;
+  Property: uint32;
+  Pad1: uint32;
+  Pad2: uint32;
+end record;
+
+function QueryExtension(
+  Connection: uint64;
+  Size: uint16;
+  Name: string
+): Properties.Cookie external Xcb name 'xcb_query_extension';
+
+function QueryExtensionReply(
+  Connection: uint64;
+  Request: Properties.Cookie;
+  ErrorOut: uint64
+): option of cpointer of ExtensionReply external Xcb name 'xcb_query_extension_reply';
+
+function XFixesQueryVersion(
+  Connection: uint64;
+  Major: uint32;
+  Minor: uint32
+): Properties.Cookie external XFixes name 'xcb_xfixes_query_version';
+
+function XFixesQueryVersionReply(
+  Connection: uint64;
+  Request: Properties.Cookie;
+  ErrorOut: uint64
+): option of cpointer of XFixesVersionReply external XFixes name 'xcb_xfixes_query_version_reply';
+
+function XFixesSelectSelection(
+  Connection: uint64;
+  Window: uint32;
+  Selection: uint32;
+  Mask: uint32
+): Properties.Cookie external XFixes name 'xcb_xfixes_select_selection_input_checked';
+
+function ConvertSelection(
+  Connection: uint64;
+  Requestor: uint32;
+  Selection: uint32;
+  Target: uint32;
+  Property: uint32;
+  TimeStamp: uint32
+): Properties.Cookie external Xcb name 'xcb_convert_selection';
+
+function SetSelectionOwner(
+  Connection: uint64;
+  Owner: uint32;
+  Selection: uint32;
+  TimeStamp: uint32
+): Properties.Cookie external Xcb name 'xcb_set_selection_owner_checked';
+
+function GetSelectionOwner(
+  Connection: uint64;
+  Selection: uint32
+): Properties.Cookie external Xcb name 'xcb_get_selection_owner';
+
+function GetSelectionOwnerReply(
+  Connection: uint64;
+  Request: Properties.Cookie;
+  ErrorOut: uint64
+): option of cpointer of OwnerReply external Xcb name 'xcb_get_selection_owner_reply';
+
+function SendSelectionNotify(
+  Connection: uint64;
+  Propagate: uint8;
+  Destination: uint32;
+  Mask: uint32;
+  var Event: SelectionNotifyPacket
+): Properties.Cookie external Xcb name 'xcb_send_event';
+
+function NowMilliseconds(): uint64;
+begin
+  case Time.MonotonicMilliseconds() of
+    when Ok(const Stamp: uint64):
+      return Stamp;
+    when Error(_):
+      return 0;
+  end case;
+end function;
+
+procedure PushClipboardEvent(Data: Storage.View; Generation: uint64);
+begin
+  Storage.Push(
+    Data,
+    Events.Event(Kind := Events.Kind.Clipboard, Generation := Generation)
+  );
+end procedure;
+
+function StartTransfer(Data: Storage.View): uint64;
+begin
+  const Connection: uint64 := C.Load(Data.Instance);
+  const Id: uint32 := cast C.Load(Data.Id) as uint32;
+  const Selection: uint32 := C.Load(Data.X.ClipboardAtom);
+  const Target: uint32 := C.Load(Data.X.Utf8);
+  const Property: uint32 := C.Load(Data.X.ClipProperty);
+
+  C.Store(Data.X.IncrActive, false);
+  C.Store(Data.X.IncrGeneration, cast 0 as uint64);
+
+  const Gen: uint64 := Clip.BeginTransfer(
+    Data.Clipboard,
+    NowMilliseconds(),
+    Clip.DefaultTimeoutMs,
+    Clip.DefaultMaxBytes
+  );
+  if (Connection = 0) or (Id = 0) or (Selection = 0) or (Target = 0) or (Property = 0) then
+    discard Clip.Fail(Data.Clipboard, Gen, Clip.Status.Unavailable);
+    PushClipboardEvent(Data, Gen);
+    return Gen;
+  end if;
+
+  discard ConvertSelection(Connection, Id, Selection, Target, Property, 0);
+  discard Properties.Flush(Connection);
+  return Gen;
+end function;
+
+function AppendLatin1(
+  Data: Storage.View;
+  Generation: uint64;
+  Source: cpointer of uint8;
+  ByteLen: int64
+): boolean;
+begin
+  if ByteLen <= 0 then
+    return true;
+  end if;
+
+  using const Scratch: C.Block of uint8 := C.Allocate(ByteLen * 2);
+  var OutLen: int64 := 0;
+  for I: int64 := 0 to ByteLen - 1 do
+    const Byte: uint8 := C.Load(C.Offset(Source, I));
+    if Byte < 128 then
+      Scratch.Store(OutLen, Byte);
+      OutLen := OutLen + 1;
+    else
+      Scratch.Store(OutLen, $c0 or (Byte shr 6));
+      Scratch.Store(OutLen + 1, $80 or (Byte and $3f));
+      OutLen := OutLen + 2;
+    end if;
+  end for;
+
+  return Clip.AppendChunk(Data.Clipboard, Generation, Scratch.Address(), OutLen);
+end function;
+
+// Subscribe to XFixes CLIPBOARD owner-change notifications on Data when available.
+public procedure Open(Data: Storage.View);
+begin
+  C.Store(Data.X.XFixesEventBase, cast 0 as uint8);
+  const Selection: uint32 := C.Load(Data.X.ClipboardAtom);
+  if (Selection = 0) or not C.Available(XFixesQueryVersion)
+    or not C.Available(XFixesQueryVersionReply) or not C.Available(XFixesSelectSelection)
+  then
+    return;
+  end if;
+
+  const Connection: uint64 := C.Load(Data.Instance);
+  const ExtFound: option of cpointer of ExtensionReply := QueryExtensionReply(
+    Connection,
+    QueryExtension(Connection, 6, 'XFIXES'),
+    0
+  );
+  if ExtFound is None then
+    return;
+  end if;
+
+  const Ext: cpointer of ExtensionReply := ExtFound.Unwrap();
+  const Present: uint8 := C.Load(Ext.Present);
+  const EventBase: uint8 := C.Load(Ext.Base);
+  Properties.Free(C.Erase(Ext));
+  if Present = 0 then
+    return;
+  end if;
+
+  const VerFound: option of cpointer of XFixesVersionReply := XFixesQueryVersionReply(
+    Connection,
+    XFixesQueryVersion(Connection, 5, 0),
+    0
+  );
+  if VerFound is None then
+    return;
+  end if;
+
+  const Ver: cpointer of XFixesVersionReply := VerFound.Unwrap();
+  const Major: uint32 := C.Load(Ver.Major);
+  Properties.Free(C.Erase(Ver));
+  if Major < 1 then
+    return;
+  end if;
+
+  const Id: uint32 := cast C.Load(Data.Id) as uint32;
+  if Properties.Status(Connection, XFixesSelectSelection(Connection, Id, Selection, 7)) = 0 then
+    C.Store(Data.X.XFixesEventBase, EventBase);
+  end if;
+end procedure;
+
+// Refresh the cached CLIPBOARD selection on Data when the window gains focus and does not own
+// the selection.
+public procedure OnFocusIn(Data: Storage.View);
+begin
+  if C.Load(Data.Clipboard.OwnerActive) then
+    return;
+  end if;
+
+  C.Store(Data.X.IncrActive, false);
+  Clip.Invalidate(Data.Clipboard);
+  discard StartTransfer(Data);
+end procedure;
+
+// Handle an XFixesSelectionNotify event for Owner and Selection on Data.
+public procedure OnXFixesNotify(Data: Storage.View; Owner: uint32; Selection: uint32);
+begin
+  if Selection <> C.Load(Data.X.ClipboardAtom) then
+    return;
+  end if;
+
+  const SelfId: uint32 := cast C.Load(Data.Id) as uint32;
+  if (Owner = SelfId) and C.Load(Data.Clipboard.OwnerActive) then
+    return;
+  end if;
+
+  C.Store(Data.X.IncrActive, false);
+  Clip.Invalidate(Data.Clipboard);
+  const Gen: uint64 := C.Load(Data.Clipboard.Generation);
+  PushClipboardEvent(Data, Gen);
+  if Owner <> 0 then
+    discard StartTransfer(Data);
+  end if;
+end procedure;
+
+// Handle SelectionClear for Selection on Data when another client takes CLIPBOARD ownership.
+public procedure OnSelectionClear(Data: Storage.View; Selection: uint32);
+begin
+  if Selection <> C.Load(Data.X.ClipboardAtom) then
+    return;
+  end if;
+
+  C.Store(Data.X.IncrActive, false);
+  Clip.Invalidate(Data.Clipboard);
+  PushClipboardEvent(Data, C.Load(Data.Clipboard.Generation));
+  discard StartTransfer(Data);
+end procedure;
+
+// Handle SelectionNotify for CLIPBOARD on Data, decoding direct payloads or starting INCR mode.
+public procedure OnSelectionNotify(Data: Storage.View; Target: uint32; Property: uint32);
+begin
+  const Connection: uint64 := C.Load(Data.Instance);
+  const Id: uint32 := cast C.Load(Data.Id) as uint32;
+  const ClipProp: uint32 := C.Load(Data.X.ClipProperty);
+
+  if C.Load(Data.Clipboard.StatusCode) <> 1 then
+    if (Property <> 0) and (Property = ClipProp) then
+      discard Properties.DeleteProperty(Connection, Id, ClipProp);
+    end if;
+
+    return;
+  end if;
+
+  const Gen: uint64 := C.Load(Data.Clipboard.ActiveGeneration);
+  if Property = 0 then
+    const StringAtom: uint32 := C.Load(Data.X.StringAtom);
+    if (Target = C.Load(Data.X.Utf8)) and (StringAtom <> 0) then
+      discard ConvertSelection(
+        Connection,
+        Id,
+        C.Load(Data.X.ClipboardAtom),
+        StringAtom,
+        ClipProp,
+        0
+      );
+      discard Properties.Flush(Connection);
+      return;
+    end if;
+
+    discard Clip.Fail(Data.Clipboard, Gen, Clip.Status.Unavailable);
+    PushClipboardEvent(Data, Gen);
+    return;
+  end if;
+
+  if Property <> ClipProp then
+    return;
+  end if;
+
+  const MaxBytes: int64 := if C.Load(Data.Clipboard.MaxBytes) > 0 then
+    C.Load(Data.Clipboard.MaxBytes)
+  else
+    Clip.DefaultMaxBytes
+  end if;
+  const MaxWords: uint32 := cast (MaxBytes div 4 + 16) as uint32;
+  const Found: option of cpointer of Properties.PropertyReply := Properties.Read(
+    Connection,
+    Properties.Get(Connection, 1, Id, ClipProp, 0, 0, MaxWords),
+    0
+  );
+  if Found is None then
+    discard Clip.Fail(Data.Clipboard, Gen, Clip.Status.Unavailable);
+    PushClipboardEvent(Data, Gen);
+    return;
+  end if;
+
+  const Reply: cpointer of Properties.PropertyReply := Found.Unwrap();
+  const Kind: uint32 := C.Load(Reply.Kind);
+  const IncrAtom: uint32 := C.Load(Data.X.IncrAtom);
+  if (IncrAtom <> 0) and (Kind = IncrAtom) then
+    Properties.Free(C.Erase(Reply));
+    C.Store(Data.X.IncrActive, true);
+    C.Store(Data.X.IncrGeneration, Gen);
+    return;
+  end if;
+
+  const ByteLen: int64 := cast Properties.ValueLength(Reply) as int64;
+  const Remaining: uint32 := C.Load(Reply.Remaining);
+  if (Remaining > 0) or (ByteLen > MaxBytes) then
+    Properties.Free(C.Erase(Reply));
+    discard Clip.Fail(Data.Clipboard, Gen, Clip.Status.TooLarge);
+    PushClipboardEvent(Data, Gen);
+    return;
+  end if;
+
+  if ByteLen <= 0 then
+    Properties.Free(C.Erase(Reply));
+    discard Clip.Complete(Data.Clipboard, Gen, '');
+    PushClipboardEvent(Data, Gen);
+    return;
+  end if;
+
+  const Bytes: cpointer of uint8 := C.Assume(Properties.ValuePtr(Reply));
+  const Appended: boolean := if (Kind = C.Load(Data.X.StringAtom)) and (Kind <> 0) then
+    AppendLatin1(Data, Gen, Bytes, ByteLen)
+  else
+    Clip.AppendChunk(Data.Clipboard, Gen, Bytes, ByteLen)
+  end if;
+  Properties.Free(C.Erase(Reply));
+  if Appended then
+    discard Clip.CompletePending(Data.Clipboard, Gen);
+  end if;
+
+  PushClipboardEvent(Data, Gen);
+end procedure;
+
+// Handle PropertyNotify for FPAS_CLIPBOARD during an active INCR transfer on Data.
+public procedure OnPropertyNotify(Data: Storage.View; Atom: uint32; State: uint8);
+begin
+  const ClipProp: uint32 := C.Load(Data.X.ClipProperty);
+  if not C.Load(Data.X.IncrActive) or (Atom <> ClipProp) or (State <> 0) then
+    return;
+  end if;
+
+  const Connection: uint64 := C.Load(Data.Instance);
+  const Id: uint32 := cast C.Load(Data.Id) as uint32;
+  const Gen: uint64 := C.Load(Data.X.IncrGeneration);
+  if (Gen <> C.Load(Data.Clipboard.Generation)) or (C.Load(Data.Clipboard.StatusCode) <> 1) then
+    C.Store(Data.X.IncrActive, false);
+    discard Properties.DeleteProperty(Connection, Id, ClipProp);
+    return;
+  end if;
+
+  const MaxBytes: int64 := if C.Load(Data.Clipboard.MaxBytes) > 0 then
+    C.Load(Data.Clipboard.MaxBytes)
+  else
+    Clip.DefaultMaxBytes
+  end if;
+  const MaxWords: uint32 := cast (MaxBytes div 4 + 16) as uint32;
+  const Found: option of cpointer of Properties.PropertyReply := Properties.Read(
+    Connection,
+    Properties.Get(Connection, 1, Id, ClipProp, 0, 0, MaxWords),
+    0
+  );
+  if Found is None then
+    C.Store(Data.X.IncrActive, false);
+    discard Clip.Fail(Data.Clipboard, Gen, Clip.Status.Unavailable);
+    PushClipboardEvent(Data, Gen);
+    return;
+  end if;
+
+  const Reply: cpointer of Properties.PropertyReply := Found.Unwrap();
+  const Kind: uint32 := C.Load(Reply.Kind);
+  const ByteLen: int64 := cast Properties.ValueLength(Reply) as int64;
+  const Remaining: uint32 := C.Load(Reply.Remaining);
+  if ByteLen <= 0 then
+    Properties.Free(C.Erase(Reply));
+    C.Store(Data.X.IncrActive, false);
+    discard Clip.CompletePending(Data.Clipboard, Gen);
+    PushClipboardEvent(Data, Gen);
+    return;
+  end if;
+
+  if (Remaining > 0) or (ByteLen > MaxBytes) then
+    Properties.Free(C.Erase(Reply));
+    C.Store(Data.X.IncrActive, false);
+    discard Clip.Fail(Data.Clipboard, Gen, Clip.Status.TooLarge);
+    PushClipboardEvent(Data, Gen);
+    return;
+  end if;
+
+  const Bytes: cpointer of uint8 := C.Assume(Properties.ValuePtr(Reply));
+  const Appended: boolean := if (Kind = C.Load(Data.X.StringAtom)) and (Kind <> 0) then
+    AppendLatin1(Data, Gen, Bytes, ByteLen)
+  else
+    Clip.AppendChunk(Data.Clipboard, Gen, Bytes, ByteLen)
+  end if;
+  Properties.Free(C.Erase(Reply));
+  if not Appended then
+    C.Store(Data.X.IncrActive, false);
+    PushClipboardEvent(Data, Gen);
+  end if;
+end procedure;
+
+// Respond to a SelectionRequest from another X11 client while Data owns CLIPBOARD.
+public procedure OnSelectionRequest(
+  Data: Storage.View;
+  TimeStamp: uint32;
+  Requestor: uint32;
+  Selection: uint32;
+  Target: uint32;
+  Property: uint32
+);
+begin
+  if Selection <> C.Load(Data.X.ClipboardAtom) then
+    return;
+  end if;
+
+  const Connection: uint64 := C.Load(Data.Instance);
+  var Response: SelectionNotifyPacket := SelectionNotifyPacket(
+    Kind := 31,
+    Time := TimeStamp,
+    Requestor := Requestor,
+    Selection := Selection,
+    Target := Target,
+    Property := 0
+  );
+  const DestProp: uint32 := if Property <> 0 then
+    Property
+  else
+    Target
+  end if;
+
+  if C.Load(Data.Clipboard.OwnerActive) and (DestProp <> 0) then
+    const TargetsAtom: uint32 := C.Load(Data.X.TargetsAtom);
+    const Utf8Atom: uint32 := C.Load(Data.X.Utf8);
+    const StringAtom: uint32 := C.Load(Data.X.StringAtom);
+    if (TargetsAtom <> 0) and (Target = TargetsAtom) then
+      using const Offered: C.Block of uint32 := C.Allocate(3);
+      Offered.Store(0, TargetsAtom);
+      Offered.Store(1, Utf8Atom);
+      Offered.Store(2, StringAtom);
+      discard Properties.ChangeUnchecked(
+        Connection,
+        0,
+        Requestor,
+        DestProp,
+        4,
+        32,
+        3,
+        Some(C.Erase(Offered.Address()))
+      );
+      Response.Property := DestProp;
+    elsif ((Utf8Atom <> 0) and (Target = Utf8Atom))
+      or ((StringAtom <> 0) and (Target = StringAtom))
+    then
+      const OwnedLen: int64 := C.Load(Data.Clipboard.OwnedLen);
+      const OwnedPtr: option of cpointer of uint8 := C.Load(Data.Clipboard.OwnedPtr);
+      const ValidPayload: boolean := (OwnedLen > 0) and (OwnedLen <= 4294967295)
+        and (OwnedPtr is Some(_));
+      const Payload: option of cpointer of C.Untyped := if ValidPayload then
+        Some(C.Erase(OwnedPtr.Unwrap()))
+      else
+        None
+      end if;
+      const Size: uint32 := if ValidPayload then
+        cast OwnedLen as uint32
+      else
+        cast 0 as uint32
+      end if;
+      discard Properties.ChangeUnchecked(
+        Connection,
+        0,
+        Requestor,
+        DestProp,
+        Target,
+        8,
+        Size,
+        Payload
+      );
+      Response.Property := DestProp;
+    end if;
+  end if;
+
+  discard SendSelectionNotify(Connection, 0, Requestor, 0, var Response);
+  discard Properties.Flush(Connection);
+end procedure;
+
+// Advance pending X11 clipboard transfers for Data outside frame callbacks.
+public function Poll(Data: Storage.View): option of Model.WindowError;
+begin
+  if C.Load(Data.X.IncrActive) and (C.Load(Data.Clipboard.StatusCode) <> 1) then
+    C.Store(Data.X.IncrActive, false);
+    const Connection: uint64 := C.Load(Data.Instance);
+    const Id: uint32 := cast C.Load(Data.Id) as uint32;
+    const ClipProp: uint32 := C.Load(Data.X.ClipProperty);
+    if (Connection <> 0) and (Id <> 0) and (ClipProp <> 0) then
+      discard Properties.DeleteProperty(Connection, Id, ClipProp);
+    end if;
+  end if;
+
+  return None;
+end function;
+
+// Request UTF-8 text from the current X11 CLIPBOARD owner and return the active generation.
+public function Request(Data: Storage.View): result of (uint64, Model.WindowError);
+begin
+  if C.Load(Data.X.ClipboardAtom) = 0 then
+    return Error(Model.WindowError.Unsupported);
+  end if;
+
+  if C.Load(Data.Clipboard.OwnerActive) then
+    return Ok(C.Load(Data.Clipboard.Generation));
+  end if;
+
+  const StatusCode: int32 := C.Load(Data.Clipboard.StatusCode);
+  if StatusCode = 1 then
+    return Ok(C.Load(Data.Clipboard.ActiveGeneration));
+  end if;
+
+  if StatusCode = 2 then
+    return Ok(C.Load(Data.Clipboard.Generation));
+  end if;
+
+  return Ok(StartTransfer(Data));
+end function;
+
+// Take X11 CLIPBOARD ownership and serve UTF-8 Text for Data.
+public function SetText(Data: Storage.View; Text: string): result of (boolean, Model.WindowError);
+begin
+  const Selection: uint32 := C.Load(Data.X.ClipboardAtom);
+  if Selection = 0 then
+    return Error(Model.WindowError.Unsupported);
+  end if;
+
+  const Connection: uint64 := C.Load(Data.Instance);
+  const Id: uint32 := cast C.Load(Data.Id) as uint32;
+  C.Store(Data.X.IncrActive, false);
+  Clip.SetOwned(Data.Clipboard, Text);
+
+  const Status: int64 := Properties.Status(
+    Connection,
+    SetSelectionOwner(Connection, Id, Selection, 0)
+  );
+  if Status <> 0 then
+    Clip.Invalidate(Data.Clipboard);
+    return Error(Model.WindowError.Native('xcb_set_selection_owner', Status));
+  end if;
+
+  const Found: option of cpointer of OwnerReply := GetSelectionOwnerReply(
+    Connection,
+    GetSelectionOwner(Connection, Selection),
+    0
+  );
+  var Confirmed: boolean := false;
+  if Found is Some(_) then
+    const Reply: cpointer of OwnerReply := Found.Unwrap();
+    Confirmed := C.Load(Reply.Owner) = Id;
+    Properties.Free(C.Erase(Reply));
+  end if;
+
+  if not Confirmed then
+    Clip.Invalidate(Data.Clipboard);
+    return Error(Model.WindowError.Native('xcb_set_selection_owner', 0));
+  end if;
+
+  PushClipboardEvent(Data, C.Load(Data.Clipboard.Generation));
+  return Ok(true);
+end function;
+
+#endif
+
+end unit;
+

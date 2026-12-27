@@ -1,0 +1,1071 @@
+// [Documentation](../../../../docs/pascal/std/ui/gui/host.md#verification)
+
+unit Session.Lifecycle;
+
+uses Std.Execution.Mailboxes as Mailboxes;
+uses Std.Execution.Threads as Threads;
+uses Std.Interop.C as C;
+uses Std.Math as Math;
+uses Std.Test.Assert as Assert;
+uses Std.Text.Format as Format;
+uses Std.Ui.Gui.Events as Events;
+uses Std.Ui.Gui.Feedback as Feedback;
+uses Std.Ui.Gui.Host.Core as Core;
+uses Std.Ui.Gui.Host.Platform as Platform;
+uses Std.Ui.Gui.Host.Router as Router;
+uses Std.Ui.Gui.Host.Session as GuiSession;
+uses Std.Ui.Gui.Layout as Layout;
+uses Std.Ui.Gui.Navigation as Nav;
+uses Std.Ui.Gui.Views as Views;
+uses Std.Ui.Mvu as Mvu;
+uses Std.Ui.Mvu.Runner as Runner;
+uses Std.Ui.Window as Window;
+
+type NoHost = enum
+  NoneReq;
+end enum;
+
+type ScopeError = error
+  Failed(Detail: string) = 'Lifecycle thread scope failed';
+end error;
+
+type LifeMsg = enum
+  Increment;
+  CloseAttempt;
+  CloseImmediate;
+  FastTick;
+  SlowTick;
+  EnableTimers(Active: boolean);
+  EditChanged(Value: string);
+  StartWorker(Work: function(): LifeMsg);
+  WorkerDone(Payload: string);
+end enum;
+
+type LifeModel = record
+  public Count: int64 := 0;
+  public ConfirmOpen: boolean := false;
+  public Rejections: int64 := 0;
+  public FastTicks: int64 := 0;
+  public SlowTicks: int64 := 0;
+  public TimersEnabled: boolean := false;
+  public Animating: boolean := false;
+  public TextValue: string := '';
+  public WorkerResult: string := '';
+end record;
+
+@C.Layout
+type TexStatsBox = record
+  public NextId: uint64;
+  public Creates: int64;
+  public Updates: int64;
+  public Destroys: int64;
+end record;
+
+@C.Layout
+type PresentCountBox = record
+  public Presents: int64;
+  public Retries: int64;
+end record;
+
+type WorkerGuard = record
+  public Counter: cpointer of int64;
+
+  release procedure Release(Self: WorkerGuard);
+  begin
+    C.Store(Self.Counter, C.Load(Self.Counter) + 1);
+  end procedure;
+end record;
+
+procedure IgnoreHost(Model: LifeModel; Request: Mvu.HostRequest of NoHost);
+begin
+  discard Model;
+  discard Request;
+end procedure;
+
+procedure IgnoreLayout(Frame: Events.Completed);
+begin
+  discard Frame;
+end procedure;
+
+function FindLaidOut(Completed: Events.Completed; Name: string): option of Events.LaidOut;
+begin
+  for Item: Events.LaidOut in Completed.Controls do
+    if Item.Name = Name then
+      return Some(Item);
+    end if;
+  end for;
+
+  return None;
+end function;
+
+function EditChange(Value: string): LifeMsg;
+begin
+  return LifeMsg.EditChanged(Value);
+end function;
+
+function LifeUpdate(Model: LifeModel; Msg: LifeMsg): Mvu.Transition of (LifeModel, LifeMsg, NoHost);
+begin
+  return case Msg of
+    when LifeMsg.Increment: Mvu.Transition(
+      Model := Model with
+        Count := Model.Count + 1;
+      end with
+    );
+    when LifeMsg.CloseAttempt: if not Model.ConfirmOpen then
+        Mvu.Transition(
+          Model := Model with
+            ConfirmOpen := true;
+            Rejections := Model.Rejections + 1;
+          end with
+        )
+      else
+        Mvu.Transition(
+          Model := Model,
+          Commands := [Mvu.Command.Host(Mvu.HostRequest.Control(Mvu.HostAction.Close))]
+        )
+      end if;
+    when LifeMsg.CloseImmediate: Mvu.Transition(
+      Model := Model,
+      Commands := [Mvu.Command.Host(Mvu.HostRequest.Control(Mvu.HostAction.Close))]
+    );
+    when LifeMsg.FastTick: Mvu.Transition(
+      Model := Model with
+        FastTicks := Model.FastTicks + 1;
+      end with
+    );
+    when LifeMsg.SlowTick: Mvu.Transition(
+      Model := Model with
+        SlowTicks := Model.SlowTicks + 1;
+      end with
+    );
+    when LifeMsg.EnableTimers(const Active: boolean): Mvu.Transition(
+      Model := Model with
+        TimersEnabled := Active;
+      end with
+    );
+    when LifeMsg.EditChanged(const Value: string): Mvu.Transition(
+      Model := Model with
+        TextValue := Value;
+      end with
+    );
+    when LifeMsg.StartWorker(const Work: function(): LifeMsg): Mvu.Transition(
+      Model := Model,
+      Commands := [Mvu.Command.Start('worker', Work)]
+    );
+    when LifeMsg.WorkerDone(const Payload: string): Mvu.Transition(
+      Model := Model with
+        WorkerResult := Payload;
+      end with
+    );
+  end case;
+end function;
+
+function BasicSubscribe(Model: LifeModel): Events.Subscriptions of LifeMsg;
+begin
+  var Timers: array of Events.Timer of LifeMsg := [];
+  if Model.TimersEnabled then
+    Timers := [
+      Events.Timer(Id := 'slow', IntervalMs := cast 200 as uint64, Tick := LifeMsg.SlowTick),
+      Events.Timer(Id := 'fast', IntervalMs := cast 50 as uint64, Tick := LifeMsg.FastTick)
+    ];
+  end if;
+
+  return Events.Subscriptions(OnLayout := Some(IgnoreLayout), Timers := Timers);
+end function;
+
+function CloseSubscribe(Model: LifeModel): Events.Subscriptions of LifeMsg;
+begin
+  discard Model;
+  return Events.Subscriptions(
+    OnLayout := Some(IgnoreLayout),
+    CloseRequested := Some(LifeMsg.CloseAttempt)
+  );
+end function;
+
+function IdleView(Model: LifeModel): Views.View of LifeMsg;
+begin
+  return Views.View.Column([Views.View.Text('Worker: ' + Model.WorkerResult)]);
+end function;
+
+function EditorView(Model: LifeModel): Views.View of LifeMsg;
+begin
+  return Views.View.Column([Views.View.TextInput('edit', Model.TextValue, EditChange)]);
+end function;
+
+function TooltipView(Model: LifeModel): Views.View of LifeMsg;
+begin
+  discard Model;
+  return Views.View.Column(
+    [
+      Views.View.StyledButton(
+        'tipbtn',
+        'Hover Me',
+        Nav.ButtonStyle(Tooltip := 'Helpful tip'),
+        LifeMsg.Increment
+      )
+    ]
+  );
+end function;
+
+function CounterView(Model: LifeModel): Views.View of LifeMsg;
+begin
+  const Label: string := 'Count: ' + Format.Int64(Model.Count, Format.Radix.Decimal);
+  return Views.View.Column(
+    [
+      Views.View.Button('inc', Label, LifeMsg.Increment, true),
+      Views.View.Gap(8.0),
+      Views.View.Text('Value=' + Format.Int64(Model.Count, Format.Radix.Decimal))
+    ]
+  );
+end function;
+
+function CloseConfirmView(Model: LifeModel): Views.View of LifeMsg;
+begin
+  const Header: string := if Model.ConfirmOpen then
+    'Confirm close?'
+  else
+    'Ready'
+  end if;
+  return Views.View.Column(
+    [
+      Views.View.TitleBar(
+        'tb',
+        [Views.View.Text(Header)],
+        Nav.TitleBarStyle(Title := 'Close Confirm Test', WindowButtons := true)
+      ),
+      Views.View.Gap(12.0),
+      Views.View.Button('close_now', 'Close Now', LifeMsg.CloseImmediate, true)
+    ]
+  );
+end function;
+
+function LiveResizeView(Model: LifeModel): Views.View of LifeMsg;
+begin
+  discard Model;
+  return Views.View.Column(
+    [
+      Views.View.Responsive(
+        600.0,
+        Views.View.Button('narrow', 'Narrow', LifeMsg.Increment, true),
+        Views.View.Button('wide', 'Wide', LifeMsg.Increment, true)
+      ),
+      Views.View.Gap(8.0),
+      Views.View.TextInput('note', 'keep', EditChange)
+    ]
+  );
+end function;
+
+function SpinnerView(Model: LifeModel): Views.View of LifeMsg;
+begin
+  return Views.View.Column(
+    [
+      Views.View.Spinner(24.0, Feedback.SpinnerStyle.Arc, Layout.Color.Default),
+      Views.View.Gap(8.0),
+      Views.View.Text('Worker: ' + Model.WorkerResult)
+    ]
+  );
+end function;
+
+function OnTexCreate(
+  User: cpointer of C.Untyped;
+  Width: int32;
+  Height: int32;
+  TexFormat: Core.TextureFormat;
+  Pixels: option of cpointer of C.Untyped
+): uint64;
+begin
+  discard Width;
+  discard Height;
+  discard TexFormat;
+  discard Pixels;
+  const Box: cpointer of TexStatsBox := C.Assume(User);
+  const Id: uint64 := C.Load(Box.NextId);
+  C.Store(Box.NextId, Id + cast 1 as uint64);
+  C.Store(Box.Creates, C.Load(Box.Creates) + 1);
+  return Id;
+end function;
+
+procedure OnTexUpdate(
+  User: cpointer of C.Untyped;
+  Texture: uint64;
+  X: int32;
+  Y: int32;
+  Width: int32;
+  Height: int32;
+  Pixels: option of cpointer of C.Untyped;
+  Stride: int32
+);
+begin
+  discard Texture;
+  discard X;
+  discard Y;
+  discard Width;
+  discard Height;
+  discard Pixels;
+  discard Stride;
+  const Box: cpointer of TexStatsBox := C.Assume(User);
+  C.Store(Box.Updates, C.Load(Box.Updates) + 1);
+end procedure;
+
+procedure OnTexDestroy(User: cpointer of C.Untyped; Texture: uint64);
+begin
+  discard Texture;
+  const Box: cpointer of TexStatsBox := C.Assume(User);
+  C.Store(Box.Destroys, C.Load(Box.Destroys) + 1);
+end procedure;
+
+function MakeCountingPresenter(
+  PBox: cpointer of PresentCountBox;
+  TBox: option of cpointer of TexStatsBox
+): GuiSession.Presenter;
+  function PresentFn(
+    DrawData: option of cpointer of Core.DrawData;
+    FrameNumber: int64;
+    Revision: uint64;
+    Scale: float32;
+    WidthPx: int32;
+    HeightPx: int32
+  ): GuiSession.PresentOutcome;
+  begin
+    discard DrawData;
+    discard FrameNumber;
+    discard Revision;
+    discard Scale;
+    discard WidthPx;
+    discard HeightPx;
+    C.Store(PBox.Presents, C.Load(PBox.Presents) + 1);
+    return GuiSession.PresentOutcome.Presented(None);
+  end function;
+
+  function RetryFn(FrameNumber: int64; Revision: uint64): GuiSession.PresentOutcome;
+  begin
+    discard FrameNumber;
+    discard Revision;
+    C.Store(PBox.Retries, C.Load(PBox.Retries) + 1);
+    return GuiSession.PresentOutcome.Presented(None);
+  end function;
+
+begin
+  const Iface: option of Core.RendererIface := case TBox of
+    when Some(const Ptr: cpointer of TexStatsBox): Some(
+      Core.RendererIface(
+        User := Some(C.Erase(Ptr)),
+        TextureCreate := Some(C.Callback(OnTexCreate)),
+        TextureUpdate := Some(C.Callback(OnTexUpdate)),
+        TextureDestroy := Some(C.Callback(OnTexDestroy))
+      )
+    );
+    when None: None;
+  end case;
+  return GuiSession.Presenter(
+    Backend := 'counting-headless',
+    Renderer := Events.Renderer.Software,
+    RefreshHz := 60,
+    BlockingPresent := false,
+    Present := PresentFn,
+    Retry := RetryFn,
+    RendererIface := Iface
+  );
+end function;
+
+// Test 3: Idle window (ComputeDeadline = None), focused editor caret blink timer with Ceiling
+// rounding, tooltip hover timer, simultaneous MVU timers + CUI wakeup, and worker reply right
+// before wait delivered promptly through Mvu.Runner + StepWithRunner.
+public function RunIdleTimersTooltipAndWorkerReply(): boolean;
+ensures (Passed: boolean): Passed;
+  function RunWorkerReply(Within: Threads.Scope): result of (boolean, ScopeError);
+  begin
+    const WakeBox: Mailboxes.Mailbox of boolean := Mailboxes.Open(8);
+    const GateBox: Mailboxes.Mailbox of boolean := Mailboxes.Open(4);
+    const WakeFn: procedure() := procedure() begin
+      discard Mailboxes.Offer(WakeBox, true);
+    end procedure;
+    const WorkerBody: function(): LifeMsg := function(): LifeMsg begin
+      discard Mailboxes.Receive(GateBox, 5000);
+      return LifeMsg.WorkerDone('payload-42');
+    end function;
+    const Settings: GuiSession.Config := GuiSession.Config(
+      Title := 'WorkerIdle',
+      Width := 800,
+      Height := 600,
+      Scale := 1.0,
+      ReducedMotion := true,
+      ContentPadding := None
+    );
+    var Eng: GuiSession.Engine of (LifeModel, LifeMsg, NoHost) := GuiSession.Open(
+      LifeModel(),
+      LifeUpdate,
+      IdleView,
+      IgnoreHost,
+      BasicSubscribe,
+      Settings,
+      GuiSession.RecordingPresenter()
+    ).Unwrap();
+    var Work: Runner.Runner of LifeMsg := Runner.Open(
+      Threads.TaskScope(Within), 16, Some(WakeFn)
+    );
+
+    // Step 1-2: settle CUI's initial 2 settle_frames, then verify idle window returns None.
+    var NowMs: uint64 := 1000;
+    const S1: GuiSession.FrameStep := GuiSession.StepWithRunner(
+      var Eng, var Work, NowMs, None
+    ).Unwrap();
+    Assert.IsTrue(S1.RanFrame and S1.Presented);
+    NowMs := NowMs + 16;
+    discard GuiSession.StepWithRunner(var Eng, var Work, NowMs, None).Unwrap();
+    Assert.IsFalse(Core.NeedsRedraw(Eng.Ui));
+    Assert.IsTrue(Core.NextWakeup(Eng.Ui) < 0.0);
+    Assert.IsTrue(GuiSession.ComputeDeadline(Eng, NowMs) is None);
+
+    // Fractional positive CUI wakeup rounds up via Ceiling (0.2 ms -> +1 ms, never 0).
+    Core.RequestWakeup(Eng.Ui, 0.0002);
+    Assert.Equal(Some(NowMs + cast 1 as uint64), GuiSession.ComputeDeadline(Eng, NowMs));
+
+    // Simultaneous MVU timers (200 ms + 50 ms) + CUI wakeup: earliest deadline always wins.
+    Mvu.Dispatch(var Eng.Mvu, LifeMsg.EnableTimers(true));
+    Eng.ModelDirty := true;
+    NowMs := 2000;
+    discard GuiSession.StepWithRunner(var Eng, var Work, NowMs, None).Unwrap();
+    Core.RequestWakeup(Eng.Ui, 0.120);
+    Assert.Equal(Some(cast 2050 as uint64), GuiSession.ComputeDeadline(Eng, NowMs));
+
+    // 0.03125f (exact in IEEE-754 float32 = 31.25 ms) rounds up via Ceiling to 32 ms, beating 50 ms.
+    Core.RequestWakeup(Eng.Ui, 0.03125);
+    Assert.Equal(Some(cast 2032 as uint64), GuiSession.ComputeDeadline(Eng, NowMs));
+
+    // Advance to 2050 ms: 50 ms fast timer fires, 200 ms slow timer has not fired yet.
+    NowMs := 2050;
+    discard GuiSession.StepWithRunner(var Eng, var Work, NowMs, None).Unwrap();
+    Assert.Equal(1, Mvu.Model(Eng.Mvu).FastTicks);
+    Assert.Equal(0, Mvu.Model(Eng.Mvu).SlowTicks);
+
+    // Advance to 2200 ms: 200 ms slow timer also fires.
+    NowMs := 2200;
+    discard GuiSession.StepWithRunner(var Eng, var Work, NowMs, None).Unwrap();
+    Assert.IsTrue(Mvu.Model(Eng.Mvu).FastTicks >= 2);
+    Assert.Equal(1, Mvu.Model(Eng.Mvu).SlowTicks);
+
+    // Disable timers and return to indefinite idle wait.
+    Mvu.Dispatch(var Eng.Mvu, LifeMsg.EnableTimers(false));
+    Eng.ModelDirty := true;
+    NowMs := 2250;
+    discard GuiSession.StepWithRunner(var Eng, var Work, NowMs, None).Unwrap();
+    Assert.IsTrue(GuiSession.ComputeDeadline(Eng, NowMs) is None);
+
+    // Start background worker and release it right before the owner would wait.
+    Mvu.Dispatch(var Eng.Mvu, LifeMsg.StartWorker(WorkerBody));
+    NowMs := 2266;
+    discard GuiSession.StepWithRunner(var Eng, var Work, NowMs, None).Unwrap();
+    Assert.IsTrue(Runner.HasWork(Work));
+
+    // Release worker gate immediately before wait; WakeFn signals WakeBox promptly.
+    discard Mailboxes.Send(GateBox, true);
+    case Mailboxes.Receive(WakeBox, 5000) of
+      when Mailboxes.Delivery.Received(const Woke: boolean):
+        Assert.IsTrue(Woke);
+      when Mailboxes.Delivery.TimedOut, Mailboxes.Delivery.Closed:
+        Assert.Fail('Expected prompt worker wake signal before wait timeout.');
+    end case;
+
+    // Next StepWithRunner delivers the worker reply immediately into the committed model.
+    NowMs := 2267;
+    const AfterReply: GuiSession.FrameStep := GuiSession.StepWithRunner(
+      var Eng, var Work, NowMs, None
+    ).Unwrap();
+    Assert.IsTrue(AfterReply.RanFrame and AfterReply.Presented);
+    Assert.Equal('payload-42', Mvu.Model(Eng.Mvu).WorkerResult);
+    Assert.IsFalse(Runner.HasWork(Work));
+    Assert.IsTrue(GuiSession.ComputeDeadline(Eng, NowMs) is None);
+
+    Runner.Close(var Work, var Eng.Mvu);
+    GuiSession.Close(var Eng);
+    Mailboxes.Close(GateBox);
+    Mailboxes.Close(WakeBox);
+    return Ok(true);
+  end function;
+
+begin
+  // Part A: Caret blink timer on a focused text editor with ReducedMotion = false.
+  const CaretSettings: GuiSession.Config := GuiSession.Config(
+    Title := 'CaretTimer',
+    Width := 800,
+    Height := 600,
+    Scale := 1.0,
+    ReducedMotion := false,
+    ContentPadding := None
+  );
+  var CaretEng: GuiSession.Engine of (LifeModel, LifeMsg, NoHost) := GuiSession.Open(
+    LifeModel(),
+    LifeUpdate,
+    EditorView,
+    IgnoreHost,
+    BasicSubscribe,
+    CaretSettings,
+    GuiSession.RecordingPresenter()
+  ).Unwrap();
+
+  var NowMs: uint64 := 1000;
+  discard GuiSession.Step(var CaretEng, NowMs, None).Unwrap();
+  const EditCtrl: Events.LaidOut := FindLaidOut(CaretEng.LastCompleted.Unwrap(), 'edit').Unwrap();
+  const Ex: float32 := EditCtrl.X + EditCtrl.Width * 0.5;
+  const Ey: float32 := EditCtrl.Y + EditCtrl.Height * 0.5;
+  const Rev: uint64 := CaretEng.Surface.Revision;
+  Router.Enqueue(var CaretEng.Router, Router.Input.PointerMove(Ex, Ey, Rev));
+  Router.Enqueue(
+    var CaretEng.Router, Router.Input.PointerButton(Core.MouseButton.Left, true, Ex, Ey, Rev, 1)
+  );
+  Router.Enqueue(
+    var CaretEng.Router, Router.Input.PointerButton(Core.MouseButton.Left, false, Ex, Ey, Rev, 2)
+  );
+  NowMs := NowMs + 16;
+  discard GuiSession.Step(var CaretEng, NowMs, None).Unwrap();
+
+  // Settle any focus ring fade frames until only the caret-blink wakeup timer drives deadlines.
+  var SawCaretWakeup: boolean := false;
+  for Tick: int64 := 1 to 20 do
+    NowMs := NowMs + 16;
+    discard GuiSession.Step(var CaretEng, NowMs, None).Unwrap();
+    const WakeSec: float32 := Core.NextWakeup(CaretEng.Ui);
+    if (not Core.NeedsRedraw(CaretEng.Ui)) and (WakeSec > 0.0) then
+      const ExpectedDelay: uint64 := cast (cast Math.Ceiling(
+        (cast WakeSec as float64) * 1000.0
+      ) as int64) as uint64;
+      Assert.IsTrue(ExpectedDelay > 0);
+      Assert.Equal(Some(NowMs + ExpectedDelay), GuiSession.ComputeDeadline(CaretEng, NowMs));
+      SawCaretWakeup := true;
+      break;
+    end if;
+  end for;
+
+  Assert.IsTrue(Core.FocusedId(CaretEng.Ui) <> 0);
+  Assert.IsTrue(SawCaretWakeup);
+  GuiSession.Close(var CaretEng);
+
+  // Part B: Tooltip hover timer schedules a positive finite CUI wakeup deadline.
+  const TipSettings: GuiSession.Config := GuiSession.Config(
+    Title := 'TooltipTimer',
+    Width := 800,
+    Height := 600,
+    Scale := 1.0,
+    ReducedMotion := true,
+    ContentPadding := None
+  );
+  var TipEng: GuiSession.Engine of (LifeModel, LifeMsg, NoHost) := GuiSession.Open(
+    LifeModel(),
+    LifeUpdate,
+    TooltipView,
+    IgnoreHost,
+    BasicSubscribe,
+    TipSettings,
+    GuiSession.RecordingPresenter()
+  ).Unwrap();
+
+  NowMs := 1000;
+  discard GuiSession.Step(var TipEng, NowMs, None).Unwrap();
+  NowMs := NowMs + 16;
+  discard GuiSession.Step(var TipEng, NowMs, None).Unwrap();
+  Assert.IsTrue(GuiSession.ComputeDeadline(TipEng, NowMs) is None);
+  const TipCtrl: Events.LaidOut := FindLaidOut(TipEng.LastCompleted.Unwrap(), 'tipbtn').Unwrap();
+  const Tx: float32 := TipCtrl.X + TipCtrl.Width * 0.5;
+  const Ty: float32 := TipCtrl.Y + TipCtrl.Height * 0.5;
+  const TipRev: uint64 := TipEng.Surface.Revision;
+  Router.Enqueue(var TipEng.Router, Router.Input.PointerMove(Tx, Ty, TipRev));
+  NowMs := NowMs + 16;
+  discard GuiSession.Step(var TipEng, NowMs, None).Unwrap();
+
+  // Settle any hover transition frame so only the tooltip wakeup timer drives ComputeDeadline.
+  var SawTooltipWakeup: boolean := false;
+  var TipDelayMs: uint64 := 0;
+  for Tick: int64 := 1 to 10 do
+    const TipWakeSec: float32 := Core.NextWakeup(TipEng.Ui);
+    if (not Core.NeedsRedraw(TipEng.Ui)) and (TipWakeSec > 0.0) then
+      TipDelayMs := cast (cast Math.Ceiling(
+        (cast TipWakeSec as float64) * 1000.0
+      ) as int64) as uint64;
+      Assert.IsTrue(TipDelayMs > 0);
+      Assert.Equal(Some(NowMs + TipDelayMs), GuiSession.ComputeDeadline(TipEng, NowMs));
+      SawTooltipWakeup := true;
+      break;
+    end if;
+
+    NowMs := NowMs + 16;
+    discard GuiSession.Step(var TipEng, NowMs, None).Unwrap();
+  end for;
+
+  Assert.IsTrue(SawTooltipWakeup);
+
+  // Advance past the tooltip delay and step to verify tooltip reveals cleanly without errors.
+  NowMs := NowMs + TipDelayMs + cast 50 as uint64;
+  const TipAfter: GuiSession.FrameStep := GuiSession.Step(var TipEng, NowMs, None).Unwrap();
+  Assert.IsTrue(TipAfter.RanFrame and TipAfter.Presented);
+  GuiSession.Close(var TipEng);
+
+  // Part C: Idle window, fractional wakeup Ceiling, simultaneous timers, and real worker reply.
+  return Threads.Run(RunWorkerReply, 2).Unwrap();
+end function;
+
+// Test 4: Clicking a button that changes the MVU model schedules the next frame immediately
+// without further input and renders the updated label on that follow-up frame.
+public function RunButtonChangesModelWithoutFurtherInput(): boolean;
+ensures (Passed: boolean): Passed;
+begin
+  const Settings: GuiSession.Config := GuiSession.Config(
+    Title := 'ModelDirtyRedraw',
+    Width := 800,
+    Height := 600,
+    Scale := 1.0,
+    ReducedMotion := true,
+    ContentPadding := None
+  );
+  var Eng: GuiSession.Engine of (LifeModel, LifeMsg, NoHost) := GuiSession.Open(
+    LifeModel(Count := 0),
+    LifeUpdate,
+    CounterView,
+    IgnoreHost,
+    BasicSubscribe,
+    Settings,
+    GuiSession.RecordingPresenter()
+  ).Unwrap();
+
+  // Frame 1: initial layout showing Count: 0.
+  var NowMs: uint64 := 1000;
+  const F1: GuiSession.FrameStep := GuiSession.Step(var Eng, NowMs, None).Unwrap();
+  Assert.IsTrue(F1.RanFrame and F1.Presented);
+  const HashBefore: uint32 := Core.GeometryHash(Eng.Ui);
+  const Btn: Events.LaidOut := FindLaidOut(Eng.LastCompleted.Unwrap(), 'inc').Unwrap();
+  const Bx: float32 := Btn.X + Btn.Width * 0.5;
+  const By: float32 := Btn.Y + Btn.Height * 0.5;
+  const Rev: uint64 := Eng.Surface.Revision;
+
+  // Frame 2: click button; model updates to Count = 1 and NeedsRedraw demands an immediate frame.
+  Router.Enqueue(var Eng.Router, Router.Input.PointerMove(Bx, By, Rev));
+  Router.Enqueue(
+    var Eng.Router,
+    Router.Input.PointerButton(Core.MouseButton.Left, true, Bx, By, Rev, 1)
+  );
+  Router.Enqueue(
+    var Eng.Router,
+    Router.Input.PointerButton(Core.MouseButton.Left, false, Bx, By, Rev, 2)
+  );
+  NowMs := 1016;
+  const F2: GuiSession.FrameStep := GuiSession.Step(var Eng, NowMs, None).Unwrap();
+  Assert.Equal(1, F2.WidgetMessages);
+  Assert.Equal(1, Mvu.Model(Eng.Mvu).Count);
+  Assert.IsTrue(Eng.NeedsRedraw);
+  Assert.Equal(Some(NowMs), F2.NextDeadline);
+  Assert.Equal(Some(NowMs), GuiSession.ComputeDeadline(Eng, NowMs));
+
+  // Frame 3: NO further input queued; follow-up Step renders the updated label immediately.
+  Assert.Equal(0, Eng.Router.Queue.Length());
+  const F3: GuiSession.FrameStep := GuiSession.Step(var Eng, NowMs, None).Unwrap();
+  Assert.IsTrue(F3.RanFrame and F3.Presented);
+  Assert.Equal(0, F3.WidgetMessages);
+  Assert.IsFalse(Eng.NeedsRedraw);
+  Assert.IsTrue(Core.GeometryHash(Eng.Ui) <> HashBefore);
+  Assert.IsTrue(GuiSession.ComputeDeadline(Eng, NowMs) is None);
+
+  GuiSession.Close(var Eng);
+  return true;
+end function;
+
+// Test 5: Custom title-bar close button records WindowButton.Close without releasing context,
+// first CloseRequested rejects close (opens confirmation), second accepts and closes cleanly.
+public function RunCustomCloseConfirmation(): boolean;
+ensures (Passed: boolean): Passed;
+begin
+  const Settings: GuiSession.Config := GuiSession.Config(
+    Title := 'CloseConfirm',
+    Width := 800,
+    Height := 600,
+    Scale := 1.0,
+    CustomTitleBar := true,
+    ReducedMotion := true,
+    ContentPadding := None
+  );
+  var Eng: GuiSession.Engine of (LifeModel, LifeMsg, NoHost) := GuiSession.Open(
+    LifeModel(),
+    LifeUpdate,
+    CloseConfirmView,
+    IgnoreHost,
+    CloseSubscribe,
+    Settings,
+    GuiSession.RecordingPresenter()
+  ).Unwrap();
+
+  // Frame 1: establish custom title-bar geometry.
+  var NowMs: uint64 := 1000;
+  const F1: GuiSession.FrameStep := GuiSession.Step(var Eng, NowMs, None).Unwrap();
+  Assert.IsTrue(F1.RanFrame and F1.Presented);
+  Assert.IsTrue(Eng.Router.Displayed.HasCaption);
+  Assert.IsTrue(Eng.Router.Displayed.Caption.Count >= 1);
+  Assert.IsTrue(C.Load(Eng.Bridge.Box.WindowFrameCount) > 0);
+
+  const Bar: Core.Rect := Eng.Router.Displayed.Caption.Bars[0];
+  const CloseX: float32 := Bar.X + Bar.Width - 23.0;
+  const CloseY: float32 := Bar.Y + Bar.Height * 0.5;
+  const Rev: uint64 := Eng.Surface.Revision;
+
+  // First click on custom title-bar close button: callback records WindowButton.Close without
+  // closing or destroying the context.
+  Router.Enqueue(var Eng.Router, Router.Input.PointerMove(CloseX, CloseY, Rev));
+  Router.Enqueue(
+    var Eng.Router,
+    Router.Input.PointerButton(Core.MouseButton.Left, true, CloseX, CloseY, Rev, 1)
+  );
+  Router.Enqueue(
+    var Eng.Router,
+    Router.Input.PointerButton(Core.MouseButton.Left, false, CloseX, CloseY, Rev, 2)
+  );
+  NowMs := NowMs + 16;
+  const F2: GuiSession.FrameStep := GuiSession.Step(var Eng, NowMs, None).Unwrap();
+  Assert.Equal(Some(Core.WindowButton.Close), F2.Commands.WindowButton);
+  Assert.Equal(1, C.Load(Eng.Bridge.Box.WindowButtonCount));
+  Assert.IsFalse(Eng.Closed);
+  Assert.IsFalse(Eng.Disposed);
+  Assert.IsTrue(Eng.Mvu.Open);
+  Assert.IsTrue(Eng.ClosingRequested);
+
+  // Next step runs CloseRequested: first request rejects close and opens confirmation state.
+  NowMs := NowMs + 16;
+  const F3: GuiSession.FrameStep := GuiSession.Step(var Eng, NowMs, None).Unwrap();
+  Assert.IsTrue(F3.RanFrame and F3.Presented);
+  Assert.IsTrue(Mvu.Model(Eng.Mvu).ConfirmOpen);
+  Assert.Equal(1, Mvu.Model(Eng.Mvu).Rejections);
+  Assert.IsFalse(Eng.Closed);
+  Assert.IsTrue(Eng.Mvu.Open);
+
+  // Second click on custom title-bar close button.
+  Router.Enqueue(var Eng.Router, Router.Input.PointerMove(CloseX, CloseY, Rev));
+  Router.Enqueue(
+    var Eng.Router,
+    Router.Input.PointerButton(Core.MouseButton.Left, true, CloseX, CloseY, Rev, 3)
+  );
+  Router.Enqueue(
+    var Eng.Router,
+    Router.Input.PointerButton(Core.MouseButton.Left, false, CloseX, CloseY, Rev, 4)
+  );
+  NowMs := NowMs + 16;
+  const F4: GuiSession.FrameStep := GuiSession.Step(var Eng, NowMs, None).Unwrap();
+  Assert.Equal(Some(Core.WindowButton.Close), F4.Commands.WindowButton);
+  Assert.Equal(2, C.Load(Eng.Bridge.Box.WindowButtonCount));
+  Assert.IsTrue(Eng.ClosingRequested);
+  Assert.IsFalse(Eng.Closed);
+
+  // Next step runs CloseRequested again: confirmation accepted, session closes before opening frame.
+  NowMs := NowMs + 16;
+  const F5: GuiSession.FrameStep := GuiSession.Step(var Eng, NowMs, None).Unwrap();
+  Assert.IsFalse(F5.RanFrame);
+  Assert.IsTrue(Eng.Closed);
+  Assert.IsFalse(Eng.Mvu.Open);
+  const Remaining: Platform.PendingCommands := Platform.TakeCommands(Eng.Bridge);
+  Assert.IsTrue(Remaining.Cursor is None);
+  Assert.IsTrue(Remaining.CaretRect is None);
+  Assert.IsTrue(Remaining.ClipboardText is None);
+  Assert.IsTrue(Remaining.WindowButton is None);
+  GuiSession.Close(var Eng);
+
+  // Also verify Step 7 discards recorded post-frame platform commands when an action closes MVU.
+  var Eng2: GuiSession.Engine of (LifeModel, LifeMsg, NoHost) := GuiSession.Open(
+    LifeModel(),
+    LifeUpdate,
+    CloseConfirmView,
+    IgnoreHost,
+    CloseSubscribe,
+    Settings,
+    GuiSession.RecordingPresenter()
+  ).Unwrap();
+  NowMs := 2000;
+  discard GuiSession.Step(var Eng2, NowMs, None).Unwrap();
+  const CloseBtn: Events.LaidOut := FindLaidOut(Eng2.LastCompleted.Unwrap(), 'close_now').Unwrap();
+  const Cx: float32 := CloseBtn.X + CloseBtn.Width * 0.5;
+  const Cy: float32 := CloseBtn.Y + CloseBtn.Height * 0.5;
+  const Rev2: uint64 := Eng2.Surface.Revision;
+  Router.Enqueue(var Eng2.Router, Router.Input.PointerMove(Cx, Cy, Rev2));
+  Router.Enqueue(
+    var Eng2.Router, Router.Input.PointerButton(Core.MouseButton.Left, true, Cx, Cy, Rev2, 1)
+  );
+  Router.Enqueue(
+    var Eng2.Router, Router.Input.PointerButton(Core.MouseButton.Left, false, Cx, Cy, Rev2, 2)
+  );
+  NowMs := NowMs + 16;
+  const ClosedStep: GuiSession.FrameStep := GuiSession.Step(var Eng2, NowMs, None).Unwrap();
+  Assert.IsTrue(Eng2.Closed);
+  Assert.IsFalse(Eng2.Mvu.Open);
+  Assert.IsTrue(ClosedStep.Commands.Cursor is None);
+  Assert.IsTrue(ClosedStep.Commands.WindowButton is None);
+  Assert.IsTrue(ClosedStep.Commands.ClipboardText is None);
+  Assert.IsTrue(ClosedStep.NextDeadline is None);
+  GuiSession.Close(var Eng2);
+  return true;
+end function;
+
+// Test 6: Close during a pending MVU job and during live resize (RedrawLive), verifying zero
+// widget dispatch during live redraw, zero-size deferral, InFrame re-entrancy block, font atlas
+// texture destruction while callbacks remain valid, and zero callbacks after teardown.
+public function RunCloseDuringPendingJobAndLiveResize(): boolean;
+ensures (Passed: boolean): Passed;
+  function RunInScope(Within: Threads.Scope): result of (boolean, ScopeError);
+  begin
+    const StartedBox: Mailboxes.Mailbox of boolean := Mailboxes.Open(4);
+    const GateBox: Mailboxes.Mailbox of boolean := Mailboxes.Open(4);
+    using const WorkerDoneSlot: C.Block of int64 := C.Allocate(1);
+    WorkerDoneSlot.Store(0, 0);
+    const WorkerDonePtr: cpointer of int64 := WorkerDoneSlot.Address();
+    const BlockingWorker: function(): LifeMsg := function(): LifeMsg begin
+      using const Guard: WorkerGuard := WorkerGuard(Counter := WorkerDonePtr);
+      discard Mailboxes.Send(StartedBox, true);
+      discard Mailboxes.Receive(GateBox, 5000);
+      return LifeMsg.WorkerDone('stale-after-close');
+    end function;
+    using const TexSlot: C.Block of TexStatsBox := C.Allocate(1);
+    using const PresentSlot: C.Block of PresentCountBox := C.Allocate(1);
+    TexSlot.Store(
+      0,
+      TexStatsBox(NextId := cast 1 as uint64, Creates := 0, Updates := 0, Destroys := 0)
+    );
+    PresentSlot.Store(0, PresentCountBox(Presents := 0, Retries := 0));
+
+    const Settings: GuiSession.Config := GuiSession.Config(
+      Title := 'LiveResizeTeardown',
+      Width := 800,
+      Height := 600,
+      Scale := 1.0,
+      ReducedMotion := true,
+      ContentPadding := None
+    );
+    var Eng: GuiSession.Engine of (LifeModel, LifeMsg, NoHost) := GuiSession.Open(
+      LifeModel(),
+      LifeUpdate,
+      LiveResizeView,
+      IgnoreHost,
+      BasicSubscribe,
+      Settings,
+      MakeCountingPresenter(PresentSlot.Address(), Some(TexSlot.Address()))
+    ).Unwrap();
+    var Work: Runner.Runner of LifeMsg := Runner.Open(Threads.TaskScope(Within), 16, None);
+
+    // Frame 1: initial layout creates font atlas textures via RendererIface.
+    var NowMs: uint64 := 1000;
+    const F1: GuiSession.FrameStep := GuiSession.StepWithRunner(
+      var Eng, var Work, NowMs, None
+    ).Unwrap();
+    Assert.IsTrue(F1.RanFrame and F1.Presented);
+    Assert.IsTrue(C.Load(TexSlot.Address().Creates) > 0);
+    Assert.Equal(0, C.Load(TexSlot.Address().Destroys));
+    Assert.Equal(1, C.Load(PresentSlot.Address().Presents));
+
+    // Normal live resize: increments LiveRedrawCount, dispatches zero widget messages.
+    Assert.IsTrue(GuiSession.RedrawLive(var Eng, 640, 480, 96));
+    Assert.Equal(1, Eng.LiveRedrawCount);
+    Assert.Equal(2, C.Load(PresentSlot.Address().Presents));
+    Assert.Equal(0, Mvu.Model(Eng.Mvu).Count);
+    Assert.Equal(640, Eng.Surface.DrawableWidth);
+    Assert.Equal(480, Eng.Surface.DrawableHeight);
+
+    // Zero-size drawable defers cleanly without presenting.
+    Assert.IsFalse(GuiSession.RedrawLive(var Eng, 0, 480, 96));
+    Assert.IsFalse(GuiSession.RedrawLive(var Eng, 640, 0, 96));
+    Assert.Equal(1, Eng.LiveRedrawCount);
+    Assert.Equal(2, C.Load(PresentSlot.Address().Presents));
+
+    // Nested RedrawLive blocked while InFrame is true.
+    Eng.InFrame := true;
+    Assert.IsFalse(GuiSession.RedrawLive(var Eng, 520, 420, 96));
+    Eng.InFrame := false;
+    Assert.Equal(1, Eng.LiveRedrawCount);
+    Assert.Equal(2, C.Load(PresentSlot.Address().Presents));
+
+    // Start a pending MVU worker job and confirm it is actively running.
+    Mvu.Dispatch(var Eng.Mvu, LifeMsg.StartWorker(BlockingWorker));
+    NowMs := NowMs + 16;
+    discard GuiSession.StepWithRunner(var Eng, var Work, NowMs, None).Unwrap();
+    Assert.IsTrue(Runner.HasWork(Work));
+    case Mailboxes.Receive(StartedBox, 5000) of
+      when Mailboxes.Delivery.Received(const Started: boolean):
+        Assert.IsTrue(Started);
+      when Mailboxes.Delivery.TimedOut, Mailboxes.Delivery.Closed:
+        Assert.Fail('Expected blocking MVU worker to start promptly.');
+    end case;
+
+    // Live resize during a pending job redraws cleanly without dispatching messages or duplicating jobs.
+    Assert.IsTrue(GuiSession.RedrawLive(var Eng, 720, 500, 96));
+    Assert.Equal(2, Eng.LiveRedrawCount);
+    Assert.Equal(0, Mvu.Model(Eng.Mvu).Count);
+
+    // Reverse-order teardown while job is pending:
+    // 1. Runner.Close cancels and joins worker cleanly with exactly one completion.
+    Runner.Close(var Work, var Eng.Mvu);
+    Assert.IsFalse(Runner.HasWork(Work));
+    Assert.IsTrue(Mvu.Snapshot(Eng.Mvu).State = Mvu.Lifecycle.Closed);
+    Assert.Equal('', Mvu.Model(Eng.Mvu).WorkerResult);
+    Assert.Equal(1, C.Load(WorkerDonePtr));
+
+    // 2. Session.Close sweeps editors, destroys CUI while RendererIface callbacks remain valid,
+    //    and disposes Bridge.
+    GuiSession.Close(var Eng);
+    Assert.IsTrue(Eng.Closed and Eng.Disposed);
+    Assert.IsTrue(C.Load(TexSlot.Address().Destroys) > 0);
+
+    // 3. Zero callbacks fire after teardown across repeated Close, RedrawLive, and Step calls.
+    const FinalCreates: int64 := C.Load(TexSlot.Address().Creates);
+    const FinalUpdates: int64 := C.Load(TexSlot.Address().Updates);
+    const FinalDestroys: int64 := C.Load(TexSlot.Address().Destroys);
+    const FinalPresents: int64 := C.Load(PresentSlot.Address().Presents);
+    GuiSession.Close(var Eng);
+    Assert.IsFalse(GuiSession.RedrawLive(var Eng, 800, 600, 96));
+    const AfterCloseStep: GuiSession.FrameStep := GuiSession.Step(
+      var Eng, NowMs + cast 16 as uint64, None
+    ).Unwrap();
+    Assert.IsFalse(AfterCloseStep.RanFrame);
+    Assert.Equal(FinalCreates, C.Load(TexSlot.Address().Creates));
+    Assert.Equal(FinalUpdates, C.Load(TexSlot.Address().Updates));
+    Assert.Equal(FinalDestroys, C.Load(TexSlot.Address().Destroys));
+    Assert.Equal(FinalPresents, C.Load(PresentSlot.Address().Presents));
+
+    Mailboxes.Close(StartedBox);
+    Mailboxes.Close(GateBox);
+    return Ok(true);
+  end function;
+
+begin
+  return Threads.Run(RunInScope, 2).Unwrap();
+end function;
+
+// Test 7: Non-blocking software animation paces at 16 ms with prompt worker reply delivery between
+// frames, suppresses drawing deadlines while minimized, and requests a fresh frame on restore.
+public function RunNonBlockingAnimationAndMinimizedSuppression(): boolean;
+ensures (Passed: boolean): Passed;
+  function RunInScope(Within: Threads.Scope): result of (boolean, ScopeError);
+  begin
+    const WakeBox: Mailboxes.Mailbox of boolean := Mailboxes.Open(8);
+    const WakeFn: procedure() := procedure() begin
+      discard Mailboxes.Offer(WakeBox, true);
+    end procedure;
+    const FastWorker: function(): LifeMsg := function(): LifeMsg begin
+      return LifeMsg.WorkerDone('between-anim-frames');
+    end function;
+    using const PresentSlot: C.Block of PresentCountBox := C.Allocate(1);
+    PresentSlot.Store(0, PresentCountBox(Presents := 0, Retries := 0));
+
+    const Settings: GuiSession.Config := GuiSession.Config(
+      Title := 'AnimMinimized',
+      Width := 800,
+      Height := 600,
+      Scale := 1.0,
+      ReducedMotion := false,
+      ContentPadding := None
+    );
+    var Eng: GuiSession.Engine of (LifeModel, LifeMsg, NoHost) := GuiSession.Open(
+      LifeModel(Animating := true),
+      LifeUpdate,
+      SpinnerView,
+      IgnoreHost,
+      BasicSubscribe,
+      Settings,
+      MakeCountingPresenter(PresentSlot.Address(), None)
+    ).Unwrap();
+    var Work: Runner.Runner of LifeMsg := Runner.Open(
+      Threads.TaskScope(Within), 16, Some(WakeFn)
+    );
+
+    // Part A: Bounded 16 ms frame pacing on a non-blocking 60 Hz presenter.
+    var NowMs: uint64 := 1000;
+    for Tick: int64 := 1 to 3 do
+      NowMs := NowMs + 16;
+      const Info: GuiSession.FrameStep := GuiSession.StepWithRunner(
+        var Eng, var Work, NowMs, None
+      ).Unwrap();
+      Assert.IsTrue(Info.RanFrame and Info.Presented);
+      Assert.IsTrue(Core.NeedsRedraw(Eng.Ui));
+      Assert.Equal(Some(NowMs + cast 16 as uint64), Info.NextDeadline);
+    end for;
+
+    // Prompt worker reply delivery between animation frames without waiting for the next 16 ms tick.
+    Mvu.Dispatch(var Eng.Mvu, LifeMsg.StartWorker(FastWorker));
+    NowMs := NowMs + 16;
+    discard GuiSession.StepWithRunner(var Eng, var Work, NowMs, None).Unwrap();
+    case Mailboxes.Receive(WakeBox, 5000) of
+      when Mailboxes.Delivery.Received(const Woke: boolean):
+        Assert.IsTrue(Woke);
+      when Mailboxes.Delivery.TimedOut, Mailboxes.Delivery.Closed:
+        Assert.Fail('Expected worker wake signal during software animation.');
+    end case;
+
+    NowMs := NowMs + 4;
+    const ReplyStep: GuiSession.FrameStep := GuiSession.StepWithRunner(
+      var Eng, var Work, NowMs, None
+    ).Unwrap();
+    Assert.IsTrue(ReplyStep.RanFrame and ReplyStep.Presented);
+    Assert.Equal('between-anim-frames', Mvu.Model(Eng.Mvu).WorkerResult);
+
+    // Part B: Minimize / hide surface suppresses animation drawing deadlines and skips drawing.
+    const PresentsBeforeMin: int64 := C.Load(PresentSlot.Address().Presents);
+    const MinimizedSurface: GuiSession.SurfaceState := Eng.Surface with
+      Visible := false;
+      WindowState := Window.WindowState.Minimized;
+    end with;
+    GuiSession.UpdateSurface(var Eng, MinimizedSurface);
+    Assert.IsTrue(Core.NeedsRedraw(Eng.Ui));
+    Assert.IsTrue(GuiSession.ComputeDeadline(Eng, NowMs) is None);
+
+    NowMs := NowMs + 16;
+    const MinStep: GuiSession.FrameStep := GuiSession.StepWithRunner(
+      var Eng, var Work, NowMs, None
+    ).Unwrap();
+    Assert.IsFalse(MinStep.RanFrame);
+    Assert.IsFalse(MinStep.Presented);
+    Assert.IsTrue(MinStep.NextDeadline is None);
+    Assert.Equal(PresentsBeforeMin, C.Load(PresentSlot.Address().Presents));
+
+    // Part C: Restoring surface requests a fresh frame immediately and resumes 16 ms pacing.
+    NowMs := NowMs + 16;
+    const RestoredSurface: GuiSession.SurfaceState := Eng.Surface with
+      Visible := true;
+      WindowState := Window.WindowState.Normal;
+    end with;
+    GuiSession.UpdateSurface(var Eng, RestoredSurface);
+    Assert.IsTrue(Eng.NeedsRedraw);
+    Assert.Equal(Some(NowMs), GuiSession.ComputeDeadline(Eng, NowMs));
+
+    const RestoredStep: GuiSession.FrameStep := GuiSession.StepWithRunner(
+      var Eng, var Work, NowMs, None
+    ).Unwrap();
+    Assert.IsTrue(RestoredStep.RanFrame and RestoredStep.Presented);
+    Assert.Equal(PresentsBeforeMin + 1, C.Load(PresentSlot.Address().Presents));
+    Assert.Equal(Some(NowMs + cast 16 as uint64), RestoredStep.NextDeadline);
+
+    // Also verify Window.Kind.State minimize/restore via IngestWindowEvent.
+    GuiSession.IngestWindowEvent(
+      var Eng, Window.Event(Kind := Window.Kind.State, State := Window.WindowState.Minimized)
+    );
+    Assert.IsTrue(GuiSession.ComputeDeadline(Eng, NowMs) is None);
+    GuiSession.IngestWindowEvent(
+      var Eng, Window.Event(Kind := Window.Kind.State, State := Window.WindowState.Normal)
+    );
+    Assert.IsTrue(Eng.NeedsRedraw);
+    Assert.Equal(Some(NowMs), GuiSession.ComputeDeadline(Eng, NowMs));
+
+    Runner.Close(var Work, var Eng.Mvu);
+    GuiSession.Close(var Eng);
+    Mailboxes.Close(WakeBox);
+    return Ok(true);
+  end function;
+
+begin
+  return Threads.Run(RunInScope, 2).Unwrap();
+end function;
+
+// Run all Phase 2 GUI session lifecycle checks (Tests 3 through 7).
+public function RunAll(): int64;
+ensures (Count: int64): Count = 5;
+begin
+  Assert.IsTrue(RunIdleTimersTooltipAndWorkerReply());
+  Assert.IsTrue(RunButtonChangesModelWithoutFurtherInput());
+  Assert.IsTrue(RunCustomCloseConfirmation());
+  Assert.IsTrue(RunCloseDuringPendingJobAndLiveResize());
+  Assert.IsTrue(RunNonBlockingAnimationAndMinimizedSuppression());
+  return 5;
+end function;
+
+end unit;
+

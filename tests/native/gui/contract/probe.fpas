@@ -1,0 +1,1172 @@
+// [Documentation](../../../../docs/pascal/std/ui/gui/host.md#verification)
+
+unit Contract.Probe;
+
+uses Std.Collections.ArrayList as ArrayList;
+uses Std.Interop.C as C;
+uses Std.Math as Math;
+uses Std.Test.Gui as TestGui;
+uses Std.Text.Utf8 as Utf8;
+uses Std.Ui.Gui.Views as Views;
+
+uses Contract.Cui as Cui;
+uses Contract.Presenter as Presenter;
+
+// Maximum UTF-8 bytes accepted by CUI's text_in[256] buffer per frame excluding NUL.
+public const MaxTextBytesPerFrame: int64 := 255;
+
+// Maximum dropped file paths accepted by CUI's drop_off[64] per frame.
+public const MaxDroppedFilesPerFrame: int64 := 64;
+
+// Bounded 60 Hz display refresh interval in milliseconds for non-blocking presenters.
+public const RefreshIntervalMs: uint64 := 16;
+
+// Host-owned input events queued for Phase 0 contract execution.
+public type InputEvent = enum
+  // Move logical pointer coordinates.
+  MouseMove(X: float32; Y: float32);
+  // Press or release a pointer button.
+  MouseButton(Button: Cui.MouseButton; Down: boolean);
+  // Pointer exited the window.
+  MouseLeave;
+  // Scroll wheel delta in logical lines.
+  Scroll(Dx: float32; Dy: float32);
+  // Keyboard transition routed through cui_dispatch_input.
+  Key(Code: Cui.Key; Down: boolean; Mods: int32);
+  // Committed UTF-8 text routed through cui_dispatch_input.
+  Text(Value: string);
+  // Window keyboard focus change routed through cui_dispatch_input.
+  Focus(Focused: boolean);
+  // External file drag hover at logical coordinates.
+  FileHover(Hovering: boolean; X: float32; Y: float32);
+  // External file drop batch at logical coordinates.
+  FileDrop(Paths: array of string; X: float32; Y: float32);
+  // Surface viewport or scale change creating a new geometry revision.
+  Resize(Width: float32; Height: float32; Scale: float32);
+  // High-priority window close signal.
+  CloseRequested;
+  // High-priority worker wakeup signal.
+  Wake;
+end enum;
+
+// Recorded routing destination for each traced input or host step.
+public type Destination = enum
+  // Consumed by an FPAS host shortcut before CUI defaults.
+  HostShortcut;
+  // Delivered to CUI pointer/file pre-frame entry points.
+  CuiPointer;
+  // Permitted to reach CUI default handling via cui_dispatch_input.
+  CuiDefault;
+  // Claimed by an enabled CUI dropzone widget.
+  WidgetDropzone;
+  // Unclaimed by widgets and delivered to host FilesDropped.
+  HostFilesDropped;
+  // Explicitly rejected because drop count exceeded 64 paths.
+  DropRejected;
+  // Primary+V consumed while clipboard transfer is pending.
+  DeferredPasteHeld;
+  // Deferred Primary+V replayed once after valid transfer completion.
+  DeferredPasteReplayed;
+  // Deferred Primary+V cancelled due to focus, target, or generation change.
+  DeferredPasteCancelled;
+  // Pointer input held while displayed layout lags CUI's newer layout.
+  HeldLayoutMismatch;
+  // Obsolete pointer press-release gesture cancelled after deferred resize.
+  CancelledGesture;
+  // Host lifecycle, resize, or retry presentation step.
+  HostLifecycle;
+end enum;
+
+// Explicit failure reported when a file drop exceeds CUI's 64-path per-frame limit.
+public type DropFailure = record
+  // Total paths supplied in the drop batch.
+  public Count: int64;
+  // Maximum paths supported per frame by CUI core.
+  public Limit: int64;
+end record;
+
+// Pending asynchronous paste request captured when Primary+V arrives before transfer completion.
+public type DeferredPaste = record
+  // Focused native widget ID at the time Primary+V was pressed.
+  public TargetId: uint32;
+  // Active clipboard selection generation at the time Primary+V was pressed.
+  public SelectionGeneration: int64;
+  // Monotonic request identifier.
+  public RequestId: int64;
+end record;
+
+// Active pointer press gesture tracked by the host across frames and surface revisions.
+public type PointerGesture = record
+  // Whether a primary button press gesture is currently active.
+  public Active: boolean := false;
+  // Geometry revision that was displayed when the press landed.
+  public PressedRevision: int64 := 0;
+  // Button that initiated the gesture.
+  public Button: Cui.MouseButton := Cui.MouseButton.Left;
+  // Count of gestures explicitly cancelled due to layout mismatch.
+  public CancelledCount: int64 := 0;
+end record;
+
+// Structured trace record emitted for every routed event and presentation step.
+public type TraceEntry = record
+  // Monotonic sequence number across the session.
+  public Sequence: int64;
+  // Human-readable input or step kind.
+  public InputKind: string;
+  // Chosen routing destination.
+  public Destination: Destination;
+  // Whether the host consumed or intercepted the event before CUI defaults.
+  public Consumed: boolean;
+  // Frame number associated with this step.
+  public FrameNumber: int64;
+  // Latest CUI geometry revision.
+  public GeometryRevision: int64;
+  // Last successfully displayed geometry revision.
+  public DisplayedRevision: int64;
+  // Presentation outcome for the frame or step.
+  public PresentationOutcome: Presenter.PresentationOutcome;
+  // Next monotonic wakeup deadline in milliseconds, or None when idle indefinitely.
+  public NextDeadlineMs: option of uint64;
+end record;
+
+// Outcome of running one bounded contract frame.
+public type FrameReport of TMsg = record
+  // Executed frame number.
+  public FrameNumber: int64;
+  // Widget messages emitted in draw order.
+  public Messages: array of TMsg;
+  // Unclaimed dropped file paths delivered to host FilesDropped.
+  public FilesDropped: array of string;
+  // Explicit drop-limit failure when a drop batch exceeds 64 paths.
+  public DropLimitExceeded: option of DropFailure;
+  // Presenter outcome for this frame.
+  public Presentation: Presenter.PresentationOutcome;
+  // Whether CUI requested another redraw.
+  public NeedsRedraw: boolean;
+  // Seconds until CUI's next internal wakeup, or negative when none.
+  public NextWakeup: float32;
+  // Computed host monotonic deadline in milliseconds, or None when idle.
+  public NextDeadlineMs: option of uint64;
+  // Native focused widget ID after cui_end_frame.
+  public FocusedId: uint32;
+  // Latest CUI geometry revision after this frame.
+  public GeometryRevision: int64;
+  // Displayed surface revision after this frame.
+  public DisplayedRevision: int64;
+end record;
+
+// State owned by the Phase 0 contract probe host.
+public type ProbeHost = record
+  // Core CUI context handle.
+  public Ui: Cui.Context;
+  // Retained FPAS editor buffers for Std.Test.Gui.Session.Paint.
+  public Session: TestGui.Session;
+  // High-level recording presenter state.
+  public PresenterState: Presenter.State;
+  // Native mailbox shared with CUI callbacks.
+  public Mailbox: cpointer of Presenter.Mailbox;
+  // Kept-alive NUL-terminated empty clipboard buffer.
+  public EmptyClip: cpointer of C.Char;
+  // Kept-alive NUL-terminated ready clipboard buffer.
+  public ReadyClip: cpointer of C.Char;
+  // Byte capacity of ReadyClip including NUL.
+  public ReadyClipCap: int64;
+  // Simulated monotonic clock in milliseconds.
+  public ClockMs: uint64 := 0;
+  // Simulated clock timestamp of the preceding completed frame.
+  public LastFrameClockMs: uint64 := 0;
+  // Completed CUI frame counter.
+  public FrameNumber: int64 := 0;
+  // Current surface geometry revision.
+  public GeometryRevision: int64 := 1;
+  // Current logical viewport width.
+  public Width: float32 := 800.0;
+  // Current logical viewport height.
+  public Height: float32 := 600.0;
+  // Current DPI scale.
+  public Scale: float32 := 1.0;
+  // Current window focus state tracked by the host.
+  public WindowFocused: boolean := true;
+  // Whether a modal dialog scope is active.
+  public ModalActive: boolean := false;
+  // When true, FPAS host shortcut consumes Tab before CUI defaults.
+  public ConsumeTab: boolean := false;
+  // Number of close requests observed across the session.
+  public CloseRequestedCount: int64 := 0;
+  // Number of worker wake signals observed across the session.
+  public WakeCount: int64 := 0;
+  // Next monotonic trace sequence number.
+  public NextSequence: int64 := 1;
+  // Next monotonic deferred paste request identifier.
+  public NextPasteRequestId: int64 := 1;
+  // Active pending deferred paste request, if any.
+  public PendingPaste: option of DeferredPaste := None;
+  // Active pointer press gesture tracking.
+  public Gesture: PointerGesture := PointerGesture();
+  // True when the previous frame ended with a mouse release so CUI needs a non-press frame to clear active.
+  public JustReleasedMouse: boolean := false;
+  // True when an obsolete gesture needs an off-screen mouse release before next normal input.
+  public NeedOffscreenRelease: boolean := false;
+  // Host-owned input queue awaiting frame delivery.
+  public Queue: array of InputEvent := [];
+  // Pointer events held while displayed layout lags CUI's latest layout.
+  public HeldPointerQueue: array of InputEvent := [];
+  // Structured trace of all routed events and host steps.
+  public Trace: array of TraceEntry := [];
+  // Local widget IDs whose bounds are recorded into DisplayedFrame snapshots.
+  public ObservedControls: array of string := [];
+  // Logical coordinates sampled via cui_title_bar_hit_test after each frame.
+  public CaptionProbes: array of Cui.Vec2 := [];
+  // Physical key-down state observed immediately after the last key dispatch.
+  public LastKeyPhysicalDown: boolean := false;
+  // Action-eligible key-down state observed immediately after the last key dispatch.
+  public LastKeyActionDown: boolean := false;
+  // Repeat flag observed inside the last key route callback.
+  public LastKeyRepeated: boolean := false;
+  // Optional simulated clipboard transfer deadline in milliseconds.
+  public ActiveClipboardDeadlineMs: option of uint64 := None;
+  // Optional host timer deadline in milliseconds.
+  public HostTimerDeadlineMs: option of uint64 := None;
+end record;
+
+const RouteDestCuiDefault: int32 := 0;
+const RouteDestHostShortcut: int32 := 1;
+const RouteDestDeferredPaste: int32 := 2;
+const RouteDestPasteReplayed: int32 := 3;
+const RouteDestLifecycle: int32 := 4;
+
+@C.Layout
+type RouteBox = record
+  public ConsumeTab: boolean := false;
+  public ClipboardPending: boolean := false;
+  public IsReplayPaste: boolean := false;
+  public Called: boolean := false;
+  public Consumed: boolean := false;
+  public WasRepeated: boolean := false;
+  public DeferredPasteTriggered: boolean := false;
+  public DeferredTargetId: uint32 := 0;
+  public DestinationCode: int32 := 0;
+end record;
+
+type ContextOwner = record
+  public Ui: Cui.Context;
+
+  release procedure Close(Self: ContextOwner);
+  begin
+    Cui.Destroy(Self.Ui);
+  end procedure;
+end record;
+
+function OnRouteInput(
+  Ui: Cui.Context;
+  User: cpointer of C.Untyped;
+  Event: cpointer of Cui.InputEvent
+): boolean;
+begin
+  const Box: cpointer of RouteBox := C.Assume(User);
+  const Ev: Cui.InputEvent := C.Load(Event);
+  C.Store(Box.Called, true);
+
+  case Ev.Kind of
+    when Cui.InputEventKind.Focus:
+      C.Store(Box.Consumed, false);
+      C.Store(Box.DestinationCode, RouteDestLifecycle);
+      return false;
+    when Cui.InputEventKind.Key:
+      C.Store(Box.WasRepeated, Cui.InputRepeated(Ui));
+      if C.Load(Box.ConsumeTab) and (Ev.KeyCode = Cui.Key.Tab) and Ev.Down then
+        C.Store(Box.Consumed, true);
+        C.Store(Box.DestinationCode, RouteDestHostShortcut);
+        return true;
+      end if;
+
+      if (not C.Load(Box.IsReplayPaste)) and C.Load(Box.ClipboardPending)
+        and (Ev.KeyCode = Cui.Key.KeyV) and Ev.Down and ((Ev.Mods and Cui.ModPrimary) <> 0)
+      then
+        const Target: uint32 := Cui.FocusedId(Ui);
+        if (Target <> 0) and Cui.WantsKeyboard(Ui) then
+          C.Store(Box.Consumed, true);
+          C.Store(Box.DeferredPasteTriggered, true);
+          C.Store(Box.DeferredTargetId, Target);
+          C.Store(Box.DestinationCode, RouteDestDeferredPaste);
+          return true;
+        end if;
+      end if;
+
+      C.Store(Box.Consumed, false);
+      C.Store(
+        Box.DestinationCode,
+        if C.Load(Box.IsReplayPaste) then
+          RouteDestPasteReplayed
+        else
+          RouteDestCuiDefault
+        end if
+      );
+      return false;
+    when Cui.InputEventKind.Text:
+      C.Store(Box.Consumed, false);
+      C.Store(Box.DestinationCode, RouteDestCuiDefault);
+      return false;
+    when Cui.InputEventKind.MouseMove, Cui.InputEventKind.MouseButton, Cui.InputEventKind.MouseLeave, Cui.InputEventKind.Scroll, Cui.InputEventKind.Touch, Cui.InputEventKind.TouchMove:
+      C.Store(Box.Consumed, false);
+      C.Store(Box.DestinationCode, RouteDestCuiDefault);
+      return false;
+  end case;
+end function;
+
+function InputName(Event: InputEvent): string;
+begin
+  return case Event of
+    when InputEvent.MouseMove(_, _): 'MouseMove';
+    when InputEvent.MouseButton(_, const Down: boolean): if Down then
+        'MouseDown'
+      else
+        'MouseUp'
+      end if;
+    when InputEvent.MouseLeave: 'MouseLeave';
+    when InputEvent.Scroll(_, _): 'Scroll';
+    when InputEvent.Key(_, const Down: boolean, _): if Down then
+        'KeyDown'
+      else
+        'KeyUp'
+      end if;
+    when InputEvent.Text(_): 'Text';
+    when InputEvent.Focus(const Focused: boolean): if Focused then
+        'FocusGain'
+      else
+        'FocusLoss'
+      end if;
+    when InputEvent.FileHover(_, _, _): 'FileHover';
+    when InputEvent.FileDrop(_, _, _): 'FileDrop';
+    when InputEvent.Resize(_, _, _): 'Resize';
+    when InputEvent.CloseRequested: 'CloseRequested';
+    when InputEvent.Wake: 'Wake';
+  end case;
+end function;
+
+// Result of splitting a UTF-8 string on a valid scalar boundary.
+public type Utf8Split = record
+  // Leading valid UTF-8 prefix fitting within the requested byte budget.
+  public Head: string;
+  // Remaining suffix, empty when the input already fits.
+  public Tail: string;
+end record;
+
+// Split Text cleanly on a valid UTF-8 scalar boundary at or below MaxBytes.
+public function SplitUtf8Chunk(Text: string; MaxBytes: int64): Utf8Split;
+requires MaxBytes >= 4;
+ensures (Parts: Utf8Split): (Parts.Head.ToUtf8Bytes().Length() <= MaxBytes) and ((Parts.Head +
+  Parts.Tail) = Text);
+begin
+  const Bytes: array of uint8 := Text.ToUtf8Bytes();
+  if Bytes.Length() <= MaxBytes then
+    return Utf8Split(Head := Text, Tail := '');
+  end if;
+
+  var SplitAt: int64 := MaxBytes;
+  while (SplitAt > 0) and ((Bytes[SplitAt] and $C0) = $80) do
+    SplitAt := SplitAt - 1;
+  end while;
+
+  const Head: string := Utf8.Decode(Bytes[0..SplitAt - 1]).Unwrap();
+  const Tail: string := Utf8.Decode(Bytes[SplitAt..Bytes.Length() - 1]).Unwrap();
+  return Utf8Split(Head := Head, Tail := Tail);
+end function;
+
+function MinDeadline(Current: option of uint64; Candidate: uint64): option of uint64;
+begin
+  return case Current of
+    when None: Some(Candidate);
+    when Some(const Existing: uint64): if Candidate < Existing then
+        Some(Candidate)
+      else
+        Some(Existing)
+      end if;
+  end case;
+end function;
+
+// Compute the next monotonic host deadline in milliseconds, or None when idle indefinitely.
+public function ComputeDeadline(
+  Host: ProbeHost;
+  NeedsRedraw: boolean;
+  NextWakeup: float32
+): option of uint64;
+begin
+  if Host.PresenterState.Pending is Some(_) then
+    return Some(Host.ClockMs + RefreshIntervalMs);
+  end if;
+
+  if NeedsRedraw then
+    return Some(Host.ClockMs + RefreshIntervalMs);
+  end if;
+
+  var Best: option of uint64 := None;
+  if NextWakeup >= 0.0 then
+    const Scaled: float64 := (cast NextWakeup as float64) * 1000.0;
+    const DelayMs: uint64 := cast (cast Math.Ceiling(Scaled) as int64) as uint64;
+    Best := MinDeadline(Best, Host.ClockMs + DelayMs);
+  end if;
+
+  case Host.ActiveClipboardDeadlineMs of
+    when Some(const Limit: uint64):
+      Best := MinDeadline(Best, Limit);
+    when None:
+      null;
+  end case;
+
+  case Host.HostTimerDeadlineMs of
+    when Some(const Limit: uint64):
+      Best := MinDeadline(Best, Limit);
+    when None:
+      null;
+  end case;
+
+  return Best;
+end function;
+
+procedure AppendTrace(
+  var Host: ProbeHost;
+  Kind: string;
+  Dest: Destination;
+  Consumed: boolean;
+  Outcome: Presenter.PresentationOutcome;
+  Deadline: option of uint64
+);
+begin
+  const Entry: TraceEntry := TraceEntry(
+    Sequence := Host.NextSequence,
+    InputKind := Kind,
+    Destination := Dest,
+    Consumed := Consumed,
+    FrameNumber := Host.FrameNumber,
+    GeometryRevision := Host.GeometryRevision,
+    DisplayedRevision := Host.PresenterState.Displayed.SurfaceRevision,
+    PresentationOutcome := Outcome,
+    NextDeadlineMs := Deadline
+  );
+  Host.NextSequence := Host.NextSequence + 1;
+  Host.Trace := Host.Trace + [Entry];
+end procedure;
+
+// Run Exercise inside a clean CUI core context with the recording presenter attached.
+public function Run of T(
+  Width: float32;
+  Height: float32;
+  Scale: float32;
+  Exercise: function(var Host: ProbeHost): T
+): T;
+requires (Width > 0.0) and (Height > 0.0) and (Scale > 0.0);
+begin
+  using const Box: C.Block of Presenter.Mailbox := C.Allocate(1);
+  using const EmptyClip: C.Block of C.Char := C.TextBlock('');
+  using const ReadyClip: C.Block of C.Char := C.Allocate(Presenter.MaxClipboardBytes + 1);
+  using const Owner: ContextOwner := ContextOwner(Ui := Cui.Create(None).Unwrap());
+
+  Presenter.Attach(Owner.Ui, Box.Address(), EmptyClip.Address());
+  Cui.SetViewport(Owner.Ui, Width, Height, Scale);
+  Cui.SetReducedMotion(Owner.Ui, true);
+
+  var Host: ProbeHost := ProbeHost(
+    Ui := Owner.Ui,
+    Session := TestGui.Session.Open(),
+    PresenterState := Presenter.State(),
+    Mailbox := Box.Address(),
+    EmptyClip := EmptyClip.Address(),
+    ReadyClip := ReadyClip.Address(),
+    ReadyClipCap := Presenter.MaxClipboardBytes + 1,
+    Width := Width,
+    Height := Height,
+    Scale := Scale
+  );
+  const Result: T := Exercise(var Host);
+
+  TestGui.Session.Close(var Host.Session);
+  Presenter.Detach(Owner.Ui);
+  return Result;
+end function;
+
+// Advance the simulated monotonic clock by DeltaMs milliseconds.
+public procedure AdvanceClock(var Host: ProbeHost; DeltaMs: uint64);
+requires DeltaMs > 0;
+begin
+  Host.ClockMs := Host.ClockMs + DeltaMs;
+end procedure;
+
+// Enqueue one host input event preserving queue order.
+public procedure Enqueue(var Host: ProbeHost; Event: InputEvent);
+begin
+  Host.Queue := Host.Queue + [Event];
+end procedure;
+
+// Enqueue multiple host input events in order.
+public procedure EnqueueAll(var Host: ProbeHost; Events: array of InputEvent);
+begin
+  Host.Queue := Host.Queue + Events;
+end procedure;
+
+// Configure custom title-bar frame reporting on the recording presenter.
+public procedure ConfigureTitleBar(
+  var Host: ProbeHost;
+  CustomTitleBar: boolean;
+  Maximized: boolean;
+  Resizable: boolean
+);
+begin
+  Presenter.SetWindowFrame(Host.Mailbox, CustomTitleBar, Maximized, Resizable);
+end procedure;
+
+// Start an asynchronous clipboard transfer generation and switch get_clipboard to empty text.
+public function StartClipboardTransfer(var Host: ProbeHost): int64;
+ensures (Generation: int64): Generation > 0;
+begin
+  const Box: cpointer of Presenter.Mailbox := Host.Mailbox;
+  const Empty: cpointer of C.Char := Host.EmptyClip;
+  return Presenter.StartClipboardTransfer(var Host.PresenterState, Box, Empty);
+end function;
+
+function CaptureSnapshot(Host: ProbeHost): Presenter.DisplayedFrame;
+begin
+  var ControlsBuf: ArrayList.Buffer of Presenter.ControlBound := ArrayList.Empty();
+  for Name: string in Host.ObservedControls do
+    const Id: uint32 := Cui.WidgetId(Host.Ui, Name);
+    ArrayList.Append(
+      var ControlsBuf,
+      Presenter.ControlBound(Name := Name, NativeId := Id, Bounds := Cui.GetRect(Host.Ui, Id))
+    );
+  end for;
+
+  var CaptionsBuf: ArrayList.Buffer of Presenter.CaptionSample := ArrayList.Empty();
+  for Point: Cui.Vec2 in Host.CaptionProbes do
+    ArrayList.Append(
+      var CaptionsBuf,
+      Presenter.CaptionSample(
+        X := Point.X, Y := Point.Y, Hit := Cui.TitleBarHitTest(Host.Ui, Point.X, Point.Y)
+      )
+    );
+  end for;
+
+  var Vertices: int32 := 0;
+  var Indices: int32 := 0;
+  var Commands: int32 := 0;
+  case Cui.GetDrawData(Host.Ui) of
+    when Some(const DataPtr: cpointer of Cui.DrawData):
+      const Data: Cui.DrawData := C.Load(DataPtr);
+      Vertices := Data.VertexCount;
+      Indices := Data.IndexCount;
+      Commands := Data.CommandCount;
+    when None:
+      null;
+  end case;
+
+  return Presenter.DisplayedFrame(
+    FrameNumber := Host.FrameNumber,
+    SurfaceRevision := Host.GeometryRevision,
+    Width := Host.Width,
+    Height := Host.Height,
+    Scale := Host.Scale,
+    DrawGeometry := Cui.Geometry(Host.Ui),
+    VertexCount := Vertices,
+    IndexCount := Indices,
+    CommandCount := Commands,
+    ModalActive := Host.ModalActive,
+    Controls := ArrayList.Finish(ControlsBuf),
+    Captions := ArrayList.Finish(CaptionsBuf)
+  );
+end function;
+
+// Drain high-priority close, wake, and layout-mismatch signals while presentation is deferred.
+public procedure ServiceSignalsDuringMismatch(var Host: ProbeHost);
+begin
+  if not Presenter.HasLayoutMismatch(Host.PresenterState, Host.GeometryRevision) then
+    return;
+  end if;
+
+  var Remaining: array of InputEvent := [];
+  const PendingDeadline: option of uint64 := Some(Host.ClockMs + RefreshIntervalMs);
+  for Event: InputEvent in Host.Queue do
+    case Event of
+      when InputEvent.CloseRequested:
+        Host.CloseRequestedCount := Host.CloseRequestedCount + 1;
+        AppendTrace(
+          var Host, 'CloseRequested', Destination.HostLifecycle, true,
+          Presenter.PresentationOutcome.Deferred, PendingDeadline
+        );
+      when InputEvent.Wake:
+        Host.WakeCount := Host.WakeCount + 1;
+        AppendTrace(
+          var Host, 'Wake', Destination.HostLifecycle, true,
+          Presenter.PresentationOutcome.Deferred, PendingDeadline
+        );
+      when InputEvent.Focus(const Focused: boolean):
+        Host.WindowFocused := Focused;
+        if not Focused then
+          Host.Gesture.Active := false;
+          Host.PendingPaste := None;
+        end if;
+
+        AppendTrace(
+          var Host,
+          if Focused then
+            'FocusGain'
+          else
+            'FocusLoss'
+          end if,
+          Destination.HostLifecycle,
+          true,
+          Presenter.PresentationOutcome.Deferred,
+          PendingDeadline
+        );
+      when InputEvent.MouseButton(const Button: Cui.MouseButton, const Down: boolean):
+        if (not Down) and Host.Gesture.Active and (Host.Gesture.Button = Button)
+          and (Host.Gesture.PressedRevision <> Host.GeometryRevision)
+        then
+          Host.Gesture.Active := false;
+          Host.Gesture.CancelledCount := Host.Gesture.CancelledCount + 1;
+          Host.NeedOffscreenRelease := true;
+          AppendTrace(
+            var Host, 'MouseUp', Destination.CancelledGesture, true,
+            Presenter.PresentationOutcome.Deferred, PendingDeadline
+          );
+        else
+          Host.HeldPointerQueue := Host.HeldPointerQueue + [Event];
+          AppendTrace(
+            var Host, InputName(Event), Destination.HeldLayoutMismatch, true,
+            Presenter.PresentationOutcome.Deferred, PendingDeadline
+          );
+        end if;
+      when InputEvent.MouseMove(_, _), InputEvent.MouseLeave, InputEvent.Scroll(_, _), InputEvent.FileHover(_, _, _), InputEvent.FileDrop(_, _, _):
+        Host.HeldPointerQueue := Host.HeldPointerQueue + [Event];
+        AppendTrace(
+          var Host, InputName(Event), Destination.HeldLayoutMismatch, true,
+          Presenter.PresentationOutcome.Deferred, PendingDeadline
+        );
+      when InputEvent.Key(_, _, _), InputEvent.Text(_), InputEvent.Resize(_, _, _):
+        Remaining := Remaining + [Event];
+    end case;
+  end for;
+
+  Host.Queue := Remaining;
+end procedure;
+
+// Retry presenting a deferred frame without replaying input, widget messages, or platform commands.
+public function RetryPresent(var Host: ProbeHost): Presenter.PresentationOutcome;
+requires Host.PresenterState.Pending is Some(_);
+begin
+  const Outcome: Presenter.PresentationOutcome := Presenter.RetryPresent(var Host.PresenterState);
+  const Deadline: option of uint64 := ComputeDeadline(
+    Host, Cui.NeedsRedraw(Host.Ui), Cui.NextWakeup(Host.Ui)
+  );
+  AppendTrace(var Host, 'RetryPresent', Destination.HostLifecycle, false, Outcome, Deadline);
+  if (Outcome = Presenter.PresentationOutcome.Presented) and (Host.HeldPointerQueue.Length() >
+    0)
+  then
+    Host.Queue := Host.HeldPointerQueue + Host.Queue;
+    Host.HeldPointerQueue := [];
+  end if;
+
+  return Outcome;
+end function;
+
+type DispatchTrace = record
+  public Kind: string;
+  public Dest: Destination;
+  public Consumed: boolean;
+end record;
+
+type Batch = record
+  public PreEvents: array of InputEvent := [];
+  public DispatchEvents: array of InputEvent := [];
+  public ResizeEvent: option of InputEvent := None;
+  public HasDrop: boolean := false;
+  public DropCount: int64 := 0;
+end record;
+
+function TakeBatch(var Host: ProbeHost): Batch;
+begin
+  var Out: Batch := Batch();
+  var HasPointer: boolean := false;
+  var HasPress: boolean := false;
+  var HasRelease: boolean := false;
+  var HasDispatch: boolean := false;
+  var BatchTextBytes: int64 := 0;
+  var HasKey: boolean := false;
+  var LastKeyCode: Cui.Key := Cui.Key.NoneKey;
+  var ConsumedCount: int64 := 0;
+  var ReplacementHead: option of InputEvent := None;
+
+  for Index: int64 := 0 to Host.Queue.Length() - 1 do
+    const Ev: InputEvent := Host.Queue[Index];
+    case Ev of
+      when InputEvent.CloseRequested:
+        Host.CloseRequestedCount := Host.CloseRequestedCount + 1;
+        ConsumedCount := Index + 1;
+      when InputEvent.Wake:
+        Host.WakeCount := Host.WakeCount + 1;
+        ConsumedCount := Index + 1;
+      when InputEvent.Resize(_, _, _):
+        if HasPointer or HasDispatch or Out.HasDrop or (Out.ResizeEvent is Some(_)) then
+          break;
+        end if;
+
+        Out.ResizeEvent := Some(Ev);
+        ConsumedCount := Index + 1;
+        break;
+      when InputEvent.MouseMove(_, _):
+        if HasDispatch or HasRelease or Out.HasDrop or (Out.ResizeEvent is Some(_)) then
+          break;
+        end if;
+
+        Out.PreEvents := Out.PreEvents + [Ev];
+        HasPointer := true;
+        ConsumedCount := Index + 1;
+      when InputEvent.MouseButton(_, const Down: boolean):
+        if HasDispatch or Out.HasDrop or (Out.ResizeEvent is Some(_)) then
+          break;
+        end if;
+
+        if Down and (HasPress or HasRelease or Host.JustReleasedMouse) then
+          break;
+        end if;
+
+        if (not Down) and HasRelease then
+          break;
+        end if;
+
+        Out.PreEvents := Out.PreEvents + [Ev];
+        HasPointer := true;
+        if Down then
+          HasPress := true;
+        else
+          HasRelease := true;
+        end if;
+
+        ConsumedCount := Index + 1;
+      when InputEvent.MouseLeave, InputEvent.Scroll(_, _), InputEvent.FileHover(_, _, _):
+        if HasDispatch or Out.HasDrop or (Out.ResizeEvent is Some(_)) then
+          break;
+        end if;
+
+        Out.PreEvents := Out.PreEvents + [Ev];
+        HasPointer := true;
+        ConsumedCount := Index + 1;
+      when InputEvent.FileDrop(const Paths: array of string, _, _):
+        if HasPointer or HasDispatch or Out.HasDrop or (Out.ResizeEvent is Some(_)) then
+          break;
+        end if;
+
+        Out.PreEvents := Out.PreEvents + [Ev];
+        Out.HasDrop := true;
+        Out.DropCount := Paths.Length();
+        ConsumedCount := Index + 1;
+        break;
+      when InputEvent.Key(const Code: Cui.Key, _, _):
+        if HasPress or HasRelease or Out.HasDrop or (Out.ResizeEvent is Some(_)) then
+          break;
+        end if;
+
+        if HasKey and ((LastKeyCode = Code) or (LastKeyCode = Cui.Key.Tab)) then
+          break;
+        end if;
+
+        Out.DispatchEvents := Out.DispatchEvents + [Ev];
+        HasDispatch := true;
+        HasKey := true;
+        LastKeyCode := Code;
+        ConsumedCount := Index + 1;
+      when InputEvent.Text(const Value: string):
+        if HasPress or HasRelease or Out.HasDrop or (Out.ResizeEvent is Some(_)) then
+          break;
+        end if;
+
+        const ByteLen: int64 := Value.ToUtf8Bytes().Length();
+        if ByteLen <= MaxTextBytesPerFrame then
+          if BatchTextBytes + ByteLen > MaxTextBytesPerFrame then
+            break;
+          end if;
+
+          Out.DispatchEvents := Out.DispatchEvents + [Ev];
+          BatchTextBytes := BatchTextBytes + ByteLen;
+          HasDispatch := true;
+          ConsumedCount := Index + 1;
+        else
+          if BatchTextBytes > 0 then
+            break;
+          end if;
+
+          const Split: Utf8Split := SplitUtf8Chunk(Value, MaxTextBytesPerFrame);
+          Out.DispatchEvents := Out.DispatchEvents + [InputEvent.Text(Split.Head)];
+          HasDispatch := true;
+          ConsumedCount := Index + 1;
+          if Split.Tail <> '' then
+            ReplacementHead := Some(InputEvent.Text(Split.Tail));
+          end if;
+
+          break;
+        end if;
+      when InputEvent.Focus(_):
+        if HasPress or HasRelease or Out.HasDrop or (Out.ResizeEvent is Some(_)) then
+          break;
+        end if;
+
+        Out.DispatchEvents := Out.DispatchEvents + [Ev];
+        HasDispatch := true;
+        ConsumedCount := Index + 1;
+    end case;
+  end for;
+
+  var Remaining: array of InputEvent := [];
+  case ReplacementHead of
+    when Some(const TailEvent: InputEvent):
+      Remaining := [TailEvent];
+    when None:
+      null;
+  end case;
+
+  if ConsumedCount < Host.Queue.Length() then
+    Remaining := Remaining + Host.Queue[ConsumedCount..Host.Queue.Length() - 1];
+  end if;
+
+  Host.Queue := Remaining;
+  return Out;
+end function;
+
+function StepInternal of TMsg(
+  var Host: ProbeHost;
+  Tree: Views.View of TMsg;
+  IsReplayPaste: boolean
+): FrameReport of TMsg;
+begin
+  if Presenter.HasLayoutMismatch(Host.PresenterState, Host.GeometryRevision) then
+    ServiceSignalsDuringMismatch(var Host);
+    const HeldDeadline: option of uint64 := ComputeDeadline(
+      Host, Cui.NeedsRedraw(Host.Ui), Cui.NextWakeup(Host.Ui)
+    );
+    return FrameReport(
+      FrameNumber := Host.FrameNumber,
+      Messages := [],
+      FilesDropped := [],
+      DropLimitExceeded := None,
+      Presentation := Presenter.PresentationOutcome.Deferred,
+      NeedsRedraw := Cui.NeedsRedraw(Host.Ui),
+      NextWakeup := Cui.NextWakeup(Host.Ui),
+      NextDeadlineMs := HeldDeadline,
+      FocusedId := Cui.FocusedId(Host.Ui),
+      GeometryRevision := Host.GeometryRevision,
+      DisplayedRevision := Host.PresenterState.Displayed.SurfaceRevision
+    );
+  end if;
+
+  if Host.NeedOffscreenRelease then
+    Cui.InputMouseMove(Host.Ui, -10000.0, -10000.0);
+    Cui.InputMouseButton(Host.Ui, Host.Gesture.Button, false);
+    Cui.InputMouseLeave(Host.Ui);
+    Host.NeedOffscreenRelease := false;
+  end if;
+
+  const Selected: Batch := TakeBatch(var Host);
+  var DropExceeded: option of DropFailure := None;
+  var ActiveDropSubmitted: boolean := false;
+  var ResizeApplied: boolean := false;
+  var ReleasedMouseThisFrame: boolean := false;
+
+  case Selected.ResizeEvent of
+    when Some(const ResizeEv: InputEvent):
+      case ResizeEv of
+        when InputEvent.Resize(const W: float32, const H: float32, const S: float32):
+          Host.Width := W;
+          Host.Height := H;
+          Host.Scale := S;
+          Host.GeometryRevision := Host.GeometryRevision + 1;
+          Cui.SetViewport(Host.Ui, W, H, S);
+          ResizeApplied := true;
+        when InputEvent.MouseMove(_, _), InputEvent.MouseButton(_, _), InputEvent.MouseLeave, InputEvent.Scroll(_, _), InputEvent.Key(_, _, _), InputEvent.Text(_), InputEvent.Focus(_), InputEvent.FileHover(_, _, _), InputEvent.FileDrop(_, _, _), InputEvent.CloseRequested, InputEvent.Wake:
+          null;
+      end case;
+    when None:
+      null;
+  end case;
+
+  for Ev: InputEvent in Selected.PreEvents do
+    case Ev of
+      when InputEvent.MouseMove(const X: float32, const Y: float32):
+        Cui.InputMouseMove(Host.Ui, X, Y);
+      when InputEvent.MouseButton(const Button: Cui.MouseButton, const Down: boolean):
+        Cui.InputMouseButton(Host.Ui, Button, Down);
+        if Down then
+          Host.Gesture.Active := true;
+          Host.Gesture.PressedRevision := Host.PresenterState.Displayed.SurfaceRevision;
+          Host.Gesture.Button := Button;
+        elsif Host.Gesture.Button = Button then
+          Host.Gesture.Active := false;
+        end if;
+
+        if not Down then
+          ReleasedMouseThisFrame := true;
+        end if;
+      when InputEvent.MouseLeave:
+        Cui.InputMouseLeave(Host.Ui);
+      when InputEvent.Scroll(const Dx: float32, const Dy: float32):
+        Cui.InputScroll(Host.Ui, Dx, Dy);
+      when InputEvent.FileHover(const Hovering: boolean, const X: float32, const Y: float32):
+        Cui.InputFileHover(Host.Ui, Hovering, X, Y);
+      when InputEvent.FileDrop(const Paths: array of string, const X: float32, const Y: float32):
+        if Paths.Length() > MaxDroppedFilesPerFrame then
+          DropExceeded := Some(
+            DropFailure(Count := Paths.Length(), Limit := MaxDroppedFilesPerFrame)
+          );
+        elsif Paths.Length() > 0 then
+          Cui.DropFilesRaw(Host.Ui, Paths, X, Y);
+          ActiveDropSubmitted := true;
+        end if;
+      when InputEvent.Key(_, _, _), InputEvent.Text(_), InputEvent.Focus(_), InputEvent.Resize(_, _, _), InputEvent.CloseRequested, InputEvent.Wake:
+        null;
+    end case;
+  end for;
+
+  const DeltaMs: uint64 := if Host.FrameNumber = 0 then
+    RefreshIntervalMs
+  elsif Host.ClockMs > Host.LastFrameClockMs then
+    Host.ClockMs - Host.LastFrameClockMs
+  else
+    0
+  end if;
+  const DeltaSeconds: float32 := (cast DeltaMs as float32) / 1000.0;
+  Host.LastFrameClockMs := Host.ClockMs;
+  Host.FrameNumber := Host.FrameNumber + 1;
+
+  Presenter.BeginFrame(Host.Mailbox);
+  Cui.BeginFrame(Host.Ui, DeltaSeconds);
+
+  var DispatchTraces: array of DispatchTrace := [];
+
+  using const RouteBlock: C.Block of RouteBox := C.Allocate(1);
+  using const EventBlock: C.Block of Cui.InputEvent := C.Allocate(1);
+  const RouteFn: Cui.InputRouteFn := C.Callback(OnRouteInput);
+  const ClipPending: boolean := case Host.PresenterState.Clipboard of
+    when Presenter.ClipboardState.Pending(_): true;
+    when Presenter.ClipboardState.Empty, Presenter.ClipboardState.Ready(_, _): false;
+  end case;
+
+  for Ev: InputEvent in Selected.DispatchEvents do
+    RouteBlock.Store(
+      0,
+      RouteBox(
+        ConsumeTab := Host.ConsumeTab,
+        ClipboardPending := ClipPending,
+        IsReplayPaste := IsReplayPaste
+      )
+    );
+
+    case Ev of
+      when InputEvent.Key(const Code: Cui.Key, const Down: boolean, const Mods: int32):
+        EventBlock.Store(
+          0,
+          Cui.InputEvent(
+            Kind := Cui.InputEventKind.Key, KeyCode := Code, Down := Down, Mods := Mods
+          )
+        );
+        Cui.DispatchInput(
+          Host.Ui, EventBlock.Address(), Some(RouteFn), Some(C.Erase(RouteBlock.Address()))
+        );
+        const OutBox: RouteBox := RouteBlock.Load(0);
+        Host.LastKeyPhysicalDown := Cui.KeyDown(Host.Ui, Code);
+        Host.LastKeyActionDown := Cui.KeyActionDown(Host.Ui, Code);
+        Host.LastKeyRepeated := OutBox.WasRepeated;
+
+        if OutBox.DeferredPasteTriggered then
+          Host.PendingPaste := Some(
+            DeferredPaste(
+              TargetId := OutBox.DeferredTargetId,
+              SelectionGeneration := Host.PresenterState.SelectionGeneration,
+              RequestId := Host.NextPasteRequestId
+            )
+          );
+          Host.NextPasteRequestId := Host.NextPasteRequestId + 1;
+        end if;
+
+        const Dest: Destination := case OutBox.DestinationCode of
+          when RouteDestHostShortcut: Destination.HostShortcut;
+          when RouteDestDeferredPaste: Destination.DeferredPasteHeld;
+          when RouteDestPasteReplayed: Destination.DeferredPasteReplayed;
+          else Destination.CuiDefault;
+        end case;
+        DispatchTraces := DispatchTraces + [
+          DispatchTrace(Kind := InputName(Ev), Dest := Dest, Consumed := OutBox.Consumed)
+        ];
+      when InputEvent.Text(const Value: string):
+        using const TextBuf: C.Block of C.Char := C.TextBlock(Value);
+        EventBlock.Store(
+          0,
+          Cui.InputEvent(Kind := Cui.InputEventKind.Text, Text := Some(TextBuf.Address()))
+        );
+        Cui.DispatchInput(
+          Host.Ui, EventBlock.Address(), Some(RouteFn), Some(C.Erase(RouteBlock.Address()))
+        );
+        const OutBox: RouteBox := RouteBlock.Load(0);
+        DispatchTraces := DispatchTraces + [
+          DispatchTrace(Kind := 'Text', Dest := Destination.CuiDefault, Consumed := OutBox.Consumed)
+        ];
+      when InputEvent.Focus(const Focused: boolean):
+        Host.WindowFocused := Focused;
+        if not Focused then
+          Host.Gesture.Active := false;
+          Host.PendingPaste := None;
+        end if;
+
+        EventBlock.Store(
+          0,
+          Cui.InputEvent(Kind := Cui.InputEventKind.Focus, Focused := Focused)
+        );
+        Cui.DispatchInput(
+          Host.Ui, EventBlock.Address(), Some(RouteFn), Some(C.Erase(RouteBlock.Address()))
+        );
+        DispatchTraces := DispatchTraces + [
+          DispatchTrace(Kind := InputName(Ev), Dest := Destination.HostLifecycle, Consumed := false)
+        ];
+      when InputEvent.MouseMove(_, _), InputEvent.MouseButton(_, _), InputEvent.MouseLeave, InputEvent.Scroll(_, _), InputEvent.FileHover(_, _, _), InputEvent.FileDrop(_, _, _), InputEvent.Resize(_, _, _), InputEvent.CloseRequested, InputEvent.Wake:
+        null;
+    end case;
+  end for;
+
+  const UiHandle: Cui.Context := Host.Ui;
+  const CurrentFrame: int64 := Host.FrameNumber;
+  const Messages: array of TMsg := TestGui.Session.Paint(
+    var Host.Session, UiHandle, Tree, CurrentFrame
+  );
+
+  var FilesDropped: array of string := [];
+  var DropClaimedByWidget: boolean := false;
+  if ActiveDropSubmitted then
+    if Cui.DroppedFileCount(Host.Ui) = 0 then
+      DropClaimedByWidget := true;
+    else
+      FilesDropped := Cui.ReadDroppedFiles(Host.Ui);
+    end if;
+  end if;
+
+  Cui.EndFrame(Host.Ui);
+  Host.JustReleasedMouse := ReleasedMouseThisFrame;
+  Presenter.EndFrame(Host.Mailbox);
+  const BoxHandle: cpointer of Presenter.Mailbox := Host.Mailbox;
+  Presenter.ApplyQueuedPlatformCommands(var Host.PresenterState, BoxHandle, CurrentFrame);
+
+  const Candidate: Presenter.DisplayedFrame := CaptureSnapshot(Host);
+  const Outcome: Presenter.PresentationOutcome := Presenter.Present(
+    var Host.PresenterState, Candidate
+  );
+  const Redraw: boolean := Cui.NeedsRedraw(Host.Ui);
+  const Wakeup: float32 := Cui.NextWakeup(Host.Ui);
+  const Deadline: option of uint64 := ComputeDeadline(Host, Redraw, Wakeup);
+
+  if ResizeApplied then
+    AppendTrace(var Host, 'Resize', Destination.HostLifecycle, false, Outcome, Deadline);
+  end if;
+
+  for Ev: InputEvent in Selected.PreEvents do
+    case Ev of
+      when InputEvent.FileDrop(_, _, _):
+        if DropExceeded is Some(_) then
+          AppendTrace(var Host, 'FileDrop', Destination.DropRejected, true, Outcome, Deadline);
+        elsif DropClaimedByWidget then
+          AppendTrace(var Host, 'FileDrop', Destination.WidgetDropzone, true, Outcome, Deadline);
+        else
+          AppendTrace(
+            var Host, 'FileDrop', Destination.HostFilesDropped, false, Outcome, Deadline
+          );
+        end if;
+      when InputEvent.MouseMove(_, _), InputEvent.MouseButton(_, _), InputEvent.MouseLeave, InputEvent.Scroll(_, _), InputEvent.Key(_, _, _), InputEvent.Text(_), InputEvent.Focus(_), InputEvent.FileHover(_, _, _), InputEvent.Resize(_, _, _), InputEvent.CloseRequested, InputEvent.Wake:
+        AppendTrace(var Host, InputName(Ev), Destination.CuiPointer, false, Outcome, Deadline);
+    end case;
+  end for;
+
+  for Item: DispatchTrace in DispatchTraces do
+    AppendTrace(var Host, Item.Kind, Item.Dest, Item.Consumed, Outcome, Deadline);
+  end for;
+
+  if (not ResizeApplied) and (Selected.PreEvents.Length() = 0) and (DispatchTraces.Length() =
+    0)
+  then
+    AppendTrace(var Host, 'Frame', Destination.HostLifecycle, false, Outcome, Deadline);
+  end if;
+
+  return FrameReport(
+    FrameNumber := Host.FrameNumber,
+    Messages := Messages,
+    FilesDropped := FilesDropped,
+    DropLimitExceeded := DropExceeded,
+    Presentation := Outcome,
+    NeedsRedraw := Redraw,
+    NextWakeup := Wakeup,
+    NextDeadlineMs := Deadline,
+    FocusedId := Cui.FocusedId(Host.Ui),
+    GeometryRevision := Host.GeometryRevision,
+    DisplayedRevision := Host.PresenterState.Displayed.SurfaceRevision
+  );
+end function;
+
+// Execute one bounded contract frame consuming the next compatible input batch from Host.Queue.
+public function Step of TMsg(var Host: ProbeHost; Tree: Views.View of TMsg): FrameReport of TMsg;
+begin
+  return StepInternal(var Host, Tree, false);
+end function;
+
+// Complete an asynchronous clipboard transfer for Generation and replay or cancel any pending paste.
+public function CompleteClipboardTransfer of TMsg(
+  var Host: ProbeHost;
+  Tree: Views.View of TMsg;
+  Generation: int64;
+  Text: string
+): option of FrameReport of TMsg;
+requires (Generation > 0) and not (#0 in Text);
+begin
+  const BoxHandle: cpointer of Presenter.Mailbox := Host.Mailbox;
+  const ReadyPtr: cpointer of C.Char := Host.ReadyClip;
+  const ReadyCap: int64 := Host.ReadyClipCap;
+  const Accepted: boolean := Presenter.CompleteClipboardTransfer(
+    var Host.PresenterState,
+    BoxHandle,
+    ReadyPtr,
+    ReadyCap,
+    Generation,
+    Text
+  );
+  case Host.PendingPaste of
+    when None:
+      return None;
+    when Some(const Pending: DeferredPaste):
+      Host.PendingPaste := None;
+      const CurrentFocus: uint32 := Cui.FocusedId(Host.Ui);
+      const Valid: boolean := Accepted and Host.WindowFocused
+        and (Host.PresenterState.SelectionGeneration = Pending.SelectionGeneration)
+        and (CurrentFocus <> 0) and (CurrentFocus = Pending.TargetId);
+      if not Valid then
+        const CancelDeadline: option of uint64 := ComputeDeadline(
+          Host, Cui.NeedsRedraw(Host.Ui), Cui.NextWakeup(Host.Ui)
+        );
+        AppendTrace(
+          var Host,
+          'DeferredPaste',
+          Destination.DeferredPasteCancelled,
+          true,
+          Presenter.PresentationOutcome.Presented,
+          CancelDeadline
+        );
+        return None;
+      end if;
+
+      // Ensure physical KeyV is released before replaying Primary+V so CUI's blocked_keys bit clears.
+      if Cui.KeyDown(Host.Ui, Cui.Key.KeyV) then
+        Host.Queue := [InputEvent.Key(Cui.Key.KeyV, false, Cui.ModPrimary)] + Host.Queue;
+        discard StepInternal(var Host, Tree, false);
+      end if;
+
+      Host.Queue := [InputEvent.Key(Cui.Key.KeyV, true, Cui.ModPrimary)] + Host.Queue;
+      const Replayed: FrameReport of TMsg := StepInternal(var Host, Tree, true);
+      Host.Queue := [InputEvent.Key(Cui.Key.KeyV, false, Cui.ModPrimary)] + Host.Queue;
+      discard StepInternal(var Host, Tree, false);
+      return Some(Replayed);
+  end case;
+end function;
+
+end unit;
+

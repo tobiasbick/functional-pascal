@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "name": "gui-rendering-checks",
+  "kind": "program",
+  "root": "..",
+  "entry": "main.fpas",
+  "namespaces": [
+    "Rendering"
+  ]
+}

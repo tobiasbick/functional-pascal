@@ -29,6 +29,17 @@ public type Output = record
   public Y: int32;
 end record;
 
+// Advertised MIME capabilities tracked for one live wl_data_offer proxy.
+@C.Layout
+public type OfferInfo = record
+  // Live wl_data_offer proxy pointer, or zero if the slot is unused.
+  public Proxy: uint64;
+  // Preferred UTF-8 text MIME code: 0=none, 1=text/plain;charset=utf-8, 2=UTF8_STRING, 3=text/plain.
+  public TextMime: int32;
+  // True when text/uri-list was advertised by this offer.
+  public HasUriList: boolean;
+end record;
+
 // Wayland state that must outlive all registered dispatchers.
 @C.Layout
 public type State = record
@@ -46,6 +57,54 @@ public type State = record
   public Base: uint64;
   // Registry name of the shell.
   public BaseId: uint32;
+  // Bound wl_shm proxy used for loading pointer cursor themes and software buffers.
+  public Shm: uint64;
+  // Registry name of wl_shm.
+  public ShmId: uint32;
+  // Borrowed pointer to the active Wayland software presenter state, or None.
+  public SoftwareState: option of cpointer of C.Untyped;
+  // Bound wl_data_device_manager proxy for clipboard and drag-and-drop.
+  public DataDeviceManager: uint64;
+  // Registry name of wl_data_device_manager.
+  public DataDeviceManagerId: uint32;
+  // Data device proxy attached to the active seat.
+  public DataDevice: uint64;
+  // Owned wl_data_source proxy while this window holds clipboard ownership.
+  public DataSource: uint64;
+  // Current selection wl_data_offer proxy, or zero when none.
+  public SelectionOffer: uint64;
+  // Preferred UTF-8 text MIME code advertised by SelectionOffer.
+  public SelectionMime: int32;
+  // Active drag-and-drop wl_data_offer proxy while hovering over the surface.
+  public DndOffer: uint64;
+  // wl_data_offer proxy retained during an asynchronous drop pipe read.
+  public DndDropOffer: uint64;
+  // Tracked wl_data_offer proxies and their advertised MIME types.
+  public Offers: array of OfferInfo length 16;
+  // Serial from wl_data_device.enter for accepting the drag offer.
+  public DndEnterSerial: uint32;
+  // Last drag-and-drop horizontal position in client pixels.
+  public DndX: int32;
+  // Last drag-and-drop vertical position in client pixels.
+  public DndY: int32;
+  // Horizontal position saved at wl_data_device.drop in client pixels.
+  public DndDropX: int32;
+  // Vertical position saved at wl_data_device.drop in client pixels.
+  public DndDropY: int32;
+  // True when DndOffer advertises text/uri-list.
+  public DndHasUriList: boolean;
+  // True while a supported file drag hovers inside this window.
+  public DndHovering: boolean;
+  // Encoded non-blocking pipe read descriptor (fd + 1) for an active file drop, or zero.
+  public DndReadFd: int32;
+  // Monotonic millisecond deadline for an active file drop pipe transfer.
+  public DndDeadline: uint64;
+  // Heap-owned buffer accumulating text/uri-list bytes during an active drop.
+  public DndBufPtr: option of cpointer of uint8;
+  // Valid byte count accumulated in DndBufPtr.
+  public DndBufLen: int64;
+  // Allocated capacity of DndBufPtr in bytes.
+  public DndBufCap: int64;
   // XDG surface role.
   public Role: uint64;
   // Toplevel role for the XDG surface.
@@ -58,6 +117,34 @@ public type State = record
   public Keyboard: uint64;
   // Pointer proxy.
   public Pointer: uint64;
+  // Serial from the most recent wl_pointer.enter event.
+  public PointerEnterSerial: uint32;
+  // Loaded wl_cursor_theme pointer for pointer cursor shapes, or zero.
+  public CursorTheme: uint64;
+  // Scale factor at which CursorTheme was loaded.
+  public CursorThemeScale: int32;
+  // Dedicated wl_surface proxy presenting the active pointer cursor buffer.
+  public CursorSurface: uint64;
+  // Owned xkb_context pointer, or zero if libxkbcommon is unused.
+  public XkbContext: uint64;
+  // Owned xkb_keymap pointer compiled from wl_keyboard.keymap, or zero.
+  public XkbKeymap: uint64;
+  // Owned xkb_state pointer tracking active layout and modifiers, or zero.
+  public XkbState: uint64;
+  // Owned xkb_compose_table pointer for dead-key composition, or zero.
+  public XkbComposeTable: uint64;
+  // Owned xkb_compose_state pointer for dead-key composition, or zero.
+  public XkbComposeState: uint64;
+  // Effective Shift modifier state from XKB.
+  public ModShift: boolean;
+  // Effective Control modifier state from XKB.
+  public ModControl: boolean;
+  // Effective Alt (Mod1) modifier state from XKB.
+  public ModAlt: boolean;
+  // Effective Super (Mod4) modifier state from XKB.
+  public ModSuper: boolean;
+  // True once XKB modifier state has been updated by wl_keyboard.modifiers.
+  public HasXkbModifiers: boolean;
   // Live outputs from the registry.
   public Outputs: array of Output length 32;
   // Current pointer X in 24.8 fixed-point logical units.
@@ -84,8 +171,12 @@ public type State = record
   public SavedWidth: int32;
   // Height retained for an unconstrained windowed configure.
   public SavedHeight: int32;
+  // Last toplevel configure requested maximized state.
+  public Maximized: boolean;
   // Last toplevel configure requested fullscreen.
   public Full: boolean;
+  // Last toplevel configure indicates interactive resizing.
+  public Resizing: boolean;
   // Last toplevel configure indicates activation.
   public Active: boolean;
   // First surface configure has been acknowledged.

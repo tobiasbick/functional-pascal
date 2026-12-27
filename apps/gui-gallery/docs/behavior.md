@@ -33,7 +33,7 @@ On Linux without a display, use `xvfb-run -a -s '-screen 0 1920x1200x24 -noreset
 Expect `PASS desktop`, `PASS drawer` and `PASS browse`, followed by `PASS page 0` through `PASS page 33`.
 
 The [test host](../tests/support/host.fpas) selects software rendering when `CUI_RENDERER` is unset or empty.
-Set `CUI_RENDERER` to `software`, `opengl`, `d3d12` or `vulkan` to require that renderer.
+Set `CUI_RENDERER` to `software` or `vulkan` to require that renderer.
 An unsupported selection or a fallback fails the test.
 See [renderer checks](verification.md#choose-a-window-renderer) for commands.
 

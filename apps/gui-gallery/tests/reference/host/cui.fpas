@@ -7,22 +7,11 @@ uses Std.Ui.Gui.Layout as Layout;
 
 library Cui 'cui';
 
-// Opaque native window.
-public type App = cpointer of C.Untyped;
-
 // Opaque CUI rendering context.
 public type Context = cpointer of C.Untyped;
 
-// Native frame hook and its application context.
-public type LiveFrame = cpointer of procedure(Ui: Context; User: cpointer of C.Untyped);
-
-@C.Enum
-public type Renderer = enum
-  Automatic = 0;
-  OpenGl = 1;
-  Software = 2;
-  Gpu = 3;
-end enum;
+// Opaque CUI software rasterizer handle.
+public type SwRenderer = cpointer of C.Untyped;
 
 @C.Enum
 public type Theme = enum
@@ -42,28 +31,100 @@ public type Accent = enum
   Rose = 7;
 end enum;
 
+// Pixel format for CUI renderer texture creation callbacks.
+@C.Enum
+public type TextureFormat = enum
+  R8 = 1;
+  Rgba8 = 4;
+end enum;
+
+// Pixel channel order for cui_sw_render output buffers.
+@C.Enum
+public type SwFormat = enum
+  Rgba = 0;
+  Bgra = 1;
+end enum;
+
+// Renderer callback that creates a texture handle for CUI.
+public type TextureCreateFn = cpointer of function(
+  User: cpointer of C.Untyped;
+  Width: int32;
+  Height: int32;
+  Format: TextureFormat;
+  Pixels: option of cpointer of C.Untyped
+): uint64;
+
+// Renderer callback that uploads a texture sub-rectangle.
+public type TextureUpdateFn = cpointer of procedure(
+  User: cpointer of C.Untyped;
+  Texture: uint64;
+  X: int32;
+  Y: int32;
+  Width: int32;
+  Height: int32;
+  Pixels: option of cpointer of C.Untyped;
+  Stride: int32
+);
+
+// Renderer callback that releases a texture handle.
+public type TextureDestroyFn = cpointer of procedure(User: cpointer of C.Untyped; Texture: uint64);
+
+// Optional custom allocator malloc callback for cui_allocator.
+public type AllocFn = cpointer of function(
+  Size: C.Size;
+  User: option of cpointer of C.Untyped
+): option of cpointer of C.Untyped;
+
+// Optional custom allocator realloc callback for cui_allocator.
+public type ReallocFn = cpointer of function(
+  Pointer: option of cpointer of C.Untyped;
+  Size: C.Size;
+  User: option of cpointer of C.Untyped
+): option of cpointer of C.Untyped;
+
+// Optional custom allocator free callback for cui_allocator.
+public type FreeFn = cpointer of procedure(
+  Pointer: option of cpointer of C.Untyped;
+  User: option of cpointer of C.Untyped
+);
+
+// ABI of cui_renderer_iface.
 @C.Layout
-public type AppOptions = record
-  public Title: cpointer of C.Char;
-  public Width: int32;
-  public Height: int32;
-  public MinWidth: int32 := 0;
-  public MinHeight: int32 := 0;
-  public FixedSize: boolean := false;
-  public Continuous: boolean := false;
-  public NoVsync: boolean := false;
-  public Hidden: boolean := false;
-  public RenderMode: Renderer := Renderer.Automatic;
-  public ColorTheme: Theme := Theme.Light;
-  public ColorAccent: Accent := Accent.Neutral;
-  public FollowSystemTheme: boolean := true;
-  public AppId: option of cpointer of C.Char := None;
-  public Placement: option of cpointer of C.Untyped := None;
-  public CustomTitleBar: boolean := false;
-  // Load a system font for Chinese, Japanese and Korean text at startup.
+public type RendererIface = record
+  public User: option of cpointer of C.Untyped := None;
+  public TextureCreate: option of TextureCreateFn := None;
+  public TextureUpdate: option of TextureUpdateFn := None;
+  public TextureDestroy: option of TextureDestroyFn := None;
+end record;
+
+// ABI of cui_allocator.
+@C.Layout
+public type Allocator = record
+  public Alloc: option of AllocFn := None;
+  public Realloc: option of ReallocFn := None;
+  public Free: option of FreeFn := None;
+  public User: option of cpointer of C.Untyped := None;
+end record;
+
+// ABI of cui_ctx_desc passed to cui_create.
+@C.Layout
+public type ContextDesc = record
+  public Renderer: RendererIface := RendererIface();
+  public Allocator: Allocator := Allocator();
+  public Theme: Theme := Theme.Light;
+  public Accent: Accent := Accent.Neutral;
+  public NoDefaultFonts: boolean := false;
+  public Direction: Layout.Direction := Layout.Direction.Inherit;
   public LoadSystemCjk: boolean := false;
-  // Open fullscreen and retain the normal bounds for Restore.
-  public Fullscreen: boolean := false;
+end record;
+
+// Axis-aligned rectangle in logical points or framebuffer pixels.
+@C.Layout
+public type Rect = record
+  public X: float32 := 0.0;
+  public Y: float32 := 0.0;
+  public Width: float32 := 0.0;
+  public Height: float32 := 0.0;
 end record;
 
 @C.Enum
@@ -181,16 +242,128 @@ public type CardOptions = record
   public Selected: boolean := false;
 end record;
 
-// Create a desktop window from Options. Return None if window creation fails.
-public function Open(
-  Options: cpointer of AppOptions
-): option of App external Cui name 'cui_app_create';
+// ABI of cui_vertex consumed by software and GPU presenters.
+@C.Layout
+public type DrawVertex = record
+  public X: float32 := 0.0;
+  public Y: float32 := 0.0;
+  public U: float32 := 0.0;
+  public V: float32 := 0.0;
+  public LocalX: float32 := 0.0;
+  public LocalY: float32 := 0.0;
+  public HalfWidth: float32 := 0.0;
+  public HalfHeight: float32 := 0.0;
+  public RadiusTopLeft: float32 := 0.0;
+  public RadiusTopRight: float32 := 0.0;
+  public RadiusBottomRight: float32 := 0.0;
+  public RadiusBottomLeft: float32 := 0.0;
+  public Border: float32 := 0.0;
+  public Mode: float32 := 0.0;
+  public Fill: Color := Color();
+  public BorderColor: Color := Color();
+end record;
 
-// Release the window and its rendering context.
-public procedure Close(Window: App) external Cui name 'cui_app_destroy';
+// ABI of cui_draw_cmd describing one clipped indexed draw batch.
+@C.Layout
+public type DrawCmd = record
+  public Clip: Rect := Rect();
+  public Texture: uint64 := 0;
+  public IndexOffset: uint32 := 0;
+  public IndexCount: uint32 := 0;
+end record;
 
-// Get the rendering context owned by Window.
-public function Ui(Window: App): Context external Cui name 'cui_app_ui';
+// ABI of cui_scroll_blit hinting an incremental vertical scroll shift.
+@C.Layout
+public type ScrollBlit = record
+  public Id: uint32 := 0;
+  public X0: int32 := 0;
+  public Y0: int32 := 0;
+  public X1: int32 := 0;
+  public Y1: int32 := 0;
+  public DyPx: int32 := 0;
+  public ScrollYPx: int32 := 0;
+  public CmdFirst: int32 := 0;
+  public CmdLast: int32 := 0;
+end record;
+
+// ABI of cui_draw_data borrowed from GetDrawData until the next BeginFrame.
+@C.Layout
+public type DrawData = record
+  public Vertices: option of cpointer of DrawVertex := None;
+  public VertexCount: int32 := 0;
+  public Indices: option of cpointer of uint32 := None;
+  public IndexCount: int32 := 0;
+  public Commands: option of cpointer of DrawCmd := None;
+  public CommandCount: int32 := 0;
+  public WidthPx: int32 := 0;
+  public HeightPx: int32 := 0;
+  public ClearColor: Color := Color();
+  public FontAtlas: uint64 := 0;
+  public ScrollBlits: option of cpointer of ScrollBlit := None;
+  public ScrollBlitCount: int32 := 0;
+end record;
+
+// Create a standalone CUI core context from optional Desc.
+public function CreateContext(
+  Desc: option of cpointer of ContextDesc
+): option of Context external Cui name 'cui_create';
+
+// Destroy a CUI core context and release its font atlas textures.
+public procedure DestroyContext(Ui: Context) external Cui name 'cui_destroy';
+
+// Register or detach renderer texture callbacks on Ui.
+public procedure SetRenderer(
+  Ui: Context;
+  Renderer: option of cpointer of RendererIface
+) external Cui name 'cui_set_renderer';
+
+// Set logical viewport dimensions and DPI scale on Ui.
+public procedure SetViewport(
+  Ui: Context;
+  Width: float32;
+  Height: float32;
+  Scale: float32
+) external Cui name 'cui_set_viewport';
+
+// Begin a CUI frame advancing elapsed monotonic seconds by DeltaSeconds.
+public procedure BeginFrame(Ui: Context; DeltaSeconds: float32) external Cui name 'cui_begin_frame';
+
+// Complete layout, painting, and draw-list assembly for the current frame.
+public procedure EndFrame(Ui: Context) external Cui name 'cui_end_frame';
+
+// Borrow the completed frame draw data until the next BeginFrame call.
+public function GetDrawData(
+  Ui: Context
+): option of cpointer of DrawData external Cui name 'cui_get_draw_data';
+
+// Create a standalone CUI software rasterizer instance.
+public function SwCreate(): option of SwRenderer external Cui name 'cui_sw_create';
+
+// Destroy a CUI software rasterizer instance and its texture table.
+public procedure SwDestroy(Renderer: SwRenderer) external Cui name 'cui_sw_destroy';
+
+// Return the CUI renderer texture callback table owned by software Renderer.
+public function SwIface(Renderer: SwRenderer): RendererIface external Cui name 'cui_sw_iface';
+
+// Rasterize Data into a Width by Height premultiplied pixel buffer with Stride bytes per row.
+public procedure SwRender(
+  Renderer: SwRenderer;
+  Data: cpointer of DrawData;
+  Pixels: cpointer of C.Untyped;
+  Width: int32;
+  Height: int32;
+  Stride: int32;
+  Format: SwFormat
+) external Cui name 'cui_sw_render';
+
+// Write RGBA8 Pixels (Width by Height, Stride bytes per row) to a PNG file at Path.
+public function WritePng(
+  Path: cpointer of C.Char;
+  Rgba: cpointer of C.Untyped;
+  Width: int32;
+  Height: int32;
+  Stride: int32
+): boolean external Cui name 'cui_write_png';
 
 // Copy Text into the native frame arena.
 public function FrameText(

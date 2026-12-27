@@ -1,0 +1,482 @@
+// [Documentation](../../../../../../docs/pascal/std/ui/gui/host.md)
+
+unit Std.Ui.Gui.Host.Platform;
+
+uses Std.Interop.C as C;
+uses Std.Ui.Gui.Host.Core as Core;
+
+library Memory
+  windows 'ucrtbase.dll';
+  linux 'libc.so.6';
+end library;
+
+function RawZeroed(
+  Count: uint64;
+  Size: uint64
+): option of cpointer of uint8 external Memory name 'calloc';
+
+function RawAlloc(Bytes: uint64): option of cpointer of uint8 external Memory name 'malloc';
+
+procedure RawFree(Address: cpointer of uint8) external Memory name 'free';
+
+// Deferred platform commands recorded during one CUI frame and applied after Core.EndFrame.
+public type PendingCommands = record
+  // Last cursor shape requested during the frame, or None when unchanged.
+  public Cursor: option of Core.Cursor := None;
+  // Last IME caret rectangle in logical points requested during the frame.
+  public CaretRect: option of Core.Rect := None;
+  // Last UTF-8 clipboard text copied synchronously during set_clipboard.
+  public ClipboardText: option of string := None;
+  // Last custom title-bar window button clicked during the frame.
+  public WindowButton: option of Core.WindowButton := None;
+end record;
+
+// Counters recorded by the built-in recording renderer callbacks.
+public type TextureStats = record
+  // Total texture_create calls observed.
+  public Creates: int64 := 0;
+  // Total texture_update calls observed.
+  public Updates: int64 := 0;
+  // Total texture_destroy calls observed.
+  public Destroys: int64 := 0;
+  // Width in pixels passed to the most recent texture_create call.
+  public LastWidth: int32 := 0;
+  // Height in pixels passed to the most recent texture_create call.
+  public LastHeight: int32 := 0;
+end record;
+
+// Fixed C-layout mailbox shared synchronously with CUI platform and renderer callbacks.
+@C.Layout
+public type Mailbox = record
+  // Next non-zero synthetic texture handle returned by the recording texture_create hook.
+  public NextTextureId: uint64;
+  // Total texture_create calls recorded.
+  public TextureCreateCount: int64;
+  // Total texture_update calls recorded.
+  public TextureUpdateCount: int64;
+  // Total texture_destroy calls recorded.
+  public TextureDestroyCount: int64;
+  // Last texture width supplied to texture_create.
+  public LastTextureWidth: int32;
+  // Last texture height supplied to texture_create.
+  public LastTextureHeight: int32;
+  // Total set_cursor callbacks observed.
+  public SetCursorCount: int64;
+  // Whether a cursor request is pending for post-frame application.
+  public HasPendingCursor: boolean;
+  // Last cursor shape requested during the frame.
+  public PendingCursor: Core.Cursor;
+  // Total set_text_input_rect callbacks observed.
+  public SetTextInputRectCount: int64;
+  // Whether an IME caret rectangle is pending for post-frame application.
+  public HasPendingCaret: boolean;
+  // Last IME caret rectangle requested during the frame.
+  public PendingCaret: Core.Rect;
+  // Total set_clipboard callbacks observed.
+  public SetClipboardCount: int64;
+  // Whether a clipboard write is pending for post-frame application.
+  public HasPendingClipboard: boolean;
+  // Owned heap UTF-8 bytes copied synchronously inside set_clipboard.
+  public PendingClipboardPtr: option of cpointer of uint8;
+  // Byte length of PendingClipboardPtr.
+  public PendingClipboardLen: int64;
+  // Total get_clipboard callbacks observed.
+  public GetClipboardCount: int64;
+  // Selection generation published by the most recent UpdateClipboard call.
+  public ClipboardGeneration: uint64;
+  // True only when cached clipboard text is ready for ClipboardGeneration.
+  public ClipboardReady: boolean;
+  // Kept-alive NUL-terminated UTF-8 buffer returned by get_clipboard when ClipboardReady is true.
+  public ReadyClipboardPtr: option of cpointer of C.Char;
+  // Permanent NUL byte returned by get_clipboard when clipboard text is absent or pending.
+  public EmptyClip: array of C.Char length 1;
+  // Total window_frame callbacks observed.
+  public WindowFrameCount: int64;
+  // True when custom title-bar chrome is enabled and window_frame should return true.
+  public CustomTitleBar: boolean;
+  // Last confirmed maximized window state answered by window_frame.
+  public WindowMaximized: boolean;
+  // Last confirmed resizable window state answered by window_frame.
+  public WindowResizable: boolean;
+  // Total window_button callbacks observed.
+  public WindowButtonCount: int64;
+  // Whether a window button request is pending for post-frame application.
+  public HasPendingButton: boolean;
+  // Last custom title-bar window button requested during the frame.
+  public PendingButton: Core.WindowButton;
+end record;
+
+// Handle to a CUI platform and renderer callback bridge. Release with Dispose after teardown.
+public type State = record
+  // Stable C-layout mailbox address passed as the user pointer to CUI callbacks.
+  public Box: cpointer of Mailbox;
+  // True when Box was heap-allocated by Open and must be freed by Dispose.
+  Owned: boolean := false;
+end record;
+
+procedure FreePendingClipboard(Box: cpointer of Mailbox);
+begin
+  const PendingPtr: option of cpointer of uint8 := C.Load(Box.PendingClipboardPtr);
+  if PendingPtr is Some(_) then
+    RawFree(PendingPtr.Unwrap());
+    C.Store(Box.PendingClipboardPtr, None);
+  end if;
+
+  C.Store(Box.PendingClipboardLen, cast 0 as int64);
+end procedure;
+
+procedure FreeReadyClipboard(Box: cpointer of Mailbox);
+begin
+  const ReadyPtr: option of cpointer of C.Char := C.Load(Box.ReadyClipboardPtr);
+  if ReadyPtr is Some(_) then
+    RawFree(C.Assume(C.Erase(ReadyPtr.Unwrap())));
+    C.Store(Box.ReadyClipboardPtr, None);
+  end if;
+end procedure;
+
+function OnTextureCreate(
+  User: cpointer of C.Untyped;
+  Width: int32;
+  Height: int32;
+  Format: Core.TextureFormat;
+  Pixels: option of cpointer of C.Untyped
+): uint64;
+begin
+  discard Format;
+  discard Pixels;
+  const Box: cpointer of Mailbox := C.Assume(User);
+  const Id: uint64 := C.Load(Box.NextTextureId);
+  C.Store(Box.NextTextureId, Id + cast 1 as uint64);
+  C.Store(Box.TextureCreateCount, C.Load(Box.TextureCreateCount) + 1);
+  C.Store(Box.LastTextureWidth, Width);
+  C.Store(Box.LastTextureHeight, Height);
+  return Id;
+end function;
+
+procedure OnTextureUpdate(
+  User: cpointer of C.Untyped;
+  Texture: uint64;
+  X: int32;
+  Y: int32;
+  Width: int32;
+  Height: int32;
+  Pixels: option of cpointer of C.Untyped;
+  Stride: int32
+);
+begin
+  discard Texture;
+  discard X;
+  discard Y;
+  discard Width;
+  discard Height;
+  discard Pixels;
+  discard Stride;
+  const Box: cpointer of Mailbox := C.Assume(User);
+  C.Store(Box.TextureUpdateCount, C.Load(Box.TextureUpdateCount) + 1);
+end procedure;
+
+procedure OnTextureDestroy(User: cpointer of C.Untyped; Texture: uint64);
+begin
+  discard Texture;
+  const Box: cpointer of Mailbox := C.Assume(User);
+  C.Store(Box.TextureDestroyCount, C.Load(Box.TextureDestroyCount) + 1);
+end procedure;
+
+procedure OnSetClipboard(User: cpointer of C.Untyped; Text: cpointer of C.Char);
+begin
+  const Box: cpointer of Mailbox := C.Assume(User);
+  FreePendingClipboard(Box);
+  const Copied: string := C.CopyText(Text);
+  const Bytes: array of uint8 := Copied.ToUtf8Bytes();
+  const Length: int64 := Bytes.Length();
+  if Length > 0 then
+    const Found: option of cpointer of uint8 := RawAlloc(cast Length as uint64);
+    if Found is None then
+      C.Store(Box.HasPendingClipboard, false);
+      return;
+    end if;
+
+    const Dest: cpointer of uint8 := Found.Unwrap();
+    for Index: int64 := 0 to Length - 1 do
+      C.Store(C.Offset(Dest, Index), Bytes[Index]);
+    end for;
+
+    C.Store(Box.PendingClipboardPtr, Some(Dest));
+    C.Store(Box.PendingClipboardLen, Length);
+  end if;
+
+  C.Store(Box.HasPendingClipboard, true);
+  C.Store(Box.SetClipboardCount, C.Load(Box.SetClipboardCount) + 1);
+end procedure;
+
+function OnGetClipboard(User: cpointer of C.Untyped): option of cpointer of C.Char;
+begin
+  const Box: cpointer of Mailbox := C.Assume(User);
+  C.Store(Box.GetClipboardCount, C.Load(Box.GetClipboardCount) + 1);
+  if C.Load(Box.ClipboardReady) then
+    const ReadyPtr: option of cpointer of C.Char := C.Load(Box.ReadyClipboardPtr);
+    if ReadyPtr is Some(_) then
+      return ReadyPtr;
+    end if;
+  end if;
+
+  return Some(C.Element(Box.EmptyClip, 0));
+end function;
+
+procedure OnSetCursor(User: cpointer of C.Untyped; Shape: Core.Cursor);
+begin
+  const Box: cpointer of Mailbox := C.Assume(User);
+  C.Store(Box.PendingCursor, Shape);
+  C.Store(Box.HasPendingCursor, true);
+  C.Store(Box.SetCursorCount, C.Load(Box.SetCursorCount) + 1);
+end procedure;
+
+procedure OnSetTextInputRect(User: cpointer of C.Untyped; Caret: Core.Rect);
+begin
+  const Box: cpointer of Mailbox := C.Assume(User);
+  C.Store(Box.PendingCaret, Caret);
+  C.Store(Box.HasPendingCaret, true);
+  C.Store(Box.SetTextInputRectCount, C.Load(Box.SetTextInputRectCount) + 1);
+end procedure;
+
+function OnWindowFrame(User: cpointer of C.Untyped; Frame: cpointer of Core.WindowFrame): boolean;
+begin
+  const Box: cpointer of Mailbox := C.Assume(User);
+  C.Store(Box.WindowFrameCount, C.Load(Box.WindowFrameCount) + 1);
+  if not C.Load(Box.CustomTitleBar) then
+    return false;
+  end if;
+
+  C.Store(
+    Frame,
+    Core.WindowFrame(
+      Maximized := C.Load(Box.WindowMaximized), Resizable := C.Load(Box.WindowResizable)
+    )
+  );
+  return true;
+end function;
+
+procedure OnWindowButton(User: cpointer of C.Untyped; Button: Core.WindowButton);
+begin
+  const Box: cpointer of Mailbox := C.Assume(User);
+  C.Store(Box.PendingButton, Button);
+  C.Store(Box.HasPendingButton, true);
+  C.Store(Box.WindowButtonCount, C.Load(Box.WindowButtonCount) + 1);
+end procedure;
+
+procedure InitializeMailbox(Box: cpointer of Mailbox);
+begin
+  C.Store(Box.NextTextureId, cast 1 as uint64);
+  C.Store(Box.WindowResizable, true);
+  C.Store(C.Element(Box.EmptyClip, 0), C.ToChar(0));
+end procedure;
+
+procedure InstallPlatform(Ui: Core.Context; Box: cpointer of Mailbox);
+begin
+  using const Platform: C.Block of Core.PlatformIface := C.Allocate(1);
+  Platform.Store(
+    0,
+    Core.PlatformIface(
+      User := Some(C.Erase(Box)),
+      SetClipboard := Some(C.Callback(OnSetClipboard)),
+      GetClipboard := Some(C.Callback(OnGetClipboard)),
+      SetCursor := Some(C.Callback(OnSetCursor)),
+      SetTextInputRect := Some(C.Callback(OnSetTextInputRect)),
+      DrawEmoji := None,
+      WindowFrame := Some(C.Callback(OnWindowFrame)),
+      WindowButton := Some(C.Callback(OnWindowButton))
+    )
+  );
+  Core.SetPlatform(Ui, Some(Platform.Address()));
+end procedure;
+
+// Allocate and initialize a heap-owned callback bridge. Release with Dispose after CUI teardown.
+public function Open(): option of State;
+begin
+  using const Probe: C.Block of Mailbox := C.Allocate(1);
+  const Found: option of cpointer of uint8 := RawZeroed(1, cast Probe.ElementSize() as uint64);
+  if Found is None then
+    return None;
+  end if;
+
+  const Box: cpointer of Mailbox := C.Assume(C.Erase(Found.Unwrap()));
+  InitializeMailbox(Box);
+  return Some(State(Box := Box, Owned := true));
+end function;
+
+// Initialize a caller-owned zeroed C.Block of Mailbox as a platform callback bridge.
+// Call Dispose before releasing the enclosing C.Block to free owned clipboard buffers.
+public function FromMailbox(Box: cpointer of Mailbox): State;
+begin
+  InitializeMailbox(Box);
+  return State(Box := Box, Owned := false);
+end function;
+
+// Bind platform callbacks and the built-in recording renderer texture callbacks to Ui.
+public procedure Bind(Ui: Core.Context; Bridge: State);
+begin
+  using const Renderer: C.Block of Core.RendererIface := C.Allocate(1);
+  Renderer.Store(
+    0,
+    Core.RendererIface(
+      User := Some(C.Erase(Bridge.Box)),
+      TextureCreate := Some(C.Callback(OnTextureCreate)),
+      TextureUpdate := Some(C.Callback(OnTextureUpdate)),
+      TextureDestroy := Some(C.Callback(OnTextureDestroy))
+    )
+  );
+  Core.SetRenderer(Ui, Some(Renderer.Address()));
+  InstallPlatform(Ui, Bridge.Box);
+end procedure;
+
+// Bind platform callbacks and a caller-supplied Renderer texture interface to Ui.
+public procedure BindWithRenderer(Ui: Core.Context; Bridge: State; Renderer: Core.RendererIface);
+begin
+  using const Slot: C.Block of Core.RendererIface := C.Allocate(1);
+  Slot.Store(0, Renderer);
+  Core.SetRenderer(Ui, Some(Slot.Address()));
+  InstallPlatform(Ui, Bridge.Box);
+end procedure;
+
+// Detach renderer and platform callbacks from Ui while Bridge remains alive.
+public procedure Unbind(Ui: Core.Context; Bridge: State);
+begin
+  discard Bridge;
+  Core.SetRenderer(Ui, None);
+  Core.SetPlatform(Ui, None);
+end procedure;
+
+// Update the window frame snapshot answered synchronously by CUI's window_frame callback.
+public procedure UpdateWindowFrame(
+  Bridge: State;
+  CustomTitleBar: boolean;
+  Maximized: boolean;
+  Resizable: boolean
+);
+begin
+  const Box: cpointer of Mailbox := Bridge.Box;
+  C.Store(Box.CustomTitleBar, CustomTitleBar);
+  C.Store(Box.WindowMaximized, Maximized);
+  C.Store(Box.WindowResizable, Resizable);
+end procedure;
+
+// Update the kept-alive clipboard buffer answered synchronously by CUI's get_clipboard callback.
+// When Ready is false, any cached text from older generations is freed so get_clipboard returns "".
+public procedure UpdateClipboard(Bridge: State; Generation: uint64; Ready: boolean; Text: string);
+requires not (#0 in Text);
+begin
+  const Box: cpointer of Mailbox := Bridge.Box;
+  FreeReadyClipboard(Box);
+  C.Store(Box.ClipboardGeneration, Generation);
+  if not Ready then
+    C.Store(Box.ClipboardReady, false);
+    return;
+  end if;
+
+  const Bytes: array of uint8 := Text.ToUtf8Bytes();
+  const Length: int64 := Bytes.Length();
+  if Length = 0 then
+    C.Store(Box.ClipboardReady, true);
+    return;
+  end if;
+
+  const Found: option of cpointer of uint8 := RawAlloc(cast (Length + 1) as uint64);
+  if Found is None then
+    C.Store(Box.ClipboardReady, false);
+    return;
+  end if;
+
+  const Dest: cpointer of uint8 := Found.Unwrap();
+  for Index: int64 := 0 to Length - 1 do
+    C.Store(C.Offset(Dest, Index), Bytes[Index]);
+  end for;
+
+  C.Store(C.Offset(Dest, Length), cast 0 as uint8);
+  C.Store(Box.ReadyClipboardPtr, Some(C.Assume(C.Erase(Dest))));
+  C.Store(Box.ClipboardReady, true);
+end procedure;
+
+// Extract and clear all platform commands recorded during the completed frame.
+// Call once after Core.EndFrame so commands are never re-applied on presentation retry.
+public function TakeCommands(Bridge: State): PendingCommands;
+begin
+  const Box: cpointer of Mailbox := Bridge.Box;
+  var ResultCommands: PendingCommands := PendingCommands();
+  if C.Load(Box.HasPendingCursor) then
+    ResultCommands.Cursor := Some(C.Load(Box.PendingCursor));
+    C.Store(Box.HasPendingCursor, false);
+  end if;
+
+  if C.Load(Box.HasPendingCaret) then
+    ResultCommands.CaretRect := Some(C.Load(Box.PendingCaret));
+    C.Store(Box.HasPendingCaret, false);
+  end if;
+
+  if C.Load(Box.HasPendingClipboard) then
+    const Length: int64 := C.Load(Box.PendingClipboardLen);
+    const Ptr: option of cpointer of uint8 := C.Load(Box.PendingClipboardPtr);
+    if (Length > 0) and (Ptr is Some(_)) then
+      ResultCommands.ClipboardText := Some(
+        C.CopyTextBytes(C.Assume(C.Erase(Ptr.Unwrap())), Length)
+      );
+    else
+      ResultCommands.ClipboardText := Some('');
+    end if;
+
+    FreePendingClipboard(Box);
+    C.Store(Box.HasPendingClipboard, false);
+  end if;
+
+  if C.Load(Box.HasPendingButton) then
+    ResultCommands.WindowButton := Some(C.Load(Box.PendingButton));
+    C.Store(Box.HasPendingButton, false);
+  end if;
+
+  return ResultCommands;
+end function;
+
+// Discard all pending platform commands and release buffered clipboard writes without applying.
+public procedure DiscardCommands(Bridge: State);
+begin
+  const Box: cpointer of Mailbox := Bridge.Box;
+  C.Store(Box.HasPendingCursor, false);
+  C.Store(Box.HasPendingCaret, false);
+  C.Store(Box.HasPendingClipboard, false);
+  FreePendingClipboard(Box);
+  C.Store(Box.HasPendingButton, false);
+end procedure;
+
+// Return the texture callback counters recorded by the built-in recording renderer.
+public function Stats(Bridge: State): TextureStats;
+begin
+  const Box: cpointer of Mailbox := Bridge.Box;
+  return TextureStats(
+    Creates := C.Load(Box.TextureCreateCount),
+    Updates := C.Load(Box.TextureUpdateCount),
+    Destroys := C.Load(Box.TextureDestroyCount),
+    LastWidth := C.Load(Box.LastTextureWidth),
+    LastHeight := C.Load(Box.LastTextureHeight)
+  );
+end function;
+
+// Return the clipboard selection generation last published to Bridge.
+public function ClipboardGeneration(Bridge: State): uint64;
+begin
+  return C.Load(Bridge.Box.ClipboardGeneration);
+end function;
+
+// Free owned clipboard buffers and release heap-allocated mailbox storage.
+// Call only after Core.Destroy or Unbind has ensured no further CUI callbacks will run.
+public procedure Dispose(Bridge: State);
+begin
+  const Box: cpointer of Mailbox := Bridge.Box;
+  DiscardCommands(Bridge);
+  FreeReadyClipboard(Box);
+  C.Store(Box.ClipboardReady, false);
+  if Bridge.Owned then
+    RawFree(C.Assume(C.Erase(Box)));
+  end if;
+end procedure;
+
+end unit;
+

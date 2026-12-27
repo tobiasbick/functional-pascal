@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "name": "gui-session-checks",
+  "kind": "program",
+  "root": "..",
+  "entry": "main.fpas",
+  "namespaces": [
+    "Session"
+  ]
+}

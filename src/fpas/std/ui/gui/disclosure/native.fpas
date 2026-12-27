@@ -4,6 +4,7 @@ unit Std.Ui.Gui.Disclosure.Native;
 
 uses Std.Interop.C as C;
 uses Std.Ui.Gui.Feedback as F;
+uses Std.Ui.Gui.Host.Core as Core;
 uses Std.Ui.Gui.Host.Cui as Raw;
 
 library Cui 'cui';
@@ -236,10 +237,10 @@ public function VeilBegin(
 public procedure VeilEnd(Ui: Raw.Context) external Cui name 'cui_veil_end';
 
 // Release a replaced texture.
-public procedure DestroyImage(
-  Ui: Raw.Context;
-  Handle: uint64
-) external Cui name 'cui_image_destroy';
+public procedure DestroyImage(Ui: Raw.Context; Handle: uint64);
+begin
+  Core.ImageDestroy(Ui, Handle);
+end procedure;
 
 // Decode Size bytes from Data on Ui. Return the texture or zero and report its Width and Height.
 public function LoadImage(
@@ -248,7 +249,10 @@ public function LoadImage(
   Size: uint64;
   var Width: int32;
   var Height: int32
-): uint64 external Cui name 'cui_image_load_memory';
+): uint64;
+begin
+  return Core.ImageLoadMemory(Ui, Data, Size, var Width, var Height);
+end function;
 
 // Call cui_image_create on Ui with Width, Height, Pixels and return its result.
 public function CreateImage(
@@ -256,7 +260,10 @@ public function CreateImage(
   Width: int32;
   Height: int32;
   Pixels: cpointer of uint8
-): uint64 external Cui name 'cui_image_create';
+): uint64;
+begin
+  return Core.ImageCreate(Ui, Width, Height, Pixels);
+end function;
 
 // Call cui_image_ex on Ui with Texture, Style.
 public procedure Image(
@@ -275,7 +282,10 @@ public procedure UpdateImage(
   Height: int32;
   Pixels: cpointer of uint8;
   Stride: int32
-) external Cui name 'cui_image_update';
+);
+begin
+  Core.ImageUpdate(Ui, Handle, X, Y, Width, Height, Pixels, Stride);
+end procedure;
 
 end unit;
 

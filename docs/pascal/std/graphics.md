@@ -104,6 +104,12 @@ Only `Presented` supplies a view. A submitted frame can consume uploads even whe
 
 See the [sprite benchmark](graphics/benchmark.md) for measurement boundaries.
 
+## Share the pass with a GUI overlay
+
+Use `G.OverlayLayer(Renderer)` to borrow a `Vulkan.UiLayer` on the same Vulkan device and swapchain pass.
+Call `G.DrawWithOverlay(Renderer, Frame, Overlay)` to draw scene meshes, quads and an optional `Vulkan.UiDrawList` in one render pass and one presentation.
+When `Overlay` is `None`, the renderer allocates no UI textures or pipelines.
+
 ## Handle failures
 
 | `GraphicsError` | Action |

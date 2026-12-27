@@ -103,7 +103,7 @@ begin
             null;
         end case;
       end if;
-    when Window.Kind.Wake, Window.Kind.Motion, Window.Kind.Wheel:
+    when Window.Kind.Wake, Window.Kind.Motion, Window.Kind.Wheel, Window.Kind.Text, Window.Kind.Leave, Window.Kind.CaptureLost, Window.Kind.FileHover, Window.Kind.FileDrop, Window.Kind.Clipboard, Window.Kind.State:
       null;
   end case;
 

@@ -73,7 +73,19 @@ The [framebuffer operations](https://docs.vulkan.org/spec/latest/chapters/frameb
 and encode the result for storage. Reject unsupported formats and color spaces.
 See [pixel comparisons](../testing.md) for the rounding limits.
 
+## UI pipeline shaders
+
+The [Vulkan UI pipeline](../vulkan.md#present-a-ui-draw-list) generates two SPIR-V 1.0 modules using `GLSL.std.450`.
+They consume 64-byte `UiVertex` attributes and 16-byte push constants (`viewport` width and height plus an `srgb` target flag).
+The fragment shader handles all six CUI modes: `TEXT` (0), `RRECT` (1), `SHADOW` (2), `IMAGE` (3), `SOLID` (4) and `DITHER` (5).
+When targeting an sRGB attachment (`R8G8B8A8_SRGB` or `B8G8R8A8_SRGB`), the shader decodes sRGB color and `RGBA8` image samples to linear light before premultiplied source-over blending.
+UNORM targets keep direct sRGB-encoded values.
+
 ## Source
+
+- [UI draw list and color conversion helpers](../../../../../src/fpas/std/graphics/vulkan/ui/model.fpas)
+- [UI vertex and fragment SPIR-V builder](../../../../../src/fpas/std/graphics/vulkan/ui/shaders.fpas)
+- [UI graphics pipeline and offscreen readback](../../../../../src/fpas/std/graphics/vulkan/ui/pipeline.fpas)
 
 - [Instruction shapes and interface checks](../../../../../src/fpas/std/graphics/vulkan/spirv.fpas)
 - [Vertex and fragment instructions](../../../../../src/fpas/std/graphics/vulkan/shaders.fpas)

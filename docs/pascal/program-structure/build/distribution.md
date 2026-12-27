@@ -36,8 +36,9 @@ Extract the archive into an empty directory. Add that directory to `PATH`.
 Keep the SDK files together when you move them. Preserve the compiler's execute permission on Linux.
 Run `fpas env` to check the target and paths. See the [native runtime requirements](../compiler/native-compiler.md).
 
-On Linux, [desktop programs](../../std/ui/gui/first-app.md) with the default backend need `libX11.so.6` and an X11 display.
-For other window systems and renderers, see [CUI build options](cui-build.md).
+On Linux, one SDK serves both Wayland and X11.
+[Desktop programs](../../std/ui/gui/first-app.md) select Wayland or X11 at runtime through [`Std.Ui.Window`](../../std/ui/window.md).
+The bundled CUI library includes only the core and software rasterizer; see [CUI build](cui-build.md).
 Programs that use the [Linux TLS provider](../runtime/native-tls.md#linux) need `libssl.so.3` and `libcrypto.so.3`.
 The archive includes CUI. Install these system libraries separately for the features you use.
 

@@ -1,0 +1,27 @@
+// [Documentation](../../../../docs/pascal/std/ui/gui/host.md#verification)
+
+program GuiSessionChecks;
+
+uses Std.Console as Console;
+uses Std.Test.Assert as Assert;
+
+uses Session.Lifecycle as Lifecycle;
+uses Session.Parity as Parity;
+
+// Execute all Phase 2 parity and lifecycle test suites and return the total passed checks.
+function ExecuteSuite(): int64;
+ensures (Count: int64): Count = 12;
+begin
+  const ParityPassed: int64 := Parity.RunAll();
+  const LifecyclePassed: int64 := Lifecycle.RunAll();
+  return ParityPassed + LifecyclePassed;
+end function;
+
+begin
+  const Passed: int64 := ExecuteSuite();
+  Assert.Equal(12, Passed);
+  Console.WriteLn('PASS Phase 2 GUI session parity and lifecycle');
+end;
+
+end program;
+

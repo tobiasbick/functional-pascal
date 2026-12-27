@@ -8,9 +8,13 @@ uses Std.Ui.Window.Linux.Signals as Signals;
 uses Std.Ui.Window.Model as Model;
 uses Std.Ui.Window.Storage as Storage;
 uses Std.Ui.Window.Wayland.Connection as Wayland;
+uses Std.Ui.Window.Wayland.Data_Device as WaylandData;
 uses Std.Ui.Window.Wayland.Desktop as Desktop;
+uses Std.Ui.Window.Wayland.Services as WaylandServices;
+uses Std.Ui.Window.X11.Clipboard as X11Clipboard;
 uses Std.Ui.Window.X11.Input as Input;
 uses Std.Ui.Window.X11.Properties as Properties;
+uses Std.Ui.Window.X11.Services as X11Services;
 
 // Initialize the wake descriptor for Data. Return an error on failure.
 public function Open(Data: Storage.View): option of Model.WindowError;
@@ -63,6 +67,159 @@ begin
   end if;
 
   return Input.Wait(Data, Timeout, false);
+end function;
+
+// Minimize Data through its selected Linux protocol.
+public function Minimize(Data: Storage.View): result of (boolean, Model.WindowError);
+begin
+  if C.Load(Data.Protocol) = 3 then
+    return WaylandServices.Minimize(Data);
+  end if;
+
+  return X11Services.Minimize(Data);
+end function;
+
+// Maximize Data through its selected Linux protocol.
+public function Maximize(Data: Storage.View): result of (boolean, Model.WindowError);
+begin
+  if C.Load(Data.Protocol) = 3 then
+    return WaylandServices.Maximize(Data);
+  end if;
+
+  return X11Services.Maximize(Data);
+end function;
+
+// Restore Data through its selected Linux protocol.
+public function Restore(Data: Storage.View): result of (boolean, Model.WindowError);
+begin
+  if C.Load(Data.Protocol) = 3 then
+    return WaylandServices.Restore(Data);
+  end if;
+
+  return X11Services.Restore(Data);
+end function;
+
+// Move Data to desktop coordinates (X, Y) through its selected Linux protocol.
+public function SetPosition(
+  Data: Storage.View;
+  X: int32;
+  Y: int32
+): result of (boolean, Model.WindowError);
+begin
+  if C.Load(Data.Protocol) = 3 then
+    return WaylandServices.SetPosition(Data, X, Y);
+  end if;
+
+  return X11Services.SetPosition(Data, X, Y);
+end function;
+
+// Resize the client area of Data to (Width, Height) logical points through its selected Linux
+// protocol.
+public function SetSize(
+  Data: Storage.View;
+  Width: int32;
+  Height: int32
+): result of (boolean, Model.WindowError);
+begin
+  if C.Load(Data.Protocol) = 3 then
+    return WaylandServices.SetSize(Data, Width, Height);
+  end if;
+
+  return X11Services.SetSize(Data, Width, Height);
+end function;
+
+// Read placement and state for Data through its selected Linux protocol.
+public function PlacementOf(Data: Storage.View): result of (Model.Placement, Model.WindowError);
+begin
+  if C.Load(Data.Protocol) = 3 then
+    return WaylandServices.PlacementOf(Data);
+  end if;
+
+  return X11Services.PlacementOf(Data);
+end function;
+
+// Set cursor Shape for Data through its selected Linux protocol.
+public function SetCursor(
+  Data: Storage.View;
+  Shape: Model.Cursor
+): result of (boolean, Model.WindowError);
+begin
+  if C.Load(Data.Protocol) = 3 then
+    return WaylandServices.SetCursor(Data, Shape);
+  end if;
+
+  return X11Services.SetCursor(Data, Shape);
+end function;
+
+// Set input method caret Area for Data through its selected Linux protocol.
+public function SetTextInputRect(
+  Data: Storage.View;
+  Area: Model.CaretRect
+): result of (boolean, Model.WindowError);
+begin
+  if C.Load(Data.Protocol) = 3 then
+    return WaylandServices.SetTextInputRect(Data, Area);
+  end if;
+
+  return X11Services.SetTextInputRect(Data, Area);
+end function;
+
+// Begin an interactive window move for Data using press Serial.
+public function BeginMove(
+  Data: Storage.View;
+  Serial: uint32
+): result of (boolean, Model.WindowError);
+begin
+  if C.Load(Data.Protocol) = 3 then
+    return WaylandServices.BeginMove(Data, Serial);
+  end if;
+
+  return X11Services.BeginMove(Data, Serial);
+end function;
+
+// Return the borrowed native display handle for Data.
+public function NativeHandle(
+  Data: Storage.View
+): result of (Model.NativeDisplay, Model.WindowError);
+begin
+  if C.Load(Data.Protocol) = 3 then
+    return WaylandServices.NativeHandle(Data);
+  end if;
+
+  return X11Services.NativeHandle(Data);
+end function;
+
+// Advance pending clipboard transfers for Data through its selected Linux protocol.
+public function PollClipboard(Data: Storage.View): option of Model.WindowError;
+begin
+  if C.Load(Data.Protocol) = 3 then
+    return WaylandData.Poll(Data);
+  end if;
+
+  return X11Clipboard.Poll(Data);
+end function;
+
+// Start or return a clipboard transfer for Data through its selected Linux protocol.
+public function RequestClipboard(Data: Storage.View): result of (uint64, Model.WindowError);
+begin
+  if C.Load(Data.Protocol) = 3 then
+    return WaylandData.Request(Data);
+  end if;
+
+  return X11Clipboard.Request(Data);
+end function;
+
+// Publish UTF-8 Text to the clipboard for Data through its selected Linux protocol.
+public function SetClipboard(
+  Data: Storage.View;
+  Text: string
+): result of (boolean, Model.WindowError);
+begin
+  if C.Load(Data.Protocol) = 3 then
+    return WaylandData.SetText(Data, Text);
+  end if;
+
+  return X11Clipboard.SetText(Data, Text);
 end function;
 
 #endif

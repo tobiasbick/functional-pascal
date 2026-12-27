@@ -40,8 +40,8 @@ begin
       when Error(_): '';
     end case;
     if Requested <> '' then
-      if not (Requested in ['software', 'opengl', 'd3d12', 'vulkan']) then
-        Report.Note(S.Root, 'Set CUI_RENDERER to software, opengl, d3d12 or vulkan.');
+      if not (Requested in ['software', 'vulkan']) then
+        Report.Note(S.Root, 'Set CUI_RENDERER to software or vulkan.');
         Process.SetExitCode(2);
         return;
       end if;

@@ -1,0 +1,153 @@
+// [Documentation](../../../../../../docs/pascal/std/graphics/vulkan/shaders.md)
+
+unit Std.Graphics.Vulkan.Ui.Model;
+
+uses Std.Graphics.Vulkan.Model as Vulkan;
+uses Std.Interop.C as C;
+uses Std.Math as Math;
+
+// Pixel formats supported by the Vulkan UI texture table.
+@C.Enum
+public type PixelFormat = enum
+  // Single-channel 8-bit linear coverage atlas (VK_FORMAT_R8_UNORM).
+  R8 = 1;
+  // Four-channel 8-bit RGBA image (VK_FORMAT_R8G8B8A8_UNORM).
+  Rgba8 = 4;
+end enum;
+
+// 64-byte C-layout vertex matching CUI draw vertices for the Vulkan UI pipeline.
+@C.Layout
+public type Vertex = record
+  // Horizontal position in framebuffer pixels.
+  public X: float32 := 0.0;
+  // Vertical position in framebuffer pixels.
+  public Y: float32 := 0.0;
+  // Horizontal texture coordinate or Bayer grid X.
+  public U: float32 := 0.0;
+  // Vertical texture coordinate or Bayer grid Y.
+  public V: float32 := 0.0;
+  // Horizontal offset from shape center in pixels.
+  public LocalX: float32 := 0.0;
+  // Vertical offset from shape center in pixels.
+  public LocalY: float32 := 0.0;
+  // Shape half width in pixels.
+  public HalfWidth: float32 := 0.0;
+  // Shape half height in pixels.
+  public HalfHeight: float32 := 0.0;
+  // Top-left corner radius in pixels.
+  public RadiusTopLeft: float32 := 0.0;
+  // Top-right corner radius in pixels.
+  public RadiusTopRight: float32 := 0.0;
+  // Bottom-right corner radius in pixels.
+  public RadiusBottomRight: float32 := 0.0;
+  // Bottom-left corner radius in pixels.
+  public RadiusBottomLeft: float32 := 0.0;
+  // Border width (mode 1), shadow blur sigma (mode 2), or dither floor (mode 5).
+  public Border: float32 := 0.0;
+  // Shading mode selector (0=text, 1=rrect, 2=shadow, 3=image, 4=solid, 5=dither).
+  public Mode: float32 := 0.0;
+  // Packed RGBA8 fill color (R in low byte).
+  public Fill: uint32 := 0;
+  // Packed RGBA8 border or dither dot color (R in low byte).
+  public BorderColor: uint32 := 0;
+end record;
+
+// 32-byte C-layout indexed draw batch with pixel scissor clip and texture handle.
+@C.Layout
+public type Command = record
+  // Clipped scissor left edge in framebuffer pixels.
+  public ClipX: float32 := 0.0;
+  // Clipped scissor top edge in framebuffer pixels.
+  public ClipY: float32 := 0.0;
+  // Clipped scissor width in framebuffer pixels.
+  public ClipWidth: float32 := 0.0;
+  // Clipped scissor height in framebuffer pixels.
+  public ClipHeight: float32 := 0.0;
+  // UI texture handle, or zero to bind DrawList.FontAtlas.
+  public Texture: uint64 := 0;
+  // Starting index into DrawList.Indices.
+  public IndexOffset: uint32 := 0;
+  // Number of uint32 indices to draw.
+  public IndexCount: uint32 := 0;
+end record;
+
+// Borrowed or retained UI draw list submitted to the Vulkan UI pipeline.
+@C.Layout
+public type DrawList = record
+  // Vertex buffer pointer, or None when empty.
+  public Vertices: option of cpointer of Vertex := None;
+  // Number of vertices in Vertices.
+  public VertexCount: int32 := 0;
+  // 32-bit index buffer pointer, or None when empty.
+  public Indices: option of cpointer of uint32 := None;
+  // Number of indices in Indices.
+  public IndexCount: int32 := 0;
+  // Draw command array pointer, or None when empty.
+  public Commands: option of cpointer of Command := None;
+  // Number of draw commands in Commands.
+  public CommandCount: int32 := 0;
+  // Viewport width in framebuffer pixels.
+  public WidthPx: int32 := 0;
+  // Viewport height in framebuffer pixels.
+  public HeightPx: int32 := 0;
+  // Clear color red channel (sRGB 0..255).
+  public ClearRed: uint8 := 0;
+  // Clear color green channel (sRGB 0..255).
+  public ClearGreen: uint8 := 0;
+  // Clear color blue channel (sRGB 0..255).
+  public ClearBlue: uint8 := 0;
+  // Clear color alpha channel (linear 0..255).
+  public ClearAlpha: uint8 := 255;
+  // Default font atlas texture handle used when Command.Texture is zero.
+  public FontAtlas: uint64 := 0;
+end record;
+
+// Return whether Vulkan attachment Format performs automatic linear-to-sRGB encoding.
+public function IsSrgbFormat(Format: uint32): boolean;
+begin
+  return (Format = 43) or (Format = 50);
+end function;
+
+// Return whether Vulkan attachment Format is a supported RGBA/BGRA UNORM or sRGB target.
+public function SupportedAttachmentFormat(Format: uint32): boolean;
+begin
+  return (Format = 37) or (Format = 43) or (Format = 44) or (Format = 50);
+end function;
+
+// Decode an 8-bit sRGB channel ByteVal to linear light in [0, 1] using IEC 61966-2-1.
+public function SrgbToLinear(ByteVal: uint8): float32;
+ensures (Value: float32): (Value >= 0.0) and (Value <= 1.0);
+begin
+  const S: float64 := (cast ByteVal as float64) / 255.0;
+  if S <= 0.04045 then
+    return cast (S / 12.92) as float32;
+  end if;
+
+  return cast Math.Pow((S + 0.055) / 1.055, 2.4) as float32;
+end function;
+
+// Convert List's clear color to a premultiplied VkClearColorValue for sRGB or UNORM attachments.
+public function ClearColorFor(List: DrawList; IsSrgbAttachment: boolean): Vulkan.Color;
+ensures (Out: Vulkan.Color): Out.IsValid();
+begin
+  const A: float32 := (cast List.ClearAlpha as float32) / 255.0;
+  const R: float32 := if IsSrgbAttachment then
+    SrgbToLinear(List.ClearRed)
+  else
+    (cast List.ClearRed as float32) / 255.0
+  end if;
+  const G: float32 := if IsSrgbAttachment then
+    SrgbToLinear(List.ClearGreen)
+  else
+    (cast List.ClearGreen as float32) / 255.0
+  end if;
+  const B: float32 := if IsSrgbAttachment then
+    SrgbToLinear(List.ClearBlue)
+  else
+    (cast List.ClearBlue as float32) / 255.0
+  end if;
+  return Vulkan.Color(Red := R * A, Green := G * A, Blue := B * A, Alpha := A);
+end function;
+
+end unit;
+

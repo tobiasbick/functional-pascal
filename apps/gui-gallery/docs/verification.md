@@ -35,25 +35,23 @@ No desktop switch or system input automation is necessary.
 ## Choose a window renderer
 
 The [window tests](behavior.md#real-window), `full` and `stress` use the software renderer by default.
-Set `CUI_RENDERER` to `software`, `opengl`, `d3d12` or `vulkan` before the run.
-Use `d3d12` with a Direct3D 12 build on Win32.
-Use `vulkan` with a Vulkan build on X11 or Wayland.
+Set `CUI_RENDERER` to `software` or `vulkan` before the run.
+`Std.Ui.Window` selects Win32, X11, or Wayland automatically.
 The SDK must open the requested renderer. A fallback fails the window check.
-The window backend depends on the SDK build. Test each backend separately.
+Test each desktop backend separately.
 
-On Linux, run all window cases with OpenGL or run two pages with Vulkan.
+On Linux, run two pages with Vulkan.
 
 ```sh
-CUI_RENDERER=opengl fpas run tests/window.fpasproj
 CUI_RENDERER=vulkan fpas run tests/window.fpasproj -- 15 28
 ```
 
-In PowerShell, check Direct3D 12 at the active display scale.
+In PowerShell, check Vulkan at the active display scale.
 
 ```powershell
 $savedRenderer = $env:CUI_RENDERER
 try {
-    $env:CUI_RENDERER = 'd3d12'
+    $env:CUI_RENDERER = 'vulkan'
     fpas run tests/window.fpasproj -- probe
     fpas run tests/window.fpasproj -- desktop 5 28
 } finally {
@@ -62,7 +60,7 @@ try {
 ```
 
 The probe prints the scale after the window opens. A window test checks layout and interaction.
-Pixel comparisons always run with software rendering, including when a window test uses OpenGL, Direct3D 12 or Vulkan.
+Pixel comparisons always run with software rendering, including when a window test uses Vulkan.
 
 ## What runs
 

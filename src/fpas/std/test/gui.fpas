@@ -7,14 +7,18 @@ uses Std.Test.Gui.Inspection as Inspect;
 uses Std.Text.Format as Format;
 uses Std.Ui.Gui as Gui;
 uses Std.Ui.Gui.Events as Signals;
+uses Std.Ui.Gui.Host.Core as Core;
 uses Std.Ui.Gui.Host.Cui as Raw;
+uses Std.Ui.Gui.Host.Desktop as HostDesktop;
 uses Std.Ui.Gui.Host.Editors as Editors;
-uses Std.Ui.Gui.Host.Renderers as Renderers;
-uses Std.Ui.Gui.Navigation.Native as Nav;
+uses Std.Ui.Gui.Host.Platform as Platform;
+uses Std.Ui.Gui.Host.Router as Router;
+uses Std.Ui.Gui.Host.Session as GuiSession;
 uses Std.Ui.Gui.Rendering.Frame as Frame;
 uses Std.Ui.Gui.Rendering.Widgets as Widgets;
 uses Std.Ui.Gui.Views as Views;
 uses Std.Ui.Mvu as Mvu;
+uses Std.Ui.Window as Window;
 
 // Retained state for one test context.
 public type Session = record
@@ -46,8 +50,6 @@ public type Session = record
   end procedure;
 end record;
 
-library Cui 'cui';
-
 // Geometry, controls and surfaces copied after layout.
 public type Bounds = Inspect.Bounds;
 
@@ -65,31 +67,6 @@ public type Overlay = Inspect.Overlay;
 
 // Read displayed text and its layout bounds.
 public type Label = Inspect.Label;
-
-function Create(
-  Options: option of Raw.Context
-): option of Raw.Context external Cui name 'cui_create';
-
-procedure Destroy(Ui: Raw.Context) external Cui name 'cui_destroy';
-
-procedure ResizeWindow(
-  Window: Raw.App;
-  Width: int32;
-  Height: int32
-) external Cui name 'cui_app_set_size';
-
-function Scale(Ui: Raw.Context): float32 external Cui name 'cui_dpi_scale';
-
-procedure BeginFrame(Ui: Raw.Context; Seconds: float32) external Cui name 'cui_begin_frame';
-
-procedure EndFrame(Ui: Raw.Context) external Cui name 'cui_end_frame';
-
-procedure Size(
-  Ui: Raw.Context;
-  Width: float32;
-  Height: float32;
-  Scale: float32
-) external Cui name 'cui_set_viewport';
 
 // Send events in order before the next layout. Use logical coordinates and CUI key codes.
 public type Input = enum
@@ -134,16 +111,19 @@ public type Snapshot of TMsg = record
   public Failure: option of string;
 end record;
 
-// Borrow this state only inside Run.
+// Borrow this state only inside Run or RunWindow.
 public type Driver = record
-  Ui: Raw.Context;
-  Window: option of Raw.App := None;
+  Ui: Core.Context;
+  Present: option of GuiSession.Presenter := None;
   Padding: option of float32 := None;
   State: Session;
+  Router: Router.State := Router.State(ClipboardReady := true);
   Number: int64 := 0;
   Previous: array of Control := [];
   Width: float32;
   Height: float32;
+  Scale: float32 := 1.0;
+  Revision: uint64 := 1;
 end record;
 
 // Compare geometry of two completed frames in the same context.
@@ -153,16 +133,17 @@ begin
 end function;
 
 type Owner = record
-  public Ui: Raw.Context;
-  public Window: option of Raw.App := None;
+  public Ui: Core.Context;
+  public Bridge: option of Platform.State := None;
 
   release procedure Close(Self: Owner);
   begin
-    case Self.Window of
-      when Some(const App: Raw.App):
-        Raw.Close(App);
+    Core.Destroy(Self.Ui);
+    case Self.Bridge of
+      when Some(const State: Platform.State):
+        Platform.Dispose(State);
       when None:
-        Destroy(Self.Ui);
+        null;
     end case;
   end procedure;
 end record;
@@ -175,8 +156,8 @@ public function Run of T(
 ): T;
 requires (Width > 0.0) and (Height > 0.0);
 begin
-  using const Context: Owner := Owner(Ui := Create(None).Unwrap());
-  Size(Context.Ui, Width, Height, 1.0);
+  using const Context: Owner := Owner(Ui := Core.Create(None).Unwrap());
+  Core.SetViewport(Context.Ui, Width, Height, 1.0);
   Inspect.Motion(Context.Ui, true);
   var Host: Driver := Driver(
     Ui := Context.Ui,
@@ -185,58 +166,146 @@ begin
     Height := Height
   );
   const Evidence: T := Exercise(var Host);
+  Editors.ReleaseTextures(Host.Ui, var Host.State.Buffers);
   Session.Close(var Host.State);
   return Evidence;
 end function;
 
-// Run Exercise on the calling thread in a real window. Automatic uses software
-// for deterministic tests. Other Settings.Renderer choices must match exactly.
-// Return the copied evidence after releasing the editors and window.
-public function RunWindow of T(Settings: Gui.Options; Exercise: function(var Host: Driver): T): T;
-requires (Settings.Width > 0) and (Settings.Height > 0) and Editors.ValidText(Settings.Title);
+function RunWithPresenter of T(
+  Settings: Gui.Options;
+  Exercise: function(var Host: Driver): T;
+  InitialWidth: float32;
+  InitialHeight: float32;
+  Scale: float32;
+  Revision: uint64;
+  Present: GuiSession.Presenter
+): T;
 begin
-  const Choice: Gui.Renderer := if Settings.Renderer = Gui.Renderer.Automatic then
-    Gui.Renderer.Software
-  else
-    Settings.Renderer
-  end if;
-  const Mode: option of Raw.Renderer := Renderers.Request(Choice);
-  if Mode is None then
-    panic('This SDK does not include the requested GUI test renderer.');
+  const BridgeOpt: option of Platform.State := Platform.Open();
+  if BridgeOpt is None then
+    panic('Cannot create a GUI test platform bridge.');
   end if;
 
-  using const Title: C.Block of C.Char := C.TextBlock(Settings.Title);
-  using const Options: C.Block of Raw.AppOptions := C.Allocate(1);
-  Options.Store(
-    0, Raw.AppOptions(
-      Title := Title.Address(), Width := Settings.Width, Height := Settings.Height,
-      MinWidth := Settings.MinWidth, MinHeight := Settings.MinHeight,
-      CustomTitleBar := Settings.CustomTitleBar, LoadSystemCjk := Settings.LoadSystemCjk,
-      Continuous := true, RenderMode := Mode.Unwrap()
-    )
-  );
-  const Opened: option of Raw.App := Raw.Open(Options.Address());
-  if Opened is None then
-    panic('Cannot open a GUI test window. Check the display and renderer.');
+  const Bridge: Platform.State := BridgeOpt.Unwrap();
+  using const Desc: C.Block of Core.ContextDesc := C.Allocate(1);
+  Desc.Store(0, Core.ContextDesc(LoadSystemCjk := Settings.LoadSystemCjk));
+  const UiOpt: option of Core.Context := Core.Create(Some(Desc.Address()));
+  if UiOpt is None then
+    Platform.Dispose(Bridge);
+    panic('Cannot create a GUI test context.');
   end if;
 
-  using const Context: Owner := Owner(Ui := Raw.Ui(Opened.Unwrap()), Window := Opened);
-  if Renderers.Active(Opened.Unwrap()) <> Choice then
-    panic('The GUI test window uses a different renderer. Check CUI_RENDERER.');
-  end if;
+  using const Context: Owner := Owner(Ui := UiOpt.Unwrap(), Bridge := Some(Bridge));
+  case Present.RendererIface of
+    when Some(const Iface: Core.RendererIface):
+      Platform.BindWithRenderer(Context.Ui, Bridge, Iface);
+    when None:
+      Platform.Bind(Context.Ui, Bridge);
+  end case;
 
+  Core.SetViewport(Context.Ui, InitialWidth, InitialHeight, Scale);
   Inspect.Motion(Context.Ui, true);
   var Host: Driver := Driver(
     Ui := Context.Ui,
-    Window := Opened,
+    Present := Some(Present),
     Padding := Settings.ContentPadding,
     State := Session.Open(),
-    Width := cast Settings.Width as float32,
-    Height := cast Settings.Height as float32
+    Width := InitialWidth,
+    Height := InitialHeight,
+    Scale := Scale,
+    Revision := Revision
   );
   const Evidence: T := Exercise(var Host);
+  Editors.ReleaseTextures(Host.Ui, var Host.State.Buffers);
   Session.Close(var Host.State);
   return Evidence;
+end function;
+
+function OpenAndRunWindow of T(
+  Settings: Gui.Options;
+  Exercise: function(var Host: Driver): T
+): result of (result of (T, HostDesktop.RunError), Window.WindowError);
+begin
+  const Choice: HostDesktop.RendererChoice := case Settings.Renderer of
+    when Gui.Renderer.Automatic, Gui.Renderer.Software: HostDesktop.RendererChoice.Software;
+    when Gui.Renderer.Vulkan: HostDesktop.RendererChoice.Vulkan;
+  end case;
+  const WinOpts: Window.Options := Window.Options(
+    Title := Settings.Title,
+    Width := Settings.Width,
+    Height := Settings.Height,
+    MinWidth := Settings.MinWidth,
+    MinHeight := Settings.MinHeight,
+    CustomTitleBar := Settings.CustomTitleBar
+  );
+  using const Win: Window.Handle := try Window.Open(WinOpts);
+  const Snap: Window.Snapshot := try Window.Inspect(Win);
+  const Scale: float32 := if Snap.Scale > 0.0 then
+    Snap.Scale
+  else
+    1.0
+  end if;
+  const Revision: uint64 := if Snap.Revision > 0 then
+    Snap.Revision
+  else
+    cast 1 as uint64
+  end if;
+  const InitialWidth: float32 := if Snap.ClientWidth > 0 then
+    cast Snap.ClientWidth as float32
+  else
+    cast Settings.Width as float32
+  end if;
+  const InitialHeight: float32 := if Snap.ClientHeight > 0 then
+    cast Snap.ClientHeight as float32
+  else
+    cast Settings.Height as float32
+  end if;
+  return Ok(
+    HostDesktop.SelectOnWindow(
+      Win,
+      Choice,
+      true,
+      Settings.SoftwareThreads,
+      HostDesktop.TestOverrides(),
+      function(Present: GuiSession.Presenter; Info: HostDesktop.SelectionInfo): T begin
+        discard Info;
+        return RunWithPresenter(
+          Settings,
+          Exercise,
+          InitialWidth,
+          InitialHeight,
+          Scale,
+          Revision,
+          Present
+        );
+      end function
+    )
+  );
+end function;
+
+// Run Exercise on the calling thread in a real window. Automatic uses software
+// for deterministic tests. Other Settings.Renderer choices must match exactly.
+// Return the copied evidence after releasing the editors, presenter, and window.
+public function RunWindow of T(Settings: Gui.Options; Exercise: function(var Host: Driver): T): T;
+requires (Settings.Width > 0) and (Settings.Height > 0) and Editors.ValidText(Settings.Title);
+begin
+  const Outer: result of (result of (T, HostDesktop.RunError), Window.WindowError) := OpenAndRunWindow(
+    Settings,
+    Exercise
+  );
+  case Outer of
+    when Error(_):
+      panic('Cannot open a GUI test window. Check the display and renderer.');
+    when Ok(const Selected: result of (T, HostDesktop.RunError)):
+      case Selected of
+        when Ok(const Evidence: T):
+          return Evidence;
+        when Error(HostDesktop.RunError.RendererUnavailable(_, const Reason: string)):
+          panic('The requested GUI test renderer is unavailable: ' + Reason);
+        when Error(_):
+          panic('Cannot open a GUI test window. Check the display and renderer.');
+      end case;
+  end case;
 end function;
 
 // Capture one completed layout before the application dispatches any messages.
@@ -266,6 +335,7 @@ begin
   var Disabled: boolean := false;
   var Timer: option of float32 := None;
   var Requests: array of Mvu.ScrollRequest := [];
+  var Dispatched: array of Router.Input := [];
   var Failure: option of string := None;
   var Requested: uint32 := 0;
   for Event: Input in Events do
@@ -307,40 +377,28 @@ begin
       when Input.Scroll(const X: float32, const Y: float32):
         Inspect.Wheel(Ui, X, Y);
       when Input.Keyboard(const Code: int32, const Down: boolean, const Modifiers: int32):
-        Inspect.Key(Ui, Code, Down, Modifiers);
+        Dispatched := Dispatched + [
+          Router.Input.Key(Core.KeyFromCode(Code), Down, Modifiers, false)
+        ];
       when Input.EnterText(const Value: string):
-        Inspect.Text(Ui, Value);
+        Dispatched := Dispatched + [Router.Input.Text(Value)];
       when Input.WindowFocus(const Active: boolean):
-        Inspect.Activate(Ui, Active);
+        Dispatched := Dispatched + [Router.Input.Focus(Active)];
       when Input.Resize(const Width: float32, const Height: float32):
-        if Host.Window is Some(_) then
-          // The next native frame reports the size accepted by the window manager.
-          ResizeWindow(Host.Window.Unwrap(), cast Width as int32, cast Height as int32);
-        else
-          Host.Width := Width;
-          Host.Height := Height;
-          Size(Ui, Width, Height, 1.0);
-        end if;
+        Host.Width := Width;
+        Host.Height := Height;
+        Core.SetViewport(Ui, Width, Height, Host.Scale);
     end case;
   end for;
 
   Host.Number := Host.Number + 1;
-  // CUI resolves Tab traversal at frame start. Queue the same inputs before
-  // both begin_frame and app_frame, after the previous layout has ended.
-  case Host.Window of
-    when None:
-      BeginFrame(Ui, Seconds);
-    when Some(const Window: Raw.App):
-      if not Raw.Frame(Window) then
-        panic('GUI test window closed before the next step');
-      end if;
-      const Viewport: Nav.Vector := Nav.Viewport(Ui);
-      Host.Width := Viewport.X;
-      Host.Height := Viewport.Y;
-  end case;
+  // Open the frame before dispatching key, text, focus, and primary shortcut events
+  // through the shared Host.Router so CUI resolves Tab traversal and shortcuts identically.
+  Core.SetViewport(Ui, Host.Width, Host.Height, Host.Scale);
+  Core.BeginFrame(Ui, Seconds);
 
   if Timer is Some(_) then
-    Raw.RequestWakeup(Ui, Timer.Unwrap());
+    Core.RequestWakeup(Ui, Timer.Unwrap());
   end if;
   var Pass: Widgets.FrameState of TMsg := Widgets.FrameState(
     Ui := Ui,
@@ -350,19 +408,43 @@ begin
     Observe := true,
     Position := Some(Inspect.Position)
   );
-  case Gui.ShortcutMessages(Ui, Shortcuts) of
-    when Ok(const Commands: array of TMsg):
-      Pass.Messages := Commands;
-    when Error(_):
-      Failure := Some('Invalid primary shortcut key.');
-  end case;
+  const Routed: Router.DispatchResult of TMsg := Router.DispatchEvents(
+    Ui, var Host.Router, Dispatched, Shortcuts, None
+  );
+  if Routed.InvalidShortcut then
+    Failure := Some('Invalid primary shortcut key.');
+  else
+    Pass.Messages := Routed.ShortcutMessages;
+  end if;
 
   Raw.PushDisabled(Ui, Disabled);
   const Padding: option of float32 := Host.Padding;
   Frame.Submit(var Pass, Tree, var Host.State.Buffers, Padding, Requests);
   Raw.PopDisabled(Ui);
-  EndFrame(Ui);
+  Core.EndFrame(Ui);
   Editors.Sweep(var Host.State.Buffers, Pass.Number);
+  case Host.Present of
+    when Some(const P: GuiSession.Presenter):
+      const Rev: uint64 := case P.SurfaceRevision of
+        when Some(const ReadRev: function(): uint64): ReadRev();
+        when None: Host.Revision;
+      end case;
+      const WidthPx: int32 := cast (Host.Width * Host.Scale) as int32;
+      const HeightPx: int32 := cast (Host.Height * Host.Scale) as int32;
+      if (WidthPx > 0) and (HeightPx > 0) then
+        const PresentFn: function(
+          DrawData: option of cpointer of Core.DrawData;
+          FrameNumber: int64;
+          Revision: uint64;
+          Scale: float32;
+          WidthPx: int32;
+          HeightPx: int32
+        ): GuiSession.PresentOutcome := P.Present;
+        discard PresentFn(Core.GetDrawData(Ui), Host.Number, Rev, Host.Scale, WidthPx, HeightPx);
+      end if;
+    when None:
+      null;
+  end case;
   const Focus: uint32 := Inspect.Focused(Ui);
   const Layout: Inspect.Layout := Inspect.Capture(Ui, Pass.Controls, Disabled, Focus);
   if (Requested <> 0) and (Focus <> Requested) then
@@ -389,7 +471,7 @@ begin
     HoverCards := Pass.HoverCards,
     HasFocus := Focus <> 0,
     WindowFocused := Raw.WindowFocused(Ui),
-    Scale := Scale(Ui),
+    Scale := Core.DpiScale(Ui),
     NeedsRedraw := Inspect.Redraw(Ui),
     NextWakeup := Inspect.Wakeup(Ui),
     Width := Host.Width,

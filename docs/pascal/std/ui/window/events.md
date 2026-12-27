@@ -1,19 +1,26 @@
 # Window events
 
 A [window](../window.md) owns a queue of 256 events.
-Each event includes its `WindowId` and the geometry `Revision` at receipt.
+Each event includes `WindowId`, geometry `Revision`, `Dpi` and `Scale` (`Dpi / 96.0`) at receipt.
 The host can process a bounded batch, perform work and then call `Wait`.
 
 | Kind | Read or do |
 | --- | --- |
 | `Close` | Stop new work. Release the presenter before the window. |
-| `Geometry` | Read the latest size, visibility, DPI and revision with `Inspect`. |
+| `Geometry` | Read the latest size, visibility, DPI, scale and revision with `Inspect`. |
 | `Redraw` | Mark the current view dirty. Present only if the window is drawable. |
-| `Focus` | Read `Focused`. On loss, discard held inputs in the application. |
-| `Key` | Read `Code`, `NativeCode`, `Pressed`, `Repeated`, `Alt`, `Shift` and `Control`. |
+| `Focus` | Read `Focused`. On loss, discard held inputs and active composition in the application. |
+| `Key` | Read `Code`, `NativeCode`, `Pressed`, `Repeated`, `Alt`, `Shift`, `Control`, `Super` and `Serial`. |
+| `Text` | Read committed UTF-8 `Text`. ASCII control characters are excluded. |
 | `Motion` | Read `X` and `Y` in client pixels relative to the top left. |
-| `Button` | Read `Pressed`, `X`, `Y` and `Code`. Primary, middle and secondary have codes 1, 2 and 3. |
+| `Button` | Read `Pressed`, `X`, `Y`, `Code` and `Serial`. Primary, middle and secondary have codes 1, 2 and 3. |
 | `Wheel` | Read `DeltaX` and `DeltaY`. A positive notch is 120 units to the right or up. |
+| `Leave` | Clear pointer hover state because the pointer left the client area. |
+| `CaptureLost` | Cancel an active pointer drag because another window took capture. |
+| `FileHover` | Read `Hovering`, `X` and `Y` in client pixels for an external file drag. |
+| `FileDrop` | Read `X`, `Y` and owned `Paths` for dropped files. |
+| `Clipboard` | Read `Generation` and inspect cached text with `Clipboard(Owner)`. |
+| `State` | Read `State` (`WindowState.Normal`, `Minimized`, `Maximized` or `Fullscreen`). |
 | `Wake` | Drain the producer queue. A single event can represent several notifications. |
 | `Overflow` | Discard held inputs. Rebuild the view from the current state. |
 | `Topology` | Refresh [output IDs](display.md) with `Displays`. |
@@ -21,18 +28,30 @@ The host can process a bounded batch, perform work and then call `Wait`.
 
 Physical key numbers use Linux input codes. The Win32 adapter translates scan set 1.
 The X11 adapter assumes an evdev keymap. Unmapped Win32 keys retain their native scan code.
-This API does not produce text. Ignore repeated presses for shortcuts that toggle a setting.
+`Key` delivers physical presses and shortcuts, while `Text` delivers committed Unicode characters for the active layout.
+Ignore repeated presses for shortcuts that toggle a setting.
 
-Move events can replace the last move in the same revision.
-When the queue fills, the adapter discards the incomplete input batch, clears held keys and schedules a redraw.
-Close, wake and the terminal mode result have separate slots. These events can arrive before ordinary input.
+Move and geometry events can replace an adjacent event of the same kind within the same revision.
+When the queue fills, the adapter clears queued events, clears held keys and schedules an `Overflow` and redraw.
+Close, wake, overflow and the terminal mode result use separate slots and can arrive before ordinary input.
+
+## Owned payloads and scale
+
+`Text` and `Paths` are owned UTF-8 values copied out when `Poll` returns the event.
+The queue filters ASCII control characters (`0..31` and `127`) out of `Text` and drops empty text events.
+Internal queue slots own heap buffers for queued `Text` and `Paths`.
+The adapter frees those buffers on pop, queue overflow, focus or queue cleanup, and window close.
+
+Each queued event captures `Dpi` and `Scale` at receipt for its geometry `Revision`.
+Convert client pixel coordinates with the event's `Scale` so input stays aligned until a revision drains.
+Focus loss and overflow clear held modifier and key states and cancel incomplete input composition.
 
 ## Deadlines
 
 Pass `None` to wait without a timer. For scheduled work, pass an absolute value from
 [`Time.MonotonicMilliseconds`](../../time.md) plus the interval in milliseconds.
 A false result means that the deadline expired. Interruptions preserve the original deadline.
-An active display request or Wayland key repeat can have an earlier internal deadline.
+An active display request, clipboard transfer or Wayland key repeat can set an earlier internal deadline.
 
 ## Worker notifications
 

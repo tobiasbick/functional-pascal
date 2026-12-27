@@ -1,0 +1,177 @@
+// [Documentation](../../../../../docs/pascal/std/ui/window.md)
+
+unit Std.Ui.Window.Hooks;
+
+uses Std.Execution.Mailboxes as Mailboxes;
+uses Std.Interop.C as C;
+uses Std.Ui.Window.Model as Model;
+
+// Synchronous custom title bar hit-test callback invoked on the owner thread.
+// X and Y are client coordinates in logical points.
+public type CaptionHitTest = function(X: float32; Y: float32): Model.CaptionHit;
+
+// Synchronous live redraw callback invoked during modal resize loops on the owner thread.
+// Width and Height are drawable pixels and Dpi is the current monitor DPI.
+public type LiveRedraw = procedure(Width: int32; Height: int32; Dpi: int32);
+
+// Managed container holding optional synchronous window hooks.
+public type Callbacks = record
+  // Installed caption hit-test callback, if any.
+  public Caption: option of CaptionHitTest := None;
+  // Installed live redraw callback, if any.
+  public Redraw: option of LiveRedraw := None;
+end record;
+
+// Single-slot cell pinned by Host.Handle so callbacks remain reachable across native frames.
+public type Box = Mailboxes.Mailbox of Callbacks;
+
+// Owned C.Pin handle stored on Host.Handle.
+public type Pin = C.Pinned of Box;
+
+// Native-accessible hook dispatch flags and re-entrancy guard embedded in Storage.State.
+@C.Layout
+public type State = record
+  // Re-entrancy guard set while invoking a synchronous callback.
+  public InHook: boolean;
+  // True when a caption hit-test callback is currently installed.
+  public HasCaption: boolean;
+  // True when a live redraw callback is currently installed.
+  public HasRedraw: boolean;
+  // Raw C.Pin handle for the window's pinned Hooks.Box.
+  public Context: option of cpointer of C.Untyped;
+end record;
+
+// Allocate a pinned callback cell for a newly opened window handle.
+public function CreatePin(): Pin;
+begin
+  const Cell: Box := Mailboxes.Open(1);
+  discard Mailboxes.Offer(Cell, Callbacks());
+  return C.Pin(Cell);
+end function;
+
+// Install or clear the synchronous caption hit-test callback for BoxState.
+public procedure SetCaption(
+  BoxState: cpointer of State;
+  Handle: cpointer of C.Untyped;
+  Callback: option of CaptionHitTest
+);
+begin
+  C.Store(BoxState.Context, Some(Handle));
+  const Cell: Box := C.Recall(Handle);
+  var Current: Callbacks := Callbacks();
+  case Mailboxes.Receive(Cell, 0) of
+    when Mailboxes.Delivery.Received(const Saved: Callbacks):
+      Current := Saved;
+    when Mailboxes.Delivery.TimedOut, Mailboxes.Delivery.Closed:
+      return;
+  end case;
+
+  Current.Caption := Callback;
+  discard Mailboxes.Offer(Cell, Current);
+  C.Store(BoxState.HasCaption, Callback is Some(_));
+end procedure;
+
+// Install or clear the synchronous live redraw callback for BoxState.
+public procedure SetRedraw(
+  BoxState: cpointer of State;
+  Handle: cpointer of C.Untyped;
+  Callback: option of LiveRedraw
+);
+begin
+  C.Store(BoxState.Context, Some(Handle));
+  const Cell: Box := C.Recall(Handle);
+  var Current: Callbacks := Callbacks();
+  case Mailboxes.Receive(Cell, 0) of
+    when Mailboxes.Delivery.Received(const Saved: Callbacks):
+      Current := Saved;
+    when Mailboxes.Delivery.TimedOut, Mailboxes.Delivery.Closed:
+      return;
+  end case;
+
+  Current.Redraw := Callback;
+  discard Mailboxes.Offer(Cell, Current);
+  C.Store(BoxState.HasRedraw, Callback is Some(_));
+end procedure;
+
+// Clear all installed callbacks and close the pinned cell before releasing native resources.
+public procedure Detach(BoxState: cpointer of State; Handle: cpointer of C.Untyped);
+begin
+  C.Store(BoxState.HasCaption, false);
+  C.Store(BoxState.HasRedraw, false);
+  C.Store(BoxState.Context, None);
+  const Cell: Box := C.Recall(Handle);
+  discard Mailboxes.Receive(Cell, 0);
+  Mailboxes.Close(Cell);
+end procedure;
+
+// Invoke the installed caption hit-test callback with re-entrancy protection.
+// Return Model.CaptionHit.Client if no callback is installed or a hook is already active.
+public function InvokeCaption(
+  BoxState: cpointer of State;
+  X: float32;
+  Y: float32
+): Model.CaptionHit;
+begin
+  if C.Load(BoxState.InHook) or not C.Load(BoxState.HasCaption) then
+    return Model.CaptionHit.Client;
+  end if;
+
+  const Stored: option of cpointer of C.Untyped := C.Load(BoxState.Context);
+  if Stored is None then
+    return Model.CaptionHit.Client;
+  end if;
+
+  const Cell: Box := C.Recall(Stored.Unwrap());
+  var Current: Callbacks := Callbacks();
+  case Mailboxes.Receive(Cell, 0) of
+    when Mailboxes.Delivery.Received(const Saved: Callbacks):
+      Current := Saved;
+      discard Mailboxes.Offer(Cell, Saved);
+    when Mailboxes.Delivery.TimedOut, Mailboxes.Delivery.Closed:
+      return Model.CaptionHit.Client;
+  end case;
+
+  if Current.Caption is None then
+    return Model.CaptionHit.Client;
+  end if;
+
+  C.Store(BoxState.InHook, true);
+  const Hit: Model.CaptionHit := Current.Caption.Unwrap()(X, Y);
+  C.Store(BoxState.InHook, false);
+  return Hit;
+end function;
+
+// Invoke the installed live redraw callback with re-entrancy protection.
+// Ignore the call if no callback is installed or a hook is already active.
+public procedure InvokeRedraw(BoxState: cpointer of State; Width: int32; Height: int32; Dpi: int32);
+begin
+  if C.Load(BoxState.InHook) or not C.Load(BoxState.HasRedraw) then
+    return;
+  end if;
+
+  const Stored: option of cpointer of C.Untyped := C.Load(BoxState.Context);
+  if Stored is None then
+    return;
+  end if;
+
+  const Cell: Box := C.Recall(Stored.Unwrap());
+  var Current: Callbacks := Callbacks();
+  case Mailboxes.Receive(Cell, 0) of
+    when Mailboxes.Delivery.Received(const Saved: Callbacks):
+      Current := Saved;
+      discard Mailboxes.Offer(Cell, Saved);
+    when Mailboxes.Delivery.TimedOut, Mailboxes.Delivery.Closed:
+      return;
+  end case;
+
+  if Current.Redraw is None then
+    return;
+  end if;
+
+  C.Store(BoxState.InHook, true);
+  Current.Redraw.Unwrap()(Width, Height, Dpi);
+  C.Store(BoxState.InHook, false);
+end procedure;
+
+end unit;
+

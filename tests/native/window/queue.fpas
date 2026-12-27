@@ -3,9 +3,12 @@
 program QueueProbe;
 
 uses Std.Console as Console;
+uses Std.Execution.Mailboxes as Mailboxes;
 uses Std.Interop.C as C;
+uses Std.Ui.Window.Clipboard as Clipboard;
 uses Std.Ui.Window.Display as Display;
 uses Std.Ui.Window.Events as Events;
+uses Std.Ui.Window.Hooks as Hooks;
 uses Std.Ui.Window.Model as Model;
 uses Std.Ui.Window.Storage as Storage;
 uses Std.Ui.Window.Transitions as Transitions;
@@ -16,6 +19,12 @@ uses Std.Ui.Window.Wayland.Modes as Modes;
 uses Std.Ui.Window.Wayland.Protocol as Protocol;
 uses Std.Ui.Window.X11.Desktop as X11;
 #endif
+type RedrawSample = record
+  Width: int32;
+  Height: int32;
+  Dpi: int32;
+end record;
+
 procedure Require(Value: boolean; Reason: string);
 begin
   if not Value then
@@ -160,12 +169,435 @@ begin
   Require((Failed.Status = -2) and (Failed.RestoreStatus = -3), 'rollback codes');
 end procedure;
 
+procedure AppendBytes(
+  Box: cpointer of Clipboard.State;
+  Generation: uint64;
+  Bytes: array of uint8;
+  Expected: boolean;
+  Reason: string
+);
+begin
+  const Count: int64 := Bytes.Length();
+  using const Scratch: C.Block of uint8 := C.Allocate(
+    if Count > 0 then
+      Count
+    else
+      1
+    end if
+  );
+  for I: int64 := 0 to Count - 1 do
+    Scratch.Store(I, Bytes[I]);
+  end for;
+
+  Require(Clipboard.AppendChunk(Box, Generation, Scratch.Address(), Count) = Expected, Reason);
+end procedure;
+
+procedure TextAndFileDrop();
+begin
+  using const Block: C.Block of Storage.State := C.Allocate(1);
+  const Data: Storage.View := Block.Address();
+  C.Store(Data.WindowId, cast 77 as uint64);
+  Storage.Resize(Data, 800, 600, 144, true);
+
+  Storage.Push(Data, Events.Event(Kind := Events.Kind.Text, Text := 'café'));
+  Storage.Push(Data, Events.Event(Kind := Events.Kind.Text, Text := '🚀'));
+  Storage.Push(
+    Data, Events.Event(Kind := Events.Kind.Text, Text := 'a'#9'b'#13'c'#27'd'#127'e')
+  );
+  Storage.Push(Data, Events.Event(Kind := Events.Kind.Text, Text := #9#13#27#127));
+  Storage.Push(Data, Events.Event(Kind := Events.Kind.Text, Text := #0#1#31));
+  Storage.Push(
+    Data, Events.Event(
+      Kind := Events.Kind.FileDrop,
+      X := 120,
+      Y := 340,
+      Paths := ['/tmp/café.txt', '/tmp/rocket 🚀.png']
+    )
+  );
+
+  // Change geometry and DPI before popping queued events from revision 1.
+  Storage.Resize(Data, 1600, 1200, 192, true);
+  Storage.Push(Data, Events.Event(Kind := Events.Kind.Text, Text := 'after'));
+
+  const Geom1: Events.Event := Storage.Next(Data).Unwrap();
+  Require(
+    (Geom1.Kind = Events.Kind.Geometry) and (Geom1.Revision = 1) and (Geom1.Dpi = 144)
+    and (Geom1.Scale = 1.5),
+    'revision 1 geometry scale'
+  );
+
+  const Accented: Events.Event := Storage.Next(Data).Unwrap();
+  Require(
+    (Accented.Kind = Events.Kind.Text) and (Accented.Text = 'café') and (Accented.Revision = 1)
+    and (Accented.Dpi = 144) and (Accented.Scale = 1.5),
+    'accented text payload or revision scale'
+  );
+
+  const Emoji: Events.Event := Storage.Next(Data).Unwrap();
+  Require(
+    (Emoji.Kind = Events.Kind.Text) and (Emoji.Text = '🚀') and (Emoji.Revision = 1)
+    and (Emoji.Dpi = 144) and (Emoji.Scale = 1.5),
+    'non-BMP text payload or revision scale'
+  );
+
+  const Stripped: Events.Event := Storage.Next(Data).Unwrap();
+  Require(
+    (Stripped.Kind = Events.Kind.Text) and (Stripped.Text = 'abcde') and (Stripped.Revision = 1)
+    and (Stripped.Dpi = 144),
+    'control characters not stripped or pure-control commit not dropped'
+  );
+
+  const DropSlot: cpointer of Events.Slot := C.Element(
+    Data.Pending.Items,
+    C.Load(Data.Pending.Head)
+  );
+  Require(
+    (C.Load(DropSlot.PathsPtr) is Some(_)) and (C.Load(DropSlot.PathCount) = 2),
+    'queued file drop payload missing'
+  );
+
+  const Dropped: Events.Event := Storage.Next(Data).Unwrap();
+  Require(
+    (Dropped.Kind = Events.Kind.FileDrop) and (Dropped.X = 120) and (Dropped.Y = 340)
+    and (Dropped.Revision = 1) and (Dropped.Dpi = 144) and (Dropped.Scale = 1.5)
+    and (Dropped.Paths.Length() = 2) and (Dropped.Paths[0] = '/tmp/café.txt')
+    and (Dropped.Paths[1] = '/tmp/rocket 🚀.png'),
+    'file drop payload, coordinates or revision scale'
+  );
+  Require(
+    (C.Load(DropSlot.PathsPtr) is None) and (C.Load(DropSlot.PathsLen) = 0)
+    and (C.Load(DropSlot.PathCount) = 0),
+    'file drop slot payload not freed on pop'
+  );
+
+  const Geom2: Events.Event := Storage.Next(Data).Unwrap();
+  Require(
+    (Geom2.Kind = Events.Kind.Geometry) and (Geom2.Revision = 2) and (Geom2.Dpi = 192)
+    and (Geom2.Scale = 2.0),
+    'revision 2 geometry scale'
+  );
+
+  const TextSlot: cpointer of Events.Slot := C.Element(
+    Data.Pending.Items,
+    C.Load(Data.Pending.Head)
+  );
+  Require(
+    (C.Load(TextSlot.TextPtr) is Some(_)) and (C.Load(TextSlot.TextLen) = 5),
+    'queued text payload missing'
+  );
+  const After: Events.Event := Storage.Next(Data).Unwrap();
+  Require(
+    (After.Kind = Events.Kind.Text) and (After.Text = 'after') and (After.Revision = 2)
+    and (After.Dpi = 192) and (After.Scale = 2.0),
+    'revision 2 text payload or scale'
+  );
+  Require(
+    (C.Load(TextSlot.TextPtr) is None) and (C.Load(TextSlot.TextLen) = 0),
+    'text slot payload not freed on pop'
+  );
+
+  const Redraw: Events.Event := Storage.Next(Data).Unwrap();
+  Require(
+    (Redraw.Kind = Events.Kind.Redraw) and (Redraw.Revision = 2) and (Redraw.Dpi = 192),
+    'missing revision 2 redraw'
+  );
+  Require(not Storage.Ready(Data), 'extra events after text and drop drain');
+  Storage.ReleasePayloads(Data);
+end procedure;
+
+procedure OverflowPayloads();
+begin
+  using const Block: C.Block of Storage.State := C.Allocate(1);
+  const Data: Storage.View := Block.Address();
+  C.Store(Data.WindowId, cast 88 as uint64);
+  C.Store(Data.Dpi, cast 96 as int32);
+  C.Store(Data.HighSurrogate, cast $d83d as uint16);
+  C.Store(Data.ImeResultCount, cast 2 as int32);
+
+  Storage.Push(Data, Events.Event(Kind := Events.Kind.Key, Code := 28, Pressed := true));
+  for I: int32 := 1 to 257 do
+    if I mod 2 = 0 then
+      Storage.Push(Data, Events.Event(Kind := Events.Kind.Text, Text := 'café 🚀'));
+    else
+      Storage.Push(
+        Data, Events.Event(Kind := Events.Kind.FileDrop, X := I, Y := I, Paths := ['/a/b', '/c/d'])
+      );
+    end if;
+  end for;
+
+  Storage.RequestClose(Data);
+  C.Store(Data.Woken, true);
+  Require(C.Load(Data.Pending.Lost), 'payload overflow did not set Lost');
+  Require(C.Load(Data.Pending.Count) = 0, 'payload overflow did not clear queue');
+  Require(
+    (C.Load(Data.HighSurrogate) = 0) and (C.Load(Data.ImeResultCount) = 0),
+    'payload overflow did not clear surrogate or IME state'
+  );
+  Require(not C.Load(C.Element(Data.Pending.Keys, 28)), 'held key survived payload overflow');
+
+  Require(Storage.Next(Data).Unwrap().Kind = Events.Kind.Close, 'close lost on payload overflow');
+  Require(
+    Storage.Next(Data).Unwrap().Kind = Events.Kind.Overflow,
+    'overflow unreported on payload overflow'
+  );
+  Require(Storage.Next(Data).Unwrap().Kind = Events.Kind.Wake, 'wake lost on payload overflow');
+  Require(Storage.Next(Data).Unwrap().Kind = Events.Kind.Redraw, 'redraw lost on payload overflow');
+  Require(not Storage.Ready(Data), 'unexpected events after overflow recovery');
+
+  // Verify fresh key and text delivery after recovery.
+  Storage.Push(Data, Events.Event(Kind := Events.Kind.Key, Code := 28, Pressed := true));
+  Storage.Push(Data, Events.Event(Kind := Events.Kind.Text, Text := 'recovered 🚀'));
+  const KeyAfter: Events.Event := Storage.Next(Data).Unwrap();
+  Require(
+    (KeyAfter.Kind = Events.Kind.Key) and (KeyAfter.Code = 28) and KeyAfter.Pressed
+    and not KeyAfter.Repeated,
+    'key repeat state leaked across overflow'
+  );
+  const TextAfter: Events.Event := Storage.Next(Data).Unwrap();
+  Require(
+    (TextAfter.Kind = Events.Kind.Text) and (TextAfter.Text = 'recovered 🚀'),
+    'text recovery after overflow failed'
+  );
+  Require(not Storage.Ready(Data), 'extra events after overflow recovery check');
+  Storage.ReleasePayloads(Data);
+end procedure;
+
+procedure ClipboardMachine();
+begin
+  using const Block: C.Block of Clipboard.State := C.Allocate(1);
+  const Box: cpointer of Clipboard.State := Block.Address();
+  const Initial: Clipboard.Snapshot := Clipboard.Read(Box);
+  Require(
+    (Initial.Generation = 0) and (Initial.Status = Clipboard.Status.Empty) and (Initial.Text = ''),
+    'initial clipboard state'
+  );
+
+  // 1. Multi-chunk transfer splitting a multi-byte UTF-8 sequence across chunks.
+  const FullBytes: array of uint8 := 'FPAS · café · 🚀'.ToUtf8Bytes();
+  const SplitAt: int64 := 10;
+  const Gen1: uint64 := Clipboard.BeginTransfer(Box, 1000, 500, 1024);
+  const Pending1: Clipboard.Snapshot := Clipboard.Read(Box);
+  Require(
+    (Pending1.Generation = Gen1) and (Pending1.Status = Clipboard.Status.Pending)
+    and (Pending1.Text = ''),
+    'clipboard pending state'
+  );
+  AppendBytes(Box, Gen1, FullBytes[0..SplitAt - 1], true, 'chunk 1 append');
+  AppendBytes(Box, Gen1, FullBytes[SplitAt..FullBytes.Length() - 1], true, 'chunk 2 append');
+  Require(Clipboard.CompletePending(Box, Gen1), 'clipboard complete pending');
+  const Ready1: Clipboard.Snapshot := Clipboard.Read(Box);
+  Require(
+    (Ready1.Generation = Gen1) and (Ready1.Status = Clipboard.Status.Ready)
+    and (Ready1.Text = 'FPAS · café · 🚀'),
+    'clipboard multi-chunk UTF-8 text'
+  );
+
+  // 2. Selection change during transfer rejects stale chunks and late completions.
+  Clipboard.Invalidate(Box);
+  const Gen2: uint64 := Clipboard.BeginTransfer(Box, 2000, 500, 1024);
+  Require(Gen2 = Gen1 + 1, 'invalidate did not bump generation');
+  AppendBytes(Box, Gen2, 'part'.ToUtf8Bytes(), true, 'gen2 partial chunk');
+
+  Clipboard.Invalidate(Box);
+  const Gen3: uint64 := Clipboard.Read(Box).Generation;
+  Require(Gen3 = Gen2 + 1, 'mid-transfer invalidate did not bump generation');
+  AppendBytes(Box, Gen2, 'stale'.ToUtf8Bytes(), false, 'late chunk accepted for stale gen');
+  Require(not Clipboard.Complete(Box, Gen2, 'stale'), 'late complete accepted for stale gen');
+  Require(not Clipboard.CompletePending(Box, Gen2), 'late complete pending accepted for stale gen');
+  const AfterStale: Clipboard.Snapshot := Clipboard.Read(Box);
+  Require(
+    (AfterStale.Generation = Gen3) and (AfterStale.Status = Clipboard.Status.Empty)
+    and (AfterStale.Text = ''),
+    'stale transfer mutated newer generation'
+  );
+
+  Require(Clipboard.Complete(Box, Gen3, 'fresh'), 'fresh generation complete');
+  Require(not Clipboard.Complete(Box, Gen2, 'overwrite'), 'stale complete overwrote fresh text');
+  Require(Clipboard.Read(Box).Text = 'fresh', 'fresh clipboard text corrupted');
+
+  // 3. Hung selection owner timeout + Close and Wake still deliver alongside expiration.
+  Clipboard.Invalidate(Box);
+  const Gen4: uint64 := Clipboard.BeginTransfer(Box, 5000, 200, 1024);
+  Require(not Clipboard.CheckDeadline(Box, 5199), 'clipboard timed out early');
+  Require(Clipboard.Read(Box).Status = Clipboard.Status.Pending, 'status left pending early');
+  Require(Clipboard.CheckDeadline(Box, 5200), 'clipboard did not time out at deadline');
+  const TimedOut: Clipboard.Snapshot := Clipboard.Read(Box);
+  Require(
+    (TimedOut.Generation = Gen4) and (TimedOut.Status = Clipboard.Status.TimedOut)
+    and (TimedOut.Text = ''),
+    'clipboard timeout status'
+  );
+  Require(not Clipboard.Complete(Box, Gen4, 'late'), 'timed-out transfer still completed');
+
+  using const StorageBlock: C.Block of Storage.State := C.Allocate(1);
+  const View: Storage.View := StorageBlock.Address();
+  C.Store(View.WindowId, cast 99 as uint64);
+  C.Store(View.Dpi, cast 96 as int32);
+  Clipboard.Invalidate(View.Clipboard);
+  const HungGen: uint64 := Clipboard.BeginTransfer(View.Clipboard, 1, 1, 1024);
+  Storage.RequestClose(View);
+  C.Store(View.Woken, true);
+  Require(Storage.Next(View).Unwrap().Kind = Events.Kind.Close, 'close blocked by hung clipboard');
+  Require(Storage.Next(View).Unwrap().Kind = Events.Kind.Wake, 'wake blocked by hung clipboard');
+  const ClipEvt: Events.Event := Storage.Next(View).Unwrap();
+  Require(
+    (ClipEvt.Kind = Events.Kind.Clipboard) and (ClipEvt.Generation = HungGen)
+    and (Clipboard.Read(View.Clipboard).Status = Clipboard.Status.TimedOut),
+    'hung clipboard timeout event missing'
+  );
+  Storage.ReleasePayloads(View);
+
+  // 4. Oversized transfer transitions cleanly to TooLarge.
+  Clipboard.Invalidate(Box);
+  const Gen5: uint64 := Clipboard.BeginTransfer(Box, 6000, 500, 8);
+  AppendBytes(Box, Gen5, '12345'.ToUtf8Bytes(), true, 'first chunk under limit');
+  AppendBytes(Box, Gen5, '6789'.ToUtf8Bytes(), false, 'oversized chunk not rejected');
+  const TooBig: Clipboard.Snapshot := Clipboard.Read(Box);
+  Require(
+    (TooBig.Generation = Gen5) and (TooBig.Status = Clipboard.Status.TooLarge)
+    and (TooBig.Text = ''),
+    'oversized chunk status'
+  );
+
+  Clipboard.Invalidate(Box);
+  const Gen5b: uint64 := Clipboard.BeginTransfer(Box, 6000, 500, 4);
+  Require(not Clipboard.Complete(Box, Gen5b, '12345'), 'oversized Complete not rejected');
+  Require(Clipboard.Read(Box).Status = Clipboard.Status.TooLarge, 'oversized Complete status');
+
+  // 5. Invalid UTF-8 bytes transition cleanly to Unavailable without panic.
+  Clipboard.Invalidate(Box);
+  const Gen6: uint64 := Clipboard.BeginTransfer(Box, 7000, 500, 1024);
+  AppendBytes(Box, Gen6, [cast $ff as uint8, cast $fe as uint8, cast $80 as uint8], true, 'raw');
+  Require(not Clipboard.CompletePending(Box, Gen6), 'invalid UTF-8 accepted');
+  const BadUtf8: Clipboard.Snapshot := Clipboard.Read(Box);
+  Require(
+    (BadUtf8.Generation = Gen6) and (BadUtf8.Status = Clipboard.Status.Unavailable)
+    and (BadUtf8.Text = ''),
+    'invalid UTF-8 status'
+  );
+
+  // 6. SetOwned bumps generation, caches Ready text, and sets OwnerActive.
+  const BeforeOwned: uint64 := C.Load(Box.Generation);
+  Clipboard.SetOwned(Box, 'owned · café · 🚀');
+  const Owned: Clipboard.Snapshot := Clipboard.Read(Box);
+  Require(
+    (Owned.Generation = BeforeOwned + 1) and (Owned.Status = Clipboard.Status.Ready)
+    and (Owned.Text = 'owned · café · 🚀') and C.Load(Box.OwnerActive),
+    'SetOwned clipboard state'
+  );
+
+  Clipboard.Dispose(Box);
+  Require(
+    (Clipboard.Read(Box).Status = Clipboard.Status.Empty) and not C.Load(Box.OwnerActive),
+    'clipboard dispose cleanup'
+  );
+end procedure;
+
+procedure SynchronousHooks();
+begin
+  using const Block: C.Block of Hooks.State := C.Allocate(1);
+  const BoxState: cpointer of Hooks.State := Block.Address();
+
+  // Unset hooks return Client and no-op redraw safely.
+  Require(
+    Hooks.InvokeCaption(BoxState, 16.0, 8.0) = Model.CaptionHit.Client,
+    'unset caption hook must return Client'
+  );
+  Hooks.InvokeRedraw(BoxState, 640, 480, 96);
+
+  const RedrawLog: Mailboxes.Mailbox of RedrawSample := Mailboxes.Open(4);
+  using const Pin: Hooks.Pin := Hooks.CreatePin();
+
+  Hooks.SetCaption(
+    BoxState,
+    Pin.Handle(),
+    Some(
+      function(X: float32; Y: float32): Model.CaptionHit begin
+        if (Y < 32.0) and (X >= 200.0) then
+          return Model.CaptionHit.Maximize;
+        elsif Y < 32.0 then
+          return Model.CaptionHit.Caption;
+        else
+          return Model.CaptionHit.Client;
+        end if;
+      end function
+    )
+  );
+  Hooks.SetRedraw(
+    BoxState,
+    Pin.Handle(),
+    Some(
+      procedure(Width: int32; Height: int32; Dpi: int32) begin
+        discard Mailboxes.Offer(
+          RedrawLog,
+          RedrawSample(Width := Width, Height := Height, Dpi := Dpi)
+        );
+        // Nested invocations while InHook is true must be guarded.
+        Require(
+          Hooks.InvokeCaption(BoxState, 50.0, 10.0) = Model.CaptionHit.Client,
+          'nested caption hook ran during redraw'
+        );
+        Hooks.InvokeRedraw(BoxState, 1, 1, 96);
+      end procedure
+    )
+  );
+
+  Require(Hooks.InvokeCaption(BoxState, 50.0, 10.0) = Model.CaptionHit.Caption, 'caption hit');
+  Require(Hooks.InvokeCaption(BoxState, 220.0, 10.0) = Model.CaptionHit.Maximize, 'maximize hit');
+  Require(Hooks.InvokeCaption(BoxState, 50.0, 80.0) = Model.CaptionHit.Client, 'client hit');
+
+  Hooks.InvokeRedraw(BoxState, 800, 600, 144);
+  case Mailboxes.Receive(RedrawLog, 0) of
+    when Mailboxes.Delivery.Received(const Sample: RedrawSample):
+      Require(
+        (Sample.Width = 800) and (Sample.Height = 600) and (Sample.Dpi = 144),
+        'redraw hook parameters'
+      );
+    when Mailboxes.Delivery.TimedOut, Mailboxes.Delivery.Closed:
+      panic('redraw hook did not record sample');
+  end case;
+
+  Require(
+    Mailboxes.Receive(RedrawLog, 0) is Mailboxes.Delivery.TimedOut,
+    'nested redraw hook was not skipped'
+  );
+
+  // Explicit InHook guard check.
+  C.Store(BoxState.InHook, true);
+  Require(
+    Hooks.InvokeCaption(BoxState, 50.0, 10.0) = Model.CaptionHit.Client,
+    'InHook did not guard InvokeCaption'
+  );
+  Hooks.InvokeRedraw(BoxState, 320, 240, 96);
+  Require(
+    Mailboxes.Receive(RedrawLog, 0) is Mailboxes.Delivery.TimedOut,
+    'InHook did not guard InvokeRedraw'
+  );
+  C.Store(BoxState.InHook, false);
+
+  Hooks.Detach(BoxState, Pin.Handle());
+  Require(
+    Hooks.InvokeCaption(BoxState, 50.0, 10.0) = Model.CaptionHit.Client,
+    'detached caption hook still invoked'
+  );
+  Hooks.InvokeRedraw(BoxState, 320, 240, 96);
+  Require(
+    Mailboxes.Receive(RedrawLog, 0) is Mailboxes.Delivery.TimedOut,
+    'detached redraw hook still invoked'
+  );
+  Mailboxes.Close(RedrawLog);
+end procedure;
+
 begin
   using const Block: C.Block of Storage.State := C.Allocate(1);
   Abi();
   Order(Block.Address());
   Overflow(Block.Address());
   Changes(Block.Address());
+  TextAndFileDrop();
+  OverflowPayloads();
+  ClipboardMachine();
+  SynchronousHooks();
 #if target.os = 'linux'
   Require(X11.MapWait(false, 0) = 3000, 'X11 map budget');
   Require(X11.MapWait(false, 2999) = 1, 'last X11 millisecond');

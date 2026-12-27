@@ -2,8 +2,20 @@
 
 unit Std.Ui.Window.Events;
 
+uses Std.Collections.ArrayList as ArrayList;
 uses Std.Interop.C as C;
+uses Std.Text.Utf8 as Utf8;
 uses Std.Ui.Window.Display as Display;
+uses Std.Ui.Window.Model as Model;
+
+library Memory
+  windows 'ucrtbase.dll';
+  linux 'libc.so.6';
+end library;
+
+function RawAlloc(Bytes: uint64): option of cpointer of uint8 external Memory name 'malloc';
+
+procedure RawFree(Address: cpointer of uint8) external Memory name 'free';
 
 // Meaning of a message delivered to the owner.
 @C.Enum
@@ -32,11 +44,26 @@ public type Kind = enum
   Topology;
   // Final result for RequestId.
   Mode;
+  // Ordered committed UTF-8 text without ASCII control characters.
+  Text;
+  // The pointer left the client area.
+  Leave;
+  // Pointer capture ended externally.
+  CaptureLost;
+  // External file drag hover state changed at X and Y.
+  FileHover;
+  // External files were dropped at X and Y with owned Paths.
+  FileDrop;
+  // Clipboard selection generation changed or an async transfer finished.
+  Clipboard;
+  // Confirmed desktop window state changed.
+  State;
 end enum;
 
-// Window event at a specific geometry revision. Ignore fields unrelated to Kind.
+// Fixed C-layout slot queued inside callback storage. Heap payloads are owned until popped or
+// cleared.
 @C.Layout
-public type Event = record
+public type Slot = record
   // Session identity from the window snapshot.
   public WindowId: uint64;
   // Drawable generation when the event occurred.
@@ -65,6 +92,8 @@ public type Event = record
   public Shift: boolean;
   // Whether either Control key is held.
   public Control: boolean;
+  // Whether either Super/Meta key is held.
+  public Super: boolean;
   // True when keyboard focus enters the window.
   public Focused: boolean;
   // Horizontal client pixel position, relative to the left edge.
@@ -75,6 +104,86 @@ public type Event = record
   public DeltaX: int32;
   // Vertical scroll distance. An upward notch is 120.
   public DeltaY: int32;
+  // Monitor DPI at receipt for this geometry revision.
+  public Dpi: int32;
+  // Input press serial or timestamp for interactive move requests.
+  public Serial: uint32;
+  // True while an external file drag hovers inside the client area.
+  public Hovering: boolean;
+  // Confirmed desktop window state for State events.
+  public State: Model.WindowState;
+  // Selection generation for Clipboard events.
+  public Generation: uint64;
+  // Owned heap buffer holding UTF-8 text bytes for Text events.
+  public TextPtr: option of cpointer of uint8;
+  // Byte length of TextPtr.
+  public TextLen: int32;
+  // Owned heap buffer holding NUL-separated UTF-8 paths for FileDrop events.
+  public PathsPtr: option of cpointer of uint8;
+  // Total byte length of PathsPtr including NUL terminators.
+  public PathsLen: int32;
+  // Number of paths encoded in PathsPtr.
+  public PathCount: int32;
+end record;
+
+// Window event at a specific geometry revision. Ignore fields unrelated to Kind.
+public type Event = record
+  // Session identity from the window snapshot.
+  public WindowId: uint64 := 0;
+  // Drawable generation when the event occurred.
+  public Revision: uint64 := 0;
+  // Type of notification.
+  public Kind: Kind := Kind.Redraw;
+  // Accepted mode request number.
+  public RequestId: uint64 := 0;
+  // Terminal status of a mode event.
+  public Completion: Display.Completion := Display.Completion.Confirmed;
+  // Status code from the original mode request.
+  public Status: int64 := 0;
+  // Restoration status on rollback failure.
+  public RestoreStatus: int64 := 0;
+  // Physical key in Linux input numbering, or pointer button number.
+  public Code: int32 := 0;
+  // Untranslated desktop code for input diagnostics.
+  public NativeCode: int32 := 0;
+  // True for a press, false for a release.
+  public Pressed: boolean := false;
+  // True for a repeated key press.
+  public Repeated: boolean := false;
+  // Whether either Alt key is held.
+  public Alt: boolean := false;
+  // Whether either Shift key is held.
+  public Shift: boolean := false;
+  // Whether either Control key is held.
+  public Control: boolean := false;
+  // Whether either Super/Meta key is held.
+  public Super: boolean := false;
+  // True when keyboard focus enters the window.
+  public Focused: boolean := false;
+  // Horizontal client pixel position, relative to the left edge.
+  public X: int32 := 0;
+  // Vertical client pixel position, relative to the top edge.
+  public Y: int32 := 0;
+  // Horizontal scroll distance. A rightward notch is 120.
+  public DeltaX: int32 := 0;
+  // Vertical scroll distance. An upward notch is 120.
+  public DeltaY: int32 := 0;
+  // Monitor DPI at receipt for this geometry revision.
+  public Dpi: int32 := 96;
+  // Monitor scale factor equal to Dpi / 96.0 at receipt.
+  public Scale: float32 := 1.0;
+  // Input press serial or timestamp for interactive move requests.
+  public Serial: uint32 := 0;
+  // True while an external file drag hovers inside the client area.
+  public Hovering: boolean := false;
+  // Confirmed desktop window state for State events.
+  public State: Model.WindowState := Model.WindowState.Normal;
+  // Selection generation for Clipboard events.
+  public Generation: uint64 := 0;
+  // Committed UTF-8 text for Text events.
+  public Text: string := '';
+  // Owned dropped file paths for FileDrop events.
+  public Paths: array of string := [];
 end record;
 
 // Fixed storage for callbacks on the owner thread.
@@ -89,8 +198,61 @@ public type Queue = record
   // Pressed keys for modifiers and repeated presses.
   public Keys: array of boolean length 512;
   // Event slots in arrival order, with wraparound.
-  public Items: array of Event length 256;
+  public Items: array of Slot length 256;
 end record;
+
+// Remove ASCII control characters (0..31 and 127) from Raw while preserving all other UTF-8
+// scalars.
+public function FilterText(Raw: string): string;
+begin
+  const Bytes: array of uint8 := Raw.ToUtf8Bytes();
+  var HasControl: boolean := false;
+  for B: uint8 in Bytes do
+    if (B < 32) or (B = 127) then
+      HasControl := true;
+      break;
+    end if;
+  end for;
+
+  if not HasControl then
+    return Raw;
+  end if;
+
+  var Clean: ArrayList.Buffer of uint8 := ArrayList.Empty();
+  ArrayList.Reserve(var Clean, Bytes.Length());
+  for B: uint8 in Bytes do
+    if (B >= 32) and (B <> 127) then
+      ArrayList.Append(var Clean, B);
+    end if;
+  end for;
+
+  const Filtered: array of uint8 := ArrayList.Finish(Clean);
+  case Utf8.Decode(Filtered) of
+    when Ok(const ResultText: string):
+      return ResultText;
+    when Error(_):
+      return '';
+  end case;
+end function;
+
+// Release any heap-allocated UTF-8 text or path buffers owned by SlotPtr.
+public procedure ReleaseSlot(SlotPtr: cpointer of Slot);
+begin
+  const TextPtr: option of cpointer of uint8 := C.Load(SlotPtr.TextPtr);
+  if TextPtr is Some(_) then
+    RawFree(TextPtr.Unwrap());
+    C.Store(SlotPtr.TextPtr, None);
+    C.Store(SlotPtr.TextLen, cast 0 as int32);
+  end if;
+
+  const PathsPtr: option of cpointer of uint8 := C.Load(SlotPtr.PathsPtr);
+  if PathsPtr is Some(_) then
+    RawFree(PathsPtr.Unwrap());
+    C.Store(SlotPtr.PathsPtr, None);
+    C.Store(SlotPtr.PathsLen, cast 0 as int32);
+    C.Store(SlotPtr.PathCount, cast 0 as int32);
+  end if;
+end procedure;
 
 // Clear held keys in Pending after a focus change or input loss.
 public procedure Reset(Pending: cpointer of Queue);
@@ -100,34 +262,237 @@ begin
   end for;
 end procedure;
 
+// Release all queued payloads in Pending, empty the ring buffer, and reset held keys.
+public procedure Clear(Pending: cpointer of Queue);
+begin
+  const Head: int64 := C.Load(Pending.Head);
+  const Count: int64 := C.Load(Pending.Count);
+  for I: int64 := 0 to Count - 1 do
+    ReleaseSlot(C.Element(Pending.Items, (Head + I) mod 256));
+  end for;
+
+  C.Store(Pending.Head, cast 0 as int64);
+  C.Store(Pending.Count, cast 0 as int64);
+  Reset(Pending);
+end procedure;
+
 function Held(Pending: cpointer of Queue; Code: int64): boolean;
 begin
   return C.Load(C.Element(Pending.Keys, Code));
 end function;
 
-// Append Value to Pending. Merge only adjacent movement within a revision.
+function PackText(
+  Text: string;
+  var OutPtr: option of cpointer of uint8;
+  var OutLen: int32
+): boolean;
+begin
+  OutPtr := None;
+  OutLen := 0;
+  const Bytes: array of uint8 := Text.ToUtf8Bytes();
+  const Count: int64 := Bytes.Length();
+  if Count = 0 then
+    return true;
+  end if;
+
+  if Count > 2147483647 then
+    return false;
+  end if;
+
+  const Found: option of cpointer of uint8 := RawAlloc(cast Count as uint64);
+  if Found is None then
+    return false;
+  end if;
+
+  const Dest: cpointer of uint8 := Found.Unwrap();
+  for I: int64 := 0 to Count - 1 do
+    C.Store(C.Offset(Dest, I), Bytes[I]);
+  end for;
+
+  OutPtr := Some(Dest);
+  OutLen := cast Count as int32;
+  return true;
+end function;
+
+function PackPaths(
+  Paths: array of string;
+  var OutPtr: option of cpointer of uint8;
+  var OutLen: int32;
+  var OutCount: int32
+): boolean;
+begin
+  OutPtr := None;
+  OutLen := 0;
+  OutCount := 0;
+  const Count: int64 := Paths.Length();
+  if Count = 0 then
+    return true;
+  end if;
+
+  if Count > 2147483647 then
+    return false;
+  end if;
+
+  var Total: int64 := 0;
+  for Path: string in Paths do
+    const Size: int64 := Path.ToUtf8Bytes().Length();
+    if Size >= 2147483647 - Total then
+      return false;
+    end if;
+
+    Total := Total + Size + 1;
+  end for;
+
+  const Found: option of cpointer of uint8 := RawAlloc(cast Total as uint64);
+  if Found is None then
+    return false;
+  end if;
+
+  const Dest: cpointer of uint8 := Found.Unwrap();
+  var Cursor: int64 := 0;
+  for Path: string in Paths do
+    const Bytes: array of uint8 := Path.ToUtf8Bytes();
+    for I: int64 := 0 to Bytes.Length() - 1 do
+      C.Store(C.Offset(Dest, Cursor + I), Bytes[I]);
+    end for;
+
+    C.Store(C.Offset(Dest, Cursor + Bytes.Length()), cast 0 as uint8);
+    Cursor := Cursor + Bytes.Length() + 1;
+  end for;
+
+  OutPtr := Some(Dest);
+  OutLen := cast Total as int32;
+  OutCount := cast Count as int32;
+  return true;
+end function;
+
+function UnpackPaths(Ptr: cpointer of uint8; TotalLen: int32; PathCount: int32): array of string;
+begin
+  var Items: ArrayList.Buffer of string := ArrayList.Empty();
+  ArrayList.Reserve(var Items, cast PathCount as int64);
+  var Start: int64 := 0;
+  const Limit: int64 := cast TotalLen as int64;
+  for I: int64 := 0 to (cast PathCount as int64) - 1 do
+    var Stop: int64 := Start;
+    while (Stop < Limit) and (C.Load(C.Offset(Ptr, Stop)) <> 0) do
+      Stop := Stop + 1;
+    end while;
+
+    const SegmentLen: int64 := Stop - Start;
+    if SegmentLen > 0 then
+      ArrayList.Append(
+        var Items,
+        C.CopyTextBytes(C.Assume(C.Erase(C.Offset(Ptr, Start))), SegmentLen)
+      );
+    else
+      ArrayList.Append(var Items, '');
+    end if;
+
+    Start := Stop + 1;
+    if Start > Limit then
+      break;
+    end if;
+  end for;
+
+  return ArrayList.Finish(Items);
+end function;
+
+function MakeSlot(Value: Event): Slot;
+begin
+  return Slot(
+    WindowId := Value.WindowId,
+    Revision := Value.Revision,
+    Kind := Value.Kind,
+    RequestId := Value.RequestId,
+    Completion := Value.Completion,
+    Status := Value.Status,
+    RestoreStatus := Value.RestoreStatus,
+    Code := Value.Code,
+    NativeCode := Value.NativeCode,
+    Pressed := Value.Pressed,
+    Repeated := Value.Repeated,
+    Alt := Value.Alt,
+    Shift := Value.Shift,
+    Control := Value.Control,
+    Super := Value.Super,
+    Focused := Value.Focused,
+    X := Value.X,
+    Y := Value.Y,
+    DeltaX := Value.DeltaX,
+    DeltaY := Value.DeltaY,
+    Dpi := Value.Dpi,
+    Serial := Value.Serial,
+    Hovering := Value.Hovering,
+    State := Value.State,
+    Generation := Value.Generation
+  );
+end function;
+
+// Append Value to Pending. Merge only adjacent movement or geometry updates within a revision.
+// Filter control characters from Text events and release queued payloads on overflow.
 public procedure Push(Pending: cpointer of Queue; Value: Event);
 begin
   if C.Load(Pending.Lost) then
     return;
   end if;
+
+  var FilteredText: string := '';
+  if Value.Kind = Kind.Text then
+    FilteredText := FilterText(Value.Text);
+    if FilteredText = '' then
+      return;
+    end if;
+  end if;
+
   const Count: int64 := C.Load(Pending.Count);
   const Tail: int64 := C.Load(Pending.Head) + Count;
   if (Count > 0) and (Value.Kind in [Kind.Motion, Kind.Geometry]) then
-    const Previous: cpointer of Event := C.Element(Pending.Items, (Tail - 1) mod 256);
+    const Previous: cpointer of Slot := C.Element(Pending.Items, (Tail - 1) mod 256);
     if (C.Load(Previous.Kind) = Value.Kind) and (C.Load(Previous.Revision) = Value.Revision) then
-      C.Store(Previous, Value);
+      var Merged: Slot := MakeSlot(Value);
+      Merged.Alt := Merged.Alt or Held(Pending, 56) or Held(Pending, 100);
+      Merged.Shift := Merged.Shift or Held(Pending, 42) or Held(Pending, 54);
+      Merged.Control := Merged.Control or Held(Pending, 29) or Held(Pending, 97);
+      Merged.Super := Merged.Super or Held(Pending, 125) or Held(Pending, 126);
+      ReleaseSlot(Previous);
+      C.Store(Previous, Merged);
       return;
     end if;
   end if;
 
   if Count = 256 then
+    Clear(Pending);
     C.Store(Pending.Lost, true);
-    C.Store(Pending.Count, 0);
-    Reset(Pending);
     return;
   end if;
-  var Item: Event := Value;
+
+  var Item: Slot := MakeSlot(Value);
+  if Value.Kind = Kind.Text then
+    var TextPtr: option of cpointer of uint8 := None;
+    var TextLen: int32 := 0;
+    if not PackText(FilteredText, var TextPtr, var TextLen) then
+      Clear(Pending);
+      C.Store(Pending.Lost, true);
+      return;
+    end if;
+
+    Item.TextPtr := TextPtr;
+    Item.TextLen := TextLen;
+  elsif Value.Kind = Kind.FileDrop then
+    var PathsPtr: option of cpointer of uint8 := None;
+    var PathsLen: int32 := 0;
+    var PathCount: int32 := 0;
+    if not PackPaths(Value.Paths, var PathsPtr, var PathsLen, var PathCount) then
+      Clear(Pending);
+      C.Store(Pending.Lost, true);
+      return;
+    end if;
+
+    Item.PathsPtr := PathsPtr;
+    Item.PathsLen := PathsLen;
+    Item.PathCount := PathCount;
+  end if;
+
   if (Item.Kind = Kind.Key) and (Item.Code > 0) and (Item.Code < 512) then
     const Index: int64 := cast Item.Code as int64;
     Item.Repeated := Item.Pressed and (Item.Repeated or Held(Pending, Index));
@@ -137,18 +502,70 @@ begin
   Item.Alt := Item.Alt or Held(Pending, 56) or Held(Pending, 100);
   Item.Shift := Item.Shift or Held(Pending, 42) or Held(Pending, 54);
   Item.Control := Item.Control or Held(Pending, 29) or Held(Pending, 97);
+  Item.Super := Item.Super or Held(Pending, 125) or Held(Pending, 126);
   C.Store(C.Element(Pending.Items, Tail mod 256), Item);
   C.Store(Pending.Count, Count + 1);
 end procedure;
 
-// Take one ordinary event from nonempty Pending in arrival order.
+// Take one ordinary event from nonempty Pending in arrival order and release its slot payload.
 public function Pop(Pending: cpointer of Queue): Event;
 begin
   const Head: int64 := C.Load(Pending.Head);
-  const Value: Event := C.Load(C.Element(Pending.Items, Head));
+  const SlotPtr: cpointer of Slot := C.Element(Pending.Items, Head);
+  const Raw: Slot := C.Load(SlotPtr);
+
+  var Text: string := '';
+  if (Raw.TextPtr is Some(_)) and (Raw.TextLen > 0) then
+    Text := C.CopyTextBytes(
+      C.Assume(C.Erase(Raw.TextPtr.Unwrap())),
+      cast Raw.TextLen as int64
+    );
+  end if;
+
+  var Paths: array of string := [];
+  if (Raw.PathsPtr is Some(_)) and (Raw.PathCount > 0) then
+    Paths := UnpackPaths(Raw.PathsPtr.Unwrap(), Raw.PathsLen, Raw.PathCount);
+  end if;
+
+  ReleaseSlot(SlotPtr);
   C.Store(Pending.Head, (Head + 1) mod 256);
   C.Store(Pending.Count, C.Load(Pending.Count) - 1);
-  return Value;
+
+  const EffectiveDpi: int32 := if Raw.Dpi > 0 then
+    Raw.Dpi
+  else
+    96
+  end if;
+  return Event(
+    WindowId := Raw.WindowId,
+    Revision := Raw.Revision,
+    Kind := Raw.Kind,
+    RequestId := Raw.RequestId,
+    Completion := Raw.Completion,
+    Status := Raw.Status,
+    RestoreStatus := Raw.RestoreStatus,
+    Code := Raw.Code,
+    NativeCode := Raw.NativeCode,
+    Pressed := Raw.Pressed,
+    Repeated := Raw.Repeated,
+    Alt := Raw.Alt,
+    Shift := Raw.Shift,
+    Control := Raw.Control,
+    Super := Raw.Super,
+    Focused := Raw.Focused,
+    X := Raw.X,
+    Y := Raw.Y,
+    DeltaX := Raw.DeltaX,
+    DeltaY := Raw.DeltaY,
+    Dpi := EffectiveDpi,
+    Scale := cast EffectiveDpi as float32 / 96.0,
+    Serial := Raw.Serial,
+    Hovering := Raw.Hovering,
+    State := Raw.State,
+    Generation := Raw.Generation,
+    Text := Text,
+    Paths := Paths
+  );
 end function;
 
 end unit;

@@ -102,6 +102,39 @@ public const Seat: Class external Client name 'wl_seat_interface';
 public const Pointer: Class external Client name 'wl_pointer_interface';
 // Keyboard interface.
 public const Keyboard: Class external Client name 'wl_keyboard_interface';
+// Shared-memory interface used for cursor themes and software pixel buffers.
+public const Shm: Class external Client name 'wl_shm_interface';
+// Shared-memory pool interface used to allocate wl_buffer objects.
+public const ShmPool: Class external Client name 'wl_shm_pool_interface';
+// Compositor pixel buffer interface.
+public const Buffer: Class external Client name 'wl_buffer_interface';
+// Data device manager interface (v3) for clipboard and drag-and-drop.
+public const DataDeviceManager: Class external Client name 'wl_data_device_manager_interface';
+// Seat data device interface (v3) delivering selection and drag-and-drop events.
+public const DataDevice: Class external Client name 'wl_data_device_interface';
+// Incoming selection or drag-and-drop offer interface (v3).
+public const DataOffer: Class external Client name 'wl_data_offer_interface';
+// Outgoing selection or drag-and-drop source interface (v3).
+public const DataSource: Class external Client name 'wl_data_source_interface';
+
+// Return whether libwayland-client exports wl_shm_interface.
+public function HasShm(): boolean;
+begin
+  return C.Available(Shm);
+end function;
+
+// Return whether libwayland-client exports wl_shm, wl_shm_pool, and wl_buffer interfaces.
+public function HasShmBuffers(): boolean;
+begin
+  return C.Available(Shm) and C.Available(ShmPool) and C.Available(Buffer);
+end function;
+
+// Return whether libwayland-client exports the wl_data_device_* core interfaces.
+public function HasDataDevice(): boolean;
+begin
+  return C.Available(DataDeviceManager) and C.Available(DataDevice) and C.Available(DataOffer)
+    and C.Available(DataSource);
+end function;
 
 function Text(Table: cpointer of Descriptors; Offset: int64; Value: string): cpointer of C.Char;
 begin

@@ -121,7 +121,6 @@ begin
     when '../std/ui/gui/testing.md#os-window-tests': 'doc Std.Test.Gui.Window';
     when '../std/ui/gui/first-app.md', '../gui/first-app.md', '../std/ui/gui/host.md': 'doc gui';
     when '../std/ui/gui/renderers.md', 'renderers.md': 'doc Std.Ui.Gui.Renderer';
-    when '../std/ui/gui/opengl.md', 'opengl.md': 'doc Std.Ui.Gui.OpenGl';
     when '../std/ui/gui/views.md': 'doc Std.Ui.Gui.Views';
     when '../std/ui/gui/layout.md': 'doc Std.Ui.Gui.Layout';
     when 'gui/layout.md#scroll-areas-and-cards': 'doc Std.Ui.Gui.Views.View.ScrollArea';

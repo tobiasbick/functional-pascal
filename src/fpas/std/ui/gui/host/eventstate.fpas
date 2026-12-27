@@ -2,11 +2,10 @@
 
 unit Std.Ui.Gui.Host.EventState;
 
-uses Std.Bytes as Bytes;
+uses Std.Collections.ArrayList as ArrayList;
 uses Std.Interop.C as C;
-uses Std.Text.Utf8 as Utf8;
 uses Std.Ui.Gui.Events as Events;
-uses Std.Ui.Gui.Host.Cui as Raw;
+uses Std.Ui.Gui.Host.Core as Core;
 
 type Armed of TMsg = record
   Source: Events.Timer of TMsg;
@@ -205,42 +204,92 @@ begin
   return Messages;
 end function;
 
-function CopyPath(Path: cpointer of C.Char): option of string;
+function ValidUtf8(Base: cpointer of uint8; Length: int64): boolean;
 begin
-  var Cursor: cpointer of uint8 := C.Assume(C.Erase(Path));
-  var Data: Bytes.Buffer := Bytes.Empty();
-  while true do
-    const Byte: uint8 := C.Load(Cursor);
-    if Byte = 0 then
-      break;
+  var Index: int64 := 0;
+  while Index < Length do
+    const B0: int64 := cast C.Load(C.Offset(Base, Index)) as int64;
+    if B0 < $80 then
+      Index := Index + 1;
+      continue;
     end if;
 
-    Bytes.Append(var Data, Byte);
-    Cursor := C.Offset(Cursor, 1);
+    if (B0 < $C2) or (B0 > $F4) then
+      return false;
+    end if;
+
+    var Width: int64 := 2;
+    var Minimum: int64 := $80;
+    var Code: int64 := B0 and $1F;
+    if B0 >= $F0 then
+      Width := 4;
+      Minimum := $10000;
+      Code := B0 and 7;
+    elsif B0 >= $E0 then
+      Width := 3;
+      Minimum := $800;
+      Code := B0 and $0F;
+    end if;
+
+    if Width > Length - Index then
+      return false;
+    end if;
+
+    for Step: int64 := 1 to Width - 1 do
+      const Cont: int64 := cast C.Load(C.Offset(Base, Index + Step)) as int64;
+      if (Cont and $C0) <> $80 then
+        return false;
+      end if;
+
+      Code := (Code shl 6) or (Cont and $3F);
+    end for;
+
+    if (Code < Minimum) or (Code > $10FFFF) or ((Code >= $D800) and (Code <= $DFFF)) then
+      return false;
+    end if;
+
+    Index := Index + Width;
   end while;
 
-  return case Utf8.Decode(Bytes.Finish(Data)) of
-    when Ok(const Text: string): Some(Text);
-    when Error(_): None;
-  end case;
+  return true;
+end function;
+
+function CopyPath(Path: cpointer of C.Char): option of string;
+begin
+  const Base: cpointer of uint8 := C.Assume(C.Erase(Path));
+  var Length: int64 := 0;
+  while C.Load(C.Offset(Base, Length)) <> 0 do
+    Length := Length + 1;
+  end while;
+
+  if not ValidUtf8(Base, Length) then
+    return None;
+  end if;
+
+  return Some(C.CopyTextBytes(Path, Length));
 end function;
 
 // Copy the valid UTF-8 paths in Ui before CUI clears them at the end of the frame.
-public function ReadDrop(Ui: Raw.Context): array of string;
+public function ReadDrop(Ui: Core.Context): array of string;
 begin
-  return ReadPaths(Ui, Raw.DroppedCount(Ui));
+  return ReadPaths(Ui, Core.DroppedFileCount(Ui));
 end function;
 
 // Copy Count UTF-8 paths from Ui, including files already claimed by a target.
-public function ReadPaths(Ui: Raw.Context; Count: int32): array of string;
+public function ReadPaths(Ui: Core.Context; Count: int32): array of string;
 begin
-  var Paths: array of string := [];
+  if Count <= 0 then
+    return [];
+  end if;
+
+  var Paths: ArrayList.Buffer of string := ArrayList.Empty();
+  ArrayList.Reserve(var Paths, cast Count as int64);
   for Index: int64 := 0 to (cast Count as int64) - 1 do
-    case Raw.DroppedPath(Ui, cast Index as int32) of
+    case Core.DroppedFile(Ui, cast Index as int32) of
       when Some(const Path: cpointer of C.Char):
         case CopyPath(Path) of
           when Some(const Text: string):
-            Paths := Paths + [Text];
+            ArrayList.Append(var Paths, Text);
           when None:
             null;
         end case;
@@ -249,7 +298,7 @@ begin
     end case;
   end for;
 
-  return Paths;
+  return ArrayList.Finish(Paths);
 end function;
 
 end unit;

@@ -3,10 +3,12 @@
 unit Std.Game.Loop.Desktop.Presentation;
 
 uses Std.Game.Host as Host;
+uses Std.Game.Loop.Desktop.Overlay as Overlay;
 uses Std.Game.Loop.Desktop.Platform as Platform;
 uses Std.Game.Scene2D as S;
 uses Std.Game.Ui as Ui;
 uses Std.Graphics as G;
+uses Std.Graphics.Vulkan as Vulkan;
 uses Std.Ui.Window as W;
 
 type Failure = Platform.DesktopError;
@@ -51,7 +53,7 @@ begin
   end case;
 end function;
 
-function Overlay of T(Value: result of (T, Ui.UiError)): result of (T, Failure);
+function OverlayResult of T(Value: result of (T, Ui.UiError)): result of (T, Failure);
 begin
   case Value of
     when Ok(const Answer: T):
@@ -80,18 +82,22 @@ begin
 end procedure;
 
 // Use Describe to draw State for Surface with Renderer, Live uploads and the configured Settings.
-// Draw Controls with Local state last. Commit their geometry and Stats on success. Return false for a retry.
-// TModel, TAction, TEffect and TFrame describe the application.
+// Draw Controls and optional GuiOverlay last in one presentation. Commit geometry and Stats on
+// success. Return false for a retry. TModel, TAction, TEffect and TFrame describe the application.
 public function Draw of (TModel, TAction, TEffect, TFrame)(
+  Owner: W.Handle;
   Renderer: G.Renderer;
   Live: S.Textures;
   Settings: G.Options;
   Surface: W.Snapshot;
+  NowMs: uint64;
   State: Host.Session of (TModel, TAction, TEffect, TFrame);
   Describe: function(Picture: TFrame; View: G.Viewport): S.Scene;
   Controls: option of Ui.Binding of (TModel, TAction);
+  GuiOverlay: option of Overlay.Instance of (TModel, TAction);
   var Local: Ui.Session;
-  var Stats: Platform.Statistics
+  var Stats: Platform.Statistics;
+  var OverlayCommands: array of Overlay.Command of TAction
 ): result of (boolean, Failure);
 requires Settings.IsValid();
 ensures (Value: result of (boolean, Failure)): not (Value is Ok(true)) or (Stats.Display is
@@ -116,14 +122,39 @@ begin
       Snapshot,
       View.Unwrap()
     );
-    const Screen: Ui.Layout := try Overlay(Ui.Arrange(Page, View.Unwrap(), Snapshot));
-    Picture := try Overlay(Ui.Draw(Picture, Screen, Snapshot));
+    const Screen: Ui.Layout := try OverlayResult(Ui.Arrange(Page, View.Unwrap(), Snapshot));
+    Picture := try OverlayResult(Ui.Draw(Picture, Screen, Snapshot));
     Pending := Some(Screen);
   end if;
+  var OverlayDrawList: option of Vulkan.UiDrawList := None;
+  case GuiOverlay of
+    when Some(const Active: Overlay.Instance of (TModel, TAction)):
+      const PrepFn: function(
+        GameModel: TModel;
+        Paused: boolean;
+        Snap: W.Snapshot;
+        StampMs: uint64
+      ): result of (Overlay.PreparedFrame of TAction, string) := Active.PrepareFrame;
+      case PrepFn(State.Snapshot().Model(), State.Snapshot().Paused(), Surface, NowMs) of
+        when Error(const Reason: string):
+          return Error(Failure.Overlay(Reason));
+        when Ok(const Prepared: Overlay.PreparedFrame of TAction):
+          OverlayDrawList := Prepared.DrawList;
+          if Prepared.Commands.Length() > 0 then
+            OverlayCommands := OverlayCommands + Prepared.Commands;
+          end if;
+      end case;
+    when None:
+      null;
+  end case;
   const Batch: S.Batch := try Checked(S.Prepare(Picture, View.Unwrap(), Settings.MaxCommands));
   const Frame: G.Frame := try Checked(S.Frame(Batch, Live, Surface.Revision));
   const Before: uint64 := try Platform.Now();
-  const Submitted: result of (G.Report, G.GraphicsError) := G.Draw(Renderer, Frame);
+  const Submitted: result of (G.Report, G.GraphicsError) := if GuiOverlay is Some(_) then
+    G.DrawWithOverlay(Renderer, Frame, OverlayDrawList)
+  else
+    G.Draw(Renderer, Frame)
+  end if;
   const After: uint64 := try Platform.Now();
   Stats.DrawNs := Stats.DrawNs + (After - Before);
   case Submitted of
@@ -139,6 +170,14 @@ begin
           Stats.Controls := Local.Displayed();
           Stats.Interface := Some(Local.Snapshot());
         end if;
+
+        case GuiOverlay of
+          when Some(const Active: Overlay.Instance of (TModel, TAction)):
+            const CommitFn: procedure(Win: W.Handle) := Active.CommitPresented;
+            CommitFn(Owner);
+          when None:
+            null;
+        end case;
 
         Stats.Display := S.Presented(Stats.Display, Batch.Mapping, Report);
         RecordReport(var Stats, Report, State.Animating());

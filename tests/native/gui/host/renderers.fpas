@@ -46,13 +46,8 @@ begin
   ).Unwrap();
   Build(Work.Directory, 'rendererprobe');
 
-  // Reject the other platform's renderer before CUI can open a window or fall back.
+  // Verify display-free renderer capabilities without opening a window.
   const Windows: boolean := Process.Platform() = 'windows';
-  const Missing: string := if Windows then
-    'vulkan'
-  else
-    'd3d12'
-  end if;
   const Environment: dict of string to string := if Windows then
     [:]
   else
@@ -60,8 +55,8 @@ begin
   end if;
   const Clear: array of string := ['CUI_RENDERER', 'CUI_SCREENSHOT', 'CUI_SCREENSHOT_FRAMES'];
   discard Harness.RunWithEnv(
-    Work.Directory, 'rendererprobe.exe', [Missing], Environment,
-    Clear + ['DISPLAY', 'WAYLAND_DISPLAY'], 3, 'unavailable=' + Missing + #10
+    Work.Directory, 'rendererprobe.exe', ['caps'], Environment,
+    Clear + ['DISPLAY', 'WAYLAND_DISPLAY'], 0, 'caps=ok' + #10
   );
 
   // A display is optional for the suite. A requested live check must always run.
@@ -88,19 +83,6 @@ begin
 
   Assert.ContainsText('backend=' + Backend, Output);
   Assert.ContainsText(' renderer=', Output);
-
-  if Mode = 'opengl' then
-    Build(Work.Directory, 'opengl');
-    discard Harness.RunWithEnv(
-      Work.Directory, 'opengl.exe', [], Environment, Clear, 0, 'PASS OpenGL images' + #10
-    );
-    var Software: dict of string to string := Environment;
-    Software['CUI_RENDERER'] := 'software';
-    discard Harness.RunWithEnv(
-      Work.Directory, 'opengl.exe', ['unavailable'], Software,
-      ['CUI_SCREENSHOT', 'CUI_SCREENSHOT_FRAMES'], 0, 'PASS OpenGL unavailable' + #10
-    );
-  end if;
 end procedure;
 
 end unit;

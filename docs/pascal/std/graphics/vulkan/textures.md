@@ -44,7 +44,15 @@ They survive a change of window size. A [swapchain replacement](swapchain.md) ha
 At scope exit, wait for the device unless it is lost. Release the buffer, both pipelines, descriptor pool, layouts, sampler and texture table
 before closing the presentation scope.
 
+## UI texture table
+
+The [UI texture table](../vulkan.md#present-a-ui-draw-list) allocates a linear clamp-to-edge sampler, a 256-slot descriptor pool and a 1x1 black fallback image in slot 0.
+It uploads `R8_UNORM` glyph atlases and `R8G8B8A8_UNORM` user images, including partial sub-rectangle updates with a caller source stride.
+Destroyed textures stay alive while GPU work is in flight or while `SetHoldDeferred` retains a deferred draw list for retry.
+
 ## Source
+
+- [UI texture table, partial uploads and deferred retirement](../../../../../src/fpas/std/graphics/vulkan/ui/textures.fpas)
 
 - [Renderer storage and texture slots](../../../../../src/fpas/std/graphics/vulkan/canvas.fpas)
 - [Memory type selection and dedicated allocation](../../../../../src/fpas/std/graphics/vulkan/memory.fpas)

@@ -3,8 +3,11 @@
 unit Std.Ui.Window.Storage;
 
 uses Std.Interop.C as C;
+uses Std.Time as Time;
+uses Std.Ui.Window.Clipboard as Clipboard;
 uses Std.Ui.Window.Display as Display;
 uses Std.Ui.Window.Events as Events;
+uses Std.Ui.Window.Hooks as Hooks;
 uses Std.Ui.Window.Model as Model;
 uses Std.Ui.Window.Transitions as Transitions;
 #if target.os = 'windows'
@@ -25,6 +28,10 @@ public type State = record
   public WindowId: uint64;
   // Display request, result and generation counters.
   public Screens: Transitions.State;
+  // Portable clipboard selection generation and transfer state.
+  public Clipboard: Clipboard.State;
+  // Synchronous callback flags and re-entrancy guard.
+  public Hooks: Hooks.State;
 #if target.os = 'windows'
   // Saved Win32 placement and temporary output settings.
   public Saved: Layout.Saved;
@@ -62,6 +69,28 @@ public type State = record
   public Dpi: int32;
   // Incremented for each effective geometry change.
   public Revision: uint64;
+  // Confirmed desktop presentation state.
+  public WindowState: Model.WindowState;
+  // Active pointer cursor shape.
+  public Cursor: Model.Cursor;
+  // True when opened with a host-controlled custom title bar.
+  public CustomTitleBar: boolean;
+  // Minimum client width in logical units, or zero when unconstrained.
+  public MinWidth: int32;
+  // Minimum client height in logical units, or zero when unconstrained.
+  public MinHeight: int32;
+  // Last recorded pointer X coordinate in client pixels.
+  public LastPointerX: int32;
+  // Last recorded pointer Y coordinate in client pixels.
+  public LastPointerY: int32;
+  // Most recent pointer or key press serial/timestamp for interactive move requests.
+  public LastSerial: uint32;
+  // True while the pointer is tracked inside the client area.
+  public PointerInside: boolean;
+  // Pending Win32 UTF-16 high surrogate awaiting its low surrogate pair.
+  public HighSurrogate: uint16;
+  // Count of Win32 WM_IME_COMPOSITION commits pending WM_CHAR reconciliation.
+  public ImeResultCount: int32;
   // True while the surface is mapped and drawable.
   public Visible: boolean;
   // True while keyboard input targets this window.
@@ -84,6 +113,13 @@ function Zeroed(Count: uint64; Size: uint64): option of View external Memory nam
 // Release a state allocation after native window destruction.
 public procedure Dispose(Data: View) external Memory name 'free';
 
+// Release queued event payloads and owned clipboard buffers in Data before Dispose.
+public procedure ReleasePayloads(Data: View);
+begin
+  Events.Clear(Data.Pending);
+  Clipboard.Dispose(Data.Clipboard);
+end procedure;
+
 // Reserve stable zeroed storage for a window owner.
 public function Allocate(): option of View;
 begin
@@ -91,16 +127,28 @@ begin
   return Zeroed(1, cast Block.ElementSize() as uint64);
 end function;
 
-// Add Value with the current session and geometry of Data.
+// Add Value with the current session, geometry revision, and receipt scale of Data.
 public procedure Push(Data: View; Value: Events.Event);
 begin
   var Item: Events.Event := Value;
+  const RawDpi: int32 := C.Load(Data.Dpi);
+  const EffectiveDpi: int32 := if RawDpi > 0 then
+    RawDpi
+  else
+    96
+  end if;
   Item.WindowId := C.Load(Data.WindowId);
   Item.Revision := C.Load(Data.Revision);
+  Item.Dpi := EffectiveDpi;
+  Item.Scale := cast EffectiveDpi as float32 / 96.0;
   Events.Push(Data.Pending, Item);
+  if C.Load(Data.Pending.Lost) then
+    C.Store(Data.HighSurrogate, cast 0 as uint16);
+    C.Store(Data.ImeResultCount, cast 0 as int32);
+  end if;
 end procedure;
 
-// Update focus in Data and invalidate held inputs on loss.
+// Update focus in Data and invalidate held inputs and pending composition on loss.
 public procedure Focus(Data: View; Active: boolean);
 begin
   if C.Load(Data.Focused) <> Active then
@@ -108,6 +156,8 @@ begin
     if not Active then
       Events.Reset(Data.Pending);
       C.Store(Data.RepeatDeadline, cast 0 as uint64);
+      C.Store(Data.HighSurrogate, cast 0 as uint16);
+      C.Store(Data.ImeResultCount, cast 0 as int32);
       if C.Load(Data.Screens.Mode) = Display.Mode.Fullscreen then
         C.Store(Data.Screens.Revert, true);
       end if;
@@ -145,9 +195,35 @@ begin
   C.Store(Data.Closing, true);
 end procedure;
 
+// Expire an in-flight clipboard transfer whose monotonic deadline has passed and queue a
+// Clipboard event. Return true when a timeout occurred.
+public function CheckClipboardDeadline(Data: View): boolean;
+begin
+  if (C.Load(Data.Clipboard.StatusCode) = 1) and (C.Load(Data.Clipboard.Deadline) <> 0) then
+    case Time.MonotonicMilliseconds() of
+      when Ok(const Now: uint64):
+        if Clipboard.CheckDeadline(Data.Clipboard, Now) then
+          Push(
+            Data,
+            Events.Event(
+              Kind := Events.Kind.Clipboard,
+              Generation := C.Load(Data.Clipboard.Generation)
+            )
+          );
+          return true;
+        end if;
+      when Error(_):
+        null;
+    end case;
+  end if;
+
+  return false;
+end function;
+
 // Return whether Poll can take an event without a native wait on Data.
 public function Ready(Data: View): boolean;
 begin
+  discard CheckClipboardDeadline(Data);
   return C.Load(Data.Closing) or C.Load(Data.Woken) or C.Load(Data.Pending.Lost)
     or C.Load(Data.Screens.Completed) or C.Load(Data.Screens.Changed)
     or (C.Load(Data.Pending.Count) > 0) or C.Load(Data.Dirty);
@@ -156,14 +232,30 @@ end function;
 // Consume one event from Data. Keep close and wake independent of input capacity.
 public function Next(Data: View): option of Events.Event;
 begin
+  discard CheckClipboardDeadline(Data);
+  const RawDpi: int32 := C.Load(Data.Dpi);
+  const EffectiveDpi: int32 := if RawDpi > 0 then
+    RawDpi
+  else
+    96
+  end if;
   var Kind: Events.Kind := Events.Kind.Redraw;
   if C.Load(Data.Screens.Completed) then
-    return Some(Transitions.Take(Data.Screens, C.Load(Data.WindowId), C.Load(Data.Revision)));
+    var Completed: Events.Event := Transitions.Take(
+      Data.Screens,
+      C.Load(Data.WindowId),
+      C.Load(Data.Revision)
+    );
+    Completed.Dpi := EffectiveDpi;
+    Completed.Scale := cast EffectiveDpi as float32 / 96.0;
+    return Some(Completed);
   elsif C.Load(Data.Closing) then
     C.Store(Data.Closing, false);
     Kind := Events.Kind.Close;
   elsif C.Load(Data.Pending.Lost) then
     C.Store(Data.Pending.Lost, false);
+    C.Store(Data.HighSurrogate, cast 0 as uint16);
+    C.Store(Data.ImeResultCount, cast 0 as int32);
     C.Store(Data.Dirty, true);
     Kind := Events.Kind.Overflow;
   elsif C.Load(Data.Woken) then
@@ -181,7 +273,10 @@ begin
   end if;
 
   return Some(
-    Events.Event(Kind := Kind, WindowId := C.Load(Data.WindowId), Revision := C.Load(Data.Revision))
+    Events.Event(
+      Kind := Kind, WindowId := C.Load(Data.WindowId), Revision := C.Load(Data.Revision),
+      Dpi := EffectiveDpi, Scale := cast EffectiveDpi as float32 / 96.0
+    )
   );
 end function;
 
@@ -189,7 +284,13 @@ end function;
 public function Inspect(Data: View): Model.Snapshot;
 begin
   const Active: boolean := C.Load(Data.Visible);
-  const Scale: int64 := cast C.Load(Data.Dpi) as int64;
+  const RawDpi: int32 := C.Load(Data.Dpi);
+  const Dpi: int32 := if RawDpi > 0 then
+    RawDpi
+  else
+    96
+  end if;
+  const Scale: int64 := cast Dpi as int64;
   const Desktop: Model.Backend := case C.Load(Data.Protocol) of
     when 1: Model.Backend.Win32;
     when 2: Model.Backend.X11;
@@ -214,8 +315,9 @@ begin
     else
       0
     end if,
-    Dpi := C.Load(Data.Dpi), Focused := C.Load(Data.Focused), Visible := Active,
-    Revision := C.Load(Data.Revision)
+    Dpi := Dpi, Focused := C.Load(Data.Focused), Visible := Active,
+    Revision := C.Load(Data.Revision), State := C.Load(Data.WindowState), Resizable := true,
+    Scale := cast Dpi as float32 / 96.0
   );
 end function;
 

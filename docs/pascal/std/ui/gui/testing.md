@@ -180,17 +180,18 @@ A build error, missing library or timeout cannot demonstrate a widget regression
 
 ## Step through a window
 
-Use [Std.Test.Gui.RunWindow](../../../../../src/fpas/std/test/gui.fpas) to repeat the same exercise in a visible window.
+Use [Std.Test.Gui.RunWindow](../../../../../src/fpas/std/test/gui.fpas) to repeat the same exercise in a visible `Std.Ui.Window`.
+It selects the renderer through `Std.Ui.Gui.Host.Desktop`.
 For reproducible tests, `Automatic` uses the CUI software renderer in this driver.
-Set [Renderer](renderers.md) explicitly to test OpenGL, Direct3D 12 or Vulkan.
-The driver fails the test if CUI selects a different renderer.
+Set [Renderer](renderers.md) to `Vulkan` to require Vulkan presentation.
+The driver fails the test if the requested renderer is unavailable.
 Run it on the main thread. Pass the application's `Std.Ui.Gui.Options` and the callback that you use with `Run`.
 The driver uses the window settings and content padding. It does not start the application's worker pool.
 For the same root layout as `Run`, set `ContentPadding := None`.
 
-Each `Step` queues input directly in CUI before the frame starts. It returns a copied `Snapshot`.
+Each `Step` queues input in the router before the frame starts. It returns a copied `Snapshot`.
 Inspect the messages, apply the update function and pass the new view to the next step.
-CUI presents the previous layout as it starts the next frame.
+The driver presents each frame through `Std.Ui.Gui.Host.Desktop`.
 The window uses its own clock. Use display-free `Run` for tests that require exact elapsed times.
 
 Use whole logical points for a window resize. Check the measured width and height in subsequent snapshots.
@@ -198,7 +199,7 @@ Limit the number of frames. A window manager can constrain the requested size.
 `Scale` gives device pixels per point. `WindowFocused` reports window activation. `HasFocus` reports control focus.
 The driver releases the window when the callback returns.
 
-On Windows the test uses the current desktop. On Linux use a display that supports the SDK backend.
+On Windows the test uses the current desktop. On Linux use a display that supports X11 or Wayland.
 For X11, you can start the program under Xvfb.
 Keep unrelated input away from the test window. The driver does not move the system pointer.
 Use the separate OS tests for keyboard focus changes and close requests.

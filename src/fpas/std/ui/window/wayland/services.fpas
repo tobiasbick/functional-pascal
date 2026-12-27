@@ -1,0 +1,470 @@
+// [Documentation](../../../../../../docs/pascal/std/ui/window/wayland.md)
+
+unit Std.Ui.Window.Wayland.Services;
+
+#if target.os = 'linux'
+uses Std.Interop.C as C;
+uses Std.Ui.Window.Model as Model;
+uses Std.Ui.Window.Storage as Storage;
+uses Std.Ui.Window.Wayland.Client as Client;
+uses Std.Ui.Window.Wayland.Layout as Layout;
+uses Std.Ui.Window.Wayland.Protocol as Protocol;
+
+library Native
+  linux 'libwayland-client.so.0';
+end library;
+
+library CursorLib
+  linux 'libwayland-cursor.so.0';
+end library;
+
+@C.Layout
+type PointerBits = union
+  public Address: uint64;
+  public Handle: option of cpointer of C.Untyped;
+end union;
+
+@C.Layout
+type WlCursorImage = record
+  public Width: uint32;
+  public Height: uint32;
+  public HotspotX: uint32;
+  public HotspotY: uint32;
+  public Delay: uint32;
+end record;
+
+@C.Layout
+type WlCursor = record
+  public ImageCount: uint32;
+  public Images: option of cpointer of option of cpointer of WlCursorImage;
+  public Name: option of cpointer of C.Char;
+end record;
+
+@C.SaveError
+function Flush(Display: uint64): int32 external Native name 'wl_display_flush';
+
+function CursorThemeLoad(
+  Name: option of string;
+  Size: int32;
+  Shm: uint64
+): uint64 external CursorLib name 'wl_cursor_theme_load';
+
+procedure CursorThemeDestroy(Theme: uint64) external CursorLib name 'wl_cursor_theme_destroy';
+
+function CursorThemeGet(
+  Theme: uint64;
+  Name: string
+): option of cpointer of WlCursor external CursorLib name 'wl_cursor_theme_get_cursor';
+
+function CursorImageBuffer(
+  Image: cpointer of WlCursorImage
+): uint64 external CursorLib name 'wl_cursor_image_get_buffer';
+
+function FlushDisplay(Data: Storage.View): result of (boolean, Model.WindowError);
+begin
+  const Display: uint64 := C.Load(Data.Instance);
+  if Display = 0 then
+    return Error(Model.WindowError.Closed);
+  end if;
+
+  if (Flush(Display) < 0) and (C.LastError() <> 11) then
+    return Error(Model.WindowError.Closed);
+  end if;
+
+  return Ok(true);
+end function;
+
+function CursorAvailable(): boolean;
+begin
+  return C.Available(CursorThemeLoad) and C.Available(CursorThemeDestroy)
+    and C.Available(CursorThemeGet) and C.Available(CursorImageBuffer);
+end function;
+
+function CursorNames(Shape: Model.Cursor): array of string;
+begin
+  return case Shape of
+    when Model.Cursor.Arrow: ['default', 'left_ptr'];
+    when Model.Cursor.Hand: ['pointer', 'hand2', 'hand1', 'default', 'left_ptr'];
+    when Model.Cursor.Text: ['text', 'xterm', 'ibeam', 'default', 'left_ptr'];
+    when Model.Cursor.ResizeHorizontal: [
+      'ew-resize',
+      'sb_h_double_arrow',
+      'h_double_arrow',
+      'default',
+      'left_ptr'
+    ];
+    when Model.Cursor.ResizeVertical: [
+      'ns-resize',
+      'sb_v_double_arrow',
+      'v_double_arrow',
+      'default',
+      'left_ptr'
+    ];
+    when Model.Cursor.Move: ['move', 'fleur', 'all-scroll', 'default', 'left_ptr'];
+    when Model.Cursor.NotAllowed: [
+      'not-allowed',
+      'crossed_circle',
+      'forbidden',
+      'default',
+      'left_ptr'
+    ];
+  end case;
+end function;
+
+function LookupCursor(Theme: uint64; Shape: Model.Cursor): option of cpointer of WlCursorImage;
+begin
+  const Names: array of string := CursorNames(Shape);
+  for Name: string in Names do
+    const Found: option of cpointer of WlCursor := CursorThemeGet(Theme, Name);
+    if Found is Some(_) then
+      const Entry: WlCursor := C.Load(Found.Unwrap());
+      if (Entry.ImageCount > 0) and (Entry.Images is Some(_)) then
+        const First: option of cpointer of WlCursorImage := C.Load(Entry.Images.Unwrap());
+        if First is Some(_) then
+          return First;
+        end if;
+      end if;
+    end if;
+  end for;
+
+  return None;
+end function;
+
+function EnsureCursorTheme(W: cpointer of Layout.State; Scale: int32): uint64;
+begin
+  const Shm: uint64 := C.Load(W.Shm);
+  if Shm = 0 then
+    return 0;
+  end if;
+
+  var Theme: uint64 := C.Load(W.CursorTheme);
+  if (Theme <> 0) and (C.Load(W.CursorThemeScale) = Scale) then
+    return Theme;
+  end if;
+
+  if Theme <> 0 then
+    CursorThemeDestroy(Theme);
+    C.Store(W.CursorTheme, cast 0 as uint64);
+    C.Store(W.CursorThemeScale, cast 0 as int32);
+  end if;
+
+  Theme := CursorThemeLoad(None, 24 * Scale, Shm);
+  if Theme <> 0 then
+    C.Store(W.CursorTheme, Theme);
+    C.Store(W.CursorThemeScale, Scale);
+  end if;
+
+  return Theme;
+end function;
+
+function EnsureCursorSurface(W: cpointer of Layout.State): uint64;
+begin
+  var Surface: uint64 := C.Load(W.CursorSurface);
+  if Surface <> 0 then
+    return Surface;
+  end if;
+
+  const Compositor: uint64 := C.Load(W.Compositor);
+  if Compositor = 0 then
+    return 0;
+  end if;
+
+  Surface := Client.Request(
+    Compositor,
+    0,
+    Some(Protocol.Surface),
+    Client.Version(Compositor),
+    0,
+    [Protocol.Argument(Object := 0)]
+  );
+  if Surface <> 0 then
+    C.Store(W.CursorSurface, Surface);
+  end if;
+
+  return Surface;
+end function;
+
+// Apply the active Data.Cursor shape to the Wayland pointer if wl_pointer is inside the window.
+// Return true when the cursor image was committed or deferred until pointer entry.
+public function ApplyCursor(Data: Storage.View): boolean;
+begin
+  const W: cpointer of Layout.State := Data.Wayland;
+  if not CursorAvailable() or (C.Load(W.Shm) = 0) or (C.Load(W.Compositor) = 0) then
+    return false;
+  end if;
+
+  const Pointer: uint64 := C.Load(W.Pointer);
+  if (Pointer = 0) or not C.Load(Data.PointerInside) then
+    return true;
+  end if;
+
+  const Scale: int32 := if C.Load(W.Scale) > 0 then
+    C.Load(W.Scale)
+  else
+    1
+  end if;
+  const Theme: uint64 := EnsureCursorTheme(W, Scale);
+  if Theme = 0 then
+    return false;
+  end if;
+
+  const Surface: uint64 := EnsureCursorSurface(W);
+  if Surface = 0 then
+    return false;
+  end if;
+
+  const ImageFound: option of cpointer of WlCursorImage := LookupCursor(Theme, C.Load(Data.Cursor));
+  if ImageFound is None then
+    return false;
+  end if;
+
+  const ImagePtr: cpointer of WlCursorImage := ImageFound.Unwrap();
+  const Buffer: uint64 := CursorImageBuffer(ImagePtr);
+  if Buffer = 0 then
+    return false;
+  end if;
+
+  const Image: WlCursorImage := C.Load(ImagePtr);
+  if Client.Version(Surface) >= 3 then
+    Client.Send(Surface, 8, [Protocol.Argument(Signed := Scale)]);
+  end if;
+
+  Client.Send(
+    Surface,
+    1,
+    [
+      Protocol.Argument(Object := Buffer), Protocol.Argument(Signed := 0), Protocol.Argument(
+        Signed := 0
+      )
+    ]
+  );
+  Client.Send(
+    Surface,
+    2,
+    [
+      Protocol.Argument(Signed := 0),
+      Protocol.Argument(Signed := 0),
+      Protocol.Argument(Signed := cast Image.Width as int32),
+      Protocol.Argument(Signed := cast Image.Height as int32)
+    ]
+  );
+  Client.Send(Surface, 6, []);
+  const HotX: int32 := (cast Image.HotspotX as int32) div Scale;
+  const HotY: int32 := (cast Image.HotspotY as int32) div Scale;
+  Client.Send(
+    Pointer,
+    0,
+    [
+      Protocol.Argument(Number := C.Load(W.PointerEnterSerial)),
+      Protocol.Argument(Object := Surface),
+      Protocol.Argument(Signed := HotX),
+      Protocol.Argument(Signed := HotY)
+    ]
+  );
+  discard Flush(C.Load(Data.Instance));
+  return true;
+end function;
+
+// Release the cursor theme and cursor wl_surface owned by Data. Send wl_surface.destroy only when
+// Healthy is true.
+public procedure Cleanup(Data: Storage.View; Healthy: boolean);
+begin
+  const W: cpointer of Layout.State := Data.Wayland;
+  if Healthy then
+    Client.Release(W.CursorSurface, 0);
+  else
+    Client.Drop(W.CursorSurface);
+  end if;
+
+  const Theme: uint64 := C.Load(W.CursorTheme);
+  if (Theme <> 0) and C.Available(CursorThemeDestroy) then
+    CursorThemeDestroy(Theme);
+  end if;
+
+  C.Store(W.CursorTheme, cast 0 as uint64);
+  C.Store(W.CursorThemeScale, cast 0 as int32);
+end procedure;
+
+// Minimize the Wayland toplevel in Data.
+public function Minimize(Data: Storage.View): result of (boolean, Model.WindowError);
+begin
+  const Top: uint64 := C.Load(Data.Wayland.Top);
+  if Top = 0 then
+    return Error(Model.WindowError.Closed);
+  end if;
+
+  Client.Send(Top, 13, []);
+  return FlushDisplay(Data);
+end function;
+
+// Maximize the Wayland toplevel in Data.
+public function Maximize(Data: Storage.View): result of (boolean, Model.WindowError);
+begin
+  const Top: uint64 := C.Load(Data.Wayland.Top);
+  if Top = 0 then
+    return Error(Model.WindowError.Closed);
+  end if;
+
+  Client.Send(Top, 9, []);
+  return FlushDisplay(Data);
+end function;
+
+// Restore the Wayland toplevel in Data from maximized or fullscreen state.
+public function Restore(Data: Storage.View): result of (boolean, Model.WindowError);
+begin
+  const Top: uint64 := C.Load(Data.Wayland.Top);
+  if Top = 0 then
+    return Error(Model.WindowError.Closed);
+  end if;
+
+  if C.Load(Data.Wayland.Full) then
+    Client.Send(Top, 12, []);
+  end if;
+
+  if C.Load(Data.Wayland.Maximized) then
+    Client.Send(Top, 10, []);
+  end if;
+
+  return FlushDisplay(Data);
+end function;
+
+// Report compositor position control on Wayland as unsupported.
+public function SetPosition(
+  Data: Storage.View;
+  X: int32;
+  Y: int32
+): result of (boolean, Model.WindowError);
+begin
+  discard Data;
+  discard X;
+  discard Y;
+  return Error(Model.WindowError.Unsupported);
+end function;
+
+// Resize the client area of the Wayland window in Data to (Width, Height) logical points.
+public function SetSize(
+  Data: Storage.View;
+  Width: int32;
+  Height: int32
+): result of (boolean, Model.WindowError);
+begin
+  if (Width <= 0) or (Height <= 0) or (Width > 32768) or (Height > 32768) then
+    return Error(Model.WindowError.InvalidOptions);
+  end if;
+
+  const W: cpointer of Layout.State := Data.Wayland;
+  const RawScale: int32 := C.Load(W.Scale);
+  const Scale: int32 := if RawScale > 0 then
+    RawScale
+  else
+    1
+  end if;
+  const RawDpi: int32 := C.Load(Data.Dpi);
+  const Dpi: int32 := if RawDpi > 0 then
+    RawDpi
+  else
+    Scale * 96
+  end if;
+  C.Store(W.LogicalWidth, Width);
+  C.Store(W.LogicalHeight, Height);
+  if not C.Load(W.Full) and not C.Load(W.Maximized) then
+    C.Store(W.SavedWidth, Width);
+    C.Store(W.SavedHeight, Height);
+  end if;
+
+  Storage.Resize(Data, Width * Scale, Height * Scale, Dpi, true);
+  Storage.Redraw(Data);
+  return Ok(true);
+end function;
+
+// Read the compositor-known placement and desktop state for Data.
+public function PlacementOf(Data: Storage.View): result of (Model.Placement, Model.WindowError);
+begin
+  return Ok(
+    Model.Placement(
+      X := 0,
+      Y := 0,
+      Width := C.Load(Data.Wayland.LogicalWidth),
+      Height := C.Load(Data.Wayland.LogicalHeight),
+      State := C.Load(Data.WindowState),
+      Positioned := false
+    )
+  );
+end function;
+
+// Apply cursor Shape to the Wayland pointer for Data.
+public function SetCursor(
+  Data: Storage.View;
+  Shape: Model.Cursor
+): result of (boolean, Model.WindowError);
+begin
+  C.Store(Data.Cursor, Shape);
+  if not ApplyCursor(Data) then
+    return Error(Model.WindowError.Unsupported);
+  end if;
+
+  return Ok(true);
+end function;
+
+// Update the Wayland text-input caret rectangle in client logical points for Data.
+public function SetTextInputRect(
+  Data: Storage.View;
+  Area: Model.CaretRect
+): result of (boolean, Model.WindowError);
+begin
+  discard Data;
+  discard Area;
+  return Error(Model.WindowError.Unsupported);
+end function;
+
+// Start an interactive Wayland toplevel move for Data using press Serial.
+public function BeginMove(
+  Data: Storage.View;
+  Serial: uint32
+): result of (boolean, Model.WindowError);
+begin
+  const Top: uint64 := C.Load(Data.Wayland.Top);
+  if Top = 0 then
+    return Error(Model.WindowError.Closed);
+  end if;
+
+  const Seat: uint64 := C.Load(Data.Wayland.Seat);
+  if Seat = 0 then
+    return Error(Model.WindowError.Unsupported);
+  end if;
+
+  const EffectiveSerial: uint32 := if Serial <> 0 then
+    Serial
+  else
+    C.Load(Data.LastSerial)
+  end if;
+  Client.Send(
+    Top,
+    5,
+    [Protocol.Argument(Object := Seat), Protocol.Argument(Number := EffectiveSerial)]
+  );
+  return FlushDisplay(Data);
+end function;
+
+// Return the borrowed native Wayland display handle for Data.
+public function NativeHandle(
+  Data: Storage.View
+): result of (Model.NativeDisplay, Model.WindowError);
+begin
+  const Display: uint64 := C.Load(Data.Instance);
+  if Display = 0 then
+    return Error(Model.WindowError.Closed);
+  end if;
+
+  return Ok(
+    Model.NativeDisplay(
+      Kind := Model.NativeDisplayKind.Wayland,
+      Handle := PointerBits(Address := Display).Handle
+    )
+  );
+end function;
+
+#endif
+
+end unit;
+

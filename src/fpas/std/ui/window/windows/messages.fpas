@@ -4,9 +4,14 @@ unit Std.Ui.Window.Windows.Messages;
 
 #if target.os = 'windows'
 uses Std.Interop.C as C;
+uses Std.Ui.Window.Clipboard as Clipboard;
+uses Std.Ui.Window.Events as Events;
+uses Std.Ui.Window.Hooks as Hooks;
+uses Std.Ui.Window.Model as Model;
 uses Std.Ui.Window.Storage as Storage;
 uses Std.Ui.Window.Transitions as Transitions;
 uses Std.Ui.Window.Windows.Input as Input;
+uses Std.Ui.Window.Windows.Text as Text;
 
 library User
   windows 'user32.dll';
@@ -17,11 +22,26 @@ library Kernel
 end library;
 
 @C.Layout
+type Point = record
+  X: int32;
+  Y: int32;
+end record;
+
+@C.Layout
 type Rect = record
   Left: int32;
   Top: int32;
   Right: int32;
   Bottom: int32;
+end record;
+
+@C.Layout
+type MinMaxInfo = record
+  Reserved: Point;
+  MaxSize: Point;
+  MaxPosition: Point;
+  MinTrackSize: Point;
+  MaxTrackSize: Point;
 end record;
 
 @C.Layout
@@ -34,22 +54,25 @@ type Paint = record
   Reserved: array of uint8 length 32;
 end record;
 
-function BeginPaint(Id: uint64; var Report: Paint): uint64 external User name 'BeginPaint';
-
-function EndPaint(Id: uint64; var Report: Paint): int32 external User name 'EndPaint';
-
-// LPARAM carries a pointer for creation and DPI changes only.
+// LPARAM carries a pointer for creation, min-max info, non-client sizing, and DPI changes.
 @C.Layout
 type Payload = union
   Bits: int64;
   CreateData: cpointer of Storage.View;
   Position: cpointer of Rect;
+  MinMax: cpointer of MinMaxInfo;
 end union;
+
+function BeginPaint(Id: uint64; var Report: Paint): uint64 external User name 'BeginPaint';
+
+function EndPaint(Id: uint64; var Report: Paint): int32 external User name 'EndPaint';
 
 function Context(
   Id: uint64;
   Index: int32
 ): option of Storage.View external User name 'GetWindowLongPtrW';
+
+function WindowStyle(Id: uint64; Index: int32): int64 external User name 'GetWindowLongPtrW';
 
 @C.SaveError
 function Attach(
@@ -69,11 +92,28 @@ function DefaultProc(
 
 function Client(Id: uint64; var Area: Rect): int32 external User name 'GetClientRect';
 
+function ToClient(Id: uint64; var Where: Point): int32 external User name 'ScreenToClient';
+
 function Iconic(Id: uint64): int32 external User name 'IsIconic';
+
+function Zoomed(Id: uint64): int32 external User name 'IsZoomed';
 
 function Visible(Id: uint64): int32 external User name 'IsWindowVisible';
 
 function WindowDpi(Id: uint64): uint32 external User name 'GetDpiForWindow';
+
+function SystemMetricsForDpi(
+  Index: int32;
+  Dpi: uint32
+): int32 external User name 'GetSystemMetricsForDpi';
+
+function AdjustRect(
+  var Area: Rect;
+  Style: uint32;
+  Menu: int32;
+  Extra: uint32;
+  Dpi: uint32
+): int32 external User name 'AdjustWindowRectExForDpi';
 
 function Position(
   Id: uint64;
@@ -85,6 +125,171 @@ function Position(
   Flags: uint32
 ): int32 external User name 'SetWindowPos';
 
+function ClipboardSequence(): uint32 external User name 'GetClipboardSequenceNumber';
+
+function Coordinate(Word: int64): int32;
+begin
+  const Value: int32 := cast (Word and $ffff) as int32;
+  return if Value < 32768 then
+    Value
+  else
+    Value - 65536
+  end if;
+end function;
+
+function EffectiveDpi(Id: uint64): uint32;
+begin
+  const Raw: uint32 := WindowDpi(Id);
+  return if Raw > 0 then
+    Raw
+  else
+    96
+  end if;
+end function;
+
+function ScalePixels(Logical: int32; Dpi: uint32): int32;
+begin
+  return cast ((cast Logical as int64 * cast Dpi as int64 + 48) div 96) as int32;
+end function;
+
+procedure UpdateWindowState(Data: Storage.View; Id: uint64; SizeType: uint64);
+begin
+  var NextState: Model.WindowState := C.Load(Data.WindowState);
+  case SizeType of
+    when 1:
+      NextState := Model.WindowState.Minimized;
+    when 2:
+      NextState := Model.WindowState.Maximized;
+    when 0:
+      NextState := if (WindowStyle(Id, -16) and cast $00cf0000 as int64) = 0 then
+        Model.WindowState.Fullscreen
+      else
+        Model.WindowState.Normal
+      end if;
+    else
+      return;
+  end case;
+
+  if C.Load(Data.WindowState) <> NextState then
+    C.Store(Data.WindowState, NextState);
+    Storage.Push(Data, Events.Event(Kind := Events.Kind.State, State := NextState));
+  end if;
+end procedure;
+
+procedure ApplyMinMax(Data: Storage.View; Id: uint64; Param: int64);
+begin
+  const MinW: int32 := C.Load(Data.MinWidth);
+  const MinH: int32 := C.Load(Data.MinHeight);
+  if (MinW <= 0) and (MinH <= 0) then
+    return;
+  end if;
+
+  const Dpi: uint32 := EffectiveDpi(Id);
+  const ClientW: int32 := if MinW > 0 then
+    ScalePixels(MinW, Dpi)
+  else
+    0
+  end if;
+  const ClientH: int32 := if MinH > 0 then
+    ScalePixels(MinH, Dpi)
+  else
+    0
+  end if;
+  var Frame: Rect := Rect(Left := 0, Top := 0, Right := ClientW, Bottom := ClientH);
+  if not C.Load(Data.CustomTitleBar) then
+    const Style: uint32 := cast (WindowStyle(Id, -16) and $ffffffff) as uint32;
+    const Extra: uint32 := cast (WindowStyle(Id, -20) and $ffffffff) as uint32;
+    discard AdjustRect(var Frame, Style, 0, Extra, Dpi);
+  end if;
+
+  const InfoPtr: cpointer of MinMaxInfo := Payload(Bits := Param).MinMax;
+  var Info: MinMaxInfo := C.Load(InfoPtr);
+  if MinW > 0 then
+    Info.MinTrackSize.X := Frame.Right - Frame.Left;
+  end if;
+
+  if MinH > 0 then
+    Info.MinTrackSize.Y := Frame.Bottom - Frame.Top;
+  end if;
+
+  C.Store(InfoPtr, Info);
+end procedure;
+
+procedure AdjustCustomCalcSize(Id: uint64; Param: int64);
+begin
+  if Zoomed(Id) = 0 then
+    return;
+  end if;
+
+  const Dpi: uint32 := EffectiveDpi(Id);
+  const Pad: int32 := SystemMetricsForDpi(92, Dpi);
+  const BorderX: int32 := SystemMetricsForDpi(32, Dpi) + Pad;
+  const BorderY: int32 := SystemMetricsForDpi(33, Dpi) + Pad;
+  const AreaPtr: cpointer of Rect := Payload(Bits := Param).Position;
+  var Area: Rect := C.Load(AreaPtr);
+  Area.Left := Area.Left + BorderX;
+  Area.Top := Area.Top + BorderY;
+  Area.Right := Area.Right - BorderX;
+  Area.Bottom := Area.Bottom - BorderY;
+  C.Store(AreaPtr, Area);
+end procedure;
+
+function CustomHitTest(Data: Storage.View; Id: uint64; Param: int64): option of int64;
+begin
+  var Where: Point := Point(X := Coordinate(Param), Y := Coordinate(Param shr 16));
+  if ToClient(Id, var Where) = 0 then
+    return None;
+  end if;
+
+  var Area: Rect := Rect();
+  if Client(Id, var Area) = 0 then
+    return None;
+  end if;
+
+  if (Where.X < 0) or (Where.Y < 0) or (Where.X >= Area.Right) or (Where.Y >= Area.Bottom) then
+    return None;
+  end if;
+
+  const Dpi: uint32 := EffectiveDpi(Id);
+  const Bordered: boolean := (Zoomed(Id) = 0)
+    and ((WindowStyle(Id, -16) and cast $00cf0000 as int64) <> 0);
+  if Bordered then
+    const Border: int32 := ScalePixels(8, Dpi);
+    const OnLeft: boolean := Where.X < Border;
+    const OnRight: boolean := Where.X >= Area.Right - Border;
+    const OnTop: boolean := Where.Y < Border;
+    const OnBottom: boolean := Where.Y >= Area.Bottom - Border;
+    if OnTop and OnLeft then
+      return Some(13);
+    elsif OnTop and OnRight then
+      return Some(14);
+    elsif OnBottom and OnLeft then
+      return Some(16);
+    elsif OnBottom and OnRight then
+      return Some(17);
+    elsif OnLeft then
+      return Some(10);
+    elsif OnRight then
+      return Some(11);
+    elsif OnTop then
+      return Some(12);
+    elsif OnBottom then
+      return Some(15);
+    end if;
+  end if;
+
+  const DpiFloat: float32 := cast Dpi as float32;
+  const LogicalX: float32 := cast Where.X as float32 * 96.0 / DpiFloat;
+  const LogicalY: float32 := cast Where.Y as float32 * 96.0 / DpiFloat;
+  return Some(
+    case Hooks.InvokeCaption(Data.Hooks, LogicalX, LogicalY) of
+      when Model.CaptionHit.Caption: 2;
+      when Model.CaptionHit.Maximize: 9;
+      when Model.CaptionHit.Client: 1;
+    end case
+  );
+end function;
+
 // Refresh Data from the full client rectangle of Id, including high DPI changes.
 public procedure Refresh(Data: Storage.View; Id: uint64);
 begin
@@ -92,6 +297,7 @@ begin
   if Client(Id, var Area) = 0 then
     return;
   end if;
+
   const Dpi: int32 := cast WindowDpi(Id) as int32;
   const Active: boolean := (Visible(
     Id
@@ -133,15 +339,50 @@ begin
     when $10:
       C.Store(Data.Closing, true);
       return 0;
+    when $20:
+      if (Param and $ffff) = 1 then
+        Input.ApplyCursor(C.Load(Data.Cursor));
+        return 1;
+      end if;
+    when $24:
+      if (C.Load(Data.MinWidth) > 0) or (C.Load(Data.MinHeight) > 0) then
+        ApplyMinMax(Data, Id, Param);
+        return 0;
+      end if;
+    when $83:
+      if C.Load(Data.CustomTitleBar) and (Key <> 0) then
+        AdjustCustomCalcSize(Id, Param);
+        return 0;
+      end if;
+    when $84:
+      if C.Load(Data.CustomTitleBar) then
+        const Hit: option of int64 := CustomHitTest(Data, Id, Param);
+        if Hit is Some(_) then
+          return Hit.Unwrap();
+        end if;
+      end if;
     when $f:
       var Report: Paint := Paint();
       if BeginPaint(Id, var Report) <> 0 then
         discard EndPaint(Id, var Report);
-        C.Store(Data.Dirty, true);
+        if C.Load(
+          Data.Saved.InSizeMove
+        ) and C.Load(Data.Visible) and C.Load(Data.Hooks.HasRedraw)
+        then
+          Hooks.InvokeRedraw(Data.Hooks, C.Load(Data.Width), C.Load(Data.Height), C.Load(Data.Dpi));
+        else
+          C.Store(Data.Dirty, true);
+        end if;
       end if;
 
       return 0;
-    when 5, $18:
+    when 5:
+      UpdateWindowState(Data, Id, Key);
+      Refresh(Data, Id);
+      if C.Load(Data.Saved.InSizeMove) and C.Load(Data.Visible) then
+        Hooks.InvokeRedraw(Data.Hooks, C.Load(Data.Width), C.Load(Data.Height), C.Load(Data.Dpi));
+      end if;
+    when $18:
       Refresh(Data, Id);
     when 7, 8:
       if Message = 8 then
@@ -153,10 +394,26 @@ begin
       if Input.Keyboard(Data, Message, Param) then
         return 0;
       end if;
+    when $102:
+      Text.OnChar(Data, Key);
+      return 0;
     when $106:
       if Key = 13 then
         return 0;
       end if;
+    when $109:
+      return Text.OnUniChar(Data, Key);
+    when $10f:
+      if (Param and $0800) <> 0 then
+        const Remaining: int64 := Text.OnImeComposition(Data, Id, Param);
+        if Remaining = 0 then
+          return 0;
+        end if;
+
+        return DefaultProc(Id, Message, Key, Remaining);
+      end if;
+    when $110:
+      Text.OnImeEndComposition(Data);
     when $200, $201, $202, $204, $205, $207, $208, $20a, $20b, $20c, $20e:
       Input.Pointer(Data, Id, Message, Key, Param);
       return if (Message = $20b) or (Message = $20c) then
@@ -164,6 +421,34 @@ begin
       else
         0
       end if;
+    when $215:
+      if Param <> cast Id as int64 then
+        Storage.Push(Data, Events.Event(Kind := Events.Kind.CaptureLost));
+      end if;
+
+      return 0;
+    when $231:
+      C.Store(Data.Saved.InSizeMove, true);
+    when $232:
+      C.Store(Data.Saved.InSizeMove, false);
+    when $233:
+      Input.DropFiles(Data, Key);
+      return 0;
+    when $2a3:
+      Input.OnLeave(Data);
+      return 0;
+    when $31d:
+      if ClipboardSequence() <> C.Load(Data.Clipboard.Sequence) then
+        Clipboard.Invalidate(Data.Clipboard);
+        Storage.Push(
+          Data, Events.Event(
+            Kind := Events.Kind.Clipboard,
+            Generation := C.Load(Data.Clipboard.Generation)
+          )
+        );
+      end if;
+
+      return 0;
     when $7e:
       Transitions.Invalidate(Data.Screens);
     when $2e0:

@@ -1,0 +1,214 @@
+// [Documentation](../../../../docs/pascal/std/ui/gui/renderers.md)
+
+unit Tests.Native.Gui.Host.Rendering;
+
+uses Std.Console as Console;
+uses Std.Io.Fs.Directory as Dir;
+uses Std.Io.Fs.File as File;
+uses Std.Process as Process;
+uses Std.Process.Child as Child;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Text.Strings as Strings;
+uses Std.Text.Utf8 as Utf8;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+uses Tests.Native.Ffi.Foreign as Foreign;
+
+// Verify Phase 3 desktop software rendering, Vulkan UI rendering, renderer selection,
+// game overlay integration, and standalone game isolation without cui.dll/libcui.so.
+@Test.Fact
+@Test.TimeLimit(300000)
+procedure VerifiesPhase3RenderingSelectionAndGameOverlay();
+begin
+  const Root: string := Harness.Repository();
+
+  // Confirm none of the Phase 3 units reference cui_app_*.
+  for RelPath: string in [
+    'src/fpas/std/ui/gui/host/software.fpas',
+    'src/fpas/std/ui/gui/host/vulkan.fpas',
+    'src/fpas/std/ui/gui/host/desktop.fpas',
+    'src/fpas/std/game/loop/desktop/overlay.fpas'
+  ] do
+    const SourceText: string := File.ReadText(Harness.Join(Root, RelPath)).Unwrap();
+    Assert.IsFalse('cui_app_' in SourceText);
+  end for;
+
+  // Confirm Std.Ui.Window and Std.Graphics.Vulkan remain free of Std.Ui.Gui and library Cui.
+  for CleanPath: string in [
+    'src/fpas/std/ui/window/windows/software.fpas',
+    'src/fpas/std/ui/window/x11/software.fpas',
+    'src/fpas/std/ui/window/wayland/software.fpas',
+    'src/fpas/std/graphics/vulkan/ui/model.fpas',
+    'src/fpas/std/graphics/vulkan/ui/shaders.fpas',
+    'src/fpas/std/graphics/vulkan/ui/textures.fpas',
+    'src/fpas/std/graphics/vulkan/ui/pipeline.fpas'
+  ] do
+    const CleanSource: string := File.ReadText(Harness.Join(Root, CleanPath)).Unwrap();
+    Assert.IsFalse('Std.Ui.Gui' in CleanSource);
+    Assert.IsFalse('library Cui' in CleanSource);
+  end for;
+
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const StdRoot: string := Harness.Join(Work.Directory, 'std');
+  discard Dir.CopyTree(Harness.Join(Root, 'bin/std'), StdRoot).Unwrap();
+
+  const ManifestPath: string := Harness.Join(StdRoot, 'core.fpasproj');
+  const Manifest: string := File.ReadText(ManifestPath).Unwrap();
+  const Start: string := '"exports": [';
+  Assert.ContainsText(Start, Manifest);
+  const ExtraUnits: array of string := [
+    'Std.Ui.Gui.Host.Core',
+    'Std.Ui.Gui.Host.Cui',
+    'Std.Ui.Gui.Host.Desktop',
+    'Std.Ui.Gui.Host.Editors',
+    'Std.Ui.Gui.Host.EventState',
+    'Std.Ui.Gui.Host.KeyMap',
+    'Std.Ui.Gui.Host.Platform',
+    'Std.Ui.Gui.Host.Router',
+    'Std.Ui.Gui.Host.Session',
+    'Std.Ui.Gui.Host.Software',
+    'Std.Ui.Gui.Host.Vulkan',
+    'Std.Ui.Gui.Rendering.Frame',
+    'Std.Ui.Gui.Rendering.Widgets',
+    'Std.Game.Loop.Desktop.Overlay'
+  ];
+  var Entries: string := Start;
+  for Name: string in ExtraUnits do
+    Entries := Entries + '"' + Name + '",';
+  end for;
+
+  discard File.WriteText(ManifestPath, Strings.Replace(Manifest, Start, Entries)).Unwrap();
+
+  const SourceDir: string := Harness.Join(Root, 'tests/native/gui/rendering');
+  const TargetDir: string := Harness.Join(Work.Directory, 'rendering');
+  discard Dir.CreateAll(TargetDir).Unwrap();
+  discard File.Copy(
+    Harness.Join(SourceDir, 'rendering.fpasproj'),
+    Harness.Join(TargetDir, 'rendering.fpasproj')
+  ).Unwrap();
+
+  for Name: string in [
+    'pixels.fpas',
+    'selection.fpas',
+    'desktop.fpas',
+    'overlay.fpas',
+    'main.fpas'
+  ] do
+    const SourceText: string := File.ReadText(Harness.Join(SourceDir, Name)).Unwrap();
+    Assert.IsFalse('cui_app_' in SourceText);
+    discard File.WriteText(Harness.Join(TargetDir, Name), SourceText).Unwrap();
+  end for;
+
+  const Library: string := Foreign.LibraryFileName('cui');
+  discard File.Copy(
+    Harness.Join(Root, 'bin/' + Library), Harness.Join(Work.Directory, Library)
+  ).Unwrap();
+
+  const Build: Harness.Execution := Harness.CompilerWithTimeout(
+    Work.Directory,
+    ['build', '--std-root=std', '--', 'rendering/rendering.fpasproj', 'renderingprobe.exe'],
+    0,
+    240000
+  );
+  Harness.ExpectText(Build.Diagnostic, []);
+
+  const Environment: dict of string to string := if Process.Platform() = 'windows' then
+    [:]
+  else
+    ['LD_LIBRARY_PATH': Work.Directory]
+  end if;
+  const RunRes: Child.RunOutput := Child.RunWithOptions(
+    Harness.Join(Work.Directory, 'renderingprobe.exe'),
+    [],
+    Child.StartOptions(WorkingDirectory := Work.Directory, Environment := Environment),
+    Child.RunLimits(TimeoutMs := 120000)
+  ).Unwrap();
+  const RunOut: string := Utf8.Decode(RunRes.Stdout).Unwrap();
+  const RunErr: string := Utf8.Decode(RunRes.Stderr).Unwrap();
+  if RunRes.Status <> Child.ExitStatus.Exited(0) then
+    Assert.Fail('renderingprobe.exe failed:' + #10 + RunOut + RunErr);
+  end if;
+
+  Console.Write(RunOut);
+  Assert.ContainsText('DEFER_DPI_RETRY=ok', RunOut);
+  Assert.ContainsText('PASS Phase 3 GUI rendering and game overlay', RunOut);
+
+  // Verify a standalone Std.Game.Desktop game with Overlay := None runs in an isolated directory
+  // containing NO cui.dll / libcui.so.
+  const NoCuiDir: string := Harness.Join(Work.Directory, 'nocui');
+  discard Dir.CreateAll(NoCuiDir).Unwrap();
+  const GameSrc: string := 'program NoCuiGame;' + #10 +
+    'uses Std.Game as Game;' + #10 +
+    'uses Std.Game.Desktop as Desktop;' + #10 +
+    'uses Std.Game.Host as Host;' + #10 +
+    'uses Std.Game.Scene2D as Scene;' + #10 +
+    'uses Std.Graphics as Graphics;' + #10 +
+    'uses Std.Console as Console;' + #10 +
+    'uses Std.Ui.Window as Window;' + #10 +
+    'function Update(M: int64; T: Game.Tick of int64): Game.Transition of (int64, int64);' + #10 +
+    'begin discard T; return Game.Transition(Model := M + 1, Effects := []); end function;' + #10 +
+    'function Desc(P: int64; C: int64; F: float64): int64; begin discard P; discard F; return C; end function;' +
+    #10 +
+    'function Route(E: Window.Event; C: Desktop.Context of int64): array of Host.Command of int64;' +
+    #10 +
+    'begin discard E; discard C; return []; end function;' + #10 +
+    'function Draw(F: int64; V: Graphics.Viewport): Scene.Scene;' + #10 +
+    'begin discard F; discard V; return Scene.Scene(); end function;' + #10 +
+    'function Eff(I: Game.Effect of int64): option of Desktop.Cue;' + #10 +
+    'begin discard I; return None; end function;' + #10 +
+    'function Done(M: int64; S: Desktop.Statistics): boolean;' + #10 +
+    'begin discard M; return S.Frames >= 1; end function;' + #10 +
+    'begin' + #10 +
+    '  const S: Game.Session of (int64, int64, int64, int64) := Game.Start(0, Update, Desc, Game.Options()).Unwrap();' +
+    #10 +
+    '  const App: Desktop.Application of (int64, int64, int64, int64) := Desktop.Application(' +
+    #10 +
+    '    Initial := S, Route := Route, Draw := Draw, Effect := Eff, Finished := Some(Done)' + #10 +
+    '  );' + #10 +
+    '  const Opts: Desktop.Options := Desktop.Options(' + #10 +
+    '    Window := Window.Options(Title := ''NoCui'', Width := 200, Height := 120),' + #10 +
+    '    Graphics := Graphics.Options(VSync := true)' + #10 +
+    '  );' + #10 +
+    '  case Desktop.Run(App, Opts) of' + #10 +
+    '    when Ok(_): Console.WriteLn(''NOCUI_GAME=ok'');' + #10 +
+    '    when Error(Desktop.DesktopError.Graphics(_)): Console.WriteLn(''NOCUI_GAME=ok_no_vulkan'');' +
+    #10 +
+    '    when Error(Desktop.DesktopError.Window(_)): Console.WriteLn(''NOCUI_GAME=ok_no_window'');' +
+    #10 +
+    '    when Error(_): Console.WriteLn(''NOCUI_GAME=unexpected'');' + #10 +
+    '  end case;' + #10 +
+    'end;' + #10 +
+    'end program;' + #10;
+  discard File.WriteText(Harness.Join(NoCuiDir, 'nocui.fpas'), GameSrc).Unwrap();
+
+  const BuildGame: Harness.Execution := Harness.CompilerWithTimeout(
+    NoCuiDir,
+    ['build', '--', 'nocui.fpas', 'nocui.exe'],
+    0,
+    240000
+  );
+  Harness.ExpectText(BuildGame.Diagnostic, []);
+  const EmptyEnv: dict of string to string := if Process.Platform() = 'windows' then
+    [:]
+  else
+    ['LD_LIBRARY_PATH': NoCuiDir]
+  end if;
+  const GameRes: Child.RunOutput := Child.RunWithOptions(
+    Harness.Join(NoCuiDir, 'nocui.exe'),
+    [],
+    Child.StartOptions(WorkingDirectory := NoCuiDir, Environment := EmptyEnv),
+    Child.RunLimits(TimeoutMs := 30000)
+  ).Unwrap();
+  const GameOut: string := Utf8.Decode(GameRes.Stdout).Unwrap();
+  const GameErr: string := Utf8.Decode(GameRes.Stderr).Unwrap();
+  if GameRes.Status <> Child.ExitStatus.Exited(0) then
+    Assert.Fail('nocui.exe failed:' + #10 + GameOut + GameErr);
+  end if;
+
+  Console.Write(GameOut);
+  Assert.ContainsText('NOCUI_GAME=ok', GameOut);
+end procedure;
+
+end unit;
+

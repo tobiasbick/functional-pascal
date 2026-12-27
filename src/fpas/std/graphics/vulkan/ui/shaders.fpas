@@ -1,0 +1,832 @@
+// [Documentation](../../../../../../docs/pascal/std/graphics/vulkan/shaders.md)
+
+unit Std.Graphics.Vulkan.Ui.Shaders;
+
+uses Std.Collections.ArrayList as ArrayList;
+uses Std.Graphics.Vulkan.Spirv as S;
+uses Std.Interop.C as C;
+
+const OpExtInstImport: int64 := 11;
+const OpExtInst: int64 := 12;
+const OpTypeBool: int64 := 20;
+const OpAccessChain: int64 := 65;
+const OpFNegate: int64 := 127;
+const OpFMod: int64 := 141;
+const OpVectorTimesScalar: int64 := 142;
+const OpSelect: int64 := 169;
+const OpIEqual: int64 := 170;
+const OpINotEqual: int64 := 171;
+const OpFOrdLessThan: int64 := 184;
+const OpFOrdGreaterThan: int64 := 186;
+const OpFOrdLessThanEqual: int64 := 188;
+const OpFOrdGreaterThanEqual: int64 := 190;
+const OpShiftRightArithmetic: int64 := 195;
+const OpShiftLeftLogical: int64 := 196;
+const OpBitwiseOr: int64 := 197;
+const OpBitwiseXor: int64 := 198;
+const OpSelectionMerge: int64 := 247;
+const OpBranch: int64 := 249;
+const OpBranchConditional: int64 := 250;
+
+const GlslFAbs: int64 := 4;
+const GlslFSign: int64 := 6;
+const GlslFloor: int64 := 8;
+const GlslPow: int64 := 26;
+const GlslExp: int64 := 27;
+const GlslFMin: int64 := 37;
+const GlslFMax: int64 := 40;
+const GlslFClamp: int64 := 43;
+const GlslLength: int64 := 66;
+
+const StorageUniformConstant: int64 := 0;
+const StorageInput: int64 := 1;
+const StorageOutput: int64 := 3;
+const StoragePushConstant: int64 := 9;
+
+const DecBlock: int64 := 2;
+const DecBuiltIn: int64 := 11;
+const DecFlat: int64 := 14;
+const DecLocation: int64 := 30;
+const DecBinding: int64 := 33;
+const DecDescriptorSet: int64 := 34;
+const DecOffset: int64 := 35;
+
+type Builder = record
+  Words: ArrayList.Buffer of uint32;
+  NextId: int64;
+end record;
+
+function NewBuilder(): Builder;
+begin
+  var Words: ArrayList.Buffer of uint32 := ArrayList.Empty();
+  ArrayList.Reserve(var Words, 512);
+  ArrayList.Append(var Words, cast $07230203 as uint32);
+  ArrayList.Append(var Words, cast $00010000 as uint32);
+  ArrayList.Append(var Words, cast 0 as uint32);
+  ArrayList.Append(var Words, cast 1 as uint32);
+  ArrayList.Append(var Words, cast 0 as uint32);
+  return Builder(Words := Words, NextId := 1);
+end function;
+
+function Alloc(var B: Builder): int64;
+begin
+  const Id: int64 := B.NextId;
+  B.NextId := Id + 1;
+  return Id;
+end function;
+
+procedure Emit(var B: Builder; Opcode: int64; Operands: array of int64);
+begin
+  const Count: int64 := 1 + Operands.Length();
+  ArrayList.Append(var B.Words, cast ((Count shl 16) or Opcode) as uint32);
+  for Value: int64 in Operands do
+    ArrayList.Append(var B.Words, cast Value as uint32);
+  end for;
+end procedure;
+
+function Finish(B: Builder): S.Words;
+begin
+  var Out: S.Words := ArrayList.Finish(B.Words);
+  Out[3] := cast B.NextId as uint32;
+  return Out;
+end function;
+
+function FloatBits(Value: float32): int64;
+begin
+  return cast (cast C.FromFloat32(Value) as uint32) as int64;
+end function;
+
+function ConstFloat(var B: Builder; FloatTy: int64; Value: float32): int64;
+begin
+  const Id: int64 := Alloc(var B);
+  Emit(var B, S.Constant, [FloatTy, Id, FloatBits(Value)]);
+  return Id;
+end function;
+
+function ConstInt(var B: Builder; IntTy: int64; Value: int64): int64;
+begin
+  const Id: int64 := Alloc(var B);
+  Emit(var B, S.Constant, [IntTy, Id, Value]);
+  return Id;
+end function;
+
+function Op1(var B: Builder; Opcode: int64; Ty: int64; A: int64): int64;
+begin
+  const Id: int64 := Alloc(var B);
+  Emit(var B, Opcode, [Ty, Id, A]);
+  return Id;
+end function;
+
+function Op2(var B: Builder; Opcode: int64; Ty: int64; A: int64; CArg: int64): int64;
+begin
+  const Id: int64 := Alloc(var B);
+  Emit(var B, Opcode, [Ty, Id, A, CArg]);
+  return Id;
+end function;
+
+function Op3(var B: Builder; Opcode: int64; Ty: int64; A: int64; BArg: int64; CArg: int64): int64;
+begin
+  const Id: int64 := Alloc(var B);
+  Emit(var B, Opcode, [Ty, Id, A, BArg, CArg]);
+  return Id;
+end function;
+
+function Ext1(var B: Builder; Ty: int64; Ext: int64; Inst: int64; A: int64): int64;
+begin
+  const Id: int64 := Alloc(var B);
+  Emit(var B, OpExtInst, [Ty, Id, Ext, Inst, A]);
+  return Id;
+end function;
+
+function Ext2(var B: Builder; Ty: int64; Ext: int64; Inst: int64; A: int64; BArg: int64): int64;
+begin
+  const Id: int64 := Alloc(var B);
+  Emit(var B, OpExtInst, [Ty, Id, Ext, Inst, A, BArg]);
+  return Id;
+end function;
+
+function Ext3(
+  var B: Builder;
+  Ty: int64;
+  Ext: int64;
+  Inst: int64;
+  A: int64;
+  BArg: int64;
+  CArg: int64
+): int64;
+begin
+  const Id: int64 := Alloc(var B);
+  Emit(var B, OpExtInst, [Ty, Id, Ext, Inst, A, BArg, CArg]);
+  return Id;
+end function;
+
+function Extract(var B: Builder; Ty: int64; Vec: int64; Index: int64): int64;
+begin
+  const Id: int64 := Alloc(var B);
+  Emit(var B, S.CompositeExtract, [Ty, Id, Vec, Index]);
+  return Id;
+end function;
+
+function Construct2(var B: Builder; Ty: int64; X: int64; Y: int64): int64;
+begin
+  const Id: int64 := Alloc(var B);
+  Emit(var B, S.CompositeConstruct, [Ty, Id, X, Y]);
+  return Id;
+end function;
+
+function Construct3(var B: Builder; Ty: int64; X: int64; Y: int64; Z: int64): int64;
+begin
+  const Id: int64 := Alloc(var B);
+  Emit(var B, S.CompositeConstruct, [Ty, Id, X, Y, Z]);
+  return Id;
+end function;
+
+function Construct4(var B: Builder; Ty: int64; X: int64; Y: int64; Z: int64; W: int64): int64;
+begin
+  const Id: int64 := Alloc(var B);
+  Emit(var B, S.CompositeConstruct, [Ty, Id, X, Y, Z, W]);
+  return Id;
+end function;
+
+// Check that Code has a valid SPIR-V 1.0 header and well-formed instruction word boundaries.
+public function Valid(Code: S.Words): boolean;
+begin
+  if (Code.Length() < 5) or (Code[0] <> $07230203) or (Code[3] = 0) or (Code[4] <> 0) then
+    return false;
+  end if;
+
+  var Index: int64 := 5;
+  while Index < Code.Length() do
+    const Count: int64 := cast (Code[Index] shr 16) as int64;
+    if (Count = 0) or (Count > Code.Length() - Index) then
+      return false;
+    end if;
+
+    Index := Index + Count;
+  end while;
+
+  return Index = Code.Length();
+end function;
+
+// Build the SPIR-V 1.0 vertex shader for the Vulkan UI pipeline.
+// Inputs: locations 0..7 matching Ui.Model.Vertex. Push constants: { vec2 viewport; int srgb; int pad }.
+public function Vertex(): S.Words;
+begin
+  var B: Builder := NewBuilder();
+  const Main: int64 := Alloc(var B);
+  const VoidTy: int64 := Alloc(var B);
+  const FnTy: int64 := Alloc(var B);
+  const FloatTy: int64 := Alloc(var B);
+  const Float2Ty: int64 := Alloc(var B);
+  const Float4Ty: int64 := Alloc(var B);
+  const IntTy: int64 := Alloc(var B);
+  const PcStruct: int64 := Alloc(var B);
+  const PcPtr: int64 := Alloc(var B);
+  const PcFloat2Ptr: int64 := Alloc(var B);
+  const InFloat2Ptr: int64 := Alloc(var B);
+  const InFloat4Ptr: int64 := Alloc(var B);
+  const OutFloat2Ptr: int64 := Alloc(var B);
+  const OutFloat4Ptr: int64 := Alloc(var B);
+
+  const InPos: int64 := Alloc(var B);
+  const InUv: int64 := Alloc(var B);
+  const InLocal: int64 := Alloc(var B);
+  const InHalf: int64 := Alloc(var B);
+  const InRadii: int64 := Alloc(var B);
+  const InParams: int64 := Alloc(var B);
+  const InColor: int64 := Alloc(var B);
+  const InBColor: int64 := Alloc(var B);
+
+  const OutPos: int64 := Alloc(var B);
+  const OutUv: int64 := Alloc(var B);
+  const OutLocal: int64 := Alloc(var B);
+  const OutHalf: int64 := Alloc(var B);
+  const OutRadii: int64 := Alloc(var B);
+  const OutParams: int64 := Alloc(var B);
+  const OutColor: int64 := Alloc(var B);
+  const OutBColor: int64 := Alloc(var B);
+  const PcVar: int64 := Alloc(var B);
+
+  Emit(var B, S.Capability, [1]);
+  Emit(var B, S.MemoryModel, [0, 1]);
+  Emit(
+    var B,
+    S.EntryPoint,
+    [
+      0, Main, $6e69616d, 0,
+      InPos, InUv, InLocal, InHalf, InRadii, InParams, InColor, InBColor,
+      OutPos, OutUv, OutLocal, OutHalf, OutRadii, OutParams, OutColor, OutBColor
+    ]
+  );
+
+  Emit(var B, S.Decorate, [InPos, DecLocation, 0]);
+  Emit(var B, S.Decorate, [InUv, DecLocation, 1]);
+  Emit(var B, S.Decorate, [InLocal, DecLocation, 2]);
+  Emit(var B, S.Decorate, [InHalf, DecLocation, 3]);
+  Emit(var B, S.Decorate, [InRadii, DecLocation, 4]);
+  Emit(var B, S.Decorate, [InParams, DecLocation, 5]);
+  Emit(var B, S.Decorate, [InColor, DecLocation, 6]);
+  Emit(var B, S.Decorate, [InBColor, DecLocation, 7]);
+
+  Emit(var B, S.Decorate, [OutPos, DecBuiltIn, 0]);
+  Emit(var B, S.Decorate, [OutUv, DecLocation, 0]);
+  Emit(var B, S.Decorate, [OutLocal, DecLocation, 1]);
+  Emit(var B, S.Decorate, [OutHalf, DecLocation, 2]);
+  Emit(var B, S.Decorate, [OutHalf, DecFlat]);
+  Emit(var B, S.Decorate, [OutRadii, DecLocation, 3]);
+  Emit(var B, S.Decorate, [OutRadii, DecFlat]);
+  Emit(var B, S.Decorate, [OutParams, DecLocation, 4]);
+  Emit(var B, S.Decorate, [OutParams, DecFlat]);
+  Emit(var B, S.Decorate, [OutColor, DecLocation, 5]);
+  Emit(var B, S.Decorate, [OutBColor, DecLocation, 6]);
+  Emit(var B, S.Decorate, [OutBColor, DecFlat]);
+
+  Emit(var B, S.Decorate, [PcStruct, DecBlock]);
+  Emit(var B, S.MemberDecorate, [PcStruct, 0, DecOffset, 0]);
+  Emit(var B, S.MemberDecorate, [PcStruct, 1, DecOffset, 8]);
+  Emit(var B, S.MemberDecorate, [PcStruct, 2, DecOffset, 12]);
+
+  Emit(var B, S.TypeVoid, [VoidTy]);
+  Emit(var B, S.TypeFunction, [FnTy, VoidTy]);
+  Emit(var B, S.TypeFloat, [FloatTy, 32]);
+  Emit(var B, S.TypeVector, [Float2Ty, FloatTy, 2]);
+  Emit(var B, S.TypeVector, [Float4Ty, FloatTy, 4]);
+  Emit(var B, S.TypeInt, [IntTy, 32, 1]);
+  Emit(var B, S.TypeStruct, [PcStruct, Float2Ty, IntTy, IntTy]);
+  Emit(var B, S.TypePointer, [PcPtr, StoragePushConstant, PcStruct]);
+  Emit(var B, S.TypePointer, [PcFloat2Ptr, StoragePushConstant, Float2Ty]);
+  Emit(var B, S.TypePointer, [InFloat2Ptr, StorageInput, Float2Ty]);
+  Emit(var B, S.TypePointer, [InFloat4Ptr, StorageInput, Float4Ty]);
+  Emit(var B, S.TypePointer, [OutFloat2Ptr, StorageOutput, Float2Ty]);
+  Emit(var B, S.TypePointer, [OutFloat4Ptr, StorageOutput, Float4Ty]);
+
+  const FZero: int64 := ConstFloat(var B, FloatTy, 0.0);
+  const FOne: int64 := ConstFloat(var B, FloatTy, 1.0);
+  const FTwo: int64 := ConstFloat(var B, FloatTy, 2.0);
+  const IZero: int64 := ConstInt(var B, IntTy, 0);
+
+  Emit(var B, S.Variable, [InFloat2Ptr, InPos, StorageInput]);
+  Emit(var B, S.Variable, [InFloat2Ptr, InUv, StorageInput]);
+  Emit(var B, S.Variable, [InFloat2Ptr, InLocal, StorageInput]);
+  Emit(var B, S.Variable, [InFloat2Ptr, InHalf, StorageInput]);
+  Emit(var B, S.Variable, [InFloat4Ptr, InRadii, StorageInput]);
+  Emit(var B, S.Variable, [InFloat2Ptr, InParams, StorageInput]);
+  Emit(var B, S.Variable, [InFloat4Ptr, InColor, StorageInput]);
+  Emit(var B, S.Variable, [InFloat4Ptr, InBColor, StorageInput]);
+
+  Emit(var B, S.Variable, [OutFloat4Ptr, OutPos, StorageOutput]);
+  Emit(var B, S.Variable, [OutFloat2Ptr, OutUv, StorageOutput]);
+  Emit(var B, S.Variable, [OutFloat2Ptr, OutLocal, StorageOutput]);
+  Emit(var B, S.Variable, [OutFloat2Ptr, OutHalf, StorageOutput]);
+  Emit(var B, S.Variable, [OutFloat4Ptr, OutRadii, StorageOutput]);
+  Emit(var B, S.Variable, [OutFloat2Ptr, OutParams, StorageOutput]);
+  Emit(var B, S.Variable, [OutFloat4Ptr, OutColor, StorageOutput]);
+  Emit(var B, S.Variable, [OutFloat4Ptr, OutBColor, StorageOutput]);
+  Emit(var B, S.Variable, [PcPtr, PcVar, StoragePushConstant]);
+
+  Emit(var B, S.FunctionStart, [VoidTy, Main, 0, FnTy]);
+  const EntryLbl: int64 := Alloc(var B);
+  Emit(var B, S.Label, [EntryLbl]);
+
+  const UvVal: int64 := Op1(var B, S.Load, Float2Ty, InUv);
+  const LocalVal: int64 := Op1(var B, S.Load, Float2Ty, InLocal);
+  const HalfVal: int64 := Op1(var B, S.Load, Float2Ty, InHalf);
+  const RadiiVal: int64 := Op1(var B, S.Load, Float4Ty, InRadii);
+  const ParamsVal: int64 := Op1(var B, S.Load, Float2Ty, InParams);
+  const ColorVal: int64 := Op1(var B, S.Load, Float4Ty, InColor);
+  const BColorVal: int64 := Op1(var B, S.Load, Float4Ty, InBColor);
+  Emit(var B, S.Store, [OutUv, UvVal]);
+  Emit(var B, S.Store, [OutLocal, LocalVal]);
+  Emit(var B, S.Store, [OutHalf, HalfVal]);
+  Emit(var B, S.Store, [OutRadii, RadiiVal]);
+  Emit(var B, S.Store, [OutParams, ParamsVal]);
+  Emit(var B, S.Store, [OutColor, ColorVal]);
+  Emit(var B, S.Store, [OutBColor, BColorVal]);
+
+  const Pos: int64 := Op1(var B, S.Load, Float2Ty, InPos);
+  const VpPtr: int64 := Op2(var B, OpAccessChain, PcFloat2Ptr, PcVar, IZero);
+  const Vp: int64 := Op1(var B, S.Load, Float2Ty, VpPtr);
+  const Px: int64 := Extract(var B, FloatTy, Pos, 0);
+  const Py: int64 := Extract(var B, FloatTy, Pos, 1);
+  const Vx: int64 := Extract(var B, FloatTy, Vp, 0);
+  const Vy: int64 := Extract(var B, FloatTy, Vp, 1);
+  const NormX: int64 := Op2(var B, S.FDiv, FloatTy, Px, Vx);
+  const ScaledX: int64 := Op2(var B, S.FMul, FloatTy, NormX, FTwo);
+  const NdcX: int64 := Op2(var B, S.FSub, FloatTy, ScaledX, FOne);
+  const NormY: int64 := Op2(var B, S.FDiv, FloatTy, Py, Vy);
+  const ScaledY: int64 := Op2(var B, S.FMul, FloatTy, NormY, FTwo);
+  const NdcY: int64 := Op2(var B, S.FSub, FloatTy, ScaledY, FOne);
+  const Clip: int64 := Construct4(var B, Float4Ty, NdcX, NdcY, FZero, FOne);
+  Emit(var B, S.Store, [OutPos, Clip]);
+  Emit(var B, S.ReturnVoid, []);
+  Emit(var B, S.FunctionEnd, []);
+  return Finish(B);
+end function;
+
+type FragTypes = record
+  Ext: int64;
+  BoolTy: int64;
+  Bool3Ty: int64;
+  FloatTy: int64;
+  Float2Ty: int64;
+  Float3Ty: int64;
+  Float4Ty: int64;
+  IntTy: int64;
+  Int2Ty: int64;
+  FZero: int64;
+  FHalf: int64;
+  FOne: int64;
+  FEight: int64;
+  FSixtyFour: int64;
+  FMinSigma: int64;
+  FSqrt2: int64;
+  FSrgbCut: int64;
+  FSrgbLowDiv: int64;
+  FSrgbOff: int64;
+  FSrgbDiv: int64;
+  FSrgbGamma: int64;
+  FEps: int64;
+  FErfP: int64;
+  FErfA5: int64;
+  FErfA4: int64;
+  FErfA3: int64;
+  FErfA2: int64;
+  FErfA1: int64;
+  IZero: int64;
+  IOne: int64;
+  ITwo: int64;
+  IFour: int64;
+  IFive: int64;
+  Vec2Zero: int64;
+  Vec2Eight: int64;
+end record;
+
+function SrgbChannel(var B: Builder; T: FragTypes; Ch: int64): int64;
+begin
+  const Low: int64 := Op2(var B, S.FDiv, T.FloatTy, Ch, T.FSrgbLowDiv);
+  const PlusOff: int64 := Op2(var B, S.FAdd, T.FloatTy, Ch, T.FSrgbOff);
+  const Shifted: int64 := Op2(var B, S.FDiv, T.FloatTy, PlusOff, T.FSrgbDiv);
+  const SafeBase: int64 := Ext2(var B, T.FloatTy, T.Ext, GlslFMax, Shifted, T.FEps);
+  const High: int64 := Ext2(var B, T.FloatTy, T.Ext, GlslPow, SafeBase, T.FSrgbGamma);
+  const IsLow: int64 := Op2(var B, OpFOrdLessThanEqual, T.BoolTy, Ch, T.FSrgbCut);
+  return Op3(var B, OpSelect, T.FloatTy, IsLow, Low, High);
+end function;
+
+function DecodeRgb(var B: Builder; T: FragTypes; Color4: int64; IsSrgb3: int64): int64;
+begin
+  const R: int64 := Extract(var B, T.FloatTy, Color4, 0);
+  const G: int64 := Extract(var B, T.FloatTy, Color4, 1);
+  const Bl: int64 := Extract(var B, T.FloatTy, Color4, 2);
+  const RawRgb: int64 := Construct3(var B, T.Float3Ty, R, G, Bl);
+  const LinR: int64 := SrgbChannel(var B, T, R);
+  const LinG: int64 := SrgbChannel(var B, T, G);
+  const LinB: int64 := SrgbChannel(var B, T, Bl);
+  const LinRgb: int64 := Construct3(var B, T.Float3Ty, LinR, LinG, LinB);
+  return Op3(var B, OpSelect, T.Float3Ty, IsSrgb3, LinRgb, RawRgb);
+end function;
+
+function PackPremul(var B: Builder; T: FragTypes; Rgb: int64; Alpha: int64): int64;
+begin
+  const Scaled: int64 := Op2(var B, OpVectorTimesScalar, T.Float3Ty, Rgb, Alpha);
+  const Sr: int64 := Extract(var B, T.FloatTy, Scaled, 0);
+  const Sg: int64 := Extract(var B, T.FloatTy, Scaled, 1);
+  const Sb: int64 := Extract(var B, T.FloatTy, Scaled, 2);
+  return Construct4(var B, T.Float4Ty, Sr, Sg, Sb, Alpha);
+end function;
+
+function SdRrect(var B: Builder; T: FragTypes; P: int64; Half: int64; Radii: int64): int64;
+begin
+  const Px: int64 := Extract(var B, T.FloatTy, P, 0);
+  const Py: int64 := Extract(var B, T.FloatTy, P, 1);
+  const NegX: int64 := Op2(var B, OpFOrdLessThan, T.BoolTy, Px, T.FZero);
+  const NegY: int64 := Op2(var B, OpFOrdLessThan, T.BoolTy, Py, T.FZero);
+  const R0: int64 := Extract(var B, T.FloatTy, Radii, 0);
+  const R1: int64 := Extract(var B, T.FloatTy, Radii, 1);
+  const R2: int64 := Extract(var B, T.FloatTy, Radii, 2);
+  const R3: int64 := Extract(var B, T.FloatTy, Radii, 3);
+  const LeftR: int64 := Op3(var B, OpSelect, T.FloatTy, NegY, R0, R3);
+  const RightR: int64 := Op3(var B, OpSelect, T.FloatTy, NegY, R1, R2);
+  const PickedR: int64 := Op3(var B, OpSelect, T.FloatTy, NegX, LeftR, RightR);
+  const HalfX: int64 := Extract(var B, T.FloatTy, Half, 0);
+  const HalfY: int64 := Extract(var B, T.FloatTy, Half, 1);
+  const MinHalf: int64 := Ext2(var B, T.FloatTy, T.Ext, GlslFMin, HalfX, HalfY);
+  const Rr: int64 := Ext2(var B, T.FloatTy, T.Ext, GlslFMin, PickedR, MinHalf);
+  const AbsP: int64 := Ext1(var B, T.Float2Ty, T.Ext, GlslFAbs, P);
+  const Rr2: int64 := Construct2(var B, T.Float2Ty, Rr, Rr);
+  const Diff: int64 := Op2(var B, S.FSub, T.Float2Ty, AbsP, Half);
+  const Q: int64 := Op2(var B, S.FAdd, T.Float2Ty, Diff, Rr2);
+  const Qx: int64 := Extract(var B, T.FloatTy, Q, 0);
+  const Qy: int64 := Extract(var B, T.FloatTy, Q, 1);
+  const MaxQ: int64 := Ext2(var B, T.FloatTy, T.Ext, GlslFMax, Qx, Qy);
+  const Inside: int64 := Ext2(var B, T.FloatTy, T.Ext, GlslFMin, MaxQ, T.FZero);
+  const OutsideVec: int64 := Ext2(var B, T.Float2Ty, T.Ext, GlslFMax, Q, T.Vec2Zero);
+  const OutsideLen: int64 := Ext1(var B, T.FloatTy, T.Ext, GlslLength, OutsideVec);
+  const SumDist: int64 := Op2(var B, S.FAdd, T.FloatTy, Inside, OutsideLen);
+  return Op2(var B, S.FSub, T.FloatTy, SumDist, Rr);
+end function;
+
+function ErfApprox(var B: Builder; T: FragTypes; X: int64): int64;
+begin
+  const Sign: int64 := Ext1(var B, T.FloatTy, T.Ext, GlslFSign, X);
+  const Ax: int64 := Ext1(var B, T.FloatTy, T.Ext, GlslFAbs, X);
+  const PAx: int64 := Op2(var B, S.FMul, T.FloatTy, T.FErfP, Ax);
+  const Denom: int64 := Op2(var B, S.FAdd, T.FloatTy, T.FOne, PAx);
+  const Tv: int64 := Op2(var B, S.FDiv, T.FloatTy, T.FOne, Denom);
+  const P5: int64 := Op2(var B, S.FMul, T.FloatTy, T.FErfA5, Tv);
+  var Poly: int64 := Op2(var B, S.FSub, T.FloatTy, P5, T.FErfA4);
+  const P4: int64 := Op2(var B, S.FMul, T.FloatTy, Poly, Tv);
+  Poly := Op2(var B, S.FAdd, T.FloatTy, P4, T.FErfA3);
+  const P3: int64 := Op2(var B, S.FMul, T.FloatTy, Poly, Tv);
+  Poly := Op2(var B, S.FSub, T.FloatTy, P3, T.FErfA2);
+  const P2: int64 := Op2(var B, S.FMul, T.FloatTy, Poly, Tv);
+  Poly := Op2(var B, S.FAdd, T.FloatTy, P2, T.FErfA1);
+  const PolyT: int64 := Op2(var B, S.FMul, T.FloatTy, Poly, Tv);
+  const NegAx: int64 := Op1(var B, OpFNegate, T.FloatTy, Ax);
+  const NegX2: int64 := Op2(var B, S.FMul, T.FloatTy, NegAx, Ax);
+  const ExpTerm: int64 := Ext1(var B, T.FloatTy, T.Ext, GlslExp, NegX2);
+  const Prod: int64 := Op2(var B, S.FMul, T.FloatTy, PolyT, ExpTerm);
+  const Y: int64 := Op2(var B, S.FSub, T.FloatTy, T.FOne, Prod);
+  return Op2(var B, S.FMul, T.FloatTy, Sign, Y);
+end function;
+
+function Bayer8(var B: Builder; T: FragTypes; Uv: int64): int64;
+begin
+  const Fl: int64 := Ext1(var B, T.Float2Ty, T.Ext, GlslFloor, Uv);
+  const Mod8: int64 := Op2(var B, OpFMod, T.Float2Ty, Fl, T.Vec2Eight);
+  const Q: int64 := Op1(var B, S.ConvertFToS, T.Int2Ty, Mod8);
+  const Qx: int64 := Extract(var B, T.IntTy, Q, 0);
+  const Qy: int64 := Extract(var B, T.IntTy, Q, 1);
+  const A: int64 := Op2(var B, OpBitwiseXor, T.IntTy, Qx, Qy);
+  const B0: int64 := Op2(var B, S.BitwiseAnd, T.IntTy, A, T.IOne);
+  const M0: int64 := Op2(var B, OpShiftLeftLogical, T.IntTy, B0, T.IFive);
+  const B1: int64 := Op2(var B, S.BitwiseAnd, T.IntTy, Qy, T.IOne);
+  const M1: int64 := Op2(var B, OpShiftLeftLogical, T.IntTy, B1, T.IFour);
+  const B2: int64 := Op2(var B, S.BitwiseAnd, T.IntTy, A, T.ITwo);
+  const M2: int64 := Op2(var B, OpShiftLeftLogical, T.IntTy, B2, T.ITwo);
+  const B3: int64 := Op2(var B, S.BitwiseAnd, T.IntTy, Qy, T.ITwo);
+  const M3: int64 := Op2(var B, OpShiftLeftLogical, T.IntTy, B3, T.IOne);
+  const B4: int64 := Op2(var B, S.BitwiseAnd, T.IntTy, A, T.IFour);
+  const M4: int64 := Op2(var B, OpShiftRightArithmetic, T.IntTy, B4, T.IOne);
+  const B5: int64 := Op2(var B, S.BitwiseAnd, T.IntTy, Qy, T.IFour);
+  const M5: int64 := Op2(var B, OpShiftRightArithmetic, T.IntTy, B5, T.ITwo);
+  var M: int64 := Op2(var B, OpBitwiseOr, T.IntTy, M0, M1);
+  M := Op2(var B, OpBitwiseOr, T.IntTy, M, M2);
+  M := Op2(var B, OpBitwiseOr, T.IntTy, M, M3);
+  M := Op2(var B, OpBitwiseOr, T.IntTy, M, M4);
+  M := Op2(var B, OpBitwiseOr, T.IntTy, M, M5);
+  const Mf: int64 := Op1(var B, S.ConvertSToF, T.FloatTy, M);
+  const Numer: int64 := Op2(var B, S.FAdd, T.FloatTy, Mf, T.FHalf);
+  return Op2(var B, S.FDiv, T.FloatTy, Numer, T.FSixtyFour);
+end function;
+
+// Build the SPIR-V 1.0 fragment shader covering all six CUI shading modes with sRGB/UNORM selection.
+public function Fragment(): S.Words;
+begin
+  var B: Builder := NewBuilder();
+  const Ext: int64 := Alloc(var B);
+  const Main: int64 := Alloc(var B);
+  const VoidTy: int64 := Alloc(var B);
+  const FnTy: int64 := Alloc(var B);
+  const BoolTy: int64 := Alloc(var B);
+  const Bool3Ty: int64 := Alloc(var B);
+  const FloatTy: int64 := Alloc(var B);
+  const Float2Ty: int64 := Alloc(var B);
+  const Float3Ty: int64 := Alloc(var B);
+  const Float4Ty: int64 := Alloc(var B);
+  const IntTy: int64 := Alloc(var B);
+  const Int2Ty: int64 := Alloc(var B);
+  const ImageTy: int64 := Alloc(var B);
+  const SampledTy: int64 := Alloc(var B);
+  const SamplerPtr: int64 := Alloc(var B);
+  const PcStruct: int64 := Alloc(var B);
+  const PcPtr: int64 := Alloc(var B);
+  const PcIntPtr: int64 := Alloc(var B);
+  const InFloat2Ptr: int64 := Alloc(var B);
+  const InFloat4Ptr: int64 := Alloc(var B);
+  const OutFloat4Ptr: int64 := Alloc(var B);
+
+  const InUv: int64 := Alloc(var B);
+  const InLocal: int64 := Alloc(var B);
+  const InHalf: int64 := Alloc(var B);
+  const InRadii: int64 := Alloc(var B);
+  const InParams: int64 := Alloc(var B);
+  const InColor: int64 := Alloc(var B);
+  const InBColor: int64 := Alloc(var B);
+  const OutFrag: int64 := Alloc(var B);
+  const TexVar: int64 := Alloc(var B);
+  const PcVar: int64 := Alloc(var B);
+
+  Emit(var B, S.Capability, [1]);
+  Emit(var B, OpExtInstImport, [Ext, $4c534c47, $6474732e, $3035342e, 0]);
+  Emit(var B, S.MemoryModel, [0, 1]);
+  Emit(
+    var B,
+    S.EntryPoint,
+    [4, Main, $6e69616d, 0, InUv, InLocal, InHalf, InRadii, InParams, InColor, InBColor, OutFrag]
+  );
+  Emit(var B, S.ExecutionMode, [Main, 7]);
+
+  Emit(var B, S.Decorate, [InUv, DecLocation, 0]);
+  Emit(var B, S.Decorate, [InLocal, DecLocation, 1]);
+  Emit(var B, S.Decorate, [InHalf, DecLocation, 2]);
+  Emit(var B, S.Decorate, [InHalf, DecFlat]);
+  Emit(var B, S.Decorate, [InRadii, DecLocation, 3]);
+  Emit(var B, S.Decorate, [InRadii, DecFlat]);
+  Emit(var B, S.Decorate, [InParams, DecLocation, 4]);
+  Emit(var B, S.Decorate, [InParams, DecFlat]);
+  Emit(var B, S.Decorate, [InColor, DecLocation, 5]);
+  Emit(var B, S.Decorate, [InBColor, DecLocation, 6]);
+  Emit(var B, S.Decorate, [InBColor, DecFlat]);
+  Emit(var B, S.Decorate, [OutFrag, DecLocation, 0]);
+  Emit(var B, S.Decorate, [TexVar, DecDescriptorSet, 0]);
+  Emit(var B, S.Decorate, [TexVar, DecBinding, 0]);
+  Emit(var B, S.Decorate, [PcStruct, DecBlock]);
+  Emit(var B, S.MemberDecorate, [PcStruct, 0, DecOffset, 0]);
+  Emit(var B, S.MemberDecorate, [PcStruct, 1, DecOffset, 8]);
+  Emit(var B, S.MemberDecorate, [PcStruct, 2, DecOffset, 12]);
+
+  Emit(var B, S.TypeVoid, [VoidTy]);
+  Emit(var B, S.TypeFunction, [FnTy, VoidTy]);
+  Emit(var B, OpTypeBool, [BoolTy]);
+  Emit(var B, S.TypeVector, [Bool3Ty, BoolTy, 3]);
+  Emit(var B, S.TypeFloat, [FloatTy, 32]);
+  Emit(var B, S.TypeVector, [Float2Ty, FloatTy, 2]);
+  Emit(var B, S.TypeVector, [Float3Ty, FloatTy, 3]);
+  Emit(var B, S.TypeVector, [Float4Ty, FloatTy, 4]);
+  Emit(var B, S.TypeInt, [IntTy, 32, 1]);
+  Emit(var B, S.TypeVector, [Int2Ty, IntTy, 2]);
+  Emit(var B, S.TypeImage, [ImageTy, FloatTy, 1, 0, 0, 0, 1, 0]);
+  Emit(var B, S.TypeSampledImage, [SampledTy, ImageTy]);
+  Emit(var B, S.TypePointer, [SamplerPtr, StorageUniformConstant, SampledTy]);
+  Emit(var B, S.TypeStruct, [PcStruct, Float2Ty, IntTy, IntTy]);
+  Emit(var B, S.TypePointer, [PcPtr, StoragePushConstant, PcStruct]);
+  Emit(var B, S.TypePointer, [PcIntPtr, StoragePushConstant, IntTy]);
+  Emit(var B, S.TypePointer, [InFloat2Ptr, StorageInput, Float2Ty]);
+  Emit(var B, S.TypePointer, [InFloat4Ptr, StorageInput, Float4Ty]);
+  Emit(var B, S.TypePointer, [OutFloat4Ptr, StorageOutput, Float4Ty]);
+
+  const FZero: int64 := ConstFloat(var B, FloatTy, 0.0);
+  const FHalf: int64 := ConstFloat(var B, FloatTy, 0.5);
+  const FOne: int64 := ConstFloat(var B, FloatTy, 1.0);
+  const FEight: int64 := ConstFloat(var B, FloatTy, 8.0);
+  const FSixtyFour: int64 := ConstFloat(var B, FloatTy, 64.0);
+  const FMinSigma: int64 := ConstFloat(var B, FloatTy, 0.01);
+  const FSqrt2: int64 := ConstFloat(var B, FloatTy, 1.41421356);
+  const FSrgbCut: int64 := ConstFloat(var B, FloatTy, 0.04045);
+  const FSrgbLowDiv: int64 := ConstFloat(var B, FloatTy, 12.92);
+  const FSrgbOff: int64 := ConstFloat(var B, FloatTy, 0.055);
+  const FSrgbDiv: int64 := ConstFloat(var B, FloatTy, 1.055);
+  const FSrgbGamma: int64 := ConstFloat(var B, FloatTy, 2.4);
+  const FEps: int64 := ConstFloat(var B, FloatTy, 0.00001);
+  const FErfP: int64 := ConstFloat(var B, FloatTy, 0.3275911);
+  const FErfA5: int64 := ConstFloat(var B, FloatTy, 1.061405429);
+  const FErfA4: int64 := ConstFloat(var B, FloatTy, 1.453152027);
+  const FErfA3: int64 := ConstFloat(var B, FloatTy, 1.421413741);
+  const FErfA2: int64 := ConstFloat(var B, FloatTy, 0.284496736);
+  const FErfA1: int64 := ConstFloat(var B, FloatTy, 0.254829592);
+  const IZero: int64 := ConstInt(var B, IntTy, 0);
+  const IOne: int64 := ConstInt(var B, IntTy, 1);
+  const ITwo: int64 := ConstInt(var B, IntTy, 2);
+  const IFour: int64 := ConstInt(var B, IntTy, 4);
+  const IFive: int64 := ConstInt(var B, IntTy, 5);
+  const Vec2Zero: int64 := Alloc(var B);
+  Emit(var B, S.ConstantComposite, [Float2Ty, Vec2Zero, FZero, FZero]);
+  const Vec2Eight: int64 := Alloc(var B);
+  Emit(var B, S.ConstantComposite, [Float2Ty, Vec2Eight, FEight, FEight]);
+
+  const T: FragTypes := FragTypes(
+    Ext := Ext,
+    BoolTy := BoolTy,
+    Bool3Ty := Bool3Ty,
+    FloatTy := FloatTy,
+    Float2Ty := Float2Ty,
+    Float3Ty := Float3Ty,
+    Float4Ty := Float4Ty,
+    IntTy := IntTy,
+    Int2Ty := Int2Ty,
+    FZero := FZero,
+    FHalf := FHalf,
+    FOne := FOne,
+    FEight := FEight,
+    FSixtyFour := FSixtyFour,
+    FMinSigma := FMinSigma,
+    FSqrt2 := FSqrt2,
+    FSrgbCut := FSrgbCut,
+    FSrgbLowDiv := FSrgbLowDiv,
+    FSrgbOff := FSrgbOff,
+    FSrgbDiv := FSrgbDiv,
+    FSrgbGamma := FSrgbGamma,
+    FEps := FEps,
+    FErfP := FErfP,
+    FErfA5 := FErfA5,
+    FErfA4 := FErfA4,
+    FErfA3 := FErfA3,
+    FErfA2 := FErfA2,
+    FErfA1 := FErfA1,
+    IZero := IZero,
+    IOne := IOne,
+    ITwo := ITwo,
+    IFour := IFour,
+    IFive := IFive,
+    Vec2Zero := Vec2Zero,
+    Vec2Eight := Vec2Eight
+  );
+
+  Emit(var B, S.Variable, [InFloat2Ptr, InUv, StorageInput]);
+  Emit(var B, S.Variable, [InFloat2Ptr, InLocal, StorageInput]);
+  Emit(var B, S.Variable, [InFloat2Ptr, InHalf, StorageInput]);
+  Emit(var B, S.Variable, [InFloat4Ptr, InRadii, StorageInput]);
+  Emit(var B, S.Variable, [InFloat2Ptr, InParams, StorageInput]);
+  Emit(var B, S.Variable, [InFloat4Ptr, InColor, StorageInput]);
+  Emit(var B, S.Variable, [InFloat4Ptr, InBColor, StorageInput]);
+  Emit(var B, S.Variable, [OutFloat4Ptr, OutFrag, StorageOutput]);
+  Emit(var B, S.Variable, [SamplerPtr, TexVar, StorageUniformConstant]);
+  Emit(var B, S.Variable, [PcPtr, PcVar, StoragePushConstant]);
+
+  Emit(var B, S.FunctionStart, [VoidTy, Main, 0, FnTy]);
+  const FragEntry: int64 := Alloc(var B);
+  Emit(var B, S.Label, [FragEntry]);
+
+  const Params: int64 := Op1(var B, S.Load, Float2Ty, InParams);
+  const ParamX: int64 := Extract(var B, FloatTy, Params, 0);
+  const ParamY: int64 := Extract(var B, FloatTy, Params, 1);
+  const ModeF: int64 := Op2(var B, S.FAdd, FloatTy, ParamY, FHalf);
+  const Mode: int64 := Op1(var B, S.ConvertFToS, IntTy, ModeF);
+  const SrgbPtr: int64 := Op2(var B, OpAccessChain, PcIntPtr, PcVar, IOne);
+  const SrgbInt: int64 := Op1(var B, S.Load, IntTy, SrgbPtr);
+  const IsSrgb: int64 := Op2(var B, OpINotEqual, BoolTy, SrgbInt, IZero);
+  const IsSrgb3: int64 := Construct3(var B, Bool3Ty, IsSrgb, IsSrgb, IsSrgb);
+
+  const RawColor: int64 := Op1(var B, S.Load, Float4Ty, InColor);
+  const ColorRgb: int64 := DecodeRgb(var B, T, RawColor, IsSrgb3);
+  const ColorA: int64 := Extract(var B, FloatTy, RawColor, 3);
+
+  // mode == 4 (SOLID)
+  const IsSolid: int64 := Op2(var B, OpIEqual, BoolTy, Mode, IFour);
+  const SolidBlk: int64 := Alloc(var B);
+  const AfterSolid: int64 := Alloc(var B);
+  Emit(var B, OpSelectionMerge, [AfterSolid, 0]);
+  Emit(var B, OpBranchConditional, [IsSolid, SolidBlk, AfterSolid]);
+  Emit(var B, S.Label, [SolidBlk]);
+  const SolidOut: int64 := PackPremul(var B, T, ColorRgb, ColorA);
+  Emit(var B, S.Store, [OutFrag, SolidOut]);
+  Emit(var B, S.ReturnVoid, []);
+  Emit(var B, S.Label, [AfterSolid]);
+
+  // mode == 0 (TEXT)
+  const IsText: int64 := Op2(var B, OpIEqual, BoolTy, Mode, IZero);
+  const TextBlk: int64 := Alloc(var B);
+  const AfterText: int64 := Alloc(var B);
+  Emit(var B, OpSelectionMerge, [AfterText, 0]);
+  Emit(var B, OpBranchConditional, [IsText, TextBlk, AfterText]);
+  Emit(var B, S.Label, [TextBlk]);
+  const TextSampler: int64 := Op1(var B, S.Load, SampledTy, TexVar);
+  const TextUv: int64 := Op1(var B, S.Load, Float2Ty, InUv);
+  const TextSample: int64 := Alloc(var B);
+  Emit(var B, S.ImageSampleExplicitLod, [Float4Ty, TextSample, TextSampler, TextUv, 2, FZero]);
+  const TextCov: int64 := Extract(var B, FloatTy, TextSample, 0);
+  const TextA: int64 := Op2(var B, S.FMul, FloatTy, ColorA, TextCov);
+  const TextOut: int64 := PackPremul(var B, T, ColorRgb, TextA);
+  Emit(var B, S.Store, [OutFrag, TextOut]);
+  Emit(var B, S.ReturnVoid, []);
+  Emit(var B, S.Label, [AfterText]);
+
+  // SDF shared by modes 1 (RRECT), 2 (SHADOW), 5 (DITHER), 3 (IMAGE).
+  const LocalPos: int64 := Op1(var B, S.Load, Float2Ty, InLocal);
+  const HalfSize: int64 := Op1(var B, S.Load, Float2Ty, InHalf);
+  const Radii: int64 := Op1(var B, S.Load, Float4Ty, InRadii);
+  const Dist: int64 := SdRrect(var B, T, LocalPos, HalfSize, Radii);
+  const RawBorder: int64 := Op1(var B, S.Load, Float4Ty, InBColor);
+  const BorderRgb: int64 := DecodeRgb(var B, T, RawBorder, IsSrgb3);
+  const BorderA: int64 := Extract(var B, FloatTy, RawBorder, 3);
+
+  // mode == 1 (RRECT)
+  const IsRrect: int64 := Op2(var B, OpIEqual, BoolTy, Mode, IOne);
+  const RrectBlk: int64 := Alloc(var B);
+  const AfterRrect: int64 := Alloc(var B);
+  Emit(var B, OpSelectionMerge, [AfterRrect, 0]);
+  Emit(var B, OpBranchConditional, [IsRrect, RrectBlk, AfterRrect]);
+  Emit(var B, S.Label, [RrectBlk]);
+  const OuterRaw: int64 := Op2(var B, S.FSub, FloatTy, FHalf, Dist);
+  const Outer: int64 := Ext3(var B, FloatTy, Ext, GlslFClamp, OuterRaw, FZero, FOne);
+  const InnerDist: int64 := Op2(var B, S.FAdd, FloatTy, Dist, ParamX);
+  const InnerRaw: int64 := Op2(var B, S.FSub, FloatTy, FHalf, InnerDist);
+  const InnerCand: int64 := Ext3(var B, FloatTy, Ext, GlslFClamp, InnerRaw, FZero, FOne);
+  const HasBorder: int64 := Op2(var B, OpFOrdGreaterThan, BoolTy, ParamX, FZero);
+  const Inner: int64 := Op3(var B, OpSelect, FloatTy, HasBorder, InnerCand, Outer);
+  const Fa: int64 := Op2(var B, S.FMul, FloatTy, ColorA, Inner);
+  const Band: int64 := Op2(var B, S.FSub, FloatTy, Outer, Inner);
+  const Ba: int64 := Op2(var B, S.FMul, FloatTy, BorderA, Band);
+  const FillPremul: int64 := Op2(var B, OpVectorTimesScalar, Float3Ty, ColorRgb, Fa);
+  const BorderPremul: int64 := Op2(var B, OpVectorTimesScalar, Float3Ty, BorderRgb, Ba);
+  const OutRgb: int64 := Op2(var B, S.FAdd, Float3Ty, FillPremul, BorderPremul);
+  const OutA: int64 := Op2(var B, S.FAdd, FloatTy, Fa, Ba);
+  const OutR: int64 := Extract(var B, FloatTy, OutRgb, 0);
+  const OutG: int64 := Extract(var B, FloatTy, OutRgb, 1);
+  const OutB: int64 := Extract(var B, FloatTy, OutRgb, 2);
+  const RrectOut: int64 := Construct4(var B, Float4Ty, OutR, OutG, OutB, OutA);
+  Emit(var B, S.Store, [OutFrag, RrectOut]);
+  Emit(var B, S.ReturnVoid, []);
+  Emit(var B, S.Label, [AfterRrect]);
+
+  // mode == 2 (SHADOW)
+  const IsShadow: int64 := Op2(var B, OpIEqual, BoolTy, Mode, ITwo);
+  const ShadowBlk: int64 := Alloc(var B);
+  const AfterShadow: int64 := Alloc(var B);
+  Emit(var B, OpSelectionMerge, [AfterShadow, 0]);
+  Emit(var B, OpBranchConditional, [IsShadow, ShadowBlk, AfterShadow]);
+  Emit(var B, S.Label, [ShadowBlk]);
+  const Sigma: int64 := Ext2(var B, FloatTy, Ext, GlslFMax, ParamX, FMinSigma);
+  const SigmaSqrt2: int64 := Op2(var B, S.FMul, FloatTy, Sigma, FSqrt2);
+  const Z: int64 := Op2(var B, S.FDiv, FloatTy, Dist, SigmaSqrt2);
+  const ErfVal: int64 := ErfApprox(var B, T, Z);
+  const HalfColorA: int64 := Op2(var B, S.FMul, FloatTy, ColorA, FHalf);
+  const OneMinusErf: int64 := Op2(var B, S.FSub, FloatTy, FOne, ErfVal);
+  const ShadowA: int64 := Op2(var B, S.FMul, FloatTy, HalfColorA, OneMinusErf);
+  const ShadowOut: int64 := PackPremul(var B, T, ColorRgb, ShadowA);
+  Emit(var B, S.Store, [OutFrag, ShadowOut]);
+  Emit(var B, S.ReturnVoid, []);
+  Emit(var B, S.Label, [AfterShadow]);
+
+  // mode == 5 (DITHER)
+  const IsDither: int64 := Op2(var B, OpIEqual, BoolTy, Mode, IFive);
+  const DitherBlk: int64 := Alloc(var B);
+  const AfterDither: int64 := Alloc(var B);
+  Emit(var B, OpSelectionMerge, [AfterDither, 0]);
+  Emit(var B, OpBranchConditional, [IsDither, DitherBlk, AfterDither]);
+  Emit(var B, S.Label, [DitherBlk]);
+  const DitherUv: int64 := Op1(var B, S.Load, Float2Ty, InUv);
+  const Thresh: int64 := Bayer8(var B, T, DitherUv);
+  const GeLow: int64 := Op2(var B, OpFOrdGreaterThanEqual, BoolTy, Thresh, ParamX);
+  const LtHigh: int64 := Op2(var B, OpFOrdLessThan, BoolTy, Thresh, ColorA);
+  const DitherRaw: int64 := Op2(var B, S.FSub, FloatTy, FHalf, Dist);
+  const DitherCov: int64 := Ext3(var B, FloatTy, Ext, GlslFClamp, DitherRaw, FZero, FOne);
+  const DotK: int64 := Op2(var B, S.FMul, FloatTy, BorderA, DitherCov);
+  const Step1K: int64 := Op3(var B, OpSelect, FloatTy, LtHigh, DotK, FZero);
+  const FinalK: int64 := Op3(var B, OpSelect, FloatTy, GeLow, Step1K, FZero);
+  const DitherOut: int64 := PackPremul(var B, T, BorderRgb, FinalK);
+  Emit(var B, S.Store, [OutFrag, DitherOut]);
+  Emit(var B, S.ReturnVoid, []);
+  Emit(var B, S.Label, [AfterDither]);
+
+  // else: mode == 3 (IMAGE)
+  const ImgRaw: int64 := Op2(var B, S.FSub, FloatTy, FHalf, Dist);
+  const ImgCov: int64 := Ext3(var B, FloatTy, Ext, GlslFClamp, ImgRaw, FZero, FOne);
+  const ImgSampler: int64 := Op1(var B, S.Load, SampledTy, TexVar);
+  const ImgUv: int64 := Op1(var B, S.Load, Float2Ty, InUv);
+  const RawTex: int64 := Alloc(var B);
+  Emit(var B, S.ImageSampleExplicitLod, [Float4Ty, RawTex, ImgSampler, ImgUv, 2, FZero]);
+  const TexRgb: int64 := DecodeRgb(var B, T, RawTex, IsSrgb3);
+  const TexA: int64 := Extract(var B, FloatTy, RawTex, 3);
+  const ImgK: int64 := Op2(var B, S.FMul, FloatTy, ColorA, ImgCov);
+  const ImgAlpha: int64 := Op2(var B, S.FMul, FloatTy, TexA, ImgK);
+  const TintedRgb: int64 := Op2(var B, S.FMul, Float3Ty, TexRgb, ColorRgb);
+  const ImgOut: int64 := PackPremul(var B, T, TintedRgb, ImgAlpha);
+  Emit(var B, S.Store, [OutFrag, ImgOut]);
+  Emit(var B, S.ReturnVoid, []);
+  Emit(var B, S.FunctionEnd, []);
+  return Finish(B);
+end function;
+
+end unit;
+

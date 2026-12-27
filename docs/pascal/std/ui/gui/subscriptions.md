@@ -9,17 +9,18 @@ committed model and describes the sources active for that model.
 | `OnLayout` | Read a completed [layout snapshot](#observe-a-layout) on the UI thread. |
 | `WindowCommand` | Send a pending [window or clipboard request](widgets/desktop.md#window-and-clipboard) to the window thread. Clear it on completion. |
 | `FocusChanged` | Map a change in the window's keyboard focus to a message. The host samples focus once per frame. |
-| `FilesDropped` | Map dropped paths to a message. The host copies valid UTF-8 paths and skips malformed paths. |
-| `CloseRequested` | Intercept native close attempts and send the selected message to `Update`. CUI combines requests pending for the same frame. |
+| `FilesDropped` | Map unclaimed dropped paths to a message after widget submission. The host copies valid UTF-8 paths and skips malformed paths. |
+| `CloseRequested` | Intercept native close attempts and send the selected message to `Update`. The host combines requests pending for the same frame. |
 | `ViewportChanged` | Map the initial size and later changes in logical points to a message. |
 | `Shortcuts` | Send messages for Ctrl+letter or Command+letter shortcuts when widgets leave keyboard input available. |
 | `Timers` | Deliver messages from recurring window timers. |
 | `Work` | Run streaming subscriptions through the shared [MVU runner](../mvu/runner.md). |
 
-The host dispatches close, focus, viewport, drop, timer, and shortcut messages
-in that order.
-It uses the native handlers selected before waiting for that frame. Focus
-subscriptions report changes from the last sampled state. They send no
+Before drawing a frame, the host dispatches close, focus, viewport, and timer messages.
+After widget submission (`Render.Submit`), the host reads any unclaimed dropped paths.
+After presentation, the host dispatches shortcut messages, widget messages, and unclaimed `FilesDropped` messages in that order.
+Only paths that no drop zone claimed during submission reach `FilesDropped`.
+Focus subscriptions report changes from the last sampled state. They send no
 initial notification.
 
 Use an uppercase ASCII letter in each `PrimaryShortcut.Key`. On macOS
@@ -38,7 +39,7 @@ time, so the timer can fire while the window has no input.
 
 ## Confirm a close
 
-When `CloseRequested` is absent, CUI closes the window normally. When it
+When `CloseRequested` is absent, a native close event ends the session normally. When it
 is present, use the close message to decide whether to close. To ask for
 confirmation, set a model flag and render an open
 [`View.Dialog`](views.md) from that flag. Let the cancel button and native

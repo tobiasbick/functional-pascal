@@ -6,6 +6,7 @@ uses Std.Interop.C as C;
 uses Std.Process as Process;
 uses Std.Ui.Gui.Layout as Layout;
 uses Std.Ui.Gui.Navigation as Nav;
+uses Std.Ui.Window as Window;
 
 uses Tests.NavigationCatalog as Catalog;
 uses Tests.Reference.ActionPage as ActionPage;
@@ -49,11 +50,307 @@ const Background: Raw.Color := Raw.Color(Red := 1, Green := 197, Blue := 29);
 const Surface: Raw.Color := Raw.Color(Red := 4, Green := 197, Blue := 29);
 const Foreground: Raw.Color := Raw.Color(Red := 5, Green := 197, Blue := 29);
 
-function RunNative(
-  Options: cpointer of Raw.AppOptions;
-  Frame: Raw.LiveFrame;
+procedure InputButton(
+  Ui: Raw.Context;
+  Button: int32;
+  Down: boolean
+) external Cui name 'cui_input_mouse_button';
+
+procedure InputLeave(Ui: Raw.Context) external Cui name 'cui_input_mouse_leave';
+
+procedure InputScroll(
+  Ui: Raw.Context;
+  Dx: float32;
+  Dy: float32
+) external Cui name 'cui_input_scroll';
+
+procedure InputFocus(Ui: Raw.Context; Focused: boolean) external Cui name 'cui_input_focus';
+
+function CheckedBytes(Width: int32; Height: int32): option of int64;
+begin
+  if (Width <= 0) or (Height <= 0) or (Width > 32768) or (Height > 32768) then
+    return None;
+  end if;
+
+  const Total: int64 := (cast Width as int64) * (cast Height as int64) * 4;
+  if (Total <= 0) or (Total > 2147483647) then
+    return None;
+  end if;
+
+  return Some(Total);
+end function;
+
+function RenderFrame(
+  HostWindow: Window.Handle;
+  Presenter: Window.SoftwarePresenter;
+  Sw: Raw.SwRenderer;
+  Ui: Raw.Context;
+  Draw: procedure(Ui: Raw.Context; User: cpointer of C.Untyped);
   User: cpointer of C.Untyped
-): int32 external Cui name 'cui_app_run';
+): boolean;
+begin
+  const SnapRes: result of (Window.Snapshot, Window.WindowError) := Window.Inspect(HostWindow);
+  if SnapRes is Error(_) then
+    return false;
+  end if;
+
+  const Snap: Window.Snapshot := SnapRes.Unwrap();
+  if not Snap.Visible or (Snap.Width <= 0) or (Snap.Height <= 0) then
+    return false;
+  end if;
+
+  const Scale: float32 := if Snap.Scale > 0.0 then
+    Snap.Scale
+  else
+    1.0
+  end if;
+  const LogicalW: float32 := if Snap.ClientWidth > 0 then
+    cast Snap.ClientWidth as float32
+  else
+    cast Snap.Width as float32 / Scale
+  end if;
+  const LogicalH: float32 := if Snap.ClientHeight > 0 then
+    cast Snap.ClientHeight as float32
+  else
+    cast Snap.Height as float32 / Scale
+  end if;
+  Raw.SetViewport(Ui, LogicalW, LogicalH, Scale);
+  Raw.BeginFrame(Ui, 1.0 / 60.0);
+  Draw(Ui, User);
+  Raw.EndFrame(Ui);
+
+  const BytesOpt: option of int64 := CheckedBytes(Snap.Width, Snap.Height);
+  if BytesOpt is None then
+    return false;
+  end if;
+
+  const DrawDataOpt: option of cpointer of Raw.DrawData := Raw.GetDrawData(Ui);
+  if DrawDataOpt is None then
+    return false;
+  end if;
+
+  using const Pixels: C.Block of uint8 := C.Allocate(BytesOpt.Unwrap());
+  const Stride: int32 := Snap.Width * 4;
+  Raw.SwRender(
+    Sw,
+    DrawDataOpt.Unwrap(),
+    C.Erase(Pixels.Address()),
+    Snap.Width,
+    Snap.Height,
+    Stride,
+    Raw.SwFormat.Bgra
+  );
+  const Rev: uint64 := if Snap.Revision > 0 then
+    Snap.Revision
+  else
+    cast 1 as uint64
+  end if;
+  return case Window.PresentPixels(
+    Presenter,
+    Pixels.Address(),
+    Snap.Width,
+    Snap.Height,
+    Stride,
+    Rev,
+    None
+  ) of
+    when Ok(Window.PresentStatus.Rebuild): true;
+    when Ok(_): false;
+    when Error(_): false;
+  end case;
+end function;
+
+function PumpSoftware(
+  HostWindow: Window.Handle;
+  Presenter: Window.SoftwarePresenter;
+  Draw: procedure(Ui: Raw.Context; User: cpointer of C.Untyped);
+  User: cpointer of C.Untyped
+): boolean;
+begin
+  const Sw: Raw.SwRenderer := Raw.SwCreate().Unwrap();
+  using const Iface: C.Block of Raw.RendererIface := C.Allocate(1);
+  Iface.Store(0, Raw.SwIface(Sw));
+  using const Desc: C.Block of Raw.ContextDesc := C.Allocate(1);
+  Desc.Store(0, Raw.ContextDesc());
+  const Ui: Raw.Context := Raw.CreateContext(Some(Desc.Address())).Unwrap();
+  Raw.SetRenderer(Ui, Some(Iface.Address()));
+
+  var Running: boolean := true;
+  var NeedsRedraw: boolean := true;
+  while Running do
+    while Running do
+      const Polled: result of (option of Window.Event, Window.WindowError) := Window.Poll(
+        HostWindow
+      );
+      case Polled of
+        when Error(_):
+          Running := false;
+        when Ok(None):
+          break;
+        when Ok(Some(const Ev: Window.Event)):
+          case Ev.Kind of
+            when Window.Kind.Close:
+              Running := false;
+            when Window.Kind.Redraw, Window.Kind.Geometry:
+              NeedsRedraw := true;
+            when Window.Kind.Focus:
+              InputFocus(Ui, Ev.Focused);
+              NeedsRedraw := true;
+            when Window.Kind.Motion:
+              const S: float32 := if Ev.Scale > 0.0 then
+                Ev.Scale
+              else
+                1.0
+              end if;
+              Scenes.MousePosition(Ui, cast Ev.X as float32 / S, cast Ev.Y as float32 / S);
+              NeedsRedraw := true;
+            when Window.Kind.Button:
+              const Btn: int32 := case Ev.Code of
+                when 2: 2;
+                when 3: 1;
+                else 0;
+              end case;
+              InputButton(Ui, Btn, Ev.Pressed);
+              NeedsRedraw := true;
+            when Window.Kind.Leave:
+              InputLeave(Ui);
+              NeedsRedraw := true;
+            when Window.Kind.Wheel:
+              InputScroll(Ui, cast Ev.DeltaX as float32 / 120.0, cast Ev.DeltaY as float32 / 120.0);
+              NeedsRedraw := true;
+            when Window.Kind.State, Window.Kind.Key, Window.Kind.Wake, Window.Kind.Overflow, Window.Kind.Topology, Window.Kind.Mode, Window.Kind.Text, Window.Kind.CaptureLost, Window.Kind.Clipboard, Window.Kind.FileHover, Window.Kind.FileDrop:
+              null;
+          end case;
+      end case;
+    end while;
+
+    if not Running then
+      break;
+    end if;
+
+    if NeedsRedraw then
+      NeedsRedraw := RenderFrame(HostWindow, Presenter, Sw, Ui, Draw, User);
+      if NeedsRedraw then
+        continue;
+      end if;
+    end if;
+
+    if Window.Wait(HostWindow, None) is Error(_) then
+      Running := false;
+    end if;
+  end while;
+
+  Raw.DestroyContext(Ui);
+  Raw.SwDestroy(Sw);
+  return true;
+end function;
+
+function OpenAndRunSoftware(
+  WinOpts: Window.Options;
+  Draw: procedure(Ui: Raw.Context; User: cpointer of C.Untyped);
+  User: cpointer of C.Untyped
+): result of (boolean, Window.WindowError);
+begin
+  using const Win: Window.Handle := try Window.Open(WinOpts);
+  return Window.WithSoftware(
+    Win,
+    function(HostWindow: Window.Handle; Presenter: Window.SoftwarePresenter): boolean begin
+      return PumpSoftware(HostWindow, Presenter, Draw, User);
+    end function
+  );
+end function;
+
+function CaptureHeadless(
+  Width: int32;
+  Height: int32;
+  Path: string;
+  Draw: procedure(Ui: Raw.Context; User: cpointer of C.Untyped);
+  User: cpointer of C.Untyped
+): boolean;
+begin
+  const BytesOpt: option of int64 := CheckedBytes(Width, Height);
+  if BytesOpt is None then
+    return false;
+  end if;
+
+  const Sw: Raw.SwRenderer := Raw.SwCreate().Unwrap();
+  using const Iface: C.Block of Raw.RendererIface := C.Allocate(1);
+  Iface.Store(0, Raw.SwIface(Sw));
+  using const Desc: C.Block of Raw.ContextDesc := C.Allocate(1);
+  Desc.Store(0, Raw.ContextDesc());
+  const Ui: Raw.Context := Raw.CreateContext(Some(Desc.Address())).Unwrap();
+  Raw.SetRenderer(Ui, Some(Iface.Address()));
+
+  Raw.SetViewport(Ui, cast Width as float32, cast Height as float32, 1.0);
+  Raw.BeginFrame(Ui, 1.0 / 60.0);
+  Draw(Ui, User);
+  Raw.EndFrame(Ui);
+
+  var Saved: boolean := false;
+  case Raw.GetDrawData(Ui) of
+    when Some(const DrawData: cpointer of Raw.DrawData):
+      using const Pixels: C.Block of uint8 := C.Allocate(BytesOpt.Unwrap());
+      const Stride: int32 := Width * 4;
+      Raw.SwRender(
+        Sw,
+        DrawData,
+        C.Erase(Pixels.Address()),
+        Width,
+        Height,
+        Stride,
+        Raw.SwFormat.Rgba
+      );
+      using const PathBuf: C.Block of C.Char := C.TextBlock(Path);
+      Saved := Raw.WritePng(PathBuf.Address(), C.Erase(Pixels.Address()), Width, Height, Stride);
+    when None:
+      Saved := false;
+  end case;
+
+  Raw.DestroyContext(Ui);
+  Raw.SwDestroy(Sw);
+  return Saved;
+end function;
+
+// Open a native window and run Draw using the standalone CUI software renderer.
+public procedure RunWindow(
+  Title: string;
+  Width: int32;
+  Height: int32;
+  MinWidth: int32;
+  MinHeight: int32;
+  CustomTitleBar: boolean;
+  Draw: procedure(Ui: Raw.Context; User: cpointer of C.Untyped);
+  User: cpointer of C.Untyped
+);
+requires (Width > 0) and (Height > 0);
+begin
+  case Process.Environment('CUI_SCREENSHOT') of
+    when Ok(const Shot: string):
+      if Shot <> '' then
+        if not CaptureHeadless(Width, Height, Shot, Draw, User) then
+          panic('Could not capture the CUI reference screenshot');
+        end if;
+
+        return;
+      end if;
+    when Error(_):
+      null;
+  end case;
+  const WinOpts: Window.Options := Window.Options(
+    Title := Title,
+    Width := Width,
+    Height := Height,
+    MinWidth := MinWidth,
+    MinHeight := MinHeight,
+    CustomTitleBar := CustomTitleBar
+  );
+  const Opened: result of (boolean, Window.WindowError) := OpenAndRunSoftware(
+    WinOpts, Draw, User
+  );
+  if Opened is Error(_) then
+    panic('Could not open or present the CUI reference window');
+  end if;
+end procedure;
 
 function Text(Ui: Raw.Context; Value: string): cpointer of C.Char;
 begin
@@ -450,17 +747,8 @@ end procedure;
 public procedure Run(Mode: string; Width: int32);
 requires Width >= 720;
 begin
-  using const Title: C.Block of C.Char := C.TextBlock('FPas GUI Gallery');
-  using const Window: C.Block of Raw.AppOptions := C.Allocate(1);
-  Window.Store(
-    0, Raw.AppOptions(
-      Title := Title.Address(), Width := Width, Height := Scenes.HeightFor(Mode, Width),
-      MinWidth := 720,
-      MinHeight := 480,
-      FollowSystemTheme := false,
-      CustomTitleBar := Process.Platform() = 'windows'
-    )
-  );
+  const Height: int32 := Scenes.HeightFor(Mode, Width);
+  const CustomTitleBar: boolean := Process.Platform() = 'windows';
   using const Flags: C.Block of boolean := C.Allocate(8);
   for I: int64 := 0 to 7 do
     Flags.Store(I, I in [0, 2, 5]);
@@ -481,15 +769,22 @@ begin
   );
   if Scenes.ReplayMode(Mode, Width) then
     Fixed.Capture(
-      Window.Address(), Data.Load(0).PageIndex,
+      Width, Height, Data.Load(0).PageIndex,
       Scenes.IsView(Mode), Paint, C.Erase(Data.Address())
     );
     return;
   end if;
 
-  if RunNative(Window.Address(), C.Callback(Frame), C.Erase(Data.Address())) <> 0 then
-    panic('Could not open the CUI navigation reference window');
-  end if;
+  RunWindow(
+    'FPas GUI Gallery',
+    Width,
+    Height,
+    720,
+    480,
+    CustomTitleBar,
+    Frame,
+    C.Erase(Data.Address())
+  );
 end procedure;
 
 end unit;

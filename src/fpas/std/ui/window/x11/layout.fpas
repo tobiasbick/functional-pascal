@@ -14,6 +14,8 @@ public type State = record
   public Width: uint16;
   // Screen height in pixels.
   public Height: uint16;
+  // Color depth of the created X11 window in bits per pixel.
+  public Depth: uint8;
   // WM_PROTOCOLS.
   public Protocols: uint32;
   // WM_DELETE_WINDOW.
@@ -26,6 +28,50 @@ public type State = record
   public WindowState: uint32;
   // _NET_WM_STATE_FULLSCREEN.
   public Fullscreen: uint32;
+  // WM_CHANGE_STATE.
+  public WmChangeState: uint32;
+  // _NET_WM_STATE_MAXIMIZED_HORZ.
+  public MaximizedHorz: uint32;
+  // _NET_WM_STATE_MAXIMIZED_VERT.
+  public MaximizedVert: uint32;
+  // _NET_WM_STATE_HIDDEN.
+  public Hidden: uint32;
+  // _NET_WM_MOVERESIZE.
+  public MoveResize: uint32;
+  // CLIPBOARD selection atom.
+  public ClipboardAtom: uint32;
+  // TARGETS selection target atom.
+  public TargetsAtom: uint32;
+  // INCR incremental transfer type atom.
+  public IncrAtom: uint32;
+  // FPAS_CLIPBOARD receiver property atom.
+  public ClipProperty: uint32;
+  // STRING legacy text target atom.
+  public StringAtom: uint32;
+  // XdndAware property atom.
+  public XdndAware: uint32;
+  // XdndEnter client message atom.
+  public XdndEnter: uint32;
+  // XdndPosition client message atom.
+  public XdndPosition: uint32;
+  // XdndStatus client message atom.
+  public XdndStatus: uint32;
+  // XdndLeave client message atom.
+  public XdndLeave: uint32;
+  // XdndDrop client message atom.
+  public XdndDrop: uint32;
+  // XdndFinished client message atom.
+  public XdndFinished: uint32;
+  // XdndSelection selection atom.
+  public XdndSelection: uint32;
+  // XdndActionCopy action atom.
+  public XdndActionCopy: uint32;
+  // XdndTypeList property atom.
+  public XdndTypeList: uint32;
+  // text/uri-list MIME type atom.
+  public UriList: uint32;
+  // FPAS_XDND receiver property atom.
+  public XdndProperty: uint32;
   // Window manager advertises a fullscreen protocol.
   public Supported: boolean;
   // The window has received MapNotify.
@@ -40,6 +86,40 @@ public type State = record
   public Disconnected: boolean;
   // Event base of the active RandR extension, zero when unavailable.
   public RandR: uint8;
+  // Event base of the active XFixes extension, zero when unavailable.
+  public XFixesEventBase: uint8;
+  // Event base of the active XKB extension, zero when unavailable.
+  public XkbEventBase: uint8;
+  // True while receiving an INCR chunked CLIPBOARD transfer.
+  public IncrActive: boolean;
+  // Selection generation bound to the active INCR transfer.
+  public IncrGeneration: uint64;
+  // Core keyboard XKB device identifier, or -1 when unavailable.
+  public XkbDeviceId: int32;
+  // Owned xkb_context handle when XKB text resolution is active.
+  public XkbContext: option of cpointer of C.Untyped;
+  // Owned xkb_keymap handle for the active keyboard layout.
+  public XkbKeymap: option of cpointer of C.Untyped;
+  // Owned xkb_state handle tracking active modifiers and layout group.
+  public XkbState: option of cpointer of C.Untyped;
+  // Owned xkb_compose_table handle when locale compose is available.
+  public XkbComposeTable: option of cpointer of C.Untyped;
+  // Owned xkb_compose_state handle tracking dead-key sequences.
+  public XkbComposeState: option of cpointer of C.Untyped;
+  // Active XDND drag source window ID, or zero outside a drag.
+  public XdndSource: uint32;
+  // Protocol version advertised by the active XDND drag source.
+  public XdndVersion: uint32;
+  // True when the active XDND drag offers text/uri-list.
+  public XdndHasUriList: boolean;
+  // Last client X pixel coordinate reported during an XDND drag.
+  public XdndX: int32;
+  // Last client Y pixel coordinate reported during an XDND drag.
+  public XdndY: int32;
+  // X11 core 'cursor' font resource ID, opened on first cursor change.
+  public CursorFont: uint32;
+  // Cached X11 glyph cursor resource IDs indexed by Model.Cursor.
+  public Cursors: array of uint32 length 7;
   // Virtual desktops cannot confirm a physical mode switch.
   public Virtual: boolean;
   // Target output for a pending fullscreen request.

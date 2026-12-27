@@ -5,6 +5,7 @@ unit Std.Ui.Window.Windows.Modes;
 #if target.os = 'windows'
 uses Std.Interop.C as C;
 uses Std.Ui.Window.Display as Display;
+uses Std.Ui.Window.Events as Events;
 uses Std.Ui.Window.Model as Model;
 uses Std.Ui.Window.Storage as Storage;
 uses Std.Ui.Window.Transitions as Transitions;
@@ -294,6 +295,15 @@ begin
   const Serial: uint64 := try Transitions.Start(Data.Screens, Mode, 0);
   if Mode = Display.Mode.Windowed then
     const Status: int64 := Restore(Data);
+    if Status = 0 then
+      if C.Load(Data.WindowState) <> Model.WindowState.Normal then
+        C.Store(Data.WindowState, Model.WindowState.Normal);
+        Storage.Push(
+          Data, Events.Event(Kind := Events.Kind.State, State := Model.WindowState.Normal)
+        );
+      end if;
+    end if;
+
     Transitions.Finish(
       Data.Screens, if Status = 0 then
         Display.Completion.Confirmed
@@ -307,6 +317,13 @@ begin
       Data.Closing
     ) and ((Mode <> Display.Mode.Fullscreen) or C.Load(Data.Focused))
     then
+      if C.Load(Data.WindowState) <> Model.WindowState.Fullscreen then
+        C.Store(Data.WindowState, Model.WindowState.Fullscreen);
+        Storage.Push(
+          Data, Events.Event(Kind := Events.Kind.State, State := Model.WindowState.Fullscreen)
+        );
+      end if;
+
       Transitions.Finish(Data.Screens, Display.Completion.Confirmed, 0, 0);
     else
       const Undo: int64 := Restore(Data);

@@ -25,10 +25,10 @@ See the [native compiler guide](../compiler/native-compiler.md) for the target a
 
 ## Third-party builds
 
-- [cmake/cui.cmake](../../../../cmake/cui.cmake) Selects the [CUI backend and renderers](cui-build.md) for the shared library.
-  The [library source](../../../../src/bootstrap/gui/library.c) includes the unchanged amalgamation and the FPAS adapters.
-  These adapters provide [layout inspection](../../../../src/bootstrap/gui/inspection.c),
-  [renderer identification](../../../../src/bootstrap/gui/renderer.c) and [OpenGL drawing](../../../../src/bootstrap/gui/opengl.c).
+- [cmake/cui.cmake](../../../../cmake/cui.cmake) builds the [core-only CUI shared library](cui-build.md).
+  [cmake/cui-core.cmake](../../../../cmake/cui-core.cmake) generates `cui_core.c` without `cui_render_gl.c` at build time.
+  The [library source](../../../../src/bootstrap/gui/library.c) includes `cui_core.c` and
+  [layout inspection](../../../../src/bootstrap/gui/inspection.c).
 
 ## Compiler and SDK publication
 

@@ -2,8 +2,10 @@
 
 unit Std.Ui.Window;
 
+uses Std.Ui.Window.Clipboard as Clip;
 uses Std.Ui.Window.Display as Display;
 uses Std.Ui.Window.Events as Events;
+uses Std.Ui.Window.Hooks as Hooks;
 uses Std.Ui.Window.Host as Host;
 uses Std.Ui.Window.Model as Model;
 uses Std.Ui.Window.Storage as Storage;
@@ -15,6 +17,48 @@ uses Std.Ui.Window.Linux.Modes as Modes;
 #endif
 // Desktop protocol available for a top-level window.
 public type Backend = Model.Backend;
+
+// Confirmed desktop presentation state of a top-level window.
+public type WindowState = Model.WindowState;
+
+// Saved window geometry and state in desktop logical coordinates.
+public type Placement = Model.Placement;
+
+// Standard pointer cursor shapes supported by desktop adapters.
+public type Cursor = Model.Cursor;
+
+// Hit-test classification returned for custom title bar coordinates.
+public type CaptionHit = Model.CaptionHit;
+
+// Caret bounding rectangle in client logical points for input method positioning.
+public type CaretRect = Model.CaretRect;
+
+// Native display protocol family for a borrowed handle.
+public type NativeDisplayKind = Model.NativeDisplayKind;
+
+// Borrowed native desktop handle valid only while the owning window remains open.
+public type NativeDisplay = Model.NativeDisplay;
+
+// Result of presenting a software pixel buffer to a native window surface.
+public type PresentStatus = Model.PresentStatus;
+
+// Pixel-space damage rectangle for partial software presentation updates.
+public type DamageRect = Model.DamageRect;
+
+// Non-owning software pixel presenter handle valid inside a WithSoftware scope.
+public type SoftwarePresenter = Host.SoftwarePresenter;
+
+// Status of the cached clipboard text for the current selection generation.
+public type ClipboardStatus = Clip.Status;
+
+// Non-blocking snapshot of the cached clipboard text and selection generation.
+public type ClipboardSnapshot = Clip.Snapshot;
+
+// Synchronous custom title bar hit-test callback invoked on the owner thread.
+public type CaptionHitTest = Hooks.CaptionHitTest;
+
+// Synchronous live redraw callback invoked during modal resize loops on the owner thread.
+public type LiveRedraw = Hooks.LiveRedraw;
 
 // Initial client dimensions, caption and protocol.
 public type Options = Model.Options;
@@ -96,6 +140,153 @@ public function SetTitle(Owner: Handle; Title: string): result of (boolean, Wind
 ensures (Outcome: result of (boolean, WindowError)): not (Outcome is Ok(false));
 begin
   return Host.SetTitle(Owner, Title);
+end function;
+
+// Minimize Owner on its creating thread. Return true on success.
+public function Minimize(Owner: Handle): result of (boolean, WindowError);
+ensures (Outcome: result of (boolean, WindowError)): not (Outcome is Ok(false));
+begin
+  return Host.Minimize(Owner);
+end function;
+
+// Maximize Owner on its creating thread. Return true on success.
+public function Maximize(Owner: Handle): result of (boolean, WindowError);
+ensures (Outcome: result of (boolean, WindowError)): not (Outcome is Ok(false));
+begin
+  return Host.Maximize(Owner);
+end function;
+
+// Restore Owner from minimized, maximized, or fullscreen state. Return true on success.
+public function Restore(Owner: Handle): result of (boolean, WindowError);
+ensures (Outcome: result of (boolean, WindowError)): not (Outcome is Ok(false));
+begin
+  return Host.Restore(Owner);
+end function;
+
+// Move Owner to desktop coordinates (X, Y) when supported by the compositor. Return true on
+// success.
+public function SetPosition(Owner: Handle; X: int32; Y: int32): result of (boolean, WindowError);
+ensures (Outcome: result of (boolean, WindowError)): not (Outcome is Ok(false));
+begin
+  return Host.SetPosition(Owner, X, Y);
+end function;
+
+// Resize the client area of Owner to (Width, Height) logical points. Return true on success.
+public function SetSize(
+  Owner: Handle;
+  Width: int32;
+  Height: int32
+): result of (boolean, WindowError);
+ensures (Outcome: result of (boolean, WindowError)): not (Outcome is Ok(false));
+begin
+  return Host.SetSize(Owner, Width, Height);
+end function;
+
+// Read the saved placement and current desktop state of Owner.
+public function PlacementOf(Owner: Handle): result of (Placement, WindowError);
+ensures (Outcome: result of (Placement, WindowError)): not Outcome.IsOk()
+  or ((Outcome.Unwrap().Width >= 0) and (Outcome.Unwrap().Height >= 0));
+begin
+  return Host.PlacementOf(Owner);
+end function;
+
+// Set the pointer cursor Shape for Owner. Return true on success.
+public function SetCursor(Owner: Handle; Shape: Cursor): result of (boolean, WindowError);
+ensures (Outcome: result of (boolean, WindowError)): not (Outcome is Ok(false));
+begin
+  return Host.SetCursor(Owner, Shape);
+end function;
+
+// Report the caret rectangle Area in client logical points to the desktop input method.
+public function SetTextInputRect(Owner: Handle; Area: CaretRect): result of (boolean, WindowError);
+requires (Area.Width >= 0.0) and (Area.Height >= 0.0);
+ensures (Outcome: result of (boolean, WindowError)): not (Outcome is Ok(false));
+begin
+  return Host.SetTextInputRect(Owner, Area);
+end function;
+
+// Begin an interactive window move for Owner using the pointer press Serial or timestamp.
+public function BeginMove(Owner: Handle; Serial: uint32): result of (boolean, WindowError);
+ensures (Outcome: result of (boolean, WindowError)): not (Outcome is Ok(false));
+begin
+  return Host.BeginMove(Owner, Serial);
+end function;
+
+// Return the borrowed native desktop handle of Owner. Valid only while Owner remains open.
+public function NativeHandle(Owner: Handle): result of (NativeDisplay, WindowError);
+begin
+  return Host.NativeHandle(Owner);
+end function;
+
+// Claim exclusive software pixel presentation on Owner for the duration of Body.
+public function WithSoftware of T(
+  Owner: Handle;
+  Body: function(HostWindow: Handle; Surface: SoftwarePresenter): T
+): result of (T, WindowError);
+begin
+  return Host.WithSoftware(Owner, Body);
+end function;
+
+// Present premultiplied BGRA8888 Pixels to Surface at confirmed geometry Revision.
+public function PresentPixels(
+  Surface: SoftwarePresenter;
+  Pixels: cpointer of uint8;
+  Width: int32;
+  Height: int32;
+  Stride: int32;
+  Revision: uint64;
+  Damage: option of DamageRect
+): result of (PresentStatus, WindowError);
+requires (Width > 0) and (Height > 0) and (Stride >= Width * 4);
+begin
+  return Host.PresentPixels(Surface, Pixels, Width, Height, Stride, Revision, Damage);
+end function;
+
+// Return the confirmed geometry revision of Surface's window, or 0 if unavailable.
+public function SoftwareRevision(Surface: SoftwarePresenter): uint64;
+begin
+  return Host.SoftwareRevision(Surface);
+end function;
+
+// Copy the cached clipboard snapshot of Owner without blocking.
+public function Clipboard(Owner: Handle): result of (ClipboardSnapshot, WindowError);
+ensures (Outcome: result of (ClipboardSnapshot, WindowError)): not Outcome.IsOk()
+  or (Outcome.Unwrap().Status = ClipboardStatus.Ready) or (Outcome.Unwrap().Text = '');
+begin
+  return Host.ClipboardSnapshot(Owner);
+end function;
+
+// Start or return a clipboard text transfer for Owner and return its selection generation.
+public function RequestClipboard(Owner: Handle): result of (uint64, WindowError);
+begin
+  return Host.RequestClipboard(Owner);
+end function;
+
+// Publish UTF-8 Text without embedded NUL to the clipboard for Owner. Return true on success.
+public function SetClipboard(Owner: Handle; Text: string): result of (boolean, WindowError);
+ensures (Outcome: result of (boolean, WindowError)): not (Outcome is Ok(false));
+begin
+  return Host.SetClipboard(Owner, Text);
+end function;
+
+// Install or clear the synchronous caption hit-test callback for Owner.
+public function SetCaptionHitTest(
+  Owner: Handle;
+  Callback: option of CaptionHitTest
+): result of (boolean, WindowError);
+ensures (Outcome: result of (boolean, WindowError)): not (Outcome is Ok(false));
+begin
+  return Host.SetCaptionHitTest(Owner, Callback);
+end function;
+
+// Install or clear the synchronous live redraw callback for Owner.
+public function SetLiveRedraw(
+  Owner: Handle;
+  Callback: option of LiveRedraw
+): result of (boolean, WindowError);
+ensures (Outcome: result of (boolean, WindowError)): not (Outcome is Ok(false));
+begin
+  return Host.SetLiveRedraw(Owner, Callback);
 end function;
 
 // Take the next event of Owner or return None if the queue is empty.

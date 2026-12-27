@@ -1,0 +1,419 @@
+// [Documentation](../../../../../../docs/pascal/std/ui/gui/host.md)
+
+unit Std.Ui.Gui.Host.Software;
+
+uses Std.Interop.C as C;
+uses Std.Ui.Gui.Events as Events;
+uses Std.Ui.Gui.Host.Core as Core;
+uses Std.Ui.Gui.Host.Session as Session;
+uses Std.Ui.Window as Window;
+
+library Memory
+  windows 'ucrtbase.dll';
+  linux 'libc.so.6';
+end library;
+
+function RawAlloc(Bytes: uint64): option of cpointer of uint8 external Memory name 'malloc';
+
+procedure RawFree(Address: cpointer of uint8) external Memory name 'free';
+
+// Failures while initializing the standalone CUI software presenter.
+public type SoftwareError = error
+  // CUI could not allocate a software rasterizer instance.
+  RasterizerUnavailable = 'Could not create the CUI software renderer';
+  // Native window software presentation setup failed.
+  WindowFailed(Cause: Window.WindowError) = 'Could not claim native software presentation';
+end error;
+
+// Retained pixel buffer and incremental-rendering state for one desktop software presenter.
+@C.Layout
+type BufferState = record
+  Pixels: option of cpointer of uint8;
+  Capacity: int64;
+  Width: int32;
+  Height: int32;
+  Stride: int32;
+  Scale: float32;
+  RetainedValid: boolean;
+  PendingFullBlit: boolean;
+  PresentedOnce: boolean;
+  IncrementalEnabled: boolean;
+  LastBytes: int64;
+end record;
+
+type SwGuard = record
+  Sw: Core.SwRenderer;
+  Buf: cpointer of BufferState;
+
+  release procedure Close(Self: SwGuard);
+  begin
+    const Ptr: option of cpointer of uint8 := C.Load(Self.Buf.Pixels);
+    if Ptr is Some(_) then
+      RawFree(Ptr.Unwrap());
+      C.Store(Self.Buf.Pixels, None);
+    end if;
+
+    C.Store(Self.Buf.Capacity, cast 0 as int64);
+    Core.SwDestroy(Self.Sw);
+  end procedure;
+end record;
+
+function BackendName(Desktop: Window.Backend): string;
+begin
+  return case Desktop of
+    when Window.Backend.Win32: 'win32';
+    when Window.Backend.X11: 'x11';
+    when Window.Backend.Wayland: 'wayland';
+    when Window.Backend.Automatic: 'unknown';
+  end case;
+end function;
+
+function ActiveRefreshHz(Win: Window.Handle): int32;
+begin
+  case Window.Displays(Win) of
+    when Ok(const Outputs: array of Window.Output):
+      var Best: int32 := 0;
+      for Item: Window.Output in Outputs do
+        case Item.Active of
+          when Some(const Mode: Window.Resolution):
+            if (Mode.Numerator > 0) and (Mode.Denominator > 0) then
+              const Hz: int32 := cast (Mode.Numerator div Mode.Denominator) as int32;
+              if Hz > 0 then
+                if Item.Current then
+                  return Hz;
+                end if;
+
+                if Hz > Best then
+                  Best := Hz;
+                end if;
+              end if;
+            end if;
+          when None:
+            null;
+        end case;
+      end for;
+
+      return if Best > 0 then
+        Best
+      else
+        60
+      end if;
+    when Error(_):
+      return 60;
+  end case;
+end function;
+
+function CheckedBufferBytes(Width: int32; Height: int32): option of int64;
+begin
+  if (Width <= 0) or (Height <= 0) or (Width > 32768) or (Height > 32768) then
+    return None;
+  end if;
+
+  const Stride: int64 := (cast Width as int64) * 4;
+  const Total: int64 := Stride * (cast Height as int64);
+  if (Total <= 0) or (Total > 2147483647) then
+    return None;
+  end if;
+
+  return Some(Total);
+end function;
+
+function EnsureBuffer(
+  Sw: Core.SwRenderer;
+  Buf: cpointer of BufferState;
+  Width: int32;
+  Height: int32;
+  Scale: float32
+): boolean;
+begin
+  const NeededOpt: option of int64 := CheckedBufferBytes(Width, Height);
+  if NeededOpt is None then
+    return false;
+  end if;
+
+  const Needed: int64 := NeededOpt.Unwrap();
+  const Stride: int32 := Width * 4;
+  const SameGeometry: boolean := (C.Load(Buf.Width) = Width)
+    and (C.Load(Buf.Height) = Height) and (C.Load(Buf.Scale) = Scale)
+    and (C.Load(Buf.Pixels) is Some(_));
+  if SameGeometry then
+    return true;
+  end if;
+
+  C.Store(Buf.RetainedValid, false);
+  C.Store(Buf.PendingFullBlit, true);
+  // Resetting incremental mode clears CUI's retained last_px and scroll caches so the next frame
+  // paints every tile and immediately seeds the tile cache for subsequent incremental frames.
+  Core.SwSetIncremental(Sw, true);
+  C.Store(Buf.IncrementalEnabled, true);
+
+  if (C.Load(Buf.Pixels) is None) or (C.Load(Buf.Capacity) < Needed) then
+    const Old: option of cpointer of uint8 := C.Load(Buf.Pixels);
+    if Old is Some(_) then
+      RawFree(Old.Unwrap());
+      C.Store(Buf.Pixels, None);
+      C.Store(Buf.Capacity, cast 0 as int64);
+    end if;
+
+    const Fresh: option of cpointer of uint8 := RawAlloc(cast Needed as uint64);
+    if Fresh is None then
+      return false;
+    end if;
+
+    C.Store(Buf.Pixels, Fresh);
+    C.Store(Buf.Capacity, Needed);
+  end if;
+
+  C.Store(Buf.Width, Width);
+  C.Store(Buf.Height, Height);
+  C.Store(Buf.Stride, Stride);
+  C.Store(Buf.Scale, Scale);
+  C.Store(Buf.LastBytes, Needed);
+  return true;
+end function;
+
+// Rasterize DrawData offscreen with Sw into an owned RGBA8 premultiplied byte array.
+// Returns an empty array when DrawData is absent or dimensions are invalid.
+public function RenderRgba(
+  Sw: Core.SwRenderer;
+  DrawData: option of cpointer of Core.DrawData;
+  WidthPx: int32;
+  HeightPx: int32
+): array of uint8;
+begin
+  if DrawData is None then
+    return [];
+  end if;
+
+  const BytesOpt: option of int64 := CheckedBufferBytes(WidthPx, HeightPx);
+  if BytesOpt is None then
+    return [];
+  end if;
+
+  const Bytes: int64 := BytesOpt.Unwrap();
+  using const Storage: C.Block of uint8 := C.Allocate(Bytes);
+  Core.SwRender(
+    Sw,
+    DrawData.Unwrap(),
+    C.Erase(Storage.Address()),
+    WidthPx,
+    HeightPx,
+    WidthPx * 4,
+    Core.SwFormat.Rgba
+  );
+  const Base: cpointer of uint8 := Storage.Address();
+  return array.Generate(
+    Bytes,
+    function(Index: int64): uint8 begin
+      return C.Load(C.Offset(Base, Index));
+    end function
+  );
+end function;
+
+function RunOnSurface of T(
+  Sw: Core.SwRenderer;
+  Buf: cpointer of BufferState;
+  Surface: Window.SoftwarePresenter;
+  DesktopName: string;
+  RefreshHz: int32;
+  Iface: Core.RendererIface;
+  Body: function(Present: Session.Presenter): T
+): T;
+  function PresentFrame(
+    DrawData: option of cpointer of Core.DrawData;
+    FrameNumber: int64;
+    Revision: uint64;
+    Scale: float32;
+    WidthPx: int32;
+    HeightPx: int32
+  ): Session.PresentOutcome;
+  begin
+    discard FrameNumber;
+    if (WidthPx <= 0) or (HeightPx <= 0) then
+      return Session.PresentOutcome.Deferred(None);
+    end if;
+
+    if DrawData is None then
+      return Session.PresentOutcome.Presented(None);
+    end if;
+
+    if not EnsureBuffer(Sw, Buf, WidthPx, HeightPx, Scale) then
+      return Session.PresentOutcome.Failed('Could not allocate software framebuffer.');
+    end if;
+
+    const Pixels: cpointer of uint8 := C.Load(Buf.Pixels).Unwrap();
+    const Stride: int32 := C.Load(Buf.Stride);
+    const WasValid: boolean := C.Load(Buf.RetainedValid);
+    if WasValid and not C.Load(Buf.IncrementalEnabled) then
+      Core.SwSetIncremental(Sw, true);
+      C.Store(Buf.IncrementalEnabled, true);
+    end if;
+
+    Core.SwRender(
+      Sw,
+      DrawData.Unwrap(),
+      C.Erase(Pixels),
+      WidthPx,
+      HeightPx,
+      Stride,
+      Core.SwFormat.Bgra
+    );
+    C.Store(Buf.RetainedValid, true);
+
+    var Dx: int32 := 0;
+    var Dy: int32 := 0;
+    var Dw: int32 := 0;
+    var Dh: int32 := 0;
+    const HasDamage: boolean := Core.SwLastDamage(Sw, var Dx, var Dy, var Dw, var Dh);
+    const NeedFull: boolean := (not WasValid) or C.Load(Buf.PendingFullBlit)
+      or not C.Load(Buf.PresentedOnce);
+    if (not NeedFull) and (not HasDamage) then
+      return Session.PresentOutcome.Presented(None);
+    end if;
+
+    const DamageOpt: option of Window.DamageRect := if NeedFull then
+      None
+    else
+      Some(Window.DamageRect(X := Dx, Y := Dy, Width := Dw, Height := Dh))
+    end if;
+    case Window.PresentPixels(Surface, Pixels, WidthPx, HeightPx, Stride, Revision, DamageOpt) of
+      when Ok(Window.PresentStatus.Presented):
+        C.Store(Buf.PendingFullBlit, false);
+        C.Store(Buf.PresentedOnce, true);
+        return Session.PresentOutcome.Presented(None);
+      when Ok(Window.PresentStatus.Deferred):
+        C.Store(Buf.PendingFullBlit, true);
+        return Session.PresentOutcome.Deferred(None);
+      when Ok(Window.PresentStatus.Rebuild):
+        C.Store(Buf.PendingFullBlit, true);
+        return Session.PresentOutcome.SurfaceChanged;
+      when Error(const Cause: Window.WindowError):
+        discard Cause;
+        return Session.PresentOutcome.Failed('Native software presentation failed.');
+    end case;
+  end function;
+
+  function RetryFrame(FrameNumber: int64; Revision: uint64): Session.PresentOutcome;
+  begin
+    discard FrameNumber;
+    if (not C.Load(Buf.RetainedValid)) or (C.Load(Buf.Pixels) is None) then
+      return Session.PresentOutcome.SurfaceChanged;
+    end if;
+
+    const Pixels: cpointer of uint8 := C.Load(Buf.Pixels).Unwrap();
+    case Window.PresentPixels(
+      Surface,
+      Pixels,
+      C.Load(Buf.Width),
+      C.Load(Buf.Height),
+      C.Load(Buf.Stride),
+      Revision,
+      None
+    ) of
+      when Ok(Window.PresentStatus.Presented):
+        C.Store(Buf.PendingFullBlit, false);
+        C.Store(Buf.PresentedOnce, true);
+        return Session.PresentOutcome.Presented(None);
+      when Ok(Window.PresentStatus.Deferred):
+        C.Store(Buf.PendingFullBlit, true);
+        return Session.PresentOutcome.Deferred(None);
+      when Ok(Window.PresentStatus.Rebuild):
+        C.Store(Buf.PendingFullBlit, true);
+        return Session.PresentOutcome.SurfaceChanged;
+      when Error(const Cause: Window.WindowError):
+        discard Cause;
+        return Session.PresentOutcome.Failed('Native software retry failed.');
+    end case;
+  end function;
+
+  procedure UpdateThreads(Count: int32);
+  begin
+    Core.SwSetThreads(Sw, Count);
+  end procedure;
+
+  function ReadRevision(): uint64;
+  begin
+    return Window.SoftwareRevision(Surface);
+  end function;
+
+begin
+  const PresentFn: function(
+    DrawData: option of cpointer of Core.DrawData;
+    FrameNumber: int64;
+    Revision: uint64;
+    Scale: float32;
+    WidthPx: int32;
+    HeightPx: int32
+  ): Session.PresentOutcome := PresentFrame;
+  const RetryFn: function(
+    FrameNumber: int64;
+    Revision: uint64
+  ): Session.PresentOutcome := RetryFrame;
+  const ThreadsFn: procedure(Count: int32) := UpdateThreads;
+  const RevFn: function(): uint64 := ReadRevision;
+  const Adapter: Session.Presenter := Session.Presenter(
+    Backend := DesktopName,
+    Renderer := Events.Renderer.Software,
+    RefreshHz := RefreshHz,
+    BlockingPresent := false,
+    Present := PresentFn,
+    Retry := RetryFn,
+    SetSoftwareThreads := Some(ThreadsFn),
+    RendererIface := Some(Iface),
+    SurfaceRevision := Some(RevFn)
+  );
+  return Body(Adapter);
+end function;
+
+// Claim native software pixel presentation on Win, create a CUI software rasterizer,
+// and run Body with the resulting Session.Presenter. Destroys CUI software resources
+// only after Body returns (so CUI contexts destroyed inside Body keep valid texture callbacks).
+public function WithPresenter of T(
+  Win: Window.Handle;
+  Threads: option of int32;
+  Body: function(Present: Session.Presenter): T
+): result of (T, SoftwareError);
+begin
+  var DesktopLabel: string := '';
+  case Window.Inspect(Win) of
+    when Ok(const Snap: Window.Snapshot):
+      DesktopLabel := BackendName(Snap.Desktop);
+    when Error(const Cause: Window.WindowError):
+      return Error(SoftwareError.WindowFailed(Cause));
+  end case;
+  const DesktopName: string := DesktopLabel;
+  const RefreshHz: int32 := ActiveRefreshHz(Win);
+  const SwOpt: option of Core.SwRenderer := Core.SwCreate();
+  if SwOpt is None then
+    return Error(SoftwareError.RasterizerUnavailable);
+  end if;
+
+  const Sw: Core.SwRenderer := SwOpt.Unwrap();
+  case Threads of
+    when Some(const Count: int32):
+      Core.SwSetThreads(Sw, Count);
+    when None:
+      null;
+  end case;
+
+  using const BufBlock: C.Block of BufferState := C.Allocate(1);
+  const Buf: cpointer of BufferState := BufBlock.Address();
+  using const SwOwner: SwGuard := SwGuard(Sw := Sw, Buf := Buf);
+  const Iface: Core.RendererIface := Core.SwIface(Sw);
+
+  const SoftRes: result of (T, Window.WindowError) := Window.WithSoftware(
+    Win,
+    function(HostWindow: Window.Handle; Surface: Window.SoftwarePresenter): T begin
+      discard HostWindow;
+      return RunOnSurface(Sw, Buf, Surface, DesktopName, RefreshHz, Iface, Body);
+    end function
+  );
+
+  return case SoftRes of
+    when Ok(const Answer: T): Ok(Answer);
+    when Error(const Cause: Window.WindowError): Error(SoftwareError.WindowFailed(Cause));
+  end case;
+end function;
+
+end unit;
+

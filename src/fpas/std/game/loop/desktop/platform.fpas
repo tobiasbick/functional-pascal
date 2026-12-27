@@ -130,6 +130,8 @@ public type DesktopError = error
   Scene(Cause: S.SceneError) = 'Game scene failed';
   // The UI view supplied invalid controls, bounds or styling.
   Controls(Cause: Ui.UiError) = 'Game UI failed';
+  // The CUI overlay failed with Reason.
+  Overlay(Reason: string) = 'Game GUI overlay failed';
   // The simulation or a command failed with Cause.
   Host(Cause: Host.HostError) = 'Game host failed';
   // The system failed to supply a monotonic reading.

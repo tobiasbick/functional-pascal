@@ -180,7 +180,6 @@ Build and run the [standard library examples](../../../examples/std/README.md). 
 | [Std.Ui.Gui.Mapping](ui/gui/views.md#embed-a-child-view) | Translate messages and scope the IDs of a child view |
 | [Std.Ui.Gui.Motion](ui/gui/motion.md) | Configure visual effects and playback controls |
 | [Std.Ui.Gui.Navigation](ui/gui/navigation.md) | Set navigation options, themes, accents, and commands |
-| [Std.Ui.Gui.OpenGl](ui/gui/opengl.md) | Render a GLSL fragment shader to RGBA pixels |
 | [Std.Ui.Gui.Pickers](ui/gui/pickers.md) | Select date ranges, times and values on a scale |
 | [Std.Ui.Gui.Planning](ui/gui/planning.md) | Describe boards, schedules and calendars |
 | [Std.Ui.Gui.Selection](ui/gui/selection.md) | Configure checks, radio cards and sliders |

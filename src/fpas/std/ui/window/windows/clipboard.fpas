@@ -1,0 +1,251 @@
+// [Documentation](../../../../../../docs/pascal/std/ui/window/windows.md)
+
+unit Std.Ui.Window.Windows.Clipboard;
+
+#if target.os = 'windows'
+uses Std.Interop.C as C;
+uses Std.Ui.Window.Clipboard as Clipboard;
+uses Std.Ui.Window.Events as Events;
+uses Std.Ui.Window.Model as Model;
+uses Std.Ui.Window.Storage as Storage;
+uses Std.Ui.Window.Windows.Text as Text;
+
+library User
+  windows 'user32.dll';
+end library;
+
+library Kernel
+  windows 'kernel32.dll';
+end library;
+
+@C.SaveError
+function OpenClipboard(Id: uint64): int32 external User name 'OpenClipboard';
+
+function CloseClipboard(): int32 external User name 'CloseClipboard';
+
+@C.SaveError
+function EmptyClipboard(): int32 external User name 'EmptyClipboard';
+
+function GetClipboardData(Format: uint32): uint64 external User name 'GetClipboardData';
+
+@C.SaveError
+function SetClipboardData(
+  Format: uint32;
+  Mem: uint64
+): uint64 external User name 'SetClipboardData';
+
+function IsClipboardFormatAvailable(
+  Format: uint32
+): int32 external User name 'IsClipboardFormatAvailable';
+
+function GetClipboardSequenceNumber(): uint32 external User name 'GetClipboardSequenceNumber';
+
+@C.SaveError
+function GlobalAlloc(Flags: uint32; Bytes: uint64): uint64 external Kernel name 'GlobalAlloc';
+
+@C.SaveError
+function GlobalLock(Mem: uint64): option of cpointer of C.Untyped external Kernel name 'GlobalLock';
+
+function GlobalUnlock(Mem: uint64): int32 external Kernel name 'GlobalUnlock';
+
+function GlobalFree(Mem: uint64): uint64 external Kernel name 'GlobalFree';
+
+function GlobalSize(Mem: uint64): uint64 external Kernel name 'GlobalSize';
+
+function SwitchToThread(): int32 external Kernel name 'SwitchToThread';
+
+function TryOpenClipboard(Id: uint64): boolean;
+begin
+  for Attempt: int64 := 1 to 4 do
+    if OpenClipboard(Id) <> 0 then
+      return true;
+    end if;
+
+    if Attempt < 4 then
+      discard SwitchToThread();
+    end if;
+  end for;
+
+  return false;
+end function;
+
+procedure RefreshFromSystem(Data: Storage.View; Notify: boolean);
+begin
+  const Id: uint64 := C.Load(Data.Id);
+  const Sequence: uint32 := GetClipboardSequenceNumber();
+  C.Store(Data.Clipboard.Sequence, Sequence);
+  const Generation: uint64 := C.Load(Data.Clipboard.Generation);
+
+  if IsClipboardFormatAvailable(13) = 0 then
+    discard Clipboard.Fail(Data.Clipboard, Generation, Clipboard.Status.Unavailable);
+    if Notify then
+      Storage.Push(Data, Events.Event(Kind := Events.Kind.Clipboard, Generation := Generation));
+    end if;
+
+    return;
+  end if;
+
+  if not TryOpenClipboard(Id) then
+    discard Clipboard.Fail(Data.Clipboard, Generation, Clipboard.Status.Unavailable);
+    if Notify then
+      Storage.Push(Data, Events.Event(Kind := Events.Kind.Clipboard, Generation := Generation));
+    end if;
+
+    return;
+  end if;
+
+  const Mem: uint64 := GetClipboardData(13);
+  if Mem = 0 then
+    discard CloseClipboard();
+    discard Clipboard.Fail(Data.Clipboard, Generation, Clipboard.Status.Unavailable);
+    if Notify then
+      Storage.Push(Data, Events.Event(Kind := Events.Kind.Clipboard, Generation := Generation));
+    end if;
+
+    return;
+  end if;
+
+  const ByteSize: uint64 := GlobalSize(Mem);
+  const Locked: option of cpointer of C.Untyped := GlobalLock(Mem);
+  if Locked is None then
+    discard CloseClipboard();
+    discard Clipboard.Fail(Data.Clipboard, Generation, Clipboard.Status.Unavailable);
+    if Notify then
+      Storage.Push(Data, Events.Event(Kind := Events.Kind.Clipboard, Generation := Generation));
+    end if;
+
+    return;
+  end if;
+
+  const Configured: int64 := C.Load(Data.Clipboard.MaxBytes);
+  const MaxBytes: int64 := if Configured > 0 then
+    Configured
+  else
+    Clipboard.DefaultMaxBytes
+  end if;
+  const MaxUnits: int64 := cast (ByteSize div 2) as int64;
+  var Exceeded: boolean := false;
+  const Decoded: string := Text.DecodeUtf16(
+    C.Assume(Locked.Unwrap()),
+    MaxUnits,
+    true,
+    MaxBytes,
+    var Exceeded
+  );
+  discard GlobalUnlock(Mem);
+  discard CloseClipboard();
+
+  if Exceeded then
+    discard Clipboard.Fail(Data.Clipboard, Generation, Clipboard.Status.TooLarge);
+  else
+    discard Clipboard.Complete(Data.Clipboard, Generation, Decoded);
+  end if;
+
+  if Notify then
+    Storage.Push(Data, Events.Event(Kind := Events.Kind.Clipboard, Generation := Generation));
+  end if;
+end procedure;
+
+// Poll Win32 clipboard sequence changes and refresh the cached state outside frame callbacks.
+public function Poll(Data: Storage.View): option of Model.WindowError;
+begin
+  const CurrentSeq: uint32 := GetClipboardSequenceNumber();
+  const SavedSeq: uint32 := C.Load(Data.Clipboard.Sequence);
+  const Status: int32 := C.Load(Data.Clipboard.StatusCode);
+  if (CurrentSeq <> SavedSeq) or (Status = 1) then
+    if CurrentSeq <> SavedSeq then
+      if (Status <> 0) or (C.Load(Data.Clipboard.Generation) = 0) then
+        Clipboard.Invalidate(Data.Clipboard);
+      end if;
+    elsif C.Load(Data.Clipboard.Generation) = 0 then
+      Clipboard.Invalidate(Data.Clipboard);
+    end if;
+
+    RefreshFromSystem(Data, true);
+  end if;
+
+  return None;
+end function;
+
+// Refresh or request Win32 clipboard UTF-8 text and return the active selection generation.
+public function Request(Data: Storage.View): result of (uint64, Model.WindowError);
+begin
+  const CurrentSeq: uint32 := GetClipboardSequenceNumber();
+  const SavedSeq: uint32 := C.Load(Data.Clipboard.Sequence);
+  const Status: int32 := C.Load(Data.Clipboard.StatusCode);
+  if CurrentSeq <> SavedSeq then
+    if (Status <> 0) or (C.Load(Data.Clipboard.Generation) = 0) then
+      Clipboard.Invalidate(Data.Clipboard);
+    end if;
+
+    RefreshFromSystem(Data, false);
+  elsif (Status = 0) or (Status = 1) then
+    if C.Load(Data.Clipboard.Generation) = 0 then
+      Clipboard.Invalidate(Data.Clipboard);
+    end if;
+
+    RefreshFromSystem(Data, false);
+  end if;
+
+  return Ok(C.Load(Data.Clipboard.Generation));
+end function;
+
+// Write UTF-8 TextValue to the Win32 clipboard and update the cached owned selection.
+public function SetText(
+  Data: Storage.View;
+  TextValue: string
+): result of (boolean, Model.WindowError);
+ensures (Outcome: result of (boolean, Model.WindowError)): not (Outcome is Ok(false));
+begin
+  const Units: array of uint16 := Text.EncodeUtf16(TextValue);
+  const Bytes: uint64 := cast (Units.Length() * 2) as uint64;
+  const Mem: uint64 := GlobalAlloc(2, Bytes);
+  if Mem = 0 then
+    return Error(Model.WindowError.Native('GlobalAlloc', cast C.LastError() as int64));
+  end if;
+
+  const Locked: option of cpointer of C.Untyped := GlobalLock(Mem);
+  if Locked is None then
+    const Err: int64 := cast C.LastError() as int64;
+    discard GlobalFree(Mem);
+    return Error(Model.WindowError.Native('GlobalLock', Err));
+  end if;
+
+  const Dest: cpointer of uint16 := C.Assume(Locked.Unwrap());
+  for I: int64 := 0 to Units.Length() - 1 do
+    C.Store(C.Offset(Dest, I), Units[I]);
+  end for;
+
+  discard GlobalUnlock(Mem);
+
+  const Id: uint64 := C.Load(Data.Id);
+  if not TryOpenClipboard(Id) then
+    const Err: int64 := cast C.LastError() as int64;
+    discard GlobalFree(Mem);
+    return Error(Model.WindowError.Native('OpenClipboard', Err));
+  end if;
+
+  if EmptyClipboard() = 0 then
+    const Err: int64 := cast C.LastError() as int64;
+    discard CloseClipboard();
+    discard GlobalFree(Mem);
+    return Error(Model.WindowError.Native('EmptyClipboard', Err));
+  end if;
+
+  if SetClipboardData(13, Mem) = 0 then
+    const Err: int64 := cast C.LastError() as int64;
+    discard CloseClipboard();
+    discard GlobalFree(Mem);
+    return Error(Model.WindowError.Native('SetClipboardData', Err));
+  end if;
+
+  discard CloseClipboard();
+  C.Store(Data.Clipboard.Sequence, GetClipboardSequenceNumber());
+  Clipboard.SetOwned(Data.Clipboard, TextValue);
+  return Ok(true);
+end function;
+
+#endif
+
+end unit;
+

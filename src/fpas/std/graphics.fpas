@@ -4,6 +4,7 @@ unit Std.Graphics;
 
 uses Std.Graphics.Geometry as Geometry;
 uses Std.Graphics.Model as Model;
+uses Std.Graphics.Vulkan as VulkanApi;
 uses Std.Graphics.Vulkan.Canvas as Canvas;
 uses Std.Graphics.Vulkan.Descriptors as Descriptors;
 uses Std.Graphics.Vulkan.Drawing as Drawing;
@@ -170,7 +171,7 @@ end function;
 function Check(View: Renderer): Outcome;
 begin
   const Session: Driver.Context := View.Context.Session;
-  case Host.Access(Session.Window) of
+  case Host.AccessOwner(Session.Window) of
     when Error(const Failure: Window.WindowError):
       return Error(GraphicsError.WindowFailed(Failure));
     when Ok(_):
@@ -205,6 +206,29 @@ ensures (Value: result of (Report, GraphicsError)): not Value.IsOk()
 begin
   discard try Check(View);
   return Drawing.Draw(View.Context, Description);
+end function;
+
+// Return the shared Vulkan UI overlay layer bound to View's device and swapchain pass.
+public function OverlayLayer(View: Renderer): VulkanApi.UiLayer;
+begin
+  return VulkanApi.MakeUiLayer(
+    View.Context.Session,
+    View.Context.Data.UiPipeline,
+    View.Context.Data.UiTextures
+  );
+end function;
+
+// Draw Description and optional UI Overlay on View in a single Vulkan render pass and presentation.
+public function DrawWithOverlay(
+  View: Renderer;
+  Description: Frame;
+  Overlay: option of VulkanApi.UiDrawList
+): result of (Report, GraphicsError);
+ensures (Value: result of (Report, GraphicsError)): not Value.IsOk()
+  or ((Value.Unwrap().Status = Status.Presented) = (Value.Unwrap().View is Some(_)));
+begin
+  discard try Check(View);
+  return Drawing.DrawWithOverlay(View.Context, Description, Overlay);
 end function;
 
 end unit;

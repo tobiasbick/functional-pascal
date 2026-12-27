@@ -99,7 +99,7 @@ if(NOT owner STREQUAL target)
     file(MAKE_DIRECTORY "${state}")
     fpas_save("${state}/managed" "${target}")
 endif()
-fpas_digest(config_key "${repository}" CMakeLists.txt cmake/cui.cmake cmake/build/imports.cmake)
+fpas_digest(config_key "${repository}" CMakeLists.txt cmake/cui.cmake cmake/cui-core.cmake cmake/build/imports.cmake)
 fpas_read("${state}/configured" configured)
 if(NOT EXISTS "${build}/CMakeCache.txt" OR NOT EXISTS "${release}/sdk.cmake" OR
         NOT EXISTS "${build}/CMakeFiles/${CMAKE_VERSION}/CMakeCCompiler.cmake" OR

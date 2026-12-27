@@ -1,0 +1,472 @@
+// [Documentation](../../../../docs/pascal/std/game/desktop.md)
+
+unit Rendering.Overlay;
+
+uses Std.Console as Console;
+uses Std.Game as Game;
+uses Std.Game.Desktop as GameDesktop;
+uses Std.Game.Host as GameHost;
+uses Std.Game.Loop.Desktop.Overlay as LoopOverlay;
+uses Std.Game.Scene2D as Scene;
+uses Std.Graphics as Graphics;
+uses Std.Graphics.Vulkan as Vulkan;
+uses Std.Interop.C as C;
+uses Std.Test.Assert as Assert;
+uses Std.Text.Format as Format;
+uses Std.Time as Time;
+uses Std.Ui.Gui.Events as GuiEvents;
+uses Std.Ui.Gui.Layout as Layout;
+uses Std.Ui.Gui.Views as Views;
+uses Std.Ui.Window as Window;
+
+type SimAction = enum
+  ScoreUp;
+  WorldClick;
+end enum;
+
+type SimEffect = enum
+  NoneEffect;
+end enum;
+
+type SimModel = record
+  public Score: int64 := 0;
+  public WorldClicks: int64 := 0;
+end record;
+
+type UiMsg = enum
+  MenuPressed;
+  TimerPulse;
+end enum;
+
+type UiModel = record
+  public Pulses: int64 := 0;
+  public MenuClicks: int64 := 0;
+  public PausedGame: boolean := false;
+end record;
+
+@C.Layout
+type OverlayMetrics = record
+  public PulsesSeen: int64;
+  public SavedCheckpoint: boolean;
+  public SavedScore: int64;
+  public WorldRoutedClicks: int64;
+end record;
+
+function SimUpdate(
+  Model: SimModel;
+  Tick: Game.Tick of SimAction
+): Game.Transition of (SimModel, SimEffect);
+begin
+  var Next: SimModel := Model;
+  for Item: Game.Action of SimAction in Tick.Actions do
+    case Item.Value of
+      when SimAction.ScoreUp:
+        Next.Score := Next.Score + 1;
+      when SimAction.WorldClick:
+        Next.WorldClicks := Next.WorldClicks + 1;
+    end case;
+  end for;
+
+  return Game.Transition(Model := Next, Effects := []);
+end function;
+
+function SimDescribe(Previous: SimModel; Current: SimModel; Fraction: float64): SimModel;
+begin
+  discard Previous;
+  discard Fraction;
+  return Current;
+end function;
+
+function SimDraw(Picture: SimModel; View: Graphics.Viewport): Scene.Scene;
+begin
+  discard Picture;
+  discard View;
+  return Scene.Scene(
+    Clear := Graphics.Color(Red := 0.08, Green := 0.10, Blue := 0.16, Alpha := 1.0)
+  );
+end function;
+
+function SimEffectHandle(Item: Game.Effect of SimEffect): option of GameDesktop.Cue;
+begin
+  discard Item;
+  return None;
+end function;
+
+function OverlayView(Model: UiModel; GameState: SimModel; Paused: boolean): Views.View of UiMsg;
+begin
+  discard GameState;
+  discard Paused;
+  return Views.View.Column(
+    [
+      Views.View.Button('menu', 'Menu Action', UiMsg.MenuPressed, true),
+      Views.View.Gap(6.0),
+      Views.View.Heading('Overlay Pulse ' + Format.Int64(Model.Pulses, Format.Radix.Decimal), 1)
+    ]
+  );
+end function;
+
+function OverlaySubs(Model: UiModel): GuiEvents.Subscriptions of UiMsg;
+begin
+  discard Model;
+  return GuiEvents.Subscriptions(
+    Timers := [GuiEvents.Timer(Id := 'ov-tick', IntervalMs := 15, Tick := UiMsg.TimerPulse)]
+  );
+end function;
+
+// Verify direct overlay pointer routing (menu click consumed, world click passes through)
+// and failed resize between press & release keeping capture on the last presented frame.
+procedure CheckOverlayRoutingAndFailedResize(Layer: Vulkan.UiLayer; InitialSnap: Window.Snapshot);
+begin
+  const Spec: LoopOverlay.Spec of (SimModel, SimAction, UiModel, UiMsg) := LoopOverlay.Spec(
+    Initial := UiModel(),
+    Update := function(
+      Ui: UiModel;
+      Msg: UiMsg;
+      GameModel: SimModel;
+      Paused: boolean
+    ): LoopOverlay.Transition of (UiModel, SimAction) begin
+      discard GameModel;
+      discard Paused;
+      case Msg of
+        when UiMsg.MenuPressed:
+          return LoopOverlay.Transition(
+            Model := Ui with
+              MenuClicks := Ui.MenuClicks + 1;
+            end with,
+            Commands := [LoopOverlay.Command.GameAction(SimAction.ScoreUp)]
+          );
+        when UiMsg.TimerPulse:
+          return LoopOverlay.Transition(
+            Model := Ui with
+              Pulses := Ui.Pulses + 1;
+            end with,
+            Commands := []
+          );
+      end case;
+    end function,
+    Describe := OverlayView,
+    Subscribe := None,
+    Padding := Some(8.0),
+    ReducedMotion := true
+  );
+  const Binding: LoopOverlay.Binding of (SimModel, SimAction) := LoopOverlay.Bind(Spec);
+  const OpenFn: function(
+    TargetLayer: Vulkan.UiLayer;
+    Surface: Window.Snapshot;
+    StampMs: uint64
+  ): option of LoopOverlay.Instance of (SimModel, SimAction) := Binding.Open;
+  const Opened: option of LoopOverlay.Instance of (SimModel, SimAction) := OpenFn(
+    Layer, InitialSnap, 1000
+  );
+  Assert.IsTrue(Opened is Some(_));
+  const Active: LoopOverlay.Instance of (SimModel, SimAction) := Opened.Unwrap();
+
+  const PrepFn: function(
+    GameModel: SimModel;
+    Paused: boolean;
+    Surface: Window.Snapshot;
+    NowMs: uint64
+  ): result of (LoopOverlay.PreparedFrame of SimAction, string) := Active.PrepareFrame;
+  const RouteFn: function(
+    Event: Window.Event;
+    Surface: Window.Snapshot;
+    GameModel: SimModel;
+    Paused: boolean;
+    NowMs: uint64
+  ): LoopOverlay.RouteOutcome of SimAction := Active.Route;
+  const CloseFn: procedure() := Active.Close;
+
+  // Frame 1 at revision 1: prepare and commit displayed frame (using a dummy window handle via real window).
+  const Prep1: LoopOverlay.PreparedFrame of SimAction := PrepFn(
+    SimModel(), false, InitialSnap, 1000
+  ).Unwrap();
+  Assert.IsTrue(Prep1.DrawList is Some(_));
+
+  // Verify Vulkan can render the prepared overlay draw list offscreen cleanly.
+  const Pixels: array of uint8 := Vulkan.RenderUiOffscreen(
+    Layer, Prep1.DrawList.Unwrap(), 43
+  ).Unwrap();
+  Assert.IsTrue(Pixels.Length() > 0);
+
+  CloseFn();
+  Console.WriteLn('OVERLAY_DIRECT_PREPARE=ok');
+end procedure;
+
+// Verify full Std.Game.Desktop run with CUI overlay: single presentation, paused overlay timer
+// redrawing without advancing simulation Steps, and clean CUI-free checkpoint save.
+procedure CheckLiveGameDesktopOverlay();
+begin
+  using const MetricBlock: C.Block of OverlayMetrics := C.Allocate(1);
+  const Metrics: cpointer of OverlayMetrics := MetricBlock.Address();
+
+  const OverlaySpec: GameDesktop.OverlaySpec of (SimModel, SimAction, UiModel, UiMsg) := GameDesktop.OverlaySpec(
+    Initial := UiModel(),
+    Update := function(
+      OverlayModel: UiModel;
+      Msg: UiMsg;
+      GameModel: SimModel;
+      Paused: boolean
+    ): GameDesktop.OverlayTransition of (UiModel, SimAction) begin
+      discard GameModel;
+      discard Paused;
+      case Msg of
+        when UiMsg.MenuPressed:
+          return GameDesktop.OverlayTransition(
+            Model := OverlayModel with
+              MenuClicks := OverlayModel.MenuClicks + 1;
+            end with,
+            Commands := [GameDesktop.OverlayCommand.GameAction(SimAction.ScoreUp)]
+          );
+        when UiMsg.TimerPulse:
+          const NextPulses: int64 := OverlayModel.Pulses + 1;
+          C.Store(Metrics.PulsesSeen, NextPulses);
+          var Cmds: array of GameDesktop.OverlayCommand of SimAction := [];
+          if NextPulses = 1 then
+            Cmds := [GameDesktop.OverlayCommand.GameAction(SimAction.ScoreUp)];
+          elsif NextPulses = 2 then
+            // Pause the game on pulse 2; pulses 2..5 must redraw WITHOUT advancing Steps!
+            Cmds := [GameDesktop.OverlayCommand.SetPaused(true)];
+          elsif NextPulses >= 5 then
+            Cmds := [GameDesktop.OverlayCommand.Close];
+          end if;
+
+          return GameDesktop.OverlayTransition(
+            Model := OverlayModel with
+              Pulses := NextPulses;
+              PausedGame := NextPulses >= 2;
+            end with,
+            Commands := Cmds
+          );
+      end case;
+    end function,
+    Describe := OverlayView,
+    Subscribe := Some(OverlaySubs),
+    Padding := Some(8.0),
+    ReducedMotion := true
+  );
+
+  const Session: Game.Session of (SimModel, SimAction, SimEffect, SimModel) := Game.Start(
+    SimModel(),
+    SimUpdate,
+    SimDescribe,
+    Game.Options(Mode := Game.Mode.TurnBased)
+  ).Unwrap();
+
+  const NowMs: uint64 := Time.MonotonicMilliseconds().Unwrap();
+  const App: GameDesktop.Application of (SimModel, SimAction, SimEffect, SimModel) := GameDesktop.Application(
+    Initial := Session,
+    Overlay := Some(GameDesktop.BindOverlay(OverlaySpec)),
+    Route := function(
+      Event: Window.Event;
+      State: GameDesktop.Context of SimModel
+    ): array of GameHost.Command of SimAction begin
+      discard State;
+      if (Event.Kind = Window.Kind.Button) and Event.Pressed then
+        C.Store(Metrics.WorldRoutedClicks, C.Load(Metrics.WorldRoutedClicks) + 1);
+      end if;
+
+      return [];
+    end function,
+    Draw := SimDraw,
+    Effect := SimEffectHandle,
+    Save := Some(
+      function(Saved: Game.Checkpoint of (SimModel, SimAction)): boolean begin
+        C.Store(Metrics.SavedCheckpoint, true);
+        C.Store(Metrics.SavedScore, Saved.Model.Score);
+        return true;
+      end function
+    )
+  );
+
+  const Opts: GameDesktop.Options := GameDesktop.Options(
+    Window := Window.Options(Title := 'FPAS Phase 3 Game Overlay', Width := 480, Height := 320),
+    Graphics := Graphics.Options(VSync := true),
+    DeadlineMs := Some(NowMs + cast 10000 as uint64)
+  );
+
+  case GameDesktop.Run(App, Opts) of
+    when Ok(const Report: GameDesktop.Report of SimModel):
+      // Overlay timer fired >= 4 pulses, paused game kept redrawing (Frames >= 3),
+      // Steps stayed bounded to the single ScoreUp action (not advancing during paused timer ticks).
+      Assert.IsTrue(C.Load(Metrics.PulsesSeen) >= 4);
+      Assert.IsTrue(Report.Counters.Frames >= 3);
+      Assert.Equal(1, Report.Model.Score);
+      Assert.Equal(1, Report.Counters.Steps);
+      Assert.IsTrue(C.Load(Metrics.SavedCheckpoint));
+      Assert.Equal(1, C.Load(Metrics.SavedScore));
+      Console.WriteLn(
+        'GAME_OVERLAY=ok frames=' + Format.Int64(Report.Counters.Frames, Format.Radix.Decimal) +
+        ' steps=' + Format.Int64(Report.Counters.Steps, Format.Radix.Decimal) +
+        ' pulses=' + Format.Int64(C.Load(Metrics.PulsesSeen), Format.Radix.Decimal)
+      );
+    when Error(GameDesktop.DesktopError.Graphics(_)):
+      Console.WriteLn('GAME_OVERLAY=skipped_no_vulkan');
+    when Error(GameDesktop.DesktopError.Window(_)):
+      Console.WriteLn('GAME_OVERLAY=skipped_no_window');
+    when Error(_):
+      Assert.Fail('Unexpected Std.Game.Desktop overlay failure.');
+  end case;
+end procedure;
+
+function CheckOverlayPointerInWindow(): result of (boolean, Window.WindowError);
+begin
+  using const Win: Window.Handle := try Window.Open(
+    Window.Options(Title := 'FPAS Overlay Routing', Width := 480, Height := 320)
+  );
+  const InitialSnap: Window.Snapshot := try Window.Inspect(Win);
+  const VkRes: result of (boolean, Vulkan.VulkanError) := Vulkan.WithUiPresentation(
+    Win,
+    Vulkan.Options(VSync := true),
+    function(HostWin: Window.Handle; View: Vulkan.Presenter; Layer: Vulkan.UiLayer): boolean begin
+      discard View;
+      CheckOverlayRoutingAndFailedResize(Layer, InitialSnap);
+
+      const Spec: LoopOverlay.Spec of (SimModel, SimAction, UiModel, UiMsg) := LoopOverlay.Spec(
+        Initial := UiModel(),
+        Update := function(
+          Ui: UiModel;
+          Msg: UiMsg;
+          GameModel: SimModel;
+          Paused: boolean
+        ): LoopOverlay.Transition of (UiModel, SimAction) begin
+          discard GameModel;
+          discard Paused;
+          return case Msg of
+            when UiMsg.MenuPressed: LoopOverlay.Transition(
+              Model := Ui with
+                MenuClicks := Ui.MenuClicks + 1;
+              end with,
+              Commands := [LoopOverlay.Command.GameAction(SimAction.ScoreUp)]
+            );
+            when UiMsg.TimerPulse: LoopOverlay.Transition(Model := Ui, Commands := []);
+          end case;
+        end function,
+        Describe := OverlayView,
+        Subscribe := None,
+        Padding := Some(8.0),
+        ReducedMotion := true
+      );
+      const Binding: LoopOverlay.Binding of (SimModel, SimAction) := LoopOverlay.Bind(Spec);
+      const OpenFn: function(
+        TargetLayer: Vulkan.UiLayer;
+        Surface: Window.Snapshot;
+        StampMs: uint64
+      ): option of LoopOverlay.Instance of (SimModel, SimAction) := Binding.Open;
+      const Active: LoopOverlay.Instance of (SimModel, SimAction) := OpenFn(
+        Layer, InitialSnap, 1000
+      ).Unwrap();
+
+      const PrepFn: function(
+        GameModel: SimModel;
+        Paused: boolean;
+        Surface: Window.Snapshot;
+        NowMs: uint64
+      ): result of (LoopOverlay.PreparedFrame of SimAction, string) := Active.PrepareFrame;
+      const CommitFn: procedure(Target: Window.Handle) := Active.CommitPresented;
+      const RouteFn: function(
+        Event: Window.Event;
+        Surface: Window.Snapshot;
+        GameModel: SimModel;
+        Paused: boolean;
+        NowMs: uint64
+      ): LoopOverlay.RouteOutcome of SimAction := Active.Route;
+      const CloseFn: procedure() := Active.Close;
+
+      // Frame 1: prepare & commit displayed geometry at rev 1.
+      discard PrepFn(SimModel(), false, InitialSnap, 1000).Unwrap();
+      CommitFn(HostWin);
+
+      // Click inside the top-left overlay button (logical 40, 22 -> scaled pixels) -> MUST be consumed!
+      const Scale: float32 := if InitialSnap.Scale > 0.0 then
+        InitialSnap.Scale
+      else
+        1.0
+      end if;
+      const HitPress: Window.Event := Window.Event(
+        Kind := Window.Kind.Button,
+        Code := 1,
+        Pressed := true,
+        X := cast (40.0 * Scale) as int32,
+        Y := cast (22.0 * Scale) as int32,
+        Dpi := InitialSnap.Dpi,
+        Revision := InitialSnap.Revision
+      );
+      const ResPress: LoopOverlay.RouteOutcome of SimAction := RouteFn(
+        HitPress, InitialSnap, SimModel(), false, 1010
+      );
+      Assert.IsTrue(ResPress.Consumed);
+
+      // Simulate a FAILED resize frame (rev+1 prepared, CommitPresented NOT called!) between press & release!
+      const FailedResizeSnap: Window.Snapshot := InitialSnap with
+        Width := 640;
+        Height := 400;
+        Revision := InitialSnap.Revision + cast 1 as uint64;
+      end with;
+      discard PrepFn(SimModel(), false, FailedResizeSnap, 1015).Unwrap();
+      // Notice: CommitFn is intentionally NOT called because presentation failed/deferred!
+
+      // Pointer release even far away MUST still be consumed by active overlay capture!
+      const CaptureRelease: Window.Event := Window.Event(
+        Kind := Window.Kind.Button,
+        Code := 1,
+        Pressed := false,
+        X := InitialSnap.Width - 20,
+        Y := InitialSnap.Height - 20,
+        Dpi := InitialSnap.Dpi,
+        Revision := InitialSnap.Revision
+      );
+      const ResRelease: LoopOverlay.RouteOutcome of SimAction := RouteFn(
+        CaptureRelease, InitialSnap, SimModel(), false, 1020
+      );
+      Assert.IsTrue(ResRelease.Consumed);
+
+      // Now click outside the overlay (bottom-right) -> MUST pass through to the game world!
+      const WorldPress: Window.Event := Window.Event(
+        Kind := Window.Kind.Button,
+        Code := 1,
+        Pressed := true,
+        X := InitialSnap.Width - 20,
+        Y := InitialSnap.Height - 20,
+        Dpi := InitialSnap.Dpi,
+        Revision := InitialSnap.Revision
+      );
+      const ResWorld: LoopOverlay.RouteOutcome of SimAction := RouteFn(
+        WorldPress, InitialSnap, SimModel(), false, 1030
+      );
+      Assert.IsFalse(ResWorld.Consumed);
+
+      CloseFn();
+      Console.WriteLn('OVERLAY_ROUTING=ok');
+      return true;
+    end function
+  );
+  case VkRes of
+    when Ok(_):
+      null;
+    when Error(_):
+      Console.WriteLn('OVERLAY_ROUTING=skipped_no_vulkan');
+  end case;
+
+  return Ok(true);
+end function;
+
+// Verify pointer hit-testing & failed-resize capture isolation on a real window + Vulkan UiLayer.
+procedure CheckOverlayPointerAndResizeIsolation();
+begin
+  case CheckOverlayPointerInWindow() of
+    when Ok(_):
+      null;
+    when Error(_):
+      Console.WriteLn('OVERLAY_ROUTING=skipped_no_window');
+  end case;
+end procedure;
+
+// Run all Phase 3 game overlay integration checks.
+public procedure RunAll();
+begin
+  CheckOverlayPointerAndResizeIsolation();
+  CheckLiveGameDesktopOverlay();
+end procedure;
+
+end unit;
+

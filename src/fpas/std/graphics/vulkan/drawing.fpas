@@ -14,6 +14,9 @@ uses Std.Graphics.Vulkan.Model as Model;
 uses Std.Graphics.Vulkan.Pipeline as Pipeline;
 uses Std.Graphics.Vulkan.Quads as Quads;
 uses Std.Graphics.Vulkan.Textures as Textures;
+uses Std.Graphics.Vulkan.Ui.Model as UiModel;
+uses Std.Graphics.Vulkan.Ui.Pipeline as UiPipeline;
+uses Std.Graphics.Vulkan.Ui.Textures as UiTextures;
 uses Std.Interop.C as C;
 
 function Transform(Context: Canvas.Context; Eye: Geometry.Camera): option of Geometry.Viewport;
@@ -35,7 +38,8 @@ end function;
 function Record(
   Context: Canvas.Context;
   Slot: cpointer of Driver.Image;
-  Frame: Graphics.Frame
+  Frame: Graphics.Frame;
+  Overlay: option of UiModel.DrawList
 ): result of (boolean, Model.VulkanError);
 begin
   const Data: Driver.View := Context.Session.Data;
@@ -49,6 +53,7 @@ begin
   end if;
 
   Textures.Collect(Context, false);
+  UiTextures.Collect(Data, Context.Data.UiTextures, false);
   discard try Pipeline.Prepare(Context, C.Load(Data.Pass), C.Load(Data.Format));
   discard try Mesh.Prepare(
     Context,
@@ -56,21 +61,52 @@ begin
     C.Load(Data.Format),
     Frame.Triangles.Length()
   );
+  var UiIndexOffset: int64 := 0;
+  case Overlay of
+    when Some(const UiList: UiModel.DrawList):
+      UiIndexOffset := try UiPipeline.Prepare(
+        Context.Session,
+        Context.Data.UiPipeline,
+        Context.Data.UiTextures,
+        C.Load(Data.Pass),
+        C.Load(Data.Format),
+        UiList
+      );
+    when None:
+      null;
+  end case;
+  const SavedUiOffset: int64 := UiIndexOffset;
   C.Store(Context.Data.Recorded, true);
   return Commands.RecordPass(
     Data, Slot, Quads.Background(Frame.Clear),
     function(Target: Driver.View): result of (boolean, Model.VulkanError) begin
       discard try Mesh.Paint(Context, Fit.Unwrap(), Frame.Triangles);
-      return Quads.Paint(Context, Fit.Unwrap(), Frame.Quads, Frame.WindTime);
+      discard try Quads.Paint(Context, Fit.Unwrap(), Frame.Quads, Frame.WindTime);
+      case Overlay of
+        when Some(const UiList: UiModel.DrawList):
+          return UiPipeline.Paint(
+            Context.Session,
+            Context.Data.UiPipeline,
+            Context.Data.UiTextures,
+            UiList,
+            SavedUiOffset,
+            cast C.Load(Target.Width) as int32,
+            cast C.Load(Target.Height) as int32,
+            C.Load(Target.Format)
+          );
+        when None:
+          return Ok(true);
+      end case;
     end function
   );
 end function;
 
-// Validate Frame for Context and submit through the same acquisition, retirement
-// and presentation path as a Vulkan clear. Publish a transform only after presentation.
-public function Draw(
+// Validate Frame and optional Overlay for Context and submit in one render pass and presentation.
+// Publish a transform only after presentation.
+public function DrawWithOverlay(
   Context: Canvas.Context;
-  Frame: Graphics.Frame
+  Frame: Graphics.Frame;
+  Overlay: option of UiModel.DrawList
 ): result of (Graphics.Report, Graphics.GraphicsError);
 begin
   discard try Mesh.Validate(Context, Frame.Triangles);
@@ -85,7 +121,7 @@ begin
       Target: Driver.View;
       Image: cpointer of Driver.Image
     ): result of (boolean, Model.VulkanError) begin
-      return Record(Context, Image, Frame);
+      return Record(Context, Image, Frame, Overlay);
     end function
   );
   case Outcome of
@@ -112,6 +148,16 @@ begin
 
       return Ok(Report);
   end case;
+end function;
+
+// Validate Frame for Context and submit through the same acquisition, retirement
+// and presentation path as a Vulkan clear. Publish a transform only after presentation.
+public function Draw(
+  Context: Canvas.Context;
+  Frame: Graphics.Frame
+): result of (Graphics.Report, Graphics.GraphicsError);
+begin
+  return DrawWithOverlay(Context, Frame, None);
 end function;
 
 end unit;

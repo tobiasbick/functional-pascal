@@ -1,0 +1,339 @@
+// [Documentation](../../../../../../docs/pascal/std/ui/gui/host.md)
+
+unit Std.Ui.Gui.Host.Desktop;
+
+uses Std.Execution.Threads as Threads;
+uses Std.Graphics.Vulkan as Vulkan;
+uses Std.Ui.Gui.Events as Events;
+uses Std.Ui.Gui.Host.Editors as Editors;
+uses Std.Ui.Gui.Host.Session as Session;
+uses Std.Ui.Gui.Host.Software as HostSoftware;
+uses Std.Ui.Gui.Host.Vulkan as HostVulkan;
+uses Std.Ui.Gui.Views as Views;
+uses Std.Ui.Mvu as Mvu;
+uses Std.Ui.Window as Window;
+
+// Requested desktop rendering backend policy for an FPAS-owned GUI window.
+public type RendererChoice = enum
+  // Prefer hardware Vulkan, falling back to CUI software on the same window when unavailable or CPU-only.
+  Automatic;
+  // Require Vulkan presentation; fail with RendererUnavailable instead of falling back to software.
+  Vulkan;
+  // Require CUI software rendering without loading Vulkan.
+  Software;
+end enum;
+
+// Concrete renderer selected for the active desktop window.
+public type ActiveRenderer = enum
+  // Native FPAS Vulkan UI pipeline.
+  Vulkan;
+  // CUI CPU software rasterizer blitted through Std.Ui.Window.
+  Software;
+end enum;
+
+// Confirmed desktop renderer selection details captured after claiming presentation on the window.
+public type SelectionInfo = record
+  // Concrete renderer chosen for the session.
+  public Active: ActiveRenderer := ActiveRenderer.Software;
+  // Native window protocol chosen by Std.Ui.Window.
+  public Desktop: Window.Backend := Window.Backend.Automatic;
+  // Vulkan physical device name when Active is Vulkan, or 'cui-software'.
+  public AdapterName: string := 'cui-software';
+  // True when Active is Vulkan on a non-CPU physical device.
+  public HardwareVulkan: boolean := false;
+  // Stable window identity from Std.Ui.Window.Snapshot, preserved across fallback.
+  public WindowId: uint64 := 0;
+  // Reason Automatic fell back to Software, or None when no fallback occurred.
+  public FallbackReason: option of string := None;
+end record;
+
+// Test hooks that simulate unavailable or CPU-only Vulkan without modifying system drivers.
+public type TestOverrides = record
+  // Simulate a missing Vulkan loader library.
+  public ForceMissingVulkan: boolean := false;
+  // Simulate Vulkan selecting a CPU software adapter (VK_PHYSICAL_DEVICE_TYPE_CPU).
+  public ForceCpuVulkan: boolean := false;
+end record;
+
+// Errors separating native window failures from renderer availability and session failures.
+public type RunError = error
+  // Native window opening, inspection, or event loop failed.
+  WindowFailed(Cause: Window.WindowError) = 'Native window operation failed';
+  // Requested renderer could not be initialized on the open window.
+  RendererUnavailable(
+    Requested: RendererChoice;
+    Reason: string
+  ) = 'Requested GUI renderer is unavailable';
+  // The GUI host session terminated with Cause.
+  SessionFailed(Cause: Session.SessionError) = 'GUI host session failed';
+end error;
+
+// Configuration for running an FPAS-owned desktop GUI session with automatic or explicit rendering.
+public type DesktopConfig = record
+  // Window, subscription, worker, and layout configuration.
+  public Session: Session.Config := Session.Config();
+  // Renderer selection policy.
+  public Renderer: RendererChoice := RendererChoice.Automatic;
+  // Vertical synchronization policy for Vulkan presentation.
+  public VSync: boolean := true;
+  // Optional test overrides for deterministic fallback coverage.
+  public Overrides: TestOverrides := TestOverrides();
+  // Optional callback invoked once presentation is claimed on the open window.
+  public OnSelected: option of procedure(Info: SelectionInfo) := None;
+end record;
+
+function OpenSoftware of T(
+  Win: Window.Handle;
+  Snap: Window.Snapshot;
+  Requested: RendererChoice;
+  SoftwareThreads: option of int32;
+  FallbackReason: option of string;
+  Body: function(Present: Session.Presenter; Info: SelectionInfo): T
+): result of (T, RunError);
+begin
+  const Info: SelectionInfo := SelectionInfo(
+    Active := ActiveRenderer.Software,
+    Desktop := Snap.Desktop,
+    AdapterName := 'cui-software',
+    HardwareVulkan := false,
+    WindowId := Snap.WindowId,
+    FallbackReason := FallbackReason
+  );
+  const Res: result of (T, HostSoftware.SoftwareError) := HostSoftware.WithPresenter(
+    Win,
+    SoftwareThreads,
+    function(Present: Session.Presenter): T begin
+      return Body(Present, Info);
+    end function
+  );
+  return case Res of
+    when Ok(const Value: T): Ok(Value);
+    when Error(HostSoftware.SoftwareError.WindowFailed(const Cause: Window.WindowError)): Error(
+      RunError.WindowFailed(Cause)
+    );
+    when Error(HostSoftware.SoftwareError.RasterizerUnavailable): Error(
+      RunError.RendererUnavailable(Requested, 'CUI software rasterizer could not be created')
+    );
+  end case;
+end function;
+
+function VulkanFailureReason(Cause: HostVulkan.VulkanGuiError): string;
+begin
+  return case Cause of
+    when HostVulkan.VulkanGuiError.SoftwareAdapter(const Name: string): 'CPU Vulkan adapter: ' +
+      Name;
+    when HostVulkan.VulkanGuiError.Unavailable(Vulkan.VulkanError.MissingLoader): 'Vulkan loader unavailable';
+    when HostVulkan.VulkanGuiError.Unavailable(Vulkan.VulkanError.NoDevice(const Detail: string)): 'No compatible Vulkan device: ' +
+      Detail;
+    when HostVulkan.VulkanGuiError.Unavailable(_): 'Vulkan presentation setup failed';
+    when HostVulkan.VulkanGuiError.WindowFailed(_): 'Native window inspection failed';
+  end case;
+end function;
+
+// Select a desktop renderer on an already-open Win according to Choice and run Body.
+// Automatic tries hardware Vulkan first and falls back to Software on the same Win.
+// Explicit Vulkan and Software requests fail strictly without silent fallback.
+public function SelectOnWindow of T(
+  Win: Window.Handle;
+  Choice: RendererChoice;
+  VSync: boolean;
+  SoftwareThreads: option of int32;
+  Overrides: TestOverrides;
+  Body: function(Present: Session.Presenter; Info: SelectionInfo): T
+): result of (T, RunError);
+begin
+  const SnapRes: result of (Window.Snapshot, Window.WindowError) := Window.Inspect(Win);
+  case SnapRes of
+    when Error(const Cause: Window.WindowError):
+      return Error(RunError.WindowFailed(Cause));
+    when Ok(_):
+      null;
+  end case;
+
+  const Snap: Window.Snapshot := SnapRes.Unwrap();
+  case Choice of
+    when RendererChoice.Software:
+      return OpenSoftware(Win, Snap, Choice, SoftwareThreads, None, Body);
+    when RendererChoice.Vulkan:
+      if Overrides.ForceMissingVulkan then
+        return Error(RunError.RendererUnavailable(Choice, 'Vulkan loader unavailable'));
+      end if;
+
+      const VkRes: result of (T, HostVulkan.VulkanGuiError) := HostVulkan.WithPresenter(
+        Win,
+        Vulkan.Options(VSync := VSync),
+        false,
+        function(Present: Session.Presenter; Details: Vulkan.Info): T begin
+          const Info: SelectionInfo := SelectionInfo(
+            Active := ActiveRenderer.Vulkan,
+            Desktop := Snap.Desktop,
+            AdapterName := Details.Name,
+            HardwareVulkan := (Details.DeviceType <> 4) and not Overrides.ForceCpuVulkan,
+            WindowId := Snap.WindowId,
+            FallbackReason := None
+          );
+          return Body(Present, Info);
+        end function
+      );
+      return case VkRes of
+        when Ok(const Value: T): Ok(Value);
+        when Error(HostVulkan.VulkanGuiError.WindowFailed(const Cause: Window.WindowError)): Error(
+          RunError.WindowFailed(Cause)
+        );
+        when Error(const Cause: HostVulkan.VulkanGuiError): Error(
+          RunError.RendererUnavailable(Choice, VulkanFailureReason(Cause))
+        );
+      end case;
+    when RendererChoice.Automatic:
+      var Fallback: string := 'Vulkan unavailable';
+      if Overrides.ForceMissingVulkan then
+        Fallback := 'Vulkan loader unavailable';
+      elsif Overrides.ForceCpuVulkan then
+        Fallback := 'CPU Vulkan adapter rejected in Automatic mode';
+      else
+        const AutoVk: result of (T, HostVulkan.VulkanGuiError) := HostVulkan.WithPresenter(
+          Win,
+          Vulkan.Options(VSync := VSync),
+          true,
+          function(Present: Session.Presenter; Details: Vulkan.Info): T begin
+            const Info: SelectionInfo := SelectionInfo(
+              Active := ActiveRenderer.Vulkan,
+              Desktop := Snap.Desktop,
+              AdapterName := Details.Name,
+              HardwareVulkan := true,
+              WindowId := Snap.WindowId,
+              FallbackReason := None
+            );
+            return Body(Present, Info);
+          end function
+        );
+        case AutoVk of
+          when Ok(const Value: T):
+            return Ok(Value);
+          when Error(HostVulkan.VulkanGuiError.WindowFailed(const Cause: Window.WindowError)):
+            return Error(RunError.WindowFailed(Cause));
+          when Error(const Cause: HostVulkan.VulkanGuiError):
+            Fallback := VulkanFailureReason(Cause);
+        end case;
+      end if;
+
+      return OpenSoftware(Win, Snap, Choice, SoftwareThreads, Some(Fallback), Body);
+  end case;
+end function;
+
+// Open one native window, select the desktop renderer per Settings, and drive the GUI session.
+// Returns confirmed SelectionInfo on clean exit or separates WindowFailed vs RendererUnavailable.
+public function RunWithSubscriptions of (TModel, TMsg, THost)(
+  Initial: TModel;
+  Update: escaping function(Model: TModel; Message: TMsg): Mvu.Transition of (TModel, TMsg, THost);
+  Describe: escaping function(Model: TModel): Views.View of TMsg;
+  Notify: escaping procedure(Model: TModel; Request: Mvu.HostRequest of THost);
+  Subscribe: escaping function(Model: TModel): Events.Subscriptions of TMsg;
+  Settings: DesktopConfig
+): result of (SelectionInfo, RunError);
+requires (Settings.Session.Width > 0) and (Settings.Session.Height > 0)
+  and (Settings.Session.Scale > 0.0) and (Settings.Session.Capacity > 0)
+  and (Settings.Session.Workers > 0);
+  function InScope(Within: Threads.Scope): result of (SelectionInfo, RunError);
+    function OpenAndRun(): result of (result of (SelectionInfo, RunError), Window.WindowError);
+    begin
+      const WinOpts: Window.Options := Window.Options(
+        Title := Settings.Session.Title,
+        Width := Settings.Session.Width,
+        Height := Settings.Session.Height,
+        Desktop := Settings.Session.Desktop,
+        MinWidth := Settings.Session.MinWidth,
+        MinHeight := Settings.Session.MinHeight,
+        Fullscreen := Settings.Session.Fullscreen,
+        CustomTitleBar := Settings.Session.CustomTitleBar
+      );
+      using const Win: Window.Handle := try Window.Open(WinOpts);
+      case Settings.Session.OnNativeDisplay of
+        when Some(const InspectDisplay: procedure(Display: Window.NativeDisplay)):
+          InspectDisplay(try Window.NativeHandle(Win));
+        when None:
+          null;
+      end case;
+
+      const Selected: result of (result of (SelectionInfo, RunError), RunError) := SelectOnWindow(
+        Win,
+        Settings.Renderer,
+        Settings.VSync,
+        Settings.Session.SoftwareThreads,
+        Settings.Overrides,
+        function(
+          Present: Session.Presenter;
+          Info: SelectionInfo
+        ): result of (SelectionInfo, RunError) begin
+          case Settings.OnSelected of
+            when Some(const Observe: procedure(Details: SelectionInfo)):
+              Observe(Info);
+            when None:
+              null;
+          end case;
+
+          return case Session.DriveOpenWindow(
+            Within,
+            Win,
+            Initial,
+            Update,
+            Describe,
+            Notify,
+            Subscribe,
+            Settings.Session,
+            Present
+          ) of
+            when Ok(_): Ok(Info);
+            when Error(Session.SessionError.WindowFailed(const Cause: Window.WindowError)): Error(
+              RunError.WindowFailed(Cause)
+            );
+            when Error(const Cause: Session.SessionError): Error(RunError.SessionFailed(Cause));
+          end case;
+        end function
+      );
+      return Ok(
+        case Selected of
+          when Ok(const Inner: result of (SelectionInfo, RunError)): Inner;
+          when Error(const Cause: RunError): Error(Cause);
+        end case
+      );
+    end function;
+
+  begin
+    return case OpenAndRun() of
+      when Ok(const Outcome: result of (SelectionInfo, RunError)): Outcome;
+      when Error(const Cause: Window.WindowError): Error(RunError.WindowFailed(Cause));
+    end case;
+  end function;
+
+begin
+  if not Editors.ValidText(Settings.Session.Title) then
+    return Error(RunError.SessionFailed(Session.SessionError.InvalidTitle));
+  end if;
+
+  return Threads.Run(InScope, Settings.Session.Workers);
+end function;
+
+// Open one native window, select the desktop renderer per Settings, and drive a GUI session without subscriptions.
+public function Run of (TModel, TMsg, THost)(
+  Initial: TModel;
+  Update: escaping function(Model: TModel; Message: TMsg): Mvu.Transition of (TModel, TMsg, THost);
+  Describe: escaping function(Model: TModel): Views.View of TMsg;
+  Notify: escaping procedure(Model: TModel; Request: Mvu.HostRequest of THost);
+  Settings: DesktopConfig
+): result of (SelectionInfo, RunError);
+requires (Settings.Session.Width > 0) and (Settings.Session.Height > 0)
+  and (Settings.Session.Scale > 0.0) and (Settings.Session.Capacity > 0)
+  and (Settings.Session.Workers > 0);
+  function EmptySources(Committed: TModel): Events.Subscriptions of TMsg;
+  begin
+    discard Committed;
+    return Events.Subscriptions();
+  end function;
+
+begin
+  return RunWithSubscriptions(Initial, Update, Describe, Notify, EmptySources, Settings);
+end function;
+
+end unit;
+

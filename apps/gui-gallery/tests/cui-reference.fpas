@@ -13,8 +13,6 @@ library Cui 'cui';
 
 type Context = cpointer of C.Untyped;
 
-type Frame = cpointer of procedure(Ui: Context; User: option of cpointer of C.Untyped);
-
 @C.Layout
 type Size = record
   public Kind: int32 := 0;
@@ -69,36 +67,6 @@ type Box = record
   public TextDirection: int32 := 0;
 end record;
 
-@C.Layout
-type AppDescription = record
-  public Title: cpointer of C.Char;
-  public Width: int32;
-  public Height: int32;
-  public MinWidth: int32 := 0;
-  public MinHeight: int32 := 0;
-  public FixedSize: boolean := false;
-  public Continuous: boolean := false;
-  public NoVsync: boolean := false;
-  public Hidden: boolean := false;
-  public Renderer: int32 := 0;
-  public Theme: int32 := 0;
-  public Accent: int32 := 0;
-  public FollowSystemTheme: boolean := false;
-  public AppId: option of cpointer of C.Char := None;
-  public Placement: option of cpointer of C.Untyped := None;
-  public CustomTitleBar: boolean := false;
-  // Load a system font for Chinese, Japanese and Korean text at startup.
-  public LoadSystemCjk: boolean := false;
-  // Open fullscreen and retain the normal bounds for Restore.
-  public Fullscreen: boolean := false;
-end record;
-
-function RunNative(
-  Description: cpointer of AppDescription;
-  Draw: Frame;
-  User: option of cpointer of C.Untyped
-): int32 external Cui name 'cui_app_run';
-
 function BeginBox(Ui: Context; Options: cpointer of Box): uint32 external Cui name 'cui_box_begin';
 
 procedure EndBox(Ui: Context) external Cui name 'cui_box_end';
@@ -107,12 +75,15 @@ procedure Label(Ui: Context; Text: string) external Cui name 'cui_label';
 
 procedure Separator(Ui: Context) external Cui name 'cui_separator';
 
-procedure DrawEmpty(Ui: Context; User: option of cpointer of C.Untyped);
+procedure DrawEmpty(Ui: Context; User: cpointer of C.Untyped);
 begin
+  discard Ui;
+  discard User;
 end procedure;
 
-procedure DrawLayout(Ui: Context; User: option of cpointer of C.Untyped);
+procedure DrawLayout(Ui: Context; User: cpointer of C.Untyped);
 begin
+  discard User;
   // CUI_FILL, CUI_PX(72), and CUI_COLOR_SURFACE from cui.h.
   const Fill: Size := Size(Kind := 1, Value := 1.0);
   const TileHeight: Size := Size(Kind := 2, Value := 72.0);
@@ -142,23 +113,25 @@ begin
   EndBox(Ui);
 end procedure;
 
-// Run the selected reference through CUI's application loop.
+// Run the selected reference through Std.Ui.Window and the standalone CUI software renderer.
 procedure Run(Empty: boolean; Width: int32);
 requires Width >= 360;
-ensures true;
 begin
-  using const Title: C.Block of C.Char := C.TextBlock('GUI Gallery');
-  using const Description: C.Block of AppDescription := C.Allocate(1);
-  Description.Store(0, AppDescription(Title := Title.Address(), Width := Width, Height := 320));
-  const Draw: Frame := if Empty then
-    C.Callback(DrawEmpty)
-  else
-    C.Callback(DrawLayout)
-  end if;
-
-  if RunNative(Description.Address(), Draw, None) <> 0 then
-    panic('Could not open the CUI reference window');
-  end if;
+  using const Dummy: C.Block of uint8 := C.Allocate(1);
+  Navigation.RunWindow(
+    'GUI Gallery',
+    Width,
+    320,
+    0,
+    0,
+    false,
+    if Empty then
+      DrawEmpty
+    else
+      DrawLayout
+    end if,
+    C.Erase(Dummy.Address())
+  );
 end procedure;
 
 begin

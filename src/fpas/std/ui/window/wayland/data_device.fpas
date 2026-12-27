@@ -1,0 +1,1042 @@
+// [Documentation](../../../../../../docs/pascal/std/ui/window/wayland.md)
+
+unit Std.Ui.Window.Wayland.Data_Device;
+
+#if target.os = 'linux'
+uses Std.Collections.ArrayList as ArrayList;
+uses Std.Interop.C as C;
+uses Std.Text.Utf8 as Utf8;
+uses Std.Time as Time;
+uses Std.Ui.Window.Clipboard as Clipboard;
+uses Std.Ui.Window.Events as Events;
+uses Std.Ui.Window.Linux.Signals as Signals;
+uses Std.Ui.Window.Model as Model;
+uses Std.Ui.Window.Storage as Storage;
+uses Std.Ui.Window.Wayland.Client as Client;
+uses Std.Ui.Window.Wayland.Layout as Layout;
+uses Std.Ui.Window.Wayland.Protocol as Protocol;
+
+library System
+  linux 'libc.so.6';
+end library;
+
+library Native
+  linux 'libwayland-client.so.0';
+end library;
+
+const MaxDndBytes: int64 := 1048576;
+const DndTimeoutMs: uint64 := 2000;
+
+@C.Layout
+type PollFd = record
+  public Fd: int32;
+  public Events: int16;
+  public Returned: int16;
+end record;
+
+@C.SaveError
+function Pipe2(Fds: cpointer of int32; Flags: int32): int32 external System name 'pipe2';
+
+@C.SaveError
+function ReadBytes(
+  Fd: int32;
+  Buffer: cpointer of uint8;
+  Count: uint64
+): int64 external System name 'read';
+
+@C.SaveError
+function WriteBytes(
+  Fd: int32;
+  Buffer: cpointer of uint8;
+  Count: uint64
+): int64 external System name 'write';
+
+@C.SaveError
+function PollOne(
+  Item: cpointer of PollFd;
+  Count: uint64;
+  Timeout: int32
+): int32 external System name 'poll';
+
+function SetSignal(SigNum: int32; Handler: uint64): uint64 external System name 'signal';
+
+function RawAlloc(Bytes: uint64): option of cpointer of uint8 external System name 'malloc';
+
+procedure RawFree(Address: cpointer of uint8) external System name 'free';
+
+function RawCopy(
+  Dest: cpointer of uint8;
+  Source: cpointer of uint8;
+  Bytes: uint64
+): cpointer of uint8 external System name 'memcpy';
+
+@C.SaveError
+function Flush(Display: uint64): int32 external Native name 'wl_display_flush';
+
+function Pixel(Value: int32; Scale: int32): int32;
+begin
+  return cast ((cast Value as int64 * cast Scale as int64) div 256) as int32;
+end function;
+
+function NowMs(): uint64;
+begin
+  case Time.MonotonicMilliseconds() of
+    when Ok(const Stamp: uint64):
+      return Stamp;
+    when Error(_):
+      return 0;
+  end case;
+end function;
+
+procedure CloseClipboardPipe(Data: Storage.View);
+begin
+  const Encoded: int32 := C.Load(Data.Clipboard.ReadFd);
+  if Encoded > 0 then
+    discard Signals.CloseFd(Encoded - 1);
+    C.Store(Data.Clipboard.ReadFd, cast 0 as int32);
+  end if;
+end procedure;
+
+procedure FreeDndBuffer(W: cpointer of Layout.State);
+begin
+  const Ptr: option of cpointer of uint8 := C.Load(W.DndBufPtr);
+  if Ptr is Some(_) then
+    RawFree(Ptr.Unwrap());
+    C.Store(W.DndBufPtr, None);
+  end if;
+
+  C.Store(W.DndBufLen, cast 0 as int64);
+  C.Store(W.DndBufCap, cast 0 as int64);
+end procedure;
+
+procedure CloseDndPipe(W: cpointer of Layout.State);
+begin
+  const Encoded: int32 := C.Load(W.DndReadFd);
+  if Encoded > 0 then
+    discard Signals.CloseFd(Encoded - 1);
+    C.Store(W.DndReadFd, cast 0 as int32);
+  end if;
+
+  C.Store(W.DndDeadline, cast 0 as uint64);
+end procedure;
+
+procedure ClearOfferSlot(W: cpointer of Layout.State; Proxy: uint64);
+begin
+  for I: int64 := 0 to 15 do
+    const Slot: cpointer of Layout.OfferInfo := C.Element(W.Offers, I);
+    if C.Load(Slot.Proxy) = Proxy then
+      C.Store(Slot, Layout.OfferInfo());
+      return;
+    end if;
+  end for;
+end procedure;
+
+procedure DestroyOffer(Data: Storage.View; Proxy: uint64; Healthy: boolean);
+begin
+  if Proxy = 0 then
+    return;
+  end if;
+
+  ClearOfferSlot(Data.Wayland, Proxy);
+  if Healthy then
+    discard Client.Request(Proxy, 2, None, Client.Version(Proxy), 1, []);
+  else
+    Client.Destroy(Proxy);
+  end if;
+end procedure;
+
+procedure RegisterOffer(Data: Storage.View; Proxy: uint64);
+begin
+  const W: cpointer of Layout.State := Data.Wayland;
+  for I: int64 := 0 to 15 do
+    const Slot: cpointer of Layout.OfferInfo := C.Element(W.Offers, I);
+    if C.Load(Slot.Proxy) = Proxy then
+      return;
+    end if;
+  end for;
+
+  for I: int64 := 0 to 15 do
+    const Slot: cpointer of Layout.OfferInfo := C.Element(W.Offers, I);
+    if C.Load(Slot.Proxy) = 0 then
+      C.Store(Slot, Layout.OfferInfo(Proxy := Proxy));
+      return;
+    end if;
+  end for;
+
+  const Selection: uint64 := C.Load(W.SelectionOffer);
+  const Dnd: uint64 := C.Load(W.DndOffer);
+  const Drop: uint64 := C.Load(W.DndDropOffer);
+  for I: int64 := 0 to 15 do
+    const Slot: cpointer of Layout.OfferInfo := C.Element(W.Offers, I);
+    const Existing: uint64 := C.Load(Slot.Proxy);
+    if (Existing <> Selection) and (Existing <> Dnd) and (Existing <> Drop) then
+      DestroyOffer(Data, Existing, true);
+      C.Store(Slot, Layout.OfferInfo(Proxy := Proxy));
+      return;
+    end if;
+  end for;
+end procedure;
+
+function OfferInfoOf(W: cpointer of Layout.State; Proxy: uint64): Layout.OfferInfo;
+begin
+  if Proxy = 0 then
+    return Layout.OfferInfo();
+  end if;
+
+  for I: int64 := 0 to 15 do
+    const Entry: Layout.OfferInfo := C.Load(C.Element(W.Offers, I));
+    if Entry.Proxy = Proxy then
+      return Entry;
+    end if;
+  end for;
+
+  return Layout.OfferInfo();
+end function;
+
+function MimeString(Code: int32): string;
+begin
+  return case Code of
+    when 1: 'text/plain;charset=utf-8';
+    when 2: 'UTF8_STRING';
+    else 'text/plain';
+  end case;
+end function;
+
+function StartSelectionTransfer(Data: Storage.View): boolean;
+begin
+  const W: cpointer of Layout.State := Data.Wayland;
+  const Offer: uint64 := C.Load(W.SelectionOffer);
+  const MimeCode: int32 := C.Load(W.SelectionMime);
+  if (Offer = 0) or (MimeCode <= 0) then
+    return false;
+  end if;
+
+  CloseClipboardPipe(Data);
+  using const Fds: C.Block of int32 := C.Allocate(2);
+  if Pipe2(Fds.Address(), $80800) < 0 then
+    return false;
+  end if;
+
+  const ReadEnd: int32 := Fds.Load(0);
+  const WriteEnd: int32 := Fds.Load(1);
+  using const MimeBlock: C.Block of C.Char := C.TextBlock(MimeString(MimeCode));
+  Client.Send(
+    Offer,
+    1,
+    [Protocol.Argument(Text := Some(MimeBlock.Address())), Protocol.Argument(Signed := WriteEnd)]
+  );
+  discard Signals.CloseFd(WriteEnd);
+  C.Store(Data.Clipboard.ReadFd, ReadEnd + 1);
+  discard Clipboard.BeginTransfer(
+    Data.Clipboard,
+    NowMs(),
+    Clipboard.DefaultTimeoutMs,
+    Clipboard.DefaultMaxBytes
+  );
+  discard Flush(C.Load(Data.Instance));
+  return true;
+end function;
+
+procedure FinishDndTransfer(Data: Storage.View; Completed: boolean; Healthy: boolean);
+begin
+  const W: cpointer of Layout.State := Data.Wayland;
+  CloseDndPipe(W);
+  FreeDndBuffer(W);
+  const Offer: uint64 := C.Load(W.DndDropOffer);
+  C.Store(W.DndDropOffer, cast 0 as uint64);
+  if Offer <> 0 then
+    if Completed and Healthy and (Client.Version(Offer) >= 3) then
+      Client.Send(Offer, 3, []);
+    end if;
+
+    DestroyOffer(Data, Offer, Healthy);
+    if Healthy then
+      discard Flush(C.Load(Data.Instance));
+    end if;
+  end if;
+end procedure;
+
+function AppendDndChunk(
+  W: cpointer of Layout.State;
+  Bytes: cpointer of uint8;
+  Count: int64
+): boolean;
+begin
+  if Count <= 0 then
+    return true;
+  end if;
+
+  const CurrentLen: int64 := C.Load(W.DndBufLen);
+  if Count > MaxDndBytes - CurrentLen then
+    return false;
+  end if;
+
+  const Needed: int64 := CurrentLen + Count;
+  var Cap: int64 := C.Load(W.DndBufCap);
+  var Buffer: option of cpointer of uint8 := C.Load(W.DndBufPtr);
+  if (Buffer is None) or (Needed > Cap) then
+    var NextCap: int64 := if Cap > 0 then
+      Cap
+    else
+      4096
+    end if;
+    while NextCap < Needed do
+      if NextCap >= MaxDndBytes then
+        NextCap := MaxDndBytes;
+        break;
+      end if;
+
+      NextCap := NextCap * 2;
+    end while;
+
+    if NextCap > MaxDndBytes then
+      NextCap := MaxDndBytes;
+    end if;
+
+    const Fresh: option of cpointer of uint8 := RawAlloc(cast NextCap as uint64);
+    if Fresh is None then
+      return false;
+    end if;
+
+    const Dest: cpointer of uint8 := Fresh.Unwrap();
+    if (Buffer is Some(_)) and (CurrentLen > 0) then
+      discard RawCopy(Dest, Buffer.Unwrap(), cast CurrentLen as uint64);
+    end if;
+
+    if Buffer is Some(_) then
+      RawFree(Buffer.Unwrap());
+    end if;
+
+    C.Store(W.DndBufPtr, Some(Dest));
+    C.Store(W.DndBufCap, NextCap);
+    Buffer := Some(Dest);
+  end if;
+
+  discard RawCopy(C.Offset(Buffer.Unwrap(), CurrentLen), Bytes, cast Count as uint64);
+  C.Store(W.DndBufLen, Needed);
+  return true;
+end function;
+
+function HexNibble(ByteVal: uint8): int32;
+begin
+  if (ByteVal >= 48) and (ByteVal <= 57) then
+    return cast (ByteVal - 48) as int32;
+  elsif (ByteVal >= 65) and (ByteVal <= 70) then
+    return cast (ByteVal - 55) as int32;
+  elsif (ByteVal >= 97) and (ByteVal <= 102) then
+    return cast (ByteVal - 87) as int32;
+  end if;
+
+  return -1;
+end function;
+
+function AsciiLower(ByteVal: uint8): uint8;
+begin
+  if (ByteVal >= 65) and (ByteVal <= 90) then
+    return ByteVal + 32;
+  end if;
+
+  return ByteVal;
+end function;
+
+function MatchesAsciiPrefix(
+  Ptr: cpointer of uint8;
+  Start: int64;
+  Stop: int64;
+  Prefix: string
+): boolean;
+begin
+  const Raw: array of uint8 := Prefix.ToUtf8Bytes();
+  const Need: int64 := Raw.Length();
+  if Stop - Start < Need then
+    return false;
+  end if;
+
+  for I: int64 := 0 to Need - 1 do
+    if AsciiLower(C.Load(C.Offset(Ptr, Start + I))) <> Raw[I] then
+      return false;
+    end if;
+  end for;
+
+  return true;
+end function;
+
+function ParseUriList(Ptr: cpointer of uint8; TotalLen: int64): array of string;
+begin
+  var Paths: ArrayList.Buffer of string := ArrayList.Empty();
+  var Pos: int64 := 0;
+  while Pos < TotalLen do
+    var LineEnd: int64 := Pos;
+    while (LineEnd < TotalLen) and (C.Load(C.Offset(Ptr, LineEnd)) <> 10) do
+      LineEnd := LineEnd + 1;
+    end while;
+
+    var TrimEnd: int64 := LineEnd;
+    while (TrimEnd > Pos) and (C.Load(C.Offset(Ptr, TrimEnd - 1)) = 13) do
+      TrimEnd := TrimEnd - 1;
+    end while;
+
+    if (TrimEnd > Pos) and (C.Load(C.Offset(Ptr, Pos)) <> 35)
+      and MatchesAsciiPrefix(Ptr, Pos, TrimEnd, 'file://')
+    then
+      var PathStart: int64 := Pos + 7;
+      var ValidHost: boolean := false;
+      if (PathStart < TrimEnd) and (C.Load(C.Offset(Ptr, PathStart)) = 47) then
+        ValidHost := true;
+      elsif MatchesAsciiPrefix(Ptr, PathStart, TrimEnd, 'localhost/') then
+        PathStart := PathStart + 9;
+        ValidHost := true;
+      end if;
+
+      if ValidHost then
+        var Decoded: ArrayList.Buffer of uint8 := ArrayList.Empty();
+        ArrayList.Reserve(var Decoded, TrimEnd - PathStart);
+        var Cursor: int64 := PathStart;
+        var ValidPath: boolean := true;
+        while Cursor < TrimEnd do
+          const B: uint8 := C.Load(C.Offset(Ptr, Cursor));
+          if (B = 37) and (Cursor + 2 < TrimEnd) then
+            const Hi: int32 := HexNibble(C.Load(C.Offset(Ptr, Cursor + 1)));
+            const Lo: int32 := HexNibble(C.Load(C.Offset(Ptr, Cursor + 2)));
+            if (Hi >= 0) and (Lo >= 0) then
+              const ByteOut: uint8 := cast ((Hi shl 4) or Lo) as uint8;
+              if ByteOut = 0 then
+                ValidPath := false;
+                break;
+              end if;
+
+              ArrayList.Append(var Decoded, ByteOut);
+              Cursor := Cursor + 3;
+              continue;
+            end if;
+          end if;
+
+          if B = 0 then
+            ValidPath := false;
+            break;
+          end if;
+
+          ArrayList.Append(var Decoded, B);
+          Cursor := Cursor + 1;
+        end while;
+
+        if ValidPath then
+          case Utf8.Decode(ArrayList.Finish(Decoded)) of
+            when Ok(const PathText: string):
+              if PathText <> '' then
+                ArrayList.Append(var Paths, PathText);
+              end if;
+            when Error(_):
+              null;
+          end case;
+        end if;
+      end if;
+    end if;
+
+    Pos := LineEnd + 1;
+  end while;
+
+  return ArrayList.Finish(Paths);
+end function;
+
+procedure PollClipboardPipe(Data: Storage.View);
+begin
+  const Encoded: int32 := C.Load(Data.Clipboard.ReadFd);
+  if Encoded <= 0 then
+    return;
+  end if;
+
+  if C.Load(Data.Clipboard.StatusCode) <> 1 then
+    CloseClipboardPipe(Data);
+    return;
+  end if;
+
+  if Clipboard.CheckDeadline(Data.Clipboard, NowMs()) then
+    CloseClipboardPipe(Data);
+    Storage.Push(
+      Data,
+      Events.Event(
+        Kind := Events.Kind.Clipboard,
+        Generation := C.Load(Data.Clipboard.Generation)
+      )
+    );
+    return;
+  end if;
+
+  const Fd: int32 := Encoded - 1;
+  const Gen: uint64 := C.Load(Data.Clipboard.ActiveGeneration);
+  using const Scratch: C.Block of uint8 := C.Allocate(4096);
+  for Step: int64 := 1 to 64 do
+    const Got: int64 := ReadBytes(Fd, Scratch.Address(), 4096);
+    if Got > 0 then
+      if not Clipboard.AppendChunk(Data.Clipboard, Gen, Scratch.Address(), Got) then
+        CloseClipboardPipe(Data);
+        Storage.Push(
+          Data,
+          Events.Event(
+            Kind := Events.Kind.Clipboard,
+            Generation := C.Load(Data.Clipboard.Generation)
+          )
+        );
+        return;
+      end if;
+    elsif Got = 0 then
+      CloseClipboardPipe(Data);
+      discard Clipboard.CompletePending(Data.Clipboard, Gen);
+      Storage.Push(
+        Data,
+        Events.Event(
+          Kind := Events.Kind.Clipboard,
+          Generation := C.Load(Data.Clipboard.Generation)
+        )
+      );
+      return;
+    else
+      const Code: int32 := C.LastError();
+      if Code = 4 then
+        continue;
+      elsif Code = 11 then
+        return;
+      end if;
+
+      CloseClipboardPipe(Data);
+      discard Clipboard.Fail(Data.Clipboard, Gen, Clipboard.Status.Unavailable);
+      Storage.Push(
+        Data,
+        Events.Event(
+          Kind := Events.Kind.Clipboard,
+          Generation := C.Load(Data.Clipboard.Generation)
+        )
+      );
+      return;
+    end if;
+  end for;
+end procedure;
+
+procedure PollDndPipe(Data: Storage.View);
+begin
+  const W: cpointer of Layout.State := Data.Wayland;
+  const Encoded: int32 := C.Load(W.DndReadFd);
+  if Encoded <= 0 then
+    return;
+  end if;
+
+  const Deadline: uint64 := C.Load(W.DndDeadline);
+  if (Deadline > 0) and (NowMs() >= Deadline) then
+    FinishDndTransfer(Data, false, true);
+    return;
+  end if;
+
+  const Fd: int32 := Encoded - 1;
+  using const Scratch: C.Block of uint8 := C.Allocate(4096);
+  for Step: int64 := 1 to 64 do
+    const Got: int64 := ReadBytes(Fd, Scratch.Address(), 4096);
+    if Got > 0 then
+      if not AppendDndChunk(W, Scratch.Address(), Got) then
+        FinishDndTransfer(Data, false, true);
+        return;
+      end if;
+    elsif Got = 0 then
+      const Ptr: option of cpointer of uint8 := C.Load(W.DndBufPtr);
+      const Len: int64 := C.Load(W.DndBufLen);
+      var Dropped: array of string := [];
+      if (Ptr is Some(_)) and (Len > 0) then
+        Dropped := ParseUriList(Ptr.Unwrap(), Len);
+      end if;
+
+      const DropX: int32 := C.Load(W.DndDropX);
+      const DropY: int32 := C.Load(W.DndDropY);
+      FinishDndTransfer(Data, true, true);
+      if Dropped.Length() > 0 then
+        Storage.Push(
+          Data,
+          Events.Event(
+            Kind := Events.Kind.FileDrop,
+            X := DropX,
+            Y := DropY,
+            Paths := Dropped
+          )
+        );
+      end if;
+
+      return;
+    else
+      const Code: int32 := C.LastError();
+      if Code = 4 then
+        continue;
+      elsif Code = 11 then
+        return;
+      end if;
+
+      FinishDndTransfer(Data, false, true);
+      return;
+    end if;
+  end for;
+end procedure;
+
+procedure HandleOfferMime(Data: Storage.View; Proxy: uint64; Args: Client.Arguments);
+begin
+  const RawMime: option of cpointer of C.Char := Client.At(Args, 0).Text;
+  if RawMime is None then
+    return;
+  end if;
+
+  const Mime: string := C.CopyText(RawMime.Unwrap());
+  const W: cpointer of Layout.State := Data.Wayland;
+  for I: int64 := 0 to 15 do
+    const Slot: cpointer of Layout.OfferInfo := C.Element(W.Offers, I);
+    if C.Load(Slot.Proxy) <> Proxy then
+      continue;
+    end if;
+
+    if Mime = 'text/plain;charset=utf-8' then
+      C.Store(Slot.TextMime, cast 1 as int32);
+    elsif Mime = 'UTF8_STRING' then
+      const Current: int32 := C.Load(Slot.TextMime);
+      if (Current = 0) or (Current > 2) then
+        C.Store(Slot.TextMime, cast 2 as int32);
+      end if;
+    elsif Mime = 'text/plain' then
+      if C.Load(Slot.TextMime) = 0 then
+        C.Store(Slot.TextMime, cast 3 as int32);
+      end if;
+    elsif Mime = 'text/uri-list' then
+      C.Store(Slot.HasUriList, true);
+    end if;
+
+    return;
+  end for;
+end procedure;
+
+procedure HandleSelection(Data: Storage.View; Offer: uint64);
+begin
+  const W: cpointer of Layout.State := Data.Wayland;
+  const Previous: uint64 := C.Load(W.SelectionOffer);
+  if (Previous <> 0) and (Previous <> Offer) then
+    DestroyOffer(Data, Previous, true);
+  end if;
+
+  C.Store(W.SelectionOffer, Offer);
+  const Info: Layout.OfferInfo := OfferInfoOf(W, Offer);
+  C.Store(W.SelectionMime, Info.TextMime);
+
+  if C.Load(Data.Clipboard.OwnerActive) and (C.Load(W.DataSource) <> 0) then
+    return;
+  end if;
+
+  CloseClipboardPipe(Data);
+  Clipboard.Invalidate(Data.Clipboard);
+  if (Offer <> 0) and (Info.TextMime > 0) then
+    discard StartSelectionTransfer(Data);
+  end if;
+
+  Storage.Push(
+    Data,
+    Events.Event(
+      Kind := Events.Kind.Clipboard,
+      Generation := C.Load(Data.Clipboard.Generation)
+    )
+  );
+end procedure;
+
+procedure HandleDndEnter(Data: Storage.View; Args: Client.Arguments);
+begin
+  const W: cpointer of Layout.State := Data.Wayland;
+  const Serial: uint32 := Client.At(Args, 0).Number;
+  const Surface: uint64 := Client.At(Args, 1).Object;
+  const Offer: uint64 := Client.At(Args, 4).Object;
+  if Surface <> C.Load(Data.Id) then
+    if Offer <> 0 then
+      DestroyOffer(Data, Offer, true);
+    end if;
+
+    return;
+  end if;
+
+  const Previous: uint64 := C.Load(W.DndOffer);
+  if (Previous <> 0) and (Previous <> Offer) then
+    DestroyOffer(Data, Previous, true);
+  end if;
+
+  const Scale: int32 := if C.Load(W.Scale) > 0 then
+    C.Load(W.Scale)
+  else
+    1
+  end if;
+  const X: int32 := Pixel(Client.At(Args, 2).Signed, Scale);
+  const Y: int32 := Pixel(Client.At(Args, 3).Signed, Scale);
+  const Info: Layout.OfferInfo := OfferInfoOf(W, Offer);
+  C.Store(W.DndOffer, Offer);
+  C.Store(W.DndEnterSerial, Serial);
+  C.Store(W.DndX, X);
+  C.Store(W.DndY, Y);
+  C.Store(W.DndHasUriList, Info.HasUriList);
+
+  if (Offer <> 0) and Info.HasUriList then
+    using const MimeBlock: C.Block of C.Char := C.TextBlock('text/uri-list');
+    Client.Send(
+      Offer,
+      0,
+      [Protocol.Argument(Number := Serial), Protocol.Argument(Text := Some(MimeBlock.Address()))]
+    );
+    if Client.Version(Offer) >= 3 then
+      Client.Send(Offer, 4, [Protocol.Argument(Number := 1), Protocol.Argument(Number := 1)]);
+    end if;
+
+    C.Store(W.DndHovering, true);
+    Storage.Push(
+      Data,
+      Events.Event(Kind := Events.Kind.FileHover, Hovering := true, X := X, Y := Y)
+    );
+  else
+    if Offer <> 0 then
+      Client.Send(Offer, 0, [Protocol.Argument(Number := Serial), Protocol.Argument(Text := None)]);
+    end if;
+
+    C.Store(W.DndHovering, false);
+  end if;
+end procedure;
+
+procedure HandleDndMotion(Data: Storage.View; Args: Client.Arguments);
+begin
+  const W: cpointer of Layout.State := Data.Wayland;
+  const Scale: int32 := if C.Load(W.Scale) > 0 then
+    C.Load(W.Scale)
+  else
+    1
+  end if;
+  const X: int32 := Pixel(Client.At(Args, 1).Signed, Scale);
+  const Y: int32 := Pixel(Client.At(Args, 2).Signed, Scale);
+  C.Store(W.DndX, X);
+  C.Store(W.DndY, Y);
+  if (C.Load(W.DndOffer) <> 0) and C.Load(W.DndHasUriList) then
+    C.Store(W.DndHovering, true);
+    Storage.Push(
+      Data,
+      Events.Event(Kind := Events.Kind.FileHover, Hovering := true, X := X, Y := Y)
+    );
+  end if;
+end procedure;
+
+procedure HandleDndLeave(Data: Storage.View);
+begin
+  const W: cpointer of Layout.State := Data.Wayland;
+  if C.Load(W.DndHovering) then
+    C.Store(W.DndHovering, false);
+    Storage.Push(
+      Data,
+      Events.Event(
+        Kind := Events.Kind.FileHover,
+        Hovering := false,
+        X := C.Load(W.DndX),
+        Y := C.Load(W.DndY)
+      )
+    );
+  end if;
+
+  const Offer: uint64 := C.Load(W.DndOffer);
+  C.Store(W.DndOffer, cast 0 as uint64);
+  C.Store(W.DndHasUriList, false);
+  if (Offer <> 0) and (Offer <> C.Load(W.DndDropOffer)) then
+    DestroyOffer(Data, Offer, true);
+  end if;
+end procedure;
+
+procedure HandleDndDrop(Data: Storage.View);
+begin
+  const W: cpointer of Layout.State := Data.Wayland;
+  const Offer: uint64 := C.Load(W.DndOffer);
+  const HasUri: boolean := C.Load(W.DndHasUriList);
+  C.Store(W.DndOffer, cast 0 as uint64);
+  C.Store(W.DndHasUriList, false);
+  C.Store(W.DndHovering, false);
+  if (Offer = 0) or not HasUri then
+    if Offer <> 0 then
+      DestroyOffer(Data, Offer, true);
+    end if;
+
+    return;
+  end if;
+
+  FinishDndTransfer(Data, false, true);
+  using const Fds: C.Block of int32 := C.Allocate(2);
+  if Pipe2(Fds.Address(), $80800) < 0 then
+    DestroyOffer(Data, Offer, true);
+    return;
+  end if;
+
+  const ReadEnd: int32 := Fds.Load(0);
+  const WriteEnd: int32 := Fds.Load(1);
+  using const MimeBlock: C.Block of C.Char := C.TextBlock('text/uri-list');
+  Client.Send(
+    Offer,
+    1,
+    [Protocol.Argument(Text := Some(MimeBlock.Address())), Protocol.Argument(Signed := WriteEnd)]
+  );
+  discard Signals.CloseFd(WriteEnd);
+  C.Store(W.DndDropOffer, Offer);
+  C.Store(W.DndDropX, C.Load(W.DndX));
+  C.Store(W.DndDropY, C.Load(W.DndY));
+  C.Store(W.DndReadFd, ReadEnd + 1);
+  C.Store(W.DndDeadline, NowMs() + DndTimeoutMs);
+  discard Flush(C.Load(Data.Instance));
+  PollDndPipe(Data);
+end procedure;
+
+procedure HandleSourceSend(Data: Storage.View; Fd: int32);
+begin
+  if Fd < 0 then
+    return;
+  end if;
+
+  const OwnedPtr: option of cpointer of uint8 := C.Load(Data.Clipboard.OwnedPtr);
+  const OwnedLen: int64 := C.Load(Data.Clipboard.OwnedLen);
+  if (OwnedPtr is Some(_)) and (OwnedLen > 0) then
+    const PreviousSig: uint64 := SetSignal(13, 1);
+    const Base: cpointer of uint8 := OwnedPtr.Unwrap();
+    var Written: int64 := 0;
+    while Written < OwnedLen do
+      const Sent: int64 := WriteBytes(
+        Fd,
+        C.Offset(Base, Written),
+        cast (OwnedLen - Written) as uint64
+      );
+      if Sent > 0 then
+        Written := Written + Sent;
+      elsif Sent = 0 then
+        break;
+      else
+        const Code: int32 := C.LastError();
+        if Code = 4 then
+          continue;
+        elsif Code = 11 then
+          using const WaitItem: C.Block of PollFd := C.Allocate(1);
+          WaitItem.Store(0, PollFd(Fd := Fd, Events := 4));
+          const Ready: int32 := PollOne(WaitItem.Address(), 1, 200);
+          if (Ready > 0) and ((WaitItem.Load(0).Returned and 4) <> 0) then
+            continue;
+          end if;
+
+          break;
+        end if;
+
+        break;
+      end if;
+    end while;
+
+    if PreviousSig <> $ffffffffffffffff then
+      discard SetSignal(13, PreviousSig);
+    end if;
+  end if;
+
+  discard Signals.CloseFd(Fd);
+end procedure;
+
+function Dispatch(
+  Tag: uint64;
+  Proxy: uint64;
+  Opcode: uint32;
+  Description: cpointer of Protocol.Message;
+  Args: Client.Arguments
+): int32;
+begin
+  discard Description;
+  const Data: Storage.View := Client.Owner(Proxy);
+  const Callback: Client.Dispatcher := C.Callback(Dispatch);
+  case Tag of
+    when 11:
+      case Opcode of
+        when 0:
+          const Offer: uint64 := Client.At(Args, 0).Object;
+          if Offer <> 0 then
+            RegisterOffer(Data, Offer);
+            Client.Listen(Data, Offer, 12, Callback);
+          end if;
+        when 1:
+          HandleDndEnter(Data, Args);
+        when 2:
+          HandleDndLeave(Data);
+        when 3:
+          HandleDndMotion(Data, Args);
+        when 4:
+          HandleDndDrop(Data);
+        when 5:
+          HandleSelection(Data, Client.At(Args, 0).Object);
+        else
+          null;
+      end case;
+    when 12:
+      if Opcode = 0 then
+        HandleOfferMime(Data, Proxy, Args);
+      end if;
+    when 13:
+      if Opcode = 1 then
+        HandleSourceSend(Data, Client.At(Args, 1).Signed);
+      elsif Opcode = 2 then
+        if C.Load(Data.Wayland.DataSource) = Proxy then
+          Client.Release(Data.Wayland.DataSource, 1);
+          C.Store(Data.Clipboard.OwnerActive, false);
+        end if;
+      end if;
+    else
+      null;
+  end case;
+
+  return 0;
+end function;
+
+procedure SendSourceOffer(Source: uint64; Mime: string);
+begin
+  using const MimeBlock: C.Block of C.Char := C.TextBlock(Mime);
+  Client.Send(Source, 0, [Protocol.Argument(Text := Some(MimeBlock.Address()))]);
+end procedure;
+
+// Create and bind the seat wl_data_device for Data once both wl_data_device_manager and wl_seat
+// are available.
+public procedure EnsureDevice(Data: Storage.View);
+begin
+  const W: cpointer of Layout.State := Data.Wayland;
+  const Manager: uint64 := C.Load(W.DataDeviceManager);
+  const Seat: uint64 := C.Load(W.Seat);
+  if (C.Load(W.DataDevice) <> 0) or (Manager = 0) or (Seat = 0) or not Protocol.HasDataDevice() then
+    return;
+  end if;
+
+  const Device: uint64 := Client.Request(
+    Manager,
+    1,
+    Some(Protocol.DataDevice),
+    Client.Version(Manager),
+    0,
+    [Protocol.Argument(Object := 0), Protocol.Argument(Object := Seat)]
+  );
+  if Device <> 0 then
+    C.Store(W.DataDevice, Device);
+    Client.Listen(Data, Device, 11, C.Callback(Dispatch));
+  end if;
+end procedure;
+
+procedure ReleaseDeviceState(Data: Storage.View; Healthy: boolean);
+begin
+  const W: cpointer of Layout.State := Data.Wayland;
+  CloseClipboardPipe(Data);
+  FinishDndTransfer(Data, false, Healthy);
+  C.Store(W.SelectionOffer, cast 0 as uint64);
+  C.Store(W.SelectionMime, cast 0 as int32);
+  C.Store(W.DndOffer, cast 0 as uint64);
+  C.Store(W.DndHasUriList, false);
+  C.Store(W.DndHovering, false);
+  C.Store(Data.Clipboard.OwnerActive, false);
+
+  for I: int64 := 0 to 15 do
+    const Slot: cpointer of Layout.OfferInfo := C.Element(W.Offers, I);
+    const Proxy: uint64 := C.Load(Slot.Proxy);
+    if Proxy <> 0 then
+      DestroyOffer(Data, Proxy, Healthy);
+    end if;
+  end for;
+
+  if Healthy then
+    Client.Release(W.DataSource, 1);
+  else
+    Client.Drop(W.DataSource);
+  end if;
+
+  const Device: uint64 := C.Load(W.DataDevice);
+  if Device <> 0 then
+    if Healthy and (Client.Version(Device) >= 2) then
+      Client.Release(W.DataDevice, 2);
+    else
+      Client.Drop(W.DataDevice);
+    end if;
+  end if;
+end procedure;
+
+// Release the active wl_data_device and associated offers/transfers when the Wayland seat disappears.
+public procedure SeatRemoved(Data: Storage.View);
+begin
+  ReleaseDeviceState(Data, true);
+end procedure;
+
+// Release all Wayland data device proxies, offers, data source, and pipe resources on Data.
+// Send protocol destructors only when Healthy is true.
+public procedure Close(Data: Storage.View; Healthy: boolean);
+begin
+  ReleaseDeviceState(Data, Healthy);
+  Client.Drop(Data.Wayland.DataDeviceManager);
+  C.Store(Data.Wayland.DataDeviceManagerId, cast 0 as uint32);
+end procedure;
+
+// Advance non-blocking Wayland selection and drag-and-drop pipe transfers for Data.
+public function Poll(Data: Storage.View): option of Model.WindowError;
+begin
+  PollClipboardPipe(Data);
+  PollDndPipe(Data);
+  return None;
+end function;
+
+// Request UTF-8 text from the active Wayland data offer and return the selection generation.
+public function Request(Data: Storage.View): result of (uint64, Model.WindowError);
+begin
+  const W: cpointer of Layout.State := Data.Wayland;
+  const Gen: uint64 := C.Load(Data.Clipboard.Generation);
+  const Status: int32 := C.Load(Data.Clipboard.StatusCode);
+  if (Status = 2) or (Status = 1) then
+    return Ok(Gen);
+  end if;
+
+  if (C.Load(W.SelectionOffer) <> 0) and (C.Load(W.SelectionMime) > 0)
+    and not C.Load(Data.Clipboard.OwnerActive)
+  then
+    discard StartSelectionTransfer(Data);
+  end if;
+
+  return Ok(C.Load(Data.Clipboard.Generation));
+end function;
+
+// Publish UTF-8 Text via a Wayland data source and take selection ownership for Data.
+public function SetText(Data: Storage.View; Text: string): result of (boolean, Model.WindowError);
+begin
+  const W: cpointer of Layout.State := Data.Wayland;
+  const Manager: uint64 := C.Load(W.DataDeviceManager);
+  const Device: uint64 := C.Load(W.DataDevice);
+  if (Manager = 0) or (Device = 0) or not Protocol.HasDataDevice() then
+    return Error(Model.WindowError.Unsupported);
+  end if;
+
+  CloseClipboardPipe(Data);
+  Client.Release(W.DataSource, 1);
+  const Source: uint64 := Client.Request(
+    Manager,
+    0,
+    Some(Protocol.DataSource),
+    Client.Version(Manager),
+    0,
+    [Protocol.Argument(Object := 0)]
+  );
+  if Source = 0 then
+    return Error(Model.WindowError.Native('wl_data_device_manager.create_data_source', 0));
+  end if;
+
+  C.Store(W.DataSource, Source);
+  Client.Listen(Data, Source, 13, C.Callback(Dispatch));
+  SendSourceOffer(Source, 'text/plain;charset=utf-8');
+  SendSourceOffer(Source, 'UTF8_STRING');
+  SendSourceOffer(Source, 'text/plain');
+  Clipboard.SetOwned(Data.Clipboard, Text);
+  Client.Send(
+    Device,
+    1,
+    [Protocol.Argument(Object := Source), Protocol.Argument(Number := C.Load(Data.LastSerial))]
+  );
+  if (Flush(C.Load(Data.Instance)) < 0) and (C.LastError() <> 11) then
+    return Error(Model.WindowError.Closed);
+  end if;
+
+  return Ok(true);
+end function;
+
+#endif
+
+end unit;
+

@@ -27,21 +27,63 @@ function Dispatch(Display: uint64): int32 external Client name 'wl_display_dispa
 @C.SaveError
 function Flush(Display: uint64): int32 external Client name 'wl_display_flush';
 
-// Wait on Data for Timeout milliseconds. Pair each successful prepare with one read
-// or cancellation, including timeouts, worker signals, interruptions and failures.
+function EffectiveWaitTimeout(Data: Storage.View; Timeout: int32; DndFd: int32): int32;
+begin
+  if DndFd <= 0 then
+    return Timeout;
+  end if;
+
+  const DndAt: uint64 := C.Load(Data.Wayland.DndDeadline);
+  if DndAt = 0 then
+    return Timeout;
+  end if;
+
+  case Time.MonotonicMilliseconds() of
+    when Ok(const Now: uint64):
+      const Left: int32 := if Now >= DndAt then
+        0
+      elsif DndAt - Now > 2147483647 then
+        2147483647
+      else
+        cast (DndAt - Now) as int32
+      end if;
+      if (Timeout < 0) or (Left < Timeout) then
+        return Left;
+      end if;
+    when Error(_):
+      null;
+  end case;
+
+  return Timeout;
+end function;
+
+// Wait on Data for Timeout milliseconds, polling any active clipboard or drag-and-drop pipe too.
+// Pair each successful prepare with one read or cancellation across timeouts, wakes, and failures.
 public function Wait(Data: Storage.View; Timeout: int32): option of Model.WindowError;
 begin
   const Display: uint64 := C.Load(Data.Instance);
   if Prepare(Display) <> 0 then
     return None;
   end if;
+
   const Blocked: boolean := Flush(Display) < 0;
   if Blocked and (C.LastError() <> 11) then
     Cancel(Display);
     return Some(Model.WindowError.Closed);
   end if;
 
-  case Signals.Wait(Data, Descriptor(Display), Blocked, Timeout) of
+  const ClipFd: int32 := C.Load(Data.Clipboard.ReadFd);
+  const DndFd: int32 := C.Load(Data.Wayland.DndReadFd);
+  const ExtraFd: int32 := if ClipFd > 0 then
+    ClipFd - 1
+  elsif DndFd > 0 then
+    DndFd - 1
+  else
+    -1
+  end if;
+  const WaitMs: int32 := EffectiveWaitTimeout(Data, Timeout, DndFd);
+
+  case Signals.WaitWithExtra(Data, Descriptor(Display), Blocked, ExtraFd, WaitMs) of
     when Error(const Failure: Model.WindowError):
       Cancel(Display);
       return Some(Failure);
@@ -65,6 +107,7 @@ begin
   if (Dispatch(Display) < 0) or C.Load(Data.Wayland.Failed) then
     return Some(Model.WindowError.Closed);
   end if;
+
   const Problem: option of Model.WindowError := Wait(Data, 0);
   if Problem is Some(_) then
     return Problem;
@@ -98,10 +141,12 @@ begin
     then
       return None;
     end if;
+
     const Now: uint64 := Time.MonotonicMilliseconds().Unwrap();
     if Now >= Deadline then
       return Some(Model.WindowError.Native('Wayland configure timeout', 0));
     end if;
+
     const Problem: option of Model.WindowError := Wait(Data, cast (Deadline - Now) as int32);
     if Problem is Some(_) then
       return Problem;

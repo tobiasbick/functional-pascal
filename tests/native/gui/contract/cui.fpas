@@ -1,0 +1,710 @@
+// [Documentation](../../../../docs/pascal/std/ui/gui/host.md#verification)
+
+unit Contract.Cui;
+
+uses Std.Collections.ArrayList as ArrayList;
+uses Std.Interop.C as C;
+
+library Cui 'cui';
+
+// Opaque native CUI context handle.
+public type Context = cpointer of C.Untyped;
+
+// Native 2D point or scroll delta in logical coordinates.
+@C.Layout
+public type Vec2 = record
+  // Horizontal component.
+  public X: float32 := 0.0;
+  // Vertical component.
+  public Y: float32 := 0.0;
+end record;
+
+// Native rectangle in logical window points.
+@C.Layout
+public type Rect = record
+  // Left edge in logical points.
+  public X: float32 := 0.0;
+  // Top edge in logical points.
+  public Y: float32 := 0.0;
+  // Width in logical points.
+  public Width: float32 := 0.0;
+  // Height in logical points.
+  public Height: float32 := 0.0;
+end record;
+
+// Native RGBA color with one byte per channel.
+@C.Layout
+public type Color = record
+  // Red channel.
+  public R: uint8 := 0;
+  // Green channel.
+  public G: uint8 := 0;
+  // Blue channel.
+  public B: uint8 := 0;
+  // Alpha channel.
+  public A: uint8 := 0;
+end record;
+
+// Pixel layout requested by CUI texture callbacks.
+@C.Enum
+public type TextureFormat = enum
+  // Single-channel 8-bit glyph atlas texture.
+  R8 = 1;
+  // Four-channel 8-bit RGBA image texture.
+  Rgba8 = 4;
+end enum;
+
+// Renderer callback that creates a texture handle for CUI.
+public type TextureCreateFn = cpointer of function(
+  User: cpointer of C.Untyped;
+  Width: int32;
+  Height: int32;
+  Format: TextureFormat;
+  Pixels: option of cpointer of C.Untyped
+): uint64;
+
+// Renderer callback that uploads a texture sub-rectangle.
+public type TextureUpdateFn = cpointer of procedure(
+  User: cpointer of C.Untyped;
+  Texture: uint64;
+  X: int32;
+  Y: int32;
+  Width: int32;
+  Height: int32;
+  Pixels: option of cpointer of C.Untyped;
+  Stride: int32
+);
+
+// Renderer callback that releases a texture handle.
+public type TextureDestroyFn = cpointer of procedure(User: cpointer of C.Untyped; Texture: uint64);
+
+// ABI of cui_renderer_iface.
+@C.Layout
+public type RendererIface = record
+  // Opaque caller context pointer passed to each texture callback.
+  public User: option of cpointer of C.Untyped := None;
+  // Optional texture creation hook.
+  public TextureCreate: option of TextureCreateFn := None;
+  // Optional texture upload hook.
+  public TextureUpdate: option of TextureUpdateFn := None;
+  // Optional texture release hook.
+  public TextureDestroy: option of TextureDestroyFn := None;
+end record;
+
+// Pointer button indices defined by CUI.
+@C.Enum
+public type MouseButton = enum
+  // Primary mouse button.
+  Left = 0;
+  // Secondary mouse button.
+  Right = 1;
+  // Middle mouse button.
+  Middle = 2;
+end enum;
+
+// Keyboard key codes matching cui_key in exact enum order.
+@C.Enum
+public type Key = enum
+  // Modifier-only or empty key event.
+  NoneKey = 0;
+  // Tab key.
+  Tab = 1;
+  // Enter key.
+  Enter = 2;
+  // Escape key.
+  Escape = 3;
+  // Backspace key.
+  Backspace = 4;
+  // Delete key.
+  DeleteKey = 5;
+  // Space bar.
+  Space = 6;
+  // Left arrow key.
+  Left = 7;
+  // Right arrow key.
+  Right = 8;
+  // Up arrow key.
+  Up = 9;
+  // Down arrow key.
+  Down = 10;
+  // Home key.
+  Home = 11;
+  // End key.
+  EndKey = 12;
+  // Page Up key.
+  PageUp = 13;
+  // Page Down key.
+  PageDown = 14;
+  // Letter A.
+  KeyA = 15;
+  // Letter B.
+  KeyB = 16;
+  // Letter C.
+  KeyC = 17;
+  // Letter D.
+  KeyD = 18;
+  // Letter E.
+  KeyE = 19;
+  // Letter F.
+  KeyF = 20;
+  // Letter G.
+  KeyG = 21;
+  // Letter H.
+  KeyH = 22;
+  // Letter I.
+  KeyI = 23;
+  // Letter J.
+  KeyJ = 24;
+  // Letter K.
+  KeyK = 25;
+  // Letter L.
+  KeyL = 26;
+  // Letter M.
+  KeyM = 27;
+  // Letter N.
+  KeyN = 28;
+  // Letter O.
+  KeyO = 29;
+  // Letter P.
+  KeyP = 30;
+  // Letter Q.
+  KeyQ = 31;
+  // Letter R.
+  KeyR = 32;
+  // Letter S.
+  KeyS = 33;
+  // Letter T.
+  KeyT = 34;
+  // Letter U.
+  KeyU = 35;
+  // Letter V.
+  KeyV = 36;
+  // Letter W.
+  KeyW = 37;
+  // Letter X.
+  KeyX = 38;
+  // Letter Y.
+  KeyY = 39;
+  // Letter Z.
+  KeyZ = 40;
+  // Digit 0.
+  Key0 = 41;
+  // Digit 1.
+  Key1 = 42;
+  // Digit 2.
+  Key2 = 43;
+  // Digit 3.
+  Key3 = 44;
+  // Digit 4.
+  Key4 = 45;
+  // Digit 5.
+  Key5 = 46;
+  // Digit 6.
+  Key6 = 47;
+  // Digit 7.
+  Key7 = 48;
+  // Digit 8.
+  Key8 = 49;
+  // Digit 9.
+  Key9 = 50;
+  // Minus key.
+  Minus = 51;
+  // Equal key.
+  Equal = 52;
+  // Comma key.
+  Comma = 53;
+  // Period key.
+  Period = 54;
+  // Slash key.
+  Slash = 55;
+  // Function key F1.
+  F1 = 56;
+  // Function key F2.
+  F2 = 57;
+  // Function key F3.
+  F3 = 58;
+  // Function key F4.
+  F4 = 59;
+  // Function key F5.
+  F5 = 60;
+  // Function key F6.
+  F6 = 61;
+  // Function key F7.
+  F7 = 62;
+  // Function key F8.
+  F8 = 63;
+  // Function key F9.
+  F9 = 64;
+  // Function key F10.
+  F10 = 65;
+  // Function key F11.
+  F11 = 66;
+  // Function key F12.
+  F12 = 67;
+  // Left bracket key.
+  LeftBracket = 68;
+  // Right bracket key.
+  RightBracket = 69;
+  // Semicolon key.
+  Semicolon = 70;
+  // Apostrophe key.
+  Apostrophe = 71;
+  // Backslash key.
+  Backslash = 72;
+  // Grave accent key.
+  Grave = 73;
+  // Sentinel count of key enum values.
+  KeyCount = 74;
+end enum;
+
+// Empty keyboard modifier bitmask.
+public const ModNone: int32 := 0;
+
+// Shift modifier bitmask matching CUI_MOD_SHIFT.
+public const ModShift: int32 := 1;
+
+// Control modifier bitmask matching CUI_MOD_CTRL.
+public const ModCtrl: int32 := 2;
+
+// Alt modifier bitmask matching CUI_MOD_ALT.
+public const ModAlt: int32 := 4;
+
+// Super modifier bitmask matching CUI_MOD_SUPER.
+public const ModSuper: int32 := 8;
+
+// Platform primary shortcut modifier matching CUI_MOD_PRIMARY on Windows and Linux.
+public const ModPrimary: int32 := ModCtrl;
+
+// Cursor shapes requested by CUI at frame completion.
+@C.Enum
+public type Cursor = enum
+  // Standard arrow cursor.
+  Arrow = 0;
+  // Interactive pointer hand cursor.
+  Hand = 1;
+  // Text selection I-beam cursor.
+  Text = 2;
+  // Horizontal resize cursor.
+  ResizeEw = 3;
+  // Vertical resize cursor.
+  ResizeNs = 4;
+  // Move cursor.
+  Move = 5;
+  // Disallowed action cursor.
+  NotAllowed = 6;
+  // Sentinel count of cursor values.
+  CursorCount = 7;
+end enum;
+
+// Event tags matching cui_input_event_kind.
+@C.Enum
+public type InputEventKind = enum
+  // Mouse pointer movement.
+  MouseMove = 0;
+  // Mouse button press or release.
+  MouseButton = 1;
+  // Mouse pointer left the window.
+  MouseLeave = 2;
+  // Mouse wheel scroll.
+  Scroll = 3;
+  // Keyboard key transition.
+  Key = 4;
+  // Committed UTF-8 text.
+  Text = 5;
+  // Window keyboard focus transition.
+  Focus = 6;
+  // Touch contact press or release.
+  Touch = 7;
+  // Touch contact movement.
+  TouchMove = 8;
+end enum;
+
+// ABI of cui_input_event for cui_dispatch_input.
+@C.Layout
+public type InputEvent = record
+  // Event tag.
+  public Kind: InputEventKind := InputEventKind.Key;
+  // Pointer or touch position.
+  public Position: Vec2 := Vec2();
+  // Scroll delta in lines.
+  public Delta: Vec2 := Vec2();
+  // Pointer button for MouseButton events.
+  public Button: MouseButton := MouseButton.Left;
+  // Key code for Key events.
+  public KeyCode: Key := Key.NoneKey;
+  // Modifier bitmask for Key events.
+  public Mods: int32 := 0;
+  // Touch contact identifier.
+  public Finger: int32 := 0;
+  // Pressed state for Key, MouseButton, and Touch events.
+  public Down: boolean := false;
+  // Active state for Focus events.
+  public Focused: boolean := false;
+  // Borrowed NUL-terminated UTF-8 payload for Text events.
+  public Text: option of cpointer of C.Char := None;
+end record;
+
+// Routing callback invoked synchronously by cui_dispatch_input.
+public type InputRouteFn = cpointer of function(
+  Ui: Context;
+  User: cpointer of C.Untyped;
+  Event: cpointer of InputEvent
+): boolean;
+
+// ABI of cui_window_frame reported to custom title bars.
+@C.Layout
+public type WindowFrame = record
+  // Whether the window is currently maximized.
+  public Maximized: boolean := false;
+  // Whether the window allows resizing and maximization.
+  public Resizable: boolean := false;
+end record;
+
+// Window caption button actions defined by cui_window_button.
+@C.Enum
+public type WindowButton = enum
+  // Minimize the window.
+  Minimize = 0;
+  // Maximize the window.
+  Maximize = 1;
+  // Restore the window from maximized state.
+  Restore = 2;
+  // Request window close.
+  Close = 3;
+end enum;
+
+// Caption hit-test classifications returned by cui_title_bar_hit_test.
+@C.Enum
+public type TitleBarHit = enum
+  // Client or interactive control area.
+  NoneHit = 0;
+  // Draggable window caption region.
+  Caption = 1;
+  // Maximize button region.
+  Maximize = 2;
+end enum;
+
+// Platform callback that receives clipboard writes.
+public type SetClipboardFn = cpointer of procedure(
+  User: cpointer of C.Untyped;
+  Text: cpointer of C.Char
+);
+
+// Platform callback that returns a kept-alive NUL-terminated clipboard buffer.
+public type GetClipboardFn = cpointer of function(
+  User: cpointer of C.Untyped
+): option of cpointer of C.Char;
+
+// Platform callback that records the frame's requested cursor shape.
+public type SetCursorFn = cpointer of procedure(User: cpointer of C.Untyped; Shape: Cursor);
+
+// Platform callback that records the IME caret rectangle.
+public type SetTextInputRectFn = cpointer of procedure(User: cpointer of C.Untyped; Caret: Rect);
+
+// Optional platform callback that rasterizes an emoji glyph.
+public type DrawEmojiFn = cpointer of function(
+  User: cpointer of C.Untyped;
+  Text: cpointer of C.Char;
+  Length: int32;
+  Pixels: int32;
+  Rgba: cpointer of uint8
+): boolean;
+
+// Platform callback that reports custom title-bar frame state.
+public type WindowFrameFn = cpointer of function(
+  User: cpointer of C.Untyped;
+  Frame: cpointer of WindowFrame
+): boolean;
+
+// Platform callback that records a custom title-bar window button click.
+public type WindowButtonFn = cpointer of procedure(
+  User: cpointer of C.Untyped;
+  Button: WindowButton
+);
+
+// ABI of cui_platform_iface.
+@C.Layout
+public type PlatformIface = record
+  // Opaque caller context pointer passed to each platform callback.
+  public User: option of cpointer of C.Untyped := None;
+  // Clipboard write hook.
+  public SetClipboard: option of SetClipboardFn := None;
+  // Clipboard read hook.
+  public GetClipboard: option of GetClipboardFn := None;
+  // Cursor update hook.
+  public SetCursor: option of SetCursorFn := None;
+  // IME caret rectangle hook.
+  public SetTextInputRect: option of SetTextInputRectFn := None;
+  // Optional emoji rasterization hook.
+  public DrawEmoji: option of DrawEmojiFn := None;
+  // Optional custom title-bar state hook.
+  public WindowFrame: option of WindowFrameFn := None;
+  // Optional custom title-bar button hook.
+  public WindowButton: option of WindowButtonFn := None;
+end record;
+
+// ABI of cui_draw_data returned by cui_get_draw_data.
+@C.Layout
+public type DrawData = record
+  // Vertex buffer pointer, or None for an empty draw list.
+  public Vertices: option of cpointer of C.Untyped := None;
+  // Number of vertices in Vertices.
+  public VertexCount: int32 := 0;
+  // Index buffer pointer, or None for an empty draw list.
+  public Indices: option of cpointer of uint32 := None;
+  // Number of indices in Indices.
+  public IndexCount: int32 := 0;
+  // Draw command buffer pointer, or None for an empty draw list.
+  public Commands: option of cpointer of C.Untyped := None;
+  // Number of draw commands in Commands.
+  public CommandCount: int32 := 0;
+  // Framebuffer width in device pixels.
+  public WidthPx: int32 := 0;
+  // Framebuffer height in device pixels.
+  public HeightPx: int32 := 0;
+  // Background clear color.
+  public ClearColor: Color := Color();
+  // Font atlas texture handle.
+  public FontAtlas: uint64 := 0;
+  // Optional scroll-blit hint array.
+  public ScrollBlits: option of cpointer of C.Untyped := None;
+  // Number of scroll-blit hints.
+  public ScrollBlitCount: int32 := 0;
+end record;
+
+// Create a standalone CUI context without the built-in window host.
+public function Create(
+  Desc: option of cpointer of C.Untyped
+): option of Context external Cui name 'cui_create';
+
+// Destroy a standalone CUI context.
+public procedure Destroy(Ui: Context) external Cui name 'cui_destroy';
+
+// Register or clear the platform service callbacks for Ui.
+public procedure SetPlatform(
+  Ui: Context;
+  Platform: option of cpointer of PlatformIface
+) external Cui name 'cui_set_platform';
+
+// Register or clear the renderer texture callbacks for Ui.
+public procedure SetRenderer(
+  Ui: Context;
+  Renderer: option of cpointer of RendererIface
+) external Cui name 'cui_set_renderer';
+
+// Set the logical viewport dimensions and DPI scale for Ui.
+public procedure SetViewport(
+  Ui: Context;
+  Width: float32;
+  Height: float32;
+  Scale: float32
+) external Cui name 'cui_set_viewport';
+
+// Enable or disable reduced motion in Ui.
+public procedure SetReducedMotion(
+  Ui: Context;
+  Reduced: boolean
+) external Cui name 'cui_set_reduced_motion';
+
+// Begin a CUI frame advancing by DeltaSeconds.
+public procedure BeginFrame(Ui: Context; DeltaSeconds: float32) external Cui name 'cui_begin_frame';
+
+// Complete layout, painting, and draw-list assembly for the current frame.
+public procedure EndFrame(Ui: Context) external Cui name 'cui_end_frame';
+
+// Borrow the completed frame's draw data until the next BeginFrame.
+public function GetDrawData(
+  Ui: Context
+): option of cpointer of DrawData external Cui name 'cui_get_draw_data';
+
+// Dispatch one key, text, or focus event after BeginFrame and before widget submission.
+public procedure DispatchInput(
+  Ui: Context;
+  Event: cpointer of InputEvent;
+  Route: option of InputRouteFn;
+  User: option of cpointer of C.Untyped
+) external Cui name 'cui_dispatch_input';
+
+// Return whether the currently dispatched key-down event is a repeat.
+public function InputRepeated(Ui: Context): boolean external Cui name 'cui_input_repeated';
+
+// Return whether KeyCode is currently eligible to drive default held actions.
+public function KeyActionDown(
+  Ui: Context;
+  KeyCode: Key
+): boolean external Cui name 'cui_key_action_down';
+
+// Return the physical held state of KeyCode.
+public function KeyDown(Ui: Context; KeyCode: Key): boolean external Cui name 'cui_key_down';
+
+// Feed pointer position in logical points before BeginFrame.
+public procedure InputMouseMove(
+  Ui: Context;
+  X: float32;
+  Y: float32
+) external Cui name 'cui_input_mouse_move';
+
+// Feed a pointer button transition before BeginFrame.
+public procedure InputMouseButton(
+  Ui: Context;
+  Button: MouseButton;
+  Down: boolean
+) external Cui name 'cui_input_mouse_button';
+
+// Notify CUI that the pointer left the viewport before BeginFrame.
+public procedure InputMouseLeave(Ui: Context) external Cui name 'cui_input_mouse_leave';
+
+// Feed a scroll wheel delta in lines before BeginFrame.
+public procedure InputScroll(
+  Ui: Context;
+  Dx: float32;
+  Dy: float32
+) external Cui name 'cui_input_scroll';
+
+// Feed a UTF-8 text string directly to CUI's text buffer.
+public procedure InputText(
+  Ui: Context;
+  Utf8: cpointer of C.Char
+) external Cui name 'cui_input_text';
+
+// Notify CUI of a window keyboard focus change.
+public procedure InputFocus(Ui: Context; Focused: boolean) external Cui name 'cui_input_focus';
+
+// Feed external file drag hover coordinates before BeginFrame.
+public procedure InputFileHover(
+  Ui: Context;
+  Hovering: boolean;
+  X: float32;
+  Y: float32
+) external Cui name 'cui_input_file_hover';
+
+// Feed external dropped file paths before BeginFrame.
+public procedure InputFileDrop(
+  Ui: Context;
+  Paths: cpointer of cpointer of C.Char;
+  Count: int32;
+  X: float32;
+  Y: float32
+) external Cui name 'cui_input_file_drop';
+
+// Return the number of unclaimed dropped file paths in the current frame.
+public function DroppedFileCount(Ui: Context): int32 external Cui name 'cui_dropped_file_count';
+
+// Borrow one dropped file path by zero-based Index during the current frame.
+public function DroppedFile(
+  Ui: Context;
+  Index: int32
+): option of cpointer of C.Char external Cui name 'cui_dropped_file';
+
+// Return whether animations or settle frames require another redraw.
+public function NeedsRedraw(Ui: Context): boolean external Cui name 'cui_needs_redraw';
+
+// Return seconds until the next CUI timer wakeup, or a negative value when idle.
+public function NextWakeup(Ui: Context): float32 external Cui name 'cui_next_wakeup';
+
+// Request an additional redraw on Ui.
+public procedure RequestRedraw(Ui: Context) external Cui name 'cui_request_redraw';
+
+// Return the currently focused native widget ID, or zero when none.
+public function FocusedId(Ui: Context): uint32 external Cui name 'cui_focused_id';
+
+// Request keyboard focus on native widget Id, or clear focus when zero.
+public procedure FocusId(Ui: Context; Id: uint32) external Cui name 'cui_focus_id';
+
+// Return CUI's keyboard-capture hint.
+public function WantsKeyboard(Ui: Context): boolean external Cui name 'cui_wants_keyboard';
+
+// Return CUI's mouse-capture hint.
+public function WantsMouse(Ui: Context): boolean external Cui name 'cui_wants_mouse';
+
+// Classify logical window point (X, Y) against CUI's latest title-bar layout.
+public function TitleBarHitTest(
+  Ui: Context;
+  X: float32;
+  Y: float32
+): TitleBarHit external Cui name 'cui_title_bar_hit_test';
+
+// Read clipboard text through the registered platform callback.
+public function GetClipboardText(
+  Ui: Context
+): option of cpointer of C.Char external Cui name 'cui_get_clipboard_text';
+
+// Write clipboard text through the registered platform callback.
+public procedure SetClipboardText(
+  Ui: Context;
+  Text: cpointer of C.Char
+) external Cui name 'cui_set_clipboard_text';
+
+// Compute the native CUI widget ID for Id in the current scope.
+public function MakeId(Ui: Context; Id: cpointer of C.Char): uint32 external Cui name 'cui_make_id';
+
+// Read the layout rectangle of native widget Id from the last completed frame.
+public function GetRect(Ui: Context; Id: uint32): Rect external Cui name 'cui_get_rect';
+
+// Read the geometry checksum of the latest completed CUI draw list.
+public function Geometry(Ui: Context): uint32 external Cui name 'fpas_cui_geometry';
+
+// Compute the root-scope native CUI widget ID matching Std.Ui.Gui local LocalId.
+public function WidgetId(Ui: Context; LocalId: string): uint32;
+requires (LocalId <> '') and not (#0 in LocalId);
+ensures (Id: uint32): Id <> 0;
+begin
+  using const KeyText: C.Block of C.Char := C.TextBlock('###' + LocalId);
+  return MakeId(Ui, KeyText.Address());
+end function;
+
+// Read and copy clipboard text via cui_get_clipboard_text.
+public function ReadClipboard(Ui: Context): string;
+begin
+  case GetClipboardText(Ui) of
+    when Some(const Pointer: cpointer of C.Char):
+      return C.CopyText(Pointer);
+    when None:
+      return '';
+  end case;
+end function;
+
+// Write NUL-free Text via cui_set_clipboard_text.
+public procedure WriteClipboard(Ui: Context; Text: string);
+requires not (#0 in Text);
+begin
+  using const Block: C.Block of C.Char := C.TextBlock(Text);
+  SetClipboardText(Ui, Block.Address());
+end procedure;
+
+// Copy all unclaimed dropped file paths from Ui during the active frame.
+public function ReadDroppedFiles(Ui: Context): array of string;
+begin
+  const Count: int32 := DroppedFileCount(Ui);
+  if Count <= 0 then
+    return [];
+  end if;
+
+  var ResultBuf: ArrayList.Buffer of string := ArrayList.Empty();
+  ArrayList.Reserve(var ResultBuf, cast Count as int64);
+  for Index: int32 := 0 to Count - 1 do
+    case DroppedFile(Ui, Index) of
+      when Some(const Pointer: cpointer of C.Char):
+        ArrayList.Append(var ResultBuf, C.CopyText(Pointer));
+      when None:
+        null;
+    end case;
+  end for;
+
+  return ArrayList.Finish(ResultBuf);
+end function;
+
+// Deliver Paths directly to cui_input_file_drop without host limit enforcement.
+public procedure DropFilesRaw(Ui: Context; Paths: array of string; X: float32; Y: float32);
+requires Paths.Length() > 0;
+begin
+  using const PointerSlot: C.Block of cpointer of C.Char := C.Allocate(1);
+  for Path: string in Paths do
+    using const PathText: C.Block of C.Char := C.TextBlock(Path);
+    PointerSlot.Store(0, PathText.Address());
+    InputFileDrop(Ui, PointerSlot.Address(), 1, X, Y);
+  end for;
+end procedure;
+
+end unit;
+

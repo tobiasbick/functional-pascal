@@ -8,6 +8,8 @@ uses Std.Graphics.Vulkan.Driver as Driver;
 uses Std.Graphics.Vulkan.Memory as Memory;
 uses Std.Graphics.Vulkan.Model as Model;
 uses Std.Graphics.Vulkan.Resources as Resources;
+uses Std.Graphics.Vulkan.Ui.Pipeline as UiPipeline;
+uses Std.Graphics.Vulkan.Ui.Textures as UiTextures;
 uses Std.Interop.C as C;
 
 @C.Layout
@@ -193,6 +195,8 @@ public procedure Close(Context: Canvas.Context);
 begin
   const Data: Driver.View := Context.Session.Data;
   const State: Canvas.View := Context.Data;
+  UiPipeline.Close(Data, State.UiPipeline);
+  UiTextures.Close(Data, State.UiTextures);
   Memory.Drop(Data, 'Buffer', State.MeshStream);
   Resources.Drop(Data, 'Pipeline', State.MeshPipeline);
   Memory.Drop(Data, 'Buffer', State.Stream);

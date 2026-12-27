@@ -13,29 +13,12 @@ See the [native window loop](../../docs/pascal/std/ui/gui/host.md#native-window-
 | `cui.c` | `bc79cc83b62adec5195c47fce0978298c531b828f88c6612afd81772069b4de7` |
 | `cui.h` | `3f7b04471b83473bc6c6625e76fa006ce7ff08bc0ca94bb28c98880916f09a1e` |
 
-## Optional backends and renderers
+## Core-only build
 
-Copy the following files from the same revision into `upstream/`.
-Preserve the paths and LF line endings.
-The [CUI build](../../docs/pascal/program-structure/cui-build.md) uses the combined public header for all translation units.
-SDL2, SDL3 and GLFW use the implementations in `cui.c`.
-For Wayland, `CUI_NO_APP` omits the combined window layer.
-The build uses the separate app loop, dialogs and Wayland source instead.
-
-| File | SHA-256 |
-| --- | --- |
-| [Internal declarations](upstream/src/cui_internal.h) | `c6b86d8dabfe8be55412b4479ab7cd33b1c1be513ba270eb42b62ba111011698` |
-| [App loop](upstream/src/platform/cui_app.c) | `8049fc244f8d671eb27ca4d3c7a7a2aaae5b242c08f7cfc25cb2e92b7f193631` |
-| [Wayland](upstream/src/platform/cui_app_wayland.c) | `c23f6ddbeabd376de5c8ab3ed13608916ff75a4d50abc53801e57cc6b118a0a8` |
-| [Wayland keymap cache](upstream/src/platform/cui_wayland_keymap.h) | `e3e7f9de3564859ea94ac9010ab09e490337e295d7fa54da4c26e0c5c00a516f` |
-| [Dialogs](upstream/src/platform/cui_dialogs.c) | `fce628ff67383463450893a46b7ca25c19947c1c8fdd79e10a09bb6ef2182482` |
-| [Window interface](upstream/src/platform/cui_platform.h) | `bbaa4453dc9ae8ab110602c6c5b4803b510a4aac996b58063a77282672f73aa5` |
-| [Wake pipe](upstream/src/platform/cui_wake_pipe.h) | `0e93ac514fd02f486264b5c9089d6a1769952b889d9f472bceb0a3541578415e` |
-| [Direct3D 12](upstream/src/render/cui_render_d3d12.c) | `5fe40f4436fb08c45db3856ebb15f40e684b319e6a15e4f1c5cc73f5aa39d81a` |
-| [Vulkan](upstream/src/render/cui_render_vulkan.c) | `b50b11d87a0d49e476dd397c2ecaa3baf783b8b378a3b4cc707b920606393043` |
-| [Fragment shader](upstream/src/render/cui_render_vulkan.frag) | `09d77758f639afb94793331f6cd66f4406e0fe4f26926c61eb445781e90564e9` |
-| [Vertex shader](upstream/src/render/cui_render_vulkan.vert) | `3afc8a6240892e52c87c8258bd4277a0cac93df58d74d7408086e90d5adf0463` |
-| [Compiled shaders](upstream/src/render/generated/cui_render_vulkan_spirv.h) | `a147f1468cc3b8713bdd98720466e7a4ef2e339270f284baa50446c2b0675b2d` |
+The [CUI build](../../docs/pascal/program-structure/build/cui-build.md) keeps `upstream/cui.c` and `upstream/cui.h` unmodified.
+At build time, [cmake/cui-core.cmake](../../cmake/cui-core.cmake) writes `cui_core.c` without `cui_render_gl.c`.
+[cmake/cui.cmake](../../cmake/cui.cmake) defines `CUI_NO_APP` to omit the CUI window and app layer.
+Desktop windows use `Std.Ui.Window`, FPAS Vulkan, and the CUI software rasterizer.
 
 ## Native integration
 

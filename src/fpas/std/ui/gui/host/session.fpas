@@ -1,0 +1,1947 @@
+// [Documentation](../../../../../../docs/pascal/std/ui/gui/host.md)
+
+unit Std.Ui.Gui.Host.Session;
+
+uses Std.Collections.ArrayList as ArrayList;
+uses Std.Execution.Mailboxes as Mailboxes;
+uses Std.Execution.Threads as Threads;
+uses Std.Interop.C as C;
+uses Std.Math as Math;
+uses Std.Time as Time;
+uses Std.Ui.Gui.Desktop as Desktop;
+uses Std.Ui.Gui.Desktop.Host as WindowHost;
+uses Std.Ui.Gui.Events as Events;
+uses Std.Ui.Gui.Host.Core as Core;
+uses Std.Ui.Gui.Host.Editors as Editors;
+uses Std.Ui.Gui.Host.EventState as EventState;
+uses Std.Ui.Gui.Host.KeyMap as KeyMap;
+uses Std.Ui.Gui.Host.Platform as Platform;
+uses Std.Ui.Gui.Host.Router as Router;
+uses Std.Ui.Gui.Rendering.Frame as Render;
+uses Std.Ui.Gui.Rendering.Widgets as Widgets;
+uses Std.Ui.Gui.Views as Views;
+uses Std.Ui.Mvu as Mvu;
+uses Std.Ui.Mvu.Runner as Runner;
+uses Std.Ui.Window as Window;
+
+// Result returned by a presenter after attempting to present a completed CUI frame.
+public type PresentOutcome = enum
+  // Presentation succeeded; NextPaceMs optionally provides a frame-paced wakeup interval.
+  Presented(NextPaceMs: option of uint64);
+  // Presentation was deferred; RetryAtMs optionally gives the monotonic retry time.
+  Deferred(RetryAtMs: option of uint64);
+  // The underlying surface changed and requires a fresh frame at the new geometry.
+  SurfaceChanged;
+  // Presentation failed with a diagnostic Reason.
+  Failed(Reason: string);
+end enum;
+
+// Presenter adapter pluggable by Phase 2 recording tests and Phase 3 software/Vulkan backends.
+public type Presenter = record
+  // Human-readable backend identifier reported in Events.Completed.
+  public Backend: string := 'headless';
+  // Concrete drawing engine reported in Events.Completed.
+  public Renderer: Events.Renderer := Events.Renderer.Software;
+  // Display refresh rate in Hz used to pace non-blocking animations; <= 0 falls back to 60.
+  public RefreshHz: int32 := 60;
+  // True when Present blocks on vertical sync and handles animation pacing directly.
+  public BlockingPresent: boolean := false;
+  // Present DrawData for FrameNumber at geometry Revision, DPI Scale, and framebuffer pixels.
+  public Present: function(
+    DrawData: option of cpointer of Core.DrawData;
+    FrameNumber: int64;
+    Revision: uint64;
+    Scale: float32;
+    WidthPx: int32;
+    HeightPx: int32
+  ): PresentOutcome;
+  // Retry presenting a previously deferred FrameNumber without repeating CUI or MVU work.
+  public Retry: function(FrameNumber: int64; Revision: uint64): PresentOutcome;
+  // Optional hook to update software rasterizer worker thread count.
+  public SetSoftwareThreads: option of procedure(Count: int32) := None;
+  // Optional custom renderer texture interface bound via Platform.BindWithRenderer.
+  public RendererIface: option of Core.RendererIface := None;
+  // Optional callback returning the confirmed window geometry revision during live resize hooks.
+  public SurfaceRevision: option of function(): uint64 := None;
+end record;
+
+// Configuration for an FPAS-owned GUI host session.
+public type Config = record
+  // Window title without embedded NUL.
+  public Title: string := 'FPAS';
+  // Initial logical client width in points.
+  public Width: int32 := 960;
+  // Initial logical client height in points.
+  public Height: int32 := 640;
+  // Minimum logical client width in points, or zero for unconstrained.
+  public MinWidth: int32 := 0;
+  // Minimum logical client height in points, or zero for unconstrained.
+  public MinHeight: int32 := 0;
+  // Initial DPI scale factor for headless or pre-inspect sessions.
+  public Scale: float32 := 1.0;
+  // Enable custom title-bar window chrome reporting.
+  public CustomTitleBar: boolean := false;
+  // Load a system CJK fallback font on CUI context creation.
+  public LoadSystemCjk: boolean := false;
+  // Open initially in desktop fullscreen mode when supported.
+  public Fullscreen: boolean := false;
+  // Disable animations when true for deterministic testing.
+  public ReducedMotion: boolean := false;
+  // Preferred desktop protocol when opening a native window.
+  public Desktop: Window.Backend := Window.Backend.Automatic;
+  // Optional software rasterizer thread count applied at startup.
+  public SoftwareThreads: option of int32 := None;
+  // Capacity of each MVU mailbox.
+  public Capacity: int64 := 64;
+  // Maximum number of concurrent worker tasks.
+  public Workers: int64 := 4;
+  // Optional root content padding in logical points.
+  public ContentPadding: option of float32 := Some(16.0);
+  // Optional callback receiving the borrowed native display handle on the owner thread.
+  public OnNativeDisplay: option of procedure(Display: Window.NativeDisplay) := None;
+end record;
+
+// Errors terminating an FPAS-owned GUI host session.
+public type SessionError = error
+  // Window title contains an embedded NUL character.
+  InvalidTitle = 'The window title cannot contain a NUL character';
+  // CUI core context creation or platform bridge allocation failed.
+  ContextUnavailable = 'Could not create the CUI core context';
+  // Native window creation or wait failed.
+  WindowFailed(Cause: Window.WindowError) = 'Native window operation failed';
+  // Rendering the view failed with Reason.
+  RenderFailed(Reason: string) = 'Could not render the GUI view';
+  // Presenting a frame failed with Reason.
+  PresentFailed(Reason: string) = 'Could not present the GUI frame';
+  // A timer subscription had an empty ID or zero interval.
+  InvalidTimer(Id: string) = 'A window timer must have a nonempty ID and a positive interval';
+  // Duplicate timer ID in the same subscription list.
+  DuplicateTimer(Id: string) = 'Window timer IDs must be unique';
+  // A primary shortcut key was outside uppercase ASCII A..Z.
+  InvalidShortcut = 'A GUI primary shortcut key must be an uppercase ASCII letter';
+  // Monotonic clock read failed.
+  ClockFailed(Cause: Time.IoError) = 'Could not read the monotonic clock';
+end error;
+
+// Confirmed surface geometry, visibility, and focus state owned by the session engine.
+public type SurfaceState = record
+  // Logical client width in points.
+  public LogicalWidth: float32 := 960.0;
+  // Logical client height in points.
+  public LogicalHeight: float32 := 640.0;
+  // Framebuffer drawable width in device pixels.
+  public DrawableWidth: int32 := 960;
+  // Framebuffer drawable height in device pixels.
+  public DrawableHeight: int32 := 640;
+  // Confirmed monitor DPI scale factor.
+  public Scale: float32 := 1.0;
+  // Monotonic geometry revision.
+  public Revision: uint64 := 1;
+  // Whether the surface is visible and able to present.
+  public Visible: boolean := true;
+  // Whether keyboard focus is currently on the window.
+  public Focused: boolean := true;
+  // Confirmed desktop window state (Normal, Minimized, Maximized, Fullscreen).
+  public WindowState: Window.WindowState := Window.WindowState.Normal;
+  // Whether the user can resize the window interactively.
+  public Resizable: boolean := true;
+end record;
+
+// Outcome of executing one host frame step.
+public type FrameStep = record
+  // True when CUI opened and completed a frame during this step.
+  public RanFrame: boolean := false;
+  // True when presentation succeeded and published Router.Displayed.
+  public Presented: boolean := false;
+  // True when presentation was deferred and awaits RetryPresent.
+  public Deferred: boolean := false;
+  // Latest completed CUI frame number.
+  public FrameNumber: int64 := 0;
+  // Latest geometry revision rendered by CUI.
+  public Revision: uint64 := 0;
+  // Platform commands recorded during the completed frame and extracted once.
+  public Commands: Platform.PendingCommands := Platform.PendingCommands();
+  // Number of widget messages emitted during frame submission.
+  public WidgetMessages: int64 := 0;
+  // Number of primary shortcut messages emitted during input dispatch.
+  public ShortcutMessages: int64 := 0;
+  // Number of unclaimed dropped file paths routed to FilesDropped.
+  public UnclaimedDropCount: int64 := 0;
+  // Next monotonic wakeup deadline in milliseconds, or None when idle indefinitely.
+  public NextDeadline: option of uint64 := None;
+end record;
+
+// FPAS-owned GUI host engine usable both step-by-step in-process and against a live Window.Handle.
+public type Engine of (TModel, TMsg, THost) = record
+  // Persistent CUI core rendering context.
+  public Ui: Core.Context;
+  // Platform and renderer callback bridge kept alive across CUI teardown.
+  public Bridge: Platform.State;
+  // Retained editor buffers, image textures, and countdown timestamps.
+  public Buffers: Editors.Table;
+  // Shared input router queue, batching, deferred paste, and displayed snapshot state.
+  public Router: Router.State;
+  // Timer, focus, and viewport subscription state.
+  public Events: EventState.State of TMsg;
+  // Serialized MVU session owning the committed model and deferred jobs.
+  public Mvu: Mvu.Session of (TModel, TMsg, boolean, THost);
+  // Derive an immutable view tree from a committed model.
+  public Describe: function(Model: TModel): Views.View of TMsg;
+  // Derive native event subscriptions from a committed model.
+  public Subscribe: function(Model: TModel): Events.Subscriptions of TMsg;
+  // Active frame presenter.
+  public Present: Presenter;
+  // Confirmed surface geometry, visibility, and focus state.
+  public Surface: SurfaceState;
+  // Latest view tree derived from the committed model.
+  public Tree: Views.View of TMsg;
+  // Latest subscriptions derived from the committed model.
+  public Selected: Events.Subscriptions of TMsg;
+  // Optional root content inset in logical points.
+  public Padding: option of float32 := None;
+  // Whether custom title-bar window chrome is enabled.
+  public CustomTitleBar: boolean := false;
+  // Total completed regular frames.
+  public FrameNumber: int64 := 0;
+  // Monotonic timestamp in milliseconds of the preceding regular frame.
+  public LastFrameMs: uint64 := 0;
+  // True after the first regular frame has established LastFrameMs.
+  public HasLastFrame: boolean := false;
+  // Re-entrancy guard set while a CUI frame is open.
+  public InFrame: boolean := false;
+  // True once the session has closed and must stop drawing.
+  public Closed: boolean := false;
+  // True while a native or custom-title-bar close request awaits handling.
+  public ClosingRequested: boolean := false;
+  // True when committed model updates require rebuilding Tree and Selected.
+  public ModelDirty: boolean := true;
+  // True when an explicit redraw is required without waiting for input.
+  public NeedsRedraw: boolean := true;
+  // True while a completed frame awaits Presenter.Retry after PresentOutcome.Deferred.
+  public PendingPresent: boolean := false;
+  // Candidate displayed snapshot held until Presenter.Retry returns Presented.
+  public PendingDisplayed: option of Router.DisplayedFrame := None;
+  // Optional monotonic retry deadline returned by PresentOutcome.Deferred.
+  public RetryDeadline: option of uint64 := None;
+  // Optional monotonic pacing deadline returned by PresentOutcome.Presented.
+  public PaceDeadline: option of uint64 := None;
+  // Optional monotonic deadline for an active asynchronous clipboard transfer.
+  public ClipboardDeadline: option of uint64 := None;
+  // Most recent regular frame layout observation.
+  public LastCompleted: option of Events.Completed := None;
+  // Controls submitted during the most recent regular frame.
+  public LastControls: array of Widgets.Submission := [];
+  // Number of live-resize redraws successfully presented.
+  public LiveRedrawCount: int64 := 0;
+  // True after Close has destroyed the CUI context and disposed Bridge.
+  public Disposed: boolean := false;
+end record;
+
+type CaptionCell = record
+  public Ui: Core.Context;
+  public LayoutRevision: uint64 := 0;
+  public Displayed: Router.DisplayedFrame := Router.DisplayedFrame();
+end record;
+
+type LiveCell of TMsg = record
+  public Ui: Core.Context;
+  public Bridge: Platform.State;
+  public Buffers: Editors.Table;
+  public Tree: Views.View of TMsg;
+  public Padding: option of float32 := None;
+  public Present: Presenter;
+  public Surface: SurfaceState;
+  public FrameNumber: int64 := 0;
+  public InFrame: boolean := false;
+  public Closed: boolean := false;
+  public Displayed: Router.DisplayedFrame := Router.DisplayedFrame();
+  public Updated: boolean := false;
+  public LiveCount: int64 := 0;
+end record;
+
+function DefaultPresent(
+  DrawData: option of cpointer of Core.DrawData;
+  FrameNumber: int64;
+  Revision: uint64;
+  Scale: float32;
+  WidthPx: int32;
+  HeightPx: int32
+): PresentOutcome;
+begin
+  discard DrawData;
+  discard FrameNumber;
+  discard Revision;
+  discard Scale;
+  discard WidthPx;
+  discard HeightPx;
+  return PresentOutcome.Presented(None);
+end function;
+
+function DefaultRetry(FrameNumber: int64; Revision: uint64): PresentOutcome;
+begin
+  discard FrameNumber;
+  discard Revision;
+  return PresentOutcome.Presented(None);
+end function;
+
+// Construct a default non-blocking headless presenter that succeeds immediately on every frame.
+public function RecordingPresenter(): Presenter;
+begin
+  return Presenter(
+    Backend := 'headless',
+    Renderer := Events.Renderer.Software,
+    RefreshHz := 60,
+    BlockingPresent := false,
+    Present := DefaultPresent,
+    Retry := DefaultRetry
+  );
+end function;
+
+function RefreshIntervalMs(RefreshHz: int32): uint64;
+begin
+  const Hz: int64 := if RefreshHz > 0 then
+    cast RefreshHz as int64
+  else
+    60
+  end if;
+  const Interval: int64 := 1000 div Hz;
+  return if Interval > 0 then
+    cast Interval as uint64
+  else
+    cast 1 as uint64
+  end if;
+end function;
+
+function MinDeadline(Current: option of uint64; Candidate: uint64): option of uint64;
+begin
+  return case Current of
+    when None: Some(Candidate);
+    when Some(const Existing: uint64): if Candidate < Existing then
+        Some(Candidate)
+      else
+        Some(Existing)
+      end if;
+  end case;
+end function;
+
+function SurfaceFromSnapshot(Snap: Window.Snapshot): SurfaceState;
+begin
+  const Scale: float32 := if Snap.Scale > 0.0 then
+    Snap.Scale
+  elsif Snap.Dpi > 0 then
+    cast Snap.Dpi as float32 / 96.0
+  else
+    1.0
+  end if;
+  const LogicalW: float32 := if Snap.ClientWidth > 0 then
+    cast Snap.ClientWidth as float32
+  elsif Snap.Width > 0 then
+    cast Snap.Width as float32 / Scale
+  else
+    0.0
+  end if;
+  const LogicalH: float32 := if Snap.ClientHeight > 0 then
+    cast Snap.ClientHeight as float32
+  elsif Snap.Height > 0 then
+    cast Snap.Height as float32 / Scale
+  else
+    0.0
+  end if;
+  return SurfaceState(
+    LogicalWidth := LogicalW,
+    LogicalHeight := LogicalH,
+    DrawableWidth := Snap.Width,
+    DrawableHeight := Snap.Height,
+    Scale := Scale,
+    Revision := if Snap.Revision > 0 then
+      Snap.Revision
+    else
+      cast 1 as uint64
+    end if,
+    Visible := Snap.Visible,
+    Focused := Snap.Focused,
+    WindowState := Snap.State,
+    Resizable := Snap.Resizable
+  );
+end function;
+
+function BuildCompleted of (TModel, TMsg, THost)(
+  Eng: Engine of (TModel, TMsg, THost);
+  Items: array of Widgets.Submission
+): Events.Completed;
+begin
+  const Size: Core.Vec2 := Core.ViewportSize(Eng.Ui);
+  const Owner: uint32 := Core.FocusedId(Eng.Ui);
+  var ControlsBuf: ArrayList.Buffer of Events.LaidOut := ArrayList.Empty();
+  ArrayList.Reserve(var ControlsBuf, Items.Length());
+  for Item: Widgets.Submission in Items do
+    const Area: Core.Rect := Core.GetRect(Eng.Ui, Item.NativeId);
+    ArrayList.Append(
+      var ControlsBuf,
+      Events.LaidOut(
+        Name := Item.Name,
+        X := Area.X,
+        Y := Area.Y,
+        Width := Area.Width,
+        Height := Area.Height,
+        Enabled := Item.Enabled,
+        Focused := (Owner <> 0) and (Owner = Item.NativeId)
+      )
+    );
+  end for;
+
+  return Events.Completed(
+    Number := Eng.FrameNumber,
+    Size := Events.Viewport(Width := Size.X, Height := Size.Y),
+    Scale := Core.DpiScale(Eng.Ui),
+    Backend := Eng.Present.Backend,
+    Renderer := Eng.Present.Renderer,
+    Software := Eng.Present.Renderer = Events.Renderer.Software,
+    Focused := Core.WindowFocused(Eng.Ui),
+    Redraw := Core.NeedsRedraw(Eng.Ui),
+    Wakeup := Core.NextWakeup(Eng.Ui),
+    Controls := ArrayList.Finish(ControlsBuf)
+  );
+end function;
+
+function AdvanceMvu of (TModel, TMsg, THost)(var Eng: Engine of (TModel, TMsg, THost)): boolean;
+begin
+  var Changed: boolean := false;
+  while Eng.Mvu.Open do
+    case Mvu.Advance(var Eng.Mvu) of
+      when Mvu.Step.Idle:
+        return Changed;
+      when Mvu.Step.Updated:
+        Changed := true;
+      when Mvu.Step.Stale, Mvu.Step.Input(_):
+        null;
+    end case;
+  end while;
+
+  return Changed;
+end function;
+
+procedure RefreshModel of (TModel, TMsg, THost)(var Eng: Engine of (TModel, TMsg, THost));
+begin
+  const Committed: TModel := Mvu.Model(Eng.Mvu);
+  Eng.Tree := Eng.Describe(Committed);
+  Eng.Selected := Eng.Subscribe(Committed);
+  Eng.ModelDirty := false;
+end procedure;
+
+function ArmTimers of (TModel, TMsg, THost)(
+  var Eng: Engine of (TModel, TMsg, THost);
+  NowMs: uint64
+): result of (boolean, SessionError);
+begin
+  const Timers: array of Events.Timer of TMsg := Eng.Selected.Timers;
+  case EventState.Arm(var Eng.Events, Timers, NowMs) of
+    when Ok(_):
+      return Ok(true);
+    when Error(EventState.TimerError.Invalid(const Id: string)):
+      return Error(SessionError.InvalidTimer(Id));
+    when Error(EventState.TimerError.Duplicate(const Id: string)):
+      return Error(SessionError.DuplicateTimer(Id));
+  end case;
+end function;
+
+// Create a new FPAS-owned GUI host engine with a persistent CUI core context and platform bridge.
+// Call Close to release editors, destroy the CUI context while renderer callbacks remain valid,
+// and dispose the platform bridge.
+public function Open of (TModel, TMsg, THost)(
+  Initial: TModel;
+  Update: escaping function(Model: TModel; Message: TMsg): Mvu.Transition of (TModel, TMsg, THost);
+  Describe: escaping function(Model: TModel): Views.View of TMsg;
+  Notify: escaping procedure(Model: TModel; Request: Mvu.HostRequest of THost);
+  Subscribe: escaping function(Model: TModel): Events.Subscriptions of TMsg;
+  Settings: Config;
+  Present: Presenter
+): result of (Engine of (TModel, TMsg, THost), SessionError);
+requires (Settings.Width > 0) and (Settings.Height > 0) and (Settings.Scale > 0.0)
+  and (Settings.Capacity > 0);
+  function Sources(Committed: TModel): array of Mvu.Subscription of TMsg;
+  begin
+    return Subscribe(Committed).Work;
+  end function;
+
+begin
+  if not Editors.ValidText(Settings.Title) then
+    return Error(SessionError.InvalidTitle);
+  end if;
+
+  const BridgeOpt: option of Platform.State := Platform.Open();
+  if BridgeOpt is None then
+    return Error(SessionError.ContextUnavailable);
+  end if;
+
+  const Bridge: Platform.State := BridgeOpt.Unwrap();
+  using const Desc: C.Block of Core.ContextDesc := C.Allocate(1);
+  Desc.Store(0, Core.ContextDesc(LoadSystemCjk := Settings.LoadSystemCjk));
+  const UiOpt: option of Core.Context := Core.Create(Some(Desc.Address()));
+  if UiOpt is None then
+    Platform.Dispose(Bridge);
+    return Error(SessionError.ContextUnavailable);
+  end if;
+
+  const Ui: Core.Context := UiOpt.Unwrap();
+  case Present.RendererIface of
+    when Some(const Iface: Core.RendererIface):
+      Platform.BindWithRenderer(Ui, Bridge, Iface);
+    when None:
+      Platform.Bind(Ui, Bridge);
+  end case;
+
+  const LogicalW: float32 := cast Settings.Width as float32;
+  const LogicalH: float32 := cast Settings.Height as float32;
+  const Scale: float32 := Settings.Scale;
+  const DrawableW: int32 := cast (cast Math.Round(
+    (cast LogicalW as float64) * (cast Scale as float64)
+  ) as int64) as int32;
+  const DrawableH: int32 := cast (cast Math.Round(
+    (cast LogicalH as float64) * (cast Scale as float64)
+  ) as int64) as int32;
+  Core.SetViewport(Ui, LogicalW, LogicalH, Scale);
+  if Settings.ReducedMotion then
+    Core.SetReducedMotion(Ui, true);
+  end if;
+
+  Platform.UpdateWindowFrame(Bridge, Settings.CustomTitleBar, false, true);
+  case Settings.SoftwareThreads of
+    when Some(const Count: int32):
+      case Present.SetSoftwareThreads of
+        when Some(const SetThreads: procedure(Count: int32)):
+          SetThreads(Count);
+        when None:
+          null;
+      end case;
+    when None:
+      null;
+  end case;
+
+  var MvuState: Mvu.Session of (TModel, TMsg, boolean, THost) := Mvu.Start(
+    Initial, Update, Notify, Settings.Capacity
+  );
+  Mvu.SetSubscriptions(var MvuState, Sources);
+  const InitialTree: Views.View of TMsg := Describe(Initial);
+  const InitialSelected: Events.Subscriptions of TMsg := Subscribe(Initial);
+  const InitialSurface: SurfaceState := SurfaceState(
+    LogicalWidth := LogicalW,
+    LogicalHeight := LogicalH,
+    DrawableWidth := if DrawableW > 0 then
+      DrawableW
+    else
+      Settings.Width
+    end if,
+    DrawableHeight := if DrawableH > 0 then
+      DrawableH
+    else
+      Settings.Height
+    end if,
+    Scale := Scale,
+    Revision := cast 1 as uint64,
+    Visible := true,
+    Focused := Core.WindowFocused(Ui),
+    WindowState := if Settings.Fullscreen then
+      Window.WindowState.Fullscreen
+    else
+      Window.WindowState.Normal
+    end if,
+    Resizable := true
+  );
+  return Ok(
+    Engine(
+      Ui := Ui,
+      Bridge := Bridge,
+      Buffers := Editors.Open(),
+      Router := Router.State(LayoutRevision := InitialSurface.Revision),
+      Events := EventState.State(Focused := InitialSurface.Focused),
+      Mvu := MvuState,
+      Describe := Describe,
+      Subscribe := Subscribe,
+      Present := Present,
+      Surface := InitialSurface,
+      Tree := InitialTree,
+      Selected := InitialSelected,
+      Padding := Settings.ContentPadding,
+      CustomTitleBar := Settings.CustomTitleBar,
+      ModelDirty := false,
+      NeedsRedraw := true
+    )
+  );
+end function;
+
+// Release editor buffers, destroy the CUI context while renderer callbacks remain valid,
+// and dispose the platform bridge. Idempotent across repeated calls.
+public procedure Close of (TModel, TMsg, THost)(var Eng: Engine of (TModel, TMsg, THost));
+ensures Eng.Closed and Eng.Disposed;
+begin
+  Eng.Closed := true;
+  if Eng.Disposed then
+    return;
+  end if;
+
+  Mvu.Close(var Eng.Mvu);
+  Platform.DiscardCommands(Eng.Bridge);
+  Editors.ReleaseTextures(Eng.Ui, var Eng.Buffers);
+  Editors.Sweep(var Eng.Buffers, 0);
+  Core.Destroy(Eng.Ui);
+  Platform.Dispose(Eng.Bridge);
+  Eng.Disposed := true;
+end procedure;
+
+// Apply confirmed Surface geometry, visibility, and window state to Eng.
+// Requests a fresh frame when restoring from hidden or minimized state or on geometry changes.
+public procedure UpdateSurface of (TModel, TMsg, THost)(
+  var Eng: Engine of (TModel, TMsg, THost);
+  Surface: SurfaceState
+);
+begin
+  const WasSuppressed: boolean := (not Eng.Surface.Visible)
+    or (Eng.Surface.WindowState = Window.WindowState.Minimized);
+  const NowVisible: boolean := Surface.Visible
+    and (Surface.WindowState <> Window.WindowState.Minimized);
+  const GeometryChanged: boolean := (Surface.Revision <> Eng.Surface.Revision)
+    or (Surface.LogicalWidth <> Eng.Surface.LogicalWidth)
+    or (Surface.LogicalHeight <> Eng.Surface.LogicalHeight)
+    or (Surface.DrawableWidth <> Eng.Surface.DrawableWidth)
+    or (Surface.DrawableHeight <> Eng.Surface.DrawableHeight)
+    or (Surface.Scale <> Eng.Surface.Scale);
+  Eng.Surface := Surface;
+  Eng.Router.LayoutRevision := Surface.Revision;
+  Platform.UpdateWindowFrame(
+    Eng.Bridge,
+    Eng.CustomTitleBar,
+    Surface.WindowState = Window.WindowState.Maximized,
+    Surface.Resizable
+  );
+  if (WasSuppressed and NowVisible) or GeometryChanged then
+    Eng.NeedsRedraw := true;
+  end if;
+end procedure;
+
+// Ingest one Std.Ui.Window.Event into Eng lifecycle state or Router.Queue.
+public procedure IngestWindowEvent of (TModel, TMsg, THost)(
+  var Eng: Engine of (TModel, TMsg, THost);
+  Event: Window.Event
+);
+begin
+  case Event.Kind of
+    when Window.Kind.Close:
+      Eng.ClosingRequested := true;
+    when Window.Kind.Redraw:
+      Eng.NeedsRedraw := true;
+    when Window.Kind.Geometry:
+      if Event.Revision > Eng.Surface.Revision then
+        Eng.Surface.Revision := Event.Revision;
+        Eng.Router.LayoutRevision := Event.Revision;
+      end if;
+
+      Eng.NeedsRedraw := true;
+    when Window.Kind.State:
+      const WasMinimized: boolean := Eng.Surface.WindowState = Window.WindowState.Minimized;
+      Eng.Surface.WindowState := Event.State;
+      Platform.UpdateWindowFrame(
+        Eng.Bridge,
+        Eng.CustomTitleBar,
+        Event.State = Window.WindowState.Maximized,
+        Eng.Surface.Resizable
+      );
+      if WasMinimized and (Event.State <> Window.WindowState.Minimized) then
+        Eng.NeedsRedraw := true;
+      end if;
+    when Window.Kind.Focus:
+      Eng.Surface.Focused := Event.Focused;
+      Router.EnqueueWindowEvent(var Eng.Router, Event);
+      Eng.NeedsRedraw := true;
+    when Window.Kind.Overflow:
+      Router.OnFocusLossOrOverflow(var Eng.Router);
+      Eng.NeedsRedraw := true;
+    when Window.Kind.Wake:
+      Eng.NeedsRedraw := true;
+    when Window.Kind.Motion, Window.Kind.Button, Window.Kind.Leave, Window.Kind.CaptureLost, Window.Kind.Wheel, Window.Kind.Key, Window.Kind.Text, Window.Kind.FileHover, Window.Kind.FileDrop:
+      Router.EnqueueWindowEvent(var Eng.Router, Event);
+    when Window.Kind.Topology, Window.Kind.Mode, Window.Kind.Clipboard:
+      null;
+  end case;
+end procedure;
+
+// Publish updated clipboard readiness and text to Bridge and Router, replaying or cancelling
+// any pending deferred paste. Return true when a deferred paste was replayed into Router.Queue.
+public function NotifyClipboard of (TModel, TMsg, THost)(
+  var Eng: Engine of (TModel, TMsg, THost);
+  Generation: uint64;
+  Ready: boolean;
+  Text: string
+): boolean;
+requires not (#0 in Text);
+begin
+  Platform.UpdateClipboard(Eng.Bridge, Generation, Ready, Text);
+  const Ui: Core.Context := Eng.Ui;
+  const Replayed: boolean := Router.OnClipboardUpdated(var Eng.Router, Ui, Generation, Ready);
+  if Ready then
+    Eng.ClipboardDeadline := None;
+  end if;
+
+  if Replayed then
+    Eng.NeedsRedraw := true;
+  end if;
+
+  return Replayed;
+end function;
+
+// Compute the earliest absolute monotonic wakeup deadline in milliseconds, or None when idle.
+// Suppresses drawing deadlines while hidden or minimized and paces non-blocking animations at
+// the display refresh rate (60 Hz fallback) rather than spinning at 0 ms.
+public function ComputeDeadline of (TModel, TMsg, THost)(
+  Eng: Engine of (TModel, TMsg, THost);
+  NowMs: uint64
+): option of uint64;
+begin
+  if Eng.Closed or not Eng.Mvu.Open or Eng.ClosingRequested
+    or (Eng.Selected.WindowCommand is Some(_))
+  then
+    return Some(NowMs);
+  end if;
+
+  var Best: option of uint64 := None;
+  case EventState.WaitMs(Eng.Events, NowMs) of
+    when Some(const Wait: uint64):
+      Best := MinDeadline(Best, NowMs + Wait);
+    when None:
+      null;
+  end case;
+
+  case Eng.ClipboardDeadline of
+    when Some(const Limit: uint64):
+      Best := MinDeadline(Best, Limit);
+    when None:
+      null;
+  end case;
+
+  const CanDraw: boolean := Eng.Surface.Visible
+    and (Eng.Surface.WindowState <> Window.WindowState.Minimized)
+    and (Eng.Surface.DrawableWidth > 0) and (Eng.Surface.DrawableHeight > 0)
+    and (Eng.Surface.LogicalWidth > 0.0) and (Eng.Surface.LogicalHeight > 0.0);
+  if not CanDraw then
+    return Best;
+  end if;
+
+  if Eng.PendingPresent then
+    const RetryAt: uint64 := case Eng.RetryDeadline of
+      when Some(const Target: uint64): Target;
+      when None: NowMs + RefreshIntervalMs(Eng.Present.RefreshHz);
+    end case;
+    Best := MinDeadline(Best, RetryAt);
+    return Best;
+  end if;
+
+  if Eng.ModelDirty or Eng.NeedsRedraw or (Eng.Router.Queue.Length() > 0) then
+    Best := MinDeadline(Best, NowMs);
+  end if;
+
+  if Core.NeedsRedraw(Eng.Ui) then
+    if Eng.Present.BlockingPresent then
+      Best := MinDeadline(Best, NowMs);
+    else
+      const PacedAt: uint64 := case Eng.PaceDeadline of
+        when Some(const Target: uint64): Target;
+        when None: NowMs + RefreshIntervalMs(Eng.Present.RefreshHz);
+      end case;
+      Best := MinDeadline(Best, PacedAt);
+    end if;
+  end if;
+
+  const WakeSec: float32 := Core.NextWakeup(Eng.Ui);
+  if WakeSec >= 0.0 then
+    const Scaled: float64 := (cast WakeSec as float64) * 1000.0;
+    const DelayMs: uint64 := cast (cast Math.Ceiling(Scaled) as int64) as uint64;
+    Best := MinDeadline(Best, NowMs + DelayMs);
+  end if;
+
+  return Best;
+end function;
+
+// Retry presenting a deferred frame without repeating input, widget messages, or platform commands.
+// Publishes Router.Displayed only when Presenter.Retry returns PresentOutcome.Presented.
+public function RetryPresent of (TModel, TMsg, THost)(
+  var Eng: Engine of (TModel, TMsg, THost);
+  NowMs: uint64
+): result of (PresentOutcome, SessionError);
+requires Eng.PendingPresent and (Eng.PendingDisplayed is Some(_));
+begin
+  const Candidate: Router.DisplayedFrame := Eng.PendingDisplayed.Unwrap();
+  const RetryFn: function(
+    FrameNumber: int64;
+    Revision: uint64
+  ): PresentOutcome := Eng.Present.Retry;
+  const Outcome: PresentOutcome := RetryFn(Candidate.FrameNumber, Candidate.Revision);
+  case Outcome of
+    when PresentOutcome.Presented(const PaceMs: option of uint64):
+      Eng.Router.Displayed := Candidate;
+      Eng.PendingPresent := false;
+      Eng.PendingDisplayed := None;
+      Eng.RetryDeadline := None;
+      Eng.PaceDeadline := case PaceMs of
+        when Some(const Delay: uint64): Some(NowMs + Delay);
+        when None: None;
+      end case;
+    when PresentOutcome.Deferred(const RetryAt: option of uint64):
+      Eng.RetryDeadline := RetryAt;
+    when PresentOutcome.SurfaceChanged:
+      Eng.PendingPresent := false;
+      Eng.PendingDisplayed := None;
+      Eng.RetryDeadline := None;
+      Eng.NeedsRedraw := true;
+    when PresentOutcome.Failed(const Reason: string):
+      return Error(SessionError.PresentFailed(Reason));
+  end case;
+
+  return Ok(Outcome);
+end function;
+
+function StepInternal of (TModel, TMsg, THost)(
+  var Eng: Engine of (TModel, TMsg, THost);
+  NowMs: uint64;
+  ExecuteCommand: option of function(Op: Desktop.Request): Desktop.Reply
+): result of (FrameStep, SessionError);
+begin
+  if Eng.Closed or not Eng.Mvu.Open then
+    Eng.Closed := true;
+    return Ok(FrameStep(FrameNumber := Eng.FrameNumber, Revision := Eng.Surface.Revision));
+  end if;
+
+  // Step 1: drain MVU mailbox, arm timers, process close and due subscriptions, run window command.
+  if AdvanceMvu(var Eng) then
+    Eng.ModelDirty := true;
+    Eng.NeedsRedraw := true;
+  end if;
+
+  if not Eng.Mvu.Open then
+    Eng.Closed := true;
+    return Ok(FrameStep(FrameNumber := Eng.FrameNumber, Revision := Eng.Surface.Revision));
+  end if;
+
+  if Eng.ModelDirty then
+    RefreshModel(var Eng);
+    Eng.NeedsRedraw := true;
+  end if;
+
+  discard try ArmTimers(var Eng, NowMs);
+
+  if Eng.ClosingRequested then
+    Eng.ClosingRequested := false;
+    case Eng.Selected.CloseRequested of
+      when None:
+        Mvu.Close(var Eng.Mvu);
+        Eng.Closed := true;
+        return Ok(FrameStep(FrameNumber := Eng.FrameNumber, Revision := Eng.Surface.Revision));
+      when Some(const CloseMsg: TMsg):
+        Mvu.Dispatch(var Eng.Mvu, CloseMsg);
+        discard AdvanceMvu(var Eng);
+        if not Eng.Mvu.Open then
+          Eng.Closed := true;
+          return Ok(FrameStep(FrameNumber := Eng.FrameNumber, Revision := Eng.Surface.Revision));
+        end if;
+
+        RefreshModel(var Eng);
+        discard try ArmTimers(var Eng, NowMs);
+        Eng.NeedsRedraw := true;
+    end case;
+  end if;
+
+  const CurrentViewport: option of Events.Viewport := if (Eng.Selected.ViewportChanged is Some(_))
+    and (Eng.Surface.LogicalWidth > 0.0) and (Eng.Surface.LogicalHeight > 0.0)
+  then
+    Some(Events.Viewport(Width := Eng.Surface.LogicalWidth, Height := Eng.Surface.LogicalHeight))
+  else
+    None
+  end if;
+  const Signals: EventState.Input := EventState.Input(
+    Focused := Eng.Surface.Focused,
+    Viewport := CurrentViewport,
+    Paths := [],
+    Closing := false
+  );
+  const SelectedSub: Events.Subscriptions of TMsg := Eng.Selected;
+  const SubMessages: array of TMsg := EventState.Collect(
+    var Eng.Events, SelectedSub, Signals, NowMs
+  );
+  if SubMessages.Length() > 0 then
+    for Msg: TMsg in SubMessages do
+      if not Eng.Mvu.Open then
+        break;
+      end if;
+
+      Mvu.Dispatch(var Eng.Mvu, Msg);
+    end for;
+
+    discard AdvanceMvu(var Eng);
+    if not Eng.Mvu.Open then
+      Eng.Closed := true;
+      return Ok(FrameStep(FrameNumber := Eng.FrameNumber, Revision := Eng.Surface.Revision));
+    end if;
+
+    RefreshModel(var Eng);
+    discard try ArmTimers(var Eng, NowMs);
+    Eng.NeedsRedraw := true;
+  end if;
+
+  if (Eng.Selected.WindowCommand is Some(_)) and (ExecuteCommand is Some(_)) then
+    const Pending: Desktop.Command of TMsg := Eng.Selected.WindowCommand.Unwrap();
+    const RunCmd: function(Op: Desktop.Request): Desktop.Reply := ExecuteCommand.Unwrap();
+    const Reply: Desktop.Reply := RunCmd(Pending.Operation);
+    Mvu.Dispatch(var Eng.Mvu, Pending.Complete(Reply));
+    discard AdvanceMvu(var Eng);
+    if not Eng.Mvu.Open then
+      Eng.Closed := true;
+      return Ok(FrameStep(FrameNumber := Eng.FrameNumber, Revision := Eng.Surface.Revision));
+    end if;
+
+    RefreshModel(var Eng);
+    discard try ArmTimers(var Eng, NowMs);
+    Eng.NeedsRedraw := true;
+  end if;
+
+  if Eng.PendingPresent then
+    if Eng.Router.Displayed.Valid and (Eng.Router.LayoutRevision <>
+      Eng.Router.Displayed.Revision)
+    then
+      discard Router.TakeBatch(var Eng.Router);
+    end if;
+
+    return Ok(
+      FrameStep(
+        RanFrame := false,
+        Presented := false,
+        Deferred := true,
+        FrameNumber := Eng.FrameNumber,
+        Revision := Eng.Surface.Revision,
+        NextDeadline := ComputeDeadline(Eng, NowMs)
+      )
+    );
+  end if;
+
+  const CanDraw: boolean := Eng.Surface.Visible
+    and (Eng.Surface.WindowState <> Window.WindowState.Minimized)
+    and (Eng.Surface.DrawableWidth > 0) and (Eng.Surface.DrawableHeight > 0)
+    and (Eng.Surface.LogicalWidth > 0.0) and (Eng.Surface.LogicalHeight > 0.0);
+  if not CanDraw then
+    return Ok(
+      FrameStep(
+        RanFrame := false,
+        Presented := false,
+        Deferred := false,
+        FrameNumber := Eng.FrameNumber,
+        Revision := Eng.Surface.Revision,
+        NextDeadline := ComputeDeadline(Eng, NowMs)
+      )
+    );
+  end if;
+
+  // Step 2: apply confirmed logical viewport and DPI scale.
+  Eng.Router.LayoutRevision := Eng.Surface.Revision;
+  Core.SetViewport(
+    Eng.Ui,
+    Eng.Surface.LogicalWidth,
+    Eng.Surface.LogicalHeight,
+    Eng.Surface.Scale
+  );
+
+  // Step 3: take one bounded batch and apply pre-frame pointer, wheel, hover, and drop inputs.
+  const CurrentBatch: Router.Batch := Router.TakeBatch(var Eng.Router);
+  Router.ApplyPreFrame(Eng.Ui, var Eng.Router, CurrentBatch.PreFrame);
+  var HasDropInBatch: boolean := false;
+  for Ev: Router.Input in CurrentBatch.PreFrame do
+    if Ev is Router.Input.FileDrop(_, _, _, _) then
+      HasDropInBatch := true;
+      break;
+    end if;
+  end for;
+
+  // Step 4: begin CUI frame with elapsed monotonic seconds and dispatch key/text/focus events.
+  const DefaultDeltaMs: uint64 := RefreshIntervalMs(Eng.Present.RefreshHz);
+  const DeltaMs: uint64 := if not Eng.HasLastFrame then
+    DefaultDeltaMs
+  elsif NowMs > Eng.LastFrameMs then
+    NowMs - Eng.LastFrameMs
+  else
+    0
+  end if;
+  const DeltaSeconds: float32 := (cast DeltaMs as float32) / 1000.0;
+  Eng.LastFrameMs := NowMs;
+  Eng.HasLastFrame := true;
+  Eng.FrameNumber := Eng.FrameNumber + 1;
+  Eng.InFrame := true;
+  Eng.NeedsRedraw := false;
+
+  Core.BeginFrame(Eng.Ui, DeltaSeconds);
+  const Ui: Core.Context := Eng.Ui;
+  const Shortcuts: array of Events.PrimaryShortcut of TMsg := Eng.Selected.Shortcuts;
+  const Bridge: Platform.State := Eng.Bridge;
+  const Dispatched: Router.DispatchResult of TMsg := Router.DispatchEvents(
+    Ui,
+    var Eng.Router,
+    CurrentBatch.Dispatch,
+    Shortcuts,
+    Some(Bridge)
+  );
+  if Dispatched.InvalidShortcut then
+    Core.EndFrame(Eng.Ui);
+    Platform.DiscardCommands(Eng.Bridge);
+    Eng.InFrame := false;
+    return Error(SessionError.InvalidShortcut);
+  end if;
+
+  // Step 5: submit view from committed model, apply focus/scroll once, copy unclaimed drops.
+  const FocusTarget: option of string := Mvu.TakeFocus(var Eng.Mvu);
+  const ScrollRequests: array of Mvu.ScrollRequest := Mvu.TakeScroll(var Eng.Mvu);
+  const ObserveLayout: boolean := Eng.Selected.OnLayout is Some(_);
+  const TreeView: Views.View of TMsg := Eng.Tree;
+  const Padding: option of float32 := Eng.Padding;
+  const CurrentNumber: int64 := Eng.FrameNumber;
+  var Pass: Widgets.FrameState of TMsg := Widgets.FrameState(
+    Ui := Ui,
+    Number := CurrentNumber,
+    Focus := FocusTarget,
+    Live := false,
+    Observe := ObserveLayout
+  );
+  Render.Submit(var Pass, TreeView, var Eng.Buffers, Padding, ScrollRequests);
+  Editors.Sweep(var Eng.Buffers, CurrentNumber);
+  if Pass.Failure is Some(_) then
+    Core.EndFrame(Eng.Ui);
+    Platform.DiscardCommands(Eng.Bridge);
+    Eng.InFrame := false;
+    return Error(SessionError.RenderFailed(Pass.Failure.Unwrap()));
+  end if;
+
+  const UnclaimedDrops: array of string := if HasDropInBatch
+    and (Eng.Selected.FilesDropped is Some(_))
+  then
+    EventState.ReadDrop(Eng.Ui)
+  else
+    []
+  end if;
+
+  // Step 6: end CUI frame once, notify OnLayout, present, publish Displayed only on Presented.
+  Core.EndFrame(Eng.Ui);
+  Eng.InFrame := false;
+  Eng.LastControls := Pass.Controls;
+
+  const CompletedFrame: Events.Completed := BuildCompleted(Eng, Pass.Controls);
+  Eng.LastCompleted := Some(CompletedFrame);
+  case Eng.Selected.OnLayout of
+    when Some(const Observer: procedure(Frame: Events.Completed)):
+      Observer(CompletedFrame);
+    when None:
+      null;
+  end case;
+
+  const Candidate: Router.DisplayedFrame := Router.CaptureDisplayed(
+    Eng.Ui,
+    Eng.FrameNumber,
+    Eng.Surface.Revision,
+    Eng.Surface.Scale,
+    Eng.Surface.LogicalWidth,
+    Eng.Surface.LogicalHeight
+  );
+  const DrawData: option of cpointer of Core.DrawData := Core.GetDrawData(Eng.Ui);
+  const PresentFn: function(
+    DrawData: option of cpointer of Core.DrawData;
+    FrameNumber: int64;
+    Revision: uint64;
+    Scale: float32;
+    WidthPx: int32;
+    HeightPx: int32
+  ): PresentOutcome := Eng.Present.Present;
+  const Outcome: PresentOutcome := PresentFn(
+    DrawData,
+    Eng.FrameNumber,
+    Eng.Surface.Revision,
+    Eng.Surface.Scale,
+    Eng.Surface.DrawableWidth,
+    Eng.Surface.DrawableHeight
+  );
+
+  var WasPresented: boolean := false;
+  var WasDeferred: boolean := false;
+  case Outcome of
+    when PresentOutcome.Presented(const PaceMs: option of uint64):
+      Eng.Router.Displayed := Candidate;
+      Eng.PendingPresent := false;
+      Eng.PendingDisplayed := None;
+      Eng.RetryDeadline := None;
+      Eng.PaceDeadline := case PaceMs of
+        when Some(const Delay: uint64): Some(NowMs + Delay);
+        when None: None;
+      end case;
+      WasPresented := true;
+    when PresentOutcome.Deferred(const RetryAt: option of uint64):
+      Eng.PendingPresent := true;
+      Eng.PendingDisplayed := Some(Candidate);
+      Eng.RetryDeadline := RetryAt;
+      WasDeferred := true;
+    when PresentOutcome.SurfaceChanged:
+      Eng.PendingPresent := false;
+      Eng.PendingDisplayed := None;
+      Eng.RetryDeadline := None;
+      Eng.NeedsRedraw := true;
+    when PresentOutcome.Failed(const Reason: string):
+      Platform.DiscardCommands(Eng.Bridge);
+      return Error(SessionError.PresentFailed(Reason));
+  end case;
+
+  // Step 7: dispatch recorded messages in order outside CUI, apply platform commands once.
+  var DispatchedAny: boolean := false;
+  for Msg: TMsg in Dispatched.ShortcutMessages do
+    if not Eng.Mvu.Open then
+      break;
+    end if;
+
+    Mvu.Dispatch(var Eng.Mvu, Msg);
+    DispatchedAny := true;
+  end for;
+
+  for Msg: TMsg in Pass.Messages do
+    if not Eng.Mvu.Open then
+      break;
+    end if;
+
+    Mvu.Dispatch(var Eng.Mvu, Msg);
+    DispatchedAny := true;
+  end for;
+
+  if Eng.Mvu.Open and (UnclaimedDrops.Length() > 0) then
+    case Eng.Selected.FilesDropped of
+      when Some(const OnDrop: function(Paths: array of string): TMsg):
+        Mvu.Dispatch(var Eng.Mvu, OnDrop(UnclaimedDrops));
+        DispatchedAny := true;
+      when None:
+        null;
+    end case;
+  end if;
+
+  if DispatchedAny then
+    Eng.ModelDirty := true;
+    Eng.NeedsRedraw := true;
+  end if;
+
+  if not Eng.Mvu.Open then
+    Platform.DiscardCommands(Eng.Bridge);
+    Eng.Closed := true;
+    return Ok(
+      FrameStep(
+        RanFrame := true,
+        Presented := WasPresented,
+        Deferred := WasDeferred,
+        FrameNumber := Eng.FrameNumber,
+        Revision := Eng.Surface.Revision,
+        Commands := Platform.PendingCommands(),
+        WidgetMessages := Pass.Messages.Length(),
+        ShortcutMessages := Dispatched.ShortcutMessages.Length(),
+        UnclaimedDropCount := UnclaimedDrops.Length(),
+        NextDeadline := None
+      )
+    );
+  end if;
+
+  const Commands: Platform.PendingCommands := Platform.TakeCommands(Eng.Bridge);
+  if Commands.WindowButton = Some(Core.WindowButton.Close) then
+    Eng.ClosingRequested := true;
+    Eng.NeedsRedraw := true;
+  end if;
+
+  if Eng.ModelDirty then
+    RefreshModel(var Eng);
+    discard try ArmTimers(var Eng, NowMs);
+  end if;
+
+  if CurrentBatch.HasMore then
+    Eng.NeedsRedraw := true;
+  end if;
+
+  return Ok(
+    FrameStep(
+      RanFrame := true,
+      Presented := WasPresented,
+      Deferred := WasDeferred,
+      FrameNumber := Eng.FrameNumber,
+      Revision := Eng.Surface.Revision,
+      Commands := Commands,
+      WidgetMessages := Pass.Messages.Length(),
+      ShortcutMessages := Dispatched.ShortcutMessages.Length(),
+      UnclaimedDropCount := UnclaimedDrops.Length(),
+      NextDeadline := ComputeDeadline(Eng, NowMs)
+    )
+  );
+end function;
+
+// Execute one deterministic 7-step frame on Eng at monotonic timestamp NowMs.
+public function Step of (TModel, TMsg, THost)(
+  var Eng: Engine of (TModel, TMsg, THost);
+  NowMs: uint64;
+  ExecuteCommand: option of function(Op: Desktop.Request): Desktop.Reply
+): result of (FrameStep, SessionError);
+begin
+  return StepInternal(var Eng, NowMs, ExecuteCommand);
+end function;
+
+// Pump background MVU worker reports and execute one 7-step frame on Eng at timestamp NowMs.
+public function StepWithRunner of (TModel, TMsg, THost)(
+  var Eng: Engine of (TModel, TMsg, THost);
+  var Work: Runner.Runner of TMsg;
+  NowMs: uint64;
+  ExecuteCommand: option of function(Op: Desktop.Request): Desktop.Reply
+): result of (FrameStep, SessionError);
+begin
+  Runner.Pump(var Work, var Eng.Mvu);
+  const Outcome: FrameStep := try StepInternal(var Eng, NowMs, ExecuteCommand);
+  if Eng.Mvu.Open then
+    Runner.Pump(var Work, var Eng.Mvu);
+    if Work.Pending is Some(_) then
+      Eng.NeedsRedraw := true;
+    end if;
+  end if;
+
+  return Ok(
+    Outcome with
+      NextDeadline := if Eng.Closed or not Eng.Mvu.Open then
+        None
+      else
+        ComputeDeadline(Eng, NowMs)
+      end if;
+    end with
+  );
+end function;
+
+// Redraw only the committed view during a native live-resize callback.
+// Guards against nested frame submission, skips message dispatch and jobs, and defers while empty.
+public function RedrawLive of (TModel, TMsg, THost)(
+  var Eng: Engine of (TModel, TMsg, THost);
+  WidthPx: int32;
+  HeightPx: int32;
+  Dpi: int32
+): boolean;
+begin
+  if Eng.InFrame or Eng.Closed or not Eng.Mvu.Open or (WidthPx <= 0) or (HeightPx <= 0) then
+    return false;
+  end if;
+
+  const EffectiveDpi: int32 := if Dpi > 0 then
+    Dpi
+  else
+    96
+  end if;
+  const Scale: float32 := cast EffectiveDpi as float32 / 96.0;
+  const LogicalW: float32 := cast WidthPx as float32 / Scale;
+  const LogicalH: float32 := cast HeightPx as float32 / Scale;
+  Eng.Surface.DrawableWidth := WidthPx;
+  Eng.Surface.DrawableHeight := HeightPx;
+  Eng.Surface.Scale := Scale;
+  Eng.Surface.LogicalWidth := LogicalW;
+  Eng.Surface.LogicalHeight := LogicalH;
+  Eng.Surface.Revision := Eng.Surface.Revision + cast 1 as uint64;
+  Eng.Router.LayoutRevision := Eng.Surface.Revision;
+
+  Eng.InFrame := true;
+  Core.SetViewport(Eng.Ui, LogicalW, LogicalH, Scale);
+  Core.BeginFrame(Eng.Ui, 0.0);
+  var Scratch: Editors.Table := Eng.Buffers;
+  const Painted: result of (array of TMsg, Render.PaintError) := Render.Paint(
+    Eng.Ui, Eng.Tree, var Scratch, 0, None, true, Eng.Padding, []
+  );
+  Core.EndFrame(Eng.Ui);
+  Platform.DiscardCommands(Eng.Bridge);
+  Eng.InFrame := false;
+  if Painted is Error(_) then
+    return false;
+  end if;
+
+  const PresentFn: function(
+    DrawData: option of cpointer of Core.DrawData;
+    FrameNumber: int64;
+    Revision: uint64;
+    Scale: float32;
+    WidthPx: int32;
+    HeightPx: int32
+  ): PresentOutcome := Eng.Present.Present;
+  case PresentFn(
+    Core.GetDrawData(Eng.Ui),
+    Eng.FrameNumber,
+    Eng.Surface.Revision,
+    Scale,
+    WidthPx,
+    HeightPx
+  ) of
+    when PresentOutcome.Presented(_):
+      Eng.Router.Displayed := Router.CaptureDisplayed(
+        Eng.Ui, Eng.FrameNumber, Eng.Surface.Revision, Scale, LogicalW, LogicalH
+      );
+      Eng.LiveRedrawCount := Eng.LiveRedrawCount + 1;
+      return true;
+    when PresentOutcome.Deferred(_), PresentOutcome.SurfaceChanged, PresentOutcome.Failed(_):
+      Eng.NeedsRedraw := true;
+      return false;
+  end case;
+end function;
+
+// Classify logical coordinates (X, Y) against the displayed custom title bar of Eng.
+public function HitTestCaption of (TModel, TMsg, THost)(
+  Eng: Engine of (TModel, TMsg, THost);
+  X: float32;
+  Y: float32
+): Window.CaptionHit;
+begin
+  return Router.HitTestCaption(Eng.Router, Eng.Ui, X, Y);
+end function;
+
+function ReadClockMs(): result of (uint64, SessionError);
+begin
+  return case Time.MonotonicMilliseconds() of
+    when Ok(const Now: uint64): Ok(Now);
+    when Error(const Cause: Time.IoError): Error(SessionError.ClockFailed(Cause));
+  end case;
+end function;
+
+procedure ApplyPlatformCommands(Win: Window.Handle; Commands: Platform.PendingCommands);
+begin
+  case Commands.Cursor of
+    when Some(const Shape: Core.Cursor):
+      discard Window.SetCursor(Win, KeyMap.CursorToWindow(Shape));
+    when None:
+      null;
+  end case;
+
+  case Commands.CaretRect of
+    when Some(const Area: Core.Rect):
+      if (Area.Width >= 0.0) and (Area.Height >= 0.0) then
+        discard Window.SetTextInputRect(
+          Win,
+          Window.CaretRect(X := Area.X, Y := Area.Y, Width := Area.Width, Height := Area.Height)
+        );
+      end if;
+    when None:
+      null;
+  end case;
+
+  case Commands.ClipboardText of
+    when Some(const Text: string):
+      if Editors.ValidText(Text) then
+        discard Window.SetClipboard(Win, Text);
+      end if;
+    when None:
+      null;
+  end case;
+
+  case Commands.WindowButton of
+    when Some(Core.WindowButton.Minimize):
+      discard Window.Minimize(Win);
+    when Some(Core.WindowButton.Maximize):
+      discard Window.Maximize(Win);
+    when Some(Core.WindowButton.Restore):
+      discard Window.Restore(Win);
+    when Some(Core.WindowButton.Close), None:
+      null;
+  end case;
+end procedure;
+
+procedure SyncClipboardFromWindow of (TModel, TMsg, THost)(
+  Win: Window.Handle;
+  var Eng: Engine of (TModel, TMsg, THost)
+);
+begin
+  case Window.Clipboard(Win) of
+    when Ok(const Snap: Window.ClipboardSnapshot):
+      case Snap.Status of
+        when Window.ClipboardStatus.Ready:
+          if Editors.ValidText(Snap.Text) then
+            discard NotifyClipboard(var Eng, Snap.Generation, true, Snap.Text);
+          else
+            discard NotifyClipboard(var Eng, Snap.Generation, false, '');
+          end if;
+        when Window.ClipboardStatus.Pending:
+          Platform.UpdateClipboard(Eng.Bridge, Snap.Generation, false, '');
+          Eng.Router.ClipboardGeneration := Snap.Generation;
+          Eng.Router.ClipboardReady := false;
+        when Window.ClipboardStatus.Empty, Window.ClipboardStatus.TimedOut, Window.ClipboardStatus.TooLarge, Window.ClipboardStatus.Unavailable:
+          discard NotifyClipboard(var Eng, Snap.Generation, false, '');
+      end case;
+    when Error(_):
+      null;
+  end case;
+end procedure;
+
+procedure PublishCaptionCell(Box: Mailboxes.Mailbox of CaptionCell; Cell: CaptionCell);
+begin
+  discard Mailboxes.Receive(Box, 0);
+  discard Mailboxes.Offer(Box, Cell);
+end procedure;
+
+procedure PublishLiveCell of TMsg(
+  Box: Mailboxes.Mailbox of LiveCell of TMsg;
+  Cell: LiveCell of TMsg
+);
+begin
+  discard Mailboxes.Receive(Box, 0);
+  discard Mailboxes.Offer(Box, Cell);
+end procedure;
+
+function InspectWindow(Win: Window.Handle): result of (Window.Snapshot, SessionError);
+begin
+  return case Window.Inspect(Win) of
+    when Ok(const Snap: Window.Snapshot): Ok(Snap);
+    when Error(const Cause: Window.WindowError): Error(SessionError.WindowFailed(Cause));
+  end case;
+end function;
+
+function MakeCaptionHook(CaptionBox: Mailboxes.Mailbox of CaptionCell): Window.CaptionHitTest;
+begin
+  return function(X: float32; Y: float32): Window.CaptionHit begin
+    case Mailboxes.Receive(CaptionBox, 0) of
+      when Mailboxes.Delivery.Received(const Cell: CaptionCell):
+        discard Mailboxes.Offer(CaptionBox, Cell);
+        const ProbeRouter: Router.State := Router.State(
+          LayoutRevision := Cell.LayoutRevision, Displayed := Cell.Displayed
+        );
+        return Router.HitTestCaption(ProbeRouter, Cell.Ui, X, Y);
+      when Mailboxes.Delivery.TimedOut, Mailboxes.Delivery.Closed:
+        return Window.CaptionHit.Client;
+    end case;
+  end function;
+end function;
+
+function MakeLiveHook of TMsg(
+  LiveBox: Mailboxes.Mailbox of LiveCell of TMsg;
+  CaptionBox: Mailboxes.Mailbox of CaptionCell
+): Window.LiveRedraw;
+begin
+  return procedure(WidthPx: int32; HeightPx: int32; Dpi: int32) begin
+    case Mailboxes.Receive(LiveBox, 0) of
+      when Mailboxes.Delivery.Received(const Current: LiveCell of TMsg):
+        var Cell: LiveCell of TMsg := Current;
+        if (not Cell.InFrame) and (not Cell.Closed) and (WidthPx > 0) and (HeightPx > 0) then
+          const EffectiveDpi: int32 := if Dpi > 0 then
+            Dpi
+          else
+            96
+          end if;
+          const Scale: float32 := cast EffectiveDpi as float32 / 96.0;
+          const LogicalW: float32 := cast WidthPx as float32 / Scale;
+          const LogicalH: float32 := cast HeightPx as float32 / Scale;
+          Cell.Surface.DrawableWidth := WidthPx;
+          Cell.Surface.DrawableHeight := HeightPx;
+          Cell.Surface.Scale := Scale;
+          Cell.Surface.LogicalWidth := LogicalW;
+          Cell.Surface.LogicalHeight := LogicalH;
+          var NextRevision: uint64 := Cell.Surface.Revision + cast 1 as uint64;
+          case Cell.Present.SurfaceRevision of
+            when Some(const ReadRev: function(): uint64):
+              const Confirmed: uint64 := ReadRev();
+              if Confirmed > 0 then
+                NextRevision := Confirmed;
+              end if;
+            when None:
+              null;
+          end case;
+
+          Cell.Surface.Revision := NextRevision;
+          Cell.InFrame := true;
+          Core.SetViewport(Cell.Ui, LogicalW, LogicalH, Scale);
+          Core.BeginFrame(Cell.Ui, 0.0);
+          var Scratch: Editors.Table := Cell.Buffers;
+          const Painted: result of (array of TMsg, Render.PaintError) := Render.Paint(
+            Cell.Ui, Cell.Tree, var Scratch, 0, None, true, Cell.Padding, []
+          );
+          Core.EndFrame(Cell.Ui);
+          Platform.DiscardCommands(Cell.Bridge);
+          Cell.InFrame := false;
+          if Painted is Ok(_) then
+            const PresentFn: function(
+              DrawData: option of cpointer of Core.DrawData;
+              FrameNumber: int64;
+              Revision: uint64;
+              Scale: float32;
+              WidthPx: int32;
+              HeightPx: int32
+            ): PresentOutcome := Cell.Present.Present;
+            case PresentFn(
+              Core.GetDrawData(Cell.Ui),
+              Cell.FrameNumber,
+              Cell.Surface.Revision,
+              Scale,
+              WidthPx,
+              HeightPx
+            ) of
+              when PresentOutcome.Presented(_):
+                Cell.Displayed := Router.CaptureDisplayed(
+                  Cell.Ui, Cell.FrameNumber, Cell.Surface.Revision, Scale, LogicalW, LogicalH
+                );
+                Cell.Updated := true;
+                Cell.LiveCount := Cell.LiveCount + 1;
+                PublishCaptionCell(
+                  CaptionBox,
+                  CaptionCell(
+                    Ui := Cell.Ui,
+                    LayoutRevision := Cell.Surface.Revision,
+                    Displayed := Cell.Displayed
+                  )
+                );
+              when PresentOutcome.Deferred(_), PresentOutcome.SurfaceChanged, PresentOutcome.Failed(_):
+                Cell.Updated := true;
+            end case;
+          end if;
+        end if;
+
+        discard Mailboxes.Offer(LiveBox, Cell);
+      when Mailboxes.Delivery.TimedOut, Mailboxes.Delivery.Closed:
+        null;
+    end case;
+  end procedure;
+end function;
+
+// Drive an FPAS-owned GUI session on an already-open native Window inside Within.
+// Performs orderly reverse-order teardown: stop and join workers, detach window hooks, sweep
+// editors, destroy CUI while renderer callbacks remain valid, then dispose the platform bridge.
+public function DriveOpenWindow of (TModel, TMsg, THost)(
+  Within: Threads.Scope;
+  TargetWin: Window.Handle;
+  Initial: TModel;
+  Update: escaping function(Model: TModel; Message: TMsg): Mvu.Transition of (TModel, TMsg, THost);
+  Describe: escaping function(Model: TModel): Views.View of TMsg;
+  Notify: escaping procedure(Model: TModel; Request: Mvu.HostRequest of THost);
+  Subscribe: escaping function(Model: TModel): Events.Subscriptions of TMsg;
+  Settings: Config;
+  Present: Presenter
+): result of (boolean, SessionError);
+requires (Settings.Width > 0) and (Settings.Height > 0) and (Settings.Scale > 0.0)
+  and (Settings.Capacity > 0) and (Settings.Workers > 0);
+ensures (Outcome: result of (boolean, SessionError)): not (Outcome is Ok(false));
+  function Drive(Win: Window.Handle; WakeTok: Window.Token): result of (boolean, SessionError);
+    procedure WakeOwner();
+    begin
+      discard Window.Wake(WakeTok);
+    end procedure;
+
+  begin
+    const InitialSnap: Window.Snapshot := try InspectWindow(Win);
+    const InitialSurface: SurfaceState := SurfaceFromSnapshot(InitialSnap);
+    const EffectiveSettings: Config := Settings with
+      Scale := InitialSurface.Scale;
+    end with;
+    var Eng: Engine of (TModel, TMsg, THost) := try Open(
+      Initial, Update, Describe, Notify, Subscribe, EffectiveSettings, Present
+    );
+    UpdateSurface(var Eng, InitialSurface);
+    discard Window.RequestClipboard(Win);
+    SyncClipboardFromWindow(Win, var Eng);
+
+    const WakeFn: procedure() := WakeOwner;
+    var Work: Runner.Runner of TMsg := Runner.Open(
+      Threads.TaskScope(Within), Settings.Capacity, Some(WakeFn)
+    );
+
+    const CaptionBox: Mailboxes.Mailbox of CaptionCell := Mailboxes.Open(1);
+    PublishCaptionCell(
+      CaptionBox,
+      CaptionCell(
+        Ui := Eng.Ui,
+        LayoutRevision := Eng.Router.LayoutRevision,
+        Displayed := Eng.Router.Displayed
+      )
+    );
+    const LiveBox: Mailboxes.Mailbox of LiveCell of TMsg := Mailboxes.Open(1);
+    discard Window.SetCaptionHitTest(Win, Some(MakeCaptionHook(CaptionBox)));
+    discard Window.SetLiveRedraw(Win, Some(MakeLiveHook(LiveBox, CaptionBox)));
+
+    var Failure: option of SessionError := None;
+
+    while (not Eng.Closed) and Eng.Mvu.Open do
+      var Drained: int64 := 0;
+      var NeedInspect: boolean := false;
+      var NeedClipboardSync: boolean := false;
+      var NeedClipboardPrefetch: boolean := false;
+      while Drained < 128 do
+        case Window.Poll(Win) of
+          when Ok(Some(const Ev: Window.Event)):
+            Drained := Drained + 1;
+            case Ev.Kind of
+              when Window.Kind.Geometry, Window.Kind.State:
+                NeedInspect := true;
+              when Window.Kind.Focus:
+                NeedInspect := true;
+                if Ev.Focused then
+                  NeedClipboardPrefetch := true;
+                end if;
+              when Window.Kind.Clipboard:
+                NeedClipboardSync := true;
+              when Window.Kind.Close, Window.Kind.Redraw, Window.Kind.Key, Window.Kind.Motion, Window.Kind.Button, Window.Kind.Wheel, Window.Kind.Wake, Window.Kind.Overflow, Window.Kind.Topology, Window.Kind.Mode, Window.Kind.Text, Window.Kind.Leave, Window.Kind.CaptureLost, Window.Kind.FileHover, Window.Kind.FileDrop:
+                null;
+            end case;
+
+            IngestWindowEvent(var Eng, Ev);
+          when Ok(None):
+            break;
+          when Error(const Cause: Window.WindowError):
+            if Cause = Window.WindowError.Closed then
+              Eng.Closed := true;
+            else
+              Failure := Some(SessionError.WindowFailed(Cause));
+            end if;
+
+            break;
+        end case;
+      end while;
+
+      if (Failure is Some(_)) or Eng.Closed then
+        break;
+      end if;
+
+      if NeedInspect then
+        case Window.Inspect(Win) of
+          when Ok(const Snap: Window.Snapshot):
+            UpdateSurface(var Eng, SurfaceFromSnapshot(Snap));
+          when Error(_):
+            null;
+        end case;
+      end if;
+
+      if NeedClipboardPrefetch then
+        discard Window.RequestClipboard(Win);
+        NeedClipboardSync := true;
+      end if;
+
+      if NeedClipboardSync then
+        SyncClipboardFromWindow(Win, var Eng);
+      end if;
+
+      var NowMs: uint64 := 0;
+      case ReadClockMs() of
+        when Ok(const Stamp: uint64):
+          NowMs := Stamp;
+        when Error(const ClockErr: SessionError):
+          Failure := Some(ClockErr);
+          break;
+      end case;
+
+      Runner.Pump(var Work, var Eng.Mvu);
+      if AdvanceMvu(var Eng) then
+        Eng.ModelDirty := true;
+        Eng.NeedsRedraw := true;
+      end if;
+
+      if not Eng.Mvu.Open then
+        Eng.Closed := true;
+        break;
+      end if;
+
+      if Eng.ModelDirty then
+        RefreshModel(var Eng);
+        Eng.NeedsRedraw := true;
+      end if;
+
+      if Eng.Selected.WindowCommand is Some(_) then
+        const Pending: Desktop.Command of TMsg := Eng.Selected.WindowCommand.Unwrap();
+        const Reply: Desktop.Reply := WindowHost.Execute(
+          Win, Eng.Present.SetSoftwareThreads, Pending.Operation
+        );
+        var PostDrained: int64 := 0;
+        var PostInspect: boolean := false;
+        var PostClipboard: boolean := false;
+        while PostDrained < 64 do
+          case Window.Poll(Win) of
+            when Ok(Some(const Ev: Window.Event)):
+              PostDrained := PostDrained + 1;
+              case Ev.Kind of
+                when Window.Kind.Geometry, Window.Kind.State, Window.Kind.Mode, Window.Kind.Focus:
+                  PostInspect := true;
+                when Window.Kind.Clipboard:
+                  PostClipboard := true;
+                when Window.Kind.Close, Window.Kind.Redraw, Window.Kind.Key, Window.Kind.Motion, Window.Kind.Button, Window.Kind.Wheel, Window.Kind.Wake, Window.Kind.Overflow, Window.Kind.Topology, Window.Kind.Text, Window.Kind.Leave, Window.Kind.CaptureLost, Window.Kind.FileHover, Window.Kind.FileDrop:
+                  null;
+              end case;
+
+              IngestWindowEvent(var Eng, Ev);
+            when Ok(None):
+              break;
+            when Error(const Cause: Window.WindowError):
+              if Cause = Window.WindowError.Closed then
+                Eng.Closed := true;
+              else
+                Failure := Some(SessionError.WindowFailed(Cause));
+              end if;
+
+              break;
+          end case;
+        end while;
+
+        if (Failure is Some(_)) or Eng.Closed then
+          break;
+        end if;
+
+        if PostInspect then
+          case Window.Inspect(Win) of
+            when Ok(const Snap: Window.Snapshot):
+              UpdateSurface(var Eng, SurfaceFromSnapshot(Snap));
+            when Error(_):
+              null;
+          end case;
+        end if;
+
+        if PostClipboard then
+          SyncClipboardFromWindow(Win, var Eng);
+        end if;
+
+        Mvu.Dispatch(var Eng.Mvu, Pending.Complete(Reply));
+        discard AdvanceMvu(var Eng);
+        if not Eng.Mvu.Open then
+          Eng.Closed := true;
+          break;
+        end if;
+
+        RefreshModel(var Eng);
+        case ArmTimers(var Eng, NowMs) of
+          when Ok(_):
+            null;
+          when Error(const TimerErr: SessionError):
+            Failure := Some(TimerErr);
+            break;
+        end case;
+
+        Eng.NeedsRedraw := true;
+      end if;
+
+      if Eng.PendingPresent then
+        const RetryDue: boolean := case Eng.RetryDeadline of
+          when None: true;
+          when Some(const Target: uint64): NowMs >= Target;
+        end case;
+        if RetryDue then
+          case RetryPresent(var Eng, NowMs) of
+            when Ok(PresentOutcome.Presented(_)):
+              PublishCaptionCell(
+                CaptionBox,
+                CaptionCell(
+                  Ui := Eng.Ui,
+                  LayoutRevision := Eng.Router.LayoutRevision,
+                  Displayed := Eng.Router.Displayed
+                )
+              );
+            when Ok(PresentOutcome.Deferred(_)), Ok(PresentOutcome.SurfaceChanged):
+              null;
+            when Ok(PresentOutcome.Failed(const Reason: string)):
+              Failure := Some(SessionError.PresentFailed(Reason));
+              break;
+            when Error(const RetryErr: SessionError):
+              Failure := Some(RetryErr);
+              break;
+          end case;
+        end if;
+      end if;
+
+      if not Eng.PendingPresent then
+        case StepWithRunner(var Eng, var Work, NowMs, None) of
+          when Ok(const Info: FrameStep):
+            if Info.RanFrame then
+              ApplyPlatformCommands(Win, Info.Commands);
+              if Info.Presented then
+                PublishCaptionCell(
+                  CaptionBox,
+                  CaptionCell(
+                    Ui := Eng.Ui,
+                    LayoutRevision := Eng.Router.LayoutRevision,
+                    Displayed := Eng.Router.Displayed
+                  )
+                );
+              end if;
+
+              if Eng.Router.Deferred.Active then
+                discard Window.RequestClipboard(Win);
+                SyncClipboardFromWindow(Win, var Eng);
+                if Eng.Router.Deferred.Active and (Eng.ClipboardDeadline is None) then
+                  Eng.ClipboardDeadline := Some(NowMs + cast 1000 as uint64);
+                end if;
+              end if;
+            end if;
+          when Error(const StepErr: SessionError):
+            Failure := Some(StepErr);
+            break;
+        end case;
+      end if;
+
+      if Eng.Closed or not Eng.Mvu.Open then
+        break;
+      end if;
+
+      case ReadClockMs() of
+        when Ok(const Stamp: uint64):
+          NowMs := Stamp;
+        when Error(const ClockErr: SessionError):
+          Failure := Some(ClockErr);
+          break;
+      end case;
+
+      const Deadline: option of uint64 := ComputeDeadline(Eng, NowMs);
+      if (Deadline is Some(_)) and (Deadline.Unwrap() <= NowMs) then
+        continue;
+      end if;
+
+      PublishLiveCell(
+        LiveBox,
+        LiveCell(
+          Ui := Eng.Ui,
+          Bridge := Eng.Bridge,
+          Buffers := Eng.Buffers,
+          Tree := Eng.Tree,
+          Padding := Eng.Padding,
+          Present := Eng.Present,
+          Surface := Eng.Surface,
+          FrameNumber := Eng.FrameNumber,
+          InFrame := Eng.InFrame,
+          Closed := Eng.Closed,
+          Displayed := Eng.Router.Displayed
+        )
+      );
+      const WaitOutcome: result of (boolean, Window.WindowError) := Window.Wait(Win, Deadline);
+      case Mailboxes.Receive(LiveBox, 0) of
+        when Mailboxes.Delivery.Received(const AfterLive: LiveCell of TMsg):
+          if AfterLive.Updated then
+            Eng.Surface := AfterLive.Surface;
+            Eng.Router.LayoutRevision := AfterLive.Surface.Revision;
+            if AfterLive.Displayed.Valid then
+              Eng.Router.Displayed := AfterLive.Displayed;
+            end if;
+
+            Eng.LiveRedrawCount := Eng.LiveRedrawCount + AfterLive.LiveCount;
+          end if;
+        when Mailboxes.Delivery.TimedOut, Mailboxes.Delivery.Closed:
+          null;
+      end case;
+
+      case WaitOutcome of
+        when Ok(_):
+          null;
+        when Error(const WaitErr: Window.WindowError):
+          if WaitErr = Window.WindowError.Closed then
+            Eng.Closed := true;
+          else
+            Failure := Some(SessionError.WindowFailed(WaitErr));
+          end if;
+
+          break;
+      end case;
+    end while;
+
+    // Orderly teardown in reverse order:
+    // 1. Stop and join workers before releasing wake token.
+    Runner.Close(var Work, var Eng.Mvu);
+    // 2. Detach synchronous window hooks and close hook cells.
+    discard Window.SetCaptionHitTest(Win, None);
+    discard Window.SetLiveRedraw(Win, None);
+    Mailboxes.Close(CaptionBox);
+    Mailboxes.Close(LiveBox);
+    // 3. Sweep editors, destroy CUI context while renderer callbacks remain valid, dispose bridge.
+    Close(var Eng);
+
+    return case Failure of
+      when Some(const Err: SessionError): Error(Err);
+      when None: Ok(true);
+    end case;
+  end function;
+
+begin
+  return case Window.WakeToken(TargetWin) of
+    when Ok(const WakeTok: Window.Token): Drive(TargetWin, WakeTok);
+    when Error(const Cause: Window.WindowError): Error(SessionError.WindowFailed(Cause));
+  end case;
+end function;
+
+// Run an FPAS-owned GUI session against a native Std.Ui.Window.Handle with Present and Subscribe.
+// Performs orderly reverse-order teardown: stop and join workers, detach window hooks, sweep
+// editors, destroy CUI while renderer callbacks remain valid, dispose bridge, then release window.
+public function RunWithWindow of (TModel, TMsg, THost)(
+  Initial: TModel;
+  Update: escaping function(Model: TModel; Message: TMsg): Mvu.Transition of (TModel, TMsg, THost);
+  Describe: escaping function(Model: TModel): Views.View of TMsg;
+  Notify: escaping procedure(Model: TModel; Request: Mvu.HostRequest of THost);
+  Subscribe: escaping function(Model: TModel): Events.Subscriptions of TMsg;
+  Settings: Config;
+  Present: Presenter
+): result of (boolean, SessionError);
+requires (Settings.Width > 0) and (Settings.Height > 0) and (Settings.Scale > 0.0)
+  and (Settings.Capacity > 0) and (Settings.Workers > 0);
+ensures (Outcome: result of (boolean, SessionError)): not (Outcome is Ok(false));
+  function InScope(Within: Threads.Scope): result of (boolean, SessionError);
+    function OpenAndDrive(): result of (result of (boolean, SessionError), Window.WindowError);
+    begin
+      const WinOpts: Window.Options := Window.Options(
+        Title := Settings.Title,
+        Width := Settings.Width,
+        Height := Settings.Height,
+        Desktop := Settings.Desktop,
+        MinWidth := Settings.MinWidth,
+        MinHeight := Settings.MinHeight,
+        Fullscreen := Settings.Fullscreen,
+        CustomTitleBar := Settings.CustomTitleBar
+      );
+      using const Win: Window.Handle := try Window.Open(WinOpts);
+      case Settings.OnNativeDisplay of
+        when Some(const InspectDisplay: procedure(Display: Window.NativeDisplay)):
+          InspectDisplay(try Window.NativeHandle(Win));
+        when None:
+          null;
+      end case;
+
+      return Ok(
+        DriveOpenWindow(
+          Within,
+          Win,
+          Initial,
+          Update,
+          Describe,
+          Notify,
+          Subscribe,
+          Settings,
+          Present
+        )
+      );
+    end function;
+
+  begin
+    return case OpenAndDrive() of
+      when Ok(const Outcome: result of (boolean, SessionError)): Outcome;
+      when Error(const Cause: Window.WindowError): Error(SessionError.WindowFailed(Cause));
+    end case;
+  end function;
+
+begin
+  if not Editors.ValidText(Settings.Title) then
+    return Error(SessionError.InvalidTitle);
+  end if;
+
+  return Threads.Run(InScope, Settings.Workers);
+end function;
+
+// Run an FPAS-owned GUI session against a native Std.Ui.Window.Handle with default subscriptions.
+public function RunWindow of (TModel, TMsg, THost)(
+  Initial: TModel;
+  Update: escaping function(Model: TModel; Message: TMsg): Mvu.Transition of (TModel, TMsg, THost);
+  Describe: escaping function(Model: TModel): Views.View of TMsg;
+  Notify: escaping procedure(Model: TModel; Request: Mvu.HostRequest of THost);
+  Settings: Config;
+  Present: Presenter
+): result of (boolean, SessionError);
+requires (Settings.Width > 0) and (Settings.Height > 0) and (Settings.Scale > 0.0)
+  and (Settings.Capacity > 0) and (Settings.Workers > 0);
+ensures (Outcome: result of (boolean, SessionError)): not (Outcome is Ok(false));
+  function EmptySources(Committed: TModel): Events.Subscriptions of TMsg;
+  begin
+    discard Committed;
+    return Events.Subscriptions();
+  end function;
+
+begin
+  return RunWithWindow(Initial, Update, Describe, Notify, EmptySources, Settings, Present);
+end function;
+
+end unit;
+

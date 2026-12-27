@@ -1,0 +1,23 @@
+// [Documentation](../../../../docs/pascal/std/ui/gui/host.md#verification)
+
+program GuiContractProbe;
+
+uses Std.Console as Console;
+uses Std.Test.Assert as Assert;
+
+uses Contract.Scenarios as Scenarios;
+
+function ExecuteSuite(): int64;
+ensures (Count: int64): Count = 9;
+begin
+  return Scenarios.RunAll();
+end function;
+
+begin
+  const Passed: int64 := ExecuteSuite();
+  Assert.Equal(9, Passed);
+  Console.WriteLn('PASS Phase 0 GUI contract probe');
+end;
+
+end program;
+

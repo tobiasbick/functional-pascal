@@ -1,0 +1,409 @@
+// [Documentation](../../../../docs/pascal/std/ui/gui/renderers.md)
+
+unit Rendering.Desktop;
+
+uses Std.Console as Console;
+uses Std.Execution.Threads as Threads;
+uses Std.Graphics.Vulkan as Vulkan;
+uses Std.Interop.C as C;
+uses Std.Test.Assert as Assert;
+uses Std.Text.Format as Format;
+uses Std.Time as Time;
+uses Std.Ui.Gui.Desktop as GuiDesktop;
+uses Std.Ui.Gui.Events as Events;
+uses Std.Ui.Gui.Host.Core as Core;
+uses Std.Ui.Gui.Host.Desktop as HostDesktop;
+uses Std.Ui.Gui.Host.Platform as Platform;
+uses Std.Ui.Gui.Host.Router as Router;
+uses Std.Ui.Gui.Host.Session as Session;
+uses Std.Ui.Gui.Host.Software as HostSoftware;
+uses Std.Ui.Gui.Host.Vulkan as HostVulkan;
+uses Std.Ui.Gui.Layout as Layout;
+uses Std.Ui.Gui.Views as Views;
+uses Std.Ui.Mvu as Mvu;
+uses Std.Ui.Window as Window;
+
+type DeskMsg = enum
+  Pulse;
+  Clicked;
+  WorkerFinished(Value: int64);
+  Finish;
+end enum;
+
+type DeskHost = enum
+  NoneReq;
+end enum;
+
+type DeskModel = record
+  public Ticks: int64 := 0;
+  public Clicks: int64 := 0;
+  public WorkersDone: int64 := 0;
+  public StopAfter: int64 := 3;
+end record;
+
+@C.Layout
+type DeferProbe = record
+  public DeferOnce: boolean;
+  public DeferredCount: int64;
+  public RetryCount: int64;
+  public PresentCount: int64;
+  public TotalFrameNs: uint64;
+end record;
+
+function DeskUpdate(
+  Model: DeskModel;
+  Msg: DeskMsg
+): Mvu.Transition of (DeskModel, DeskMsg, DeskHost);
+begin
+  case Msg of
+    when DeskMsg.Pulse:
+      const Next: DeskModel := Model with
+        Ticks := Model.Ticks + 1;
+      end with;
+      if Next.Ticks >= Next.StopAfter then
+        return Mvu.Transition(
+          Model := Next,
+          Commands := [Mvu.Command.Host(Mvu.HostRequest.Control(Mvu.HostAction.Close))]
+        );
+      end if;
+
+      return Mvu.Transition(Model := Next);
+    when DeskMsg.Clicked:
+      return Mvu.Transition(
+        Model := Model with
+          Clicks := Model.Clicks + 1;
+        end with
+      );
+    when DeskMsg.WorkerFinished(const Value: int64):
+      return Mvu.Transition(
+        Model := Model with
+          WorkersDone := Model.WorkersDone + Value;
+        end with
+      );
+    when DeskMsg.Finish:
+      return Mvu.Transition(
+        Model := Model,
+        Commands := [Mvu.Command.Host(Mvu.HostRequest.Control(Mvu.HostAction.Close))]
+      );
+  end case;
+end function;
+
+function DeskView(Model: DeskModel): Views.View of DeskMsg;
+begin
+  return Views.View.Column(
+    [
+      Views.View.Heading(
+        'Phase 3 Desktop View #' + Format.Int64(Model.Ticks, Format.Radix.Decimal),
+        1
+      ),
+      Views.View.Gap(6.0),
+      Views.View.Heading(
+        'Clicks=' + Format.Int64(Model.Clicks, Format.Radix.Decimal) +
+        ' Workers=' + Format.Int64(Model.WorkersDone, Format.Radix.Decimal),
+        3
+      ),
+      Views.View.Gap(8.0),
+      Views.View.Button('trigger', 'Trigger', DeskMsg.Clicked, true)
+    ]
+  );
+end function;
+
+procedure DeskNotify(Model: DeskModel; Req: Mvu.HostRequest of DeskHost);
+begin
+  discard Model;
+  discard Req;
+end procedure;
+
+function DeskSubs(Model: DeskModel): Events.Subscriptions of DeskMsg;
+begin
+  discard Model;
+  return Events.Subscriptions(
+    Timers := [Events.Timer(Id := 'pulse', IntervalMs := 15, Tick := DeskMsg.Pulse)]
+  );
+end function;
+
+function EmptyDeskSubs(Model: DeskModel): Events.Subscriptions of DeskMsg;
+begin
+  discard Model;
+  return Events.Subscriptions();
+end function;
+
+function MeasureLiveInScope(
+  Within: Threads.Scope;
+  Label: string;
+  Choice: HostDesktop.RendererChoice
+): result of (boolean, Window.WindowError);
+begin
+  const StartNs: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  using const Win: Window.Handle := try Window.Open(
+    Window.Options(Title := 'FPAS Live ' + Label, Width := 480, Height := 320)
+  );
+  using const ProbeBlock: C.Block of DeferProbe := C.Allocate(1);
+  const Probe: cpointer of DeferProbe := ProbeBlock.Address();
+  C.Store(Probe.DeferOnce, false);
+
+  const RunRes: result of (boolean, HostDesktop.RunError) := HostDesktop.SelectOnWindow(
+    Win,
+    Choice,
+    true,
+    Some(2),
+    HostDesktop.TestOverrides(),
+    function(Base: Session.Presenter; Info: HostDesktop.SelectionInfo): boolean begin
+      const ReadyNs: uint64 := Time.MonotonicNanoseconds().Unwrap();
+      const StartupMs: float64 := (cast (ReadyNs - StartNs) as float64) / 1000000.0;
+
+      const BasePresent: function(
+        DrawData: option of cpointer of Core.DrawData;
+        FrameNumber: int64;
+        Revision: uint64;
+        Scale: float32;
+        WidthPx: int32;
+        HeightPx: int32
+      ): Session.PresentOutcome := Base.Present;
+      const BaseRetry: function(
+        FrameNumber: int64;
+        Revision: uint64
+      ): Session.PresentOutcome := Base.Retry;
+
+      const Wrapped: Session.Presenter := Base with
+        Present := function(
+          DrawData: option of cpointer of Core.DrawData;
+          FrameNumber: int64;
+          Revision: uint64;
+          Scale: float32;
+          WidthPx: int32;
+          HeightPx: int32
+        ): Session.PresentOutcome begin
+          const T0: uint64 := Time.MonotonicNanoseconds().Unwrap();
+          const Res: Session.PresentOutcome := BasePresent(
+            DrawData, FrameNumber, Revision, Scale, WidthPx, HeightPx
+          );
+          const T1: uint64 := Time.MonotonicNanoseconds().Unwrap();
+          C.Store(Probe.TotalFrameNs, C.Load(Probe.TotalFrameNs) + (T1 - T0));
+          C.Store(Probe.PresentCount, C.Load(Probe.PresentCount) + 1);
+          return Res;
+        end function;
+        Retry := BaseRetry;
+      end with;
+
+      const Done: result of (boolean, Session.SessionError) := Session.DriveOpenWindow(
+        Within,
+        Win,
+        DeskModel(StopAfter := 4),
+        DeskUpdate,
+        DeskView,
+        DeskNotify,
+        DeskSubs,
+        Session.Config(
+          Title := 'FPAS Live ' + Label,
+          Width := 480,
+          Height := 320,
+          ReducedMotion := true,
+          Workers := 2
+        ),
+        Wrapped
+      );
+      Assert.IsTrue(Done.IsOk());
+      const Count: int64 := C.Load(Probe.PresentCount);
+      Assert.IsTrue(Count >= 3);
+      const AvgMs: float64 := if Count > 0 then
+        ((cast C.Load(Probe.TotalFrameNs) as float64) / (cast Count as float64)) / 1000000.0
+      else
+        0.0
+      end if;
+
+      // Idle wakeup check: wait 60 ms with no timers and count Wake events (must be 0).
+      var IdleWakes: int64 := 0;
+      const IdleEndMs: uint64 := Time.MonotonicMilliseconds().Unwrap() + cast 60 as uint64;
+      while true do
+        const NowMs: uint64 := Time.MonotonicMilliseconds().Unwrap();
+        if NowMs >= IdleEndMs then
+          break;
+        end if;
+
+        discard Window.Wait(Win, Some(IdleEndMs));
+        while true do
+          case Window.Poll(Win) of
+            when Ok(Some(const Ev: Window.Event)):
+              if Ev.Kind = Window.Kind.Wake then
+                IdleWakes := IdleWakes + 1;
+              end if;
+            when Ok(None), Error(_):
+              break;
+          end case;
+        end while;
+      end while;
+
+      Assert.Equal(0, IdleWakes);
+
+      Console.WriteLn(
+        'LIVE_' + Label + '=ok adapter=' + Info.AdapterName +
+        ' startup_ms=' + Format.Float64(StartupMs, Format.RealStyle.Fixed(2)) +
+        ' frames=' + Format.Int64(Count, Format.Radix.Decimal) +
+        ' avg_frame_ms=' + Format.Float64(AvgMs, Format.RealStyle.Fixed(3)) +
+        ' idle_wakes=' + Format.Int64(IdleWakes, Format.Radix.Decimal)
+      );
+      return true;
+    end function
+  );
+
+  case RunRes of
+    when Ok(_):
+      null;
+    when Error(HostDesktop.RunError.RendererUnavailable(_, const Reason: string)):
+      Console.WriteLn('LIVE_' + Label + '=unavailable reason=' + Reason);
+    when Error(_):
+      Assert.Fail('Unexpected live desktop error for ' + Label);
+  end case;
+
+  return Ok(true);
+end function;
+
+// Measure live desktop presentation, startup latency, frame time, and idle wakeups on Choice.
+procedure MeasureLiveDesktop(Label: string; Choice: HostDesktop.RendererChoice);
+begin
+  const Outcome: result of (boolean, Window.WindowError) := Threads.Run(
+    function(Within: Threads.Scope): result of (boolean, Window.WindowError) begin
+      return MeasureLiveInScope(Within, Label, Choice);
+    end function,
+    2
+  );
+  case Outcome of
+    when Ok(_):
+      null;
+    when Error(_):
+      Console.WriteLn('LIVE_' + Label + '=skipped_no_window');
+  end case;
+end procedure;
+
+// Verify deferred presentation during a DPI change (1.0 -> 1.5), forced Retry emitting
+// actions and platform commands exactly once, caption hit test retention, and worker shutdown.
+procedure CheckDeferredDpiRetryAndShutdown();
+begin
+  using const ProbeBlock: C.Block of DeferProbe := C.Allocate(1);
+  const Probe: cpointer of DeferProbe := ProbeBlock.Address();
+  C.Store(Probe.DeferOnce, true);
+
+  const Presenter: Session.Presenter := Session.Presenter(
+    Backend := 'defer-probe',
+    Renderer := Events.Renderer.Software,
+    RefreshHz := 60,
+    BlockingPresent := false,
+    Present := function(
+      DrawData: option of cpointer of Core.DrawData;
+      FrameNumber: int64;
+      Revision: uint64;
+      Scale: float32;
+      WidthPx: int32;
+      HeightPx: int32
+    ): Session.PresentOutcome begin
+      discard DrawData;
+      discard FrameNumber;
+      discard Revision;
+      discard Scale;
+      discard WidthPx;
+      discard HeightPx;
+      C.Store(Probe.PresentCount, C.Load(Probe.PresentCount) + 1);
+      if C.Load(Probe.DeferOnce) and (C.Load(Probe.PresentCount) = 2) then
+        C.Store(Probe.DeferOnce, false);
+        C.Store(Probe.DeferredCount, C.Load(Probe.DeferredCount) + 1);
+        return Session.PresentOutcome.Deferred(Some(100));
+      end if;
+
+      return Session.PresentOutcome.Presented(None);
+    end function,
+    Retry := function(FrameNumber: int64; Revision: uint64): Session.PresentOutcome begin
+      discard FrameNumber;
+      discard Revision;
+      C.Store(Probe.RetryCount, C.Load(Probe.RetryCount) + 1);
+      return Session.PresentOutcome.Presented(None);
+    end function
+  );
+
+  var Eng: Session.Engine of (DeskModel, DeskMsg, DeskHost) := Session.Open(
+    DeskModel(StopAfter := 100),
+    DeskUpdate,
+    DeskView,
+    DeskNotify,
+    EmptyDeskSubs,
+    Session.Config(
+      Title := 'Defer DPI Retry',
+      Width := 400,
+      Height := 240,
+      Scale := 1.0,
+      CustomTitleBar := true,
+      ReducedMotion := true
+    ),
+    Presenter
+  ).Unwrap();
+
+  // Frame 1 at 1.0x (rev 1) presents normally and publishes Displayed.
+  const Step1: Session.FrameStep := Session.Step(var Eng, 1000, None).Unwrap();
+  Assert.IsTrue(Step1.RanFrame and Step1.Presented and not Step1.Deferred);
+  Assert.Equal(cast 1 as uint64, Eng.Router.Displayed.Revision);
+  Assert.IsTrue(Eng.Router.Displayed.Scale = 1.0);
+
+  // Trigger a DPI change to 1.5x (rev 2) + button click -> frame 2 defers!
+  Session.UpdateSurface(
+    var Eng,
+    Session.SurfaceState(
+      LogicalWidth := 400.0,
+      LogicalHeight := 240.0,
+      DrawableWidth := 600,
+      DrawableHeight := 360,
+      Scale := 1.5,
+      Revision := 2,
+      Visible := true,
+      Focused := true
+    )
+  );
+  // Queue a pointer press on the displayed button from frame 1 while rev 2 is pending.
+  var BtnX: float32 := 40.0;
+  var BtnY: float32 := 80.0;
+  for Hit: Core.HitRegion in Eng.Router.Displayed.Hits do
+    if Hit.Interactive <> 0 then
+      BtnX := Hit.Area.X + Hit.Area.Width * 0.5;
+      BtnY := Hit.Area.Y + Hit.Area.Height * 0.5;
+      break;
+    end if;
+  end for;
+
+  Router.Enqueue(var Eng.Router, Router.Input.PointerMove(BtnX, BtnY, 1));
+  const Step2: Session.FrameStep := Session.Step(var Eng, 1016, None).Unwrap();
+  Assert.IsTrue(Step2.RanFrame and Step2.Deferred and not Step2.Presented);
+  Assert.IsTrue(Eng.PendingPresent);
+  // While deferred, Router.Displayed MUST still hold the previously presented 1.0x frame (rev 1)!
+  Assert.Equal(cast 1 as uint64, Eng.Router.Displayed.Revision);
+  Assert.IsTrue(Eng.Router.Displayed.Scale = 1.0);
+  // Caption hit-test against the mismatched layout safely falls back to Router.Displayed!
+  const CapHit: Window.CaptionHit := Router.HitTestCaption(Eng.Router, Eng.Ui, BtnX, BtnY);
+  Assert.Equal(Window.CaptionHit.Client, CapHit);
+
+  // Retry succeeds without rerunning CUI or emitting actions/platform commands a second time!
+  const Retried: Session.PresentOutcome := Session.RetryPresent(var Eng, 1020).Unwrap();
+  Assert.IsTrue(Retried is Session.PresentOutcome.Presented(_));
+  Assert.IsFalse(Eng.PendingPresent);
+  Assert.Equal(1, C.Load(Probe.DeferredCount));
+  Assert.Equal(1, C.Load(Probe.RetryCount));
+  Assert.Equal(2, C.Load(Probe.PresentCount));
+  Assert.Equal(cast 2 as uint64, Eng.Router.Displayed.Revision);
+  Assert.IsTrue(Eng.Router.Displayed.Scale = 1.5);
+  // Platform commands were already extracted on Step2, so retry never replays them.
+  const AfterRetryCmds: Platform.PendingCommands := Platform.TakeCommands(Eng.Bridge);
+  Assert.IsTrue(AfterRetryCmds.Cursor is None);
+  Assert.IsTrue(AfterRetryCmds.ClipboardText is None);
+
+  Session.Close(var Eng);
+  Console.WriteLn('DEFER_DPI_RETRY=ok');
+end procedure;
+
+// Run live desktop software + Vulkan checks and deferred DPI/retry verification.
+public procedure RunAll();
+begin
+  CheckDeferredDpiRetryAndShutdown();
+  MeasureLiveDesktop('SOFTWARE', HostDesktop.RendererChoice.Software);
+  MeasureLiveDesktop('VULKAN', HostDesktop.RendererChoice.Vulkan);
+end procedure;
+
+end unit;
+

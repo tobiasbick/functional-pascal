@@ -1,0 +1,21 @@
+// [Documentation](../../../../docs/pascal/std/ui/gui/renderers.md)
+
+program Rendering.Main;
+
+uses Std.Console as Console;
+
+uses Rendering.Desktop as DesktopChecks;
+uses Rendering.Overlay as OverlayChecks;
+uses Rendering.Pixels as PixelChecks;
+uses Rendering.Selection as SelectionChecks;
+
+begin
+  PixelChecks.RunAll();
+  SelectionChecks.RunAll();
+  DesktopChecks.RunAll();
+  OverlayChecks.RunAll();
+  Console.WriteLn('PASS Phase 3 GUI rendering and game overlay');
+end;
+
+end program;
+

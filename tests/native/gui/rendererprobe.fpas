@@ -7,9 +7,7 @@ uses Std.Execution.Mailboxes as Mailboxes;
 uses Std.Process as Process;
 uses Std.Test.Assert as Assert;
 uses Std.Ui.Gui as Gui;
-uses Std.Ui.Gui.Disclosure as Images;
 uses Std.Ui.Gui.Events as Events;
-uses Std.Ui.Gui.OpenGl as Gl;
 uses Std.Ui.Gui.Views as Views;
 uses Std.Ui.Mvu as Mvu;
 
@@ -20,8 +18,6 @@ begin
   return case Name of
     when 'auto': Some(Gui.Renderer.Automatic);
     when 'software': Some(Gui.Renderer.Software);
-    when 'opengl': Some(Gui.Renderer.OpenGl);
-    when 'd3d12': Some(Gui.Renderer.Direct3D12);
     when 'vulkan': Some(Gui.Renderer.Vulkan);
     else None;
   end case;
@@ -32,8 +28,6 @@ begin
   return case Mode of
     when Gui.Renderer.Automatic: 'auto';
     when Gui.Renderer.Software: 'software';
-    when Gui.Renderer.OpenGl: 'opengl';
-    when Gui.Renderer.Direct3D12: 'd3d12';
     when Gui.Renderer.Vulkan: 'vulkan';
   end case;
 end function;
@@ -58,19 +52,6 @@ procedure Notify(Ticked: boolean; Request: Mvu.HostRequest of boolean);
 begin
 end procedure;
 
-// Exercise the live context on its owner thread before CUI presents the frame.
-procedure CheckShader(Mode: Gui.Renderer);
-begin
-  const Source: string := 'vec4 shade(vec2 uv) { return vec4(1.0, 0.0, 1.0, 1.0); }';
-  const Image: result of (Images.Pixels, Gl.RenderError) := Gl.Render(Source, 1, 1, 0.0);
-  if Mode = Gui.Renderer.OpenGl then
-    const Expected: array of uint8 := [255, 0, 255, 255];
-    Assert.Equal(Expected, Image.Unwrap().Data);
-  else
-    Assert.IsTrue(Image is Error(Gl.RenderError.Unavailable));
-  end if;
-end procedure;
-
 procedure Check(Mode: Gui.Renderer; Backend: string; First: Mailboxes.Mailbox of int64);
   procedure Observe(Frame: Events.Completed);
   begin
@@ -89,7 +70,6 @@ procedure Check(Mode: Gui.Renderer; Backend: string; First: Mailboxes.Mailbox of
         Assert.Equal(Mode, Frame.Renderer);
       end if;
 
-      CheckShader(Frame.Renderer);
       discard Mailboxes.Offer(First, Frame.Number);
     end if;
   end procedure;
@@ -123,8 +103,16 @@ end procedure;
 
 begin
   const Args: array of string := Process.Arguments();
+  if (Args.Length() = 1) and (Args[0] = 'caps') then
+    Assert.IsTrue(Gui.HasRenderer(Gui.Renderer.Automatic));
+    Assert.IsTrue(Gui.HasRenderer(Gui.Renderer.Software));
+    Assert.IsTrue(Gui.HasRenderer(Gui.Renderer.Vulkan));
+    Console.WriteLn('caps=ok');
+    return;
+  end if;
+
   if (Args.Length() < 1) or (Args.Length() > 2) or (Parse(Args[0]) is None) then
-    Console.WriteLn('Usage: rendererprobe auto|software|opengl|d3d12|vulkan [backend]');
+    Console.WriteLn('Usage: rendererprobe caps|auto|software|vulkan [backend]');
     Process.SetExitCode(2);
     return;
   end if;
@@ -134,15 +122,9 @@ begin
   else
     ''
   end if;
-  const ForeignGpu: Gui.Renderer := if Process.Platform() = 'windows' then
-    Gui.Renderer.Vulkan
-  else
-    Gui.Renderer.Direct3D12
-  end if;
-  Assert.IsFalse(Gui.HasRenderer(ForeignGpu));
   Assert.IsTrue(Gui.HasRenderer(Gui.Renderer.Automatic));
   Assert.IsTrue(Gui.HasRenderer(Gui.Renderer.Software));
-  Assert.IsTrue(Gui.HasRenderer(Gui.Renderer.OpenGl));
+  Assert.IsTrue(Gui.HasRenderer(Gui.Renderer.Vulkan));
 
   const First: Mailboxes.Mailbox of int64 := Mailboxes.Open(1);
   Check(Parse(Args[0]).Unwrap(), Backend, First);

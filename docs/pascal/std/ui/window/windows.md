@@ -15,9 +15,43 @@ A minimized window reports zero drawable pixels.
 `WM_CLOSE` requests [orderly shutdown](events.md). The application retains the window until release.
 
 The input adapter extracts the scan code, extended flag and previous key state.
-It converts wheel coordinates from the screen to the client.
+It converts wheel coordinates from the screen to the client and tracks pointer leave with `TrackMouseEvent` (`WM_MOUSELEAVE`).
+`WM_CAPTURECHANGED` emits `Event.Kind.CaptureLost` when another window takes pointer capture.
+`WM_SETCURSOR` applies the active `Cursor` shape in the client area.
+`WM_GETMINMAXINFO` enforces `MinWidth` and `MinHeight` scaled by monitor DPI.
 An auto-reset event and the thread message queue share one `MsgWaitForMultipleObjectsEx` wait.
 A producer only signals the event. The window thread dispatches the messages.
+
+## Text and input methods
+
+`WM_CHAR` decodes UTF-16 code units and pairs consecutive high and low surrogates before emitting `Event.Kind.Text`.
+`WM_UNICHAR` accepts UTF-32 code points and replies `1` to `UNICODE_NOCHAR` (`$FFFF`).
+Both paths exclude ASCII control characters from committed text.
+
+On `WM_IME_COMPOSITION`, the adapter queries `GCS_RESULTSTR` through `imm32.dll` (`ImmGetCompositionStringW`).
+It queues the committed UTF-8 string once and clears `GCS_RESULTSTR` before forwarding to `DefWindowProcW`.
+Preedit text stays in the system IME window without duplicate `WM_CHAR` commits.
+`WM_IME_ENDCOMPOSITION` and focus loss clear pending surrogate and composition state.
+`SetTextInputRect` converts logical caret points to client pixels and updates `ImmSetCompositionWindow` (`CFS_POINT`) and `ImmSetCandidateWindow` (`CFS_EXCLUDE`).
+
+## Desktop services and clipboard
+
+`DragAcceptFiles` enables `WM_DROPFILES`, which decodes UTF-16 paths and client coordinates into `Event.Kind.FileDrop`.
+Continuous `FileHover` events require an OLE `IDropTarget` implementation and are not emitted by `WM_DROPFILES`.
+
+When `Options.CustomTitleBar` is true, `WM_NCCALCSIZE` removes the standard frame and trims maximized border overflow.
+`WM_NCHITTEST` resolves the 8-point resize borders and calls the installed `CaptionHitTest` hook in logical points.
+`WM_ENTERSIZEMOVE` and `WM_EXITSIZEMOVE` bracket modal resize and move loops.
+During that loop, `WM_SIZE` and `WM_PAINT` call the installed `LiveRedraw` hook with drawable pixels and DPI.
+
+`AddClipboardFormatListener` subscribes to `WM_CLIPBOARDUPDATE`.
+When `GetClipboardSequenceNumber` changes, the callback invalidates the selection generation and queues `Event.Kind.Clipboard`.
+Reads decode `CF_UNICODETEXT` outside frame callbacks during `Poll` or `RequestClipboard` and enforce the byte limit.
+`SetClipboard` encodes UTF-16 with surrogate pairs and updates the owned snapshot.
+
+`Minimize`, `Maximize`, `Restore`, `SetPosition`, `SetSize`, `PlacementOf` and `BeginMove` map to Win32 window placement and system move commands.
+`SetSize` scales logical points by the monitor DPI, adjusts for the window frame unless `CustomTitleBar` is enabled, and refreshes geometry.
+`NativeHandle` returns `NativeDisplayKind.Win32` with the borrowed `HWND`.
 
 ## Display changes
 
@@ -29,13 +63,21 @@ It checks the resulting dimensions, color depth and known refresh rate.
 It does not update the registry.
 
 The owner handles restoration outside the callback. A focus or display change can end a temporary mode.
-Release destroys the window, unregisters the class and restores the previous DPI context.
+Release removes the clipboard listener, destroys the window, unregisters the class and restores the previous DPI context.
+
+The adapter caches a top-down 32-bit BGRA DIB section (`CreateDIBSection`) for [software pixel presentation](../window.md#software-pixel-presentation).
+It copies damaged rows into the DIB, blits with `BitBlt` and `GdiFlush`, and falls back to `SetDIBitsToDevice` when DIB creation fails.
 
 ## Source
 
+- [Software DIB pixel presentation](../../../../../src/fpas/std/ui/window/windows/software.fpas)
+
 - [Window procedure and client geometry](../../../../../src/fpas/std/ui/window/windows/messages.fpas)
 - [Class registration and lifetime](../../../../../src/fpas/std/ui/window/windows/desktop.fpas)
-- [Keyboard and pointer translation](../../../../../src/fpas/std/ui/window/windows/input.fpas)
+- [Keyboard, pointer and drop translation](../../../../../src/fpas/std/ui/window/windows/input.fpas)
+- [UTF-16 decoding and IME support](../../../../../src/fpas/std/ui/window/windows/text.fpas)
+- [Window state, placement, cursors and handles](../../../../../src/fpas/std/ui/window/windows/services.fpas)
+- [Clipboard sequence tracking and UTF-16 transfers](../../../../../src/fpas/std/ui/window/windows/clipboard.fpas)
 - [Message dispatch and waits](../../../../../src/fpas/std/ui/window/windows/pump.fpas)
 - [Native display records](../../../../../src/fpas/std/ui/window/windows/layout.fpas)
 - [Output and mode enumeration](../../../../../src/fpas/std/ui/window/windows/monitors.fpas)

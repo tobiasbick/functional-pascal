@@ -145,6 +145,7 @@ end record;
 public type View = cpointer of State;
 
 // References valid only within the presenter scope.
+@C.Layout
 public type Context = record
   // Instance resolver from the live loader.
   public Root: Resolver;

@@ -4,8 +4,10 @@ unit Std.Ui.Window.Windows.Desktop;
 
 #if target.os = 'windows'
 uses Std.Interop.C as C;
+uses Std.Ui.Window.Display as Display;
 uses Std.Ui.Window.Model as Model;
 uses Std.Ui.Window.Storage as Storage;
+uses Std.Ui.Window.Windows.Layout as Layout;
 uses Std.Ui.Window.Windows.Messages as Messages;
 
 library User
@@ -14,6 +16,10 @@ end library;
 
 library Kernel
   windows 'kernel32.dll';
+end library;
+
+library Shell
+  windows 'shell32.dll';
 end library;
 
 type Callback = cpointer of function(Id: uint64; Message: uint32; Key: uint64; Param: int64): int64;
@@ -86,6 +92,82 @@ function Show(Id: uint64; Command: int32): int32 external User name 'ShowWindow'
 
 function Destroy(Id: uint64): int32 external User name 'DestroyWindow';
 
+function WindowStyle(Id: uint64; Index: int32): int64 external User name 'GetWindowLongPtrW';
+
+function SetWindowStyle(
+  Id: uint64;
+  Index: int32;
+  Value: int64
+): int64 external User name 'SetWindowLongPtrW';
+
+function GetPlacement(
+  Id: uint64;
+  Placement: cpointer of Layout.Placement
+): int32 external User name 'GetWindowPlacement';
+
+function MonitorForWindow(Id: uint64; Flags: uint32): uint64 external User name 'MonitorFromWindow';
+
+function MonitorInfo(
+  Monitor: uint64;
+  Target: cpointer of Layout.Monitor
+): int32 external User name 'GetMonitorInfoW';
+
+function Position(
+  Id: uint64;
+  After: uint64;
+  X: int32;
+  Y: int32;
+  Width: int32;
+  Height: int32;
+  Flags: uint32
+): int32 external User name 'SetWindowPos';
+
+function AddClipboardListener(Id: uint64): int32 external User name 'AddClipboardFormatListener';
+
+function RemoveClipboardListener(
+  Id: uint64
+): int32 external User name 'RemoveClipboardFormatListener';
+
+function ClipboardSequence(): uint32 external User name 'GetClipboardSequenceNumber';
+
+procedure DragAcceptFiles(Id: uint64; Accept: int32) external Shell name 'DragAcceptFiles';
+
+procedure EnterInitialFullscreen(Data: Storage.View; Id: uint64);
+begin
+  C.Store(Data.Saved.Placement.Size, cast 44 as uint32);
+  if GetPlacement(Id, Data.Saved.Placement) = 0 then
+    return;
+  end if;
+
+  C.Store(Data.Saved.Placement.Show, cast 1 as uint32);
+  const NormalStyle: int64 := WindowStyle(Id, -16) or cast $10000000 as int64;
+  C.Store(Data.Saved.Style, NormalStyle);
+  C.Store(Data.Saved.Captured, true);
+
+  const Monitor: uint64 := MonitorForWindow(Id, 2);
+  C.Store(Data.Saved.Monitor.Size, cast 104 as uint32);
+  if (Monitor = 0) or (MonitorInfo(Monitor, Data.Saved.Monitor) = 0) then
+    C.Store(Data.Saved.Captured, false);
+    return;
+  end if;
+
+  const Area: Layout.Rect := C.Load(Data.Saved.Monitor.Area);
+  const FullStyle: int64 := (NormalStyle and not (cast $00cf0000 as int64))
+    or cast $80000000 as int64;
+  C.Store(Data.Screens.Mode, Display.Mode.Borderless);
+  C.Store(Data.WindowState, Model.WindowState.Fullscreen);
+  discard SetWindowStyle(Id, -16, FullStyle);
+  discard Position(
+    Id,
+    0,
+    Area.Left,
+    Area.Top,
+    Area.Right - Area.Left,
+    Area.Bottom - Area.Top,
+    $30
+  );
+end procedure;
+
 // Return whether the calling thread owns Data.
 public function Owns(Data: Storage.View): boolean;
 begin
@@ -97,6 +179,11 @@ public procedure Close(Data: Storage.View);
 begin
   const Id: uint64 := C.Load(Data.Id);
   if Id <> 0 then
+    if C.Load(Data.Saved.ClipboardListener) then
+      discard RemoveClipboardListener(Id);
+      C.Store(Data.Saved.ClipboardListener, false);
+    end if;
+
     discard Destroy(Id);
   end if;
 
@@ -162,15 +249,32 @@ begin
     Right := cast ((cast Settings.Width as int64 * cast Dpi as int64 + 48) div 96) as int32,
     Bottom := cast ((cast Settings.Height as int64 * cast Dpi as int64 + 48) div 96) as int32
   );
-  if Adjust(var Area, Style, 0, 0, Dpi) = 0 then
-    return Some(Model.WindowError.Native('AdjustWindowRectExForDpi', cast C.LastError() as int64));
+  if not Settings.CustomTitleBar then
+    if Adjust(var Area, Style, 0, 0, Dpi) = 0 then
+      return Some(
+        Model.WindowError.Native('AdjustWindowRectExForDpi', cast C.LastError() as int64)
+      );
+    end if;
   end if;
+
   const Id: uint64 := Create(
     0, cast Atom as uint64, cast Settings.Title as C.WString, Style,
     -2147483648, -2147483648, Area.Right - Area.Left, Area.Bottom - Area.Top, 0, 0, Instance, Data
   );
   if Id = 0 then
     return Some(Model.WindowError.Native('CreateWindowExW', cast C.LastError() as int64));
+  end if;
+
+  DragAcceptFiles(Id, 1);
+  C.Store(Data.Clipboard.Sequence, ClipboardSequence());
+  if AddClipboardListener(Id) <> 0 then
+    C.Store(Data.Saved.ClipboardListener, true);
+  end if;
+
+  if Settings.Fullscreen then
+    EnterInitialFullscreen(Data, Id);
+  elsif Settings.CustomTitleBar then
+    discard Position(Id, 0, 0, 0, 0, 0, $37);
   end if;
 
   discard Show(Id, 5);

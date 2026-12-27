@@ -83,32 +83,6 @@ public type PageState = record
   public Planning: PlanningPage.State := PlanningPage.State();
 end record;
 
-procedure BeginFrame(Ui: Raw.Context; Elapsed: float32) external Cui name 'cui_begin_frame';
-
-procedure EndFrame(Ui: Raw.Context) external Cui name 'cui_end_frame';
-
-procedure Size(
-  Ui: Raw.Context;
-  Width: float32;
-  Height: float32;
-  Scale: float32
-) external Cui name 'cui_set_viewport';
-
-function Screenshot(
-  Window: Raw.App;
-  Pixels: cpointer of C.Untyped;
-  Width: int32;
-  Height: int32
-): boolean external Cui name 'cui_app_screenshot';
-
-function Save(
-  Path: cpointer of C.Char;
-  Pixels: cpointer of C.Untyped;
-  Width: int32;
-  Height: int32;
-  Stride: int32
-): boolean external Cui name 'cui_write_png';
-
 procedure Mouse(
   Ui: Raw.Context;
   Button: int32;
@@ -274,18 +248,23 @@ end procedure;
 
 // Draw one gallery frame or its direct CUI reference at the same animation time.
 public procedure Capture(
-  Options: cpointer of Raw.AppOptions;
+  Width: int32;
+  Height: int32;
   Page: int64;
   Actual: boolean;
   Draw: procedure(Ui: Raw.Context; User: cpointer of C.Untyped; var Pages: PageState);
   User: cpointer of C.Untyped
 );
+requires (Width > 0) and (Height > 0);
 begin
-  const Window: Raw.App := Raw.Open(Options).Unwrap();
-  const Ui: Raw.Context := Raw.Ui(Window);
-  const Width: int32 := C.Load(Options).Width;
-  const Height: int32 := C.Load(Options).Height;
-  Size(Ui, (cast Width as float32), (cast Height as float32), 1.0);
+  const Sw: Raw.SwRenderer := Raw.SwCreate().Unwrap();
+  using const Iface: C.Block of Raw.RendererIface := C.Allocate(1);
+  Iface.Store(0, Raw.SwIface(Sw));
+  using const Desc: C.Block of Raw.ContextDesc := C.Allocate(1);
+  Desc.Store(0, Raw.ContextDesc());
+  const Ui: Raw.Context := Raw.CreateContext(Some(Desc.Address())).Unwrap();
+  Raw.SetRenderer(Ui, Some(Iface.Address()));
+  Raw.SetViewport(Ui, (cast Width as float32), (cast Height as float32), 1.0);
   const Action: string := case Process.Environment('FPAS_GALLERY_PROBE') of
     when Ok(const Value: string): Value;
     when Error(_): '';
@@ -371,7 +350,7 @@ begin
       Charts.Replay(Ui, Action, Tick);
     end if;
 
-    BeginFrame(
+    Raw.BeginFrame(
       // Freeze the Layout skeleton at the reviewed shimmer position.
       Ui, if Page = 31 then
         0.018
@@ -399,7 +378,7 @@ begin
       Draw(Ui, User, var Pages);
     end if;
 
-    EndFrame(Ui);
+    Raw.EndFrame(Ui);
   end for;
 
   if Actual and (Page = 0) then
@@ -478,11 +457,32 @@ begin
   using const Path: C.Block of C.Char := C.TextBlock(
     Process.Environment('CUI_SCREENSHOT').Unwrap()
   );
-  const Saved: boolean := Screenshot(Window, C.Erase(Pixels.Address()), Width, Height) and Save(
-    Path.Address(), C.Erase(Pixels.Address()), Width, Height, Width * 4
-  );
+  var Saved: boolean := false;
+  case Raw.GetDrawData(Ui) of
+    when Some(const DrawData: cpointer of Raw.DrawData):
+      Raw.SwRender(
+        Sw,
+        DrawData,
+        C.Erase(Pixels.Address()),
+        Width,
+        Height,
+        Width * 4,
+        Raw.SwFormat.Rgba
+      );
+      Saved := Raw.WritePng(
+        Path.Address(),
+        C.Erase(Pixels.Address()),
+        Width,
+        Height,
+        Width * 4
+      );
+    when None:
+      Saved := false;
+  end case;
+
   Render.Session.Close(var Buffers);
-  Raw.Close(Window);
+  Raw.DestroyContext(Ui);
+  Raw.SwDestroy(Sw);
   if not Saved then
     panic('Could not capture the fixed CUI frame');
   end if;

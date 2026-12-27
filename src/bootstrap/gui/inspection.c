@@ -116,3 +116,83 @@ CUI_API bool fpas_cui_observe(cui_ctx *ui, int index, fpas_cui_node *out) {
     }
     return true;
 }
+
+typedef struct {
+    cui_rect rect;
+    cui_id id;
+    cui_id layer;
+    int interactive;
+    int blocker;
+    int opaque;
+    int in_modal;
+} fpas_cui_hit;
+
+typedef struct {
+    cui_rect bars[4];
+    int count;
+    cui_rect maximize;
+    int has_maximize;
+    int dragging;
+} fpas_cui_caption;
+
+// Return the number of hit regions recorded for the completed frame.
+CUI_API int fpas_cui_hit_count(const cui_ctx *ui) {
+    return (!ui || ui->in_frame) ? 0 : ui->hit_count;
+}
+
+// Copy one hit region and its modal visibility for the completed frame.
+CUI_API bool fpas_cui_hit_at(const cui_ctx *ui, int index, fpas_cui_hit *out) {
+    if (!ui || ui->in_frame || !out || index < 0 || index >= ui->hit_count) return false;
+    const cui_hit *h = &ui->hits[index];
+    memset(out, 0, sizeof *out);
+    out->rect = h->rect;
+    out->id = h->id;
+    out->layer = h->layer;
+    out->interactive = (h->flags & CUI_NF_INTERACTIVE) != 0 ? 1 : 0;
+    out->blocker = (h->flags & CUI_NF_BLOCKER) != 0 ? 1 : 0;
+    out->opaque = (h->flags & CUI_NF_HIT_OPAQUE) != 0 ? 1 : 0;
+    out->in_modal = (!ui->modal.id || cui__layer_in_modal((cui_ctx *)ui, h->layer, ui->modal.id, false)) ? 1 : 0;
+    return true;
+}
+
+// Return the active modal layer identifier for the completed frame, or zero if none.
+CUI_API cui_id fpas_cui_modal_id(const cui_ctx *ui) {
+    return (!ui || ui->in_frame) ? 0 : ui->modal.id;
+}
+
+// Copy the title-bar caption regions, maximize button bounds, and active drag state
+// for the completed frame. Return true when the completed frame submitted a title bar.
+CUI_API bool fpas_cui_caption_snapshot(const cui_ctx *ui, fpas_cui_caption *out) {
+    if (!ui || ui->in_frame || !out) return false;
+    memset(out, 0, sizeof *out);
+    const cui__title_bar_list *bar = ui->title_bar.now.frame == ui->frame ? &ui->title_bar.now
+                                   : ui->title_bar.before.frame == ui->frame ? &ui->title_bar.before
+                                   : NULL;
+    if (!bar) return false;
+    int limit = bar->count < 0 ? 0 : (bar->count < 4 ? bar->count : 4);
+    for (int i = 0; i < limit; i++) {
+        cui_rect rect = cui__prev_rect((cui_ctx *)ui, bar->bars[i]);
+        if (rect.w > 0.0f && rect.h > 0.0f) {
+            out->bars[out->count++] = rect;
+        }
+    }
+    if (bar->maximize != 0) {
+        for (int i = ui->hit_count - 1; i >= 0; i--) {
+            const cui_hit *h = &ui->hits[i];
+            if (h->id == bar->maximize && h->rect.w > 0.0f && h->rect.h > 0.0f) {
+                out->maximize = h->rect;
+                out->has_maximize = 1;
+                break;
+            }
+        }
+        if (!out->has_maximize) {
+            cui_rect rect = cui__prev_rect((cui_ctx *)ui, bar->maximize);
+            if (rect.w > 0.0f && rect.h > 0.0f) {
+                out->maximize = rect;
+                out->has_maximize = 1;
+            }
+        }
+    }
+    out->dragging = ui->active != 0 ? 1 : 0;
+    return true;
+}

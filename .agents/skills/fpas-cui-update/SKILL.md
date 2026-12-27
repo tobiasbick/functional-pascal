@@ -25,7 +25,7 @@ Respect a review-only request. A request to adapt bindings to an already updated
 ## Check the ABI and host
 
 - Search the entire checkout for each changed symbol, including generated source strings, fixtures and scripts.
-  For example, [the CLI loader test](../../../tests/fpas/compiler/conformance/cli/run.fpas) embeds `cui_app_wake`.
+  For example, [the CLI loader test](../../../tests/fpas/compiler/conformance/cli/run.fpas) embeds `cui_create`.
   Check [core imports](../../../src/fpas/std/ui/gui/host/cui.fpas),
   [navigation imports](../../../src/fpas/std/ui/gui/navigation/native.fpas), the host and native parity tests.
   Trace aliases through [rendering](../../../src/fpas/std/ui/gui/rendering/frame.fpas) and
@@ -46,7 +46,7 @@ Obtain the matched amalgamation from the selected revision using its upstream ge
 Keep temporary checkouts and outputs in the project scratch area according to the host rules.
 Replace `third-party/cui/upstream/cui.h` and `cui.c` together. Preserve LF endings.
 Update the revision, version, generation procedure, SHA-256 values, licenses and upstream comparison in the manifest.
-Review [build definitions](../../../cmake/cui.cmake), backend dependencies, exported symbols and packaged notices.
+Review [build definitions](../../../cmake/cui.cmake), the [`cmake/cui-core.cmake`](../../../cmake/cui-core.cmake) markers (omitting `cui_render_gl.c` with `CUI_NO_APP`), exported symbols and packaged notices.
 Follow the project's approval rule before adding any third-party DLL.
 
 Update affected private bindings and adapters together. Keep public behavior consistent with the new contract.

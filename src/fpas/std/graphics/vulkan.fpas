@@ -3,6 +3,7 @@
 unit Std.Graphics.Vulkan;
 
 uses Std.Graphics.Vulkan.Adapters as Adapters;
+uses Std.Graphics.Vulkan.Commands as Commands;
 uses Std.Graphics.Vulkan.Device as Device;
 uses Std.Graphics.Vulkan.Driver as Driver;
 uses Std.Graphics.Vulkan.Frames as Frames;
@@ -11,6 +12,9 @@ uses Std.Graphics.Vulkan.Model as Model;
 uses Std.Graphics.Vulkan.Resources as Resources;
 uses Std.Graphics.Vulkan.Scope as Scope;
 uses Std.Graphics.Vulkan.Swapchain as Swapchain;
+uses Std.Graphics.Vulkan.Ui.Model as UiModel;
+uses Std.Graphics.Vulkan.Ui.Pipeline as UiPipeline;
+uses Std.Graphics.Vulkan.Ui.Textures as UiTextures;
 uses Std.Interop.C as C;
 uses Std.Ui.Window as Window;
 uses Std.Ui.Window.Host as Host;
@@ -33,7 +37,81 @@ public type VulkanError = Model.VulkanError;
 // The window and the driver library outlive this scoped presentation owner.
 public type Presenter = Scope.Presenter;
 
+// Texture pixel format for the Vulkan UI pipeline.
+public type UiPixelFormat = UiModel.PixelFormat;
+
+// 64-byte vertex record for the Vulkan UI pipeline.
+public type UiVertex = UiModel.Vertex;
+
+// 32-byte indexed draw batch for the Vulkan UI pipeline.
+public type UiCommand = UiModel.Command;
+
+// Borrowed UI draw list rendered by PresentUi or Std.Graphics.DrawWithOverlay.
+public type UiDrawList = UiModel.DrawList;
+
+// Non-owning handle to a scoped Vulkan UI texture table and graphics pipeline.
+// Valid only on the owning window thread while the surrounding presentation scope is open.
+@C.Layout
+public type UiLayer = record
+  Session: Driver.Context;
+  Pipe: UiPipeline.View;
+  Tex: UiTextures.View;
+end record;
+
+type UiGuard = record
+  Data: Driver.View;
+  Pipe: UiPipeline.View;
+  Tex: UiTextures.View;
+
+  release procedure Close(Self: UiGuard);
+  begin
+    discard Resources.Idle(Self.Data);
+    UiPipeline.Close(Self.Data, Self.Pipe);
+    UiTextures.Close(Self.Data, Self.Tex);
+  end procedure;
+end record;
+
 type Outcome = result of (boolean, VulkanError);
+
+// Construct a UiLayer from internal presentation state (used by Std.Graphics.OverlayLayer).
+public function MakeUiLayer(
+  Session: Driver.Context;
+  Pipe: UiPipeline.View;
+  Tex: UiTextures.View
+): UiLayer;
+begin
+  return UiLayer(Session := Session, Pipe := Pipe, Tex := Tex);
+end function;
+
+// Borrow Owner on its thread, open a Vulkan presentation scope with UI textures and pipeline,
+// and run Body. Releases all UI resources before destroying the Vulkan device and surface.
+public function WithUiPresentation of T(
+  Owner: Window.Handle;
+  Settings: Options;
+  Body: function(HostWindow: Window.Handle; View: Presenter; Layer: UiLayer): T
+): result of (T, VulkanError);
+begin
+  return Scope.Run(
+    Owner,
+    Settings,
+    function(HostWindow: Window.Handle; View: Presenter): T begin
+      const Session: Driver.Context := Scope.Borrow(View);
+      using const TexBlock: C.Block of UiTextures.State := C.Allocate(1);
+      using const PipeBlock: C.Block of UiPipeline.State := C.Allocate(1);
+      using const Cleanup: UiGuard := UiGuard(
+        Data := Session.Data,
+        Pipe := PipeBlock.Address(),
+        Tex := TexBlock.Address()
+      );
+      const Layer: UiLayer := UiLayer(
+        Session := Session,
+        Pipe := PipeBlock.Address(),
+        Tex := TexBlock.Address()
+      );
+      return Body(HostWindow, View, Layer);
+    end function
+  );
+end function;
 
 // Borrow Owner on its thread, select a device using Settings, then run Body with the
 // window and presenter. Return the result of Body or the first setup failure.
@@ -48,7 +126,7 @@ end function;
 
 function CheckOwner(View: Presenter): Outcome;
 begin
-  return case Host.Access(Scope.Borrow(View).Window) of
+  return case Host.AccessOwner(Scope.Borrow(View).Window) of
     when Ok(_): Ok(true);
     when Error(const Problem: Window.WindowError): Error(VulkanError.WindowFailed(Problem));
   end case;
@@ -128,6 +206,143 @@ begin
       C.Store(Data.Stopped, true);
       return Error(Problem);
   end case;
+end function;
+
+function CheckLayerOwner(Layer: UiLayer): Outcome;
+begin
+  case Host.AccessOwner(Layer.Session.Window) of
+    when Error(const Problem: Window.WindowError):
+      return Error(VulkanError.WindowFailed(Problem));
+    when Ok(_):
+      if C.Load(Layer.Session.Data.Stopped) then
+        return Error(VulkanError.Unsupported('presentation ended'));
+      end if;
+
+      return Ok(true);
+  end case;
+end function;
+
+// Return the confirmed geometry revision of Layer's window, or 0 if unavailable.
+public function UiSurfaceRevision(Layer: UiLayer): uint64;
+begin
+  case Host.AccessOwner(Layer.Session.Window) of
+    when Ok(_):
+      return C.Load(Layer.Session.Window.Revision);
+    when Error(_):
+      return 0;
+  end case;
+end function;
+
+// Create a sampled R8 or RGBA8 UI texture in Layer and return its monotonic handle.
+public function UiCreateTexture(
+  Layer: UiLayer;
+  Width: int32;
+  Height: int32;
+  Format: UiPixelFormat;
+  Pixels: option of cpointer of uint8
+): result of (uint64, VulkanError);
+begin
+  discard try CheckLayerOwner(Layer);
+  return UiTextures.Create(Layer.Session, Layer.Tex, Width, Height, Format, Pixels);
+end function;
+
+// Upload a full or partial sub-rectangle into an existing UI texture Handle in Layer.
+public function UiUpdateTexture(
+  Layer: UiLayer;
+  Handle: uint64;
+  X: int32;
+  Y: int32;
+  Width: int32;
+  Height: int32;
+  Pixels: cpointer of uint8;
+  Stride: int32
+): result of (boolean, VulkanError);
+begin
+  discard try CheckLayerOwner(Layer);
+  return UiTextures.Update(Layer.Session, Layer.Tex, Handle, X, Y, Width, Height, Pixels, Stride);
+end function;
+
+// Retire UI texture Handle in Layer. Reclaims once GPU work and deferred retries finish.
+public procedure UiDestroyTexture(Layer: UiLayer; Handle: uint64);
+begin
+  if Host.AccessOwner(Layer.Session.Window).IsOk() then
+    UiTextures.Destroy(Layer.Session.Data, Layer.Tex, Handle);
+  end if;
+end procedure;
+
+// Keep retired UI textures alive while a deferred draw list awaits Retry.
+public procedure UiSetHoldDeferred(Layer: UiLayer; Hold: boolean);
+begin
+  if Host.AccessOwner(Layer.Session.Window).IsOk() then
+    UiTextures.SetHoldDeferred(Layer.Session.Data, Layer.Tex, Hold);
+  end if;
+end procedure;
+
+// Present one UI draw list on Layer at confirmed geometry Revision.
+public function PresentUi(
+  Layer: UiLayer;
+  Revision: uint64;
+  List: UiDrawList
+): result of (Frame, VulkanError);
+begin
+  discard try CheckLayerOwner(Layer);
+  const Data: Driver.View := Layer.Session.Data;
+  const Rendered: result of (Frame, VulkanError) := Frames.Render(
+    Layer.Session,
+    Revision,
+    function(
+      Target: Driver.View;
+      Slot: cpointer of Driver.Image
+    ): result of (boolean, VulkanError) begin
+      const Format: uint32 := C.Load(Target.Format);
+      const Pass: uint64 := C.Load(Target.Pass);
+      UiTextures.Collect(Target, Layer.Tex, false);
+      const IdxOffset: int64 := try UiPipeline.Prepare(
+        Layer.Session,
+        Layer.Pipe,
+        Layer.Tex,
+        Pass,
+        Format,
+        List
+      );
+      const ClearCol: Color := UiModel.ClearColorFor(List, UiModel.IsSrgbFormat(Format));
+      return Commands.RecordPass(
+        Target,
+        Slot,
+        ClearCol,
+        function(Inner: Driver.View): result of (boolean, VulkanError) begin
+          return UiPipeline.Paint(
+            Layer.Session,
+            Layer.Pipe,
+            Layer.Tex,
+            List,
+            IdxOffset,
+            cast C.Load(Inner.Width) as int32,
+            cast C.Load(Inner.Height) as int32,
+            Format
+          );
+        end function
+      );
+    end function
+  );
+  case Rendered of
+    when Error(const Problem: VulkanError):
+      C.Store(Data.Stopped, true);
+      return Error(Problem);
+    when Ok(const Status: Frame):
+      return Ok(Status);
+  end case;
+end function;
+
+// Render List offscreen on Layer into an RGBA8 UNORM (37) or SRGB (43) target and read back RGBA8 bytes.
+public function RenderUiOffscreen(
+  Layer: UiLayer;
+  List: UiDrawList;
+  Format: uint32
+): result of (array of uint8, VulkanError);
+begin
+  discard try CheckLayerOwner(Layer);
+  return UiPipeline.RenderOffscreen(Layer.Session, Layer.Pipe, Layer.Tex, List, Format);
 end function;
 
 end unit;

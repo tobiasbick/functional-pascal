@@ -7,22 +7,8 @@ uses Std.Ui.Gui.Layout as Layout;
 
 library Cui 'cui';
 
-// Opaque native window.
-public type App = cpointer of C.Untyped;
-
 // Opaque CUI rendering context.
 public type Context = cpointer of C.Untyped;
-
-// Native frame hook and its application context.
-public type LiveFrame = cpointer of procedure(Ui: Context; User: cpointer of C.Untyped);
-
-@C.Enum
-public type Renderer = enum
-  Automatic = 0;
-  OpenGl = 1;
-  Software = 2;
-  Gpu = 3;
-end enum;
 
 @C.Enum
 public type Theme = enum
@@ -41,30 +27,6 @@ public type Accent = enum
   Coral = 6;
   Rose = 7;
 end enum;
-
-@C.Layout
-public type AppOptions = record
-  public Title: cpointer of C.Char;
-  public Width: int32;
-  public Height: int32;
-  public MinWidth: int32 := 0;
-  public MinHeight: int32 := 0;
-  public FixedSize: boolean := false;
-  public Continuous: boolean := false;
-  public NoVsync: boolean := false;
-  public Hidden: boolean := false;
-  public RenderMode: Renderer := Renderer.Automatic;
-  public ColorTheme: Theme := Theme.Light;
-  public ColorAccent: Accent := Accent.Neutral;
-  public FollowSystemTheme: boolean := true;
-  public AppId: option of cpointer of C.Char := None;
-  public Placement: option of cpointer of C.Untyped := None;
-  public CustomTitleBar: boolean := false;
-  // Load a system font for Chinese, Japanese and Korean text at startup.
-  public LoadSystemCjk: boolean := false;
-  // Open fullscreen and retain the normal bounds for Restore.
-  public Fullscreen: boolean := false;
-end record;
 
 @C.Enum
 public type SizeKind = enum
@@ -197,53 +159,6 @@ public type SplitOptions = record
   // Vertical extent of the split.
   public Height: Extent := Extent();
 end record;
-
-// Create a desktop window from Options. Return None if window creation fails.
-public function Open(
-  Options: cpointer of AppOptions
-): option of App external Cui name 'cui_app_create';
-
-// Release the window and its rendering context.
-public procedure Close(Window: App) external Cui name 'cui_app_destroy';
-
-// Return the borrowed X11 or Wayland connection for Window, or None on other backends.
-public function NativeDisplay(
-  Window: App
-): option of cpointer of C.Untyped external Cui name 'cui_app_native_display';
-
-// Set the number of drawing threads for Window, including the caller. CUI clamps Count to 1 through 32.
-public procedure SetSoftwareThreads(
-  Window: App;
-  Count: int32
-) external Cui name 'cui_app_set_sw_threads';
-
-// Present the preceding frame and begin the next one. Return false on close.
-public function Frame(Window: App): boolean external Cui name 'cui_app_frame';
-
-// Get the rendering context owned by Window.
-public function Ui(Window: App): Context external Cui name 'cui_app_ui';
-
-// Wake the window from any thread while it is alive.
-public procedure Wake(Window: App) external Cui name 'cui_app_wake';
-
-// Route close attempts to the owner while Enabled is true.
-public procedure InterceptClose(
-  Window: App;
-  Enabled: boolean
-) external Cui name 'cui_app_set_intercept_close';
-
-// Consume the coalesced close request on the owner thread.
-public function CloseRequested(Window: App): boolean external Cui name 'cui_app_close_requested';
-
-// End the native window loop.
-public procedure Quit(Window: App) external Cui name 'cui_app_quit';
-
-// Register a resize hook, or unregister it with None.
-public procedure SetLive(
-  Window: App;
-  Draw: option of LiveFrame;
-  User: option of cpointer of C.Untyped
-) external Cui name 'cui_app_set_live_frame';
 
 // Copy Text into the native frame arena.
 public function FrameText(

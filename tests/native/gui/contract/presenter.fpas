@@ -1,0 +1,574 @@
+// [Documentation](../../../../docs/pascal/std/ui/gui/host.md#verification)
+
+unit Contract.Presenter;
+
+uses Std.Interop.C as C;
+uses Std.Text.Utf8 as Utf8;
+
+uses Contract.Cui as Cui;
+
+// Maximum UTF-8 bytes buffered for one queued clipboard write callback.
+public const MaxClipboardBytes: int64 := 2048;
+
+// Simulated swapchain presentation results returned by the recording presenter.
+public type PresentationOutcome = enum
+  // The frame was presented and became visible to the user.
+  Presented;
+  // Presentation was deferred; the previously displayed frame remains visible.
+  Deferred;
+  // The surface changed before presentation; the previous frame remains visible.
+  SurfaceChanged;
+  // Presentation failed; the previously displayed frame remains visible.
+  Failed;
+end enum;
+
+// Asynchronous clipboard selection state for the active SelectionGeneration.
+public type ClipboardState = enum
+  // No clipboard text is available.
+  Empty;
+  // An asynchronous transfer is in flight for Generation; get_clipboard must return empty text.
+  Pending(Generation: int64);
+  // Transfer for Generation finished and Text is stored in the kept-alive native buffer.
+  Ready(Generation: int64; Text: string);
+end enum;
+
+// Saved control rectangle captured from a completed CUI layout.
+public type ControlBound = record
+  // Local widget identifier in root scope.
+  public Name: string;
+  // Native CUI widget identifier.
+  public NativeId: uint32;
+  // Logical bounds at the time of layout completion.
+  public Bounds: Cui.Rect;
+end record;
+
+// Saved caption hit-test sample captured at layout completion.
+public type CaptionSample = record
+  // Logical horizontal coordinate sampled.
+  public X: float32;
+  // Logical vertical coordinate sampled.
+  public Y: float32;
+  // Classification reported by cui_title_bar_hit_test for this layout.
+  public Hit: Cui.TitleBarHit;
+end record;
+
+// Immutable snapshot of one completed or displayed frame.
+public type DisplayedFrame = record
+  // Sequential frame number.
+  public FrameNumber: int64 := 0;
+  // Surface geometry revision associated with this frame.
+  public SurfaceRevision: int64 := 0;
+  // Logical viewport width in points.
+  public Width: float32 := 0.0;
+  // Logical viewport height in points.
+  public Height: float32 := 0.0;
+  // DPI scale factor.
+  public Scale: float32 := 1.0;
+  // Draw-list geometry checksum from fpas_cui_geometry.
+  public DrawGeometry: uint32 := 0;
+  // Vertex count from cui_draw_data.
+  public VertexCount: int32 := 0;
+  // Index count from cui_draw_data.
+  public IndexCount: int32 := 0;
+  // Command count from cui_draw_data.
+  public CommandCount: int32 := 0;
+  // Whether a modal scope was active in this frame.
+  public ModalActive: boolean := false;
+  // Saved control bounds for displayed-frame hit testing.
+  public Controls: array of ControlBound := [];
+  // Saved custom title-bar caption hit samples.
+  public Captions: array of CaptionSample := [];
+end record;
+
+// One deferred platform command applied after cui_end_frame completes.
+public type PlatformCommand = enum
+  // Apply cursor shape.
+  SetCursor(Shape: Cui.Cursor);
+  // Apply IME caret rectangle.
+  SetTextInputRect(Caret: Cui.Rect);
+  // Publish clipboard text.
+  SetClipboard(Text: string);
+  // Carry out a custom title-bar window button action.
+  WindowButton(Button: Cui.WindowButton);
+end enum;
+
+// Native C-layout mailbox shared synchronously with CUI renderer and platform callbacks.
+@C.Layout
+public type Mailbox = record
+  // True while between cui_begin_frame and cui_end_frame.
+  public InFrame: boolean := false;
+  // Count of unexpected callback reentrancy or contract violations.
+  public CallbackViolations: int32 := 0;
+  // Next non-zero texture identifier returned by texture_create.
+  public NextTextureId: uint64 := 1;
+  // Total texture_create calls recorded.
+  public TextureCreateCount: int32 := 0;
+  // Total texture_update calls recorded.
+  public TextureUpdateCount: int32 := 0;
+  // Total texture_destroy calls recorded.
+  public TextureDestroyCount: int32 := 0;
+  // Last texture width supplied to texture_create.
+  public LastTextureWidth: int32 := 0;
+  // Last texture height supplied to texture_create.
+  public LastTextureHeight: int32 := 0;
+  // Total set_cursor callbacks recorded.
+  public SetCursorCount: int32 := 0;
+  // Whether set_cursor was called in the current frame.
+  public HasPendingCursor: boolean := false;
+  // Latest cursor shape requested during the current frame.
+  public PendingCursor: Cui.Cursor := Cui.Cursor.Arrow;
+  // Total set_text_input_rect callbacks recorded.
+  public SetTextInputRectCount: int32 := 0;
+  // Whether set_text_input_rect was called in the current frame.
+  public HasPendingCaret: boolean := false;
+  // Latest IME caret rectangle requested during the current frame.
+  public PendingCaret: Cui.Rect := Cui.Rect();
+  // Total set_clipboard callbacks recorded.
+  public SetClipboardCount: int32 := 0;
+  // Whether set_clipboard was called in the current frame.
+  public HasPendingClipboard: boolean := false;
+  // Byte length of PendingClipboardBytes copied immediately via C.CopyText.
+  public PendingClipboardLen: int32 := 0;
+  // Copied UTF-8 bytes from the latest set_clipboard callback.
+  public PendingClipboardBytes: array of uint8 length 2048;
+  // Total get_clipboard callbacks recorded.
+  public GetClipboardCount: int32 := 0;
+  // Kept-alive NUL-terminated buffer returned by get_clipboard.
+  public ActiveClipboardPtr: option of cpointer of C.Char := None;
+  // Total window_frame callbacks recorded.
+  public WindowFrameCount: int32 := 0;
+  // Whether window_frame reports a custom title bar.
+  public CustomTitleBar: boolean := false;
+  // Maximized flag reported by window_frame.
+  public WindowMaximized: boolean := false;
+  // Resizable flag reported by window_frame.
+  public WindowResizable: boolean := true;
+  // Total window_button callbacks recorded.
+  public WindowButtonCount: int32 := 0;
+  // Whether window_button was called in the current frame.
+  public HasPendingButton: boolean := false;
+  // Latest custom title-bar window button requested during the current frame.
+  public PendingButton: Cui.WindowButton := Cui.WindowButton.Close;
+end record;
+
+// High-level recording presenter state owned by the Phase 0 probe.
+public type State = record
+  // Scripted presentation outcomes consumed FIFO; empty defaults to Presented.
+  public NextOutcomes: array of PresentationOutcome := [];
+  // False models a non-blocking presenter that requires monotonic frame pacing.
+  public BlockingVsync: boolean := false;
+  // Monotonically increasing clipboard selection generation.
+  public SelectionGeneration: int64 := 0;
+  // Current simulated clipboard transfer status.
+  public Clipboard: ClipboardState := ClipboardState.Empty;
+  // Last successfully presented frame visible to the user.
+  public Displayed: DisplayedFrame := DisplayedFrame();
+  // Completed but unpresented frame awaiting RetryPresent.
+  public Pending: option of DisplayedFrame := None;
+  // Platform commands applied strictly after cui_end_frame across all frames.
+  public AppliedPlatformCommands: array of PlatformCommand := [];
+  // Frame number recorded alongside each applied platform command.
+  public AppliedCommandFrames: array of int64 := [];
+  // Number of post-frame platform-command apply cycles executed.
+  public PlatformApplyCount: int64 := 0;
+  // Count of platform commands erroneously applied during an active frame.
+  public PlatformAppliedDuringFrame: int64 := 0;
+  // Total presentation attempts including retries.
+  public PresentAttempts: int64 := 0;
+  // Total successful presentations.
+  public SuccessfulPresents: int64 := 0;
+  // Total deferred or surface-changed presentations.
+  public DeferredPresents: int64 := 0;
+  // Total RetryPresent calls.
+  public RetryPresents: int64 := 0;
+end record;
+
+function OnTextureCreate(
+  User: cpointer of C.Untyped;
+  Width: int32;
+  Height: int32;
+  Format: Cui.TextureFormat;
+  Pixels: option of cpointer of C.Untyped
+): uint64;
+begin
+  discard Format;
+  discard Pixels;
+  const Box: cpointer of Mailbox := C.Assume(User);
+  const Id: uint64 := C.Load(Box.NextTextureId);
+  C.Store(Box.NextTextureId, Id + 1);
+  C.Store(Box.TextureCreateCount, C.Load(Box.TextureCreateCount) + 1);
+  C.Store(Box.LastTextureWidth, Width);
+  C.Store(Box.LastTextureHeight, Height);
+  return Id;
+end function;
+
+procedure OnTextureUpdate(
+  User: cpointer of C.Untyped;
+  Texture: uint64;
+  X: int32;
+  Y: int32;
+  Width: int32;
+  Height: int32;
+  Pixels: option of cpointer of C.Untyped;
+  Stride: int32
+);
+begin
+  discard Texture;
+  discard X;
+  discard Y;
+  discard Width;
+  discard Height;
+  discard Pixels;
+  discard Stride;
+  const Box: cpointer of Mailbox := C.Assume(User);
+  C.Store(Box.TextureUpdateCount, C.Load(Box.TextureUpdateCount) + 1);
+end procedure;
+
+procedure OnTextureDestroy(User: cpointer of C.Untyped; Texture: uint64);
+begin
+  discard Texture;
+  const Box: cpointer of Mailbox := C.Assume(User);
+  C.Store(Box.TextureDestroyCount, C.Load(Box.TextureDestroyCount) + 1);
+end procedure;
+
+procedure OnSetClipboard(User: cpointer of C.Untyped; Text: cpointer of C.Char);
+begin
+  const Box: cpointer of Mailbox := C.Assume(User);
+  const Copied: string := C.CopyText(Text);
+  const Bytes: array of uint8 := Copied.ToUtf8Bytes();
+  const Count: int64 := if Bytes.Length() > MaxClipboardBytes then
+    MaxClipboardBytes
+  else
+    Bytes.Length()
+  end if;
+  for Index: int64 := 0 to Count - 1 do
+    C.Store(C.Element(Box.PendingClipboardBytes, Index), Bytes[Index]);
+  end for;
+
+  C.Store(Box.PendingClipboardLen, cast Count as int32);
+  C.Store(Box.HasPendingClipboard, true);
+  C.Store(Box.SetClipboardCount, C.Load(Box.SetClipboardCount) + 1);
+end procedure;
+
+function OnGetClipboard(User: cpointer of C.Untyped): option of cpointer of C.Char;
+begin
+  const Box: cpointer of Mailbox := C.Assume(User);
+  C.Store(Box.GetClipboardCount, C.Load(Box.GetClipboardCount) + 1);
+  return C.Load(Box.ActiveClipboardPtr);
+end function;
+
+procedure OnSetCursor(User: cpointer of C.Untyped; Shape: Cui.Cursor);
+begin
+  const Box: cpointer of Mailbox := C.Assume(User);
+  C.Store(Box.PendingCursor, Shape);
+  C.Store(Box.HasPendingCursor, true);
+  C.Store(Box.SetCursorCount, C.Load(Box.SetCursorCount) + 1);
+end procedure;
+
+procedure OnSetTextInputRect(User: cpointer of C.Untyped; Caret: Cui.Rect);
+begin
+  const Box: cpointer of Mailbox := C.Assume(User);
+  C.Store(Box.PendingCaret, Caret);
+  C.Store(Box.HasPendingCaret, true);
+  C.Store(Box.SetTextInputRectCount, C.Load(Box.SetTextInputRectCount) + 1);
+end procedure;
+
+function OnWindowFrame(User: cpointer of C.Untyped; Frame: cpointer of Cui.WindowFrame): boolean;
+begin
+  const Box: cpointer of Mailbox := C.Assume(User);
+  C.Store(Box.WindowFrameCount, C.Load(Box.WindowFrameCount) + 1);
+  if not C.Load(Box.CustomTitleBar) then
+    return false;
+  end if;
+
+  C.Store(
+    Frame,
+    Cui.WindowFrame(
+      Maximized := C.Load(Box.WindowMaximized), Resizable := C.Load(Box.WindowResizable)
+    )
+  );
+  return true;
+end function;
+
+procedure OnWindowButton(User: cpointer of C.Untyped; Button: Cui.WindowButton);
+begin
+  const Box: cpointer of Mailbox := C.Assume(User);
+  C.Store(Box.PendingButton, Button);
+  C.Store(Box.HasPendingButton, true);
+  C.Store(Box.WindowButtonCount, C.Load(Box.WindowButtonCount) + 1);
+end procedure;
+
+// Initialize Box and register the recording renderer and platform interfaces on Ui.
+public procedure Attach(Ui: Cui.Context; Box: cpointer of Mailbox; EmptyClip: cpointer of C.Char);
+begin
+  C.Store(Box.InFrame, false);
+  C.Store(Box.CallbackViolations, 0);
+  C.Store(Box.NextTextureId, 1);
+  C.Store(Box.WindowResizable, true);
+  C.Store(Box.ActiveClipboardPtr, Some(EmptyClip));
+
+  using const Renderer: C.Block of Cui.RendererIface := C.Allocate(1);
+  Renderer.Store(
+    0,
+    Cui.RendererIface(
+      User := Some(C.Erase(Box)),
+      TextureCreate := Some(C.Callback(OnTextureCreate)),
+      TextureUpdate := Some(C.Callback(OnTextureUpdate)),
+      TextureDestroy := Some(C.Callback(OnTextureDestroy))
+    )
+  );
+  Cui.SetRenderer(Ui, Some(Renderer.Address()));
+
+  using const Platform: C.Block of Cui.PlatformIface := C.Allocate(1);
+  Platform.Store(
+    0,
+    Cui.PlatformIface(
+      User := Some(C.Erase(Box)),
+      SetClipboard := Some(C.Callback(OnSetClipboard)),
+      GetClipboard := Some(C.Callback(OnGetClipboard)),
+      SetCursor := Some(C.Callback(OnSetCursor)),
+      SetTextInputRect := Some(C.Callback(OnSetTextInputRect)),
+      DrawEmoji := None,
+      WindowFrame := Some(C.Callback(OnWindowFrame)),
+      WindowButton := Some(C.Callback(OnWindowButton))
+    )
+  );
+  Cui.SetPlatform(Ui, Some(Platform.Address()));
+end procedure;
+
+// Detach renderer and platform interfaces while Box is still alive so texture_destroy runs safely.
+public procedure Detach(Ui: Cui.Context);
+begin
+  Cui.SetRenderer(Ui, None);
+  Cui.SetPlatform(Ui, None);
+end procedure;
+
+// Configure custom title-bar frame state answered synchronously by window_frame.
+public procedure SetWindowFrame(
+  Box: cpointer of Mailbox;
+  CustomTitleBar: boolean;
+  Maximized: boolean;
+  Resizable: boolean
+);
+begin
+  C.Store(Box.CustomTitleBar, CustomTitleBar);
+  C.Store(Box.WindowMaximized, Maximized);
+  C.Store(Box.WindowResizable, Resizable);
+end procedure;
+
+// Mark frame start in Box and clear per-frame queued platform requests.
+public procedure BeginFrame(Box: cpointer of Mailbox);
+begin
+  C.Store(Box.InFrame, true);
+  C.Store(Box.HasPendingCursor, false);
+  C.Store(Box.HasPendingCaret, false);
+  C.Store(Box.HasPendingClipboard, false);
+  C.Store(Box.PendingClipboardLen, 0);
+  C.Store(Box.HasPendingButton, false);
+end procedure;
+
+// Mark frame end in Box after cui_end_frame finishes.
+public procedure EndFrame(Box: cpointer of Mailbox);
+begin
+  C.Store(Box.InFrame, false);
+end procedure;
+
+function ReadPendingClipboard(Box: cpointer of Mailbox): string;
+begin
+  const Length: int64 := cast C.Load(Box.PendingClipboardLen) as int64;
+  if Length <= 0 then
+    return '';
+  end if;
+
+  var Bytes: array of uint8 := [];
+  for Index: int64 := 0 to Length - 1 do
+    Bytes := Bytes + [C.Load(C.Element(Box.PendingClipboardBytes, Index))];
+  end for;
+
+  return Utf8.Decode(Bytes).Unwrap();
+end function;
+
+// Apply queued platform commands strictly after cui_end_frame, once per completed frame.
+public procedure ApplyQueuedPlatformCommands(
+  var Current: State;
+  Box: cpointer of Mailbox;
+  FrameNumber: int64
+);
+requires FrameNumber > 0;
+begin
+  if C.Load(Box.InFrame) then
+    Current.PlatformAppliedDuringFrame := Current.PlatformAppliedDuringFrame + 1;
+    C.Store(Box.CallbackViolations, C.Load(Box.CallbackViolations) + 1);
+    return;
+  end if;
+
+  Current.PlatformApplyCount := Current.PlatformApplyCount + 1;
+
+  if C.Load(Box.HasPendingCursor) then
+    Current.AppliedPlatformCommands := Current.AppliedPlatformCommands + [
+      PlatformCommand.SetCursor(C.Load(Box.PendingCursor))
+    ];
+    Current.AppliedCommandFrames := Current.AppliedCommandFrames + [FrameNumber];
+    C.Store(Box.HasPendingCursor, false);
+  end if;
+
+  if C.Load(Box.HasPendingCaret) then
+    Current.AppliedPlatformCommands := Current.AppliedPlatformCommands + [
+      PlatformCommand.SetTextInputRect(C.Load(Box.PendingCaret))
+    ];
+    Current.AppliedCommandFrames := Current.AppliedCommandFrames + [FrameNumber];
+    C.Store(Box.HasPendingCaret, false);
+  end if;
+
+  if C.Load(Box.HasPendingClipboard) then
+    Current.AppliedPlatformCommands := Current.AppliedPlatformCommands + [
+      PlatformCommand.SetClipboard(ReadPendingClipboard(Box))
+    ];
+    Current.AppliedCommandFrames := Current.AppliedCommandFrames + [FrameNumber];
+    C.Store(Box.HasPendingClipboard, false);
+    C.Store(Box.PendingClipboardLen, 0);
+  end if;
+
+  if C.Load(Box.HasPendingButton) then
+    Current.AppliedPlatformCommands := Current.AppliedPlatformCommands + [
+      PlatformCommand.WindowButton(C.Load(Box.PendingButton))
+    ];
+    Current.AppliedCommandFrames := Current.AppliedCommandFrames + [FrameNumber];
+    C.Store(Box.HasPendingButton, false);
+  end if;
+end procedure;
+
+// Start a new clipboard selection generation and immediately switch get_clipboard to empty text.
+public function StartClipboardTransfer(
+  var Current: State;
+  Box: cpointer of Mailbox;
+  EmptyClip: cpointer of C.Char
+): int64;
+ensures (Generation: int64): Generation > 0;
+begin
+  Current.SelectionGeneration := Current.SelectionGeneration + 1;
+  Current.Clipboard := ClipboardState.Pending(Current.SelectionGeneration);
+  C.Store(Box.ActiveClipboardPtr, Some(EmptyClip));
+  return Current.SelectionGeneration;
+end function;
+
+// Complete a clipboard transfer only if Generation matches the active SelectionGeneration.
+public function CompleteClipboardTransfer(
+  var Current: State;
+  Box: cpointer of Mailbox;
+  ReadyClip: cpointer of C.Char;
+  Capacity: int64;
+  Generation: int64;
+  Text: string
+): boolean;
+requires (Capacity > 1) and (Generation > 0) and not (#0 in Text);
+begin
+  if Generation <> Current.SelectionGeneration then
+    return false;
+  end if;
+
+  const Bytes: array of uint8 := Text.ToUtf8Bytes();
+  if Bytes.Length() + 1 > Capacity then
+    return false;
+  end if;
+
+  for Index: int64 := 0 to Bytes.Length() - 1 do
+    const Byte: uint8 := Bytes[Index];
+    const Signed: int8 := if Byte >= 128 then
+      cast ((cast Byte as int64) - 256) as int8
+    else
+      cast Byte as int8
+    end if;
+    C.Store(C.Offset(ReadyClip, Index), cast Signed as C.Char);
+  end for;
+
+  C.Store(C.Offset(ReadyClip, Bytes.Length()), cast (cast 0 as int8) as C.Char);
+  Current.Clipboard := ClipboardState.Ready(Generation, Text);
+  C.Store(Box.ActiveClipboardPtr, Some(ReadyClip));
+  return true;
+end function;
+
+// Queue one scripted presentation outcome for the next Present or RetryPresent call.
+public procedure QueueOutcome(var Current: State; Outcome: PresentationOutcome);
+begin
+  Current.NextOutcomes := Current.NextOutcomes + [Outcome];
+end procedure;
+
+// Present Candidate using the next scripted outcome and update Displayed only on success.
+public function Present(var Current: State; Candidate: DisplayedFrame): PresentationOutcome;
+requires Candidate.FrameNumber > 0;
+begin
+  const Outcome: PresentationOutcome := if Current.NextOutcomes.Length() > 0 then
+    Current.NextOutcomes[0]
+  else
+    PresentationOutcome.Presented
+  end if;
+  if Current.NextOutcomes.Length() > 1 then
+    Current.NextOutcomes := Current.NextOutcomes[1..Current.NextOutcomes.Length() - 1];
+  elsif Current.NextOutcomes.Length() = 1 then
+    Current.NextOutcomes := [];
+  end if;
+
+  Current.PresentAttempts := Current.PresentAttempts + 1;
+  case Outcome of
+    when PresentationOutcome.Presented:
+      Current.Displayed := Candidate;
+      Current.Pending := None;
+      Current.SuccessfulPresents := Current.SuccessfulPresents + 1;
+    when PresentationOutcome.Deferred, PresentationOutcome.SurfaceChanged:
+      Current.Pending := Some(Candidate);
+      Current.DeferredPresents := Current.DeferredPresents + 1;
+    when PresentationOutcome.Failed:
+      Current.Pending := Some(Candidate);
+  end case;
+
+  return Outcome;
+end function;
+
+// Retry presenting the deferred frame without re-running CUI or platform commands.
+public function RetryPresent(var Current: State): PresentationOutcome;
+requires Current.Pending is Some(_);
+begin
+  Current.RetryPresents := Current.RetryPresents + 1;
+  const DeferredFrame: DisplayedFrame := Current.Pending.Unwrap();
+  return Present(var Current, DeferredFrame);
+end function;
+
+// Return whether a deferred unpresented frame lags LatestRevision behind Displayed.
+public function HasLayoutMismatch(Current: State; LatestRevision: int64): boolean;
+requires LatestRevision > 0;
+begin
+  return (Current.Pending is Some(_)) and (Current.Displayed.SurfaceRevision <> LatestRevision);
+end function;
+
+// Look up the saved bounds of local widget Name in Frame.
+public function FindControl(Frame: DisplayedFrame; Name: string): option of ControlBound;
+requires Name <> '';
+begin
+  for Item: ControlBound in Frame.Controls do
+    if Item.Name = Name then
+      return Some(Item);
+    end if;
+  end for;
+
+  return None;
+end function;
+
+// Look up a saved caption hit sample at (X, Y) in Frame.
+public function FindCaption(
+  Frame: DisplayedFrame;
+  X: float32;
+  Y: float32
+): option of Cui.TitleBarHit;
+begin
+  for Sample: CaptionSample in Frame.Captions do
+    if (Sample.X = X) and (Sample.Y = Y) then
+      return Some(Sample.Hit);
+    end if;
+  end for;
+
+  return None;
+end function;
+
+end unit;
+

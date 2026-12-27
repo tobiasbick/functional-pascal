@@ -3,18 +3,33 @@
 unit Std.Ui.Window.Windows.Input;
 
 #if target.os = 'windows'
+uses Std.Collections.ArrayList as ArrayList;
 uses Std.Interop.C as C;
 uses Std.Ui.Window.Events as Events;
+uses Std.Ui.Window.Model as Model;
 uses Std.Ui.Window.Storage as Storage;
+uses Std.Ui.Window.Windows.Text as Text;
 
 library User
   windows 'user32.dll';
+end library;
+
+library Shell
+  windows 'shell32.dll';
 end library;
 
 @C.Layout
 type Point = record
   X: int32;
   Y: int32;
+end record;
+
+@C.Layout
+type TrackMouse = record
+  Size: uint32;
+  Flags: uint32;
+  Window: uint64;
+  HoverTime: uint32;
 end record;
 
 function ToClient(Id: uint64; var Position: Point): int32 external User name 'ScreenToClient';
@@ -24,6 +39,27 @@ function Capture(Id: uint64): uint64 external User name 'SetCapture';
 function Captured(): uint64 external User name 'GetCapture';
 
 function ReleaseCapture(): int32 external User name 'ReleaseCapture';
+
+function TrackMouseEvent(var Track: TrackMouse): int32 external User name 'TrackMouseEvent';
+
+function LoadCursor(Instance: uint64; Resource: uint64): uint64 external User name 'LoadCursorW';
+
+function SetCursorHandle(Handle: uint64): uint64 external User name 'SetCursor';
+
+function KeyState(VirtualKey: int32): int16 external User name 'GetKeyState';
+
+function MessageTime(): int32 external User name 'GetMessageTime';
+
+function DragQueryFileW(
+  Drop: uint64;
+  Index: uint32;
+  Buffer: option of cpointer of uint16;
+  Chars: uint32
+): uint32 external Shell name 'DragQueryFileW';
+
+function DragQueryPoint(Drop: uint64; var Where: Point): int32 external Shell name 'DragQueryPoint';
+
+procedure DragFinish(Drop: uint64) external Shell name 'DragFinish';
 
 function Coordinate(Word: int64): int32;
 begin
@@ -66,6 +102,34 @@ begin
   end case;
 end function;
 
+function CursorResource(Shape: Model.Cursor): uint64;
+begin
+  return case Shape of
+    when Model.Cursor.Arrow: 32512;
+    when Model.Cursor.Hand: 32649;
+    when Model.Cursor.Text: 32513;
+    when Model.Cursor.ResizeHorizontal: 32644;
+    when Model.Cursor.ResizeVertical: 32645;
+    when Model.Cursor.Move: 32646;
+    when Model.Cursor.NotAllowed: 32648;
+  end case;
+end function;
+
+function CurrentSerial(): uint32;
+begin
+  const Raw: int64 := cast MessageTime() as int64;
+  return cast (Raw and $ffffffff) as uint32;
+end function;
+
+// Apply the Win32 system cursor corresponding to Shape immediately.
+public procedure ApplyCursor(Shape: Model.Cursor);
+begin
+  const Handle: uint64 := LoadCursor(0, CursorResource(Shape));
+  if Handle <> 0 then
+    discard SetCursorHandle(Handle);
+  end if;
+end procedure;
+
 // Queue the key Message for Data using the physical scan code and flags in Param.
 // Return true only for the application shortcut that replaces system handling.
 public function Keyboard(Data: Storage.View; Message: uint32; Param: int64): boolean;
@@ -73,11 +137,18 @@ begin
   const Scan: int32 := cast ((Param shr 16) and $1ff) as int32;
   const Code: int32 := Physical(Scan);
   const Alt: boolean := (Param and $20000000) <> 0;
+  const Super: boolean := (KeyState($5b) < 0) or (KeyState($5c) < 0);
   const Down: boolean := (Message = $100) or (Message = $104);
+  const Serial: uint32 := CurrentSerial();
+  if Down then
+    C.Store(Data.LastSerial, Serial);
+  end if;
+
   Storage.Push(
     Data, Events.Event(
       Kind := Events.Kind.Key, Code := Code, NativeCode := Scan, Pressed := Down,
-      Alt := Alt, Repeated := Down and ((Param and $40000000) <> 0)
+      Alt := Alt, Super := Super, Repeated := Down and ((Param and $40000000) <> 0),
+      Serial := Serial
     )
   );
   return Alt and ((Code = 28) or (Code = 96));
@@ -89,6 +160,19 @@ begin
   if Captured() = Id then
     discard ReleaseCapture();
   end if;
+end procedure;
+
+// Clear tracked pointer presence in Data and queue a Leave event on WM_MOUSELEAVE.
+public procedure OnLeave(Data: Storage.View);
+begin
+  C.Store(Data.PointerInside, false);
+  Storage.Push(
+    Data, Events.Event(
+      Kind := Events.Kind.Leave,
+      X := C.Load(Data.LastPointerX),
+      Y := C.Load(Data.LastPointerY)
+    )
+  );
 end procedure;
 
 // Queue client coordinates for Message on Id. Key carries buttons and wheel delta.
@@ -103,28 +187,40 @@ public procedure Pointer(
 begin
   var Position: Point := Point(X := Coordinate(Param), Y := Coordinate(Param shr 16));
   if (Message = $20a) or (Message = $20e) then
-    if ToClient(Id, var Position) <> 0 then
-      const Delta: int32 := Coordinate(cast ((Key shr 16) and $ffff) as int64);
-      Storage.Push(
-        Data, Events.Event(
-          Kind := Events.Kind.Wheel, X := Position.X, Y := Position.Y,
-          DeltaX := if Message = $20e then
-            Delta
-          else
-            0
-          end if, DeltaY := if Message = $20a then
-            Delta
-          else
-            0
-          end if
-        )
-      );
+    if ToClient(Id, var Position) = 0 then
+      Position := Point(X := C.Load(Data.LastPointerX), Y := C.Load(Data.LastPointerY));
+    else
+      C.Store(Data.LastPointerX, Position.X);
+      C.Store(Data.LastPointerY, Position.Y);
     end if;
 
+    const Delta: int32 := Coordinate(cast ((Key shr 16) and $ffff) as int64);
+    Storage.Push(
+      Data, Events.Event(
+        Kind := Events.Kind.Wheel, X := Position.X, Y := Position.Y,
+        DeltaX := if Message = $20e then
+          Delta
+        else
+          0
+        end if, DeltaY := if Message = $20a then
+          Delta
+        else
+          0
+        end if
+      )
+    );
     return;
   end if;
 
+  C.Store(Data.LastPointerX, Position.X);
+  C.Store(Data.LastPointerY, Position.Y);
   if Message = $200 then
+    if not C.Load(Data.PointerInside) then
+      C.Store(Data.PointerInside, true);
+      var Track: TrackMouse := TrackMouse(Size := 24, Flags := 2, Window := Id, HoverTime := 0);
+      discard TrackMouseEvent(var Track);
+    end if;
+
     Storage.Push(Data, Events.Event(Kind := Events.Kind.Motion, X := Position.X, Y := Position.Y));
     return;
   end if;
@@ -141,7 +237,9 @@ begin
       5
     end if;
   end case;
+  const Serial: uint32 := CurrentSerial();
   if Down then
+    C.Store(Data.LastSerial, Serial);
     discard Capture(Id);
   elsif (Key and $73) = 0 then
     ReleasePointer(Id);
@@ -150,9 +248,57 @@ begin
   Storage.Push(
     Data, Events.Event(
       Kind := Events.Kind.Button, X := Position.X, Y := Position.Y,
-      Code := Button, NativeCode := cast Message as int32, Pressed := Down
+      Code := Button, NativeCode := cast Message as int32, Pressed := Down, Serial := Serial
     )
   );
+end procedure;
+
+// Read all UTF-16 file paths from Win32 HDROP Drop, release Drop, and queue a FileDrop event.
+public procedure DropFiles(Data: Storage.View; Drop: uint64);
+begin
+  var Where: Point := Point(X := C.Load(Data.LastPointerX), Y := C.Load(Data.LastPointerY));
+  discard DragQueryPoint(Drop, var Where);
+  C.Store(Data.LastPointerX, Where.X);
+  C.Store(Data.LastPointerY, Where.Y);
+
+  const Count: uint32 := DragQueryFileW(Drop, $ffffffff, None, 0);
+  var Items: ArrayList.Buffer of string := ArrayList.Empty();
+  if Count > 0 then
+    ArrayList.Reserve(var Items, cast Count as int64);
+    for I: uint32 := 0 to Count - 1 do
+      const Chars: uint32 := DragQueryFileW(Drop, I, None, 0);
+      if Chars > 0 then
+        using const Buffer: C.Block of uint16 := C.Allocate(cast Chars as int64 + 1);
+        const Written: uint32 := DragQueryFileW(Drop, I, Some(Buffer.Address()), Chars + 1);
+        if Written > 0 then
+          var Exceeded: boolean := false;
+          const Path: string := Text.DecodeUtf16(
+            Buffer.Address(),
+            cast Written as int64,
+            true,
+            0,
+            var Exceeded
+          );
+          if Path <> '' then
+            ArrayList.Append(var Items, Path);
+          end if;
+        end if;
+      end if;
+    end for;
+  end if;
+
+  DragFinish(Drop);
+  const Paths: array of string := ArrayList.Finish(Items);
+  if Paths.Length() > 0 then
+    Storage.Push(
+      Data, Events.Event(
+        Kind := Events.Kind.FileDrop,
+        X := Where.X,
+        Y := Where.Y,
+        Paths := Paths
+      )
+    );
+  end if;
 end procedure;
 
 #endif

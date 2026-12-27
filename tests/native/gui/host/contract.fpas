@@ -1,0 +1,64 @@
+// [Documentation](../../../../docs/pascal/std/ui/gui/host.md#verification)
+
+unit Tests.Native.Gui.Host.Contract;
+
+uses Std.Io.Fs.Directory as Dir;
+uses Std.Io.Fs.File as File;
+uses Std.Process as Process;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+uses Tests.Native.Ffi.Foreign as Foreign;
+
+// Verify the Phase 0 CUI core event, frame, and presentation contract without the built-in window host.
+@Test.Fact
+@Test.TimeLimit(300000)
+procedure VerifiesCoreEventFrameAndPresentationContract();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Root: string := Harness.Repository();
+  const SourceDir: string := Harness.Join(Root, 'tests/native/gui/contract');
+  const TargetDir: string := Harness.Join(Work.Directory, 'contract');
+  discard Dir.CreateAll(TargetDir).Unwrap();
+
+  discard File.Copy(
+    Harness.Join(SourceDir, 'contract.fpasproj'), Harness.Join(TargetDir, 'contract.fpasproj')
+  ).Unwrap();
+
+  for Name: string in [
+    'cui.fpas', 'presenter.fpas', 'probe.fpas', 'scenarios.fpas', 'main.fpas'
+  ] do
+    const SourceText: string := File.ReadText(Harness.Join(SourceDir, Name)).Unwrap();
+    Assert.IsFalse('cui_app_' in SourceText);
+    discard File.WriteText(Harness.Join(TargetDir, Name), SourceText).Unwrap();
+  end for;
+
+  const Library: string := Foreign.LibraryFileName('cui');
+  discard File.Copy(
+    Harness.Join(Root, 'bin/' + Library), Harness.Join(Work.Directory, Library)
+  ).Unwrap();
+
+  const Build: Harness.Execution := Harness.CompilerWithTimeout(
+    Work.Directory, ['build', '--', 'contract/contract.fpasproj', 'contractprobe.exe'], 0, 240000
+  );
+  Harness.ExpectText(Build.Diagnostic, []);
+
+  const Environment: dict of string to string := if Process.Platform() = 'windows' then
+    [:]
+  else
+    ['LD_LIBRARY_PATH': Work.Directory]
+  end if;
+  discard Harness.RunWithEnv(
+    Work.Directory,
+    'contractprobe.exe',
+    [],
+    Environment,
+    [],
+    0,
+    'PASS Phase 0 GUI contract probe' + #10
+  );
+end procedure;
+
+end unit;
+

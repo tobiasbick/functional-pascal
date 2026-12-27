@@ -3,6 +3,7 @@
 unit Std.Test.Gui.Inspection;
 
 uses Std.Interop.C as C;
+uses Std.Ui.Gui.Host.Core as Core;
 uses Std.Ui.Gui.Host.Cui as Raw;
 uses Std.Ui.Gui.Host.Editors as Editors;
 uses Std.Ui.Gui.Rendering.Widgets as Widgets;
@@ -111,7 +112,10 @@ end record;
 public function Position(Context: Raw.Context): int32 external Cui name 'fpas_cui_position';
 
 // Read the current draw geometry signature.
-public function Geometry(Context: Raw.Context): uint32 external Cui name 'fpas_cui_geometry';
+public function Geometry(Context: Raw.Context): uint32;
+begin
+  return Core.GeometryHash(Context);
+end function;
 
 function Observe(
   Ui: Raw.Context;
@@ -120,75 +124,85 @@ function Observe(
 ): boolean external Cui name 'fpas_cui_observe';
 
 // Set the reduced motion preference.
-public procedure Motion(
-  Ui: Raw.Context;
-  Reduced: boolean
-) external Cui name 'cui_set_reduced_motion';
+public procedure Motion(Ui: Raw.Context; Reduced: boolean);
+begin
+  Core.SetReducedMotion(Ui, Reduced);
+end procedure;
 
 // Move the pointer.
-public procedure Move(
-  Ui: Raw.Context;
-  X: float32;
-  Y: float32
-) external Cui name 'cui_input_mouse_move';
+public procedure Move(Ui: Raw.Context; X: float32; Y: float32);
+begin
+  Core.InputMouseMove(Ui, X, Y);
+end procedure;
 
 // Change a pointer button.
-public procedure Mouse(
-  Ui: Raw.Context;
-  Button: int32;
-  Down: boolean
-) external Cui name 'cui_input_mouse_button';
+public procedure Mouse(Ui: Raw.Context; Button: int32; Down: boolean);
+begin
+  case Button of
+    when 0:
+      Core.InputMouseButton(Ui, Core.MouseButton.Left, Down);
+    when 1:
+      Core.InputMouseButton(Ui, Core.MouseButton.Right, Down);
+    when 2:
+      Core.InputMouseButton(Ui, Core.MouseButton.Middle, Down);
+    else
+      null;
+  end case;
+end procedure;
 
 // Inject wheel movement.
-public procedure Wheel(
-  Ui: Raw.Context;
-  X: float32;
-  Y: float32
-) external Cui name 'cui_input_scroll';
+public procedure Wheel(Ui: Raw.Context; X: float32; Y: float32);
+begin
+  Core.InputScroll(Ui, X, Y);
+end procedure;
 
 // Change a key and modifiers.
-public procedure Key(
-  Ui: Raw.Context;
-  Code: int32;
-  Down: boolean;
-  Mods: int32
-) external Cui name 'cui_input_key';
+public procedure Key(Ui: Raw.Context; Code: int32; Down: boolean; Mods: int32);
+begin
+  Core.InputKey(Ui, Core.KeyFromCode(Code), Down, Mods);
+end procedure;
 
 // Enter a text event.
-public procedure Text(Ui: Raw.Context; Value: string) external Cui name 'cui_input_text';
+public procedure Text(Ui: Raw.Context; Value: string);
+begin
+  using const Buffer: C.Block of C.Char := C.TextBlock(Value);
+  Core.InputText(Ui, Buffer.Address());
+end procedure;
 
 // Change window activation.
-public procedure Activate(Ui: Raw.Context; Active: boolean) external Cui name 'cui_input_focus';
+public procedure Activate(Ui: Raw.Context; Active: boolean);
+begin
+  Core.InputFocus(Ui, Active);
+end procedure;
 
 // Simulate an external file drag.
-public procedure FileHover(
-  Ui: Raw.Context;
-  Active: boolean;
-  X: float32;
-  Y: float32
-) external Cui name 'cui_input_file_hover';
+public procedure FileHover(Ui: Raw.Context; Active: boolean; X: float32; Y: float32);
+begin
+  Core.InputFileHover(Ui, Active, X, Y);
+end procedure;
 
 // Get the native keyboard target.
-public function Focused(Ui: Raw.Context): uint32 external Cui name 'cui_focused_id';
+public function Focused(Ui: Raw.Context): uint32;
+begin
+  return Core.FocusedId(Ui);
+end function;
 
 // Check pending repaint requests.
-public function Redraw(Ui: Raw.Context): boolean external Cui name 'cui_needs_redraw';
+public function Redraw(Ui: Raw.Context): boolean;
+begin
+  return Core.NeedsRedraw(Ui);
+end function;
 
 // Read the next timer deadline.
-public function Wakeup(Ui: Raw.Context): float32 external Cui name 'cui_next_wakeup';
-
-procedure Drop(
-  Ui: Raw.Context;
-  Paths: cpointer of cpointer of C.Char;
-  Count: int32;
-  X: float32;
-  Y: float32
-) external Cui name 'cui_input_file_drop';
+public function Wakeup(Ui: Raw.Context): float32;
+begin
+  return Core.NextWakeup(Ui);
+end function;
 
 // CUI copies paths immediately. Validate the entire batch before queuing any path.
 public function Files(Ui: Raw.Context; Paths: array of string; X: float32; Y: float32): boolean;
 begin
-  if (Paths.Length() = 0) or (Paths.Length() + (cast Raw.DroppedCount(Ui) as int64) > 64) then
+  if (Paths.Length() = 0) or (Paths.Length() + (cast Core.DroppedFileCount(Ui) as int64) > 64) then
     return false;
   end if;
 
@@ -202,7 +216,7 @@ begin
   for Path: string in Paths do
     using const Name: C.Block of C.Char := C.TextBlock(Path);
     Address.Store(0, Name.Address());
-    Drop(Ui, Address.Address(), 1, X, Y);
+    Core.InputFileDrop(Ui, Address.Address(), 1, X, Y);
   end for;
 
   return true;

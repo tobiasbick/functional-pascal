@@ -1,0 +1,225 @@
+// [Documentation](../../../../docs/pascal/std/ui/gui/renderer-tests.md)
+
+unit Rendering.Selection;
+
+uses Std.Console as Console;
+uses Std.Test.Assert as Assert;
+uses Std.Ui.Gui.Events as Events;
+uses Std.Ui.Gui.Host.Desktop as HostDesktop;
+uses Std.Ui.Gui.Host.Session as Session;
+uses Std.Ui.Gui.Views as Views;
+uses Std.Ui.Mvu as Mvu;
+uses Std.Ui.Window as Window;
+
+type SelMsg = enum
+  Tick;
+end enum;
+
+type SelHost = enum
+  NoneReq;
+end enum;
+
+function SelUpdate(Model: int64; Msg: SelMsg): Mvu.Transition of (int64, SelMsg, SelHost);
+begin
+  discard Msg;
+  return Mvu.Transition(
+    Model := Model + 1,
+    Commands := [Mvu.Command.Host(Mvu.HostRequest.Control(Mvu.HostAction.Close))]
+  );
+end function;
+
+function SelView(Model: int64): Views.View of SelMsg;
+begin
+  discard Model;
+  return Views.View.Heading('Selection', 1);
+end function;
+
+procedure SelNotify(Model: int64; Req: Mvu.HostRequest of SelHost);
+begin
+  discard Model;
+  discard Req;
+end procedure;
+
+function RunSelectionInWindow(): result of (boolean, Window.WindowError);
+begin
+  using const Win: Window.Handle := try Window.Open(
+    Window.Options(Title := 'FPAS Selection Probe', Width := 320, Height := 200)
+  );
+  const Snap: Window.Snapshot := try Window.Inspect(Win);
+  const ExpectedWindowId: uint64 := Snap.WindowId;
+
+  // 2a. Explicit Software succeeds without loading Vulkan (ForceMissingVulkan := true).
+  const SwRes: result of (HostDesktop.SelectionInfo, HostDesktop.RunError) := HostDesktop.SelectOnWindow(
+    Win,
+    HostDesktop.RendererChoice.Software,
+    false,
+    Some(2),
+    HostDesktop.TestOverrides(ForceMissingVulkan := true),
+    function(
+      Present: Session.Presenter;
+      Info: HostDesktop.SelectionInfo
+    ): HostDesktop.SelectionInfo begin
+      Assert.Equal(Events.Renderer.Software, Present.Renderer);
+      return Info;
+    end function
+  );
+  Assert.IsTrue(SwRes.IsOk());
+  Assert.Equal(HostDesktop.ActiveRenderer.Software, SwRes.Unwrap().Active);
+  Assert.Equal(ExpectedWindowId, SwRes.Unwrap().WindowId);
+  Assert.IsTrue(SwRes.Unwrap().FallbackReason is None);
+
+  // 2b. Explicit Vulkan fails strictly with RendererUnavailable when loader is missing.
+  const MissingVk: result of (HostDesktop.SelectionInfo, HostDesktop.RunError) := HostDesktop.SelectOnWindow(
+    Win,
+    HostDesktop.RendererChoice.Vulkan,
+    false,
+    None,
+    HostDesktop.TestOverrides(ForceMissingVulkan := true),
+    function(
+      Present: Session.Presenter;
+      Info: HostDesktop.SelectionInfo
+    ): HostDesktop.SelectionInfo begin
+      discard Present;
+      return Info;
+    end function
+  );
+  case MissingVk of
+    when Error(HostDesktop.RunError.RendererUnavailable(HostDesktop.RendererChoice.Vulkan, _)):
+      null;
+    when Ok(_), Error(_):
+      Assert.Fail('Expected RendererUnavailable(Vulkan) when Vulkan loader is missing.');
+  end case;
+
+  // 2c. Automatic with missing Vulkan loader falls back to Software on the SAME WindowId.
+  const AutoMissing: result of (HostDesktop.SelectionInfo, HostDesktop.RunError) := HostDesktop.SelectOnWindow(
+    Win,
+    HostDesktop.RendererChoice.Automatic,
+    false,
+    None,
+    HostDesktop.TestOverrides(ForceMissingVulkan := true),
+    function(
+      Present: Session.Presenter;
+      Info: HostDesktop.SelectionInfo
+    ): HostDesktop.SelectionInfo begin
+      Assert.Equal(Events.Renderer.Software, Present.Renderer);
+      return Info;
+    end function
+  );
+  Assert.IsTrue(AutoMissing.IsOk());
+  Assert.Equal(HostDesktop.ActiveRenderer.Software, AutoMissing.Unwrap().Active);
+  Assert.Equal(ExpectedWindowId, AutoMissing.Unwrap().WindowId);
+  Assert.IsTrue(AutoMissing.Unwrap().FallbackReason is Some(_));
+
+  // 2d. Automatic with CPU-only Vulkan adapter falls back to Software on the SAME WindowId.
+  const AutoCpu: result of (HostDesktop.SelectionInfo, HostDesktop.RunError) := HostDesktop.SelectOnWindow(
+    Win,
+    HostDesktop.RendererChoice.Automatic,
+    false,
+    None,
+    HostDesktop.TestOverrides(ForceCpuVulkan := true),
+    function(
+      Present: Session.Presenter;
+      Info: HostDesktop.SelectionInfo
+    ): HostDesktop.SelectionInfo begin
+      Assert.Equal(Events.Renderer.Software, Present.Renderer);
+      return Info;
+    end function
+  );
+  Assert.IsTrue(AutoCpu.IsOk());
+  Assert.Equal(HostDesktop.ActiveRenderer.Software, AutoCpu.Unwrap().Active);
+  Assert.Equal(ExpectedWindowId, AutoCpu.Unwrap().WindowId);
+  Assert.IsTrue(AutoCpu.Unwrap().FallbackReason is Some(_));
+
+  // 2e. Real Automatic selection (uses hardware Vulkan if available, else software fallback on same window).
+  const AutoReal: result of (HostDesktop.SelectionInfo, HostDesktop.RunError) := HostDesktop.SelectOnWindow(
+    Win,
+    HostDesktop.RendererChoice.Automatic,
+    true,
+    None,
+    HostDesktop.TestOverrides(),
+    function(
+      Present: Session.Presenter;
+      Info: HostDesktop.SelectionInfo
+    ): HostDesktop.SelectionInfo begin
+      if Info.Active = HostDesktop.ActiveRenderer.Vulkan then
+        Assert.Equal(Events.Renderer.Vulkan, Present.Renderer);
+        Assert.IsTrue(Info.HardwareVulkan);
+      else
+        Assert.Equal(Events.Renderer.Software, Present.Renderer);
+        Assert.IsTrue(Info.FallbackReason is Some(_));
+      end if;
+
+      return Info;
+    end function
+  );
+  Assert.IsTrue(AutoReal.IsOk());
+  Assert.Equal(ExpectedWindowId, AutoReal.Unwrap().WindowId);
+  Console.WriteLn(
+    'SELECTION_AUTO active=' + (if AutoReal.Unwrap().Active = HostDesktop.ActiveRenderer.Vulkan then
+      'vulkan'
+    else
+      'software'
+    end if) + ' adapter=' + AutoReal.Unwrap().AdapterName
+  );
+
+  // 2f. Explicit Vulkan allows hardware OR software Vulkan adapters (e.g. llvmpipe/SwiftShader).
+  const ExplicitVk: result of (HostDesktop.SelectionInfo, HostDesktop.RunError) := HostDesktop.SelectOnWindow(
+    Win,
+    HostDesktop.RendererChoice.Vulkan,
+    true,
+    None,
+    HostDesktop.TestOverrides(),
+    function(
+      Present: Session.Presenter;
+      Info: HostDesktop.SelectionInfo
+    ): HostDesktop.SelectionInfo begin
+      Assert.Equal(Events.Renderer.Vulkan, Present.Renderer);
+      return Info;
+    end function
+  );
+  case ExplicitVk of
+    when Ok(const Info: HostDesktop.SelectionInfo):
+      Assert.Equal(HostDesktop.ActiveRenderer.Vulkan, Info.Active);
+      Assert.Equal(ExpectedWindowId, Info.WindowId);
+      Console.WriteLn('SELECTION_EXPLICIT_VULKAN=ok adapter=' + Info.AdapterName);
+    when Error(HostDesktop.RunError.RendererUnavailable(HostDesktop.RendererChoice.Vulkan, const Reason: string)):
+      Console.WriteLn('SELECTION_EXPLICIT_VULKAN=unavailable reason=' + Reason);
+    when Error(_):
+      Assert.Fail('Unexpected error kind for explicit Vulkan selection.');
+  end case;
+
+  return Ok(true);
+end function;
+
+// Verify desktop renderer selection, strict explicit failures, same-window fallback, and error separation.
+public procedure RunAll();
+begin
+  // 1. Invalid title reports SessionFailed(InvalidTitle), separate from RendererUnavailable.
+  const BadTitle: result of (HostDesktop.SelectionInfo, HostDesktop.RunError) := HostDesktop.Run(
+    0,
+    SelUpdate,
+    SelView,
+    SelNotify,
+    HostDesktop.DesktopConfig(
+      Session := Session.Config(Title := 'Bad' + #0 + 'Title', Width := 320, Height := 200),
+      Renderer := HostDesktop.RendererChoice.Software
+    )
+  );
+  case BadTitle of
+    when Error(HostDesktop.RunError.SessionFailed(Session.SessionError.InvalidTitle)):
+      null;
+    when Ok(_), Error(_):
+      Assert.Fail('Expected SessionFailed(InvalidTitle) for title with NUL.');
+  end case;
+
+  // 2. Open a single native window and test all selection combinations against the SAME WindowId.
+  case RunSelectionInWindow() of
+    when Ok(_):
+      null;
+    when Error(_):
+      Console.WriteLn('SELECTION_CHECKS=skipped_no_window');
+  end case;
+end procedure;
+
+end unit;
+

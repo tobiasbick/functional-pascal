@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "name": "gui-contract-probe",
+  "kind": "program",
+  "root": "..",
+  "entry": "main.fpas",
+  "namespaces": [
+    "Contract"
+  ]
+}

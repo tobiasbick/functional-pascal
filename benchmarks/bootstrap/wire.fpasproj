@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "name": "bench-bootstrap-wire",
+  "kind": "program",
+  "entry": "wire.fpas",
+  "references": ["../../src/fpas/compiler/compiler-source.fpasproj"],
+  "output": "../../build/benchmarks/bench-bootstrap-wire"
+}

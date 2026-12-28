@@ -26,6 +26,8 @@ Local unit packages (`.fpunit`) and the standard-library archive (`std/std.fplib
 A code bundle contains a length-prefixed `FPAS OBJ 7 <target>` header, a fingerprint, tables for names, strings, types, globals, global initializer keys, owned global initializer keys, record release routine keys, C imports and C libraries, routine entries, and a framed link manifest payload.
 Each routine stores its canonical key, structural signature key, declaring unit name, capture count, callable signature type key, optional generic origin, flags, maximum tail-call argument count, entry offset, x86-64 code and relocation entries.
 The link manifest payload starts with a local string table and stores length-framed type entries (including layouts, release routine names, generic origins and C aggregates), globals (including initializer routine names, mutability and ownership), C libraries and C imports.
+The linker skips type bodies for keys it already knows. Each new type must fit its own frame.
+The manifest tests use the same decoder and linker as the compiler.
 Decoders can skip already-known type entries in constant time without parsing their bodies or decoding their strings.
 A checksum covers the bundle.
 When the outer package or archive already verified its checksum, the loader calls `DecodeTrusted` to skip a second checksum pass.

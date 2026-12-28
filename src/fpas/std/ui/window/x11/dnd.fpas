@@ -3,11 +3,10 @@
 unit Std.Ui.Window.X11.Dnd;
 
 #if target.os = 'linux'
-uses Std.Collections.ArrayList as ArrayList;
 uses Std.Interop.C as C;
-uses Std.Text.Utf8 as Utf8;
 uses Std.Ui.Window.Events as Events;
 uses Std.Ui.Window.Storage as Storage;
+uses Std.Ui.Window.UriList as UriList;
 uses Std.Ui.Window.X11.Properties as Properties;
 
 library Xcb
@@ -75,147 +74,6 @@ begin
   else
     cast Value as int16
   end if;
-end function;
-
-function AsciiLower(Byte: uint8): uint8;
-begin
-  return if (Byte >= 65) and (Byte <= 90) then
-    Byte + 32
-  else
-    Byte
-  end if;
-end function;
-
-function HexDigit(Byte: uint8): int32;
-begin
-  if (Byte >= 48) and (Byte <= 57) then
-    return cast (Byte - 48) as int32;
-  elsif (Byte >= 65) and (Byte <= 70) then
-    return cast (Byte - 55) as int32;
-  elsif (Byte >= 97) and (Byte <= 102) then
-    return cast (Byte - 87) as int32;
-  end if;
-
-  return -1;
-end function;
-
-function MatchesAscii(
-  Bytes: cpointer of uint8;
-  Offset: int64;
-  Limit: int64;
-  Expected: string
-): boolean;
-begin
-  const Raw: array of uint8 := Expected.ToUtf8Bytes();
-  const Count: int64 := Raw.Length();
-  if Offset + Count > Limit then
-    return false;
-  end if;
-
-  for I: int64 := 0 to Count - 1 do
-    if AsciiLower(C.Load(C.Offset(Bytes, Offset + I))) <> Raw[I] then
-      return false;
-    end if;
-  end for;
-
-  return true;
-end function;
-
-function DecodeFileUri(Bytes: cpointer of uint8; Start: int64; Stop: int64): option of string;
-begin
-  var EndPos: int64 := Stop;
-  while (EndPos > Start) and (C.Load(C.Offset(Bytes, EndPos - 1)) = 13) do
-    EndPos := EndPos - 1;
-  end while;
-
-  if (EndPos <= Start) or (C.Load(C.Offset(Bytes, Start)) = 35) then
-    return None;
-  end if;
-
-  if not MatchesAscii(Bytes, Start, EndPos, 'file://') then
-    return None;
-  end if;
-
-  var PathStart: int64 := Start + 7;
-  if PathStart >= EndPos then
-    return None;
-  end if;
-
-  if C.Load(C.Offset(Bytes, PathStart)) = 47 then
-    null;
-  elsif MatchesAscii(Bytes, PathStart, EndPos, 'localhost/') then
-    PathStart := PathStart + 9;
-  else
-    return None;
-  end if;
-
-  var Decoded: ArrayList.Buffer of uint8 := ArrayList.Empty();
-  ArrayList.Reserve(var Decoded, EndPos - PathStart);
-  var I: int64 := PathStart;
-  while I < EndPos do
-    const Current: uint8 := C.Load(C.Offset(Bytes, I));
-    if (Current = 37) and (I + 2 < EndPos) then
-      const Hi: int32 := HexDigit(C.Load(C.Offset(Bytes, I + 1)));
-      const Lo: int32 := HexDigit(C.Load(C.Offset(Bytes, I + 2)));
-      if (Hi >= 0) and (Lo >= 0) then
-        const Combined: uint8 := cast ((Hi shl 4) or Lo) as uint8;
-        if Combined = 0 then
-          return None;
-        end if;
-
-        ArrayList.Append(var Decoded, Combined);
-        I := I + 3;
-        continue;
-      end if;
-    end if;
-
-    if Current = 0 then
-      return None;
-    end if;
-
-    ArrayList.Append(var Decoded, Current);
-    I := I + 1;
-  end while;
-
-  case Utf8.Decode(ArrayList.Finish(Decoded)) of
-    when Ok(const Text: string):
-      if Text <> '' then
-        return Some(Text);
-      end if;
-    when Error(_):
-      null;
-  end case;
-
-  return None;
-end function;
-
-function ParseUriList(Bytes: cpointer of uint8; ByteLen: int64): array of string;
-begin
-  var Paths: ArrayList.Buffer of string := ArrayList.Empty();
-  var LineStart: int64 := 0;
-  for I: int64 := 0 to ByteLen - 1 do
-    if C.Load(C.Offset(Bytes, I)) = 10 then
-      case DecodeFileUri(Bytes, LineStart, I) of
-        when Some(const Path: string):
-          ArrayList.Append(var Paths, Path);
-        when None:
-          null;
-      end case;
-
-      LineStart := I + 1;
-    end if;
-  end for;
-
-  if LineStart < ByteLen then
-    case DecodeFileUri(Bytes, LineStart, ByteLen) of
-      when Some(const Path: string):
-        ArrayList.Append(var Paths, Path);
-      when None:
-        null;
-    end case;
-  end if;
-
-  return ArrayList.Finish(Paths);
 end function;
 
 procedure SendFinished(Data: Storage.View; Source: uint32; Accepted: boolean);
@@ -429,7 +287,7 @@ begin
       const ByteLen: int64 := cast Properties.ValueLength(Reply) as int64;
       if ByteLen > 0 then
         const Bytes: cpointer of uint8 := C.Assume(Properties.ValuePtr(Reply));
-        const Paths: array of string := ParseUriList(Bytes, ByteLen);
+        const Paths: array of string := UriList.Parse(Bytes, ByteLen);
         if Paths.Length() > 0 then
           Accepted := true;
           Storage.Push(

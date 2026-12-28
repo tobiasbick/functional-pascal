@@ -245,9 +245,8 @@ A counted loop can start at zero and end at `Items.Length() - 1`. The entry must
 Only the path where the index differs from that same bound can increment the index by one and repeat the loop.
 A successful read or length test also proves that the array exists. A proven read needs only the indexed load.
 
-Native records, variants, and closures use 64-bit masks for references and ownership.
-The emitter rejects a construction with more than 64 fields or captures when it remains after optimization.
-`fpas check` can accept a wide type declaration because it checks types without constructing native objects.
+Native records, variants and closures store [field masks](native-layout.md#object-kinds) inline for up to 64 fields or captures.
+Larger constructions use the heap path and can refer to immutable bitmaps in the executable.
 
 - [SSA opcodes and effects](../../../../src/fpas/compiler/compiler/ssa/opcodes.fpas), [SSA model](../../../../src/fpas/compiler/compiler/ssa/model.fpas), [raw-memory scratch buffers](../../../../src/fpas/compiler/compiler/ssa/scratch.fpas), [construction](../../../../src/fpas/compiler/compiler/ssa/build.fpas), and [verification](../../../../src/fpas/compiler/compiler/ssa/verify.fpas)
 - [CFG simplification](../../../../src/fpas/compiler/compiler/ssa/passes/simplify.fpas), [live intervals](../../../../src/fpas/compiler/compiler/ssa/allocation/liveness.fpas), [linear-scan register allocation](../../../../src/fpas/compiler/compiler/ssa/allocation/regalloc.fpas), and [regalloc and simplify tests](../../../../tests/fpas/compiler/unit/ssaregalloc.fpas)

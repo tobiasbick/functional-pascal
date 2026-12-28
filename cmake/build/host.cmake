@@ -37,6 +37,8 @@ function(fpas_prepare_host)
     fpas_native(fpas-host ${clean})
     fpas_run("Validate Release host" "${release}/${exe}" --version)
     fpas_check_inputs()
+    # fpas-host depends on cui, including on the first bootstrap.
+    fpas_record(cui "${cui_key}" "${cui_dir}" "${cui_name}")
     file(MAKE_DIRECTORY "${host}/runtime")
     configure_file("${release}/${exe}" "${host}/${exe}" COPYONLY)
     configure_file("${release}/${archive}" "${host}/runtime/${archive}" COPYONLY)

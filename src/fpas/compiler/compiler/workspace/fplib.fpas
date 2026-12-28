@@ -20,10 +20,9 @@ public const Extension: string := '.fplib';
 public const FormatVersion: int64 := 1;
 
 // Required length in bytes for compiler and library digests.
-public const DigestLength: int64 := 40;
+public const DigestLength: int64 := FpUnit.DigestLength;
 
 const Magic: array of uint8 := 'FPASLIB1'.ToUtf8Bytes();
-const MaxBytes: int64 := 134217728;
 
 // One embedded .fpunit slice supplied to Encode.
 public type UnitEntry = record
@@ -120,15 +119,13 @@ begin
     end if;
   end for;
 
-  const Body: array of uint8 := Stream.Finish(Out);
-  Stream.Append(var Out, RawWire.U32(RawWire.Checksum(Body, 0, Body.Length())));
-  return Stream.Finish(Out);
+  return RawWire.Seal(Stream.Finish(Out));
 end function;
 
 // Validate the header, outer checksum, and unit index of Data without decoding unit payloads.
 public function Open(Data: array of uint8): option of ArchiveIndex;
 begin
-  if (Data.Length() < Magic.Length() + 4) or (Data.Length() > MaxBytes) then
+  if Data.Length() < Magic.Length() + 4 then
     return None;
   end if;
 
@@ -145,7 +142,7 @@ begin
 
   var Inp: Stream.Reader := Stream.Reader(
     Data := Data,
-    Offset := Magic.Length()
+    Offset := Magic.Length(), Past := PayloadLimit
   );
   const Version: int64 := Stream.ReadNumber(var Inp);
   const TargetName: string := Stream.ReadText(var Inp);
@@ -154,7 +151,7 @@ begin
   const ManifestOffset: int64 := Stream.ReadNumber(var Inp);
   const ManifestLength: int64 := Stream.ReadNumber(var Inp);
   const UnitCount: int64 := Stream.Count(var Inp);
-  if not Inp.Valid or (Inp.Offset > PayloadLimit)
+  if not Inp.Valid
     or (Version <> FormatVersion) or (TargetName = '')
     or (CompilerDigest.Length() <> DigestLength)
     or (LibraryDigest.Length() <> DigestLength)
@@ -175,7 +172,7 @@ begin
     const BodyDigest: array of uint8 := Stream.ReadFrame(var Inp);
     const Offset: int64 := Stream.ReadNumber(var Inp);
     const Length: int64 := Stream.ReadNumber(var Inp);
-    if not Inp.Valid or (Inp.Offset > PayloadLimit) or (UnitName = '') or (RelPath = '')
+    if not Inp.Valid or (UnitName = '') or (RelPath = '')
       or (UnitName in ByName) or (RelPath in ByPath)
       or (InterfaceDigest.Length() <> DigestLength)
       or (BodyDigest.Length() <> DigestLength)
@@ -232,6 +229,19 @@ begin
   return Some(Arrays.Slice(Index.Raw, Start, Index.ManifestLength));
 end function;
 
+// Check the selected header against both the library and its table of contents.
+function OpenLocation(Index: ArchiveIndex; Loc: UnitLocation): option of FpUnit.PackageHeader;
+begin
+  case FpUnit.OpenRange(Index.Raw, Index.Base + Loc.Offset, Loc.Length, true) of
+    when Some(const Header: FpUnit.PackageHeader) if (Header.UnitName = Loc.UnitName)
+      and (Header.TargetName = Index.TargetName) and (Header.CompilerDigest = Index.CompilerDigest)
+      and (Header.InterfaceDigest = Loc.InterfaceDigest) and (Header.BodyDigest = Loc.BodyDigest):
+      return Some(Header);
+    when Some(_), None:
+      return None;
+  end case;
+end function;
+
 // Open the embedded .fpunit header for UnitName without decoding its sections.
 public function OpenUnit(Index: ArchiveIndex; UnitName: string): option of FpUnit.PackageHeader;
 begin
@@ -239,8 +249,7 @@ begin
     return None;
   end if;
 
-  const Loc: UnitLocation := Index.ByName[UnitName];
-  return FpUnit.OpenRange(Index.Raw, Index.Base + Loc.Offset, Loc.Length, true);
+  return OpenLocation(Index, Index.ByName[UnitName]);
 end function;
 
 // Open the embedded .fpunit header for RelPosixPath without decoding its sections.
@@ -253,8 +262,7 @@ begin
     return None;
   end if;
 
-  const Loc: UnitLocation := Index.ByPath[RelPosixPath];
-  return FpUnit.OpenRange(Index.Raw, Index.Base + Loc.Offset, Loc.Length, true);
+  return OpenLocation(Index, Index.ByPath[RelPosixPath]);
 end function;
 
 // Interface slice and deferred body range returned by LookupInterfaceByPath.
@@ -314,12 +322,7 @@ begin
   end if;
 
   var Header: FpUnit.PackageHeader := FpUnit.PackageHeader();
-  case FpUnit.OpenRange(
-    Index.Raw,
-    Index.Base + Loc.Offset,
-    Loc.Length,
-    true
-  ) of
+  case OpenLocation(Index, Loc) of
     when Some(const Value: FpUnit.PackageHeader):
       Header := Value;
     when None:

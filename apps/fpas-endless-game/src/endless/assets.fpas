@@ -39,15 +39,6 @@ public const SkinName: string := 'ui-skin';
 // Asset name for the optional local typeface.
 public const FontName: string := 'ui-font';
 
-// Asset name for the seamless grass hex atlas (4 variants, 128x88 each).
-public const HexGrassName: string := 'hex-grass';
-
-// Asset name for the fog-of-war hex overlay atlas (4 cloud variants + Explored veil, 128x88 each).
-public const HexFogName: string := 'hex-fog';
-
-// Asset name for the golden hex selection outline (128x88).
-public const HexSelectName: string := 'hex-select';
-
 // Asset name for the wind-swaying grass tuft atlas (4 variants, 48x40 each).
 public const GrassTuftName: string := 'grass-tuft';
 
@@ -136,8 +127,8 @@ end function;
 
 function MakeFallbackBackdrop(): G.Image;
 begin
-  const W: int32 := 320;
-  const H: int32 := 180;
+  const W: int32 := GridWidth;
+  const H: int32 := GridHeight;
   var Data: array of uint8 := array.CreateFilled(
     (cast W as int64) * (cast H as int64) * 4,
     cast 0 as uint8
@@ -170,7 +161,7 @@ begin
   return G.Image(Width := W, Height := H, Space := G.Encoding.Srgb, Pixels := Data);
 end function;
 
-function TryDecodeBackdrop(Path: string): option of G.Image;
+function Decode(Path: string): option of G.Image;
 begin
   case Fs.ReadBytes(Path) of
     when Error(_):
@@ -312,175 +303,94 @@ begin
   return G.Image(Width := W, Height := H, Space := G.Encoding.Srgb, Pixels := Data);
 end function;
 
-function MakeTinyFallback(): G.Image;
+// Keep fallback atlases large enough for every source rectangle in the title, HUD and world.
+function Painted(
+  Roots: array of string;
+  Name: string;
+  Width: int32;
+  Height: int32;
+  Fill: uint8
+): S.Asset;
 begin
-  return G.Image(
-    Width := 1,
-    Height := 1,
-    Space := G.Encoding.Srgb,
-    Pixels := [0, 0, 0, 0]
-  );
-end function;
-
-function LoadImageOrFallback(Primary: string; Secondary: string; Fallback: G.Image): G.Image;
-begin
-  var Img: option of G.Image := TryDecodeBackdrop(Primary);
-  if Img is None then
-    Img := TryDecodeBackdrop(Secondary);
-  end if;
-
-  return if Img is Some(_) then
-    Img.Unwrap()
+  const File: string := if Name = BackdropName then
+    'title-backdrop.png'
   else
-    Fallback
+    Name + '.png'
   end if;
+  for Root: string in Roots do
+    case Decode(Root + '/' + File) of
+      when Some(const Image: G.Image):
+        if (Image.Width = Width) and (Image.Height = Height) then
+          return S.Asset(Name := Name, Image := Image);
+        end if;
+      when None:
+        null;
+    end case;
+  end for;
+
+  if Name = BackdropName then
+    return S.Asset(Name := Name, Image := MakeFallbackBackdrop());
+  end if;
+
+  const Bytes: int64 := (cast Width as int64) * (cast Height as int64) * 4;
+  return S.Asset(
+    Name := Name, Image := G.Image(
+      Width := Width, Height := Height, Pixels := array.CreateFilled(Bytes, Fill)
+    )
+  );
 end function;
 
-function MakeSolidWhite(): G.Image;
-begin
-  return G.Image(
-    Width := 1,
-    Height := 1,
-    Space := G.Encoding.Srgb,
-    Pixels := [255, 255, 255, 255]
-  );
-end function;
+// Number of distinct art textures used by the title, HUD and island.
+public const ArtCount: int64 := 21;
 
-// Load the art and skin. Include the generated atlas only when Font is present.
-public function LoadAll(Font: option of Ui.FontAsset): array of S.Asset;
-requires (Font is None) or (Font.Unwrap().Asset.Name = FontName);
-ensures (Items: array of S.Asset): Items.Length() = (if Font is Some(_) then
-  25
-else
-  24
-end if);
+// Load the sprite sheets and terrain from Roots in order. An empty search uses generated images.
+public function Art(Roots: array of string): array of S.Asset;
+ensures (Items: array of S.Asset): Items.Length() = ArtCount;
 begin
-  const Hero: G.Image := LoadImageOrFallback(
-    'assets/title-backdrop.png',
-    'apps/fpas-endless-game/assets/title-backdrop.png',
-    MakeFallbackBackdrop()
-  );
-  const Logo: G.Image := LoadImageOrFallback(
-    'assets/logo-banner.png',
-    'apps/fpas-endless-game/assets/logo-banner.png',
-    MakeTinyFallback()
-  );
-  const UiSkin: G.Image := LoadImageOrFallback(
-    'assets/ui-skin.png',
-    'apps/fpas-endless-game/assets/ui-skin.png',
-    MakeTinyFallback()
-  );
-  const HexGrass: G.Image := LoadImageOrFallback(
-    'assets/hex-grass.png',
-    'apps/fpas-endless-game/assets/hex-grass.png',
-    MakeTinyFallback()
-  );
-  const HexFog: G.Image := LoadImageOrFallback(
-    'assets/hex-fog.png',
-    'apps/fpas-endless-game/assets/hex-fog.png',
-    MakeTinyFallback()
-  );
-  const HexSelect: G.Image := LoadImageOrFallback(
-    'assets/hex-select.png',
-    'apps/fpas-endless-game/assets/hex-select.png',
-    MakeTinyFallback()
-  );
-  const GrassTuft: G.Image := LoadImageOrFallback(
-    'assets/grass-tuft.png',
-    'apps/fpas-endless-game/assets/grass-tuft.png',
-    MakeTinyFallback()
-  );
-  const Keeper: G.Image := LoadImageOrFallback(
-    'assets/forester.png',
-    'apps/fpas-endless-game/assets/forester.png',
-    MakeTinyFallback()
-  );
-  const Cottage: G.Image := LoadImageOrFallback(
-    'assets/forester-home.png',
-    'apps/fpas-endless-game/assets/forester-home.png',
-    MakeTinyFallback()
-  );
-  const Momo: G.Image := LoadImageOrFallback(
-    'assets/momo.png',
-    'apps/fpas-endless-game/assets/momo.png',
-    MakeTinyFallback()
-  );
-  const Workshop: G.Image := LoadImageOrFallback(
-    'assets/builder.png',
-    'apps/fpas-endless-game/assets/builder.png',
-    MakeTinyFallback()
-  );
-  const Bruno: G.Image := LoadImageOrFallback(
-    'assets/bruno.png',
-    'apps/fpas-endless-game/assets/bruno.png',
-    MakeTinyFallback()
-  );
-  const Timber: G.Image := LoadImageOrFallback(
-    'assets/timber.png',
-    'apps/fpas-endless-game/assets/timber.png',
-    MakeTinyFallback()
-  );
-  const Trees: G.Image := LoadImageOrFallback(
-    'assets/trees.png',
-    'apps/fpas-endless-game/assets/trees.png',
-    MakeTinyFallback()
-  );
-  const MeadowTerrain: G.Image := LoadImageOrFallback(
-    'assets/meadow-terrain.png',
-    'apps/fpas-endless-game/assets/meadow-terrain.png',
-    MakeFallbackBackdrop()
-  );
-  const CloudTerrain: G.Image := LoadImageOrFallback(
-    'assets/cloud-terrain.png',
-    'apps/fpas-endless-game/assets/cloud-terrain.png',
-    MakeSolidWhite()
-  );
-  const WaterTerrain: G.Image := LoadImageOrFallback(
-    'assets/water-terrain.png',
-    'apps/fpas-endless-game/assets/water-terrain.png',
-    MakeSolidWhite()
-  );
-  const WaterProps: G.Image := LoadImageOrFallback(
-    'assets/water-props.png',
-    'apps/fpas-endless-game/assets/water-props.png',
-    MakeTinyFallback()
-  );
-  const CliffWall: G.Image := LoadImageOrFallback(
-    'assets/cliff-wall.png',
-    'apps/fpas-endless-game/assets/cliff-wall.png',
-    MakeSolidWhite()
-  );
-  const Art: array of S.Asset := [
-    S.Asset(Name := BackdropName, Image := Hero),
-    S.Asset(Name := LogoName, Image := Logo),
-    S.Asset(Name := SkinName, Image := UiSkin),
-    S.Asset(Name := HexGrassName, Image := HexGrass),
-    S.Asset(Name := HexFogName, Image := HexFog),
-    S.Asset(Name := HexSelectName, Image := HexSelect),
-    S.Asset(Name := GrassTuftName, Image := GrassTuft),
-    S.Asset(Name := ForesterName, Image := Keeper),
-    S.Asset(Name := CottageName, Image := Cottage),
-    S.Asset(Name := BuilderName, Image := Momo),
-    S.Asset(Name := WorkshopName, Image := Workshop),
-    S.Asset(Name := CutterName, Image := Bruno),
-    S.Asset(Name := TimberName, Image := Timber),
-    S.Asset(Name := TreesName, Image := Trees),
-    S.Asset(Name := MeadowTerrainName, Image := MeadowTerrain),
-    S.Asset(Name := CloudTerrainName, Image := CloudTerrain),
-    S.Asset(Name := WaterTerrainName, Image := WaterTerrain),
-    S.Asset(Name := WaterPropsName, Image := WaterProps),
-    S.Asset(Name := CliffWallName, Image := CliffWall),
-    S.Asset(Name := WhiteName, Image := MakeSolidWhite()),
+  const White: uint8 := 255;
+  const Clear: uint8 := 0;
+  return [
+    Painted(Roots, BackdropName, GridWidth, GridHeight, White),
+    Painted(Roots, LogoName, 390, 148, Clear),
+    Painted(Roots, SkinName, 256, 256, White),
+    Painted(Roots, GrassTuftName, 192, 40, Clear),
+    Painted(Roots, ForesterName, 512, 256, Clear),
+    Painted(Roots, CottageName, 256, 256, Clear),
+    Painted(Roots, BuilderName, 512, 256, Clear),
+    Painted(Roots, WorkshopName, 512, 256, Clear),
+    Painted(Roots, CutterName, 512, 256, Clear),
+    Painted(Roots, TimberName, 512, 256, Clear),
+    Painted(Roots, TreesName, 512, 128, Clear),
+    Painted(Roots, MeadowTerrainName, 1024, 1024, White),
+    Painted(Roots, CloudTerrainName, 512, 512, White),
+    Painted(Roots, WaterTerrainName, 1024, 1024, White),
+    Painted(Roots, WaterPropsName, 192, 48, Clear),
+    Painted(Roots, CliffWallName, 384, 96, White),
+    S.Asset(
+      Name := WhiteName,
+      Image := G.Image(Width := 1, Height := 1, Pixels := [255, 255, 255, 255])
+    ),
     S.Asset(Name := CloudName, Image := MakeCloudSprite()),
     S.Asset(Name := SmokeName, Image := MakeSmokeSprite()),
     S.Asset(Name := SparkleName, Image := MakeSparkleSprite()),
     S.Asset(Name := RippleName, Image := MakeRippleSprite())
   ];
+end function;
 
+// Load art from the application or repository root. Append the generated atlas only when Font is present.
+public function LoadAll(Font: option of Ui.FontAsset): array of S.Asset;
+requires (Font is None) or (Font.Unwrap().Asset.Name = FontName);
+ensures (Items: array of S.Asset): Items.Length() = ArtCount + (if Font is Some(_) then
+  1
+else
+  0
+end if);
+begin
+  const Images: array of S.Asset := Art(['assets', 'apps/fpas-endless-game/assets']);
   return if Font is Some(_) then
-    Art + [Font.Unwrap().Asset]
+    Images + [Font.Unwrap().Asset]
   else
-    Art
+    Images
   end if;
 end function;
 

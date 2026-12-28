@@ -40,6 +40,7 @@
     "tests/fpas/std/ui/window-tests.fpasproj",
     "tests/native/native-tests.fpasproj",
     "benchmarks/bootstrap/chunks.fpasproj",
+    "benchmarks/bootstrap/wire.fpasproj",
     "benchmarks/fpasm/atomics.fpasproj",
     "benchmarks/fpasm/casts.fpasproj",
     "benchmarks/fpasm/search.fpasproj",

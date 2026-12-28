@@ -49,6 +49,7 @@ The target name identifies the input. The digest identifies the compiler executa
 ## Compare two reports
 
 Use `fpas profile compare BEFORE AFTER` to compare two saved JSON reports without executing the program.
+Choose an output path that differs from both input reports.
 Pass `--json` to read a `fpas-profile-comparison` document.
 Pass `--limit N` to bound routine and line delta rows.
 Pass `--output FILE` to write the report atomically instead of printing to stdout.
@@ -83,7 +84,7 @@ The call graph is empty in sample mode.
 | `--sort KEY` | Sort routine rows by `self`, `inclusive`, `allocations`, `bytes`, `native-bytes`, `calls`, or `host`. |
 | `--filter TEXT` | Keep only routines and lines matching `TEXT` (ASCII case-insensitive). |
 | `--min-percent N` | Exclude rows below `N` percent of active time (`0` through `100`). |
-| `--runs N` | Execute `N` measured runs (`1` through `20`) and report the median-wall-time run. |
+| `--runs N` | Execute up to `N` measured runs (`1` through `20`). Report the first failure or the median run by wall time. |
 | `--warmup N` | Execute `N` unmeasured warmup runs (`0` through `5`) before measurement. |
 | `--dev` | On `fpas profile run`, build without whole-program optimizations. |
 | `--release` | On `fpas profile self`, pass `--release` to the child build. |

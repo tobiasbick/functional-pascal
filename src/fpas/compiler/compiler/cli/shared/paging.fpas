@@ -7,8 +7,10 @@ uses Std.Console as Console;
 uses Std.Process as Process;
 uses Std.Text.Builder as Builder;
 uses Std.Text.Json as Json;
+uses Std.Text.Strings as Strings;
 
 uses Compiler.Cli.Shared.Diagnostics as Reports;
+uses Compiler.Cli.Shared.Options as Options;
 uses Compiler.Source.Diagnostics as Diagnostics;
 uses Compiler.Source.Files.Fingerprints as Fingerprints;
 
@@ -71,48 +73,28 @@ begin
     when None:
       return Some(Page(Limit := Limit, RequestId := RequestId));
     when Some(const Token: string):
-      // Allow two fingerprints, three separators, and up to 19 digits for an int64 offset.
-      if (Token = '') or (Token.Length() > CursorVersion.Length() + 2 * Fingerprints.TextWidth +
-        22)
+      const MaxOffsetDigits: int64 := 19;
+      const Separators: int64 := 3;
+      if Token.Length() > CursorVersion.Length() + 2 * Fingerprints.TextWidth + Separators +
+        MaxOffsetDigits
       then
         return None;
       end if;
-      var Parts: array of string := [];
-      var Part: string := '';
-      for Index: int64 := 0 to Token.Length() - 1 do
-        const Character: char := Token[Index];
-        if Character = '.' then
-          Parts := Parts + [Part];
-          Part := '';
-        else
-          Part := Part + cast Character as string;
-        end if;
-      end for;
-
-      if (Parts.Length() <> 3) or (Parts[
-        0
-      ] <> CursorVersion) or (Parts[1] <> RequestId) or (Parts[2] = '')
+      const Parts: array of string := Strings.Split(Token, '.');
+      if (Parts.Length() <> Separators + 1) or (Parts[0] <> CursorVersion)
+        or (Parts[1] <> RequestId) or not IsSnapshotId(Parts[2])
       then
         return None;
       end if;
 
-      if not IsSnapshotId(Parts[2]) then
+      const Offset: int64 := Options.Coordinate(Parts[3]);
+      if Offset < 1 then
         return None;
       end if;
 
-      case Json.TryToInt64(Json.JsonValue.NumberValue(Part)) of
-        when Some(const Offset: int64) if Offset > 0:
-          return Some(
-            Page(
-              Limit := Limit,
-              Offset := Offset,
-              RequestId := RequestId,
-              ExpectedSnapshot := Parts[2]
-            )
-          );
-        when Some(_), None:
-          return None;
-      end case;
+      return Some(
+        Page(Limit := Limit, Offset := Offset, RequestId := RequestId, ExpectedSnapshot := Parts[2])
+      );
   end case;
 end function;
 

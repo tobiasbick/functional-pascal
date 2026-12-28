@@ -1,0 +1,207 @@
+// [Documentation](../../docs/pascal/program-structure/compiler/native-layout.md#object-kinds)
+
+unit Tests.Bootstrap.FieldMasks;
+
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+uses Tests.Bootstrap.Harness as Bootstrap;
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+procedure Verify(Source: string);
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(Work.Directory, 'fields.fpas', Source);
+  discard Harness.Compiler(Work.Directory, ['check', 'fields.fpas'], 0);
+  Bootstrap.Compile(Work.Directory, 'fields.fpas', 0, '');
+  Harness.Compile(Work.Directory, 'fields.fpas', 'dev.exe');
+  discard Harness.Compiler(Work.Directory, ['build', '--release', 'fields.fpas', 'release.exe'], 0);
+
+  for Image: string in ['program.exe', 'dev.exe', 'release.exe'] do
+    discard Harness.RunWithEnv(
+      Work.Directory, Image, [],
+      ['FPAS_NATIVE_ARC_STRESS': '1', 'FPAS_NATIVE_ARC_AUDIT': '1'], [], 0, ''
+    );
+  end for;
+end procedure;
+
+@Test.Theory
+@Test.InlineData(64)
+@Test.InlineData(65)
+@Test.InlineData(129)
+procedure ReadsScalarFieldsBeyondOneWord(Fields: int64);
+begin
+  var Declarations: string := '';
+  var Initializers: string := '';
+  for Index: int64 := 1 to Fields do
+    Declarations := Declarations + $"public F{Index}: int64;" + #10;
+    if Index > 1 then
+      Initializers := Initializers + ', ';
+    end if;
+
+    Initializers := Initializers + $"F{Index} := {Index}";
+  end for;
+
+  Verify(
+    'program Fields;'#10'type Row = record'#10 + Declarations + 'end record;'#10 +
+    'var Current: Row := Row(' + Initializers + ');'#10 +
+    $"begin if Current.F{Fields} <> {Fields} then panic('Wrong field'); end if; end;" +
+    #10'end program;'#10
+  );
+end procedure;
+
+@Test.Theory
+@Test.InlineData(64)
+@Test.InlineData(65)
+@Test.InlineData(129)
+procedure PreservesWideSnapshotsAndEquality(Count: int64);
+begin
+  var Fields: string := '';
+  var Values: string := '';
+  for I: int64 := 0 to Count - 1 do
+    // The mask must distinguish slots 1 and 65 and retain both ends of each full word.
+    const Traced: boolean := I in [0, 1, 63, 64, 127, 128];
+    Fields := Fields + $"F{I}: " + (if Traced then
+      'array of int64'
+    else
+      'int64'
+    end if) + ';'#10;
+    if I > 0 then
+      Values := Values + ', ';
+    end if;
+
+    Values := Values + $"F{I} := " + (if Traced then
+      $"[Seed + {I}]"
+    else
+      $"{I}"
+    end if);
+  end for;
+
+  const Last: string := $"F{Count - 1}";
+  Verify(
+    'program Fields;'#10'type Row = record'#10 + Fields + 'end record;'#10 +
+    'function Make(Seed: int64): Row; begin return Row(' + Values + '); end function;'#10 +
+    'begin var RowA: Row := Make(1); const Old: Row := RowA;'#10 +
+    $"RowA.{Last}[0] := 999;" + #10 +
+    $"if (Old <> Make(1)) or (RowA = Old) or (Old.{Last}[0] <> {Count}) or (RowA.{Last}[0] <> 999)" +
+    ' then panic(''Wrong snapshot''); end if; end;'#10'end program;'#10
+  );
+end procedure;
+
+@Test.Fact
+procedure ReleasesWideOwnedFieldsInReverseOrder();
+begin
+  var Fields: string := '';
+  var Values: string := '';
+  for I: int64 := 0 to 128 do
+    const Owned: boolean := I in [0, 63, 64, 128];
+    Fields := Fields + $"F{I}: " + (if Owned then
+      'Guard'
+    else
+      'int64'
+    end if) + ';'#10;
+    if I > 0 then
+      Values := Values + ', ';
+    end if;
+
+    Values := Values + $"F{I} := " + (if Owned then
+      $"Guard(Id := {I})"
+    else
+      $"{I}"
+    end if);
+  end for;
+
+  Verify(
+    'program Fields;'#10'var Freed: array of int64 := [];'#10 +
+    'type Guard = record Id: int64; release procedure Drop(Self: Guard);'#10 +
+    'begin Freed := Freed + [Self.Id]; end procedure; end record;'#10 +
+    'type Box = record'#10 + Fields + 'end record;'#10 +
+    'procedure Run(); begin using const Item: Box := Box(' + Values + ');'#10 +
+    'if Item.F128.Id <> 128 then panic(''Wrong owner''); end if; end procedure;'#10 +
+    'begin Run(); if Freed <> [128, 64, 63, 0] then panic(''Wrong release order''); end if;'#10 +
+    'end; end program;'#10
+  );
+end procedure;
+
+function WideClosure(): string;
+begin
+  var Locals: string := '';
+  var Sum: string := '0';
+  for I: int64 := 1 to 65 do
+    Locals := Locals + $"const A{I}: array of int64 := [Seed + {I}];" + #10;
+    Sum := Sum + $" + A{I}[0]";
+  end for;
+
+  return 'function Make(Seed: int64): function(): int64; begin'#10 +
+    Locals + 'return function(): int64 begin return ' + Sum + '; end function;'#10 +
+    'end function;'#10;
+end function;
+
+@Test.Fact
+procedure KeepsWideClosureAliveAcrossReturn();
+begin
+  Verify(
+    'program Captures;'#10 + WideClosure() + 'begin const Sum: function(): int64 := Make(1);'#10 +
+    'if Sum() <> 65 * 34 then panic(''Wrong sum''); end if; end; end program;'#10
+  );
+end procedure;
+
+@Test.Fact
+procedure RelocatesWideMasksInCachedUnits();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(Work.Directory, 'lib.fpas', 'unit Lib; public ' + WideClosure() + 'end unit;');
+  Harness.Write(
+    Work.Directory, 'lib.fpasproj',
+    '{"version":1,"name":"lib","kind":"units","namespaces":["Lib"],"exports":["Lib"]}'
+  );
+  Harness.Write(
+    Work.Directory, 'app.fpasproj',
+    '{"version":1,"name":"app","kind":"program","entry":"main.fpas","references":["lib.fpasproj"]}'
+  );
+  Harness.Write(
+    Work.Directory, 'main.fpas',
+    'program App; uses Lib as Lib; begin const Sum: function(): int64 := Lib.Make(2);'#10 +
+    'if Sum() <> 65 * 35 then panic(''Wrong sum''); end if; end; end program;'
+  );
+  const Args: array of string := [
+    'build',
+    '--progress=jsonl',
+    '--cache-dir',
+    'cache',
+    'app.fpasproj'
+  ];
+  discard Harness.Compiler(Work.Directory, Args + ['cold.exe'], 0);
+  const Warm: Harness.Execution := Harness.Compiler(Work.Directory, Args + ['warm.exe'], 0);
+  Assert.ContainsText(
+    '"native.routine.reused","command":"build","name":"Lib.Make"', Warm.Diagnostic
+  );
+  for Image: string in ['cold.exe', 'warm.exe'] do
+    discard Harness.RunWithEnv(
+      Work.Directory, Image, [],
+      ['FPAS_NATIVE_ARC_STRESS': '1', 'FPAS_NATIVE_ARC_AUDIT': '1'], [], 0, ''
+    );
+  end for;
+end procedure;
+
+@Test.Fact
+procedure ComparesWideVariantPayloads();
+begin
+  var Fields: string := '';
+  var Values: string := '';
+  for I: int64 := 1 to 64 do
+    Fields := Fields + $"A{I}: int64; ";
+    Values := Values + $"{I}, ";
+  end for;
+
+  Verify(
+    'program Variants;'#10'type Item = enum Data(' + Fields +
+    'Tail: array of int64); Empty; end enum;'#10 +
+    'function Make(N: int64): Item; begin return Item.Data(' + Values + '[N]); end function;'#10 +
+    'begin const Value: Item := Make(4); if (Value <> Make(4)) or (Value = Make(5)) then'#10 +
+    'panic(''Wrong payload''); end if; end; end program;'#10
+  );
+end procedure;
+
+end unit;
+

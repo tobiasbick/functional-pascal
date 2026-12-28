@@ -12,6 +12,7 @@ uses Std.Graphics.Vulkan.Model as Model;
 uses Std.Graphics.Vulkan.Resources as Resources;
 uses Std.Graphics.Vulkan.Scope as Scope;
 uses Std.Graphics.Vulkan.Swapchain as Swapchain;
+uses Std.Graphics.Vulkan.Ui.Geometry as UiGeometry;
 uses Std.Graphics.Vulkan.Ui.Model as UiModel;
 uses Std.Graphics.Vulkan.Ui.Pipeline as UiPipeline;
 uses Std.Graphics.Vulkan.Ui.Textures as UiTextures;
@@ -286,6 +287,10 @@ public function PresentUi(
 ): result of (Frame, VulkanError);
 begin
   discard try CheckLayerOwner(Layer);
+  if not UiGeometry.Valid(List) then
+    return Error(VulkanError.Unsupported('invalid UI geometry'));
+  end if;
+
   const Data: Driver.View := Layer.Session.Data;
   const Rendered: result of (Frame, VulkanError) := Frames.Render(
     Layer.Session,

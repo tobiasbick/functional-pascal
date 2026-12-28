@@ -4,6 +4,7 @@ unit Native.Runtime.Objects;
 
 uses Native.Runtime.Addressing as Addressing;
 uses Native.Runtime.Diagnostics.Messages as Messages;
+uses Native.Runtime.FieldMasks as Masks;
 uses Native.Runtime.Frames.Objects as FrameObjects;
 uses Native.Runtime.Heap as Storage;
 uses Native.Runtime.Index as Index;
@@ -171,11 +172,18 @@ begin
     var Mask: uint64 := Mem.LoadU64(ObjectAddress, Layout.ObjectReferences);
     var Position: uint64 := cast 0 as uint64;
     while (Mask <> cast 0 as uint64) and (Position < Length) do
-      if (Mask and cast 1 as uint64) <> cast 0 as uint64 then
+      var Marked: boolean := false;
+      if Length <= 64 then
+        Marked := (Mask and 1) <> 0;
+        Mask := Mask shr 1;
+      else
+        Marked := Masks.Has(Mask, Length, Position);
+      end if;
+
+      if Marked then
         ClearExclusive(ReadField(ObjectAddress, Position));
       end if;
 
-      Mask := Mask shr cast 1 as uint64;
       Position := Position + cast 1 as uint64;
     end while;
   elsif ValueKind = Layout.KindDict then
@@ -296,10 +304,10 @@ begin
       cast 0 as uint64;
   end if;
 
-  return (Field < cast 64 as uint64) and ((Mem.LoadU64(
-    ObjectAddress,
-    Layout.ObjectReferences
-  ) shr Field) and cast 1 as uint64) <> cast 0 as uint64;
+  return Masks.Has(
+    Mem.LoadU64(ObjectAddress, Layout.ObjectReferences),
+    Mem.LoadU64(ObjectAddress, Layout.ObjectLength), Field
+  );
 end function;
 
 // Preserve the old reference fields of ObjectAddress before a bulk update.

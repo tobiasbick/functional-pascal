@@ -23,3 +23,10 @@ buffer, the input array or the returned array keep the other values intact.
 
 - [Std.Bytes source](../../../src/fpas/std/bytes.fpas)
 - [Byte buffer tests](../../../tests/fpas/std/collections/bytes.fpas)
+
+## Fragmented lines
+
+The [line buffer](../../../src/fpas/std/bytes/chunks.fpas) combines fragments for [stream input](io/streams.md) and [server-sent events](net/http/sse.md).
+It merges pairs of fragments, then pairs of those groups.
+Each byte participates in at most one merge per level.
+When the line ends, the reader joins the remaining groups in arrival order.

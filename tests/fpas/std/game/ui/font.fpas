@@ -131,6 +131,34 @@ begin
     U.State()
   ).Unwrap();
   Assert.IsTrue(U.Draw(S.Scene(), TooMany, U.State()) is Error(U.UiError.TooLarge));
+  const Expanded: U.Layout := U.Arrange(
+    U.Page(Controls := Labels + [Extra], MaxSprites := 16385),
+    Port,
+    U.State()
+  ).Unwrap();
+  const Large: S.Scene := U.Draw(S.Scene(), Expanded, U.State()).Unwrap();
+  Assert.Equal(16385, Large.Hud.Length());
+  Assert.Equal(16385, S.Prepare(Large, Port, 16385).Unwrap().Items.Length());
+end procedure;
+
+@Test.Fact
+procedure RejectsIncompleteOverlaysAtThePageBudget();
+begin
+  const Port: G.Viewport := G.Fit(G.Grid(), 640, 360, G.Camera()).Unwrap();
+  const Text: U.Control := U.Control(
+    Id := 'title', Kind := U.Kind.Label, Box := F.Box(0, 0, 32, 8), Text := 'AB'
+  );
+  var Page: U.Page := U.Page(Controls := [Text], MaxSprites := 2);
+  const Full: U.Layout := U.Arrange(Page, Port, U.State()).Unwrap();
+  const World: S.Scene := U.Draw(S.Scene(), Full, U.State()).Unwrap();
+  Assert.Equal(2, World.Hud.Length());
+  Assert.Equal(4, U.Draw(World, Full, U.State()).Unwrap().Hud.Length());
+
+  Page.MaxSprites := 1;
+  const Small: U.Layout := U.Arrange(Page, Port, U.State()).Unwrap();
+  Assert.IsTrue(U.Draw(World, Small, U.State()) is Error(U.UiError.TooLarge));
+  Page.MaxSprites := 0;
+  Assert.IsTrue(U.Arrange(Page, Port, U.State()) is Error(U.UiError.TooLarge));
 end procedure;
 
 end unit;

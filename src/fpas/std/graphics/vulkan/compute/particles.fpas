@@ -638,21 +638,7 @@ end function;
 public function ReadPixels(Sim: Simulator): result of (array of uint8, Model.VulkanError);
 begin
   const PixelBytes: int64 := (cast Sim.Width as int64) * (cast Sim.Height as int64) * 4;
-  using const CopyBlock: C.Block of uint8 := C.Allocate(PixelBytes);
-  const CopyPtr: cpointer of uint8 := CopyBlock.Address();
-  discard try Mapping.Access(
-    Sim.Session.Data, Sim.Handles.PixelReadback, true, procedure(Address: cpointer of uint8) begin
-      for I: int64 := 0 to PixelBytes - 1 do
-        C.Store(C.Offset(CopyPtr, I), C.Load(C.Offset(Address, I)));
-      end for;
-    end procedure
-  );
-  var Pixels: array of uint8 := array.CreateFilled(PixelBytes, cast 0 as uint8);
-  for I: int64 := 0 to PixelBytes - 1 do
-    Pixels[I] := CopyBlock.Load(I);
-  end for;
-
-  return Ok(Pixels);
+  return Mapping.ReadBytes(Sim.Session.Data, Sim.Handles.PixelReadback, PixelBytes);
 end function;
 
 // Path 1: step particles on CPU, upload to device buffer and draw offscreen frame.

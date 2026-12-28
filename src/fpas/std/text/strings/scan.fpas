@@ -14,17 +14,15 @@ end record;
 
 // Prepare a nonempty Needle for repeated searches.
 public function Prepare(Needle: string): Pattern;
+requires Needle <> '';
+ensures (Result: Pattern): Result.Bytes.Length() > 0;
 begin
   const Bytes: array of uint8 := Needle.ToUtf8Bytes();
   if Bytes.Length() = 1 then
     return Pattern(Bytes := Bytes, Prefixes := []);
   end if;
 
-  var Prefixes: array of int64 := array.Generate(
-    Bytes.Length(), function(Index: int64): int64 begin
-      return 0;
-    end function
-  );
+  var Prefixes: array of int64 := array.CreateFilled(Bytes.Length(), 0);
   var Matched: int64 := 0;
   for Position: int64 := 1 to Bytes.Length() - 1 do
     const Byte: uint8 := Bytes[Position];
@@ -44,6 +42,8 @@ end function;
 
 // Return the first byte offset where Needle matches at or after Start, or -1.
 public function Find(Bytes: array of uint8; Needle: Pattern; Start: int64): int64;
+requires (Start >= 0) and (Start <= Bytes.Length()) and (Needle.Bytes.Length() > 0);
+ensures (At: int64): (At = -1) or ((At >= Start) and (At < Bytes.Length()));
 begin
   const Width: int64 := Needle.Bytes.Length();
   if Width > Bytes.Length() - Start then

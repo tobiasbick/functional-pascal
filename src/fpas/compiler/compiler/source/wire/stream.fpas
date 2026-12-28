@@ -10,13 +10,6 @@ uses Std.Text.Utf8 as Utf8;
 uses Compiler.Source.Scanner.Characters as Characters;
 uses Compiler.Source.Wire as RawWire;
 
-const SingleBytes: array of array of uint8 := array.Generate(
-  256,
-  function(B: int64): array of uint8 begin
-    return [cast B as uint8];
-  end function
-);
-
 // Byte buffer for one cache payload.
 // Small writes accumulate in Pending; full chunks flush to Chunks so writes stay O(n) even
 // without whole-program exclusive-load optimization (for example in the bootstrap compiler).
@@ -35,13 +28,20 @@ public type Reader = record
   public Data: array of uint8;
   // Current read position in Data.
   public Offset: int64 := 0;
+  // First byte outside this payload. A value of -1 selects the end of Data.
+  public Past: int64 := -1;
   // False after the first invalid read.
   public Valid: boolean := true;
   // Text definitions already read, in first-use order.
   public Strings: ArrayList.Buffer of string := ArrayList.Empty();
 end record;
 
-const FlushThreshold: int64 := 4096;
+// Keep copies of the pending tail small when the caller holds a writer snapshot.
+const FlushThreshold: int64 := 256;
+const ShortMarker: int64 := 254;
+const WordMarker: int64 := 255;
+const ShortBias: int64 := 32768;
+const WordBias: int64 := 2147483648;
 
 procedure Flush(var Output: Writer);
 begin
@@ -80,6 +80,17 @@ begin
   return Out;
 end function;
 
+// A separate array parameter lets native code reuse the tail while it is unshared.
+procedure Extend(var Pending: array of uint8; Data: array of uint8);
+begin
+  Pending := Pending + Data;
+end procedure;
+
+procedure Put(var Pending: array of uint8; Byte: uint8);
+begin
+  Pending := Pending + [Byte];
+end procedure;
+
 // Append the raw bytes in Data to Output without a length prefix.
 public procedure Append(var Output: Writer; Data: array of uint8);
 begin
@@ -94,7 +105,7 @@ begin
     return;
   end if;
 
-  Output.Pending := Output.Pending + Data;
+  Extend(var Output.Pending, Data);
   if Output.Pending.Length() >= FlushThreshold then
     Flush(var Output);
   end if;
@@ -111,20 +122,32 @@ begin
   return JoinChunks(ArrayList.Finish(All));
 end function;
 
+// Write directly to the tail so an unshared array can grow without a copy.
+procedure PutNumber(var Pending: array of uint8; Value: int64);
+begin
+  if (Value >= -1) and (Value < ShortMarker - 1) then
+    Pending := Pending + [cast (Value + 1) as uint8];
+  elsif (Value >= -ShortBias) and (Value < ShortBias) then
+    const Encoded: int64 := Value + ShortBias;
+    Pending := Pending + [cast ShortMarker as uint8];
+    Pending := Pending + [cast (Encoded and 255) as uint8];
+    Pending := Pending + [cast (Encoded shr 8) as uint8];
+  else
+    const Word: int64 := Value + WordBias;
+    Pending := Pending + [cast WordMarker as uint8];
+    Pending := Pending + [cast (Word and 255) as uint8];
+    Pending := Pending + [cast ((Word shr 8) and 255) as uint8];
+    Pending := Pending + [cast ((Word shr 16) and 255) as uint8];
+    Pending := Pending + [cast ((Word shr 24) and 255) as uint8];
+  end if;
+end procedure;
+
 // Append a signed 32-bit Value to Output using one, three or five bytes.
 public procedure Number(var Output: Writer; Value: int64);
 begin
-  if (Value >= -1) and (Value <= 252) then
-    Append(var Output, SingleBytes[Value + 1]);
-  elsif (Value >= -32768) and (Value <= 32767) then
-    const Encoded: int64 := Value + 32768;
-    Append(
-      var Output,
-      [cast 254 as uint8, cast (Encoded and 255) as uint8, cast ((Encoded shr 8) and 255) as uint8]
-    );
-  else
-    const Field: array of uint8 := [cast 255 as uint8] + RawWire.U32(Value + 2147483648);
-    Append(var Output, Field);
+  PutNumber(var Output.Pending, Value);
+  if Output.Pending.Length() >= FlushThreshold then
+    Flush(var Output);
   end if;
 end procedure;
 
@@ -134,19 +157,27 @@ begin
   Append(var Output, RawWire.I64(Value));
 end procedure;
 
+// Append unsigned Value to Output as two little-endian words.
+public procedure U64(var Output: Writer; Value: uint64);
+begin
+  const Low: int64 := cast (Value and cast $ffffffff as uint64) as int64;
+  const High: int64 := cast (Value shr cast 32 as uint64) as int64;
+  Append(var Output, RawWire.U32(Low) + RawWire.U32(High));
+end procedure;
+
 // Append one byte to Output for the Boolean Value.
 public procedure Flag(var Output: Writer; Value: boolean);
 begin
-  Append(
-    var Output,
-    SingleBytes[
-      if Value then
-        1
-      else
-        0
-      end if
-    ]
+  Put(
+    var Output.Pending, if Value then
+      1
+    else
+      0
+    end if
   );
+  if Output.Pending.Length() >= FlushThreshold then
+    Flush(var Output);
+  end if;
 end procedure;
 
 // Append the length and bytes of Data to Output.
@@ -175,6 +206,15 @@ begin
   end case;
 end procedure;
 
+// Append the count and interned strings in Values to Output.
+public procedure Texts(var Output: Writer; Values: array of string);
+begin
+  Number(var Output, Values.Length());
+  for Value: string in Values do
+    Text(var Output, Value);
+  end for;
+end procedure;
+
 // Append the count and signed 32-bit Values to Output.
 public procedure Numbers(var Output: Writer; Values: array of int64);
 begin
@@ -190,27 +230,40 @@ begin
   return 0;
 end function;
 
+function EndOffset(Past: int64; Size: int64): int64;
+begin
+  if Past = -1 then
+    return Size;
+  end if;
+
+  if (Past < 0) or (Past > Size) then
+    return -1;
+  end if;
+
+  return Past;
+end function;
+
 // Return the next signed 32-bit integer in Input. Invalidate Input on a truncated field.
 public function ReadNumber(var Input: Reader): int64;
 begin
   const At: int64 := Input.Offset;
-  const Limit: int64 := Input.Data.Length();
-  if not Input.Valid or (At >= Limit) then
+  const Limit: int64 := EndOffset(Input.Past, Input.Data.Length());
+  if not Input.Valid or (At < 0) or (At >= Limit) then
     return Fail(var Input);
   end if;
   const Marker: int64 := cast Input.Data[At] as int64;
-  if Marker < 254 then
+  if Marker < ShortMarker then
     Input.Offset := At + 1;
     return Marker - 1;
   end if;
 
-  if Marker = 254 then
+  if Marker = ShortMarker then
     if Limit - At < 3 then
       return Fail(var Input);
     end if;
 
     Input.Offset := At + 3;
-    return cast Input.Data[At + 1] as int64 + cast Input.Data[At + 2] as int64 * 256 - 32768;
+    return cast Input.Data[At + 1] as int64 + cast Input.Data[At + 2] as int64 * 256 - ShortBias;
   end if;
 
   if Limit - At < 5 then
@@ -218,35 +271,43 @@ begin
   end if;
 
   Input.Offset := At + 5;
-  return RawWire.ReadWord(Input.Data, At + 1) - 2147483648;
+  return RawWire.ReadWord(Input.Data, At + 1) - WordBias;
+end function;
+
+// Read an unsigned 64-bit integer and invalidate Input on a truncated field.
+public function ReadU64(var Input: Reader): uint64;
+begin
+  const At: int64 := Input.Offset;
+  if not Input.Valid or (At < 0) or (At > EndOffset(Input.Past, Input.Data.Length()) - 8) then
+    Input.Valid := false;
+    return cast 0 as uint64;
+  end if;
+
+  Input.Offset := At + 8;
+  const Low: uint64 := cast RawWire.ReadWord(Input.Data, At) as uint64;
+  const High: uint64 := cast RawWire.ReadWord(Input.Data, At + 4) as uint64;
+  return Low or (High shl cast 32 as uint64);
 end function;
 
 // Return the next signed 64-bit bound in Input. Invalidate Input on a truncated field.
 public function ReadWide(var Input: Reader): int64;
 begin
-  const At: int64 := Input.Offset;
-  if not Input.Valid or (Input.Data.Length() - At < 8) then
-    Input.Valid := false;
-    return 0;
+  const Bits: uint64 := ReadU64(var Input);
+  if Bits > cast $7fffffffffffffff as uint64 then
+    return -1 - cast (not Bits) as int64;
   end if;
 
-  Input.Offset := At + 8;
-  const Low: int64 := RawWire.ReadWord(Input.Data, At);
-  const High: int64 := RawWire.ReadWord(Input.Data, At + 4);
-  return (if High >= 2147483648 then
-    High - 4294967296
-  else
-    High
-  end if) * 4294967296 + Low;
+  return cast Bits as int64;
 end function;
 
 // Return the next count in Input. Invalidate Input for counts outside the remaining payload.
 public function Count(var Input: Reader): int64;
 begin
   const Value: int64 := ReadNumber(var Input);
-  if (Value < 0) or (Value > Input.Data.Length() - Input.Offset) then
-    Input.Valid := false;
-    return 0;
+  if not Input.Valid or (Value < 0)
+    or (Value > EndOffset(Input.Past, Input.Data.Length()) - Input.Offset)
+  then
+    return Fail(var Input);
   end if;
 
   return Value;
@@ -268,7 +329,7 @@ end function;
 public function ReadFlag(var Input: Reader): boolean;
 begin
   const At: int64 := Input.Offset;
-  if not Input.Valid or (At >= Input.Data.Length()) then
+  if not Input.Valid or (At < 0) or (At >= EndOffset(Input.Past, Input.Data.Length())) then
     Input.Valid := false;
     return false;
   end if;
@@ -336,6 +397,25 @@ begin
   end case;
 end function;
 
+// Read a counted string list. Discard partial results if Input is malformed.
+public function ReadTexts(var Input: Reader): array of string;
+begin
+  const Size: int64 := Count(var Input);
+  if Size = 0 then
+    return [];
+  end if;
+
+  var Values: array of string := array.CreateFilled(Size, '');
+  for Position: int64 := 0 to Size - 1 do
+    Values[Position] := ReadText(var Input);
+    if not Input.Valid then
+      return [];
+    end if;
+  end for;
+
+  return Values;
+end function;
+
 // Return the next counted sequence of integers in Input.
 public function ReadNumbers(var Input: Reader): array of int64;
 begin
@@ -360,7 +440,8 @@ end function;
 // Return true if Input ended without errors or trailing bytes.
 public function Done(Input: Reader): boolean;
 begin
-  return Input.Valid and (Input.Offset = Input.Data.Length());
+  return Input.Valid and (Input.Offset >= 0)
+    and (Input.Offset = EndOffset(Input.Past, Input.Data.Length()));
 end function;
 
 end unit;

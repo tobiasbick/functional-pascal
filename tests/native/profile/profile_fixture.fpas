@@ -3,6 +3,7 @@
 program ProfileFixture;
 
 uses Std.Console as Console;
+uses Std.Io.Fs.File as File;
 uses Std.Process as Process;
 uses Std.Process.Native as Clock;
 
@@ -84,6 +85,12 @@ begin
     when 'fail':
       discard Compute(7);
       panic('expected profiler failure');
+    when 'fail-second':
+      if File.Create('first-run.marker') is Ok(_) then
+        Spin(300);
+      else
+        Process.SetExitCode(7);
+      end if;
     when 'slow':
       Spin(10000);
     else

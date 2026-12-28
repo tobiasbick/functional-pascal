@@ -11,7 +11,18 @@ uses Std.Text.Strings as Strings;
 uses Std.Time as Time;
 
 uses Compiler.Source.Diagnostics as Diagnostics;
+uses Compiler.Source.Files.Fingerprints as Fingerprints;
+uses Compiler.Source.Files.PathIdentity as Identity;
 uses Compiler.Workspace.CacheDirectory as Directory;
+
+const BytesPerMiB: int64 := 1024 * 1024;
+const SecondsPerDay: int64 := 24 * 60 * 60;
+const DefaultMaxMb: int64 := 512;
+const DefaultMaxAgeDays: int64 := 14;
+const PathIdWidth: int64 := 16;
+const BuildPrefix: string := '.fpas-build-';
+const WindowsSuffixWidth: int64 := 32;
+const LinuxSuffixWidth: int64 := 6;
 
 // Configuration origin for one cache setting.
 public type Source = enum
@@ -39,11 +50,11 @@ public type ArtifactKind = enum
   Check;
   // Saved query index (.query-index-*).
   Index;
-  // Saved checked unit interface (.unit-1), deferred body (.body-1), or native code (.fpobj).
+  // Saved unit packages, interfaces, bodies or native code.
   UnitCheck;
   // Lock file alongside an artifact (*.lock).
   Lock;
-  // Abandoned temporary staging directory (.test-* or .fpas-build-*).
+  // Temporary build staging directory with a generated name.
   Temp;
   // Internal GC timestamp or lock file (.gc-stamp or .gc.lock).
   Control;
@@ -54,17 +65,17 @@ end enum;
 // Effective cache policy for the current compiler invocation.
 public type Settings = record
   // Maximum size of one cache directory in MiB. Zero disables persistent caching.
-  public MaxMb: int64 := 512;
+  public MaxMb: int64 := DefaultMaxMb;
   // High-water byte budget derived from MaxMb.
-  public BudgetBytes: int64 := 536870912;
+  public BudgetBytes: int64 := DefaultMaxMb * BytesPerMiB;
   // Low-water byte target (75% of BudgetBytes) used when trimming a cache directory.
-  public LowWaterBytes: int64 := 402653184;
+  public LowWaterBytes: int64 := (DefaultMaxMb * BytesPerMiB * 3) div 4;
   // Origin of MaxMb.
   public MaxMbSource: Source := Source.DefaultValue;
   // Maximum unused age in days before automatic eviction. Zero disables age eviction.
-  public MaxAgeDays: int64 := 14;
+  public MaxAgeDays: int64 := DefaultMaxAgeDays;
   // Maximum unused age in seconds derived from MaxAgeDays.
-  public MaxAgeSeconds: int64 := 1209600;
+  public MaxAgeSeconds: int64 := DefaultMaxAgeDays * SecondsPerDay;
   // Origin of MaxAgeDays.
   public MaxAgeDaysSource: Source := Source.DefaultValue;
   // Whether automatic garbage collection runs on cache writes.
@@ -98,8 +109,6 @@ public const EnvGc: string := 'FPAS_CACHE_GC';
 // Environment variable name for overriding the cache directory.
 public const EnvDir: string := 'FPAS_CACHE_DIR';
 
-const BytesPerMiB: int64 := 1048576;
-const SecondsPerDay: int64 := 86400;
 const MaxMbUpperLimit: int64 := 1048576;
 const MaxAgeUpperLimit: int64 := 36500;
 
@@ -281,9 +290,9 @@ begin
   return Ok(Next);
 end function;
 
-function IsHexPrefix(Text: string; Count: int64): boolean;
+function IsHex(Text: string; Count: int64): boolean;
 begin
-  if Text.Length() < Count then
+  if Text.Length() <> Count then
     return false;
   end if;
 
@@ -297,11 +306,62 @@ begin
   return true;
 end function;
 
+function IsCheckReceipt(Tag: string): boolean;
+begin
+  const Prefix: string := 'check-1-';
+  if not Strings.StartsWith(Tag, Prefix) then
+    return false;
+  end if;
+
+  const Limit: string := Strings.Slice(Tag, Prefix.Length(), Tag.Length() - Prefix.Length());
+  return case ScalarParse.Int64(Limit, NumberFormat.Radix.Decimal) of
+    when Ok(const Count: int64): (Count > 0) and (Limit = Diagnostics.FormatDecimal(Count));
+    when Error(_): false;
+  end case;
+end function;
+
+// Return the staging directory prefix for output Path. The OS adds a unique suffix.
+public function BuildTempPrefix(Path: string): string;
+requires Path <> '';
+ensures (Prefix: string): Prefix.Length() = BuildPrefix.Length() + PathIdWidth + 1;
+begin
+  return BuildPrefix + Fingerprints.Text(Identity.PathId(Path)) + '-';
+end function;
+
+function IsBuildTemp(Name: string): boolean;
+begin
+  const Separator: int64 := BuildPrefix.Length() + PathIdWidth;
+  const Width: int64 := Name.Length() - Separator - 1;
+  if not (Width in [LinuxSuffixWidth, WindowsSuffixWidth])
+    or not Strings.StartsWith(Name, BuildPrefix) or (Name[Separator] <> '-')
+    or not IsHex(Strings.Slice(Name, BuildPrefix.Length(), PathIdWidth), PathIdWidth)
+  then
+    return false;
+  end if;
+
+  if Width = WindowsSuffixWidth then
+    return IsHex(Strings.Slice(Name, Separator + 1, Width), Width);
+  end if;
+
+  // Linux mkdtemp fills six positions with letters and digits.
+  for Index: int64 := Separator + 1 to Name.Length() - 1 do
+    const Ch: char := Name[Index];
+    if not (((Ch >= 'a') and (Ch <= 'z')) or ((Ch >= 'A') and (Ch <= 'Z'))
+      or ((Ch >= '0') and (Ch <= '9')))
+    then
+      return false;
+    end if;
+  end for;
+
+  return true;
+end function;
+
 // Classify one immediate directory entry by its FPAS cache naming contract.
 public function Classify(Name: string; EntryKind: Fs.EntryKind): ArtifactKind;
 begin
   if EntryKind = Fs.EntryKind.Directory then
-    if Strings.StartsWith(Name, '.test-') or Strings.StartsWith(Name, '.fpas-build-') then
+    // Test scratch directories live with the tests and can remain active for hours.
+    if IsBuildTemp(Name) then
       return ArtifactKind.Temp;
     end if;
 
@@ -316,49 +376,40 @@ begin
     return ArtifactKind.Control;
   end if;
 
-  if (Name.Length() = 86) and Strings.EndsWith(Name, '.fpobj') and IsHexPrefix(Name, 80) then
+  const Parts: array of string := Strings.Split(Name, '.');
+  if (Parts.Length() = 2) and (Parts[1] = 'fpobj') and IsHex(Parts[0], Fingerprints.TextWidth) then
     return ArtifactKind.UnitCheck;
   end if;
 
-  if IsHexPrefix(Name, 16) and (Name.Length() > 17) and (Name[16] = '.') then
-    if Strings.EndsWith(Name, '.fpunit') then
-      return ArtifactKind.UnitCheck;
-    end if;
+  if not IsHex(Parts[0], PathIdWidth) then
+    return ArtifactKind.Other;
+  end if;
 
-    if Strings.EndsWith(Name, '.build') then
-      return ArtifactKind.Build;
-    end if;
-
-    if Strings.EndsWith(Name, '.run') then
-      return ArtifactKind.Run;
-    end if;
-
-    if Strings.EndsWith(Name, '.tests') or Strings.EndsWith(Name, '.test-history') then
-      return ArtifactKind.Tests;
-    end if;
-
-    if Strings.EndsWith(Name, '.debug') then
-      return ArtifactKind.Debug;
-    end if;
-
-    if Strings.EndsWith(Name, '.profile') then
-      return ArtifactKind.Profile;
-    end if;
-
-    if Strings.EndsWith(Name, '.lock') then
+  if Parts.Length() = 2 then
+    return case Parts[1] of
+      when 'fpunit', 'unit-1', 'body-1': ArtifactKind.UnitCheck;
+      when 'build': ArtifactKind.Build;
+      when 'run': ArtifactKind.Run;
+      when 'tests', 'test-history': ArtifactKind.Tests;
+      when 'debug': ArtifactKind.Debug;
+      when 'profile': ArtifactKind.Profile;
+      when 'query-index-1': ArtifactKind.Index;
+      when 'check-1': ArtifactKind.Check;
+      else if IsCheckReceipt(Parts[1]) then
+        ArtifactKind.Check
+      else
+        ArtifactKind.Other
+      end if;
+    end case;
+  elsif Parts.Length() = 3 then
+    if (Parts[2] = 'lock') and (Parts[1] in ['build', 'publish']) then
       return ArtifactKind.Lock;
-    end if;
-
-    if Strings.EndsWith(Name, '.unit-1') or Strings.EndsWith(Name, '.body-1') then
+    elsif (Parts[2] = 'fpunit') and IsHex(Parts[1], PathIdWidth) then
       return ArtifactKind.UnitCheck;
-    end if;
-
-    if '.check-' in Name then
+    elsif (Parts[2] = 'test-history') and IsHex(Parts[1], Fingerprints.TextWidth) then
+      return ArtifactKind.Tests;
+    elsif IsCheckReceipt(Parts[1]) and IsHex(Parts[2], Fingerprints.TextWidth) then
       return ArtifactKind.Check;
-    end if;
-
-    if '.query-index-' in Name then
-      return ArtifactKind.Index;
     end if;
   end if;
 

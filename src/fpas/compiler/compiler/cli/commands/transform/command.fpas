@@ -7,7 +7,6 @@ uses Std.Text.Strings as S;
 
 uses Compiler.Analysis.Query.Symbols as Symbols;
 uses Compiler.Cli.Commands.Editing.Command as Editing;
-uses Compiler.Cli.Commands.Editing.Plans as Plans;
 uses Compiler.Cli.Commands.Transform.Changes as Changes;
 uses Compiler.Cli.Commands.Transform.Declarations as Declarations;
 uses Compiler.Cli.Commands.Transform.Routines as Routines;
@@ -19,6 +18,8 @@ uses Compiler.Cli.Shared.Analysis as Analysis;
 uses Compiler.Cli.Shared.EditPlan as Edits;
 uses Compiler.Cli.Shared.Options as Options;
 uses Compiler.Cli.Shared.OutputPaths as Paths;
+uses Compiler.Cli.Shared.PlanFormat as Plans;
+uses Compiler.Cli.Shared.QueryReport as Reports;
 uses Compiler.Semantic.Model as Model;
 uses Compiler.Source.Files.Inputs as Inputs;
 uses Compiler.Syntax.Pool as Pool;
@@ -165,7 +166,7 @@ begin
   if Call.CommandName in ['replace', 'move', 'change-signature'] then
     case Targets.ValidateTarget(Selector) of
       when Error(const Message: string):
-        Rename.UsageError(Call.CommandPath, Message);
+        Query.UsageError(Call.CommandPath, Message);
         return;
       when Ok(const Selection: Targets.ResolvedTarget):
         case Query.Select(Checked.World, Selection) of
@@ -181,21 +182,21 @@ begin
 
   case Outcome of
     when Error(const Reason: string):
-      Transaction.Reject('invalid_request', Reason, 1);
+      Reports.Status('invalid_request', Reason, 1);
       return;
     when Ok(_):
       null;
   end case;
 
   if Call.IsSupplied('--plan') then
-    case Plans.Load(Options.TextOption(Call, '--plan')) of
+    case Plans.LoadEdits(Options.TextOption(Call, '--plan')) of
       when Error(const Failure: string):
-        Transaction.Reject('invalid_plan', Failure, 1);
+        Reports.Status('invalid_plan', Failure, 1);
         return;
       when Ok(const Extra: array of Edits.FilePlan):
         const Issue: string := Transaction.Merge(var Work, Checked.World, Original, Extra);
         if Issue <> '' then
-          Transaction.Reject('invalid_plan', Issue, 1);
+          Reports.Status('invalid_plan', Issue, 1);
           return;
         end if;
     end case;

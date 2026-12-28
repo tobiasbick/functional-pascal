@@ -1,0 +1,46 @@
+// [Documentation](../../../../docs/pascal/std/bytes.md)
+
+unit Std.Bytes.Chunks;
+
+// Fragments of one line. Each occupied slot holds twice as many fragments as the preceding slot.
+public type Buffer = array of array of uint8;
+
+// Add Part to Data. Merge pairs to avoid copying the entire prefix on every read.
+public procedure Append(var Data: Buffer; Part: array of uint8);
+requires Part.Length() > 0;
+ensures Data.Length() > 0;
+begin
+  var Pending: array of uint8 := Part;
+  for Index: int64 := 0 to Data.Length() - 1 do
+    if Data[Index].Length() = 0 then
+      Data[Index] := Pending;
+      return;
+    end if;
+
+    Pending := Data[Index] + Pending;
+    Data[Index] := [];
+  end for;
+
+  Data := Data + [Pending];
+end procedure;
+
+// Return the fragments in arrival order followed by Tail.
+public function Finish(Data: Buffer; Tail: array of uint8): array of uint8;
+ensures (Output: array of uint8): Output.Length() >= Tail.Length();
+begin
+  var Output: array of uint8 := Tail;
+  for Part: array of uint8 in Data do
+    if Part.Length() > 0 then
+      Output := if Output.Length() = 0 then
+        Part
+      else
+        Part + Output
+      end if;
+    end if;
+  end for;
+
+  return Output;
+end function;
+
+end unit;
+

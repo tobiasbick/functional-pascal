@@ -8,6 +8,34 @@ uses Std.Io.Fs.Temp as Temp;
 uses Std.Io.Streams as Streams;
 uses Std.Process as Process;
 
+// Exercise the growing partial line through repeated file reads.
+function Fragmented(Quick: boolean): int64;
+begin
+  const BlockBytes: uint64 := 1024;
+  const Size: int64 := if Quick then
+    65536
+  else
+    1048576
+  end if;
+  const Data: array of uint8 := array.CreateFilled(Size - 1, cast 65 as uint8) + [13, 10];
+  using const Scratch: Temp.Entry := Temp.CreateFile('', 'lines-').Unwrap();
+  const Path: string := Temp.Path(Scratch).Unwrap();
+  discard File.WriteBytes(Path, Data).Unwrap();
+  using const Reader: File.Reader := File.OpenRead(Path).Unwrap();
+  var State: Streams.Lines := Streams.NewLines(BlockBytes).Unwrap();
+  const Text: string := Streams.ReadLine(Reader, var State, cast Size as uint64).Unwrap().Unwrap();
+  if (Text.Length() <> Size - 1) or (Streams.ReadLine(
+    Reader,
+    var State,
+    0
+  ).Unwrap() is Some(_))
+  then
+    panic('Incomplete fragmented line');
+  end if;
+
+  return Text.Length();
+end function;
+
 function Input(Width: int64): array of uint8;
 begin
   var Data: array of uint8 := array.CreateFilled(65536, cast 65 as uint8);
@@ -21,6 +49,11 @@ end function;
 
 begin
   const Args: array of string := Process.Arguments();
+  if 'lines-fragmented' in Args then
+    Console.WriteLn($"checksum={Fragmented('--quick' in Args)}");
+    return;
+  end if;
+
   const Width: int64 := if 'lines-short' in Args then
     32
   else

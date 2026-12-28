@@ -31,10 +31,7 @@ begin
       Description := 'Preview the output path without executing the program.'
     ),
     Cli.OptionSpec(Name := '--sample', Description := 'Sample the stack at runtime events.'),
-    Cli.OptionSpec(
-      Name := '--compare', Kind := Cli.OptionKind.Text, ValueName := 'FILE',
-      Description := 'Compare with a saved JSON profile.'
-    ),
+    Options.TextSpec('--compare', 'FILE', 'Compare with a saved JSON profile.'),
     Cli.OptionSpec(
       Name := '--format',
       Kind := Cli.OptionKind.Text,
@@ -58,37 +55,34 @@ begin
       DefaultValue := Some(''),
       Description := 'Include only routines and lines matching TEXT (ASCII case-insensitive).'
     ),
-    Cli.OptionSpec(
-      Name := '--min-percent',
-      Kind := Cli.OptionKind.Integer,
-      ValueName := 'N',
-      DefaultValue := Some('0'),
-      Description := 'Exclude rows below N percent of active time (0 to 100).'
+    Options.IntegerSpec(
+      '--min-percent',
+      'N',
+      '0',
+      'Exclude rows below N percent of active time (0 to 100).'
     ),
-    Cli.OptionSpec(
-      Name := '--runs',
-      Kind := Cli.OptionKind.Integer,
-      ValueName := 'N',
-      DefaultValue := Some('1'),
-      Description := 'Measured runs to perform (1 to 20). Reports the median-wall-time run.'
+    Options.IntegerSpec(
+      '--runs',
+      'N',
+      '1',
+      'Measured runs to perform (1 to 20). Reports the median-wall-time run.'
     ),
-    Cli.OptionSpec(
-      Name := '--warmup',
-      Kind := Cli.OptionKind.Integer,
-      ValueName := 'N',
-      DefaultValue := Some('0'),
-      Description := 'Unmeasured warmup runs to perform before measurement (0 to 5).'
+    Options.IntegerSpec(
+      '--warmup',
+      'N',
+      '0',
+      'Unmeasured warmup runs to perform before measurement (0 to 5).'
     ),
-    Cli.OptionSpec(
-      Name := '--output', Kind := Cli.OptionKind.Text, ValueName := 'FILE',
-      Description := 'Save the report to FILE and relay program streams. Incompatible with --json.'
+    Options.TextSpec(
+      '--output',
+      'FILE',
+      'Save the report to FILE and relay program streams. Incompatible with --json.'
     ),
-    Cli.OptionSpec(
-      Name := '--limit',
-      Kind := Cli.OptionKind.Integer,
-      ValueName := 'N',
-      DefaultValue := Some('20'),
-      Description := 'Maximum routine, line, and stack rows to include (1 to 200).'
+    Options.IntegerSpec(
+      '--limit',
+      'N',
+      '20',
+      'Maximum routine, line, and stack rows to include (1 to 200).'
     ),
     Cli.OptionSpec(
       Name := '--summary',
@@ -170,16 +164,16 @@ begin
       Cli.ArgumentSpec(Name := 'AFTER', Description := 'New JSON profile.')
     ],
     Options := [
-      Cli.OptionSpec(
-        Name := '--limit',
-        Kind := Cli.OptionKind.Integer,
-        ValueName := 'N',
-        DefaultValue := Some('20'),
-        Description := 'Maximum routine and line delta rows to include (1 to 200).'
+      Options.IntegerSpec(
+        '--limit',
+        'N',
+        '20',
+        'Maximum routine and line delta rows to include (1 to 200).'
       ),
-      Cli.OptionSpec(
-        Name := '--output', Kind := Cli.OptionKind.Text, ValueName := 'FILE',
-        Description := 'Save the comparison report to FILE. Incompatible with --json.'
+      Options.TextSpec(
+        '--output',
+        'FILE',
+        'Save the comparison report to FILE. Incompatible with --json.'
       )
     ],
     Examples := [
@@ -187,6 +181,35 @@ begin
       'fpas profile compare --json --limit 10 before.json after.json'
     ]
   );
+end function;
+
+function OutputFile(Call: Cli.Invocation; JsonMode: boolean; Preview: boolean): option of string;
+begin
+  if not Call.IsSupplied('--output') then
+    if not Preview then
+      return Some('');
+    end if;
+
+    Options.UsageError(Call.CommandPath, 'Use --dry-run with --output FILE.', JsonMode);
+    return None;
+  end if;
+
+  const Path: string := Options.TextOption(Call, '--output');
+  if (Path in ['', '-']) or not OutputPaths.LocalTarget(Path) then
+    Options.UsageError(
+      Call.CommandPath,
+      '--output requires a file path under the working directory outside .git without links or parent traversal.',
+      JsonMode
+    );
+    return None;
+  end if;
+
+  if not Preview and JsonMode and Call.IsSupplied('--json') then
+    Options.UsageError(Call.CommandPath, 'Choose either --json or --output FILE.', JsonMode);
+    return None;
+  end if;
+
+  return Some(Path);
 end function;
 
 // Validate a profile request before launching the program.
@@ -237,36 +260,18 @@ begin
     );
     return;
   end if;
-  const HasOutput: boolean := Call.IsSupplied('--output');
+  const Preview: boolean := Call.IsSupplied('--dry-run');
+  const Output: option of string := OutputFile(Call, JsonMode, Preview);
+  if Output = None then
+    return;
+  end if;
+
   const EffectiveFormat: string := if FormatSupplied then
     RequestedFormat
-  elsif JsonMode or HasOutput then
+  elsif JsonMode or (Output.Unwrap() <> '') then
     'json'
   else
     'text'
-  end if;
-  const OutputPath: string := if HasOutput then
-    Options.TextOption(Call, '--output')
-  else
-    ''
-  end if;
-  if HasOutput and ((OutputPath in ['', '-']) or not OutputPaths.LocalTarget(OutputPath)) then
-    Options.UsageError(
-      Call.CommandPath,
-      '--output requires a file path under the working directory outside .git without links or parent traversal.',
-      JsonMode
-    );
-    return;
-  end if;
-
-  if Call.IsSupplied('--dry-run') and not HasOutput then
-    Options.UsageError(Call.CommandPath, 'Use --dry-run with --output FILE.', JsonMode);
-    return;
-  end if;
-
-  if HasOutput and not Call.IsSupplied('--dry-run') and JsonMode and Call.IsSupplied('--json') then
-    Options.UsageError(Call.CommandPath, 'Choose either --json or --output FILE.', JsonMode);
-    return;
   end if;
   const Optimize: boolean := if SelfBuild then
     Call.IsSupplied('--release')
@@ -278,7 +283,7 @@ begin
       CommandPath := Call.CommandPath,
       Words := Words,
       Exe := Exe,
-      OutputPath := OutputPath,
+      OutputPath := Output.Unwrap(),
       TopLimit := RowLimit,
       SummaryOnly := Call.IsSupplied('--summary'),
       TimeoutMs := cast Timeout as uint64,
@@ -287,7 +292,7 @@ begin
       SelfBuild := SelfBuild,
       Optimize := Optimize,
       Sample := Call.IsSupplied('--sample'),
-      Preview := Call.IsSupplied('--dry-run'),
+      Preview := Preview,
       Compare := if Call.IsSupplied('--compare') then
         Options.TextOption(Call, '--compare')
       else
@@ -310,23 +315,8 @@ begin
     Options.UsageError(Call.CommandPath, '--limit must be between 1 and 200.', JsonMode);
     return;
   end if;
-  const HasOutput: boolean := Call.IsSupplied('--output');
-  const OutputPath: string := if HasOutput then
-    Options.TextOption(Call, '--output')
-  else
-    ''
-  end if;
-  if HasOutput and ((OutputPath in ['', '-']) or not OutputPaths.LocalTarget(OutputPath)) then
-    Options.UsageError(
-      Call.CommandPath,
-      '--output requires a file path under the working directory outside .git without links or parent traversal.',
-      JsonMode
-    );
-    return;
-  end if;
-
-  if HasOutput and JsonMode and Call.IsSupplied('--json') then
-    Options.UsageError(Call.CommandPath, 'Choose either --json or --output FILE.', JsonMode);
+  const Output: option of string := OutputFile(Call, JsonMode, false);
+  if Output = None then
     return;
   end if;
 
@@ -336,7 +326,7 @@ begin
     Call.Arguments[1],
     JsonMode,
     RowLimit,
-    OutputPath
+    Output.Unwrap()
   );
 end procedure;
 

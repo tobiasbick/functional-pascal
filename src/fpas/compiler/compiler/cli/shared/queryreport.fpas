@@ -3,6 +3,8 @@
 unit Compiler.Cli.Shared.QueryReport;
 
 uses Std.Collections.ArrayList as ArrayList;
+uses Std.Console as Console;
+uses Std.Process as Process;
 uses Std.Text.Builder as Builder;
 
 uses Compiler.Analysis.Query.Locations as Locations;
@@ -17,6 +19,33 @@ uses Compiler.Source.Target.Features as Cpu;
 uses Compiler.Source.Text as SourceText;
 
 const InspectionLimit: int64 := 4096;
+
+// Prefix of a query or refactor report before its status value.
+public const Header: string := Reports.JsonHeader + ',"status":';
+
+// Report StatusName and Message with the supplied process ExitCode.
+public procedure Status(StatusName: string; Message: string; ExitCode: uint8);
+begin
+  Console.WriteLn(
+    Header + Reports.JsonString(StatusName) + ',"message":' + Reports.JsonString(Message) +
+    Reports.ProblemField(Message, ExitCode) + '}'
+  );
+  Process.SetExitCode(ExitCode);
+end procedure;
+
+// Encode Problems and mark the report when Limited omits further diagnostics.
+public function DiagnosticFields(
+  Problems: array of Diagnostics.Diagnostic;
+  Limited: boolean
+): string;
+begin
+  return ',"diagnostics":' + Reports.JsonDiagnostics(Problems) +
+    (if Limited then
+    ',"limitReached":true'
+  else
+    ''
+  end if);
+end function;
 
 // Encode Span as a JSON source range with UTF-8 byte offsets and one-based line and column
 // positions.

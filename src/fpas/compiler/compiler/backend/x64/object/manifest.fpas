@@ -41,14 +41,6 @@ public type RoutineRef = record
   public RoutineIndex: int64;
 end record;
 
-type ManifestIndex = record
-  public ByName: dict of string to RoutineRef := [:];
-  public TypesByKey: dict of string to UnitObject.ManifestType := [:];
-  public GlobalsByKey: dict of string to UnitObject.ManifestGlobal := [:];
-  public CLibsByKey: dict of string to UnitObject.ManifestCLibrary := [:];
-  public CImportsByKey: dict of string to UnitObject.ManifestCImport := [:];
-end record;
-
 // Standalone module-private globals keep each dictionary and buffer an independent exclusive root
 // so mutating one container never shares sibling containers through a borrowed record field.
 var MBundles: array of UnitObject.Bundle := [];
@@ -189,7 +181,7 @@ function BuildIndex(
   Prog: Program.Module;
   Bundles: array of UnitObject.Bundle;
   var TypeKeyCache: dict of uint64 to string
-): ManifestIndex;
+): dict of string to RoutineRef;
 begin
   const ParallelProgram: boolean := ProgramUsesParallel(Prog);
   const FirstReject: int64 := if ParallelProgram then
@@ -218,7 +210,7 @@ begin
     end for;
   end if;
 
-  return ManifestIndex(ByName := ByName);
+  return ByName;
 end function;
 
 procedure MergeInMemoryManifest(
@@ -299,30 +291,6 @@ begin
   end for;
 
   return Ok(true);
-end function;
-
-function IsPrimitiveKey(Key: string): boolean;
-begin
-  if not Strings.StartsWith(Key, 'p') then
-    return false;
-  end if;
-
-  const Bytes: array of uint8 := Key.ToUtf8Bytes();
-  if Bytes.Length() < 2 then
-    return false;
-  end if;
-
-  var Value: int64 := 0;
-  for I: int64 := 1 to Bytes.Length() - 1 do
-    const Ch: int64 := cast Bytes[I] as int64;
-    if (Ch < 48) or (Ch > 57) then
-      return false;
-    end if;
-
-    Value := Value * 10 + (Ch - 48);
-  end for;
-
-  return Value < cast Program.FirstDescriptor as int64;
 end function;
 
 procedure SeedStrings(Prog: Program.Module);
@@ -870,7 +838,6 @@ function MaterializeBody(
 ): result of (PreparedIndex, string);
 begin
   var TypeKeyCache: dict of uint64 to string := [:];
-  const Index: ManifestIndex := BuildIndex(Prog, Bundles, var TypeKeyCache);
   const TailCount: int64 := Archive.Selected.Texts.Length();
   const AppStringsLen: int64 := if (TailCount > 0) and (TailCount <= Prog.Strings.Length()) then
     Prog.Strings.Length() - TailCount
@@ -878,7 +845,7 @@ begin
     Prog.Strings.Length()
   end if;
   MBundles := Bundles;
-  MByName := Index.ByName;
+  MByName := BuildIndex(Prog, Bundles, var TypeKeyCache);
   MTypeKeyCache := TypeKeyCache;
   MBaseStrings := cast AppStringsLen as uint64;
   MBaseTypes := cast Prog.Types.Length() as uint64;
@@ -924,12 +891,7 @@ begin
       const MissingInits: array of string := ArrayList.Finish(NeededInits);
       if (MissingInits.Length() > 0) or NeedsInMemory then
         MActiveBundle := BundleIdx;
-        case EnsureBundleManifestDecoded(BundleIdx) of
-          when Ok(_):
-            null;
-          when Error(const Reason: string):
-            return Error(Reason);
-        end case;
+        discard try EnsureBundleManifestDecoded(BundleIdx);
 
         for InitName: string in MissingInits do
           if (InitName in MGlobalInitPresent) or not (InitName in MOwnedGlobalByInit) then
@@ -938,12 +900,7 @@ begin
 
           const MgKey: string := MOwnedGlobalByInit[InitName];
           if not (MgKey in MGlobalByKey) then
-            case EnsureGlobal(var Prog, MgKey) of
-              when Ok(_):
-                null;
-              when Error(const Reason: string):
-                return Error(Reason);
-            end case;
+            discard try EnsureGlobal(var Prog, MgKey);
           end if;
         end for;
 
@@ -954,12 +911,7 @@ begin
               or ((Mg.InitializerName in MByName)
               and (MByName[Mg.InitializerName].BundleIndex >= 0)))
             then
-              case EnsureGlobal(var Prog, Mg.Key) of
-                when Ok(_):
-                  null;
-                when Error(const Reason: string):
-                  return Error(Reason);
-              end case;
+              discard try EnsureGlobal(var Prog, Mg.Key);
             end if;
           end for;
         end if;
@@ -980,48 +932,23 @@ begin
         case LinkKind of
           when Code.TargetFunction, Code.TargetCallback:
             if (LinkRef >= 0) and (LinkRef < Bundle.Names.Length()) then
-              case EnsureRoutine(var Prog, Bundle.Names[LinkRef]) of
-                when Ok(_):
-                  null;
-                when Error(const Reason: string):
-                  return Error(Reason);
-              end case;
+              discard try EnsureRoutine(var Prog, Bundle.Names[LinkRef]);
             end if;
           when Code.TargetTypeSelector, Code.TargetTypeId32:
             if (LinkRef >= 0) and (LinkRef < Bundle.TypeKeys.Length()) then
-              case EnsureType(var Prog, Bundle.TypeKeys[LinkRef]) of
-                when Ok(_):
-                  null;
-                when Error(const Reason: string):
-                  return Error(Reason);
-              end case;
+              discard try EnsureType(var Prog, Bundle.TypeKeys[LinkRef]);
             end if;
           when Code.TargetGlobalData:
             if (LinkRef >= 0) and (LinkRef < Bundle.Globals.Length()) then
-              case EnsureGlobal(var Prog, Bundle.Globals[LinkRef]) of
-                when Ok(_):
-                  null;
-                when Error(const Reason: string):
-                  return Error(Reason);
-              end case;
+              discard try EnsureGlobal(var Prog, Bundle.Globals[LinkRef]);
             end if;
           when Code.TargetSymbolCache:
             if (LinkRef >= 0) and (LinkRef < Bundle.CImports.Length()) then
-              case EnsureCImport(var Prog, Bundle.CImports[LinkRef]) of
-                when Ok(_):
-                  null;
-                when Error(const Reason: string):
-                  return Error(Reason);
-              end case;
+              discard try EnsureCImport(var Prog, Bundle.CImports[LinkRef]);
             end if;
           when Code.TargetCLibrary:
             if (LinkRef >= 0) and (LinkRef < Bundle.CLibraries.Length()) then
-              case EnsureCLibrary(Prog, Bundle.CLibraries[LinkRef]) of
-                when Ok(_):
-                  null;
-                when Error(const Reason: string):
-                  return Error(Reason);
-              end case;
+              discard try EnsureCLibrary(Prog, Bundle.CLibraries[LinkRef]);
             end if;
           else
             null;
@@ -1117,127 +1044,6 @@ begin
   const Out: result of (PreparedIndex, string) := MaterializeBody(var Prog, Bundles);
   ResetMaterializer();
   return Out;
-end function;
-
-// Verify that every prebuilt routine in Prog has complete manifest coverage in Bundles.
-public function VerifyCoverage(Prog: Program.Module; Bundles: array of UnitObject.Bundle): string;
-begin
-  if Bundles.Length() = 0 then
-    return '';
-  end if;
-
-  var TypeKeyCache: dict of uint64 to string := [:];
-  var Index: ManifestIndex := BuildIndex(Prog, Bundles, var TypeKeyCache);
-  const EmptySkip: dict of string to uint64 := [:];
-  var IgnoredOwnedByInit: dict of string to string := [:];
-  for Bundle: UnitObject.Bundle in Bundles do
-    if Bundle.ManifestBytes.Length() > 0 then
-      case UnitObject.DecodeManifestInto(
-        Bundle.ManifestBytes,
-        EmptySkip,
-        var Index.TypesByKey,
-        var Index.GlobalsByKey,
-        var IgnoredOwnedByInit,
-        var Index.CLibsByKey,
-        var Index.CImportsByKey
-      ) of
-        when Ok(_):
-          null;
-        when Error(const Reason: string):
-          return Reason;
-      end case;
-    else
-      MergeInMemoryManifest(
-        Bundle,
-        EmptySkip,
-        var Index.TypesByKey,
-        var Index.GlobalsByKey,
-        var IgnoredOwnedByInit,
-        var Index.CLibsByKey,
-        var Index.CImportsByKey
-      );
-    end if;
-  end for;
-
-  var RoutineByKey: dict of string to boolean := [:];
-  for I: int64 := 0 to Prog.Routines.Length() - 1 do
-    const Name: string := UnitObject.RoutineKeyCached(Prog, cast I as uint64, var TypeKeyCache);
-    if Name <> '' then
-      RoutineByKey[Name] := true;
-    end if;
-  end for;
-
-  for I: int64 := 0 to Prog.Routines.Length() - 1 do
-    if not Prog.Routines[I].Prebuilt then
-      continue;
-    end if;
-
-    const Name: string := UnitObject.RoutineKeyCached(Prog, cast I as uint64, var TypeKeyCache);
-    if (Name = '') or not (Name in Index.ByName) then
-      continue;
-    end if;
-
-    const Ref: RoutineRef := Index.ByName[Name];
-    if Ref.BundleIndex < 0 then
-      return 'ambiguous prebuilt routine in bundles: ' + Name;
-    end if;
-
-    const Bundle: UnitObject.Bundle := Bundles[Ref.BundleIndex];
-    const Obj: UnitObject.RoutineObject := Bundle.Routines[Ref.RoutineIndex];
-    if (Obj.SignatureKey = '') or (not IsPrimitiveKey(Obj.SignatureKey)
-      and not (Obj.SignatureKey in Index.TypesByKey))
-    then
-      return 'missing manifest signature type ' + Obj.SignatureKey + ' for routine ' + Name;
-    end if;
-
-    var At: int64 := 0;
-    while At + 2 < Obj.Links.Length() do
-      const LinkKind: uint64 := cast Obj.Links[At + 1] as uint64;
-      const LinkRef: int64 := Obj.Links[At + 2];
-      At := At + 3;
-      case LinkKind of
-        when Code.TargetFunction, Code.TargetCallback:
-          if (LinkRef >= 0) and (LinkRef < Bundle.Names.Length()) then
-            const TargetName: string := Bundle.Names[LinkRef];
-            if not (TargetName in RoutineByKey) and not (TargetName in Index.ByName) then
-              return 'missing routine ' + TargetName + ' referenced by ' + Name;
-            end if;
-          end if;
-        when Code.TargetTypeSelector, Code.TargetTypeId32:
-          if (LinkRef >= 0) and (LinkRef < Bundle.TypeKeys.Length()) then
-            const TypeKey: string := Bundle.TypeKeys[LinkRef];
-            if not IsPrimitiveKey(TypeKey) and not (TypeKey in Index.TypesByKey) then
-              return 'missing manifest type ' + TypeKey + ' referenced by ' + Name;
-            end if;
-          end if;
-        when Code.TargetGlobalData:
-          if (LinkRef >= 0) and (LinkRef < Bundle.Globals.Length()) then
-            const GlobalKey: string := Bundle.Globals[LinkRef];
-            if not (GlobalKey in Index.GlobalsByKey) then
-              return 'missing manifest global ' + GlobalKey + ' referenced by ' + Name;
-            end if;
-          end if;
-        when Code.TargetSymbolCache:
-          if (LinkRef >= 0) and (LinkRef < Bundle.CImports.Length()) then
-            const ImportKey: string := Bundle.CImports[LinkRef];
-            if not (ImportKey in Index.CImportsByKey) then
-              return 'missing manifest C import ' + ImportKey + ' referenced by ' + Name;
-            end if;
-          end if;
-        when Code.TargetCLibrary:
-          if (LinkRef >= 0) and (LinkRef < Bundle.CLibraries.Length()) then
-            const LibKey: string := Bundle.CLibraries[LinkRef];
-            if not (LibKey in Index.CLibsByKey) then
-              return 'missing manifest C library ' + LibKey + ' referenced by ' + Name;
-            end if;
-          end if;
-        else
-          null;
-      end case;
-    end while;
-  end for;
-
-  return '';
 end function;
 
 end unit;

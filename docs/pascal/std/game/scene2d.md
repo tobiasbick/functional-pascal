@@ -101,7 +101,9 @@ World 150
 ## Use the displayed frame
 
 The desktop host calls `Prepare(Picture, View, Limit)` with a neutral [viewport](../graphics/coordinates.md).
-The result contains ordered grid sprites, the clear color and the matching `Layout`.
+The result contains ordered grid sprites, triangles, the clear color and the matching `Layout`.
+The limit applies to visible sprite copies. The backing list also limits this count to `ArrayList.MaxLength`.
+The [mesh](../graphics/vulkan/batches.md#triangle-lists) has its own vertex buffer.
 The layout stores the playfield transform, each layer transform by ID, the optional map projection and the HUD regions.
 For a tile map, set `Scene.Map` to `Some(Projection)` with the [projection](projection.md) used for its sprites.
 
@@ -123,7 +125,7 @@ Use `Desktop.Context.Display` when you receive a pointer event. Before the first
 
 | Error | Check |
 | --- | --- |
-| `InvalidView` | Use a valid neutral viewport and a command limit from 1 through 16384. |
+| `InvalidView` | Use a valid neutral viewport and a positive command limit that fits in `uint32`. |
 | `InvalidCamera`, `InvalidClear` | Check the zoom, offsets and color channels. |
 | `InvalidProjection` | Check that the [tile dimensions and shape](projection.md#choose-a-shape) fit the logical grid. |
 | `DuplicateLayer(Id)`, `DuplicateSprite(Id)` | Assign distinct IDs at the indicated level. |

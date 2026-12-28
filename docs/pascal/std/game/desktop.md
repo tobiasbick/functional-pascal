@@ -60,6 +60,8 @@ The loop uploads each [asset](scene2d.md#name-images-once) with its own filter.
 The bitmap uses nearest sampling. A [TrueType asset](ui.md#use-a-truetype-atlas) uses linear sampling and one additional slot.
 The typeface selects the glyph shader for coverage or a signed distance field. The bitmap still supplies solid fills.
 The UI view receives the committed model and the neutral viewport. The loop appends its sprites after the scene HUD.
+The loop uses the smaller of [`Page.MaxSprites`](ui.md#describe-the-page) and `Graphics.MaxCommands` for the controls.
+The world, HUD and controls together must fit within `Graphics.MaxCommands`.
 The loop commits the layout and the scene display together. A failed or deferred draw leaves the last displayed pair in use.
 
 Each [UI input decision](ui-input.md#handle-a-signal) precedes `Route`.

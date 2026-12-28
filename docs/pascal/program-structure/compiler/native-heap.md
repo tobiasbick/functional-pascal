@@ -97,6 +97,7 @@ A release returns the slot immediately to its page.
 The [page directory](../../../../src/fpas/runtime/native/runtime/heap/pagedir.fpas) removes empty pages and can retain them for reuse.
 
 [Large objects](../../../../src/fpas/runtime/native/runtime/heap/largeobjects.fpas) have two list links in a 16-byte prefix.
+The directory spreads consecutive page addresses over the table so that a lookup for an absent page can stop at an empty slot sooner.
 The [address index](../../../../src/fpas/runtime/native/runtime/index.fpas) resolves small slots inline from 64 KiB page metadata without division and hashes large objects in `HeapBuckets`.
 `Index.CacheSlot` computes the shared `HeapLookupCache` bucket across `Index`, `Objects`, `Arc`, and `Heap.Allocation`.
 The runtime invalidates the matching cache entry before it releases the storage.

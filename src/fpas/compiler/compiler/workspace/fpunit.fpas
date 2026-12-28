@@ -25,7 +25,6 @@ public const SectionSpecs: int64 := 4;
 public const SectionCount: int64 := 5;
 
 const Magic: array of uint8 := 'FPASUNT1'.ToUtf8Bytes();
-const MaxBytes: int64 := 67108864;
 
 type CachedCodeEntry = record
   public CompilerDigest: array of uint8 := [];
@@ -242,8 +241,7 @@ begin
     return Body;
   end if;
 
-  Stream.Append(var Out, RawWire.U32(RawWire.Checksum(Body, 0, Body.Length())));
-  return Stream.Finish(Out);
+  return RawWire.Seal(Body);
 end function;
 
 // Validate a .fpunit header inside Data[Offset .. Offset + Size) without decoding section payloads.
@@ -263,7 +261,7 @@ begin
     4
   end if;
   if (Offset < 0) or (Size < Magic.Length() + TrailerSize)
-    or (Size > MaxBytes) or (Offset > Data.Length() - Size)
+    or (Offset > Data.Length() - Size)
   then
     return None;
   end if;
@@ -276,20 +274,15 @@ begin
 
   const EndOffset: int64 := Offset + Size;
   const PayloadLimit: int64 := EndOffset - TrailerSize;
-  if not Embedded and VerifyChecksum then
-    if RawWire.Checksum(
-      Data,
-      Offset,
-      Size - TrailerSize
-    ) <> RawWire.ReadWord(Data, PayloadLimit)
-    then
-      return None;
-    end if;
+  if not Embedded and VerifyChecksum
+    and (RawWire.Checksum(Data, Offset, PayloadLimit) <> RawWire.ReadWord(Data, PayloadLimit))
+  then
+    return None;
   end if;
 
   var Inp: Stream.Reader := Stream.Reader(
     Data := Data,
-    Offset := Offset + Magic.Length()
+    Offset := Offset + Magic.Length(), Past := PayloadLimit
   );
   const Version: int64 := Stream.ReadNumber(var Inp);
   const TargetName: string := Stream.ReadText(var Inp);
@@ -298,7 +291,10 @@ begin
   const InterfaceDigest: array of uint8 := Stream.ReadFrame(var Inp);
   const BodyDigest: array of uint8 := Stream.ReadFrame(var Inp);
   const ImportCount: int64 := Stream.Count(var Inp);
-  if not Inp.Valid or (Inp.Offset > PayloadLimit)
+  // Each import needs at least a name reference and a framed digest.
+  const MinImportBytes: int64 := 1 + 1 + DigestLength;
+  if not Inp.Valid
+    or (ImportCount > (PayloadLimit - Inp.Offset) div MinImportBytes)
     or (Version <> FormatVersion) or (TargetName = '') or (UnitName = '')
     or (CompilerDigest.Length() <> DigestLength)
     or (InterfaceDigest.Length() <> DigestLength)
@@ -311,9 +307,7 @@ begin
   for I: int64 := 0 to ImportCount - 1 do
     const ImpName: string := Stream.ReadText(var Inp);
     const ImpDigest: array of uint8 := Stream.ReadFrame(var Inp);
-    if not Inp.Valid or (Inp.Offset > PayloadLimit)
-      or (ImpName = '') or (ImpDigest.Length() <> DigestLength)
-    then
+    if not Inp.Valid or (ImpName = '') or (ImpDigest.Length() <> DigestLength) then
       return None;
     end if;
 
@@ -325,7 +319,7 @@ begin
   for I: int64 := 0 to SectionCount - 1 do
     const SecOffset: int64 := Stream.ReadNumber(var Inp);
     const SecLength: int64 := Stream.ReadNumber(var Inp);
-    if not Inp.Valid or (Inp.Offset > PayloadLimit) or (SecOffset < 0) or (SecLength < 0) then
+    if not Inp.Valid or (SecOffset < 0) or (SecLength < 0) then
       return None;
     end if;
 

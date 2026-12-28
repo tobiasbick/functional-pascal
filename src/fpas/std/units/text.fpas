@@ -3,7 +3,7 @@
 unit Std.Units.Text;
 
 uses Std.Text.Format as Format;
-uses Std.Text.Parse as Parse;
+uses Std.Text.Parse.Real as Real;
 uses Std.Units as Units;
 uses Std.Units.Text.Duration as DurationText;
 uses Std.Units.Text.Symbols as Symbols;
@@ -11,207 +11,313 @@ uses Std.Units.Text.Symbols as Symbols;
 // Reasons for rejecting textual physical quantity input.
 public type UnitParseError = Symbols.UnitParseError;
 
-function ParseFloatNumber(NumberText: string): result of (float64, UnitParseError);
-begin
-  case Parse.Float64(NumberText) of
-    when Ok(const Value: float64):
-      return Ok(Value);
-    when Error(Parse.ParseError.Range):
-      return Error(UnitParseError.OutOfRange(0));
-    when Error(Parse.ParseError.Invalid(const Offset: int64, const Message: string)):
-      return Error(UnitParseError.MalformedNumber(Offset, Message));
-    when Error(Parse.ParseError.Limit):
-      return Error(UnitParseError.MalformedNumber(0, 'Number exceeds maximum digit limit'));
-  end case;
-end function;
-
 // Return the canonical unit symbol for length Unit.
 public function LengthSymbol(Unit: Units.LengthUnit): string;
 ensures (Symbol: string): Symbol <> '';
 begin
-  return Symbols.LengthSymbol(Unit);
+  return case Unit of
+    when Units.LengthUnit.Millimeter: 'mm';
+    when Units.LengthUnit.Centimeter: 'cm';
+    when Units.LengthUnit.Meter: 'm';
+    when Units.LengthUnit.Kilometer: 'km';
+    when Units.LengthUnit.Inch: 'in';
+    when Units.LengthUnit.Foot: 'ft';
+    when Units.LengthUnit.Mile: 'mi';
+  end case;
 end function;
 
 // Return the canonical unit symbol for mass Unit.
 public function MassSymbol(Unit: Units.MassUnit): string;
 ensures (Symbol: string): Symbol <> '';
 begin
-  return Symbols.MassSymbol(Unit);
+  return case Unit of
+    when Units.MassUnit.Milligram: 'mg';
+    when Units.MassUnit.Gram: 'g';
+    when Units.MassUnit.Kilogram: 'kg';
+    when Units.MassUnit.MetricTon: 't';
+    when Units.MassUnit.Pound: 'lb';
+  end case;
 end function;
 
 // Return the canonical unit symbol for duration Unit.
 public function DurationSymbol(Unit: Units.DurationUnit): string;
 ensures (Symbol: string): Symbol <> '';
 begin
-  return Symbols.DurationSymbol(Unit);
+  return case Unit of
+    when Units.DurationUnit.Nanosecond: 'ns';
+    when Units.DurationUnit.Millisecond: 'ms';
+    when Units.DurationUnit.Second: 's';
+    when Units.DurationUnit.Minute: 'min';
+    when Units.DurationUnit.Hour: 'h';
+  end case;
 end function;
 
 // Return the canonical unit symbol for electric current Unit.
 public function ElectricCurrentSymbol(Unit: Units.ElectricCurrentUnit): string;
 ensures (Symbol: string): Symbol <> '';
 begin
-  return Symbols.ElectricCurrentSymbol(Unit);
+  return case Unit of
+    when Units.ElectricCurrentUnit.Microampere: 'µA';
+    when Units.ElectricCurrentUnit.Milliampere: 'mA';
+    when Units.ElectricCurrentUnit.Ampere: 'A';
+  end case;
 end function;
 
 // Return the canonical unit symbol for temperature or temperature-difference Unit.
 public function TemperatureSymbol(Unit: Units.TemperatureUnit): string;
 ensures (Symbol: string): Symbol <> '';
 begin
-  return Symbols.TemperatureSymbol(Unit);
+  return case Unit of
+    when Units.TemperatureUnit.Kelvin: 'K';
+    when Units.TemperatureUnit.Celsius: '°C';
+    when Units.TemperatureUnit.Fahrenheit: '°F';
+  end case;
 end function;
 
 // Return the canonical unit symbol for amount-of-substance Unit.
 public function AmountOfSubstanceSymbol(Unit: Units.AmountOfSubstanceUnit): string;
 ensures (Symbol: string): Symbol <> '';
 begin
-  return Symbols.AmountOfSubstanceSymbol(Unit);
+  return case Unit of
+    when Units.AmountOfSubstanceUnit.Micromole: 'µmol';
+    when Units.AmountOfSubstanceUnit.Millimole: 'mmol';
+    when Units.AmountOfSubstanceUnit.Mole: 'mol';
+  end case;
 end function;
 
 // Return the canonical unit symbol for luminous-intensity Unit.
 public function LuminousIntensitySymbol(Unit: Units.LuminousIntensityUnit): string;
 ensures (Symbol: string): Symbol <> '';
 begin
-  return Symbols.LuminousIntensitySymbol(Unit);
+  return case Unit of
+    when Units.LuminousIntensityUnit.Millicandela: 'mcd';
+    when Units.LuminousIntensityUnit.Candela: 'cd';
+  end case;
 end function;
 
 // Return the canonical unit symbol for area Unit.
 public function AreaSymbol(Unit: Units.AreaUnit): string;
 ensures (Symbol: string): Symbol <> '';
 begin
-  return Symbols.AreaSymbol(Unit);
+  return case Unit of
+    when Units.AreaUnit.SquareMillimeter: 'mm²';
+    when Units.AreaUnit.SquareCentimeter: 'cm²';
+    when Units.AreaUnit.SquareMeter: 'm²';
+    when Units.AreaUnit.SquareKilometer: 'km²';
+  end case;
 end function;
 
 // Return the canonical unit symbol for volume Unit.
 public function VolumeSymbol(Unit: Units.VolumeUnit): string;
 ensures (Symbol: string): Symbol <> '';
 begin
-  return Symbols.VolumeSymbol(Unit);
+  return case Unit of
+    when Units.VolumeUnit.CubicMillimeter: 'mm³';
+    when Units.VolumeUnit.Milliliter: 'mL';
+    when Units.VolumeUnit.CubicCentimeter: 'cm³';
+    when Units.VolumeUnit.Liter: 'L';
+    when Units.VolumeUnit.CubicMeter: 'm³';
+  end case;
 end function;
 
 // Return the canonical unit symbol for plane-angle Unit.
 public function AngleSymbol(Unit: Units.AngleUnit): string;
 ensures (Symbol: string): Symbol <> '';
 begin
-  return Symbols.AngleSymbol(Unit);
+  return case Unit of
+    when Units.AngleUnit.Radian: 'rad';
+    when Units.AngleUnit.Degree: 'deg';
+    when Units.AngleUnit.Turn: 'turn';
+  end case;
 end function;
 
 // Return the canonical unit symbol for cycle-count Unit.
 public function CyclesSymbol(Unit: Units.CyclesUnit): string;
 ensures (Symbol: string): Symbol <> '';
 begin
-  return Symbols.CyclesSymbol(Unit);
+  return case Unit of
+    when Units.CyclesUnit.Cycle: 'cycle';
+  end case;
 end function;
 
 // Return the canonical unit symbol for speed Unit.
 public function SpeedSymbol(Unit: Units.SpeedUnit): string;
 ensures (Symbol: string): Symbol <> '';
 begin
-  return Symbols.SpeedSymbol(Unit);
+  return case Unit of
+    when Units.SpeedUnit.MetersPerSecond: 'm/s';
+    when Units.SpeedUnit.KilometersPerHour: 'km/h';
+  end case;
 end function;
 
 // Return the canonical unit symbol for acceleration Unit.
 public function AccelerationSymbol(Unit: Units.AccelerationUnit): string;
 ensures (Symbol: string): Symbol <> '';
 begin
-  return Symbols.AccelerationSymbol(Unit);
+  return case Unit of
+    when Units.AccelerationUnit.MetersPerSecondSquared: 'm/s²';
+  end case;
 end function;
 
 // Return the canonical unit symbol for frequency Unit.
 public function FrequencySymbol(Unit: Units.FrequencyUnit): string;
 ensures (Symbol: string): Symbol <> '';
 begin
-  return Symbols.FrequencySymbol(Unit);
+  return case Unit of
+    when Units.FrequencyUnit.Hertz: 'Hz';
+    when Units.FrequencyUnit.Kilohertz: 'kHz';
+    when Units.FrequencyUnit.Megahertz: 'MHz';
+    when Units.FrequencyUnit.Gigahertz: 'GHz';
+  end case;
 end function;
 
 // Return the canonical unit symbol for mass-density Unit.
 public function DensitySymbol(Unit: Units.DensityUnit): string;
 ensures (Symbol: string): Symbol <> '';
 begin
-  return Symbols.DensitySymbol(Unit);
+  return case Unit of
+    when Units.DensityUnit.KilogramsPerCubicMeter: 'kg/m³';
+    when Units.DensityUnit.GramsPerCubicCentimeter: 'g/cm³';
+    when Units.DensityUnit.GramsPerLiter: 'g/L';
+  end case;
 end function;
 
 // Return the canonical unit symbol for force Unit.
 public function ForceSymbol(Unit: Units.ForceUnit): string;
 ensures (Symbol: string): Symbol <> '';
 begin
-  return Symbols.ForceSymbol(Unit);
+  return case Unit of
+    when Units.ForceUnit.Millinewton: 'mN';
+    when Units.ForceUnit.Newton: 'N';
+    when Units.ForceUnit.Kilonewton: 'kN';
+  end case;
 end function;
 
 // Return the canonical unit symbol for pressure Unit.
 public function PressureSymbol(Unit: Units.PressureUnit): string;
 ensures (Symbol: string): Symbol <> '';
 begin
-  return Symbols.PressureSymbol(Unit);
+  return case Unit of
+    when Units.PressureUnit.Pascal: 'Pa';
+    when Units.PressureUnit.Kilopascal: 'kPa';
+    when Units.PressureUnit.Megapascal: 'MPa';
+    when Units.PressureUnit.Bar: 'bar';
+    when Units.PressureUnit.StandardAtmosphere: 'atm';
+  end case;
 end function;
 
 // Return the canonical unit symbol for energy Unit.
 public function EnergySymbol(Unit: Units.EnergyUnit): string;
 ensures (Symbol: string): Symbol <> '';
 begin
-  return Symbols.EnergySymbol(Unit);
+  return case Unit of
+    when Units.EnergyUnit.Millijoule: 'mJ';
+    when Units.EnergyUnit.Joule: 'J';
+    when Units.EnergyUnit.Kilojoule: 'kJ';
+    when Units.EnergyUnit.Megajoule: 'MJ';
+    when Units.EnergyUnit.WattHour: 'Wh';
+    when Units.EnergyUnit.KilowattHour: 'kWh';
+  end case;
 end function;
 
 // Return the canonical unit symbol for torque Unit.
 public function TorqueSymbol(Unit: Units.TorqueUnit): string;
 ensures (Symbol: string): Symbol <> '';
 begin
-  return Symbols.TorqueSymbol(Unit);
+  return case Unit of
+    when Units.TorqueUnit.NewtonMeter: 'N·m';
+  end case;
 end function;
 
 // Return the canonical unit symbol for power Unit.
 public function PowerSymbol(Unit: Units.PowerUnit): string;
 ensures (Symbol: string): Symbol <> '';
 begin
-  return Symbols.PowerSymbol(Unit);
+  return case Unit of
+    when Units.PowerUnit.Milliwatt: 'mW';
+    when Units.PowerUnit.Watt: 'W';
+    when Units.PowerUnit.Kilowatt: 'kW';
+    when Units.PowerUnit.Megawatt: 'MW';
+  end case;
 end function;
 
 // Return the canonical unit symbol for electric-charge Unit.
 public function ElectricChargeSymbol(Unit: Units.ElectricChargeUnit): string;
 ensures (Symbol: string): Symbol <> '';
 begin
-  return Symbols.ElectricChargeSymbol(Unit);
+  return case Unit of
+    when Units.ElectricChargeUnit.Microcoulomb: 'µC';
+    when Units.ElectricChargeUnit.Millicoulomb: 'mC';
+    when Units.ElectricChargeUnit.Coulomb: 'C';
+  end case;
 end function;
 
 // Return the canonical unit symbol for voltage Unit.
 public function VoltageSymbol(Unit: Units.VoltageUnit): string;
 ensures (Symbol: string): Symbol <> '';
 begin
-  return Symbols.VoltageSymbol(Unit);
+  return case Unit of
+    when Units.VoltageUnit.Millivolt: 'mV';
+    when Units.VoltageUnit.Volt: 'V';
+    when Units.VoltageUnit.Kilovolt: 'kV';
+  end case;
 end function;
 
 // Return the canonical unit symbol for resistance Unit.
 public function ResistanceSymbol(Unit: Units.ResistanceUnit): string;
 ensures (Symbol: string): Symbol <> '';
 begin
-  return Symbols.ResistanceSymbol(Unit);
+  return case Unit of
+    when Units.ResistanceUnit.Milliohm: 'mΩ';
+    when Units.ResistanceUnit.Ohm: 'Ω';
+    when Units.ResistanceUnit.Kiloohm: 'kΩ';
+    when Units.ResistanceUnit.Megaohm: 'MΩ';
+  end case;
 end function;
 
 // Return the canonical unit symbol for capacitance Unit.
 public function CapacitanceSymbol(Unit: Units.CapacitanceUnit): string;
 ensures (Symbol: string): Symbol <> '';
 begin
-  return Symbols.CapacitanceSymbol(Unit);
+  return case Unit of
+    when Units.CapacitanceUnit.Picofarad: 'pF';
+    when Units.CapacitanceUnit.Nanofarad: 'nF';
+    when Units.CapacitanceUnit.Microfarad: 'µF';
+    when Units.CapacitanceUnit.Millifarad: 'mF';
+    when Units.CapacitanceUnit.Farad: 'F';
+  end case;
 end function;
 
 // Return the canonical unit symbol for molar-mass Unit.
 public function MolarMassSymbol(Unit: Units.MolarMassUnit): string;
 ensures (Symbol: string): Symbol <> '';
 begin
-  return Symbols.MolarMassSymbol(Unit);
+  return case Unit of
+    when Units.MolarMassUnit.KilogramsPerMole: 'kg/mol';
+    when Units.MolarMassUnit.GramsPerMole: 'g/mol';
+  end case;
 end function;
 
 // Return the canonical unit symbol for amount-concentration Unit.
 public function AmountConcentrationSymbol(Unit: Units.AmountConcentrationUnit): string;
 ensures (Symbol: string): Symbol <> '';
 begin
-  return Symbols.AmountConcentrationSymbol(Unit);
+  return case Unit of
+    when Units.AmountConcentrationUnit.MolesPerCubicMeter: 'mol/m³';
+    when Units.AmountConcentrationUnit.MolesPerLiter: 'mol/L';
+    when Units.AmountConcentrationUnit.MillimolesPerLiter: 'mmol/L';
+  end case;
 end function;
 
 // Return the canonical unit symbol for mass-concentration Unit.
 public function MassConcentrationSymbol(Unit: Units.MassConcentrationUnit): string;
 ensures (Symbol: string): Symbol <> '';
 begin
-  return Symbols.MassConcentrationSymbol(Unit);
+  return case Unit of
+    when Units.MassConcentrationUnit.KilogramsPerCubicMeter: 'kg/m³';
+    when Units.MassConcentrationUnit.GramsPerLiter: 'g/L';
+    when Units.MassConcentrationUnit.MilligramsPerLiter: 'mg/L';
+  end case;
 end function;
 
 // Serialize length Value canonically in meters using round-trip decimal formatting.
@@ -718,78 +824,56 @@ begin
   return Ok(Format.Float64(Scaled, Style) + ' ' + MassConcentrationSymbol(Unit));
 end function;
 
+function Converted of T(Value: result of (T, Units.UnitError)): result of (T, UnitParseError);
+begin
+  return case Value of
+    when Ok(const Quantity: T): Ok(Quantity);
+    when Error(_): Error(UnitParseError.OutOfRange(0));
+  end case;
+end function;
+
+function ParseQuantity of (U, T)(
+  Text: string;
+  Expected: string;
+  Match: function(Symbol: string): option of U;
+  Convert: function(Value: float64; Unit: U): result of (T, Units.UnitError)
+): result of (T, UnitParseError);
+begin
+  const Parts: Symbols.SplitTokens := try Symbols.SplitAndCheckNumber(Text);
+  case Match(Parts.SymbolText) of
+    when None:
+      return Error(Symbols.ClassifyMismatch(Parts.UnitOffset, Parts.SymbolText, Expected));
+    when Some(const Unit: U):
+      case Real.Float64(Parts.Scanned) of
+        when Ok(const Value: float64):
+          return Converted(Convert(Value, Unit));
+        when Error(_):
+          return Error(UnitParseError.OutOfRange(0));
+      end case;
+  end case;
+end function;
+
 // Parse Text in `<number> <symbol>` form as a length quantity.
 public function ParseLength(Text: string): result of (Units.Length, UnitParseError);
 begin
-  const Parts: Symbols.SplitTokens := try Symbols.SplitAndCheckNumber(Text);
-  var Unit: Units.LengthUnit := Units.LengthUnit.Meter;
-  case Symbols.MatchLengthUnit(Parts.SymbolText) of
-    when Some(const Selected: Units.LengthUnit):
-      Unit := Selected;
-    when None:
-      return Error(Symbols.ClassifyMismatch(Parts.UnitOffset, Parts.SymbolText, 'length'));
-  end case;
-
-  const Value: float64 := try ParseFloatNumber(Parts.NumberText);
-  if Unit = Units.LengthUnit.Meter then
-    return Ok(Units.Length.FromMeters(Value));
-  end if;
-
-  case Units.Length.FromUnit(Value, Unit) of
-    when Ok(const Quantity: Units.Length):
-      return Ok(Quantity);
-    when Error(_):
-      return Error(UnitParseError.OutOfRange(0));
-  end case;
+  return ParseQuantity(Text, 'length', Symbols.MatchLengthUnit, Units.Length.FromUnit);
 end function;
 
 // Parse Text in `<number> <symbol>` form as a nonnegative mass quantity.
 public function ParseMass(Text: string): result of (Units.Mass, UnitParseError);
 begin
-  const Parts: Symbols.SplitTokens := try Symbols.SplitAndCheckNumber(Text);
-  var Unit: Units.MassUnit := Units.MassUnit.Kilogram;
-  case Symbols.MatchMassUnit(Parts.SymbolText) of
-    when Some(const Selected: Units.MassUnit):
-      Unit := Selected;
-    when None:
-      return Error(Symbols.ClassifyMismatch(Parts.UnitOffset, Parts.SymbolText, 'mass'));
-  end case;
-
-  const Value: float64 := try ParseFloatNumber(Parts.NumberText);
-  if Unit = Units.MassUnit.Kilogram then
-    case Units.Mass.TryFromKilograms(Value) of
-      when Ok(const Quantity: Units.Mass):
-        return Ok(Quantity);
-      when Error(_):
-        return Error(UnitParseError.OutOfRange(0));
-    end case;
-  end if;
-
-  case Units.Mass.FromUnit(Value, Unit) of
-    when Ok(const Quantity: Units.Mass):
-      return Ok(Quantity);
-    when Error(_):
-      return Error(UnitParseError.OutOfRange(0));
-  end case;
+  return ParseQuantity(Text, 'mass', Symbols.MatchMassUnit, Units.Mass.FromUnit);
 end function;
 
 // Parse Text in `<number> <symbol>` form as a duration quantity with exact nanosecond rounding.
 public function ParseDuration(Text: string): result of (Units.Duration, UnitParseError);
 begin
   const Parts: Symbols.SplitTokens := try Symbols.SplitAndCheckNumber(Text);
-  var Unit: Units.DurationUnit := Units.DurationUnit.Nanosecond;
   case Symbols.MatchDurationUnit(Parts.SymbolText) of
-    when Some(const Selected: Units.DurationUnit):
-      Unit := Selected;
+    when Some(const Unit: Units.DurationUnit):
+      return Converted(DurationText.Parse(Parts.Scanned, Unit));
     when None:
       return Error(Symbols.ClassifyMismatch(Parts.UnitOffset, Parts.SymbolText, 'duration'));
-  end case;
-
-  case DurationText.Parse(Parts.Scanned, Unit) of
-    when Ok(const Elapsed: Units.Duration):
-      return Ok(Elapsed);
-    when Error(_):
-      return Error(UnitParseError.OutOfRange(0));
   end case;
 end function;
 
@@ -798,58 +882,23 @@ public function ParseElectricCurrent(
   Text: string
 ): result of (Units.ElectricCurrent, UnitParseError);
 begin
-  const Parts: Symbols.SplitTokens := try Symbols.SplitAndCheckNumber(Text);
-  var Unit: Units.ElectricCurrentUnit := Units.ElectricCurrentUnit.Ampere;
-  case Symbols.MatchElectricCurrentUnit(Parts.SymbolText) of
-    when Some(const Selected: Units.ElectricCurrentUnit):
-      Unit := Selected;
-    when None:
-      return Error(
-        Symbols.ClassifyMismatch(Parts.UnitOffset, Parts.SymbolText, 'electric current')
-      );
-  end case;
-
-  const Value: float64 := try ParseFloatNumber(Parts.NumberText);
-  if Unit = Units.ElectricCurrentUnit.Ampere then
-    return Ok(Units.ElectricCurrent.FromAmperes(Value));
-  end if;
-
-  case Units.ElectricCurrent.FromUnit(Value, Unit) of
-    when Ok(const Quantity: Units.ElectricCurrent):
-      return Ok(Quantity);
-    when Error(_):
-      return Error(UnitParseError.OutOfRange(0));
-  end case;
+  return ParseQuantity(
+    Text,
+    'electric current',
+    Symbols.MatchElectricCurrentUnit,
+    Units.ElectricCurrent.FromUnit
+  );
 end function;
 
 // Parse Text in `<number> <symbol>` form as an absolute temperature quantity.
 public function ParseTemperature(Text: string): result of (Units.Temperature, UnitParseError);
 begin
-  const Parts: Symbols.SplitTokens := try Symbols.SplitAndCheckNumber(Text);
-  var Unit: Units.TemperatureUnit := Units.TemperatureUnit.Kelvin;
-  case Symbols.MatchTemperatureUnit(Parts.SymbolText) of
-    when Some(const Selected: Units.TemperatureUnit):
-      Unit := Selected;
-    when None:
-      return Error(Symbols.ClassifyMismatch(Parts.UnitOffset, Parts.SymbolText, 'temperature'));
-  end case;
-
-  const Value: float64 := try ParseFloatNumber(Parts.NumberText);
-  if Unit = Units.TemperatureUnit.Kelvin then
-    case Units.Temperature.TryFromKelvin(Value) of
-      when Ok(const Quantity: Units.Temperature):
-        return Ok(Quantity);
-      when Error(_):
-        return Error(UnitParseError.OutOfRange(0));
-    end case;
-  end if;
-
-  case Units.Temperature.FromUnit(Value, Unit) of
-    when Ok(const Quantity: Units.Temperature):
-      return Ok(Quantity);
-    when Error(_):
-      return Error(UnitParseError.OutOfRange(0));
-  end case;
+  return ParseQuantity(
+    Text,
+    'temperature',
+    Symbols.MatchTemperatureUnit,
+    Units.Temperature.FromUnit
+  );
 end function;
 
 // Parse Text in `<number> <symbol>` form as a signed temperature-difference quantity.
@@ -857,28 +906,12 @@ public function ParseTemperatureDifference(
   Text: string
 ): result of (Units.TemperatureDifference, UnitParseError);
 begin
-  const Parts: Symbols.SplitTokens := try Symbols.SplitAndCheckNumber(Text);
-  var Unit: Units.TemperatureUnit := Units.TemperatureUnit.Kelvin;
-  case Symbols.MatchTemperatureUnit(Parts.SymbolText) of
-    when Some(const Selected: Units.TemperatureUnit):
-      Unit := Selected;
-    when None:
-      return Error(
-        Symbols.ClassifyMismatch(Parts.UnitOffset, Parts.SymbolText, 'temperature difference')
-      );
-  end case;
-
-  const Value: float64 := try ParseFloatNumber(Parts.NumberText);
-  if Unit = Units.TemperatureUnit.Kelvin then
-    return Ok(Units.TemperatureDifference.FromKelvin(Value));
-  end if;
-
-  case Units.TemperatureDifference.FromUnit(Value, Unit) of
-    when Ok(const Quantity: Units.TemperatureDifference):
-      return Ok(Quantity);
-    when Error(_):
-      return Error(UnitParseError.OutOfRange(0));
-  end case;
+  return ParseQuantity(
+    Text,
+    'temperature difference',
+    Symbols.MatchTemperatureUnit,
+    Units.TemperatureDifference.FromUnit
+  );
 end function;
 
 // Parse Text in `<number> <symbol>` form as a nonnegative amount-of-substance quantity.
@@ -886,33 +919,12 @@ public function ParseAmountOfSubstance(
   Text: string
 ): result of (Units.AmountOfSubstance, UnitParseError);
 begin
-  const Parts: Symbols.SplitTokens := try Symbols.SplitAndCheckNumber(Text);
-  var Unit: Units.AmountOfSubstanceUnit := Units.AmountOfSubstanceUnit.Mole;
-  case Symbols.MatchAmountOfSubstanceUnit(Parts.SymbolText) of
-    when Some(const Selected: Units.AmountOfSubstanceUnit):
-      Unit := Selected;
-    when None:
-      return Error(
-        Symbols.ClassifyMismatch(Parts.UnitOffset, Parts.SymbolText, 'amount of substance')
-      );
-  end case;
-
-  const Value: float64 := try ParseFloatNumber(Parts.NumberText);
-  if Unit = Units.AmountOfSubstanceUnit.Mole then
-    case Units.AmountOfSubstance.TryFromMoles(Value) of
-      when Ok(const Quantity: Units.AmountOfSubstance):
-        return Ok(Quantity);
-      when Error(_):
-        return Error(UnitParseError.OutOfRange(0));
-    end case;
-  end if;
-
-  case Units.AmountOfSubstance.FromUnit(Value, Unit) of
-    when Ok(const Quantity: Units.AmountOfSubstance):
-      return Ok(Quantity);
-    when Error(_):
-      return Error(UnitParseError.OutOfRange(0));
-  end case;
+  return ParseQuantity(
+    Text,
+    'amount of substance',
+    Symbols.MatchAmountOfSubstanceUnit,
+    Units.AmountOfSubstance.FromUnit
+  );
 end function;
 
 // Parse Text in `<number> <symbol>` form as a nonnegative luminous-intensity quantity.
@@ -920,485 +932,135 @@ public function ParseLuminousIntensity(
   Text: string
 ): result of (Units.LuminousIntensity, UnitParseError);
 begin
-  const Parts: Symbols.SplitTokens := try Symbols.SplitAndCheckNumber(Text);
-  var Unit: Units.LuminousIntensityUnit := Units.LuminousIntensityUnit.Candela;
-  case Symbols.MatchLuminousIntensityUnit(Parts.SymbolText) of
-    when Some(const Selected: Units.LuminousIntensityUnit):
-      Unit := Selected;
-    when None:
-      return Error(
-        Symbols.ClassifyMismatch(Parts.UnitOffset, Parts.SymbolText, 'luminous intensity')
-      );
-  end case;
-
-  const Value: float64 := try ParseFloatNumber(Parts.NumberText);
-  if Unit = Units.LuminousIntensityUnit.Candela then
-    case Units.LuminousIntensity.TryFromCandelas(Value) of
-      when Ok(const Quantity: Units.LuminousIntensity):
-        return Ok(Quantity);
-      when Error(_):
-        return Error(UnitParseError.OutOfRange(0));
-    end case;
-  end if;
-
-  case Units.LuminousIntensity.FromUnit(Value, Unit) of
-    when Ok(const Quantity: Units.LuminousIntensity):
-      return Ok(Quantity);
-    when Error(_):
-      return Error(UnitParseError.OutOfRange(0));
-  end case;
+  return ParseQuantity(
+    Text,
+    'luminous intensity',
+    Symbols.MatchLuminousIntensityUnit,
+    Units.LuminousIntensity.FromUnit
+  );
 end function;
 
 // Parse Text in `<number> <symbol>` form as an area quantity.
 public function ParseArea(Text: string): result of (Units.Area, UnitParseError);
 begin
-  const Parts: Symbols.SplitTokens := try Symbols.SplitAndCheckNumber(Text);
-  var Unit: Units.AreaUnit := Units.AreaUnit.SquareMeter;
-  case Symbols.MatchAreaUnit(Parts.SymbolText) of
-    when Some(const Selected: Units.AreaUnit):
-      Unit := Selected;
-    when None:
-      return Error(Symbols.ClassifyMismatch(Parts.UnitOffset, Parts.SymbolText, 'area'));
-  end case;
-
-  const Value: float64 := try ParseFloatNumber(Parts.NumberText);
-  if Unit = Units.AreaUnit.SquareMeter then
-    return Ok(Units.Area.FromSquareMeters(Value));
-  end if;
-
-  case Units.Area.FromUnit(Value, Unit) of
-    when Ok(const Quantity: Units.Area):
-      return Ok(Quantity);
-    when Error(_):
-      return Error(UnitParseError.OutOfRange(0));
-  end case;
+  return ParseQuantity(Text, 'area', Symbols.MatchAreaUnit, Units.Area.FromUnit);
 end function;
 
 // Parse Text in `<number> <symbol>` form as a volume quantity.
 public function ParseVolume(Text: string): result of (Units.Volume, UnitParseError);
 begin
-  const Parts: Symbols.SplitTokens := try Symbols.SplitAndCheckNumber(Text);
-  var Unit: Units.VolumeUnit := Units.VolumeUnit.CubicMeter;
-  case Symbols.MatchVolumeUnit(Parts.SymbolText) of
-    when Some(const Selected: Units.VolumeUnit):
-      Unit := Selected;
-    when None:
-      return Error(Symbols.ClassifyMismatch(Parts.UnitOffset, Parts.SymbolText, 'volume'));
-  end case;
-
-  const Value: float64 := try ParseFloatNumber(Parts.NumberText);
-  if Unit = Units.VolumeUnit.CubicMeter then
-    return Ok(Units.Volume.FromCubicMeters(Value));
-  end if;
-
-  case Units.Volume.FromUnit(Value, Unit) of
-    when Ok(const Quantity: Units.Volume):
-      return Ok(Quantity);
-    when Error(_):
-      return Error(UnitParseError.OutOfRange(0));
-  end case;
+  return ParseQuantity(Text, 'volume', Symbols.MatchVolumeUnit, Units.Volume.FromUnit);
 end function;
 
 // Parse Text in `<number> <symbol>` form as a plane-angle quantity.
 public function ParseAngle(Text: string): result of (Units.Angle, UnitParseError);
 begin
-  const Parts: Symbols.SplitTokens := try Symbols.SplitAndCheckNumber(Text);
-  var Unit: Units.AngleUnit := Units.AngleUnit.Radian;
-  case Symbols.MatchAngleUnit(Parts.SymbolText) of
-    when Some(const Selected: Units.AngleUnit):
-      Unit := Selected;
-    when None:
-      return Error(Symbols.ClassifyMismatch(Parts.UnitOffset, Parts.SymbolText, 'angle'));
-  end case;
-
-  const Value: float64 := try ParseFloatNumber(Parts.NumberText);
-  if Unit = Units.AngleUnit.Radian then
-    return Ok(Units.Angle.FromRadians(Value));
-  end if;
-
-  case Units.Angle.FromUnit(Value, Unit) of
-    when Ok(const Quantity: Units.Angle):
-      return Ok(Quantity);
-    when Error(_):
-      return Error(UnitParseError.OutOfRange(0));
-  end case;
+  return ParseQuantity(Text, 'angle', Symbols.MatchAngleUnit, Units.Angle.FromUnit);
 end function;
 
 // Parse Text in `<number> <symbol>` form as a nonnegative cycle-count quantity.
 public function ParseCycles(Text: string): result of (Units.Cycles, UnitParseError);
 begin
-  const Parts: Symbols.SplitTokens := try Symbols.SplitAndCheckNumber(Text);
-  case Symbols.MatchCyclesUnit(Parts.SymbolText) of
-    when Some(_):
-      null;
-    when None:
-      return Error(Symbols.ClassifyMismatch(Parts.UnitOffset, Parts.SymbolText, 'cycles'));
-  end case;
-
-  const Value: float64 := try ParseFloatNumber(Parts.NumberText);
-  case Units.Cycles.TryFromCycles(Value) of
-    when Ok(const Quantity: Units.Cycles):
-      return Ok(Quantity);
-    when Error(_):
-      return Error(UnitParseError.OutOfRange(0));
-  end case;
+  return ParseQuantity(Text, 'cycles', Symbols.MatchCyclesUnit, Units.Cycles.FromUnit);
 end function;
 
 // Parse Text in `<number> <symbol>` form as a speed quantity.
 public function ParseSpeed(Text: string): result of (Units.Speed, UnitParseError);
 begin
-  const Parts: Symbols.SplitTokens := try Symbols.SplitAndCheckNumber(Text);
-  var Unit: Units.SpeedUnit := Units.SpeedUnit.MetersPerSecond;
-  case Symbols.MatchSpeedUnit(Parts.SymbolText) of
-    when Some(const Selected: Units.SpeedUnit):
-      Unit := Selected;
-    when None:
-      return Error(Symbols.ClassifyMismatch(Parts.UnitOffset, Parts.SymbolText, 'speed'));
-  end case;
-
-  const Value: float64 := try ParseFloatNumber(Parts.NumberText);
-  if Unit = Units.SpeedUnit.MetersPerSecond then
-    return Ok(Units.Speed.FromMetersPerSecond(Value));
-  end if;
-
-  case Units.Speed.FromUnit(Value, Unit) of
-    when Ok(const Quantity: Units.Speed):
-      return Ok(Quantity);
-    when Error(_):
-      return Error(UnitParseError.OutOfRange(0));
-  end case;
+  return ParseQuantity(Text, 'speed', Symbols.MatchSpeedUnit, Units.Speed.FromUnit);
 end function;
 
 // Parse Text in `<number> <symbol>` form as a linear-acceleration quantity.
 public function ParseAcceleration(Text: string): result of (Units.Acceleration, UnitParseError);
 begin
-  const Parts: Symbols.SplitTokens := try Symbols.SplitAndCheckNumber(Text);
-  case Symbols.MatchAccelerationUnit(Parts.SymbolText) of
-    when Some(_):
-      null;
-    when None:
-      return Error(Symbols.ClassifyMismatch(Parts.UnitOffset, Parts.SymbolText, 'acceleration'));
-  end case;
-
-  const Value: float64 := try ParseFloatNumber(Parts.NumberText);
-  return Ok(Units.Acceleration.FromMetersPerSecondSquared(Value));
+  return ParseQuantity(
+    Text,
+    'acceleration',
+    Symbols.MatchAccelerationUnit,
+    Units.Acceleration.FromUnit
+  );
 end function;
 
 // Parse Text in `<number> <symbol>` form as a nonnegative frequency quantity.
 public function ParseFrequency(Text: string): result of (Units.Frequency, UnitParseError);
 begin
-  const Parts: Symbols.SplitTokens := try Symbols.SplitAndCheckNumber(Text);
-  var Unit: Units.FrequencyUnit := Units.FrequencyUnit.Hertz;
-  case Symbols.MatchFrequencyUnit(Parts.SymbolText) of
-    when Some(const Selected: Units.FrequencyUnit):
-      Unit := Selected;
-    when None:
-      return Error(Symbols.ClassifyMismatch(Parts.UnitOffset, Parts.SymbolText, 'frequency'));
-  end case;
-
-  const Value: float64 := try ParseFloatNumber(Parts.NumberText);
-  if Unit = Units.FrequencyUnit.Hertz then
-    case Units.Frequency.TryFromHertz(Value) of
-      when Ok(const Quantity: Units.Frequency):
-        return Ok(Quantity);
-      when Error(_):
-        return Error(UnitParseError.OutOfRange(0));
-    end case;
-  end if;
-
-  case Units.Frequency.FromUnit(Value, Unit) of
-    when Ok(const Quantity: Units.Frequency):
-      return Ok(Quantity);
-    when Error(_):
-      return Error(UnitParseError.OutOfRange(0));
-  end case;
+  return ParseQuantity(Text, 'frequency', Symbols.MatchFrequencyUnit, Units.Frequency.FromUnit);
 end function;
 
 // Parse Text in `<number> <symbol>` form as a nonnegative mass-density quantity.
 public function ParseDensity(Text: string): result of (Units.Density, UnitParseError);
 begin
-  const Parts: Symbols.SplitTokens := try Symbols.SplitAndCheckNumber(Text);
-  var Unit: Units.DensityUnit := Units.DensityUnit.KilogramsPerCubicMeter;
-  case Symbols.MatchDensityUnit(Parts.SymbolText) of
-    when Some(const Selected: Units.DensityUnit):
-      Unit := Selected;
-    when None:
-      return Error(Symbols.ClassifyMismatch(Parts.UnitOffset, Parts.SymbolText, 'density'));
-  end case;
-
-  const Value: float64 := try ParseFloatNumber(Parts.NumberText);
-  if Unit = Units.DensityUnit.KilogramsPerCubicMeter then
-    case Units.Density.TryFromKilogramsPerCubicMeter(Value) of
-      when Ok(const Quantity: Units.Density):
-        return Ok(Quantity);
-      when Error(_):
-        return Error(UnitParseError.OutOfRange(0));
-    end case;
-  end if;
-
-  case Units.Density.FromUnit(Value, Unit) of
-    when Ok(const Quantity: Units.Density):
-      return Ok(Quantity);
-    when Error(_):
-      return Error(UnitParseError.OutOfRange(0));
-  end case;
+  return ParseQuantity(Text, 'density', Symbols.MatchDensityUnit, Units.Density.FromUnit);
 end function;
 
 // Parse Text in `<number> <symbol>` form as a force quantity.
 public function ParseForce(Text: string): result of (Units.Force, UnitParseError);
 begin
-  const Parts: Symbols.SplitTokens := try Symbols.SplitAndCheckNumber(Text);
-  var Unit: Units.ForceUnit := Units.ForceUnit.Newton;
-  case Symbols.MatchForceUnit(Parts.SymbolText) of
-    when Some(const Selected: Units.ForceUnit):
-      Unit := Selected;
-    when None:
-      return Error(Symbols.ClassifyMismatch(Parts.UnitOffset, Parts.SymbolText, 'force'));
-  end case;
-
-  const Value: float64 := try ParseFloatNumber(Parts.NumberText);
-  if Unit = Units.ForceUnit.Newton then
-    return Ok(Units.Force.FromNewtons(Value));
-  end if;
-
-  case Units.Force.FromUnit(Value, Unit) of
-    when Ok(const Quantity: Units.Force):
-      return Ok(Quantity);
-    when Error(_):
-      return Error(UnitParseError.OutOfRange(0));
-  end case;
+  return ParseQuantity(Text, 'force', Symbols.MatchForceUnit, Units.Force.FromUnit);
 end function;
 
 // Parse Text in `<number> <symbol>` form as a pressure quantity.
 public function ParsePressure(Text: string): result of (Units.Pressure, UnitParseError);
 begin
-  const Parts: Symbols.SplitTokens := try Symbols.SplitAndCheckNumber(Text);
-  var Unit: Units.PressureUnit := Units.PressureUnit.Pascal;
-  case Symbols.MatchPressureUnit(Parts.SymbolText) of
-    when Some(const Selected: Units.PressureUnit):
-      Unit := Selected;
-    when None:
-      return Error(Symbols.ClassifyMismatch(Parts.UnitOffset, Parts.SymbolText, 'pressure'));
-  end case;
-
-  const Value: float64 := try ParseFloatNumber(Parts.NumberText);
-  if Unit = Units.PressureUnit.Pascal then
-    return Ok(Units.Pressure.FromPascals(Value));
-  end if;
-
-  case Units.Pressure.FromUnit(Value, Unit) of
-    when Ok(const Quantity: Units.Pressure):
-      return Ok(Quantity);
-    when Error(_):
-      return Error(UnitParseError.OutOfRange(0));
-  end case;
+  return ParseQuantity(Text, 'pressure', Symbols.MatchPressureUnit, Units.Pressure.FromUnit);
 end function;
 
 // Parse Text in `<number> <symbol>` form as an energy quantity.
 public function ParseEnergy(Text: string): result of (Units.Energy, UnitParseError);
 begin
-  const Parts: Symbols.SplitTokens := try Symbols.SplitAndCheckNumber(Text);
-  var Unit: Units.EnergyUnit := Units.EnergyUnit.Joule;
-  case Symbols.MatchEnergyUnit(Parts.SymbolText) of
-    when Some(const Selected: Units.EnergyUnit):
-      Unit := Selected;
-    when None:
-      return Error(Symbols.ClassifyMismatch(Parts.UnitOffset, Parts.SymbolText, 'energy'));
-  end case;
-
-  const Value: float64 := try ParseFloatNumber(Parts.NumberText);
-  if Unit = Units.EnergyUnit.Joule then
-    return Ok(Units.Energy.FromJoules(Value));
-  end if;
-
-  case Units.Energy.FromUnit(Value, Unit) of
-    when Ok(const Quantity: Units.Energy):
-      return Ok(Quantity);
-    when Error(_):
-      return Error(UnitParseError.OutOfRange(0));
-  end case;
+  return ParseQuantity(Text, 'energy', Symbols.MatchEnergyUnit, Units.Energy.FromUnit);
 end function;
 
 // Parse Text in `<number> <symbol>` form as a torque quantity.
 public function ParseTorque(Text: string): result of (Units.Torque, UnitParseError);
 begin
-  const Parts: Symbols.SplitTokens := try Symbols.SplitAndCheckNumber(Text);
-  case Symbols.MatchTorqueUnit(Parts.SymbolText) of
-    when Some(_):
-      null;
-    when None:
-      return Error(Symbols.ClassifyMismatch(Parts.UnitOffset, Parts.SymbolText, 'torque'));
-  end case;
-
-  const Value: float64 := try ParseFloatNumber(Parts.NumberText);
-  return Ok(Units.Torque.FromNewtonMeters(Value));
+  return ParseQuantity(Text, 'torque', Symbols.MatchTorqueUnit, Units.Torque.FromUnit);
 end function;
 
 // Parse Text in `<number> <symbol>` form as a power quantity.
 public function ParsePower(Text: string): result of (Units.Power, UnitParseError);
 begin
-  const Parts: Symbols.SplitTokens := try Symbols.SplitAndCheckNumber(Text);
-  var Unit: Units.PowerUnit := Units.PowerUnit.Watt;
-  case Symbols.MatchPowerUnit(Parts.SymbolText) of
-    when Some(const Selected: Units.PowerUnit):
-      Unit := Selected;
-    when None:
-      return Error(Symbols.ClassifyMismatch(Parts.UnitOffset, Parts.SymbolText, 'power'));
-  end case;
-
-  const Value: float64 := try ParseFloatNumber(Parts.NumberText);
-  if Unit = Units.PowerUnit.Watt then
-    return Ok(Units.Power.FromWatts(Value));
-  end if;
-
-  case Units.Power.FromUnit(Value, Unit) of
-    when Ok(const Quantity: Units.Power):
-      return Ok(Quantity);
-    when Error(_):
-      return Error(UnitParseError.OutOfRange(0));
-  end case;
+  return ParseQuantity(Text, 'power', Symbols.MatchPowerUnit, Units.Power.FromUnit);
 end function;
 
 // Parse Text in `<number> <symbol>` form as an electric-charge quantity.
 public function ParseElectricCharge(Text: string): result of (Units.ElectricCharge, UnitParseError);
 begin
-  const Parts: Symbols.SplitTokens := try Symbols.SplitAndCheckNumber(Text);
-  var Unit: Units.ElectricChargeUnit := Units.ElectricChargeUnit.Coulomb;
-  case Symbols.MatchElectricChargeUnit(Parts.SymbolText) of
-    when Some(const Selected: Units.ElectricChargeUnit):
-      Unit := Selected;
-    when None:
-      return Error(
-        Symbols.ClassifyMismatch(Parts.UnitOffset, Parts.SymbolText, 'electric charge')
-      );
-  end case;
-
-  const Value: float64 := try ParseFloatNumber(Parts.NumberText);
-  if Unit = Units.ElectricChargeUnit.Coulomb then
-    return Ok(Units.ElectricCharge.FromCoulombs(Value));
-  end if;
-
-  case Units.ElectricCharge.FromUnit(Value, Unit) of
-    when Ok(const Quantity: Units.ElectricCharge):
-      return Ok(Quantity);
-    when Error(_):
-      return Error(UnitParseError.OutOfRange(0));
-  end case;
+  return ParseQuantity(
+    Text,
+    'electric charge',
+    Symbols.MatchElectricChargeUnit,
+    Units.ElectricCharge.FromUnit
+  );
 end function;
 
 // Parse Text in `<number> <symbol>` form as a voltage quantity.
 public function ParseVoltage(Text: string): result of (Units.Voltage, UnitParseError);
 begin
-  const Parts: Symbols.SplitTokens := try Symbols.SplitAndCheckNumber(Text);
-  var Unit: Units.VoltageUnit := Units.VoltageUnit.Volt;
-  case Symbols.MatchVoltageUnit(Parts.SymbolText) of
-    when Some(const Selected: Units.VoltageUnit):
-      Unit := Selected;
-    when None:
-      return Error(Symbols.ClassifyMismatch(Parts.UnitOffset, Parts.SymbolText, 'voltage'));
-  end case;
-
-  const Value: float64 := try ParseFloatNumber(Parts.NumberText);
-  if Unit = Units.VoltageUnit.Volt then
-    return Ok(Units.Voltage.FromVolts(Value));
-  end if;
-
-  case Units.Voltage.FromUnit(Value, Unit) of
-    when Ok(const Quantity: Units.Voltage):
-      return Ok(Quantity);
-    when Error(_):
-      return Error(UnitParseError.OutOfRange(0));
-  end case;
+  return ParseQuantity(Text, 'voltage', Symbols.MatchVoltageUnit, Units.Voltage.FromUnit);
 end function;
 
 // Parse Text in `<number> <symbol>` form as a nonnegative resistance quantity.
 public function ParseResistance(Text: string): result of (Units.Resistance, UnitParseError);
 begin
-  const Parts: Symbols.SplitTokens := try Symbols.SplitAndCheckNumber(Text);
-  var Unit: Units.ResistanceUnit := Units.ResistanceUnit.Ohm;
-  case Symbols.MatchResistanceUnit(Parts.SymbolText) of
-    when Some(const Selected: Units.ResistanceUnit):
-      Unit := Selected;
-    when None:
-      return Error(Symbols.ClassifyMismatch(Parts.UnitOffset, Parts.SymbolText, 'resistance'));
-  end case;
-
-  const Value: float64 := try ParseFloatNumber(Parts.NumberText);
-  if Unit = Units.ResistanceUnit.Ohm then
-    case Units.Resistance.TryFromOhms(Value) of
-      when Ok(const Quantity: Units.Resistance):
-        return Ok(Quantity);
-      when Error(_):
-        return Error(UnitParseError.OutOfRange(0));
-    end case;
-  end if;
-
-  case Units.Resistance.FromUnit(Value, Unit) of
-    when Ok(const Quantity: Units.Resistance):
-      return Ok(Quantity);
-    when Error(_):
-      return Error(UnitParseError.OutOfRange(0));
-  end case;
+  return ParseQuantity(Text, 'resistance', Symbols.MatchResistanceUnit, Units.Resistance.FromUnit);
 end function;
 
 // Parse Text in `<number> <symbol>` form as a nonnegative capacitance quantity.
 public function ParseCapacitance(Text: string): result of (Units.Capacitance, UnitParseError);
 begin
-  const Parts: Symbols.SplitTokens := try Symbols.SplitAndCheckNumber(Text);
-  var Unit: Units.CapacitanceUnit := Units.CapacitanceUnit.Farad;
-  case Symbols.MatchCapacitanceUnit(Parts.SymbolText) of
-    when Some(const Selected: Units.CapacitanceUnit):
-      Unit := Selected;
-    when None:
-      return Error(Symbols.ClassifyMismatch(Parts.UnitOffset, Parts.SymbolText, 'capacitance'));
-  end case;
-
-  const Value: float64 := try ParseFloatNumber(Parts.NumberText);
-  if Unit = Units.CapacitanceUnit.Farad then
-    case Units.Capacitance.TryFromFarads(Value) of
-      when Ok(const Quantity: Units.Capacitance):
-        return Ok(Quantity);
-      when Error(_):
-        return Error(UnitParseError.OutOfRange(0));
-    end case;
-  end if;
-
-  case Units.Capacitance.FromUnit(Value, Unit) of
-    when Ok(const Quantity: Units.Capacitance):
-      return Ok(Quantity);
-    when Error(_):
-      return Error(UnitParseError.OutOfRange(0));
-  end case;
+  return ParseQuantity(
+    Text,
+    'capacitance',
+    Symbols.MatchCapacitanceUnit,
+    Units.Capacitance.FromUnit
+  );
 end function;
 
 // Parse Text in `<number> <symbol>` form as a nonnegative molar-mass quantity.
 public function ParseMolarMass(Text: string): result of (Units.MolarMass, UnitParseError);
 begin
-  const Parts: Symbols.SplitTokens := try Symbols.SplitAndCheckNumber(Text);
-  var Unit: Units.MolarMassUnit := Units.MolarMassUnit.KilogramsPerMole;
-  case Symbols.MatchMolarMassUnit(Parts.SymbolText) of
-    when Some(const Selected: Units.MolarMassUnit):
-      Unit := Selected;
-    when None:
-      return Error(Symbols.ClassifyMismatch(Parts.UnitOffset, Parts.SymbolText, 'molar mass'));
-  end case;
-
-  const Value: float64 := try ParseFloatNumber(Parts.NumberText);
-  if Unit = Units.MolarMassUnit.KilogramsPerMole then
-    case Units.MolarMass.TryFromKilogramsPerMole(Value) of
-      when Ok(const Quantity: Units.MolarMass):
-        return Ok(Quantity);
-      when Error(_):
-        return Error(UnitParseError.OutOfRange(0));
-    end case;
-  end if;
-
-  case Units.MolarMass.FromUnit(Value, Unit) of
-    when Ok(const Quantity: Units.MolarMass):
-      return Ok(Quantity);
-    when Error(_):
-      return Error(UnitParseError.OutOfRange(0));
-  end case;
+  return ParseQuantity(Text, 'molar mass', Symbols.MatchMolarMassUnit, Units.MolarMass.FromUnit);
 end function;
 
 // Parse Text in `<number> <symbol>` form as a nonnegative amount-concentration quantity.
@@ -1406,33 +1068,12 @@ public function ParseAmountConcentration(
   Text: string
 ): result of (Units.AmountConcentration, UnitParseError);
 begin
-  const Parts: Symbols.SplitTokens := try Symbols.SplitAndCheckNumber(Text);
-  var Unit: Units.AmountConcentrationUnit := Units.AmountConcentrationUnit.MolesPerCubicMeter;
-  case Symbols.MatchAmountConcentrationUnit(Parts.SymbolText) of
-    when Some(const Selected: Units.AmountConcentrationUnit):
-      Unit := Selected;
-    when None:
-      return Error(
-        Symbols.ClassifyMismatch(Parts.UnitOffset, Parts.SymbolText, 'amount concentration')
-      );
-  end case;
-
-  const Value: float64 := try ParseFloatNumber(Parts.NumberText);
-  if Unit = Units.AmountConcentrationUnit.MolesPerCubicMeter then
-    case Units.AmountConcentration.TryFromMolesPerCubicMeter(Value) of
-      when Ok(const Quantity: Units.AmountConcentration):
-        return Ok(Quantity);
-      when Error(_):
-        return Error(UnitParseError.OutOfRange(0));
-    end case;
-  end if;
-
-  case Units.AmountConcentration.FromUnit(Value, Unit) of
-    when Ok(const Quantity: Units.AmountConcentration):
-      return Ok(Quantity);
-    when Error(_):
-      return Error(UnitParseError.OutOfRange(0));
-  end case;
+  return ParseQuantity(
+    Text,
+    'amount concentration',
+    Symbols.MatchAmountConcentrationUnit,
+    Units.AmountConcentration.FromUnit
+  );
 end function;
 
 // Parse Text in `<number> <symbol>` form as a nonnegative mass-concentration quantity.
@@ -1440,33 +1081,12 @@ public function ParseMassConcentration(
   Text: string
 ): result of (Units.MassConcentration, UnitParseError);
 begin
-  const Parts: Symbols.SplitTokens := try Symbols.SplitAndCheckNumber(Text);
-  var Unit: Units.MassConcentrationUnit := Units.MassConcentrationUnit.KilogramsPerCubicMeter;
-  case Symbols.MatchMassConcentrationUnit(Parts.SymbolText) of
-    when Some(const Selected: Units.MassConcentrationUnit):
-      Unit := Selected;
-    when None:
-      return Error(
-        Symbols.ClassifyMismatch(Parts.UnitOffset, Parts.SymbolText, 'mass concentration')
-      );
-  end case;
-
-  const Value: float64 := try ParseFloatNumber(Parts.NumberText);
-  if Unit = Units.MassConcentrationUnit.KilogramsPerCubicMeter then
-    case Units.MassConcentration.TryFromKilogramsPerCubicMeter(Value) of
-      when Ok(const Quantity: Units.MassConcentration):
-        return Ok(Quantity);
-      when Error(_):
-        return Error(UnitParseError.OutOfRange(0));
-    end case;
-  end if;
-
-  case Units.MassConcentration.FromUnit(Value, Unit) of
-    when Ok(const Quantity: Units.MassConcentration):
-      return Ok(Quantity);
-    when Error(_):
-      return Error(UnitParseError.OutOfRange(0));
-  end case;
+  return ParseQuantity(
+    Text,
+    'mass concentration',
+    Symbols.MatchMassConcentrationUnit,
+    Units.MassConcentration.FromUnit
+  );
 end function;
 
 end unit;

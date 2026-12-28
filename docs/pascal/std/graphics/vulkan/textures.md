@@ -56,10 +56,15 @@ They survive a change of window size. A [swapchain replacement](swapchain.md) ha
 At scope exit, wait for the device unless it is lost. Release the buffer, pipelines, descriptor pool, layouts, samplers and texture table
 before closing the presentation scope. If setup fails, release only the handles that setup created.
 
+For UI and particle images, the renderer copies the mapped bytes directly into the returned array.
+It releases the mapping on success and after an invalidation error.
+
 ## UI texture table
 
 The [UI texture table](../vulkan.md#present-a-ui-draw-list) allocates a linear clamp-to-edge sampler, a 256-slot descriptor pool and a 1x1 black fallback image in slot 0.
 It uploads `R8_UNORM` glyph atlases and `R8G8B8A8_UNORM` user images, including partial sub-rectangle updates with a caller source stride.
+Sprites and the UI share the sampler, descriptor and upload code. Each renderer owns its descriptor pool and pipeline layout.
+For a partial update, start with the shader read-only layout to preserve pixels outside the rectangle.
 Destroyed textures stay alive while GPU work is in flight or while `SetHoldDeferred` retains a deferred draw list for retry.
 
 ## Source
@@ -71,5 +76,6 @@ Destroyed textures stay alive while GPU work is in flight or while `SetHoldDefer
 - [Map, flush and invalidate](../../../../../src/fpas/std/graphics/vulkan/mapping.fpas)
 - [Image properties and views](../../../../../src/fpas/std/graphics/vulkan/images.fpas)
 - [Staging and layout transitions](../../../../../src/fpas/std/graphics/vulkan/transfers.fpas)
-- [Samplers, descriptors and pipeline layout](../../../../../src/fpas/std/graphics/vulkan/descriptors.fpas)
+- [Shared sampler and descriptor setup](../../../../../src/fpas/std/graphics/vulkan/samplers.fpas)
+- [Sprite descriptors and renderer cleanup](../../../../../src/fpas/std/graphics/vulkan/descriptors.fpas)
 - [Upload, validation and retirement](../../../../../src/fpas/std/graphics/vulkan/textures.fpas)

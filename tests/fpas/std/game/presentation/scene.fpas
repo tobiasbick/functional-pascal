@@ -157,6 +157,27 @@ begin
 end procedure;
 
 @Test.Fact
+procedure AllowsLargeBatchesWithinTheSelectedBudget();
+begin
+  const Dot: S.Sprite := Tile(1, 0, 0) with
+    Destination := G.Rect(Width := 1, Height := 1);
+    RepeatX := true;
+    RepeatY := true;
+  end with;
+  const Scene: S.Scene := Build([Dot]);
+  const Count: int64 := 200 * 120;
+  const Batch: S.Batch := S.Prepare(Scene, View(), Count).Unwrap();
+  Assert.Equal(Count, Batch.Items.Length());
+  Assert.Equal(
+    G.Rect(X := 199, Y := 119, Width := 1, Height := 1),
+    Batch.Items[Count - 1].Destination
+  );
+  Assert.IsTrue(S.Prepare(Scene, View(), Count - 1) is Error(S.SceneError.CommandLimit(_)));
+  Assert.Equal(1, S.Prepare(Build([Tile(1, 0, 0)]), View(), $ffffffff).Unwrap().Items.Length());
+  Assert.IsTrue(S.Prepare(Scene, View(), $100000000) is Error(S.SceneError.InvalidView));
+end procedure;
+
+@Test.Fact
 procedure RejectsBadScenesAndCountsVisibleCopiesBeforeAllocating();
 begin
   const Item: S.Sprite := Tile(7, 0, 0);

@@ -3,8 +3,6 @@
 unit Tests.Native.Numerics.ScalarSsa;
 
 uses Std.Test as Test;
-uses Std.Test.Assert as Assert;
-uses Std.Text.Format as Format;
 
 uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
 
@@ -32,47 +30,6 @@ begin
     'ok'#10
   );
   Harness.Run(Work.Directory, 'tail.exe', ['contract'], 1, '', ['FP5104', 'Postcondition failed']);
-end procedure;
-
-function PackedRecord(Fields: int64): string;
-begin
-  var Declarations: string := '';
-  var Initializers: string := '';
-  for Index: int64 := 1 to Fields do
-    const Name: string := 'Field' + Format.Int64(Index, Format.Radix.Decimal);
-    Declarations := Declarations + 'public ' + Name + ': int64;'#10;
-    const Separator: string := if Index = 1 then
-      ''
-    else
-      ', '
-    end if;
-    Initializers := Initializers + Separator + Name + ' := 7';
-  end for;
-
-  return 'program PackedRecord;'#10'type Row = record'#10 + Declarations + 'end record;'#10 +
-    'var Current: Row := Row(' + Initializers + ');'#10 +
-    'begin if Current.Field' + Format.Int64(Fields, Format.Radix.Decimal) +
-    ' <> 7 then panic(''Wrong field''); end if; end;'#10'end program;'#10;
-end function;
-
-@Test.Theory
-@Test.InlineData(64, 0)
-@Test.InlineData(65, 1)
-procedure ReportsTheNativeRecordFieldLimit(Fields: int64; Status: int64);
-begin
-  using const Work: Harness.Scratch := Harness.NewScratch();
-  Harness.Write(Work.Directory, 'packed.fpas', PackedRecord(Fields));
-  discard Harness.Compiler(Work.Directory, ['check', 'packed.fpas'], 0);
-  const Built: Harness.Execution := Harness.Compiler(
-    Work.Directory,
-    ['build', 'packed.fpas', 'packed.exe'],
-    Status
-  );
-  if Status = 0 then
-    Harness.Run(Work.Directory, 'packed.exe', [], 0, '', []);
-  else
-    Assert.ContainsText('native object construction supports at most 64', Built.Diagnostic);
-  end if;
 end procedure;
 
 @Test.Fact

@@ -294,7 +294,7 @@ begin
       cast 0.0 as float32
     end if;
     Instances.Write(
-      Output, Next, Context.Settings.MaxCommands, Item, View.Camera, Bounds, Box,
+      Output, Next, Items.Length(), Item, View.Camera, Bounds, Box,
       TargetArea,
       Fractional,
       WindNdc,
@@ -427,7 +427,7 @@ begin
     Indexed := Indexed
   );
 
-  const First: boolean := try Instances.Prepare(Context);
+  const First: boolean := try Instances.Prepare(Context, Items.Length());
   var Offset: uint64 := cast Instances.Prefix as uint64;
   Vertices(Commands.Buffer, 0, 1, Context.Data.Stream.Object, var Offset);
   if Context.Settings.BatchSize > 1 then

@@ -28,6 +28,18 @@ begin
           Sum := Sum + I;
         end if;
       end for;
+    when 'string-delimiter':
+      // Exercise absent and late ASCII separators through the public string API.
+      const Input: string := Text + ':';
+      for I: int64 := 1 to Rounds * 128 do
+        if (Strings.IndexOf(Text, ':') <> None) or (Strings.IndexOf(Input, ':') <>
+          Some(Text.Length()))
+        then
+          panic('Incorrect separator offset');
+        end if;
+
+        Sum := Sum + I;
+      end for;
     when 'string-search', 'string-index':
       const Needle: string := Strings.Slice(Text, 0, 256) + 'b';
       const Input: string := Text + 'b';

@@ -63,31 +63,6 @@ begin
   end case;
 end function;
 
-function ExceedsPackedFields(
-  State: Mem.Address;
-  Graph: Machine.Routine;
-  Step: Machine.Instruction
-): boolean;
-begin
-  const Owned: boolean := Step.Kind = Op.MakeOwnedObject;
-  const Count: uint64 := if Owned then
-    Step.Bits shr cast 32 as uint64
-  else
-    cast Step.Inputs.Length() as uint64
-  end if;
-  if Count <= Managed.PackedFields then
-    return false;
-  end if;
-
-  const Kind: uint64 := if Owned then
-    Step.Aux0
-  else
-    Step.Kind
-  end if;
-  return (Kind in [Op.MakeVariant, Op.MakeClosure]) or ((Kind = Op.MakeAggregate)
-    and (Types.Kind(Code.Program(), Graph.RegisterTypes[Step.Destination]) = Types.KindRecord));
-end function;
-
 // Encode a selected machine routine using its allocated virtual register locations.
 public function Routine(Plan: Frame.Layout; Graph: Machine.Routine): string;
 requires (Plan.State <> Mem.NullAddress) and (Graph.Blocks.Length() > 0);
@@ -301,9 +276,7 @@ begin
 
       if not Dispatch(F, Graph, Step, B, I) then
         PcTable.Abort(State);
-        if ExceedsPackedFields(State, Graph, Step) then
-          return 'native object construction supports at most 64 record or variant fields or closure captures';
-        elsif Step.Kind = Op.RuntimeService then
+        if Step.Kind = Op.RuntimeService then
           return 'runtime services require the bundled runtime image';
         elsif Step.Kind = Op.RuntimeImage then
           return 'runtime image addresses require the bundled runtime image';

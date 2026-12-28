@@ -29,8 +29,8 @@ Keep all renderer calls on the owner thread within `Run`.
 | `VSync` | `true` | Use FIFO. Set `false` to require immediate presentation. |
 | `MaxTextures` | 64 | 1 to 128 live IDs |
 | `MaxBytes` | 67108864 | 4 to 268435456 bytes of RGBA payload |
-| `MaxCommands` | 4096 | 1 to 16384 quads per frame, including clipped quads |
-| `BatchSize` | 16384 | 1 to 16384 visible sprites per draw. Use 1 for the reference path. |
+| `MaxCommands` | 4096 | Positive `uint32` count of quads per frame, including clipped quads |
+| `BatchSize` | 16384 | Positive `uint32` count of visible sprites per draw. Use 1 for the reference path. |
 
 `Options.IsValid()` checks the limits. The byte limit excludes row padding, staging memory and driver allocation overhead.
 Device limits can be lower.
@@ -74,6 +74,11 @@ Pass the confirmed `Revision` to `G.Frame`. Set `Camera` and supply `Quads` in d
 The optional `Clear` color covers the entire drawable, including margins. It defaults to opaque black.
 Supply straight linear `float32` components from 0 to 1.
 
+To draw a textured mesh beneath the sprites, pass `Triangles` in drawing order.
+Give each triangle a live color texture and three vertices with position, normalized texture coordinates and tint.
+The [mesh buffer](graphics/vulkan/batches.md#triangle-lists) grows with demand independently of the sprite budget.
+The frame's vertex count must fit in `uint32`. Each triangle uses three vertices.
+
 Each `Quad` describes one sprite. Supply the following values.
 
 | Field | Meaning |
@@ -113,10 +118,10 @@ Only `Presented` supplies a view. A submitted frame can consume uploads even whe
 | Report field | Measurement |
 | --- | --- |
 | `Sprites` | Visible instances in this submission |
-| `DrawCalls` | Actual GPU drawing commands after clipping and batching |
+| `DrawCalls` | Mesh and sprite drawing commands after clipping and batching |
 | `UploadedBytes` | New RGBA payload since the previous submission. A skipped attempt reports zero. |
-| `GeometryBytes` | 80 bytes per visible instance. This excludes the fixed indices. |
-| `BufferBytes` | Current device allocation for the shared geometry buffer, including driver padding |
+| `GeometryBytes` | 96 bytes per triangle and 80 bytes per visible sprite. This excludes the fixed indices. |
+| `BufferBytes` | Device allocations for the mesh and sprite buffers, including driver padding |
 | `WaitNanoseconds` | Elapsed time in acquisition, fence waits and queue presentation during this attempt. Includes time on deferred attempts. |
 
 See the [sprite benchmark](graphics/benchmark.md) for measurement boundaries.

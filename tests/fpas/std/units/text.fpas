@@ -302,6 +302,29 @@ begin
 end procedure;
 
 @Test.Fact
+procedure ChecksSymbolBeforeRoundingAndPreservesDecimalTies();
+begin
+  ExpectIncompatible(
+    6,
+    'kg',
+    'length',
+    'mass',
+    UnwrapParseError(UnitsText.ParseLength('1e500 kg'))
+  );
+  ExpectUnknownUnit(6, 'µΩ', UnwrapParseError(UnitsText.ParseResistance('1e500 µΩ')));
+  ExpectMalformed(3, UnwrapParseError(UnitsText.ParseLength('1e+ kg')));
+  ExpectOutOfRange(0, UnwrapParseError(UnitsText.ParseLength('1e500 m')));
+  Assert.Equal(
+    9007199254740992.0,
+    UnitsText.ParseLength('9007199254740993 m').Unwrap().ToMeters()
+  );
+  Assert.Equal(
+    9007199254740993,
+    Units.DurationToNanoseconds(UnitsText.ParseDuration('9007199254740993 ns').Unwrap())
+  );
+end procedure;
+
+@Test.Fact
 procedure ParseErrorVariantsAndByteOffsets();
 begin
   ExpectMalformed(0, UnwrapParseError(UnitsText.ParseLength('')));

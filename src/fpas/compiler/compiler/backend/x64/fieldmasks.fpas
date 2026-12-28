@@ -1,0 +1,53 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler/native-layout.md#object-kinds)
+
+unit Compiler.Backend.X64.FieldMasks;
+
+uses Compiler.Backend.Code as Code;
+uses Compiler.Backend.Code.Buffer as Buffer;
+uses Compiler.Backend.X64.Encoding as Encoding;
+uses Runtime.Memory as Mem;
+
+// Fields that fit in the immediate reference or ownership mask.
+public const InlineBits: uint64 := 64;
+
+// Add Field to Mask for Count fields in State. Return bits or the offset of the bitmap.
+// Keep the offset across appends because the output buffer can move.
+public function Mark(State: Mem.Address; Mask: uint64; Count: uint64; Field: uint64): uint64;
+requires Field < Count;
+begin
+  if Count <= InlineBits then
+    return Mask or (cast 1 as uint64 shl Field);
+  end if;
+
+  const Output: Mem.Address := Code.Output(State);
+  var Start: uint64 := Mask;
+  if Start = 0 then
+    // Jump over the immutable bitmap. The first marked field reserves all its bytes.
+    const Bytes: uint64 := (Count - 1) div 8 + 1;
+    Code.Emit(State, $e9);
+    Code.Emit32(State, Bytes);
+    Start := Buffer.Reserve(Output, Bytes);
+  end if;
+
+  if not Buffer.Failed(Output) then
+    const At: uint64 := Start + Field div 8;
+    const Bit: uint8 := cast (cast 1 as uint64 shl (Field mod 8)) as uint8;
+    Mem.StoreU8(Buffer.Data(Output), At, Mem.LoadU8(Buffer.Data(Output), At) or Bit);
+  end if;
+
+  return Start;
+end function;
+
+// Load Mask for Count fields into Register. Zero represents an empty mask at any width.
+public procedure Load(State: Mem.Address; Register: uint64; Mask: uint64; Count: uint64);
+requires Register < 16;
+begin
+  if (Count > InlineBits) and (Mask <> 0) then
+    Encoding.Address(State, Register, Code.TargetData, Mask);
+  else
+    Encoding.Immediate(State, Register, Mask);
+  end if;
+end procedure;
+
+end unit;
+

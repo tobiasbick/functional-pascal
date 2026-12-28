@@ -25,7 +25,7 @@ The conformance tests live in topic folders beside the shared
 | Source | Coverage |
 | --- | --- |
 | [Wire encoding](../../../../tests/fpas/compiler/unit/byteblocks.fpas) | Byte order, snapshots, integer widths, string references, diagnostic records, and truncated fields |
-| [Cache policy](../../../../tests/fpas/compiler/unit/cachepolicy.fpas) | Artifact classification, policy limits, dead receipt removal, and low-water eviction |
+| [Cache policy](../../../../tests/fpas/compiler/unit/cachepolicy.fpas) | Artifact names, preservation of unrelated files and directories during cache cleanup, policy limits, dead receipts and eviction |
 | [Edit plans](../../../../tests/fpas/compiler/unit/editplan.fpas) | Ordering, UTF-8 byte ranges, overlap checks, and expected-text validation |
 | [Exclusive updates](../../../../tests/fpas/compiler/unit/ssaexclusive.fpas) | Exclusive-load states, aliasing guards, nested updates, append folding, and exposed returns |
 | [Numerics](../../../../tests/fpas/compiler/unit/numerics.fpas) | IEEE-754 binary floats, integer bounds and flags, and decimal rounding |

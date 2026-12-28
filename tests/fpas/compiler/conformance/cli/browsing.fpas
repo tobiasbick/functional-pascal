@@ -84,6 +84,18 @@ begin
 end procedure;
 
 @Test.Fact
+procedure ReadsThroughTheLargestLineNumberAndRejectsOverflow();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(Work.Directory, 'notes.md', 'first'#10'last'#10);
+  const Args: array of string := ['read', 'notes.md', '--lines'];
+  Assert.Equal('2 | last'#10, Run(Work.Directory, Args + ['2:9223372036854775807'], 0));
+  for Last: string in ['9223372036854775808', '-0', '02', '+2', '2.0', '2e1', ''] do
+    discard Run(Work.Directory, Args + ['2:' + Last, '--json'], 2);
+  end for;
+end procedure;
+
+@Test.Fact
 procedure FilesApplyGlobsTestsAndIgnoreRules();
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();

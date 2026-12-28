@@ -1,0 +1,60 @@
+// [Documentation](../../docs/pascal/program-structure/cli/benchmarks.md)
+
+program BenchWire;
+
+uses Std.Console as Console;
+uses Std.Process as Process;
+
+uses Compiler.Source.Wire as Wire;
+uses Compiler.Source.Wire.Stream as Stream;
+
+// Model repeated syntax nodes with a small tag, two offsets, a flag and an interned name.
+function Encode(Rows: int64): array of uint8;
+begin
+  var Output: Stream.Writer := Stream.Writer();
+  for Row: int64 := 0 to Rows - 1 do
+    Stream.Number(var Output, Row mod 128);
+    Stream.Number(var Output, 256 + Row mod 4096);
+    Stream.Number(var Output, 65536 + Row);
+    Stream.Flag(var Output, Row mod 2 = 0);
+    Stream.Text(var Output, 'node');
+  end for;
+
+  return Stream.Finish(Output);
+end function;
+
+begin
+  const Rows: int64 := if '--quick' in Process.Arguments() then
+    4096
+  else
+    131072
+  end if;
+  const Data: array of uint8 := Encode(Rows);
+  // The number widths are 1, 3 and 5 bytes. Only the first text slot includes its definition.
+  const RowBytes: int64 := 1 + 3 + 5 + 1 + 1;
+  const DefinitionBytes: int64 := 1 + 'node'.Length();
+  if Data.Length() <> Rows * RowBytes + DefinitionBytes then
+    panic('Unexpected wire size');
+  end if;
+
+  var Input: Stream.Reader := Stream.Reader(Data := Data);
+  for Row: int64 := 0 to Rows - 1 do
+    if (Stream.ReadNumber(var Input) <> Row mod 128)
+      or (Stream.ReadNumber(var Input) <> 256 + Row mod 4096)
+      or (Stream.ReadNumber(var Input) <> 65536 + Row)
+      or (Stream.ReadFlag(var Input) <> (Row mod 2 = 0))
+      or (Stream.ReadText(var Input) <> 'node')
+    then
+      panic('Wire round trip failed');
+    end if;
+  end for;
+
+  if not Stream.Done(Input) then
+    panic('Invalid wire stream');
+  end if;
+
+  Console.WriteLn($"checksum={Wire.Checksum(Data, 0, Data.Length())}");
+end;
+
+end program;
+

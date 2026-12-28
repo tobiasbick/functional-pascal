@@ -5,6 +5,13 @@ unit Std.Text.Parse.Real;
 uses Std.Text.Parse.Input as Input;
 uses Std.Text.Parse.Magnitude as Big;
 
+// Round Scanned to binary64 with ties to even. Return Range on overflow or underflow.
+public function Float64(Scanned: Input.Spelling): result of (float64, Input.ParseError);
+begin
+  const Value: float128 := try Binary(Scanned, 53, 1023);
+  return Ok(cast Value as float64);
+end function;
+
 // Compare Numerator * 2^Shift with Denominator.
 function CompareScaled(
   Numerator: array of uint64;

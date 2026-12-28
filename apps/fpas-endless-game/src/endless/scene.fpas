@@ -554,19 +554,21 @@ begin
   AppendCloudQuad(var TerrainList, CloudTravel2, 220.0, 170.0, 74.0, 0.56);
   AppendCloudQuad(var TerrainList, CloudTravel3, 520.0, 230.0, 100.0, 0.62);
 
-  var Sorted: array of HexDraw := [];
+  var Order: List.Buffer of HexDraw := List.Empty();
+  List.Reserve(var Order, Island.Tiles.Length());
   for Id: int64 in Island.Tiles do
     const Tile: World.HexTile := World.DisplayTile(Island, Id);
-    Sorted := Sorted + [
+    List.Append(
+      var Order,
       HexDraw(
         Tile := Tile,
         LocalX := World.LocalCenterX(Tile.Pos.X, Tile.Pos.Y),
         LocalY := World.LocalCenterY(Tile.Pos.X, Tile.Pos.Y)
       )
-    ];
+    );
   end for;
 
-  Sorted := Arrays.SortBy(Sorted, HexBefore);
+  const Sorted: array of HexDraw := Arrays.SortBy(List.Finish(Order), HexBefore);
 
   const WorldSpan: float64 := 1180.0;
   const WaterSpan: float64 := 1160.0;

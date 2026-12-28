@@ -11,7 +11,9 @@ begin
   else
     131072
   end if;
-  var Live: array of array of uint8 := array.CreateFilled(256, [cast 0 as uint8]);
+  // Keep enough small arrays alive to force multiple page directory expansions.
+  const LiveSlots: int64 := 4096;
+  var Live: array of array of uint8 := array.CreateFilled(LiveSlots, [cast 0 as uint8]);
   var Sum: int64 := 0;
   for I: int64 := 1 to Count do
     const Slot: int64 := I mod Live.Length();

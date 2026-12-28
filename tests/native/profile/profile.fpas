@@ -641,6 +641,15 @@ begin
   );
   Assert.Equal('profile-stdout'#10, Base.Output);
 
+  const Baseline: string := Harness.Join(Work.Directory, 'base.json');
+  const Original: array of uint8 := Fs.ReadBytes(Baseline).Unwrap();
+  discard Harness.Compiler(
+    Work.Directory,
+    ['profile', 'compare', '--output', './base.json', 'base.json', 'base.json'],
+    2
+  );
+  Assert.Equal(Original, Fs.ReadBytes(Baseline).Unwrap());
+
   const CompareJson: Harness.Execution := Harness.Compiler(
     Work.Directory,
     ['profile', 'compare', '--json', '--limit', '5', 'base.json', 'base.json'],
@@ -724,6 +733,15 @@ begin
   Assert.Equal(2, IntField(MultiDoc, RunsNode, 'count'));
   Assert.Equal(1, IntField(MultiDoc, RunsNode, 'warmup'));
   Assert.Equal(2, ArrayField(MultiDoc, RunsNode, 'wallNs').Length());
+
+  const Failed: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['profile', 'run', '--json', '--runs', '3', 'profile_fixture.fpasproj', '--', 'fail-second'],
+    7
+  );
+  const Failure: Json.JsonDocument := Json.Parse(Failed.Output.ToUtf8Bytes()).Unwrap();
+  Assert.Equal('error', StringField(Failure, Failure.Root, 'status'));
+  Assert.Equal(2, IntField(Failure, FindField(Failure, Failure.Root, 'runs'), 'count'));
 
   const DevRun: Harness.Execution := Harness.Compiler(
     Work.Directory,

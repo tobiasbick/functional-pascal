@@ -12,6 +12,7 @@ uses Std.Ui.Window.Hooks as Hooks;
 uses Std.Ui.Window.Model as Model;
 uses Std.Ui.Window.Storage as Storage;
 uses Std.Ui.Window.Transitions as Transitions;
+uses Std.Ui.Window.UriList as UriList;
 #if target.os = 'windows'
 uses Std.Ui.Window.Windows.Layout as Layout;
 #else
@@ -190,6 +191,20 @@ begin
   end for;
 
   Require(Clipboard.AppendChunk(Box, Generation, Scratch.Address(), Count) = Expected, Reason);
+end procedure;
+
+procedure DroppedUris();
+begin
+  const Text: string := '# comment'#13#10'file:///tmp/a%20b'#13#10'file://remote/not-local'#10 +
+    'file:///bad%00path'#10'file:///bad%ff'#10'https://example.invalid/'#10 +
+    'FILE://LOCALHOST/tmp/caf%C3%A9';
+  using const Block: C.Block of C.Char := C.TextBlock(Text);
+  const Bytes: cpointer of uint8 := C.Assume(C.Erase(Block.Address()));
+  Require(UriList.Parse(Bytes, 0).Length() = 0, 'Empty URI list');
+  Require(
+    UriList.Parse(Bytes, Block.Count() - 1) = ['/tmp/a b', '/tmp/café'],
+    'Local file URI decoding and final line without newline'
+  );
 end procedure;
 
 procedure TextAndFileDrop();
@@ -594,6 +609,7 @@ begin
   Order(Block.Address());
   Overflow(Block.Address());
   Changes(Block.Address());
+  DroppedUris();
   TextAndFileDrop();
   OverflowPayloads();
   ClipboardMachine();

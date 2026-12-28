@@ -1,4 +1,4 @@
-# Measure sprite submission
+# Measure sprite and mesh submission
 
 Use the [benchmark project](../../../../benchmarks/std/graphics/sprites.fpasproj) on a desktop with Vulkan.
 Build once with optimization. Start a fresh process for each row so that a previous run cannot raise the memory peak.
@@ -13,6 +13,8 @@ bin/fpas build --release benchmarks/std/graphics/sprites.fpasproj .temp-data/spr
 .temp-data/sprites 1000 --alternating
 .temp-data/sprites 10000 --alternating
 .temp-data/sprites 10000 --reference
+.temp-data/sprites 10000 --mesh
+.temp-data/sprites 10000 --mesh --alternating
 ```
 
 On Linux add `--wayland` or `--x11` to select the desktop.
@@ -26,6 +28,11 @@ Both sequences vary the source rectangle. Set `MaxCommands` to the selected coun
 The [indexed path](vulkan/batches.md) uses the default capacity of 16384.
 `--reference` selects one triangle strip per sprite.
 
+Use `--mesh` to replace each sprite with a textured right triangle in the same grid cell.
+The renderer must draw 10000 adjacent triangles with one texture in one draw.
+With `--alternating`, it must issue 10000 draws in order.
+The reference strip applies to sprites only.
+
 Use FIFO presentation. Discard eight warm-up presentations. Measure 61 presented frames.
 The program verifies each draw count and the visible instance count.
 It rejects unexpected uploads during measurement and a geometry buffer smaller than the requested size.
@@ -34,9 +41,9 @@ It rejects unexpected uploads during measurement and a geometry buffer smaller t
 
 | Field | Measurement |
 | --- | --- |
-| `sprites`, `draws` | Visible instances and verified GPU draw calls per frame |
-| `geometry` | Bytes of instance data per frame. Each sprite uses 80 bytes and two triangles. |
-| `buffer` | Device allocation in bytes for the shared index and instance data, including padding |
+| `sprites`, `triangles`, `draws` | Visible sprite instances, submitted mesh triangles and verified GPU draws per frame |
+| `geometry` | Bytes per frame. Each sprite uses 80 bytes. Each mesh triangle uses 96 bytes. |
+| `buffer` | Device allocation in bytes for geometry, including the sprite index prefix and device padding |
 | `thread_ns` | Mean CPU time of the calling thread per presented frame, in nanoseconds |
 | `work_ns` | Median elapsed time in `G.Draw` after subtracting the recorded wait intervals, in nanoseconds |
 | `wait_ns` | Median elapsed time in [acquisition, fence waits and queue presentation](vulkan/submission.md), in nanoseconds |

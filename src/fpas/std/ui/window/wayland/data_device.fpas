@@ -3,15 +3,14 @@
 unit Std.Ui.Window.Wayland.Data_Device;
 
 #if target.os = 'linux'
-uses Std.Collections.ArrayList as ArrayList;
 uses Std.Interop.C as C;
-uses Std.Text.Utf8 as Utf8;
 uses Std.Time as Time;
 uses Std.Ui.Window.Clipboard as Clipboard;
 uses Std.Ui.Window.Events as Events;
 uses Std.Ui.Window.Linux.Signals as Signals;
 uses Std.Ui.Window.Model as Model;
 uses Std.Ui.Window.Storage as Storage;
+uses Std.Ui.Window.UriList as UriList;
 uses Std.Ui.Window.Wayland.Client as Client;
 uses Std.Ui.Window.Wayland.Layout as Layout;
 uses Std.Ui.Window.Wayland.Protocol as Protocol;
@@ -317,128 +316,6 @@ begin
   return true;
 end function;
 
-function HexNibble(ByteVal: uint8): int32;
-begin
-  if (ByteVal >= 48) and (ByteVal <= 57) then
-    return cast (ByteVal - 48) as int32;
-  elsif (ByteVal >= 65) and (ByteVal <= 70) then
-    return cast (ByteVal - 55) as int32;
-  elsif (ByteVal >= 97) and (ByteVal <= 102) then
-    return cast (ByteVal - 87) as int32;
-  end if;
-
-  return -1;
-end function;
-
-function AsciiLower(ByteVal: uint8): uint8;
-begin
-  if (ByteVal >= 65) and (ByteVal <= 90) then
-    return ByteVal + 32;
-  end if;
-
-  return ByteVal;
-end function;
-
-function MatchesAsciiPrefix(
-  Ptr: cpointer of uint8;
-  Start: int64;
-  Stop: int64;
-  Prefix: string
-): boolean;
-begin
-  const Raw: array of uint8 := Prefix.ToUtf8Bytes();
-  const Need: int64 := Raw.Length();
-  if Stop - Start < Need then
-    return false;
-  end if;
-
-  for I: int64 := 0 to Need - 1 do
-    if AsciiLower(C.Load(C.Offset(Ptr, Start + I))) <> Raw[I] then
-      return false;
-    end if;
-  end for;
-
-  return true;
-end function;
-
-function ParseUriList(Ptr: cpointer of uint8; TotalLen: int64): array of string;
-begin
-  var Paths: ArrayList.Buffer of string := ArrayList.Empty();
-  var Pos: int64 := 0;
-  while Pos < TotalLen do
-    var LineEnd: int64 := Pos;
-    while (LineEnd < TotalLen) and (C.Load(C.Offset(Ptr, LineEnd)) <> 10) do
-      LineEnd := LineEnd + 1;
-    end while;
-
-    var TrimEnd: int64 := LineEnd;
-    while (TrimEnd > Pos) and (C.Load(C.Offset(Ptr, TrimEnd - 1)) = 13) do
-      TrimEnd := TrimEnd - 1;
-    end while;
-
-    if (TrimEnd > Pos) and (C.Load(C.Offset(Ptr, Pos)) <> 35)
-      and MatchesAsciiPrefix(Ptr, Pos, TrimEnd, 'file://')
-    then
-      var PathStart: int64 := Pos + 7;
-      var ValidHost: boolean := false;
-      if (PathStart < TrimEnd) and (C.Load(C.Offset(Ptr, PathStart)) = 47) then
-        ValidHost := true;
-      elsif MatchesAsciiPrefix(Ptr, PathStart, TrimEnd, 'localhost/') then
-        PathStart := PathStart + 9;
-        ValidHost := true;
-      end if;
-
-      if ValidHost then
-        var Decoded: ArrayList.Buffer of uint8 := ArrayList.Empty();
-        ArrayList.Reserve(var Decoded, TrimEnd - PathStart);
-        var Cursor: int64 := PathStart;
-        var ValidPath: boolean := true;
-        while Cursor < TrimEnd do
-          const B: uint8 := C.Load(C.Offset(Ptr, Cursor));
-          if (B = 37) and (Cursor + 2 < TrimEnd) then
-            const Hi: int32 := HexNibble(C.Load(C.Offset(Ptr, Cursor + 1)));
-            const Lo: int32 := HexNibble(C.Load(C.Offset(Ptr, Cursor + 2)));
-            if (Hi >= 0) and (Lo >= 0) then
-              const ByteOut: uint8 := cast ((Hi shl 4) or Lo) as uint8;
-              if ByteOut = 0 then
-                ValidPath := false;
-                break;
-              end if;
-
-              ArrayList.Append(var Decoded, ByteOut);
-              Cursor := Cursor + 3;
-              continue;
-            end if;
-          end if;
-
-          if B = 0 then
-            ValidPath := false;
-            break;
-          end if;
-
-          ArrayList.Append(var Decoded, B);
-          Cursor := Cursor + 1;
-        end while;
-
-        if ValidPath then
-          case Utf8.Decode(ArrayList.Finish(Decoded)) of
-            when Ok(const PathText: string):
-              if PathText <> '' then
-                ArrayList.Append(var Paths, PathText);
-              end if;
-            when Error(_):
-              null;
-          end case;
-        end if;
-      end if;
-    end if;
-
-    Pos := LineEnd + 1;
-  end while;
-
-  return ArrayList.Finish(Paths);
-end function;
-
 procedure PollClipboardPipe(Data: Storage.View);
 begin
   const Encoded: int32 := C.Load(Data.Clipboard.ReadFd);
@@ -541,7 +418,7 @@ begin
       const Len: int64 := C.Load(W.DndBufLen);
       var Dropped: array of string := [];
       if (Ptr is Some(_)) and (Len > 0) then
-        Dropped := ParseUriList(Ptr.Unwrap(), Len);
+        Dropped := UriList.Parse(Ptr.Unwrap(), Len);
       end if;
 
       const DropX: int32 := C.Load(W.DndDropX);

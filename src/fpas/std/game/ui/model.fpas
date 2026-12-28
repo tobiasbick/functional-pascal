@@ -153,6 +153,8 @@ public type Page = record
   public Theme: Theme := Theme();
   // Parents precede children. A dialog and its children come last.
   public Controls: array of Control := [];
+  // Positive budget for visible overlay sprites, excluding the existing scene.
+  public MaxSprites: int64 := 16384;
 end record;
 
 // Recoverable errors in one proposed UI frame.

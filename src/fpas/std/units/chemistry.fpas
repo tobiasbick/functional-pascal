@@ -2,8 +2,6 @@
 
 unit Std.Units.Chemistry;
 
-uses Std.Units.Base as Base;
-uses Std.Units.Geometry as Geometry;
 uses Std.Units.Scale as Scale;
 
 // Supported units of molar mass.
@@ -37,44 +35,26 @@ end enum;
 function MolarMassFactor(Unit: MolarMassUnit): Scale.RationalFactor;
 begin
   return case Unit of
-    when MolarMassUnit.KilogramsPerMole: Scale.RationalFactor(Numerator := 1, Denominator := 1);
-    when MolarMassUnit.GramsPerMole: Scale.RationalFactor(Numerator := 1, Denominator := 1000);
+    when MolarMassUnit.KilogramsPerMole: Scale.Unity;
+    when MolarMassUnit.GramsPerMole: Scale.Milli;
   end case;
 end function;
 
 function AmountConcentrationFactor(Unit: AmountConcentrationUnit): Scale.RationalFactor;
 begin
   return case Unit of
-    when AmountConcentrationUnit.MolesPerCubicMeter: Scale.RationalFactor(
-      Numerator := 1,
-      Denominator := 1
-    );
-    when AmountConcentrationUnit.MolesPerLiter: Scale.RationalFactor(
-      Numerator := 1000,
-      Denominator := 1
-    );
-    when AmountConcentrationUnit.MillimolesPerLiter: Scale.RationalFactor(
-      Numerator := 1,
-      Denominator := 1
-    );
+    when AmountConcentrationUnit.MolesPerCubicMeter: Scale.Unity;
+    when AmountConcentrationUnit.MolesPerLiter: Scale.Kilo;
+    when AmountConcentrationUnit.MillimolesPerLiter: Scale.Unity;
   end case;
 end function;
 
 function MassConcentrationFactor(Unit: MassConcentrationUnit): Scale.RationalFactor;
 begin
   return case Unit of
-    when MassConcentrationUnit.KilogramsPerCubicMeter: Scale.RationalFactor(
-      Numerator := 1,
-      Denominator := 1
-    );
-    when MassConcentrationUnit.GramsPerLiter: Scale.RationalFactor(
-      Numerator := 1,
-      Denominator := 1
-    );
-    when MassConcentrationUnit.MilligramsPerLiter: Scale.RationalFactor(
-      Numerator := 1,
-      Denominator := 1000
-    );
+    when MassConcentrationUnit.KilogramsPerCubicMeter: Scale.Unity;
+    when MassConcentrationUnit.GramsPerLiter: Scale.Unity;
+    when MassConcentrationUnit.MilligramsPerLiter: Scale.Milli;
   end case;
 end function;
 
@@ -115,21 +95,8 @@ public type MolarMass = record
     Unit: MolarMassUnit
   ): result of (MolarMass, Scale.UnitError);
   begin
-    if Value < 0.0 then
-      return Error(Scale.UnitError.NegativeValue);
-    end if;
-
-    if Value = 0.0 then
-      return Ok(MolarMass(KilogramsPerMoleValue := 0.0));
-    end if;
-
-    const Factor: Scale.RationalFactor := MolarMassFactor(Unit);
-    const KilogramsPerMole: float64 := try Scale.ScaleRational(
-      Value,
-      Factor.Numerator,
-      Factor.Denominator
-    );
-    return Ok(MolarMass(KilogramsPerMoleValue := Scale.NormalizeNonnegative(KilogramsPerMole)));
+    const Canonical: float64 := try Scale.NonnegativeCanonical(Value, MolarMassFactor(Unit));
+    return Ok(MolarMass(KilogramsPerMoleValue := Canonical));
   end function;
 
   // Construct a molar mass from GramsPerMole, or return NegativeValue / OutOfRange.
@@ -160,8 +127,7 @@ public type MolarMass = record
     Unit: MolarMassUnit
   ): result of (float64, Scale.UnitError);
   begin
-    const Factor: Scale.RationalFactor := MolarMassFactor(Unit);
-    return Scale.ScaleRational(Self.KilogramsPerMoleValue, Factor.Denominator, Factor.Numerator);
+    return Scale.FromCanonical(Self.KilogramsPerMoleValue, MolarMassFactor(Unit));
   end function;
 
   // Convert Self into grams per mole, or return OutOfRange.
@@ -273,25 +239,11 @@ public type AmountConcentration = record
     Unit: AmountConcentrationUnit
   ): result of (AmountConcentration, Scale.UnitError);
   begin
-    if Value < 0.0 then
-      return Error(Scale.UnitError.NegativeValue);
-    end if;
-
-    if Value = 0.0 then
-      return Ok(AmountConcentration(MolesPerCubicMeterValue := 0.0));
-    end if;
-
-    const Factor: Scale.RationalFactor := AmountConcentrationFactor(Unit);
-    const MolesPerCubicMeter: float64 := try Scale.ScaleRational(
+    const Canonical: float64 := try Scale.NonnegativeCanonical(
       Value,
-      Factor.Numerator,
-      Factor.Denominator
+      AmountConcentrationFactor(Unit)
     );
-    return Ok(
-      AmountConcentration(
-        MolesPerCubicMeterValue := Scale.NormalizeNonnegative(MolesPerCubicMeter)
-      )
-    );
+    return Ok(AmountConcentration(MolesPerCubicMeterValue := Canonical));
   end function;
 
   // Construct an amount concentration from MolesPerLiter, or return NegativeValue / OutOfRange.
@@ -333,8 +285,7 @@ public type AmountConcentration = record
     Unit: AmountConcentrationUnit
   ): result of (float64, Scale.UnitError);
   begin
-    const Factor: Scale.RationalFactor := AmountConcentrationFactor(Unit);
-    return Scale.ScaleRational(Self.MolesPerCubicMeterValue, Factor.Denominator, Factor.Numerator);
+    return Scale.FromCanonical(Self.MolesPerCubicMeterValue, AmountConcentrationFactor(Unit));
   end function;
 
   // Convert Self into moles per liter, or return OutOfRange.
@@ -459,25 +410,11 @@ public type MassConcentration = record
     Unit: MassConcentrationUnit
   ): result of (MassConcentration, Scale.UnitError);
   begin
-    if Value < 0.0 then
-      return Error(Scale.UnitError.NegativeValue);
-    end if;
-
-    if Value = 0.0 then
-      return Ok(MassConcentration(KilogramsPerCubicMeterValue := 0.0));
-    end if;
-
-    const Factor: Scale.RationalFactor := MassConcentrationFactor(Unit);
-    const KilogramsPerCubicMeter: float64 := try Scale.ScaleRational(
+    const Canonical: float64 := try Scale.NonnegativeCanonical(
       Value,
-      Factor.Numerator,
-      Factor.Denominator
+      MassConcentrationFactor(Unit)
     );
-    return Ok(
-      MassConcentration(
-        KilogramsPerCubicMeterValue := Scale.NormalizeNonnegative(KilogramsPerCubicMeter)
-      )
-    );
+    return Ok(MassConcentration(KilogramsPerCubicMeterValue := Canonical));
   end function;
 
   // Construct a mass concentration from GramsPerLiter, or return NegativeValue / OutOfRange.
@@ -516,12 +453,7 @@ public type MassConcentration = record
     Unit: MassConcentrationUnit
   ): result of (float64, Scale.UnitError);
   begin
-    const Factor: Scale.RationalFactor := MassConcentrationFactor(Unit);
-    return Scale.ScaleRational(
-      Self.KilogramsPerCubicMeterValue,
-      Factor.Denominator,
-      Factor.Numerator
-    );
+    return Scale.FromCanonical(Self.KilogramsPerCubicMeterValue, MassConcentrationFactor(Unit));
   end function;
 
   // Convert Self into grams per liter, or return OutOfRange.
@@ -602,64 +534,6 @@ public type MassConcentration = record
     return Scale.Ratio(Self.KilogramsPerCubicMeterValue, Divisor.KilogramsPerCubicMeterValue);
   end function;
 end record;
-
-// Compute molar mass from SampleMass and Amount of substance.
-// Return ZeroDivisor if Amount is zero, or OutOfRange on float64 bounds failure.
-public function MolarMassFromMassAndAmount(
-  SampleMass: Base.Mass;
-  Amount: Base.AmountOfSubstance
-): result of (MolarMass, Scale.UnitError);
-begin
-  const Moles: float64 := Amount.ToMoles();
-  if Moles = 0.0 then
-    return Error(Scale.UnitError.ZeroDivisor);
-  end if;
-
-  const KilogramsPerMole: float64 := try Scale.Ratio(SampleMass.ToKilograms(), Moles);
-  return Ok(MolarMass.FromKilogramsPerMole(KilogramsPerMole));
-end function;
-
-// Compute amount concentration from Solute amount and SolutionVolume.
-// Return ZeroDivisor if SolutionVolume is zero, NegativeValue if SolutionVolume is negative,
-// or OutOfRange on float64 bounds failure.
-public function AmountConcentrationFromAmountAndVolume(
-  Solute: Base.AmountOfSubstance;
-  SolutionVolume: Geometry.Volume
-): result of (AmountConcentration, Scale.UnitError);
-begin
-  const CubicMeters: float64 := SolutionVolume.ToCubicMeters();
-  if CubicMeters = 0.0 then
-    return Error(Scale.UnitError.ZeroDivisor);
-  end if;
-
-  if CubicMeters < 0.0 then
-    return Error(Scale.UnitError.NegativeValue);
-  end if;
-
-  const MolesPerCubicMeter: float64 := try Scale.Ratio(Solute.ToMoles(), CubicMeters);
-  return Ok(AmountConcentration.FromMolesPerCubicMeter(MolesPerCubicMeter));
-end function;
-
-// Compute mass concentration from SoluteMass and SolutionVolume.
-// Return ZeroDivisor if SolutionVolume is zero, NegativeValue if SolutionVolume is negative,
-// or OutOfRange on float64 bounds failure.
-public function MassConcentrationFromMassAndVolume(
-  SoluteMass: Base.Mass;
-  SolutionVolume: Geometry.Volume
-): result of (MassConcentration, Scale.UnitError);
-begin
-  const CubicMeters: float64 := SolutionVolume.ToCubicMeters();
-  if CubicMeters = 0.0 then
-    return Error(Scale.UnitError.ZeroDivisor);
-  end if;
-
-  if CubicMeters < 0.0 then
-    return Error(Scale.UnitError.NegativeValue);
-  end if;
-
-  const KilogramsPerCubicMeter: float64 := try Scale.Ratio(SoluteMass.ToKilograms(), CubicMeters);
-  return Ok(MassConcentration.FromKilogramsPerCubicMeter(KilogramsPerCubicMeter));
-end function;
 
 end unit;
 

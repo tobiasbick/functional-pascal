@@ -3,6 +3,7 @@
 unit Native.Runtime.Heap.Edges;
 
 uses Native.Runtime.Dictionaries.Snapshots as Snapshots;
+uses Native.Runtime.FieldMasks as Masks;
 uses Native.Runtime.Heap.Counts as Counts;
 uses Runtime as Rt;
 uses Runtime.Layout as Layout;
@@ -150,7 +151,15 @@ begin
   var Mask: uint64 := Mem.LoadU64(ObjectAddress, Layout.ObjectReferences);
   var Field: uint64 := 0;
   while (Mask <> cast 0 as uint64) and (Field < Length) do
-    if (Mask and cast 1 as uint64) <> cast 0 as uint64 then
+    var Marked: boolean := false;
+    if Length <= 64 then
+      Marked := (Mask and 1) <> 0;
+      Mask := Mask shr 1;
+    else
+      Marked := Masks.Has(Mask, Length, Field);
+    end if;
+
+    if Marked then
       Visit(
         Heap,
         Mem.LoadAddress(ObjectAddress, Layout.ObjectFields + Field * Layout.WordSize),
@@ -158,7 +167,6 @@ begin
       );
     end if;
 
-    Mask := Mask shr cast 1 as uint64;
     Field := Field + cast 1 as uint64;
   end while;
 end procedure;

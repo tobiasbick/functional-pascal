@@ -6,16 +6,6 @@ uses Std.Process.CommandLine as Cli;
 
 uses Compiler.Cli.Shared.Options as Options;
 
-function Value(Name: string; Hint: string; Description: string): Cli.OptionSpec;
-begin
-  return Cli.OptionSpec(
-    Name := Name,
-    Kind := Cli.OptionKind.Text,
-    ValueName := Hint,
-    Description := Description
-  );
-end function;
-
 // Declare the edit and new commands, their selectors and preview options.
 public function Commands(): array of Cli.Command;
 begin
@@ -27,8 +17,12 @@ begin
     Cli.ArgumentSpec(Name := 'NAME', Description := 'Qualified FPAS unit name.')
   ];
   const Creation: array of Cli.OptionSpec := [
-    Value('--project-file', 'FILE', 'Check namespace ownership and use the .fpasproj source root.'),
-    Value(
+    Options.TextSpec(
+      '--project-file',
+      'FILE',
+      'Check namespace ownership and use the .fpasproj source root.'
+    ),
+    Options.TextSpec(
       '--root',
       'DIR',
       'Source root without a project manifest. Defaults to the current directory.'
@@ -68,9 +62,9 @@ begin
         )
       ],
       Options := [
-        Value('--replace', 'TEXT', 'Replace exactly one literal occurrence.'),
-        Value('--lines', 'FIRST:LAST', 'Replace an inclusive range of complete lines.'),
-        Value('--with', 'TEXT', 'Replacement text. Use empty text to delete.'),
+        Options.TextSpec('--replace', 'TEXT', 'Replace exactly one literal occurrence.'),
+        Options.TextSpec('--lines', 'FIRST:LAST', 'Replace an inclusive range of complete lines.'),
+        Options.TextSpec('--with', 'TEXT', 'Replacement text. Use empty text to delete.'),
         Cli.OptionSpec(
           Name := '--stdin',
           Description := 'Read replacement text or a unified diff from standard input.'
@@ -80,8 +74,16 @@ begin
           Description := 'Apply a unified diff for existing files. Requires --stdin.'
         ),
         Options.ByteLimit(),
-        Value('--expected-hash', 'HASH', 'Require the current file hash from fpas read --json.'),
-        Value('--plan', 'FILE', 'Recheck and apply an edit preview saved with --dry-run --json.'),
+        Options.TextSpec(
+          '--expected-hash',
+          'HASH',
+          'Require the current file hash from fpas read --json.'
+        ),
+        Options.TextSpec(
+          '--plan',
+          'FILE',
+          'Recheck and apply an edit preview saved with --dry-run --json.'
+        ),
         Preview
       ],
       Examples := [

@@ -82,11 +82,6 @@ type RunOutcome = record
   public ProcessExit: uint8 := 0;
 end record;
 
-procedure FailUsage(CommandPath: string; Message: string; JsonMode: boolean);
-begin
-  Options.UsageError(CommandPath, Message, JsonMode);
-end procedure;
-
 function ElapsedNanoseconds(Started: uint64): uint64;
 begin
   return Time.MonotonicNanoseconds().Unwrap() - Started;
@@ -119,11 +114,16 @@ begin
   discard Child.Stop(Running);
 end procedure;
 
-function CollectNoRelay(Running: Child.Handle; TimeoutMs: uint64; RawPath: string): RunOutcome;
+function Collect(
+  Running: Child.Handle;
+  TimeoutMs: uint64;
+  RawPath: string;
+  Redirected: boolean
+): RunOutcome;
 begin
   const Started: uint64 := Time.MonotonicNanoseconds().Unwrap();
   var ExitInfo: option of Child.ExitStatus := None;
-  var Closed: boolean := false;
+  var Closed: boolean := Redirected;
   var TimedOut: boolean := false;
   Progress.Activity('phase.started', 'Run', '', 0, 0);
   while (ExitInfo = None) or not Closed do
@@ -150,74 +150,6 @@ begin
   end while;
 
   return FinishOutcome(ExitInfo, TimedOut, ElapsedNanoseconds(Started));
-end function;
-
-function CollectWithRelay(
-  Running: Child.Handle;
-  TimeoutMs: uint64;
-  RawPath: string
-): result of (RunOutcome, Fs.IoError);
-begin
-  using const OutStream: Native.Reader := try Streams.OpenStdout();
-  using const ErrStream: Native.Reader := try Streams.OpenStderr();
-  const Started: uint64 := Time.MonotonicNanoseconds().Unwrap();
-  var ExitInfo: option of Child.ExitStatus := None;
-  var Closed: boolean := false;
-  var TimedOut: boolean := false;
-  Progress.Activity('phase.started', 'Run', '', 0, 0);
-  while (ExitInfo = None) or not Closed do
-    Progress.Pulse();
-    if (TimeoutMs > 0) and (ElapsedNanoseconds(Started) div 1000000 >= TimeoutMs) then
-      RequestSnapshotAndStop(Running, RawPath);
-      TimedOut := true;
-      break;
-    end if;
-
-    case Child.WaitNext(Running, 25) of
-      when Ok(Some(Child.Event.Stdout(const Data: array of uint8))):
-        if Data.Length() > 0 then
-          discard Files.WriteAll(OutStream, Data);
-        end if;
-      when Ok(Some(Child.Event.Stderr(const Data: array of uint8))):
-        if Data.Length() > 0 then
-          discard Files.WriteAll(ErrStream, Data);
-        end if;
-      when Ok(Some(Child.Event.Exited(const Exit: Child.ExitStatus))):
-        ExitInfo := Some(Exit);
-      when Ok(Some(Child.Event.OutputClosed)):
-        Closed := true;
-      when Ok(None):
-        null;
-      when Error(_):
-        return Ok(
-          RunOutcome(
-            Status := 'error', Message := 'Cannot read profiled program events',
-            ElapsedNs := ElapsedNanoseconds(Started), ProcessExit := 1
-          )
-        );
-    end case;
-  end while;
-
-  return Ok(FinishOutcome(ExitInfo, TimedOut, ElapsedNanoseconds(Started)));
-end function;
-
-function CollectRelay(
-  Running: Child.Handle;
-  TimeoutMs: uint64;
-  RelayStreams: boolean;
-  RawPath: string
-): RunOutcome;
-begin
-  if RelayStreams then
-    case CollectWithRelay(Running, TimeoutMs, RawPath) of
-      when Ok(const Outcome: RunOutcome):
-        return Outcome;
-      when Error(_):
-        null;
-    end case;
-  end if;
-
-  return CollectNoRelay(Running, TimeoutMs, RawPath);
 end function;
 
 function FinishOutcome(
@@ -297,18 +229,26 @@ begin
     Env['FPAS_PROFILE_PHASES'] := PhasePath;
   end if;
 
-  using const Running: Child.Handle := try Child.StartWithOptions(
-    ProgramPath, Arguments, Child.StartOptions(
-      InheritStdin := true,
-      Environment := Env,
-      UnsetEnvironment := if PhasePath = '' then
-        ['FPAS_PROFILE_PHASES']
-      else
-        []
-      end if
-    )
+  const Settings: Child.StartOptions := Child.StartOptions(
+    InheritStdin := true,
+    Environment := Env,
+    UnsetEnvironment := if PhasePath = '' then
+      ['FPAS_PROFILE_PHASES']
+    else
+      []
+    end if
   );
-  return Ok(CollectRelay(Running, TimeoutMs, RelayStreams, RawPath));
+  if RelayStreams then
+    using const Output: Files.Writer := try Streams.OpenStdout();
+    using const Errors: Files.Writer := try Streams.OpenStderr();
+    using const Redirected: Child.Handle := try Child.StartWithOutputs(
+      ProgramPath, Arguments, Settings, Output, Errors
+    );
+    return Ok(Collect(Redirected, TimeoutMs, RawPath, true));
+  end if;
+
+  using const Running: Child.Handle := try Child.StartWithOptions(ProgramPath, Arguments, Settings);
+  return Ok(Collect(Running, TimeoutMs, RawPath, false));
 end function;
 
 function LaunchProgram(
@@ -423,8 +363,6 @@ end function;
 
 function MedianIndex(Values: array of int64): int64;
 begin
-  var BestIndex: int64 := 0;
-  var BestRank: int64 := Values.Length();
   const Middle: int64 := Values.Length() div 2;
   for I: int64 := 0 to Values.Length() - 1 do
     var Smaller: int64 := 0;
@@ -433,18 +371,13 @@ begin
         Smaller := Smaller + 1;
       end if;
     end for;
-    const Dist: int64 := if Smaller >= Middle then
-      Smaller - Middle
-    else
-      Middle - Smaller
-    end if;
-    if Dist < BestRank then
-      BestRank := Dist;
-      BestIndex := I;
+
+    if Smaller = Middle then
+      return I;
     end if;
   end for;
 
-  return BestIndex;
+  return 0;
 end function;
 
 function WriteTextOutput(OutputPath: string; Content: string; JsonMode: boolean): boolean;
@@ -477,18 +410,26 @@ begin
       and (Paths.Extension(Req.OutputPath, Style) <> '.json'))
       or ((Req.Compare <> '') and ProfileFiles.ReplacesInput(Req.OutputPath, [Req.Compare]))
     then
-      FailUsage(Req.CommandPath, 'Use a separate .json file for the profile report.', Req.JsonMode);
+      Options.UsageError(
+        Req.CommandPath,
+        'Use a separate .json file for the profile report.',
+        Req.JsonMode
+      );
       return;
     end if;
 
     if ProfileFiles.ReplacesInput(Req.OutputPath, [Input, Req.Exe]) then
-      FailUsage(Req.CommandPath, '--output must differ from the compilation inputs.', Req.JsonMode);
+      Options.UsageError(
+        Req.CommandPath,
+        '--output must differ from the compilation inputs.',
+        Req.JsonMode
+      );
       return;
     end if;
 
     case Fs.Stat(Req.OutputPath) of
       when Ok(const Info: Fs.EntryInfo) if Info.Kind = Fs.EntryKind.Directory:
-        FailUsage(
+        Options.UsageError(
           Req.CommandPath,
           '--output must refer to a file, not a directory: ' + OutputPaths.Absolute(
             Req.OutputPath
@@ -527,14 +468,18 @@ begin
         Seed := Inputs.EndCapture();
         const Root: ProjectModel.ProjectSpec := Graph.Projects[0];
         if Root.Kind <> ProjectModel.ProjectKind.ProgramProject then
-          FailUsage(Req.CommandPath, 'Expected a .fpasproj with kind "program".', Req.JsonMode);
+          Options.UsageError(
+            Req.CommandPath,
+            'Expected a .fpasproj with kind "program".',
+            Req.JsonMode
+          );
           return;
         end if;
 
         Project := Some(Graph);
         TargetKind := 'project';
       else
-        FailUsage(
+        Options.UsageError(
           Req.CommandPath,
           'Expected a .fpas source file or a program project.',
           Req.JsonMode
@@ -557,7 +502,7 @@ begin
       end if)):
         Baseline := Some(BaseReport);
       when Some(_), None:
-        FailUsage(
+        Options.UsageError(
           Req.CommandPath,
           'Expected a matching successful JSON profile for --compare.',
           Req.JsonMode
@@ -597,11 +542,6 @@ begin
     Arguments := BuildSelfArgs(DirectoryPath, Input, Binary, Req.Optimize);
   end if;
   const RawPath: string := Paths.Join(DirectoryPath, 'profile-raw.json', Style);
-  const PhasePath: string := if Req.SelfBuild then
-    RawPath + '.phases'
-  else
-    ''
-  end if;
   Progress.Activity('target.emitting', 'Code', ProgramPath, 0, 0);
   var SelfInputs: array of string := [Input, Req.Exe];
   for Path: string in Seed.Files do
@@ -624,27 +564,31 @@ begin
     )
   end if;
   if (Req.OutputPath <> '') and ProfileFiles.ReplacesInput(Req.OutputPath, Prepared.Inputs) then
-    FailUsage(Req.CommandPath, '--output must differ from the compilation inputs.', Req.JsonMode);
+    Options.UsageError(
+      Req.CommandPath,
+      '--output must differ from the compilation inputs.',
+      Req.JsonMode
+    );
     return;
   end if;
   const Digest: string := Fingerprints.Bytes(Prepared.Executable);
   const Relay: boolean := Req.OutputPath <> '';
   for Warm: int64 := 1 to Req.Warmup do
-    discard Warm;
-    discard LaunchProgram(ProgramPath, Arguments, RawPath, Req.TimeoutMs, false, Req.Sample, '');
+    const WarmPath: string := RawPath + '.warm.' + Diagnostics.FormatDecimal(Warm);
+    discard LaunchProgram(ProgramPath, Arguments, WarmPath, Req.TimeoutMs, false, Req.Sample, '');
   end for;
 
   Progress.FileEvent('profile.launching', 'Profile', Input);
-  var Outcomes: array of RunOutcome := [];
-  var Reports: array of Report.Report := [];
+  var Steps: array of StepResult := [];
   var WallTimes: array of int64 := [];
+  var Failed: boolean := false;
   for Index: int64 := 1 to Req.Runs do
     const RunRaw: string := if Req.Runs > 1 then
       RawPath + '.' + Diagnostics.FormatDecimal(Index)
     else
       RawPath
     end if;
-    const RunPhase: string := if PhasePath <> '' then
+    const RunPhase: string := if Req.SelfBuild then
       RunRaw + '.phases'
     else
       ''
@@ -662,17 +606,22 @@ begin
       TargetDisplay,
       Digest
     );
-    Outcomes := Outcomes + [Step.Outcome];
-    Reports := Reports + [Step.ReportData];
+    Steps := Steps + [Step];
     WallTimes := WallTimes + [Step.ReportData.WallNs];
-    if Step.Outcome.ProcessExit <> 0 then
+    Failed := (Step.Outcome.ProcessExit <> 0) or (Step.ReportData.Status <> 'ok');
+    if Failed then
       break;
     end if;
   end for;
-  const Chosen: int64 := MedianIndex(WallTimes);
-  const Outcome: RunOutcome := Outcomes[Chosen];
-  var Final: Report.Report := Reports[Chosen] with
-    Runs := Reports.Length();
+
+  const Selected: StepResult := if Failed then
+    Steps[Steps.Length() - 1]
+  else
+    Steps[MedianIndex(WallTimes)]
+  end if;
+  const Outcome: RunOutcome := Selected.Outcome;
+  var Final: Report.Report := Selected.ReportData with
+    Runs := Steps.Length();
     Warmup := Req.Warmup;
     RunWallNs := WallTimes;
   end with;
@@ -697,7 +646,7 @@ begin
         when Some(const Compared: Report.Report):
           Final := Compared;
         when None:
-          FailUsage(
+          Options.UsageError(
             Req.CommandPath,
             'Expected a matching successful JSON profile for --compare.',
             Req.JsonMode
@@ -745,6 +694,11 @@ public procedure CompareSaved(
   OutputPath: string
 );
 begin
+  if (OutputPath <> '') and ProfileFiles.ReplacesInput(OutputPath, [Before, After]) then
+    Options.UsageError(CommandPath, '--output must differ from both profile reports.', JsonMode);
+    return;
+  end if;
+
   case Report.Saved(After) of
     when Some(const Data: Report.Report):
       case Report.CompareWith(Data, Before) of
@@ -764,7 +718,7 @@ begin
       null;
   end case;
 
-  FailUsage(
+  Options.UsageError(
     CommandPath,
     'Expected two successful profiles with the same target and mode.',
     JsonMode

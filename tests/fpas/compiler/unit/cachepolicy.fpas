@@ -3,8 +3,10 @@
 unit Tests.Fpas.Compiler.Unit.CachePolicy;
 
 uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.Directory as Directory;
 uses Std.Io.Fs.File as File;
 uses Std.Io.Fs.Path as Paths;
+uses Std.Io.Fs.Temp as Temp;
 uses Std.Test as Test;
 uses Std.Test.Assert as Assert;
 
@@ -103,14 +105,84 @@ begin
     Policy.ArtifactKind.Control,
     Policy.Classify('.stat-cache', Fs.EntryKind.RegularFile)
   );
-  Assert.Equal(Policy.ArtifactKind.Temp, Policy.Classify('.test-123', Fs.EntryKind.Directory));
   Assert.Equal(
     Policy.ArtifactKind.Temp,
-    Policy.Classify('.fpas-build-abc', Fs.EntryKind.Directory)
+    Policy.Classify(Policy.BuildTempPrefix('app') + Hex16 + Hex16, Fs.EntryKind.Directory)
+  );
+  Assert.Equal(
+    Policy.ArtifactKind.Temp,
+    Policy.Classify(Policy.BuildTempPrefix('app') + '0aZb7x', Fs.EntryKind.Directory)
+  );
+  Assert.Equal(
+    Policy.ArtifactKind.Check,
+    Policy.Classify(Hex16 + '.check-1-25.' + Hex80, Fs.EntryKind.RegularFile)
+  );
+  Assert.Equal(
+    Policy.ArtifactKind.Tests,
+    Policy.Classify(Hex16 + '.' + Hex80 + '.test-history', Fs.EntryKind.RegularFile)
+  );
+  Assert.Equal(
+    Policy.ArtifactKind.UnitCheck,
+    Policy.Classify(Hex16 + '.' + Hex16 + '.fpunit', Fs.EntryKind.RegularFile)
   );
   Assert.Equal(Policy.ArtifactKind.Other, Policy.Classify('notes.txt', Fs.EntryKind.RegularFile));
   Assert.Equal(Policy.ArtifactKind.Other, Policy.Classify('subdir', Fs.EntryKind.Directory));
   Assert.Equal(Policy.ArtifactKind.Other, Policy.Classify('.gc-stamp', Fs.EntryKind.Directory));
+end procedure;
+
+@Test.Fact
+procedure RecognizesStagingDirectoriesCreatedByTheHost();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Prefix: string := Policy.BuildTempPrefix(Harness.Join(Work.Directory, 'app'));
+  using const Stage: Temp.Entry := Temp.CreateDirectory(Work.Directory, Prefix).Unwrap();
+  const Name: string := Paths.Name(Temp.Path(Stage).Unwrap(), Paths.NativeStyle());
+  Assert.Equal(Policy.ArtifactKind.Temp, Policy.Classify(Name, Fs.EntryKind.Directory));
+  const Now: int64 := Policy.WallClockSeconds();
+  Assert.Equal(0, Gc.ClearDirectory(Work.Directory, 'all', false, true, Now).RemovedTemps);
+  Assert.Equal(1, Gc.ClearDirectory(Work.Directory, 'all', false, true, Now + 7200).RemovedTemps);
+end procedure;
+
+@Test.Fact
+procedure LeavesUnrelatedFilesAndDirectoriesInSharedCache();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Home: string := Work.Directory;
+  const Now: int64 := Policy.WallClockSeconds() + 7200;
+  const Folders: array of string := [
+    '.test-data', '.fpas-build-notes', '.fpas-build-backup', '.fpas-build-' + Hex16,
+    '.fpas-build-' + Hex16 + Hex16, Policy.BuildTempPrefix('app') + 'foo-_z'
+  ];
+  const Names: array of string := [
+    '.check-notes.fpas', '.check-1-15.bak', '.check-1-0', '.check-1-0.' + Hex80,
+    '.backup.run', '.query-index-1.txt',
+    '.project.build', '.other.fpunit', '.scratch.test-history'
+  ];
+  for Name: string in Folders do
+    const Path: string := Harness.Join(Home, Name);
+    discard Directory.Create(Path).Unwrap();
+    Harness.Write(Path, 'keep.txt', 'preserve');
+  end for;
+
+  for Suffix: string in Names do
+    Harness.Write(Home, Hex16 + Suffix, 'preserve');
+  end for;
+
+  Harness.Write(Home, Hex16 + '.check-1-15', 'receipt');
+
+  const Preview: Gc.ClearResult := Gc.ClearDirectory(Home, 'all', false, true, Now);
+  Assert.Equal(0, Preview.RemovedTemps);
+  Assert.Equal(1, Preview.RemovedEntries);
+  const Applied: Gc.ClearResult := Gc.ClearDirectory(Home, 'all', false, false, Now);
+  Assert.Equal(Preview, Applied);
+  Assert.IsFalse(Fs.Exists(Harness.Join(Home, Hex16 + '.check-1-15')).Unwrap());
+  for Name: string in Folders do
+    Assert.IsTrue(Fs.Exists(Harness.Join(Home, Name + '/keep.txt')).Unwrap());
+  end for;
+
+  for Suffix: string in Names do
+    Assert.IsTrue(Fs.Exists(Harness.Join(Home, Hex16 + Suffix)).Unwrap());
+  end for;
 end procedure;
 
 @Test.Fact

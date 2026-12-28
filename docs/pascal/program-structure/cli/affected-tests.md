@@ -72,6 +72,6 @@ The graph covers source imports. If a test reads files at run time or starts ano
 
 - [Resolved imports and reverse chains](../../../../src/fpas/compiler/compiler/cli/shared/dependencies.fpas)
 - [Query output](../../../../src/fpas/compiler/compiler/cli/commands/browse/dependencies.fpas)
-- [Plan verification](../../../../src/fpas/compiler/compiler/cli/commands/editing/plans.fpas)
+- [Plan verification](../../../../src/fpas/compiler/compiler/cli/shared/planformat.fpas)
 - [Test selection](../../../../src/fpas/compiler/compiler/cli/test/affected.fpas)
 - [Conformance tests](../../../../tests/fpas/compiler/conformance/cli/affected.fpas)

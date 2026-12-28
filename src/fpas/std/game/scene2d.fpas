@@ -9,6 +9,7 @@ uses Std.Game.Scene2D.Acoustics as Acoustics;
 uses Std.Game.Scene2D.Placement as Placement;
 uses Std.Game.Tilemap as Tiles;
 uses Std.Graphics as G;
+uses Std.Graphics.Model as Graphics;
 
 // One named sprite with its contact, ground order and drawing options.
 public type Sprite = Placement.Sprite;
@@ -204,7 +205,9 @@ ensures (Value: result of (Batch, SceneError)): not Value.IsOk()
   or (Value.Unwrap().Items.Length() <=
   Limit);
 begin
-  if not View.IsValid() or (View.Camera <> G.Camera()) or (Limit < 1) or (Limit > 16384) then
+  if not View.IsValid() or (View.Camera <> G.Camera()) or (Limit < 1) or (Limit >
+    Graphics.MaxDrawCount)
+  then
     return Error(SceneError.InvalidView);
   end if;
 
@@ -229,6 +232,12 @@ begin
     Seen[Target.Id] := true;
   end for;
 
+  // A large renderer budget must still respect the backing list when a layer repeats.
+  const Budget: int64 := if Limit < ArrayList.MaxLength then
+    Limit
+  else
+    ArrayList.MaxLength
+  end if;
   var Layers: dict of int64 to Camera.Transform := [:];
   var Output: ArrayList.Buffer of Sprite := ArrayList.Empty();
   for Plane: Layer in Arrays.SortBy(Picture.Layers, Before) do
@@ -241,10 +250,17 @@ begin
     end if;
 
     Layers[Plane.Id] := Eye.Unwrap();
-    discard try Placement.Append(var Output, Plane.Items, Eye.Unwrap(), View.Crop, Limit, false);
+    discard try Placement.Append(var Output, Plane.Items, Eye.Unwrap(), View.Crop, Budget, false);
   end for;
 
-  discard try Placement.Append(var Output, Picture.Hud, Camera.Transform(), View.Crop, Limit, true);
+  discard try Placement.Append(
+    var Output,
+    Picture.Hud,
+    Camera.Transform(),
+    View.Crop,
+    Budget,
+    true
+  );
 
   const Mapping: Layout := Layout(
     Playfield := Playfield.Unwrap(),

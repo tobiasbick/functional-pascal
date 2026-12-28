@@ -187,12 +187,37 @@ begin
 end procedure;
 
 @Test.Fact
+procedure FallbackImagesFitTheTitleAndSkinWithoutFiles();
+begin
+  var Images: dict of string to G.Image := [:];
+  for Item: S.Asset in Assets.Art([]) do
+    Assert.IsTrue(Item.Image.IsValid());
+    Assert.IsFalse(Item.Name in Images);
+    Images[Item.Name] := Item.Image;
+  end for;
+
+  const View: G.Viewport := MakeView();
+  const Model: M.Model := M.Model();
+  const State: Ui.State := Ui.State();
+  const Page: Ui.Page := MenuView.Build(Model, State, View, Theme.Cozy(None));
+  const Layout: Ui.Layout := Ui.Arrange(Page, View, State).Unwrap();
+  const Title: S.Scene := Ui.Draw(Scene.Draw(Model, View), Layout, State).Unwrap();
+  const Bitmap: S.Asset := Ui.Bitmap.Atlas();
+  Images[Bitmap.Name] := Bitmap.Image;
+  for Sprite: S.Sprite in S.Prepare(Title, View, 4096).Unwrap().Items do
+    const Image: G.Image := Images[Sprite.Asset];
+    Assert.IsTrue(Sprite.Source.X + Sprite.Source.Width <= Image.Width);
+    Assert.IsTrue(Sprite.Source.Y + Sprite.Source.Height <= Image.Height);
+  end for;
+end procedure;
+
+@Test.Fact
 procedure BitmapAssetsKeepTheSkinWithoutAFontTexture();
 begin
   const Missing: option of Ui.FontAsset := Font.Load([]);
   Assert.IsTrue(Missing is None);
   const Items: array of S.Asset := Assets.LoadAll(Missing);
-  Assert.Equal(24, Items.Length());
+  Assert.Equal(Assets.ArtCount, Items.Length());
   var HasSkin: boolean := false;
   for Entry: S.Asset in Items do
     Assert.IsTrue(Entry.Name <> '');

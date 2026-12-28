@@ -18,8 +18,8 @@ end enum;
 function TemperatureDifferenceFactor(Unit: TemperatureUnit): Scale.RationalFactor;
 begin
   return case Unit of
-    when TemperatureUnit.Kelvin: Scale.RationalFactor(Numerator := 1, Denominator := 1);
-    when TemperatureUnit.Celsius: Scale.RationalFactor(Numerator := 1, Denominator := 1);
+    when TemperatureUnit.Kelvin: Scale.Unity;
+    when TemperatureUnit.Celsius: Scale.Unity;
     when TemperatureUnit.Fahrenheit: Scale.RationalFactor(Numerator := 5, Denominator := 9);
   end case;
 end function;
@@ -47,9 +47,8 @@ public type TemperatureDifference = record
     Unit: TemperatureUnit
   ): result of (TemperatureDifference, Scale.UnitError);
   begin
-    const Factor: Scale.RationalFactor := TemperatureDifferenceFactor(Unit);
-    const Kelvin: float64 := try Scale.ScaleRational(Value, Factor.Numerator, Factor.Denominator);
-    return Ok(TemperatureDifference(KelvinValue := Kelvin));
+    const Canonical: float64 := try Scale.ToCanonical(Value, TemperatureDifferenceFactor(Unit));
+    return Ok(TemperatureDifference(KelvinValue := Canonical));
   end function;
 
   // Construct a temperature difference from Celsius interval degrees, or return OutOfRange.
@@ -87,8 +86,7 @@ public type TemperatureDifference = record
     Unit: TemperatureUnit
   ): result of (float64, Scale.UnitError);
   begin
-    const Factor: Scale.RationalFactor := TemperatureDifferenceFactor(Unit);
-    return Scale.ScaleRational(Self.KelvinValue, Factor.Denominator, Factor.Numerator);
+    return Scale.FromCanonical(Self.KelvinValue, TemperatureDifferenceFactor(Unit));
   end function;
 
   // Convert Self into Celsius interval degrees, or return OutOfRange.

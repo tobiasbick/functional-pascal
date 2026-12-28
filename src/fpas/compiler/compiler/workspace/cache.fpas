@@ -276,8 +276,13 @@ begin
   return Ok(Outcome);
 end function;
 
-function ReadRaw(Location: string; Touch: boolean): option of Entry;
+// Read the persistent entry at Location when caching is enabled. Touch it for LRU on hit.
+public function Load(Location: string): option of Entry;
 begin
+  if Policy.Current().MaxMb = 0 then
+    return None;
+  end if;
+
   const Parent: string := Paths.Parent(Location, Paths.NativeStyle());
   if not (Parent in EnsuredDirs) then
     case Fs.Stat(Parent) of
@@ -295,10 +300,7 @@ begin
         when Ok(const Data: array of uint8):
           case Entries.Decode(Data) of
             when Ok(const Saved: Entry):
-              if Touch then
-                Gc.TouchOnHitInfo(Location, FileInfo);
-              end if;
-
+              Gc.TouchOnHitInfo(Location, FileInfo);
               return Some(Saved);
             when Error(_):
               return None;
@@ -309,26 +311,6 @@ begin
     when Ok(_), Error(_):
       return None;
   end case;
-end function;
-
-// Read the persistent entry at Location for inspection. Keep its last-use time.
-public function Peek(Location: string): option of Entry;
-begin
-  if Policy.Current().MaxMb = 0 then
-    return None;
-  end if;
-
-  return ReadRaw(Location, false);
-end function;
-
-// Read a persistent cache entry from Location when caching is enabled. Touch it for LRU on hit.
-public function Load(Location: string): option of Entry;
-begin
-  if Policy.Current().MaxMb = 0 then
-    return None;
-  end if;
-
-  return ReadRaw(Location, true);
 end function;
 
 // Verify the FPAS owner and integrity footer on the executable stored in Data.

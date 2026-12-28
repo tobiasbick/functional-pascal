@@ -4,11 +4,16 @@ program TextureLifetime;
 
 uses Std.Console as Console;
 uses Std.Graphics as G;
+uses Std.Graphics.Vulkan as V;
 uses Std.Process as Process;
 uses Std.Time as Time;
 uses Std.Ui.Window as Window;
 
 type Outcome = result of (boolean, G.GraphicsError);
+
+const IndexBytes: int64 := 16;
+const SpriteBytes: int64 := 80;
+const TriangleBytes: int64 := 96;
 
 var Saved: option of G.Texture := None;
 
@@ -33,9 +38,20 @@ procedure Present(
   Items: array of G.Quad;
   Sprites: int64;
   Draws: int64;
-  Bytes: int64
+  Bytes: int64;
+  TriangleCount: int64
 );
 begin
+  const Faces: array of G.Triangle := array.CreateFilled(
+    TriangleCount,
+    G.Triangle(
+      Texture := Items[0].Texture,
+      A := G.Vertex(X := 0.0, Y := 0.0, U := 0.0, V := 0.0),
+      B := G.Vertex(X := 1.0, Y := 0.0, U := 1.0, V := 0.0),
+      C := G.Vertex(X := 0.0, Y := 1.0, U := 0.0, V := 1.0)
+    )
+  );
+  const Geometry: int64 := Sprites * SpriteBytes + TriangleCount * TriangleBytes;
   const Until: uint64 := Time.MonotonicMilliseconds().Unwrap() + 5000;
   var Uploaded: int64 := 0;
   while Time.MonotonicMilliseconds().Unwrap() < Until do
@@ -45,7 +61,7 @@ begin
       end if;
     end for;
     const State: Window.Snapshot := Window.Inspect(Owner).Unwrap();
-    const Frame: G.Frame := G.Frame(Revision := State.Revision, Quads := Items);
+    const Frame: G.Frame := G.Frame(Revision := State.Revision, Quads := Items, Triangles := Faces);
     const Report: G.Report := G.Draw(View, Frame).Unwrap();
     Uploaded := Uploaded + Report.UploadedBytes;
     if Report.Status = G.Status.Presented then
@@ -58,10 +74,13 @@ begin
       Require(Report.View = Expected, 'Displayed transform mismatch');
       Require(Report.DrawCalls = Draws, 'Wrong draw count');
       Require(
-        (Report.Sprites = Sprites) and (Report.GeometryBytes = Sprites * 80),
+        (Report.Sprites = Sprites) and (Report.GeometryBytes = Geometry),
         'Wrong visible geometry'
       );
-      Require(Report.BufferBytes >= 176, 'Missing two-sprite buffer');
+      Require(
+        Report.BufferBytes >= cast (IndexBytes + Geometry) as uint64,
+        'Missing geometry buffer'
+      );
       Require(Uploaded = Bytes, 'Wrong uploaded payload');
       if '--fullscreen' in Process.Arguments() then
         Console.WriteLn($"{State.Width}x{State.Height} draws={Report.DrawCalls} bytes={Uploaded}");
@@ -124,9 +143,9 @@ begin
   const Id: Window.DisplayId := CurrentOutput(Owner);
   const Start: Window.Snapshot := Window.Inspect(Owner).Unwrap();
   Change(Owner, Window.ModeRequest.Borderless(Id));
-  Present(Owner, View, [Tile(Key), Tile(Key)], 2, 1, 0);
+  Present(Owner, View, [Tile(Key), Tile(Key)], 2, 1, 0, 0);
   Change(Owner, Window.ModeRequest.Windowed);
-  Present(Owner, View, [Tile(Key), Tile(Key)], 2, 1, 0);
+  Present(Owner, View, [Tile(Key), Tile(Key)], 2, 1, 0, 0);
   const Restored: Window.Snapshot := Window.Inspect(Owner).Unwrap();
   Require(
     (Start.Width = Restored.Width) and (Start.Height = Restored.Height),
@@ -154,12 +173,37 @@ begin
     ) is Error(G.GraphicsError.ForeignTexture),
     'Foreign draw succeeded'
   );
-  Present(Owner, View, [Tile(Key)], 1, 1, 8);
+  Present(Owner, View, [Tile(Key)], 1, 1, 8, 0);
   return Ok(true);
 end function;
 
 function Exercise(Owner: Window.Handle; View: G.Renderer): Outcome;
 begin
+  const Malformed: V.UiDrawList := V.UiDrawList(CommandCount := 1, WidthPx := 1, HeightPx := 1);
+  const Layer: V.UiLayer := G.OverlayLayer(View);
+  Require(
+    V.PresentUi(
+      Layer,
+      V.UiSurfaceRevision(Layer),
+      Malformed
+    ) is Error(V.VulkanError.Unsupported(_)),
+    'Missing commands accepted by UI presenter'
+  );
+  Require(
+    G.DrawWithOverlay(View, G.Frame(Revision := V.UiSurfaceRevision(Layer)), Some(Malformed)) is
+    Error(G.GraphicsError.InvalidFrame),
+    'Missing commands accepted by game renderer'
+  );
+  Require(
+    V.RenderUiOffscreen(Layer, Malformed, 37) is Error(V.VulkanError.Unsupported(_)),
+    'Missing commands accepted by offscreen renderer'
+  );
+  const PixelList: V.UiDrawList := V.UiDrawList(WidthPx := 1, HeightPx := 1, ClearRed := 255);
+  Require(
+    V.RenderUiOffscreen(Layer, PixelList, 37).Unwrap() = [cast 255 as uint8, 0, 0, 255],
+    'UI clear'
+  );
+
   var Bad: G.Image := Upload();
   Bad.Stride := 3;
   Require(G.Upload(View, Bad) is Error(G.GraphicsError.InvalidImage), 'Bad row stride');
@@ -203,7 +247,10 @@ begin
   );
   var Hidden: G.Quad := Item;
   Hidden.Clip := Some(G.Rect(Width := 0, Height := 1));
-  Present(Owner, View, [Item, Hidden], 1, 1, 8);
+  Present(Owner, View, [Item, Hidden], 1, 1, 8, 0);
+  Present(Owner, View, [Item], 1, 2, 0, 1);
+  Present(Owner, View, [Item], 1, 2, 0, 8193);
+  Present(Owner, View, [Item], 1, 2, 0, 1);
 
   if '--fullscreen' in Process.Arguments() then
     Resize(Owner, View, Key);
@@ -236,8 +283,8 @@ begin
       'Reused slot accepted a stale ID'
     );
     Hidden.Texture := Next;
-    Present(Owner, View, [Hidden], 0, 0, 8);
-    Present(Owner, View, [Tile(Next), Tile(Next)], 2, 1, 0);
+    Present(Owner, View, [Hidden], 0, 0, 8, 0);
+    Present(Owner, View, [Tile(Next), Tile(Next)], 2, 1, 0, 0);
     if '--fullscreen' in Process.Arguments() then
       Resize(Owner, View, Next);
     end if;

@@ -2,6 +2,7 @@
 
 unit Std.Units;
 
+uses Std.Time as Time;
 uses Std.Units.Base as Base;
 uses Std.Units.Chemistry as Chemistry;
 uses Std.Units.Electricity as Electricity;
@@ -182,55 +183,68 @@ public type MassConcentration = Chemistry.MassConcentration;
 // Construct an exact duration from signed Nanoseconds, or return OutOfRange.
 public function DurationFromNanoseconds(Nanoseconds: int128): result of (Duration, UnitError);
 begin
-  return Base.DurationFromNanoseconds(Nanoseconds);
+  case Time.FromNanoseconds(Nanoseconds) of
+    when Ok(const Elapsed: Duration):
+      return Ok(Elapsed);
+    when Error(_):
+      return Error(UnitError.OutOfRange);
+  end case;
 end function;
 
 // Construct an exact duration from signed whole Milliseconds.
 public function DurationFromMilliseconds(Milliseconds: int64): Duration;
 begin
-  return Base.DurationFromMilliseconds(Milliseconds);
+  return Time.FromMilliseconds(Milliseconds);
 end function;
 
 // Construct an exact duration from signed whole Seconds.
 public function DurationFromSeconds(Seconds: int64): Duration;
 begin
-  return Base.DurationFromSeconds(Seconds);
+  return Time.FromSeconds(Seconds);
 end function;
 
 // Construct an exact duration from signed whole Minutes, or return OutOfRange.
 public function DurationFromMinutes(Minutes: int64): result of (Duration, UnitError);
 begin
-  return Base.DurationFromMinutes(Minutes);
+  return Scale.DurationFromWholeSecondsScaled(Minutes, 60);
 end function;
 
 // Construct an exact duration from signed whole Hours, or return OutOfRange.
 public function DurationFromHours(Hours: int64): result of (Duration, UnitError);
 begin
-  return Base.DurationFromHours(Hours);
+  return Scale.DurationFromWholeSecondsScaled(Hours, 3600);
 end function;
 
 // Return the exact signed nanosecond count of Elapsed.
 public function DurationToNanoseconds(Elapsed: Duration): int128;
 begin
-  return Base.DurationToNanoseconds(Elapsed);
+  return Time.TotalNanoseconds(Elapsed);
 end function;
 
 // Convert Elapsed to float64 seconds.
 public function DurationToSeconds(Elapsed: Duration): float64;
 begin
-  return Base.DurationToSeconds(Elapsed);
+  return Scale.DurationToSeconds(Elapsed);
 end function;
 
 // Convert Elapsed to float64 expressed in Unit.
 public function DurationToUnit(Elapsed: Duration; Unit: DurationUnit): float64;
 begin
-  return Base.DurationToUnit(Elapsed, Unit);
+  const NanosPerUnit: int64 := case Unit of
+    when DurationUnit.Nanosecond: 1;
+    when DurationUnit.Millisecond: 1000000;
+    when DurationUnit.Second: 1000000000;
+    when DurationUnit.Minute: 60000000000;
+    when DurationUnit.Hour: 3600000000000;
+  end case;
+  return Scale.DurationToScaled(Elapsed, NanosPerUnit);
 end function;
 
 // Compute signed area from the product of First and Second lengths, or return OutOfRange.
 public function AreaFromLengths(First: Length; Second: Length): result of (Area, UnitError);
 begin
-  return Geometry.AreaFromLengths(First, Second);
+  const SquareMeters: float64 := try Scale.Product(First.ToMeters(), Second.ToMeters());
+  return Ok(Area.FromSquareMeters(SquareMeters));
 end function;
 
 // Compute signed volume from the product of Surface area and Height length, or return OutOfRange.
@@ -239,21 +253,23 @@ public function VolumeFromAreaAndLength(
   Height: Length
 ): result of (Volume, UnitError);
 begin
-  return Geometry.VolumeFromAreaAndLength(Surface, Height);
+  const CubicMeters: float64 := try Scale.Product(Surface.ToSquareMeters(), Height.ToMeters());
+  return Ok(Volume.FromCubicMeters(CubicMeters));
 end function;
 
 // Compute speed from signed Distance and strictly positive Elapsed duration.
 // Return NonPositiveDuration if Elapsed is not positive, or OutOfRange on bounds failure.
 public function TravelSpeed(Distance: Length; Elapsed: Duration): result of (Speed, UnitError);
 begin
-  return Motion.TravelSpeed(Distance, Elapsed);
+  return Speed.FromTravel(Distance, Elapsed);
 end function;
 
 // Compute signed distance traveled at Rate over nonnegative Elapsed duration.
 // Return NegativeValue when Elapsed is negative, or OutOfRange on float64 bounds failure.
 public function TravelDistance(Rate: Speed; Elapsed: Duration): result of (Length, UnitError);
 begin
-  return Motion.TravelDistance(Rate, Elapsed);
+  const Meters: float64 := try Scale.MultiplyByDuration(Rate.ToMetersPerSecond(), Elapsed);
+  return Ok(Length.FromMeters(Meters));
 end function;
 
 // Compute linear acceleration from signed DeltaSpeed over strictly positive Elapsed duration.
@@ -263,7 +279,11 @@ public function AccelerationFromSpeedChange(
   Elapsed: Duration
 ): result of (Acceleration, UnitError);
 begin
-  return Motion.AccelerationFromSpeedChange(DeltaSpeed, Elapsed);
+  const MetersPerSecondSquared: float64 := try Scale.DivideByPositiveDuration(
+    DeltaSpeed.ToMetersPerSecond(),
+    Elapsed
+  );
+  return Ok(Acceleration.FromMetersPerSecondSquared(MetersPerSecondSquared));
 end function;
 
 // Compute signed speed change at acceleration Rate over nonnegative Elapsed duration.
@@ -273,7 +293,11 @@ public function SpeedChangeFromAcceleration(
   Elapsed: Duration
 ): result of (Speed, UnitError);
 begin
-  return Motion.SpeedChangeFromAcceleration(Rate, Elapsed);
+  const MetersPerSecond: float64 := try Scale.MultiplyByDuration(
+    Rate.ToMetersPerSecondSquared(),
+    Elapsed
+  );
+  return Ok(Speed.FromMetersPerSecond(MetersPerSecond));
 end function;
 
 // Compute frequency from cycle Count over strictly positive Elapsed duration.
@@ -283,14 +307,26 @@ public function FrequencyFromCycles(
   Elapsed: Duration
 ): result of (Frequency, UnitError);
 begin
-  return Motion.FrequencyFromCycles(Count, Elapsed);
+  const Hertz: float64 := try Scale.DivideByPositiveDuration(Count.ToCycles(), Elapsed);
+  return Ok(Frequency.FromHertz(Hertz));
 end function;
 
 // Compute frequency as the reciprocal of strictly positive Period.
 // Return NonPositiveDuration if Period is not positive, or OutOfRange on bounds failure.
 public function FrequencyFromPeriod(Period: Duration): result of (Frequency, UnitError);
 begin
-  return Motion.FrequencyFromPeriod(Period);
+  const Hertz: float64 := try Scale.DivideByPositiveDuration(1.0, Period);
+  return Ok(Frequency.FromHertz(Hertz));
+end function;
+
+// Area and volume divisors must be positive. Scale.Ratio handles zero.
+function PerMeasure(Amount: float64; Measure: float64): result of (float64, UnitError);
+begin
+  if Measure < 0.0 then
+    return Error(UnitError.NegativeValue);
+  end if;
+
+  return Scale.Ratio(Amount, Measure);
 end function;
 
 // Compute mass density from Matter and Space volume.
@@ -301,7 +337,8 @@ public function DensityFromMassAndVolume(
   Space: Volume
 ): result of (Density, UnitError);
 begin
-  return Mechanics.DensityFromMassAndVolume(Matter, Space);
+  const Value: float64 := try PerMeasure(Matter.ToKilograms(), Space.ToCubicMeters());
+  return Ok(Density.FromKilogramsPerCubicMeter(Value));
 end function;
 
 // Compute force from Matter mass and acceleration Rate, or return OutOfRange on bounds failure.
@@ -310,7 +347,11 @@ public function ForceFromMassAndAcceleration(
   Rate: Acceleration
 ): result of (Force, UnitError);
 begin
-  return Mechanics.ForceFromMassAndAcceleration(Matter, Rate);
+  const Newtons: float64 := try Scale.Product(
+    Matter.ToKilograms(),
+    Rate.ToMetersPerSecondSquared()
+  );
+  return Ok(Force.FromNewtons(Newtons));
 end function;
 
 // Compute pressure from Load force and Surface area.
@@ -321,7 +362,8 @@ public function PressureFromForceAndArea(
   Surface: Area
 ): result of (Pressure, UnitError);
 begin
-  return Mechanics.PressureFromForceAndArea(Load, Surface);
+  const Pascals: float64 := try PerMeasure(Load.ToNewtons(), Surface.ToSquareMeters());
+  return Ok(Pressure.FromPascals(Pascals));
 end function;
 
 // Compute mechanical work from Applied force and Displacement length,
@@ -331,7 +373,8 @@ public function WorkFromForceAndDistance(
   Displacement: Length
 ): result of (Energy, UnitError);
 begin
-  return Mechanics.WorkFromForceAndDistance(Applied, Displacement);
+  const Joules: float64 := try Scale.Product(Applied.ToNewtons(), Displacement.ToMeters());
+  return Ok(Energy.FromJoules(Joules));
 end function;
 
 // Compute torque from LeverArm length and PerpendicularForce,
@@ -341,7 +384,11 @@ public function TorqueFromLeverAndForce(
   PerpendicularForce: Force
 ): result of (Torque, UnitError);
 begin
-  return Mechanics.TorqueFromLeverAndForce(LeverArm, PerpendicularForce);
+  const NewtonMeters: float64 := try Scale.Product(
+    LeverArm.ToMeters(),
+    PerpendicularForce.ToNewtons()
+  );
+  return Ok(Torque.FromNewtonMeters(NewtonMeters));
 end function;
 
 // Compute power from Transferred energy over strictly positive Elapsed duration.
@@ -351,7 +398,8 @@ public function PowerFromEnergyAndDuration(
   Elapsed: Duration
 ): result of (Power, UnitError);
 begin
-  return Mechanics.PowerFromEnergyAndDuration(Transferred, Elapsed);
+  const Watts: float64 := try Scale.DivideByPositiveDuration(Transferred.ToJoules(), Elapsed);
+  return Ok(Power.FromWatts(Watts));
 end function;
 
 // Compute energy transferred at power Rate over nonnegative Elapsed duration.
@@ -361,7 +409,8 @@ public function EnergyFromPowerAndDuration(
   Elapsed: Duration
 ): result of (Energy, UnitError);
 begin
-  return Mechanics.EnergyFromPowerAndDuration(Rate, Elapsed);
+  const Joules: float64 := try Scale.MultiplyByDuration(Rate.ToWatts(), Elapsed);
+  return Ok(Energy.FromJoules(Joules));
 end function;
 
 // Compute electric charge transferred by Current over nonnegative Elapsed duration.
@@ -371,7 +420,8 @@ public function ChargeFromCurrentAndDuration(
   Elapsed: Duration
 ): result of (ElectricCharge, UnitError);
 begin
-  return Electricity.ChargeFromCurrentAndDuration(Current, Elapsed);
+  const Coulombs: float64 := try Scale.MultiplyByDuration(Current.ToAmperes(), Elapsed);
+  return Ok(ElectricCharge.FromCoulombs(Coulombs));
 end function;
 
 // Compute electric current from Stored charge over strictly positive Elapsed duration.
@@ -381,7 +431,8 @@ public function CurrentFromChargeAndDuration(
   Elapsed: Duration
 ): result of (ElectricCurrent, UnitError);
 begin
-  return Electricity.CurrentFromChargeAndDuration(Stored, Elapsed);
+  const Amperes: float64 := try Scale.DivideByPositiveDuration(Stored.ToCoulombs(), Elapsed);
+  return Ok(ElectricCurrent.FromAmperes(Amperes));
 end function;
 
 // Compute voltage across Load resistance carrying Current, or return OutOfRange on bounds failure.
@@ -390,7 +441,18 @@ public function VoltageFromCurrentAndResistance(
   Load: Resistance
 ): result of (Voltage, UnitError);
 begin
-  return Electricity.VoltageFromCurrentAndResistance(Current, Load);
+  const Volts: float64 := try Scale.Product(Current.ToAmperes(), Load.ToOhms());
+  return Ok(Voltage.FromVolts(Volts));
+end function;
+
+// Check the sign before division so a negative result cannot become a range error.
+function NonnegativeRatio(Value: float64; Divisor: float64): result of (float64, UnitError);
+begin
+  if ((Value < 0.0) and (Divisor > 0.0)) or ((Value > 0.0) and (Divisor < 0.0)) then
+    return Error(UnitError.NegativeValue);
+  end if;
+
+  return Scale.Ratio(Value, Divisor);
 end function;
 
 // Compute nonnegative resistance from Potential voltage and Current.
@@ -401,7 +463,8 @@ public function ResistanceFromVoltageAndCurrent(
   Current: ElectricCurrent
 ): result of (Resistance, UnitError);
 begin
-  return Electricity.ResistanceFromVoltageAndCurrent(Potential, Current);
+  const Ohms: float64 := try NonnegativeRatio(Potential.ToVolts(), Current.ToAmperes());
+  return Ok(Resistance.FromOhms(Ohms));
 end function;
 
 // Compute nonnegative capacitance from Stored charge and Potential voltage.
@@ -412,7 +475,8 @@ public function CapacitanceFromChargeAndVoltage(
   Potential: Voltage
 ): result of (Capacitance, UnitError);
 begin
-  return Electricity.CapacitanceFromChargeAndVoltage(Stored, Potential);
+  const Farads: float64 := try NonnegativeRatio(Stored.ToCoulombs(), Potential.ToVolts());
+  return Ok(Capacitance.FromFarads(Farads));
 end function;
 
 // Compute electric power from Potential voltage and Current, or return OutOfRange on bounds failure.
@@ -421,7 +485,8 @@ public function ElectricPower(
   Current: ElectricCurrent
 ): result of (Power, UnitError);
 begin
-  return Electricity.ElectricPower(Potential, Current);
+  const Watts: float64 := try Scale.Product(Potential.ToVolts(), Current.ToAmperes());
+  return Ok(Power.FromWatts(Watts));
 end function;
 
 // Compute molar mass from SampleMass and Amount of substance.
@@ -431,7 +496,8 @@ public function MolarMassFromMassAndAmount(
   Amount: AmountOfSubstance
 ): result of (MolarMass, UnitError);
 begin
-  return Chemistry.MolarMassFromMassAndAmount(SampleMass, Amount);
+  const Value: float64 := try Scale.Ratio(SampleMass.ToKilograms(), Amount.ToMoles());
+  return Ok(MolarMass.FromKilogramsPerMole(Value));
 end function;
 
 // Compute amount concentration from Solute amount and SolutionVolume.
@@ -442,7 +508,8 @@ public function AmountConcentrationFromAmountAndVolume(
   SolutionVolume: Volume
 ): result of (AmountConcentration, UnitError);
 begin
-  return Chemistry.AmountConcentrationFromAmountAndVolume(Solute, SolutionVolume);
+  const Value: float64 := try PerMeasure(Solute.ToMoles(), SolutionVolume.ToCubicMeters());
+  return Ok(AmountConcentration.FromMolesPerCubicMeter(Value));
 end function;
 
 // Compute mass concentration from SoluteMass and SolutionVolume.
@@ -453,7 +520,8 @@ public function MassConcentrationFromMassAndVolume(
   SolutionVolume: Volume
 ): result of (MassConcentration, UnitError);
 begin
-  return Chemistry.MassConcentrationFromMassAndVolume(SoluteMass, SolutionVolume);
+  const Value: float64 := try PerMeasure(SoluteMass.ToKilograms(), SolutionVolume.ToCubicMeters());
+  return Ok(MassConcentration.FromKilogramsPerCubicMeter(Value));
 end function;
 
 end unit;

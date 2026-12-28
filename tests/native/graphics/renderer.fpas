@@ -25,8 +25,12 @@ begin
   Fixtures.RunProbe(
     'graphics/modules',
     [
-      'Std.Graphics.Vulkan.Abi', 'Std.Graphics.Vulkan.Driver', 'Std.Graphics.Vulkan.Modules',
-      'Std.Graphics.Vulkan.Spirv'
+      'Std.Graphics.Vulkan.Abi',
+      'Std.Graphics.Vulkan.Driver',
+      'Std.Graphics.Vulkan.Modules',
+      'Std.Graphics.Vulkan.Spirv',
+      'Std.Graphics.Vulkan.Mesh.Shaders',
+      'Std.Graphics.Vulkan.Ui.Shaders'
     ], 'shader module checks passed'
   );
 end procedure;
@@ -69,8 +73,22 @@ procedure HeapSelectionAndPartialAllocation();
 begin
   Fixtures.RunProbe(
     'graphics/allocations',
-    ['Std.Graphics.Vulkan.Driver', 'Std.Graphics.Vulkan.Memory', 'Std.Ui.Window.Storage'],
+    [
+      'Std.Graphics.Vulkan.Canvas', 'Std.Graphics.Vulkan.Driver', 'Std.Graphics.Vulkan.Instances',
+      'Std.Graphics.Vulkan.Memory', 'Std.Graphics.Vulkan.Mesh', 'Std.Ui.Window.Storage'
+    ],
     'texture allocation checks passed'
+  );
+end procedure;
+
+@Test.Fact
+@Test.TimeLimit(240000)
+procedure OverlayGeometryAndReadbackBounds();
+begin
+  Fixtures.RunProbe(
+    'graphics/overlay',
+    ['Std.Graphics.Vulkan.Ui.Geometry'],
+    'overlay geometry checks passed'
   );
 end procedure;
 

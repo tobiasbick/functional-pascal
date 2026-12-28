@@ -14,6 +14,7 @@ uses Compiler.Ssa.Program as Program;
 uses Compiler.Ssa.UnitObject as UnitObject;
 uses Compiler.Ssa.UnitSpecs as UnitSpecs;
 
+// Relocation tags in the encoded unit-object format.
 const TargetFunction: int64 := 0;
 const TargetSymbolCache: int64 := 9;
 const TargetGlobalData: int64 := 10;
@@ -353,16 +354,6 @@ begin
   Assert.Equal(Original.OwnedGlobalInits, Decoded.OwnedGlobalInits);
   Assert.Equal(Original.ReleaseRoutines, Decoded.ReleaseRoutines);
   Assert.IsTrue(Decoded.ManifestBytes.Length() > 0);
-  const DecodedManifestResult: result of (UnitObject.LinkManifest, string) := UnitObject.ReadBundleManifest(
-    Decoded
-  );
-  Assert.IsTrue(DecodedManifestResult is Ok(_));
-  const DecodedManifest: UnitObject.LinkManifest := DecodedManifestResult.Unwrap();
-  Assert.Equal(Original.Manifest.Types.Length(), DecodedManifest.Types.Length());
-  Assert.Equal(Original.Manifest.Globals.Length(), DecodedManifest.Globals.Length());
-  Assert.Equal(Original.Manifest.CLibraries.Length(), DecodedManifest.CLibraries.Length());
-  Assert.Equal(Original.Manifest.CImports.Length(), DecodedManifest.CImports.Length());
-
   var Skip: dict of string to uint64 := [:];
   Skip['n3:Feature.Node'] := cast 100 as uint64;
   var FilteredTypes: dict of string to UnitObject.ManifestType := [:];
@@ -393,7 +384,24 @@ begin
   Assert.Equal('Feature.Id', GenericRoutine.GenericTemplate);
   Assert.Equal(['p5'], GenericRoutine.GenericArgs);
 
-  const NodeType: UnitObject.ManifestType := DecodedManifest.Types[0];
+  Assert.Equal(Original.Manifest.CLibraries.Length(), FilteredCLibs.Length());
+  Assert.Equal(Original.Manifest.CImports.Length(), FilteredCImports.Length());
+  Assert.Equal(
+    Original.Manifest.CLibraries[0].Files,
+    FilteredCLibs[Original.Manifest.CLibraries[0].Key].Files
+  );
+  Assert.Equal(Original.Manifest.Globals[0].Key, FilteredOwnedByInit['Feature.InitCount']);
+
+  // A second bundle can fill the skipped key without overwriting existing entries.
+  Skip := [:];
+  Assert.IsTrue(
+    UnitObject.DecodeManifestInto(
+      Decoded.ManifestBytes, Skip, var FilteredTypes, var FilteredGlobals,
+      var FilteredOwnedByInit, var FilteredCLibs, var FilteredCImports
+    ) is Ok(_)
+  );
+  Assert.Equal(Original.Manifest.Types.Length(), FilteredTypes.Length());
+  const NodeType: UnitObject.ManifestType := FilteredTypes[Original.Manifest.Types[0].Key];
   Assert.Equal('Feature.ReleaseNode', NodeType.ReleaseName);
   Assert.IsTrue(NodeType.HasCAggregate);
   Assert.Equal(16, NodeType.CAggSize);
@@ -412,12 +420,12 @@ begin
   Assert.Equal(cast 1 as uint64, CallType.FlavorOrArity);
   Assert.Equal([cast 0 as uint64, cast 1 as uint64], CallType.ParamModes);
 
-  const Glob: UnitObject.ManifestGlobal := DecodedManifest.Globals[0];
+  const Glob: UnitObject.ManifestGlobal := FilteredGlobals[Original.Manifest.Globals[0].Key];
   Assert.IsTrue(Glob.Mutable);
   Assert.IsTrue(Glob.Owned);
   Assert.Equal('Feature.InitCount', Glob.InitializerName);
 
-  const Imp: UnitObject.ManifestCImport := DecodedManifest.CImports[0];
+  const Imp: UnitObject.ManifestCImport := FilteredCImports[Original.Manifest.CImports[0].Key];
   Assert.IsTrue(Imp.SaveError);
   Assert.Equal('demo_fn', Imp.Name);
 
@@ -444,7 +452,16 @@ begin
     ]
   );
 
-  Assert.Equal('', ObjectManifest.VerifyCoverage(Prog, [Bundle]));
+  var Incomplete: UnitObject.Bundle := SampleBundle();
+  Incomplete.Manifest.CLibraries := [];
+  var Failed: Program.Module := Prog;
+  Assert.IsTrue(ObjectManifest.MaterializeWithIndex(var Failed, [Incomplete]) is Error(_));
+
+  var Corrupt: UnitObject.Bundle := Bundle;
+  Corrupt.ManifestBytes := Bundle.ManifestBytes + [cast 0 as uint8];
+  Failed := Prog;
+  Assert.IsTrue(ObjectManifest.MaterializeWithIndex(var Failed, [Corrupt]) is Error(_));
+
   Assert.IsTrue(ObjectManifest.MaterializeWithIndex(var Prog, [Bundle]) is Ok(_));
 
   const NodeId: int64 := FindTypeByKey(Prog, 'n3:Feature.Node');
@@ -499,8 +516,6 @@ begin
   Assert.Equal('demo_fn', DecodeString(Prog, Prog.CImports[0].Name));
   Assert.IsTrue(Prog.CImports[0].SaveError);
   Assert.Equal(cast 0 as uint64, Prog.CImports[0].Library);
-
-  Assert.Equal('', ObjectManifest.VerifyCoverage(Prog, [Bundle]));
 end procedure;
 
 @Test.Fact

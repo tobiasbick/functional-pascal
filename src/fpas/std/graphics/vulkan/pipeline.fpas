@@ -10,145 +10,37 @@ uses Std.Graphics.Vulkan.Model as Model;
 uses Std.Graphics.Vulkan.Modules as Modules;
 uses Std.Graphics.Vulkan.Resources as Resources;
 uses Std.Graphics.Vulkan.Spirv as S;
+uses Std.Graphics.Vulkan.Triangles as Triangles;
 uses Std.Interop.C as C;
-
-type Create = cpointer of function(
-  Device: uint64;
-  Cache: uint64;
-  Count: uint32;
-  var Info: Abi.PipelineInfo;
-  Allocator: uint64;
-  var Pipeline: uint64
-): int32;
 
 function BuildPair(
   Context: Canvas.Context;
   Pass: uint64;
-  Format: uint32;
   Fragment: S.Stage;
   OverSlot: cpointer of uint64;
   AddSlot: cpointer of uint64
 ): result of (boolean, Model.VulkanError);
 begin
   const Data: Driver.View := Context.Session.Data;
-  const Make: Create := C.Assume(try Driver.Device(Data, 'vkCreateGraphicsPipelines'));
   using const Handles: C.Block of uint64 := C.Allocate(2);
   using const Pair: Modules.Pair := Modules.Pair(
     Data := Data,
-    Handles := Handles.Address(),
-    Fragment := Fragment
+    Handles := Handles.Address()
   );
-  discard try Modules.Open(Pair);
+  discard try Modules.Open(Pair, Fragment);
 
-  using const Name: C.Block of C.Char := C.TextBlock('main');
-  using const Stages: C.Block of Abi.StageInfo := C.Allocate(2);
-  Stages.Store(
-    0,
-    Abi.StageInfo(Tag := 18, Kind := 1, Module := Handles.Load(0), Name := Some(Name.Address()))
+  return Triangles.Create(
+    Pair, Pass, C.Load(Context.Data.Layout),
+    Abi.VertexBinding(Stride := cast Instances.Stride as uint32, Rate := 1),
+    [
+      Abi.VertexAttribute(Location := 0, Format := 109, Offset := 0),
+      Abi.VertexAttribute(Location := 1, Format := 108, Offset := 16),
+      Abi.VertexAttribute(Location := 2, Format := 108, Offset := 32),
+      Abi.VertexAttribute(Location := 3, Format := 109, Offset := 48),
+      Abi.VertexAttribute(Location := 4, Format := 109, Offset := 64)
+    ],
+    Context.Settings.BatchSize = 1, false, OverSlot, Some(AddSlot)
   );
-  Stages.Store(
-    1,
-    Abi.StageInfo(Tag := 18, Kind := $10, Module := Handles.Load(1), Name := Some(Name.Address()))
-  );
-  using const Bindings: C.Block of Abi.VertexBinding := C.Allocate(1);
-  Bindings.Store(0, Abi.VertexBinding(Stride := cast Instances.Stride as uint32, Rate := 1));
-  using const Attributes: C.Block of Abi.VertexAttribute := C.Allocate(5);
-  for I: int64 := 0 to 4 do
-    Attributes.Store(
-      I, Abi.VertexAttribute(
-        Location := cast I as uint32, Offset := cast (16 * I) as uint32,
-        Format := if (I = 0) or (I = 3) or (I = 4) then
-          109
-        else
-          108
-        end if
-      )
-    );
-  end for;
-
-  using const Vertices: C.Block of Abi.VertexInput := C.Allocate(1);
-  Vertices.Store(
-    0, Abi.VertexInput(
-      Tag := 19, BindingCount := 1, Bindings := Some(Bindings.Address()),
-      AttributeCount := 5, Attributes := Some(Attributes.Address())
-    )
-  );
-  using const Input: C.Block of Abi.Assembly := C.Allocate(1);
-  Input.Store(
-    0, Abi.Assembly(
-      Tag := 20, Topology := if Context.Settings.BatchSize = 1 then
-        4
-      else
-        3
-      end if
-    )
-  );
-  using const Viewport: C.Block of Abi.ViewportState := C.Allocate(1);
-  Viewport.Store(0, Abi.ViewportState(Tag := 22, ViewportCount := 1, ScissorCount := 1));
-  using const Raster: C.Block of Abi.Rasterization := C.Allocate(1);
-  Raster.Store(0, Abi.Rasterization(Tag := 23, LineWidth := 1.0));
-  using const Multisample: C.Block of Abi.Samples := C.Allocate(1);
-  Multisample.Store(0, Abi.Samples(Tag := 24, Count := 1));
-
-  // Straight RGB uses SRC_ALPHA, while source alpha itself has weight ONE.
-  // The destination color factor changes from ONE_MINUS_SRC_ALPHA to ONE for additive sprites.
-  using const Attachment: C.Block of Abi.Blend := C.Allocate(1);
-  using const Blending: C.Block of Abi.BlendState := C.Allocate(1);
-  Blending.Store(
-    0,
-    Abi.BlendState(Tag := 26, Count := 1, Attachments := Some(Attachment.Address()))
-  );
-  using const States: C.Block of uint32 := C.Allocate(2);
-  States.Store(0, 0);
-  States.Store(1, 1);
-  using const Dynamic: C.Block of Abi.DynamicState := C.Allocate(1);
-  Dynamic.Store(0, Abi.DynamicState(Tag := 27, Count := 2, States := Some(States.Address())));
-
-  var Info: Abi.PipelineInfo := Abi.PipelineInfo(
-    Tag := 28,
-    Count := 2,
-    Stages := Some(Stages.Address()),
-    Vertices := Some(Vertices.Address()),
-    Input := Some(Input.Address()),
-    Viewport := Some(
-      Viewport.Address()
-    ),
-    Raster := Some(Raster.Address()),
-    Multisample := Some(Multisample.Address()),
-    Blending := Some(Blending.Address()),
-    Dynamic := Some(Dynamic.Address()),
-    Layout := C.Load(Context.Data.Layout),
-    Pass := Pass,
-    Index := -1
-  );
-  for I: int64 := 0 to 1 do
-    Attachment.Store(
-      0, Abi.Blend(
-        Enable := 1, SourceColor := 6, DestinationColor := if I = 0 then
-          7
-        else
-          1
-        end if,
-        SourceAlpha := 1, DestinationAlpha := 7, WriteMask := 15
-      )
-    );
-    var Handle: uint64 := 0;
-    discard try Driver.Checked(
-      Data, 'vkCreateGraphicsPipelines',
-      Make(C.Load(Data.Device), 0, 1, var Info, 0, var Handle)
-    );
-    if Handle = 0 then
-      return Error(Model.VulkanError.InvalidReply('vkCreateGraphicsPipelines'));
-    end if;
-
-    if I = 0 then
-      C.Store(OverSlot, Handle);
-    else
-      C.Store(AddSlot, Handle);
-    end if;
-  end for;
-
-  return Ok(true);
 end function;
 
 function Build(
@@ -175,11 +67,9 @@ begin
     end if;
   end for;
 
-  discard try Driver.Device(Data, 'vkDestroyPipeline');
   discard try BuildPair(
     Context,
     Pass,
-    Format,
     S.Stage.Fragment,
     Context.Data.Pipeline,
     Context.Data.Additive
@@ -187,7 +77,6 @@ begin
   discard try BuildPair(
     Context,
     Pass,
-    Format,
     S.Stage.FragmentCover,
     Context.Data.CoverPipeline,
     Context.Data.CoverAdditive
@@ -242,7 +131,6 @@ begin
     case BuildPair(
       Context,
       Pass,
-      Format,
       S.Stage.FragmentSdf,
       State.SdfPipeline,
       State.SdfAdditive

@@ -293,7 +293,7 @@ begin
   );
   const Choice: Ui.FontAsset := Ui.FromAtlas(Page, Assets.FontName).Unwrap();
   const Items: array of S.Asset := Assets.LoadAll(Some(Choice));
-  Assert.Equal(25, Items.Length());
+  Assert.Equal(Assets.ArtCount + 1, Items.Length());
   Assert.Equal(Assets.SkinName, Items[2].Name);
   Assert.Equal(G.Filter.Nearest, Items[2].Filter);
   Assert.Equal(G.Filter.Linear, Items[Items.Length() - 1].Filter);
@@ -329,7 +329,7 @@ begin
   end if;
 
   const Items: array of S.Asset := Assets.LoadAll(Choice);
-  Assert.Equal(25, Items.Length());
+  Assert.Equal(Assets.ArtCount + 1, Items.Length());
   Assert.Equal(Assets.FontName, Items[Items.Length() - 1].Name);
   Assert.Equal(G.Filter.Linear, Items[Items.Length() - 1].Filter);
   Assert.IsTrue(Items[Items.Length() - 1].Image.IsValid());

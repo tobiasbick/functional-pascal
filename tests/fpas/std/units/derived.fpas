@@ -18,6 +18,34 @@ begin
 end procedure;
 
 @Test.Fact
+procedure RejectsNegativeValuesBeforeRangeChecksAndNormalizesZero();
+begin
+  ExpectUnitError(
+    Units.UnitError.NegativeValue,
+    Units.Mass.FromUnit(-Math.MaxFinite, Units.MassUnit.MetricTon)
+  );
+  ExpectUnitError(
+    Units.UnitError.NegativeValue,
+    Units.ResistanceFromVoltageAndCurrent(
+      Units.Voltage.FromVolts(-Math.MaxFinite), Units.ElectricCurrent.FromAmperes(Math.MinPositive)
+    )
+  );
+  ExpectUnitError(
+    Units.UnitError.ZeroDivisor,
+    Units.PressureFromForceAndArea(Units.Force.FromNewtons(-1.0), Units.Area.FromSquareMeters(-0.0))
+  );
+
+  const Rate: Units.Speed := Units.Speed.FromMetersPerSecond(-0.0);
+  const Zero: Units.Duration := Units.DurationFromSeconds(0);
+  const Second: Units.Duration := Units.DurationFromSeconds(1);
+  Assert.IsFalse(Math.SignBit(Units.TravelDistance(Rate, Zero).Unwrap().ToMeters()));
+  Assert.IsTrue(Math.SignBit(Units.TravelDistance(Rate, Second).Unwrap().ToMeters()));
+  Assert.IsFalse(
+    Math.SignBit(Units.Mass.FromUnit(-0.0, Units.MassUnit.Gram).Unwrap().ToKilograms())
+  );
+end procedure;
+
+@Test.Fact
 procedure GeometryUnitsConversionsAndRelations();
 begin
   // Area

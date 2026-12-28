@@ -2,17 +2,28 @@
 
 unit Compiler.Source.Wire;
 
+const FnvOffset: int64 := 2166136261;
+const FnvPrime: int64 := 16777619;
+const WordMask: int64 := 4294967295;
+
 // Return the 32-bit FNV-1a checksum of Data from Start up to, but excluding, Past.
 public function Checksum(Data: array of uint8; Start: int64; Past: int64): int64;
 requires (Start >= 0) and (Start <= Past) and (Past <= Data.Length());
 ensures (Out: int64): (Out >= 0) and (Out < 4294967296);
 begin
-  var Value: int64 := 2166136261;
+  var Value: int64 := FnvOffset;
   for Index: int64 := Start to Past - 1 do
-    Value := ((Value xor cast Data[Index] as int64) * 16777619) and 4294967295;
+    Value := ((Value xor cast Data[Index] as int64) * FnvPrime) and WordMask;
   end for;
 
   return Value;
+end function;
+
+// Return Payload followed by its four-byte little-endian checksum.
+public function Seal(Payload: array of uint8): array of uint8;
+ensures (Out: array of uint8): Out.Length() = Payload.Length() + 4;
+begin
+  return Payload + U32(Checksum(Payload, 0, Payload.Length()));
 end function;
 
 // Encode nonnegative Number as an unsigned little-endian 32-bit word.
@@ -37,21 +48,12 @@ end function;
 public function I64(Number: int64): array of uint8;
 ensures (Out: array of uint8): Out.Length() = 8;
 begin
-  var Low: int64 := Number mod 4294967296;
-  if Low < 0 then
-    Low := Low + 4294967296;
-  end if;
-  var High: int64 := (Number - Low) div 4294967296;
-  if High < 0 then
-    High := High + 4294967296;
-  end if;
-
-  return U32(Low) + U32(High);
+  return U32(Number and $ffffffff) + U32((Number shr 32) and $ffffffff);
 end function;
 
 // Decode an unsigned little-endian word from Bytes beginning at offset Start.
 public function ReadWord(Bytes: array of uint8; Start: int64): int64;
-requires (Start >= 0) and (Start + 4 <= Bytes.Length());
+requires (Start >= 0) and (Start <= Bytes.Length() - 4);
 ensures (Out: int64): Out >= 0;
 begin
   return cast Bytes[Start] as int64 + cast Bytes[Start + 1] as int64 * 256 +

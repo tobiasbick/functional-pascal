@@ -35,7 +35,9 @@ Failed insertions increment `droppedRoutines`, `droppedLines`, `droppedEdges`, o
 
 When `FPAS_PROFILE_SAMPLE` has a nonempty value, the runtime skips 32 to 98 runtime events between cooperative stack samples and also starts a 10 ms background OS timer sampler.
 On Windows, the timer thread briefly suspends the main thread, reads `RIP` and the shadow frame chain when no profiler update is active, and immediately resumes before recording the sample.
-On Linux, the timer thread sends `SIGPROF` to the main thread; the async-signal-safe handler captures `RIP` and the shadow frame chain into a mailbox drained by the timer thread.
+On Linux, the timer thread sends `SIGPROF` to the main thread only after the runtime installs its signal action.
+The signal handler records `RIP` and the shadow frame chain in a mailbox for the timer thread.
+If the operating system cannot prepare timer sampling, cooperative sampling and the timeout watcher can still run.
 Because the timer sampler inspects the running thread even without calls or allocations, tight CPU loops record both routine and line samples.
 Host calls and task switches also settle timing.
 Each sample charges the elapsed interval to the active frame and increments per-routine and per-line `samples`.
@@ -76,6 +78,7 @@ The [report reader](../../../../src/fpas/compiler/compiler/cli/run/profilereport
 - [Layout constants](../../../../src/fpas/compiler/compiler/source/target/layout.fpas)
 - [Process profiler cell](../../../../src/fpas/runtime/native/runtime/state.fpas)
 - [Native profile tests](../../../../tests/native/profile/profile.fpas)
+- [Snapshot watcher after timer setup failure](../../../../tests/native/profile/sampler.fpas)
 - [Release timing on return and failure](../../../../tests/native/profile/cleanup.fpas)
 - [C union update allocation test](../../../../tests/native/profile/union_updates.fpas)
 - [Independent scope profile test](../../../../tests/native/ffi/foreign.fpas)

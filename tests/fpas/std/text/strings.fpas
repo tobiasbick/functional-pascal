@@ -7,6 +7,22 @@ uses Std.Test.Assert as Assert;
 uses Std.Text.Strings as Strings;
 
 @Test.Fact
+procedure FindsSingleByteSeparatorsAcrossVectorBoundaries();
+begin
+  var Prefix: string := 'ä🙂';
+  for Width: int64 := 6 to 68 do
+    const Input: string := Prefix + '::' + Prefix + ':';
+    Assert.Equal(Some(Prefix.Length()), Strings.IndexOf(Input, ':'));
+    Assert.Equal(None, Strings.IndexOf(Input, ';'));
+    Assert.Equal([Prefix, '', Prefix, ''], Strings.Split(Input, ':'));
+    Assert.Equal(Prefix + '||' + Prefix + '|', Strings.Replace(Input, ':', '|'));
+    Prefix := Prefix + 'x';
+  end for;
+
+  Assert.Equal(Some(1), Strings.IndexOf('🙂'#0'X', #0));
+end procedure;
+
+@Test.Fact
 procedure MatchesPrefixesSuffixesAndSearches();
 begin
   Assert.IsTrue(Strings.StartsWith('abcdef', ''));

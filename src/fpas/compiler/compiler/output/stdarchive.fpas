@@ -4,9 +4,7 @@ unit Compiler.Output.StdArchive;
 
 uses Std.Collections.ArrayList as ArrayList;
 uses Std.Io.Fs as Fs;
-uses Std.Io.Fs.File as File;
 uses Std.Io.Fs.Path as Paths;
-uses Std.Io.Fs.Temp as Temp;
 uses Std.Process as Process;
 uses Std.Text.Builder as Builder;
 uses Std.Text.Format as Format;
@@ -26,6 +24,7 @@ uses Compiler.Ssa.Program as SsaProgram;
 uses Compiler.Ssa.UnitObject as UnitObject;
 uses Compiler.Syntax.Nodes as Nodes;
 uses Compiler.Workspace.Cache as Cache;
+uses Compiler.Workspace.Files as Files;
 uses Compiler.Workspace.FpLib as FpLib;
 uses Compiler.Workspace.FpUnit as FpUnit;
 uses Compiler.Workspace.ProjectModel as ProjectModel;
@@ -80,84 +79,66 @@ begin
   return Ok(Builder.Finish(Source));
 end function;
 
-// Compile all exported Std.* units under StandardRoot into an indexed .fpstd archive using
-// StandardDigest (or the active SDK digest when empty). OutputParent provides a writable directory
-// for the temporary driver file.
-public function BuildWithDigest(
+// Add an in-memory program that imports the public units of Sdk under StandardRoot.
+// The first project supplies the entry point for eager native lowering.
+public function WithDriver(
   StandardRoot: string;
-  OutputParent: string;
-  StandardDigest: array of uint8
-): result of (array of uint8, string);
+  Sdk: Workspace.Snapshot
+): result of (Workspace.Snapshot, string);
 requires StandardRoot <> '';
 begin
   Native.RequireRuntime();
-  const Sdk: Workspace.Snapshot := Analysis.OpenSdk();
+  const Source: string := try BuildDriverSource(Sdk);
+  const Path: string := Paths.Join(StandardRoot, 'std-archive.fpas', Paths.NativeStyle());
+  var Sources: Files.Cache := Sdk.Sources;
+  Files.Overlay(var Sources, [Path: Source.ToUtf8Bytes()]);
+  const Project: ProjectModel.ProjectSpec := ProjectModel.ProjectSpec(
+    Path := Path, Directory := StandardRoot, Name := 'StdArchive',
+    Kind := ProjectModel.ProjectKind.ProgramProject, Entry := Path
+  );
+  return Ok(
+    Sdk with
+      Context := Path;
+      Roots := [Path];
+      Projects := [Project];
+      Sources := Sources;
+    end with
+  );
+end function;
+
+// Compile all exported units under StandardRoot into an indexed .fpstd archive.
+public function Build(StandardRoot: string): result of (array of uint8, string);
+requires StandardRoot <> '';
+begin
+  var Snapshot: Workspace.Snapshot := try WithDriver(StandardRoot, Analysis.OpenSdk());
   const Tool: array of uint8 := case Cache.UnitDigest(Process.ExecutablePath()) of
     when Ok(const Digest: array of uint8): Digest;
     when Error(_): [];
   end case;
-  const EffectiveDigest: array of uint8 := if StandardDigest.Length() > 0 then
-    StandardDigest
-  else
-    Sdk.StandardDigest
-  end if;
-  const SdkDigest: string := Key(EffectiveDigest, Tool);
+  const SdkDigest: string := Key(Snapshot.StandardDigest, Tool);
   if SdkDigest = '' then
     return Error(
       'Cannot identify the compiler or the standard-library index. Run fpas runtime index.'
     );
   end if;
 
-  const Source: string := try BuildDriverSource(Sdk);
-  const ScratchParent: string := if OutputParent <> '' then
-    OutputParent
-  else
-    '.'
-  end if;
-  case BuildInDirectory(StandardRoot, ScratchParent, Source, SdkDigest) of
-    when Ok(const Built: result of (array of uint8, string)):
-      return Built;
-    when Error(_):
-      return Error('Cannot create the temporary std-archive driver in ' + ScratchParent);
-  end case;
-end function;
-
-// Compile all exported Std.* units under StandardRoot into an indexed .fpstd archive.
-// OutputParent provides a writable directory for the temporary driver file.
-public function Build(
-  StandardRoot: string;
-  OutputParent: string
-): result of (array of uint8, string);
-requires StandardRoot <> '';
-begin
-  return BuildWithDigest(StandardRoot, OutputParent, []);
-end function;
-
-function BuildInDirectory(
-  StandardRoot: string;
-  Parent: string;
-  Source: string;
-  SdkDigest: string
-): result of (result of (array of uint8, string), Fs.IoError);
-begin
-  using const Scratch: Temp.Entry := try Temp.CreateDirectory(Parent, 'fpas-std-archive-');
-  const DriverPath: string := Paths.Join(
-    try Temp.Path(Scratch),
-    'std-archive.fpas',
-    Paths.NativeStyle()
+  var World: Model.WorkspaceSemantics := CheckCache.CheckForArchive(var Snapshot);
+  const Units: array of UnitObject.ArchiveUnit := try Compile(
+    StandardRoot,
+    Snapshot.Context,
+    var World
   );
-  discard try File.CreateBytes(DriverPath, Source.ToUtf8Bytes());
-  return Ok(CompileArchive(StandardRoot, DriverPath, SdkDigest));
+  return Ok(UnitObject.EncodeArchive(SdkDigest, Units));
 end function;
 
-function CompileArchive(
+// Consume World checked for DriverPath and return the encoded native units under StandardRoot.
+public function Compile(
   StandardRoot: string;
   DriverPath: string;
-  SdkDigest: string
-): result of (array of uint8, string);
+  var World: Model.WorkspaceSemantics
+): result of (array of UnitObject.ArchiveUnit, string);
+requires (StandardRoot <> '') and (DriverPath <> '');
 begin
-  var Snapshot: Workspace.Snapshot := Analysis.Open(DriverPath, [:]);
-  var World: Model.WorkspaceSemantics := CheckCache.CheckForArchive(var Snapshot);
   var Prefixes: ArrayList.Buffer of string := ArrayList.Empty();
   var Digests: ArrayList.Buffer of string := ArrayList.Empty();
   var Seen: dict of string to boolean := [:];
@@ -201,7 +182,7 @@ begin
     end if;
   end for;
 
-  return Ok(UnitObject.EncodeArchive(SdkDigest, ArrayList.Finish(UnitsOut)));
+  return Ok(ArrayList.Finish(UnitsOut));
 end function;
 
 function EnsureArchive(StandardRoot: string; Digest: string): boolean;

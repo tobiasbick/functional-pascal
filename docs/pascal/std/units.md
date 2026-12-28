@@ -54,148 +54,150 @@ work = 50 J, torque = 50 N·m
 
 ## SI base quantities
 
-Each quantity is a nominal `record` or alias. The compiler rejects mismatched quantity types at build time.
-`Duration` aliases [`Std.Time.Duration`](time.md) directly so callers share elapsed times without conversion.
-Signed `float64` quantities preserve `-0.0` in canonical constructors. Nonnegative `float64` quantities normalize `-0.0` to `+0.0`.
-All conversions evaluate in `float128` with exact SI and NIST SP 811 factors before rounding to `float64`.
+The compiler rejects mismatched quantity types.
+Except for `Duration`, quantities store a canonical `float64` value.
+Signed constructors preserve `-0.0`. Nonnegative constructors return `+0.0` for either zero.
 
-| Quantity | Canonical unit | Sign rule | Unit enum variants and exact definitions |
+The tables give the canonical unit and the factor for each unit enum variant.
+Multiply by the factor to convert to the canonical unit. Divide to convert back.
+Conversions use exact rational factors in `float128` before rounding to `float64`.
+For example, `LengthUnit.Inch` represents exactly `127/5000` meter.
+See [unit symbols](units/text.md#unit-symbols) for the corresponding text.
+
+| Quantity | Unit | Sign | Variants and factors |
 | --- | --- | --- | --- |
-| `Length` | `m` (`float64`) | Signed | `Millimeter` (`1/1000 m`), `Centimeter` (`1/100 m`), `Meter` (`1 m`), `Kilometer` (`1000 m`), `Inch` (`127/5000 m`), `Foot` (`381/1250 m`), `Mile` (`201168/125 m`) |
-| `Mass` | `kg` (`float64`) | Nonnegative | `Milligram` (`1/1000000 kg`), `Gram` (`1/1000 kg`), `Kilogram` (`1 kg`), `MetricTon` (`1000 kg`), `Pound` (`45359237/100000000 kg`) |
-| `Duration` | `ns` (`int128`) | Signed | `Nanosecond` (`1 ns`), `Millisecond` (`1000000 ns`), `Second` (`1000000000 ns`), `Minute` (`60 s`), `Hour` (`3600 s`) |
-| `ElectricCurrent` | `A` (`float64`) | Signed | `Microampere` (`1/1000000 A`), `Milliampere` (`1/1000 A`), `Ampere` (`1 A`) |
-| `Temperature` | `K` (`float64`) | `>= 0 K` point | `Kelvin` (`K`), `Celsius` (`C + 273.15 K`), `Fahrenheit` (`(F + 459.67) * 5/9 K`) |
-| `TemperatureDifference` | `K` (`float64`) | Signed interval | `Kelvin` (`1 K`), `Celsius` (`1 K`), `Fahrenheit` (`5/9 K`) |
-| `AmountOfSubstance` | `mol` (`float64`) | Nonnegative | `Micromole` (`1/1000000 mol`), `Millimole` (`1/1000 mol`), `Mole` (`1 mol`) |
-| `LuminousIntensity` | `cd` (`float64`) | Nonnegative | `Millicandela` (`1/1000 cd`), `Candela` (`1 cd`) |
+| `Length` | m | Signed | `Millimeter` 1/1000, `Centimeter` 1/100, `Meter` 1, `Kilometer` 1000, `Inch` 127/5000, `Foot` 381/1250, `Mile` 201168/125 |
+| `Mass` | kg | Nonnegative | `Milligram` 10⁻⁶, `Gram` 10⁻³, `Kilogram` 1, `MetricTon` 1000, `Pound` 45359237/100000000 |
+| `Duration` | ns | Signed | `Nanosecond` 1, `Millisecond` 10⁶, `Second` 10⁹, `Minute` 60 × 10⁹, `Hour` 3600 × 10⁹ |
+| `ElectricCurrent` | A | Signed | `Microampere` 10⁻⁶, `Milliampere` 10⁻³, `Ampere` 1 |
+| `Temperature` | K | Nonnegative | `Kelvin` K, `Celsius` C + 273.15, `Fahrenheit` (F + 459.67) × 5/9 |
+| `TemperatureDifference` | K | Signed | `Kelvin` 1, `Celsius` 1, `Fahrenheit` 5/9 |
+| `AmountOfSubstance` | mol | Nonnegative | `Micromole` 10⁻⁶, `Millimole` 10⁻³, `Mole` 1 |
+| `LuminousIntensity` | cd | Nonnegative | `Millicandela` 10⁻³, `Candela` 1 |
 
 ### Duration helpers
 
-- `DurationFromNanoseconds`, `DurationFromMinutes`, and `DurationFromHours` return `Error(UnitError.OutOfRange)` on `Std.Time.Duration` overflow.
-- `DurationFromMilliseconds`, `DurationFromSeconds`, `DurationToNanoseconds`, `DurationToSeconds`, and `DurationToUnit` convert `Duration` values directly.
+`Duration` aliases [`Std.Time.Duration`](time.md). `DurationToNanoseconds` returns the exact signed `int128` count.
+`DurationFromNanoseconds`, `DurationFromMinutes` and `DurationFromHours` return `Error(UnitError.OutOfRange)` on overflow.
+`DurationFromMilliseconds`, `DurationFromSeconds`, `DurationToSeconds` and `DurationToUnit` return values directly.
 
 ## Temperature points and intervals
 
-`Temperature` models an absolute thermodynamic temperature point (`>= 0 K`).
-`TemperatureDifference` models a signed temperature interval.
-Offsets (`273.15` for Celsius and `459.67` for Fahrenheit) apply only to `Temperature`, never to `TemperatureDifference`.
+Only temperature points use offsets. An interval of 10 °C equals 10 K.
+`Temperature.FromKelvin` requires a nonnegative argument.
+`TryFromKelvin`, `FromCelsius`, `FromFahrenheit` and `FromUnit` return `BelowAbsoluteZero` below 0 K (−273.15 °C or −459.67 °F).
 
-- `Temperature.FromKelvin` requires `Kelvin >= 0.0`.
-- `Temperature.TryFromKelvin`, `Temperature.FromCelsius`, `Temperature.FromFahrenheit`, and `Temperature.FromUnit` return `Error(UnitError.BelowAbsoluteZero)` below `0 K` (`-273.15 °C`, `-459.67 °F`).
-- `Temperature` defines no `Add` method for two temperature points.
-- `T.Difference(Ref)` returns `TemperatureDifference` equal to `T - Ref`.
-- `T.AddDifference(Delta)` and `T.SubtractDifference(Delta)` shift a point by a `TemperatureDifference` and return `Error(UnitError.BelowAbsoluteZero)` or `Error(UnitError.OutOfRange)` on bounds failure.
-- `TemperatureDifference` supports `Add`, `Subtract`, `Negate`, `Abs`, `Scale`, `Ratio`, and `Compare`.
+Use `T.Difference(Ref)` to subtract points and get a signed `TemperatureDifference`.
+You cannot add two points. Use `T.AddDifference(Delta)` or `T.SubtractDifference(Delta)` to shift a point.
+These operations can return `BelowAbsoluteZero` or `OutOfRange`.
+Intervals support `Add`, `Subtract`, `Negate`, `Abs`, `Scale`, `Ratio` and `Compare`.
 
 ## Derived quantities
 
-Every derived quantity exposes `Zero`, canonical `From*`/`To*`, `FromUnit`/`ToUnit`, unit helpers, `Compare`, `Add`, `Scale`, and `Ratio`.
-Signed quantities also expose `Subtract`, `Negate`, and `Abs`.
-Nonnegative quantities expose `TryFrom*`, `TrySubtract`, and `TryScale` instead of signed subtraction.
-`Energy` (`J`) and `Torque` (`N·m`) are distinct types even though both have dimension `N·m`.
-`Angle` (`rad`) and `Cycles` (`cycle`) are distinct types.
+Each type provides `Zero`, `FromUnit`, `ToUnit`, unit-specific `From*` and `To*` methods, `Compare`, `Add`, `Scale` and `Ratio`.
+Signed types also provide `Subtract`, `Negate` and `Abs`. Nonnegative types provide `TryFrom*`, `TrySubtract` and `TryScale`.
+`Energy` and `Torque` are distinct types. So are `Angle` and `Cycles`.
+
+Every relation below returns `result of (T, UnitError)` and can fail with `OutOfRange`.
+The tables give the success type `T` and any additional errors. Arguments appear in call order.
 
 ### Geometry
 
-| Quantity | Canonical unit | Sign rule | Unit enum variants and exact definitions |
+| Quantity | Unit | Sign | Variants and factors |
 | --- | --- | --- | --- |
-| `Area` | `m²` (`float64`) | Signed | `SquareMillimeter` (`1/1000000 m²`), `SquareCentimeter` (`1/10000 m²`), `SquareMeter` (`1 m²`), `SquareKilometer` (`1000000 m²`) |
-| `Volume` | `m³` (`float64`) | Signed | `CubicMillimeter` (`1/1000000000 m³`), `Milliliter` (`1/1000000 m³`), `CubicCentimeter` (`1/1000000 m³`), `Liter` (`1/1000 m³`), `CubicMeter` (`1 m³`) |
-| `Angle` | `rad` (`float64`) | Signed | `Radian` (`1 rad`), `Degree` (`pi/180 rad` in `float128`), `Turn` (`2*pi rad` in `float128`) |
-| `Cycles` | `cycle` (`float64`) | Nonnegative | `Cycle` (`1 cycle`) |
+| `Area` | m² | Signed | `SquareMillimeter` 10⁻⁶, `SquareCentimeter` 10⁻⁴, `SquareMeter` 1, `SquareKilometer` 10⁶ |
+| `Volume` | m³ | Signed | `CubicMillimeter` 10⁻⁹, `Milliliter` and `CubicCentimeter` 10⁻⁶, `Liter` 10⁻³, `CubicMeter` 1 |
+| `Angle` | rad | Signed | `Radian` 1, `Degree` π/180, `Turn` 2π, using `float128` for π |
+| `Cycles` | cycle | Nonnegative | `Cycle` 1 |
 
-| Relation routine | Signature | Failure conditions |
-| --- | --- | --- |
-| `AreaFromLengths` | `(First: Length; Second: Length): result of (Area, UnitError)` | `OutOfRange` |
-| `VolumeFromAreaAndLength` | `(Surface: Area; Height: Length): result of (Volume, UnitError)` | `OutOfRange` |
+`AreaFromLengths(First: Length; Second: Length)` gives `Area`.
+`VolumeFromAreaAndLength(Surface: Area; Height: Length)` gives `Volume`.
 
 ### Motion
 
-| Quantity | Canonical unit | Sign rule | Unit enum variants and exact definitions |
+| Quantity | Unit | Sign | Variants and factors |
 | --- | --- | --- | --- |
-| `Speed` | `m/s` (`float64`) | Signed | `MetersPerSecond` (`1 m/s`), `KilometersPerHour` (`5/18 m/s`) |
-| `Acceleration` | `m/s²` (`float64`) | Signed | `MetersPerSecondSquared` (`1 m/s²`) |
-| `Frequency` | `Hz` (`float64`) | Nonnegative | `Hertz` (`1 Hz`), `Kilohertz` (`1000 Hz`), `Megahertz` (`1000000 Hz`), `Gigahertz` (`1000000000 Hz`) |
+| `Speed` | m/s | Signed | `MetersPerSecond` 1, `KilometersPerHour` 5/18 |
+| `Acceleration` | m/s² | Signed | `MetersPerSecondSquared` 1 |
+| `Frequency` | Hz | Nonnegative | `Hertz` 1, `Kilohertz` 10³, `Megahertz` 10⁶, `Gigahertz` 10⁹ |
 
-| Relation routine | Signature | Failure conditions |
+| Relation | T | Additional errors |
 | --- | --- | --- |
-| `TravelSpeed` / `Speed.FromTravel` | `(Distance: Length; Elapsed: Duration): result of (Speed, UnitError)` | `NonPositiveDuration`, `OutOfRange` |
-| `TravelDistance` | `(Rate: Speed; Elapsed: Duration): result of (Length, UnitError)` | `NegativeValue`, `OutOfRange` |
-| `AccelerationFromSpeedChange` | `(DeltaSpeed: Speed; Elapsed: Duration): result of (Acceleration, UnitError)` | `NonPositiveDuration`, `OutOfRange` |
-| `SpeedChangeFromAcceleration` | `(Rate: Acceleration; Elapsed: Duration): result of (Speed, UnitError)` | `NegativeValue`, `OutOfRange` |
-| `FrequencyFromCycles` | `(Count: Cycles; Elapsed: Duration): result of (Frequency, UnitError)` | `NonPositiveDuration`, `OutOfRange` |
-| `FrequencyFromPeriod` | `(Period: Duration): result of (Frequency, UnitError)` | `NonPositiveDuration`, `OutOfRange` |
+| `TravelSpeed(Distance: Length; Elapsed: Duration)` or `Speed.FromTravel` | `Speed` | `NonPositiveDuration` |
+| `TravelDistance(Rate: Speed; Elapsed: Duration)` | `Length` | `NegativeValue` |
+| `AccelerationFromSpeedChange(DeltaSpeed: Speed; Elapsed: Duration)` | `Acceleration` | `NonPositiveDuration` |
+| `SpeedChangeFromAcceleration(Rate: Acceleration; Elapsed: Duration)` | `Speed` | `NegativeValue` |
+| `FrequencyFromCycles(Count: Cycles; Elapsed: Duration)` | `Frequency` | `NonPositiveDuration` |
+| `FrequencyFromPeriod(Period: Duration)` | `Frequency` | `NonPositiveDuration` |
 
 ### Mechanics
 
-| Quantity | Canonical unit | Sign rule | Unit enum variants and exact definitions |
+| Quantity | Unit | Sign | Variants and factors |
 | --- | --- | --- | --- |
-| `Density` | `kg/m³` (`float64`) | Nonnegative | `KilogramsPerCubicMeter` (`1 kg/m³`), `GramsPerCubicCentimeter` (`1000 kg/m³`), `GramsPerLiter` (`1 kg/m³`) |
-| `Force` | `N` (`float64`) | Signed | `Millinewton` (`1/1000 N`), `Newton` (`1 N`), `Kilonewton` (`1000 N`) |
-| `Pressure` | `Pa` (`float64`) | Signed | `Pascal` (`1 Pa`), `Kilopascal` (`1000 Pa`), `Megapascal` (`1000000 Pa`), `Bar` (`100000 Pa`), `StandardAtmosphere` (`101325 Pa`) |
-| `Energy` | `J` (`float64`) | Signed | `Millijoule` (`1/1000 J`), `Joule` (`1 J`), `Kilojoule` (`1000 J`), `Megajoule` (`1000000 J`), `WattHour` (`3600 J`), `KilowattHour` (`3600000 J`) |
-| `Torque` | `N·m` (`float64`) | Signed | `NewtonMeter` (`1 N·m`) |
-| `Power` | `W` (`float64`) | Signed | `Milliwatt` (`1/1000 W`), `Watt` (`1 W`), `Kilowatt` (`1000 W`), `Megawatt` (`1000000 W`) |
+| `Density` | kg/m³ | Nonnegative | `KilogramsPerCubicMeter` and `GramsPerLiter` 1, `GramsPerCubicCentimeter` 1000 |
+| `Force` | N | Signed | `Millinewton` 10⁻³, `Newton` 1, `Kilonewton` 10³ |
+| `Pressure` | Pa | Signed | `Pascal` 1, `Kilopascal` 10³, `Megapascal` 10⁶, `Bar` 10⁵, `StandardAtmosphere` 101325 |
+| `Energy` | J | Signed | `Millijoule` 10⁻³, `Joule` 1, `Kilojoule` 10³, `Megajoule` 10⁶, `WattHour` 3600, `KilowattHour` 3600000 |
+| `Torque` | N·m | Signed | `NewtonMeter` 1 |
+| `Power` | W | Signed | `Milliwatt` 10⁻³, `Watt` 1, `Kilowatt` 10³, `Megawatt` 10⁶ |
 
-| Relation routine | Signature | Failure conditions |
+| Relation | T | Additional errors |
 | --- | --- | --- |
-| `DensityFromMassAndVolume` | `(Matter: Mass; Space: Volume): result of (Density, UnitError)` | `ZeroDivisor`, `NegativeValue`, `OutOfRange` |
-| `ForceFromMassAndAcceleration` | `(Matter: Mass; Rate: Acceleration): result of (Force, UnitError)` | `OutOfRange` |
-| `PressureFromForceAndArea` | `(Load: Force; Surface: Area): result of (Pressure, UnitError)` | `ZeroDivisor`, `NegativeValue`, `OutOfRange` |
-| `WorkFromForceAndDistance` | `(Applied: Force; Displacement: Length): result of (Energy, UnitError)` | `OutOfRange` |
-| `TorqueFromLeverAndForce` | `(LeverArm: Length; PerpendicularForce: Force): result of (Torque, UnitError)` | `OutOfRange` |
-| `PowerFromEnergyAndDuration` | `(Transferred: Energy; Elapsed: Duration): result of (Power, UnitError)` | `NonPositiveDuration`, `OutOfRange` |
-| `EnergyFromPowerAndDuration` | `(Rate: Power; Elapsed: Duration): result of (Energy, UnitError)` | `NegativeValue`, `OutOfRange` |
+| `DensityFromMassAndVolume(Matter: Mass; Space: Volume)` | `Density` | `ZeroDivisor`, `NegativeValue` |
+| `ForceFromMassAndAcceleration(Matter: Mass; Rate: Acceleration)` | `Force` | None |
+| `PressureFromForceAndArea(Load: Force; Surface: Area)` | `Pressure` | `ZeroDivisor`, `NegativeValue` |
+| `WorkFromForceAndDistance(Applied: Force; Displacement: Length)` | `Energy` | None |
+| `TorqueFromLeverAndForce(LeverArm: Length; PerpendicularForce: Force)` | `Torque` | None |
+| `PowerFromEnergyAndDuration(Transferred: Energy; Elapsed: Duration)` | `Power` | `NonPositiveDuration` |
+| `EnergyFromPowerAndDuration(Rate: Power; Elapsed: Duration)` | `Energy` | `NegativeValue` |
 
 ### Electricity
 
-| Quantity | Canonical unit | Sign rule | Unit enum variants and exact definitions |
+| Quantity | Unit | Sign | Variants and factors |
 | --- | --- | --- | --- |
-| `ElectricCharge` | `C` (`float64`) | Signed | `Microcoulomb` (`1/1000000 C`), `Millicoulomb` (`1/1000 C`), `Coulomb` (`1 C`) |
-| `Voltage` | `V` (`float64`) | Signed | `Millivolt` (`1/1000 V`), `Volt` (`1 V`), `Kilovolt` (`1000 V`) |
-| `Resistance` | `Ω` (`float64`) | Nonnegative | `Milliohm` (`1/1000 Ω`), `Ohm` (`1 Ω`), `Kiloohm` (`1000 Ω`), `Megaohm` (`1000000 Ω`) |
-| `Capacitance` | `F` (`float64`) | Nonnegative | `Picofarad` (`1/1000000000000 F`), `Nanofarad` (`1/1000000000 F`), `Microfarad` (`1/1000000 F`), `Millifarad` (`1/1000 F`), `Farad` (`1 F`) |
+| `ElectricCharge` | C | Signed | `Microcoulomb` 10⁻⁶, `Millicoulomb` 10⁻³, `Coulomb` 1 |
+| `Voltage` | V | Signed | `Millivolt` 10⁻³, `Volt` 1, `Kilovolt` 10³ |
+| `Resistance` | Ω | Nonnegative | `Milliohm` 10⁻³, `Ohm` 1, `Kiloohm` 10³, `Megaohm` 10⁶ |
+| `Capacitance` | F | Nonnegative | `Picofarad` 10⁻¹², `Nanofarad` 10⁻⁹, `Microfarad` 10⁻⁶, `Millifarad` 10⁻³, `Farad` 1 |
 
-| Relation routine | Signature | Failure conditions |
+| Relation | T | Additional errors |
 | --- | --- | --- |
-| `ChargeFromCurrentAndDuration` | `(Current: ElectricCurrent; Elapsed: Duration): result of (ElectricCharge, UnitError)` | `NegativeValue`, `OutOfRange` |
-| `CurrentFromChargeAndDuration` | `(Stored: ElectricCharge; Elapsed: Duration): result of (ElectricCurrent, UnitError)` | `NonPositiveDuration`, `OutOfRange` |
-| `VoltageFromCurrentAndResistance` | `(Current: ElectricCurrent; Load: Resistance): result of (Voltage, UnitError)` | `OutOfRange` |
-| `ResistanceFromVoltageAndCurrent` | `(Potential: Voltage; Current: ElectricCurrent): result of (Resistance, UnitError)` | `ZeroDivisor`, `NegativeValue`, `OutOfRange` |
-| `CapacitanceFromChargeAndVoltage` | `(Stored: ElectricCharge; Potential: Voltage): result of (Capacitance, UnitError)` | `ZeroDivisor`, `NegativeValue`, `OutOfRange` |
-| `ElectricPower` | `(Potential: Voltage; Current: ElectricCurrent): result of (Power, UnitError)` | `OutOfRange` |
+| `ChargeFromCurrentAndDuration(Current: ElectricCurrent; Elapsed: Duration)` | `ElectricCharge` | `NegativeValue` |
+| `CurrentFromChargeAndDuration(Stored: ElectricCharge; Elapsed: Duration)` | `ElectricCurrent` | `NonPositiveDuration` |
+| `VoltageFromCurrentAndResistance(Current: ElectricCurrent; Load: Resistance)` | `Voltage` | None |
+| `ResistanceFromVoltageAndCurrent(Potential: Voltage; Current: ElectricCurrent)` | `Resistance` | `ZeroDivisor`, `NegativeValue` |
+| `CapacitanceFromChargeAndVoltage(Stored: ElectricCharge; Potential: Voltage)` | `Capacitance` | `ZeroDivisor`, `NegativeValue` |
+| `ElectricPower(Potential: Voltage; Current: ElectricCurrent)` | `Power` | None |
 
 ### Chemistry
 
-| Quantity | Canonical unit | Sign rule | Unit enum variants and exact definitions |
+| Quantity | Unit | Sign | Variants and factors |
 | --- | --- | --- | --- |
-| `MolarMass` | `kg/mol` (`float64`) | Nonnegative | `KilogramsPerMole` (`1 kg/mol`), `GramsPerMole` (`1/1000 kg/mol`) |
-| `AmountConcentration` | `mol/m³` (`float64`) | Nonnegative | `MolesPerCubicMeter` (`1 mol/m³`), `MolesPerLiter` (`1000 mol/m³`), `MillimolesPerLiter` (`1 mol/m³`) |
-| `MassConcentration` | `kg/m³` (`float64`) | Nonnegative | `KilogramsPerCubicMeter` (`1 kg/m³`), `GramsPerLiter` (`1 kg/m³`), `MilligramsPerLiter` (`1/1000 kg/m³`) |
+| `MolarMass` | kg/mol | Nonnegative | `KilogramsPerMole` 1, `GramsPerMole` 10⁻³ |
+| `AmountConcentration` | mol/m³ | Nonnegative | `MolesPerCubicMeter` and `MillimolesPerLiter` 1, `MolesPerLiter` 1000 |
+| `MassConcentration` | kg/m³ | Nonnegative | `KilogramsPerCubicMeter` and `GramsPerLiter` 1, `MilligramsPerLiter` 10⁻³ |
 
-| Relation routine | Signature | Failure conditions |
+| Relation | T | Additional errors |
 | --- | --- | --- |
-| `MolarMassFromMassAndAmount` | `(SampleMass: Mass; Amount: AmountOfSubstance): result of (MolarMass, UnitError)` | `ZeroDivisor`, `OutOfRange` |
-| `AmountConcentrationFromAmountAndVolume` | `(Solute: AmountOfSubstance; SolutionVolume: Volume): result of (AmountConcentration, UnitError)` | `ZeroDivisor`, `NegativeValue`, `OutOfRange` |
-| `MassConcentrationFromMassAndVolume` | `(SoluteMass: Mass; SolutionVolume: Volume): result of (MassConcentration, UnitError)` | `ZeroDivisor`, `NegativeValue`, `OutOfRange` |
+| `MolarMassFromMassAndAmount(SampleMass: Mass; Amount: AmountOfSubstance)` | `MolarMass` | `ZeroDivisor` |
+| `AmountConcentrationFromAmountAndVolume(Solute: AmountOfSubstance; SolutionVolume: Volume)` | `AmountConcentration` | `ZeroDivisor`, `NegativeValue` |
+| `MassConcentrationFromMassAndVolume(SoluteMass: Mass; SolutionVolume: Volume)` | `MassConcentration` | `ZeroDivisor`, `NegativeValue` |
 
 ## Errors and direct arithmetic
 
-Checked conversions, `Ratio`, `TryFrom*`, `TrySubtract`, `TryScale`, temperature shifts, and relation routines return `result of (T, UnitError)`.
+Checked conversions, `Ratio`, `TryFrom*`, `TrySubtract`, `TryScale`, temperature shifts and relations return `result of (T, UnitError)`.
 
-| `UnitError` variant | Meaning |
+| `UnitError` | Cause |
 | --- | --- |
-| `UnitError.OutOfRange` | A result exceeds finite `float64` or `Std.Time.Duration` bounds, or a nonzero `float64` result underflows to zero. |
-| `UnitError.NegativeValue` | A nonnegative quantity, `TrySubtract`, `TryScale`, or relation routine received a negative value, factor, duration, or opposite-sign ratio. |
-| `UnitError.BelowAbsoluteZero` | A `Temperature` construction or shift produced a value below `0 K`. |
-| `UnitError.ZeroDivisor` | `Ratio` or a quotient relation routine received a zero divisor quantity. |
-| `UnitError.NonPositiveDuration` | A rate calculation received a zero or negative duration. |
+| `OutOfRange` | Overflow of the result type or underflow of a nonzero `float64` to zero |
+| `NegativeValue` | A negative value, factor, duration or ratio where the operation requires a nonnegative quantity |
+| `BelowAbsoluteZero` | A point below 0 K |
+| `ZeroDivisor` | Division by zero |
+| `NonPositiveDuration` | A time divisor of zero or less |
 
-Direct methods (`Add`, `Subtract`, `Negate`, `Abs`, `Scale`, `Difference`, and `Compare`) return values without `result`.
-These methods use checked `float64` arithmetic and raise runtime diagnostic `FP5101` on overflow or non-finite results.
-Direct nonnegative constructors (`FromKilograms`, `FromKelvin`, and similar) and nonnegative `Scale` enforce contracts with `requires`.
-See [finite real arithmetic](math.md) for `float64` limits and [`Std.Units.Text`](units/text.md) for parsing, formatting, and serialization.
+Direct methods such as `Add`, `Subtract`, `Scale`, `Negate`, `Abs`, `Difference` and `Compare` use [checked finite arithmetic](math.md).
+Overflow or a nonfinite result raises `FP5101`.
+Direct nonnegative constructors and `Scale` on nonnegative quantities enforce their bounds with `requires`.
 
 ## Source
 

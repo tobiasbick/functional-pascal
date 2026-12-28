@@ -13,8 +13,9 @@ For multiple chunks, the routine fills one result buffer by index.
 
 A general array replacement preserves the previous value.
 If each write copies a buffer of `n` bytes, filling it copies `n²` bytes.
-The [archive writer](../../../../src/fpas/compiler/compiler/source/files/runtimearchive.fpas) joins the payload and then joins the file with its eight-byte checksum.
-The two joins can copy `n² + (n + 8)²` bytes.
+The [runtime archive writer](../../../../src/fpas/compiler/compiler/source/files/runtimearchive.fpas) joins the payload once.
+It adds the eight-byte checksum prefix with one array concatenation.
+The [wire benchmark](../cli/benchmarks.md#workloads) checks byte counts and decodes each row after encoding.
 
 The [update analysis](../../../../src/bootstrap/codegen/x64/array_updates.c) checks verified instructions before x64 emission.
 It only accepts a fresh array of unmanaged elements in a private slot.
@@ -117,61 +118,38 @@ bin/fpas build --release benchmarks/bootstrap/chunks.fpasproj .temp-data/boot/ch
 
 ## Runtime export
 
-The [native bootstrap](../compiler/native-compiler.md#native-bootstrap) keeps the C exporter and host optimization.
-The [raw memory emitter](../../../../src/bootstrap/codegen/x64/memory.c) can generate static text, stack storage, callbacks and native calls.
-A direct build of the runtime stops at `RUNTIME_SERVICE` in `FailPrefix`.
-The emitter also rejects `RUNTIME_IMAGE`.
+The [native bootstrap](../compiler/native-compiler.md#native-bootstrap) exports the runtime to C.
+The [raw memory emitter](../../../../src/bootstrap/codegen/x64/memory.c) supports static text, stack storage, callbacks and native calls.
+It cannot emit `RUNTIME_SERVICE` or `RUNTIME_IMAGE` directly.
 
-Direct generation must dispatch runtime services and provide static storage, bindings, environment access, the current fiber, execution cells and frame information.
-It must connect [callback stubs](../../../../src/bootstrap/codegen/x64/runtime.c) and [foreign calls](../../../../src/bootstrap/codegen/x64/raw_call.c) to the runtime entry table.
-The startup code must install the default bindings before calling `fpn_start`.
-Windows needs PE imports, runtime initialization, shadow space and stack probes.
-Linux needs ELF relocations, libc imports, the process environment and System V entry arguments.
+Direct generation would need the runtime entry table, default bindings, execution cells, frames, fibers and environment access.
+It would also need [callback stubs](../../../../src/bootstrap/codegen/x64/runtime.c) and [foreign calls](../../../../src/bootstrap/codegen/x64/raw_call.c).
+Windows requires PE imports, shadow space and stack probes. Linux requires ELF relocations, libc imports and System V entry arguments.
 
-The exporter and its [C operations](../../../../src/bootstrap/runtime/source_ops.h) account for 930 lines of C and headers.
-The [binary embedding rules](../../../../cmake/embed-binary.cmake) and [MSVC runtime rules](../../../../cmake/native-msvc.cmake) account for another 84 CMake lines.
-Parts of the native target and platform loaders also handle the embedded runtime.
-The current emitters for raw memory, callbacks and foreign calls already use 383 lines of C.
-A replacement still needs these operations, both executable formats and code for the missing services.
-The incomplete direct route cannot establish a net reduction or reproduce the optimized runtime.
+See [C operations](../../../../src/bootstrap/runtime/source_ops.h), [binary embedding](../../../../cmake/embed-binary.cmake) and [MSVC runtime rules](../../../../cmake/native-msvc.cmake).
 
 ## Bootstrap measurements
 
-The comparison uses revision `82a9e13e6` with the same FPASM sources in both versions.
-The SHA-256 digest of the fixed FPASM archive starts with `773b975e4108b524`.
-Only the C bootstrap compiler and its native build rules differ.
-The Release build keeps whole-program optimization.
+The measurements compare revision `82a9e13e6` with the C compiler and native build changes below.
+Both builds used the same FPAS sources, FPASM archive (SHA-256 prefix `773b975e4108b524`) and Release optimization.
+The 24-processor host ran MSVC 19.52 with CMake 4.4.4 on Windows and GCC 15.2 with CMake 4.2.3 in WSL.
+Windows built one MSBuild project at a time. WSL used 24 jobs on the Linux filesystem.
 
-The test host has 24 logical processors.
-Windows uses MSVC 19.52, CMake 4.4.4 and one MSBuild project at a time.
-Linux in WSL uses GCC 15.2, CMake 4.2.3 and 24 build jobs on the Linux filesystem.
-Each run starts in its own directory with empty build and SDK outputs.
+| First-party source | Windows files / lines | Linux files / lines |
+| --- | ---: | ---: |
+| Compiler input | 357 / 99,664 | 357 / 99,672 |
+| Runtime input | 201 / 51,346 | 203 / 50,716 |
+| Standard library input | 27 / 6,010 | 27 / 6,010 |
 
-The source count includes blank lines and comments.
-It excludes generated files, tests, benchmarks and third-party code.
-The C and header files in `src/bootstrap` total 27,062 lines, an increase of 236.
-The root and bootstrap CMake files and the `cmake` directory total 1,883 lines, an increase of seven.
-Both versions use the same FPAS compiler, runtime and standard library sources.
-On Windows, the C tools read 357 compiler files, 201 runtime files and 27 standard library files.
-These files contain 99,664, 51,346 and 6,010 lines respectively.
-On Linux, the corresponding counts are 357, 203 and 27 files with 99,672, 50,716 and 6,010 lines.
-Outside the bootstrap, the tests add 299 lines of FPAS.
-The benchmark and clock contain another 181 lines of FPAS.
+Counts include comments and blank lines. Bootstrap C and headers totalled 27,062 lines (+236) and CMake 1,883 (+7).
+Tests added 299 FPAS lines. The benchmark and clock used 181 lines.
 
 ### Full bootstrap times
 
-Each platform alternated three base builds with three current builds.
-The table gives the median in seconds and the minimum and maximum in parentheses.
-Each step uses its own median.
-The complete time runs from the bootstrap command to SDK publication.
-Time stamps on build messages give the approximate step boundaries.
-
-The C build includes linking and packaging.
-The generated runtime row shows part of that build.
-The export row measures the separate step that writes C source.
-On Linux, CUI and the C toolchain run in parallel.
-The overlap row measures their common interval.
-Other work before Stage 1 includes starting the build tools and switching targets.
+Each system alternated three clean builds per version. Times are medians in seconds with the range in parentheses.
+The total covers startup through SDK publication. Each step has its own median from build messages.
+C compilation includes linking, packaging and compilation of the exported runtime. Export measures the separate C source generation.
+The overlap row covers concurrent CUI and C builds on Linux. Other work includes tool startup and target changes.
 
 | Step | Windows base | Windows current | Linux base | Linux current |
 | --- | ---: | ---: | ---: | ---: |
@@ -190,38 +168,23 @@ Other work before Stage 1 includes starting the build tools and switching target
 | Standard library | 49.5 (43.2–235.4) | 96.7 (43.2–107.0) | 55.0 (48.9–61.0) | 54.0 (50.8–54.1) |
 | Guides and SDK publication | 4.5 (3.6–6.6) | 5.0 (3.9–10.6) | 1.2 (1.1–2.5) | 1.3 (1.3–1.3) |
 
-At startup, Windows reported 2% to 45% processor use.
-An extra reading during a standard library build reached 63%, including the running build.
-The standard library step ranged from 43.2 to 235.4 s across the Windows builds.
-Its sources and the compiler code stayed the same.
-The one-minute Linux load average at startup ranged from 0.16 to 1.06.
-The interval between CUI backend selection and X11 detection ranged from 45.4 to 103.8 s.
-These variations limit comparisons of small differences.
+Load affected these times. Windows started at 2–45% processor use and reached 63% during one standard library build.
+That step took 43.2–235.4 s with identical sources.
+The one-minute Linux load average at startup was 0.16–1.06. CUI backend selection through X11 detection took 45.4–103.8 s.
 
-The full build target is less than 120 s.
-The Windows median exceeds 120 s by 77.7 s.
-The Linux median exceeds it by 80.3 s.
-The fastest builds took 124.1 s on Windows and 190.1 s on Linux.
+The fastest builds exceeded the 120 s target at 124.1 s on Windows and 190.1 s on Linux.
 Configuration, CUI and the standard library alone took 138.3 s in that Linux run.
 
-The Release compiler build remains the largest task that uses code from the C bootstrap compiler.
-A separate Windows diagnostic run counted 18,155,427 array replacements during this step.
-They copied 9,260,481,093 bytes.
-The next C measurement must group these bytes by calling routine and the reason each write kept the copy path.
-Distinguish retained snapshots from temporary reads before changing the ownership test.
+The Release compiler build took the most time in Stage 1.
+A Windows probe counted 18,155,427 array replacements that copied 9,260,481,093 bytes.
+To investigate, group copies by caller and distinguish retained snapshots from temporary reads.
 
 ### Archive diagnostics
 
-Independent diagnostic runs counted the two array copy operations in [Aggregates.Replace](../../../../src/fpas/runtime/native/runtime/aggregates.fpas).
-Each counter recorded the requested copy length before the generated C code called `source_copy`.
-The values describe logical copies.
-They exclude the cost of the allocator and the processor caches.
-
-The stage ran with `FPAS_PROFILE_OUTPUT` for allocation counts and peak memory.
-The `JoinChunks` rows cover that routine alone.
-The other rows cover the complete Stage 1 runtime archive command.
-The memory figures include profiling overhead.
-The clean build times exclude profiling and copy counters.
+Separate runs counted both copies in [Aggregates.Replace](../../../../src/fpas/runtime/native/runtime/aggregates.fpas) before each `source_copy` call.
+The counts exclude allocator and CPU cache costs.
+Memory figures include `FPAS_PROFILE_OUTPUT` overhead. They cover the Stage 1 archive build unless the row names `JoinChunks`.
+The clean builds used neither counters nor profiling.
 
 The two largest Windows joins each replaced one element for every byte of their result.
 The result lengths were 1,008,359 and 1,008,367 bytes.
@@ -240,24 +203,18 @@ For the 947,954-byte Linux archive, the same formula gives 1,797,218,405,032 byt
 | Peak live heap bytes | 173,499,781 | 174,105,121 | 165,432,630 | 166,030,805 |
 | Peak resident bytes | 248,131,584 | 234,897,408 | 413,515,776 | 331,505,664 |
 
-On both platforms the C changes cut logical array copy volume by more than 99.95%.
-The peak live heap rose by about 0.6 MB on each platform.
-The peak resident size fell in both diagnostic runs.
-The Linux probe also counted 154,136,478 calls to `fpn_get` in the base build.
-Direct reads removed these calls from the Linux archive build.
-On Windows, the number of runtime frame entries fell from 62,270,620 to 42,459,293.
-This count excludes word routines without runtime frames.
+Logical copies fell by more than 99.95% on both platforms. Peak live heap rose by about 0.6 MB.
+Direct reads removed 154,136,478 calls to `fpn_get` from the Linux archive build.
+Windows runtime frame entries fell from 62,270,620 to 42,459,293, excluding word routines without frames.
 
 ### Chunk benchmark results
 
-The table gives median milliseconds per join across seven trials.
-The base and current columns use programs from the C bootstrap compiler.
-Release uses the published compiler.
-The many-chunk cases use 32, 64, 128, 256 and 511 chunks.
+The table gives median milliseconds per join over seven trials.
+Base and current use the C bootstrap compiler. Release uses the published compiler.
+Many means 32, 64, 128, 256 or 511 chunks as payload size increases.
 
-For one chunk, the return path does not depend on the payload size.
-Across all sizes, the Windows medians were 28–50 ns for the base, 25–26 ns for the current bootstrap and 9–11 ns for Release.
-On Linux these ranges were 27–48 ns, 23–49 ns and 16–17 ns.
+Returning one chunk takes constant time. Across all sizes, Windows medians were 28–50 ns, 25–26 ns and 9–11 ns respectively.
+Linux medians were 27–48 ns, 23–49 ns and 16–17 ns.
 
 | System | Bytes | Two, base | Two, current | Two, Release | Many, base | Many, current | Many, Release |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -279,12 +236,9 @@ Use the copy counts to identify quadratic growth.
 
 ### Cost by change
 
-Each row includes all changes in the preceding rows.
-The times in seconds come from individual Windows builds at different loads.
-Use the repeated runs for the end-to-end comparison.
-The C tools column includes linking and packaging.
-The copy and peak memory columns come from separate archive diagnostics.
-The parallel C build adds seven lines of CMake.
+Each row adds one change. Times are individual Windows builds in seconds at different loads.
+Use the [repeated runs](#full-bootstrap-times) for end-to-end comparisons.
+C tools include linking and packaging. Copy volume and peak memory come from separate archive probes.
 
 | Cumulative variant | Added C lines | C tools | Archive | Compiler | Total | Copy volume (GB) | Peak resident (MiB) |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |

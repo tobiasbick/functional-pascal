@@ -18,8 +18,6 @@ The linked references give the full conditions.
 ## Compiler and tooling gaps
 
 - Run a build after a [source check](pascal/program-structure/cli/checking.md) to verify machine-code generation and linking.
-- The [native emitter](pascal/program-structure/compiler/native-backend.md#scalar-ssa) supports up to 64 fields per record or variant construction and 64 captures per closure.
-  The limit applies to constructions that remain after optimization. A type declaration alone can pass `fpas check`.
 - Keep recursive generic applications finite. Expanding the type argument at each step can require [unbounded layouts](pascal/language/types/recursive.md#finite-values).
 
 ## Platforms and library boundaries

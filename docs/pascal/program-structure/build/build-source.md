@@ -54,9 +54,9 @@ For a standalone guide, add its mapping and the corresponding [topic summary](..
 To omit a checkout-only block, put `<!-- repository-only -->` and
 `<!-- /repository-only -->` on their own lines around it. To omit one line,
 include `<!-- repository-only -->` in it. Keep relative links in the sources.
-The generator resolves links to bundled topics or SDK commands. Other
-relative links appear as plain labels in the generated text.
-For each task in the agent reference, map at least one link to a guide heading or a `fpas doc` command.
+In the agent reference, link an API name in backticks to its handbook page under `../std/`.
+For example, the generator renders [`Std.Math`](../../std/math.md) as `fpas doc Std.Math`.
+Each task needs a guide heading or a `fpas doc` command. Other relative links keep only the label.
 The [offline guide tests](../../../../tests/native/toolchain/offlineguides.fpas) check these destinations in a relocated SDK.
 
 The [generator project](../../../../tools/sdk-docs/generate.fpasproj) uses the SDK standard library.

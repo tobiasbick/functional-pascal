@@ -21,6 +21,7 @@ and grapheme boundaries. Use [Std.Text.Regex](regex.md) for pattern matching.
 | `Replace(Text, Needle, Replacement)` | Text with each nonoverlapping match replaced, from left to right. |
 
 `StartsWith` and `EndsWith` compare scalars directly without copying the input to a byte array.
+Searches for one ASCII character skip the prefix table and return a Unicode scalar position.
 
 If `Split` receives an empty separator, it returns one string per scalar.
 If `Replace` receives an empty needle, it inserts the replacement at every

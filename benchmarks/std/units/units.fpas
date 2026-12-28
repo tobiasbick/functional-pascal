@@ -7,6 +7,7 @@ uses Std.Math as Math;
 uses Std.Process as Process;
 uses Std.Time as Time;
 uses Std.Units as Units;
+uses Std.Units.Text as Text;
 
 const ScaleFactor: float64 := 1.609344;
 
@@ -320,6 +321,25 @@ begin
   return ComputeChecksum(TypedAdded, TypedCur, UnpackedTyped);
 end function;
 
+function RunText(Rounds: int64): int64;
+begin
+  var Sum: int64 := 0;
+  for Round: int64 := 1 to Rounds do
+    const Length: Units.Length := Text.ParseLength('1.25e1 km').Unwrap();
+    const Current: Units.ElectricCurrent := Text.ParseElectricCurrent('250 µA').Unwrap();
+    const Wire: string := Text.SerializeLength(Length);
+    if (Length.ToMeters() <> 12500.0) or (Current.ToAmperes() <> 0.00025)
+      or (Text.ParseLength(Wire).Unwrap() <> Length)
+    then
+      panic('Incorrect quantity conversion');
+    end if;
+
+    Sum := Sum + cast Length.ToMeters() as int64 + Wire.Length();
+  end for;
+
+  return Sum;
+end function;
+
 begin
   const Quick: boolean := '--quick' in Process.Arguments();
   const Detail: boolean := '--detail' in Process.Arguments();
@@ -329,7 +349,17 @@ begin
     1000000
   end if;
 
-  const Check: int64 := RunWorkload(Count, Detail);
+  const Check: int64 := if 'units-text' in Process.Arguments() then
+    RunText(
+      if Quick then
+        128
+      else
+        4096
+      end if
+    )
+  else
+    RunWorkload(Count, Detail)
+  end if;
   Console.WriteLn($"checksum={Check}");
 end;
 

@@ -6,6 +6,9 @@ uses Std.Graphics.Geometry as Geometry;
 uses Std.Graphics.Vulkan.Model as Vulkan;
 uses Std.Ui.Window as Window;
 
+// Vulkan takes the first vertex or instance and the draw count as uint32 values.
+public const MaxDrawCount: int64 := $ffffffff;
+
 // Resource limits and initial presentation settings of one renderer.
 public type Options = record
   // Logical drawing grid.
@@ -28,8 +31,8 @@ public type Options = record
   begin
     return Self.Size.IsValid() and (Self.MaxTextures >= 1) and (Self.MaxTextures <= 128)
       and (Self.MaxBytes >= 4) and (Self.MaxBytes <= 268435456)
-      and (Self.MaxCommands >= 1) and (Self.MaxCommands <= 16384)
-      and (Self.BatchSize >= 1) and (Self.BatchSize <= 16384);
+      and (Self.MaxCommands >= 1) and (Self.MaxCommands <= MaxDrawCount)
+      and (Self.BatchSize >= 1) and (Self.BatchSize <= MaxDrawCount);
   end function;
 end record;
 
@@ -242,9 +245,9 @@ public type Report = record
   public DrawCalls: int64 := 0;
   // Visible sprite instances sent to the device.
   public Sprites: int64 := 0;
-  // Bytes written for the visible instances, excluding the fixed indices.
+  // Bytes written for mesh vertices and visible sprite instances, excluding the fixed indices.
   public GeometryBytes: int64 := 0;
-  // Device memory allocated for the combined index and instance buffer.
+  // Device memory allocated for the mesh and sprite buffers, including padding.
   public BufferBytes: uint64 := 0;
   // Elapsed nanoseconds in acquisition, fence waits and presentation.
   public WaitNanoseconds: uint64 := 0;

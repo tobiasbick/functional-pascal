@@ -8,7 +8,8 @@
 #include <stdbool.h>
 #include <stddef.h>
 
-/* One managed value. References outside the fixed mask belong to a homogeneous reference array. */
+/* Records, variants and closures store nonempty field masks inline for up to 64 fields.
+ * Wider layouts use immutable bitmaps in the executable image. */
 typedef struct Object {
     uintptr_t aux; /* String cursor, weak registration or candidate link. */
     size_t bytes, length;

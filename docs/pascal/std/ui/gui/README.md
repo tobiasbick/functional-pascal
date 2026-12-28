@@ -10,28 +10,32 @@ Choose a [window renderer](renderers.md) for hardware Vulkan or CUI software dra
 ## Example context
 
 The widget pages use [checked body fragments](../../../program-structure/build/documentation-examples.md).
-Import `Std.Ui.Gui.Views` as `Views`, `Std.Ui.Gui.Layout` as `Layout` and `Std.Ui.Gui.Inputs` as `Inputs`.
-Import `Std.Ui.Gui.Navigation` as `Nav` and `Std.Ui.Gui.Icons` as `Icons`.
-Import `Std.Ui.Gui.Capture` as `Cap` for [file drops and signatures](capture.md).
-Import `Std.Ui.Gui.Pickers` as `P` for [pickers](pickers.md).
-Import `Std.Ui.Gui.Actions` as `A` for [actions](actions.md).
-Import `Std.Ui.Gui.Charts` as `Charts` for [charts](charts.md) and [more charts](visualization.md).
-Import `Std.Ui.Gui.Data` as `D` for [data display](data.md).
-Import `Std.Ui.Gui.Ai` as `AI` for [conversation controls](ai.md).
-Import `Std.Ui.Gui.Canvas` as `Board` for [canvas editors and bars](canvas.md).
-Import `Std.Ui.Gui.Creative` as `Art` for [creative controls](widgets/creative.md).
-Import `Std.Ui.Gui.Instruments` as `Ins` for [instruments](widgets/instrument.md).
-Import `Std.Ui.Gui.Developer` as `Dev` for [developer tools](developer.md).
-Import `Std.Ui.Gui.Files` as `Files` for [file controls](files.md).
-Import `Std.Ui.Gui.Audio` as `Au` for [mixer controls](audio.md) and [voice](voice.md).
-Import `Std.Ui.Gui.Motion` as `Mo` for [effects and media controls](motion.md).
-Import `Std.Ui.Gui.Planning` as `Plan` for [boards and calendars](planning.md).
-Import `Std.Ui.Gui.Social` as `Social` for [conversation and media](social.md).
-Import `Std.Ui.Gui.Code` as `Code` for [code and JSON](code.md).
-Import `Std.Ui.Gui.Grid` as `G` for [data grids](grid.md).
-Import `Std.Ui.Gui.Disclosure` as `X` for [disclosure controls](disclosure.md).
-Import `Std.Ui.Gui.Feedback` as `F` for [feedback controls](feedback.md).
-Import `Std.Ui.Gui.Selection` as `Selection` for [selection controls](selection.md).
+All units below use the `Std.Ui.Gui` prefix.
+Import `Views`, `Layout`, `Inputs` and `Icons` under their short names. Import `Navigation` as `Nav`.
+
+| Unit | Alias | Examples |
+| --- | --- | --- |
+| `Capture` | `Cap` | [file drops and signatures](capture.md) |
+| `Pickers` | `P` | [pickers](pickers.md) |
+| `Actions` | `A` | [actions](actions.md) |
+| `Charts` | `Charts` | [charts](charts.md) and [more charts](visualization.md) |
+| `Data` | `D` | [data display](data.md) |
+| `Ai` | `AI` | [conversation controls](ai.md) |
+| `Canvas` | `Board` | [canvas editors and bars](canvas.md) |
+| `Creative` | `Art` | [creative controls](widgets/creative.md) |
+| `Instruments` | `Ins` | [instruments](widgets/instrument.md) |
+| `Developer` | `Dev` | [developer tools](developer.md) |
+| `Files` | `Files` | [file controls](files.md) |
+| `Audio` | `Au` | [mixer controls](audio.md) and [voice](voice.md) |
+| `Motion` | `Mo` | [effects and media controls](motion.md) |
+| `Planning` | `Plan` | [boards and calendars](planning.md) |
+| `Social` | `Social` | [conversation and media](social.md) |
+| `Code` | `Code` | [code and JSON](code.md) |
+| `Grid` | `G` | [data grids](grid.md) |
+| `Disclosure` | `X` | [disclosure controls](disclosure.md) |
+| `Feedback` | `F` | [feedback controls](feedback.md) |
+| `Selection` | `Selection` | [selection controls](selection.md) |
+
 The test declares `type View = Views.View of string;`. Return `Sample` from a view function that sends string messages.
 For an application with a message enum, translate each action or proposed value into the corresponding case.
 
@@ -40,121 +44,52 @@ Keep values in the model. The host can redraw during live resize without dispatc
 
 ## Find a view
 
-| Task | Reference |
+| Task | View constructors |
 | --- | --- |
-| Draw a Windows caption | [TitleBar](widgets/titlebar.md) |
-| Trigger an action | [Button](widgets/button.md) · [IconButton](widgets/iconbutton.md) |
-| Style and join buttons | [StyledButton](widgets/styledbutton.md) · [ButtonGroup](widgets/buttongroup.md) |
-| Copy or confirm | [CopyButton](widgets/copybutton.md) · [HoldButton](widgets/holdbutton.md) |
-| Choose a command | [Menu](widgets/menu.md) · [ContextMenu](widgets/contextmenu.md) |
-| Anchor a filter panel | [Popover](widgets/popover.md) |
-| Display an icon | [Icon](widgets/icon.md) |
-| Select an activity | [ListItem](widgets/listitem.md) |
-| Confirm a command | [StyledDialog](widgets/styleddialog.md) · [DialogFooter](widgets/dialogfooter.md) |
-| Show a checkbox or switch with optional help text | [CheckRow](widgets/checkrow.md) |
-| Select Item in a group that shares Selected | [Radio](widgets/radio.md) |
-| Choose a zero-based index from Items | [RadioCards](widgets/radiocards.md) |
-| Show the label and current value above a slider | [ValueSlider](widgets/valueslider.md) |
-| Move the two handles of an interval within the bounds | [RangeSlider](widgets/rangeslider.md) |
-| Toggle a labeled chip | [Chip](widgets/chip.md) |
-| Choose a star or clear the current rating | [Rating](widgets/rating.md) |
-| Edit text | [TextInput](widgets/textinput.md) · [SearchInput](widgets/searchinput.md) · [TextArea](widgets/textarea.md) |
-| Add labels and validation | [Field](widgets/field.md) · [Input options](inputs.md) |
-| Edit tags and codes | [TagInput](widgets/taginput.md) · [CodeInput](widgets/codeinput.md) · [PasswordStrength](widgets/passwordstrength.md) |
-| Plan work and events | [Planning](widgets/planning.md) |
-| Inspect chart data | [Visualization](widgets/visualization.md) |
-| Compose a message and inspect an answer | [Ai](widgets/ai.md) |
-| Compose an editor and dock panels | [Desktop](widgets/desktop.md) |
-| Inspect profiles and edit curves, gradients and timelines | [Editing tools](editors.md) |
-| Choose image settings and edit a palette | [Creative](widgets/creative.md) |
-| Plot samples and edit event times | [Instrument](widgets/instrument.md) |
-| Inspect developer data and edit a query or schedule | [Developer](widgets/developer.md) |
-| Choose a path, move project rows and enter commands | [Files](widgets/files.md) |
-| Adjust mixer levels and inspect peaks | [Audio](widgets/audio.md) |
-| Control playback and quick settings | [Motion](widgets/motion.md) |
-| Show conversations and media | [Social](widgets/social.md) |
-| Show source code | [CodeBlock](widgets/codeblock.md) |
-| Inspect a JSON tree | [JsonView](widgets/jsonview.md) |
-| Collect search text and filters | [FilterBar](widgets/filterbar.md) |
-| Sort and select virtual rows | [DataGrid](widgets/datagrid.md) |
-| Edit a grid cell | [GridEdit](widgets/gridedit.md) |
-| Expand a folder in a table | [TreeCell](widgets/treecell.md) |
-| Navigate a document | [Toc](widgets/toc.md) |
-| Mark a heading | [TocAnchor](widgets/tocanchor.md) |
-| Show an announcement | [Banner](widgets/banner.md) |
-| Activate a text link | [Link](widgets/link.md) |
-| Inspect the previous control | [HoverCard](widgets/hovercard.md) |
-| Confirm an anchored action | [ConfirmPopover](widgets/confirmpopover.md) |
-| Expand a text excerpt | [ExpandableText](widgets/expandabletext.md) |
-| Expand a card | [ExpandableCard](widgets/expandablecard.md) |
-| Count down from a duration | [Countdown](widgets/countdown.md) |
-| Complete onboarding steps | [Checklist](widgets/checklist.md) |
-| Reveal covered content | [Veil](widgets/veil.md) |
-| Display raw RGBA pixels or an encoded image | [Image](widgets/image.md) |
-| Accept files | [Dropzone](widgets/dropzone.md) |
-| Replace a profile photo | [AvatarUpload](widgets/avatarupload.md) |
-| Draw freehand strokes | [SignaturePad](widgets/signaturepad.md) |
-| Choose several items with chips and checkboxes | [MultiSelect](widgets/multiselect.md) |
-| Choose an inclusive date range in a popup | [DateRangePicker](widgets/daterangepicker.md) |
-| Select dates in an inline calendar | [RangeCalendar](widgets/rangecalendar.md) |
-| Choose hours and minutes in a popup | [TimePicker](widgets/timepicker.md) |
-| Select an item on a wheel | [WheelPicker](widgets/wheelpicker.md) |
-| Set hours and minutes on a clock face | [TimeDial](widgets/timedial.md) |
-| Measure a value on a graduated scale | [RulerSlider](widgets/rulerslider.md) |
-| Filter a distribution with two handles | [HistogramSlider](widgets/histogramslider.md) |
-| Pick a value | [Select](widgets/select.md) · [DatePicker](widgets/datepicker.md) · [NumberInput](widgets/numberinput.md) · [ColorPicker](widgets/colorpicker.md) |
-| Choose values | [Checkbox](widgets/checkbox.md) · [Switch](widgets/switch.md) · [Slider](widgets/slider.md) · [Segmented](widgets/segmented.md) |
-| Switch tabs with icons | [PillTabs](widgets/pilltabs.md) |
-| Follow a path or change page | [Breadcrumb](widgets/breadcrumb.md) · [Pagination](widgets/pagination.md) |
-| Display a notice with an optional dismiss button | [Alert](widgets/alert.md) |
-| Show how much work is complete | [Progress](widgets/progress.md) |
-| Compare usage with a limit | [Meter](widgets/meter.md) |
-| Indicate work in progress | [Spinner](widgets/spinner.md) |
-| Reserve space while content loads | [Skeleton](widgets/skeleton.md) |
-| Synchronize loading placeholders | [SkeletonGroup](widgets/skeletongroup.md) |
-| Show the state of a job | [StatusSpinner](widgets/statusspinner.md) |
-| Show an event in an activity list | [TimelineItem](widgets/timelineitem.md) |
-| Display a goal as a circular percentage | [ProgressRing](widgets/progressring.md) |
-| Label a state with a semantic color | [StyledBadge](widgets/styledbadge.md) |
-| Display initials and presence | [Avatar](widgets/avatar.md) |
-| Show a team in a row of avatars | [AvatarGroup](widgets/avatargroup.md) |
-| Offer an action when a collection is empty | [EmptyState](widgets/emptystate.md) |
-| Edit text in place | [InlineEdit](widgets/inlineedit.md) |
-| Adjust a number by dragging | [Scrub](widgets/scrub.md) |
-| Edit a currency amount | [MoneyInput](widgets/moneyinput.md) |
-| Record a keyboard shortcut | [ShortcutRecorder](widgets/shortcutrecorder.md) |
-| Search and select an emoji | [EmojiPicker](widgets/emojipicker.md) |
-| Choose a primary or related command | [SplitButton](widgets/splitbutton.md) |
-| Toggle text styles or select alignment | [ToggleGroup](widgets/togglegroup.md) |
-| Confirm a destructive action | [ConfirmButton](widgets/confirmbutton.md) |
-| Show the result of a command | [StatusButton](widgets/statusbutton.md) |
-| Toggle reactions and counts | [Reactions](widgets/reactions.md) |
-| Select light, dark or system mode | [ThemeSwitcher](widgets/themeswitcher.md) |
-| Switch between light and dark | [ThemeToggle](widgets/themetoggle.md) |
-| Open an account menu | [UserMenu](widgets/usermenu.md) |
-| Reveal row commands with a drag | [SwipeItem](widgets/swipeitem.md) |
-| Expand a group of creation commands | [SpeedDial](widgets/speeddial.md) |
-| Inspect a line or filled area | [LineChart](widgets/linechart.md) |
-| Compare grouped or stacked bars | [BarChart](widgets/barchart.md) |
-| Read the shares of a total | [DonutChart](widgets/donutchart.md) |
-| Inspect used and free space | [PatternMeter](widgets/patternmeter.md) |
-| Read a fraction as a percentage | [Gauge](widgets/gauge.md) |
-| Sort columns and select a row | [Table](widgets/table.md) |
-| Expand a tree branch | [TreeNode](widgets/treenode.md) |
-| Choose a file in a tree | [TreeLeaf](widgets/treeleaf.md) |
-| Show a list row with a time and selection | [StyledListItem](widgets/styledlistitem.md) |
-| Reorder items by dragging | [ReorderList](widgets/reorderlist.md) |
-| Expand an answer | [Accordion](widgets/accordion.md) |
-| Build only the rows near the viewport | [VirtualList](widgets/virtuallist.md) |
-| Show progress through steps | [Stepper](widgets/stepper.md) |
-| Navigate | [NavSection](widgets/navsection.md) · [NavItem](widgets/navitem.md) · [Tabs](widgets/tabs.md) |
-| Open an overlay | [Dialog](widgets/dialog.md) · [Sheet](widgets/sheet.md) · [CommandPalette](widgets/commandpalette.md) |
-| Display text | [Text](widgets/text.md) · [StyledText](widgets/styledtext.md) · [Heading](widgets/heading.md) · [Badge](widgets/badge.md) |
-| Choose colors | [Appearance](widgets/appearance.md) · [AccentSwatch](widgets/accentswatch.md) |
 | Arrange children | [Row](widgets/row.md) · [Column](widgets/column.md) · [Box](widgets/box.md) · [Container](widgets/container.md) |
 | Divide space | [Spacer](widgets/spacer.md) · [Gap](widgets/gap.md) · [Separator](widgets/separator.md) · [Split](widgets/split.md) |
-| Keep content reachable | [Scroll](widgets/scroll.md) · [ScrollArea](widgets/scrollarea.md) · [Responsive](widgets/responsive.md) |
+| Adapt to the viewport | [Scroll](widgets/scroll.md) · [ScrollArea](widgets/scrollarea.md) · [Responsive](widgets/responsive.md) |
 | Group content | [Card](widgets/card.md) · [CardSurface](widgets/cardsurface.md) · [Group](widgets/group.md) · [Empty](widgets/empty.md) |
+| Navigate pages | [NavSection](widgets/navsection.md) · [NavItem](widgets/navitem.md) · [Breadcrumb](widgets/breadcrumb.md) · [Pagination](widgets/pagination.md) |
+| Switch tabs or show steps | [Tabs](widgets/tabs.md) · [PillTabs](widgets/pilltabs.md) · [Stepper](widgets/stepper.md) |
+| Build a desktop window | [TitleBar](widgets/titlebar.md) · [Desktop](widgets/desktop.md) |
+| Open a modal or sheet | [Dialog](widgets/dialog.md) · [StyledDialog](widgets/styleddialog.md) · [DialogFooter](widgets/dialogfooter.md) · [Sheet](widgets/sheet.md) |
+| Present commands | [Menu](widgets/menu.md) · [ContextMenu](widgets/contextmenu.md) · [CommandPalette](widgets/commandpalette.md) · [Popover](widgets/popover.md) |
+| Trigger an action | [Button](widgets/button.md) · [IconButton](widgets/iconbutton.md) · [StyledButton](widgets/styledbutton.md) · [ButtonGroup](widgets/buttongroup.md) |
+| Copy or confirm | [CopyButton](widgets/copybutton.md) · [HoldButton](widgets/holdbutton.md) · [ConfirmButton](widgets/confirmbutton.md) · [ConfirmPopover](widgets/confirmpopover.md) |
+| Offer related actions | [SplitButton](widgets/splitbutton.md) · [StatusButton](widgets/statusbutton.md) · [ToggleGroup](widgets/togglegroup.md) · [SpeedDial](widgets/speeddial.md) |
+| Access account or row actions | [UserMenu](widgets/usermenu.md) · [SwipeItem](widgets/swipeitem.md) · [Reactions](widgets/reactions.md) |
+| Toggle values | [Checkbox](widgets/checkbox.md) · [Switch](widgets/switch.md) · [CheckRow](widgets/checkrow.md) · [Chip](widgets/chip.md) |
+| Choose one option | [Radio](widgets/radio.md) · [RadioCards](widgets/radiocards.md) · [Segmented](widgets/segmented.md) · [Select](widgets/select.md) |
+| Choose several values or a score | [MultiSelect](widgets/multiselect.md) · [Rating](widgets/rating.md) |
+| Set a value or range | [Slider](widgets/slider.md) · [ValueSlider](widgets/valueslider.md) · [RangeSlider](widgets/rangeslider.md) |
+| Adjust a scale or distribution | [RulerSlider](widgets/rulerslider.md) · [HistogramSlider](widgets/histogramslider.md) · [Scrub](widgets/scrub.md) |
+| Edit text | [TextInput](widgets/textinput.md) · [SearchInput](widgets/searchinput.md) · [TextArea](widgets/textarea.md) · [InlineEdit](widgets/inlineedit.md) |
+| Label or validate an editor | [Field](widgets/field.md) · [TagInput](widgets/taginput.md) · [CodeInput](widgets/codeinput.md) · [PasswordStrength](widgets/passwordstrength.md) |
+| Enter amounts or choose colors | [NumberInput](widgets/numberinput.md) · [MoneyInput](widgets/moneyinput.md) · [ColorPicker](widgets/colorpicker.md) |
+| Select a date or period | [DatePicker](widgets/datepicker.md) · [DateRangePicker](widgets/daterangepicker.md) · [RangeCalendar](widgets/rangecalendar.md) |
+| Choose a time or wheel item | [TimePicker](widgets/timepicker.md) · [TimeDial](widgets/timedial.md) · [WheelPicker](widgets/wheelpicker.md) |
+| Capture shortcuts and emoji | [ShortcutRecorder](widgets/shortcutrecorder.md) · [EmojiPicker](widgets/emojipicker.md) |
+| Import files or draw | [Dropzone](widgets/dropzone.md) · [AvatarUpload](widgets/avatarupload.md) · [Image](widgets/image.md) · [SignaturePad](widgets/signaturepad.md) |
+| Display text | [Text](widgets/text.md) · [StyledText](widgets/styledtext.md) · [Heading](widgets/heading.md) · [Icon](widgets/icon.md) |
+| Label a state | [Badge](widgets/badge.md) · [StyledBadge](widgets/styledbadge.md) · [Banner](widgets/banner.md) · [Alert](widgets/alert.md) |
+| Navigate a document | [Link](widgets/link.md) · [Toc](widgets/toc.md) · [TocAnchor](widgets/tocanchor.md) |
+| Show or hide details | [HoverCard](widgets/hovercard.md) · [ExpandableText](widgets/expandabletext.md) · [ExpandableCard](widgets/expandablecard.md) · [Veil](widgets/veil.md) |
+| Indicate progress or capacity | [Progress](widgets/progress.md) · [ProgressRing](widgets/progressring.md) · [Meter](widgets/meter.md) · [Countdown](widgets/countdown.md) |
+| Show pending work | [Spinner](widgets/spinner.md) · [StatusSpinner](widgets/statusspinner.md) · [Skeleton](widgets/skeleton.md) · [SkeletonGroup](widgets/skeletongroup.md) |
+| Guide a workflow | [Checklist](widgets/checklist.md) · [EmptyState](widgets/emptystate.md) · [TimelineItem](widgets/timelineitem.md) |
+| Show people | [Avatar](widgets/avatar.md) · [AvatarGroup](widgets/avatargroup.md) |
+| Change the theme | [Appearance](widgets/appearance.md) · [AccentSwatch](widgets/accentswatch.md) · [ThemeSwitcher](widgets/themeswitcher.md) · [ThemeToggle](widgets/themetoggle.md) |
+| Inspect rows | [FilterBar](widgets/filterbar.md) · [Table](widgets/table.md) · [DataGrid](widgets/datagrid.md) · [GridEdit](widgets/gridedit.md) |
+| Browse a hierarchy | [TreeNode](widgets/treenode.md) · [TreeLeaf](widgets/treeleaf.md) · [TreeCell](widgets/treecell.md) · [Accordion](widgets/accordion.md) |
+| Display lists | [ListItem](widgets/listitem.md) · [StyledListItem](widgets/styledlistitem.md) · [VirtualList](widgets/virtuallist.md) · [ReorderList](widgets/reorderlist.md) |
+| Plot data | [LineChart](widgets/linechart.md) · [BarChart](widgets/barchart.md) · [DonutChart](widgets/donutchart.md) · [Visualization](widgets/visualization.md) |
+| Display measurements | [PatternMeter](widgets/patternmeter.md) · [Gauge](widgets/gauge.md) · [Instrument](widgets/instrument.md) |
+| Inspect code or files | [CodeBlock](widgets/codeblock.md) · [JsonView](widgets/jsonview.md) · [Developer](widgets/developer.md) · [Files](widgets/files.md) |
+| Plan work and conversations | [Planning](widgets/planning.md) · [Social](widgets/social.md) · [Ai](widgets/ai.md) |
+| Edit images, sound or playback | [Creative](widgets/creative.md) · [Audio](widgets/audio.md) · [Motion](widgets/motion.md) |
+
+See also [input options](inputs.md) and [editing tools](editors.md).
 
 ## Connect the application
 

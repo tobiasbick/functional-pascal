@@ -44,6 +44,33 @@ begin
   return Strings.Trim(Strings.Split(Line, '#')[0]);
 end function;
 
+function Columns(Content: string; Required: int64; Line: int64): array of string;
+begin
+  const Fields: array of string := Strings.Split(Content, ';');
+  if (Fields.Length() <> Required)
+    and ((Fields.Length() <> Required + 1) or (Fields[Required] <> ''))
+  then
+    panic('Invalid data at line ' + Decimal(Line));
+  end if;
+
+  for Index: int64 := 0 to Required - 1 do
+    if Strings.Trim(Fields[Index]) = '' then
+      panic('Invalid data at line ' + Decimal(Line));
+    end if;
+  end for;
+
+  return Fields;
+end function;
+
+procedure Report(LabelText: string; Count: int64; Path: string);
+begin
+  if Count = 0 then
+    panic('No test rows in ' + Path);
+  end if;
+
+  Console.WriteLn(LabelText + ' rows passed: ' + Decimal(Count));
+end procedure;
+
 procedure Check(Actual: string; Expected: string; LabelText: string; Line: int64);
 begin
   if Actual <> Expected then
@@ -65,7 +92,7 @@ begin
     if (Content = '') or Strings.StartsWith(Content, '@') then
       continue;
     end if;
-    const Fields: array of string := Strings.Split(Content, ';');
+    const Fields: array of string := Columns(Content, 5, LineNumber);
     const Values: array of string := array.Generate(
       5, function(Index: int64): string begin
         return Decode(Fields[Index]);
@@ -102,7 +129,7 @@ begin
     Count := Count + 1;
   end for;
 
-  Console.WriteLn('Normalization rows passed: ' + Decimal(Count));
+  Report('Normalization', Count, Path);
 end procedure;
 
 procedure Graphemes(Path: string);
@@ -118,14 +145,29 @@ begin
     var Output: Text.Buffer := Text.Empty();
     var Breaks: ArrayList.Buffer of int64 := ArrayList.Empty();
     var At: int64 := 0;
+    var NeedBoundary: boolean := true;
     for Token: string in Strings.Split(Content, ' ') do
+      if Token = '' then
+        continue;
+      end if;
+
+      if NeedBoundary <> (Token in ['÷', '×']) then
+        panic('Invalid data at line ' + Decimal(LineNumber));
+      end if;
+
       if Token = '÷' then
         ArrayList.Append(var Breaks, At);
-      elsif (Token <> '') and (Token <> '×') then
+      elsif not NeedBoundary then
         Text.Append(var Output, string.FromCodePoint(Hex(Token)));
         At := At + 1;
       end if;
+
+      NeedBoundary := not NeedBoundary;
     end for;
+
+    if (At = 0) or NeedBoundary then
+      panic('Invalid data at line ' + Decimal(LineNumber));
+    end if;
 
     const Input: string := Text.Finish(Output);
     const Expected: array of int64 := ArrayList.Finish(Breaks);
@@ -150,7 +192,7 @@ begin
     Count := Count + 1;
   end for;
 
-  Console.WriteLn('Grapheme rows passed: ' + Decimal(Count));
+  Report('Grapheme', Count, Path);
 end procedure;
 
 procedure Folding(Path: string);
@@ -163,14 +205,19 @@ begin
     if Content = '' then
       continue;
     end if;
-    const Fields: array of string := Strings.Split(Content, ';');
-    if Strings.Trim(Fields[1]) in ['C', 'F'] then
-      Check(Unicode.CaseFold(Decode(Fields[0])), Decode(Fields[2]), 'case fold', LineNumber);
-      Count := Count + 1;
-    end if;
+    const Fields: array of string := Columns(Content, 3, LineNumber);
+    case Strings.Trim(Fields[1]) of
+      when 'S', 'T':
+        continue;
+      when 'C', 'F':
+        Check(Unicode.CaseFold(Decode(Fields[0])), Decode(Fields[2]), 'case fold', LineNumber);
+        Count := Count + 1;
+      else
+        panic('Invalid data at line ' + Decimal(LineNumber));
+    end case;
   end for;
 
-  Console.WriteLn('Full case fold rows passed: ' + Decimal(Count));
+  Report('Full case fold', Count, Path);
 end procedure;
 
 begin

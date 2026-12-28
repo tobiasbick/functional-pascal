@@ -3,13 +3,13 @@
 unit Std.Graphics.Vulkan.Ui.Textures;
 
 uses Std.Graphics.Vulkan.Abi as Abi;
-uses Std.Graphics.Vulkan.Commands as Commands;
 uses Std.Graphics.Vulkan.Driver as Driver;
 uses Std.Graphics.Vulkan.Images as Images;
-uses Std.Graphics.Vulkan.Mapping as Mapping;
 uses Std.Graphics.Vulkan.Memory as Memory;
 uses Std.Graphics.Vulkan.Model as Vulkan;
 uses Std.Graphics.Vulkan.Resources as Resources;
+uses Std.Graphics.Vulkan.Samplers as Samplers;
+uses Std.Graphics.Vulkan.Transfers as Transfers;
 uses Std.Graphics.Vulkan.Ui.Model as UiModel;
 uses Std.Interop.C as C;
 
@@ -66,138 +66,6 @@ end record;
 // Pointer to a UI texture table owned by a Vulkan presentation or 2D renderer scope.
 public type View = cpointer of State;
 
-@C.Layout
-type SamplerInfo = record
-  Tag: uint32;
-  Next: uint64;
-  Flags: uint32;
-  Mag: uint32;
-  Min: uint32;
-  Mipmap: uint32;
-  U: uint32;
-  V: uint32;
-  W: uint32;
-  Bias: float32;
-  Anisotropy: uint32;
-  MaxAnisotropy: float32;
-  Compare: uint32;
-  CompareOp: uint32;
-  MinLod: float32;
-  MaxLod: float32;
-  Border: uint32;
-  Unnormalized: uint32;
-end record;
-
-@C.Layout
-type Binding = record
-  Index: uint32;
-  Kind: uint32;
-  Count: uint32;
-  Stages: uint32;
-  Immutable: uint64;
-end record;
-
-@C.Layout
-type SetInfo = record
-  Tag: uint32;
-  Next: uint64;
-  Flags: uint32;
-  Count: uint32;
-  Bindings: option of cpointer of Binding;
-end record;
-
-@C.Layout
-type PoolSize = record
-  Kind: uint32;
-  Count: uint32;
-end record;
-
-@C.Layout
-type PoolInfo = record
-  Tag: uint32;
-  Next: uint64;
-  Flags: uint32;
-  MaxSets: uint32;
-  Count: uint32;
-  Sizes: option of cpointer of PoolSize;
-end record;
-
-@C.Layout
-type AllocateInfo = record
-  Tag: uint32;
-  Next: uint64;
-  Pool: uint64;
-  Count: uint32;
-  Layouts: option of cpointer of uint64;
-end record;
-
-@C.Layout
-type Sample = record
-  Sampler: uint64;
-  View: uint64;
-  Layout: uint32;
-end record;
-
-@C.Layout
-type Write = record
-  Tag: uint32;
-  Next: uint64;
-  Target: uint64;
-  Binding: uint32;
-  First: uint32;
-  Count: uint32;
-  Kind: uint32;
-  Images: option of cpointer of Sample;
-  Buffers: uint64;
-  Texels: uint64;
-end record;
-
-type AllocateSets = cpointer of function(
-  Device: uint64;
-  var Info: AllocateInfo;
-  Sets: cpointer of uint64
-): int32;
-
-type UpdateSets = cpointer of procedure(
-  Device: uint64;
-  WriteCount: uint32;
-  var Info: Write;
-  CopyCount: uint32;
-  Copies: uint64
-);
-
-type PipelineBarrier = cpointer of procedure(
-  Buffer: uint64;
-  Source: uint32;
-  Destination: uint32;
-  Flags: uint32;
-  MemoryCount: uint32;
-  MemoryBarriers: uint64;
-  BufferCount: uint32;
-  BufferBarriers: uint64;
-  ImageCount: uint32;
-  var ImageBarrier: Abi.ImageBarrier
-);
-
-type CopyToImage = cpointer of procedure(
-  Buffer: uint64;
-  Source: uint64;
-  Target: uint64;
-  Layout: uint32;
-  Count: uint32;
-  var Area: Abi.ImageCopyRegion
-);
-
-type StagingGuard = record
-  Device: Driver.View;
-  Target: Memory.Slot;
-
-  release procedure Close(Self: StagingGuard);
-  begin
-    Memory.Drop(Self.Device, 'Buffer', Self.Target);
-  end procedure;
-end record;
-
 function BytesPerPixel(VkFormat: uint32): int64;
 begin
   return if VkFormat = 9 then
@@ -214,38 +82,6 @@ begin
     when UiModel.PixelFormat.Rgba8: 37;
   end case;
 end function;
-
-function WaitIdleIfBusy(Data: Driver.View): result of (boolean, Vulkan.VulkanError);
-begin
-  if not C.Load(Data.InFlight) then
-    return Ok(true);
-  end if;
-
-  if not (try Resources.Wait(Data, Data.Submitted, $ffffffffffffffff)) then
-    return Error(Vulkan.VulkanError.InvalidReply('vkWaitForFences'));
-  end if;
-
-  C.Store(Data.InFlight, false);
-  return Ok(true);
-end function;
-
-procedure BindDescriptor(Data: Driver.View; Table: View; Entry: cpointer of Slot);
-begin
-  const Apply: UpdateSets := C.Assume(Driver.Device(Data, 'vkUpdateDescriptorSets').Unwrap());
-  using const Image: C.Block of Sample := C.Allocate(1);
-  Image.Store(
-    0,
-    Sample(Sampler := C.Load(Table.Sampler), View := C.Load(Entry.View), Layout := 5)
-  );
-  var Info: Write := Write(
-    Tag := 35,
-    Target := C.Load(Entry.Descriptor),
-    Count := 1,
-    Kind := 1,
-    Images := Some(Image.Address())
-  );
-  Apply(C.Load(Data.Device), 1, var Info, 0, 0);
-end procedure;
 
 procedure DropSlot(Data: Driver.View; Entry: cpointer of Slot);
 begin
@@ -272,20 +108,10 @@ function UploadRegion(
   Stride: int64
 ): result of (boolean, Vulkan.VulkanError);
 begin
-  const Data: Driver.View := Session.Data;
   const RowBytes: int64 := (cast Width as int64) * Bpp;
   const TotalBytes: int64 := RowBytes * (cast Height as int64);
-  if TotalBytes <= 0 then
-    return Error(Vulkan.VulkanError.Unsupported('empty UI texture upload'));
-  end if;
-
-  using const StageBlock: C.Block of Memory.Allocation := C.Allocate(1);
-  using const Stage: StagingGuard := StagingGuard(Device := Data, Target := StageBlock.Address());
-  discard try Memory.Buffer(Session, Stage.Target, TotalBytes, Memory.Usage.Upload);
-  discard try Mapping.Access(
-    Data,
-    Stage.Target,
-    false,
+  return Transfers.Region(
+    Session, Image, InitialUpload, X, Y, Width, Height, TotalBytes,
     procedure(Dst: cpointer of uint8) begin
       case Pixels of
         when None:
@@ -311,58 +137,34 @@ begin
       end case;
     end procedure
   );
+end function;
 
-  const Transition: PipelineBarrier := C.Assume(try Driver.Device(Data, 'vkCmdPipelineBarrier'));
-  const Transfer: CopyToImage := C.Assume(try Driver.Device(Data, 'vkCmdCopyBufferToImage'));
-  const CmdBuf: uint64 := C.Load(Data.Buffer);
-  const BeforeLayout: uint32 := if InitialUpload then
-    0
-  else
-    5
-  end if;
-  const SrcAccess: uint32 := if InitialUpload then
-    0
-  else
-    $20
-  end if;
-  const SrcStage: uint32 := if InitialUpload then
-    1
-  else
-    $80
-  end if;
-  var Edge: Abi.ImageBarrier := Abi.ImageBarrier(
-    Tag := 45,
-    SourceAccess := SrcAccess,
-    DestinationAccess := $1000,
-    Before := BeforeLayout,
-    After := 7,
-    SourceFamily := $ffffffff,
-    DestinationFamily := $ffffffff,
-    Image := Image,
-    Aspect := 1,
-    Levels := 1,
-    Layers := 1
+function FillSlot(
+  Session: Driver.Context;
+  Table: View;
+  Entry: cpointer of Slot;
+  Width: int32;
+  Height: int32;
+  Format: uint32;
+  Pixels: option of cpointer of uint8
+): result of (boolean, Vulkan.VulkanError);
+begin
+  const Data: Driver.View := Session.Data;
+  discard try Images.Open(
+    Session, Entry.Allocation, Format, 6, cast Width as uint32, cast Height as uint32
   );
-  var Area: Abi.ImageCopyRegion := Abi.ImageCopyRegion(
-    Aspect := 1,
-    Layers := 1,
-    X := X,
-    Y := Y,
-    Width := cast Width as uint32,
-    Height := cast Height as uint32,
-    Depth := 1
+  const Image: uint64 := C.Load(Entry.Allocation.Object);
+  discard try Images.View(Data, Image, Format, Entry.View);
+  const Bpp: int64 := BytesPerPixel(Format);
+  discard try UploadRegion(
+    Session, Image, true, 0, 0, Width, Height, Bpp, Pixels, (cast Width as int64) * Bpp
   );
-
-  discard try Commands.BeginRecording(Data);
-  Transition(CmdBuf, SrcStage, $1000, 0, 0, 0, 0, 0, 1, var Edge);
-  Transfer(CmdBuf, C.Load(Stage.Target.Object), Image, 7, 1, var Area);
-  Edge.SourceAccess := $1000;
-  Edge.DestinationAccess := $20;
-  Edge.Before := 7;
-  Edge.After := 5;
-  Transition(CmdBuf, $1000, $80, 0, 0, 0, 0, 0, 1, var Edge);
-  discard try Commands.EndRecording(Data);
-  return Commands.Transfer(Data);
+  Samplers.Bind(Data, C.Load(Entry.Descriptor), C.Load(Entry.View), C.Load(Table.Sampler));
+  C.Store(Entry.Width, Width);
+  C.Store(Entry.Height, Height);
+  C.Store(Entry.Format, Format);
+  C.Store(Entry.Live, true);
+  return Ok(true);
 end function;
 
 // Release retired textures when no frame is in flight and HoldDeferred is false.
@@ -390,17 +192,6 @@ end procedure;
 procedure ReleaseHandles(Data: Driver.View; Table: View);
 begin
   Collect(Data, Table, true);
-  const Fallback: cpointer of Slot := C.Element(Table.Slots, 0);
-  if not C.Load(Fallback.Live) then
-    if C.Load(Fallback.View) <> cast 0 as uint64 then
-      Resources.Drop(Data, 'ImageView', Fallback.View);
-    end if;
-
-    if C.Load(Fallback.Allocation.Object) <> cast 0 as uint64 then
-      Memory.Drop(Data, 'Image', Fallback.Allocation);
-    end if;
-  end if;
-
   Resources.Drop(Data, 'DescriptorPool', Table.Pool);
   Resources.Drop(Data, 'PipelineLayout', Table.Layout);
   Resources.Drop(Data, 'DescriptorSetLayout', Table.SetLayout);
@@ -412,66 +203,11 @@ end procedure;
 function OpenBody(Session: Driver.Context; Table: View): result of (boolean, Vulkan.VulkanError);
 begin
   const Data: Driver.View := Session.Data;
-  const MakeSets: AllocateSets := C.Assume(try Driver.Device(Data, 'vkAllocateDescriptorSets'));
-  discard try Driver.Device(Data, 'vkUpdateDescriptorSets');
-
-  // Linear filtering (Mag = 1, Min = 1), clamp-to-edge (U = V = W = 2).
-  discard try Resources.Create(
-    Data,
-    'Sampler',
-    SamplerInfo(Tag := 31, Mag := 1, Min := 1, U := 2, V := 2, W := 2),
-    Table.Sampler
-  );
-  using const Bindings: C.Block of Binding := C.Allocate(1);
-  Bindings.Store(0, Binding(Kind := 1, Count := 1, Stages := $10));
-  discard try Resources.Create(
-    Data,
-    'DescriptorSetLayout',
-    SetInfo(Tag := 32, Count := 1, Bindings := Some(Bindings.Address())),
-    Table.SetLayout
-  );
-  using const Ranges: C.Block of Abi.PushRange := C.Allocate(1);
-  // Visible to vertex ($1) and fragment ($10) stages = $11.
-  Ranges.Store(0, Abi.PushRange(Stages := $11, Size := PushConstantBytes));
-  discard try Resources.Create(
-    Data,
-    'PipelineLayout',
-    Abi.LayoutInfo(
-      Tag := 30,
-      Count := 1,
-      Sets := Some(Table.SetLayout),
-      RangeCount := 1,
-      Ranges := Some(Ranges.Address())
-    ),
-    Table.Layout
-  );
-
-  const Count: uint32 := cast MaxSlots as uint32;
-  using const Sizes: C.Block of PoolSize := C.Allocate(1);
-  Sizes.Store(0, PoolSize(Kind := 1, Count := Count));
-  discard try Resources.Create(
-    Data,
-    'DescriptorPool',
-    PoolInfo(Tag := 33, MaxSets := Count, Count := 1, Sizes := Some(Sizes.Address())),
-    Table.Pool
-  );
-
-  using const Layouts: C.Block of uint64 := C.Allocate(MaxSlots);
+  discard try Samplers.Create(Data, Table.Sampler, true);
   using const Sets: C.Block of uint64 := C.Allocate(MaxSlots);
-  for I: int64 := 0 to MaxSlots - 1 do
-    Layouts.Store(I, C.Load(Table.SetLayout));
-  end for;
-
-  var Info: AllocateInfo := AllocateInfo(
-    Tag := 34,
-    Pool := C.Load(Table.Pool),
-    Count := Count,
-    Layouts := Some(Layouts.Address())
-  );
-  discard try Driver.Checked(
-    Data,
-    'vkAllocateDescriptorSets',
-    MakeSets(C.Load(Data.Device), var Info, Sets.Address())
+  discard try Samplers.AllocateImages(
+    Data, Table.SetLayout, Table.Layout, Table.Pool,
+    Abi.PushRange(Stages := $11, Size := PushConstantBytes), MaxSlots, Sets.Address()
   );
   for I: int64 := 0 to MaxSlots - 1 do
     const Entry: cpointer of Slot := C.Element(Table.Slots, I);
@@ -479,17 +215,9 @@ begin
   end for;
 
   // Create the 1x1 transparent black fallback texture in slot 0.
-  discard try WaitIdleIfBusy(Data);
+  discard try Transfers.Wait(Data);
   const Fallback: cpointer of Slot := C.Element(Table.Slots, 0);
-  discard try Images.Open(Session, Fallback.Allocation, 37, 6, 1, 1);
-  const Img: uint64 := C.Load(Fallback.Allocation.Object);
-  discard try Images.View(Data, Img, 37, Fallback.View);
-  discard try UploadRegion(Session, Img, true, 0, 0, 1, 1, 4, None, 4);
-  C.Store(Fallback.Width, 1);
-  C.Store(Fallback.Height, 1);
-  C.Store(Fallback.Format, cast 37 as uint32);
-  C.Store(Fallback.Live, true);
-  BindDescriptor(Data, Table, Fallback);
+  discard try FillSlot(Session, Table, Fallback, 1, 1, 37, None);
 
   C.Store(Table.NextHandle, cast 1 as uint64);
   C.Store(Table.HoldDeferred, false);
@@ -528,7 +256,7 @@ begin
 
   discard try Open(Session, Table);
   const Data: Driver.View := Session.Data;
-  discard try WaitIdleIfBusy(Data);
+  discard try Transfers.Wait(Data);
   Collect(Data, Table, false);
 
   var Chosen: option of cpointer of Slot := None;
@@ -547,35 +275,7 @@ begin
   end if;
 
   const Entry: cpointer of Slot := Chosen.Unwrap();
-  const VkFmt: uint32 := VulkanFormatOf(Format);
-  const Bpp: int64 := BytesPerPixel(VkFmt);
-  const RowStride: int64 := (cast Width as int64) * Bpp;
-
-  case Images.Open(
-    Session,
-    Entry.Allocation,
-    VkFmt,
-    6,
-    cast Width as uint32,
-    cast Height as uint32
-  ) of
-    when Error(const Failure: Vulkan.VulkanError):
-      DropSlot(Data, Entry);
-      return Error(Failure);
-    when Ok(_):
-      null;
-  end case;
-
-  const Img: uint64 := C.Load(Entry.Allocation.Object);
-  case Images.View(Data, Img, VkFmt, Entry.View) of
-    when Error(const Failure: Vulkan.VulkanError):
-      DropSlot(Data, Entry);
-      return Error(Failure);
-    when Ok(_):
-      null;
-  end case;
-
-  case UploadRegion(Session, Img, true, 0, 0, Width, Height, Bpp, Pixels, RowStride) of
+  case FillSlot(Session, Table, Entry, Width, Height, VulkanFormatOf(Format), Pixels) of
     when Error(const Failure: Vulkan.VulkanError):
       DropSlot(Data, Entry);
       return Error(Failure);
@@ -586,12 +286,6 @@ begin
   const Handle: uint64 := C.Load(Table.NextHandle);
   C.Store(Table.NextHandle, Handle + cast 1 as uint64);
   C.Store(Entry.Handle, Handle);
-  C.Store(Entry.Width, Width);
-  C.Store(Entry.Height, Height);
-  C.Store(Entry.Format, VkFmt);
-  C.Store(Entry.Live, true);
-  C.Store(Entry.Retired, false);
-  BindDescriptor(Data, Table, Entry);
   return Ok(Handle);
 end function;
 
@@ -655,7 +349,7 @@ begin
   end if;
 
   const Data: Driver.View := Session.Data;
-  discard try WaitIdleIfBusy(Data);
+  discard try Transfers.Wait(Data);
   return UploadRegion(
     Session,
     C.Load(Entry.Allocation.Object),

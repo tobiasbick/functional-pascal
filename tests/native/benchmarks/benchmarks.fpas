@@ -15,18 +15,10 @@ uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
 
 function FindField(Doc: Json.JsonDocument; NodeIndex: int64; Key: string): int64;
 begin
-  case Doc.GetNode(NodeIndex).Value of
-    when Json.JsonValue.ObjectValue(const Keys: array of string, const Values: array of int64):
-      for Index: int64 := 0 to Keys.Length() - 1 do
-        if Keys[Index] = Key then
-          return Values[Index];
-        end if;
-      end for;
-    when Json.JsonValue.NullValue, Json.JsonValue.BoolValue(_), Json.JsonValue.NumberValue(_), Json.JsonValue.StringValue(_), Json.JsonValue.ArrayValue(_):
-      null;
+  return case Json.Field(Doc, NodeIndex, Key) of
+    when Some(const At: int64): At;
+    when None: -1;
   end case;
-
-  return -1;
 end function;
 
 function StringField(Doc: Json.JsonDocument; NodeIndex: int64; Key: string): string;
@@ -499,6 +491,7 @@ begin
       'byte-search': '262656',
       'string-search': '8256',
       'string-index': '126976',
+      'string-delimiter': '32896',
       'string-periodic': '3',
       'string-replace': '16384',
       'string-trim': '4194304'
@@ -538,7 +531,7 @@ begin
       'dict-versions': '15520',
       'schema': '36',
       'schema-unique': '16',
-      'heap': '5470896',
+      'heap': '5474736',
       'unique-local-4k': '2080',
       'unique-local-8k': '2080',
       'unique-expired-4k': '2080',
@@ -583,6 +576,7 @@ begin
       'time-rfc3339': '917933562',
       'time-zones': '379459307',
       'units': '267496',
+      'units-text': '1600896',
       'png-decode': '4338',
       'png-none': '4366',
       'png-up': '4366',
@@ -597,6 +591,7 @@ begin
       'audio-stream-seek': '8640',
       'net': '6168',
       'net-sse': '1024',
+      'net-sse-long': '65536',
       'net-multipart': '1968'
     ],
     true
@@ -643,8 +638,9 @@ end procedure;
 procedure ProfilesFpasmAndLineInput();
 begin
   CheckProfiles(
-    ['fpasm', 'casts', 'atomics', 'io-workers', 'lines'],
+    ['wire', 'fpasm', 'casts', 'atomics', 'io-workers', 'lines'],
     [
+      'wire': '1318794818',
       'fpasm-portable': '1048448',
       'fpasm-scalar': '1048448',
       'fpasm-sse2': '1048448',
@@ -665,7 +661,8 @@ begin
       'atomic-cas-fpasm-shared': '130816',
       'io-workers': '256',
       'lines-short': '245760',
-      'lines-long': '262016'
+      'lines-long': '262016',
+      'lines-fragmented': '65535'
     ],
     true
   );
@@ -685,6 +682,7 @@ begin
       'json-parse': '570320181',
       'json-serialize': '65053923',
       'json-lines': '61344248',
+      'json-lines-long': '42',
       'exec-tasks': '540380419',
       'exec-actors-tell': '32896',
       'exec-actors-ask': '45760',

@@ -1,7 +1,7 @@
 # Tooling and CLI
 
-Run the SDK compiler on your `PATH` or use its full path.
-Run `fpas --help --json` for root help, `fpas COMMAND --help --json` for one command, or `fpas schema --json` for the complete catalog. See the [agent reference](README.md).
+See the [agent reference](README.md) for a complete program.
+Use `fpas COMMAND --help --json` for one command or `fpas schema --json` for the full catalog.
 
 For `FP0001` with exit status 2, read `diagnostics[].message` in the JSON report.
 If the report includes a [usage code](../program-structure/cli/cli.md#correct-a-command),
@@ -10,96 +10,80 @@ that matches the task. The `examples` can refer to files outside the current dir
 
 ## Compiling and running FPAS
 
-For a [typed kernel](fpasm.md), run `fpas check search.fpasm` and build the importing program.
-Run `fpas doc fpasm` for an AVX2 search with a baseline. Use `fpas fmt` and `fpas query` with both file types.
-Run `fpas doc Std.Bytes.Scan.UntilEither` to list the SDK search variants.
-Use `fpas doc Std.Execution.Atomics.CompareExchangeU64` to check the return value and memory order.
-Run `fpas doc Runtime.Memory.AtomicLoadI32` for the raw address requirements.
-
-For a single source file, pass an output path to `build`. Start the executable directly.
+For a single file, give `fpas build` an output path. The compiler uses the exact filename you supply.
+Run the executable directly or use `fpas run main.fpas`.
 Development builds can reuse checked standard units and native code from the SDK.
-Pass `--release` to `build`, `run`, or `test` for whole-program optimization.
-On Linux or WSL, use these commands.
+Use `--release` for whole-program optimization.
 
-```sh
-fpas check main.fpas
-fpas build main.fpas ./app
-./app
-```
-
-In Windows PowerShell, run `fpas build main.fpas app.exe` and then `.\app.exe`.
-For an explicit output path, the compiler uses the exact filename you supply.
+Check a [typed kernel](fpasm.md) with `fpas check search.fpasm`. Build the importing program.
+Use `fpas fmt` and `fpas query` with both file types.
+See `fpas doc Std.Bytes.Scan.UntilEither` for CPU variants.
+See `fpas doc Std.Execution.Atomics.CompareExchangeU64` for memory order and `fpas doc Runtime.Memory.AtomicLoadI32` for address requirements.
 
 ## Project and workspace manifests
 
 Start a new directory with `fpas init project Demo`, `fpas init library Logic`, `fpas init tests Checks`, `fpas init gui Preferences`, or `fpas init tui Inbox`.
 Use `--dry-run` to preview the files. Each template creates its own `NAME/NAME.fpasproj`.
 
-A `.fpasproj` is a JSON object with `"version": 1`, a nonempty `name` and a `kind`.
-Optional fields for all kinds are `root` (defaults to `"."`), `references` (direct library paths), and `cacheDir`.
+Use `"version": 1` in both manifests. A project declares `name` and `kind`. A workspace lists unique paths in `projects`.
+Use `fpas doc projects --json` for both schemas. See [projects and workspaces](../program-structure/projects/projects.md) for a runnable workspace.
 
-| `kind` | Fields for this kind |
+| Project kind | Required sources |
 | --- | --- |
-| `program` | Require `entry` (program file). Optional fields are `namespaces` and `output`. |
-| `units` | Require nonempty `namespaces` and `exports` (public unit names). Only SDK libraries use `standard`. |
-| `tests` | For annotated tests, supply nonempty `namespaces` and omit `entries`. For standalone test programs, supply nonempty `entries`. Optional `outputDir` selects where `fpas build` writes the test binaries. |
+| `program` | Set `entry` to the program file. |
+| `units` | Declare `namespaces` and list public units in `exports`. |
+| `tests` | Use `namespaces` for annotated tests or `entries` for standalone programs. |
 
-Use only the listed fields. FPAS finds units from [namespaces](../program-structure/projects/projects.md#namespaces) under `root`.
-The source path for `App.Logic` is `app/logic.fpas`. A namespace and its descendants have one owner.
-Resolve manifest paths from the containing directory, including `references`, even when `root` points elsewhere.
-
-A `.workspace` is a JSON object with `"version": 1`, a nonempty array of unique `projects` paths, and an optional `cacheDir`.
-Membership alone gives no import access. Add the library to the consumer's `references` and the unit to the library's `exports`.
-Use the case-sensitive project `name` with `--project`. Run `fpas doc projects --json` for both schemas.
-For a build, `--json` returns each executable path in `targets[].path`. A `units` project produces no executable.
-See [projects and workspaces](../program-structure/projects/projects.md) and [compiler invocation](../program-structure/cli/cli.md#compiler-invocation).
+Resolve paths from the manifest directory. Under `root`, the source path for `App.Logic` is `app/logic.fpas`.
+Workspace membership gives no import access. Add the library to the consumer's `references` and the unit to its library's `exports`.
+Use the case-sensitive project `name` with `--project`. Read executable paths from `targets[].path` in the build JSON.
 
 ## Choose a command
 
-| Task | Command | Read |
-| --- | --- | --- |
-| List global or command options | `fpas --help`, `fpas schema --summary --json`, or `fpas schema COMMAND --json` | [Command help](../program-structure/cli/cli.md#command-help) |
-| Read the agent reference | `fpas doc language` | [Agent reference](README.md) |
-| Find SDK declarations by name, type, or comment | `fpas doc --search read --json --limit 10` | [SDK search](../program-structure/cli/api-lookup.md#search-the-sdk) |
-| Explain a compiler or runtime diagnostic | `fpas doc FP5206 --json` | [Diagnostic explanations](../program-structure/cli/diagnostics.md#explain-a-diagnostic) |
-| Inspect the compiler, target, and standard library and runtime source paths | `fpas env --json` | [Installed toolchain](../program-structure/cli/cli.md#inspecting-the-installed-toolchain) |
-| Rebuild the runtime for the installed target | `fpas runtime build --force` | [Runtime archive](../program-structure/build/runtime-archive.md) |
-| Create a project in a new directory | `fpas init project Demo` | [Starter projects](../program-structure/cli/cli.md#creating-a-starter-project) |
-| Check all sources and get diagnostics | `fpas check --json fpas.workspace` | [Compiler diagnostics](../program-structure/cli/diagnostics.md) |
-| Select a named workspace project | `fpas check --project NAME fpas.workspace` | [Workspace selection](../program-structure/projects/projects.md#selecting-one-workspace-project) |
-| Build and run a program | `fpas run --stdin-mode=null --timeout-ms 30000 --json app.fpasproj -- input.txt` | [Running a program](../program-structure/cli/cli.md#running-a-program) |
-| Preview compiler-provided edits | `fpas check --fix --dry-run --json main.fpas` | [Diagnostic corrections](../program-structure/cli/checking.md#applying-diagnostic-corrections) |
-| Format a project or check its layout | `fpas fmt app.fpasproj` or `fpas fmt --check --list app.fpasproj` | [Formatting](../program-structure/cli/formatting.md) |
-| Preview formatting changes as a unified diff | `fpas fmt --diff main.fpas` | [Formatting](../program-structure/cli/formatting.md#command-line) |
-| Format generated source through stdin | `fpas fmt --stdin < generated.fpas` | [Standard input](../program-structure/cli/formatting.md#standard-input) |
-| Find dependency and structure problems | `fpas lint --json fpas.workspace` | [Lint](../program-structure/cli/lint.md) |
-| Verify desktop messages inside a CUI frame | `fpas test TESTS.fpasproj` with `Std.Test.Gui` | [GUI tests](../std/ui/gui/host.md#verification) |
-| Check a window backend and renderer | Run the [renderer probe](../std/ui/gui/renderer-tests.md) with the requested renderer and backend. | [Window renderers](../std/ui/gui/renderers.md) <!-- repository-only --> |
-| Inspect desktop controls | Use `Find` for named controls, `Role` for passive widgets and `Parts` for child input. Pass primary shortcuts to `StepWithShortcuts`. | [Frame observations](../std/ui/gui/testing.md#inspect-a-frame) |
-| Exercise a view on the current desktop | Reuse a `Std.Test.Gui.Run` callback with `RunWindow` and inspect each `Step` result. | [Controlled frames](../std/ui/gui/testing.md#step-through-a-window) |
-| Verify native window events | Start a `Std.Test.Gui.Window` executable without arguments. Use an unlocked Windows session or install Xvfb on Linux. | [OS tests](../std/ui/gui/testing.md#os-window-tests) |
-| Verify an interactive terminal program | `fpas test TESTS.fpasproj` with `Std.Test.Terminal` | [Terminal tests](../program-structure/cli/terminal-testing.md) |
-| Find consumers | `fpas query dependencies fpas.workspace --file shared.fpas --json` | [Import chains](../program-structure/cli/affected-tests.md#inspect-imports) |
-| Select affected tests | `fpas test fpas.workspace --affected --plan edits.json --list --json` | [Test selection](../program-structure/cli/affected-tests.md) |
-| Discover or run tests | `fpas test --list fpas.workspace` or `fpas test --json fpas.workspace` | [Testing](../program-structure/cli/testing.md#running-tests) |
-| Rerun failed tests | `fpas test --rerun-failed fpas.workspace` | [Rerun failures](../program-structure/cli/testing.md#rerun-failures) |
-| Debug one test case | `fpas test --debug --filter NAME TESTS.fpasproj` | [Debug a test case](../program-structure/cli/testing.md#debug-one-test-case) |
-| List paths and find text | `fpas files --tree` and `fpas search "Duplicate name" --path src` | [File selection](../program-structure/cli/browsing.md) |
-| Inspect a file with syntax errors | `fpas query outline main.fpas` and `fpas read main.fpas --symbol Main.Run` | [Read source](../program-structure/cli/browsing.md#read-a-file-or-declaration) |
-| Search declarations and inspect references, types, or callers | `fpas query find fpas.workspace --name ReadText` | [Source queries](../program-structure/cli/source-queries.md) |
-| Read an initializer type even when a binding is wrong | `fpas query type main.fpas --file main.fpas --line 4 --column 27` | [Checked types](../program-structure/cli/source-queries.md#querying-a-checked-type) |
-| Find completions and expected types in incomplete source | `fpas query complete app.fpasproj --file main.fpas --line 5 --column 18` | [Source completion](../program-structure/cli/source-queries.md#completing-incomplete-source) |
-| Create a unit or test | `fpas new unit App.Clock --project-file app.fpasproj` and `fpas new test Tests.Clock --project-file tests.fpasproj` | [Create files](../program-structure/cli/editing.md) |
-| Preview a text change | `fpas edit main.fpas --replace Draft --with Ready --dry-run --json` | [Apply a preview](../program-structure/cli/editing.md#save-and-apply-a-preview) |
-| Change a declaration | `fpas refactor replace fpas.workspace --symbol Demo.Read --stdin` | [Check callers](../program-structure/cli/transformations.md) |
-| Check an edit plan | `fpas refactor validate fpas.workspace --plan edits.json --fmt` | [Validate edits](../program-structure/cli/transformations.md#check-a-set-of-edits) |
-| Preview a rename | `fpas refactor rename fpas.workspace --symbol Demo.Read --new-name Load` | [Refactoring](../program-structure/cli/refactoring.md#previewing-a-rename) |
-| Stop when a local has a specific value | `fpas debug app.fpasproj --command "break main.fpas:42 if Count = 2" --command continue --command "locals --filter Count"` | [Debugger commands](../program-structure/cli/debugging.md#commands) |
-| Compare profiles | `fpas profile compare --json before.json after.json` | [Comparison](../program-structure/cli/profiling.md#compare-two-reports) |
-| Measure compiler phases and memory | `fpas profile self --sample --json app.fpasproj` | [Compiler profiling](../program-structure/cli/profiling.md#profile-the-compiler) |
-| Measure time, allocations and ARC | `fpas profile run --json app.fpasproj` | [Profiling](../program-structure/cli/profiling.md) |
-| Record compiler and runtime baselines | `fpas build benchmarks/runner/benchmarks.fpasproj` | [Benchmarks](../program-structure/cli/benchmarks.md) <!-- repository-only --> |
-| Inspect build and analysis caches | `fpas cache show --json fpas.workspace` | [Cache commands](../program-structure/cli/cache.md) |
+| Task | Command |
+| --- | --- |
+| [List global or command options](../program-structure/cli/cli.md#command-help) | `fpas --help`, `fpas schema --summary --json`, or `fpas schema COMMAND --json` |
+| [Read the agent reference](README.md) | `fpas doc language` |
+| [Find SDK declarations by name, type, or comment](../program-structure/cli/api-lookup.md#search-the-sdk) | `fpas doc --search read --json --limit 10` |
+| [Explain a compiler or runtime diagnostic](../program-structure/cli/diagnostics.md#explain-a-diagnostic) | `fpas doc FP5206 --json` |
+| [Inspect the compiler, target, and standard library and runtime source paths](../program-structure/cli/cli.md#inspecting-the-installed-toolchain) | `fpas env --json` |
+| [Rebuild the runtime for the installed target](../program-structure/build/runtime-archive.md) | `fpas runtime build --force` |
+| [Create a project in a new directory](../program-structure/cli/cli.md#creating-a-starter-project) | `fpas init project Demo` |
+| [Check all sources and get diagnostics](../program-structure/cli/diagnostics.md) | `fpas check --json fpas.workspace` |
+| [Select a named workspace project](../program-structure/projects/projects.md#selecting-one-workspace-project) | `fpas check --project NAME fpas.workspace` |
+| [Build and run a program](../program-structure/cli/cli.md#running-a-program) | `fpas run --stdin-mode=null --timeout-ms 30000 --json app.fpasproj -- input.txt` |
+| [Preview compiler-provided edits](../program-structure/cli/checking.md#applying-diagnostic-corrections) | `fpas check --fix --dry-run --json main.fpas` |
+| [Format a project or check its layout](../program-structure/cli/formatting.md) | `fpas fmt app.fpasproj` or `fpas fmt --check --list app.fpasproj` |
+| [Preview formatting changes as a unified diff](../program-structure/cli/formatting.md#command-line) | `fpas fmt --diff main.fpas` |
+| [Format generated source through stdin](../program-structure/cli/formatting.md#standard-input) | `fpas fmt --stdin < generated.fpas` |
+| [Find dependency and structure problems](../program-structure/cli/lint.md) | `fpas lint --json fpas.workspace` |
+| [Verify desktop messages inside a CUI frame](../std/ui/gui/host.md#verification) | `fpas test TESTS.fpasproj` with `Std.Test.Gui` |
+| [Check a window backend and renderer](../std/ui/gui/renderers.md) | Run the [renderer probe](../std/ui/gui/renderer-tests.md) with the requested renderer and backend. <!-- repository-only --> |
+| [Inspect desktop controls](../std/ui/gui/testing.md#inspect-a-frame) | Use `Find` for named controls, `Role` for passive widgets and `Parts` for child input. Pass primary shortcuts to `StepWithShortcuts`. |
+| [Exercise a view on the current desktop](../std/ui/gui/testing.md#step-through-a-window) | Reuse a `Std.Test.Gui.Run` callback with `RunWindow` and inspect each `Step` result. |
+| [Verify native window events](../std/ui/gui/testing.md#os-window-tests) | Start a `Std.Test.Gui.Window` executable without arguments. Use an unlocked Windows session or install Xvfb on Linux. |
+| [Verify an interactive terminal program](../program-structure/cli/terminal-testing.md) | `fpas test TESTS.fpasproj` with `Std.Test.Terminal` |
+| [Find consumers](../program-structure/cli/affected-tests.md#inspect-imports) | `fpas query dependencies fpas.workspace --file shared.fpas --json` |
+| [Select affected tests](../program-structure/cli/affected-tests.md) | `fpas test fpas.workspace --affected --plan edits.json --list --json` |
+| [Discover or run tests](../program-structure/cli/testing.md#running-tests) | `fpas test --list fpas.workspace` or `fpas test --json fpas.workspace` |
+| [Rerun failed tests](../program-structure/cli/testing.md#rerun-failures) | `fpas test --rerun-failed fpas.workspace` |
+| [Debug one test case](../program-structure/cli/testing.md#debug-one-test-case) | `fpas test --debug --filter NAME TESTS.fpasproj` |
+| [List paths and find text](../program-structure/cli/browsing.md) | `fpas files --tree` and `fpas search "Duplicate name" --path src` |
+| [Inspect a file with syntax errors](../program-structure/cli/browsing.md#read-a-file-or-declaration) | `fpas query outline main.fpas` and `fpas read main.fpas --symbol Main.Run` |
+| [Search declarations and inspect references, types, or callers](../program-structure/cli/source-queries.md) | `fpas query find fpas.workspace --name ReadText` |
+| [Read an initializer type even when a binding is wrong](../program-structure/cli/source-queries.md#querying-a-checked-type) | `fpas query type main.fpas --file main.fpas --line 4 --column 27` |
+| [Find completions and expected types in incomplete source](../program-structure/cli/source-queries.md#completing-incomplete-source) | `fpas query complete app.fpasproj --file main.fpas --line 5 --column 18` |
+| [Create a unit or test](../program-structure/cli/editing.md) | `fpas new unit App.Clock --project-file app.fpasproj` and `fpas new test Tests.Clock --project-file tests.fpasproj` |
+| [Preview a text change](../program-structure/cli/editing.md#save-and-apply-a-preview) | `fpas edit main.fpas --replace Draft --with Ready --dry-run --json` |
+| [Change a declaration](../program-structure/cli/transformations.md) | `fpas refactor replace fpas.workspace --symbol Demo.Read --stdin` |
+| [Check an edit plan](../program-structure/cli/transformations.md#check-a-set-of-edits) | `fpas refactor validate fpas.workspace --plan edits.json --fmt` |
+| [Preview a rename](../program-structure/cli/refactoring.md#previewing-a-rename) | `fpas refactor rename fpas.workspace --symbol Demo.Read --new-name Load` |
+| [Stop when a local has a specific value](../program-structure/cli/debugging.md#commands) | `fpas debug app.fpasproj --command "break main.fpas:42 if Count = 2" --command continue --command "locals --filter Count"` |
+| [Compare profiles](../program-structure/cli/profiling.md#compare-two-reports) | `fpas profile compare --json before.json after.json` |
+| [Measure compiler phases and memory](../program-structure/cli/profiling.md#profile-the-compiler) | `fpas profile self --sample --json app.fpasproj` |
+| [Measure time, allocations and ARC](../program-structure/cli/profiling.md) | `fpas profile run --json app.fpasproj` |
+| [Record compiler and runtime baselines](../program-structure/cli/benchmarks.md) | `fpas build benchmarks/runner/benchmarks.fpasproj` <!-- repository-only --> |
+| [Inspect build and analysis caches](../program-structure/cli/cache.md) | `fpas cache show --json fpas.workspace` |
 
 Use [`--json`](../program-structure/cli/cli.md#structured-output) for structured output.
 Read the exit status and diagnostics after each check or build. Read JSON reports from stdout.
@@ -312,23 +296,10 @@ For repeated updates, advance the deadline after each tick. Redraw only when the
 
 ## Testing terminal applications
 
-Write terminal cases as FPAS test routines and run them with `fpas test`.
-Build the executable, then start it with `Std.Test.Terminal` and an observation
-from `Observe(Columns, Rows, TimeoutMs)`. Bind the process with `using const`.
-
-Each case starts in the test manifest directory. For `tests/tests.fpasproj` and `timer.exe` in the parent directory,
-use `'../timer.exe'` in `Terminal.Start`. Changing `root` or the build output directory leaves the working directory unchanged.
-Check the requested executable, working directory and resolved path if `Unwrap` reports `NotFound`.
-
-Send typed `Console.Event` values for keys and mouse input. Use `Resize` to
-change the viewport. After each action, wait for the intended screen change
-with `ExpectText`, `ExpectLine`, or `ExpectCell`. Use `ExpectExit` to check
-the exit code and consume the remaining output.
-[Terminal tests and complete example](../program-structure/cli/terminal-testing.md)
-
-Use `Std.Ui.Tui.Headless` to send events directly to an MVU session and inspect
-its model, focus, and rendered cells.
-[Headless sessions](../std/ui/tui/host.md#headless-sessions)
+Use [headless sessions](../std/ui/tui/host.md#headless-sessions) for MVU state, focus and cell checks.
+Use [terminal tests](../program-structure/cli/terminal-testing.md) to start the executable and send keys, mouse events or a resize.
+After each action, wait for the expected screen with `ExpectText`, `ExpectLine` or `ExpectCell`.
+Use `ExpectExit` to check the exit code and consume the remaining output.
 
 ## Standard library
 

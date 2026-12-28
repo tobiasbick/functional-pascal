@@ -28,6 +28,23 @@ public type RationalFactor = record
   public Denominator: int64;
 end record;
 
+// Exact metric factors relative to the canonical unit.
+public const Unity: RationalFactor := RationalFactor(Numerator := 1, Denominator := 1);
+// One trillionth of the canonical unit.
+public const Pico: RationalFactor := RationalFactor(Numerator := 1, Denominator := 1000000000000);
+// One billionth of the canonical unit.
+public const Nano: RationalFactor := RationalFactor(Numerator := 1, Denominator := 1000000000);
+// One millionth of the canonical unit.
+public const Micro: RationalFactor := RationalFactor(Numerator := 1, Denominator := 1000000);
+// One thousandth of the canonical unit.
+public const Milli: RationalFactor := RationalFactor(Numerator := 1, Denominator := 1000);
+// One thousand canonical units.
+public const Kilo: RationalFactor := RationalFactor(Numerator := 1000, Denominator := 1);
+// One million canonical units.
+public const Mega: RationalFactor := RationalFactor(Numerator := 1000000, Denominator := 1);
+// One billion canonical units.
+public const Giga: RationalFactor := RationalFactor(Numerator := 1000000000, Denominator := 1);
+
 // High-precision pi constant in float128 for angular conversions.
 public const Pi128: float128 := 3.14159265358979323846264338327950288;
 
@@ -110,7 +127,7 @@ end function;
 
 // Scale Value by the exact positive rational Numerator / Denominator in float128.
 // Preserve signed zero and return OutOfRange on float64 overflow or nonzero underflow.
-public function ScaleRational(
+function ScaleRational(
   Value: float64;
   Numerator: int64;
   Denominator: int64
@@ -128,6 +145,37 @@ begin
   const Scaled: float128 := ((cast Value as float128) * (cast Numerator as float128)) /
     (cast Denominator as float128);
   return ToFloat64(Scaled);
+end function;
+
+// Convert Value to the canonical unit with Factor, preserving signed zero.
+public function ToCanonical(Value: float64; Factor: RationalFactor): result of (float64, UnitError);
+requires (Factor.Numerator > 0) and (Factor.Denominator > 0);
+begin
+  return ScaleRational(Value, Factor.Numerator, Factor.Denominator);
+end function;
+
+// Reject negative Value before scaling by Factor. Normalize either zero to positive zero.
+public function NonnegativeCanonical(
+  Value: float64;
+  Factor: RationalFactor
+): result of (float64, UnitError);
+requires (Factor.Numerator > 0) and (Factor.Denominator > 0);
+begin
+  if Value < 0.0 then
+    return Error(UnitError.NegativeValue);
+  end if;
+
+  return ToCanonical(NormalizeNonnegative(Value), Factor);
+end function;
+
+// Convert canonical Value to the requested unit with the reciprocal of Factor.
+public function FromCanonical(
+  Value: float64;
+  Factor: RationalFactor
+): result of (float64, UnitError);
+requires (Factor.Numerator > 0) and (Factor.Denominator > 0);
+begin
+  return ScaleRational(Value, Factor.Denominator, Factor.Numerator);
 end function;
 
 // Scale Value by the positive float128 ratio Numerator / Denominator in float128.
@@ -206,22 +254,20 @@ begin
   return ToFloat64(Quotient);
 end function;
 
-// Multiply signed Rate per second by Elapsed duration in seconds.
-// Preserve signed-zero parity and return OutOfRange on float64 overflow or nonzero underflow.
+// Multiply signed Rate per second by nonnegative Elapsed duration.
+// Return NegativeValue for negative durations and positive zero for zero duration.
 public function MultiplyByDuration(
   Rate: float64;
   Elapsed: Time.Duration
 ): result of (float64, UnitError);
 begin
   const Nanos: int128 := Time.TotalNanoseconds(Elapsed);
-  if (Rate = 0.0) or (Nanos = 0) then
-    return Ok(
-      if Math.SignBit(Rate) xor (Nanos < 0) then
-        -0.0
-      else
-        0.0
-      end if
-    );
+  if Nanos < 0 then
+    return Error(UnitError.NegativeValue);
+  elsif Nanos = 0 then
+    return Ok(0.0);
+  elsif Rate = 0.0 then
+    return Ok(Rate);
   end if;
 
   const ScaledProduct: float128 := ((cast Rate as float128) * (cast Nanos as float128)) /

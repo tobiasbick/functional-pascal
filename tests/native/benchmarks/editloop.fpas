@@ -1,0 +1,42 @@
+// [Documentation](../../../docs/pascal/program-structure/cli/benchmarks.md#compiler-edit-benchmark)
+
+unit Tests.Native.Benchmarks.EditLoop;
+
+uses Std.Io.Fs.Directory as Dir;
+uses Std.Io.Fs.File as File;
+uses Std.Process.Child as Child;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Text.Utf8 as Utf8;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+@Test.Fact
+procedure PreservesExistingSourcesAndRemovesItsOwnCopyOnFailure();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Project: string := Harness.Join(
+    Harness.Repository(),
+    'tools/edit-loop-bench/edit-loop-bench.fpasproj'
+  );
+  const Image: string := Harness.Join(Work.Directory, 'bench.exe');
+  discard Harness.Compiler(Work.Directory, ['build', Project, Image], 0);
+
+  const Root: string := Harness.Join(Work.Directory, 'projects');
+  const Existing: string := Harness.Join(Root, 'fpas/src');
+  discard Dir.CreateAll(Existing).Unwrap();
+  Harness.Write(Existing, 'keep.fpas', 'original');
+
+  const Attempt: Child.RunOutput := Child.RunWithOptions(
+    Image, ['--target', 'fpas', '--work-dir', Root],
+    Child.StartOptions(WorkingDirectory := Work.Directory),
+    Child.RunLimits(TimeoutMs := 30000)
+  ).Unwrap();
+  Assert.IsTrue(Attempt.Status = Child.ExitStatus.Exited(1));
+  Assert.ContainsText('Cannot copy', Utf8.Decode(Attempt.Stderr).Unwrap());
+  Assert.Equal('original', File.ReadText(Harness.Join(Existing, 'keep.fpas')).Unwrap());
+  Assert.Equal(1, Dir.List(Root).Unwrap().Length());
+end procedure;
+
+end unit;
+

@@ -5,6 +5,7 @@ unit Compiler.Cli.Commands.SourceCommands;
 uses Std.Process.CommandLine as Cli;
 
 uses Compiler.Cli.Commands.Transform.Spec as Transform;
+uses Compiler.Cli.Shared.Options as Options;
 
 // Return the source query and refactor commands. PageLimit and PageCursor configure result paging.
 public function Commands(
@@ -40,11 +41,10 @@ begin
     Description := 'Read source text from standard input instead of disk for --file (or <stdin>).'
   );
   const QueryPosition: array of Cli.OptionSpec := [
-    Cli.OptionSpec(
-      Name := '--file',
-      Kind := Cli.OptionKind.Text,
-      ValueName := 'PATH',
-      Description := 'Source path in the context, relative to the current directory or absolute.'
+    Options.TextSpec(
+      '--file',
+      'PATH',
+      'Source path in the context, relative to the current directory or absolute.'
     ),
     Cli.OptionSpec(
       Name := '--line', Kind := Cli.OptionKind.Integer,
@@ -58,13 +58,15 @@ begin
     StdinOption
   ];
   const SymbolTarget: array of Cli.OptionSpec := [
-    Cli.OptionSpec(
-      Name := '--symbol', Kind := Cli.OptionKind.Text, ValueName := 'NAME',
-      Description := 'Short or qualified declaration name, matched case-sensitively.'
+    Options.TextSpec(
+      '--symbol',
+      'NAME',
+      'Short or qualified declaration name, matched case-sensitively.'
     ),
-    Cli.OptionSpec(
-      Name := '--file', Kind := Cli.OptionKind.Text, ValueName := 'PATH',
-      Description := 'Source path in the context. Optional filter with --symbol; required with --line/--column or --offset.'
+    Options.TextSpec(
+      '--file',
+      'PATH',
+      'Source path in the context. Optional filter with --symbol; required with --line/--column or --offset.'
     ),
     Cli.OptionSpec(
       Name := '--line', Kind := Cli.OptionKind.Integer, ValueName := 'N',
@@ -92,10 +94,7 @@ begin
     Name := 'complete', Parent := ['query'],
     Description := 'List accessible members or the expected argument type at a cursor position.',
     Arguments := [QueryContext], Options := QueryPosition + [
-      Cli.OptionSpec(
-        Name := '--limit', Kind := Cli.OptionKind.Integer, ValueName := 'N',
-        DefaultValue := Some('100'), Description := 'Maximum candidates to return (1 to 1000).'
-      )
+      Options.IntegerSpec('--limit', 'N', '100', 'Maximum candidates to return (1 to 1000).')
     ],
     Examples := [
       'fpas query complete app.fpasproj --file main.fpas --line 5 --column 10',
@@ -173,10 +172,7 @@ begin
         ),
         Description := 'Literal name matching mode. Defaults to exact.'
       ),
-      Cli.OptionSpec(
-        Name := '--file', Kind := Cli.OptionKind.Text, ValueName := 'PATH',
-        Description := 'Logical source path for --stdin.'
-      ),
+      Options.TextSpec('--file', 'PATH', 'Logical source path for --stdin.'),
       StdinOption, PageLimit, PageCursor
     ],
     Examples := ['fpas query find fpas.workspace --name ReadText --match exact']

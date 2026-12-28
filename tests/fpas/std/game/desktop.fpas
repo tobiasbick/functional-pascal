@@ -475,8 +475,10 @@ begin
   Assert.Equal(1, Stats.Uploads);
   Assert.Equal(16384, Stats.PeakSprites);
   Assert.Equal(1, Stats.PeakDrawCalls);
-  Assert.Equal(1048576, Stats.Displayed.Unwrap().GeometryBytes);
-  Assert.IsTrue(Stats.PeakBufferBytes >= 1048576);
+  const InstanceBytes: int64 := 80;
+  const Geometry: int64 := Stats.PeakSprites * InstanceBytes;
+  Assert.Equal(Geometry, Stats.Displayed.Unwrap().GeometryBytes);
+  Assert.IsTrue(Stats.PeakBufferBytes >= cast Geometry as uint64);
 end procedure;
 
 function Positional(Item: G.Effect of string): option of Desktop.Cue;

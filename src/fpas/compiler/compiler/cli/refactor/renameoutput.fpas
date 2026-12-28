@@ -17,9 +17,6 @@ uses Compiler.Cli.Shared.QueryReport as Reports;
 uses Compiler.Semantic.Model as Model;
 uses Compiler.Source.Query as Query;
 
-// JSON prefix of every rename report, up to the status value.
-public const Header: string := CliDiagnostics.JsonHeader + ',"status":';
-
 // Print the rechecked rename plan for Definition: its edits, unified plan files, workspace coverage
 // of World, and the metadata of Saved.
 public procedure PrintPlan(
@@ -31,7 +28,7 @@ public procedure PrintPlan(
 begin
   var Body: Builder.Buffer := Builder.Empty();
   Builder.Append(
-    var Body, Header + '"ok","definition":' + Reports.RangeJson(Definition) +
+    var Body, Reports.Header + '"ok","definition":' + Reports.RangeJson(Definition) +
       ',"newName":' + Json.Quote(Saved.Recipe.Name) + ',"rechecked":true,"edits":['
   );
   var First: boolean := true;
@@ -68,7 +65,7 @@ end procedure;
 public procedure PrintPublication(Published: Publication.Outcome);
 begin
   var Body: Builder.Buffer := Builder.Empty();
-  Builder.Append(var Body, Header + Json.Quote(Published.Status));
+  Builder.Append(var Body, Reports.Header + Json.Quote(Published.Status));
   if Published.Message <> '' then
     Builder.Append(
       var Body, ',"message":' + Json.Quote(Published.Message) +

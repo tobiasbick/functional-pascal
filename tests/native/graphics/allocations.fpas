@@ -3,9 +3,13 @@
 program AllocationChecks;
 
 uses Std.Console as Console;
+uses Std.Graphics as G;
 uses Std.Graphics.Vulkan as V;
+uses Std.Graphics.Vulkan.Canvas as Canvas;
 uses Std.Graphics.Vulkan.Driver as Driver;
+uses Std.Graphics.Vulkan.Instances as Instances;
 uses Std.Graphics.Vulkan.Memory as Memory;
+uses Std.Graphics.Vulkan.Mesh as Mesh;
 uses Std.Interop.C as C;
 uses Std.Ui.Window.Storage as Storage;
 
@@ -44,14 +48,40 @@ type Attach = cpointer of function(
 
 type Destroy = cpointer of procedure(Device: uint64; Handle: uint64; Callbacks: uint64);
 
+type CreateBuffer = cpointer of function(
+  Device: uint64;
+  Info: cpointer of uint64;
+  Callbacks: uint64;
+  var Object: uint64
+): int32;
+
 var HeapIndex: uint32 := 2;
 var Mask: uint32 := 7;
 var Created: uint64 := 23;
 var Trace: array of uint64 := [];
+var Required: uint64 := 768;
+var HeapBytes: uint32 := 768;
+var BindResult: int32 := -2;
+var Requests: array of uint64 := [];
+
+function NewBuffer(
+  Device: uint64;
+  Info: cpointer of uint64;
+  Callbacks: uint64;
+  var Object: uint64
+): int32;
+begin
+  // VkBufferCreateInfo.size starts at byte 24 on both native targets.
+  const Bytes: uint64 := C.Load(C.Offset(Info, 3));
+  Requests := Requests + [Bytes];
+  Required := Bytes + 256;
+  Object := 17;
+  return 0;
+end function;
 
 procedure Measure(Device: uint64; Object: uint64; var Output: Requirements);
 begin
-  Output := Requirements(Size := 768, Alignment := 256, Mask := Mask);
+  Output := Requirements(Size := Required, Alignment := 256, Mask := Mask);
 end procedure;
 
 // Supply the VkPhysicalDeviceMemoryProperties layout as raw 32-bit words.
@@ -65,11 +95,12 @@ begin
   end for;
 
   C.Store(C.Offset(Table, 6), HeapIndex);
+  C.Store(C.Offset(Table, 5), cast 7 as uint32);
   C.Store(C.Offset(Table, 65), cast 3 as uint32);
   C.Store(C.Offset(Table, 66), cast 767 as uint32);
   C.Store(C.Offset(Table, 70), cast 1024 as uint32);
   C.Store(C.Offset(Table, 72), cast 8 as uint32);
-  C.Store(C.Offset(Table, 74), cast 768 as uint32);
+  C.Store(C.Offset(Table, 74), HeapBytes);
 end procedure;
 
 function Make(
@@ -79,7 +110,7 @@ function Make(
   var Handle: uint64
 ): int32;
 begin
-  if (Info.Tag <> 5) or (Info.Size <> 768) or (Info.Index <> 2) then
+  if (Info.Tag <> 5) or (Info.Size <> Required) or (Info.Index <> 2) then
     panic('Incompatible allocation');
   end if;
 
@@ -95,7 +126,7 @@ begin
   end if;
 
   Trace := Trace + [cast 2 as uint64];
-  return -2;
+  return BindResult;
 end function;
 
 procedure Drop(Device: uint64; Handle: uint64; Callbacks: uint64);
@@ -106,7 +137,10 @@ end procedure;
 function Resolve(Object: uint64; Name: string): option of cpointer of C.Untyped;
 begin
   case Name of
-    when 'vkGetImageMemoryRequirements':
+    when 'vkCreateBuffer':
+      const Create: CreateBuffer := C.Callback(NewBuffer);
+      return Some(C.Erase(Create));
+    when 'vkGetImageMemoryRequirements', 'vkGetBufferMemoryRequirements':
       const InspectImage: Inspect := C.Callback(Measure);
       return Some(C.Erase(InspectImage));
     when 'vkGetPhysicalDeviceMemoryProperties':
@@ -115,16 +149,87 @@ begin
     when 'vkAllocateMemory':
       const Request: Allocate := C.Callback(Make);
       return Some(C.Erase(Request));
-    when 'vkBindImageMemory':
+    when 'vkBindImageMemory', 'vkBindBufferMemory':
       const Connect: Attach := C.Callback(Bind);
       return Some(C.Erase(Connect));
-    when 'vkDestroyImage', 'vkFreeMemory':
+    when 'vkDestroyImage', 'vkDestroyBuffer', 'vkFreeMemory':
       const Release: Destroy := C.Callback(Drop);
       return Some(C.Erase(Release));
     else
       return None;
   end case;
 end function;
+
+procedure Geometry(Session: Driver.Context);
+begin
+  using const Block: C.Block of Canvas.State := C.Allocate(1);
+  const State: Canvas.View := Block.Address();
+  const Context: Canvas.Context := Canvas.Context(
+    Session := Session, Data := State, Settings := G.Options(MaxCommands := $ffffffff),
+    WindowId := 1, Id := 1
+  );
+  const Format: uint32 := 43;
+  C.Store(State.MeshPipeline, cast 1 as uint64);
+  C.Store(State.MeshFormat, Format);
+  const Boundary: int64 := 8192;
+  const Bytes: uint64 := cast (Boundary * 96) as uint64;
+  Trace := [];
+  BindResult := 0;
+  HeapBytes := cast (Bytes * 2 + 256) as uint32;
+  discard Mesh.Prepare(Context, 1, Format, 0).Unwrap();
+  discard Mesh.Prepare(Context, 1, Format, Boundary).Unwrap();
+  discard Mesh.Prepare(Context, 1, Format, Boundary - 1).Unwrap();
+  // The next triangle fits in the padding of the allocation but lies outside the buffer.
+  discard Mesh.Prepare(Context, 1, Format, Boundary + 1).Unwrap();
+  discard Mesh.Prepare(Context, 1, Format, Boundary * 2).Unwrap();
+  if (Requests <> [Bytes, Bytes * 2]) or (Trace <> [cast 1 as uint64, 2, 17, 23, 1, 2]) then
+    panic('Wrong mesh growth, reuse or release order');
+  end if;
+
+  // A larger frame fits only without the extra capacity.
+  HeapBytes := cast (Bytes * 3 + 256) as uint32;
+  discard Mesh.Prepare(Context, 1, Format, Boundary * 3).Unwrap();
+  if (Requests <> [Bytes, Bytes * 2, Bytes * 4, Bytes * 3])
+    or (C.Load(State.MeshCapacity) <> cast (Bytes * 3) as int64)
+  then
+    panic('No exact fit after the growth request exceeded the heap');
+  end if;
+
+  Trace := [];
+  HeapBytes := cast (Bytes * 8) as uint32;
+  BindResult := -4;
+  if not (Mesh.Prepare(Context, 1, Format, Boundary * 4) is Error(V.VulkanError.DeviceLost(_)))
+    or (Trace <> [cast 17 as uint64, 23, 1, 2, 17, 23]) or (C.Load(State.MeshCapacity) <> 0)
+    or (C.Load(State.MeshStream.Object) <> 0) or (C.Load(State.MeshStream.Memory) <> 0)
+  then
+    panic('Kept a partial geometry buffer or retried a lost device');
+  end if;
+end procedure;
+
+procedure Sprites(Session: Driver.Context);
+begin
+  using const Block: C.Block of Canvas.State := C.Allocate(1);
+  const State: Canvas.View := Block.Address();
+  const Context: Canvas.Context := Canvas.Context(
+    Session := Session, Data := State, Settings := G.Options(MaxCommands := $ffffffff),
+    WindowId := 1, Id := 1
+  );
+  BindResult := 0;
+  HeapBytes := 4194304;
+  if not Instances.Prepare(Context, 1).Unwrap() then
+    panic('New sprite buffer has no index prefix');
+  end if;
+
+  C.Store(State.StreamReady, true);
+  if Instances.Prepare(Context, 1).Unwrap() or not Instances.Prepare(Context, 16385).Unwrap()
+    or C.Load(State.StreamReady) or (Requests <> [cast 96 as uint64, 16 + 16385 * 80])
+  then
+    panic('Sprite buffer ignored demand or lost prefix initialization on growth');
+  end if;
+
+  Memory.Drop(Session.Data, 'Buffer', State.Stream);
+  Requests := [];
+end procedure;
 
 begin
   using const Block: C.Block of Driver.State := C.Allocate(1);
@@ -182,6 +287,8 @@ begin
     panic('Leaked or prematurely freed a partial image');
   end if;
 
+  Sprites(Session);
+  Geometry(Session);
   Console.WriteLn('texture allocation checks passed');
 end;
 

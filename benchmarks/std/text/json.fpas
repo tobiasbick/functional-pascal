@@ -145,6 +145,43 @@ begin
   return Sum;
 end function;
 
+// Feed a 1 MiB record in 1 KiB fragments with CRLF split between chunks.
+function RunLongLine(Rounds: int64): int64;
+begin
+  const BlockBytes: int64 := 1024;
+  const BlockCount: int64 := 1024;
+  const Block: array of uint8 := array.CreateFilled(BlockBytes, cast 32 as uint8);
+  const Last: array of uint8 := Block[0..BlockBytes - 3] + '42'#13.ToUtf8Bytes();
+  var Sum: int64 := 0;
+  for Round: int64 := 1 to Rounds do
+    var Reader: JsonLines.Reader := JsonLines.Reader(Limit := BlockBytes * BlockCount);
+    for I: int64 := 1 to BlockCount do
+      const Part: array of uint8 := if I = BlockCount then
+        Last
+      else
+        Block
+      end if;
+      var Cursor: int64 := 0;
+      if (JsonLines.Feed(var Reader, Part, var Cursor).Unwrap() <> None)
+        or (Cursor <> Part.Length())
+      then
+        panic('Incomplete JSON line fragment');
+      end if;
+    end for;
+
+    var Cursor: int64 := 0;
+    const Doc: Json.JsonDocument := JsonLines.Feed(var Reader, [10], var Cursor).Unwrap().Unwrap();
+    const Value: int64 := Json.TryToInt64(Doc.GetNode(Doc.Root).Value).Unwrap();
+    if (Value <> 42) or (Cursor <> 1) or (JsonLines.Finish(var Reader).Unwrap() <> None) then
+      panic('Incorrect JSON line');
+    end if;
+
+    Sum := MixChecksum(Sum, Value);
+  end for;
+
+  return Sum;
+end function;
+
 function RunLines(Rounds: int64): int64;
 begin
   const Stream: array of uint8 := BuildNdjson();
@@ -212,6 +249,14 @@ begin
         2
       else
         24
+      end if
+    );
+  elsif Name = 'json-lines-long' then
+    Checksum := RunLongLine(
+      if Quick then
+        1
+      else
+        8
       end if
     );
   elsif Name = 'json-lines' then

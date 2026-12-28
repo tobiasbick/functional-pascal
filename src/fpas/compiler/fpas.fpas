@@ -85,11 +85,7 @@ begin
       else
         'Missing argument INPUT'
       end if;
-      if IsQuery then
-        SourceQueries.UsageError(Call.CommandPath, Missing);
-      else
-        Options.UsageError(Call.CommandPath, Missing, JsonMode);
-      end if;
+      Usage.Report(Call.CommandPath, Missing, JsonMode, IsQuery);
 
       return StdinInput();
     end if;
@@ -104,11 +100,7 @@ begin
 
   if HasFile and (RequestedFile = '') then
     const Message: string := 'Pass a nonempty --file path.';
-    if IsQuery then
-      SourceQueries.UsageError(Call.CommandPath, Message);
-    else
-      Options.UsageError(Call.CommandPath, Message, JsonMode);
-    end if;
+    Usage.Report(Call.CommandPath, Message, JsonMode, IsQuery);
 
     return StdinInput();
   end if;
@@ -118,55 +110,40 @@ begin
       Bytes := Data;
     when Error(_):
       const Message: string := 'Cannot read standard input.';
-      if IsQuery then
-        SourceQueries.UsageError(Call.CommandPath, Message);
-      else
-        Options.UsageError(Call.CommandPath, Message, JsonMode);
-      end if;
+      Usage.Report(Call.CommandPath, Message, JsonMode, IsQuery);
 
       return StdinInput();
   end case;
-  var Context: string := '';
-  var Logical: string := '';
-  if Paths.Length() = 0 then
-    if RequestedFile <> '' then
-      Context := RequestedFile;
-      Logical := RequestedFile;
-    else
-      Context := OutputPaths.Stdin;
-      Logical := OutputPaths.Stdin;
-    end if;
+  const Context: string := if Paths.Length() > 0 then
+    Paths[0]
+  elsif HasFile then
+    RequestedFile
   else
-    Context := Paths[0];
-    const Ext: string := PathOps.Extension(Context, PathOps.NativeStyle());
-    if Ext in ['.fpasproj', '.workspace'] then
-      if RequestedFile = '' then
-        const Message: string := 'Pass --file PATH with --stdin when using a project or workspace context.';
-        if IsQuery then
-          SourceQueries.UsageError(Call.CommandPath, Message);
-        else
-          Options.UsageError(Call.CommandPath, Message, JsonMode);
-        end if;
-
-        return StdinInput();
-      end if;
-
-      Logical := RequestedFile;
-    else
-      Logical := if RequestedFile <> '' then
-        RequestedFile
-      else
-        Context
-      end if;
-    end if;
+    OutputPaths.Stdin
   end if;
-  var Overlay: dict of string to array of uint8 := [:];
-  Overlay[Logical] := Bytes;
+  if not HasFile and (PathOps.Extension(
+    Context,
+    PathOps.NativeStyle()
+  ) in ['.fpasproj', '.workspace'])
+  then
+    Usage.Report(
+      Call.CommandPath,
+      'Pass --file PATH with --stdin when using a project or workspace context.',
+      JsonMode, IsQuery
+    );
+    return StdinInput();
+  end if;
+
+  const Logical: string := if HasFile then
+    RequestedFile
+  else
+    Context
+  end if;
   return StdinInput(
     Valid := true,
     Context := Context,
     LogicalFile := Logical,
-    Overlay := Overlay,
+    Overlay := [Logical: Bytes],
     StdinBytes := Some(Bytes)
   );
 end function;
@@ -647,13 +624,10 @@ begin
       end if;
     when Error(Cli.ParseError.Invalid(const Path: string, const Message: string)):
       const IsQuery: boolean := (Path = 'fpas query') or Strings.StartsWith(Path, 'fpas query ');
-      if IsQuery and not (Path in ['fpas query outline', 'fpas query dependencies']) then
-        SourceQueries.UsageError(Path, Message);
-      elsif (Path = 'fpas refactor') or Strings.StartsWith(Path, 'fpas refactor ') then
-        Rename.UsageError(Path, Message);
-      else
-        Options.UsageError(Path, Message, Structured);
-      end if;
+      const StructuredQuery: boolean := (IsQuery and not (Path in [
+        'fpas query outline', 'fpas query dependencies'
+      ])) or (Path = 'fpas refactor') or Strings.StartsWith(Path, 'fpas refactor ');
+      Usage.Report(Path, Message, Structured or StructuredQuery, StructuredQuery);
   end case;
 end procedure;
 

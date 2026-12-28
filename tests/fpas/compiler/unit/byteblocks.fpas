@@ -46,6 +46,65 @@ begin
 end procedure;
 
 @Test.Fact
+procedure RejectsNegativeAndPastEndReaderPositions();
+begin
+  const Bytes: array of uint8 := Blocks.I64(1);
+  for Position: int64 in [-9223372036854775807 - 1, -1, 8, 9223372036854775807] do
+    var Number: Stream.Reader := Stream.Reader(Data := Bytes, Offset := Position);
+    var Wide: Stream.Reader := Number;
+    var Flag: Stream.Reader := Number;
+    var Count: Stream.Reader := Number;
+
+    Assert.Equal(0, Stream.ReadNumber(var Number));
+    Assert.Equal(0, Stream.ReadWide(var Wide));
+    Assert.IsFalse(Stream.ReadFlag(var Flag));
+    Assert.Equal(0, Stream.Count(var Count));
+    Assert.IsFalse(Number.Valid or Wide.Valid or Flag.Valid or Count.Valid);
+  end for;
+end procedure;
+
+@Test.Fact
+procedure StopsAtTheEndOfAnEmbeddedPayload();
+begin
+  const Bytes: array of uint8 := [9, 254, 1, 0, 0, 0, 0, 0, 0, 0];
+  var Good: Stream.Reader := Stream.Reader(Data := Bytes, Offset := 1, Past := 4);
+  Assert.Equal(-32767, Stream.ReadNumber(var Good));
+  Assert.IsTrue(Stream.Done(Good));
+  Assert.IsFalse(Stream.ReadFlag(var Good));
+  Assert.IsFalse(Good.Valid);
+
+  for Limit: int64 in [-2, 0, 1, 2, 3, 11] do
+    var Number: Stream.Reader := Stream.Reader(Data := Bytes, Offset := 1, Past := Limit);
+    var Wide: Stream.Reader := Number;
+    Assert.Equal(0, Stream.ReadNumber(var Number));
+    Assert.Equal(0, Stream.ReadWide(var Wide));
+    Assert.IsFalse(Number.Valid or Wide.Valid);
+  end for;
+
+  // The byte following the slice must not complete a frame, a text or an array.
+  var Frame: Stream.Reader := Stream.Reader(Data := [0, 3, 65, 66], Offset := 1, Past := 3);
+  var Values: Stream.Reader := Frame;
+  var Name: Stream.Reader := Stream.Reader(Data := Frame.Data, Past := 3);
+  Assert.Equal(0, Stream.ReadFrame(var Frame).Length());
+  Assert.Equal(0, Stream.ReadNumbers(var Values).Length());
+  Assert.Equal('', Stream.ReadText(var Name));
+  Assert.IsFalse(Frame.Valid or Values.Valid or Name.Valid);
+end procedure;
+
+@Test.Fact
+procedure KeepsPendingBytesIndependentAfterACopy();
+begin
+  var A: Stream.Writer := Stream.Writer();
+  Stream.Number(var A, 253);
+  var B: Stream.Writer := A;
+  Stream.Number(var A, 32768);
+  Stream.Flag(var B, true);
+  const Prefix: array of uint8 := [254, 253, 128];
+  Assert.Equal(Prefix + [cast 255 as uint8, 0, 128, 0, 128], Stream.Finish(A));
+  Assert.Equal(Prefix + [cast 1 as uint8], Stream.Finish(B));
+end procedure;
+
+@Test.Fact
 procedure KeepsByteOrderAndSnapshotsAcrossAppends();
 begin
   const Prefix: array of uint8 := array.CreateFilled(256, cast 1 as uint8);
@@ -116,6 +175,39 @@ begin
   Assert.Equal(8, MinVal.Length());
   Assert.Equal(0, Blocks.ReadWord(MinVal, 0));
   Assert.Equal(2147483648, Blocks.ReadWord(MinVal, 4));
+end procedure;
+
+@Test.Fact
+procedure LimitsWideFieldsAndInternedListsToTheirFrame();
+begin
+  const MinSigned: int64 := -9223372036854775807 - 1;
+  const MaxUnsigned: uint64 := not cast 0 as uint64;
+  const Names: array of string := ['node', '', 'node'];
+  var Writer: Stream.Writer := Stream.Writer();
+  Stream.Wide(var Writer, MinSigned);
+  Stream.U64(var Writer, MaxUnsigned);
+  Stream.Texts(var Writer, Names);
+  const Data: array of uint8 := Stream.Finish(Writer);
+
+  var Reader: Stream.Reader := Stream.Reader(Data := Data);
+  Assert.Equal(MinSigned, Stream.ReadWide(var Reader));
+  Assert.Equal(MaxUnsigned, Stream.ReadU64(var Reader));
+  const ListStart: int64 := Reader.Offset;
+  Assert.Equal(Names, Stream.ReadTexts(var Reader));
+  Assert.IsTrue(Stream.Done(Reader));
+
+  for Limit: int64 := 0 to ListStart - 1 do
+    var Cut: Stream.Reader := Stream.Reader(Data := Data, Offset := Limit div 8 * 8, Past := Limit);
+    Assert.Equal(cast 0 as uint64, Stream.ReadU64(var Cut));
+    Assert.IsFalse(Cut.Valid);
+    Assert.Equal(Limit div 8 * 8, Cut.Offset);
+  end for;
+
+  for Limit: int64 := ListStart to Data.Length() - 1 do
+    var Cut: Stream.Reader := Stream.Reader(Data := Data, Offset := ListStart, Past := Limit);
+    Assert.Equal(0, Stream.ReadTexts(var Cut).Length());
+    Assert.IsFalse(Cut.Valid);
+  end for;
 end procedure;
 
 @Test.Fact

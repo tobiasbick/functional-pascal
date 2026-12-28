@@ -8,7 +8,8 @@ uses Std.Io.Fs.File as File;
 uses Std.Io.Streams as Streams;
 uses Std.Process.CommandLine as Cli;
 uses Std.Process.Native as Native;
-uses Std.Text.Json as Json;
+uses Std.Text.Format as Format;
+uses Std.Text.Parse as Parse;
 
 uses Compiler.Cli.Shared.Diagnostics as CliDiagnostics;
 uses Compiler.Cli.Shared.Usage as Usage;
@@ -76,29 +77,18 @@ end function;
 // Return the optional paging cursor in Call.
 public function CursorOption(Call: Cli.Invocation): option of string;
 begin
-  return if Call.IsSupplied('--cursor') then
-    Some(TextOption(Call, '--cursor'))
-  else
-    None
-  end if;
+  return OptionalText(Call, '--cursor');
 end function;
 
-// Parse a nonnegative decimal coordinate in Part. Return -1 for invalid input.
+// Parse a canonical nonnegative decimal coordinate in Part. Return -1 for invalid input.
 public function Coordinate(Part: string): int64;
 begin
-  if (Part = '') or (Part.Length() > 18) then
-    return -1;
-  end if;
-
-  for I: int64 := 0 to Part.Length() - 1 do
-    if (Part[I] < '0') or (Part[I] > '9') then
-      return -1;
-    end if;
-  end for;
-
-  return case Json.TryToInt64(Json.JsonValue.NumberValue(Part)) of
-    when Some(const Value: int64): Value;
-    when None: -1;
+  return case Parse.Int64(Part, Format.Radix.Decimal) of
+    when Ok(const Value: int64) if (Value >= 0) and (Format.Int64(
+      Value,
+      Format.Radix.Decimal
+    ) = Part): Value;
+    when Ok(_), Error(_): -1;
   end case;
 end function;
 
@@ -153,6 +143,28 @@ begin
     end if;
   end if;
 end procedure;
+
+// Declare an optional text value with its option Name, argument Hint and help Description.
+public function TextSpec(Name: string; Hint: string; Description: string): Cli.OptionSpec;
+begin
+  return Cli.OptionSpec(
+    Name := Name, Kind := Cli.OptionKind.Text, ValueName := Hint, Description := Description
+  );
+end function;
+
+// Declare an integer option Name with its argument Hint, default Initial value and help Description.
+public function IntegerSpec(
+  Name: string;
+  Hint: string;
+  Initial: string;
+  Description: string
+): Cli.OptionSpec;
+begin
+  return Cli.OptionSpec(
+    Name := Name, Kind := Cli.OptionKind.Integer, ValueName := Hint,
+    DefaultValue := Some(Initial), Description := Description
+  );
+end function;
 
 end unit;
 

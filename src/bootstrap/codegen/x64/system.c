@@ -46,6 +46,33 @@ static bool host(FpnCode *code, const FpasFunction *function, FpasInstruction in
     return true;
 }
 
+enum { MASK_BITS = 64 };
+
+/* A wide mask uses a zeroed, read-only bitmap after a jump. Record the image
+ * offset, not a pointer into the growing output buffer. Zero is the empty mask. */
+static uint64_t mark_field(FpnCode *code, uint64_t mask, uint32_t count, uint32_t field)
+{
+    if (count <= MASK_BITS)
+        return mask | (UINT64_C(1) << field);
+    if (mask == 0) {
+        uint32_t bytes = (count - 1) / 8 + 1;
+        FPN_EMIT(code, 0xe9);
+        fpn_append(&code->file, &bytes, sizeof(bytes));
+        mask = fpn_append(&code->file, NULL, bytes);
+    }
+    if (!code->file.failed)
+        code->file.data[mask + field / 8] |= (uint8_t)(1u << (field % 8));
+    return mask;
+}
+
+static void field_mask(FpnCode *code, unsigned reg, uint64_t mask, uint32_t count)
+{
+    if (count > MASK_BITS && mask != 0)
+        fpn_address(code, reg, FPN_DATA, mask);
+    else
+        fpn_imm(code, reg, mask);
+}
+
 static bool make_object(FpnCode *code, const FpasFunction *function, FpasInstruction instruction)
 {
     const FpasTypeDescriptor *layout = fpn_type(code, function->register_types[instruction.a]);
@@ -84,19 +111,16 @@ static bool make_object(FpnCode *code, const FpasFunction *function, FpasInstruc
     }
     bool owned = fpas_register_role(function, instruction.a) == FPAS_ROLE_OWNER;
     bool packed = kind != FPN_ARRAY && kind != FPN_REFERENCE_ARRAY && kind != FPN_DICT;
-    if (packed && count > 64) {
-        return false;
-    }
     uint64_t roots = 0, owners = 0;
     for (uint32_t i = 0; i < count; ++i) {
         FpasRegisterRole role = fpas_register_role(function, begin + i);
         if (role != FPAS_ROLE_VALUE && !(owned && role == FPAS_ROLE_OWNER)) {
             return false;
         }
-        if (packed) {
-            roots |= (uint64_t)fpn_managed_type(code, function->register_types[begin + i]) << i;
-            owners |= (uint64_t)(role == FPAS_ROLE_OWNER) << i;
-        }
+        if (packed && fpn_managed_type(code, function->register_types[begin + i]))
+            roots = mark_field(code, roots, count, i);
+        if (packed && role == FPAS_ROLE_OWNER)
+            owners = mark_field(code, owners, count, i);
     }
     fpn_imm(code, ARG0, kind);
     fpn_imm(code, ARG1, count);
@@ -107,7 +131,10 @@ static bool make_object(FpnCode *code, const FpasFunction *function, FpasInstruc
             (id >= FPAS_TYPE_INT8 && id <= FPAS_TYPE_INT32) || (id >= FPAS_TYPE_UINT8 && id <= FPAS_TYPE_UINT32))
             roots = id;
     }
-    selector(code, function, instruction, ARG3, roots);
+    if (packed)
+        field_mask(code, ARG3, roots, count);
+    else
+        selector(code, function, instruction, ARG3, roots);
 #ifdef FPN_TARGET_ABI_WIN64
     if (routine == FPAS_NONE) {
         fpn_imm(code, RAX, 0);
@@ -117,7 +144,7 @@ static bool make_object(FpnCode *code, const FpasFunction *function, FpasInstruc
     fpn_stack_op(code, 0x89, RAX, 32);
     fpn_imm(code, RAX, tag | (owned ? FPN_OWNED_SHAPE : 0));
     fpn_stack_op(code, 0x89, RAX, 40);
-    fpn_imm(code, RAX, owners);
+    field_mask(code, RAX, owners, count);
     fpn_stack_op(code, 0x89, RAX, 48);
     fpn_call_import(code, FPN_make);
 #else
@@ -128,7 +155,7 @@ static bool make_object(FpnCode *code, const FpasFunction *function, FpasInstruc
     }
     fpn_imm(code, R9, tag | (owned ? FPN_OWNED_SHAPE : 0));
     /* The ownership mask is the seventh SysV argument. Keep RSP aligned. */
-    fpn_imm(code, RAX, owners);
+    field_mask(code, RAX, owners, count);
     FPN_EMIT(code, 0x48, 0x83, 0xec, 0x10, 0x48, 0x89, 0x04, 0x24);
     fpn_call_import(code, FPN_make);
     FPN_EMIT(code, 0x48, 0x83, 0xc4, 0x10);

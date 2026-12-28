@@ -51,8 +51,22 @@ begin
     end if;
   end for;
 
-  // Fill multiple pages per class and discard most allocations so both empty-page
-  // reclamation and free slot reuse execute across batches.
+  // Fill enough 4 KiB slots to grow the page directory twice, then release whole pages.
+  const BlockLength: int64 := 384;
+  const BlockCount: int64 := 1200;
+  var Blocks: array of array of int64 := [];
+  if not StressMode then
+    Blocks := array.CreateFilled(BlockCount, []);
+    for I: int64 := 0 to BlockCount - 1 do
+      Blocks[I] := BuildInts(BlockLength, I);
+    end for;
+
+    for I: int64 := 0 to BlockCount div 2 - 1 do
+      Blocks[I] := [];
+    end for;
+  end if;
+
+  // Reuse free slots before checking the payloads on the surviving pages.
   var PartialSurvivors: array of array of int64 := [];
   for Round: int64 := 1 to Rounds do
     for ClassIndex: int64 := 0 to Lengths.Length() - 1 do
@@ -62,6 +76,10 @@ begin
         PartialSurvivors := PartialSurvivors + [Temp];
       end if;
     end for;
+  end for;
+
+  for I: int64 := BlockCount div 2 to Blocks.Length() - 1 do
+    VerifyInts(Blocks[I], BlockLength, I);
   end for;
 
   var SmallPos: int64 := 0;

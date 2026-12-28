@@ -89,6 +89,7 @@ begin
         'fpas doc '
       ) and (Parts[I] <> 'fpas doc NAME')
       then
+        Assert.DoesNotContainText('`' + Parts[I] + '` (`' + Parts[I] + '`)', Line);
         // The shell handles output redirection when saving a copy of the reference.
         Commands[Strings.Split(Parts[I], ' > ')[0]] := true;
       end if;
@@ -148,6 +149,8 @@ begin
     CheckLinks(Guide, var Commands);
     if Topic = 'language' then
       CheckTaskLinks(Guide);
+      Assert.ContainsText('`fpas doc Std.Math.Linear.Dense`', Guide);
+      Assert.ContainsText('`fpas doc Std.Io.Pipes.ShareStream`', Guide);
     end if;
 
     const Document: string := Fixture.Run(Compiler, Project, ['doc', Topic, '--json'], 0);

@@ -253,6 +253,10 @@ begin
     return false;
   end if;
 
+  // Wide masks are addresses. Use the ordinary edge transfer for these objects.
+  if (References <> 0) and (Mem.LoadU64(Token, Layout.ObjectLength) > 64) then
+    return false;
+  end if;
   var Mask: uint64 := References;
   var Offset: uint64 := 0;
   while Mask <> cast 0 as uint64 do

@@ -38,7 +38,16 @@ See the [runtime environment test](../../../../tests/native/toolchain/runtimeenv
 
 Each routine has a qualified name, a raw ABI signature, an optional entry binding, machine code, and a writable storage size.
 Branches within a member already have their final displacements. Other references use archive member IDs, text indices, ABI import IDs, or storage offsets.
-A platform import identifies both the library and the symbol. The file header starts with `FPAS ARC archive 2` and identifies the target. A checksum covers the payload, and member code and fixups decode lazily when selected.
+A platform import identifies both the library and the symbol.
+The writer prefixes the payload with its eight-byte checksum.
+The payload starts with `FPAS ARC archive 3` and identifies the target.
+The runtime ABI supports [wide field masks](../compiler/native-layout.md#object-kinds).
+The linker reserves up to 16 MiB for writable runtime data.
+
+The reader records each member offset relative to the end of the table of contents.
+It decodes code and fixups only for selected members.
+When the writer rebuilds an archive, it copies the original bytes of each unloaded member.
+It encodes the current code and fixups of loaded members and recalculates the table of contents.
 
 The compiler reserves the first routine slots in the program IR for member signatures. Each archived routine has zero IR instructions.
 The linker starts from references emitted by program code and startup stubs. It copies each referenced member once and follows its fixups.

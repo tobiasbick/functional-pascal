@@ -3,9 +3,6 @@
 unit Std.Units.Electricity;
 
 uses Std.Math as Math;
-uses Std.Time as Time;
-uses Std.Units.Base as Base;
-uses Std.Units.Mechanics as Mechanics;
 uses Std.Units.Scale as Scale;
 
 // Supported units of electric charge.
@@ -57,45 +54,39 @@ end enum;
 function ElectricChargeFactor(Unit: ElectricChargeUnit): Scale.RationalFactor;
 begin
   return case Unit of
-    when ElectricChargeUnit.Microcoulomb: Scale.RationalFactor(
-      Numerator := 1,
-      Denominator := 1000000
-    );
-    when ElectricChargeUnit.Millicoulomb: Scale.RationalFactor(Numerator := 1, Denominator := 1000);
-    when ElectricChargeUnit.Coulomb: Scale.RationalFactor(Numerator := 1, Denominator := 1);
+    when ElectricChargeUnit.Microcoulomb: Scale.Micro;
+    when ElectricChargeUnit.Millicoulomb: Scale.Milli;
+    when ElectricChargeUnit.Coulomb: Scale.Unity;
   end case;
 end function;
 
 function VoltageFactor(Unit: VoltageUnit): Scale.RationalFactor;
 begin
   return case Unit of
-    when VoltageUnit.Millivolt: Scale.RationalFactor(Numerator := 1, Denominator := 1000);
-    when VoltageUnit.Volt: Scale.RationalFactor(Numerator := 1, Denominator := 1);
-    when VoltageUnit.Kilovolt: Scale.RationalFactor(Numerator := 1000, Denominator := 1);
+    when VoltageUnit.Millivolt: Scale.Milli;
+    when VoltageUnit.Volt: Scale.Unity;
+    when VoltageUnit.Kilovolt: Scale.Kilo;
   end case;
 end function;
 
 function ResistanceFactor(Unit: ResistanceUnit): Scale.RationalFactor;
 begin
   return case Unit of
-    when ResistanceUnit.Milliohm: Scale.RationalFactor(Numerator := 1, Denominator := 1000);
-    when ResistanceUnit.Ohm: Scale.RationalFactor(Numerator := 1, Denominator := 1);
-    when ResistanceUnit.Kiloohm: Scale.RationalFactor(Numerator := 1000, Denominator := 1);
-    when ResistanceUnit.Megaohm: Scale.RationalFactor(Numerator := 1000000, Denominator := 1);
+    when ResistanceUnit.Milliohm: Scale.Milli;
+    when ResistanceUnit.Ohm: Scale.Unity;
+    when ResistanceUnit.Kiloohm: Scale.Kilo;
+    when ResistanceUnit.Megaohm: Scale.Mega;
   end case;
 end function;
 
 function CapacitanceFactor(Unit: CapacitanceUnit): Scale.RationalFactor;
 begin
   return case Unit of
-    when CapacitanceUnit.Picofarad: Scale.RationalFactor(
-      Numerator := 1,
-      Denominator := 1000000000000
-    );
-    when CapacitanceUnit.Nanofarad: Scale.RationalFactor(Numerator := 1, Denominator := 1000000000);
-    when CapacitanceUnit.Microfarad: Scale.RationalFactor(Numerator := 1, Denominator := 1000000);
-    when CapacitanceUnit.Millifarad: Scale.RationalFactor(Numerator := 1, Denominator := 1000);
-    when CapacitanceUnit.Farad: Scale.RationalFactor(Numerator := 1, Denominator := 1);
+    when CapacitanceUnit.Picofarad: Scale.Pico;
+    when CapacitanceUnit.Nanofarad: Scale.Nano;
+    when CapacitanceUnit.Microfarad: Scale.Micro;
+    when CapacitanceUnit.Millifarad: Scale.Milli;
+    when CapacitanceUnit.Farad: Scale.Unity;
   end case;
 end function;
 
@@ -122,13 +113,8 @@ public type ElectricCharge = record
     Unit: ElectricChargeUnit
   ): result of (ElectricCharge, Scale.UnitError);
   begin
-    const Factor: Scale.RationalFactor := ElectricChargeFactor(Unit);
-    const Coulombs: float64 := try Scale.ScaleRational(
-      Value,
-      Factor.Numerator,
-      Factor.Denominator
-    );
-    return Ok(ElectricCharge(CoulombsValue := Coulombs));
+    const Canonical: float64 := try Scale.ToCanonical(Value, ElectricChargeFactor(Unit));
+    return Ok(ElectricCharge(CoulombsValue := Canonical));
   end function;
 
   // Construct an electric charge from Microcoulombs, or return OutOfRange.
@@ -166,8 +152,7 @@ public type ElectricCharge = record
     Unit: ElectricChargeUnit
   ): result of (float64, Scale.UnitError);
   begin
-    const Factor: Scale.RationalFactor := ElectricChargeFactor(Unit);
-    return Scale.ScaleRational(Self.CoulombsValue, Factor.Denominator, Factor.Numerator);
+    return Scale.FromCanonical(Self.CoulombsValue, ElectricChargeFactor(Unit));
   end function;
 
   // Convert Self into microcoulombs, or return OutOfRange.
@@ -246,9 +231,8 @@ public type Voltage = record
     Unit: VoltageUnit
   ): result of (Voltage, Scale.UnitError);
   begin
-    const Factor: Scale.RationalFactor := VoltageFactor(Unit);
-    const Volts: float64 := try Scale.ScaleRational(Value, Factor.Numerator, Factor.Denominator);
-    return Ok(Voltage(VoltsValue := Volts));
+    const Canonical: float64 := try Scale.ToCanonical(Value, VoltageFactor(Unit));
+    return Ok(Voltage(VoltsValue := Canonical));
   end function;
 
   // Construct a voltage from Millivolts, or return OutOfRange.
@@ -279,8 +263,7 @@ public type Voltage = record
   // Convert Self into Unit, or return OutOfRange.
   public function ToUnit(Self: Voltage; Unit: VoltageUnit): result of (float64, Scale.UnitError);
   begin
-    const Factor: Scale.RationalFactor := VoltageFactor(Unit);
-    return Scale.ScaleRational(Self.VoltsValue, Factor.Denominator, Factor.Numerator);
+    return Scale.FromCanonical(Self.VoltsValue, VoltageFactor(Unit));
   end function;
 
   // Convert Self into millivolts, or return OutOfRange.
@@ -368,17 +351,8 @@ public type Resistance = record
     Unit: ResistanceUnit
   ): result of (Resistance, Scale.UnitError);
   begin
-    if Value < 0.0 then
-      return Error(Scale.UnitError.NegativeValue);
-    end if;
-
-    if Value = 0.0 then
-      return Ok(Resistance(OhmsValue := 0.0));
-    end if;
-
-    const Factor: Scale.RationalFactor := ResistanceFactor(Unit);
-    const Ohms: float64 := try Scale.ScaleRational(Value, Factor.Numerator, Factor.Denominator);
-    return Ok(Resistance(OhmsValue := Scale.NormalizeNonnegative(Ohms)));
+    const Canonical: float64 := try Scale.NonnegativeCanonical(Value, ResistanceFactor(Unit));
+    return Ok(Resistance(OhmsValue := Canonical));
   end function;
 
   // Construct a resistance from Milliohms, or return NegativeValue / OutOfRange.
@@ -419,8 +393,7 @@ public type Resistance = record
     Unit: ResistanceUnit
   ): result of (float64, Scale.UnitError);
   begin
-    const Factor: Scale.RationalFactor := ResistanceFactor(Unit);
-    return Scale.ScaleRational(Self.OhmsValue, Factor.Denominator, Factor.Numerator);
+    return Scale.FromCanonical(Self.OhmsValue, ResistanceFactor(Unit));
   end function;
 
   // Convert Self into milliohms, or return OutOfRange.
@@ -529,17 +502,8 @@ public type Capacitance = record
     Unit: CapacitanceUnit
   ): result of (Capacitance, Scale.UnitError);
   begin
-    if Value < 0.0 then
-      return Error(Scale.UnitError.NegativeValue);
-    end if;
-
-    if Value = 0.0 then
-      return Ok(Capacitance(FaradsValue := 0.0));
-    end if;
-
-    const Factor: Scale.RationalFactor := CapacitanceFactor(Unit);
-    const Farads: float64 := try Scale.ScaleRational(Value, Factor.Numerator, Factor.Denominator);
-    return Ok(Capacitance(FaradsValue := Scale.NormalizeNonnegative(Farads)));
+    const Canonical: float64 := try Scale.NonnegativeCanonical(Value, CapacitanceFactor(Unit));
+    return Ok(Capacitance(FaradsValue := Canonical));
   end function;
 
   // Construct a capacitance from Picofarads, or return NegativeValue / OutOfRange.
@@ -594,8 +558,7 @@ public type Capacitance = record
     Unit: CapacitanceUnit
   ): result of (float64, Scale.UnitError);
   begin
-    const Factor: Scale.RationalFactor := CapacitanceFactor(Unit);
-    return Scale.ScaleRational(Self.FaradsValue, Factor.Denominator, Factor.Numerator);
+    return Scale.FromCanonical(Self.FaradsValue, CapacitanceFactor(Unit));
   end function;
 
   // Convert Self into picofarads, or return OutOfRange.
@@ -676,101 +639,6 @@ public type Capacitance = record
     return Scale.Ratio(Self.FaradsValue, Divisor.FaradsValue);
   end function;
 end record;
-
-// Compute electric charge transferred by Current over nonnegative Elapsed duration.
-// Return NegativeValue when Elapsed is negative, or OutOfRange on float64 bounds failure.
-public function ChargeFromCurrentAndDuration(
-  Current: Base.ElectricCurrent;
-  Elapsed: Base.Duration
-): result of (ElectricCharge, Scale.UnitError);
-begin
-  const Nanos: int128 := Time.TotalNanoseconds(Elapsed);
-  if Nanos < 0 then
-    return Error(Scale.UnitError.NegativeValue);
-  end if;
-
-  if Nanos = 0 then
-    return Ok(ElectricCharge.Zero());
-  end if;
-
-  const Coulombs: float64 := try Scale.MultiplyByDuration(Current.ToAmperes(), Elapsed);
-  return Ok(ElectricCharge.FromCoulombs(Coulombs));
-end function;
-
-// Compute electric current from Stored charge over strictly positive Elapsed duration.
-// Return NonPositiveDuration if Elapsed is not positive, or OutOfRange on bounds failure.
-public function CurrentFromChargeAndDuration(
-  Stored: ElectricCharge;
-  Elapsed: Base.Duration
-): result of (Base.ElectricCurrent, Scale.UnitError);
-begin
-  const Amperes: float64 := try Scale.DivideByPositiveDuration(Stored.ToCoulombs(), Elapsed);
-  return Ok(Base.ElectricCurrent.FromAmperes(Amperes));
-end function;
-
-// Compute voltage across Load resistance carrying Current, or return OutOfRange on bounds failure.
-public function VoltageFromCurrentAndResistance(
-  Current: Base.ElectricCurrent;
-  Load: Resistance
-): result of (Voltage, Scale.UnitError);
-begin
-  const Volts: float64 := try Scale.Product(Current.ToAmperes(), Load.ToOhms());
-  return Ok(Voltage.FromVolts(Volts));
-end function;
-
-// Compute nonnegative resistance from Potential voltage and Current.
-// Return ZeroDivisor if Current is zero, NegativeValue if Potential and Current have opposite signs,
-// or OutOfRange on float64 bounds failure.
-public function ResistanceFromVoltageAndCurrent(
-  Potential: Voltage;
-  Current: Base.ElectricCurrent
-): result of (Resistance, Scale.UnitError);
-begin
-  const Volts: float64 := Potential.ToVolts();
-  const Amperes: float64 := Current.ToAmperes();
-  if Amperes = 0.0 then
-    return Error(Scale.UnitError.ZeroDivisor);
-  end if;
-
-  if ((Volts < 0.0) and (Amperes > 0.0)) or ((Volts > 0.0) and (Amperes < 0.0)) then
-    return Error(Scale.UnitError.NegativeValue);
-  end if;
-
-  const Ohms: float64 := try Scale.Ratio(Volts, Amperes);
-  return Ok(Resistance.FromOhms(Ohms));
-end function;
-
-// Compute nonnegative capacitance from Stored charge and Potential voltage.
-// Return ZeroDivisor if Potential is zero, NegativeValue if Stored and Potential have opposite signs,
-// or OutOfRange on float64 bounds failure.
-public function CapacitanceFromChargeAndVoltage(
-  Stored: ElectricCharge;
-  Potential: Voltage
-): result of (Capacitance, Scale.UnitError);
-begin
-  const Coulombs: float64 := Stored.ToCoulombs();
-  const Volts: float64 := Potential.ToVolts();
-  if Volts = 0.0 then
-    return Error(Scale.UnitError.ZeroDivisor);
-  end if;
-
-  if ((Coulombs < 0.0) and (Volts > 0.0)) or ((Coulombs > 0.0) and (Volts < 0.0)) then
-    return Error(Scale.UnitError.NegativeValue);
-  end if;
-
-  const Farads: float64 := try Scale.Ratio(Coulombs, Volts);
-  return Ok(Capacitance.FromFarads(Farads));
-end function;
-
-// Compute electric power from Potential voltage and Current, or return OutOfRange on bounds failure.
-public function ElectricPower(
-  Potential: Voltage;
-  Current: Base.ElectricCurrent
-): result of (Mechanics.Power, Scale.UnitError);
-begin
-  const Watts: float64 := try Scale.Product(Potential.ToVolts(), Current.ToAmperes());
-  return Ok(Mechanics.Power.FromWatts(Watts));
-end function;
 
 end unit;
 

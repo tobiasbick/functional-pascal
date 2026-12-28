@@ -66,6 +66,8 @@ fpas read main.fpas --symbol Main.Outer.Inner
 ```
 
 Line numbers start at one. Both ends of a range are inclusive.
+Use decimal digits without leading zeros. If the last line number exceeds
+the file length, `read` stops at the end of the file.
 `--around` includes five lines on each side by default.
 Choose one of `--lines`, `--around`, and `--symbol`.
 

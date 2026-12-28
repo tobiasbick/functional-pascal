@@ -72,31 +72,6 @@ begin
   return ArrayList.Finish(Out);
 end function;
 
-procedure WriteTexts(var Out: Stream.Writer; Items: array of string);
-begin
-  Stream.Number(var Out, Items.Length());
-  for Item: string in Items do
-    Stream.Text(var Out, Item);
-  end for;
-end procedure;
-
-function ReadTexts(var Inp: Stream.Reader): array of string;
-begin
-  const Count: int64 := Stream.Count(var Inp);
-  if not Inp.Valid then
-    return [];
-  end if;
-  var Out: ArrayList.Buffer of string := ArrayList.Empty();
-  for I: int64 := 1 to Count do
-    ArrayList.Append(var Out, Stream.ReadText(var Inp));
-    if not Inp.Valid then
-      return [];
-    end if;
-  end for;
-
-  return ArrayList.Finish(Out);
-end function;
-
 function CanonicalPaths(Declared: array of string; Seen: dict of string to string): array of string;
 begin
   var Selected: ArrayList.Buffer of string := ArrayList.Empty();
@@ -130,14 +105,14 @@ begin
     return None;
   end if;
 
-  var Inp: Stream.Reader := Stream.Reader(Data := Data, Offset := Magic.Length());
+  var Inp: Stream.Reader := Stream.Reader(Data := Data, Offset := Magic.Length(), Past := Limit);
   const Digest: array of uint8 := Stream.ReadFrame(var Inp);
   if not Inp.Valid or (Digest.Length() <> 40) then
     return None;
   end if;
   var Manifests: dict of string to array of uint8 := [:];
   Manifests[AbsoluteFrom(StandardRoot, 'std.workspace')] := Stream.ReadFrame(var Inp);
-  const RelRoots: array of string := ReadTexts(var Inp);
+  const RelRoots: array of string := Stream.ReadTexts(var Inp);
   const ProjectCount: int64 := Stream.Count(var Inp);
   if not Inp.Valid or (ProjectCount = 0) or (RelRoots.Length() = 0) then
     return None;
@@ -150,11 +125,11 @@ begin
     const RelRoot: string := Stream.ReadText(var Inp);
     const Name: string := Stream.ReadText(var Inp);
     const Standard: boolean := Stream.ReadFlag(var Inp);
-    const Namespaces: array of string := ReadTexts(var Inp);
-    const Exports: array of string := ReadTexts(var Inp);
-    const References: array of string := ReadTexts(var Inp);
-    const FilesList: array of string := ReadTexts(var Inp);
-    const InternalList: array of string := ReadTexts(var Inp);
+    const Namespaces: array of string := Stream.ReadTexts(var Inp);
+    const Exports: array of string := Stream.ReadTexts(var Inp);
+    const References: array of string := Stream.ReadTexts(var Inp);
+    const FilesList: array of string := Stream.ReadTexts(var Inp);
+    const InternalList: array of string := Stream.ReadTexts(var Inp);
     if not Inp.Valid or (RelPath = '') or (Name = '') then
       return None;
     end if;
@@ -279,17 +254,19 @@ begin
 end function;
 
 // Validate StandardRoot and encode a portable, path-independent std.index payload.
+// Retain the indexed file contents in Sources for compilation of the same snapshot.
 public function Build(
   StandardRoot: string;
+  var Sources: Files.Cache;
   ReadProjectManifest: function(Path: string; Bytes: array of uint8): Model.ProjectSpec;
   ReadWorkspaceManifest: function(Path: string; Bytes: array of uint8): Model.WorkspaceSpec;
   DigestBytes: function(Data: array of uint8): array of uint8
 ): result of (array of uint8, string);
+requires StandardRoot <> '';
 begin
   const Style: Paths.Style := Paths.NativeStyle();
   const Root: string := Paths.Normalize(StandardRoot, Style);
   const ManifestPath: string := Paths.Join(Root, 'std.workspace', Style);
-  var Sources: Files.Cache := Files.Cache();
   var RawWorkspace: array of uint8 := [];
   case Files.Bytes(var Sources, ManifestPath, false) of
     when Some(const Data: array of uint8):
@@ -351,7 +328,7 @@ begin
   Stream.Append(var Out, Magic);
   Stream.Frame(var Out, Digest);
   Stream.Frame(var Out, RawWorkspace);
-  WriteTexts(var Out, try RelativeList(Root, Roots));
+  Stream.Texts(var Out, try RelativeList(Root, Roots));
   Stream.Number(var Out, Projects.Length());
   const RootKey: string := Identity.Key(Root);
   for Project: Model.ProjectSpec in Projects do
@@ -371,11 +348,11 @@ begin
     Stream.Text(var Out, RelRoot);
     Stream.Text(var Out, Project.Name);
     Stream.Flag(var Out, Project.Standard);
-    WriteTexts(var Out, Project.Namespaces);
-    WriteTexts(var Out, Project.Exports);
-    WriteTexts(var Out, try RelativeList(Root, Project.References));
-    WriteTexts(var Out, try RelativeList(Root, Project.Files));
-    WriteTexts(var Out, try RelativeList(Root, Project.InternalFiles));
+    Stream.Texts(var Out, Project.Namespaces);
+    Stream.Texts(var Out, Project.Exports);
+    Stream.Texts(var Out, try RelativeList(Root, Project.References));
+    Stream.Texts(var Out, try RelativeList(Root, Project.Files));
+    Stream.Texts(var Out, try RelativeList(Root, Project.InternalFiles));
   end for;
   var UnitNames: ArrayList.Buffer of string := ArrayList.Empty();
   for Row: Maps.Entry of (string, array of Units.Candidate) in Maps.Entries(Catalog.Units) do
@@ -398,8 +375,7 @@ begin
     end for;
   end for;
 
-  const Payload: array of uint8 := Stream.Finish(Out);
-  return Ok(Payload + Wire.U32(Wire.Checksum(Payload, 0, Payload.Length())));
+  return Ok(Wire.Seal(Stream.Finish(Out)));
 end function;
 
 end unit;

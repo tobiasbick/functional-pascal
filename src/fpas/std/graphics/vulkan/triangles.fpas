@@ -1,0 +1,184 @@
+// [Documentation](../../../../../docs/pascal/std/graphics/vulkan/shaders.md)
+
+unit Std.Graphics.Vulkan.Triangles;
+
+uses Std.Graphics.Vulkan.Abi as Abi;
+uses Std.Graphics.Vulkan.Driver as Driver;
+uses Std.Graphics.Vulkan.Model as Model;
+uses Std.Graphics.Vulkan.Modules as Modules;
+uses Std.Graphics.Vulkan.Spirv as S;
+uses Std.Interop.C as C;
+
+type CreatePipeline = cpointer of function(
+  Device: uint64;
+  Cache: uint64;
+  Count: uint32;
+  var Info: Abi.PipelineInfo;
+  Allocator: uint64;
+  var Pipeline: uint64
+): int32;
+
+// Build a source-over pipeline for Pair, Pass and Layout. Binding and Fields define the input.
+// Strip selects a triangle strip. Premultiplied selects the source color weight.
+// Store the pipeline in OverSlot and build an additive variant when AddSlot is present.
+// Return Ok(true) on success. The caller releases all stored handles, including on failure.
+public function Create(
+  Pair: Modules.Pair;
+  Pass: uint64;
+  Layout: uint64;
+  Binding: Abi.VertexBinding;
+  Fields: array of Abi.VertexAttribute;
+  Strip: boolean;
+  Premultiplied: boolean;
+  OverSlot: cpointer of uint64;
+  AddSlot: option of cpointer of uint64
+): result of (boolean, Model.VulkanError);
+requires (Binding.Stride > 0) and (Fields.Length() > 0) and (Fields.Length() <= $ffffffff);
+ensures (Outcome: result of (boolean, Model.VulkanError)): not (Outcome is Ok(false));
+begin
+  const Data: Driver.View := Pair.Data;
+  const Make: CreatePipeline := C.Assume(try Driver.Device(Data, 'vkCreateGraphicsPipelines'));
+  discard try Driver.Device(Data, 'vkDestroyPipeline');
+  using const Name: C.Block of C.Char := C.TextBlock('main');
+  using const Stages: C.Block of Abi.StageInfo := C.Allocate(2);
+  Stages.Store(
+    0,
+    Abi.StageInfo(
+      Tag := 18,
+      Kind := 1,
+      Module := C.Load(Pair.Handles),
+      Name := Some(Name.Address())
+    )
+  );
+  Stages.Store(
+    1,
+    Abi.StageInfo(
+      Tag := 18,
+      Kind := $10,
+      Module := C.Load(C.Offset(Pair.Handles, 1)),
+      Name := Some(Name.Address())
+    )
+  );
+
+  using const Bindings: C.Block of Abi.VertexBinding := C.Allocate(1);
+  Bindings.Store(0, Binding);
+  using const Attributes: C.Block of Abi.VertexAttribute := C.Allocate(Fields.Length());
+  for I: int64 := 0 to Fields.Length() - 1 do
+    Attributes.Store(I, Fields[I]);
+  end for;
+
+  using const Vertices: C.Block of Abi.VertexInput := C.Allocate(1);
+  Vertices.Store(
+    0, Abi.VertexInput(
+      Tag := 19, BindingCount := 1, Bindings := Some(Bindings.Address()),
+      AttributeCount := cast Fields.Length() as uint32, Attributes := Some(Attributes.Address())
+    )
+  );
+  using const Input: C.Block of Abi.Assembly := C.Allocate(1);
+  Input.Store(
+    0, Abi.Assembly(
+      Tag := 20, Topology := if Strip then
+        4
+      else
+        3
+      end if
+    )
+  );
+  using const ViewportInfo: C.Block of Abi.ViewportState := C.Allocate(1);
+  ViewportInfo.Store(0, Abi.ViewportState(Tag := 22, ViewportCount := 1, ScissorCount := 1));
+  using const Raster: C.Block of Abi.Rasterization := C.Allocate(1);
+  Raster.Store(0, Abi.Rasterization(Tag := 23, LineWidth := 1.0));
+  using const Multisample: C.Block of Abi.Samples := C.Allocate(1);
+  Multisample.Store(0, Abi.Samples(Tag := 24, Count := 1));
+  using const Attachment: C.Block of Abi.Blend := C.Allocate(1);
+  using const Blending: C.Block of Abi.BlendState := C.Allocate(1);
+  Blending.Store(
+    0,
+    Abi.BlendState(Tag := 26, Count := 1, Attachments := Some(Attachment.Address()))
+  );
+  using const States: C.Block of uint32 := C.Allocate(2);
+  States.Store(0, 0);
+  States.Store(1, 1);
+  using const Dynamic: C.Block of Abi.DynamicState := C.Allocate(1);
+  Dynamic.Store(0, Abi.DynamicState(Tag := 27, Count := 2, States := Some(States.Address())));
+
+  var Info: Abi.PipelineInfo := Abi.PipelineInfo(
+    Tag := 28,
+    Count := 2,
+    Stages := Some(Stages.Address()),
+    Vertices := Some(Vertices.Address()),
+    Input := Some(Input.Address()),
+    Viewport := Some(ViewportInfo.Address()),
+    Raster := Some(Raster.Address()),
+    Multisample := Some(Multisample.Address()),
+    Blending := Some(Blending.Address()),
+    Dynamic := Some(Dynamic.Address()),
+    Layout := Layout,
+    Pass := Pass,
+    Index := -1
+  );
+  // SRC_ALPHA or ONE for RGB, ONE for alpha. Only additive RGB uses destination weight ONE.
+  var Blend: Abi.Blend := Abi.Blend(
+    Enable := 1, SourceColor := if Premultiplied then
+      1
+    else
+      6
+    end if, DestinationColor := 7,
+    SourceAlpha := 1, DestinationAlpha := 7, WriteMask := 15
+  );
+  for I: int64 := 0 to 1 do
+    Attachment.Store(0, Blend);
+    var Handle: uint64 := 0;
+    discard try Driver.Checked(
+      Data, 'vkCreateGraphicsPipelines',
+      Make(C.Load(Data.Device), 0, 1, var Info, 0, var Handle)
+    );
+    if Handle = 0 then
+      return Error(Model.VulkanError.InvalidReply('vkCreateGraphicsPipelines'));
+    end if;
+
+    if I = 0 then
+      C.Store(OverSlot, Handle);
+      if AddSlot is None then
+        break;
+      end if;
+
+      Blend.DestinationColor := 1;
+    else
+      C.Store(AddSlot.Unwrap(), Handle);
+    end if;
+  end for;
+
+  return Ok(true);
+end function;
+
+// Build a triangle list pipeline on Data for Pass and descriptor Layout.
+// Match Fields and VertexStride to the Vertex shader. Premultiplied selects the RGB weight for Fragment.
+// Store the pipeline handle in Target and return Ok(true) on success.
+public function Build(
+  Data: Driver.View;
+  Pass: uint64;
+  Layout: uint64;
+  VertexStride: int64;
+  Fields: array of Abi.VertexAttribute;
+  Vertex: S.Words;
+  Fragment: S.Words;
+  Premultiplied: boolean;
+  Target: cpointer of uint64
+): result of (boolean, Model.VulkanError);
+requires (VertexStride > 0) and (VertexStride <= $ffffffff) and (Fields.Length() > 0)
+  and (Fields.Length() <= $ffffffff);
+ensures (Outcome: result of (boolean, Model.VulkanError)): not (Outcome is Ok(false));
+begin
+  using const Handles: C.Block of uint64 := C.Allocate(2);
+  using const Pair: Modules.Pair := Modules.Pair(Data := Data, Handles := Handles.Address());
+  discard try Modules.OpenTriangles(Pair, Vertex, Fragment);
+
+  return Create(
+    Pair, Pass, Layout, Abi.VertexBinding(Stride := cast VertexStride as uint32),
+    Fields, false, Premultiplied, Target, None
+  );
+end function;
+
+end unit;
+

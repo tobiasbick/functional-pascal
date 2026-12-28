@@ -252,7 +252,9 @@ begin
       );
       return Error(Fs.IoError.Other);
     when Some(const Image: Cache.Entry):
-      using const Work: Native.Temporary := try Temp.CreateDirectory(OutputDir, '.fpas-build-');
+      using const Work: Native.Temporary := try Temp.CreateDirectory(
+        OutputDir, Policy.BuildTempPrefix(Path)
+      );
       const Staged: string := Paths.Join(try Temp.Path(Work), Paths.Name(Path, Style), Style);
       OnBuild(Events.Kind.TargetEmitting, Path, 0, 0);
       case Target.Compiled of

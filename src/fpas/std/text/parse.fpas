@@ -135,9 +135,7 @@ end function;
 // Parse decimal Text, rounded to the nearest float64 with ties to even.
 public function Float64(Text: string): result of (float64, ParseError);
 begin
-  const Scanned: Input.Spelling := try Input.Real(Text);
-  const Value: float128 := try Real.Binary(Scanned, 53, 1023);
-  return Ok(cast Value as float64);
+  return Real.Float64(try Input.Real(Text));
 end function;
 
 // Parse decimal Text, rounded to the nearest float128 with ties to even.

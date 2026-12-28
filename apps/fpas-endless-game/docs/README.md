@@ -57,16 +57,15 @@ Only `ui-font` uses linear sampling. The skin, world sprites and built-in bitmap
 `Assets.LoadAll` and `Theme.Cozy` use the same selection. The simulation owns no font data.
 If loading fails, the game omits the texture and uses a bitmap scale of two. Display substitutions leave saved names unchanged.
 The desktop uploads its bitmap for text and solid fills in either case.
-With `--once`, expect 19 uploads with a local font or 18 with the bitmap alone.
+With `--once`, expect 23 uploads with a local font or 22 with the bitmap alone.
 
 ## Assets
 
 All PNG assets load relative to the application directory using sRGB straight-alpha RGBA8 pixels.
-Missing files fall back cleanly so startup stays reliable.
+For a missing or invalid PNG, generate an image with the expected sheet dimensions.
+This keeps every sprite and skin source rectangle inside the texture.
+The [menu tests](../tests/menu.fpas) prepare a full title frame with an empty asset search path.
 
-- `assets/hex-grass.png` holds four seamless hand-painted `128x88` `Shape.Flat` meadow variants.
-- `assets/hex-fog.png` holds four `128x88` painted cloud variants (`Hidden`) and one soft mist veil (`Explored`).
-- `assets/hex-select.png` holds a `128x88` anti-aliased golden hex border highlight.
 - `assets/meadow-terrain.png` covers the land with a continuous yellow-green meadow. The hex grid is a separate overlay.
 - `assets/cliff-wall.png` supplies the grass fringe and soil layers on exposed front edges. The visible depth depends on the height difference between tiles.
 - `assets/water-terrain.png` supplies the turquoise pond surface. Short reflections drift across tile boundaries.

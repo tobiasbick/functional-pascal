@@ -9,6 +9,7 @@ uses Std.Graphics.Vulkan.Driver as Driver;
 uses Std.Graphics.Vulkan.Mapping as Mapping;
 uses Std.Graphics.Vulkan.Memory as Memory;
 uses Std.Graphics.Vulkan.Model as Model;
+uses Std.Graphics.Vulkan.Resources as Resources;
 uses Std.Interop.C as C;
 
 type PipelineBarrier = cpointer of procedure(
@@ -43,14 +44,48 @@ type Staging = record
   end procedure;
 end record;
 
-function Copy(
-  Data: Driver.View;
-  Buffer: uint64;
-  Image: uint64;
-  Width: uint32;
-  Height: uint32
-): result of (boolean, Model.VulkanError);
+// Wait for the last frame on Data before reusing the command pool or collecting retired textures.
+public function Wait(Data: Driver.View): result of (boolean, Model.VulkanError);
+ensures (Answer: result of (boolean, Model.VulkanError)): not (Answer is Ok(false));
 begin
+  if C.Load(Data.InFlight) then
+    if not (try Resources.Wait(Data, Data.Submitted, $ffffffffffffffff)) then
+      return Error(Model.VulkanError.InvalidReply('vkWaitForFences'));
+    end if;
+
+    C.Store(Data.InFlight, false);
+  end if;
+
+  return Ok(true);
+end function;
+
+// Fill Bytes of tightly packed staging data on Session. Copy Width by Height pixels to Image at X, Y.
+// Initial permits discarding the old contents. Otherwise preserve pixels outside the rectangle.
+// Return Ok(true) after the submission completes and the staging buffer can be released.
+public function Region(
+  Session: Driver.Context;
+  Image: uint64;
+  Initial: boolean;
+  X: int32;
+  Y: int32;
+  Width: int32;
+  Height: int32;
+  Bytes: int64;
+  Fill: procedure(Address: cpointer of uint8)
+): result of (boolean, Model.VulkanError);
+requires (Image <> 0) and (X >= 0) and (Y >= 0) and (Width > 0) and (Height > 0) and (Bytes > 0);
+ensures (Answer: result of (boolean, Model.VulkanError)): not (Answer is Ok(false));
+begin
+  const Data: Driver.View := Session.Data;
+  if C.Load(Data.InFlight) then
+    return Error(Model.VulkanError.InvalidReply('busy upload command pool'));
+  end if;
+
+  using const Block: C.Block of Memory.Allocation := C.Allocate(1);
+  using const Stage: Staging := Staging(Device := Data, Target := Block.Address());
+  discard try Memory.Buffer(Session, Stage.Target, Bytes, Memory.Usage.Upload);
+  discard try Mapping.Access(Data, Stage.Target, false, Fill);
+
   const Transition: PipelineBarrier := C.Assume(try Driver.Device(Data, 'vkCmdPipelineBarrier'));
   const Transfer: CopyToImage := C.Assume(try Driver.Device(Data, 'vkCmdCopyBufferToImage'));
   const CommandsId: uint64 := C.Load(Data.Buffer);
@@ -62,15 +97,23 @@ begin
   var Area: Abi.ImageCopyRegion := Abi.ImageCopyRegion(
     Aspect := 1,
     Layers := 1,
-    Width := Width,
-    Height := Height,
+    X := X, Y := Y,
+    Width := cast Width as uint32,
+    Height := cast Height as uint32,
     Depth := 1
   );
 
+  // New images start undefined. Updates depend on earlier fragment shader reads.
+  var SourceStage: uint32 := 1;
+  if not Initial then
+    Edge.Before := 5;
+    Edge.SourceAccess := $20;
+    SourceStage := $80;
+  end if;
+
   discard try Commands.BeginRecording(Data);
-  // Undefined to transfer destination, then transfer writes to fragment shader reads.
-  Transition(CommandsId, 1, $1000, 0, 0, 0, 0, 0, 1, var Edge);
-  Transfer(CommandsId, Buffer, Image, 7, 1, var Area);
+  Transition(CommandsId, SourceStage, $1000, 0, 0, 0, 0, 0, 1, var Edge);
+  Transfer(CommandsId, C.Load(Stage.Target.Object), Image, 7, 1, var Area);
   Edge.SourceAccess := $1000;
   Edge.DestinationAccess := $20;
   Edge.Before := 7;
@@ -89,17 +132,11 @@ public function Upload(
 ): result of (boolean, Model.VulkanError);
 requires Source.IsValid() and (Image <> 0);
 begin
-  if C.Load(Session.Data.InFlight) then
-    return Error(Model.VulkanError.InvalidReply('busy upload command pool'));
-  end if;
   const Row: int64 := (cast Source.Width as int64) * 4;
   const Stride: int64 := Source.RowBytes();
   const Rows: int64 := cast Source.Height as int64;
-  using const Block: C.Block of Memory.Allocation := C.Allocate(1);
-  using const Stage: Staging := Staging(Device := Session.Data, Target := Block.Address());
-  discard try Memory.Buffer(Session, Stage.Target, Row * Rows, Memory.Usage.Upload);
-  discard try Mapping.Access(
-    Session.Data, Stage.Target, false,
+  return Region(
+    Session, Image, true, 0, 0, Source.Width, Source.Height, Row * Rows,
     procedure(Address: cpointer of uint8) begin
       for Y: int64 := 0 to Rows - 1 do
         const Offset: int64 := Y * Stride;
@@ -117,13 +154,6 @@ begin
         end while;
       end for;
     end procedure
-  );
-  return Copy(
-    Session.Data,
-    C.Load(Stage.Target.Object),
-    Image,
-    cast Source.Width as uint32,
-    cast Source.Height as uint32
   );
 end function;
 

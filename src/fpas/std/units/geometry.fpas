@@ -3,7 +3,6 @@
 unit Std.Units.Geometry;
 
 uses Std.Math as Math;
-uses Std.Units.Base as Base;
 uses Std.Units.Scale as Scale;
 
 // Supported units of area.
@@ -51,24 +50,21 @@ end enum;
 function AreaFactor(Unit: AreaUnit): Scale.RationalFactor;
 begin
   return case Unit of
-    when AreaUnit.SquareMillimeter: Scale.RationalFactor(Numerator := 1, Denominator := 1000000);
+    when AreaUnit.SquareMillimeter: Scale.Micro;
     when AreaUnit.SquareCentimeter: Scale.RationalFactor(Numerator := 1, Denominator := 10000);
-    when AreaUnit.SquareMeter: Scale.RationalFactor(Numerator := 1, Denominator := 1);
-    when AreaUnit.SquareKilometer: Scale.RationalFactor(Numerator := 1000000, Denominator := 1);
+    when AreaUnit.SquareMeter: Scale.Unity;
+    when AreaUnit.SquareKilometer: Scale.Mega;
   end case;
 end function;
 
 function VolumeFactor(Unit: VolumeUnit): Scale.RationalFactor;
 begin
   return case Unit of
-    when VolumeUnit.CubicMillimeter: Scale.RationalFactor(
-      Numerator := 1,
-      Denominator := 1000000000
-    );
-    when VolumeUnit.Milliliter: Scale.RationalFactor(Numerator := 1, Denominator := 1000000);
-    when VolumeUnit.CubicCentimeter: Scale.RationalFactor(Numerator := 1, Denominator := 1000000);
-    when VolumeUnit.Liter: Scale.RationalFactor(Numerator := 1, Denominator := 1000);
-    when VolumeUnit.CubicMeter: Scale.RationalFactor(Numerator := 1, Denominator := 1);
+    when VolumeUnit.CubicMillimeter: Scale.Nano;
+    when VolumeUnit.Milliliter: Scale.Micro;
+    when VolumeUnit.CubicCentimeter: Scale.Micro;
+    when VolumeUnit.Liter: Scale.Milli;
+    when VolumeUnit.CubicMeter: Scale.Unity;
   end case;
 end function;
 
@@ -95,13 +91,8 @@ public type Area = record
     Unit: AreaUnit
   ): result of (Area, Scale.UnitError);
   begin
-    const Factor: Scale.RationalFactor := AreaFactor(Unit);
-    const SquareMeters: float64 := try Scale.ScaleRational(
-      Value,
-      Factor.Numerator,
-      Factor.Denominator
-    );
-    return Ok(Area(SquareMetersValue := SquareMeters));
+    const Canonical: float64 := try Scale.ToCanonical(Value, AreaFactor(Unit));
+    return Ok(Area(SquareMetersValue := Canonical));
   end function;
 
   // Construct an area from SquareMillimeters, or return OutOfRange.
@@ -144,8 +135,7 @@ public type Area = record
   // Convert Self into Unit, or return OutOfRange.
   public function ToUnit(Self: Area; Unit: AreaUnit): result of (float64, Scale.UnitError);
   begin
-    const Factor: Scale.RationalFactor := AreaFactor(Unit);
-    return Scale.ScaleRational(Self.SquareMetersValue, Factor.Denominator, Factor.Numerator);
+    return Scale.FromCanonical(Self.SquareMetersValue, AreaFactor(Unit));
   end function;
 
   // Convert Self into square millimeters, or return OutOfRange.
@@ -227,13 +217,8 @@ public type Volume = record
     Unit: VolumeUnit
   ): result of (Volume, Scale.UnitError);
   begin
-    const Factor: Scale.RationalFactor := VolumeFactor(Unit);
-    const CubicMeters: float64 := try Scale.ScaleRational(
-      Value,
-      Factor.Numerator,
-      Factor.Denominator
-    );
-    return Ok(Volume(CubicMetersValue := CubicMeters));
+    const Canonical: float64 := try Scale.ToCanonical(Value, VolumeFactor(Unit));
+    return Ok(Volume(CubicMetersValue := Canonical));
   end function;
 
   // Construct a volume from CubicMillimeters, or return OutOfRange.
@@ -280,8 +265,7 @@ public type Volume = record
   // Convert Self into Unit, or return OutOfRange.
   public function ToUnit(Self: Volume; Unit: VolumeUnit): result of (float64, Scale.UnitError);
   begin
-    const Factor: Scale.RationalFactor := VolumeFactor(Unit);
-    return Scale.ScaleRational(Self.CubicMetersValue, Factor.Denominator, Factor.Numerator);
+    return Scale.FromCanonical(Self.CubicMetersValue, VolumeFactor(Unit));
   end function;
 
   // Convert Self into cubic millimeters, or return OutOfRange.
@@ -575,26 +559,6 @@ public type Cycles = record
     return Scale.Ratio(Self.CyclesValue, Divisor.CyclesValue);
   end function;
 end record;
-
-// Compute signed area from the product of First and Second lengths, or return OutOfRange.
-public function AreaFromLengths(
-  First: Base.Length;
-  Second: Base.Length
-): result of (Area, Scale.UnitError);
-begin
-  const SquareMeters: float64 := try Scale.Product(First.ToMeters(), Second.ToMeters());
-  return Ok(Area.FromSquareMeters(SquareMeters));
-end function;
-
-// Compute signed volume from the product of Surface area and Height length, or return OutOfRange.
-public function VolumeFromAreaAndLength(
-  Surface: Area;
-  Height: Base.Length
-): result of (Volume, Scale.UnitError);
-begin
-  const CubicMeters: float64 := try Scale.Product(Surface.ToSquareMeters(), Height.ToMeters());
-  return Ok(Volume.FromCubicMeters(CubicMeters));
-end function;
 
 end unit;
 

@@ -58,22 +58,9 @@ end procedure;
 // Refresh the modification timestamp of Location on a cache hit when older than one hour.
 public procedure TouchOnHit(Location: string);
 begin
-  const Now: int64 := Policy.WallClockSeconds();
-  if Now <= 0 then
-    return;
-  end if;
-
   case Fs.Stat(Location) of
     when Ok(const Info: Fs.EntryInfo):
-      const Modified: int64 := Inventory.ModifiedEpoch(Info);
-      if (Modified <= 0) or (Now - Modified >= TouchIntervalSeconds) then
-        discard Fs.SetTime(
-          Location,
-          Fs.TimeField.Modified,
-          Fs.FileTime(Seconds := Now, Nanoseconds := 0),
-          false
-        );
-      end if;
+      TouchOnHitInfo(Location, Info);
     when Error(_):
       null;
   end case;

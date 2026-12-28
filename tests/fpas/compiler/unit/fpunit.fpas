@@ -9,6 +9,7 @@ uses Compiler.Source.Wire as RawWire;
 uses Compiler.Source.Wire.Stream as Stream;
 uses Compiler.Workspace.FpLib as FpLib;
 uses Compiler.Workspace.FpUnit as FpUnit;
+uses Compiler.Workspace.StdUnits as StdUnits;
 
 function SealFpUnit(Payload: array of uint8): array of uint8;
 begin
@@ -104,6 +105,27 @@ begin
 end procedure;
 
 @Test.Fact
+procedure VerifiesOnlyTheSelectedStandalonePackage();
+begin
+  const Bytes: array of uint8 := FpUnit.Encode(SamplePackage('Demo.Ranged', [1], [2]), false);
+  const Prefix: array of uint8 := array.CreateFilled(Bytes.Length() + 1, cast 42 as uint8);
+  const Start: int64 := Prefix.Length();
+  var File: array of uint8 := Prefix + Bytes + [cast 0 as uint8];
+
+  const Header: FpUnit.PackageHeader := FpUnit.OpenRange(
+    File,
+    Start,
+    Bytes.Length(),
+    false
+  ).Unwrap();
+  Assert.Equal('Demo.Ranged', Header.UnitName);
+  Assert.Equal([cast 2 as uint8], FpUnit.SliceSection(Header, FpUnit.SectionCode).Unwrap());
+  File[Start + Bytes.Length() - 5] := File[Start + Bytes.Length() - 5] xor 1;
+  Assert.IsTrue(FpUnit.OpenRange(File, Start, Bytes.Length(), false) is None);
+  Assert.IsTrue(FpUnit.OpenRange(File, Start, Bytes.Length() - 1, false) is None);
+end procedure;
+
+@Test.Fact
 procedure RejectsCorruptPackageChecksum();
 begin
   var Bytes: array of uint8 := FpUnit.Encode(SamplePackage('Demo.Bad', [1, 2], [3, 4]), false);
@@ -166,6 +188,77 @@ begin
   var Corrupt: array of uint8 := ArchiveBytes;
   Corrupt[Corrupt.Length() - 1] := Corrupt[Corrupt.Length() - 1] xor 2;
   Assert.IsTrue(FpLib.Open(Corrupt) is None);
+end procedure;
+
+@Test.Fact
+procedure RejectsEmbeddedHeadersThatDisagreeWithTheIndex();
+begin
+  const UnitData: FpUnit.UnitPackage := SamplePackage('Std.Alpha', [1], [2]);
+  for Wrong: FpUnit.UnitPackage in [
+    UnitData with
+      UnitName := 'Std.Beta';
+    end with,
+    UnitData with
+      TargetName := 'linux-x86_64';
+    end with,
+    UnitData with
+      CompilerDigest := Digest(11);
+    end with,
+    UnitData with
+      InterfaceDigest := Digest(12);
+    end with,
+    UnitData with
+      BodyDigest := Digest(13);
+    end with
+  ] do
+    const Entry: FpLib.UnitEntry := FpLib.UnitEntry(
+      UnitName := UnitData.UnitName, RelPath := 'alpha.fpas',
+      InterfaceDigest := UnitData.InterfaceDigest, BodyDigest := UnitData.BodyDigest,
+      Payload := FpUnit.Encode(Wrong, true)
+    );
+    const Encoded: array of uint8 := FpLib.Encode(
+      UnitData.TargetName, UnitData.CompilerDigest, Digest(7), [1], [Entry]
+    );
+    const Index: FpLib.ArchiveIndex := FpLib.Open(Encoded).Unwrap();
+    Assert.IsTrue(FpLib.OpenUnit(Index, Entry.UnitName) is None);
+    Assert.IsTrue(FpLib.OpenUnitByPath(Index, Entry.RelPath) is None);
+    Assert.IsTrue(FpLib.LookupInterfaceByPath(Index, Entry.RelPath, Entry.BodyDigest) is None);
+    Assert.IsTrue(FpLib.SliceUnitSection(Index, Entry.UnitName, FpUnit.SectionCode) is None);
+  end for;
+end procedure;
+
+@Test.Fact
+@Test.TimeLimit(120000)
+procedure ReadsLargeUnitsAndLibrariesWithinTheirDeclaredRanges();
+begin
+  const Block: array of uint8 := array.CreateFilled(64 * 1024 * 1024, cast 42 as uint8);
+  const UnitData: FpUnit.UnitPackage := SamplePackage('Std.Large', [1], Block);
+  const Payload: array of uint8 := FpUnit.Encode(UnitData, true);
+  const Entry: FpLib.UnitEntry := FpLib.UnitEntry(
+    UnitName := UnitData.UnitName, RelPath := 'large.fpas',
+    InterfaceDigest := UnitData.InterfaceDigest, BodyDigest := UnitData.BodyDigest,
+    Payload := Payload
+  );
+  const Library: FpLib.ArchiveIndex := FpLib.Open(
+    FpLib.Encode(UnitData.TargetName, UnitData.CompilerDigest, Digest(7), Block, [Entry])
+  ).Unwrap();
+  const Header: FpUnit.PackageHeader := FpLib.OpenUnit(Library, Entry.UnitName).Unwrap();
+  Assert.Equal(Block.Length(), Header.Sections[FpUnit.SectionCode].Length);
+  Assert.IsTrue(
+    FpUnit.OpenRange(Library.Raw, Library.Base + Block.Length(), Payload.Length() - 1, true) is None
+  );
+
+  const Semantic: StdUnits.UnitEntry := StdUnits.UnitEntry(
+    RelPath := Entry.RelPath, SourceDigest := Entry.BodyDigest,
+    InterfacePayload := [1], BodyPayload := Block
+  );
+  const Bundle: StdUnits.BundleIndex := StdUnits.Open(
+    StdUnits.Encode('test', UnitData.TargetName, UnitData.CompilerDigest, Digest(7), [Semantic])
+  ).Unwrap();
+  const Hit: StdUnits.InterfaceHit := StdUnits.LookupInterface(
+    Bundle, Entry.RelPath, Entry.BodyDigest
+  ).Unwrap();
+  Assert.Equal(Block.Length(), Hit.BodySize);
 end procedure;
 
 @Test.Fact

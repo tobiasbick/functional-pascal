@@ -4,9 +4,7 @@ unit Compiler.Cli.Refactor.Rename;
 
 uses Std.Collections.ArrayList as Lists;
 uses Std.Collections.LinkedHashMap as Maps;
-uses Std.Console as Console;
 uses Std.Io.Fs.Path as Paths;
-uses Std.Process as Process;
 uses Std.Process.Native as Native;
 uses Std.Text.Json as Json;
 
@@ -18,11 +16,10 @@ uses Compiler.Cli.Refactor.Query as Selectors;
 uses Compiler.Cli.Refactor.RenameOutput as Output;
 uses Compiler.Cli.Refactor.Targets as Targets;
 uses Compiler.Cli.Shared.Analysis as Analysis;
-uses Compiler.Cli.Shared.Diagnostics as CliDiagnostics;
 uses Compiler.Cli.Shared.EditPlan as Edits;
 uses Compiler.Cli.Shared.OutputPaths as OutputPaths;
 uses Compiler.Cli.Shared.Publish as Publication;
-uses Compiler.Cli.Shared.Usage as Usage;
+uses Compiler.Cli.Shared.QueryReport as Reports;
 uses Compiler.Semantic.Model as Model;
 uses Compiler.Source.Diagnostics as Diagnostics;
 uses Compiler.Source.Files.Inputs as Inputs;
@@ -33,32 +30,13 @@ uses Compiler.Source.Text as SourceText;
 
 var FailureStatus: string := 'compile_error';
 
-procedure Status(Outcome: string; Message: string; ExitStatus: uint8);
-begin
-  Console.WriteLn(
-    Output.Header + Json.Quote(Outcome) + ',"message":' + Json.Quote(Message) +
-    CliDiagnostics.ProblemField(Message, ExitStatus) + '}'
-  );
-  Process.SetExitCode(ExitStatus);
-end procedure;
-
-// Report an invalid rename invocation. Include the HelpPath to command help and the specific
-// Message.
-public procedure UsageError(HelpPath: string; Message: string);
-begin
-  Usage.Report(HelpPath, Message, true, true);
-end procedure;
-
 procedure ReportFailure(Problems: array of Diagnostics.Diagnostic; LimitReached: boolean);
 begin
-  const Limit: string := if LimitReached then
-    ',"limitReached":true'
-  else
-    ''
-  end if;
   Native.FailWithReport(
-    Output.Header + Json.Quote(FailureStatus) +
-    ',"diagnostics":' + CliDiagnostics.JsonDiagnostics(Problems) + Limit + '}'
+    Reports.Header + Json.Quote(FailureStatus) + Reports.DiagnosticFields(
+      Problems,
+      LimitReached
+    ) + '}'
   );
 end procedure;
 
@@ -218,7 +196,7 @@ begin
   if NewName in Owner.TopLevel then
     const Collision: Model.Symbol := Model.SymbolAt(World, Owner.TopLevel[NewName]);
     if Collision.Kind = Model.SymbolKind.TypeName then
-      Status(
+      Reports.Status(
         'validation_failed',
         'The new name changes checked symbol bindings in the selected context.',
         1
@@ -254,7 +232,11 @@ begin
   end if;
 
   if not Declared then
-    Status('validation_failed', 'The new name does not resolve to the selected declaration.', 1);
+    Reports.Status(
+      'validation_failed',
+      'The new name does not resolve to the selected declaration.',
+      1
+    );
     return;
   end if;
 
@@ -263,7 +245,7 @@ begin
     Bindings(Rechecked.World, Selected, [:])
   )
   then
-    Status(
+    Reports.Status(
       'validation_failed',
       'The new name changes checked symbol bindings in the selected context.',
       1
@@ -280,13 +262,13 @@ begin
   case Expected of
     when Some(const Saved: SavedPlans.Plan):
       if Saved.Inputs <> CheckedPlan.Inputs then
-        Status(
+        Reports.Status(
           'stale_plan',
           'The checked input set or its contents changed. Create a fresh preview.',
           1
         );
       elsif Saved.Changes <> CheckedPlan.Changes then
-        Status(
+        Reports.Status(
           'invalid_plan',
           'The saved edits differ from the checked rename. Create a fresh preview.',
           1
@@ -304,7 +286,11 @@ begin
 
   for Path: string in Original.Files do
     if not Edits.Current(Path, Original.Files[Path]) then
-      Status('source_changed', 'The analyzed input changed at ' + Path + '. Retry the preview.', 1);
+      Reports.Status(
+        'source_changed',
+        'The analyzed input changed at ' + Path + '. Retry the preview.',
+        1
+      );
       return;
     end if;
   end for;
@@ -317,9 +303,11 @@ end procedure;
 public procedure Execute(Context: string; Selector: Targets.Target; Name: string);
 begin
   const HelpPath: string := 'fpas refactor rename';
-  const Style: Paths.Style := Paths.NativeStyle();
-  if not (Paths.Extension(Context, Style) in ['.fpas', '.fpasm', '.fpasproj', '.workspace']) then
-    UsageError(HelpPath, 'Pass a program source, .fpasproj project, or .workspace as the context.');
+  if not Targets.IsContext(Context, false) then
+    Selectors.UsageError(
+      HelpPath,
+      'Pass a program source, .fpasproj project, or .workspace as the context.'
+    );
     return;
   end if;
   var Resolved: Targets.ResolvedTarget := Targets.ResolvedTarget();
@@ -327,12 +315,12 @@ begin
     when Ok(const Valid: Targets.ResolvedTarget):
       Resolved := Valid;
     when Error(const Reason: string):
-      UsageError(HelpPath, Reason);
+      Selectors.UsageError(HelpPath, Reason);
       return;
   end case;
 
   if not Scan.IsIdentifier(Name) then
-    UsageError(HelpPath, '--new-name must be a valid FPAS identifier.');
+    Selectors.UsageError(HelpPath, '--new-name must be a valid FPAS identifier.');
     return;
   end if;
 
@@ -348,13 +336,13 @@ end procedure;
 public procedure Apply(PlanPath: string; DryRun: boolean);
 begin
   if PlanPath = '' then
-    UsageError('fpas refactor apply', 'Pass a saved rename preview with --plan.');
+    Selectors.UsageError('fpas refactor apply', 'Pass a saved rename preview with --plan.');
     return;
   end if;
 
   case SavedPlans.Load(PlanPath) of
     when Error(const Message: string):
-      Status('invalid_plan', Message, 1);
+      Reports.Status('invalid_plan', Message, 1);
     when Ok(const Saved: SavedPlans.Plan):
       const Recipe: SavedPlans.Request := Saved.Recipe;
       if not Scan.IsIdentifier(Recipe.Name)
@@ -363,7 +351,7 @@ begin
         Paths.NativeStyle()
       ) in ['.fpas', '.fpasm', '.fpasproj', '.workspace'])
       then
-        Status('invalid_plan', 'The plan needs a valid FPAS name and context.', 1);
+        Reports.Status('invalid_plan', 'The plan needs a valid FPAS name and context.', 1);
         return;
       end if;
 
@@ -371,9 +359,9 @@ begin
         when SavedPlans.InputState.Original:
           Analyze(Recipe, '', '', -1, Some(Saved), DryRun);
         when SavedPlans.InputState.Applied:
-          Status('already_applied', 'The saved after-state matches the files on disk.', 0);
+          Reports.Status('already_applied', 'The saved after-state matches the files on disk.', 0);
         when SavedPlans.InputState.Stale:
-          Status('stale_plan', 'A checked input changed. Create a fresh preview.', 1);
+          Reports.Status('stale_plan', 'A checked input changed. Create a fresh preview.', 1);
       end case;
   end case;
 end procedure;
@@ -404,7 +392,7 @@ begin
     when Some(const Hit: Symbols.Match):
       const Item: Model.Symbol := Model.SymbolAt(World, Hit.Symbol);
       if Item.Kind = Model.SymbolKind.Parameter then
-        Status(
+        Reports.Status(
           'unsupported_target',
           'Select a routine or a const, var, or using const declaration.',
           1
@@ -421,7 +409,7 @@ begin
       const Snapshot: Inputs.Snapshot := Analysis.Observed(CheckedContext);
       for Site: Query.Span in Sites do
         if not (Site.FilePath in Snapshot.Editable) then
-          Status(
+          Reports.Status(
             'read_only',
             'The edit would affect a source outside the selected projects: ' + Site.FilePath + '.',
             1
@@ -443,7 +431,7 @@ begin
         when Ok(const Plans: dict of string to Edits.FilePlan):
           Recheck(Concrete, Hit.Symbol, CheckedContext, Snapshot, Plans, Expected, DryRun);
         when Error(const Message: string):
-          Status('validation_failed', Message, 1);
+          Reports.Status('validation_failed', Message, 1);
       end case;
     when None:
       null;

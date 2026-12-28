@@ -1092,15 +1092,24 @@ begin
   const Header: FpUnit.PackageHeader := FpUnit.OpenHeader(PkgBytes).Unwrap();
   const CodeBytes: array of uint8 := FpUnit.SliceSection(Header, FpUnit.SectionCode).Unwrap();
   const Bundle: UnitObject.Bundle := UnitObject.Decode(CodeBytes).Unwrap();
-  const LinkMeta: UnitObject.LinkManifest := UnitObject.ReadBundleManifest(Bundle).Unwrap();
-  Assert.IsTrue(LinkMeta.Types.Length() > 0);
-  Assert.IsTrue(LinkMeta.Globals.Length() > 0);
-  Assert.IsTrue(LinkMeta.CImports.Length() > 0);
-  Assert.IsTrue(LinkMeta.CLibraries.Length() > 0);
+  var ManifestTypes: dict of string to UnitObject.ManifestType := [:];
+  var Globals: dict of string to UnitObject.ManifestGlobal := [:];
+  var Owned: dict of string to string := [:];
+  var Libs: dict of string to UnitObject.ManifestCLibrary := [:];
+  var Imports: dict of string to UnitObject.ManifestCImport := [:];
+  Assert.IsTrue(
+    UnitObject.DecodeManifestInto(
+      Bundle.ManifestBytes, [:], var ManifestTypes, var Globals, var Owned, var Libs, var Imports
+    ) is Ok(_)
+  );
+  Assert.IsTrue(Globals.Length() > 0);
+  Assert.IsTrue(Imports.Length() > 0);
+  Assert.IsTrue(Libs.Length() > 0);
 
   var SawNode: boolean := false;
   var SawRelease: boolean := false;
-  for Mt: UnitObject.ManifestType in LinkMeta.Types do
+  for TypeKey: string in ManifestTypes do
+    const Mt: UnitObject.ManifestType := ManifestTypes[TypeKey];
     if Mt.Name = 'Feature.Node' then
       SawNode := true;
       SawRelease := Mt.ReleaseName <> '';

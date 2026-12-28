@@ -6,6 +6,7 @@ uses Std.Collections.ArrayList as ArrayList;
 
 uses Compiler.Backend.Code as Code;
 uses Compiler.Backend.Types as Types;
+uses Compiler.Backend.X64.FieldMasks as Masks;
 uses Compiler.Backend.X64.Frames.Returns as Returns;
 uses Compiler.Ssa.Allocation.StackMaps as StackMaps;
 uses Compiler.Ssa.Model as Ssa;
@@ -26,7 +27,7 @@ begin
   end if;
   const Id: int64 := Step.Destination;
   if (Id < 0) or not Graph.ValueTraced[Id] or (Graph.ValueRoles[Id] <> Op.RoleValue)
-    or (Step.Inputs.Length() > 64)
+    or (Step.Inputs.Length() > cast Masks.InlineBits as int64)
   then
     return false;
   end if;

@@ -151,11 +151,14 @@ begin
   end if;
 end procedure;
 
+// Return the directory slot for aligned PageBits. Mask is the capacity minus one.
 @Rt.Routine
-function HashPage(PageBits: uint64; Mask: uint64): uint64;
+public function HashPage(PageBits: uint64; Mask: uint64): uint64;
 begin
+  // A 16-bit Fibonacci multiplier spreads consecutive pages without overflowing the 48-bit page number.
+  const Stride: uint64 := cast 40503 as uint64;
   const Word: uint64 := PageBits shr cast 16 as uint64;
-  return (Word xor (Word shr cast 16 as uint64)) and Mask;
+  return ((Word xor (Word shr cast 16 as uint64)) * Stride) and Mask;
 end function;
 
 @Rt.Routine

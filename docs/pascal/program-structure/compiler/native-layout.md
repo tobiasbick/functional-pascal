@@ -199,6 +199,19 @@ Longer strings use the full byte length and skip the hint.
 
 The runtime reads the kind from `ObjectKind`.
 
+Records, variants and closures use `ObjectReferences` to identify fields with managed values.
+For an owned object, `OwnerFields` identifies the fields to release.
+Each mask uses the same representation. Zero selects no fields.
+For up to 64 fields, bit `i` of the mask selects field `i`.
+For more fields, a nonzero mask points to an immutable bitmap in the executable.
+Bit `i mod 8` of byte `i div 8` selects field `i`.
+
+The [FPAS emitter](../../../../src/fpas/compiler/compiler/backend/x64/fieldmasks.fpas) and
+[C bootstrap emitter](../../../../src/bootstrap/codegen/x64/system.c) put a jump before each bitmap.
+The [runtime reader](../../../../src/fpas/runtime/native/runtime/fieldmasks.fpas) uses the object length to select the representation.
+Each copy shares the bitmap for the lifetime of the program.
+The [field tests](../../../../tests/bootstrap/fieldmasks.fpas) check both emitters, resource cleanup, captured references and cached unit relocations.
+
 For `KindDict`, `ObjectLength` counts logical words in insertion order, two per entry.
 Tag bits 0 and 1 mark reference keys and values. The remaining bits store the type ID for `float16`, `float32` or `float64` keys.
 For all other key types, the remaining bits are zero.

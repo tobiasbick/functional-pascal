@@ -139,8 +139,10 @@ Neither driver exposes CUI pointers in the snapshot.
 ## Frame ownership
 
 Use the lower-level `Session` API if the test already owns a CUI context.
-Open one mutable session per context. Call `Session.Paint` between frame begin and end with a positive frame number.
-Call `Session.Close` before destroying the context.
+Create one state with `Session.Open()` per context. Keep it on the owner thread and do not copy it.
+Between frame begin and end, call `Session.Paint(var State, Context, Tree, Number)` with a positive frame number.
+Apply the returned messages after drawing. A render error fails the test.
+Call `Session.Close(var State)` before destroying the context.
 For the exact signature, run `fpas doc Std.Test.Gui.Session.Paint`.
 See [the GUI host](host.md) for a desktop application.
 

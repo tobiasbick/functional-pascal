@@ -98,4 +98,4 @@ Use [checked refactoring](refactoring.md) when a rename must follow symbol refer
 - [Dispatch and writing](../../../../src/fpas/compiler/compiler/cli/commands/editing/command.fpas)
 - [Source snapshots and replacements](../../../../src/fpas/compiler/compiler/cli/commands/editing/content.fpas)
 - [Unified diff input](../../../../src/fpas/compiler/compiler/cli/commands/editing/patch.fpas)
-- [Saved previews](../../../../src/fpas/compiler/compiler/cli/commands/editing/plans.fpas)
+- [Saved previews](../../../../src/fpas/compiler/compiler/cli/shared/planformat.fpas)

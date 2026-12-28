@@ -67,6 +67,47 @@ begin
   return Sum;
 end function;
 
+// Exercise the two-delimiter search across a long UTF-8 field and a split CRLF.
+function RunLongSse(Quick: boolean): int64;
+begin
+  const Rounds: int64 := if Quick then
+    4
+  else
+    512
+  end if;
+  var Text: string := 'ä';
+  for Level: int64 := 1 to 14 do
+    Text := Text + Text;
+  end for;
+
+  const Field: array of uint8 := ('data:' + Text + #13).ToUtf8Bytes();
+  const EndEvent: array of uint8 := [10, 10];
+  var Sum: int64 := 0;
+  for I: int64 := 1 to Rounds do
+    var Reader: Sse.Reader := Sse.Reader();
+    var Cursor: int64 := 0;
+    if (Sse.Feed(
+      var Reader,
+      Field,
+      var Cursor
+    ).Unwrap() is Some(_)) or (Cursor <> Field.Length())
+    then
+      panic('Incomplete SSE field');
+    end if;
+
+    Cursor := 0;
+    const Event: Sse.Event := Sse.Feed(var Reader, EndEvent, var Cursor).Unwrap().Unwrap();
+    if (Cursor <> EndEvent.Length()) or (Event.Data <> Text) then
+      panic('Invalid SSE event');
+    end if;
+
+    discard Sse.Finish(var Reader).Unwrap();
+    Sum := Sum + Event.Data.Length();
+  end for;
+
+  return Sum;
+end function;
+
 function RunMultipart(Quick: boolean): int64;
 begin
   const Rounds: int64 := if Quick then
@@ -138,6 +179,8 @@ begin
 
   const Sum: int64 := if Mode = 'net-sse' then
     RunSse(Quick)
+  elsif Mode = 'net-sse-long' then
+    RunLongSse(Quick)
   elsif Mode = 'net-multipart' then
     RunMultipart(Quick)
   else

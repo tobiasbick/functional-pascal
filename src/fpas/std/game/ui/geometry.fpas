@@ -175,6 +175,8 @@ public type Layout = record
   public View: G.Viewport;
   // Colors and metrics for the frame.
   public Theme: M.Theme;
+  // Maximum number of sprites the controls can append to the scene.
+  public MaxSprites: int64;
   // ID of the exclusive dialog or the empty string.
   public Modal: string;
   // Back-to-front order of the controls.

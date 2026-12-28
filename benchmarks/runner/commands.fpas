@@ -2,8 +2,10 @@
 
 unit Benchmarks.Runner.Commands;
 
+uses Std.Bytes.Scan as Scan;
 uses Std.Io.Fs as Fs;
 uses Std.Process.Child as Child;
+uses Std.Text.Strings as Strings;
 uses Std.Text.Utf8 as Utf8;
 uses Std.Time as Time;
 
@@ -146,32 +148,19 @@ function ExtractChecksum(Output: string; Label: string): result of (string, Mode
 begin
   const Prefix: string := 'checksum=';
   const Bytes: array of uint8 := Output.ToUtf8Bytes();
-  const PrefixBytes: array of uint8 := Prefix.ToUtf8Bytes();
-  if Bytes.Length() < PrefixBytes.Length() then
+  const Start: int64 := Prefix.Length();
+  if Bytes.Length() < Start then
     return Error(Model.BenchError.Failed(Label + ' did not emit a checksum line'));
+  elsif not Strings.StartsWith(Output, Prefix) then
+    return Error(Model.BenchError.Failed(Label + ' emitted unexpected output: ' + Output));
   end if;
 
-  for Index: int64 := 0 to PrefixBytes.Length() - 1 do
-    if Bytes[Index] <> PrefixBytes[Index] then
-      return Error(Model.BenchError.Failed(Label + ' emitted unexpected output: ' + Output));
-    end if;
-  end for;
-
-  var Stop: int64 := PrefixBytes.Length();
-  while (Stop < Bytes.Length()) and (Bytes[Stop] <> 10) and (Bytes[Stop] <> 13) do
-    Stop := Stop + 1;
-  end while;
-
-  if Stop <= PrefixBytes.Length() then
+  const Stop: int64 := Scan.UntilEither(Bytes, cast Start as uint64, 10, 13);
+  if Stop = Start then
     return Error(Model.BenchError.Failed(Label + ' emitted an empty checksum'));
   end if;
 
-  var Digits: string := '';
-  for Index: int64 := PrefixBytes.Length() to Stop - 1 do
-    Digits := Digits + string.FromCodePoint(cast Bytes[Index] as int64);
-  end for;
-
-  return Ok(Digits);
+  return Ok(Utf8.DecodeSlice(Bytes, Start, Stop - Start).Unwrap());
 end function;
 
 // Check Output against Expected for Label. Return the checksum shared by both compilers.

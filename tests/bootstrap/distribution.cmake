@@ -2,6 +2,28 @@
 
 cmake_minimum_required(VERSION 3.20)
 get_filename_component(root "${CMAKE_CURRENT_LIST_DIR}/../.." ABSOLUTE)
+if(DEFINED FIRST)
+    include("${root}/cmake/build/state.cmake")
+    set(repository "${root}")
+    fpas_run("Parallel release probe" "${CMAKE_COMMAND}" -E "${FIRST}"
+        COMMAND "${CMAKE_COMMAND}" -E "${SECOND}")
+    return()
+endif()
+
+# A successful peer must never hide a failed producer.
+foreach(first IN ITEMS true false)
+    if(first)
+        set(second false)
+    else()
+        set(second true)
+    endif()
+    execute_process(COMMAND "${CMAKE_COMMAND}" "-DFIRST=${first}" "-DSECOND=${second}"
+        -P "${CMAKE_CURRENT_LIST_FILE}" RESULT_VARIABLE status OUTPUT_VARIABLE log ERROR_QUIET)
+    if(status STREQUAL "0" OR NOT log MATCHES "Parallel release probe")
+        message(FATAL_ERROR "Release probe ignored a failed producer: ${first}, ${second}")
+    endif()
+endforeach()
+
 get_filename_component(name "${COMPILER}" NAME)
 get_filename_component(archive_name "${ARCHIVE}" NAME)
 set(work "${CMAKE_CURRENT_BINARY_DIR}/distribution-test-${ARTIFACT}")

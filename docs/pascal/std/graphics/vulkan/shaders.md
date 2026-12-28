@@ -109,6 +109,14 @@ The [framebuffer operations](https://docs.vulkan.org/spec/latest/chapters/frameb
 and encode the result for storage. Reject unsupported formats and color spaces.
 See [pixel comparisons](../testing.md) for the rounding limits.
 
+## Triangle pipelines
+
+Sprites, meshes and the UI overlay share pipeline setup and module cleanup.
+Single sprites use a triangle strip. Batches, meshes and the UI use triangle lists.
+Check the SPIR-V version, instruction boundaries and entry point stage before creating the first module.
+Mesh colors use straight alpha. The UI shader produces premultiplied colors.
+Both use source-over blending with the corresponding source weight.
+
 ## UI pipeline shaders
 
 The [Vulkan UI pipeline](../vulkan.md#present-a-ui-draw-list) generates two SPIR-V 1.0 modules using `GLSL.std.450`.
@@ -116,16 +124,22 @@ They consume 64-byte `UiVertex` attributes and 16-byte push constants (`viewport
 The fragment shader handles all six CUI modes: `TEXT` (0), `RRECT` (1), `SHADOW` (2), `IMAGE` (3), `SOLID` (4) and `DITHER` (5).
 When targeting an sRGB attachment (`R8G8B8A8_SRGB` or `B8G8R8A8_SRGB`), the shader decodes sRGB color and `RGBA8` image samples to linear light before premultiplied source-over blending.
 UNORM targets keep direct sRGB-encoded values.
+The scissor uses the same scale as the vertices when the target size differs from the draw list size.
+Empty clip rectangles produce no pixels, even at fractional coordinates.
+The GPU buffer holds vertices followed by indices.
+For a deferred frame, the GUI host copies the commands before both arrays so texture handles stay aligned.
 
 ## Source
 
 - [UI draw list and color conversion helpers](../../../../../src/fpas/std/graphics/vulkan/ui/model.fpas)
+- [UI buffer validation, clipping and readback limits](../../../../../src/fpas/std/graphics/vulkan/ui/geometry.fpas)
 - [UI vertex and fragment SPIR-V builder](../../../../../src/fpas/std/graphics/vulkan/ui/shaders.fpas)
 - [UI graphics pipeline and offscreen readback](../../../../../src/fpas/std/graphics/vulkan/ui/pipeline.fpas)
 
 - [Instruction shapes and interface checks](../../../../../src/fpas/std/graphics/vulkan/spirv.fpas)
 - [Vertex and fragment instructions](../../../../../src/fpas/std/graphics/vulkan/shaders.fpas)
 - [Mesh shader instructions](../../../../../src/fpas/std/graphics/vulkan/mesh/shaders.fpas)
+- [Shared graphics pipeline and blend state](../../../../../src/fpas/std/graphics/vulkan/triangles.fpas)
 - [Shader module creation and release](../../../../../src/fpas/std/graphics/vulkan/modules.fpas)
-- [Graphics pipeline and blend state](../../../../../src/fpas/std/graphics/vulkan/pipeline.fpas)
+- [Sprite pipeline pairs](../../../../../src/fpas/std/graphics/vulkan/pipeline.fpas)
 - [Wind displacement checks](../../../../../tests/fpas/std/graphics/wind.fpas)

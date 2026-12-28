@@ -58,51 +58,6 @@ type SwGuard = record
   end procedure;
 end record;
 
-function BackendName(Desktop: Window.Backend): string;
-begin
-  return case Desktop of
-    when Window.Backend.Win32: 'win32';
-    when Window.Backend.X11: 'x11';
-    when Window.Backend.Wayland: 'wayland';
-    when Window.Backend.Automatic: 'unknown';
-  end case;
-end function;
-
-function ActiveRefreshHz(Win: Window.Handle): int32;
-begin
-  case Window.Displays(Win) of
-    when Ok(const Outputs: array of Window.Output):
-      var Best: int32 := 0;
-      for Item: Window.Output in Outputs do
-        case Item.Active of
-          when Some(const Mode: Window.Resolution):
-            if (Mode.Numerator > 0) and (Mode.Denominator > 0) then
-              const Hz: int32 := cast (Mode.Numerator div Mode.Denominator) as int32;
-              if Hz > 0 then
-                if Item.Current then
-                  return Hz;
-                end if;
-
-                if Hz > Best then
-                  Best := Hz;
-                end if;
-              end if;
-            end if;
-          when None:
-            null;
-        end case;
-      end for;
-
-      return if Best > 0 then
-        Best
-      else
-        60
-      end if;
-    when Error(_):
-      return 60;
-  end case;
-end function;
-
 function CheckedBufferBytes(Width: int32; Height: int32): option of int64;
 begin
   if (Width <= 0) or (Height <= 0) or (Width > 32768) or (Height > 32768) then
@@ -377,12 +332,12 @@ begin
   var DesktopLabel: string := '';
   case Window.Inspect(Win) of
     when Ok(const Snap: Window.Snapshot):
-      DesktopLabel := BackendName(Snap.Desktop);
+      DesktopLabel := Session.BackendName(Snap.Desktop);
     when Error(const Cause: Window.WindowError):
       return Error(SoftwareError.WindowFailed(Cause));
   end case;
   const DesktopName: string := DesktopLabel;
-  const RefreshHz: int32 := ActiveRefreshHz(Win);
+  const RefreshHz: int32 := Session.ActiveRefreshHz(Win);
   const SwOpt: option of Core.SwRenderer := Core.SwCreate();
   if SwOpt is None then
     return Error(SoftwareError.RasterizerUnavailable);

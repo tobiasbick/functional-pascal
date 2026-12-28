@@ -12,62 +12,28 @@ bin/fpas test --filter Tests.Native.Game tests/native/native-tests.fpasproj
 The [workspace](../../../../fpas.workspace) includes the [game tests](../../../../tests/fpas/std/game-tests.fpasproj)
 and the [native SDK tests](../../../../tests/native/native-tests.fpasproj).
 
-| Test source | Checks |
+| Test sources | Checks |
 | --- | --- |
-| [Counter](../../../../tests/fpas/std/game/counter.fpas) | Shared model that counts steps, reports both snapshots and echoes the action values |
-| [Timing](../../../../tests/fpas/std/game/loop/timing.fpas) | Default 20 Hz, catch-up limit, persistent overload, fractional ticks, irregular intervals and overflow before multiplication |
-| [Clock](../../../../tests/fpas/std/game/loop/clock.fpas) | Native and simulated readings, pause, suspension, backward samples, manual steps and retained debt |
-| [Queue](../../../../tests/fpas/std/game/queue.fpas) | Full and duplicate rejection, 64-bit ordering, independent copies, slot reuse and effect order across updates |
-| [Keys](../../../../tests/fpas/std/game/keys.fpas) | Short taps, repeated presses, ignored keys, ordered focus loss and rejected input |
-| [Turns](../../../../tests/fpas/std/game/turns.fpas) | Orders, repeated views, rejection of timed calls and explicit transfer of control |
-| [Replay](../../../../tests/fpas/std/game/replay.fpas) | Exact manual steps and comparison at three simulated display rates |
-| [Checkpoints](../../../../tests/fpas/std/game/loop/checkpoint.fpas) | Ordered future input, held keys, independent copies, restored timing, malformed queues and step overflow |
-| [Idle sessions](../../../../tests/fpas/std/game/loop/idle.fpas) | Paused and turn-based passes without periodic frames, deadlines or mixer work |
-| [Host](../../../../tests/fpas/std/game/host.fpas) | Idle turns, frame requests, pause, suspension, deadlines, tick debt, one-time effects and shutdown |
-| [Deferred work](../../../../tests/fpas/std/game/work.fpas) | Reverse completion order, owner wake, replacement, cancellation and closed admission |
-| [Capacity](../../../../tests/fpas/std/game/capacity.fpas) | A game job waits while a decoder and simulated output play a WAV file in the same scope |
-| [Animation](../../../../tests/fpas/std/game/presentation/animation.fpas) | Repeating and one-shot poses, catch-up, duration overflow and invalid rectangles |
-| [Camera](../../../../tests/fpas/std/game/presentation/camera.fpas) | Both edges of a world pixel at all 64 zoom levels, negative positions, resize and margins |
-| [Scene](../../../../tests/fpas/std/game/presentation/scene.fpas) | Tall sprites, mirror sampling, overlapping actors, split buildings, stable IDs, HUD input, deferred frames and command limits |
-| [Scrolling](../../../../tests/fpas/std/game/presentation/scrolling.fpas) | Exactly one copy per visible pixel during reversal, negative motion, zoom and cropping on both axes |
-| [Turn display](../../../../tests/fpas/std/game/presentation/turns.fpas) | Paused, skipped and completed moves, movement points, queued orders and the final idle wait |
-| [Sound](../../../../tests/fpas/std/game/presentation/sound.fpas) | Offline pan and gain, music, distance, stable ties, nearby limits and reserved capacity |
-| [Cells](../../../../tests/fpas/std/game/tilemap/cells.fpas) | Stable IDs, signed limits, ordered neighbors and distances |
-| [Projection](../../../../tests/fpas/std/game/tilemap/projection.fpas) | Routes across views, cell centers, shared edges and vertices, outer corners and an independent polygon check for each pixel |
-| [Displayed map](../../../../tests/fpas/std/game/tilemap/display.fpas) | Cropping, margins, camera movement, zoom, resize, deferred frames and invalid projections |
-| [Regions](../../../../tests/fpas/std/game/tilemap/regions.fpas) | Negative coordinates, clipped generation, capacity, layer revisions, snapshots and load order |
-| [Footprints](../../../../tests/fpas/std/game/tilemap/footprints.fpas) | Placement and removal, conflicting snapshots, all 24 unload and 24 restore orders across four regions, and the 4096-cell limit |
-| [Movement](../../../../tests/fpas/std/game/physics2d/movement.fpas) | Gravity, rest, jumping, ceilings, one-way platforms, ledges, invalid boxes and initial overlap |
-| [Swept contacts](../../../../tests/fpas/std/game/physics2d/sweep.fpas) | Thin walls, diagonal crossings, sliding, simultaneous faces and seams |
-| [Numeric limits](../../../../tests/fpas/std/game/physics2d/limits.fpas) | Signed extremes, exact order of close hits and overflow errors |
-| [Collision tiles](../../../../tests/fpas/std/game/physics2d/tiles.fpas) | Tile and region boundaries, layer rules, snapshots, missing data and cell budget |
-| [Independent samples](../../../../tests/fpas/std/game/physics2d/reference.fpas) | Compare entry times, displacements, velocities and contacts in 4459 cases |
-| [Jump replay](../../../../tests/fpas/std/game/physics2d/replay.fpas) | Compare all 60 ticks of each timed jump with manual steps |
-| [Navigation fixtures](../../../../tests/fpas/std/game/navigation/fixtures.fpas) | Generate small boards, set terrain costs and check every edge against actual travel |
-| [Paths](../../../../tests/fpas/std/game/navigation/paths.fpas) | Resolve ties, cross regions, check one-way edges and distinguish obstacles from disconnected goals |
-| [Corner rules](../../../../tests/fpas/std/game/navigation/diagonals.fpas) | Check four corner policies, side cell reads and axial edges |
-| [Search limits](../../../../tests/fpas/std/game/navigation/limits.fpas) | Check errors, signed extremes, large totals, sparse maps and the full default read budget |
-| [Route dependencies](../../../../tests/fpas/std/game/navigation/regions.fpas) | Invalidate changes to inspected regions, including shortcuts and divergent snapshots with the same revision |
-| [Navigation workers](../../../../tests/fpas/std/game/navigation/workers.fpas) | Run two queries on separate threads. Reject both results after a map edit. |
-| [Reference costs](../../../../tests/fpas/std/game/navigation/reference.fpas) | Compare A* and the movement range with repeated edge relaxation for 750 destinations |
-| [UI fixtures](../../../../tests/fpas/std/game/ui/fixtures.fpas) | Shared view, controls, presentation reports and input edges |
-| [Layout](../../../../tests/fpas/std/game/ui/layout.fpas) | Anchors, row and column flow, clipping, deferred resize, invalid trees and control limits |
-| [Bitmap text](../../../../tests/fpas/std/game/ui/font.fpas) | Printable characters, fallback, line breaks, scale, camera independence, HUD order and the visible sprite limit |
-| [Proportional text](../../../../tests/fpas/std/game/ui/typography.fpas) | Atlas bounds, fractional advances, kerning, missing glyphs, clipping and the 16384-sprite limit |
-| [Skin and typeface](../../../../tests/fpas/std/game/ui/skin.fpas) | Row height, texture names, slice geometry, button centering and the combined command limit |
-| [Pointer](../../../../tests/fpas/std/game/ui/pointer.fpas) | Frontmost target, tooltip bounds, capture, slot and world drops, focus loss and cancellation |
-| [Scrolling](../../../../tests/fpas/std/game/ui/scroll.fpas) | Fractional wheel input, scroll handles, nested controls, keyboard movement, map selection and changed rows |
-| [Control picking](../../../../tests/fpas/std/game/ui/picking.fpas) | Compare 38318 points with a clipped menu and scroll bar in a cropped view and at 16 scales |
-| [Dialogs](../../../../tests/fpas/std/game/ui/modal.fpas) | Focus order and restoration, blocked input, pending transitions and press ownership |
-| [Game commands](../../../../tests/fpas/std/game/ui/dispatch.fpas) | Local changes at step zero, a rejected drop and two ordered commands on one step |
-| [UI window](../../../../tests/fpas/std/game/ui/desktop.fpas) | Atlas name conflicts, invalid modal state, pause on startup and a restored pause |
-| [UI windows](../../../../tests/fpas/std/game/ui/windows.fpas) | Draggable and closable in-game `Std.Game.Ui` window controls |
-| [Desktop](../../../../tests/fpas/std/game/desktop.fpas) | Save on exit, restart, failed writes, wake, upload lifetime, draw order, playback and measurements |
-| [SDK](../../../../tests/native/game/sdk.fpas) | Private implementation units, private session fields, public reference and a standalone [example](../../../../examples/std/game/replay.fpas) |
-| [Portable example](../../../../tests/native/game/courier.fpas) | Copy Night Mail to an empty directory. Build with the installed SDK and check the walk and the delivery. Optionally display the jump course. |
-| [Portable maps](../../../../tests/native/game/isles.fpas) | Build Lantern Isles outside the checkout. Check 484 centers, a workshop and 484 movement decisions. Optionally display each view in both modes. |
-| [Portable controls](../../../../tests/native/game/harbor.fpas) | Build Harbor Lights outside the checkout. Check six turn deliveries and a real-time confirmation. Optionally display each mode. |
-| [Portable missions](../../../../tests/native/game/missions.fpas) | Build both island missions with the installed SDK. Resume each from a file, check errors and optionally show the restored games. |
+| [Counter](../../../../tests/fpas/std/game/counter.fpas) · [Timing](../../../../tests/fpas/std/game/loop/timing.fpas) · [Clock](../../../../tests/fpas/std/game/loop/clock.fpas) | 20 Hz updates, catch-up limits, clock changes, pause, suspension, retained debt and overflow |
+| [Queue](../../../../tests/fpas/std/game/queue.fpas) · [Keys](../../../../tests/fpas/std/game/keys.fpas) · [Turns](../../../../tests/fpas/std/game/turns.fpas) | 64-bit action order, slot reuse, focus loss and explicit turns |
+| [Replay](../../../../tests/fpas/std/game/replay.fpas) · [Checkpoints](../../../../tests/fpas/std/game/loop/checkpoint.fpas) · [Idle sessions](../../../../tests/fpas/std/game/loop/idle.fpas) | Manual and timed steps, queue restoration, invalid checkpoints and idle passes |
+| [Host](../../../../tests/fpas/std/game/host.fpas) · [Deferred work](../../../../tests/fpas/std/game/work.fpas) · [Capacity](../../../../tests/fpas/std/game/capacity.fpas) | Owner wakeups, completion order, replacement, cancellation and worker capacity during audio playback |
+| [Animation](../../../../tests/fpas/std/game/presentation/animation.fpas) · [Camera](../../../../tests/fpas/std/game/presentation/camera.fpas) | Pose duration and overflow, world bounds, resize and all 64 zoom levels |
+| [Scene](../../../../tests/fpas/std/game/presentation/scene.fpas) · [Scrolling](../../../../tests/fpas/std/game/presentation/scrolling.fpas) · [Turn display](../../../../tests/fpas/std/game/presentation/turns.fpas) | Draw order, clipping, command limits, scrolling in both directions and turn animation |
+| [Sound](../../../../tests/fpas/std/game/presentation/sound.fpas) | Pan, gain, distance, stable ties and reserved mixer capacity |
+| [Cells](../../../../tests/fpas/std/game/tilemap/cells.fpas) · [Projection](../../../../tests/fpas/std/game/tilemap/projection.fpas) · [Displayed map](../../../../tests/fpas/std/game/tilemap/display.fpas) | Signed coordinates, neighbor order, independent pixel picking, viewport changes and deferred frames |
+| [Regions](../../../../tests/fpas/std/game/tilemap/regions.fpas) · [Footprints](../../../../tests/fpas/std/game/tilemap/footprints.fpas) | Revision tracking, conflicting snapshots, 24 unload and 24 restore orders, and the 4096-cell limit |
+| [Movement](../../../../tests/fpas/std/game/physics2d/movement.fpas) · [Swept contacts](../../../../tests/fpas/std/game/physics2d/sweep.fpas) · [Numeric limits](../../../../tests/fpas/std/game/physics2d/limits.fpas) · [Collision tiles](../../../../tests/fpas/std/game/physics2d/tiles.fpas) | Gravity, one-way platforms, simultaneous contacts, exact hit order, overflow and region boundaries |
+| [Independent samples](../../../../tests/fpas/std/game/physics2d/reference.fpas) · [Jump replay](../../../../tests/fpas/std/game/physics2d/replay.fpas) | Compare contacts and motion in 4459 cases. Check all 60 jump ticks against manual steps. |
+| [Navigation fixtures](../../../../tests/fpas/std/game/navigation/fixtures.fpas) · [Paths](../../../../tests/fpas/std/game/navigation/paths.fpas) · [Corner rules](../../../../tests/fpas/std/game/navigation/diagonals.fpas) · [Search limits](../../../../tests/fpas/std/game/navigation/limits.fpas) | Travel costs, ties, one-way edges, four diagonal policies, sparse maps and the read budget |
+| [Route dependencies](../../../../tests/fpas/std/game/navigation/regions.fpas) · [Navigation workers](../../../../tests/fpas/std/game/navigation/workers.fpas) · [Reference costs](../../../../tests/fpas/std/game/navigation/reference.fpas) | Reject stale results from two workers. Check A* and range costs for 750 destinations. |
+| [UI fixtures](../../../../tests/fpas/std/game/ui/fixtures.fpas) · [Layout](../../../../tests/fpas/std/game/ui/layout.fpas) | Flow, anchors, clipping, deferred resize, invalid trees and control limits |
+| [Bitmap text](../../../../tests/fpas/std/game/ui/font.fpas) · [Proportional text](../../../../tests/fpas/std/game/ui/typography.fpas) · [Skin and typeface](../../../../tests/fpas/std/game/ui/skin.fpas) | Font metrics, fallback, clipping and skin geometry. Check sprite budgets from 1 through 16385. |
+| [Pointer](../../../../tests/fpas/std/game/ui/pointer.fpas) · [Scroll input](../../../../tests/fpas/std/game/ui/scroll.fpas) · [Control picking](../../../../tests/fpas/std/game/ui/picking.fpas) | Capture, drops, nested scrolling and 38318 picking points at 16 scales |
+| [Dialogs](../../../../tests/fpas/std/game/ui/modal.fpas) · [Game commands](../../../../tests/fpas/std/game/ui/dispatch.fpas) | Focus restoration, blocked input, local changes and ordered commands |
+| [UI startup](../../../../tests/fpas/std/game/ui/desktop.fpas) · [Window controls](../../../../tests/fpas/std/game/ui/windows.fpas) | Atlas conflicts, modal state, pause restoration and draggable windows |
+| [Desktop](../../../../tests/fpas/std/game/desktop.fpas) · [SDK](../../../../tests/native/game/sdk.fpas) | Exit and restart, failed writes, upload lifetime, playback, API visibility and the standalone [replay example](../../../../examples/std/game/replay.fpas) |
+| [Portable example](../../../../tests/native/game/courier.fpas) · [Portable maps](../../../../tests/native/game/isles.fpas) · [Portable controls](../../../../tests/native/game/harbor.fpas) · [Portable missions](../../../../tests/native/game/missions.fpas) | Build outside the checkout. Check deliveries, 484 cell centers, 484 movement decisions, controls and saved missions. |
 
 ## Compare replays
 
@@ -201,7 +167,7 @@ Repeat with `test --release` for the optimized build.
 | Invalid request and missing WAV file | Record both failures. The valid clip starts and ends once. |
 | Two renderers with the same assets | Upload both images on each renderer. Draw four overlapping sprites in three calls. Check the displayed HUD. |
 | Three-command limit | Reject the four visible sprites with `Scene(CommandLimit(3))`. |
-| Full command limit | Repeat one pixel across a 128 by 128 grid. Expect 16384 sprites in one draw and 1048576 geometry bytes. |
+| Full command budget | Repeat one pixel across a 128 by 128 grid. Expect 16384 sprites in one draw and 1310720 geometry bytes. |
 | Animated turn with two nearby effects | Submit one voice and adjust it while it plays. Count one omitted cue. Keep both uploads across frames. |
 | [Lantern Isles](isles.md#check-the-result) with `--once --built --zoom` | Select the camera target in each of the four views. Expect one workshop, one atlas upload and one draw call. |
 | [Travel mode](travel.md) with `--once --travel --zoom` | Check the initial traveler at (−2, −2) with twelve points. Expect one atlas upload and one draw call in each view. |

@@ -22,6 +22,9 @@ At EOF, call `Finish(var S)`. It checks trailing UTF-8 and discards an unfinishe
 | `Event.Id` | Identifier at dispatch |
 
 The reader keeps partial lines, event buffers and byte positions private.
+It uses [byte search](../../bytes/scan.md) for CR and LF when the chunk fits the line budget.
+For larger chunks, the reader stops at the first delimiter or the first excess byte.
+If you reduce `MaxLine` below the pending byte count, the next nonempty input returns `LineLimit`.
 The reader ignores one initial byte order mark, comment lines and unknown fields.
 A blank line dispatches only if at least one data field occurred. An empty data field is valid.
 The reader removes one optional space after the colon.

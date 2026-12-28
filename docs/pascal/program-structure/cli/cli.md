@@ -32,11 +32,9 @@ Building a `units` project checks its sources and produces no executable.
 Use `--` before a path that starts with a hyphen.
 See [Projects and workspaces](../projects/projects.md).
 
-A repeated build reuses an executable when its build mode, source inputs, toolchain and
-output match the saved build. When inputs change, FPAS builds the affected
-target and replaces its executable only after native compilation succeeds.
-Workspace source checks complete before FPAS publishes any executable.
-Each executable publishes independently.
+FPAS reuses an executable when the build mode, inputs, toolchain and output match the saved build.
+Otherwise, it replaces each affected executable independently after successful native compilation.
+In a workspace, all source checks finish before publication.
 
 FPAS stores build records in the [cache directory](../projects/projects.md#cache-directory).
 You can delete this directory and rebuild with existing executables in place.
@@ -44,9 +42,7 @@ FPAS verifies the owner and contents of an existing executable before replacing 
 Choose a different output path if the existing file was modified or belongs to another build.
 
 `--json` adds a `targets` array to the successful diagnostic report.
-Each executable target has a `path` and a `status` of `built` or `reused`.
-On failure, the JSON report contains the diagnostics and the exit status is
-nonzero.
+Each executable has a `path` and a `status` of `built` or `reused`. A failed build returns diagnostics and a nonzero exit status.
 
 ## Command help
 
@@ -56,31 +52,28 @@ fpas test --help
 fpas cache show --help
 ```
 
-Run `fpas` or `fpas --help` to read the agent instructions before the command list.
-Read `fpas doc language` before writing FPAS code. Use `fpas doc --topics` for the other installed guides.
-Use `fpas --help` to list commands and global options such as `--json`,
-`--progress`, SDK roots, and cache settings. Subcommand help lists local
-arguments, options, and examples, and refers to the root help for global
-options. You can pass global options before or after a subcommand.
+Run `fpas` or `fpas --help` for agent instructions, commands and global options.
+You can pass global options such as `--json`, `--progress`, SDK roots and cache settings before or after a subcommand.
+Subcommand help lists local arguments, options and examples.
+Read `fpas doc language` for syntax and `fpas doc --topics` for installed guides.
 
-With `--help --json`, root help returns `globalOptions` and top-level command
-summaries. Subcommand help returns only the selected command (and direct
-`subcommands` for parent commands), with no `globalOptions` or unrelated
-commands. Run `fpas schema --summary --json` for a compact index, `fpas schema COMMAND --json`
-for one command group, or `fpas schema --json` for the complete catalog.
-Each catalog includes `exitCodes` and per-command `defaultFormat`.
-Full schema output marks internal toolchain commands with `"internal":true`.
-Summary output omits internal commands.
-Text help, diffs, and status messages use ANSI color when stdout supports it
-and `NO_COLOR` is unset. Redirected output contains no color codes.
+| JSON command | Result |
+| --- | --- |
+| `fpas --help --json` | `globalOptions` and top-level command summaries |
+| `fpas COMMAND --help --json` | Only the selected command, its local options and its direct `subcommands` |
+| `fpas schema --summary --json` | Compact index of public commands |
+| `fpas schema COMMAND --json` | One command group |
+| `fpas schema --json` | Full catalog. Internal commands have `"internal":true`. |
+
+Each schema includes `exitCodes` and per-command `defaultFormat`.
+A parent command without a subcommand prints text help or returns a JSON usage diagnostic.
+Help, diffs, status and diagnostics use ANSI color only on a supported terminal with `NO_COLOR` unset.
 
 See the [command help tests](../../../../tests/fpas/compiler/conformance/cli/help.fpas).
 
 ## Correct a command
 
 Invalid arguments give exit status 2. Text diagnostics go to stderr.
-FPAS uses color when stderr supports it. Set `NO_COLOR` to disable color.
-Redirected diagnostics contain no color codes.
 
 | Code | Meaning | Next step |
 | --- | --- | --- |
@@ -147,10 +140,7 @@ Use the global `--json` option before or after a command to write its report
 to stdout. Set `FPAS_OUTPUT=json` to select this mode for all invocations.
 Use `--json=false` to override the environment.
 Run `fpas --version` to see `fpas native` and the executable fingerprint.
-Run `fpas --help --json` for root help, `fpas COMMAND --help --json` for one command's arguments, options, and examples, `fpas schema --summary --json` for a compact index, `fpas schema COMMAND --json` for one command group, or `fpas schema --json` for the complete catalog.
-A parent command such as `cache` without a subcommand prints help in text mode
-and returns a usage diagnostic in JSON mode.
-Pass `--` before options for the program that FPAS starts.
+For command discovery, see [help and schema](#command-help).
 
 ```sh
 fpas check --json main.fpas
@@ -228,9 +218,8 @@ arguments are invalid. Use `fpas init project --help` for examples.
 
 ## Looking up the standard library
 
-Use [`fpas doc`](api-lookup.md) to look up units, signatures, source locations, and examples.
-Use `fpas doc --search read` to search guides and public SDK declarations or `fpas doc FP5206` to explain a diagnostic code.
-Use `fpas doc --search Button --scope Std.Ui.Gui` to search a namespace and `fpas doc Std.Ui.Gui.Views.View.Button` to inspect a variant.
+Use [`fpas doc`](api-lookup.md) for signatures, source locations, examples and diagnostic codes.
+[Search the SDK](api-lookup.md#search-the-sdk) by name or namespace with `fpas doc --search Button --scope Std.Ui.Gui`.
 
 ## Linting
 
@@ -248,12 +237,9 @@ Use [new and edit](editing.md) to create a unit or test, replace text, or previe
 
 ## Source queries and refactoring
 
-Use [checked source queries](source-queries.md) to inspect types, declarations,
-references, callers, and callees. Use [`query type`](source-queries.md#querying-a-checked-type) on the initializer to read its type even when the binding has an error.
-Use [`query complete`](source-queries.md#completing-incomplete-source)
-to find members and expected argument types in incomplete code.
-Use [checked refactoring](refactoring.md) to preview and apply a symbol rename.
-Use [declaration changes](transformations.md) to edit imports, update callers, and validate a set of edits.
+Use [source queries](source-queries.md) for declarations, references, callers and callees.
+[Inspect types](source-queries.md#querying-a-checked-type) in code with errors or [complete](source-queries.md#completing-incomplete-source) members and arguments in unfinished code.
+Preview and apply a [rename](refactoring.md) or [change declarations and their callers](transformations.md).
 
 ## Debugging a program
 
@@ -263,13 +249,9 @@ See [Debugging FPAS programs](debugging.md) for batch commands and live JSON Lin
 
 ## Profiling a program
 
-Use `fpas profile run` to measure routine timing, line hotspots, managed and raw/C allocations, ARC commits,
-host operations, and call stacks. Use `fpas profile self [INPUT]` to measure an uncached compiler build.
-Both commands accept `--sample`, `--compare FILE`, `--format text|json|folded`, `--sort`, `--filter`,
-`--min-percent`, `--runs`, `--warmup`, `--limit N`, and `--summary`.
-Use `fpas profile compare BEFORE AFTER` to compare saved reports with optional `--limit N` and `--output FILE`.
-Use `--json` for one JSON document on stdout or `--output FILE` to save the report while relaying program streams.
-See [Profiling FPAS programs](profiling.md) for the report schema and findings.
+Use [`fpas profile run`](profiling.md) for program timing, allocation, ARC, host calls and call stacks.
+Use `fpas profile self [INPUT]` for an uncached compiler build or `fpas profile compare BEFORE AFTER` for saved reports.
+See [options and streams](profiling.md#options-and-streams) for sampling, filtering and report formats.
 
 ## Checking sources and projects
 

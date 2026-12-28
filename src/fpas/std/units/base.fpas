@@ -86,10 +86,10 @@ end enum;
 function LengthFactor(Unit: LengthUnit): Scale.RationalFactor;
 begin
   return case Unit of
-    when LengthUnit.Millimeter: Scale.RationalFactor(Numerator := 1, Denominator := 1000);
+    when LengthUnit.Millimeter: Scale.Milli;
     when LengthUnit.Centimeter: Scale.RationalFactor(Numerator := 1, Denominator := 100);
-    when LengthUnit.Meter: Scale.RationalFactor(Numerator := 1, Denominator := 1);
-    when LengthUnit.Kilometer: Scale.RationalFactor(Numerator := 1000, Denominator := 1);
+    when LengthUnit.Meter: Scale.Unity;
+    when LengthUnit.Kilometer: Scale.Kilo;
     when LengthUnit.Inch: Scale.RationalFactor(Numerator := 127, Denominator := 5000);
     when LengthUnit.Foot: Scale.RationalFactor(Numerator := 381, Denominator := 1250);
     when LengthUnit.Mile: Scale.RationalFactor(Numerator := 201168, Denominator := 125);
@@ -99,10 +99,10 @@ end function;
 function MassFactor(Unit: MassUnit): Scale.RationalFactor;
 begin
   return case Unit of
-    when MassUnit.Milligram: Scale.RationalFactor(Numerator := 1, Denominator := 1000000);
-    when MassUnit.Gram: Scale.RationalFactor(Numerator := 1, Denominator := 1000);
-    when MassUnit.Kilogram: Scale.RationalFactor(Numerator := 1, Denominator := 1);
-    when MassUnit.MetricTon: Scale.RationalFactor(Numerator := 1000, Denominator := 1);
+    when MassUnit.Milligram: Scale.Micro;
+    when MassUnit.Gram: Scale.Milli;
+    when MassUnit.Kilogram: Scale.Unity;
+    when MassUnit.MetricTon: Scale.Kilo;
     when MassUnit.Pound: Scale.RationalFactor(Numerator := 45359237, Denominator := 100000000);
   end case;
 end function;
@@ -110,35 +110,26 @@ end function;
 function ElectricCurrentFactor(Unit: ElectricCurrentUnit): Scale.RationalFactor;
 begin
   return case Unit of
-    when ElectricCurrentUnit.Microampere: Scale.RationalFactor(
-      Numerator := 1,
-      Denominator := 1000000
-    );
-    when ElectricCurrentUnit.Milliampere: Scale.RationalFactor(Numerator := 1, Denominator := 1000);
-    when ElectricCurrentUnit.Ampere: Scale.RationalFactor(Numerator := 1, Denominator := 1);
+    when ElectricCurrentUnit.Microampere: Scale.Micro;
+    when ElectricCurrentUnit.Milliampere: Scale.Milli;
+    when ElectricCurrentUnit.Ampere: Scale.Unity;
   end case;
 end function;
 
 function AmountOfSubstanceFactor(Unit: AmountOfSubstanceUnit): Scale.RationalFactor;
 begin
   return case Unit of
-    when AmountOfSubstanceUnit.Micromole: Scale.RationalFactor(
-      Numerator := 1,
-      Denominator := 1000000
-    );
-    when AmountOfSubstanceUnit.Millimole: Scale.RationalFactor(Numerator := 1, Denominator := 1000);
-    when AmountOfSubstanceUnit.Mole: Scale.RationalFactor(Numerator := 1, Denominator := 1);
+    when AmountOfSubstanceUnit.Micromole: Scale.Micro;
+    when AmountOfSubstanceUnit.Millimole: Scale.Milli;
+    when AmountOfSubstanceUnit.Mole: Scale.Unity;
   end case;
 end function;
 
 function LuminousIntensityFactor(Unit: LuminousIntensityUnit): Scale.RationalFactor;
 begin
   return case Unit of
-    when LuminousIntensityUnit.Millicandela: Scale.RationalFactor(
-      Numerator := 1,
-      Denominator := 1000
-    );
-    when LuminousIntensityUnit.Candela: Scale.RationalFactor(Numerator := 1, Denominator := 1);
+    when LuminousIntensityUnit.Millicandela: Scale.Milli;
+    when LuminousIntensityUnit.Candela: Scale.Unity;
   end case;
 end function;
 
@@ -165,9 +156,8 @@ public type Length = record
     Unit: LengthUnit
   ): result of (Length, Scale.UnitError);
   begin
-    const Factor: Scale.RationalFactor := LengthFactor(Unit);
-    const Meters: float64 := try Scale.ScaleRational(Value, Factor.Numerator, Factor.Denominator);
-    return Ok(Length(MetersValue := Meters));
+    const Canonical: float64 := try Scale.ToCanonical(Value, LengthFactor(Unit));
+    return Ok(Length(MetersValue := Canonical));
   end function;
 
   // Construct a length from Millimeters, or return OutOfRange.
@@ -222,8 +212,7 @@ public type Length = record
   // Convert Self into Unit, or return OutOfRange.
   public function ToUnit(Self: Length; Unit: LengthUnit): result of (float64, Scale.UnitError);
   begin
-    const Factor: Scale.RationalFactor := LengthFactor(Unit);
-    return Scale.ScaleRational(Self.MetersValue, Factor.Denominator, Factor.Numerator);
+    return Scale.FromCanonical(Self.MetersValue, LengthFactor(Unit));
   end function;
 
   // Convert Self into millimeters, or return OutOfRange.
@@ -335,21 +324,8 @@ public type Mass = record
     Unit: MassUnit
   ): result of (Mass, Scale.UnitError);
   begin
-    if Value < 0.0 then
-      return Error(Scale.UnitError.NegativeValue);
-    end if;
-
-    if Value = 0.0 then
-      return Ok(Mass(KilogramsValue := 0.0));
-    end if;
-
-    const Factor: Scale.RationalFactor := MassFactor(Unit);
-    const Kilograms: float64 := try Scale.ScaleRational(
-      Value,
-      Factor.Numerator,
-      Factor.Denominator
-    );
-    return Ok(Mass(KilogramsValue := Scale.NormalizeNonnegative(Kilograms)));
+    const Canonical: float64 := try Scale.NonnegativeCanonical(Value, MassFactor(Unit));
+    return Ok(Mass(KilogramsValue := Canonical));
   end function;
 
   // Construct a mass from Milligrams, or return NegativeValue / OutOfRange.
@@ -393,8 +369,7 @@ public type Mass = record
   // Convert Self into Unit, or return OutOfRange.
   public function ToUnit(Self: Mass; Unit: MassUnit): result of (float64, Scale.UnitError);
   begin
-    const Factor: Scale.RationalFactor := MassFactor(Unit);
-    return Scale.ScaleRational(Self.KilogramsValue, Factor.Denominator, Factor.Numerator);
+    return Scale.FromCanonical(Self.KilogramsValue, MassFactor(Unit));
   end function;
 
   // Convert Self into milligrams, or return OutOfRange.
@@ -492,9 +467,8 @@ public type ElectricCurrent = record
     Unit: ElectricCurrentUnit
   ): result of (ElectricCurrent, Scale.UnitError);
   begin
-    const Factor: Scale.RationalFactor := ElectricCurrentFactor(Unit);
-    const Amperes: float64 := try Scale.ScaleRational(Value, Factor.Numerator, Factor.Denominator);
-    return Ok(ElectricCurrent(AmperesValue := Amperes));
+    const Canonical: float64 := try Scale.ToCanonical(Value, ElectricCurrentFactor(Unit));
+    return Ok(ElectricCurrent(AmperesValue := Canonical));
   end function;
 
   // Construct an electric current from Microamperes, or return OutOfRange.
@@ -532,8 +506,7 @@ public type ElectricCurrent = record
     Unit: ElectricCurrentUnit
   ): result of (float64, Scale.UnitError);
   begin
-    const Factor: Scale.RationalFactor := ElectricCurrentFactor(Unit);
-    return Scale.ScaleRational(Self.AmperesValue, Factor.Denominator, Factor.Numerator);
+    return Scale.FromCanonical(Self.AmperesValue, ElectricCurrentFactor(Unit));
   end function;
 
   // Convert Self into microamperes, or return OutOfRange.
@@ -626,17 +599,11 @@ public type AmountOfSubstance = record
     Unit: AmountOfSubstanceUnit
   ): result of (AmountOfSubstance, Scale.UnitError);
   begin
-    if Value < 0.0 then
-      return Error(Scale.UnitError.NegativeValue);
-    end if;
-
-    if Value = 0.0 then
-      return Ok(AmountOfSubstance(MolesValue := 0.0));
-    end if;
-
-    const Factor: Scale.RationalFactor := AmountOfSubstanceFactor(Unit);
-    const Moles: float64 := try Scale.ScaleRational(Value, Factor.Numerator, Factor.Denominator);
-    return Ok(AmountOfSubstance(MolesValue := Scale.NormalizeNonnegative(Moles)));
+    const Canonical: float64 := try Scale.NonnegativeCanonical(
+      Value,
+      AmountOfSubstanceFactor(Unit)
+    );
+    return Ok(AmountOfSubstance(MolesValue := Canonical));
   end function;
 
   // Construct an amount of substance from Micromoles, or return NegativeValue / OutOfRange.
@@ -675,8 +642,7 @@ public type AmountOfSubstance = record
     Unit: AmountOfSubstanceUnit
   ): result of (float64, Scale.UnitError);
   begin
-    const Factor: Scale.RationalFactor := AmountOfSubstanceFactor(Unit);
-    return Scale.ScaleRational(Self.MolesValue, Factor.Denominator, Factor.Numerator);
+    return Scale.FromCanonical(Self.MolesValue, AmountOfSubstanceFactor(Unit));
   end function;
 
   // Convert Self into micromoles, or return OutOfRange.
@@ -785,17 +751,11 @@ public type LuminousIntensity = record
     Unit: LuminousIntensityUnit
   ): result of (LuminousIntensity, Scale.UnitError);
   begin
-    if Value < 0.0 then
-      return Error(Scale.UnitError.NegativeValue);
-    end if;
-
-    if Value = 0.0 then
-      return Ok(LuminousIntensity(CandelasValue := 0.0));
-    end if;
-
-    const Factor: Scale.RationalFactor := LuminousIntensityFactor(Unit);
-    const Candelas: float64 := try Scale.ScaleRational(Value, Factor.Numerator, Factor.Denominator);
-    return Ok(LuminousIntensity(CandelasValue := Scale.NormalizeNonnegative(Candelas)));
+    const Canonical: float64 := try Scale.NonnegativeCanonical(
+      Value,
+      LuminousIntensityFactor(Unit)
+    );
+    return Ok(LuminousIntensity(CandelasValue := Canonical));
   end function;
 
   // Construct a luminous intensity from Millicandelas, or return NegativeValue / OutOfRange.
@@ -826,8 +786,7 @@ public type LuminousIntensity = record
     Unit: LuminousIntensityUnit
   ): result of (float64, Scale.UnitError);
   begin
-    const Factor: Scale.RationalFactor := LuminousIntensityFactor(Unit);
-    return Scale.ScaleRational(Self.CandelasValue, Factor.Denominator, Factor.Numerator);
+    return Scale.FromCanonical(Self.CandelasValue, LuminousIntensityFactor(Unit));
   end function;
 
   // Convert Self into millicandelas, or return OutOfRange.
@@ -894,66 +853,6 @@ public type LuminousIntensity = record
     return Scale.Ratio(Self.CandelasValue, Divisor.CandelasValue);
   end function;
 end record;
-
-// Construct an exact duration from signed Nanoseconds, or return OutOfRange.
-public function DurationFromNanoseconds(Nanoseconds: int128): result of (Duration, Scale.UnitError);
-begin
-  case Time.FromNanoseconds(Nanoseconds) of
-    when Ok(const Elapsed: Duration):
-      return Ok(Elapsed);
-    when Error(_):
-      return Error(Scale.UnitError.OutOfRange);
-  end case;
-end function;
-
-// Construct an exact duration from signed whole Milliseconds.
-public function DurationFromMilliseconds(Milliseconds: int64): Duration;
-begin
-  return Time.FromMilliseconds(Milliseconds);
-end function;
-
-// Construct an exact duration from signed whole Seconds.
-public function DurationFromSeconds(Seconds: int64): Duration;
-begin
-  return Time.FromSeconds(Seconds);
-end function;
-
-// Construct an exact duration from signed whole Minutes, or return OutOfRange.
-public function DurationFromMinutes(Minutes: int64): result of (Duration, Scale.UnitError);
-begin
-  return Scale.DurationFromWholeSecondsScaled(Minutes, 60);
-end function;
-
-// Construct an exact duration from signed whole Hours, or return OutOfRange.
-public function DurationFromHours(Hours: int64): result of (Duration, Scale.UnitError);
-begin
-  return Scale.DurationFromWholeSecondsScaled(Hours, 3600);
-end function;
-
-// Return the exact signed nanosecond count of Elapsed.
-public function DurationToNanoseconds(Elapsed: Duration): int128;
-begin
-  return Time.TotalNanoseconds(Elapsed);
-end function;
-
-// Convert Elapsed to float64 seconds.
-public function DurationToSeconds(Elapsed: Duration): float64;
-begin
-  return Scale.DurationToSeconds(Elapsed);
-end function;
-
-// Convert Elapsed to float64 expressed in Unit.
-public function DurationToUnit(Elapsed: Duration; Unit: DurationUnit): float64;
-begin
-  const NanosPerUnit: int64 := case Unit of
-    when DurationUnit.Nanosecond: 1;
-    when DurationUnit.Millisecond: 1000000;
-    when DurationUnit.Second: 1000000000;
-    when DurationUnit.Minute: 60000000000;
-    when DurationUnit.Hour: 3600000000000;
-  end case;
-  return Scale.DurationToScaled(Elapsed, NanosPerUnit);
-end function;
 
 end unit;
 

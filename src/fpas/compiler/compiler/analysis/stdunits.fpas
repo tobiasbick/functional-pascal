@@ -16,9 +16,9 @@ uses Compiler.Semantic.Model as Model;
 uses Compiler.Source.Files.Fingerprints as Fingerprints;
 uses Compiler.Source.Target as Target;
 uses Compiler.Source.Wire as RawWire;
-uses Compiler.Syntax.Pool as Pool;
 uses Compiler.Workspace.Cache as Cache;
 uses Compiler.Workspace.Files as SourceFiles;
+uses Compiler.Workspace.ProjectModel as Projects;
 uses Compiler.Workspace.SdkIndex as SdkIndex;
 uses Compiler.Workspace.StdUnits as WorkspaceStdUnits;
 uses Compiler.Workspace.Store as Workspace;
@@ -40,59 +40,23 @@ begin
   end case;
 end function;
 
-// Check every unit in StandardRoot/std.workspace and encode a prebuilt std.units bundle using SdkDigest.
-public function BuildWithDigest(
-  StandardRoot: string;
-  SdkDigest: array of uint8
-): result of (array of uint8, string);
-requires (StandardRoot <> '') and (SdkDigest.Length() = 40);
+// Check Snapshot once. Return the semantic entries relative to Root and leave the
+// checked units with their validation stamps in State for native code generation.
+public function Collect(
+  Root: string;
+  var Snapshot: Workspace.Snapshot;
+  var State: Model.WorkspaceSemantics
+): result of (array of WorkspaceStdUnits.UnitEntry, string);
+requires Root <> '';
 begin
   const Style: Paths.Style := Paths.NativeStyle();
-  const Root: string := Paths.Normalize(StandardRoot, Style);
-  var CompilerDigest: array of uint8 := [];
-  case Cache.UnitDigest(Process.ExecutablePath()) of
-    when Ok(const Digest: array of uint8):
-      CompilerDigest := Digest;
-    when Error(_):
-      return Error('Cannot digest compiler executable for std.units build.');
-  end case;
-
-  const Readers: Workspace.ManifestReaders := Workspace.ManifestReaders(
-    Project := Manifest.ReadProjectMetadata,
-    Workspace := Manifest.ReadWorkspaceMetadata
-  );
-  const WorkspacePath: string := Paths.Join(Root, 'std.workspace', Style);
-  var Snapshot: Workspace.Snapshot := Workspace.Open(WorkspacePath, '', Readers);
-  var State: Model.WorkspaceSemantics := Model.Empty();
-  var Cyclic: boolean := false;
-  discard Driver.Prepare(
-    var State,
-    var Snapshot,
-    function(
-      var Input: Workspace.Snapshot;
-      Path: string;
-      Runtime: boolean;
-      var Saved: Model.RecordData
-    ): option of Pool.SyntaxFile begin
-      discard Runtime;
-      discard Saved;
-      return Workspace.Parse(var Input, Path);
-    end function,
-    var Cyclic
-  );
-  if Cyclic then
-    return Error('Standard library contains an import cycle.');
-  end if;
-
-  for Id: int64 in State.UnitOrder do
-    var Item: Model.UnitSemantics := State.Units[Id];
-    Driver.CheckSignatures(var State, var Item);
-    Driver.CheckBody(var State, var Item);
-    State.Units[Id] := Item;
+  // Check private units of referenced projects without exporting those projects.
+  Snapshot.Roots := [];
+  for Project: Projects.ProjectSpec in Snapshot.Projects do
+    Snapshot.Roots := Snapshot.Roots + [Project.Path];
   end for;
 
-  Driver.FinishValidation(var State);
-  Driver.FinishEffects(var State);
+  State := Driver.CheckWorkspace(var Snapshot);
   const Report: Driver.Report := Driver.Problems(State, 1);
   if Report.Problems.Length() > 0 then
     return Error(Report.Problems[0].Message);
@@ -108,6 +72,10 @@ begin
   var Sources: SourceFiles.Cache := Snapshot.Sources;
   for Id: int64 in State.UnitOrder do
     var Item: Model.UnitSemantics := State.Units[Id];
+    if not Item.Standard then
+      continue;
+    end if;
+
     const Own: array of uint8 := SemanticCache.SurfaceDigest(Item.Source);
     const Dependencies: array of uint8 := SemanticCache.DependencyStamp(
       State,
@@ -187,15 +155,7 @@ begin
     );
   end for;
 
-  return Ok(
-    WorkspaceStdUnits.Encode(
-      CheckCache.PayloadVersion,
-      Target.HostTarget(),
-      CompilerDigest,
-      SdkDigest,
-      ArrayList.Finish(Entries)
-    )
-  );
+  return Ok(ArrayList.Finish(Entries));
 end function;
 
 // Check every unit in StandardRoot/std.workspace using std.index and encode a std.units bundle.
@@ -205,7 +165,31 @@ begin
   const Style: Paths.Style := Paths.NativeStyle();
   const Root: string := Paths.Normalize(StandardRoot, Style);
   const SdkDigest: array of uint8 := try ReadSdkDigest(Root);
-  return BuildWithDigest(Root, SdkDigest);
+  const Readers: Workspace.ManifestReaders := Workspace.ManifestReaders(
+    Project := Manifest.ReadProjectMetadata,
+    Workspace := Manifest.ReadWorkspaceMetadata
+  );
+  const WorkspacePath: string := Paths.Join(Root, 'std.workspace', Style);
+  var Snapshot: Workspace.Snapshot := Workspace.Open(WorkspacePath, '', Readers);
+  var State: Model.WorkspaceSemantics := Model.Empty();
+  const Entries: array of WorkspaceStdUnits.UnitEntry := try Collect(Root, var Snapshot, var State);
+  var CompilerDigest: array of uint8 := [];
+  case Cache.UnitDigest(Process.ExecutablePath()) of
+    when Ok(const Digest: array of uint8):
+      CompilerDigest := Digest;
+    when Error(_):
+      return Error('Cannot digest compiler executable for std.units build.');
+  end case;
+
+  return Ok(
+    WorkspaceStdUnits.Encode(
+      CheckCache.PayloadVersion,
+      Target.HostTarget(),
+      CompilerDigest,
+      SdkDigest,
+      Entries
+    )
+  );
 end function;
 
 end unit;

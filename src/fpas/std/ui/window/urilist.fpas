@@ -1,0 +1,145 @@
+// [Documentation](../../../../../docs/pascal/std/ui/window/events.md)
+
+unit Std.Ui.Window.UriList;
+
+uses Std.Collections.ArrayList as ArrayList;
+uses Std.Interop.C as C;
+uses Std.Text.Utf8 as Utf8;
+
+function AsciiLower(Byte: uint8): uint8;
+begin
+  return if (Byte >= 65) and (Byte <= 90) then
+    Byte + 32
+  else
+    Byte
+  end if;
+end function;
+
+function HexDigit(Byte: uint8): int32;
+begin
+  if (Byte >= 48) and (Byte <= 57) then
+    return cast (Byte - 48) as int32;
+  elsif (Byte >= 65) and (Byte <= 70) then
+    return cast (Byte - 55) as int32;
+  elsif (Byte >= 97) and (Byte <= 102) then
+    return cast (Byte - 87) as int32;
+  end if;
+
+  return -1;
+end function;
+
+function MatchesAscii(
+  Bytes: cpointer of uint8;
+  Offset: int64;
+  Limit: int64;
+  Expected: string
+): boolean;
+begin
+  const Raw: array of uint8 := Expected.ToUtf8Bytes();
+  const Count: int64 := Raw.Length();
+  if Count > Limit - Offset then
+    return false;
+  end if;
+
+  for I: int64 := 0 to Count - 1 do
+    if AsciiLower(C.Load(C.Offset(Bytes, Offset + I))) <> Raw[I] then
+      return false;
+    end if;
+  end for;
+
+  return true;
+end function;
+
+function DecodeFileUri(Bytes: cpointer of uint8; Start: int64; Stop: int64): option of string;
+begin
+  var EndPos: int64 := Stop;
+  while (EndPos > Start) and (C.Load(C.Offset(Bytes, EndPos - 1)) = 13) do
+    EndPos := EndPos - 1;
+  end while;
+
+  const Scheme: string := 'file://';
+  const Local: string := 'localhost/';
+  if not MatchesAscii(Bytes, Start, EndPos, Scheme) then
+    return None;
+  end if;
+
+  var PathStart: int64 := Start + Scheme.Length();
+  if PathStart >= EndPos then
+    return None;
+  end if;
+
+  if C.Load(C.Offset(Bytes, PathStart)) <> 47 then
+    if not MatchesAscii(Bytes, PathStart, EndPos, Local) then
+      return None;
+    end if;
+
+    PathStart := PathStart + Local.Length() - 1;
+  end if;
+
+  var Decoded: ArrayList.Buffer of uint8 := ArrayList.Empty();
+  ArrayList.Reserve(var Decoded, EndPos - PathStart);
+  var I: int64 := PathStart;
+  while I < EndPos do
+    const Current: uint8 := C.Load(C.Offset(Bytes, I));
+    if (Current = 37) and (EndPos - I >= 3) then
+      const Hi: int32 := HexDigit(C.Load(C.Offset(Bytes, I + 1)));
+      const Lo: int32 := HexDigit(C.Load(C.Offset(Bytes, I + 2)));
+      if (Hi >= 0) and (Lo >= 0) then
+        const Combined: uint8 := cast ((Hi shl 4) or Lo) as uint8;
+        if Combined = 0 then
+          return None;
+        end if;
+
+        ArrayList.Append(var Decoded, Combined);
+        I := I + 3;
+        continue;
+      end if;
+    end if;
+
+    if Current = 0 then
+      return None;
+    end if;
+
+    ArrayList.Append(var Decoded, Current);
+    I := I + 1;
+  end while;
+
+  return case Utf8.Decode(ArrayList.Finish(Decoded)) of
+    when Ok(const Text: string): Some(Text);
+    when Error(_): None;
+  end case;
+end function;
+
+// Return local paths in order from ByteLen bytes of borrowed text/uri-list data at Bytes.
+// Skip comments, remote hosts, malformed UTF-8 and paths that contain a NUL byte.
+public function Parse(Bytes: cpointer of uint8; ByteLen: int64): array of string;
+requires ByteLen >= 0;
+ensures (Paths: array of string): Paths.Length() <= ByteLen;
+begin
+  var Paths: ArrayList.Buffer of string := ArrayList.Empty();
+  var Start: int64 := 0;
+  while Start < ByteLen do
+    var Stop: int64 := Start;
+    while (Stop < ByteLen) and (C.Load(C.Offset(Bytes, Stop)) <> 10) do
+      Stop := Stop + 1;
+    end while;
+
+    case DecodeFileUri(Bytes, Start, Stop) of
+      when Some(const Path: string):
+        ArrayList.Append(var Paths, Path);
+      when None:
+        null;
+    end case;
+
+    if Stop = ByteLen then
+      break;
+    end if;
+
+    Start := Stop + 1;
+  end while;
+
+  return ArrayList.Finish(Paths);
+end function;
+
+end unit;
+

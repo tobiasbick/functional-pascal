@@ -188,26 +188,6 @@ begin
   return Id;
 end function;
 
-// Check that Code has a valid SPIR-V 1.0 header and well-formed instruction word boundaries.
-public function Valid(Code: S.Words): boolean;
-begin
-  if (Code.Length() < 5) or (Code[0] <> $07230203) or (Code[3] = 0) or (Code[4] <> 0) then
-    return false;
-  end if;
-
-  var Index: int64 := 5;
-  while Index < Code.Length() do
-    const Count: int64 := cast (Code[Index] shr 16) as int64;
-    if (Count = 0) or (Count > Code.Length() - Index) then
-      return false;
-    end if;
-
-    Index := Index + Count;
-  end while;
-
-  return Index = Code.Length();
-end function;
-
 // Build the SPIR-V 1.0 vertex shader for the Vulkan UI pipeline.
 // Inputs: locations 0..7 matching Ui.Model.Vertex. Push constants: { vec2 viewport; int srgb; int pad }.
 public function Vertex(): S.Words;

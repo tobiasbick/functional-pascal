@@ -30,7 +30,9 @@ begin
       return Reason;
   end case;
   const Base: uint64 := Code.Get(State, Code.RuntimeBytes);
-  if cast Item.Storage as uint64 > cast 16777216 as uint64 - Base then
+  if (Base > cast Archive.MaxStorage as uint64)
+    or (cast Item.Storage as uint64 > cast Archive.MaxStorage as uint64 - Base)
+  then
     return 'runtime data exceeds its size limit';
   end if;
   const Start: uint64 := Code.Here(State);

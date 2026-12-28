@@ -53,7 +53,11 @@ If the package and its inputs still match, `dist` leaves the archive unchanged.
 2. Copy the candidate and runtime sources into a fresh `self-host/` directory.
 3. Run `fpas runtime build --force` there and compare the archive byte for byte with the candidate's archive.
 4. Use this archive and the candidate compiler to build `src/fpas/compiler/fpas.fpasproj` in Release mode with the build cache disabled. Compare both executables byte for byte.
-5. Assemble the SDK with the matching standard library and [offline guides](build-source.md#sdk-guides). Package the listed files and publish the SDK.
+5. Package the staged SDK with its matching standard library and [offline guides](build-source.md#sdk-guides). Publish the SDK.
+
+On hosts with multiple processors, the driver can build the standard library during step 4.
+Each compiler uses its own directory. A failure in either process stops publication.
+Set `CMAKE_BUILD_PARALLEL_LEVEL=1` to run the two steps in sequence.
 
 The build uses the repository standard library and ignores `FPAS_RUNTIME_ROOT`.
 If a rebuild or comparison fails, the installed SDK stays unchanged.

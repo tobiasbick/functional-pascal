@@ -102,6 +102,10 @@ The normalization suite checks the relations in `NormalizationTest.txt` for
 all four forms. The grapheme suite checks the cluster count, boundaries and text of each cluster
 against `auxiliary/GraphemeBreakTest.txt`.
 The folding suite checks the common and full mappings in `CaseFolding.txt`.
+Each suite must check at least one row. The verifier reports the line number
+for missing fields, unknown folding statuses and misplaced grapheme markers.
+The [verification tests](../../../../tests/native/text/unicodeverification.fpas)
+use small input files and run without the Unicode database.
 
 ## Source
 

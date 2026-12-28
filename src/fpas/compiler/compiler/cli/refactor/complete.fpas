@@ -4,16 +4,14 @@ unit Compiler.Cli.Refactor.Complete;
 
 uses Std.Console as Console;
 uses Std.Io.Fs as Fs;
-uses Std.Io.Fs.Path as Paths;
-uses Std.Process as Process;
 uses Std.Process.Native as Native;
 uses Std.Text.Builder as Builder;
 uses Std.Text.Json as Json;
 
 uses Compiler.Analysis.Query.Completion as Completion;
 uses Compiler.Analysis.Query.Locations as Locations;
+uses Compiler.Cli.Refactor.Targets as Targets;
 uses Compiler.Cli.Shared.Analysis as Analysis;
-uses Compiler.Cli.Shared.Diagnostics as Reports;
 uses Compiler.Cli.Shared.EditPlan as Edits;
 uses Compiler.Cli.Shared.Paging as Paging;
 uses Compiler.Cli.Shared.QueryReport as Output;
@@ -24,7 +22,6 @@ uses Compiler.Source.Files.Fingerprints as Fingerprints;
 uses Compiler.Source.Query as Query;
 uses Compiler.Source.Text as Text;
 
-const Header: string := Reports.JsonHeader + ',"status":';
 const ProbeName: string := 'fpasCompletionMarker';
 
 function TextOrNull(Value: string): string;
@@ -88,7 +85,7 @@ begin
     ''
   end if;
   Console.WriteLn(
-    Header + '"ok","context":' + Json.Quote(Answer.Context) +
+    Output.Header + '"ok","context":' + Json.Quote(Answer.Context) +
     ',"receiver":' + TextOrNull(
       Answer.Receiver
     ) + ',"expectedType":' + TextOrNull(Answer.ExpectedType) +
@@ -110,22 +107,8 @@ end procedure;
 procedure Failed(Problems: array of Diagnostics.Diagnostic; Limited: boolean);
 begin
   Native.FailWithReport(
-    Header + '"failed","diagnostics":' + Reports.JsonDiagnostics(Problems) +
-    (if Limited then
-      ',"limitReached":true'
-    else
-      ''
-    end if) + '}'
+    Output.Header + '"failed"' + Output.DiagnosticFields(Problems, Limited) + '}'
   );
-end procedure;
-
-procedure Status(ResultStatus: string; Reason: string; Code: uint8);
-begin
-  Console.WriteLn(
-    Header + Json.Quote(ResultStatus) + ',"message":' + Json.Quote(Reason) +
-    Reports.ProblemField(Reason, Code) + '}'
-  );
-  Process.SetExitCode(Code);
 end procedure;
 
 function HasIdentifier(Byte: uint8): boolean;
@@ -190,9 +173,7 @@ public procedure Execute(
   StdinBytes: option of array of uint8
 );
 begin
-  const Extension: string := Paths.Extension(Context, Paths.NativeStyle());
-  const ValidContext: boolean := (Extension in ['.fpas', '.fpasm', '.fpasproj', '.workspace'])
-    or ((StdinBytes is Some(_)) and (Context = '<stdin>'));
+  const ValidContext: boolean := Targets.IsContext(Context, StdinBytes <> None);
   const HasLineCol: boolean := (Line is Some(_)) or (Column is Some(_));
   const HasOffset: boolean := Offset is Some(_);
   if not ValidContext or (Path = '') or not Paging.ValidLimit(Maximum)
@@ -235,7 +216,11 @@ begin
         when Ok(const Found: array of uint8):
           Bytes := Found;
         when Error(_):
-          Status('file_not_analyzed', 'The selected file was not loaded by this context.', 1);
+          Output.Status(
+            'file_not_analyzed',
+            'The selected file was not loaded by this context.',
+            1
+          );
           return;
       end case;
   end case;
@@ -249,7 +234,7 @@ begin
     Query.ByteOffset(Bytes, Line.Unwrap(), Column.Unwrap())
   end if;
   if At < 0 then
-    Status('invalid_position', 'The source position is outside the source.', 2);
+    Output.Status('invalid_position', 'The source position is outside the source.', 2);
     return;
   end if;
   var First: int64 := At;
@@ -263,7 +248,11 @@ begin
   end while;
   const Preceding: int64 := SkipSpace(Bytes, First - 1, -1);
   if (Preceding < 0) or not (Bytes[Preceding] in [cast 40 as uint8, 44, 46, 61]) then
-    Status('not_found', 'No member or argument completion is available at this position.', 1);
+    Output.Status(
+      'not_found',
+      'No member or argument completion is available at this position.',
+      1
+    );
     return;
   end if;
   const Member: boolean := Bytes[Preceding] = 46;
@@ -275,7 +264,7 @@ begin
   const World: Model.WorkspaceSemantics := Checked.World;
   const UnitId: int64 := Locations.File(World, Path);
   if UnitId < 0 then
-    Status('file_not_analyzed', 'The selected file was not loaded by this context.', 1);
+    Output.Status('file_not_analyzed', 'The selected file was not loaded by this context.', 1);
     return;
   end if;
   const Answer: Completion.Answer := Completion.AtProbe(
@@ -286,7 +275,11 @@ begin
     Maximum
   );
   if Answer.Context = '' then
-    Status('not_found', 'No member or argument completion is available at this position.', 1);
+    Output.Status(
+      'not_found',
+      'No member or argument completion is available at this position.',
+      1
+    );
     return;
   end if;
 

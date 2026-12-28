@@ -87,6 +87,59 @@ begin
 end procedure;
 
 @Test.Fact
+procedure PreservesFragmentOrderAndSplitUtf8AtTheLimit();
+begin
+  const Value: string := '"0123456789-ä🙂-abcdefghijklmnopqrstuvwxyz-0123456789-ä🙂-end"';
+  const Data: array of uint8 := Value.ToUtf8Bytes();
+  for Width: int64 in [1, 7, 15, 16, 17, 31, 32, 33, 64] do
+    var Reader: Lines.Reader := Lines.Reader(Limit := Data.Length());
+    var At: int64 := 0;
+    while At + Width < Data.Length() do
+      var Cursor: int64 := 0;
+      const Part: array of uint8 := Data[At..At + Width - 1];
+      Assert.IsTrue(Lines.Feed(var Reader, Part, var Cursor).Unwrap() is None);
+      Assert.Equal(Width, Cursor);
+      At := At + Width;
+    end while;
+
+    var Cursor: int64 := 0;
+    const Tail: array of uint8 := Data[At..Data.Length() - 1] + [cast 13 as uint8];
+    Assert.IsTrue(Lines.Feed(var Reader, Tail, var Cursor).Unwrap() is None);
+    Assert.Equal(Tail.Length(), Cursor);
+    Cursor := 0;
+    const Next: array of uint8 := #10'42'#10.ToUtf8Bytes();
+    Assert.Equal(
+      (Value + #10).ToUtf8Bytes(),
+      Lines.Write(Lines.Feed(var Reader, Next, var Cursor).Unwrap().Unwrap())
+    );
+    Assert.Equal(1, Cursor);
+    Assert.Equal(
+      '42'#10.ToUtf8Bytes(),
+      Lines.Write(Lines.Feed(var Reader, Next, var Cursor).Unwrap().Unwrap())
+    );
+    Assert.Equal(Next.Length(), Cursor);
+  end for;
+end procedure;
+
+@Test.Fact
+procedure ChecksPendingBytesWhenTheLimitChanges();
+begin
+  var Reader: Lines.Reader := Lines.Reader(Limit := 4);
+  var Cursor: int64 := 0;
+  Assert.IsTrue(Lines.Feed(var Reader, '1234'.ToUtf8Bytes(), var Cursor).Unwrap() is None);
+  Reader.Limit := 3;
+  var AtEnd: Lines.Reader := Reader;
+  Cursor := 0;
+  Assert.IsTrue(Lines.Feed(var Reader, [10], var Cursor) is Error(Lines.LineError.TooLong(1, 3)));
+  Assert.IsTrue(Lines.Finish(var AtEnd) is Error(Lines.LineError.TooLong(1, 3)));
+
+  Reader := Lines.Reader(Limit := 2);
+  Cursor := 0;
+  Assert.IsTrue(Lines.Feed(var Reader, '12'#13.ToUtf8Bytes(), var Cursor).Unwrap() is None);
+  Assert.IsTrue(Lines.Finish(var Reader) is Error(Lines.LineError.TooLong(1, 2)));
+end procedure;
+
+@Test.Fact
 procedure StreamsFileBeyondRecordBudget();
 begin
   using const Folder: Temp.Entry := Temp.CreateDirectory('', 'lines-').Unwrap();

@@ -1,9 +1,17 @@
-# Draw ordered sprite batches
+# Draw ordered triangle and sprite batches
 
 The [2D renderer](../../graphics.md#draw-a-frame) validates every command before acquiring a swapchain image.
 It checks each texture ID against its renderer and generation, including IDs on clipped commands.
 It can reuse the dimensions and shader of an immediately repeated ID during validation.
 Check the shader on every command. Report whether the frame needs distance pipelines.
+
+## Triangle lists
+
+Draw triangles in submission order before the sprites.
+Each vertex stores two position components, two texture coordinates and four color channels as `float32` values.
+Write three 32-byte vertices per triangle to a dedicated buffer.
+Use one `vkCmdDraw` for each uninterrupted run of the same texture.
+Check the entire vertex count against the `uint32` range before calculating byte lengths or converting draw arguments.
 
 ## Preserve order
 
@@ -23,7 +31,7 @@ The application chooses the frame, order and lifetime of the atlas.
 
 ## Buffer layout
 
-The first nonempty frame allocates one host-visible buffer for `16 + 80 * MaxCommands` bytes.
+The first nonempty sprite list requests a host-visible buffer of `16 + 80 * Quads.Length()` bytes.
 The device can require more bytes. Check its allocation size and the FPAS instance size before writing.
 The first 12 bytes hold the six `uint16` indices 0, 1, 2, 2, 1, 3. Four bytes of padding follow.
 [Bind the index buffer](https://docs.vulkan.org/refpages/latest/refpages/source/vkCmdBindIndexBuffer.html) at offset zero.
@@ -50,6 +58,11 @@ The [pixel probe](../testing.md#compare-vulkan-pixels) compares this path with t
 ## Reuse the buffer
 
 [Wait for the previous submission](submission.md) before mapping the buffer.
+Track the requested capacity of each mesh, sprite and UI buffer separately from device padding.
+Reuse a buffer until the requested bytes exceed its capacity.
+On growth, request twice the capacity or the required size, whichever is larger.
+If memory cannot hold the extra capacity, retry with the required size.
+Release partial allocations before a retry or error return.
 Write the indices on the first mapping. Write instances in order without wrapping at the batch limit.
 [Flush noncoherent memory](textures.md) and unmap before submission.
 Reuse the buffer and pipelines across size changes. Each coordinate mode has a source-over and an additive pipeline.

@@ -1,0 +1,63 @@
+// [Documentation](../../../docs/pascal/program-structure/compiler/native-profiling.md#source)
+
+unit Tests.Native.Profile.Sampler;
+
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.Directory as Dir;
+uses Std.Io.Fs.File as File;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Text.Json as Json;
+uses Std.Text.Strings as Strings;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+// Reject the OS timer setup in a private runtime. The snapshot watcher must still run.
+@Test.Fact
+@Test.TimeLimit(300000)
+procedure FailedTimerSetupPreservesTheTimeoutWatcher();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Root: string := Harness.Join(Work.Directory, 'runtime');
+  discard Dir.CopyTree(Harness.Join(Harness.Repository(), 'src/fpas/runtime'), Root).Unwrap();
+  const Path: string := Harness.Join(Root, 'native/runtime/profile/sampler.fpas');
+  const Original: string := File.ReadText(Path).Unwrap();
+#if target.os = 'windows'
+  const Changed: string := Strings.Replace(
+    Original, 'Platform.RawMalloc(cast 1248 as uint64)', 'Mem.NullAddress'
+  );
+#else
+  const Changed: string := Strings.Replace(
+    Original,
+    'SigAction(cast 27 as int32, NewAct, OldAct)',
+    'SigAction(cast 0 as int32, NewAct, OldAct)'
+  );
+#endif
+  Assert.IsTrue(Original <> Changed);
+  discard File.WriteText(Path, Changed).Unwrap();
+
+  const Source: string := Harness.Join(
+    Harness.Repository(),
+    'tests/native/profile/idle_fixture.fpas'
+  );
+  discard Harness.CompilerWithTimeout(
+    Work.Directory,
+    ['build', '--runtime-root=runtime', '--runtime-cache-dir=cache', Source, 'idle.exe'],
+    0, 240000
+  );
+  Harness.Write(Work.Directory, 'stop', '');
+  const Run: Harness.Execution := Harness.RunWithEnv(
+    Work.Directory, 'idle.exe', [],
+    ['FPAS_PROFILE_OUTPUT': 'report.json', 'FPAS_PROFILE_STOP': 'stop', 'FPAS_PROFILE_SAMPLE': '1'],
+    [], 0, ''
+  );
+  Assert.Equal('', Run.Diagnostic);
+  Assert.IsTrue(Fs.Exists(Harness.Join(Work.Directory, 'report.json.snap')).Unwrap());
+  const Report: array of uint8 := File.ReadBytes(
+    Harness.Join(Work.Directory, 'report.json')
+  ).Unwrap();
+  Assert.IsTrue(Json.Parse(Report) is Ok(_));
+end procedure;
+
+end unit;
+

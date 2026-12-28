@@ -3,6 +3,7 @@
 unit Std.Ui.Gui.Host.Vulkan;
 
 uses Std.Graphics.Vulkan as Vulkan;
+uses Std.Graphics.Vulkan.Ui.Geometry as Geometry;
 uses Std.Interop.C as C;
 uses Std.Ui.Gui.Events as Events;
 uses Std.Ui.Gui.Host.Core as Core;
@@ -36,22 +37,9 @@ end record;
 @C.Layout
 type RetainedState = record
   Valid: boolean;
-  Verts: option of cpointer of Vulkan.UiVertex;
-  VertCap: int64;
-  VertCount: int32;
-  Indices: option of cpointer of uint32;
-  IndexCap: int64;
-  IndexCount: int32;
-  Cmds: option of cpointer of Vulkan.UiCommand;
-  CmdCap: int64;
-  CmdCount: int32;
-  WidthPx: int32;
-  HeightPx: int32;
-  ClearRed: uint8;
-  ClearGreen: uint8;
-  ClearBlue: uint8;
-  ClearAlpha: uint8;
-  FontAtlas: uint64;
+  Storage: option of cpointer of uint8;
+  Capacity: int64;
+  List: Vulkan.UiDrawList;
 end record;
 
 type RetainedGuard = record
@@ -59,28 +47,10 @@ type RetainedGuard = record
 
   release procedure Close(Self: RetainedGuard);
   begin
-    const V: option of cpointer of Vulkan.UiVertex := C.Load(Self.State.Verts);
-    if V is Some(_) then
-      RawFree(C.Assume(C.Erase(V.Unwrap())));
-      C.Store(Self.State.Verts, None);
+    const Storage: option of cpointer of uint8 := C.Load(Self.State.Storage);
+    if Storage is Some(_) then
+      RawFree(Storage.Unwrap());
     end if;
-
-    const I: option of cpointer of uint32 := C.Load(Self.State.Indices);
-    if I is Some(_) then
-      RawFree(C.Assume(C.Erase(I.Unwrap())));
-      C.Store(Self.State.Indices, None);
-    end if;
-
-    const K: option of cpointer of Vulkan.UiCommand := C.Load(Self.State.Cmds);
-    if K is Some(_) then
-      RawFree(C.Assume(C.Erase(K.Unwrap())));
-      C.Store(Self.State.Cmds, None);
-    end if;
-
-    C.Store(Self.State.Valid, false);
-    C.Store(Self.State.VertCap, cast 0 as int64);
-    C.Store(Self.State.IndexCap, cast 0 as int64);
-    C.Store(Self.State.CmdCap, cast 0 as int64);
   end procedure;
 end record;
 
@@ -148,51 +118,6 @@ begin
   Vulkan.UiDestroyTexture(Layer, Texture);
 end procedure;
 
-function BackendName(Desktop: Window.Backend): string;
-begin
-  return case Desktop of
-    when Window.Backend.Win32: 'win32';
-    when Window.Backend.X11: 'x11';
-    when Window.Backend.Wayland: 'wayland';
-    when Window.Backend.Automatic: 'unknown';
-  end case;
-end function;
-
-function ActiveRefreshHz(Win: Window.Handle): int32;
-begin
-  case Window.Displays(Win) of
-    when Ok(const Outputs: array of Window.Output):
-      var Best: int32 := 0;
-      for Item: Window.Output in Outputs do
-        case Item.Active of
-          when Some(const Mode: Window.Resolution):
-            if (Mode.Numerator > 0) and (Mode.Denominator > 0) then
-              const Hz: int32 := cast (Mode.Numerator div Mode.Denominator) as int32;
-              if Hz > 0 then
-                if Item.Current then
-                  return Hz;
-                end if;
-
-                if Hz > Best then
-                  Best := Hz;
-                end if;
-              end if;
-            end if;
-          when None:
-            null;
-        end case;
-      end for;
-
-      return if Best > 0 then
-        Best
-      else
-        60
-      end if;
-    when Error(_):
-      return 60;
-  end case;
-end function;
-
 // Convert a borrowed CUI DrawData record into a zero-copy Vulkan UiDrawList view.
 public function ToDrawList(Data: Core.DrawData): Vulkan.UiDrawList;
 begin
@@ -221,118 +146,49 @@ begin
   );
 end function;
 
+// PresentUi validated the borrowed arrays. Keep one aligned copy until Retry finishes.
 function RetainList(Buf: cpointer of RetainedState; List: Vulkan.UiDrawList): boolean;
 begin
   C.Store(Buf.Valid, false);
-  C.Store(Buf.WidthPx, List.WidthPx);
-  C.Store(Buf.HeightPx, List.HeightPx);
-  C.Store(Buf.ClearRed, List.ClearRed);
-  C.Store(Buf.ClearGreen, List.ClearGreen);
-  C.Store(Buf.ClearBlue, List.ClearBlue);
-  C.Store(Buf.ClearAlpha, List.ClearAlpha);
-  C.Store(Buf.FontAtlas, List.FontAtlas);
-  C.Store(Buf.VertCount, List.VertexCount);
-  C.Store(Buf.IndexCount, List.IndexCount);
-  C.Store(Buf.CmdCount, List.CommandCount);
-
-  if (List.VertexCount > 0) and (List.Vertices is Some(_)) then
-    const NeedV: int64 := (cast List.VertexCount as int64) * 64;
-    if (C.Load(Buf.Verts) is None) or (C.Load(Buf.VertCap) < NeedV) then
-      const OldV: option of cpointer of Vulkan.UiVertex := C.Load(Buf.Verts);
-      if OldV is Some(_) then
-        RawFree(C.Assume(C.Erase(OldV.Unwrap())));
-        C.Store(Buf.Verts, None);
-        C.Store(Buf.VertCap, cast 0 as int64);
-      end if;
-
-      const FreshV: option of cpointer of uint8 := RawAlloc(cast NeedV as uint64);
-      if FreshV is None then
-        return false;
-      end if;
-
-      C.Store(Buf.Verts, Some(C.Assume(C.Erase(FreshV.Unwrap()))));
-      C.Store(Buf.VertCap, NeedV);
+  const Bytes: int64 := Geometry.Bytes(List, true);
+  var Storage: option of cpointer of uint8 := C.Load(Buf.Storage);
+  if Bytes > C.Load(Buf.Capacity) then
+    const Fresh: option of cpointer of uint8 := RawAlloc(cast Bytes as uint64);
+    if Fresh is None then
+      return false;
     end if;
 
-    const SrcV: cpointer of uint64 := C.Assume(C.Erase(List.Vertices.Unwrap()));
-    const DstV: cpointer of uint64 := C.Assume(C.Erase(C.Load(Buf.Verts).Unwrap()));
-    for I: int64 := 0 to (NeedV div 8) - 1 do
-      C.Store(C.Offset(DstV, I), C.Load(C.Offset(SrcV, I)));
-    end for;
+    if Storage is Some(_) then
+      RawFree(Storage.Unwrap());
+    end if;
+
+    Storage := Fresh;
+    C.Store(Buf.Storage, Storage);
+    C.Store(Buf.Capacity, Bytes);
   end if;
 
-  if (List.IndexCount > 0) and (List.Indices is Some(_)) then
-    const NeedI: int64 := (cast List.IndexCount as int64) * 4;
-    if (C.Load(Buf.Indices) is None) or (C.Load(Buf.IndexCap) < NeedI) then
-      const OldI: option of cpointer of uint32 := C.Load(Buf.Indices);
-      if OldI is Some(_) then
-        RawFree(C.Assume(C.Erase(OldI.Unwrap())));
-        C.Store(Buf.Indices, None);
-        C.Store(Buf.IndexCap, cast 0 as int64);
-      end if;
-
-      const FreshI: option of cpointer of uint8 := RawAlloc(cast NeedI as uint64);
-      if FreshI is None then
-        return false;
-      end if;
-
-      C.Store(Buf.Indices, Some(C.Assume(C.Erase(FreshI.Unwrap()))));
-      C.Store(Buf.IndexCap, NeedI);
-    end if;
-
-    const SrcI: cpointer of uint32 := List.Indices.Unwrap();
-    const DstI: cpointer of uint32 := C.Load(Buf.Indices).Unwrap();
-    for J: int64 := 0 to (cast List.IndexCount as int64) - 1 do
-      C.Store(C.Offset(DstI, J), C.Load(C.Offset(SrcI, J)));
-    end for;
-  end if;
-
-  if (List.CommandCount > 0) and (List.Commands is Some(_)) then
-    const NeedC: int64 := (cast List.CommandCount as int64) * 32;
-    if (C.Load(Buf.Cmds) is None) or (C.Load(Buf.CmdCap) < NeedC) then
-      const OldC: option of cpointer of Vulkan.UiCommand := C.Load(Buf.Cmds);
-      if OldC is Some(_) then
-        RawFree(C.Assume(C.Erase(OldC.Unwrap())));
-        C.Store(Buf.Cmds, None);
-        C.Store(Buf.CmdCap, cast 0 as int64);
-      end if;
-
-      const FreshC: option of cpointer of uint8 := RawAlloc(cast NeedC as uint64);
-      if FreshC is None then
-        return false;
-      end if;
-
-      C.Store(Buf.Cmds, Some(C.Assume(C.Erase(FreshC.Unwrap()))));
-      C.Store(Buf.CmdCap, NeedC);
-    end if;
-
-    const SrcC: cpointer of uint64 := C.Assume(C.Erase(List.Commands.Unwrap()));
-    const DstC: cpointer of uint64 := C.Assume(C.Erase(C.Load(Buf.Cmds).Unwrap()));
-    for K: int64 := 0 to (NeedC div 8) - 1 do
-      C.Store(C.Offset(DstC, K), C.Load(C.Offset(SrcC, K)));
-    end for;
+  if Bytes = 0 then
+    var Empty: Vulkan.UiDrawList := List;
+    Empty.Vertices := None;
+    Empty.Indices := None;
+    Empty.Commands := None;
+    C.Store(Buf.List, Empty);
+  else
+    C.Store(Buf.List, Geometry.Copy(List, Storage.Unwrap(), true));
   end if;
 
   C.Store(Buf.Valid, true);
   return true;
 end function;
 
-function RetainedDrawList(Buf: cpointer of RetainedState): Vulkan.UiDrawList;
+function Callbacks(Box: cpointer of CallbackBox; Layer: Vulkan.UiLayer): Core.RendererIface;
 begin
-  return Vulkan.UiDrawList(
-    Vertices := C.Load(Buf.Verts),
-    VertexCount := C.Load(Buf.VertCount),
-    Indices := C.Load(Buf.Indices),
-    IndexCount := C.Load(Buf.IndexCount),
-    Commands := C.Load(Buf.Cmds),
-    CommandCount := C.Load(Buf.CmdCount),
-    WidthPx := C.Load(Buf.WidthPx),
-    HeightPx := C.Load(Buf.HeightPx),
-    ClearRed := C.Load(Buf.ClearRed),
-    ClearGreen := C.Load(Buf.ClearGreen),
-    ClearBlue := C.Load(Buf.ClearBlue),
-    ClearAlpha := C.Load(Buf.ClearAlpha),
-    FontAtlas := C.Load(Buf.FontAtlas)
+  C.Store(Box.Layer, Layer);
+  return Core.RendererIface(
+    User := Some(C.Erase(Box)),
+    TextureCreate := Some(C.Callback(OnTextureCreate)),
+    TextureUpdate := Some(C.Callback(OnTextureUpdate)),
+    TextureDestroy := Some(C.Callback(OnTextureDestroy))
   );
 end function;
 
@@ -355,18 +211,7 @@ begin
   end if;
 
   const Box: cpointer of CallbackBox := C.Assume(C.Erase(Raw.Unwrap()));
-  C.Store(Box.Layer, Layer);
-  return Some(
-    TextureBridge(
-      Iface := Core.RendererIface(
-        User := Some(C.Erase(Box)),
-        TextureCreate := Some(C.Callback(OnTextureCreate)),
-        TextureUpdate := Some(C.Callback(OnTextureUpdate)),
-        TextureDestroy := Some(C.Callback(OnTextureDestroy))
-      ),
-      Box := Box
-    )
-  );
+  return Some(TextureBridge(Iface := Callbacks(Box, Layer), Box := Box));
 end function;
 
 // Release a TextureBridge allocated by OpenTextureCallbacks after CUI teardown.
@@ -383,15 +228,46 @@ public function WithTextureCallbacks of T(
 ): T;
 begin
   using const BoxBlock: C.Block of CallbackBox := C.Allocate(1);
-  const Box: cpointer of CallbackBox := BoxBlock.Address();
-  C.Store(Box.Layer, Layer);
-  const Iface: Core.RendererIface := Core.RendererIface(
-    User := Some(C.Erase(Box)),
-    TextureCreate := Some(C.Callback(OnTextureCreate)),
-    TextureUpdate := Some(C.Callback(OnTextureUpdate)),
-    TextureDestroy := Some(C.Callback(OnTextureDestroy))
+  return Body(Callbacks(BoxBlock.Address(), Layer));
+end function;
+
+function Submit(
+  Layer: Vulkan.UiLayer;
+  Buf: cpointer of RetainedState;
+  Revision: uint64;
+  List: Vulkan.UiDrawList;
+  Retry: boolean
+): Session.PresentOutcome;
+begin
+  const Frame: result of (Vulkan.Frame, Vulkan.VulkanError) := Vulkan.PresentUi(
+    Layer,
+    Revision,
+    List
   );
-  return Body(Iface);
+  if Frame is Ok(Vulkan.Frame.Deferred) then
+    if Retry then
+      return Session.PresentOutcome.Deferred(None);
+    end if;
+
+    if RetainList(Buf, List) then
+      Vulkan.UiSetHoldDeferred(Layer, true);
+      return Session.PresentOutcome.Deferred(None);
+    end if;
+  end if;
+
+  C.Store(Buf.Valid, false);
+  Vulkan.UiSetHoldDeferred(Layer, false);
+  return case Frame of
+    when Ok(Vulkan.Frame.Presented): Session.PresentOutcome.Presented(None);
+    when Ok(_): Session.PresentOutcome.SurfaceChanged;
+    when Error(_): Session.PresentOutcome.Failed(
+      if Retry then
+        'Vulkan UI retry presentation failed.'
+      else
+        'Vulkan UI presentation failed.'
+      end if
+    );
+  end case;
 end function;
 
 function RunOnLayer of T(
@@ -421,29 +297,7 @@ function RunOnLayer of T(
       return Session.PresentOutcome.Presented(None);
     end if;
 
-    const List: Vulkan.UiDrawList := ToDrawList(C.Load(DrawData.Unwrap()));
-    case Vulkan.PresentUi(Layer, Revision, List) of
-      when Ok(Vulkan.Frame.Presented):
-        C.Store(Buf.Valid, false);
-        Vulkan.UiSetHoldDeferred(Layer, false);
-        return Session.PresentOutcome.Presented(None);
-      when Ok(Vulkan.Frame.Deferred):
-        if RetainList(Buf, List) then
-          Vulkan.UiSetHoldDeferred(Layer, true);
-          return Session.PresentOutcome.Deferred(None);
-        end if;
-
-        return Session.PresentOutcome.SurfaceChanged;
-      when Ok(Vulkan.Frame.Rebuild):
-        C.Store(Buf.Valid, false);
-        Vulkan.UiSetHoldDeferred(Layer, false);
-        return Session.PresentOutcome.SurfaceChanged;
-      when Error(const Cause: Vulkan.VulkanError):
-        discard Cause;
-        C.Store(Buf.Valid, false);
-        Vulkan.UiSetHoldDeferred(Layer, false);
-        return Session.PresentOutcome.Failed('Vulkan UI presentation failed.');
-    end case;
+    return Submit(Layer, Buf, Revision, ToDrawList(C.Load(DrawData.Unwrap())), false);
   end function;
 
   function RetryFrame(FrameNumber: int64; Revision: uint64): Session.PresentOutcome;
@@ -454,24 +308,7 @@ function RunOnLayer of T(
       return Session.PresentOutcome.SurfaceChanged;
     end if;
 
-    const List: Vulkan.UiDrawList := RetainedDrawList(Buf);
-    case Vulkan.PresentUi(Layer, Revision, List) of
-      when Ok(Vulkan.Frame.Presented):
-        C.Store(Buf.Valid, false);
-        Vulkan.UiSetHoldDeferred(Layer, false);
-        return Session.PresentOutcome.Presented(None);
-      when Ok(Vulkan.Frame.Deferred):
-        return Session.PresentOutcome.Deferred(None);
-      when Ok(Vulkan.Frame.Rebuild):
-        C.Store(Buf.Valid, false);
-        Vulkan.UiSetHoldDeferred(Layer, false);
-        return Session.PresentOutcome.SurfaceChanged;
-      when Error(const Cause: Vulkan.VulkanError):
-        discard Cause;
-        C.Store(Buf.Valid, false);
-        Vulkan.UiSetHoldDeferred(Layer, false);
-        return Session.PresentOutcome.Failed('Vulkan UI retry presentation failed.');
-    end case;
+    return Submit(Layer, Buf, Revision, C.Load(Buf.List), true);
   end function;
 
   function ReadRevision(): uint64;
@@ -494,7 +331,7 @@ begin
   ): Session.PresentOutcome := RetryFrame;
   const RevFn: function(): uint64 := ReadRevision;
   const Adapter: Session.Presenter := Session.Presenter(
-    Backend := BackendName(Info.Desktop),
+    Backend := Session.BackendName(Info.Desktop),
     Renderer := Events.Renderer.Vulkan,
     RefreshHz := RefreshHz,
     BlockingPresent := Info.VSync,
@@ -516,7 +353,7 @@ public function WithPresenter of T(
   Body: function(Present: Session.Presenter; Details: Vulkan.Info): T
 ): result of (T, VulkanGuiError);
 begin
-  const RefreshHz: int32 := ActiveRefreshHz(Win);
+  const RefreshHz: int32 := Session.ActiveRefreshHz(Win);
   const Outer: result of (result of (T, VulkanGuiError), Vulkan.VulkanError) := Vulkan.WithUiPresentation(
     Win,
     Settings,

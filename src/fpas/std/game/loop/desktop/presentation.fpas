@@ -117,11 +117,15 @@ begin
   var Pending: option of Ui.Layout := None;
   if Controls is Some(_) then
     const Snapshot: Ui.State := Local.Snapshot();
-    const Page: Ui.Page := Controls.Unwrap().View(
+    var Page: Ui.Page := Controls.Unwrap().View(
       State.Snapshot().Model(),
       Snapshot,
       View.Unwrap()
     );
+    if Page.MaxSprites > Settings.MaxCommands then
+      Page.MaxSprites := Settings.MaxCommands;
+    end if;
+
     const Screen: Ui.Layout := try OverlayResult(Ui.Arrange(Page, View.Unwrap(), Snapshot));
     Picture := try OverlayResult(Ui.Draw(Picture, Screen, Snapshot));
     Pending := Some(Screen);

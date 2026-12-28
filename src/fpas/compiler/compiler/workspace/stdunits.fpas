@@ -12,7 +12,6 @@ public const FileName: string := 'std.units';
 
 const Magic: array of uint8 := 'FPASSTDU4'.ToUtf8Bytes();
 const DigestLength: int64 := 40;
-const MaxBytes: int64 := 67108864;
 
 // One encoded unit stored in a prebuilt std.units bundle, split into interface and lazy body.
 public type UnitEntry = record
@@ -34,16 +33,6 @@ public type InterfaceHit = record
   public BodyOffset: int64;
   // Byte length of the unit's body payload inside BundleIndex.Raw.
   public BodySize: int64;
-end record;
-
-// Source digest and raw interface/body slices returned by LookupRaw.
-public type RawEntry = record
-  // Length-prefixed SHA-256 digest of the raw source file bytes.
-  public SourceDigest: array of uint8;
-  // Encoded interface payload bytes for this unit.
-  public InterfaceBytes: array of uint8;
-  // Encoded body payload bytes for this unit.
-  public BodyBytes: array of uint8;
 end record;
 
 type Location = record
@@ -100,15 +89,13 @@ begin
     Stream.Append(var Out, Item.BodyPayload);
   end for;
 
-  const Body: array of uint8 := Stream.Finish(Out);
-  Stream.Append(var Out, RawWire.U32(RawWire.Checksum(Body, 0, Body.Length())));
-  return Stream.Finish(Out);
+  return RawWire.Seal(Stream.Finish(Out));
 end function;
 
 // Return the validated bundle index in Data, or None for a malformed header, table, or checksum.
 public function Open(Data: array of uint8): option of BundleIndex;
 begin
-  if (Data.Length() < Magic.Length() + 4) or (Data.Length() > MaxBytes) then
+  if Data.Length() < Magic.Length() + 4 then
     return None;
   end if;
 
@@ -123,7 +110,11 @@ begin
     return None;
   end if;
 
-  var Inp: Stream.Reader := Stream.Reader(Data := Data, Offset := Magic.Length());
+  var Inp: Stream.Reader := Stream.Reader(
+    Data := Data,
+    Offset := Magic.Length(),
+    Past := PayloadLimit
+  );
   const PayloadVersion: string := Stream.ReadText(var Inp);
   const TargetName: string := Stream.ReadText(var Inp);
   const CompilerDigest: array of uint8 := Stream.ReadFrame(var Inp);
@@ -220,31 +211,6 @@ begin
   end if;
 
   return Some(Arrays.Slice(Index.Raw, Offset, Size));
-end function;
-
-// Return the digest and raw interface/body slices for RelPosixPath when present in Index.
-public function LookupRaw(Index: BundleIndex; RelPosixPath: string): option of RawEntry;
-begin
-  if not (RelPosixPath in Index.Entries) then
-    return None;
-  end if;
-
-  const Item: Location := Index.Entries[RelPosixPath];
-  return Some(
-    RawEntry(
-      SourceDigest := Item.SourceDigest,
-      InterfaceBytes := Arrays.Slice(
-        Index.Raw,
-        Index.Base + Item.InterfaceOffset,
-        Item.InterfaceSize
-      ),
-      BodyBytes := Arrays.Slice(
-        Index.Raw,
-        Index.Base + Item.BodyOffset,
-        Item.BodySize
-      )
-    )
-  );
 end function;
 
 end unit;

@@ -1330,12 +1330,11 @@ begin
   return CheckUnits(var Snapshot, Cache, Session(), false, true);
 end function;
 
-// Check Snapshot for the native standard-library archive and compute validation stamps
-// even when the cache policy disables persistent reads and writes.
+// Check Snapshot and compute validation stamps for the native standard-library archive.
+// The temporary driver has no persistent consumers for its per-unit packages.
 public function CheckForArchive(var Snapshot: Workspace.Snapshot): Model.WorkspaceSemantics;
 begin
-  const Cache: Session := OpenProject(Snapshot);
-  return CheckUnits(var Snapshot, Cache, Session(), true, true);
+  return CheckUnits(var Snapshot, Session(), Session(), true, true);
 end function;
 
 // Analyze Snapshot using its project or workspace cache with full bodies loaded.

@@ -12,7 +12,7 @@ bin/fpas test --filter Tests.Native.Window tests/native/native-tests.fpasproj
 The native fixture checks that the installed SDK rejects an import of a private unit.
 It copies the standard library to a scratch directory and exposes test units only in the copy.
 The [2D drawing checks](../../graphics/testing.md) use the same fixture for single source files and a test project.
-The queue probe checks native layouts, event order, owned text and dropped-path payloads, control-character filtering and receipt scale.
+The queue probe checks native layouts, event order, text filtering, [file URI decoding](events.md#owned-payloads-and-scale), payload ownership and receipt scale.
 It also checks overflow cleanup, clipboard state transitions, hook re-entrancy guards and terminal mode events.
 On Linux, it checks the [X11 mapping deadlines](x11.md) and a delayed XWayland notification after 4282 ms.
 

@@ -21,6 +21,15 @@ const LanguagePages: array of string := [
 
 function Link(LabelText: string; Target: string; Language: boolean): string;
 begin
+  // The agent reference links API names directly to their handbook pages.
+  if Language and Strings.StartsWith(
+    Target,
+    '../std/'
+  ) and Strings.StartsWith(LabelText, '`Std.')
+  then
+    return Strings.Replace(LabelText, '`Std.', '`fpas doc Std.');
+  end if;
+
   const Anchor: string := case Target of
     when 'README.md': '#fpas-for-agents';
     when 'basics.md': '#basics';
@@ -42,108 +51,37 @@ begin
     return '[' + LabelText + '](' + Anchor + ')';
   end if;
 
-  const Invocation: string := case Target of
-    when '../program-structure/cli/cache.md': 'cache show --help';
-    when '../program-structure/cli/api-lookup.md#search-the-sdk': 'doc --help';
-    when '../program-structure/cli/cli.md#compiler-invocation': 'build --help';
-    when '../program-structure/cli/checking.md#applying-diagnostic-corrections', '../program-structure/cli/diagnostics.md': 'check --help';
-    when '../program-structure/cli/cli.md#creating-a-starter-project': 'init --help';
-    when '../program-structure/cli/cli.md#inspecting-the-installed-toolchain': 'env --help';
-    when '../program-structure/cli/debugging.md#commands': 'debug --help';
-    when '../program-structure/cli/formatting.md', '../program-structure/cli/formatting.md#command-line': 'fmt --help';
-    when '../program-structure/cli/lint.md': 'lint --help';
-    when '../program-structure/cli/profiling.md': 'profile --help';
-    when '../program-structure/cli/refactoring.md#previewing-a-rename': 'refactor rename --help';
-    when '../program-structure/build/runtime-archive.md': 'runtime build --help';
-    when '../program-structure/cli/source-queries.md', '../program-structure/cli/source-queries.md#paging-result-lists': 'query find --help';
-    when '../program-structure/cli/source-queries.md#completing-incomplete-source': 'query complete --help';
-    when '../program-structure/cli/terminal-testing.md', 'terminal-testing.md': 'doc terminal-testing';
-    when '../program-structure/cli/testing.md', '../program-structure/cli/testing.md#running-tests', 'testing.md': 'doc testing';
-    when '../program-structure/projects/projects.md', '../program-structure/projects/projects.md#namespaces', '../program-structure/projects/projects.md#selecting-one-workspace-project', '../projects/projects.md#selecting-one-workspace-project': 'doc projects';
-    when 'patterns.md': 'doc patterns';
-    when 'fpasm.md', '../program-structure/compiler/fpasm.md': 'doc fpasm';
-    when 'common-errors.md': 'doc common-errors';
-    when '../std/math.md': 'doc Std.Math';
-    when '../std/math/differentialequations.md': 'doc Std.Math.DifferentialEquations';
-    when '../std/math/interpolation.md': 'doc Std.Math.Interpolation';
-    when '../std/math/linear/dense.md': 'doc Std.Math.Linear.Dense';
-    when '../std/math/numerics.md': 'doc Std.Math.Numerics';
-    when '../std/math/rational.md': 'doc Std.Math.Rational';
-    when '../std/math/statistics.md': 'doc Std.Math.Statistics';
-    when '../std/math/statistics/distributions.md': 'doc Std.Math.Statistics.Distributions';
-    when '../std/math/transforms.md': 'doc Std.Math.Transforms';
-    when '../std/README.md': 'doc Std.Text';
-    when '../std/ai/openai.md': 'doc Std.Ai.OpenAi';
-    when '../std/astronomy.md': 'doc Std.Astronomy';
-    when '../std/chemistry.md': 'doc Std.Chemistry';
-    when '../std/chemistry/stoichiometry.md': 'doc Std.Chemistry.Stoichiometry';
-    when '../std/geography.md': 'doc Std.Geography';
-    when '../std/collections/arrayview.md': 'doc Std.Collections.ArrayView';
-    when '../std/collections/README.md': 'doc Std.Collections';
-    when '../std/collections/sequences.md': 'doc Std.Collections.Sequences';
-    when '../std/console.md#render-while-waiting-for-input': 'doc Std.Console.ShareOutput';
-    when '../std/crypto/random.md': 'doc Std.Crypto.Random';
-    when '../std/crypto/hash.md': 'doc Std.Crypto.Hash';
-    when '../std/crypto/hmac.md': 'doc Std.Crypto.Hmac';
-    when '../std/execution/actors.md': 'doc Std.Execution.Actors';
-    when '../std/execution/mailboxes.md': 'doc Std.Execution.Mailboxes';
-    when '../std/execution/tasks.md': 'doc Std.Execution.Tasks';
-    when '../std/execution/tasks.md#bounded-batches': 'doc Std.Execution.Tasks.MapBounded';
-    when '../std/execution/tasks.md#cancellation-during-io': 'doc Std.Execution.Tasks.Cancel';
-    when '../std/execution/threads.md': 'doc Std.Execution.Threads.Run';
-    when '../std/interop-c.md': 'doc Std.Interop.C';
-    when '../std/io/fs/file.md#positional-access': 'doc Std.Io.Fs.File.Share';
-    when '../std/io/pipes.md#anonymous-streams': 'doc Std.Io.Pipes';
-    when '../std/io/pipes.md#task-scheduling': 'doc Std.Io.Pipes.Share';
-    when '../std/memory.md': 'doc Std.Memory';
-    when '../std/net/dns.md': 'doc Std.Net.Dns';
-    when '../std/net/http.md': 'doc Std.Net.Http';
-    when '../std/net/http/server.md': 'doc Std.Net.Http.Server';
-    when '../std/net/sockets.md', '../std/net/sockets.md#sharing-a-socket-between-tasks': 'doc Std.Net.Sockets';
-    when '../std/net/tls.md': 'doc Std.Net.Tls';
-    when '../std/net/tls.md#duplex-transfers': 'doc Std.Net.Tls.Share';
-    when '../std/net/uri.md': 'doc Std.Net.Uri';
-    when '../std/net/websocket.md': 'doc Std.Net.WebSocket';
-    when '../std/physics.md': 'doc Std.Physics';
-    when '../std/physics/domains.md': 'doc Std.Physics.Thermodynamics';
-    when '../std/process/child.md': 'doc Std.Process.Child';
-    when '../std/process/child.md#detached-launch': 'doc Std.Process.Child.StartDetached';
-    when '../std/process/child.md#independent-streams': 'doc Std.Process.Child.Share';
-    when '../std/process/signals.md': 'doc Std.Process.Signals';
-    when '../std/reflection.md': 'doc Std.Reflection';
-    when '../std/signal.md': 'doc Std.Signal';
-    when '../std/text/strings.md': 'doc Std.Text.Strings';
-    when '../std/ui/mvu.md': 'doc mvu';
-    when '../std/ui/mvu/runner.md', 'mvu/runner.md': 'doc Std.Ui.Mvu.Runner';
-    when 'mvu/composition.md': 'doc Std.Ui.Mvu.Composition';
-    when '../std/ui/gui/host.md#verification', '../std/ui/gui/testing.md': 'doc gui-testing';
-    when '../std/ui/gui/testing.md#step-through-a-window': 'doc Std.Test.Gui.RunWindow';
-    when '../std/ui/gui/testing.md#os-window-tests': 'doc Std.Test.Gui.Window';
-    when '../std/ui/gui/first-app.md', '../gui/first-app.md', '../std/ui/gui/host.md': 'doc gui';
-    when '../std/ui/gui/renderers.md', 'renderers.md': 'doc Std.Ui.Gui.Renderer';
-    when '../std/ui/gui/views.md': 'doc Std.Ui.Gui.Views';
-    when '../std/ui/gui/layout.md': 'doc Std.Ui.Gui.Layout';
-    when 'gui/layout.md#scroll-areas-and-cards': 'doc Std.Ui.Gui.Views.View.ScrollArea';
-    when '../std/ui/gui/navigation.md': 'doc Std.Ui.Gui.Navigation';
-    when '../std/ui/gui/navigation.md#page-navigation': 'doc Std.Ui.Gui.Views.View.Tabs';
-    when '../std/ui/gui/selection.md': 'doc Std.Ui.Gui.Selection';
-    when '../std/ui/gui/inputs.md': 'doc Std.Ui.Gui.Inputs';
-    when '../std/ui/gui/subscriptions.md', 'gui/subscriptions.md': 'doc Std.Ui.Gui.Events.Subscriptions';
-    when '../std/ui/tui/first-app.md', '../tui/first-app.md', 'tui/host.md': 'doc tui';
-    when '../std/ui/tui/editor.md': 'doc Std.Ui.Tui.Editor';
-    when '../std/ui/tui/compositions.md': 'doc Std.Ui.Tui.Views';
-    when '../std/ui/tui.md': 'doc Std.Ui.Tui';
-    when '../std/ui/tui/frames.md': 'doc Std.Ui.Tui.Frames';
-    when '../std/ui/tui/host.md': 'doc Std.Ui.Tui.Host';
-    when '../std/ui/tui/host.md#headless-sessions': 'doc Std.Ui.Tui.Headless';
-    when '../std/ui/tui/layout.md': 'doc Std.Ui.Tui.Views';
-    when '../std/units.md': 'doc Std.Units';
-    when '../std/units/text.md': 'doc Std.Units.Text';
-    when '../std/units/vectors.md': 'doc Std.Units.Vectors';
+  const Lookup: string := case Target of
+    when '../program-structure/cli/terminal-testing.md', 'terminal-testing.md': 'terminal-testing';
+    when '../program-structure/cli/testing.md', '../program-structure/cli/testing.md#running-tests', 'testing.md': 'testing';
+    when '../program-structure/projects/projects.md', '../program-structure/projects/projects.md#namespaces', '../program-structure/projects/projects.md#selecting-one-workspace-project', '../projects/projects.md#selecting-one-workspace-project': 'projects';
+    when 'patterns.md': 'patterns';
+    when 'fpasm.md', '../program-structure/compiler/fpasm.md': 'fpasm';
+    when 'common-errors.md': 'common-errors';
+    when '../std/collections/arrayview.md': 'Std.Collections.ArrayView';
+    when '../std/collections/README.md': 'Std.Collections';
+    when '../std/collections/sequences.md': 'Std.Collections.Sequences';
+    when '../std/execution/tasks.md': 'Std.Execution.Tasks';
+    when '../std/execution/tasks.md#bounded-batches': 'Std.Execution.Tasks.MapBounded';
+    when '../std/execution/threads.md': 'Std.Execution.Threads.Run';
+    when '../std/interop-c.md': 'Std.Interop.C';
+    when '../std/text/strings.md': 'Std.Text.Strings';
+    when '../std/ui/mvu.md': 'mvu';
+    when 'mvu/runner.md': 'Std.Ui.Mvu.Runner';
+    when 'mvu/composition.md': 'Std.Ui.Mvu.Composition';
+    when '../std/ui/gui/host.md#verification', '../std/ui/gui/testing.md': 'gui-testing';
+    when '../std/ui/gui/testing.md#step-through-a-window': 'Std.Test.Gui.RunWindow';
+    when '../std/ui/gui/testing.md#os-window-tests': 'Std.Test.Gui.Window';
+    when '../std/ui/gui/first-app.md', '../gui/first-app.md', '../std/ui/gui/host.md': 'gui';
+    when 'renderers.md': 'Std.Ui.Gui.Renderer';
+    when 'gui/layout.md#scroll-areas-and-cards': 'Std.Ui.Gui.Views.View.ScrollArea';
+    when 'gui/subscriptions.md': 'Std.Ui.Gui.Events.Subscriptions';
+    when '../std/ui/tui/first-app.md', '../tui/first-app.md', 'tui/host.md': 'tui';
+    when '../std/ui/tui/host.md#headless-sessions': 'Std.Ui.Tui.Headless';
     else '';
   end case;
-  if Invocation <> '' then
-    return LabelText + ' (`fpas ' + Invocation + '`)';
+  if Lookup <> '' then
+    return LabelText + ' (`fpas doc ' + Lookup + '`)';
   end if;
 
   if Strings.StartsWith(Target, 'https://') or Strings.StartsWith(Target, '#') then

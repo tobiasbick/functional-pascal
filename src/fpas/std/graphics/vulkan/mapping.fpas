@@ -27,6 +27,19 @@ type Map = cpointer of function(
 
 type Unmap = cpointer of procedure(Device: uint64; Handle: uint64);
 
+type Mapped = record
+  Device: uint64;
+  Handle: uint64;
+  Address: cpointer of uint8;
+  Finish: Unmap;
+
+  release procedure Close(Self: Mapped);
+  begin
+    const Release: Unmap := Self.Finish;
+    Release(Self.Device, Self.Handle);
+  end procedure;
+end record;
+
 type Cache = cpointer of function(Device: uint64; Count: uint32; var Area: Range): int32;
 
 function Synchronize(
@@ -49,14 +62,7 @@ begin
   return Driver.Checked(Data, Name, Sync(C.Load(Data.Device), 1, var Area));
 end function;
 
-// Lend the complete mapping of Target on Data to Body. For Readback, invalidate
-// before access. Otherwise flush after writing. Unmap before returning any result.
-public function Access(
-  Data: Driver.View;
-  Target: Memory.Slot;
-  Readback: boolean;
-  Body: procedure(Address: cpointer of uint8)
-): result of (boolean, Model.VulkanError);
+function Acquire(Data: Driver.View; Target: Memory.Slot): result of (Mapped, Model.VulkanError);
 begin
   const Open: Map := C.Assume(try Driver.Device(Data, 'vkMapMemory'));
   const Close: Unmap := C.Assume(try Driver.Device(Data, 'vkUnmapMemory'));
@@ -68,24 +74,60 @@ begin
     'vkMapMemory',
     Open(Device, Handle, 0, $ffffffffffffffff, 0, var Address)
   );
-  var Answer: result of (boolean, Model.VulkanError) := Ok(true);
   if Address is None then
-    Answer := Error(Model.VulkanError.InvalidReply('vkMapMemory'));
-  else
-    if Readback then
-      Answer := Synchronize(Data, Target, true);
-    end if;
-
-    if Answer.IsOk() then
-      Body(Address.Unwrap());
-      if not Readback then
-        Answer := Synchronize(Data, Target, false);
-      end if;
-    end if;
+    Close(Device, Handle);
+    return Error(Model.VulkanError.InvalidReply('vkMapMemory'));
   end if;
 
-  Close(Device, Handle);
-  return Answer;
+  return Ok(
+    Mapped(Device := Device, Handle := Handle, Address := Address.Unwrap(), Finish := Close)
+  );
+end function;
+
+// Lend the complete mapping of Target on Data to Body. For Readback, invalidate
+// before access. Otherwise flush after writing. Unmap before returning any result.
+public function Access(
+  Data: Driver.View;
+  Target: Memory.Slot;
+  Readback: boolean;
+  Body: procedure(Address: cpointer of uint8)
+): result of (boolean, Model.VulkanError);
+begin
+  using const View: Mapped := try Acquire(Data, Target);
+  if Readback then
+    discard try Synchronize(Data, Target, true);
+    Body(View.Address);
+    return Ok(true);
+  end if;
+
+  Body(View.Address);
+  return Synchronize(Data, Target, false);
+end function;
+
+// Copy Count bytes from the start of Target on Data directly into the returned array.
+public function ReadBytes(
+  Data: Driver.View;
+  Target: Memory.Slot;
+  Count: int64
+): result of (array of uint8, Model.VulkanError);
+requires Count > 0;
+ensures (Value: result of (array of uint8, Model.VulkanError)): Value is Error(_)
+  or (Value.Unwrap().Length() = Count);
+begin
+  if cast Count as uint64 > C.Load(Target.Size) then
+    return Error(Model.VulkanError.InvalidReply('readback allocation size'));
+  end if;
+
+  using const View: Mapped := try Acquire(Data, Target);
+  discard try Synchronize(Data, Target, true);
+  const Source: cpointer of uint8 := View.Address;
+  return Ok(
+    array.Generate(
+      Count, function(I: int64): uint8 begin
+        return C.Load(C.Offset(Source, I));
+      end function
+    )
+  );
 end function;
 
 end unit;

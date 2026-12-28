@@ -4,7 +4,6 @@ unit Std.Units.Vectors.Planar;
 
 uses Std.Math as Math;
 uses Std.Math.Linear as Linear;
-uses Std.Time as Time;
 uses Std.Units as Units;
 uses Std.Units.Scale as Scale;
 
@@ -902,15 +901,6 @@ public function DisplacementFromVelocity2(
   Elapsed: Units.Duration
 ): result of (Displacement2, Units.UnitError);
 begin
-  const Nanos: int128 := Time.TotalNanoseconds(Elapsed);
-  if Nanos < 0 then
-    return Error(Scale.UnitError.NegativeValue);
-  end if;
-
-  if Nanos = 0 then
-    return Ok(Displacement2.Zero());
-  end if;
-
   const Dx: float64 := try Scale.MultiplyByDuration(Rate.XValue, Elapsed);
   const Dy: float64 := try Scale.MultiplyByDuration(Rate.YValue, Elapsed);
   return Ok(Displacement2.FromMeters(Dx, Dy));
@@ -936,15 +926,6 @@ public function VelocityChangeFromAcceleration2(
   Elapsed: Units.Duration
 ): result of (Velocity2, Units.UnitError);
 begin
-  const Nanos: int128 := Time.TotalNanoseconds(Elapsed);
-  if Nanos < 0 then
-    return Error(Scale.UnitError.NegativeValue);
-  end if;
-
-  if Nanos = 0 then
-    return Ok(Velocity2.Zero());
-  end if;
-
   const Vx: float64 := try Scale.MultiplyByDuration(Rate.XValue, Elapsed);
   const Vy: float64 := try Scale.MultiplyByDuration(Rate.YValue, Elapsed);
   return Ok(Velocity2.FromMetersPerSecond(Vx, Vy));

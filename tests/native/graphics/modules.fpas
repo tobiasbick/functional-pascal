@@ -6,8 +6,10 @@ uses Std.Console as Console;
 uses Std.Graphics.Vulkan as V;
 uses Std.Graphics.Vulkan.Abi as Abi;
 uses Std.Graphics.Vulkan.Driver as Driver;
+uses Std.Graphics.Vulkan.Mesh.Shaders as Mesh;
 uses Std.Graphics.Vulkan.Modules as Modules;
 uses Std.Graphics.Vulkan.Spirv as S;
+uses Std.Graphics.Vulkan.Ui.Shaders as Ui;
 uses Std.Interop.C as C;
 
 type Create = cpointer of function(
@@ -23,6 +25,7 @@ var Calls: int64 := 0;
 var FailAt: int64 := 0;
 var Released: array of uint64 := [];
 var Fragment: S.Stage := S.Stage.Fragment;
+var ExpectedCode: array of S.Words := [];
 
 function Make(
   Device: uint64;
@@ -33,7 +36,7 @@ function Make(
 begin
   Calls := Calls + 1;
   if (Info.Tag <> 16) or (Info.Flags <> 0) or (Info.Next <> 0) or (Info.Bytes mod 4 <> 0)
-    or (Info.Bytes > 4096) or (Info.Code is None) or (Calls > 2)
+    or (Info.Code is None) or (Calls > 2)
   then
     panic('Invalid shader module description');
   end if;
@@ -43,7 +46,11 @@ begin
     Words[I] := C.Load(C.Offset(Info.Code.Unwrap(), I));
   end for;
 
-  if not S.Valid(
+  if ExpectedCode.Length() > 0 then
+    if Words <> ExpectedCode[Calls - 1] then
+      panic('Wrong triangle shader module');
+    end if;
+  elsif not S.Valid(
     Words, if Calls = 1 then
       S.Stage.Vertex
     else
@@ -91,9 +98,9 @@ begin
   using const Handles: C.Block of uint64 := C.Allocate(2);
   begin
     using const Pair: Modules.Pair := Modules.Pair(
-      Data := Data, Handles := Handles.Address(), Fragment := Fragment
+      Data := Data, Handles := Handles.Address()
     );
-    const Created: result of (boolean, V.VulkanError) := Modules.Open(Pair);
+    const Created: result of (boolean, V.VulkanError) := Modules.Open(Pair, Fragment);
     if Failure = 0 then
       if not (Created is Ok(true)) or (Handles.Load(0) <> 1) or (Handles.Load(1) <> 2) then
         panic('Missing live module pair');
@@ -112,6 +119,40 @@ begin
   end if;
 end procedure;
 
+procedure TriangleShaders(Data: Driver.View; Vertex: S.Words; Pixel: S.Words);
+begin
+  ExpectedCode := [Vertex, Pixel];
+  for Failure: int64 in [0, -2] do
+    Calls := 0;
+    FailAt := Failure;
+    Released := [];
+    using const Handles: C.Block of uint64 := C.Allocate(2);
+    begin
+      using const Pair: Modules.Pair := Modules.Pair(Data := Data, Handles := Handles.Address());
+      var Bad: S.Words := Vertex;
+      Bad[1] := 0;
+      if Modules.OpenTriangles(Pair, Bad, Pixel).IsOk()
+        or Modules.OpenTriangles(Pair, Pixel, Vertex).IsOk()
+        or Modules.OpenTriangles(Pair, Vertex, Pixel + [cast $00020000 as uint32]).IsOk()
+        or (Calls <> 0)
+      then
+        panic('Sent a malformed shader or the wrong stage to Vulkan');
+      end if;
+
+      const Built: result of (boolean, V.VulkanError) := Modules.OpenTriangles(Pair, Vertex, Pixel);
+      if (Failure = 0) <> Built.IsOk() then
+        panic('Incorrect triangle shader result');
+      end if;
+    end;
+
+    if ((Failure = 0) and (Released <> [cast 2 as uint64, 1]))
+      or ((Failure <> 0) and (Released <> [cast 1 as uint64]))
+    then
+      panic('Retained a triangle shader module');
+    end if;
+  end for;
+end procedure;
+
 begin
   using const Block: C.Block of Driver.State := C.Allocate(1);
   const Lookup: Driver.Resolver := C.Callback(Resolve);
@@ -125,6 +166,8 @@ begin
     Check(Block.Address(), -2, [cast 1 as uint64]);
   end for;
 
+  TriangleShaders(Block.Address(), Mesh.Vertex(), Mesh.Fragment());
+  TriangleShaders(Block.Address(), Ui.Vertex(), Ui.Fragment());
   Console.WriteLn('shader module checks passed');
 end;
 

@@ -261,7 +261,7 @@ public type Usage = enum
   Upload;
   // Copy a device image or buffer to this buffer.
   Readback;
-  // Bind the index prefix and the sprite instance array together.
+  // Host-visible vertex, instance and index data.
   Geometry;
   // Device-local storage buffer supporting transfers.
   Storage;
@@ -292,6 +292,10 @@ begin
     end case
   );
   discard try Resources.Create(Session.Data, 'Buffer', Info, Target.Object);
+  if C.Load(Target.Object) = 0 then
+    return Error(Model.VulkanError.InvalidReply('vkCreateBuffer'));
+  end if;
+
   discard try BindResource(Session, Target, HostVisible, Purpose = Usage.Readback, true);
   if C.Load(Target.Size) < cast Bytes as uint64 then
     return Error(Model.VulkanError.InvalidReply('buffer allocation size'));
@@ -312,6 +316,49 @@ begin
     C.Store(Target.Size, cast 0 as uint64);
   end if;
 end procedure;
+
+// Reserve Bytes in the retired geometry buffer Target on Session.
+// Track writable bytes in Capacity independently of device padding. Return true for a new buffer.
+public function ReserveGeometry(
+  Session: Driver.Context;
+  Target: Slot;
+  Capacity: cpointer of int64;
+  Bytes: int64
+): result of (boolean, Model.VulkanError);
+requires Bytes > 0;
+begin
+  const Previous: int64 := C.Load(Capacity);
+  if (C.Load(Target.Object) <> 0) and (Previous >= Bytes) then
+    return Ok(false);
+  end if;
+
+  // Allocate on demand. Double on small increases to avoid a new buffer on each frame.
+  var Requested: int64 := Bytes;
+  if (Previous > Bytes div 2) and (Previous <= 9223372036854775807 div 2) then
+    Requested := Previous * 2;
+  end if;
+
+  Drop(Session.Data, 'Buffer', Target);
+  C.Store(Capacity, cast 0 as int64);
+  while true do
+    case Buffer(Session, Target, Requested, Usage.Geometry) of
+      when Ok(_):
+        C.Store(Capacity, Requested);
+        return Ok(true);
+      when Error(const Problem: Model.VulkanError):
+        Drop(Session.Data, 'Buffer', Target);
+        // A tight heap may still hold the frame without spare capacity.
+        if (Requested = Bytes) or not ((Problem is Model.VulkanError.Unsupported(_))
+          or (Problem is Model.VulkanError.Native(_, -1)) or (Problem is
+          Model.VulkanError.Native(_, -2)))
+        then
+          return Error(Problem);
+        end if;
+
+        Requested := Bytes;
+    end case;
+  end while;
+end function;
 
 end unit;
 

@@ -39,44 +39,13 @@ const StatCacheMagic: array of uint8 := 'FPASSTAT1'.ToUtf8Bytes();
 const StatCacheMaxBytes: int64 := 4194304;
 const StatCacheMaxEntries: int64 := 4096;
 
-function EncodeU64(Value: uint64): array of uint8;
-begin
-  return [
-    cast (Value and cast 255 as uint64) as uint8,
-    cast ((Value shr cast 8 as uint64) and cast 255 as uint64) as uint8,
-    cast ((Value shr cast 16 as uint64) and cast 255 as uint64) as uint8,
-    cast ((Value shr cast 24 as uint64) and cast 255 as uint64) as uint8,
-    cast ((Value shr cast 32 as uint64) and cast 255 as uint64) as uint8,
-    cast ((Value shr cast 40 as uint64) and cast 255 as uint64) as uint8,
-    cast ((Value shr cast 48 as uint64) and cast 255 as uint64) as uint8,
-    cast ((Value shr cast 56 as uint64) and cast 255 as uint64) as uint8
-  ];
-end function;
-
-function DecodeU64(var Input: Stream.Reader): uint64;
-begin
-  const At: int64 := Input.Offset;
-  if not Input.Valid or (Input.Data.Length() - At < 8) then
-    Input.Valid := false;
-    return cast 0 as uint64;
-  end if;
-
-  Input.Offset := At + 8;
-  var Value: uint64 := cast 0 as uint64;
-  for Index: int64 := 0 to 7 do
-    Value := Value or (cast Input.Data[At + Index] as uint64 shl cast (Index * 8) as uint64);
-  end for;
-
-  return Value;
-end function;
-
 procedure WriteTime(var Output: Stream.Writer; Value: option of Fs.FileTime);
 begin
   case Value of
     when Some(const Stamp: Fs.FileTime):
       Stream.Flag(var Output, true);
       Stream.Wide(var Output, Stamp.Seconds);
-      Stream.Append(var Output, EncodeU64(cast Stamp.Nanoseconds as uint64));
+      Stream.U64(var Output, cast Stamp.Nanoseconds as uint64);
     when None:
       Stream.Flag(var Output, false);
   end case;
@@ -88,7 +57,7 @@ begin
     return None;
   end if;
   const Seconds: int64 := Stream.ReadWide(var Input);
-  const Nanos: uint64 := DecodeU64(var Input);
+  const Nanos: uint64 := Stream.ReadU64(var Input);
   if not Input.Valid or (Nanos > cast 999999999 as uint64) then
     Input.Valid := false;
     return None;
@@ -146,13 +115,13 @@ begin
   var Entries: Maps.Table of (string, CachedFile) := Maps.Empty(Maps.HashText);
   for Index: int64 := 1 to Count do
     const FilePath: string := Stream.ReadText(var Input);
-    const Size: uint64 := DecodeU64(var Input);
+    const Size: uint64 := Stream.ReadU64(var Input);
     const HasId: boolean := Stream.ReadFlag(var Input);
     var Id: option of Fs.FileIdentity := None;
     if HasId then
-      const Volume: uint64 := DecodeU64(var Input);
-      const Low: uint64 := DecodeU64(var Input);
-      const High: uint64 := DecodeU64(var Input);
+      const Volume: uint64 := Stream.ReadU64(var Input);
+      const Low: uint64 := Stream.ReadU64(var Input);
+      const High: uint64 := Stream.ReadU64(var Input);
       Id := Some(Fs.FileIdentity(Volume := Volume, Low := Low, High := High));
     end if;
     const ModifiedAt: option of Fs.FileTime := ReadTime(var Input);
@@ -216,13 +185,13 @@ begin
     end if;
 
     Stream.Text(var Output, Row.Key);
-    Stream.Append(var Output, EncodeU64(Item.Size));
+    Stream.U64(var Output, Item.Size);
     case Item.Identity of
       when Some(const Id: Fs.FileIdentity):
         Stream.Flag(var Output, true);
-        Stream.Append(var Output, EncodeU64(Id.Volume));
-        Stream.Append(var Output, EncodeU64(Id.Low));
-        Stream.Append(var Output, EncodeU64(Id.High));
+        Stream.U64(var Output, Id.Volume);
+        Stream.U64(var Output, Id.Low);
+        Stream.U64(var Output, Id.High);
       when None:
         Stream.Flag(var Output, false);
     end case;

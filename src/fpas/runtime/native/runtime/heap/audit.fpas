@@ -61,8 +61,6 @@ begin
     end if;
   elsif Mask = cast 0 as uint64 then
     return;
-  elsif Size > cast 64 as uint64 then
-    Size := cast 64 as uint64;
   end if;
 
   var I: uint64 := 0;
@@ -75,8 +73,13 @@ begin
       (Shape and (cast $100000000 as uint64 shl (I and cast 1 as uint64))) <> cast 0 as uint64
     elsif Kind = Layout.KindReferenceArray then
       true
-    else
+    elsif Size <= 64 then
       (Mask and (cast 1 as uint64 shl I)) <> cast 0 as uint64
+    else
+      (Mem.LoadU8(
+        Mem.AddressFromBits(Mask),
+        I div 8
+      ) and (cast 1 as uint8 shl cast (I mod 8) as uint8)) <> 0
     end if;
     if Strong then
       Observe(Heap, Mem.LoadAddress(Item, Layout.ObjectFields + I * Layout.WordSize));

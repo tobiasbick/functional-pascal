@@ -80,6 +80,11 @@ Return a `Page` from the [view callback](ui-input.md#bind-controls-to-a-game). P
 Give each `Control` a stable, unique, nonempty string `Id`. Omit a control to hide it.
 Use the same ID when the control returns to keep its selection and scroll offset.
 
+Set `Page.MaxSprites` to a positive budget for the visible sprites that the controls add.
+The default is 16384. Existing HUD sprites do not count against this budget.
+For a larger page, set `MaxSprites` and allow enough commands for the whole scene in `Graphics.MaxCommands`.
+If drawing a complete page would exceed the budget, `Draw` returns `UiError.TooLarge`.
+
 | `Kind` | Content and behavior |
 | --- | --- |
 | `Label` | Draw `Text`. A pointer can reach the control or map behind it. |
@@ -190,7 +195,7 @@ The pixel supplies solid fills, borders and the shade behind a dialog. The bitma
 | `InvalidParent(Id)` | Declare a container before the child. |
 | `InvalidControl(Id)` | Check the box, spacing, rows and selection. |
 | `InvalidDialog(Id)` | Supply exactly the requested root dialog. Put only its descendants after it. |
-| `TooLarge` | Limit each page to 1024 controls and the overlay to 16384 visible sprites. |
+| `TooLarge` | Limit each page to 1024 controls. Check the sprite budget in `Page.MaxSprites`. |
 
 Use box dimensions from 1 through 16384 and offsets from −16384 through 16384.
 Set `Gap` from 0 through 16384, `Padding` from 0 through 8192 and `Extent` from 0 through 1048576.

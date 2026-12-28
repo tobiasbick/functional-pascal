@@ -11,6 +11,7 @@ uses Compiler.Backend.Routines as Routines;
 uses Compiler.Backend.Types as Types;
 uses Compiler.Backend.X64.Assertions as Layouts;
 uses Compiler.Backend.X64.Encoding as Encoding;
+uses Compiler.Backend.X64.FieldMasks as Masks;
 uses Compiler.Backend.X64.Frames.EarlyReturn as EarlyReturn;
 uses Compiler.Backend.X64.Frames.Layout as Frame;
 uses Compiler.Backend.X64.Frames.Registers as Registers;
@@ -24,18 +25,9 @@ uses Compiler.Ssa.Passes.Exclusive as Exclusive;
 uses Compiler.Ssa.Program as Program;
 uses Runtime.Layout as Layout;
 
-const ArrayObject: uint64 := 1;
-const RecordObject: uint64 := 2;
-const ClosureObject: uint64 := 3;
-const VariantObject: uint64 := 4;
-const ReferenceArrayObject: uint64 := 5;
-const DictionaryObject: uint64 := 7;
 const OwnedShape: uint64 := $100000000;
 // Bit 33 tells fpn_arc_make to take the input holds without counting them again.
 const AdoptShape: uint64 := $200000000;
-
-// Number of fields represented by a native record, variant, or closure mask.
-public const PackedFields: uint64 := 64;
 
 function BitFlag(Flag: boolean; Value: uint64): uint64;
 begin
@@ -238,30 +230,30 @@ begin
   end if;
   const FirstSlot: uint64 := Step.Bits and cast $ffffffff as uint64;
   var Tag: uint64 := cast 0 as uint64;
-  var Shape: uint64 := VariantObject;
+  var Shape: uint64 := Layout.KindVariant;
   var Release: uint64 := Program.Absent;
   var KeySelector: uint64 := cast 0 as uint64;
   if OrigKind = Op.MakeClosure then
-    Shape := ClosureObject;
+    Shape := Layout.KindClosure;
     Release := TagOrFn;
   elsif OrigKind = Op.MakeAggregate then
     if Kind = Types.KindAtomic then
       // One untraced integer in a heap object. No value fields can be extracted or replaced.
-      Shape := RecordObject;
+      Shape := Layout.KindRecord;
     elsif Kind = Types.KindRecord then
-      Shape := RecordObject;
+      Shape := Layout.KindRecord;
       const Index: uint64 := Types.ReleaseIndex(Prog, Id);
       if Index <> cast 0 as uint64 then
         Release := Index - cast 1 as uint64;
       end if;
     elsif Kind = Types.KindArray then
       Shape := if Types.Managed(Prog, Types.Desc(Prog, Id).First) then
-        ReferenceArrayObject
+        Layout.KindReferenceArray
       else
-        ArrayObject
+        Layout.KindArray
       end if;
     elsif Kind = Types.KindDictionary then
-      Shape := DictionaryObject;
+      Shape := Layout.KindDict;
       const KeyType: uint64 := Types.Desc(Prog, Id).First;
       const KeyFormat: uint64 := Types.Storage(Prog, KeyType);
       const FloatKey: boolean := KeyFormat in [
@@ -300,12 +292,7 @@ begin
     return true;
   end if;
 
-  const Packed: boolean := (Shape <> ArrayObject) and (Shape <> ReferenceArrayObject)
-    and (Shape <> DictionaryObject);
-  if Packed and (Count > PackedFields) then
-    return false;
-  end if;
-
+  const Packed: boolean := Shape in [Layout.KindRecord, Layout.KindClosure, Layout.KindVariant];
   var Roots: uint64 := cast 0 as uint64;
   var Owners: uint64 := cast 0 as uint64;
   var I: uint64 := cast 0 as uint64;
@@ -335,11 +322,11 @@ begin
 
     if Packed then
       if Types.Managed(Prog, ElemType) then
-        Roots := Roots or (cast 1 as uint64 shl I);
+        Roots := Masks.Mark(F.State, Roots, Count, I);
       end if;
 
       if Move then
-        Owners := Owners or (cast 1 as uint64 shl I);
+        Owners := Masks.Mark(F.State, Owners, Count, I);
       end if;
     end if;
 
@@ -378,6 +365,8 @@ begin
 
   if KeySelector <> cast 0 as uint64 then
     Layouts.Selector(F.State, Encoding.Arg3, KeySelector);
+  elsif Packed then
+    Masks.Load(F.State, Encoding.Arg3, Roots, Count);
   else
     Encoding.Immediate(F.State, Encoding.Arg3, Roots);
   end if;
@@ -394,7 +383,7 @@ begin
   if Token then
     Encoding.FrameOp(F.State, cast $8b as uint64, Encoding.Rax, Frame.FrameOffset(F, F.ReuseSlot));
   else
-    Encoding.Immediate(F.State, Encoding.Rax, Owners);
+    Masks.Load(F.State, Encoding.Rax, Owners, Count);
   end if;
 
   Encoding.StackOp(F.State, cast $89 as uint64, Encoding.Rax, cast 48 as uint64);
@@ -410,7 +399,7 @@ begin
   if Token then
     Encoding.FrameOp(F.State, cast $8b as uint64, Encoding.Rax, Frame.FrameOffset(F, F.ReuseSlot));
   else
-    Encoding.Immediate(F.State, Encoding.Rax, Owners);
+    Masks.Load(F.State, Encoding.Rax, Owners, Count);
   end if;
 
   Code.EmitBytes(F.State, [$48, $83, $ec, $10, $48, $89, $04, $24]);
@@ -418,7 +407,7 @@ begin
   Code.EmitBytes(F.State, [$48, $83, $c4, $10]);
 #endif
   if (OrigKind = Op.MakeAggregate) and (Step.Aux1 = Exclusive.Consumes)
-    and ((Count > cast 0 as uint64) or (Shape = RecordObject) or (Shape = DictionaryObject))
+    and ((Count > cast 0 as uint64) or (Shape = Layout.KindRecord) or (Shape = Layout.KindDict))
   then
     // or byte [rax + Flag], 1
     Code.EmitBytes(F.State, [$80, $48, cast Layout.ObjectExclusive as uint8, 1]);

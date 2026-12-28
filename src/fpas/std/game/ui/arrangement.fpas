@@ -8,6 +8,8 @@ uses Std.Game.Ui.Interaction as I;
 uses Std.Game.Ui.Model as M;
 uses Std.Graphics as G;
 
+const MaxControls: int64 := 1024;
+
 function Valid(Spec: M.Control): boolean;
 begin
   const Box: G.Rect := Spec.Box;
@@ -234,12 +236,12 @@ begin
     return Error(M.UiError.InvalidTheme);
   end if;
 
-  if Page.Controls.Length() > 1024 then
+  if (Page.Controls.Length() > MaxControls) or (Page.MaxSprites < 1) then
     return Error(M.UiError.TooLarge);
   end if;
 
   var Screen: Geo.Layout := Geo.Layout(
-    View := View, Theme := Page.Theme, Modal := Local.Modal,
+    View := View, Theme := Page.Theme, MaxSprites := Page.MaxSprites, Modal := Local.Modal,
     Order := [], Nodes := [:]
   );
   var Next: dict of string to int32 := [:];

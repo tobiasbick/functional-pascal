@@ -10,18 +10,12 @@ uses Std.Graphics.Vulkan.Mapping as Mapping;
 uses Std.Graphics.Vulkan.Memory as Memory;
 uses Std.Graphics.Vulkan.Model as Vulkan;
 uses Std.Graphics.Vulkan.Resources as Resources;
-uses Std.Graphics.Vulkan.Spirv as Spirv;
+uses Std.Graphics.Vulkan.Triangles as Triangles;
+uses Std.Graphics.Vulkan.Ui.Geometry as Geometry;
 uses Std.Graphics.Vulkan.Ui.Model as UiModel;
 uses Std.Graphics.Vulkan.Ui.Shaders as Shaders;
 uses Std.Graphics.Vulkan.Ui.Textures as Textures;
 uses Std.Interop.C as C;
-uses Std.Math as Math;
-
-// Byte size of one UiModel.Vertex record.
-public const VertexStride: int64 := 64;
-
-// Minimum host-visible geometry stream allocation in bytes.
-const InitialGeometryBytes: int64 := 65536;
 
 // Device-owned graphics pipeline and reusable vertex/index stream for UI rendering.
 @C.Layout
@@ -49,14 +43,6 @@ type Viewport = record
   Height: float32;
   Near: float32;
   Far: float32;
-end record;
-
-@C.Layout
-type Scissor = record
-  X: int32;
-  Y: int32;
-  Width: uint32;
-  Height: uint32;
 end record;
 
 @C.Layout
@@ -137,15 +123,6 @@ type FramebufferInfo = record
   Layers: uint32;
 end record;
 
-type CreatePipeline = cpointer of function(
-  Device: uint64;
-  Cache: uint64;
-  Count: uint32;
-  var Info: Abi.PipelineInfo;
-  Allocator: uint64;
-  var Pipeline: uint64
-): int32;
-
 type BindPipeline = cpointer of procedure(Buffer: uint64; Point: uint32; Pipeline: uint64);
 
 type SetViewport = cpointer of procedure(
@@ -159,7 +136,7 @@ type SetScissor = cpointer of procedure(
   Buffer: uint64;
   First: uint32;
   Count: uint32;
-  var Values: Scissor
+  var Values: Geometry.Scissor
 );
 
 type BindSets = cpointer of procedure(
@@ -233,46 +210,6 @@ type OffscreenGuard = record
   end procedure;
 end record;
 
-function ClampInt32(Value: int32; Low: int32; High: int32): int32;
-begin
-  if Value < Low then
-    return Low;
-  end if;
-
-  if Value > High then
-    return High;
-  end if;
-
-  return Value;
-end function;
-
-function LoadModule(
-  Data: Driver.View;
-  Code: Spirv.Words;
-  Target: cpointer of uint64
-): result of (boolean, Vulkan.VulkanError);
-begin
-  if not Shaders.Valid(Code) then
-    return Error(Vulkan.VulkanError.InvalidReply('UI SPIR-V module'));
-  end if;
-
-  using const Words: C.Block of uint32 := C.Allocate(Code.Length());
-  for I: int64 := 0 to Code.Length() - 1 do
-    Words.Store(I, Code[I]);
-  end for;
-
-  return Resources.Create(
-    Data,
-    'ShaderModule',
-    Abi.ModuleInfo(
-      Tag := 16,
-      Bytes := cast (Code.Length() * 4) as uint64,
-      Code := Some(Words.Address())
-    ),
-    Target
-  );
-end function;
-
 function BuildPipeline(
   Data: Driver.View;
   Pipe: View;
@@ -286,157 +223,26 @@ begin
   end if;
 
   using const LayoutCheck: C.Block of UiModel.Vertex := C.Allocate(1);
-  if LayoutCheck.ElementSize() <> VertexStride then
+  if LayoutCheck.ElementSize() <> Geometry.VertexStride then
     return Error(Vulkan.VulkanError.InvalidReply('UI vertex layout size'));
   end if;
 
-  const Make: CreatePipeline := C.Assume(try Driver.Device(Data, 'vkCreateGraphicsPipelines'));
-  discard try Driver.Device(Data, 'vkDestroyPipeline');
-
-  using const Modules: C.Block of uint64 := C.Allocate(2);
-  Modules.Store(0, cast 0 as uint64);
-  Modules.Store(1, cast 0 as uint64);
-  discard try LoadModule(Data, Shaders.Vertex(), C.Offset(Modules.Address(), 0));
-  case LoadModule(Data, Shaders.Fragment(), C.Offset(Modules.Address(), 1)) of
-    when Error(const Problem: Vulkan.VulkanError):
-      Resources.Drop(Data, 'ShaderModule', C.Offset(Modules.Address(), 0));
-      return Error(Problem);
-    when Ok(_):
-      null;
-  end case;
-
-  using const Name: C.Block of C.Char := C.TextBlock('main');
-  using const Stages: C.Block of Abi.StageInfo := C.Allocate(2);
-  Stages.Store(
-    0,
-    Abi.StageInfo(Tag := 18, Kind := 1, Module := Modules.Load(0), Name := Some(Name.Address()))
+  discard try Triangles.Build(
+    Data, Pass, C.Load(Tex.Layout), Geometry.VertexStride,
+    [
+      Abi.VertexAttribute(Location := 0, Format := 103, Offset := 0),
+      Abi.VertexAttribute(Location := 1, Format := 103, Offset := 8),
+      Abi.VertexAttribute(Location := 2, Format := 103, Offset := 16),
+      Abi.VertexAttribute(Location := 3, Format := 103, Offset := 24),
+      Abi.VertexAttribute(Location := 4, Format := 109, Offset := 32),
+      Abi.VertexAttribute(Location := 5, Format := 103, Offset := 48),
+      Abi.VertexAttribute(Location := 6, Format := 37, Offset := 56),
+      Abi.VertexAttribute(Location := 7, Format := 37, Offset := 60)
+    ],
+    Shaders.Vertex(), Shaders.Fragment(), true, Pipe.Pipeline
   );
-  Stages.Store(
-    1,
-    Abi.StageInfo(Tag := 18, Kind := $10, Module := Modules.Load(1), Name := Some(Name.Address()))
-  );
-
-  using const Bindings: C.Block of Abi.VertexBinding := C.Allocate(1);
-  Bindings.Store(0, Abi.VertexBinding(Stride := cast VertexStride as uint32, Rate := 0));
-  using const Attributes: C.Block of Abi.VertexAttribute := C.Allocate(8);
-  Attributes.Store(0, Abi.VertexAttribute(Location := 0, Format := 103, Offset := 0));
-  Attributes.Store(1, Abi.VertexAttribute(Location := 1, Format := 103, Offset := 8));
-  Attributes.Store(2, Abi.VertexAttribute(Location := 2, Format := 103, Offset := 16));
-  Attributes.Store(3, Abi.VertexAttribute(Location := 3, Format := 103, Offset := 24));
-  Attributes.Store(4, Abi.VertexAttribute(Location := 4, Format := 109, Offset := 32));
-  Attributes.Store(5, Abi.VertexAttribute(Location := 5, Format := 103, Offset := 48));
-  Attributes.Store(6, Abi.VertexAttribute(Location := 6, Format := 37, Offset := 56));
-  Attributes.Store(7, Abi.VertexAttribute(Location := 7, Format := 37, Offset := 60));
-
-  using const Vertices: C.Block of Abi.VertexInput := C.Allocate(1);
-  Vertices.Store(
-    0,
-    Abi.VertexInput(
-      Tag := 19,
-      BindingCount := 1,
-      Bindings := Some(Bindings.Address()),
-      AttributeCount := 8,
-      Attributes := Some(Attributes.Address())
-    )
-  );
-  using const Input: C.Block of Abi.Assembly := C.Allocate(1);
-  Input.Store(0, Abi.Assembly(Tag := 20, Topology := 3));
-  using const ViewportInfo: C.Block of Abi.ViewportState := C.Allocate(1);
-  ViewportInfo.Store(0, Abi.ViewportState(Tag := 22, ViewportCount := 1, ScissorCount := 1));
-  using const Raster: C.Block of Abi.Rasterization := C.Allocate(1);
-  Raster.Store(0, Abi.Rasterization(Tag := 23, LineWidth := 1.0));
-  using const Multisample: C.Block of Abi.Samples := C.Allocate(1);
-  Multisample.Store(0, Abi.Samples(Tag := 24, Count := 1));
-  using const BlendAtt: C.Block of Abi.Blend := C.Allocate(1);
-  // Premultiplied source-over blending: src * 1 + dst * (1 - src.a).
-  BlendAtt.Store(
-    0,
-    Abi.Blend(
-      Enable := 1,
-      SourceColor := 1,
-      DestinationColor := 7,
-      SourceAlpha := 1,
-      DestinationAlpha := 7,
-      WriteMask := 15
-    )
-  );
-  using const Blending: C.Block of Abi.BlendState := C.Allocate(1);
-  Blending.Store(
-    0,
-    Abi.BlendState(Tag := 26, Count := 1, Attachments := Some(BlendAtt.Address()))
-  );
-  using const States: C.Block of uint32 := C.Allocate(2);
-  States.Store(0, 0);
-  States.Store(1, 1);
-  using const Dynamic: C.Block of Abi.DynamicState := C.Allocate(1);
-  Dynamic.Store(0, Abi.DynamicState(Tag := 27, Count := 2, States := Some(States.Address())));
-
-  var Info: Abi.PipelineInfo := Abi.PipelineInfo(
-    Tag := 28,
-    Count := 2,
-    Stages := Some(Stages.Address()),
-    Vertices := Some(Vertices.Address()),
-    Input := Some(Input.Address()),
-    Viewport := Some(ViewportInfo.Address()),
-    Raster := Some(Raster.Address()),
-    Multisample := Some(Multisample.Address()),
-    Blending := Some(Blending.Address()),
-    Dynamic := Some(Dynamic.Address()),
-    Layout := C.Load(Tex.Layout),
-    Pass := Pass,
-    Index := -1
-  );
-  var Handle: uint64 := 0;
-  const Built: result of (boolean, Vulkan.VulkanError) := Driver.Checked(
-    Data,
-    'vkCreateGraphicsPipelines',
-    Make(C.Load(Data.Device), 0, 1, var Info, 0, var Handle)
-  );
-  Resources.Drop(Data, 'ShaderModule', C.Offset(Modules.Address(), 1));
-  Resources.Drop(Data, 'ShaderModule', C.Offset(Modules.Address(), 0));
-  discard try Built;
-  if Handle = 0 then
-    return Error(Vulkan.VulkanError.InvalidReply('vkCreateGraphicsPipelines UI'));
-  end if;
-
-  C.Store(Pipe.Pipeline, Handle);
   C.Store(Pipe.Format, Format);
   C.Store(Pipe.Pass, Pass);
-  return Ok(true);
-end function;
-
-function EnsureGeometry(
-  Session: Driver.Context;
-  Pipe: View;
-  NeedBytes: int64
-): result of (boolean, Vulkan.VulkanError);
-begin
-  if NeedBytes <= 0 then
-    return Ok(true);
-  end if;
-
-  if (C.Load(Pipe.Geometry.Object) <> 0) and (C.Load(Pipe.Capacity) >= NeedBytes) then
-    return Ok(true);
-  end if;
-
-  var TargetBytes: int64 := if C.Load(Pipe.Capacity) > 0 then
-    C.Load(Pipe.Capacity)
-  else
-    InitialGeometryBytes
-  end if;
-  while TargetBytes < NeedBytes do
-    if TargetBytes > (9223372036854775807 div 2) then
-      TargetBytes := NeedBytes;
-      break;
-    end if;
-
-    TargetBytes := TargetBytes * 2;
-  end while;
-
-  Memory.Drop(Session.Data, 'Buffer', Pipe.Geometry);
-  C.Store(Pipe.Capacity, cast 0 as int64);
-  discard try Memory.Buffer(Session, Pipe.Geometry, TargetBytes, Memory.Usage.Geometry);
-  C.Store(Pipe.Capacity, TargetBytes);
   return Ok(true);
 end function;
 
@@ -446,41 +252,20 @@ function UploadGeometry(
   List: UiModel.DrawList
 ): result of (int64, Vulkan.VulkanError);
 begin
-  if (List.VertexCount <= 0) or (List.IndexCount <= 0) or (List.CommandCount <= 0)
-    or (List.Vertices is None) or (List.Indices is None) or (List.Commands is None)
-  then
+  if (List.IndexCount = 0) or (List.CommandCount = 0) then
     return Ok(0);
   end if;
 
-  const VertBytes: int64 := (cast List.VertexCount as int64) * VertexStride;
-  const IndexBytes: int64 := (cast List.IndexCount as int64) * 4;
-  if (VertBytes <= 0) or (IndexBytes <= 0) then
-    return Ok(0);
-  end if;
-
-  discard try EnsureGeometry(Session, Pipe, VertBytes + IndexBytes);
-  const VertSrc: cpointer of uint64 := C.Assume(C.Erase(List.Vertices.Unwrap()));
-  const VertWords: int64 := VertBytes div 8;
-  const IdxSrc: cpointer of uint32 := List.Indices.Unwrap();
-  const IdxCount: int64 := cast List.IndexCount as int64;
-
+  discard try Memory.ReserveGeometry(
+    Session, Pipe.Geometry, Pipe.Capacity, Geometry.Bytes(List, false)
+  );
   discard try Mapping.Access(
-    Session.Data,
-    Pipe.Geometry,
-    false,
+    Session.Data, Pipe.Geometry, false,
     procedure(Base: cpointer of uint8) begin
-      const VertDst: cpointer of uint64 := C.Assume(C.Erase(Base));
-      for I: int64 := 0 to VertWords - 1 do
-        C.Store(C.Offset(VertDst, I), C.Load(C.Offset(VertSrc, I)));
-      end for;
-
-      const IdxDst: cpointer of uint32 := C.Assume(C.Erase(C.Offset(Base, VertBytes)));
-      for J: int64 := 0 to IdxCount - 1 do
-        C.Store(C.Offset(IdxDst, J), C.Load(C.Offset(IdxSrc, J)));
-      end for;
+      discard Geometry.Copy(List, Base, false);
     end procedure
   );
-  return Ok(VertBytes);
+  return Ok((cast List.VertexCount as int64) * Geometry.VertexStride);
 end function;
 
 // Ensure the UI texture table, graphics pipeline, and vertex/index upload are ready for Pass/Format.
@@ -591,7 +376,8 @@ begin
   BindIdx(CmdBuf, C.Load(Pipe.Geometry.Object), cast IndexOffsetBytes as uint64, 1);
 
   const Cmds: cpointer of UiModel.Command := List.Commands.Unwrap();
-  const TotalIndices: int64 := cast List.IndexCount as int64;
+  const ScaleX: float64 := (cast TargetWidth as float64) / (cast VpW as float64);
+  const ScaleY: float64 := (cast TargetHeight as float64) / (cast VpH as float64);
   var LastDesc: uint64 := 0;
   var LastTexHandle: uint64 := 0;
   var LastTexValid: boolean := false;
@@ -601,33 +387,10 @@ begin
       continue;
     end if;
 
-    const FirstIdx: int64 := cast Cmd.IndexOffset as int64;
-    const CountIdx: int64 := cast Cmd.IndexCount as int64;
-    if (FirstIdx < 0) or (FirstIdx + CountIdx > TotalIndices) then
-      continue;
-    end if;
-
-    const ClipX0: float64 := Math.Floor(cast Cmd.ClipX as float64);
-    const ClipY0: float64 := Math.Floor(cast Cmd.ClipY as float64);
-    const ClipX1: float64 := Math.Ceiling(
-      (cast Cmd.ClipX as float64) + (cast Cmd.ClipWidth as float64)
+    const Bounds: option of Geometry.Scissor := Geometry.Clip(
+      Cmd, ScaleX, ScaleY, TargetWidth, TargetHeight
     );
-    const ClipY1: float64 := Math.Ceiling(
-      (cast Cmd.ClipY as float64) + (cast Cmd.ClipHeight as float64)
-    );
-    if (not Math.IsFinite(ClipX0)) or (not Math.IsFinite(ClipY0))
-      or (not Math.IsFinite(ClipX1)) or (not Math.IsFinite(ClipY1))
-    then
-      continue;
-    end if;
-
-    const MaxW: float64 := cast TargetWidth as float64;
-    const MaxH: float64 := cast TargetHeight as float64;
-    const X0: int32 := cast Math.Clamp(ClipX0, 0.0, MaxW) as int32;
-    const Y0: int32 := cast Math.Clamp(ClipY0, 0.0, MaxH) as int32;
-    const X1: int32 := cast Math.Clamp(ClipX1, 0.0, MaxW) as int32;
-    const Y1: int32 := cast Math.Clamp(ClipY1, 0.0, MaxH) as int32;
-    if (X1 <= X0) or (Y1 <= Y0) then
+    if Bounds is None then
       continue;
     end if;
 
@@ -647,12 +410,7 @@ begin
       LastTexValid := true;
     end if;
 
-    var Clip: Scissor := Scissor(
-      X := X0,
-      Y := Y0,
-      Width := cast (X1 - X0) as uint32,
-      Height := cast (Y1 - Y0) as uint32
-    );
+    var Clip: Geometry.Scissor := Bounds.Unwrap();
     SetClip(CmdBuf, 0, 1, var Clip);
     Draw(CmdBuf, Cmd.IndexCount, 1, Cmd.IndexOffset, 0, 0);
   end for;
@@ -673,10 +431,13 @@ begin
     return Error(Vulkan.VulkanError.Unsupported('offscreen UI format must be RGBA8 UNORM or SRGB'));
   end if;
 
-  if (List.WidthPx <= 0) or (List.HeightPx <= 0) or (List.WidthPx > 8192) or (List.HeightPx >
-    8192)
-  then
+  const TotalBytes: int64 := Geometry.ReadbackBytes(List.WidthPx, List.HeightPx);
+  if TotalBytes = 0 then
     return Error(Vulkan.VulkanError.Unsupported('offscreen UI dimensions'));
+  end if;
+
+  if not Geometry.Valid(List) then
+    return Error(Vulkan.VulkanError.Unsupported('invalid UI geometry'));
   end if;
 
   const Data: Driver.View := Session.Data;
@@ -690,7 +451,6 @@ begin
 
   const W: uint32 := cast List.WidthPx as uint32;
   const H: uint32 := cast List.HeightPx as uint32;
-  const TotalBytes: int64 := (cast List.WidthPx as int64) * (cast List.HeightPx as int64) * 4;
 
   using const ImgBlock: C.Block of Memory.Allocation := C.Allocate(1);
   using const ViewBlock: C.Block of uint64 := C.Allocate(1);
@@ -802,31 +562,7 @@ begin
   discard try Commands.EndRecording(Data);
   discard try Commands.Transfer(Data);
 
-  var Pixels: array of uint8 := array.CreateFilled(TotalBytes, cast 0 as uint8);
-  using const OutBuf: C.Block of uint8 := C.Allocate(TotalBytes);
-  const OutPtr: cpointer of uint8 := OutBuf.Address();
-  discard try Mapping.Access(
-    Data,
-    Cleanup.Readback,
-    true,
-    procedure(Src: cpointer of uint8) begin
-      const Words: int64 := TotalBytes div 8;
-      const Src64: cpointer of uint64 := C.Assume(C.Erase(Src));
-      const Dst64: cpointer of uint64 := C.Assume(C.Erase(OutPtr));
-      for I: int64 := 0 to Words - 1 do
-        C.Store(C.Offset(Dst64, I), C.Load(C.Offset(Src64, I)));
-      end for;
-
-      for B: int64 := Words * 8 to TotalBytes - 1 do
-        C.Store(C.Offset(OutPtr, B), C.Load(C.Offset(Src, B)));
-      end for;
-    end procedure
-  );
-  for I: int64 := 0 to TotalBytes - 1 do
-    Pixels[I] := C.Load(C.Offset(OutPtr, I));
-  end for;
-
-  return Ok(Pixels);
+  return Mapping.ReadBytes(Data, Cleanup.Readback, TotalBytes);
 end function;
 
 // Release the UI graphics pipeline and reusable host-visible geometry buffer.

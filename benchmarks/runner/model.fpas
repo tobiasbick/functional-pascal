@@ -3,6 +3,7 @@
 unit Benchmarks.Runner.Model;
 
 uses Std.Collections.Arrays as Arrays;
+uses Std.Text.Strings as Strings;
 
 // Selectable categories for grouping benchmark targets.
 public const Categories: array of string := ['compiler', 'runtime', 'std'];
@@ -10,6 +11,7 @@ public const Categories: array of string := ['compiler', 'runtime', 'std'];
 // Selectable projects in default execution order.
 public const Groups: array of string := [
   'self-build',
+  'wire',
   'collections',
   'strings',
   'values',
@@ -63,8 +65,10 @@ public const Groups: array of string := [
 
 // Return the category (`compiler`, `runtime`, or `std`) owning benchmark group `Name`.
 public function CategoryOf(Name: string): string;
+requires Name in Groups;
+ensures (Category: string): Category in Categories;
 begin
-  if Name in ['self-build', 'fpasm', 'casts', 'atomics'] then
+  if Name in ['self-build', 'wire', 'fpasm', 'casts', 'atomics'] then
     return 'compiler';
   elsif Name in [
     'arrays', 'dictionary', 'dict-remove', 'heap', 'lifetimes',
@@ -79,76 +83,53 @@ end function;
 
 // Return the repository-relative project manifest path for workload group `Name`.
 public function ProjectPath(Name: string): string;
+requires Name in Groups;
+ensures (Path: string): Strings.EndsWith(Path, '.fpasproj');
 begin
+  const Category: string := CategoryOf(Name);
   if Name = 'self-build' then
     return 'src/fpas/compiler/fpas.fpasproj';
-  elsif Name = 'lines' then
-    return 'benchmarks/std/io/lines.fpasproj';
-  elsif Name = 'fpasm' then
-    return 'benchmarks/fpasm/search.fpasproj';
-  elsif Name in ['casts', 'atomics'] then
-    return 'benchmarks/fpasm/' + Name + '.fpasproj';
-  elsif Name = 'collections' then
-    return 'benchmarks/std/collections/collections.fpasproj';
-  elsif Name = 'gzip' then
-    return 'benchmarks/std/compress/gzip.fpasproj';
-  elsif Name = 'crypto' then
-    return 'benchmarks/std/crypto/crypto.fpasproj';
-  elsif Name = 'encoding' then
-    return 'benchmarks/std/encoding/encoding.fpasproj';
-  elsif Name = 'pipes' then
-    return 'benchmarks/std/io/pipes.fpasproj';
-  elsif Name = 'math' then
-    return 'benchmarks/std/math/math.fpasproj';
-  elsif Name = 'math-linear' then
-    return 'benchmarks/std/math/linear.fpasproj';
-  elsif Name = 'math-dense' then
-    return 'benchmarks/std/math/dense.fpasproj';
-  elsif Name = 'math-numerics' then
-    return 'benchmarks/std/math/numerics.fpasproj';
-  elsif Name = 'math-statistics' then
-    return 'benchmarks/std/math/statistics.fpasproj';
-  elsif Name = 'physics' then
-    return 'benchmarks/std/physics/physics.fpasproj';
-  elsif Name = 'signal' then
-    return 'benchmarks/std/signal/signal.fpasproj';
-  elsif Name = 'chemistry' then
-    return 'benchmarks/std/chemistry/chemistry.fpasproj';
-  elsif Name = 'geography' then
-    return 'benchmarks/std/geography/geography.fpasproj';
-  elsif Name = 'astronomy' then
-    return 'benchmarks/std/astronomy/astronomy.fpasproj';
-  elsif Name in ['json', 'numbers', 'regex', 'schema', 'search', 'strings', 'unicode'] then
-    return 'benchmarks/std/text/' + Name + '.fpasproj';
-  elsif Name = 'execution' then
-    return 'benchmarks/std/execution/execution.fpasproj';
-  elsif Name = 'time' then
-    return 'benchmarks/std/time/time.fpasproj';
-  elsif Name = 'units' then
-    return 'benchmarks/std/units/units.fpasproj';
-  elsif Name = 'units-vectors' then
-    return 'benchmarks/std/units/vectors.fpasproj';
-  elsif Name = 'images' then
-    return 'benchmarks/std/graphics/images.fpasproj';
-  elsif Name = 'font-raster' then
-    return 'benchmarks/std/graphics/font-raster.fpasproj';
-  elsif Name = 'audio-codecs' then
-    return 'benchmarks/std/audio/codecs.fpasproj';
-  elsif Name = 'net' then
-    return 'benchmarks/std/net/net.fpasproj';
-  elsif Name = 'game' then
-    return 'benchmarks/std/game/game.fpasproj';
-  elsif Name = 'io' then
-    return 'benchmarks/std/io/io.fpasproj';
-  elsif Name = 'io-workers' then
-    return 'benchmarks/std/io/workers.fpasproj';
-  elsif Name = 'gui' then
-    return 'benchmarks/std/ui/gui/gui.fpasproj';
-  elsif Name = 'tui' then
-    return 'benchmarks/std/ui/tui/tui.fpasproj';
+  elsif Name = 'wire' then
+    return 'benchmarks/bootstrap/wire.fpasproj';
+  elsif Category = 'compiler' then
+    const Kernel: string := if Name = 'fpasm' then
+      'search'
+    else
+      Name
+    end if;
+    return 'benchmarks/fpasm/' + Kernel + '.fpasproj';
+  elsif Category = 'runtime' then
+    return 'benchmarks/runtime/' + Name + '.fpasproj';
   end if;
 
-  return 'benchmarks/runtime/' + Name + '.fpasproj';
+  // Standard library groups use the unit directory and an optional workload suffix.
+  const Stem: string := if Name in [
+    'json',
+    'numbers',
+    'regex',
+    'schema',
+    'search',
+    'strings',
+    'unicode'
+  ]
+  then
+    'text/' + Name
+  elsif Name in ['images', 'font-raster'] then
+    'graphics/' + Name
+  elsif Name in ['lines', 'pipes'] then
+    'io/' + Name
+  elsif Name in ['gui', 'tui'] then
+    'ui/' + Name + '/' + Name
+  elsif Name = 'gzip' then
+    'compress/gzip'
+  else
+    case Strings.SplitOnce(Name, '-') of
+      when Some(const Parts: Strings.SplitResult): Parts.Before + '/' + Parts.After;
+      when None: Name + '/' + Name;
+    end case
+  end if;
+
+  return 'benchmarks/std/' + Stem + '.fpasproj';
 end function;
 
 // Failure reported while configuring, running, or saving benchmark measurements.
@@ -314,16 +295,15 @@ begin
   const Ordered: array of uint64 := Arrays.Sort(Samples);
   const Count: int64 := Ordered.Length();
   const Center: uint64 := Median(Ordered);
-  var Deviations: array of uint64 := [];
-  for Value: uint64 in Samples do
-    Deviations := Deviations + [
-      if Value >= Center then
+  const Deviations: array of uint64 := Arrays.Map(
+    Samples, function(Value: uint64): uint64 begin
+      return if Value >= Center then
         Value - Center
       else
         Center - Value
-      end if
-    ];
-  end for;
+      end if;
+    end function
+  );
 
   return TimingSummary(
     MedianNs := Center,
@@ -338,24 +318,14 @@ end function;
 public function FormatU64(Value: uint64): string;
 ensures (Digits: string): Digits.Length() > 0;
 begin
-  const Tail: string := string.FromCodePoint(48 + cast (Value mod 10) as int64);
-  if Value < 10 then
-    return Tail;
-  end if;
-
-  return FormatU64(Value div 10) + Tail;
+  return $"{Value}";
 end function;
 
 // Format signed `Value` as base-10 ASCII digits.
 public function FormatI64(Value: int64): string;
 ensures (Digits: string): Digits.Length() > 0;
 begin
-  if Value < 0 then
-    const Magnitude: uint64 := cast - (Value + 1) as uint64 + 1;
-    return '-' + FormatU64(Magnitude);
-  end if;
-
-  return FormatU64(cast Value as uint64);
+  return $"{Value}";
 end function;
 
 // Row names for one compiled workload.
@@ -370,9 +340,11 @@ begin
   elsif Name = 'schema' then
     return ['schema', 'schema-unique'];
   elsif Name = 'json' then
-    return ['json-parse', 'json-serialize', 'json-lines'];
+    return ['json-parse', 'json-serialize', 'json-lines', 'json-lines-long'];
   elsif Name = 'numbers' then
     return ['format-int', 'format-real', 'parse-int', 'parse-real'];
+  elsif Name = 'units' then
+    return ['units', 'units-text'];
   elsif Name = 'execution' then
     return ['exec-tasks', 'exec-actors-tell', 'exec-actors-ask'];
   elsif Name = 'regex' then
@@ -380,7 +352,7 @@ begin
   elsif Name = 'gzip' then
     return ['gzip-encode', 'gzip-decode', 'gzip-stream'];
   elsif Name = 'lines' then
-    return ['lines-short', 'lines-long'];
+    return ['lines-short', 'lines-long', 'lines-fragmented'];
   elsif Name = 'fpasm' then
     return ['fpasm-portable', 'fpasm-scalar', 'fpasm-sse2', 'fpasm-single', 'fpasm-pair'];
   elsif Name = 'casts' then
@@ -396,6 +368,7 @@ begin
       'byte-search',
       'string-search',
       'string-index',
+      'string-delimiter',
       'string-periodic',
       'string-replace',
       'string-trim'
@@ -433,7 +406,7 @@ begin
   elsif Name = 'signal' then
     return ['signal-fft-1k', 'signal-fft-16k', 'signal-fir', 'signal-biquad', 'signal-convolve'];
   elsif Name = 'net' then
-    return ['net', 'net-sse', 'net-multipart'];
+    return ['net', 'net-sse', 'net-sse-long', 'net-multipart'];
   elsif Name <> 'values' then
     return [Name];
   end if;

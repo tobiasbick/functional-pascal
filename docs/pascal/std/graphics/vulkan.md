@@ -54,7 +54,11 @@ Retry it explicitly. Read `Info.VSync` after success to report the effective [sw
 Use `Vulkan.WithUiPresentation(Owner, Settings, Body)` to claim Vulkan presentation together with a scoped `UiLayer`.
 Manage UI textures with `UiCreateTexture`, `UiUpdateTexture`, `UiDestroyTexture` and `UiSetHoldDeferred`.
 Call `PresentUi(Layer, Revision, List)` to clear to the UI background and draw indexed `UiVertex` and `UiCommand` batches in one pass.
+Keep each borrowed buffer valid for its declared count until the call returns.
+Each draw range must fit the index buffer. Each index must select an existing vertex.
+The renderer rejects invalid geometry before it acquires a frame.
 Call `RenderUiOffscreen(Layer, List, Format)` to render into an offscreen RGBA8 UNORM (`37`) or sRGB (`43`) target and read back RGBA8 pixels.
+The target dimensions must fit the device and the 256 MiB readback budget.
 Call `UiSurfaceRevision(Layer)` to read the confirmed window revision inside live-resize hooks.
 
 ## Source

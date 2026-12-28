@@ -441,6 +441,19 @@ begin
   end case;
 end function;
 
+// Return the verified local edits from Path or the reason they cannot be applied.
+public function LoadEdits(Path: string): result of (array of Edits.FilePlan, string);
+begin
+  const Result: Loaded := LoadFile(Path, true, false);
+  return case Result.State of
+    when PlanState.Original: Ok(Result.Plans);
+    when PlanState.AlreadyApplied: Error('Stale edit plan. Inputs already match the after state.');
+    when PlanState.Stale(const Reason: string), PlanState.Invalid(const Reason: string): Error(
+      Reason
+    );
+  end case;
+end function;
+
 // Read changed file paths from any unified edit, check --fix, or refactor plan.
 public function AffectedPaths(Path: string): result of (array of string, string);
 begin

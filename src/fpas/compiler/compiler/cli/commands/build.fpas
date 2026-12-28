@@ -8,11 +8,11 @@ uses Std.Process as Process;
 uses Std.Process.CommandLine as Cli;
 uses Std.Time as Time;
 
-uses Compiler.Cli.Commands.Editing.Plans as Plans;
 uses Compiler.Cli.Run.DebugOptions as DebugOptions;
 uses Compiler.Cli.Shared.Diagnostics as CliDiagnostics;
 uses Compiler.Cli.Shared.Options as Options;
 uses Compiler.Cli.Shared.Paging as Paging;
+uses Compiler.Cli.Shared.PlanFormat as Plans;
 uses Compiler.Cli.Shared.Progress as Progress;
 uses Compiler.Cli.Test.Jobs as TestJobs;
 uses Compiler.Cli.Test.Runner as TestRunner;
@@ -206,7 +206,7 @@ begin
     end if;
 
     if Call.IsSupplied('--plan') then
-      case Plans.Affected(Options.TextOption(Call, '--plan')) of
+      case Plans.AffectedPaths(Options.TextOption(Call, '--plan')) of
         when Error(const Problem: string):
           Fallback := Problem;
         when Ok(const Paths: array of string):

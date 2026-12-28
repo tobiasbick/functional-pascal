@@ -12,6 +12,7 @@ uses Compiler.Cli.Docs.Requests as Requests;
 uses Compiler.Cli.Format.Command as FormatCommand;
 uses Compiler.Cli.Run.DebugOptions as DebugOptions;
 uses Compiler.Cli.Run.ProfileOptions as ProfileOptions;
+uses Compiler.Cli.Shared.Options as Options;
 uses Compiler.Cli.Shared.Toolchain as Toolchain;
 
 // Build the top-level CLI command specification for `fpas`.
@@ -26,9 +27,10 @@ begin
     Name := '--max-diagnostics', Description := 'Report up to N diagnostics. Accepts 1 to 50.',
     Kind := Cli.OptionKind.Integer, ValueName := 'N', DefaultValue := Some('8')
   );
-  const ProjectSelector: Cli.OptionSpec := Cli.OptionSpec(
-    Name := '--project', Kind := Cli.OptionKind.Text, ValueName := 'NAME',
-    Description := 'Select one workspace member by its exact manifest name.'
+  const ProjectSelector: Cli.OptionSpec := Options.TextSpec(
+    '--project',
+    'NAME',
+    'Select one workspace member by its exact manifest name.'
   );
   const Release: Cli.OptionSpec := Cli.OptionSpec(
     Name := '--release', Description := 'Enable whole-program optimizations.'
@@ -40,9 +42,10 @@ begin
       ProjectSelector,
       Cli.OptionSpec(Name := '--exe', Description := 'Write a standalone executable.'),
       Release,
-      Cli.OptionSpec(
-        Name := '--target', Kind := Cli.OptionKind.Text, ValueName := 'TARGET',
-        Description := 'Select the native target triple supported by this SDK.'
+      Options.TextSpec(
+        '--target',
+        'TARGET',
+        'Select the native target triple supported by this SDK.'
       )
     ],
     Arguments := [
@@ -70,12 +73,11 @@ begin
     ],
     Options := [
       DiagnosticLimit,
-      Cli.OptionSpec(
-        Name := '--timeout-ms',
-        Kind := Cli.OptionKind.Integer,
-        ValueName := 'MS',
-        DefaultValue := Some('0'),
-        Description := 'Stop the program after MS milliseconds. Zero disables the limit.'
+      Options.IntegerSpec(
+        '--timeout-ms',
+        'MS',
+        '0',
+        'Stop the program after MS milliseconds. Zero disables the limit.'
       ),
       Cli.OptionSpec(
         Name := '--stdin-mode',
@@ -97,11 +99,10 @@ begin
         Name := '--stdin',
         Description := 'Read source text from standard input.'
       ),
-      Cli.OptionSpec(
-        Name := '--file',
-        Kind := Cli.OptionKind.Text,
-        ValueName := 'PATH',
-        Description := 'Logical source path for --stdin (used for imports, project membership, and diagnostics).'
+      Options.TextSpec(
+        '--file',
+        'PATH',
+        'Logical source path for --stdin (used for imports, project membership, and diagnostics).'
       ),
       Cli.OptionSpec(
         Name := '--index',
@@ -134,13 +135,16 @@ begin
       'fpas check --fix app.fpasproj'
     ]
   );
-  const PageLimit: Cli.OptionSpec := Cli.OptionSpec(
-    Name := '--limit', Kind := Cli.OptionKind.Integer, ValueName := 'N',
-    DefaultValue := Some('100'), Description := 'Maximum results per page (1 to 1000).'
+  const PageLimit: Cli.OptionSpec := Options.IntegerSpec(
+    '--limit',
+    'N',
+    '100',
+    'Maximum results per page (1 to 1000).'
   );
-  const PageCursor: Cli.OptionSpec := Cli.OptionSpec(
-    Name := '--cursor', Kind := Cli.OptionKind.Text, ValueName := 'TOKEN',
-    Description := 'Resume using nextCursor from the same command and selectors.'
+  const PageCursor: Cli.OptionSpec := Options.TextSpec(
+    '--cursor',
+    'TOKEN',
+    'Resume using nextCursor from the same command and selectors.'
   );
   const Lint: Cli.Command := Cli.Command(
     Name := 'lint', Description := 'Check source structure and dependencies.',
@@ -156,33 +160,29 @@ begin
         Name := '--syntax-only',
         Description := 'Run layout, nesting, uses-alias and namespace checks without compiler workers.'
       ),
-      Cli.OptionSpec(
-        Name := '--held-in-mind',
-        Kind := Cli.OptionKind.Integer,
-        ValueName := 'N',
-        DefaultValue := Some('7'),
-        Description := 'Maximum local cycle size, unit interface width or exports used by one source.'
+      Options.IntegerSpec(
+        '--held-in-mind',
+        'N',
+        '7',
+        'Maximum local cycle size, unit interface width or exports used by one source.'
       ),
-      Cli.OptionSpec(
-        Name := '--max-directory-entries',
-        Kind := Cli.OptionKind.Integer,
-        ValueName := 'N',
-        DefaultValue := Some('15'),
-        Description := 'Maximum immediate entries in a directory containing FPAS sources.'
+      Options.IntegerSpec(
+        '--max-directory-entries',
+        'N',
+        '15',
+        'Maximum immediate entries in a directory containing FPAS sources.'
       ),
-      Cli.OptionSpec(
-        Name := '--max-lines',
-        Kind := Cli.OptionKind.Integer,
-        ValueName := 'N',
-        DefaultValue := Some('2000'),
-        Description := 'Maximum physical lines in a production source file.'
+      Options.IntegerSpec(
+        '--max-lines',
+        'N',
+        '2000',
+        'Maximum physical lines in a production source file.'
       ),
-      Cli.OptionSpec(
-        Name := '--max-nesting',
-        Kind := Cli.OptionKind.Integer,
-        ValueName := 'N',
-        DefaultValue := Some('4'),
-        Description := 'Maximum control-flow depth in a routine or program body.'
+      Options.IntegerSpec(
+        '--max-nesting',
+        'N',
+        '4',
+        'Maximum control-flow depth in a routine or program body.'
       ),
       Cli.OptionSpec(
         Name := '--baseline',
@@ -230,11 +230,10 @@ begin
         Repeatable := true,
         Description := 'Changed file for --affected.'
       ),
-      Cli.OptionSpec(
-        Name := '--plan',
-        Kind := Cli.OptionKind.Text,
-        ValueName := 'FILE',
-        Description := 'Edit or refactor preview for --affected. Run tests on disk.'
+      Options.TextSpec(
+        '--plan',
+        'FILE',
+        'Edit or refactor preview for --affected. Run tests on disk.'
       ),
       Cli.OptionSpec(
         Name := '--list',
@@ -273,12 +272,11 @@ begin
         DefaultValue := Some('auto'),
         Description := 'Run up to N test cases at once (1..256), or select workers automatically.'
       ),
-      Cli.OptionSpec(
-        Name := '--timeout-ms',
-        Kind := Cli.OptionKind.Integer,
-        ValueName := 'MS',
-        DefaultValue := Some('30000'),
-        Description := 'Time limit per case in milliseconds. Defaults to 600000 for workspaces.'
+      Options.IntegerSpec(
+        '--timeout-ms',
+        'MS',
+        '30000',
+        'Time limit per case in milliseconds. Defaults to 600000 for workspaces.'
       )
     ] + DebugOptions.Switches(),
     Examples := [
@@ -303,12 +301,11 @@ begin
       )
     ],
     Options := [
-      Cli.OptionSpec(
-        Name := '--timeout-ms',
-        Kind := Cli.OptionKind.Integer,
-        ValueName := 'MS',
-        DefaultValue := Some('120000'),
-        Description := 'Session limit in milliseconds. Use 0 to disable.'
+      Options.IntegerSpec(
+        '--timeout-ms',
+        'MS',
+        '120000',
+        'Session limit in milliseconds. Use 0 to disable.'
       )
     ] + DebugOptions.Switches(),
     Examples := [
@@ -442,21 +439,21 @@ begin
         Choices := ['auto', 'text', 'jsonl', 'off'], DefaultValue := Some('auto'),
         Description := 'Progress on stderr: auto, text, jsonl, off.'
       ),
-      Cli.OptionSpec(
-        Name := '--std-root', Kind := Cli.OptionKind.Text, ValueName := 'DIR',
-        Description := 'Select the standard-library root. Overrides FPAS_STD_ROOT and the installed SDK.'
+      Options.TextSpec(
+        '--std-root',
+        'DIR',
+        'Select the standard-library root. Overrides FPAS_STD_ROOT and the installed SDK.'
       ),
-      Cli.OptionSpec(
-        Name := '--doc-root', Kind := Cli.OptionKind.Text, ValueName := 'DIR',
-        Description := 'Use DIR instead of the docs directory beside fpas.'
+      Options.TextSpec('--doc-root', 'DIR', 'Use DIR instead of the docs directory beside fpas.'),
+      Options.TextSpec(
+        '--runtime-root',
+        'DIR',
+        'Select the runtime source root. Overrides FPAS_RUNTIME_ROOT and the installed SDK.'
       ),
-      Cli.OptionSpec(
-        Name := '--runtime-root', Kind := Cli.OptionKind.Text, ValueName := 'DIR',
-        Description := 'Select the runtime source root. Overrides FPAS_RUNTIME_ROOT and the installed SDK.'
-      ),
-      Cli.OptionSpec(
-        Name := '--runtime-cache-dir', Kind := Cli.OptionKind.Text, ValueName := 'DIR',
-        Description := 'Select the shared runtime cache. Defaults to cache/runtime beside fpas.'
+      Options.TextSpec(
+        '--runtime-cache-dir',
+        'DIR',
+        'Select the shared runtime cache. Defaults to cache/runtime beside fpas.'
       ),
       Cli.OptionSpec(
         Name := '--cache-max-mb', Kind := Cli.OptionKind.Integer, ValueName := 'MB',
@@ -471,9 +468,10 @@ begin
         Choices := ['on', 'off'],
         Description := 'Automatic cache garbage collection: on or off. Overrides FPAS_CACHE_GC (default on).'
       ),
-      Cli.OptionSpec(
-        Name := '--cache-dir', Kind := Cli.OptionKind.Text, ValueName := 'DIR',
-        Description := 'Override the local cache directory. Overrides FPAS_CACHE_DIR and manifest cacheDir.'
+      Options.TextSpec(
+        '--cache-dir',
+        'DIR',
+        'Override the local cache directory. Overrides FPAS_CACHE_DIR and manifest cacheDir.'
       )
     ],
     Subcommands := [

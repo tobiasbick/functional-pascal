@@ -1,0 +1,76 @@
+// [Documentation](../../../docs/pascal/std/graphics/testing.md)
+
+program OverlayGeometry;
+
+uses Std.Console as Console;
+uses Std.Graphics.Vulkan as V;
+uses Std.Graphics.Vulkan.Ui.Geometry as Geometry;
+uses Std.Interop.C as C;
+
+procedure Require(Valid: boolean; Reason: string);
+begin
+  if not Valid then
+    panic(Reason);
+  end if;
+end procedure;
+
+procedure CheckBuffers();
+begin
+  using const Vertices: C.Block of V.UiVertex := C.Allocate(3);
+  using const Indices: C.Block of uint32 := C.Allocate(3);
+  using const Commands: C.Block of V.UiCommand := C.Allocate(1);
+  Commands.Store(0, V.UiCommand(IndexCount := 3));
+  for I: int64 := 0 to 2 do
+    Indices.Store(I, cast I as uint32);
+  end for;
+
+  const List: V.UiDrawList := V.UiDrawList(
+    Vertices := Some(Vertices.Address()), VertexCount := 3,
+    Indices := Some(Indices.Address()), IndexCount := 3,
+    Commands := Some(Commands.Address()), CommandCount := 1
+  );
+  const GeometryBytes: int64 := 3 * Vertices.ElementSize() + 3 * Indices.ElementSize();
+  Require(Geometry.Bytes(List, false) = GeometryBytes, 'GPU layout');
+  Require(Geometry.Bytes(List, true) = GeometryBytes + Commands.ElementSize(), 'Retry layout');
+  using const Storage: C.Block of uint8 := C.Allocate(Geometry.Bytes(List, true));
+  Vertices.Store(2, V.UiVertex(Fill := $11223344));
+  const Saved: V.UiDrawList := Geometry.Copy(List, Storage.Address(), true);
+  Vertices.Store(2, V.UiVertex());
+  Require(Geometry.Valid(V.UiDrawList()), 'Empty frame');
+  Require(Geometry.Valid(List), 'Valid triangle');
+  Require(not Geometry.Valid(V.UiDrawList(CommandCount := 1)), 'Missing command');
+  Require(not Geometry.Valid(V.UiDrawList(IndexCount := -1)), 'Negative count');
+  Indices.Store(2, 3);
+  Require(not Geometry.Valid(List), 'Out-of-range vertex');
+  Indices.Store(2, 2);
+  Commands.Store(0, V.UiCommand(IndexOffset := $ffffffff, IndexCount := 3));
+  Require(not Geometry.Valid(List), 'Wrapped index offset');
+  Commands.Store(0, V.UiCommand(IndexOffset := 1, IndexCount := 3));
+  Require(not Geometry.Valid(List), 'Last index beyond buffer');
+  Indices.Store(2, 9);
+  Require(Geometry.Valid(Saved), 'Retained commands or indices borrowed');
+  const Last: V.UiVertex := C.Load(C.Offset(Saved.Vertices.Unwrap(), 2));
+  Require(Last.Fill = $11223344, 'Retained vertices borrowed');
+end procedure;
+
+begin
+  CheckBuffers();
+  var Cmd: V.UiCommand := V.UiCommand(
+    ClipX := 1.25,
+    ClipY := -1.0,
+    ClipWidth := 3.0,
+    ClipHeight := 5.5
+  );
+  const Clip: Geometry.Scissor := Geometry.Clip(Cmd, 2.0, 0.5, 8, 8).Unwrap();
+  Require((Clip.X = 2) and (Clip.Y = 0) and (Clip.Width = 6) and (Clip.Height = 3), 'Scaled clip');
+  Cmd.ClipWidth := 0.0;
+  Require(Geometry.Clip(Cmd, 1.0, 1.0, 8, 8) is None, 'Empty fractional clip');
+  Require(Geometry.ReadbackBytes(8193, 1) = 8193 * 4, 'Wide target');
+  Require(Geometry.ReadbackBytes(8192, 8192) = 256 * 1024 * 1024, 'Full target');
+  Require(Geometry.ReadbackBytes(8192, 8193) = 0, 'Readback budget');
+  Require(Geometry.ReadbackBytes(2147483647, 2147483647) = 0, 'Dimensions overflow');
+  Console.WriteLn('overlay geometry checks passed');
+end;
+
+end program;
+

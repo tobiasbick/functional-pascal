@@ -66,8 +66,12 @@ public type State = record
   public MeshFormat: uint32;
   // Reusable host-visible vertex buffer for textured triangles.
   public MeshStream: Memory.Allocation;
+  // Writable bytes in MeshStream, excluding device padding.
+  public MeshCapacity: int64;
   // One reusable index and instance buffer for the single frame in flight.
   public Stream: Memory.Allocation;
+  // Writable bytes in Stream, excluding device padding.
+  public SpriteCapacity: int64;
   // Color target format of the graphics pipeline.
   public Format: uint32;
   // Increasing texture version within this renderer.
@@ -78,6 +82,8 @@ public type State = record
   public Uploaded: int64;
   // Number of visible draws recorded in the current attempt.
   public Draws: int64;
+  // Number of mesh texture runs recorded before the sprites.
+  public MeshDraws: int64;
   // Number of visible sprite instances in the current attempt.
   public Sprites: int64;
   // True if this attempt recorded a frame, including a clear with no visible draws.

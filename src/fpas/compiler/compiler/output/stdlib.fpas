@@ -3,20 +3,24 @@
 unit Compiler.Output.StdLib;
 
 uses Std.Collections.ArrayList as ArrayList;
-uses Std.Collections.Arrays as Arrays;
 uses Std.Collections.LinkedHashMap as Maps;
 uses Std.Io.Fs.Path as Paths;
+uses Std.Process as Process;
 
 uses Compiler.Analysis.StdUnits as AnalysisStdUnits;
 uses Compiler.Output.StdArchive as StdArchive;
 uses Compiler.Project.Manifest as Manifest;
+uses Compiler.Semantic.Model as Model;
 uses Compiler.Source.Files.Fingerprints as Fingerprints;
 uses Compiler.Source.Target as Target;
 uses Compiler.Ssa.UnitObject as UnitObject;
+uses Compiler.Workspace.Cache as Cache;
+uses Compiler.Workspace.Files as Files;
 uses Compiler.Workspace.FpLib as FpLib;
 uses Compiler.Workspace.FpUnit as FpUnit;
 uses Compiler.Workspace.SdkIndex as SdkIndex;
 uses Compiler.Workspace.StdUnits as StdUnits;
+uses Compiler.Workspace.Store as Workspace;
 uses Compiler.Workspace.UnitIndex as UnitIndex;
 
 function RelativePosix(Root: string; FullPath: string): option of string;
@@ -29,16 +33,14 @@ begin
 end function;
 
 // Build std.fplib directly from StandardRoot sources in one invocation.
-// OutputParent provides a writable directory for the temporary archive driver file.
-public function Build(
-  StandardRoot: string;
-  OutputParent: string
-): result of (array of uint8, string);
+public function Build(StandardRoot: string): result of (array of uint8, string);
 requires StandardRoot <> '';
 begin
   const TargetName: string := Target.HostTarget();
+  var Sources: Files.Cache := Files.Cache();
   const IndexBytes: array of uint8 := try SdkIndex.Build(
     StandardRoot,
+    var Sources,
     Manifest.ReadProjectMetadata,
     Manifest.ReadWorkspaceMetadata,
     Fingerprints.ContentDigest
@@ -52,25 +54,39 @@ begin
       return Error('Cannot decode generated standard-library index for ' + StandardRoot + '.');
   end case;
 
-  const UnitsBytes: array of uint8 := try AnalysisStdUnits.BuildWithDigest(
-    StandardRoot,
-    Sdk.Digest
-  );
-  const ArchiveBytes: array of uint8 := try StdArchive.BuildWithDigest(
-    StandardRoot,
-    OutputParent,
-    Sdk.Digest
-  );
-
-  var Semantic: StdUnits.BundleIndex := StdUnits.BundleIndex();
-  case StdUnits.Open(UnitsBytes) of
-    when Some(const Value: StdUnits.BundleIndex):
-      Semantic := Value;
-    when None:
-      return Error('Cannot decode generated standard-library semantic bundle.');
+  var CompilerDigest: array of uint8 := [];
+  case Cache.UnitDigest(Process.ExecutablePath()) of
+    when Ok(const Digest: array of uint8):
+      CompilerDigest := Digest;
+    when Error(_):
+      return Error('Cannot digest compiler executable for std.fplib build.');
   end case;
 
-  const Native: UnitObject.ArchiveIndex := try UnitObject.OpenArchive(ArchiveBytes);
+  // Use the freshly indexed manifests even if the SDK still contains an older archive.
+  var Snapshot: Workspace.Snapshot := try StdArchive.WithDriver(
+    StandardRoot,
+    Workspace.Snapshot(
+      Sources := Sources, StandardProjects := Sdk.Projects, StandardRoots := Sdk.Roots,
+      StandardIndexCache := Some(Sdk.Index), StandardDigest := Sdk.Digest
+    )
+  );
+  Snapshot.Projects := Snapshot.Projects + Sdk.Projects;
+
+  var World: Model.WorkspaceSemantics := Model.Empty();
+  const Entries: array of StdUnits.UnitEntry := try AnalysisStdUnits.Collect(
+    StandardRoot, var Snapshot, var World
+  );
+  const Native: array of UnitObject.ArchiveUnit := try StdArchive.Compile(
+    StandardRoot, Snapshot.Context, var World
+  );
+  var Semantic: dict of string to StdUnits.UnitEntry := [:];
+  for Item: StdUnits.UnitEntry in Entries do
+    Semantic[Item.RelPath] := Item;
+  end for;
+  var Code: dict of string to array of uint8 := [:];
+  for Item: UnitObject.ArchiveUnit in Native do
+    Code[Item.Prefix] := Item.Data;
+  end for;
   var Packed: ArrayList.Buffer of FpLib.UnitEntry := ArrayList.Empty();
   for Row: Maps.Entry of (string, array of UnitIndex.Candidate) in Maps.Entries(
     Sdk.Index.Units
@@ -88,32 +104,24 @@ begin
         return Error('Unit path lies outside ' + StandardRoot + ': ' + Row.Value[0].Path);
     end case;
 
-    var SemEntry: StdUnits.RawEntry := StdUnits.RawEntry(
-      SourceDigest := [],
-      InterfaceBytes := [],
-      BodyBytes := []
-    );
-    case StdUnits.LookupRaw(Semantic, RelPath) of
-      when Some(const Value: StdUnits.RawEntry):
-        SemEntry := Value;
-      when None:
-        return Error('Missing semantic entry for ' + RelPath + '.');
-    end case;
-
-    const CodeBytes: array of uint8 := if UnitName in Native.Offsets then
-      Arrays.Slice(Native.Raw, Native.Offsets[UnitName], Native.Lengths[UnitName])
+    if not (RelPath in Semantic) then
+      return Error('Missing semantic entry for ' + RelPath + '.');
+    end if;
+    const SemEntry: StdUnits.UnitEntry := Semantic[RelPath];
+    const CodeBytes: array of uint8 := if UnitName in Code then
+      Code[UnitName]
     else
       []
     end if;
 
     const Package: FpUnit.UnitPackage := FpUnit.UnitPackage(
       TargetName := TargetName,
-      CompilerDigest := Semantic.CompilerDigest,
+      CompilerDigest := CompilerDigest,
       UnitName := UnitName,
       InterfaceDigest := SemEntry.SourceDigest,
       BodyDigest := SemEntry.SourceDigest,
       Imports := [],
-      Sections := [SemEntry.InterfaceBytes, CodeBytes, [], SemEntry.BodyBytes, []]
+      Sections := [SemEntry.InterfacePayload, CodeBytes, [], SemEntry.BodyPayload, []]
     );
     const Encoded: array of uint8 := FpUnit.Encode(Package, true);
     ArrayList.Append(
@@ -131,7 +139,7 @@ begin
   return Ok(
     FpLib.Encode(
       TargetName,
-      Semantic.CompilerDigest,
+      CompilerDigest,
       Sdk.Digest,
       IndexBytes,
       ArrayList.Finish(Packed)

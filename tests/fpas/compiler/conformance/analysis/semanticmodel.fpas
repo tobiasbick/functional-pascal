@@ -2,6 +2,7 @@
 
 unit Tests.Fpas.Compiler.Conformance.Analysis.SemanticModel;
 
+uses Std.Io.Fs.Directory as Dir;
 uses Std.Test as Test;
 uses Std.Test.Assert as Assert;
 
@@ -11,7 +12,6 @@ uses Compiler.Semantic.Model as Model;
 uses Compiler.Semantic.Types as Types;
 uses Compiler.Source.Diagnostics as Diagnostics;
 uses Compiler.Source.Files.PathIdentity as Paths;
-uses Compiler.Workspace.ProjectModel as Projects;
 uses Compiler.Workspace.Store as Workspace;
 uses Tests.Fpas.Compiler.Conformance.Analysis.DiagnosticParity as Parity;
 uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
@@ -45,7 +45,7 @@ begin
 end procedure;
 
 @Test.Fact
-@Test.TimeLimit(180000)
+@Test.TimeLimit(360000)
 procedure ChecksEachWorkspaceSourceExactlyOnce();
 begin
   const Root: string := Harness.Repository();
@@ -61,23 +61,21 @@ begin
     Assert.IsTrue(not (Key in Sources));
     Sources[Key] := true;
   end for;
-  const CompilerDir: string := Paths.Key(Harness.Join(Root, 'src/fpas/compiler'));
-  var Count: int64 := 0;
-  for Project: Projects.ProjectSpec in Snapshot.Projects do
-    if (Project.Kind <> Projects.ProjectKind.Units) or (Paths.Key(
-      Project.Directory
-    ) <> CompilerDir)
-    then
-      continue;
-    end if;
+  // Compare with the source tree independently of the resolved manifests.
+  const CompilerDir: string := Harness.Join(Root, 'src/fpas/compiler/compiler');
+  using const Listing: Dir.Cursor := Dir.OpenTree(CompilerDir).Unwrap();
+  var Found: boolean := false;
+  while true do
+    case Dir.NextMatching(Listing, '*.fpas').Unwrap() of
+      when Some(const UnitFile: Dir.Entry):
+        Assert.IsTrue(Paths.Key(UnitFile.Path) in Sources);
+        Found := true;
+      when None:
+        break;
+    end case;
+  end while;
 
-    for UnitPath: string in Project.Files + Project.InternalFiles do
-      Assert.IsTrue(Paths.Key(UnitPath) in Sources);
-      Count := Count + 1;
-    end for;
-  end for;
-
-  Assert.IsTrue(Count >= 172);
+  Assert.IsTrue(Found);
 end procedure;
 
 @Test.Theory

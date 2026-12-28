@@ -3,6 +3,7 @@
 unit Compiler.Source.Files.RuntimeArchive;
 
 uses Std.Collections.ArrayList as ArrayList;
+uses Std.Collections.Arrays as Arrays;
 uses Std.Io.Fs as Fs;
 uses Std.Io.Fs.Path as Paths;
 
@@ -11,6 +12,9 @@ uses Compiler.Source.RuntimeContracts as Contracts;
 uses Compiler.Source.Target as Target;
 uses Compiler.Source.Wire as RawWire;
 uses Compiler.Source.Wire.Stream as Stream;
+
+// Maximum writable runtime storage in a linked program, in bytes.
+public const MaxStorage: int64 := 16 * 1024 * 1024;
 
 // One independently linkable routine and its raw ABI signature.
 public type Member = record
@@ -28,9 +32,9 @@ public type Member = record
   public Storage: int64 := 0;
   // Fixups in groups of four words: site, kind, target, and auxiliary index.
   public Links: array of int64 := [];
-  // Byte offset of the encoded Code and Links inside Contents.Raw, or zero when already decoded.
+  // Byte offset of Code and Links relative to Contents.BodyBase.
   public BodyOffset: int64 := 0;
-  // Byte length of the encoded Code and Links inside Contents.Raw, or zero when already decoded.
+  // Byte length of the encoded Code and Links, or zero for a fresh or loaded member.
   public BodyLength: int64 := 0;
 end record;
 
@@ -44,6 +48,8 @@ public type Contents = record
   public Members: array of Member := [];
   // Complete archive bytes backing lazy per-member decoding.
   public Raw: array of uint8 := [];
+  // Byte offset of the first encoded member after the table of contents.
+  public BodyBase: int64 := 0;
 end record;
 
 // Runtime archive used by the active native build.
@@ -78,6 +84,19 @@ begin
   return Ok(true);
 end function;
 
+// Return the absolute offset of a lazy member, or -1 for a range outside the archive.
+function BodyStart(Data: Contents; Item: Member): int64;
+begin
+  if (Data.BodyBase < 0) or (Item.BodyLength <= 0) or (Item.BodyOffset < 0)
+    or (Item.BodyOffset > Data.Raw.Length() - Data.BodyBase)
+    or (Item.BodyLength > Data.Raw.Length() - Data.BodyBase - Item.BodyOffset)
+  then
+    return -1;
+  end if;
+
+  return Data.BodyBase + Item.BodyOffset;
+end function;
+
 // Return member Id with its Code and Links decoded, caching the decoded body in Selected.
 public function LoadMember(Id: int64): result of (Member, string);
 begin
@@ -90,24 +109,25 @@ begin
     return Ok(Item);
   end if;
 
-  if (Item.BodyLength <= 0) or (Item.BodyOffset < 0)
-    or (Item.BodyOffset + Item.BodyLength > Selected.Raw.Length())
-  then
+  const Start: int64 := BodyStart(Selected, Item);
+  if Start < 0 then
     return Error('invalid runtime archive member');
   end if;
 
-  var Inp: Stream.Reader := Stream.Reader(Data := Selected.Raw, Offset := Item.BodyOffset);
+  var Inp: Stream.Reader := Stream.Reader(
+    Data := Selected.Raw, Offset := Start, Past := Start + Item.BodyLength
+  );
   const Code: array of uint8 := Stream.ReadFrame(var Inp);
   const Links: array of int64 := Stream.ReadNumbers(var Inp);
-  if not Inp.Valid or (Inp.Offset <> Item.BodyOffset + Item.BodyLength)
-    or (Code.Length() = 0) or (Links.Length() mod 4 <> 0)
-  then
+  if not Stream.Done(Inp) or (Code.Length() = 0) or (Links.Length() mod 4 <> 0) then
     return Error('invalid runtime archive member');
   end if;
 
   const Decoded: Member := Item with
     Code := Code;
     Links := Links;
+    BodyOffset := 0;
+    BodyLength := 0;
   end with;
   Selected.Members[Id] := Decoded;
   return Ok(Decoded);
@@ -120,17 +140,30 @@ begin
     Identity.Key(Paths.Join(SourceRoot, Selected.Units[Name], Paths.NativeStyle())));
 end function;
 
-function Magic(): string;
+// Archive version and target of the active compiler and runtime ABI.
+public function Magic(): string;
+ensures (Value: string): Value <> '';
 begin
-  return 'FPAS ARC archive 2 ' + Target.HostTarget();
+  return 'FPAS ARC archive 3 ' + Target.HostTarget();
 end function;
 
 // Encode LibraryData for this toolchain ABI and target, with a content digest and member TOC.
+// Copy unloaded bodies verbatim. Return an empty array for an invalid source range.
 public function Encode(LibraryData: Contents): array of uint8;
 begin
   var Bodies: ArrayList.Buffer of array of uint8 := ArrayList.Empty();
   ArrayList.Reserve(var Bodies, LibraryData.Members.Length());
   for Item: Member in LibraryData.Members do
+    if (Item.BodyLength <> 0) and (Item.Code.Length() = 0) then
+      const Start: int64 := BodyStart(LibraryData, Item);
+      if Start < 0 then
+        return [];
+      end if;
+
+      ArrayList.Append(var Bodies, Arrays.Slice(LibraryData.Raw, Start, Item.BodyLength));
+      continue;
+    end if;
+
     var BodyOut: Stream.Writer := Stream.Writer();
     Stream.Frame(var BodyOut, Item.Code);
     Stream.Numbers(var BodyOut, Item.Links);
@@ -167,10 +200,7 @@ begin
   end for;
 
   const Payload: array of uint8 := Stream.Finish(Out);
-  var File: Stream.Writer := Stream.Writer();
-  Stream.Wide(var File, RawWire.Checksum(Payload, 0, Payload.Length()));
-  Stream.Append(var File, Payload);
-  return Stream.Finish(File);
+  return RawWire.I64(RawWire.Checksum(Payload, 0, Payload.Length())) + Payload;
 end function;
 
 // Read Data after checking its target, format, digest, and member table of contents.
@@ -224,7 +254,7 @@ begin
     const Storage: int64 := Stream.ReadNumber(var Inp);
     const BodyLength: int64 := Stream.ReadNumber(var Inp);
     if not Inp.Valid or (Name.Length() = 0) or (Storage < 0)
-      or (Storage > 16777216) or (Storage mod 8 <> 0)
+      or (Storage > MaxStorage) or (Storage mod 8 <> 0)
       or (BodyLength <= 0) or (BodyLength > Data.Length() - ExpectedBody)
     then
       return Error('invalid runtime archive member');
@@ -250,18 +280,13 @@ begin
     return Error('incomplete runtime archive');
   end if;
 
-  const BodyBase: int64 := Inp.Offset;
-  var Resolved: array of Member := ArrayList.Finish(Members);
-  for I: int64 := 0 to Resolved.Length() - 1 do
-    Resolved[I].BodyOffset := BodyBase + Resolved[I].BodyOffset;
-  end for;
-
   return Ok(
     Contents(
       Units := Units,
       Texts := ArrayList.Finish(Texts),
-      Members := Resolved,
-      Raw := Data
+      Members := ArrayList.Finish(Members),
+      Raw := Data,
+      BodyBase := Inp.Offset
     )
   );
 end function;

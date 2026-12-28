@@ -476,7 +476,8 @@ static bool test_pe_imports(void)
     FpnCode code = {.platform_symbols = &valid, .platform_symbol_count = 1};
     FpnBuffer out = {0};
     uint32_t dir_size = 0;
-    if (!fpn_pe_imports(&code, 0x2000u, &out, &dir_size) || dir_size != 40u || valid.slot == 0) {
+    if (!fpn_pe_imports(&code, 0x2000u, &out, &dir_size) ||
+        dir_size != 2 * FPN_PE_DESCRIPTOR_BYTES || valid.slot == 0) {
         fprintf(stderr, "Expected valid fpn_pe_imports result\n");
         free(out.data);
         return false;
@@ -513,6 +514,19 @@ static bool test_pe_imports(void)
         return false;
     }
     free(out.data);
+
+    /* A first symbol at the exact limit must not hide a second one. */
+    FpnPlatformSymbol exact[2] = {valid, valid};
+    exact[0].symbol.length = FPN_LIMIT - FPN_PE_DESCRIPTOR_BYTES
+        - FPN_PE_IMPORT_OVERHEAD - exact[0].file.length;
+    exact[0].symbol.bytes = NULL;
+    code = (FpnCode){.platform_symbols = exact, .platform_symbol_count = 2};
+    out = (FpnBuffer){0};
+    if (fpn_pe_imports(&code, 0x2000u, &out, &dir_size) || out.data != NULL) {
+        fprintf(stderr, "Expected rejection before allocating an oversized import table\n");
+        free(out.data);
+        return false;
+    }
 
     return true;
 }

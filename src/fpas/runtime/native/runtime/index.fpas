@@ -84,8 +84,7 @@ begin
         const PageBits: uint64 := Value and Pages.PageBaseMask();
         const DirBuckets: Mem.Address := Mem.LoadAddress(Allocator, PageDir.AllocatorDirBuckets());
         const DirMask: uint64 := DirCapacity - cast 1 as uint64;
-        const PageWord: uint64 := PageBits shr cast 16 as uint64;
-        var DirBucket: uint64 := (PageWord xor (PageWord shr cast 16 as uint64)) and DirMask;
+        var DirBucket: uint64 := PageDir.HashPage(PageBits, DirMask);
         var Entry: uint64 := Mem.LoadU64(DirBuckets, DirBucket shl cast 3 as uint64);
         while (Entry <> cast 0 as uint64) and (Entry <> PageBits) do
           DirBucket := (DirBucket + cast 1 as uint64) and DirMask;

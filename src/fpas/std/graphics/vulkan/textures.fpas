@@ -138,14 +138,7 @@ begin
     return Error(ErrorKind.BudgetExceeded('texture bytes'));
   end if;
   const Data: Driver.View := Context.Session.Data;
-  if C.Load(Data.InFlight) then
-    if not (try Graphics.Checked(Resources.Wait(Data, Data.Submitted, $ffffffffffffffff))) then
-      return Error(ErrorKind.Backend(Model.VulkanError.InvalidReply('vkWaitForFences')));
-    end if;
-
-    C.Store(Data.InFlight, false);
-  end if;
-
+  discard try Graphics.Checked(Transfers.Wait(Data));
   Collect(Context, false);
 
   const State: Canvas.View := Context.Data;

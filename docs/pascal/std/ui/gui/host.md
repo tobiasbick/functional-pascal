@@ -65,16 +65,14 @@ both call the editor's message handler.
 
 ## Shared CUI core and session engine
 
-Internal host units provide the shared CUI core frame, input router, renderer presenters, and FPAS-owned session engine:
+The [session engine](../../../../../src/fpas/std/ui/gui/host/session.fpas) uses the [CUI core](../../../../../src/fpas/std/ui/gui/host/core.fpas) for each frame.
+The [input router](../../../../../src/fpas/std/ui/gui/host/router.fpas) uses [key and window maps](../../../../../src/fpas/std/ui/gui/host/keymap.fpas) and the displayed hit regions.
+The [platform bridge](../../../../../src/fpas/std/ui/gui/host/platform.fpas) records cursor, caret, clipboard and title-bar requests.
 
-- [CUI core bindings](../../../../../src/fpas/std/ui/gui/host/core.fpas) (`Std.Ui.Gui.Host.Core`) wrap `cui_create`, `cui_begin_frame`, `cui_dispatch_input`, `cui_end_frame`, draw data, and frame snapshot helpers.
-- [Key and window maps](../../../../../src/fpas/std/ui/gui/host/keymap.fpas) (`Std.Ui.Gui.Host.KeyMap`) translate `Std.Ui.Window` scan codes, modifiers, buttons, wheels, cursors, caption hits, and window states.
-- [Platform callback bridge](../../../../../src/fpas/std/ui/gui/host/platform.fpas) (`Std.Ui.Gui.Host.Platform`) records cursor, caret, clipboard, and title-bar button callbacks and holds ready clipboard text.
-- [Input router](../../../../../src/fpas/std/ui/gui/host/router.fpas) (`Std.Ui.Gui.Host.Router`) batches pointer and keyboard events, manages deferred paste, and snapshots displayed hit and caption regions.
-- [Session engine](../../../../../src/fpas/std/ui/gui/host/session.fpas) (`Std.Ui.Gui.Host.Session`) drives the MVU runner, `Presenter` interface, wakeup scheduling, live-resize redraws, and reverse-order teardown on `Std.Ui.Window`.
-- [Desktop software presenter](../../../../../src/fpas/std/ui/gui/host/software.fpas) (`Std.Ui.Gui.Host.Software`) binds `cui_sw_create`, `cui_sw_iface` and `cui_sw_render` with retained BGRA buffers, incremental tile damage, and `Std.Ui.Window.WithSoftware`.
-- [Desktop Vulkan presenter](../../../../../src/fpas/std/ui/gui/host/vulkan.fpas) (`Std.Ui.Gui.Host.Vulkan`) binds CUI texture callbacks and `DrawData` directly to `Std.Graphics.Vulkan.UiLayer` with owned deferred draw-list retention for retry.
-- [Desktop renderer selector](../../../../../src/fpas/std/ui/gui/host/desktop.fpas) (`Std.Ui.Gui.Host.Desktop`) opens one `Std.Ui.Window` and selects `Automatic` (hardware Vulkan with same-window software fallback on missing or CPU-only Vulkan), strict `Vulkan`, or `Software` without loading Vulkan.
+The [desktop host](../../../../../src/fpas/std/ui/gui/host/desktop.fpas) selects a [renderer](renderers.md) for the open window.
+The [software presenter](../../../../../src/fpas/std/ui/gui/host/software.fpas) retains a BGRA buffer and updates damaged tiles.
+The [Vulkan presenter](../../../../../src/fpas/std/ui/gui/host/vulkan.fpas) sends CUI draw data to `Std.Graphics.Vulkan.UiLayer`.
+If presentation is deferred, it keeps a [copy of the draw list](../../graphics/vulkan/shaders.md#ui-pipeline-shaders) and holds its textures for the retry.
 
 ## Run the example
 
@@ -104,16 +102,8 @@ The native test copies internal units under a test namespace. Keep public GUI un
 The fixture preserves the directory structure and imports public units from the SDK.
 
 Use [Std.Test.Gui](../../../../../src/fpas/std/test/gui.fpas) to compare a view with direct CUI drawing.
-`Std.Test.Gui` shares `Std.Ui.Gui.Host.Core` and `Std.Ui.Gui.Host.Router` with the session engine for key, text, focus, and shortcut routing.
-Create one state with `Session.Open()` per context. Between CUI frame begin and end, call
-`Session.Paint(var State, Context, Tree, Number)` with a positive frame number.
-Apply the returned messages after drawing. Call `Session.Close(var State)` before destroying the context.
-The caller owns the CUI context and supplies its pointer. A render error fails the test.
-Keep one mutable session per context. Do not copy it or share it between threads.
-See the [headless test](../../../../../tests/native/gui/workflows.fpas) for a complete frame.
+It shares the host's input router. See [frame ownership](testing.md#frame-ownership) and the [headless test](../../../../../tests/native/gui/workflows.fpas).
 
-[Session engine](../../../../../src/fpas/std/ui/gui/host/session.fpas) ·
-[Desktop renderer](../../../../../src/fpas/std/ui/gui/host/desktop.fpas) ·
 [Editor input](../../../../../src/fpas/std/ui/gui/inputs/buffers.fpas) ·
 [Host source](../../../../../src/fpas/std/ui/gui.fpas) ·
 [Widget renderer](../../../../../src/fpas/std/ui/gui/rendering/widgets.fpas) ·

@@ -99,6 +99,42 @@ begin
 end procedure;
 
 @Test.Fact
+procedure LongFieldsRespectByteLimitsAndFirstDelimiter();
+begin
+  for Width: int64 in [15, 16, 17, 31, 32, 33, 63, 64, 65] do
+    const Prefix: string := 'data:';
+    const Value: array of uint8 := array.CreateFilled(Width, cast 65 as uint8);
+    const Body: array of uint8 := Prefix.ToUtf8Bytes() + Value;
+    var S: Sse.Reader := Sse.Reader(MaxLine := Body.Length());
+    var Cursor: int64 := 0;
+    Assert.IsTrue(Sse.Feed(var S, Prefix.ToUtf8Bytes(), var Cursor).Unwrap() is None);
+    Cursor := 0;
+    Assert.IsTrue(Sse.Feed(var S, Value + [13], var Cursor).Unwrap() is None);
+    Assert.Equal(Width + 1, Cursor);
+
+    Cursor := 0;
+    const Tail: array of uint8 := [10, 10] + Body + [65, 10];
+    Assert.Equal(Value, Sse.Feed(var S, Tail, var Cursor).Unwrap().Unwrap().Data.ToUtf8Bytes());
+    Assert.Equal(2, Cursor);
+    const BadByte: int64 := Body.Length() * 2 + 3;
+    Assert.IsTrue(Sse.Feed(var S, Tail, var Cursor) = Error(Sse.StreamError.LineLimit(BadByte)));
+    Assert.Equal(Tail.Length() - 1, Cursor);
+  end for;
+end procedure;
+
+@Test.Fact
+procedure ReducedLineBudgetRejectsAnOversizedPartialField();
+begin
+  var S: Sse.Reader := Sse.Reader(MaxLine := 6);
+  var Cursor: int64 := 0;
+  Assert.IsTrue(Sse.Feed(var S, 'data:a'.ToUtf8Bytes(), var Cursor).Unwrap() is None);
+  S.MaxLine := 5;
+  Cursor := 0;
+  Assert.IsTrue(Sse.Feed(var S, [10, 10], var Cursor) is Error(Sse.StreamError.LineLimit(5)));
+  Assert.Equal(0, Cursor);
+end procedure;
+
+@Test.Fact
 procedure InvalidUtf8AfterSplitBom();
 begin
   var S: Sse.Reader := Sse.Reader();

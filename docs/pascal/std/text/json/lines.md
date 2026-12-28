@@ -15,6 +15,8 @@ The returned byte array can go directly to a file writer.
 A call stops after one document. Keep the same chunk and cursor to resume.
 The reader keeps its byte positions, record number and pending input private.
 The limit excludes the line delimiter. A lone CR counts as record data.
+If you reduce `Limit`, the next nonempty `Feed` or `Finish` checks the pending record against the new limit.
+The reader merges fragments in pairs and scans for LF within the remaining record budget.
 The reader accepts an empty stream and a complete last value without LF.
 It rejects blank records, leading byte order marks and malformed JSON.
 The JSON parser also checks nesting and duplicate object keys.

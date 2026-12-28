@@ -123,6 +123,8 @@ If the rounded nanosecond count exceeds `Std.Time.Duration` bounds, `ParseDurati
 Every `Parse*` routine returns `result of (T, UnitParseError)`.
 Every `Offset` is a zero-based UTF-8 byte index into the input string.
 Range failures without a tighter parser offset report `Offset := 0`.
+The parser checks decimal syntax first, then the unit symbol, then the numeric range.
+For example, `ParseLength('1e500 kg')` reports an incompatible unit before it tries to round the number.
 
 | `UnitParseError` variant | Cause |
 | --- | --- |

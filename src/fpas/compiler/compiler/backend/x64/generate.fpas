@@ -32,6 +32,7 @@ uses Compiler.Backend.X64.Object.Link as ObjectLink;
 uses Compiler.Backend.X64.Stubs as Stubs;
 uses Compiler.Backend.X64.Tasks as Tasks;
 uses Compiler.Source.Diagnostics.Origin as Origin;
+uses Compiler.Source.Files.RuntimeArchive as Archive;
 uses Compiler.Source.Phases as Phases;
 uses Compiler.Ssa.Model as Ssa;
 uses Compiler.Ssa.Opcodes as Op;
@@ -573,7 +574,7 @@ begin
     Index := Index + cast 1 as uint64;
   end while;
 
-  if cast TailWords as uint64 > (cast 16777216 as uint64 - Layout.TaskStateSize) div
+  if cast TailWords as uint64 > (cast Archive.MaxStorage as uint64 - Layout.TaskStateSize) div
     Layout.WordSize
   then
     return 'tail argument window exceeds the runtime data limit';

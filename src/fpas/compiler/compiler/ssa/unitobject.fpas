@@ -483,50 +483,6 @@ begin
   end if) + '|' + TypeKeyCached(Prog, Row.Signature, var Cache);
 end function;
 
-procedure WriteU64(var Out: Stream.Writer; Value: uint64);
-begin
-  const Low: int64 := cast (Value and cast $ffffffff as uint64) as int64;
-  const High: int64 := cast ((Value shr cast 32 as uint64) and cast $ffffffff as uint64) as int64;
-  Stream.Append(var Out, Wire.U32(Low) + Wire.U32(High));
-end procedure;
-
-function ReadU64(var Input: Stream.Reader): uint64;
-begin
-  const At: int64 := Input.Offset;
-  if not Input.Valid or (Input.Data.Length() - At < 8) then
-    Input.Valid := false;
-    return cast 0 as uint64;
-  end if;
-
-  Input.Offset := At + 8;
-  const Low: uint64 := cast Wire.ReadWord(Input.Data, At) as uint64;
-  const High: uint64 := cast Wire.ReadWord(Input.Data, At + 4) as uint64;
-  return Low or (High shl cast 32 as uint64);
-end function;
-
-procedure WriteTexts(var Out: Stream.Writer; Values: array of string);
-begin
-  Stream.Number(var Out, Values.Length());
-  for Value: string in Values do
-    Stream.Text(var Out, Value);
-  end for;
-end procedure;
-
-function ReadTexts(var Input: Stream.Reader): array of string;
-begin
-  const Count: int64 := Stream.Count(var Input);
-  if Count = 0 then
-    return [];
-  end if;
-
-  var Values: array of string := array.CreateFilled(Count, '');
-  for I: int64 := 0 to Count - 1 do
-    Values[I] := Stream.ReadText(var Input);
-  end for;
-
-  return Values;
-end function;
-
 function InternManifestText(
   var EncIds: dict of string to int64;
   var EncTexts: ArrayList.Buffer of string;
@@ -560,6 +516,24 @@ begin
   end for;
 end procedure;
 
+const TypeOwns: int64 := 1;
+const TypeNamed: int64 := 2;
+const TypeRelease: int64 := 4;
+const TypeGeneric: int64 := 8;
+const TypeAggregate: int64 := 16;
+const TypeFlags: int64 := TypeOwns or TypeNamed or TypeRelease or TypeGeneric or TypeAggregate;
+const GlobalMutable: int64 := 1;
+const GlobalOwned: int64 := 2;
+
+function FlagIf(Enabled: boolean; Mask: int64): int64;
+begin
+  if Enabled then
+    return Mask;
+  end if;
+
+  return 0;
+end function;
+
 // Encode a LinkManifest with a local string table and length-framed type entries so decoders
 // can skip already-known types without parsing or allocating their bodies.
 public function EncodeManifest(Manifest: LinkManifest): array of uint8;
@@ -569,36 +543,17 @@ begin
   var Body: Stream.Writer := Stream.Writer();
   Stream.Number(var Body, Manifest.Types.Length());
   for Item: ManifestType in Manifest.Types do
-    const Flags: int64 := (if Item.Owns then
-      1
-    else
-      0
-    end if)
-      or (if Item.Name <> '' then
-      2
-    else
-      0
-    end if)
-      or (if Item.ReleaseName <> '' then
-      4
-    else
-      0
-    end if)
-      or (if Item.GenericTemplate <> '' then
-      8
-    else
-      0
-    end if)
-      or (if Item.HasCAggregate then
-      16
-    else
-      0
-    end if);
+    const Flags: int64 := FlagIf(Item.Owns, TypeOwns) or FlagIf(Item.Name <> '', TypeNamed)
+      or FlagIf(
+      Item.ReleaseName <> '',
+      TypeRelease
+    ) or FlagIf(Item.GenericTemplate <> '', TypeGeneric)
+      or FlagIf(Item.HasCAggregate, TypeAggregate);
     const KeyId: int64 := InternManifestText(var EncIds, var EncTexts, Item.Key);
     var FrameOut: Stream.Writer := Stream.Writer();
     Stream.Number(var FrameOut, cast Item.Kind as int64);
     Stream.Number(var FrameOut, Flags);
-    if (Flags and 2) <> 0 then
+    if (Flags and TypeNamed) <> 0 then
       Stream.Number(var FrameOut, InternManifestText(var EncIds, var EncTexts, Item.Name));
     end if;
 
@@ -609,41 +564,41 @@ begin
         Stream.Number(var FrameOut, InternManifestText(var EncIds, var EncTexts, Item.FirstKey));
         Stream.Number(var FrameOut, InternManifestText(var EncIds, var EncTexts, Item.SecondKey));
       when Program.KindSubrange:
-        WriteU64(var FrameOut, Item.Low);
-        WriteU64(var FrameOut, Item.High);
+        Stream.U64(var FrameOut, Item.Low);
+        Stream.U64(var FrameOut, Item.High);
       when Program.KindRecord:
         WriteManifestTextIds(var FrameOut, var EncIds, var EncTexts, Item.FieldNames);
         WriteManifestTextIds(var FrameOut, var EncIds, var EncTexts, Item.FieldTypes);
-        if (Flags and 4) <> 0 then
+        if (Flags and TypeRelease) <> 0 then
           Stream.Number(
             var FrameOut,
             InternManifestText(var EncIds, var EncTexts, Item.ReleaseName)
           );
         end if;
       when Program.KindEnum:
-        WriteU64(var FrameOut, Item.FlavorOrArity);
+        Stream.U64(var FrameOut, Item.FlavorOrArity);
         Stream.Number(var FrameOut, Item.Variants.Length());
         for Variant: ManifestVariant in Item.Variants do
           Stream.Number(var FrameOut, InternManifestText(var EncIds, var EncTexts, Variant.Name));
-          WriteU64(var FrameOut, Variant.Ordinal);
+          Stream.U64(var FrameOut, Variant.Ordinal);
           WriteManifestTextIds(var FrameOut, var EncIds, var EncTexts, Variant.FieldNames);
           WriteManifestTextIds(var FrameOut, var EncIds, var EncTexts, Variant.FieldTypes);
         end for;
       when Program.KindCallable:
         Stream.Number(var FrameOut, InternManifestText(var EncIds, var EncTexts, Item.FirstKey));
-        WriteU64(var FrameOut, Item.FlavorOrArity);
+        Stream.U64(var FrameOut, Item.FlavorOrArity);
         WriteManifestTextIds(var FrameOut, var EncIds, var EncTexts, Item.FieldTypes);
         Stream.Number(var FrameOut, Item.ParamModes.Length());
         for Mode: uint64 in Item.ParamModes do
           Stream.Number(var FrameOut, cast Mode as int64);
         end for;
       when Program.KindHostResource:
-        WriteU64(var FrameOut, Item.FlavorOrArity);
+        Stream.U64(var FrameOut, Item.FlavorOrArity);
       else
         null;
     end case;
 
-    if (Flags and 8) <> 0 then
+    if (Flags and TypeGeneric) <> 0 then
       Stream.Number(
         var FrameOut,
         InternManifestText(var EncIds, var EncTexts, Item.GenericTemplate)
@@ -651,7 +606,7 @@ begin
       WriteManifestTextIds(var FrameOut, var EncIds, var EncTexts, Item.GenericArgs);
     end if;
 
-    if (Flags and 16) <> 0 then
+    if (Flags and TypeAggregate) <> 0 then
       Stream.Number(var FrameOut, Item.CAggSize);
       Stream.Number(var FrameOut, Item.CAggAlign);
       Stream.Frame(var FrameOut, Item.CAggParts);
@@ -667,18 +622,7 @@ begin
     Stream.Number(var Body, InternManifestText(var EncIds, var EncTexts, Item.Name));
     Stream.Number(var Body, InternManifestText(var EncIds, var EncTexts, Item.TypeKey));
     Stream.Number(var Body, InternManifestText(var EncIds, var EncTexts, Item.InitializerName));
-    Stream.Number(
-      var Body,
-      (if Item.Mutable then
-        1
-      else
-        0
-      end if) or (if Item.Owned then
-        2
-      else
-        0
-      end if)
-    );
+    Stream.Number(var Body, FlagIf(Item.Mutable, GlobalMutable) or FlagIf(Item.Owned, GlobalOwned));
   end for;
 
   Stream.Number(var Body, Manifest.CLibraries.Length());
@@ -687,7 +631,7 @@ begin
     Stream.Number(var Body, InternManifestText(var EncIds, var EncTexts, Lib.Name));
     Stream.Number(var Body, Lib.OsTags.Length());
     for Tag: uint64 in Lib.OsTags do
-      WriteU64(var Body, Tag);
+      Stream.U64(var Body, Tag);
     end for;
 
     WriteManifestTextIds(var Body, var EncIds, var EncTexts, Lib.Files);
@@ -802,10 +746,12 @@ function ReadManifestTypeBody(
   BodyEnd: int64
 ): result of (ManifestType, string);
 begin
+  const PayloadEnd: int64 := Input.Past;
+  Input.Past := BodyEnd;
   const KindRaw: int64 := Stream.ReadNumber(var Input);
   const Flags: int64 := Stream.ReadNumber(var Input);
   if not Input.Valid or (Key = '') or (KindRaw < cast Program.KindArray as int64)
-    or (KindRaw > cast Program.KindAtomic as int64) or (Flags < 0) or (Flags > 31)
+    or (KindRaw > cast Program.KindAtomic as int64) or (Flags < 0) or (Flags > TypeFlags)
   then
     return Error('Unit object manifest type entry is invalid.');
   end if;
@@ -814,9 +760,9 @@ begin
   var Item: ManifestType := ManifestType(
     Key := Key,
     Kind := Kind,
-    Owns := (Flags and 1) <> 0
+    Owns := (Flags and TypeOwns) <> 0
   );
-  if (Flags and 2) <> 0 then
+  if (Flags and TypeNamed) <> 0 then
     Item.Name := ReadManifestSpanText(Data, Spans, var Input);
   end if;
 
@@ -827,8 +773,8 @@ begin
       Item.FirstKey := ReadManifestSpanText(Data, Spans, var Input);
       Item.SecondKey := ReadManifestSpanText(Data, Spans, var Input);
     when Program.KindSubrange:
-      Item.Low := ReadU64(var Input);
-      Item.High := ReadU64(var Input);
+      Item.Low := Stream.ReadU64(var Input);
+      Item.High := Stream.ReadU64(var Input);
     when Program.KindRecord:
       Item.FieldNames := ReadManifestSpanTexts(Data, Spans, var Input);
       Item.FieldTypes := ReadManifestSpanTexts(Data, Spans, var Input);
@@ -836,11 +782,11 @@ begin
         return Error('Unit object manifest record fields are malformed.');
       end if;
 
-      if (Flags and 4) <> 0 then
+      if (Flags and TypeRelease) <> 0 then
         Item.ReleaseName := ReadManifestSpanText(Data, Spans, var Input);
       end if;
     when Program.KindEnum:
-      Item.FlavorOrArity := ReadU64(var Input);
+      Item.FlavorOrArity := Stream.ReadU64(var Input);
       const VarCount: int64 := Stream.Count(var Input);
       var Variants: array of ManifestVariant := if VarCount > 0 then
         array.CreateFilled(VarCount, ManifestVariant())
@@ -849,7 +795,7 @@ begin
       end if;
       for J: int64 := 0 to VarCount - 1 do
         const VarName: string := ReadManifestSpanText(Data, Spans, var Input);
-        const Ordinal: uint64 := ReadU64(var Input);
+        const Ordinal: uint64 := Stream.ReadU64(var Input);
         const FieldNames: array of string := ReadManifestSpanTexts(Data, Spans, var Input);
         const FieldTypes: array of string := ReadManifestSpanTexts(Data, Spans, var Input);
         if not Input.Valid or (FieldNames.Length() <> FieldTypes.Length()) then
@@ -867,7 +813,7 @@ begin
       Item.Variants := Variants;
     when Program.KindCallable:
       Item.FirstKey := ReadManifestSpanText(Data, Spans, var Input);
-      Item.FlavorOrArity := ReadU64(var Input);
+      Item.FlavorOrArity := Stream.ReadU64(var Input);
       Item.FieldTypes := ReadManifestSpanTexts(Data, Spans, var Input);
       const ModeCount: int64 := Stream.Count(var Input);
       if not Input.Valid or (ModeCount <> Item.FieldTypes.Length()) then
@@ -890,17 +836,17 @@ begin
 
       Item.ParamModes := Modes;
     when Program.KindHostResource:
-      Item.FlavorOrArity := ReadU64(var Input);
+      Item.FlavorOrArity := Stream.ReadU64(var Input);
     else
       null;
   end case;
 
-  if (Flags and 8) <> 0 then
+  if (Flags and TypeGeneric) <> 0 then
     Item.GenericTemplate := ReadManifestSpanText(Data, Spans, var Input);
     Item.GenericArgs := ReadManifestSpanTexts(Data, Spans, var Input);
   end if;
 
-  if (Flags and 16) <> 0 then
+  if (Flags and TypeAggregate) <> 0 then
     Item.HasCAggregate := true;
     Item.CAggSize := Stream.ReadNumber(var Input);
     Item.CAggAlign := Stream.ReadNumber(var Input);
@@ -920,6 +866,7 @@ begin
     return Error('Unit object manifest type entry is malformed.');
   end if;
 
+  Input.Past := PayloadEnd;
   return Ok(Item);
 end function;
 
@@ -997,18 +944,20 @@ begin
     const TypeKey: string := ReadManifestSpanText(Data, Spans, var Input);
     const InitName: string := ReadManifestSpanText(Data, Spans, var Input);
     const Flags: int64 := Stream.ReadNumber(var Input);
-    if not Input.Valid or (Key = '') or (TypeKey = '') or (Flags < 0) or (Flags > 3) then
+    if not Input.Valid or (Key = '') or (TypeKey = '') or (Flags < 0) or (Flags > (GlobalMutable
+      or GlobalOwned))
+    then
       return Error('Unit object manifest global entry is invalid.');
     end if;
 
-    const Owned: boolean := (Flags and 2) <> 0;
+    const Owned: boolean := (Flags and GlobalOwned) <> 0;
     MergeManifestGlobal(
       ManifestGlobal(
         Key := Key,
         Name := Name,
         TypeKey := TypeKey,
         InitializerName := InitName,
-        Mutable := (Flags and 1) <> 0,
+        Mutable := (Flags and GlobalMutable) <> 0,
         Owned := Owned
       ),
       var GlobalsOut,
@@ -1027,7 +976,7 @@ begin
       []
     end if;
     for J: int64 := 0 to TagCount - 1 do
-      OsTags[J] := ReadU64(var Input);
+      OsTags[J] := Stream.ReadU64(var Input);
     end for;
 
     const Files: array of string := ReadManifestSpanTexts(Data, Spans, var Input);
@@ -1074,132 +1023,6 @@ begin
   return Ok(true);
 end function;
 
-// Return Data's decoded LinkManifest in wire order, using ManifestBytes when present.
-public function ReadBundleManifest(Data: Bundle): result of (LinkManifest, string);
-begin
-  if Data.ManifestBytes.Length() = 0 then
-    return Ok(Data.Manifest);
-  end if;
-
-  const Raw: array of uint8 := Data.ManifestBytes;
-  var Input: Stream.Reader := Stream.Reader(Data := Raw);
-  const Spans: array of int64 := try ReadManifestStringSpans(Raw, var Input);
-  const TypeCount: int64 := Stream.Count(var Input);
-  var Types: array of ManifestType := if TypeCount > 0 then
-    array.CreateFilled(TypeCount, ManifestType())
-  else
-    []
-  end if;
-  for I: int64 := 0 to TypeCount - 1 do
-    const Key: string := ReadManifestSpanText(Raw, Spans, var Input);
-    const BodyLen: int64 := Stream.Count(var Input);
-    if not Input.Valid or (Key = '') or (BodyLen < 0)
-      or (BodyLen > Raw.Length() - Input.Offset)
-    then
-      return Error('Unit object manifest type frame is invalid.');
-    end if;
-
-    const BodyEnd: int64 := Input.Offset + BodyLen;
-    Types[I] := try ReadManifestTypeBody(Raw, Spans, var Input, Key, BodyEnd);
-  end for;
-
-  const GlobalCount: int64 := Stream.Count(var Input);
-  var Globals: array of ManifestGlobal := if GlobalCount > 0 then
-    array.CreateFilled(GlobalCount, ManifestGlobal())
-  else
-    []
-  end if;
-  for I: int64 := 0 to GlobalCount - 1 do
-    const Key: string := ReadManifestSpanText(Raw, Spans, var Input);
-    const Name: string := ReadManifestSpanText(Raw, Spans, var Input);
-    const TypeKey: string := ReadManifestSpanText(Raw, Spans, var Input);
-    const InitName: string := ReadManifestSpanText(Raw, Spans, var Input);
-    const Flags: int64 := Stream.ReadNumber(var Input);
-    if not Input.Valid or (Key = '') or (TypeKey = '') or (Flags < 0) or (Flags > 3) then
-      return Error('Unit object manifest global entry is invalid.');
-    end if;
-
-    Globals[I] := ManifestGlobal(
-      Key := Key,
-      Name := Name,
-      TypeKey := TypeKey,
-      InitializerName := InitName,
-      Mutable := (Flags and 1) <> 0,
-      Owned := (Flags and 2) <> 0
-    );
-  end for;
-
-  const CLibCount: int64 := Stream.Count(var Input);
-  var CLibraries: array of ManifestCLibrary := if CLibCount > 0 then
-    array.CreateFilled(CLibCount, ManifestCLibrary())
-  else
-    []
-  end if;
-  for I: int64 := 0 to CLibCount - 1 do
-    const Key: string := ReadManifestSpanText(Raw, Spans, var Input);
-    const Name: string := ReadManifestSpanText(Raw, Spans, var Input);
-    const TagCount: int64 := Stream.Count(var Input);
-    var OsTags: array of uint64 := if TagCount > 0 then
-      array.CreateFilled(TagCount, cast 0 as uint64)
-    else
-      []
-    end if;
-    for J: int64 := 0 to TagCount - 1 do
-      OsTags[J] := ReadU64(var Input);
-    end for;
-
-    const Files: array of string := ReadManifestSpanTexts(Raw, Spans, var Input);
-    if not Input.Valid or (OsTags.Length() <> Files.Length()) then
-      return Error('Unit object manifest C library entry is invalid.');
-    end if;
-
-    CLibraries[I] := ManifestCLibrary(
-      Key := Key,
-      Name := Name,
-      OsTags := OsTags,
-      Files := Files
-    );
-  end for;
-
-  const CImportCount: int64 := Stream.Count(var Input);
-  var CImports: array of ManifestCImport := if CImportCount > 0 then
-    array.CreateFilled(CImportCount, ManifestCImport())
-  else
-    []
-  end if;
-  for I: int64 := 0 to CImportCount - 1 do
-    const Key: string := ReadManifestSpanText(Raw, Spans, var Input);
-    const LibraryKey: string := ReadManifestSpanText(Raw, Spans, var Input);
-    const Name: string := ReadManifestSpanText(Raw, Spans, var Input);
-    const SignatureKey: string := ReadManifestSpanText(Raw, Spans, var Input);
-    const SaveError: boolean := Stream.ReadFlag(var Input);
-    if not Input.Valid or (Key = '') or (Name = '') or (SignatureKey = '') then
-      return Error('Unit object manifest C import entry is invalid.');
-    end if;
-
-    CImports[I] := ManifestCImport(
-      Key := Key,
-      LibraryKey := LibraryKey,
-      Name := Name,
-      SignatureKey := SignatureKey,
-      SaveError := SaveError
-    );
-  end for;
-
-  if not Input.Valid or (Input.Offset <> Raw.Length()) then
-    return Error('Unit object manifest payload is malformed.');
-  end if;
-
-  return Ok(
-    LinkManifest(
-      Types := Types,
-      Globals := Globals,
-      CLibraries := CLibraries,
-      CImports := CImports
-    )
-  );
-end function;
-
 // Encode Data into the versioned binary unit-object format.
 public function Encode(Data: Bundle): array of uint8;
 begin
@@ -1211,14 +1034,14 @@ begin
     Stream.Frame(var Out, Bytes);
   end for;
 
-  WriteTexts(var Out, Data.Names);
-  WriteTexts(var Out, Data.TypeKeys);
-  WriteTexts(var Out, Data.Globals);
-  WriteTexts(var Out, Data.GlobalInits);
-  WriteTexts(var Out, Data.OwnedGlobalInits);
-  WriteTexts(var Out, Data.ReleaseRoutines);
-  WriteTexts(var Out, Data.CImports);
-  WriteTexts(var Out, Data.CLibraries);
+  Stream.Texts(var Out, Data.Names);
+  Stream.Texts(var Out, Data.TypeKeys);
+  Stream.Texts(var Out, Data.Globals);
+  Stream.Texts(var Out, Data.GlobalInits);
+  Stream.Texts(var Out, Data.OwnedGlobalInits);
+  Stream.Texts(var Out, Data.ReleaseRoutines);
+  Stream.Texts(var Out, Data.CImports);
+  Stream.Texts(var Out, Data.CLibraries);
 
   Stream.Number(var Out, Data.Routines.Length());
   for Item: RoutineObject in Data.Routines do
@@ -1228,7 +1051,7 @@ begin
     Stream.Number(var Out, cast Item.Captures as int64);
     Stream.Text(var Out, Item.SignatureKey);
     Stream.Text(var Out, Item.GenericTemplate);
-    WriteTexts(var Out, Item.GenericArgs);
+    Stream.Texts(var Out, Item.GenericArgs);
     Stream.Number(var Out, Item.Flags);
     Stream.Number(var Out, Item.TailWords);
     Stream.Number(var Out, Item.EntryOffset);
@@ -1249,8 +1072,7 @@ begin
     EncodeManifest(Data.Manifest)
   end if;
   Stream.Frame(var Out, ManifestBytes);
-  const Payload: array of uint8 := Stream.Finish(Out);
-  return Payload + Wire.U32(Wire.Checksum(Payload, 0, Payload.Length()));
+  return Wire.Seal(Stream.Finish(Out));
 end function;
 
 function DecodeRange(
@@ -1271,7 +1093,7 @@ begin
     return Error('Unit object checksum does not match.');
   end if;
 
-  var Input: Stream.Reader := Stream.Reader(Data := Data, Offset := Start);
+  var Input: Stream.Reader := Stream.Reader(Data := Data, Offset := Start, Past := PayloadLimit);
   if Stream.ReadText(var Input) <> Magic() then
     return Error('Unit object target or version does not match.');
   end if;
@@ -1288,19 +1110,24 @@ begin
     Strings[I] := Stream.ReadFrame(var Input);
   end for;
 
-  const Names: array of string := ReadTexts(var Input);
-  const TypeKeys: array of string := ReadTexts(var Input);
-  const Globals: array of string := ReadTexts(var Input);
-  const GlobalInits: array of string := ReadTexts(var Input);
-  const OwnedGlobalInits: array of string := ReadTexts(var Input);
-  const ReleaseRoutines: array of string := ReadTexts(var Input);
-  const CImports: array of string := ReadTexts(var Input);
-  const CLibraries: array of string := ReadTexts(var Input);
+  const Names: array of string := Stream.ReadTexts(var Input);
+  const TypeKeys: array of string := Stream.ReadTexts(var Input);
+  const Globals: array of string := Stream.ReadTexts(var Input);
+  const GlobalInits: array of string := Stream.ReadTexts(var Input);
+  const OwnedGlobalInits: array of string := Stream.ReadTexts(var Input);
+  const ReleaseRoutines: array of string := Stream.ReadTexts(var Input);
+  const CImports: array of string := Stream.ReadTexts(var Input);
+  const CLibraries: array of string := Stream.ReadTexts(var Input);
   if not Input.Valid or (GlobalInits.Length() <> Globals.Length()) then
     return Error('Unit object global initializer table is invalid.');
   end if;
 
   const RoutineCount: int64 := Stream.Count(var Input);
+  // Twelve fields and at least one machine code byte precede any relocations.
+  const MinRoutineBytes: int64 := 12 + 1;
+  if not Input.Valid or (RoutineCount > (PayloadLimit - Input.Offset) div MinRoutineBytes) then
+    return Error('Unit object routine table is truncated.');
+  end if;
   const EmptyRoutine: RoutineObject := RoutineObject(
     Name := '',
     SigKey := '',
@@ -1320,7 +1147,7 @@ begin
     const Captures: int64 := Stream.ReadNumber(var Input);
     const SignatureKey: string := Stream.ReadText(var Input);
     const GenericTemplate: string := Stream.ReadText(var Input);
-    const GenericArgs: array of string := ReadTexts(var Input);
+    const GenericArgs: array of string := Stream.ReadTexts(var Input);
     const Flags: int64 := Stream.ReadNumber(var Input);
     const TailWords: int64 := Stream.ReadNumber(var Input);
     const EntryOffset: int64 := Stream.ReadNumber(var Input);
@@ -1372,7 +1199,7 @@ begin
   end for;
 
   const ManifestBytes: array of uint8 := Stream.ReadFrame(var Input);
-  if not Input.Valid or (Input.Offset <> PayloadLimit) then
+  if not Stream.Done(Input) then
     return Error('Unit object payload is malformed.');
   end if;
 

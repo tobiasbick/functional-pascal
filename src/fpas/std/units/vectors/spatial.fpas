@@ -5,7 +5,6 @@ unit Std.Units.Vectors.Spatial;
 uses Std.Math as Math;
 uses Std.Math.Linear as Linear;
 uses Std.Math.Linear.Vectors as LinearVec;
-uses Std.Time as Time;
 uses Std.Units as Units;
 uses Std.Units.Scale as Scale;
 
@@ -1322,15 +1321,6 @@ public function DisplacementFromVelocity3(
   Elapsed: Units.Duration
 ): result of (Displacement3, Units.UnitError);
 begin
-  const Nanos: int128 := Time.TotalNanoseconds(Elapsed);
-  if Nanos < 0 then
-    return Error(Units.UnitError.NegativeValue);
-  end if;
-
-  if Nanos = 0 then
-    return Ok(Displacement3.Zero());
-  end if;
-
   const DX: float64 := try Scale.MultiplyByDuration(Rate.XValue, Elapsed);
   const DY: float64 := try Scale.MultiplyByDuration(Rate.YValue, Elapsed);
   const DZ: float64 := try Scale.MultiplyByDuration(Rate.ZValue, Elapsed);
@@ -1357,15 +1347,6 @@ public function VelocityChangeFromAcceleration3(
   Elapsed: Units.Duration
 ): result of (Velocity3, Units.UnitError);
 begin
-  const Nanos: int128 := Time.TotalNanoseconds(Elapsed);
-  if Nanos < 0 then
-    return Error(Units.UnitError.NegativeValue);
-  end if;
-
-  if Nanos = 0 then
-    return Ok(Velocity3.Zero());
-  end if;
-
   const VX: float64 := try Scale.MultiplyByDuration(Rate.XValue, Elapsed);
   const VY: float64 := try Scale.MultiplyByDuration(Rate.YValue, Elapsed);
   const VZ: float64 := try Scale.MultiplyByDuration(Rate.ZValue, Elapsed);

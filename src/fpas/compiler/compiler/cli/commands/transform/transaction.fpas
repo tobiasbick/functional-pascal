@@ -5,7 +5,6 @@ unit Compiler.Cli.Commands.Transform.Transaction;
 uses Std.Collections.Arrays as Arrays;
 uses Std.Console as Console;
 uses Std.Io.Fs as Fs;
-uses Std.Process as Process;
 uses Std.Process.Native as Native;
 uses Std.Text.Json as Json;
 
@@ -15,10 +14,10 @@ uses Compiler.Cli.Commands.Transform.Changes as Changes;
 uses Compiler.Cli.Format.Variants as Format;
 uses Compiler.Cli.Refactor.RenameOutput as Output;
 uses Compiler.Cli.Shared.Analysis as Analysis;
-uses Compiler.Cli.Shared.Diagnostics as Reports;
 uses Compiler.Cli.Shared.EditPlan as Edits;
 uses Compiler.Cli.Shared.PlanFormat as PlanFormat;
 uses Compiler.Cli.Shared.Publish as Publish;
+uses Compiler.Cli.Shared.QueryReport as Reports;
 uses Compiler.Semantic.Model as Model;
 uses Compiler.Source.Diagnostics as Diag;
 uses Compiler.Source.Diagnostics.JsonFields as Fields;
@@ -26,29 +25,11 @@ uses Compiler.Source.Files.Fingerprints as Hash;
 uses Compiler.Source.Files.Inputs as Inputs;
 uses Compiler.Source.Text as Text;
 
-// Report an error Message under Status with the supplied ExitCode.
-public procedure Reject(Status: string; Message: string; ExitCode: uint8);
-begin
-  Console.WriteLn(
-    Output.Header + Json.Quote(Status) + ',"message":' + Json.Quote(Message) + Reports.ProblemField(
-      Message,
-      ExitCode
-    ) + '}'
-  );
-  Process.SetExitCode(ExitCode);
-end procedure;
-
 // End the command with diagnostics Problems against the proposed source. Limited indicates truncation.
 public procedure Failure(Problems: array of Diag.Diagnostic; Limited: boolean);
 begin
   Native.FailWithReport(
-    Output.Header + '"validation_failed","diagnostics":' + Reports.JsonDiagnostics(
-      Problems
-    ) + (if Limited then
-      ',"limitReached":true'
-    else
-      ''
-    end if) + '}'
+    Reports.Header + '"validation_failed"' + Reports.DiagnosticFields(Problems, Limited) + '}'
   );
 end procedure;
 
@@ -174,7 +155,7 @@ begin
   const Prepared: result of (array of Edits.FilePlan, string) := Prepare(Work, Original, Reformat);
   case Prepared of
     when Error(const Message: string):
-      Reject('validation_failed', Message, 1);
+      Reports.Status('validation_failed', Message, 1);
       return;
     when Ok(_):
       null;
@@ -197,18 +178,22 @@ begin
 
   for Entry: Edits.FilePlan in Entries do
     if not (Entry.Path in After.Editable) or (After.Files[Entry.Path] <> Entry.Corrected) then
-      Reject('validation_failed', 'The context did not check the proposed file: ' + Entry.Path, 1);
+      Reports.Status(
+        'validation_failed',
+        'The context did not check the proposed file: ' + Entry.Path,
+        1
+      );
       return;
     end if;
   end for;
-  const Report: string := Output.Header + '"preview","command":"refactor","context":' + Json.Quote(
+  const Report: string := Reports.Header + '"preview","command":"refactor","context":' + Json.Quote(
     Context
   ) + ',"snapshotId":' + Json.Quote(
     Snapshot(Files)
   ) + ',"preview":' + PlanFormat.EncodePreview(Entries) + '}';
   if Saved <> '' then
     if Report <> Saved then
-      Reject('stale_plan', 'Inputs or edits changed. Create a fresh preview.', 1);
+      Reports.Status('stale_plan', 'Inputs or edits changed. Create a fresh preview.', 1);
       return;
     end if;
 
@@ -223,7 +208,7 @@ begin
 
   for Path: string in Files do
     if not Edits.Current(Path, Files[Path]) then
-      Reject('source_changed', 'Input changed: ' + Path, 1);
+      Reports.Status('source_changed', 'Input changed: ' + Path, 1);
       return;
     end if;
   end for;
@@ -248,7 +233,7 @@ begin
   end for;
 
   Console.WriteLn(
-    Output.Header +
+    Reports.Header +
     '"already_applied","message":"The saved after-state matches the files on disk.","files":[' +
     FilesJson + ']}'
   );
@@ -258,23 +243,23 @@ procedure Replay(Doc: Json.JsonDocument; Payload: int64; Context: string; DryRun
 begin
   case Json.Parse(Fields.Render(Doc, Payload).ToUtf8Bytes()) of
     when Error(_):
-      Reject('invalid_plan', 'Invalid edit payload.', 1);
+      Reports.Status('invalid_plan', 'Invalid edit payload.', 1);
     when Ok(const Nested: Json.JsonDocument):
       const Loaded: PlanFormat.Loaded := PlanFormat.LoadDocument(Nested, false, true);
       case Loaded.State of
         when PlanFormat.PlanState.AlreadyApplied:
           PrintAlreadyApplied(Loaded.Paths);
         when PlanFormat.PlanState.Stale(const Message: string):
-          Reject('stale_plan', Message, 1);
+          Reports.Status('stale_plan', Message, 1);
         when PlanFormat.PlanState.Invalid(const Message: string):
-          Reject('invalid_plan', Message, 1);
+          Reports.Status('invalid_plan', Message, 1);
         when PlanFormat.PlanState.Original:
           const Checked: Analysis.Snapshot := Check(Context, [:]);
           const Original: Inputs.Snapshot := Analysis.Observed(Checked);
           var Work: Changes.Batch := [:];
           const Problem: string := Merge(var Work, Checked.World, Original, Loaded.Plans);
           if Problem <> '' then
-            Reject('invalid_plan', Problem, 1);
+            Reports.Status('invalid_plan', Problem, 1);
             return;
           end if;
 
@@ -290,9 +275,9 @@ begin
     when PlanFormat.PlanState.AlreadyApplied:
       PrintAlreadyApplied(Loaded.Paths);
     when PlanFormat.PlanState.Stale(const Message: string):
-      Reject('stale_plan', Message, 1);
+      Reports.Status('stale_plan', Message, 1);
     when PlanFormat.PlanState.Invalid(const Message: string):
-      Reject('invalid_plan', Message, 1);
+      Reports.Status('invalid_plan', Message, 1);
     when PlanFormat.PlanState.Original:
       if DryRun then
         Console.WriteLn(PlanFormat.EncodePreview(Loaded.Plans));
@@ -340,7 +325,7 @@ begin
               end case;
             end if;
 
-            Reject('invalid_plan', 'Expected a refactor context.', 1);
+            Reports.Status('invalid_plan', 'Expected a refactor context.', 1);
             return true;
           end if;
 

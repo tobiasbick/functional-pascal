@@ -28,6 +28,7 @@ uses Compiler.Source.Files.Fingerprints as Fingerprints;
 uses Compiler.Source.Files.PathIdentity as Identity;
 uses Compiler.Source.Target as Target;
 uses Compiler.Workspace.Cache as Cache;
+uses Compiler.Workspace.Files as SourceFiles;
 uses Compiler.Workspace.SdkIndex as SdkIndex;
 uses Compiler.Workspace.Store as Workspace;
 
@@ -277,6 +278,37 @@ begin
   end case;
 end procedure;
 
+procedure PublishSdk(
+  Call: Cli.Invocation;
+  JsonMode: boolean;
+  Description: string;
+  Built: result of (array of uint8, string)
+);
+begin
+  const Path: string := Call.Arguments[0];
+  case Built of
+    when Error(const Message: string):
+      Diagnostics.FailOutput(
+        Path, Message, 'Fix the standard library sources and rerun ' + Call.CommandPath + '.'
+      );
+    when Ok(const Data: array of uint8):
+      if Cache.Publish(Path, Data) is Error(_) then
+        Diagnostics.FailOutput(
+          Path,
+          'Cannot publish standard-library ' + Description + '.',
+          'Choose a writable output path.'
+        );
+      elsif JsonMode then
+        Console.WriteLn(
+          CliDiagnostics.JsonHeader + ',"command":' + Json.Quote('runtime ' + Call.CommandName) +
+          ',"status":"built","output":' + Json.Quote(Path) + ',"diagnostics":[]}'
+        );
+      else
+        Console.WriteLn('Built ' + Path);
+      end if;
+  end case;
+end procedure;
+
 // Select the archive in Sources for Call and compiler Exe. JsonMode selects structured output.
 // Return true after handling an explicit SDK command or a failure.
 public function PrepareRuntime(
@@ -286,83 +318,29 @@ public function PrepareRuntime(
   JsonMode: boolean
 ): boolean;
 begin
-  if Call.CommandPath in [
-    'fpas runtime index',
-    'fpas runtime std-units',
-    'fpas runtime std-archive',
-    'fpas runtime std-lib'
-  ]
-  then
+  const BuildStdArchive: boolean := Call.CommandPath = 'fpas runtime std-archive';
+  const BuildStdLib: boolean := Call.CommandPath = 'fpas runtime std-lib';
+  const BuildIndex: boolean := Call.CommandPath = 'fpas runtime index';
+  const BuildUnits: boolean := Call.CommandPath = 'fpas runtime std-units';
+  if BuildIndex or BuildUnits or BuildStdArchive or BuildStdLib then
     CheckSdkDestination(Call.Arguments[0], Exe);
   end if;
 
-  if Call.CommandPath = 'fpas runtime index' then
-    const OutputPath: string := Call.Arguments[0];
-    case SdkIndex.Build(
-      Sources.StandardRoot,
-      Manifest.ReadProjectMetadata,
-      Manifest.ReadWorkspaceMetadata,
-      Fingerprints.ContentDigest
-    ) of
-      when Ok(const Data: array of uint8):
-        if Cache.Publish(OutputPath, Data) is Error(_) then
-          Diagnostics.FailOutput(
-            OutputPath,
-            'Cannot publish standard-library index.',
-            'Choose a writable output path.'
-          );
-        elsif JsonMode then
-          Console.WriteLn(
-            CliDiagnostics.JsonHeader + ',"command":"runtime index","status":"built","output":' +
-            Json.Quote(OutputPath) + ',"diagnostics":[]}'
-          );
-        else
-          Console.WriteLn('Built ' + OutputPath);
-        end if;
-      when Error(const Message: string):
-        Diagnostics.FailOutput(
-          OutputPath,
-          Message,
-          'Fix the standard library sources and rerun fpas runtime index.'
-        );
-    end case;
-
+  if BuildIndex then
+    var Indexed: SourceFiles.Cache := SourceFiles.Cache();
+    PublishSdk(
+      Call, JsonMode, 'index', SdkIndex.Build(
+        Sources.StandardRoot, var Indexed, Manifest.ReadProjectMetadata,
+        Manifest.ReadWorkspaceMetadata, Fingerprints.ContentDigest
+      )
+    );
     return true;
-  end if;
-
-  if Call.CommandPath = 'fpas runtime std-units' then
-    const OutputPath: string := Call.Arguments[0];
-    case AnalysisStdUnits.Build(Sources.StandardRoot) of
-      when Ok(const Data: array of uint8):
-        if Cache.Publish(OutputPath, Data) is Error(_) then
-          Diagnostics.FailOutput(
-            OutputPath,
-            'Cannot publish standard-library semantic bundle.',
-            'Choose a writable output path.'
-          );
-        elsif JsonMode then
-          Console.WriteLn(
-            CliDiagnostics.JsonHeader +
-            ',"command":"runtime std-units","status":"built","output":' +
-            Json.Quote(OutputPath) + ',"diagnostics":[]}'
-          );
-        else
-          Console.WriteLn('Built ' + OutputPath);
-        end if;
-      when Error(const Message: string):
-        Diagnostics.FailOutput(
-          OutputPath,
-          Message,
-          'Fix the standard library sources and rerun fpas runtime std-units.'
-        );
-    end case;
-
+  elsif BuildUnits then
+    PublishSdk(Call, JsonMode, 'semantic bundle', AnalysisStdUnits.Build(Sources.StandardRoot));
     return true;
   end if;
 
   const Explicit: boolean := Call.CommandPath = 'fpas runtime build';
-  const BuildStdArchive: boolean := Call.CommandPath = 'fpas runtime std-archive';
-  const BuildStdLib: boolean := Call.CommandPath = 'fpas runtime std-lib';
   if not BuildStdArchive and not BuildStdLib and not (Call.CommandName in [
     'build',
     'run',
@@ -426,64 +404,10 @@ begin
   end case;
 
   if BuildStdLib then
-    const OutputPath: string := Call.Arguments[0];
-    const Style: Paths.Style := Paths.NativeStyle();
-    case StdLib.Build(Sources.StandardRoot, Paths.Parent(OutputPath, Style)) of
-      when Ok(const Data: array of uint8):
-        if Cache.Publish(OutputPath, Data) is Error(_) then
-          Diagnostics.FailOutput(
-            OutputPath,
-            'Cannot publish standard-library archive.',
-            'Choose a writable output path.'
-          );
-        elsif JsonMode then
-          Console.WriteLn(
-            CliDiagnostics.JsonHeader +
-            ',"command":"runtime std-lib","status":"built","output":' +
-            Json.Quote(OutputPath) + ',"diagnostics":[]}'
-          );
-        else
-          Console.WriteLn('Built ' + OutputPath);
-        end if;
-      when Error(const Message: string):
-        Diagnostics.FailOutput(
-          OutputPath,
-          Message,
-          'Fix the standard library sources and rerun fpas runtime std-lib.'
-        );
-    end case;
-
+    PublishSdk(Call, JsonMode, 'archive', StdLib.Build(Sources.StandardRoot));
     return true;
-  end if;
-
-  if BuildStdArchive then
-    const OutputPath: string := Call.Arguments[0];
-    const Style: Paths.Style := Paths.NativeStyle();
-    case StdArchive.Build(Sources.StandardRoot, Paths.Parent(OutputPath, Style)) of
-      when Ok(const Data: array of uint8):
-        if Cache.Publish(OutputPath, Data) is Error(_) then
-          Diagnostics.FailOutput(
-            OutputPath,
-            'Cannot publish standard-library object archive.',
-            'Choose a writable output path.'
-          );
-        elsif JsonMode then
-          Console.WriteLn(
-            CliDiagnostics.JsonHeader +
-            ',"command":"runtime std-archive","status":"built","output":' +
-            Json.Quote(OutputPath) + ',"diagnostics":[]}'
-          );
-        else
-          Console.WriteLn('Built ' + OutputPath);
-        end if;
-      when Error(const Message: string):
-        Diagnostics.FailOutput(
-          OutputPath,
-          Message,
-          'Fix the standard library sources and rerun fpas runtime std-archive.'
-        );
-    end case;
-
+  elsif BuildStdArchive then
+    PublishSdk(Call, JsonMode, 'object archive', StdArchive.Build(Sources.StandardRoot));
     return true;
   end if;
 

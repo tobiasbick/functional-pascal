@@ -318,14 +318,17 @@ Relative cache paths start at the directory containing that manifest.
 A workspace invocation uses the workspace cache for every member, including projects with their own `cacheDir`.
 A direct project invocation uses the project cache. Equal filenames in separate project directories have separate records.
 
-FPAS trims each local cache automatically on cache writes when the last sweep is at least five minutes old.
+FPAS trims each local cache automatically on cache writes when the last sweep is at least one hour old.
 The default limit is `512` MiB per cache directory and `14` days of unused age.
 FPAS removes stale temporary directories, expired records, and receipts for
 missing executables. If the cache exceeds its budget, FPAS removes the least
 recently used records down to 75% of the budget.
 Clear and sweep operations keep lock files so that builds share a stable lock.
 A held publication lock protects its build receipt.
-FPAS touches only recognized cache files and leaves unrelated files in the directory intact.
+FPAS checks the complete artifact name before removal. It leaves unrelated files and directories such as `.test-data` intact.
+FPAS removes a temporary build directory only when it is at least one hour old and its name matches the staging format.
+The name starts with `.fpas-build-`, the 16 hexadecimal digits of the output path ID and a hyphen.
+Windows adds 32 hexadecimal digits. Linux adds six letters or digits.
 Use [cache options and environment variables](../cli/cache.md) to override these defaults.
 Run `fpas cache show` to inspect the effective policy.
 

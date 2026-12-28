@@ -355,7 +355,14 @@ public function Draw(
 ensures (Value: result of (S.Scene, M.UiError)): not Value.IsOk()
   or (Value.Unwrap().Hud.Length() >= World.Hud.Length());
 begin
-  var Out: Ink.Batch := Ink.Batch();
+  const Remaining: int64 := List.MaxLength - World.Hud.Length();
+  var Out: Ink.Batch := Ink.Batch(
+    Limit := if Screen.MaxSprites < Remaining then
+      Screen.MaxSprites
+    else
+      Remaining
+    end if
+  );
   for Sprite: S.Sprite in World.Hud do
     Out.Taken[Sprite.Id] := true;
   end for;

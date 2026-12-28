@@ -144,7 +144,8 @@ begin
   var Nested: uint64 := Branches;
   if Remaining > 1 then
     const Mask: uint64 := Mem.LoadU64(A, Layout.ObjectReferences);
-    if Container or (Mask <> 0 and (Mask and (Mask - 1)) <> 0) then
+    // A wide mask is an address. Count the object as a branch without scanning its words.
+    if Container or (Mask <> 0 and (Length > 64 or (Mask and (Mask - 1)) <> 0)) then
       Nested := Branches + 1;
     end if;
 

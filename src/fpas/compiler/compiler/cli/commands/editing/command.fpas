@@ -13,12 +13,12 @@ uses Std.Text.Utf8 as Utf8;
 uses Compiler.Cli.Commands.Editing.Content as Content;
 uses Compiler.Cli.Commands.Editing.Create as Create;
 uses Compiler.Cli.Commands.Editing.Patch as Patch;
-uses Compiler.Cli.Commands.Editing.Plans as Plans;
 uses Compiler.Cli.Format.Diff as Diff;
 uses Compiler.Cli.Format.Input as Input;
 uses Compiler.Cli.Shared.Diagnostics as Reports;
 uses Compiler.Cli.Shared.EditPlan as Edits;
 uses Compiler.Cli.Shared.Options as Options;
+uses Compiler.Cli.Shared.PlanFormat as Plans;
 uses Compiler.Cli.Shared.Publish as Publish;
 uses Compiler.Source.Diagnostics as Diag;
 uses Compiler.Source.Files.Fingerprints as Hash;
@@ -92,7 +92,7 @@ end function;
 function Prepare(Call: Cli.Invocation): result of (array of Edits.FilePlan, string);
 begin
   if Call.IsSupplied('--plan') then
-    return Plans.Load(Options.TextOption(Call, '--plan'));
+    return Plans.LoadEdits(Options.TextOption(Call, '--plan'));
   end if;
   const Value: string := try Replacement(Call);
   if Call.IsSupplied('--patch') then
@@ -217,7 +217,7 @@ begin
       if not Preview then
         Apply(Changes, JsonMode);
       elsif JsonMode then
-        const Report: string := Plans.Preview(Changes);
+        const Report: string := Plans.EncodePreview(Changes);
         Options.Charge(Report + #10, true);
         Console.WriteLn(Report);
       else

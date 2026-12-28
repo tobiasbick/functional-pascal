@@ -1,0 +1,197 @@
+// [Documentation](../../../../../../docs/pascal/std/graphics/vulkan/shaders.md)
+
+unit Std.Graphics.Vulkan.Ui.Geometry;
+
+uses Std.Graphics.Vulkan.Ui.Model as Ui;
+uses Std.Interop.C as C;
+uses Std.Math as Math;
+
+library Memory
+  windows 'ucrtbase.dll';
+  linux 'libc.so.6';
+end library;
+
+function CopyBytes(
+  Target: cpointer of uint8;
+  Source: cpointer of C.Untyped;
+  Bytes: uint64
+): cpointer of uint8 external Memory name 'memcpy';
+
+// Byte size of the CUI vertex record consumed by the GPU.
+public const VertexStride: int64 := 64;
+
+const CommandStride: int64 := 32;
+const IndexStride: int64 := 4;
+
+// Return the byte count for List's vertices and indices. Include commands only for a deferred frame.
+public function Bytes(List: Ui.DrawList; IncludeCommands: boolean): int64;
+requires (List.CommandCount >= 0) and (List.VertexCount >= 0) and (List.IndexCount >= 0);
+ensures (Count: int64): Count >= 0;
+begin
+  const Data: int64 := (cast List.VertexCount as int64) * VertexStride +
+    (cast List.IndexCount as int64) * IndexStride;
+  return if IncludeCommands then
+    Data + (cast List.CommandCount as int64) * CommandStride
+  else
+    Data
+  end if;
+end function;
+
+function CopyArray of T(
+  Target: cpointer of uint8;
+  Source: option of cpointer of T;
+  Count: int64
+): option of cpointer of T;
+begin
+  if Count = 0 then
+    return None;
+  end if;
+
+  discard CopyBytes(Target, C.Erase(Source.Unwrap()), cast Count as uint64);
+  return Some(C.Assume(C.Erase(Target)));
+end function;
+
+// Copy validated List into Target, which must hold Bytes(List, IncludeCommands) bytes.
+// Put commands first on retry so odd index counts cannot misalign a 64-bit texture handle.
+// Return a view of the copied arrays. GPU uploads omit the commands.
+public function Copy(
+  List: Ui.DrawList;
+  Target: cpointer of uint8;
+  IncludeCommands: boolean
+): Ui.DrawList;
+requires (List.CommandCount >= 0) and (List.VertexCount >= 0) and (List.IndexCount >= 0);
+ensures (Saved: Ui.DrawList): (Saved.VertexCount = List.VertexCount) and (Saved.IndexCount =
+  List.IndexCount);
+begin
+  var Saved: Ui.DrawList := List;
+  var Start: cpointer of uint8 := Target;
+  if IncludeCommands then
+    const Size: int64 := (cast List.CommandCount as int64) * CommandStride;
+    Saved.Commands := CopyArray(Target, List.Commands, Size);
+    Start := C.Offset(Target, Size);
+  else
+    Saved.Commands := None;
+    Saved.CommandCount := 0;
+  end if;
+
+  const Vertices: int64 := (cast List.VertexCount as int64) * VertexStride;
+  Saved.Vertices := CopyArray(Start, List.Vertices, Vertices);
+  Saved.Indices := CopyArray(
+    C.Offset(Start, Vertices),
+    List.Indices,
+    (cast List.IndexCount as int64) * IndexStride
+  );
+  return Saved;
+end function;
+
+// Pixel rectangle passed to vkCmdSetScissor.
+@C.Layout
+public type Scissor = record
+  // Left edge.
+  public X: int32;
+  // Top edge.
+  public Y: int32;
+  // Visible columns.
+  public Width: uint32;
+  // Visible rows.
+  public Height: uint32;
+end record;
+
+// Check the borrowed buffers, command ranges and vertex indices in List before acquiring a frame.
+public function Valid(List: Ui.DrawList): boolean;
+begin
+  if (List.VertexCount < 0) or (List.IndexCount < 0) or (List.CommandCount < 0)
+    or ((List.VertexCount > 0) and (List.Vertices is None))
+    or ((List.IndexCount > 0) and (List.Indices is None))
+    or ((List.CommandCount > 0) and (List.Commands is None))
+  then
+    return false;
+  end if;
+
+  if List.CommandCount = 0 then
+    return true;
+  end if;
+
+  const Commands: cpointer of Ui.Command := List.Commands.Unwrap();
+  for I: int64 := 0 to (cast List.CommandCount as int64) - 1 do
+    const Cmd: Ui.Command := C.Load(C.Offset(Commands, I));
+    if (cast Cmd.IndexOffset as int64) + (cast Cmd.IndexCount as int64) >
+      cast List.IndexCount as int64
+    then
+      return false;
+    end if;
+  end for;
+
+  if List.IndexCount > 0 then
+    const Indices: cpointer of uint32 := List.Indices.Unwrap();
+    const Vertices: uint32 := cast List.VertexCount as uint32;
+    for I: int64 := 0 to (cast List.IndexCount as int64) - 1 do
+      if C.Load(C.Offset(Indices, I)) >= Vertices then
+        return false;
+      end if;
+    end for;
+  end if;
+
+  return true;
+end function;
+
+// Scale Cmd by ScaleX and ScaleY into Width by Height pixels. Return None for an empty clip.
+public function Clip(
+  Cmd: Ui.Command;
+  ScaleX: float64;
+  ScaleY: float64;
+  Width: int32;
+  Height: int32
+): option of Scissor;
+requires (Width > 0) and (Height > 0) and (ScaleX > 0.0) and (ScaleY > 0.0);
+begin
+  if (Cmd.ClipWidth <= 0.0) or (Cmd.ClipHeight <= 0.0) then
+    return None;
+  end if;
+
+  const X: float64 := cast Cmd.ClipX as float64;
+  const Y: float64 := cast Cmd.ClipY as float64;
+  const Right: float64 := X + cast Cmd.ClipWidth as float64;
+  const Bottom: float64 := Y + cast Cmd.ClipHeight as float64;
+  if not Math.IsFinite(
+    X
+  ) or not Math.IsFinite(Y) or not Math.IsFinite(Right) or not Math.IsFinite(Bottom)
+  then
+    return None;
+  end if;
+
+  const W: float64 := cast Width as float64;
+  const H: float64 := cast Height as float64;
+  const X0: int32 := cast Math.Floor(Math.Clamp(X * ScaleX, 0.0, W)) as int32;
+  const Y0: int32 := cast Math.Floor(Math.Clamp(Y * ScaleY, 0.0, H)) as int32;
+  const X1: int32 := cast Math.Ceiling(Math.Clamp(Right * ScaleX, 0.0, W)) as int32;
+  const Y1: int32 := cast Math.Ceiling(Math.Clamp(Bottom * ScaleY, 0.0, H)) as int32;
+  if (X1 <= X0) or (Y1 <= Y0) then
+    return None;
+  end if;
+
+  return Some(
+    Scissor(X := X0, Y := Y0, Width := cast (X1 - X0) as uint32, Height := cast (Y1 - Y0) as uint32)
+  );
+end function;
+
+// Return the RGBA8 readback size for Width by Height pixels, or zero outside the byte budget.
+public function ReadbackBytes(Width: int32; Height: int32): int64;
+ensures (Size: int64): Size >= 0;
+begin
+  const Budget: int64 := 256 * 1024 * 1024;
+  const BytesPerPixel: int64 := 4;
+  if (Width <= 0) or (Height <= 0) then
+    return 0;
+  end if;
+
+  const Pixels: int64 := (cast Width as int64) * (cast Height as int64);
+  if Pixels > Budget div BytesPerPixel then
+    return 0;
+  end if;
+
+  return Pixels * BytesPerPixel;
+end function;
+
+end unit;
+

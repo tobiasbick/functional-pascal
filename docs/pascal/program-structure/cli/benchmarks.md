@@ -115,6 +115,7 @@ A negative value means the candidate took less time. The win count compares indi
 | Benchmark | Target | Coverage |
 | --- | --- | --- |
 | `self-build` | [fpas.fpasproj](../../../../src/fpas/compiler/fpas.fpasproj) | Uncached full native compiler self-build and executable size |
+| `wire` | [wire.fpasproj](../../../../benchmarks/bootstrap/wire.fpasproj), [wire.fpas](../../../../benchmarks/bootstrap/wire.fpas) | Encode and verify 131,072 compiler cache rows with mixed integer widths, flags and repeated names. Quick mode uses 4,096 rows. |
 | `collections` | [collections.fpasproj](../../../../benchmarks/std/collections/collections.fpasproj), [collections.fpas](../../../../benchmarks/std/collections/collections.fpas) | List edits, array views, map updates and ranges, sets, queues, dictionaries, and cursor traversal |
 | `strings` | [strings.fpasproj](../../../../benchmarks/std/text/strings.fpasproj), [strings.fpas](../../../../benchmarks/std/text/strings.fpas) | `Builder`, `Json.Quote`, `Json.Parse`, `Utf8.Decode`, `Utf8.DecodeAt`, and string scanning |
 | `values` | [values.fpasproj](../../../../benchmarks/runtime/values.fpasproj), [values.fpas](../../../../benchmarks/runtime/values.fpas) | [Collection values](#collection-values), snapshots and traversal |
@@ -125,15 +126,15 @@ A negative value means the candidate took less time. The win count compares indi
 | `owned-append` | [owned-append.fpasproj](../../../../benchmarks/runtime/owned-append.fpasproj), [owned-append.fpas](../../../../benchmarks/runtime/owned-append.fpas) | Generate an array of resources and check reverse release order |
 | `gzip` | [gzip.fpasproj](../../../../benchmarks/std/compress/gzip.fpasproj), [gzip.fpas](../../../../benchmarks/std/compress/gzip.fpas) | Measure compression and decompression on repeated and mixed-entropy JSON inputs, plus streaming chunks |
 | `pipes` | [pipes.fpasproj](../../../../benchmarks/std/io/pipes.fpasproj), [pipes.fpas](../../../../benchmarks/std/io/pipes.fpas) | Read 4 KiB writes with one `Pipes.ReadExactly` call and verify each byte |
-| `search` | [search.fpasproj](../../../../benchmarks/std/text/search.fpasproj), [search.fpas](../../../../benchmarks/std/text/search.fpas) | Byte membership, substring membership, `Strings.IndexOf`, replacement and trimming |
+| `search` | [search.fpasproj](../../../../benchmarks/std/text/search.fpasproj), [search.fpas](../../../../benchmarks/std/text/search.fpas) | Byte and substring membership, `Strings.IndexOf` with absent and trailing ASCII separators, replacement and trimming |
 | `returns` | [returns.fpasproj](../../../../benchmarks/runtime/returns.fpasproj), [returns.fpas](../../../../benchmarks/runtime/returns.fpas) | Return a new record for three inputs out of four. Return an existing record for the fourth input. |
 | `membership` | [membership.fpasproj](../../../../benchmarks/runtime/membership.fpasproj), [membership.fpas](../../../../benchmarks/runtime/membership.fpas) | Test 17 constant enum values and integers. Each group of 24 lookups has 17 hits and 7 misses. |
 | `arrays` | [arrays.fpasproj](../../../../benchmarks/runtime/arrays.fpasproj), [arrays.fpas](../../../../benchmarks/runtime/arrays.fpas) | Stable sorting of mixed and ordered data, filtering and unchanged byte updates |
 | `dictionary` | [dictionary.fpasproj](../../../../benchmarks/runtime/dictionary.fpasproj), [dictionary.fpas](../../../../benchmarks/runtime/dictionary.fpas) | Key and value arrays, paired 32-bit halves in keys and unchanged updates |
 | `schema` | [schema.fpasproj](../../../../benchmarks/std/text/schema.fpasproj), [schema.fpas](../../../../benchmarks/std/text/schema.fpas) | Validate valid and invalid nested arrays against a compiled JSON schema |
-| `json` | [json.fpasproj](../../../../benchmarks/std/text/json.fpasproj), [json.fpas](../../../../benchmarks/std/text/json.fpas) | Parse and serialize ~64 KiB nested UTF-8 JSON documents and stream unaligned 257-byte NDJSON chunks |
+| `json` | [json.fpasproj](../../../../benchmarks/std/text/json.fpasproj), [json.fpas](../../../../benchmarks/std/text/json.fpas) | Parse and serialize 64 KiB documents. Read JSON Lines in 257-byte chunks and a 1 MiB record with a split CRLF. |
 | `numbers` | [numbers.fpasproj](../../../../benchmarks/std/text/numbers.fpasproj), [numbers.fpas](../../../../benchmarks/std/text/numbers.fpas) | Format and parse integers, IEEE floats, and decimals with `Std.Text.Format` and `Std.Text.Parse` |
-| `heap` | [heap.fpasproj](../../../../benchmarks/runtime/heap.fpasproj), [heap.fpas](../../../../benchmarks/runtime/heap.fpas) | Replace small byte arrays in a fixed set of live references across ARC commits |
+| `heap` | [heap.fpasproj](../../../../benchmarks/runtime/heap.fpasproj), [heap.fpas](../../../../benchmarks/runtime/heap.fpas) | Replace 4096 live byte arrays across ARC commits and page directory expansions |
 | `lifetimes` | [Lifetime workloads](benchmark-lifetimes.md) | Check array copies, nested borrows, graph release, cross-thread messages, cycles, weak promotion and headless MVU |
 | `lifetimes-serial` | [Serial control](benchmark-lifetimes.md#serial-control) | Run the same graph and MVU operations in a program without workers |
 | `execution` | [execution.fpasproj](../../../../benchmarks/std/execution/execution.fpasproj), [execution.fpas](../../../../benchmarks/std/execution/execution.fpas) | Measure `Std.Execution.Tasks` dispatch and `Std.Execution.Actors` tell/ask throughput across concurrent workers |
@@ -144,7 +145,7 @@ A negative value means the candidate took less time. The win count compares indi
 | `casts` | [casts.fpasproj](../../../../benchmarks/fpasm/casts.fpasproj), [casts.fpas](../../../../benchmarks/fpasm/casts.fpas) | Compare [checked numeric conversions](../compiler/fpasm-benchmarks.md#numeric-conversions) in FPAS and FPASM. |
 | `atomics` | [atomics.fpasproj](../../../../benchmarks/fpasm/atomics.fpasproj), [atomics.fpas](../../../../benchmarks/fpasm/atomics.fpas) | Compare a mailbox, FPAS cells, raw memory, and [FPASM counters](../compiler/atomic-benchmarks.md) uncontended and with four shared workers |
 | `io-workers` | [workers.fpasproj](../../../../benchmarks/std/io/workers.fpasproj), [workers.fpas](../../../../benchmarks/std/io/workers.fpas) | List one directory from four concurrent tasks and verify the number of entries. |
-| `lines` | [lines.fpasproj](../../../../benchmarks/std/io/lines.fpasproj), [lines.fpas](../../../../benchmarks/std/io/lines.fpas) | Read short and long CRLF lines from preloaded blocks |
+| `lines` | [lines.fpasproj](../../../../benchmarks/std/io/lines.fpasproj), [lines.fpas](../../../../benchmarks/std/io/lines.fpas) | Read short and long CRLF lines from preloaded blocks and a fragmented line from a file |
 | `math-linear` | [linear.fpasproj](../../../../benchmarks/std/math/linear.fpasproj), [linear.fpas](../../../../benchmarks/std/math/linear.fpas) | Transform 2D and 3D points, compute 3D dot products, normalize 3D vectors, and rotate by quaternion across batches of 1, 256, and 65,536 values |
 | `math-dense` | [dense.fpasproj](../../../../benchmarks/std/math/dense.fpasproj), [dense.fpas](../../../../benchmarks/std/math/dense.fpas) | Measure `Std.Math.Linear.Dense` construction, transpose, vector AXPY/dot, matrix products, LU, Householder QR, and Cholesky on small and large inputs |
 | `math-numerics` | [numerics.fpasproj](../../../../benchmarks/std/math/numerics.fpasproj), [numerics.fpas](../../../../benchmarks/std/math/numerics.fpas) | Measure `Std.Math.Rational`, `Std.Math.Numerics` summation, adaptive Simpson integration, damped Newton, cubic splines, and fixed and adaptive ODE solvers |
@@ -155,12 +156,12 @@ A negative value means the candidate took less time. The win count compares indi
 | `geography` | [geography.fpasproj](../../../../benchmarks/std/geography/geography.fpasproj), [geography.fpas](../../../../benchmarks/std/geography/geography.fpas) | Measure `Std.Geography` spherical great-circle distances, Karney (2013) WGS 84 inverse and direct geodesics, and ECEF conversions |
 | `astronomy` | [astronomy.fpasproj](../../../../benchmarks/std/astronomy/astronomy.fpasproj), [astronomy.fpas](../../../../benchmarks/std/astronomy/astronomy.fpas) | Measure `Std.Astronomy` time-scale conversions, Earth Rotation Angle, equatorial-ecliptic transforms, spherical coordinates, and Kepler, RK4, and RK45 orbit propagation |
 | `time` | [time.fpasproj](../../../../benchmarks/std/time/time.fpasproj), [time.fpas](../../../../benchmarks/std/time/time.fpas) | Measure Gregorian calendar dates (`time`), RFC 3339 round-trips (`time-rfc3339`), and embedded TZif v2/v3 lookups (`time-zones`) |
-| `units` | [units.fpasproj](../../../../benchmarks/std/units/units.fpasproj), [units.fpas](../../../../benchmarks/std/units/units.fpas) | Compare contiguous `array of float64` and `array of Std.Units.Length` scaling, addition, and buffer packing across 1,000,000 values (65,536 with `--quick`) |
+| `units` | [units.fpasproj](../../../../benchmarks/std/units/units.fpasproj), [units.fpas](../../../../benchmarks/std/units/units.fpas) | Compare raw and typed arrays for scaling, addition and packing of 1,000,000 values (65,536 with `--quick`). `units-text` checks parsing, scaling and serialization. |
 | `units-vectors` | [vectors.fpasproj](../../../../benchmarks/std/units/vectors.fpasproj), [vectors.fpas](../../../../benchmarks/std/units/vectors.fpas) | Compare SoA `array of float64`, flat `Std.Units.Vectors`, `Std.Math.Linear` wrappers, and typed component records across 1,000,000 2D and 3D positions and velocities (65,536 with `--quick`) |
 | `images` | [images.fpasproj](../../../../benchmarks/std/graphics/images.fpasproj), [images.fpas](../../../../benchmarks/std/graphics/images.fpas) | Decode 64×64 RGBA PNG filters, 256×256 Paeth (`png-large`), 128×128 interlaced (`png-adam7`), and a 17×19 RGB JPEG |
 | `font-raster` | [font-raster.fpasproj](../../../../benchmarks/std/graphics/font-raster.fpasproj), [font-raster.fpas](../../../../benchmarks/std/graphics/font-raster.fpas) | Rasterize an in-memory 16-glyph curved TTF with `Bake` (`truetype-coverage`) and `BakeSdf` (`truetype-sdf`) |
 | `audio-codecs` | [codecs.fpasproj](../../../../benchmarks/std/audio/codecs.fpasproj), [codecs.fpas](../../../../benchmarks/std/audio/codecs.fpas) | Decode WAV, FLAC, and MP3 payloads and run sparse `Audio.Stream.Read` seeking (`audio-stream-seek`) |
-| `net` | [net.fpasproj](../../../../benchmarks/std/net/net.fpasproj), [net.fpas](../../../../benchmarks/std/net/net.fpas) | Parse, resolve, format, and percent-encode URIs (`net`), parse SSE events (`net-sse`), and parse multipart forms (`net-multipart`) offline |
+| `net` | [net.fpasproj](../../../../benchmarks/std/net/net.fpasproj), [net.fpas](../../../../benchmarks/std/net/net.fpas) | Parse, resolve, format and percent-encode URIs. Parse short and long SSE events and multipart forms offline. |
 | `game` | [game.fpasproj](../../../../benchmarks/std/game/game.fpasproj), [game.fpas](../../../../benchmarks/std/game/game.fpas) | Split `game-nav` (128×128 multi-region), `game-physics` (32 bodies), `game-scene` (2,048 sprites), and `game-ui` (6 windows) |
 | `io` | [io.fpasproj](../../../../benchmarks/std/io/io.fpasproj), [io.fpas](../../../../benchmarks/std/io/io.fpas) | Exercise `Path` normalization, temp `File` writes, and `Streams.ReadLine` without named pipes |
 | `gui` | [gui.fpasproj](../../../../benchmarks/std/ui/gui/gui.fpasproj), [gui.fpas](../../../../benchmarks/std/ui/gui/gui.fpas) | Transform nested `Std.Ui.Gui.Views.View` trees with `Std.Ui.Gui.Mapping.MapView` |
@@ -189,6 +190,7 @@ In quick mode it uses 128 writes and 32,768 elements.
 `dict-versions` checks 64 versions of a dictionary with string keys and values.
 `schema-unique` checks distinct decimals and a duplicate with a different exponent spelling.
 `net-sse` parses SSE comments, IDs, retries, and multi-line events without a socket.
+`net-sse-long` checks a 32 KiB UTF-8 data value with CR and LF in separate chunks.
 `net-multipart` prepares and parses a two-part multipart form in memory.
 `game` runs pathfinding across two obstacles, steps a physics body, and prepares 128 sprites per round.
 `io` normalizes paths and reads 64-line temporary files through `Streams.ReadLine`.
@@ -296,7 +298,9 @@ Use `--compiler PATH` to select another compiler.
 | W3 | New public routine in a unit with few importers |
 
 The [driver](../../../../tools/edit-loop-bench/main.fpas) reports the median and range for each scenario.
-The [workspace routines](../../../../tools/edit-loop-bench/editloop/workspace.fpas) edit copies under `.temp-data/edit-loop-bench/`.
+Use `--work-dir DIR` to select the parent directory for temporary files. The default is `.temp-data/edit-loop-bench/`.
+The [workspace routines](../../../../tools/edit-loop-bench/editloop/workspace.fpas) edit copies in a unique subdirectory for each run.
+The [isolation test](../../../../tests/native/benchmarks/editloop.fpas) checks that the driver removes that subdirectory after a copy error and keeps existing sources.
 The [event reader](../../../../tools/edit-loop-bench/editloop/jsonl.fpas) reports phase times and reuse counts from a separate run with `--progress=jsonl`.
 
 ## Verification

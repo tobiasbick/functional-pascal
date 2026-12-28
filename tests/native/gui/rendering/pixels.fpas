@@ -447,6 +447,8 @@ begin
     SwUser, 8, 8, Core.TextureFormat.Rgba8, Some(C.Erase(RgbaInit.Address()))
   );
   UpdateFn(SwUser, SwImg, 2, 2, 4, 4, Some(C.Erase(PatchData.Address())), 24);
+  // An odd-width glyph patch exercises the byte tail and skips two padding bytes per row.
+  UpdateFn(SwUser, SwR8, 3, 1, 3, 5, Some(C.Erase(R8Data.Address())), 5);
 
   const VkR8: uint64 := Vulkan.UiCreateTexture(
     Layer, 8, 8, Vulkan.UiPixelFormat.R8, Some(R8Data.Address())
@@ -456,6 +458,13 @@ begin
   ).Unwrap();
   Assert.IsTrue(
     Vulkan.UiUpdateTexture(Layer, VkImg, 2, 2, 4, 4, PatchData.Address(), 24).IsOk()
+  );
+  Assert.IsTrue(
+    Vulkan.UiUpdateTexture(Layer, VkR8, 3, 1, 3, 5, R8Data.Address(), 5).IsOk()
+  );
+  Assert.IsTrue(
+    Vulkan.UiUpdateTexture(Layer, VkR8, 0, 0, 3, 5, R8Data.Address(), 2) is
+    Error(Vulkan.VulkanError.Unsupported(_))
   );
 
   // Build 6 quads (one for each shading mode) + 1 clipped quad.

@@ -156,6 +156,21 @@ begin
     Mesh.Validate(Context, [Tri]) is Error(G.GraphicsError.InvalidFrame),
     'Mesh accepted a distance texture'
   );
+  C.Store(Slot.Sdf, false);
+  const Boundary: int64 := 8192;
+  var Meshes: array of G.Triangle := array.CreateFilled(Boundary + 1, Tri);
+  Require(Mesh.Validate(Context, Meshes) is Ok(true), 'Rejected a large mesh');
+  Meshes[Boundary].C.U := 2.0;
+  Require(
+    Mesh.Validate(Context, Meshes) is Error(G.GraphicsError.InvalidFrame),
+    'Skipped the last vertex of a large mesh'
+  );
+  Meshes[Boundary].Texture := Model.Identify(2, 3, 0, 4);
+  Require(
+    Mesh.Validate(Context, Meshes) is Error(G.GraphicsError.StaleTexture),
+    'Skipped the last texture change of a large mesh'
+  );
+  C.Store(Slot.Sdf, true);
 end procedure;
 
 procedure Lifetime(Context: Canvas.Context);

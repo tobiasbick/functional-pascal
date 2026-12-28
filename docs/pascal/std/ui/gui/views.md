@@ -1,11 +1,10 @@
 # `Std.Ui.Gui.Views`
 
-See the [desktop handbook](README.md) for individual examples and the
-[navigation reference](navigation.md) for the other view constructors.
-
 A `View of TMsg` describes a desktop screen from the committed
 [MVU model](../mvu.md). Build a new view when the model changes. The view is
 plain FPAS data and can be created and inspected without a native window.
+See the [constructor index](README.md#find-a-view) for an example of each node.
+The table below compares common payloads.
 
 | Node | Payload |
 | --- | --- |
@@ -14,66 +13,6 @@ plain FPAS data and can be created and inspected without a native window.
 | `Spinner`, `StatusSpinner` | An animation style or a job ID and status. |
 | `Skeleton`, `SkeletonGroup` | A placeholder or a child with shared animation. |
 | `TimelineItem`, `StyledBadge`, `Avatar`, `AvatarGroup` | Activity, label or team details. |
-| `Planning` | [Plan work and events](widgets/planning.md). |
-| `Visualization` | [Inspect chart data](widgets/visualization.md). |
-| `Ai` | [Compose a message and inspect an answer](widgets/ai.md). |
-| `Desktop` | [Arrange documents and dock panels](widgets/desktop.md). |
-| `Creative` | [Edit ratios, colors and generation settings](widgets/creative.md). |
-| `Instrument` | [Show readings, plot samples and edit timelines](widgets/instrument.md). |
-| `Developer` | [Inspect traces and edit developer data](widgets/developer.md). |
-| `Files` | [Browse folders and edit a project tree](widgets/files.md). |
-| `Audio` | [Adjust mixer levels and inspect peaks](widgets/audio.md). |
-| `Motion` | [Control playback and quick settings](widgets/motion.md). |
-| `Social` | [Show conversations and media](widgets/social.md). |
-| `CodeBlock` | [Show source code](widgets/codeblock.md). |
-| `JsonView` | [Inspect a JSON tree](widgets/jsonview.md). |
-| `FilterBar` | [Collect search text and filters](widgets/filterbar.md). |
-| `DataGrid` | [Sort and select virtual rows](widgets/datagrid.md). |
-| `GridEdit` | [Edit a grid cell](widgets/gridedit.md). |
-| `TreeCell` | [Expand a folder in a table](widgets/treecell.md). |
-| `Toc` | [Navigate a document](widgets/toc.md). |
-| `TocAnchor` | [Mark a heading](widgets/tocanchor.md). |
-| `Banner` | [Show an announcement](widgets/banner.md). |
-| `Link` | [Activate a text link](widgets/link.md). |
-| `HoverCard` | [Inspect the previous control](widgets/hovercard.md). |
-| `ConfirmPopover` | [Confirm an anchored action](widgets/confirmpopover.md). |
-| `ExpandableText` | [Expand a text excerpt](widgets/expandabletext.md). |
-| `ExpandableCard` | [Expand a card](widgets/expandablecard.md). |
-| `Countdown` | [Count down from a duration](widgets/countdown.md). |
-| `Checklist` | [Complete onboarding steps](widgets/checklist.md). |
-| `Veil` | [Reveal covered content](widgets/veil.md). |
-| `Image` | [Display raw RGBA pixels or an encoded image](widgets/image.md). |
-| `Dropzone` | [Accept files](widgets/dropzone.md). |
-| `AvatarUpload` | [Replace a profile photo](widgets/avatarupload.md). |
-| `SignaturePad` | [Draw freehand strokes](widgets/signaturepad.md). |
-| `MultiSelect` | [Choose several items with chips and checkboxes](widgets/multiselect.md). |
-| `DateRangePicker` | [Choose an inclusive date range in a popup](widgets/daterangepicker.md). |
-| `RangeCalendar` | [Select dates in an inline calendar](widgets/rangecalendar.md). |
-| `TimePicker` | [Choose hours and minutes in a popup](widgets/timepicker.md). |
-| `WheelPicker` | [Select an item on a wheel](widgets/wheelpicker.md). |
-| `TimeDial` | [Set hours and minutes on a clock face](widgets/timedial.md). |
-| `RulerSlider` | [Measure a value on a graduated scale](widgets/rulerslider.md). |
-| `HistogramSlider` | [Filter a distribution with two handles](widgets/histogramslider.md). |
-| `InlineEdit` | [Edit text in place](widgets/inlineedit.md). |
-| `Scrub` | [Adjust a number by dragging](widgets/scrub.md). |
-| `MoneyInput` | [Edit a currency amount](widgets/moneyinput.md). |
-| `ShortcutRecorder` | [Record a keyboard shortcut](widgets/shortcutrecorder.md). |
-| `EmojiPicker` | [Search and select an emoji](widgets/emojipicker.md). |
-| `SplitButton` | [Choose a primary or related command](widgets/splitbutton.md). |
-| `ToggleGroup` | [Toggle text styles or select alignment](widgets/togglegroup.md). |
-| `ConfirmButton` | [Confirm a destructive action](widgets/confirmbutton.md). |
-| `StatusButton` | [Show the result of a command](widgets/statusbutton.md). |
-| `Reactions` | [Toggle reactions and counts](widgets/reactions.md). |
-| `ThemeSwitcher` | [Select light, dark or system mode](widgets/themeswitcher.md). |
-| `ThemeToggle` | [Switch between light and dark](widgets/themetoggle.md). |
-| `UserMenu` | [Open an account menu](widgets/usermenu.md). |
-| `SwipeItem` | [Reveal row commands with a drag](widgets/swipeitem.md). |
-| `SpeedDial` | [Expand a group of creation commands](widgets/speeddial.md). |
-| `LineChart` | [Inspect a line or filled area](widgets/linechart.md). |
-| `BarChart` | [Compare grouped or stacked bars](widgets/barchart.md). |
-| `DonutChart` | [Read the shares of a total](widgets/donutchart.md). |
-| `PatternMeter` | [Inspect used and free space](widgets/patternmeter.md). |
-| `Gauge` | [Read a fraction as a percentage](widgets/gauge.md). |
 | `Table` | [Data columns](data.md), sort and selection handlers, rows and current indices. |
 | `TreeNode`, `TreeLeaf` | Folder state, children and a file action. |
 | `StyledListItem`, `ReorderList` | Row details or source items with a permutation. |

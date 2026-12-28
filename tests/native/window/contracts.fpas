@@ -55,7 +55,7 @@ begin
   var Names: array of string := [
     'Std.Ui.Window.Clipboard', 'Std.Ui.Window.Display', 'Std.Ui.Window.Events',
     'Std.Ui.Window.Hooks', 'Std.Ui.Window.Model', 'Std.Ui.Window.Storage',
-    'Std.Ui.Window.Transitions'
+    'Std.Ui.Window.Transitions', 'Std.Ui.Window.UriList'
   ];
   if Process.Platform() = 'windows' then
     Names := Names + ['Std.Ui.Window.Windows.Layout'];

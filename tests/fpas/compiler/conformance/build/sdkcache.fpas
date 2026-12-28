@@ -11,8 +11,10 @@ uses Std.Text.Strings as Strings;
 
 uses Compiler.Analysis.CheckCache as UnitCache;
 uses Compiler.Source.Files.Fingerprints as Fingerprints;
+uses Compiler.Ssa.UnitObject as UnitObject;
 uses Compiler.Workspace.Cache as Artifacts;
 uses Compiler.Workspace.FpLib as FpLib;
+uses Compiler.Workspace.FpUnit as FpUnit;
 uses Compiler.Workspace.SdkIndex as SdkIndex;
 uses Compiler.Workspace.StdUnits as StdUnits;
 uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
@@ -139,6 +141,115 @@ begin
   Harness.ExpectText(Checked.Diagnostic, ['Namespace Std.Demo', 'overlaps']);
   Assert.Equal(Checked.Diagnostic, Cached.Diagnostic);
   Assert.Equal(Checked.Diagnostic, Built.Diagnostic);
+end procedure;
+
+@Test.Fact
+procedure BuildsOneArchiveFromAllCurrentStandardUnits();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Home: string := Work.Directory;
+  const Sdk: string := Harness.Join(Home, 'sdk');
+  discard Dir.Create(Sdk).Unwrap();
+  Harness.Write(Sdk, 'std.workspace', '{"version":1,"projects":["core.fpasproj"]}');
+  const Spec: string := '{"version":1,"kind":"units","name":"standard","standard":true,' +
+    '"namespaces":["Std"],"exports":["Std.Demo"]}';
+  Harness.Write(Sdk, 'core.fpasproj', Spec);
+  Harness.Write(
+    Sdk, 'demo.fpas',
+    'unit Std.Demo; public function Value(): int64; begin return 17; end function; end unit;'
+  );
+  Harness.Write(Sdk, 'unused.fpas', 'unit Std.Unused; end unit;');
+
+  const Commands: array of string := ['--std-root', Sdk, 'runtime'];
+  const Build: array of string := Commands + ['std-lib', 'sdk/std.fplib'];
+  const Path: string := Harness.Join(Sdk, FpLib.FileName);
+  discard Harness.Compiler(Home, Build, 0);
+  const First: FpLib.ArchiveIndex := FpLib.Open(File.ReadBytes(Path).Unwrap()).Unwrap();
+  Assert.Equal(2, First.ByName.Length());
+  Assert.IsTrue(FpLib.OpenUnit(First, 'Std.Unused') is Some(_));
+  Assert.IsTrue(FpLib.SliceUnitSection(First, 'Std.Demo', FpUnit.SectionCode) is Some(_));
+
+  // An unreferenced private unit must still pass validation before publication.
+  Harness.Write(Sdk, 'unused.fpas', 'unit Std.Unused; const X: int64 := false; end unit;');
+  discard Harness.Compiler(Home, Build, 1);
+  Assert.Equal(First.Raw, File.ReadBytes(Path).Unwrap());
+
+  // Rebuild with the old archive still in place and different public exports.
+  Harness.Write(
+    Sdk, 'unused.fpas',
+    'unit Std.Unused; public function Value(): int64; begin return 23; end function; end unit;'
+  );
+  Harness.Write(Sdk, 'core.fpasproj', Strings.Replace(Spec, 'Std.Demo', 'Std.Unused'));
+  discard Harness.Compiler(Home, Build, 0);
+  const Next: FpLib.ArchiveIndex := FpLib.Open(File.ReadBytes(Path).Unwrap()).Unwrap();
+  Assert.IsTrue(Next.LibraryDigest <> First.LibraryDigest);
+  Assert.IsTrue(FpLib.SliceUnitSection(Next, 'Std.Unused', FpUnit.SectionCode) is Some(_));
+  Harness.Write(
+    Home, 'demo.fpas', 'program Demo; uses Std.Unused as U; ' +
+      'begin if U.Value() <> 23 then panic(''wrong value''); end if; end; end program;'
+  );
+  discard Harness.Compiler(Home, ['--std-root', Sdk, 'build', 'demo.fpas', 'demo.exe'], 0);
+  Harness.Run(Home, 'demo.exe', [], 0, '', []);
+
+  // The standalone commands must work without the preferred combined archive.
+  discard File.Delete(Path).Unwrap();
+  discard Harness.Compiler(Home, Commands + ['index', 'sdk/std.index'], 0);
+  discard Harness.Compiler(Home, Commands + ['std-units', 'sdk/std.units'], 0);
+  const Bundle: StdUnits.BundleIndex := StdUnits.Open(
+    File.ReadBytes(Harness.Join(Sdk, 'std.units')).Unwrap()
+  ).Unwrap();
+  Assert.Equal(Next.LibraryDigest, Bundle.SdkDigest);
+  for Name: string in ['demo.fpas', 'unused.fpas'] do
+    const Digest: array of uint8 := Fingerprints.ContentDigest(
+      File.ReadBytes(Harness.Join(Sdk, Name)).Unwrap()
+    );
+    Assert.IsTrue(StdUnits.LookupInterface(Bundle, Name, Digest) is Some(_));
+  end for;
+
+  discard Harness.Compiler(Home, Commands + ['std-archive', 'standalone.fpstd'], 0);
+  const Objects: UnitObject.ArchiveIndex := UnitObject.OpenArchive(
+    File.ReadBytes(Harness.Join(Home, 'standalone.fpstd')).Unwrap()
+  ).Unwrap();
+  Assert.IsTrue(UnitObject.ReadArchiveUnit(Objects, 'Std.Unused') is Ok(Some(_)));
+end procedure;
+
+@Test.Fact
+procedure PacksPrivateUnitsOfReferencedStandardProjects();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Sdk: string := Work.Directory;
+  Harness.Write(Sdk, 'std.workspace', '{"version":1,"projects":["core.fpasproj"]}');
+  Harness.Write(
+    Sdk, 'core.fpasproj',
+    '{"version":1,"kind":"units","name":"core","standard":true,"namespaces":["Std.Demo"],' +
+    '"exports":["Std.Demo"],"references":["support.fpasproj"]}'
+  );
+  Harness.Write(
+    Sdk, 'support.fpasproj',
+    '{"version":1,"kind":"units","name":"support","standard":true,' +
+    '"namespaces":["Std.Support"],"exports":["Std.Support"]}'
+  );
+  Harness.Write(Sdk, 'demo.fpas', 'unit Std.Demo; end unit;');
+  Harness.Write(Sdk, 'support.fpas', 'unit Std.Support; end unit;');
+  discard Dir.Create(Harness.Join(Sdk, 'support')).Unwrap();
+  Harness.Write(Sdk, 'support/helper.fpas', 'unit Std.Support.Helper; end unit;');
+
+  discard Harness.Compiler(Sdk, ['--std-root', Sdk, 'runtime', 'std-lib', FpLib.FileName], 0);
+  const Lib: FpLib.ArchiveIndex := FpLib.Open(
+    File.ReadBytes(Harness.Join(Sdk, FpLib.FileName)).Unwrap()
+  ).Unwrap();
+  Assert.Equal(3, Lib.ByName.Length());
+  Assert.IsTrue(FpLib.OpenUnit(Lib, 'Std.Support.Helper') is Some(_));
+  Harness.Write(
+    Sdk, 'main.fpas',
+    'program Main; uses Std.Support as Hidden; begin null; end; end program;'
+  );
+  const Checked: Harness.Execution := Harness.Compiler(
+    Sdk,
+    ['--std-root', Sdk, 'check', 'main.fpas'],
+    1
+  );
+  Assert.ContainsText('internal', Checked.Diagnostic);
 end procedure;
 
 @Test.Fact

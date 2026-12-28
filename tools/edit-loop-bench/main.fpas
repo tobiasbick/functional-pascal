@@ -5,8 +5,10 @@ program EditLoopBench;
 uses Std.Collections.Arrays as Arrays;
 uses Std.Console as Console;
 uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.Directory as Dir;
 uses Std.Io.Fs.File as File;
 uses Std.Io.Fs.Path as Paths;
+uses Std.Io.Fs.Temp as Temp;
 uses Std.Process as Process;
 uses Std.Process.Child as Child;
 uses Std.Process.CommandLine as Cli;
@@ -119,7 +121,7 @@ begin
         ),
         Cli.OptionSpec(
           Name := '--work-dir',
-          Description := 'Temporary directory for copied sources and isolated caches.',
+          Description := 'Parent directory for the temporary copy and cache of each run.',
           Kind := Cli.OptionKind.Text,
           ValueName := 'DIR',
           DefaultValue := Some('.temp-data/edit-loop-bench')
@@ -490,6 +492,33 @@ begin
   end case;
 end function;
 
+function RunTargets(
+  Compiler: string;
+  Parent: string;
+  TargetName: string;
+  Runs: int64;
+  Specs: array of TargetSpec
+): result of (option of string, Fs.IoError);
+begin
+  discard try Dir.CreateAll(Parent);
+  using const Scratch: Temp.Entry := try Temp.CreateDirectory(Parent, '.edit-');
+  const WorkRoot: string := try Temp.Path(Scratch);
+  for Spec: TargetSpec in Specs do
+    if (TargetName <> 'all') and (TargetName <> Spec.Name) then
+      continue;
+    end if;
+
+    case MeasureTarget(Compiler, WorkRoot, Runs, Spec) of
+      when Ok(_):
+        null;
+      when Error(const Reason: string):
+        return Ok(Some(Reason));
+    end case;
+  end for;
+
+  return Ok(None);
+end function;
+
 function Execute(Call: Cli.Invocation): result of (boolean, string);
 begin
   const DefaultCompiler: string := NativeJoin('bin', 'fpas' + ExeSuffix());
@@ -509,13 +538,6 @@ begin
   end if;
 
   const WorkDirArg: string := TextOption(Call, '--work-dir', '.temp-data/edit-loop-bench');
-  var WorkRoot: string := WorkDirArg;
-  case Paths.Absolute(WorkDirArg) of
-    when Ok(const Resolved: string):
-      WorkRoot := Resolved;
-    when Error(_):
-      null;
-  end case;
 
   const Specs: array of TargetSpec := [
     TargetSpec(
@@ -563,15 +585,14 @@ begin
     '| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |'
   );
 
-  for Spec: TargetSpec in Specs do
-    if (TargetName <> 'all') and (TargetName <> Spec.Name) then
-      continue;
-    end if;
-
-    discard try MeasureTarget(Compiler, WorkRoot, Runs, Spec);
-  end for;
-
-  return Ok(true);
+  case RunTargets(Compiler, WorkDirArg, TargetName, Runs, Specs) of
+    when Ok(None):
+      return Ok(true);
+    when Ok(Some(const Reason: string)):
+      return Error(Reason);
+    when Error(const Err: Fs.IoError):
+      return Error('Cannot prepare workspace under ' + WorkDirArg + ': ' + Fs.ErrorName(Err));
+  end case;
 end function;
 
 begin

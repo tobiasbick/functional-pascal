@@ -6,34 +6,22 @@ uses Std.Text.Json as Json;
 
 uses Benchmarks.Runner.Model as Model;
 
-function FindField(Doc: Json.JsonDocument; NodeIndex: int64; Key: string): int64;
-begin
-  case Doc.GetNode(NodeIndex).Value of
-    when Json.JsonValue.ObjectValue(const Keys: array of string, const Values: array of int64):
-      for Index: int64 := 0 to Keys.Length() - 1 do
-        if Keys[Index] = Key then
-          return Values[Index];
-        end if;
-      end for;
-    when Json.JsonValue.NullValue, Json.JsonValue.BoolValue(_), Json.JsonValue.NumberValue(_), Json.JsonValue.StringValue(_), Json.JsonValue.ArrayValue(_):
-      null;
-  end case;
-
-  return -1;
-end function;
-
-function ReadIntField(
+function ReadInt(
   Doc: Json.JsonDocument;
-  NodeIndex: int64;
-  Key: string
+  Key: string;
+  Required: boolean
 ): result of (int64, Model.BenchError);
 begin
-  const FieldNode: int64 := FindField(Doc, NodeIndex, Key);
-  if FieldNode < 0 then
+  const Found: option of int64 := Json.Field(Doc, Doc.Root, Key);
+  if Found = None then
+    if not Required then
+      return Ok(0);
+    end if;
+
     return Error(Model.BenchError.Failed('Profile report is missing "' + Key + '"'));
   end if;
 
-  case Json.TryToInt64(Doc.GetNode(FieldNode).Value) of
+  case Json.TryToInt64(Doc.GetNode(Found.Unwrap()).Value) of
     when Some(const Value: int64):
       return Ok(Value);
     when None:
@@ -41,64 +29,38 @@ begin
   end case;
 end function;
 
-function ReadOptionalIntField(
-  Doc: Json.JsonDocument;
-  NodeIndex: int64;
-  Key: string
-): result of (int64, Model.BenchError);
-begin
-  if FindField(Doc, NodeIndex, Key) < 0 then
-    return Ok(0);
-  end if;
-
-  return ReadIntField(Doc, NodeIndex, Key);
-end function;
-
 function ReadStats(Doc: Json.JsonDocument): result of (Model.ProfileStats, Model.BenchError);
 begin
-  const WallNs: int64 := try ReadIntField(Doc, Doc.Root, 'wallNs');
-  const ActiveNs: int64 := try ReadIntField(Doc, Doc.Root, 'activeNs');
-  const ArcNs: int64 := try ReadIntField(Doc, Doc.Root, 'arcNs');
-  const Calls: int64 := try ReadIntField(Doc, Doc.Root, 'calls');
-  const Allocations: int64 := try ReadIntField(Doc, Doc.Root, 'allocations');
-  const AllocatedBytes: int64 := try ReadIntField(Doc, Doc.Root, 'allocatedBytes');
-  const PeakHeapBytes: int64 := try ReadIntField(Doc, Doc.Root, 'peakHeapBytes');
-  const LiveHeapBytes: int64 := try ReadOptionalIntField(Doc, Doc.Root, 'liveHeapBytes');
-  const ArcCommits: int64 := try ReadIntField(Doc, Doc.Root, 'arcCommits');
   // A baseline compiler without direct constructor reuse reports no such events.
-  const Direct: boolean := FindField(Doc, Doc.Root, 'arcReused') >= 0;
+  const Direct: boolean := Json.Field(Doc, Doc.Root, 'arcReused') <> None;
 
   return Ok(
     Model.ProfileStats(
       Available := true,
-      WallNs := WallNs,
-      ActiveNs := ActiveNs,
-      ArcNs := ArcNs,
-      Calls := Calls,
-      Allocations := Allocations,
-      AllocatedBytes := AllocatedBytes,
-      PeakHeapBytes := PeakHeapBytes,
-      LiveHeapBytes := LiveHeapBytes,
-      PeakResidentBytes := try ReadIntField(Doc, Doc.Root, 'peakResidentBytes'),
-      NativeAllocations := try ReadIntField(Doc, Doc.Root, 'nativeAllocations'),
-      NativeAllocatedBytes := try ReadIntField(Doc, Doc.Root, 'nativeAllocatedBytes'),
-      NativeFrees := try ReadOptionalIntField(Doc, Doc.Root, 'nativeFrees'),
-      LiveNativeBytes := try ReadOptionalIntField(Doc, Doc.Root, 'liveNativeBytes'),
-      PeakNativeBytes := try ReadOptionalIntField(Doc, Doc.Root, 'peakNativeBytes'),
-      ArcCommits := ArcCommits,
-      ArcRecovered := try ReadIntField(Doc, Doc.Root, 'arcRecovered'),
-      ArcReused := if Direct then
-        try ReadIntField(Doc, Doc.Root, 'arcReused')
-      else
-        0
-      end if,
+      WallNs := try ReadInt(Doc, 'wallNs', true),
+      ActiveNs := try ReadInt(Doc, 'activeNs', true),
+      ArcNs := try ReadInt(Doc, 'arcNs', true),
+      Calls := try ReadInt(Doc, 'calls', true),
+      Allocations := try ReadInt(Doc, 'allocations', true),
+      AllocatedBytes := try ReadInt(Doc, 'allocatedBytes', true),
+      PeakHeapBytes := try ReadInt(Doc, 'peakHeapBytes', true),
+      LiveHeapBytes := try ReadInt(Doc, 'liveHeapBytes', false),
+      PeakResidentBytes := try ReadInt(Doc, 'peakResidentBytes', true),
+      NativeAllocations := try ReadInt(Doc, 'nativeAllocations', true),
+      NativeAllocatedBytes := try ReadInt(Doc, 'nativeAllocatedBytes', true),
+      NativeFrees := try ReadInt(Doc, 'nativeFrees', false),
+      LiveNativeBytes := try ReadInt(Doc, 'liveNativeBytes', false),
+      PeakNativeBytes := try ReadInt(Doc, 'peakNativeBytes', false),
+      ArcCommits := try ReadInt(Doc, 'arcCommits', true),
+      ArcRecovered := try ReadInt(Doc, 'arcRecovered', true),
+      ArcReused := try ReadInt(Doc, 'arcReused', false),
       ArcSettles := if Direct then
-        try ReadIntField(Doc, Doc.Root, 'arcSettles')
+        try ReadInt(Doc, 'arcSettles', true)
       else
         0
       end if,
       ArcSettleNs := if Direct then
-        try ReadIntField(Doc, Doc.Root, 'arcSettleNs')
+        try ReadInt(Doc, 'arcSettleNs', true)
       else
         0
       end if

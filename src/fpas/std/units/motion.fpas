@@ -3,9 +3,7 @@
 unit Std.Units.Motion;
 
 uses Std.Math as Math;
-uses Std.Time as Time;
 uses Std.Units.Base as Base;
-uses Std.Units.Geometry as Geometry;
 uses Std.Units.Scale as Scale;
 
 // Supported units of speed.
@@ -37,7 +35,7 @@ end enum;
 function SpeedFactor(Unit: SpeedUnit): Scale.RationalFactor;
 begin
   return case Unit of
-    when SpeedUnit.MetersPerSecond: Scale.RationalFactor(Numerator := 1, Denominator := 1);
+    when SpeedUnit.MetersPerSecond: Scale.Unity;
     when SpeedUnit.KilometersPerHour: Scale.RationalFactor(Numerator := 5, Denominator := 18);
   end case;
 end function;
@@ -45,20 +43,17 @@ end function;
 function AccelerationFactor(Unit: AccelerationUnit): Scale.RationalFactor;
 begin
   return case Unit of
-    when AccelerationUnit.MetersPerSecondSquared: Scale.RationalFactor(
-      Numerator := 1,
-      Denominator := 1
-    );
+    when AccelerationUnit.MetersPerSecondSquared: Scale.Unity;
   end case;
 end function;
 
 function FrequencyFactor(Unit: FrequencyUnit): Scale.RationalFactor;
 begin
   return case Unit of
-    when FrequencyUnit.Hertz: Scale.RationalFactor(Numerator := 1, Denominator := 1);
-    when FrequencyUnit.Kilohertz: Scale.RationalFactor(Numerator := 1000, Denominator := 1);
-    when FrequencyUnit.Megahertz: Scale.RationalFactor(Numerator := 1000000, Denominator := 1);
-    when FrequencyUnit.Gigahertz: Scale.RationalFactor(Numerator := 1000000000, Denominator := 1);
+    when FrequencyUnit.Hertz: Scale.Unity;
+    when FrequencyUnit.Kilohertz: Scale.Kilo;
+    when FrequencyUnit.Megahertz: Scale.Mega;
+    when FrequencyUnit.Gigahertz: Scale.Giga;
   end case;
 end function;
 
@@ -85,13 +80,8 @@ public type Speed = record
     Unit: SpeedUnit
   ): result of (Speed, Scale.UnitError);
   begin
-    const Factor: Scale.RationalFactor := SpeedFactor(Unit);
-    const MetersPerSecond: float64 := try Scale.ScaleRational(
-      Value,
-      Factor.Numerator,
-      Factor.Denominator
-    );
-    return Ok(Speed(MetersPerSecondValue := MetersPerSecond));
+    const Canonical: float64 := try Scale.ToCanonical(Value, SpeedFactor(Unit));
+    return Ok(Speed(MetersPerSecondValue := Canonical));
   end function;
 
   // Construct a speed from KilometersPerHour, or return OutOfRange.
@@ -132,8 +122,7 @@ public type Speed = record
   // Convert Self into Unit, or return OutOfRange.
   public function ToUnit(Self: Speed; Unit: SpeedUnit): result of (float64, Scale.UnitError);
   begin
-    const Factor: Scale.RationalFactor := SpeedFactor(Unit);
-    return Scale.ScaleRational(Self.MetersPerSecondValue, Factor.Denominator, Factor.Numerator);
+    return Scale.FromCanonical(Self.MetersPerSecondValue, SpeedFactor(Unit));
   end function;
 
   // Convert Self into kilometers per hour, or return OutOfRange.
@@ -203,13 +192,8 @@ public type Acceleration = record
     Unit: AccelerationUnit
   ): result of (Acceleration, Scale.UnitError);
   begin
-    const Factor: Scale.RationalFactor := AccelerationFactor(Unit);
-    const MetersPerSecondSquared: float64 := try Scale.ScaleRational(
-      Value,
-      Factor.Numerator,
-      Factor.Denominator
-    );
-    return Ok(Acceleration(MetersPerSecondSquaredValue := MetersPerSecondSquared));
+    const Canonical: float64 := try Scale.ToCanonical(Value, AccelerationFactor(Unit));
+    return Ok(Acceleration(MetersPerSecondSquaredValue := Canonical));
   end function;
 
   // Compare Left and Right in ascending order. Return -1, 0, or 1.
@@ -231,12 +215,7 @@ public type Acceleration = record
     Unit: AccelerationUnit
   ): result of (float64, Scale.UnitError);
   begin
-    const Factor: Scale.RationalFactor := AccelerationFactor(Unit);
-    return Scale.ScaleRational(
-      Self.MetersPerSecondSquaredValue,
-      Factor.Denominator,
-      Factor.Numerator
-    );
+    return Scale.FromCanonical(Self.MetersPerSecondSquaredValue, AccelerationFactor(Unit));
   end function;
 
   // Return the sum of Self and Other.
@@ -321,17 +300,8 @@ public type Frequency = record
     Unit: FrequencyUnit
   ): result of (Frequency, Scale.UnitError);
   begin
-    if Value < 0.0 then
-      return Error(Scale.UnitError.NegativeValue);
-    end if;
-
-    if Value = 0.0 then
-      return Ok(Frequency(HertzValue := 0.0));
-    end if;
-
-    const Factor: Scale.RationalFactor := FrequencyFactor(Unit);
-    const Hertz: float64 := try Scale.ScaleRational(Value, Factor.Numerator, Factor.Denominator);
-    return Ok(Frequency(HertzValue := Scale.NormalizeNonnegative(Hertz)));
+    const Canonical: float64 := try Scale.NonnegativeCanonical(Value, FrequencyFactor(Unit));
+    return Ok(Frequency(HertzValue := Canonical));
   end function;
 
   // Construct a frequency from Kilohertz, or return NegativeValue / OutOfRange.
@@ -372,8 +342,7 @@ public type Frequency = record
     Unit: FrequencyUnit
   ): result of (float64, Scale.UnitError);
   begin
-    const Factor: Scale.RationalFactor := FrequencyFactor(Unit);
-    return Scale.ScaleRational(Self.HertzValue, Factor.Denominator, Factor.Numerator);
+    return Scale.FromCanonical(Self.HertzValue, FrequencyFactor(Unit));
   end function;
 
   // Convert Self into kilohertz, or return OutOfRange.
@@ -443,92 +412,6 @@ public type Frequency = record
     return Scale.Ratio(Self.HertzValue, Divisor.HertzValue);
   end function;
 end record;
-
-// Compute speed from signed Distance and strictly positive Elapsed duration.
-// Return NonPositiveDuration if Elapsed is not positive, or OutOfRange on bounds failure.
-public function TravelSpeed(
-  Distance: Base.Length;
-  Elapsed: Base.Duration
-): result of (Speed, Scale.UnitError);
-begin
-  return Speed.FromTravel(Distance, Elapsed);
-end function;
-
-// Compute signed distance traveled at Rate over nonnegative Elapsed duration.
-// Return NegativeValue when Elapsed is negative, or OutOfRange on float64 bounds failure.
-public function TravelDistance(
-  Rate: Speed;
-  Elapsed: Base.Duration
-): result of (Base.Length, Scale.UnitError);
-begin
-  const Nanos: int128 := Time.TotalNanoseconds(Elapsed);
-  if Nanos < 0 then
-    return Error(Scale.UnitError.NegativeValue);
-  end if;
-
-  if Nanos = 0 then
-    return Ok(Base.Length.Zero());
-  end if;
-
-  const Meters: float64 := try Scale.MultiplyByDuration(Rate.ToMetersPerSecond(), Elapsed);
-  return Ok(Base.Length.FromMeters(Meters));
-end function;
-
-// Compute linear acceleration from signed DeltaSpeed over strictly positive Elapsed duration.
-// Return NonPositiveDuration if Elapsed is not positive, or OutOfRange on bounds failure.
-public function AccelerationFromSpeedChange(
-  DeltaSpeed: Speed;
-  Elapsed: Base.Duration
-): result of (Acceleration, Scale.UnitError);
-begin
-  const MetersPerSecondSquared: float64 := try Scale.DivideByPositiveDuration(
-    DeltaSpeed.ToMetersPerSecond(),
-    Elapsed
-  );
-  return Ok(Acceleration.FromMetersPerSecondSquared(MetersPerSecondSquared));
-end function;
-
-// Compute signed speed change at acceleration Rate over nonnegative Elapsed duration.
-// Return NegativeValue when Elapsed is negative, or OutOfRange on float64 bounds failure.
-public function SpeedChangeFromAcceleration(
-  Rate: Acceleration;
-  Elapsed: Base.Duration
-): result of (Speed, Scale.UnitError);
-begin
-  const Nanos: int128 := Time.TotalNanoseconds(Elapsed);
-  if Nanos < 0 then
-    return Error(Scale.UnitError.NegativeValue);
-  end if;
-
-  if Nanos = 0 then
-    return Ok(Speed.Zero());
-  end if;
-
-  const MetersPerSecond: float64 := try Scale.MultiplyByDuration(
-    Rate.ToMetersPerSecondSquared(),
-    Elapsed
-  );
-  return Ok(Speed.FromMetersPerSecond(MetersPerSecond));
-end function;
-
-// Compute frequency from cycle Count over strictly positive Elapsed duration.
-// Return NonPositiveDuration if Elapsed is not positive, or OutOfRange on bounds failure.
-public function FrequencyFromCycles(
-  Count: Geometry.Cycles;
-  Elapsed: Base.Duration
-): result of (Frequency, Scale.UnitError);
-begin
-  const Hertz: float64 := try Scale.DivideByPositiveDuration(Count.ToCycles(), Elapsed);
-  return Ok(Frequency.FromHertz(Hertz));
-end function;
-
-// Compute frequency as the reciprocal of strictly positive Period.
-// Return NonPositiveDuration if Period is not positive, or OutOfRange on bounds failure.
-public function FrequencyFromPeriod(Period: Base.Duration): result of (Frequency, Scale.UnitError);
-begin
-  const Hertz: float64 := try Scale.DivideByPositiveDuration(1.0, Period);
-  return Ok(Frequency.FromHertz(Hertz));
-end function;
 
 end unit;
 

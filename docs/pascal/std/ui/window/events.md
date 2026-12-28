@@ -42,6 +42,10 @@ The queue filters ASCII control characters (`0..31` and `127`) out of `Text` and
 Internal queue slots own heap buffers for queued `Text` and `Paths`.
 The adapter frees those buffers on pop, queue overflow, focus or queue cleanup, and window close.
 
+On X11 and Wayland, a file drop can contain a list of URIs.
+The [decoder](../../../../../src/fpas/std/ui/window/urilist.fpas) accepts local paths such as `file:///tmp/a%20b` and `file://localhost/tmp/a%20b`.
+Both yield `/tmp/a b`. It skips comments, remote hosts, invalid UTF-8 and paths with a NUL byte.
+
 Each queued event captures `Dpi` and `Scale` at receipt for its geometry `Revision`.
 Convert client pixel coordinates with the event's `Scale` so input stays aligned until a revision drains.
 Focus loss and overflow clear held modifier and key states and cancel incomplete input composition.

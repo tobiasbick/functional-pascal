@@ -77,13 +77,12 @@ function SigAction(
 //  56: MainThread handle / pthread_t (uint64)
 //  64: RawContext / OldSigAction (Mem.Address)
 //  72: AlignedContext (Mem.Address, 16-byte aligned on Windows)
-//  80: Sampled (uint64, 1 if timer sampling is enabled)
-//  88: MailReady (uint64, used on Linux SIGPROF handler)
-//  96: MailRip (uint64)
-// 104: MailDepth (uint64)
-// 112: MailTruncated (uint64)
-// 120..311: MailFrames[0..23] (24 * 8 = 192 bytes)
-// Total: 312 bytes
+//  80: MailReady (uint64, used on Linux SIGPROF handler)
+//  88: MailRip (uint64)
+//  96: MailDepth (uint64)
+// 104: MailTruncated (uint64)
+// 112..303: MailFrames[0..23] (24 * 8 = 192 bytes)
+// Total: 304 bytes
 
 @Rt.Routine
 function StateCell(): Mem.Address;
@@ -146,45 +145,39 @@ begin
 end function;
 
 @Rt.Routine
-function StateSampled(): uint64;
+function StateMailReady(): uint64;
 begin
   return cast 80 as uint64;
 end function;
 
 @Rt.Routine
-function StateMailReady(): uint64;
+function StateMailRip(): uint64;
 begin
   return cast 88 as uint64;
 end function;
 
 @Rt.Routine
-function StateMailRip(): uint64;
+function StateMailDepth(): uint64;
 begin
   return cast 96 as uint64;
 end function;
 
 @Rt.Routine
-function StateMailDepth(): uint64;
+function StateMailTruncated(): uint64;
 begin
   return cast 104 as uint64;
 end function;
 
 @Rt.Routine
-function StateMailTruncated(): uint64;
+function StateMailFrames(): uint64;
 begin
   return cast 112 as uint64;
 end function;
 
 @Rt.Routine
-function StateMailFrames(): uint64;
-begin
-  return cast 120 as uint64;
-end function;
-
-@Rt.Routine
 function StateSize(): uint64;
 begin
-  return cast 312 as uint64;
+  return cast 304 as uint64;
 end function;
 
 @Rt.Routine
@@ -433,7 +426,8 @@ begin
   const Gate: Mem.Address := Mem.LoadAddress(State, StateGate());
   const StopPath: Mem.Address := Mem.LoadAddress(State, StateStopPath());
   const DonePath: Mem.Address := Mem.LoadAddress(State, StateDonePath());
-  const Sampled: boolean := Mem.LoadU64(State, StateSampled()) <> cast 0 as uint64;
+  // Only a valid Windows context or an installed Linux signal action enables timer samples.
+  const Sampled: boolean := Mem.LoadAddress(State, StateExtra()) <> Mem.NullAddress;
   while true do
     Sync.Lock(Gate);
     const Stopping: boolean := Mem.LoadU64(State, StateStopping()) <> cast 0 as uint64;
@@ -564,7 +558,6 @@ begin
   end if;
 
   if Sampled then
-    Mem.StoreU64(State, StateSampled(), cast 1 as uint64);
 #if target.os = 'windows'
     const Handle: Mem.Address := OpenThread(
       cast 10 as uint32,
@@ -588,7 +581,6 @@ begin
       end if;
     end if;
 #else
-    Mem.StoreU64(State, StateMainThread(), PthreadSelf());
     const OldAct: Mem.Address := Platform.RawMalloc(cast 152 as uint64);
     const NewAct: Mem.Address := Mem.Stack(152);
     if OldAct <> Mem.NullAddress then
@@ -598,11 +590,19 @@ begin
       Mem.StoreU64(NewAct, cast 136 as uint64, cast 268435460 as uint64);
       if SigAction(cast 27 as int32, NewAct, OldAct) = cast 0 as int32 then
         Mem.StoreAddress(State, StateExtra(), OldAct);
+        Mem.StoreU64(State, StateMainThread(), PthreadSelf());
       else
         Platform.RawFree(OldAct);
       end if;
     end if;
 #endif
+  end if;
+
+  if (Mem.LoadAddress(State, StateExtra()) = Mem.NullAddress)
+    and (Mem.LoadAddress(State, StateDonePath()) = Mem.NullAddress)
+  then
+    Cleanup(State);
+    return;
   end if;
 
   Mem.StoreAddress(StateCell(), cast 0 as uint64, State);

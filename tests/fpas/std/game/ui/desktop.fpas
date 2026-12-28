@@ -126,6 +126,12 @@ begin
     Controls := Some(Broken);
   end with;
   Assert.IsTrue(D.Run(Bad, Settings) is Error(D.DesktopError.Controls(U.UiError.InvalidDialog(_))));
+  const Tiny: D.Options := Settings with
+    Graphics := Settings.Graphics with
+      MaxCommands := 1;
+    end with;
+  end with;
+  Assert.IsTrue(D.Run(Demo(), Tiny) is Error(D.DesktopError.Controls(U.UiError.TooLarge)));
   const Report: D.Report of int64 := D.Run(Demo(), Settings).Unwrap();
   const Stats: D.Statistics := Report.Counters;
   Assert.Equal(0, Report.Step);
@@ -135,6 +141,7 @@ begin
   Assert.Equal(1, Stats.PeakDrawCalls);
   Assert.Equal(Stats.Display.Unwrap().View, Stats.Controls.Unwrap().View);
   Assert.Equal(5, Stats.Controls.Unwrap().Order.Length());
+  Assert.Equal(Settings.Graphics.MaxCommands, Stats.Controls.Unwrap().MaxSprites);
   Assert.Equal('', Stats.Interface.Unwrap().Modal);
 end procedure;
 

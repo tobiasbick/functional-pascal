@@ -215,7 +215,7 @@ public function Append(
   Limit: int64;
   Overlay: boolean
 ): result of (int64, SceneError);
-requires Eye.IsValid() and (Limit >= Output.Count) and (Limit <= 16384);
+requires Eye.IsValid() and (Limit >= Output.Count) and (Limit <= ArrayList.MaxLength);
 ensures (Value: result of (int64, SceneError)): not Value.IsOk() or (Value.Unwrap() >= 0);
 begin
   const Start: int64 := Output.Count;

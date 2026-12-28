@@ -139,7 +139,34 @@ begin
   C.Store(Slot.Coherent, false);
   Expect(Data, Slot, false, 'map access vkFlushMappedMemoryRanges sync unmap');
   Expect(Data, Slot, true, 'map vkInvalidateMappedMemoryRanges sync access unmap');
+  C.Store(Slot.Size, cast 1 as uint64);
+  Trace := '';
+  if not (Mapping.ReadBytes(
+    Data,
+    Slot,
+    2
+  ) is Error(V.VulkanError.InvalidReply(_))) or (Trace <> '')
+  then
+    panic('Oversized readback mapped the allocation');
+  end if;
+
+  const Pixels: array of uint8 := Mapping.ReadBytes(Data, Slot, 1).Unwrap();
+  Buffer.Store(0, 0);
+  if (Pixels <> [
+    cast 42 as uint8
+  ]) or (Trace <> 'map vkInvalidateMappedMemoryRanges sync unmap')
+  then
+    panic('Readback did not preserve the mapped bytes');
+  end if;
+
   ResultCode := -4;
+  Trace := '';
+  if not (Mapping.ReadBytes(Data, Slot, 1) is Error(V.VulkanError.DeviceLost(_)))
+    or (Trace <> 'map vkInvalidateMappedMemoryRanges sync unmap')
+  then
+    panic('Readback leaked a failed mapping');
+  end if;
+
   Expect(Data, Slot, true, 'map vkInvalidateMappedMemoryRanges sync unmap');
   Console.WriteLn('texture mapping checks passed');
 end;

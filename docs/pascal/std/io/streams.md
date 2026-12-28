@@ -37,6 +37,7 @@ the line so that the next call can read the following line.
 
 [Source](../../../../src/fpas/std/io/streams.fpas) ·
 [File line test](../../../../tests/fpas/std/io/fs/complete.fpas) ·
+[CRLF and byte limits](../../../../tests/native/io/lines.fpas) ·
 [stdin test](../../../../tests/fpas/std/io/streams.fpas) ·
 [Native stream tests](../../../../tests/native/process/streams.fpas) ·
 [Pipe line test](../../../../tests/fpas/std/io/pipes.fpas)

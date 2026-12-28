@@ -2,7 +2,22 @@
 
 #include "program.h"
 
+#include <string.h>
+
 _Static_assert(FPAS_TYPE_CHAR + 1 == FPAS_FIRST_DESCRIPTOR, "char precedes type descriptors");
+
+bool fpas_string_equals(FpasString left, FpasString right)
+{
+    return left.length == right.length &&
+           (left.length == 0 || (left.bytes && right.bytes &&
+                                 memcmp(left.bytes, right.bytes, left.length) == 0));
+}
+
+bool fpas_string_equals_cstr(FpasString text, const char *expected)
+{
+    return text.bytes && expected &&
+           fpas_string_equals(text, (FpasString){.bytes = expected, .length = strlen(expected)});
+}
 
 const FpasOperationInfo *fpas_operation_info(uint16_t opcode)
 {

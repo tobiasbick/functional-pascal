@@ -302,6 +302,9 @@ The [placement test](fpasm-ranges.md#scalar-loop-placement) reproduces the effec
 Use the two complete SDKs from the [CPU variant comparison](#cpu-variants-and-equal-delimiters).
 The [line workload](../../../../benchmarks/std/io/lines.fpas) reads 8 MiB from preloaded 64 KiB blocks.
 Each line occupies 32 or 4096 bytes including CRLF.
+The separate `lines-fragmented` case reads a file in 1 KiB blocks.
+It counts 1 MiB before LF, including CR in the last byte of a block.
+With `--quick`, it counts 64 KiB before LF.
 The [CLI workload](../../../../benchmarks/fpasm/browse.fpas) prepares 16 MiB of CRLF lines and one final line.
 It times a missing one-byte search and a request for line 4097, including process startup and I/O.
 It checks the complete output. It skips two warmup pairs.

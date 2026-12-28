@@ -1,0 +1,58 @@
+// [Documentation](../../../docs/pascal/std/text/unicode.md#verify-the-tables)
+
+unit Tests.Native.Text.UnicodeVerification;
+
+uses Std.Io.Fs.Directory as Dir;
+uses Std.Test as Test;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+procedure Verify(
+  Home: string;
+  Suite: string;
+  Path: string;
+  Skipped: string;
+  Invalid: string;
+  Valid: string;
+  LabelText: string
+);
+begin
+  const Args: array of string := ['.', Suite];
+  Harness.Write(Home, Path, Skipped);
+  Harness.Run(Home, 'verify.exe', Args, 1, '', ['No test rows']);
+
+  Harness.Write(Home, Path, '# Header'#10 + Invalid + #10);
+  Harness.Run(Home, 'verify.exe', Args, 1, '', ['Invalid data at line 2']);
+
+  Harness.Write(Home, Path, Skipped + Valid + ' # Comment'#10);
+  Harness.Run(Home, 'verify.exe', Args, 0, LabelText + ' rows passed: 1'#10, []);
+end procedure;
+
+@Test.Fact
+procedure ChecksOnlyCompleteUnicodeRows();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Home: string := Work.Directory;
+  discard Dir.Create(Harness.Join(Home, 'auxiliary')).Unwrap();
+  Harness.Compile(
+    Home,
+    Harness.Join(Harness.Repository(), 'tools/unicode/verify.fpas'),
+    'verify.exe'
+  );
+
+  Verify(
+    Home, 'normalization', 'NormalizationTest.txt', '@Part0'#10, '0041;0041;',
+    '00C5;00C5;0041 030A;00C5;0041 030A;', 'Normalization'
+  );
+  Verify(
+    Home, 'graphemes', 'auxiliary/GraphemeBreakTest.txt', '# Header'#10, '÷',
+    '÷ 0041 × 030A ÷', 'Grapheme'
+  );
+  Verify(
+    Home, 'folding', 'CaseFolding.txt', '0049; T; 0131;'#10, '0041; C;',
+    '00DF; F; 0073 0073;', 'Full case fold'
+  );
+end procedure;
+
+end unit;
+

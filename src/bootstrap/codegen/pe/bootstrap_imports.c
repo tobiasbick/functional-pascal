@@ -1,10 +1,9 @@
 /* [Documentation](../../../../docs/pascal/program-structure/compiler/compiler-ir.md#native-emission) */
 
+#include "codegen/pe/imports.h"
 #include "codegen/pe/work.h"
 
 #include <string.h>
-
-enum { DESCRIPTOR_BYTES = 20, THUNK_BYTES = 8 };
 
 static size_t append(FpnBuffer *out, const void *bytes, size_t count)
 {
@@ -69,10 +68,10 @@ bool fpn_bootstrap_pe_imports(const FpnPeImportWork *work)
     for (size_t i = 0; i < work->count; ++i) {
         libraries += first_of_library(work, i);
     }
-    if (libraries >= FPN_LIMIT / DESCRIPTOR_BYTES) {
+    if (libraries >= FPN_LIMIT / FPN_PE_DESCRIPTOR_BYTES) {
         return false;
     }
-    size_t table = (libraries + 1) * DESCRIPTOR_BYTES;
+    size_t table = (libraries + 1) * FPN_PE_DESCRIPTOR_BYTES;
     append(out, NULL, table);
     *work->directory_size = table;
 
@@ -86,9 +85,9 @@ bool fpn_bootstrap_pe_imports(const FpnPeImportWork *work)
         for (size_t i = first; i < work->count; ++i) {
             count += same_file(work->symbols[i].file, file);
         }
-        align(out, THUNK_BYTES);
-        size_t lookup = append(out, NULL, (count + 1) * THUNK_BYTES);
-        size_t address = append(out, NULL, (count + 1) * THUNK_BYTES);
+        align(out, FPN_PE_THUNK_BYTES);
+        size_t lookup = append(out, NULL, (count + 1) * FPN_PE_THUNK_BYTES);
+        size_t address = append(out, NULL, (count + 1) * FPN_PE_THUNK_BYTES);
         size_t slot = 0;
         for (size_t i = first; i < work->count && !out->failed; ++i) {
             FpnPlatformSymbol *symbol = &work->symbols[i];
@@ -102,9 +101,9 @@ bool fpn_bootstrap_pe_imports(const FpnPeImportWork *work)
             if (out->failed) {
                 return false;
             }
-            put_u64(out, lookup + slot * THUNK_BYTES, rva + (uint64_t)hint);
-            put_u64(out, address + slot * THUNK_BYTES, rva + (uint64_t)hint);
-            symbol->slot = rva + address + slot * THUNK_BYTES;
+            put_u64(out, lookup + slot * FPN_PE_THUNK_BYTES, rva + (uint64_t)hint);
+            put_u64(out, address + slot * FPN_PE_THUNK_BYTES, rva + (uint64_t)hint);
+            symbol->slot = rva + address + slot * FPN_PE_THUNK_BYTES;
             ++slot;
         }
         size_t name = append(out, file.bytes, file.length);
@@ -115,7 +114,7 @@ bool fpn_bootstrap_pe_imports(const FpnPeImportWork *work)
         put_u32(out, descriptor, (uint32_t)(rva + lookup));
         put_u32(out, descriptor + 12, (uint32_t)(rva + name));
         put_u32(out, descriptor + 16, (uint32_t)(rva + address));
-        descriptor += DESCRIPTOR_BYTES;
+        descriptor += FPN_PE_DESCRIPTOR_BYTES;
     }
     *work->written = out->length;
     return !out->failed;

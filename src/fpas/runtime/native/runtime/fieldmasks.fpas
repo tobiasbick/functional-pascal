@@ -1,0 +1,25 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler/native-layout.md#object-kinds)
+
+unit Native.Runtime.FieldMasks;
+
+uses Runtime as Rt;
+uses Runtime.Memory as Mem;
+
+// Test Field in a reference or ownership mask for Count slots.
+// Empty masks use zero. Wide nonempty masks point to immutable bytes in the program image.
+@Rt.Routine
+public function Has(Mask: uint64; Count: uint64; Field: uint64): boolean;
+begin
+  if (Mask = 0) or (Field >= Count) then
+    return false;
+  end if;
+
+  if Count <= 64 then
+    return ((Mask shr Field) and 1) <> 0;
+  end if;
+  const Byte: uint64 := cast Mem.LoadU8(Mem.AddressFromBits(Mask), Field div 8) as uint64;
+  return ((Byte shr (Field mod 8)) and 1) <> 0;
+end function;
+
+end unit;
+

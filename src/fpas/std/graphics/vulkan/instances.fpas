@@ -41,29 +41,28 @@ end record;
 // Borrow the instance array only while the host allocation is mapped.
 public type Stream = cpointer of Instance;
 
-// Allocate the buffer for Context on first use. Return true when the prefix needs initialization.
-public function Prepare(Context: Canvas.Context): result of (boolean, Model.VulkanError);
-requires Context.Settings.IsValid();
+// Reserve space for Count submitted sprites in Context. Return true when the prefix needs initialization.
+public function Prepare(
+  Context: Canvas.Context;
+  Count: int64
+): result of (boolean, Model.VulkanError);
+requires Context.Settings.IsValid() and (Count > 0) and (Count <= Context.Settings.MaxCommands);
 begin
-  if C.Load(Context.Data.Stream.Object) <> 0 then
-    return Ok(not C.Load(Context.Data.StreamReady));
+  if C.Load(Context.Data.Stream.Object) = 0 then
+    using const Layout: C.Block of Instance := C.Allocate(1);
+    if Layout.ElementSize() <> Stride then
+      return Error(Model.VulkanError.InvalidReply('sprite instance layout'));
+    end if;
   end if;
 
-  using const Layout: C.Block of Instance := C.Allocate(1);
-  if Layout.ElementSize() <> Stride then
-    return Error(Model.VulkanError.InvalidReply('sprite instance layout'));
-  end if;
-
-  const Bytes: int64 := Prefix + Context.Settings.MaxCommands * Stride;
-  const Created: result of (boolean, Model.VulkanError) := Memory.Buffer(
-    Context.Session, Context.Data.Stream, Bytes, Memory.Usage.Geometry
-  );
-  if Created is Error(_) then
-    Memory.Drop(Context.Session.Data, 'Buffer', Context.Data.Stream);
+  if try Memory.ReserveGeometry(
+    Context.Session, Context.Data.Stream, Context.Data.SpriteCapacity, Prefix + Count * Stride
+  )
+  then
     C.Store(Context.Data.StreamReady, false);
   end if;
 
-  return Created;
+  return Ok(not C.Load(Context.Data.StreamReady));
 end function;
 
 // Initialize the shared triangle list at Address on the First mapping.

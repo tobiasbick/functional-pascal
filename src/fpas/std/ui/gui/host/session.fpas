@@ -24,6 +24,8 @@ uses Std.Ui.Mvu as Mvu;
 uses Std.Ui.Mvu.Runner as Runner;
 uses Std.Ui.Window as Window;
 
+const DefaultRefreshHz: int32 := 60;
+
 // Result returned by a presenter after attempting to present a completed CUI frame.
 public type PresentOutcome = enum
   // Presentation succeeded; NextPaceMs optionally provides a frame-paced wakeup interval.
@@ -43,7 +45,7 @@ public type Presenter = record
   // Concrete drawing engine reported in Events.Completed.
   public Renderer: Events.Renderer := Events.Renderer.Software;
   // Display refresh rate in Hz used to pace non-blocking animations; <= 0 falls back to 60.
-  public RefreshHz: int32 := 60;
+  public RefreshHz: int32 := DefaultRefreshHz;
   // True when Present blocks on vertical sync and handles animation pacing directly.
   public BlockingPresent: boolean := false;
   // Present DrawData for FrameNumber at geometry Revision, DPI Scale, and framebuffer pixels.
@@ -288,13 +290,55 @@ end function;
 public function RecordingPresenter(): Presenter;
 begin
   return Presenter(
-    Backend := 'headless',
-    Renderer := Events.Renderer.Software,
-    RefreshHz := 60,
-    BlockingPresent := false,
     Present := DefaultPresent,
     Retry := DefaultRetry
   );
+end function;
+
+// Return the public label for Backend or unknown for an unresolved backend.
+public function BackendName(Backend: Window.Backend): string;
+begin
+  return case Backend of
+    when Window.Backend.Win32: 'win32';
+    when Window.Backend.X11: 'x11';
+    when Window.Backend.Wayland: 'wayland';
+    when Window.Backend.Automatic: 'unknown';
+  end case;
+end function;
+
+// Return the active display rate for Win, the fastest available rate, or the default in Hz.
+public function ActiveRefreshHz(Win: Window.Handle): int32;
+ensures (Hz: int32): Hz > 0;
+begin
+  var Best: int32 := 0;
+  case Window.Displays(Win) of
+    when Ok(const Outputs: array of Window.Output):
+      for Item: Window.Output in Outputs do
+        case Item.Active of
+          when Some(const Mode: Window.Resolution):
+            if (Mode.Numerator > 0) and (Mode.Denominator > 0) then
+              const Hz: int32 := cast (Mode.Numerator div Mode.Denominator) as int32;
+              if Item.Current and (Hz > 0) then
+                return Hz;
+              end if;
+
+              if Hz > Best then
+                Best := Hz;
+              end if;
+            end if;
+          when None:
+            null;
+        end case;
+      end for;
+    when Error(_):
+      null;
+  end case;
+
+  return if Best > 0 then
+    Best
+  else
+    DefaultRefreshHz
+  end if;
 end function;
 
 function RefreshIntervalMs(RefreshHz: int32): uint64;
@@ -302,7 +346,7 @@ begin
   const Hz: int64 := if RefreshHz > 0 then
     cast RefreshHz as int64
   else
-    60
+    cast DefaultRefreshHz as int64
   end if;
   const Interval: int64 := 1000 div Hz;
   return if Interval > 0 then

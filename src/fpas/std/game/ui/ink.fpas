@@ -18,7 +18,9 @@ public type Batch = record
   public Next: int64 := 0;
   // Generated visible copies in paint order.
   public Sprites: List.Buffer of S.Sprite := List.Empty();
-  // True if the overlay cannot fit even at the maximum renderer limit.
+  // Maximum number of visible sprites to append.
+  public Limit: int64;
+  // True if drawing the complete overlay would exceed Limit.
   public Full: boolean := false;
 end record;
 
@@ -38,7 +40,7 @@ begin
     return;
   end if;
 
-  if List.Length(Output.Sprites) >= 16384 then
+  if List.Length(Output.Sprites) >= Output.Limit then
     Output.Full := true;
     return;
   end if;

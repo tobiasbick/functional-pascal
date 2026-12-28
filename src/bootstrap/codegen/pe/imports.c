@@ -6,16 +6,18 @@
 bool fpn_pe_imports(FpnCode *code, uint32_t rva, FpnBuffer *out, uint32_t *directory_size)
 {
     /* A separate library per symbol gives the largest descriptor and thunk extent. */
-    size_t capacity = 20;
     size_t count = code->platform_symbol_count;
-    for (size_t i = 0; i < count && capacity < FPN_LIMIT; ++i) {
+    if (count > (FPN_LIMIT - FPN_PE_DESCRIPTOR_BYTES) / FPN_PE_IMPORT_OVERHEAD)
+        return false;
+    size_t capacity = FPN_PE_DESCRIPTOR_BYTES + count * FPN_PE_IMPORT_OVERHEAD;
+    for (size_t i = 0; i < count; ++i) {
         const FpnPlatformSymbol *symbol = &code->platform_symbols[i];
         size_t remaining = FPN_LIMIT - capacity;
-        if (remaining < 64 || symbol->file.length > remaining - 64 ||
-            symbol->symbol.length > remaining - 64 - symbol->file.length) {
+        if (symbol->file.length > remaining ||
+            symbol->symbol.length > remaining - symbol->file.length) {
             return false;
         }
-        capacity += 64 + symbol->file.length + symbol->symbol.length;
+        capacity += symbol->file.length + symbol->symbol.length;
     }
     fpn_append(out, NULL, capacity);
     size_t written = 0, table_size = 0;

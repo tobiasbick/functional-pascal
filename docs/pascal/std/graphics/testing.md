@@ -20,6 +20,12 @@ They compare exact areas and a 64 × 64 sample grid with the coverage of each te
 The native font probe checks the actual curve subdivision and replaces a file between discovery and loading.
 The native tests build the programs and reject corrupted shader modules.
 They check heap limits, memory types, cleanup after a failed binding, texture ownership, invalid commands and delayed destruction.
+Mesh probes check a texture change and invalid vertex after triangle 8192.
+They grow buffers across that boundary and reuse them for smaller frames.
+The UI probes check draw ranges, vertex indices, fractional clipping, viewport scaling and the readback budget.
+The mapping probe checks that a failed readback releases the mapping.
+They check device padding, exact allocation on a tight heap and cleanup on device loss.
+Shader tests reject reversed mesh and UI stages, a wrong version and truncated instructions before module creation.
 Simulated driver calls check flush and invalidate order, missing map addresses and cleanup after device loss.
 They also check both sampler configurations, cleanup after each partial setup and rejection of unsupported linear filtering.
 The [private fixture](../ui/window/testing.md) first checks that the installed SDK rejects internal imports.
@@ -102,6 +108,8 @@ On Linux add `--x11` or `--wayland` after `--` to select a desktop.
 The probe uploads eight bytes from two padded rows and checks byte, slot and command limits.
 A stale revision must preserve the upload count for the next submission.
 A clipped quad produces no draw. A stale ID still fails validation when clipped.
+The probe draws a sprite with one triangle, then 8193 triangles, then one triangle again.
+It checks the draw count and geometry bytes after each change.
 The probe releases, uploads and draws again in the same slot with alternating filters.
 It reopens the renderer on the same window and rejects the old ID.
 
@@ -120,6 +128,7 @@ Use the [sprite benchmark](benchmark.md) for larger command lists.
 - [Grid and pointer tests](../../../../tests/fpas/std/graphics/coordinates.fpas)
 - [Image and budget tests](../../../../tests/fpas/std/graphics/images.fpas)
 - [Native test entry points](../../../../tests/native/graphics/renderer.fpas)
+- [UI geometry and readback bounds](../../../../tests/native/graphics/overlay.fpas)
 - [Shader mutations](../../../../tests/native/graphics/shaders.fpas)
 - [Shader module selection and partial cleanup](../../../../tests/native/graphics/modules.fpas)
 - [Memory and resource checks](../../../../tests/native/graphics/resources.fpas)

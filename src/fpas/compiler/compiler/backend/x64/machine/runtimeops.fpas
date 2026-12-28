@@ -17,6 +17,7 @@ uses Compiler.Backend.X64.Machine.Objects as Objects;
 uses Compiler.Backend.X64.Raw as Raw;
 uses Compiler.Backend.X64.Stubs as Stubs;
 uses Compiler.Backend.X64.Tasks as Tasks;
+uses Compiler.Source.Files.RuntimeArchive as Archive;
 uses Compiler.Ssa.Opcodes as Op;
 uses Compiler.Ssa.Program as Program;
 uses Runtime.Layout as Layout;
@@ -192,7 +193,9 @@ begin
       const Size: uint64 := Step.Aux1;
       if Kind = cast 0 as uint64 then
         const Offset: uint64 := Code.Get(F.State, Code.RuntimeBytes);
-        if (Size = cast 0 as uint64) or (Size > cast 16777216 as uint64 - Offset) then
+        if (Size = 0) or (Offset > cast Archive.MaxStorage as uint64)
+          or (Size > cast Archive.MaxStorage as uint64 - Offset)
+        then
           return false;
         end if;
 

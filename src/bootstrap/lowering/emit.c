@@ -109,6 +109,9 @@ Value typed(Generator *g, Expr *expr, Value value, Id expected)
 {
     if (expected != NONE && expected != value.type) {
         if (canonical_type(g->c, expected) == canonical_type(g->c, value.type)) {
+            const Type *want = type_at(g->c, expected), *got = type_at(g->c, value.type);
+            if (want && got && want->kind == TY_CALL && got->kind == TY_CALL && want->pure && !got->pure && expr->kind != EX_LAMBDA)
+                fail(g->c, expr->pos, "Ordinary function cannot be used where a pure function is required");
             value.type = expected;
             return value;
         }

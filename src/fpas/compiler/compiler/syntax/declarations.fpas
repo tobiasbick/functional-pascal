@@ -97,13 +97,59 @@ begin
   end while;
 end procedure;
 
+function PurePrefix(var Input: Cursor.State; OuterQualifier: string): string;
+begin
+  if not Cursor.At(Input, 'pure') then
+    return OuterQualifier;
+  end if;
+  const After: string := Cursor.PeekWord(Input);
+  if After = 'procedure' then
+    Cursor.Problem(var Input, 'Only functions can be declared pure');
+    Cursor.Advance(var Input);
+    return OuterQualifier;
+  elsif After = 'static' then
+    Cursor.Problem(var Input, 'Place pure after static and immediately before function');
+    Cursor.Advance(var Input);
+    return OuterQualifier;
+  elsif After = 'release' then
+    Cursor.Problem(var Input, 'A release procedure cannot be pure');
+    Cursor.Advance(var Input);
+    return OuterQualifier;
+  elsif After = 'function' then
+    if OuterQualifier = 'release' then
+      Cursor.Problem(var Input, 'A release procedure cannot be pure');
+      Cursor.Advance(var Input);
+      return OuterQualifier;
+    end if;
+
+    Cursor.Advance(var Input);
+    return if OuterQualifier = '' then
+      'pure'
+    else
+      OuterQualifier + ' pure'
+    end if;
+  end if;
+
+  return OuterQualifier;
+end function;
+
+function IsPureStart(Input: Cursor.State): boolean;
+begin
+  return Cursor.At(Input, 'pure') and (Cursor.PeekWord(Input) in [
+    'function',
+    'procedure',
+    'static',
+    'release'
+  ]);
+end function;
+
 // Read nested declarations and a begin/end block through the named Closing token.
 public function Body(var Input: Cursor.State; Closing: string): int64;
 begin
   const OuterDepth: int64 := Input.Depth;
   Input.Depth := 0;
   const Id: int64 := Links.BeginNode(Input.Edges, Nodes.Kind.Block);
-  while Input.Word in ['function', 'procedure'] do
+  while (Input.Word in ['function', 'procedure']) or IsPureStart(Input) do
     const Child: int64 := Read(var Input, false);
     Links.Attach(Input.Edges, Id, Child);
   end while;
@@ -214,6 +260,10 @@ begin
   const SigPast: int64 := Cursor.Past(Input);
   Links.SetSignaturePast(Input.Edges, Id, SigPast);
   if Cursor.Accept(var Input, 'external') then
+    if Qualifier in ['pure', 'static pure'] then
+      Cursor.Problem(var Input, 'External C bindings cannot be declared pure');
+    end if;
+
     SetForm(var Input, Id, Nodes.Kind.CImport, Form);
     ExternalTarget(var Input, Id);
   else
@@ -253,6 +303,7 @@ begin
       Cursor.Advance(var Input);
     end if;
 
+    Suffix := PurePrefix(var Input, Suffix);
     if Input.Word in ['function', 'procedure'] then
       Routine(var Input, Child, true, Suffix);
     else
@@ -292,6 +343,13 @@ begin
   while not Cursor.Ended(Input) and not Cursor.At(Input, 'end') do
     const Before: int64 := Cursor.First(Input);
     const IsStatic: boolean := Cursor.Accept(var Input, 'static');
+    const Qualifier: string := PurePrefix(
+      var Input, if IsStatic then
+        'static'
+      else
+        ''
+      end if
+    );
     if not (Input.Word in ['function', 'procedure']) then
       Cursor.Problem(var Input, 'A constraint contains only method signatures');
       while not Cursor.Ended(Input) and not Cursor.At(Input, 'end')
@@ -304,8 +362,8 @@ begin
     const Child: int64 := Links.Open(Input.Edges, Nodes.Kind.Method, Before);
     const Form: string := Input.Word;
     SetForm(
-      var Input, Child, Nodes.Kind.Method, if IsStatic then
-        'static ' + Form
+      var Input, Child, Nodes.Kind.Method, if Qualifier <> '' then
+        Qualifier + ' ' + Form
       else
         Form
       end if
@@ -466,6 +524,15 @@ public function Read(var Input: Cursor.State; AllowPublic: boolean): int64;
 begin
   const Id: int64 := Links.BeginNode(Input.Edges, Nodes.Kind.Invalid);
   Prefix(var Input, Id, AllowPublic);
+  if IsPureStart(Input) then
+    const Qualifier: string := PurePrefix(var Input, '');
+    if Input.Word in ['function', 'procedure'] then
+      Routine(var Input, Id, false, Qualifier);
+      Links.Close(Input.Edges, Id);
+      return Id;
+    end if;
+  end if;
+
   case Input.Word of
     when 'function', 'procedure':
       Routine(var Input, Id, false, '');

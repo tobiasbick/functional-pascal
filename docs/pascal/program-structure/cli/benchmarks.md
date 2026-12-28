@@ -118,6 +118,7 @@ See the [scientific computing benchmarks](benchmark-science.md) for paired relea
 | --- | --- | --- |
 | `self-build` | [fpas.fpasproj](../../../../src/fpas/compiler/fpas.fpasproj) | Uncached full native compiler self-build and executable size |
 | `wire` | [wire.fpasproj](../../../../benchmarks/bootstrap/wire.fpasproj), [wire.fpas](../../../../benchmarks/bootstrap/wire.fpas) | Encode and verify 131,072 compiler cache rows with mixed integer widths, flags and repeated names. Quick mode uses 4,096 rows. |
+| `pure` | [pure.fpasproj](../../../../benchmarks/language/pure/pure.fpasproj), [pure.fpas](../../../../benchmarks/language/pure/pure.fpas) | Repeated dominating `pure function` scalar calls (`Integer.Gcd`, `Integer.Lcm`, `Bits.CountOnes`, `Calendar.IsLeapYear`). Quick mode uses 2,048 rounds. |
 | `collections` | [collections.fpasproj](../../../../benchmarks/std/collections/collections.fpasproj), [collections.fpas](../../../../benchmarks/std/collections/collections.fpas) | List edits, array views, map updates and ranges, sets, queues, dictionaries, and cursor traversal |
 | `strings` | [strings.fpasproj](../../../../benchmarks/std/text/strings.fpasproj), [strings.fpas](../../../../benchmarks/std/text/strings.fpas) | `Builder`, `Json.Quote`, `Json.Parse`, `Utf8.Decode`, `Utf8.DecodeAt`, and string scanning |
 | `values` | [values.fpasproj](../../../../benchmarks/runtime/values.fpasproj), [values.fpas](../../../../benchmarks/runtime/values.fpas) | [Collection values](#collection-values), snapshots and traversal |

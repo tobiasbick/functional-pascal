@@ -18,7 +18,7 @@ end function;
 // Return whether record member Item is a static method.
 public function IsStaticModifier(Item: Nodes.Node): boolean;
 begin
-  return Item.Modifier in ['static function', 'static procedure'];
+  return Item.Modifier in ['static function', 'static pure function', 'static procedure'];
 end function;
 
 // Return whether record member Item is visible outside the declaring unit.

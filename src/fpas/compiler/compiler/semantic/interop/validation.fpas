@@ -110,7 +110,12 @@ begin
         );
       end if;
     elsif Item.Tag = Nodes.Kind.Method then
-      if IsUnion and not (Item.Modifier in ['static function', 'static procedure']) then
+      if IsUnion and not (Item.Modifier in [
+        'static function',
+        'static pure function',
+        'static procedure'
+      ])
+      then
         Report(var UnitData, Child, 'A C union accepts only static methods');
       elsif Item.Modifier = 'release procedure' then
         Report(var UnitData, Child, 'A C layout record cannot have a release procedure');

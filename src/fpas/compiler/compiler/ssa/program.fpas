@@ -209,6 +209,8 @@ public type Routine = record
   public ObjectUnit: string := '';
   // True when a prebuilt unit object supplies machine code and SSA lowering was skipped.
   public Prebuilt: boolean := false;
+  // True when proven pure, capture-free, and using only unboxed non-address scalar parameters/result.
+  public PureScalar: boolean := false;
   // Runtime entry ID (1..EntryMax), or zero if unbound.
   public Entry: uint64 := 0;
   // Typed SSA graph of the routine body, or an empty graph for archived SDK routines.

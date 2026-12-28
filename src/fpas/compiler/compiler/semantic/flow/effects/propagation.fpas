@@ -11,6 +11,7 @@ uses Compiler.Semantic.Flow.Effects as Effects;
 uses Compiler.Semantic.Flow.Effects.Graphs as Graphs;
 uses Compiler.Semantic.Flow.Effects.Implied as Calls;
 uses Compiler.Semantic.Flow.Effects.Initialization as Initialization;
+uses Compiler.Semantic.Flow.Effects.Purity as Purity;
 uses Compiler.Semantic.Model as Model;
 uses Compiler.Semantic.Types as Types;
 uses Compiler.Source.DiagnosticCodes as Codes;
@@ -41,9 +42,19 @@ begin
     ) xor Maps.HashInt64(
       Component.Borrows.Length()
     ) xor Maps.HashInt64(
+      if Component.IsPure then
+        1
+      else
+        0
+      end if
+    ) xor Maps.HashInt64(
       Component.Declaration
     ) xor Maps.HashText(Component.Name);
   end for;
+
+  if Shape.IsPure then
+    Hash := (Hash shl 5) xor Maps.HashInt64(1);
+  end if;
 
   return Hash;
 end function;
@@ -142,7 +153,12 @@ procedure SeedBits(
   var Writes: Graphs.FlagSet;
   var Restrictions: Graphs.LabelMap;
   var UnknownOrigin: Graphs.FlagSet;
-  var MissingTarget: Graphs.FlagSet
+  var MissingTarget: Graphs.FlagSet;
+  var GlobalWriteSeeds: Graphs.FlagSet;
+  var NondetSeeds: Graphs.FlagSet;
+  var RawSeeds: Graphs.FlagSet;
+  var ForeignSeeds: Graphs.FlagSet;
+  var EscapeSeeds: Graphs.FlagSet
 );
 begin
   if (Bits and Model.EffectMayPerformIo) <> 0 then
@@ -171,6 +187,26 @@ begin
   if (Bits and Model.EffectUnprovable) <> 0 then
     AddFlag(var MissingTarget, NodeId);
   end if;
+
+  if (Bits and Model.EffectMutableGlobalWrite) <> 0 then
+    AddFlag(var GlobalWriteSeeds, NodeId);
+  end if;
+
+  if (Bits and Model.EffectNondeterministic) <> 0 then
+    AddFlag(var NondetSeeds, NodeId);
+  end if;
+
+  if (Bits and Model.EffectRawOrAtomic) <> 0 then
+    AddFlag(var RawSeeds, NodeId);
+  end if;
+
+  if (Bits and Model.EffectForeignCall) <> 0 then
+    AddFlag(var ForeignSeeds, NodeId);
+  end if;
+
+  if (Bits and Model.EffectEscapeOrIdentity) <> 0 then
+    AddFlag(var EscapeSeeds, NodeId);
+  end if;
 end procedure;
 
 function EffectBitsOf(
@@ -180,7 +216,12 @@ function EffectBitsOf(
   CpuRestricted: Graphs.FlagSet;
   Restricted: Graphs.FlagSet;
   Unresolved: Graphs.FlagSet;
-  Unprovable: Graphs.FlagSet
+  Unprovable: Graphs.FlagSet;
+  GlobalWrites: Graphs.FlagSet;
+  Nondet: Graphs.FlagSet;
+  RawOps: Graphs.FlagSet;
+  ForeignOps: Graphs.FlagSet;
+  EscapeOps: Graphs.FlagSet
 ): int64;
 begin
   var Bits: int64 := 0;
@@ -208,7 +249,40 @@ begin
     Bits := Bits or Model.EffectUnprovable;
   end if;
 
+  if Maps.Contains(GlobalWrites, NodeId) then
+    Bits := Bits or Model.EffectMutableGlobalWrite;
+  end if;
+
+  if Maps.Contains(Nondet, NodeId) then
+    Bits := Bits or Model.EffectNondeterministic;
+  end if;
+
+  if Maps.Contains(RawOps, NodeId) then
+    Bits := Bits or Model.EffectRawOrAtomic;
+  end if;
+
+  if Maps.Contains(ForeignOps, NodeId) then
+    Bits := Bits or Model.EffectForeignCall;
+  end if;
+
+  if Maps.Contains(EscapeOps, NodeId) then
+    Bits := Bits or Model.EffectEscapeOrIdentity;
+  end if;
+
   return Bits;
+end function;
+
+// Export the actual slots, including those beyond the width of a machine word.
+function WrittenSlots(Sym: Model.Symbol; Written: Graphs.FlagSet): array of int64;
+begin
+  var Slots: array of int64 := [];
+  for Slot: int64 := 0 to Sym.Parameters.Length() - 1 do
+    if Maps.Contains(Written, Sym.Parameters[Slot]) then
+      Slots := Slots + [Slot];
+    end if;
+  end for;
+
+  return Slots;
 end function;
 
 function IndirectBefore(Left: Model.SymbolIndirect; Right: Model.SymbolIndirect): boolean;
@@ -446,7 +520,16 @@ begin
   var Mutable: Graphs.FlagSet := Maps.Empty(Maps.HashInt64);
   var UnknownOrigin: Graphs.FlagSet := Maps.Empty(Maps.HashInt64);
   var MissingTarget: Graphs.FlagSet := Maps.Empty(Maps.HashInt64);
+  var GlobalWriteSeeds: Graphs.FlagSet := Maps.Empty(Maps.HashInt64);
+  var NondetSeeds: Graphs.FlagSet := Maps.Empty(Maps.HashInt64);
+  var RawSeeds: Graphs.FlagSet := Maps.Empty(Maps.HashInt64);
+  var ForeignSeeds: Graphs.FlagSet := Maps.Empty(Maps.HashInt64);
+  var EscapeSeeds: Graphs.FlagSet := Maps.Empty(Maps.HashInt64);
   var Dependencies: Graphs.EdgeMap := Maps.Empty(Maps.HashInt64);
+  var ParameterSeeds: Graphs.FlagSet := Maps.Empty(Maps.HashInt64);
+  var Forwarded: Graphs.EdgeMap := Maps.Empty(Maps.HashInt64);
+  var ConstantReaders: Graphs.EdgeMap := Maps.Empty(Maps.HashInt64);
+  var Reasons: Graphs.LabelMap := Maps.Empty(Maps.HashInt64);
   var NextCleanNode: int64 := if Implied.NextNode > State.SymbolCount then
     Implied.NextNode
   else
@@ -461,8 +544,9 @@ begin
 
     for Eff: Model.SymbolEffect in Item.ExportEffects do
       if (Eff.Slot >= 0) and (Eff.Slot < Item.Symbols.Length()) then
+        const SymId: int64 := Item.Symbols[Eff.Slot];
         SeedBits(
-          Item.Symbols[Eff.Slot],
+          SymId,
           Eff.Bits,
           Eff.Restriction,
           var Direct,
@@ -471,8 +555,25 @@ begin
           var Writes,
           var Restrictions,
           var UnknownOrigin,
-          var MissingTarget
+          var MissingTarget,
+          var GlobalWriteSeeds,
+          var NondetSeeds,
+          var RawSeeds,
+          var ForeignSeeds,
+          var EscapeSeeds
         );
+        if (Eff.Bits and Model.EffectImpureConst) <> 0 then
+          Maps.Set(var Reasons, SymId, 'impure constant initializer');
+        end if;
+
+        if Eff.WrittenSlots.Length() > 0 then
+          const Params: array of int64 := Model.SymbolAt(State, SymId).Parameters;
+          for Slot: int64 in Eff.WrittenSlots do
+            if (Slot >= 0) and (Slot < Params.Length()) then
+              AddFlag(var ParameterSeeds, Params[Slot]);
+            end if;
+          end for;
+        end if;
       end if;
     end for;
 
@@ -489,7 +590,12 @@ begin
         var Writes,
         var Restrictions,
         var UnknownOrigin,
-        var MissingTarget
+        var MissingTarget,
+        var GlobalWriteSeeds,
+        var NondetSeeds,
+        var RawSeeds,
+        var ForeignSeeds,
+        var EscapeSeeds
       );
       AddSigNode(var CleanTargetsBySig, Cal.SigKey, SynthId);
     end for;
@@ -541,10 +647,34 @@ begin
         continue;
       end if;
 
+      if (Use.Fact and Model.EffectNondeterministic) <> 0 then
+        AddFlag(var NondetSeeds, Use.Owner);
+      end if;
+
+      if (Use.Fact and Model.EffectRawOrAtomic) <> 0 then
+        AddFlag(var RawSeeds, Use.Owner);
+      end if;
+
+      if (Use.Fact and Model.EffectForeignCall) <> 0 then
+        AddFlag(var ForeignSeeds, Use.Owner);
+      end if;
+
+      if (Use.Fact and Model.EffectEscapeOrIdentity) <> 0 then
+        AddFlag(var EscapeSeeds, Use.Owner);
+      end if;
+
       if Use.Restriction = 'write to a mutable global' then
+        AddFlag(var GlobalWriteSeeds, Use.Owner);
         AddFlag(var Writes, Use.Owner);
-        Maps.Set(var Restrictions, Use.Owner, Use.Restriction);
+        if not Maps.Contains(Restrictions, Use.Owner) then
+          Maps.Set(var Restrictions, Use.Owner, Use.Restriction);
+        end if;
+
         continue;
+      end if;
+
+      if Use.Restriction = 'span store' then
+        AddFlag(var RawSeeds, Use.Owner);
       end if;
 
       AddFlag(var Direct, Use.Owner);
@@ -556,6 +686,17 @@ begin
       if (Use.Restriction <> '') and not Maps.Contains(Restrictions, Use.Owner) then
         AddFlag(var Writes, Use.Owner);
         Maps.Set(var Restrictions, Use.Owner, Use.Restriction);
+      end if;
+    end for;
+
+    for Param: int64 in State.Units[UnitId].ParamWrites do
+      AddFlag(var ParameterSeeds, Param);
+    end for;
+
+    for Call: Model.BorrowCall in State.Units[UnitId].BorrowCalls do
+      // Only forwarded parameters and globals can escape a local call.
+      if Model.SymbolAt(State, Call.Root).Kind = Model.SymbolKind.Parameter then
+        Graphs.AddEdge(var Forwarded, Call.Parameter, Call.Root);
       end if;
     end for;
 
@@ -584,10 +725,23 @@ begin
 
         if Target.Kind = Model.SymbolKind.GlobalVar then
           AddFlag(var Mutable, Use.EnclosingSymbol);
+        elsif Target.Kind = Model.SymbolKind.Constant then
+          Graphs.AddEdge(var ConstantReaders, Target.Id, Use.EnclosingSymbol);
         end if;
 
         if DirectCall then
           Graphs.AddEdge(var Callers, Target.Id, Use.EnclosingSymbol);
+          if (Target.OwnerUnit <> UnitId) and not Target.IsPure and not Maps.Contains(
+            Reasons,
+            Use.EnclosingSymbol
+          )
+          then
+            Maps.Set(
+              var Reasons,
+              Use.EnclosingSymbol,
+              'non-pure imported routine ' + Target.QualifiedName
+            );
+          end if;
         end if;
       end for;
     end for;
@@ -600,6 +754,10 @@ begin
       const Origin: CallableOrigin := OriginOf(var State, UnitId, Use.CalleeNode, []);
       if Origin = CallableOrigin.PureIntrinsic then
         continue;
+      end if;
+
+      if not Types.Read(State.TypeTable, Use.Signature).IsPure then
+        Maps.Set(var Reasons, Use.Owner, 'call through a non-pure function type');
       end if;
 
       if Use.CpuOnly then
@@ -625,7 +783,9 @@ begin
         var Callers,
         var Dependencies
       );
-      if not MatchedAny and not Types.Generic(State.TypeTable, Use.Signature) then
+      if not MatchedAny and not Types.Generic(State.TypeTable, Use.Signature)
+        and not Types.Read(State.TypeTable, Use.Signature).IsPure
+      then
         AddFlag(var MissingTarget, Use.Owner);
         AddFlag(var UnknownOrigin, Use.Owner);
       end if;
@@ -650,17 +810,45 @@ begin
       var Callers,
       var Dependencies
     );
-    if not MatchedAny then
+    if not MatchedAny and not Types.Read(State.TypeTable, Use.Signature).IsPure then
       AddFlag(var MissingTarget, Use.Caller);
       AddFlag(var UnknownOrigin, Use.Caller);
     end if;
   end for;
+  // A parameter symbol identifies one slot. Each forwarding edge is visited at most once.
+  const Written: Graphs.FlagSet := Graphs.Propagate(ParameterSeeds, Forwarded);
+  for UnitId: int64 := 0 to State.Units.Length() - 1 do
+    if not ActiveUnit(State.Units[UnitId], Implied.ExpandedUnits) then
+      continue;
+    end if;
+
+    for Call: Model.BorrowCall in State.Units[UnitId].BorrowCalls do
+      if Maps.Contains(Written, Call.Parameter)
+        and (Model.SymbolAt(State, Call.Root).Kind = Model.SymbolKind.GlobalVar)
+      then
+        AddFlag(var GlobalWriteSeeds, Call.Caller);
+        AddFlag(var Writes, Call.Caller);
+        Maps.Set(var Restrictions, Call.Caller, 'write to a mutable global');
+      end if;
+    end for;
+  end for;
+
   const CpuRestricted: Graphs.FlagSet := Graphs.Propagate(CpuHost, Callers);
   const Host: Maps.Table of (int64, boolean) := Graphs.Propagate(Direct, Callers);
   const Restricted: Maps.Table of (int64, boolean) := Graphs.Propagate(Writes, Callers);
   const MutableReads: Maps.Table of (int64, boolean) := Graphs.Propagate(Mutable, Callers);
   const Unresolved: Maps.Table of (int64, boolean) := Graphs.Propagate(UnknownOrigin, Callers);
   const Unprovable: Maps.Table of (int64, boolean) := Graphs.Propagate(MissingTarget, Callers);
+  const GlobalWrites: Graphs.FlagSet := Graphs.Propagate(GlobalWriteSeeds, Callers);
+  const Nondet: Graphs.FlagSet := Graphs.Propagate(NondetSeeds, Callers);
+  const RawOps: Graphs.FlagSet := Graphs.Propagate(RawSeeds, Callers);
+  const ForeignOps: Graphs.FlagSet := Graphs.Propagate(ForeignSeeds, Callers);
+  const EscapeOps: Graphs.FlagSet := Graphs.Propagate(EscapeSeeds, Callers);
+  var ContractForbidden: Graphs.FlagSet := Host;
+  for Row: Maps.Entry of (int64, boolean) in Maps.Entries(GlobalWrites) do
+    AddFlag(var ContractForbidden, Row.Key);
+  end for;
+
   for Id: int64 := 0 to State.SymbolCount - 1 do
     var Entry: Model.Symbol := Model.SymbolAt(State, Id);
     if State.Units[Entry.OwnerUnit].FlowValidated then
@@ -678,7 +866,9 @@ begin
 
   for Slot: int64 := 0 to ArrayList.Length(Implied.Contracts) - 1 do
     const Found: Calls.ContractLink := ArrayList.Get(Implied.Contracts, Slot);
-    if not State.Units[Found.UnitId].FlowValidated and Maps.Contains(Host, Found.Callee) then
+    if not State.Units[Found.UnitId].FlowValidated
+      and Maps.Contains(ContractForbidden, Found.Callee)
+    then
       RejectContract(
         var State,
         Found.UnitId,
@@ -699,7 +889,7 @@ begin
       var KeyCache,
       Targets,
       CleanTargetsBySig,
-      Host,
+      ContractForbidden,
       Use.Signature
     );
     if HostTarget >= 0 then
@@ -719,7 +909,7 @@ begin
 
     const ContractCalls: array of Model.EffectUse := State.Units[Slot].ContractCalls;
     for Use: Model.EffectUse in ContractCalls do
-      if Maps.Contains(Host, Use.Owner) then
+      if Maps.Contains(ContractForbidden, Use.Owner) then
         var Item: Model.UnitSemantics := State.Units[Slot];
         CheckContract(
           var Item,
@@ -771,7 +961,7 @@ begin
         var KeyCache,
         Targets,
         CleanTargetsBySig,
-        Host,
+        ContractForbidden,
         Use.Signature
       );
       if HostTarget >= 0 then
@@ -799,6 +989,39 @@ begin
   end for;
 
   Initialization.Check(var State, Dependencies, Unprovable);
+  // Reading a constant does not rerun its initializer. Only purity depends on its origin.
+  for Row: Maps.Entry of (int64, dict of int64 to boolean) in Maps.Entries(ConstantReaders) do
+    for Reader: int64 in Row.Value do
+      Graphs.AddEdge(var Callers, Row.Key, Reader);
+    end for;
+  end for;
+
+  for Row: Maps.Entry of (int64, boolean) in Maps.Entries(Direct) do
+    const Reason: string := case Maps.TryGet(Restrictions, Row.Key) of
+      when Some(const Label: string): Label;
+      when None: 'host input';
+    end case;
+    Maps.Set(var Reasons, Row.Key, Reason);
+  end for;
+
+  for Row: Maps.Entry of (int64, boolean) in Maps.Entries(Mutable) do
+    Maps.Set(var Reasons, Row.Key, 'read of a mutable global');
+  end for;
+
+  for Row: Maps.Entry of (int64, boolean) in Maps.Entries(GlobalWriteSeeds) do
+    Maps.Set(var Reasons, Row.Key, 'write to a mutable global');
+  end for;
+  var Roots: Graphs.FlagSet := MissingTarget;
+  for Row: Maps.Entry of (int64, string) in Maps.Entries(Reasons) do
+    AddFlag(var Roots, Row.Key);
+  end for;
+  const Forbidden: Graphs.FlagSet := Graphs.Propagate(Roots, Callers);
+  Purity.Check(
+    var State, Purity.Facts(
+      Roots := Roots, Forbidden := Forbidden,
+      Reasons := Reasons, Dependencies := Dependencies, TemplateOfNode := Implied.TemplateOfNode
+    )
+  );
 
   // Aggregate concrete callable targets per dirty unit.
   var CallablesByUnit: array of Maps.Table of (string, Model.CallableEffect) := array.CreateFilled(
@@ -833,7 +1056,12 @@ begin
         CpuRestricted,
         Restricted,
         Unresolved,
-        Unprovable
+        Unprovable,
+        GlobalWrites,
+        Nondet,
+        RawOps,
+        ForeignOps,
+        EscapeOps
       );
       const Restriction: string := if (Bits and Model.EffectRestricted) <> 0 then
         Graphs.FindRestriction(TargetId, Dependencies, Restrictions)
@@ -900,13 +1128,23 @@ begin
         CpuRestricted,
         Restricted,
         Unresolved,
-        Unprovable
+        Unprovable,
+        GlobalWrites,
+        Nondet,
+        RawOps,
+        ForeignOps,
+        EscapeOps
       );
       if Slot in NoReturnSet then
         Bits := Bits or Model.EffectNoReturn;
       end if;
 
-      if Bits <> 0 then
+      const Sym: Model.Symbol := Model.SymbolAt(State, SymId);
+      if (Sym.Kind = Model.SymbolKind.Constant) and Maps.Contains(Forbidden, SymId) then
+        Bits := Bits or Model.EffectImpureConst;
+      end if;
+      const Slots: array of int64 := WrittenSlots(Sym, Written);
+      if (Bits <> 0) or (Slots.Length() > 0) then
         const Restriction: string := if (Bits and Model.EffectRestricted) <> 0 then
           Graphs.FindRestriction(SymId, Dependencies, Restrictions)
         else
@@ -914,7 +1152,12 @@ begin
         end if;
         ArrayList.Append(
           var ExportEffectsBuf,
-          Model.SymbolEffect(Slot := Slot, Bits := Bits, Restriction := Restriction)
+          Model.SymbolEffect(
+            Slot := Slot,
+            Bits := Bits,
+            WrittenSlots := Slots,
+            Restriction := Restriction
+          )
         );
       end if;
     end for;

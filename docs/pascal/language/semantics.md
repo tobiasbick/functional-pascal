@@ -72,7 +72,8 @@ For example, calling a logging function twice can print two lines even when both
 | Context | Rule |
 | --- | --- |
 | [Nested routine or closure](functions/closures.md#capture-rules) | Capture immutable local values and value parameters. You cannot capture writable locals or writable parameters. Only an [immediate anonymous callback](functions/closures.md#callback-lifetimes) can borrow a resource from its enclosing scope. |
-| [Contract](functions/contracts.md#restrictions-and-failures) | Use read-only conditions. Host I/O, writable arguments and `try` are prohibited. |
+| [Pure function](functions/pure.md) | Depend only on input values within the admitted value domain. Forbidden effects, mutable globals, non-pure imports and `var` parameters are rejected (`FP3076`, `FP3077`). |
+| [Contract](functions/contracts.md#restrictions-and-failures) | Use read-only conditions. Host I/O, mutable global writes, writable arguments and `try` are prohibited. |
 | [Parallel initializer](concurrency/parallel.md#io-and-shared-state) | Local changes and supported reads are allowed. The compiler checks called routines transitively and rejects external writes. |
 
 ## How deep can a call chain grow?

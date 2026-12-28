@@ -12,7 +12,7 @@ Use this index for open work and deferred decisions. The [handbook](../pascal/RE
 | [Dogfooding gaps](dogfooding-gaps.md) | Gaps found in FPAS applications and tests |
 | [Agent-friendly tooling review](agent-reviews.md) | Deferred language, CLI, documentation, standard library and dependency proposals |
 | [GUI behavior tests](gui-behavior-tests.md) | Test the public GUI driver and isolated widget behavior |
-| [Pure functions and referential transparency](pure-functions/README.md) | Check effects, prove when a call can be replaced by its value and verify the guarantees across units and native targets |
+| [Pure functions and referential transparency](pure-functions/README.md) | Evaluate conditional purity for collection callbacks and further substitutions under the [value rules](../pascal/language/functions/pure.md) |
 | [Runtime gaps](runtime-gaps.md) | Native targets, static ELF linking, deferred execution features and unchecked FPASM pointers |
 | [TrueType gaps](truetype-gaps.md) | Reconsider multi-channel signed distance fields only if an application shows excessive corner rounding |
 | [WebAssembly targets](wasm/README.md) | Cross-compile FPAS to wasm32 for freestanding modules, WASI commands and browser applications with CUI |

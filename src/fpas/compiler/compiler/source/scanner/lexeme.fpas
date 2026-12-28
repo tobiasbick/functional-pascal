@@ -61,19 +61,19 @@ begin
 end procedure;
 
 // Report whether Code is an ASCII digit.
-public function IsDigit(Code: int64): boolean;
+public pure function IsDigit(Code: int64): boolean;
 begin
   return (Code >= 48) and (Code <= 57);
 end function;
 
 // Report whether Code can start an FPAS name.
-public function IsNameStart(Code: int64): boolean;
+public pure function IsNameStart(Code: int64): boolean;
 begin
   return ((Code >= 65) and (Code <= 90)) or ((Code >= 97) and (Code <= 122)) or (Code = 95);
 end function;
 
 // Return the digit value of Code in Base, or -1 when Code is not a digit of that base.
-public function DigitValue(Code: int64; Base: int64): int64;
+public pure function DigitValue(Code: int64; Base: int64): int64;
 begin
   if IsDigit(Code) then
     return Code - 48;

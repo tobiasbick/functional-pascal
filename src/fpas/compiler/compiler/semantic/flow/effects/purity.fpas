@@ -1,0 +1,338 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/build/compiler-source.md#semantic-model)
+
+unit Compiler.Semantic.Flow.Effects.Purity;
+
+uses Std.Collections.LinkedHashMap as Maps;
+uses Std.Text.Strings as Strings;
+
+uses Compiler.Semantic.Flow.Effects.Graphs as Graphs;
+uses Compiler.Semantic.Flow.Ownership as Ownership;
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Semantic.Types as Types;
+uses Compiler.Source.DiagnosticCodes as Codes;
+uses Compiler.Source.Diagnostics as Diagnostics;
+uses Compiler.Source.Directives as Directives;
+uses Compiler.Syntax.Nodes as Nodes;
+
+// Direct effect sites used to explain the shortest failing path.
+public type Facts = record
+  // Nodes with a direct effect.
+  public Roots: Graphs.FlagSet;
+  // Direct effects and their transitive callers.
+  public Forbidden: Graphs.FlagSet;
+  // Direct reasons specific to purity, including calls across unit boundaries.
+  public Reasons: Graphs.LabelMap;
+  // Edges from a caller to its explicit and implicit dependencies.
+  public Dependencies: Graphs.EdgeMap;
+  // Declaration that owns each concrete generic instance.
+  public TemplateOfNode: Maps.Table of (int64, int64);
+end record;
+
+function ExcludedQualified(Name: string): boolean;
+begin
+  return (Name = 'Std.Memory.Weak')
+    or Strings.StartsWith(Name, 'Std.Execution.');
+end function;
+
+// Check whether Id belongs to the admitted pure value domain.
+// Returns an empty string when admitted, or a short reason describing the exclusion.
+function TypeExclusion(
+  State: Model.WorkspaceSemantics;
+  Id: int64;
+  AllowGeneric: boolean;
+  var Seen: dict of int64 to boolean
+): string;
+begin
+  if Id = Types.Pending then
+    return 'unresolved type';
+  end if;
+
+  if Id in Seen then
+    return '';
+  end if;
+
+  Seen[Id] := true;
+  const Shape: Types.TypeInfo := Types.Read(State.TypeTable, Id);
+  if Ownership.Owns(State, Id) then
+    return 'owned resource type';
+  end if;
+
+  case Shape.Tag of
+    when Types.Kind.VoidValue, Types.Kind.BoolValue, Types.Kind.IntegerValue, Types.Kind.CharValue, Types.Kind.TextValue, Types.Kind.FractionValue:
+      return '';
+    when Types.Kind.ForeignPointer:
+      return 'cpointer type';
+    when Types.Kind.OpaqueValue:
+      return 'opaque C type';
+    when Types.Kind.AddressValue:
+      return 'raw memory address type';
+    when Types.Kind.ConstraintValue:
+      return '';
+    when Types.Kind.TypeParameter:
+      return if AllowGeneric then
+        ''
+      else
+        'unresolved type parameter'
+      end if;
+    when Types.Kind.Unknown:
+      return 'unknown type';
+    when Types.Kind.Callable:
+      if not Shape.IsPure then
+        return 'non-pure function type';
+      end if;
+    when Types.Kind.ArrayValue, Types.Kind.DictionaryValue, Types.Kind.OptionValue, Types.Kind.ResultValue, Types.Kind.DistinctValue, Types.Kind.SubrangeValue, Types.Kind.Instance, Types.Kind.RecordValue, Types.Kind.EnumValue, Types.Kind.ErrorValue:
+      null;
+  end case;
+
+  for Part: int64 in Shape.Parts do
+    const Inner: string := TypeExclusion(State, Part, AllowGeneric, var Seen);
+    if Inner <> '' then
+      return Inner;
+    end if;
+  end for;
+
+  if Shape.Declaration < 0 then
+    return '';
+  end if;
+  const Decl: Model.Symbol := Model.SymbolAt(State, Shape.Declaration);
+  if ExcludedQualified(Decl.QualifiedName) then
+    return Decl.QualifiedName;
+  end if;
+
+  // The actual arguments above cover formal parameters. Inspect fixed fields too.
+  const Formal: boolean := AllowGeneric or (Shape.Tag = Types.Kind.Instance);
+  for Name: string in Decl.Members do
+    const Member: Model.Symbol := Model.SymbolAt(State, Decl.Members[Name]);
+    if Member.Kind = Model.SymbolKind.RecordField then
+      const Bad: string := TypeExclusion(State, Member.TypeId, Formal, var Seen);
+      if Bad <> '' then
+        return Bad;
+      end if;
+    elsif Member.Kind = Model.SymbolKind.EnumVariant then
+      for FieldId: int64 in Member.Parameters do
+        const Field: Model.Symbol := Model.SymbolAt(State, FieldId);
+        const Bad: string := TypeExclusion(State, Field.TypeId, Formal, var Seen);
+        if Bad <> '' then
+          return Bad;
+        end if;
+      end for;
+    end if;
+  end for;
+
+  return '';
+end function;
+
+function FormatPath(State: Model.WorkspaceSemantics; Path: array of int64): string;
+begin
+  if Path.Length() <= 1 then
+    return '';
+  end if;
+
+  var Parts: array of string := [];
+  for Id: int64 in Path do
+    if Id < State.SymbolCount then
+      Parts := Parts + [Model.SymbolAt(State, Id).Name];
+    else
+      Parts := Parts + ['<instance>'];
+    end if;
+  end for;
+
+  return ' (via ' + Strings.Join(Parts, ' -> ') + ')';
+end function;
+
+procedure Report(var UnitData: Model.UnitSemantics; Span: Nodes.Span; Message: string);
+begin
+  const Document: Directives.Document := UnitData.Source.Document;
+  const Site: Diagnostics.Location := Diagnostics.Locate(
+    Document.Path,
+    Document.Text,
+    Span.StartByte
+  );
+  for Issue: Diagnostics.Diagnostic in UnitData.Problems do
+    if (Issue.Code = Codes.PureViolation) and (Issue.Source.Line = Site.Line)
+      and (Issue.Source.Column = Site.Column) and (Issue.Message = Message)
+    then
+      return;
+    end if;
+  end for;
+
+  UnitData.Problems := UnitData.Problems + [
+    Diagnostics.AtRange(
+      Document.Path,
+      Document.Text,
+      Span.StartByte,
+      Span.EndByte,
+      Message,
+      Codes.PureViolation,
+      'check'
+    )
+  ];
+end procedure;
+
+procedure ReportEffect(
+  State: Model.WorkspaceSemantics;
+  var Item: Model.UnitSemantics;
+  Sym: Model.Symbol;
+  Id: int64;
+  Data: Facts
+);
+begin
+  const Path: array of int64 := Graphs.FindShortestPath(Id, Data.Roots, Data.Dependencies);
+  const Culprit: int64 := if Path.Length() > 0 then
+    Path[Path.Length() - 1]
+  else
+    Id
+  end if;
+  const Reason: string := case Maps.TryGet(Data.Reasons, Culprit) of
+    when Some(const Text: string): Text;
+    when None: 'unverified call target';
+  end case;
+  const Name: string := if Sym.Name = '' then
+    '<closure>'
+  else
+    Sym.Name
+  end if;
+  Report(
+    var Item, Sym.NameSpan, 'Pure function ' + Name + ' has a forbidden effect: ' +
+      Reason + FormatPath(State, Path)
+  );
+end procedure;
+
+// Check the fully substituted type arguments of Sym once per concrete generic instance.
+public procedure CheckInstance(
+  var State: Model.WorkspaceSemantics;
+  Sym: Model.Symbol;
+  Arguments: dict of int64 to int64
+);
+begin
+  var Seen: dict of int64 to boolean := [:];
+  for Param: int64 in Arguments do
+    const Bad: string := TypeExclusion(State, Arguments[Param], false, var Seen);
+    if Bad <> '' then
+      var UnitData: Model.UnitSemantics := State.Units[Sym.OwnerUnit];
+      Report(
+        var UnitData, Sym.NameSpan, 'Pure function ' + Sym.Name +
+          ' instantiated with unsupported type (' + Bad + ')'
+      );
+      State.Units[Sym.OwnerUnit] := UnitData;
+      return;
+    end if;
+  end for;
+end procedure;
+
+// Verify pure declarations in dirty units and each concrete instance, including cached templates.
+public procedure Check(var State: Model.WorkspaceSemantics; Data: Facts);
+begin
+  for UnitId: int64 := 0 to State.Units.Length() - 1 do
+    var Item: Model.UnitSemantics := State.Units[UnitId];
+    if Item.FlowValidated then
+      continue;
+    end if;
+
+    for SymId: int64 in Item.Symbols do
+      const Sym: Model.Symbol := Model.SymbolAt(State, SymId);
+      if not Sym.IsPure or not (Sym.Kind in [
+        Model.SymbolKind.Routine,
+        Model.SymbolKind.Method
+      ])
+      then
+        continue;
+      end if;
+
+      const AllowGeneric: boolean := (Sym.TypeParameters.Length() > 0)
+        or ((Sym.EnclosingSymbol >= 0)
+        and (Model.SymbolAt(State, Sym.EnclosingSymbol).TypeParameters.Length() > 0));
+      const DisplayName: string := if Sym.Name <> '' then
+        Sym.Name
+      else
+        '<closure>'
+      end if;
+      var Failed: boolean := false;
+
+      // Check parameter types and return type against the admitted value domain.
+      for PId: int64 in Sym.Parameters do
+        const PSym: Model.Symbol := Model.SymbolAt(State, PId);
+        var SeenParam: dict of int64 to boolean := [:];
+        const BadParam: string := TypeExclusion(State, PSym.TypeId, AllowGeneric, var SeenParam);
+        if BadParam <> '' then
+          Report(
+            var Item,
+            Sym.NameSpan,
+            'Pure function ' + DisplayName + ' uses unsupported parameter type (' + BadParam +
+            ') on ' + PSym.Name
+          );
+          Failed := true;
+          break;
+        end if;
+      end for;
+
+      if not Failed then
+        const Shape: Types.TypeInfo := Types.Read(State.TypeTable, Sym.TypeId);
+        if Shape.Parts.Length() > 0 then
+          const RetType: int64 := Shape.Parts[Shape.Parts.Length() - 1];
+          var SeenRet: dict of int64 to boolean := [:];
+          const BadRet: string := TypeExclusion(State, RetType, AllowGeneric, var SeenRet);
+          if BadRet <> '' then
+            Report(
+              var Item,
+              Sym.NameSpan,
+              'Pure function ' + DisplayName + ' returns unsupported type (' + BadRet + ')'
+            );
+            Failed := true;
+          end if;
+        end if;
+      end if;
+
+      // Check closure captures for immutability and admitted value domain.
+      if not Failed then
+        for Cap: Model.CapturedBinding in Sym.Captures do
+          const CapSym: Model.Symbol := Model.SymbolAt(State, Cap.Binding);
+          if CapSym.IsMutable then
+            Report(
+              var Item,
+              Sym.NameSpan,
+              'Pure function ' + DisplayName + ' cannot capture mutable binding ' + CapSym.Name
+            );
+            Failed := true;
+            break;
+          end if;
+
+          var SeenCap: dict of int64 to boolean := [:];
+          const BadCap: string := TypeExclusion(State, CapSym.TypeId, AllowGeneric, var SeenCap);
+          if BadCap <> '' then
+            Report(
+              var Item,
+              Sym.NameSpan,
+              'Pure function ' + DisplayName + ' cannot capture ' + CapSym.Name + ' (' + BadCap +
+              ')'
+            );
+            Failed := true;
+            break;
+          end if;
+        end for;
+      end if;
+
+      if not Failed and Maps.Contains(Data.Forbidden, SymId) then
+        ReportEffect(State, var Item, Sym, SymId, Data);
+      end if;
+    end for;
+
+    State.Units[UnitId] := Item;
+  end for;
+
+  // Walk the instance table once, independently of the number of checked units.
+  for Row: Maps.Entry of (int64, int64) in Maps.Entries(Data.TemplateOfNode) do
+    if not Maps.Contains(Data.Forbidden, Row.Key) or Maps.Contains(Data.Forbidden, Row.Value) then
+      continue;
+    end if;
+    const Sym: Model.Symbol := Model.SymbolAt(State, Row.Value);
+    if Sym.IsPure then
+      var Item: Model.UnitSemantics := State.Units[Sym.OwnerUnit];
+      ReportEffect(State, var Item, Sym, Row.Key, Data);
+      State.Units[Sym.OwnerUnit] := Item;
+    end if;
+  end for;
+end procedure;
+
+end unit;
+

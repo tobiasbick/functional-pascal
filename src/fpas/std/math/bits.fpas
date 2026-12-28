@@ -57,7 +57,7 @@ begin
 end function;
 
 // Count the significant bits of the bit pattern of Word in integral type T.
-public function Length of T(Word: T): uint64;
+public pure function Length of T(Word: T): uint64;
 where T: Integral;
 ensures (Count: uint64): Count <= 128;
 begin
@@ -65,7 +65,7 @@ begin
 end function;
 
 // Return the number of set bits in Word of integral type T.
-public function CountOnes of T(Word: T): uint64;
+public pure function CountOnes of T(Word: T): uint64;
 where T: Integral;
 ensures (Count: uint64): Count <= 128;
 begin
@@ -87,7 +87,7 @@ begin
 end function;
 
 // Count the leading zero bits in Word. For zero return the width of integral type T.
-public function LeadingZeros of T(Word: T): uint64;
+public pure function LeadingZeros of T(Word: T): uint64;
 where T: Integral;
 ensures (Count: uint64): Count <= 128;
 begin
@@ -96,7 +96,7 @@ begin
 end function;
 
 // Count the trailing zero bits in Word. For zero return the width of integral type T.
-public function TrailingZeros of T(Word: T): uint64;
+public pure function TrailingZeros of T(Word: T): uint64;
 where T: Integral;
 ensures (Count: uint64): Count <= 128;
 begin
@@ -125,7 +125,7 @@ begin
 end function;
 
 // Rotate Word left by Distance modulo the width of integral type T.
-public function RotateLeft of T(Word: T; Distance: uint64): T;
+public pure function RotateLeft of T(Word: T; Distance: uint64): T;
 where T: Integral;
 ensures (Rotated: T): (Distance <> 0) or (Rotated = Word);
 begin
@@ -133,7 +133,7 @@ begin
 end function;
 
 // Rotate Word right by Distance modulo the width of integral type T.
-public function RotateRight of T(Word: T; Distance: uint64): T;
+public pure function RotateRight of T(Word: T; Distance: uint64): T;
 where T: Integral;
 ensures (Rotated: T): (Distance <> 0) or (Rotated = Word);
 begin
@@ -141,7 +141,7 @@ begin
 end function;
 
 // Reverse the byte order of Word of integral type T. Keep a single byte unchanged.
-public function ReverseBytes of T(Word: T): T;
+public pure function ReverseBytes of T(Word: T): T;
 where T: Integral;
 begin
   const Size: uint64 := Width(Word);
@@ -161,7 +161,7 @@ begin
 end function;
 
 // Reverse all bits in Word, including the leading zeros of integral type T.
-public function Reverse of T(Word: T): T;
+public pure function Reverse of T(Word: T): T;
 where T: Integral;
 begin
   const One: T := cast 1 as T;

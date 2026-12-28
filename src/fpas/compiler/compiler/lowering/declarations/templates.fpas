@@ -99,7 +99,7 @@ begin
     const MemberId: int64 := Child;
     const Item: Nodes.Node := Syntax.Read(Tree, MemberId);
     Child := Item.NextSibling;
-    const IsFunction: boolean := Item.Modifier = 'static function';
+    const IsFunction: boolean := Item.Modifier in ['static function', 'static pure function'];
     if (Item.Tag <> Nodes.Kind.Method) or (Item.Name <> Member)
       or (not IsFunction and (Item.Modifier <> 'static procedure'))
     then

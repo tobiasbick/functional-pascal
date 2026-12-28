@@ -2,6 +2,21 @@
 
 #include "frontend/parser.h"
 
+bool pure_prefix(Parser *p)
+{
+    if (!word(p, "pure") || p->at + 1 >= p->unit->tokens.count)
+        return false;
+    Parser next = *p;
+    ++next.at;
+    if (word(&next, "procedure"))
+        fail(p->c, position(p), "Only functions can be declared pure");
+    if (word(&next, "static"))
+        fail(p->c, position(p), "Place pure after static and immediately before function");
+    if (word(&next, "release"))
+        fail(p->c, position(p), "A release procedure cannot be pure");
+    return word(&next, "function");
+}
+
 static void routine_body(Parser *p, Function *fn, bool returns, bool lambda)
 {
     const TypeParameters *old_scope = p->generic;
@@ -16,6 +31,8 @@ static void routine_body(Parser *p, Function *fn, bool returns, bool lambda)
     if (word(p, "external")) {
         if (lambda)
             fail(p->c, fn->pos, "Only top-level routines can be external");
+        if (fn->pure)
+            fail(p->c, fn->pos, "External C bindings cannot be declared pure");
         parse_external(p, fn);
         p->routine = old_routine;
         p->generic = old_scope;
@@ -73,9 +90,16 @@ static void routine_body(Parser *p, Function *fn, bool returns, bool lambda)
 Function *parse_routine(Parser *p, TypeDeclaration *owner, bool visible, bool instance, bool release, uint32_t flags)
 {
     enter(p);
+    bool pure = pure_prefix(p);
+    if (pure) {
+        if (release)
+            fail(p->c, position(p), "A release procedure cannot be pure");
+        ++p->at;
+    }
     Function *fn = allocate(p->c, 1, sizeof(*fn));
     *fn = (Function){.unit = p->unit, .pos = position(p), .owner = owner, .visible = visible,
-                     .instance = instance, .release = release, .parent = p->routine, .runtime_flags = flags};
+                     .instance = instance, .release = release, .pure = pure, .parent = p->routine,
+                     .runtime_flags = flags};
     bool returns = take_word(p, "function");
     if (!returns)
         require_word(p, "procedure");

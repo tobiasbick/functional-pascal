@@ -316,7 +316,7 @@ begin
     );
     when Codes.ContractIo: Describe(
       'Impure operation in contract',
-      'A contract cannot perform host I/O, access raw memory, issue atomic operations or write an FPASM span.',
+      'A contract cannot perform host I/O, access raw memory, issue atomic operations, write an FPASM span or change a global variable.',
       'A precondition reads a file.',
       'Read the file before the call. Check a value parameter in requires.'
     );
@@ -331,6 +331,18 @@ begin
       'An initializer captures a mutable binding or resource.',
       'A worker reads an outer var counter.',
       'Create an immutable value before the block. Keep resources in the owning scope.'
+    );
+    when Codes.PureViolation: Describe(
+      'Pure function violation',
+      'A pure function must depend only on its input values and stay within the admitted value domain.',
+      'A pure function calls a helper that reads the clock or accesses a mutable global.',
+      'Pass external values such as timestamps as parameters, or remove pure from the declaration.'
+    );
+    when Codes.PureDeclaration: Describe(
+      'Invalid pure declaration',
+      'Only functions without var parameters and without external C bindings can be declared pure.',
+      'A pure function declares a var parameter or uses external.',
+      'Return a new value instead of mutating a parameter, or remove pure.'
     );
     when Codes.AnnotationArgument: Describe(
       'Invalid annotation argument',

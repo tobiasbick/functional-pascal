@@ -126,8 +126,8 @@ void parse_annotation_type(Parser *p, TypeDeclaration *decl)
         if (peek(p) == TOK_EOF)
             fail(p->c, position(p), "Expected end");
         if (peek(p) == '@' || word(p, "public") || word(p, "static") || word(p, "release") ||
-            word(p, "function") || word(p, "procedure") || word(p, "const") || word(p, "var") ||
-            word(p, "type"))
+            pure_prefix(p) || word(p, "function") || word(p, "procedure") || word(p, "const") ||
+            word(p, "var") || word(p, "type"))
             fail(p->c, position(p), "An annotation contains only fields");
         Field field = {.name = declaration_name(p), .visible = true};
         for (Id i = 0; i < decl->shape.fields.count; ++i)

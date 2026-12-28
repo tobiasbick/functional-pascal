@@ -169,6 +169,7 @@ begin
   for Eff: Model.SymbolEffect in Item.ExportEffects do
     Wire.Number(var Output, Eff.Slot);
     Wire.Number(var Output, Eff.Bits);
+    Wire.Numbers(var Output, Eff.WrittenSlots);
     Wire.Text(var Output, Eff.Restriction);
   end for;
 

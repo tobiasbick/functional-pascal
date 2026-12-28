@@ -626,6 +626,10 @@ begin
     RoutineFlags := RoutineFlags or UnitObject.FlagDroppableInit;
   end if;
 
+  if Prog.Routines[cast Index as int64].PureScalar then
+    RoutineFlags := RoutineFlags or UnitObject.FlagPureScalar;
+  end if;
+
   const Body: Mem.Address := Code.Output(CodeState);
   const Fixups: Mem.Address := Code.Table(CodeState, Code.Fixups);
   Buffer.Truncate(Body, cast 0 as uint64);

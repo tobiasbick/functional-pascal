@@ -14,6 +14,7 @@ uses Compiler.Image.Types as ImageTypes;
 uses Compiler.Metadata.Encoding as ImageWire;
 uses Compiler.Source.Diagnostics.Origin as SourceOrigin;
 uses Compiler.Ssa.Model as Ssa;
+uses Compiler.Ssa.Opcodes as SsaOp;
 uses Compiler.Ssa.Program as Program;
 
 // Mutable routine-emission state saved while compiling a nested routine.
@@ -42,6 +43,8 @@ public type CompiledFunction = record
   public RuntimeDefault: boolean := false;
   // True when a cached unit object supplies native code and SSA lowering was skipped.
   public Prebuilt: boolean := false;
+  // True when proven pure, capture-free, and using only unboxed non-address scalar parameters/result.
+  public PureScalar: boolean := false;
   // Callable type index.
   public Signature: int64 := 0;
   // Constructed block-parameter typed SSA graph, or empty for archived SDK members.
@@ -79,6 +82,7 @@ var RuntimePrefix: int64 := 0;
 var RuntimeFunctions: dict of int64 to boolean := [:];
 // Whether the routine being compiled is a runtime routine.
 var CurrentRuntime: boolean := false;
+
 // Canonical routine names mapped to unique slots for prebuilt dependency resolution.
 var SlotsByName: dict of string to int64 := [:];
 
@@ -301,11 +305,13 @@ end procedure;
 
 // Store the current routine in reserved Slot with UTF-8 Name, callable Signature, and leading
 // CaptureCount registers. Clear the current emission state.
-public procedure FinishFunctionAt(
+// DeclaredPure is the purity promise checked for the source declaration.
+public procedure FinishDeclaredFunctionAt(
   Slot: int64;
   Name: array of uint8;
   Signature: int64;
-  CaptureCount: int64
+  CaptureCount: int64;
+  DeclaredPure: boolean
 );
 begin
   const Index: int64 := ImageConstants.AddString(Name);
@@ -319,16 +325,43 @@ begin
     Debug.Enabled,
     Debug.Current
   );
+  var PureScalar: boolean := DeclaredPure and (CaptureCount = 0) and not Runtime
+    and SsaOp.IsUnboxedScalar(Lowered.Graph.ResultType)
+    and (Lowered.Graph.ResultType <> SsaOp.TypeAddress);
+  if PureScalar then
+    for I: int64 := 0 to Lowered.Graph.EntryTypes.Length() - 1 do
+      if (Lowered.Graph.EntryRoles[I] <> SsaOp.RoleValue)
+        or not SsaOp.IsUnboxedScalar(Lowered.Graph.EntryTypes[I])
+        or (Lowered.Graph.EntryTypes[I] = SsaOp.TypeAddress)
+      then
+        PureScalar := false;
+        break;
+      end if;
+    end for;
+  end if;
+
   StoreFunction(
     Slot, CompiledFunction(
       NameIndex := Index, Signature := Signature,
       ObjectUnit := FunctionAt(Slot).ObjectUnit,
       Graph := Lowered.Graph, CaptureCount := CaptureCount,
       Traces := Lowered.Traces, Bindings := Lowered.Bindings,
-      Runtime := Runtime, Entry := EntryId, RuntimeDefault := EntryBindings.FromRuntime
+      Runtime := Runtime, Entry := EntryId, RuntimeDefault := EntryBindings.FromRuntime,
+      PureScalar := PureScalar
     )
   );
   ResetCurrent();
+end procedure;
+
+// Store a generated routine in Slot with UTF-8 Name, Signature and CaptureCount leading registers.
+public procedure FinishFunctionAt(
+  Slot: int64;
+  Name: array of uint8;
+  Signature: int64;
+  CaptureCount: int64
+);
+begin
+  FinishDeclaredFunctionAt(Slot, Name, Signature, CaptureCount, false);
 end procedure;
 
 // Append instruction Op with operands A through D. Record its debug location and

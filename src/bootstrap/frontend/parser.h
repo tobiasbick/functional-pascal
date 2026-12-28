@@ -72,6 +72,8 @@ void parse_type_parameters(Parser *p, TypeParameters *parameters);
 /* Read one user constraint application and return its symbolic type application ID. */
 Id parse_constraint(Parser *p);
 void parse_parameters(Parser *p, Function *fn);
+/* Recognize the contextual pure modifier at p without consuming an identifier named pure. */
+bool pure_prefix(Parser *p);
 Function *parse_routine(Parser *p, TypeDeclaration *owner, bool visible, bool instance, bool release, uint32_t flags);
 /* Read flags for the compiler's runtime routine annotations. */
 uint32_t runtime_annotation_flags(Parser *p, const AnnotationList *list);

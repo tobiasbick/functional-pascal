@@ -69,6 +69,8 @@ public type TypeInfo = record
   public HasBounds: boolean := false;
   public Lowest: int64 := 0;
   public Highest: int64 := 0;
+  // True for a `pure function` signature or declaration type.
+  public IsPure: boolean := false;
 end record;
 
 // Type IDs are stable within one workspace. ID zero represents an unknown type.
@@ -174,7 +176,7 @@ begin
     ''
   end if);
   const PlainMeta: boolean := (Shape.Borrows.Length() = 0) and (Shape.Escaping.Length() = 0)
-    and (Shape.ParameterNames.Length() = 0) and not Shape.HasBounds
+    and (Shape.ParameterNames.Length() = 0) and not Shape.HasBounds and not Shape.IsPure
     and (Shape.Bound = Constraint.Unconstrained);
   if (Shape.Parts.Length() = 0) and PlainMeta then
     return Prefix;
@@ -220,6 +222,10 @@ begin
     );
   end if;
 
+  if Shape.IsPure then
+    Builder.Append(var Text, ':p');
+  end if;
+
   return Builder.Finish(Text);
 end function;
 
@@ -257,7 +263,7 @@ const BlankFlagPage: array of uint8 := array.CreateFilled(256, cast 0 as uint8);
 public function Intern(var Store: Table; Shape: TypeInfo): int64;
 begin
   const PlainFlags: boolean := (Shape.Borrows.Length() = 0) and (Shape.Escaping.Length() = 0)
-    and (Shape.ParameterNames.Length() = 0) and not Shape.HasBounds
+    and (Shape.ParameterNames.Length() = 0) and not Shape.HasBounds and not Shape.IsPure
     and (Shape.Bound = Constraint.Unconstrained);
   var FastKind: int64 := 0;
   var FastKey: int64 := 0;
@@ -531,7 +537,7 @@ begin
 
   if (Left.Tag <> Right.Tag) or (Left.Declaration <> Right.Declaration) or (Left.Name <> Right.Name)
     or (Left.Parts.Length() <> Right.Parts.Length()) or (Left.Borrows <> Right.Borrows)
-    or (Left.Escaping <> Right.Escaping)
+    or (Left.Escaping <> Right.Escaping) or (Left.IsPure <> Right.IsPure)
   then
     return false;
   end if;
@@ -566,6 +572,20 @@ begin
 
   if (Right.Tag = Kind.SubrangeValue) and (Left.Tag = Kind.IntegerValue) then
     return Left.Name = 'int64';
+  end if;
+
+  if (Left.Tag = Kind.Callable) and (Right.Tag = Kind.Callable) and not Left.IsPure
+    and Right.IsPure and (Left.Declaration = Right.Declaration) and (Left.Name = Right.Name)
+    and (Left.Parts.Length() = Right.Parts.Length()) and (Left.Borrows = Right.Borrows)
+    and (Left.Escaping = Right.Escaping)
+  then
+    for Slot: int64 := 0 to Left.Parts.Length() - 1 do
+      if not Match(Store, Left.Parts[Slot], Right.Parts[Slot], true) then
+        return false;
+      end if;
+    end for;
+
+    return true;
   end if;
 
   return Match(Store, Expected, Actual, true);

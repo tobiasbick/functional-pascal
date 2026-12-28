@@ -20,7 +20,7 @@ public type Grid = record
   public Height: int32 := 360;
 
   // Return whether Self fits the supported logical extent.
-  public function IsValid(Self: Grid): boolean;
+  public pure function IsValid(Self: Grid): boolean;
   begin
     return (Self.Width > 0) and (Self.Width <= 16384) and (Self.Height > 0) and (Self.Height <=
       16384);
@@ -37,7 +37,7 @@ public type Camera = record
   public Zoom: int32 := 1;
 
   // Return whether Self has a supported zoom.
-  public function IsValid(Self: Camera): boolean;
+  public pure function IsValid(Self: Camera): boolean;
   begin
     return (Self.Zoom >= 1) and (Self.Zoom <= 64);
   end function;
@@ -63,7 +63,7 @@ public type Rect = record
   public Height: int32;
 
   // Return whether Self contains the pixel at X and Y.
-  public function Contains(Self: Rect; X: int32; Y: int32): boolean;
+  public pure function Contains(Self: Rect; X: int32; Y: int32): boolean;
   begin
     return (X >= Self.X) and (Y >= Self.Y)
       and ((cast X as int64) - (cast Self.X as int64) < cast Self.Width as int64)
@@ -93,7 +93,7 @@ public type Viewport = record
   public CropOriginY: float64 := 0.0;
 
   // Return whether the crop and visible area of Self form a safe transform.
-  public function IsValid(Self: Viewport): boolean;
+  public pure function IsValid(Self: Viewport): boolean;
   begin
     const BaseOk: boolean := Self.Camera.IsValid() and (Self.Scale >= 1) and (Self.Scale <= 32768)
       and (Self.Crop.X >= 0) and (Self.Crop.Y >= 0)
@@ -209,7 +209,7 @@ end function;
 
 // Center Size at integer scale in the drawable Width and Height for Eye.
 // Return None for zero or unsupported extents or an invalid camera.
-public function Fit(Size: Grid; Width: int32; Height: int32; Eye: Camera): option of Viewport;
+public pure function Fit(Size: Grid; Width: int32; Height: int32; Eye: Camera): option of Viewport;
 ensures (Result: option of Viewport): (Result is None) or Result.Unwrap().IsValid();
 begin
   if not Size.IsValid() or not Eye.IsValid() or (Width <= 0) or (Height <= 0)

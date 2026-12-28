@@ -87,7 +87,7 @@ const LastDay: int64 := 2932896;
 const Nano: int64 := Math.NanosecondsPerSecond;
 
 // Return whether Year is a Gregorian leap year using the four-century rule.
-public function IsLeapYear(Year: int64): boolean;
+public pure function IsLeapYear(Year: int64): boolean;
 begin
   return (Year mod 4 = 0) and ((Year mod 100 <> 0) or (Year mod 400 = 0));
 end function;
@@ -106,7 +106,7 @@ begin
 end function;
 
 // Return the number of days in Month of a supported Year.
-public function DaysInMonth(Year: int64; Month: int64): result of (int64, CalendarError);
+public pure function DaysInMonth(Year: int64; Month: int64): result of (int64, CalendarError);
 begin
   if (Year < 1) or (Year > 9999) or (Month < 1) or (Month > 12) then
     return Error(CalendarError.InvalidDate);

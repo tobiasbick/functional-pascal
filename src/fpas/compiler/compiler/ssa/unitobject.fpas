@@ -20,6 +20,7 @@ public const FlagHasForeignCall: int64 := 8;
 public const FlagSerialOnly: int64 := 16;
 public const FlagNoTailCalls: int64 := 32;
 public const FlagDroppableInit: int64 := 64;
+public const FlagPureScalar: int64 := 128;
 
 // One relocatable routine's machine code and symbolic fixups.
 public type RoutineObject = record

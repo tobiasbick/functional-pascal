@@ -97,8 +97,10 @@ public type Symbol = record
   public Captures: array of CapturedBinding := NoCaptures;
   // Ordinal of a fieldless enum variant, when the declaration is valid.
   public EnumBacking: option of int64 := None;
-  // Routine form, such as function, static procedure, or release procedure.
+  // Routine form, such as function, pure function, static procedure, or release procedure.
   public Modifier: string := '';
+  // True when declared `pure function` or inferred as a pure-typed closure.
+  public IsPure: boolean := false;
   // Transitive effects computed from the resolved call and reference graph.
   public MayPerformIo: boolean := false;
   public MayReadMutableGlobal: boolean := false;
@@ -124,6 +126,18 @@ public type EffectUse = record
   public Site: Nodes.Span;
   // Parallel restriction, or empty for a read-only operation or a contract call.
   public Restriction: string := '';
+  // Fine-grained Effect* bit mask describing this direct effect.
+  public Fact: int64 := 0;
+end record;
+
+// A writable argument that forwards a parameter or a global to another routine.
+public type BorrowCall = record
+  // Routine containing the call.
+  public Caller: int64;
+  // Symbol of the callee's writable parameter.
+  public Parameter: int64;
+  // Caller storage passed by reference.
+  public Root: int64;
 end record;
 
 // An invocation through a callable value, resolved after its unit is checked.
@@ -214,6 +228,12 @@ public const EffectRestricted: int64 := 8;
 public const EffectUnresolved: int64 := 16;
 public const EffectUnprovable: int64 := 32;
 public const EffectNoReturn: int64 := 64;
+public const EffectMutableGlobalWrite: int64 := 128;
+public const EffectNondeterministic: int64 := 256;
+public const EffectRawOrAtomic: int64 := 512;
+public const EffectForeignCall: int64 := 1024;
+public const EffectImpureConst: int64 := 2048;
+public const EffectEscapeOrIdentity: int64 := 4096;
 
 // Cached transitive effect bits for one interface symbol in a unit.
 public type SymbolEffect = record
@@ -221,6 +241,8 @@ public type SymbolEffect = record
   public Slot: int64 := 0;
   // Bitwise combination of Effect* constants.
   public Bits: int64 := 0;
+  // Positions of writable parameters that the routine can change.
+  public WrittenSlots: array of int64 := [];
   // Parallel restriction label when EffectRestricted is set, or empty.
   public Restriction: string := '';
 end record;
@@ -319,9 +341,11 @@ public type UnitSemantics = record
   public ReferenceTail: array of RefRecord := [];
   public ReferenceTailCount: int64 := 0;
   public SymbolBuffer: ArrayList.Buffer of int64 := ArrayList.Empty();
-  // Direct host effects and calls subject to contract restrictions.
+  // Direct host effects, parameter writes, var-borrow call mappings, and contract calls.
   public HostEffects: array of EffectUse := [];
   public ContractCalls: array of EffectUse := [];
+  public ParamWrites: array of int64 := [];
+  public BorrowCalls: array of BorrowCall := [];
   // Callable values and indirect calls in this source.
   public Closures: array of int64 := [];
   public IndirectCalls: array of IndirectCall := [];

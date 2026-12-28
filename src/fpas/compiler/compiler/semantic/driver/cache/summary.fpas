@@ -17,6 +17,7 @@ begin
     for Eff: Model.SymbolEffect in Item.ExportEffects do
       Wire.Number(var Output, Eff.Slot);
       Wire.Number(var Output, Eff.Bits);
+      Wire.Numbers(var Output, Eff.WrittenSlots);
       Wire.Text(var Output, Eff.Restriction);
     end for;
 
@@ -93,12 +94,18 @@ begin
   for I: int64 := 0 to EffectCount - 1 do
     const Slot: int64 := Wire.ReadNumber(var Input);
     const Bits: int64 := Wire.ReadNumber(var Input);
+    const WrittenSlots: array of int64 := Wire.ReadNumbers(var Input);
     const Restriction: string := Wire.ReadText(var Input);
     if not Input.Valid or (Slot < 0) or (Slot >= InterfaceLimit) then
       return None;
     end if;
 
-    ExportEffects[I] := Model.SymbolEffect(Slot := Slot, Bits := Bits, Restriction := Restriction);
+    ExportEffects[I] := Model.SymbolEffect(
+      Slot := Slot,
+      Bits := Bits,
+      WrittenSlots := WrittenSlots,
+      Restriction := Restriction
+    );
   end for;
 
   const IndirectCount: int64 := Wire.Count(var Input);

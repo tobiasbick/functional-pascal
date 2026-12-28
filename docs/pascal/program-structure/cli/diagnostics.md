@@ -195,9 +195,11 @@ Compiler and CLI diagnostic codes are listed here. See the
 | `FP3070` | `compile` | Forbidden parallel operation |
 | `FP3071` | `compile` | Indirect use of array.GenerateParallel |
 | `FP3072` | `compile` | Parallel dependency cycle |
-| `FP3073` | `compile` | Host I/O, raw memory, an atomic operation or a span write in a contract |
+| `FP3073` | `compile` | Host I/O, raw memory, an atomic operation, a span write or a global write in a contract |
 | `FP3074` | `compile` | Procedure postcondition names a result |
 | `FP3075` | `compile` | Parallel initializer captures a mutable binding or resource |
+| `FP3076` | `check` | Pure function breaks effect, capture, callback, import, or value-domain rules |
+| `FP3077` | `compile` | Invalid pure declaration or `var` parameter on a pure function |
 | `FP3080` | `compile` | Invalid annotation argument |
 | `FP3081` | `compile` | Unknown annotation element |
 | `FP3082` | `compile` | Duplicate annotation or argument |

@@ -6,6 +6,7 @@ uses Std.Collections.ArrayList as ArrayList;
 uses Std.Collections.LinkedHashMap as Maps;
 
 uses Compiler.Semantic.Flow.Effects.Graphs as Graphs;
+uses Compiler.Semantic.Flow.Effects.Purity as Purity;
 uses Compiler.Semantic.Flow.Effects.Sites as Sites;
 uses Compiler.Semantic.Flow.Ownership as Ownership;
 uses Compiler.Semantic.Model as Model;
@@ -52,6 +53,8 @@ public type Findings = record
   public NextNode: int64 := 0;
   // Owning unit ID for each synthetic generic-instance node.
   public NodeOwners: Maps.Table of (int64, int64) := Maps.Empty(Maps.HashInt64);
+  // Template symbol ID for each synthetic generic-instance node.
+  public TemplateOfNode: Maps.Table of (int64, int64) := Maps.Empty(Maps.HashInt64);
 end record;
 
 // One instance of the generic declaration Root. Bound holds its type arguments.
@@ -107,6 +110,7 @@ begin
   Work.NextNode := Id + 1;
   Maps.Set(var Work.Nodes, Key, Id);
   Maps.Set(var Work.Found.NodeOwners, Id, Model.SymbolAt(State, SymbolId).OwnerUnit);
+  Maps.Set(var Work.Found.TemplateOfNode, Id, SymbolId);
   // The body effects that do not depend on a type argument belong to the symbol.
   ArrayList.Append(var Work.Found.Links, Link(Caller := Id, Callee := SymbolId));
   return Id;
@@ -380,7 +384,12 @@ begin
   while Position < ArrayList.Length(Work.Pending) do
     const Active: Instance := ArrayList.Get(Work.Pending, Position);
     Position := Position + 1;
-    const OwnerUnit: int64 := Model.SymbolAt(State, Active.Root).OwnerUnit;
+    const Template: Model.Symbol := Model.SymbolAt(State, Active.Root);
+    const OwnerUnit: int64 := Template.OwnerUnit;
+    if Template.IsPure then
+      Purity.CheckInstance(var State, Template, Active.Bound.TypesByParameter);
+    end if;
+
     if not Maps.Contains(LoadedGenericUnits, OwnerUnit) then
       Maps.Set(var LoadedGenericUnits, OwnerUnit, true);
       Model.EnsureUnitBody(var State, OwnerUnit);

@@ -58,5 +58,22 @@ begin
   Assert.DoesNotContainText(' recovered=0 ', Run.Diagnostic);
 end procedure;
 
+// Pure calls agree with substituted results and preserve argument evaluation and failure order.
+@Test.Fact
+procedure RunsPureSubstitution();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Source: string := Harness.Join(
+    Harness.Repository(),
+    'tests/native/runtime/pure_substitution.fpas'
+  );
+  Harness.Compile(Work.Directory, Source, 'pure_sub.exe');
+  Harness.Run(Work.Directory, 'pure_sub.exe', [], 0, 'pure-sub-ok'#10, []);
+  discard Harness.Compiler(
+    Work.Directory, ['build', '--release', Source, 'pure_sub_rel.exe'], 0
+  );
+  Harness.Run(Work.Directory, 'pure_sub_rel.exe', [], 0, 'pure-sub-ok'#10, []);
+end procedure;
+
 end unit;
 

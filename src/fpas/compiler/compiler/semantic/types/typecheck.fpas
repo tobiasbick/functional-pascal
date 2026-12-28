@@ -283,6 +283,15 @@ begin
           );
         end if;
 
+        if (Node.Modifier = 'pure') and (Item.Modifier = 'var') then
+          Model.Problem(
+            var UnitData,
+            Model.NameRange(Item),
+            Codes.PureDeclaration,
+            'A pure function type cannot have a var parameter'
+          );
+        end if;
+
         ValidateTypeNode(var State, var UnitData, Tree, Item.FirstChild, false);
         if (Item.Modifier = 'var') and (Item.FirstChild >= 0) then
           const ParamId: int64 := Model.ExpressionAt(UnitData, Item.FirstChild).TypeId;
@@ -345,6 +354,17 @@ begin
   end while;
 
   if Entry.Kind = Model.SymbolKind.Parameter then
+    if Entry.IsMutable and (Entry.EnclosingSymbol >= 0)
+      and Model.SymbolAt(State, Entry.EnclosingSymbol).IsPure
+    then
+      Model.Problem(
+        var UnitData,
+        Entry.NameSpan,
+        Codes.PureDeclaration,
+        'A pure function cannot declare a var parameter'
+      );
+    end if;
+
     if Entry.IsMutable and Ownership.Owns(State, Entry.TypeId) then
       Model.Problem(
         var UnitData,

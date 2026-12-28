@@ -8,6 +8,7 @@ uses Std.Collections.Dictionaries as Maps;
 uses Compiler.Ssa.ControlFlow as Flow;
 uses Compiler.Ssa.Model as Ssa;
 uses Compiler.Ssa.Opcodes as Op;
+uses Compiler.Ssa.Program as Program;
 uses Compiler.Ssa.Scratch as Scratch;
 uses Runtime.Memory as Mem;
 
@@ -24,11 +25,23 @@ type Expression = record
   public Right: int64;
 end record;
 
+type CallKey = record
+  public Target: uint64;
+  public Inputs: array of int64;
+end record;
+
 type Table = record
   public Numbers: Mem.Address;
   public Literals: dict of LiteralKey to int64 := [:];
   public Available: dict of Expression to int64 := [:];
+  public AvailableCalls: dict of CallKey to int64 := [:];
 end record;
+
+function IsPureCall(Routines: array of Program.Routine; Step: Ssa.Instruction): boolean;
+begin
+  return (Step.Kind = Op.Call) and (Step.Aux0 < cast Routines.Length() as uint64)
+    and Routines[cast Step.Aux0 as int64].PureScalar;
+end function;
 
 function CanReuse(Graph: Ssa.Graph; Step: Ssa.Instruction): boolean;
 begin
@@ -55,8 +68,10 @@ end function;
 function Rewrite(
   Graph: Ssa.Graph;
   Body: Ssa.Block;
+  Routines: array of Program.Routine;
   var State: Table;
   var Introduced: ArrayList.Buffer of Expression;
+  var IntroducedCalls: ArrayList.Buffer of CallKey;
   var Changed: boolean
 ): Ssa.Block;
 begin
@@ -84,6 +99,23 @@ begin
       end if;
     elsif Step.Kind = Op.CopyValue then
       Number := Scratch.GetIdx(State.Numbers, Step.Inputs[0]);
+    elsif IsPureCall(Routines, Step) then
+      var Inputs: array of int64 := Step.Inputs;
+      for Slot: int64 := 0 to Inputs.Length() - 1 do
+        Inputs[Slot] := Scratch.GetIdx(State.Numbers, Inputs[Slot]);
+      end for;
+      const Key: CallKey := CallKey(Target := Step.Aux0, Inputs := Inputs);
+      if Key in State.AvailableCalls then
+        const Leader: int64 := State.AvailableCalls[Key];
+        Output.Operations[I] := Ssa.Instruction(
+          Kind := Op.CopyValue, Destination := Id, Inputs := [Leader], Pc := Step.Pc
+        );
+        Changed := true;
+        Number := Scratch.GetIdx(State.Numbers, Leader);
+      else
+        State.AvailableCalls[Key] := Id;
+        ArrayList.Append(var IntroducedCalls, Key);
+      end if;
     elsif CanReuse(Graph, Step) then
       const A: int64 := Scratch.GetIdx(State.Numbers, Step.Inputs[0]);
       const B: int64 := if Step.Inputs.Length() > 1 then
@@ -128,9 +160,11 @@ begin
   return Output;
 end function;
 
-// Replace dominating duplicate scalar expressions in verified Graph with copies, reporting whether
-// any block changed.
-public function OptimizeTracked(Graph: Ssa.Graph; var Changed: boolean): Ssa.Graph;
+function OptimizeCore(
+  Graph: Ssa.Graph;
+  Routines: array of Program.Routine;
+  var Changed: boolean
+): Ssa.Graph;
 requires Graph.Blocks.Length() > 0;
 ensures (Out: Ssa.Graph): Out.Blocks.Length() = Graph.Blocks.Length();
 begin
@@ -138,7 +172,7 @@ begin
   var Candidates: int64 := 0;
   for Body: Ssa.Block in Graph.Blocks do
     for Step: Ssa.Instruction in Body.Operations do
-      if (Step.Destination >= 0) and CanReuse(Graph, Step) then
+      if (Step.Destination >= 0) and (CanReuse(Graph, Step) or IsPureCall(Routines, Step)) then
         Candidates := Candidates + 1;
         if Candidates >= 2 then
           break;
@@ -158,8 +192,10 @@ begin
   var Output: Ssa.Graph := Graph;
   var State: Table := Table(Numbers := Scratch.NewIdx(Graph.ValueTypes.Length()));
   var Trail: ArrayList.Buffer of Expression := ArrayList.Empty();
+  var CallTrail: ArrayList.Buffer of CallKey := ArrayList.Empty();
   // The preorder visits each subtree contiguously. Undo its expressions before a sibling.
   using const Marks: Scratch.Region := Scratch.Reserve(Graph.Blocks.Length());
+  using const CallMarks: Scratch.Region := Scratch.Reserve(Graph.Blocks.Length());
   var Previous: int64 := 0;
   for B: int64 in Tree.Preorder do
     while Previous <> Tree.Parent[B] do
@@ -173,14 +209,25 @@ begin
         end case;
       end while;
 
+      const CallMark: int64 := Scratch.GetIdx(CallMarks.Base, Previous);
+      while ArrayList.Length(CallTrail) > CallMark do
+        case ArrayList.Pop(var CallTrail) of
+          when Some(const Key: CallKey):
+            discard Maps.Remove(var State.AvailableCalls, Key);
+          when None:
+            break;
+        end case;
+      end while;
+
       Previous := Tree.Parent[Previous];
     end while;
 
     Scratch.SetIdx(Marks.Base, B, ArrayList.Length(Trail));
+    Scratch.SetIdx(CallMarks.Base, B, ArrayList.Length(CallTrail));
     Previous := B;
     var BlockChanged: boolean := false;
     const Rewritten: Ssa.Block := Rewrite(
-      Graph, Graph.Blocks[B], var State, var Trail, var BlockChanged
+      Graph, Graph.Blocks[B], Routines, var State, var Trail, var CallTrail, var BlockChanged
     );
     if BlockChanged then
       Output.Blocks[B] := Rewritten;
@@ -190,6 +237,28 @@ begin
 
   Scratch.Free(State.Numbers);
   return Output;
+end function;
+
+// Replace dominating duplicate scalar expressions and pure scalar calls in verified Graph with
+// copies, reporting whether any block changed.
+public function OptimizeForModule(
+  Prog: Program.Module;
+  Graph: Ssa.Graph;
+  var Changed: boolean
+): Ssa.Graph;
+requires Graph.Blocks.Length() > 0;
+ensures (Out: Ssa.Graph): Out.Blocks.Length() = Graph.Blocks.Length();
+begin
+  return OptimizeCore(Graph, Prog.Routines, var Changed);
+end function;
+
+// Replace dominating duplicate scalar expressions in verified Graph with copies, reporting whether
+// any block changed.
+public function OptimizeTracked(Graph: Ssa.Graph; var Changed: boolean): Ssa.Graph;
+requires Graph.Blocks.Length() > 0;
+ensures (Out: Ssa.Graph): Out.Blocks.Length() = Graph.Blocks.Length();
+begin
+  return OptimizeCore(Graph, [], var Changed);
 end function;
 
 // Replace dominating duplicate scalar expressions in verified Graph with copies.

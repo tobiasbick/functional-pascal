@@ -201,7 +201,7 @@ begin
         ArrayList.Append(var Slots, Slot);
       end for;
     elsif IsRoutine then
-      const IsFunction: boolean := Item.Modifier = 'function';
+      const IsFunction: boolean := Item.Modifier in ['function', 'pure function'];
       const IsGeneric: boolean := Syntax.ChildOf(Tree, Item, Nodes.Kind.TypeParameter) >= 0;
       if Marks.Present and IsGeneric then
         SourceOrigin.FailAt(Marks.Position, 'Annotations require a non-generic routine');

@@ -54,6 +54,7 @@ begin
   const Entry: Model.Symbol := Model.SymbolAt(State, Target.SymbolId);
   if (Entry.Kind <> Model.SymbolKind.Method) or (Entry.Modifier in [
     'static function',
+    'static pure function',
     'static procedure'
   ])
   then

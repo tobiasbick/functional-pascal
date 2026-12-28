@@ -67,8 +67,31 @@ end procedure;
 begin
   const Vertex: S.Words := Shaders.Vertex();
   const Pixel: S.Words := Shaders.Fragment();
+  const Fractional: S.Words := Shaders.Fractional(false);
+  const Distance: S.Words := Shaders.Fractional(true);
   Check(Vertex, S.Stage.Vertex);
   Check(Pixel, S.Stage.Fragment);
+  Check(Fractional, S.Stage.FragmentCover);
+  Check(Distance, S.Stage.FragmentSdf);
+  if S.Valid(Distance, S.Stage.FragmentCover) or S.Valid(Fractional, S.Stage.FragmentSdf) then
+    panic('Wrong distance shader stage');
+  end if;
+
+  Reject(Distance, S.Stage.FragmentSdf, Find(Distance, S.TypeBool, 0) + 1, 63);
+  Reject(Distance, S.Stage.FragmentSdf, Find(Distance, S.Constant, 3) + 3, 0);
+  Reject(Distance, S.Stage.FragmentSdf, Find(Distance, S.ImageSampleExplicitLod, 0) + 6, 11);
+  Reject(Fractional, S.Stage.FragmentCover, Find(Fractional, S.ConvertSToF, 0), $400d1);
+  Reject(Distance, S.Stage.FragmentSdf, Find(Distance, S.Fwidth, 0), $4006f);
+  Reject(Distance, S.Stage.FragmentSdf, Find(Distance, S.Fwidth, 0) + 3, 67);
+  Reject(Distance, S.Stage.FragmentSdf, Find(Distance, S.FOrdLessThan, 0) + 1, 7);
+  Reject(Distance, S.Stage.FragmentSdf, Find(Distance, S.Select, 0) + 4, 10);
+  Reject(Distance, S.Stage.FragmentSdf, Find(Distance, S.Select, 2) + 5, 11);
+  if S.Valid(Pixel, S.Stage.FragmentCover) or S.Valid(Fractional, S.Stage.Fragment) then
+    panic('Wrong texture coordinate interface');
+  end if;
+
+  Reject(Fractional, S.Stage.FragmentCover, Find(Fractional, S.Decorate, 11) + 3, 2);
+  Reject(Fractional, S.Stage.FragmentCover, Find(Fractional, S.MemberDecorate, 1) + 4, 4);
   if S.Valid(Vertex, S.Stage.Fragment) or S.Valid(Pixel, S.Stage.Vertex) then
     panic('Wrong shader stage');
   end if;

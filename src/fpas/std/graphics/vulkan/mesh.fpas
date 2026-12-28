@@ -266,11 +266,13 @@ begin
   return Ok(true);
 end function;
 
-// Validate every triangle texture handle and vertex coordinate before submission.
+// Check every triangle in Items for Context before submission. Return Ok(true) for valid
+// vertices with live color textures. The triangle shader cannot read signed distances.
 public function Validate(
   Context: Canvas.Context;
   Items: array of Graphics.Triangle
 ): result of (boolean, Graphics.GraphicsError);
+ensures (Outcome: result of (boolean, Graphics.GraphicsError)): not (Outcome is Ok(false));
 begin
   if Items.Length() > MaxTriangles then
     return Error(Graphics.GraphicsError.BudgetExceeded('mesh triangles'));
@@ -284,7 +286,11 @@ begin
   for I: int64 := 0 to Items.Length() - 1 do
     const Tri: Graphics.Triangle := Items[I];
     if (I = 0) or (Tri.Texture <> LastTexture) then
-      discard try Textures.Lookup(Context, Tri.Texture);
+      const Slot: Canvas.Slot := try Textures.Lookup(Context, Tri.Texture);
+      if C.Load(Slot.Sdf) then
+        return Error(Graphics.GraphicsError.InvalidFrame);
+      end if;
+
       LastTexture := Tri.Texture;
     end if;
 

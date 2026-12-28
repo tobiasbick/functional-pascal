@@ -1,0 +1,172 @@
+// [Documentation](../../../../../../docs/pascal/std/graphics/truetype.md)
+
+unit Std.Graphics.TrueType.Outline.Simple;
+
+uses Std.Graphics.TrueType.Limits as B;
+uses Std.Graphics.TrueType.Outline.Raw as Raw;
+uses Std.Graphics.TrueType.Sfnt.Read as R;
+
+type Failure = B.FontError;
+
+function Flags(
+  Data: array of uint8;
+  var At: int64;
+  Past: int64;
+  Count: int64
+): result of (array of uint8, Failure);
+begin
+  var Values: array of uint8 := array.CreateFilled(Count, cast 0 as uint8);
+  var I: int64 := 0;
+  while I < Count do
+    if At >= Past then
+      return Error(Failure.InvalidGlyph);
+    end if;
+    const Bits: uint8 := Data[At];
+    At := At + 1;
+    if Bits[7] then
+      return Error(Failure.InvalidGlyph);
+    end if;
+    var N: int64 := 1;
+    if Bits[3] then
+      if At >= Past then
+        return Error(Failure.InvalidGlyph);
+      end if;
+
+      N := 1 + cast Data[At] as int64;
+      At := At + 1;
+      if N > Count - I then
+        return Error(Failure.InvalidGlyph);
+      end if;
+    end if;
+
+    for J: int64 := I to I + N - 1 do
+      Values[J] := Bits;
+    end for;
+
+    I := I + N;
+  end while;
+
+  return Ok(Values);
+end function;
+
+function Axis(
+  Data: array of uint8;
+  var At: int64;
+  Past: int64;
+  Bits: array of uint8;
+  Horizontal: boolean;
+  var Points: array of Raw.Vertex
+): boolean;
+begin
+  const Short: uint8 := if Horizontal then
+    1
+  else
+    2
+  end if;
+  const Same: uint8 := if Horizontal then
+    4
+  else
+    5
+  end if;
+  var Value: int64 := 0;
+  for I: int64 := 0 to Bits.Length() - 1 do
+    if Bits[I][Short] then
+      if At >= Past then
+        return false;
+      end if;
+      const Step: int64 := cast Data[At] as int64;
+      At := At + 1;
+      Value := Value + (if Bits[I][Same] then
+        Step
+      else
+        -Step
+      end if);
+    elsif not Bits[I][Same] then
+      if At + 2 > Past then
+        return false;
+      end if;
+
+      Value := Value + R.I16(Data, At);
+      At := At + 2;
+    end if;
+
+    if (Value < -32768) or (Value > 32767) then
+      return false;
+    end if;
+
+    if Horizontal then
+      Points[I].X := cast Value as float64;
+      Points[I].OnCurve := Bits[I][0];
+    else
+      Points[I].Y := cast Value as float64;
+    end if;
+  end for;
+
+  return true;
+end function;
+
+// Decode Contours in Data from Start up to Past. Charge Used before allocating within Bounds.
+public function Decode(
+  Data: array of uint8;
+  Start: int64;
+  Past: int64;
+  Contours: int64;
+  Bounds: B.Limits;
+  var Used: Raw.Usage
+): result of (array of Raw.Vertex, Failure);
+requires (Start >= 0) and (Start <= Past) and (Past <= Data.Length()) and (Contours > 0)
+  and (Contours <= 32767);
+ensures (Result: result of (array of Raw.Vertex, Failure)): not Result.IsOk()
+  or (Result.Unwrap().Length() <= Bounds.MaxPoints);
+begin
+  if Contours > Bounds.MaxContours - Used.Contours then
+    return Error(Failure.LimitExceeded);
+  end if;
+  var At: int64 := Start + Contours * 2;
+  if At + 2 > Past then
+    return Error(Failure.InvalidGlyph);
+  end if;
+  var Count: int64 := 0;
+  for I: int64 := 0 to Contours - 1 do
+    const Last: int64 := R.U16(Data, Start + I * 2);
+    if Last < Count then
+      return Error(Failure.InvalidGlyph);
+    end if;
+
+    Count := Last + 1;
+  end for;
+
+  if Count > Bounds.MaxPoints - Used.Points then
+    return Error(Failure.LimitExceeded);
+  end if;
+
+  Used.Contours := Used.Contours + Contours;
+  Used.Points := Used.Points + Count;
+  At := At + 2 + R.U16(Data, At);
+  if At > Past then
+    return Error(Failure.InvalidGlyph);
+  end if;
+
+  const Bits: array of uint8 := try Flags(Data, var At, Past, Count);
+  var Points: array of Raw.Vertex := array.CreateFilled(Count, Raw.Vertex());
+  if not Axis(
+    Data,
+    var At,
+    Past,
+    Bits,
+    true,
+    var Points
+  ) or not Axis(Data, var At, Past, Bits, false, var Points)
+  then
+    return Error(Failure.InvalidGlyph);
+  end if;
+
+  for I: int64 := 0 to Contours - 1 do
+    Points[R.U16(Data, Start + I * 2)].Last := true;
+  end for;
+
+  return Ok(Points);
+end function;
+
+end unit;
+

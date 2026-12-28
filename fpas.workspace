@@ -71,6 +71,7 @@
     "benchmarks/std/geography/geography.fpasproj",
     "benchmarks/std/graphics/images.fpasproj",
     "benchmarks/std/graphics/sprites.fpasproj",
+    "benchmarks/std/graphics/truetype.fpasproj",
     "benchmarks/std/math/math.fpasproj",
     "benchmarks/std/math/linear.fpasproj",
     "benchmarks/std/math/dense.fpasproj",

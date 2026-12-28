@@ -5,10 +5,40 @@ unit Endless.Theme;
 uses Std.Game.Ui as Ui;
 uses Std.Graphics as G;
 
-uses Endless.Font as Font;
+uses Endless.Assets as Assets;
 
-// Return the airy storybook parchment-and-terracotta theme matching the floating island art.
-public function Cozy(): Ui.Theme;
+function Slice(X: int32; Y: int32; Edge: int32): Ui.NineSlice;
+begin
+  return Ui.NineSlice(
+    Source := G.Rect(X := X, Y := Y, Width := 48, Height := 48),
+    Left := Edge, Top := Edge, Right := Edge, Bottom := Edge
+  );
+end function;
+
+function Storybook(): Ui.Skin;
+begin
+  return Ui.Skin(
+    Asset := Assets.SkinName,
+    Panel := Slice(8, 8, 14),
+    Dialog := Slice(64, 8, 15),
+    Window := Slice(120, 8, 14),
+    Header := Slice(176, 8, 10),
+    Button := Slice(8, 64, 14),
+    ButtonHover := Slice(64, 64, 14),
+    ButtonActive := Slice(120, 64, 14),
+    Disabled := Slice(176, 64, 14),
+    Primary := Slice(8, 120, 14),
+    PrimaryHover := Slice(64, 120, 14),
+    PrimaryActive := Slice(120, 120, 14),
+    Close := Slice(176, 120, 14)
+  );
+end function;
+
+// Return the parchment theme with the selected Font or the built-in bitmap.
+public function Cozy(Font: option of Ui.FontAsset): Ui.Theme;
+requires (Font is None) or (Font.Unwrap().Typeface.IsValid()
+  and (Font.Unwrap().Typeface.Asset = Assets.FontName) and (Font.Unwrap().Typeface.LineHeight <=
+  34));
 ensures (Style: Ui.Theme): Style.IsValid();
 begin
   return Ui.Theme(
@@ -23,8 +53,12 @@ begin
     Scale := 2,
     RowHeight := 34,
     WheelStep := 28,
-    Skin := Some(Font.Storybook()),
-    Typeface := Some(Font.Rounded())
+    Skin := Some(Storybook()),
+    Typeface := if Font is Some(_) then
+      Some(Font.Unwrap().Typeface)
+    else
+      None
+    end if
   );
 end function;
 

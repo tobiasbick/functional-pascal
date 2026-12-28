@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "name": "bench-truetype",
+  "kind": "program",
+  "root": "../../..",
+  "namespaces": ["Benchmarks.Std.Graphics.TrueType.Frames"],
+  "entry": "truetype.fpas",
+  "output": "../../../build/benchmarks/bench-truetype"
+}

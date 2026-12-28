@@ -88,6 +88,15 @@ begin
   Assert.IsTrue(
     D.Run(Conflict, Options) is Error(D.DesktopError.Scene(S.SceneError.InvalidAsset(_)))
   );
+  const Letters: S.Asset := U.Bitmap.Atlas() with
+    Name := 'letters';
+  end with;
+  const Duplicate: Example := Demo() with
+    Assets := [Letters, Letters];
+  end with;
+  Assert.IsTrue(
+    D.Run(Duplicate, Options) is Error(D.DesktopError.Scene(S.SceneError.InvalidAsset('letters')))
+  );
 end procedure;
 
 @Test.Fact

@@ -42,7 +42,7 @@ type Parameters = record
   TextureHeight: int32;
 end record;
 
-// Matching 24-byte block with float2 Origin and Step for fractional Cover scaling.
+// Matching 24-byte block for fractional coordinates in Cover and filtered Fit draws.
 @C.Layout
 type CoverParameters = record
   OriginX: float32;
@@ -160,7 +160,7 @@ end procedure;
 procedure SelectTexture(
   Commands: Encoder;
   Slot: Canvas.Slot;
-  Cover: boolean;
+  Fractional: boolean;
   var Values: Parameters;
   var CoverValues: CoverParameters
 );
@@ -168,7 +168,7 @@ begin
   const Tw: int32 := C.Load(Slot.Width);
   const Th: int32 := C.Load(Slot.Height);
   Commands.Select(Commands.Buffer, 0, Commands.Layout, 0, 1, Slot.Descriptor, 0, 0);
-  if Cover then
+  if Fractional then
     CoverValues.TextureWidth := Tw;
     CoverValues.TextureHeight := Th;
     Commands.WriteCover(Commands.Buffer, Commands.Layout, $10, 0, 24, var CoverValues);
@@ -214,6 +214,7 @@ begin
   var Next: int64 := 0;
   var Draws: int64 := 0;
   var Previous: Graphics.Quad := Items[0];
+  var Fractional: boolean := IsCover;
   if not Reference then
     Region(Commands, View.Area);
   end if;
@@ -229,7 +230,8 @@ begin
     const Box: Geometry.Rect := Visible.Unwrap();
     const NewTexture: boolean := (Next = 0) or (Item.Texture <> Previous.Texture);
     const NewBlend: boolean := (Next = 0) or (Item.Blend <> Previous.Blend);
-    if (Next > First) and (NewTexture or NewBlend
+    const NewShader: boolean := (Next = 0) or (Item.Shader <> Previous.Shader);
+    if (Next > First) and (NewTexture or NewBlend or NewShader
       or (Next - First = Context.Settings.BatchSize))
     then
       Flush(Commands, Reference, First, Next - First);
@@ -237,8 +239,22 @@ begin
       First := Next;
     end if;
 
-    if NewBlend then
-      const Pipeline: uint64 := if IsCover then
+    // Nearest Fit snaps to texel centers. A linear sampler needs the full subpixel position.
+    const Prior: boolean := Fractional;
+    if NewTexture then
+      const Slot: Canvas.Slot := Textures.Lookup(Context, Item.Texture).Unwrap();
+      Fractional := IsCover or C.Load(Slot.Linear);
+      SelectTexture(Commands, Slot, Fractional, var Values, var CoverValues);
+    end if;
+
+    if NewShader or NewBlend or (Fractional <> Prior) then
+      const Pipeline: uint64 := if Item.Shader = Graphics.Shader.Sdf then
+        if Item.Blend = Graphics.Blend.Over then
+          C.Load(Context.Data.SdfPipeline)
+        else
+          C.Load(Context.Data.SdfAdditive)
+        end if
+      elsif Fractional then
         if Item.Blend = Graphics.Blend.Over then
           C.Load(Context.Data.CoverPipeline)
         else
@@ -252,16 +268,6 @@ begin
         end if
       end if;
       Commands.Bind(Commands.Buffer, 0, Pipeline);
-    end if;
-
-    if NewTexture then
-      SelectTexture(
-        Commands,
-        Textures.Lookup(Context, Item.Texture).Unwrap(),
-        IsCover,
-        var Values,
-        var CoverValues
-      );
     end if;
 
     // The reference strip uses the visible box as its own viewport and scissor.
@@ -290,7 +296,7 @@ begin
     Instances.Write(
       Output, Next, Context.Settings.MaxCommands, Item, View.Camera, Bounds, Box,
       TargetArea,
-      IsCover,
+      Fractional,
       WindNdc,
       WindPx
     );
@@ -319,11 +325,13 @@ begin
 end function;
 
 // Validate every command in Frame for Context, even when it will be clipped.
-// Validation runs before any acquisition or submission.
+// Return whether the frame needs distance pipelines before acquisition or submission.
 public function Validate(
   Context: Canvas.Context;
   Frame: Graphics.Frame
 ): result of (boolean, Graphics.GraphicsError);
+ensures (Outcome: result of (boolean, Graphics.GraphicsError)): not (Outcome is Ok(true))
+  or (Frame.Quads.Length() > 0);
 begin
   if not Frame.Clear.IsValid() or not Frame.Camera.IsValid() then
     return Error(Graphics.GraphicsError.InvalidFrame);
@@ -334,12 +342,14 @@ begin
   end if;
 
   if Frame.Quads.Length() = 0 then
-    return Ok(true);
+    return Ok(false);
   end if;
 
   // A texture cannot change while the owner validates this immutable list.
   var Width: int32 := 0;
   var Height: int32 := 0;
+  var Sdf: boolean := false;
+  var NeedsSdf: boolean := false;
   var LastTexture: Graphics.Texture := Frame.Quads[0].Texture;
   for I: int64 := 0 to Frame.Quads.Length() - 1 do
     const Item: Graphics.Quad := Frame.Quads[I];
@@ -347,15 +357,17 @@ begin
       const Slot: Canvas.Slot := try Textures.Lookup(Context, Item.Texture);
       Width := C.Load(Slot.Width);
       Height := C.Load(Slot.Height);
+      Sdf := C.Load(Slot.Sdf);
+      NeedsSdf := NeedsSdf or Sdf;
       LastTexture := Item.Texture;
     end if;
 
-    if not Graphics.Valid(Item, Width, Height) then
+    if (Sdf <> (Item.Shader = Graphics.Shader.Sdf)) or not Graphics.Valid(Item, Width, Height) then
       return Error(Graphics.GraphicsError.InvalidFrame);
     end if;
   end for;
 
-  return Ok(true);
+  return Ok(NeedsSdf);
 end function;
 
 // Emit the prevalidated Items for Context into the active render pass.

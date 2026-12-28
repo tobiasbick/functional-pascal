@@ -1,0 +1,283 @@
+// [Documentation](../../../../../../docs/pascal/std/graphics/truetype.md)
+
+unit Std.Graphics.TrueType.Raster.Distance;
+
+uses Std.Graphics.TrueType.Raster.Field as Field;
+uses Std.Graphics.TrueType.Raster.Model as R;
+uses Std.Graphics.TrueType.Raster.Sweep as Sweep;
+uses Std.Math as Math;
+
+// Extend Item by Settings.Spread and align the destination to whole logical pixels at PixelsPerEm.
+// Return false if the destination or packed source with both gutters exceeds its limit MaxSide.
+public function Expand(
+  var Item: R.Glyph;
+  PixelsPerEm: float64;
+  Settings: R.SdfOptions;
+  MaxSide: int64
+): boolean;
+requires Settings.IsValid() and (PixelsPerEm >= 1.0) and (PixelsPerEm <= 16384.0) and (MaxSide > 0);
+ensures (Fits: boolean): not Fits or ((Item.Width <= 16384) and (Item.Height <= 16384));
+begin
+  if Item.Source.Width = 0 then
+    return true;
+  end if;
+
+  const Em: float64 := cast Settings.TexelsPerEm as float64;
+  const FarX: int64 := Item.OffsetX + (cast Item.Source.Width as int64) + Settings.Spread;
+  const FarY: int64 := Item.OffsetY + (cast Item.Source.Height as int64) + Settings.Spread;
+  const Left: float64 := Math.Floor(
+    (cast (Item.OffsetX - Settings.Spread) as float64) * PixelsPerEm / Em
+  );
+  const Top: float64 := Math.Floor(
+    (cast (Item.OffsetY - Settings.Spread) as float64) * PixelsPerEm / Em
+  );
+  const Width: float64 := Math.Ceiling((cast FarX as float64) * PixelsPerEm / Em) - Left;
+  const Height: float64 := Math.Ceiling((cast FarY as float64) * PixelsPerEm / Em) - Top;
+  const W: int64 := cast Math.Ceiling(Width * Em / PixelsPerEm) as int64;
+  const H: int64 := cast Math.Ceiling(Height * Em / PixelsPerEm) as int64;
+  if (Width > 16384.0) or (Height > 16384.0) or (W + 4 > MaxSide) or (H + 4 > MaxSide) then
+    return false;
+  end if;
+
+  Item.OffsetX := cast Left as int64;
+  Item.OffsetY := cast Top as int64;
+  Item.Width := cast Width as int32;
+  Item.Height := cast Height as int32;
+  Item.Source.Width := cast W as int32;
+  Item.Source.Height := cast H as int32;
+  return true;
+end function;
+
+// A split can recompute the same contact from two different edges.
+function Same(A: float64; B: float64): boolean;
+begin
+  return (A - B < 0.0000001) and (B - A < 0.0000001);
+end function;
+
+// Keep exactly those edges across which nonzero winding changes the fill state.
+// Combine coincident edges first so a cancelled pair cannot leave a zero-width seam.
+function Visible(var Lines: array of Sweep.Boundary; Count: int64): int64;
+begin
+  var Used: int64 := 0;
+  var Winding: int64 := 0;
+  var I: int64 := 0;
+  while I < Count do
+    const Line: Sweep.Boundary := Lines[I];
+    const Inside: boolean := Winding <> 0;
+    Winding := Winding + Line.Direction;
+    I := I + 1;
+    while (I < Count) and Same(Line.First, Lines[I].First) and Same(Line.Last, Lines[I].Last) do
+      Winding := Winding + Lines[I].Direction;
+      I := I + 1;
+    end while;
+
+    if Inside <> (Winding <> 0) then
+      Lines[Used] := Line;
+      Used := Used + 1;
+    end if;
+  end while;
+
+  return Used;
+end function;
+
+// At a band boundary the symmetric difference of the two filled spans is the horizontal outline.
+// Pair their sorted endpoints. Shared portions cancel, including coincident and partially hidden edges.
+function Horizontal(
+  Area: Field.Grid;
+  Y: float64;
+  var Cuts: array of float64;
+  Count: int64;
+  var Pixels: array of uint8;
+  var Remaining: int64
+): boolean;
+begin
+  if (Count mod 2 <> 0) or (Count * Count > Remaining) then
+    return false;
+  end if;
+
+  Remaining := Remaining - Count * Count;
+  for I: int64 := 1 to Count - 1 do
+    const X: float64 := Cuts[I];
+    var At: int64 := I;
+    while (At > 0) and (X < Cuts[At - 1]) do
+      Cuts[At] := Cuts[At - 1];
+      At := At - 1;
+    end while;
+
+    Cuts[At] := X;
+  end for;
+
+  for I: int64 := 0 to Count div 2 - 1 do
+    const A: float64 := Cuts[2 * I];
+    const Z: float64 := Cuts[2 * I + 1];
+    if not Same(A, Z) and not Field.Trace(Area, A, Y, Z, Y, var Pixels, var Remaining) then
+      return false;
+    end if;
+  end for;
+
+  return true;
+end function;
+
+// Keep consecutive visible bands of one edge together. A cut on a different
+// contour must not cause another visit to the same neighborhood of texels.
+type Run = record
+  First: float64 := 0.0;
+  Last: float64 := 0.0;
+end record;
+
+function Flush(
+  Area: Field.Grid;
+  Edge: R.Edge;
+  Part: Run;
+  var Pixels: array of uint8;
+  var Remaining: int64
+): boolean;
+begin
+  return (Part.First = Part.Last) or Field.Trace(
+    Area,
+    Sweep.XAt(Edge, Part.First) - Area.Left, Part.First - Area.Top,
+    Sweep.XAt(Edge, Part.Last) - Area.Left, Part.Last - Area.Top,
+    var Pixels, var Remaining
+  );
+end function;
+
+function Outline(
+  Area: Field.Grid;
+  Edges: array of R.Edge;
+  var Pixels: array of uint8;
+  var Remaining: int64
+): boolean;
+begin
+  const N: int64 := Edges.Length();
+  if 2 * N > Remaining then
+    return false;
+  end if;
+
+  Remaining := Remaining - 2 * N;
+  var Start: float64 := Edges[0].Top;
+  var Last: float64 := Edges[0].Bottom;
+  for Edge: R.Edge in Edges do
+    if Edge.Top < Start then
+      Start := Edge.Top;
+    end if;
+
+    if Edge.Bottom > Last then
+      Last := Edge.Bottom;
+    end if;
+  end for;
+
+  var Active: array of R.Edge := array.CreateFilled(N, R.Edge());
+  var Ids: array of int64 := array.CreateFilled(N, cast 0 as int64);
+  var Runs: array of Run := array.CreateFilled(N, Run());
+  var Lines: array of Sweep.Boundary := array.CreateFilled(N, Sweep.Boundary());
+  var Cuts: array of float64 := array.CreateFilled(2 * N, 0.0);
+  var Previous: int64 := 0;
+  while Start < Last do
+    if N + 1 > Remaining then
+      return false;
+    end if;
+
+    Remaining := Remaining - N - 1;
+    var Stop: float64 := Last;
+    var Count: int64 := 0;
+    for I: int64 := 0 to N - 1 do
+      const Edge: R.Edge := Edges[I];
+      if Edge.Top > Start then
+        if Edge.Top < Stop then
+          Stop := Edge.Top;
+        end if;
+      elsif Edge.Bottom > Start then
+        Active[Count] := Edge;
+        Ids[Count] := I;
+        Count := Count + 1;
+        if Edge.Bottom < Stop then
+          Stop := Edge.Bottom;
+        end if;
+      end if;
+    end for;
+
+    const Cost: int64 := Count * Count + 4 * Count;
+    if Cost > Remaining then
+      return false;
+    end if;
+
+    Remaining := Remaining - Cost;
+    Stop := Sweep.NextCut(Active, Count, Start, Stop);
+    const Ordered: int64 := Sweep.Ordered(Active, Count, Start, Stop, Area.Left, var Lines);
+    const Used: int64 := Visible(var Lines, Ordered);
+    for I: int64 := 0 to Used - 1 do
+      Cuts[Previous + I] := Lines[I].First;
+    end for;
+
+    const Y0: float64 := Start - Area.Top;
+    if not Horizontal(Area, Y0, var Cuts, Previous + Used, var Pixels, var Remaining) then
+      return false;
+    end if;
+
+    for I: int64 := 0 to Used - 1 do
+      const Side: Sweep.Boundary := Lines[I];
+      const Id: int64 := Ids[Side.Index];
+      if (Runs[Id].First = Runs[Id].Last) or (Runs[Id].Last <> Start) then
+        if not Flush(Area, Edges[Id], Runs[Id], var Pixels, var Remaining) then
+          return false;
+        end if;
+
+        Runs[Id].First := Start;
+      end if;
+
+      Runs[Id].Last := Stop;
+
+      Cuts[I] := Side.Last;
+    end for;
+
+    Previous := Used;
+    Start := Stop;
+  end while;
+
+  for I: int64 := 0 to N - 1 do
+    if not Flush(Area, Edges[I], Runs[I], var Pixels, var Remaining) then
+      return false;
+    end if;
+  end for;
+
+  return Horizontal(Area, Last - Area.Top, var Cuts, Previous, var Pixels, var Remaining);
+end function;
+
+// Rasterize the expanded Tile into the alpha channel of Pixels on a page of width Side.
+// PixelsPerEm and Settings map the logical destination to texels. Return false on exhausted Remaining work.
+public function Draw(
+  Tile: R.Tile;
+  Side: int64;
+  PixelsPerEm: float64;
+  Settings: R.SdfOptions;
+  var Pixels: array of uint8;
+  var Remaining: int64
+): boolean;
+requires (Side >= 256) and (Side <= 8192) and (Pixels.Length() = Side * Side * 4)
+  and (Remaining >= 0) and Settings.IsValid() and (PixelsPerEm > 0.0);
+ensures Remaining >= 0;
+begin
+  const Item: R.Glyph := Tile.Item;
+  const W: int64 := cast Item.Source.Width as int64;
+  const H: int64 := cast Item.Source.Height as int64;
+  if (W = 0) or (H = 0) or (Tile.Edges.Length() = 0) then
+    return true;
+  end if;
+
+  // Anchor the field to the logical destination even when the texel count had to round up.
+  const Scale: float64 := (cast Settings.TexelsPerEm as float64) / PixelsPerEm;
+  const Area: Field.Grid := Field.Grid(
+    Width := W, Height := H, Side := Side,
+    First := (cast Item.Source.Y as int64) * Side + (cast Item.Source.X as int64),
+    Left := (cast Item.OffsetX as float64) * Scale, Top := (cast Item.OffsetY as float64) * Scale,
+    Dx := (cast Item.Width as float64) * Scale / (cast W as float64),
+    Dy := (cast Item.Height as float64) * Scale / (cast H as float64),
+    Spread := cast Settings.Spread as float64
+  );
+
+  return Field.Sign(Area, Tile.Edges, var Pixels, var Remaining)
+    and Outline(Area, Tile.Edges, var Pixels, var Remaining);
+end function;
+
+end unit;
+

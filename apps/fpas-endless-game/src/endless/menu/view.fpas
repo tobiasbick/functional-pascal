@@ -6,8 +6,8 @@ uses Std.Game.Ui as Ui;
 uses Std.Graphics as G;
 
 uses Endless.Hud as Hud;
+uses Endless.Menu.Bitmap as Bitmap;
 uses Endless.Model as M;
-uses Endless.Theme as Theme;
 
 // Control identifiers shared by Endless.Menu.View and Endless.Menu.State.
 public const DialogNewGame: string := 'dialog-new-game';
@@ -157,7 +157,7 @@ begin
     Ui.Control(
       Id := DialogNewGame,
       Kind := Ui.Kind.Dialog,
-      Box := G.Rect(X := 0, Y := 0, Width := 500, Height := 272),
+      Box := G.Rect(X := 0, Y := 0, Width := 548, Height := 272),
       Horizontal := Ui.Align.Center,
       Vertical := Ui.Align.Center,
       Flow := Ui.Flow.Column,
@@ -170,7 +170,7 @@ begin
       Id := 'new-body',
       Kind := Ui.Kind.Label,
       Parent := DialogNewGame,
-      Box := G.Rect(X := 0, Y := 0, Width := 452, Height := 104),
+      Box := G.Rect(X := 0, Y := 0, Width := 500, Height := 104),
       Horizontal := Ui.Align.Center,
       Text := Pick(
         Lang,
@@ -401,7 +401,7 @@ begin
     Ui.Control(
       Id := WinHint,
       Kind := Ui.Kind.Window,
-      Box := G.Rect(X := -20, Y := -40, Width := 420, Height := 168),
+      Box := G.Rect(X := -20, Y := -40, Width := 444, Height := 168),
       Horizontal := Ui.Align.Center,
       Vertical := Ui.Align.Center,
       Flow := Ui.Flow.Column,
@@ -415,7 +415,7 @@ begin
       Id := 'hint-body',
       Kind := Ui.Kind.Label,
       Parent := WinHint,
-      Box := G.Rect(X := 0, Y := 4, Width := 380, Height := 70),
+      Box := G.Rect(X := 0, Y := 4, Width := 404, Height := 70),
       Horizontal := Ui.Align.Center,
       Text := Pick(
         Lang,
@@ -426,9 +426,14 @@ begin
   ];
 end function;
 
-// Describe the complete start-screen or in-game UI page for Current and Local state.
-public function Build(Current: M.Model; Local: Ui.State; View: G.Viewport): Ui.Page;
-requires View.IsValid() and (View.Camera = G.Camera());
+// Build the page for Current and Local in the neutral View with the startup Style.
+public function Build(
+  Current: M.Model;
+  Local: Ui.State;
+  View: G.Viewport;
+  Style: Ui.Theme
+): Ui.Page;
+requires View.IsValid() and (View.Camera = G.Camera()) and Style.IsValid();
 ensures (Page: Ui.Page): Page.Theme.IsValid() and (Page.Controls.Length() >= 8);
 begin
   const Lang: M.Language := Current.Config.Lang;
@@ -457,7 +462,11 @@ begin
     Controls := Controls + Hud.PauseModal(Lang);
   end if;
 
-  return Ui.Page(Theme := Theme.Cozy(), Controls := Controls);
+  if Style.Typeface is None then
+    Bitmap.Translate(var Controls);
+  end if;
+
+  return Ui.Page(Theme := Style, Controls := Controls);
 end function;
 
 end unit;

@@ -122,6 +122,15 @@ Read `Nodes[Id].Box` for the whole rectangle and `Clip` for its visible part.
 
 ## Measure and draw text
 
+Use `Page.Theme` to set the colors, the optional nine-slice `Skin` and the optional proportional `Typeface`.
+Set `Transparent := true` on a panel to group controls without a background.
+Set `RowHeight` to at least one line of the selected font and at most 16384. The default is 16.
+Set `WheelStep` from 1 through 16384. The default is 16.
+
+### Use the bitmap
+
+Leave `Theme.Typeface` at `None`. Choose an integer `Scale` from 1 through 8. The default is 1.
+The minimum row height is `8 * Scale`. A title bar adds 8 pixels to this height.
 `Bitmap.Measure(Text, Scale)` returns the maximum line width in `X` and the full height in `Y`.
 An empty string measures (0, 0). Each character occupies a 6 × 8 cell times the integer scale.
 A space advances one cell. A line feed (`#10`) starts another line. A final line feed adds an empty line.
@@ -130,12 +139,35 @@ Long lines stop at the clip. Insert line feeds to control line breaks.
 `Bitmap.Glyph(Letter)` returns a 5 × 7 source rectangle.
 The atlas contains printable ASCII characters from 32 through 126 and one fallback image for each other Unicode scalar.
 `Bitmap.Atlas()` returns a 96 × 48 RGBA image with white ink, transparent gaps and one solid white pixel.
-The pixel supplies all control backgrounds and borders.
+The pixel supplies solid fills, borders and the shade behind a dialog. The bitmap asset uses nearest sampling.
 
-Set `Page.Theme` to change the ink, muted text, surface, face, edge, hover color (`Hot`), accent and dialog shade.
-Use valid [graphics colors](../graphics.md). The default `Scale` is 1, `RowHeight` is 16 and `WheelStep` is 16.
-Choose a scale from 1 through 8. Set the row height from `8 * Scale` through 16384 and the wheel step from 1 through 16384.
-Optionally attach a `Skin` (nine-slice atlas) and a proportional `Typeface` (glyph table) to `Page.Theme`, and set `Transparent := true` on a `Panel` to group controls without drawing a background.
+### Use a TrueType atlas
+
+1. Select a face and [bake a glyph page](../graphics/truetype.md#bake-a-glyph-page) during setup.
+   Include spaces, punctuation and the characters in titles, tips and list rows.
+2. Call `Ui.FromAtlas(Page, 'letters')`. On success, the returned `Ui.FontAsset` pairs the image with its metrics.
+   Its [scene asset](scene2d.md#name-images-once) selects linear sampling for coverage and [distance fields](../graphics/truetype.md#scale-text-with-a-distance-field).
+   The typeface uses the image's shader for glyphs. Fills, skins and bitmap text keep the sprite shader.
+   Use a unique nonempty name for each texture. Reserve `Std.Game.Ui` for the bitmap.
+3. Add `Font.Asset` to the [desktop assets](desktop.md#connect-game-controls) once.
+   Set `Theme.Typeface := Some(Font.Typeface)`. Keep the same choice across frames.
+   If setup fails, omit the font asset and use the bitmap.
+4. Choose `RowHeight` at least as large as `Font.Typeface.LineHeight`.
+   A title bar uses `LineHeight + 12`. The bitmap scale has no effect on proportional text.
+
+`Typeface.Measure(Text)` and `Draw` use the same positions. Labels, buttons, title bars, tips and rows follow these rules.
+
+- `GlyphId(Letter)` uses `Scalars` to find an entry in `Glyphs`. A missing scalar uses glyph zero.
+  If glyph zero has no ink, a visible question mark takes its place when available.
+- `AdvanceOf(Letter)` gives the advance before kerning. Add the adjustment in `Pairs` for the previous and current glyph IDs before placing each glyph.
+  Use `Ui.GlyphPair` for the key. Keep fractional advances and round only the final positions and measured width.
+- The baseline is the line top plus `Ascent`. Add `OffsetX` to the pen and `OffsetY` to the baseline. Positive Y points down.
+  `Source` selects atlas texels. `Width` and `Height` describe the destination in logical pixels.
+  For a distance field, the destination includes the spread. The advance and line height stay the same.
+  Clipping uses the displaced destination, so ink can extend to the left of the pen.
+- Spaces and empty glyphs advance without a sprite. A visible glyph can have zero advance.
+  A line feed resets both the pen and the previous glyph. The width is the widest line advance.
+  The height includes a final empty line after a line feed. Empty text measures (0, 0).
 
 ## Prepare a frame
 
@@ -143,6 +175,7 @@ Optionally attach a `Skin` (nine-slice atlas) and a proportional `Typeface` (gly
    The returned scene includes the UI sprites after the existing HUD. World zoom and parallax leave these sprites in screen coordinates.
 2. With a custom renderer, upload `Bitmap.Atlas()` once under its asset name `Std.Game.Ui`.
    Reserve that name for the UI. The desktop loop adds the asset when you supply `Controls`.
+   Use [`UploadWithFilter`](../graphics.md#supply-pixels) with each asset's image and filter.
 3. Pass the scene through [scene preparation](scene2d.md). Count the world, HUD and visible UI sprites in `Graphics.MaxCommands`.
 4. Commit both the scene and the layout only after successful presentation. Keep the previous pair for a deferred frame.
 
@@ -151,7 +184,8 @@ Optionally attach a `Skin` (nine-slice atlas) and a proportional `Typeface` (gly
 | `UiError` | Check |
 | --- | --- |
 | `InvalidView` | Use a valid neutral viewport. Apply the world camera to the scene. |
-| `InvalidTheme` | Check colors, scale, row height and wheel step. |
+| `InvalidTheme` | Check colors, scale, row height, wheel step and the skin and typeface names and metrics. |
+| `InvalidTypeface` | Check the asset name, RGBA image, glyph references, pairs, metrics and source rectangles passed to `FromAtlas`. Each source must fit the image. |
 | `InvalidId(Id)` | Supply a unique name for every control. |
 | `InvalidParent(Id)` | Declare a container before the child. |
 | `InvalidControl(Id)` | Check the box, spacing, rows and selection. |
@@ -169,5 +203,7 @@ Dragging a `Window` title bar or a `Draggable` `Dialog` updates `Local.Positions
 
 [Public API](../../../../src/fpas/std/game/ui.fpas) · [Controls and themes](../../../../src/fpas/std/game/ui/model.fpas) ·
 [Bounds](../../../../src/fpas/std/game/ui/bounds.fpas) · [Geometry](../../../../src/fpas/std/game/ui/geometry.fpas) · [Layout](../../../../src/fpas/std/game/ui/arrangement.fpas) ·
-[Font](../../../../src/fpas/std/game/ui/font.fpas) · [Sprite generation](../../../../src/fpas/std/game/ui/ink.fpas) ·
-[Painting](../../../../src/fpas/std/game/ui/paint.fpas) · [Tests](testing.md#check-game-controls)
+[Bitmap](../../../../src/fpas/std/game/ui/font.fpas) · [Skin](../../../../src/fpas/std/game/ui/skin.fpas) ·
+[Atlas conversion](../../../../src/fpas/std/game/ui/atlas.fpas) · [Proportional text](../../../../src/fpas/std/game/ui/typography.fpas) ·
+[Sprite generation](../../../../src/fpas/std/game/ui/ink.fpas) · [Painting](../../../../src/fpas/std/game/ui/paint.fpas) ·
+[Skin tests](../../../../tests/fpas/std/game/ui/skin.fpas) · [Text tests](../../../../tests/fpas/std/game/ui/typography.fpas) · [Checks](testing.md#check-game-controls)

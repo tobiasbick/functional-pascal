@@ -1,0 +1,82 @@
+// [Documentation](../../../../../docs/pascal/std/graphics/truetype.md)
+
+unit Tests.Fpas.Std.Graphics.TrueType.Families;
+
+uses Tests.Fpas.Std.Graphics.TrueType.Files as F;
+uses Tests.Fpas.Std.Graphics.TrueType.Shapes as S;
+
+// Assemble Windows Unicode name records from the supplied language, name ID and UTF-16 words.
+type Label = record
+  Language: int64 := $409;
+  Id: int64;
+  Codes: array of int64;
+end record;
+
+function Names(Items: array of Label): array of uint8;
+begin
+  var Records: array of uint8 := F.Words([0, Items.Length(), 6 + Items.Length() * 12]);
+  var Storage: array of uint8 := [];
+  for Item: Label in Items do
+    const Bytes: array of uint8 := F.Words(Item.Codes);
+    Records := Records + F.Words([3, 1, Item.Language, Item.Id, Bytes.Length(), Storage.Length()]);
+    Storage := Storage + Bytes;
+  end for;
+
+  return Records + Storage;
+end function;
+
+// Return a named face with Width units of advance, Weight, and optionally invalid Unicode or tables.
+public function Named(
+  Width: int64;
+  Weight: int64;
+  BrokenText: boolean;
+  BrokenTable: boolean
+): array of uint8;
+requires (Width > 0) and (Width < 65536) and (Weight > 0) and (Weight <= 1000);
+ensures (Data: array of uint8): Data.Length() > 0;
+begin
+  var Items: F.Tables := F.Parts(S.Box(0, 0, 500, 700), [], true);
+  const Accent: int64 := if BrokenText then
+    $D800
+  else
+    233
+  end if;
+  const Regular: array of int64 := [82, 101, 103, 117, 108, 97, 114];
+  Items['name'] := Names(
+    [
+      Label(Id := 1, Codes := [79, 108, 100]),
+      Label(Id := 2, Codes := Regular),
+      Label(Id := 16, Codes := [67, 97, 102, Accent]),
+      Label(Id := 17, Codes := Regular),
+      Label(Language := $407, Id := 1, Codes := [66, 97, 117, 109, $D83D, $DE00]),
+      Label(Language := $407, Id := 2, Codes := [66, 117, 99, 104])
+    ]
+  );
+  Items['OS/2'] := F.Words([4, 0, Weight, 5]) + F.Zeros(54) + F.Word(64) + F.Zeros(32);
+  Items['hmtx'] := if BrokenTable then
+    F.Zeros(1)
+  else
+    F.Words([500, 0, Width, -20, 35, 0])
+  end if;
+  return F.Pack(Items);
+end function;
+
+// Return a face with only legacy name records, without OS/2 style data.
+public function Legacy(Regular: boolean): array of uint8;
+ensures (Data: array of uint8): Data.Length() > 0;
+begin
+  var Items: F.Tables := F.Parts([], [], false);
+  const Style: array of int64 := if Regular then
+    [78, 111, 114, 109, 97, 108]
+  else
+    [66, 111, 108, 100]
+  end if;
+  Items['name'] := Names(
+    [Label(Id := 1, Codes := [84, 114, 101, 101]), Label(Id := 2, Codes := Style)]
+  );
+  Items['OS/2'] := [];
+  return F.Pack(Items);
+end function;
+
+end unit;
+

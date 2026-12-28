@@ -31,6 +31,8 @@ public type Asset = record
   public Name: string;
   // Decoded pixels to upload once per renderer.
   public Image: G.Image;
+  // Sampling for every sprite and triangle that uses this asset.
+  public Filter: G.Filter := G.Filter.Nearest;
 end record;
 
 // The image names and live uploads of one renderer.
@@ -301,6 +303,7 @@ begin
       const Item: Sprite := Prepared.Items[I];
       return G.Quad(
         Texture := Live[Item.Asset],
+        Shader := Item.Shader,
         Source := Item.Source,
         Destination := Item.Destination,
         Pivot := Item.Pivot,

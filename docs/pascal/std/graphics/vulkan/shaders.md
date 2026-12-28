@@ -1,17 +1,18 @@
 # Fixed shaders for textured quads
 
-The [2D renderer](../../graphics.md) builds two fixed [SPIR-V](https://registry.khronos.org/SPIR-V/specs/unified1/SPIRV.html) 1.0 modules in FPAS.
-Each instruction starts with a word count and an [opcode](https://github.com/KhronosGroup/SPIRV-Headers/blob/main/include/spirv/unified1/spirv.h).
+The [2D renderer](../../graphics.md) builds a vertex module and three fragment modules in [SPIR-V](https://registry.khronos.org/SPIR-V/specs/unified1/SPIRV.html) 1.0 with FPAS.
+Each instruction starts with a word count and an [opcode](https://github.com/KhronosGroup/SPIRV-Headers/blob/main/include/spirv/unified1/spirv.hpp).
 The remaining words contain IDs or literal operands. Both stages use the entry point `main`.
 
 ## Check the modules
 
 Check the header, word counts, instruction shapes, result IDs, ID bounds and entry point.
 Check the input and output variables, binding, storage classes and push constant offsets.
-The checks apply to these two fixed modules. They cannot validate arbitrary SPIR-V.
+Check the types, operands and order of the distance calculation, including the derivative and clamp.
+The checks apply to these fixed modules. They cannot validate arbitrary SPIR-V.
 Copy the words into aligned `uint32` storage. Pass the byte count to
 [`vkCreateShaderModule`](https://docs.vulkan.org/refpages/latest/refpages/source/VkShaderModuleCreateInfo.html).
-Release both modules after pipeline creation. Release a partial pair on failure.
+Release each pair after pipeline creation. Release a partial pair on failure.
 
 ## Draw a sprite
 
@@ -20,18 +21,21 @@ Multiply each corner coordinate (0 or 1) by the corresponding span and add the o
 Write `Position` with depth 0 and homogeneous coordinate 1.
 The vertex outputs and fragment inputs use matching [locations](https://docs.vulkan.org/spec/latest/chapters/interfaces.html)
 and the `Flat` decoration. They carry the destination data, signed source data and tint at locations 0, 1 and 2.
+Both fractional fragment shaders also read wind displacement at location 3.
 No interpolation changes the values across the two triangles.
 
 The fragment shader reads `FragCoord` with an upper-left origin.
 It samples one combined image and sampler at set 0, binding 0. It writes color at location 0.
 The [pipeline layout](textures.md) reserves 24 bytes of fragment push constants.
-Each member is a pair of signed 32-bit integers.
+The integer shader uses pairs of signed 32-bit integers. The fractional shaders use `float32` for the origin and step.
 
 | Byte offset | X and Y values |
 | --- | --- |
 | 0 | Drawable origin of grid pixel (0, 0) |
 | 8 | Drawable pixels per world pixel, equal to scale times zoom |
 | 16 | Full texture size in texels |
+
+### Nearest sampling in Fit
 
 Truncate the positive fragment center to a drawable pixel. Subtract the grid origin.
 Divide by the world pixel step and add the translation. This gives a local world pixel for each axis.
@@ -51,12 +55,44 @@ The resulting texel stays within the selected atlas rectangle.
 Normalize its center by the texture size and use [nearest filtering](https://docs.vulkan.org/spec/latest/chapters/samplers.html)
 at mip level zero with clamp-to-edge addressing.
 
+### Linear sampling in Fit and both filters in Cover
+
+Keep the fractional part of the drawable pixel center. For a sprite without wind displacement, compute each axis as follows.
+
+```text
+local = (fragmentCenter - origin) / step + translation
+texel = sourceOrigin + (local / destinationSize) * sourceSize
+uv    = texel / textureSize
+```
+
+On a flipped axis, start at the far edge of the source rectangle and negate the source size.
+For wind displacement, subtract the horizontal offset at the current height from the local X coordinate before sampling.
+The [bound sampler](textures.md#choose-a-sampler) selects a single texel or interpolates four neighbors at mip level zero.
+At 1:1, an aligned fragment center maps to a texel center with either filter.
+
+## Reconstruct distance coverage
+
+For `Shader.Sdf`, use the fractional coordinates in both `Fit` and `Cover`.
+Sample the [distance image](../truetype.md#scale-text-with-a-distance-field) with linear filtering.
+Subtract the midpoint from alpha. Use `OpFwidth` to estimate the distance change across a screen pixel.
+Use ordered comparisons and `OpSelect` for the minimum width and the two coverage limits.
+
+```text
+distance = sample.a - 0.5
+width = max(fwidth(distance), 0.0001)
+coverage = clamp(distance / width + 0.5, 0, 1)
+source = (tint.rgb, tint.a * coverage)
+```
+
+The shader ignores sampled RGB. Its output uses the same straight-alpha blend factors as a color sprite.
+Select the blend mode independently. Use source-over for text.
+
 ## Blend in linear light
 
-Accept straight alpha in input textures and in the linear clear color.
+Accept straight alpha in color textures and in the linear clear color.
 Multiply the clear RGB values by the clear alpha before the render pass.
 Decode sRGB texture samples to linear RGB. Keep alpha linear.
-Multiply all four sample channels by their tint components.
+For `Shader.Sprite`, multiply all four sample channels by their tint components.
 Use the resulting straight RGB and alpha in the following source-over equations.
 
 ```text

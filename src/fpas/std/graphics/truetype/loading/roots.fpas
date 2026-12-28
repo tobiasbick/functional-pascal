@@ -1,0 +1,125 @@
+// [Documentation](../../../../../../docs/pascal/std/graphics/truetype.md)
+
+unit Std.Graphics.TrueType.Loading.Roots;
+
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.Path as Path;
+uses Std.Process as Process;
+uses Std.Text.Strings as Strings;
+uses Std.Text.Unicode as Unicode;
+
+function Variable(Name: string; var Incomplete: boolean): string;
+begin
+  case Process.Environment(Name) of
+    when Ok(const Value: string):
+      return Value;
+    when Error(Fs.IoError.NotFound):
+      return '';
+    when Error(_):
+      Incomplete := true;
+      return '';
+  end case;
+end function;
+
+procedure Add(var Items: dict of string to string; Base: string; Tail: string; Rules: Path.Style);
+begin
+  if not Path.IsAbsolute(Base, Rules) then
+    return;
+  end if;
+
+  // Keep discovery on drive paths. Do not follow a share or device prefix from the environment.
+  if (Rules = Path.Style.Windows) and (Strings.StartsWith(
+    Base,
+    '/'
+  ) or Strings.StartsWith(Base, #92))
+  then
+    return;
+  end if;
+
+  const Folder: string := Path.Join(Base, Tail, Rules);
+  const Key: string := if Rules = Path.Style.Windows then
+    Unicode.CaseFold(Folder)
+  else
+    Folder
+  end if;
+  if not (Key in Items) then
+    Items[Key] := Folder;
+  end if;
+end procedure;
+
+// Return unique absolute local font directories in platform order, marking environment failures in Incomplete.
+public function Folders(var Incomplete: boolean): array of string;
+begin
+  const Rules: Path.Style := Path.NativeStyle();
+  var Items: dict of string to string := [:];
+  if Rules = Path.Style.Windows then
+    Add(var Items, Variable('LOCALAPPDATA', var Incomplete), 'Microsoft/Windows/Fonts', Rules);
+    Add(var Items, Variable('WINDIR', var Incomplete), 'Fonts', Rules);
+  else
+    const Home: string := Variable('HOME', var Incomplete);
+    const User: string := Variable('XDG_DATA_HOME', var Incomplete);
+    if User = '' then
+      Add(var Items, Home, '.local/share/fonts', Rules);
+    else
+      Add(var Items, User, 'fonts', Rules);
+    end if;
+
+    Add(var Items, Home, '.fonts', Rules);
+    const Dirs: string := Variable('XDG_DATA_DIRS', var Incomplete);
+    const Bases: string := if Dirs = '' then
+      '/usr/local/share:/usr/share'
+    else
+      Dirs
+    end if;
+    for Base: string in Strings.Split(Bases, ':') do
+      Add(var Items, Base, 'fonts', Rules);
+    end for;
+  end if;
+
+  var Result: array of string := [];
+  for Key: string in Items do
+    Result := Result + [Items[Key]];
+  end for;
+
+  return Result;
+end function;
+
+// Check each component of an absolute Root. Ignore absent directories and never follow a link.
+public function Present(Root: string): result of (boolean, Fs.IoError);
+requires Root <> '';
+begin
+  const Rules: Path.Style := Path.NativeStyle();
+  var At: string := Root;
+  var Parts: array of string := [];
+  while true do
+    const Parent: string := Path.Parent(At, Rules);
+    if Parent = At then
+      break;
+    end if;
+
+    if Parts.Length() >= 256 then
+      return Error(Fs.IoError.Limit);
+    end if;
+
+    Parts := Parts + [At];
+    At := Parent;
+  end while;
+
+  for I: int64 := 0 to Parts.Length() - 1 do
+    case Fs.Stat(Parts[Parts.Length() - 1 - I]) of
+      when Error(Fs.IoError.NotFound):
+        return Ok(false);
+      when Error(const Cause: Fs.IoError):
+        return Error(Cause);
+      when Ok(const Info: Fs.EntryInfo):
+        if Info.Kind <> Fs.EntryKind.Directory then
+          return Ok(false);
+        end if;
+    end case;
+  end for;
+
+  return Ok(true);
+end function;
+
+end unit;
+

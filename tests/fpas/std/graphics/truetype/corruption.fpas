@@ -1,0 +1,80 @@
+// [Documentation](../../../../../docs/pascal/std/graphics/truetype.md)
+
+unit Tests.Fpas.Std.Graphics.TrueType.Corruption;
+
+uses Std.Graphics.TrueType as T;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+uses Tests.Fpas.Std.Graphics.TrueType.Files as F;
+uses Tests.Fpas.Std.Graphics.TrueType.Shapes as S;
+
+procedure Inspect(Data: array of uint8);
+begin
+  const Bounds: T.Limits := T.Limits(
+    MaxPoints := 256,
+    MaxContours := 64,
+    MaxComponents := 32,
+    MaxGlyphs := 64
+  );
+  case T.LoadBytes(Data, Bounds) of
+    when Error(_):
+      null;
+    when Ok(const Face: T.Font):
+      const Count: int64 := Face.GetMetrics().GlyphCount;
+      const Codes: array of int64 := [0, 32, 65, 66, 67, 196, 65535, 65536, $1F600, $10FFFF];
+      for Code: int64 in Codes do
+        Assert.InRange(Face.GlyphId(Code), 0, Count - 1);
+      end for;
+
+      for Id: int64 := 0 to Count - 1 do
+        case Face.ReadGlyph(Id) of
+          when Error(_):
+            null;
+          when Ok(const Shape: T.Outline):
+            Assert.InRange(Shape.Segments.Length(), 0, Bounds.MaxPoints);
+        end case;
+      end for;
+  end case;
+end procedure;
+
+@Test.Fact
+procedure PerturbsEachByteOfBothMapAndLocationFormats();
+begin
+  const Shape: array of uint8 := S.Simple([3], [0, 0, 1, 1], [0, 12, 129, 160], [1, 4, 50, 5]);
+  const Composite: array of uint8 := S.Composite([$2B, 1, 2, -1, 8192, $103, 1, -1, 2, 2, 0]);
+  for Short: boolean in [true, false] do
+    var Items: F.Tables := F.Parts(Shape, Composite, Short);
+    if Short then
+      Items['cmap'] := F.Words([0, 1, 3, 1]) + F.Long(12) + F.Narrow();
+    end if;
+    var Data: array of uint8 := F.Pack(Items);
+    for I: int64 := 0 to Data.Length() - 1 do
+      const Saved: uint8 := Data[I];
+      Data[I] := not Saved;
+      Inspect(Data);
+      Data[I] := Saved;
+    end for;
+  end for;
+end procedure;
+
+@Test.Fact
+procedure BoundsEveryCompositeRecordAndItsInstructions();
+begin
+  const Box: array of uint8 := S.Box(0, 0, 5, 8);
+  const Composite: array of uint8 := S.Composite(
+    [$A3, 1, -1, 3, 16384, -30, 10, 8192, $103, 1, 0, 0, 2, 0]
+  );
+  const Limits: T.Limits := T.Limits();
+  for I: int64 := 0 to Composite.Length() - 2 do
+    const Data: array of uint8 := F.Pack(F.Parts(Box, Composite[0..I], false));
+    const Font: T.Font := T.LoadBytes(Data, Limits).Unwrap();
+    Assert.IsTrue(Font.ReadGlyph(2) is Error(T.FontError.InvalidGlyph));
+    Assert.IsTrue(T.Bake(Font, [66], 16.0, Limits) is Error(T.FontError.InvalidGlyph));
+  end for;
+  const Full: T.Font := T.LoadBytes(F.Pack(F.Parts(Box, Composite, false)), Limits).Unwrap();
+  Assert.IsTrue(Full.ReadGlyph(2).IsOk());
+end procedure;
+
+end unit;
+

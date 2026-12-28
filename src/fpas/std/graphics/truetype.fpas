@@ -1,0 +1,158 @@
+// [Documentation](../../../../docs/pascal/std/graphics/truetype.md)
+
+unit Std.Graphics.TrueType;
+
+uses Std.Graphics.TrueType.Limits as Budget;
+uses Std.Graphics.TrueType.Loading.Search as Search;
+uses Std.Graphics.TrueType.Model as Model;
+uses Std.Graphics.TrueType.Outline.Decode as Decode;
+uses Std.Graphics.TrueType.Outline.Raw as Raw;
+uses Std.Graphics.TrueType.Raster.Bake as Raster;
+uses Std.Graphics.TrueType.Raster.Model as Packed;
+uses Std.Graphics.TrueType.Sfnt.Cmap as Cmap;
+uses Std.Graphics.TrueType.Sfnt.Face as Parser;
+
+// Input, geometry, discovery and raster budgets.
+public type Limits = Budget.Limits;
+
+// Recoverable load, outline and bake failures.
+public type FontError = Budget.FontError;
+
+// Horizontal line metrics and glyph count.
+public type Metrics = Model.Metrics;
+
+// A position with fractional design units.
+public type Point = Model.Point;
+
+// One line or quadratic curve.
+public type Segment = Model.Segment;
+
+// A decoded glyph with its advance and left bearing.
+public type Outline = Model.Outline;
+
+// Two glyph IDs for a horizontal pair adjustment.
+public type Pair = Packed.Pair;
+
+// Texture resolution and spread of an optional signed distance field.
+public type SdfOptions = Packed.SdfOptions;
+
+// Logical measurements and the image rectangle of a glyph without filtering gutters.
+public type Glyph = Packed.Glyph;
+
+// Packed image with scalar mappings, glyphs, horizontal pair adjustments and line metrics.
+public type Atlas = Packed.Atlas;
+
+// Immutable face loaded from a single static TrueType file.
+public type Font = record
+  Source: Model.Face;
+
+  // Return the line metrics and number of glyphs in Self.
+  public function GetMetrics(Self: Font): Metrics;
+  ensures (Info: Metrics): Info.GlyphCount > 0;
+  begin
+    return Self.Source.Info;
+  end function;
+
+  // Return the glyph ID of Scalar in Self, or zero when it has no mapping.
+  public function GlyphId(Self: Font; Scalar: int64): int64;
+  ensures (Id: int64): (Id >= 0) and (Id < Self.Source.Info.GlyphCount);
+  begin
+    return Cmap.Lookup(Self.Source, Scalar);
+  end function;
+
+  // Decode glyph Id from Self. Return an error for an invalid ID or a malformed outline.
+  public function ReadGlyph(Self: Font; Id: int64): result of (Outline, FontError);
+  ensures (Result: result of (Outline, FontError)): not Result.IsOk() or (Result.Unwrap().Advance >=
+    0);
+  begin
+    var Used: Raw.Usage := Raw.Usage();
+    return Decode.Glyph(Self.Source, Id, Self.Source.Bounds, var Used);
+  end function;
+
+  // Return the signed horizontal adjustment for glyphs Left and Right in Self, or zero.
+  public function Kerning(Self: Font; Left: int64; Right: int64): int64;
+  begin
+    if (Left < 0) or (Left >= Self.Source.Info.GlyphCount)
+      or (Right < 0) or (Right >= Self.Source.Info.GlyphCount)
+    then
+      return 0;
+    end if;
+    const Key: int64 := Left * 65536 + Right;
+    return if Key in Self.Source.Pairs then
+      Self.Source.Pairs[Key]
+    else
+      0
+    end if;
+  end function;
+end record;
+
+// Load one immutable face from Data under Bounds without file access.
+public function LoadBytes(Data: array of uint8; Bounds: Limits): result of (Font, FontError);
+ensures (Result: result of (Font, FontError)): not Result.IsOk() or (Data.Length() <=
+  Bounds.MaxInputBytes);
+begin
+  const Face: Model.Face := try Parser.Parse(Data, Bounds);
+  return Ok(Font(Source := Face));
+end function;
+
+// Load the regular file at Path, checking Bounds before and during the read.
+public function LoadFile(Path: string; Bounds: Limits): result of (Font, FontError);
+ensures (Result: result of (Font, FontError)): not Result.IsOk()
+  or (Result.Unwrap().Source.Data.Length() <= Bounds.MaxInputBytes);
+begin
+  if not Bounds.IsValid() then
+    return Error(FontError.InvalidLimits);
+  end if;
+  const Face: Model.Face := try Search.Open(Path, '', Bounds);
+  return Ok(Font(Source := Face));
+end function;
+
+// Find an upright regular face of Family in local font directories, respecting Bounds.
+public function LoadSystem(Family: string; Bounds: Limits): result of (Font, FontError);
+ensures (Result: result of (Font, FontError)): not Result.IsOk()
+  or (Result.Unwrap().Source.Data.Length() <= Bounds.MaxInputBytes);
+begin
+  if not Bounds.IsValid() then
+    return Error(FontError.InvalidLimits);
+  end if;
+  const Face: Model.Face := try Search.Find(Family, Bounds);
+  return Ok(Font(Source := Face));
+end function;
+
+// Rasterize Scalars of Face at PixelsPerEm within Bounds, including the missing glyph.
+// Return a device-independent white RGBA image with straight coverage alpha and its metrics.
+public function Bake(
+  Face: Font;
+  Scalars: array of int64;
+  PixelsPerEm: float64;
+  Bounds: Limits
+): result of (Atlas, FontError);
+ensures (Result: result of (Atlas, FontError)): not Result.IsOk()
+  or (Result.Unwrap().Image.IsValid() and (Result.Unwrap().Sdf is None)
+  and (Result.Unwrap().PixelsPerEm = PixelsPerEm)
+  and (Result.Unwrap().Image.Pixels.Length() <= Bounds.MaxBytes) and (Result.Unwrap().LineHeight >
+  0));
+begin
+  return Raster.Make(Face.Source, Scalars, PixelsPerEm, None, Bounds);
+end function;
+
+// Bake Scalars and glyph zero from Face into a linear signed distance field within Bounds.
+// PixelsPerEm sets the logical text size. Use Settings for the texture resolution and distance range.
+// Return the atlas with scaled destinations and independent filtering gutters, or a font error.
+public function BakeSdf(
+  Face: Font;
+  Scalars: array of int64;
+  PixelsPerEm: float64;
+  Settings: SdfOptions;
+  Bounds: Limits
+): result of (Atlas, FontError);
+ensures (Page: result of (Atlas, FontError)): not Page.IsOk()
+  or (Page.Unwrap().Image.IsValid() and (Page.Unwrap().Sdf = Some(Settings))
+  and (Page.Unwrap().PixelsPerEm = PixelsPerEm)
+  and (Page.Unwrap().Image.Pixels.Length() <= Bounds.MaxBytes) and (Page.Unwrap().LineHeight > 0));
+begin
+  return Raster.Make(Face.Source, Scalars, PixelsPerEm, Some(Settings), Bounds);
+end function;
+
+end unit;
+

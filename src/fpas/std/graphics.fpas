@@ -26,6 +26,12 @@ public type Image = Model.Image;
 // Either sRGB or linear RGB.
 public type Encoding = Model.Encoding;
 
+// Sampling choice for the lifetime of an uploaded texture.
+public type Filter = Model.Filter;
+
+// Fragment shader for a texture and its sprites.
+public type Shader = Model.Shader;
+
 // Opaque texture ID valid until release or renderer shutdown.
 public type Texture = Model.Texture;
 
@@ -183,12 +189,27 @@ begin
   end case;
 end function;
 
-// Copy Source to the device of View. Return a texture ID for this renderer only.
-public function Upload(View: Renderer; Source: Image): result of (Texture, GraphicsError);
-ensures (Value: result of (Texture, GraphicsError)): not Value.IsOk() or Source.IsValid();
+// Upload Source to View with Sampling for both magnification and minification.
+// Distance fields require linear encoding and linear filtering.
+// Return the texture ID for this renderer or an error before publishing the ID.
+public function UploadWithFilter(
+  View: Renderer;
+  Source: Image;
+  Sampling: Filter
+): result of (Texture, GraphicsError);
+ensures (Value: result of (Texture, GraphicsError)): not Value.IsOk() or Source.Supports(Sampling);
 begin
   discard try Check(View);
-  return Textures.Upload(View.Context, Source);
+  return Textures.Upload(View.Context, Source, Sampling);
+end function;
+
+// Upload a color image Source to View with nearest sampling. Return its texture ID or an error.
+public function Upload(View: Renderer; Source: Image): result of (Texture, GraphicsError);
+ensures (Value: result of (Texture, GraphicsError)): not Value.IsOk() or Source.Supports(
+  Filter.Nearest
+);
+begin
+  return UploadWithFilter(View, Source, Filter.Nearest);
 end function;
 
 // Invalidate Key in View. Return true on success and retire memory after the last submission.

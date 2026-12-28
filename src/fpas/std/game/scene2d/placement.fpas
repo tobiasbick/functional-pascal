@@ -40,6 +40,8 @@ public type Sprite = record
   public Id: int64;
   // Stable name of the image or atlas.
   public Asset: string;
+  // Fragment shader required by this sprite's texture.
+  public Shader: G.Shader := G.Shader.Sprite;
   // Texel rectangle inside the asset.
   public Source: G.Rect;
   // World position of the ground contact and size in world pixels.

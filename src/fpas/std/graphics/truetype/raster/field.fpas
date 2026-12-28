@@ -1,0 +1,172 @@
+// [Documentation](../../../../../../docs/pascal/std/graphics/truetype.md)
+
+unit Std.Graphics.TrueType.Raster.Field;
+
+uses Std.Graphics.TrueType.Raster.Model as R;
+uses Std.Graphics.TrueType.Raster.Sweep as Sweep;
+uses Std.Math as Math;
+
+// The texel grid of one glyph relative to its expanded upper left corner.
+public type Grid = record
+  // Width of the source in texels.
+  public Width: int64;
+  // Height of the source in texels.
+  public Height: int64;
+  // Origin relative to the pen, in distance units.
+  public Left: float64;
+  // Origin relative to the baseline, in distance units.
+  public Top: float64;
+  // Horizontal distance between sample centers.
+  public Dx: float64;
+  // Vertical distance between sample centers.
+  public Dy: float64;
+  // Saturation distance on each side of the contour.
+  public Spread: float64;
+  // Pixel index of the first packed texel.
+  public First: int64;
+  // Atlas row stride in pixels.
+  public Side: int64;
+end record;
+
+// Select the first center on or past Value, clipped to the half-open grid range.
+function Center(Value: float64; Step: float64; Count: int64): int64;
+begin
+  const Index: int64 := cast Math.Ceiling(Value / Step - 0.5) as int64;
+  if Index < 0 then
+    return 0;
+  elsif Index > Count then
+    return Count;
+  end if;
+
+  return Index;
+end function;
+
+// Initialize the alpha channel in Pixels from the nonzero winding of Edges at each sample in Area.
+// Return false before the scan if the edge and pixel visits exceed Remaining.
+public function Sign(
+  Area: Grid;
+  Edges: array of R.Edge;
+  var Pixels: array of uint8;
+  var Remaining: int64
+): boolean;
+requires (Area.Width > 0) and (Area.Height > 0) and (Remaining >= 0);
+ensures Remaining >= 0;
+begin
+  const Work: int64 := Area.Height * (Edges.Length() + Area.Width);
+  if Work > Remaining then
+    return false;
+  end if;
+
+  Remaining := Remaining - Work;
+
+  var Row: array of int64 := array.CreateFilled(Area.Width, cast 0 as int64);
+  for Y: int64 := 0 to Area.Height - 1 do
+    const Height: float64 := Area.Top + ((cast Y as float64) + 0.5) * Area.Dy;
+    for Edge: R.Edge in Edges do
+      if (Height >= Edge.Top) and (Height < Edge.Bottom) then
+        const Column: int64 := Center(Sweep.XAt(Edge, Height) - Area.Left, Area.Dx, Area.Width);
+        if Column < Area.Width then
+          Row[Column] := Row[Column] + Edge.Direction;
+        end if;
+      end if;
+    end for;
+
+    var Winding: int64 := 0;
+    const Start: int64 := Area.First + Y * Area.Side;
+    for X: int64 := 0 to Area.Width - 1 do
+      Winding := Winding + Row[X];
+      if Winding <> 0 then
+        Pixels[4 * (Start + X) + 3] := 255;
+      end if;
+
+      Row[X] := 0;
+    end for;
+  end for;
+
+  return true;
+end function;
+
+// Reduce the absolute distance in Pixels for the visible segment (X0, Y0) to (X1, Y1).
+// Area supplies the sample grid and spread. Return false if the visits exceed Remaining.
+public function Trace(
+  Area: Grid;
+  X0: float64;
+  Y0: float64;
+  X1: float64;
+  Y1: float64;
+  var Pixels: array of uint8;
+  var Remaining: int64
+): boolean;
+requires (Y0 <= Y1) and (Area.Spread > 0.0) and (Remaining >= 0);
+ensures Remaining >= 0;
+begin
+  const Vx: float64 := X1 - X0;
+  const Vy: float64 := Y1 - Y0;
+  const Length2: float64 := Vx * Vx + Vy * Vy;
+  if Length2 = 0.0 then
+    return true;
+  end if;
+
+  const Xmin: float64 := if X0 < X1 then
+    X0
+  else
+    X1
+  end if;
+  const Xmax: float64 := if X0 < X1 then
+    X1
+  else
+    X0
+  end if;
+  const First: int64 := Center(Xmin - Area.Spread, Area.Dx, Area.Width);
+  const Past: int64 := Center(Xmax + Area.Spread, Area.Dx, Area.Width);
+  const Top: int64 := Center(Y0 - Area.Spread, Area.Dy, Area.Height);
+  const Bottom: int64 := Center(Y1 + Area.Spread, Area.Dy, Area.Height);
+  const Work: int64 := (Past - First) * (Bottom - Top);
+  if Work > Remaining then
+    return false;
+  end if;
+
+  Remaining := Remaining - Work;
+
+  // Minimize in the quantized channel. No second atlas-sized floating-point buffer is needed.
+  const Radius2: float64 := Area.Spread * Area.Spread;
+  const Factor: float64 := 127.5 / Area.Spread;
+  for Y: int64 := Top to Bottom - 1 do
+    const Py: float64 := ((cast Y as float64) + 0.5) * Area.Dy - Y0;
+    const Start: int64 := Area.First + Y * Area.Side;
+    for X: int64 := First to Past - 1 do
+      const Px: float64 := ((cast X as float64) + 0.5) * Area.Dx - X0;
+      const Dot: float64 := Px * Vx + Py * Vy;
+      const T: float64 := if Dot <= 0.0 then
+        0.0
+      elsif Dot >= Length2 then
+        1.0
+      else
+        Dot / Length2
+      end if;
+      const Dx: float64 := Px - Vx * T;
+      const Dy: float64 := Py - Vy * T;
+      const Squared: float64 := Dx * Dx + Dy * Dy;
+      if Squared < Radius2 then
+        const Index: int64 := 4 * (Start + X) + 3;
+        const Old: uint8 := Pixels[Index];
+        const Magnitude: float64 := Math.Sqrt(Squared) * Factor;
+        const Level: uint8 := cast Math.Floor(
+          if Old >= 128 then
+            128.0 + Magnitude
+          else
+            128.0 - Magnitude
+          end if
+        ) as uint8;
+        if ((Old >= 128) and (Level < Old)) or ((Old < 128) and (Level > Old)) then
+          Pixels[Index] := Level;
+        end if;
+      end if;
+    end for;
+  end for;
+
+  return true;
+end function;
+
+end unit;
+

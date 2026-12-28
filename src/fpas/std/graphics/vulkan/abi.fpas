@@ -4,6 +4,24 @@ unit Std.Graphics.Vulkan.Abi;
 
 uses Std.Interop.C as C;
 
+// VkFormatProperties for one device and format.
+@C.Layout
+public type FormatProperties = record
+  // Features for linearly tiled images.
+  public Linear: uint32;
+  // Features for optimally tiled images, including uploaded textures.
+  public Optimal: uint32;
+  // Features for buffers, including vertex attributes.
+  public Buffer: uint32;
+end record;
+
+// Read the available Features of Format on the Physical device.
+public type QueryFormat = cpointer of procedure(
+  Physical: uint64;
+  Format: uint32;
+  var Features: FormatProperties
+);
+
 // VkShaderModuleCreateInfo.
 @C.Layout
 public type ModuleInfo = record

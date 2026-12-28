@@ -1,6 +1,6 @@
 # Architecture
 
-`fpas-endless-game` uses `Std.Game.Desktop`, `Std.Game.Scene2D`, `Std.Game.Tilemap`, `Std.Game.Ui`, and `Std.Graphics.Png`.
+`fpas-endless-game` uses `Std.Game.Desktop`, `Std.Game.Scene2D`, `Std.Game.Tilemap`, `Std.Game.Ui`, `Std.Graphics.Png` and `Std.Graphics.TrueType`.
 The game simulation runs at a fixed 20 Hz tick rate to drive title-screen animations and GPU wind sway on grass hex tiles.
 No autonomous agent loop is active yet.
 
@@ -9,17 +9,33 @@ No autonomous agent loop is active yet.
 | File | Responsibility |
 | --- | --- |
 | [main.fpas](../src/main.fpas) | Parse CLI flags, load assets, route mouse hex picks and WASD/arrow panning, and launch the window. |
-| [assets.fpas](../src/endless/assets.fpas) | Decode painted PNG assets (`title-backdrop`, `logo-banner`, `ui-skin`, `ui-font`, `hex-grass`, `hex-fog`, `hex-select`, `grass-tuft`) and build procedural sky/pond sprites. |
-| [font.fpas](../src/endless/font.fpas) | Define the rounded proportional `Std.Game.Ui.Typeface` (with German umlauts) and 9-slice parchment `Std.Game.Ui.Skin`. |
+| [assets.fpas](../src/endless/assets.fpas) | Decode painted PNGs, build procedural sprites and include the selected font image. |
+| [font.fpas](../src/endless/font.fpas) | Select a local regular face, bake the menu characters and check their coverage. |
 | [model.fpas](../src/endless/model.fpas) | Define `ScreenMode`, `Model`, `Settings`, `Action`, save-slot metadata, and deterministic tick updates. |
 | [world.fpas](../src/endless/world.fpas) | Define the radius-5 `Shape.Flat` grass hex island (91 tiles), three-state fog of war, `RevealAround`, and camera clamping. |
-| [theme.fpas](../src/endless/theme.fpas) | Provide the storybook parchment-and-terracotta `Std.Game.Ui.Theme` and sky clear color. |
+| [theme.fpas](../src/endless/theme.fpas) | Combine the nine-slice parchment skin, colors and selected typeface in `Std.Game.Ui.Theme`. |
 | [scene.fpas](../src/endless/scene.fpas) | Build the title scene or the playing hex-island scene with fog of war and wind-swaying grass tufts. |
 | [hud.fpas](../src/endless/hud.fpas) | Build the floating in-game `Lager`, `Bauen`, and `Inspektor` windows, top-right speed bar, and modal pause dialog. |
-| [menu/state.fpas](../src/endless/menu/state.fpas) | Handle start-screen, HUD, pause dialog, and floating window signals. |
+| [menu/state.fpas](../src/endless/menu/state.fpas) | Keep the startup theme in the view callback and handle menu, HUD and dialog signals. |
 | [menu/view.fpas](../src/endless/menu/view.fpas) | Switch between the start screen and in-game HUD pages and attach shared modal dialogs. |
+| [menu/bitmap.fpas](../src/endless/menu/bitmap.fpas) | Convert labels, tips and list rows to printable ASCII for bitmap display. |
 | [tests/menu.fpas](../tests/menu.fpas) | Verify simulation ticks, settings limits, title dialogs, asset loading, and title animations headlessly. |
+| [tests/typography.fpas](../tests/typography.fpas) | Check coverage, text bounds, centered buttons, tips, title bars, list rows and sprite counts in both languages and sizes. |
 | [tests/world.fpas](../tests/world.fpas) | Verify the 91-hex island, fog-of-war transitions, camera clamping, wind sway, map picking, and HUD layout. |
+
+## Font selection
+
+`Font.Load` tries the [local families](../README.md#menu-text) in order.
+For each available face it requests printable ASCII, U+00A0 through U+00FF and U+2013.
+It uses the largest whole size from 16 through 18 pixels per em that keeps each line at most 23 pixels high.
+Two lines then fit the 46-pixel construction hint. The font must have space advance and visible menu characters.
+
+`Ui.FromAtlas` returns the `ui-font` asset and matching metrics.
+Only `ui-font` uses linear sampling. The skin, world sprites and built-in bitmap keep nearest sampling.
+`Assets.LoadAll` and `Theme.Cozy` use the same selection. The simulation owns no font data.
+If loading fails, the game omits the texture and uses a bitmap scale of two. Display substitutions leave saved names unchanged.
+The desktop uploads its bitmap for text and solid fills in either case.
+With `--once`, expect 19 uploads with a local font or 18 with the bitmap alone.
 
 ## Assets
 

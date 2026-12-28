@@ -8,6 +8,7 @@ uses Std.Graphics.Model as Model;
 uses Std.Graphics.Vulkan.Canvas as Canvas;
 uses Std.Graphics.Vulkan.Driver as Driver;
 uses Std.Graphics.Vulkan.Memory as Memory;
+uses Std.Graphics.Vulkan.Mesh as Mesh;
 uses Std.Graphics.Vulkan.Quads as Quads;
 uses Std.Graphics.Vulkan.Textures as Textures;
 uses Std.Interop.C as C;
@@ -58,7 +59,7 @@ end procedure;
 procedure Commands(Context: Canvas.Context; Item: G.Quad);
 begin
   const Good: G.Frame := G.Frame(Revision := 1, Quads := [Item]);
-  Require(Quads.Validate(Context, Good).IsOk(), 'Valid quad rejected');
+  Require(Quads.Validate(Context, Good) is Ok(false), 'Sprite needs distance pipelines');
   var Broken: G.Frame := Good;
   Broken.Clear.Alpha := 1.01;
   Require(
@@ -72,7 +73,7 @@ begin
     'Invalid zoom accepted'
   );
   Broken := Good;
-  Broken.Quads := [Item, Item];
+  Broken.Quads := [Item, Item, Item];
   Require(
     Quads.Validate(Context, Broken) is Error(G.GraphicsError.BudgetExceeded('frame commands')),
     'Ignored command limit'
@@ -123,6 +124,40 @@ begin
   );
 end procedure;
 
+procedure Shaders(Context: Canvas.Context; Slot: Canvas.Slot; Item: G.Quad);
+begin
+  const Distance: G.Quad := Item with
+    Shader := G.Shader.Sdf;
+  end with;
+  const Sprite: G.Frame := G.Frame(Revision := 1, Quads := [Item]);
+  const Mixed: G.Frame := G.Frame(Revision := 1, Quads := [Item, Distance]);
+  Require(
+    Quads.Validate(Context, Mixed) is Error(G.GraphicsError.InvalidFrame),
+    'Cached sprite texture accepted a distance shader'
+  );
+  C.Store(Slot.Sdf, true);
+  C.Store(Slot.Linear, true);
+  Require(
+    Quads.Validate(Context, Sprite) is Error(G.GraphicsError.InvalidFrame),
+    'Offscreen distance texture accepted a sprite shader'
+  );
+  Require(
+    Quads.Validate(Context, G.Frame(Revision := 1, Quads := [Distance])) is Ok(true),
+    'Missing distance pipeline request'
+  );
+  const Corner: G.Vertex := G.Vertex(X := 0.0, Y := 0.0, U := 0.0, V := 0.0);
+  const Tri: G.Triangle := G.Triangle(
+    Texture := Item.Texture,
+    A := Corner,
+    B := Corner,
+    C := Corner
+  );
+  Require(
+    Mesh.Validate(Context, [Tri]) is Error(G.GraphicsError.InvalidFrame),
+    'Mesh accepted a distance texture'
+  );
+end procedure;
+
 procedure Lifetime(Context: Canvas.Context);
 begin
   const Slot: Canvas.Slot := C.Element(Context.Data.Textures, 0);
@@ -141,6 +176,7 @@ begin
     Destination := G.Rect(X := -2147483648, Width := 4, Height := 4)
   );
   Commands(Context, Item);
+  Shaders(Context, Slot, Item);
 
   C.Store(Context.Session.Data.InFlight, true);
   Require(Textures.Release(Context, Key).IsOk(), 'Release failed');
@@ -164,6 +200,7 @@ begin
   Textures.Collect(Context, false);
   Textures.Collect(Context, true);
   Require(Released = [cast 11 as uint64, 12, 13], 'Wrong order or duplicate destruction');
+  Require(not C.Load(Slot.Sdf) and not C.Load(Slot.Linear), 'Slot retained distance state');
   Require(
     (C.Load(Slot.Descriptor) = 14) and (C.Load(Context.Data.Bytes) = 0),
     'Slot reuse lost a descriptor or budget'
@@ -182,7 +219,7 @@ begin
     Window := Owner.Address()
   );
   C.Store(Session.Data.Resolve, Some(Lookup));
-  const Settings: G.Options := G.Options(MaxTextures := 1, MaxBytes := 64, MaxCommands := 1);
+  const Settings: G.Options := G.Options(MaxTextures := 1, MaxBytes := 64, MaxCommands := 2);
   Lifetime(
     Canvas.Context(
       Session := Session,

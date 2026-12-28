@@ -1,0 +1,122 @@
+// [Documentation](../../../../../../docs/pascal/std/graphics/truetype.md)
+
+unit Std.Graphics.TrueType.Raster.Sweep;
+
+uses Std.Graphics.TrueType.Raster.Model as R;
+
+// Horizontal positions at the top and bottom of one band with stable edge order.
+public type Boundary = record
+  // Horizontal position at the start of the band.
+  public First: float64 := 0.0;
+  // Horizontal position at the end of the band.
+  public Last: float64 := 0.0;
+  // Signed change in winding across the edge.
+  public Direction: int64 := 0;
+  // Index of the edge in the unsorted input to Ordered.
+  public Index: int64 := 0;
+end record;
+
+// Interpolate the horizontal position of Edge at Y, clamped to its endpoints.
+public function XAt(Edge: R.Edge; Y: float64): float64;
+requires Edge.Top < Edge.Bottom;
+begin
+  if Y <= Edge.Top then
+    return Edge.X0;
+  end if;
+
+  if Y >= Edge.Bottom then
+    return Edge.X1;
+  end if;
+
+  return Edge.X0 + (Edge.X1 - Edge.X0) * ((Y - Edge.Top) / (Edge.Bottom - Edge.Top));
+end function;
+
+// Find the next endpoint or crossing after Start among the first Count Edges, up to Stop.
+// Use the same overlap endpoints on every visit to a pair. This avoids moving a cut by one ulp.
+public function NextCut(
+  Edges: array of R.Edge;
+  Count: int64;
+  Start: float64;
+  Stop: float64
+): float64;
+requires (Count >= 0) and (Count <= Edges.Length()) and (Stop > Start);
+ensures (Cut: float64): (Cut > Start) and (Cut <= Stop);
+begin
+  var Cut: float64 := Stop;
+  for I: int64 := 0 to Count - 1 do
+    const A: R.Edge := Edges[I];
+    if (A.Top > Start) and (A.Top < Cut) then
+      Cut := A.Top;
+    end if;
+
+    if (A.Bottom > Start) and (A.Bottom < Cut) then
+      Cut := A.Bottom;
+    end if;
+
+    for J: int64 := 0 to I - 1 do
+      const B: R.Edge := Edges[J];
+      const Lo: float64 := if A.Top > B.Top then
+        A.Top
+      else
+        B.Top
+      end if;
+      const Hi: float64 := if A.Bottom < B.Bottom then
+        A.Bottom
+      else
+        B.Bottom
+      end if;
+      if (Lo < Hi) and (Lo < Cut) and (Hi > Start) then
+        const D0: float64 := XAt(A, Lo) - XAt(B, Lo);
+        const D1: float64 := XAt(A, Hi) - XAt(B, Hi);
+        if ((D0 < 0.0) and (D1 > 0.0)) or ((D0 > 0.0) and (D1 < 0.0)) then
+          const Y: float64 := Lo + (Hi - Lo) * (D0 / (D0 - D1));
+          if (Y > Start) and (Y < Cut) then
+            Cut := Y;
+          end if;
+        end if;
+      end if;
+    end for;
+  end for;
+
+  return Cut;
+end function;
+
+// Sort the first Count Edges across the band from Start to Stop relative to Origin.
+// Write active boundaries into Lines and return the number written.
+public function Ordered(
+  Edges: array of R.Edge;
+  Count: int64;
+  Start: float64;
+  Stop: float64;
+  Origin: float64;
+  var Lines: array of Boundary
+): int64;
+requires (Count >= 0) and (Count <= Edges.Length()) and (Count <= Lines.Length()) and (Start <
+  Stop);
+ensures (Used: int64): (Used >= 0) and (Used <= Count);
+begin
+  var Used: int64 := 0;
+  for I: int64 := 0 to Count - 1 do
+    const E: R.Edge := Edges[I];
+    if (E.Top <= Start) and (E.Bottom >= Stop) then
+      const Item: Boundary := Boundary(
+        First := XAt(E, Start) - Origin,
+        Last := XAt(E, Stop) - Origin,
+        Direction := E.Direction, Index := I
+      );
+      var At: int64 := Used;
+      while (At > 0) and (Lines[At - 1].First + Lines[At - 1].Last > Item.First + Item.Last) do
+        Lines[At] := Lines[At - 1];
+        At := At - 1;
+      end while;
+
+      Lines[At] := Item;
+      Used := Used + 1;
+    end if;
+  end for;
+
+  return Used;
+end function;
+
+end unit;
+

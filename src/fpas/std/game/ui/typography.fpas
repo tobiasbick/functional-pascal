@@ -1,0 +1,214 @@
+// [Documentation](../../../../../docs/pascal/std/game/ui.md)
+
+unit Std.Game.Ui.Typography;
+
+uses Std.Game.Ui.Font as Font;
+uses Std.Graphics as G;
+uses Std.Graphics.TrueType as T;
+uses Std.Math as Math;
+
+// A proportional glyph. An empty source has no visible ink.
+public type Glyph = record
+  // Source in atlas texels including any distance spread, without the filtering gutters.
+  public Source: G.Rect;
+  // Logical destination width in grid pixels.
+  public Width: int32;
+  // Logical destination height in grid pixels.
+  public Height: int32;
+  // Horizontal displacement from the pen to the destination.
+  public OffsetX: float64 := 0.0;
+  // Vertical displacement from the baseline to the destination, positive downward.
+  public OffsetY: float64 := 0.0;
+  // Fractional horizontal pen movement, independent of the ink.
+  public Advance: float64;
+
+  // Return whether Self has consistent source and destination sizes and bounded metrics.
+  public function IsValid(Self: Glyph): boolean;
+  begin
+    const S: G.Rect := Self.Source;
+    if not ((Self.Advance >= 0.0) and (Self.Advance <= 16384.0)
+      and (Self.OffsetX >= -16384.0) and (Self.OffsetX <= 16384.0)
+      and (Self.OffsetY >= -16384.0) and (Self.OffsetY <= 16384.0))
+    then
+      return false;
+    end if;
+
+    if (S.Width = 0) and (S.Height = 0) then
+      return (S.X = 0) and (S.Y = 0) and (Self.Width = 0) and (Self.Height = 0);
+    end if;
+
+    return (S.X >= 0) and (S.Y >= 0) and (S.Width > 0) and (S.Height > 0)
+      and (S.X <= 16384 - S.Width) and (S.Y <= 16384 - S.Height)
+      and (Self.Width > 0) and (Self.Width <= 16384)
+      and (Self.Height > 0) and (Self.Height <= 16384);
+  end function;
+end record;
+
+// Accumulate fractional positions for one label without retaining a list of glyphs.
+public type Cursor = record
+  // Pen position after the last glyph on the current line.
+  public Pen: float64 := 0.0;
+  // Widest completed line in logical pixels.
+  public Widest: float64 := 0.0;
+  // Current line top relative to the label.
+  public Top: int64 := 0;
+  // Horizontal position of the latest visible ink relative to the label.
+  public X: int64 := 0;
+  // Vertical position of the latest visible ink relative to the label.
+  public Y: int64 := 0;
+  // Last resolved glyph ID, or -1 at the beginning of a line.
+  public Previous: int64 := -1;
+end record;
+
+// One proportional text layout in logical grid pixels.
+public type Typeface = record
+  // Unique application texture name.
+  public Asset: string;
+  // Shader for the proportional glyphs only. Bitmap fills and skin pieces keep their own shader.
+  public Shader: G.Shader := G.Shader.Sprite;
+  // Positive distance between consecutive line tops.
+  public LineHeight: int32;
+  // Distance down from the line top to the first baseline.
+  public Ascent: float64;
+  // Unicode scalars mapped to glyph IDs. Zero denotes the missing glyph.
+  public Scalars: dict of int64 to int64;
+  // Metrics by glyph ID, including zero and any empty glyphs.
+  public Glyphs: dict of int64 to Glyph;
+  // Signed fractional adjustments between consecutive glyph IDs.
+  public Pairs: dict of T.Pair to float64 := [:];
+
+  // Return whether Self has bounded metrics and all references resolve.
+  public function IsValid(Self: Typeface): boolean;
+  begin
+    if (Self.Asset = '') or (Self.Asset = Font.Name) or (Self.LineHeight < 1)
+      or (Self.LineHeight > 16384) or not ((Self.Ascent >= -16384.0) and (Self.Ascent <= 16384.0))
+      or not (0 in Self.Glyphs)
+    then
+      return false;
+    end if;
+
+    for Id: int64 in Self.Glyphs do
+      if (Id < 0) or not Self.Glyphs[Id].IsValid() then
+        return false;
+      end if;
+    end for;
+
+    for Code: int64 in Self.Scalars do
+      if (Code < 0) or (Code > $10FFFF) or ((Code >= $D800) and (Code <= $DFFF))
+        or not (Self.Scalars[Code] in Self.Glyphs)
+      then
+        return false;
+      end if;
+    end for;
+
+    for Key: T.Pair in Self.Pairs do
+      const Delta: float64 := Self.Pairs[Key];
+      if not ((Key.Left in Self.Glyphs) and (Key.Right in Self.Glyphs)
+        and (Delta >= -16384.0) and (Delta <= 16384.0))
+      then
+        return false;
+      end if;
+    end for;
+
+    return true;
+  end function;
+
+  // Resolve Letter in Self. Substitute a visible question mark only if glyph zero has no ink.
+  public function GlyphId(Self: Typeface; Letter: char): int64;
+  requires 0 in Self.Glyphs;
+  ensures (Id: int64): Id in Self.Glyphs;
+  begin
+    const Code: int64 := cast Letter as int64;
+    const Id: int64 := if Code in Self.Scalars then
+      Self.Scalars[Code]
+    else
+      0
+    end if;
+    if (Id = 0) and (Self.Glyphs[0].Width = 0) and (63 in Self.Scalars) then
+      const Replacement: int64 := Self.Scalars[63];
+      if Self.Glyphs[Replacement].Width > 0 then
+        return Replacement;
+      end if;
+    end if;
+
+    return Id;
+  end function;
+
+  // Return the unkerned advance of Letter under Self. A line break has no width.
+  public function AdvanceOf(Self: Typeface; Letter: char): float64;
+  requires 0 in Self.Glyphs;
+  ensures (Width: float64): Width >= 0.0;
+  begin
+    return if Letter = #10 then
+      0.0
+    else
+      Self.Glyphs[Self.GlyphId(Letter)].Advance
+    end if;
+  end function;
+
+  // Measure Text under Self by its widest advance and total line height.
+  public function Measure(Self: Typeface; Text: string): G.Point;
+  requires (Self.LineHeight > 0) and (0 in Self.Glyphs);
+  ensures (Size: G.Point): (Size.X >= 0) and (Size.Y >= 0);
+  begin
+    if Text = '' then
+      return G.Point(X := 0, Y := 0);
+    end if;
+
+    var At: Cursor := Cursor();
+    for Letter: char in Text do
+      discard Step(var At, Self, Letter);
+    end for;
+
+    const Width: float64 := if At.Pen > At.Widest then
+      At.Pen
+    else
+      At.Widest
+    end if;
+    return G.Point(
+      X := cast Math.RoundAwayFromZero(Width) as int64,
+      Y := At.Top + (cast Self.LineHeight as int64)
+    );
+  end function;
+end record;
+
+// Advance At for Letter in Face. Return the glyph only when it needs a sprite at At.X and At.Y.
+public function Step(var At: Cursor; Face: Typeface; Letter: char): option of Glyph;
+requires (Face.LineHeight > 0) and (0 in Face.Glyphs);
+ensures (Item: option of Glyph): (Item is None) or (Item.Unwrap().Width > 0);
+begin
+  if Letter = #10 then
+    if At.Pen > At.Widest then
+      At.Widest := At.Pen;
+    end if;
+
+    At.Top := At.Top + (cast Face.LineHeight as int64);
+    At.Pen := 0.0;
+    At.Previous := -1;
+    return None;
+  end if;
+
+  const Id: int64 := Face.GlyphId(Letter);
+  const Item: Glyph := Face.Glyphs[Id];
+  if (At.Previous >= 0) and (Face.Pairs.Length() > 0) then
+    const Key: T.Pair := T.Pair(Left := At.Previous, Right := Id);
+    if Key in Face.Pairs then
+      At.Pen := At.Pen + Face.Pairs[Key];
+    end if;
+  end if;
+
+  At.Previous := Id;
+  const Origin: float64 := At.Pen;
+  At.Pen := At.Pen + Item.Advance;
+  // Keep the advance even if a space resolves to a visible replacement.
+  if (Item.Width = 0) or (Letter = ' ') or (Letter = #160) then
+    return None;
+  end if;
+
+  At.X := cast Math.RoundAwayFromZero(Origin + Item.OffsetX) as int64;
+  At.Y := At.Top + (cast Math.RoundAwayFromZero(Face.Ascent + Item.OffsetY) as int64);
+  return Some(Item);
+end function;
+
+end unit;
+

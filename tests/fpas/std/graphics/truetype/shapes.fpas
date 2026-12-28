@@ -1,0 +1,50 @@
+// [Documentation](../../../../../docs/pascal/std/graphics/truetype.md)
+
+unit Tests.Fpas.Std.Graphics.TrueType.Shapes;
+
+uses Tests.Fpas.Std.Graphics.TrueType.Files as F;
+
+// Build a simple glyph from contour Ends, on-curve Flags and absolute X and Y coordinates.
+public function Simple(
+  Ends: array of int64;
+  Flags: array of uint8;
+  X: array of int64;
+  Y: array of int64
+): array of uint8;
+requires (X.Length() = Flags.Length()) and (Y.Length() = Flags.Length());
+ensures (Data: array of uint8): Data.Length() >= 12;
+begin
+  var Data: array of uint8 := F.Word(
+    Ends.Length()
+  ) + F.Zeros(8) + F.Words(Ends) + F.Word(0) + Flags;
+  var Last: int64 := 0;
+  for Value: int64 in X do
+    Data := Data + F.Word(Value - Last);
+    Last := Value;
+  end for;
+
+  Last := 0;
+  for Value: int64 in Y do
+    Data := Data + F.Word(Value - Last);
+    Last := Value;
+  end for;
+
+  return Data;
+end function;
+
+// Build a rectangle between Left, Bottom, Right and Top in design units.
+public function Box(Left: int64; Bottom: int64; Right: int64; Top: int64): array of uint8;
+ensures (Data: array of uint8): Data.Length() = 34;
+begin
+  return Simple([3], [1, 1, 1, 1], [Left, Right, Right, Left], [Bottom, Bottom, Top, Top]);
+end function;
+
+// Build a composite header followed by Fields in their encoded order.
+public function Composite(Fields: array of int64): array of uint8;
+ensures (Data: array of uint8): Data.Length() >= 10;
+begin
+  return F.Word(-1) + F.Zeros(8) + F.Words(Fields);
+end function;
+
+end unit;
+

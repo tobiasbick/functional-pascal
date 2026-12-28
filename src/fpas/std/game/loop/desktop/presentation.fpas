@@ -29,7 +29,7 @@ begin
   return Ok(true);
 end function;
 
-// Upload Assets once to Renderer. Return the name table for this renderer scope.
+// Upload Assets once to Renderer with their filters. Return the name table for this renderer scope.
 public function Upload(
   Renderer: G.Renderer;
   Assets: array of S.Asset
@@ -37,7 +37,7 @@ public function Upload(
 begin
   var Live: S.Textures := [:];
   for Item: S.Asset in Assets do
-    Live[Item.Name] := try G.Upload(Renderer, Item.Image);
+    Live[Item.Name] := try G.UploadWithFilter(Renderer, Item.Image, Item.Filter);
   end for;
 
   return Ok(Live);

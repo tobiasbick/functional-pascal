@@ -7,15 +7,18 @@ uses Std.Game as Game;
 uses Std.Game.Desktop as D;
 uses Std.Game.Host as Host;
 uses Std.Game.Tilemap as Tm;
+uses Std.Game.Ui as Ui;
 uses Std.Graphics as G;
 uses Std.Process as Process;
 uses Std.Time as Time;
 uses Std.Ui.Window as W;
 
 uses Endless.Assets as Assets;
+uses Endless.Font as Font;
 uses Endless.Menu.State as MenuState;
 uses Endless.Model as M;
 uses Endless.Scene as Scene;
+uses Endless.Theme as Theme;
 uses Endless.World as World;
 
 type Application = D.Application of (M.Model, M.Action, int64, M.Model);
@@ -148,10 +151,11 @@ begin
     InitialModel.Mode := M.ScreenMode.Playing;
   end if;
 
+  const Choice: option of Ui.FontAsset := Font.Load(Font.Families());
   const App: Application := D.Application(
     Initial := M.StartSession(InitialModel),
-    Assets := Assets.LoadAll(),
-    Controls := Some(MenuState.Binding()),
+    Assets := Assets.LoadAll(Choice),
+    Controls := Some(MenuState.Binding(Theme.Cozy(Choice))),
     Route := Route,
     Draw := Scene.Draw,
     Effect := Silent,

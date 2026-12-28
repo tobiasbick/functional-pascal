@@ -1,0 +1,70 @@
+// [Documentation](../../../../../docs/pascal/std/game/ui.md)
+
+unit Std.Game.Ui.Atlas;
+
+uses Std.Game.Scene2D as S;
+uses Std.Game.Ui.Font as Bitmap;
+uses Std.Game.Ui.Model as M;
+uses Std.Game.Ui.Typography as Text;
+uses Std.Graphics as G;
+uses Std.Graphics.TrueType as T;
+
+// Paired texture data and metrics for one application asset.
+public type FontAsset = record
+  // Upload this image with linear sampling alongside the other scene assets.
+  public Asset: S.Asset;
+  // Use these metrics with the matching asset name on every frame.
+  public Typeface: Text.Typeface;
+end record;
+
+// Bind Page to Name and return the linearly filtered atlas with matching shader and metrics.
+public function Convert(Page: T.Atlas; Name: string): result of (FontAsset, M.UiError);
+ensures (Value: result of (FontAsset, M.UiError)): not Value.IsOk()
+  or ((Value.Unwrap().Asset.Name = Name) and (Value.Unwrap().Typeface.Asset = Name)
+  and (Value.Unwrap().Asset.Filter = G.Filter.Linear)
+  and (Value.Unwrap().Typeface.Shader = Page.Image.Shader));
+begin
+  if (Name = '') or (Name = Bitmap.Name) or not Page.Image.Supports(G.Filter.Linear)
+    or ((Page.Sdf is Some(_)) <> (Page.Image.Shader = G.Shader.Sdf))
+    or ((Page.Sdf is Some(_)) and not Page.Sdf.Unwrap().IsValid())
+    or not ((Page.PixelsPerEm >= 1.0) and (Page.PixelsPerEm <= 16384.0))
+    or (Page.LineHeight < 1) or (Page.LineHeight > 16384)
+  then
+    return Error(M.UiError.InvalidTypeface);
+  end if;
+
+  var Glyphs: dict of int64 to Text.Glyph := [:];
+  for Id: int64 in Page.Glyphs do
+    const Item: T.Glyph := Page.Glyphs[Id];
+    const Source: G.Rect := Item.Source;
+    if (Id <> Item.Id) or (Source.Width < 0) or (Source.Height < 0)
+      or (Source.X < 0) or (Source.Y < 0)
+      or (Source.X > Page.Image.Width - Source.Width)
+      or (Source.Y > Page.Image.Height - Source.Height)
+      or ((Page.Sdf is None) and ((Item.Width <> Source.Width) or (Item.Height <> Source.Height)))
+    then
+      return Error(M.UiError.InvalidTypeface);
+    end if;
+
+    Glyphs[Id] := Text.Glyph(
+      Source := Source, Width := Item.Width, Height := Item.Height,
+      OffsetX := cast Item.OffsetX as float64, OffsetY := cast Item.OffsetY as float64,
+      Advance := Item.Advance
+    );
+  end for;
+
+  const Face: Text.Typeface := Text.Typeface(
+    Asset := Name, Shader := Page.Image.Shader,
+    LineHeight := cast Page.LineHeight as int32, Ascent := Page.Baseline,
+    Scalars := Page.Scalars, Glyphs := Glyphs, Pairs := Page.Pairs
+  );
+  if not Face.IsValid() then
+    return Error(M.UiError.InvalidTypeface);
+  end if;
+
+  const Asset: S.Asset := S.Asset(Name := Name, Image := Page.Image, Filter := G.Filter.Linear);
+  return Ok(FontAsset(Asset := Asset, Typeface := Face));
+end function;
+
+end unit;
+

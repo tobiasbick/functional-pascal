@@ -1,0 +1,62 @@
+// [Documentation](../../../../../docs/pascal/std/graphics/truetype.md)
+
+unit Tests.Fpas.Std.Graphics.TrueType.Reference;
+
+uses Std.Graphics.TrueType as T;
+
+// Return a vertex in pixel coordinates relative to the baseline.
+public function P(X: float64; Y: float64): T.Point;
+begin
+  return T.Point(X := X, Y := Y);
+end function;
+
+// A horizontal ray against a closed polygon, independent of production scan conversion.
+function Winding(Vertices: array of T.Point; X: float64; Y: float64): int64;
+begin
+  var Count: int64 := 0;
+  var A: T.Point := Vertices[Vertices.Length() - 1];
+  for B: T.Point in Vertices do
+    if (A.Y > Y) <> (B.Y > Y) then
+      const Hit: float64 := A.X + (Y - A.Y) * (B.X - A.X) / (B.Y - A.Y);
+      if Hit > X then
+        Count := Count + (if A.Y < B.Y then
+          1
+        else
+          -1
+        end if);
+      end if;
+    end if;
+
+    A := B;
+  end for;
+
+  return Count;
+end function;
+
+// Return the 8-bit non-zero winding coverage of Contours at pixel X, Y on a 64 by 64 grid.
+public function Alpha(Contours: array of array of T.Point; X: int64; Y: int64): int64;
+ensures (Value: int64): (Value >= 0) and (Value <= 255);
+begin
+  var Hits: int64 := 0;
+  for Row: int64 := 0 to 63 do
+    const V: float64 := (cast Y as float64) + ((cast Row as float64) + 0.5) / 64.0;
+    for Column: int64 := 0 to 63 do
+      const U: float64 := (cast X as float64) + ((cast Column as float64) + 0.5) / 64.0;
+      var Sum: int64 := 0;
+      for Vertices: array of T.Point in Contours do
+        if Vertices.Length() > 0 then
+          Sum := Sum + Winding(Vertices, U, V);
+        end if;
+      end for;
+
+      if Sum <> 0 then
+        Hits := Hits + 1;
+      end if;
+    end for;
+  end for;
+
+  return (Hits * 255 + 2048) div 4096;
+end function;
+
+end unit;
+

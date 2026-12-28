@@ -1,0 +1,176 @@
+// [Documentation](../../../docs/pascal/std/graphics/testing.md)
+
+unit Tests.Native.Graphics.Filtering;
+
+uses Std.Graphics as G;
+uses Std.Graphics.TrueType as T;
+
+uses Tests.Native.Graphics.Reference as Reference;
+uses Tests.Native.Graphics.Scenes as Scenes;
+
+function Sprite(
+  Texture: G.Texture;
+  Space: G.Encoding;
+  Sampling: G.Filter;
+  Box: G.Rect
+): Reference.Layer;
+begin
+  return Reference.Layer(
+    Image := Scenes.Atlas(Space), Filter := Sampling,
+    Command := G.Quad(
+      Texture := Texture,
+      Source := G.Rect(Width := 5, Height := 3),
+      Destination := Box
+    )
+  );
+end function;
+
+// Enlarge Texture with Sampling across both image boundaries and the interior.
+public function Stamp(Texture: G.Texture; Sampling: G.Filter): Scenes.Scene;
+ensures (Value: Scenes.Scene): Value.Layers.Length() = 1;
+begin
+  const Layer: Reference.Layer := Sprite(
+    Texture, G.Encoding.Srgb, Sampling, G.Rect(X := 1, Y := 2, Width := 10, Height := 6)
+  );
+  return Scenes.Scene(
+    Width := 26,
+    Height := 22,
+    Eye := G.Camera(),
+    Clear := G.Color(Red := 0.3, Green := 0.4, Blue := 0.5),
+    Layers := [Layer],
+    Visible := 1,
+    Tiny := 1,
+    Batches := 1
+  );
+end function;
+
+// Alternate Nearest and Smooth sRGB uploads with one blend in Mode, then batch the linear RGB upload Other.
+public function Mixed(
+  Nearest: G.Texture;
+  Smooth: G.Texture;
+  Other: G.Texture;
+  Mode: G.ScaleMode
+): Scenes.Scene;
+ensures (Value: Scenes.Scene): Value.Layers.Length() = 7;
+begin
+  const A: Reference.Layer := Sprite(
+    Nearest, G.Encoding.Srgb, G.Filter.Nearest, G.Rect(Width := 4, Height := 4)
+  );
+  var B: Reference.Layer := Sprite(
+    Smooth, G.Encoding.Srgb, G.Filter.Linear, G.Rect(X := 5, Y := 3, Width := 8, Height := 5)
+  );
+  B.Command.FlipX := true;
+  B.Command.FlipY := true;
+  B.Command.Pivot := G.Point(X := 1, Y := 1);
+  B.Command.Tint.Alpha := 0.65;
+  var C: Reference.Layer := A;
+  C.Command.Destination.X := 8;
+  C.Command.Destination.Y := 4;
+  var D: Reference.Layer := Sprite(
+    Other, G.Encoding.Linear, G.Filter.Linear, G.Rect(X := 0, Y := 7, Width := 5, Height := 3)
+  );
+  D.Command.Tint.Alpha := 0.6;
+  var E: Reference.Layer := D;
+  E.Command.Destination.X := 4;
+  var F: Reference.Layer := D;
+  F.Command.Destination.X := 8;
+  var Added: Reference.Layer := F;
+  Added.Command.Blend := G.Blend.Additive;
+  Added.Command.Destination.Y := 8;
+  return Scenes.Scene(
+    Size := G.Grid(Width := 16, Height := 12), Mode := Mode,
+    Width := if Mode = G.ScaleMode.Fit then
+      34
+    else
+      24
+    end if,
+    Height := if Mode = G.ScaleMode.Fit then
+      26
+    else
+      18
+    end if,
+    Eye := G.Camera(), Clear := G.Color(Red := 0.5, Green := 0.4, Blue := 0.3),
+    Layers := [A, B, C, D, E, F, Added], Visible := 7, Tiny := 6, Batches := 5
+  );
+end function;
+
+// Clip Texture in grid coordinates while a zoomed camera magnifies a source subrectangle.
+public function Zoomed(Texture: G.Texture): Scenes.Scene;
+ensures (Value: Scenes.Scene): Value.Layers.Length() = 1;
+begin
+  var Layer: Reference.Layer := Sprite(
+    Texture, G.Encoding.Srgb, G.Filter.Linear, G.Rect(X := -3, Y := 4, Width := 5, Height := 4)
+  );
+  Layer.Command.Source := G.Rect(X := 1, Width := 3, Height := 3);
+  Layer.Command.Clip := Some(G.Rect(X := 3, Y := 2, Width := 7, Height := 5));
+  Layer.Command.FlipY := true;
+  Layer.Command.Tint.Alpha := 0.6;
+  return Scenes.Scene(
+    Width := 27, Height := 23, Eye := G.Camera(X := -4, Y := 3, Zoom := 2),
+    Clear := G.Color(Red := 0.4, Green := 0.5, Blue := 0.6),
+    Layers := [Layer], Visible := 1, Tiny := 1, Batches := 1
+  );
+end function;
+
+// Remove the neighboring glyph from the reference only. The GPU samples the original packed page.
+function Isolated(Page: T.Atlas; Other: G.Rect): G.Image;
+begin
+  var Image: G.Image := Page.Image;
+  for Y: int32 := Other.Y to Other.Y + Other.Height - 1 do
+    for X: int32 := Other.X to Other.X + Other.Width - 1 do
+      Image.Pixels[(cast Y as int64) * Image.RowBytes() + (cast X as int64) * 4 + 3] := 0;
+    end for;
+  end for;
+
+  return Image;
+end function;
+
+// Render adjacent glyphs from Page on Texture into a Width by Height drawable using Cover.
+public function Neighbors(
+  Texture: G.Texture;
+  Page: T.Atlas;
+  Width: int32;
+  Height: int32
+): Scenes.Scene;
+requires (Width > 0) and (Height > 0) and Page.Image.IsValid() and (1 in Page.Glyphs) and (2 in
+  Page.Glyphs);
+ensures (Value: Scenes.Scene): Value.Layers.Length() = 2;
+begin
+  const Left: G.Rect := Page.Glyphs[1].Source;
+  const Right: G.Rect := Page.Glyphs[2].Source;
+  if (Left.Y <> Right.Y) or (Left.X + Left.Width + 4 <> Right.X) then
+    panic('Expected adjacent tiles with two transparent texels on each side');
+  end if;
+
+  const A: Reference.Layer := Reference.Layer(
+    Image := Isolated(Page, Right), Filter := G.Filter.Linear,
+    Command := G.Quad(
+      Texture := Texture, Source := Left,
+      Destination := G.Rect(X := 1, Y := 2, Width := 7, Height := 7),
+      Tint := G.Color(Red := 0.25, Green := 0.8, Blue := 1.0)
+    )
+  );
+  const B: Reference.Layer := Reference.Layer(
+    Image := Isolated(Page, Left), Filter := G.Filter.Linear,
+    Command := G.Quad(
+      Texture := Texture, Source := Right,
+      Destination := G.Rect(X := 8, Y := 2, Width := 7, Height := 7),
+      Tint := G.Color(Red := 1.0, Green := 0.6, Blue := 0.2)
+    )
+  );
+  return Scenes.Scene(
+    Size := G.Grid(Width := 16, Height := 12),
+    Mode := G.ScaleMode.Cover,
+    Width := Width,
+    Height := Height,
+    Eye := G.Camera(),
+    Clear := G.Color(Red := 0.3, Green := 0.3, Blue := 0.3),
+    Layers := [A, B],
+    Visible := 2,
+    Tiny := 1,
+    Batches := 1
+  );
+end function;
+
+end unit;
+

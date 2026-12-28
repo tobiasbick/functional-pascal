@@ -3,6 +3,14 @@
   "name": "texture-pixels",
   "kind": "program",
   "root": "../../..",
-  "namespaces": ["Tests.Native.Graphics.Reference", "Tests.Native.Graphics.Scenes"],
+  "namespaces": [
+    "Tests.Native.Graphics.Distance",
+    "Tests.Native.Graphics.Quality",
+    "Tests.Native.Graphics.Filtering",
+    "Tests.Native.Graphics.Reference",
+    "Tests.Native.Graphics.Scenes",
+    "Tests.Fpas.Std.Graphics.TrueType.Files",
+    "Tests.Fpas.Std.Graphics.TrueType.Shapes"
+  ],
   "entry": "pixels.fpas"
 }

@@ -1,0 +1,177 @@
+// [Documentation](../../../../docs/pascal/std/graphics/truetype.md#measure-an-atlas)
+
+unit Benchmarks.Std.Graphics.TrueType.Frames;
+
+uses Std.Collections.Arrays as Arrays;
+uses Std.Console as Console;
+uses Std.Game.Scene2D as S;
+uses Std.Game.Ui as U;
+uses Std.Graphics as G;
+uses Std.Graphics.TrueType as T;
+uses Std.Time as Time;
+uses Std.Ui.Window as W;
+
+const Warmup: int64 := 8;
+const Samples: int64 := 61;
+const Text: string := 'Il1i ! lI tf' + #10 + 'AV WXYZ 8@' + #10 + 'ÄÉ î ñ ö ü Ç';
+
+function Ready(Owner: W.Handle): W.Snapshot;
+begin
+  const Deadline: uint64 := Time.MonotonicMilliseconds().Unwrap() + 10000;
+  while Time.MonotonicMilliseconds().Unwrap() < Deadline do
+    for I: int64 := 1 to 64 do
+      const Event: option of W.Event := W.Poll(Owner).Unwrap();
+      if Event is None then
+        break;
+      end if;
+
+      if Event.Unwrap().Kind = W.Kind.Close then
+        panic('Benchmark closed');
+      end if;
+    end for;
+    const State: W.Snapshot := W.Inspect(Owner).Unwrap();
+    if State.Visible and not State.Transitioning and (State.Width > 0) and (State.Height > 0) then
+      return State;
+    end if;
+
+    discard W.Wait(Owner, Some(Deadline)).Unwrap();
+  end while;
+
+  panic('No drawable for the text benchmark');
+end function;
+
+function Label(Pair: U.FontAsset; Key: G.Texture; Grid: G.Grid; State: W.Snapshot): G.Frame;
+begin
+  const Extent: G.Point := Pair.Typeface.Measure(Text);
+  const Width: int32 := cast Extent.X as int32;
+  const Height: int32 := cast Extent.Y as int32;
+  if (Width + 16 > Grid.Width) or (Height + 16 > Grid.Height) then
+    panic('Benchmark label does not fit');
+  end if;
+  const Box: G.Rect := G.Rect(
+    X := (Grid.Width - Width) div 2, Y := (Grid.Height - Height) div 2 - 8,
+    Width := Width + 8, Height := Height + 16
+  );
+  const View: G.Viewport := G.Resolve(
+    G.ScaleMode.Cover,
+    Grid,
+    State.Width,
+    State.Height,
+    G.Camera()
+  ).Unwrap();
+  const Page: U.Page := U.Page(
+    Theme := U.Theme(Typeface := Some(Pair.Typeface), RowHeight := Pair.Typeface.LineHeight),
+    Controls := [U.Control(Id := 'sample', Kind := U.Kind.Label, Box := Box, Text := Text)]
+  );
+  const Layout: U.Layout := U.Arrange(Page, View, U.State()).Unwrap();
+  const Scene: S.Scene := U.Draw(S.Scene(), Layout, U.State()).Unwrap();
+  const Batch: S.Batch := S.Prepare(Scene, View, 128).Unwrap();
+  const Live: S.Textures := [Pair.Asset.Name: Key];
+  const Frame: G.Frame := S.Frame(Batch, Live, State.Revision).Unwrap();
+  for Item: G.Quad in Frame.Quads do
+    if (Item.Shader <> Pair.Asset.Image.Shader) or (Item.Blend <> G.Blend.Over) then
+      panic('Unexpected text shader or blend');
+    end if;
+  end for;
+
+  return Frame;
+end function;
+
+function Run(
+  Owner: W.Handle;
+  Renderer: G.Renderer;
+  Pair: U.FontAsset;
+  Grid: G.Grid;
+  Halves: int32
+): result of (boolean, G.GraphicsError);
+begin
+  const Key: G.Texture := try G.UploadWithFilter(Renderer, Pair.Asset.Image, Pair.Asset.Filter);
+  const StartSize: W.Snapshot := Ready(Owner);
+  var Frame: G.Frame := Label(Pair, Key, Grid, StartSize);
+  const Count: int64 := Frame.Quads.Length();
+  var Total: array of uint64 := [];
+  var Work: array of uint64 := [];
+  var Presented: int64 := 0;
+  const Limit: uint64 := Time.MonotonicMilliseconds().Unwrap() + 30000;
+  while Presented < Warmup + Samples do
+    const State: W.Snapshot := Ready(Owner);
+    if Time.MonotonicMilliseconds().Unwrap() > Limit then
+      panic('Presentation timed out');
+    end if;
+
+    Frame.Revision := State.Revision;
+    const Start: uint64 := Time.MonotonicNanoseconds().Unwrap();
+    const Report: G.Report := try G.Draw(Renderer, Frame);
+    const Elapsed: uint64 := Time.MonotonicNanoseconds().Unwrap() - Start;
+    if Report.Status <> G.Status.Presented then
+      continue;
+    end if;
+
+    if (Report.View.Unwrap().ScaleX * 2.0 <> (cast Halves as float64))
+      or (Report.DrawCalls <> 1) or (Report.Sprites <> Count) or (Report.GeometryBytes <> Count *
+      80)
+      or (Report.WaitNanoseconds > Elapsed)
+    then
+      panic('Unexpected scale, submission counts or duration');
+    end if;
+
+    Presented := Presented + 1;
+    if Presented > Warmup then
+      if Report.UploadedBytes <> 0 then
+        panic('Texture uploaded during the measurement');
+      end if;
+
+      Total := Total + [Elapsed];
+      Work := Work + [Elapsed - Report.WaitNanoseconds];
+    end if;
+  end while;
+
+  const Sdf: boolean := Pair.Asset.Image.Shader = G.Shader.Sdf;
+  const Median: uint64 := Arrays.Sort(Total)[Samples div 2];
+  const Net: uint64 := Arrays.Sort(Work)[Samples div 2];
+  Console.WriteLn(
+    $"sdf={Sdf} size={StartSize.Width}x{StartSize.Height} scale={Halves}/2 glyphs={Count} frame_ns={Median} work_ns={Net}"
+  );
+  discard try G.ReleaseTexture(Renderer, Key);
+  return Ok(true);
+end function;
+
+// Measure the same three-line label with Page at half, native, double and quadruple scale.
+// Print median frame times with and without acquisition, presentation and fence waits.
+public procedure Measure(Page: T.Atlas);
+requires (Page.PixelsPerEm = 24.0) and Page.Image.Supports(G.Filter.Linear);
+begin
+  const Pair: U.FontAsset := U.FromAtlas(Page, 'font').Unwrap();
+  using const Owner: W.Handle := W.Open(
+    W.Options(Title := 'FPAS TrueType', Width := 960, Height := 480)
+  ).Unwrap();
+  const Dpi: int32 := Ready(Owner).Dpi;
+  if (Dpi > 0) and (Dpi <> 96) then
+    discard W.SetSize(
+      Owner,
+      (960 * 96 + Dpi div 2) div Dpi,
+      (480 * 96 + Dpi div 2) div Dpi
+    ).Unwrap();
+  end if;
+  const State: W.Snapshot := Ready(Owner);
+  for Halves: int32 in [cast 1 as int32, 2, 4, 8] do
+    const Size: G.Grid := G.Grid(
+      Width := State.Width * 2 div Halves,
+      Height := State.Height * 2 div Halves
+    );
+    const Settings: G.Options := G.Options(
+      Size := Size,
+      Scale := G.ScaleMode.Cover,
+      MaxTextures := 1
+    );
+    discard G.WithRenderer(
+      Owner, Settings,
+      function(Host: W.Handle; Renderer: G.Renderer): result of (boolean, G.GraphicsError) begin
+        return Run(Host, Renderer, Pair, Size, Halves);
+      end function
+    ).Unwrap();
+  end for;
+end procedure;
+
+end unit;
+

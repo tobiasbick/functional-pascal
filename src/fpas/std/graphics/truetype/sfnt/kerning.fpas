@@ -1,0 +1,112 @@
+// [Documentation](../../../../../../docs/pascal/std/graphics/truetype.md)
+
+unit Std.Graphics.TrueType.Sfnt.Kerning;
+
+uses Std.Graphics.TrueType.Limits as B;
+uses Std.Graphics.TrueType.Sfnt.Directory as D;
+uses Std.Graphics.TrueType.Sfnt.Read as R;
+
+type Pairs = dict of int64 to int64;
+
+// Read horizontal format 0 pairs from Table in Data, checking Glyphs and Limit.
+public function Parse(
+  Data: array of uint8;
+  Table: D.Span;
+  Glyphs: int64;
+  Limit: int64
+): result of (Pairs, B.FontError);
+requires R.Fits(Table.At, Table.Size, Data.Length()) and (Glyphs > 0) and (Limit > 0);
+ensures (Result: result of (Pairs, B.FontError)): not Result.IsOk() or (Result.Unwrap().Length() <=
+  Limit);
+begin
+  var Values: Pairs := [:];
+  if Table.Size < 4 then
+    return Error(B.FontError.InvalidTable);
+  end if;
+  const Apple: boolean := R.U32(Data, Table.At) = 65536;
+  if (not Apple and (R.U16(Data, Table.At) <> 0)) or (Apple and (Table.Size < 8)) then
+    return Error(B.FontError.InvalidTable);
+  end if;
+  const Count: int64 := if Apple then
+    R.U32(Data, Table.At + 4)
+  else
+    R.U16(Data, Table.At + 2)
+  end if;
+  const Size: int64 := if Apple then
+    8
+  else
+    6
+  end if;
+  var At: int64 := Table.At + (if Apple then
+    8
+  else
+    4
+  end if);
+  const Past: int64 := Table.At + Table.Size;
+  var Remaining: int64 := Limit;
+  if Count > 1024 then
+    return Error(B.FontError.LimitExceeded);
+  end if;
+
+  for I: int64 := 0 to Count - 1 do
+    if not R.Fits(At, Size, Past) then
+      return Error(B.FontError.InvalidTable);
+    end if;
+    var Length: int64 := if Apple then
+      R.U32(Data, At)
+    else
+      R.U16(Data, At + 2)
+    end if;
+    const Coverage: int64 := R.U16(Data, At + 4);
+    const Horizontal: boolean := (Apple and (Coverage = 0)) or (not Apple
+      and (R.U16(Data, At) = 0) and ((Coverage = 1) or (Coverage = 9)));
+    // A single large format 0 subtable can outgrow its 16-bit length field.
+    // Accept a wrapped or saturated length only if the pairs fill the enclosing table exactly.
+    if Horizontal and not Apple and (Count = 1) and (Past - At > 65535)
+      and ((Length = (Past - At) mod 65536) or (Length = 65535))
+      and (14 + 6 * R.U16(Data, At + 6) = Past - At)
+    then
+      Length := Past - At;
+    end if;
+
+    if (Length < Size) or not R.Fits(At, Length, Past) then
+      return Error(B.FontError.InvalidTable);
+    end if;
+
+    if Horizontal then
+      if Length < Size + 8 then
+        return Error(B.FontError.InvalidTable);
+      end if;
+      const N: int64 := R.U16(Data, At + Size);
+      if Size + 8 + N * 6 > Length then
+        return Error(B.FontError.InvalidTable);
+      end if;
+
+      if N > Remaining then
+        return Error(B.FontError.LimitExceeded);
+      end if;
+
+      Remaining := Remaining - N;
+      for J: int64 := 0 to N - 1 do
+        const Offset: int64 := At + Size + 8 + J * 6;
+        const Key: int64 := R.U32(Data, Offset);
+        if (Key div 65536 >= Glyphs) or (Key mod 65536 >= Glyphs) then
+          return Error(B.FontError.InvalidTable);
+        end if;
+        const Delta: int64 := R.I16(Data, Offset + 4);
+        if (Coverage <> 9) and (Key in Values) then
+          Values[Key] := Values[Key] + Delta;
+        else
+          Values[Key] := Delta;
+        end if;
+      end for;
+    end if;
+
+    At := At + Length;
+  end for;
+
+  return Ok(Values);
+end function;
+
+end unit;
+

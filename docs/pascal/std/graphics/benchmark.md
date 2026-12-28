@@ -35,7 +35,7 @@ It rejects unexpected uploads during measurement and a geometry buffer smaller t
 | Field | Measurement |
 | --- | --- |
 | `sprites`, `draws` | Visible instances and verified GPU draw calls per frame |
-| `geometry` | Bytes of instance data per frame. Each sprite uses 64 bytes and two triangles. |
+| `geometry` | Bytes of instance data per frame. Each sprite uses 80 bytes and two triangles. |
 | `buffer` | Device allocation in bytes for the shared index and instance data, including padding |
 | `thread_ns` | Mean CPU time of the calling thread per presented frame, in nanoseconds |
 | `work_ns` | Median elapsed time in `G.Draw` after subtracting the recorded wait intervals, in nanoseconds |

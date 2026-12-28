@@ -316,9 +316,47 @@ begin
   return Code;
 end function;
 
-// Return the fragment module for fractional Cover scaling using float Origin and Step push constants.
+// Convert a normalized distance in alpha to straight tinted output. The tint supplies all RGB.
+procedure DistanceInk(var Code: S.Words; Color: int64; Tint: int64);
+begin
+  const Bool: int64 := 64;
+  const Half: int64 := 65;
+  const Epsilon: int64 := 66;
+  const Alpha: int64 := 67;
+  const Distance: int64 := 68;
+  const Derivative: int64 := 69;
+  const Small: int64 := 70;
+  const Width: int64 := 71;
+  const Normal: int64 := 72;
+  const Raw: int64 := 73;
+  const Negative: int64 := 74;
+  const Positive: int64 := 75;
+  const Above: int64 := 76;
+  const Coverage: int64 := 77;
+  const Mask: int64 := 78;
+  const Result: int64 := 79;
+
+  S.Emit(var Code, S.CompositeExtract, [Float, Alpha, Color, 3]);
+  S.Emit(var Code, S.FSub, [Float, Distance, Alpha, Half]);
+  S.Emit(var Code, S.Fwidth, [Float, Derivative, Distance]);
+  S.Emit(var Code, S.FOrdLessThan, [Bool, Small, Derivative, Epsilon]);
+  S.Emit(var Code, S.Select, [Float, Width, Small, Epsilon, Derivative]);
+  S.Emit(var Code, S.FDiv, [Float, Normal, Distance, Width]);
+  S.Emit(var Code, S.FAdd, [Float, Raw, Normal, Half]);
+  S.Emit(var Code, S.FOrdLessThan, [Bool, Negative, Raw, Zero]);
+  S.Emit(var Code, S.Select, [Float, Positive, Negative, Zero, Raw]);
+  S.Emit(var Code, S.FOrdLessThan, [Bool, Above, One, Positive]);
+  S.Emit(var Code, S.Select, [Float, Coverage, Above, One, Positive]);
+  S.Emit(var Code, S.CompositeConstruct, [Float4, Mask, One, One, One, Coverage]);
+  S.Emit(var Code, S.FMul, [Float4, Result, Tint, Mask]);
+  Finish(var Code, Result);
+end procedure;
+
+// Return the fractional fragment module for Cover or linearly filtered Fit sprites.
+// With Sdf, reconstruct coverage from distance derivatives before applying the tint.
 // Bounds use exact edges for both normal and flipped sprites (SourceX = Src.X + W when flipped).
-public function FragmentCover(): S.Words;
+public function Fractional(Sdf: boolean): S.Words;
+ensures (Code: S.Words): Code.Length() > 5;
 begin
   const OriginUpperLeft: int64 := 7;
   const FragCoord: int64 := 15;
@@ -381,7 +419,12 @@ begin
   const UnskewNorm: int64 := 55;
   const Lod: int64 := 2;
 
-  var Code: S.Words := Header(65, 4, [DestIn, SourceIn, TintIn, WindIn]);
+  const Bound: uint32 := if Sdf then
+    80
+  else
+    65
+  end if;
+  var Code: S.Words := Header(Bound, 4, [DestIn, SourceIn, TintIn, WindIn]);
   S.Emit(var Code, S.ExecutionMode, [Main, OriginUpperLeft]);
   S.Emit(var Code, S.Decorate, [InputId, BuiltIn, FragCoord]);
   S.Emit(var Code, S.Decorate, [OutputId, Location, 0]);
@@ -410,6 +453,12 @@ begin
   S.Emit(var Code, S.TypeSampledImage, [Sampler, Image]);
   S.Emit(var Code, S.TypePointer, [SamplerPointer, UniformConstant, Sampler]);
   S.Emit(var Code, S.TypeStruct, [Layout, Float2, Float2, Int2]);
+  if Sdf then
+    S.Emit(var Code, S.TypeBool, [64]);
+    S.Emit(var Code, S.Constant, [Float, 65, $3f000000]); // 0.5
+    S.Emit(var Code, S.Constant, [Float, 66, $38d1b717]); // 0.0001
+  end if;
+
   S.Emit(var Code, S.TypePointer, [LayoutPointer, PushConstant, Layout]);
   S.Emit(var Code, S.Variable, [InPointer, InputId, Input]);
   S.Emit(var Code, S.Variable, [OutPointer, OutputId, Output]);
@@ -457,8 +506,13 @@ begin
   S.Emit(var Code, S.FDiv, [Float2, UV, Texel, Extent]);
   S.Emit(var Code, S.Load, [Sampler, Combined, Texture]);
   S.Emit(var Code, S.ImageSampleExplicitLod, [Float4, Color, Combined, UV, Lod, Zero]);
-  S.Emit(var Code, S.FMul, [Float4, Tinted, Color, Tint]);
-  Finish(var Code, Tinted);
+  if Sdf then
+    DistanceInk(var Code, Color, Tint);
+  else
+    S.Emit(var Code, S.FMul, [Float4, Tinted, Color, Tint]);
+    Finish(var Code, Tinted);
+  end if;
+
   return Code;
 end function;
 

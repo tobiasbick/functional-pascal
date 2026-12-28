@@ -89,6 +89,7 @@ The public catalogue is the `exports` list in
 | [`Std.Graphics`](../pascal/std/graphics.md) | Draw ordered sprites and convert between world and drawable pixels |
 | [`Std.Graphics.Jpeg`](../pascal/std/graphics/jpeg.md) | Decode JPEG bytes without a window or device |
 | [`Std.Graphics.Png`](../pascal/std/graphics/png.md) | Decode PNG bytes without a window or device |
+| [`Std.Graphics.TrueType`](../pascal/std/graphics/truetype.md) | Load static TrueType faces and bake coverage atlases |
 | [`Std.Graphics.Vulkan`](../pascal/std/graphics/vulkan.md) | Present frames on a borrowed native window |
 | `Std.Interop.C` | Describe C types and access C memory |
 | `Std.Io.Fs` | Filesystem metadata and the shared `IoError` family |
@@ -224,6 +225,7 @@ Only that project can import units that are missing from its `exports` list.
 | `Std.Compress.Crc32`, `Std.Compress.Deflate.*` | `Std.Compress.Gzip` and `Std.Graphics.Png` |
 | `Std.Graphics.Jpeg.*` | `Std.Graphics.Jpeg` |
 | `Std.Compress.Zlib`, `Std.Graphics.Png.*` | `Std.Graphics.Png` |
+| `Std.Graphics.TrueType.*` | `Std.Graphics.TrueType` |
 | `Std.Game.Loop.Input`, `Std.Game.Loop.Timing` | `Std.Game` |
 | `Std.Game.Loop.Desktop.Platform`, `Std.Game.Loop.Desktop.Presentation`, `Std.Game.Loop.Desktop.Sound` | `Std.Game.Desktop` |
 | `Std.Game.Loop.Host.Schedule`, `Std.Game.Loop.Host.Turns` | `Std.Game.Host` |
@@ -364,6 +366,8 @@ Moving a directory does not rename an API.
   [`Std.Graphics.Vulkan`](../pascal/std/graphics/vulkan.md) borrows a window and owns the presentation resources.
   [`Std.Graphics`](../pascal/std/graphics.md) owns pixel coordinates, drawing commands and texture IDs.
   [`Std.Graphics.Png`](../pascal/std/graphics/png.md) and [`Std.Graphics.Jpeg`](../pascal/std/graphics/jpeg.md) produce images from bytes. The caller chooses when to upload it.
+  [`Std.Graphics.TrueType`](../pascal/std/graphics/truetype.md) owns local font lookup, outline decoding and device-independent coverage atlases.
+  It does not import game controls or manage a renderer.
 - [`Std.Game`](../pascal/std/game.md) owns simulation time, actions and effects.
   Keep simulation independent of windows, rendering and audio. Capture committed values and pending input in `Std.Game`.
   The application owns the game rules, random state, file version and save format.

@@ -97,6 +97,10 @@ See [examples by task](../examples/README.md) and [language limits](../../limits
 | Draw sprites and map pointer input to world pixels | [`fpas doc Std.Graphics`](../std/graphics.md) and the [pixel art example](../std/graphics/texture.md) |
 | Decode JPEG images without a device | [`fpas doc Std.Graphics.Jpeg`](../std/graphics/jpeg.md) |
 | Decode a PNG atlas and draw ordered sprites | [`fpas doc Std.Graphics.Png`](../std/graphics/png.md) and the [harbor example](../std/graphics/harbor.md) |
+| Load a local TrueType face and bake a glyph atlas | [`fpas doc Std.Graphics.TrueType`](../std/graphics/truetype.md) |
+| Bake a signed distance field for magnified text | [`fpas doc Std.Graphics.TrueType.BakeSdf`](../std/graphics/truetype.md#scale-text-with-a-distance-field) |
+| Select nearest or linear sampling for a texture | [`fpas doc Std.Graphics.UploadWithFilter`](../std/graphics.md#supply-pixels) |
+| Use a TrueType atlas for game controls | [`fpas doc Std.Game.Ui.FromAtlas`](../std/game/ui.md#use-a-truetype-atlas) |
 | Select a desktop renderer | [Window renderers](../std/ui/gui/renderers.md) and [desktop host](../std/ui/gui/host.md) |
 | Render while waiting for input | [Share terminal output with one task](../std/console.md#render-while-waiting-for-input) |
 | Build and test a terminal application | [First terminal application](../std/ui/tui/first-app.md) and [terminal tests](../program-structure/cli/terminal-testing.md) |

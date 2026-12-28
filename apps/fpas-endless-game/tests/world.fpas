@@ -17,6 +17,7 @@ uses Endless.Menu.State as MenuState;
 uses Endless.Menu.View as MenuView;
 uses Endless.Model as M;
 uses Endless.Scene as Scene;
+uses Endless.Theme as Theme;
 uses Endless.World as World;
 
 function MakeCoverView(): G.Viewport;
@@ -144,7 +145,7 @@ begin
     const Local: Ui.State := OpenAll with
       Modal := ModalId;
     end with;
-    const Page: Ui.Page := MenuView.Build(Current, Local, View);
+    const Page: Ui.Page := MenuView.Build(Current, Local, View, Theme.Cozy(None));
     const Layout: Ui.Layout := Ui.Arrange(Page, View, Local).Unwrap();
     const Drawn: S.Scene := Ui.Draw(Scene.Draw(Current, View), Layout, Local).Unwrap();
     Assert.IsTrue(S.Prepare(Drawn, View, 4096).IsOk());

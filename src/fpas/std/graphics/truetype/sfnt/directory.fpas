@@ -1,0 +1,120 @@
+// [Documentation](../../../../../../docs/pascal/std/graphics/truetype.md)
+
+unit Std.Graphics.TrueType.Sfnt.Directory;
+
+uses Std.Collections.Arrays as Arrays;
+uses Std.Collections.Dictionaries as Dictionaries;
+uses Std.Graphics.TrueType.Limits as B;
+uses Std.Graphics.TrueType.Sfnt.Read as R;
+
+// A table range relative to the beginning of the file.
+public type Span = record
+  // First byte of the table.
+  public At: int64;
+  // Number of bytes, excluding alignment padding.
+  public Size: int64;
+end record;
+
+// Table ranges indexed by unsigned four-byte tags.
+public type Tables = dict of int64 to Span;
+
+// Name strings and language records.
+public const Names: int64 := $6E616D65;
+// Font style and optional typographic metrics.
+public const Style: int64 := $4F532F32;
+
+// Return the directory size from Header after checking the signature and Bounds.
+public function HeaderSize(
+  Header: array of uint8;
+  Bounds: B.Limits
+): result of (int64, B.FontError);
+requires Bounds.IsValid();
+ensures (Result: result of (int64, B.FontError)): not Result.IsOk() or (Result.Unwrap() >= 28);
+begin
+  if Header.Length() < 12 then
+    return Error(B.FontError.InvalidTable);
+  end if;
+  const Signature: int64 := R.U32(Header, 0);
+  if (Signature <> $00010000) and (Signature <> $74727565) then
+    return Error(B.FontError.Unsupported);
+  end if;
+
+  const Count: int64 := R.U16(Header, 4);
+  if Count = 0 then
+    return Error(B.FontError.InvalidTable);
+  end if;
+
+  if Count > Bounds.MaxTables then
+    return Error(B.FontError.LimitExceeded);
+  end if;
+
+  return Ok(12 + Count * 16);
+end function;
+
+function Before(Left: Span; Right: Span): boolean;
+begin
+  return Left.At < Right.At;
+end function;
+
+// Validate the directory in Prefix against the complete file Size and Bounds.
+public function Index(
+  Prefix: array of uint8;
+  Size: int64;
+  Bounds: B.Limits
+): result of (Tables, B.FontError);
+requires Bounds.IsValid();
+ensures (Result: result of (Tables, B.FontError)): not Result.IsOk() or (Result.Unwrap().Length() <=
+  Bounds.MaxTables);
+begin
+  const Past: int64 := try HeaderSize(Prefix, Bounds);
+  if (Prefix.Length() < Past) or (Size < Past) then
+    return Error(B.FontError.InvalidTable);
+  end if;
+
+  var Items: Tables := [:];
+  for I: int64 := 0 to R.U16(Prefix, 4) - 1 do
+    const Base: int64 := 12 + I * 16;
+    const Tag: int64 := R.U32(Prefix, Base);
+    const At: int64 := R.U32(Prefix, Base + 8);
+    const Count: int64 := R.U32(Prefix, Base + 12);
+    if (Tag in Items) or (At < Past) or not R.Fits(At, Count, Size) then
+      return Error(B.FontError.InvalidTable);
+    end if;
+
+    Items[Tag] := Span(At := At, Size := Count);
+  end for;
+
+  // Directory records are ordered by tag. Only nonempty tables occupy a byte range.
+  var EndAt: int64 := Past;
+  for Item: Span in Arrays.SortBy(Dictionaries.Values(Items), Before) do
+    if Item.Size > 0 then
+      if Item.At < EndAt then
+        return Error(B.FontError.InvalidTable);
+      end if;
+
+      EndAt := Item.At + Item.Size;
+    end if;
+  end for;
+
+  return Ok(Items);
+end function;
+
+// Look up Tag in Items and require at least Minimum bytes.
+public function Require(Items: Tables; Tag: int64; Minimum: int64): result of (Span, B.FontError);
+requires Minimum >= 0;
+ensures (Result: result of (Span, B.FontError)): not Result.IsOk() or (Result.Unwrap().Size >=
+  Minimum);
+begin
+  if not (Tag in Items) then
+    return Error(B.FontError.InvalidTable);
+  end if;
+  const Item: Span := Items[Tag];
+  if Item.Size < Minimum then
+    return Error(B.FontError.InvalidTable);
+  end if;
+
+  return Ok(Item);
+end function;
+
+end unit;
+

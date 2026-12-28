@@ -3,6 +3,7 @@
 unit Std.Game.Ui.Model;
 
 uses Std.Game.Ui.Skin as S;
+uses Std.Game.Ui.Typography as Text;
 uses Std.Graphics as G;
 
 // Appearance and input behavior of a control.
@@ -49,7 +50,7 @@ public type Flow = enum
   Column;
 end enum;
 
-// Colors are linear RGBA multipliers for one white atlas.
+// Colors are linear RGBA multipliers for the control textures.
 public type Theme = record
   // Background of a panel or dialog.
   public Surface: G.Color := G.Color(Red := 0.012, Green := 0.036, Blue := 0.058);
@@ -67,16 +68,16 @@ public type Theme = record
   public Muted: G.Color := G.Color(Red := 0.248, Green := 0.369, Blue := 0.371);
   // Screen tint behind a dialog.
   public Shade: G.Color := G.Color(Alpha := 0.6);
-  // Integer multiple of the six by eight character cell.
+  // Integer scale of the six by eight bitmap cell.
   public Scale: int32 := 1;
-  // Height of one list or menu entry.
+  // Height of one list or menu entry. Must fit a line of the selected font.
   public RowHeight: int32 := 16;
   // Distance in grid pixels per wheel notch inside a scroll area.
   public WheelStep: int32 := 16;
   // Optional 9-slice skin atlas for rounded frames and buttons.
   public Skin: option of S.Skin := None;
   // Optional proportional anti-aliased typeface replacing the built-in 5x7 font.
-  public Typeface: option of S.Typeface := None;
+  public Typeface: option of Text.Typeface := None;
 
   // Return whether Self has valid colors and usable text and scroll metrics.
   public function IsValid(Self: Theme): boolean;
@@ -84,7 +85,7 @@ public type Theme = record
     const BaseOk: boolean := Self.Surface.IsValid() and Self.Face.IsValid() and Self.Edge.IsValid()
       and Self.Hot.IsValid() and Self.Accent.IsValid() and Self.Ink.IsValid()
       and Self.Muted.IsValid() and Self.Shade.IsValid() and (Self.Scale >= 1)
-      and (Self.Scale <= 8) and (Self.RowHeight >= 8 * Self.Scale)
+      and (Self.Scale <= 8) and (Self.RowHeight > 0)
       and (Self.RowHeight <= 16384) and (Self.WheelStep > 0) and (Self.WheelStep <= 16384);
     if not BaseOk then
       return false;
@@ -94,11 +95,13 @@ public type Theme = record
       return false;
     end if;
 
-    if (Self.Typeface is Some(_)) and not Self.Typeface.Unwrap().IsValid() then
-      return false;
+    if Self.Typeface is Some(_) then
+      const Face: Text.Typeface := Self.Typeface.Unwrap();
+      return Face.IsValid() and (Self.RowHeight >= Face.LineHeight)
+        and ((Self.Skin is None) or (Self.Skin.Unwrap().Asset <> Face.Asset));
     end if;
 
-    return true;
+    return Self.RowHeight >= 8 * Self.Scale;
   end function;
 end record;
 
@@ -158,6 +161,8 @@ public type UiError = error
   InvalidView = 'Expected a neutral game viewport';
   // A color or metric is outside its supported range.
   InvalidTheme = 'Invalid game UI theme';
+  // The atlas name, pixel data, glyph rectangles or text metrics are invalid.
+  InvalidTypeface = 'Invalid game typeface atlas';
   // Id is empty or already present in this view.
   InvalidId(Id: string) = 'Invalid or duplicate control ID';
   // The parent of Id is missing or cannot contain children.

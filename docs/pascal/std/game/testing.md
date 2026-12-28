@@ -53,6 +53,8 @@ and the [native SDK tests](../../../../tests/native/native-tests.fpasproj).
 | [UI fixtures](../../../../tests/fpas/std/game/ui/fixtures.fpas) | Shared view, controls, presentation reports and input edges |
 | [Layout](../../../../tests/fpas/std/game/ui/layout.fpas) | Anchors, row and column flow, clipping, deferred resize, invalid trees and control limits |
 | [Bitmap text](../../../../tests/fpas/std/game/ui/font.fpas) | Printable characters, fallback, line breaks, scale, camera independence, HUD order and the visible sprite limit |
+| [Proportional text](../../../../tests/fpas/std/game/ui/typography.fpas) | Atlas bounds, fractional advances, kerning, missing glyphs, clipping and the 16384-sprite limit |
+| [Skin and typeface](../../../../tests/fpas/std/game/ui/skin.fpas) | Row height, texture names, slice geometry, button centering and the combined command limit |
 | [Pointer](../../../../tests/fpas/std/game/ui/pointer.fpas) | Frontmost target, tooltip bounds, capture, slot and world drops, focus loss and cancellation |
 | [Scrolling](../../../../tests/fpas/std/game/ui/scroll.fpas) | Fractional wheel input, scroll handles, nested controls, keyboard movement, map selection and changed rows |
 | [Control picking](../../../../tests/fpas/std/game/ui/picking.fpas) | Compare 38318 points with a clipped menu and scroll bar in a cropped view and at 16 scales |

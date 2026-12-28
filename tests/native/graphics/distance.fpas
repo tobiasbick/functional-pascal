@@ -1,0 +1,136 @@
+// [Documentation](../../../docs/pascal/std/graphics/testing.md)
+
+unit Tests.Native.Graphics.Distance;
+
+uses Std.Graphics as G;
+uses Std.Graphics.TrueType as T;
+
+uses Tests.Native.Graphics.Reference as Reference;
+uses Tests.Native.Graphics.Scenes as Scenes;
+
+// Return a diagonal distance ramp and two plateaus on either side of the threshold.
+// Deliberately use nonwhite RGB so that the test detects a tinted texture sample.
+public function Ramp(): G.Image;
+ensures (Image: G.Image): Image.Supports(G.Filter.Linear) and (Image.Shader = G.Shader.Sdf);
+begin
+  var Pixels: array of uint8 := [];
+  for Y: int64 := 0 to 13 do
+    for X: int64 := 0 to 7 do
+      const Alpha: int64 := if Y < 8 then
+        48 + 12 * (X + Y)
+      elsif Y < 11 then
+        127
+      else
+        128
+      end if;
+      Pixels := Pixels + [cast 0 as uint8, 63, 128, cast Alpha as uint8];
+    end for;
+  end for;
+
+  return G.Image(
+    Width := 8, Height := 14, Space := G.Encoding.Linear, Shader := G.Shader.Sdf,
+    Pixels := Pixels
+  );
+end function;
+
+// Return the solid color used on either side of the distance batches.
+public function Solid(): G.Image;
+ensures (Image: G.Image): Image.Supports(G.Filter.Linear) and (Image.Shader = G.Shader.Sprite);
+begin
+  return G.Image(
+    Width := 1,
+    Height := 1,
+    Space := G.Encoding.Linear,
+    Pixels := [cast 89 as uint8, 151, 34, 128]
+  );
+end function;
+
+// Alternate Sprite and Field with the same linear filter in Mode. Keep the two blend modes distinct.
+public function Mixed(Sprite: G.Texture; Field: G.Texture; Mode: G.ScaleMode): Scenes.Scene;
+ensures (Value: Scenes.Scene): Value.Layers.Length() = 6;
+begin
+  const Base: Reference.Layer := Reference.Layer(
+    Image := Solid(), Filter := G.Filter.Linear,
+    Command := G.Quad(
+      Texture := Sprite, Source := G.Rect(Width := 1, Height := 1),
+      Destination := G.Rect(X := 2, Y := 3, Width := 12, Height := 7)
+    )
+  );
+  const Fit: boolean := Mode = G.ScaleMode.Fit;
+  const Side: int32 := if Fit then
+    6
+  else
+    8
+  end if;
+  const Edge: Reference.Layer := Reference.Layer(
+    Image := Ramp(), Filter := G.Filter.Linear,
+    Command := G.Quad(
+      Texture := Field, Shader := G.Shader.Sdf,
+      Source := G.Rect(X := 1, Y := 1, Width := 6, Height := 6),
+      Destination := G.Rect(X := 1, Y := 1, Width := Side, Height := Side),
+      Tint := G.Color(Red := 0.8, Green := 0.3, Blue := 0.7, Alpha := 0.65)
+    )
+  );
+  var Flip: Reference.Layer := Edge;
+  Flip.Command.FlipX := true;
+  Flip.Command.Destination.X := 6;
+  Flip.Command.Clip := Some(G.Rect(X := 7, Y := 2, Width := 5, Height := 5));
+  var Low: Reference.Layer := Edge;
+  Low.Command.Source := G.Rect(X := 1, Y := 9, Width := 6, Height := 1);
+  Low.Command.Destination.Y := 5;
+  var High: Reference.Layer := Low;
+  High.Command.Source.Y := 12;
+  High.Command.Destination.X := 4;
+  High.Command.Blend := G.Blend.Additive;
+  var Last: Reference.Layer := Base;
+  Last.Command.Blend := G.Blend.Additive;
+  Last.Command.Destination.X := 8;
+  Last.Command.Tint.Alpha := 0.35;
+
+  return Scenes.Scene(
+    Size := G.Grid(Width := 16, Height := 12), Mode := Mode,
+    Width := if Fit then
+      32
+    else
+      24
+    end if, Height := if Fit then
+      24
+    else
+      18
+    end if,
+    Eye := G.Camera(), Clear := G.Color(Red := 0.05, Green := 0.2, Blue := 0.1, Alpha := 0.4),
+    Layers := [Base, Edge, Flip, Low, High, Last], Visible := 6, Tiny := 5, Batches := 4
+  );
+end function;
+
+function Glyph(Key: G.Texture; Page: T.Atlas; Id: int64; X: int32): Reference.Layer;
+begin
+  const Item: T.Glyph := Page.Glyphs[Id];
+  return Reference.Layer(
+    Image := Page.Image, Filter := G.Filter.Linear,
+    Command := G.Quad(
+      Texture := Key, Shader := Page.Image.Shader, Source := Item.Source,
+      Destination := G.Rect(
+        X := X + (cast Item.OffsetX as int32), Y := 22 + (cast Item.OffsetY as int32),
+        Width := Item.Width, Height := Item.Height
+      )
+    )
+  );
+end function;
+
+// Place both glyphs from Page on Key at fixed origins and scale the canvas by Halves / 2.
+public function Outline(Key: G.Texture; Page: T.Atlas; Halves: int32): Scenes.Scene;
+requires (Halves in [cast 1 as int32, 2, 4, 8]) and (1 in Page.Glyphs) and (2 in Page.Glyphs);
+ensures (Value: Scenes.Scene): Value.Layers.Length() = 2;
+begin
+  return Scenes.Scene(
+    Size := G.Grid(Width := 44, Height := 26), Mode := G.ScaleMode.Cover,
+    Width := 22 * Halves, Height := 13 * Halves,
+    Eye := G.Camera(), Clear := G.Color(Alpha := 0.0),
+    Layers := [Glyph(Key, Page, 1, 4), Glyph(Key, Page, 2, 26)],
+    Visible := 2, Tiny := 1, Batches := 1, Outlines := true
+  );
+end function;
+
+end unit;
+

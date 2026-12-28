@@ -57,6 +57,7 @@
     "Std.Graphics",
     "Std.Graphics.Jpeg",
     "Std.Graphics.Png",
+    "Std.Graphics.TrueType",
     "Std.Graphics.Vulkan",
     "Std.Interop.C",
     "Std.Io.Fs",

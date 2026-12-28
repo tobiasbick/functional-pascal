@@ -25,6 +25,7 @@ Keep all renderer calls on the owner thread within `Run`.
 | `Options` field | Default | Accepted values |
 | --- | --- | --- |
 | `Size` | `Grid()` | 1 to 16384 pixels per axis. The default grid has 640 columns and 360 rows. |
+| `Scale` | `ScaleMode.Fit` | Use `Fit` for integer scaling or `Cover` for fractional scaling and cropping. |
 | `VSync` | `true` | Use FIFO. Set `false` to require immediate presentation. |
 | `MaxTextures` | 64 | 1 to 128 live IDs |
 | `MaxBytes` | 67108864 | 4 to 268435456 bytes of RGBA payload |
@@ -37,9 +38,23 @@ Device limits can be lower.
 ## Supply pixels
 
 Supply bytes directly or call [`Png.Decode`](graphics/png.md#decode-an-image) or [`Jpeg.Decode`](graphics/jpeg.md#decode-an-image).
-Call `G.Upload(Renderer, Image)`. It returns a `G.Texture` or a graphics error.
+Choose a filter when you upload the image. Both calls return a `G.Texture` or a graphics error.
+
+- Use `G.Upload(Renderer, Image)` for pixel art. It selects `G.Filter.Nearest`.
+- Use `G.UploadWithFilter(Renderer, Image, G.Filter.Linear)` to interpolate neighboring texels.
+  Use this filter for a [TrueType atlas](graphics/truetype.md#draw-a-page).
+
+The filter applies to the whole texture for its lifetime. It controls both magnification and minification.
+To use both filters on the same color image, upload it twice. Each upload needs a slot and its own byte budget.
+The [samplers](graphics/vulkan/textures.md) clamp at the image boundary. Leave padding between atlas entries for linear filtering.
+
 The rectangular `Image` starts at the top left. Each pixel has four `uint8` values in red, green, blue, alpha order.
-Supply straight alpha. Set `Space` to `Encoding.Srgb` (the default) or `Encoding.Linear`. Alpha is always linear.
+For `Image.Shader = G.Shader.Sprite` (the default), supply straight alpha.
+Set `Space` to `Encoding.Srgb` (the default) or `Encoding.Linear`. Alpha is always linear.
+
+For a [signed distance field](graphics/truetype.md#scale-text-with-a-distance-field), set `Image.Shader` to `G.Shader.Sdf`.
+Store the distance in alpha. Use `G.Encoding.Linear` and `G.Filter.Linear`.
+`Image.Supports(Filter)` checks the image and filter together. An incompatible upload returns `InvalidImage` before allocation.
 
 - Set `Width` and `Height` to 1 through 16384 texels.
 - Set `Stride` to zero for contiguous rows or to the byte distance between row starts.
@@ -64,6 +79,7 @@ Each `Quad` describes one sprite. Supply the following values.
 | Field | Meaning |
 | --- | --- |
 | `Texture` | A live upload in this renderer. An atlas uses one texture for many source rectangles. |
+| `Shader` | Match the image's `G.Shader.Sprite` or `G.Shader.Sdf`. The latter uses the tint as the text color and reconstructs opacity from alpha. |
 | `Source` | Positive rectangle in texels, fully inside the upload. |
 | `Destination` | World position of the pivot and size in world pixels. Each span must be 1 through 16384. |
 | `Pivot` | Offset from the top left in destination pixels. Each component ranges from zero to the corresponding span, inclusive. The default is (0, 0). |
@@ -79,7 +95,8 @@ The [game scene](game/scene2d.md#place-and-order-sprites) uses the same bounds b
 Pass the rectangle to [`Project`](graphics/coordinates.md) for a visibility test. A pivot outside the view can still have visible pixels.
 
 The renderer checks every command before acquisition, including hidden sprites.
-It [groups adjacent visible sprites](graphics/vulkan/batches.md) with the same texture and blend mode.
+It rejects a shader mismatch or a distance texture on a triangle with `InvalidFrame`.
+It [groups adjacent visible sprites](graphics/vulkan/batches.md) with the same texture, shader and blend mode.
 Changing source, clip, position, tint or orientation keeps a group intact.
 The renderer preserves order during [sampling and blending](graphics/vulkan/shaders.md).
 
@@ -98,7 +115,7 @@ Only `Presented` supplies a view. A submitted frame can consume uploads even whe
 | `Sprites` | Visible instances in this submission |
 | `DrawCalls` | Actual GPU drawing commands after clipping and batching |
 | `UploadedBytes` | New RGBA payload since the previous submission. A skipped attempt reports zero. |
-| `GeometryBytes` | 64 bytes per visible instance. This excludes the fixed indices. |
+| `GeometryBytes` | 80 bytes per visible instance. This excludes the fixed indices. |
 | `BufferBytes` | Current device allocation for the shared geometry buffer, including driver padding |
 | `WaitNanoseconds` | Elapsed time in acquisition, fence waits and queue presentation during this attempt. Includes time on deferred attempts. |
 

@@ -236,8 +236,13 @@ begin
       if Style.Skin is Some(_) then
         const Sk: Skin.Skin := Style.Skin.Unwrap();
         Ink.Slice(var Out, Sk.Asset, Sk.Close, Cb, Item.Clip, White);
+        const Mark: string := if Style.Typeface is Some(_) then
+          '×'
+        else
+          'x'
+        end if;
         WriteText(
-          var Out, Style, '×',
+          var Out, Style, Mark,
           G.Color(Red := 1.0, Green := 0.96, Blue := 0.88, Alpha := 1.0),
           Cb, B.Intersect(Item.Clip, Cb), true
         );

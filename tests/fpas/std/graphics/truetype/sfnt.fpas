@@ -1,0 +1,248 @@
+// [Documentation](../../../../../docs/pascal/std/graphics/truetype.md)
+
+unit Tests.Fpas.Std.Graphics.TrueType.Sfnt;
+
+uses Std.Graphics.TrueType as T;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+uses Tests.Fpas.Std.Graphics.TrueType.Files as F;
+uses Tests.Fpas.Std.Graphics.TrueType.Shapes as S;
+
+function Sample(): F.Tables;
+begin
+  return F.Parts(S.Box(-20, 0, 350, 400), S.Box(35, 0, 520, 560), true);
+end function;
+
+function Parse(Items: F.Tables): T.Font;
+begin
+  return T.LoadBytes(F.Pack(Items), T.Limits()).Unwrap();
+end function;
+
+procedure Reject(Items: F.Tables);
+begin
+  Assert.IsFalse(T.LoadBytes(F.Pack(Items), T.Limits()).IsOk());
+end procedure;
+
+@Test.Fact
+procedure SelectsOneMapAndReusesTheLastAdvance();
+begin
+  const Font: T.Font := Parse(Sample());
+  const Info: T.Metrics := Font.GetMetrics();
+  Assert.Equal(1000, Info.UnitsPerEm);
+  Assert.Equal(4, Info.GlyphCount);
+  Assert.Equal(750, Info.Ascent);
+  Assert.Equal(-250, Info.Descent);
+  Assert.Equal(25, Info.LineGap);
+  Assert.Equal(1, Font.GlyphId(65));
+  Assert.Equal(1, Font.GlyphId(196));
+  Assert.Equal(2, Font.GlyphId($1F600));
+  Assert.Equal(0, Font.GlyphId(67));
+  Assert.Equal(0, Font.GlyphId(-1));
+  Assert.Equal(0, Font.GlyphId($110000));
+  Assert.Equal(625, Font.ReadGlyph(2).Unwrap().Advance);
+  Assert.Equal(35, Font.ReadGlyph(2).Unwrap().Bearing);
+  Assert.Equal(-20, Font.ReadGlyph(1).Unwrap().Bearing);
+  Assert.Equal(625, Font.ReadGlyph(3).Unwrap().Advance);
+  Assert.Equal(0, Font.ReadGlyph(3).Unwrap().Segments.Length());
+  Assert.Equal(-75, Font.Kerning(1, 2));
+  Assert.Equal(0, Font.Kerning(2, 1));
+  Assert.IsTrue(Font.ReadGlyph(4) is Error(T.FontError.InvalidGlyph));
+end procedure;
+
+@Test.Fact
+procedure UsesTypographicMetricsOnlyWithACompleteOptedInTable();
+begin
+  var Items: F.Tables := Sample();
+  const Style: array of uint8 := Items['OS/2'];
+  Items['OS/2'] := Style[0..94];
+  Assert.Equal(800, Parse(Items).GetMetrics().Ascent);
+  Items['OS/2'] := F.Word(3) + Style[2..95];
+  Assert.Equal(800, Parse(Items).GetMetrics().Ascent);
+  Items['OS/2'] := F.Word(5) + Style[2..95];
+  Assert.Equal(800, Parse(Items).GetMetrics().Ascent);
+  Items['OS/2'] := Items['OS/2'] + F.Zeros(4);
+  Assert.Equal(750, Parse(Items).GetMetrics().Ascent);
+  Items['OS/2'] := Style[0..61] + F.Word(64) + Style[64..95];
+  Assert.Equal(800, Parse(Items).GetMetrics().Ascent);
+end procedure;
+
+@Test.Fact
+procedure ResolvesRelativeOffsetsAndPreservesZeroEntries();
+begin
+  var Items: F.Tables := Sample();
+  Items['cmap'] := F.Words([0, 1, 3, 1]) + F.Long(12) + F.Narrow();
+  Items['OS/2'] := F.Zeros(78);
+  const Font: T.Font := Parse(Items);
+  Assert.Equal(800, Font.GetMetrics().Ascent);
+  Assert.Equal(-200, Font.GetMetrics().Descent);
+  Assert.Equal(20, Font.GetMetrics().LineGap);
+  Assert.Equal(3, Font.GlyphId(32));
+  Assert.Equal(1, Font.GlyphId(65));
+  Assert.Equal(2, Font.GlyphId(66));
+  Assert.Equal(0, Font.GlyphId(67));
+  Assert.Equal(0, Font.GlyphId(65535));
+  Assert.Equal(0, Font.GlyphId($1F600));
+
+  var Bad: array of uint8 := Items['cmap'];
+  Bad[47] := 12;
+  Items['cmap'] := Bad;
+  Reject(Items);
+end procedure;
+
+@Test.Fact
+procedure PrefersWindowsWithinOneFormatAndChecksAllGroups();
+begin
+  var Items: F.Tables := Sample();
+  var Windows: array of uint8 := F.Wide();
+  Windows[39] := 2;
+  const Header: array of uint8 := F.Words(
+    [0, 2, 0, 4]
+  ) + F.Long(20) + F.Words([3, 10]) + F.Long(84);
+  Items['cmap'] := Header + F.Wide() + Windows;
+  Assert.Equal(2, Parse(Items).GlyphId(65));
+
+  // The second group now starts on the last code of the first group.
+  Windows[31] := 32;
+  Windows[35] := 33;
+  Items['cmap'] := Header + F.Wide() + Windows;
+  Reject(Items);
+  Windows := F.Wide();
+  Windows[53] := 17;
+  Windows[57] := 17;
+  Items['cmap'] := Header + F.Wide() + Windows;
+  Reject(Items);
+  Windows := F.Wide();
+  Windows[53] := 0;
+  Windows[54] := $D8;
+  Items['cmap'] := Header + F.Wide() + Windows;
+  Reject(Items);
+end procedure;
+
+@Test.Fact
+procedure RejectsEveryTruncatedFileAndDuplicateTags();
+begin
+  const Data: array of uint8 := F.Pack(Sample());
+  Assert.IsFalse(T.LoadBytes([], T.Limits()).IsOk());
+  for I: int64 := 0 to Data.Length() - 2 do
+    Assert.IsFalse(T.LoadBytes(Data[0..I], T.Limits()).IsOk());
+  end for;
+  var Copy: array of uint8 := Data;
+  for J: int64 := 12 to 15 do
+    Copy[J + 16] := Copy[J];
+  end for;
+
+  Assert.IsTrue(T.LoadBytes(Copy, T.Limits()) is Error(T.FontError.InvalidTable));
+  Copy := Data;
+  Copy[20] := 255;
+  Assert.IsFalse(T.LoadBytes(Copy, T.Limits()).IsOk());
+
+  // Two unrecognized tables must not share bytes, even if neither table is decoded.
+  var Items: F.Tables := Sample();
+  Items['test'] := F.Zeros(8);
+  Items['more'] := F.Zeros(8);
+  Copy := F.Pack(Items);
+  Assert.IsTrue(T.LoadBytes(Copy, T.Limits()).IsOk());
+  const At: int64 := 12 + 16 * (Items.Length() - 2) + 8;
+  for J: int64 := At to At + 3 do
+    Copy[J + 16] := Copy[J];
+  end for;
+
+  Assert.IsTrue(T.LoadBytes(Copy, T.Limits()) is Error(T.FontError.InvalidTable));
+end procedure;
+
+@Test.Fact
+procedure RejectsInvalidTableRelationshipsAndUnsupportedFaces();
+begin
+  var Items: F.Tables := Sample();
+  Items['loca'] := F.Words([0, 0, 17, 16, 34]);
+  Reject(Items);
+  Items['loca'] := F.Words([0, 0, 17, 34, 35]);
+  Reject(Items);
+  Items := Sample();
+  Items['hmtx'] := F.Zeros(11);
+  Reject(Items);
+  Items := Sample();
+  Items['hhea'] := F.Zeros(36);
+  Reject(Items);
+  Items := Sample();
+  Items['head'] := F.Zeros(54);
+  Reject(Items);
+  Items := Sample();
+  Items['kern'] := F.Words([0, 1, 0, 25, 1]);
+  Reject(Items);
+  Items := Sample();
+  var Map: array of uint8 := Items['cmap'];
+  Map[Map.Length() - 1] := 4;
+  Items['cmap'] := Map;
+  Reject(Items);
+  Items := Sample();
+  Items['fvar'] := F.Zeros(16);
+  Assert.IsTrue(T.LoadBytes(F.Pack(Items), T.Limits()) is Error(T.FontError.Unsupported));
+end procedure;
+
+@Test.Fact
+procedure EnforcesInputAndTableLimits();
+begin
+  const Data: array of uint8 := F.Pack(Sample());
+  Assert.IsTrue(T.LoadBytes(Data, T.Limits(MaxTables := 0)) is Error(T.FontError.InvalidLimits));
+  Assert.IsTrue(
+    T.LoadBytes(
+      Data,
+      T.Limits(MaxInputBytes := Data.Length() - 1)
+    ) is Error(T.FontError.LimitExceeded)
+  );
+  Assert.IsTrue(T.LoadBytes(Data, T.Limits(MaxTables := 4)) is Error(T.FontError.LimitExceeded));
+  Assert.IsTrue(T.LoadBytes(Data, T.Limits(MaxGlyphs := 3)) is Error(T.FontError.LimitExceeded));
+  Assert.IsTrue(T.LoadBytes(Data, T.Limits(MaxInputBytes := Data.Length(), MaxGlyphs := 4)).IsOk());
+end procedure;
+
+@Test.Fact
+procedure ReadsLargeKerningOnlyWithAnExactOuterBound();
+begin
+  const Count: int64 := 10921;
+  const Size: int64 := 14 + 6 * Count;
+  var Rows: array of uint8 := F.Zeros(Count * 6);
+  for I: int64 := 0 to Count - 1 do
+    Rows[6 * I + 1] := cast (I div 128) as uint8;
+    Rows[6 * I + 3] := cast (I mod 128) as uint8;
+    Rows[6 * I + 5] := 17;
+  end for;
+  var Items: F.Tables := F.Parts([], [], true);
+  Items['maxp'] := F.Long(65536) + F.Word(128) + F.Zeros(26);
+  Items['loca'] := F.Zeros(258);
+  Items['hmtx'] := F.Zeros(260);
+  const Header: array of uint8 := F.Words([0, 1, 0, Size, 1, Count, 49152, 13, 16374]);
+  Items['kern'] := Header + Rows;
+  const Face: T.Font := Parse(Items);
+  Assert.Equal(17, Face.Kerning((Count - 1) div 128, (Count - 1) mod 128));
+  Assert.IsTrue(
+    T.LoadBytes(F.Pack(Items), T.Limits(MaxPairs := Count - 1)) is Error(T.FontError.LimitExceeded)
+  );
+  Items['kern'] := Header + Rows + [cast 0 as uint8];
+  Reject(Items);
+  Items['kern'] := Header + Rows[0..Rows.Length() - 2];
+  Reject(Items);
+  Items['kern'] := F.Words([0, 1, 0, 65535, 1, Count, 49152, 13, 16374]) + Rows;
+  Assert.Equal(17, Parse(Items).Kerning(0, 0));
+  Items['kern'] := F.Words([0, 1, 0, 65534, 1, Count, 49152, 13, 16374]) + Rows;
+  Reject(Items);
+end procedure;
+
+@Test.Fact
+procedure AccumulatesOrOverridesPairsAndSkipsUnsupportedSubtables();
+begin
+  var Items: F.Tables := Sample();
+  const First: array of uint8 := F.Words([0, 20, 1, 1, 6, 0, 0, 1, 2, -75]);
+  const Second: array of uint8 := F.Words([0, 20, 1, 1, 6, 0, 0, 1, 2, 25]);
+  const Override: array of uint8 := F.Words([0, 20, 9, 1, 6, 0, 0, 1, 2, -35]);
+  Items['kern'] := F.Words([0, 3, 0, 6, $201]) + First + Second;
+  Assert.Equal(-50, Parse(Items).Kerning(1, 2));
+  Items['kern'] := F.Words([0, 3]) + First + Second + Override;
+  Assert.Equal(-35, Parse(Items).Kerning(1, 2));
+  Items['kern'] := F.Long(65536) + F.Long(1) + F.Long(22) + F.Words([0, 0, 1, 6, 0, 0, 1, 2, -10]);
+  Assert.Equal(-10, Parse(Items).Kerning(1, 2));
+end procedure;
+
+end unit;
+

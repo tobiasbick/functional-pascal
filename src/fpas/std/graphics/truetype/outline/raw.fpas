@@ -1,0 +1,44 @@
+// [Documentation](../../../../../../docs/pascal/std/graphics/truetype.md)
+
+unit Std.Graphics.TrueType.Outline.Raw;
+
+uses Std.Graphics.TrueType.Model as M;
+
+// An indexed glyph point before implied on-curve points are inserted.
+public type Vertex = record
+  // Original or transformed horizontal position.
+  public X: float64 := 0.0;
+  // Original or transformed vertical position.
+  public Y: float64 := 0.0;
+  // True for an endpoint of a segment.
+  public OnCurve: boolean := false;
+  // True for the last stored point of a contour.
+  public Last: boolean := false;
+end record;
+
+// An expanded glyph that retains original point numbering.
+public type Shape = record
+  // Glyph supplying horizontal metrics.
+  public MetricsId: int64;
+  // All points in component and contour order.
+  public Points: array of Vertex := [];
+end record;
+
+// Geometry charged to one outline request or one entire atlas.
+public type Usage = record
+  // Simple points copied into the final glyphs.
+  public Points: int64 := 0;
+  // Nonempty contour count.
+  public Contours: int64 := 0;
+  // Component references, including empty and repeated children.
+  public Components: int64 := 0;
+end record;
+
+// Return the midpoint between A and B without rounding to whole units.
+public function Middle(A: M.Point; B: M.Point): M.Point;
+begin
+  return M.Point(X := (A.X + B.X) * 0.5, Y := (A.Y + B.Y) * 0.5);
+end function;
+
+end unit;
+

@@ -18,6 +18,14 @@ On Windows PowerShell, run `fpas.exe build --release fpas-endless-game.fpasproj`
 
 Keep the working directory at `apps/fpas-endless-game` so the application loads its `assets/*.png` files.
 Pass `--once` to render one frame and exit with a status report.
+Add `--play` to start on the island.
+
+## Menu text
+
+The game tries local fonts once at startup. On Windows it tries Arial, Segoe UI and Tahoma in that order.
+On Linux it tries DejaVu Sans, Liberation Sans and Noto Sans.
+If no suitable face is available, the built-in bitmap displays ASCII text. For example, `Menü` becomes `Menue` and `–10` becomes `-10`.
+The parchment skin stays active in both cases. The game includes no font file.
 
 ## Controls
 
@@ -35,7 +43,8 @@ fpas check fpas-endless-game.workspace
 fpas test tests/tests.fpasproj
 ```
 
-The tests run without a display.
+The tests run without a display. They check German and English controls at 1280 × 720 and 1920 × 1080.
+The local-font test uses an installed face when one is available. The bitmap test always runs.
 
 ## Files and documentation
 

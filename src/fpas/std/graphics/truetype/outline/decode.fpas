@@ -1,0 +1,199 @@
+// [Documentation](../../../../../../docs/pascal/std/graphics/truetype.md)
+
+unit Std.Graphics.TrueType.Outline.Decode;
+
+uses Std.Collections.ArrayList as List;
+uses Std.Graphics.TrueType.Limits as B;
+uses Std.Graphics.TrueType.Model as M;
+uses Std.Graphics.TrueType.Outline.Component as Component;
+uses Std.Graphics.TrueType.Outline.Raw as Raw;
+uses Std.Graphics.TrueType.Outline.Simple as Simple;
+uses Std.Graphics.TrueType.Sfnt.Read as R;
+
+type Outcome = result of (Raw.Shape, B.FontError);
+
+function Expand(
+  Face: M.Face;
+  Id: int64;
+  Stack: array of int64;
+  Bounds: B.Limits;
+  var Used: Raw.Usage
+): Outcome;
+begin
+  if (Id < 0) or (Id >= Face.Info.GlyphCount) then
+    return Error(B.FontError.InvalidGlyph);
+  end if;
+
+  for Ancestor: int64 in Stack do
+    if Ancestor = Id then
+      return Error(B.FontError.InvalidGlyph);
+    end if;
+  end for;
+
+  if Stack.Length() > Bounds.MaxDepth then
+    return Error(B.FontError.LimitExceeded);
+  end if;
+  const Start: int64 := Face.Offsets[Id];
+  const Past: int64 := Face.Offsets[Id + 1];
+  if Start = Past then
+    return Ok(Raw.Shape(MetricsId := Id));
+  end if;
+
+  if Start + 10 > Past then
+    return Error(B.FontError.InvalidGlyph);
+  end if;
+
+  const Count: int64 := R.I16(Face.Data, Start);
+  var At: int64 := Start + 10;
+  if Count > 0 then
+    const Points: array of Raw.Vertex := try Simple.Decode(
+      Face.Data,
+      At,
+      Past,
+      Count,
+      Bounds,
+      var Used
+    );
+    return Ok(Raw.Shape(MetricsId := Id, Points := Points));
+  end if;
+
+  if Count = 0 then
+    if (At < Past) and ((At + 2 > Past) or (At + 2 + R.U16(Face.Data, At) > Past)) then
+      return Error(B.FontError.InvalidGlyph);
+    end if;
+
+    return Ok(Raw.Shape(MetricsId := Id));
+  end if;
+
+  if Count <> -1 then
+    return Error(B.FontError.InvalidGlyph);
+  end if;
+
+  var Parent: List.Buffer of Raw.Vertex := List.Empty();
+  var More: boolean := true;
+  var Instructions: boolean := false;
+  var Metrics: int64 := Id;
+  const Active: array of int64 := Stack + [Id];
+  while More do
+    if Used.Components >= Bounds.MaxComponents then
+      return Error(B.FontError.LimitExceeded);
+    end if;
+
+    Used.Components := Used.Components + 1;
+    const Item: Component.Part := try Component.Read(Face.Data, var At, Past);
+    const Child: Raw.Shape := try Expand(Face, Item.Id, Active, Bounds, var Used);
+    discard try Component.Append(var Parent, Child.Points, Item);
+    if Item.Flags[9] then
+      Metrics := Child.MetricsId;
+    end if;
+
+    Instructions := Instructions or Item.Flags[8];
+    More := Item.Flags[5];
+  end while;
+
+  if Instructions and ((At + 2 > Past) or (At + 2 + R.U16(Face.Data, At) > Past)) then
+    return Error(B.FontError.InvalidGlyph);
+  end if;
+
+  return Ok(Raw.Shape(MetricsId := Metrics, Points := List.Finish(Parent)));
+end function;
+
+function Position(V: Raw.Vertex): M.Point;
+begin
+  return M.Point(X := V.X, Y := V.Y);
+end function;
+
+procedure Contour(
+  Points: array of Raw.Vertex;
+  First: int64;
+  Last: int64;
+  var Output: List.Buffer of M.Segment
+);
+begin
+  const A: M.Point := Position(Points[First]);
+  const Z: M.Point := Position(Points[Last]);
+  const Start: M.Point := if Points[First].OnCurve then
+    A
+  elsif Points[Last].OnCurve then
+    Z
+  else
+    Raw.Middle(Z, A)
+  end if;
+  var Pen: M.Point := Start;
+  var Control: option of M.Point := None;
+  const From: int64 := if Points[First].OnCurve then
+    First + 1
+  else
+    First
+  end if;
+  const Until: int64 := if not Points[First].OnCurve and Points[Last].OnCurve then
+    Last - 1
+  else
+    Last
+  end if;
+  for I: int64 := From to Until do
+    const Next: M.Point := Position(Points[I]);
+    if Points[I].OnCurve then
+      List.Append(var Output, M.Segment(Start := Pen, Finish := Next, Control := Control));
+      Pen := Next;
+      Control := None;
+    else
+      if Control is Some(_) then
+        const Mid: M.Point := Raw.Middle(Control.Unwrap(), Next);
+        List.Append(var Output, M.Segment(Start := Pen, Finish := Mid, Control := Control));
+        Pen := Mid;
+      end if;
+
+      Control := Some(Next);
+    end if;
+  end for;
+
+  if (Control is Some(_)) or (Pen <> Start) then
+    List.Append(var Output, M.Segment(Start := Pen, Finish := Start, Control := Control));
+  end if;
+end procedure;
+
+// Expand Id from Face within Bounds. Charge Used and return closed paths with inherited metrics.
+public function Glyph(
+  Face: M.Face;
+  Id: int64;
+  Bounds: B.Limits;
+  var Used: Raw.Usage
+): result of (M.Outline, B.FontError);
+requires Bounds.IsValid();
+ensures (Result: result of (M.Outline, B.FontError)): not Result.IsOk()
+  or (Result.Unwrap().Advance >= 0);
+begin
+  const Shape: Raw.Shape := try Expand(Face, Id, [], Bounds, var Used);
+  const Slot: int64 := Shape.MetricsId;
+  const Full: int64 := Face.FullMetrics;
+  const AdvanceAt: int64 := Face.MetricsAt + 4 * (if Slot < Full then
+    Slot
+  else
+    Full - 1
+  end if);
+  const BearingAt: int64 := if Slot < Full then
+    AdvanceAt + 2
+  else
+    Face.MetricsAt + 2 * (Full + Slot)
+  end if;
+
+  var Output: List.Buffer of M.Segment := List.Empty();
+  var First: int64 := 0;
+  for I: int64 := 0 to Shape.Points.Length() - 1 do
+    if Shape.Points[I].Last then
+      Contour(Shape.Points, First, I, var Output);
+      First := I + 1;
+    end if;
+  end for;
+
+  return Ok(
+    M.Outline(
+      Advance := R.U16(Face.Data, AdvanceAt), Bearing := R.I16(Face.Data, BearingAt),
+      Segments := List.Finish(Output)
+    )
+  );
+end function;
+
+end unit;
+

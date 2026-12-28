@@ -10,6 +10,8 @@ public type Stage = enum
   Fragment;
   // Select fractionally scaled texels from a combined image sampler.
   FragmentCover;
+  // Convert linearly filtered alpha distances to pixel coverage.
+  FragmentSdf;
 end enum;
 
 // Native words, including the five-word SPIR-V header.
@@ -25,6 +27,8 @@ public const ExecutionMode: int64 := 16;
 public const Capability: int64 := 17;
 // Declare the void type.
 public const TypeVoid: int64 := 19;
+// Declare a boolean type.
+public const TypeBool: int64 := 20;
 // Declare an integer type.
 public const TypeInt: int64 := 21;
 // Declare a floating-point type.
@@ -87,10 +91,16 @@ public const FMul: int64 := 133;
 public const SDiv: int64 := 135;
 // Divide floating-point values.
 public const FDiv: int64 := 136;
+// Choose a value with a boolean condition.
+public const Select: int64 := 169;
+// Compare two ordered floating-point values.
+public const FOrdLessThan: int64 := 184;
 // Shift bits right and insert zero bits.
 public const ShiftRightLogical: int64 := 194;
 // Select bits with a mask.
 public const BitwiseAnd: int64 := 199;
+// Sum the absolute screen-space derivatives of a floating-point value.
+public const Fwidth: int64 := 209;
 // Begin the single basic block.
 public const Label: int64 := 248;
 // Return from the entry function.
@@ -116,7 +126,7 @@ begin
 end procedure;
 
 // d defines an ID, i references an ID, and l is a literal. This grammar is
-// deliberately limited to the exact instruction shapes of these two shaders.
+// deliberately limited to the instruction shapes of the fixed sprite modules.
 function Shape(Opcode: int64; Count: int64): string;
 begin
   case Opcode of
@@ -142,7 +152,7 @@ begin
       end if;
     when MemberDecorate:
       return 'illl';
-    when TypeVoid, Label:
+    when TypeVoid, TypeBool, Label:
       return 'd';
     when TypeInt:
       return 'dll';
@@ -162,12 +172,14 @@ begin
       return 'idl';
     when FunctionStart:
       return 'idli';
-    when Load, ConvertSToF, ConvertFToS:
+    when Load, ConvertSToF, ConvertFToS, Fwidth:
       return 'idi';
     when Store:
       return 'ii';
-    when ConstantComposite, IAdd, FAdd, ISub, FSub, FMul, IMul, SDiv, FDiv, ShiftRightLogical, BitwiseAnd:
+    when ConstantComposite, IAdd, FAdd, ISub, FSub, FMul, IMul, SDiv, FDiv, ShiftRightLogical, BitwiseAnd, FOrdLessThan:
       return 'idii';
+    when Select:
+      return 'idiii';
     when VectorShuffle:
       return 'idiill';
     when CompositeConstruct:
@@ -214,7 +226,11 @@ begin
       return 1 shl (cast Id as int64 - 32);
     end if;
 
-    if (Target = Stage.FragmentCover) and (Id = 56) and (Kind = 30) and (Value = 3) then
+    if (Target in [
+      Stage.FragmentCover,
+      Stage.FragmentSdf
+    ]) and (Id = 56) and (Kind = 30) and (Value = 3)
+    then
       return 1 shl 7;
     end if;
 
@@ -240,7 +256,7 @@ end function;
 
 function Binding(Target: Stage; Pointer: uint32; Id: uint32; Storage: uint32): int64;
 begin
-  const Pixel: boolean := (Target = Stage.Fragment) or (Target = Stage.FragmentCover);
+  const Pixel: boolean := Target <> Stage.Vertex;
   if Pixel and (Id >= 36) and (Id <= 38) and (Storage = 1) then
     if Pointer = (if Id = 38 then
       13
@@ -252,7 +268,11 @@ begin
     end if;
   end if;
 
-  if (Target = Stage.FragmentCover) and (Id = 56) and (Pointer = 13) and (Storage = 1) then
+  if (Target in [
+    Stage.FragmentCover,
+    Stage.FragmentSdf
+  ]) and (Id = 56) and (Pointer = 13) and (Storage = 1)
+  then
     return 1 shl 7;
   end if;
 
@@ -299,16 +319,76 @@ begin
   return 0;
 end function;
 
+function Matches(Code: Words; At: int64; Opcode: int64; Args: Words): boolean;
+begin
+  if cast Code[At] as int64 <> (((Args.Length() + 1) shl 16) or Opcode) then
+    return false;
+  end if;
+
+  for I: int64 := 0 to Args.Length() - 1 do
+    if Code[At + 1 + I] <> Args[I] then
+      return false;
+    end if;
+  end for;
+
+  return true;
+end function;
+
+// Check the fixed distance calculation from the sampled alpha through tinting.
+// The generic grammar alone cannot distinguish a float from a select condition.
+function DistanceResult(Code: Words; At: int64; Id: int64): boolean;
+begin
+  case Id of
+    when 54:
+      return Matches(Code, At, ImageSampleExplicitLod, [9, 54, 53, 52, 2, 10]);
+    when 64:
+      return Matches(Code, At, TypeBool, [64]);
+    when 65:
+      return Matches(Code, At, Constant, [7, 65, $3f000000]);
+    when 66:
+      return Matches(Code, At, Constant, [7, 66, $38d1b717]);
+    when 67:
+      return Matches(Code, At, CompositeExtract, [7, 67, 54, 3]);
+    when 68:
+      return Matches(Code, At, FSub, [7, 68, 67, 65]);
+    when 69:
+      return Matches(Code, At, Fwidth, [7, 69, 68]);
+    when 70:
+      return Matches(Code, At, FOrdLessThan, [64, 70, 69, 66]);
+    when 71:
+      return Matches(Code, At, Select, [7, 71, 70, 66, 69]);
+    when 72:
+      return Matches(Code, At, FDiv, [7, 72, 68, 71]);
+    when 73:
+      return Matches(Code, At, FAdd, [7, 73, 72, 65]);
+    when 74:
+      return Matches(Code, At, FOrdLessThan, [64, 74, 73, 10]);
+    when 75:
+      return Matches(Code, At, Select, [7, 75, 74, 10, 73]);
+    when 76:
+      return Matches(Code, At, FOrdLessThan, [64, 76, 11, 75]);
+    when 77:
+      return Matches(Code, At, Select, [7, 77, 76, 11, 75]);
+    when 78:
+      return Matches(Code, At, CompositeConstruct, [9, 78, 11, 11, 11, 77]);
+    when 79:
+      return Matches(Code, At, FMul, [9, 79, 33, 78]);
+    else
+      return false;
+  end case;
+end function;
+
 // Check Code for Target before module creation. Check instruction boundaries,
 // all result IDs, the entry point, stage interface, descriptors and push offsets.
 public function Valid(Code: Words; Target: Stage): boolean;
 begin
-  const Pixel: boolean := (Target = Stage.Fragment) or (Target = Stage.FragmentCover);
-  const Cover: boolean := Target = Stage.FragmentCover;
+  const Pixel: boolean := Target <> Stage.Vertex;
+  const Cover: boolean := Target in [Stage.FragmentCover, Stage.FragmentSdf];
   const Bound: int64 := case Target of
     when Stage.Vertex: 52;
     when Stage.Fragment: 62;
     when Stage.FragmentCover: 65;
+    when Stage.FragmentSdf: 80;
   end case;
   if (Code.Length() < 5) or (Code.Length() > 1024) or (Code[
     0
@@ -360,8 +440,20 @@ begin
           return false;
         end if;
 
+        if (Role = 'i') and Labeled and not Defined[Id] then
+          return false;
+        end if;
+
         if Role = 'd' then
           if Defined[Id] then
+            return false;
+          end if;
+
+          if (Target = Stage.FragmentSdf) and ((Id = 54) or (Id >= 64)) then
+            if (Labeled = (Id in [64, 65, 66])) or not DistanceResult(Code, At, Id) then
+              return false;
+            end if;
+          elsif Opcode in [TypeBool, Fwidth, FOrdLessThan, Select] then
             return false;
           end if;
 
@@ -388,7 +480,7 @@ begin
         const Channels: array of uint32 := case Target of
           when Stage.Vertex: [cast 25 as uint32, 26, 27, 28, 45, 29, 30, 31, 46];
           when Stage.Fragment: [cast 36 as uint32, 37, 38];
-          when Stage.FragmentCover: [cast 36 as uint32, 37, 38, 56];
+          when Stage.FragmentCover, Stage.FragmentSdf: [cast 36 as uint32, 37, 38, 56];
         end case;
         if Entry or (Count <> 7 + Channels.Length()) or (Code[At + 1] <> Model)
           or (Code[At + 2] <> 1) or (Code[At + 3] <> $6e69616d) or (Code[At + 4] <> 0)
@@ -489,8 +581,6 @@ begin
         else
           const ExpectedOut: int64 := if not Pixel then
             44
-          elsif Cover then
-            64
           else
             Bound - 1
           end if;
@@ -528,7 +618,8 @@ begin
 
   const Complete: boolean := case Target of
     when Stage.Fragment: (Decorations = 127) and (Members = 3) and (Flat = 7);
-    when Stage.FragmentCover: (Decorations = 255) and (Members = 3) and (Flat = 15);
+    when Stage.FragmentCover, Stage.FragmentSdf: (Decorations = 255) and (Members = 3) and (Flat =
+      15);
     when Stage.Vertex: (Decorations = 2047) and (Outputs = 4) and (Flat = 15);
   end case;
   return Complete and Ended and Entry and (UpperLeft = Pixel) and (Block = Pixel)

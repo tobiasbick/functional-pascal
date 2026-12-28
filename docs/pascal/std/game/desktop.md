@@ -56,6 +56,9 @@ Only new live effects reach `Effect`. A historical step still updates the model 
 Set `Controls` to `Some(Ui.Binding(View := Describe, Update := Handle))`.
 The loop starts the UI on the window thread and adds the [bitmap atlas](ui.md#measure-and-draw-text) to the assets.
 Reserve the asset name `Std.Game.Ui` and one texture slot for it.
+The loop uploads each [asset](scene2d.md#name-images-once) with its own filter.
+The bitmap uses nearest sampling. A [TrueType asset](ui.md#use-a-truetype-atlas) uses linear sampling and one additional slot.
+The typeface selects the glyph shader for coverage or a signed distance field. The bitmap still supplies solid fills.
 The UI view receives the committed model and the neutral viewport. The loop appends its sprites after the scene HUD.
 The loop commits the layout and the scene display together. A failed or deferred draw leaves the last displayed pair in use.
 

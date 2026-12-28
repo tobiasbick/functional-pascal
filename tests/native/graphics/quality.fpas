@@ -1,0 +1,129 @@
+// [Documentation](../../../docs/pascal/std/graphics/testing.md)
+
+unit Tests.Native.Graphics.Quality;
+
+uses Std.Console as Console;
+uses Std.Math as Math;
+uses Std.Process as Process;
+
+// Sample the ideal shapes in logical pixels relative to the baseline. This test
+// does not read the glyph metadata, flattened edges or the baked texture.
+// Count two units per interior sample and one on either diagonal of the accent.
+function Ink(X: float64; Y: float64): int64;
+begin
+  if (X >= 4.0) and (X < 5.0) and (Y >= 0.0) and (Y < 14.0) then
+    return 2;
+  end if;
+
+  if (Y >= 0.0) and (2.0 * Math.Abs(X - 14.0) + Y < 12.0) then
+    return 2;
+  end if;
+
+  if (X >= 26.0) and (X < 34.0) and (Y >= 0.0) and (Y < 10.0) then
+    return 2;
+  end if;
+
+  if (X >= 30.0) and (X < 38.0) and (Y >= 4.0) and (Y < 14.0) then
+    return 2;
+  end if;
+
+  if (Y >= 16.0) and (Y < 18.0) then
+    const Delta: float64 := Math.Abs(X - Y - 16.0);
+    if Delta = 2.0 then
+      return 1;
+    elsif Delta < 2.0 then
+      return 2;
+    end if;
+  end if;
+
+  return 0;
+end function;
+
+function Coverage(X: float64; Y: float64; Step: float64): int64;
+begin
+  var Count: int64 := 0;
+  for J: int64 := 0 to 7 do
+    const Height: float64 := Y - ((cast J as float64) + 0.5) * Step;
+    for I: int64 := 0 to 7 do
+      Count := Count + Ink(X + ((cast I as float64) + 0.5) * Step, Height);
+    end for;
+  end for;
+
+  return (Count * 255 + 64) div 128;
+end function;
+
+// Allow device differences in derivatives but reject missing features or a blurred enlargement.
+// Limits are parts per thousand of ideal ink for stem, corner, overlapping boxes and accent.
+function Limits(Width: int32; Sdf: boolean): array of int64;
+begin
+  if Sdf then
+    if Width = 22 then
+      return [250, 160, 110, 380];
+    elsif Width = 44 then
+      return [300, 90, 60, 130];
+    end if;
+
+    return [80, 55, 30, 85];
+  end if;
+
+  if Width <= 44 then
+    return [10, 10, 10, 10];
+  end if;
+
+  return [420, 180, 95, 450];
+end function;
+
+// Compare the alpha of packed RGBA8 Pixels with a supersampled shape at Width by Height.
+// Sdf selects the error limits for distance rendering.
+public procedure Check(Pixels: array of uint32; Width: int32; Height: int32; Sdf: boolean);
+requires (Width in [cast 22 as int32, 44, 88, 176]) and (Height * 22 = Width * 13)
+  and (Pixels.Length() = (cast Width as int64) * (cast Height as int64));
+begin
+  const Span: float64 := 44.0 / (cast Width as float64);
+  var Sum: array of int64 := [0, 0, 0, 0];
+  var Difference: array of int64 := [0, 0, 0, 0];
+  for Y: int32 := 0 to Height - 1 do
+    const Top: float64 := 22.0 - (cast Y as float64) * Span;
+    for X: int32 := 0 to Width - 1 do
+      const Left: float64 := (cast X as float64) * Span;
+      const Area: int64 := if Left < 6.0 then
+        0
+      elsif Left < 24.0 then
+        1
+      elsif Top > 15.0 then
+        3
+      else
+        2
+      end if;
+      const Expected: int64 := Coverage(Left, Top, Span / 8.0);
+      const Actual: int64 := cast (Pixels[cast (Y * Width + X) as int64] shr 24) as int64;
+      Sum[Area] := Sum[Area] + Expected;
+      Difference[Area] := Difference[Area] + (if Actual >= Expected then
+        Actual - Expected
+      else
+        Expected - Actual
+      end if);
+    end for;
+  end for;
+
+  var Values: array of int64 := [];
+  for I: int64 := 0 to 3 do
+    Values := Values + [(Difference[I] * 1000 + Sum[I] div 2) div Sum[I]];
+  end for;
+
+  if '--measure' in Process.Arguments() then
+    Console.WriteLn(
+      $"sdf={Sdf} width={Width} stem={Values[0]} corner={Values[1]} overlap={Values[2]} accent={Values[3]}"
+    );
+  end if;
+
+  const Bounds: array of int64 := Limits(Width, Sdf);
+  for I: int64 := 0 to 3 do
+    if Values[I] > Bounds[I] then
+      panic($"sdf={Sdf} width={Width} feature {I} error {Values[I]} exceeds {Bounds[I]}");
+    end if;
+  end for;
+end procedure;
+
+end unit;
+

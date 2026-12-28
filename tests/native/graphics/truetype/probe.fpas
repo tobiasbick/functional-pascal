@@ -1,0 +1,82 @@
+// [Documentation](../../../../docs/pascal/std/graphics/truetype.md)
+
+program TrueTypeProbe;
+
+uses Std.Console as Console;
+uses Std.Graphics.TrueType as T;
+uses Std.Graphics.TrueType.Loading.Files as Files;
+uses Std.Graphics.TrueType.Loading.Search as Search;
+uses Std.Graphics.TrueType.Raster.Flatten as Flatten;
+uses Std.Graphics.TrueType.Raster.Model as Raster;
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.File as File;
+uses Std.Io.Fs.Temp as Temp;
+
+uses Tests.Fpas.Std.Graphics.TrueType.Families as Families;
+
+procedure Require(Value: boolean; Reason: string);
+begin
+  if not Value then
+    panic(Reason);
+  end if;
+end procedure;
+
+procedure CheckReplacement();
+begin
+  using const Work: Temp.Entry := Temp.CreateDirectory('', 'fpas-face-').Unwrap();
+  const Path: string := Temp.Path(Work).Unwrap() + '/candidate.ttf';
+  const Bounds: T.Limits := T.Limits();
+  var Remaining: int64 := Bounds.MaxMetadataBytes;
+  discard File.WriteBytes(Path, Families.Legacy(true)).Unwrap();
+  Require(
+    Files.Probe(Path, 'tree', Bounds, var Remaining).Unwrap(),
+    'Missing family during metadata probe'
+  );
+  Require(Remaining < Bounds.MaxMetadataBytes, 'Uncharged metadata');
+
+  discard File.ReplaceBytes(Path, Families.Named(501, 400, false, false)).Unwrap();
+  Require(
+    Search.Open(Path, 'tree', Bounds) is Error(T.FontError.IncompleteSearch),
+    'Wrong family after reopen'
+  );
+  Require(Search.Open(Path, 'caf'#233, Bounds).IsOk(), 'Valid replacement not accepted');
+  discard File.Delete(Path).Unwrap();
+  Require(
+    Search.Open(Path, 'tree', Bounds) is Error(T.FontError.IoFailure(Fs.IoError.NotFound)),
+    'Missing file did not preserve the I/O error'
+  );
+  Require(
+    Files.Probe(Temp.Path(Work).Unwrap(), 'tree', Bounds, var Remaining) is Error(_),
+    'A directory is not a readable font'
+  );
+end procedure;
+
+procedure CheckQuadratic();
+begin
+  const Curve: T.Segment := T.Segment(
+    Start := T.Point(X := 0.0, Y := 0.0),
+    Finish := T.Point(X := 200.0, Y := 0.0), Control := Some(T.Point(X := 100.0, Y := 200.0))
+  );
+  const Outline: T.Outline := T.Outline(Advance := 200, Bearing := 0, Segments := [Curve]);
+  var Segments: int64 := 0;
+  const Tile: Raster.Tile := Flatten.Prepare(Outline, 1, 0.01, T.Limits(), var Segments).Unwrap();
+  Require((Segments = 4) and (Tile.Edges.Length() = 4), 'Unexpected quarter chords');
+  for Edge: Raster.Edge in Tile.Edges do
+    for I: int64 := 0 to 64 do
+      const U: float64 := (cast I as float64) / 64.0;
+      const X: float64 := Edge.X0 + (Edge.X1 - Edge.X0) * U;
+      const Y: float64 := Edge.Top + (Edge.Bottom - Edge.Top) * U;
+      const Exact: float64 := X * X - 2.0 * X;
+      Require((Y - Exact >= -0.25) and (Y - Exact <= 0.25), 'Curve outside pixel tolerance');
+    end for;
+  end for;
+end procedure;
+
+begin
+  CheckReplacement();
+  CheckQuadratic();
+  Console.WriteLn('TrueType checks passed');
+end;
+
+end program;
+

@@ -11,6 +11,10 @@ uses Tests.Native.Graphics.Reference as Reference;
 
 // One frame and its independently specified submission counts.
 public type Scene = record
+  // Logical viewport before fitting or cropping.
+  public Size: G.Grid := G.Grid(Width := 13, Height := 11);
+  // Mapping from the logical grid to the drawable.
+  public Mode: G.ScaleMode := G.ScaleMode.Fit;
   // Target width in pixels.
   public Width: int32;
   // Target height in pixels.
@@ -27,6 +31,8 @@ public type Scene = record
   public Tiny: int64;
   // Expected number of calls with the default capacity.
   public Batches: int64;
+  // Compare baked glyph alpha against independent geometric coverage.
+  public Outlines: boolean := false;
 end record;
 
 // Return the padded test atlas in the requested color Space.
@@ -170,6 +176,29 @@ begin
   );
   const Layer: Reference.Layer := Reference.Layer(Image := Photo(false), Command := Quad);
   return Frame(13, 11, G.Camera(), G.Color(), [Layer], 1, 1, 1);
+end function;
+
+// Use Sampling to draw a tinted glyph at native size from Source in the uploaded Image and Texture.
+public function Character(
+  Texture: G.Texture;
+  Image: G.Image;
+  Source: G.Rect;
+  Sampling: G.Filter
+): Scene;
+requires Image.IsValid() and (Source.Width = 7) and (Source.Height = 7);
+ensures (Item: Scene): Item.Layers.Length() = 1;
+begin
+  const Quad: G.Quad := G.Quad(
+    Texture := Texture, Source := Source,
+    Destination := G.Rect(X := 3, Y := 2, Width := Source.Width, Height := Source.Height),
+    Tint := G.Color(Red := 0.25, Green := 0.5, Blue := 1.0, Alpha := 0.75)
+  );
+  const Layer: Reference.Layer := Reference.Layer(
+    Image := Image,
+    Command := Quad,
+    Filter := Sampling
+  );
+  return Frame(13, 11, G.Camera(), G.Color(Alpha := 0.0), [Layer], 1, 1, 1);
 end function;
 
 function Frame(

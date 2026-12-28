@@ -1,0 +1,98 @@
+// [Documentation](../../../../../../docs/pascal/std/graphics/truetype.md)
+
+unit Std.Graphics.TrueType.Raster.Packing;
+
+uses Std.Graphics.TrueType.Limits as B;
+uses Std.Graphics.TrueType.Raster.Model as R;
+
+type Shelf = record
+  Top: int64 := 0;
+  Height: int64 := 0;
+  Next: int64 := 0;
+end record;
+
+// Compare Left and Right by descending padded height, descending width and ascending ID.
+public function Before(Left: R.Tile; Right: R.Tile): boolean;
+begin
+  if Left.Item.Source.Height <> Right.Item.Source.Height then
+    return Left.Item.Source.Height > Right.Item.Source.Height;
+  end if;
+
+  if Left.Item.Source.Width <> Right.Item.Source.Width then
+    return Left.Item.Source.Width > Right.Item.Source.Width;
+  end if;
+
+  return Left.Item.Id < Right.Item.Id;
+end function;
+
+function TrySide(var Tiles: array of R.Tile; Side: int64; var Remaining: int64): boolean;
+begin
+  var Shelves: array of Shelf := array.CreateFilled(Tiles.Length(), Shelf());
+  var Count: int64 := 0;
+  var Bottom: int64 := 0;
+  for I: int64 := 0 to Tiles.Length() - 1 do
+    if Tiles[I].Item.Source.Width > 0 then
+      const Width: int64 := (cast Tiles[I].Item.Source.Width as int64) + 4;
+      const Height: int64 := (cast Tiles[I].Item.Source.Height as int64) + 4;
+      if (Width > Side) or (Height > Side) then
+        return false;
+      end if;
+      var At: int64 := 0;
+      while At < Count do
+        if Remaining = 0 then
+          return false;
+        end if;
+
+        Remaining := Remaining - 1;
+        if (Height <= Shelves[At].Height) and (Shelves[At].Next + Width <= Side) then
+          break;
+        end if;
+
+        At := At + 1;
+      end while;
+
+      if At = Count then
+        if Bottom + Height > Side then
+          return false;
+        end if;
+
+        Shelves[At] := Shelf(Top := Bottom, Height := Height);
+        Count := Count + 1;
+        Bottom := Bottom + Height;
+      end if;
+
+      Tiles[I].Item.Source.X := cast (Shelves[At].Next + 2) as int32;
+      Tiles[I].Item.Source.Y := cast (Shelves[At].Top + 2) as int32;
+      Shelves[At].Next := Shelves[At].Next + Width;
+    end if;
+  end for;
+
+  return true;
+end function;
+
+// Place sorted Tiles within Bounds and charge Remaining. Return the side, or zero on exhaustion.
+public function Place(var Tiles: array of R.Tile; Bounds: B.Limits; var Remaining: int64): int64;
+requires Bounds.IsValid() and (Remaining >= 0);
+ensures (Side: int64): (Side = 0) or ((Side <= Bounds.MaxSide) and (Side * Side * 4 <=
+  Bounds.MaxBytes));
+begin
+  var Side: int64 := 256;
+  while (Side <= Bounds.MaxSide) and (Side * Side * 4 <= Bounds.MaxBytes) and (Side * Side <=
+    Remaining) do
+    if TrySide(var Tiles, Side, var Remaining) then
+      if Side * Side > Remaining then
+        return 0;
+      end if;
+
+      Remaining := Remaining - Side * Side;
+      return Side;
+    end if;
+
+    Side := Side * 2;
+  end while;
+
+  return 0;
+end function;
+
+end unit;
+

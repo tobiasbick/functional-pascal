@@ -1,0 +1,141 @@
+// [Documentation](../../../docs/pascal/std/graphics/truetype.md#measure-an-atlas)
+
+program BenchTrueType;
+
+uses Std.Collections.Arrays as Arrays;
+uses Std.Console as Console;
+uses Std.Graphics.TrueType as T;
+uses Std.Process as Process;
+uses Std.Time as Time;
+
+uses Benchmarks.Std.Graphics.TrueType.Frames as Frames;
+
+function Repertoire(): array of int64;
+ensures (Codes: array of int64): Codes.Length() = 192;
+begin
+  var Codes: array of int64 := [];
+  for Code: int64 := 32 to 126 do
+    Codes := Codes + [Code];
+  end for;
+
+  for Code: int64 := 160 to 255 do
+    Codes := Codes + [Code];
+  end for;
+
+  return Codes + [$2013];
+end function;
+
+function Bake(Font: T.Font; Codes: array of int64; Sdf: boolean): result of (T.Atlas, T.FontError);
+begin
+  if Sdf then
+    return T.BakeSdf(Font, Codes, 24.0, T.SdfOptions(), T.Limits());
+  end if;
+
+  return T.Bake(Font, Codes, 24.0, T.Limits());
+end function;
+
+function Measure(
+  Font: T.Font;
+  Codes: array of int64;
+  Sdf: boolean
+): result of (boolean, T.FontError);
+requires Codes.Length() = 192;
+ensures (Done: result of (boolean, T.FontError)): not (Done is Ok(false));
+begin
+  var Times: array of uint64 := [];
+  for I: int64 := 0 to 7 do
+    const Start: uint64 := Time.MonotonicNanoseconds().Unwrap();
+    const Page: T.Atlas := try Bake(Font, Codes, Sdf);
+    const Elapsed: uint64 := Time.MonotonicNanoseconds().Unwrap() - Start;
+    if I = 0 then
+      var Missing: int64 := 0;
+      for Code: int64 in Codes do
+        if Page.Scalars[Code] = 0 then
+          Missing := Missing + 1;
+        end if;
+      end for;
+
+      Console.WriteLn(
+        $"scalars={Codes.Length()} missing={Missing} glyphs={Page.Glyphs.Length()} pairs={Page.Pairs.Length()}"
+      );
+      Console.WriteLn(
+        $"sdf={Sdf} image={Page.Image.Width}x{Page.Image.Height} bytes={Page.Image.Pixels.Length()}"
+      );
+    else
+      Times := Times + [Elapsed];
+    end if;
+  end for;
+  const Sorted: array of uint64 := Arrays.Sort(Times);
+  Console.WriteLn($"median_ns={Sorted[3]} min_ns={Sorted[0]} max_ns={Sorted[6]}");
+  return Ok(true);
+end function;
+
+// Keep the same 16 MiB allocation alive either during the bake or only beside the retained result.
+// The peak difference excludes the loaded face, final image, atlas metadata and search startup.
+function Memory(
+  Font: T.Font;
+  Codes: array of int64;
+  Sdf: boolean;
+  During: boolean
+): result of (boolean, T.FontError);
+requires Codes.Length() = 192;
+ensures (Done: result of (boolean, T.FontError)): not (Done is Ok(false));
+begin
+  var Marker: array of uint8 := [];
+  if During then
+    Marker := array.CreateFilled(16777216, cast 1 as uint8);
+  end if;
+  const Page: T.Atlas := try Bake(Font, Codes, Sdf);
+  if not During then
+    Marker := array.CreateFilled(16777216, cast 1 as uint8);
+  end if;
+  const Id: int64 := Font.GlyphId(Codes[0]);
+  const Last: int64 := Page.Image.Pixels.Length() - 1;
+  if (Page.Scalars[Codes[0]] <> Id) or (Marker[Last] <> 1) or (Page.Image.Pixels[Last] <> 0) then
+    panic('Invalid atlas or memory marker');
+  end if;
+
+  return Ok(true);
+end function;
+
+function Run(Family: string): result of (boolean, T.FontError);
+requires Family <> '';
+ensures (Done: result of (boolean, T.FontError)): not (Done is Ok(false));
+begin
+  const Font: T.Font := try T.LoadSystem(Family, T.Limits());
+  const Codes: array of int64 := Repertoire();
+  const Args: array of string := Process.Arguments();
+  const Sdf: boolean := '--sdf' in Args;
+  if ('--during' in Args) or ('--retained' in Args) then
+    return Memory(Font, Codes, Sdf, '--during' in Args);
+  end if;
+
+  if '--frames' in Args then
+    const Page: T.Atlas := try Bake(Font, Codes, Sdf);
+    Frames.Measure(Page);
+    return Ok(true);
+  end if;
+
+  return Measure(Font, Codes, Sdf);
+end function;
+
+begin
+  const Family: string := if Process.Platform() = 'windows' then
+    'Arial'
+  else
+    'DejaVu Sans'
+  end if;
+  case Run(Family) of
+    when Ok(_):
+      null;
+    when Error(T.FontError.FamilyNotFound):
+      Console.WriteErrorLn($"No regular face found for {Family}.");
+      Process.SetExitCode(1);
+    when Error(_):
+      Console.WriteErrorLn($"Cannot load or bake {Family}.");
+      Process.SetExitCode(1);
+  end case;
+end;
+
+end program;
+

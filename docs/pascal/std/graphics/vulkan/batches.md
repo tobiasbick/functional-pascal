@@ -2,16 +2,19 @@
 
 The [2D renderer](../../graphics.md#draw-a-frame) validates every command before acquiring a swapchain image.
 It checks each texture ID against its renderer and generation, including IDs on clipped commands.
-It can reuse the dimensions of an immediately repeated ID during validation.
+It can reuse the dimensions and shader of an immediately repeated ID during validation.
+Check the shader on every command. Report whether the frame needs distance pipelines.
 
 ## Preserve order
 
 1. Subtract the pivot from the destination position. [Project and clip](../coordinates.md) the world rectangle.
    Skip an empty intersection.
-2. Keep the next visible sprite in the batch if its texture and blend mode match and the batch has room.
+2. Keep the next visible sprite in the batch if its texture, shader and blend mode match and the batch has room.
    Store the clipped rectangle in each instance. Different clips can share a draw.
 3. Issue the previous draw before changing the pipeline or descriptor. Update the [fragment parameters](shaders.md#draw-a-sprite)
    when the texture changes. Keep the same bindings across a capacity split.
+   In `Fit`, select integer coordinates for nearest sampling and fractional coordinates for linear sampling.
+   In `Cover`, keep fractional coordinates for both filters.
 4. Write the visible instance at the next buffer position. Issue the last pending draw before the pass ends.
 
 Never sort sprites by texture. Two translucent sprites can give different colors in opposite orders.
@@ -20,19 +23,20 @@ The application chooses the frame, order and lifetime of the atlas.
 
 ## Buffer layout
 
-The first nonempty frame allocates one host-visible buffer for `16 + 64 * MaxCommands` bytes.
+The first nonempty frame allocates one host-visible buffer for `16 + 80 * MaxCommands` bytes.
 The device can require more bytes. Check its allocation size and the FPAS instance size before writing.
 The first 12 bytes hold the six `uint16` indices 0, 1, 2, 2, 1, 3. Four bytes of padding follow.
 [Bind the index buffer](https://docs.vulkan.org/refpages/latest/refpages/source/vkCmdBindIndexBuffer.html) at offset zero.
 [Binding 0](https://docs.vulkan.org/refpages/latest/refpages/source/VkVertexInputBindingDescription.html)
-starts at byte 16, steps by 64 bytes and advances once per instance.
+starts at byte 16, steps by 80 bytes and advances once per instance.
 
 | Location | Offset in bytes | Format | Components |
 | --- | --- | --- | --- |
 | 0 | 0 | Four `float32` values | Left, top, width and height in clip space |
 | 1 | 16 | Four `int32` values | Camera minus world origin, then full destination size |
-| 2 | 32 | Four `int32` values | First sampled texel, then signed source size |
+| 2 | 32 | Four `int32` values | Source origin, then signed source size |
 | 3 | 48 | Four `float32` values | Linear red, green, blue and opacity multipliers |
+| 4 | 64 | Four `float32` values | Wind offset in normalized device coordinates and world pixels, then two padding values |
 
 Set the viewport and scissor to the drawable grid area.
 Use [`vkCmdDrawIndexed`](https://docs.vulkan.org/refpages/latest/refpages/source/vkCmdDrawIndexed.html)
@@ -48,10 +52,13 @@ The [pixel probe](../testing.md#compare-vulkan-pixels) compares this path with t
 [Wait for the previous submission](submission.md) before mapping the buffer.
 Write the indices on the first mapping. Write instances in order without wrapping at the batch limit.
 [Flush noncoherent memory](textures.md) and unmap before submission.
-Reuse the buffer and the two pipelines across size changes. Rebuild the pipelines if the attachment format changes.
+Reuse the buffer and pipelines across size changes. Each coordinate mode has a source-over and an additive pipeline.
+Create a separate pair for [distance coverage](shaders.md#reconstruct-distance-coverage) on the first frame that needs it.
+Release all pairs if the attachment format changes. Build the distance pair again on demand.
 Release the buffer after the last submission when the renderer closes.
 
 ## Source
 
 - [Command validation, clipping and draws](../../../../../src/fpas/std/graphics/vulkan/quads.fpas)
+- [Triangle validation and draws](../../../../../src/fpas/std/graphics/vulkan/mesh.fpas)
 - [Index prefix and instance attributes](../../../../../src/fpas/std/graphics/vulkan/instances.fpas)

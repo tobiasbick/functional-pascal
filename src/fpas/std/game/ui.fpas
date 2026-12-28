@@ -5,6 +5,7 @@ unit Std.Game.Ui;
 uses Std.Game as Game;
 uses Std.Game.Scene2D as S;
 uses Std.Game.Ui.Arrangement as L;
+uses Std.Game.Ui.Atlas as Atlas;
 uses Std.Game.Ui.Focus as Focus;
 uses Std.Game.Ui.Font as Font;
 uses Std.Game.Ui.Geometry as Geo;
@@ -13,7 +14,9 @@ uses Std.Game.Ui.Model as M;
 uses Std.Game.Ui.Paint as Paint;
 uses Std.Game.Ui.Routing as R;
 uses Std.Game.Ui.Skin as Sk;
+uses Std.Game.Ui.Typography as Text;
 uses Std.Graphics as G;
+uses Std.Graphics.TrueType as T;
 uses Std.Ui.Window as W;
 
 // Role of a game control.
@@ -35,10 +38,16 @@ public type NineSlice = Sk.NineSlice;
 public type Skin = Sk.Skin;
 
 // One glyph entry inside a proportional typeface atlas.
-public type Glyph = Sk.Glyph;
+public type Glyph = Text.Glyph;
+
+// Two consecutive glyph IDs for a horizontal pair adjustment.
+public type GlyphPair = T.Pair;
 
 // Optional proportional anti-aliased typeface atlas.
-public type Typeface = Sk.Typeface;
+public type Typeface = Text.Typeface;
+
+// A scene asset and the matching proportional typeface.
+public type FontAsset = Atlas.FontAsset;
 
 // One named element in the UI view.
 public type Control = M.Control;
@@ -69,6 +78,18 @@ public type Node = Geo.Node;
 
 // The built-in font and its shared white texel.
 public type Bitmap = Font.Bitmap;
+
+// Convert Baked into a linearly filtered image and a typeface for the application asset Name.
+// Match the coverage or distance shader and retain logical glyph destinations.
+// The desktop checks that all supplied asset names are unique before upload.
+public function FromAtlas(Baked: T.Atlas; Name: string): result of (FontAsset, UiError);
+ensures (Value: result of (FontAsset, UiError)): not Value.IsOk()
+  or (Value.Unwrap().Asset.Image.IsValid() and (Value.Unwrap().Asset.Filter = G.Filter.Linear)
+  and (Value.Unwrap().Typeface.Shader = Baked.Image.Shader)
+  and Value.Unwrap().Typeface.IsValid());
+begin
+  return Atlas.Convert(Baked, Name);
+end function;
 
 // Return a validated screen layout for Content at View using the scroll and selection state in Local.
 public function Arrange(Content: Page; View: G.Viewport; Local: State): result of (Layout, UiError);

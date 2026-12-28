@@ -1,0 +1,203 @@
+// [Documentation](../../../../../../docs/pascal/std/graphics/truetype.md)
+
+unit Std.Graphics.TrueType.Raster.Bake;
+
+uses Std.Collections.ArrayList as List;
+uses Std.Collections.Arrays as Arrays;
+uses Std.Graphics.Model as Graphics;
+uses Std.Graphics.TrueType.Limits as B;
+uses Std.Graphics.TrueType.Model as M;
+uses Std.Graphics.TrueType.Outline.Decode as Decode;
+uses Std.Graphics.TrueType.Outline.Raw as Raw;
+uses Std.Graphics.TrueType.Raster.Coverage as Coverage;
+uses Std.Graphics.TrueType.Raster.Distance as Distance;
+uses Std.Graphics.TrueType.Raster.Flatten as Flatten;
+uses Std.Graphics.TrueType.Raster.Model as R;
+uses Std.Graphics.TrueType.Raster.Packing as Packing;
+uses Std.Graphics.TrueType.Sfnt.Cmap as Cmap;
+uses Std.Math as Math;
+
+type Selection = record
+  Mapping: dict of int64 to int64 := [:];
+  Items: List.Buffer of R.Tile := List.Empty();
+  Ids: dict of int64 to boolean := [:];
+  Used: Raw.Usage := Raw.Usage();
+  Segments: int64 := 0;
+end record;
+
+type Size = record
+  Layout: float64;
+  Raster: float64;
+  PixelsPerEm: float64;
+  Sdf: option of R.SdfOptions;
+end record;
+
+function Include(
+  var Work: Selection;
+  Face: M.Face;
+  Id: int64;
+  Scale: Size;
+  Bounds: B.Limits
+): result of (boolean, B.FontError);
+begin
+  if Id in Work.Ids then
+    return Ok(false);
+  end if;
+  const Shape: M.Outline := try Decode.Glyph(Face, Id, Bounds, var Work.Used);
+  var Tile: R.Tile := try Flatten.Prepare(Shape, Id, Scale.Raster, Bounds, var Work.Segments);
+  if Scale.Sdf is Some(_) then
+    Tile.Item.Advance := (cast Shape.Advance as float64) * Scale.Layout;
+    Tile.Item.Bearing := (cast Shape.Bearing as float64) * Scale.Layout;
+    if not Distance.Expand(
+      var Tile.Item,
+      Scale.PixelsPerEm,
+      Scale.Sdf.Unwrap(),
+      Bounds.MaxSide
+    )
+    then
+      return Error(B.FontError.LimitExceeded);
+    end if;
+  end if;
+
+  List.Append(var Work.Items, Tile);
+  Work.Ids[Id] := true;
+  return Ok(true);
+end function;
+
+function Adjustments(
+  Face: M.Face;
+  Ids: dict of int64 to boolean;
+  Scale: float64
+): dict of R.Pair to float64;
+begin
+  var Values: dict of R.Pair to float64 := [:];
+  for Key: int64 in Face.Pairs do
+    const Left: int64 := Key div 65536;
+    const Right: int64 := Key mod 65536;
+    if (Left in Ids) and (Right in Ids) and (Face.Pairs[Key] <> 0) then
+      Values[R.Pair(Left := Left, Right := Right)] := (cast Face.Pairs[Key] as float64) * Scale;
+    end if;
+  end for;
+
+  return Values;
+end function;
+
+// Build an atlas for Scalars in Face at logical PixelsPerEm, sharing Bounds across the bake.
+// Supply Sdf for distance samples or None for coverage. Return the page or a font error.
+public function Make(
+  Face: M.Face;
+  Scalars: array of int64;
+  PixelsPerEm: float64;
+  Sdf: option of R.SdfOptions;
+  Bounds: B.Limits
+): result of (R.Atlas, B.FontError);
+ensures (Result: result of (R.Atlas, B.FontError)): not Result.IsOk()
+  or (Result.Unwrap().Image.IsValid() and (0 in Result.Unwrap().Glyphs));
+begin
+  if not Bounds.IsValid() then
+    return Error(B.FontError.InvalidLimits);
+  end if;
+
+  if Scalars.Length() > Bounds.MaxScalars then
+    return Error(B.FontError.LimitExceeded);
+  end if;
+
+  if not ((PixelsPerEm >= 1.0) and (PixelsPerEm <= 16384.0))
+    or ((Sdf is Some(_)) and not Sdf.Unwrap().IsValid())
+  then
+    return Error(B.FontError.InvalidRequest);
+  end if;
+  const Scale: float64 := PixelsPerEm / (cast Face.Info.UnitsPerEm as float64);
+  const Resolution: float64 := if Sdf is Some(_) then
+    (cast Sdf.Unwrap().TexelsPerEm as float64) / (cast Face.Info.UnitsPerEm as float64)
+  else
+    Scale
+  end if;
+  const Factors: Size := Size(
+    Layout := Scale,
+    Raster := Resolution,
+    PixelsPerEm := PixelsPerEm,
+    Sdf := Sdf
+  );
+  const Baseline: float64 := (cast Face.Info.Ascent as float64) * Scale;
+  const Descent: float64 := (cast Face.Info.Descent as float64) * Scale;
+  const Gap: float64 := (cast Face.Info.LineGap as float64) * Scale;
+  const Height: int64 := cast Math.Ceiling(
+    (cast (Face.Info.Ascent - Face.Info.Descent + Face.Info.LineGap) as float64) * Scale
+  ) as int64;
+  if Height <= 0 then
+    return Error(B.FontError.InvalidTable);
+  end if;
+
+  var Work: Selection := Selection();
+  discard try Include(var Work, Face, 0, Factors, Bounds);
+  for Code: int64 in Arrays.Sort(Scalars) do
+    if not Cmap.IsScalar(Code) then
+      return Error(B.FontError.InvalidRequest);
+    end if;
+
+    if not (Code in Work.Mapping) then
+      const Id: int64 := Cmap.Lookup(Face, Code);
+      Work.Mapping[Code] := Id;
+      discard try Include(var Work, Face, Id, Factors, Bounds);
+    end if;
+  end for;
+  var Tiles: array of R.Tile := Arrays.SortBy(List.Finish(Work.Items), Packing.Before);
+  var Remaining: int64 := Bounds.MaxWork;
+  const Side: int64 := Packing.Place(var Tiles, Bounds, var Remaining);
+  if Side = 0 then
+    return Error(B.FontError.LimitExceeded);
+  end if;
+
+  var Pixels: array of uint8 := array.CreateFilled(Side * Side * 4, cast 255 as uint8);
+  for I: int64 := 0 to Side * Side - 1 do
+    Pixels[4 * I + 3] := 0;
+  end for;
+  var Glyphs: dict of int64 to R.Glyph := [:];
+  for Tile: R.Tile in Tiles do
+    const Drawn: boolean := case Sdf of
+      when None: Coverage.Draw(Tile, Side, var Pixels, var Remaining);
+      when Some(const Settings: R.SdfOptions): Distance.Draw(
+        Tile, Side, PixelsPerEm, Settings, var Pixels, var Remaining
+      );
+    end case;
+    if not Drawn then
+      return Error(B.FontError.LimitExceeded);
+    end if;
+
+    Glyphs[Tile.Item.Id] := Tile.Item;
+  end for;
+
+  const Image: Graphics.Image := Graphics.Image(
+    Shader := if Sdf is Some(_) then
+      Graphics.Shader.Sdf
+    else
+      Graphics.Shader.Sprite
+    end if,
+    Space := if Sdf is Some(_) then
+      Graphics.Encoding.Linear
+    else
+      Graphics.Encoding.Srgb
+    end if,
+    Width := cast Side as int32,
+    Height := cast Side as int32,
+    Pixels := Pixels
+  );
+  return Ok(
+    R.Atlas(
+      PixelsPerEm := PixelsPerEm,
+      Sdf := Sdf,
+      Image := Image,
+      Scalars := Work.Mapping,
+      Glyphs := Glyphs,
+      Pairs := Adjustments(Face, Work.Ids, Scale),
+      Baseline := Baseline,
+      Descent := Descent,
+      LineGap := Gap,
+      LineHeight := Height
+    )
+  );
+end function;
+
+end unit;
+

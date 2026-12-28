@@ -17,7 +17,7 @@ Use this index for open work and deferred decisions. The [handbook](../pascal/RE
 | [Qwen4-35B-A3B review](qwen4-35b-a3b.md) | Deferred decisions on extension methods, the terminal escape character and reproducible dependencies |
 | [Runtime gaps](runtime-gaps.md) | Native targets, static ELF linking, deferred execution features and unchecked FPASM pointers |
 | [Scientific computing](science/README.md) | Quantities, performance, linear algebra, numerics, statistics, physics, signals, chemistry, geography, astronomy and dimensional analysis |
-| [TrueType font renderer](truetype/README.md) | Load local fonts on Windows and Linux, build glyph atlases in FPAS and draw game text without shipping a font |
+| [TrueType gaps](truetype-gaps.md) | Reconsider multi-channel signed distance fields only if an application shows excessive corner rounding |
 | [WebAssembly targets](wasm/README.md) | Cross-compile FPAS to wasm32 for freestanding modules, WASI commands and browser applications with CUI |
 
 Use the [documentation index](../README.md) to find implemented language, SDK and tool behavior.

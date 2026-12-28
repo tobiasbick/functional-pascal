@@ -58,12 +58,15 @@ begin
       Require(Report.View = Expected, 'Displayed transform mismatch');
       Require(Report.DrawCalls = Draws, 'Wrong draw count');
       Require(
-        (Report.Sprites = Sprites) and (Report.GeometryBytes = Sprites * 64),
+        (Report.Sprites = Sprites) and (Report.GeometryBytes = Sprites * 80),
         'Wrong visible geometry'
       );
-      Require(Report.BufferBytes >= 144, 'Missing two-sprite buffer');
+      Require(Report.BufferBytes >= 176, 'Missing two-sprite buffer');
       Require(Uploaded = Bytes, 'Wrong uploaded payload');
-      Console.WriteLn($"{State.Width}x{State.Height} draws={Report.DrawCalls} bytes={Uploaded}");
+      if '--fullscreen' in Process.Arguments() then
+        Console.WriteLn($"{State.Width}x{State.Height} draws={Report.DrawCalls} bytes={Uploaded}");
+      end if;
+
       return;
     end if;
 
@@ -160,6 +163,10 @@ begin
   var Bad: G.Image := Upload();
   Bad.Stride := 3;
   Require(G.Upload(View, Bad) is Error(G.GraphicsError.InvalidImage), 'Bad row stride');
+  Require(
+    G.UploadWithFilter(View, Bad, G.Filter.Linear) is Error(G.GraphicsError.InvalidImage),
+    'Bad filtered row stride'
+  );
   const Key: G.Texture := try G.Upload(View, Upload());
   Require(
     G.Upload(View, Upload()) is Error(G.GraphicsError.BudgetExceeded('texture bytes')),
@@ -216,7 +223,11 @@ begin
   );
   var Previous: G.Texture := Key;
   for Cycle: int64 := 1 to 3 do
-    const Next: G.Texture := try G.Upload(View, Upload());
+    const Next: G.Texture := if Cycle = 2 then
+      try G.Upload(View, Upload())
+    else
+      try G.UploadWithFilter(View, Upload(), G.Filter.Linear)
+    end if;
     Require(
       G.Draw(
         View,

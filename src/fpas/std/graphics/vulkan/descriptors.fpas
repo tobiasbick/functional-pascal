@@ -2,11 +2,13 @@
 
 unit Std.Graphics.Vulkan.Descriptors;
 
+uses Std.Graphics.Model as Graphics;
 uses Std.Graphics.Vulkan.Abi as Abi;
 uses Std.Graphics.Vulkan.Canvas as Canvas;
 uses Std.Graphics.Vulkan.Driver as Driver;
 uses Std.Graphics.Vulkan.Memory as Memory;
 uses Std.Graphics.Vulkan.Model as Model;
+uses Std.Graphics.Vulkan.Pipeline as Pipeline;
 uses Std.Graphics.Vulkan.Resources as Resources;
 uses Std.Graphics.Vulkan.Ui.Pipeline as UiPipeline;
 uses Std.Graphics.Vulkan.Ui.Textures as UiTextures;
@@ -112,22 +114,22 @@ type Update = cpointer of procedure(
   Copies: uint64
 );
 
-// Allocate a sampler, one descriptor per allowed texture and the pipeline layout for Context.
-// The sampler uses normalized coordinates, nearest sampling and mip level zero.
+// Allocate two clamp-to-edge samplers, a descriptor per texture and the layout for Context.
+// Both samplers use normalized coordinates and mip level zero. Close also handles partial setup.
 public function Open(Context: Canvas.Context): result of (boolean, Model.VulkanError);
+requires Context.Settings.IsValid();
+ensures (Answer: result of (boolean, Model.VulkanError)): not (Answer is Ok(false));
 begin
   const Data: Driver.View := Context.Session.Data;
   const State: Canvas.View := Context.Data;
   const Limit: int64 := Context.Settings.MaxTextures;
   const Count: uint32 := cast Limit as uint32;
-  const Make: Allocate := C.Assume(try Driver.Device(Data, 'vkAllocateDescriptorSets'));
-  discard try Driver.Device(Data, 'vkUpdateDescriptorSets');
-  discard try Resources.Create(
-    Data,
-    'Sampler',
-    SamplerInfo(Tag := 31, U := 2, V := 2, W := 2),
-    State.Sampler
-  );
+  var Sampler: SamplerInfo := SamplerInfo(Tag := 31, U := 2, V := 2, W := 2);
+  discard try Resources.Create(Data, 'Sampler', Sampler, State.NearestSampler);
+  Sampler.Mag := 1;
+  Sampler.Min := 1;
+  discard try Resources.Create(Data, 'Sampler', Sampler, State.LinearSampler);
+
   using const Bindings: C.Block of Binding := C.Allocate(1);
   Bindings.Store(0, Binding(Kind := 1, Count := 1, Stages := $10));
   discard try Resources.Create(
@@ -149,6 +151,8 @@ begin
     Data, 'DescriptorPool',
     PoolInfo(Tag := 33, MaxSets := Count, Count := 1, Sizes := Some(Sizes.Address())), State.Pool
   );
+  const Make: Allocate := C.Assume(try Driver.Device(Data, 'vkAllocateDescriptorSets'));
+  discard try Driver.Device(Data, 'vkUpdateDescriptorSets');
   using const Layouts: C.Block of uint64 := C.Allocate(Limit);
   using const Sets: C.Block of uint64 := C.Allocate(Limit);
   for I: int64 := 0 to Limit - 1 do
@@ -173,24 +177,30 @@ begin
   return Ok(true);
 end function;
 
-// Bind the uploaded image in Slot to the sampler of Context after its final transition.
-public procedure Bind(Context: Canvas.Context; Slot: Canvas.Slot);
+// Bind the uploaded view in Slot with the sampler for Sampling owned by Context.
+public procedure Bind(Context: Canvas.Context; Slot: Canvas.Slot; Sampling: Graphics.Filter);
+requires Context.Settings.IsValid();
 begin
   const Data: Driver.View := Context.Session.Data;
+  const Sampler: uint64 := case Sampling of
+    when Graphics.Filter.Nearest: C.Load(Context.Data.NearestSampler);
+    when Graphics.Filter.Linear: C.Load(Context.Data.LinearSampler);
+  end case;
   const Set: Update := C.Assume(Driver.Device(Data, 'vkUpdateDescriptorSets').Unwrap());
   using const Image: C.Block of Sample := C.Allocate(1);
   Image.Store(
     0,
-    Sample(Sampler := C.Load(Context.Data.Sampler), View := C.Load(Slot.View), Layout := 5)
+    Sample(Sampler := Sampler, View := C.Load(Slot.View), Layout := 5)
   );
   var Info: Write := Write(
     Tag := 35, Target := C.Load(Slot.Descriptor),
     Count := 1, Kind := 1, Images := Some(Image.Address())
   );
   Set(C.Load(Data.Device), 1, var Info, 0, 0);
+  C.Store(Slot.Linear, Sampling = Graphics.Filter.Linear);
 end procedure;
 
-// Release the geometry, pipelines, descriptor sets and layouts of Context after the final submission.
+// Release the geometry, pipelines, descriptor sets, layouts and samplers of Context after the final submission.
 public procedure Close(Context: Canvas.Context);
 begin
   const Data: Driver.View := Context.Session.Data;
@@ -200,14 +210,12 @@ begin
   Memory.Drop(Data, 'Buffer', State.MeshStream);
   Resources.Drop(Data, 'Pipeline', State.MeshPipeline);
   Memory.Drop(Data, 'Buffer', State.Stream);
-  Resources.Drop(Data, 'Pipeline', State.CoverAdditive);
-  Resources.Drop(Data, 'Pipeline', State.CoverPipeline);
-  Resources.Drop(Data, 'Pipeline', State.Additive);
-  Resources.Drop(Data, 'Pipeline', State.Pipeline);
+  Pipeline.Close(Data, State);
   Resources.Drop(Data, 'DescriptorPool', State.Pool);
   Resources.Drop(Data, 'PipelineLayout', State.Layout);
   Resources.Drop(Data, 'DescriptorSetLayout', State.SetLayout);
-  Resources.Drop(Data, 'Sampler', State.Sampler);
+  Resources.Drop(Data, 'Sampler', State.LinearSampler);
+  Resources.Drop(Data, 'Sampler', State.NearestSampler);
 end procedure;
 
 end unit;

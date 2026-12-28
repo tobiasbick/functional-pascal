@@ -85,6 +85,7 @@ Build and run the [standard library examples](../../../examples/std/README.md). 
 | [Std.Graphics](graphics.md) | Upload RGBA textures, draw ordered sprites and map pointer input to world pixels |
 | [Std.Graphics.Jpeg](graphics/jpeg.md) | Decode baseline and progressive JPEG files into opaque RGBA8 images |
 | [Std.Graphics.Png](graphics/png.md) | Decode sequential and Adam7 static PNG files into bounded RGBA8 images |
+| [Std.Graphics.TrueType](graphics/truetype.md) | Load a local font, inspect glyphs and bake a coverage atlas without a device |
 | [Std.Graphics.Vulkan](graphics/vulkan.md) | Select a device and present a solid color in a native window |
 | [Std.Interop.C](interop-c.md) | Describe C types and use C memory |
 | [Std.Io.Fs](io/fs.md) | Filesystem metadata and the common I/O error type |

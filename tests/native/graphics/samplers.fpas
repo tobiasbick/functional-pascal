@@ -1,0 +1,201 @@
+// [Documentation](../../../docs/pascal/std/graphics/testing.md)
+
+program TextureSamplers;
+
+uses Std.Console as Console;
+uses Std.Graphics as G;
+uses Std.Graphics.Vulkan as V;
+uses Std.Graphics.Vulkan.Abi as Abi;
+uses Std.Graphics.Vulkan.Canvas as Canvas;
+uses Std.Graphics.Vulkan.Descriptors as Descriptors;
+uses Std.Graphics.Vulkan.Driver as Driver;
+uses Std.Graphics.Vulkan.Textures as Textures;
+uses Std.Interop.C as C;
+uses Std.Ui.Window.Storage as Storage;
+
+// Read VkSamplerCreateInfo independently of the renderer's private record.
+@C.Layout
+type Info = record
+  Tag: uint32;
+  Next: uint64;
+  Flags: uint32;
+  Mag: uint32;
+  Min: uint32;
+  Mipmap: uint32;
+  U: uint32;
+  V: uint32;
+  W: uint32;
+  Bias: float32;
+  Anisotropy: uint32;
+  MaxAnisotropy: float32;
+  Compare: uint32;
+  CompareOp: uint32;
+  MinLod: float32;
+  MaxLod: float32;
+  Border: uint32;
+  Unnormalized: uint32;
+end record;
+
+type Create = cpointer of function(
+  Device: uint64;
+  var Description: Info;
+  Allocator: uint64;
+  var Handle: uint64
+): int32;
+
+type Destroy = cpointer of procedure(Device: uint64; Handle: uint64; Allocator: uint64);
+
+var Calls: uint32 := 0;
+var FailAt: uint32 := 0;
+var Released: array of uint64 := [];
+var FormatCode: uint32 := 0;
+
+function Make(Device: uint64; var Description: Info; Allocator: uint64; var Handle: uint64): int32;
+begin
+  if (Description.Tag <> 31) or (Description.Mag <> Calls) or (Description.Min <> Calls)
+    or (Description.Mipmap <> 0) or (Description.U <> 2) or (Description.V <> 2)
+    or (Description.W <> 2) or (Description.MinLod <> 0.0) or (Description.MaxLod <> 0.0)
+    or (Description.Unnormalized <> 0) or (Description.Anisotropy <> 0) or (Description.Compare <>
+    0)
+  then
+    panic('Invalid texture sampler');
+  end if;
+
+  Calls := Calls + 1;
+  Handle := cast Calls as uint64;
+  if Calls = FailAt then
+    return -2;
+  end if;
+
+  return 0;
+end function;
+
+procedure Drop(Device: uint64; Handle: uint64; Allocator: uint64);
+begin
+  Released := Released + [Handle];
+end procedure;
+
+procedure Inspect(Physical: uint64; Format: uint32; var Features: Abi.FormatProperties);
+begin
+  FormatCode := Format;
+  Features := Abi.FormatProperties(Linear := $1001, Optimal := 1);
+end procedure;
+
+function Resolve(Object: uint64; Name: string): option of cpointer of C.Untyped;
+begin
+  case Name of
+    when 'vkCreateSampler':
+      const Build: Create := C.Callback(Make);
+      return Some(C.Erase(Build));
+    when 'vkDestroySampler':
+      const Release: Destroy := C.Callback(Drop);
+      return Some(C.Erase(Release));
+    when 'vkGetPhysicalDeviceFormatProperties':
+      const Read: Abi.QueryFormat := C.Callback(Inspect);
+      return Some(C.Erase(Read));
+    else
+      return None;
+  end case;
+end function;
+
+procedure Partial(Context: Canvas.Context; Failure: uint32; Expected: array of uint64);
+begin
+  Calls := 0;
+  FailAt := Failure;
+  Released := [];
+  const Opened: result of (boolean, V.VulkanError) := Descriptors.Open(Context);
+  if Failure = 0 then
+    if not (Opened is Error(V.VulkanError.MissingCommand('vkDestroyDescriptorSetLayout'))) then
+      panic('Missing layout destructor ignored');
+    end if;
+  elsif not (Opened is Error(V.VulkanError.Native('vkCreateSampler', -2))) then
+    panic('Failed sampler creation ignored');
+  end if;
+
+  Descriptors.Close(Context);
+  Descriptors.Close(Context);
+  if (Released <> Expected) or (C.Load(Context.Data.NearestSampler) <> 0)
+    or (C.Load(Context.Data.LinearSampler) <> 0)
+  then
+    panic('Wrong order or duplicate sampler destruction');
+  end if;
+end procedure;
+
+procedure Mismatches(Context: Canvas.Context);
+begin
+  var Field: G.Image := G.Image(
+    Width := 1, Height := 1, Pixels := [cast 255 as uint8, 255, 255, 128],
+    Shader := G.Shader.Sdf
+  );
+  FormatCode := 0;
+  if not (Textures.Upload(
+    Context,
+    Field,
+    G.Filter.Linear
+  ) is Error(G.GraphicsError.InvalidImage))
+  then
+    panic('SDF accepted sRGB storage');
+  end if;
+
+  Field.Space := G.Encoding.Linear;
+  if not (Textures.Upload(Context, Field, G.Filter.Nearest) is Error(G.GraphicsError.InvalidImage))
+    or (FormatCode <> 0) or (C.Load(Context.Data.Serial) <> 0) or (C.Load(Context.Data.Bytes) <> 0)
+    or (C.Load(Context.Data.Uploaded) <> 0)
+  then
+    panic('Distance upload reached Vulkan before checking the filter and encoding');
+  end if;
+end procedure;
+
+procedure Unsupported(
+  Context: Canvas.Context;
+  Space: G.Encoding;
+  Shader: G.Shader;
+  Expected: uint32
+);
+begin
+  FormatCode := 0;
+  const Image: G.Image := G.Image(
+    Width := 1,
+    Height := 1,
+    Pixels := [cast 255 as uint8, 255, 255, 0],
+    Space := Space, Shader := Shader
+  );
+  const Upload: result of (G.Texture, G.GraphicsError) := Textures.Upload(
+    Context,
+    Image,
+    G.Filter.Linear
+  );
+  if not (Upload is
+    Error(G.GraphicsError.Backend(V.VulkanError.Unsupported('linear texture filtering'))))
+    or (FormatCode <> Expected) or (C.Load(Context.Data.Bytes) <> 0)
+    or (C.Load(Context.Data.Uploaded) <> 0) or (C.Load(Context.Data.Serial) <> 0)
+  then
+    panic('Unsupported optimal tiling consumed a slot or the upload budget');
+  end if;
+end procedure;
+
+begin
+  using const Block: C.Block of Driver.State := C.Allocate(1);
+  using const Owner: C.Block of Storage.State := C.Allocate(1);
+  using const Renderer: C.Block of Canvas.State := C.Allocate(1);
+  const Lookup: Driver.Resolver := C.Callback(Resolve);
+  const Session: Driver.Context := Driver.Context(
+    Root := Lookup, Data := Block.Address(), Window := Owner.Address()
+  );
+  C.Store(Session.Data.Resolve, Some(Lookup));
+  const Context: Canvas.Context := Canvas.Context(
+    Session := Session, Data := Renderer.Address(),
+    Settings := G.Options(MaxTextures := 1), WindowId := 2, Id := 3
+  );
+  Partial(Context, 1, []);
+  Partial(Context, 2, [cast 1 as uint64]);
+  Partial(Context, 0, [cast 2 as uint64, 1]);
+  Mismatches(Context);
+  Unsupported(Context, G.Encoding.Srgb, G.Shader.Sprite, 43);
+  Unsupported(Context, G.Encoding.Linear, G.Shader.Sprite, 37);
+  Unsupported(Context, G.Encoding.Linear, G.Shader.Sdf, 37);
+  Console.WriteLn('texture sampler checks passed');
+end;
+
+end program;
+

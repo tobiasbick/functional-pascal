@@ -4,6 +4,14 @@ The [2D renderer](../../graphics.md) owns textures for the lifetime of one [pres
 A texture ID contains the window ID, presentation number, slot and upload generation.
 Check the first two values before indexing the slot table. A live slot must have a matching nonzero generation.
 
+## Choose a sampler
+
+The renderer creates two [samplers](https://docs.vulkan.org/refpages/latest/refpages/source/VkSamplerCreateInfo.html).
+Each uses normalized coordinates, clamp-to-edge addressing and mip level zero.
+One uses nearest filtering for both magnification and minification. The other uses linear filtering for both.
+The [upload call](../../graphics.md#supply-pixels) selects the sampler independently of the RGB encoding for color images.
+Distance fields require linear encoding and filtering. Reject a mismatch before waiting, allocating or charging the upload budget.
+
 ## Create an upload
 
 Validate the image and the renderer limits before device allocation.
@@ -13,6 +21,8 @@ The byte budget counts the unpadded RGBA rows.
 
 1. Query format and usage support for an optimal 2D image with one mip level, one layer and one sample.
    Use `R8G8B8A8_SRGB` for sRGB input and `R8G8B8A8_UNORM` for linear input.
+   For linear sampling, check the [optimal tiling features](https://docs.vulkan.org/refpages/latest/refpages/source/VkFormatFeatureFlagBits.html)
+   for sampled images and linear filtering. Report `Unsupported('linear texture filtering')` if either feature is missing.
 2. Allocate the size from the device memory requirements. Bind the image at offset zero in its own allocation.
    Check the heap index and size against the [allocation requirements](https://docs.vulkan.org/refpages/latest/refpages/source/vkAllocateMemory.html).
    Exclude tile heaps and memory types that require lazy allocation, [protected images](https://docs.vulkan.org/refpages/latest/refpages/source/vkBindImageMemory.html)
@@ -27,7 +37,9 @@ The byte budget counts the unpadded RGBA rows.
    Copy the buffer into the image. Change the layout to shader read-only.
    The second barrier makes the transfer writes visible to fragment shader reads.
 6. Submit with a fence. Wait for completion before releasing the staging buffer and its memory.
-   Write the combined image and sampler descriptor. Publish the ID after success.
+   Write the image view and selected sampler into the slot's combined descriptor on every upload.
+   Record the filter for [sprite coordinates](shaders.md#draw-a-sprite) and the shader for command validation.
+   Publish the ID after success. Clear both settings when the slot becomes free.
 
 Each upload completes synchronously. Load reusable textures before the frame loop.
 A failed upload releases the partial allocation. A lost device ends the renderer session.
@@ -39,10 +51,10 @@ If the last submission is pending, retain the allocation and charge its bytes un
 A draw can collect retired slots after acquisition. A new upload can also wait and collect them.
 Destroy the view and image before freeing the memory. Reuse the slot's descriptor only after retirement.
 
-The descriptor pool, sampler, [pipeline layout](shaders.md) and [geometry buffer](batches.md) belong to the renderer.
+The descriptor pool, samplers, [pipeline layout](shaders.md) and [geometry buffer](batches.md) belong to the renderer.
 They survive a change of window size. A [swapchain replacement](swapchain.md) has its own image views and framebuffers.
-At scope exit, wait for the device unless it is lost. Release the buffer, both pipelines, descriptor pool, layouts, sampler and texture table
-before closing the presentation scope.
+At scope exit, wait for the device unless it is lost. Release the buffer, pipelines, descriptor pool, layouts, samplers and texture table
+before closing the presentation scope. If setup fails, release only the handles that setup created.
 
 ## UI texture table
 
@@ -59,5 +71,5 @@ Destroyed textures stay alive while GPU work is in flight or while `SetHoldDefer
 - [Map, flush and invalidate](../../../../../src/fpas/std/graphics/vulkan/mapping.fpas)
 - [Image properties and views](../../../../../src/fpas/std/graphics/vulkan/images.fpas)
 - [Staging and layout transitions](../../../../../src/fpas/std/graphics/vulkan/transfers.fpas)
-- [Sampler, descriptors and pipeline layout](../../../../../src/fpas/std/graphics/vulkan/descriptors.fpas)
+- [Samplers, descriptors and pipeline layout](../../../../../src/fpas/std/graphics/vulkan/descriptors.fpas)
 - [Upload, validation and retirement](../../../../../src/fpas/std/graphics/vulkan/textures.fpas)

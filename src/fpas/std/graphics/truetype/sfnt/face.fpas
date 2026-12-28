@@ -1,0 +1,138 @@
+// [Documentation](../../../../../../docs/pascal/std/graphics/truetype.md)
+
+unit Std.Graphics.TrueType.Sfnt.Face;
+
+uses Std.Graphics.TrueType.Limits as B;
+uses Std.Graphics.TrueType.Model as M;
+uses Std.Graphics.TrueType.Sfnt.Cmap as Cmap;
+uses Std.Graphics.TrueType.Sfnt.Directory as D;
+uses Std.Graphics.TrueType.Sfnt.Kerning as Kern;
+uses Std.Graphics.TrueType.Sfnt.Read as R;
+
+function UsesTypographicMetrics(Data: array of uint8; Style: D.Span): boolean;
+begin
+  if Style.Size < 96 then
+    return false;
+  end if;
+  const Version: int64 := R.U16(Data, Style.At);
+  const Complete: boolean := (Version = 4) or ((Version >= 5) and (Style.Size >= 100));
+  return Complete and ((R.U16(Data, Style.At + 62) and 128) <> 0);
+end function;
+
+function Lines(
+  Data: array of uint8;
+  Tables: D.Tables;
+  Fallback: int64;
+  Em: int64;
+  Glyphs: int64
+): M.Metrics;
+begin
+  var At: int64 := Fallback;
+  if D.Style in Tables then
+    const Style: D.Span := Tables[D.Style];
+    if UsesTypographicMetrics(Data, Style) then
+      At := Style.At + 68;
+    end if;
+  end if;
+
+  return M.Metrics(
+    UnitsPerEm := Em, GlyphCount := Glyphs, Ascent := R.I16(Data, At),
+    Descent := R.I16(Data, At + 2), LineGap := R.I16(Data, At + 4)
+  );
+end function;
+
+function Locations(
+  Data: array of uint8;
+  Tables: D.Tables;
+  Glyphs: int64;
+  Kind: int64
+): result of (array of int64, B.FontError);
+begin
+  const Width: int64 := if Kind = 0 then
+    2
+  else
+    4
+  end if;
+  const Loca: D.Span := try D.Require(Tables, $6C6F6361, Width * (Glyphs + 1));
+  const Glyf: D.Span := try D.Require(Tables, $676C7966, 0);
+  var Offsets: array of int64 := array.CreateFilled(Glyphs + 1, 0);
+  var Previous: int64 := 0;
+  for I: int64 := 0 to Glyphs do
+    const At: int64 := Loca.At + I * Width;
+    const Value: int64 := if Kind = 0 then
+      2 * R.U16(Data, At)
+    else
+      R.U32(Data, At)
+    end if;
+    if (Value < Previous) or (Value > Glyf.Size) then
+      return Error(B.FontError.InvalidTable);
+    end if;
+
+    Offsets[I] := Glyf.At + Value;
+    Previous := Value;
+  end for;
+
+  return Ok(Offsets);
+end function;
+
+// Validate the shared tables of Data under Bounds. Keep glyph bodies for lazy decoding.
+public function Parse(Data: array of uint8; Bounds: B.Limits): result of (M.Face, B.FontError);
+ensures (Result: result of (M.Face, B.FontError)): not Result.IsOk()
+  or (Result.Unwrap().Info.GlyphCount > 0);
+begin
+  if not Bounds.IsValid() then
+    return Error(B.FontError.InvalidLimits);
+  end if;
+
+  if Data.Length() > Bounds.MaxInputBytes then
+    return Error(B.FontError.LimitExceeded);
+  end if;
+  const Tables: D.Tables := try D.Index(Data, Data.Length(), Bounds);
+  // Exclude variable, CFF, bitmap and color formats even when a fallback glyf table exists.
+  const Unsupported: array of int64 := [
+    $66766172, $67766172, $43464620, $43464632, $434F4C52, $43424454, $73626978, $53564720
+  ];
+  for Tag: int64 in Unsupported do
+    if Tag in Tables then
+      return Error(B.FontError.Unsupported);
+    end if;
+  end for;
+
+  const Head: D.Span := try D.Require(Tables, $68656164, 54);
+  const Maxp: D.Span := try D.Require(Tables, $6D617870, 32);
+  const Hhea: D.Span := try D.Require(Tables, $68686561, 36);
+  const Map: D.Span := try D.Require(Tables, $636D6170, 4);
+  const Glyphs: int64 := R.U16(Data, Maxp.At + 4);
+  const Em: int64 := R.U16(Data, Head.At + 18);
+  const Kind: int64 := R.U16(Data, Head.At + 50);
+  const Full: int64 := R.U16(Data, Hhea.At + 34);
+  if (R.U32(Data, Head.At) <> 65536) or (R.U32(Data, Head.At + 12) <> $5F0F3CF5)
+    or (R.U32(Data, Maxp.At) <> 65536) or (R.U32(Data, Hhea.At) <> 65536)
+    or (Em < 16) or (Em > 16384) or (Kind > 1) or (Full < 1) or (Full > Glyphs)
+  then
+    return Error(B.FontError.InvalidTable);
+  end if;
+
+  if Glyphs > Bounds.MaxGlyphs then
+    return Error(B.FontError.LimitExceeded);
+  end if;
+
+  const Hmtx: D.Span := try D.Require(Tables, $686D7478, 2 * (Full + Glyphs));
+  const Offsets: array of int64 := try Locations(Data, Tables, Glyphs, Kind);
+  const Mapping: M.Mapping := try Cmap.SelectMap(Data, Map, Glyphs);
+  const Info: M.Metrics := Lines(Data, Tables, Hhea.At + 4, Em, Glyphs);
+  var Pairs: dict of int64 to int64 := [:];
+  if $6B65726E in Tables then
+    Pairs := try Kern.Parse(Data, Tables[$6B65726E], Glyphs, Bounds.MaxPairs);
+  end if;
+
+  return Ok(
+    M.Face(
+      Data := Data, Bounds := Bounds, Info := Info, Map := Mapping,
+      Offsets := Offsets, MetricsAt := Hmtx.At, FullMetrics := Full, Pairs := Pairs
+    )
+  );
+end function;
+
+end unit;
+

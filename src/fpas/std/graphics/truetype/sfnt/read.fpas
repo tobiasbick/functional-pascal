@@ -1,0 +1,41 @@
+// [Documentation](../../../../../../docs/pascal/std/graphics/truetype.md)
+
+unit Std.Graphics.TrueType.Sfnt.Read;
+
+// Check a half-open range at Start with Size bytes against the immediate container Length.
+public function Fits(Start: int64; Size: int64; Length: int64): boolean;
+begin
+  return (Start >= 0) and (Size >= 0) and (Start <= Length) and (Size <= Length - Start);
+end function;
+
+// Read an unsigned big-endian word at At in Data after checking the containing structure.
+public function U16(Data: array of uint8; At: int64): int64;
+requires Fits(At, 2, Data.Length());
+ensures (Value: int64): (Value >= 0) and (Value <= 65535);
+begin
+  return (cast Data[At] as int64) * 256 + cast Data[At + 1] as int64;
+end function;
+
+// Read a signed big-endian word at At in Data.
+public function I16(Data: array of uint8; At: int64): int64;
+requires Fits(At, 2, Data.Length());
+ensures (Value: int64): (Value >= -32768) and (Value <= 32767);
+begin
+  const Value: int64 := U16(Data, At);
+  return if Value >= 32768 then
+    Value - 65536
+  else
+    Value
+  end if;
+end function;
+
+// Read an unsigned big-endian double word at At in Data.
+public function U32(Data: array of uint8; At: int64): int64;
+requires Fits(At, 4, Data.Length());
+ensures (Value: int64): (Value >= 0) and (Value <= 4294967295);
+begin
+  return U16(Data, At) * 65536 + U16(Data, At + 2);
+end function;
+
+end unit;
+

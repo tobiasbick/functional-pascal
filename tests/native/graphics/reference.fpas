@@ -25,6 +25,15 @@ public type Layer = record
   public Image: G.Image;
   // Test source, destination and clip.
   public Command: G.Quad;
+  // Sampling expected for this upload.
+  public Filter: G.Filter := G.Filter.Nearest;
+end record;
+
+type Texel = record
+  R: float64;
+  G: float64;
+  B: float64;
+  A: float64;
 end record;
 
 function Linear(Value: int64; Space: G.Encoding): float64;
@@ -69,15 +78,14 @@ end function;
 
 function Mix(
   Dest: int64;
-  Source: uint8;
-  Space: G.Encoding;
+  Source: float64;
   Tint: float32;
   Alpha: float64;
   BackgroundWeight: float64
 ): int64;
 begin
   return Encode(
-    Linear(cast Source as int64, Space) * (cast Tint as float64) * Alpha + Linear(
+    Source * (cast Tint as float64) * Alpha + Linear(
       Dest,
       G.Encoding.Srgb
     ) * BackgroundWeight
@@ -96,31 +104,140 @@ begin
   end if);
 end function;
 
-function Composite(Dest: Pixel; Image: G.Image; Quad: G.Quad; X: int64; Y: int64): Pixel;
+function Clamp(Index: int64; Length: int32): int64;
 begin
-  const I: int64 := Y * Image.RowBytes() + X * 4;
-  const Opacity: uint8 := Image.Pixels[I + 3];
-  if (Opacity = 0) or (Quad.Tint.Alpha = 0.0) then
+  if Index < 0 then
+    return 0;
+  elsif Index >= (cast Length as int64) then
+    return (cast Length as int64) - 1;
+  end if;
+
+  return Index;
+end function;
+
+function Read(Image: G.Image; X: int64; Y: int64): Texel;
+begin
+  const I: int64 := Clamp(Y, Image.Height) * Image.RowBytes() + Clamp(X, Image.Width) * 4;
+  return Texel(
+    R := Linear(cast Image.Pixels[I] as int64, Image.Space),
+    G := Linear(cast Image.Pixels[I + 1] as int64, Image.Space),
+    B := Linear(cast Image.Pixels[I + 2] as int64, Image.Space),
+    A := (cast Image.Pixels[I + 3] as float64) / 255.0
+  );
+end function;
+
+function Between(A: Texel; B: Texel; T: float64): Texel;
+begin
+  return Texel(
+    R := A.R + (B.R - A.R) * T, G := A.G + (B.G - A.G) * T,
+    B := A.B + (B.B - A.B) * T, A := A.A + (B.A - A.A) * T
+  );
+end function;
+
+// U and V are distances from the outer edges of the image in texels.
+function Filtered(Item: Layer; U: float64; V: float64): Texel;
+begin
+  if Item.Filter = G.Filter.Nearest then
+    return Read(Item.Image, cast Math.Floor(U) as int64, cast Math.Floor(V) as int64);
+  end if;
+
+  const X: int64 := cast Math.Floor(U - 0.5) as int64;
+  const Y: int64 := cast Math.Floor(V - 0.5) as int64;
+  const T: float64 := U - 0.5 - (cast X as float64);
+  return Between(
+    Between(Read(Item.Image, X, Y), Read(Item.Image, X + 1, Y), T),
+    Between(Read(Item.Image, X, Y + 1), Read(Item.Image, X + 1, Y + 1), T),
+    V - 0.5 - (cast Y as float64)
+  );
+end function;
+
+function Composite(Dest: Pixel; Item: Layer; Color: Texel): Pixel;
+begin
+  const Quad: G.Quad := Item.Command;
+  if (Color.A = 0.0) or (Quad.Tint.Alpha = 0.0) then
     return Dest;
   end if;
   const Tint: G.Color := Quad.Tint;
-  const Alpha: float64 := ((cast Opacity as float64) / 255.0) * (cast Tint.Alpha as float64);
+  const Alpha: float64 := Color.A * (cast Tint.Alpha as float64);
   const Weight: float64 := if Quad.Blend = G.Blend.Additive then
     1.0
   else
     1.0 - Alpha
   end if;
   return Pixel(
-    R := Mix(Dest.R, Image.Pixels[I], Image.Space, Tint.Red, Alpha, Weight),
-    G := Mix(Dest.G, Image.Pixels[I + 1], Image.Space, Tint.Green, Alpha, Weight),
-    B := Mix(Dest.B, Image.Pixels[I + 2], Image.Space, Tint.Blue, Alpha, Weight),
+    R := Mix(Dest.R, Color.R, Tint.Red, Alpha, Weight),
+    G := Mix(Dest.G, Color.G, Tint.Green, Alpha, Weight),
+    B := Mix(Dest.B, Color.B, Tint.Blue, Alpha, Weight),
     A := cast Math.Round(
       255.0 * Alpha + (cast Dest.A as float64) * (1.0 - Alpha)
     ) as int64,
-    Rounded := (Alpha <> 1.0) or (Image.Space = G.Encoding.Linear) or (Quad.Blend =
+    Rounded := (Alpha <> 1.0) or (Item.Image.Space = G.Encoding.Linear) or (Item.Filter =
+      G.Filter.Linear) or (Quad.Blend =
       G.Blend.Additive)
       or (Tint.Red <> 1.0) or (Tint.Green <> 1.0) or (Tint.Blue <> 1.0)
   );
+end function;
+
+// A projected edge covers every drawable pixel that intersects the logical rectangle.
+function Intersects(Left: float64; Top: float64; W: float64; H: float64; Box: G.Rect): boolean;
+begin
+  return (Left < (cast Box.X as float64) + (cast Box.Width as float64))
+    and (Top < (cast Box.Y as float64) + (cast Box.Height as float64))
+    and (Left + W > (cast Box.X as float64)) and (Top + H > (cast Box.Y as float64));
+end function;
+
+function Fractional(Dest: Pixel; Item: Layer; View: G.Viewport; X: int32; Y: int32): Pixel;
+begin
+  const W: float64 := 1.0 / View.ScaleX;
+  const H: float64 := 1.0 / View.ScaleY;
+  const Left: float64 := View.CropOriginX + (cast (X - View.Area.X) as float64) * W;
+  const Top: float64 := View.CropOriginY + (cast (Y - View.Area.Y) as float64) * H;
+  const Quad: G.Quad := Item.Command;
+  if (Quad.Clip is Some(_)) and not Intersects(Left, Top, W, H, Quad.Clip.Unwrap()) then
+    return Dest;
+  end if;
+
+  const Zoom: float64 := cast View.Camera.Zoom as float64;
+  const WorldX: float64 := (cast View.Camera.X as float64) + Left / Zoom;
+  const WorldY: float64 := (cast View.Camera.Y as float64) + Top / Zoom;
+  const A: G.Rect := Quad.Destination;
+  const Px: float64 := WorldX + (cast Quad.Pivot.X as float64);
+  const Py: float64 := WorldY + (cast Quad.Pivot.Y as float64);
+  if not Intersects(Px, Py, W / Zoom, H / Zoom, A) then
+    return Dest;
+  end if;
+
+  const U: float64 := (Px + 0.5 * W / Zoom - (cast A.X as float64)) / (cast A.Width as float64);
+  const V: float64 := (Py + 0.5 * H / Zoom - (cast A.Y as float64)) / (cast A.Height as float64);
+  const S: G.Rect := Quad.Source;
+  const Tx: float64 := (cast S.X as float64) + (if Quad.FlipX then
+    1.0 - U
+  else
+    U
+  end if) *
+    (cast S.Width as float64);
+  const Ty: float64 := (cast S.Y as float64) + (if Quad.FlipY then
+    1.0 - V
+  else
+    V
+  end if) *
+    (cast S.Height as float64);
+  const Color: Texel := Filtered(Item, Tx, Ty);
+  if Quad.Shader = G.Shader.Sdf then
+    // The test ramps are affine. Their derivatives are independent of fragment pairing.
+    const Dx: float64 := (cast S.Width as float64) * W / Zoom / (cast A.Width as float64);
+    const Dy: float64 := (cast S.Height as float64) * H / Zoom / (cast A.Height as float64);
+    const Rate: float64 := Math.Abs(Filtered(Item, Tx + Dx, Ty).A - Color.A) +
+      Math.Abs(Filtered(Item, Tx, Ty + Dy).A - Color.A);
+    const Mask: float64 := 0.5 + (Color.A - 0.5) / Math.Max(0.0001, Rate);
+    return Composite(
+      Dest,
+      Item,
+      Texel(R := 1.0, G := 1.0, B := 1.0, A := Math.Max(0.0, Math.Min(1.0, Mask)))
+    );
+  end if;
+
+  return Composite(Dest, Item, Color);
 end function;
 
 // Rasterize Layers in order at drawable pixel X and Y over Initial.
@@ -146,6 +263,11 @@ begin
   const WorldY: int64 := (cast View.Camera.Y as int64) + (cast (Row div View.Camera.Zoom) as int64);
   var Value: Pixel := Initial;
   for Item: Layer in Layers do
+    if (Item.Filter = G.Filter.Linear) or (View.Mode = G.ScaleMode.Cover) then
+      Value := Fractional(Value, Item, View, X, Y);
+      continue;
+    end if;
+
     const Quad: G.Quad := Item.Command;
     if (Quad.Clip is Some(_)) and not Quad.Clip.Unwrap().Contains(Column, Row) then
       continue;
@@ -158,10 +280,11 @@ begin
     end if;
     const S: G.Rect := Quad.Source;
     Value := Composite(
-      Value,
-      Item.Image, Quad,
-      Sample(U, A.Width, S.X, S.Width, Quad.FlipX),
-      Sample(V, A.Height, S.Y, S.Height, Quad.FlipY)
+      Value, Item, Read(
+        Item.Image,
+        Sample(U, A.Width, S.X, S.Width, Quad.FlipX),
+        Sample(V, A.Height, S.Y, S.Height, Quad.FlipY)
+      )
     );
   end for;
 

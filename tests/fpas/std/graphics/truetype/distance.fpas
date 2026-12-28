@@ -1,0 +1,268 @@
+// [Documentation](../../../../../docs/pascal/std/graphics/truetype.md)
+
+unit Tests.Fpas.Std.Graphics.TrueType.Distance;
+
+uses Std.Graphics as G;
+uses Std.Graphics.TrueType as T;
+uses Std.Math as Math;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+uses Tests.Fpas.Std.Graphics.TrueType.Files as F;
+uses Tests.Fpas.Std.Graphics.TrueType.Shapes as S;
+
+function Face(A: array of uint8): T.Font;
+begin
+  return T.LoadBytes(F.Pack(F.Parts(A, S.Box(0, 0, 100, 100), false)), T.Limits()).Unwrap();
+end function;
+
+function Page(A: array of uint8): T.Atlas;
+begin
+  return T.BakeSdf(Face(A), [65], 40.0, T.SdfOptions(), T.Limits()).Unwrap();
+end function;
+
+function Alpha(Atlas: T.Atlas; X: int64; Y: int64): int64;
+begin
+  const Item: T.Glyph := Atlas.Glyphs[1];
+  const Column: int64 := (cast Item.Source.X as int64) + X - Item.OffsetX;
+  const Row: int64 := (cast Item.Source.Y as int64) + Y - Item.OffsetY;
+  return cast Atlas.Image.Pixels[Atlas.Image.RowBytes() * Row + Column * 4 + 3] as int64;
+end function;
+
+function Level(Distance: float64; Spread: float64): int64;
+begin
+  if Distance >= Spread then
+    return 255;
+  elsif Distance <= -Spread then
+    return 0;
+  end if;
+
+  return cast Math.Floor(255.0 * (0.5 + 0.5 * Distance / Spread) + 0.5) as int64;
+end function;
+
+// Analytic distance to an axis-aligned 20 by 28 box centered at (10,-14).
+function Rectangle(X: float64; Y: float64): float64;
+begin
+  const Dx: float64 := Math.Abs(X - 10.0) - 10.0;
+  const Dy: float64 := Math.Abs(Y + 14.0) - 14.0;
+  if (Dx > 0.0) and (Dy > 0.0) then
+    return -Math.Sqrt(Dx * Dx + Dy * Dy);
+  end if;
+
+  return if Dx > Dy then
+    -Dx
+  else
+    -Dy
+  end if;
+end function;
+
+@Test.Fact
+procedure MatchesEuclideanDistancesIncludingCornersSaturationAndGutters();
+begin
+  const Atlas: T.Atlas := Page(S.Box(0, 0, 500, 700));
+  const A: T.Glyph := Atlas.Glyphs[1];
+  Assert.Equal(T.SdfOptions(TexelsPerEm := 40, Spread := 6), Atlas.Sdf.Unwrap());
+  Assert.Equal(G.Encoding.Linear, Atlas.Image.Space);
+  Assert.Equal(G.Shader.Sdf, Atlas.Image.Shader);
+  Assert.IsTrue(Atlas.Image.Supports(G.Filter.Linear));
+  Assert.IsFalse(Atlas.Image.Supports(G.Filter.Nearest));
+  Assert.Equal(-6, A.OffsetX);
+  Assert.Equal(-34, A.OffsetY);
+  Assert.Equal(cast 32 as int32, A.Source.Width);
+  Assert.Equal(cast 40 as int32, A.Source.Height);
+  for Y: int64 := -36 to 7 do
+    for X: int64 := -8 to 27 do
+      const D: float64 := Rectangle((cast X as float64) + 0.5, (cast Y as float64) + 0.5);
+      Assert.Equal(Level(D, 6.0), Alpha(Atlas, X, Y));
+    end for;
+  end for;
+end procedure;
+
+@Test.Fact
+procedure KeepsTheBoundaryAtFractionalLogicalSizes();
+begin
+  const Pixels: float64 := 18.5;
+  const Font: T.Font := Face(S.Box(0, 0, 500, 700));
+  const Field: T.Atlas := T.BakeSdf(Font, [65], Pixels, T.SdfOptions(), T.Limits()).Unwrap();
+  const Item: T.Glyph := Field.Glyphs[1];
+  const Scale: float64 := 40.0 / Pixels;
+  const Dx: float64 := Scale * (cast Item.Width as float64) / (cast Item.Source.Width as float64);
+  const Dy: float64 := Scale * (cast Item.Height as float64) / (cast Item.Source.Height as float64);
+  Assert.IsTrue((Dx < 1.0) and (Dy < 1.0) and (Dx <> Dy));
+  for Row: int32 := 0 to Item.Source.Height - 1 do
+    const Y: float64 := Scale * (cast Item.OffsetY as float64) + ((cast Row as float64) + 0.5) * Dy;
+    for Column: int32 := 0 to Item.Source.Width - 1 do
+      const X: float64 := Scale * (cast Item.OffsetX as float64) + ((cast Column as float64) +
+        0.5) * Dx;
+      const Offset: int64 := Field.Image.RowBytes() * (cast (Item.Source.Y + Row) as int64) +
+        4 * (cast (Item.Source.X + Column) as int64);
+      Assert.Equal(Level(Rectangle(X, Y), 6.0), cast Field.Image.Pixels[Offset + 3] as int64);
+    end for;
+  end for;
+end procedure;
+
+@Test.Fact
+procedure SplitsObliqueEdgesWhereTheirVisiblePartsCross();
+begin
+  const Flags: array of uint8 := array.CreateFilled(6, cast 1 as uint8);
+  const Triangles: T.Atlas := Page(
+    S.Simple(
+      [2, 5], Flags,
+      [0, 800, 0, 200, 800, 200], [0, 0, 800, 0, 600, 600]
+    )
+  );
+  const Union: T.Atlas := Page(
+    S.Simple(
+      [5], Flags,
+      [0, 800, 500, 800, 200, 0], [0, 0, 300, 600, 600, 800]
+    )
+  );
+  Assert.IsTrue(Triangles.Image = Union.Image);
+end procedure;
+
+@Test.Fact
+procedure ResumesAnEdgeAfterAHiddenMiddleSection();
+begin
+  const Cross: T.Atlas := Page(
+    S.Simple(
+      [3, 7], array.CreateFilled(8, cast 1 as uint8),
+      [250, 500, 500, 250, 0, 750, 750, 0], [0, 0, 750, 750, 250, 250, 500, 500]
+    )
+  );
+  const Union: T.Atlas := Page(
+    S.Simple(
+      [11], array.CreateFilled(12, cast 1 as uint8),
+      [250, 500, 500, 750, 750, 500, 500, 250, 250, 0, 0, 250],
+      [0, 0, 250, 250, 500, 500, 750, 750, 500, 500, 250, 250]
+    )
+  );
+  Assert.IsTrue(Cross.Image = Union.Image);
+  Assert.Equal(255, Alpha(Cross, 15, -16));
+end procedure;
+
+@Test.Fact
+procedure ExcludesPartialOverlapsSharedEdgesAndCancelledContours();
+begin
+  const Flags: array of uint8 := array.CreateFilled(8, cast 1 as uint8);
+  const Overlap: T.Atlas := Page(
+    S.Simple(
+      [3, 7], Flags,
+      [0, 500, 500, 0, 250, 750, 750, 250], [0, 0, 500, 500, 250, 250, 750, 750]
+    )
+  );
+  const Union: T.Atlas := Page(
+    S.Simple(
+      [7], Flags,
+      [0, 500, 500, 750, 750, 250, 250, 0], [0, 0, 250, 250, 750, 750, 500, 500]
+    )
+  );
+  Assert.IsTrue(Overlap.Image = Union.Image);
+  Assert.Equal(255, Alpha(Overlap, 15, -16));
+
+  const Rows: array of int64 := [0, 0, 500, 500, 0, 0, 500, 500];
+  const Box: T.Atlas := Page(S.Box(0, 0, 500, 500));
+  const Abutting: T.Atlas := Page(
+    S.Simple([3, 7], Flags, [0, 250, 250, 0, 250, 500, 500, 250], Rows)
+  );
+  const Repeated: T.Atlas := Page(S.Simple([3, 7], Flags, [0, 500, 500, 0, 0, 500, 500, 0], Rows));
+  Assert.IsTrue(Box.Image = Abutting.Image);
+  Assert.IsTrue(Box.Image = Repeated.Image);
+  const Cancelled: T.Atlas := Page(S.Simple([3, 7], Flags, [0, 500, 500, 0, 500, 0, 0, 500], Rows));
+  for Y: int64 := -26 to 5 do
+    for X: int64 := -6 to 25 do
+      Assert.Equal(0, Alpha(Cancelled, X, Y));
+    end for;
+  end for;
+end procedure;
+
+@Test.Fact
+procedure DistinguishesHolesInteriorContoursAndCrossings();
+begin
+  const Flags: array of uint8 := array.CreateFilled(8, cast 1 as uint8);
+  const Rows: array of int64 := [0, 0, 800, 800, 200, 200, 600, 600];
+  const Ring: T.Atlas := Page(S.Simple([3, 7], Flags, [0, 800, 800, 0, 600, 200, 200, 600], Rows));
+  const Solid: T.Atlas := Page(S.Simple([3, 7], Flags, [0, 800, 800, 0, 200, 600, 600, 200], Rows));
+  Assert.Equal(0, Alpha(Ring, 15, -16));
+  Assert.Equal(Level(-0.5, 6.0), Alpha(Ring, 8, -16));
+  Assert.Equal(Level(0.5, 6.0), Alpha(Ring, 7, -16));
+  Assert.Equal(255, Alpha(Solid, 8, -16));
+  Assert.IsTrue(Solid.Image = Page(S.Box(0, 0, 800, 800)).Image);
+
+  const Cross: T.Atlas := Page(S.Simple([3], [1, 1, 1, 1], [0, 500, 0, 500], [0, 500, 500, 0]));
+  Assert.Equal(Level(0.0, 6.0), Alpha(Cross, 9, -10));
+  Assert.Equal(Level(1.0 / Math.Sqrt(2.0), 6.0), Alpha(Cross, 10, -9));
+  Assert.Equal(Level(-1.0 / Math.Sqrt(2.0), 6.0), Alpha(Cross, 8, -10));
+end procedure;
+
+@Test.Fact
+procedure KeepsLayoutIndependentOfResolutionAndExpandsOnlyInk();
+begin
+  const Font: T.Font := Face(S.Box(0, 0, 500, 700));
+  const Codes: array of int64 := [65, 66, 32, 65, 300];
+  const Coverage: T.Atlas := T.Bake(Font, Codes, 20.0, T.Limits()).Unwrap();
+  const Field: T.Atlas := T.BakeSdf(Font, Codes, 20.0, T.SdfOptions(), T.Limits()).Unwrap();
+  Assert.IsTrue(Coverage.Sdf is None);
+  Assert.Equal(G.Shader.Sprite, Coverage.Image.Shader);
+  Assert.Equal(Coverage.PixelsPerEm, Field.PixelsPerEm);
+  Assert.Equal(Coverage.Glyphs[1].Advance, Field.Glyphs[1].Advance);
+  Assert.Equal(Coverage.Glyphs[1].Bearing, Field.Glyphs[1].Bearing);
+  Assert.Equal(Coverage.Baseline, Field.Baseline);
+  Assert.Equal(Coverage.LineHeight, Field.LineHeight);
+  Assert.Equal(Coverage.Pairs, Field.Pairs);
+  Assert.Equal(Coverage.Scalars, Field.Scalars);
+  Assert.Equal(Coverage.Glyphs[3], Field.Glyphs[3]);
+  Assert.Equal(Coverage.Glyphs[0], Field.Glyphs[0]);
+  const A: T.Glyph := Field.Glyphs[1];
+  Assert.Equal(-3, A.OffsetX);
+  Assert.Equal(-17, A.OffsetY);
+  Assert.Equal(cast 16 as int32, A.Width);
+  Assert.Equal(cast 20 as int32, A.Height);
+  Assert.Equal(A.Width * 2, A.Source.Width);
+  Assert.Equal(A.Height * 2, A.Source.Height);
+
+  const Custom: T.SdfOptions := T.SdfOptions(TexelsPerEm := 20, Spread := 3);
+  const Smaller: T.Atlas := T.BakeSdf(Font, Codes, 20.0, Custom, T.Limits()).Unwrap();
+  Assert.Equal(Custom, Smaller.Sdf.Unwrap());
+  Assert.Equal(A.Width, Smaller.Glyphs[1].Source.Width);
+  Assert.Equal(A.Height, Smaller.Glyphs[1].Source.Height);
+  Assert.Equal(Level(0.5, 3.0), Alpha(Smaller, 0, -4));
+end procedure;
+
+@Test.Fact
+procedure RejectsInvalidSettingsAndSharesPackingAndRasterBudgets();
+begin
+  const Font: T.Font := Face(S.Box(0, 0, 500, 700));
+  for Options: T.SdfOptions in [
+    T.SdfOptions(TexelsPerEm := 0), T.SdfOptions(TexelsPerEm := 16385),
+    T.SdfOptions(Spread := 0), T.SdfOptions(Spread := 129)
+  ] do
+    Assert.IsTrue(
+      T.BakeSdf(Font, [65], 20.0, Options, T.Limits()) is Error(T.FontError.InvalidRequest)
+    );
+  end for;
+
+  const Opt: T.SdfOptions := T.SdfOptions();
+  for Bounds: T.Limits in [
+    T.Limits(MaxWork := 65536), T.Limits(MaxWork := 67000),
+    T.Limits(MaxBytes := 262143), T.Limits(MaxSide := 255), T.Limits(MaxSegments := 3)
+  ] do
+    Assert.IsTrue(T.BakeSdf(Font, [65], 20.0, Opt, Bounds) is Error(T.FontError.LimitExceeded));
+  end for;
+
+  Assert.IsTrue(
+    T.BakeSdf(
+      Font,
+      [65],
+      40.0,
+      T.SdfOptions(Spread := 128),
+      T.Limits(MaxSide := 256)
+    ) is Error(T.FontError.LimitExceeded)
+  );
+  Assert.IsTrue(T.BakeSdf(Font, [65], 0.0, Opt, T.Limits()) is Error(T.FontError.InvalidRequest));
+  Assert.IsTrue(
+    T.BakeSdf(Font, [$D800], 20.0, Opt, T.Limits()) is Error(T.FontError.InvalidRequest)
+  );
+end procedure;
+
+end unit;
+

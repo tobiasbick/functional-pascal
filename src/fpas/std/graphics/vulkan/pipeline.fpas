@@ -9,16 +9,8 @@ uses Std.Graphics.Vulkan.Instances as Instances;
 uses Std.Graphics.Vulkan.Model as Model;
 uses Std.Graphics.Vulkan.Modules as Modules;
 uses Std.Graphics.Vulkan.Resources as Resources;
+uses Std.Graphics.Vulkan.Spirv as S;
 uses Std.Interop.C as C;
-
-@C.Layout
-type Properties = record
-  Linear: uint32;
-  Optimal: uint32;
-  Buffer: uint32;
-end record;
-
-type Query = cpointer of procedure(Physical: uint64; Format: uint32; var Features: Properties);
 
 type Create = cpointer of function(
   Device: uint64;
@@ -33,7 +25,7 @@ function BuildPair(
   Context: Canvas.Context;
   Pass: uint64;
   Format: uint32;
-  Cover: boolean;
+  Fragment: S.Stage;
   OverSlot: cpointer of uint64;
   AddSlot: cpointer of uint64
 ): result of (boolean, Model.VulkanError);
@@ -44,7 +36,7 @@ begin
   using const Pair: Modules.Pair := Modules.Pair(
     Data := Data,
     Handles := Handles.Address(),
-    Cover := Cover
+    Fragment := Fragment
   );
   discard try Modules.Open(Pair);
 
@@ -166,10 +158,10 @@ function Build(
 ): result of (boolean, Model.VulkanError);
 begin
   const Data: Driver.View := Context.Session.Data;
-  const Inspect: Query := C.Assume(
+  const Inspect: Abi.QueryFormat := C.Assume(
     try Driver.Instance(Context.Session, 'vkGetPhysicalDeviceFormatProperties')
   );
-  var Features: Properties := Properties();
+  var Features: Abi.FormatProperties := Abi.FormatProperties();
   Inspect(C.Load(Data.Physical), Format, var Features);
   if (Features.Optimal and $100) = 0 then
     return Error(Model.VulkanError.Unsupported('color attachment blending'));
@@ -188,7 +180,7 @@ begin
     Context,
     Pass,
     Format,
-    false,
+    S.Stage.Fragment,
     Context.Data.Pipeline,
     Context.Data.Additive
   );
@@ -196,7 +188,7 @@ begin
     Context,
     Pass,
     Format,
-    true,
+    S.Stage.FragmentCover,
     Context.Data.CoverPipeline,
     Context.Data.CoverAdditive
   );
@@ -204,31 +196,66 @@ begin
   return Ok(true);
 end function;
 
-// Prepare blend pipelines in Context for Pass and its sRGB Format. Compatible passes
-// share the pipelines across extent changes. The previous submission must be complete.
+// Release all sprite pipelines in State on Data after the last submission completes.
+public procedure Close(Data: Driver.View; State: Canvas.View);
+begin
+  Resources.Drop(Data, 'Pipeline', State.SdfAdditive);
+  Resources.Drop(Data, 'Pipeline', State.SdfPipeline);
+  Resources.Drop(Data, 'Pipeline', State.CoverAdditive);
+  Resources.Drop(Data, 'Pipeline', State.CoverPipeline);
+  Resources.Drop(Data, 'Pipeline', State.Additive);
+  Resources.Drop(Data, 'Pipeline', State.Pipeline);
+  C.Store(State.Format, cast 0 as uint32);
+end procedure;
+
+// Prepare blend pipelines in Context for Pass and its sRGB Format after the last submission.
+// Create the distance pair only when Sdf is set. Reuse all pairs across extent changes.
+// Return Ok(true) when all requested pipelines are ready.
 public function Prepare(
   Context: Canvas.Context;
   Pass: uint64;
-  Format: uint32
+  Format: uint32;
+  Sdf: boolean
 ): result of (boolean, Model.VulkanError);
 requires Pass <> 0;
+ensures (Outcome: result of (boolean, Model.VulkanError)): Outcome is Error(_) or Outcome is
+  Ok(true);
 begin
   if (Format <> 43) and (Format <> 50) then
     return Error(Model.VulkanError.Unsupported('sRGB color attachment'));
   end if;
 
-  if (C.Load(Context.Data.Pipeline) <> 0) and (C.Load(Context.Data.Additive) <> 0)
-    and (C.Load(Context.Data.CoverPipeline) <> 0) and (C.Load(Context.Data.CoverAdditive) <> 0)
-    and (C.Load(Context.Data.Format) = Format)
-  then
-    return Ok(true);
+  const Data: Driver.View := Context.Session.Data;
+  const State: Canvas.View := Context.Data;
+  if C.Load(State.Format) <> Format then
+    Close(Data, State);
+    case Build(Context, Pass, Format) of
+      when Error(const Problem: Model.VulkanError):
+        Close(Data, State);
+        return Error(Problem);
+      when Ok(_):
+        null;
+    end case;
   end if;
 
-  Resources.Drop(Context.Session.Data, 'Pipeline', Context.Data.CoverAdditive);
-  Resources.Drop(Context.Session.Data, 'Pipeline', Context.Data.CoverPipeline);
-  Resources.Drop(Context.Session.Data, 'Pipeline', Context.Data.Additive);
-  Resources.Drop(Context.Session.Data, 'Pipeline', Context.Data.Pipeline);
-  return Build(Context, Pass, Format);
+  if Sdf and (C.Load(State.SdfPipeline) = 0) then
+    case BuildPair(
+      Context,
+      Pass,
+      Format,
+      S.Stage.FragmentSdf,
+      State.SdfPipeline,
+      State.SdfAdditive
+    ) of
+      when Error(const Problem: Model.VulkanError):
+        Resources.Drop(Data, 'Pipeline', State.SdfPipeline);
+        return Error(Problem);
+      when Ok(_):
+        null;
+    end case;
+  end if;
+
+  return Ok(true);
 end function;
 
 end unit;

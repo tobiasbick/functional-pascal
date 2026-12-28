@@ -1,0 +1,45 @@
+// [Documentation](../../../../../docs/pascal/std/graphics/truetype.md)
+
+unit Tests.Fpas.Std.Graphics.TrueType.Installed;
+
+uses Std.Graphics.TrueType as T;
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.File as File;
+uses Std.Process as Process;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+@Test.Fact
+procedure ComparesThreeLoadsOfAnInstalledFaceWhenAvailable();
+begin
+  var Family: string := 'DejaVu Sans';
+  var Path: string := '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf';
+  if Process.Platform() = 'windows' then
+    Family := 'Arial';
+    Path := Process.Environment('WINDIR').Unwrap() + '/Fonts/arial.ttf';
+  end if;
+
+  if not Fs.Stat(Path).IsOk() then
+    return;
+  end if;
+
+  const Bounds: T.Limits := T.Limits();
+  const Memory: T.Font := T.LoadBytes(File.ReadBytes(Path).Unwrap(), Bounds).Unwrap();
+  const Disk: T.Font := T.LoadFile(Path, Bounds).Unwrap();
+  const Local: T.Font := T.LoadSystem(Family, Bounds).Unwrap();
+  Assert.Equal(Memory.GetMetrics(), Disk.GetMetrics());
+  Assert.Equal(Memory.GetMetrics(), Local.GetMetrics());
+  const Codes: array of int64 := [32, 65, 86, 196, 233, 8211];
+  for Code: int64 in Codes do
+    const Id: int64 := Memory.GlyphId(Code);
+    Assert.IsTrue(Id > 0);
+    Assert.Equal(Id, Disk.GlyphId(Code));
+    Assert.Equal(Id, Local.GlyphId(Code));
+    const Glyph: T.Outline := Memory.ReadGlyph(Id).Unwrap();
+    Assert.Equal(Glyph, Disk.ReadGlyph(Id).Unwrap());
+    Assert.Equal(Glyph, Local.ReadGlyph(Id).Unwrap());
+  end for;
+end procedure;
+
+end unit;
+

@@ -26,6 +26,10 @@ public type Texture = record
   public Height: int32;
   // Bytes reserved for the live or retiring image.
   public Bytes: int64;
+  // True when the current descriptor samples with linear interpolation.
+  public Linear: boolean;
+  // True when this upload stores signed distance in alpha.
+  public Sdf: boolean;
 end record;
 
 // Address of a texture in the renderer table.
@@ -35,7 +39,9 @@ public type Slot = cpointer of Texture;
 @C.Layout
 public type State = record
   // Nearest filtering and edge clamping.
-  public Sampler: uint64;
+  public NearestSampler: uint64;
+  // Linear filtering and edge clamping.
+  public LinearSampler: uint64;
   // Binding zero of set zero.
   public SetLayout: uint64;
   // Owner of all combined sampler descriptors.
@@ -46,10 +52,14 @@ public type State = record
   public Pipeline: uint64;
   // Matching pipeline with additive destination color.
   public Additive: uint64;
-  // Graphics pipeline for fractional Cover scaling.
+  // Fractional coordinates for Cover and linearly filtered Fit sprites.
   public CoverPipeline: uint64;
-  // Matching Cover pipeline with additive destination color.
+  // Matching fractional pipeline with additive destination color.
   public CoverAdditive: uint64;
+  // Derivative-based signed distance coverage and source-over blending.
+  public SdfPipeline: uint64;
+  // Matching distance pipeline for additive blending.
+  public SdfAdditive: uint64;
   // Lazy textured-triangle pipeline for heightfields and sloped meshes.
   public MeshPipeline: uint64;
   // Color attachment format of MeshPipeline.

@@ -39,6 +39,7 @@ function Record(
   Context: Canvas.Context;
   Slot: cpointer of Driver.Image;
   Frame: Graphics.Frame;
+  NeedsSdf: boolean;
   Overlay: option of UiModel.DrawList
 ): result of (boolean, Model.VulkanError);
 begin
@@ -54,7 +55,7 @@ begin
 
   Textures.Collect(Context, false);
   UiTextures.Collect(Data, Context.Data.UiTextures, false);
-  discard try Pipeline.Prepare(Context, C.Load(Data.Pass), C.Load(Data.Format));
+  discard try Pipeline.Prepare(Context, C.Load(Data.Pass), C.Load(Data.Format), NeedsSdf);
   discard try Mesh.Prepare(
     Context,
     C.Load(Data.Pass),
@@ -110,7 +111,7 @@ public function DrawWithOverlay(
 ): result of (Graphics.Report, Graphics.GraphicsError);
 begin
   discard try Mesh.Validate(Context, Frame.Triangles);
-  discard try Quads.Validate(Context, Frame);
+  const NeedsSdf: boolean := try Quads.Validate(Context, Frame);
   const Data: Driver.View := Context.Session.Data;
   C.Store(Context.Data.Draws, cast 0 as int64);
   C.Store(Context.Data.Sprites, cast 0 as int64);
@@ -121,7 +122,7 @@ begin
       Target: Driver.View;
       Image: cpointer of Driver.Image
     ): result of (boolean, Model.VulkanError) begin
-      return Record(Context, Image, Frame, Overlay);
+      return Record(Context, Image, Frame, NeedsSdf, Overlay);
     end function
   );
   case Outcome of

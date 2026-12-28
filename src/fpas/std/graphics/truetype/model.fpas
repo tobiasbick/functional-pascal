@@ -1,0 +1,80 @@
+// [Documentation](../../../../../docs/pascal/std/graphics/truetype.md)
+
+unit Std.Graphics.TrueType.Model;
+
+uses Std.Graphics.TrueType.Limits as Budget;
+
+// Face-wide horizontal metrics in design units.
+public type Metrics = record
+  // Units per em for both axes.
+  public UnitsPerEm: int64;
+  // Distance above the baseline.
+  public Ascent: int64;
+  // Signed position of the descender below the baseline.
+  public Descent: int64;
+  // Extra space between lines.
+  public LineGap: int64;
+  // Number of glyphs, including glyph zero.
+  public GlyphCount: int64;
+end record;
+
+// A validated subtable within the original font bytes.
+public type Mapping = record
+  // Absolute subtable offset.
+  public At: int64;
+  // Number of segments or groups.
+  public Count: int64;
+  // True for format 12, false for format 4.
+  public Wide: boolean;
+end record;
+
+// Immutable data retained for deferred outline decoding.
+public type Face = record
+  // Complete original SFNT file.
+  public Data: array of uint8;
+  // Resource policy for individual outline reads.
+  public Bounds: Budget.Limits;
+  // Chosen line metrics and glyph count.
+  public Info: Metrics;
+  // Chosen character map.
+  public Map: Mapping;
+  // Absolute start of hmtx.
+  public MetricsAt: int64;
+  // Number of complete horizontal metrics.
+  public FullMetrics: int64;
+  // Absolute starts and final end of glyf entries.
+  public Offsets: array of int64;
+  // Signed horizontal adjustments keyed by the two packed glyph IDs.
+  public Pairs: dict of int64 to int64;
+end record;
+
+// A point in design units. Positive Y points upward.
+public type Point = record
+  // Horizontal coordinate.
+  public X: float64;
+  // Vertical coordinate.
+  public Y: float64;
+end record;
+
+// A directed line or quadratic Bézier segment of a closed contour.
+public type Segment = record
+  // First on-curve point.
+  public Start: Point;
+  // Last on-curve point.
+  public Finish: Point;
+  // Off-curve control point for a quadratic. None denotes a line.
+  public Control: option of Point := None;
+end record;
+
+// Unhinted horizontal glyph data in design units.
+public type Outline = record
+  // Pen movement, including for whitespace.
+  public Advance: int64;
+  // Signed left side bearing.
+  public Bearing: int64;
+  // Consecutive directed edges with explicit contour closures.
+  public Segments: array of Segment;
+end record;
+
+end unit;
+

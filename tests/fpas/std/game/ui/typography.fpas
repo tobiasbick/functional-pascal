@@ -1,0 +1,280 @@
+// [Documentation](../../../../../docs/pascal/std/game/ui.md)
+
+unit Tests.Fpas.Std.Game.Ui.Typography;
+
+uses Std.Game.Scene2D as S;
+uses Std.Game.Ui as U;
+uses Std.Graphics as G;
+uses Std.Graphics.TrueType as T;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+uses Tests.Fpas.Std.Game.Ui.Fixtures as F;
+
+function Sample(): T.Atlas;
+begin
+  const Empty: T.Glyph := T.Glyph(
+    Id := 0, Source := F.Box(0, 0, 0, 0), Width := 0, Height := 0,
+    Advance := 3.0, Bearing := 0.0, OffsetX := 0, OffsetY := 0
+  );
+  const A: T.Glyph := T.Glyph(
+    Id := 1, Source := F.Box(0, 0, 4, 6), Width := 4, Height := 6,
+    Advance := 6.25, Bearing := -1.5, OffsetX := -2, OffsetY := -10
+  );
+  return T.Atlas(
+    PixelsPerEm := 14.0,
+    Image := G.Image(Width := 8, Height := 8, Pixels := array.CreateFilled(256, cast 255 as uint8)),
+    Scalars := [32: 3, 63: 4, 65: 1, 86: 2, 88: 5, 90: 0, 196: 1],
+    Glyphs := [
+      0: Empty,
+      1: A,
+      2: A with
+        Id := 2;
+        Source := F.Box(4, 0, 4, 6);
+        OffsetX := 0;
+        Advance := 5.5;
+      end with,
+      3: Empty with
+        Id := 3;
+        Advance := 4.0;
+      end with,
+      4: A with
+        Id := 4;
+        Source := F.Box(0, 6, 3, 2);
+        Width := 3;
+        Height := 2;
+        OffsetX := 0;
+        Advance := 3.0;
+      end with,
+      5: A with
+        Id := 5;
+        Source := F.Box(3, 6, 3, 2);
+        Width := 3;
+        Height := 2;
+        OffsetX := 0;
+        Advance := 0.0;
+      end with
+    ],
+    Pairs := [T.Pair(Left := 1, Right := 2): -1.5, T.Pair(Left := 2, Right := 1): -3.0],
+    Baseline := 11.25, Descent := -3.5, LineGap := 1.25, LineHeight := 16
+  );
+end function;
+
+function Typeface(): U.Typeface;
+begin
+  return U.FromAtlas(Sample(), 'letters').Unwrap().Typeface;
+end function;
+
+function Label(Face: U.Typeface; Text: string; Bounds: G.Rect): result of (S.Scene, U.UiError);
+begin
+  const Content: U.Page := U.Page(
+    Theme := U.Theme(Typeface := Some(Face)),
+    Controls := [U.Control(Id := 'caption', Kind := U.Kind.Label, Box := Bounds, Text := Text)]
+  );
+  const Screen: U.Layout := try U.Arrange(Content, F.View(320, 180), U.State());
+  return U.Draw(S.Scene(), Screen, U.State());
+end function;
+
+@Test.Fact
+procedure BindsTheImageAndChecksReferencesAndRealSourceBounds();
+begin
+  const Page: T.Atlas := Sample();
+  const Pair: U.FontAsset := U.FromAtlas(Page, 'letters').Unwrap();
+  Assert.Equal(Page.Image, Pair.Asset.Image);
+  Assert.Equal(G.Filter.Linear, Pair.Asset.Filter);
+  Assert.Equal(G.Shader.Sprite, Pair.Typeface.Shader);
+  Assert.Equal(G.Filter.Nearest, U.Bitmap.Atlas().Filter);
+  Assert.Equal(Pair.Asset.Name, Pair.Typeface.Asset);
+  Assert.Equal(11.25, Pair.Typeface.Ascent);
+  Assert.Equal(6.25, Pair.Typeface.AdvanceOf('Ä'));
+  Assert.Equal(4.0, Pair.Typeface.AdvanceOf(' '));
+  Assert.Equal(0.0, Pair.Typeface.AdvanceOf(#10));
+  Assert.Equal(-1.5, Pair.Typeface.Pairs[U.GlyphPair(Left := 1, Right := 2)]);
+  Assert.IsTrue(U.FromAtlas(Page, '') is Error(U.UiError.InvalidTypeface));
+  Assert.IsTrue(U.FromAtlas(Page, U.Bitmap.Atlas().Name) is Error(U.UiError.InvalidTypeface));
+
+  var Bad: T.Atlas := Page;
+  Bad.Glyphs[1].Source.X := 5;
+  Assert.IsFalse(U.FromAtlas(Bad, 'letters').IsOk());
+  Bad := Page;
+  Bad.Glyphs[4].Source.Y := 7;
+  Assert.IsFalse(U.FromAtlas(Bad, 'letters').IsOk());
+  Bad := Page;
+  Bad.Glyphs[1].Id := 9;
+  Assert.IsFalse(U.FromAtlas(Bad, 'letters').IsOk());
+  Bad := Page;
+  Bad.Glyphs[3].Source.Width := 1;
+  Assert.IsFalse(U.FromAtlas(Bad, 'letters').IsOk());
+  Bad := Page;
+  Bad.Image.Pixels := [];
+  Assert.IsFalse(U.FromAtlas(Bad, 'letters').IsOk());
+  Bad := Page;
+  Bad.Scalars[61] := 81;
+  Assert.IsFalse(U.FromAtlas(Bad, 'letters').IsOk());
+  Bad := Page;
+  Bad.Pairs[T.Pair(Left := 1, Right := 7)] := 2.0;
+  Assert.IsFalse(U.FromAtlas(Bad, 'letters').IsOk());
+  Bad := Page;
+  Bad.LineHeight := 2147483648;
+  Assert.IsFalse(U.FromAtlas(Bad, 'letters').IsOk());
+  Bad := Page;
+  Bad.Glyphs[1].OffsetX := -16385;
+  Assert.IsFalse(U.FromAtlas(Bad, 'letters').IsOk());
+  Bad := Page;
+  Bad.Glyphs[1].Advance := -0.5;
+  Assert.IsFalse(U.FromAtlas(Bad, 'letters').IsOk());
+  Bad := Page;
+  Bad.Scalars[$D800] := 1;
+  Assert.IsFalse(U.FromAtlas(Bad, 'letters').IsOk());
+  Bad := Page;
+  Bad.Glyphs := [:];
+  Assert.IsFalse(U.FromAtlas(Bad, 'letters').IsOk());
+end procedure;
+
+@Test.Fact
+procedure KeepsDistanceGeometryAndShaderSeparateFromButtonFills();
+begin
+  var Page: T.Atlas := Sample();
+  Page.Glyphs[1].Width := 2;
+  Page.Glyphs[1].Height := 3;
+  Assert.IsFalse(U.FromAtlas(Page, 'letters').IsOk());
+  Page.Sdf := Some(T.SdfOptions(TexelsPerEm := 28, Spread := 1));
+  Assert.IsFalse(U.FromAtlas(Page, 'letters').IsOk());
+  Page.Image.Shader := G.Shader.Sdf;
+  Assert.IsFalse(U.FromAtlas(Page, 'letters').IsOk());
+  Page.Image.Space := G.Encoding.Linear;
+
+  const Pair: U.FontAsset := U.FromAtlas(Page, 'letters').Unwrap();
+  Assert.Equal(G.Shader.Sdf, Pair.Typeface.Shader);
+  Assert.Equal(G.Shader.Sdf, Pair.Asset.Image.Shader);
+  Assert.Equal(G.Filter.Linear, Pair.Asset.Filter);
+  Assert.Equal(Typeface().Measure('ÄV'), Pair.Typeface.Measure('ÄV'));
+  const View: G.Viewport := F.View(320, 180);
+  const Content: U.Page := U.Page(
+    Theme := U.Theme(Typeface := Some(Pair.Typeface)),
+    Controls := [
+      U.Control(Id := 'read', Kind := U.Kind.Button, Box := F.Box(7, 3, 80, 32), Text := 'Ä')
+    ]
+  );
+  const Screen: U.Layout := U.Arrange(Content, View, U.State()).Unwrap();
+  const Scene: S.Scene := U.Draw(S.Scene(), Screen, U.State()).Unwrap();
+  const Batch: S.Batch := S.Prepare(Scene, View, 64).Unwrap();
+
+  var Count: int64 := 0;
+  Assert.IsTrue(Batch.Items.Length() > 1);
+  for Item: S.Sprite in Batch.Items do
+    if Item.Asset = Pair.Asset.Name then
+      Assert.Equal(G.Shader.Sdf, Item.Shader);
+      Assert.Equal(G.Blend.Over, Item.Blend);
+      Assert.Equal(F.Box(0, 0, 4, 6), Item.Source);
+      Assert.Equal(2, Item.Destination.Width);
+      Assert.Equal(3, Item.Destination.Height);
+      Count := Count + 1;
+    else
+      Assert.Equal(U.Bitmap.Atlas().Name, Item.Asset);
+      Assert.Equal(G.Shader.Sprite, Item.Shader);
+    end if;
+  end for;
+
+  Assert.Equal(1, Count);
+
+  Page.Sdf := Some(T.SdfOptions(Spread := 0));
+  Assert.IsFalse(U.FromAtlas(Page, 'letters').IsOk());
+  Page.Sdf := None;
+  Assert.IsFalse(U.FromAtlas(Page, 'letters').IsOk());
+end procedure;
+
+@Test.Fact
+procedure PreservesFractionalPositionsAndResetsKerningAtLineBreaks();
+begin
+  const Face: U.Typeface := Typeface();
+  Assert.Equal(G.Point(X := 0, Y := 0), Face.Measure(''));
+  Assert.Equal(G.Point(X := 10, Y := 48), Face.Measure('ÄV' + #10 + 'A' + #10));
+  const Lines: array of S.Sprite := Label(
+    Face,
+    'ÄV' + #10 + 'A',
+    F.Box(7, 3, 100, 32)
+  ).Unwrap().Hud;
+  Assert.Equal(3, Lines.Length());
+  Assert.Equal(F.Box(5, 4, 4, 6), Lines[0].Destination);
+  Assert.Equal(F.Box(12, 4, 4, 6), Lines[1].Destination);
+  Assert.Equal(F.Box(5, 20, 4, 6), Lines[2].Destination);
+
+  var Long: string := 'A';
+  for I: int64 := 1 to 10 do
+    Long := Long + Long;
+  end for;
+
+  Assert.Equal(6400, Face.Measure(Long).X);
+  const Short: string := 'AAAAAAAAAAAAAAAA';
+  const Items: array of S.Sprite := Label(Face, Short, F.Box(8, 3, 130, 16)).Unwrap().Hud;
+  Assert.Equal(16, Items.Length());
+  Assert.Equal(100, Face.Measure(Short).X);
+  for I: int64 := 0 to 15 do
+    const Left: int64 := 6 + (I * 25 + 2) div 4;
+    Assert.Equal(Left, cast Items[I].Destination.X as int64);
+  end for;
+end procedure;
+
+@Test.Fact
+procedure DrawsZeroAdvanceAndSkipsEmptyInkWithoutLosingSpace();
+begin
+  const Face: U.Typeface := Typeface();
+  const Text: string := ' XZ!';
+  const Items: array of S.Sprite := Label(Face, Text, F.Box(7, 3, 100, 16)).Unwrap().Hud;
+  Assert.Equal(3, Items.Length());
+  Assert.Equal(10, Face.Measure(Text).X);
+  Assert.Equal(11, Items[0].Destination.X);
+  Assert.Equal(11, Items[1].Destination.X);
+  Assert.Equal(14, Items[2].Destination.X);
+  Assert.Equal(Face.Glyphs[4].Source, Items[1].Source);
+  Assert.Equal(Face.Glyphs[4].Source, Items[2].Source);
+  const Blanks: array of S.Sprite := Label(
+    Face,
+    ' ' + #160 + 'X',
+    F.Box(7, 3, 100, 16)
+  ).Unwrap().Hud;
+  Assert.Equal(1, Blanks.Length());
+  Assert.Equal(14, Blanks[0].Destination.X);
+
+  var Visible: U.Typeface := Face;
+  Visible.Glyphs[0] := Face.Glyphs[1];
+  Assert.Equal(0, Visible.GlyphId('!'));
+  Assert.Equal(6.25, Visible.AdvanceOf('Z'));
+  const Replacement: array of S.Sprite := Label(Visible, '!', F.Box(7, 3, 100, 16)).Unwrap().Hud;
+  Assert.Equal(Face.Glyphs[1].Source, Replacement[0].Source);
+end procedure;
+
+@Test.Fact
+procedure ClipsLogicalInkAfterBothSignedOffsets();
+begin
+  var Face: U.Typeface := Typeface();
+  Face.Glyphs[1].Width := 7;
+  Face.Glyphs[1].Height := 8;
+  Face.Glyphs[1].OffsetY := -13.0;
+  const Box: G.Rect := F.Box(7, 3, 4, 16);
+  const Items: array of S.Sprite := Label(Face, ' A' + #10 + 'A', Box).Unwrap().Hud;
+  Assert.Equal(2, Items.Length());
+  Assert.Equal(F.Box(0, 0, 4, 6), Items[0].Source);
+  Assert.Equal(F.Box(9, 1, 7, 8), Items[0].Destination);
+  Assert.Equal(F.Box(5, 17, 7, 8), Items[1].Destination);
+  Assert.Equal(Some(Box), Items[0].Clip);
+  Assert.Equal(Some(Box), Items[1].Clip);
+end procedure;
+
+@Test.Fact
+procedure CapsVisibleOverlayGlyphsEvenWhenThePenDoesNotMove();
+begin
+  const Face: U.Typeface := Typeface();
+  var Text: string := 'X';
+  for I: int64 := 1 to 14 do
+    Text := Text + Text;
+  end for;
+
+  const Box: G.Rect := F.Box(0, 0, 10, 16);
+  Assert.Equal(16384, Label(Face, Text, Box).Unwrap().Hud.Length());
+  Assert.IsTrue(Label(Face, Text + 'X', Box) is Error(U.UiError.TooLarge));
+end procedure;
+
+end unit;
+

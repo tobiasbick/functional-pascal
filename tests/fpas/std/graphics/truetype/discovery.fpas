@@ -1,0 +1,196 @@
+// [Documentation](../../../../../docs/pascal/std/graphics/truetype.md)
+
+unit Tests.Fpas.Std.Graphics.TrueType.Discovery;
+
+uses Std.Graphics.TrueType as T;
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.Directory as Dir;
+uses Std.Io.Fs.File as File;
+uses Std.Io.Fs.Link as Link;
+uses Std.Io.Fs.Temp as Temp;
+uses Std.Process as Process;
+uses Std.Process.Child as Child;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Text.Utf8 as Utf8;
+
+uses Tests.Fpas.Std.Graphics.TrueType.Families as F;
+
+const Marker: string := 'FPAS_TEST_TRUETYPE_CHILD';
+
+procedure ChildChecks(Mode: string);
+begin
+  const Family: string := '  CAFE'#769'  ';
+  const Limits: T.Limits := T.Limits();
+  Assert.IsTrue(T.LoadSystem('   ', Limits) is Error(T.FontError.InvalidFamily));
+  Assert.IsTrue(T.LoadSystem('Old', Limits) is Error(T.FontError.FamilyNotFound));
+  Assert.IsTrue(T.LoadSystem('Caf', Limits) is Error(T.FontError.FamilyNotFound));
+  Assert.IsTrue(T.LoadSystem('../fake.ttf', Limits) is Error(T.FontError.FamilyNotFound));
+  if Mode = 'empty' then
+    Assert.IsTrue(T.LoadSystem(Family, Limits) is Error(T.FontError.FamilyNotFound));
+    return;
+  end if;
+
+  if Mode = 'bad' then
+    Assert.IsTrue(T.LoadSystem(Family, Limits) is Error(T.FontError.FamilyNotFound));
+    Assert.IsTrue(T.LoadSystem('Tree', Limits) is Error(T.FontError.FamilyNotFound));
+    return;
+  end if;
+
+  if Mode = 'matches' then
+    Assert.IsTrue(T.LoadSystem(Family, Limits) is Error(T.FontError.InvalidTable));
+    return;
+  end if;
+
+  if (Mode = 'default') or (Mode = 'unset') then
+    const Local: T.Font := T.LoadSystem(Family, Limits).Unwrap();
+    Assert.Equal(620, Local.ReadGlyph(1).Unwrap().Advance);
+    return;
+  end if;
+
+  const Font: T.Font := T.LoadSystem(Family, Limits).Unwrap();
+  Assert.Equal(601, Font.ReadGlyph(1).Unwrap().Advance);
+  Assert.Equal(601, T.LoadSystem('BAUM'#128512, Limits).Unwrap().ReadGlyph(1).Unwrap().Advance);
+  Assert.IsTrue(T.LoadSystem('tree', Limits).IsOk());
+  Assert.IsTrue(
+    T.LoadSystem(Family, T.Limits(MaxCandidates := 1)) is Error(T.FontError.LimitExceeded)
+  );
+  Assert.IsTrue(
+    T.LoadSystem(Family, T.Limits(MaxEntries := 1)) is Error(T.FontError.LimitExceeded)
+  );
+  Assert.IsTrue(
+    T.LoadSystem(Family, T.Limits(MaxMetadataBytes := 12)) is Error(T.FontError.LimitExceeded)
+  );
+  Assert.IsTrue(
+    T.LoadSystem(Family, T.Limits(MaxTables := 1)) is Error(T.FontError.LimitExceeded)
+  );
+  Assert.IsTrue(
+    T.LoadSystem(Family, T.Limits(MaxInputBytes := 128)) is Error(T.FontError.LimitExceeded)
+  );
+  Assert.IsTrue(
+    T.LoadSystem(Family, T.Limits(MaxDirectoryDepth := 1)) is Error(T.FontError.LimitExceeded)
+  );
+end procedure;
+
+procedure Probe(Root: string; Mode: string);
+begin
+  var Env: dict of string to string := [
+    Marker: Mode, 'LOCALAPPDATA': Root + '/user', 'WINDIR': Root + '/system',
+    'HOME': Root + '/home',
+    'XDG_DATA_DIRS': 'relative:' + Root + '/system:' + Root + '/system'
+  ];
+  if Mode = 'default' then
+    Env['XDG_DATA_HOME'] := '';
+  elsif Mode <> 'unset' then
+    Env['XDG_DATA_HOME'] := Root + '/user';
+  end if;
+
+  const Run: Child.RunOutput := Child.RunWithOptions(
+    Process.ExecutablePath(),
+    Process.Arguments(),
+    Child.StartOptions(
+      WorkingDirectory := Root,
+      Environment := Env,
+      UnsetEnvironment := ['XDG_DATA_HOME']
+    ),
+    Child.RunLimits(TimeoutMs := 15000)
+  ).Unwrap();
+  if Run.Status <> Child.ExitStatus.Exited(0) then
+    Assert.Fail(
+      Mode + ' ' + Utf8.Decode(Run.Stdout).Unwrap() + ' ' + Utf8.Decode(Run.Stderr).Unwrap()
+    );
+  end if;
+end procedure;
+
+@Test.Fact
+procedure IsolatesRootsAndChoosesTheFirstValidFaceInOrdinalOrder();
+begin
+  case Process.Environment(Marker) of
+    when Ok(const Mode: string):
+      ChildChecks(Mode);
+      return;
+    when Error(_):
+      null;
+  end case;
+
+  using const Work: Temp.Entry := Temp.CreateDirectory('', 'fpas-fonts-').Unwrap();
+  const Root: string := Temp.Path(Work).Unwrap();
+  const Windows: boolean := Process.Platform() = 'windows';
+  const User: string := Root + (if Windows then
+    '/user/Microsoft/Windows/Fonts'
+  else
+    '/user/fonts'
+  end if);
+  const System: string := Root + (if Windows then
+    '/system/Fonts'
+  else
+    '/system/fonts'
+  end if);
+  const Nested: string := User + '/a/#'#252;
+  discard Dir.CreateAll(Root + '/relative/fonts').Unwrap();
+  discard File.WriteBytes(Root + '/relative/fonts/a.ttf', F.Named(500, 400, false, false)).Unwrap();
+  Probe(Root, 'empty');
+
+  discard Dir.CreateAll(Nested).Unwrap();
+  discard Dir.CreateAll(System).Unwrap();
+  discard File.WriteBytes(User + '/0.ttf', F.Named(510, 400, true, false)).Unwrap();
+  discard File.WriteBytes(User + '/1.ttf', F.Named(520, 700, false, false)).Unwrap();
+  discard File.WriteBytes(User + '/2.ttf', F.Legacy(false)).Unwrap();
+  discard File.WriteBytes(User + '/3.ttc', F.Named(530, 400, false, false)).Unwrap();
+  discard File.WriteBytes(User + '/4.ttf', [0, 1, 2]).Unwrap();
+  const Loop: boolean := Link.CreateSymbolic(
+    Nested + '/cycle',
+    User,
+    Link.TargetKind.Directory
+  ).IsOk();
+  const Alias: boolean := Link.CreateSymbolic(
+    User + '/link.ttf',
+    Root + '/relative/fonts/a.ttf',
+    Link.TargetKind.File
+  ).IsOk();
+  // Windows can require a separate privilege to create symbolic links.
+  Assert.IsTrue(Windows or (Loop and Alias));
+  Probe(Root, 'bad');
+
+  discard File.WriteBytes(User + '/5.ttf', F.Named(550, 400, false, true)).Unwrap();
+  Probe(Root, 'matches');
+  discard File.WriteBytes(System + '/fallback.ttf', F.Named(800, 400, false, false)).Unwrap();
+  discard File.WriteBytes(System + '/legacy.ttf', F.Legacy(true)).Unwrap();
+  discard File.WriteBytes(Nested + '/z.ttf', F.Named(700, 400, false, false)).Unwrap();
+  discard File.WriteBytes(Nested + '/renamed.TtF', F.Named(601, 400, false, false)).Unwrap();
+  Probe(Root, 'ok');
+
+  if not Windows then
+    const Data: string := Root + '/home/.local/share/fonts';
+    discard Dir.CreateAll(Data).Unwrap();
+    discard Dir.CreateAll(Root + '/home/.fonts').Unwrap();
+    discard File.WriteBytes(Data + '/first.ttf', F.Named(620, 400, false, false)).Unwrap();
+    discard File.WriteBytes(
+      Root + '/home/.fonts/next.ttf',
+      F.Named(630, 400, false, false)
+    ).Unwrap();
+    Probe(Root, 'default');
+    Probe(Root, 'unset');
+  end if;
+end procedure;
+
+@Test.Fact
+procedure ChecksExplicitFileErrorsAndSize();
+begin
+  using const Work: Temp.Entry := Temp.CreateDirectory('', 'fpas-font-file-').Unwrap();
+  const Path: string := Temp.Path(Work).Unwrap() + '/file'#252;
+  Assert.IsTrue(T.LoadFile(Path, T.Limits()) is Error(T.FontError.IoFailure(Fs.IoError.NotFound)));
+  const Data: array of uint8 := F.Named(600, 400, true, false);
+  discard File.WriteBytes(Path, Data).Unwrap();
+  Assert.IsTrue(
+    T.LoadFile(
+      Path,
+      T.Limits(MaxInputBytes := Data.Length() - 1)
+    ) is Error(T.FontError.LimitExceeded)
+  );
+  Assert.IsTrue(T.LoadFile(Path, T.Limits(MaxInputBytes := Data.Length())).IsOk());
+  discard File.Delete(Path).Unwrap();
+end procedure;
+
+end unit;
+

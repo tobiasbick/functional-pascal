@@ -1,0 +1,167 @@
+// [Documentation](../../../../../docs/pascal/std/graphics/truetype.md)
+
+unit Tests.Fpas.Std.Graphics.TrueType.Atlas;
+
+uses Std.Graphics.TrueType as T;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+uses Tests.Fpas.Std.Graphics.TrueType.Files as F;
+uses Tests.Fpas.Std.Graphics.TrueType.Shapes as S;
+
+function Sample(): T.Font;
+begin
+  const Data: F.Tables := F.Parts(S.Box(-20, -120, 380, 610), S.Box(35, 0, 510, 820), true);
+  return T.LoadBytes(F.Pack(Data), T.Limits()).Unwrap();
+end function;
+
+procedure CheckGutters(Atlas: T.Atlas; Glyph: T.Glyph);
+begin
+  const X: int64 := cast Glyph.Source.X as int64;
+  const Y: int64 := cast Glyph.Source.Y as int64;
+  const Width: int64 := cast Glyph.Source.Width as int64;
+  const Height: int64 := cast Glyph.Source.Height as int64;
+  Assert.IsTrue((X >= 2) and (Y >= 2));
+  Assert.IsTrue(
+    (X + Width + 2 <= cast Atlas.Image.Width as int64) and (Y + Height + 2 <=
+      cast Atlas.Image.Height as int64)
+  );
+  for Row: int64 := -2 to Height + 1 do
+    for Column: int64 := -2 to Width + 1 do
+      const At: int64 := (Y + Row) * Atlas.Image.RowBytes() + 4 * (X + Column);
+      for Channel: int64 := 0 to 2 do
+        Assert.Equal(cast 255 as uint8, Atlas.Image.Pixels[At + Channel]);
+      end for;
+
+      if (Row < 0) or (Column < 0) or (Row >= Height) or (Column >= Width) then
+        Assert.Equal(cast 0 as uint8, Atlas.Image.Pixels[At + 3]);
+      else
+        Assert.IsTrue(Atlas.Image.Pixels[At + 3] > 0);
+      end if;
+    end for;
+  end for;
+end procedure;
+
+@Test.Fact
+procedure DeduplicatesScalarsAliasesAndMissingCharacters();
+begin
+  const Face: T.Font := Sample();
+  const Atlas: T.Atlas := T.Bake(Face, [66, 65, 66, 196, 32, 90, 91], 10.0, T.Limits()).Unwrap();
+  const Other: T.Atlas := T.Bake(Face, [32, 65, 66, 90, 91, 196], 10.0, T.Limits()).Unwrap();
+  Assert.IsTrue(Atlas.Image.IsValid());
+  Assert.Equal(cast 256 as int32, Atlas.Image.Width);
+  Assert.Equal(Atlas.Image, Other.Image);
+  Assert.Equal(6, Atlas.Scalars.Length());
+  Assert.Equal(4, Atlas.Glyphs.Length());
+  Assert.Equal(0, Atlas.Scalars[90]);
+  Assert.Equal(0, Atlas.Scalars[91]);
+  Assert.Equal(1, Atlas.Scalars[196]);
+  Assert.Equal(Atlas.Scalars[65], Atlas.Scalars[196]);
+  Assert.Equal(7.5, Atlas.Baseline);
+  Assert.Equal(-2.5, Atlas.Descent);
+  Assert.Equal(0.25, Atlas.LineGap);
+  Assert.Equal(11, Atlas.LineHeight);
+  Assert.Equal(-0.75, Atlas.Pairs[T.Pair(Left := 1, Right := 2)]);
+  const A: T.Glyph := Atlas.Glyphs[1];
+  const B: T.Glyph := Atlas.Glyphs[2];
+  Assert.Equal(6.25, A.Advance);
+  Assert.Equal(-0.2, A.Bearing);
+  Assert.Equal(-1, A.OffsetX);
+  Assert.Equal(-7, A.OffsetY);
+  Assert.Equal(cast 5 as int32, A.Source.Width);
+  Assert.Equal(cast 9 as int32, A.Source.Height);
+  Assert.Equal(cast 2 as int32, B.Source.X);
+  Assert.IsTrue(A.Source.X >= B.Source.X + B.Source.Width + 4);
+  Assert.Equal(A, Other.Glyphs[1]);
+  Assert.Equal(B, Other.Glyphs[2]);
+  CheckGutters(Atlas, A);
+  CheckGutters(Atlas, B);
+  Assert.Equal(cast 0 as int32, Atlas.Glyphs[3].Source.Width);
+  Assert.Equal(6.25, Atlas.Glyphs[3].Advance);
+  Assert.Equal(cast 0 as int32, Atlas.Glyphs[0].Source.Width);
+end procedure;
+
+@Test.Fact
+procedure KeepsOnlySelectedPairsAndAlwaysIncludesGlyphZero();
+begin
+  const Face: T.Font := Sample();
+  const Empty: T.Atlas := T.Bake(Face, [], 12.5, T.Limits()).Unwrap();
+  Assert.Equal(1, Empty.Glyphs.Length());
+  Assert.Equal(0, Empty.Scalars.Length());
+  Assert.Equal(0, Empty.Pairs.Length());
+  Assert.Equal(cast 0 as uint8, Empty.Image.Pixels[3]);
+  Assert.Equal(cast 255 as uint8, Empty.Image.Pixels[0]);
+  const One: T.Atlas := T.Bake(Face, [65], 12.5, T.Limits()).Unwrap();
+  Assert.Equal(0, One.Pairs.Length());
+  Assert.Equal(7.8125, One.Glyphs[1].Advance);
+end procedure;
+
+@Test.Fact
+procedure RetriesWithDoubleTheSideAndKeepsGlyphIdOrderForTies();
+begin
+  const Box: array of uint8 := S.Box(0, 0, 1000, 1000);
+  const Face: T.Font := T.LoadBytes(F.Pack(F.Parts(Box, Box, false)), T.Limits()).Unwrap();
+  const Large: T.Atlas := T.Bake(Face, [66, 65], 160.0, T.Limits()).Unwrap();
+  Assert.Equal(cast 512 as int32, Large.Image.Width);
+  Assert.Equal(cast 512 as int32, Large.Image.Height);
+  Assert.Equal(cast 2 as int32, Large.Glyphs[1].Source.X);
+  Assert.Equal(cast 166 as int32, Large.Glyphs[2].Source.X);
+  Assert.IsTrue(
+    T.Bake(Face, [65, 66], 160.0, T.Limits(MaxSide := 256)) is Error(T.FontError.LimitExceeded)
+  );
+  Assert.IsTrue(
+    T.Bake(Face, [65, 66], 160.0, T.Limits(MaxBytes := 1048575)) is Error(T.FontError.LimitExceeded)
+  );
+end procedure;
+
+procedure Exhaust(Face: T.Font; Bounds: T.Limits);
+begin
+  Assert.IsTrue(T.Bake(Face, [65, 66], 10.0, Bounds) is Error(T.FontError.LimitExceeded));
+end procedure;
+
+@Test.Fact
+procedure EnforcesBudgetsAcrossTheWholeBake();
+begin
+  const Face: T.Font := Sample();
+  Assert.IsTrue(T.Bake(Face, [-1], 20.0, T.Limits()) is Error(T.FontError.InvalidRequest));
+  Assert.IsTrue(T.Bake(Face, [$DFFF], 20.0, T.Limits()) is Error(T.FontError.InvalidRequest));
+  Assert.IsTrue(T.Bake(Face, [$110000], 20.0, T.Limits()) is Error(T.FontError.InvalidRequest));
+  Assert.IsTrue(T.Bake(Face, [65], 0.0, T.Limits()) is Error(T.FontError.InvalidRequest));
+  Assert.IsTrue(
+    T.Bake(Face, [65], 20.0, T.Limits(MaxWork := -1)) is Error(T.FontError.InvalidLimits)
+  );
+  Exhaust(Face, T.Limits(MaxScalars := 1));
+  Exhaust(Face, T.Limits(MaxPoints := 7));
+  Exhaust(Face, T.Limits(MaxContours := 1));
+  Exhaust(Face, T.Limits(MaxSegments := 7));
+  Exhaust(Face, T.Limits(MaxWork := 65536));
+  Exhaust(Face, T.Limits(MaxWork := 65700));
+  Exhaust(Face, T.Limits(MaxSide := 255));
+  Exhaust(Face, T.Limits(MaxBytes := 262143));
+  Assert.IsTrue(
+    T.Bake(
+      Face,
+      [65, 196, 65],
+      10.0,
+      T.Limits(MaxContours := 1, MaxPoints := 4, MaxSegments := 4)
+    ).IsOk()
+  );
+end procedure;
+
+@Test.Fact
+procedure LimitsSubdivisionIncludingReversalsAndZeroLengthChords();
+begin
+  const Curve: array of uint8 := S.Simple([2], [1, 0, 1], [0, 100, 200], [0, 200, 0]);
+  const Loop: array of uint8 := S.Simple([1], [1, 0], [0, 200], [0, 200]);
+  const Face: T.Font := T.LoadBytes(F.Pack(F.Parts(Curve, Loop, false)), T.Limits()).Unwrap();
+  Assert.IsTrue(
+    T.Bake(Face, [65], 10.0, T.Limits(MaxCurveDepth := 1)) is Error(T.FontError.LimitExceeded)
+  );
+  Assert.IsTrue(T.Bake(Face, [65], 10.0, T.Limits(MaxCurveDepth := 2)).IsOk());
+  Assert.IsTrue(
+    T.Bake(Face, [66], 10.0, T.Limits(MaxSegments := 1)) is Error(T.FontError.LimitExceeded)
+  );
+end procedure;
+
+end unit;
+

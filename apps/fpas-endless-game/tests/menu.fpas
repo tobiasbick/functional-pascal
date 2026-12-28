@@ -10,11 +10,13 @@ uses Std.Test as Test;
 uses Std.Test.Assert as Assert;
 
 uses Endless.Assets as Assets;
+uses Endless.Font as Font;
 uses Endless.Hud as Hud;
 uses Endless.Menu.State as MenuState;
 uses Endless.Menu.View as MenuView;
 uses Endless.Model as M;
 uses Endless.Scene as Scene;
+uses Endless.Theme as Theme;
 
 function MakeView(): G.Viewport;
 begin
@@ -89,7 +91,7 @@ begin
   ];
   for ModalId: string in Modals do
     const Local: Ui.State := Ui.State(Modal := ModalId);
-    const Page: Ui.Page := MenuView.Build(Current, Local, View);
+    const Page: Ui.Page := MenuView.Build(Current, Local, View, Theme.Cozy(None));
     const Layout: Ui.Layout := Ui.Arrange(Page, View, Local).Unwrap();
     const World: S.Scene := Scene.Draw(Current, View);
     const Drawn: S.Scene := Ui.Draw(World, Layout, Local).Unwrap();
@@ -145,7 +147,7 @@ begin
   const TwoWins: Ui.State := Ui.State(
     Panels := [MenuView.WinHint: true, MenuView.WinCredits: true]
   );
-  const WinsPage: Ui.Page := MenuView.Build(Empty, TwoWins, View);
+  const WinsPage: Ui.Page := MenuView.Build(Empty, TwoWins, View, Theme.Cozy(None));
   const WinsLayout: Ui.Layout := Ui.Arrange(WinsPage, View, TwoWins).Unwrap();
   Assert.IsTrue(Ui.Draw(Scene.Draw(Empty, View), WinsLayout, TwoWins).IsOk());
   for Spec: Ui.Control in WinsPage.Controls do
@@ -185,14 +187,22 @@ begin
 end procedure;
 
 @Test.Fact
-procedure LoadAssetsProducesEighteenValidImages();
+procedure BitmapAssetsKeepTheSkinWithoutAFontTexture();
 begin
-  const Items: array of S.Asset := Assets.LoadAll();
-  Assert.Equal(18, Items.Length());
+  const Missing: option of Ui.FontAsset := Font.Load([]);
+  Assert.IsTrue(Missing is None);
+  const Items: array of S.Asset := Assets.LoadAll(Missing);
+  Assert.Equal(17, Items.Length());
+  var HasSkin: boolean := false;
   for Entry: S.Asset in Items do
     Assert.IsTrue(Entry.Name <> '');
+    Assert.NotEqual(Assets.FontName, Entry.Name);
+    Assert.Equal(G.Filter.Nearest, Entry.Filter);
     Assert.IsTrue(Entry.Image.IsValid());
+    HasSkin := HasSkin or (Entry.Name = Assets.SkinName);
   end for;
+
+  Assert.IsTrue(HasSkin);
 end procedure;
 
 end unit;

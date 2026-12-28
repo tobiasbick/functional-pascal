@@ -1,0 +1,152 @@
+// [Documentation](../../../../../../docs/pascal/std/graphics/truetype.md)
+
+unit Std.Graphics.TrueType.Loading.Files;
+
+uses Std.Bytes as Bytes;
+uses Std.Graphics.TrueType.Limits as B;
+uses Std.Graphics.TrueType.Loading.Names as Names;
+uses Std.Graphics.TrueType.Sfnt.Directory as D;
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.File as File;
+
+type Octets = array of uint8;
+
+function Exact(Input: File.Reader; Size: int64): result of (Octets, Fs.IoError);
+begin
+  var Data: Bytes.Buffer := Bytes.Empty();
+  Bytes.Reserve(var Data, Size);
+  while Data.Count < Size do
+    const Remaining: int64 := Size - Data.Count;
+    const N: int64 := if Remaining > 65536 then
+      65536
+    else
+      Remaining
+    end if;
+    const Chunk: Octets := try File.ReadChunk(Input, cast N as uint64);
+    if Chunk.Length() = 0 then
+      return Error(Fs.IoError.Other);
+    end if;
+
+    Bytes.AppendBytes(var Data, Chunk);
+  end while;
+
+  return Ok(Bytes.Finish(Data));
+end function;
+
+// Read one regular file at Path up to Limit bytes. Reject changes in length during the read.
+public function Read(Path: string; Limit: int64): result of (Octets, Fs.IoError);
+requires (Limit > 0) and (Limit <= 134217728);
+ensures (Result: result of (Octets, Fs.IoError)): not Result.IsOk() or (Result.Unwrap().Length() <=
+  Limit);
+begin
+  using const Input: File.Reader := try File.OpenRead(Path);
+  const Size: uint64 := try File.Size(Input);
+  if Size > cast Limit as uint64 then
+    return Error(Fs.IoError.Limit);
+  end if;
+  const Data: Octets := try Exact(Input, cast Size as int64);
+  const Extra: Octets := try File.ReadChunk(Input, 1);
+  if Extra.Length() <> 0 then
+    return Error(
+      if Data.Length() = Limit then
+        Fs.IoError.Limit
+      else
+        Fs.IoError.Other
+      end if
+    );
+  end if;
+
+  return Ok(Data);
+end function;
+
+function Metadata(
+  Input: File.Reader;
+  Start: int64;
+  Size: int64;
+  var Remaining: int64
+): result of (Octets, Fs.IoError);
+begin
+  if Size > Remaining then
+    return Error(Fs.IoError.Limit);
+  end if;
+
+  Remaining := Remaining - Size;
+  discard try File.Seek(Input, cast Start as uint64);
+  return Exact(Input, Size);
+end function;
+
+// Inspect only the directory, names and style of Path. Charge Remaining and compare Family under Bounds.
+public function Probe(
+  Path: string;
+  Family: string;
+  Bounds: B.Limits;
+  var Remaining: int64
+): result of (boolean, Fs.IoError);
+requires Bounds.IsValid() and (Family <> '') and (Remaining >= 0);
+ensures Remaining >= 0;
+begin
+  using const Input: File.Reader := try File.OpenRead(Path);
+  const Size: uint64 := try File.Size(Input);
+  if (Size < 12) or (Size > 4294967295) then
+    return Ok(false);
+  end if;
+  const Header: Octets := try Metadata(Input, 0, 12, var Remaining);
+  const Length: result of (int64, B.FontError) := D.HeaderSize(Header, Bounds);
+  if Length is Error(B.FontError.LimitExceeded) then
+    return Error(Fs.IoError.Limit);
+  end if;
+
+  if not Length.IsOk() or (Length.Unwrap() > cast Size as int64) then
+    return Ok(false);
+  end if;
+  const Records: Octets := try Metadata(Input, 12, Length.Unwrap() - 12, var Remaining);
+  const Parsed: result of (D.Tables, B.FontError) := D.Index(
+    Header + Records,
+    cast Size as int64,
+    Bounds
+  );
+  if not Parsed.IsOk() then
+    return Ok(false);
+  end if;
+  const Tables: D.Tables := Parsed.Unwrap();
+  if not (D.Names in Tables) then
+    return Ok(false);
+  end if;
+
+  const Name: D.Span := Tables[D.Names];
+  const Data: Octets := try Metadata(Input, Name.At, Name.Size, var Remaining);
+  var Style: Octets := [];
+  if (D.Style in Tables) and (Tables[D.Style].Size >= 64) then
+    Style := try Metadata(Input, Tables[D.Style].At, 64, var Remaining);
+  end if;
+
+  return Ok(Names.Matches(Family, Data, Style));
+end function;
+
+// Recheck Family against the complete bytes in Data under Bounds after reopening a candidate.
+public function Matches(Data: Octets; Family: string; Bounds: B.Limits): boolean;
+requires Bounds.IsValid() and (Family <> '');
+begin
+  const Parsed: result of (D.Tables, B.FontError) := D.Index(Data, Data.Length(), Bounds);
+  if not Parsed.IsOk() then
+    return false;
+  end if;
+  const Tables: D.Tables := Parsed.Unwrap();
+  if not (D.Names in Tables) then
+    return false;
+  end if;
+  const Name: D.Span := Tables[D.Names];
+  if Name.Size < 6 then
+    return false;
+  end if;
+  var Style: Octets := [];
+  if (D.Style in Tables) and (Tables[D.Style].Size >= 64) then
+    const At: int64 := Tables[D.Style].At;
+    Style := Data[At..At + 63];
+  end if;
+
+  return Names.Matches(Family, Data[Name.At..Name.At + Name.Size - 1], Style);
+end function;
+
+end unit;
+

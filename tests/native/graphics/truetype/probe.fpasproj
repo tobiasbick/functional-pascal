@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "name": "truetype-probe",
+  "kind": "program",
+  "root": "../../../..",
+  "namespaces": [
+    "Tests.Fpas.Std.Graphics.TrueType.Files",
+    "Tests.Fpas.Std.Graphics.TrueType.Shapes",
+    "Tests.Fpas.Std.Graphics.TrueType.Families"
+  ],
+  "entry": "probe.fpas"
+}

@@ -1,0 +1,196 @@
+// [Documentation](../../../../../../docs/pascal/std/graphics/truetype.md)
+
+unit Std.Graphics.TrueType.Raster.Coverage;
+
+uses Std.Graphics.TrueType.Raster.Model as R;
+uses Std.Graphics.TrueType.Raster.Sweep as Sweep;
+uses Std.Math as Math;
+
+type Boundary = Sweep.Boundary;
+
+// Integral of clamp(X(t),0,1) for a linear boundary over one unit of height.
+function Integral(A: float64; B: float64): float64;
+begin
+  const Lo: float64 := if A < B then
+    A
+  else
+    B
+  end if;
+  const Hi: float64 := if A > B then
+    A
+  else
+    B
+  end if;
+  if Hi <= 0.0 then
+    return 0.0;
+  end if;
+
+  if Lo >= 1.0 then
+    return 1.0;
+  end if;
+
+  if (Lo >= 0.0) and (Hi <= 1.0) then
+    return (Lo + Hi) * 0.5;
+  end if;
+  const First: float64 := if Lo < 0.0 then
+    0.0
+  else
+    Lo
+  end if;
+  const Last: float64 := if Hi > 1.0 then
+    1.0
+  else
+    Hi
+  end if;
+  const Full: float64 := if Hi > 1.0 then
+    Hi - 1.0
+  else
+    0.0
+  end if;
+  return ((Last - First) * (First + Last) * 0.5 + Full) / (Hi - Lo);
+end function;
+
+function Span(
+  Left: Boundary;
+  Right: Boundary;
+  Height: float64;
+  var Row: array of float64;
+  var Remaining: int64
+): boolean;
+begin
+  const MinX: float64 := if Left.First < Left.Last then
+    Left.First
+  else
+    Left.Last
+  end if;
+  const MaxX: float64 := if Right.First > Right.Last then
+    Right.First
+  else
+    Right.Last
+  end if;
+  const First: int64 := cast Math.Floor(MinX) as int64;
+  const Past: int64 := cast Math.Ceiling(MaxX) as int64;
+  if (First < 0) or (Past > Row.Length()) or (Past - First > Remaining) then
+    return false;
+  end if;
+
+  if Past <= First then
+    return true;
+  end if;
+
+  Remaining := Remaining - (Past - First);
+  for Column: int64 := First to Past - 1 do
+    const X: float64 := cast Column as float64;
+    const Width: float64 := Integral(
+      Right.First - X,
+      Right.Last - X
+    ) - Integral(Left.First - X, Left.Last - X);
+    Row[Column] := Row[Column] + Width * Height;
+  end for;
+
+  return true;
+end function;
+
+function Scan(
+  Active: array of R.Edge;
+  Count: int64;
+  Top: float64;
+  Origin: float64;
+  var Lines: array of Boundary;
+  var Row: array of float64;
+  var Remaining: int64
+): boolean;
+begin
+  var Start: float64 := Top;
+  while Start < Top + 1.0 do
+    // Charge pair tests and worst-case insertion sort before either nested loop.
+    const Cost: int64 := Count * Count + 3 * Count + 1;
+    if Cost > Remaining then
+      return false;
+    end if;
+
+    Remaining := Remaining - Cost;
+    const Stop: float64 := Sweep.NextCut(Active, Count, Start, Top + 1.0);
+    const N: int64 := Sweep.Ordered(Active, Count, Start, Stop, Origin, var Lines);
+    var Winding: int64 := 0;
+    var Left: Boundary := Boundary();
+    for I: int64 := 0 to N - 1 do
+      if Winding = 0 then
+        Left := Lines[I];
+      end if;
+
+      Winding := Winding + Lines[I].Direction;
+      if Winding = 0 then
+        if not Span(Left, Lines[I], Stop - Start, var Row, var Remaining) then
+          return false;
+        end if;
+      end if;
+    end for;
+
+    Start := Stop;
+  end while;
+
+  return true;
+end function;
+
+// Blend no colors. Write the coverage of Tile into the alpha channel of Pixels at its packed
+// source rectangle. Side is the image width. Return false when the Remaining work runs out.
+public function Draw(
+  Tile: R.Tile;
+  Side: int64;
+  var Pixels: array of uint8;
+  var Remaining: int64
+): boolean;
+requires (Side >= 256) and (Side <= 8192) and (Pixels.Length() = Side * Side * 4) and (Remaining >=
+  0);
+ensures Remaining >= 0;
+begin
+  const Width: int64 := cast Tile.Item.Source.Width as int64;
+  const Height: int64 := cast Tile.Item.Source.Height as int64;
+  if (Width = 0) or (Height = 0) then
+    return true;
+  end if;
+  const N: int64 := Tile.Edges.Length();
+  const Cost: int64 := Height * (N + 2 * Width);
+  if Cost > Remaining then
+    return false;
+  end if;
+
+  Remaining := Remaining - Cost;
+  const Origin: float64 := cast Tile.Item.OffsetX as float64;
+  var Active: array of R.Edge := array.CreateFilled(N, R.Edge());
+  var Lines: array of Boundary := array.CreateFilled(N, Boundary());
+  var Row: array of float64 := array.CreateFilled(Width, 0.0);
+  for Y: int64 := 0 to Height - 1 do
+    const Top: float64 := cast (Tile.Item.OffsetY + Y) as float64;
+    var Count: int64 := 0;
+    for E: R.Edge in Tile.Edges do
+      if (E.Top < Top + 1.0) and (E.Bottom > Top) then
+        Active[Count] := E;
+        Count := Count + 1;
+      end if;
+    end for;
+
+    if not Scan(Active, Count, Top, Origin, var Lines, var Row, var Remaining) then
+      return false;
+    end if;
+    const At: int64 := ((cast Tile.Item.Source.Y as int64) + Y) * Side +
+      (cast Tile.Item.Source.X as int64);
+    for X: int64 := 0 to Width - 1 do
+      const Alpha: float64 := Math.Floor(Row[X] * 255.0 + 0.5);
+      Pixels[4 * (At + X) + 3] := if Alpha >= 255.0 then
+        255
+      elsif Alpha <= 0.0 then
+        0
+      else
+        cast Alpha as uint8
+      end if;
+      Row[X] := 0.0;
+    end for;
+  end for;
+
+  return true;
+end function;
+
+end unit;
+

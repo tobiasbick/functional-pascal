@@ -1,0 +1,126 @@
+// [Documentation](../../../../../docs/pascal/std/graphics/truetype.md)
+
+unit Tests.Fpas.Std.Graphics.TrueType.Files;
+
+// Table bytes indexed by the four-character tag.
+public type Tables = dict of string to array of uint8;
+
+// Build Count zero bytes for unused fields.
+public function Zeros(Count: int64): array of uint8;
+requires Count >= 0;
+ensures (Data: array of uint8): Data.Length() = Count;
+begin
+  return array.CreateFilled(Count, cast 0 as uint8);
+end function;
+
+// Encode the low 16 bits of Value in network byte order.
+public function Word(Value: int64): array of uint8;
+ensures (Data: array of uint8): Data.Length() = 2;
+begin
+  return [cast ((Value and $FF00) shr 8) as uint8, cast (Value and 255) as uint8];
+end function;
+
+// Encode the low 32 bits of Value in network byte order.
+public function Long(Value: int64): array of uint8;
+ensures (Data: array of uint8): Data.Length() = 4;
+begin
+  return Word((Value and $FFFF0000) shr 16) + Word(Value);
+end function;
+
+// Encode the sequence Values as signed or unsigned words.
+public function Words(Values: array of int64): array of uint8;
+ensures (Data: array of uint8): Data.Length() = 2 * Values.Length();
+begin
+  var Data: array of uint8 := [];
+  for Value: int64 in Values do
+    Data := Data + Word(Value);
+  end for;
+
+  return Data;
+end function;
+
+// Assemble Items into one SFNT file with aligned table starts.
+public function Pack(Items: Tables): array of uint8;
+ensures (Data: array of uint8): Data.Length() >= 12;
+begin
+  const Start: int64 := 12 + Items.Length() * 16;
+  var Header: array of uint8 := Long(65536) + Word(Items.Length()) + Zeros(6);
+  var Body: array of uint8 := [];
+  for Tag: string in Items do
+    const Chunk: array of uint8 := Items[Tag];
+    Body := Body + Zeros((4 - Body.Length() mod 4) mod 4);
+    Header := Header + Tag.ToUtf8Bytes() + Long(0) + Long(
+      Start + Body.Length()
+    ) + Long(Chunk.Length());
+    Body := Body + Chunk;
+  end for;
+
+  return Header + Body;
+end function;
+
+// Map space by a direct delta and A, B and C by a relative offset and delta.
+public function Narrow(): array of uint8;
+ensures (Data: array of uint8): Data.Length() = 46;
+begin
+  return Words(
+    [4, 46, 0, 6, 4, 1, 2, 32, 67, 65535, 0, 32, 65, 65535, -29, -1, 1, 0, 4, 0, 2, 3, 0]
+  );
+end function;
+
+// Map a supplementary scalar and give A and Ä the same glyph.
+public function Wide(): array of uint8;
+ensures (Data: array of uint8): Data.Length() = 64;
+begin
+  return Words([12, 0]) + Long(64) + Long(0) + Long(4) +
+    Long(32) + Long(32) + Long(3) + Long(65) + Long(66) + Long(1) +
+    Long(196) + Long(196) + Long(1) + Long($1F600) + Long($1F600) + Long(2);
+end function;
+
+// Make a face with glyphs A and B, empty glyphs 0 and 3, and short or long offsets.
+public function Parts(A: array of uint8; B: array of uint8; Short: boolean): Tables;
+ensures (Result: Tables): 'glyf' in Result;
+begin
+  var Items: Tables := [:];
+  const Kind: int64 := if Short then
+    0
+  else
+    1
+  end if;
+  Items['head'] := Long(65536) + Zeros(8) + Long($5F0F3CF5) + Words(
+    [0, 1000]
+  ) + Zeros(30) + Words([Kind, 0]);
+  Items['maxp'] := Long(65536) + Word(4) + Zeros(26);
+  Items['hhea'] := Long(65536) + Words([800, -200, 20]) + Zeros(24) + Word(2);
+  Items['hmtx'] := Words([500, 0, 625, -20, 35, 0]);
+  Items['OS/2'] := Words(
+    [4, 0, 400, 5]
+  ) + Zeros(54) + Word($C0) + Zeros(4) + Words([750, -250, 25]) + Zeros(22);
+  Items['cmap'] := Words([0, 2, 3, 1]) + Long(20) + Words([0, 4]) + Long(66) + Narrow() + Wide();
+  Items['kern'] := Words([0, 1, 0, 20, 1, 1, 6, 0, 0, 1, 2, -75]);
+  const First: array of uint8 := A + Zeros(
+    if Short then
+      A.Length() mod 2
+    else
+      0
+    end if
+  );
+  const Both: array of uint8 := First + B + Zeros(
+    if Short then
+      B.Length() mod 2
+    else
+      0
+    end if
+  );
+  const N: int64 := First.Length();
+  const M: int64 := Both.Length();
+  Items['loca'] := if Short then
+    Words([0, 0, N div 2, M div 2, M div 2])
+  else
+    Long(0) + Long(0) + Long(N) + Long(M) + Long(M)
+  end if;
+  Items['glyf'] := Both;
+  return Items;
+end function;
+
+end unit;
+

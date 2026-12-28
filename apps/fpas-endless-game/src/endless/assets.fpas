@@ -3,6 +3,7 @@
 unit Endless.Assets;
 
 uses Std.Game.Scene2D as S;
+uses Std.Game.Ui as Ui;
 uses Std.Graphics as G;
 uses Std.Graphics.Png as Png;
 uses Std.Io.Fs as Fs;
@@ -35,7 +36,7 @@ public const LogoName: string := 'logo-banner';
 // Asset name for the 9-slice parchment and wood UI skin atlas.
 public const SkinName: string := 'ui-skin';
 
-// Asset name for the rounded anti-aliased UI font atlas.
+// Asset name for the optional local typeface.
 public const FontName: string := 'ui-font';
 
 // Asset name for the seamless grass hex atlas (4 variants, 128x88 each).
@@ -324,9 +325,14 @@ begin
   );
 end function;
 
-// Load painted start-screen art, UI skin, font atlas, hex plateaus, soil cliff, water props, and sprites.
-public function LoadAll(): array of S.Asset;
-ensures (Items: array of S.Asset): Items.Length() = 18;
+// Load the art and skin. Include the generated atlas only when Font is present.
+public function LoadAll(Font: option of Ui.FontAsset): array of S.Asset;
+requires (Font is None) or (Font.Unwrap().Asset.Name = FontName);
+ensures (Items: array of S.Asset): Items.Length() = (if Font is Some(_) then
+  18
+else
+  17
+end if);
 begin
   const Hero: G.Image := LoadImageOrFallback(
     'assets/title-backdrop.png',
@@ -341,11 +347,6 @@ begin
   const UiSkin: G.Image := LoadImageOrFallback(
     'assets/ui-skin.png',
     'apps/fpas-endless-game/assets/ui-skin.png',
-    MakeTinyFallback()
-  );
-  const UiFont: G.Image := LoadImageOrFallback(
-    'assets/ui-font.png',
-    'apps/fpas-endless-game/assets/ui-font.png',
     MakeTinyFallback()
   );
   const HexGrass: G.Image := LoadImageOrFallback(
@@ -393,11 +394,10 @@ begin
     'apps/fpas-endless-game/assets/cliff-wall.png',
     MakeSolidWhite()
   );
-  return [
+  const Art: array of S.Asset := [
     S.Asset(Name := BackdropName, Image := Hero),
     S.Asset(Name := LogoName, Image := Logo),
     S.Asset(Name := SkinName, Image := UiSkin),
-    S.Asset(Name := FontName, Image := UiFont),
     S.Asset(Name := HexGrassName, Image := HexGrass),
     S.Asset(Name := HexFogName, Image := HexFog),
     S.Asset(Name := HexSelectName, Image := HexSelect),
@@ -413,6 +413,12 @@ begin
     S.Asset(Name := SparkleName, Image := MakeSparkleSprite()),
     S.Asset(Name := RippleName, Image := MakeRippleSprite())
   ];
+
+  return if Font is Some(_) then
+    Art + [Font.Unwrap().Asset]
+  else
+    Art
+  end if;
 end function;
 
 end unit;

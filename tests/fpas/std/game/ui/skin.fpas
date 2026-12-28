@@ -42,37 +42,22 @@ end function;
 
 function MakeTypeface(): U.Typeface;
 begin
+  var Glyphs: dict of int64 to U.Glyph := [
+    0: U.Glyph(Source := F.Box(0, 0, 0, 0), Width := 0, Height := 0, Advance := 5.0)
+  ];
+  for Id: int64 := 1 to 5 do
+    Glyphs[Id] := U.Glyph(
+      Source := F.Box(cast ((Id - 1) * 8) as int32, 0, 8, 16),
+      Width := 8, Height := 16, Advance := 9.0, OffsetY := -12.0
+    );
+  end for;
+
   return U.Typeface(
     Asset := 'test-font',
     LineHeight := 16,
-    SpaceAdvance := 5,
-    Glyphs := [
-      65: U.Glyph(
-        Code := 65,
-        Source := G.Rect(X := 0, Y := 0, Width := 8, Height := 16),
-        Advance := 9
-      ),
-      228: U.Glyph(
-        Code := 228,
-        Source := G.Rect(X := 8, Y := 0, Width := 8, Height := 16),
-        Advance := 9
-      ),
-      246: U.Glyph(
-        Code := 246,
-        Source := G.Rect(X := 16, Y := 0, Width := 8, Height := 16),
-        Advance := 9
-      ),
-      252: U.Glyph(
-        Code := 252,
-        Source := G.Rect(X := 24, Y := 0, Width := 8, Height := 16),
-        Advance := 9
-      ),
-      223: U.Glyph(
-        Code := 223,
-        Source := G.Rect(X := 32, Y := 0, Width := 8, Height := 16),
-        Advance := 9
-      )
-    ]
+    Ascent := 12.0,
+    Scalars := [65: 1, 228: 2, 246: 3, 252: 4, 223: 5],
+    Glyphs := Glyphs
   );
 end function;
 
@@ -84,6 +69,18 @@ begin
     Typeface := Some(MakeTypeface())
   );
   Assert.IsTrue(GoodTheme.IsValid());
+  Assert.IsTrue(U.Theme(Scale := 4, RowHeight := 16, Typeface := Some(MakeTypeface())).IsValid());
+  Assert.IsFalse(U.Theme(Scale := 4, RowHeight := 16).IsValid());
+  Assert.IsFalse(U.Theme(RowHeight := 15, Typeface := Some(MakeTypeface())).IsValid());
+  Assert.IsFalse(
+    U.Theme(
+      Skin := Some(MakeSkin()), Typeface := Some(
+        MakeTypeface() with
+          Asset := 'test-skin';
+        end with
+      )
+    ).IsValid()
+  );
 
   const BadSkin: U.Theme := U.Theme(
     Skin := Some(
@@ -93,6 +90,15 @@ begin
     )
   );
   Assert.IsFalse(BadSkin.IsValid());
+  Assert.IsFalse(
+    U.Theme(
+      Skin := Some(
+        MakeSkin() with
+          Asset := U.Bitmap.Atlas().Name;
+        end with
+      )
+    ).IsValid()
+  );
 
   const BadSlice: U.Theme := U.Theme(
     Skin := Some(
@@ -104,6 +110,10 @@ begin
     )
   );
   Assert.IsFalse(BadSlice.IsValid());
+  const Huge: U.NineSlice := MakeSlice(0, 0) with
+    Left := 2147483647;
+  end with;
+  Assert.IsFalse(Huge.IsValid());
 
   const BadFont: U.Theme := U.Theme(
     Typeface := Some(
@@ -158,6 +168,9 @@ begin
 
   Assert.Equal(9, SkinSprites);
   Assert.Equal(5, FontSprites);
+  Assert.Equal(F.Box(41, 22, 8, 16), Drawn.Hud[9].Destination);
+  Assert.IsTrue(S.Prepare(Drawn, View, 13) is Error(S.SceneError.CommandLimit(13)));
+  Assert.Equal(14, S.Prepare(Drawn, View, 14).Unwrap().Items.Length());
 end procedure;
 
 end unit;

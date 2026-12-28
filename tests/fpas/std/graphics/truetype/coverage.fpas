@@ -1,0 +1,156 @@
+// [Documentation](../../../../../docs/pascal/std/graphics/truetype.md)
+
+unit Tests.Fpas.Std.Graphics.TrueType.Coverage;
+
+uses Std.Graphics.TrueType as T;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+uses Tests.Fpas.Std.Graphics.TrueType.Files as F;
+uses Tests.Fpas.Std.Graphics.TrueType.Reference as Ref;
+uses Tests.Fpas.Std.Graphics.TrueType.Shapes as S;
+
+function Render(Data: array of uint8): T.Atlas;
+begin
+  const Font: T.Font := T.LoadBytes(F.Pack(F.Parts(Data, [], false)), T.Limits()).Unwrap();
+  return T.Bake(Font, [65], 10.0, T.Limits()).Unwrap();
+end function;
+
+function Alpha(Atlas: T.Atlas; X: int64; Y: int64): int64;
+begin
+  const Glyph: T.Glyph := Atlas.Glyphs[1];
+  const Column: int64 := (cast Glyph.Source.X as int64) + X;
+  const Row: int64 := (cast Glyph.Source.Y as int64) + Y;
+  return cast Atlas.Image.Pixels[Row * Atlas.Image.RowBytes() + Column * 4 + 3] as int64;
+end function;
+
+procedure Exact(Data: array of uint8; Expected: int64);
+begin
+  const Atlas: T.Atlas := Render(Data);
+  Assert.Equal(cast 1 as int32, Atlas.Glyphs[1].Source.Width);
+  Assert.Equal(cast 1 as int32, Atlas.Glyphs[1].Source.Height);
+  Assert.InRange(Alpha(Atlas, 0, 0), Expected - 1, Expected + 1);
+end procedure;
+
+procedure Compare(Data: array of uint8; Polygons: array of array of T.Point);
+begin
+  const Atlas: T.Atlas := Render(Data);
+  const Glyph: T.Glyph := Atlas.Glyphs[1];
+  Assert.IsTrue((Glyph.Source.Width > 0) and (Glyph.Source.Height > 0));
+  for Row: int64 := 0 to (cast Glyph.Source.Height as int64) - 1 do
+    for Column: int64 := 0 to (cast Glyph.Source.Width as int64) - 1 do
+      const Expected: int64 := Ref.Alpha(Polygons, Glyph.OffsetX + Column, Glyph.OffsetY + Row);
+      Assert.InRange(Alpha(Atlas, Column, Row), Expected - 8, Expected + 8);
+    end for;
+  end for;
+end procedure;
+
+@Test.Fact
+procedure IntegratesNonZeroWindingOncePerSpan();
+begin
+  const Flags: array of uint8 := [1, 1, 1, 1, 1, 1, 1, 1];
+  const Rows: array of int64 := [0, 0, 100, 100, 0, 0, 100, 100];
+  Exact(S.Box(0, 0, 40, 100), 102);
+  Exact(S.Simple([3, 7], Flags, [0, 40, 40, 0, 0, 40, 40, 0], Rows), 102);
+  Exact(S.Simple([3, 7], Flags, [0, 40, 40, 0, 40, 0, 0, 40], Rows), 0);
+  Exact(S.Simple([3, 7], Flags, [0, 50, 50, 0, 50, 100, 100, 50], Rows), 255);
+  Exact(S.Simple([3, 7], Flags, [0, 75, 75, 0, 25, 100, 100, 25], Rows), 255);
+  Exact(
+    S.Simple([3, 7], Flags, [0, 100, 100, 0, 75, 25, 25, 75], [0, 0, 100, 100, 25, 25, 75, 75]),
+    191
+  );
+  Exact(S.Simple([3], [1, 1, 1, 1], [0, 100, 0, 100], [0, 100, 100, 0]), 128);
+  Exact(S.Simple([2], [1, 1, 1], [0, 100, 0], [0, 0, 100]), 128);
+end procedure;
+
+@Test.Fact
+procedure ComparesThinStrokesCrossingsAndAccentsAgainstSupersampling();
+begin
+  Compare(
+    S.Simple([3], [1, 1, 1, 1], [-25, -19, 187, 181], [-10, -10, 170, 170]),
+    [[Ref.P(-0.25, 0.1), Ref.P(-0.19, 0.1), Ref.P(1.87, -1.7), Ref.P(1.81, -1.7)]]
+  );
+  Compare(
+    S.Simple([3], [1, 1, 1, 1], [0, 320, 0, 270], [0, 215, 230, 25]),
+    [[Ref.P(0.0, 0.0), Ref.P(3.2, -2.15), Ref.P(0.0, -2.3), Ref.P(2.7, -0.25)]]
+  );
+  Compare(
+    S.Simple(
+      [3, 6],
+      [1, 1, 1, 1, 1, 1, 1],
+      [0, 180, 180, 0, 50, 190, 115],
+      [0, 0, 115, 115, 80, 100, 185]
+    ),
+    [
+      [Ref.P(0.0, 0.0), Ref.P(1.8, 0.0), Ref.P(1.8, -1.15), Ref.P(0.0, -1.15)],
+      [Ref.P(0.5, -0.8), Ref.P(1.9, -1.0), Ref.P(1.15, -1.85)]
+    ]
+  );
+end procedure;
+
+@Test.Fact
+procedure ComparesCurveCoverageWithTheSameQuarterChords();
+begin
+  // The two half chords exceed 0.25 px. Each quarter passes the finite-chord test.
+  const Vertices: array of T.Point := [
+    Ref.P(0.0, 0.0), Ref.P(0.5, -0.75), Ref.P(1.0, -1.0),
+    Ref.P(1.5, -0.75), Ref.P(2.0, 0.0)
+  ];
+  const Curve: array of uint8 := S.Simple([2], [1, 0, 1], [0, 100, 200], [0, 200, 0]);
+  Compare(Curve, [Vertices]);
+  const Atlas: T.Atlas := Render(Curve);
+  Assert.Equal(159, Alpha(Atlas, 0, 0));
+  Assert.Equal(159, Alpha(Atlas, 1, 0));
+end procedure;
+
+// Generate repeatable coordinates with fractional pixel positions on either side of the pen.
+function Coordinate(var State: int64): int64;
+begin
+  State := (State * 48271) mod 2147483647;
+  return State mod 361 - 180;
+end function;
+
+function AtPen(Atlas: T.Atlas; X: int64; Y: int64): int64;
+begin
+  const Glyph: T.Glyph := Atlas.Glyphs[1];
+  const Column: int64 := X - Glyph.OffsetX;
+  const Row: int64 := Y - Glyph.OffsetY;
+  if (Column < 0) or (Column >= cast Glyph.Source.Width as int64)
+    or (Row < 0) or (Row >= cast Glyph.Source.Height as int64)
+  then
+    return 0;
+  end if;
+
+  return Alpha(Atlas, Column, Row);
+end function;
+
+@Test.Fact
+procedure ComparesCrossingContourPairsInsideAndOutsideTheirInkBounds();
+begin
+  var State: int64 := 913;
+  for I: int64 := 0 to 127 do
+    var Xs: array of int64 := [];
+    var Ys: array of int64 := [];
+    var Points: array of T.Point := [];
+    for J: int64 := 0 to 7 do
+      const X: int64 := Coordinate(var State);
+      const Y: int64 := Coordinate(var State);
+      Xs := Xs + [X];
+      Ys := Ys + [Y];
+      Points := Points + [Ref.P((cast X as float64) * 0.01, - (cast Y as float64) * 0.01)];
+    end for;
+
+    const Data: array of uint8 := S.Simple([3, 7], [1, 1, 1, 1, 1, 1, 1, 1], Xs, Ys);
+    const Atlas: T.Atlas := Render(Data);
+    const Polygons: array of array of T.Point := [Points[0..3], Points[4..7]];
+    for Row: int64 := -2 to 1 do
+      for Column: int64 := -2 to 1 do
+        const Expected: int64 := Ref.Alpha(Polygons, Column, Row);
+        Assert.InRange(AtPen(Atlas, Column, Row), Expected - 8, Expected + 8);
+      end for;
+    end for;
+  end for;
+end procedure;
+
+end unit;
+

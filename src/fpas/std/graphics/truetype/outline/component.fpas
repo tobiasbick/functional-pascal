@@ -1,0 +1,154 @@
+// [Documentation](../../../../../../docs/pascal/std/graphics/truetype.md)
+
+unit Std.Graphics.TrueType.Outline.Component;
+
+uses Std.Collections.ArrayList as List;
+uses Std.Graphics.TrueType.Limits as B;
+uses Std.Graphics.TrueType.Outline.Raw as Raw;
+uses Std.Graphics.TrueType.Sfnt.Read as R;
+
+// A single component record before resolving the child.
+public type Part = record
+  // Composite flags.
+  public Flags: int64;
+  // Referenced glyph ID.
+  public Id: int64;
+  // Horizontal displacement or parent point number.
+  public Arg1: int64;
+  // Vertical displacement or child point number.
+  public Arg2: int64;
+  // X component of the transformed horizontal basis vector.
+  public XX: float64 := 1.0;
+  // Y component of the transformed horizontal basis vector.
+  public XY: float64 := 0.0;
+  // X component of the transformed vertical basis vector.
+  public YX: float64 := 0.0;
+  // Y component of the transformed vertical basis vector.
+  public YY: float64 := 1.0;
+end record;
+
+function Argument(Data: array of uint8; At: int64; Wide: boolean; Signed: boolean): int64;
+begin
+  if Wide then
+    return if Signed then
+      R.I16(Data, At)
+    else
+      R.U16(Data, At)
+    end if;
+  end if;
+  const Value: int64 := cast Data[At] as int64;
+  return if Signed and (Value >= 128) then
+    Value - 256
+  else
+    Value
+  end if;
+end function;
+
+function Fixed(Data: array of uint8; At: int64): float64;
+begin
+  return (cast R.I16(Data, At) as float64) / 16384.0;
+end function;
+
+// Read one component from Data at At before Past. Advance At over its arguments and transform.
+public function Read(
+  Data: array of uint8;
+  var At: int64;
+  Past: int64
+): result of (Part, B.FontError);
+requires (At >= 0) and (At <= Past) and (Past <= Data.Length());
+ensures (Result: result of (Part, B.FontError)): not Result.IsOk() or (At <= Past);
+begin
+  if At + 4 > Past then
+    return Error(B.FontError.InvalidGlyph);
+  end if;
+  const Flags: int64 := R.U16(Data, At);
+  const Width: int64 := if Flags[0] then
+    2
+  else
+    1
+  end if;
+  const Mode: int64 := Flags and $C8;
+  const Bytes: int64 := case Mode of
+    when 0: 0;
+    when 8: 2;
+    when 64: 4;
+    when 128: 8;
+    else -1;
+  end case;
+  if (Bytes < 0) or (Flags[11] and Flags[12]) or (At + 4 + Width * 2 + Bytes > Past) then
+    return Error(B.FontError.InvalidGlyph);
+  end if;
+  var Item: Part := Part(
+    Flags := Flags,
+    Id := R.U16(Data, At + 2),
+    Arg1 := Argument(Data, At + 4, Flags[0], Flags[1]),
+    Arg2 := Argument(Data, At + 4 + Width, Flags[0], Flags[1])
+  );
+  At := At + 4 + Width * 2;
+  if Bytes > 0 then
+    Item.XX := Fixed(Data, At);
+    Item.YY := Fixed(Data, At + Bytes - 2);
+    if Bytes = 8 then
+      Item.XY := Fixed(Data, At + 2);
+      Item.YX := Fixed(Data, At + 4);
+    end if;
+  end if;
+
+  At := At + Bytes;
+  return Ok(Item);
+end function;
+
+function Transform(Item: Part; P: Raw.Vertex): Raw.Vertex;
+begin
+  return P with
+    X := P.X * Item.XX + P.Y * Item.YX;
+    Y := P.X * Item.XY + P.Y * Item.YY;
+  end with;
+end function;
+
+// Append transformed Child points to Parent according to Item. Reject phantom point references.
+public function Append(
+  var Parent: List.Buffer of Raw.Vertex;
+  Child: array of Raw.Vertex;
+  Item: Part
+): result of (boolean, B.FontError);
+requires (Item.Arg1 >= -32768) and (Item.Arg2 >= -32768);
+ensures (Result: result of (boolean, B.FontError)): not (Result is Ok(false));
+begin
+  var Offset: Raw.Vertex := Raw.Vertex();
+  if Item.Flags[1] then
+    Offset.X := cast Item.Arg1 as float64;
+    Offset.Y := cast Item.Arg2 as float64;
+    if Item.Flags[11] then
+      Offset := Transform(Item, Offset);
+    end if;
+  else
+    if (Item.Arg1 < 0) or (Item.Arg1 >= List.Length(Parent))
+      or (Item.Arg2 < 0) or (Item.Arg2 >= Child.Length())
+    then
+      return Error(B.FontError.Unsupported);
+    end if;
+    const Anchor: Raw.Vertex := List.Get(Parent, Item.Arg1);
+    const Match: Raw.Vertex := Transform(Item, Child[Item.Arg2]);
+    Offset.X := Anchor.X - Match.X;
+    Offset.Y := Anchor.Y - Match.Y;
+  end if;
+
+  for V: Raw.Vertex in Child do
+    var Placed: Raw.Vertex := Transform(Item, V);
+    Placed.X := Placed.X + Offset.X;
+    Placed.Y := Placed.Y + Offset.Y;
+    if (Placed.X < -16777216.0) or (Placed.X > 16777216.0)
+      or (Placed.Y < -16777216.0) or (Placed.Y > 16777216.0)
+    then
+      return Error(B.FontError.LimitExceeded);
+    end if;
+
+    List.Append(var Parent, Placed);
+  end for;
+
+  return Ok(true);
+end function;
+
+end unit;
+

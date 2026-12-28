@@ -3,6 +3,7 @@
 unit Std.Graphics.Vulkan.Textures;
 
 uses Std.Graphics.Model as Graphics;
+uses Std.Graphics.Vulkan.Abi as Abi;
 uses Std.Graphics.Vulkan.Canvas as Canvas;
 uses Std.Graphics.Vulkan.Descriptors as Descriptors;
 uses Std.Graphics.Vulkan.Driver as Driver;
@@ -42,6 +43,8 @@ begin
   Memory.Drop(Data, 'Image', Slot.Allocation);
   C.Store(Context.Data.Bytes, C.Load(Context.Data.Bytes) - C.Load(Slot.Bytes));
   C.Store(Slot.Bytes, cast 0 as int64);
+  C.Store(Slot.Linear, false);
+  C.Store(Slot.Sdf, false);
   C.Store(Slot.Version, cast 0 as uint64);
 end procedure;
 
@@ -80,7 +83,8 @@ end function;
 function Fill(
   Context: Canvas.Context;
   Slot: Canvas.Slot;
-  Image: Graphics.Image
+  Image: Graphics.Image;
+  Sampling: Graphics.Filter
 ): result of (boolean, Model.VulkanError);
 begin
   const Session: Driver.Context := Context.Session;
@@ -88,6 +92,18 @@ begin
     when Graphics.Encoding.Srgb: 43;
     when Graphics.Encoding.Linear: 37;
   end case;
+  if Sampling = Graphics.Filter.Linear then
+    const Inspect: Abi.QueryFormat := C.Assume(
+      try Driver.Instance(Session, 'vkGetPhysicalDeviceFormatProperties')
+    );
+    var Features: Abi.FormatProperties := Abi.FormatProperties();
+    Inspect(C.Load(Session.Data.Physical), Format, var Features);
+    // Sampled image and linear filtering for optimal tiling.
+    if (Features.Optimal and $1001) <> $1001 then
+      return Error(Model.VulkanError.Unsupported('linear texture filtering'));
+    end if;
+  end if;
+
   discard try Images.Open(
     Session,
     Slot.Allocation,
@@ -99,18 +115,22 @@ begin
   const Handle: uint64 := C.Load(Slot.Allocation.Object);
   discard try Images.View(Session.Data, Handle, Format, Slot.View);
   discard try Transfers.Upload(Session, Handle, Image);
-  Descriptors.Bind(Context, Slot);
+  Descriptors.Bind(Context, Slot, Sampling);
   return Ok(true);
 end function;
 
-// Upload Image to an unused slot in Context. Complete the old submission before
-// reusing the command pool, a descriptor or retired device storage.
+// Upload Image with Sampling to Context and return a new texture ID.
+// Complete the old submission before reusing the pool, descriptor or retired storage.
 public function Upload(
   Context: Canvas.Context;
-  Image: Graphics.Image
+  Image: Graphics.Image;
+  Sampling: Graphics.Filter
 ): result of (Graphics.Texture, ErrorKind);
+ensures (Value: result of (Graphics.Texture, ErrorKind)): not Value.IsOk() or Image.Supports(
+  Sampling
+);
 begin
-  if not Image.IsValid() then
+  if not Image.Supports(Sampling) then
     return Error(ErrorKind.InvalidImage);
   end if;
   const Bytes: int64 := (cast Image.Width as int64) * (cast Image.Height as int64) * 4;
@@ -136,7 +156,7 @@ begin
   for I: int64 := 0 to Context.Settings.MaxTextures - 1 do
     const Slot: Canvas.Slot := C.Element(State.Textures, I);
     if C.Load(Slot.Version) = 0 then
-      case Fill(Context, Slot, Image) of
+      case Fill(Context, Slot, Image, Sampling) of
         when Error(const Failure: Model.VulkanError):
           Drop(Context, Slot);
           return Error(ErrorKind.Backend(Failure));
@@ -150,6 +170,7 @@ begin
       C.Store(Slot.Bytes, Bytes);
       C.Store(Slot.Width, Image.Width);
       C.Store(Slot.Height, Image.Height);
+      C.Store(Slot.Sdf, Image.Shader = Graphics.Shader.Sdf);
       C.Store(Slot.Version, C.Load(State.Serial));
       return Ok(Graphics.Identify(Context.WindowId, Context.Id, I, C.Load(Slot.Version)));
     end if;

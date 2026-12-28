@@ -1,0 +1,181 @@
+// [Documentation](../../../../../../docs/pascal/std/graphics/truetype.md)
+
+unit Std.Graphics.TrueType.Loading.Names;
+
+uses Std.Graphics.TrueType.Sfnt.Read as R;
+uses Std.Text.Builder as Text;
+uses Std.Text.Strings as Strings;
+uses Std.Text.Unicode as Unicode;
+
+// Family and subfamily from the same platform, encoding and language.
+type Local = record
+  Family: string := '';
+  Style: string := '';
+  TypeFamily: string := '';
+  TypeStyle: string := '';
+end record;
+
+// Trim, compose and case-fold Value for a complete family-name comparison.
+public function Key(Value: string): string;
+begin
+  return Unicode.CaseFold(Unicode.Normalize(Strings.Trim(Value), Unicode.Form.NFC));
+end function;
+
+function Utf16(Data: array of uint8; Start: int64; Size: int64): option of string;
+begin
+  if (Size mod 2 <> 0) or (Size > 2048) then
+    return None;
+  end if;
+  const Past: int64 := Start + Size;
+  var At: int64 := Start;
+  var Output: Text.Buffer := Text.Empty();
+  while At < Past do
+    var Code: int64 := R.U16(Data, At);
+    At := At + 2;
+    if (Code >= $D800) and (Code <= $DBFF) then
+      if At >= Past then
+        return None;
+      end if;
+      const Low: int64 := R.U16(Data, At);
+      if (Low < $DC00) or (Low > $DFFF) then
+        return None;
+      end if;
+
+      Code := 65536 + (Code - $D800) * 1024 + (Low - $DC00);
+      At := At + 2;
+    elsif (Code >= $DC00) and (Code <= $DFFF) then
+      return None;
+    end if;
+
+    Text.Append(var Output, string.FromCodePoint(Code));
+  end while;
+
+  return Some(Text.Finish(Output));
+end function;
+
+function ValidStorage(Data: array of uint8; Start: int64; Count: int64; Version: int64): boolean;
+begin
+  const Past: int64 := 6 + Count * 12;
+  if (Start < Past) or (Start > Data.Length()) or (Version > 1) then
+    return false;
+  end if;
+
+  if Version = 1 then
+    if Past + 2 > Start then
+      return false;
+    end if;
+    const N: int64 := R.U16(Data, Past);
+    if Past + 2 + 4 * N > Start then
+      return false;
+    end if;
+
+    for I: int64 := 0 to N - 1 do
+      const At: int64 := Past + 2 + 4 * I;
+      if not R.Fits(Start + R.U16(Data, At + 2), R.U16(Data, At), Data.Length()) then
+        return false;
+      end if;
+    end for;
+  end if;
+
+  return true;
+end function;
+
+function Records(Data: array of uint8): option of dict of int64 to Local;
+begin
+  if Data.Length() < 6 then
+    return None;
+  end if;
+  const Count: int64 := R.U16(Data, 2);
+  const Start: int64 := R.U16(Data, 4);
+  if not ValidStorage(Data, Start, Count, R.U16(Data, 0)) then
+    return None;
+  end if;
+  var Items: dict of int64 to Local := [:];
+  // Bound repeated references to the same storage bytes.
+  var Remaining: int64 := 1048576;
+  for I: int64 := 0 to Count - 1 do
+    const Base: int64 := 6 + 12 * I;
+    const Platform: int64 := R.U16(Data, Base);
+    const Encoding: int64 := R.U16(Data, Base + 2);
+    const Id: int64 := R.U16(Data, Base + 6);
+    const Size: int64 := R.U16(Data, Base + 8);
+    const At: int64 := Start + R.U16(Data, Base + 10);
+    if not R.Fits(At, Size, Data.Length()) then
+      return None;
+    end if;
+    const Supported: boolean := (Platform = 0) or ((Platform = 3) and ((Encoding = 1) or (Encoding =
+      10)));
+    if Supported and ((Id = 1) or (Id = 2) or (Id = 16) or (Id = 17)) then
+      if Size > Remaining then
+        return None;
+      end if;
+
+      Remaining := Remaining - Size;
+      const Name: string := try Utf16(Data, At, Size);
+      const Group: int64 := R.U32(Data, Base) * 65536 + R.U16(Data, Base + 4);
+      var Pair: Local := if Group in Items then
+        Items[Group]
+      else
+        Local()
+      end if;
+      case Id of
+        when 1:
+          Pair.Family := Name;
+        when 2:
+          Pair.Style := Name;
+        when 16:
+          Pair.TypeFamily := Name;
+        else
+          Pair.TypeStyle := Name;
+      end case;
+
+      Items[Group] := Pair;
+    end if;
+  end for;
+
+  return Some(Items);
+end function;
+
+// Check normalized Family against the name table Data and the first 64 bytes of OS/2 in Style.
+public function Matches(Family: string; Data: array of uint8; Style: array of uint8): boolean;
+requires Family <> '';
+begin
+  const Metrics: boolean := Style.Length() >= 64;
+  if Metrics and ((R.U16(
+    Style,
+    4
+  ) <> 400) or (R.U16(Style, 6) <> 5) or ((R.U16(Style, 62) and $221) <> 0))
+  then
+    return false;
+  end if;
+  const Parsed: option of dict of int64 to Local := Records(Data);
+  if Parsed is None then
+    return false;
+  end if;
+  const Items: dict of int64 to Local := Parsed.Unwrap();
+  for Group: int64 in Items do
+    const Pair: Local := Items[Group];
+    const Preferred: boolean := (Pair.TypeFamily <> '') and (Pair.TypeStyle <> '');
+    const Name: string := if Preferred then
+      Pair.TypeFamily
+    else
+      Pair.Family
+    end if;
+    const Sub: string := if Preferred then
+      Pair.TypeStyle
+    else
+      Pair.Style
+    end if;
+    if (Sub <> '') and (Key(Name) = Family) then
+      const Kind: string := Key(Sub);
+      if Metrics or (Kind = 'regular') or (Kind = 'normal') then
+        return true;
+      end if;
+    end if;
+  end for;
+
+  return false;
+end function;
+
+end unit;
+

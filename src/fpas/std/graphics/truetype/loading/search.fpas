@@ -1,0 +1,185 @@
+// [Documentation](../../../../../../docs/pascal/std/graphics/truetype.md)
+
+unit Std.Graphics.TrueType.Loading.Search;
+
+uses Std.Collections.ArrayList as List;
+uses Std.Collections.Arrays as Arrays;
+uses Std.Graphics.TrueType.Limits as B;
+uses Std.Graphics.TrueType.Loading.Files as Files;
+uses Std.Graphics.TrueType.Loading.Names as Names;
+uses Std.Graphics.TrueType.Loading.Roots as Roots;
+uses Std.Graphics.TrueType.Model as M;
+uses Std.Graphics.TrueType.Sfnt.Face as Parser;
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.Directory as Dir;
+uses Std.Text.Strings as Strings;
+
+type Outcome = result of (M.Face, B.FontError);
+
+type Search = record
+  Bounds: B.Limits;
+  Family: string;
+  Entries: int64 := 0;
+  Candidates: int64 := 0;
+  Remaining: int64;
+  Incomplete: boolean := false;
+  First: option of B.FontError := None;
+end record;
+
+// Read and validate a regular file. A nonempty Family requires a second metadata match.
+public function Open(Path: string; Family: string; Bounds: B.Limits): Outcome;
+requires Bounds.IsValid();
+ensures (Result: Outcome): not Result.IsOk() or (Result.Unwrap().Data.Length() <=
+  Bounds.MaxInputBytes);
+begin
+  case Files.Read(Path, Bounds.MaxInputBytes) of
+    when Error(Fs.IoError.Limit):
+      return Error(B.FontError.LimitExceeded);
+    when Error(const Cause: Fs.IoError):
+      return Error(B.FontError.IoFailure(Cause));
+    when Ok(const Data: array of uint8):
+      if (Family <> '') and not Files.Matches(Data, Family, Bounds) then
+        return Error(B.FontError.IncompleteSearch);
+      end if;
+
+      return Parser.Parse(Data, Bounds);
+  end case;
+end function;
+
+function Before(Left: Dir.Entry; Right: Dir.Entry): boolean;
+begin
+  return Left.Name < Right.Name;
+end function;
+
+function Entries(
+  Folder: string;
+  Limit: int64;
+  var Visited: int64
+): result of (array of Dir.Entry, Fs.IoError);
+begin
+  using const Cursor: Dir.Cursor := try Dir.Open(Folder);
+  var Items: List.Buffer of Dir.Entry := List.Empty();
+  while true do
+    case try Dir.Next(Cursor) of
+      when None:
+        break;
+      when Some(const Item: Dir.Entry):
+        if Visited >= Limit then
+          return Error(Fs.IoError.Limit);
+        end if;
+
+        Visited := Visited + 1;
+        if (Item.Kind = Fs.EntryKind.Directory) or ((Item.Kind = Fs.EntryKind.RegularFile)
+          and Strings.EndsWith(Strings.LowerAscii(Item.Name), '.ttf'))
+        then
+          List.Append(var Items, Item);
+        end if;
+    end case;
+  end while;
+
+  return Ok(Arrays.SortBy(List.Finish(Items), Before));
+end function;
+
+type Attempt = result of (option of M.Face, B.FontError);
+
+function Candidate(Path: string; var State: Search): Attempt;
+begin
+  if State.Candidates >= State.Bounds.MaxCandidates then
+    return Error(B.FontError.LimitExceeded);
+  end if;
+
+  State.Candidates := State.Candidates + 1;
+  case Files.Probe(Path, State.Family, State.Bounds, var State.Remaining) of
+    when Error(Fs.IoError.Limit):
+      return Error(B.FontError.LimitExceeded);
+    when Error(_):
+      State.Incomplete := true;
+    when Ok(false):
+      null;
+    when Ok(true):
+      case Open(Path, State.Family, State.Bounds) of
+        when Ok(const Face: M.Face):
+          return Ok(Some(Face));
+        when Error(const Cause: B.FontError):
+          if State.First is None then
+            State.First := Some(Cause);
+          end if;
+      end case;
+  end case;
+
+  return Ok(None);
+end function;
+
+function Visit(Folder: string; Level: int64; var State: Search): Attempt;
+begin
+  if Level > State.Bounds.MaxDirectoryDepth then
+    return Error(B.FontError.LimitExceeded);
+  end if;
+
+  case Entries(Folder, State.Bounds.MaxEntries, var State.Entries) of
+    when Error(Fs.IoError.Limit):
+      return Error(B.FontError.LimitExceeded);
+    when Error(_):
+      State.Incomplete := true;
+    when Ok(const Items: array of Dir.Entry):
+      for Item: Dir.Entry in Items do
+        const Found: option of M.Face := if Item.Kind = Fs.EntryKind.Directory then
+          try Visit(Item.Path, Level + 1, var State)
+        else
+          try Candidate(Item.Path, var State)
+        end if;
+        if Found is Some(_) then
+          return Ok(Found);
+        end if;
+      end for;
+  end case;
+
+  return Ok(None);
+end function;
+
+// Search conventional local directories for an upright regular Family under Bounds.
+public function Find(Family: string; Bounds: B.Limits): Outcome;
+requires Bounds.IsValid();
+ensures (Result: Outcome): not Result.IsOk() or (Result.Unwrap().Info.GlyphCount > 0);
+begin
+  const Target: string := Names.Key(Family);
+  if Target = '' then
+    return Error(B.FontError.InvalidFamily);
+  end if;
+  var State: Search := Search(
+    Bounds := Bounds,
+    Family := Target,
+    Remaining := Bounds.MaxMetadataBytes
+  );
+  const Folders: array of string := Roots.Folders(var State.Incomplete);
+  for Root: string in Folders do
+    case Roots.Present(Root) of
+      when Error(Fs.IoError.Limit):
+        return Error(B.FontError.LimitExceeded);
+      when Error(_):
+        State.Incomplete := true;
+      when Ok(false):
+        null;
+      when Ok(true):
+        const Found: option of M.Face := try Visit(Root, 0, var State);
+        if Found is Some(_) then
+          return Ok(Found.Unwrap());
+        end if;
+    end case;
+  end for;
+
+  if State.First is Some(_) then
+    return Error(State.First.Unwrap());
+  end if;
+
+  return Error(
+    if State.Incomplete then
+      B.FontError.IncompleteSearch
+    else
+      B.FontError.FamilyNotFound
+    end if
+  );
+end function;
+
+end unit;
+

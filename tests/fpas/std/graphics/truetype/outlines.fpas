@@ -1,0 +1,110 @@
+// [Documentation](../../../../../docs/pascal/std/graphics/truetype.md)
+
+unit Tests.Fpas.Std.Graphics.TrueType.Outlines;
+
+uses Std.Graphics.TrueType as T;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+uses Tests.Fpas.Std.Graphics.TrueType.Files as F;
+uses Tests.Fpas.Std.Graphics.TrueType.Shapes as S;
+
+function Read(
+  A: array of uint8;
+  B: array of uint8;
+  Bounds: T.Limits
+): result of (T.Outline, T.FontError);
+begin
+  const Face: T.Font := try T.LoadBytes(F.Pack(F.Parts(A, B, false)), Bounds);
+  return Face.ReadGlyph(2);
+end function;
+
+procedure CheckPoint(P: T.Point; X: float64; Y: float64);
+begin
+  Assert.Equal(X, P.X);
+  Assert.Equal(Y, P.Y);
+end procedure;
+
+@Test.Fact
+procedure RestoresSignedDeltasRepeatedFlagsAndEmptyHeaders();
+begin
+  const Bytes: array of uint8 := [59, 1, 39, 20, 10, 5, 8];
+  const Triangle: array of uint8 := F.Word(1) + F.Zeros(8) + F.Words([2, 0]) + Bytes;
+  const Shape: T.Outline := Read([], Triangle, T.Limits()).Unwrap();
+  Assert.Equal(3, Shape.Segments.Length());
+  CheckPoint(Shape.Segments[0].Start, 20.0, 0.0);
+  CheckPoint(Shape.Segments[0].Finish, 30.0, 0.0);
+  CheckPoint(Shape.Segments[1].Finish, 25.0, 8.0);
+  CheckPoint(Shape.Segments[2].Finish, 20.0, 0.0);
+  Assert.Equal(0, Read([], F.Zeros(10), T.Limits()).Unwrap().Segments.Length());
+end procedure;
+
+@Test.Fact
+procedure InsertsImplicitPointsAcrossTheContourBoundary();
+begin
+  const Curve: array of uint8 := S.Simple([2], [0, 0, 0], [1, 8, 2], [0, 5, 7]);
+  const Shape: T.Outline := Read([], Curve, T.Limits()).Unwrap();
+  Assert.Equal(3, Shape.Segments.Length());
+  CheckPoint(Shape.Segments[0].Start, 1.5, 3.5);
+  CheckPoint(Shape.Segments[0].Control.Unwrap(), 1.0, 0.0);
+  CheckPoint(Shape.Segments[0].Finish, 4.5, 2.5);
+  CheckPoint(Shape.Segments[2].Finish, 1.5, 3.5);
+end procedure;
+
+@Test.Fact
+procedure AppliesTransformsBeforePointMatchingAndInheritsMetrics();
+begin
+  const Box: array of uint8 := S.Box(1, 2, 9, 10);
+  const Accent: array of uint8 := S.Composite([$223, 1, -7, 4, $109, 1, 2, 0, 8192, 1, 0]);
+  const Shape: T.Outline := Read(Box, Accent, T.Limits()).Unwrap();
+  Assert.Equal(8, Shape.Segments.Length());
+  Assert.Equal(-20, Shape.Bearing);
+  CheckPoint(Shape.Segments[0].Start, -6.0, 6.0);
+  CheckPoint(Shape.Segments[4].Start, 2.0, 14.0);
+  CheckPoint(Shape.Segments[5].Finish, 6.0, 18.0);
+  const Scaled: array of uint8 := S.Composite([$80B, 1, -3, 1, 8192]);
+  CheckPoint(Read(Box, Scaled, T.Limits()).Unwrap().Segments[0].Start, -1.0, 1.5);
+  const Matrix: array of uint8 := S.Composite([$83, 1, 3, -2, 16384, 8192, -8192, 16384]);
+  CheckPoint(Read(Box, Matrix, T.Limits()).Unwrap().Segments[0].Start, 3.0, 0.5);
+  const Signed: array of uint8 := S.Composite([2, 1, $FE03]);
+  CheckPoint(Read(Box, Signed, T.Limits()).Unwrap().Segments[0].Start, -1.0, 5.0);
+end procedure;
+
+@Test.Fact
+procedure RejectsTruncatedAndCyclicOutlinesWithoutPanicking();
+begin
+  const Box: array of uint8 := S.Box(1, 2, 9, 10);
+  for I: int64 := 0 to Box.Length() - 2 do
+    Assert.IsFalse(Read([], Box[0..I], T.Limits()).IsOk());
+  end for;
+  const Repeat: array of uint8 := F.Word(1) + F.Zeros(8) + F.Words([2, 0, $3903]);
+  Assert.IsFalse(Read([], Repeat, T.Limits()).IsOk());
+  Assert.IsFalse(Read(Box, S.Composite([3, 2, 0, 0]), T.Limits()).IsOk());
+  Assert.IsFalse(Read(S.Composite([3, 2, 0, 0]), S.Composite([3, 1, 0, 0]), T.Limits()).IsOk());
+  Assert.IsFalse(Read(Box, S.Composite([3, 4, 0, 0]), T.Limits()).IsOk());
+  Assert.IsFalse(Read(Box, S.Composite([$1803, 1, 0, 0]), T.Limits()).IsOk());
+  Assert.IsFalse(Read(Box, S.Composite([$4B, 1, 0, 0, 8192, 8192]), T.Limits()).IsOk());
+  Assert.IsFalse(Read(Box, S.Composite([$103, 1, 0, 0, 2]), T.Limits()).IsOk());
+  Assert.IsFalse(Read(Box, S.Composite([$23, 1, 0, 0, 1, 1, 4, 0]), T.Limits()).IsOk());
+end procedure;
+
+@Test.Fact
+procedure ChargesRepeatedAndEmptyChildrenAgainstBudgets();
+begin
+  const Box: array of uint8 := S.Box(1, 2, 9, 10);
+  const Twice: array of uint8 := S.Composite([$23, 1, 0, 0, 3, 1, 0, 0]);
+  Assert.IsTrue(Read(Box, Twice, T.Limits(MaxPoints := 8, MaxContours := 2)).IsOk());
+  Assert.IsTrue(Read(Box, Twice, T.Limits(MaxPoints := 7)) is Error(T.FontError.LimitExceeded));
+  Assert.IsTrue(Read(Box, Twice, T.Limits(MaxContours := 1)) is Error(T.FontError.LimitExceeded));
+  Assert.IsTrue(Read([], Twice, T.Limits(MaxComponents := 1)) is Error(T.FontError.LimitExceeded));
+  Assert.IsTrue(
+    Read(
+      S.Composite([3, 0, 0, 0]),
+      Twice,
+      T.Limits(MaxDepth := 1)
+    ) is Error(T.FontError.LimitExceeded)
+  );
+end procedure;
+
+end unit;
+

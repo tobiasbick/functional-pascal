@@ -1,0 +1,68 @@
+// [Documentation](../../../docs/README.md)
+
+unit Endless.Menu.Bitmap;
+
+uses Std.Game.Ui as Ui;
+uses Std.Text.Builder as Text;
+
+function Supported(Letter: char): boolean;
+begin
+  return (Letter = #10) or ((Letter >= ' ') and (Letter <= '~'));
+end function;
+
+function Substitute(Letter: char): string;
+begin
+  return case Letter of
+    when 'ä': 'ae';
+    when 'ö': 'oe';
+    when 'ü': 'ue';
+    when 'Ä': 'Ae';
+    when 'Ö': 'Oe';
+    when 'Ü': 'Ue';
+    when 'ß': 'ss';
+    when '×': 'x';
+    when '·', '–': '-';
+    when #160: ' ';
+    else if Supported(Letter) then
+      string.FromCodePoint(cast Letter as int64)
+    else
+      '?'
+    end if;
+  end case;
+end function;
+
+function Translated(Value: string): string;
+begin
+  var Result: Text.Buffer := Text.Empty();
+  for Letter: char in Value do
+    Text.Append(var Result, Substitute(Letter));
+  end for;
+
+  return Text.Finish(Result);
+end function;
+
+function Ascii(Value: string): string;
+begin
+  for Letter: char in Value do
+    if not Supported(Letter) then
+      return Translated(Value);
+    end if;
+  end for;
+
+  return Value;
+end function;
+
+// Adapt the visible strings of Items for the built-in bitmap without changing the model.
+public procedure Translate(var Items: array of Ui.Control);
+begin
+  for I: int64 := 0 to Items.Length() - 1 do
+    Items[I].Text := Ascii(Items[I].Text);
+    Items[I].Tip := Ascii(Items[I].Tip);
+    for J: int64 := 0 to Items[I].Rows.Length() - 1 do
+      Items[I].Rows[J] := Ascii(Items[I].Rows[J]);
+    end for;
+  end for;
+end procedure;
+
+end unit;
+

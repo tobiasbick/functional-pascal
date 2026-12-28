@@ -16,8 +16,8 @@ public type Pair = record
   public Data: Driver.View;
   // First slot for the vertex module and second slot for the fragment module.
   public Handles: cpointer of uint64;
-  // True to select the fractional Cover fragment shader instead of integer Fit.
-  public Cover: boolean := false;
+  // Fragment module for integer samples, fractional samples or distances.
+  public Fragment: S.Stage;
 
   release procedure Close(Self: Pair);
   begin
@@ -46,23 +46,28 @@ begin
     Bytes := cast (Code.Length() * 4) as uint64,
     Code := Some(Words.Address())
   );
-  return Resources.Create(Data, 'ShaderModule', Info, Target);
-end function;
-
-// Build the two fixed shader modules of Target. Release a partial pair on scope exit.
-public function Open(Target: Pair): result of (boolean, Model.VulkanError);
-begin
-  discard try Make(Target.Data, Target.Handles, Shaders.Vertex(), S.Stage.Vertex);
-  if Target.Cover then
-    return Make(
-      Target.Data,
-      C.Offset(Target.Handles, 1),
-      Shaders.FragmentCover(),
-      S.Stage.FragmentCover
-    );
+  discard try Resources.Create(Data, 'ShaderModule', Info, Target);
+  if C.Load(Target) = 0 then
+    return Error(Model.VulkanError.InvalidReply('vkCreateShaderModule'));
   end if;
 
-  return Make(Target.Data, C.Offset(Target.Handles, 1), Shaders.Fragment(), S.Stage.Fragment);
+  return Ok(true);
+end function;
+
+// Build both fixed modules in Target and return Ok(true) when both handles are live.
+// Release a partial pair on scope exit.
+public function Open(Target: Pair): result of (boolean, Model.VulkanError);
+requires Target.Fragment <> S.Stage.Vertex;
+ensures (Outcome: result of (boolean, Model.VulkanError)): Outcome is Error(_) or Outcome is
+  Ok(true);
+begin
+  discard try Make(Target.Data, Target.Handles, Shaders.Vertex(), S.Stage.Vertex);
+  const Code: S.Words := if Target.Fragment = S.Stage.Fragment then
+    Shaders.Fragment()
+  else
+    Shaders.Fractional(Target.Fragment = S.Stage.FragmentSdf)
+  end if;
+  return Make(Target.Data, C.Offset(Target.Handles, 1), Code, Target.Fragment);
 end function;
 
 end unit;

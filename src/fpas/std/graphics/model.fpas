@@ -41,7 +41,23 @@ public type Encoding = enum
   Linear;
 end enum;
 
-// Row-major RGBA8 pixels with straight alpha, starting at the top left.
+// How one texture samples its image when drawn at a different size.
+public type Filter = enum
+  // Select one texel. Keep hard edges in pixel art and bitmap text.
+  Nearest;
+  // Interpolate neighboring texels at the sample position.
+  Linear;
+end enum;
+
+// Interpretation of the texture sample before blending.
+public type Shader = enum
+  // Multiply the sampled straight RGBA color by the sprite tint.
+  Sprite;
+  // Reconstruct opacity from a signed distance in alpha and use the tint as ink.
+  Sdf;
+end enum;
+
+// Row-major RGBA8 pixels starting at the top left.
 public type Image = record
   // Number of pixels per row.
   public Width: int32;
@@ -51,6 +67,8 @@ public type Image = record
   public Stride: int32 := 0;
   // RGB transfer function.
   public Space: Encoding := Encoding.Srgb;
+  // Required shader for this data. Distance samples need linear encoding and filtering.
+  public Shader: Shader := Shader.Sprite;
   // Source bytes including any row padding.
   public Pixels: array of uint8;
 
@@ -67,12 +85,23 @@ public type Image = record
   // Check Self before reading a pixel or computing a native allocation.
   public function IsValid(Self: Image): boolean;
   begin
+    if (Self.Shader = Shader.Sdf) and (Self.Space <> Encoding.Linear) then
+      return false;
+    end if;
+
     if (Self.Width < 1) or (Self.Height < 1) or (Self.Width > 16384) or (Self.Height > 16384) then
       return false;
     end if;
     const Row: int64 := (cast Self.Width as int64) * 4;
     const Step: int64 := Self.RowBytes();
     return (Step >= Row) and ((cast Self.Height as int64 - 1) * Step + Row <= Self.Pixels.Length());
+  end function;
+
+  // Return whether Self contains valid data for the requested Sampling.
+  public function Supports(Self: Image; Sampling: Filter): boolean;
+  ensures (Accepted: boolean): not Accepted or Self.IsValid();
+  begin
+    return Self.IsValid() and ((Self.Shader = Shader.Sprite) or (Sampling = Filter.Linear));
   end function;
 end record;
 
@@ -121,6 +150,8 @@ end function;
 public type Quad = record
   // Live upload to sample.
   public Texture: Texture;
+  // Interpret the texture with its declared shader independently of Blend.
+  public Shader: Shader := Shader.Sprite;
   // Half-open texel rectangle within the upload.
   public Source: Geometry.Rect;
   // World position of the pivot and size in world pixels.
@@ -225,7 +256,7 @@ end record;
 public type GraphicsError = error
   // Grid or renderer limits are out of range.
   InvalidOptions = 'Invalid graphics options';
-  // Invalid pixel dimensions, row stride or byte count.
+  // Invalid pixel dimensions, row stride, byte count, encoding or filter.
   InvalidImage = 'Invalid RGBA image';
   // Invalid rectangle, clear color or camera.
   InvalidFrame = 'Invalid frame geometry or color';

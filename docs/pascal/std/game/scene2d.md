@@ -8,6 +8,9 @@ You can prepare the same description without opening a device.
 
 1. Decode each [PNG atlas](../graphics/png.md) once when you load the application.
 2. Put its unique, nonempty name and image in `Asset(Name := Name, Image := Image)`.
+   The default `Filter` is `Std.Graphics.Filter.Nearest`. Set `Filter` to `Std.Graphics.Filter.Linear` for interpolation.
+   The [texture filter](../graphics.md#supply-pixels) applies to all sprites and triangles that use this name.
+   Use distance images only for sprites with linear filtering.
 3. Supply the assets in `Desktop.Application.Assets`.
 4. Refer to an image by name in each sprite. Select its texel rectangle directly or use a [pose](animation.md).
 
@@ -29,6 +32,7 @@ Add world layers to `Layers`. Each layer has a distinct integer `Id`, optional `
 | `Ground` | Set an optional sorting row. The default is `Destination.Y`. |
 | `RepeatX`, `RepeatY` | Repeat across either axis or both. Each period equals the corresponding destination span. |
 | `FlipX`, `FlipY` | Mirror sampling while keeping the contact and bounds fixed. |
+| `Shader` | Match the asset's `Image.Shader`. The default is `G.Shader.Sprite`. Use `G.Shader.Sdf` for signed distances. |
 | `Tint`, `Blend`, `Clip` | Use the [quad settings](../graphics.md#draw-a-frame). The optional clip stays in grid pixels. |
 
 The scene draws layers in ascending ID order. Within a layer it draws lower ground values first.

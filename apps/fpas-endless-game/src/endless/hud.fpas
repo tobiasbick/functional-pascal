@@ -165,18 +165,20 @@ begin
       Kind := Ui.Kind.Label,
       Parent := WinStock,
       Box := G.Rect(X := 0, Y := 0, Width := 200, Height := 26),
-      Text := $"{Pick(Lang, 'Erkundet', 'Explored')}: {Found} / {Total}"
+      Text := $"{Pick(Lang, 'Erkundet', 'Explored')}: {Found}/{Total}"
     )
   ];
 end function;
 
 function BuildWindow(Lang: M.Language): array of Ui.Control;
 begin
+  // The bitmap needs 26 columns for the second German line.
+  const Inner: int32 := 316;
   return [
     Ui.Control(
       Id := WinBuild,
       Kind := Ui.Kind.Window,
-      Box := G.Rect(X := 20, Y := 20, Width := 286, Height := 296),
+      Box := G.Rect(X := 20, Y := 20, Width := Inner + 30, Height := 296),
       Horizontal := Ui.Align.Start,
       Vertical := Ui.Align.EndEdge,
       Flow := Ui.Flow.Column,
@@ -190,7 +192,7 @@ begin
       Id := 'build-hint',
       Kind := Ui.Kind.Label,
       Parent := WinBuild,
-      Box := G.Rect(X := 0, Y := 0, Width := 256, Height := 46),
+      Box := G.Rect(X := 0, Y := 0, Width := Inner, Height := 46),
       Text := Pick(
         Lang,
         'Werkzeug: Erkunden' + #10 + 'Klick wählt · 2× erkundet',
@@ -201,7 +203,7 @@ begin
       Id := 'build-forester',
       Kind := Ui.Kind.Button,
       Parent := WinBuild,
-      Box := G.Rect(X := 0, Y := 0, Width := 256, Height := 36),
+      Box := G.Rect(X := 0, Y := 0, Width := Inner, Height := 36),
       Text := Pick(Lang, 'Förster', 'Forester'),
       Tip := Pick(Lang, 'Folgt im nächsten Schritt', 'Coming in next step'),
       Enabled := false
@@ -210,7 +212,7 @@ begin
       Id := 'build-woodcutter',
       Kind := Ui.Kind.Button,
       Parent := WinBuild,
-      Box := G.Rect(X := 0, Y := 0, Width := 256, Height := 36),
+      Box := G.Rect(X := 0, Y := 0, Width := Inner, Height := 36),
       Text := Pick(Lang, 'Holzfäller', 'Woodcutter'),
       Tip := Pick(Lang, 'Folgt im nächsten Schritt', 'Coming in next step'),
       Enabled := false
@@ -219,7 +221,7 @@ begin
       Id := 'build-fisher',
       Kind := Ui.Kind.Button,
       Parent := WinBuild,
-      Box := G.Rect(X := 0, Y := 0, Width := 256, Height := 36),
+      Box := G.Rect(X := 0, Y := 0, Width := Inner, Height := 36),
       Text := Pick(Lang, 'Fischer', 'Fisher'),
       Tip := Pick(Lang, 'Folgt im nächsten Schritt', 'Coming in next step'),
       Enabled := false
@@ -228,7 +230,7 @@ begin
       Id := 'build-store',
       Kind := Ui.Kind.Button,
       Parent := WinBuild,
-      Box := G.Rect(X := 0, Y := 0, Width := 256, Height := 36),
+      Box := G.Rect(X := 0, Y := 0, Width := Inner, Height := 36),
       Text := Pick(Lang, 'Lagerhaus', 'Storehouse'),
       Tip := Pick(Lang, 'Folgt im nächsten Schritt', 'Coming in next step'),
       Enabled := false
@@ -238,6 +240,7 @@ end function;
 
 function InspectorWindow(Current: M.Model): array of Ui.Control;
 begin
+  const Inner: int32 := 256;
   const Lang: M.Language := Current.Config.Lang;
   const Pos: Tm.Cell := Current.Island.Selected.Unwrap();
   const Id: int64 := Pos.Id();
@@ -276,7 +279,7 @@ begin
     Ui.Control(
       Id := WinInspector,
       Kind := Ui.Kind.Window,
-      Box := G.Rect(X := 20, Y := 20, Width := 256, Height := 242),
+      Box := G.Rect(X := 20, Y := 20, Width := Inner + 30, Height := 242),
       Horizontal := Ui.Align.EndEdge,
       Vertical := Ui.Align.EndEdge,
       Flow := Ui.Flow.Column,
@@ -290,35 +293,35 @@ begin
       Id := 'insp-coord',
       Kind := Ui.Kind.Label,
       Parent := WinInspector,
-      Box := G.Rect(X := 0, Y := 0, Width := 226, Height := 26),
+      Box := G.Rect(X := 0, Y := 0, Width := Inner, Height := 26),
       Text := $"{Pick(Lang, 'Feld', 'Tile')}: ({Pos.X}, {Pos.Y})"
     ),
     Ui.Control(
       Id := 'insp-terrain',
       Kind := Ui.Kind.Label,
       Parent := WinInspector,
-      Box := G.Rect(X := 0, Y := 0, Width := 226, Height := 26),
+      Box := G.Rect(X := 0, Y := 0, Width := Inner, Height := 26),
       Text := $"{Pick(Lang, 'Gelände', 'Terrain')}: {TerrainName}"
     ),
     Ui.Control(
       Id := 'insp-elevation',
       Kind := Ui.Kind.Label,
       Parent := WinInspector,
-      Box := G.Rect(X := 0, Y := 0, Width := 226, Height := 26),
+      Box := G.Rect(X := 0, Y := 0, Width := Inner, Height := 26),
       Text := HeightText
     ),
     Ui.Control(
       Id := 'insp-fog',
       Kind := Ui.Kind.Label,
       Parent := WinInspector,
-      Box := G.Rect(X := 0, Y := 0, Width := 226, Height := 26),
+      Box := G.Rect(X := 0, Y := 0, Width := Inner, Height := 26),
       Text := $"{Pick(Lang, 'Sicht', 'Sight')}: {FogName}"
     ),
     Ui.Control(
       Id := BtnExploreHere,
       Kind := Ui.Kind.Button,
       Parent := WinInspector,
-      Box := G.Rect(X := 0, Y := 2, Width := 226, Height := 40),
+      Box := G.Rect(X := 0, Y := 2, Width := Inner, Height := 40),
       Text := Pick(Lang, 'Hier erkunden', 'Explore here'),
       Tip := Pick(Lang, 'Nebel um dieses Feld lichten', 'Reveal fog around this tile'),
       Highlight := true

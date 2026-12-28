@@ -1,0 +1,201 @@
+// [Documentation](../../../../../../docs/pascal/std/graphics/truetype.md)
+
+unit Std.Graphics.TrueType.Sfnt.Cmap;
+
+uses Std.Graphics.TrueType.Limits as B;
+uses Std.Graphics.TrueType.Model as M;
+uses Std.Graphics.TrueType.Sfnt.Directory as D;
+uses Std.Graphics.TrueType.Sfnt.Read as R;
+
+// Check Code against the Unicode scalar range.
+public function IsScalar(Code: int64): boolean;
+begin
+  return (Code >= 0) and (Code <= $10FFFF) and ((Code < $D800) or (Code > $DFFF));
+end function;
+
+function NarrowId(Data: array of uint8; At: int64; Count: int64; I: int64; Code: int64): int64;
+begin
+  const WordAt: int64 := At + 16 + 6 * Count + I * 2;
+  const Offset: int64 := R.U16(Data, WordAt);
+  const Delta: int64 := R.U16(Data, WordAt - 2 * Count);
+  if Offset = 0 then
+    return (Code + Delta) and $FFFF;
+  end if;
+
+  const Start: int64 := R.U16(Data, WordAt - 4 * Count);
+  const Entry: int64 := R.U16(Data, WordAt + Offset + 2 * (Code - Start));
+  return if Entry = 0 then
+    0
+  else
+    (Entry + Delta) and $FFFF
+  end if;
+end function;
+
+function CheckNarrow(Data: array of uint8; At: int64; Size: int64; Glyphs: int64): int64;
+begin
+  if Size < 16 then
+    return 0;
+  end if;
+  const Length: int64 := R.U16(Data, At + 2);
+  const Twice: int64 := R.U16(Data, At + 6);
+  const Count: int64 := Twice div 2;
+  const FirstGlyph: int64 := 16 + 8 * Count;
+  if (Count = 0) or (Twice mod 2 <> 0) or (Length > Size) or (Length < FirstGlyph)
+    or (Length mod 2 <> 0) or (R.U16(Data, At + 14 + Twice) <> 0)
+  then
+    return 0;
+  end if;
+
+  var Previous: int64 := -1;
+  for I: int64 := 0 to Count - 1 do
+    const Last: int64 := R.U16(Data, At + 14 + 2 * I);
+    const Start: int64 := R.U16(Data, At + 16 + Twice + 2 * I);
+    if (Start <= Previous) or (Start > Last) or ((I = Count - 1) and (Start <> 65535)) then
+      return 0;
+    end if;
+    const WordAt: int64 := 16 + 3 * Twice + 2 * I;
+    const Offset: int64 := R.U16(Data, At + WordAt);
+    if (Offset <> 0) and ((Offset mod 2 <> 0) or (WordAt + Offset < FirstGlyph)
+      or not R.Fits(WordAt + Offset, 2 * (Last - Start + 1), Length))
+    then
+      return 0;
+    end if;
+
+    // Disjoint segments bound the complete check to 65,536 lookups.
+    for Code: int64 := Start to Last do
+      if NarrowId(Data, At, Count, I, Code) >= Glyphs then
+        return 0;
+      end if;
+    end for;
+
+    Previous := Last;
+  end for;
+
+  return Count;
+end function;
+
+function CheckWide(Data: array of uint8; At: int64; Size: int64; Glyphs: int64): int64;
+begin
+  if (Size < 16) or (R.U16(Data, At + 2) <> 0) then
+    return 0;
+  end if;
+  const Length: int64 := R.U32(Data, At + 4);
+  const Count: int64 := R.U32(Data, At + 12);
+  if (Length > Size) or (Length < 16 + 12 * Count) or (Count > $110000) then
+    return 0;
+  end if;
+  var Previous: int64 := -1;
+  for I: int64 := 0 to Count - 1 do
+    const Base: int64 := At + 16 + 12 * I;
+    const Start: int64 := R.U32(Data, Base);
+    const Last: int64 := R.U32(Data, Base + 4);
+    if (Start <= Previous) or (Start > Last) or (Last > $10FFFF)
+      or ((Start <= $DFFF) and (Last >= $D800)) or (R.U32(Data, Base + 8) + Last - Start >= Glyphs)
+    then
+      return 0;
+    end if;
+
+    Previous := Last;
+  end for;
+
+  return Count;
+end function;
+
+// Select and validate a single Unicode subtable of Table within Data for Glyphs glyphs.
+public function SelectMap(
+  Data: array of uint8;
+  Table: D.Span;
+  Glyphs: int64
+): result of (M.Mapping, B.FontError);
+requires R.Fits(Table.At, Table.Size, Data.Length()) and (Table.Size >= 4) and (Glyphs > 0);
+ensures (Result: result of (M.Mapping, B.FontError)): not Result.IsOk() or (Result.Unwrap().Count >
+  0);
+begin
+  const Records: int64 := R.U16(Data, Table.At + 2);
+  const Past: int64 := 4 + Records * 8;
+  if (R.U16(Data, Table.At) <> 0) or (Past > Table.Size) then
+    return Error(B.FontError.InvalidTable);
+  end if;
+
+  var Best: int64 := 0;
+  var Selected: int64 := 0;
+  for I: int64 := 0 to Records - 1 do
+    const Base: int64 := Table.At + 4 + 8 * I;
+    const Platform: int64 := R.U16(Data, Base);
+    const Encoding: int64 := R.U16(Data, Base + 2);
+    const Offset: int64 := R.U32(Data, Base + 4);
+    if (Offset < Past) or not R.Fits(Offset, 2, Table.Size) then
+      return Error(B.FontError.InvalidTable);
+    end if;
+    const Kind: int64 := R.U16(Data, Table.At + Offset);
+    const Windows: boolean := (Platform = 3) and ((Encoding = 1) or (Encoding = 10));
+    const Unicode: boolean := (Platform = 0) and ((Encoding <= 4) or (Encoding = 6));
+    if (Windows or Unicode) and ((Kind = 4) or (Kind = 12)) then
+      const Rank: int64 := Kind + (if Windows then
+        1
+      else
+        0
+      end if);
+      if Rank > Best then
+        Best := Rank;
+        Selected := Offset;
+      end if;
+    end if;
+  end for;
+
+  if Best = 0 then
+    return Error(B.FontError.Unsupported);
+  end if;
+  const At: int64 := Table.At + Selected;
+  const Wide: boolean := Best >= 12;
+  const Count: int64 := if Wide then
+    CheckWide(Data, At, Table.Size - Selected, Glyphs)
+  else
+    CheckNarrow(Data, At, Table.Size - Selected, Glyphs)
+  end if;
+  if Count = 0 then
+    return Error(B.FontError.InvalidTable);
+  end if;
+
+  return Ok(M.Mapping(At := At, Count := Count, Wide := Wide));
+end function;
+
+// Return the glyph for Code in Face, or zero for an unmapped scalar or an invalid value.
+public function Lookup(Face: M.Face; Code: int64): int64;
+ensures (Id: int64): (Id >= 0) and (Id < Face.Info.GlyphCount);
+begin
+  const Map: M.Mapping := Face.Map;
+  if not IsScalar(Code) or (not Map.Wide and (Code > 65535)) then
+    return 0;
+  end if;
+  var Low: int64 := 0;
+  var High: int64 := Map.Count;
+  while Low < High do
+    const Mid: int64 := (Low + High) div 2;
+    const Base: int64 := Map.At + 16 + 12 * Mid;
+    const First: int64 := if Map.Wide then
+      R.U32(Face.Data, Base)
+    else
+      R.U16(Face.Data, Map.At + 16 + Map.Count * 2 + 2 * Mid)
+    end if;
+    const Last: int64 := if Map.Wide then
+      R.U32(Face.Data, Base + 4)
+    else
+      R.U16(Face.Data, Map.At + 14 + 2 * Mid)
+    end if;
+    if Code < First then
+      High := Mid;
+    elsif Code > Last then
+      Low := Mid + 1;
+    elsif Map.Wide then
+      return R.U32(Face.Data, Base + 8) + Code - First;
+    else
+      return NarrowId(Face.Data, Map.At, Map.Count, Mid, Code);
+    end if;
+  end while;
+
+  return 0;
+end function;
+
+end unit;
+

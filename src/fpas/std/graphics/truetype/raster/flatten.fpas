@@ -1,0 +1,195 @@
+// [Documentation](../../../../../../docs/pascal/std/graphics/truetype.md)
+
+unit Std.Graphics.TrueType.Raster.Flatten;
+
+uses Std.Collections.ArrayList as List;
+uses Std.Graphics.Geometry as Geometry;
+uses Std.Graphics.TrueType.Limits as B;
+uses Std.Graphics.TrueType.Model as M;
+uses Std.Graphics.TrueType.Outline.Raw as Raw;
+uses Std.Graphics.TrueType.Raster.Model as R;
+uses Std.Math as Math;
+
+type Path = record
+  Edges: List.Buffer of R.Edge := List.Empty();
+  Segments: int64 := 0;
+  Left: float64 := 0.0;
+  Right: float64 := 0.0;
+  Top: float64 := 0.0;
+  Bottom: float64 := 0.0;
+end record;
+
+function ScalePoint(P: M.Point; Scale: float64): M.Point;
+begin
+  return M.Point(X := P.X * Scale, Y := -P.Y * Scale);
+end function;
+
+procedure Include(var Output: Path; P: M.Point);
+begin
+  if P.X < Output.Left then
+    Output.Left := P.X;
+  end if;
+
+  if P.X > Output.Right then
+    Output.Right := P.X;
+  end if;
+
+  if P.Y < Output.Top then
+    Output.Top := P.Y;
+  end if;
+
+  if P.Y > Output.Bottom then
+    Output.Bottom := P.Y;
+  end if;
+end procedure;
+
+function Line(var Output: Path; A: M.Point; Z: M.Point; Limit: int64): boolean;
+begin
+  if Output.Segments >= Limit then
+    return false;
+  end if;
+
+  Output.Segments := Output.Segments + 1;
+  if A.Y = Z.Y then
+    return true;
+  end if;
+
+  if List.Length(Output.Edges) = 0 then
+    Output.Left := A.X;
+    Output.Right := A.X;
+    Output.Top := A.Y;
+    Output.Bottom := A.Y;
+  end if;
+
+  Include(var Output, A);
+  Include(var Output, Z);
+  if A.Y < Z.Y then
+    List.Append(
+      var Output.Edges,
+      R.Edge(X0 := A.X, X1 := Z.X, Top := A.Y, Bottom := Z.Y, Direction := 1)
+    );
+  else
+    List.Append(
+      var Output.Edges,
+      R.Edge(X0 := Z.X, X1 := A.X, Top := Z.Y, Bottom := A.Y, Direction := -1)
+    );
+  end if;
+
+  return true;
+end function;
+
+function Flat(A: M.Point; C: M.Point; Z: M.Point): boolean;
+begin
+  const Dx: float64 := Z.X - A.X;
+  const Dy: float64 := Z.Y - A.Y;
+  const Squared: float64 := Dx * Dx + Dy * Dy;
+  const Dot: float64 := (C.X - A.X) * Dx + (C.Y - A.Y) * Dy;
+  const T: float64 := if (Squared = 0.0) or (Dot <= 0.0) then
+    0.0
+  elsif Dot >= Squared then
+    1.0
+  else
+    Dot / Squared
+  end if;
+  const X: float64 := C.X - (A.X + T * Dx);
+  const Y: float64 := C.Y - (A.Y + T * Dy);
+  return X * X + Y * Y <= 0.0625;
+end function;
+
+function Curve(
+  var Output: Path;
+  A: M.Point;
+  C: M.Point;
+  Z: M.Point;
+  Depth: int64;
+  Limit: int64
+): boolean;
+begin
+  if Flat(A, C, Z) then
+    return Line(var Output, A, Z, Limit);
+  end if;
+
+  if Depth = 0 then
+    return false;
+  end if;
+  const L: M.Point := Raw.Middle(A, C);
+  const Rhs: M.Point := Raw.Middle(C, Z);
+  const Mid: M.Point := Raw.Middle(L, Rhs);
+  return Curve(
+    var Output,
+    A,
+    L,
+    Mid,
+    Depth - 1,
+    Limit
+  ) and Curve(var Output, Mid, Rhs, Z, Depth - 1, Limit);
+end function;
+
+// Convert Shape of glyph Id to screen pixels at Scale. Charge Segments under Bounds across the bake.
+public function Prepare(
+  Shape: M.Outline;
+  Id: int64;
+  Scale: float64;
+  Bounds: B.Limits;
+  var Segments: int64
+): result of (R.Tile, B.FontError);
+requires (Scale > 0.0) and (Scale <= 1024.0) and (Segments >= 0) and (Segments <=
+  Bounds.MaxSegments);
+ensures Segments <= Bounds.MaxSegments;
+begin
+  var Output: Path := Path();
+  const Limit: int64 := Bounds.MaxSegments - Segments;
+  for Part: M.Segment in Shape.Segments do
+    const A: M.Point := ScalePoint(Part.Start, Scale);
+    const Z: M.Point := ScalePoint(Part.Finish, Scale);
+    const Fits: boolean := case Part.Control of
+      when None: Line(var Output, A, Z, Limit);
+      when Some(const C: M.Point): Curve(
+        var Output,
+        A,
+        ScalePoint(C, Scale),
+        Z,
+        Bounds.MaxCurveDepth,
+        Limit
+      );
+    end case;
+    if not Fits then
+      return Error(B.FontError.LimitExceeded);
+    end if;
+  end for;
+
+  Segments := Segments + Output.Segments;
+
+  // Decoder coordinates are bounded to 2^24, so all scaled extrema fit int64.
+  var Left: int64 := cast Math.Floor(Output.Left) as int64;
+  var Top: int64 := cast Math.Floor(Output.Top) as int64;
+  var Width: int64 := (cast Math.Ceiling(Output.Right) as int64) - Left;
+  var Height: int64 := (cast Math.Ceiling(Output.Bottom) as int64) - Top;
+  if (Output.Left = Output.Right) or (Output.Top = Output.Bottom) then
+    Left := 0;
+    Top := 0;
+    Width := 0;
+    Height := 0;
+  elsif (Width + 4 > Bounds.MaxSide) or (Height + 4 > Bounds.MaxSide) then
+    return Error(B.FontError.LimitExceeded);
+  end if;
+
+  const Source: Geometry.Rect := Geometry.Rect(
+    Width := cast Width as int32,
+    Height := cast Height as int32
+  );
+  const Glyph: R.Glyph := R.Glyph(
+    Id := Id,
+    Source := Source,
+    Width := Source.Width,
+    Height := Source.Height,
+    OffsetX := Left,
+    OffsetY := Top,
+    Advance := (cast Shape.Advance as float64) * Scale,
+    Bearing := (cast Shape.Bearing as float64) * Scale
+  );
+  return Ok(R.Tile(Item := Glyph, Edges := List.Finish(Output.Edges)));
+end function;
+
+end unit;
+

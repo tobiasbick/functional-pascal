@@ -4,6 +4,7 @@ unit Endless.Menu.State;
 
 uses Std.Game.Scene2D as S;
 uses Std.Game.Ui as Ui;
+uses Std.Graphics as G;
 
 uses Endless.Hud as Hud;
 uses Endless.Menu.View as V;
@@ -120,12 +121,19 @@ begin
   end case;
 end function;
 
-// Return the Std.Game.Ui binding connecting the start screen, HUD, and pause dialog.
-public function Binding(): Ui.Binding of (M.Model, M.Action);
+// Capture the startup Style in the view for the start screen, HUD and pause dialog.
+public function Binding(Style: Ui.Theme): Ui.Binding of (M.Model, M.Action);
+requires Style.IsValid();
+ensures (Controls: Ui.Binding of (M.Model, M.Action)): Controls.PauseDialog = Hud.DialogPause;
+  function Page(Current: M.Model; Local: Ui.State; View: G.Viewport): Ui.Page;
+  begin
+    return V.Build(Current, Local, View, Style);
+  end function;
+
 begin
   return Ui.Binding(
     PauseDialog := Hud.DialogPause,
-    View := V.Build,
+    View := Page,
     Update := Handle
   );
 end function;

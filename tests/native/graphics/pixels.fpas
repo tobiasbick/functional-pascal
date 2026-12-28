@@ -4,6 +4,7 @@ program TexturePixels;
 
 uses Std.Console as Console;
 uses Std.Graphics as G;
+uses Std.Graphics.TrueType as TrueType;
 uses Std.Graphics.Vulkan as V;
 uses Std.Graphics.Vulkan.Canvas as Canvas;
 uses Std.Graphics.Vulkan.Commands as Commands;
@@ -21,6 +22,11 @@ uses Std.Graphics.Vulkan.Textures as Textures;
 uses Std.Interop.C as C;
 uses Std.Ui.Window as Window;
 
+uses Tests.Fpas.Std.Graphics.TrueType.Files as Fonts;
+uses Tests.Fpas.Std.Graphics.TrueType.Shapes as Shapes;
+uses Tests.Native.Graphics.Distance as Distance;
+uses Tests.Native.Graphics.Filtering as Filtering;
+uses Tests.Native.Graphics.Quality as Quality;
 uses Tests.Native.Graphics.Reference as Reference;
 uses Tests.Native.Graphics.Scenes as Scenes;
 
@@ -34,6 +40,17 @@ type Targets = record
 end record;
 
 type Destination = cpointer of Targets;
+
+type Renderer = record
+  Context: Canvas.Context;
+
+  release procedure Close(Self: Renderer);
+  begin
+    discard Resources.Idle(Self.Context.Session.Data);
+    Descriptors.Close(Self.Context);
+    Textures.Collect(Self.Context, true);
+  end procedure;
+end record;
 
 type Surface = record
   Data: Driver.View;
@@ -149,31 +166,37 @@ begin
 end function;
 
 var Baseline: array of array of uint32 := [];
+var Comparisons: int64 := 0;
 
 procedure Compare(
   Capacity: int64;
   Number: int64;
   Bytes: cpointer of uint8;
   View: G.Viewport;
-  Width: int32;
-  Height: int32;
-  Clear: G.Color;
-  Layers: array of Reference.Layer
+  Scene: Scenes.Scene
 );
 begin
-  const Background: Reference.Pixel := Reference.Background(Clear);
+  const Width: int32 := Scene.Width;
+  const Height: int32 := Scene.Height;
+  const Background: Reference.Pixel := Reference.Background(Scene.Clear);
   const Packed: cpointer of uint32 := C.Assume(C.Erase(Bytes));
-  var Actual: array of uint32 := [];
+  var Actual: array of uint32 := array.CreateFilled(
+    cast (Width * Height) as int64,
+    cast 0 as uint32
+  );
   for Y: int32 := 0 to Height - 1 do
     for X: int32 := 0 to Width - 1 do
-      const Expected: Reference.Pixel := Reference.At(View, X, Y, Background, Layers);
+      const Index: int64 := (cast (Y * Width + X) as int64) * 4;
+      Actual[Index div 4] := C.Load(C.Offset(Packed, Index div 4));
+      if Scene.Outlines then
+        continue;
+      end if;
+      const Expected: Reference.Pixel := Reference.At(View, X, Y, Background, Scene.Layers);
       const Limit: int64 := if Expected.Rounded then
         2
       else
         0
       end if;
-      const Index: int64 := (cast (Y * Width + X) as int64) * 4;
-      Actual := Actual + [C.Load(C.Offset(Packed, Index div 4))];
       const R: uint8 := C.Load(C.Offset(Bytes, Index));
       const Green: uint8 := C.Load(C.Offset(Bytes, Index + 1));
       const B: uint8 := C.Load(C.Offset(Bytes, Index + 2));
@@ -189,10 +212,17 @@ begin
   end for;
 
   if (Capacity = 1) and (Number = Baseline.Length()) then
+    if Scene.Outlines then
+      const Sdf: boolean := Scene.Layers[0].Command.Shader = G.Shader.Sdf;
+      Quality.Check(Actual, Width, Height, Sdf);
+    end if;
+
     Baseline := Baseline + [Actual];
   elsif Actual <> Baseline[Number] then
     panic($"scene {Number} capacity={Capacity} differs from the reference strip");
   end if;
+
+  Comparisons := Comparisons + 1;
 end procedure;
 
 procedure Check(Context: Canvas.Context; Number: int64; Scene: Scenes.Scene);
@@ -207,13 +237,13 @@ begin
   const Data: Driver.View := Session.Data;
   const Width: uint32 := cast W as uint32;
   const Height: uint32 := cast H as uint32;
-  const View: G.Viewport := G.Fit(Context.Settings.Size, W, H, Eye).Unwrap();
+  const View: G.Viewport := G.Resolve(Scene.Mode, Scene.Size, W, H, Eye).Unwrap();
   var Items: array of G.Quad := [];
   for Item: Reference.Layer in Layers do
     Items := Items + [Item.Command];
   end for;
   const Frame: G.Frame := G.Frame(Revision := 0, Camera := Eye, Clear := Clear, Quads := Items);
-  discard Quads.Validate(Context, Frame).Unwrap();
+  const NeedsSdf: boolean := Quads.Validate(Context, Frame).Unwrap();
 
   using const Slots: C.Block of Targets := C.Allocate(1);
   const Target: Destination := Slots.Address();
@@ -235,7 +265,7 @@ begin
     Height,
     Target.Framebuffer
   ).Unwrap();
-  discard Pipeline.Prepare(Context, C.Load(Target.Pass), 43).Unwrap();
+  discard Pipeline.Prepare(Context, C.Load(Target.Pass), 43, NeedsSdf).Unwrap();
 
   discard Commands.BeginRecording(Data).Unwrap();
   discard Commands.ColorPass(
@@ -268,9 +298,86 @@ begin
   discard Commands.Transfer(Data).Unwrap();
   discard Mapping.Access(
     Data, Target.Buffer, true, procedure(Address: cpointer of uint8) begin
-      Compare(Capacity, Number, Address, View, W, H, Clear, Layers);
+      Compare(Capacity, Number, Address, View, Scene);
     end procedure
   ).Unwrap();
+end procedure;
+
+function Replace(Context: Canvas.Context; Old: G.Texture; Sampling: G.Filter): G.Texture;
+begin
+  const Slot: Canvas.Slot := Textures.Lookup(Context, Old).Unwrap();
+  const Descriptor: uint64 := C.Load(Slot.Descriptor);
+  discard Textures.Release(Context, Old).Unwrap();
+  const Key: G.Texture := Textures.Upload(
+    Context,
+    Scenes.Atlas(G.Encoding.Srgb),
+    Sampling
+  ).Unwrap();
+  const Current: Canvas.Slot := Textures.Lookup(Context, Key).Unwrap();
+  if (Descriptor = 0) or (C.Load(Current.Descriptor) <> Descriptor)
+    or (C.Load(Current.Linear) <> (Sampling = G.Filter.Linear))
+    or not (Textures.Lookup(Context, Old) is Error(G.GraphicsError.StaleTexture))
+  then
+    panic('Texture slot did not switch sampler and generation');
+  end if;
+
+  return Key;
+end function;
+
+// Return two synthetic outlines at 1000 design units per em. One logical pixel is 50 units.
+function DistanceFont(): TrueType.Font;
+ensures (Face: TrueType.Font): (Face.GlyphId(65) = 1) and (Face.GlyphId(66) = 2);
+begin
+  const Sharp: array of uint8 := Shapes.Simple(
+    [3, 6], array.CreateFilled(7, cast 1 as uint8),
+    [0, 50, 50, 0, 200, 800, 500], [0, 0, 700, 700, 0, 0, 600]
+  );
+  const Accent: array of uint8 := Shapes.Simple(
+    [3, 7, 11], array.CreateFilled(12, cast 1 as uint8),
+    [0, 400, 400, 0, 200, 600, 600, 200, 200, 400, 500, 300],
+    [0, 0, 500, 500, 200, 200, 700, 700, 800, 800, 900, 900]
+  );
+  return TrueType.LoadBytes(
+    Fonts.Pack(Fonts.Parts(Sharp, Accent, false)),
+    TrueType.Limits()
+  ).Unwrap();
+end function;
+
+procedure Distances(Context: Canvas.Context);
+begin
+  if (C.Load(Context.Data.SdfPipeline) <> 0) or (C.Load(Context.Data.SdfAdditive) <> 0) then
+    panic('Sprite frames created distance pipelines');
+  end if;
+  const Sprite: G.Texture := Textures.Upload(Context, Distance.Solid(), G.Filter.Linear).Unwrap();
+  const Field: G.Texture := Textures.Upload(Context, Distance.Ramp(), G.Filter.Linear).Unwrap();
+  Check(Context, 73, Distance.Mixed(Sprite, Field, G.ScaleMode.Fit));
+  const PipelineId: uint64 := C.Load(Context.Data.SdfPipeline);
+  const AdditiveId: uint64 := C.Load(Context.Data.SdfAdditive);
+  Check(Context, 74, Distance.Mixed(Sprite, Field, G.ScaleMode.Cover));
+  Check(Context, 65, Filtering.Stamp(Replace(Context, Field, G.Filter.Nearest), G.Filter.Nearest));
+  const Font: TrueType.Font := DistanceFont();
+  const Page: TrueType.Atlas := TrueType.Bake(Font, [65, 66], 20.0, TrueType.Limits()).Unwrap();
+  const Sdf: TrueType.Atlas := TrueType.BakeSdf(
+    Font,
+    [65, 66],
+    20.0,
+    TrueType.SdfOptions(),
+    TrueType.Limits()
+  ).Unwrap();
+  const Coverage: G.Texture := Textures.Upload(Context, Page.Image, G.Filter.Linear).Unwrap();
+  const DistanceKey: G.Texture := Textures.Upload(Context, Sdf.Image, G.Filter.Linear).Unwrap();
+  var Number: int64 := 75;
+  for Halves: int32 in [cast 1 as int32, 2, 4, 8] do
+    Check(Context, Number, Distance.Outline(Coverage, Page, Halves));
+    Check(Context, Number + 1, Distance.Outline(DistanceKey, Sdf, Halves));
+    Number := Number + 2;
+  end for;
+
+  if (PipelineId = 0) or (AdditiveId = 0) or (PipelineId <> C.Load(Context.Data.SdfPipeline))
+    or (AdditiveId <> C.Load(Context.Data.SdfAdditive))
+  then
+    panic('Did not reuse both distance pipelines');
+  end if;
 end procedure;
 
 procedure Suite(Presenter: Scope.Presenter; Capacity: int64);
@@ -288,25 +395,79 @@ begin
     WindowId := C.Load(Session.Window.WindowId),
     Id := C.Load(Session.Window.PresentationId)
   );
-  discard Descriptors.Open(Context).Unwrap();
+  begin
+    using const Owner: Renderer := Renderer(Context := Context);
+    discard Descriptors.Open(Context).Unwrap();
 
-  const First: G.Texture := Textures.Upload(Context, Scenes.Atlas(G.Encoding.Srgb)).Unwrap();
-  const Second: G.Texture := Textures.Upload(Context, Scenes.Atlas(G.Encoding.Linear)).Unwrap();
-  const Decoded: G.Texture := Textures.Upload(Context, Scenes.DecodedAtlas()).Unwrap();
-  for Atlas: G.Texture in [First, Decoded] do
-    const Cases: array of Scenes.Scene := Scenes.List(Atlas, Second);
-    for I: int64 := 0 to Cases.Length() - 1 do
-      Check(Context, I, Cases[I]);
+    const First: G.Texture := Textures.Upload(
+      Context,
+      Scenes.Atlas(G.Encoding.Srgb),
+      G.Filter.Nearest
+    ).Unwrap();
+    const Second: G.Texture := Textures.Upload(
+      Context,
+      Scenes.Atlas(G.Encoding.Linear),
+      G.Filter.Nearest
+    ).Unwrap();
+    const Decoded: G.Texture := Textures.Upload(
+      Context,
+      Scenes.DecodedAtlas(),
+      G.Filter.Nearest
+    ).Unwrap();
+    for Atlas: G.Texture in [First, Decoded] do
+      const Cases: array of Scenes.Scene := Scenes.List(Atlas, Second);
+      for I: int64 := 0 to Cases.Length() - 1 do
+        Check(Context, I, Cases[I]);
+      end for;
     end for;
-  end for;
 
-  for Encoded: boolean in [false, true] do
-    const Photo: G.Texture := Textures.Upload(Context, Scenes.Photo(Encoded)).Unwrap();
-    Check(Context, 63, Scenes.Photograph(Photo));
-  end for;
+    for Encoded: boolean in [false, true] do
+      const Photo: G.Texture := Textures.Upload(
+        Context,
+        Scenes.Photo(Encoded),
+        G.Filter.Nearest
+      ).Unwrap();
+      Check(Context, 63, Scenes.Photograph(Photo));
+    end for;
 
-  Descriptors.Close(Context);
-  Textures.Collect(Context, true);
+    const Curve: array of uint8 := Shapes.Simple([2], [1, 0, 1], [0, 350, 700], [0, 1300, 0]);
+    const Data: array of uint8 := Fonts.Pack(Fonts.Parts(Curve, Shapes.Box(0, 0, 700, 700), false));
+    const Font: TrueType.Font := TrueType.LoadBytes(Data, TrueType.Limits()).Unwrap();
+    const Page: TrueType.Atlas := TrueType.Bake(Font, [65, 66], 10.0, TrueType.Limits()).Unwrap();
+    const Native: G.Texture := Textures.Upload(Context, Page.Image, G.Filter.Nearest).Unwrap();
+    const Glyph: G.Texture := Textures.Upload(Context, Page.Image, G.Filter.Linear).Unwrap();
+    Check(
+      Context,
+      64,
+      Scenes.Character(Native, Page.Image, Page.Glyphs[1].Source, G.Filter.Nearest)
+    );
+    Check(Context, 64, Scenes.Character(Glyph, Page.Image, Page.Glyphs[1].Source, G.Filter.Linear));
+
+    Check(Context, 65, Filtering.Stamp(Decoded, G.Filter.Nearest));
+    const Smooth: G.Texture := Replace(Context, Decoded, G.Filter.Linear);
+    const Other: G.Texture := Textures.Upload(
+      Context,
+      Scenes.Atlas(G.Encoding.Linear),
+      G.Filter.Linear
+    ).Unwrap();
+    Check(Context, 66, Filtering.Stamp(Smooth, G.Filter.Linear));
+    Check(Context, 67, Filtering.Mixed(First, Smooth, Other, G.ScaleMode.Fit));
+    Check(Context, 68, Filtering.Zoomed(Smooth));
+    Check(Context, 69, Filtering.Neighbors(Glyph, Page, 24, 18));
+    Check(Context, 70, Filtering.Neighbors(Glyph, Page, 12, 9));
+    Check(Context, 71, Filtering.Neighbors(Glyph, Page, 21, 18));
+    Check(Context, 72, Filtering.Mixed(First, Smooth, Other, G.ScaleMode.Cover));
+    Check(
+      Context,
+      65,
+      Filtering.Stamp(Replace(Context, Smooth, G.Filter.Nearest), G.Filter.Nearest)
+    );
+    Distances(Context);
+  end;
+
+  if (C.Load(Context.Data.SdfPipeline) <> 0) or (C.Load(Context.Data.SdfAdditive) <> 0) then
+    panic('Distance pipelines not released');
+  end if;
 end procedure;
 
 function Exercise(Owner: Window.Handle; Presenter: Scope.Presenter): boolean;
@@ -322,7 +483,7 @@ begin
     Window.Options(Title := 'FPAS offscreen pixels', Width := 320, Height := 180)
   ).Unwrap();
   discard Scope.Run(Owner, V.Options(), Exercise).Unwrap();
-  Console.WriteLn('384 offscreen pixel comparisons passed');
+  Console.WriteLn($"{Comparisons} offscreen pixel comparisons passed");
 end;
 
 end program;

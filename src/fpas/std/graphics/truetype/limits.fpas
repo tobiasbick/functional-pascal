@@ -1,0 +1,91 @@
+// [Documentation](../../../../../docs/pascal/std/graphics/truetype.md)
+
+unit Std.Graphics.TrueType.Limits;
+
+uses Std.Io.Fs as Fs;
+
+// Recoverable load, discovery, outline and atlas failures.
+public type FontError = error
+  // A setting is outside its supported range.
+  InvalidLimits = 'Invalid TrueType limits';
+  // A file, search, outline or bake exceeded its budget.
+  LimitExceeded = 'TrueType resource limit exceeded';
+  // The format or a required feature is outside the static TrueType subset.
+  Unsupported = 'Unsupported font feature';
+  // A shared table is truncated, inconsistent or missing.
+  InvalidTable = 'Invalid TrueType table';
+  // The requested glyph ID, component or outline is invalid.
+  InvalidGlyph = 'Invalid TrueType glyph';
+  // A scalar or the pixel size is invalid.
+  InvalidRequest = 'Invalid atlas request';
+  // Preserve the filesystem error in Cause for an explicit file.
+  IoFailure(Cause: Fs.IoError) = 'Cannot read font file';
+  // The trimmed family name is empty.
+  InvalidFamily = 'Empty font family';
+  // No regular face matched after a complete search.
+  FamilyNotFound = 'Font family not found';
+  // An I/O failure prevented a complete search.
+  IncompleteSearch = 'Incomplete font search';
+end error;
+
+function Within(Value: int64; Maximum: int64): boolean;
+begin
+  return (Value > 0) and (Value <= Maximum);
+end function;
+
+// Positive resource ceilings. A bake shares each geometry budget across all unique glyphs.
+public type Limits = record
+  // Maximum size of one input file in bytes.
+  public MaxInputBytes: int64 := 33554432;
+  // Maximum number of SFNT table records.
+  public MaxTables: int64 := 128;
+  // Maximum number of glyphs in the face.
+  public MaxGlyphs: int64 := 65535;
+  // Maximum number of horizontal kerning records read.
+  public MaxPairs: int64 := 131072;
+  // Maximum number of expanded contours.
+  public MaxContours: int64 := 32768;
+  // Maximum number of original points after expansion.
+  public MaxPoints: int64 := 262144;
+  // Maximum number of nested component edges.
+  public MaxDepth: int64 := 16;
+  // Maximum number of component visits, including empty children.
+  public MaxComponents: int64 := 16384;
+  // Maximum number of requested scalars before deduplication.
+  public MaxScalars: int64 := 4096;
+  // Maximum number of straight edges after curve subdivision.
+  public MaxSegments: int64 := 524288;
+  // Maximum subdivision depth per quadratic.
+  public MaxCurveDepth: int64 := 16;
+  // Maximum raster work in edge tests, ordering operations and pixel visits.
+  public MaxWork: int64 := 67108864;
+  // Maximum side of the square atlas in pixels.
+  public MaxSide: int64 := 4096;
+  // Maximum number of RGBA bytes in the atlas.
+  public MaxBytes: int64 := 67108864;
+  // Maximum number of directory levels below a search root.
+  public MaxDirectoryDepth: int64 := 16;
+  // Maximum number of directory entries inspected across roots.
+  public MaxEntries: int64 := 32768;
+  // Maximum number of TrueType candidates opened.
+  public MaxCandidates: int64 := 4096;
+  // Maximum cumulative directory and name table bytes read during discovery.
+  public MaxMetadataBytes: int64 := 33554432;
+
+  // Return whether Self stays within the implementation ceilings.
+  public function IsValid(Self: Limits): boolean;
+  begin
+    return Within(Self.MaxInputBytes, 134217728) and Within(Self.MaxTables, 1024)
+      and Within(Self.MaxGlyphs, 65535) and Within(Self.MaxPairs, 1048576)
+      and Within(Self.MaxContours, 262144) and Within(Self.MaxPoints, 1048576)
+      and Within(Self.MaxDepth, 32) and Within(Self.MaxComponents, 262144)
+      and Within(Self.MaxScalars, 65536) and Within(Self.MaxSegments, 2097152)
+      and Within(Self.MaxCurveDepth, 24) and Within(Self.MaxWork, 1073741824)
+      and Within(Self.MaxSide, 8192) and Within(Self.MaxBytes, 268435456)
+      and Within(Self.MaxDirectoryDepth, 32) and Within(Self.MaxEntries, 262144)
+      and Within(Self.MaxCandidates, 65536) and Within(Self.MaxMetadataBytes, 268435456);
+  end function;
+end record;
+
+end unit;
+

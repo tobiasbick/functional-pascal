@@ -1,0 +1,320 @@
+// [Documentation](../docs/README.md)
+
+unit Tests.Typography;
+
+uses Std.Game.Scene2D as S;
+uses Std.Game.Ui as Ui;
+uses Std.Graphics as G;
+uses Std.Graphics.TrueType as T;
+uses Std.Math as Math;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+uses Endless.Assets as Assets;
+uses Endless.Font as Font;
+uses Endless.Hud as Hud;
+uses Endless.Menu.State as MenuState;
+uses Endless.Menu.View as Menu;
+uses Endless.Model as M;
+uses Endless.Scene as Scene;
+uses Endless.Theme as Theme;
+
+function Measure(Style: Ui.Theme; Text: string): G.Point;
+begin
+  return if Style.Typeface is Some(_) then
+    Style.Typeface.Unwrap().Measure(Text)
+  else
+    Ui.Bitmap.Measure(Text, Style.Scale)
+  end if;
+end function;
+
+procedure CheckLetters(Style: Ui.Theme; Text: string);
+begin
+  for Letter: char in Text do
+    if Letter <> #10 then
+      if Style.Typeface is Some(_) then
+        const Face: Ui.Typeface := Style.Typeface.Unwrap();
+        const Code: int64 := cast Letter as int64;
+        Assert.IsTrue(Code in Face.Scalars);
+        const Id: int64 := Face.Scalars[Code];
+        Assert.NotEqual(0, Id);
+        Assert.Equal(Letter = ' ', Face.Glyphs[Id].Width = 0);
+      else
+        Assert.IsTrue((Letter >= ' ') and (Letter <= '~'));
+      end if;
+    end if;
+  end for;
+end procedure;
+
+procedure CheckControl(Layout: Ui.Layout; Item: Ui.Node);
+begin
+  const Spec: Ui.Control := Item.Spec;
+  const Style: Ui.Theme := Layout.Theme;
+  const Size: G.Point := Measure(Style, Spec.Text);
+  const Inset: int32 := if Spec.Kind = Ui.Kind.Button then
+    4
+  else
+    0
+  end if;
+  Assert.Equal(Item.Box.Width, Item.Clip.Width);
+  Assert.Equal(Item.Box.Height, Item.Clip.Height);
+  CheckLetters(Style, Spec.Text);
+  CheckLetters(Style, Spec.Tip);
+
+  if (Size.X > (cast (Item.Box.Width - Inset) as int64))
+    or (Size.Y > (cast (Item.Box.Height - Inset) as int64))
+  then
+    Assert.Fail($"{Spec.Id} needs {Size.X}x{Size.Y} in {Item.Box.Width}x{Item.Box.Height}");
+  end if;
+
+  if Spec.Kind in [Ui.Kind.Dialog, Ui.Kind.Window] then
+    const Height: int32 := if Style.Typeface is Some(_) then
+      Style.Typeface.Unwrap().LineHeight + 12
+    else
+      8 * Style.Scale + 8
+    end if;
+    Assert.Equal(Height, Item.TitleHeight);
+    Assert.IsTrue(Size.Y <= (cast Height as int64));
+    Assert.IsTrue(Size.X <= (cast (Item.Box.Width - 12 - Height) as int64));
+  elsif Spec.Id = Menu.ListSlots then
+    const X: int32 := cast Math.Floor(
+      (cast (Item.Box.X + 8) as float64) * Layout.View.ScaleX
+    ) as int32;
+    for I: int64 := 0 to Spec.Rows.Length() - 1 do
+      const Row: string := Spec.Rows[I];
+      const RowSize: G.Point := Measure(Style, Row);
+      CheckLetters(Style, Row);
+      Assert.IsTrue(RowSize.Y <= (cast Style.RowHeight as int64));
+      Assert.IsTrue(RowSize.X <= (cast (Item.Box.Width - 6) as int64));
+      const Top: int32 := Item.Box.Y + 1 + (cast I as int32) * Style.RowHeight;
+      const Y: int32 := cast Math.Floor(
+        (cast (Top + Style.RowHeight div 2) as float64) * Layout.View.ScaleY
+      ) as int32;
+      Assert.Equal(I, Layout.RowAt(Spec.Id, X, Y));
+    end for;
+
+    Assert.IsTrue(
+      (if Style.Typeface is Some(_) then
+        'Hügel'
+      else
+        'Huegel'
+      end if) in Spec.Rows[0]
+    );
+  elsif Spec.Id in [Menu.BtnMusicDown, Menu.BtnEffectsDown] then
+    Assert.Equal(
+      if Style.Typeface is Some(_) then
+        '–10'
+      else
+        '-10'
+      end if, Spec.Text
+    );
+  elsif (Spec.Id = Menu.BtnQuit) and (Spec.Text = 'Beenden') then
+    Assert.Equal(
+      if Style.Typeface is Some(_) then
+        'Fenster schließen'
+      else
+        'Fenster schliessen'
+      end if, Spec.Tip
+    );
+  elsif Spec.Id = Hud.BtnSpeed2 then
+    Assert.Equal(
+      if Style.Typeface is Some(_) then
+        '2×'
+      else
+        '2x'
+      end if, Spec.Text
+    );
+  end if;
+end procedure;
+
+procedure CheckButtonAndTip(Layout: Ui.Layout; World: S.Scene; Plain: S.Scene);
+begin
+  const Button: Ui.Node := Layout.Nodes[Menu.BtnStart];
+  const Size: G.Point := Measure(Layout.Theme, Button.Spec.Text);
+  const X: int32 := Button.Box.X + (Button.Box.Width - (cast Size.X as int32)) div 2;
+  const Y: int32 := Button.Box.Y + (Button.Box.Height - (cast Size.Y as int32)) div 2;
+  // The transparent panel adds no sprites. The nine button pieces precede the initial N.
+  const First: S.Sprite := Plain.Hud[World.Hud.Length() + 9];
+  if Layout.Theme.Typeface is Some(_) then
+    const Face: Ui.Typeface := Layout.Theme.Typeface.Unwrap();
+    const N: Ui.Glyph := Face.Glyphs[Face.GlyphId('N')];
+    Assert.Equal(Assets.FontName, First.Asset);
+    Assert.Equal(N.Source, First.Source);
+    Assert.Equal(X + (cast Math.RoundAwayFromZero(N.OffsetX) as int32), First.Destination.X);
+    Assert.Equal(
+      Y + (cast Math.RoundAwayFromZero(Face.Ascent + N.OffsetY) as int32),
+      First.Destination.Y
+    );
+  else
+    Assert.Equal('Std.Game.Ui', First.Asset);
+    Assert.Equal(Ui.Bitmap.Glyph('N'), First.Source);
+    Assert.Equal(X, First.Destination.X);
+    Assert.Equal(Y, First.Destination.Y);
+  end if;
+
+  const Point: Ui.State := Ui.State(
+    Pointed := true, X := cast (120.0 * Layout.View.ScaleX) as int32,
+    Y := cast (250.0 * Layout.View.ScaleY) as int32
+  );
+  Assert.Equal(Menu.BtnStart, Layout.Hit(Point.X, Point.Y));
+  const Hover: S.Scene := Ui.Draw(World, Layout, Point).Unwrap();
+  const Panel: Ui.NineSlice := Layout.Theme.Skin.Unwrap().Panel;
+  const TipSize: G.Point := Measure(Layout.Theme, Button.Spec.Tip);
+  var Extra: int64 := if TipSize.Y + 10 <= (cast (Panel.Top + Panel.Bottom) as int64) then
+    1
+  else
+    9
+  end if;
+  for Letter: char in Button.Spec.Tip do
+    if Letter <> ' ' then
+      Extra := Extra + 1;
+    end if;
+  end for;
+
+  Assert.Equal(Plain.Hud.Length() + Extra, Hover.Hud.Length());
+  Assert.IsTrue(S.Prepare(Hover, Layout.View, 4096).IsOk());
+end procedure;
+
+procedure CheckPage(
+  Bind: Ui.Binding of (M.Model, M.Action);
+  Model: M.Model;
+  Local: Ui.State;
+  View: G.Viewport
+);
+begin
+  const Page: Ui.Page := Bind.View(Model, Local, View);
+  const Layout: Ui.Layout := Ui.Arrange(Page, View, Local).Unwrap();
+  for Spec: Ui.Control in Page.Controls do
+    CheckControl(Layout, Layout.Nodes[Spec.Id]);
+  end for;
+  const World: S.Scene := Scene.Draw(Model, View);
+  const Drawn: S.Scene := Ui.Draw(World, Layout, Local).Unwrap();
+  const Count: int64 := S.Prepare(Drawn, View, 4096).Unwrap().Items.Length();
+  Assert.IsTrue((Count > 0) and (Count <= 4096));
+  if (Model.Mode = M.ScreenMode.Title) and (Local.Modal = '') and not Local.IsOpen(
+    Menu.WinHint
+  )
+  then
+    CheckButtonAndTip(Layout, World, Drawn);
+    Assert.IsTrue(S.Prepare(Drawn, View, Count - 1) is Error(S.SceneError.CommandLimit(_)));
+  end if;
+end procedure;
+
+procedure CheckScreens(Choice: option of Ui.FontAsset);
+begin
+  const Bind: Ui.Binding of (M.Model, M.Action) := MenuState.Binding(Theme.Cozy(Choice));
+  const Grid: G.Grid := G.Grid(Width := Assets.GridWidth, Height := Assets.GridHeight);
+  const Views: array of G.Viewport := [
+    G.Cover(Grid, 1280, 720, G.Camera()).Unwrap(),
+    G.Cover(Grid, 1920, 1080, G.Camera()).Unwrap()
+  ];
+  for View: G.Viewport in Views do
+    for Lang: M.Language in [M.Language.German, M.Language.English] do
+      var Current: M.Model := M.Model(Config := M.Settings(Lang := Lang));
+      Current.Slots[0].Name := 'Hügel';
+      for Id: string in ['', Menu.DialogNewGame, Menu.DialogLoad, Menu.DialogSettings] do
+        CheckPage(Bind, Current, Ui.State(Modal := Id), View);
+      end for;
+
+      CheckPage(
+        Bind,
+        Current,
+        Ui.State(Panels := [Menu.WinHint: true, Menu.WinCredits: true]),
+        View
+      );
+      Assert.Equal('Hügel', Current.Slots[0].Name);
+
+      Current.Mode := M.ScreenMode.Playing;
+      for Id: string in ['', Hud.DialogPause, Menu.DialogSettings] do
+        const Local: Ui.State := Ui.State(
+          Panels := [Hud.WinStock: true, Hud.WinInspector: true, Hud.WinBuild: true], Modal := Id
+        );
+        CheckPage(Bind, Current, Local, View);
+      end for;
+    end for;
+  end for;
+end procedure;
+
+@Test.Fact
+procedure BitmapMenusFitBothDrawablesAndKeepTheMinusSign();
+begin
+  CheckScreens(Font.Load([]));
+end procedure;
+
+@Test.Fact
+procedure SyntheticAtlasKeepsTheSkinAndUsesTheTallestSupportedLine();
+begin
+  // Share one ink pixel among the printable characters so this test needs no font file.
+  const Empty: T.Glyph := T.Glyph(
+    Id := 0, Source := G.Rect(X := 0, Y := 0, Width := 0, Height := 0), Width := 0, Height := 0,
+    Advance := 5.0, Bearing := 0.0, OffsetX := 0, OffsetY := 0
+  );
+  const Pixel: T.Glyph := Empty with
+    Id := 1;
+    Source := G.Rect(X := 0, Y := 0, Width := 1, Height := 1);
+    Width := 1;
+    Height := 1;
+    Advance := 8.5;
+    OffsetY := -10;
+  end with;
+  var Mapping: dict of int64 to int64 := [32: 2, $2013: 1];
+  for Code: int64 := 33 to 255 do
+    Mapping[Code] := 1;
+  end for;
+  const Page: T.Atlas := T.Atlas(
+    PixelsPerEm := 18.0,
+    Image := G.Image(Width := 1, Height := 1, Pixels := array.CreateFilled(4, cast 255 as uint8)),
+    Scalars := Mapping, Glyphs := [
+      0: Empty, 1: Pixel, 2: Empty with
+        Id := 2;
+      end with
+    ],
+    Pairs := [:], Baseline := 18.0, Descent := -5.0, LineGap := 0.0, LineHeight := 23
+  );
+  const Choice: Ui.FontAsset := Ui.FromAtlas(Page, Assets.FontName).Unwrap();
+  const Items: array of S.Asset := Assets.LoadAll(Some(Choice));
+  Assert.Equal(18, Items.Length());
+  Assert.Equal(Assets.SkinName, Items[2].Name);
+  Assert.Equal(G.Filter.Nearest, Items[2].Filter);
+  Assert.Equal(G.Filter.Linear, Items[17].Filter);
+  Assert.Equal(Choice.Asset, Items[17]);
+  CheckScreens(Some(Choice));
+end procedure;
+
+@Test.Fact
+@Test.TimeLimit(120000)
+procedure InstalledFacesFitBothDrawablesAndTheFirstUsableFamilyWins();
+begin
+  const Names: array of string := Font.Families();
+  var First: option of Ui.Typeface := None;
+  for Name: string in Names do
+    const Candidate: option of Ui.FontAsset := Font.Load([Name]);
+    if Candidate is Some(_) then
+      const Face: Ui.Typeface := Candidate.Unwrap().Typeface;
+      if First is None then
+        First := Some(Face);
+      end if;
+
+      Assert.Equal(192, Face.Scalars.Length());
+      Assert.IsTrue(Face.LineHeight <= 23);
+      CheckScreens(Candidate);
+    end if;
+  end for;
+
+  // Skip the invalid request and try the same families in order.
+  const Choice: option of Ui.FontAsset := Font.Load([''] + Names);
+  Assert.Equal(First, Theme.Cozy(Choice).Typeface);
+  if Choice is None then
+    return;
+  end if;
+
+  const Items: array of S.Asset := Assets.LoadAll(Choice);
+  Assert.Equal(18, Items.Length());
+  Assert.Equal(Assets.FontName, Items[17].Name);
+  Assert.Equal(G.Filter.Linear, Items[17].Filter);
+  Assert.IsTrue(Items[17].Image.IsValid());
+  Assert.Equal(Choice.Unwrap().Asset.Image, Items[17].Image);
+end procedure;
+
+end unit;
+

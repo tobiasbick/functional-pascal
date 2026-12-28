@@ -1,0 +1,98 @@
+// [Documentation](../../../../../../docs/pascal/std/graphics/truetype.md)
+
+unit Std.Graphics.TrueType.Raster.Model;
+
+uses Std.Graphics.Geometry as Geometry;
+uses Std.Graphics.Model as Graphics;
+
+// Two glyph IDs whose relative pen positions are adjusted.
+public type Pair = record
+  // Preceding glyph ID.
+  public Left: int64;
+  // Following glyph ID.
+  public Right: int64;
+end record;
+
+// Resolution and signed distance range of a single-channel distance field.
+public type SdfOptions = record
+  // Target texture resolution per em, independent of the logical text size.
+  public TexelsPerEm: int64 := 40;
+  // Distance in texels from the contour to either saturation limit.
+  public Spread: int64 := 6;
+
+  // Return whether Self has a supported resolution and positive, bounded spread.
+  public function IsValid(Self: SdfOptions): boolean;
+  begin
+    return (Self.TexelsPerEm >= 1) and (Self.TexelsPerEm <= 16384)
+      and (Self.Spread >= 1) and (Self.Spread <= 128);
+  end function;
+end record;
+
+// One packed glyph. Source uses texels. All other distances use logical pixels.
+public type Glyph = record
+  // Original glyph ID.
+  public Id: int64;
+  // Packed rectangle including any distance spread and excluding filtering gutters.
+  public Source: Geometry.Rect;
+  // Logical destination width, zero for an empty glyph.
+  public Width: int32;
+  // Logical destination height, zero for an empty glyph.
+  public Height: int32;
+  // Horizontal displacement from the pen to the left edge of the destination.
+  public OffsetX: int64;
+  // Vertical displacement from the baseline to the top edge of the destination, positive downward.
+  public OffsetY: int64;
+  // Fractional horizontal pen movement.
+  public Advance: float64;
+  // Scaled signed left side bearing from the horizontal metrics.
+  public Bearing: float64;
+end record;
+
+// One square texture with white RGB and coverage or signed distance in alpha.
+public type Atlas = record
+  // Logical text size used for advances, offsets, destinations, kerning and line metrics.
+  public PixelsPerEm: float64;
+  // Distance encoding parameters, or None for a coverage atlas.
+  public Sdf: option of SdfOptions := None;
+  // Tightly packed RGBA8 pixels with two transparent white texels around each source.
+  public Image: Graphics.Image;
+  // Requested Unicode scalars mapped to glyph IDs, including zero for missing characters.
+  public Scalars: dict of int64 to int64;
+  // Unique glyphs keyed by ID. Glyph zero is always present.
+  public Glyphs: dict of int64 to Glyph;
+  // Nonzero horizontal adjustments in pixels for pairs of included glyphs.
+  public Pairs: dict of Pair to float64;
+  // Distance down from the line top to the first baseline.
+  public Baseline: float64;
+  // Signed descent in pixels, normally negative.
+  public Descent: float64;
+  // Extra space between lines in pixels.
+  public LineGap: float64;
+  // Positive whole-pixel distance between baselines.
+  public LineHeight: int64;
+end record;
+
+// A nonhorizontal edge stored in increasing screen Y order.
+public type Edge = record
+  // Horizontal position at Top.
+  public X0: float64 := 0.0;
+  // Horizontal position at Bottom.
+  public X1: float64 := 0.0;
+  // Inclusive upper ordinate.
+  public Top: float64 := 0.0;
+  // Exclusive lower ordinate.
+  public Bottom: float64 := 0.0;
+  // Winding contribution, +1 downward and -1 upward.
+  public Direction: int64 := 0;
+end record;
+
+// A glyph awaiting placement and rasterization.
+public type Tile = record
+  // Pen metrics and source dimensions without filtering gutters.
+  public Item: Glyph;
+  // Edges relative to the pen and baseline.
+  public Edges: array of Edge;
+end record;
+
+end unit;
+

@@ -27,6 +27,31 @@ begin
 end procedure;
 
 @Test.Fact
+procedure ChecksTheShaderBeforeAcceptingAFilter();
+begin
+  var Pixel: G.Image := G.Image(
+    Width := 1,
+    Height := 1,
+    Pixels := [cast 255 as uint8, 255, 255, 128]
+  );
+  Assert.Equal(G.Shader.Sprite, Pixel.Shader);
+  Assert.IsTrue(Pixel.Supports(G.Filter.Nearest));
+  Assert.IsTrue(Pixel.Supports(G.Filter.Linear));
+
+  Pixel.Shader := G.Shader.Sdf;
+  Assert.IsFalse(Pixel.IsValid());
+  Assert.IsFalse(Pixel.Supports(G.Filter.Linear));
+  Pixel.Space := G.Encoding.Linear;
+  Assert.IsTrue(Pixel.IsValid());
+  Assert.IsFalse(Pixel.Supports(G.Filter.Nearest));
+  Assert.IsTrue(Pixel.Supports(G.Filter.Linear));
+  Pixel.Shader := G.Shader.Sprite;
+  Assert.IsTrue(Pixel.Supports(G.Filter.Nearest));
+  Pixel.Pixels := [];
+  Assert.IsFalse(Pixel.Supports(G.Filter.Linear));
+end procedure;
+
+@Test.Fact
 procedure InvalidImageExtents();
 begin
   const Pixel: array of uint8 := [cast 0 as uint8, 1, 2, 3];

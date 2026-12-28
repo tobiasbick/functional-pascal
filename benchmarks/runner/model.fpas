@@ -28,6 +28,7 @@ public const Groups: array of string := [
   'atomics',
   'returns',
   'membership',
+  'integer',
   'arrays',
   'dictionary',
   'schema',
@@ -71,7 +72,7 @@ begin
   if Name in ['self-build', 'wire', 'fpasm', 'casts', 'atomics'] then
     return 'compiler';
   elsif Name in [
-    'arrays', 'dictionary', 'dict-remove', 'heap', 'lifetimes',
+    'arrays', 'dictionary', 'dict-remove', 'heap', 'integer', 'lifetimes',
     'lifetimes-serial', 'membership', 'owned-append', 'returns', 'values'
   ]
   then
@@ -375,6 +376,11 @@ begin
     ];
   elsif Name = 'membership' then
     return ['membership-enum', 'membership-int'];
+  elsif Name = 'integer' then
+    return [
+      'integer-products', 'integer-offsets', 'integer-id', 'integer-ticks',
+      'integer-phase', 'integer-distance'
+    ];
   elsif Name = 'arrays' then
     return ['array-sort', 'array-sorted', 'array-filter', 'array-same', 'array-parallel'];
   elsif Name = 'dictionary' then

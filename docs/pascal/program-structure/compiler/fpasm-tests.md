@@ -19,7 +19,7 @@ The [installed guide test](../../../../tests/native/toolchain/offlineguides.fpas
 | --- | --- |
 | [Diagnostics](../../../../tests/native/fpasm/diagnostics.fpas) | Invalid units, signatures, control flow, registers, literals, operations and span access |
 | [Atomic checks](../../../../tests/native/fpasm/atomics.fpas) | Cell identity, raw and managed types, operands, helper and CPU variant effects, cold and cached diagnostics, SDK help and formatting |
-| [Calls](../../../../tests/native/fpasm/calls.fpas) | Overlapping arguments, helper calls, contracts and changes to a cached callee |
+| [Calls](../../../../tests/native/fpasm/calls.fpas) | Overlapping arguments, helper calls, recursive wrapping products, contracts and changes to a cached callee |
 | [Cached import chain](../../../../tests/fpas/compiler/conformance/build/fpasmcache.fpas) | A change to the AVX2 body alone invalidates a contract three imports away. The checker processes the chain in two passes and leaves unrelated bodies unloaded. |
 | [CPU variants](../../../../tests/native/fpasm/variants.fpas) | Missing baseline, feature lists, signature and visibility mismatches, declaration order, instruction requirements, caches and one symbol per routine |
 | [Tools](../../../../tests/native/fpasm/tooling.fpas) | Source selection, warm caches, semantic lint, duplicate units, source queries, API documentation, formatting and the C bootstrap diagnostic |
@@ -133,6 +133,7 @@ The [native CPU tests](../../../../tests/native/fpasm/cpu.fpas) check these erro
 ## Compare SDK routines
 
 - The [benchmark tests](../../../../tests/native/fpasm/benchmarks.fpas) check all five byte search checksums and six shared counter implementations.
+  For [recursive integers](../cli/benchmarks.md#recursive-fibonacci), they check the results for 30 and 47, the table entries, the entry alignment and both guarded calls in each release image.
   They check the output of the search, PNG and span benchmarks for both the portable and SDK paths.
   They also build 128 copies of the scalar search and check the loop size, bytes and placement without timing thresholds.
 - The [byte search checks](../../../../benchmarks/fpasm/bytescan/checks.fpas) compare portable FPAS, scalar FPASM, SSE2 and the SDK search with identical bytes.

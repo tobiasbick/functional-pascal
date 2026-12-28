@@ -7,6 +7,7 @@ uses Compiler.Backend.Machine.Model as Machine;
 uses Compiler.Backend.X64.Encoding as Encoding;
 uses Compiler.Ssa.Model as Ssa;
 uses Compiler.Ssa.Opcodes as Op;
+uses Compiler.Ssa.Word as Word;
 uses Runtime.Layout as Layout;
 uses Runtime.Memory as Mem;
 
@@ -74,7 +75,7 @@ begin
   return cast 0 as uint64;
 end function;
 
-// For direct integer recursion, identify producers of the next call's first word
+// For integer routines, identify producers of the next call's first word
 // or the value passed to the return sequence. Allocation checks the last use.
 public function Destinations(Graph: Ssa.Graph): array of int64;
 requires Graph.Blocks.Length() > 0;
@@ -85,9 +86,23 @@ begin
     for I: int64 := 0 to Body.Operations.Length() - 1 do
       const Step: Ssa.Instruction := Body.Operations[I];
       const Id: int64 := Step.Destination;
-      if (Id < 0) or not (Step.Kind in [Op.Add, Op.Sub, Op.BitAnd, Op.BitOr, Op.BitXor])
-        or not (Graph.ValueTypes[Id] in [Op.TypeInt64, Op.TypeUInt64])
-      then
+      if (Id < 0) or not (Graph.ValueTypes[Id] in [Op.TypeInt64, Op.TypeUInt64]) then
+        continue;
+      end if;
+      const Direct: boolean := (Step.Kind in [
+        Op.Add,
+        Op.Sub,
+        Op.Mul,
+        Op.BitAnd,
+        Op.BitOr,
+        Op.BitXor
+      ])
+        or ((Step.Kind = Op.WordIntrinsic) and (Step.Aux0 in [
+        Word.Add,
+        Word.Subtract,
+        Word.Multiply
+      ]));
+      if not Direct then
         continue;
       end if;
 
@@ -121,19 +136,23 @@ end procedure;
 
 // Check the selected instructions of a closed integer recursion. R8 and R9
 // must be free on both sides of each recursive call, including at the return.
-public function PreservesContext(Graph: Machine.Routine): boolean;
+public function CanInheritContext(Graph: Machine.Routine): boolean;
 requires Graph.Blocks.Length() > 0;
 begin
   if Graph.ParameterCount > cast Encoding.ArgumentRegisters as int64 - 2 then
     return false;
   end if;
 
+  var Recursive: boolean := false;
   for Body: Machine.Block in Graph.Blocks do
     for Step: Machine.Instruction in Body.Operations do
-      if not (Step.Form in [
+      if Step.Form = Machine.Form.DirectCall then
+        Recursive := true;
+      elsif not (Step.Form in [
         Machine.Form.Immediate, Machine.Form.Constant, Machine.Form.Move, Machine.Form.BooleanNot,
-        Machine.Form.WordArithmetic, Machine.Form.WordBits, Machine.Form.WordCompare,
-        Machine.Form.BranchCompare, Machine.Form.DirectCall
+        Machine.Form.WordArithmetic, Machine.Form.WordBits, Machine.Form.WordIntrinsic,
+        Machine.Form.WordCompare,
+        Machine.Form.BranchCompare
       ])
       then
         return false;
@@ -141,8 +160,17 @@ begin
     end for;
   end for;
 
-  return true;
+  return Recursive;
 end function;
+
+// Read the hook and task flags from Cells into Dest in State. The final OR
+// also sets ZF for a branch immediately after the loads.
+public procedure LoadFlags(State: Mem.Address; Dest: uint64; Cells: uint64);
+requires (State <> Mem.NullAddress) and (Dest <> Cells) and (Dest < 16) and (Cells < 16);
+begin
+  Encoding.IndirectOp(State, $8b, Dest, Cells, Layout.TaskStateHooks);
+  Encoding.IndirectOp(State, $0b, Dest, Cells, Layout.TaskStateActive);
+end procedure;
 
 // Load the execution pointer and hook state into R8 and R9 at an external
 // entry or after a runtime hook. Preserve argument registers and the result.
@@ -157,8 +185,7 @@ begin
     Encoding.R11,
     Layout.TaskStateCurrent
   );
-  Encoding.IndirectOp(State, cast $8b as uint64, Encoding.R9, Encoding.R11, Layout.TaskStateHooks);
-  Encoding.IndirectOp(State, cast $0b as uint64, Encoding.R9, Encoding.R11, Layout.TaskStateActive);
+  LoadFlags(State, Encoding.R9, Encoding.R11);
 end procedure;
 
 // Set ZF in the emitted code when neither a task nor a hook is active.

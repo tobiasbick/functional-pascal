@@ -3,6 +3,7 @@
 unit Std.Math.DifferentialEquations;
 
 uses Std.Math as Math;
+uses Std.Math.Linear.Dense as Dense;
 
 // Recoverable errors for initial-value ordinary differential equation solvers.
 public type OdeError = error
@@ -20,13 +21,19 @@ public type OdeError = error
   MaxStepsExceeded(StepsTaken: int64; CurrentTime: float64);
   // Adaptive solver reached MaxRejectedSteps before completing the interval.
   MaxRejectionsExceeded(Rejections: int64; CurrentTime: float64);
-  // Adaptive step size shrank below MinStep before reaching EndTime.
+  // The adaptive step fell below MinStep or the time could not advance.
   StepSizeTooSmall(StepSize: float64; CurrentTime: float64);
   // Derivative callback reported an error at Time.
   CallbackFailed(Time: float64; Message: string);
+  // System must be square with Expected rows and columns. Rows and Columns are its actual shape.
+  InvalidSystem(Expected: int64; Rows: int64; Columns: int64);
+  // I - StepSize * System had a zero or below-threshold pivot for this signed step.
+  SingularStep(StepSize: float64);
+  // A time span, initial value or implicit step matrix exceeded the finite float64 range.
+  OutOfRange;
 end error;
 
-// Configuration for fixed-step initial-value solvers (Euler and RK4).
+// Configuration for fixed-step initial-value solvers.
 public type FixedStepOptions = record
   // Positive step magnitude. A final partial step lands exactly on EndTime.
   public StepSize: float64;
@@ -333,6 +340,146 @@ begin
       RejectedSteps := 0,
       Evaluations := Evaluations,
       HadPartialFinalStep := HadPartialFinalStep
+    )
+  );
+end function;
+
+function FactorBackwardStep(
+  System: Dense.Matrix;
+  H: float64
+): result of (Dense.LuFactorization, OdeError);
+begin
+  const Size: int64 := System.Rows();
+  var Data: array of float64 := System.ToRowMajorArray();
+  const Magnitude: float64 := Math.Abs(H);
+  const Limit: float64 := if Magnitude > 1.0 then
+    Math.MaxFinite / Magnitude
+  else
+    Math.MaxFinite
+  end if;
+
+  // Form I - h*A on a private row-major snapshot.
+  for I: int64 := 0 to Data.Length() - 1 do
+    const Entry: float64 := Math.Abs(Data[I]);
+    if not Math.IsFinite(Entry) or (Entry > Limit)
+      or ((Entry = Limit) and (Math.FusedMultiplyAdd(Entry, Magnitude, -Math.MaxFinite) > 0.0))
+    then
+      return Error(OdeError.OutOfRange);
+    end if;
+
+    Data[I] := -H * Data[I];
+  end for;
+
+  for I: int64 := 0 to Size - 1 do
+    const Diagonal: int64 := I * Size + I;
+    Data[Diagonal] := 1.0 + Data[Diagonal];
+  end for;
+
+  // The checked square shape and buffer length come from System.
+  const StepMatrix: Dense.Matrix := Dense.Matrix.FromRowMajor(Size, Size, Data).Unwrap();
+  case Dense.FactorLu(StepMatrix) of
+    when Ok(const Factor: Dense.LuFactorization):
+      return Ok(Factor);
+    when Error(_):
+      return Error(OdeError.SingularStep(H));
+  end case;
+end function;
+
+// Integrate y' = System * y from StartTime to EndTime with implicit backward Euler.
+// System must be a constant square matrix with one row per component of InitialState.
+// Options sets the positive step magnitude and step budget. Reuse one LU factorization
+// for full steps and factor a separate matrix only for a shortened final step.
+// Return the final state with zero derivative callbacks, or an input, step or factorization error.
+public function SolveBackwardEulerLinear(
+  StartTime: float64;
+  EndTime: float64;
+  InitialState: array of float64;
+  Options: FixedStepOptions;
+  System: Dense.Matrix
+): result of (OdeResult, OdeError);
+ensures (Output: result of (OdeResult, OdeError)): not Output.IsOk()
+  or ((Output.Unwrap().FinalTime = EndTime)
+  and (Output.Unwrap().FinalState.Length() = InitialState.Length())
+  and (Output.Unwrap().AcceptedSteps >= 0)
+  and (Output.Unwrap().AcceptedSteps <= Options.MaxSteps)
+  and (Output.Unwrap().RejectedSteps = 0)
+  and (Output.Unwrap().Evaluations = 0));
+begin
+  case ValidateFixedStep(InitialState, Options) of
+    when Some(const Problem: OdeError):
+      return Error(Problem);
+    when None:
+      null;
+  end case;
+
+  const Size: int64 := InitialState.Length();
+  if (System.Rows() <> Size) or (System.Columns() <> Size) then
+    return Error(OdeError.InvalidSystem(Size, System.Rows(), System.Columns()));
+  end if;
+
+  if not Math.IsFinite(StartTime) or not Math.IsFinite(EndTime)
+    or ((StartTime < 0.0) and (EndTime > Math.MaxFinite + StartTime))
+    or ((StartTime > 0.0) and (EndTime < StartTime - Math.MaxFinite))
+  then
+    return Error(OdeError.OutOfRange);
+  end if;
+
+  for Entry: float64 in InitialState do
+    if not Math.IsFinite(Entry) then
+      return Error(OdeError.OutOfRange);
+    end if;
+  end for;
+
+  const SignedStep: float64 := if EndTime > StartTime then
+    Options.StepSize
+  else
+    -Options.StepSize
+  end if;
+  var State: Dense.Vector := Dense.Vector.FromArray(InitialState).Unwrap();
+  var Factor: option of Dense.LuFactorization := None;
+  var CurrentTime: float64 := StartTime;
+  var Steps: int64 := 0;
+  var Partial: boolean := false;
+  while CurrentTime <> EndTime do
+    if Steps >= Options.MaxSteps then
+      return Error(OdeError.MaxStepsExceeded(Steps, CurrentTime));
+    end if;
+
+    const Remaining: float64 := Math.Abs(EndTime - CurrentTime);
+    Partial := Remaining < Options.StepSize * (1.0 - PartialStepTolerance);
+    const Final: boolean := Remaining - Options.StepSize <= Options.StepSize * PartialStepTolerance;
+    const Target: float64 := if Final then
+      EndTime
+    else
+      Math.FusedMultiplyAdd(cast (Steps + 1) as float64, SignedStep, StartTime)
+    end if;
+    if Target = CurrentTime then
+      return Error(OdeError.StepSizeTooSmall(Options.StepSize, CurrentTime));
+    end if;
+
+    if (Factor is None) or Partial then
+      const H: float64 := if Partial then
+        EndTime - CurrentTime
+      else
+        SignedStep
+      end if;
+      Factor := Some(try FactorBackwardStep(System, H));
+    end if;
+
+    // The factor and vector dimensions both equal Size.
+    State := Factor.Unwrap().Solve(State).Unwrap();
+    CurrentTime := Target;
+    Steps := Steps + 1;
+  end while;
+
+  return Ok(
+    OdeResult(
+      FinalTime := EndTime,
+      FinalState := State.ToArray(),
+      AcceptedSteps := Steps,
+      RejectedSteps := 0,
+      Evaluations := 0,
+      HadPartialFinalStep := Partial
     )
   );
 end function;

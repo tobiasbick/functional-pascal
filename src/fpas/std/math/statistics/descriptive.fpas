@@ -56,6 +56,46 @@ public type RunningStats = record
     );
   end function;
 
+  // Append Values in input order. Return the same state as repeated Push calls,
+  // with one result record for the whole block. An empty block preserves Self.
+  public function PushBatch(Self: RunningStats; Values: array of float64): RunningStats;
+  requires Self.Count() <= 9223372036854775807 - Values.Length();
+  ensures (Result: RunningStats): Result.Count() = Self.Count() + Values.Length();
+  begin
+    if Values.Length() = 0 then
+      return Self;
+    end if;
+
+    var N: int64 := Self.SampleCount;
+    var M: float64 := Self.MeanValue;
+    var M2: float64 := Self.M2Value;
+    var Low: float64 := Self.MinValue;
+    var High: float64 := Self.MaxValue;
+    var Start: int64 := 0;
+    if N = 0 then
+      M := Values[0];
+      Low := M;
+      High := M;
+      Start := 1;
+      N := 1;
+    end if;
+
+    for I: int64 := Start to Values.Length() - 1 do
+      const X: float64 := Values[I];
+      N := N + 1;
+      const Delta: float64 := X - M;
+      M := M + Delta / (cast N as float64);
+      M2 := M2 + Delta * (X - M);
+      Low := Math.Min(Low, X);
+      High := Math.Max(High, X);
+    end for;
+
+    return RunningStats(
+      SampleCount := N, MeanValue := M, M2Value := M2,
+      MinValue := Low, MaxValue := High
+    );
+  end function;
+
   // Merge Self and Other using Chan's parallel variance combination formula.
   public function Merge(Self: RunningStats; Other: RunningStats): RunningStats;
   ensures (Result: RunningStats): Result.Count() = Self.Count() + Other.Count();

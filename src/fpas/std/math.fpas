@@ -143,25 +143,19 @@ public function NextAfter(
 
 function ExponentOfNonzero(Value: float64): int32 external PlatformMath name 'ilogb';
 
-#if target.os = 'windows'
-// Return Value scaled by two to the power Exponent.
+// Return Value scaled by two to the power Exponent, rounding subnormal results.
 public function ScaleByPowerOfTwo(
   Value: float64;
   Exponent: int32
-): float64 external PlatformMath name '_scalb';
+): float64 external PlatformMath name 'ldexp';
 
+#if target.os = 'windows'
 // Return the magnitude of Magnitude with the sign bit of SignSource.
 public function CopySign(
   Magnitude: float64;
   SignSource: float64
 ): float64 external PlatformMath name '_copysign';
 #else
-// Return Value scaled by two to the power Exponent.
-public function ScaleByPowerOfTwo(
-  Value: float64;
-  Exponent: int32
-): float64 external PlatformMath name 'ldexp';
-
 // Return the magnitude of Magnitude with the sign bit of SignSource.
 public function CopySign(
   Magnitude: float64;

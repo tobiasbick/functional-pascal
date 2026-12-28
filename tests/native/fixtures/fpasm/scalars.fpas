@@ -59,6 +59,12 @@ begin
     panic('Signed high product');
   end if;
 
+  var Wide: array of int64 := array.CreateFilled(4, 0);
+  Integer.FixedShifts(-5, var Wide);
+  if Wide <> [-5, -10, 1, -3] then
+    panic('Fixed word shifts');
+  end if;
+
   var Narrow: array of int16 := array.CreateFilled(6, cast 0 as int16);
   Integer.Shifts(-32768, 17, var Narrow);
   const Shifted: array of int16 := [-16384, 16384, 1, 128, -256, -32761];

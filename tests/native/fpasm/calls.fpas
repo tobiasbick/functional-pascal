@@ -19,6 +19,24 @@ begin
   Harness.Write(Directory, 'example.fpas', Prefix + Caller + EndProgram);
 end procedure;
 
+@Test.Fact
+procedure RecursiveWordArithmeticKeepsItsWrappingResult();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Sources(
+    Work.Directory,
+    'public function Grow(N: uint64): uint64;'#10'begin'#10'block entry:'#10
+    '%stop: boolean := u64.ule N, 1'#10'branch %stop, done, more'#10
+    'block done:'#10'return 9223372036854775807'#10
+    'block more:'#10'%next: uint64 := u64.sub N, 1'#10'%prev: uint64 := call Grow(%next)'#10
+    '%result: uint64 := u64.mul %prev, 3'#10'return %result'#10'end function;'#10,
+    'begin if (K.Grow(2) <> 9223372036854775805) or (K.Grow(10) <> 9223372036854756125) then '#10
+    'panic(''Incorrect wrapping multiplication''); end if;'
+  );
+  discard Harness.Compiler(Work.Directory, ['build', '--release', 'example.fpas', 'wrap.exe'], 0);
+  Harness.Run(Work.Directory, 'wrap.exe', [], 0, '', []);
+end procedure;
+
 @Test.Theory
 @Test.InlineData('K.Pair(A, var A)')
 @Test.InlineData('K.Pair(B := A, A := var A)')

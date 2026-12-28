@@ -69,10 +69,10 @@ begin
   Console.WriteLn($"error={Name} max={Formatted}");
 end procedure;
 
-function BearingDegreesOrZero(Bearing: Geo.BearingResult): float64;
+function BearingRadiansOrZero(Bearing: Geo.BearingResult): float64;
 begin
   return case Bearing of
-    when Geo.BearingResult.Defined(const Azimuth: Units.Angle): Azimuth.ToDegrees().Unwrap();
+    when Geo.BearingResult.Defined(const Azimuth: Units.Angle): Azimuth.ToRadians();
     when Geo.BearingResult.Undefined(_): 0.0;
   end case;
 end function;
@@ -166,8 +166,8 @@ begin
         Radius
       ).Unwrap();
       DistAcc := DistAcc + Inv.Distance.ToMeters();
-      BearingAcc := BearingAcc + BearingDegreesOrZero(Inv.InitialBearing);
-      BearingAcc := BearingAcc + BearingDegreesOrZero(Inv.FinalBearing);
+      BearingAcc := BearingAcc + BearingRadiansOrZero(Inv.InitialBearing);
+      BearingAcc := BearingAcc + BearingRadiansOrZero(Inv.FinalBearing);
     end for;
 
     for Route: DirectRoute in Routes do
@@ -179,7 +179,7 @@ begin
       ).Unwrap();
       LatAcc := LatAcc + Dir.Destination.LatitudeDegrees();
       LonAcc := LonAcc + Dir.Destination.LongitudeDegrees();
-      BearingAcc := BearingAcc + BearingDegreesOrZero(Dir.FinalBearing);
+      BearingAcc := BearingAcc + BearingRadiansOrZero(Dir.FinalBearing);
     end for;
   end for;
   const T1: uint64 := Time.MonotonicNanoseconds().Unwrap();
@@ -198,7 +198,7 @@ begin
   const InvRepeats: float64 := 1.0 / (cast Repeats as float64);
   var Check: int64 := 0;
   Check := AddChecksumFloat(Check, DistAcc * InvRepeats, 10.0);
-  Check := AddChecksumFloat(Check, BearingAcc * InvRepeats, 100.0);
+  Check := AddChecksumFloat(Check, Math.Degrees(BearingAcc * InvRepeats), 100.0);
   Check := AddChecksumFloat(Check, LatAcc * InvRepeats, 1000.0);
   Check := AddChecksumFloat(Check, LonAcc * InvRepeats, 1000.0);
   return PhaseSummary(Checksum := Check, ElapsedNs := T1 - T0, Iterations := Repeats);
@@ -221,8 +221,8 @@ begin
     for Pair: GeoPair in Pairs do
       const Inv: Geo.DistanceResult := Geo.Inverse(Pair.Start, Pair.Finish).Unwrap();
       DistAcc := DistAcc + Inv.Distance.ToMeters();
-      InitAcc := InitAcc + BearingDegreesOrZero(Inv.InitialBearing);
-      FinalAcc := FinalAcc + BearingDegreesOrZero(Inv.FinalBearing);
+      InitAcc := InitAcc + BearingRadiansOrZero(Inv.InitialBearing);
+      FinalAcc := FinalAcc + BearingRadiansOrZero(Inv.FinalBearing);
     end for;
   end for;
   const T1: uint64 := Time.MonotonicNanoseconds().Unwrap();
@@ -241,8 +241,8 @@ begin
   const InvRepeats: float64 := 1.0 / (cast Repeats as float64);
   var Check: int64 := 0;
   Check := AddChecksumFloat(Check, DistAcc * InvRepeats, 10.0);
-  Check := AddChecksumFloat(Check, InitAcc * InvRepeats, 100.0);
-  Check := AddChecksumFloat(Check, FinalAcc * InvRepeats, 100.0);
+  Check := AddChecksumFloat(Check, Math.Degrees(InitAcc * InvRepeats), 100.0);
+  Check := AddChecksumFloat(Check, Math.Degrees(FinalAcc * InvRepeats), 100.0);
   return PhaseSummary(Checksum := Check, ElapsedNs := T1 - T0, Iterations := Repeats);
 end function;
 
@@ -268,7 +268,7 @@ begin
       ).Unwrap();
       LatAcc := LatAcc + Dir.Destination.LatitudeDegrees();
       LonAcc := LonAcc + Dir.Destination.LongitudeDegrees();
-      FinalAcc := FinalAcc + BearingDegreesOrZero(Dir.FinalBearing);
+      FinalAcc := FinalAcc + BearingRadiansOrZero(Dir.FinalBearing);
     end for;
   end for;
   const T1: uint64 := Time.MonotonicNanoseconds().Unwrap();
@@ -301,9 +301,12 @@ begin
     if (Route.ExpectedFinalBearing is Geo.BearingResult.Defined(_)) and (Dir.FinalBearing is
       Geo.BearingResult.Defined(_))
     then
-      const ExpectedDeg: float64 := BearingDegreesOrZero(Route.ExpectedFinalBearing);
-      const ActualDeg: float64 := BearingDegreesOrZero(Dir.FinalBearing);
-      const BearingErr: float64 := AngularDifferenceDegrees(ExpectedDeg, ActualDeg);
+      const ExpectedRad: float64 := BearingRadiansOrZero(Route.ExpectedFinalBearing);
+      const ActualRad: float64 := BearingRadiansOrZero(Dir.FinalBearing);
+      const BearingErr: float64 := AngularDifferenceDegrees(
+        Math.Degrees(ExpectedRad),
+        Math.Degrees(ActualRad)
+      );
       if BearingErr > MaxBearingErr then
         MaxBearingErr := BearingErr;
       end if;
@@ -318,7 +321,7 @@ begin
   var Check: int64 := 0;
   Check := AddChecksumFloat(Check, LatAcc * InvRepeats, 1000.0);
   Check := AddChecksumFloat(Check, LonAcc * InvRepeats, 1000.0);
-  Check := AddChecksumFloat(Check, FinalAcc * InvRepeats, 100.0);
+  Check := AddChecksumFloat(Check, Math.Degrees(FinalAcc * InvRepeats), 100.0);
   return DirectSummary(
     Phase := PhaseSummary(Checksum := Check, ElapsedNs := T1 - T0, Iterations := Repeats),
     MaxPosErrorMeters := MaxPosErr,

@@ -27,6 +27,7 @@ Return to the [Pascal handbook](../README.md) for language and compiler topics.
 | Compute classical physics, orbits, thermodynamics, circuits, fluids, optics, or acoustics | [Constants, mechanics, and gravity](physics.md), [domain physics](physics/domains.md) |
 | Look up elements or isotopes, parse formulas, calculate molar mass or dilutions, or balance equations | [Std.Chemistry](chemistry.md), [Std.Chemistry.Stoichiometry](chemistry/stoichiometry.md) |
 | Compute spherical great-circle or ellipsoidal geodesic distances, bearings, and ECEF positions | [Std.Geography](geography.md) |
+| Transform datums or interpolate a shift grid | [Std.Geography.Transforms](geography/transforms.md) |
 | Convert astronomical time scales, rotate celestial frames, or propagate two-body orbits | [Std.Astronomy](astronomy.md) |
 | Build an interactive application | [Terminal events](console.md#interactive-terminal), [UI handbook](ui/README.md) |
 | Drive a native window and present a color | [Window events](ui/window/events.md), [Vulkan example](graphics/vulkan/example.md) |
@@ -48,15 +49,16 @@ Build and run the [standard library examples](../../../examples/std/README.md). 
 | --- | --- |
 | [Std.Ai.OpenAi](ai/openai.md) | List models, stream chat, request tool calls and structured answers, and embed text |
 | [Std.Astronomy](astronomy.md) | Astronomical time scales, Julian Dates, celestial frames, spherical directions, and two-body orbit propagation |
+| [Std.Astronomy.Ephemeris, Orientation and Tables](astronomy/data.md) | Offline SPK states, IAU rotations and IERS time data |
 | [Std.Audio](audio.md) | Mix clips offline or use a [session](audio/session.md) for native or simulated output |
 | [Std.Bytes](bytes.md) | Build a packed byte buffer |
 | [Std.Bytes.Scan](bytes/scan.md) | Find the next occurrence of either of two bytes |
-| [Std.Chemistry.Elements](chemistry.md#stdchemistryelements) | Pinned IUPAC CIAAW 2021 element catalogue (Z = 1..118) with interval, uncertainty, and missing weights |
-| [Std.Chemistry.Formula](chemistry.md#stdchemistryformula) | Parse neutral, non-hydrated chemical formulas with nested groups and safety limits |
-| [Std.Chemistry.Isotopes](chemistry.md#stdchemistryisotopes) | Curated offline nuclide catalogue with separate CIAAW 2021 abundances and AME2020 masses |
+| [Std.Chemistry.Elements](chemistry.md#stdchemistryelements) | Pinned IUPAC CIAAW 2024 element catalogue (Z = 1..118) with interval, uncertainty, and missing weights |
+| [Std.Chemistry.Formula](chemistry.md#stdchemistryformula) | Parse neutral formulas, ions and hydrates with nested groups and safety limits |
+| [Std.Chemistry.Isotopes](chemistry.md#stdchemistryisotopes) | Curated offline nuclide catalogue with separate CIAAW 2024 abundances and AME2020 masses |
 | [Std.Chemistry.MolarMass](chemistry.md#stdchemistrymolarmass) | Relative formula mass and typed molar mass with interval bounds, uncertainty propagation, and isotope mode |
 | [Std.Chemistry.Solutions](chemistry.md#stdchemistrysolutions) | Typed amount and mass concentrations, conversions, and ideal dilutions |
-| [Std.Chemistry.Stoichiometry](chemistry/stoichiometry.md) | Exact rational Gauss-Jordan balancing of neutral chemical equations with conservation checks |
+| [Std.Chemistry.Stoichiometry](chemistry/stoichiometry.md) | Exact rational Gauss-Jordan balancing of neutral and ionic equations with conservation checks |
 | [Std.Collections units](collections/README.md) | Select arrays, views, dictionaries, lists, maps, queues, sets, or trees |
 | [Std.Compress.Gzip](compress/gzip.md) | Compress and decompress RFC 1952 gzip streams in chunks |
 | [Std.Console](console.md) | Standard text output and interactive terminal sessions |
@@ -82,6 +84,7 @@ Build and run the [standard library examples](../../../examples/std/README.md). 
 | [Std.Game.Tilemap](game/tilemap.md) | Project square and hexagonal grids, store cell layers and manage [resident regions](game/regions.md) |
 | [Std.Game.Ui](game/ui.md) | Draw game controls and route input through the displayed layout before the world |
 | [Std.Geography](geography.md) | Geographic coordinates, spherical great-circle solvers, Karney (2013) geodesics, and ECEF positions |
+| [Std.Geography.Transforms](geography/transforms.md) | Explicit Helmert transformations and angular grid shifts |
 | [Std.Graphics](graphics.md) | Upload RGBA textures, draw ordered sprites and map pointer input to world pixels |
 | [Std.Graphics.Jpeg](graphics/jpeg.md) | Decode baseline and progressive JPEG files into opaque RGBA8 images |
 | [Std.Graphics.Png](graphics/png.md) | Decode sequential and Adam7 static PNG files into bounded RGBA8 images |
@@ -105,7 +108,8 @@ Build and run the [standard library examples](../../../examples/std/README.md). 
 | [Std.Math.Integer](math/integer.md) | Choose checked or wrapping integer arithmetic |
 | [Std.Math.Interpolation](math/interpolation.md) | Piecewise linear interpolation, cubic splines, and 1D and 2D Bézier curves |
 | [Std.Math.Linear](math/linear.md) | 2D/3D/4D `float64` vectors, 3x3/4x4 matrices, and quaternions |
-| [Std.Math.Linear.Dense](math/linear/dense.md) | Runtime-sized contiguous `float64` vectors, rectangular matrices, and direct LU, QR, and Cholesky solvers |
+| [Std.Math.Linear.Dense](math/linear/dense.md) | Runtime-sized contiguous `float64` vectors, rectangular matrices, LU, QR, Cholesky, [symmetric eigenvalues and SVD](math/linear/spectral.md) |
+| [Std.Math.Linear.Sparse](math/linear/sparse.md) | Compressed sparse rows and matrix-vector products |
 | [Std.Math.Numerics](math/numerics.md) | Compensated summation, checked `LogGamma`, calculus, minimization, and damped Newton solvers |
 | [Std.Math.Random](math/random.md) | Generate reproducible samples from a seed |
 | [Std.Math.Rational](math/rational.md) | Exact canonical signed `int64` rational numbers with `int128` intermediates |

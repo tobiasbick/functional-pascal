@@ -1,0 +1,68 @@
+// [Documentation](../../../docs/pascal/std/signal.md#source)
+
+program SignalBlocks;
+
+uses Std.Console as Console;
+uses Std.Process as Process;
+uses Std.Signal as Signal;
+uses Std.Text.Format as Format;
+uses Std.Text.Parse as Parse;
+
+const Channels: int64 := 2;
+const Frames: int64 := 256;
+const Samples: int64 := Frames * Channels;
+
+// Keep timestamps and formatted output outside this loop. Both can add allocations.
+procedure Measure(Count: int64);
+requires Count > 0;
+begin
+  const Taps: array of float64 := array.CreateFilled(64, 0.015625);
+  const Coeffs: Signal.BiquadCoefficients := Signal.BiquadCoefficients.FromNormalized(
+    1.0, 0.25, 0.125, 0.0, 0.0
+  ).Unwrap();
+  var Fir: Signal.FirFilter := Signal.FirFilter.Prepare(Taps, Channels);
+  var Biquad: Signal.BiquadFilter := Signal.BiquadFilter.Prepare(Coeffs, Channels);
+  const Input: array of float64 := array.CreateFilled(Samples, 1.0);
+  const Input32: array of float32 := array.CreateFilled(Samples, cast 1.0 as float32);
+  var Output: array of float64 := array.CreateFilled(Samples, 0.0);
+  var Output32: array of float32 := array.CreateFilled(Samples, cast 0.0 as float32);
+
+  for I: int64 := 1 to Count do
+    Signal.FirFilter.ProcessBlock(var Fir, Input, Frames, var Output);
+    Signal.FirFilter.ProcessBlock32(var Fir, Input32, Frames, var Output32);
+    if (Output[0] <> Taps[0]) or (Output32[0] <> 1.0) then
+      panic('Unexpected FIR startup or continuation');
+    end if;
+
+    Signal.FirFilter.FlushBlock(var Fir, var Output);
+    Signal.FirFilter.Reset(var Fir);
+    if Output[0] <> 1.0 - Taps[0] then
+      panic('Unexpected FIR tail');
+    end if;
+
+    Signal.BiquadFilter.ProcessBlock(var Biquad, Input, Frames, var Output);
+    Signal.BiquadFilter.ProcessBlock32(var Biquad, Input32, Frames, var Output32);
+    if (Output[0] <> 1.0) or (Output32[0] <> 1.375) then
+      panic('Unexpected biquad startup or continuation');
+    end if;
+
+    Signal.BiquadFilter.FlushBlock(var Biquad, Frames, var Output);
+    Signal.BiquadFilter.Reset(var Biquad);
+    if Output[0] <> 0.375 then
+      panic('Unexpected biquad tail');
+    end if;
+  end for;
+end procedure;
+
+begin
+  const Args: array of string := Process.Arguments();
+  if Args.Length() <> 1 then
+    panic('Expected a positive number of block cycles');
+  end if;
+
+  Measure(Parse.Int64(Args[0], Format.Radix.Decimal).Unwrap());
+  Console.WriteLn('ok');
+end;
+
+end program;
+

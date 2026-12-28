@@ -1,0 +1,219 @@
+// [Documentation](../../../../docs/pascal/std/astronomy/data.md)
+
+unit Std.Astronomy.Orientation;
+
+uses Std.Astronomy.Model as Model;
+uses Std.Math as Math;
+uses Std.Math.Linear as Linear;
+uses Std.Text.Format as Format;
+uses Std.Text.Parse as Parse;
+uses Std.Text.Strings as S;
+
+// Failure to evaluate an IAU 2006/2000A rotation.
+public type OrientationError = error
+  // Only terrestrial time is valid for the precession polynomials.
+  RequiresTt;
+  // The supported range is two Julian centuries either side of J2000.
+  OutsideModel;
+  // An IERS 2010 series is incomplete or has a malformed coefficient.
+  InvalidSeries;
+end error;
+
+const As2Rad: float64 := Math.Pi / 648000.0;
+const FullTurn: float64 := 1296000.0;
+
+// IERS Conventions 2010, chapter 5. Lunar arguments in arcseconds and planetary arguments in radians.
+function Arguments(T: float64): array of float64;
+begin
+  return [
+    Math.Modulo(
+      485868.249036 + T * (1717915923.2178 + T * (31.8792 + T * (0.051635 - T * 0.00024470))),
+      FullTurn
+    ) * As2Rad,
+    Math.Modulo(
+      1287104.793048 + T * (129596581.0481 + T * (-0.5532 + T * (0.000136 - T * 0.00001149))),
+      FullTurn
+    ) * As2Rad,
+    Math.Modulo(
+      335779.526232 + T * (1739527262.8478 + T * (-12.7512 + T * (-0.001037 + T * 0.00000417))),
+      FullTurn
+    ) * As2Rad,
+    Math.Modulo(
+      1072260.703692 + T * (1602961601.2090 + T * (-6.3706 + T * (0.006593 - T * 0.00003169))),
+      FullTurn
+    ) * As2Rad,
+    Math.Modulo(
+      450160.398036 + T * (-6962890.5431 + T * (7.4722 + T * (0.007702 - T * 0.00005939))),
+      FullTurn
+    ) * As2Rad,
+    4.402608842 + 2608.7903141574 * T, 3.176146697 + 1021.3285546211 * T,
+    1.753470314 + 628.3075849991 * T, 6.203480913 + 334.0612426700 * T,
+    0.599546497 + 52.9690962641 * T, 0.874016757 + 21.3299104960 * T,
+    5.481293872 + 7.4781598567 * T, 5.311886287 + 3.8133035638 * T,
+    (0.024381750 + 0.00000538691 * T) * T
+  ];
+end function;
+
+function Centuries(AtEpoch: Model.Epoch): result of (float64, OrientationError);
+begin
+  if AtEpoch.Scale <> Model.TimeScale.Tt then
+    return Error(OrientationError.RequiresTt);
+  end if;
+
+  if (Math.Abs(AtEpoch.Jd1) > 1.0e12) or (Math.Abs(AtEpoch.Jd2) > 1.0e12) then
+    return Error(OrientationError.OutsideModel);
+  end if;
+  const T: float64 := AtEpoch.JulianCenturiesSinceJ2000();
+  if Math.Abs(T) > 2.0 then
+    return Error(OrientationError.OutsideModel);
+  end if;
+
+  return Ok(T);
+end function;
+
+// Both 5.3a and 5.3b list sine first and cosine second, in microarcseconds.
+function Series(
+  Text: string;
+  Args: array of float64;
+  T: float64;
+  Fixed: int64;
+  Total: int64
+): result of (float64, OrientationError);
+begin
+  var Index: int64 := 0;
+  var Sum: float64 := 0.0;
+  for Raw: string in S.Split(Text, #10) do
+    const Line: string := S.Trim(Raw);
+    if Line = '' then
+      continue;
+    end if;
+    const Initial: string := S.Slice(Line, 0, 1);
+    if not (Initial in '0123456789') then
+      continue;
+    end if;
+    var Column: int64 := 0;
+    var A: float64 := 0.0;
+    var B: float64 := 0.0;
+    var Angle: float64 := 0.0;
+    for Field: string in S.Split(S.Replace(Line, #9, ' '), ' ') do
+      if Field = '' then
+        continue;
+      end if;
+
+      if Column >= 17 then
+        return Error(OrientationError.InvalidSeries);
+      end if;
+
+      if (Column = 1) or (Column = 2) then
+        case Parse.Float64(Field) of
+          when Ok(const Amplitude: float64):
+            if Math.Abs(Amplitude) > 2.0e7 then
+              return Error(OrientationError.InvalidSeries);
+            end if;
+
+            if Column = 1 then
+              A := Amplitude;
+            else
+              B := Amplitude;
+            end if;
+          when Error(_):
+            return Error(OrientationError.InvalidSeries);
+        end case;
+      else
+        case Parse.Int64(Field, Format.Radix.Decimal) of
+          when Ok(const Multiplier: int64):
+            if Column = 0 then
+              if Multiplier <> Index + 1 then
+                return Error(OrientationError.InvalidSeries);
+              end if;
+            else
+              if (Multiplier < -100) or (Multiplier > 100) then
+                return Error(OrientationError.InvalidSeries);
+              end if;
+
+              Angle := Angle + (cast Multiplier as float64) * Args[Column - 3];
+            end if;
+          when Error(_):
+            return Error(OrientationError.InvalidSeries);
+        end case;
+      end if;
+
+      Column := Column + 1;
+    end for;
+
+    if (Column <> 17) or (Index >= Total) then
+      return Error(OrientationError.InvalidSeries);
+    end if;
+    const Term: float64 := A * Math.Sin(Angle) + B * Math.Cos(Angle);
+    Sum := Sum + (if Index < Fixed then
+      Term
+    else
+      T * Term
+    end if);
+    Index := Index + 1;
+  end for;
+
+  if Index <> Total then
+    return Error(OrientationError.InvalidSeries);
+  end if;
+
+  return Ok(Sum * 1.0e-6 * As2Rad);
+end function;
+
+function AroundX(Angle: float64): Linear.Matrix3;
+begin
+  const C: float64 := Math.Cos(Angle);
+  const Sine: float64 := Math.Sin(Angle);
+  return Linear.Matrix3(
+    M00 := 1.0,
+    M01 := 0.0,
+    M02 := 0.0,
+    M10 := 0.0,
+    M11 := C,
+    M12 := -Sine,
+    M20 := 0.0,
+    M21 := Sine,
+    M22 := C
+  );
+end function;
+
+function FukushimaWilliams(T: float64; Longitude: float64; Obliquity: float64): Linear.Matrix3;
+begin
+  const Gamma: float64 := (-0.052928 + T * (10.556378 + T * (0.4932044 + T * (-0.00031238 + T *
+    (-0.000002788 + T * 0.0000000260))))) * As2Rad;
+  const Phi: float64 := (84381.412819 + T * (-46.811016 + T * (0.0511268 + T * (0.00053289 + T *
+    (-0.000000440 - T * 0.0000000176))))) * As2Rad;
+  const Psi: float64 := (-0.041775 + T * (5038.481484 + T * (1.5584175 + T * (-0.00018522 + T *
+    (-0.000026452 - T * 0.0000000148))))) * As2Rad + Longitude;
+  const Eps: float64 := (Model.ObliquityJ2000Arcseconds + T * (-46.836769 + T * (-0.0001831 + T *
+    (0.00200340 + T * (-0.000000576 - T * 0.0000000434))))) * As2Rad + Obliquity;
+  return Linear.Mat3Multiply(
+    Linear.Mat3Multiply(AroundX(Eps), Linear.Mat3Rotation2(Psi)),
+    Linear.Mat3Multiply(AroundX(-Phi), Linear.Mat3Rotation2(-Gamma))
+  );
+end function;
+
+// Return the IAU 2006 frame bias and precession matrix from GCRS to the mean equator of AtEpoch (TT).
+public function BiasPrecession(AtEpoch: Model.Epoch): result of (Linear.Matrix3, OrientationError);
+begin
+  const T: float64 := try Centuries(AtEpoch);
+  return Ok(FukushimaWilliams(T, 0.0, 0.0));
+end function;
+
+// Return the GCRS to true-equator and equinox matrix at AtEpoch (TT).
+// LongitudeTable and ObliquityTable contain IERS 2010 tables 5.3a and 5.3b in original row order.
+public function PrecessionNutation(
+  AtEpoch: Model.Epoch;
+  LongitudeTable: string;
+  ObliquityTable: string
+): result of (Linear.Matrix3, OrientationError);
+begin
+  const T: float64 := try Centuries(AtEpoch);
+  const Args: array of float64 := Arguments(T);
+  const Longitude: float64 := try Series(LongitudeTable, Args, T, 1320, 1358);
+  const Obliquity: float64 := try Series(ObliquityTable, Args, T, 1037, 1056);
+  return Ok(FukushimaWilliams(T, Longitude, Obliquity));
+end function;
+
+end unit;
+

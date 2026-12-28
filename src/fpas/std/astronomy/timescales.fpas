@@ -356,7 +356,7 @@ begin
 end function;
 
 // Convert AtEpoch to International Atomic Time (TAI).
-// Rejects UT1 because converting UT1 to TAI requires an explicit UT1 - UTC offset.
+// TDB requires an external model. Rejects UT1 because converting UT1 to TAI requires an explicit UT1 - UTC offset.
 public function ToTai(AtEpoch: Model.Epoch): result of (Model.Epoch, Model.AstronomyError);
 begin
   return case AtEpoch.Scale of
@@ -374,6 +374,9 @@ begin
       );
       when Error(const Cause: Model.AstronomyError): Error(Cause);
     end case;
+    when Model.TimeScale.Tdb: Error(
+      Model.AstronomyError.IncompatibleTimeScale(Model.TimeScale.Tt, AtEpoch.Scale)
+    );
     when Model.TimeScale.Ut1: Error(
       Model.AstronomyError.IncompatibleTimeScale(
         Expected := Model.TimeScale.Utc,
@@ -384,7 +387,7 @@ begin
 end function;
 
 // Convert AtEpoch to Terrestrial Time (TT).
-// Rejects UT1 because converting UT1 to TT requires an explicit UT1 - UTC offset.
+// TDB requires an external model. Rejects UT1 because converting UT1 to TT requires an explicit UT1 - UTC offset.
 public function ToTt(AtEpoch: Model.Epoch): result of (Model.Epoch, Model.AstronomyError);
 begin
   return case AtEpoch.Scale of
@@ -402,6 +405,9 @@ begin
       );
       when Error(const Cause: Model.AstronomyError): Error(Cause);
     end case;
+    when Model.TimeScale.Tdb: Error(
+      Model.AstronomyError.IncompatibleTimeScale(Model.TimeScale.Tt, AtEpoch.Scale)
+    );
     when Model.TimeScale.Ut1: Error(
       Model.AstronomyError.IncompatibleTimeScale(
         Expected := Model.TimeScale.Utc,
@@ -447,7 +453,7 @@ begin
 end function;
 
 // Convert AtEpoch to Coordinated Universal Time (UTC) using the IERS Bulletin C leap-second table.
-// Rejects UT1 and rejects TAI/TT epochs outside the table's validity window.
+// Rejects UT1 and TDB. Also rejects TAI/TT epochs outside the table's validity window.
 public function ToUtc(AtEpoch: Model.Epoch): result of (Model.Epoch, Model.AstronomyError);
 begin
   return case AtEpoch.Scale of
@@ -457,6 +463,9 @@ begin
       when Ok(const TaiEpoch: Model.Epoch): TaiToUtc(TaiEpoch);
       when Error(const Cause: Model.AstronomyError): Error(Cause);
     end case;
+    when Model.TimeScale.Tdb: Error(
+      Model.AstronomyError.IncompatibleTimeScale(Model.TimeScale.Tt, AtEpoch.Scale)
+    );
     when Model.TimeScale.Ut1: Error(
       Model.AstronomyError.IncompatibleTimeScale(
         Expected := Model.TimeScale.Utc,

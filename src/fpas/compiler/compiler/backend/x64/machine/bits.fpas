@@ -130,18 +130,16 @@ begin
   end if;
 end procedure;
 
-procedure ShiftWord(F: Frame.Layout; Step: Machine.Instruction; Width: uint64);
+procedure ShiftWord(F: Frame.Layout; Step: Machine.Instruction; Width: uint64; Register: uint64);
 begin
   const Mode: uint64 := case Step.Aux0 of
-    when Word.ShiftLeft: $e0;
-    when Word.ShiftRight: $e8;
-    else $f8;
+    when Word.ShiftLeft: X.LeftShift;
+    when Word.ShiftRight: X.RightShift;
+    else X.ArithmeticShift;
   end case;
   const Distance: int64 := Step.Inputs[1];
   if F.Constant[Distance] then
-    Code.EmitBytes(F.State, [$48, $c1]);
-    Code.Emit(F.State, Mode);
-    Code.Emit(F.State, F.ConstantBits[Distance] and (Width - 1));
+    X.ShiftImmediate(F.State, Mode, Register, F.ConstantBits[Distance] and (Width - 1));
   else
     Frame.LoadValue(F, X.Rcx, Distance);
     if Width < 64 then
@@ -149,8 +147,7 @@ begin
       Code.Emit(F.State, Width - 1);
     end if;
 
-    Code.EmitBytes(F.State, [$48, $d3]);
-    Code.Emit(F.State, Mode);
+    X.RegisterOp(F.State, $d3, Mode, Register);
   end if;
 end procedure;
 
@@ -191,29 +188,40 @@ requires Step.Inputs.Length() >= 1;
 begin
   const TypeId: uint64 := Step.InputStorage;
   const Width: uint64 := Word.Width(TypeId);
-  const Register: uint64 := if (Width = 64) and (Step.Aux0 in [Word.Add, Word.Subtract]) then
-    Operands.BinaryTarget(F, Step)
-  else
-    X.Rax
+  if Step.Aux0 in [Word.Add, Word.Subtract, Word.Multiply] then
+    const Operation: uint64 := case Step.Aux0 of
+      when Word.Add: Operands.Add;
+      when Word.Subtract: Operands.Subtract;
+      else Operands.Multiply;
+    end case;
+    if Operands.Binary(F, Step, Operation, Width = 64) = X.Rax then
+      Integer.Normalize(F.State, TypeId);
+      Frame.SaveValue(F, Step.Destination);
+    end if;
+
+    return true;
   end if;
-  Frame.LoadValue(F, Register, Step.Inputs[0]);
+
+  const DirectShift: boolean := (Width = 64) and (Step.Aux0 in [
+    Word.ShiftLeft,
+    Word.ShiftRight,
+    Word.ArithmeticRight
+  ])
+    and F.Constant[Step.Inputs[1]];
+  const Register: uint64 := Operands.Unary(F, Step, DirectShift);
   const Count: boolean := (Step.Aux0 >= Word.CountOnes) and (Step.Aux0 <= Word.TrailingZeros);
-  if (Count or (Step.Aux0 = Word.ShiftRight)) and Op.IsSignedInt(TypeId) then
+  if (Width < 64) and (Count or (Step.Aux0 = Word.ShiftRight)) and Op.IsSignedInt(TypeId) then
     Integer.Normalize(F.State, Op.TypeUInt8 + (TypeId - Op.TypeInt8));
   end if;
 
   case Step.Aux0 of
-    when Word.Add:
-      Operands.Combine(F, Operands.Add, Register, Step.Inputs[1]);
-    when Word.Subtract:
-      Operands.Combine(F, Operands.Subtract, Register, Step.Inputs[1]);
-    when Word.Multiply:
-      Frame.LoadValue(F, X.Rcx, Step.Inputs[1]);
-      Code.EmitBytes(F.State, [$48, $0f, $af, $c1]);
     when Word.MultiplyHigh:
       HighProduct(F, Step, Width);
     when Word.ShiftLeft, Word.ShiftRight, Word.ArithmeticRight:
-      ShiftWord(F, Step, Width);
+      ShiftWord(F, Step, Width, Register);
+      if Register <> X.Rax then
+        return true;
+      end if;
     when Word.RotateLeft, Word.RotateRight:
       Rotate(F, Step, Width);
     when Word.SwapBytes, Word.Reverse:
@@ -229,10 +237,6 @@ begin
     else
       return false;
   end case;
-
-  if Register <> X.Rax then
-    return true;
-  end if;
 
   if not Count then
     Integer.Normalize(F.State, TypeId);

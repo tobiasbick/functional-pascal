@@ -1,5 +1,6 @@
 // [Documentation](../../../../docs/pascal/std/chemistry.md#source)
 
+// Standard Atomic Weights 2024, © CIAAW/IUPAC 2024, https://ciaaw.org/atomic-weights.htm
 unit Std.Chemistry.Elements;
 
 uses Std.Chemistry.Model as Model;
@@ -8,7 +9,7 @@ uses Std.Chemistry.Model as Model;
 public type ChemistryError = Model.ChemistryError;
 
 // Pinned IUPAC CIAAW reference edition for the standard atomic weights in this unit.
-public const Edition: string := 'IUPAC CIAAW 2021';
+public const Edition: string := 'IUPAC CIAAW 2024';
 
 // Reference URL for the pinned IUPAC CIAAW atomic weights dataset.
 public const SourceUrl: string := 'https://ciaaw.org/atomic-weights.htm';
@@ -156,19 +157,19 @@ begin
     when 64: Ok(MakeValue(64, 'Gd', 'Gadolinium', 157.249, 0.002));
     when 65: Ok(MakeValue(65, 'Tb', 'Terbium', 158.925354, 0.000007));
     when 66: Ok(MakeValue(66, 'Dy', 'Dysprosium', 162.500, 0.001));
-    when 67: Ok(MakeValue(67, 'Ho', 'Holmium', 164.93033, 0.00002));
+    when 67: Ok(MakeValue(67, 'Ho', 'Holmium', 164.930329, 0.000005));
     when 68: Ok(MakeValue(68, 'Er', 'Erbium', 167.259, 0.003));
-    when 69: Ok(MakeValue(69, 'Tm', 'Thulium', 168.93422, 0.00001));
+    when 69: Ok(MakeValue(69, 'Tm', 'Thulium', 168.934219, 0.000005));
     when 70: Ok(MakeValue(70, 'Yb', 'Ytterbium', 173.045, 0.010));
-    when 71: Ok(MakeValue(71, 'Lu', 'Lutetium', 174.9668, 0.0001));
-    when 72: Ok(MakeValue(72, 'Hf', 'Hafnium', 178.49, 0.02));
+    when 71: Ok(MakeValue(71, 'Lu', 'Lutetium', 174.96669, 0.00005));
+    when 72: Ok(MakeValue(72, 'Hf', 'Hafnium', 178.486, 0.006));
     when 73: Ok(MakeValue(73, 'Ta', 'Tantalum', 180.94788, 0.00002));
     when 74: Ok(MakeValue(74, 'W', 'Tungsten', 183.84, 0.01));
     when 75: Ok(MakeValue(75, 'Re', 'Rhenium', 186.207, 0.001));
     when 76: Ok(MakeValue(76, 'Os', 'Osmium', 190.23, 0.03));
     when 77: Ok(MakeValue(77, 'Ir', 'Iridium', 192.217, 0.002));
     when 78: Ok(MakeValue(78, 'Pt', 'Platinum', 195.084, 0.009));
-    when 79: Ok(MakeValue(79, 'Au', 'Gold', 196.966569, 0.000005));
+    when 79: Ok(MakeValue(79, 'Au', 'Gold', 196.966570, 0.000004));
     when 80: Ok(MakeValue(80, 'Hg', 'Mercury', 200.592, 0.003));
     when 81: Ok(MakeInterval(81, 'Tl', 'Thallium', 204.382, 204.385));
     when 82: Ok(MakeInterval(82, 'Pb', 'Lead', 206.14, 207.94));

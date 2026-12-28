@@ -229,6 +229,57 @@ begin
 end procedure;
 
 @Test.Fact(
+  'Prepared FIR matches direct convolution across ring wraps, four-tap groups and short tails'
+)
+procedure PreparedFirMatchesScalarConvolution();
+begin
+  for Width: int64 in [1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 63, 64, 65] do
+    const Frames: int64 := 2 * Width + 3;
+    var Taps: array of float64 := array.Generate(
+      Width, function(I: int64): float64 begin
+        return (cast (I mod 7 - 3) as float64) / 8.0;
+      end function
+    );
+    const Input: array of float64 := array.Generate(
+      Frames, function(I: int64): float64 begin
+        return cast (I mod 11 - 5) as float64;
+      end function
+    );
+    const Input32: array of float32 := array.Generate(
+      Frames, function(I: int64): float32 begin
+        return cast Input[I] as float32;
+      end function
+    );
+    const Expected: array of float64 := Signal.DirectConvolveAlloc(Input, Taps).Unwrap();
+    var Filter: Signal.FirFilter := Signal.FirFilter.Prepare(Taps, 1);
+    Taps[0] := 23.0;
+    var Output: array of float64 := array.CreateFilled(Frames + 1, -98.0);
+    var Output32: array of float32 := array.CreateFilled(Frames + 1, cast -98.0 as float32);
+    var Tail: array of float64 := array.CreateFilled(Width, -99.0);
+
+    Signal.FirFilter.ProcessBlock(var Filter, Input, 0, var Output);
+    Assert.CloseTo(-98.0, Output[0], 0.0);
+    Signal.FirFilter.ProcessBlock(var Filter, Input, Frames, var Output);
+    Signal.FirFilter.FlushBlock(var Filter, var Tail);
+    Signal.FirFilter.Reset(var Filter);
+    Signal.FirFilter.ProcessBlock32(var Filter, Input32, Frames, var Output32);
+
+    for I: int64 := 0 to Frames - 1 do
+      Assert.CloseTo(Expected[I], Output[I], 0.0);
+      Assert.CloseTo(Expected[I], cast Output32[I] as float64, 0.0);
+    end for;
+
+    for I: int64 := 0 to Width - 2 do
+      Assert.CloseTo(Expected[Frames + I], Tail[I], 0.0);
+    end for;
+
+    Assert.CloseTo(-98.0, Output[Frames], 0.0);
+    Assert.CloseTo(-98.0, cast Output32[Frames] as float64, 0.0);
+    Assert.CloseTo(-99.0, Tail[Width - 1], 0.0);
+  end for;
+end procedure;
+
+@Test.Fact(
   'FIR preserves channel isolation, partitioning invariance, snapshots, reset, and in-place processing'
 )
 procedure FirPartitioningAndIsolation();
@@ -473,6 +524,89 @@ begin
   AssertArray32Near(WholeOut, InPlace32, 1.0e-6);
 end procedure;
 
+@Test.Fact('Float32 filters round tiny samples to signed zero at the halfway point')
+procedure RoundTinySamples();
+begin
+  const Half: float64 := Math.ScaleByPowerOfTwo(1.0, -150);
+  const Smallest: float64 := 2.0 * Half;
+  const Input: array of float32 := [1.0, -1.0];
+  for Gain: float64 in [Math.NextAfter(Half, 0.0), Half, Math.NextAfter(Half, 1.0), Smallest] do
+    const Expected: float64 := if Gain <= Half then
+      0.0
+    else
+      Smallest
+    end if;
+    var Fir: Signal.FirFilter := Signal.FirFilter.Prepare([Gain], 1);
+    const Coeffs: Signal.BiquadCoefficients := Signal.BiquadCoefficients.FromNormalized(
+      Gain, 0.0, 0.0, 0.0, 0.0
+    ).Unwrap();
+    var Biquad: Signal.BiquadFilter := Signal.BiquadFilter.Prepare(Coeffs, 1);
+    var FirOut: array of float32 := [1.0, 1.0];
+    var BiquadOut: array of float32 := [1.0, 1.0];
+    Signal.FirFilter.ProcessBlock32(var Fir, Input, 2, var FirOut);
+    Signal.BiquadFilter.ProcessBlock32(var Biquad, Input, 2, var BiquadOut);
+    for Samples: array of float32 in [FirOut, BiquadOut] do
+      Assert.Equal(Expected, cast Samples[0] as float64);
+      Assert.Equal(-Expected, cast Samples[1] as float64);
+      Assert.IsFalse(Math.SignBit(cast Samples[0] as float64));
+      Assert.IsTrue(Math.SignBit(cast Samples[1] as float64));
+    end for;
+  end for;
+end procedure;
+
+@Test.Fact('A float32 impulse response reaches silence while its float64 feedback continues')
+procedure BiquadDecayToSilence();
+begin
+  const Coeffs: Signal.BiquadCoefficients := Signal.BiquadCoefficients.FromNormalized(
+    1.0, 0.0, 0.0, -0.5, 0.0
+  ).Unwrap();
+  var Filter: Signal.BiquadFilter := Signal.BiquadFilter.Create(Coeffs, 1).Unwrap();
+  var Input: array of float32 := array.CreateFilled(152, cast 0.0 as float32);
+  var Output: array of float32 := array.CreateFilled(152, cast 1.0 as float32);
+  Input[0] := 1.0;
+  discard Signal.BiquadFilter.ProcessInterleaved32(var Filter, Input, 152, var Output).Unwrap();
+  Assert.Equal(Math.ScaleByPowerOfTwo(1.0, -149), cast Output[149] as float64);
+  Assert.Equal(0.0, cast Output[150] as float64);
+  Assert.Equal(0.0, cast Output[151] as float64);
+  Assert.Equal(Math.ScaleByPowerOfTwo(1.0, -152), Filter.StateSnapshot(0).Unwrap().S1);
+end procedure;
+
+@Test.Fact(
+  'Prepared float32 biquad preserves float64 state and untouched samples across partial blocks'
+)
+procedure PreparedBiquadMatchesScalar();
+begin
+  const Channels: int64 := 3;
+  const Coeffs: Signal.BiquadCoefficients := Signal.BiquadCoefficients.FromNormalized(
+    0.75, -0.5, 0.25, -0.25, 0.125
+  ).Unwrap();
+  var Expected: Signal.BiquadFilter := Signal.BiquadFilter.Prepare(Coeffs, Channels);
+  var Actual: Signal.BiquadFilter := Signal.BiquadFilter.Prepare(Coeffs, Channels);
+  const Input32: array of float32 := array.Generate(
+    17 * Channels, function(I: int64): float32 begin
+      return cast ((cast (I mod 13 - 6) as float64) / 7.0) as float32;
+    end function
+  );
+  const Input64: array of float64 := array.Generate(
+    Input32.Length(), function(I: int64): float64 begin
+      return cast Input32[I] as float64;
+    end function
+  );
+  for Frames: int64 in [0, 1, 5, 0, 17, 3] do
+    var Ref: array of float64 := array.CreateFilled(Input64.Length(), 47.0);
+    var Out: array of float32 := array.CreateFilled(Input32.Length(), cast 47.0 as float32);
+    Signal.BiquadFilter.ProcessBlock(var Expected, Input64, Frames, var Ref);
+    Signal.BiquadFilter.ProcessBlock32(var Actual, Input32, Frames, var Out);
+    for I: int64 := 0 to Out.Length() - 1 do
+      Assert.Equal(cast Ref[I] as float32, Out[I]);
+    end for;
+
+    for Ch: int64 := 0 to Channels - 1 do
+      Assert.Equal(Expected.StateSnapshot(Ch).Unwrap(), Actual.StateSnapshot(Ch).Unwrap());
+    end for;
+  end for;
+end procedure;
+
 function MeasureToneBinThroughMixer(CutoffHz: float64): float64;
 begin
   const RateHz: float64 := cast Audio.MixRate as float64;
@@ -627,6 +761,14 @@ begin
     0.7071067811865476
   ).Unwrap();
   var Bq: Signal.BiquadFilter := Signal.BiquadFilter.Create(Coeffs, 2).Unwrap();
+  // The number of values fits in int64 but their byte count overflows.
+  const HugeChannels: int64 := 1 shl 59;
+  Assert.IsTrue(
+    Signal.BiquadFilter.Create(Coeffs, HugeChannels) is Error(Signal.SignalError.OutOfRange)
+  );
+  Assert.IsTrue(
+    Signal.FirFilter.Create([1.0, 0.0], HugeChannels) is Error(Signal.SignalError.OutOfRange)
+  );
   Assert.Equal(Coeffs, Bq.Coefficients());
 
   // BiquadFilter.Create rejects channels=0 and unstable raw coefficients.

@@ -3,6 +3,7 @@
 unit Compiler.Backend.X64.Frames.EarlyReturn;
 
 uses Compiler.Backend.Code as Code;
+uses Compiler.Backend.Code.Buffer as Buffer;
 uses Compiler.Backend.Machine.Model as Machine;
 uses Compiler.Backend.X64.Encoding as Encoding;
 uses Compiler.Backend.X64.Frames.Layout as Frame;
@@ -37,6 +38,81 @@ begin
   return (Body.Operand = Arg)
     or (F.Constant[Body.Operand] and Op.IsMachineInt(Graph.RegisterTypes[Body.Operand]));
 end function;
+
+// Store the folded results of F in ascending input order before its executable entries.
+// The external entry and all direct self calls share this read-only table.
+public procedure Prepare(var F: Frame.Layout);
+requires F.State <> Mem.NullAddress;
+begin
+  const Values: array of uint64 := F.Boundary.Outputs;
+  if (Values.Length() < 2) or not Encoding.FitsOperand(F.Boundary.First)
+    or not Encoding.FitsOperand(F.Boundary.Last)
+  then
+    return;
+  end if;
+
+  // Place the public guard halfway into a code region. The private entry
+  // follows the guard, so moving earlier routines cannot shift the hot path.
+  const Region: uint64 := Encoding.CodeRegion;
+  const Entry: uint64 := Code.Here(F.State) + cast Values.Length() as uint64 * Layout.WordSize;
+  const Pad: uint64 := (Region + Region div 2 - Entry mod Region) mod Region;
+  discard Buffer.Reserve(Code.Output(F.State), Pad);
+  F.BoundaryTable := Code.Here(F.State);
+  for I: int64 := 0 to Values.Length() - 1 do
+    const Index: int64 := if F.Boundary.Lower then
+      I
+    else
+      Values.Length() - 1 - I
+    end if;
+    Code.Emit64(F.State, Values[Index]);
+  end for;
+end procedure;
+
+// Each guard only spans a base result, a table lookup and a hook check.
+// The short Jcc opcodes 70..7f correspond to the near opcodes 0f 80..8f.
+function Skip(State: Mem.Address; Condition: uint64): uint64;
+begin
+  Code.Emit(State, Condition - $10);
+  return Buffer.Reserve(Code.Output(State), 1);
+end function;
+
+// RAX contains the base result. The outer comparison already checked the far end.
+// Keep the original argument intact for the full call when a hook is active.
+procedure FoldedResult(F: Frame.Layout; Guard: Machine.Instruction; ReturnsArgument: boolean);
+begin
+  const State: Mem.Address := F.State;
+  if F.BoundaryTable = 0 then
+    // MOV preserves the comparison flags. Select the single result on equality.
+    Encoding.Immediate(State, Encoding.Rdx, F.Boundary.Outputs[0]);
+    Code.EmitBytes(State, [$48, $0f, $44, $c2]); // cmove rax, rdx
+    return;
+  end if;
+
+  Encoding.ImmediateOp(State, Operands.Compare, Encoding.Arg0, F.Boundary.First);
+  var Test: Machine.Instruction := Guard;
+  Test.Aux0 := if F.Boundary.Lower then
+    2
+  else
+    4
+  end if;
+  const Base: uint64 := Skip(State, Operands.WordCondition(Test));
+
+  if not ReturnsArgument then
+    Encoding.Move(State, Encoding.Rax, Encoding.Arg0);
+  end if;
+  const Lowest: uint64 := if F.Boundary.Lower then
+    F.Boundary.First
+  else
+    F.Boundary.Last
+  end if;
+  if Lowest <> 0 then
+    Encoding.ImmediateOp(State, Operands.Subtract, Encoding.Rax, Lowest);
+  end if;
+
+  Encoding.Address(State, Encoding.Rdx, Code.TargetData, F.BoundaryTable);
+  Code.EmitBytes(State, [$48, $8b, $04, $c2]); // mov rax, [rdx + rax * 8]
+  Transfers.PatchShort(State, Base, Code.Here(State));
+end procedure;
 
 // Share the guard between the external entry and closed recursive calls.
 // If the guard cannot return, fall through to the prologue or call.
@@ -84,10 +160,11 @@ begin
     end if;
 
     const Expanded: boolean := Context and (F.Boundary.Side = Side)
-      and Encoding.FitsOperand(F.Boundary.Input);
+      and ((F.BoundaryTable <> 0) or ((F.Boundary.Outputs.Length() = 1)
+      and Encoding.FitsOperand(F.Boundary.Last)));
     var NormalCase: uint64 := Operands.WordCondition(Guard) xor cast (1 - Side) as uint64;
     if Expanded then
-      Encoding.ImmediateOp(State, Operands.Compare, Encoding.Rax, F.Boundary.Input);
+      Encoding.ImmediateOp(State, Operands.Compare, Encoding.Rax, F.Boundary.Last);
       var Test: Machine.Instruction := Guard;
       Test.Aux0 := if F.Boundary.Lower then
         cast 4 as uint64
@@ -99,10 +176,7 @@ begin
       Operands.Combine(F, Operands.Compare, Encoding.Rax, Bound);
     end if;
 
-    Code.Emit(State, cast $0f as uint64);
-    Code.Emit(State, NormalCase);
-    const Normal: uint64 := Code.Here(State);
-    Code.Emit32(State, cast 0 as uint64);
+    const Normal: uint64 := Skip(State, NormalCase);
 
     const Value: int64 := Graph.Blocks[Edge.Target].Operand;
     if Value <> Arg then
@@ -110,29 +184,14 @@ begin
     end if;
 
     if Expanded then
-      // MOV preserves the comparison flags. Select the folded value on equality.
-      Encoding.Immediate(State, Encoding.Rdx, F.Boundary.Output);
-      Code.EmitBytes(State, [$48, $0f, $44, $c2]); // cmove rax, rdx
+      FoldedResult(F, Guard, Value = Arg);
     end if;
 
     if Context then
       Registers.TestContext(State);
     else
       Encoding.Address(State, Encoding.R11, Code.TargetExecutionCells, cast 0 as uint64);
-      Encoding.IndirectOp(
-        State,
-        cast $8b as uint64,
-        Encoding.R10,
-        Encoding.R11,
-        Layout.TaskStateHooks
-      );
-      Encoding.IndirectOp(
-        State,
-        cast $0b as uint64,
-        Encoding.R10,
-        Encoding.R11,
-        Layout.TaskStateActive
-      );
+      Registers.LoadFlags(State, Encoding.R10, Encoding.R11);
     end if;
 
     if InlineCall then
@@ -142,7 +201,7 @@ begin
       Code.EmitBytes(State, [$75, $01, $c3]);
     end if;
 
-    Transfers.Patch(State, Normal, Code.Here(State));
+    Transfers.PatchShort(State, Normal, Code.Here(State));
     const Other: Machine.Edge := Entry.Edges[1 - Side];
     if not Entry.Poll and (Other.Moves.Length() = 0) then
       return Other.Target;

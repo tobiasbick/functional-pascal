@@ -1,7 +1,7 @@
 # Std.Math.DifferentialEquations
 
 Import `Std.Math.DifferentialEquations` as `Ode`.
-The unit provides explicit initial-value solvers for ordinary differential equation systems `dy/dt = Derivative(t, y)`.
+Use an explicit solver for `dy/dt = Derivative(t, y)` or implicit backward Euler for constant linear systems `dy/dt = A y`.
 All solvers support both forward (`EndTime >= StartTime`) and backward (`EndTime < StartTime`) integration.
 
 ```pascal run
@@ -69,13 +69,58 @@ rk45=0.367879 accepted=11 rejected=0
 
 ## Solvers
 
-Each solver accepts a derivative callback `function(T: float64; Y: array of float64): result of (array of float64, string)` and returns `result of (OdeResult, OdeError)`.
+All solvers return `result of (OdeResult, OdeError)`.
+The explicit methods accept a callback `function(T: float64; Y: array of float64): result of (array of float64, string)`.
 
 | Routine | Method | Evaluations per accepted step |
 | --- | --- | --- |
 | `SolveEuler(StartTime, EndTime, InitialState, Options, Derivative)` | 1st-order explicit Euler | `1` |
+| `SolveBackwardEulerLinear(StartTime, EndTime, InitialState, Options, System)` | 1st-order implicit Euler for a constant matrix | `0` callbacks and one linear solve |
 | `SolveRk4(StartTime, EndTime, InitialState, Options, Derivative)` | Classical 4th-order Runge–Kutta | `4` |
 | `SolveRk45(StartTime, EndTime, InitialState, Options, Derivative)` | Adaptive embedded Dormand–Prince 5(4) with FSAL stage reuse | `6` (after 1 initial evaluation) |
+
+## Stiff linear systems
+
+Pass a constant square [`Dense.Matrix`](linear/dense.md) with one row per state component.
+For each signed time step `h`, backward Euler solves `(I - h A) y_next = y`.
+The solver reuses a pivoted LU factorization for all full steps.
+It factors the matrix for a shorter final step only if that step occurs.
+The input state and matrix remain unchanged.
+
+The example has two decay rates. At `h = 0.1`, explicit Euler multiplies the fast component by `-99` on each step.
+Backward Euler multiplies it by `1 / 101`.
+
+```pascal run
+program StiffDecay;
+
+uses Std.Console as Console;
+uses Std.Math.DifferentialEquations as Ode;
+uses Std.Math.Linear.Dense as Dense;
+
+begin
+  const System: Dense.Matrix := Dense.Matrix.FromRows([[-1.0, 0.0], [0.0, -1000.0]]).Unwrap();
+  const Solution: Ode.OdeResult := Ode.SolveBackwardEulerLinear(
+    0.0,
+    1.0,
+    [1.0, 1.0],
+    Ode.FixedStepOptions(StepSize := 0.1),
+    System
+  ).Unwrap();
+  Console.WriteLn(
+    $"slow={Solution.FinalState[0]:F6} fast={Solution.FinalState[1]:E3} steps={Solution.AcceptedSteps}"
+  );
+end;
+
+end program;
+
+```
+
+```text stdout
+slow=0.385543 fast=9.053E-21 steps=10
+```
+
+Stability does not guarantee accuracy. Halve the step size and compare the final states.
+The fixed-step method has no error controller or nonlinear iteration.
 
 ## Options, budgets, and results
 
@@ -98,12 +143,14 @@ Each solver accepts a derivative callback `function(T: float64; Y: array of floa
 | `StateLengthMismatch(Expected, Actual)` | Derivative callback returned a vector of a different length |
 | `MaxStepsExceeded(StepsTaken, CurrentTime)` | Accepted step budget ran out before reaching `EndTime` |
 | `MaxRejectionsExceeded(Rejections, CurrentTime)` | Adaptive solver exceeded `MaxRejectedSteps` |
-| `StepSizeTooSmall(StepSize, CurrentTime)` | Adaptive step fell below `MinStep` or underflowed `CurrentTime + H = CurrentTime` |
+| `StepSizeTooSmall(StepSize, CurrentTime)` | Adaptive step fell below `MinStep`, or RK45 or backward Euler could not advance time |
 | `CallbackFailed(Time, Message)` | Derivative callback returned `Error(Message)` at `Time` |
+| `InvalidSystem(Expected, Rows, Columns)` | The implicit solver needs an `Expected` by `Expected` matrix |
+| `SingularStep(StepSize)` | The step matrix has a zero or below-threshold pivot at this signed step size |
+| `OutOfRange` | A time span, initial value or entry of the implicit step matrix exceeds the finite `float64` range |
 
-- All three solvers are explicit methods for non-stiff initial-value problems.
-- Stiff systems force `SolveRk45` to cut its step size until `StepSizeTooSmall`, `MaxRejectionsExceeded`, or `MaxStepsExceeded` stops integration.
-- Unstable or diverging solutions can overflow `float64` and raise runtime diagnostic `FP5101` or `FP5206`.
+- Use explicit methods for non-stiff systems. Stiff systems can exhaust the RK45 step or rejection budget.
+- Diverging states and poorly scaled LU operations can overflow `float64` and raise runtime diagnostic `FP5101` or `FP5206`.
 - Extract canonical `float64` values from [`Std.Units`](../units.md) quantities before entering the derivative callback.
 
 ## Source

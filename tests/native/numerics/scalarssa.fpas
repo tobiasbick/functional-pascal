@@ -78,6 +78,21 @@ begin
 end procedure;
 
 @Test.Fact
+procedure IntegerOperationsAgreeWithVariableDivisorsAndTrapOnOverflow();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Source: string := Harness.Join(
+    Harness.Repository(),
+    'tests/native/numerics/ssa_integer_arithmetic.fpas'
+  );
+  discard Harness.Compiler(Work.Directory, ['build', '--release', Source, 'arithmetic.exe'], 0);
+  Harness.Run(Work.Directory, 'arithmetic.exe', [], 0, 'ok'#10, []);
+  for Mode: string in ['signed', 'unsigned', 'narrow', 'shift'] do
+    Harness.Run(Work.Directory, 'arithmetic.exe', [Mode], 1, '', ['FP5101: Integer overflow']);
+  end for;
+end procedure;
+
+@Test.Fact
 procedure EncodesOperandsParallelMovesAndEnumComparisons();
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();

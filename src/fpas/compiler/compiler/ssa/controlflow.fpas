@@ -274,6 +274,22 @@ begin
   return Root;
 end function;
 
+// Return the literal bits of Id after following copies in Graph with Defs.
+// Return None for a parameter or a definition that requires evaluation.
+public function LiteralBits(Graph: Ssa.Graph; Defs: DefTable; Id: int64): option of uint64;
+requires (Id >= 0) and (Id < Graph.ValueTypes.Length());
+begin
+  const Root: int64 := Origin(Graph, Defs, Id);
+  if HasDef(Defs, Root) then
+    const Step: Ssa.Instruction := GetDef(Graph, Defs, Root);
+    if (Step.Kind = Op.ConstBits) or ((Step.Kind = Op.LoadConst) and Step.HasBits) then
+      return Some(Step.Bits);
+    end if;
+  end if;
+
+  return None;
+end function;
+
 // Count all instructions across every basic block of Graph.
 public function TotalOps(Graph: Ssa.Graph): int64;
 begin

@@ -1,0 +1,123 @@
+// [Documentation](../../docs/pascal/program-structure/cli/benchmarks.md#workloads)
+
+program BenchInteger;
+
+uses Std.Console as Console;
+uses Std.Process as Process;
+
+// Keep the low 32 bits of each affine step. The full product fits in int64.
+function Products(Count: int64): int64;
+begin
+  var State: int64 := 1;
+  for I: int64 := 1 to Count do
+    State := (1664525 * State + 1013904223) and $ffffffff;
+  end for;
+
+  return State;
+end function;
+
+// Accumulate an identifier as in Compiler.Source.Files.PathIdentity.
+function Identifier(Count: int64): uint64;
+begin
+  const Radix: uint64 := 257;
+  const Modulus: uint64 := 4294967291;
+  var Code: uint64 := 1;
+  for I: int64 := 1 to Count do
+    const Digit: uint64 := cast (I and 255) as uint64;
+    Code := (Code * Radix + Digit + 1) mod Modulus;
+  end for;
+
+  return Code;
+end function;
+
+// Split successive samples one second and seven nanoseconds apart.
+function Ticks(Count: int64): uint64;
+begin
+  const StepNs: uint64 := 1000000007;
+  const NanosecondsPerMicrosecond: uint64 := 1000;
+  var Sum: uint64 := 0;
+  for I: int64 := 1 to Count do
+    const Stamp: uint64 := cast I as uint64 * StepNs;
+    Sum := Sum xor (Stamp div NanosecondsPerMicrosecond) xor (Stamp mod NanosecondsPerMicrosecond);
+  end for;
+
+  return Sum;
+end function;
+
+// Split clock offsets on both sides of zero into hours, minutes, and seconds.
+function Offsets(Count: int64): int64;
+begin
+  const Origin: int64 := Count div 3;
+  var Sum: int64 := 0;
+  for I: int64 := 0 to Count - 1 do
+    const Seconds: int64 := I - Origin;
+    Sum := Sum + Seconds div 3600 + (Seconds div 60) mod 60 + Seconds mod 60;
+  end for;
+
+  return Sum;
+end function;
+
+// Advance the 44.1 kHz source phase at a 48 kHz output rate.
+function Phase(Count: int64): uint64;
+begin
+  const Source: uint64 := 44100;
+  const Wrap: uint64 := 48000 - Source;
+  var Index: uint64 := 0;
+  var Sum: uint64 := 0;
+  for I: int64 := 1 to Count do
+    if Index < Wrap then
+      Index := Index + Source;
+    else
+      Index := Index - Wrap;
+    end if;
+
+    Sum := Sum + Index;
+  end for;
+
+  return Sum;
+end function;
+
+// Measure absolute differences between successive 16-bit counter values.
+function Distance(Count: int64): uint64;
+begin
+  const Step: uint64 := 2917;
+  var Index: uint64 := 0;
+  var Sum: uint64 := 0;
+  for I: int64 := 1 to Count do
+    const Previous: uint64 := Index;
+    Index := (Index + Step) and $ffff;
+    if Index < Previous then
+      Sum := Sum + (Previous - Index);
+    else
+      Sum := Sum + (Index - Previous);
+    end if;
+  end for;
+
+  return Sum;
+end function;
+
+begin
+  const Args: array of string := Process.Arguments();
+  const Count: int64 := if '--quick' in Args then
+    32768
+  else
+    33554432
+  end if;
+  const Sum: int64 := if 'integer-products' in Args then
+    Products(Count)
+  elsif 'integer-id' in Args then
+    cast Identifier(Count) as int64
+  elsif 'integer-ticks' in Args then
+    cast Ticks(Count) as int64
+  elsif 'integer-phase' in Args then
+    cast Phase(Count) as int64
+  elsif 'integer-distance' in Args then
+    cast Distance(Count) as int64
+  else
+    Offsets(Count)
+  end if;
+  Console.WriteLn($"checksum={Sum}");
+end;
+
+end program;
+

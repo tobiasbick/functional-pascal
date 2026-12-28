@@ -3,10 +3,9 @@
 unit Std.Signal.Biquad;
 
 uses Std.Math as Math;
+uses Std.Signal.Delay as Delay;
 uses Std.Signal.Model as Model;
 uses Std.Units as Units;
-
-const HighInt64: int64 := 9223372036854775807;
 
 function BiquadIsInitialized(Filter: BiquadFilter): boolean;
 begin
@@ -164,8 +163,7 @@ end record;
 // Stateful multi-channel second-order recursive (biquad) filter using Transposed Direct Form II:
 // `Y := B0 * X + S1; S1 := B1 * X - A1 * Y + S2; S2 := B2 * X - A2 * Y;`.
 // Implements the normalized difference equation `y[n] = B0*x[n] + B1*x[n-1] + B2*x[n-2] - A1*y[n-1] - A2*y[n-2]`.
-// Streaming methods (`ProcessInterleaved`, `ProcessInterleaved32`, `FlushInterleaved`, and `Reset`)
-// perform zero heap allocations per block.
+// Use the block procedures on prepared, unshared buffers for allocation-free streaming.
 public type BiquadFilter = record
   ChannelCount: int64;
   Coeffs: BiquadCoefficients;
@@ -173,7 +171,8 @@ public type BiquadFilter = record
   State2: array of float64;
 
   // Create a multi-channel biquad filter with validated `Coeffs` and zeroed delay state.
-  // Fails with `InvalidChannelCount` if `Channels < 1` or `UnstableFilter` if `Coeffs` is not stable.
+  // Return InvalidChannelCount for nonpositive Channels, OutOfRange on size overflow,
+  // or UnstableFilter if Coeffs is unstable.
   public static function Create(
     Coeffs: BiquadCoefficients;
     Channels: int64
@@ -187,13 +186,23 @@ public type BiquadFilter = record
       return Error(Model.SignalError.UnstableFilter);
     end if;
 
-    return Ok(
-      BiquadFilter(
-        ChannelCount := Channels,
-        Coeffs := Coeffs,
-        State1 := array.CreateFilled(Channels, 0.0),
-        State2 := array.CreateFilled(Channels, 0.0)
-      )
+    if not Model.DelayFits(Channels, 2) then
+      return Error(Model.SignalError.OutOfRange);
+    end if;
+
+    return Ok(BiquadFilter.Prepare(Coeffs, Channels));
+  end function;
+
+  // Return fresh state for validated Coeffs and Channels. Keep the result unshared between blocks.
+  public static function Prepare(Coeffs: BiquadCoefficients; Channels: int64): BiquadFilter;
+  requires (Channels > 0) and Coeffs.IsStable() and Model.DelayFits(Channels, 2);
+  ensures (Filter: BiquadFilter): Filter.ChannelCount = Channels;
+  begin
+    return BiquadFilter(
+      ChannelCount := Channels,
+      Coeffs := Coeffs,
+      State1 := array.CreateFilled(Channels, 0.0),
+      State2 := array.CreateFilled(Channels, 0.0)
     );
   end function;
 
@@ -218,30 +227,86 @@ public type BiquadFilter = record
     return Self.Coeffs;
   end function;
 
-  // Clear both delay registers for every channel of `Filter` without allocating memory.
-  // Declared static because FPAS forbids `var Self` on instance methods.
+  // Clear both delay registers for every channel of Filter.
   public static procedure Reset(var Filter: BiquadFilter);
   begin
-    var S1Arr: array of float64 := Filter.State1;
-    Filter.State1 := [];
-    var S2Arr: array of float64 := Filter.State2;
-    Filter.State2 := [];
-    for Ch: int64 := 0 to S1Arr.Length() - 1 do
-      S1Arr[Ch] := 0.0;
-    end for;
-
-    for Ch: int64 := 0 to S2Arr.Length() - 1 do
-      S2Arr[Ch] := 0.0;
-    end for;
-
-    Filter.State1 := S1Arr;
-    Filter.State2 := S2Arr;
+    Delay.Clear(var Filter.State1);
+    Delay.Clear(var Filter.State2);
   end procedure;
 
-  // Filter `FrameCount` interleaved `float64` frames from `Input` into `Output` with zero heap allocations.
-  // Supports `FrameCount = 0`, single-frame blocks, partial blocks, and in-place operation.
-  // Returns `FrameCount` on success.
-  // Declared static because FPAS forbids `var Self` on instance methods.
+  // Filter FrameCount interleaved frames from Input into Output using the prepared Filter.
+  public static procedure ProcessBlock(
+    var Filter: BiquadFilter;
+    Input: array of float64;
+    FrameCount: int64;
+    var Output: array of float64
+  );
+  requires Model.BlockFits(Filter.ChannelCount, FrameCount, Input.Length(), Output.Length());
+  begin
+    const Coeffs: BiquadCoefficients := Filter.Coeffs;
+    const Channels: int64 := Filter.ChannelCount;
+    for Ch: int64 := 0 to Channels - 1 do
+      var S1: float64 := Filter.State1[Ch];
+      var S2: float64 := Filter.State2[Ch];
+      var Idx: int64 := Ch;
+      for F: int64 := 0 to FrameCount - 1 do
+        const X: float64 := Input[Idx];
+        const Y: float64 := Coeffs.B0 * X + S1;
+        S1 := Coeffs.B1 * X - Coeffs.A1 * Y + S2;
+        S2 := Coeffs.B2 * X - Coeffs.A2 * Y;
+        Output[Idx] := Y;
+        Idx := Idx + Channels;
+      end for;
+
+      Filter.State1[Ch] := S1;
+      Filter.State2[Ch] := S2;
+    end for;
+  end procedure;
+
+  // Filter FrameCount interleaved audio frames from Input into Output with float64 arithmetic.
+  public static procedure ProcessBlock32(
+    var Filter: BiquadFilter;
+    Input: array of float32;
+    FrameCount: int64;
+    var Output: array of float32
+  );
+  requires Model.BlockFits(Filter.ChannelCount, FrameCount, Input.Length(), Output.Length());
+  begin
+    const Coeffs: BiquadCoefficients := Filter.Coeffs;
+    Delay.Biquad32(
+      Input, var Output, var Filter.State1, var Filter.State2, FrameCount,
+      Coeffs.B0, Coeffs.B1, Coeffs.B2, Coeffs.A1, Coeffs.A2
+    );
+  end procedure;
+
+  // Feed FrameCount silent frames through Filter and write the decay tail to Output.
+  public static procedure FlushBlock(
+    var Filter: BiquadFilter;
+    FrameCount: int64;
+    var Output: array of float64
+  );
+  requires Model.BlockFits(Filter.ChannelCount, FrameCount, Output.Length(), Output.Length());
+  begin
+    const Coeffs: BiquadCoefficients := Filter.Coeffs;
+    const Channels: int64 := Filter.ChannelCount;
+    for Ch: int64 := 0 to Channels - 1 do
+      var S1: float64 := Filter.State1[Ch];
+      var S2: float64 := Filter.State2[Ch];
+      var Idx: int64 := Ch;
+      for F: int64 := 0 to FrameCount - 1 do
+        const Y: float64 := S1;
+        S1 := S2 - Coeffs.A1 * Y;
+        S2 := -Coeffs.A2 * Y;
+        Output[Idx] := Y;
+        Idx := Idx + Channels;
+      end for;
+
+      Filter.State1[Ch] := S1;
+      Filter.State2[Ch] := S2;
+    end for;
+  end procedure;
+
+  // Validate Filter and both buffers. Filter FrameCount frames from Input into Output and return their count.
   public static function ProcessInterleaved(
     var Filter: BiquadFilter;
     Input: array of float64;
@@ -251,72 +316,16 @@ public type BiquadFilter = record
   ensures (Outcome: result of (int64, Model.SignalError)): not Outcome.IsOk()
     or (Outcome.Unwrap() = FrameCount);
   begin
-    if not BiquadIsInitialized(Filter) then
-      return Error(Model.SignalError.InvalidChannelCount);
+    const Channels: int64 := Filter.ChannelCount;
+    if not Model.BlockFits(Channels, FrameCount, Input.Length(), Output.Length()) then
+      return Error(Model.BlockError(Channels, FrameCount, Input.Length(), Output.Length()));
     end if;
 
-    if FrameCount < 0 then
-      return Error(Model.SignalError.InvalidFrameCount);
-    end if;
-
-    const ChCount: int64 := Filter.ChannelCount;
-    if FrameCount > (HighInt64 div ChCount) then
-      return Error(Model.SignalError.OutOfRange);
-    end if;
-
-    const SampleCount: int64 := FrameCount * ChCount;
-    if Input.Length() < SampleCount then
-      return Error(
-        Model.SignalError.LengthMismatch(Expected := SampleCount, Actual := Input.Length())
-      );
-    end if;
-
-    if Output.Length() < SampleCount then
-      return Error(
-        Model.SignalError.LengthMismatch(Expected := SampleCount, Actual := Output.Length())
-      );
-    end if;
-
-    if FrameCount = 0 then
-      return Ok(0);
-    end if;
-
-    const B0: float64 := Filter.Coeffs.B0;
-    const B1: float64 := Filter.Coeffs.B1;
-    const B2: float64 := Filter.Coeffs.B2;
-    const A1: float64 := Filter.Coeffs.A1;
-    const A2: float64 := Filter.Coeffs.A2;
-    var S1Arr: array of float64 := Filter.State1;
-    Filter.State1 := [];
-    var S2Arr: array of float64 := Filter.State2;
-    Filter.State2 := [];
-    for Ch: int64 := 0 to ChCount - 1 do
-      var S1: float64 := S1Arr[Ch];
-      var S2: float64 := S2Arr[Ch];
-      var Idx: int64 := Ch;
-      for F: int64 := 0 to FrameCount - 1 do
-        const X: float64 := Input[Idx];
-        const Y: float64 := B0 * X + S1;
-        S1 := B1 * X - A1 * Y + S2;
-        S2 := B2 * X - A2 * Y;
-        Output[Idx] := Y;
-        Idx := Idx + ChCount;
-      end for;
-
-      S1Arr[Ch] := S1;
-      S2Arr[Ch] := S2;
-    end for;
-
-    Filter.State1 := S1Arr;
-    Filter.State2 := S2Arr;
+    BiquadFilter.ProcessBlock(var Filter, Input, FrameCount, var Output);
     return Ok(FrameCount);
   end function;
 
-  // Filter `FrameCount` interleaved `float32` audio frames using `float64` accumulation
-  // with zero heap allocations.
-  // Supports `FrameCount = 0`, single-frame blocks, partial blocks, and in-place operation.
-  // Returns `FrameCount` on success.
-  // Declared static because FPAS forbids `var Self` on instance methods.
+  // Validate Filter and both buffers. Filter FrameCount audio frames from Input into Output and return their count.
   public static function ProcessInterleaved32(
     var Filter: BiquadFilter;
     Input: array of float32;
@@ -326,71 +335,16 @@ public type BiquadFilter = record
   ensures (Outcome: result of (int64, Model.SignalError)): not Outcome.IsOk()
     or (Outcome.Unwrap() = FrameCount);
   begin
-    if not BiquadIsInitialized(Filter) then
-      return Error(Model.SignalError.InvalidChannelCount);
+    const Channels: int64 := Filter.ChannelCount;
+    if not Model.BlockFits(Channels, FrameCount, Input.Length(), Output.Length()) then
+      return Error(Model.BlockError(Channels, FrameCount, Input.Length(), Output.Length()));
     end if;
 
-    if FrameCount < 0 then
-      return Error(Model.SignalError.InvalidFrameCount);
-    end if;
-
-    const ChCount: int64 := Filter.ChannelCount;
-    if FrameCount > (HighInt64 div ChCount) then
-      return Error(Model.SignalError.OutOfRange);
-    end if;
-
-    const SampleCount: int64 := FrameCount * ChCount;
-    if Input.Length() < SampleCount then
-      return Error(
-        Model.SignalError.LengthMismatch(Expected := SampleCount, Actual := Input.Length())
-      );
-    end if;
-
-    if Output.Length() < SampleCount then
-      return Error(
-        Model.SignalError.LengthMismatch(Expected := SampleCount, Actual := Output.Length())
-      );
-    end if;
-
-    if FrameCount = 0 then
-      return Ok(0);
-    end if;
-
-    const B0: float64 := Filter.Coeffs.B0;
-    const B1: float64 := Filter.Coeffs.B1;
-    const B2: float64 := Filter.Coeffs.B2;
-    const A1: float64 := Filter.Coeffs.A1;
-    const A2: float64 := Filter.Coeffs.A2;
-    var S1Arr: array of float64 := Filter.State1;
-    Filter.State1 := [];
-    var S2Arr: array of float64 := Filter.State2;
-    Filter.State2 := [];
-    for Ch: int64 := 0 to ChCount - 1 do
-      var S1: float64 := S1Arr[Ch];
-      var S2: float64 := S2Arr[Ch];
-      var Idx: int64 := Ch;
-      for F: int64 := 0 to FrameCount - 1 do
-        const X: float64 := cast Input[Idx] as float64;
-        const Y: float64 := B0 * X + S1;
-        S1 := B1 * X - A1 * Y + S2;
-        S2 := B2 * X - A2 * Y;
-        Output[Idx] := cast Y as float32;
-        Idx := Idx + ChCount;
-      end for;
-
-      S1Arr[Ch] := S1;
-      S2Arr[Ch] := S2;
-    end for;
-
-    Filter.State1 := S1Arr;
-    Filter.State2 := S2Arr;
+    BiquadFilter.ProcessBlock32(var Filter, Input, FrameCount, var Output);
     return Ok(FrameCount);
   end function;
 
-  // Feed `FrameCount` zero frames through `Filter` to drain the IIR decay tail into `Output`
-  // with zero heap allocations.
-  // Returns `FrameCount` on success.
-  // Declared static because FPAS forbids `var Self` on instance methods.
+  // Drain Filter with FrameCount silent frames into Output. Return the frame count or a buffer error.
   public static function FlushInterleaved(
     var Filter: BiquadFilter;
     FrameCount: int64;
@@ -399,54 +353,12 @@ public type BiquadFilter = record
   ensures (Outcome: result of (int64, Model.SignalError)): not Outcome.IsOk()
     or (Outcome.Unwrap() = FrameCount);
   begin
-    if not BiquadIsInitialized(Filter) then
-      return Error(Model.SignalError.InvalidChannelCount);
+    const Channels: int64 := Filter.ChannelCount;
+    if not Model.BlockFits(Channels, FrameCount, Output.Length(), Output.Length()) then
+      return Error(Model.BlockError(Channels, FrameCount, Output.Length(), Output.Length()));
     end if;
 
-    if FrameCount < 0 then
-      return Error(Model.SignalError.InvalidFrameCount);
-    end if;
-
-    const ChCount: int64 := Filter.ChannelCount;
-    if FrameCount > (HighInt64 div ChCount) then
-      return Error(Model.SignalError.OutOfRange);
-    end if;
-
-    const SampleCount: int64 := FrameCount * ChCount;
-    if Output.Length() < SampleCount then
-      return Error(
-        Model.SignalError.LengthMismatch(Expected := SampleCount, Actual := Output.Length())
-      );
-    end if;
-
-    if FrameCount = 0 then
-      return Ok(0);
-    end if;
-
-    const A1: float64 := Filter.Coeffs.A1;
-    const A2: float64 := Filter.Coeffs.A2;
-    var S1Arr: array of float64 := Filter.State1;
-    Filter.State1 := [];
-    var S2Arr: array of float64 := Filter.State2;
-    Filter.State2 := [];
-    for Ch: int64 := 0 to ChCount - 1 do
-      var S1: float64 := S1Arr[Ch];
-      var S2: float64 := S2Arr[Ch];
-      var Idx: int64 := Ch;
-      for F: int64 := 0 to FrameCount - 1 do
-        const Y: float64 := S1;
-        S1 := S2 - A1 * Y;
-        S2 := -A2 * Y;
-        Output[Idx] := Y;
-        Idx := Idx + ChCount;
-      end for;
-
-      S1Arr[Ch] := S1;
-      S2Arr[Ch] := S2;
-    end for;
-
-    Filter.State1 := S1Arr;
-    Filter.State2 := S2Arr;
+    BiquadFilter.FlushBlock(var Filter, FrameCount, var Output);
     return Ok(FrameCount);
   end function;
 

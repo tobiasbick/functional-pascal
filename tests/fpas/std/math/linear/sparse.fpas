@@ -1,0 +1,116 @@
+// [Documentation](../../../../../docs/pascal/std/math/linear/sparse.md#source)
+
+unit Tests.Fpas.Std.Math.Linear.Sparse;
+
+uses Std.Math.Linear.Dense as Dense;
+uses Std.Math.Linear.Sparse as Sparse;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+procedure ExpectError of T(Expected: Sparse.SparseError; Actual: result of (T, Sparse.SparseError));
+begin
+  case Actual of
+    when Ok(_):
+      Assert.Fail('Expected malformed sparse input');
+    when Error(const Cause: Sparse.SparseError):
+      Assert.Equal(Expected, Cause);
+  end case;
+end procedure;
+
+@Test.Fact('CSR agrees with a dense rectangular product and isolates its buffers')
+procedure RectangularProduct();
+begin
+  var Offsets: array of int64 := [0, 0, 2, 2, 3];
+  var Indices: array of int64 := [0, 2, 1];
+  var Values: array of float64 := [2.0, -4.0, 3.0];
+  const A: Sparse.Matrix := Sparse.Matrix.FromCsr(4, 3, Offsets, Indices, Values).Unwrap();
+  Offsets[1] := 1;
+  Indices[0] := 2;
+  Values[0] := 5.0;
+  Assert.Equal(4, A.Rows());
+  Assert.Equal(3, A.Columns());
+  Assert.Equal(3, A.NonzeroCount());
+
+  const B: Dense.Matrix := Dense.Matrix.FromRows(
+    [
+      [0.0, 0.0, 0.0], [2.0, 0.0, -4.0], [0.0, 0.0, 0.0], [0.0, 3.0, 0.0]
+    ]
+  ).Unwrap();
+  const X: Dense.Vector := Dense.Vector.FromArray([1.0, 5.0, 2.0]).Unwrap();
+  Assert.Equal(
+    Dense.MultiplyVector(B, X).Unwrap().ToArray(),
+    Sparse.MultiplyVector(A, X).Unwrap().ToArray()
+  );
+  ExpectError(
+    Sparse.SparseError.DimensionMismatch(3, 0),
+    Sparse.MultiplyVector(A, Dense.Vector.Empty())
+  );
+end procedure;
+
+@Test.Fact('Empty rows, zero dimensions and a shape above the dense element limit')
+procedure EmptyAndLarge();
+begin
+  const Empty: Sparse.Matrix := Sparse.Matrix.FromCsr(0, 0, [0], [], []).Unwrap();
+  Assert.Equal(0, Sparse.MultiplyVector(Empty, Dense.Vector.Empty()).Unwrap().Length());
+  const Narrow: Sparse.Matrix := Sparse.Matrix.FromCsr(2, 0, [0, 0, 0], [], []).Unwrap();
+  Assert.Equal([0.0, 0.0], Sparse.MultiplyVector(Narrow, Dense.Vector.Empty()).Unwrap().ToArray());
+
+  const N: int64 := 32769;
+  Assert.IsTrue(N * N > Dense.MaxElements);
+  var Offsets: array of int64 := array.CreateFilled(N + 1, 0);
+  Offsets[N] := 1;
+  const A: Sparse.Matrix := Sparse.Matrix.FromCsr(N, N, Offsets, [N - 1], [3.0]).Unwrap();
+  const Y: Dense.Vector := Sparse.MultiplyVector(A, Dense.Vector.Filled(N, 2.0).Unwrap()).Unwrap();
+  Assert.Equal(0.0, Y.Get(0));
+  Assert.Equal(6.0, Y.Get(N - 1));
+end procedure;
+
+@Test.Fact('CSR rejects invalid lengths, decreasing offsets and missing or extra entries')
+procedure InvalidStructure();
+begin
+  ExpectError(Sparse.SparseError.InvalidShape(-1, 0), Sparse.Matrix.FromCsr(-1, 0, [], [], []));
+  ExpectError(
+    Sparse.SparseError.InvalidShape(0, Dense.MaxElements + 1),
+    Sparse.Matrix.FromCsr(0, Dense.MaxElements + 1, [0], [], [])
+  );
+  ExpectError(Sparse.SparseError.InvalidLengths(0, 0, 0), Sparse.Matrix.FromCsr(0, 0, [], [], []));
+  ExpectError(
+    Sparse.SparseError.InvalidLengths(2, 0, 1),
+    Sparse.Matrix.FromCsr(1, 1, [0, 1], [], [1.0])
+  );
+  ExpectError(Sparse.SparseError.InvalidOffset(0, 1), Sparse.Matrix.FromCsr(0, 1, [1], [], []));
+  ExpectError(
+    Sparse.SparseError.InvalidOffset(2, 0),
+    Sparse.Matrix.FromCsr(2, 1, [0, 1, 0], [0], [1.0])
+  );
+  ExpectError(Sparse.SparseError.InvalidOffset(1, 1), Sparse.Matrix.FromCsr(1, 1, [0, 1], [], []));
+  ExpectError(
+    Sparse.SparseError.InvalidOffset(1, 0),
+    Sparse.Matrix.FromCsr(1, 1, [0, 0], [0], [1.0])
+  );
+end procedure;
+
+@Test.Fact('CSR rejects missing columns, duplicates, decreasing columns and signed zero')
+procedure InvalidEntries();
+begin
+  ExpectError(
+    Sparse.SparseError.InvalidColumn(0, -1),
+    Sparse.Matrix.FromCsr(1, 2, [0, 1], [-1], [1.0])
+  );
+  ExpectError(
+    Sparse.SparseError.InvalidColumn(0, 2),
+    Sparse.Matrix.FromCsr(1, 2, [0, 1], [2], [1.0])
+  );
+  ExpectError(
+    Sparse.SparseError.UnorderedColumn(1),
+    Sparse.Matrix.FromCsr(1, 2, [0, 2], [1, 1], [1.0, 2.0])
+  );
+  ExpectError(
+    Sparse.SparseError.UnorderedColumn(1),
+    Sparse.Matrix.FromCsr(1, 2, [0, 2], [1, 0], [1.0, 2.0])
+  );
+  ExpectError(Sparse.SparseError.ExplicitZero(0), Sparse.Matrix.FromCsr(1, 1, [0, 1], [0], [-0.0]));
+end procedure;
+
+end unit;
+

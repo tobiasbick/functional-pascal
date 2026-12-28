@@ -129,6 +129,20 @@ begin
     $"balanced: {FormatEquationSide(Reactants, Balanced.ReactantCoefficients)} -> {FormatEquationSide(Products, Balanced.ProductCoefficients)}"
   );
   Console.WriteLn($"atom checks: [{FormatChecks(Balanced.ElementChecks)}]");
+
+  // Water of hydration contributes to both atom counts and the molar mass.
+  const Hydrate: Formula.ParsedFormula := Formula.ParseSpecies('CuSO4·5H2O').Unwrap();
+  const HydrateMass: MolarMass.MolarMassResult := MolarMass.Calculate(Hydrate).Unwrap();
+  Console.WriteLn(
+    $"{Hydrate.Source} atoms={Hydrate.TotalAtoms} M_r={HydrateMass.NominalRelativeMass:F4}"
+  );
+
+  // Charge conservation fixes the ratio between the two redox couples.
+  const Redox: Stoichiometry.BalancedEquation := Stoichiometry.BalanceFormulas(
+    ['Fe^2+', 'Ce^4+'],
+    ['Fe^3+', 'Ce^3+']
+  ).Unwrap();
+  Console.WriteLn($"Fe^2+ + Ce^4+ -> Fe^3+ + Ce^3+ charge per side={Redox.ChargePerSide}");
 end;
 
 end program;

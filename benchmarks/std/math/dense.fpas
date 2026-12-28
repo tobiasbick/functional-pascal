@@ -5,6 +5,7 @@ program BenchMathDense;
 uses Std.Console as Console;
 uses Std.Math as Math;
 uses Std.Math.Linear.Dense as Dense;
+uses Std.Math.Linear.Sparse as Sparse;
 uses Std.Process as Process;
 uses Std.Text.Format as Format;
 uses Std.Time as Time;
@@ -730,12 +731,197 @@ begin
   );
 end function;
 
+// Maximum relative component of A V - U diag(values).
+function SpectralResidual(
+  A: Dense.Matrix;
+  U: Dense.Matrix;
+  Values: Dense.Vector;
+  V: Dense.Matrix
+): float64;
+begin
+  var Largest: float64 := 0.0;
+  for I: int64 := 0 to Values.Length() - 1 do
+    const Image: Dense.Vector := Dense.MultiplyVector(A, V.Column(I)).Unwrap();
+    const Expected: Dense.Vector := Dense.VectorScale(U.Column(I), Values.Get(I));
+    const Difference: Dense.Vector := Dense.VectorSubtract(Image, Expected).Unwrap();
+    Largest := Math.Max(Largest, Dense.VectorNormInfinity(Difference));
+  end for;
+
+  return Largest / Dense.MatrixNormMaxAbs(A);
+end function;
+
+procedure RunSpectral(Name: string; Dim: int64; Repeats: int64; Detail: boolean);
+requires (Dim > 0) and (Repeats > 0);
+begin
+  const Budget: int64 := 32;
+  const ResidualLimit: float64 := 1.0e-12;
+  const Symmetric: Dense.Matrix := MakeSpdMatrix(Dim, true, 1.0);
+  const Tall: Dense.Matrix := MakeTallMatrix(2 * Dim, Dim);
+  var Eigen: Dense.EigenFactorization := Dense.FactorSymmetricEigen(Symmetric, Budget).Unwrap();
+  var Svd: Dense.SvdFactorization := Dense.FactorSvd(Tall, Budget).Unwrap();
+
+  const Start: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  for Iter: int64 := 1 to Repeats do
+    Eigen := Dense.FactorSymmetricEigen(Symmetric, Budget).Unwrap();
+  end for;
+  const Middle: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  for Iter: int64 := 1 to Repeats do
+    Svd := Dense.FactorSvd(Tall, Budget).Unwrap();
+  end for;
+  const Finish: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  ReportPhase(Name + '_eigen', Repeats, Middle - Start, Detail);
+  ReportPhase(Name + '_svd', Repeats, Finish - Middle, Detail);
+
+  const EigenResidual: float64 := SpectralResidual(
+    Symmetric,
+    Eigen.Eigenvectors,
+    Eigen.Eigenvalues,
+    Eigen.Eigenvectors
+  );
+  const SvdResidual: float64 := Math.Max(
+    SpectralResidual(Tall, Svd.Left(), Svd.SingularValues(), Svd.Right()),
+    SpectralResidual(Tall.Transpose(), Svd.Right(), Svd.SingularValues(), Svd.Left())
+  );
+  if (EigenResidual > ResidualLimit) or (SvdResidual > ResidualLimit) or (Svd.Rank() <> Dim) then
+    panic($"spectral verification failed at dimension {Dim}");
+  end if;
+
+  ReportResidual(Name + '_eigen', EigenResidual, Detail);
+  ReportResidual(Name + '_svd', SvdResidual, Detail);
+  if Detail then
+    Console.WriteLn(
+      $"work={Name}_eigen rows={Dim} cols={Dim} sweeps={Eigen.Sweeps} rotations={Eigen.Rotations}"
+    );
+    Console.WriteLn(
+      $"work={Name}_svd rows={Tall.Rows()} cols={Dim} sweeps={Svd.Sweeps()} rotations={Svd.Rotations()} rank={Svd.Rank()}"
+    );
+  end if;
+end procedure;
+
+// The tridiagonal second difference has 3N-2 entries and a known product with ones.
+procedure RunSparse(Name: string; N: int64; Repeats: int64; Detail: boolean);
+requires (N > 1) and (Repeats > 0);
+begin
+  const Count: int64 := 3 * N - 2;
+  var Offsets: array of int64 := array.CreateFilled(N + 1, 0);
+  var Indices: array of int64 := array.CreateFilled(Count, 0);
+  var Values: array of float64 := array.CreateFilled(Count, -1.0);
+  var Pos: int64 := 0;
+  for I: int64 := 0 to N - 1 do
+    for J: int64 := I - 1 to I + 1 do
+      if (J >= 0) and (J < N) then
+        Indices[Pos] := J;
+        if I = J then
+          Values[Pos] := 2.0;
+        end if;
+
+        Pos := Pos + 1;
+      end if;
+    end for;
+
+    Offsets[I + 1] := Pos;
+  end for;
+
+  const X: Dense.Vector := Dense.Vector.Filled(N, 1.0).Unwrap();
+  var Matrix: Sparse.Matrix := Sparse.Matrix.FromCsr(N, N, Offsets, Indices, Values).Unwrap();
+  var Output: Dense.Vector := Sparse.MultiplyVector(Matrix, X).Unwrap();
+  const Start: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  for Iter: int64 := 1 to Repeats do
+    Matrix := Sparse.Matrix.FromCsr(N, N, Offsets, Indices, Values).Unwrap();
+  end for;
+  const Middle: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  for Iter: int64 := 1 to Repeats do
+    Output := Sparse.MultiplyVector(Matrix, X).Unwrap();
+  end for;
+  const Finish: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  ReportPhase(Name + '_csr_construct', Repeats, Middle - Start, Detail);
+  ReportPhase(Name + '_csr_matvec', Repeats, Finish - Middle, Detail);
+
+  for I: int64 := 0 to N - 1 do
+    const Expected: float64 := if (I = 0) or (I = N - 1) then
+      1.0
+    else
+      0.0
+    end if;
+    if Output.Get(I) <> Expected then
+      panic($"incorrect CSR product at row {I}");
+    end if;
+  end for;
+
+  if Detail then
+    const Payload: int64 := 8 * (N + 1 + 2 * Count);
+    Console.WriteLn(
+      $"work={Name}_csr rows={N} cols={N} nnz={Count} bytes={Payload} dense_bytes={8 * N * N}"
+    );
+  end if;
+
+  if N <= Dense.MaxElements div N then
+    const Reference: Dense.Matrix := Dense.Matrix.Generate(
+      N, N,
+      function(I: int64; J: int64): float64 begin
+        if I = J then
+          return 2.0;
+        end if;
+
+        if (I = J - 1) or (I = J + 1) then
+          return -1.0;
+        end if;
+
+        return 0.0;
+      end function
+    ).Unwrap();
+    var Product: Dense.Vector := Dense.MultiplyVector(Reference, X).Unwrap();
+    const Before: uint64 := Time.MonotonicNanoseconds().Unwrap();
+    for Iter: int64 := 1 to Repeats do
+      Product := Dense.MultiplyVector(Reference, X).Unwrap();
+    end for;
+
+    ReportPhase(
+      Name + '_dense_reference',
+      Repeats,
+      Time.MonotonicNanoseconds().Unwrap() - Before,
+      Detail
+    );
+    if Dense.VectorNormInfinity(Dense.VectorSubtract(Product, Output).Unwrap()) <> 0.0 then
+      panic('sparse and dense products differ');
+    end if;
+  end if;
+end procedure;
+
 begin
   const Quick: boolean := '--quick' in Process.Arguments();
   const Detail: boolean := '--detail' in Process.Arguments();
 
   const Small: TierSummary := RunSmallWorkload(Quick, Detail);
   const Large: TierSummary := RunLargeWorkload(Quick, Detail);
+  RunSpectral(
+    'small', 8, if Quick then
+      4
+    else
+      64
+    end if, Detail
+  );
+  RunSpectral(
+    'large', 32, if Quick then
+      1
+    else
+      4
+    end if, Detail
+  );
+  RunSparse(
+    'small', 256, if Quick then
+      16
+    else
+      256
+    end if, Detail
+  );
+  RunSparse(
+    'large', 65536, if Quick then
+      1
+    else
+      8
+    end if, Detail
+  );
 
   if Detail then
     ReportResidual('overall_lu', MaxFloat(Small.MaxLuResidual, Large.MaxLuResidual), true);

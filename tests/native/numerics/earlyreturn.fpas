@@ -54,6 +54,10 @@ begin
     Work.Directory, 'returns.exe', ['combine'], 1, '',
     ['FP5101: Integer overflow', 'at Combine (', 'at Combine (']
   );
+  Harness.Run(
+    Work.Directory, 'returns.exe', ['product'], 1, '',
+    ['FP5101: Integer overflow', 'at Product (', 'at Product (']
+  );
 
   const Report: Json.JsonDocument := CallProfile.Run(Work.Directory, 'returns.exe');
 
@@ -64,7 +68,8 @@ begin
   Assert.Equal(67, CallProfile.Calls(Report, 'Branches'));
   Assert.Equal(3, CallProfile.Calls(Report, 'Descend'));
   Assert.Equal(2, CallProfile.Calls(Report, 'Ascend'));
-  Assert.Equal(9, CallProfile.Calls(Report, 'Rise'));
+  Assert.Equal(295, CallProfile.Calls(Report, 'Rise'));
+  Assert.Equal(40, CallProfile.Calls(Report, 'Product'));
 end procedure;
 
 end unit;

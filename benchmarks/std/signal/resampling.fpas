@@ -1,0 +1,139 @@
+// [Documentation](../../../docs/pascal/program-structure/cli/benchmark-science.md#resampling-filter)
+
+program Resampling;
+
+uses Std.Collections.Arrays as Arrays;
+uses Std.Console as Console;
+uses Std.Math as Math;
+uses Std.Time as Time;
+
+const Rate: int64 := 48000;
+const Frames: int64 := Rate div 10;
+const Half: int64 := 32;
+const Taps: int64 := Half * 2;
+const Trials: int64 := 15;
+
+// Each row holds the coefficients for one fractional delay. Normalize its DC response.
+function Prepare(SourceRate: int64; Phases: int64): array of float64;
+requires (SourceRate > 0) and (Phases > 0);
+begin
+  const Ratio: float64 := (cast Rate as float64) / (cast SourceRate as float64);
+  const Cutoff: float64 := 0.45 * (if Ratio < 1.0 then
+    Ratio
+  else
+    1.0
+  end if);
+  var Bank: array of float64 := array.CreateFilled(Phases * Taps, 0.0);
+  for P: int64 := 0 to Phases - 1 do
+    const Delay: float64 := (cast P as float64) / (cast Phases as float64);
+    var Sum: float64 := 0.0;
+    for J: int64 := 0 to Taps - 1 do
+      const X: float64 := (cast (J - Half + 1) as float64) - Delay;
+      const Sinc: float64 := if X = 0.0 then
+        2.0 * Cutoff
+      else
+        Math.Sin(Math.Tau * Cutoff * X) / (Math.Pi * X)
+      end if;
+      const Hann: float64 := 0.5 * (1.0 + Math.Cos(Math.Pi * X / (cast Half as float64)));
+      Bank[P * Taps + J] := Hann * Sinc;
+      Sum := Sum + Hann * Sinc;
+    end for;
+
+    for J: int64 := 0 to Taps - 1 do
+      Bank[P * Taps + J] := Bank[P * Taps + J] / Sum;
+    end for;
+  end for;
+
+  return Bank;
+end function;
+
+// Advance the source position as an exact ratio. Both interpolators use the same tone and origin.
+procedure Convert(
+  Input: array of float64;
+  Step: int64;
+  Phases: int64;
+  Bank: array of float64;
+  var Output: array of float64
+);
+begin
+  for I: int64 := 0 to Output.Length() - 1 do
+    const At: int64 := I * Step div Phases;
+    const Phase: int64 := (I * Step) mod Phases;
+    if Bank.Length() = 0 then
+      const Left: float64 := Input[At + Half - 1];
+      const Right: float64 := Input[At + Half];
+      const Blend: float64 := (cast Phase as float64) / (cast Phases as float64);
+      Output[I] := Left + (Right - Left) * Blend;
+    else
+      const Base: int64 := Phase * Taps;
+      var Sum: float64 := 0.0;
+      for J: int64 := 0 to Taps - 1 do
+        Sum := Sum + Input[At + J] * Bank[Base + J];
+      end for;
+
+      Output[I] := Sum;
+    end if;
+  end for;
+end procedure;
+
+function Amplitude(Samples: array of float64; Hz: float64): float64;
+begin
+  const Step: float64 := Math.Tau * Hz / (cast Rate as float64);
+  var Re: float64 := 0.0;
+  var Im: float64 := 0.0;
+  for I: int64 := 0 to Samples.Length() - 1 do
+    const Phase: float64 := (cast I as float64) * Step;
+    Re := Re + Samples[I] * Math.Cos(Phase);
+    Im := Im - Samples[I] * Math.Sin(Phase);
+  end for;
+
+  return 2.0 * Math.Sqrt(Re * Re + Im * Im) / (cast Samples.Length() as float64);
+end function;
+
+procedure Measure(SourceRate: int64; Phases: int64; Tone: float64; Bin: float64; Expected: float64);
+requires (SourceRate > 0) and (Phases > 0) and ((SourceRate * Phases) mod Rate = 0);
+begin
+  const Step: int64 := SourceRate * Phases div Rate;
+  const Omega: float64 := Math.Tau * Tone / (cast SourceRate as float64);
+  const Input: array of float64 := array.Generate(
+    SourceRate div 10 + Taps, function(I: int64): float64 begin
+      return Math.Sin(Omega * (cast (I - Half + 1) as float64));
+    end function
+  );
+  var Output: array of float64 := array.CreateFilled(Frames, 0.0);
+  var Times: array of uint64 := array.CreateFilled(Trials, cast 0 as uint64);
+  const Start: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  const Bank: array of float64 := Prepare(SourceRate, Phases);
+  const Setup: uint64 := Time.MonotonicNanoseconds().Unwrap() - Start;
+
+  Convert(Input, Step, Phases, [], var Output);
+  const Linear: float64 := Amplitude(Output, Bin);
+  for I: int64 := 0 to Trials do
+    const Before: uint64 := Time.MonotonicNanoseconds().Unwrap();
+    Convert(Input, Step, Phases, Bank, var Output);
+    const Elapsed: uint64 := Time.MonotonicNanoseconds().Unwrap() - Before;
+    if I > 0 then
+      Times[I - 1] := Elapsed;
+    end if;
+  end for;
+
+  const Sinc: float64 := Amplitude(Output, Bin);
+  const Median: uint64 := Arrays.Sort(Times)[Trials div 2];
+  if Math.Abs(Sinc - Expected) > 0.001 then
+    panic('Sinc filter missed the amplitude target');
+  end if;
+
+  Console.WriteLn(
+    $"rate={SourceRate} tone={Tone} bin={Bin} linear={Linear:F8} sinc={Sinc:F8} setup_ns={Setup} mono_ns={Median}"
+  );
+end procedure;
+
+begin
+  Measure(44100, 160, 12000.0, 12000.0, 1.0);
+  Measure(44100, 160, 12000.0, 15900.0, 0.0);
+  Measure(96000, 1, 12000.0, 12000.0, 1.0);
+  Measure(96000, 1, 30000.0, 18000.0, 0.0);
+end;
+
+end program;
+

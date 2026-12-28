@@ -106,7 +106,8 @@ See [examples by task](../examples/README.md) and [language limits](../../limits
 | Diagnose a failed build, process launch, or assertion | [Common errors](common-errors.md) |
 | Declare values, convert numbers, branch, loop, or use collections | [Basics](basics.md) |
 | Calculate roots, logarithms or trigonometric functions, or draw samples | [`Std.Math`](../std/math.md) |
-| Solve dense linear systems, least-squares problems, or runtime-sized matrix operations | [`Std.Math.Linear.Dense`](../std/math/linear/dense.md) |
+| Solve dense systems or compute least squares, symmetric eigenvalues or singular values | [`Std.Math.Linear.Dense`](../std/math/linear/dense.md) |
+| Multiply a compressed sparse matrix by a vector | [`Std.Math.Linear.Sparse`](../std/math/linear/sparse.md) |
 | Integrate, differentiate, find roots, interpolate, solve ODEs or compute fractions | [`Std.Math.Numerics`](../std/math/numerics.md), [`Std.Math.Rational`](../std/math/rational.md), [`Std.Math.Interpolation`](../std/math/interpolation.md) and [`Std.Math.DifferentialEquations`](../std/math/differentialequations.md) |
 | Compute descriptive statistics, linear regression, uncertainty propagation, or probability distributions | [`Std.Math.Statistics`](../std/math/statistics.md) and [`Std.Math.Statistics.Distributions`](../std/math/statistics/distributions.md) |
 | Compute DFTs, radix-2 FFTs, spectral windows, decibel metrics, or streaming FIR and biquad filters | [`Std.Math.Transforms`](../std/math/transforms.md) and [`Std.Signal`](../std/signal.md) |
@@ -115,7 +116,9 @@ See [examples by task](../examples/README.md) and [language limits](../../limits
 | Use SI quantities in mechanics, gravity, heat, electricity, fluids, optics or acoustics | [`Std.Physics`](../std/physics.md) and [`Std.Physics.Thermodynamics`](../std/physics/domains.md) |
 | Parse formulas, calculate molar masses or dilutions, or balance equations | [`Std.Chemistry`](../std/chemistry.md) and [`Std.Chemistry.Stoichiometry`](../std/chemistry/stoichiometry.md) |
 | Calculate geodesic distances, bearings or ECEF positions | [`Std.Geography`](../std/geography.md) |
+| Apply a datum transformation or a grid shift | [`Std.Geography.Transforms`](../std/geography/transforms.md) |
 | Convert time scales, rotate celestial frames or propagate orbits | [`Std.Astronomy`](../std/astronomy.md) |
+| Read planetary states, Earth orientation data or IAU rotations | [`Std.Astronomy.Ephemeris`](../std/astronomy/data.md), [`Std.Astronomy.Tables`](../std/astronomy/data.md), [`Std.Astronomy.Orientation`](../std/astronomy/data.md) |
 | Parse numbers or JSON, normalize Unicode, or match a pattern | [`Std.Text`](../std/README.md) |
 | Write routines, borrow with `var`, capture values, or add contracts | [Functions](functions.md) |
 | Define types, including recursive types, or organize them in units | [Types and units](types.md) |

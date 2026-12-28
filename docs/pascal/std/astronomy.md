@@ -90,12 +90,14 @@ leo_period=5553.624 s closure=1.373E-8 m
 
 `Epoch` stores a two-part Julian Date (`Jd1 + Jd2`) with an explicit `TimeScale` tag.
 Keeping `Jd1` and `Jd2` separate preserves sub-millisecond precision across modern epochs.
-The unit defines four `TimeScale` variants:
+The unit defines five `TimeScale` variants:
 
 - `TimeScale.Utc`: Coordinated Universal Time, stepped by IERS leap seconds.
 - `TimeScale.Tai`: International Atomic Time, a continuous atomic scale.
 - `TimeScale.Tt`: Terrestrial Time, defined as `TAI + 32.184` SI seconds (`TtMinusTaiSeconds`).
 - `TimeScale.Ut1`: Universal Time 1, tied to Earth's rotation angle.
+- `TimeScale.Tdb` identifies barycentric dynamical time in [external ephemerides](astronomy/data.md).
+  Supply the TDB epoch explicitly. Conversion to TAI, TT or UTC requires an external model and returns `IncompatibleTimeScale`.
 
 Use `Epoch.J2000Tt()` for `JD 2451545.0 TT`.
 Use `FromGregorian(Year, Month, Day, Hour, Minute, Second, Scale)` to convert validated calendar dates into `Epoch`.
@@ -115,7 +117,7 @@ The table is valid on the half-open UTC interval `[1972-01-01T00:00:00, 2027-06-
 
 `FromUnixInstant` and `ToUnixInstant` convert strictly between [`Std.Time.Instant`](time.md) and `TimeScale.Utc`.
 `ToUnixInstant` rejects `Tai`, `Tt`, and `Ut1` with `IncompatibleTimeScale`.
-Orbital propagation routines require `TimeScale.Tt` so uniform dynamical equations stay separate from host Unix UTC timestamps.
+Orbital propagation routines require `TimeScale.Tt` or `TimeScale.Tdb` so uniform dynamical equations stay separate from host Unix UTC timestamps.
 
 ### UT1 and Earth Rotation Angle
 
@@ -150,7 +152,7 @@ The state-vector rotations reject mismatched input frames with `FrameMismatch`.
 ## Two-body orbit propagation
 
 `Std.Astronomy` exports `AstronomicalUnitMeters` (`149597870700.0`), `JulianDaySeconds` (`86400.0`), `SolarGravitationalParameter` (`1.3271244e20 m^3/s^2`), and `EarthGravitationalParameter` (`3.986004418e14 m^3/s^2`).
-All propagation routines accept `CartesianState` tagged with `TimeScale.Tt` and a strictly positive `GravitationalParameter`.
+All propagation routines accept `CartesianState` tagged with `TimeScale.Tt` or `TimeScale.Tdb` and a strictly positive `GravitationalParameter`.
 
 | Routine | Method | Return value |
 | --- | --- | --- |
@@ -195,6 +197,8 @@ All fallible `Std.Astronomy` routines return `result of (T, AstronomyError)`.
 | `OutOfRange` | Input or computed numeric value was non-finite or out of range |
 
 See the [orbit ephemeris example](../../../examples/std/astronomy/orbit_ephemeris.fpas) for J2000.0 UTC-to-TT conversion, SOFA `iauEra00`, Standish/JPL Earth–Moon Barycenter propagation, and circular LEO closure checks.
+
+Use the [external data guide](astronomy/data.md) for IERS tables, precession and nutation, and SPK files.
 
 ## Source
 

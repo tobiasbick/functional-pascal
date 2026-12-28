@@ -101,7 +101,7 @@ end procedure;
 // when every argument already has a register that survives the hook.
 function CanLoadIntoSaved(F: Frame.Layout): boolean;
 begin
-  if (not F.ScalarRecursive and (F.RegisterEntry = cast 0 as uint64))
+  if (not F.ScalarFrame and (F.RegisterEntry = cast 0 as uint64))
     or (F.EntryLoadValue.Length() <> F.EntryCount)
   then
     return false;
@@ -171,14 +171,13 @@ begin
   var SkipLink: uint64 := cast 0 as uint64;
   if F.PureLeaf then
     Encoding.Address(State, R11, Code.TargetExecutionCells, cast 0 as uint64);
-    Encoding.IndirectOp(State, cast $8b as uint64, Encoding.Rax, R11, Layout.TaskStateHooks);
-    Encoding.IndirectOp(State, cast $0b as uint64, Encoding.Rax, R11, Layout.TaskStateActive);
-    Code.EmitBytes(State, [$48, $85, $c0, $0f, $84]);
+    Registers.LoadFlags(State, Encoding.Rax, R11);
+    Code.EmitBytes(State, [$0f, $84]);
     SkipLink := Code.Here(State);
     Code.Emit32(State, cast 0 as uint64);
   end if;
 
-  if F.ScalarRecursive then
+  if F.ScalarFrame then
     ClearScalarFrame(State);
   else
     Encoding.Zero(State, Encoding.Rax);
@@ -193,7 +192,7 @@ begin
   const Execution: uint64 := CurrentExecution(F);
   Encoding.IndirectOp(State, cast $8b as uint64, Encoding.Rax, Execution, Layout.ExecutionFrames);
   StoreField(State, Layout.FramePrevious);
-  if not F.ScalarRecursive then
+  if not F.ScalarFrame then
     Encoding.FrameOp(State, cast $8d as uint64, Encoding.Rax, F.Base);
     StoreField(State, Layout.FrameSlots);
     Encoding.Address(State, Encoding.Rax, Code.TargetData, References);
@@ -202,7 +201,7 @@ begin
 
   Encoding.Address(State, Encoding.Rax, Code.TargetData, Metadata);
   StoreField(State, Layout.FrameLayout);
-  if not F.ScalarRecursive then
+  if not F.ScalarFrame then
     // Publish entry roots before the hook can poll or collect.
     Encoding.FrameOp(
       State,
@@ -237,9 +236,8 @@ begin
       Registers.LoadContext(State);
     end if;
   else
-    Encoding.IndirectOp(State, cast $8b as uint64, Encoding.Rax, R11, Layout.TaskStateHooks);
-    Encoding.IndirectOp(State, cast $0b as uint64, Encoding.Rax, R11, Layout.TaskStateActive);
-    Code.EmitBytes(State, [$48, $85, $c0, $74, $05]);
+    Registers.LoadFlags(State, Encoding.Rax, R11);
+    Code.EmitBytes(State, [$74, $05]);
     Encoding.CallImport(State, Imports.FpnEnterHook);
   end if;
 
@@ -273,21 +271,7 @@ begin
   const State: Mem.Address := F.State;
   var Index: uint64 := cast 0 as uint64;
   while Index < Parameters do
-    if Index = cast 0 as uint64 then
-#if target.os = 'windows'
-      Code.EmitBytes(State, [$48, $8b, $01]);
-#else
-      Code.EmitBytes(State, [$48, $8b, $07]);
-#endif
-    else
-#if target.os = 'windows'
-      Code.EmitBytes(State, [$48, $8b, $81]);
-#else
-      Code.EmitBytes(State, [$48, $8b, $87]);
-#endif
-      Code.Emit32(State, Index * cast 8 as uint64);
-    end if;
-
+    Encoding.IndirectOp(State, $8b, Encoding.Rax, Encoding.Arg0, Index * Layout.WordSize);
     Encoding.FrameOp(
       State,
       cast $89 as uint64,
@@ -330,8 +314,12 @@ begin
     EmitMaps(F, Metadata);
   end if;
 
-  const Inherit: boolean := (F.RegisterEntry <> cast 0 as uint64) and F.ScalarRecursive
-    and Registers.PreservesContext(Graph);
+  const Inherit: boolean := (F.RegisterEntry <> cast 0 as uint64) and F.ScalarFrame
+    and Registers.CanInheritContext(Graph);
+  if Inherit then
+    EarlyReturn.Prepare(var F);
+  end if;
+
   Code.SetSlot(State, Code.FunctionOffsets, F.Routine, Code.Here(State));
   if F.RegisterEntry <> cast 0 as uint64 then
     Registers.Unpack(State, F.EntryCount);
@@ -422,9 +410,7 @@ begin
   const State: Mem.Address := F.State;
   if F.PureLeaf then
     Encoding.Address(State, R11, Code.TargetExecutionCells, cast 0 as uint64);
-    Encoding.IndirectOp(State, cast $8b as uint64, Encoding.Rax, R11, Layout.TaskStateHooks);
-    Encoding.IndirectOp(State, cast $0b as uint64, Encoding.Rax, R11, Layout.TaskStateActive);
-    Code.EmitBytes(State, [$48, $85, $c0]);
+    Registers.LoadFlags(State, Encoding.Rax, R11);
     return cast 0 as uint64;
   end if;
 
@@ -445,7 +431,7 @@ begin
     );
   end if;
 
-  if not F.ScalarRecursive then
+  if not F.ScalarFrame then
     Encoding.FrameOp(
       State,
       cast $0b as uint64,
@@ -464,9 +450,11 @@ begin
       Encoding.Rax,
       Frame.ShadowOffset(Layout.FrameReleasing)
     );
+  elsif not F.Borrows then
+    // A scalar exit only loaded the flags. All other paths ended with OR.
+    Code.EmitBytes(State, [$48, $85, $c0]);
   end if;
 
-  Code.EmitBytes(State, [$48, $85, $c0]);
   return Execution;
 end function;
 

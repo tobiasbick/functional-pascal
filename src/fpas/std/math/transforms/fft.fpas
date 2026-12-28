@@ -4,13 +4,11 @@ unit Std.Math.Transforms.Fft;
 
 uses Std.Math as Math;
 uses Std.Math.Complex as Complex;
+uses Std.Math.Transforms.Butterflies as Butterflies;
 uses Std.Math.Transforms.Model as Model;
 
-// Maximum power-of-two FFT plan length (2^28 elements = 4 GiB ComplexBuffer storage).
-const MaxPlanLength: int64 := 268435456;
-
 // Compute the exact direct discrete Fourier transform of Input into a distinct pre-allocated Output buffer.
-// Supports any positive length N >= 1 including non-powers-of-two with zero heap allocations.
+// Supports any positive length, including non-powers of two.
 public function DirectComplex(
   Input: Model.ComplexBuffer;
   Dir: Model.Direction;
@@ -81,7 +79,6 @@ begin
 end function;
 
 // Compute the exact direct discrete Fourier transform of Data in place using a pre-allocated Scratch buffer.
-// Supports any positive length N >= 1 with zero heap allocations.
 public function DirectComplexInPlace(
   Dir: Model.Direction;
   var Data: Model.ComplexBuffer;
@@ -125,7 +122,6 @@ begin
 end function;
 
 // Compute the exact forward direct DFT of real Input samples into a pre-allocated Output buffer.
-// Supports any positive length N >= 1 with zero heap allocations.
 public function DirectReal(
   Input: array of float64;
   var Output: Model.ComplexBuffer
@@ -210,7 +206,7 @@ begin
 end function;
 
 // Precomputed radix-2 Cooley-Tukey FFT plan for a fixed positive power-of-two length.
-// Stores bit-reversal indices and half-length forward twiddle tables for zero-allocation execution.
+// Stores bit-reversal indices and half-length forward twiddle tables for repeated execution.
 public type FftPlan = record
   PlanLength: int64;
   BitReverse: array of int64;
@@ -229,9 +225,7 @@ public type FftPlan = record
       return Error(Model.TransformError.NonPowerOfTwo(Length));
     end if;
 
-    if Length > MaxPlanLength then
-      return Error(Model.TransformError.OutOfRange);
-    end if;
+    discard try Model.ComplexBuffer.PayloadBytes(Length);
 
     var Log2N: int64 := 0;
     var Remaining: int64 := Length;
@@ -276,114 +270,123 @@ public type FftPlan = record
 
   // Return the minimum reusable ComplexBuffer payload size in bytes (Length * 16).
   public function ScratchBytes(Self: FftPlan): int64;
-  ensures (Bytes: int64): Bytes >= 16;
+  ensures (Bytes: int64): Bytes >= Model.SampleBytes;
   begin
-    return Self.PlanLength * 16;
+    return Self.PlanLength * Model.SampleBytes;
   end function;
 end record;
 
-procedure RunButterflies(
+// Apply 1/N before the first butterfly when unscaled sums could overflow.
+// Keep components that could become subnormal in a separate transform so
+// that, for example, a tiny imaginary DC term survives a large real input.
+procedure ScaledInverse(
   Plan: FftPlan;
-  var Re: array of float64;
-  var Im: array of float64;
-  IsInverse: boolean
+  Re: array of float64;
+  Im: array of float64;
+  var Output: Model.ComplexBuffer
 );
 begin
   const N: int64 := Plan.PlanLength;
-  if N <= 1 then
-    return;
-  end if;
+  const Scale: float64 := 1.0 / (cast N as float64);
+  const Limit: float64 := Math.MinNormal * (cast N as float64);
+  var Tiny: Model.ComplexBuffer := Model.ComplexBuffer(Real := [], Imaginary := []);
+  for I: int64 := 0 to N - 1 do
+    const SmallR: boolean := (Re[I] <> 0.0) and (Math.Abs(Re[I]) < Limit);
+    const SmallI: boolean := (Im[I] <> 0.0) and (Math.Abs(Im[I]) < Limit);
+    if SmallR or SmallI then
+      if Tiny.Real.Length() = 0 then
+        Tiny := Model.ComplexBuffer.Zero(N).Unwrap();
+      end if;
 
-  const TwCos: array of float64 := Plan.TwiddleCos;
-  const TwSin: array of float64 := Plan.TwiddleSin;
-  const TwiddleSign: float64 := if IsInverse then
-    -1.0
-  else
-    1.0
-  end if;
+      if SmallR then
+        Tiny.Real[I] := Re[I];
+      end if;
 
-  var Size: int64 := 2;
-  while Size <= N do
-    const Half: int64 := Size div 2;
-    const Stride: int64 := N div Size;
-    var Base: int64 := 0;
-    while Base < N do
-      for J: int64 := 0 to Half - 1 do
-        const Even: int64 := Base + J;
-        const Odd: int64 := Even + Half;
-        const TwiddleIdx: int64 := J * Stride;
-        const Wr: float64 := TwCos[TwiddleIdx];
-        const Wi: float64 := TwiddleSign * TwSin[TwiddleIdx];
-        const OddR: float64 := Re[Odd];
-        const OddI: float64 := Im[Odd];
-        const Tr: float64 := Wr * OddR - Wi * OddI;
-        const Ti: float64 := Wr * OddI + Wi * OddR;
-        const EvenR: float64 := Re[Even];
-        const EvenI: float64 := Im[Even];
-        Re[Even] := EvenR + Tr;
-        Im[Even] := EvenI + Ti;
-        Re[Odd] := EvenR - Tr;
-        Im[Odd] := EvenI - Ti;
-      end for;
+      if SmallI then
+        Tiny.Imaginary[I] := Im[I];
+      end if;
+    end if;
 
-      Base := Base + Size;
-    end while;
+    Output.Real[I] := if SmallR then
+      0.0
+    else
+      Re[I] * Scale
+    end if;
+    Output.Imaginary[I] := if SmallI then
+      0.0
+    else
+      Im[I] * Scale
+    end if;
+  end for;
 
-    Size := Size * 2;
-  end while;
-
-  if IsInverse then
-    const Scale: float64 := 1.0 / (cast N as float64);
+  Butterflies.Run(
+    var Output.Real, var Output.Imaginary, Plan.BitReverse, [], [],
+    Plan.TwiddleCos, Plan.TwiddleSin, true, false
+  );
+  if Tiny.Real.Length() > 0 then
+    Butterflies.Run(
+      var Tiny.Real, var Tiny.Imaginary, Plan.BitReverse, [], [],
+      Plan.TwiddleCos, Plan.TwiddleSin, true, true
+    );
     for I: int64 := 0 to N - 1 do
-      Re[I] := Re[I] * Scale;
-      Im[I] := Im[I] * Scale;
+      Output.Real[I] := Output.Real[I] + Tiny.Real[I];
+      Output.Imaginary[I] := Output.Imaginary[I] + Tiny.Imaginary[I];
     end for;
   end if;
 end procedure;
 
-// Execute a radix-2 FFT in place on Data using Plan with zero heap allocations.
+// Validate both output components before passing writable spans to the kernel.
+function Run(
+  Plan: FftPlan;
+  Dir: Model.Direction;
+  InputRe: array of float64;
+  InputIm: array of float64;
+  var Output: Model.ComplexBuffer
+): result of (boolean, Model.TransformError);
+begin
+  const N: int64 := Plan.PlanLength;
+  if Output.Real.Length() <> N then
+    return Error(Model.TransformError.LengthMismatch(N, Output.Real.Length()));
+  end if;
+
+  if Output.Imaginary.Length() <> N then
+    return Error(Model.TransformError.LengthMismatch(N, Output.Imaginary.Length()));
+  end if;
+
+  const Inverse: boolean := Dir = Model.Direction.Inverse;
+  if Inverse and (N > 1) then
+    // A partial sum contains at most N complex inputs. Bound their
+    // magnitudes by twice the largest absolute real or imaginary component.
+    const Limit: float64 := (0.5 * Math.MaxFinite) / (cast N as float64);
+    if InputRe.Length() = 0 then
+      if Butterflies.NeedsScaling(Output.Real, Output.Imaginary, Limit) then
+        ScaledInverse(Plan, Output.Real, Output.Imaginary, var Output);
+        return Ok(true);
+      end if;
+    elsif Butterflies.NeedsScaling(InputRe, InputIm, Limit) then
+      ScaledInverse(Plan, InputRe, InputIm, var Output);
+      return Ok(true);
+    end if;
+  end if;
+
+  Butterflies.Run(
+    var Output.Real, var Output.Imaginary, Plan.BitReverse, InputRe, InputIm,
+    Plan.TwiddleCos, Plan.TwiddleSin, Inverse, Inverse
+  );
+  return Ok(true);
+end function;
+
+// Execute the radix-2 FFT for Dir on Data in place with Plan.
 public function ExecuteInPlace(
   Plan: FftPlan;
   Dir: Model.Direction;
   var Data: Model.ComplexBuffer
 ): result of (boolean, Model.TransformError);
 begin
-  const N: int64 := Plan.PlanLength;
-  if Data.Real.Length() <> N then
-    return Error(Model.TransformError.LengthMismatch(N, Data.Real.Length()));
-  end if;
-
-  if Data.Imaginary.Length() <> N then
-    return Error(Model.TransformError.LengthMismatch(N, Data.Imaginary.Length()));
-  end if;
-
-  const BitRev: array of int64 := Plan.BitReverse;
-  var Re: array of float64 := Data.Real;
-  Data.Real := [];
-  var Im: array of float64 := Data.Imaginary;
-  Data.Imaginary := [];
-
-  for I: int64 := 0 to N - 1 do
-    const Rev: int64 := BitRev[I];
-    if I < Rev then
-      const TempR: float64 := Re[I];
-      const TempI: float64 := Im[I];
-      Re[I] := Re[Rev];
-      Im[I] := Im[Rev];
-      Re[Rev] := TempR;
-      Im[Rev] := TempI;
-    end if;
-  end for;
-
-  RunButterflies(Plan, var Re, var Im, Dir = Model.Direction.Inverse);
-
-  Data.Real := Re;
-  Data.Imaginary := Im;
-  return Ok(true);
+  return Run(Plan, Dir, [], [], var Data);
 end function;
 
-// Execute a radix-2 FFT from Input into a distinct pre-allocated Output buffer with zero heap allocations.
-// Use ExecuteInPlace when transforming a buffer in place.
+// Execute the radix-2 FFT for Dir from Input into a distinct Output buffer with Plan.
 public function Execute(
   Plan: FftPlan;
   Dir: Model.Direction;
@@ -400,72 +403,21 @@ begin
     return Error(Model.TransformError.LengthMismatch(N, Input.Imaginary.Length()));
   end if;
 
-  if Output.Real.Length() <> N then
-    return Error(Model.TransformError.LengthMismatch(N, Output.Real.Length()));
-  end if;
-
-  if Output.Imaginary.Length() <> N then
-    return Error(Model.TransformError.LengthMismatch(N, Output.Imaginary.Length()));
-  end if;
-
-  const BitRev: array of int64 := Plan.BitReverse;
-  const InRe: array of float64 := Input.Real;
-  const InIm: array of float64 := Input.Imaginary;
-  var OutRe: array of float64 := Output.Real;
-  Output.Real := [];
-  var OutIm: array of float64 := Output.Imaginary;
-  Output.Imaginary := [];
-
-  for I: int64 := 0 to N - 1 do
-    const Rev: int64 := BitRev[I];
-    OutRe[I] := InRe[Rev];
-    OutIm[I] := InIm[Rev];
-  end for;
-
-  RunButterflies(Plan, var OutRe, var OutIm, Dir = Model.Direction.Inverse);
-
-  Output.Real := OutRe;
-  Output.Imaginary := OutIm;
-  return Ok(true);
+  return Run(Plan, Dir, Input.Real, Input.Imaginary, var Output);
 end function;
 
-// Execute a forward radix-2 FFT on real Input samples into a pre-allocated Output buffer with zero heap allocations.
+// Execute a forward radix-2 FFT on real Input into a pre-allocated Output buffer with Plan.
 public function ExecuteReal(
   Plan: FftPlan;
   Input: array of float64;
   var Output: Model.ComplexBuffer
 ): result of (boolean, Model.TransformError);
 begin
-  const N: int64 := Plan.PlanLength;
-  if Input.Length() <> N then
-    return Error(Model.TransformError.LengthMismatch(N, Input.Length()));
+  if Input.Length() <> Plan.PlanLength then
+    return Error(Model.TransformError.LengthMismatch(Plan.PlanLength, Input.Length()));
   end if;
 
-  if Output.Real.Length() <> N then
-    return Error(Model.TransformError.LengthMismatch(N, Output.Real.Length()));
-  end if;
-
-  if Output.Imaginary.Length() <> N then
-    return Error(Model.TransformError.LengthMismatch(N, Output.Imaginary.Length()));
-  end if;
-
-  const BitRev: array of int64 := Plan.BitReverse;
-  var OutRe: array of float64 := Output.Real;
-  Output.Real := [];
-  var OutIm: array of float64 := Output.Imaginary;
-  Output.Imaginary := [];
-
-  for I: int64 := 0 to N - 1 do
-    const Rev: int64 := BitRev[I];
-    OutRe[I] := Input[Rev];
-    OutIm[I] := 0.0;
-  end for;
-
-  RunButterflies(Plan, var OutRe, var OutIm, false);
-
-  Output.Real := OutRe;
-  Output.Imaginary := OutIm;
-  return Ok(true);
+  return Run(Plan, Model.Direction.Forward, Input, [], var Output);
 end function;
 
 // Allocate a result buffer and execute a radix-2 FFT of Input using Plan.

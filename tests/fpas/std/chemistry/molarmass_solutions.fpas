@@ -13,156 +13,7 @@ uses Std.Test as Test;
 uses Std.Test.Assert as Assert;
 uses Std.Units as Units;
 
-function ExpectMolarMassError(
-  Outcome: result of (MolarMass.MolarMassResult, MolarMass.ChemistryError)
-): MolarMass.ChemistryError;
-begin
-  case Outcome of
-    when Ok(_):
-      Assert.Fail('Expected molar mass error');
-      return MolarMass.ChemistryError.OutOfRange;
-    when Error(const Cause: MolarMass.ChemistryError):
-      return Cause;
-  end case;
-end function;
-
-function ExpectSolutionsError of T(
-  Outcome: result of (T, Solutions.ChemistryError)
-): Solutions.ChemistryError;
-begin
-  case Outcome of
-    when Ok(_):
-      Assert.Fail('Expected solutions error');
-      return Solutions.ChemistryError.OutOfRange;
-    when Error(const Cause: Solutions.ChemistryError):
-      return Cause;
-  end case;
-end function;
-
-procedure AssertMissingAtomicWeight(
-  Cause: MolarMass.ChemistryError;
-  ExpectedZ: int64;
-  ExpectedSymbol: string
-);
-begin
-  case Cause of
-    when MolarMass.ChemistryError.MissingAtomicWeight(const AtomicNumber: int64, const Symbol: string):
-      Assert.Equal(ExpectedZ, AtomicNumber);
-      Assert.Equal(ExpectedSymbol, Symbol);
-    when MolarMass.ChemistryError.UnknownElement(_):
-      Assert.Fail('Expected MissingAtomicWeight, got UnknownElement');
-    when MolarMass.ChemistryError.InvalidAtomicNumber(_):
-      Assert.Fail('Expected MissingAtomicWeight, got InvalidAtomicNumber');
-    when MolarMass.ChemistryError.UnknownIsotope(_, _):
-      Assert.Fail('Expected MissingAtomicWeight, got UnknownIsotope');
-    when MolarMass.ChemistryError.MissingIsotopeMass(_, _):
-      Assert.Fail('Expected MissingAtomicWeight, got MissingIsotopeMass');
-    when MolarMass.ChemistryError.InvalidFormula(_, _, _):
-      Assert.Fail('Expected MissingAtomicWeight, got InvalidFormula');
-    when MolarMass.ChemistryError.UnsupportedNotation(_, _):
-      Assert.Fail('Expected MissingAtomicWeight, got UnsupportedNotation');
-    when MolarMass.ChemistryError.CountOverflow(_):
-      Assert.Fail('Expected MissingAtomicWeight, got CountOverflow');
-    when MolarMass.ChemistryError.LimitExceeded(_):
-      Assert.Fail('Expected MissingAtomicWeight, got LimitExceeded');
-    when MolarMass.ChemistryError.NonPositiveVolume:
-      Assert.Fail('Expected MissingAtomicWeight, got NonPositiveVolume');
-    when MolarMass.ChemistryError.NonPositiveValue:
-      Assert.Fail('Expected MissingAtomicWeight, got NonPositiveValue');
-    when MolarMass.ChemistryError.NegativeValue:
-      Assert.Fail('Expected MissingAtomicWeight, got NegativeValue');
-    when MolarMass.ChemistryError.ZeroDivisor:
-      Assert.Fail('Expected MissingAtomicWeight, got ZeroDivisor');
-    when MolarMass.ChemistryError.EmptyEquation:
-      Assert.Fail('Expected MissingAtomicWeight, got EmptyEquation');
-    when MolarMass.ChemistryError.ImpossibleEquation:
-      Assert.Fail('Expected MissingAtomicWeight, got ImpossibleEquation');
-    when MolarMass.ChemistryError.AmbiguousEquation(_):
-      Assert.Fail('Expected MissingAtomicWeight, got AmbiguousEquation');
-    when MolarMass.ChemistryError.CoefficientOverflow:
-      Assert.Fail('Expected MissingAtomicWeight, got CoefficientOverflow');
-    when MolarMass.ChemistryError.OutOfRange:
-      Assert.Fail('Expected MissingAtomicWeight, got OutOfRange');
-  end case;
-end procedure;
-
-procedure AssertMissingIsotopeMass(
-  Cause: MolarMass.ChemistryError;
-  ExpectedZ: int64;
-  ExpectedA: int64
-);
-begin
-  case Cause of
-    when MolarMass.ChemistryError.MissingIsotopeMass(const AtomicNumber: int64, const MassNumber: int64):
-      Assert.Equal(ExpectedZ, AtomicNumber);
-      Assert.Equal(ExpectedA, MassNumber);
-    when MolarMass.ChemistryError.UnknownElement(_):
-      Assert.Fail('Expected MissingIsotopeMass, got UnknownElement');
-    when MolarMass.ChemistryError.InvalidAtomicNumber(_):
-      Assert.Fail('Expected MissingIsotopeMass, got InvalidAtomicNumber');
-    when MolarMass.ChemistryError.UnknownIsotope(_, _):
-      Assert.Fail('Expected MissingIsotopeMass, got UnknownIsotope');
-    when MolarMass.ChemistryError.MissingAtomicWeight(_, _):
-      Assert.Fail('Expected MissingIsotopeMass, got MissingAtomicWeight');
-    when MolarMass.ChemistryError.InvalidFormula(_, _, _):
-      Assert.Fail('Expected MissingIsotopeMass, got InvalidFormula');
-    when MolarMass.ChemistryError.UnsupportedNotation(_, _):
-      Assert.Fail('Expected MissingIsotopeMass, got UnsupportedNotation');
-    when MolarMass.ChemistryError.CountOverflow(_):
-      Assert.Fail('Expected MissingIsotopeMass, got CountOverflow');
-    when MolarMass.ChemistryError.LimitExceeded(_):
-      Assert.Fail('Expected MissingIsotopeMass, got LimitExceeded');
-    when MolarMass.ChemistryError.NonPositiveVolume:
-      Assert.Fail('Expected MissingIsotopeMass, got NonPositiveVolume');
-    when MolarMass.ChemistryError.NonPositiveValue:
-      Assert.Fail('Expected MissingIsotopeMass, got NonPositiveValue');
-    when MolarMass.ChemistryError.NegativeValue:
-      Assert.Fail('Expected MissingIsotopeMass, got NegativeValue');
-    when MolarMass.ChemistryError.ZeroDivisor:
-      Assert.Fail('Expected MissingIsotopeMass, got ZeroDivisor');
-    when MolarMass.ChemistryError.EmptyEquation:
-      Assert.Fail('Expected MissingIsotopeMass, got EmptyEquation');
-    when MolarMass.ChemistryError.ImpossibleEquation:
-      Assert.Fail('Expected MissingIsotopeMass, got ImpossibleEquation');
-    when MolarMass.ChemistryError.AmbiguousEquation(_):
-      Assert.Fail('Expected MissingIsotopeMass, got AmbiguousEquation');
-    when MolarMass.ChemistryError.CoefficientOverflow:
-      Assert.Fail('Expected MissingIsotopeMass, got CoefficientOverflow');
-    when MolarMass.ChemistryError.OutOfRange:
-      Assert.Fail('Expected MissingIsotopeMass, got OutOfRange');
-  end case;
-end procedure;
-
-function IsSolutionErrorKind(
-  Actual: Solutions.ChemistryError;
-  Expected: Solutions.ChemistryError
-): boolean;
-begin
-  return case Actual of
-    when Solutions.ChemistryError.NonPositiveVolume: Expected is
-      Solutions.ChemistryError.NonPositiveVolume;
-    when Solutions.ChemistryError.NonPositiveValue: Expected is
-      Solutions.ChemistryError.NonPositiveValue;
-    when Solutions.ChemistryError.NegativeValue: Expected is Solutions.ChemistryError.NegativeValue;
-    when Solutions.ChemistryError.ZeroDivisor: Expected is Solutions.ChemistryError.ZeroDivisor;
-    when Solutions.ChemistryError.OutOfRange: Expected is Solutions.ChemistryError.OutOfRange;
-    when Solutions.ChemistryError.UnknownElement(_): false;
-    when Solutions.ChemistryError.InvalidAtomicNumber(_): false;
-    when Solutions.ChemistryError.UnknownIsotope(_, _): false;
-    when Solutions.ChemistryError.MissingAtomicWeight(_, _): false;
-    when Solutions.ChemistryError.MissingIsotopeMass(_, _): false;
-    when Solutions.ChemistryError.InvalidFormula(_, _, _): false;
-    when Solutions.ChemistryError.UnsupportedNotation(_, _): false;
-    when Solutions.ChemistryError.CountOverflow(_): false;
-    when Solutions.ChemistryError.LimitExceeded(_): false;
-    when Solutions.ChemistryError.EmptyEquation: false;
-    when Solutions.ChemistryError.ImpossibleEquation: false;
-    when Solutions.ChemistryError.AmbiguousEquation(_): false;
-    when Solutions.ChemistryError.CoefficientOverflow: false;
-  end case;
-end function;
-
-@Test.Fact('MolarMass computes CIAAW 2021 bounds for H2O and Al2(SO4)3 and separates Mr from M')
+@Test.Fact('MolarMass computes CIAAW 2024 bounds for H2O and Al2(SO4)3 and separates Mr from M')
 procedure IntervalAndCorrelatedMolarMass();
 begin
   const MuKgPerMol: float64 := Constants.MolarMassConstant().ToKilogramsPerMole();
@@ -170,7 +21,7 @@ begin
   const WaterMass: MolarMass.MolarMassResult := MolarMass.Calculate(Water).Unwrap();
 
   Assert.IsTrue(WaterMass.HasIntervalWeight);
-  Assert.Equal('IUPAC CIAAW 2021', WaterMass.Edition);
+  Assert.Equal('IUPAC CIAAW 2024', WaterMass.Edition);
   Assert.CloseTo(18.01471, WaterMass.RelativeBounds.Lower(), 1.0e-12);
   Assert.CloseTo(18.01599, WaterMass.RelativeBounds.Upper(), 1.0e-12);
   Assert.CloseTo(
@@ -223,17 +74,17 @@ end procedure;
 procedure MissingWeightAndOverride();
 begin
   const Pertechnetate: Formula.ParsedFormula := Formula.Parse('TcO4').Unwrap();
-  AssertMissingAtomicWeight(
-    ExpectMolarMassError(MolarMass.Calculate(Pertechnetate)),
-    43,
-    'Tc'
+  Assert.IsTrue(
+    MolarMass.Calculate(
+      Pertechnetate
+    ) is Error(MolarMass.ChemistryError.MissingAtomicWeight(43, 'Tc'))
   );
 
   const OverrideItem: MolarMass.WeightOverride := MolarMass.WeightOverride(
     AtomicNumber := 43,
     Weight := Elements.StandardAtomicWeight.ValueWithUncertainty(
-      Value := 97.907212,
-      Uncertainty := 4.0e-6
+      Value := 97.907211206,
+      Uncertainty := 3.628e-6
     ),
     Source := 'AME2020 98Tc'
   );
@@ -243,9 +94,163 @@ begin
     'AME2020 98Tc'
   ).Unwrap();
 
-  Assert.Equal('IUPAC CIAAW 2021 + AME2020 98Tc', Overridden.Edition);
+  Assert.Equal('IUPAC CIAAW 2024 + AME2020 98Tc', Overridden.Edition);
   Assert.IsTrue(Overridden.HasIntervalWeight);
-  Assert.CloseTo(97.907212 + 4.0 * 15.9994, Overridden.NominalRelativeMass, 1.0e-9);
+  Assert.CloseTo(97.907211206 + 4.0 * 15.9994, Overridden.NominalRelativeMass, 1.0e-9);
+end procedure;
+
+@Test.Fact('Neutral hydrate masses include water and ions require an explicit electron model')
+procedure SpeciesMass();
+begin
+  const Hydrate: Formula.ParsedFormula := Formula.ParseSpecies('CuSO4·5H2O').Unwrap();
+  const Mr: float64 := MolarMass.Calculate(Hydrate).Unwrap().NominalRelativeMass;
+  Assert.CloseTo(63.546 + 32.0675 + 9.0 * 15.9994 + 10.0 * 1.007975, Mr, 1.0e-12);
+  const Ion: Formula.ParsedFormula := Formula.ParseSpecies('Fe^2+').Unwrap();
+  Assert.IsTrue(
+    MolarMass.Calculate(Ion) is Error(MolarMass.ChemistryError.UnsupportedNotation(2, _))
+  );
+  Assert.IsTrue(
+    MolarMass.CalculateFromIsotopes(
+      Ion,
+      [Isotopes.ByNuclide(26, 56).Unwrap()]
+    ) is Error(MolarMass.ChemistryError.UnsupportedNotation(2, _))
+  );
+end procedure;
+
+@Test.Fact('Missing and sample-specific sources remain distinguishable from the reference edition')
+procedure SourceLabels();
+begin
+  const Tc: Formula.ParsedFormula := Formula.Parse('Tc').Unwrap();
+  var Weight: MolarMass.WeightOverride := MolarMass.WeightOverride(
+    AtomicNumber := 43,
+    Weight := Elements.StandardAtomicWeight.ValueWithUncertainty(98.0, 0.1),
+    Source := '   '
+  );
+  Assert.IsTrue(
+    MolarMass.CalculateWithOverrides(
+      Tc,
+      [Weight],
+      'sample'
+    ) is Error(MolarMass.ChemistryError.MissingSource(43))
+  );
+  Weight.Source := 'lab';
+  Assert.Equal('lab', MolarMass.CalculateWithOverrides(Tc, [Weight], '').Unwrap().Edition);
+  Assert.Equal(
+    'sample + lab',
+    MolarMass.CalculateWithOverrides(Tc, [Weight], 'sample').Unwrap().Edition
+  );
+  const Water: Formula.ParsedFormula := Formula.Parse('H2O').Unwrap();
+  Assert.Equal(
+    Elements.Edition,
+    MolarMass.CalculateWithOverrides(Water, [Weight], 'sample').Unwrap().Edition
+  );
+  Assert.IsTrue(
+    MolarMass.CalculateWithOverrides(
+      Tc,
+      [Weight, Weight],
+      ''
+    ) is Error(MolarMass.ChemistryError.OutOfRange)
+  );
+
+  var Sample: Isotopes.Isotope := Isotopes.ByNuclide(43, 98).Unwrap();
+  Sample.MassSource := '';
+  Assert.IsTrue(
+    MolarMass.CalculateFromIsotopes(
+      Tc,
+      [Sample]
+    ) is Error(MolarMass.ChemistryError.MissingSource(43))
+  );
+  Sample.MassSource := 'lab';
+  Assert.Equal('lab', MolarMass.CalculateFromIsotopes(Tc, [Sample]).Unwrap().Edition);
+  const Oxygen: Isotopes.Isotope := Isotopes.ByNuclide(8, 16).Unwrap();
+  const Mixed: Formula.ParsedFormula := Formula.Parse('TcO2').Unwrap();
+  Assert.Equal(
+    Isotopes.MassEdition + ' + lab',
+    MolarMass.CalculateFromIsotopes(Mixed, [Sample, Oxygen]).Unwrap().Edition
+  );
+  Assert.IsTrue(
+    MolarMass.CalculateFromIsotopes(
+      Tc,
+      [Sample, Sample]
+    ) is Error(MolarMass.ChemistryError.OutOfRange)
+  );
+  Assert.IsTrue(
+    MolarMass.CalculateFromIsotopes(Tc, []) is Error(MolarMass.ChemistryError.UnknownIsotope(43, 0))
+  );
+end procedure;
+
+@Test.Fact('Finite weights fail before overflowing a bound, count product or accumulated mass')
+procedure MassRange();
+begin
+  const Hydrogen: Formula.ParsedFormula := Formula.Parse('H').Unwrap();
+  const HydrogenPair: Formula.ParsedFormula := Formula.Parse('H2').Unwrap();
+  var H: MolarMass.WeightOverride := MolarMass.WeightOverride(
+    AtomicNumber := 1,
+    Weight := Elements.StandardAtomicWeight.ValueWithUncertainty(1.0e308, 1.0e308),
+    Source := 'boundary'
+  );
+  Assert.IsTrue(
+    MolarMass.CalculateWithOverrides(
+      Hydrogen,
+      [H],
+      ''
+    ) is Error(MolarMass.ChemistryError.OutOfRange)
+  );
+  H.Weight := Elements.StandardAtomicWeight.Interval(1.0, 1.0e308);
+  Assert.IsTrue(
+    MolarMass.CalculateWithOverrides(
+      HydrogenPair,
+      [H],
+      ''
+    ) is Error(MolarMass.ChemistryError.OutOfRange)
+  );
+  const O: MolarMass.WeightOverride := H with
+    AtomicNumber := 8;
+  end with;
+  Assert.IsTrue(
+    MolarMass.CalculateWithOverrides(
+      Formula.Parse('HO').Unwrap(),
+      [H, O],
+      ''
+    ) is Error(MolarMass.ChemistryError.OutOfRange)
+  );
+
+  H.Weight := Elements.StandardAtomicWeight.ValueWithUncertainty(Math.MaxFinite * 0.5, 0.0);
+  Assert.Equal(
+    Math.MaxFinite,
+    MolarMass.CalculateWithOverrides(HydrogenPair, [H], '').Unwrap().NominalRelativeMass
+  );
+  H.Weight := Elements.StandardAtomicWeight.ValueWithUncertainty(1.0e200, 1.0e198);
+  Assert.Equal(
+    2.0e198,
+    MolarMass.CalculateWithOverrides(HydrogenPair, [H], '').Unwrap().RelativeStandardUncertainty
+  );
+end procedure;
+
+@Test.Fact(
+  'Solution products and quotients check the largest finite boundary and nonzero underflow'
+)
+procedure SolutionRange();
+begin
+  const Half: Units.Volume := Units.Volume.FromCubicMeters(0.5);
+  const Two: Units.Volume := Units.Volume.FromCubicMeters(2.0);
+  const Large: Units.AmountOfSubstance := Units.AmountOfSubstance.FromMoles(Math.MaxFinite);
+  const High: Units.AmountConcentration := Units.AmountConcentration.FromMolesPerCubicMeter(
+    Math.MaxFinite
+  );
+  Assert.IsTrue(
+    Solutions.AmountConcentration(Large, Half) is Error(Solutions.ChemistryError.OutOfRange)
+  );
+  Assert.IsTrue(Solutions.SoluteAmount(High, Two) is Error(Solutions.ChemistryError.OutOfRange));
+  const Reduced: Units.AmountConcentration := Solutions.AmountConcentration(Large, Two).Unwrap();
+  Assert.Equal(Math.MaxFinite, Solutions.SoluteAmount(Reduced, Two).Unwrap().ToMoles());
+  const Tiny: Units.AmountOfSubstance := Units.AmountOfSubstance.FromMoles(1.0e-300);
+  Assert.IsTrue(
+    Solutions.AmountConcentration(
+      Tiny,
+      Units.Volume.FromCubicMeters(1.0e300)
+    ) is Error(Solutions.ChemistryError.OutOfRange)
+  );
 end procedure;
 
 @Test.Fact('CalculateFromIsotopes matches heavy water D2O and rejects Missing isotope mass')
@@ -261,7 +266,7 @@ begin
 
   Assert.IsFalse(HeavyWater.HasIntervalWeight);
   Assert.Equal(Isotopes.MassEdition, HeavyWater.Edition);
-  const ExpectedD2O: float64 := 2.0 * 2.014101777844 + 15.994914619257;
+  const ExpectedD2O: float64 := 2.0 * 2.014101777844 + 15.99491461926;
   Assert.CloseTo(ExpectedD2O, HeavyWater.NominalRelativeMass, 1.0e-12);
 
   const TcFormula: Formula.ParsedFormula := Formula.Parse('Tc').Unwrap();
@@ -274,10 +279,11 @@ begin
     MassSource := Isotopes.MassEdition,
     AbundanceSource := Isotopes.AbundanceEdition
   );
-  AssertMissingIsotopeMass(
-    ExpectMolarMassError(MolarMass.CalculateFromIsotopes(TcFormula, [MissingMassTc])),
-    43,
-    98
+  Assert.IsTrue(
+    MolarMass.CalculateFromIsotopes(
+      TcFormula,
+      [MissingMassTc]
+    ) is Error(MolarMass.ChemistryError.MissingIsotopeMass(43, 98))
   );
 end procedure;
 
@@ -369,34 +375,37 @@ begin
   ).Unwrap();
 
   Assert.IsTrue(
-    IsSolutionErrorKind(
-      ExpectSolutionsError(Solutions.AmountConcentration(SoluteHalfMol, ZeroVol)),
-      Solutions.ChemistryError.NonPositiveVolume
-    )
+    Solutions.AmountConcentration(
+      SoluteHalfMol,
+      ZeroVol
+    ) is Error(Solutions.ChemistryError.NonPositiveVolume)
   );
   Assert.IsTrue(
-    IsSolutionErrorKind(
-      ExpectSolutionsError(Solutions.DiluteAmount(Molarity, TwoLiters, OneLiter)),
-      Solutions.ChemistryError.OutOfRange
-    )
+    Solutions.DiluteAmount(
+      Molarity,
+      TwoLiters,
+      OneLiter
+    ) is Error(Solutions.ChemistryError.OutOfRange)
   );
   Assert.IsTrue(
-    IsSolutionErrorKind(
-      ExpectSolutionsError(Solutions.RequiredInitialVolumeForAmount(Molarity, HighConc, TwoLiters)),
-      Solutions.ChemistryError.OutOfRange
-    )
+    Solutions.RequiredInitialVolumeForAmount(
+      Molarity,
+      HighConc,
+      TwoLiters
+    ) is Error(Solutions.ChemistryError.OutOfRange)
   );
   Assert.IsTrue(
-    IsSolutionErrorKind(
-      ExpectSolutionsError(Solutions.RequiredInitialVolumeForAmount(ZeroConc, Molarity, TwoLiters)),
-      Solutions.ChemistryError.ZeroDivisor
-    )
+    Solutions.RequiredInitialVolumeForAmount(
+      ZeroConc,
+      Molarity,
+      TwoLiters
+    ) is Error(Solutions.ChemistryError.ZeroDivisor)
   );
   Assert.IsTrue(
-    IsSolutionErrorKind(
-      ExpectSolutionsError(Solutions.AmountConcentrationFromMass(MassConc, Units.MolarMass.Zero())),
-      Solutions.ChemistryError.NonPositiveValue
-    )
+    Solutions.AmountConcentrationFromMass(
+      MassConc,
+      Units.MolarMass.Zero()
+    ) is Error(Solutions.ChemistryError.NonPositiveValue)
   );
 end procedure;
 

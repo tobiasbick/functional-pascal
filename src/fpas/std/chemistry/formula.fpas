@@ -5,6 +5,7 @@ unit Std.Chemistry.Formula;
 uses Std.Chemistry.Elements as Elements;
 uses Std.Chemistry.Model as Model;
 uses Std.Math.Integer as Integer;
+uses Std.Text.Strings as Strings;
 
 // Shared domain, parsing, lookup, and range errors for formula parsing operations.
 public type ChemistryError = Model.ChemistryError;
@@ -49,7 +50,7 @@ public type ElementCount = record
   public Count: int64;
 end record;
 
-// Immutable result of parsing and expanding a neutral, non-hydrated chemical formula.
+// Aggregated atom counts and charge of one chemical species.
 public type ParsedFormula = record
   // Original formula string supplied to the parser.
   public Source: string;
@@ -59,6 +60,8 @@ public type ParsedFormula = record
   public DisplayOrder: array of ElementCount;
   // Sum of Count over all entries in Elements.
   public TotalAtoms: int64;
+  // Signed net charge in elementary charge units. Neutral formulas have charge zero.
+  public Charge: int64 := 0;
 
   // Return the number of distinct elements in Self.
   public function DistinctElements(Self: ParsedFormula): int64;
@@ -147,13 +150,7 @@ begin
     return Some(ChemistryError.UnsupportedNotation(Pos, 'charge notation is not supported'));
   end if;
 
-  if Byte = 46 then
-    return Some(
-      ChemistryError.UnsupportedNotation(Pos, 'hydrate or adduct notation is not supported')
-    );
-  end if;
-
-  if (Byte = 194) and (Pos + 1 < Bytes.Length()) and (Bytes[Pos + 1] = 183) then
+  if (Byte = 46) or ((Byte = 194) and (Pos + 1 < Bytes.Length()) and (Bytes[Pos + 1] = 183)) then
     return Some(
       ChemistryError.UnsupportedNotation(Pos, 'hydrate or adduct notation is not supported')
     );
@@ -489,6 +486,90 @@ begin
       TotalAtoms := TotalAtoms
     )
   );
+end function;
+
+// Parse a neutral formula or one explicit ion or hydrate suffix in Text using the default limits.
+public function ParseSpecies(Text: string): result of (ParsedFormula, ChemistryError);
+ensures (Outcome: result of (ParsedFormula, ChemistryError)): not Outcome.IsOk()
+  or (Outcome.Unwrap().TotalAtoms >= 1);
+begin
+  return ParseSpeciesWithLimits(Text, FormulaLimits.DefaultLimits());
+end function;
+
+// Parse Text with the same Limits as ParseWithLimits. Accept a final caret, optional positive
+// charge magnitude and sign, or a middle dot, optional positive multiplier and H2O.
+// Return UnsupportedNotation for a bare charge sign, decimal point or other adduct.
+public function ParseSpeciesWithLimits(
+  Text: string;
+  Limits: FormulaLimits
+): result of (ParsedFormula, ChemistryError);
+ensures (Outcome: result of (ParsedFormula, ChemistryError)): not Outcome.IsOk()
+  or ((Outcome.Unwrap().Source = Text) and (Outcome.Unwrap().TotalAtoms >= 1));
+begin
+  const MaxChargeMagnitude: int64 := 9223372036854775807;
+  const Bytes: array of uint8 := Text.ToUtf8Bytes();
+  if not LimitsAreValid(Limits) or (Bytes.Length() > Limits.MaxInputLength) then
+    return Error(ChemistryError.LimitExceeded('invalid limits or excessive formula length'));
+  end if;
+
+  case Strings.IndexOf(Text, '^') of
+    when Some(const Marker: int64):
+      const Host: ParsedFormula := try ParseWithLimits(Strings.Slice(Text, 0, Marker), Limits);
+      const Count: CountParse := try ParseCount(Bytes, Marker + 1, MaxChargeMagnitude);
+      if (Count.NextPos <> Text.Length() - 1) or not (Strings.EndsWith(
+        Text,
+        '+'
+      ) or Strings.EndsWith(Text, '-'))
+      then
+        return Error(ChemistryError.UnsupportedNotation(Marker, 'expected a final charge sign'));
+      end if;
+
+      const Charge: int64 := if Strings.EndsWith(Text, '+') then
+        Count.Value
+      else
+        -Count.Value
+      end if;
+      return Ok(
+        Host with
+          Source := Text;
+          Charge := Charge;
+        end with
+      );
+    when None:
+      null;
+  end case;
+
+  case Strings.IndexOf(Text, '·') of
+    when Some(const Dot: int64):
+      if Dot = 0 then
+        return Error(
+          ChemistryError.InvalidFormula(0, FormulaErrorKind.Empty, 'missing hydrate host')
+        );
+      end if;
+
+      const Host: string := Strings.Slice(Text, 0, Dot);
+      const Start: int64 := Host.ToUtf8Bytes().Length() + 2;
+      const Count: CountParse := try ParseCount(Bytes, Start, Limits.MaxAtomCount);
+      if (Count.NextPos <> Bytes.Length() - 3) or not Strings.EndsWith(Text, 'H2O') then
+        return Error(ChemistryError.UnsupportedNotation(Start, 'expected a terminal water group'));
+      end if;
+
+      if Integer.CheckedMultiply(Count.Value, 2) is None then
+        return Error(ChemistryError.CountOverflow(Start));
+      end if;
+
+      // The parentheses occupy the same two bytes as the middle dot. Reuse normal
+      // group expansion, count aggregation, display order and all configured limits.
+      const Digits: string := Strings.Slice(Text, Dot + 1, Count.NextPos - Start);
+      const Expanded: ParsedFormula := try ParseWithLimits(Host + '(H2O)' + Digits, Limits);
+      return Ok(
+        Expanded with
+          Source := Text;
+        end with
+      );
+    when None:
+      return ParseWithLimits(Text, Limits);
+  end case;
 end function;
 
 end unit;

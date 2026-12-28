@@ -319,6 +319,16 @@ begin
     Assert.Equal(Offset + 4.0, Summary.Maximum);
 
     const Stream: Stats.RunningStats := PushRange(Values, 0, Values.Length() - 1);
+    const Empty: Stats.RunningStats := Stats.RunningStats.Empty();
+    const Batch: Stats.RunningStats := Empty.PushBatch(
+      [Values[0]]
+    ).PushBatch([]).PushBatch(Values[1..3]);
+    Assert.Equal(0, Empty.PushBatch([]).Count());
+    Assert.Equal(Stream.Count(), Batch.Count());
+    Assert.Equal(Stream.Mean().Unwrap(), Batch.Mean().Unwrap());
+    Assert.Equal(Stream.SampleVariance().Unwrap(), Batch.SampleVariance().Unwrap());
+    Assert.Equal(Stream.Minimum().Unwrap(), Batch.Minimum().Unwrap());
+    Assert.Equal(Stream.Maximum().Unwrap(), Batch.Maximum().Unwrap());
     Assert.Equal(4, Stream.Count());
     Assert.CloseTo(Summary.Mean, Stream.Mean().Unwrap(), 0.0);
     Assert.CloseTo(Summary.PopulationVariance, Stream.PopulationVariance().Unwrap(), 1.0e-14);

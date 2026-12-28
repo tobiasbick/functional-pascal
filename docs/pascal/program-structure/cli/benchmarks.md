@@ -112,6 +112,8 @@ A negative value means the candidate took less time. The win count compares indi
 
 ## Workloads
 
+See the [scientific computing benchmarks](benchmark-science.md) for paired release measurements on Windows and Linux.
+
 | Benchmark | Target | Coverage |
 | --- | --- | --- |
 | `self-build` | [fpas.fpasproj](../../../../src/fpas/compiler/fpas.fpasproj) | Uncached full native compiler self-build and executable size |
@@ -129,6 +131,7 @@ A negative value means the candidate took less time. The win count compares indi
 | `search` | [search.fpasproj](../../../../benchmarks/std/text/search.fpasproj), [search.fpas](../../../../benchmarks/std/text/search.fpas) | Byte and substring membership, `Strings.IndexOf` with absent and trailing ASCII separators, replacement and trimming |
 | `returns` | [returns.fpasproj](../../../../benchmarks/runtime/returns.fpasproj), [returns.fpas](../../../../benchmarks/runtime/returns.fpas) | Return a new record for three inputs out of four. Return an existing record for the fourth input. |
 | `membership` | [membership.fpasproj](../../../../benchmarks/runtime/membership.fpasproj), [membership.fpas](../../../../benchmarks/runtime/membership.fpas) | Test 17 constant enum values and integers. Each group of 24 lookups has 17 hits and 7 misses. |
+| `integer` | [integer.fpasproj](../../../../benchmarks/runtime/integer.fpasproj), [integer.fpas](../../../../benchmarks/runtime/integer.fpas) | Measure masked products, signed clock offsets, a base-257 identifier, unsigned time conversions, sample phase updates and absolute differences between successive counter values. Each case uses 33,554,432 iterations or 32,768 in quick mode. |
 | `arrays` | [arrays.fpasproj](../../../../benchmarks/runtime/arrays.fpasproj), [arrays.fpas](../../../../benchmarks/runtime/arrays.fpas) | Stable sorting of mixed and ordered data, filtering and unchanged byte updates |
 | `dictionary` | [dictionary.fpasproj](../../../../benchmarks/runtime/dictionary.fpasproj), [dictionary.fpas](../../../../benchmarks/runtime/dictionary.fpas) | Key and value arrays, paired 32-bit halves in keys and unchanged updates |
 | `schema` | [schema.fpasproj](../../../../benchmarks/std/text/schema.fpasproj), [schema.fpas](../../../../benchmarks/std/text/schema.fpas) | Validate valid and invalid nested arrays against a compiled JSON schema |
@@ -199,14 +202,21 @@ The pipe test includes writer startup in elapsed time. Only the reader process r
 It transfers 68 KiB in quick mode and 1 MiB in normal mode. Both sizes require multiple reads.
 Windows must allow the writer to connect to the local named pipe.
 
-The standalone [fib.fpasproj](../../../../benchmarks/runtime/fib.fpasproj) and
-[fib.fpas](../../../../benchmarks/runtime/fib.fpas) workload mirrors `drujensen/fib`
-with naive recursive `uint64` arithmetic (`2971215073` for `47`, `832040` for `30`
-with `--quick`). It is excluded from the default runner groups.
-
 The text report shows cumulative managed allocation size under `Alloc` and cumulative native allocation size under `Native`.
 `Heap peak` shows peak live managed bytes. `RSS peak` shows peak resident process memory.
 These measures overlap. Do not add them together.
+
+## Recursive Fibonacci
+
+Two standalone workloads follow the recursive `uint64` calculation in [drujensen/fib](https://github.com/drujensen/fib).
+The [FPAS project](../../../../benchmarks/runtime/fib.fpasproj) uses [checked arithmetic](../../../../benchmarks/runtime/fib.fpas).
+The [FPASM project](../../../../benchmarks/fpasm/fib.fpasproj) has a [matching caller](../../../../benchmarks/fpasm/fib.fpas) and a [wrapping integer kernel](../../../../benchmarks/fpasm/fib/kernel.fpasm).
+Both return `2971215073` for input 47 and `832040` for input 30 in quick mode. Neither input overflows.
+The default benchmark groups exclude these programs.
+
+[Partial inlining](../compiler/native-layout.md#partial-inlining) can reduce the number of calls in a release build.
+For these two kernels, the compiler can evaluate inputs 2 through 9 and keep both recursive calls for larger inputs.
+Profiling counts the original calls, so its elapsed time does not measure the optimized path.
 
 ## Collection values
 

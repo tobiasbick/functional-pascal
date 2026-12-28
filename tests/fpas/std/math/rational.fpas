@@ -178,6 +178,9 @@ begin
   AssertOverflow(Rational.Fraction.Create(MinI64, -1));
   AssertOverflow(Rational.Fraction.Create(1, MinI64));
   AssertOverflow(MinFrac.Negate());
+  AssertOverflow(Rational.Fraction.Create(MinI64, 3).Unwrap().Negate());
+  AssertFraction(0, 1, Rational.Fraction.Zero().Negate().Unwrap());
+  AssertFraction(-MaxI64, 3, Rational.Fraction.Create(MaxI64, 3).Unwrap().Negate().Unwrap());
   AssertOverflow(MinFrac.Abs());
   AssertOverflow(MinFrac.Reciprocal());
 end procedure;

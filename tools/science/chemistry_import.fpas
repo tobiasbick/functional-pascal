@@ -1,0 +1,267 @@
+// [Documentation](../../docs/pascal/std/chemistry.md#reproduce-the-catalogues)
+
+program ChemistryImport;
+
+uses Std.Chemistry.Elements as Elements;
+uses Std.Console as Console;
+uses Std.Crypto.Hash as Hash;
+uses Std.Io.Fs.File as File;
+uses Std.Process as Process;
+uses Std.Text.Format as Number;
+uses Std.Text.Parse as Parse;
+uses Std.Text.Strings as Strings;
+
+// Pin the raw bytes, including line endings, before applying edition-specific column rules.
+function Pinned(Path: string; Expected: string): string;
+begin
+  const Hex: string := '0123456789ABCDEF';
+  var Digest: string := '';
+  for Byte: uint8 in Hash.Sha256File(Path).Unwrap() do
+    const Value: int64 := cast Byte as int64;
+    Digest := Digest + cast Hex[Value div 16] as string + cast Hex[Value mod 16] as string;
+  end for;
+
+  if Digest <> Expected then
+    panic($"Unexpected SHA-256 for {Path}, got {Digest}");
+  end if;
+
+  return Path;
+end function;
+
+// Read the pinned CIAAW HTML tables. A continuation row has two cells.
+function Rows(Path: string): array of string;
+begin
+  const Text: string := File.ReadText(Path).Unwrap();
+  const Body: string := Strings.Split(Strings.Split(Text, '<tbody>')[1], '<tfoot>')[0];
+  return Strings.Split(Strings.Replace(Body, '&nbsp;', ''), '</tr>');
+end function;
+
+function Cell(Column: string): string;
+begin
+  const Parts: array of string := Strings.Split(Column, '>');
+  return Strings.Replace(Parts[Parts.Length() - 1], ' ', '');
+end function;
+
+function Integer(Field: string): int64;
+begin
+  return Parse.Int64(Strings.Trim(Field), Number.Radix.Decimal).Unwrap();
+end function;
+
+// Convert the last-digit uncertainty in parentheses to a decimal literal.
+function Values(Field: string): array of string;
+begin
+  if Strings.StartsWith(Field, '[') and Strings.EndsWith(Field, ']') then
+    const Bounds: array of string := Strings.Split(
+      Strings.Slice(Field, 1, Field.Length() - 2),
+      ','
+    );
+    if (Bounds.Length() <> 2) or (Parse.Float64(
+      Bounds[0]
+    ).Unwrap() > Parse.Float64(Bounds[1]).Unwrap())
+    then
+      panic('Invalid interval ' + Field);
+    end if;
+
+    return Bounds;
+  elsif Field = '1' then
+    return ['1.0', '0.0'];
+  end if;
+
+  const Parts: array of string := Strings.Split(Field, '(');
+  if (Parts.Length() <> 2) or (not Strings.EndsWith(Field, ')')) then
+    panic('Invalid measurement ' + Field);
+  end if;
+
+  const Digits: int64 := Strings.Split(Parts[0], '.')[1].Length();
+  const Units: int64 := Integer(Strings.Slice(Parts[1], 0, Parts[1].Length() - 1));
+  return [Parts[0], $"{Units}.0e-{Digits}"];
+end function;
+
+procedure VerifyWeights(Path: string);
+begin
+  const Table: array of string := Rows(Path);
+  if Table.Length() <> Elements.ElementCount + 1 then
+    panic('Expected 118 atomic weights');
+  end if;
+
+  for Z: int64 := 1 to Elements.ElementCount do
+    const Cells: array of string := Strings.Split(Table[Z - 1], '</td>');
+    const Element: Elements.Element := Elements.ByAtomicNumber(Z).Unwrap();
+    if (Integer(Cell(Cells[0])) <> Z) or (Cell(Cells[1]) <> Element.Symbol) then
+      panic($"Invalid element key at Z={Z}");
+    end if;
+
+    const Field: string := Cell(Cells[3]);
+    var Match: boolean := false;
+    case Element.Weight of
+      when Elements.StandardAtomicWeight.Missing:
+        Match := Field = '&mdash;';
+      when Elements.StandardAtomicWeight.Interval(const Low: float64, const High: float64):
+        const Bounds: array of string := Values(Field);
+        Match := Strings.StartsWith(Field, '[') and (Low = Parse.Float64(
+          Bounds[0]
+        ).Unwrap()) and (High = Parse.Float64(Bounds[1]).Unwrap());
+      when Elements.StandardAtomicWeight.ValueWithUncertainty(const Value: float64, const StdU: float64):
+        const Pair: array of string := Values(Field);
+        Match := not Strings.StartsWith(Field, '[') and (Value = Parse.Float64(
+          Pair[0]
+        ).Unwrap()) and (StdU = Parse.Float64(Pair[1]).Unwrap());
+    end case;
+
+    if not Match then
+      panic($"Weight mismatch for Z={Z} in {Field}");
+    end if;
+  end for;
+end procedure;
+
+// Join on both Z and A. AME columns are zero-based offsets into ASCII rows.
+function Mass(Lines: array of string; Z: int64; A: int64; Symbol: string): string;
+begin
+  const HeaderLines: int64 := 36;
+  const ProtonColumn: int64 := 9;
+  const MassNumberColumn: int64 := 14;
+  const SymbolColumn: int64 := 20;
+  const WholeColumn: int64 := 106;
+  const FractionColumn: int64 := 110;
+  const UncertaintyColumn: int64 := 123;
+  var Result: string := '';
+  for I: int64 := HeaderLines to Lines.Length() - 1 do
+    const Line: string := Lines[I];
+    if (Line.Length() > UncertaintyColumn) and (Integer(
+      Strings.Slice(Line, MassNumberColumn, 5)
+    ) = A) and (Integer(Strings.Slice(Line, ProtonColumn, 5)) = Z)
+    then
+      if (Result <> '') or (Strings.Trim(Strings.Slice(Line, SymbolColumn, 3)) <> Symbol) then
+        panic($"Duplicate or invalid AME key for {A}{Symbol}");
+      end if;
+      const Whole: string := Strings.Trim(Strings.Slice(Line, WholeColumn, 3));
+      const Fraction: string := Strings.Trim(
+        Strings.Slice(Line, FractionColumn, UncertaintyColumn - FractionColumn)
+      );
+      const ErrorText: string := Strings.Trim(
+        Strings.Slice(Line, UncertaintyColumn, Line.Length() - UncertaintyColumn)
+      );
+      const Daltons: string := Whole + '.' + Strings.Replace(Fraction, '.', '');
+      if (Strings.IndexOf(
+        Fraction,
+        '.'
+      ) <> Some(
+        6
+      )) or (Parse.Float64(Daltons).Unwrap() <= 0.0) or (Parse.Float64(ErrorText).Unwrap() < 0.0)
+      then
+        panic($"Invalid AME mass for {A}{Symbol}");
+      end if;
+
+      Result := Daltons + ', ' + ErrorText + 'e-6';
+    end if;
+  end for;
+
+  if Result = '' then
+    panic($"Missing AME mass for {A}{Symbol}");
+  end if;
+
+  return Result;
+end function;
+
+function Abundance(Field: string): string;
+begin
+  const Pair: array of string := Values(Field);
+  const Interval: boolean := Strings.StartsWith(Field, '[');
+  const Kind: string := if Interval then
+    'Interval'
+  else
+    'ValueWithUncertainty'
+  end if;
+  for Value: string in Pair do
+    const Fraction: float64 := Parse.Float64(Value).Unwrap();
+    if (Fraction < 0.0) or (Fraction > 1.0) then
+      panic('Invalid abundance ' + Field);
+    end if;
+  end for;
+
+  return Kind + '(' + Pair[0] + ', ' + Pair[1] + ')';
+end function;
+
+function Row(Lines: array of string; Z: int64; A: int64; Kind: string): string;
+begin
+  const Symbol: string := Elements.ByAtomicNumber(Z).Unwrap().Symbol;
+  const Measured: string := Mass(Lines, Z, A, Symbol);
+  return $"MakeIsotope({Z}, '{Symbol}', {A}, {Measured}, IsotopeAbundance.{Kind})";
+end function;
+
+procedure ImportIsotopes(Path: string; Lines: array of string);
+begin
+  var Z: int64 := 0;
+  var LastA: int64 := 0;
+  var Entries: array of string := [];
+  var Count: int64 := 0;
+  for Text: string in Rows(Path) do
+    const Cells: array of string := Strings.Split(Text, '</td>');
+    if Cells.Length() = 1 then
+      continue;
+    end if;
+
+    var Offset: int64 := 0;
+    if Cells.Length() > 3 then
+      if Entries.Length() > 0 then
+        if (Z = 1) or (Z = 6) then
+          Entries := Entries + [Row(Lines, Z, LastA + 1, 'SyntheticOrTrace')];
+        end if;
+
+        Console.WriteLn($"when {Z}: [" + Strings.Join(Entries, ', ') + '];');
+        Count := Count + Entries.Length();
+        Entries := [];
+      end if;
+      const NextZ: int64 := Integer(Cell(Cells[0]));
+      if (NextZ <= Z) or (Elements.ByAtomicNumber(NextZ).Unwrap().Symbol <> Cell(Cells[1])) then
+        panic($"Invalid abundance key at Z={NextZ}");
+      end if;
+
+      Z := NextZ;
+      LastA := 0;
+      Offset := 3;
+    end if;
+
+    if Z = 43 then
+      Entries := [Row(Lines, 43, 98, 'Missing')];
+    elsif (Z <= 20) or (Z = 26) or (Z = 29) or (Z = 83) then
+      const A: int64 := Integer(Cell(Cells[Offset]));
+      if (A < Z) or (A <= LastA) then
+        panic($"Invalid isotope key Z={Z}, A={A}");
+      end if;
+
+      LastA := A;
+      Entries := Entries + [Row(Lines, Z, A, Abundance(Cell(Cells[Offset + 1])))];
+    end if;
+  end for;
+
+  if (Z <> 92) or (Count <> 57) then
+    panic($"Unexpected catalogue size {Count} or final atomic number {Z}");
+  end if;
+end procedure;
+
+begin
+  const Args: array of string := Process.Arguments();
+  if Args.Length() <> 1 then
+    panic('Expected a directory containing the three pinned data files');
+  end if;
+
+  const Root: string := Args[0] + '/';
+  const Weights: string := Pinned(
+    Root + 'atomic-weights.htm',
+    'B48282594B1FB01EEE3CBC9D469CE5E3483B628157EA1B09EDE33E3476895CF2'
+  );
+  const Abundances: string := Pinned(
+    Root + 'isotopic-abundances.htm',
+    'E11C0196ECF95A665C675B3598A3A1A40182F15B256A49C6FBE7F16B0C0B31F9'
+  );
+  const Masses: string := Pinned(
+    Root + 'mass_1.mas20.txt',
+    'E8599C6D7F724FAC91934E59F1B9DE8FB8F63E820F4B39456B790665ED2A3307'
+  );
+  VerifyWeights(Weights);
+  ImportIsotopes(Abundances, Strings.Split(File.ReadText(Masses).Unwrap(), #10));
+end;
+
+end program;
+

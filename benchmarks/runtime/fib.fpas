@@ -1,4 +1,4 @@
-// [Documentation](../../docs/pascal/program-structure/cli/benchmarks.md#workloads)
+// [Documentation](../../docs/pascal/program-structure/cli/benchmarks.md#recursive-fibonacci)
 
 program BenchFib;
 

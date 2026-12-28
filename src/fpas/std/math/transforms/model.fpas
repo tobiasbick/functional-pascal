@@ -4,9 +4,10 @@ unit Std.Math.Transforms.Model;
 
 uses Std.Math as Math;
 uses Std.Math.Complex as Complex;
+uses Std.Math.Integer as Integer;
 
-// Maximum number of complex elements allowed in one ComplexBuffer (2^28 elements = 4 GiB total).
-const MaxBufferLength: int64 := 268435456;
+// Payload bytes for the real and imaginary float64 components of one sample.
+public const SampleBytes: int64 := 16;
 
 // Recoverable input, shape, and range errors for discrete transforms.
 public type TransformError = error
@@ -64,18 +65,32 @@ public type ComplexBuffer = record
   // Imaginary component array matching Real in length.
   public Imaginary: array of float64;
 
-  // Allocate a zero-filled ComplexBuffer of positive Length.
-  // Return EmptyInput for zero, or OutOfRange for negative or oversized Length.
-  public static function Zero(Length: int64): result of (ComplexBuffer, TransformError);
+  // Return the payload bytes for Length complex samples without creating the arrays.
+  // Return EmptyInput for zero or OutOfRange if the length is negative or the byte count overflows.
+  public static function PayloadBytes(Length: int64): result of (int64, TransformError);
+  ensures (Size: result of (int64, TransformError)): not Size.IsOk() or (Size.Unwrap() >=
+    SampleBytes);
   begin
     if Length = 0 then
       return Error(TransformError.EmptyInput);
     end if;
 
-    if (Length < 0) or (Length > MaxBufferLength) then
+    if Length < 0 then
       return Error(TransformError.OutOfRange);
     end if;
 
+    case Integer.CheckedMultiply(Length, SampleBytes) of
+      when Some(const Bytes: int64):
+        return Ok(Bytes);
+      when None:
+        return Error(TransformError.OutOfRange);
+    end case;
+  end function;
+
+  // Allocate a zero-filled ComplexBuffer of positive Length after checking its payload size.
+  public static function Zero(Length: int64): result of (ComplexBuffer, TransformError);
+  begin
+    discard try ComplexBuffer.PayloadBytes(Length);
     return Ok(
       ComplexBuffer(
         Real := array.CreateFilled(Length, 0.0),
@@ -94,14 +109,7 @@ public type ComplexBuffer = record
       return Error(TransformError.LengthMismatch(Real.Length(), Imaginary.Length()));
     end if;
 
-    if Real.Length() = 0 then
-      return Error(TransformError.EmptyInput);
-    end if;
-
-    if Real.Length() > MaxBufferLength then
-      return Error(TransformError.OutOfRange);
-    end if;
-
+    discard try ComplexBuffer.PayloadBytes(Real.Length());
     if not CheckAllFinite(Real) or not CheckAllFinite(Imaginary) then
       return Error(TransformError.OutOfRange);
     end if;
@@ -114,14 +122,7 @@ public type ComplexBuffer = record
     Samples: array of float64
   ): result of (ComplexBuffer, TransformError);
   begin
-    if Samples.Length() = 0 then
-      return Error(TransformError.EmptyInput);
-    end if;
-
-    if Samples.Length() > MaxBufferLength then
-      return Error(TransformError.OutOfRange);
-    end if;
-
+    discard try ComplexBuffer.PayloadBytes(Samples.Length());
     if not CheckAllFinite(Samples) then
       return Error(TransformError.OutOfRange);
     end if;
@@ -137,13 +138,7 @@ public type ComplexBuffer = record
   ): result of (ComplexBuffer, TransformError);
   begin
     const Count: int64 := Values.Length();
-    if Count = 0 then
-      return Error(TransformError.EmptyInput);
-    end if;
-
-    if Count > MaxBufferLength then
-      return Error(TransformError.OutOfRange);
-    end if;
+    discard try ComplexBuffer.PayloadBytes(Count);
 
     var RealPart: array of float64 := array.CreateFilled(Count, 0.0);
     var ImagPart: array of float64 := array.CreateFilled(Count, 0.0);
@@ -191,7 +186,7 @@ public type ComplexBuffer = record
     Target.Imaginary[Index] := Item.Imaginary;
   end procedure;
 
-  // Zero both component arrays of Target in place without heap allocation.
+  // Zero both component arrays of Target in place.
   // Declared static because FPAS forbids var Self on instance methods.
   public static procedure Clear(var Target: ComplexBuffer);
   requires Target.Real.Length() = Target.Imaginary.Length();

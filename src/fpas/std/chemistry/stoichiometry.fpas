@@ -23,7 +23,7 @@ public type ElementBalance = record
   public AtomsPerSide: int64;
 end record;
 
-// Balanced chemical equation with smallest positive integer coefficients and atom-balance checks.
+// Smallest positive integer coefficients with verified element and charge conservation.
 public type BalancedEquation = record
   // Strictly positive stoichiometric coefficients matching the input reactant order.
   public ReactantCoefficients: array of int64;
@@ -31,6 +31,8 @@ public type BalancedEquation = record
   public ProductCoefficients: array of int64;
   // Atom conservation proof records sorted ascending by atomic number.
   public ElementChecks: array of ElementBalance;
+  // Signed net charge on either side of the equation, in elementary charge units.
+  public ChargePerSide: int64 := 0;
 end record;
 
 type ElementEntry = record
@@ -45,13 +47,8 @@ begin
   case Outcome of
     when Ok(const Value: Rational.Fraction):
       return Ok(Value);
-    when Error(const Cause: Rational.RationalError):
-      case Cause of
-        when Rational.RationalError.ZeroDenominator:
-          return Error(Model.ChemistryError.CoefficientOverflow);
-        when Rational.RationalError.Overflow:
-          return Error(Model.ChemistryError.CoefficientOverflow);
-      end case;
+    when Error(_):
+      return Error(Model.ChemistryError.CoefficientOverflow);
   end case;
 end function;
 
@@ -118,7 +115,8 @@ end function;
 
 function CollectElements(
   Reactants: array of Formula.ParsedFormula;
-  Products: array of Formula.ParsedFormula
+  Products: array of Formula.ParsedFormula;
+  var HasCharge: boolean
 ): result of (array of ElementEntry, ChemistryError);
 begin
   var Seen: dict of int64 to boolean := [:];
@@ -126,10 +124,12 @@ begin
 
   for Item: Formula.ParsedFormula in Reactants do
     discard try RecordFormulaElements(Item, var Seen, var Unique);
+    HasCharge := HasCharge or (Item.Charge <> 0);
   end for;
 
   for Item: Formula.ParsedFormula in Products do
     discard try RecordFormulaElements(Item, var Seen, var Unique);
+    HasCharge := HasCharge or (Item.Charge <> 0);
   end for;
 
   var Elements: array of ElementEntry := ArrayList.Finish(Unique);
@@ -204,34 +204,44 @@ end function;
 function BuildMatrix(
   Elements: array of ElementEntry;
   Reactants: array of Formula.ParsedFormula;
-  Products: array of Formula.ParsedFormula
+  Products: array of Formula.ParsedFormula;
+  RowCount: int64
 ): result of (array of Rational.Fraction, ChemistryError);
 begin
   const ReactantCount: int64 := Reactants.Length();
   const SpeciesCount: int64 := try CheckedAddSize(ReactantCount, Products.Length());
-  const CellCount: int64 := try CheckedMultiplySize(Elements.Length(), SpeciesCount);
+  const CellCount: int64 := try CheckedMultiplySize(RowCount, SpeciesCount);
   var Matrix: array of Rational.Fraction := array.CreateFilled(
     CellCount,
     Rational.Fraction.Zero()
   );
 
-  for Col: int64 := 0 to ReactantCount - 1 do
-    for Entry: Formula.ElementCount in Reactants[Col].Elements do
+  for Col: int64 := 0 to SpeciesCount - 1 do
+    const Product: boolean := Col >= ReactantCount;
+    const Species: Formula.ParsedFormula := if Product then
+      Products[Col - ReactantCount]
+    else
+      Reactants[Col]
+    end if;
+    for Entry: Formula.ElementCount in Species.Elements do
       const Row: int64 := FindElementRow(Elements, Entry.AtomicNumber);
       const CellIdx: int64 := Row * SpeciesCount + Col;
-      const Delta: Rational.Fraction := Rational.Fraction.FromInt(Entry.Count);
-      Matrix[CellIdx] := try MapRational(Matrix[CellIdx].Add(Delta));
+      const Delta: int64 := if Product then
+        -Entry.Count
+      else
+        Entry.Count
+      end if;
+      Matrix[CellIdx] := try MapRational(Matrix[CellIdx].Add(Rational.Fraction.FromInt(Delta)));
     end for;
-  end for;
 
-  for Idx: int64 := 0 to Products.Length() - 1 do
-    const Col: int64 := ReactantCount + Idx;
-    for Entry: Formula.ElementCount in Products[Idx].Elements do
-      const Row: int64 := FindElementRow(Elements, Entry.AtomicNumber);
-      const CellIdx: int64 := Row * SpeciesCount + Col;
-      const Delta: Rational.Fraction := Rational.Fraction.FromInt(Entry.Count);
-      Matrix[CellIdx] := try MapRational(Matrix[CellIdx].Subtract(Delta));
-    end for;
+    if Species.Charge <> 0 then
+      const Charge: int64 := if Product then
+        try CheckedMultiplyCoeff64(-1, Species.Charge)
+      else
+        Species.Charge
+      end if;
+      Matrix[Elements.Length() * SpeciesCount + Col] := Rational.Fraction.FromInt(Charge);
+    end if;
   end for;
 
   return Ok(Matrix);
@@ -401,6 +411,20 @@ begin
   return Ok(Total);
 end function;
 
+function SumCharge(
+  Formulas: array of Formula.ParsedFormula;
+  Coeffs: array of int64
+): result of (int64, ChemistryError);
+begin
+  var Total: int64 := 0;
+  for I: int64 := 0 to Formulas.Length() - 1 do
+    const Charge: int64 := try CheckedMultiplyCoeff64(Coeffs[I], Formulas[I].Charge);
+    Total := try CheckedAddCoeff64(Total, Charge);
+  end for;
+
+  return Ok(Total);
+end function;
+
 function VerifyElementChecks(
   Elements: array of ElementEntry;
   Reactants: array of Formula.ParsedFormula;
@@ -434,7 +458,7 @@ begin
 end function;
 
 // Balance a chemical equation from parsed `Reactants` and `Products` using exact rational
-// Gauss-Jordan elimination.
+// Gauss-Jordan elimination. A separate conservation row enforces net charge for ions.
 // Returns `EmptyEquation` when either side is empty, `ImpossibleEquation` when any formula is
 // empty or no strictly positive stoichiometric solution exists, `AmbiguousEquation(Nullity)` when
 // the nullspace dimension exceeds one, `LimitExceeded` when matrix dimensions overflow `int64`,
@@ -454,10 +478,20 @@ begin
     return Error(Model.ChemistryError.EmptyEquation);
   end if;
 
-  const Elements: array of ElementEntry := try CollectElements(Reactants, Products);
-  const RowCount: int64 := Elements.Length();
+  var HasCharge: boolean := false;
+  const Elements: array of ElementEntry := try CollectElements(Reactants, Products, var HasCharge);
+  const RowCount: int64 := if HasCharge then
+    try CheckedAddSize(Elements.Length(), 1)
+  else
+    Elements.Length()
+  end if;
   const SpeciesCount: int64 := try CheckedAddSize(ReactantCount, ProductCount);
-  var Matrix: array of Rational.Fraction := try BuildMatrix(Elements, Reactants, Products);
+  var Matrix: array of Rational.Fraction := try BuildMatrix(
+    Elements,
+    Reactants,
+    Products,
+    RowCount
+  );
   var PivotCols: array of int64 := array.CreateFilled(RowCount, -1);
   var IsPivotCol: array of boolean := array.CreateFilled(SpeciesCount, false);
 
@@ -507,16 +541,26 @@ begin
     ProductCoeffs
   );
 
+  var Charge: int64 := 0;
+  if HasCharge then
+    Charge := try SumCharge(Reactants, ReactantCoeffs);
+    const ProductCharge: int64 := try SumCharge(Products, ProductCoeffs);
+    if Charge <> ProductCharge then
+      return Error(ChemistryError.ImpossibleEquation);
+    end if;
+  end if;
+
   return Ok(
     BalancedEquation(
       ReactantCoefficients := ReactantCoeffs,
       ProductCoefficients := ProductCoeffs,
+      ChargePerSide := Charge,
       ElementChecks := ElementChecks
     )
   );
 end function;
 
-// Parse raw `ReactantTexts` and `ProductTexts` with `Formula.Parse` and balance the resulting
+// Parse raw `ReactantTexts` and `ProductTexts` with `Formula.ParseSpecies` and balance the resulting
 // equation with `Balance`.
 // Returns `EmptyEquation` when either side is empty, propagates any formula parsing error, or
 // returns any balancing error from `Balance`.
@@ -535,13 +579,13 @@ begin
 
   var Reactants: ArrayList.Buffer of Formula.ParsedFormula := ArrayList.Empty();
   for Text: string in ReactantTexts do
-    const Parsed: Formula.ParsedFormula := try Formula.Parse(Text);
+    const Parsed: Formula.ParsedFormula := try Formula.ParseSpecies(Text);
     ArrayList.Append(var Reactants, Parsed);
   end for;
 
   var Products: ArrayList.Buffer of Formula.ParsedFormula := ArrayList.Empty();
   for Text: string in ProductTexts do
-    const Parsed: Formula.ParsedFormula := try Formula.Parse(Text);
+    const Parsed: Formula.ParsedFormula := try Formula.ParseSpecies(Text);
     ArrayList.Append(var Products, Parsed);
   end for;
 

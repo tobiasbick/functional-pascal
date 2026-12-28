@@ -105,6 +105,16 @@ begin
   return Combine(N - 1) + Combine(N - 2);
 end function;
 
+// A single recursive call, a constant base case and a checked product.
+function Product(N: uint64): uint64;
+begin
+  if N <= 1 then
+    return 1;
+  end if;
+
+  return N * Product(N - 1);
+end function;
+
 begin
   const Args: array of string := Process.Arguments();
   if 'overflow' in Args then
@@ -122,6 +132,9 @@ begin
   elsif 'combine' in Args then
     discard Combine(3);
     panic('Expected overflow in the first recursive case');
+  elsif 'product' in Args then
+    discard Product(22);
+    panic('Expected overflow outside the folded interval');
   end if;
 
   if (Width(0) <> 0) or (Width(1) <> 1) or (Width(32) <> 6)
@@ -139,9 +152,15 @@ begin
   end if;
 
   if (Branches(8) <> 102) or (Descend(6) <> 2) or (Ascend(9223372036854775805) <> 1)
-    or (Rise(-3) <> 22)
+    or (Rise(-3) <> 22) or (Rise(-8) <> 291) or (Rise(-9) <> 474)
   then
     panic('Incorrect branch or offset');
+  end if;
+
+  if (Product(0) <> 1) or (Product(9) <> 362880) or (Product(10) <> 3628800)
+    or (Product(20) <> 2432902008176640000)
+  then
+    panic('Incorrect recursive product');
   end if;
 
   Console.WriteLn('ok');

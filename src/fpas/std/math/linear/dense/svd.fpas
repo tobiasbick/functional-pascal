@@ -1,0 +1,383 @@
+// [Documentation](../../../../../../docs/pascal/std/math/linear/spectral.md#source)
+
+unit Std.Math.Linear.Dense.Svd;
+
+uses Std.Math as Math;
+uses Std.Math.Integer as Integer;
+uses Std.Math.Linear.Dense.Jacobi as Jacobi;
+uses Std.Math.Linear.Dense.Rotation as Kernel;
+uses Std.Math.Linear.Dense.Storage as Storage;
+
+// A reusable thin singular value decomposition A = U diag(σ) Vᵀ.
+public type SvdFactorization = record
+  U: Storage.Matrix;
+  V: Storage.Matrix;
+  Sigma: Storage.Vector;
+  Retained: int64;
+  Passes: int64;
+  Turns: int64;
+
+  // Return the descending nonnegative singular values, including zeros.
+  public function SingularValues(Self: SvdFactorization): Storage.Vector;
+  ensures (Values: Storage.Vector): Values.Length() > 0;
+  begin
+    return Self.Sigma;
+  end function;
+
+  // Return the corresponding orthonormal columns of U.
+  public function Left(Self: SvdFactorization): Storage.Matrix;
+  ensures (Basis: Storage.Matrix): Basis.Columns() = Self.Sigma.Length();
+  begin
+    return Self.U;
+  end function;
+
+  // Return the corresponding orthonormal columns of V, before transposition.
+  public function Right(Self: SvdFactorization): Storage.Matrix;
+  ensures (Basis: Storage.Matrix): Basis.Columns() = Self.Sigma.Length();
+  begin
+    return Self.V;
+  end function;
+
+  // Return the number of singular values above the relative cutoff.
+  public function Rank(Self: SvdFactorization): int64;
+  ensures (Count: int64): (Count >= 0) and (Count <= Self.Sigma.Length());
+  begin
+    return Self.Retained;
+  end function;
+
+  // Return the number of completed passes with at least one rotation.
+  public function Sweeps(Self: SvdFactorization): int64;
+  ensures (Count: int64): Count >= 0;
+  begin
+    return Self.Passes;
+  end function;
+
+  // Return the number of pair updates across all passes.
+  public function Rotations(Self: SvdFactorization): int64;
+  ensures (Count: int64): Count >= 0;
+  begin
+    return Self.Turns;
+  end function;
+
+  // Return the minimum-norm least-squares solution for RightHandSide using
+  // the retained singular directions, or a length or result range error.
+  public function SolveLeastSquares(
+    Self: SvdFactorization;
+    RightHandSide: Storage.Vector
+  ): result of (Storage.Vector, Jacobi.SpectralError);
+  ensures (Output: result of (Storage.Vector, Jacobi.SpectralError)): not Output.IsOk()
+    or (Output.Unwrap().Length() = Self.V.Rows());
+  begin
+    if RightHandSide.Length() <> Self.U.Rows() then
+      return Error(Jacobi.SpectralError.DimensionMismatch(Self.U.Rows(), RightHandSide.Length()));
+    end if;
+
+    // A projection may exceed MaxFinite even when the final answer fits.
+    var Weights: array of float128 := array.CreateFilled(Self.Retained, cast 0.0 as float128);
+    for J: int64 := 0 to Self.Retained - 1 do
+      var Dot: float128 := 0.0;
+      for I: int64 := 0 to Self.U.Rows() - 1 do
+        Dot := Dot + (cast Self.U.Get(I, J) as float128) * (cast RightHandSide.Get(I) as float128);
+      end for;
+
+      Weights[J] := Dot / (cast Self.Sigma.Get(J) as float128);
+    end for;
+
+    var Answer: array of float64 := array.CreateFilled(Self.V.Rows(), 0.0);
+    for I: int64 := 0 to Self.V.Rows() - 1 do
+      var Sum: float128 := 0.0;
+      for J: int64 := 0 to Self.Retained - 1 do
+        Sum := Sum + (cast Self.V.Get(I, J) as float128) * Weights[J];
+      end for;
+
+      Answer[I] := try Jacobi.Narrow(Sum);
+    end for;
+
+    return Ok(Storage.WrapVector(Self.V.Rows(), Answer));
+  end function;
+end record;
+
+// Keep lengths as binary fractions and exponents until convergence.
+function Product(X: Math.BinaryParts; Y: Math.BinaryParts): Math.BinaryParts;
+begin
+  const Fraction: float64 := X.Fraction * Y.Fraction;
+  const Exponent: int32 := X.Exponent + Y.Exponent;
+  if Fraction < 0.5 then
+    return Math.BinaryParts(Fraction := 2.0 * Fraction, Exponent := Exponent - 1);
+  end if;
+
+  return Math.BinaryParts(Fraction := Fraction, Exponent := Exponent);
+end function;
+
+// Normalize each contiguous column independently, including subnormal input.
+function Normalize(var Data: array of float64; Start: int64; Size: int64): Math.BinaryParts;
+begin
+  var Peak: float64 := 0.0;
+  for I: int64 := Start to Start + Size - 1 do
+    Peak := Math.Max(Peak, Math.Abs(Data[I]));
+  end for;
+
+  if Peak = 0.0 then
+    return Math.Decompose(0.0);
+  end if;
+
+  Kernel.Divide(var Data, Size, Start, Peak);
+  var Sum: float64 := 0.0;
+  for I: int64 := Start to Start + Size - 1 do
+    Sum := Sum + Data[I] * Data[I];
+  end for;
+  const Length: float64 := Math.Sqrt(Sum);
+  Kernel.Divide(var Data, Size, Start, Length);
+  return Product(Math.Decompose(Peak), Math.Decompose(Length));
+end function;
+
+function Correlation(Data: array of float64; Size: int64; P: int64; Q: int64): float64;
+begin
+  var Sum: float64 := 0.0;
+  var Correction: float64 := 0.0;
+  for I: int64 := 0 to Size - 1 do
+    const Term: float64 := Data[P * Size + I] * Data[Q * Size + I] - Correction;
+    const Next: float64 := Sum + Term;
+    Correction := (Next - Sum) - Term;
+    Sum := Next;
+  end for;
+
+  return Sum;
+end function;
+
+// For an exact zero singular value choose the coordinate axis with the
+// largest remaining projection. Reorthogonalize against all earlier vectors.
+procedure CompleteColumn(
+  var Data: array of float64;
+  Size: int64;
+  Order: array of int64;
+  Column: int64
+);
+begin
+  const Start: int64 := Order[Column] * Size;
+  var Best: float64 := -1.0;
+  var Axis: int64 := 0;
+  for I: int64 := 0 to Size - 1 do
+    var Residual: float64 := 1.0;
+    for J: int64 := 0 to Column - 1 do
+      const X: float64 := Data[Order[J] * Size + I];
+      Residual := Residual - X * X;
+    end for;
+
+    if Residual > Best then
+      Axis := I;
+      Best := Residual;
+    end if;
+  end for;
+
+  Data[Start + Axis] := 1.0;
+  for Pass: int64 := 1 to 2 do
+    for J: int64 := 0 to Column - 1 do
+      const Offset: int64 := Order[J] * Size;
+      var Dot: float64 := 0.0;
+      for I: int64 := 0 to Size - 1 do
+        Dot := Dot + Data[Start + I] * Data[Offset + I];
+      end for;
+
+      for I: int64 := 0 to Size - 1 do
+        Data[Start + I] := Data[Start + I] - Dot * Data[Offset + I];
+      end for;
+    end for;
+  end for;
+end procedure;
+
+// Rotate unit directions and accumulate the same rotation in the basis.
+procedure UpdatePair(
+  var Work: array of float64;
+  var Basis: array of float64;
+  Size: int64;
+  Count: int64;
+  P: int64;
+  Q: int64;
+  X: Math.BinaryParts;
+  Y: Math.BinaryParts;
+  Dot: float64
+);
+begin
+  const Common: int32 := if X.Exponent >= Y.Exponent then
+    X.Exponent
+  else
+    Y.Exponent
+  end if;
+  const A: float64 := Math.ScaleByPowerOfTwo(X.Fraction, X.Exponent - Common);
+  const B: float64 := Math.ScaleByPowerOfTwo(Y.Fraction, Y.Exponent - Common);
+  const Cross: float64 := A * B * Dot;
+  const Left: int64 := P * Size;
+  const Right: int64 := Q * Size;
+  if Math.Abs(Cross) < Math.MinNormal then
+    // The squared length ratio rounds to zero. Project the small column
+    // directly and scale the sine last, since even a zero Cross can hide it.
+    var Sine: float64 := 0.0;
+    if A < B then
+      Kernel.Apply(var Work, Size, Left, Right, 1.0, Dot, 0.0);
+      Sine := Math.ScaleByPowerOfTwo(Dot * X.Fraction / Y.Fraction, X.Exponent - Y.Exponent);
+    else
+      Kernel.Apply(var Work, Size, Left, Right, 1.0, 0.0, -Dot);
+      Sine := Math.ScaleByPowerOfTwo(-Dot * Y.Fraction / X.Fraction, Y.Exponent - X.Exponent);
+    end if;
+
+    Jacobi.Rotate(var Basis, Count, P, Q, Jacobi.Rotation(C := 1.0, S := Sine, T := Sine));
+  else
+    const Turn: Jacobi.Rotation := Jacobi.Angle((B - A) * (B + A), Cross);
+    Kernel.Apply(var Work, Size, Left, Right, Turn.C, Turn.S * B / A, Turn.S * A / B);
+    Jacobi.Rotate(var Basis, Count, P, Q, Turn);
+  end if;
+end procedure;
+
+// Cancellation of proportional columns can leave a rounding-sized multiple
+// of their shared direction. Keep small independent components.
+function UpdateLength(
+  var Work: array of float64;
+  Size: int64;
+  P: int64;
+  Q: int64;
+  Old: Math.BinaryParts
+): Math.BinaryParts;
+begin
+  const Relative: Math.BinaryParts := Normalize(var Work, P * Size, Size);
+  const Shrink: float64 := Math.ScaleByPowerOfTwo(Relative.Fraction, Relative.Exponent);
+  const Limit: float64 := 4.0 * Storage.Float64Epsilon;
+  if Shrink <= Limit then
+    for I: int64 := 0 to Size - 1 do
+      if Math.Abs(Work[P * Size + I]) * Shrink > Limit * Math.Abs(Work[Q * Size + I]) then
+        return Product(Old, Relative);
+      end if;
+    end for;
+
+    for I: int64 := 0 to Size - 1 do
+      Work[P * Size + I] := 0.0;
+    end for;
+
+    return Math.Decompose(0.0);
+  end if;
+
+  return Product(Old, Relative);
+end function;
+
+// Factor System by one-sided cyclic Jacobi within MaxSweeps full passes.
+// Use RelativeRankTolerance for the solve and report a failure if unconverged.
+public function Factor(
+  System: Storage.Matrix;
+  MaxSweeps: int64;
+  RelativeRankTolerance: float64
+): result of (SvdFactorization, Jacobi.SpectralError);
+ensures (Output: result of (SvdFactorization, Jacobi.SpectralError)): not Output.IsOk()
+  or (Output.Unwrap().Sweeps() <= MaxSweeps);
+begin
+  if MaxSweeps < 0 then
+    return Error(Jacobi.SpectralError.InvalidSweepLimit);
+  end if;
+
+  if RelativeRankTolerance < 0.0 then
+    return Error(Jacobi.SpectralError.InvalidRankTolerance);
+  end if;
+
+  if System.ElementCount() = 0 then
+    return Error(Jacobi.SpectralError.EmptyInput);
+  end if;
+
+  // Process the taller orientation and swap the two bases back for wide inputs.
+  const Wide: boolean := System.Rows() < System.Columns();
+  const Size: int64 := Integer.Max(System.Rows(), System.Columns());
+  const Count: int64 := Integer.Min(System.Rows(), System.Columns());
+  var Work: array of float64 := Storage.MatrixBuffer(
+    if Wide then
+      System
+    else
+      System.Transpose()
+    end if
+  );
+  var Basis: array of float64 := Storage.MatrixBuffer(Storage.Matrix.Identity(Count).Unwrap());
+  var Lengths: array of Math.BinaryParts := array.CreateFilled(Count, Math.Decompose(0.0));
+  for J: int64 := 0 to Count - 1 do
+    Lengths[J] := Normalize(var Work, J * Size, Size);
+  end for;
+
+  const CorrelationLimit: float64 := 8.0 * Storage.Float64Epsilon;
+  var Sweeps: int64 := 0;
+  var Rotations: int64 := 0;
+  var Changed: boolean := true;
+  while Changed do
+    Changed := false;
+    for P: int64 := 0 to Count - 2 do
+      for Q: int64 := P + 1 to Count - 1 do
+        const X: Math.BinaryParts := Lengths[P];
+        const Y: Math.BinaryParts := Lengths[Q];
+        if (X.Fraction = 0.0) or (Y.Fraction = 0.0) then
+          continue;
+        end if;
+        const Dot: float64 := Correlation(Work, Size, P, Q);
+        if Math.Abs(Dot) <= CorrelationLimit then
+          continue;
+        end if;
+
+        if Sweeps = MaxSweeps then
+          return Error(Jacobi.SpectralError.NotConverged(Sweeps, Rotations));
+        end if;
+
+        UpdatePair(var Work, var Basis, Size, Count, P, Q, X, Y, Dot);
+        Lengths[P] := UpdateLength(var Work, Size, P, Q, X);
+        Lengths[Q] := UpdateLength(var Work, Size, Q, P, Y);
+        Rotations := Rotations + 1;
+        Changed := true;
+      end for;
+    end for;
+
+    if Changed then
+      Sweeps := Sweeps + 1;
+    end if;
+  end while;
+
+  var Final: array of float64 := array.CreateFilled(Count, 0.0);
+  for J: int64 := 0 to Count - 1 do
+    if Lengths[J].Exponent > Math.BinaryExponent(Math.MaxFinite) + 1 then
+      return Error(Jacobi.SpectralError.OutOfRange);
+    end if;
+
+    Final[J] := Math.ScaleByPowerOfTwo(Lengths[J].Fraction, Lengths[J].Exponent);
+  end for;
+  const Order: array of int64 := Jacobi.Order(Final, true);
+  const Values: Storage.Vector := try Jacobi.Restore(Final, Order, 1.0);
+  const Cutoff: float128 := (cast RelativeRankTolerance as float128) * (cast Values.Get(
+    0
+  ) as float128);
+  var Rank: int64 := 0;
+  while (Rank < Count) and ((cast Values.Get(Rank) as float128) > Cutoff) do
+    Rank := Rank + 1;
+  end while;
+
+  for J: int64 := 0 to Count - 1 do
+    if Lengths[Order[J]].Fraction = 0.0 then
+      CompleteColumn(var Work, Size, Order, J);
+      const Magnitude: Math.BinaryParts := Normalize(var Work, Order[J] * Size, Size);
+      if Magnitude.Fraction = 0.0 then
+        return Error(Jacobi.SpectralError.NotConverged(Sweeps, Rotations));
+      end if;
+    end if;
+  end for;
+  const Tall: Storage.Matrix := Jacobi.Columns(Work, Size, Order);
+  const Square: Storage.Matrix := Jacobi.Columns(Basis, Count, Order);
+  return Ok(
+    SvdFactorization(
+      U := if Wide then
+        Square
+      else
+        Tall
+      end if,
+      V := if Wide then
+        Tall
+      else
+        Square
+      end if, Sigma := Values, Retained := Rank,
+      Passes := Sweeps, Turns := Rotations
+    )
+  );
+end function;
+
+end unit;
+

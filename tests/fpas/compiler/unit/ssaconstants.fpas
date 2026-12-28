@@ -12,6 +12,7 @@ uses Compiler.Ssa.Passes.GlobalConstants as GlobalConstants;
 uses Compiler.Ssa.Passes.StrengthReduction as Reduction;
 uses Compiler.Ssa.Program as Program;
 uses Compiler.Ssa.Verify as Verify;
+uses Compiler.Ssa.Word as Modular;
 
 const Word: uint64 := Op.TypeInt64;
 const Flag: uint64 := Op.TypeBoolean;
@@ -246,11 +247,10 @@ begin
 end procedure;
 
 @Test.Fact
-procedure LeavesTrapsAndUnknownSignsAlone();
+procedure LeavesZeroAndNarrowDivisionsAlone();
 begin
   for Input: Ssa.Graph in [
-    DivisionGraph(Word, 0), DivisionGraph(Op.TypeUInt64, 0), DivisionGraph(Op.TypeUInt64, 3),
-    DivisionGraph(Word, 8), DivisionGraph(Word, $8000000000000000), DivisionGraph(Op.TypeUInt32, 8)
+    DivisionGraph(Word, 0), DivisionGraph(Op.TypeUInt64, 0), DivisionGraph(Op.TypeUInt32, 8)
   ] do
     Assert.Equal(Input, Reduced(Input));
   end for;
@@ -258,6 +258,55 @@ begin
   Assert.Equal(Op.CopyValue, One.Blocks[0].Operations[1].Kind);
   Assert.Equal(Op.ConstBits, One.Blocks[0].Operations[2].Kind);
   Assert.Equal(cast 0 as uint64, One.Blocks[0].Operations[2].Bits);
+end procedure;
+
+@Test.Fact
+procedure ReusesOnlyTheQuotientForTheSameOperands();
+begin
+  for Input: Ssa.Graph in [
+    DivisionGraph(Op.TypeUInt64, 3), DivisionGraph(Word, 8), DivisionGraph(Word, $8000000000000000)
+  ] do
+    const Ops: array of Ssa.Instruction := Reduced(Input).Blocks[0].Operations;
+    Assert.Equal(Op.IntegerDivide, Ops[1].Kind);
+    Assert.Equal(Op.WordIntrinsic, Ops[2].Kind);
+    Assert.Equal(Modular.Multiply, Ops[2].Aux0);
+    Assert.Equal([2, 1], Ops[2].Inputs);
+    Assert.Equal(Op.WordIntrinsic, Ops[3].Kind);
+    Assert.Equal(Modular.Subtract, Ops[3].Aux0);
+    Assert.Equal([0, Ops[2].Destination], Ops[3].Inputs);
+    Assert.Equal(3, Ops[3].Pc);
+  end for;
+
+  const Pair: Ssa.Graph := NewGraph(
+    [Word, Word, Word], Word, [Word, Word, Word, Word, Word, Word], [
+      Ssa.Block(
+        Parameters := [0, 1, 2], Operations := [
+          Instr(Op.IntegerDivide, 3, [0, 1], 0), Instr(Op.Modulo, 4, [0, 1], 0),
+          Instr(Op.Add, 5, [3, 4], 0)
+        ], Terminator := Op.TermReturn, Operand := 5
+      )
+    ]
+  );
+  Assert.Equal(Op.WordIntrinsic, Reduced(Pair).Blocks[0].Operations[1].Kind);
+  var Other: Ssa.Graph := Pair;
+  Other.Blocks[0].Operations[1].Inputs := [0, 2];
+  Assert.Equal(Other, Reduced(Other));
+  Other.Blocks[0].Operations[1].Inputs := [2, 1];
+  Assert.Equal(Other, Reduced(Other));
+
+  var Literals: Ssa.Graph := NewGraph(
+    [Word], Word, [Word, Word, Word, Word, Word, Word], [
+      Ssa.Block(
+        Parameters := [0], Operations := [
+          Literal(1, 7), Instr(Op.IntegerDivide, 2, [0, 1], 0),
+          Literal(3, 7), Instr(Op.Modulo, 4, [0, 3], 0), Instr(Op.Add, 5, [2, 4], 0)
+        ], Terminator := Op.TermReturn, Operand := 5
+      )
+    ]
+  );
+  Assert.Equal(Op.WordIntrinsic, Reduced(Literals).Blocks[0].Operations[3].Kind);
+  Literals.Blocks[0].Operations[2].Bits := 11;
+  Assert.Equal(Literals, Reduced(Literals));
 end procedure;
 
 @Test.Fact

@@ -3,6 +3,7 @@
 unit Std.Signal.Model;
 
 uses Std.Math as Math;
+uses Std.Math.Integer as Integer;
 uses Std.Math.Transforms as Transforms;
 uses Std.Units as Units;
 
@@ -31,6 +32,57 @@ public type SignalError = error
   // A numeric input, index, or computed result fell outside valid finite bounds.
   OutOfRange;
 end error;
+
+// Check the byte count for a float64 delay line with one or more samples per channel.
+public function DelayFits(Channels: int64; SamplesPerChannel: int64): boolean;
+requires (Channels > 0) and (SamplesPerChannel > 0);
+begin
+  const SampleBytes: int64 := 8;
+  case Integer.CheckedMultiply(Channels, SamplesPerChannel) of
+    when Some(const Count: int64):
+      return Integer.CheckedMultiply(Count, SampleBytes) is Some(_);
+    when None:
+      return false;
+  end case;
+end function;
+
+// Check the sample capacities of both interleaved buffers before multiplying frame and channel counts.
+public function BlockFits(Channels: int64; Frames: int64; Inputs: int64; Outputs: int64): boolean;
+begin
+  return (Channels > 0) and (Frames >= 0) and (Frames <= Inputs div Channels)
+    and (Frames <= Outputs div Channels);
+end function;
+
+// Identify a failed BlockFits check. Report a short input before a short output.
+public function BlockError(
+  Channels: int64;
+  Frames: int64;
+  Inputs: int64;
+  Outputs: int64
+): SignalError;
+requires not BlockFits(Channels, Frames, Inputs, Outputs);
+begin
+  if Channels < 1 then
+    return SignalError.InvalidChannelCount;
+  end if;
+
+  if Frames < 0 then
+    return SignalError.InvalidFrameCount;
+  end if;
+
+  case Integer.CheckedMultiply(Frames, Channels) of
+    when Some(const Needed: int64):
+      return SignalError.LengthMismatch(
+        Needed, if Inputs < Needed then
+          Inputs
+        else
+          Outputs
+        end if
+      );
+    when None:
+      return SignalError.OutOfRange;
+  end case;
+end function;
 
 // Memory ordering for multi-channel sample buffers.
 // Interleaved uses frame-major layout where (Frame, Channel) sits at Data[Frame * Channels + Channel].

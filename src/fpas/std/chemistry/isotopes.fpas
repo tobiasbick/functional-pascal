@@ -1,21 +1,24 @@
 // [Documentation](../../../../docs/pascal/std/chemistry.md#source)
 
+// Isotopic Compositions of the Elements 2024, © CIAAW/IUPAC 2024, https://ciaaw.org/isotopic-abundances.htm
+// AME2020, W. J. Huang et al. and M. Wang et al., Chinese Physics C 45 (2021), 030002 and 030003.
 unit Std.Chemistry.Isotopes;
 
 uses Std.Chemistry.Elements as Elements;
 uses Std.Chemistry.Model as Model;
+uses Std.Collections.ArrayList as ArrayList;
 
 // Shared domain, lookup, and range errors for isotope catalogue operations.
 public type ChemistryError = Model.ChemistryError;
 
 // Pinned IUPAC CIAAW reference edition for the isotopic abundances in this unit.
-public const AbundanceEdition: string := 'IUPAC CIAAW 2021';
+public const AbundanceEdition: string := 'IUPAC CIAAW 2024';
 
 // Reference URL for the pinned IUPAC CIAAW isotopic abundance dataset.
 public const AbundanceSourceUrl: string := 'https://ciaaw.org/isotopic-abundances.htm';
 
 // Pinned Atomic Mass Evaluation reference edition for the nuclide masses in this unit.
-public const MassEdition: string := 'AME2020 (Wang et al., Chinese Physics C 45, 030003)';
+public const MassEdition: string := 'AME2020 (Huang et al. and Wang et al., Chinese Physics C 45, 030002 and 030003)';
 
 // Reference URL for the IAEA Atomic Mass Data Center distributing AME2020.
 public const MassSourceUrl: string := 'https://www-nds.iaea.org/amdc/';
@@ -78,62 +81,408 @@ begin
   );
 end function;
 
-function Catalogue(): array of Isotope;
+function Catalogue(AtomicNumber: int64): array of Isotope;
 begin
-  return [
-    MakeIsotope(
-      1, 'H', 1, 1.007825031898, 1.4e-11, IsotopeAbundance.Interval(0.99972, 0.99999)
-    ),
-    MakeIsotope(
-      1, 'H', 2, 2.014101777844, 1.5e-11, IsotopeAbundance.Interval(0.00001, 0.00028)
-    ),
-    MakeIsotope(1, 'H', 3, 3.016049281320, 8.0e-11, IsotopeAbundance.SyntheticOrTrace),
-    MakeIsotope(6, 'C', 12, 12.0, 0.0, IsotopeAbundance.Interval(0.9884, 0.9904)),
-    MakeIsotope(6, 'C', 13, 13.003354835336, 2.52e-7, IsotopeAbundance.Interval(0.0096, 0.0116)),
-    MakeIsotope(6, 'C', 14, 14.003241988, 4.0e-9, IsotopeAbundance.SyntheticOrTrace),
-    MakeIsotope(
-      7, 'N', 14, 14.003074004251, 2.41e-7, IsotopeAbundance.Interval(0.99578, 0.99663)
-    ),
-    MakeIsotope(
-      7, 'N', 15, 15.000108898266, 6.25e-7, IsotopeAbundance.Interval(0.00337, 0.00422)
-    ),
-    MakeIsotope(
-      8, 'O', 16, 15.994914619257, 3.19e-7, IsotopeAbundance.Interval(0.99738, 0.99776)
-    ),
-    MakeIsotope(
-      8, 'O', 17, 16.999131755953, 6.92e-7, IsotopeAbundance.Interval(0.000367, 0.000400)
-    ),
-    MakeIsotope(
-      8, 'O', 18, 17.999159612136, 6.90e-7, IsotopeAbundance.Interval(0.00187, 0.00222)
-    ),
-    MakeIsotope(9, 'F', 19, 18.998403162, 8.83e-7, IsotopeAbundance.ValueWithUncertainty(1.0, 0.0)),
-    MakeIsotope(
-      11, 'Na', 23, 22.989769281, 3.0e-9, IsotopeAbundance.ValueWithUncertainty(1.0, 0.0)
-    ),
-    MakeIsotope(
-      13, 'Al', 27, 26.98153853, 4.0e-8, IsotopeAbundance.ValueWithUncertainty(1.0, 0.0)
-    ),
-    MakeIsotope(
-      15, 'P', 31, 30.973761998, 8.0e-7, IsotopeAbundance.ValueWithUncertainty(1.0, 0.0)
-    ),
-    MakeIsotope(16, 'S', 32, 31.972071174, 2.0e-9, IsotopeAbundance.Interval(0.9441, 0.9529)),
-    MakeIsotope(16, 'S', 33, 32.971458909, 2.0e-9, IsotopeAbundance.Interval(0.00729, 0.00797)),
-    MakeIsotope(16, 'S', 34, 33.96786690, 4.0e-8, IsotopeAbundance.Interval(0.0396, 0.0477)),
-    MakeIsotope(16, 'S', 36, 35.96708076, 5.0e-8, IsotopeAbundance.Interval(0.000129, 0.000187)),
-    MakeIsotope(17, 'Cl', 35, 34.96885268, 5.0e-8, IsotopeAbundance.Interval(0.755, 0.761)),
-    MakeIsotope(17, 'Cl', 37, 36.96590259, 5.0e-8, IsotopeAbundance.Interval(0.239, 0.245)),
-    MakeIsotope(43, 'Tc', 98, 97.907212, 4.0e-6, IsotopeAbundance.Missing),
-    MakeIsotope(
-      83, 'Bi', 209, 208.98039873, 1.8e-7, IsotopeAbundance.ValueWithUncertainty(1.0, 0.0)
-    )
-  ];
+  return case AtomicNumber of
+    when 1: [
+      MakeIsotope(
+        1,
+        'H',
+        1,
+        1.007825031898,
+        0.000014e-6,
+        IsotopeAbundance.Interval(0.99972, 0.99999)
+      ),
+      MakeIsotope(
+        1,
+        'H',
+        2,
+        2.014101777844,
+        0.000015e-6,
+        IsotopeAbundance.Interval(0.00001, 0.00028)
+      ),
+      MakeIsotope(1, 'H', 3, 3.01604928132, 0.00008e-6, IsotopeAbundance.SyntheticOrTrace)
+    ];
+    when 2: [
+      MakeIsotope(
+        2,
+        'He',
+        3,
+        3.01602932197,
+        0.00006e-6,
+        IsotopeAbundance.ValueWithUncertainty(0.000002, 2.0e-6)
+      ),
+      MakeIsotope(
+        2,
+        'He',
+        4,
+        4.00260325413,
+        0.00016e-6,
+        IsotopeAbundance.ValueWithUncertainty(0.999998, 2.0e-6)
+      )
+    ];
+    when 3: [
+      MakeIsotope(3, 'Li', 6, 6.01512288742, 0.00155e-6, IsotopeAbundance.Interval(0.019, 0.078)),
+      MakeIsotope(3, 'Li', 7, 7.01600343426, 0.00450e-6, IsotopeAbundance.Interval(0.922, 0.981))
+    ];
+    when 4: [
+      MakeIsotope(
+        4,
+        'Be',
+        9,
+        9.012183062,
+        0.082e-6,
+        IsotopeAbundance.ValueWithUncertainty(1.0, 0.0)
+      )
+    ];
+    when 5: [
+      MakeIsotope(5, 'B', 10, 10.012936862, 0.016e-6, IsotopeAbundance.Interval(0.189, 0.204)),
+      MakeIsotope(5, 'B', 11, 11.009305166, 0.013e-6, IsotopeAbundance.Interval(0.796, 0.811))
+    ];
+    when 6: [
+      MakeIsotope(6, 'C', 12, 12.0000000, 0.0e-6, IsotopeAbundance.Interval(0.9884, 0.9904)),
+      MakeIsotope(
+        6,
+        'C',
+        13,
+        13.00335483534,
+        0.00025e-6,
+        IsotopeAbundance.Interval(0.0096, 0.0116)
+      ),
+      MakeIsotope(6, 'C', 14, 14.00324198862, 0.00403e-6, IsotopeAbundance.SyntheticOrTrace)
+    ];
+    when 7: [
+      MakeIsotope(
+        7,
+        'N',
+        14,
+        14.00307400425,
+        0.00024e-6,
+        IsotopeAbundance.Interval(0.99578, 0.99663)
+      ),
+      MakeIsotope(
+        7,
+        'N',
+        15,
+        15.00010889827,
+        0.00062e-6,
+        IsotopeAbundance.Interval(0.00337, 0.00422)
+      )
+    ];
+    when 8: [
+      MakeIsotope(
+        8,
+        'O',
+        16,
+        15.99491461926,
+        0.00032e-6,
+        IsotopeAbundance.Interval(0.99738, 0.99776)
+      ),
+      MakeIsotope(
+        8,
+        'O',
+        17,
+        16.99913175595,
+        0.00069e-6,
+        IsotopeAbundance.Interval(0.000367, 0.000400)
+      ),
+      MakeIsotope(
+        8,
+        'O',
+        18,
+        17.99915961214,
+        0.00069e-6,
+        IsotopeAbundance.Interval(0.00187, 0.00222)
+      )
+    ];
+    when 9: [
+      MakeIsotope(
+        9,
+        'F',
+        19,
+        18.99840316207,
+        0.00088e-6,
+        IsotopeAbundance.ValueWithUncertainty(1.0, 0.0)
+      )
+    ];
+    when 10: [
+      MakeIsotope(
+        10,
+        'Ne',
+        20,
+        19.99244017525,
+        0.00165e-6,
+        IsotopeAbundance.ValueWithUncertainty(0.9048, 3.0e-4)
+      ),
+      MakeIsotope(
+        10,
+        'Ne',
+        21,
+        20.993846685,
+        0.041e-6,
+        IsotopeAbundance.ValueWithUncertainty(0.0027, 1.0e-4)
+      ),
+      MakeIsotope(
+        10,
+        'Ne',
+        22,
+        21.991385113,
+        0.018e-6,
+        IsotopeAbundance.ValueWithUncertainty(0.0925, 3.0e-4)
+      )
+    ];
+    when 11: [
+      MakeIsotope(
+        11,
+        'Na',
+        23,
+        22.98976928195,
+        0.00194e-6,
+        IsotopeAbundance.ValueWithUncertainty(1.0, 0.0)
+      )
+    ];
+    when 12: [
+      MakeIsotope(12, 'Mg', 24, 23.985041689, 0.013e-6, IsotopeAbundance.Interval(0.7888, 0.7905)),
+      MakeIsotope(
+        12,
+        'Mg',
+        25,
+        24.985836966,
+        0.050e-6,
+        IsotopeAbundance.Interval(0.09988, 0.10034)
+      ),
+      MakeIsotope(12, 'Mg', 26, 25.982592972, 0.031e-6, IsotopeAbundance.Interval(0.1096, 0.1109))
+    ];
+    when 13: [
+      MakeIsotope(
+        13,
+        'Al',
+        27,
+        26.981538408,
+        0.050e-6,
+        IsotopeAbundance.ValueWithUncertainty(1.0, 0.0)
+      )
+    ];
+    when 14: [
+      MakeIsotope(
+        14,
+        'Si',
+        28,
+        27.97692653442,
+        0.00055e-6,
+        IsotopeAbundance.Interval(0.92191, 0.92318)
+      ),
+      MakeIsotope(
+        14,
+        'Si',
+        29,
+        28.97649466434,
+        0.00060e-6,
+        IsotopeAbundance.Interval(0.04645, 0.04699)
+      ),
+      MakeIsotope(14, 'Si', 30, 29.973770137, 0.023e-6, IsotopeAbundance.Interval(0.03037, 0.03110))
+    ];
+    when 15: [
+      MakeIsotope(
+        15,
+        'P',
+        31,
+        30.97376199768,
+        0.00080e-6,
+        IsotopeAbundance.ValueWithUncertainty(1.0, 0.0)
+      )
+    ];
+    when 16: [
+      MakeIsotope(
+        16,
+        'S',
+        32,
+        31.97207117354,
+        0.00141e-6,
+        IsotopeAbundance.Interval(0.9441, 0.9529)
+      ),
+      MakeIsotope(
+        16,
+        'S',
+        33,
+        32.97145890862,
+        0.00144e-6,
+        IsotopeAbundance.Interval(0.00729, 0.00797)
+      ),
+      MakeIsotope(16, 'S', 34, 33.967867011, 0.047e-6, IsotopeAbundance.Interval(0.0396, 0.0477)),
+      MakeIsotope(
+        16,
+        'S',
+        36,
+        35.967080692,
+        0.201e-6,
+        IsotopeAbundance.Interval(0.000129, 0.000187)
+      )
+    ];
+    when 17: [
+      MakeIsotope(17, 'Cl', 35, 34.968852694, 0.038e-6, IsotopeAbundance.Interval(0.755, 0.761)),
+      MakeIsotope(17, 'Cl', 37, 36.965902573, 0.055e-6, IsotopeAbundance.Interval(0.239, 0.245))
+    ];
+    when 18: [
+      MakeIsotope(18, 'Ar', 36, 35.967545106, 0.028e-6, IsotopeAbundance.Interval(0.0000, 0.0207)),
+      MakeIsotope(18, 'Ar', 38, 37.962732102, 0.209e-6, IsotopeAbundance.Interval(0.000, 0.043)),
+      MakeIsotope(18, 'Ar', 40, 39.96238312204, 0.00234e-6, IsotopeAbundance.Interval(0.936, 1.000))
+    ];
+    when 19: [
+      MakeIsotope(
+        19,
+        'K',
+        39,
+        38.96370648482,
+        0.00489e-6,
+        IsotopeAbundance.ValueWithUncertainty(0.932581, 44.0e-6)
+      ),
+      MakeIsotope(
+        19,
+        'K',
+        40,
+        39.963998165,
+        0.060e-6,
+        IsotopeAbundance.ValueWithUncertainty(0.000117, 1.0e-6)
+      ),
+      MakeIsotope(
+        19,
+        'K',
+        41,
+        40.96182525611,
+        0.00403e-6,
+        IsotopeAbundance.ValueWithUncertainty(0.067302, 44.0e-6)
+      )
+    ];
+    when 20: [
+      MakeIsotope(
+        20,
+        'Ca',
+        40,
+        39.962590850,
+        0.022e-6,
+        IsotopeAbundance.ValueWithUncertainty(0.96941, 156.0e-5)
+      ),
+      MakeIsotope(
+        20,
+        'Ca',
+        42,
+        41.958617780,
+        0.159e-6,
+        IsotopeAbundance.ValueWithUncertainty(0.00647, 23.0e-5)
+      ),
+      MakeIsotope(
+        20,
+        'Ca',
+        43,
+        42.958766381,
+        0.244e-6,
+        IsotopeAbundance.ValueWithUncertainty(0.00135, 10.0e-5)
+      ),
+      MakeIsotope(
+        20,
+        'Ca',
+        44,
+        43.955481489,
+        0.348e-6,
+        IsotopeAbundance.ValueWithUncertainty(0.02086, 110.0e-5)
+      ),
+      MakeIsotope(
+        20,
+        'Ca',
+        46,
+        45.953687726,
+        2.398e-6,
+        IsotopeAbundance.ValueWithUncertainty(0.00004, 3.0e-5)
+      ),
+      MakeIsotope(
+        20,
+        'Ca',
+        48,
+        47.952522654,
+        0.018e-6,
+        IsotopeAbundance.ValueWithUncertainty(0.00187, 21.0e-5)
+      )
+    ];
+    when 26: [
+      MakeIsotope(
+        26,
+        'Fe',
+        54,
+        53.939608189,
+        0.368e-6,
+        IsotopeAbundance.ValueWithUncertainty(0.05845, 105.0e-5)
+      ),
+      MakeIsotope(
+        26,
+        'Fe',
+        56,
+        55.934935537,
+        0.287e-6,
+        IsotopeAbundance.ValueWithUncertainty(0.91754, 106.0e-5)
+      ),
+      MakeIsotope(
+        26,
+        'Fe',
+        57,
+        56.935391950,
+        0.287e-6,
+        IsotopeAbundance.ValueWithUncertainty(0.02119, 29.0e-5)
+      ),
+      MakeIsotope(
+        26,
+        'Fe',
+        58,
+        57.933273575,
+        0.339e-6,
+        IsotopeAbundance.ValueWithUncertainty(0.00282, 12.0e-5)
+      )
+    ];
+    when 29: [
+      MakeIsotope(
+        29,
+        'Cu',
+        63,
+        62.929597119,
+        0.457e-6,
+        IsotopeAbundance.ValueWithUncertainty(0.6915, 15.0e-4)
+      ),
+      MakeIsotope(
+        29,
+        'Cu',
+        65,
+        64.927789476,
+        0.690e-6,
+        IsotopeAbundance.ValueWithUncertainty(0.3085, 15.0e-4)
+      )
+    ];
+    when 43: [MakeIsotope(43, 'Tc', 98, 97.907211206, 3.628e-6, IsotopeAbundance.Missing)];
+    when 83: [
+      MakeIsotope(
+        83,
+        'Bi',
+        209,
+        208.980398599,
+        1.465e-6,
+        IsotopeAbundance.ValueWithUncertainty(1.0, 0.0)
+      )
+    ];
+    else [];
+  end case;
 end function;
 
 // Return all curated nuclides in ascending (AtomicNumber, MassNumber) order.
 public function All(): array of Isotope;
 ensures (Items: array of Isotope): Items.Length() > 0;
 begin
-  return Catalogue();
+  var Items: ArrayList.Buffer of Isotope := ArrayList.Empty();
+  for Z: int64 := 1 to Elements.ElementCount do
+    for Item: Isotope in Catalogue(Z) do
+      ArrayList.Append(var Items, Item);
+    end for;
+  end for;
+
+  return ArrayList.Finish(Items);
 end function;
 
 // Look up a curated nuclide by AtomicNumber (1..118) and integer MassNumber (A >= Z).
@@ -154,8 +503,8 @@ begin
     return Error(ChemistryError.UnknownIsotope(AtomicNumber, MassNumber));
   end if;
 
-  for Item: Isotope in Catalogue() do
-    if (Item.AtomicNumber = AtomicNumber) and (Item.MassNumber = MassNumber) then
+  for Item: Isotope in Catalogue(AtomicNumber) do
+    if Item.MassNumber = MassNumber then
       return Ok(Item);
     end if;
   end for;
@@ -184,17 +533,10 @@ begin
     return Error(ChemistryError.InvalidAtomicNumber(AtomicNumber));
   end if;
 
-  var Matches: array of Isotope := [];
-  for Item: Isotope in Catalogue() do
-    if Item.AtomicNumber = AtomicNumber then
-      Matches := Matches + [Item];
-    end if;
-  end for;
-
-  return Ok(Matches);
+  return Ok(Catalogue(AtomicNumber));
 end function;
 
-// Return true when Items forms a consistent single-element set whose known abundances
+// Return true when Items forms a consistent single-element set of distinct nuclides whose known abundances
 // lie in [0.0, 1.0], contain no Missing entry, include at least one measured or interval
 // abundance, and have summed lower/upper bounds compatible with a total mole fraction of 1.0.
 public function AbundancesPermitCompleteComposition(Items: array of Isotope): boolean;
@@ -205,14 +547,25 @@ begin
 
   const Tolerance: float64 := 1.0e-9;
   const FirstAtomicNumber: int64 := Items[0].AtomicNumber;
+  if (FirstAtomicNumber < 1) or (FirstAtomicNumber > Elements.ElementCount) then
+    return false;
+  end if;
+
   var HasMeasured: boolean := false;
   var SumLower: float64 := 0.0;
   var SumUpper: float64 := 0.0;
 
-  for Item: Isotope in Items do
-    if Item.AtomicNumber <> FirstAtomicNumber then
+  for I: int64 := 0 to Items.Length() - 1 do
+    const Item: Isotope := Items[I];
+    if (Item.AtomicNumber <> FirstAtomicNumber) or (Item.MassNumber < FirstAtomicNumber) then
       return false;
     end if;
+
+    for J: int64 := 0 to I - 1 do
+      if Item.MassNumber = Items[J].MassNumber then
+        return false;
+      end if;
+    end for;
 
     case Item.Abundance of
       when IsotopeAbundance.ValueWithUncertainty(const MoleFraction: float64, const Uncertainty: float64):

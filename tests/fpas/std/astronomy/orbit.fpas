@@ -590,6 +590,76 @@ begin
 end procedure;
 
 @Test.Fact
+procedure HorizonsGeometricEarthMoonBarycenter();
+begin
+  // DE441, target 3 relative to 10, geometric J2000 ecliptic, JD TDB.
+  // Horizons gives km and km/s. The fixture below uses meters and meters per second.
+  const Initial: Astro.CartesianState := Astro.CartesianState(
+    Position := Vec.Position3.FromMeters(
+      -2.650257688971310e10,
+      1.446939556279910e11,
+      -1.704331902042031e5
+    ),
+    Velocity := Vec.Velocity3.FromMetersPerSecond(
+      -2.978644078798413e4,
+      -5.478176822344240e3,
+      4.197340759137802e-2
+    ),
+    AtEpoch := Astro.Epoch(Jd1 := 2451545.0, Jd2 := 0.0, Scale := Astro.TimeScale.Tdb),
+    Frame := Astro.CelestialFrame.EclipticJ2000
+  );
+  const Positions: array of Vec.Position3 := [
+    Vec.Position3.FromMeters(-2.907186732402156e10, 1.441981487811968e11, -1.667889093533158e5),
+    Vec.Position3.FromMeters(-1.466873717012993e11, -2.872875324423996e10, 2.101515303254128e5)
+  ];
+  const Velocities: array of Vec.Velocity3 := [
+    Vec.Velocity3.FromMetersPerSecond(
+      -2.968633173258212e4,
+      -5.998538539607424e3,
+      4.238380438614797e-2
+    ),
+    Vec.Velocity3.FromMetersPerSecond(
+      5.240580655530769e3,
+      -2.934510922389089e4,
+      4.175920045668136e-2
+    )
+  ];
+  const Days: array of int64 := [1, 90];
+  const PositionLimits: array of float64 := [500.0, 3000000.0];
+  const VelocityLimits: array of float64 := [0.01, 1.0];
+  for I: int64 := 0 to 1 do
+    const Elapsed: float64 := (cast Days[I] as float64) * Astro.JulianDaySeconds;
+    const Reference: Astro.CartesianState := Astro.PropagateKepler(
+      Initial,
+      Elapsed,
+      Astro.SolarGravitationalParameter
+    ).Unwrap();
+    const Computed: Astro.CartesianState := Astro.PropagateRk4(
+      Initial,
+      Elapsed,
+      Astro.SolarGravitationalParameter,
+      Days[I] * 8
+    ).Unwrap().FinalState;
+    Assert.IsTrue(Reference.AtEpoch.Scale = Astro.TimeScale.Tdb);
+    Assert.IsTrue(Computed.Frame = Initial.Frame);
+    Assert.CloseTo(
+      2451545.0 + (cast Days[I] as float64),
+      Computed.AtEpoch.Jd1 + Computed.AtEpoch.Jd2,
+      0.0
+    );
+    // Model discrepancy includes perturbations. Integrator error is checked separately.
+    Assert.LessThan(PositionDistance(Reference.Position, Positions[I]), PositionLimits[I]);
+    Assert.LessThan(VelocityDistance(Reference.Velocity, Velocities[I]), VelocityLimits[I]);
+    Assert.LessThan(PositionDistance(Computed.Position, Reference.Position), 1.0);
+    Assert.LessThan(VelocityDistance(Computed.Velocity, Reference.Velocity), 1.0e-6);
+  end for;
+
+  Assert.IsTrue(Astro.ToUtc(Initial.AtEpoch) is Error(_));
+  Assert.IsTrue(Astro.ToTai(Initial.AtEpoch) is Error(_));
+  Assert.IsTrue(Astro.ToTt(Initial.AtEpoch) is Error(_));
+end procedure;
+
+@Test.Fact
 procedure JplStandishEarthMoonBarycenterReference();
 begin
   const Au: float64 := Astro.AstronomicalUnitMeters;

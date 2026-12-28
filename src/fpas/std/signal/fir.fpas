@@ -3,29 +3,20 @@
 unit Std.Signal.Fir;
 
 uses Std.Math.Integer as Integer;
+uses Std.Signal.Delay as Ring;
 uses Std.Signal.Model as Model;
 
-const HighInt64: int64 := 9223372036854775807;
-
-function CheckedSampleCount(
-  FrameCount: int64;
-  Channels: int64
-): result of (int64, Model.SignalError);
+// A result wrapper can share its payload. With a fresh record, checked calls detach
+// the shared delay once on the first write.
+function LocalState(Filter: FirFilter): FirFilter;
 begin
-  if FrameCount < 0 then
-    return Error(Model.SignalError.InvalidFrameCount);
-  end if;
-
-  if Channels < 1 then
-    return Error(Model.SignalError.InvalidChannelCount);
-  end if;
-
-  case Integer.CheckedMultiply(FrameCount, Channels) of
-    when Some(const Total: int64):
-      return Ok(Total);
-    when None:
-      return Error(Model.SignalError.OutOfRange);
-  end case;
+  return FirFilter(
+    ChannelCount := Filter.ChannelCount,
+    TapCount := Filter.TapCount,
+    Taps := Filter.Taps,
+    Delay := Filter.Delay,
+    WriteIndex := Filter.WriteIndex
+  );
 end function;
 
 function CheckedConvolutionLength(
@@ -66,13 +57,9 @@ begin
     return false;
   end if;
 
-  case Integer.CheckedMultiply(Filter.ChannelCount, Filter.TapCount) of
-    when Some(const ExpectedDelay: int64):
-      return (Filter.Delay.Length() = ExpectedDelay) and (Filter.WriteIndex >= 0)
-        and (Filter.WriteIndex < Filter.TapCount);
-    when None:
-      return false;
-  end case;
+  return (Filter.Delay.Length() div Filter.TapCount = Filter.ChannelCount)
+    and (Filter.Delay.Length() mod Filter.TapCount = 0)
+    and (Filter.WriteIndex >= 0) and (Filter.WriteIndex < Filter.TapCount);
 end function;
 
 // Compute the exact linear convolution `Input * Kernel` into the caller-provided `Output`.
@@ -130,9 +117,39 @@ begin
   return Ok(Output);
 end function;
 
+// Only a flush supplies no input. All other calls supply at least the requested frame count.
+function Apply64(
+  Taps: array of float64;
+  Channels: int64;
+  WriteIndex: int64;
+  var Delay: array of float64;
+  Input: array of float64;
+  FrameCount: int64;
+  var Output: array of float64
+): int64;
+begin
+  const Silent: boolean := Input.Length() = 0;
+  var Pos: int64 := WriteIndex;
+  var I: int64 := 0;
+  for Frame: int64 := 0 to FrameCount - 1 do
+    for Ch: int64 := 0 to Channels - 1 do
+      const Sample: float64 := if Silent then
+        0.0
+      else
+        Input[I]
+      end if;
+      Output[I] := Ring.Step(Taps, var Delay, Ch * Taps.Length(), Pos, Sample);
+      I := I + 1;
+    end for;
+
+    Pos := (Pos + 1) mod Taps.Length();
+  end for;
+
+  return Pos;
+end function;
+
 // Stateful multi-channel causal finite impulse response (FIR) filter using a shared circular delay line.
-// Streaming methods (`ProcessInterleaved`, `ProcessInterleaved32`, `FlushInterleaved`, and `Reset`)
-// perform zero heap allocations per block.
+// Use the block procedures on prepared, unshared buffers for allocation-free streaming.
 public type FirFilter = record
   ChannelCount: int64;
   TapCount: int64;
@@ -157,25 +174,26 @@ public type FirFilter = record
       return Error(Model.SignalError.InvalidChannelCount);
     end if;
 
-    if not AllFinite(Kernel) then
+    if not AllFinite(Kernel) or not Model.DelayFits(Channels, TapCount) then
       return Error(Model.SignalError.OutOfRange);
     end if;
 
-    const DelayLen: int64 := try CheckedSampleCount(TapCount, Channels);
-    var TapsCopy: array of float64 := array.CreateFilled(TapCount, 0.0);
-    for I: int64 := 0 to TapCount - 1 do
-      TapsCopy[I] := Kernel[I];
-    end for;
+    return Ok(FirFilter.Prepare(Kernel, Channels));
+  end function;
 
-    const DelayBuf: array of float64 := array.CreateFilled(DelayLen, 0.0);
-    return Ok(
-      FirFilter(
-        ChannelCount := Channels,
-        TapCount := TapCount,
-        Taps := TapsCopy,
-        Delay := DelayBuf,
-        WriteIndex := 0
-      )
+  // Return fresh state for a validated Kernel and Channels. Keep the result unshared between blocks.
+  public static function Prepare(Kernel: array of float64; Channels: int64): FirFilter;
+  requires (Kernel.Length() > 0) and (Channels > 0) and AllFinite(Kernel)
+    and Model.DelayFits(Channels, Kernel.Length());
+  ensures (Filter: FirFilter): (Filter.ChannelCount = Channels) and (Filter.TapCount =
+    Kernel.Length());
+  begin
+    return FirFilter(
+      ChannelCount := Channels,
+      TapCount := Kernel.Length(),
+      Taps := Kernel,
+      Delay := array.CreateFilled(Kernel.Length() * Channels, 0.0),
+      WriteIndex := 0
     );
   end function;
 
@@ -213,24 +231,82 @@ public type FirFilter = record
     end if;
   end function;
 
-  // Clear all per-channel delay samples and rewind the write cursor of `Filter` without allocating memory.
-  // Declared static because FPAS forbids `var Self` on instance methods.
+  // Clear the delay samples and rewind the write cursor of Filter.
   public static procedure Reset(var Filter: FirFilter);
   begin
-    var Delay: array of float64 := Filter.Delay;
-    Filter.Delay := [];
-    for I: int64 := 0 to Delay.Length() - 1 do
-      Delay[I] := 0.0;
-    end for;
-
-    Filter.Delay := Delay;
+    Ring.Clear(var Filter.Delay);
     Filter.WriteIndex := 0;
   end procedure;
 
-  // Filter `FrameCount` interleaved `float64` frames from `Input` into `Output` with zero heap allocations.
-  // Supports `FrameCount = 0`, single-frame blocks, partial blocks, and in-place operation.
-  // Returns `FrameCount` on success.
-  // Declared static because FPAS forbids `var Self` on instance methods.
+  // Filter FrameCount interleaved frames from Input into Output using the prepared Filter.
+  public static procedure ProcessBlock(
+    var Filter: FirFilter;
+    Input: array of float64;
+    FrameCount: int64;
+    var Output: array of float64
+  );
+  requires (Filter.TapCount > 0)
+    and Model.BlockFits(Filter.ChannelCount, FrameCount, Input.Length(), Output.Length());
+  begin
+    const Next: int64 := Apply64(
+      Filter.Taps,
+      Filter.ChannelCount,
+      Filter.WriteIndex,
+      var Filter.Delay,
+      Input,
+      FrameCount,
+      var Output
+    );
+    Filter.WriteIndex := Next;
+  end procedure;
+
+  // Filter FrameCount interleaved audio frames from Input into Output with float64 accumulation.
+  public static procedure ProcessBlock32(
+    var Filter: FirFilter;
+    Input: array of float32;
+    FrameCount: int64;
+    var Output: array of float32
+  );
+  requires (Filter.TapCount > 0)
+    and Model.BlockFits(Filter.ChannelCount, FrameCount, Input.Length(), Output.Length());
+  begin
+    const Taps: array of float64 := Filter.Taps;
+    const Channels: int64 := Filter.ChannelCount;
+    var Pos: int64 := Filter.WriteIndex;
+    var I: int64 := 0;
+    for Frame: int64 := 0 to FrameCount - 1 do
+      for Ch: int64 := 0 to Channels - 1 do
+        const Sample: float64 := cast Input[I] as float64;
+        const Value: float64 := Ring.Step(Taps, var Filter.Delay, Ch * Taps.Length(), Pos, Sample);
+        Output[I] := Ring.Sample32(Value);
+        I := I + 1;
+      end for;
+
+      Pos := (Pos + 1) mod Taps.Length();
+    end for;
+
+    Filter.WriteIndex := Pos;
+  end procedure;
+
+  // Drain Filter with TailFrames() silent frames into Output.
+  public static procedure FlushBlock(var Filter: FirFilter; var Output: array of float64);
+  requires (Filter.TapCount > 0) and (Filter.ChannelCount > 0)
+    and (Filter.TapCount - 1 <= Output.Length() div Filter.ChannelCount);
+  begin
+    const Tail: int64 := Filter.TapCount - 1;
+    const Next: int64 := Apply64(
+      Filter.Taps,
+      Filter.ChannelCount,
+      Filter.WriteIndex,
+      var Filter.Delay,
+      [],
+      Tail,
+      var Output
+    );
+    Filter.WriteIndex := Next;
+  end procedure;
+
+  // Validate Filter and both buffers. Filter FrameCount frames from Input into Output and return their count.
   public static function ProcessInterleaved(
     var Filter: FirFilter;
     Input: array of float64;
@@ -240,87 +316,21 @@ public type FirFilter = record
   ensures (Outcome: result of (int64, Model.SignalError)): not Outcome.IsOk()
     or (Outcome.Unwrap() = FrameCount);
   begin
-    if not FirIsInitialized(Filter) then
-      return Error(
-        if Filter.ChannelCount < 1 then
-          Model.SignalError.InvalidChannelCount
-        else
-          Model.SignalError.EmptyInput
-        end if
-      );
+    const Channels: int64 := Filter.ChannelCount;
+    if not Model.BlockFits(Channels, FrameCount, Input.Length(), Output.Length()) then
+      return Error(Model.BlockError(Channels, FrameCount, Input.Length(), Output.Length()));
     end if;
 
-    if FrameCount < 0 then
-      return Error(Model.SignalError.InvalidFrameCount);
+    if FrameCount > 0 then
+      var Active: FirFilter := LocalState(Filter);
+      FirFilter.ProcessBlock(var Active, Input, FrameCount, var Output);
+      Filter := Active;
     end if;
 
-    const ChCount: int64 := Filter.ChannelCount;
-    if FrameCount > (HighInt64 div ChCount) then
-      return Error(Model.SignalError.OutOfRange);
-    end if;
-
-    const SampleCount: int64 := FrameCount * ChCount;
-    if Input.Length() < SampleCount then
-      return Error(
-        Model.SignalError.LengthMismatch(Expected := SampleCount, Actual := Input.Length())
-      );
-    end if;
-
-    if Output.Length() < SampleCount then
-      return Error(
-        Model.SignalError.LengthMismatch(Expected := SampleCount, Actual := Output.Length())
-      );
-    end if;
-
-    if FrameCount = 0 then
-      return Ok(0);
-    end if;
-
-    const TapCount: int64 := Filter.TapCount;
-    const Taps: array of float64 := Filter.Taps;
-    var Delay: array of float64 := Filter.Delay;
-    Filter.Delay := [];
-    var WritePos: int64 := Filter.WriteIndex;
-    var SampleBase: int64 := 0;
-    for F: int64 := 0 to FrameCount - 1 do
-      var DelayBase: int64 := 0;
-      for Ch: int64 := 0 to ChCount - 1 do
-        const SampleIdx: int64 := SampleBase + Ch;
-        Delay[DelayBase + WritePos] := Input[SampleIdx];
-        var Sum: float64 := 0.0;
-        var TapIdx: int64 := 0;
-        for D: int64 := WritePos downto 0 do
-          Sum := Sum + Taps[TapIdx] * Delay[DelayBase + D];
-          TapIdx := TapIdx + 1;
-        end for;
-
-        for D: int64 := TapCount - 1 downto WritePos + 1 do
-          Sum := Sum + Taps[TapIdx] * Delay[DelayBase + D];
-          TapIdx := TapIdx + 1;
-        end for;
-
-        Output[SampleIdx] := Sum;
-        DelayBase := DelayBase + TapCount;
-      end for;
-
-      WritePos := WritePos + 1;
-      if WritePos = TapCount then
-        WritePos := 0;
-      end if;
-
-      SampleBase := SampleBase + ChCount;
-    end for;
-
-    Filter.Delay := Delay;
-    Filter.WriteIndex := WritePos;
     return Ok(FrameCount);
   end function;
 
-  // Filter `FrameCount` interleaved `float32` audio frames using `float64` accumulation
-  // with zero heap allocations.
-  // Supports `FrameCount = 0`, single-frame blocks, partial blocks, and in-place operation.
-  // Returns `FrameCount` on success.
-  // Declared static because FPAS forbids `var Self` on instance methods.
+  // Validate Filter and both buffers. Filter FrameCount audio frames from Input into Output and return their count.
   public static function ProcessInterleaved32(
     var Filter: FirFilter;
     Input: array of float32;
@@ -330,156 +340,40 @@ public type FirFilter = record
   ensures (Outcome: result of (int64, Model.SignalError)): not Outcome.IsOk()
     or (Outcome.Unwrap() = FrameCount);
   begin
-    if not FirIsInitialized(Filter) then
-      return Error(
-        if Filter.ChannelCount < 1 then
-          Model.SignalError.InvalidChannelCount
-        else
-          Model.SignalError.EmptyInput
-        end if
-      );
+    const Channels: int64 := Filter.ChannelCount;
+    if not Model.BlockFits(Channels, FrameCount, Input.Length(), Output.Length()) then
+      return Error(Model.BlockError(Channels, FrameCount, Input.Length(), Output.Length()));
     end if;
 
-    if FrameCount < 0 then
-      return Error(Model.SignalError.InvalidFrameCount);
+    if FrameCount > 0 then
+      var Active: FirFilter := LocalState(Filter);
+      FirFilter.ProcessBlock32(var Active, Input, FrameCount, var Output);
+      Filter := Active;
     end if;
 
-    const ChCount: int64 := Filter.ChannelCount;
-    if FrameCount > (HighInt64 div ChCount) then
-      return Error(Model.SignalError.OutOfRange);
-    end if;
-
-    const SampleCount: int64 := FrameCount * ChCount;
-    if Input.Length() < SampleCount then
-      return Error(
-        Model.SignalError.LengthMismatch(Expected := SampleCount, Actual := Input.Length())
-      );
-    end if;
-
-    if Output.Length() < SampleCount then
-      return Error(
-        Model.SignalError.LengthMismatch(Expected := SampleCount, Actual := Output.Length())
-      );
-    end if;
-
-    if FrameCount = 0 then
-      return Ok(0);
-    end if;
-
-    const TapCount: int64 := Filter.TapCount;
-    const Taps: array of float64 := Filter.Taps;
-    var Delay: array of float64 := Filter.Delay;
-    Filter.Delay := [];
-    var WritePos: int64 := Filter.WriteIndex;
-    var SampleBase: int64 := 0;
-    for F: int64 := 0 to FrameCount - 1 do
-      var DelayBase: int64 := 0;
-      for Ch: int64 := 0 to ChCount - 1 do
-        const SampleIdx: int64 := SampleBase + Ch;
-        Delay[DelayBase + WritePos] := cast Input[SampleIdx] as float64;
-        var Sum: float64 := 0.0;
-        var TapIdx: int64 := 0;
-        for D: int64 := WritePos downto 0 do
-          Sum := Sum + Taps[TapIdx] * Delay[DelayBase + D];
-          TapIdx := TapIdx + 1;
-        end for;
-
-        for D: int64 := TapCount - 1 downto WritePos + 1 do
-          Sum := Sum + Taps[TapIdx] * Delay[DelayBase + D];
-          TapIdx := TapIdx + 1;
-        end for;
-
-        Output[SampleIdx] := cast Sum as float32;
-        DelayBase := DelayBase + TapCount;
-      end for;
-
-      WritePos := WritePos + 1;
-      if WritePos = TapCount then
-        WritePos := 0;
-      end if;
-
-      SampleBase := SampleBase + ChCount;
-    end for;
-
-    Filter.Delay := Delay;
-    Filter.WriteIndex := WritePos;
     return Ok(FrameCount);
   end function;
 
-  // Feed `TailFrames()` zero frames through `Filter` to drain the FIR tail into `Output`
-  // with zero heap allocations.
-  // Returns the number of tail frames written (`KernelLength - 1`).
-  // Declared static because FPAS forbids `var Self` on instance methods.
+  // Drain Filter with silent frames into Output. Return TailFrames() or a buffer error.
   public static function FlushInterleaved(
     var Filter: FirFilter;
     var Output: array of float64
   ): result of (int64, Model.SignalError);
   ensures (Outcome: result of (int64, Model.SignalError)): not Outcome.IsOk()
-    or (Outcome.Unwrap() >= 0);
+    or (Outcome.Unwrap() = Filter.TailFrames());
   begin
-    if not FirIsInitialized(Filter) then
-      return Error(
-        if Filter.ChannelCount < 1 then
-          Model.SignalError.InvalidChannelCount
-        else
-          Model.SignalError.EmptyInput
-        end if
-      );
+    const Channels: int64 := Filter.ChannelCount;
+    const Tail: int64 := Filter.TailFrames();
+    if not Model.BlockFits(Channels, Tail, Output.Length(), Output.Length()) then
+      return Error(Model.BlockError(Channels, Tail, Output.Length(), Output.Length()));
     end if;
 
-    const ChCount: int64 := Filter.ChannelCount;
-    const TapCount: int64 := Filter.TapCount;
-    const Tail: int64 := TapCount - 1;
-    if Tail = 0 then
-      return Ok(0);
+    if Tail > 0 then
+      var Active: FirFilter := LocalState(Filter);
+      FirFilter.FlushBlock(var Active, var Output);
+      Filter := Active;
     end if;
 
-    if Tail > (HighInt64 div ChCount) then
-      return Error(Model.SignalError.OutOfRange);
-    end if;
-
-    const SampleCount: int64 := Tail * ChCount;
-    if Output.Length() < SampleCount then
-      return Error(
-        Model.SignalError.LengthMismatch(Expected := SampleCount, Actual := Output.Length())
-      );
-    end if;
-
-    const Taps: array of float64 := Filter.Taps;
-    var Delay: array of float64 := Filter.Delay;
-    Filter.Delay := [];
-    var WritePos: int64 := Filter.WriteIndex;
-    var SampleBase: int64 := 0;
-    for F: int64 := 0 to Tail - 1 do
-      var DelayBase: int64 := 0;
-      for Ch: int64 := 0 to ChCount - 1 do
-        Delay[DelayBase + WritePos] := 0.0;
-        var Sum: float64 := 0.0;
-        var TapIdx: int64 := 0;
-        for D: int64 := WritePos downto 0 do
-          Sum := Sum + Taps[TapIdx] * Delay[DelayBase + D];
-          TapIdx := TapIdx + 1;
-        end for;
-
-        for D: int64 := TapCount - 1 downto WritePos + 1 do
-          Sum := Sum + Taps[TapIdx] * Delay[DelayBase + D];
-          TapIdx := TapIdx + 1;
-        end for;
-
-        Output[SampleBase + Ch] := Sum;
-        DelayBase := DelayBase + TapCount;
-      end for;
-
-      WritePos := WritePos + 1;
-      if WritePos = TapCount then
-        WritePos := 0;
-      end if;
-
-      SampleBase := SampleBase + ChCount;
-    end for;
-
-    Filter.Delay := Delay;
-    Filter.WriteIndex := WritePos;
     return Ok(Tail);
   end function;
 

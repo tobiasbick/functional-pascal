@@ -1,0 +1,168 @@
+// [Documentation](../../../../docs/pascal/std/astronomy/data.md)
+
+unit Std.Astronomy.Tables;
+
+uses Std.Astronomy.Model as Model;
+uses Std.Math as Math;
+uses Std.Text.Format as Format;
+uses Std.Text.Parse as Parse;
+uses Std.Text.Strings as S;
+
+// An external time table cannot supply the requested epoch.
+public type TableError = error
+  // The format, ordering, range or validity marker is invalid.
+  InvalidTable;
+  // No valid row covers the supplied date.
+  NoCoverage;
+  // Leap seconds require a UTC input.
+  RequiresUtc;
+end error;
+
+// Daily Bulletin A values at 00:00 UTC in a finals2000A file.
+public type EarthOrientation = record
+  // Integral UTC modified Julian day.
+  public Day: int64;
+  // Polar motion x coordinate in arcseconds.
+  public XArcseconds: float64;
+  // Polar motion y coordinate in arcseconds.
+  public YArcseconds: float64;
+  // UT1 minus UTC in seconds.
+  public Ut1MinusUtc: float64;
+  // At least one of the returned values is a prediction.
+  public Predicted: boolean;
+end record;
+
+function Number(Text: string): result of (float64, TableError);
+begin
+  return case Parse.Float64(S.Trim(Text)) of
+    when Ok(const Value: float64): Ok(Value);
+    when Error(_): Error(TableError.InvalidTable);
+  end case;
+end function;
+
+// Read the exact UTC modified Julian Day from IERS finals2000A Text.
+// Return no coverage for gaps or blank future rows. Do not interpolate across leap seconds.
+public function ReadDaily(Text: string; Day: int64): result of (EarthOrientation, TableError);
+requires (Day >= 0) and (Day <= 99999);
+begin
+  for Line: string in S.Split(Text, #10) do
+    if S.Trim(Line) = '' then
+      continue;
+    end if;
+
+    if Line.Length() < 15 then
+      return Error(TableError.InvalidTable);
+    end if;
+    const Mjd: float64 := try Number(S.Slice(Line, 7, 8));
+    if Mjd <> (cast Day as float64) then
+      continue;
+    end if;
+
+    if S.Trim(S.Slice(Line, 15, Line.Length() - 15)) = '' then
+      return Error(TableError.NoCoverage);
+    end if;
+
+    if Line.Length() < 68 then
+      return Error(TableError.InvalidTable);
+    end if;
+    const Pole: string := S.Slice(Line, 16, 1);
+    const Rotation: string := S.Slice(Line, 57, 1);
+    if not (Pole in ['I', 'P']) or not (Rotation in ['I', 'P']) then
+      return Error(TableError.InvalidTable);
+    end if;
+    const X: float64 := try Number(S.Slice(Line, 18, 9));
+    const Y: float64 := try Number(S.Slice(Line, 37, 9));
+    const Dut: float64 := try Number(S.Slice(Line, 58, 10));
+    if Math.Abs(Dut) > 0.9 then
+      return Error(TableError.InvalidTable);
+    end if;
+
+    return Ok(
+      EarthOrientation(
+        Day := Day, XArcseconds := X, YArcseconds := Y,
+        Ut1MinusUtc := Dut, Predicted := (Pole = 'P') or (Rotation = 'P')
+      )
+    );
+  end for;
+
+  return Error(TableError.NoCoverage);
+end function;
+
+const SecondsPerDay: int64 := 86400;
+const NtpOrigin: float64 := 2415020.5;
+
+function IntegerField(Text: string): result of (int64, TableError);
+begin
+  return case Parse.Int64(S.Trim(Text), Format.Radix.Decimal) of
+    when Ok(const Value: int64): Ok(Value);
+    when Error(_): Error(TableError.InvalidTable);
+  end case;
+end function;
+
+// Read TAI minus UTC in seconds at AtEpoch from an IERS/IANA leap-seconds.list in Text.
+// Require a single exclusive expiry marker and strictly increasing midnight transitions.
+public function LeapSecondsAt(Text: string; AtEpoch: Model.Epoch): result of (int64, TableError);
+begin
+  if AtEpoch.Scale <> Model.TimeScale.Utc then
+    return Error(TableError.RequiresUtc);
+  end if;
+
+  if (Math.Abs(AtEpoch.Jd1) > 1.0e12) or (Math.Abs(AtEpoch.Jd2) > 1.0e12) then
+    return Error(TableError.NoCoverage);
+  end if;
+  // Compare in seconds without rounding the small Julian date part to a whole-day boundary.
+  const StampSeconds: float128 := ((cast AtEpoch.Jd1 as float128) - (cast NtpOrigin as float128) +
+    (cast AtEpoch.Jd2 as float128)) * (cast SecondsPerDay as float128);
+  var Expiry: int64 := -1;
+  var Previous: int64 := -1;
+  var LastOffset: int64 := 0;
+  var Found: boolean := false;
+  var Offset: int64 := 0;
+  for Raw: string in S.Split(Text, #10) do
+    const Line: string := S.Trim(Raw);
+    if S.StartsWith(Line, '#@') then
+      if Expiry >= 0 then
+        return Error(TableError.InvalidTable);
+      end if;
+
+      Expiry := try IntegerField(S.Slice(Line, 2, Line.Length() - 2));
+      if Expiry <= 0 then
+        return Error(TableError.InvalidTable);
+      end if;
+    elsif (Line <> '') and not S.StartsWith(Line, '#') then
+      const Fields: string := S.Trim(S.Replace(S.Split(Line, '#')[0], #9, ' '));
+      const Parts: S.SplitResult := case S.SplitOnce(Fields, ' ') of
+        when Some(const Pair: S.SplitResult): Pair;
+        when None: S.SplitResult(Before := '', After := '');
+      end case;
+      const Stamp: int64 := try IntegerField(Parts.Before);
+      const Value: int64 := try IntegerField(Parts.After);
+      if (Stamp <= Previous) or (Stamp mod SecondsPerDay <> 0) or (Value < 0) or (Value > 86400)
+        or ((Previous >= 0) and (Value <> LastOffset + 1) and (Value <> LastOffset - 1))
+      then
+        return Error(TableError.InvalidTable);
+      end if;
+
+      if StampSeconds >= (cast Stamp as float128) then
+        Offset := Value;
+        Found := true;
+      end if;
+
+      Previous := Stamp;
+      LastOffset := Value;
+    end if;
+  end for;
+
+  if (Previous < 0) or (Expiry <= Previous) then
+    return Error(TableError.InvalidTable);
+  end if;
+
+  if not Found or (StampSeconds >= (cast Expiry as float128)) then
+    return Error(TableError.NoCoverage);
+  end if;
+
+  return Ok(Offset);
+end function;
+
+end unit;
+

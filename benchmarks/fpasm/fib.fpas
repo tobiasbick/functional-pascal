@@ -1,0 +1,20 @@
+// [Documentation](../../docs/pascal/program-structure/cli/benchmarks.md#recursive-fibonacci)
+
+program BenchKernelFib;
+
+uses Std.Console as Console;
+uses Std.Process as Process;
+
+uses Fib.Kernel as Kernel;
+
+begin
+  const N: uint64 := if '--quick' in Process.Arguments() then
+    30
+  else
+    47
+  end if;
+  Console.WriteLn($"checksum={Kernel.Fib(N)}");
+end;
+
+end program;
+

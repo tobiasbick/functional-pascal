@@ -9,6 +9,8 @@ For exact integer arithmetic, see [Std.Math.Integer](math/integer.md).
 For exact rational fractions, see [Std.Math.Rational](math/rational.md).
 For vectors, matrices, and quaternions, see [Std.Math.Linear](math/linear.md).
 For runtime-sized dense matrices and direct solvers, see [Std.Math.Linear.Dense](math/linear/dense.md).
+For eigenpairs and singular values, see [spectral factorizations](math/linear/spectral.md).
+For compressed sparse rows and matrix-vector products, see [Std.Math.Linear.Sparse](math/linear/sparse.md).
 For compensated summation, quadrature, roots, and nonlinear solvers, see [Std.Math.Numerics](math/numerics.md).
 For splines and Bézier curves, see [Std.Math.Interpolation](math/interpolation.md).
 For initial-value ODE solvers, see [Std.Math.DifferentialEquations](math/differentialequations.md).
@@ -65,6 +67,8 @@ subnormal value. `MaxFinite` is the largest finite value.
   record with `Fraction` and `Exponent`. Scale that fraction by
   `2^Exponent` to reconstruct the value. Nonzero fractions have magnitude
   in `[0.5, 1)`. Zero keeps its sign and uses exponent 0.
+  `ScaleByPowerOfTwo` rounds subnormal results to the nearest representable
+  value. At a tie it chooses the value with an even low bit.
 - `Ulp` gives the distance to the next greater magnitude. At `MaxFinite`
   and its negative, it uses the distance to the lower magnitude.
 - `IsFinite` returns `true` for values within `[-MaxFinite, MaxFinite]`.

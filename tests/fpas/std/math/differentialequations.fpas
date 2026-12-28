@@ -4,6 +4,7 @@ unit Tests.Fpas.Std.Math.DifferentialEquations;
 
 uses Std.Math as Math;
 uses Std.Math.DifferentialEquations as Ode;
+uses Std.Math.Linear.Dense as Dense;
 uses Std.Test as Test;
 uses Std.Test.Assert as Assert;
 
@@ -205,6 +206,204 @@ begin
   Assert.IsTrue((RkRatio1 > 15.0) and (RkRatio1 < 17.0));
   Assert.IsTrue((RkRatio2 > 15.5) and (RkRatio2 < 16.5));
   Assert.IsTrue(Rk3 < 1.0e-8);
+end procedure;
+
+@Test.Fact('Backward Euler damps a coupled stiff mode and preserves the inputs')
+procedure BackwardEulerStiffModes();
+begin
+  const System: Dense.Matrix := Dense.Matrix.FromRows([[-1.0, 999.0], [0.0, -1000.0]]).Unwrap();
+  const Initial: array of float64 := [0.0, 1.0];
+  const Options: Ode.FixedStepOptions := Ode.FixedStepOptions(StepSize := 0.1, MaxSteps := 10);
+  const Solution: Ode.OdeResult := Ode.SolveBackwardEulerLinear(
+    0.0,
+    1.0,
+    Initial,
+    Options,
+    System
+  ).Unwrap();
+
+  // The sum of both components decays at rate 1 and the second component at rate 1000.
+  const Fast: float64 := Math.Pow(101.0, -10.0);
+  Assert.CloseTo(Math.Pow(1.1, -10.0) - Fast, Solution.FinalState[0], 1.0e-14);
+  Assert.CloseTo(Fast, Solution.FinalState[1], 1.0e-32);
+  Assert.Equal(1.0, Solution.FinalTime);
+  Assert.Equal(10, Solution.AcceptedSteps);
+  Assert.Equal(0, Solution.Evaluations);
+  Assert.Equal(0, Solution.RejectedSteps);
+  Assert.IsFalse(Solution.HadPartialFinalStep);
+  Assert.Equal(999.0, System.Get(0, 1));
+  Assert.Equal(1.0, Initial[1]);
+
+  // I - A needs a row exchange although A is nonsingular.
+  const Pivoting: Dense.Matrix := Dense.Matrix.FromRows([[1.0, 1.0], [1.0, 0.0]]).Unwrap();
+  const Pivoted: Ode.OdeResult := Ode.SolveBackwardEulerLinear(
+    0.0, 1.0, [2.0, 3.0], Ode.FixedStepOptions(StepSize := 1.0), Pivoting
+  ).Unwrap();
+  Assert.Equal([-5.0, -2.0], Pivoted.FinalState);
+end procedure;
+
+@Test.Fact('Backward Euler converges at first order and handles reverse and shortened steps')
+procedure BackwardEulerStepSizes();
+begin
+  const Decay: Dense.Matrix := Dense.Matrix.FromRows([[-1.0]]).Unwrap();
+  const Coarse: Ode.FixedStepOptions := Ode.FixedStepOptions(StepSize := 0.1);
+  const Fine: Ode.FixedStepOptions := Ode.FixedStepOptions(StepSize := 0.05);
+  const Exact: float64 := Math.Exp(-1.0);
+  const CoarseError: float64 := Ode.SolveBackwardEulerLinear(
+    0.0,
+    1.0,
+    [1.0],
+    Coarse,
+    Decay
+  ).Unwrap().FinalState[0] - Exact;
+  const FineError: float64 := Ode.SolveBackwardEulerLinear(
+    0.0,
+    1.0,
+    [1.0],
+    Fine,
+    Decay
+  ).Unwrap().FinalState[0] - Exact;
+  Assert.IsTrue((CoarseError > 1.9 * FineError) and (CoarseError < 2.0 * FineError));
+
+  const Quarter: Ode.FixedStepOptions := Ode.FixedStepOptions(StepSize := 0.25);
+  const Reverse: Ode.OdeResult := Ode.SolveBackwardEulerLinear(
+    1.0,
+    0.0,
+    [1.0],
+    Quarter,
+    Decay
+  ).Unwrap();
+  Assert.CloseTo(256.0 / 81.0, Reverse.FinalState[0], 1.0e-14);
+  const Fast: Dense.Matrix := Dense.Matrix.FromRows([[-4.0]]).Unwrap();
+  const Short: Ode.OdeResult := Ode.SolveBackwardEulerLinear(
+    0.0,
+    0.625,
+    [1.0],
+    Quarter,
+    Fast
+  ).Unwrap();
+  Assert.Equal(0.625, Short.FinalTime);
+  Assert.IsTrue(Short.HadPartialFinalStep);
+  Assert.Equal(3, Short.AcceptedSteps);
+  Assert.CloseTo(1.0 / 6.0, Short.FinalState[0], 1.0e-15);
+end procedure;
+
+@Test.Fact('Only an actual backward Euler step can fail factorization')
+procedure BackwardEulerSingularStep();
+begin
+  const Growth: Dense.Matrix := Dense.Matrix.FromRows([[2.0]]).Unwrap();
+  const Options: Ode.FixedStepOptions := Ode.FixedStepOptions(StepSize := 0.5);
+  Assert.IsTrue(
+    Ode.SolveBackwardEulerLinear(
+      0.0,
+      1.0,
+      [1.0],
+      Options,
+      Growth
+    ) is Error(Ode.OdeError.SingularStep(_))
+  );
+  const Zero: Ode.OdeResult := Ode.SolveBackwardEulerLinear(
+    2.0,
+    2.0,
+    [7.0],
+    Options,
+    Growth
+  ).Unwrap();
+  Assert.Equal(0, Zero.AcceptedSteps);
+  Assert.Equal(7.0, Zero.FinalState[0]);
+  const Short: Ode.OdeResult := Ode.SolveBackwardEulerLinear(
+    0.0,
+    0.25,
+    [1.0],
+    Options,
+    Growth
+  ).Unwrap();
+  Assert.Equal(2.0, Short.FinalState[0]);
+  Assert.IsTrue(Short.HadPartialFinalStep);
+  const Faster: Dense.Matrix := Dense.Matrix.FromRows([[4.0]]).Unwrap();
+  Assert.IsTrue(
+    Ode.SolveBackwardEulerLinear(
+      0.0,
+      0.75,
+      [1.0],
+      Options,
+      Faster
+    ) is Error(Ode.OdeError.SingularStep(_))
+  );
+end procedure;
+
+@Test.Fact('Backward Euler reports invalid shape, step, range, stalled time and step budget')
+procedure BackwardEulerInputErrors();
+begin
+  const Rectangular: Dense.Matrix := Dense.Matrix.FromRows([[1.0, 0.0]]).Unwrap();
+  const Matrix: Dense.Matrix := Dense.Matrix.FromRows([[-2.0]]).Unwrap();
+  const Options: Ode.FixedStepOptions := Ode.FixedStepOptions(StepSize := 0.1, MaxSteps := 2);
+  Assert.IsTrue(
+    Ode.SolveBackwardEulerLinear(0.0, 1.0, [], Options, Matrix) is Error(Ode.OdeError.EmptyState)
+  );
+  Assert.IsTrue(
+    Ode.SolveBackwardEulerLinear(
+      0.0,
+      1.0,
+      [1.0],
+      Options,
+      Rectangular
+    ) is Error(Ode.OdeError.InvalidSystem(1, 1, 2))
+  );
+  Assert.IsTrue(
+    Ode.SolveBackwardEulerLinear(
+      0.0,
+      1.0,
+      [1.0, 0.0],
+      Options,
+      Matrix
+    ) is Error(Ode.OdeError.InvalidSystem(2, 1, 1))
+  );
+  Assert.IsTrue(
+    Ode.SolveBackwardEulerLinear(
+      0.0,
+      1.0,
+      [1.0],
+      Options,
+      Matrix
+    ) is Error(Ode.OdeError.MaxStepsExceeded(2, _))
+  );
+  Assert.IsTrue(
+    Ode.SolveBackwardEulerLinear(
+      0.0,
+      1.0,
+      [1.0],
+      Ode.FixedStepOptions(StepSize := 0.0),
+      Matrix
+    ) is Error(Ode.OdeError.InvalidStepSize(_))
+  );
+  Assert.IsTrue(
+    Ode.SolveBackwardEulerLinear(
+      1.0e20,
+      2.0e20,
+      [1.0],
+      Options,
+      Matrix
+    ) is Error(Ode.OdeError.StepSizeTooSmall(_, _))
+  );
+  Assert.IsTrue(
+    Ode.SolveBackwardEulerLinear(
+      -Math.MaxFinite,
+      Math.MaxFinite,
+      [1.0],
+      Options,
+      Matrix
+    ) is Error(Ode.OdeError.OutOfRange)
+  );
+  Assert.IsTrue(
+    Ode.SolveBackwardEulerLinear(
+      0.0,
+      Math.MaxFinite,
+      [1.0],
+      Ode.FixedStepOptions(StepSize := Math.MaxFinite),
+      Matrix
+    ) is Error(Ode.OdeError.OutOfRange)
+  );
 end procedure;
 
 @Test.Fact('Fixed-step partial final step, zero-width interval and backward integration')

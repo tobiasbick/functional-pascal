@@ -46,7 +46,7 @@ begin
   return [
     NistUnivariateCase(
       Name := 'NumAcc1',
-      Values := [10000002.0, 10000001.0, 10000003.0],
+      Values := [10000001.0, 10000003.0, 10000002.0],
       CertifiedMean := 10000002.0,
       CertifiedSampleStdDev := 1.0
     ),

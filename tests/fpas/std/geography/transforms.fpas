@@ -1,0 +1,102 @@
+// [Documentation](../../../../docs/pascal/std/geography/transforms.md)
+
+unit Tests.Fpas.Std.Geography.Transforms;
+
+uses Std.Geography as Geo;
+uses Std.Geography.Transforms as T;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Units.Vectors as Vec;
+
+function Site(Lat: float64; Lon: float64): Geo.GeographicCoordinate;
+begin
+  return Geo.GeographicCoordinate.Wgs84Degrees(Lat, Lon, 100.0).Unwrap();
+end function;
+
+function Datum(): T.Helmert;
+begin
+  return T.Helmert(
+    Source := Geo.CoordinateReferenceSystem.Wgs84, Target := Geo.CoordinateReferenceSystem.Grs80,
+    XMeters := 2.0, YMeters := -3.0, ZMeters := 4.0,
+    XArcseconds := 0.1, YArcseconds := 0.2, ZArcseconds := -0.3, ScalePpm := 1.0
+  );
+end function;
+
+@Test.Fact
+procedure HelmertPositionVectorAndFrameGuards();
+begin
+  const Initial: Geo.GeographicCoordinate := Site(0.0, 0.0);
+  const Target: Geo.GeographicCoordinate := T.ApplyHelmert(Initial, Datum()).Unwrap();
+  Assert.IsTrue(Target.System = Geo.CoordinateReferenceSystem.Grs80);
+  const Result: Vec.Position3 := Geo.ToEcefPosition(Target).Unwrap();
+  // At Greenwich on the equator only X contributes. Each arcsecond is pi / 648000 radians.
+  const X: float64 := 6378237.0 * 1.000001;
+  Assert.CloseTo(2.0 + X, Result.X().ToMeters(), 1.0e-7);
+  Assert.CloseTo(-3.0 - 0.3 * 4.84813681109536e-6 * X, Result.Y().ToMeters(), 1.0e-7);
+  Assert.CloseTo(4.0 - 0.2 * 4.84813681109536e-6 * X, Result.Z().ToMeters(), 1.0e-7);
+  Assert.IsTrue(T.ApplyHelmert(Target, Datum()) is Error(_));
+  var Bad: T.Helmert := Datum();
+  Bad.ScalePpm := -1000000.0;
+  Assert.IsTrue(T.ApplyHelmert(Initial, Bad) is Error(Geo.GeographyError.OutOfRange));
+end procedure;
+
+@Test.Fact
+procedure ChangingEllipsoidPreservesPhysicalPosition();
+begin
+  const Parameters: T.Helmert := T.Helmert(
+    Source := Geo.CoordinateReferenceSystem.Wgs84,
+    Target := Geo.CoordinateReferenceSystem.Grs80, XMeters := 0.0, YMeters := 0.0, ZMeters := 0.0,
+    XArcseconds := 0.0, YArcseconds := 0.0, ZArcseconds := 0.0, ScalePpm := 0.0
+  );
+  for Lat: float64 in [-90.0, -54.23, 0.0, 48.5, 90.0] do
+    const Initial: Geo.GeographicCoordinate := Site(Lat, -169.0);
+    const A: Vec.Position3 := Geo.ToEcefPosition(Initial).Unwrap();
+    const B: Vec.Position3 := Geo.ToEcefPosition(
+      T.ApplyHelmert(Initial, Parameters).Unwrap()
+    ).Unwrap();
+    Assert.CloseTo(A.X().ToMeters(), B.X().ToMeters(), 1.0e-7);
+    Assert.CloseTo(A.Y().ToMeters(), B.Y().ToMeters(), 1.0e-7);
+    Assert.CloseTo(A.Z().ToMeters(), B.Z().ToMeters(), 1.0e-7);
+  end for;
+end procedure;
+
+@Test.Fact
+procedure GridInterpolationCrossesDateLineAndIncludesEdges();
+begin
+  var Grid: T.ShiftGrid := T.ShiftGrid(
+    Source := Geo.CoordinateReferenceSystem.Wgs84,
+    Target := Geo.CoordinateReferenceSystem.Grs80,
+    West := 179.0,
+    South := -1.0,
+    StepLongitude := 2.0,
+    StepLatitude := 2.0,
+    Columns := 2,
+    Rows := 2,
+    North := [
+      1.0,
+      2.0,
+      3.0,
+      6.0
+    ],
+    East := [1.0, 1.0, 1.0, 1.0]
+  );
+  const Middle: Geo.GeographicCoordinate := T.ApplyGrid(Site(0.0, 180.0), Grid).Unwrap();
+  Assert.CloseTo(3.0 / 3600.0, Middle.LatitudeDegrees(), 1.0e-12);
+  Assert.CloseTo(-180.0 + 1.0 / 3600.0, Middle.LongitudeDegrees(), 1.0e-12);
+  const Corner: Geo.GeographicCoordinate := T.ApplyGrid(Site(1.0, -179.0), Grid).Unwrap();
+  Assert.CloseTo(1.0 + 6.0 / 3600.0, Corner.LatitudeDegrees(), 1.0e-12);
+  Assert.CloseTo(100.0, Corner.Height.ToMeters(), 0.0);
+  Assert.IsTrue(T.ApplyGrid(Site(0.0, 178.999), Grid) is Error(Geo.GeographyError.OutOfRange));
+  Assert.IsTrue(T.ApplyGrid(Corner, Grid) is Error(_));
+  Grid.West := -180.0;
+  Assert.IsTrue(T.ApplyGrid(Site(0.0, -180.0), Grid) is Ok(_));
+  Grid.West := 30.0;
+  Grid.South := 30.0;
+  const Edge: Geo.GeographicCoordinate := T.ApplyGrid(Site(30.0, 30.0), Grid).Unwrap();
+  Assert.CloseTo(30.0 + 1.0 / 3600.0, Edge.LatitudeDegrees(), 1.0e-12);
+  Grid.Columns := 9223372036854775807;
+  Assert.IsTrue(T.ApplyGrid(Site(0.0, 180.0), Grid) is Error(Geo.GeographyError.OutOfRange));
+end procedure;
+
+end unit;
+

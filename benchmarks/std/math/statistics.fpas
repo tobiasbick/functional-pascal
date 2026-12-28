@@ -162,17 +162,12 @@ begin
     8
   end if;
   const Values: array of float64 := Data.Values;
-  const Length: int64 := Values.Length();
-
   var StreamLast: Stats.RunningStats := Stats.RunningStats.Empty();
   var StreamMeanAcc: float64 := 0.0;
   var StreamVarAcc: float64 := 0.0;
   const T0: uint64 := Time.MonotonicNanoseconds().Unwrap();
   for Iter: int64 := 0 to Repeats - 1 do
-    var Acc: Stats.RunningStats := Stats.RunningStats.Empty();
-    for I: int64 := 0 to Length - 1 do
-      Acc := Acc.Push(Values[I]);
-    end for;
+    const Acc: Stats.RunningStats := Stats.RunningStats.Empty().PushBatch(Values);
 
     StreamLast := Acc;
     StreamMeanAcc := StreamMeanAcc + (Acc.Mean().Unwrap() - Data.ExactMean);

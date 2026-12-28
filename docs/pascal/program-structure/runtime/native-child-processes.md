@@ -93,6 +93,9 @@ workers and update separate EOF bytes. A Linux reader polls only its descriptor.
 `WaitNext` reserves both outputs and favors the stream that did not produce the previous chunk. The dispatcher reports exit and output
 closure as separate events. Linux observes an exit before reaping the
 process and retains its status after reaping.
+If both streams close before the process exits, Linux polls a temporary process descriptor.
+The worker closes the descriptor after each wait.
+If the kernel cannot open a process descriptor, the worker checks the exit status at the next timed retry.
 
 A stdin write returns the accepted byte count. If the pipe stays full until
 the deadline, it returns zero. Linux blocks `SIGPIPE` during the write and
@@ -111,8 +114,10 @@ See [Std.Process.Child](../../std/process/child.md) for the public contract.
 
 The [process robustness tests](../../../../tests/native/process/processrobustness.fpas)
 launch real child processes with terminal and redirected streams. They check
-interactive input, resize, binary pipelines and handle ownership. The
-[detached fixture](../../../../tests/native/process/detached.fpas) waits for a
+interactive input, resize, binary pipelines and handle ownership.
+One child closes both output streams and waits for the parent to close stdin.
+The test checks that a timeout leaves the exit event available with the correct status.
+The [detached fixture](../../../../tests/native/process/detached.fpas) waits for a
 marker sent after its launcher exits.
 
 The [Windows argument fixture](../../../../tests/native/process/windows_arguments.fpas) checks long arguments, empty strings, quotes and trailing backslashes.

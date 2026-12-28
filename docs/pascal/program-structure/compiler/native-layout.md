@@ -68,7 +68,7 @@ Both entries use the same body and return a value in `RAX`.
 The register entry uses the same offset table as [caller storage](#caller-storage).
 The result type determines which entry a routine can have.
 
-For integer recursion, the allocator can put a 64-bit arithmetic or bitwise result in the first argument register.
+For integer leaves and direct recursion, the allocator can put a 64-bit arithmetic or bitwise result in the first argument register.
 The next instruction must use the value as its first argument or return it. That instruction must also be its last use.
 If the body calls only itself and preserves `R8` and `R9`, recursive calls can pass the execution pointer and hook state in these registers.
 The external entry loads both values. The code reloads them after each runtime hook.
@@ -88,13 +88,22 @@ One branch must return the argument or a constant without other work.
 If the test succeeds and both tasks and hooks are inactive, the caller puts the result in `RAX` and skips the call.
 Otherwise, the call enters the prologue. With hooks active, the original body runs and the profiler counts each call.
 
-The [SSA analysis](../../../../src/fpas/compiler/compiler/ssa/passes/recursiveinline.fpas) can also evaluate the first input outside the base range.
-It checks three blocks with a single `int64` or `uint64` argument and a result of the same type.
-The recursive block must have at most 16 operations and at least two calls to the same routine.
-For that input, each call must reach the base case immediately.
-The compiler uses checked constant evaluation for the arguments and the result.
-If any operation can trap or has an unknown result, the compiler keeps the original range.
-If the proof succeeds and the new limit fits the comparison, the caller selects the computed value on equality.
+The [SSA analysis](../../../../src/fpas/compiler/compiler/ssa/passes/recursiveinline.fpas) can evaluate up to eight consecutive inputs next to the base range.
+This limits the result data to 64 bytes per routine.
+The graph must have three blocks, one `int64` or `uint64` argument and a result of the same type.
+The recursive block must contain at least one self call and at most 16 operations.
+Each call must reach the base case or an input that the compiler has already evaluated.
+The compiler stops at the first possible trap, unknown result, side effect or unresolved call.
+For wrapping FPASM addition, subtraction and multiplication, it also stops if the checked operation would overflow.
+
+For one result, the caller selects it on equality.
+For several results, the compiler puts a table in ascending input order before the executable entry.
+It pads the space before the table so the entry starts at byte 32 of a 64-byte region.
+This keeps the recursive call sites at the same offsets within their regions when earlier routines change size.
+The entry and the self calls check both limits before they read the table.
+If the limits do not fit the comparisons, the original base test remains.
+Debugging, active tasks and runtime hooks preserve the original calls.
+See the [FPAS and FPASM benchmark](../cli/benchmarks.md#recursive-fibonacci) for a pair of source programs.
 
 The [SSA tests](../../../../tests/fpas/compiler/unit/ssarecursiveinline.fpas) check both directions, reversed branches and rejected inputs.
 The [native tests](../../../../tests/native/numerics/earlyreturn.fpas) check [recursive functions](../../../../tests/native/numerics/ssa_early_return.fpas) with signed and unsigned arguments.

@@ -1,7 +1,9 @@
 # Std.Math.Linear.Dense
 
 Import `Std.Math.Linear.Dense` as `Dense`.
-The unit provides runtime-sized `float64` vectors, rectangular matrices, and direct LU, Householder QR, and Cholesky solvers.
+The unit provides runtime-sized `float64` vectors, rectangular matrices, LU, Householder QR, and Cholesky.
+See [spectral factorizations](spectral.md) for symmetric eigenpairs, thin SVD, and least squares with dependent columns.
+Use [Std.Math.Linear.Sparse](sparse.md) to multiply a compressed matrix by a dense vector.
 Use [`Std.Math.Linear`](../linear.md) for fixed-size 2D, 3D, and 4D geometry and quaternions.
 
 ```pascal run
@@ -53,7 +55,7 @@ qr fit=[0.9, 1.4]
 - `Vector` and `Matrix` store `float64` values in one contiguous `array of float64`.
 - `Matrix` uses zero-based row-major storage where entry `(Row, Column)` sits at `Row * Columns + Column`.
 - Every constructor checks shape arithmetic and byte counts before allocation. One value can hold at most `MaxElements = 1073741824` elements (`8 GiB` payload); invalid or overflowing shapes return `DenseError.InvalidShape`.
-- Empty shapes (`0`-length vectors, `0 x 0`, `0 x C`, and `R x 0` matrices) work in storage, norms, transposes, and compatible arithmetic. Factorizations and solvers reject empty inputs with `DenseError.EmptyInput`.
+- Empty shapes (`0`-length vectors, `0 x 0`, `0 x C`, and `R x 0` matrices) work in storage, norms, transposes, and compatible arithmetic. Direct solvers reject empty inputs with `DenseError.EmptyInput`. Spectral factorizations return `SpectralError.EmptyInput`.
 - Values follow FPAS value semantics with copy-on-write on mutation. Factorizing a matrix preserves the original inputs for residual checks.
 - `Matrix.Transpose` and `MatrixTranspose` always return an independent contiguous row-major copy. Use `MultiplyTransposeVector` to compute `A^T * v` without copying `A`.
 - `Dot`, `MultiplyVector`, and `Multiply` accumulate left-to-right across `0 .. K - 1`. `Multiply` loops in `ikj` order and skips exact zero multipliers.
@@ -88,7 +90,7 @@ qr fit=[0.9, 1.4]
 
 ## Direct solvers
 
-All factorizations and solvers return `result of (T, DenseError)`.
+The direct solvers below return `result of (T, DenseError)`.
 The unit provides no explicit matrix inverse; factor once and call `Solve` or `SolveMatrix` for each right-hand side.
 
 ### Partial-pivoting LU

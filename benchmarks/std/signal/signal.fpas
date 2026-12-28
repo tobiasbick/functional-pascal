@@ -287,20 +287,16 @@ function RunFirStreaming(
 ): StreamingResult;
 requires (BlockCount > 0) and (BlockTimes.Length() = BlockCount);
 begin
+  Signal.FirFilter.ProcessBlock(var Filter, Input, BlockFrames, var Output);
   Signal.FirFilter.Reset(var Filter);
   var OutAcc: float64 := 0.0;
   const TotalStart: uint64 := Time.MonotonicNanoseconds().Unwrap();
   for B: int64 := 0 to BlockCount - 1 do
     const T0: uint64 := Time.MonotonicNanoseconds().Unwrap();
-    const Processed: int64 := Signal.FirFilter.ProcessInterleaved(
-      var Filter,
-      Input,
-      BlockFrames,
-      var Output
-    ).Unwrap();
+    Signal.FirFilter.ProcessBlock(var Filter, Input, BlockFrames, var Output);
     const T1: uint64 := Time.MonotonicNanoseconds().Unwrap();
     BlockTimes[B] := T1 - T0;
-    OutAcc := OutAcc + Output[0] + Output[Processed * StereoChannels - 1];
+    OutAcc := OutAcc + Output[0] + Output[BlockFrames * StereoChannels - 1];
   end for;
   const TotalEnd: uint64 := Time.MonotonicNanoseconds().Unwrap();
 
@@ -328,21 +324,17 @@ function RunBiquadStreaming(
 ): StreamingResult;
 requires (BlockCount > 0) and (BlockTimes.Length() = BlockCount);
 begin
+  Signal.BiquadFilter.ProcessBlock32(var Filter, Input32, BlockFrames, var Output32);
   Signal.BiquadFilter.Reset(var Filter);
   var OutAcc: float64 := 0.0;
   const TotalStart: uint64 := Time.MonotonicNanoseconds().Unwrap();
   for B: int64 := 0 to BlockCount - 1 do
     const T0: uint64 := Time.MonotonicNanoseconds().Unwrap();
-    const Processed: int64 := Signal.BiquadFilter.ProcessInterleaved32(
-      var Filter,
-      Input32,
-      BlockFrames,
-      var Output32
-    ).Unwrap();
+    Signal.BiquadFilter.ProcessBlock32(var Filter, Input32, BlockFrames, var Output32);
     const T1: uint64 := Time.MonotonicNanoseconds().Unwrap();
     BlockTimes[B] := T1 - T0;
     OutAcc := OutAcc + (cast Output32[0] as float64) +
-      (cast Output32[Processed * StereoChannels - 1] as float64);
+      (cast Output32[BlockFrames * StereoChannels - 1] as float64);
   end for;
   const TotalEnd: uint64 := Time.MonotonicNanoseconds().Unwrap();
 
@@ -455,7 +447,9 @@ begin
     const InterleavedLen: int64 := BlockFrames * StereoChannels;
     const FirKernel: array of float64 := BuildSincLowPassKernel(FirTapCount, 0.08);
     const FirInput: array of float64 := BuildFirInput(InterleavedLen);
-    var Fir: Signal.FirFilter := Signal.FirFilter.Create(FirKernel, StereoChannels).Unwrap();
+    const SetupStart: uint64 := Time.MonotonicNanoseconds().Unwrap();
+    var Fir: Signal.FirFilter := Signal.FirFilter.Prepare(FirKernel, StereoChannels);
+    const SetupNs: uint64 := Time.MonotonicNanoseconds().Unwrap() - SetupStart;
     var FirOutput: array of float64 := array.CreateFilled(InterleavedLen, 0.0);
     var FirBlockTimes: array of uint64 := array.CreateFilled(FirBlocks, cast 0 as uint64);
     const Res: StreamingResult := RunFirStreaming(
@@ -467,6 +461,7 @@ begin
     );
     Console.WriteLn($"checksum={Res.Checksum}");
     if Detail then
+      Console.WriteLn($"setup_ns={SetupNs} delay_bytes={FirTapCount * StereoChannels * 8}");
       ReportStreaming('fir_64tap_stereo_256', Res);
     end if;
 
@@ -492,7 +487,9 @@ begin
       SampleRate,
       BiquadButterworthQ
     ).Unwrap();
-    var Biquad: Signal.BiquadFilter := Signal.BiquadFilter.Create(Coeffs, StereoChannels).Unwrap();
+    const SetupStart: uint64 := Time.MonotonicNanoseconds().Unwrap();
+    var Biquad: Signal.BiquadFilter := Signal.BiquadFilter.Prepare(Coeffs, StereoChannels);
+    const SetupNs: uint64 := Time.MonotonicNanoseconds().Unwrap() - SetupStart;
     var BiquadOutput32: array of float32 := array.CreateFilled(
       InterleavedLen,
       cast 0.0 as float32
@@ -507,6 +504,7 @@ begin
     );
     Console.WriteLn($"checksum={Res.Checksum}");
     if Detail then
+      Console.WriteLn($"setup_ns={SetupNs} delay_bytes={2 * StereoChannels * 8}");
       ReportStreaming('biquad_stereo_256', Res);
     end if;
 

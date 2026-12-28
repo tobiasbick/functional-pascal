@@ -9,6 +9,7 @@ uses Compiler.Backend.Types as Types;
 uses Compiler.Backend.X64.CCalling as CCalling;
 uses Compiler.Backend.X64.Encoding as Encoding;
 uses Compiler.Backend.X64.Machine.Integer as Integer;
+uses Compiler.Backend.X64.Machine.Operands as Operands;
 uses Compiler.Source.RuntimeContracts as Wire;
 uses Compiler.Ssa.Program as Program;
 uses Runtime.Memory as Mem;
@@ -27,8 +28,7 @@ begin
   end if;
 
   if Remaining <> cast 0 as uint64 then
-    Code.EmitBytes(State, [$48, $81, $ec]);
-    Code.Emit32(State, Remaining);
+    Encoding.ImmediateOp(State, Operands.Subtract, Encoding.Rsp, Remaining);
   end if;
 end procedure;
 

@@ -1,0 +1,122 @@
+// [Documentation](../../../../../../docs/pascal/std/math/linear/spectral.md#source)
+
+unit Std.Math.Linear.Dense.Eigen;
+
+uses Std.Math as Math;
+uses Std.Math.Linear.Dense.Jacobi as Jacobi;
+uses Std.Math.Linear.Dense.Storage as Storage;
+
+// Real spectral decomposition A = V diag(λ) Vᵀ after cyclic Jacobi sweeps.
+public type EigenFactorization = record
+  // Eigenvalues in ascending order, with multiplicity.
+  public Eigenvalues: Storage.Vector;
+  // Corresponding orthonormal eigenvectors as columns of V.
+  public Eigenvectors: Storage.Matrix;
+  // Completed passes that performed at least one rotation.
+  public Sweeps: int64;
+  // Number of plane rotations across all passes.
+  public Rotations: int64;
+end record;
+
+procedure UpdateSymmetric(
+  var Work: array of float64;
+  N: int64;
+  P: int64;
+  Q: int64;
+  Turn: Jacobi.Rotation
+);
+begin
+  const Left: int64 := P * N;
+  const Right: int64 := Q * N;
+  const Shift: float64 := Turn.T * Work[Left + Q];
+  const X: float64 := Work[Left + P] - Shift;
+  const Y: float64 := Work[Right + Q] + Shift;
+  Jacobi.Rotate(var Work, N, P, Q, Turn);
+  Work[Left + P] := X;
+  Work[Right + Q] := Y;
+  Work[Left + Q] := 0.0;
+  Work[Right + P] := 0.0;
+  for I: int64 := 0 to N - 1 do
+    Work[I * N + P] := Work[Left + I];
+    Work[I * N + Q] := Work[Right + I];
+  end for;
+end procedure;
+
+// Factor the nonempty symmetric System within MaxSweeps full passes.
+// Return the eigenpairs or a shape, convergence or range error.
+public function Factor(
+  System: Storage.Matrix;
+  MaxSweeps: int64
+): result of (EigenFactorization, Jacobi.SpectralError);
+ensures (Output: result of (EigenFactorization, Jacobi.SpectralError)): not Output.IsOk()
+  or (Output.Unwrap().Sweeps <= MaxSweeps);
+begin
+  const N: int64 := System.Rows();
+  if MaxSweeps < 0 then
+    return Error(Jacobi.SpectralError.InvalidSweepLimit);
+  end if;
+
+  if System.ElementCount() = 0 then
+    return Error(Jacobi.SpectralError.EmptyInput);
+  end if;
+
+  if N <> System.Columns() then
+    return Error(Jacobi.SpectralError.NotSquare(N, System.Columns()));
+  end if;
+  var Work: array of float64 := Storage.MatrixBuffer(System);
+  for P: int64 := 0 to N - 2 do
+    for Q: int64 := P + 1 to N - 1 do
+      if Work[P * N + Q] <> Work[Q * N + P] then
+        return Error(Jacobi.SpectralError.Asymmetric(P, Q));
+      end if;
+    end for;
+  end for;
+
+  const Scale: float64 := Jacobi.ScaleWork(var Work);
+  var Basis: array of float64 := Storage.MatrixBuffer(Storage.Matrix.Identity(N).Unwrap());
+  var Sweeps: int64 := 0;
+  var Rotations: int64 := 0;
+  var Changed: boolean := true;
+  while Changed do
+    Changed := false;
+    for P: int64 := 0 to N - 2 do
+      for Q: int64 := P + 1 to N - 1 do
+        const X: float64 := Work[P * N + P];
+        const Y: float64 := Work[Q * N + Q];
+        const Cross: float64 := Work[P * N + Q];
+        if Math.Abs(Cross) <= Storage.Float64Epsilon * Math.Max(Math.Abs(X), Math.Abs(Y)) then
+          continue;
+        end if;
+
+        if Sweeps = MaxSweeps then
+          return Error(Jacobi.SpectralError.NotConverged(Sweeps, Rotations));
+        end if;
+        const Turn: Jacobi.Rotation := Jacobi.Angle(Y - X, Cross);
+        UpdateSymmetric(var Work, N, P, Q, Turn);
+        Jacobi.Rotate(var Basis, N, P, Q, Turn);
+        Rotations := Rotations + 1;
+        Changed := true;
+      end for;
+    end for;
+
+    if Changed then
+      Sweeps := Sweeps + 1;
+    end if;
+  end while;
+
+  var Values: array of float64 := array.CreateFilled(N, 0.0);
+  for I: int64 := 0 to N - 1 do
+    Values[I] := Work[I * N + I];
+  end for;
+  const Order: array of int64 := Jacobi.Order(Values, false);
+  const Sorted: Storage.Vector := try Jacobi.Restore(Values, Order, Scale);
+  return Ok(
+    EigenFactorization(
+      Eigenvalues := Sorted, Eigenvectors := Jacobi.Columns(Basis, N, Order),
+      Sweeps := Sweeps, Rotations := Rotations
+    )
+  );
+end function;
+
+end unit;
+

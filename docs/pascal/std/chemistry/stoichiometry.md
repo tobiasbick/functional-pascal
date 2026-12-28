@@ -1,7 +1,7 @@
 # Std.Chemistry.Stoichiometry
 
 Import `Std.Chemistry.Stoichiometry` as `Stoichiometry`.
-The unit balances neutral chemical equations from explicit reactant and product lists using exact rational linear algebra.
+The unit balances neutral and ionic equations from explicit reactant and product lists using exact rational linear algebra.
 See [Std.Chemistry](../chemistry.md) for formula parsing, element weights, molar masses, and solutions.
 
 ```pascal run
@@ -44,22 +44,24 @@ checks=4 ambiguous=true impossible=true
 ## Public API
 
 - `Balance(Reactants, Products)` balances arrays of [`Formula.ParsedFormula`](../chemistry.md#stdchemistryformula) values.
-- `BalanceFormulas(ReactantTexts, ProductTexts)` parses every formula string with `Formula.Parse` and calls `Balance`.
+- `BalanceFormulas(ReactantTexts, ProductTexts)` parses every formula string with `Formula.ParseSpecies` and calls `Balance`.
 - Callers must pass reactants and products in separate, nonempty lists. The unit does not parse reaction arrow strings.
 - `BalancedEquation` returns:
   - `ReactantCoefficients`: strictly positive `int64` coefficients matching the input reactant order.
   - `ProductCoefficients`: strictly positive `int64` coefficients matching the input product order.
   - `ElementChecks`: `ElementBalance` records sorted ascending by `AtomicNumber`, each proving equal positive `AtomsPerSide`.
+  - `ChargePerSide` gives the common signed net charge in elementary charge units.
 
 ## Exact solver and verification
 
-The solver builds the atom-conservation matrix over exact [`Std.Math.Rational.Fraction`](../math/rational.md) entries:
+The solver builds a conservation matrix over exact [`Std.Math.Rational.Fraction`](../math/rational.md) entries:
 
-1. Reactant atom counts contribute positively and product atom counts contribute negatively.
+1. Each row represents one element. For ions, an extra row holds net charges.
+   The solver negates each entry in the product columns.
 2. Exact Gauss-Jordan elimination reduces the matrix to reduced row echelon form (RREF) with zero floating-point rounding.
 3. The solver requires a nullspace dimension (`Nullity = SpeciesCount - Rank`) of exactly `1`.
 4. The basis vector is scaled by the least common multiple of its denominators using `int128` intermediates and divided by its overall GCD to produce the smallest positive whole-number coefficients.
-5. `VerifyElementChecks` sums every element independently on both sides and checks equality and positivity before returning `Ok`.
+5. The solver independently verifies equal positive atom totals and equal signed charge totals on both sides.
 
 ## Error classification
 
@@ -72,12 +74,20 @@ The solver builds the atom-conservation matrix over exact [`Std.Math.Rational.Fr
 | `AmbiguousEquation(Nullity)` | `Nullity > 1`, meaning multiple independent balanced equations exist |
 | `CoefficientOverflow` | Exact rational arithmetic, LCM scaling, or final `int64` coefficient conversion overflowed |
 | `LimitExceeded(Detail)` | Species count or matrix cell count overflowed `int64` |
-| `UnsupportedNotation` / `InvalidFormula` | Propagated from `Formula.Parse` by `BalanceFormulas` |
+| `UnsupportedNotation` / `InvalidFormula` | Propagated from `Formula.ParseSpecies` by `BalanceFormulas` |
 
-## Charged equations deferred
+## Ions and hydrates
 
-`Std.Chemistry.Formula` parses neutral, non-hydrated formulas and rejects charge signs with `UnsupportedNotation`.
-Half-reactions and ionic equations with electron or net-charge balance are deferred out of scope for `Std.Chemistry.Stoichiometry`.
+Use a caret before each charge and a middle dot before water of hydration.
+See [species notation](../chemistry.md#stdchemistryformula) for the accepted suffixes.
+
+| Reactants | Products | Smallest whole coefficients |
+| --- | --- | --- |
+| `Fe^2+`, `Ce^4+` | `Fe^3+`, `Ce^3+` | `1, 1` and `1, 1`. Both sides have charge +6. |
+| `CuSO4·5H2O` | `CuSO4`, `H2O` | `1` and `1, 5`. Both sides are neutral. |
+
+The equation `Fe^2+ -> Fe^3+` has equal iron counts but unequal charges.
+It returns `ImpossibleEquation`. The solver does not accept free electrons as species.
 
 ## Source
 

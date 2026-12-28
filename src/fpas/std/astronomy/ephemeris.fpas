@@ -1,0 +1,221 @@
+// [Documentation](../../../../docs/pascal/std/astronomy/data.md)
+
+unit Std.Astronomy.Ephemeris;
+
+uses Std.Astronomy.Model as Model;
+uses Std.Interop.C as C;
+uses Std.Math as Math;
+uses Std.Units.Vectors as Vec;
+
+// Failure to find or evaluate a geometric state in a JPL planetary kernel.
+public type KernelError = error
+  // Only a little-endian DAF/SPK file with two double and six integer fields is supported.
+  UnsupportedFormat;
+  // A record, coefficient, link or index is outside the kernel format.
+  InvalidKernel;
+  // The target, center or time does not match a segment.
+  NoCoverage;
+  // A matching segment is not a J2000 type 2 Chebyshev segment.
+  UnsupportedSegment;
+  // Ephemeris epochs must use barycentric dynamical time.
+  RequiresTdb;
+end error;
+
+const RecordBytes: int64 := 1024;
+const WordBytes: int64 := 8;
+const SummaryBytes: int64 := 40;
+const SummaryHeader: int64 := 24;
+
+function UInt(Data: array of uint8; At: int64): int64;
+begin
+  var Number: int64 := 0;
+  for I: int64 := 0 to 3 do
+    Number := Number * 256 + (cast Data[At + 3 - I] as int64);
+  end for;
+
+  return Number;
+end function;
+
+function RealWord(Data: array of uint8; At: int64): result of (float64, KernelError);
+begin
+  const Raw: uint64 := ((cast UInt(
+    Data,
+    At + 4
+  ) as uint64) shl 32) or (cast UInt(Data, At) as uint64);
+  case C.ToFloat64(cast Raw as C.Float64Bits) of
+    when Some(const X: float64):
+      // The bound keeps Clenshaw intermediates finite even on corrupted input.
+      if Math.Abs(X) <= 1.0e40 then
+        return Ok(X);
+      end if;
+    when None:
+      null;
+  end case;
+
+  return Error(KernelError.InvalidKernel);
+end function;
+
+function IndexWord(Data: array of uint8; At: int64; Limit: int64): result of (int64, KernelError);
+begin
+  const X: float64 := try RealWord(Data, At);
+  if (X < 0.0) or (X > (cast Limit as float64)) or (Math.Floor(X) <> X) then
+    return Error(KernelError.InvalidKernel);
+  end if;
+
+  return Ok(cast X as int64);
+end function;
+
+function Interpolate(
+  Data: array of uint8;
+  Start: int64;
+  Stop: int64;
+  Seconds: float64;
+  AtEpoch: Model.Epoch
+): result of (Model.CartesianState, KernelError);
+begin
+  if (Start < RecordBytes) or (Stop > Data.Length()) or (Stop - Start < 9 * WordBytes) then
+    return Error(KernelError.InvalidKernel);
+  end if;
+  const Trailer: int64 := Stop - 4 * WordBytes;
+  const Origin: float64 := try RealWord(Data, Trailer);
+  const Interval: float64 := try RealWord(Data, Trailer + WordBytes);
+  const Words: int64 := (Trailer - Start) div WordBytes;
+  const Size: int64 := try IndexWord(Data, Trailer + 2 * WordBytes, Words);
+  const Count: int64 := try IndexWord(Data, Trailer + 3 * WordBytes, Words);
+  if (Interval < 1.0e-12) or (Size < 5) or ((Size - 2) mod 3 <> 0) or (Count = 0)
+    or (Words div Size <> Count) or (Words mod Size <> 0)
+  then
+    return Error(KernelError.InvalidKernel);
+  end if;
+  const Slot: float64 := (Seconds - Origin) / Interval;
+  if (Slot < 0.0) or (Slot > (cast Count as float64)) then
+    return Error(KernelError.InvalidKernel);
+  end if;
+
+  // The last segment endpoint belongs to the final record.
+  const Block: int64 := if Slot = (cast Count as float64) then
+    Count - 1
+  else
+    cast Math.Floor(Slot) as int64
+  end if;
+  const Base: int64 := Start + Block * Size * WordBytes;
+  const Midpoint: float64 := try RealWord(Data, Base);
+  const Radius: float64 := try RealWord(Data, Base + WordBytes);
+  const Expected: float64 := Origin + ((cast Block as float64) + 0.5) * Interval;
+  if (Radius <> Interval * 0.5) or (Midpoint <> Expected) or (Math.Abs(
+    Seconds - Midpoint
+  ) > Radius)
+  then
+    return Error(KernelError.InvalidKernel);
+  end if;
+  const T: float64 := (Seconds - Midpoint) / Radius;
+  const N: int64 := (Size - 2) div 3;
+  var P: array of float64 := [0.0, 0.0, 0.0];
+  var V: array of float64 := [0.0, 0.0, 0.0];
+  for Axis: int64 := 0 to 2 do
+    const First: int64 := Base + (2 + Axis * N) * WordBytes;
+    // Evaluate the series and its derivative in the same backward pass.
+    var B1: float64 := 0.0;
+    var B2: float64 := 0.0;
+    var D1: float64 := 0.0;
+    var D2: float64 := 0.0;
+    for K: int64 := 1 to N - 1 do
+      const A: float64 := try RealWord(Data, First + (N - K) * WordBytes);
+      const D: float64 := 2.0 * (B1 + T * D1) - D2;
+      const B: float64 := A + 2.0 * T * B1 - B2;
+      B2 := B1;
+      B1 := B;
+      D2 := D1;
+      D1 := D;
+    end for;
+    const A0: float64 := try RealWord(Data, First);
+    P[Axis] := (A0 + T * B1 - B2) * 1000.0;
+    V[Axis] := (B1 + T * D1 - D2) * 1000.0 / Radius;
+  end for;
+
+  return Ok(
+    Model.CartesianState(
+      Position := Vec.Position3.FromMeters(P[0], P[1], P[2]),
+      Velocity := Vec.Velocity3.FromMetersPerSecond(V[0], V[1], V[2]),
+      AtEpoch := AtEpoch, Frame := Model.CelestialFrame.IcrsEquatorialJ2000
+    )
+  );
+end function;
+
+// Read a geometric J2000 state in SI units from a little-endian DE440 SPK Data buffer.
+// Target and Center are nonnegative NAIF codes for a direct segment. AtEpoch must use TDB.
+// Return a typed error for unsupported, corrupt or missing data.
+public function State(
+  Data: array of uint8;
+  Target: int64;
+  Center: int64;
+  AtEpoch: Model.Epoch
+): result of (Model.CartesianState, KernelError);
+requires (Target >= 0) and (Center >= 0);
+begin
+  if AtEpoch.Scale <> Model.TimeScale.Tdb then
+    return Error(KernelError.RequiresTdb);
+  end if;
+
+  if (Data.Length() < RecordBytes) or (Data[0..7] <> 'DAF/SPK '.ToUtf8Bytes())
+    or (Data[88..95] <> 'LTL-IEEE'.ToUtf8Bytes()) or (UInt(Data, 8) <> 2) or (UInt(Data, 12) <> 6)
+  then
+    return Error(KernelError.UnsupportedFormat);
+  end if;
+
+  if (Math.Abs(AtEpoch.Jd1) > 1.0e12) or (Math.Abs(AtEpoch.Jd2) > 1.0e12) then
+    return Error(KernelError.NoCoverage);
+  end if;
+  const Seconds: float64 := AtEpoch.DaysSinceJ2000() * Model.JulianDaySeconds;
+  const Records: int64 := Data.Length() div RecordBytes;
+  var Page: int64 := UInt(Data, 80);
+  var Next: int64 := 0;
+  // Later segments have priority. Verify the doubly linked list while scanning backwards.
+  while Page <> 0 do
+    if (Page < 2) or (Page > Records) then
+      return Error(KernelError.InvalidKernel);
+    end if;
+    const Offset: int64 := (Page - 1) * RecordBytes;
+    const Forward: int64 := try IndexWord(Data, Offset, Records);
+    if Forward <> Next then
+      return Error(KernelError.InvalidKernel);
+    end if;
+    const Count: int64 := try IndexWord(
+      Data,
+      Offset + 16,
+      (RecordBytes - SummaryHeader) div SummaryBytes
+    );
+    for I: int64 := 1 to Count do
+      const S: int64 := Offset + SummaryHeader + (Count - I) * SummaryBytes;
+      if (UInt(Data, S + 16) = Target) and (UInt(Data, S + 20) = Center) then
+        const First: float64 := try RealWord(Data, S);
+        const Last: float64 := try RealWord(Data, S + 8);
+        if First > Last then
+          return Error(KernelError.InvalidKernel);
+        end if;
+
+        if (Seconds >= First) and (Seconds <= Last) then
+          if (UInt(Data, S + 24) <> 1) or (UInt(Data, S + 28) <> 2) then
+            return Error(KernelError.UnsupportedSegment);
+          end if;
+
+          return Interpolate(
+            Data,
+            (UInt(Data, S + 32) - 1) * WordBytes,
+            UInt(Data, S + 36) * WordBytes,
+            Seconds,
+            AtEpoch
+          );
+        end if;
+      end if;
+    end for;
+
+    Next := Page;
+    Page := try IndexWord(Data, Offset + 8, Page - 1);
+  end while;
+
+  return Error(KernelError.NoCoverage);
+end function;
+
+end unit;
+

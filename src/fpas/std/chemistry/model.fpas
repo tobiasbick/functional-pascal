@@ -34,6 +34,8 @@ public type ChemistryError = error
   MissingAtomicWeight(AtomicNumber: int64; Symbol: string);
   // The nuclide has no atomic mass in the pinned isotope table.
   MissingIsotopeMass(AtomicNumber: int64; MassNumber: int64);
+  // A supplied mass or weight for AtomicNumber has no source label.
+  MissingSource(AtomicNumber: int64);
   // A formula string failed lexical or structural validation at zero-based Position.
   InvalidFormula(Position: int64; Kind: FormulaErrorKind; Detail: string);
   // A formula used chemical notation outside the supported subset at zero-based Position.
@@ -66,6 +68,23 @@ end error;
 public function IsFiniteFloat64(Value: float64): boolean;
 begin
   return Math.IsFinite(Value);
+end function;
+
+// Return whether finite nonnegative Left and Right exceed the binary64 range on multiplication.
+public function ProductOverflows(Left: float64; Right: float64): boolean;
+requires (Left >= 0.0) and (Right >= 0.0);
+begin
+  if (Left <= 1.0) or (Right <= 1.0) then
+    return false;
+  end if;
+
+  const Limit: float64 := Math.MaxFinite / Right;
+  // The rounded quotient can lie just above the exact limit.
+  return (Left > Limit) or ((Left = Limit) and (Math.FusedMultiplyAdd(
+    Left,
+    Right,
+    -Math.MaxFinite
+  ) > 0.0));
 end function;
 
 end unit;

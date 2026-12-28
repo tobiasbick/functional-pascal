@@ -12,6 +12,23 @@ uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
 uses Tests.Native.Fpasm.Encoding as Encoding;
 
 @Test.Fact
+procedure RecursiveIntegerProgramsShareTheGuardedCallPath();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  for Folder: string in ['runtime', 'fpasm'] do
+    const Input: string := Harness.Join(
+      Harness.Repository(),
+      'benchmarks/' + Folder + '/fib.fpasproj'
+    );
+    const Name: string := Folder + '.exe';
+    discard Harness.Compiler(Work.Directory, ['build', '--release', Input, Name], 0);
+    Harness.Run(Work.Directory, Name, ['--quick'], 0, 'checksum=832040'#10, []);
+    Encoding.RecursiveCalls(Harness.Join(Work.Directory, Name));
+    Harness.Run(Work.Directory, Name, [], 0, 'checksum=2971215073'#10, []);
+  end for;
+end procedure;
+
+@Test.Fact
 procedure ByteSearchAgreesForAllLanesAndSeededInputs();
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();

@@ -1,0 +1,179 @@
+// [Documentation](../../../../../docs/pascal/std/math/transforms.md#source)
+
+unit Std.Math.Transforms.Butterflies;
+
+// Return true if a component of Re or Im exceeds the safe inverse-transform Limit.
+public function NeedsScaling(Re: array of float64; Im: array of float64; Limit: float64): boolean;
+begin
+  block entry:
+    %n: uint64 := span.len Re
+    %limit: uint64 := f64.bits_to_u64 Limit
+    // Adding the bias to a signless bit pattern sets bit 63 exactly
+    // when the magnitude exceeds Limit. Combine both flags without a branch.
+    %bias: uint64 := u64.sub $7FFFFFFFFFFFFFFF, %limit
+    jump test(0)
+
+  block test(%i: uint64):
+    %more: boolean := u64.ult %i, %n
+    branch %more, check, done
+
+  block check:
+    %r: float64 := span.load<float64> Re, %i
+    %imag: float64 := span.load<float64> Im, %i
+    %rBits: uint64 := f64.bits_to_u64 %r
+    %iBits: uint64 := f64.bits_to_u64 %imag
+    %absR: uint64 := u64.and %rBits, $7FFFFFFFFFFFFFFF
+    %absI: uint64 := u64.and %iBits, $7FFFFFFFFFFFFFFF
+    %rFlag: uint64 := u64.add %absR, %bias
+    %iFlag: uint64 := u64.add %absI, %bias
+    %flags: uint64 := u64.or %rFlag, %iFlag
+    %risk: boolean := u64.uge %flags, $8000000000000000
+    %next: uint64 := u64.add %i, 1
+    branch %risk, protect, test(%next)
+
+  block protect:
+    return true
+
+  block done:
+    return false
+end function;
+
+// Reorder samples using Order, then transform Re and Im with the FFT plan's Cosine and Sine tables.
+// Empty InputRe means in-place. With a separate input, empty InputIm supplies zeros.
+// Inverse conjugates the twiddle factors. Normalize divides results by N.
+public procedure Run(
+  var Re: array of float64;
+  var Im: array of float64;
+  Order: array of int64;
+  InputRe: array of float64;
+  InputIm: array of float64;
+  Cosine: array of float64;
+  Sine: array of float64;
+  Inverse: boolean;
+  Normalize: boolean
+);
+begin
+  block entry:
+    %n: uint64 := span.len Re
+    %firstStride: uint64 := u64.shr %n, 1
+    %sign: float64 := select<float64> Inverse, -1.0, 1.0
+    %realCount: uint64 := span.len InputRe
+    %imagCount: uint64 := span.len InputIm
+    %inPlace: boolean := u64.eq %realCount, 0
+    %realOnly: boolean := u64.eq %imagCount, 0
+    jump permute(0)
+
+  block permute(%index: uint64):
+    %pending: boolean := u64.ult %index, %n
+    branch %pending, reverse, stage(1, %firstStride)
+
+  block reverse:
+    %reverse: int64 := span.load<int64> Order, %index
+    %rev: uint64 := u64.cast_i64 %reverse
+    %increment: uint64 := u64.add %index, 1
+    branch %inPlace, compare, copy
+
+  block compare:
+    %exchange: boolean := u64.ult %index, %rev
+    branch %exchange, swap, permute(%increment)
+
+  block swap:
+    %leftR: float64 := span.load<float64> Re, %index
+    %leftI: float64 := span.load<float64> Im, %index
+    %rightR: float64 := span.load<float64> Re, %rev
+    %rightI: float64 := span.load<float64> Im, %rev
+    span.store<float64> Re, %rev, %leftR
+    span.store<float64> Im, %rev, %leftI
+    jump write(%rightR, %rightI)
+
+  block copy:
+    %realPart: float64 := span.load<float64> InputRe, %rev
+    branch %realOnly, write(%realPart, 0.0), copyImaginary
+
+  block copyImaginary:
+    %imagPart: float64 := span.load<float64> InputIm, %rev
+    jump write(%realPart, %imagPart)
+
+  block write(%real: float64, %imaginary: float64):
+    span.store<float64> Re, %index, %real
+    span.store<float64> Im, %index, %imaginary
+    jump permute(%increment)
+
+    // Half doubles and stride halves at each radix-2 stage. Their product stays N / 2.
+  block stage(%half: uint64, %stride: uint64):
+    %active: boolean := u64.ult %half, %n
+    %size: uint64 := u64.shl %half, 1
+    branch %active, group(0), scale
+
+  block group(%base: uint64):
+    %inside: boolean := u64.ult %base, %n
+    branch %inside, pair(0), nextStage
+
+  block pair(%j: uint64):
+    %hasPair: boolean := u64.ult %j, %half
+    branch %hasPair, combine, nextGroup
+
+  block combine:
+    %even: uint64 := u64.add %base, %j
+    %odd: uint64 := u64.add %even, %half
+    %twiddle: uint64 := u64.mul %j, %stride
+    %wr: float64 := span.load<float64> Cosine, %twiddle
+    %sin: float64 := span.load<float64> Sine, %twiddle
+    %wi: float64 := f64.mul %sign, %sin
+    %or: float64 := span.load<float64> Re, %odd
+    %oi: float64 := span.load<float64> Im, %odd
+    %rr: float64 := f64.mul %wr, %or
+    %ii: float64 := f64.mul %wi, %oi
+    %ri: float64 := f64.mul %wr, %oi
+    %ir: float64 := f64.mul %wi, %or
+    %tr: float64 := f64.sub %rr, %ii
+    %ti: float64 := f64.add %ri, %ir
+    %er: float64 := span.load<float64> Re, %even
+    %ei: float64 := span.load<float64> Im, %even
+    %sumR: float64 := f64.add %er, %tr
+    %sumI: float64 := f64.add %ei, %ti
+    %diffR: float64 := f64.sub %er, %tr
+    %diffI: float64 := f64.sub %ei, %ti
+    span.store<float64> Re, %even, %sumR
+    span.store<float64> Im, %even, %sumI
+    span.store<float64> Re, %odd, %diffR
+    span.store<float64> Im, %odd, %diffI
+    %next: uint64 := u64.add %j, 1
+    jump pair(%next)
+
+  block nextGroup:
+    %past: uint64 := u64.add %base, %size
+    jump group(%past)
+
+  block nextStage:
+    %nextStride: uint64 := u64.shr %stride, 1
+    jump stage(%size, %nextStride)
+
+  block scale:
+    branch Normalize, reciprocal, done
+
+  block reciprocal:
+    %length: float64 := f64.cast_u64 %n
+    %factor: float64 := f64.div 1.0, %length
+    jump test(0)
+
+  block test(%i: uint64):
+    %more: boolean := u64.ult %i, %n
+    branch %more, normalize, done
+
+  block normalize:
+    %r: float64 := span.load<float64> Re, %i
+    %imag: float64 := span.load<float64> Im, %i
+    %outR: float64 := f64.mul %r, %factor
+    %outI: float64 := f64.mul %imag, %factor
+    span.store<float64> Re, %i, %outR
+    span.store<float64> Im, %i, %outI
+    %step: uint64 := u64.add %i, 1
+    jump test(%step)
+
+  block done:
+    return
+end procedure;
+
+end unit;
+

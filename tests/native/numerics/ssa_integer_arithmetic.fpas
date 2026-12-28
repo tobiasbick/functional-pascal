@@ -1,0 +1,127 @@
+// [Documentation](../../../docs/pascal/program-structure/compiler/native-integers.md#correctness-checks)
+
+program IntegerArithmetic;
+
+uses Std.Console as Console;
+uses Std.Process as Process;
+
+// Keep the divisor in the reference calculation unknown at compile time.
+var Zero: int64 := 0;
+
+procedure Signed(X: int64; D: int64; Q: int64; R: int64);
+begin
+  const Runtime: int64 := D + Zero;
+  if (X div Runtime <> Q) or (X mod Runtime <> R) then
+    panic($"Signed quotient or remainder for {X} and {D}");
+  end if;
+end procedure;
+
+procedure Unsigned(X: uint64; D: uint64; Q: uint64; R: uint64);
+begin
+  const Runtime: uint64 := D + cast Zero as uint64;
+  if (X div Runtime <> Q) or (X mod Runtime <> R) then
+    panic($"Unsigned quotient or remainder for {X} and {D}");
+  end if;
+end procedure;
+
+procedure CheckSigned(X: int64);
+begin
+  Signed(X, 2, X div 2, X mod 2);
+  Signed(X, 16, X div 16, X mod 16);
+  Signed(X, 3, X div 3, X mod 3);
+  Signed(X, 7, X div 7, X mod 7);
+  Signed(X, 10, X div 10, X mod 10);
+  Signed(X, 3600, X div 3600, X mod 3600);
+  Signed(X, 2147483647, X div 2147483647, X mod 2147483647);
+  Signed(X, 2147483648, X div 2147483648, X mod 2147483648);
+  Signed(X, -7, X div -7, X mod -7);
+  Signed(X, -4294967291, X div -4294967291, X mod -4294967291);
+  const Smallest: int64 := -9223372036854775808;
+  Signed(X, Smallest, X div Smallest, X mod Smallest);
+  if (X mod Smallest <> X mod (Smallest + Zero))
+    or (X mod -4294967291 <> X mod (Zero - 4294967291))
+  then
+    panic('Signed remainder without preceding division');
+  end if;
+end procedure;
+
+procedure CheckUnsigned(X: uint64);
+begin
+  Unsigned(X, 2, X div 2, X mod 2);
+  Unsigned(X, 3, X div 3, X mod 3);
+  Unsigned(X, 7, X div 7, X mod 7);
+  Unsigned(X, 10, X div 10, X mod 10);
+  Unsigned(X, 60, X div 60, X mod 60);
+  Unsigned(X, 1000000007, X div 1000000007, X mod 1000000007);
+  Unsigned(X, 4294967291, X div 4294967291, X mod 4294967291);
+  const Large: uint64 := $8000000000000001;
+  Unsigned(X, Large, X div Large, X mod Large);
+  const Offset: uint64 := cast Zero as uint64;
+  if (X mod Large <> X mod (Large + Offset)) or (X mod 7 <> X mod (7 + Offset))
+    or (X mod 4294967291 <> X mod (4294967291 + Offset))
+  then
+    panic('Unsigned remainder without preceding division');
+  end if;
+end procedure;
+
+procedure CheckProducts(X: int64);
+begin
+  if (X * -128 <> -384) or (-129 * X <> -387) or (127 * X <> 381)
+    or (X * 128 <> 384) or (X * -2147483648 <> -6442450944)
+    or (2147483647 * X <> 6442450941) or (X * 2147483648 <> 6442450944)
+    or (X * X <> 9) or (X + X <> 6) or (X - X <> 0)
+  then
+    panic('Wrong immediate or register operand');
+  end if;
+end procedure;
+
+// Zero-extension must select the low register bits even with the sign bit set.
+procedure CheckMasks(X: uint64);
+begin
+  if ((X and $ff) <> $bb) or (($ffff and X) <> $aabb) or ((X and $ffffffff) <> $ccd1aabb)
+    or ((X and $ffffffff00000000) <> $fedcba9800000000)
+  then
+    panic('Mask discarded the wrong bits');
+  end if;
+
+  if ((X shr 0) <> X) or ((X shr 1) <> $7f6e5d4c6668d55d)
+    or ((X shr 63) <> 1) or ((X shl 63) <> $8000000000000000)
+    or ((not X) <> $01234567332e5544)
+  then
+    panic('Wrong fixed shift or bitwise complement');
+  end if;
+end procedure;
+
+begin
+  const Args: array of string := Process.Arguments();
+  if 'signed' in Args then
+    discard (Zero + 4611686018427387904) * 2;
+    panic('Missing signed overflow');
+  elsif 'unsigned' in Args then
+    discard (cast Zero as uint64 + $8000000000000000) * 2;
+    panic('Missing unsigned overflow');
+  elsif 'shift' in Args then
+    discard (Zero + 1) shl (Zero + 64);
+    panic('Missing shift check');
+  elsif 'narrow' in Args then
+    discard cast (Zero + 64) as int8 * cast 2 as int8;
+    panic('Missing narrow overflow');
+  end if;
+
+  CheckProducts(Zero + 3);
+  CheckMasks($fedcba98ccd1aabb + cast Zero as uint64);
+  for N: int64 := 0 to 128 do
+    CheckSigned(N);
+    CheckSigned(-N);
+    CheckSigned(-9223372036854775808 + N);
+    CheckSigned(9223372036854775807 - N);
+    CheckUnsigned(cast N as uint64);
+    CheckUnsigned($8000000000000000 + cast N as uint64);
+    CheckUnsigned($ffffffffffffffff - cast N as uint64);
+  end for;
+
+  Console.WriteLn('ok');
+end;
+
+end program;
+

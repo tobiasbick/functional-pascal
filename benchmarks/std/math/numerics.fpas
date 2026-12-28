@@ -538,6 +538,34 @@ begin
   return Ok([State[1], -State[0]]);
 end function;
 
+procedure RunStiffDecay(Repeats: int64; Detail: boolean);
+begin
+  const System: Dense.Matrix := Dense.Matrix.FromRows([[-1.0, 999.0], [0.0, -1000.0]]).Unwrap();
+  const Options: Ode.FixedStepOptions := Ode.FixedStepOptions(StepSize := 0.01, MaxSteps := 100);
+  const Initial: array of float64 := [0.0, 1.0];
+  var Sum: float64 := 0.0;
+  const Start: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  for Iter: int64 := 1 to Repeats do
+    const Result: Ode.OdeResult := Ode.SolveBackwardEulerLinear(
+      0.0,
+      1.0,
+      Initial,
+      Options,
+      System
+    ).Unwrap();
+    Sum := Sum + Result.FinalState[0] + Result.FinalState[1];
+  end for;
+  const Elapsed: uint64 := Time.MonotonicNanoseconds().Unwrap() - Start;
+
+  const Observed: float64 := Sum / (cast Repeats as float64);
+  if Math.Abs(Observed - Math.Pow(1.0 + Options.StepSize, -100.0)) > 1.0e-12 then
+    panic('Backward Euler stiff decay did not match the discrete solution');
+  end if;
+
+  ReportPhase('ode_backward_euler_linear', Repeats, Elapsed, Detail);
+  ReportError('ode_backward_euler_linear', Math.Abs(Observed - Math.Exp(-1.0)), Detail);
+end procedure;
+
 function RunOdeWorkload(Quick: boolean; Detail: boolean): SectionSummary;
 begin
   const Repeats: int64 := if Quick then
@@ -616,6 +644,7 @@ begin
   end for;
   const T3: uint64 := Time.MonotonicNanoseconds().Unwrap();
   ReportPhase('ode_rk45_adaptive', Repeats, T3 - T2, Detail);
+  RunStiffDecay(Repeats, Detail);
 
   // Verify final states and energy invariants against analytic [cos(10), -sin(10)] outside timed region.
   const ExactPos: float64 := Math.Cos(10.0);

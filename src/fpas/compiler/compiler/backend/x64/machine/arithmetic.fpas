@@ -11,6 +11,7 @@ uses Compiler.Backend.X64.Assertions as Layouts;
 uses Compiler.Backend.X64.Encoding as Encoding;
 uses Compiler.Backend.X64.Frames.Layout as Frame;
 uses Compiler.Backend.X64.Machine.Conversions as Conversions;
+uses Compiler.Backend.X64.Machine.FixedDivision as FixedDivision;
 uses Compiler.Backend.X64.Machine.Floats as Floats;
 uses Compiler.Backend.X64.Machine.Integer as Integer;
 uses Compiler.Backend.X64.Machine.Operands as Operands;
@@ -73,10 +74,15 @@ begin
   return true;
 end function;
 
-// Divide RAX by RCX, which holds value Right. Place the quotient or the remainder in RAX.
+// Divide RAX by Right. Place the quotient or the remainder in RAX.
 procedure Division(F: Frame.Layout; Right: int64; Remainder: boolean; Signed: boolean);
 begin
   const Fixed: boolean := F.Constant[Right] and (F.ConstantBits[Right] <> cast 0 as uint64);
+  if Fixed and FixedDivision.TryEmit(F.State, F.ConstantBits[Right], Signed, Remainder) then
+    return;
+  end if;
+
+  Frame.LoadValue(F, Encoding.Rcx, Right);
   if not Fixed then
     Code.EmitBytes(F.State, [$48, $85, $c9, $0f, $84]);
     Branch(F, true);
@@ -288,33 +294,28 @@ begin
   return true;
 end function;
 
-// Return the register for in-place work on Step: its destination register when the operation
-// needs no width or subrange check and Right does not live there, or RAX.
-function WorkRegister(F: Frame.Layout; Graph: Machine.Routine; Step: Machine.Instruction): uint64;
+// Only full-width integers can bypass normalization and subrange checks.
+function DirectResult(Graph: Machine.Routine; Step: Machine.Instruction): boolean;
 begin
-  if (Step.Destination < 0) or not (Step.Kind in [Op.Add, Op.Sub, Op.BitAnd, Op.BitOr, Op.BitXor])
-    or not (Graph.RegisterTypes[Step.Destination] in [Types.TypeInt64, Types.TypeUInt64])
-  then
-    return Encoding.Rax;
-  end if;
-
-  return Operands.BinaryTarget(F, Step);
+  return (Step.Destination >= 0) and (Step.Storage in [Types.TypeInt64, Types.TypeUInt64])
+    and (Graph.RegisterTypes[Step.Destination] in [Types.TypeInt64, Types.TypeUInt64]);
 end function;
 
 function EmitBits(F: Frame.Layout; Graph: Machine.Routine; Step: Machine.Instruction): boolean;
 begin
   const Id: uint64 := Step.Storage;
   const Signed: boolean := Types.SignedInteger(Id);
-  const Register: uint64 := WorkRegister(F, Graph, Step);
-  Frame.LoadValue(F, Register, Step.Inputs[0]);
-  if Step.Kind = Op.BitAnd then
-    Operands.Combine(F, Operands.BitAnd, Register, Step.Inputs[1]);
-  elsif Step.Kind = Op.BitOr then
-    Operands.Combine(F, Operands.BitOr, Register, Step.Inputs[1]);
-  elsif Step.Kind = Op.BitXor then
-    Operands.Combine(F, Operands.BitXor, Register, Step.Inputs[1]);
+  var Register: uint64 := Encoding.Rax;
+  if Step.Kind in [Op.BitAnd, Op.BitOr, Op.BitXor] then
+    const Operation: uint64 := case Step.Kind of
+      when Op.BitAnd: Operands.BitAnd;
+      when Op.BitOr: Operands.BitOr;
+      else Operands.BitXor;
+    end case;
+    Register := Operands.Binary(F, Step, Operation, DirectResult(Graph, Step));
   elsif Step.Kind = Op.BitNot then
-    Code.EmitBytes(F.State, [$48, $f7, $d0]);
+    Register := Operands.Unary(F, Step, DirectResult(Graph, Step));
+    Encoding.RegisterOp(F.State, $f7, 2, Register);
   else
     const WidthIndex: uint64 := Id - (if Signed then
       Types.TypeInt8
@@ -324,6 +325,7 @@ begin
     const Width: uint64 := cast 8 as uint64 shl WidthIndex;
     const Count: int64 := Step.Inputs[1];
     const Fixed: boolean := F.Constant[Count] and (F.ConstantBits[Count] < Width);
+    Register := Operands.Unary(F, Step, Fixed and DirectResult(Graph, Step));
     if not Fixed then
       Frame.LoadValue(F, Encoding.Rcx, Count);
       Code.EmitBytes(F.State, [$48, $83, $f9]);
@@ -332,25 +334,19 @@ begin
       Branch(F, false);
     end if;
 
-    if Signed and (Step.Kind = Op.ShiftRight) then
+    if Signed and (Width < 64) and (Step.Kind = Op.ShiftRight) then
       Integer.Normalize(F.State, Types.TypeUInt8 + WidthIndex);
     end if;
 
-    Code.EmitBytes(
-      F.State, [
-        $48, if Fixed then
-          $c1
-        else
-          $d3
-        end if, if Step.Kind = Op.ShiftLeft then
-          $e0
-        else
-          $e8
-        end if
-      ]
-    );
+    const Mode: uint64 := if Step.Kind = Op.ShiftLeft then
+      Encoding.LeftShift
+    else
+      Encoding.RightShift
+    end if;
     if Fixed then
-      Code.Emit(F.State, F.ConstantBits[Count]);
+      Encoding.ShiftImmediate(F.State, Mode, Register, F.ConstantBits[Count]);
+    else
+      Encoding.RegisterOp(F.State, $d3, Mode, Register);
     end if;
   end if;
 
@@ -443,31 +439,29 @@ function EmitWord(F: Frame.Layout; Graph: Machine.Routine; Step: Machine.Instruc
 begin
   const Id: uint64 := Step.Storage;
   const Signed: boolean := Types.SignedInteger(Id);
-  const Register: uint64 := WorkRegister(F, Graph, Step);
-  Frame.LoadValue(F, Register, Step.Inputs[0]);
-  if Step.Kind in [Op.IntegerDivide, Op.Modulo, Op.Mul] then
-    Frame.LoadValue(F, Encoding.Rcx, Step.Inputs[1]);
-  end if;
-
-  if (Step.Kind = Op.IntegerDivide) or (Step.Kind = Op.Modulo) then
-    Division(F, Step.Inputs[1], Step.Kind = Op.Modulo, Signed);
-    CheckWidth(F, Id);
-    SaveChecked(F, Graph, Step.Destination);
-    return true;
-  elsif Step.Kind = Op.Add then
-    Operands.Combine(F, Operands.Add, Register, Step.Inputs[1]);
-  elsif Step.Kind = Op.Neg then
-    Code.EmitBytes(F.State, [$48, $f7, $d8]);
-  elsif Step.Kind = Op.Sub then
-    Operands.Combine(F, Operands.Subtract, Register, Step.Inputs[1]);
-  elsif Step.Kind = Op.Mul then
-    if Signed then
-      Code.EmitBytes(F.State, [$48, $0f, $af, $c1]);
-    else
-      Code.EmitBytes(F.State, [$48, $f7, $e1]);
-    end if;
+  var Register: uint64 := Encoding.Rax;
+  if (Step.Kind in [Op.Add, Op.Sub]) or ((Step.Kind = Op.Mul) and Signed) then
+    const Operation: uint64 := case Step.Kind of
+      when Op.Add: Operands.Add;
+      when Op.Sub: Operands.Subtract;
+      else Operands.Multiply;
+    end case;
+    Register := Operands.Binary(F, Step, Operation, DirectResult(Graph, Step));
   else
-    return false;
+    Frame.LoadValue(F, Encoding.Rax, Step.Inputs[0]);
+    if Step.Kind in [Op.IntegerDivide, Op.Modulo] then
+      Division(F, Step.Inputs[1], Step.Kind = Op.Modulo, Signed);
+      CheckWidth(F, Id);
+      SaveChecked(F, Graph, Step.Destination);
+      return true;
+    elsif Step.Kind = Op.Neg then
+      Code.EmitBytes(F.State, [$48, $f7, $d8]);
+    elsif Step.Kind = Op.Mul then
+      // Only MUL sets carry from the high half of an unsigned product.
+      Encoding.RegisterOp(F.State, $f7, 4, Operands.Source(F, Step.Inputs[1], Encoding.Rcx));
+    else
+      return false;
+    end if;
   end if;
 
   Code.EmitBytes(

@@ -116,6 +116,9 @@ begin
     when Ode.OdeError.MaxRejectionsExceeded(_, _): Model.AstronomyError.ConvergenceFailed;
     when Ode.OdeError.StepSizeTooSmall(_, _): Model.AstronomyError.ConvergenceFailed;
     when Ode.OdeError.CallbackFailed(_, _): Model.AstronomyError.ConvergenceFailed;
+    when Ode.OdeError.InvalidSystem(_, _, _): Model.AstronomyError.OutOfRange;
+    when Ode.OdeError.SingularStep(_): Model.AstronomyError.ConvergenceFailed;
+    when Ode.OdeError.OutOfRange: Model.AstronomyError.OutOfRange;
   end case;
 end function;
 
@@ -137,7 +140,9 @@ function ValidatePropagationInputs(
   GravitationalParameter: float64
 ): option of Model.AstronomyError;
 begin
-  if Initial.AtEpoch.Scale <> Model.TimeScale.Tt then
+  if (Initial.AtEpoch.Scale <> Model.TimeScale.Tt) and (Initial.AtEpoch.Scale <>
+    Model.TimeScale.Tdb)
+  then
     return Some(
       Model.AstronomyError.IncompatibleTimeScale(Model.TimeScale.Tt, Initial.AtEpoch.Scale)
     );
@@ -535,9 +540,9 @@ begin
     return Error(Model.AstronomyError.OutOfRange);
   end if;
 
-  const CosI: float64 := Math.Clamp(HZ / H, -1.0, 1.0);
-  const Inc: float64 := Math.Acos(CosI);
   const NodeNorm: float64 := Math.Hypot(HX, HY);
+  // Preserve the transverse component for nearly equatorial or retrograde orbits.
+  const Inc: float64 := Math.Atan2(NodeNorm, HZ);
   const IsEquatorial: boolean := NodeNorm <= EquatorialTolerance * H;
   const IsCircular: boolean := Ecc < CircularTolerance;
 
@@ -633,9 +638,9 @@ begin
 end function;
 
 // Propagate an elliptic two-body Cartesian state analytically via Kepler's equation.
-// Enforces dynamical time scale `TimeScale.Tt` on `Initial.AtEpoch`.
+// Enforces dynamical time scale `TimeScale.Tt` or `TimeScale.Tdb` on `Initial.AtEpoch`.
 // Parameters:
-// - `Initial`: Initial Cartesian state tagged with `TimeScale.Tt`.
+// - `Initial`: Initial Cartesian state tagged with `TimeScale.Tt` or `TimeScale.Tdb`.
 // - `ElapsedSeconds`: Signed propagation interval in TT seconds.
 // - `GravitationalParameter`: Strictly positive standard gravitational parameter `mu` (`m^3/s^2`).
 // Returns `Ok(CartesianState)` at the advanced TT epoch in `Initial.Frame`, or
@@ -672,9 +677,9 @@ begin
 end function;
 
 // Propagate a two-body Cartesian state numerically with fixed-step classical RK4.
-// Reuses `Std.Math.DifferentialEquations.SolveRk4` and enforces `TimeScale.Tt`.
+// Reuses `Std.Math.DifferentialEquations.SolveRk4` and enforces `TimeScale.Tt` or `TimeScale.Tdb`.
 // Parameters:
-// - `Initial`: Initial Cartesian state tagged with `TimeScale.Tt`.
+// - `Initial`: Initial Cartesian state tagged with `TimeScale.Tt` or `TimeScale.Tdb`.
 // - `ElapsedSeconds`: Signed propagation interval in TT seconds.
 // - `GravitationalParameter`: Strictly positive standard gravitational parameter `mu` (`m^3/s^2`).
 // - `Steps`: Strictly positive number of fixed RK4 steps.
@@ -773,9 +778,9 @@ begin
 end function;
 
 // Propagate a two-body Cartesian state numerically with adaptive Dormand-Prince RK45.
-// Reuses `Std.Math.DifferentialEquations.SolveRk45` and enforces `TimeScale.Tt`.
+// Reuses `Std.Math.DifferentialEquations.SolveRk45` and enforces `TimeScale.Tt` or `TimeScale.Tdb`.
 // Parameters:
-// - `Initial`: Initial Cartesian state tagged with `TimeScale.Tt`.
+// - `Initial`: Initial Cartesian state tagged with `TimeScale.Tt` or `TimeScale.Tdb`.
 // - `ElapsedSeconds`: Signed propagation interval in TT seconds.
 // - `GravitationalParameter`: Strictly positive standard gravitational parameter `mu` (`m^3/s^2`).
 // - `RelativeTolerance`: Strictly positive relative error tolerance.

@@ -67,9 +67,8 @@ begin
   end if;
 
   Encoding.Address(State, Encoding.R8, Code.TargetExecutionCells, cast 0 as uint64);
-  Encoding.IndirectOp(State, cast $8b as uint64, Encoding.Rax, Encoding.R8, Layout.TaskStateHooks);
-  Encoding.IndirectOp(State, cast $0b as uint64, Encoding.Rax, Encoding.R8, Layout.TaskStateActive);
-  Code.EmitBytes(State, [$48, $85, $c0, $0f, $85]);
+  Registers.LoadFlags(State, Encoding.Rax, Encoding.R8);
+  Code.EmitBytes(State, [$0f, $85]);
   const Hooks: uint64 := Code.Here(State);
   Code.Emit32(State, cast 0 as uint64);
 

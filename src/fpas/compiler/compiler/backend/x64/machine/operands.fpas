@@ -20,6 +20,9 @@ public const BitXor: uint64 := 6;
 // Subtraction that only sets the CPU flags.
 public const Compare: uint64 := 7;
 
+// Signed product or low word of a wrapping product.
+public const Multiply: uint64 := $0faf;
+
 // Return the general register assigned to Id in F or load the value into Scratch.
 public function Source(F: Frame.Layout; Id: int64; Scratch: uint64): uint64;
 requires (Id >= 0) and (Id < F.ValueReg.Length()) and (Scratch < 16);
@@ -31,19 +34,6 @@ begin
 
   Frame.LoadValue(F, Scratch, Id);
   return Scratch;
-end function;
-
-// Return the assigned register for a binary Step in F, or RAX if the right operand needs it.
-// The caller must handle any width and subrange checks before it uses a destination directly.
-public function BinaryTarget(F: Frame.Layout; Step: Machine.Instruction): uint64;
-requires (Step.Destination >= 0) and (Step.Inputs.Length() = 2);
-begin
-  const Target: int64 := F.ValueReg[Step.Destination];
-  return if (Target >= 0) and (Target <> F.ValueReg[Step.Inputs[1]]) then
-    cast Target as uint64
-  else
-    Encoding.Rax
-  end if;
 end function;
 
 // Combine Register with SSA value Right in place. Read Right from its register, frame slot,
@@ -74,6 +64,99 @@ begin
     Encoding.RegisterOp(F.State, Opcode, Scratch, Register);
   end if;
 end procedure;
+
+// Copy the first input of Step in F into the register to modify. Direct
+// permits its assigned register when no other input is needed. Return that register.
+public function Unary(F: Frame.Layout; Step: Machine.Instruction; Direct: boolean): uint64;
+requires Step.Inputs.Length() > 0;
+ensures (Reg: uint64): Reg < 16;
+begin
+  const Id: int64 := Step.Destination;
+  const Reg: uint64 := if Direct and (Id >= 0) and (F.ValueReg[Id] >= 0) then
+    cast F.ValueReg[Id] as uint64
+  else
+    Encoding.Rax
+  end if;
+  Frame.LoadValue(F, Reg, Step.Inputs[0]);
+  return Reg;
+end function;
+
+// Emit Operation for Step in F and return its result register. Direct allows the
+// assigned register when the caller needs no width normalization or subrange check.
+public function Binary(
+  F: Frame.Layout;
+  Step: Machine.Instruction;
+  Operation: uint64;
+  Direct: boolean
+): uint64;
+requires Step.Inputs.Length() = 2;
+ensures (Reg: uint64): Reg < 16;
+begin
+  var Left: int64 := Step.Inputs[0];
+  var Right: int64 := Step.Inputs[1];
+  const Target: int64 := if Direct and (Step.Destination >= 0) then
+    F.ValueReg[Step.Destination]
+  else
+    -1
+  end if;
+  // Prefer a live destination on the left and a memory or immediate operand on the right.
+  if (Operation <> Subtract) and (((Target >= 0) and (Target = F.ValueReg[Right]))
+    or (F.Constant[Left] and not F.Constant[Right])
+    or ((F.ValueReg[Left] < 0) and (F.ValueReg[Right] >= 0)))
+  then
+    Left := Step.Inputs[1];
+    Right := Step.Inputs[0];
+  end if;
+
+  const Reg: uint64 := if (Target >= 0) and ((Target <> F.ValueReg[Right]) or (Left = Right)) then
+    cast Target as uint64
+  else
+    Encoding.Rax
+  end if;
+
+  // A wrapping sum or difference needs no flags. LEA avoids copying a live left operand.
+  if (Step.Form = Machine.Form.WordIntrinsic) and (Operation in [Add, Subtract])
+    and (F.ValueReg[Left] >= 0) and (F.ValueReg[Left] <> cast Reg as int64) and F.Constant[Right]
+  then
+    const K: uint64 := F.ConstantBits[Right];
+    const Offset: uint64 := if (Operation = Subtract) and (K <> 0) then
+      (not K) + 1
+    else
+      K
+    end if;
+    if Encoding.FitsOperand(Offset) then
+      Encoding.IndirectOp(F.State, $8d, Reg, cast F.ValueReg[Left] as uint64, Offset);
+      return Reg;
+    end if;
+  end if;
+
+  if (Operation = BitAnd) and F.Constant[Right] and Encoding.LowMask(F.ConstantBits[Right]) then
+    Encoding.LowBits(F.State, Reg, Source(F, Left, Reg), F.ConstantBits[Right]);
+    return Reg;
+  elsif (Operation = Multiply) and F.Constant[Right] and Encoding.FitsOperand(
+    F.ConstantBits[Right]
+  )
+  then
+    Encoding.MultiplyImmediate(F.State, Reg, Source(F, Left, Reg), F.ConstantBits[Right]);
+    return Reg;
+  end if;
+
+  Frame.LoadValue(F, Reg, Left);
+  if Operation <> Multiply then
+    Combine(F, Operation, Reg, Right);
+  elsif (F.ValueReg[Right] < 0) and not F.Constant[Right] then
+    Encoding.FrameOp(F.State, Multiply, Reg, Frame.ValueOffset(F, Right));
+  else
+    const Scratch: uint64 := if Reg = Encoding.Rcx then
+      Encoding.Rax
+    else
+      Encoding.Rcx
+    end if;
+    Encoding.RegisterOp(F.State, Multiply, Reg, Source(F, Right, Scratch));
+  end if;
+
+  return Reg;
+end function;
 
 // Return the conditional jump opcode for the signed or unsigned word comparison Step.
 public function WordCondition(Step: Machine.Instruction): uint64;

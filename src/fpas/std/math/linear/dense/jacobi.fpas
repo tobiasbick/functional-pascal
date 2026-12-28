@@ -1,0 +1,183 @@
+// [Documentation](../../../../../../docs/pascal/std/math/linear/spectral.md#source)
+
+unit Std.Math.Linear.Dense.Jacobi;
+
+uses Std.Math as Math;
+uses Std.Math.Linear.Dense.Rotation as Kernel;
+uses Std.Math.Linear.Dense.Storage as Storage;
+
+// Recoverable errors for the iterative dense factorizations.
+public type SpectralError = error
+  // At least one dimension is zero.
+  EmptyInput;
+  // The symmetric eigensolver requires equal Rows and Columns.
+  NotSquare(Rows: int64; Columns: int64);
+  // Upper entry (Row, Column) differs from its reflection.
+  Asymmetric(Row: int64; Column: int64);
+  // The requested maximum number of sweeps is negative.
+  InvalidSweepLimit;
+  // The requested relative singular-value cutoff is negative.
+  InvalidRankTolerance;
+  // A pair still needs rotation after Sweeps passes and Rotations updates.
+  NotConverged(Sweeps: int64; Rotations: int64);
+  // Least-squares input length Actual differs from the Expected row count.
+  DimensionMismatch(Expected: int64; Actual: int64);
+  // A result exceeds the finite float64 range.
+  OutOfRange;
+end error;
+
+// Scale Data in place and return the divisor. Reserve headroom for two
+// diagonal differences and a hypotenuse, bounded by the Frobenius norm.
+public function ScaleWork(var Data: array of float64): float64;
+ensures (Scale: float64): Scale > 0.0;
+begin
+  var Peak: float64 := 0.0;
+  for I: int64 := 0 to Data.Length() - 1 do
+    Peak := Math.Max(Peak, Math.Abs(Data[I]));
+  end for;
+
+  if Peak = 0.0 then
+    return 1.0;
+  end if;
+
+  var Scale: float64 := 1.0;
+  if Peak < 1.0 then
+    Scale := Peak;
+  else
+    const Bound: float64 := Math.MaxFinite / (8.0 * Math.Sqrt(cast Data.Length() as float64));
+    while Peak / Scale > Bound do
+      Scale := 2.0 * Scale;
+    end while;
+  end if;
+
+  if Scale <> 1.0 then
+    for I: int64 := 0 to Data.Length() - 1 do
+      Data[I] := Data[I] / Scale;
+    end for;
+  end if;
+
+  return Scale;
+end function;
+
+// Narrow a wide Value only when its magnitude fits a float64.
+public function Narrow(Value: float128): result of (float64, SpectralError);
+begin
+  const Limit: float128 := cast Math.MaxFinite as float128;
+  if (Value < -Limit) or (Value > Limit) then
+    return Error(SpectralError.OutOfRange);
+  end if;
+  const Tiny: float128 := cast Math.MinPositive as float128;
+  if (Value > -Tiny) and (Value < Tiny) then
+    if Value > Tiny / 2.0 then
+      return Ok(Math.MinPositive);
+    end if;
+
+    if Value < -Tiny / 2.0 then
+      return Ok(-Math.MinPositive);
+    end if;
+
+    return Ok(0.0);
+  end if;
+
+  return Ok(cast Value as float64);
+end function;
+
+// A right plane rotation with columns (C, -S) and (S, C).
+public type Rotation = record
+  // Cosine of the Jacobi angle.
+  public C: float64;
+  // Sine of the Jacobi angle.
+  public S: float64;
+  // Tangent for cancellation-free diagonal updates.
+  public T: float64;
+end record;
+
+// Return the smaller rotation that eliminates OffDiagonal when the second
+// diagonal entry minus the first is Difference.
+public function Angle(Difference: float64; OffDiagonal: float64): Rotation;
+requires OffDiagonal <> 0.0;
+begin
+  const Twice: float64 := 2.0 * OffDiagonal;
+  const Denom: float64 := Math.Abs(Difference) + Math.Hypot(Difference, Twice);
+  const Tangent: float64 := Twice / Math.CopySign(Denom, Difference);
+  const Cosine: float64 := 1.0 / Math.Sqrt(1.0 + Tangent * Tangent);
+  return Rotation(C := Cosine, S := Cosine * Tangent, T := Tangent);
+end function;
+
+// Apply Turn to the contiguous vectors P and Q of length Width in Data.
+public procedure Rotate(
+  var Data: array of float64;
+  Width: int64;
+  P: int64;
+  Q: int64;
+  Turn: Rotation
+);
+requires (P >= 0) and (P < Q) and (Width > 0) and ((Q + 1) * Width <= Data.Length());
+begin
+  Kernel.Apply(var Data, Width, P * Width, Q * Width, Turn.C, Turn.S, Turn.S);
+end procedure;
+
+// Return the source indices of Values sorted ascending or, for Descending, largest first.
+public function Order(Values: array of float64; Descending: boolean): array of int64;
+ensures (Indices: array of int64): Indices.Length() = Values.Length();
+begin
+  var Indices: array of int64 := array.CreateFilled(Values.Length(), 0);
+  for I: int64 := 0 to Values.Length() - 1 do
+    var Pos: int64 := I;
+    while Pos > 0 do
+      const Earlier: float64 := Values[Indices[Pos - 1]];
+      if (Descending and (Earlier >= Values[I])) or (not Descending and (Earlier <= Values[I])) then
+        break;
+      end if;
+
+      Indices[Pos] := Indices[Pos - 1];
+      Pos := Pos - 1;
+    end while;
+
+    Indices[Pos] := I;
+  end for;
+
+  return Indices;
+end function;
+
+// Return Values in Indices order after restoring their input Scale.
+public function Restore(
+  Values: array of float64;
+  Indices: array of int64;
+  Scale: float64
+): result of (Storage.Vector, SpectralError);
+requires (Values.Length() = Indices.Length()) and (Scale > 0.0);
+begin
+  var Sorted: array of float64 := array.CreateFilled(Values.Length(), 0.0);
+  for I: int64 := 0 to Values.Length() - 1 do
+    if Scale = 1.0 then
+      Sorted[I] := Values[Indices[I]];
+    else
+      Sorted[I] := try Narrow((cast Values[Indices[I]] as float128) * (cast Scale as float128));
+    end if;
+  end for;
+
+  return Ok(Storage.WrapVector(Values.Length(), Sorted));
+end function;
+
+// Return the rows of Basis as columns of height Size in Indices order.
+public function Columns(
+  Basis: array of float64;
+  Size: int64;
+  Indices: array of int64
+): Storage.Matrix;
+requires (Size > 0) and (Basis.Length() = Size * Indices.Length());
+begin
+  const Count: int64 := Indices.Length();
+  var Data: array of float64 := array.CreateFilled(Basis.Length(), 0.0);
+  for I: int64 := 0 to Count - 1 do
+    for J: int64 := 0 to Size - 1 do
+      Data[J * Count + I] := Basis[Indices[I] * Size + J];
+    end for;
+  end for;
+
+  return Storage.WrapMatrix(Size, Count, Data);
+end function;
+
+end unit;
+

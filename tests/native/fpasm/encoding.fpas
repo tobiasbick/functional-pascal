@@ -28,6 +28,27 @@ begin
   return Find(Image, Pattern, 0) >= 0;
 end function;
 
+// Check the table and both self calls in the release image at Path. Each lookup must still
+// test the hook flags and conditionally skip a five-byte relative call.
+public procedure RecursiveCalls(Path: string);
+requires Path <> '';
+begin
+  const Image: array of uint8 := File.ReadBytes(Path).Unwrap();
+  const Results: array of uint8 := [1, 2, 3, 5, 8, 13, 21, 34];
+  var Table: array of uint8 := [];
+  for Value: uint8 in Results do
+    Table := Table + [Value, 0, 0, 0, 0, 0, 0, 0];
+  end for;
+
+  const Start: int64 := Find(Image, Table, 0);
+  Assert.IsTrue(Start >= 0);
+  Assert.Equal(32, (Start + Table.Length()) mod 64);
+  const Guard: array of uint8 := [$48, $8b, $04, $c2, $4d, $85, $c9, $74, $05, $e8];
+  const First: int64 := Find(Image, Guard, 0);
+  Assert.IsTrue(First >= 0);
+  Assert.IsTrue(Find(Image, Guard, First + Guard.Length()) >= 0);
+end procedure;
+
 // Check x86-64 memory instructions in the release image at Path. Managed payloads
 // use the fixed field offset. Raw accesses address the checked word directly.
 public procedure Atomics(Path: string);

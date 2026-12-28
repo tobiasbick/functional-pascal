@@ -1,0 +1,25 @@
+// [Documentation](../../../docs/pascal/program-structure/cli/benchmarks.md#recursive-fibonacci)
+
+unit Fib.Kernel;
+
+// Return the Nth Fibonacci number modulo 2^64 using two recursive calls.
+public function Fib(N: uint64): uint64;
+begin
+  block entry:
+    %base: boolean := u64.ule N, 1
+    branch %base, done, recurse
+
+  block done:
+    return N
+
+  block recurse:
+    %prev: uint64 := u64.sub N, 1
+    %left: uint64 := call Fib(%prev)
+    %other: uint64 := u64.sub N, 2
+    %right: uint64 := call Fib(%other)
+    %sum: uint64 := u64.add %left, %right
+    return %sum
+end function;
+
+end unit;
+

@@ -141,6 +141,7 @@ public procedure Pause(Child: Mem.Address; Millis: uint64; Selection: uint64; Re
 begin
   const Entries: Mem.Address := Addressing.At(Reply, Layout.HostReplySize);
   var Count: uint64 := cast 1 as uint64;
+  var ExitFd: int32 := cast -1 as int32;
   if Selection = cast 3 as uint64 then
     Mem.StoreU64(
       Entries,
@@ -162,9 +163,16 @@ begin
     else
       Group.File(State.Output(Child, cast 1 as uint64))
     end if;
-    Mem.StoreU64(Entries, cast 0 as uint64, PollEntry(First, cast 1 as uint64));
-    Mem.StoreU64(Entries, cast 8 as uint64, PollEntry(Second, cast 1 as uint64));
-    Count := cast 2 as uint64;
+    if (First < 0) and (Second < 0) then
+      // Both pipes can reach EOF just before waitid reports the exit.
+      // Poll ignores a negative descriptor on kernels without pidfd_open.
+      ExitFd := Group.OpenExitDescriptor(Pid(Child));
+      Mem.StoreU64(Entries, cast 0 as uint64, PollEntry(ExitFd, cast 1 as uint64));
+    else
+      Mem.StoreU64(Entries, cast 0 as uint64, PollEntry(First, cast 1 as uint64));
+      Mem.StoreU64(Entries, cast 8 as uint64, PollEntry(Second, cast 1 as uint64));
+      Count := cast 2 as uint64;
+    end if;
   end if;
 
   if Poll(
@@ -173,6 +181,10 @@ begin
     cast Millis as int32
   ) < cast 0 as int32 and Faults.Last() <> cast 4 as uint64
   then
+    Faults.Local(Reply, cast 4 as uint64);
+  end if;
+
+  if (ExitFd >= 0) and not Group.Close(ExitFd) then
     Faults.Local(Reply, cast 4 as uint64);
   end if;
 end procedure;

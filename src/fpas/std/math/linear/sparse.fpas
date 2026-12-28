@@ -1,0 +1,147 @@
+// [Documentation](../../../../../docs/pascal/std/math/linear/sparse.md#source)
+
+unit Std.Math.Linear.Sparse;
+
+uses Std.Math.Linear.Dense.Storage as Storage;
+
+// A malformed compressed matrix or an incompatible vector.
+public type SparseError = error
+  // Rows or Columns cannot be represented by a dense vector.
+  InvalidShape(Rows: int64; Columns: int64);
+  // Expected offsets for all rows and one sentinel, with one column per value.
+  InvalidLengths(Offsets: int64; Indices: int64; Values: int64);
+  // Offset at Index is out of bounds, decreases or violates an endpoint.
+  InvalidOffset(Index: int64; Offset: int64);
+  // Entry at Index has a column outside the matrix.
+  InvalidColumn(Index: int64; Column: int64);
+  // Entry at Index repeats or precedes the previous column in its row.
+  UnorderedColumn(Index: int64);
+  // Entry at Index stores a zero explicitly.
+  ExplicitZero(Index: int64);
+  // Vector length Actual differs from the Expected column count.
+  DimensionMismatch(Expected: int64; Actual: int64);
+end error;
+
+// Immutable matrix with zero-based compressed sparse rows.
+public type Matrix = record
+  ColumnCount: int64;
+  Offsets: array of int64;
+  Indices: array of int64;
+  Entries: array of float64;
+
+  // Return a Rows by Columns matrix with RowOffsets delimiting matching
+  // ColumnIndices and Values, or the first malformed offset or entry.
+  public static function FromCsr(
+    Rows: int64;
+    Columns: int64;
+    RowOffsets: array of int64;
+    ColumnIndices: array of int64;
+    Values: array of float64
+  ): result of (Matrix, SparseError);
+  ensures (Output: result of (Matrix, SparseError)): not Output.IsOk()
+    or ((Output.Unwrap().Rows() = Rows) and (Output.Unwrap().Columns() = Columns));
+  begin
+    if (Rows < 0) or (Rows > Storage.MaxElements) or (Columns < 0)
+      or (Columns > Storage.MaxElements)
+    then
+      return Error(SparseError.InvalidShape(Rows, Columns));
+    end if;
+    const Count: int64 := Values.Length();
+    if (RowOffsets.Length() <> Rows + 1) or (ColumnIndices.Length() <> Count) then
+      return Error(SparseError.InvalidLengths(RowOffsets.Length(), ColumnIndices.Length(), Count));
+    end if;
+
+    if RowOffsets[0] <> 0 then
+      return Error(SparseError.InvalidOffset(0, RowOffsets[0]));
+    end if;
+
+    for Row: int64 := 0 to Rows - 1 do
+      const First: int64 := RowOffsets[Row];
+      const Past: int64 := RowOffsets[Row + 1];
+      if (Past < First) or (Past > Count) then
+        return Error(SparseError.InvalidOffset(Row + 1, Past));
+      end if;
+      var Previous: int64 := -1;
+      for I: int64 := First to Past - 1 do
+        const Column: int64 := ColumnIndices[I];
+        if (Column < 0) or (Column >= Columns) then
+          return Error(SparseError.InvalidColumn(I, Column));
+        end if;
+
+        if Column <= Previous then
+          return Error(SparseError.UnorderedColumn(I));
+        end if;
+
+        if Values[I] = 0.0 then
+          return Error(SparseError.ExplicitZero(I));
+        end if;
+
+        Previous := Column;
+      end for;
+    end for;
+
+    if RowOffsets[Rows] <> Count then
+      return Error(SparseError.InvalidOffset(Rows, RowOffsets[Rows]));
+    end if;
+
+    return Ok(
+      Matrix(
+        ColumnCount := Columns,
+        Offsets := RowOffsets,
+        Indices := ColumnIndices,
+        Entries := Values
+      )
+    );
+  end function;
+
+  // Return the number of rows, including empty rows.
+  public function Rows(Self: Matrix): int64;
+  ensures (Count: int64): Count >= 0;
+  begin
+    return Self.Offsets.Length() - 1;
+  end function;
+
+  // Return the number of columns, including empty columns.
+  public function Columns(Self: Matrix): int64;
+  ensures (Count: int64): Count >= 0;
+  begin
+    return Self.ColumnCount;
+  end function;
+
+  // Return the number of stored nonzero entries.
+  public function NonzeroCount(Self: Matrix): int64;
+  ensures (Count: int64): Count >= 0;
+  begin
+    return Self.Entries.Length();
+  end function;
+end record;
+
+// Return Left times the dense vector Right in increasing column order.
+// Report incompatible lengths before reading either operand.
+public function MultiplyVector(
+  Left: Matrix;
+  Right: Storage.Vector
+): result of (Storage.Vector, SparseError);
+ensures (Output: result of (Storage.Vector, SparseError)): not Output.IsOk()
+  or (Output.Unwrap().Length() = Left.Rows());
+begin
+  if Left.Columns() <> Right.Length() then
+    return Error(SparseError.DimensionMismatch(Left.Columns(), Right.Length()));
+  end if;
+
+  const Input: array of float64 := Storage.VectorBuffer(Right);
+  var Data: array of float64 := array.CreateFilled(Left.Rows(), 0.0);
+  for Row: int64 := 0 to Left.Rows() - 1 do
+    var Sum: float64 := 0.0;
+    for I: int64 := Left.Offsets[Row] to Left.Offsets[Row + 1] - 1 do
+      Sum := Sum + Left.Entries[I] * Input[Left.Indices[I]];
+    end for;
+
+    Data[Row] := Sum;
+  end for;
+
+  return Ok(Storage.WrapVector(Left.Rows(), Data));
+end function;
+
+end unit;
+

@@ -66,6 +66,7 @@ Batch routines compute mean and variance in two compensated passes.
 Each pass shifts inputs by the first element or the computed mean and accumulates terms with `Std.Math.Numerics.NeumaierAccumulator`.
 Use `RunningStats` for streaming inputs or chunked merges.
 `RunningStats.Push` uses Welford's online update.
+`RunningStats.PushBatch` applies the same updates in input order. It creates one result record per nonempty block.
 `RunningStats.Merge` combines two accumulators with Chan's parallel formula.
 
 | Routine or type | Behavior |
@@ -148,6 +149,21 @@ Extract canonical values from [`Std.Units`](../units.md) quantities before calli
 | `NotSquare(Rows, Columns)` | Covariance or correlation matrix was not square |
 | `AsymmetricCovariance(Row, Column)` | Matrix failed symmetry validation at `(Row, Column)` |
 | `NotPositiveSemidefinite(Step)` | Pivoted Cholesky validation rejected the matrix at `Step` |
+
+## Certified inputs
+
+The [NIST StRD](https://www.itl.nist.gov/div898/strd/univ/univ.html) univariate fixtures use the original observation order.
+The [fixture unit](../../../../tests/fpas/std/math/statistics/fixtures.fpas) stores the three NumAcc1 observations directly.
+For NumAcc2 through NumAcc4, it expands the first value and 500 alternating low and high pairs.
+Compare the independently published mean and sample standard deviation. NIST supplies synthetic public-domain test data.
+The following SHA-256 values cover the original files retrieved on 2026-12-28.
+
+| File | SHA-256 |
+| --- | --- |
+| [NumAcc1](https://www.itl.nist.gov/div898/strd/univ/data/NumAcc1.dat) | `ce7c7a0fc6d7cedd0d5e1f9911afb9337544be6836730beb9968ca0a4571d375` |
+| [NumAcc2](https://www.itl.nist.gov/div898/strd/univ/data/NumAcc2.dat) | `5be29522dfbe299541f0ec98ec1c22a51a5587bf06561ba21a92c209fb7ef0f9` |
+| [NumAcc3](https://www.itl.nist.gov/div898/strd/univ/data/NumAcc3.dat) | `66df1b96596735936f37fd889e7c1c6ce998eb2b523bfc46c98ec1737e992aec` |
+| [NumAcc4](https://www.itl.nist.gov/div898/strd/univ/data/NumAcc4.dat) | `ca310dc767f5130f980f8280bbe69e26ba414a4d85a89fc11b6c767b828e5fe4` |
 
 ## Source
 

@@ -514,7 +514,7 @@ begin
     '      discard File.WriteAll(Out, array.CreateFilled(200000, cast 65 as uint8)).Unwrap();'#10
     '    when ''sleep'':'#10
     '      discard Timers.Sleep(Time.FromSeconds(30)).Unwrap();'#10
-    '    when ''close-output'':'#10
+    '    when ''close-output'', ''exit-after-close'':'#10
     '#if target.os = ''windows'''#10
     '      discard CloseHandle(GetStdHandle(-11));'#10
     '      discard CloseHandle(GetStdHandle(-12));'#10
@@ -522,7 +522,13 @@ begin
     '      discard CloseFd(1);'#10
     '      discard CloseFd(2);'#10
     '#endif'#10
-    '      discard Timers.Sleep(Time.FromSeconds(30)).Unwrap();'#10
+    '      if Args[0] = ''exit-after-close'' then'#10
+    '        using const Signal: FsNative.Reader := Streams.OpenStdin().Unwrap();'#10
+    '        discard File.ReadChunk(Signal, 1).Unwrap();'#10
+    '        Process.SetExitCode(23);'#10
+    '      else'#10
+    '        discard Timers.Sleep(Time.FromSeconds(30)).Unwrap();'#10
+    '      end if;'#10
     '    when ''interactive'':'#10
     '      using const Inp: FsNative.Reader := Streams.OpenStdin().Unwrap();'#10
     '      using const Out: FsNative.Reader := Streams.OpenStdout().Unwrap();'#10
@@ -683,6 +689,21 @@ begin
     Assert.IsTrue(
       Child.WaitNext(Task, 3000).Unwrap() is Some(Child.Event.Exited(_))
     );
+  end;
+
+  // Neither EOF nor a wait timeout can stand in for the actual exit status.
+  begin
+    using const Task: Child.Handle := Child.StartWithOptions(
+      Executable, ['exit-after-close'], Child.StartOptions(InteractiveStdin := true)
+    ).Unwrap();
+    Assert.IsTrue(Child.WaitNext(Task, 3000).Unwrap() is Some(Child.Event.OutputClosed));
+    Assert.IsNone(Child.WaitNext(Task, 5).Unwrap());
+    Assert.IsTrue(Child.CloseStdin(Task).Unwrap());
+    Assert.Equal(
+      Some(Child.Event.Exited(Child.ExitStatus.Exited(23))),
+      Child.WaitNext(Task, 3000).Unwrap()
+    );
+    Assert.IsNone(Child.Poll(Task).Unwrap());
   end;
 
   const Payload: array of uint8 := [0, 255, 13, 10];

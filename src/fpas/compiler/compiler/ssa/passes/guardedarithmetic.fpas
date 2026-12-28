@@ -1,0 +1,185 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler/native-integers.md#integer-range-checks)
+
+unit Compiler.Ssa.Passes.GuardedArithmetic;
+
+uses Compiler.Ssa.ControlFlow as Flow;
+uses Compiler.Ssa.Model as Ssa;
+uses Compiler.Ssa.Opcodes as Op;
+uses Compiler.Ssa.Passes.ConstantEvaluation as Eval;
+uses Compiler.Ssa.Scratch as Scratch;
+uses Compiler.Ssa.Word as Word;
+uses Runtime.Memory as Mem;
+
+// For X + K, X - K, K - X and X * K the endpoint results bound the
+// entire interval, even when a negative multiplier reverses the order.
+function Fits(
+  Kind: uint64;
+  T: uint64;
+  K: uint64;
+  Low: uint64;
+  High: uint64;
+  Reverse: boolean
+): boolean;
+begin
+  if Reverse then
+    return (Eval.Binary(Kind, T, K, Low).Kind = Eval.FactKnown)
+      and (Eval.Binary(Kind, T, K, High).Kind = Eval.FactKnown);
+  end if;
+
+  return (Eval.Binary(Kind, T, Low, K).Kind = Eval.FactKnown)
+    and (Eval.Binary(Kind, T, High, K).Kind = Eval.FactKnown);
+end function;
+
+// A comparison on the incoming edge orders its operands as A <= B or A < B.
+procedure Reduce(
+  Graph: Ssa.Graph;
+  Defs: Flow.DefTable;
+  Test: Ssa.Instruction;
+  Side: int64;
+  Block: int64;
+  var Output: Ssa.Graph
+);
+begin
+  if (Test.Kind <> Op.Compare) or (Test.Aux0 < 2) or (Test.Aux0 > 5) then
+    return;
+  end if;
+
+  const T: uint64 := Graph.ValueTypes[Test.Inputs[0]];
+  if not (T in [Op.TypeInt64, Op.TypeUInt64]) or (T <> Graph.ValueTypes[Test.Inputs[1]]) then
+    return;
+  end if;
+  // Compare modes 2 to 5 are <, <=, > and >=. The second edge negates the test.
+  const First: int64 := if (Test.Aux0 <= 3) = (Side = 0) then
+    0
+  else
+    1
+  end if;
+  const Adjust: uint64 := if ((Test.Aux0 = 2) or (Test.Aux0 = 4)) = (Side = 0) then
+    1
+  else
+    0
+  end if;
+  const A: int64 := Flow.Origin(Graph, Defs, Test.Inputs[First]);
+  const B: int64 := Flow.Origin(Graph, Defs, Test.Inputs[1 - First]);
+
+  const Lower: option of uint64 := Flow.LiteralBits(Graph, Defs, A);
+  const Upper: option of uint64 := Flow.LiteralBits(Graph, Defs, B);
+  const Unsigned: boolean := T = Op.TypeUInt64;
+  var Low: uint64 := if Unsigned then
+    0
+  else
+    $8000000000000000
+  end if;
+  var High: uint64 := not Low;
+  var Variable: int64 := -1;
+  if Lower is Some(_) then
+    Variable := B;
+    const Bound: Eval.Fact := Eval.Binary(
+      Op.Add, T, Lower.Unwrap(), Adjust
+    );
+    if Bound.Kind <> Eval.FactKnown then
+      return;
+    end if;
+
+    Low := Bound.Bits;
+  elsif Upper is Some(_) then
+    Variable := A;
+    const Bound: Eval.Fact := Eval.Binary(
+      Op.Sub, T, Upper.Unwrap(), Adjust
+    );
+    if Bound.Kind <> Eval.FactKnown then
+      return;
+    end if;
+
+    High := Bound.Bits;
+  elsif not Unsigned then
+    return;
+  end if;
+
+  const Ops: array of Ssa.Instruction := Graph.Blocks[Block].Operations;
+  for I: int64 := 0 to Ops.Length() - 1 do
+    const Step: Ssa.Instruction := Ops[I];
+    if not (Step.Kind in [Op.Add, Op.Sub, Op.Mul]) or (Graph.ValueTypes[Step.Destination] <> T)
+      or (Graph.ValueTypes[Step.Inputs[0]] <> T) or (Graph.ValueTypes[Step.Inputs[1]] <> T)
+    then
+      continue;
+    end if;
+    const Left: int64 := Flow.Origin(Graph, Defs, Step.Inputs[0]);
+    const Right: int64 := Flow.Origin(Graph, Defs, Step.Inputs[1]);
+    if not (Unsigned and (Step.Kind = Op.Sub) and (Left = B) and (Right = A)) then
+      if (Variable < 0) or ((Left <> Variable) and (Right <> Variable)) then
+        continue;
+      end if;
+      const Reverse: boolean := Right = Variable;
+      const Other: int64 := if Reverse then
+        Left
+      else
+        Right
+      end if;
+      const K: option of uint64 := Flow.LiteralBits(Graph, Defs, Other);
+      if (K is None) or not Fits(Step.Kind, T, K.Unwrap(), Low, High, Reverse) then
+        continue;
+      end if;
+    end if;
+
+    Output.Blocks[Block].Operations[I].Kind := Op.WordIntrinsic;
+    Output.Blocks[Block].Operations[I].Aux0 := case Step.Kind of
+      when Op.Add: Word.Add;
+      when Op.Sub: Word.Subtract;
+      else Word.Multiply;
+    end case;
+  end for;
+end procedure;
+
+// Use the sole incoming comparison to prove safe word operations in each block of Graph.
+// Return the graph with all unproved operations, source locations and control flow intact.
+public function Optimize(Graph: Ssa.Graph): Ssa.Graph;
+requires Graph.Blocks.Length() > 0;
+begin
+  const Count: int64 := Graph.Blocks.Length();
+  if (Count < 2) or Graph.Debugging then
+    return Graph;
+  end if;
+
+  using const Storage: Scratch.Region := Scratch.Reserve(3 * Count);
+  const Links: Mem.Address := Scratch.Slice(Storage, Count, 2 * Count);
+  Flow.IndexPredecessors(Graph.Blocks, Storage.Base, Links);
+  var Defs: Flow.DefTable := Flow.DefTable(Block := Mem.NullAddress, Pos := Mem.NullAddress);
+  var Output: Ssa.Graph := Graph;
+  for B: int64 := 1 to Count - 1 do
+    const Link: int64 := Scratch.GetIdx(Storage.Base, B);
+    if (Link < 0) or (Scratch.GetIdx(Links, Link) >= 0) then
+      continue;
+    end if;
+    const Parent: Ssa.Block := Graph.Blocks[Link div 2];
+    if Parent.Terminator <> Op.TermBranch then
+      continue;
+    end if;
+
+    var Candidate: boolean := false;
+    for Step: Ssa.Instruction in Graph.Blocks[B].Operations do
+      if Step.Kind in [Op.Add, Op.Sub, Op.Mul] then
+        Candidate := true;
+        break;
+      end if;
+    end for;
+
+    if not Candidate then
+      continue;
+    end if;
+
+    if Defs.Block = Mem.NullAddress then
+      Defs := Flow.BuildDefs(Graph);
+    end if;
+    const Id: int64 := Flow.Origin(Graph, Defs, Parent.Operand);
+    if Flow.HasDef(Defs, Id) then
+      Reduce(Graph, Defs, Flow.GetDef(Graph, Defs, Id), Link mod 2, B, var Output);
+    end if;
+  end for;
+
+  Flow.FreeDefs(Defs);
+  return Output;
+end function;
+
+end unit;
+

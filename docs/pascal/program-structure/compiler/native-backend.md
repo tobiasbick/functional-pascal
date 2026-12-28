@@ -123,7 +123,7 @@ between assertions, compound comparisons, and dictionary key hashing.
 - [Routine lowering driver](../../../../src/fpas/compiler/compiler/backend/x64/generate.fpas)
 - [x86-64 instruction encoding and C calling conventions](../../../../src/fpas/compiler/compiler/backend/x64/encoding.fpas)
 - [Frames and calls](../../../../src/fpas/compiler/compiler/backend/x64/frames.fpas)
-- [Integer operations](../../../../src/fpas/compiler/compiler/backend/x64/machine/integer.fpas)
+- [Integer instruction selection](native-integers.md) and [width checks](../../../../src/fpas/compiler/compiler/backend/x64/machine/integer.fpas)
 - [Shared failure stubs](../../../../src/fpas/compiler/compiler/backend/x64/errorstubs.fpas)
 - [Binary floating-point operations](../../../../src/fpas/compiler/compiler/backend/x64/machine/floats.fpas)
 - [Raw memory operations](../../../../src/fpas/compiler/compiler/backend/x64/raw.fpas)
@@ -163,7 +163,7 @@ Phase two inlines hot leaf calls (including trivial wrappers and single-use leaf
 It elides direct local `var` borrows into slot accesses, promotes non-escaping
 local slots with `mem2reg`, replaces non-escaping records and variants with SROA, lowers fixed-length array-append
 loops into single pre-allocated `AllocArray` and inline `InitElement` stores, cleans up with scalar passes,
-reduces constant power-of-two division and remainder, and removes proven bounds checks.
+reduces power-of-two division and remainder, and removes proven bounds checks.
 Debug builds verify SSA construction and skip optimization passes.
 
 Copy propagation, graph compaction and dead code elimination each own a zeroed scratch region for one pass.
@@ -198,11 +198,7 @@ The compiler keeps an update if it cannot trace the receiver to a local record c
 It also keeps values that escape through a return, a call or an unresolved control-flow edge.
 Owned objects use separate instructions and keep their release operations.
 
-For a positive constant divisor `2^k`, the compiler can replace `div` with a logical right shift
-by `k` and `mod` with a mask of `2^k - 1`. This applies to `uint64` and to nonnegative
-`int64` values such as lengths, zero-based ascending counters and values masked below the sign bit.
-A divisor of one also works for negative dividends. Other signed divisions retain truncation
-toward zero. Division by zero and signed overflow keep their original diagnostics.
+The [integer passes](native-integers.md#integer-range-checks) simplify division, reuse quotients and remove overflow checks when a comparison proves that the result fits.
 
 After specialization and inlining, the compiler tracks active borrows for each routine.
 The [borrow origin analysis](../../../../src/fpas/compiler/compiler/ssa/passes/borroworigins.fpas)
@@ -347,7 +343,8 @@ Entry clears only unfilled pinned slots. Active tasks and runtime hooks require 
 Otherwise, call-free, trap-free, slot-free leaves can skip shadow-frame linking and unlinking.
 A routine with one integer parameter can also [return before the prologue](../../../../src/fpas/compiler/compiler/backend/x64/frames/earlyreturn.fpas).
 The entry must compare the parameter with an immediate and return the parameter or an integer constant without other work.
-Direct integer recursion without captures, references, owners, borrows or other calls can use [partial inlining](native-layout.md#partial-inlining) and linked frames with zero roots.
+Integer leaves and routines that call only themselves can link frames with zero roots if they have no slots, captures, references, owners or borrows.
+Direct integer recursion can also use [partial inlining](native-layout.md#partial-inlining).
 The frame preserves stack traces and hooks. Entry can copy [register arguments](native-layout.md#register-arguments) directly into callee-saved registers.
 The [native tests](../../../../tests/native/numerics/earlyreturn.fpas) check [recursive returns](../../../../tests/native/numerics/ssa_early_return.fpas), writes, integer and stack overflow traces, and profiler counts.
 
@@ -398,6 +395,8 @@ The [loop layout pass](../../../../src/fpas/compiler/compiler/backend/x64/machin
 The entry still goes to the test. The next group starts at the target of one backward conditional branch.
 The layout keeps the original block IDs for jumps, ownership, stack maps and source sites.
 In release builds the pass can skip up to 31 bytes before a short span loop and up to 63 before a proven array loop or a rotated vector loop.
+For a scalar loop that ends its header with a comparison, the pass can align the header to 32 bytes.
+It looks for a direct jump back to the header within four blocks and puts the padding outside the loop.
 The [loop placement test](fpasm-ranges.md#scalar-loop-placement) measures the effect of the start address.
 
 In serial release builds a routine can jump to a callee if it returns the result unchanged.

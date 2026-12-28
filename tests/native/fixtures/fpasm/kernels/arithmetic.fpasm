@@ -49,6 +49,21 @@ begin
     return %wide
 end function;
 
+// Write the logical and arithmetic shifts of Value into the first four elements of Words.
+public procedure FixedShifts(Value: int64; var Words: array of int64);
+begin
+  block entry:
+    %copy: int64 := i64.shl Value, 64
+    %double: int64 := i64.shl Value, 65
+    %top: int64 := i64.shr Value, 63
+    %half: int64 := i64.sar Value, 1
+    span.store<int64> Words, 0, %copy
+    span.store<int64> Words, 1, %double
+    span.store<int64> Words, 2, %top
+    span.store<int64> Words, 3, %half
+    return
+end procedure;
+
 // Write the results of the two right shifts on Value by Amount into Words.
 public procedure Shifts(Value: int16; Amount: int16; var Words: array of int16);
 begin

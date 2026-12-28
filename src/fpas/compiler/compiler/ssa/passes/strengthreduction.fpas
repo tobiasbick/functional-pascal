@@ -11,22 +11,10 @@ uses Compiler.Ssa.Opcodes as Op;
 uses Compiler.Ssa.Passes.BoundsCheckElimination as Bounds;
 uses Compiler.Ssa.Passes.DeadCodeElimination as Dce;
 uses Compiler.Ssa.Scratch as Scratch;
+uses Compiler.Ssa.Word as Word;
 uses Runtime.Memory as Mem;
 
 const MaxSigned: uint64 := $7fffffffffffffff;
-
-function Literal(Graph: Ssa.Graph; Defs: Flow.DefTable; Id: int64): option of uint64;
-begin
-  const Root: int64 := Flow.Origin(Graph, Defs, Id);
-  if Flow.HasDef(Defs, Root) then
-    const Step: Ssa.Instruction := Flow.GetDef(Graph, Defs, Root);
-    if (Step.Kind = Op.ConstBits) or ((Step.Kind = Op.LoadConst) and Step.HasBits) then
-      return Some(Step.Bits);
-    end if;
-  end if;
-
-  return None;
-end function;
 
 function Nonnegative(
   Graph: Ssa.Graph;
@@ -52,11 +40,11 @@ begin
   elsif Step.Kind = Op.Convert then
     return Graph.ValueTypes[Step.Inputs[0]] in [Op.TypeUInt8, Op.TypeUInt16, Op.TypeUInt32];
   elsif Step.Kind = Op.ShiftRight then
-    const Shift: option of uint64 := Literal(Graph, Defs, Step.Inputs[1]);
+    const Shift: option of uint64 := Flow.LiteralBits(Graph, Defs, Step.Inputs[1]);
     return (Shift is Some(_)) and (Shift.Unwrap() >= 1) and (Shift.Unwrap() < 64);
   elsif Step.Kind = Op.BitAnd then
     for Input: int64 in Step.Inputs do
-      const Mask: option of uint64 := Literal(Graph, Defs, Input);
+      const Mask: option of uint64 := Flow.LiteralBits(Graph, Defs, Input);
       if (Mask is Some(_)) and (Mask.Unwrap() <= MaxSigned) then
         return true;
       end if;
@@ -84,7 +72,7 @@ begin
   if Defs.Block = Mem.NullAddress then
     Defs := Flow.BuildDefs(Graph);
   end if;
-  const Right: option of uint64 := Literal(Graph, Defs, Step.Inputs[1]);
+  const Right: option of uint64 := Flow.LiteralBits(Graph, Defs, Step.Inputs[1]);
   if Right is None then
     return 0;
   end if;
@@ -106,7 +94,33 @@ begin
   return D;
 end function;
 
-// Replace division and remainder by positive powers of two in a verified release graph.
+// An earlier quotient in the same block has already checked both inputs.
+// Equal literals can have different IDs. Do not equate unrelated variable divisors.
+function SameDivision(
+  Graph: Ssa.Graph;
+  Defs: Flow.DefTable;
+  Divide: Ssa.Instruction;
+  Rest: Ssa.Instruction
+): boolean;
+begin
+  const T: uint64 := Graph.ValueTypes[Rest.Destination];
+  if not (T in [Op.TypeInt64, Op.TypeUInt64]) or (T <> Graph.ValueTypes[Divide.Destination])
+    or (Flow.Origin(Graph, Defs, Divide.Inputs[0]) <> Flow.Origin(Graph, Defs, Rest.Inputs[0]))
+  then
+    return false;
+  end if;
+
+  const Previous: int64 := Divide.Inputs[1];
+  const Current: int64 := Rest.Inputs[1];
+  const D: option of uint64 := Flow.LiteralBits(Graph, Defs, Current);
+  if D is Some(_) then
+    return (D.Unwrap() <> 0) and (D = Flow.LiteralBits(Graph, Defs, Previous));
+  end if;
+
+  return Flow.Origin(Graph, Defs, Previous) = Flow.Origin(Graph, Defs, Current);
+end function;
+
+// Reduce power-of-two divisions and reuse previous quotients in a verified release graph.
 // Only nonnegative dividends have the same rounding and remainder as shifts and masks.
 public function Optimize(Graph: Ssa.Graph): Ssa.Graph;
 requires Graph.Blocks.Length() > 0;
@@ -140,10 +154,16 @@ begin
     const Ops: array of Ssa.Instruction := Graph.Blocks[B].Operations;
     var Rewritten: ArrayList.Buffer of Ssa.Instruction := EmptyOps;
     var BlockChanged: boolean := false;
+    var Previous: int64 := -1;
     for I: int64 := 0 to Ops.Length() - 1 do
       var Step: Ssa.Instruction := Ops[I];
       const D: uint64 := EligibleDivisor(Graph, var Defs, var Counters, Step);
-      if D = 0 then
+      if Step.Kind = Op.IntegerDivide then
+        Previous := I;
+      end if;
+      const Reuse: boolean := (D = 0) and (Step.Kind = Op.Modulo) and (Previous >= 0)
+        and SameDivision(Graph, Defs, Ops[Previous], Step);
+      if (D = 0) and not Reuse then
         if BlockChanged then
           ArrayList.Append(var Rewritten, Step);
         end if;
@@ -185,6 +205,21 @@ begin
       const Id: int64 := NextId;
       NextId := NextId + 1;
       ArrayList.Append(var ExtraTypes, Graph.ValueTypes[Step.Destination]);
+      if Reuse then
+        // N - (N div D) * D fits the original word, even for negative N.
+        ArrayList.Append(
+          var Rewritten, Ssa.Instruction(
+            Kind := Op.WordIntrinsic, Aux0 := Word.Multiply, Destination := Id,
+            Inputs := [Ops[Previous].Destination, Step.Inputs[1]], Pc := Step.Pc
+          )
+        );
+        Step.Kind := Op.WordIntrinsic;
+        Step.Aux0 := Word.Subtract;
+        Step.Inputs[1] := Id;
+        ArrayList.Append(var Rewritten, Step);
+        continue;
+      end if;
+
       const Operand: Ssa.Instruction := Ssa.Instruction(
         Kind := Op.ConstBits, Destination := Id, HasBits := true, Pc := Step.Pc,
         Bits := if Divide then

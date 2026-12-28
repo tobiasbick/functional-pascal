@@ -17,7 +17,8 @@ begin
     Math.Sinh(X), Math.Cosh(X), Math.Tanh(X), Math.Asinh(X), Math.Acosh(1.0 + X), Math.Atanh(X),
     Math.Floor(X), Math.Ceiling(X), Math.Truncate(X), Math.RoundAwayFromZero(X),
     Math.Modulo(X, 0.125), Math.Remainder(X, 0.125), Math.NextAfter(X, 1.0),
-    Math.Erf(X), Math.Erfc(X), Math.Gamma(1.0 + X), Math.FusedMultiplyAdd(X, 2.0, -X),
+    Math.Erf(X), Math.Erfc(X), Math.Gamma(1.0 + X), Math.ScaleByPowerOfTwo(1.5 * X, -1074),
+    Math.FusedMultiplyAdd(X, 2.0, -X),
     Math.CopySign(X, -1.0), Math.ScaleByPowerOfTwo(Parts.Fraction, Parts.Exponent)
   ];
 end function;
@@ -42,7 +43,9 @@ begin
     panic('Math result changed across execution modes');
   end if;
   const N: int64 := Last.Length();
-  if (Last[N - 3] <> 0.5) or (Last[N - 2] <> -0.5) or (Last[N - 1] <> 0.5) then
+  if (Last[N - 4] <> Math.MinPositive) or (Last[N - 3] <> 0.5) or (Last[N - 2] <> -0.5)
+    or (Last[N - 1] <> 0.5)
+  then
     panic('Mixed math ABI result');
   end if;
 end;

@@ -3,6 +3,7 @@
 unit Std.Chemistry.Solutions;
 
 uses Std.Chemistry.Model as Model;
+uses Std.Math as Math;
 uses Std.Units as Units;
 
 // Recoverable chemistry errors re-exported from Std.Chemistry.Model.
@@ -67,11 +68,11 @@ end function;
 
 function CheckProduct(Left: float64; Right: float64): result of (float64, ChemistryError);
 begin
-  const Product: float64 := Left * Right;
-  if not Model.IsFiniteFloat64(Product) then
+  if Model.ProductOverflows(Left, Right) then
     return Error(Model.ChemistryError.OutOfRange);
   end if;
 
+  const Product: float64 := Left * Right;
   if (Left > 0.0) and (Right > 0.0) and (Product = 0.0) then
     return Error(Model.ChemistryError.OutOfRange);
   end if;
@@ -84,11 +85,16 @@ function CheckQuotient(
   Denominator: float64
 ): result of (float64, ChemistryError);
 begin
-  const Quotient: float64 := Numerator / Denominator;
-  if not Model.IsFiniteFloat64(Quotient) then
+  if (Denominator < 1.0) and (Math.FusedMultiplyAdd(
+    Math.MaxFinite,
+    Denominator,
+    -Numerator
+  ) < 0.0)
+  then
     return Error(Model.ChemistryError.OutOfRange);
   end if;
 
+  const Quotient: float64 := Numerator / Denominator;
   if (Numerator > 0.0) and (Quotient = 0.0) then
     return Error(Model.ChemistryError.OutOfRange);
   end if;

@@ -132,6 +132,11 @@ begin
   Assert.Equal(0.5, Tiny.Fraction);
   Assert.Equal(-1073, Tiny.Exponent);
   Assert.Equal(Small, Math.ScaleByPowerOfTwo(Tiny.Fraction, Tiny.Exponent));
+  Assert.Equal(Small, Math.ScaleByPowerOfTwo(0.75, -1074));
+  Assert.Equal(2.0 * Small, Math.ScaleByPowerOfTwo(1.5, -1074));
+  Assert.Equal(-2.0 * Small, Math.ScaleByPowerOfTwo(-2.5, -1074));
+  Assert.Equal(3.0 * Small, Math.ScaleByPowerOfTwo(0.7499999999999999, -1072));
+  Assert.IsTrue(Math.SignBit(Math.ScaleByPowerOfTwo(-0.5, -1074)));
   const Zero: Math.BinaryParts := Math.Decompose(-0.0);
   Assert.IsTrue(Math.SignBit(Zero.Fraction));
   Assert.Equal(0, Zero.Exponent);

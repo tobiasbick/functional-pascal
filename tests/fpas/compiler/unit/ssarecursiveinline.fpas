@@ -11,6 +11,7 @@ uses Compiler.Ssa.Opcodes as Op;
 uses Compiler.Ssa.Passes.RecursiveInline as Inline;
 uses Compiler.Ssa.Program as Program;
 uses Compiler.Ssa.Verify as Verify;
+uses Compiler.Ssa.Word as Modular;
 
 const Word: uint64 := Op.TypeUInt64;
 const RoutineId: uint64 := 7;
@@ -64,27 +65,56 @@ begin
 end function;
 
 @Test.Fact
-procedure FoldsOneStepAtEitherEndOfTheBaseRange();
+procedure FoldsConsecutiveInputsAtEitherEndOfTheBaseRange();
 begin
   const Down: Inline.Boundary := Fold(Branch(3, 10, Op.Sub));
   Assert.Equal(0, Down.Side);
   Assert.IsTrue(Down.Lower);
-  Assert.Equal(cast 11 as uint64, Down.Input);
-  Assert.Equal(cast 19 as uint64, Down.Output);
+  Assert.Equal(cast 11 as uint64, Down.First);
+  Assert.Equal(cast 18 as uint64, Down.Last);
+  Assert.Equal([cast 19 as uint64, 29, 48, 77, 125, 202, 327, 529], Down.Outputs);
 
   const Up: Inline.Boundary := Fold(Branch(4, 6, Op.Add));
   Assert.Equal(0, Up.Side);
   Assert.IsFalse(Up.Lower);
-  Assert.Equal(cast 6 as uint64, Up.Input);
-  Assert.Equal(cast 15 as uint64, Up.Output);
+  Assert.Equal(cast 6 as uint64, Up.First);
+  Assert.Equal(cast 0 as uint64, Up.Last);
+  Assert.Equal([cast 15 as uint64, 22, 37, 59, 96, 155, 251], Up.Outputs);
 
   var Reversed: Ssa.Graph := Branch(4, 10, Op.Sub);
   Reversed.Blocks[0].Edges := [Ssa.Edge(Target := 2), Ssa.Edge(Target := 1)];
   const Other: Inline.Boundary := Fold(Reversed);
   Assert.Equal(1, Other.Side);
   Assert.IsTrue(Other.Lower);
-  Assert.Equal(Down.Input, Other.Input);
-  Assert.Equal(Down.Output, Other.Output);
+  Assert.Equal(Down.First, Other.First);
+  Assert.Equal(Down.Last, Other.Last);
+  Assert.Equal(Down.Outputs, Other.Outputs);
+end procedure;
+
+@Test.Fact
+procedure FoldsOnlyProvenWordOperations();
+begin
+  var Kernel: Ssa.Graph := Branch(3, 10, Op.WordIntrinsic);
+  Kernel.Blocks[2].Operations[1].Aux0 := Modular.Subtract;
+  Kernel.Blocks[2].Operations[4].Aux0 := Modular.Subtract;
+  Kernel.Blocks[2].Operations[6].Kind := Op.WordIntrinsic;
+  Kernel.Blocks[2].Operations[6].Aux0 := Modular.Add;
+  Assert.Equal(Fold(Branch(3, 10, Op.Sub)).Outputs, Fold(Kernel).Outputs);
+
+  Kernel.Blocks[2].Operations[6].Aux0 := Modular.MultiplyHigh;
+  Assert.Equal(-1, Fold(Kernel).Side);
+end procedure;
+
+@Test.Fact
+procedure StopsBeforeTheFirstOverflowOrUnresolvedChild();
+begin
+  const One: Inline.Boundary := Fold(Branch(3, $6000000000000000, Op.Sub));
+  Assert.Equal(One.First, One.Last);
+  Assert.Equal([cast $bfffffffffffffff as uint64], One.Outputs);
+
+  var Cycle: Ssa.Graph := Branch(3, 10, Op.Sub);
+  Cycle.Blocks[2].Operations[3].Bits := 0;
+  Assert.Equal(-1, Fold(Cycle).Side);
 end procedure;
 
 @Test.Fact

@@ -2,11 +2,15 @@
 
 unit Std.Math.Linear.Dense;
 
+uses Std.Math.Integer as Integer;
 uses Std.Math.Linear.Dense.Cholesky as Cholesky;
+uses Std.Math.Linear.Dense.Eigen as Eigen;
+uses Std.Math.Linear.Dense.Jacobi as Jacobi;
 uses Std.Math.Linear.Dense.Lu as Lu;
 uses Std.Math.Linear.Dense.Ops as Ops;
 uses Std.Math.Linear.Dense.Qr as Qr;
 uses Std.Math.Linear.Dense.Storage as Storage;
+uses Std.Math.Linear.Dense.Svd as Svd;
 
 // Maximum number of float64 elements permitted in one dense vector or matrix (2^30 = 8 GiB payload).
 public const MaxElements: int64 := Storage.MaxElements;
@@ -31,6 +35,15 @@ public type QrFactorization = Qr.QrFactorization;
 
 // Cholesky factorization `A = L * L^T` of a symmetric positive-definite dense matrix.
 public type CholeskyFactorization = Cholesky.CholeskyFactorization;
+
+// Recoverable shape, range and convergence errors from iterative factorizations.
+public type SpectralError = Jacobi.SpectralError;
+
+// Ascending real eigenvalues, orthonormal eigenvectors and iteration counts.
+public type EigenFactorization = Eigen.EigenFactorization;
+
+// Thin singular value decomposition with a reusable minimum-norm solver.
+public type SvdFactorization = Svd.SvdFactorization;
 
 // Return the element-wise sum `Left + Right`, or `DenseError.DimensionMismatch` if lengths differ.
 public function VectorAdd(Left: Vector; Right: Vector): result of (Vector, DenseError);
@@ -300,6 +313,44 @@ ensures (Output: result of (Vector, DenseError)): not Output.IsOk()
   or (Output.Unwrap().Length() = System.Rows());
 begin
   return Cholesky.SolveCholesky(System, RightHandSide);
+end function;
+
+// Compute eigenpairs of a nonempty symmetric System within MaxSweeps full passes.
+// A zero budget checks convergence without performing a rotation.
+public function FactorSymmetricEigen(
+  System: Matrix;
+  MaxSweeps: int64
+): result of (EigenFactorization, SpectralError);
+ensures (Output: result of (EigenFactorization, SpectralError)): not Output.IsOk()
+  or (Output.Unwrap().Eigenvalues.Length() = System.Rows());
+begin
+  return Eigen.Factor(System, MaxSweeps);
+end function;
+
+// Factor a nonempty rectangular System in at most MaxSweeps passes.
+// Retain directions above RelativeRankTolerance times the largest singular value.
+public function FactorSvdWithTolerance(
+  System: Matrix;
+  MaxSweeps: int64;
+  RelativeRankTolerance: float64
+): result of (SvdFactorization, SpectralError);
+ensures (Output: result of (SvdFactorization, SpectralError)): not Output.IsOk()
+  or (Output.Unwrap().Left().Rows() = System.Rows());
+begin
+  return Svd.Factor(System, MaxSweeps, RelativeRankTolerance);
+end function;
+
+// Factor a nonempty rectangular System within MaxSweeps passes with relative
+// rank tolerance max(rows, columns) times Float64Epsilon.
+public function FactorSvd(
+  System: Matrix;
+  MaxSweeps: int64
+): result of (SvdFactorization, SpectralError);
+ensures (Output: result of (SvdFactorization, SpectralError)): not Output.IsOk()
+  or (Output.Unwrap().Right().Rows() = System.Columns());
+begin
+  const Size: int64 := Integer.Max(System.Rows(), System.Columns());
+  return Svd.Factor(System, MaxSweeps, (cast Size as float64) * Float64Epsilon);
 end function;
 
 end unit;

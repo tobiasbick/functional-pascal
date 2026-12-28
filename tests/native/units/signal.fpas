@@ -3,10 +3,49 @@
 unit Tests.Native.Units.Signal;
 
 uses Std.Io.Fs.Directory as Dir;
+uses Std.Io.Fs.File as File;
 uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Text.Json as Json;
 
 uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
 uses Tests.Native.Toolchain.SdkFixture as Fixture;
+
+function ProfileBlocks(Directory: string; Count: string): Json.JsonDocument;
+begin
+  const Path: string := Count + '.json';
+  discard Harness.RunWithEnv(
+    Directory, 'blocks.exe', [Count], ['FPAS_PROFILE_OUTPUT': Path], [], 0, 'ok'#10
+  );
+  return Json.Parse(File.ReadBytes(Harness.Join(Directory, Path)).Unwrap()).Unwrap();
+end function;
+
+function Counter(Doc: Json.JsonDocument; Key: string): int64;
+begin
+  const Index: int64 := Json.Field(Doc, Doc.Root, Key).Unwrap();
+  return Json.TryToInt64(Doc.GetNode(Index).Value).Unwrap();
+end function;
+
+@Test.Fact('Prepared FIR and biquad processing, flush and reset add no allocations after warmup')
+procedure StreamingAllocationsStayConstant();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Source: string := Harness.Join(Harness.Repository(), 'benchmarks/std/signal/blocks.fpas');
+  discard Harness.Compiler(Work.Directory, ['build', '--release', Source, 'blocks.exe'], 0);
+
+  // Use equal argument lengths and count the entire process, including calls to internal helpers.
+  const Warm: Json.JsonDocument := ProfileBlocks(Work.Directory, '01');
+  const Many: Json.JsonDocument := ProfileBlocks(Work.Directory, '64');
+  for Key: string in [
+    'allocations',
+    'allocatedBytes',
+    'nativeAllocations',
+    'nativeAllocatedBytes'
+  ] do
+    Assert.IsTrue(Counter(Warm, Key) > 0);
+    Assert.Equal(Counter(Warm, Key), Counter(Many, Key));
+  end for;
+end procedure;
 
 @Test.Fact('Internal Transforms and Signal units cannot be imported outside the standard library')
 procedure RejectsInternalTransformAndSignalUnitImports();
@@ -26,6 +65,18 @@ begin
     'uses Std.Math.Transforms.Fft as Fft;'#10
     'begin'#10
     '  discard Fft.FftPlan.Create(8);'#10
+    'end;'#10
+    'end program;'#10,
+    ['FP3002', 'internal to the FPAS standard library']
+  );
+
+  Harness.RejectSource(
+    'program BadButterflies;'#10
+    'uses Std.Math.Transforms.Butterflies as Butterflies;'#10
+    'begin'#10
+    '  var Re: array of float64 := [0.0];'#10
+    '  var Im: array of float64 := [0.0];'#10
+    '  Butterflies.Run(var Re, var Im, [0], [], [], [], [], false);'#10
     'end;'#10
     'end program;'#10,
     ['FP3002', 'internal to the FPAS standard library']
@@ -56,6 +107,17 @@ begin
     'uses Std.Signal.Fir as Fir;'#10
     'begin'#10
     '  discard Fir.FirFilter.Create([1.0], 1);'#10
+    'end;'#10
+    'end program;'#10,
+    ['FP3002', 'internal to the FPAS standard library']
+  );
+
+  Harness.RejectSource(
+    'program BadSignalDelay;'#10
+    'uses Std.Signal.Delay as Delay;'#10
+    'begin'#10
+    '  var Samples: array of float64 := [0.0];'#10
+    '  discard Delay.Step([1.0], var Samples, 0, 0, 1.0);'#10
     'end;'#10
     'end program;'#10,
     ['FP3002', 'internal to the FPAS standard library']

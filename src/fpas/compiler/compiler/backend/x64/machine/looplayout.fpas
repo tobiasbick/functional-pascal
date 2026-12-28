@@ -5,6 +5,7 @@ unit Compiler.Backend.X64.Machine.LoopLayout;
 uses Compiler.Backend.Code as Code;
 uses Compiler.Backend.Code.Buffer as Buffer;
 uses Compiler.Backend.Machine.Model as Machine;
+uses Compiler.Backend.X64.Encoding as Encoding;
 uses Compiler.Ssa.Opcodes as Op;
 uses Runtime.Memory as Mem;
 
@@ -98,21 +99,23 @@ end procedure;
 // Give the first load of a rotated vector loop in State a full 64-byte region.
 public procedure Vector(State: Mem.Address);
 begin
-  const Pad: uint64 := 64 - (Code.Here(State) and 63);
-  if Pad < 64 then
+  const Pad: uint64 := Encoding.CodeRegion - Code.Here(State) mod Encoding.CodeRegion;
+  if Pad < Encoding.CodeRegion then
     Skip(State, Pad);
   end if;
 end procedure;
 
-// Place the loop at block B of Graph in State. Allow up to 32 bytes before a span loop.
-// An array loop also checks the counter increment and needs the full 64-byte region.
+// Place the loop at block B of Graph in State. Allow up to 31 bytes before a span loop.
+// An array loop needs the full 64-byte region. A scalar loop with a comparison can
+// start at either half of the region. All padding stays outside the back edge.
 public procedure Scalar(State: Mem.Address; Graph: Machine.Routine; B: int64);
 requires (B >= 0) and (B < Graph.Blocks.Length()) and (Graph.Blocks[
   B
 ].EndKind = Machine.Transfer.Branch);
 begin
-  const Pad: uint64 := 64 - (Code.Here(State) and 63);
-  if (Pad = 64) or (B + 1 >= Graph.Blocks.Length()) then
+  const Half: uint64 := Encoding.CodeRegion div 2;
+  const Pad: uint64 := Encoding.CodeRegion - Code.Here(State) mod Encoding.CodeRegion;
+  if (Pad = Encoding.CodeRegion) or (B + 1 >= Graph.Blocks.Length()) then
     return;
   end if;
 
@@ -125,8 +128,15 @@ begin
   const Indexed: boolean := (Head.Length() > 0) and (Head[0].Kind = Op.ProvenElementRead);
   const Guarded: boolean := (Body.Length() > 0) and (Body[0].Kind = Op.SpanLoad)
     and (Body[0].Aux1 = 1);
-  if not Indexed and ((Pad >= 32) or not Guarded) then
-    return;
+  var Padding: uint64 := Pad;
+  if not Indexed and ((Pad >= Half) or not Guarded) then
+    // Keep short scalar loops on a consistent boundary as surrounding code changes.
+    Padding := Pad mod Half;
+    if (Padding = 0) or (Head.Length() = 0)
+      or (Head[Head.Length() - 1].Form <> Machine.Form.BranchCompare)
+    then
+      return;
+    end if;
   end if;
 
   // Look ahead at most four blocks for a direct jump to this header.
@@ -136,7 +146,7 @@ begin
     end if;
     const Back: Machine.Block := Graph.Blocks[Tail];
     if (Back.EndKind = Machine.Transfer.Jump) and (Back.Edges[0].Target = B) then
-      Skip(State, Pad);
+      Skip(State, Padding);
       return;
     end if;
   end for;

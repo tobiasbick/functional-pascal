@@ -1,0 +1,79 @@
+// [Documentation](../../../docs/pascal/program-structure/cli/benchmark-science.md#offline-vulkan-batch)
+
+program OfflinePcm;
+
+uses Std.Collections.Arrays as Arrays;
+uses Std.Console as Console;
+uses Std.Graphics.Vulkan.Compute as Compute;
+uses Std.Graphics.Vulkan.Compute.Device as Device;
+uses Std.Graphics.Vulkan.Driver as Driver;
+uses Std.Graphics.Vulkan.Model as Model;
+uses Std.Time as Time;
+
+const Trials: int64 := 15;
+const LocalSize: int64 := 64;
+const Bias: int32 := 128;
+
+// Remove a known DC bias from unsigned 8-bit PCM held in signed 32-bit sample slots.
+function Correct(Input: array of int32): array of int32;
+begin
+  var Output: array of int32 := array.CreateFilled(Input.Length(), cast 0 as int32);
+  for I: int64 := 0 to Input.Length() - 1 do
+    Output[I] := Input[I] - Bias;
+  end for;
+
+  return Output;
+end function;
+
+function Measure(
+  Session: Driver.Context;
+  Limits: Device.Limits
+): result of (boolean, Model.VulkanError);
+begin
+  for Count: int64 in [1024, 65536, 1048576] do
+    const Input: array of int32 := array.Generate(
+      Count, function(I: int64): int32 begin
+        return cast (I mod 256) as int32;
+      end function
+    );
+    var Cpu: array of uint64 := array.CreateFilled(Trials, cast 0 as uint64);
+    var Wall: array of uint64 := array.CreateFilled(Trials, cast 0 as uint64);
+    var Dispatch: array of float64 := array.CreateFilled(Trials, 0.0);
+    for I: int64 := 0 to Trials do
+      const Start: uint64 := Time.MonotonicNanoseconds().Unwrap();
+      const Reference: array of int32 := Correct(Input);
+      const Middle: uint64 := Time.MonotonicNanoseconds().Unwrap();
+      const Report: Compute.OffsetReport := try Compute.RunAddOffset(
+        Session, Limits, Input, -Bias, LocalSize
+      );
+      const Stop: uint64 := Time.MonotonicNanoseconds().Unwrap();
+
+      if not Report.SentinelsIntact or (Report.Values <> Reference) then
+        panic('Vulkan PCM correction failed');
+      end if;
+
+      if I > 0 then
+        Cpu[I - 1] := Middle - Start;
+        Wall[I - 1] := Stop - Middle;
+        Dispatch[I - 1] := Report.GpuNanoseconds;
+      end if;
+    end for;
+
+    const Mid: int64 := Trials div 2;
+    const CpuNs: uint64 := Arrays.Sort(Cpu)[Mid];
+    const WallNs: uint64 := Arrays.Sort(Wall)[Mid];
+    const DispatchNs: float64 := Arrays.Sort(Dispatch)[Mid];
+    Console.WriteLn(
+      $"samples={Count} cpu_ns={CpuNs} vulkan_ns={WallNs} dispatch_ns={DispatchNs:F0}"
+    );
+  end for;
+
+  return Ok(true);
+end function;
+
+begin
+  discard Device.WithDevice(false, Measure).Unwrap();
+end;
+
+end program;
+

@@ -1,0 +1,145 @@
+// [Documentation](../../../docs/pascal/std/astronomy/data.md)
+
+program CheckData;
+
+uses Std.Astronomy as Astro;
+uses Std.Astronomy.Ephemeris as Eph;
+uses Std.Astronomy.Orientation as Ori;
+uses Std.Astronomy.Tables as Tables;
+uses Std.Console as Console;
+uses Std.Io.Fs.File as File;
+uses Std.Math as Math;
+uses Std.Math.Linear as L;
+uses Std.Process as Process;
+
+procedure CheckKernel(Data: array of uint8);
+begin
+  // Horizons geometric Earth-Moon barycenter relative to the Sun, ICRF, km and km/s.
+  const Expected: array of array of float64 := [
+    [
+      -2.650257688971310e7,
+      1.327541765729455e8,
+      5.755579378084597e7,
+      -2.978644078798413e1,
+      -5.026145663406688,
+      -2.179055086235671
+    ],
+    [
+      -2.907186732402156e7,
+      1.322992812351492e8,
+      5.735857648699895e7,
+      -2.968633173258212e1,
+      -5.503568368029645,
+      -2.386042713652770
+    ],
+    [
+      -1.466873717012993e8,
+      -2.635819936068003e7,
+      -1.142744894870412e7,
+      5.240580655530769,
+      -2.692362793323677e1,
+      -1.167277577427334e1
+    ]
+  ];
+  const Days: array of float64 := [0.0, 1.0, 90.0];
+  var MaxPosition: float64 := 0.0;
+  var MaxSpeed: float64 := 0.0;
+  for I: int64 := 0 to 2 do
+    const Epoch: Astro.Epoch := Astro.Epoch(
+      Jd1 := Astro.J2000JulianDate,
+      Jd2 := Days[I],
+      Scale := Astro.TimeScale.Tdb
+    );
+    const Emb: Astro.CartesianState := Eph.State(Data, 3, 0, Epoch).Unwrap();
+    const Sun: Astro.CartesianState := Eph.State(Data, 10, 0, Epoch).Unwrap();
+    const State: array of float64 := [
+      Emb.Position.X().ToMeters() - Sun.Position.X().ToMeters(),
+      Emb.Position.Y().ToMeters() - Sun.Position.Y().ToMeters(),
+      Emb.Position.Z().ToMeters() - Sun.Position.Z().ToMeters(),
+      Emb.Velocity.X().ToMetersPerSecond() - Sun.Velocity.X().ToMetersPerSecond(),
+      Emb.Velocity.Y().ToMetersPerSecond() - Sun.Velocity.Y().ToMetersPerSecond(),
+      Emb.Velocity.Z().ToMetersPerSecond() - Sun.Velocity.Z().ToMetersPerSecond()
+    ];
+    for Axis: int64 := 0 to 2 do
+      MaxPosition := Math.Max(MaxPosition, Math.Abs(State[Axis] - Expected[I][Axis] * 1000.0));
+      MaxSpeed := Math.Max(MaxSpeed, Math.Abs(State[Axis + 3] - Expected[I][Axis + 3] * 1000.0));
+    end for;
+  end for;
+
+  Console.WriteLn($"position_m={MaxPosition} velocity_m_s={MaxSpeed}");
+  if (MaxPosition > 1.0) or (MaxSpeed > 1.0e-6) then
+    panic('Unexpected ephemeris');
+  end if;
+end procedure;
+
+procedure CheckRotation(Longitude: string; Obliquity: string);
+begin
+  const Date: Astro.Epoch := Astro.Epoch(
+    Jd1 := 2400000.5,
+    Jd2 := 50123.9999,
+    Scale := Astro.TimeScale.Tt
+  );
+  const R: L.Matrix3 := Ori.PrecessionNutation(Date, Longitude, Obliquity).Unwrap();
+  const Entries: array of float64 := [
+    R.M00,
+    R.M01,
+    R.M02,
+    R.M10,
+    R.M11,
+    R.M12,
+    R.M20,
+    R.M21,
+    R.M22
+  ];
+  // ERFA pnm06a validation at MJD 50123.9999 TT.
+  const Expected: array of float64 := [
+    0.9999995832794205484, 0.8372382772630962111e-3, 0.3639684771140623099e-3,
+    -0.8372533744743683605e-3, 0.9999996486492861646, 0.4132905944611019498e-4,
+    -0.3639337469629464969e-3, -0.4163377605910663999e-4, 0.9999999329094260057
+  ];
+  var MaxDelta: float64 := 0.0;
+  for I: int64 := 0 to 8 do
+    MaxDelta := Math.Max(MaxDelta, Math.Abs(Entries[I] - Expected[I]));
+  end for;
+
+  Console.WriteLn($"matrix_max_error={MaxDelta}");
+  if MaxDelta > 1.0e-11 then
+    panic('Unexpected nutation series');
+  end if;
+end procedure;
+
+begin
+  const Args: array of string := Process.Arguments();
+  if Args.Length() <> 1 then
+    Console.WriteErrorLn('Usage: check_data DATA_DIRECTORY');
+    Process.SetExitCode(1);
+  else
+    const Root: string := Args[0] + '/';
+    const Utc: Astro.Epoch := Astro.Epoch(
+      Jd1 := Astro.J2000JulianDate,
+      Jd2 := 0.0,
+      Scale := Astro.TimeScale.Utc
+    );
+    const Offset: int64 := Tables.LeapSecondsAt(
+      File.ReadText(Root + 'leap.list').Unwrap(),
+      Utc
+    ).Unwrap();
+    const Row: Tables.EarthOrientation := Tables.ReadDaily(
+      File.ReadText(Root + 'finals.all').Unwrap(),
+      51544
+    ).Unwrap();
+    Console.WriteLn($"TAI-UTC={Offset} UT1-UTC={Row.Ut1MinusUtc}");
+    if (Offset <> 32) or (Math.Abs(Row.Ut1MinusUtc - 0.3554779) > 1.0e-5) then
+      panic('Unexpected time table');
+    end if;
+
+    CheckRotation(
+      File.ReadText(Root + 'tab5.3a.txt').Unwrap(),
+      File.ReadText(Root + 'tab5.3b.txt').Unwrap()
+    );
+    CheckKernel(File.ReadBytes(Root + 'de440s.bsp').Unwrap());
+  end if;
+end;
+
+end program;
+

@@ -164,7 +164,7 @@ begin
     var LastPc: int64 := -1;
     var LastTablePc: int64 := -1;
     // The scalar frame starts with the empty map and cannot change it.
-    var Stored: int64 := if F.ScalarRecursive then
+    var Stored: int64 := if F.ScalarFrame then
       0
     else
       -1

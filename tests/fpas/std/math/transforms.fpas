@@ -278,6 +278,97 @@ begin
   Assert.IsFalse(Transforms.IsNegativeBin(0, 1));
 end procedure;
 
+@Test.Fact(
+  'Transform sizing covers payloads above 4 GiB and rejects byte overflow before allocation'
+)
+procedure CheckedPayloadSize();
+begin
+  const TooLarge: int64 := 1 shl 59;
+  Assert.Equal(1 shl 33, Transforms.ComplexBuffer.PayloadBytes(1 shl 29).Unwrap());
+  Assert.Equal(9223372036854775792, Transforms.ComplexBuffer.PayloadBytes(TooLarge - 1).Unwrap());
+  Assert.IsTrue(IsOutOfRange(ExpectTransformError(Transforms.ComplexBuffer.Zero(TooLarge))));
+  Assert.IsTrue(IsOutOfRange(ExpectTransformError(Transforms.FftPlan.Create(TooLarge))));
+end procedure;
+
+@Test.Fact(
+  'In-place radix-2 transforms agree with direct complex DFTs and preserve shared snapshots'
+)
+procedure ButterflyOrderAndSharedBuffers();
+begin
+  for N: int64 in [2, 4, 8, 16, 32, 64, 128] do
+    const Plan: Transforms.FftPlan := Transforms.FftPlan.Create(N).Unwrap();
+    const Shared: array of float64 := MakeRealTestSignal(N);
+    const Input: Transforms.ComplexBuffer := Transforms.ComplexBuffer.FromArrays(
+      Shared,
+      Shared
+    ).Unwrap();
+    for Dir: Transforms.Direction in [Transforms.Direction.Forward, Transforms.Direction.Inverse] do
+      const Expected: Transforms.ComplexBuffer := Transforms.DirectComplexAlloc(
+        Input,
+        Dir
+      ).Unwrap();
+      var Work: Transforms.ComplexBuffer := Input;
+      discard Transforms.ExecuteInPlace(Plan, Dir, var Work).Unwrap();
+      AssertBuffersNear(Expected, Work, 1.0e-11);
+      Assert.Equal(Shared, Input.Real);
+      Assert.Equal(Shared, Input.Imaginary);
+
+      var Out: Transforms.ComplexBuffer := Input;
+      discard Transforms.Execute(Plan, Dir, Input, var Out).Unwrap();
+      AssertBuffersNear(Expected, Out, 1.0e-11);
+      Assert.Equal(MakeRealTestSignal(N), Shared);
+    end for;
+  end for;
+end procedure;
+
+@Test.Fact('Inverse FFT avoids overflowing finite results and preserves subnormal components')
+procedure InverseRange();
+begin
+  const Peak: float64 := Math.MaxFinite;
+  const Tiny: float64 := Math.MinPositive;
+  for N: int64 in [1, 2, 4, 8, 64] do
+    const Plan: Transforms.FftPlan := Transforms.FftPlan.Create(N).Unwrap();
+    for X: float64 in [Peak, Tiny] do
+      for Y: float64 in [-Peak, -Tiny] do
+        const Input: Transforms.ComplexBuffer := Transforms.ComplexBuffer.FromArrays(
+          array.CreateFilled(N, X), array.CreateFilled(N, Y)
+        ).Unwrap();
+        var InPlace: Transforms.ComplexBuffer := Input;
+        discard Transforms.ExecuteInPlace(Plan, Transforms.Direction.Inverse, var InPlace).Unwrap();
+        const Separate: Transforms.ComplexBuffer := Transforms.ExecuteAlloc(
+          Plan, Transforms.Direction.Inverse, Input
+        ).Unwrap();
+        Assert.Equal(X, InPlace.Real[0]);
+        Assert.Equal(Y, InPlace.Imaginary[0]);
+        for I: int64 := 1 to N - 1 do
+          AssertComplexNear(0.0, 0.0, InPlace, I, 0.0);
+          Assert.Equal(X, Input.Real[I]);
+          Assert.Equal(Y, Input.Imaginary[I]);
+        end for;
+
+        Assert.Equal(InPlace, Separate);
+      end for;
+    end for;
+  end for;
+end procedure;
+
+@Test.Fact('Inverse FFT handles large alternating components and mixed magnitudes')
+procedure InverseMixedSpectrum();
+begin
+  const Plan: Transforms.FftPlan := Transforms.FftPlan.Create(2).Unwrap();
+  const Peak: float64 := Math.MaxFinite;
+  const Tiny: float64 := Math.MinPositive;
+  const Input: Transforms.ComplexBuffer := Transforms.ComplexBuffer.FromArrays(
+    [Peak, -Peak], [Tiny, Tiny]
+  ).Unwrap();
+  var Output: Transforms.ComplexBuffer := Input;
+  discard Transforms.Execute(Plan, Transforms.Direction.Inverse, Input, var Output).Unwrap();
+  Assert.Equal([0.0, Peak], Output.Real);
+  Assert.Equal([Tiny, 0.0], Output.Imaginary);
+  Assert.Equal([Peak, -Peak], Input.Real);
+  Assert.Equal([Tiny, Tiny], Input.Imaginary);
+end procedure;
+
 @Test.Fact('Validation rejects empty, non-power-of-two, mismatched, and out-of-range inputs')
 procedure ValidationAndErrorCases();
 begin

@@ -192,8 +192,15 @@ public type Fraction = record
 
   // Return `-Self`, or `Overflow` when negating the numerator exceeds `int64`.
   public function Negate(Self: Fraction): result of (Fraction, RationalError);
+  ensures (Result: result of (Fraction, RationalError)): not Result.IsOk()
+    or (Result.Unwrap().Denominator() = Self.Den);
   begin
-    return Fraction.Normalize128(- (cast Self.Num as int128), cast Self.Den as int128);
+    if Self.Num = MinInt64Val64 then
+      return Error(RationalError.Overflow);
+    end if;
+
+    // Changing only the sign preserves the reduced form and positive denominator.
+    return Ok(Fraction(Num := -Self.Num, Den := Self.Den));
   end function;
 
   // Return the absolute value `|Self|`, or `Overflow` when negating a minimum-int64 numerator

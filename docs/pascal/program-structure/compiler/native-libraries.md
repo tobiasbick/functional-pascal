@@ -22,7 +22,7 @@ See [calling C libraries](../../language/functions/c-imports.md) for the applica
 
 The native compiler binds the scalar imports of `Std.Math` and the sign-copy operation used by float formatting through the OS loader for CPU work.
 It checks the SDK library name, the target file, the symbol, and the complete C signature.
-The signatures include the integer result of `ilogb`, the integer exponent of `ldexp` (Windows `_scalb`), and the three arguments of `fma`.
+The signatures include the integer result of `ilogb`, the integer exponent of `ldexp`, and the three arguments of `fma`.
 Each call uses the platform calling convention and checks floating-point results for finiteness.
 Application-declared imports use the dynamic loader.
 

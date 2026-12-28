@@ -13,6 +13,7 @@ uses Compiler.Backend.X64.Frames.Entry as SsaEntry;
 uses Compiler.Backend.X64.Frames.Layout as Frame;
 uses Compiler.Backend.X64.Machine.Indexed as Indexed;
 uses Compiler.Backend.X64.Machine.Operands as Operands;
+uses Compiler.Backend.X64.Machine.Transfers as Transfers;
 uses Compiler.Ssa.Opcodes as Op;
 uses Compiler.Ssa.Passes.Exclusive as Exclusive;
 uses Compiler.Ssa.Program as Program;
@@ -21,19 +22,6 @@ uses Runtime.Memory as Mem;
 
 const ArrayObject: uint64 := 1;
 const ReferenceArrayObject: uint64 := 5;
-
-procedure PatchRel8(State: Mem.Address; Site: uint64; Target: uint64);
-begin
-  if not Code.HasFailed(State) then
-    const Dist: int64 := cast Target as int64 - cast Site as int64 - 1;
-    if (Dist < -128) or (Dist > 127) then
-      Code.Put(State, Code.Failed, cast 1 as uint64);
-      return;
-    end if;
-
-    Mem.StoreU8(Buffer.Data(Code.Output(State)), Site, cast Dist as uint8);
-  end if;
-end procedure;
 
 // Set the zero flag in State if Reg contains the null address.
 public procedure EmitNullCheck(State: Mem.Address; Reg: uint64);
@@ -398,9 +386,9 @@ begin
 
   // Cold slow path (null object or out-of-bounds index) preserves exact diagnostics and stack trace.
   const SlowSite: uint64 := Code.Here(State);
-  PatchRel8(State, NullJump, SlowSite);
+  Transfers.PatchShort(State, NullJump, SlowSite);
   if Step.Kind = Op.GetIndex then
-    PatchRel8(State, BoundsJump, SlowSite);
+    Transfers.PatchShort(State, BoundsJump, SlowSite);
   end if;
 
   if Index <> Encoding.Arg1 then
@@ -433,7 +421,7 @@ begin
     Encoding.Move(State, Target, Encoding.Rax);
   end if;
 
-  PatchRel8(State, DoneJump, Code.Here(State));
+  Transfers.PatchShort(State, DoneJump, Code.Here(State));
   if Target = Encoding.Rax then
     Frame.SaveValue(F, Step.Destination);
   end if;

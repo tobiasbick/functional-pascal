@@ -13,6 +13,7 @@ uses Compiler.Ssa.Passes.CommonSubexpressions as Cse;
 uses Compiler.Ssa.Passes.ConstantPropagation as Propagation;
 uses Compiler.Ssa.Passes.DeadCodeElimination as Dce;
 uses Compiler.Ssa.Passes.Enumerations as Enumerations;
+uses Compiler.Ssa.Passes.GuardedArithmetic as Guarded;
 uses Compiler.Ssa.Passes.Inline as SsaInline;
 uses Compiler.Ssa.Passes.Mem2Reg as Mem2Reg;
 uses Compiler.Ssa.Passes.Membership as Membership;
@@ -346,7 +347,7 @@ begin
     Out := Bounds.Optimize(Out);
   end if;
 
-  return Out;
+  return Guarded.Optimize(Out);
 end function;
 
 end unit;

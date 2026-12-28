@@ -102,7 +102,7 @@ begin
   return Fft.DirectRealAlloc(Input);
 end function;
 
-// Execute a radix-2 FFT in place on Data using Plan with zero heap allocations.
+// Execute a radix-2 FFT for Dir on Data in place with Plan.
 public function ExecuteInPlace(
   Plan: FftPlan;
   Dir: Direction;
@@ -112,7 +112,7 @@ begin
   return Fft.ExecuteInPlace(Plan, Dir, var Data);
 end function;
 
-// Execute a radix-2 FFT from Input into a distinct pre-allocated Output buffer with zero heap allocations.
+// Execute a radix-2 FFT for Dir from Input into a distinct Output buffer with Plan.
 public function Execute(
   Plan: FftPlan;
   Dir: Direction;
@@ -123,7 +123,7 @@ begin
   return Fft.Execute(Plan, Dir, Input, var Output);
 end function;
 
-// Execute a forward radix-2 FFT on real Input samples into a pre-allocated Output buffer with zero heap allocations.
+// Execute a forward radix-2 FFT on real Input into a pre-allocated Output buffer with Plan.
 public function ExecuteReal(
   Plan: FftPlan;
   Input: array of float64;

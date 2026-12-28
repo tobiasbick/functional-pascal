@@ -1,0 +1,90 @@
+// [Documentation](../../docs/pascal/program-structure/cli/benchmark-science.md#method)
+
+program SciencePairs;
+
+uses Std.Console as Console;
+uses Std.Process as Process;
+uses Std.Process.Child as Child;
+uses Std.Text.Strings as Strings;
+uses Std.Text.Utf8 as Utf8;
+uses Std.Time as Time;
+
+const PairCount: int64 := 3;
+const TimeoutMilliseconds: uint64 := 480000;
+const OutputLimit: uint64 := 262144;
+
+procedure Measure(
+  Path: string;
+  Args: array of string;
+  Scalar: boolean;
+  Pair: int64;
+  var Expected: string
+);
+begin
+  var Env: dict of string to string := [:];
+  var Unset: array of string := ['FPAS_SIMD', 'FPAS_PROFILE_OUTPUT'];
+  var Mode: string := 'auto';
+  if Scalar then
+    Env['FPAS_SIMD'] := 'scalar';
+    Unset := ['FPAS_PROFILE_OUTPUT'];
+    Mode := 'scalar';
+  end if;
+  const Options: Child.StartOptions := Child.StartOptions(
+    WorkingDirectory := '.',
+    Environment := Env,
+    UnsetEnvironment := Unset
+  );
+  const Started: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  const Output: Child.RunOutput := Child.RunWithOptions(
+    Path,
+    Args,
+    Options,
+    Child.RunLimits(TimeoutMs := TimeoutMilliseconds, MaxOutputBytes := OutputLimit)
+  ).Unwrap();
+  const Elapsed: uint64 := Time.MonotonicNanoseconds().Unwrap() - Started;
+  const Body: string := Utf8.Decode(Output.Stdout).Unwrap();
+  if Output.Status <> Child.ExitStatus.Exited(0) then
+    panic(Path + ' ' + Body + Utf8.Decode(Output.Stderr).Unwrap());
+  end if;
+  var Check: string := '';
+  for Line: string in Strings.Split(Body, #10) do
+    if Strings.StartsWith(Line, 'checksum=') then
+      if (Check <> '') or (Strings.Trim(Line) = 'checksum=') then
+        panic('Expected one nonempty checksum');
+      end if;
+
+      Check := Strings.Trim(Line);
+    end if;
+  end for;
+
+  if (Check = '') or ((Expected <> '') and (Check <> Expected)) then
+    panic(Path + ' checksum: ' + Check + ' expected ' + Expected + ' ' + Body);
+  end if;
+
+  Expected := Check;
+  Console.WriteLn($"run {Path} {Pair} {Mode} {Elapsed} {Check}");
+  Console.WriteLn(Body);
+end procedure;
+
+begin
+  const Input: array of string := Process.Arguments();
+  if (Input.Length() < 1) or (Input.Length() > 2) or (Input[0] = '') then
+    Console.WriteErrorLn('Usage: pairs EXECUTABLE [WORKLOAD]');
+    Process.SetExitCode(1);
+  else
+    const Args: array of string := if Input.Length() = 1 then
+      ['--detail']
+    else
+      ['--detail', Input[1]]
+    end if;
+    var Expected: string := '';
+    // Pair zero warms both modes. Keep it in the log but exclude it from the median.
+    for I: int64 := 0 to PairCount do
+      Measure(Input[0], Args, I mod 2 = 1, I, var Expected);
+      Measure(Input[0], Args, I mod 2 = 0, I, var Expected);
+    end for;
+  end if;
+end;
+
+end program;
+

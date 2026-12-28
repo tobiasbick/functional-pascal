@@ -1,0 +1,73 @@
+// [Documentation](../../../../../../docs/pascal/std/math/linear/spectral.md#source)
+
+unit Std.Math.Linear.Dense.Rotation;
+
+// Rotate two disjoint runs of Width elements starting at Left and Right
+// in Data with cosine C. The sine coefficients SL and SR include the
+// opposite column's scale relative to each output column.
+public procedure Apply(
+  var Data: array of float64;
+  Width: int64;
+  Left: int64;
+  Right: int64;
+  C: float64;
+  SL: float64;
+  SR: float64
+);
+begin
+  block entry:
+    %width: uint64 := u64.cast_i64 Width
+    %left: uint64 := u64.cast_i64 Left
+    %right: uint64 := u64.cast_i64 Right
+    jump test(0)
+
+  block test(%i: uint64):
+    %more: boolean := u64.ult %i, %width
+    branch %more, rotate, done
+
+  block rotate:
+    %p: uint64 := u64.add %left, %i
+    %q: uint64 := u64.add %right, %i
+    %x: float64 := span.load<float64> Data, %p
+    %y: float64 := span.load<float64> Data, %q
+    %cx: float64 := f64.mul C, %x
+    %sy: float64 := f64.mul SL, %y
+    %sx: float64 := f64.mul SR, %x
+    %cy: float64 := f64.mul C, %y
+    %u: float64 := f64.sub %cx, %sy
+    %v: float64 := f64.add %sx, %cy
+    span.store<float64> Data, %p, %u
+    span.store<float64> Data, %q, %v
+    %next: uint64 := u64.add %i, 1
+    jump test(%next)
+
+  block done:
+    return
+end procedure;
+
+// Divide Width entries starting at Start in Data by the positive Divisor.
+public procedure Divide(var Data: array of float64; Width: int64; Start: int64; Divisor: float64);
+begin
+  block entry:
+    %width: uint64 := u64.cast_i64 Width
+    %start: uint64 := u64.cast_i64 Start
+    %end: uint64 := u64.add %start, %width
+    jump test(%start)
+
+  block test(%i: uint64):
+    %more: boolean := u64.ult %i, %end
+    branch %more, scale, done
+
+  block scale:
+    %x: float64 := span.load<float64> Data, %i
+    %v: float64 := f64.div %x, Divisor
+    span.store<float64> Data, %i, %v
+    %next: uint64 := u64.add %i, 1
+    jump test(%next)
+
+  block done:
+    return
+end procedure;
+
+end unit;
+

@@ -58,8 +58,10 @@ public type Layout = record
   // True for scalar constants without a location. ConstantBits holds their values.
   public Constant: array of boolean;
   public ConstantBits: array of uint64;
-  // A checked result at the boundary between the base and recursive cases.
+  // Checked results at the boundary between the base and recursive cases.
   public Boundary: RecursiveInline.Boundary;
+  // File offset of the shared result words, or zero for an immediate result.
+  public BoundaryTable: uint64 := 0;
   public EntryLoadValue: array of int64;
   public EntryLoadFrame: array of int64;
   public UsedCallee: array of int64;
@@ -95,8 +97,8 @@ public type Layout = record
   public Inline: boolean;
   // True when F is a strictly call-free, trap-free, slot-free leaf that can skip frame linking when hooks are off.
   public PureLeaf: boolean;
-  // Direct integer recursion needs a linked frame for diagnostics but has no roots or owners.
-  public ScalarRecursive: boolean;
+  // Integer leaf routines and direct recursion have no roots or owners to scan.
+  public ScalarFrame: boolean;
   // True when the routine creates borrows, so its exit must check for active ones.
   public Borrows: boolean;
   // Stack map ids of the calls, when Mapped is true.
@@ -203,7 +205,7 @@ end function;
 
 // Keep a real frame for checked arithmetic and stack overflow. A self call cannot
 // introduce a managed return, a borrow or an owner into this frame.
-function IsScalarRecursive(Graph: Ssa.Graph; Routine: uint64): boolean;
+function CanUseScalarFrame(Graph: Ssa.Graph; Routine: uint64): boolean;
 begin
   if (Graph.CaptureCount <> 0) or (Graph.Slots.Length() <> 0)
     or not Op.IsMachineInt(Graph.ResultType)
@@ -220,7 +222,6 @@ begin
     end if;
   end for;
 
-  var SelfCall: boolean := false;
   for Body: Ssa.Block in Graph.Blocks do
     if not (Body.Terminator in [Op.TermJump, Op.TermBranch, Op.TermReturn])
       or ((Body.Terminator = Op.TermReturn) and (Body.Aux <> cast 0 as uint64))
@@ -230,8 +231,23 @@ begin
 
     for Step: Ssa.Instruction in Body.Operations do
       if ((Step.Kind = Op.LoadConst) and Step.HasBits) or (Step.Kind in [
-        Op.ConstBits, Op.CopyValue, Op.Compare, Op.BoolNot, Op.Add, Op.Sub, Op.Mul, Op.Neg,
-        Op.IntegerDivide, Op.Modulo, Op.BitAnd, Op.BitOr, Op.BitXor, Op.BitNot
+        Op.ConstBits,
+        Op.CopyValue,
+        Op.Compare,
+        Op.BoolNot,
+        Op.Add,
+        Op.Sub,
+        Op.Mul,
+        Op.Neg,
+        Op.IntegerDivide,
+        Op.Modulo,
+        Op.BitAnd,
+        Op.BitOr,
+        Op.BitXor,
+        Op.BitNot,
+        Op.ShiftLeft,
+        Op.ShiftRight,
+        Op.WordIntrinsic
       ])
       then
         continue;
@@ -240,12 +256,10 @@ begin
       if (Step.Kind <> Op.Call) or (Step.Aux0 <> Routine) then
         return false;
       end if;
-
-      SelfCall := true;
     end for;
   end for;
 
-  return SelfCall;
+  return true;
 end function;
 
 // A routine outside all worker call graphs can link to the process execution cells.
@@ -302,9 +316,9 @@ begin
   end if;
   const EntryCount: int64 := Graph.CaptureCount + Graph.ParameterCount;
   const RegisterEntry: uint64 := Registers.Target(RegisterArity, Routine, EntryCount);
-  const Recursive: boolean := not FastDev and not Graph.Runtime and not Graph.Debugging
-    and not Poll and IsScalarRecursive(Graph, Routine);
-  if Recursive and (RegisterEntry <> cast 0 as uint64) then
+  const Scalar: boolean := not FastDev and not Graph.Runtime and not Graph.Debugging
+    and not Poll and CanUseScalarFrame(Graph, Routine);
+  if Scalar and (RegisterEntry <> cast 0 as uint64) then
     Target.NextRegister := Registers.Destinations(Graph);
   end if;
   const Alloc: RegAlloc.Assignment := if FastDev then
@@ -613,7 +627,7 @@ begin
     ValueRoles := Graph.ValueRoles,
     Constant := Alloc.Constant,
     ConstantBits := Alloc.ConstantBits,
-    Boundary := if Recursive and (RegisterEntry <> cast 0 as uint64) then
+    Boundary := if Scalar and (RegisterEntry <> cast 0 as uint64) then
       RecursiveInline.Analyze(Graph, Routine, Alloc.Constant, Alloc.ConstantBits)
     else
       RecursiveInline.Boundary()
@@ -635,8 +649,8 @@ begin
     InlineReads := Target.InlineReads,
     Inline := Inline,
     PureLeaf := not Relocatable and Inline and IsPureLeaf(Graph, Poll),
-    ScalarRecursive := not Relocatable and Inline and not Consumes and (ResultSlot < 0)
-      and (Objects.Length() = 0) and (Points.Maps.Length() = 0) and Recursive,
+    ScalarFrame := not Relocatable and Inline and not Consumes and (ResultSlot < 0)
+      and (Objects.Length() = 0) and (Points.Maps.Length() = 0) and Scalar,
     Borrows := CreatesBorrows(Graph),
     Points := Points
   );
@@ -666,10 +680,7 @@ public procedure LoadValue(F: Layout; Register: uint64; Id: int64);
 begin
   const Reg: int64 := F.ValueReg[Id];
   if Reg >= 0 then
-    const Src: uint64 := cast Reg as uint64;
-    if Src <> Register then
-      Encoding.Move(F.State, Register, Src);
-    end if;
+    Encoding.Move(F.State, Register, cast Reg as uint64);
 
     return;
   elsif F.Constant[Id] then
@@ -688,10 +699,7 @@ begin
   end if;
   const Reg: int64 := F.ValueReg[Id];
   if Reg >= 0 then
-    const Dst: uint64 := cast Reg as uint64;
-    if Dst <> Encoding.Rax then
-      Encoding.Move(F.State, Dst, Encoding.Rax);
-    end if;
+    Encoding.Move(F.State, cast Reg as uint64, Encoding.Rax);
 
     return;
   end if;

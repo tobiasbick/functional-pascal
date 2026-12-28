@@ -6,237 +6,11 @@ uses Std.Chemistry.Formula as Formula;
 uses Std.Test as Test;
 uses Std.Test.Assert as Assert;
 
-function ExpectFormulaError(
-  Outcome: result of (Formula.ParsedFormula, Formula.ChemistryError)
-): Formula.ChemistryError;
-begin
-  case Outcome of
-    when Ok(_):
-      Assert.Fail('Expected formula parsing error');
-      return Formula.ChemistryError.EmptyEquation;
-    when Error(const Cause: Formula.ChemistryError):
-      return Cause;
-  end case;
-end function;
-
-procedure AssertInvalidFormula(
-  Input: string;
-  ExpectedPos: int64;
-  ExpectedKind: Formula.FormulaErrorKind
-);
-begin
-  const Cause: Formula.ChemistryError := ExpectFormulaError(Formula.Parse(Input));
-  case Cause of
-    when Formula.ChemistryError.InvalidFormula(const Position: int64, const Kind: Formula.FormulaErrorKind, _):
-      Assert.Equal(ExpectedPos, Position);
-      Assert.Equal(ExpectedKind, Kind);
-    when Formula.ChemistryError.UnknownElement(_):
-      Assert.Fail($"Expected InvalidFormula for '{Input}', got UnknownElement");
-    when Formula.ChemistryError.InvalidAtomicNumber(_):
-      Assert.Fail($"Expected InvalidFormula for '{Input}', got InvalidAtomicNumber");
-    when Formula.ChemistryError.UnknownIsotope(_, _):
-      Assert.Fail($"Expected InvalidFormula for '{Input}', got UnknownIsotope");
-    when Formula.ChemistryError.MissingAtomicWeight(_, _):
-      Assert.Fail($"Expected InvalidFormula for '{Input}', got MissingAtomicWeight");
-    when Formula.ChemistryError.MissingIsotopeMass(_, _):
-      Assert.Fail($"Expected InvalidFormula for '{Input}', got MissingIsotopeMass");
-    when Formula.ChemistryError.UnsupportedNotation(_, _):
-      Assert.Fail($"Expected InvalidFormula for '{Input}', got UnsupportedNotation");
-    when Formula.ChemistryError.CountOverflow(_):
-      Assert.Fail($"Expected InvalidFormula for '{Input}', got CountOverflow");
-    when Formula.ChemistryError.LimitExceeded(_):
-      Assert.Fail($"Expected InvalidFormula for '{Input}', got LimitExceeded");
-    when Formula.ChemistryError.NonPositiveVolume:
-      Assert.Fail($"Expected InvalidFormula for '{Input}', got NonPositiveVolume");
-    when Formula.ChemistryError.NonPositiveValue:
-      Assert.Fail($"Expected InvalidFormula for '{Input}', got NonPositiveValue");
-    when Formula.ChemistryError.NegativeValue:
-      Assert.Fail($"Expected InvalidFormula for '{Input}', got NegativeValue");
-    when Formula.ChemistryError.ZeroDivisor:
-      Assert.Fail($"Expected InvalidFormula for '{Input}', got ZeroDivisor");
-    when Formula.ChemistryError.EmptyEquation:
-      Assert.Fail($"Expected InvalidFormula for '{Input}', got EmptyEquation");
-    when Formula.ChemistryError.ImpossibleEquation:
-      Assert.Fail($"Expected InvalidFormula for '{Input}', got ImpossibleEquation");
-    when Formula.ChemistryError.AmbiguousEquation(_):
-      Assert.Fail($"Expected InvalidFormula for '{Input}', got AmbiguousEquation");
-    when Formula.ChemistryError.CoefficientOverflow:
-      Assert.Fail($"Expected InvalidFormula for '{Input}', got CoefficientOverflow");
-    when Formula.ChemistryError.OutOfRange:
-      Assert.Fail($"Expected InvalidFormula for '{Input}', got OutOfRange");
-  end case;
-end procedure;
-
-procedure AssertUnsupportedNotation(Input: string; ExpectedPos: int64);
-begin
-  const Cause: Formula.ChemistryError := ExpectFormulaError(Formula.Parse(Input));
-  case Cause of
-    when Formula.ChemistryError.UnsupportedNotation(const Position: int64, _):
-      Assert.Equal(ExpectedPos, Position);
-    when Formula.ChemistryError.UnknownElement(_):
-      Assert.Fail($"Expected UnsupportedNotation for '{Input}', got UnknownElement");
-    when Formula.ChemistryError.InvalidAtomicNumber(_):
-      Assert.Fail($"Expected UnsupportedNotation for '{Input}', got InvalidAtomicNumber");
-    when Formula.ChemistryError.UnknownIsotope(_, _):
-      Assert.Fail($"Expected UnsupportedNotation for '{Input}', got UnknownIsotope");
-    when Formula.ChemistryError.MissingAtomicWeight(_, _):
-      Assert.Fail($"Expected UnsupportedNotation for '{Input}', got MissingAtomicWeight");
-    when Formula.ChemistryError.MissingIsotopeMass(_, _):
-      Assert.Fail($"Expected UnsupportedNotation for '{Input}', got MissingIsotopeMass");
-    when Formula.ChemistryError.InvalidFormula(_, _, _):
-      Assert.Fail($"Expected UnsupportedNotation for '{Input}', got InvalidFormula");
-    when Formula.ChemistryError.CountOverflow(_):
-      Assert.Fail($"Expected UnsupportedNotation for '{Input}', got CountOverflow");
-    when Formula.ChemistryError.LimitExceeded(_):
-      Assert.Fail($"Expected UnsupportedNotation for '{Input}', got LimitExceeded");
-    when Formula.ChemistryError.NonPositiveVolume:
-      Assert.Fail($"Expected UnsupportedNotation for '{Input}', got NonPositiveVolume");
-    when Formula.ChemistryError.NonPositiveValue:
-      Assert.Fail($"Expected UnsupportedNotation for '{Input}', got NonPositiveValue");
-    when Formula.ChemistryError.NegativeValue:
-      Assert.Fail($"Expected UnsupportedNotation for '{Input}', got NegativeValue");
-    when Formula.ChemistryError.ZeroDivisor:
-      Assert.Fail($"Expected UnsupportedNotation for '{Input}', got ZeroDivisor");
-    when Formula.ChemistryError.EmptyEquation:
-      Assert.Fail($"Expected UnsupportedNotation for '{Input}', got EmptyEquation");
-    when Formula.ChemistryError.ImpossibleEquation:
-      Assert.Fail($"Expected UnsupportedNotation for '{Input}', got ImpossibleEquation");
-    when Formula.ChemistryError.AmbiguousEquation(_):
-      Assert.Fail($"Expected UnsupportedNotation for '{Input}', got AmbiguousEquation");
-    when Formula.ChemistryError.CoefficientOverflow:
-      Assert.Fail($"Expected UnsupportedNotation for '{Input}', got CoefficientOverflow");
-    when Formula.ChemistryError.OutOfRange:
-      Assert.Fail($"Expected UnsupportedNotation for '{Input}', got OutOfRange");
-  end case;
-end procedure;
-
-procedure AssertCountOverflow(Input: string);
-begin
-  const Cause: Formula.ChemistryError := ExpectFormulaError(Formula.Parse(Input));
-  case Cause of
-    when Formula.ChemistryError.CountOverflow(_):
-      null;
-    when Formula.ChemistryError.UnknownElement(_):
-      Assert.Fail($"Expected CountOverflow for '{Input}', got UnknownElement");
-    when Formula.ChemistryError.InvalidAtomicNumber(_):
-      Assert.Fail($"Expected CountOverflow for '{Input}', got InvalidAtomicNumber");
-    when Formula.ChemistryError.UnknownIsotope(_, _):
-      Assert.Fail($"Expected CountOverflow for '{Input}', got UnknownIsotope");
-    when Formula.ChemistryError.MissingAtomicWeight(_, _):
-      Assert.Fail($"Expected CountOverflow for '{Input}', got MissingAtomicWeight");
-    when Formula.ChemistryError.MissingIsotopeMass(_, _):
-      Assert.Fail($"Expected CountOverflow for '{Input}', got MissingIsotopeMass");
-    when Formula.ChemistryError.InvalidFormula(_, _, _):
-      Assert.Fail($"Expected CountOverflow for '{Input}', got InvalidFormula");
-    when Formula.ChemistryError.UnsupportedNotation(_, _):
-      Assert.Fail($"Expected CountOverflow for '{Input}', got UnsupportedNotation");
-    when Formula.ChemistryError.LimitExceeded(_):
-      Assert.Fail($"Expected CountOverflow for '{Input}', got LimitExceeded");
-    when Formula.ChemistryError.NonPositiveVolume:
-      Assert.Fail($"Expected CountOverflow for '{Input}', got NonPositiveVolume");
-    when Formula.ChemistryError.NonPositiveValue:
-      Assert.Fail($"Expected CountOverflow for '{Input}', got NonPositiveValue");
-    when Formula.ChemistryError.NegativeValue:
-      Assert.Fail($"Expected CountOverflow for '{Input}', got NegativeValue");
-    when Formula.ChemistryError.ZeroDivisor:
-      Assert.Fail($"Expected CountOverflow for '{Input}', got ZeroDivisor");
-    when Formula.ChemistryError.EmptyEquation:
-      Assert.Fail($"Expected CountOverflow for '{Input}', got EmptyEquation");
-    when Formula.ChemistryError.ImpossibleEquation:
-      Assert.Fail($"Expected CountOverflow for '{Input}', got ImpossibleEquation");
-    when Formula.ChemistryError.AmbiguousEquation(_):
-      Assert.Fail($"Expected CountOverflow for '{Input}', got AmbiguousEquation");
-    when Formula.ChemistryError.CoefficientOverflow:
-      Assert.Fail($"Expected CountOverflow for '{Input}', got CoefficientOverflow");
-    when Formula.ChemistryError.OutOfRange:
-      Assert.Fail($"Expected CountOverflow for '{Input}', got OutOfRange");
-  end case;
-end procedure;
-
-procedure AssertCountOverflowWithLimits(Input: string; Limits: Formula.FormulaLimits);
-begin
-  const Cause: Formula.ChemistryError := ExpectFormulaError(Formula.ParseWithLimits(Input, Limits));
-  case Cause of
-    when Formula.ChemistryError.CountOverflow(_):
-      null;
-    when Formula.ChemistryError.UnknownElement(_):
-      Assert.Fail($"Expected CountOverflow for '{Input}', got UnknownElement");
-    when Formula.ChemistryError.InvalidAtomicNumber(_):
-      Assert.Fail($"Expected CountOverflow for '{Input}', got InvalidAtomicNumber");
-    when Formula.ChemistryError.UnknownIsotope(_, _):
-      Assert.Fail($"Expected CountOverflow for '{Input}', got UnknownIsotope");
-    when Formula.ChemistryError.MissingAtomicWeight(_, _):
-      Assert.Fail($"Expected CountOverflow for '{Input}', got MissingAtomicWeight");
-    when Formula.ChemistryError.MissingIsotopeMass(_, _):
-      Assert.Fail($"Expected CountOverflow for '{Input}', got MissingIsotopeMass");
-    when Formula.ChemistryError.InvalidFormula(_, _, _):
-      Assert.Fail($"Expected CountOverflow for '{Input}', got InvalidFormula");
-    when Formula.ChemistryError.UnsupportedNotation(_, _):
-      Assert.Fail($"Expected CountOverflow for '{Input}', got UnsupportedNotation");
-    when Formula.ChemistryError.LimitExceeded(_):
-      Assert.Fail($"Expected CountOverflow for '{Input}', got LimitExceeded");
-    when Formula.ChemistryError.NonPositiveVolume:
-      Assert.Fail($"Expected CountOverflow for '{Input}', got NonPositiveVolume");
-    when Formula.ChemistryError.NonPositiveValue:
-      Assert.Fail($"Expected CountOverflow for '{Input}', got NonPositiveValue");
-    when Formula.ChemistryError.NegativeValue:
-      Assert.Fail($"Expected CountOverflow for '{Input}', got NegativeValue");
-    when Formula.ChemistryError.ZeroDivisor:
-      Assert.Fail($"Expected CountOverflow for '{Input}', got ZeroDivisor");
-    when Formula.ChemistryError.EmptyEquation:
-      Assert.Fail($"Expected CountOverflow for '{Input}', got EmptyEquation");
-    when Formula.ChemistryError.ImpossibleEquation:
-      Assert.Fail($"Expected CountOverflow for '{Input}', got ImpossibleEquation");
-    when Formula.ChemistryError.AmbiguousEquation(_):
-      Assert.Fail($"Expected CountOverflow for '{Input}', got AmbiguousEquation");
-    when Formula.ChemistryError.CoefficientOverflow:
-      Assert.Fail($"Expected CountOverflow for '{Input}', got CoefficientOverflow");
-    when Formula.ChemistryError.OutOfRange:
-      Assert.Fail($"Expected CountOverflow for '{Input}', got OutOfRange");
-  end case;
-end procedure;
-
 procedure AssertLimitExceeded(Input: string; Limits: Formula.FormulaLimits);
 begin
-  const Cause: Formula.ChemistryError := ExpectFormulaError(Formula.ParseWithLimits(Input, Limits));
-  case Cause of
-    when Formula.ChemistryError.LimitExceeded(_):
-      null;
-    when Formula.ChemistryError.UnknownElement(_):
-      Assert.Fail($"Expected LimitExceeded for '{Input}', got UnknownElement");
-    when Formula.ChemistryError.InvalidAtomicNumber(_):
-      Assert.Fail($"Expected LimitExceeded for '{Input}', got InvalidAtomicNumber");
-    when Formula.ChemistryError.UnknownIsotope(_, _):
-      Assert.Fail($"Expected LimitExceeded for '{Input}', got UnknownIsotope");
-    when Formula.ChemistryError.MissingAtomicWeight(_, _):
-      Assert.Fail($"Expected LimitExceeded for '{Input}', got MissingAtomicWeight");
-    when Formula.ChemistryError.MissingIsotopeMass(_, _):
-      Assert.Fail($"Expected LimitExceeded for '{Input}', got MissingIsotopeMass");
-    when Formula.ChemistryError.InvalidFormula(_, _, _):
-      Assert.Fail($"Expected LimitExceeded for '{Input}', got InvalidFormula");
-    when Formula.ChemistryError.UnsupportedNotation(_, _):
-      Assert.Fail($"Expected LimitExceeded for '{Input}', got UnsupportedNotation");
-    when Formula.ChemistryError.CountOverflow(_):
-      Assert.Fail($"Expected LimitExceeded for '{Input}', got CountOverflow");
-    when Formula.ChemistryError.NonPositiveVolume:
-      Assert.Fail($"Expected LimitExceeded for '{Input}', got NonPositiveVolume");
-    when Formula.ChemistryError.NonPositiveValue:
-      Assert.Fail($"Expected LimitExceeded for '{Input}', got NonPositiveValue");
-    when Formula.ChemistryError.NegativeValue:
-      Assert.Fail($"Expected LimitExceeded for '{Input}', got NegativeValue");
-    when Formula.ChemistryError.ZeroDivisor:
-      Assert.Fail($"Expected LimitExceeded for '{Input}', got ZeroDivisor");
-    when Formula.ChemistryError.EmptyEquation:
-      Assert.Fail($"Expected LimitExceeded for '{Input}', got EmptyEquation");
-    when Formula.ChemistryError.ImpossibleEquation:
-      Assert.Fail($"Expected LimitExceeded for '{Input}', got ImpossibleEquation");
-    when Formula.ChemistryError.AmbiguousEquation(_):
-      Assert.Fail($"Expected LimitExceeded for '{Input}', got AmbiguousEquation");
-    when Formula.ChemistryError.CoefficientOverflow:
-      Assert.Fail($"Expected LimitExceeded for '{Input}', got CoefficientOverflow");
-    when Formula.ChemistryError.OutOfRange:
-      Assert.Fail($"Expected LimitExceeded for '{Input}', got OutOfRange");
-  end case;
+  Assert.IsTrue(
+    Formula.ParseWithLimits(Input, Limits) is Error(Formula.ChemistryError.LimitExceeded(_))
+  );
 end procedure;
 
 @Test.Fact('Parses standard formulas, distinguishes CO2 vs Co, and expands nested groups')
@@ -324,30 +98,179 @@ end procedure;
 @Test.Fact('Structural and lexical errors report exact kind and zero-based position')
 procedure ExactErrorKindsAndPositions();
 begin
-  AssertInvalidFormula('H0', 1, Formula.FormulaErrorKind.InvalidCount);
-  AssertInvalidFormula('H02', 1, Formula.FormulaErrorKind.InvalidCount);
-  AssertInvalidFormula('Xx', 0, Formula.FormulaErrorKind.UnknownElement);
-  AssertInvalidFormula('Ca(OH', 2, Formula.FormulaErrorKind.MissingDelimiter);
-  AssertInvalidFormula('Ca)OH', 2, Formula.FormulaErrorKind.UnexpectedDelimiter);
-  AssertInvalidFormula('Ca()2', 3, Formula.FormulaErrorKind.EmptyGroup);
-  AssertInvalidFormula('', 0, Formula.FormulaErrorKind.Empty);
+  Assert.IsTrue(
+    Formula.Parse(
+      'H0'
+    ) is Error(Formula.ChemistryError.InvalidFormula(1, Formula.FormulaErrorKind.InvalidCount, _))
+  );
+  Assert.IsTrue(
+    Formula.Parse(
+      'H02'
+    ) is Error(Formula.ChemistryError.InvalidFormula(1, Formula.FormulaErrorKind.InvalidCount, _))
+  );
+  Assert.IsTrue(
+    Formula.Parse(
+      'Xx'
+    ) is Error(Formula.ChemistryError.InvalidFormula(0, Formula.FormulaErrorKind.UnknownElement, _))
+  );
+  Assert.IsTrue(
+    Formula.Parse(
+      'Ca(OH'
+    ) is
+    Error(Formula.ChemistryError.InvalidFormula(2, Formula.FormulaErrorKind.MissingDelimiter, _))
+  );
+  Assert.IsTrue(
+    Formula.Parse(
+      'Ca)OH'
+    ) is
+    Error(Formula.ChemistryError.InvalidFormula(2, Formula.FormulaErrorKind.UnexpectedDelimiter, _))
+  );
+  Assert.IsTrue(
+    Formula.Parse(
+      'Ca()2'
+    ) is Error(Formula.ChemistryError.InvalidFormula(3, Formula.FormulaErrorKind.EmptyGroup, _))
+  );
+  Assert.IsTrue(
+    Formula.Parse(
+      ''
+    ) is Error(Formula.ChemistryError.InvalidFormula(0, Formula.FormulaErrorKind.Empty, _))
+  );
 end procedure;
 
 @Test.Fact('Charges, hydrates, and bracketed isotopes report UnsupportedNotation with position')
 procedure UnsupportedNotationRejections();
 begin
-  AssertUnsupportedNotation('Fe3+', 3);
-  AssertUnsupportedNotation('SO4^2-', 3);
-  AssertUnsupportedNotation('OH-', 2);
-  AssertUnsupportedNotation('CuSO4.5H2O', 5);
-  AssertUnsupportedNotation('CuSO4·5H2O', 5);
-  AssertUnsupportedNotation('[13C]O2', 0);
+  Assert.IsTrue(Formula.Parse('Fe3+') is Error(Formula.ChemistryError.UnsupportedNotation(3, _)));
+  Assert.IsTrue(Formula.Parse('Fe^3+') is Error(Formula.ChemistryError.UnsupportedNotation(2, _)));
+  Assert.IsTrue(Formula.Parse('NH4+') is Error(Formula.ChemistryError.UnsupportedNotation(3, _)));
+  Assert.IsTrue(Formula.Parse('O.5') is Error(Formula.ChemistryError.UnsupportedNotation(1, _)));
+  Assert.IsTrue(
+    Formula.Parse('CuSO4·H2O') is Error(Formula.ChemistryError.UnsupportedNotation(5, _))
+  );
+  Assert.IsTrue(Formula.Parse('SO4^2-') is Error(Formula.ChemistryError.UnsupportedNotation(3, _)));
+  Assert.IsTrue(Formula.Parse('OH-') is Error(Formula.ChemistryError.UnsupportedNotation(2, _)));
+  Assert.IsTrue(
+    Formula.Parse('CuSO4.5H2O') is Error(Formula.ChemistryError.UnsupportedNotation(5, _))
+  );
+  Assert.IsTrue(
+    Formula.Parse('CuSO4·5H2O') is Error(Formula.ChemistryError.UnsupportedNotation(5, _))
+  );
+  Assert.IsTrue(
+    Formula.Parse('[13C]O2') is Error(Formula.ChemistryError.UnsupportedNotation(0, _))
+  );
+end procedure;
+
+@Test.Fact('Explicit charges preserve atom counts and reject ambiguous or incomplete suffixes')
+procedure IonNotation();
+begin
+  const Iron: Formula.ParsedFormula := Formula.ParseSpecies('Fe^3+').Unwrap();
+  Assert.Equal(3, Iron.Charge);
+  Assert.Equal(1, Iron.CountOfSymbol('Fe'));
+  Assert.Equal('Fe^3+', Iron.Source);
+  const Ammonium: Formula.ParsedFormula := Formula.ParseSpecies('NH4^+').Unwrap();
+  Assert.Equal(1, Ammonium.Charge);
+  Assert.Equal(4, Ammonium.CountOfSymbol('H'));
+  Assert.Equal(-2, Formula.ParseSpecies('SO4^2-').Unwrap().Charge);
+  Assert.Equal(-1, Formula.ParseSpecies('Cl^-').Unwrap().Charge);
+  Assert.Equal(0, Formula.ParseSpecies('Fe3').Unwrap().Charge);
+  Assert.IsTrue(
+    Formula.ParseSpecies('Fe3+') is Error(Formula.ChemistryError.UnsupportedNotation(3, _))
+  );
+  Assert.IsTrue(
+    Formula.ParseSpecies('NH4+') is Error(Formula.ChemistryError.UnsupportedNotation(3, _))
+  );
+  Assert.IsTrue(
+    Formula.ParseSpecies('Fe^3') is Error(Formula.ChemistryError.UnsupportedNotation(2, _))
+  );
+  Assert.IsTrue(
+    Formula.ParseSpecies(
+      'Fe^0+'
+    ) is Error(Formula.ChemistryError.InvalidFormula(3, Formula.FormulaErrorKind.InvalidCount, _))
+  );
+  Assert.IsTrue(
+    Formula.ParseSpecies('Fe^++') is Error(Formula.ChemistryError.UnsupportedNotation(2, _))
+  );
+  Assert.IsTrue(
+    Formula.ParseSpecies(
+      'Fe^9223372036854775808+'
+    ) is Error(Formula.ChemistryError.CountOverflow(_))
+  );
+  Assert.IsTrue(
+    Formula.ParseSpecies(
+      '^+'
+    ) is Error(Formula.ChemistryError.InvalidFormula(0, Formula.FormulaErrorKind.Empty, _))
+  );
+end procedure;
+
+@Test.Fact('Hydrates aggregate a terminal water group with byte, count and total limits')
+procedure HydrateNotation();
+begin
+  const Hydrate: Formula.ParsedFormula := Formula.ParseSpecies('CuSO4·5H2O').Unwrap();
+  Assert.Equal('CuSO4·5H2O', Hydrate.Source);
+  Assert.Equal(0, Hydrate.Charge);
+  Assert.Equal(21, Hydrate.TotalAtoms);
+  Assert.Equal(9, Hydrate.CountOfSymbol('O'));
+  Assert.Equal(10, Hydrate.CountOfSymbol('H'));
+  Assert.Equal('Cu', Hydrate.DisplayOrder[0].Symbol);
+  Assert.Equal('H', Hydrate.DisplayOrder[3].Symbol);
+  Assert.Equal(2, Formula.ParseSpecies('CaSO4·H2O').Unwrap().CountOfSymbol('H'));
+  Assert.Equal(30, Formula.ParseSpecies('Al2(SO4)3·18H2O').Unwrap().CountOfSymbol('O'));
+  Assert.IsTrue(
+    Formula.ParseSpecies(
+      '·H2O'
+    ) is Error(Formula.ChemistryError.InvalidFormula(0, Formula.FormulaErrorKind.Empty, _))
+  );
+  Assert.IsTrue(
+    Formula.ParseSpecies('CuSO4.5H2O') is Error(Formula.ChemistryError.UnsupportedNotation(5, _))
+  );
+  Assert.IsTrue(
+    Formula.ParseSpecies(
+      'CuSO4·0H2O'
+    ) is Error(Formula.ChemistryError.InvalidFormula(7, Formula.FormulaErrorKind.InvalidCount, _))
+  );
+  Assert.IsTrue(
+    Formula.ParseSpecies('CuSO4·NH3') is Error(Formula.ChemistryError.UnsupportedNotation(7, _))
+  );
+  Assert.IsTrue(
+    Formula.ParseSpecies('CuSO4·H2O·H2O') is Error(Formula.ChemistryError.UnsupportedNotation(7, _))
+  );
+  Assert.IsTrue(
+    Formula.ParseSpecies('CuSO4·H2O^+') is Error(Formula.ChemistryError.UnsupportedNotation(5, _))
+  );
+  var Limits: Formula.FormulaLimits := Formula.FormulaLimits.DefaultLimits();
+  Limits.MaxInputLength := 10;
+  Assert.IsTrue(
+    Formula.ParseSpeciesWithLimits(
+      Hydrate.Source,
+      Limits
+    ) is Error(Formula.ChemistryError.LimitExceeded(_))
+  );
+  Limits.MaxInputLength := 11;
+  Assert.IsTrue(Formula.ParseSpeciesWithLimits(Hydrate.Source, Limits).IsOk());
+  Limits.MaxTotalAtoms := 20;
+  Assert.IsTrue(
+    Formula.ParseSpeciesWithLimits(
+      Hydrate.Source,
+      Limits
+    ) is Error(Formula.ChemistryError.LimitExceeded(_))
+  );
+  Limits.MaxInputLength := 64;
+  Limits.MaxTotalAtoms := 9223372036854775807;
+  Limits.MaxAtomCount := 9223372036854775807;
+  Assert.IsTrue(
+    Formula.ParseSpeciesWithLimits(
+      'CuSO4·5000000000000000000H2O',
+      Limits
+    ) is Error(Formula.ChemistryError.CountOverflow(7))
+  );
 end procedure;
 
 @Test.Fact('Count overflows and custom FormulaLimits are strictly enforced')
 procedure OverflowAndCustomLimits();
 begin
-  AssertCountOverflow('H99999999999999999999');
+  Assert.IsTrue(
+    Formula.Parse('H99999999999999999999') is Error(Formula.ChemistryError.CountOverflow(_))
+  );
   // Under default limits (MaxAtomCount = 1,000,000), nested multiplication hits LimitExceeded before int64 overflow.
   AssertLimitExceeded('((((H100000)100000)100000)100000)', Formula.FormulaLimits.DefaultLimits());
   // With int64-sized atom limits, nested multiplication reaches MergeGroup's CheckedMultiply and returns CountOverflow.
@@ -357,7 +280,12 @@ begin
     MaxTotalAtoms := 9223372036854775807,
     MaxAtomCount := 9223372036854775807
   );
-  AssertCountOverflowWithLimits('((((H100000)100000)100000)100000)', HugeAtomLimits);
+  Assert.IsTrue(
+    Formula.ParseWithLimits(
+      '((((H100000)100000)100000)100000)',
+      HugeAtomLimits
+    ) is Error(Formula.ChemistryError.CountOverflow(_))
+  );
 
   const TightLength: Formula.FormulaLimits := Formula.FormulaLimits(
     MaxInputLength := 3,

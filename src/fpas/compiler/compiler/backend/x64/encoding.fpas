@@ -11,6 +11,9 @@ public const ElfMachine: uint64 := 62;
 // COFF machine ID IMAGE_FILE_MACHINE_AMD64.
 public const CoffMachine: uint64 := $8664;
 
+// Size in bytes of the code region used to place hot loops and recursive entries.
+public const CodeRegion: uint64 := 64;
+
 // Register number for RAX.
 public const Rax: uint64 := 0;
 // Register number for RCX.
@@ -19,6 +22,10 @@ public const Rcx: uint64 := 1;
 public const Rdx: uint64 := 2;
 // Register number for RSP.
 public const Rsp: uint64 := 4;
+
+// Register number for RBP.
+const Rbp: uint64 := 5;
+
 // Register number for RSI.
 public const Rsi: uint64 := 6;
 // Register number for RDI.
@@ -30,6 +37,13 @@ public const R9: uint64 := 9;
 // Register numbers for R10 and R11.
 public const R10: uint64 := 10;
 public const R11: uint64 := 11;
+
+// ModRM group extension for left shifts.
+public const LeftShift: uint64 := 4;
+// Logical right shift.
+public const RightShift: uint64 := 5;
+// Sign-extending right shift.
+public const ArithmeticShift: uint64 := 7;
 
 #if target.os = 'windows'
 // Register number for the first integer argument.
@@ -136,101 +150,139 @@ begin
   return (Value <= cast $7fffffff as uint64) or (Value >= cast $ffffffff80000000 as uint64);
 end function;
 
+function FitsByte(Value: uint64): boolean;
+begin
+  return (Value <= $7f) or (Value >= $ffffffffffffff80);
+end function;
+
+// Extended instructions such as IMUL and MOVZX use the two-byte opcode map.
+procedure OperationBytes(State: Mem.Address; Opcode: uint64);
+begin
+  if Opcode > $ff then
+    Code.Emit(State, Opcode shr 8);
+  end if;
+
+  Code.Emit(State, Opcode and $ff);
+end procedure;
+
+// The ModRM field selects a register or opcode extension. A bare REX
+// prefix can be omitted for the 32-bit MOV and XOR forms.
+procedure RegisterForm(State: Mem.Address; Rex: uint64; Opcode: uint64; Field: uint64; Low: uint64);
+begin
+  const Prefix: uint64 := Rex or ((Field shr 3) shl 2) or (Low shr 3);
+  if Prefix <> $40 then
+    Code.Emit(State, Prefix);
+  end if;
+
+  OperationBytes(State, Opcode);
+  Code.Emit(State, $c0 or ((Field and 7) shl 3) or (Low and 7));
+end procedure;
+
+// Emit Opcode with register operands Source and Target. Source takes the ModRM register field.
+public procedure RegisterOp(State: Mem.Address; Opcode: uint64; Source: uint64; Target: uint64);
+begin
+  RegisterForm(State, $48, Opcode, Source, Target);
+end procedure;
+
+// Apply Operation to Register in State with a known, validated Distance.
+public procedure ShiftImmediate(
+  State: Mem.Address;
+  Operation: uint64;
+  Register: uint64;
+  Distance: uint64
+);
+requires (Register < 16) and (Distance < 64)
+  and ((Operation = LeftShift) or (Operation = RightShift) or (Operation = ArithmeticShift));
+begin
+  if Distance = 1 then
+    RegisterOp(State, $d1, Operation, Register);
+  elsif Distance <> 0 then
+    RegisterOp(State, $c1, Operation, Register);
+    Code.Emit(State, Distance);
+  end if;
+end procedure;
+
+// Report whether Mask keeps the low byte, halfword or doubleword.
+public function LowMask(Mask: uint64): boolean;
+begin
+  return (Mask = $ff) or (Mask = $ffff) or (Mask = $ffffffff);
+end function;
+
+// Zero-extend the bits of Source selected by Mask into Target.
+// A 32-bit write clears the upper half even if both registers are the same.
+public procedure LowBits(State: Mem.Address; Target: uint64; Source: uint64; Mask: uint64);
+requires (Target < 16) and (Source < 16) and LowMask(Mask);
+begin
+  case Mask of
+    when $ff:
+      RegisterOp(State, $0fb6, Target, Source);
+    when $ffff:
+      RegisterOp(State, $0fb7, Target, Source);
+    else
+      RegisterForm(State, $40, $8b, Target, Source);
+  end case;
+end procedure;
+
+// Both the arithmetic group and IMUL use the short form for signed byte operands.
+procedure ImmediateForm(
+  State: Mem.Address;
+  Opcode: uint64;
+  Field: uint64;
+  Register: uint64;
+  Value: uint64
+);
+begin
+  const Short: boolean := FitsByte(Value);
+  RegisterOp(
+    State, if Short then
+      Opcode + 2
+    else
+      Opcode
+    end if, Field, Register
+  );
+  if Short then
+    Code.Emit(State, Value and $ff);
+  else
+    Code.Emit32(State, Value and $ffffffff);
+  end if;
+end procedure;
+
 // Apply the arithmetic operation with opcode extension Operation to Register and Value.
-// FitsOperand must accept Value.
 public procedure ImmediateOp(
   State: Mem.Address;
   Operation: uint64;
   Register: uint64;
   Value: uint64
 );
+requires (Operation < 8) and (Register < 16) and FitsOperand(Value);
 begin
-  const Short: boolean := (Value <= cast $7f as uint64)
-    or (Value >= cast $ffffffffffffff80 as uint64);
-  Code.Emit(State, cast $48 as uint64 or (Register shr cast 3 as uint64));
-  Code.Emit(
-    State, if Short then
-      cast $83 as uint64
-    else
-      cast $81 as uint64
-    end if
-  );
-  Code.Emit(
-    State,
-    cast $c0 as uint64 or (Operation shl cast 3 as uint64) or (Register and cast 7 as uint64)
-  );
-  if Short then
-    Code.Emit(State, Value and cast $ff as uint64);
-  else
-    Code.Emit32(State, Value and cast $ffffffff as uint64);
-  end if;
+  ImmediateForm(State, $81, Operation, Register, Value);
 end procedure;
 
-// Emit Opcode with register operands Source and Target. Source takes the ModRM register field.
-public procedure RegisterOp(State: Mem.Address; Opcode: uint64; Source: uint64; Target: uint64);
+// Multiply Source by the sign-extended Value in State. Put the low word in Target and set OF.
+public procedure MultiplyImmediate(
+  State: Mem.Address;
+  Target: uint64;
+  Source: uint64;
+  Value: uint64
+);
+requires (Target < 16) and (Source < 16) and FitsOperand(Value);
 begin
-  Code.Emit(
-    State,
-    cast $48 as uint64 or ((Source shr cast 3 as uint64) shl cast 2 as uint64) or (Target shr
-      cast 3 as uint64)
-  );
-  Code.Emit(State, Opcode);
-  Code.Emit(
-    State,
-    cast $c0 as uint64 or ((Source and cast 7 as uint64) shl cast 3 as uint64) or (Target
-      and cast 7 as uint64)
-  );
+  ImmediateForm(State, $69, Target, Source, Value);
 end procedure;
 
 // Copy register Source into Target.
 public procedure Move(State: Mem.Address; Target: uint64; Source: uint64);
 begin
-  RegisterOp(State, cast $89 as uint64, Source, Target);
+  if Target <> Source then
+    RegisterOp(State, cast $89 as uint64, Source, Target);
+  end if;
 end procedure;
 
 // Clear Register.
 public procedure Zero(State: Mem.Address; Register: uint64);
 begin
-  if Register >= cast 8 as uint64 then
-    Code.Emit(State, cast $45 as uint64);
-  end if;
-
-  Code.Emit(State, cast $31 as uint64);
-  Code.Emit(
-    State,
-    cast $c0 as uint64 or ((Register and cast 7 as uint64) shl cast 3 as uint64) or (Register
-      and cast 7 as uint64)
-  );
-end procedure;
-
-// Emit Opcode with Register and an RBP-relative Displacement.
-public procedure FrameOp(State: Mem.Address; Opcode: uint64; Register: uint64; Displacement: int64);
-begin
-  Code.Emit(State, cast $48 as uint64 or ((Register shr cast 3 as uint64) shl cast 2 as uint64));
-  Code.Emit(State, Opcode);
-  if (Displacement >= -128) and (Displacement <= 127) then
-    Code.Emit(State, cast $45 as uint64 or ((Register and cast 7 as uint64) shl cast 3 as uint64));
-    Code.Emit(State, Code.Bits(Displacement) and cast 255 as uint64);
-    return;
-  end if;
-
-  Code.Emit(State, cast $85 as uint64 or ((Register and cast 7 as uint64) shl cast 3 as uint64));
-  Code.Emit32(State, Code.Bits(Displacement) and cast $ffffffff as uint64);
-end procedure;
-
-// Emit Opcode with Register and an RSP-relative Displacement.
-public procedure StackOp(
-  State: Mem.Address;
-  Opcode: uint64;
-  Register: uint64;
-  Displacement: uint64
-);
-begin
-  Code.Emit(State, cast $48 as uint64 or ((Register shr cast 3 as uint64) shl cast 2 as uint64));
-  Code.Emit(State, Opcode);
-  Code.Emit(State, cast $84 as uint64 or ((Register and cast 7 as uint64) shl cast 3 as uint64));
-  Code.Emit(State, cast $24 as uint64);
-  Code.Emit32(State, Displacement);
+  RegisterForm(State, $40, $31, Register, Register);
 end procedure;
 
 // Emit a 64-bit load, store, or LEA with Register and an address at Base plus Displacement.
@@ -243,20 +295,49 @@ public procedure IndirectOp(
 );
 begin
   const Low: uint64 := Base and cast 7 as uint64;
+  // RBP and R13 need an explicit zero displacement. RSP and R12 need a SIB byte.
+  const Mode: uint64 := if (Displacement = 0) and (Low <> Rbp) then
+    0
+  elsif FitsByte(Displacement) then
+    $40
+  else
+    $80
+  end if;
   Code.Emit(
     State, cast $48 as uint64 or ((Register shr cast 3 as uint64) shl cast 2 as uint64)
       or (Base shr cast 3 as uint64)
   );
-  Code.Emit(State, Opcode);
+  OperationBytes(State, Opcode);
   Code.Emit(
     State,
-    cast $80 as uint64 or ((Register and cast 7 as uint64) shl cast 3 as uint64) or Low
+    Mode or ((Register and cast 7 as uint64) shl cast 3 as uint64) or Low
   );
-  if Low = cast 4 as uint64 then
+  if Low = Rsp then
     Code.Emit(State, cast $24 as uint64);
   end if;
 
-  Code.Emit32(State, Displacement);
+  if Mode = $40 then
+    Code.Emit(State, Displacement and $ff);
+  elsif Mode = $80 then
+    Code.Emit32(State, Displacement);
+  end if;
+end procedure;
+
+// Emit Opcode with Register and an RBP-relative Displacement.
+public procedure FrameOp(State: Mem.Address; Opcode: uint64; Register: uint64; Displacement: int64);
+begin
+  IndirectOp(State, Opcode, Register, Rbp, Code.Bits(Displacement));
+end procedure;
+
+// Emit Opcode with Register and an RSP-relative Displacement.
+public procedure StackOp(
+  State: Mem.Address;
+  Opcode: uint64;
+  Register: uint64;
+  Displacement: uint64
+);
+begin
+  IndirectOp(State, Opcode, Register, Rsp, Displacement);
 end procedure;
 
 // Move a word between general register Word and the low half of XMM register Vector.

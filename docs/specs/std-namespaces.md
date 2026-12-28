@@ -38,15 +38,16 @@ The public catalogue is the `exports` list in
 | --- | --- |
 | `Std.Ai.OpenAi` | List models, request text and tool calls, stream assistant turns, check structured answers and embed text |
 | [`Std.Astronomy`](../pascal/std/astronomy.md) | Two-part Julian Dates, time scales (`UTC`/`TAI`/`TT`/`UT1`), celestial frames, spherical directions, and two-body orbit propagation |
+| [`Std.Astronomy.Ephemeris`](../pascal/std/astronomy/data.md), [`Std.Astronomy.Orientation`](../pascal/std/astronomy/data.md), [`Std.Astronomy.Tables`](../pascal/std/astronomy/data.md) | Offline ephemerides, Earth orientation, and reference tables |
 | [`Std.Audio`](../pascal/std/audio.md) | Mix PCM, decode WAV, MP3 and FLAC files and control native or simulated output |
 | `Std.Bytes` | Grow a packed byte buffer |
 | [`Std.Bytes.Scan`](../pascal/std/bytes/scan.md) | Find a delimiter in a packed byte array |
-| [`Std.Chemistry.Elements`](../pascal/std/chemistry.md#stdchemistryelements) | Pinned IUPAC CIAAW 2021 element catalogue (Z = 1..118) with interval, uncertainty, and missing weights |
-| [`Std.Chemistry.Formula`](../pascal/std/chemistry.md#stdchemistryformula) | Parse neutral, non-hydrated chemical formulas with nested groups and explicit notation errors |
-| [`Std.Chemistry.Isotopes`](../pascal/std/chemistry.md#stdchemistryisotopes) | Curated offline nuclide catalogue with separate CIAAW 2021 abundances and AME2020 masses |
+| [`Std.Chemistry.Elements`](../pascal/std/chemistry.md#stdchemistryelements) | Pinned IUPAC CIAAW 2024 element catalogue (Z = 1..118) with interval, uncertainty, and missing weights |
+| [`Std.Chemistry.Formula`](../pascal/std/chemistry.md#stdchemistryformula) | Parse neutral formulas, ions and hydrates with nested groups and explicit notation errors |
+| [`Std.Chemistry.Isotopes`](../pascal/std/chemistry.md#stdchemistryisotopes) | Curated offline nuclide catalogue with separate CIAAW 2024 abundances and AME2020 masses |
 | [`Std.Chemistry.MolarMass`](../pascal/std/chemistry.md#stdchemistrymolarmass) | Relative formula mass and typed molar mass with interval bounds, uncertainty propagation, and isotope mode |
 | [`Std.Chemistry.Solutions`](../pascal/std/chemistry.md#stdchemistrysolutions) | Amount and mass concentrations, unit conversions, and ideal dilution calculations |
-| [`Std.Chemistry.Stoichiometry`](../pascal/std/chemistry/stoichiometry.md) | Exact rational Gauss-Jordan balancing of neutral chemical equations with conservation checks |
+| [`Std.Chemistry.Stoichiometry`](../pascal/std/chemistry/stoichiometry.md) | Exact rational Gauss-Jordan balancing of neutral and ionic equations with conservation checks |
 | `Std.Collections.ArrayDeque` | Add and remove values at either end of a queue |
 | `Std.Collections.ArrayList` | Grow and edit an indexed sequence |
 | `Std.Collections.Arrays` | Copy slices and apply array algorithms |
@@ -86,6 +87,7 @@ The public catalogue is the `exports` list in
 | [`Std.Game.Tilemap`](../pascal/std/game/tilemap.md) | Project square and axial hexagonal cells, select cells, place objects and manage bounded regions |
 | [`Std.Game.Ui`](../pascal/std/game/ui.md) | Lay out and draw game controls, route input and turn accepted signals into ordered actions |
 | [`Std.Geography`](../pascal/std/geography.md) | Typed geographic coordinates, spherical great-circle solvers, Karney (2013) ellipsoidal geodesics, and ECEF conversions |
+| [`Std.Geography.Transforms`](../pascal/std/geography/transforms.md) | Geographic coordinate transformations |
 | [`Std.Graphics`](../pascal/std/graphics.md) | Draw ordered sprites and convert between world and drawable pixels |
 | [`Std.Graphics.Jpeg`](../pascal/std/graphics/jpeg.md) | Decode JPEG bytes without a window or device |
 | [`Std.Graphics.Png`](../pascal/std/graphics/png.md) | Decode PNG bytes without a window or device |
@@ -109,7 +111,8 @@ The public catalogue is the `exports` list in
 | `Std.Math.Integer` | Exact integer roots, divisibility, and combinatorics |
 | [`Std.Math.Interpolation`](../pascal/std/math/interpolation.md) | Piecewise linear interpolation, natural and clamped cubic splines, and 1D and 2D Bézier curves |
 | `Std.Math.Linear` | 2D, 3D, and 4D `float64` vectors, 3x3 and 4x4 matrices, and quaternions |
-| [`Std.Math.Linear.Dense`](../pascal/std/math/linear/dense.md) | Runtime-sized contiguous `float64` vectors, rectangular matrices, and direct LU, QR, and Cholesky solvers |
+| [`Std.Math.Linear.Dense`](../pascal/std/math/linear/dense.md) | Runtime-sized contiguous `float64` vectors, rectangular matrices, LU, QR, Cholesky, [symmetric eigenvalues and SVD](../pascal/std/math/linear/spectral.md) |
+| [`Std.Math.Linear.Sparse`](../pascal/std/math/linear/sparse.md) | Compressed sparse rows and matrix-vector products |
 | [`Std.Math.Numerics`](../pascal/std/math/numerics.md) | Compensated summation, checked `LogGamma`, root finding, differentiation, adaptive quadrature, minimization, and damped Newton solvers |
 | `Std.Math.Random` | Reproducible pseudorandom numbers with explicit state |
 | [`Std.Math.Rational`](../pascal/std/math/rational.md) | Exact canonical signed `int64` rational numbers with `int128` intermediate arithmetic |
@@ -239,10 +242,10 @@ Only that project can import units that are missing from its `exports` list.
 | `Std.Interop.C.Libraries` | `Std.Interop.C` |
 | `Std.Io.Fs.Path.Roots` | `Std.Io.Fs.Path` |
 | `Std.Math.Linear.Matrices`, `Std.Math.Linear.Quaternions`, `Std.Math.Linear.Vectors` | `Std.Math.Linear` |
-| `Std.Math.Linear.Dense.Cholesky`, `Std.Math.Linear.Dense.Lu`, `Std.Math.Linear.Dense.Ops`, `Std.Math.Linear.Dense.Qr`, `Std.Math.Linear.Dense.Storage` | `Std.Math.Linear.Dense` |
+| `Std.Math.Linear.Dense.Cholesky`, `Std.Math.Linear.Dense.Eigen`, `Std.Math.Linear.Dense.Jacobi`, `Std.Math.Linear.Dense.Lu`, `Std.Math.Linear.Dense.Ops`, `Std.Math.Linear.Dense.Qr`, `Std.Math.Linear.Dense.Rotation`, `Std.Math.Linear.Dense.Storage`, `Std.Math.Linear.Dense.Svd` | `Std.Math.Linear.Dense` |
 | `Std.Math.Numerics.Calculus`, `Std.Math.Numerics.Model`, `Std.Math.Numerics.Optimize`, `Std.Math.Numerics.Summation` | `Std.Math.Numerics` |
 | `Std.Math.Statistics.Descriptive`, `Std.Math.Statistics.Model`, `Std.Math.Statistics.Regression`, `Std.Math.Statistics.Uncertainty` | `Std.Math.Statistics` |
-| `Std.Math.Transforms.Model`, `Std.Math.Transforms.Fft` | `Std.Math.Transforms` |
+| `Std.Math.Transforms.Model`, `Std.Math.Transforms.Fft`, `Std.Math.Transforms.Butterflies` | `Std.Math.Transforms` |
 | `Std.Net.Http.Direct`, `Std.Net.Http.Duplex`, `Std.Net.Http.Exchange`, `Std.Net.Http.Proxy`, `Std.Net.Http.Retry` | `Std.Net.Http` |
 | `Std.Net.Http.Headers`, `Std.Net.Http.Model`, `Std.Net.Http.Response.Body`, `Std.Net.Http.Response.Head`, `Std.Net.Http.Target`, `Std.Net.Http.Transport`, `Std.Net.Http.Upload`, `Std.Net.Http.Wire` | `Std.Net.Http` |
 | `Std.Net.Http.Session`, `Std.Net.Http.Session.Pool`, `Std.Net.Http.Session.Worker` | `Std.Net.Http` |
@@ -251,7 +254,7 @@ Only that project can import units that are missing from its `exports` list.
 | `Std.Physics.Model` | `Std.Physics.*` |
 | `Std.Process.CommandLine.Help` | `Std.Process.CommandLine` |
 | `Std.Process.CommandLine.Model` | `Std.Process.CommandLine` |
-| `Std.Signal.Model`, `Std.Signal.Analysis`, `Std.Signal.Fir`, `Std.Signal.Biquad` | `Std.Signal` |
+| `Std.Signal.Model`, `Std.Signal.Analysis`, `Std.Signal.Fir`, `Std.Signal.Delay`, `Std.Signal.Biquad` | `Std.Signal` |
 | `Std.Test.Gui.Inspection` | `Std.Test.Gui` |
 | `Std.Test.Gui.Desktop`, `Std.Test.Gui.Platform` | `Std.Test.Gui.Window` |
 | `Std.Test.Terminal.Ansi`, `Std.Test.Terminal.Input`, `Std.Test.Terminal.Screen`, `Std.Test.Terminal.Style` | `Std.Test.Terminal` |
@@ -331,7 +334,8 @@ Moving a directory does not rename an API.
   `Std.Time.Calendar` owns civil date and time formats. `Std.Time.Zones`
   owns timestamp formats that carry an offset.
 - [`Std.Math.Linear`](../pascal/std/math/linear.md) owns fixed-size 2D, 3D, and 4D geometry and quaternions.
-  [`Std.Math.Linear.Dense`](../pascal/std/math/linear/dense.md) owns runtime-sized dense vectors, rectangular matrices, and direct solvers, independent of `Std.Units` and `Std.Text.*`.
+  [`Std.Math.Linear.Dense`](../pascal/std/math/linear/dense.md) owns runtime-sized dense vectors, rectangular matrices and factorizations, independent of `Std.Units` and `Std.Text.*`.
+  [`Std.Math.Linear.Sparse`](../pascal/std/math/linear/sparse.md) stores matrices in compressed sparse rows and shares the dense vector type.
 - [`Std.Math.Rational`](../pascal/std/math/rational.md) owns exact canonical `int64` fractions.
   [`Std.Math.Numerics`](../pascal/std/math/numerics.md) owns scalar summation, calculus, minimization, and damped Newton solvers.
   [`Std.Math.Interpolation`](../pascal/std/math/interpolation.md) owns piecewise linear, cubic spline, and Bézier evaluation.
@@ -347,12 +351,12 @@ Moving a directory does not rename an API.
   [`Std.Units.Vectors`](../pascal/std/units/vectors.md) owns typed 2D and 3D physical vectors, rotations, and rigid frame transforms; it imports `Std.Math.Linear` and `Std.Units` one way while `Std.Math.Linear` stays independent.
 - [`Std.Physics`](../pascal/std/physics.md) (`Constants`, `Mechanics`, `Gravity`) and its [domain units](../pascal/std/physics/domains.md) (`Thermodynamics`, `Electricity`, `Fluids`, `Optics`, `Acoustics`) provide continuous SI formulas over `Std.Units` and `Std.Units.Vectors`.
   Keep `Std.Physics.*` independent of `Std.Game` and convert SI lengths and durations to pixels and fixed ticks at the application boundary.
-- [`Std.Chemistry`](../pascal/std/chemistry.md) (`Elements`, `Isotopes`, `Formula`, `MolarMass`, `Solutions`) and [`Std.Chemistry.Stoichiometry`](../pascal/std/chemistry/stoichiometry.md) provide offline element/isotope catalogues, neutral formula parsing, interval-aware molar masses, solution calculations, and exact rational equation balancing over `Std.Units`, `Std.Physics.Constants`, `Std.Math.Rational`, and `Std.Math.Statistics`.
+- [`Std.Chemistry`](../pascal/std/chemistry.md) (`Elements`, `Isotopes`, `Formula`, `MolarMass`, `Solutions`) and [`Std.Chemistry.Stoichiometry`](../pascal/std/chemistry/stoichiometry.md) provide offline element/isotope catalogues, formula, ion and hydrate parsing, interval-aware molar masses, solution calculations, and exact rational equation balancing over `Std.Units`, `Std.Physics.Constants`, `Std.Math.Rational`, and `Std.Math.Statistics`.
   Charged formulas and ionic half-reactions remain out of scope.
 - [`Std.Geography`](../pascal/std/geography.md) owns geographic coordinates, reference ellipsoids, spherical great-circle solvers, Karney (2013) ellipsoidal geodesics, and ECEF `Position3` conversions over `Std.Units` and `Std.Units.Vectors`.
   Keep `Std.Geography` independent of devices, location permissions, map tiles, and network services.
 - [`Std.Astronomy`](../pascal/std/astronomy.md) owns two-part Julian Date epochs, explicit astronomical time scales, embedded IERS Bulletin C leap-second bounds, celestial frame rotations, spherical directions, and two-body orbit propagation over `Std.Units`, `Std.Units.Vectors`, and `Std.Math.DifferentialEquations`.
-  Keep `Std.Astronomy` offline without network access, downloaded ephemerides, or device dependencies.
+  Keep `Std.Astronomy` offline. Callers supply any external tables and ephemeris data.
 - `Std.Crypto` groups units by cryptographic capability. `Std.Crypto.Hash` owns
   cryptographic digests. `Std.Crypto.Hmac` uses SHA-256 for keyed authentication. `Std.Crypto.Random` owns secure randomness.
   `Std.Math.Random` owns reproducible random sequences.

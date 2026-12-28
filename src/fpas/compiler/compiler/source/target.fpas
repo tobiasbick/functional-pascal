@@ -63,12 +63,7 @@ begin
         return Types = ['float64', 'int32'];
       end if;
 
-      if Name = (if Windows then
-        '_scalb'
-      else
-        'ldexp'
-      end if)
-      then
+      if Name = 'ldexp' then
         return Types = ['float64', 'int32', 'float64'];
       end if;
 

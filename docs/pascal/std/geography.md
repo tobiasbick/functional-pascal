@@ -144,6 +144,8 @@ All public `Std.Geography` routines return `result of (T, GeographyError)` for r
 
 See the [geodesic route example](../../../examples/std/geography/geodesic_route.fpas) for antimeridian crossings, Flinders Peak to Buninyong, near-antipodal Karney Table 4 cases, and ECEF output.
 
+Use [Std.Geography.Transforms](geography/transforms.md) to apply explicit Helmert parameters or an angular shift grid.
+
 ## Source
 
 - [Geography model](../../../src/fpas/std/geography/model.fpas)

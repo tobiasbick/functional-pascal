@@ -16,10 +16,10 @@ bool worker_math_import(Compiler *c, CImport import)
         return false;
 #ifdef _WIN32
     const unsigned os = FPAS_OS_WINDOWS;
-    const char *file = "ucrtbase.dll", *copy_sign = "_copysign", *scale = "_scalb";
+    const char *file = "ucrtbase.dll", *copy_sign = "_copysign";
 #else
     const unsigned os = FPAS_OS_LINUX;
-    const char *file = "libm.so.6", *copy_sign = "copysign", *scale = "ldexp";
+    const char *file = "libm.so.6", *copy_sign = "copysign";
 #endif
     const char *abi = NULL; /* Parameters, then result: d = double, i = int32. */
     if (!strcmp(unit, "Std.Math") && !strcmp(name, "PlatformMath")) {
@@ -34,7 +34,7 @@ bool worker_math_import(Compiler *c, CImport import)
         for (size_t i = 0; i < sizeof(binary) / sizeof(*binary); ++i)
             if (!strcmp(symbol, binary[i])) abi = "ddd";
         if (!strcmp(symbol, copy_sign)) abi = "ddd";
-        if (!strcmp(symbol, scale)) abi = "did";
+        if (!strcmp(symbol, "ldexp")) abi = "did";
         if (!strcmp(symbol, "ilogb")) abi = "di";
         if (!strcmp(symbol, "fma")) abi = "dddd";
     } else if (!strcmp(unit, "Std.Text.Format.Scale") && !strcmp(name, "Math") && !strcmp(symbol, copy_sign)) {

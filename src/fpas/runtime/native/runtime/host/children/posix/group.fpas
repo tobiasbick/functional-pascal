@@ -88,6 +88,20 @@ begin
   end if;
 end function;
 
+// Open a pollable descriptor for Process. The caller must close it after the wait.
+// A negative result leaves the event loop on its timed wait.
+@Rt.Routine
+public function OpenExitDescriptor(Process: int32): int32;
+begin
+  const PidFdOpen: int64 := 434;
+  return cast Syscall(
+    PidFdOpen,
+    cast Process as uint32,
+    cast 0 as uint32,
+    cast 0 as uint32
+  ) as int32;
+end function;
+
 // Close a descriptor if present. Return whether the close succeeded.
 @Rt.Routine
 public function Close(Fd: int32): boolean;

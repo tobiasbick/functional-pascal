@@ -1,0 +1,248 @@
+// [Documentation](../../../../docs/pascal/std/geography/transforms.md)
+
+unit Std.Geography.Transforms;
+
+uses Std.Geography.Model as Model;
+uses Std.Math as Math;
+uses Std.Units as Units;
+uses Std.Units.Vectors as Vec;
+
+const ArcsecondsPerDegree: float64 := 3600.0;
+
+// Position-vector convention for a static, small-angle seven-parameter transformation.
+public type Helmert = record
+  // Input coordinate system.
+  public Source: Model.CoordinateReferenceSystem;
+  // Output coordinate system.
+  public Target: Model.CoordinateReferenceSystem;
+  // ECEF X translation in meters.
+  public XMeters: float64;
+  // ECEF Y translation in meters.
+  public YMeters: float64;
+  // ECEF Z translation in meters.
+  public ZMeters: float64;
+  // Right-handed rotation about X in arcseconds.
+  public XArcseconds: float64;
+  // Right-handed rotation about Y in arcseconds.
+  public YArcseconds: float64;
+  // Right-handed rotation about Z in arcseconds.
+  public ZArcseconds: float64;
+  // Additive scale change in parts per million.
+  public ScalePpm: float64;
+end record;
+
+// Regular, south-to-north, west-to-east grid of angular corrections.
+public type ShiftGrid = record
+  // Input coordinate system.
+  public Source: Model.CoordinateReferenceSystem;
+  // Output coordinate system.
+  public Target: Model.CoordinateReferenceSystem;
+  // Western node longitude in degrees.
+  public West: float64;
+  // Southern node latitude in degrees.
+  public South: float64;
+  // Positive angular spacing between columns in degrees.
+  public StepLongitude: float64;
+  // Positive angular spacing between rows in degrees.
+  public StepLatitude: float64;
+  // Number of nodes along each row.
+  public Columns: int64;
+  // Number of rows.
+  public Rows: int64;
+  // Node shifts toward the north in arcseconds, in row-major order.
+  public North: array of float64;
+  // Node shifts toward the east in arcseconds, in row-major order.
+  public East: array of float64;
+end record;
+
+function CheckFrames(
+  Point: Model.GeographicCoordinate;
+  Source: Model.CoordinateReferenceSystem;
+  Target: Model.CoordinateReferenceSystem
+): result of (Model.Ellipsoid, Model.GeographyError);
+begin
+  if not Model.SameSystem(Point.System, Source) then
+    return Error(Model.GeographyError.FrameMismatch(Point.System, Source));
+  end if;
+
+  if (Source is Model.CoordinateReferenceSystem.Sphere(_)) or (Target is
+    Model.CoordinateReferenceSystem.Sphere(_))
+    or (Point.HeightRef <> Model.HeightReference.Ellipsoidal)
+  then
+    return Error(Model.GeographyError.UnsupportedFrameConversion(Source, Target));
+  end if;
+
+  if (Math.Abs(
+    Point.Latitude.ToRadians()
+  ) > Math.Pi / 2.0) or (Math.Abs(Point.Longitude.ToRadians()) > Math.Pi)
+  then
+    return Error(Model.GeographyError.OutOfRange);
+  end if;
+
+  return Model.EllipsoidForSystem(Target);
+end function;
+
+// Convert an Earth-fixed Cartesian position to the output ellipsoid. Reject the geocenter.
+function Geodetic(
+  X: float64;
+  Y: float64;
+  Z: float64;
+  Shape: Model.Ellipsoid;
+  Target: Model.CoordinateReferenceSystem
+): result of (Model.GeographicCoordinate, Model.GeographyError);
+begin
+  const P: float64 := Math.Hypot(X, Y);
+  const A: float64 := Shape.SemiMajorAxis.ToMeters();
+  const E2: float64 := Shape.Flattening * (2.0 - Shape.Flattening);
+  if Math.Hypot(P, Z) <= E2 * A then
+    return Error(Model.GeographyError.OutOfRange);
+  end if;
+  const Lon: float64 := if P = 0.0 then
+    0.0
+  else
+    Math.Atan2(Y, X)
+  end if;
+  var Lat: float64 := Math.Atan2(Z, P * (1.0 - E2));
+  for Step: int64 := 1 to 16 do
+    const S: float64 := Math.Sin(Lat);
+    const C: float64 := Math.Cos(Lat);
+    const Q: float64 := Math.Sqrt(1.0 - E2 * S * S);
+    const Next: float64 := Math.Atan2(Z + E2 * A * S / Q, P);
+    if Math.Abs(Next - Lat) <= 1.0e-15 then
+      const Height: float64 := P * C + Z * S - A * Q;
+      return Model.GeographicCoordinate.Create(
+        Units.Angle.FromRadians(Lat), Units.Angle.FromRadians(Lon),
+        Units.Length.FromMeters(Height), Model.HeightReference.Ellipsoidal, Target
+      );
+    end if;
+
+    Lat := Next;
+  end for;
+
+  return Error(Model.GeographyError.ConvergenceFailed);
+end function;
+
+// Transform Point using Parameters in the position-vector convention.
+// Return a coordinate on the target ellipsoid or an error for invalid parameters, frames or convergence.
+public function ApplyHelmert(
+  Point: Model.GeographicCoordinate;
+  Parameters: Helmert
+): result of (Model.GeographicCoordinate, Model.GeographyError);
+begin
+  const Shape: Model.Ellipsoid := try CheckFrames(Point, Parameters.Source, Parameters.Target);
+  // A static terrestrial datum shift uses small rotations and a positive scale near unity.
+  if (Math.Abs(Parameters.XArcseconds) > ArcsecondsPerDegree)
+    or (Math.Abs(Parameters.YArcseconds) > ArcsecondsPerDegree)
+    or (Math.Abs(Parameters.ZArcseconds) > ArcsecondsPerDegree)
+    or (Math.Abs(Parameters.ScalePpm) >= 1.0e6)
+    or (Math.Abs(Point.Height.ToMeters()) > Math.MaxFinite / 16.0)
+    or (Math.Abs(Parameters.XMeters) > Math.MaxFinite / 16.0)
+    or (Math.Abs(Parameters.YMeters) > Math.MaxFinite / 16.0)
+    or (Math.Abs(Parameters.ZMeters) > Math.MaxFinite / 16.0)
+  then
+    return Error(Model.GeographyError.OutOfRange);
+  end if;
+  const Initial: Vec.Position3 := try Model.ToEcefPosition(Point);
+  const X: float64 := Initial.X().ToMeters();
+  const Y: float64 := Initial.Y().ToMeters();
+  const Z: float64 := Initial.Z().ToMeters();
+  const Rx: float64 := Math.Radians(Parameters.XArcseconds / ArcsecondsPerDegree);
+  const Ry: float64 := Math.Radians(Parameters.YArcseconds / ArcsecondsPerDegree);
+  const Rz: float64 := Math.Radians(Parameters.ZArcseconds / ArcsecondsPerDegree);
+  const Scale: float64 := 1.0 + Parameters.ScalePpm * 1.0e-6;
+  return Geodetic(
+    Parameters.XMeters + Scale * (X - Rz * Y + Ry * Z),
+    Parameters.YMeters + Scale * (Rz * X + Y - Rx * Z),
+    Parameters.ZMeters + Scale * (-Ry * X + Rx * Y + Z), Shape, Parameters.Target
+  );
+end function;
+
+function Interpolate(
+  Nodes: array of float64;
+  Row: int64;
+  Column: int64;
+  Width: int64;
+  U: float64;
+  V: float64
+): result of (float64, Model.GeographyError);
+begin
+  const Index: int64 := Row * Width + Column;
+  const A: float64 := Nodes[Index];
+  const B: float64 := Nodes[Index + 1];
+  const C: float64 := Nodes[Index + Width];
+  const D: float64 := Nodes[Index + Width + 1];
+  const Limit: float64 := 180.0 * ArcsecondsPerDegree;
+  if (Math.Abs(
+    A
+  ) > Limit) or (Math.Abs(B) > Limit) or (Math.Abs(C) > Limit) or (Math.Abs(D) > Limit)
+  then
+    return Error(Model.GeographyError.OutOfRange);
+  end if;
+
+  return Ok(((1.0 - U) * A + U * B) * (1.0 - V) + ((1.0 - U) * C + U * D) * V);
+end function;
+
+// Apply the bilinear angular correction in Grid to Point and preserve its ellipsoidal height.
+// Include all boundary nodes. Return OutOfRange for malformed grids or points outside the grid.
+public function ApplyGrid(
+  Point: Model.GeographicCoordinate;
+  Grid: ShiftGrid
+): result of (Model.GeographicCoordinate, Model.GeographyError);
+begin
+  discard try CheckFrames(Point, Grid.Source, Grid.Target);
+  if (Grid.Rows < 2) or (Grid.Columns < 2) or (Grid.North.Length() <> Grid.East.Length())
+    or (Grid.North.Length() div Grid.Columns <> Grid.Rows) or (Grid.North.Length() mod
+    Grid.Columns <> 0)
+    or (Math.Abs(Grid.West) > 180.0) or (Math.Abs(Grid.South) > 90.0)
+    or (Grid.StepLongitude <= 0.0) or (Grid.StepLatitude <= 0.0)
+    or (Grid.StepLongitude > 360.0) or (Grid.StepLatitude > 180.0)
+  then
+    return Error(Model.GeographyError.OutOfRange);
+  end if;
+  const Width: float64 := Grid.StepLongitude * (cast (Grid.Columns - 1) as float64);
+  const Height: float64 := Grid.StepLatitude * (cast (Grid.Rows - 1) as float64);
+  // Conversion from radians can put an exact boundary a few ulps outside the grid.
+  const Rounding: float64 := 2.0 * Math.Ulp(360.0);
+  var East: float64 := Math.Modulo(Point.LongitudeDegrees() - Grid.West, 360.0);
+  if Math.Abs(East) <= Rounding then
+    East := 0.0;
+  end if;
+
+  if East < 0.0 then
+    East := East + 360.0;
+  end if;
+
+  if 360.0 - East <= Rounding then
+    East := 0.0;
+  end if;
+  const North: float64 := Point.LatitudeDegrees() - Grid.South;
+  if (Width > 360.0) or (Grid.South + Height > 90.0) or (East > Width + Rounding) or (North <
+    -Rounding) or (North > Height + Rounding)
+  then
+    return Error(Model.GeographyError.OutOfRange);
+  end if;
+  const X: float64 := Math.Min(East, Width) / Grid.StepLongitude;
+  const Y: float64 := Math.Clamp(North, 0.0, Height) / Grid.StepLatitude;
+  const Column: int64 := if X >= (cast (Grid.Columns - 1) as float64) then
+    Grid.Columns - 2
+  else
+    cast Math.Floor(X) as int64
+  end if;
+  const Row: int64 := if Y >= (cast (Grid.Rows - 1) as float64) then
+    Grid.Rows - 2
+  else
+    cast Math.Floor(Y) as int64
+  end if;
+  const U: float64 := X - (cast Column as float64);
+  const V: float64 := Y - (cast Row as float64);
+  const Dy: float64 := try Interpolate(Grid.North, Row, Column, Grid.Columns, U, V);
+  const Dx: float64 := try Interpolate(Grid.East, Row, Column, Grid.Columns, U, V);
+  return Model.GeographicCoordinate.Create(
+    Units.Angle.FromRadians(Math.Radians(Point.LatitudeDegrees() + Dy / ArcsecondsPerDegree)),
+    Units.Angle.FromRadians(Math.Radians(Point.LongitudeDegrees() + Dx / ArcsecondsPerDegree)),
+    Point.Height, Model.HeightReference.Ellipsoidal, Grid.Target
+  );
+end function;
+
+end unit;
+

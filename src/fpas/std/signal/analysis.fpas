@@ -98,7 +98,7 @@ begin
   end case;
 end function;
 
-// Fill Weights in place with the coefficients of window Kind without allocating.
+// Fill Weights in place with the coefficients of window Kind.
 // Returns InvalidWindowLength when Weights is empty.
 public function FillWindow(
   Kind: Model.WindowKind;
@@ -180,7 +180,7 @@ begin
   end case;
 end function;
 
-// Multiply Input elementwise by Weights and store the result in Output without allocating.
+// Multiply Input elementwise by Weights and store the result in Output.
 // Returns InvalidWindowLength if Input is empty, or LengthMismatch if the three lengths differ.
 public function ApplyWindow(
   Input: array of float64;
@@ -558,8 +558,8 @@ begin
   );
 end function;
 
-// Copy FrameCount samples of ChannelIndex from frame-major Interleaved float64 data into Output
-// without allocating. Returns FrameCount on success.
+// Copy FrameCount samples of ChannelIndex from frame-major Interleaved float64 data into Output.
+// Return FrameCount on success.
 public function ExtractChannel(
   Interleaved: array of float64;
   Channels: int64;
@@ -586,7 +586,7 @@ begin
 end function;
 
 // Copy FrameCount samples of ChannelIndex from frame-major Interleaved float32 audio data
-// (such as Std.Audio.Block.Samples) into Output widened to float64 without allocating.
+// (such as Std.Audio.Block.Samples) into Output widened to float64.
 // Returns FrameCount on success.
 public function ExtractAudioChannel32(
   Interleaved: array of float32;

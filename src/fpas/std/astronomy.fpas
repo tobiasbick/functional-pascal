@@ -113,7 +113,7 @@ begin
 end function;
 
 // Convert `AtEpoch` to International Atomic Time (`TAI`).
-// Rejects `UT1` with `Error(IncompatibleTimeScale)` because converting `UT1` requires an explicit `UT1 - UTC` offset.
+// Rejects TDB without an external time model. Rejects `UT1` with `Error(IncompatibleTimeScale)` because converting `UT1` requires an explicit `UT1 - UTC` offset.
 // Returns `Ok(Epoch)` on `TimeScale.Tai` or an `AstronomyError`.
 public function ToTai(AtEpoch: Epoch): result of (Epoch, AstronomyError);
 begin
@@ -121,7 +121,7 @@ begin
 end function;
 
 // Convert `AtEpoch` to Terrestrial Time (`TT`).
-// Rejects `UT1` with `Error(IncompatibleTimeScale)` because converting `UT1` requires an explicit `UT1 - UTC` offset.
+// Rejects TDB without an external time model. Rejects `UT1` with `Error(IncompatibleTimeScale)` because converting `UT1` requires an explicit `UT1 - UTC` offset.
 // Returns `Ok(Epoch)` on `TimeScale.Tt` or an `AstronomyError`.
 public function ToTt(AtEpoch: Epoch): result of (Epoch, AstronomyError);
 begin
@@ -129,7 +129,7 @@ begin
 end function;
 
 // Convert `AtEpoch` to Coordinated Universal Time (`UTC`) using the embedded IERS Bulletin C leap-second table.
-// Rejects `UT1` and rejects `TAI`/`TT` epochs outside the table's validity window.
+// Rejects UT1 and TDB. Also rejects `TAI`/`TT` epochs outside the table's validity window.
 // Returns `Ok(Epoch)` on `TimeScale.Utc` or an `AstronomyError`.
 public function ToUtc(AtEpoch: Epoch): result of (Epoch, AstronomyError);
 begin
@@ -329,9 +329,9 @@ begin
   return Orbit.ElementsFromState(State, GravitationalParameter);
 end function;
 
-// Propagate an elliptic two-body Cartesian state `Initial` analytically by `ElapsedSeconds` (TT)
+// Propagate an elliptic two-body Cartesian state `Initial` analytically by `ElapsedSeconds` (TT or TDB)
 // using standard gravitational parameter `GravitationalParameter` (`m^3/s^2`).
-// Returns `Ok(CartesianState)` at the advanced TT epoch in `Initial.Frame`, or an `AstronomyError`.
+// Returns `Ok(CartesianState)` on the supplied time scale in `Initial.Frame`, or an `AstronomyError`.
 public function PropagateKepler(
   Initial: CartesianState;
   ElapsedSeconds: float64;
@@ -341,7 +341,7 @@ begin
   return Orbit.PropagateKepler(Initial, ElapsedSeconds, GravitationalParameter);
 end function;
 
-// Propagate a two-body Cartesian state `Initial` numerically by `ElapsedSeconds` (TT) with `Steps`
+// Propagate a two-body Cartesian state `Initial` numerically by `ElapsedSeconds` (TT or TDB) with `Steps`
 // fixed-step classical RK4 steps using standard gravitational parameter `GravitationalParameter` (`m^3/s^2`).
 // Returns `Ok(PropagationResult)` with final state, energy diagnostics, step count, and evaluations,
 // or an `AstronomyError`.
@@ -355,7 +355,7 @@ begin
   return Orbit.PropagateRk4(Initial, ElapsedSeconds, GravitationalParameter, Steps);
 end function;
 
-// Propagate a two-body Cartesian state `Initial` numerically by `ElapsedSeconds` (TT) with adaptive
+// Propagate a two-body Cartesian state `Initial` numerically by `ElapsedSeconds` (TT or TDB) with adaptive
 // Dormand-Prince RK45 using `GravitationalParameter` (`m^3/s^2`), `RelativeTolerance`,
 // `AbsoluteTolerance`, and step budget `MaxSteps`.
 // Returns `Ok(PropagationResult)` with final state, energy diagnostics, step count, and evaluations,

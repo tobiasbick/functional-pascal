@@ -7,19 +7,6 @@ uses Std.Chemistry.Stoichiometry as Stoichiometry;
 uses Std.Test as Test;
 uses Std.Test.Assert as Assert;
 
-function ExpectStoichiometryError(
-  Outcome: result of (Stoichiometry.BalancedEquation, Stoichiometry.ChemistryError)
-): Stoichiometry.ChemistryError;
-begin
-  case Outcome of
-    when Ok(_):
-      Assert.Fail('Expected stoichiometry error');
-      return Stoichiometry.ChemistryError.ImpossibleEquation;
-    when Error(const Cause: Stoichiometry.ChemistryError):
-      return Cause;
-  end case;
-end function;
-
 procedure AssertBalance(
   Reactants: array of string;
   Products: array of string;
@@ -50,79 +37,6 @@ begin
     Assert.Equal(ExpectedAtoms[I], Eq.ElementChecks[I].AtomsPerSide);
   end for;
 end procedure;
-
-procedure AssertAmbiguousError(Cause: Stoichiometry.ChemistryError; ExpectedNullity: int64);
-begin
-  case Cause of
-    when Stoichiometry.ChemistryError.AmbiguousEquation(const Nullity: int64):
-      Assert.Equal(ExpectedNullity, Nullity);
-    when Stoichiometry.ChemistryError.UnknownElement(_):
-      Assert.Fail('Expected AmbiguousEquation, got UnknownElement');
-    when Stoichiometry.ChemistryError.InvalidAtomicNumber(_):
-      Assert.Fail('Expected AmbiguousEquation, got InvalidAtomicNumber');
-    when Stoichiometry.ChemistryError.UnknownIsotope(_, _):
-      Assert.Fail('Expected AmbiguousEquation, got UnknownIsotope');
-    when Stoichiometry.ChemistryError.MissingAtomicWeight(_, _):
-      Assert.Fail('Expected AmbiguousEquation, got MissingAtomicWeight');
-    when Stoichiometry.ChemistryError.MissingIsotopeMass(_, _):
-      Assert.Fail('Expected AmbiguousEquation, got MissingIsotopeMass');
-    when Stoichiometry.ChemistryError.InvalidFormula(_, _, _):
-      Assert.Fail('Expected AmbiguousEquation, got InvalidFormula');
-    when Stoichiometry.ChemistryError.UnsupportedNotation(_, _):
-      Assert.Fail('Expected AmbiguousEquation, got UnsupportedNotation');
-    when Stoichiometry.ChemistryError.CountOverflow(_):
-      Assert.Fail('Expected AmbiguousEquation, got CountOverflow');
-    when Stoichiometry.ChemistryError.LimitExceeded(_):
-      Assert.Fail('Expected AmbiguousEquation, got LimitExceeded');
-    when Stoichiometry.ChemistryError.NonPositiveVolume:
-      Assert.Fail('Expected AmbiguousEquation, got NonPositiveVolume');
-    when Stoichiometry.ChemistryError.NonPositiveValue:
-      Assert.Fail('Expected AmbiguousEquation, got NonPositiveValue');
-    when Stoichiometry.ChemistryError.NegativeValue:
-      Assert.Fail('Expected AmbiguousEquation, got NegativeValue');
-    when Stoichiometry.ChemistryError.ZeroDivisor:
-      Assert.Fail('Expected AmbiguousEquation, got ZeroDivisor');
-    when Stoichiometry.ChemistryError.EmptyEquation:
-      Assert.Fail('Expected AmbiguousEquation, got EmptyEquation');
-    when Stoichiometry.ChemistryError.ImpossibleEquation:
-      Assert.Fail('Expected AmbiguousEquation, got ImpossibleEquation');
-    when Stoichiometry.ChemistryError.CoefficientOverflow:
-      Assert.Fail('Expected AmbiguousEquation, got CoefficientOverflow');
-    when Stoichiometry.ChemistryError.OutOfRange:
-      Assert.Fail('Expected AmbiguousEquation, got OutOfRange');
-  end case;
-end procedure;
-
-function IsStoichiometryErrorKind(
-  Actual: Stoichiometry.ChemistryError;
-  Expected: Stoichiometry.ChemistryError
-): boolean;
-begin
-  return case Actual of
-    when Stoichiometry.ChemistryError.EmptyEquation: Expected is
-      Stoichiometry.ChemistryError.EmptyEquation;
-    when Stoichiometry.ChemistryError.ImpossibleEquation: Expected is
-      Stoichiometry.ChemistryError.ImpossibleEquation;
-    when Stoichiometry.ChemistryError.UnsupportedNotation(_, _): Expected is
-      Stoichiometry.ChemistryError.UnsupportedNotation(_, _);
-    when Stoichiometry.ChemistryError.UnknownElement(_): false;
-    when Stoichiometry.ChemistryError.InvalidAtomicNumber(_): false;
-    when Stoichiometry.ChemistryError.UnknownIsotope(_, _): false;
-    when Stoichiometry.ChemistryError.MissingAtomicWeight(_, _): false;
-    when Stoichiometry.ChemistryError.MissingIsotopeMass(_, _): false;
-    when Stoichiometry.ChemistryError.InvalidFormula(_, _, _): false;
-    when Stoichiometry.ChemistryError.CountOverflow(_): false;
-    when Stoichiometry.ChemistryError.LimitExceeded(_): false;
-    when Stoichiometry.ChemistryError.NonPositiveVolume: false;
-    when Stoichiometry.ChemistryError.NonPositiveValue: false;
-    when Stoichiometry.ChemistryError.NegativeValue: false;
-    when Stoichiometry.ChemistryError.ZeroDivisor: false;
-    when Stoichiometry.ChemistryError.AmbiguousEquation(_): false;
-    when Stoichiometry.ChemistryError.CoefficientOverflow: Expected is
-      Stoichiometry.ChemistryError.CoefficientOverflow;
-    when Stoichiometry.ChemistryError.OutOfRange: false;
-  end case;
-end function;
 
 @Test.Fact('Balances unique reactions with exact integer coefficients and verified ElementChecks')
 procedure UniqueBalancedReactions();
@@ -173,64 +87,106 @@ begin
   );
 end procedure;
 
-@Test.Fact('Rejects empty, impossible, ambiguous, and charged equations')
+@Test.Fact('Ion equations conserve charge independently of atoms and hydrates conserve water')
+procedure SpeciesBalances();
+begin
+  AssertBalance(
+    ['CuSO4·5H2O'],
+    ['CuSO4', 'H2O'],
+    [1],
+    [1, 5],
+    ['H', 'O', 'S', 'Cu'],
+    [10, 9, 1, 1]
+  );
+  // Atom counts alone leave two independent solutions for this redox equation.
+  const Redox: Stoichiometry.BalancedEquation := Stoichiometry.BalanceFormulas(
+    ['Fe^2+', 'Ce^4+'], ['Fe^3+', 'Ce^3+']
+  ).Unwrap();
+  Assert.Equal(6, Redox.ChargePerSide);
+  Assert.Equal(2, Redox.ElementChecks.Length());
+  Assert.Equal(1, Redox.ReactantCoefficients[0]);
+  Assert.Equal(1, Redox.ReactantCoefficients[1]);
+  Assert.Equal(1, Redox.ProductCoefficients[0]);
+  Assert.Equal(1, Redox.ProductCoefficients[1]);
+  AssertBalance(['Fe^3+', 'Cl^-'], ['FeCl3'], [1, 3], [1], ['Cl', 'Fe'], [3, 1]);
+  AssertBalance(
+    ['MnO4^-', 'Fe^2+', 'H^+'],
+    ['Mn^2+', 'Fe^3+', 'H2O'],
+    [1, 5, 8],
+    [1, 5, 4],
+    ['H', 'O', 'Mn', 'Fe'],
+    [8, 4, 1, 5]
+  );
+  Assert.IsTrue(
+    Stoichiometry.BalanceFormulas(
+      ['Fe^2+'],
+      ['Fe^3+']
+    ) is Error(Stoichiometry.ChemistryError.ImpossibleEquation)
+  );
+  Assert.IsTrue(
+    Stoichiometry.BalanceFormulas(['H^9223372036854775807+', 'Cl^+'], ['HCl^+']) is Error(_)
+  );
+end procedure;
+
+@Test.Fact('Rejects empty, impossible, ambiguous, and unspecified charge notation')
 procedure EquationRejections();
 begin
   Assert.IsTrue(
-    IsStoichiometryErrorKind(
-      ExpectStoichiometryError(Stoichiometry.BalanceFormulas([], ['H2O'])),
-      Stoichiometry.ChemistryError.EmptyEquation
-    )
+    Stoichiometry.BalanceFormulas([], ['H2O']) is Error(Stoichiometry.ChemistryError.EmptyEquation)
   );
   Assert.IsTrue(
-    IsStoichiometryErrorKind(
-      ExpectStoichiometryError(Stoichiometry.BalanceFormulas(['H2', 'O2'], [])),
-      Stoichiometry.ChemistryError.EmptyEquation
-    )
+    Stoichiometry.BalanceFormulas(
+      ['H2', 'O2'],
+      []
+    ) is Error(Stoichiometry.ChemistryError.EmptyEquation)
   );
 
   Assert.IsTrue(
-    IsStoichiometryErrorKind(
-      ExpectStoichiometryError(Stoichiometry.BalanceFormulas(['H2'], ['O2'])),
-      Stoichiometry.ChemistryError.ImpossibleEquation
-    )
+    Stoichiometry.BalanceFormulas(
+      ['H2'],
+      ['O2']
+    ) is Error(Stoichiometry.ChemistryError.ImpossibleEquation)
   );
   Assert.IsTrue(
-    IsStoichiometryErrorKind(
-      ExpectStoichiometryError(Stoichiometry.BalanceFormulas(['H2O'], ['H2'])),
-      Stoichiometry.ChemistryError.ImpossibleEquation
-    )
+    Stoichiometry.BalanceFormulas(
+      ['H2O'],
+      ['H2']
+    ) is Error(Stoichiometry.ChemistryError.ImpossibleEquation)
   );
   // H2 + O2 + H2O -> O2 has rank 2 across 4 species (nullity 2), so Balance reports
   // AmbiguousEquation(2) before testing positive-orthant feasibility.
-  AssertAmbiguousError(
-    ExpectStoichiometryError(Stoichiometry.BalanceFormulas(['H2', 'O2', 'H2O'], ['O2'])),
-    2
+  Assert.IsTrue(
+    Stoichiometry.BalanceFormulas(
+      ['H2', 'O2', 'H2O'],
+      ['O2']
+    ) is Error(Stoichiometry.ChemistryError.AmbiguousEquation(2))
   );
   // Nullity-1 impossible equation: O balance forces O2 coefficient to zero.
   Assert.IsTrue(
-    IsStoichiometryErrorKind(
-      ExpectStoichiometryError(Stoichiometry.BalanceFormulas(['H2', 'O2'], ['H2'])),
-      Stoichiometry.ChemistryError.ImpossibleEquation
-    )
-  );
-
-  AssertAmbiguousError(
-    ExpectStoichiometryError(Stoichiometry.BalanceFormulas(['H2', 'O2', 'C'], ['H2O', 'CO2'])),
-    2
-  );
-  AssertAmbiguousError(
-    ExpectStoichiometryError(
-      Stoichiometry.BalanceFormulas(['H2', 'O2', 'C', 'N2'], ['H2O', 'CO2', 'NH3'])
-    ),
-    3
+    Stoichiometry.BalanceFormulas(
+      ['H2', 'O2'],
+      ['H2']
+    ) is Error(Stoichiometry.ChemistryError.ImpossibleEquation)
   );
 
   Assert.IsTrue(
-    IsStoichiometryErrorKind(
-      ExpectStoichiometryError(Stoichiometry.BalanceFormulas(['Fe3+', 'Cl-'], ['FeCl3'])),
-      Stoichiometry.ChemistryError.UnsupportedNotation(0, '')
-    )
+    Stoichiometry.BalanceFormulas(
+      ['H2', 'O2', 'C'],
+      ['H2O', 'CO2']
+    ) is Error(Stoichiometry.ChemistryError.AmbiguousEquation(2))
+  );
+  Assert.IsTrue(
+    Stoichiometry.BalanceFormulas(
+      ['H2', 'O2', 'C', 'N2'],
+      ['H2O', 'CO2', 'NH3']
+    ) is Error(Stoichiometry.ChemistryError.AmbiguousEquation(3))
+  );
+
+  Assert.IsTrue(
+    Stoichiometry.BalanceFormulas(
+      ['Fe3+', 'Cl-'],
+      ['FeCl3']
+    ) is Error(Stoichiometry.ChemistryError.UnsupportedNotation(3, _))
   );
 end procedure;
 
@@ -251,16 +207,10 @@ begin
 
   // Direct Balance empty reactant/product sides.
   Assert.IsTrue(
-    IsStoichiometryErrorKind(
-      ExpectStoichiometryError(Stoichiometry.Balance([], [H2O])),
-      Stoichiometry.ChemistryError.EmptyEquation
-    )
+    Stoichiometry.Balance([], [H2O]) is Error(Stoichiometry.ChemistryError.EmptyEquation)
   );
   Assert.IsTrue(
-    IsStoichiometryErrorKind(
-      ExpectStoichiometryError(Stoichiometry.Balance([H2], [])),
-      Stoichiometry.ChemistryError.EmptyEquation
-    )
+    Stoichiometry.Balance([H2], []) is Error(Stoichiometry.ChemistryError.EmptyEquation)
   );
 
   // Direct Balance rejects an empty ParsedFormula and a zero-count ElementCount.
@@ -271,10 +221,10 @@ begin
     TotalAtoms := 0
   );
   Assert.IsTrue(
-    IsStoichiometryErrorKind(
-      ExpectStoichiometryError(Stoichiometry.Balance([EmptySpecies], [H2])),
-      Stoichiometry.ChemistryError.ImpossibleEquation
-    )
+    Stoichiometry.Balance(
+      [EmptySpecies],
+      [H2]
+    ) is Error(Stoichiometry.ChemistryError.ImpossibleEquation)
   );
   const ZeroCountSpecies: Formula.ParsedFormula := Formula.ParsedFormula(
     Source := 'H0',
@@ -283,18 +233,15 @@ begin
     TotalAtoms := 0
   );
   Assert.IsTrue(
-    IsStoichiometryErrorKind(
-      ExpectStoichiometryError(Stoichiometry.Balance([ZeroCountSpecies], [H2])),
-      Stoichiometry.ChemistryError.ImpossibleEquation
-    )
+    Stoichiometry.Balance(
+      [ZeroCountSpecies],
+      [H2]
+    ) is Error(Stoichiometry.ChemistryError.ImpossibleEquation)
   );
 
   // Nullity-1 negative basis: ['H2', 'H2O'] -> ['O2'] requires negative H2 coeff.
   Assert.IsTrue(
-    IsStoichiometryErrorKind(
-      ExpectStoichiometryError(Stoichiometry.Balance([H2, H2O], [O2])),
-      Stoichiometry.ChemistryError.ImpossibleEquation
-    )
+    Stoichiometry.Balance([H2, H2O], [O2]) is Error(Stoichiometry.ChemistryError.ImpossibleEquation)
   );
 
   // CoefficientOverflow: H_1 -> H_(9223372036854775807) has exact basis [int64.max, 1],
@@ -317,10 +264,7 @@ begin
     TotalAtoms := 3
   );
   Assert.IsTrue(
-    IsStoichiometryErrorKind(
-      ExpectStoichiometryError(Stoichiometry.Balance([BigA], [BigB])),
-      Stoichiometry.ChemistryError.CoefficientOverflow
-    )
+    Stoichiometry.Balance([BigA], [BigB]) is Error(Stoichiometry.ChemistryError.CoefficientOverflow)
   );
 end procedure;
 

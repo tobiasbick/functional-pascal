@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "name": "bench-integer",
+  "kind": "program",
+  "entry": "integer.fpas",
+  "output": "../../build/benchmarks/bench-integer"
+}

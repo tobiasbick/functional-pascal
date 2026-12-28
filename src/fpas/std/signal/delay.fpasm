@@ -1,0 +1,177 @@
+// [Documentation](../../../../docs/pascal/std/signal.md#source)
+
+unit Std.Signal.Delay;
+
+// Clear the delay line or biquad registers in Data with one writable borrow.
+public procedure Clear(var Data: array of float64);
+begin
+  block entry:
+    %n: uint64 := span.len Data
+    jump test(0)
+
+  block test(%i: uint64):
+    %more: boolean := u64.ult %i, %n
+    branch %more, zero, done
+
+  block zero:
+    span.store<float64> Data, %i, 0.0
+    %next: uint64 := u64.add %i, 1
+    jump test(%next)
+
+  block done:
+    return
+end procedure;
+
+// Write Sample at Index in the channel starting at Base in Delay. Walk the ring backwards
+// in two contiguous runs. Return the dot product in tap order, including a partial group.
+public function Step(
+  Taps: array of float64;
+  var Delay: array of float64;
+  Base: int64;
+  Index: int64;
+  Sample: float64
+): float64;
+begin
+  block entry:
+    %n: uint64 := span.len Taps
+    %start: uint64 := u64.cast_i64 Base
+    %pos: uint64 := u64.cast_i64 Index
+    %at: uint64 := u64.add %start, %pos
+    span.store<float64> Delay, %at, Sample
+    %len: uint64 := u64.add %pos, 1
+    jump loop(0, %at, %len, 0.0)
+
+  block loop(%k: uint64, %p: uint64, %end: uint64, %acc: float64):
+    // Keep the order of the scalar additions when consuming four taps.
+    %remaining: uint64 := u64.sub %end, %k
+    %chunk: boolean := u64.uge %remaining, 4
+    branch %chunk, group, test
+
+  block group:
+    %p1: uint64 := u64.sub %p, 1
+    %k1: uint64 := u64.add %k, 1
+    %p2: uint64 := u64.sub %p, 2
+    %k2: uint64 := u64.add %k, 2
+    %p3: uint64 := u64.sub %p, 3
+    %k3: uint64 := u64.add %k, 3
+    %x0: float64 := span.load<float64> Delay, %p
+    %b0: float64 := span.load<float64> Taps, %k
+    %m0: float64 := f64.mul %x0, %b0
+    %a0: float64 := f64.add %acc, %m0
+    %x1: float64 := span.load<float64> Delay, %p1
+    %b1: float64 := span.load<float64> Taps, %k1
+    %m1: float64 := f64.mul %x1, %b1
+    %a1: float64 := f64.add %a0, %m1
+    %x2: float64 := span.load<float64> Delay, %p2
+    %b2: float64 := span.load<float64> Taps, %k2
+    %m2: float64 := f64.mul %x2, %b2
+    %a2: float64 := f64.add %a1, %m2
+    %x3: float64 := span.load<float64> Delay, %p3
+    %b3: float64 := span.load<float64> Taps, %k3
+    %m3: float64 := f64.mul %x3, %b3
+    %a3: float64 := f64.add %a2, %m3
+    %p4: uint64 := u64.sub %p, 4
+    %k4: uint64 := u64.add %k, 4
+    jump loop(%k4, %p4, %end, %a3)
+
+  block test:
+    %more: boolean := u64.ult %k, %end
+    branch %more, body, wrap
+
+  block body:
+    %value: float64 := span.load<float64> Delay, %p
+    %tap: float64 := span.load<float64> Taps, %k
+    %mul: float64 := f64.mul %value, %tap
+    %sum: float64 := f64.add %acc, %mul
+    %next: uint64 := u64.add %k, 1
+    // At the end of a run the cursor can wrap. No load uses it before the next run.
+    %prev: uint64 := u64.sub %p, 1
+    jump loop(%next, %prev, %end, %sum)
+
+  block wrap:
+    %rest: boolean := u64.ult %k, %n
+    %past: uint64 := u64.add %start, %n
+    %last: uint64 := u64.sub %past, 1
+    branch %rest, loop(%k, %last, %n, %acc), done
+
+  block done:
+    return %acc
+end function;
+
+// Round Value to a float32 audio sample. At or below half the smallest
+// float32 subnormal (2^-150) round to signed zero before the checked cast.
+public function Sample32(Value: float64): float32;
+begin
+  block entry:
+    %bits: uint64 := f64.bits_to_u64 Value
+    %magnitude: uint64 := u64.and %bits, $7FFFFFFFFFFFFFFF
+    %roundsToZero: boolean := u64.ule %magnitude, $3690000000000000
+    %zero: float64 := f64.mul Value, 0.0
+    %sample: float64 := select<float64> %roundsToZero, %zero, Value
+    %rounded: float32 := f32.cast_f64 %sample
+    return %rounded
+end function;
+
+// Filter Frames stereo or multichannel samples from Input into Output. S1 and S2
+// contain one register per channel. B0..B2 and A1..A2 are normalized biquad coefficients.
+public procedure Biquad32(
+  Input: array of float32;
+  var Output: array of float32;
+  var S1: array of float64;
+  var S2: array of float64;
+  Frames: int64;
+  B0: float64;
+  B1: float64;
+  B2: float64;
+  A1: float64;
+  A2: float64
+);
+begin
+  block entry:
+    %channels: uint64 := span.len S1
+    %frames: uint64 := u64.cast_i64 Frames
+    %count: uint64 := u64.mul %channels, %frames
+    jump channel(0)
+
+  block channel(%ch: uint64):
+    %more: boolean := u64.ult %ch, %channels
+    branch %more, start, done
+
+  block start:
+    %first: float64 := span.load<float64> S1, %ch
+    %second: float64 := span.load<float64> S2, %ch
+    jump sample(%ch, %first, %second)
+
+  block sample(%i: uint64, %z1: float64, %z2: float64):
+    %inside: boolean := u64.ult %i, %count
+    branch %inside, step, save
+
+  block step:
+    %value: float32 := span.load<float32> Input, %i
+    %x: float64 := f64.cast_f32 %value
+    %b0x: float64 := f64.mul B0, %x
+    %y: float64 := f64.add %b0x, %z1
+    %b1x: float64 := f64.mul B1, %x
+    %a1y: float64 := f64.mul A1, %y
+    %firstTerm: float64 := f64.sub %b1x, %a1y
+    %next1: float64 := f64.add %firstTerm, %z2
+    %b2x: float64 := f64.mul B2, %x
+    %a2y: float64 := f64.mul A2, %y
+    %next2: float64 := f64.sub %b2x, %a2y
+    %rounded: float32 := call Sample32(%y)
+    span.store<float32> Output, %i, %rounded
+    %next: uint64 := u64.add %i, %channels
+    jump sample(%next, %next1, %next2)
+
+  block save:
+    span.store<float64> S1, %ch, %z1
+    span.store<float64> S2, %ch, %z2
+    %nextChannel: uint64 := u64.add %ch, 1
+    jump channel(%nextChannel)
+
+  block done:
+    return
+end procedure;
+
+end unit;
+

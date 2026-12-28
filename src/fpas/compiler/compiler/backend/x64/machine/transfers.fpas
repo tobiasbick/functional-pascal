@@ -196,6 +196,22 @@ begin
   FollowPending(F, Edge, PendingMoves(F, Edge), B, Index, FallthroughTarget, var Jumps);
 end procedure;
 
+// Patch the single-byte displacement at Site in State to reach Destination.
+// Only use this for bounded instruction sequences.
+public procedure PatchShort(State: Mem.Address; Site: uint64; Destination: uint64);
+requires State <> Mem.NullAddress;
+begin
+  if not Code.HasFailed(State) then
+    const Distance: int64 := cast Destination as int64 - cast Site as int64 - 1;
+    if (Distance < -128) or (Distance > 127) then
+      Code.Put(State, Code.Failed, 1);
+      return;
+    end if;
+
+    Mem.StoreU8(Buffer.Data(Code.Output(State)), Site, cast (Code.Bits(Distance) and $ff) as uint8);
+  end if;
+end procedure;
+
 // Store the distance from the displacement at Site to the code offset Destination.
 public procedure Patch(State: Mem.Address; Site: uint64; Destination: uint64);
 begin

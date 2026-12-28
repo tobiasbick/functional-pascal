@@ -1,0 +1,354 @@
+// [Documentation](../../../../../docs/pascal/std/math/linear/spectral.md#source)
+
+unit Tests.Fpas.Std.Math.Linear.Spectral;
+
+uses Std.Math as Math;
+uses Std.Math.Linear.Dense as Dense;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+const Budget: int64 := 32;
+const Tolerance: float64 := 64.0 * Dense.Float64Epsilon;
+
+procedure ExpectError of T(
+  Expected: Dense.SpectralError;
+  Actual: result of (T, Dense.SpectralError)
+);
+begin
+  case Actual of
+    when Ok(_):
+      Assert.Fail('Expected spectral error');
+    when Error(const Cause: Dense.SpectralError):
+      Assert.Equal(Expected, Cause);
+  end case;
+end procedure;
+
+procedure CheckOrthonormal(Basis: Dense.Matrix);
+begin
+  const Gram: Dense.Matrix := Dense.Multiply(Basis.Transpose(), Basis).Unwrap();
+  const UnitMatrix: Dense.Matrix := Dense.Matrix.Identity(Basis.Columns()).Unwrap();
+  Assert.IsTrue(
+    Dense.MatrixNormMaxAbs(Dense.MatrixSubtract(Gram, UnitMatrix).Unwrap()) <= Tolerance
+  );
+end procedure;
+
+procedure CheckEigen(A: Dense.Matrix; Factors: Dense.EigenFactorization);
+begin
+  const V: Dense.Matrix := Factors.Eigenvectors;
+  const Values: Dense.Vector := Factors.Eigenvalues;
+  Assert.Equal(A.Rows(), Values.Length());
+  CheckOrthonormal(V);
+  for J: int64 := 0 to Values.Length() - 1 do
+    if J > 0 then
+      Assert.IsTrue(Values.Get(J - 1) <= Values.Get(J));
+    end if;
+    const Column: Dense.Vector := V.Column(J);
+    const Image: Dense.Vector := Dense.MultiplyVector(A, Column).Unwrap();
+    const Expected: Dense.Vector := Dense.VectorScale(Column, Values.Get(J));
+    const ErrorNorm: float64 := Dense.VectorNormInfinity(
+      Dense.VectorSubtract(Image, Expected).Unwrap()
+    );
+    Assert.IsTrue(ErrorNorm <= Tolerance * Dense.MatrixNormMaxAbs(A));
+  end for;
+end procedure;
+
+procedure CheckSvd(A: Dense.Matrix; ExpectedRank: int64);
+begin
+  const Factors: Dense.SvdFactorization := Dense.FactorSvd(A, Budget).Unwrap();
+  const U: Dense.Matrix := Factors.Left();
+  const V: Dense.Matrix := Factors.Right();
+  const Values: Dense.Vector := Factors.SingularValues();
+  Assert.Equal(ExpectedRank, Factors.Rank());
+  Assert.Equal(A.Rows(), U.Rows());
+  Assert.Equal(A.Columns(), V.Rows());
+  Assert.Equal(
+    if A.Rows() < A.Columns() then
+      A.Rows()
+    else
+      A.Columns()
+    end if, Values.Length()
+  );
+  CheckOrthonormal(U);
+  CheckOrthonormal(V);
+  for J: int64 := 0 to Values.Length() - 1 do
+    Assert.IsTrue(Values.Get(J) >= 0.0);
+    if J > 0 then
+      Assert.IsTrue(Values.Get(J - 1) >= Values.Get(J));
+    end if;
+  end for;
+  const Scale: float64 := Dense.MatrixNormMaxAbs(A);
+  for I: int64 := 0 to A.Rows() - 1 do
+    for J: int64 := 0 to A.Columns() - 1 do
+      var Rebuilt: float64 := 0.0;
+      for K: int64 := 0 to Values.Length() - 1 do
+        Rebuilt := Rebuilt + U.Get(I, K) * Values.Get(K) * V.Get(J, K);
+      end for;
+
+      Assert.IsTrue(Math.Abs(Rebuilt - A.Get(I, J)) <= Tolerance * Scale);
+    end for;
+  end for;
+end procedure;
+
+@Test.Fact('Eigenpairs of an indefinite matrix include the repeated invariant subspace')
+procedure RepeatedEigenvalues();
+begin
+  // A = 2I - 11ᵀ has eigenvalues -1, 2, 2.
+  const A: Dense.Matrix := Dense.Matrix.FromRows(
+    [
+      [1.0, -1.0, -1.0], [-1.0, 1.0, -1.0], [-1.0, -1.0, 1.0]
+    ]
+  ).Unwrap();
+  const Factors: Dense.EigenFactorization := Dense.FactorSymmetricEigen(A, Budget).Unwrap();
+  CheckEigen(A, Factors);
+  Assert.CloseTo(-1.0, Factors.Eigenvalues.Get(0), Tolerance);
+  Assert.CloseTo(2.0, Factors.Eigenvalues.Get(1), Tolerance);
+  Assert.CloseTo(2.0, Factors.Eigenvalues.Get(2), Tolerance);
+
+  const V: Dense.Matrix := Factors.Eigenvectors;
+  for I: int64 := 0 to 2 do
+    for J: int64 := 0 to 2 do
+      const Projector: float64 := V.Get(I, 1) * V.Get(J, 1) + V.Get(I, 2) * V.Get(J, 2);
+      Assert.CloseTo(
+        if I = J then
+          2.0 / 3.0
+        else
+          -1.0 / 3.0
+        end if, Projector, Tolerance
+      );
+    end for;
+  end for;
+
+  Assert.Equal(-1.0, A.Get(0, 1));
+end procedure;
+
+@Test.Fact('Both solvers enforce the sweep limit and allow an exact final sweep')
+procedure SweepLimit();
+begin
+  const Diag: Dense.Matrix := Dense.Matrix.FromRows([[3.0, 0.0], [0.0, -2.0]]).Unwrap();
+  const Sorted: Dense.EigenFactorization := Dense.FactorSymmetricEigen(Diag, 0).Unwrap();
+  Assert.Equal(0, Sorted.Sweeps);
+  Assert.Equal(-2.0, Sorted.Eigenvalues.Get(0));
+  CheckEigen(Diag, Sorted);
+  Assert.Equal(0, Dense.FactorSvd(Diag, 0).Unwrap().Sweeps());
+
+  const Pair: Dense.Matrix := Dense.Matrix.FromRows([[2.0, 1.0], [1.0, 2.0]]).Unwrap();
+  ExpectError(Dense.SpectralError.NotConverged(0, 0), Dense.FactorSymmetricEigen(Pair, 0));
+  ExpectError(Dense.SpectralError.NotConverged(0, 0), Dense.FactorSvd(Pair, 0));
+  const Eigen: Dense.EigenFactorization := Dense.FactorSymmetricEigen(Pair, 1).Unwrap();
+  Assert.Equal(1, Eigen.Sweeps);
+  Assert.Equal(1, Eigen.Rotations);
+  const Svd: Dense.SvdFactorization := Dense.FactorSvd(Pair, 1).Unwrap();
+  Assert.Equal(1, Svd.Sweeps());
+  Assert.Equal(1, Svd.Rotations());
+  Assert.CloseTo(3.0, Svd.SingularValues().Get(0), Tolerance);
+  Assert.CloseTo(1.0, Svd.SingularValues().Get(1), Tolerance);
+
+  const Three: Dense.Matrix := Dense.Matrix.FromRows(
+    [
+      [4.0, 1.0, 0.0], [1.0, 3.0, 1.0], [0.0, 1.0, 2.0]
+    ]
+  ).Unwrap();
+  ExpectError(Dense.SpectralError.NotConverged(1, 3), Dense.FactorSymmetricEigen(Three, 1));
+  ExpectError(Dense.SpectralError.NotConverged(1, 3), Dense.FactorSvd(Three, 1));
+  CheckEigen(Three, Dense.FactorSymmetricEigen(Three, Budget).Unwrap());
+  CheckSvd(Three, 3);
+end procedure;
+
+@Test.Fact('Spectral factors reject invalid shapes, asymmetry and invalid options')
+procedure InvalidInput();
+begin
+  const Empty: Dense.Matrix := Dense.Matrix.Zeros(0, 9223372036854775807).Unwrap();
+  ExpectError(Dense.SpectralError.EmptyInput, Dense.FactorSymmetricEigen(Empty, 0));
+  ExpectError(Dense.SpectralError.EmptyInput, Dense.FactorSvd(Empty, 0));
+  ExpectError(
+    Dense.SpectralError.NotSquare(1, 2),
+    Dense.FactorSymmetricEigen(Dense.Matrix.Zeros(1, 2).Unwrap(), 1)
+  );
+  const A: Dense.Matrix := Dense.Matrix.FromRows([[1.0, 1.0], [0.0, 1.0]]).Unwrap();
+  ExpectError(Dense.SpectralError.Asymmetric(0, 1), Dense.FactorSymmetricEigen(A, Budget));
+  ExpectError(Dense.SpectralError.InvalidSweepLimit, Dense.FactorSymmetricEigen(A, -1));
+  ExpectError(Dense.SpectralError.InvalidSweepLimit, Dense.FactorSvd(A, -1));
+  ExpectError(
+    Dense.SpectralError.InvalidRankTolerance,
+    Dense.FactorSvdWithTolerance(A, Budget, -0.5)
+  );
+end procedure;
+
+@Test.Fact('Thin SVD reconstructs tall, wide, dependent and zero matrices')
+procedure SvdShapes();
+begin
+  const Tall: Dense.Matrix := Dense.Matrix.FromRows(
+    [
+      [1.0, 2.0], [3.0, 5.0], [7.0, 11.0], [4.0, 0.0]
+    ]
+  ).Unwrap();
+  CheckSvd(Tall, 2);
+  CheckSvd(Tall.Transpose(), 2);
+  const Dependent: Dense.Matrix := Dense.Matrix.FromRows(
+    [
+      [0.0, 1.0, 3.0], [0.0, 2.0, 6.0], [0.0, 4.0, 12.0], [0.0, 3.0, 9.0]
+    ]
+  ).Unwrap();
+  CheckSvd(Dependent, 1);
+  CheckSvd(Dependent.Transpose(), 1);
+  CheckSvd(Dense.Matrix.Zeros(3, 5).Unwrap(), 0);
+  CheckSvd(Dense.Matrix.Identity(4).Unwrap(), 4);
+  const Row: Dense.Matrix := Dense.Matrix.FromRows([[3.0, -4.0]]).Unwrap();
+  CheckSvd(Row, 1);
+  CheckSvd(Row.Transpose(), 1);
+  const Scalar: Dense.Matrix := Dense.Matrix.FromRows([[-4.0]]).Unwrap();
+  CheckEigen(Scalar, Dense.FactorSymmetricEigen(Scalar, 0).Unwrap());
+end procedure;
+
+@Test.Fact('Proportional columns converge and tiny independent components survive cancellation')
+procedure ProportionalColumns();
+begin
+  const RankOne: Dense.Matrix := Dense.Matrix.Generate(
+    8, 8,
+    function(I: int64; J: int64): float64 begin
+      return cast ((I + 1) * (J + 1)) as float64;
+    end function
+  ).Unwrap();
+  CheckSvd(RankOne, 1);
+  const Tiny: float64 := Math.MinPositive;
+  CheckSvd(Dense.Matrix.FromRows([[1.0, 0.0], [0.0, Tiny], [0.0, Tiny]]).Unwrap(), 1);
+  CheckSvd(Dense.Matrix.FromRows([[1.0, Tiny], [1.0, 0.0], [0.0, Tiny]]).Unwrap(), 1);
+  const A: Dense.Matrix := Dense.Matrix.FromRows([[1.0, 1.0], [0.0, 1.0e-24]]).Unwrap();
+  CheckSvd(A, 1);
+  Assert.Equal(2, Dense.FactorSvdWithTolerance(A, Budget, 0.0).Unwrap().Rank());
+end procedure;
+
+@Test.Fact('Minimum-norm solve reuses singular vectors for dependent and wide systems')
+procedure LeastSquares();
+begin
+  const A: Dense.Matrix := Dense.Matrix.FromRows([[1.0, 2.0], [2.0, 4.0], [0.0, 0.0]]).Unwrap();
+  const Factors: Dense.SvdFactorization := Dense.FactorSvd(A, Budget).Unwrap();
+  Assert.Equal(1, Factors.Rank());
+  const B: Dense.Vector := Dense.Vector.FromArray([5.0, 10.0, 7.0]).Unwrap();
+  const X: Dense.Vector := Factors.SolveLeastSquares(B).Unwrap();
+  Assert.CloseTo(1.0, X.Get(0), Tolerance);
+  Assert.CloseTo(2.0, X.Get(1), Tolerance);
+  const Residual: Dense.Vector := Dense.Residual(A, X, B).Unwrap();
+  Assert.IsTrue(
+    Dense.VectorNormInfinity(Dense.MultiplyTransposeVector(A, Residual).Unwrap()) <= 4.0 * Tolerance
+  );
+  const Again: Dense.Vector := Factors.SolveLeastSquares(Dense.VectorScale(B, -1.0)).Unwrap();
+  Assert.CloseTo(-1.0, Again.Get(0), Tolerance);
+  ExpectError(
+    Dense.SpectralError.DimensionMismatch(3, 0),
+    Factors.SolveLeastSquares(Dense.Vector.Empty())
+  );
+
+  const Wide: Dense.Matrix := Dense.Matrix.FromRows([[1.0, 1.0, 0.0], [0.0, 0.0, 1.0]]).Unwrap();
+  const Y: Dense.Vector := Dense.Vector.FromArray([8.0, 3.0]).Unwrap();
+  const Z: Dense.Vector := Dense.FactorSvd(Wide, Budget).Unwrap().SolveLeastSquares(Y).Unwrap();
+  Assert.CloseTo(4.0, Z.Get(0), Tolerance);
+  Assert.CloseTo(4.0, Z.Get(1), Tolerance);
+  Assert.CloseTo(3.0, Z.Get(2), Tolerance);
+  const Zero: Dense.SvdFactorization := Dense.FactorSvd(
+    Dense.Matrix.Zeros(2, 1).Unwrap(),
+    0
+  ).Unwrap();
+  Assert.Equal(0.0, Zero.SolveLeastSquares(Y).Unwrap().Get(0));
+end procedure;
+
+@Test.Fact('Rank cutoff is strict, relative and independent of the convergence test')
+procedure RankThreshold();
+begin
+  const Diag: Dense.Matrix := Dense.Matrix.FromRows([[2.0, 0.0], [0.0, 0.5]]).Unwrap();
+  const Truncated: Dense.SvdFactorization := Dense.FactorSvdWithTolerance(Diag, 0, 0.25).Unwrap();
+  Assert.Equal(1, Truncated.Rank());
+  Assert.Equal(0.5, Truncated.SingularValues().Get(1));
+  Assert.Equal(
+    0.0,
+    Truncated.SolveLeastSquares(Dense.Vector.Filled(2, 1.0).Unwrap()).Unwrap().Get(1)
+  );
+  Assert.Equal(2, Dense.FactorSvdWithTolerance(Diag, 0, 0.24).Unwrap().Rank());
+  Assert.Equal(
+    1,
+    Dense.FactorSvdWithTolerance(Dense.MatrixScale(Diag, 1.0e-200), 0, 0.25).Unwrap().Rank()
+  );
+
+  const Mixed: Dense.Matrix := Dense.Matrix.FromRows([[1.0e200, 0.0], [0.0, 1.0e-200]]).Unwrap();
+  Assert.Equal(1, Dense.FactorSvd(Mixed, 0).Unwrap().Rank());
+  const Full: Dense.SvdFactorization := Dense.FactorSvdWithTolerance(Mixed, 0, 0.0).Unwrap();
+  Assert.Equal(2, Full.Rank());
+  Assert.Equal(1.0e-200, Full.SingularValues().Get(1));
+  CheckSvd(Dense.Matrix.FromRows([[1.0e200, 1.0e-200], [0.0, 1.0e-200]]).Unwrap(), 1);
+end procedure;
+
+@Test.Fact('Least squares retains tiny right rotations for either column order')
+procedure TinyRotations();
+begin
+  // The scaled cross product is subnormal in the first case and rounds to
+  // zero in the second. Both rotation sines still fit in float64.
+  const Large: float64 := Math.ScaleByPowerOfTwo(1.0, 1022);
+  for Small: float64 in [1.0, Dense.Float64Epsilon] do
+    const B: Dense.Vector := Dense.Vector.FromArray([0.0, Large * Small]).Unwrap();
+    for I: int64 := 0 to 1 do
+      const A: Dense.Matrix := if I = 0 then
+        Dense.Matrix.FromRows([[Large, Small], [0.0, Small]]).Unwrap()
+      else
+        Dense.Matrix.FromRows([[Small, Large], [Small, 0.0]]).Unwrap()
+      end if;
+      const Factors: Dense.SvdFactorization := Dense.FactorSvdWithTolerance(
+        A,
+        Budget,
+        0.0
+      ).Unwrap();
+      Assert.Equal(2, Factors.Rank());
+      const X: Dense.Vector := Factors.SolveLeastSquares(B).Unwrap();
+      Assert.CloseTo(-1.0, X.Get(I) / Small, Tolerance);
+      Assert.CloseTo(1.0, X.Get(1 - I) / Large, Tolerance);
+      const Residual: Dense.Vector := Dense.Residual(A, X, B).Unwrap();
+      Assert.IsTrue(Dense.VectorNormInfinity(Residual) <= Tolerance * B.Get(1));
+    end for;
+  end for;
+end procedure;
+
+@Test.Fact('Spectral factors scale large and subnormal data and report unrepresentable answers')
+procedure Range();
+begin
+  const Pair: Dense.Matrix := Dense.Matrix.FromRows([[2.0, 1.0], [1.0, 2.0]]).Unwrap();
+  const Large: Dense.Matrix := Dense.MatrixScale(Pair, 4.0e307);
+  CheckEigen(Large, Dense.FactorSymmetricEigen(Large, Budget).Unwrap());
+  CheckSvd(Large, 2);
+  const Tiny: Dense.Matrix := Dense.MatrixScale(Pair, Math.MinPositive);
+  const Lambda: Dense.Vector := Dense.FactorSymmetricEigen(Tiny, Budget).Unwrap().Eigenvalues;
+  Assert.Equal(Math.MinPositive, Lambda.Get(0));
+  Assert.Equal(3.0 * Math.MinPositive, Lambda.Get(1));
+  const Values: Dense.Vector := Dense.FactorSvd(Tiny, Budget).Unwrap().SingularValues();
+  Assert.Equal(3.0 * Math.MinPositive, Values.Get(0));
+  Assert.Equal(Math.MinPositive, Values.Get(1));
+
+  const Huge: Dense.Matrix := Dense.Matrix.Filled(2, 2, Math.MaxFinite).Unwrap();
+  ExpectError(Dense.SpectralError.OutOfRange, Dense.FactorSymmetricEigen(Huge, Budget));
+  ExpectError(Dense.SpectralError.OutOfRange, Dense.FactorSvd(Huge, Budget));
+  const Small: Dense.SvdFactorization := Dense.FactorSvd(
+    Dense.Matrix.FromRows([[0.5]]).Unwrap(),
+    0
+  ).Unwrap();
+  ExpectError(
+    Dense.SpectralError.OutOfRange,
+    Small.SolveLeastSquares(Dense.Vector.Filled(1, Math.MaxFinite).Unwrap())
+  );
+  const Tall: Dense.SvdFactorization := Dense.FactorSvd(
+    Dense.Matrix.Filled(2, 1, 2.0).Unwrap(),
+    0
+  ).Unwrap();
+  const Fit: Dense.Vector := Tall.SolveLeastSquares(
+    Dense.Vector.Filled(2, Math.MaxFinite).Unwrap()
+  ).Unwrap();
+  Assert.CloseTo(0.5, Fit.Get(0) / Math.MaxFinite, Tolerance);
+  const Max: Dense.SvdFactorization := Dense.FactorSvd(
+    Dense.Matrix.Filled(1, 1, Math.MaxFinite).Unwrap(),
+    0
+  ).Unwrap();
+  Assert.Equal(
+    0.0,
+    Max.SolveLeastSquares(Dense.Vector.Filled(1, Math.MinPositive).Unwrap()).Unwrap().Get(0)
+  );
+end procedure;
+
+end unit;
+

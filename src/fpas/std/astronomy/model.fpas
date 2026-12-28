@@ -49,6 +49,8 @@ public type TimeScale = enum
   Tt;
   // Universal Time 1, tied to Earth's rotation angle.
   Ut1;
+  // Barycentric Dynamical Time, supplied externally for planetary ephemerides.
+  Tdb;
 end enum;
 
 // Celestial and terrestrial reference frames supported by Std.Astronomy.

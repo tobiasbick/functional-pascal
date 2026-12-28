@@ -1,0 +1,392 @@
+// [Documentation](../../docs/README.md)
+
+unit Endless.Forester;
+
+uses Std.Game.Tilemap as Tm;
+
+uses Endless.Forester.District as District;
+uses Endless.Paths as Paths;
+uses Endless.World as World;
+
+// Duration of one hex crossing in simulation ticks.
+public const WalkTicks: int32 := 20;
+
+// Seedlings in a full bag.
+public const Capacity: int32 := 3;
+
+// Active interaction with the player.
+public type Mode = enum
+  // Normal map controls.
+  Map;
+  // Show the resident's commands.
+  Panel;
+  // Await a planting site.
+  PlantHere;
+  // Await a walking destination.
+  WalkHere;
+  // Mark the forest district on the map.
+  Mark;
+end enum;
+
+// Work orders. A finished one-off job returns control to the resident.
+public type Job = enum
+  // Find and maintain a local grove.
+  Tend;
+  // Plant one tree at the chosen site.
+  Plant;
+  // Walk to the chosen destination.
+  Visit;
+  // Inspect a tree before returning to the cottage.
+  Inspect;
+  // Return home for a break.
+  Home;
+  // Stay put until the next command.
+  Wait;
+end enum;
+
+// Current activity, independent of the job that follows a refill.
+public type Phase = enum
+  // Decide where to go next.
+  Ready;
+  // Move along one dry edge.
+  Walking;
+  // Dig and place one seedling.
+  Digging;
+  // Replenish the bag at home.
+  Restocking;
+  // Look up and greet the player.
+  Greeting;
+  // Nap at home between patrols.
+  Sleeping;
+  // Wait on a player's instruction.
+  Waiting;
+end enum;
+
+// Reason for rejecting a click.
+public type Notice = enum
+  // No error.
+  Quiet;
+  // The site must be explored, dry and empty.
+  NeedLand;
+  // The destination is cut off.
+  NoPath;
+end enum;
+
+// A single cottage and its resident. All times use the simulation clock.
+public type State = record
+  // True when Fips has moved in.
+  public Placed: boolean := false;
+  // Site of the cottage.
+  public Hut: Tm.Cell := Tm.Cell(X := 0, Y := 0);
+  // Last occupied tile.
+  public Pos: Tm.Cell := Tm.Cell(X := 0, Y := 0);
+  // End of the current stride.
+  public Next: Tm.Cell := Tm.Cell(X := 0, Y := 0);
+  // Destination of a player order or patrol.
+  public Goal: Tm.Cell := Tm.Cell(X := 0, Y := 0);
+  // Pending job, retained during a supply trip.
+  public Order: Job := Job.Tend;
+  // Activity shown by the sprite and control panel.
+  public Doing: Phase := Phase.Ready;
+  // Elapsed ticks in the current activity.
+  public Age: int32 := 0;
+  // Remaining ticks of eye contact after a click.
+  public Attention: int32 := 0;
+  // Seedlings left in the bag.
+  public Stock: int32 := Capacity;
+  // Number of completed patrols for choosing the next tree to check.
+  public Patrol: int64 := 0;
+  // Permanent sites for automatic planting and patrols.
+  public Sites: District.Area := [:];
+  // Uncommitted marks while choosing a district.
+  public Draft: District.Area := [:];
+  // Active map interaction.
+  public Input: Mode := Mode.Map;
+  // Feedback for the last invalid target.
+  public Message: Notice := Notice.Quiet;
+end record;
+
+procedure BeginPhase(var F: State; Value: Phase);
+begin
+  F.Doing := Value;
+  F.Age := 0;
+end procedure;
+
+function Clearing(Island: World.State; Pos: Tm.Cell): boolean;
+begin
+  return Paths.Dry(Island, Pos) and not Island.Tiles[Pos.Id()].Occupied
+    and (Island.Tiles[Pos.Id()].Trees = World.Cover.Bare);
+end function;
+
+// Give F a new Order with destination Goal. Finish a stride already in progress.
+public procedure Command(var F: State; Order: Job; Goal: Tm.Cell);
+requires F.Placed;
+begin
+  F.Attention := 0;
+  F.Order := Order;
+  F.Goal := Goal;
+  F.Message := Notice.Quiet;
+  F.Input := Mode.Panel;
+  if F.Doing <> Phase.Walking then
+    BeginPhase(var F, Phase.Ready);
+  end if;
+end procedure;
+
+// Apply Value to the district draft of F on Island. Cancel by leaving marking mode.
+public procedure EditDistrict(var F: State; Island: World.State; Value: District.Edit);
+requires F.Placed and (F.Input = Mode.Mark);
+begin
+  F.Message := Notice.Quiet;
+  case Value of
+    when District.Edit.All:
+      F.Draft := District.Around(Island, F.Hut, true);
+    when District.Edit.Clear:
+      F.Draft := [:];
+    when District.Edit.Apply:
+      F.Sites := F.Draft;
+      F.Draft := [:];
+      const Home: Tm.Cell := F.Hut;
+      Command(var F, Job.Tend, Home);
+  end case;
+end procedure;
+
+// Move F into the finished cottage at Pos on Island and start automatic tending.
+public procedure MoveIn(var F: State; var Island: World.State; Pos: Tm.Cell);
+requires not F.Placed and Paths.Dry(Island, Pos) and Island.Tiles[Pos.Id()].Occupied;
+begin
+  F := State(
+    Placed := true, Hut := Pos, Pos := Pos, Next := Pos, Goal := Pos,
+    Doing := Phase.Greeting, Sites := District.Around(Island, Pos, false)
+  );
+  World.ScoutAt(var Island, World.Resident.Forester, Pos);
+end procedure;
+
+// Handle a pending order for F at Pos on Island.
+public procedure Choose(var F: State; var Island: World.State; Pos: Tm.Cell);
+begin
+  if (F.Input = Mode.Mark) and (Pos.Id() in Island.Tiles) then
+    if District.Toggle(var F.Draft, Island, Pos) then
+      F.Message := Notice.Quiet;
+    else
+      F.Message := Notice.NeedLand;
+    end if;
+
+    return;
+  elsif F.Placed
+    and ((F.Input = Mode.PlantHere) or (F.Input = Mode.WalkHere))
+  then
+    const Unknown: boolean := (F.Input = Mode.WalkHere) and (Pos.Id() in Island.Tiles)
+      and (Island.Tiles[Pos.Id()].Sight = World.Fog.Hidden);
+    if not Unknown and (not Paths.Dry(
+      Island,
+      Pos
+    ) or ((F.Input = Mode.PlantHere) and not Clearing(Island, Pos)))
+    then
+      F.Message := Notice.NeedLand;
+      return;
+    end if;
+
+    if not Unknown and not (Pos.Id() in Paths.Search(Island, F.Pos).Parent) then
+      F.Message := Notice.NoPath;
+      return;
+    end if;
+    const Order: Job := if F.Input = Mode.PlantHere then
+      Job.Plant
+    else
+      Job.Visit
+    end if;
+    Command(var F, Order, Pos);
+  else
+    return;
+  end if;
+
+  Island.Selected := Some(Pos);
+end procedure;
+
+// Revalidate F after terraforming Island. Rescue a stranded resident at the cottage.
+public procedure TerrainChanged(var Island: World.State; var F: State);
+begin
+  if not F.Placed then
+    return;
+  end if;
+  const Reach: Paths.Routes := Paths.Search(Island, F.Hut);
+  if not (F.Pos.Id() in Reach.Parent) then
+    F.Pos := F.Hut;
+    F.Next := F.Hut;
+    F.Order := Job.Tend;
+    BeginPhase(var F, Phase.Greeting);
+  elsif (F.Doing = Phase.Walking) and not Paths.CanStep(Island, F.Pos, F.Next) then
+    BeginPhase(var F, Phase.Ready);
+  elsif (F.Doing = Phase.Digging) and not Clearing(Island, F.Pos) then
+    F.Order := Job.Tend;
+    BeginPhase(var F, Phase.Ready);
+  end if;
+
+  World.ScoutAt(var Island, World.Resident.Forester, F.Pos);
+end procedure;
+
+procedure Travel(Reach: Paths.Routes; Goal: Tm.Cell; var F: State);
+begin
+  F.Next := Paths.FirstStep(Reach, Goal);
+  BeginPhase(var F, Phase.Walking);
+end procedure;
+
+procedure Plan(var F: State; Island: World.State);
+begin
+  if F.Order = Job.Wait then
+    BeginPhase(var F, Phase.Waiting);
+    return;
+  end if;
+
+  const Reach: Paths.Routes := Paths.Search(Island, F.Pos);
+  if (F.Order = Job.Visit) and (Island.Tiles[F.Goal.Id()].Sight = World.Fog.Hidden) then
+    const Edge: option of Tm.Cell := Paths.Frontier(Island, Reach, [F.Goal]);
+    if Edge is Some(_) then
+      Travel(Reach, Edge.Unwrap(), var F);
+      return;
+    end if;
+  end if;
+
+  if F.Order in [Job.Plant, Job.Visit, Job.Inspect] then
+    if not (F.Goal.Id() in Reach.Parent) or ((F.Order = Job.Plant) and not Clearing(
+      Island,
+      F.Goal
+    ))
+    then
+      F.Order := Job.Tend;
+      F.Message := Notice.NoPath;
+    end if;
+  end if;
+
+  if (F.Order = Job.Home) or ((F.Stock = 0) and (F.Order <> Job.Visit)) then
+    if F.Pos <> F.Hut then
+      Travel(Reach, F.Hut, var F);
+    else
+      if F.Order = Job.Home then
+        F.Order := Job.Tend;
+      end if;
+
+      BeginPhase(var F, Phase.Restocking);
+    end if;
+
+    return;
+  end if;
+
+  if F.Order in [Job.Visit, Job.Inspect] then
+    if F.Pos = F.Goal then
+      F.Order := Job.Tend;
+      BeginPhase(var F, Phase.Greeting);
+    else
+      Travel(Reach, F.Goal, var F);
+    end if;
+
+    return;
+  end if;
+
+  const Site: option of Tm.Cell := if F.Order = Job.Plant then
+    Some(F.Goal)
+  else
+    District.Destination(F.Sites, Island, Reach)
+  end if;
+  if Site is Some(_) then
+    if Site.Unwrap() = F.Pos then
+      BeginPhase(var F, Phase.Digging);
+    else
+      Travel(Reach, Site.Unwrap(), var F);
+    end if;
+  elsif F.Pos <> F.Hut then
+    Travel(Reach, F.Hut, var F);
+  else
+    BeginPhase(var F, Phase.Sleeping);
+  end if;
+end procedure;
+
+procedure Patrol(var F: State; Island: World.State);
+begin
+  const Reach: Paths.Routes := Paths.Search(Island, F.Hut);
+  if District.Destination(F.Sites, Island, Reach) is None then
+    var Trees: array of Tm.Cell := [];
+    for Pos: Tm.Cell in Reach.Cells do
+      if (Pos.Id() in F.Sites)
+        and (Island.Tiles[Pos.Id()].Trees <> World.Cover.Bare)
+      then
+        Trees := Trees + [Pos];
+      end if;
+    end for;
+
+    if Trees.Length() > 0 then
+      F.Goal := Trees[F.Patrol mod Trees.Length()];
+      F.Patrol := F.Patrol + 1;
+      F.Order := Job.Inspect;
+    end if;
+  end if;
+
+  BeginPhase(var F, Phase.Ready);
+end procedure;
+
+// Advance F and Island by one simulation tick at Time, including planting and automatic refills.
+public procedure Advance(var F: State; var Island: World.State; Time: int64);
+requires (Time >= 0) and (F.Stock >= 0) and (F.Stock <= Capacity);
+begin
+  if not F.Placed then
+    return;
+  end if;
+
+  if F.Input in [Mode.PlantHere, Mode.WalkHere, Mode.Mark] then
+    return;
+  end if;
+
+  if F.Attention > 0 then
+    F.Attention := F.Attention - 1;
+    return;
+  end if;
+
+  F.Age := F.Age + 1;
+  case F.Doing of
+    when Phase.Ready:
+      Plan(var F, Island);
+    when Phase.Walking:
+      if F.Age >= WalkTicks then
+        Paths.Cross(var Island, F.Pos, F.Next);
+        F.Pos := F.Next;
+        World.ScoutAt(var Island, World.Resident.Forester, F.Pos);
+        BeginPhase(var F, Phase.Ready);
+      end if;
+    when Phase.Digging:
+      if F.Age >= 36 then
+        if (F.Stock > 0) and Clearing(
+          Island,
+          F.Pos
+        ) and ((F.Order = Job.Plant) or (F.Pos.Id() in F.Sites))
+        then
+          const Id: int64 := F.Pos.Id();
+          Island.Tiles[Id] := Island.Tiles[Id] with
+            Trees := World.Cover.Tree;
+            PlantedAt := Time;
+          end with;
+          F.Stock := F.Stock - 1;
+        end if;
+
+        F.Order := Job.Tend;
+        BeginPhase(var F, Phase.Greeting);
+      end if;
+    when Phase.Restocking:
+      if F.Age >= 140 then
+        F.Stock := Capacity;
+        BeginPhase(var F, Phase.Greeting);
+      end if;
+    when Phase.Greeting:
+      if F.Age >= 32 then
+        BeginPhase(var F, Phase.Ready);
+      end if;
+    when Phase.Sleeping:
+      if F.Age >= 120 then
+        Patrol(var F, Island);
+      end if;
+    when Phase.Waiting:
+      F.Age := F.Age mod 180;
+  end case;
+end procedure;
+
+end unit;
+

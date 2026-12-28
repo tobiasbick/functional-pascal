@@ -1,0 +1,205 @@
+// [Documentation](../../../docs/README.md)
+
+unit Endless.Menu.Forester;
+
+uses Std.Game.Ui as Ui;
+uses Std.Graphics as G;
+
+uses Endless.Builder as B;
+uses Endless.Forester as F;
+uses Endless.Forester.District as District;
+uses Endless.Model as M;
+uses Endless.World as World;
+
+// Window for placement and commands, independent of the build window's visibility.
+public const WindowId: string := 'forester-card';
+
+function Text(De: boolean; German: string; English: string): string;
+begin
+  return if De then
+    German
+  else
+    English
+  end if;
+end function;
+
+function Status(Agent: F.State; De: boolean): string;
+begin
+  if Agent.Message = F.Notice.NoPath then
+    return Text(De, 'Kein Weg dorthin', 'No path there');
+  elsif Agent.Message = F.Notice.NeedLand then
+    return Text(De, 'Freie Wiese nötig', 'Needs open land');
+  elsif Agent.Input = F.Mode.Mark then
+    return Text(De, 'Felder anklicken', 'Click to toggle tiles');
+  elsif Agent.Input = F.Mode.PlantHere then
+    return Text(De, 'Wo soll ich pflanzen?', 'Where shall I plant?');
+  elsif Agent.Input = F.Mode.WalkHere then
+    return Text(De, 'Wohin soll ich gehen?', 'Where shall I go?');
+  elsif Agent.Attention > 0 then
+    return Text(De, 'Ja? Ich höre!', 'All ears!');
+  elsif Agent.Order = F.Job.Inspect then
+    return Text(De, 'Kontrollgang', 'Checking the grove');
+  end if;
+
+  return case Agent.Doing of
+    when F.Phase.Ready: Text(De, 'Ich schaue mich um', 'Looking around');
+    when F.Phase.Walking: Text(De, 'Bin unterwegs!', 'On my way!');
+    when F.Phase.Digging: Text(De, 'Ich pflanze gerade', 'Planting a tree');
+    when F.Phase.Restocking: Text(De, 'Ich hole Setzlinge', 'Getting saplings');
+    when F.Phase.Greeting: Text(De, 'Huhu!', 'Hello there!');
+    when F.Phase.Sleeping: Text(De, 'Ein Nickerchen ...', 'Taking a nap ...');
+    when F.Phase.Waiting: Text(De, 'Ich warte hier', 'Waiting here');
+  end case;
+end function;
+
+function Button(Id: string; Label: string; Active: boolean): Ui.Control;
+begin
+  return Ui.Control(
+    Id := Id, Parent := WindowId, Kind := Ui.Kind.Button,
+    Box := G.Rect(X := 0, Y := 0, Width := 256, Height := 36), Text := Label, Highlight := Active
+  );
+end function;
+
+function Progress(Current: M.Model; De: boolean): string;
+begin
+  var Trees: int64 := 0;
+  var Count: int64 := 0;
+  for Id: int64 in Current.Keeper.Sites do
+    const Tile: World.HexTile := Current.Island.Tiles[Id];
+    if Tile.Occupied then
+      continue;
+    elsif Tile.Sight = World.Fog.Hidden then
+      Count := Count + 1;
+    elsif Tile.Elevation >= 0 then
+      Count := Count + 1;
+      if Tile.Trees <> World.Cover.Bare then
+        Trees := Trees + 1;
+      end if;
+    end if;
+  end for;
+
+  return $"{Text(De, 'Revier', 'District')}: {Trees} / {Count}";
+end function;
+
+// Return the resident controls for Current in the player's language.
+public function Controls(Current: M.Model): array of Ui.Control;
+requires Current.Keeper.Input <> F.Mode.Map;
+ensures (Items: array of Ui.Control): Items.Length() >= 2;
+begin
+  const Agent: F.State := Current.Keeper;
+  const De: boolean := Current.Config.Lang = M.Language.German;
+  const Commands: boolean := (Agent.Input = F.Mode.Panel);
+  const Marking: boolean := Agent.Input = F.Mode.Mark;
+  const Title: string := if Marking then
+    Text(De, 'Fips · Revier', 'Fips · District')
+  else
+    Text(De, 'Fips · Förster', 'Fips · Forester')
+  end if;
+  const Note: string := if Marking then
+    $"{Agent.Draft.Length()} {Text(De, 'Felder markiert', 'tiles marked')}"
+  else
+    $"{Text(De, 'Setzlinge', 'Saplings')}: {Agent.Stock} / {F.Capacity}"
+  end if;
+  const Height: int32 := if Commands then
+    410
+  elsif Marking then
+    306
+  else
+    178
+  end if;
+  const Detail: string := if Commands then
+    #10 + Progress(Current, De)
+  else
+    ''
+  end if;
+  const Items: array of Ui.Control := [
+    Ui.Control(
+      Id := WindowId, Kind := Ui.Kind.Window,
+      Box := G.Rect(X := 20, Y := 20, Width := 286, Height := Height),
+      Horizontal := Ui.Align.Start, Vertical := Ui.Align.EndEdge, Flow := Ui.Flow.Column,
+      Padding := 14, Gap := 6, Text := Title, Draggable := true, Closable := true
+    ),
+    Ui.Control(
+      Id := 'forester-status', Parent := WindowId, Kind := Ui.Kind.Label,
+      Box := G.Rect(
+        X := 0, Y := 0, Width := 256, Height := if Commands then
+          74
+        else
+          50
+        end if
+      ),
+      Text := Status(Agent, De) + #10 + Note + Detail
+    )
+  ];
+  if Marking then
+    return Items + [
+      Button('district-all', Text(De, 'Ganze Insel', 'Whole island'), false),
+      Button('district-clear', Text(De, 'Auswahl leeren', 'Clear marks'), false),
+      Button('district-apply', Text(De, 'Übernehmen', 'Apply'), true),
+      Button('forester-cancel', Text(De, 'Abbrechen', 'Cancel'), false)
+    ];
+  end if;
+
+  if not Commands then
+    return Items + [
+      Button(
+        'forester-cancel',
+        Text(De, 'Abbrechen', 'Cancel'), false
+      )
+    ];
+  end if;
+
+  return Items + [
+    Button('forester-district', Text(De, 'Revier festlegen', 'Set district'), false),
+    Button('forester-plant', Text(De, 'Baum pflanzen', 'Plant a tree'), Agent.Order = F.Job.Plant),
+    Button('forester-go', Text(De, 'Gehe zu ...', 'Walk to ...'), Agent.Order = F.Job.Visit),
+    Button('forester-home', Text(De, 'Nach Hause', 'Go home'), Agent.Order = F.Job.Home),
+    Button('forester-wait', Text(De, 'Hier warten', 'Wait here'), Agent.Order = F.Job.Wait),
+    Button(
+      'forester-auto',
+      Text(De, 'Wald pflegen', 'Tend the grove'),
+      Agent.Order in [F.Job.Tend, F.Job.Inspect]
+    )
+  ];
+end function;
+
+// Translate a button Id and the current Agent interaction into a game action.
+public function Activate(Id: string; Agent: F.State): option of M.Action;
+begin
+  if Id = 'build-forester' then
+    if Agent.Placed then
+      return Some(M.Action.FindForester);
+    end if;
+
+    return Some(M.Action.PlanSite(B.Kind.Cottage));
+  elsif Id = 'forester-cancel' then
+    if Agent.Placed then
+      return Some(M.Action.ForesterMode(F.Mode.Panel));
+    end if;
+
+    return Some(M.Action.ForesterMode(F.Mode.Map));
+  elsif Id = 'forester-district' then
+    return Some(M.Action.ForesterMode(F.Mode.Mark));
+  elsif Id = 'district-all' then
+    return Some(M.Action.EditDistrict(District.Edit.All));
+  elsif Id = 'district-clear' then
+    return Some(M.Action.EditDistrict(District.Edit.Clear));
+  elsif Id = 'district-apply' then
+    return Some(M.Action.EditDistrict(District.Edit.Apply));
+  elsif Id = 'forester-plant' then
+    return Some(M.Action.ForesterMode(F.Mode.PlantHere));
+  elsif Id = 'forester-go' then
+    return Some(M.Action.ForesterMode(F.Mode.WalkHere));
+  elsif Id = 'forester-home' then
+    return Some(M.Action.ForesterJob(F.Job.Home));
+  elsif Id = 'forester-wait' then
+    return Some(M.Action.ForesterJob(F.Job.Wait));
+  elsif Id = 'forester-auto' then
+    return Some(M.Action.ForesterJob(F.Job.Tend));
+  end if;
+
+  return None;
+end function;
+
+end unit;
+

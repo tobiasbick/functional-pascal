@@ -1,0 +1,168 @@
+// [Documentation](../../../docs/README.md)
+
+unit Endless.Menu.Builder;
+
+uses Std.Game.Ui as Ui;
+uses Std.Graphics as G;
+
+uses Endless.Builder as B;
+uses Endless.Model as M;
+
+// Shared window for choosing a site and checking progress.
+public const WindowId: string := 'builder-card';
+
+function Text(De: boolean; German: string; English: string): string;
+begin
+  return if De then
+    German
+  else
+    English
+  end if;
+end function;
+
+// Return the title for Building in German when De is set, otherwise in English.
+public function Name(Building: B.Kind; De: boolean): string;
+ensures (Label: string): Label <> '';
+begin
+  return case Building of
+    when B.Kind.Workshop: Text(De, 'Bauhütte', 'Workshop');
+    when B.Kind.Store: Text(De, 'Holzlager', 'Storehouse');
+    when B.Kind.Cottage: Text(De, 'Forsthaus', 'Cottage');
+    when B.Kind.Cabin: Text(De, 'Holzfällerhütte', 'Woodcutter cabin');
+  end case;
+end function;
+
+// Describe the required wood or the supplied kit for Item in the language selected by De.
+public function Materials(Item: B.Site; De: boolean): string;
+ensures (Label: string): Label <> '';
+begin
+  if Item.Needed = 0 then
+    return Text(De, 'Bausatz bereit', 'Kit ready');
+  end if;
+
+  return $"{Text(De, 'Holz', 'Wood')}: {Item.Delivered} / {Item.Needed}";
+end function;
+
+// Return the current job or the next prerequisite for the build window in Current.
+public function Status(Current: M.Model): string;
+ensures (Label: string): Label <> '';
+begin
+  const De: boolean := Current.Config.Lang = M.Language.German;
+  const Work: B.State := Current.Builder;
+  if Work.Home is None then
+    return Text(De, 'Bauhütte platzieren', 'Place a workshop');
+  elsif Work.Blocked then
+    return Text(De, 'Weg versperrt', 'Path blocked');
+  elsif Work.Doing = B.Phase.Hammering then
+    return Text(De, 'Momo baut', 'Momo is building');
+  elsif Work.Carrying then
+    return Text(De, 'Momo bringt Holz', 'Carrying a log');
+  elsif Work.Doing = B.Phase.Waving then
+    return Text(De, 'Fertig!', 'All done!');
+  elsif Work.Target is Some(_) then
+    const Item: B.Site := Work.Sites[Work.Target.Unwrap().Id()];
+    if Item.Delivered = Item.Needed then
+      return Text(De, 'Zur Baustelle', 'Going to work');
+    elsif Current.Timber.Wood() = 0 then
+      return Text(De, 'Warte auf Holz', 'Waiting for wood');
+    end if;
+
+    return Text(De, 'Momo holt Holz', 'Fetching wood');
+  elsif (Current.Timber.Stores.Length() = 0) and not Work.Pending(B.Kind.Store) then
+    return Text(De, 'Lager platzieren', 'Place a storehouse');
+  elsif not Current.Keeper.Placed and not Work.Pending(B.Kind.Cottage) then
+    return Text(De, 'Forsthaus fehlt', 'Place a cottage');
+  elsif (Current.Timber.Home is None) and not Work.Pending(B.Kind.Cabin) then
+    return Text(De, 'Brunos Hütte fehlt', 'Place a cabin');
+  elsif Work.Sites.Length() > 0 then
+    return Text(De, 'Baustelle geplant', 'Site queued');
+  end if;
+
+  return Text(De, 'Momo hat frei', 'Momo is off duty');
+end function;
+
+// Return a two-line summary of builder activity for Current.
+public function Summary(Current: M.Model): string;
+ensures (Label: string): Label <> '';
+begin
+  const Work: B.State := Current.Builder;
+  const De: boolean := Current.Config.Lang = M.Language.German;
+  const Note: string := if Work.Target is Some(_) then
+    Name(Work.Sites[Work.Target.Unwrap().Id()].Building, De)
+  else
+    $"{Text(De, 'Baustellen', 'Sites')}: {Work.Sites.Length()}"
+  end if;
+  return Status(Current) + #10 + Note;
+end function;
+
+// Show a placement prompt or Momo's current work and queue for Current.
+public function Controls(Current: M.Model): array of Ui.Control;
+requires Current.Builder.Panel or (Current.Builder.Tool is Some(_));
+ensures (Items: array of Ui.Control): Items.Length() = 3;
+begin
+  const Work: B.State := Current.Builder;
+  const De: boolean := Current.Config.Lang = M.Language.German;
+  var Title: string := Text(De, 'Momo · Bauarbeiter', 'Momo · Builder');
+  var Note: string := Summary(Current);
+  if Work.Tool is Some(_) then
+    const Building: B.Kind := Work.Tool.Unwrap();
+    Title := Name(Building, De);
+    const Hint: string := case Work.Message of
+      when B.Notice.Land: Text(De, 'Freie Wiese nötig', 'Needs open land');
+      when B.Notice.Blocked: Text(De, 'Kein Weg dorthin', 'No route there');
+      when B.Notice.Duplicate: Text(De, 'Schon eingeplant', 'Already planned');
+      when B.Notice.Quiet: Text(De, 'Freies Feld wählen', 'Pick open land');
+    end case;
+    const Logs: int64 := B.Price(Work, Current.Timber, Building);
+    Note := Hint + #10 + (if Logs = 0 then
+      Text(De, 'Bausatz inklusive', 'Includes a kit')
+    else
+      $"{Text(De, 'Kosten', 'Cost')}: {Logs} {Text(De, 'Holz', 'wood')}"
+    end if);
+  else
+    if Work.Target is Some(_) then
+      Note := Note + #10 + Materials(Work.Sites[Work.Target.Unwrap().Id()], De) +
+        #10 + $"{Text(De, 'Baustellen', 'Sites')}: {Work.Sites.Length()}";
+    else
+      Note := Note + #10 + $"{Text(De, 'Holz im Lager', 'Logs stored')}: {Current.Timber.Wood()}";
+    end if;
+  end if;
+
+  return [
+    Ui.Control(
+      Id := WindowId, Kind := Ui.Kind.Window,
+      Box := G.Rect(
+        X := 20, Y := 20, Width := 286, Height := if Work.Panel then
+          234
+        else
+          180
+        end if
+      ),
+      Horizontal := Ui.Align.Start, Vertical := Ui.Align.EndEdge, Flow := Ui.Flow.Column,
+      Padding := 14, Gap := 6, Text := Title, Draggable := true, Closable := true
+    ),
+    Ui.Control(
+      Id := 'builder-status', Parent := WindowId, Kind := Ui.Kind.Label,
+      Box := G.Rect(
+        X := 0, Y := 0, Width := 256, Height := if Work.Panel then
+          104
+        else
+          50
+        end if
+      ),
+      Text := Note
+    ),
+    Ui.Control(
+      Id := 'builder-close', Parent := WindowId, Kind := Ui.Kind.Button,
+      Box := G.Rect(X := 0, Y := 0, Width := 256, Height := 36),
+      Text := if Work.Panel then
+        Text(De, 'Schließen', 'Close')
+      else
+        Text(De, 'Abbrechen', 'Cancel')
+      end if
+    )
+  ];
+end function;
+
+end unit;
+

@@ -9,12 +9,16 @@ uses Std.Game.Host as Host;
 uses Std.Game.Tilemap as Tm;
 uses Std.Game.Ui as Ui;
 uses Std.Graphics as G;
+uses Std.Math.Random as Random;
 uses Std.Process as Process;
 uses Std.Time as Time;
 uses Std.Ui.Window as W;
 
 uses Endless.Assets as Assets;
+uses Endless.Builder as B;
 uses Endless.Font as Font;
+uses Endless.Forester as F;
+uses Endless.Lumber as L;
 uses Endless.Menu.State as MenuState;
 uses Endless.Model as M;
 uses Endless.Scene as Scene;
@@ -23,6 +27,9 @@ uses Endless.World as World;
 
 type Application = D.Application of (M.Model, M.Action, int64, M.Model);
 
+const KeyF: int32 := 33;
+const KeyG: int32 := 34;
+const KeyU: int32 := 22;
 const KeyW: int32 := 17;
 const KeyA: int32 := 30;
 const KeyS: int32 := 31;
@@ -56,6 +63,18 @@ begin
   if (Event.Kind = W.Kind.Key) and Event.Pressed then
     if Event.Code = W.Escape then
       return [Host.Command.Pause(true)];
+    elsif (Event.Code = KeyF) and not Event.Repeated and not State.Model.Island.GodMode then
+      if State.Model.Keeper.Placed then
+        return Send(State, M.Action.FindForester);
+      end if;
+
+      return Send(State, M.Action.PlanSite(B.Kind.Cottage));
+    elsif (Event.Code = KeyG) and not Event.Repeated and not Event.Control then
+      return Send(State, M.Action.ToggleGodMode);
+    elsif (Event.Code = KeyU) and not Event.Repeated and not Event.Control
+      and State.Model.Island.GodMode
+    then
+      return Send(State, M.Action.UndoTerrain);
     elsif (Event.Code = W.Up) or (Event.Code = KeyW) then
       return Send(State, M.Action.PanCamera(0, -PanStep));
     elsif (Event.Code = W.Down) or (Event.Code = KeyS) then
@@ -105,6 +124,25 @@ begin
   if (Event.Kind = W.Kind.Button) and Event.Pressed and (Event.Code = 1)
     and (State.Display is Some(_))
   then
+    const Mode: F.Mode := State.Model.Keeper.Input;
+    const Targeting: boolean := Mode in [
+      F.Mode.WalkHere,
+      F.Mode.PlantHere,
+      F.Mode.Mark
+    ];
+    const Building: boolean := State.Model.Builder.Tool is Some(_);
+    if not State.Model.Island.GodMode and not Targeting and not Building then
+      const Sprite: option of int64 := State.Display.Unwrap().Hit(Event.X, Event.Y);
+      if Sprite is Some(_) then
+        if Sprite.Unwrap() >= 900 then
+          return Send(State, M.Action.BuilderPanel(true));
+        elsif Sprite.Unwrap() >= 700 then
+          return Send(State, M.Action.LumberMode(L.Mode.Panel));
+        end if;
+
+        return Send(State, M.Action.ForesterMode(F.Mode.Panel));
+      end if;
+    end if;
     const Hit: option of Tm.Cell := World.PickHex(
       State.Model.Island,
       State.Display.Unwrap(),
@@ -113,7 +151,13 @@ begin
     );
     if Hit is Some(_) then
       const Cell: Tm.Cell := Hit.Unwrap();
-      if State.Model.Island.Selected = Some(Cell) then
+      if State.Model.Island.GodMode then
+        return Send(State, M.Action.PaintHex(Cell));
+      elsif Building then
+        return Send(State, M.Action.PlaceSite(Cell));
+      elsif Targeting then
+        return Send(State, M.Action.ForesterTarget(Cell));
+      elsif State.Model.Island.Selected = Some(Cell) then
         return Send(State, M.Action.ExploreHex(Cell));
       else
         return Send(State, M.Action.SelectHex(Cell));
@@ -146,9 +190,13 @@ begin
     Deadline := Some(Time.MonotonicMilliseconds().Unwrap() + 30000);
   end if;
 
-  var InitialModel: M.Model := M.Model();
+  var InitialModel: M.Model := M.Model(Seeds := Random.Seed(Time.MonotonicNanoseconds().Unwrap()));
   if '--play' in Args then
     InitialModel.Mode := M.ScreenMode.Playing;
+    InitialModel.Island := World.Generate(
+      Random.NextUInt64(var InitialModel.Seeds),
+      InitialModel.Config.WaterPercent
+    );
   end if;
 
   const Choice: option of Ui.FontAsset := Font.Load(Font.Families());

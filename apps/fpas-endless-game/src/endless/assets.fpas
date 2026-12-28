@@ -51,19 +51,40 @@ public const HexSelectName: string := 'hex-select';
 // Asset name for the wind-swaying grass tuft atlas (4 variants, 48x40 each).
 public const GrassTuftName: string := 'grass-tuft';
 
-// Asset name for the hand-painted seamless meadow terrain mesh texture (1024x1024).
+// Eight poses of the forester in two rows of four.
+public const ForesterName: string := 'forester';
+
+// Eight poses of Momo the builder.
+public const BuilderName: string := 'momo';
+
+// Workshop and timber frame for unfinished sites.
+public const WorkshopName: string := 'builder';
+
+// Eight walking, working and resting poses for Bruno.
+public const CutterName: string := 'bruno';
+
+// Two buildings, the woodcutter's cabin and the log store.
+public const TimberName: string := 'timber';
+
+// Cottage with a lit window and a chimney.
+public const CottageName: string := 'forester-home';
+
+// Four tree silhouettes in a horizontal atlas of 128-pixel squares.
+public const TreesName: string := 'trees';
+
+// Asset name for the sunlit meadow texture (1024x1024).
 public const MeadowTerrainName: string := 'meadow-terrain';
 
 // Asset name for the hand-painted seamless cloud-sea fog texture (512x512).
 public const CloudTerrainName: string := 'cloud-terrain';
 
-// Asset name for the hand-painted seamless watercolor water texture (1024x1024).
+// Asset name for the turquoise pond texture with short highlights (1024x1024).
 public const WaterTerrainName: string := 'water-terrain';
 
-// Asset name for cute sparse water props (koi, fish school, lily pad, wave crest, 48x48 each).
+// Asset name for pond sprites (goldfish, fish pair, lily pads, reeds, 48x48 each).
 public const WaterPropsName: string := 'water-props';
 
-// Asset name for the hand-inked layered soil cliff wall with overhanging grass lip (1024x512).
+// Asset name for the layered cliff wall with a grass fringe (384x96).
 public const CliffWallName: string := 'cliff-wall';
 
 // Asset name for a solid white 1x1 texel used for inked rims and selection lines.
@@ -329,9 +350,9 @@ end function;
 public function LoadAll(Font: option of Ui.FontAsset): array of S.Asset;
 requires (Font is None) or (Font.Unwrap().Asset.Name = FontName);
 ensures (Items: array of S.Asset): Items.Length() = (if Font is Some(_) then
-  18
+  25
 else
-  17
+  24
 end if);
 begin
   const Hero: G.Image := LoadImageOrFallback(
@@ -369,6 +390,41 @@ begin
     'apps/fpas-endless-game/assets/grass-tuft.png',
     MakeTinyFallback()
   );
+  const Keeper: G.Image := LoadImageOrFallback(
+    'assets/forester.png',
+    'apps/fpas-endless-game/assets/forester.png',
+    MakeTinyFallback()
+  );
+  const Cottage: G.Image := LoadImageOrFallback(
+    'assets/forester-home.png',
+    'apps/fpas-endless-game/assets/forester-home.png',
+    MakeTinyFallback()
+  );
+  const Momo: G.Image := LoadImageOrFallback(
+    'assets/momo.png',
+    'apps/fpas-endless-game/assets/momo.png',
+    MakeTinyFallback()
+  );
+  const Workshop: G.Image := LoadImageOrFallback(
+    'assets/builder.png',
+    'apps/fpas-endless-game/assets/builder.png',
+    MakeTinyFallback()
+  );
+  const Bruno: G.Image := LoadImageOrFallback(
+    'assets/bruno.png',
+    'apps/fpas-endless-game/assets/bruno.png',
+    MakeTinyFallback()
+  );
+  const Timber: G.Image := LoadImageOrFallback(
+    'assets/timber.png',
+    'apps/fpas-endless-game/assets/timber.png',
+    MakeTinyFallback()
+  );
+  const Trees: G.Image := LoadImageOrFallback(
+    'assets/trees.png',
+    'apps/fpas-endless-game/assets/trees.png',
+    MakeTinyFallback()
+  );
   const MeadowTerrain: G.Image := LoadImageOrFallback(
     'assets/meadow-terrain.png',
     'apps/fpas-endless-game/assets/meadow-terrain.png',
@@ -402,6 +458,13 @@ begin
     S.Asset(Name := HexFogName, Image := HexFog),
     S.Asset(Name := HexSelectName, Image := HexSelect),
     S.Asset(Name := GrassTuftName, Image := GrassTuft),
+    S.Asset(Name := ForesterName, Image := Keeper),
+    S.Asset(Name := CottageName, Image := Cottage),
+    S.Asset(Name := BuilderName, Image := Momo),
+    S.Asset(Name := WorkshopName, Image := Workshop),
+    S.Asset(Name := CutterName, Image := Bruno),
+    S.Asset(Name := TimberName, Image := Timber),
+    S.Asset(Name := TreesName, Image := Trees),
     S.Asset(Name := MeadowTerrainName, Image := MeadowTerrain),
     S.Asset(Name := CloudTerrainName, Image := CloudTerrain),
     S.Asset(Name := WaterTerrainName, Image := WaterTerrain),

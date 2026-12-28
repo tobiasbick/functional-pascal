@@ -6,7 +6,13 @@ uses Std.Game as Game;
 uses Std.Game.Tilemap as Tm;
 uses Std.Graphics as G;
 uses Std.Math as Math;
+uses Std.Math.Random as Random;
 
+uses Endless.Builder as B;
+uses Endless.Editor as Editor;
+uses Endless.Forester as F;
+uses Endless.Forester.District as District;
+uses Endless.Lumber as L;
 uses Endless.World as World;
 
 // Display language for the interface.
@@ -39,6 +45,8 @@ end record;
 
 // Persistent player preferences configurable from settings.
 public type Settings = record
+  // Water share for the next island.
+  public WaterPercent: int32 := 25;
   // Music volume percentage in [0, 100].
   public MusicVolume: int32 := 70;
   // Sound effects volume percentage in [0, 100].
@@ -53,7 +61,11 @@ public type Settings = record
   // Return whether all numeric preferences in Self lie within valid bounds.
   public function IsValid(Self: Settings): boolean;
   begin
-    return (Self.MusicVolume >= 0) and (Self.MusicVolume <= 100)
+    return (cast Self.WaterPercent as int64 in [
+      15,
+      25,
+      35
+    ]) and (Self.MusicVolume >= 0) and (Self.MusicVolume <= 100)
       and (Self.EffectsVolume >= 0) and (Self.EffectsVolume <= 100);
   end function;
 end record;
@@ -64,13 +76,23 @@ public type Model = record
   public Tick: int64 := 0;
   // Active screen mode (Title or Playing).
   public Mode: ScreenMode := ScreenMode.Title;
+  // Deterministic sequence for new islands, seeded by the application.
+  public Seeds: Random.Generator := Random.Seed(1);
   // Starter grass hex world and fog of war state.
   public Island: World.State := World.Create();
+  // Momo, the workshop and all unfinished sites.
+  public Builder: B.State := B.State();
+  // Forester, cottage and pending player command.
+  public Keeper: F.State := F.State();
+  // Terrain brush and undo history for this island.
+  public Tools: Editor.State := Editor.State();
   // Simulation speed factor in [0, 2] (0 = paused, 1 = normal, 2 = fast).
   public Speed: int32 := 1;
-  // Light storage counters ready for future autonomous agents.
-  public Wood: int64 := 0;
+  // Bruno and the physical log inventories.
+  public Timber: L.State := L.State();
+  // Stone reserved for future construction.
   public Stone: int64 := 0;
+  // Fish reserved for future residents.
   public Fish: int64 := 0;
   // Current user preferences.
   public Config: Settings := Settings();
@@ -120,8 +142,40 @@ public type Action = enum
   SelectSlot(Index: int64);
   // Enter the live hex grass island with a fresh map.
   StartNewGame;
+  // Cycle the water share for future islands.
+  CycleWater;
+  // Apply a district edit to the current draft.
+  EditDistrict(Value: District.Edit);
   // Return to the animated title screen.
   ReturnToTitle;
+  // Start choosing a tile for Building.
+  PlanSite(Building: B.Kind);
+  // Reserve Pos for the selected building.
+  PlaceSite(Pos: Tm.Cell);
+  // Open the work summary or close a construction interaction.
+  BuilderPanel(Open: boolean);
+  // Set the forester command interaction.
+  ForesterMode(Value: F.Mode);
+  // Choose the destination of a pending order.
+  ForesterTarget(Pos: Tm.Cell);
+  // Issue a direct job that needs no map target.
+  ForesterJob(Value: F.Job);
+  // Center the camera on the forester and open the command panel.
+  FindForester;
+  // Show or hide Bruno's panel.
+  LumberMode(Value: L.Mode);
+  // Pause or resume Bruno independently of the island clock.
+  ToggleCutter;
+  // Enter or leave the terrain editor.
+  ToggleGodMode;
+  // Set the terrain editing operation.
+  ChooseTool(Brush: Editor.Tool);
+  // Switch between a single tile and its surrounding ring.
+  ToggleBrushSize;
+  // Edit the tile at Pos and optionally its neighbors.
+  PaintHex(Pos: Tm.Cell);
+  // Revert the most recent terrain stroke.
+  UndoTerrain;
   // Select a hex cell on the grass island.
   SelectHex(Pos: Tm.Cell);
   // Move fog-of-war sight to Pos and reveal surrounding hexes.
@@ -176,22 +230,160 @@ begin
       if (Index >= 0) and (Index < Next.Slots.Length()) then
         Next.SelectedSlot := Index;
       end if;
+    when Action.CycleWater:
+      Next.Config.WaterPercent := if Current.Config.WaterPercent = 35 then
+        15
+      else
+        Current.Config.WaterPercent + 10
+      end if;
+    when Action.EditDistrict(const Value: District.Edit):
+      if (Current.Mode = ScreenMode.Playing) and (Current.Keeper.Input = F.Mode.Mark) then
+        F.EditDistrict(var Next.Keeper, Current.Island, Value);
+      end if;
     when Action.StartNewGame:
       Next.Mode := ScreenMode.Playing;
-      Next.Island := World.Create();
+      Next.Island := World.Generate(Random.NextUInt64(var Next.Seeds), Current.Config.WaterPercent);
+      Next.Tools := Editor.State();
+      Next.Keeper := F.State();
+      Next.Timber := L.State();
+      Next.Builder := B.State();
       Next.Speed := 1;
       Next.PanAnchor := None;
       Next.PanMoved := false;
     when Action.ReturnToTitle:
       Next.Mode := ScreenMode.Title;
+      Next.Island.GodMode := false;
       Next.PanAnchor := None;
       Next.PanMoved := false;
+    when Action.PlanSite(const Building: B.Kind):
+      if (Current.Mode = ScreenMode.Playing) and not Current.Island.GodMode then
+        Next.Timber.Input := L.Mode.Map;
+        Next.Keeper.Input := F.Mode.Map;
+        Next.Builder.Message := B.Notice.Quiet;
+        if (Building <> B.Kind.Store) and (Next.Builder.Pending(Building)
+          or ((Building = B.Kind.Workshop) and (Next.Builder.Home is Some(_))))
+        then
+          Next.Builder.Panel := true;
+          Next.Builder.Tool := None;
+        else
+          Next.Builder.Tool := Some(Building);
+          Next.Builder.Panel := false;
+        end if;
+      end if;
+    when Action.PlaceSite(const Pos: Tm.Cell):
+      if (Current.Mode = ScreenMode.Playing) and not Current.Island.GodMode
+        and (Next.Builder.Tool is Some(_))
+      then
+        B.Place(var Next.Builder, var Next.Island, var Next.Keeper, Current.Timber, Pos);
+      end if;
+    when Action.BuilderPanel(const Open: boolean):
+      if (Current.Mode = ScreenMode.Playing) and not Current.Island.GodMode then
+        Next.Builder.Panel := Open;
+        Next.Builder.Tool := None;
+        Next.Builder.Message := B.Notice.Quiet;
+        Next.Timber.Input := L.Mode.Map;
+        Next.Keeper.Input := F.Mode.Map;
+      end if;
+    when Action.ForesterMode(const Value: F.Mode):
+      if (Current.Mode = ScreenMode.Playing) and not Current.Island.GodMode
+        and ((Value = F.Mode.Map) or Current.Keeper.Placed)
+      then
+        Next.Builder.Tool := None;
+        Next.Builder.Panel := false;
+        Next.Timber.Input := L.Mode.Map;
+        Next.Keeper.Input := Value;
+        if Value = F.Mode.Mark then
+          Next.Keeper.Draft := [:];
+          for Id: int64 in Current.Keeper.Sites do
+            const Tile: World.HexTile := Current.Island.Tiles[Id];
+            if not Tile.Occupied and ((Tile.Sight = World.Fog.Hidden) or (Tile.Elevation >= 0)) then
+              Next.Keeper.Draft[Id] := Tile.Pos;
+            end if;
+          end for;
+        end if;
+
+        if Value = F.Mode.Panel then
+          Next.Keeper.Attention := 25;
+        end if;
+
+        Next.Keeper.Message := F.Notice.Quiet;
+      end if;
+    when Action.ForesterTarget(const Pos: Tm.Cell):
+      if (Current.Mode = ScreenMode.Playing) and not Current.Island.GodMode then
+        F.Choose(var Next.Keeper, var Next.Island, Pos);
+      end if;
+    when Action.ForesterJob(const Value: F.Job):
+      if (Current.Mode = ScreenMode.Playing) and not Current.Island.GodMode
+        and Current.Keeper.Placed
+        and (Value in [F.Job.Home, F.Job.Tend, F.Job.Wait])
+      then
+        F.Command(var Next.Keeper, Value, Current.Keeper.Hut);
+      end if;
+    when Action.FindForester:
+      if Current.Keeper.Placed and not Current.Island.GodMode then
+        const Pos: Tm.Cell := Current.Keeper.Pos;
+        Next.Builder.Tool := None;
+        Next.Builder.Panel := false;
+        Next.Keeper.Input := F.Mode.Panel;
+        Next.Timber.Input := L.Mode.Map;
+        Next.Keeper.Message := F.Notice.Quiet;
+        Next.Island := World.SetCamera(
+          Current.Island,
+          cast World.LocalCenterX(Pos.X, Pos.Y) as int32,
+          cast (World.LocalCenterY(Pos.X, Pos.Y) - World.LevelOffsetPixels(
+            Current.Island.Tiles[Pos.Id()].Elevation
+          )) as int32
+        );
+      end if;
+    when Action.LumberMode(const Value: L.Mode):
+      if (Current.Mode = ScreenMode.Playing) and not Current.Island.GodMode then
+        Next.Keeper.Input := F.Mode.Map;
+        Next.Timber.Input := Value;
+        Next.Builder.Tool := None;
+        Next.Builder.Panel := false;
+      end if;
+    when Action.ToggleCutter:
+      if (Current.Mode = ScreenMode.Playing) and (Current.Timber.Home is Some(_)) then
+        Next.Timber.Paused := not Current.Timber.Paused;
+      end if;
+    when Action.ToggleGodMode:
+      if Current.Mode = ScreenMode.Playing then
+        Next.Timber.Input := L.Mode.Map;
+        Next.Builder.Tool := None;
+        Next.Builder.Panel := false;
+        Next.Island.GodMode := not Current.Island.GodMode;
+        Next.Keeper.Input := F.Mode.Map;
+        Next.PanAnchor := None;
+        Next.PanMoved := false;
+      end if;
+    when Action.ChooseTool(const Brush: Editor.Tool):
+      if Current.Island.GodMode then
+        Next.Tools.Brush := Brush;
+      end if;
+    when Action.ToggleBrushSize:
+      if Current.Island.GodMode then
+        Next.Tools.Wide := not Current.Tools.Wide;
+      end if;
+    when Action.PaintHex(const Pos: Tm.Cell):
+      if Current.Island.GodMode then
+        Editor.Apply(var Next.Tools, var Next.Island, Pos);
+        F.TerrainChanged(var Next.Island, var Next.Keeper);
+        L.TerrainChanged(var Next.Timber, var Next.Island);
+        B.TerrainChanged(var Next.Builder, var Next.Island);
+      end if;
+    when Action.UndoTerrain:
+      if Current.Island.GodMode then
+        Editor.Undo(var Next.Tools, var Next.Island);
+        F.TerrainChanged(var Next.Island, var Next.Keeper);
+        L.TerrainChanged(var Next.Timber, var Next.Island);
+        B.TerrainChanged(var Next.Builder, var Next.Island);
+      end if;
     when Action.SelectHex(const Pos: Tm.Cell):
       if Pos.Id() in Next.Island.Tiles then
         Next.Island.Selected := Some(Pos);
       end if;
     when Action.ExploreHex(const Pos: Tm.Cell):
-      if Pos.Id() in Next.Island.Tiles then
+      if not Next.Island.GodMode and (Pos.Id() in Next.Island.Tiles) then
         Next.Island := World.RevealAround(Next.Island, Pos);
         Next.Island.Selected := Some(Pos);
       end if;
@@ -233,7 +425,10 @@ begin
       if not Next.PanMoved and (Hit is Some(_)) then
         const Cell: Tm.Cell := Hit.Unwrap();
         if Cell.Id() in Next.Island.Tiles then
-          Next.Island := World.RevealAround(Next.Island, Cell);
+          if not Next.Island.GodMode then
+            Next.Island := World.RevealAround(Next.Island, Cell);
+          end if;
+
           Next.Island.Selected := Some(Cell);
         end if;
       end if;
@@ -276,6 +471,15 @@ begin
   for Entry: Game.Action of Action in InputTick.Actions do
     Next := ApplyAction(Next, Entry.Value);
   end for;
+
+  if (Current.Mode = ScreenMode.Playing) and (Next.Mode = ScreenMode.Playing) then
+    for Offset: int64 := 1 to Next.Tick - Current.Tick do
+      F.Advance(var Next.Keeper, var Next.Island, Current.Tick + Offset);
+      const Keeper: F.State := Next.Keeper;
+      L.Advance(var Next.Timber, var Next.Island, Keeper, Current.Tick + Offset);
+      B.Advance(var Next.Builder, var Next.Island, var Next.Keeper, var Next.Timber);
+    end for;
+  end if;
 
   return Game.Transition(Model := Next, Effects := []);
 end function;

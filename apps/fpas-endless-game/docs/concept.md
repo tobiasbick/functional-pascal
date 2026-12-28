@@ -5,26 +5,25 @@ It blends ideas from The Settlers 3, SimCity, Civilization, and Godus in a cute 
 
 ## Core loop
 
-1. The player shapes terrain and places simple huts on a hexagonal island (`Topology.Hexagonal`, `Shape.Flat`).
-2. Each hut spawns an autonomous agent with one clear role.
-3. Agents walk, gather, plant, carry resources, and return home without micromanagement.
-4. Light stockpile limits pace expansion so the player waits briefly for wood, stone, or fish before building more.
+1. Shape the island and explore the land at your own pace.
+2. Place [Momo's workshop and a log store](../README.md#momo-the-builder). Momo builds them from kits.
+3. Plan [the forester's cottage](../README.md#fips-the-forester) and [Bruno's cabin](../README.md#bruno-and-the-log-stores). Momo carries logs to each site and builds the houses.
+4. Fips plants trees. Bruno cuts mature trees and delivers logs for the next building.
+5. Watch [footpaths](../README.md#footpaths) form as the three residents travel between the buildings and trees.
+
+A small seedling bag, walking time and breaks at home set the pace.
+The player does not need to buy supplies or manage production.
 
 ## Planned autonomous roles
 
 | Role | Autonomous behavior |
 | --- | --- |
-| Forester (`Foerster`) | Plants saplings on empty meadow tiles near the hut and keeps the grove lush. |
-| Woodcutter (`Holzfaeller`) | Finds mature trees, chops them down, and carries logs to storage. |
 | Fisher (`Fischer`) | Walks to the pond dock, casts a line, and delivers fish to storage. |
-| Builder (`Bauarbeiter`) | Picks up stored logs and stone to construct placed blueprints. |
 
 ## Planned player commands
 
-- Raise, lower, or paint terrain tiles (meadow, water, beach, hill).
-- Place and remove huts, paths, and storage sheds.
-- Pause, resume, or speed up simulation time.
-- Inspect an agent's current task and home hut.
+- Add beaches to the [terrain tools](../README.md#god-mode).
+- Add paths and move buildings.
 
 ## Non-goals
 

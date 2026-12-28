@@ -3,7 +3,9 @@
 A cozy endless sandbox game built with native FPAS and `Std.Game`.
 The game includes an animated title screen, a radius-5 grass hex island with three-state fog of war, and GPU wind sway on visible grass tufts.
 It also includes a parchment-and-terracotta in-game UI (`Lager`, `Bauen`, `Inspektor`, speed controls, and pause menu).
-Autonomous settlers are planned for the next milestones.
+[Momo the rabbit](#momo-the-builder) collects logs and builds the houses you plan.
+Fips the red panda plants trees and looks after the grove.
+[Bruno the beaver](#bruno-and-the-log-stores) cuts mature trees and carries the logs to storage.
 
 ## Run
 
@@ -29,12 +31,102 @@ The parchment skin stays active in both cases. The game includes no font file.
 
 ## Controls
 
-- On the title screen, click `Neues Spiel` to enter the grass hex island.
+- In `Einstellungen`, click `Nächste Insel` to cycle through 15%, 25% and 35% water. The default is 25%.
+- Click `Neues Spiel` to generate a new island. The game rounds each share to whole hexes.
+- Hills cover 30% of the 91 tiles. Meadows cover the remaining land. The seven central tiles stay flat and dry.
 - Left-click a hex tile to select it in `Inspektor`; click it again or short right-click to reveal fog of war around it (hills grant +1 sight, mountains grant +2).
 - Right-click and drag, or use `WASD` / arrow keys, to pan the camera; scroll the mouse wheel to zoom; press `Space` to pause or resume.
 - Drag floating windows (`Lager`, `Bauen`, `Inspektor`) and dialogs by their title bars.
 - Click `×` on a floating window to close it, and use the top-right bar to toggle windows or change speed.
 - Press `Escape` to close an open dialog or open the pause menu in game.
+
+## Momo the builder
+
+Open `Bauen` and choose a building. Click an empty, explored land tile with a walking route to the other sites.
+You can place sites in any order, even while the game is paused or the stores are empty.
+
+1. Place `Bauhütte für Momo`. Momo arrives with a kit and builds his workshop first.
+2. Place `Holzlager bauen`. Momo uses a second kit for the first store. It starts with eight logs.
+3. Choose sites for the [forester](#fips-the-forester) and the [woodcutter](#bruno-and-the-log-stores). Each home takes four logs.
+4. Place additional stores as needed. Momo builds them after both residents move in. Each store takes four logs.
+
+Momo takes one log at a time from a reachable store and carries it to the site.
+The bar above the scaffolding shows deliveries and construction progress.
+Momo waits for Bruno to deliver more wood if supplies run out.
+Click Momo, his workshop or a site to check his current job and the number of sites left.
+
+## Fips the forester
+
+1. Open `Bauen` and select `Forsthaus`, or press `F` outside God Mode.
+2. Select an explored, empty land tile with a walkable neighbor. Momo builds the cottage and Fips moves in.
+3. Click Fips or his cottage to give him an order. Press `F` again to center the view on Fips.
+
+| Command | Result |
+| --- | --- |
+| `Revier festlegen` | [Choose which tiles Fips tends.](#forest-district) |
+| `Baum pflanzen` | Select a clearing. Fips walks there, plants one tree and resumes his routine. |
+| `Gehe zu ...` | Select a destination, even in fog. Fips walks toward it and resumes work after the trip. |
+| `Nach Hause` | Fips returns to his cottage to rest and refill his bag. |
+| `Hier warten` | Fips finishes his current step and waits for another order. |
+| `Wald pflegen` | Fips resumes automatic care of the grove. |
+
+Fips can carry three seedlings. He gets more at home without using your supplies.
+He reveals terrain as he walks. The player and Fips each have their own field of view.
+He can cross explored land with a height difference of one level per step.
+He checks the trees and naps when there is no planting to do.
+Saplings grow for 18 simulation seconds. The game supports one cottage per island.
+
+## Forest district
+
+By default, Fips tends the two rings around his cottage. He plants on each reachable clearing and replaces lost trees.
+
+1. Click Fips or his cottage.
+2. Select `Revier festlegen`. Fips waits while you edit the turquoise marks.
+3. Click a tile to add or remove it. Select `Auswahl leeren` to start over or `Ganze Insel` to select the whole island.
+4. Select `Übernehmen` to start work or `Abbrechen` to keep the previous district.
+
+You can mark tiles in fog. Fips explores on foot and skips water.
+The panel shows the number of wooded tiles and the district size. The count excludes known water and building sites.
+Fips can cross other land to reach his district. Only a direct planting order lets him plant outside it.
+Removing a mark leaves the tree in place. Apply an empty district to stop automatic planting.
+
+## Bruno and the log stores
+
+1. Plan the `Holzfällerhütte` in [the build menu](#momo-the-builder). Bruno moves in when Momo finishes the cabin.
+2. Click Bruno, his cabin or a store to check his work. Select `Pause machen` to stop him or `Weiterarbeiten` to resume.
+
+Bruno cuts mature trees in [Fips's district](#forest-district). Each swing sequence removes one tree, including in groups of three.
+He carries one log to a reachable store with space. The stock increases when he unloads it.
+Fips replants clearings. All three residents reveal land as they walk.
+
+Each store holds 24 logs. Open `Lager` for the total stock and capacity.
+If all stores are full, Bruno rests at home. Each additional store costs four delivered logs.
+Construction uses the logs when you select a valid site. The new capacity becomes available when construction ends.
+
+## Footpaths
+
+Every completed step wears a path in both directions. Momo, Fips and Bruno share the paths.
+After three crossings, all three residents prefer the path even if it takes more steps.
+Paths widen and darken through the tenth crossing. Residents walk across grass when a path does not reach the destination.
+Water and steep slopes block paths.
+
+## God Mode
+
+Press `G` or select `God Mode` while playing. The editor shows the whole island.
+Terrain tools skip buildings. If water or cliffs cut off a resident's route home, the resident returns home with any load.
+Press `G` again to restore the previous fog of war. Your edits stay on the island until you start a new game or quit.
+
+1. Choose `1 Feld` for one tile or `7 Felder` for a tile and its six neighbors.
+2. Select a tool and left-click the map. A short right-click selects a tile without editing it.
+3. To repeat an operation on the selected tile, use `Hier anwenden` in the inspector.
+4. Press `U` or select `Zurück` to undo a click. The editor keeps the last 32 changes.
+
+| Tool | Effect |
+| --- | --- |
+| `Heben` / `Senken` | Raise or lower each tile by one level within −3 to +3. Below zero, water covers the tile and removes its trees. At zero, the tile becomes dry land. |
+| `Baum` | Set each land tile to one tree. |
+| `Wald` | Plant three trees per land tile. |
+| `Roden` | Remove the trees. |
 
 ## Check and test
 

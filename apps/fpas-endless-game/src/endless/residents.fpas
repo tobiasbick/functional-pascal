@@ -1,0 +1,94 @@
+// [Documentation](../../docs/README.md)
+
+unit Endless.Residents;
+
+uses Std.Game.Scene2D as S;
+uses Std.Game.Tilemap as Tm;
+uses Std.Graphics as G;
+uses Std.Math as Math;
+
+uses Endless.Assets as Assets;
+uses Endless.World as World;
+
+// Sprites and matching input rectangles for one displayed frame.
+public type Frame = record
+  // The resident, cottage and their animation details.
+  public Items: array of S.Sprite := [];
+  // Back-to-front targets, with the resident above the cottage.
+  public Hits: array of S.Region := [];
+end record;
+
+// Center a square of Size at X, aligning its vertical Anchor to Y.
+public function Box(X: float64; Y: float64; Size: float64; Anchor: float64): G.Rect;
+requires Size > 0.0;
+begin
+  const Side: int32 := cast Math.RoundAwayFromZero(Size) as int32;
+  return G.Rect(
+    X := cast Math.RoundAwayFromZero(X - Size * 0.5) as int32,
+    Y := cast Math.RoundAwayFromZero(Y - Size * Anchor) as int32,
+    Width := Side, Height := Side
+  );
+end function;
+
+// Return the walking lane on tile Pos of Island.
+public function FootX(Pos: Tm.Cell; Island: World.State): float64;
+requires Pos.Id() in Island.Tiles;
+begin
+  return World.LocalCenterX(Pos.X, Pos.Y) + (if Island.Tiles[Pos.Id()].Occupied then
+    -32.0
+  else
+    -16.0
+  end if);
+end function;
+
+// Return the walking height on tile Pos of Island.
+public function FootY(Pos: Tm.Cell; Island: World.State): float64;
+requires Pos.Id() in Island.Tiles;
+begin
+  const Tile: World.HexTile := Island.Tiles[Pos.Id()];
+  return World.LocalCenterY(Pos.X, Pos.Y) - World.LevelOffsetPixels(Tile.Elevation) +
+    (if Tile.Occupied then
+    35.0
+  else
+    23.0
+  end if);
+end function;
+
+// Interpolate the foot position (X, Y) toward Next on Island at fraction T.
+// Height sets the bounce of a step. Left reports the walking direction.
+public procedure Stride(
+  Island: World.State;
+  Next: Tm.Cell;
+  T: float64;
+  Height: float64;
+  var X: float64;
+  var Y: float64;
+  var Left: boolean
+);
+requires (Next.Id() in Island.Tiles) and (T >= 0.0) and (T <= 1.0);
+begin
+  const Dx: float64 := FootX(Next, Island) - X;
+  Left := Dx < 0.0;
+  X := X + T * Dx;
+  Y := Y + T * (FootY(Next, Island) - Y) - Height * (1.0 - Math.Cos(T * 12.56637));
+end procedure;
+
+// Return a soft shadow sprite with Id under the body rectangle B.
+public function Shadow(Id: int64; B: G.Rect): S.Sprite;
+requires (B.Width > 0) and (B.Height > 0);
+begin
+  return S.Sprite(
+    Id := Id, Asset := Assets.SmokeName, Ground := Some(2),
+    Source := G.Rect(X := 0, Y := 0, Width := 24, Height := 24),
+    Destination := G.Rect(
+      X := B.X,
+      Y := B.Y + B.Height * 4 div 5,
+      Width := B.Width,
+      Height := B.Height div 4
+    ),
+    Tint := G.Color(Red := 0.16, Green := 0.12, Blue := 0.06, Alpha := 0.70)
+  );
+end function;
+
+end unit;
+

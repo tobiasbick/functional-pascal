@@ -1,0 +1,92 @@
+// [Documentation](../../../docs/README.md)
+
+unit Endless.Forester.District;
+
+uses Std.Collections.Dictionaries as Dict;
+uses Std.Game.Tilemap as Tm;
+
+uses Endless.Paths as Paths;
+uses Endless.World as World;
+
+// Assigned hexes, including unexplored sites. Store the position for route planning.
+public type Area = dict of int64 to Tm.Cell;
+
+// Edits to the current draft.
+public type Edit = enum
+  // Mark the whole island.
+  All;
+  // Remove every mark.
+  Clear;
+  // Commit the marks and resume tending.
+  Apply;
+end enum;
+
+// Return the default district around Hut on Island, or all sites if Whole is set.
+public function Around(Island: World.State; Hut: Tm.Cell; Whole: boolean): Area;
+requires Hut.Id() in Island.Tiles;
+ensures (Sites: Area): not (Hut.Id() in Sites);
+begin
+  var Sites: Area := [:];
+  const Grid: Tm.Grid := World.IslandGrid();
+  for Id: int64 in Island.Tiles do
+    const Tile: World.HexTile := Island.Tiles[Id];
+    if not Tile.Occupied and (Tile.Pos <> Hut) and (Whole or (Grid.Distance(Hut, Tile.Pos) <= 2))
+      and ((Tile.Sight = World.Fog.Hidden) or (Tile.Elevation >= 0))
+    then
+      Sites[Id] := Tile.Pos;
+    end if;
+  end for;
+
+  return Sites;
+end function;
+
+// Toggle Pos in Draft on Island. Return false for the cottage or known water.
+public function Toggle(var Draft: Area; Island: World.State; Pos: Tm.Cell): boolean;
+requires Pos.Id() in Island.Tiles;
+begin
+  if Dict.Remove(var Draft, Pos.Id()) then
+    return true;
+  end if;
+
+  const Tile: World.HexTile := Island.Tiles[Pos.Id()];
+  if Tile.Occupied or ((Tile.Sight <> World.Fog.Hidden) and (Tile.Elevation < 0)) then
+    return false;
+  end if;
+
+  Draft[Pos.Id()] := Pos;
+  return true;
+end function;
+
+// Find the nearest reachable clearing in Sites or approach an unseen part of the district.
+// Only use known terrain. Each scouting destination must uncover at least one hidden tile.
+public function Destination(
+  Sites: Area;
+  Island: World.State;
+  Reach: Paths.Routes
+): option of Tm.Cell;
+begin
+  for Pos: Tm.Cell in Reach.Cells do
+    if not Island.Tiles[
+      Pos.Id()
+    ].Occupied and (Pos.Id() in Sites) and (Island.Tiles[Pos.Id()].Trees = World.Cover.Bare)
+    then
+      return Some(Pos);
+    end if;
+  end for;
+
+  var Unseen: array of Tm.Cell := [];
+  for Id: int64 in Sites do
+    if (Island.Tiles[Id].Sight = World.Fog.Hidden) or (Paths.Dry(Island, Sites[Id])
+      and not Island.Tiles[
+      Id
+    ].Occupied and not (Id in Reach.Parent) and (Island.Tiles[Id].Trees = World.Cover.Bare))
+    then
+      Unseen := Unseen + [Sites[Id]];
+    end if;
+  end for;
+
+  return Paths.Frontier(Island, Reach, Unseen);
+end function;
+
+end unit;
+

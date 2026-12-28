@@ -1,0 +1,182 @@
+// [Documentation](../../docs/README.md)
+
+unit Endless.Paths;
+
+uses Std.Collections.PriorityQueue as Heap;
+uses Std.Game.Tilemap as Tm;
+
+uses Endless.World as World;
+
+// A traversal ordered by walking cost and discovery order.
+public type Routes = record
+  // Reachable cells, with the origin first.
+  public Cells: array of Tm.Cell := [];
+  // Each cell's predecessor on its shortest path. The origin points to itself.
+  public Parent: dict of int64 to Tm.Cell := [:];
+end record;
+
+// Return whether Pos is known dry ground on Island.
+public function Dry(Island: World.State; Pos: Tm.Cell): boolean;
+begin
+  return (Pos.Id() in Island.Tiles) and (Island.Tiles[Pos.Id()].Elevation >= 0)
+    and (Island.Tiles[Pos.Id()].Sight <> World.Fog.Hidden);
+end function;
+
+// Return whether a resident can cross the edge from A to B on Island.
+public function CanStep(Island: World.State; A: Tm.Cell; B: Tm.Cell): boolean;
+begin
+  if not Dry(Island, A) or not Dry(Island, B) or (World.IslandGrid().Distance(A, B) <> 1) then
+    return false;
+  end if;
+  const Rise: int32 := Island.Tiles[B.Id()].Elevation - Island.Tiles[A.Id()].Elevation;
+  return (Rise >= -1) and (Rise <= 1);
+end function;
+
+// Three completed crossings establish a path. More crossings widen it.
+public const Established: int32 := 3;
+
+// The worn path reaches its full width after this many crossings.
+public const FullWear: int32 := 10;
+
+function Index(Pos: Tm.Cell): int64;
+begin
+  const Side: int64 := 2 * cast World.IslandRadius as int64 + 1;
+  return cast (Pos.Y + World.IslandRadius) as int64 * Side + cast (Pos.X +
+    World.IslandRadius) as int64;
+end function;
+
+function Edge(A: Tm.Cell; B: Tm.Cell): int64;
+begin
+  const Side: int64 := 2 * cast World.IslandRadius as int64 + 1;
+  const Left: int64 := Index(A);
+  const Right: int64 := Index(B);
+  return if Left < Right then
+    Left * Side * Side + Right
+  else
+    Right * Side * Side + Left
+  end if;
+end function;
+
+// Return the combined wear in both directions between A and B on Island.
+public function Traffic(Island: World.State; A: Tm.Cell; B: Tm.Cell): int32;
+ensures (N: int32): (N >= 0) and (N <= FullWear);
+begin
+  const Id: int64 := Edge(A, B);
+  return if Id in Island.Wear then
+    Island.Wear[Id]
+  else
+    0
+  end if;
+end function;
+
+// Record one completed stride on Island from A to B.
+public procedure Cross(var Island: World.State; A: Tm.Cell; B: Tm.Cell);
+requires CanStep(Island, A, B);
+begin
+  const N: int32 := Traffic(Island, A, B);
+  if N < FullWear then
+    Island.Wear[Edge(A, B)] := N + 1;
+  end if;
+end procedure;
+
+type Candidate = record
+  Pos: Tm.Cell;
+  Cost: int64;
+  Sequence: int64;
+end record;
+
+function Before(A: Candidate; B: Candidate): boolean;
+begin
+  return (A.Cost < B.Cost) or ((A.Cost = B.Cost) and (A.Sequence < B.Sequence));
+end function;
+
+// Find every route from Origin on Island in one pass, so an unreachable clearing never blocks work.
+public function Search(Island: World.State; Origin: Tm.Cell): Routes;
+requires Dry(Island, Origin);
+ensures (Map: Routes): Origin.Id() in Map.Parent;
+begin
+  const Grid: Tm.Grid := World.IslandGrid();
+  var Map: Routes := Routes(Parent := [Origin.Id(): Origin]);
+  var Costs: dict of int64 to int64 := [Origin.Id(): 0];
+  var Queue: Heap.Queue of Candidate := Heap.Empty(Before);
+  var Sequence: int64 := 0;
+  Heap.Push(var Queue, Candidate(Pos := Origin, Cost := 0, Sequence := 0));
+  while Heap.Length(Queue) > 0 do
+    const Here: Candidate := Heap.Pop(var Queue).Unwrap();
+    if Here.Cost <> Costs[Here.Pos.Id()] then
+      continue;
+    end if;
+
+    Map.Cells := Map.Cells + [Here.Pos];
+    for Pos: Tm.Cell in Grid.Neighbors(Here.Pos) do
+      if not CanStep(Island, Here.Pos, Pos) then
+        continue;
+      end if;
+      // Even the longest existing path costs less than one cross-country step.
+      const Wear: int32 := Traffic(Island, Here.Pos, Pos);
+      const Cost: int64 := Here.Cost + (if Wear >= Established then
+        1
+      else
+        Island.TotalCount() + 2 - cast Wear as int64
+      end if);
+      if not (Pos.Id() in Costs) or (Cost < Costs[Pos.Id()]) then
+        Costs[Pos.Id()] := Cost;
+        Map.Parent[Pos.Id()] := Here.Pos;
+        Sequence := Sequence + 1;
+        Heap.Push(var Queue, Candidate(Pos := Pos, Cost := Cost, Sequence := Sequence));
+      end if;
+    end for;
+  end while;
+
+  return Map;
+end function;
+
+// Follow the predecessors in Map to find the first step towards Goal.
+public function FirstStep(Map: Routes; Goal: Tm.Cell): Tm.Cell;
+requires (Map.Cells.Length() > 0) and (Goal.Id() in Map.Parent) and (Map.Cells[0] <> Goal);
+begin
+  var Next: Tm.Cell := Goal;
+  while Map.Parent[Next.Id()] <> Map.Cells[0] do
+    Next := Map.Parent[Next.Id()];
+  end while;
+
+  return Next;
+end function;
+
+// Return a reachable cell near Unseen targets that reveals more of Island.
+// Reach lists paths from the current scout. Prefer shorter walks at equal distance.
+public function Frontier(
+  Island: World.State;
+  Reach: Routes;
+  Unseen: array of Tm.Cell
+): option of Tm.Cell;
+ensures (Found: option of Tm.Cell): (Found is None) or (Found.Unwrap().Id() in Reach.Parent);
+begin
+  if Unseen.Length() = 0 then
+    return None;
+  end if;
+
+  const Grid: Tm.Grid := World.IslandGrid();
+  var Best: option of Tm.Cell := None;
+  var Distance: int64 := 2 * cast World.IslandRadius as int64 + 1;
+  for Pos: Tm.Cell in Reach.Cells do
+    for Near: Tm.Cell in Grid.Neighbors(Pos) do
+      if (Near.Id() in Island.Tiles) and (Island.Tiles[Near.Id()].Sight = World.Fog.Hidden) then
+        for Goal: Tm.Cell in Unseen do
+          const D: int64 := Grid.Distance(Pos, Goal);
+          if D < Distance then
+            Distance := D;
+            Best := Some(Pos);
+          end if;
+        end for;
+
+        break;
+      end if;
+    end for;
+  end for;
+
+  return Best;
+end function;
+
+end unit;
+

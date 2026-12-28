@@ -1,0 +1,189 @@
+// [Documentation](../docs/README.md)
+
+unit Tests.Builder;
+
+uses Std.Game as Game;
+uses Std.Game.Scene2D as S;
+uses Std.Game.Tilemap as Tm;
+uses Std.Game.Ui as Ui;
+uses Std.Graphics as G;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+uses Endless.Builder as B;
+uses Endless.Editor as Editor;
+uses Endless.Lumber as L;
+uses Endless.Menu.View as View;
+uses Endless.Model as M;
+uses Endless.Scene as Scene;
+uses Endless.Theme as Theme;
+
+function Cell(X: int32; Y: int32): Tm.Cell;
+begin
+  return Tm.Cell(X := X, Y := Y);
+end function;
+
+procedure Act(var State: M.Model; Value: M.Action);
+begin
+  State := M.Step(
+    State, Game.Tick(
+      Number := 1,
+      Actions := [Game.Action(Target := 1, Sequence := 1, Value := Value)], Keys := Game.Keys()
+    )
+  ).Model;
+end procedure;
+
+procedure Run(var State: M.Model; Count: int32);
+begin
+  for I: int32 := 1 to Count do
+    State := M.Step(State, Game.Tick(Number := 1, Actions := [], Keys := Game.Keys())).Model;
+  end for;
+end procedure;
+
+procedure Place(var State: M.Model; Building: B.Kind; Pos: Tm.Cell);
+begin
+  Act(var State, M.Action.PlanSite(Building));
+  Act(var State, M.Action.PlaceSite(Pos));
+end procedure;
+
+@Test.Fact
+procedure TheStarterKitsWorkInAnyOrderAndProtectBothHomes();
+begin
+  var State: M.Model := M.Model(Mode := M.ScreenMode.Playing);
+  const Depot: Tm.Cell := Cell(1, 0);
+  const Extra: Tm.Cell := Cell(1, -1);
+  Place(var State, B.Kind.Store, Depot);
+  Place(var State, B.Kind.Store, Extra);
+  Place(var State, B.Kind.Cabin, Extra);
+  Assert.IsTrue(State.Builder.Message = B.Notice.Land);
+  Place(var State, B.Kind.Cabin, Cell(-1, 0));
+  Run(var State, 200);
+  Assert.Equal(0, State.Timber.Space());
+  Assert.Equal(3, State.Builder.Sites.Length());
+  Assert.Equal(0, State.Builder.Sites[Depot.Id()].Needed);
+  Assert.Equal(B.Cost, State.Builder.Sites[Extra.Id()].Needed);
+
+  Place(var State, B.Kind.Workshop, Cell(0, 0));
+  Act(var State, M.Action.SetSpeed(0));
+  const Age: int32 := State.Builder.Age;
+  Run(var State, 120);
+  Assert.Equal(Age, State.Builder.Age);
+  Act(var State, M.Action.SetSpeed(2));
+  Run(var State, 1);
+  Assert.Equal(Age + 2, State.Builder.Age);
+  Run(var State, 600);
+  Assert.IsTrue(State.Timber.Home is Some(_));
+  Assert.Equal(B.Cost, State.Timber.Wood());
+  Assert.Equal(0, State.Builder.Sites[Extra.Id()].Delivered);
+  Assert.Equal(L.Capacity, State.Timber.Space());
+
+  Place(var State, B.Kind.Cottage, Cell(0, 1));
+  Run(var State, 450);
+  Assert.IsTrue(State.Keeper.Placed);
+  Assert.Equal(3, State.Island.Scouts.Length());
+  Assert.Equal(1, State.Builder.Sites.Length());
+  Run(var State, 3000);
+  Assert.Equal(0, State.Builder.Sites.Length());
+  Assert.Equal(L.Capacity * 2, State.Timber.Space());
+  Act(var State, M.Action.StartNewGame);
+  Assert.IsTrue(State.Builder.Home is None);
+  Assert.Equal(0, State.Builder.Sites.Length());
+end procedure;
+
+@Test.Fact
+procedure EachLogLeavesTheStoreInMomosPawsAndArrivesExactlyOnceEvenAfterFlooding();
+begin
+  var State: M.Model := M.Model(Mode := M.ScreenMode.Playing);
+  const Depot: Tm.Cell := Cell(1, 0);
+  const Goal: Tm.Cell := Cell(-1, 0);
+  const Bridge: Tm.Cell := Cell(0, 0);
+  Place(var State, B.Kind.Cottage, Goal);
+  Place(var State, B.Kind.Workshop, Cell(1, -1));
+  Run(var State, 200);
+  Assert.IsFalse(State.Keeper.Placed);
+  Assert.Equal(0, State.Timber.Wood());
+  Place(var State, B.Kind.Store, Depot);
+  var Trips: int64 := 0;
+  var Flooded: boolean := false;
+  var Built: boolean := false;
+  for I: int32 := 1 to 1800 do
+    const Loaded: boolean := State.Builder.Carrying;
+    Run(var State, 1);
+    if State.Timber.Stores.Length() = 0 then
+      continue;
+    end if;
+
+    if State.Keeper.Placed then
+      break;
+    end if;
+
+    if State.Builder.Carrying and not Loaded then
+      Assert.IsTrue(State.Builder.Pos = Depot);
+      Trips := Trips + 1;
+    end if;
+
+    if State.Builder.Carrying and (State.Builder.Pos = Bridge) and not Flooded then
+      Act(var State, M.Action.ToggleGodMode);
+      Act(var State, M.Action.ChooseTool(Editor.Tool.Dig));
+      Act(var State, M.Action.PaintHex(Bridge));
+      Assert.IsTrue(State.Builder.Carrying);
+      Assert.IsTrue(State.Builder.Pos = State.Builder.Home.Unwrap());
+      Act(var State, M.Action.ToggleGodMode);
+      Flooded := true;
+    end if;
+    const Item: B.Site := State.Builder.Sites[Goal.Id()];
+    const Cargo: int64 := if State.Builder.Carrying then
+      1
+    else
+      0
+    end if;
+    Assert.Equal(B.Cost * 2, State.Timber.Wood() + Item.Delivered + Cargo);
+    if State.Builder.Doing = B.Phase.Hammering then
+      Assert.IsTrue(State.Builder.Pos = Goal);
+      Assert.Equal(B.Cost, Item.Delivered);
+      Built := State.Builder.Age = B.BuildTicks - 1;
+    end if;
+  end for;
+
+  Assert.IsTrue(Flooded);
+  Assert.IsTrue(Built);
+  Assert.IsTrue(State.Keeper.Placed);
+  Assert.Equal(B.Cost, Trips);
+  Assert.Equal(B.Cost, State.Timber.Wood());
+  Assert.IsTrue(State.Island.Wear.Length() > 0);
+end procedure;
+
+@Test.Fact
+procedure TheSiteAndMomosPanelFitBothLanguages();
+begin
+  var State: M.Model := M.Model(Mode := M.ScreenMode.Playing);
+  const Area: G.Viewport := G.Cover(
+    G.Grid(Width := 1280, Height := 720),
+    1280,
+    720,
+    G.Camera()
+  ).Unwrap();
+  const Local: Ui.State := Ui.State();
+  Place(var State, B.Kind.Workshop, Cell(0, 0));
+  Run(var State, 20);
+  for Lang: M.Language in [M.Language.German, M.Language.English] do
+    State.Config.Lang := Lang;
+    for Action: M.Action in [M.Action.PlanSite(B.Kind.Store), M.Action.BuilderPanel(true)] do
+      Act(var State, Action);
+      const Page: Ui.Page := View.Build(State, Local, Area, Theme.Cozy(None));
+      const Layout: Ui.Layout := Ui.Arrange(Page, Area, Local).Unwrap();
+      const Frame: S.Scene := Ui.Draw(Scene.Draw(State, Area), Layout, Local).Unwrap();
+      Assert.IsTrue(S.Prepare(Frame, Area, 4096).IsOk());
+      Assert.Equal(2, Frame.Regions.Length());
+      Assert.IsTrue('builder-status' in Layout.Nodes);
+      for Item: Ui.Control in Page.Controls do
+        const Node: Ui.Node := Layout.Nodes[Item.Id];
+        Assert.Equal(Node.Box.Height, Node.Clip.Height);
+        Assert.Equal(Node.Box.Width, Node.Clip.Width);
+      end for;
+    end for;
+  end for;
+end procedure;
+
+end unit;
+

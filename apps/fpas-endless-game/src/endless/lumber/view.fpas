@@ -1,0 +1,120 @@
+// [Documentation](../../../docs/README.md)
+
+unit Endless.Lumber.View;
+
+uses Std.Game.Scene2D as S;
+uses Std.Game.Tilemap as Tm;
+uses Std.Graphics as G;
+uses Std.Math as Math;
+
+uses Endless.Assets as Assets;
+uses Endless.Forester as F;
+uses Endless.Lumber as L;
+uses Endless.Residents as R;
+uses Endless.World as World;
+
+function Pose(Work: L.State): int32;
+begin
+  if Work.Carrying then
+    return 6;
+  elsif Work.Paused then
+    return 0;
+  end if;
+
+  return case Work.Doing of
+    when L.Phase.Walking: 2 + (Work.Age div 5) mod 2;
+    when L.Phase.Chopping: 4 + (Work.Age div 8) mod 2;
+    when L.Phase.Waving: 1;
+    when L.Phase.Resting: if Work.Age > 6 then
+        7
+      else
+        0
+      end if;
+    when L.Phase.Ready, L.Phase.Unloading: 0;
+  end case;
+end function;
+
+function Body(Work: L.State; Island: World.State; Tick: int64; X: float64; Y: float64): S.Sprite;
+begin
+  const Z: float64 := Island.Zoom;
+  const Slot: int32 := Pose(Work);
+  var Px: float64 := R.FootX(Work.Pos, Island);
+  var Py: float64 := R.FootY(Work.Pos, Island);
+  var Left: boolean := false;
+  if Work.Doing = L.Phase.Walking then
+    const T: float64 := cast Work.Age as float64 / cast F.WalkTicks as float64;
+    R.Stride(Island, Work.Next, T, 2.8, var Px, var Py, var Left);
+  elsif Work.Doing = L.Phase.Chopping then
+    Px := Px - 12.0;
+    if Slot = 5 then
+      Px := Px + 5.0;
+      Py := Py + 3.0;
+    end if;
+  end if;
+
+  const Size: float64 := 61.0 + Math.Sin(cast Tick as float64 * 0.16);
+  return S.Sprite(
+    Id := 710, Asset := Assets.CutterName, Ground := Some(3),
+    Source := G.Rect(X := (Slot mod 4) * 128, Y := (Slot div 4) * 128, Width := 128, Height := 128),
+    Destination := R.Box(X + Px * Z, Y + Py * Z, Size * Z, 0.95), FlipX := Left and (Slot >= 2)
+  );
+end function;
+
+procedure Building(
+  var Frame: R.Frame;
+  Island: World.State;
+  Pos: Tm.Cell;
+  Id: int64;
+  X: float64;
+  Y: float64
+);
+begin
+  const Z: float64 := Island.Zoom;
+  const Px: float64 := X + World.LocalCenterX(Pos.X, Pos.Y) * Z;
+  const Py: float64 := Y + (R.FootY(Pos, Island) - 11.0) * Z;
+  const Site: S.Sprite := S.Sprite(
+    Id := Id, Asset := Assets.TimberName, Ground := Some(0),
+    Source := G.Rect(
+      X := if Id = 700 then
+        0
+      else
+        256
+      end if, Y := 0, Width := 256, Height := 256
+    ),
+    Destination := R.Box(Px, Py, 120.0 * Z, 0.9)
+  );
+  Frame.Items := Frame.Items + [Site];
+  Frame.Hits := Frame.Hits + [S.Region(Id := Id, Area := Site.Destination)];
+end procedure;
+
+// Draw the buildings and Bruno from Work on Island at Tick using the projected origin (X, Y).
+public function Draw(
+  Work: L.State;
+  Island: World.State;
+  Tick: int64;
+  X: float64;
+  Y: float64
+): R.Frame;
+requires (Island.Zoom > 0.0) and (Tick >= 0);
+ensures (Frame: R.Frame): Frame.Hits.Length() <= Work.Stores.Length() + 2;
+begin
+  var Frame: R.Frame := R.Frame();
+  var Index: int64 := 800;
+  for Id: int64 in Work.Stores do
+    const Store: L.Depot := Work.Stores[Id];
+    Building(var Frame, Island, Store.Pos, Index, X, Y);
+    Index := Index + 1;
+  end for;
+
+  if Work.Home is Some(_) then
+    Building(var Frame, Island, Work.Home.Unwrap(), 700, X, Y);
+    const Bruno: S.Sprite := Body(Work, Island, Tick, X, Y);
+    Frame.Items := Frame.Items + [R.Shadow(704, Bruno.Destination), Bruno];
+    Frame.Hits := Frame.Hits + [S.Region(Id := Bruno.Id, Area := Bruno.Destination)];
+  end if;
+
+  return Frame;
+end function;
+
+end unit;
+

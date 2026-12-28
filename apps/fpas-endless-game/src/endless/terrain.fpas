@@ -1,0 +1,140 @@
+// [Documentation](../../docs/README.md)
+
+unit Endless.Terrain;
+
+uses Std.Collections.Arrays as Arrays;
+uses Std.Game.Tilemap as Tm;
+uses Std.Math.Random as Random;
+
+type Site = record
+  Pos: Tm.Cell;
+  Score: int64;
+end record;
+
+function Higher(A: Site; B: Site): boolean;
+begin
+  return A.Score > B.Score;
+end function;
+
+// Rank cells between a headland and a bay. Keep the central clearing open.
+function Landscape(Grid: Tm.Grid; Radius: int32; Seed: uint64): array of Site;
+begin
+  const Origin: Tm.Cell := Tm.Cell(X := 0, Y := 0);
+  var Cells: array of Tm.Cell := [];
+  var Rim: array of Tm.Cell := [];
+  for R: int32 := -Radius to Radius do
+    for Q: int32 := -Radius to Radius do
+      const Pos: Tm.Cell := Tm.Cell(X := Q, Y := R);
+      const D: int64 := Grid.Distance(Origin, Pos);
+      if D <= cast Radius as int64 then
+        Cells := Cells + [Pos];
+      end if;
+
+      if D = cast Radius as int64 then
+        Rim := Rim + [Pos];
+      end if;
+    end for;
+  end for;
+
+  var Rng: Random.Generator := Random.Seed(Seed);
+  const Peak: Tm.Cell := Rim[Random.Between(var Rng, 0, Rim.Length())];
+  var Coast: array of Tm.Cell := [];
+  for Pos: Tm.Cell in Rim do
+    if Grid.Distance(Peak, Pos) > cast Radius as int64 then
+      Coast := Coast + [Pos];
+    end if;
+  end for;
+  const Bay: Tm.Cell := Coast[Random.Between(var Rng, 0, Coast.Length())];
+
+  var Ranked: array of Site := [];
+  for Pos: Tm.Cell in Cells do
+    const Height: int64 := 10 * (Grid.Distance(Pos, Bay) - Grid.Distance(Pos, Peak)) +
+      Random.Between(var Rng, -16, 17);
+    Ranked := Ranked + [Site(Pos := Pos, Score := Height)];
+  end for;
+
+  return Arrays.SortBy(Ranked, Higher);
+end function;
+
+// Return elevations by cell ID for Grid and Radius. Seed selects the coastline.
+// WaterPercent sets the flooded share. The upper 30 percent form terraced hills.
+public function Generate(
+  Grid: Tm.Grid;
+  Radius: int32;
+  Seed: uint64;
+  WaterPercent: int32
+): dict of int64 to int32;
+requires (Radius = 5) and (WaterPercent >= 15) and (WaterPercent <= 35)
+  and (Grid.Kind = Tm.Topology.Hexagonal)
+  and Grid.Contains(Tm.Cell(X := -Radius, Y := -Radius))
+  and Grid.Contains(Tm.Cell(X := Radius, Y := Radius));
+ensures (Levels: dict of int64 to int32): Levels.Length() = 91;
+begin
+  const Ranked: array of Site := Landscape(Grid, Radius, Seed);
+  const Total: int64 := Ranked.Length();
+  const Land: int64 := Total - (Total * cast WaterPercent as int64 + 50) div 100;
+  const Hills: int64 := (Total * 30 + 50) div 100;
+  const Origin: Tm.Cell := Tm.Cell(X := 0, Y := 0);
+  var Levels: dict of int64 to int32 := [Origin.Id(): 0];
+  var Frontier: dict of int64 to boolean := [:];
+  for Pos: Tm.Cell in Grid.Neighbors(Origin) do
+    Levels[Pos.Id()] := 0;
+    for Near: Tm.Cell in Grid.Neighbors(Pos) do
+      Frontier[Near.Id()] := true;
+    end for;
+  end for;
+
+  // Grow one connected land mass from the meadow.
+  while Levels.Length() < Land do
+    for Item: Site in Ranked do
+      const Id: int64 := Item.Pos.Id();
+      if (Id in Frontier) and not (Id in Levels) then
+        Levels[Id] := 0;
+        for Near: Tm.Cell in Grid.Neighbors(Item.Pos) do
+          Frontier[Near.Id()] := true;
+        end for;
+
+        break;
+      end if;
+    end for;
+  end while;
+
+  var Raised: int64 := 0;
+  var Water: int64 := 0;
+  for Item: Site in Ranked do
+    const Id: int64 := Item.Pos.Id();
+    if not (Id in Levels) then
+      Levels[Id] := -1 - cast (Water * 3 div (Total - Land)) as int32;
+      Water := Water + 1;
+    elsif (Raised < Hills) and (Grid.Distance(Origin, Item.Pos) > 1) then
+      Levels[Id] := 1;
+      Raised := Raised + 1;
+    end if;
+  end for;
+
+  // Raise only the interior of each hill. Every dry edge remains walkable.
+  for Step: int32 := 2 to 3 do
+    for Item: Site in Ranked do
+      if Levels[Item.Pos.Id()] <> Step - 1 then
+        continue;
+      end if;
+      var Inside: boolean := true;
+      for Near: Tm.Cell in Grid.Neighbors(Item.Pos) do
+        const Id: int64 := Near.Id();
+        if (Id in Levels) and (Levels[Id] >= 0) and (Levels[Id] < Step - 1) then
+          Inside := false;
+          break;
+        end if;
+      end for;
+
+      if Inside then
+        Levels[Item.Pos.Id()] := Step;
+      end if;
+    end for;
+  end for;
+
+  return Levels;
+end function;
+
+end unit;
+

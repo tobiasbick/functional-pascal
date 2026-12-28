@@ -1,0 +1,253 @@
+// [Documentation](../docs/README.md)
+
+unit Tests.Editor;
+
+uses Std.Game as Game;
+uses Std.Game.Scene2D as S;
+uses Std.Game.Tilemap as Tm;
+uses Std.Game.Ui as Ui;
+uses Std.Graphics as G;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+uses Endless.Assets as Assets;
+uses Endless.Editor as Editor;
+uses Endless.Hud as Hud;
+uses Endless.Menu.Editor as Palette;
+uses Endless.Menu.State as Menu;
+uses Endless.Menu.View as View;
+uses Endless.Model as M;
+uses Endless.Scene as Scene;
+uses Endless.Theme as Theme;
+uses Endless.World as World;
+
+function Act(Current: M.Model; Value: M.Action): M.Model;
+begin
+  const Tick: Game.Tick of M.Action := Game.Tick(
+    Number := 1,
+    Actions := [Game.Action(Target := 1, Sequence := 1, Value := Value)],
+    Keys := Game.Keys()
+  );
+  return M.Step(Current, Tick).Model;
+end function;
+
+function Editing(): M.Model;
+begin
+  return Act(M.Model(Mode := M.ScreenMode.Playing), M.Action.ToggleGodMode);
+end function;
+
+function Screen(): G.Viewport;
+begin
+  return G.Cover(G.Grid(Width := 1280, Height := 720), 1280, 720, G.Camera()).Unwrap();
+end function;
+
+@Test.Fact
+procedure FloodingClearsTreesAndUndoRestoresTheWholeTile();
+begin
+  const Center: Tm.Cell := Tm.Cell(X := 0, Y := 0);
+  const Id: int64 := Center.Id();
+  var State: M.Model := Act(Editing(), M.Action.ChooseTool(Editor.Tool.Plant));
+  State := Act(State, M.Action.PaintHex(Center));
+  Assert.IsTrue(State.Island.Tiles[Id].Trees = World.Cover.Tree);
+  State := Act(State, M.Action.ChooseTool(Editor.Tool.Dig));
+  State := Act(State, M.Action.PaintHex(Center));
+  Assert.Equal(-1, State.Island.Tiles[Id].Elevation);
+  Assert.IsTrue(State.Island.Tiles[Id].Trees = World.Cover.Bare);
+
+  State := Act(State, M.Action.ChooseTool(Editor.Tool.Forest));
+  State := Act(State, M.Action.PaintHex(Center));
+  Assert.IsTrue(State.Island.Tiles[Id].Trees = World.Cover.Bare);
+  Assert.Equal(2, State.Tools.History.Length());
+  State := Act(State, M.Action.UndoTerrain);
+  Assert.Equal(0, State.Island.Tiles[Id].Elevation);
+  Assert.IsTrue(State.Island.Tiles[Id].Trees = World.Cover.Tree);
+  State := Act(State, M.Action.ChooseTool(Editor.Tool.Clear));
+  State := Act(State, M.Action.PaintHex(Center));
+  Assert.IsTrue(State.Island.Tiles[Id].Trees = World.Cover.Bare);
+end procedure;
+
+@Test.Fact
+procedure HeightLimitsAndDryLandWorkWhilePaused();
+begin
+  const Center: Tm.Cell := Tm.Cell(X := 0, Y := 0);
+  var State: M.Model := Act(Editing(), M.Action.SetSpeed(0));
+  const Start: int64 := State.Tick;
+  State := Act(State, M.Action.ChooseTool(Editor.Tool.Dig));
+  for I: int32 := 1 to 5 do
+    State := Act(State, M.Action.PaintHex(Center));
+  end for;
+
+  Assert.Equal(World.MinLevel, State.Island.Tiles[Center.Id()].Elevation);
+  Assert.Equal(3, State.Tools.History.Length());
+  State := Act(State, M.Action.ChooseTool(Editor.Tool.Lift));
+  for I: int32 := 1 to 8 do
+    State := Act(State, M.Action.PaintHex(Center));
+    if I = 3 then
+      Assert.Equal(0, State.Island.Tiles[Center.Id()].Elevation);
+      Assert.IsTrue(State.Island.Tiles[Center.Id()].Trees = World.Cover.Bare);
+    end if;
+  end for;
+
+  Assert.Equal(World.MaxLevel, State.Island.Tiles[Center.Id()].Elevation);
+  Assert.Equal(Start, State.Tick);
+end procedure;
+
+@Test.Fact
+procedure ForestBrushClipsAtTheCoastAndIslandEdge();
+begin
+  const Center: Tm.Cell := Tm.Cell(X := 0, Y := 0);
+  var State: M.Model := Act(Editing(), M.Action.ToggleBrushSize);
+  const Coast: int64 := Tm.Cell(X := 0, Y := 1).Id();
+  State.Island.Tiles[Coast] := State.Island.Tiles[Coast] with
+    Elevation := -1;
+  end with;
+  State := Act(State, M.Action.ChooseTool(Editor.Tool.Forest));
+  State := Act(State, M.Action.PaintHex(Center));
+  var Count: int64 := 0;
+  for Id: int64 in State.Island.Tiles do
+    const Tile: World.HexTile := State.Island.Tiles[Id];
+    if Tile.Trees = World.Cover.Forest then
+      Assert.IsTrue(Tile.Elevation >= 0);
+      Assert.IsTrue(World.IslandGrid().Distance(Center, Tile.Pos) <= 1);
+      Count := Count + 1;
+    end if;
+  end for;
+
+  Assert.Equal(6, Count);
+  var Faces: int64 := 0;
+  for Face: S.Face in Scene.Draw(State, Screen()).Triangles do
+    if Face.Asset = Assets.TreesName then
+      Faces := Faces + 1;
+    end if;
+  end for;
+
+  Assert.Equal(Count * 6, Faces);
+  State := Act(State, M.Action.UndoTerrain);
+  for Id: int64 in State.Island.Tiles do
+    Assert.IsTrue(State.Island.Tiles[Id].Trees = World.Cover.Bare);
+  end for;
+
+  State := Act(State, M.Action.PaintHex(Tm.Cell(X := -5, Y := 0)));
+  Assert.Equal(4, State.Tools.History[0].Before.Length());
+  State := Act(State, M.Action.PaintHex(Tm.Cell(X := -6, Y := 0)));
+  Assert.Equal(91, State.Island.TotalCount());
+  Assert.Equal(1, State.Tools.History.Length());
+end procedure;
+
+@Test.Fact
+procedure EditorLeavesExplorationIntactAndResetsOnNewGame();
+begin
+  const Edge: Tm.Cell := Tm.Cell(X := -5, Y := 0);
+  var State: M.Model := Editing();
+  Assert.IsTrue(World.DisplayTile(State.Island, Edge.Id()).Sight = World.Fog.Visible);
+  State := Act(State, M.Action.ChooseTool(Editor.Tool.Plant));
+  State := Act(State, M.Action.PaintHex(Edge));
+  State := Act(State, M.Action.EndPan(Some(Edge)));
+  State := Act(State, M.Action.ToggleGodMode);
+  Assert.IsTrue(World.DisplayTile(State.Island, Edge.Id()).Sight = World.Fog.Hidden);
+  State := Act(State, M.Action.UndoTerrain);
+  State := Act(State, M.Action.PaintHex(Tm.Cell(X := 0, Y := 0)));
+  Assert.IsTrue(State.Island.Tiles[Edge.Id()].Trees = World.Cover.Tree);
+  Assert.Equal(1, State.Tools.History.Length());
+  State := Act(State, M.Action.ExploreHex(Edge));
+  State := Act(State, M.Action.ToggleGodMode);
+  State := Act(State, M.Action.UndoTerrain);
+  Assert.IsTrue(State.Island.Tiles[Edge.Id()].Sight = World.Fog.Visible);
+  Assert.IsTrue(State.Island.Tiles[Edge.Id()].Trees = World.Cover.Bare);
+  State := Act(State, M.Action.PaintHex(Edge));
+  State := Act(State, M.Action.StartNewGame);
+  Assert.IsFalse(State.Island.GodMode);
+  Assert.Equal(0, State.Tools.History.Length());
+  Assert.IsTrue(State.Island.Tiles[Edge.Id()].Trees = World.Cover.Bare);
+end procedure;
+
+@Test.Fact
+procedure UndoRetainsOnlyTheLastThirtyTwoChanges();
+begin
+  const Center: Tm.Cell := Tm.Cell(X := 0, Y := 0);
+  var State: M.Model := Editing();
+  for I: int32 := 1 to 33 do
+    const Tool: Editor.Tool := if I mod 2 = 1 then
+      Editor.Tool.Forest
+    else
+      Editor.Tool.Clear
+    end if;
+    State := Act(State, M.Action.ChooseTool(Tool));
+    State := Act(State, M.Action.PaintHex(Center));
+  end for;
+
+  Assert.Equal(32, State.Tools.History.Length());
+  for I: int32 := 1 to 33 do
+    State := Act(State, M.Action.UndoTerrain);
+  end for;
+
+  Assert.Equal(0, State.Tools.History.Length());
+  Assert.IsTrue(State.Island.Tiles[Center.Id()].Trees = World.Cover.Forest);
+end procedure;
+
+@Test.Fact
+procedure RaisedHiddenTileUsesItsDisplayedHeightForPicking();
+begin
+  const Pos: Tm.Cell := Tm.Cell(X := -5, Y := 0);
+  const Area: G.Viewport := Screen();
+  var State: M.Model := Editing();
+  for I: int32 := 1 to 3 do
+    State := Act(State, M.Action.PaintHex(Pos));
+  end for;
+  const Batch: S.Batch := S.Prepare(Scene.Draw(State, Area), Area, 4096).Unwrap();
+  const Display: S.Display := S.Display(View := Area, Mapping := Batch.Mapping);
+  Assert.IsTrue(State.Island.Tiles[Pos.Id()].Sight = World.Fog.Hidden);
+  Assert.IsTrue(World.PickHex(State.Island, Display, 160, 80) = Some(Pos));
+end procedure;
+
+@Test.Fact
+procedure PaletteRoutesToolsAndFitsBothLanguages();
+begin
+  const Area: G.Viewport := Screen();
+  const Local: Ui.State := Ui.State(
+    Panels := [Hud.WinStock: true, Hud.WinInspector: true, Hud.WinBuild: true]
+  );
+  var State: M.Model := Editing();
+  for Lang: M.Language in [M.Language.German, M.Language.English] do
+    State.Config.Lang := Lang;
+    const Page: Ui.Page := View.Build(State, Local, Area, Theme.Cozy(None));
+    const Layout: Ui.Layout := Ui.Arrange(Page, Area, Local).Unwrap();
+    const Batch: S.Batch := S.Prepare(
+      Ui.Draw(Scene.Draw(State, Area), Layout, Local).Unwrap(),
+      Area,
+      4096
+    ).Unwrap();
+    const Display: S.Display := S.Display(View := Area, Mapping := Batch.Mapping);
+    Assert.IsTrue(Palette.WindowId in Layout.Nodes);
+    Assert.IsFalse(Hud.WinBuild in Layout.Nodes);
+    for Item: Ui.Control in Page.Controls do
+      const Node: Ui.Node := Layout.Nodes[Item.Id];
+      Assert.Equal(Node.Box.Height, Node.Clip.Height);
+      Assert.Equal(Node.Box.Width, Node.Clip.Width);
+    end for;
+    const Button: Ui.Reply of M.Action := Menu.Handle(
+      Ui.Signal.Activate('god-forest'),
+      Local,
+      State,
+      Display
+    );
+    Assert.IsTrue(Button.Action is Some(M.Action.ChooseTool(Editor.Tool.Forest)));
+    const Apply: Ui.Reply of M.Action := Menu.Handle(
+      Ui.Signal.Activate(Hud.BtnExploreHere),
+      Local,
+      State,
+      Display
+    );
+    Assert.IsTrue(Apply.Action.Unwrap() is M.Action.PaintHex(_));
+    const Close: Ui.Reply of M.Action := Menu.Handle(
+      Ui.Signal.CloseWindow(Palette.WindowId),
+      Local,
+      State,
+      Display
+    );
+    Assert.IsTrue(Close.Action is Some(M.Action.ToggleGodMode));
+  end for;
+end procedure;
+
+end unit;
+

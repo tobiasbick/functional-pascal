@@ -1,0 +1,116 @@
+// [Documentation](../../docs/README.md)
+
+unit Endless.Trails;
+
+uses Std.Collections.ArrayList as List;
+uses Std.Game.Scene2D as S;
+uses Std.Game.Tilemap as Tm;
+uses Std.Graphics as G;
+uses Std.Math as Math;
+
+uses Endless.Assets as Assets;
+uses Endless.Paths as Paths;
+uses Endless.Residents as R;
+uses Endless.World as World;
+
+function Point(X: float64; Y: float64; Alpha: float64): G.Vertex;
+begin
+  return G.Vertex(
+    X := cast X as float32, Y := cast Y as float32, U := 0.5, V := 0.5,
+    Tint := G.Color(Red := 0.64, Green := 0.34, Blue := 0.12, Alpha := cast Alpha as float32)
+  );
+end function;
+
+// A narrow ribbon of packed soil with soft edges and a small bend between tiles.
+procedure Ribbon(
+  var Faces: List.Buffer of S.Face;
+  X: float64;
+  Y: float64;
+  Dx: float64;
+  Dy: float64;
+  Width: float64;
+  Bend: float64;
+  Alpha: float64
+);
+begin
+  const Length: float64 := Math.Sqrt(Dx * Dx + Dy * Dy);
+  const Nx: float64 := -Dy / Length;
+  const Ny: float64 := Dx / Length;
+  var Last: array of G.Vertex := [];
+  for I: int32 := 0 to 3 do
+    const T: float64 := cast I as float64 / 3.0;
+    const Curve: float64 := if I = 1 then
+      Bend
+    elsif I = 2 then
+      -0.5 * Bend
+    else
+      0.0
+    end if;
+    const Cx: float64 := X + T * Dx + Curve * Nx;
+    const Cy: float64 := Y + T * Dy + Curve * Ny;
+    const W: float64 := if I = 2 then
+      Width * 0.86
+    else
+      Width
+    end if;
+    const Row: array of G.Vertex := [
+      Point(Cx - Nx * W, Cy - Ny * W, 0.0),
+      Point(Cx - Nx * W * 0.52, Cy - Ny * W * 0.52, Alpha),
+      Point(Cx + Nx * W * 0.42, Cy + Ny * W * 0.42, Alpha * 0.94),
+      Point(Cx + Nx * W, Cy + Ny * W, 0.0)
+    ];
+    if I > 0 then
+      for J: int64 := 0 to 2 do
+        List.Append(
+          var Faces,
+          S.Face(Asset := Assets.WhiteName, A := Last[J], B := Last[J + 1], C := Row[J])
+        );
+        List.Append(
+          var Faces,
+          S.Face(Asset := Assets.WhiteName, A := Row[J], B := Last[J + 1], C := Row[J + 1])
+        );
+      end for;
+    end if;
+
+    Last := Row;
+  end for;
+end procedure;
+
+// Append worn approaches to Pos on Island to Faces using projected origin (X, Y).
+// Draw each undirected edge once, on the nearer tile, before drawing its trees.
+public procedure Draw(
+  var Faces: List.Buffer of S.Face;
+  Island: World.State;
+  Pos: Tm.Cell;
+  X: float64;
+  Y: float64
+);
+requires Pos.Id() in Island.Tiles;
+begin
+  if (Island.Wear.Length() = 0) or not Paths.Dry(Island, Pos) then
+    return;
+  end if;
+  const Z: float64 := Island.Zoom;
+  const Ax: float64 := R.FootX(Pos, Island);
+  const Ay: float64 := R.FootY(Pos, Island);
+  for Near: Tm.Cell in World.IslandGrid().Neighbors(Pos) do
+    if (World.LocalCenterY(Near.X, Near.Y) >= World.LocalCenterY(Pos.X, Pos.Y))
+      or not Paths.CanStep(Island, Pos, Near)
+    then
+      continue;
+    end if;
+    const N: int32 := Paths.Traffic(Island, Pos, Near);
+    if N > 0 then
+      const Weight: float64 := cast N as float64 / cast Paths.FullWear as float64;
+      const Bend: float64 := cast ((Pos.X * 13 + Near.Y * 7) mod 5) as float64;
+      Ribbon(
+        var Faces, X + Ax * Z, Y + Ay * Z,
+        (R.FootX(Near, Island) - Ax) * Z, (R.FootY(Near, Island) - Ay) * Z,
+        (4.0 + 8.0 * Weight) * Z, Bend * Z, 0.15 + 0.80 * Weight
+      );
+    end if;
+  end for;
+end procedure;
+
+end unit;
+

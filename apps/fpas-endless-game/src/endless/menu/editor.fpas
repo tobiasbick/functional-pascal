@@ -1,0 +1,178 @@
+// [Documentation](../../../docs/README.md)
+
+unit Endless.Menu.Editor;
+
+uses Std.Game.Ui as Ui;
+uses Std.Graphics as G;
+
+uses Endless.Editor as Editor;
+uses Endless.Model as M;
+
+// Window identifier for the terrain tools.
+public const WindowId: string := 'god-tools';
+
+// Top bar switch for the island editor.
+public const ToggleId: string := 'god-toggle';
+
+function Row(Id: string): Ui.Control;
+begin
+  return Ui.Control(
+    Id := Id, Parent := WindowId, Kind := Ui.Kind.Panel, Flow := Ui.Flow.Row,
+    Box := G.Rect(X := 0, Y := 0, Width := 256, Height := 38), Gap := 8,
+    Transparent := true
+  );
+end function;
+
+function Button(Parent: string; Id: string; Label: string; Active: boolean): Ui.Control;
+begin
+  return Ui.Control(
+    Id := Id, Parent := Parent, Kind := Ui.Kind.Button, Text := Label,
+    Box := G.Rect(X := 0, Y := 0, Width := 124, Height := 38), Highlight := Active
+  );
+end function;
+
+// Build the terrain palette for Current, including brush size and undo availability.
+public function Controls(Current: M.Model): array of Ui.Control;
+requires Current.Island.GodMode;
+ensures (Items: array of Ui.Control): Items.Length() > 0;
+begin
+  const De: boolean := Current.Config.Lang = M.Language.German;
+  const Brush: Editor.Tool := Current.Tools.Brush;
+  const Wide: boolean := Current.Tools.Wide;
+  const Planting: boolean := (Brush = Editor.Tool.Plant) or (Brush = Editor.Tool.Forest);
+  const Hint: string := if Planting then
+    if De then
+      'Bäume nur an Land'
+    else
+      'Trees grow on land'
+    end if
+  elsif Brush = Editor.Tool.Dig then
+    if De then
+      'Unter 0: Wasser'
+    else
+      'Below 0: Water'
+    end if
+  else
+    if De then
+      'Linksklick bearbeitet'
+    else
+      'Left click to edit'
+    end if
+  end if;
+  const UndoButton: Ui.Control := Button(
+    'god-trees', 'god-undo', if De then
+      'Zurück'
+    else
+      'Undo'
+    end if, false
+  );
+  return [
+    Ui.Control(
+      Id := WindowId, Kind := Ui.Kind.Window,
+      Box := G.Rect(X := 20, Y := 20, Width := 286, Height := 306),
+      Horizontal := Ui.Align.Start, Vertical := Ui.Align.EndEdge, Flow := Ui.Flow.Column,
+      Gap := 8, Padding := 14, Text := 'God Mode', Draggable := true, Closable := true
+    ),
+    Row('god-height'),
+    Button(
+      'god-height', 'god-lift', if De then
+        'Heben'
+      else
+        'Raise'
+      end if, Brush = Editor.Tool.Lift
+    ),
+    Button(
+      'god-height', 'god-dig', if De then
+        'Senken'
+      else
+        'Lower'
+      end if, Brush = Editor.Tool.Dig
+    ),
+    Row('god-plant'),
+    Button(
+      'god-plant', 'god-tree', if De then
+        'Baum'
+      else
+        'Tree'
+      end if, Brush = Editor.Tool.Plant
+    ),
+    Button(
+      'god-plant', 'god-forest', if De then
+        'Wald'
+      else
+        'Forest'
+      end if, Brush = Editor.Tool.Forest
+    ),
+    Row('god-trees'),
+    Button(
+      'god-trees', 'god-clear', if De then
+        'Roden'
+      else
+        'Clear'
+      end if, Brush = Editor.Tool.Clear
+    ),
+    UndoButton with
+      Enabled := Current.Tools.History.Length() > 0;
+      Tip := if De then
+        'Rückgängig (U)'
+      else
+        'Undo (U)'
+      end if;
+    end with,
+    Row('god-size'),
+    Button(
+      'god-size', 'god-small', if De then
+        '1 Feld'
+      else
+        '1 tile'
+      end if, not Wide
+    ),
+    Button(
+      'god-size', 'god-wide', if De then
+        '7 Felder'
+      else
+        '7 tiles'
+      end if, Wide
+    ),
+    Ui.Control(
+      Id := 'god-hint', Parent := WindowId, Kind := Ui.Kind.Label,
+      Box := G.Rect(X := 0, Y := 0, Width := 256, Height := 48),
+      Text := Hint + #10 + (if De then
+        'Rechtsklick wählt'
+      else
+        'Right click to select'
+      end if)
+    )
+  ];
+end function;
+
+// Return the action for a palette button Id in Current, or None for other controls.
+public function Activate(Id: string; Current: M.Model): option of M.Action;
+begin
+  if Id = ToggleId then
+    return Some(M.Action.ToggleGodMode);
+  elsif not Current.Island.GodMode then
+    return None;
+  elsif Id = 'god-lift' then
+    return Some(M.Action.ChooseTool(Editor.Tool.Lift));
+  elsif Id = 'god-dig' then
+    return Some(M.Action.ChooseTool(Editor.Tool.Dig));
+  elsif Id = 'god-tree' then
+    return Some(M.Action.ChooseTool(Editor.Tool.Plant));
+  elsif Id = 'god-forest' then
+    return Some(M.Action.ChooseTool(Editor.Tool.Forest));
+  elsif Id = 'god-clear' then
+    return Some(M.Action.ChooseTool(Editor.Tool.Clear));
+  elsif Id = 'god-undo' then
+    return Some(M.Action.UndoTerrain);
+  elsif ((Id = 'god-small') and Current.Tools.Wide) or ((Id = 'god-wide')
+    and not Current.Tools.Wide)
+  then
+    return Some(M.Action.ToggleBrushSize);
+  end if;
+
+  return None;
+end function;
+
+end unit;
+

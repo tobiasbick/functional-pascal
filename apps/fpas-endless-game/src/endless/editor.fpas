@@ -1,0 +1,136 @@
+// [Documentation](../../docs/README.md)
+
+unit Endless.Editor;
+
+uses Std.Collections.Arrays as Arrays;
+uses Std.Game.Tilemap as Tm;
+
+uses Endless.World as World;
+
+// Operation applied to each tile in a brush footprint.
+public type Tool = enum
+  // Raise terrain by one level.
+  Lift;
+  // Lower terrain by one level.
+  Dig;
+  // Place one tree on land.
+  Plant;
+  // Place a group of trees on land.
+  Forest;
+  // Remove vegetation.
+  Clear;
+end enum;
+
+// One reversible brush stroke.
+public type Stroke = record
+  // Center of the brush.
+  public Center: Tm.Cell;
+  // Original values of the tiles that changed.
+  public Before: array of World.HexTile := [];
+end record;
+
+// Editor settings and the most recent 32 strokes on this island.
+public type State = record
+  // Current operation.
+  public Brush: Tool := Tool.Lift;
+  // Include all six adjacent tiles when true.
+  public Wide: boolean := false;
+  // Changed tiles grouped by click, oldest first.
+  public History: array of Stroke := [];
+end record;
+
+function Paint(Tile: World.HexTile; Brush: Tool): World.HexTile;
+begin
+  var Next: World.HexTile := Tile;
+  case Brush of
+    when Tool.Lift:
+      if Tile.Elevation < World.MaxLevel then
+        Next.Elevation := Tile.Elevation + 1;
+      end if;
+    when Tool.Dig:
+      if Tile.Elevation > World.MinLevel then
+        Next.Elevation := Tile.Elevation - 1;
+      end if;
+    when Tool.Plant:
+      Next.Trees := World.Cover.Tree;
+    when Tool.Forest:
+      Next.Trees := World.Cover.Forest;
+    when Tool.Clear:
+      Next.Trees := World.Cover.Bare;
+  end case;
+
+  if Next.Elevation < 0 then
+    Next.Trees := World.Cover.Bare;
+  end if;
+
+  if Next.Trees <> Tile.Trees then
+    Next.PlantedAt := -1;
+  end if;
+
+  return Next;
+end function;
+
+// Apply Tools at Center on Island and record only the changed tiles for undo.
+public procedure Apply(var Tools: State; var Island: World.State; Center: Tm.Cell);
+requires Island.GodMode and (Tools.History.Length() <= 32);
+begin
+  if not (Center.Id() in Island.Tiles) then
+    return;
+  end if;
+
+  const Grid: Tm.Grid := World.IslandGrid();
+  var Change: Stroke := Stroke(Center := Center);
+  for Id: int64 in Island.Tiles do
+    const Tile: World.HexTile := Island.Tiles[Id];
+    if Tile.Occupied then
+      continue;
+    end if;
+
+    if (Tile.Pos = Center) or (Tools.Wide and (Grid.Distance(Center, Tile.Pos) = 1)) then
+      const Next: World.HexTile := Paint(Tile, Tools.Brush);
+      if (Next.Elevation <> Tile.Elevation) or (Next.Trees <> Tile.Trees) then
+        Change.Before := Change.Before + [Tile];
+        Island.Tiles[Id] := Next;
+      end if;
+    end if;
+  end for;
+
+  Island.Selected := Some(Center);
+  if Change.Before.Length() > 0 then
+    if Tools.History.Length() = 32 then
+      Tools.History := Arrays.Slice(Tools.History, 1, 31);
+    end if;
+
+    Tools.History := Tools.History + [Change];
+  end if;
+end procedure;
+
+// Restore the last stroke from Tools on Island while preserving current fog and camera.
+public procedure Undo(var Tools: State; var Island: World.State);
+requires Island.GodMode;
+begin
+  const Count: int64 := Tools.History.Length();
+  if Count = 0 then
+    return;
+  end if;
+
+  const Change: Stroke := Tools.History[Count - 1];
+  for Old: World.HexTile in Change.Before do
+    const Id: int64 := Old.Pos.Id();
+    if Island.Tiles[Id].Occupied then
+      continue;
+    end if;
+
+    Island.Tiles[Id] := Island.Tiles[Id] with
+      Elevation := Old.Elevation;
+      Trees := Old.Trees;
+      PlantedAt := Old.PlantedAt;
+    end with;
+  end for;
+
+  Island.Selected := Some(Change.Center);
+  Tools.History := Arrays.Slice(Tools.History, 0, Count - 1);
+end procedure;
+
+end unit;
+

@@ -1,0 +1,162 @@
+// [Documentation](../../../docs/README.md)
+
+unit Endless.Builder.View;
+
+uses Std.Game.Scene2D as S;
+uses Std.Game.Tilemap as Tm;
+uses Std.Graphics as G;
+uses Std.Math as Math;
+
+uses Endless.Assets as Assets;
+uses Endless.Builder as B;
+uses Endless.Forester as F;
+uses Endless.Residents as R;
+uses Endless.World as World;
+
+function Pose(Work: B.State): int32;
+begin
+  if Work.Carrying then
+    return 6;
+  end if;
+
+  return case Work.Doing of
+    when B.Phase.Walking: 2 + (Work.Age div 5) mod 2;
+    when B.Phase.Hammering: 4 + (Work.Age div 6) mod 2;
+    when B.Phase.Waving: 1;
+    when B.Phase.Resting: 7;
+    when B.Phase.Ready, B.Phase.Loading: 0;
+  end case;
+end function;
+
+function Body(Work: B.State; Island: World.State; Tick: int64; X: float64; Y: float64): S.Sprite;
+begin
+  const Z: float64 := Island.Zoom;
+  const Slot: int32 := Pose(Work);
+  var Px: float64 := R.FootX(Work.Pos, Island);
+  var Py: float64 := R.FootY(Work.Pos, Island);
+  var Left: boolean := false;
+  if Work.Doing = B.Phase.Walking then
+    const T: float64 := cast Work.Age as float64 / cast F.WalkTicks as float64;
+    R.Stride(Island, Work.Next, T, 3.8, var Px, var Py, var Left);
+  elsif Slot = 5 then
+    Px := Px + 4.0;
+    Py := Py + 3.0;
+  end if;
+  const Size: float64 := 62.0 + Math.Sin(cast Tick as float64 * 0.17);
+  return S.Sprite(
+    Id := 910, Asset := Assets.BuilderName, Ground := Some(3),
+    Source := G.Rect(X := (Slot mod 4) * 128, Y := (Slot div 4) * 128, Width := 128, Height := 128),
+    Destination := R.Box(X + Px * Z, Y + Py * Z, Size * Z, 0.95), FlipX := Left and (Slot >= 2)
+  );
+end function;
+
+function Building(
+  Island: World.State;
+  Pos: Tm.Cell;
+  Id: int64;
+  X: float64;
+  Y: float64;
+  Finished: boolean
+): S.Sprite;
+begin
+  const Z: float64 := Island.Zoom;
+  const Px: float64 := X + World.LocalCenterX(Pos.X, Pos.Y) * Z;
+  const Py: float64 := Y + (R.FootY(Pos, Island) - 11.0) * Z;
+  return S.Sprite(
+    Id := Id, Asset := Assets.WorkshopName, Ground := Some(0),
+    Source := G.Rect(
+      X := if Finished then
+        0
+      else
+        256
+      end if, Y := 0, Width := 256, Height := 256
+    ),
+    Destination := R.Box(
+      Px, Py, (if Finished then
+        120.0
+      else
+        94.0
+      end if) * Z, 0.9
+    )
+  );
+end function;
+
+procedure Progress(var Frame: R.Frame; Sprite: S.Sprite; Site: B.Site; Work: B.State);
+begin
+  const Box: G.Rect := Sprite.Destination;
+  const Width: int32 := Box.Width * 2 div 3;
+  const Height: int32 := Box.Height div 12;
+  const Back: S.Sprite := S.Sprite(
+    Id := Sprite.Id + 1, Ground := Some(1), Asset := Assets.WhiteName,
+    Source := G.Rect(X := 0, Y := 0, Width := 1, Height := 1),
+    Destination := G.Rect(
+      X := Box.X + (Box.Width - Width) div 2,
+      Y := Box.Y - Height, Width := Width, Height := Height
+    ),
+    Tint := G.Color(Red := 0.19, Green := 0.08, Blue := 0.03, Alpha := 0.88)
+  );
+  Frame.Items := Frame.Items + [Back];
+  const Hammer: boolean := (Work.Doing = B.Phase.Hammering) and (Site.Pos = Work.Pos);
+  const Built: float64 := if Hammer then
+    cast Work.Age as float64 / cast B.BuildTicks as float64
+  else
+    0.0
+  end if;
+  const Fraction: float64 := if Site.Needed = 0 then
+    Built
+  else
+    (cast Site.Delivered as float64 / cast Site.Needed as float64 + Built) * 0.5
+  end if;
+  const Fill: int32 := cast (cast (Width - 2) as float64 * Fraction) as int32;
+  if Fill > 0 then
+    const Bar: S.Sprite := Back with
+      Id := Sprite.Id + 2;
+      Destination := G.Rect(
+        X := Back.Destination.X + 1, Y := Back.Destination.Y + 1,
+        Width := Fill, Height := Height - 2
+      );
+      Tint := G.Color(Red := 1.0, Green := 0.67, Blue := 0.10);
+    end with;
+    Frame.Items := Frame.Items + [Bar];
+  end if;
+end procedure;
+
+// Draw Work on Island at Tick using the projected origin (X, Y). Include hit regions for each site.
+public function Draw(
+  Work: B.State;
+  Island: World.State;
+  Tick: int64;
+  X: float64;
+  Y: float64
+): R.Frame;
+requires (Island.Zoom >= World.MinZoom) and (Tick >= 0);
+ensures (Frame: R.Frame): Frame.Hits.Length() <= Work.Sites.Length() + 2;
+begin
+  var Frame: R.Frame := R.Frame();
+  var Index: int64 := 2000;
+  for Id: int64 in Work.Sites do
+    const Site: B.Site := Work.Sites[Id];
+    const Sprite: S.Sprite := Building(Island, Site.Pos, Index, X, Y, false);
+    Frame.Items := Frame.Items + [Sprite];
+    Frame.Hits := Frame.Hits + [S.Region(Id := Index, Area := Sprite.Destination)];
+    Progress(var Frame, Sprite, Site, Work);
+    Index := Index + 3;
+  end for;
+
+  if Work.Home is Some(_) then
+    const Home: Tm.Cell := Work.Home.Unwrap();
+    if not (Home.Id() in Work.Sites) then
+      const Hut: S.Sprite := Building(Island, Home, 900, X, Y, true);
+      Frame.Items := Frame.Items + [Hut];
+      Frame.Hits := Frame.Hits + [S.Region(Id := Hut.Id, Area := Hut.Destination)];
+    end if;
+    const Momo: S.Sprite := Body(Work, Island, Tick, X, Y);
+    Frame.Items := Frame.Items + [R.Shadow(904, Momo.Destination), Momo];
+    Frame.Hits := Frame.Hits + [S.Region(Id := Momo.Id, Area := Momo.Destination)];
+  end if;
+
+  return Frame;
+end function;
+
+end unit;
+

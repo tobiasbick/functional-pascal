@@ -35,6 +35,9 @@ public const BtnEffectsDown: string := 'btn-effects-down';
 public const BtnEffectsUp: string := 'btn-effects-up';
 public const BtnToggleVSync: string := 'btn-toggle-vsync';
 public const BtnToggleGrid: string := 'btn-toggle-grid';
+
+// Cycle the water share for new islands.
+public const BtnWater: string := 'btn-water';
 public const BtnToggleLang: string := 'btn-toggle-lang';
 
 function Pick(Lang: M.Language; De: string; En: string): string;
@@ -122,7 +125,7 @@ begin
       Parent := 'menu-panel',
       Box := G.Rect(X := 0, Y := 0, Width := 282, Height := 44),
       Text := Pick(Lang, 'Einstellungen', 'Settings'),
-      Tip := Pick(Lang, 'Ton und Anzeige', 'Audio and display')
+      Tip := Pick(Lang, 'Ton, Anzeige und Insel', 'Audio, display and island')
     ),
     Ui.Control(
       Id := BtnCredits,
@@ -174,10 +177,10 @@ begin
       Horizontal := Ui.Align.Center,
       Text := Pick(
         Lang,
-        'Die Spielwelt folgt im nächsten Schritt.' + #10 + #10 + 'Geplant: Hex-Insel, Förster,' +
-        #10 + 'Holzfäller, Fischer und Lager.',
-        'The island world comes in the next step.' + #10 + #10 + 'Planned: hex island, forester,' +
-        #10 + 'woodcutter, fisher, and storage.'
+        'Platziere Bauhütte und Holzlager.' + #10 +
+        'Momo baut die Häuser für euch.' + #10 + 'Fips pflanzt, Bruno bringt Holz.',
+        'Place the workshop and storehouse.' + #10 +
+        'Momo builds the houses.' + #10 + 'Fips plants and Bruno brings wood.'
       )
     ),
     Ui.Control(
@@ -264,7 +267,7 @@ begin
     Ui.Control(
       Id := DialogSettings,
       Kind := Ui.Kind.Dialog,
-      Box := G.Rect(X := 0, Y := 0, Width := 500, Height := 424),
+      Box := G.Rect(X := 0, Y := 0, Width := 500, Height := 476),
       Horizontal := Ui.Align.Center,
       Vertical := Ui.Align.Center,
       Flow := Ui.Flow.Column,
@@ -348,6 +351,13 @@ begin
       Parent := DialogSettings,
       Box := G.Rect(X := 0, Y := 0, Width := 456, Height := 42),
       Text := $"{Pick(Lang, 'Hex-Raster', 'Hex Grid')}: {OnOff(Lang, Cfg.ShowHexGrid)}"
+    ),
+    Ui.Control(
+      Id := BtnWater,
+      Kind := Ui.Kind.Button,
+      Parent := DialogSettings,
+      Box := G.Rect(X := 0, Y := 0, Width := 456, Height := 42),
+      Text := $"{Pick(Lang, 'Nächste Insel', 'Next island')} · {Cfg.WaterPercent}% {Pick(Lang, 'Wasser', 'water')}"
     ),
     Ui.Control(
       Id := BtnToggleLang,

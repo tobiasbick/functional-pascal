@@ -1,0 +1,140 @@
+// [Documentation](../../../docs/README.md)
+
+unit Endless.Menu.Lumber;
+
+uses Std.Game.Ui as Ui;
+uses Std.Graphics as G;
+
+uses Endless.Builder as B;
+uses Endless.Lumber as L;
+uses Endless.Model as M;
+
+// Shared panel for the woodcutter and stores.
+public const WindowId: string := 'lumber-card';
+
+function Text(De: boolean; German: string; English: string): string;
+begin
+  return if De then
+    German
+  else
+    English
+  end if;
+end function;
+
+function Status(Current: M.Model; De: boolean): string;
+begin
+  const Work: L.State := Current.Timber;
+  if Work.Home is None then
+    return Text(De, 'Brunos Hütte fehlt', 'Bruno needs a cabin');
+  elsif Work.Paused then
+    return Text(De, 'Ich warte hier', 'Waiting here');
+  elsif Work.Stores.Length() = 0 then
+    return Text(De, 'Bitte Lager bauen', 'Build a storehouse');
+  elsif Work.Space() = Work.Wood() then
+    return Text(De, 'Alle Lager voll', 'All stores full');
+  elsif Work.Blocked then
+    return Text(De, 'Lager unerreichbar', 'No route to storage');
+  elsif Work.Carrying then
+    return Text(De, 'Holz fürs Lager!', 'Carrying a log!');
+  elsif not Current.Keeper.Placed then
+    return Text(De, 'Forsthaus fehlt', 'Build a cottage');
+  elsif Current.Keeper.Sites.Length() = 0 then
+    return Text(De, 'Fips braucht Revier', 'Set a district');
+  end if;
+
+  return case Work.Doing of
+    when L.Phase.Chopping: Text(De, 'Baum fällt!', 'Timber!');
+    when L.Phase.Walking: Text(De, 'Bin unterwegs', 'On my way');
+    when L.Phase.Waving: Text(De, 'Huhu!', 'Hello!');
+    when L.Phase.Ready, L.Phase.Resting, L.Phase.Unloading: Text(
+      De,
+      'Warte auf Bäume',
+      'Waiting for trees'
+    );
+  end case;
+end function;
+
+function Button(Id: string; Caption: string): Ui.Control;
+begin
+  return Ui.Control(
+    Id := Id, Parent := WindowId, Kind := Ui.Kind.Button, Text := Caption,
+    Box := G.Rect(X := 0, Y := 0, Width := 256, Height := 36)
+  );
+end function;
+
+// Return localized delivery information for Current.
+public function Controls(Current: M.Model): array of Ui.Control;
+requires Current.Timber.Input <> L.Mode.Map;
+ensures (Items: array of Ui.Control): Items.Length() >= 3;
+begin
+  const De: boolean := Current.Config.Lang = M.Language.German;
+  const Work: L.State := Current.Timber;
+  const Title: string := Text(De, 'Bruno · Holzfäller', 'Bruno · Woodcutter');
+  const Note: string := $"{Text(De, 'Holz', 'Wood')}: {Work.Wood()} / {Work.Space()}";
+  var Items: array of Ui.Control := [
+    Ui.Control(
+      Id := WindowId, Kind := Ui.Kind.Window,
+      Box := G.Rect(
+        X := 20, Y := 20, Width := 286, Height := 266
+      ),
+      Horizontal := Ui.Align.Start, Vertical := Ui.Align.EndEdge, Flow := Ui.Flow.Column,
+      Padding := 14, Gap := 6, Text := Title, Draggable := true, Closable := true
+    ),
+    Ui.Control(
+      Id := 'lumber-status', Parent := WindowId, Kind := Ui.Kind.Label,
+      Box := G.Rect(X := 0, Y := 0, Width := 256, Height := 50),
+      Text := Status(Current, De) + #10 + Note
+    )
+  ];
+  if Work.Home is None then
+    Items := Items + [Button('build-cabin', Text(De, 'Holzfällerhütte', 'Woodcutter cabin'))];
+  else
+    Items := Items + [
+      Button(
+        'bruno-toggle', if Work.Paused then
+          Text(De, 'Weiterarbeiten', 'Resume work')
+        else
+          Text(De, 'Pause machen', 'Take a break')
+        end if
+      )
+    ];
+  end if;
+
+  Items := Items + [Button('build-store', StoreLabel(Current))];
+  return Items + [Button('lumber-close', Text(De, 'Schließen', 'Close'))];
+end function;
+
+// Return the localized storehouse button text including the cost in Current.
+public function StoreLabel(Current: M.Model): string;
+ensures (Label: string): Label <> '';
+begin
+  const De: boolean := Current.Config.Lang = M.Language.German;
+  if B.Price(Current.Builder, Current.Timber, B.Kind.Store) = 0 then
+    return Text(De, 'Holzlager bauen', 'Build storehouse');
+  end if;
+
+  return $"{Text(De, 'Lager', 'Store')} · {B.Cost} {Text(De, 'Holz', 'wood')}";
+end function;
+
+// Map a button Id to the relevant command for Work.
+public function Activate(Id: string; Work: L.State): option of M.Action;
+begin
+  if Id = 'build-cabin' then
+    if Work.Home is Some(_) then
+      return Some(M.Action.LumberMode(L.Mode.Panel));
+    end if;
+
+    return Some(M.Action.PlanSite(B.Kind.Cabin));
+  elsif Id = 'build-store' then
+    return Some(M.Action.PlanSite(B.Kind.Store));
+  elsif Id = 'bruno-toggle' then
+    return Some(M.Action.ToggleCutter);
+  elsif Id = 'lumber-close' then
+    return Some(M.Action.LumberMode(L.Mode.Map));
+  end if;
+
+  return None;
+end function;
+
+end unit;
+

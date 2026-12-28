@@ -1,0 +1,458 @@
+// [Documentation](../docs/README.md)
+
+unit Tests.Forester;
+
+uses Std.Game as Game;
+uses Std.Game.Scene2D as S;
+uses Std.Game.Tilemap as Tm;
+uses Std.Game.Ui as Ui;
+uses Std.Graphics as G;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+uses Endless.Assets as Assets;
+uses Endless.Builder as Builder;
+uses Endless.Editor as Editor;
+uses Endless.Forester as F;
+uses Endless.Menu.Forester as Card;
+uses Endless.Menu.View as View;
+uses Endless.Model as M;
+uses Endless.Paths as Paths;
+uses Endless.Scene as Scene;
+uses Endless.Theme as Theme;
+uses Endless.World as World;
+
+function Origin(): Tm.Cell;
+begin
+  return Tm.Cell(X := 0, Y := 0);
+end function;
+
+function Act(Current: M.Model; Value: M.Action): M.Model;
+begin
+  const Tick: Game.Tick of M.Action := Game.Tick(
+    Number := 1,
+    Actions := [Game.Action(Target := 1, Sequence := 1, Value := Value)],
+    Keys := Game.Keys()
+  );
+  return M.Step(Current, Tick).Model;
+end function;
+
+// Fixtures for coastal construction and steep steps, independent of generated terrain.
+function Coast(): M.Model;
+begin
+  var State: M.Model := M.Model(Mode := M.ScreenMode.Playing);
+  for Id: int64 in State.Island.Tiles do
+    State.Island.Tiles[Id] := State.Island.Tiles[Id] with
+      Elevation := 0;
+    end with;
+  end for;
+
+  for Pos: Tm.Cell in [Tm.Cell(X := 0, Y := 1), Tm.Cell(X := 2, Y := 0)] do
+    State.Island.Tiles[Pos.Id()] := State.Island.Tiles[Pos.Id()] with
+      Elevation := -1;
+    end with;
+  end for;
+  const Hill: int64 := Tm.Cell(X := 1, Y := -1).Id();
+  State.Island.Tiles[Hill] := State.Island.Tiles[Hill] with
+    Elevation := 2;
+  end with;
+
+  return State;
+end function;
+
+function Settled(Initial: M.Model): M.Model;
+begin
+  var State: M.Model := Initial;
+  const Id: int64 := Origin().Id();
+  State.Island.Tiles[Id] := State.Island.Tiles[Id] with
+    Occupied := true;
+  end with;
+  F.MoveIn(var State.Keeper, var State.Island, Origin());
+  State.Keeper.Input := F.Mode.Panel;
+  return State;
+end function;
+
+function Site(): M.Model;
+begin
+  return Settled(Coast());
+end function;
+
+procedure Run(var State: M.Model; Steps: int32);
+begin
+  for I: int32 := 1 to Steps do
+    State.Tick := State.Tick + 1;
+    const Tick: int64 := State.Tick;
+    F.Advance(var State.Keeper, var State.Island, Tick);
+  end for;
+end procedure;
+
+function CountTrees(Island: World.State): int64;
+begin
+  var Count: int64 := 0;
+  for Id: int64 in Island.Tiles do
+    if Island.Tiles[Id].Trees <> World.Cover.Bare then
+      Count := Count + 1;
+    end if;
+  end for;
+
+  return Count;
+end function;
+
+function Screen(): G.Viewport;
+begin
+  return G.Cover(G.Grid(Width := 1280, Height := 720), 1280, 720, G.Camera()).Unwrap();
+end function;
+
+@Test.Fact
+procedure TheCottageMustBeBuiltBeforeTheResidentAppears();
+begin
+  var State: M.Model := Coast();
+  const Water: Tm.Cell := Tm.Cell(X := 0, Y := 1);
+  State := Act(State, M.Action.ForesterTarget(Origin()));
+  Assert.IsFalse(State.Keeper.Placed);
+  State := Act(State, M.Action.PlanSite(Builder.Kind.Cottage));
+  State := Act(State, M.Action.PlaceSite(Water));
+  Assert.IsTrue(State.Builder.Message = Builder.Notice.Land);
+  State := Act(State, M.Action.PlaceSite(Origin()));
+  Assert.IsTrue(State.Island.Tiles[Origin().Id()].Occupied);
+  Assert.IsFalse(State.Keeper.Placed);
+  Assert.Equal(1, Scene.Draw(State, Screen()).Regions.Length());
+  State := Act(State, M.Action.StartNewGame);
+  Assert.IsFalse(State.Keeper.Placed);
+  Assert.IsFalse(State.Island.Tiles[Origin().Id()].Occupied);
+end procedure;
+
+@Test.Fact
+procedure FipsRefillsAtHomeAndKeepsABoundedGrove();
+begin
+  var State: M.Model := Site();
+  var Refilled: boolean := false;
+  var Napped: boolean := false;
+  var Previous: int32 := F.Capacity;
+  for I: int32 := 1 to 5000 do
+    Run(var State, 1);
+    const Agent: F.State := State.Keeper;
+    Assert.IsTrue((Agent.Stock >= 0) and (Agent.Stock <= F.Capacity));
+    if Agent.Stock > Previous then
+      Assert.IsTrue(Agent.Pos = Agent.Hut);
+      Refilled := true;
+    end if;
+
+    if Agent.Doing = F.Phase.Sleeping then
+      Napped := true;
+    end if;
+
+    if Agent.Doing = F.Phase.Walking then
+      Assert.IsTrue(Paths.CanStep(State.Island, Agent.Pos, Agent.Next));
+    end if;
+
+    Previous := Agent.Stock;
+  end for;
+
+  Assert.IsTrue(Refilled and Napped);
+  Assert.Equal(15, CountTrees(State.Island));
+  Assert.IsTrue(State.Keeper.Patrol > 0);
+  for Id: int64 in State.Island.Tiles do
+    const Tile: World.HexTile := State.Island.Tiles[Id];
+    if Tile.Trees <> World.Cover.Bare then
+      Assert.IsTrue(World.IslandGrid().Distance(Tile.Pos, Origin()) <= 2);
+      Assert.IsTrue(Tile.PlantedAt >= 0);
+    end if;
+  end for;
+
+  const Cut: Tm.Cell := Tm.Cell(X := 1, Y := 0);
+  State := Act(State, M.Action.ToggleGodMode);
+  State := Act(State, M.Action.ChooseTool(Editor.Tool.Clear));
+  State := Act(State, M.Action.PaintHex(Cut));
+  Assert.Equal(15 - 1, CountTrees(State.Island));
+  Run(var State, 900);
+  Assert.Equal(15, CountTrees(State.Island));
+  Assert.IsTrue(State.Island.Tiles[Cut.Id()].Trees = World.Cover.Tree);
+end procedure;
+
+@Test.Fact
+procedure DirectPlantOrderSurvivesARefillAndWaitStopsWork();
+begin
+  var State: M.Model := Site();
+  State.Keeper.Stock := 0;
+  const Target: Tm.Cell := Tm.Cell(X := -1, Y := 1);
+  State := Act(State, M.Action.ForesterMode(F.Mode.PlantHere));
+  State := Act(State, M.Action.ForesterTarget(Target));
+  Assert.IsTrue(State.Keeper.Doing = F.Phase.Restocking);
+  Assert.IsTrue(State.Keeper.Order = F.Job.Plant);
+  Run(var State, 130);
+  Assert.Equal(0, CountTrees(State.Island));
+  Run(var State, 110);
+  Assert.IsTrue(State.Island.Tiles[Target.Id()].Trees = World.Cover.Tree);
+  Assert.Equal(2, State.Keeper.Stock);
+  Assert.IsTrue(State.Keeper.Order = F.Job.Tend);
+  State := Act(State, M.Action.ForesterJob(F.Job.Wait));
+  Run(var State, 600);
+  Assert.Equal(1, CountTrees(State.Island));
+  Assert.IsTrue(State.Keeper.Doing = F.Phase.Waiting);
+  State := Act(State, M.Action.ForesterJob(F.Job.Home));
+  Run(var State, 40);
+  Assert.IsTrue(State.Keeper.Pos = Origin());
+  Assert.IsTrue(State.Keeper.Doing = F.Phase.Restocking);
+  State := Act(State, M.Action.ForesterJob(F.Job.Tend));
+  Run(var State, 300);
+  Assert.IsTrue(CountTrees(State.Island) > 1);
+end procedure;
+
+@Test.Fact
+procedure WaterAndSteepDropsBlockPathsAndFloodingRescuesFips();
+begin
+  var State: M.Model := Site();
+  const Target: Tm.Cell := Tm.Cell(X := 1, Y := 0);
+  Assert.IsFalse(Paths.CanStep(State.Island, Origin(), Tm.Cell(X := 0, Y := 1)));
+  Assert.IsFalse(Paths.CanStep(State.Island, Origin(), Tm.Cell(X := 1, Y := -1)));
+  State := Act(State, M.Action.ForesterMode(F.Mode.WalkHere));
+  State := Act(State, M.Action.ForesterTarget(Target));
+  Run(var State, F.WalkTicks + 1);
+  Assert.IsTrue(State.Keeper.Pos = Target);
+  State := Act(State, M.Action.ToggleGodMode);
+  State := Act(State, M.Action.ChooseTool(Editor.Tool.Dig));
+  State := Act(State, M.Action.PaintHex(Origin()));
+  Assert.Equal(0, State.Island.Tiles[Origin().Id()].Elevation);
+  State := Act(State, M.Action.PaintHex(Target));
+  Assert.Equal(-1, State.Island.Tiles[Target.Id()].Elevation);
+  Assert.IsTrue(State.Keeper.Pos = Origin());
+  Run(var State, 400);
+  Assert.IsTrue(State.Island.Tiles[Target.Id()].Trees = World.Cover.Bare);
+end procedure;
+
+@Test.Fact
+procedure ForesterHitFollowsTheSpriteAndThePanelFitsBothLanguages();
+begin
+  var State: M.Model := Site();
+  Run(var State, 46);
+  const Area: G.Viewport := Screen();
+  const Local: Ui.State := Ui.State();
+  for Lang: M.Language in [M.Language.German, M.Language.English] do
+    State.Config.Lang := Lang;
+    for Z: float64 in [0.55, 1.0, 2.2] do
+      State.Island := World.SetZoom(State.Island, Z);
+      const Page: Ui.Page := View.Build(State, Local, Area, Theme.Cozy(None));
+      const Layout: Ui.Layout := Ui.Arrange(Page, Area, Local).Unwrap();
+      const Frame: S.Scene := Ui.Draw(Scene.Draw(State, Area), Layout, Local).Unwrap();
+      const Batch: S.Batch := S.Prepare(Frame, Area, 4096).Unwrap();
+      const Display: S.Display := S.Display(View := Area, Mapping := Batch.Mapping);
+      Assert.Equal(2, Frame.Regions.Length());
+      const Body: G.Rect := Frame.Regions[1].Area;
+      Assert.IsTrue(Display.Hit(Body.X + Body.Width div 2, Body.Y + Body.Height div 2) = Some(610));
+      for Item: Ui.Control in Page.Controls do
+        const Node: Ui.Node := Layout.Nodes[Item.Id];
+        Assert.Equal(Node.Box.Height, Node.Clip.Height);
+        Assert.Equal(Node.Box.Width, Node.Clip.Width);
+      end for;
+    end for;
+  end for;
+end procedure;
+
+@Test.Fact
+procedure TreeCrownsMoveWhileRootsStayPut();
+begin
+  var State: M.Model := Site();
+  Run(var State, 180);
+  State.Tick := State.Tick + 400;
+  const A: S.Scene := Scene.Draw(State, Screen());
+  State.Tick := State.Tick + 9;
+  const B: S.Scene := Scene.Draw(State, Screen());
+  var Found: boolean := false;
+  for I: int64 := 0 to A.Triangles.Length() - 1 do
+    if A.Triangles[I].Asset = Assets.TreesName then
+      Assert.IsTrue(A.Triangles[I].A.X <> B.Triangles[I].A.X);
+      Assert.IsTrue(A.Triangles[I].C.X = B.Triangles[I].C.X);
+      Assert.IsTrue(A.Triangles[I].C.Y = B.Triangles[I].C.Y);
+      Found := true;
+      break;
+    end if;
+  end for;
+
+  Assert.IsTrue(Found);
+end procedure;
+
+@Test.Fact
+procedure SelectingTheForesterLooksUpAndKeepsHisPositionUntilTargeted();
+begin
+  var State: M.Model := Site();
+  Run(var State, 44);
+  Assert.IsTrue(State.Keeper.Doing = F.Phase.Walking);
+  const Stride: int32 := State.Keeper.Age;
+  State := Act(State, M.Action.ForesterMode(F.Mode.Panel));
+  Assert.IsTrue(State.Keeper.Attention > 0);
+  const Frame: S.Scene := Scene.Draw(State, Screen());
+  var Looking: boolean := false;
+  for Item: S.Sprite in Frame.Layers[1].Items do
+    if Item.Asset = Assets.ForesterName then
+      Looking := (Item.Source.X = 0) and (Item.Source.Y = 0);
+    end if;
+  end for;
+
+  Assert.IsTrue(Looking);
+  State := Act(State, M.Action.ForesterMode(F.Mode.PlantHere));
+  Run(var State, 90);
+  Assert.Equal(Stride, State.Keeper.Age);
+  State := Act(State, M.Action.ForesterTarget(Tm.Cell(X := 0, Y := 1)));
+  Assert.IsTrue(State.Keeper.Message = F.Notice.NeedLand);
+  Assert.Equal(0, CountTrees(State.Island));
+  State := Act(State, M.Action.ForesterTarget(Tm.Cell(X := -1, Y := 1)));
+  Assert.IsTrue(State.Keeper.Order = F.Job.Plant);
+  Assert.Equal(0, State.Keeper.Attention);
+end procedure;
+
+@Test.Fact
+procedure BlockedSitesAndCutOffOrdersNeverConsumeSeedlings();
+begin
+  var State: M.Model := Site();
+  const Goal: Tm.Cell := Tm.Cell(X := 1, Y := 0);
+  State := Act(State, M.Action.ForesterMode(F.Mode.PlantHere));
+  State := Act(State, M.Action.ForesterTarget(Goal));
+  Assert.IsTrue(State.Keeper.Doing = F.Phase.Walking);
+  State := Act(State, M.Action.ToggleGodMode);
+  State := Act(State, M.Action.ChooseTool(Editor.Tool.Dig));
+  State := Act(State, M.Action.PaintHex(Goal));
+  Assert.Equal(F.Capacity, State.Keeper.Stock);
+  Assert.IsTrue(State.Keeper.Pos = Origin());
+  Assert.IsFalse(State.Keeper.Order = F.Job.Plant);
+
+  State := Act(State, M.Action.ToggleGodMode);
+  State := Act(State, M.Action.ForesterJob(F.Job.Wait));
+  State := Act(State, M.Action.ForesterMode(F.Mode.WalkHere));
+  const Far: Tm.Cell := Tm.Cell(X := 2, Y := 0);
+  State := Act(State, M.Action.ForesterTarget(Far));
+  Assert.IsTrue(State.Keeper.Message = F.Notice.NeedLand);
+  Assert.Equal(F.Capacity, State.Keeper.Stock);
+end procedure;
+
+function Press(State: M.Model; Id: string): M.Model;
+begin
+  return Act(State, Card.Activate(Id, State.Keeper).Unwrap());
+end function;
+
+@Test.Fact
+procedure DistrictDraftCanBeChangedCancelledOrAppliedInBothLanguages();
+begin
+  var State: M.Model := Site();
+  Run(var State, 44);
+  const Neighbor: Tm.Cell := Tm.Cell(X := 1, Y := 0);
+  const Start: int32 := State.Keeper.Age;
+  State := Press(State, 'forester-district');
+  State := Act(State, M.Action.ForesterTarget(Neighbor));
+  Assert.IsFalse(Neighbor.Id() in State.Keeper.Draft);
+  Assert.IsTrue(Neighbor.Id() in State.Keeper.Sites);
+  State := Press(State, 'district-clear');
+  State := Act(State, M.Action.ForesterTarget(Origin()));
+  State := Act(State, M.Action.ForesterTarget(Tm.Cell(X := 0, Y := 1)));
+  Assert.Equal(0, State.Keeper.Draft.Length());
+  State := Press(State, 'district-all');
+  Assert.Equal(88, State.Keeper.Draft.Length());
+  Run(var State, 60);
+  Assert.Equal(Start, State.Keeper.Age);
+  for Lang: M.Language in [M.Language.German, M.Language.English] do
+    State.Config.Lang := Lang;
+    const Local: Ui.State := Ui.State();
+    const Page: Ui.Page := View.Build(State, Local, Screen(), Theme.Cozy(None));
+    const Layout: Ui.Layout := Ui.Arrange(Page, Screen(), Local).Unwrap();
+    const Frame: S.Scene := Ui.Draw(Scene.Draw(State, Screen()), Layout, Local).Unwrap();
+    Assert.IsTrue(S.Prepare(Frame, Screen(), 4096).IsOk());
+    for Item: Ui.Control in Page.Controls do
+      const Node: Ui.Node := Layout.Nodes[Item.Id];
+      Assert.Equal(Node.Box.Height, Node.Clip.Height);
+      Assert.Equal(Node.Box.Width, Node.Clip.Width);
+    end for;
+  end for;
+
+  State := Press(State, 'forester-cancel');
+  State := Press(State, 'forester-district');
+  Assert.Equal(16, State.Keeper.Draft.Length());
+  State := Press(State, 'district-clear');
+  State := Press(State, 'district-apply');
+  Run(var State, 600);
+  Assert.Equal(0, CountTrees(State.Island));
+  Assert.IsTrue(State.Keeper.Pos = Origin());
+end procedure;
+
+@Test.Fact
+procedure FipsScoutsTheWayToOneDistantSiteAndLeavesOtherLandOpen();
+begin
+  var State: M.Model := Site();
+  const Far: Tm.Cell := Tm.Cell(X := -5, Y := 0);
+  const Found: int64 := State.Island.DiscoveredCount();
+  State := Press(State, 'forester-district');
+  State := Press(State, 'district-clear');
+  State := Act(State, M.Action.ForesterTarget(Far));
+  State := Press(State, 'district-apply');
+  Assert.Equal(Found, State.Island.DiscoveredCount());
+  Assert.IsTrue(State.Island.Tiles[Far.Id()].Sight = World.Fog.Hidden);
+  Run(var State, 120);
+  Assert.IsTrue(State.Island.DiscoveredCount() > Found);
+  Assert.IsTrue(State.Island.Focus = Origin());
+  Assert.IsTrue(State.Island.Selected = Some(Origin()));
+  Assert.IsTrue(State.Island.Tiles[Far.Id()].Sight = World.Fog.Visible);
+  State := Act(State, M.Action.ExploreHex(Tm.Cell(X := 5, Y := 0)));
+  Assert.IsTrue(State.Island.Tiles[Far.Id()].Sight = World.Fog.Visible);
+  Run(var State, 200);
+  Assert.IsTrue(State.Island.Tiles[Far.Id()].Trees = World.Cover.Tree);
+  Assert.IsTrue(State.Island.Tiles[Far.Id()].Sight = World.Fog.Explored);
+  Assert.Equal(1, CountTrees(State.Island));
+
+  State := Press(State, 'forester-district');
+  State := Press(State, 'district-clear');
+  State := Act(State, M.Action.ForesterTarget(Tm.Cell(X := 1, Y := 0)));
+  State := Press(State, 'district-apply');
+  State := Act(State, M.Action.ToggleGodMode);
+  State := Act(State, M.Action.ChooseTool(Editor.Tool.Clear));
+  State := Act(State, M.Action.PaintHex(Far));
+  Run(var State, 800);
+  Assert.IsTrue(State.Island.Tiles[Far.Id()].Trees = World.Cover.Bare);
+  Assert.Equal(1, CountTrees(State.Island));
+end procedure;
+
+@Test.Fact
+procedure WholeIslandAssignmentReachesEveryDryTileAndNeverPlantsInWater();
+begin
+  var State: M.Model := Settled(M.Model(Mode := M.ScreenMode.Playing));
+  State := Press(State, 'forester-district');
+  State := Press(State, 'district-all');
+  State := Press(State, 'district-apply');
+  Run(var State, 20000);
+  Assert.Equal(67, CountTrees(State.Island));
+  for Id: int64 in State.Island.Tiles do
+    const Tile: World.HexTile := State.Island.Tiles[Id];
+    Assert.IsTrue((Tile.Trees = World.Cover.Bare) = (Tile.Occupied or (Tile.Elevation < 0)));
+  end for;
+
+  State := Press(State, 'forester-district');
+  Assert.IsTrue(S.Prepare(Scene.Draw(State, Screen()), Screen(), 4096).IsOk());
+end procedure;
+
+@Test.Fact
+procedure WalkingIntoFogRevealsLandOrStopsBeforeTheWater();
+begin
+  const Far: Tm.Cell := Tm.Cell(X := -5, Y := 0);
+  for Sea: boolean in [false, true] do
+    var State: M.Model := Site();
+    if Sea then
+      State.Island.Tiles[Far.Id()] := State.Island.Tiles[Far.Id()] with
+        Elevation := -1;
+      end with;
+    end if;
+
+    State := Press(State, 'forester-go');
+    State := Act(State, M.Action.ForesterTarget(Far));
+    Assert.IsTrue(State.Keeper.Order = F.Job.Visit);
+    Assert.IsTrue(State.Island.Tiles[Far.Id()].Sight = World.Fog.Hidden);
+    Run(var State, 115);
+    Assert.IsFalse(State.Island.Tiles[Far.Id()].Sight = World.Fog.Hidden);
+    if Sea then
+      Assert.IsTrue(State.Keeper.Message = F.Notice.NoPath);
+      Assert.IsFalse(State.Keeper.Pos = Far);
+    else
+      Assert.IsTrue(State.Keeper.Pos = Far);
+    end if;
+  end for;
+end procedure;
+
+end unit;
+

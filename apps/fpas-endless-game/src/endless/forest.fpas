@@ -1,0 +1,143 @@
+// [Documentation](../../docs/README.md)
+
+unit Endless.Forest;
+
+uses Std.Collections.ArrayList as List;
+uses Std.Game.Scene2D as S;
+uses Std.Graphics as G;
+uses Std.Math as Math;
+
+uses Endless.Assets as Assets;
+uses Endless.World as World;
+
+function Rotate(V: G.Vertex; X: float64; Y: float64; C: float64; Sine: float64): G.Vertex;
+begin
+  const Dx: float64 := cast V.X as float64 - X;
+  const Dy: float64 := cast V.Y as float64 - Y;
+  return V with
+    X := cast (X + Dx * C - Dy * Sine) as float32;
+    Y := cast (Y + Dx * Sine + Dy * C) as float32;
+  end with;
+end function;
+
+procedure Tree(
+  var Faces: List.Buffer of S.Face;
+  X: float64;
+  Y: float64;
+  Size: float64;
+  Wind: float64;
+  Variant: int32;
+  Tint: G.Color;
+  Fall: float64
+);
+begin
+  const Left: float32 := cast (X - Size * 0.5) as float32;
+  const Right: float32 := cast (X + Size * 0.5) as float32;
+  const Sway: float32 := cast (Wind * Size) as float32;
+  const Top: float32 := cast (Y - Size * 0.90) as float32;
+  const Bottom: float32 := cast (Y + Size * 0.10) as float32;
+  const U: float32 := cast Variant as float32 * 0.25;
+  var A: G.Vertex := G.Vertex(X := Left + Sway, Y := Top, U := U, V := 0.0, Tint := Tint);
+  var B: G.Vertex := G.Vertex(X := Right + Sway, Y := Top, U := U + 0.25, V := 0.0, Tint := Tint);
+  var C: G.Vertex := G.Vertex(X := Right, Y := Bottom, U := U + 0.25, V := 1.0, Tint := Tint);
+  var D: G.Vertex := G.Vertex(X := Left, Y := Bottom, U := U, V := 1.0, Tint := Tint);
+  if Fall > 0.0 then
+    const Angle: float64 := 1.48 * Fall * Fall;
+    const Cosine: float64 := Math.Cos(Angle);
+    const Sine: float64 := Math.Sin(Angle);
+    A := Rotate(A, X, Y, Cosine, Sine);
+    B := Rotate(B, X, Y, Cosine, Sine);
+    C := Rotate(C, X, Y, Cosine, Sine);
+    D := Rotate(D, X, Y, Cosine, Sine);
+  end if;
+
+  List.Append(var Faces, S.Face(Asset := Assets.TreesName, A := A, B := B, C := C));
+  List.Append(var Faces, S.Face(Asset := Assets.TreesName, A := A, B := C, C := D));
+end procedure;
+
+// Append trees for Tile to Faces at screen center (X, Y) and magnification Zoom.
+// Tick drives growth and the breeze. Fall rotates the tree under the axe around its roots.
+public procedure Draw(
+  var Faces: List.Buffer of S.Face;
+  Tile: World.HexTile;
+  X: float64;
+  Y: float64;
+  Zoom: float64;
+  Tick: int64;
+  Fall: float64
+);
+requires (Zoom > 0.0) and (Fall >= 0.0) and (Fall <= 1.0);
+begin
+  if (Tile.Elevation < 0) or (Tile.Sight = World.Fog.Hidden) or (Tile.Trees = World.Cover.Bare) then
+    return;
+  end if;
+
+  const Light: float32 := if Tile.Sight = World.Fog.Visible then
+    1.0
+  else
+    0.78
+  end if;
+  const Tint: G.Color := G.Color(Red := Light, Green := Light, Blue := Light);
+  const Q: int32 := Tile.Pos.X;
+  const R: int32 := Tile.Pos.Y;
+  const Seed: int32 := 400 + Q * 17 + R * 31 + Q * R * 3;
+  const Shift: float64 := cast (Seed mod 13 - 6) as float64 * Zoom;
+  const Size: float64 := cast (67 + Seed mod 11) as float64 * Zoom;
+
+  // Only the crown sways. The trunk base stays anchored to its tile.
+  const Phase: float64 := cast Seed as float64 * 0.53;
+  const Time: float64 := cast Tick as float64 * 0.05;
+  const Breeze: float64 := Math.Sin(Time * 1.65 + cast Q as float64 * 0.69) * 0.042;
+  const Flutter: float64 := Math.Sin(Time * 3.1 + Phase) * 0.018;
+
+  if Tile.Trees = World.Cover.Tree then
+    var Growth: float64 := 1.0;
+    if (Tile.PlantedAt >= 0) and (Tick >= Tile.PlantedAt) and (Tick - Tile.PlantedAt <
+      World.GrowthTicks)
+    then
+      Growth := 0.26 + 0.74 * (cast (Tick - Tile.PlantedAt) as float64 /
+        cast World.GrowthTicks as float64);
+    end if;
+
+    Tree(
+      var Faces,
+      X + Shift,
+      Y + 14.0 * Zoom,
+      (Size + 9.0 * Zoom) * Growth,
+      Breeze + Flutter,
+      Tile.Variant,
+      Tint, Fall
+    );
+  else
+    Tree(var Faces, X + Shift, Y - 12.0 * Zoom, Size, Breeze + Flutter, Seed mod 4, Tint, 0.0);
+    Tree(
+      var Faces,
+      X - 25.0 * Zoom,
+      Y + 13.0 * Zoom + Shift,
+      Size * 0.95,
+      Breeze - Flutter,
+      (Seed + 1) mod 4,
+      Tint, if Tile.Trees = World.Cover.Pair then
+        Fall
+      else
+        0.0
+      end if
+    );
+    if Tile.Trees = World.Cover.Pair then
+      return;
+    end if;
+
+    Tree(
+      var Faces,
+      X + 23.0 * Zoom,
+      Y + 23.0 * Zoom - Shift,
+      Size * 0.89,
+      Breeze + Flutter * 0.5,
+      (Seed + 3) mod 4,
+      Tint, Fall
+    );
+  end if;
+end procedure;
+
+end unit;
+

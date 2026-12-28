@@ -1,0 +1,384 @@
+// [Documentation](../../docs/README.md)
+
+unit Endless.Builder;
+
+uses Std.Collections.Dictionaries as Dict;
+uses Std.Game.Tilemap as Tm;
+
+uses Endless.Forester as F;
+uses Endless.Lumber as L;
+uses Endless.Paths as Paths;
+uses Endless.World as World;
+
+// Logs needed for one building without a starter kit.
+public const Cost: int64 := 4;
+
+// Number of ticks Momo spends hammering at a supplied site.
+public const BuildTicks: int32 := 60;
+
+// Building types that the player can commission.
+public type Kind = enum
+  // Momo's home and workshop.
+  Workshop;
+  // A depot for logs.
+  Store;
+  // Fips's home.
+  Cottage;
+  // Bruno's home.
+  Cabin;
+end enum;
+
+// A reserved building site. Materials stay here while Momo makes another trip.
+public type Site = record
+  // Location on the island.
+  public Pos: Tm.Cell;
+  // Building that becomes available when hammering ends.
+  public Building: Kind;
+  // Logs required, zero for a kit.
+  public Needed: int64;
+  // Logs delivered so far.
+  public Delivered: int64 := 0;
+end record;
+
+// Builder activity at the current simulation tick.
+public type Phase = enum
+  // Choose work or return home.
+  Ready;
+  // Follow one edge of a route.
+  Walking;
+  // Lift a log at a store.
+  Loading;
+  // Assemble the structure at the site.
+  Hammering;
+  // Celebrate completion.
+  Waving;
+  // Wait at home between assignments.
+  Resting;
+end enum;
+
+// Feedback for the placement tool or work queue.
+public type Notice = enum
+  // No problem.
+  Quiet;
+  // Pick a dry, empty, explored tile.
+  Land;
+  // A route is missing.
+  Blocked;
+  // The workshop or home is already reserved.
+  Duplicate;
+end enum;
+
+// One builder and an ordered set of pending sites.
+public type State = record
+  // Placement tool, if the player is choosing a site.
+  public Tool: option of Kind := None;
+  // Show the builder's work summary.
+  public Panel: boolean := false;
+  // Last placement error.
+  public Message: Notice := Notice.Quiet;
+  // Workshop position from the moment of placement.
+  public Home: option of Tm.Cell := None;
+  // Jobs keyed by tile ID, in placement order.
+  public Sites: dict of int64 to Site := [:];
+  // Last occupied tile.
+  public Pos: Tm.Cell := Tm.Cell(X := 0, Y := 0);
+  // Destination of the current stride.
+  public Next: Tm.Cell := Tm.Cell(X := 0, Y := 0);
+  // Site currently receiving materials or work.
+  public Target: option of Tm.Cell := None;
+  // Log already removed from a store but not yet delivered.
+  public Carrying: boolean := false;
+  // Current animation and action.
+  public Doing: Phase := Phase.Ready;
+  // Ticks spent on this action.
+  public Age: int32 := 0;
+  // No route to the current job or supply.
+  public Blocked: boolean := false;
+
+  // Return whether a site of Building is waiting in Self.
+  public function Pending(Self: State; Building: Kind): boolean;
+  begin
+    for Id: int64 in Self.Sites do
+      if Self.Sites[Id].Building = Building then
+        return true;
+      end if;
+    end for;
+
+    return false;
+  end function;
+end record;
+
+procedure BeginPhase(var Work: State; Value: Phase);
+begin
+  Work.Doing := Value;
+  Work.Age := 0;
+end procedure;
+
+// Return the timber cost for Building given the jobs in Work and finished stores in Timber.
+public function Price(Work: State; Timber: L.State; Building: Kind): int64;
+ensures (N: int64): (N = 0) or (N = Cost);
+begin
+  if (Building = Kind.Workshop) or ((Building = Kind.Store) and (Timber.Stores.Length() = 0)
+    and not Work.Pending(Kind.Store))
+  then
+    return 0;
+  end if;
+
+  return Cost;
+end function;
+
+// Reserve Pos on Island for Work. Check the existing Keeper and Timber buildings before placing.
+public procedure Place(
+  var Work: State;
+  var Island: World.State;
+  var Keeper: F.State;
+  Timber: L.State;
+  Pos: Tm.Cell
+);
+requires Work.Tool is Some(_);
+begin
+  const Building: Kind := Work.Tool.Unwrap();
+  if (Building <> Kind.Store) and (Work.Pending(Building)
+    or ((Building = Kind.Workshop) and (Work.Home is Some(_)))
+    or ((Building = Kind.Cottage) and Keeper.Placed)
+    or ((Building = Kind.Cabin) and (Timber.Home is Some(_))))
+  then
+    Work.Message := Notice.Duplicate;
+    return;
+  end if;
+  const Id: int64 := Pos.Id();
+  if not Paths.Dry(
+    Island,
+    Pos
+  ) or Island.Tiles[Id].Occupied or (Island.Tiles[Id].Trees <> World.Cover.Bare)
+  then
+    Work.Message := Notice.Land;
+    return;
+  end if;
+  const Reach: Paths.Routes := Paths.Search(Island, Pos);
+  if Reach.Cells.Length() < 2 then
+    Work.Message := Notice.Blocked;
+    return;
+  end if;
+
+  for Other: int64 in Island.Tiles do
+    if Island.Tiles[Other].Occupied and not (Other in Reach.Parent) then
+      Work.Message := Notice.Blocked;
+      return;
+    end if;
+  end for;
+
+  const Logs: int64 := Price(Work, Timber, Building);
+  Work.Sites[Id] := Site(Pos := Pos, Building := Building, Needed := Logs);
+  Island.Tiles[Id] := Island.Tiles[Id] with
+    Occupied := true;
+  end with;
+  Island.Selected := Some(Pos);
+  Work.Tool := None;
+  Work.Message := Notice.Quiet;
+  if Building = Kind.Workshop then
+    Work.Home := Some(Pos);
+    Work.Pos := Pos;
+    Work.Next := Pos;
+    World.ScoutAt(var Island, World.Resident.Builder, Pos);
+  end if;
+
+  if Work.Doing = Phase.Resting then
+    BeginPhase(var Work, Phase.Ready);
+  end if;
+
+  F.TerrainChanged(var Island, var Keeper);
+end procedure;
+
+// Finish the workshop first, then the starter store. Reserve its eight logs for the two homes.
+function Job(Work: State; Reach: Paths.Routes; Keeper: F.State; Timber: L.State): option of Tm.Cell;
+begin
+  const Home: Tm.Cell := Work.Home.Unwrap();
+  if Home.Id() in Work.Sites then
+    return Some(Home);
+  end if;
+
+  for Id: int64 in Work.Sites do
+    const Item: Site := Work.Sites[Id];
+    if not (Id in Reach.Parent) then
+      continue;
+    end if;
+
+    if Item.Needed = 0 then
+      return Some(Item.Pos);
+    elsif Timber.Stores.Length() > 0 then
+      if (Item.Building <> Kind.Store) or (Keeper.Placed and (Timber.Home is Some(_))) then
+        return Some(Item.Pos);
+      end if;
+    end if;
+  end for;
+
+  return None;
+end function;
+
+procedure Travel(var Work: State; Reach: Paths.Routes; Goal: Tm.Cell);
+begin
+  Work.Next := Paths.FirstStep(Reach, Goal);
+  BeginPhase(var Work, Phase.Walking);
+end procedure;
+
+procedure Plan(var Work: State; Island: World.State; Keeper: F.State; Timber: L.State);
+begin
+  const Reach: Paths.Routes := Paths.Search(Island, Work.Pos);
+  Work.Target := Job(Work, Reach, Keeper, Timber);
+  Work.Blocked := false;
+  if Work.Target is Some(_) then
+    const Pos: Tm.Cell := Work.Target.Unwrap();
+    const Item: Site := Work.Sites[Pos.Id()];
+    if (Item.Delivered = Item.Needed) or Work.Carrying then
+      if Pos <> Work.Pos then
+        Travel(var Work, Reach, Pos);
+      elsif Work.Carrying and (Item.Delivered < Item.Needed) then
+        Work.Sites[Pos.Id()] := Item with
+          Delivered := Item.Delivered + 1;
+        end with;
+        Work.Carrying := false;
+      else
+        BeginPhase(var Work, Phase.Hammering);
+      end if;
+
+      return;
+    end if;
+
+    for Source: Tm.Cell in Reach.Cells do
+      if (Source.Id() in Timber.Stores) and (Timber.Stores[Source.Id()].Logs > 0) then
+        if Work.Pos = Source then
+          BeginPhase(var Work, Phase.Loading);
+        else
+          Travel(var Work, Reach, Source);
+        end if;
+
+        return;
+      end if;
+    end for;
+
+    Work.Blocked := Timber.Wood() > 0;
+  else
+    for Id: int64 in Work.Sites do
+      if not (Id in Reach.Parent) then
+        Work.Blocked := true;
+      end if;
+    end for;
+  end if;
+
+  const Home: Tm.Cell := Work.Home.Unwrap();
+  if (Work.Pos <> Home) and not Work.Carrying then
+    Travel(var Work, Reach, Home);
+  else
+    BeginPhase(var Work, Phase.Resting);
+  end if;
+end procedure;
+
+procedure Finish(
+  var Work: State;
+  var Island: World.State;
+  var Keeper: F.State;
+  var Timber: L.State
+);
+begin
+  const Id: int64 := Work.Pos.Id();
+  const Item: Site := Work.Sites[Id];
+  case Item.Building of
+    when Kind.Workshop:
+      null;
+    when Kind.Store:
+      const Supply: int64 := if Item.Needed = 0 then
+        2 * Cost
+      else
+        0
+      end if;
+      Timber.Stores[Id] := L.Depot(Pos := Item.Pos, Logs := Supply);
+    when Kind.Cottage:
+      F.MoveIn(var Keeper, var Island, Item.Pos);
+    when Kind.Cabin:
+      L.MoveIn(var Timber, var Island, Item.Pos);
+  end case;
+
+  discard Dict.Remove(var Work.Sites, Id);
+  Work.Target := None;
+  BeginPhase(var Work, Phase.Waving);
+end procedure;
+
+// Recheck Momo's route after a change to Island. Keep the load and all site deliveries in Work.
+public procedure TerrainChanged(var Work: State; var Island: World.State);
+begin
+  if Work.Home is None then
+    return;
+  end if;
+  const Home: Tm.Cell := Work.Home.Unwrap();
+  const Reach: Paths.Routes := Paths.Search(Island, Home);
+  if not (Work.Pos.Id() in Reach.Parent) then
+    Work.Pos := Home;
+    Work.Next := Home;
+    BeginPhase(var Work, Phase.Ready);
+  elsif (Work.Doing = Phase.Walking) and not Paths.CanStep(Island, Work.Pos, Work.Next) then
+    BeginPhase(var Work, Phase.Ready);
+  elsif (Work.Doing = Phase.Loading) or (Work.Doing = Phase.Resting) then
+    BeginPhase(var Work, Phase.Ready);
+  end if;
+
+  World.ScoutAt(var Island, World.Resident.Builder, Work.Pos);
+end procedure;
+
+// Advance Work one tick, using paths on Island, supplies in Timber and the completed homes of Keeper and Bruno.
+public procedure Advance(
+  var Work: State;
+  var Island: World.State;
+  var Keeper: F.State;
+  var Timber: L.State
+);
+begin
+  if Work.Home is None then
+    return;
+  end if;
+
+  Work.Age := Work.Age + 1;
+  case Work.Doing of
+    when Phase.Ready:
+      Plan(var Work, Island, Keeper, Timber);
+    when Phase.Walking:
+      if Work.Age >= F.WalkTicks then
+        Paths.Cross(var Island, Work.Pos, Work.Next);
+        Work.Pos := Work.Next;
+        World.ScoutAt(var Island, World.Resident.Builder, Work.Pos);
+        BeginPhase(var Work, Phase.Ready);
+      end if;
+    when Phase.Loading:
+      if Work.Age >= 10 then
+        const Id: int64 := Work.Pos.Id();
+        const Store: L.Depot := Timber.Stores[Id];
+        if Store.Logs > 0 then
+          Timber.Stores[Id] := Store with
+            Logs := Store.Logs - 1;
+          end with;
+          Work.Carrying := true;
+        end if;
+
+        BeginPhase(var Work, Phase.Ready);
+      end if;
+    when Phase.Hammering:
+      if Work.Age >= BuildTicks then
+        Finish(var Work, var Island, var Keeper, var Timber);
+      end if;
+    when Phase.Waving:
+      if Work.Age >= 20 then
+        BeginPhase(var Work, Phase.Ready);
+      end if;
+    when Phase.Resting:
+      if Work.Age >= 28 then
+        if Work.Sites.Length() > 0 then
+          BeginPhase(var Work, Phase.Ready);
+        else
+          Work.Age := 0;
+        end if;
+      end if;
+  end case;
+end procedure;
+
+end unit;
+

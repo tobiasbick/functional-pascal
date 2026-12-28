@@ -1,0 +1,98 @@
+// [Documentation](../docs/README.md)
+
+unit Tests.Terrain;
+
+uses Std.Game as Game;
+uses Std.Game.Tilemap as Tm;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+uses Endless.Model as M;
+uses Endless.Paths as Paths;
+uses Endless.World as World;
+
+function Act(Current: M.Model; Value: M.Action): M.Model;
+begin
+  return M.Step(
+    Current, Game.Tick(
+      Number := 1,
+      Actions := [Game.Action(Target := 1, Sequence := 1, Value := Value)],
+      Keys := Game.Keys()
+    )
+  ).Model;
+end function;
+
+function WaterCount(Island: World.State): int64;
+begin
+  var Count: int64 := 0;
+  for Id: int64 in Island.Tiles do
+    if Island.Tiles[Id].Elevation < 0 then
+      Count := Count + 1;
+    end if;
+  end for;
+
+  return Count;
+end function;
+
+function Same(A: World.State; B: World.State): boolean;
+begin
+  for Id: int64 in A.Tiles do
+    if A.Tiles[Id].Elevation <> B.Tiles[Id].Elevation then
+      return false;
+    end if;
+  end for;
+
+  return true;
+end function;
+
+@Test.Fact
+procedure EveryGeneratedMeadowAndHillIsReachableFromTheClearing();
+begin
+  for Seed: int64 := 1 to 25 do
+    for Percent: int64 in [15, 25, 35] do
+      var Island: World.State := World.Generate(cast Seed as uint64, cast Percent as int32);
+      const Sea: int64 := (91 * Percent + 50) div 100;
+      Assert.Equal(Sea, WaterCount(Island));
+      Assert.Equal(37, Island.DiscoveredCount());
+      var Hills: int64 := 0;
+      for Id: int64 in Island.Tiles do
+        const Tile: World.HexTile := Island.Tiles[Id];
+        if Tile.Elevation > 0 then
+          Hills := Hills + 1;
+        end if;
+
+        if World.IslandGrid().Distance(Tile.Pos, Island.Focus) <= 1 then
+          Assert.Equal(0, Tile.Elevation);
+        end if;
+
+        Island.Tiles[Id] := Tile with
+          Sight := World.Fog.Visible;
+        end with;
+      end for;
+
+      Assert.Equal(27, Hills);
+      Assert.Equal(91 - Sea, Paths.Search(Island, Island.Focus).Cells.Length());
+    end for;
+  end for;
+end procedure;
+
+@Test.Fact
+procedure WaterSettingsOnlyAffectNewGamesAndSeedsReplay();
+begin
+  const Initial: M.Model := M.Model();
+  const Changed: M.Model := Act(Initial, M.Action.CycleWater);
+  Assert.Equal(35, Changed.Config.WaterPercent);
+  Assert.IsTrue(Same(Initial.Island, Changed.Island));
+  const A: M.Model := Act(Changed, M.Action.StartNewGame);
+  const B: M.Model := Act(A, M.Action.StartNewGame);
+  Assert.Equal(32, WaterCount(A.Island));
+  Assert.IsFalse(Same(A.Island, B.Island));
+  Assert.IsTrue(Same(A.Island, Act(Changed, M.Action.StartNewGame).Island));
+  const Dry: M.Model := Act(A, M.Action.CycleWater);
+  Assert.Equal(15, Dry.Config.WaterPercent);
+  Assert.Equal(14, WaterCount(Act(Dry, M.Action.StartNewGame).Island));
+  Assert.Equal(25, Act(Dry, M.Action.CycleWater).Config.WaterPercent);
+end procedure;
+
+end unit;
+

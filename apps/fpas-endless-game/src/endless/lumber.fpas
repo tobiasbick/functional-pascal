@@ -1,0 +1,257 @@
+// [Documentation](../../docs/README.md)
+
+unit Endless.Lumber;
+
+uses Std.Game.Tilemap as Tm;
+
+uses Endless.Forester as F;
+uses Endless.Paths as Paths;
+uses Endless.World as World;
+
+// Logs held by one finished storehouse.
+public const Capacity: int64 := 24;
+
+// Duration of the three axe swings including the fall.
+public const ChopTicks: int32 := 48;
+
+// Active map interaction for the timber buildings.
+public type Mode = enum
+  // Leave the map to other controls.
+  Map;
+  // Show Bruno and the stored logs.
+  Panel;
+end enum;
+
+// Bruno's activity at the current simulation tick.
+public type Phase = enum
+  // Choose a destination.
+  Ready;
+  // Walk one edge with or without a log.
+  Walking;
+  // Swing the axe at a mature tree.
+  Chopping;
+  // Place the carried log in the store.
+  Unloading;
+  // Greet the player.
+  Waving;
+  // Wait between checks for work.
+  Resting;
+end enum;
+
+// A finished storehouse and its inventory.
+public type Depot = record
+  // Reserved building tile.
+  public Pos: Tm.Cell;
+  // Delivered logs available to spend.
+  public Logs: int64 := 0;
+end record;
+
+// Wood production and the building interaction.
+public type State = record
+  // Placement or information window.
+  public Input: Mode := Mode.Map;
+  // Physical stores by cell ID.
+  public Stores: dict of int64 to Depot := [:];
+  // Cabin position after completion.
+  public Home: option of Tm.Cell := None;
+  // Last tile reached.
+  public Pos: Tm.Cell := Tm.Cell(X := 0, Y := 0);
+  // End of a stride.
+  public Next: Tm.Cell := Tm.Cell(X := 0, Y := 0);
+  // Current animation and job.
+  public Doing: Phase := Phase.Ready;
+  // Ticks spent on this activity.
+  public Age: int32 := 0;
+  // A cut log in transit. It is not available for building.
+  public Carrying: boolean := false;
+  // Stop work on request, preserving the current stride and load.
+  public Paused: boolean := false;
+  // No reachable store has space.
+  public Blocked: boolean := false;
+
+  // Return the total number of logs deposited in Self.
+  public function Wood(Self: State): int64;
+  ensures (N: int64): (N >= 0) and (N <= Self.Stores.Length() * Capacity);
+  begin
+    var Total: int64 := 0;
+    for Id: int64 in Self.Stores do
+      Total := Total + Self.Stores[Id].Logs;
+    end for;
+
+    return Total;
+  end function;
+
+  // Return the total capacity of completed stores in Self.
+  public function Space(Self: State): int64;
+  ensures (N: int64): N >= 0;
+  begin
+    return Self.Stores.Length() * Capacity;
+  end function;
+end record;
+
+procedure BeginPhase(var Work: State; Doing: Phase);
+begin
+  Work.Doing := Doing;
+  Work.Age := 0;
+end procedure;
+
+// Move Bruno into his finished cabin at Pos on Island and start deliveries for Work.
+public procedure MoveIn(var Work: State; var Island: World.State; Pos: Tm.Cell);
+requires (Work.Home is None) and Paths.Dry(Island, Pos) and Island.Tiles[Pos.Id()].Occupied;
+begin
+  Work.Home := Some(Pos);
+  Work.Pos := Pos;
+  Work.Next := Pos;
+  BeginPhase(var Work, Phase.Waving);
+  World.ScoutAt(var Island, World.Resident.Cutter, Pos);
+end procedure;
+
+// Return whether Tile contains a fully grown tree at simulation Tick.
+public function Mature(Tile: World.HexTile; Tick: int64): boolean;
+requires Tick >= 0;
+begin
+  return (Tile.Trees <> World.Cover.Bare) and (Tile.Elevation >= 0) and not Tile.Occupied
+    and ((Tile.PlantedAt < 0) or (Tick - Tile.PlantedAt >= World.GrowthTicks));
+end function;
+
+function Storage(Work: State; Reach: Paths.Routes): option of Tm.Cell;
+begin
+  for Pos: Tm.Cell in Reach.Cells do
+    if Pos.Id() in Work.Stores then
+      const Store: Depot := Work.Stores[Pos.Id()];
+      if Store.Logs < Capacity then
+        return Some(Pos);
+      end if;
+    end if;
+  end for;
+
+  return None;
+end function;
+
+procedure Travel(var Work: State; Reach: Paths.Routes; Goal: Tm.Cell);
+begin
+  Work.Next := Paths.FirstStep(Reach, Goal);
+  BeginPhase(var Work, Phase.Walking);
+end procedure;
+
+procedure Plan(var Work: State; Island: World.State; Keeper: F.State; Tick: int64);
+begin
+  const Reach: Paths.Routes := Paths.Search(Island, Work.Pos);
+  const Store: option of Tm.Cell := Storage(Work, Reach);
+  Work.Blocked := Store is None;
+  if Store is Some(_) then
+    if Work.Carrying then
+      if Store.Unwrap() = Work.Pos then
+        BeginPhase(var Work, Phase.Unloading);
+      else
+        Travel(var Work, Reach, Store.Unwrap());
+      end if;
+
+      return;
+    end if;
+
+    for Pos: Tm.Cell in Reach.Cells do
+      if (Pos.Id() in Keeper.Sites) and Mature(Island.Tiles[Pos.Id()], Tick) then
+        if Work.Pos = Pos then
+          BeginPhase(var Work, Phase.Chopping);
+        else
+          Travel(var Work, Reach, Pos);
+        end if;
+
+        return;
+      end if;
+    end for;
+  end if;
+
+  if (Work.Pos <> Work.Home.Unwrap()) and not Work.Carrying then
+    const Home: Tm.Cell := Work.Home.Unwrap();
+    Travel(var Work, Reach, Home);
+  else
+    BeginPhase(var Work, Phase.Resting);
+  end if;
+end procedure;
+
+// Recheck Work after terrain changes on Island. Preserve any log already cut.
+public procedure TerrainChanged(var Work: State; var Island: World.State);
+begin
+  if (Work.Home is None) then
+    return;
+  end if;
+
+  const Reach: Paths.Routes := Paths.Search(Island, Work.Home.Unwrap());
+  if not (Work.Pos.Id() in Reach.Parent) then
+    Work.Pos := Work.Home.Unwrap();
+    Work.Next := Work.Pos;
+    BeginPhase(var Work, Phase.Ready);
+  elsif ((Work.Doing = Phase.Walking) and not Paths.CanStep(Island, Work.Pos, Work.Next))
+    or ((Work.Doing = Phase.Chopping) and (Storage(Work, Reach) is None))
+  then
+    BeginPhase(var Work, Phase.Ready);
+  end if;
+
+  World.ScoutAt(var Island, World.Resident.Cutter, Work.Pos);
+end procedure;
+
+function Cut(Tile: World.HexTile): World.HexTile;
+begin
+  const Left: World.Cover := case Tile.Trees of
+    when World.Cover.Forest: World.Cover.Pair;
+    when World.Cover.Pair: World.Cover.Tree;
+    when World.Cover.Tree, World.Cover.Bare: World.Cover.Bare;
+  end case;
+  return Tile with
+    Trees := Left;
+    PlantedAt := -1;
+  end with;
+end function;
+
+// Advance Bruno's Work by one Tick on Island within Keeper's district.
+public procedure Advance(var Work: State; var Island: World.State; Keeper: F.State; Tick: int64);
+requires Tick >= 0;
+begin
+  if (Work.Home is None) or Work.Paused then
+    return;
+  end if;
+
+  Work.Age := Work.Age + 1;
+  const Id: int64 := Work.Pos.Id();
+  case Work.Doing of
+    when Phase.Ready:
+      Plan(var Work, Island, Keeper, Tick);
+    when Phase.Walking:
+      if Work.Age >= F.WalkTicks then
+        Paths.Cross(var Island, Work.Pos, Work.Next);
+        Work.Pos := Work.Next;
+        World.ScoutAt(var Island, World.Resident.Cutter, Work.Pos);
+        BeginPhase(var Work, Phase.Ready);
+      end if;
+    when Phase.Chopping:
+      if not (Id in Keeper.Sites) or not Mature(Island.Tiles[Id], Tick) then
+        BeginPhase(var Work, Phase.Ready);
+      elsif Work.Age >= ChopTicks then
+        Island.Tiles[Id] := Cut(Island.Tiles[Id]);
+        Work.Carrying := true;
+        BeginPhase(var Work, Phase.Ready);
+      end if;
+    when Phase.Unloading:
+      if Work.Age >= 16 then
+        const Store: Depot := Work.Stores[Id];
+        Work.Stores[Id] := Store with
+          Logs := Store.Logs + 1;
+        end with;
+        Work.Carrying := false;
+        BeginPhase(var Work, Phase.Waving);
+      end if;
+    when Phase.Waving:
+      if Work.Age >= 22 then
+        BeginPhase(var Work, Phase.Ready);
+      end if;
+    when Phase.Resting:
+      if Work.Age >= 36 then
+        BeginPhase(var Work, Phase.Ready);
+      end if;
+  end case;
+end procedure;
+
+end unit;
+

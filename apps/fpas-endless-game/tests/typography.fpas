@@ -11,8 +11,11 @@ uses Std.Test as Test;
 uses Std.Test.Assert as Assert;
 
 uses Endless.Assets as Assets;
+uses Endless.Builder as B;
 uses Endless.Font as Font;
+uses Endless.Forester as F;
 uses Endless.Hud as Hud;
+uses Endless.Lumber as L;
 uses Endless.Menu.State as MenuState;
 uses Endless.Menu.View as Menu;
 uses Endless.Model as M;
@@ -231,6 +234,23 @@ begin
         );
         CheckPage(Bind, Current, Local, View);
       end for;
+
+      Current.Island.GodMode := true;
+      CheckPage(Bind, Current, Ui.State(), View);
+      Current.Island.GodMode := false;
+      Current.Builder.Tool := Some(B.Kind.Cabin);
+      CheckPage(Bind, Current, Ui.State(), View);
+      Current.Builder.Tool := None;
+      Current.Builder.Panel := true;
+      CheckPage(Bind, Current, Ui.State(), View);
+      Current.Builder.Panel := false;
+      Current.Timber.Input := L.Mode.Panel;
+      CheckPage(Bind, Current, Ui.State(), View);
+      Current.Timber.Input := L.Mode.Map;
+      for Mode: F.Mode in [F.Mode.Panel, F.Mode.Mark, F.Mode.PlantHere] do
+        Current.Keeper.Input := Mode;
+        CheckPage(Bind, Current, Ui.State(), View);
+      end for;
     end for;
   end for;
 end procedure;
@@ -273,11 +293,11 @@ begin
   );
   const Choice: Ui.FontAsset := Ui.FromAtlas(Page, Assets.FontName).Unwrap();
   const Items: array of S.Asset := Assets.LoadAll(Some(Choice));
-  Assert.Equal(18, Items.Length());
+  Assert.Equal(25, Items.Length());
   Assert.Equal(Assets.SkinName, Items[2].Name);
   Assert.Equal(G.Filter.Nearest, Items[2].Filter);
-  Assert.Equal(G.Filter.Linear, Items[17].Filter);
-  Assert.Equal(Choice.Asset, Items[17]);
+  Assert.Equal(G.Filter.Linear, Items[Items.Length() - 1].Filter);
+  Assert.Equal(Choice.Asset, Items[Items.Length() - 1]);
   CheckScreens(Some(Choice));
 end procedure;
 
@@ -309,11 +329,11 @@ begin
   end if;
 
   const Items: array of S.Asset := Assets.LoadAll(Choice);
-  Assert.Equal(18, Items.Length());
-  Assert.Equal(Assets.FontName, Items[17].Name);
-  Assert.Equal(G.Filter.Linear, Items[17].Filter);
-  Assert.IsTrue(Items[17].Image.IsValid());
-  Assert.Equal(Choice.Unwrap().Asset.Image, Items[17].Image);
+  Assert.Equal(25, Items.Length());
+  Assert.Equal(Assets.FontName, Items[Items.Length() - 1].Name);
+  Assert.Equal(G.Filter.Linear, Items[Items.Length() - 1].Filter);
+  Assert.IsTrue(Items[Items.Length() - 1].Image.IsValid());
+  Assert.Equal(Choice.Unwrap().Asset.Image, Items[Items.Length() - 1].Image);
 end procedure;
 
 end unit;

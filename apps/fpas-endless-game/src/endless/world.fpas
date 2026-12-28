@@ -7,6 +7,8 @@ uses Std.Game.Scene2D as S;
 uses Std.Game.Tilemap as Tm;
 uses Std.Graphics as G;
 
+uses Endless.Terrain as Terrain;
+
 // Inclusive axial radius of the starter floating island (91 hex tiles).
 public const IslandRadius: int32 := 5;
 
@@ -47,6 +49,31 @@ public type Fog = enum
   Visible;
 end enum;
 
+// Tree density on dry land.
+public type Cover = enum
+  // No trees.
+  Bare;
+  // A single tree.
+  Tree;
+  // Two trees left after one cut.
+  Pair;
+  // A stand of three trees.
+  Forest;
+end enum;
+
+// Residents who reveal terrain on arrival.
+public type Resident = enum
+  // Fips plants seedlings.
+  Forester;
+  // Bruno delivers wood.
+  Cutter;
+  // Momo carries building material and assembles houses.
+  Builder;
+end enum;
+
+// Simulation ticks from planting to full size.
+public const GrowthTicks: int64 := 360;
+
 // Immutable snapshot of one hex tile on the terraced floating island.
 public type HexTile = record
   // Axial coordinates (q, r).
@@ -55,6 +82,12 @@ public type HexTile = record
   public Variant: int32 := 0;
   // Discrete elevation level in [-3, +3] (-3..-1 = water, 0 = meadow, +1..+3 = raised plateaus).
   public Elevation: int32 := 0;
+  // Permanent vegetation, independent of fog and camera position.
+  public Trees: Cover := Cover.Bare;
+  // Simulation tick of planting, or -1 for mature trees.
+  public PlantedAt: int64 := -1;
+  // A building reserves this tile against planting and terrain edits.
+  public Occupied: boolean := false;
   // Current fog-of-war visibility.
   public Sight: Fog := Fog.Hidden;
 end record;
@@ -63,10 +96,16 @@ end record;
 public type State = record
   // All island tiles keyed by unique Cell.Id().
   public Tiles: dict of int64 to HexTile := [:];
+  // Show the entire island for terrain editing without changing exploration progress.
+  public GodMode: boolean := false;
   // Currently selected hex cell for the inspector window.
   public Selected: option of Tm.Cell := None;
   // Most recent exploration focus cell (receives Visible sight).
   public Focus: Tm.Cell := Tm.Cell(X := 0, Y := 0);
+  // Current resident sight, independent of the player focus.
+  public Scouts: dict of Resident to Tm.Cell := [:];
+  // Accumulated foot traffic by undirected edge.
+  public Wear: dict of int64 to int32 := [:];
   // Camera pan offset in unzoomed logical grid pixels.
   public CamX: int32 := 0;
   // Camera pan offset in unzoomed logical grid pixels.
@@ -93,6 +132,19 @@ public type State = record
     return Self.Tiles.Length();
   end function;
 end record;
+
+// Return the tile at Id in Island with the same visibility for drawing and picking.
+public function DisplayTile(Island: State; Id: int64): HexTile;
+requires Id in Island.Tiles;
+ensures (Tile: HexTile): not Island.GodMode or (Tile.Sight = Fog.Visible);
+begin
+  var Tile: HexTile := Island.Tiles[Id];
+  if Island.GodMode then
+    Tile.Sight := Fog.Visible;
+  end if;
+
+  return Tile;
+end function;
 
 // Return the logical hexagonal grid enclosing the starter island.
 public function IslandGrid(): Tm.Grid;
@@ -153,56 +205,6 @@ begin
   return cast Level as float64 * StepPixels;
 end function;
 
-// Return the discrete storybook elevation (-3..+3) for axial cell (Q, R) on the starter island.
-function InitialLevel(Q: int32; R: int32): int32;
-begin
-  // Raised terraced hill plateaus (+1..+3) to the north/northwest/northeast (like title-backdrop).
-  if ((Q = 1) and (R = -2)) or ((Q = -2) and (R = -2)) or ((Q = 2) and (R = -4)) then
-    return 3;
-  end if;
-
-  if ((Q = 0) and (R = -2)) or ((Q = 1) and (R = -1)) or ((Q = 2) and (R = -2))
-    or ((Q = -1) and (R = -1)) or ((Q = -2) and (R = 0)) or ((Q = -1) and (R = -2))
-    or ((Q = 0) and (R = -3)) or ((Q = 3) and (R = -3)) or ((Q = -3) and (R = -1))
-  then
-    return 2;
-  end if;
-
-  if ((Q = 0) and (R = -1)) or ((Q = -1) and (R = 0)) or ((Q = -2) and (R = 1))
-    or ((Q = 2) and (R = -1)) or ((Q = -3) and (R = 0)) or ((Q = -3) and (R = 2))
-    or ((Q = 1) and (R = -3)) or ((Q = 2) and (R = -3)) or ((Q = 3) and (R = -2))
-    or ((Q = 3) and (R = -1)) or ((Q = 4) and (R = -3)) or ((Q = 0) and (R = -4))
-    or ((Q = -1) and (R = -3)) or ((Q = -2) and (R = -1)) or ((Q = -3) and (R = 1))
-  then
-    return 1;
-  end if;
-
-  // Scenic turquoise pond & sea coves (-1 shallow, -2 mid, -3 deep) right in the foreground!
-  if ((Q = 0) and (R = 3)) or ((Q = 1) and (R = 3)) or ((Q = -1) and (R = 4))
-    or ((Q = 3) and (R = 1)) or ((Q = 4) and (R = 0)) or ((Q = 5) and (R = -2))
-  then
-    return -3;
-  end if;
-
-  if ((Q = 0) and (R = 2)) or ((Q = 1) and (R = 2)) or ((Q = -1) and (R = 3))
-    or ((Q = 2) and (R = 1)) or ((Q = 2) and (R = 2)) or ((Q = 3) and (R = 0))
-    or ((Q = 4) and (R = -1)) or ((Q = 4) and (R = 1)) or ((Q = -2) and (R = 4))
-    or ((Q = -3) and (R = 4))
-  then
-    return -2;
-  end if;
-
-  if ((Q = 0) and (R = 1)) or ((Q = 1) and (R = 1)) or ((Q = -1) and (R = 2))
-    or ((Q = 2) and (R = 0)) or ((Q = -2) and (R = 3)) or ((Q = 3) and (R = 2))
-    or ((Q = 1) and (R = 4)) or ((Q = 0) and (R = 4)) or ((Q = -1) and (R = 5))
-    or ((Q = 4) and (R = -2))
-  then
-    return -1;
-  end if;
-
-  return 0;
-end function;
-
 // Return the Shape.Flat projection centered in View with camera pan (CamX, CamY).
 public function MakeProjection(View: G.Viewport; CamX: int32; CamY: int32): Tm.Projection;
 requires View.IsValid();
@@ -232,29 +234,27 @@ begin
   end if;
 end function;
 
-// Reveal tiles around Center using Center's elevation bonus (Visible within radius, Explored +1).
-// Previously Visible tiles outside the new light radius gently dim to Explored.
-public function RevealAround(Previous: State; Center: Tm.Cell): State;
+// Combine player sight and resident sight. Only the outer ring reveals explored terrain.
+function Illuminate(Island: State): State;
 begin
-  var Next: State := Previous;
+  var Next: State := Island;
   const Grid: Tm.Grid := IslandGrid();
-  if not Grid.Contains(Center) or not (Center.Id() in Next.Tiles) then
-    return Next;
-  end if;
-
-  const Radius: int64 := EffectiveSight(Next.Tiles[Center.Id()]);
-  Next.Focus := Center;
+  const PlayerRadius: int64 := EffectiveSight(Island.Tiles[Island.Focus.Id()]);
   var Updated: dict of int64 to HexTile := [:];
-  for Id: int64 in Next.Tiles do
-    var Tile: HexTile := Next.Tiles[Id];
-    const Dist: int64 := Grid.Distance(Center, Tile.Pos);
-    if Dist <= Radius then
-      Tile.Sight := Fog.Visible;
-    elsif Dist = Radius + 1 then
-      if Tile.Sight <> Fog.Visible then
-        Tile.Sight := Fog.Explored;
+  for Id: int64 in Island.Tiles do
+    var Tile: HexTile := Island.Tiles[Id];
+    var Gap: int64 := Grid.Distance(Island.Focus, Tile.Pos) - PlayerRadius;
+    for Who: Resident in Island.Scouts do
+      const Scout: Tm.Cell := Island.Scouts[Who];
+      const D: int64 := Grid.Distance(Scout, Tile.Pos) - EffectiveSight(Island.Tiles[Scout.Id()]);
+      if D < Gap then
+        Gap := D;
       end if;
-    elsif Tile.Sight = Fog.Visible then
+    end for;
+
+    if Gap <= 0 then
+      Tile.Sight := Fog.Visible;
+    elsif (Gap = 1) or (Tile.Sight = Fog.Visible) then
       Tile.Sight := Fog.Explored;
     end if;
 
@@ -265,12 +265,36 @@ begin
   return Next;
 end function;
 
-// Create a fresh radius-5 terraced floating island (-3..+3) with starting sight around (0, 0).
-public function Create(): State;
-ensures (World: State): (World.TotalCount() = 91) and (World.DiscoveredCount() > 0);
+// Move the player focus on Previous to Center while retaining resident sight.
+public function RevealAround(Previous: State; Center: Tm.Cell): State;
+begin
+  if not (Center.Id() in Previous.Tiles) then
+    return Previous;
+  end if;
+
+  return Illuminate(
+    Previous with
+      Focus := Center;
+    end with
+  );
+end function;
+
+// Reveal terrain around resident Who at Pos on Island without changing the player's focus or selection.
+public procedure ScoutAt(var Island: State; Who: Resident; Pos: Tm.Cell);
+requires Pos.Id() in Island.Tiles;
+begin
+  Island.Scouts[Who] := Pos;
+  Island := Illuminate(Island);
+end procedure;
+
+// Generate an island from Seed and WaterPercent with sight at the origin.
+public function Generate(Seed: uint64; WaterPercent: int32): State;
+requires (WaterPercent >= 15) and (WaterPercent <= 35);
+ensures (Island: State): (Island.TotalCount() = 91) and (Island.DiscoveredCount() > 0);
 begin
   const Grid: Tm.Grid := IslandGrid();
   const Origin: Tm.Cell := Tm.Cell(X := 0, Y := 0);
+  const Levels: dict of int64 to int32 := Terrain.Generate(Grid, IslandRadius, Seed, WaterPercent);
   var Tiles: dict of int64 to HexTile := [:];
   for R: int32 := -IslandRadius to IslandRadius do
     for Q: int32 := -IslandRadius to IslandRadius do
@@ -280,7 +304,7 @@ begin
         Tiles[Cell.Id()] := HexTile(
           Pos := Cell,
           Variant := Hash,
-          Elevation := InitialLevel(Q, R),
+          Elevation := Levels[Cell.Id()],
           Sight := Fog.Hidden
         );
       end if;
@@ -289,6 +313,13 @@ begin
 
   var World: State := State(Tiles := Tiles, Selected := Some(Origin), Focus := Origin);
   return RevealAround(World, Origin);
+end function;
+
+// Return the default island for a new model before the session receives its seed.
+public function Create(): State;
+ensures (Island: State): Island.TotalCount() = 91;
+begin
+  return Generate(1, 25);
 end function;
 
 // Set camera pan offset clamped so the island stays reachable inside the viewport.
@@ -421,7 +452,7 @@ begin
 
   Ordered := Arrays.SortBy(Ordered, FrontFirst);
   for Entry: SortCell in Ordered do
-    const Tile: HexTile := Island.Tiles[Entry.Cell.Id()];
+    const Tile: HexTile := DisplayTile(Island, Entry.Cell.Id());
     const Lift: float64 := if Tile.Sight = Fog.Hidden then
       0.0
     else

@@ -1,0 +1,159 @@
+// [Documentation](../../../docs/README.md)
+
+unit Endless.Forester.View;
+
+uses Std.Game.Scene2D as S;
+uses Std.Game.Tilemap as Tm;
+uses Std.Graphics as G;
+uses Std.Math as Math;
+
+uses Endless.Assets as Assets;
+uses Endless.Forester as F;
+uses Endless.Residents as R;
+uses Endless.World as World;
+
+function Pose(Agent: F.State): int32;
+begin
+  if Agent.Input in [F.Mode.PlantHere, F.Mode.WalkHere] then
+    return 0;
+  elsif Agent.Attention > 0 then
+    return if Agent.Attention > 9 then
+      0
+    else
+      1
+    end if;
+  end if;
+
+  return case Agent.Doing of
+    when F.Phase.Walking: 2 + (Agent.Age div 5) mod 2;
+    when F.Phase.Digging: if Agent.Age < 20 then
+        4
+      else
+        5
+      end if;
+    when F.Phase.Greeting: if (Agent.Age >= 9) and (Agent.Age < 25) then
+        1
+      else
+        0
+      end if;
+    when F.Phase.Sleeping, F.Phase.Restocking: if Agent.Age < 20 then
+        0
+      else
+        6
+      end if;
+    when F.Phase.Waiting: if Agent.Age < 35 then
+        0
+      else
+        7
+      end if;
+    when F.Phase.Ready: 7;
+  end case;
+end function;
+
+function Resident(
+  Agent: F.State;
+  Island: World.State;
+  Tick: int64;
+  X: float64;
+  Y: float64
+): S.Sprite;
+begin
+  const Z: float64 := Island.Zoom;
+  const Slot: int32 := Pose(Agent);
+  var Px: float64 := R.FootX(Agent.Pos, Island);
+  var Py: float64 := R.FootY(Agent.Pos, Island);
+  var Left: boolean := false;
+  if Agent.Doing = F.Phase.Walking then
+    const Progress: float64 := cast Agent.Age as float64 / cast F.WalkTicks as float64;
+    R.Stride(Island, Agent.Next, Progress, 3.2, var Px, var Py, var Left);
+  elsif Agent.Doing = F.Phase.Digging then
+    Py := Py + 2.0 * Math.Sin(cast Agent.Age as float64 * 0.65);
+  end if;
+  const Breath: float64 := Math.Sin(cast Tick as float64 * 0.18);
+  const Size: float64 := if Slot < 2 then
+    63.0
+  else
+    56.0
+  end if;
+  return S.Sprite(
+    Id := 610, Asset := Assets.ForesterName,
+    Source := G.Rect(X := (Slot mod 4) * 128, Y := (Slot div 4) * 128, Width := 128, Height := 128),
+    Destination := R.Box(X + Px * Z, Y + Py * Z, (Size + Breath) * Z, 0.94),
+    Ground := Some(3), FlipX := Left and (Slot >= 2)
+  );
+end function;
+
+// Draw Agent and the cottage on Island at Tick using the projected origin (X, Y).
+public function Draw(
+  Agent: F.State;
+  Island: World.State;
+  Tick: int64;
+  X: float64;
+  Y: float64
+): R.Frame;
+requires Island.Zoom > 0.0;
+ensures (Result: R.Frame): Result.Hits.Length() <= 2;
+begin
+  if not Agent.Placed then
+    return R.Frame();
+  end if;
+  const Z: float64 := Island.Zoom;
+  const HomeX: float64 := X + World.LocalCenterX(Agent.Hut.X, Agent.Hut.Y) * Z;
+  const HomeY: float64 := Y + (R.FootY(Agent.Hut, Island) - 13.0) * Z;
+  const Hut: S.Sprite := S.Sprite(
+    Id := 600, Asset := Assets.CottageName, Ground := Some(0),
+    Source := G.Rect(X := 0, Y := 0, Width := 256, Height := 256),
+    Destination := R.Box(HomeX, HomeY, 121.0 * Z, 0.87)
+  );
+  var Result: R.Frame := R.Frame(
+    Items := [Hut],
+    Hits := [S.Region(Id := 600, Area := Hut.Destination)]
+  );
+
+  // Fade two chimney puffs on opposite halves of the cycle.
+  for I: int64 := 0 to 1 do
+    const T: float64 := cast ((Tick + I * 36) mod 72) as float64 / 72.0;
+    Result.Items := Result.Items + [
+      S.Sprite(
+        Id := 601 + I, Asset := Assets.SmokeName, Ground := Some(1),
+        Source := G.Rect(X := 0, Y := 0, Width := 24, Height := 24),
+        Destination := R.Box(
+          HomeX + (14.0 + T * 16.0) * Z,
+          HomeY - (90.0 + T * 36.0) * Z,
+          (13.0 + T * 18.0) * Z,
+          0.5
+        ),
+        Tint := G.Color(
+          Red := 1.0,
+          Green := 0.99,
+          Blue := 0.95,
+          Alpha := cast (0.76 * (1.0 - T)) as float32
+        )
+      )
+    ];
+  end for;
+
+  const Body: S.Sprite := Resident(Agent, Island, Tick, X, Y);
+  const B: G.Rect := Body.Destination;
+  const Shadow: S.Sprite := R.Shadow(604, B);
+  Result.Items := Result.Items + [Shadow, Body];
+  if (Pose(Agent) = 1) and (Agent.Attention = 0) then
+    const Rise: float64 := cast (Agent.Age - 9) as float64 / 16.0;
+    Result.Items := Result.Items + [
+      S.Sprite(
+        Id := 611, Asset := Assets.SparkleName, Ground := Some(4),
+        Source := G.Rect(X := 0, Y := 0, Width := 16, Height := 16),
+        Destination := R.Box(
+          cast B.X as float64 + 6.0 * Z, cast B.Y as float64 + (16.0 - 20.0 * Rise) * Z,
+          (7.0 + 10.0 * Math.Sin(Rise * 3.14159)) * Z, 0.5
+        )
+      )
+    ];
+  end if;
+
+  Result.Hits := Result.Hits + [S.Region(Id := Body.Id, Area := Body.Destination)];
+  return Result;
+end function;
+
+end unit;
+

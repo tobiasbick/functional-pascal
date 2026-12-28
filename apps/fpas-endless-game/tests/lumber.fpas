@@ -1,0 +1,281 @@
+// [Documentation](../docs/README.md)
+
+unit Tests.Lumber;
+
+uses Std.Game as Game;
+uses Std.Game.Scene2D as S;
+uses Std.Game.Tilemap as Tm;
+uses Std.Game.Ui as Ui;
+uses Std.Graphics as G;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+uses Endless.Builder as Builder;
+uses Endless.Editor as Editor;
+uses Endless.Lumber as L;
+uses Endless.Menu.Lumber as Card;
+uses Endless.Menu.View as View;
+uses Endless.Model as M;
+uses Endless.Paths as Paths;
+uses Endless.Scene as Scene;
+uses Endless.Theme as Theme;
+uses Endless.World as World;
+
+function Cell(X: int32; Y: int32): Tm.Cell;
+begin
+  return Tm.Cell(X := X, Y := Y);
+end function;
+
+function Act(Current: M.Model; Value: M.Action): M.Model;
+begin
+  return M.Step(
+    Current, Game.Tick(
+      Number := 1,
+      Actions := [Game.Action(Target := 1, Sequence := 1, Value := Value)], Keys := Game.Keys()
+    )
+  ).Model;
+end function;
+
+procedure Run(var State: M.Model; Steps: int32);
+begin
+  for I: int32 := 1 to Steps do
+    State := M.Step(State, Game.Tick(Number := 1, Actions := [], Keys := Game.Keys())).Model;
+  end for;
+end procedure;
+
+function Place(State: M.Model; Button: string; Pos: Tm.Cell): M.Model;
+begin
+  const Mode: M.Action := Card.Activate(Button, State.Timber).Unwrap();
+  return Act(Act(State, Mode), M.Action.PlaceSite(Pos));
+end function;
+
+function Village(): M.Model;
+begin
+  var State: M.Model := M.Model(Mode := M.ScreenMode.Playing);
+  State := Act(
+    Act(State, M.Action.PlanSite(Builder.Kind.Workshop)),
+    M.Action.PlaceSite(Cell(-1, 1))
+  );
+  State := Place(State, 'build-store', Cell(1, 0));
+  State := Place(State, 'build-cabin', Cell(-1, 0));
+  State := Act(Act(State, M.Action.PlanSite(Builder.Kind.Cottage)), M.Action.PlaceSite(Cell(0, 0)));
+  for I: int32 := 1 to 2000 do
+    Run(var State, 1);
+    if State.Keeper.Placed then
+      break;
+    end if;
+  end for;
+
+  Assert.IsTrue(State.Keeper.Placed);
+  return State;
+end function;
+
+@Test.Fact
+procedure FinishedBuildingsProtectTheirTiles();
+begin
+  var State: M.Model := Village();
+  Assert.Equal(0, State.Timber.Wood());
+  Assert.Equal(L.Capacity, State.Timber.Space());
+  Assert.Equal(3, State.Island.Scouts.Length());
+  State := Act(State, M.Action.ToggleGodMode);
+  State := Act(State, M.Action.ChooseTool(Editor.Tool.Dig));
+  for Pos: Tm.Cell in [Cell(-1, 0), Cell(0, 0), Cell(1, 0), Cell(-1, 1)] do
+    State := Act(State, M.Action.PaintHex(Pos));
+    Assert.Equal(0, State.Island.Tiles[Pos.Id()].Elevation);
+  end for;
+
+  Assert.Equal(0, State.Tools.History.Length());
+end procedure;
+
+@Test.Fact
+procedure ATreeMustGrowBeforeCuttingAndTheLogMustArriveBeforeSpending();
+begin
+  var State: M.Model := Village();
+  const Site: Tm.Cell := Cell(0, 1);
+  State.Keeper.Sites := [Site.Id(): Site];
+  Run(var State, 170);
+  const Planted: int64 := State.Island.Tiles[Site.Id()].PlantedAt;
+  Assert.IsTrue(Planted > 0);
+  Assert.IsFalse(L.Mature(State.Island.Tiles[Site.Id()], Planted + World.GrowthTicks - 1));
+  Assert.IsTrue(L.Mature(State.Island.Tiles[Site.Id()], Planted + World.GrowthTicks));
+  var Cut: boolean := false;
+  for I: int32 := 1 to 900 do
+    Run(var State, 1);
+    if State.Timber.Doing = L.Phase.Chopping then
+      Assert.IsTrue(State.Tick >= Planted + World.GrowthTicks);
+    end if;
+
+    if State.Timber.Carrying then
+      Assert.Equal(0, State.Timber.Wood());
+      Cut := true;
+    end if;
+
+    if State.Timber.Wood() > 0 then
+      break;
+    end if;
+  end for;
+
+  Assert.IsTrue(Cut);
+  Assert.IsTrue(State.Timber.Pos = Cell(1, 0));
+  Assert.Equal(1, State.Timber.Wood());
+  Assert.IsFalse(State.Timber.Carrying);
+  Run(var State, 270);
+  Assert.IsTrue(State.Island.Tiles[Site.Id()].PlantedAt > Planted);
+end procedure;
+
+@Test.Fact
+procedure FullStoresStopWorkAndAnotherStoreCostsDeliveredWood();
+begin
+  var State: M.Model := Village();
+  const Expansion: Tm.Cell := Cell(1, -1);
+  State.Keeper.Sites := [Cell(0, 1).Id(): Cell(0, 1), Cell(0, -1).Id(): Cell(0, -1)];
+  Run(var State, 15500);
+  Assert.Equal(L.Capacity, State.Timber.Wood());
+  Assert.IsFalse(State.Timber.Carrying);
+  Assert.IsTrue(State.Island.Tiles[Cell(0, 1).Id()].Trees = World.Cover.Tree);
+  Assert.IsTrue(State.Island.Tiles[Cell(0, -1).Id()].Trees = World.Cover.Tree);
+  State := Place(State, 'build-store', Cell(1, 0));
+  Assert.Equal(L.Capacity, State.Timber.Wood());
+  State := Place(State, 'build-store', Expansion);
+  Assert.Equal(L.Capacity, State.Timber.Wood());
+  Assert.Equal(L.Capacity, State.Timber.Space());
+  Run(var State, 900);
+  Assert.Equal(L.Capacity * 2, State.Timber.Space());
+  Assert.IsTrue(State.Timber.Wood() > L.Capacity - Builder.Cost);
+  Assert.IsTrue(State.Island.Wear.Length() > 0);
+  State := Act(State, M.Action.StartNewGame);
+  Assert.Equal(0, State.Island.Wear.Length());
+  Assert.Equal(0, State.Timber.Stores.Length());
+  Assert.Equal(0, State.Timber.Wood());
+  Assert.IsTrue(State.Timber.Home is None);
+end procedure;
+
+@Test.Fact
+procedure WornDetourWinsUntilFloodedAndTrafficIsBidirectional();
+begin
+  var Island: World.State := World.Create();
+  const A: Tm.Cell := Cell(0, 0);
+  const B: Tm.Cell := Cell(1, 0);
+  const Via: Tm.Cell := Cell(0, 1);
+  Assert.IsTrue(Paths.FirstStep(Paths.Search(Island, A), B) = B);
+  for I: int32 := 1 to Paths.Established do
+    Paths.Cross(var Island, A, Via);
+    Paths.Cross(var Island, Via, B);
+  end for;
+
+  Assert.Equal(Paths.Established, Paths.Traffic(Island, B, Via));
+  Assert.IsTrue(Paths.FirstStep(Paths.Search(Island, A), B) = Via);
+  Assert.IsTrue(Paths.FirstStep(Paths.Search(Island, B), A) = Via);
+  for I: int32 := 1 to 20 do
+    Paths.Cross(var Island, Via, A);
+  end for;
+
+  Assert.Equal(Paths.FullWear, Paths.Traffic(Island, A, Via));
+  Island.Tiles[Via.Id()] := Island.Tiles[Via.Id()] with
+    Elevation := -1;
+  end with;
+  Assert.IsTrue(Paths.FirstStep(Paths.Search(Island, A), B) = B);
+end procedure;
+
+@Test.Fact
+procedure BrunoWaitsWithoutStorageAndLeavesTreesOutsideTheDistrict();
+begin
+  var State: M.Model := Village();
+  State.Timber.Stores := [:];
+  const Site: Tm.Cell := Cell(0, 1);
+  const Other: Tm.Cell := Cell(0, -1);
+  State.Keeper.Sites := [Site.Id(): Site];
+  for Pos: Tm.Cell in [Site, Other] do
+    State.Island.Tiles[Pos.Id()] := State.Island.Tiles[Pos.Id()] with
+      Trees := World.Cover.Forest;
+    end with;
+  end for;
+
+  Run(var State, 300);
+  Assert.IsTrue(State.Island.Tiles[Site.Id()].Trees = World.Cover.Forest);
+  State := Act(State, M.Action.ToggleCutter);
+  State.Timber.Stores[Cell(1, 0).Id()] := L.Depot(Pos := Cell(1, 0));
+  Run(var State, 300);
+  Assert.Equal(0, State.Timber.Wood());
+  State := Act(State, M.Action.ToggleCutter);
+  Run(var State, 700);
+  Assert.Equal(3, State.Timber.Wood());
+  Assert.IsTrue(State.Island.Tiles[Other.Id()].Trees = World.Cover.Forest);
+end procedure;
+
+@Test.Fact
+procedure BuildingAndWorkerControlsFitBothLanguagesAndHitAllResidents();
+begin
+  var State: M.Model := Village();
+  Run(var State, 66);
+  const Area: G.Viewport := G.Cover(
+    G.Grid(Width := 1280, Height := 720),
+    1280,
+    720,
+    G.Camera()
+  ).Unwrap();
+  const Local: Ui.State := Ui.State();
+  for Lang: M.Language in [M.Language.German, M.Language.English] do
+    State.Config.Lang := Lang;
+    State.Timber.Input := L.Mode.Panel;
+    const Page: Ui.Page := View.Build(State, Local, Area, Theme.Cozy(None));
+    const Layout: Ui.Layout := Ui.Arrange(Page, Area, Local).Unwrap();
+    const Frame: S.Scene := Ui.Draw(Scene.Draw(State, Area), Layout, Local).Unwrap();
+    Assert.IsTrue(S.Prepare(Frame, Area, 4096).IsOk());
+    Assert.Equal(7, Frame.Regions.Length());
+    for Item: Ui.Control in Page.Controls do
+      const Node: Ui.Node := Layout.Nodes[Item.Id];
+      Assert.Equal(Node.Box.Height, Node.Clip.Height);
+      Assert.Equal(Node.Box.Width, Node.Clip.Width);
+    end for;
+  end for;
+end procedure;
+
+@Test.Fact
+procedure TheTreeFallsAndFloodingTheCarrierPreservesExactlyOneLog();
+begin
+  var State: M.Model := Village();
+  const Site: Tm.Cell := Cell(0, 1);
+  State.Keeper.Sites := [Site.Id(): Site];
+  State.Island.Tiles[Site.Id()] := State.Island.Tiles[Site.Id()] with
+    Trees := World.Cover.Tree;
+  end with;
+  const Area: G.Viewport := G.Cover(
+    G.Grid(Width := 1280, Height := 720),
+    1280,
+    720,
+    G.Camera()
+  ).Unwrap();
+  var SeenFall: boolean := false;
+  for I: int32 := 1 to 300 do
+    Run(var State, 1);
+    if (State.Timber.Doing = L.Phase.Chopping) and (State.Timber.Age = L.ChopTicks - 1) then
+      const Frame: S.Scene := Scene.Draw(State, Area);
+      for Face: S.Face in Frame.Triangles do
+        if Face.Asset = 'trees' then
+          SeenFall := Face.B.Y > Face.A.Y + 40.0;
+          break;
+        end if;
+      end for;
+    end if;
+
+    if State.Timber.Carrying then
+      break;
+    end if;
+  end for;
+
+  Assert.IsTrue(SeenFall);
+  Assert.IsTrue(State.Timber.Carrying);
+  State := Act(State, M.Action.ToggleGodMode);
+  State := Act(State, M.Action.ChooseTool(Editor.Tool.Dig));
+  State := Act(State, M.Action.PaintHex(Site));
+  Assert.IsTrue(State.Timber.Carrying);
+  Assert.IsTrue(State.Timber.Pos = State.Timber.Home.Unwrap());
+  Assert.Equal(0, State.Timber.Wood());
+  Run(var State, 500);
+  Assert.IsFalse(State.Timber.Carrying);
+  Assert.Equal(1, State.Timber.Wood());
+end procedure;
+
+end unit;
+

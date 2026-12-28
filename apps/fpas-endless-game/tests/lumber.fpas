@@ -10,6 +10,7 @@ uses Std.Graphics as G;
 uses Std.Test as Test;
 uses Std.Test.Assert as Assert;
 
+uses Endless.Assets as Assets;
 uses Endless.Builder as Builder;
 uses Endless.Editor as Editor;
 uses Endless.Lumber as L;
@@ -252,7 +253,7 @@ begin
     if (State.Timber.Doing = L.Phase.Chopping) and (State.Timber.Age = L.ChopTicks - 1) then
       const Frame: S.Scene := Scene.Draw(State, Area);
       for Face: S.Face in Frame.Triangles do
-        if Face.Asset = 'trees' then
+        if Face.Asset = Assets.GroveName then
           SeenFall := Face.B.Y > Face.A.Y + 40.0;
           break;
         end if;

@@ -114,6 +114,11 @@ See [pixel comparisons](../testing.md) for the rounding limits.
 Sprites, meshes and the UI overlay share pipeline setup and module cleanup.
 Single sprites use a triangle strip. Batches, meshes and the UI use triangle lists.
 Check the SPIR-V version, instruction boundaries and entry point stage before creating the first module.
+The mesh vertex shader passes the reflection strength from attribute 3 to fragment input 2.
+The fragment shader multiplies the three linear texture color channels and the interpolated `Sheen` value.
+It uses this factor to mix the tinted sample toward white. It preserves alpha.
+A zero strength keeps the original tinted color. Colored and dark areas reflect less light than white highlights.
+
 Mesh colors use straight alpha. The UI shader produces premultiplied colors.
 Both use source-over blending with the corresponding source weight.
 

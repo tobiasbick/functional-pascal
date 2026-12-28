@@ -35,7 +35,7 @@ begin
 end procedure;
 
 // Return the vertex shader module for textured, vertex-tinted 2.5D triangles.
-// Inputs: Location 0 = vec2 NDC position, Location 1 = vec2 UV, Location 2 = vec4 linear color.
+// Inputs: Location 0 = vec2 NDC position, Location 1 = vec2 UV, Location 2 = vec4 linear color, Location 3 = sheen.
 public function Vertex(): S.Words;
 begin
   const InFloat2Ptr: int64 := 9;
@@ -56,17 +56,25 @@ begin
   const UvVal: int64 := 24;
   const ColorVal: int64 := 25;
 
-  var Code: S.Words := [cast $07230203 as uint32, $00010000, 0, 26, 0];
+  const InFloatPtr: int64 := 26;
+  const OutFloatPtr: int64 := 27;
+  const SheenIn: int64 := 28;
+  const SheenOut: int64 := 29;
+  const Sheen: int64 := 30;
+
+  var Code: S.Words := [cast $07230203 as uint32, $00010000, 0, 31, 0];
   S.Emit(var Code, S.Capability, [1]);
   S.Emit(var Code, S.MemoryModel, [0, 1]);
   S.Emit(
     var Code,
     S.EntryPoint,
-    [0, Main, $6e69616d, 0, PosIn, UvIn, ColorIn, GlPos, UvOut, ColorOut]
+    [0, Main, $6e69616d, 0, PosIn, UvIn, ColorIn, SheenIn, GlPos, UvOut, ColorOut, SheenOut]
   );
   S.Emit(var Code, S.Decorate, [PosIn, Location, 0]);
   S.Emit(var Code, S.Decorate, [UvIn, Location, 1]);
   S.Emit(var Code, S.Decorate, [ColorIn, Location, 2]);
+  S.Emit(var Code, S.Decorate, [SheenIn, Location, 3]);
+  S.Emit(var Code, S.Decorate, [SheenOut, Location, 2]);
   S.Emit(var Code, S.Decorate, [GlPos, BuiltIn, Position]);
   S.Emit(var Code, S.Decorate, [UvOut, Location, 0]);
   S.Emit(var Code, S.Decorate, [ColorOut, Location, 1]);
@@ -76,6 +84,10 @@ begin
   S.Emit(var Code, S.TypePointer, [InFloat4Ptr, Input, Float4]);
   S.Emit(var Code, S.TypePointer, [OutFloat2Ptr, Output, Float2]);
   S.Emit(var Code, S.TypePointer, [OutFloat4Ptr, Output, Float4]);
+  S.Emit(var Code, S.TypePointer, [InFloatPtr, Input, Float]);
+  S.Emit(var Code, S.TypePointer, [OutFloatPtr, Output, Float]);
+  S.Emit(var Code, S.Variable, [InFloatPtr, SheenIn, Input]);
+  S.Emit(var Code, S.Variable, [OutFloatPtr, SheenOut, Output]);
   S.Emit(var Code, S.Variable, [InFloat2Ptr, PosIn, Input]);
   S.Emit(var Code, S.Variable, [InFloat2Ptr, UvIn, Input]);
   S.Emit(var Code, S.Variable, [InFloat4Ptr, ColorIn, Input]);
@@ -91,6 +103,8 @@ begin
   S.Emit(var Code, S.CompositeConstruct, [Float4, Clip, PosX, PosY, Zero, One]);
   S.Emit(var Code, S.Load, [Float2, UvVal, UvIn]);
   S.Emit(var Code, S.Load, [Float4, ColorVal, ColorIn]);
+  S.Emit(var Code, S.Load, [Float, Sheen, SheenIn]);
+  S.Emit(var Code, S.Store, [SheenOut, Sheen]);
   S.Emit(var Code, S.Store, [GlPos, Clip]);
   S.Emit(var Code, S.Store, [UvOut, UvVal]);
   S.Emit(var Code, S.Store, [ColorOut, ColorVal]);
@@ -99,7 +113,8 @@ begin
   return Code;
 end function;
 
-// Return the fragment shader module sampling set 0, binding 0 multiplied by vertex color.
+// Return the fragment shader for tinted textures with optional highlight recovery.
+// White reflections use the untinted RGB product and leave coverage unchanged.
 public function Fragment(): S.Words;
 begin
   const InFloat2Ptr: int64 := 9;
@@ -117,16 +132,30 @@ begin
   const TintVal: int64 := 21;
   const Combined: int64 := 22;
   const Sampled: int64 := 23;
-  const Result: int64 := 24;
+  const Tinted: int64 := 24;
+  const InFloatPtr: int64 := 25;
+  const SheenIn: int64 := 26;
+  const Sheen: int64 := 27;
+  const Red: int64 := 28;
+  const Green: int64 := 29;
+  const Blue: int64 := 30;
+  const RG: int64 := 31;
+  const Bright: int64 := 32;
+  const Amount: int64 := 33;
+  const Weight: int64 := 34;
+  const White: int64 := 35;
+  const Delta: int64 := 36;
+  const Reflection: int64 := 37;
+  const Result: int64 := 38;
   const Lod: int64 := 2;
 
-  var Code: S.Words := [cast $07230203 as uint32, $00010000, 0, 25, 0];
+  var Code: S.Words := [cast $07230203 as uint32, $00010000, 0, 39, 0];
   S.Emit(var Code, S.Capability, [1]);
   S.Emit(var Code, S.MemoryModel, [0, 1]);
   S.Emit(
     var Code,
     S.EntryPoint,
-    [4, Main, $6e69616d, 0, UvIn, ColorIn, ColorOut]
+    [4, Main, $6e69616d, 0, UvIn, ColorIn, SheenIn, ColorOut]
   );
   S.Emit(var Code, S.ExecutionMode, [Main, OriginUpperLeft]);
   S.Emit(var Code, S.Decorate, [Texture, DescriptorSet, 0]);
@@ -134,6 +163,7 @@ begin
   S.Emit(var Code, S.Decorate, [UvIn, Location, 0]);
   S.Emit(var Code, S.Decorate, [ColorIn, Location, 1]);
   S.Emit(var Code, S.Decorate, [ColorOut, Location, 0]);
+  S.Emit(var Code, S.Decorate, [SheenIn, Location, 2]);
 
   EmitTypes(var Code);
   S.Emit(var Code, S.TypePointer, [InFloat2Ptr, Input, Float2]);
@@ -142,6 +172,8 @@ begin
   S.Emit(var Code, S.TypeImage, [Image, Float, 1, 0, 0, 0, 1, 0]);
   S.Emit(var Code, S.TypeSampledImage, [Sampler, Image]);
   S.Emit(var Code, S.TypePointer, [SamplerPtr, UniformConstant, Sampler]);
+  S.Emit(var Code, S.TypePointer, [InFloatPtr, Input, Float]);
+  S.Emit(var Code, S.Variable, [InFloatPtr, SheenIn, Input]);
   S.Emit(var Code, S.Variable, [SamplerPtr, Texture, UniformConstant]);
   S.Emit(var Code, S.Variable, [InFloat2Ptr, UvIn, Input]);
   S.Emit(var Code, S.Variable, [InFloat4Ptr, ColorIn, Input]);
@@ -153,7 +185,19 @@ begin
   S.Emit(var Code, S.Load, [Float4, TintVal, ColorIn]);
   S.Emit(var Code, S.Load, [Sampler, Combined, Texture]);
   S.Emit(var Code, S.ImageSampleExplicitLod, [Float4, Sampled, Combined, UvVal, Lod, Zero]);
-  S.Emit(var Code, S.FMul, [Float4, Result, Sampled, TintVal]);
+  S.Emit(var Code, S.FMul, [Float4, Tinted, Sampled, TintVal]);
+  S.Emit(var Code, S.Load, [Float, Sheen, SheenIn]);
+  S.Emit(var Code, S.CompositeExtract, [Float, Red, Sampled, 0]);
+  S.Emit(var Code, S.CompositeExtract, [Float, Green, Sampled, 1]);
+  S.Emit(var Code, S.CompositeExtract, [Float, Blue, Sampled, 2]);
+  S.Emit(var Code, S.FMul, [Float, RG, Red, Green]);
+  S.Emit(var Code, S.FMul, [Float, Bright, RG, Blue]);
+  S.Emit(var Code, S.FMul, [Float, Amount, Bright, Sheen]);
+  S.Emit(var Code, S.CompositeConstruct, [Float4, Weight, Amount, Amount, Amount, Zero]);
+  S.Emit(var Code, S.CompositeConstruct, [Float4, White, One, One, One, One]);
+  S.Emit(var Code, S.FSub, [Float4, Delta, White, Tinted]);
+  S.Emit(var Code, S.FMul, [Float4, Reflection, Delta, Weight]);
+  S.Emit(var Code, S.FAdd, [Float4, Result, Tinted, Reflection]);
   S.Emit(var Code, S.Store, [ColorOut, Result]);
   S.Emit(var Code, S.ReturnVoid, []);
   S.Emit(var Code, S.FunctionEnd, []);

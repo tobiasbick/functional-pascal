@@ -18,6 +18,19 @@ One renderer owns the live texture IDs. A resize reuses its uploads.
 A new renderer uploads the images again and creates a new name table.
 The table and its IDs stay outside the game model and replay.
 
+## Bake light and shadow masks
+
+Use [Std.Game.Scene2D.Effects](../../../../src/fpas/std/game/scene2d/effects.fpas) during asset loading.
+`Bake` calls a CPU shading function at each normalized texel center.
+Return linear RGBA values from zero to one. Each dimension can have 1 to 2048 pixels.
+
+`Bloom` takes a linear sprite image, a brightness threshold from 0 to 254 and a radius from 1 to 128 texels.
+It scales the luminance above the threshold by the source opacity.
+Three horizontal and vertical filter passes spread the light into a white alpha mask.
+Leave a margin of three radii around an emitter to avoid cutting off the glow.
+Upload the mask once with linear filtering. Draw a tinted sprite with `Blend.Additive` over the light source.
+The effect uses no screen readback. The rest of the scene and the HUD stay sharp.
+
 ## Place and order sprites
 
 Set `Scene.Eye` to the [world camera](camera2d.md) and `Clear` to the background color.

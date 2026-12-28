@@ -49,6 +49,9 @@ public type Typeface = Text.Typeface;
 // A scene asset and the matching proportional typeface.
 public type FontAsset = Atlas.FontAsset;
 
+// Artwork inside a button or label.
+public type Icon = M.Icon;
+
 // One named element in the UI view.
 public type Control = M.Control;
 

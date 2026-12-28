@@ -64,9 +64,18 @@ begin
   CheckLetters(Style, Spec.Text);
   CheckLetters(Style, Spec.Tip);
 
-  if (Size.X > (cast (Item.Box.Width - Inset) as int64))
-    or (Size.Y > (cast (Item.Box.Height - Inset) as int64))
-  then
+  var AvailableWidth: int32 := Item.Box.Width - Inset;
+  var AvailableHeight: int32 := Item.Box.Height - Inset;
+  if (Spec.Art is Some(_)) and (Spec.Text <> '') then
+    const Art: Ui.Icon := Spec.Art.Unwrap();
+    if Art.Above then
+      AvailableHeight := AvailableHeight - Art.Size - 4;
+    else
+      AvailableWidth := AvailableWidth - Art.Size - 12;
+    end if;
+  end if;
+
+  if (Size.X > cast AvailableWidth as int64) or (Size.Y > cast AvailableHeight as int64) then
     Assert.Fail($"{Spec.Id} needs {Size.X}x{Size.Y} in {Item.Box.Width}x{Item.Box.Height}");
   end if;
 
@@ -295,7 +304,7 @@ begin
   const Items: array of S.Asset := Assets.LoadAll(Some(Choice));
   Assert.Equal(Assets.ArtCount + 1, Items.Length());
   Assert.Equal(Assets.SkinName, Items[2].Name);
-  Assert.Equal(G.Filter.Nearest, Items[2].Filter);
+  Assert.Equal(G.Filter.Linear, Items[2].Filter);
   Assert.Equal(G.Filter.Linear, Items[Items.Length() - 1].Filter);
   Assert.Equal(Choice.Asset, Items[Items.Length() - 1]);
   CheckScreens(Some(Choice));

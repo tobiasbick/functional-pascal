@@ -105,10 +105,10 @@ begin
   // Layer 2 holds wind-swaying grass tufts on land and sparse animated props on water.
   Assert.IsTrue(Drawn.Layers[2].Items.Length() > 0);
   for Item: S.Sprite in Drawn.Layers[2].Items do
-    if Item.Asset = Assets.GrassTuftName then
+    if (Item.Asset = Assets.GroveName) and (Item.Source.X < 810) then
       Assert.IsTrue(Item.Sway > 0.0);
     else
-      Assert.IsTrue(Item.Asset = Assets.WaterPropsName);
+      Assert.IsTrue((Item.Asset = Assets.WaterPropsName) or (Item.Asset = Assets.GroveName));
     end if;
   end for;
 
@@ -301,6 +301,28 @@ begin
   const Hit: option of Tm.Cell := World.PickHex(Close, Display, Assets.GridWidth div 2, CenterY);
   Assert.IsTrue(Hit is Some(_));
   Assert.Equal(Tm.Cell(X := 0, Y := 0), Hit.Unwrap());
+end procedure;
+
+@Test.Fact
+procedure OnlyTheWaterReflectsLightAndItsHighlightsMove();
+begin
+  var State: M.Model := PlayingModel();
+  State.Island.GodMode := true;
+  const First: S.Scene := Scene.Draw(State, MakeCoverView());
+  State.Tick := State.Tick + 10;
+  const Later: S.Scene := Scene.Draw(State, MakeCoverView());
+  var Moved: boolean := false;
+  for I: int64 := 0 to First.Triangles.Length() - 1 do
+    const Face: S.Face := First.Triangles[I];
+    if Face.Asset = Assets.WaterTerrainName then
+      Assert.IsTrue(Face.A.Sheen > 0.0);
+      Moved := Moved or (Face.A.Sheen <> Later.Triangles[I].A.Sheen);
+    elsif Face.Asset = Assets.MeadowTerrainName then
+      Assert.IsTrue(Face.A.Sheen = 0.0);
+    end if;
+  end for;
+
+  Assert.IsTrue(Moved);
 end procedure;
 
 end unit;

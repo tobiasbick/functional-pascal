@@ -8,6 +8,7 @@ uses Std.Graphics as G;
 uses Std.Math as Math;
 
 uses Endless.Assets as Assets;
+uses Endless.Lighting as Lighting;
 uses Endless.World as World;
 
 function Rotate(V: G.Vertex; X: float64; Y: float64; C: float64; Sine: float64): G.Vertex;
@@ -31,16 +32,47 @@ procedure Tree(
   Fall: float64
 );
 begin
-  const Left: float32 := cast (X - Size * 0.5) as float32;
-  const Right: float32 := cast (X + Size * 0.5) as float32;
+  // The spruce is narrower than its neighbors. Leave a transparent gutter at each edge.
+  const Half: float64 := if Variant = 1 then
+    192.0
+  else
+    222.0
+  end if;
+  const Span: float64 := Size * Half / 460.0;
+  const Left: float32 := cast (X - Span) as float32;
+  const Right: float32 := cast (X + Span) as float32;
   const Sway: float32 := cast (Wind * Size) as float32;
-  const Top: float32 := cast (Y - Size * 0.90) as float32;
+  const Top: float32 := cast (Y - Size * 1.01) as float32;
   const Bottom: float32 := cast (Y + Size * 0.10) as float32;
-  const U: float32 := cast Variant as float32 * 0.25;
+  const Centers: array of float64 := [250.0, 670.0, 1100.0, 1540.0];
+  const Center: float64 := Centers[cast Variant as int64];
+  const U: float32 := cast ((Center - Half) / 1774.0) as float32;
+  const EndU: float32 := cast ((Center + Half) / 1774.0) as float32;
+  const Root: float32 := 0.598;
+  const Low: float32 := cast (Y + Size * 0.13) as float32;
+  const High: float32 := cast (Y - Size * 0.15) as float32;
+  const L: G.Vertex := G.Vertex(X := Left, Y := High, U := 0.0, V := 0.0);
+  const R: G.Vertex := G.Vertex(X := Right, Y := Low, U := 1.0, V := 1.0);
+  List.Append(
+    var Faces, S.Face(
+      Asset := Lighting.Shade, A := L, B := L with
+        X := Right;
+        U := 1.0;
+      end with, C := R
+    )
+  );
+  List.Append(
+    var Faces, S.Face(
+      Asset := Lighting.Shade, A := L, B := R, C := R with
+        X := Left;
+        U := 0.0;
+      end with
+    )
+  );
   var A: G.Vertex := G.Vertex(X := Left + Sway, Y := Top, U := U, V := 0.0, Tint := Tint);
-  var B: G.Vertex := G.Vertex(X := Right + Sway, Y := Top, U := U + 0.25, V := 0.0, Tint := Tint);
-  var C: G.Vertex := G.Vertex(X := Right, Y := Bottom, U := U + 0.25, V := 1.0, Tint := Tint);
-  var D: G.Vertex := G.Vertex(X := Left, Y := Bottom, U := U, V := 1.0, Tint := Tint);
+  var B: G.Vertex := G.Vertex(X := Right + Sway, Y := Top, U := EndU, V := 0.0, Tint := Tint);
+  var C: G.Vertex := G.Vertex(X := Right, Y := Bottom, U := EndU, V := Root, Tint := Tint);
+  var D: G.Vertex := G.Vertex(X := Left, Y := Bottom, U := U, V := Root, Tint := Tint);
   if Fall > 0.0 then
     const Angle: float64 := 1.48 * Fall * Fall;
     const Cosine: float64 := Math.Cos(Angle);
@@ -51,8 +83,8 @@ begin
     D := Rotate(D, X, Y, Cosine, Sine);
   end if;
 
-  List.Append(var Faces, S.Face(Asset := Assets.TreesName, A := A, B := B, C := C));
-  List.Append(var Faces, S.Face(Asset := Assets.TreesName, A := A, B := C, C := D));
+  List.Append(var Faces, S.Face(Asset := Assets.GroveName, A := A, B := B, C := C));
+  List.Append(var Faces, S.Face(Asset := Assets.GroveName, A := A, B := C, C := D));
 end procedure;
 
 // Append trees for Tile to Faces at screen center (X, Y) and magnification Zoom.
@@ -82,7 +114,7 @@ begin
   const R: int32 := Tile.Pos.Y;
   const Seed: int32 := 400 + Q * 17 + R * 31 + Q * R * 3;
   const Shift: float64 := cast (Seed mod 13 - 6) as float64 * Zoom;
-  const Size: float64 := cast (67 + Seed mod 11) as float64 * Zoom;
+  const Size: float64 := cast (77 + Seed mod 11) as float64 * Zoom;
 
   // Only the crown sways. The trunk base stays anchored to its tile.
   const Phase: float64 := cast Seed as float64 * 0.53;

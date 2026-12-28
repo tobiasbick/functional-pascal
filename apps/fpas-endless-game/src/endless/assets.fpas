@@ -9,6 +9,9 @@ uses Std.Graphics.Png as Png;
 uses Std.Io.Fs as Fs;
 uses Std.Math as Math;
 
+uses Endless.Lighting as Lighting;
+uses Endless.Menu.Enamel as Enamel;
+
 // Logical drawing width in grid pixels matching the 16:9 backdrop image.
 public const GridWidth: int32 := 1280;
 
@@ -39,8 +42,8 @@ public const SkinName: string := 'ui-skin';
 // Asset name for the optional local typeface.
 public const FontName: string := 'ui-font';
 
-// Asset name for the wind-swaying grass tuft atlas (4 variants, 48x40 each).
-public const GrassTuftName: string := 'grass-tuft';
+// Illustrated 4 by 4 toolbar atlas.
+public const ToolsName: string := 'tools';
 
 // Eight poses of the forester in two rows of four.
 public const ForesterName: string := 'forester';
@@ -60,13 +63,13 @@ public const TimberName: string := 'timber';
 // Cottage with a lit window and a chimney.
 public const CottageName: string := 'forester-home';
 
-// Four tree silhouettes in a horizontal atlas of 128-pixel squares.
-public const TreesName: string := 'trees';
+// Tree crowns, flowers, grass, lilies and reeds.
+public const GroveName: string := 'grove';
 
 // Asset name for the sunlit meadow texture (1024x1024).
 public const MeadowTerrainName: string := 'meadow-terrain';
 
-// Asset name for the hand-painted seamless cloud-sea fog texture (512x512).
+// Asset name for the scalloped cloud bank.
 public const CloudTerrainName: string := 'cloud-terrain';
 
 // Asset name for the turquoise pond texture with short highlights (1024x1024).
@@ -317,11 +320,12 @@ begin
   else
     Name + '.png'
   end if;
+  const Sampling: G.Filter := G.Filter.Linear;
   for Root: string in Roots do
     case Decode(Root + '/' + File) of
       when Some(const Image: G.Image):
         if (Image.Width = Width) and (Image.Height = Height) then
-          return S.Asset(Name := Name, Image := Image);
+          return S.Asset(Name := Name, Image := Image, Filter := Sampling);
         end if;
       when None:
         null;
@@ -334,14 +338,14 @@ begin
 
   const Bytes: int64 := (cast Width as int64) * (cast Height as int64) * 4;
   return S.Asset(
-    Name := Name, Image := G.Image(
+    Name := Name, Filter := Sampling, Image := G.Image(
       Width := Width, Height := Height, Pixels := array.CreateFilled(Bytes, Fill)
     )
   );
 end function;
 
 // Number of distinct art textures used by the title, HUD and island.
-public const ArtCount: int64 := 21;
+public const ArtCount: int64 := 24;
 
 // Load the sprite sheets and terrain from Roots in order. An empty search uses generated images.
 public function Art(Roots: array of string): array of S.Asset;
@@ -352,17 +356,17 @@ begin
   return [
     Painted(Roots, BackdropName, GridWidth, GridHeight, White),
     Painted(Roots, LogoName, 390, 148, Clear),
-    Painted(Roots, SkinName, 256, 256, White),
-    Painted(Roots, GrassTuftName, 192, 40, Clear),
+    S.Asset(Name := SkinName, Image := Enamel.Atlas(), Filter := G.Filter.Linear),
+    Painted(Roots, ToolsName, 1254, 1254, Clear),
     Painted(Roots, ForesterName, 512, 256, Clear),
     Painted(Roots, CottageName, 256, 256, Clear),
     Painted(Roots, BuilderName, 512, 256, Clear),
     Painted(Roots, WorkshopName, 512, 256, Clear),
     Painted(Roots, CutterName, 512, 256, Clear),
     Painted(Roots, TimberName, 512, 256, Clear),
-    Painted(Roots, TreesName, 512, 128, Clear),
+    Painted(Roots, GroveName, 1774, 887, Clear),
     Painted(Roots, MeadowTerrainName, 1024, 1024, White),
-    Painted(Roots, CloudTerrainName, 512, 512, White),
+    Painted(Roots, CloudTerrainName, 1254, 1254, White),
     Painted(Roots, WaterTerrainName, 1024, 1024, White),
     Painted(Roots, WaterPropsName, 192, 48, Clear),
     Painted(Roots, CliffWallName, 384, 96, White),
@@ -374,7 +378,7 @@ begin
     S.Asset(Name := SmokeName, Image := MakeSmokeSprite()),
     S.Asset(Name := SparkleName, Image := MakeSparkleSprite()),
     S.Asset(Name := RippleName, Image := MakeRippleSprite())
-  ];
+  ] + Lighting.Masks();
 end function;
 
 // Load art from the application or repository root. Append the generated atlas only when Font is present.

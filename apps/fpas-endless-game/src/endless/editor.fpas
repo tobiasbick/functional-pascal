@@ -39,8 +39,12 @@ public type State = record
   public History: array of Stroke := [];
 end record;
 
-function Paint(Tile: World.HexTile; Brush: Tool): World.HexTile;
+// Return the terrain after Brush acts on Tile. Buildings protect their tile.
+public function Paint(Tile: World.HexTile; Brush: Tool): World.HexTile;
 begin
+  if Tile.Occupied then
+    return Tile;
+  end if;
   var Next: World.HexTile := Tile;
   case Brush of
     when Tool.Lift:
@@ -82,10 +86,6 @@ begin
   var Change: Stroke := Stroke(Center := Center);
   for Id: int64 in Island.Tiles do
     const Tile: World.HexTile := Island.Tiles[Id];
-    if Tile.Occupied then
-      continue;
-    end if;
-
     if (Tile.Pos = Center) or (Tools.Wide and (Grid.Distance(Center, Tile.Pos) = 1)) then
       const Next: World.HexTile := Paint(Tile, Tools.Brush);
       if (Next.Elevation <> Tile.Elevation) or (Next.Trees <> Tile.Trees) then

@@ -77,6 +77,8 @@ Supply straight linear `float32` components from 0 to 1.
 To draw a textured mesh beneath the sprites, pass `Triangles` in drawing order.
 Give each triangle a live color texture and three vertices with position, normalized texture coordinates and tint.
 The [mesh buffer](graphics/vulkan/batches.md#triangle-lists) grows with demand independently of the sprite budget.
+Set `Vertex.Sheen` from zero to one for [bright reflections](graphics/vulkan/shaders.md#triangle-pipelines).
+The default is zero.
 The frame's vertex count must fit in `uint32`. Each triangle uses three vertices.
 
 Each `Quad` describes one sprite. Supply the following values.
@@ -120,7 +122,7 @@ Only `Presented` supplies a view. A submitted frame can consume uploads even whe
 | `Sprites` | Visible instances in this submission |
 | `DrawCalls` | Mesh and sprite drawing commands after clipping and batching |
 | `UploadedBytes` | New RGBA payload since the previous submission. A skipped attempt reports zero. |
-| `GeometryBytes` | 96 bytes per triangle and 80 bytes per visible sprite. This excludes the fixed indices. |
+| `GeometryBytes` | 108 bytes per triangle and 80 bytes per visible sprite. This excludes the fixed indices. |
 | `BufferBytes` | Device allocations for the mesh and sprite buffers, including driver padding |
 | `WaitNanoseconds` | Elapsed time in acquisition, fence waits and queue presentation during this attempt. Includes time on deferred attempts. |
 

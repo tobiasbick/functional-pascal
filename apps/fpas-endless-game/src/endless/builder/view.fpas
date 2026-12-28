@@ -10,6 +10,7 @@ uses Std.Math as Math;
 uses Endless.Assets as Assets;
 uses Endless.Builder as B;
 uses Endless.Forester as F;
+uses Endless.Lighting as Light;
 uses Endless.Residents as R;
 uses Endless.World as World;
 
@@ -150,7 +151,7 @@ begin
     const Home: Tm.Cell := Work.Home.Unwrap();
     if not (Home.Id() in Work.Sites) then
       const Hut: S.Sprite := Building(Island, Home, 900, X, Y, true);
-      Frame.Items := Frame.Items + [Hut];
+      Frame.Items := Frame.Items + [Hut] + Light.HouseLight(Hut, 18, 60, Tick);
       Frame.Hits := Frame.Hits + [S.Region(Id := Hut.Id, Area := Hut.Destination)];
     end if;
     const Momo: S.Sprite := Body(Work, Island, Tick, X, Y);

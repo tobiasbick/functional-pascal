@@ -24,7 +24,8 @@ public type Batch = record
   public Full: boolean := false;
 end record;
 
-procedure EmitNamed(
+// Append Asset with Shader from Source into Box, using Clip and Tint in Output.
+public procedure EmitNamed(
   var Output: Batch;
   Asset: string;
   Shader: G.Shader;

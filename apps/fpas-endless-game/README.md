@@ -2,7 +2,7 @@
 
 A cozy endless sandbox game built with native FPAS and `Std.Game`.
 The game includes an animated title screen, a radius-5 grass hex island with three-state fog of war, and GPU wind sway on visible grass tufts.
-It also includes a parchment-and-terracotta in-game UI (`Lager`, `Bauen`, `Inspektor`, speed controls, and pause menu).
+It also includes a wood and cream interface with green selection highlights (`Lager`, `Bauen`, `Inspektor`, speed controls, and pause menu).
 [Momo the rabbit](#momo-the-builder) collects logs and builds the houses you plan.
 Fips the red panda plants trees and looks after the grove.
 [Bruno the beaver](#bruno-and-the-log-stores) cuts mature trees and carries the logs to storage.
@@ -24,29 +24,32 @@ Add `--play` to start on the island.
 
 ## Menu text
 
-The game tries local fonts once at startup. On Windows it tries Arial, Segoe UI and Tahoma in that order.
-On Linux it tries DejaVu Sans, Liberation Sans and Noto Sans.
+The game tries local fonts once at startup and draws text from a signed distance field.
+On Windows it tries Arial Rounded MT Bold, Segoe UI Semibold, Trebuchet MS, Segoe UI, Arial and Tahoma.
+On Linux it tries Nunito, DejaVu Sans, Liberation Sans and Noto Sans.
 If no suitable face is available, the built-in bitmap displays ASCII text. For example, `Menü` becomes `Menue` and `–10` becomes `-10`.
-The parchment skin stays active in both cases. The game includes no font file.
+The illustrated skin stays active in both cases. The game includes no font file.
 
 ## Controls
 
 - In `Einstellungen`, click `Nächste Insel` to cycle through 15%, 25% and 35% water. The default is 25%.
 - Click `Neues Spiel` to generate a new island. The game rounds each share to whole hexes.
-- Hills cover 30% of the 91 tiles. Meadows cover the remaining land. The seven central tiles stay flat and dry.
+- Hills cover 30% of the 91 tiles. Meadows cover the remaining land. The seven central tiles stay flat and dry. Small groups of trees grow in rings three and four.
 - Left-click a hex tile to select it in `Inspektor`; click it again or short right-click to reveal fog of war around it (hills grant +1 sight, mountains grant +2).
 - Right-click and drag, or use `WASD` / arrow keys, to pan the camera; scroll the mouse wheel to zoom; press `Space` to pause or resume.
 - Drag floating windows (`Lager`, `Bauen`, `Inspektor`) and dialogs by their title bars.
-- Click `×` on a floating window to close it, and use the top-right bar to toggle windows or change speed.
+- Click `×` to close a window. Use the magnifier for the inspector and the gear for the pause menu.
+- The counter shows stored wood and total space. Click it to open the stock window.
+- The bottom dock moves to the left when you open construction or terrain tools.
 - Press `Escape` to close an open dialog or open the pause menu in game.
 
 ## Momo the builder
 
-Open `Bauen` and choose a building. Click an empty, explored land tile with a walking route to the other sites.
+Open `Bauen` and choose a building card. A translucent building marks a valid site. A red outline marks a blocked site. Click an empty, explored land tile with a walking route to the other sites.
 You can place sites in any order, even while the game is paused or the stores are empty.
 
-1. Place `Bauhütte für Momo`. Momo arrives with a kit and builds his workshop first.
-2. Place `Holzlager bauen`. Momo uses a second kit for the first store. It starts with eight logs.
+1. Place `Bauhütte`. Momo arrives with a kit and builds his workshop first.
+2. Place `Holzlager`. Momo uses a second kit for the first store. It starts with eight logs.
 3. Choose sites for the [forester](#fips-the-forester) and the [woodcutter](#bruno-and-the-log-stores). Each home takes four logs.
 4. Place additional stores as needed. Momo builds them after both residents move in. Each store takes four logs.
 
@@ -92,7 +95,7 @@ Removing a mark leaves the tree in place. Apply an empty district to stop automa
 
 ## Bruno and the log stores
 
-1. Plan the `Holzfällerhütte` in [the build menu](#momo-the-builder). Bruno moves in when Momo finishes the cabin.
+1. Plan the `Brunos Hütte` in [the build menu](#momo-the-builder). Bruno moves in when Momo finishes the cabin.
 2. Click Bruno, his cabin or a store to check his work. Select `Pause machen` to stop him or `Weiterarbeiten` to resume.
 
 Bruno cuts mature trees in [Fips's district](#forest-district). Each swing sequence removes one tree, including in groups of three.
@@ -112,12 +115,12 @@ Water and steep slopes block paths.
 
 ## God Mode
 
-Press `G` or select `God Mode` while playing. The editor shows the whole island.
+Press `G` or select `Gelände` while playing. The editor shows the whole island.
 Terrain tools skip buildings. If water or cliffs cut off a resident's route home, the resident returns home with any load.
 Press `G` again to restore the previous fog of war. Your edits stay on the island until you start a new game or quit.
 
 1. Choose `1 Feld` for one tile or `7 Felder` for a tile and its six neighbors.
-2. Select a tool and left-click the map. A short right-click selects a tile without editing it.
+2. Select a tool. Green outlines show which tiles will change. Red outlines show unchanged tiles. Left-click to apply. A short right-click selects a tile without editing it.
 3. To repeat an operation on the selected tile, use `Hier anwenden` in the inspector.
 4. Press `U` or select `Zurück` to undo a click. The editor keeps the last 32 changes.
 

@@ -22,6 +22,19 @@ begin
     return false;
   end if;
 
+  if Spec.Art is Some(_) then
+    const Art: M.Icon := Spec.Art.Unwrap();
+    const Rect: G.Rect := Art.Source;
+    if not (Spec.Kind in [M.Kind.Button, M.Kind.Label]) or (Art.Asset = '')
+      or (Art.Size < 0) or (Art.Size > Box.Width) or (Art.Size > Box.Height)
+      or (Rect.X < 0) or (Rect.Y < 0) or (Rect.Width < 1) or (Rect.Height < 1)
+      or (Rect.Width > 16384 - Rect.X) or (Rect.Height > 16384 - Rect.Y)
+      or not Art.Tint.IsValid()
+    then
+      return false;
+    end if;
+  end if;
+
   if Spec.Kind in [M.Kind.List, M.Kind.Menu] then
     return (Box.Height > 2) and (Box.Width > 2) and ((Spec.Selected is None)
       or ((Spec.Selected.Unwrap() >= 0) and (Spec.Selected.Unwrap() < Spec.Rows.Length())));

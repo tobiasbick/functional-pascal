@@ -16,10 +16,17 @@ public function Families(): array of string;
 ensures (Names: array of string): Names.Length() > 0;
 begin
   if Process.Platform() = 'windows' then
-    return ['Arial', 'Segoe UI', 'Tahoma'];
+    return [
+      'Arial Rounded MT Bold',
+      'Segoe UI Semibold',
+      'Trebuchet MS',
+      'Segoe UI',
+      'Arial',
+      'Tahoma'
+    ];
   end if;
 
-  return ['DejaVu Sans', 'Liberation Sans', 'Noto Sans'];
+  return ['Nunito', 'DejaVu Sans', 'Liberation Sans', 'Noto Sans'];
 end function;
 
 function Repertoire(): array of int64;
@@ -86,7 +93,13 @@ begin
   else
     cast Fit as float64
   end if;
-  const Result: result of (T.Atlas, T.FontError) := T.Bake(Face, Codes, Size, T.Limits());
+  const Result: result of (T.Atlas, T.FontError) := T.BakeSdf(
+    Face,
+    Codes,
+    Size,
+    T.SdfOptions(TexelsPerEm := 36, Spread := 4),
+    T.Limits()
+  );
   if not Result.IsOk() or not CoversMenu(Result.Unwrap()) then
     return None;
   end if;

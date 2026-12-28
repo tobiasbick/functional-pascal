@@ -17,9 +17,9 @@ uses Std.Graphics.Vulkan.Triangles as Triangles;
 uses Std.Interop.C as C;
 
 const VerticesPerTriangle: int64 := 3;
-const VertexStride: int64 := 32;
+const VertexStride: int64 := 36;
 
-// GPU bytes per triangle, including position, UV and color for all three corners.
+// GPU bytes per triangle, including position, UV, color and sheen for all three corners.
 public const TriangleStride: int64 := VerticesPerTriangle * VertexStride;
 
 // Both vertexCount and firstVertex in vkCmdDraw must fit in uint32.
@@ -35,6 +35,7 @@ type GpuVertex = record
   Green: float32;
   Blue: float32;
   Alpha: float32;
+  Sheen: float32;
 end record;
 
 @C.Layout
@@ -109,7 +110,8 @@ begin
     [
       Abi.VertexAttribute(Location := 0, Format := 103, Offset := 0),
       Abi.VertexAttribute(Location := 1, Format := 103, Offset := 8),
-      Abi.VertexAttribute(Location := 2, Format := 109, Offset := 16)
+      Abi.VertexAttribute(Location := 2, Format := 109, Offset := 16),
+      Abi.VertexAttribute(Location := 3, Format := 100, Offset := 32)
     ],
     Shaders.Vertex(), Shaders.Fragment(), false, Context.Data.MeshPipeline
   );
@@ -215,6 +217,7 @@ begin
   C.Store(Slot.Green, Item.Tint.Green);
   C.Store(Slot.Blue, Item.Tint.Blue);
   C.Store(Slot.Alpha, Item.Tint.Alpha);
+  C.Store(Slot.Sheen, Item.Sheen);
 end procedure;
 
 // Record the validated Items at View in the active render pass of Context.

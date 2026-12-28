@@ -9,6 +9,7 @@ uses Std.Math as Math;
 
 uses Endless.Assets as Assets;
 uses Endless.Forester as F;
+uses Endless.Lighting as Light;
 uses Endless.Lumber as L;
 uses Endless.Residents as R;
 uses Endless.World as World;
@@ -66,7 +67,8 @@ procedure Building(
   Pos: Tm.Cell;
   Id: int64;
   X: float64;
-  Y: float64
+  Y: float64;
+  Tick: int64
 );
 begin
   const Z: float64 := Island.Zoom;
@@ -83,7 +85,17 @@ begin
     ),
     Destination := R.Box(Px, Py, 120.0 * Z, 0.9)
   );
-  Frame.Items := Frame.Items + [Site];
+  Frame.Items := Frame.Items + [Site] + Light.HouseLight(
+    Site, if Id = 700 then
+      46
+    else
+      50
+    end if, if Id = 700 then
+      41
+    else
+      58
+    end if, Tick
+  );
   Frame.Hits := Frame.Hits + [S.Region(Id := Id, Area := Site.Destination)];
 end procedure;
 
@@ -102,12 +114,12 @@ begin
   var Index: int64 := 800;
   for Id: int64 in Work.Stores do
     const Store: L.Depot := Work.Stores[Id];
-    Building(var Frame, Island, Store.Pos, Index, X, Y);
+    Building(var Frame, Island, Store.Pos, Index, X, Y, Tick);
     Index := Index + 1;
   end for;
 
   if Work.Home is Some(_) then
-    Building(var Frame, Island, Work.Home.Unwrap(), 700, X, Y);
+    Building(var Frame, Island, Work.Home.Unwrap(), 700, X, Y, Tick);
     const Bruno: S.Sprite := Body(Work, Island, Tick, X, Y);
     Frame.Items := Frame.Items + [R.Shadow(704, Bruno.Destination), Bruno];
     Frame.Hits := Frame.Hits + [S.Region(Id := Bruno.Id, Area := Bruno.Destination)];

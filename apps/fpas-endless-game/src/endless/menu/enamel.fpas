@@ -1,0 +1,145 @@
+// [Documentation](../../../docs/README.md)
+
+unit Endless.Menu.Enamel;
+
+uses Std.Game.Scene2D.Effects as Fx;
+uses Std.Graphics as G;
+uses Std.Math as Math;
+
+function Mix(A: G.Color; B: G.Color; T: float64): G.Color;
+begin
+  const F: float32 := cast Math.Min(1.0, Math.Max(0.0, T)) as float32;
+  return G.Color(
+    Red := A.Red + (B.Red - A.Red) * F,
+    Green := A.Green + (B.Green - A.Green) * F,
+    Blue := A.Blue + (B.Blue - A.Blue) * F
+  );
+end function;
+
+function Face(Row: int32; Column: int32; Y: float64): G.Color;
+begin
+  const Cream: G.Color := G.Color(Red := 1.0, Green := 0.88, Blue := 0.58);
+  const Honey: G.Color := G.Color(Red := 1.0, Green := 0.58, Blue := 0.14);
+  if Row = 0 then
+    if Column = 0 then
+      const Grain: float64 := 0.53 + 0.16 * Math.Sin(Y * 1.4) + 0.24 * Math.Sin(Y * 0.7);
+      return Mix(G.Color(Red := 0.36, Green := 0.09, Blue := 0.018), Honey, Grain);
+    elsif Column = 3 then
+      return Mix(Cream, Honey, Y / 68.0);
+    end if;
+
+    return Mix(G.Color(Red := 1.0, Green := 0.94, Blue := 0.74), Cream, Y / 48.0);
+  elsif Row = 1 then
+    if Column = 3 then
+      return G.Color(Red := 0.64, Green := 0.57, Blue := 0.42);
+    end if;
+    const Gold: float64 := if Column = 0 then
+      0.23
+    elsif Column = 1 then
+      0.68
+    else
+      0.91
+    end if;
+    return Mix(G.Color(Red := 1.0, Green := 0.96, Blue := 0.77), Honey, Gold * Y / 45.0);
+  elsif Column = 3 then
+    return G.Color(Red := 0.64, Green := 0.11, Blue := 0.035);
+  end if;
+
+  return Mix(
+    G.Color(Red := 0.33, Green := 0.59, Blue := 0.035),
+    G.Color(Red := 0.042, Green := 0.22, Blue := 0.016),
+    Y / 54.0 + (if Column = 1 then
+      -0.21
+    elsif Column = 2 then
+      0.31
+    else
+      0.0
+    end if)
+  );
+end function;
+
+// The last row holds a round frame behind the resident portraits.
+function Medallion(X: float64; Y: float64): G.Color;
+begin
+  const R: float64 := Math.Sqrt(X * X + Y * Y);
+  if R > 31.0 then
+    return G.Color(Alpha := 0.0);
+  elsif (R > 29.5) or ((R > 25.0) and (R < 26.0)) then
+    return G.Color(Red := 0.16, Green := 0.055, Blue := 0.008);
+  elsif R > 25.0 then
+    return Mix(
+      G.Color(Red := 1.0, Green := 0.72, Blue := 0.20),
+      G.Color(Red := 0.56, Green := 0.17, Blue := 0.025), (Y + 31.0) / 62.0
+    );
+  end if;
+
+  return Mix(
+    G.Color(Red := 0.35, Green := 0.64, Blue := 0.10),
+    G.Color(Red := 1.0, Green := 0.91, Blue := 0.52), (Y + 24.0) / 48.0
+  );
+end function;
+
+// Keep all curved borders inside the fixed corners of the nine-slice pieces.
+function Enamel(U: float64; V: float64): G.Color;
+begin
+  if (V >= 0.75) and (U < 0.25) then
+    return Medallion(U * 256.0 - 32.0, V * 256.0 - 224.0);
+  end if;
+  const Px: float64 := U * 256.0 - 8.0;
+  const Py: float64 := V * 256.0 - 8.0;
+  const Col: int32 := cast Math.Floor(Px / 56.0) as int32;
+  const Row: int32 := cast Math.Floor(Py / 56.0) as int32;
+  const X: float64 := Px - cast Col as float64 * 56.0;
+  const Y: float64 := Py - cast Row as float64 * 56.0;
+  const Radius: float64 := if (Row = 0) and (Col = 3) then
+    8.0
+  else
+    13.0
+  end if;
+  const Dx: float64 := Math.Max(0.0, Math.Abs(X - 24.0) - 23.5 + Radius);
+  const Dy: float64 := Math.Max(0.0, Math.Abs(Y - 24.0) - 23.5 + Radius);
+  const Depth: float64 := Radius - Math.Sqrt(Dx * Dx + Dy * Dy);
+  if (Depth <= -0.5) or (Col < 0) or (Row < 0) or (Row > 2) or (Col > 3) then
+    return G.Color(Alpha := 0.0);
+  end if;
+  const Ink: G.Color := G.Color(Red := 0.105, Green := 0.034, Blue := 0.008);
+  const Gold: G.Color := G.Color(Red := 0.68, Green := 0.28, Blue := 0.055);
+  const Shine: G.Color := G.Color(Red := 1.0, Green := 0.98, Blue := 0.81);
+  const Base: G.Color := Face(Row, Col, Y);
+  const Trim: boolean := (Row = 0) and (Col < 3);
+  const Rim: float64 := if Trim then
+    5.0
+  else
+    2.3
+  end if;
+  var Color: G.Color := Base;
+  if Depth < 1.9 then
+    Color := Ink;
+  elsif Trim and (Depth < Rim) then
+    Color := Mix(
+      Gold, Ink, if Y > 31.0 then
+        0.5
+      else
+        0.07
+      end if
+    );
+  elsif Y > 41.0 then
+    Color := Mix(Base, Ink, (Y - 41.0) * 0.115);
+  elsif (Y < 15.0) and (Depth < Rim + 2.4) then
+    Color := Mix(Base, Shine, 0.65);
+  end if;
+
+  return Color with
+    Alpha := cast Math.Min(1.0, Depth + 0.5) as float32;
+  end with;
+end function;
+
+// Return the honey wood, cream and leaf-green skin atlas for the storybook theme.
+public function Atlas(): G.Image;
+ensures (Image: G.Image): (Image.Width = 256) and (Image.Height = 256);
+begin
+  return Fx.Bake(256, 256, Enamel);
+end function;
+
+end unit;
+

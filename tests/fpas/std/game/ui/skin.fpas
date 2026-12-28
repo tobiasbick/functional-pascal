@@ -173,5 +173,44 @@ begin
   Assert.Equal(14, S.Prepare(Drawn, View, 14).Unwrap().Items.Length());
 end procedure;
 
+@Test.Fact
+procedure IconUsesTheControlClipAndSharedBudget();
+begin
+  const View: G.Viewport := F.View(320, 200);
+  const Local: U.State := U.State();
+  const Art: U.Icon := U.Icon(Asset := 'seeds', Source := F.Box(40, 0, 40, 40), Size := 24);
+  const Item: U.Control := U.Control(
+    Id := 'seed',
+    Kind := U.Kind.Label,
+    Box := F.Box(8, 10, 40, 40),
+    Art := Some(Art)
+  );
+  const Screen: U.Layout := U.Arrange(U.Page(Controls := [Item]), View, Local).Unwrap();
+  const Drawn: S.Scene := U.Draw(S.Scene(), Screen, Local).Unwrap();
+  Assert.Equal(1, Drawn.Hud.Length());
+  Assert.Equal('seeds', Drawn.Hud[0].Asset);
+  Assert.Equal(Art.Source, Drawn.Hud[0].Source);
+  Assert.Equal(F.Box(16, 18, 24, 24), Drawn.Hud[0].Destination);
+  Assert.Equal(Some(Item.Box), Drawn.Hud[0].Clip);
+  Assert.Equal('', Screen.Hit(25, 25));
+  const Broken: U.Control := Item with
+    Art := Some(
+      Art with
+        Size := 41;
+      end with
+    );
+  end with;
+  Assert.IsFalse(U.Arrange(U.Page(Controls := [Broken]), View, Local).IsOk());
+  const Other: U.Control := Item with
+    Id := 'other';
+  end with;
+  const Small: U.Layout := U.Arrange(
+    U.Page(Controls := [Item, Other], MaxSprites := 1),
+    View,
+    Local
+  ).Unwrap();
+  Assert.IsTrue(U.Draw(S.Scene(), Small, Local) is Error(U.UiError.TooLarge));
+end procedure;
+
 end unit;
 

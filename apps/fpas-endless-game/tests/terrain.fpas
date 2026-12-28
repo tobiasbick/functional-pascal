@@ -36,7 +36,10 @@ end function;
 function Same(A: World.State; B: World.State): boolean;
 begin
   for Id: int64 in A.Tiles do
-    if A.Tiles[Id].Elevation <> B.Tiles[Id].Elevation then
+    if (A.Tiles[
+      Id
+    ].Elevation <> B.Tiles[Id].Elevation) or (A.Tiles[Id].Trees <> B.Tiles[Id].Trees)
+    then
       return false;
     end if;
   end for;
@@ -54,8 +57,15 @@ begin
       Assert.Equal(Sea, WaterCount(Island));
       Assert.Equal(37, Island.DiscoveredCount());
       var Hills: int64 := 0;
+      var Trees: int64 := 0;
       for Id: int64 in Island.Tiles do
         const Tile: World.HexTile := Island.Tiles[Id];
+        if Tile.Trees <> World.Cover.Bare then
+          Assert.IsTrue(Tile.Elevation >= 0);
+          Assert.IsTrue(World.IslandGrid().Distance(Tile.Pos, Island.Focus) >= 3);
+          Trees := Trees + 1;
+        end if;
+
         if Tile.Elevation > 0 then
           Hills := Hills + 1;
         end if;
@@ -69,6 +79,7 @@ begin
         end with;
       end for;
 
+      Assert.IsTrue(Trees > 0);
       Assert.Equal(27, Hills);
       Assert.Equal(91 - Sea, Paths.Search(Island, Island.Focus).Cells.Length());
     end for;

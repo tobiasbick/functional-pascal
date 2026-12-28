@@ -44,9 +44,9 @@ begin
         return Ui.Reply(
           Changes := [
             Ui.Change.Dismiss,
-            Ui.Change.Panel(Hud.WinStock, true),
-            Ui.Change.Panel(Hud.WinBuild, true),
-            Ui.Change.Panel(Hud.WinInspector, true)
+            Ui.Change.Panel(Hud.WinStock, false),
+            Ui.Change.Panel(Hud.WinBuild, false),
+            Ui.Change.Panel(Hud.WinInspector, false)
           ],
           Action := Some(M.Action.StartNewGame)
         );
@@ -55,9 +55,9 @@ begin
           return Ui.Reply(
             Changes := [
               Ui.Change.Dismiss,
-              Ui.Change.Panel(Hud.WinStock, true),
-              Ui.Change.Panel(Hud.WinBuild, true),
-              Ui.Change.Panel(Hud.WinInspector, true)
+              Ui.Change.Panel(Hud.WinStock, false),
+              Ui.Change.Panel(Hud.WinBuild, false),
+              Ui.Change.Panel(Hud.WinInspector, false)
             ],
             Action := Some(M.Action.StartNewGame)
           );
@@ -93,7 +93,7 @@ begin
         return Ui.Reply(Action := Some(M.Action.SetSpeed(1)));
       elsif Id = Hud.BtnSpeed2 then
         return Ui.Reply(Action := Some(M.Action.SetSpeed(2)));
-      elsif Id = Hud.BtnToggleStock then
+      elsif (Id = Hud.BtnToggleStock) or (Id = 'quick-stock') then
         return Ui.Reply(
           Changes := [Ui.Change.Panel(Hud.WinStock, not Local.IsOpen(Hud.WinStock))]
         );

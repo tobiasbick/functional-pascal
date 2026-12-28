@@ -172,7 +172,7 @@ begin
   C.Store(State.MeshPipeline, cast 1 as uint64);
   C.Store(State.MeshFormat, Format);
   const Boundary: int64 := 8192;
-  const Bytes: uint64 := cast (Boundary * 96) as uint64;
+  const Bytes: uint64 := cast (Boundary * Mesh.TriangleStride) as uint64;
   Trace := [];
   BindResult := 0;
   HeapBytes := cast (Bytes * 2 + 256) as uint32;

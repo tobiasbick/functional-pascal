@@ -11,9 +11,11 @@ uses Std.Test as Test;
 uses Std.Test.Assert as Assert;
 
 uses Endless.Assets as Assets;
+uses Endless.Builder as B;
 uses Endless.Editor as Editor;
 uses Endless.Hud as Hud;
 uses Endless.Menu.Editor as Palette;
+uses Endless.Menu.Preview as Preview;
 uses Endless.Menu.State as Menu;
 uses Endless.Menu.View as View;
 uses Endless.Model as M;
@@ -116,7 +118,7 @@ begin
   Assert.Equal(6, Count);
   var Faces: int64 := 0;
   for Face: S.Face in Scene.Draw(State, Screen()).Triangles do
-    if Face.Asset = Assets.TreesName then
+    if Face.Asset = Assets.GroveName then
       Faces := Faces + 1;
     end if;
   end for;
@@ -247,6 +249,62 @@ begin
     );
     Assert.IsTrue(Close.Action is Some(M.Action.ToggleGodMode));
   end for;
+end procedure;
+
+@Test.Fact
+procedure BrushPreviewTracksValidCellsWithoutPaintingOrStealingClicks();
+begin
+  var State: M.Model := Editing();
+  State.Tools.Wide := true;
+  State.Tools.Brush := Editor.Tool.Forest;
+  const Local: Ui.State := Ui.State(Pointed := true, X := 640, Y := 360);
+  const Area: G.Viewport := Screen();
+  const Marks: array of Ui.Control := Preview.Controls(State, Local, Area);
+  Assert.Equal(14, Marks.Length());
+  const Layout: Ui.Layout := Ui.Arrange(
+    View.Build(State, Local, Area, Theme.Cozy(None)),
+    Area,
+    Local
+  ).Unwrap();
+  Assert.Equal('', Layout.Hit(640, 360));
+  Assert.Equal(0, State.Tools.History.Length());
+  Assert.Equal(
+    0, Preview.Controls(
+      State, Local with
+        Hover := 'god-tree';
+      end with, Area
+    ).Length()
+  );
+  State.Island.Tiles[State.Island.Focus.Id()].Occupied := true;
+  Assert.Equal(13, Preview.Controls(State, Local, Area).Length());
+end procedure;
+
+@Test.Fact
+procedure BuildingPreviewAndClickAgreeOnBlockedAndValidLand();
+begin
+  var State: M.Model := Act(
+    M.Model(Mode := M.ScreenMode.Playing),
+    M.Action.PlanSite(B.Kind.Workshop)
+  );
+  const Local: Ui.State := Ui.State(Pointed := true, X := 640, Y := 360);
+  const Pos: Tm.Cell := State.Island.Focus;
+  const Area: G.Viewport := Screen();
+  for Zoom: float64 in [0.55, 1.0, 2.2] do
+    State.Island := World.SetZoom(State.Island, Zoom);
+    const Ghost: array of Ui.Control := Preview.Controls(State, Local, Area);
+    Assert.Equal(2, Ghost.Length());
+    Assert.Equal(Assets.WorkshopName, Ghost[1].Art.Unwrap().Asset);
+    Assert.Equal(0, State.Builder.Sites.Length());
+  end for;
+
+  State.Island.Tiles[Pos.Id()].Trees := World.Cover.Tree;
+  Assert.Equal(1, Preview.Controls(State, Local, Area).Length());
+  State := Act(State, M.Action.PlaceSite(Pos));
+  Assert.Equal(0, State.Builder.Sites.Length());
+  State.Island.Tiles[Pos.Id()].Trees := World.Cover.Bare;
+  State := Act(State, M.Action.PlaceSite(Pos));
+  Assert.Equal(1, State.Builder.Sites.Length());
+  Assert.Equal(0, Preview.Controls(State, Local, Area).Length());
 end procedure;
 
 end unit;

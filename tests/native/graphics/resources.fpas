@@ -160,6 +160,14 @@ begin
   const Boundary: int64 := 8192;
   var Meshes: array of G.Triangle := array.CreateFilled(Boundary + 1, Tri);
   Require(Mesh.Validate(Context, Meshes) is Ok(true), 'Rejected a large mesh');
+  Meshes[Boundary].C.Sheen := 1.0;
+  Require(Mesh.Validate(Context, Meshes) is Ok(true), 'Rejected a full reflection');
+  Meshes[Boundary].C.Sheen := 1.1;
+  Require(
+    Mesh.Validate(Context, Meshes) is Error(G.GraphicsError.InvalidFrame),
+    'Accepted excessive sheen'
+  );
+  Meshes[Boundary].C.Sheen := 0.0;
   Meshes[Boundary].C.U := 2.0;
   Require(
     Mesh.Validate(Context, Meshes) is Error(G.GraphicsError.InvalidFrame),

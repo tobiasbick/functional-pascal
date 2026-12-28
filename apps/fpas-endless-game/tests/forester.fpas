@@ -260,7 +260,7 @@ begin
   const B: S.Scene := Scene.Draw(State, Screen());
   var Found: boolean := false;
   for I: int64 := 0 to A.Triangles.Length() - 1 do
-    if A.Triangles[I].Asset = Assets.TreesName then
+    if A.Triangles[I].Asset = Assets.GroveName then
       Assert.IsTrue(A.Triangles[I].A.X <> B.Triangles[I].A.X);
       Assert.IsTrue(A.Triangles[I].C.X = B.Triangles[I].C.X);
       Assert.IsTrue(A.Triangles[I].C.Y = B.Triangles[I].C.Y);

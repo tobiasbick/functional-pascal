@@ -9,6 +9,10 @@ The same clock drives [construction](../README.md#momo-the-builder), [Fips and h
 | File | Responsibility |
 | --- | --- |
 | [main.fpas](../src/main.fpas) | Parse CLI flags, load assets, route mouse hex picks and WASD/arrow panning, and launch the window. |
+| [lighting.fpas](../src/endless/lighting.fpas) | Bake the ground shadow, brush outline and bloom mask. Place light over each lantern. |
+| [menu/enamel.fpas](../src/endless/menu/enamel.fpas) | Shade rounded corners, wood trim and button states for the nine-slice atlas. |
+| [menu/art.fpas](../src/endless/menu/art.fpas) | Select tools, building illustrations and animated portraits. |
+| [menu/preview.fpas](../src/endless/menu/preview.fpas) | Use pointer coordinates and placement rules to preview each affected hex. |
 | [assets.fpas](../src/endless/assets.fpas) | Decode painted PNGs, build procedural sprites and include the selected font image. |
 | [editor.fpas](../src/endless/editor.fpas) | Apply terrain and tree brushes and restore the tiles from one stroke. |
 | [forest.fpas](../src/endless/forest.fpas) | Draw each tree after its terrain surface and before the next row of tiles. |
@@ -50,14 +54,14 @@ The same clock drives [construction](../README.md#momo-the-builder), [Fips and h
 `Font.Load` tries the [local families](../README.md#menu-text) in order.
 For each available face it requests printable ASCII, U+00A0 through U+00FF and U+2013.
 It uses the largest whole size from 16 through 18 pixels per em that keeps each line at most 23 pixels high.
-Two lines then fit the 46-pixel construction hint. The font must have space advance and visible menu characters.
+Two lines then fit under each building illustration. The font must have space advance and visible menu characters.
 
 `Ui.FromAtlas` returns the `ui-font` asset and matching metrics.
-Only `ui-font` uses linear sampling. The skin, world sprites and built-in bitmap keep nearest sampling.
+The font uses a signed distance field. Linear sampling applies to the font, skin, painted scenery and tool icons.
 `Assets.LoadAll` and `Theme.Cozy` use the same selection. The simulation owns no font data.
 If loading fails, the game omits the texture and uses a bitmap scale of two. Display substitutions leave saved names unchanged.
 The desktop uploads its bitmap for text and solid fills in either case.
-With `--once`, expect 23 uploads with a local font or 22 with the bitmap alone.
+With `--once`, expect 26 uploads with a local font or 25 with the bitmap alone.
 
 ## Assets
 
@@ -68,17 +72,17 @@ The [menu tests](../tests/menu.fpas) prepare a full title frame with an empty as
 
 - `assets/meadow-terrain.png` covers the land with a continuous yellow-green meadow. The hex grid is a separate overlay.
 - `assets/cliff-wall.png` supplies the grass fringe and soil layers on exposed front edges. The visible depth depends on the height difference between tiles.
-- `assets/water-terrain.png` supplies the turquoise pond surface. Short reflections drift across tile boundaries.
-- `assets/water-props.png` contains four `48x48` sprites. Lily pads and reeds occupy shallow water. Fish swim at different depths.
-- `assets/cloud-terrain.png` holds a seamless `512x512` hand-painted cloud-sea texture mapped across unexplored (`Hidden`) fog-of-war hex triangles.
+- `assets/water-terrain.png` supplies the turquoise pond surface. The mesh shader varies the brightness of moving highlights.
+- `assets/water-props.png` supplies the fish that swim at different depths.
+- `assets/cloud-terrain.png` covers the unexplored hexes with a continuous cloud bank.
 - `assets/momo.png` contains eight poses for the builder in two rows of four `128x128` cells.
 - `assets/builder.png` contains the workshop and scaffolding in two `256x256` cells.
 - `assets/bruno.png` contains eight poses for the woodcutter. Each cell measures `128x128` pixels.
 - `assets/timber.png` contains the cabin and storehouse in two `256x256` cells.
 - `assets/forester-home.png` contains the cottage. Smoke rises from the chimney after construction.
 - `assets/forester.png` contains eight poses in two rows of four `128x128` cells. The top row includes eye contact, a wave and two strides.
-- `assets/trees.png` contains four `128x128` broadleaf and conifer sprites. Tile coordinates determine their species and placement. Wind displaces the upper vertices while the roots stay fixed.
-- `assets/grass-tuft.png` contains four `48x40` grass and flower sprites. Tile coordinates determine their placement. The vertex shader animates the wind.
+- `assets/grove.png` contains four trees, daisies, grass, lilies and reeds. The crowns move in the wind while the roots stay fixed.
+- `assets/tools.png` contains sixteen icons for the toolbar, residents and brush previews.
 
 ## Controls
 
@@ -91,6 +95,6 @@ The [menu tests](../tests/menu.fpas) prepare a full title frame with an empty as
 - Clicking the selected hex again (or a short right-click) moves fog-of-war sight there.
 - Right-click drag, `WASD`, or arrow keys pan the camera. The mouse wheel zooms.
 - `Space` pauses or resumes. `Escape` opens the draggable pause dialog.
-- Floating windows (`Lager`, `Bauen`, `Inspektor`) can be dragged by their title bar, raised on click, closed with `×`, and toggled from the top-right bar.
+- Floating windows (`Lager`, `Bauen`, `Inspektor`) can be dragged by their title bar, raised on click, closed with `×`, and toggled from the dock or the magnifier.
 
 [Back to README](../README.md) · [Game concept](concept.md)

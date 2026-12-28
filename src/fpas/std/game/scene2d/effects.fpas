@@ -1,0 +1,124 @@
+// [Documentation](../../../../../docs/pascal/std/game/scene2d.md)
+
+unit Std.Game.Scene2D.Effects;
+
+uses Std.Graphics as G;
+uses Std.Math as Math;
+
+function Byte(Value: float32): uint8;
+begin
+  return cast Math.RoundAwayFromZero(cast Value as float64 * 255.0) as uint8;
+end function;
+
+// Bake a linear RGBA texture of Width by Height on the CPU.
+// Shade receives normalized texel centers and must return a valid linear color.
+public function Bake(
+  Width: int32;
+  Height: int32;
+  Shade: function(U: float64; V: float64): G.Color
+): G.Image;
+requires (Width > 0) and (Height > 0) and (Width <= 2048) and (Height <= 2048);
+ensures (Image: G.Image): Image.IsValid() and (Image.Space = G.Encoding.Linear);
+begin
+  var Pixels: array of uint8 := array.CreateFilled(
+    (cast Width as int64) * (cast Height as int64) * 4,
+    cast 0 as uint8
+  );
+  var At: int64 := 0;
+  for Y: int32 := 0 to Height - 1 do
+    const V: float64 := (cast Y as float64 + 0.5) / cast Height as float64;
+    for X: int32 := 0 to Width - 1 do
+      const C: G.Color := Shade((cast X as float64 + 0.5) / cast Width as float64, V);
+      Pixels[At] := Byte(C.Red);
+      Pixels[At + 1] := Byte(C.Green);
+      Pixels[At + 2] := Byte(C.Blue);
+      Pixels[At + 3] := Byte(C.Alpha);
+      At := At + 4;
+    end for;
+  end for;
+
+  return G.Image(Width := Width, Height := Height, Space := G.Encoding.Linear, Pixels := Pixels);
+end function;
+
+// Slide a box filter across each line with zero outside the emitter.
+procedure Blur(
+  var Mask: array of int64;
+  Lines: int64;
+  Count: int64;
+  Step: int64;
+  Pitch: int64;
+  Radius: int64
+);
+begin
+  var Line: array of int64 := array.CreateFilled(Count, 0);
+  for Row: int64 := 0 to Lines - 1 do
+    const Base: int64 := Row * Pitch;
+    var Sum: int64 := 0;
+    for I: int64 := -Radius to Count - 1 do
+      if I + Radius < Count then
+        Sum := Sum + Mask[Base + (I + Radius) * Step];
+      end if;
+
+      if I > Radius then
+        Sum := Sum - Mask[Base + (I - Radius - 1) * Step];
+      end if;
+
+      if I >= 0 then
+        Line[I] := (Sum + Radius) div (2 * Radius + 1);
+      end if;
+    end for;
+
+    for I: int64 := 0 to Count - 1 do
+      Mask[Base + I * Step] := Line[I];
+    end for;
+  end for;
+end procedure;
+
+// Extract linear luminance above Threshold from Emitter. Blur it with three separable
+// passes of Radius texels. Return a white mask for tinted additive sprite blending.
+public function Bloom(Emitter: G.Image; Threshold: uint8; Radius: int64): G.Image;
+requires Emitter.IsValid() and (Emitter.Space = G.Encoding.Linear) and (Emitter.Shader =
+  G.Shader.Sprite)
+  and (Emitter.Width <= 2048) and (Emitter.Height <= 2048) and (Threshold < 255)
+  and (Radius >= 1) and (Radius <= 128);
+ensures (Image: G.Image): Image.IsValid() and (Image.Width = Emitter.Width) and (Image.Height =
+  Emitter.Height);
+begin
+  const W: int64 := cast Emitter.Width as int64;
+  const H: int64 := cast Emitter.Height as int64;
+  const Cut: int64 := cast Threshold as int64;
+  var Mask: array of int64 := array.CreateFilled(W * H, 0);
+  for Y: int64 := 0 to H - 1 do
+    for X: int64 := 0 to W - 1 do
+      const At: int64 := Y * Emitter.RowBytes() + X * 4;
+      const Light: int64 := (54 * (cast Emitter.Pixels[At] as int64) +
+        183 * (cast Emitter.Pixels[At + 1] as int64) +
+        19 * (cast Emitter.Pixels[At + 2] as int64)) div 256;
+      if Light > Cut then
+        Mask[
+          Y * W + X
+        ] := (Light - Cut) * (cast Emitter.Pixels[At + 3] as int64) * 256 div (255 - Cut);
+      end if;
+    end for;
+  end for;
+
+  for Pass: int64 := 1 to 3 do
+    Blur(var Mask, H, W, 1, W, Radius);
+    Blur(var Mask, W, H, W, 1, Radius);
+  end for;
+
+  var Pixels: array of uint8 := array.CreateFilled(W * H * 4, cast 255 as uint8);
+  for I: int64 := 0 to W * H - 1 do
+    Pixels[I * 4 + 3] := cast (Mask[I] div 256) as uint8;
+  end for;
+
+  return G.Image(
+    Width := Emitter.Width,
+    Height := Emitter.Height,
+    Space := G.Encoding.Linear,
+    Pixels := Pixels
+  );
+end function;
+
+end unit;
+

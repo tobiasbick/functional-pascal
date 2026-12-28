@@ -5,7 +5,9 @@ unit Endless.Menu.Builder;
 uses Std.Game.Ui as Ui;
 uses Std.Graphics as G;
 
+uses Endless.Assets as Assets;
 uses Endless.Builder as B;
+uses Endless.Menu.Art as Art;
 uses Endless.Model as M;
 
 // Shared window for choosing a site and checking progress.
@@ -98,7 +100,7 @@ end function;
 // Show a placement prompt or Momo's current work and queue for Current.
 public function Controls(Current: M.Model): array of Ui.Control;
 requires Current.Builder.Panel or (Current.Builder.Tool is Some(_));
-ensures (Items: array of Ui.Control): Items.Length() = 3;
+ensures (Items: array of Ui.Control): Items.Length() = 7;
 begin
   const Work: B.State := Current.Builder;
   const De: boolean := Current.Config.Lang = M.Language.German;
@@ -132,17 +134,27 @@ begin
     Ui.Control(
       Id := WindowId, Kind := Ui.Kind.Window,
       Box := G.Rect(
-        X := 20, Y := 20, Width := 286, Height := if Work.Panel then
-          234
+        X := 16, Y := 78, Width := 286, Height := if Work.Panel then
+          320
         else
-          180
+          266
         end if
       ),
-      Horizontal := Ui.Align.Start, Vertical := Ui.Align.EndEdge, Flow := Ui.Flow.Column,
+      Horizontal := Ui.Align.EndEdge, Vertical := Ui.Align.Start, Flow := Ui.Flow.Column,
       Padding := 14, Gap := 6, Text := Title, Draggable := true, Closable := true
-    ),
+    )
+  ] + Art.Badge(
+    WindowId, 'momo-portrait', if Work.Tool is Some(_) then
+      Art.House(Work.Tool.Unwrap(), 79)
+    else
+      Art.Portrait(Assets.BuilderName, Current.Tick)
+    end if
+  ) + [
     Ui.Control(
-      Id := 'builder-status', Parent := WindowId, Kind := Ui.Kind.Label,
+      Id := 'builder-status',
+      Horizontal := Ui.Align.Center,
+      Parent := WindowId,
+      Kind := Ui.Kind.Label,
       Box := G.Rect(
         X := 0, Y := 0, Width := 256, Height := if Work.Panel then
           104

@@ -13,7 +13,7 @@ type Outcome = result of (boolean, G.GraphicsError);
 
 const IndexBytes: int64 := 16;
 const SpriteBytes: int64 := 80;
-const TriangleBytes: int64 := 96;
+const TriangleBytes: int64 := 108;
 
 var Saved: option of G.Texture := None;
 

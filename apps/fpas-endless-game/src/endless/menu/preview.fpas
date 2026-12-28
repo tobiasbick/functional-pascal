@@ -1,0 +1,116 @@
+// [Documentation](../../../docs/README.md)
+
+unit Endless.Menu.Preview;
+
+uses Std.Game.Tilemap as Tm;
+uses Std.Game.Ui as Ui;
+uses Std.Graphics as G;
+uses Std.Math as Math;
+
+uses Endless.Builder as B;
+uses Endless.Editor as Editor;
+uses Endless.Lighting as Light;
+uses Endless.Menu.Art as Art;
+uses Endless.Model as M;
+uses Endless.World as World;
+
+function Mark(Id: string; Image: Ui.Icon; X: int32; Y: int32; W: int32; H: int32): Ui.Control;
+begin
+  return Ui.Control(
+    Id := Id, Kind := Ui.Kind.Label, Art := Some(Image),
+    Box := G.Rect(X := X - W div 2, Y := Y - H div 2, Width := W, Height := H)
+  );
+end function;
+
+// Return pointer-transparent previews for Current at the pointer in Local relative to View.
+public function Controls(Current: M.Model; Local: Ui.State; View: G.Viewport): array of Ui.Control;
+requires View.IsValid();
+ensures (Items: array of Ui.Control): Items.Length() <= 14;
+begin
+  const Island: World.State := Current.Island;
+  const Tool: option of B.Kind := Current.Builder.Tool;
+  if (not Island.GodMode and (Tool is None)) or not Local.Pointed or (Local.Hover <> '')
+    or (Local.Modal <> '') or (Local.Capture <> '') or (Current.PanAnchor is Some(_))
+  then
+    return [];
+  end if;
+  const Hit: option of Tm.Cell := World.PickAt(Island, View, Local.X, Local.Y);
+  if Hit is None then
+    return [];
+  end if;
+
+  const Z: float64 := Island.Zoom;
+  const Grid: Tm.Grid := World.IslandGrid();
+  const W: int32 := cast Math.RoundAwayFromZero(128.0 * Z) as int32;
+  const H: int32 := cast Math.RoundAwayFromZero(88.0 * Z) as int32;
+  var Items: array of Ui.Control := [];
+  for Id: int64 in Island.Tiles do
+    const Tile: World.HexTile := World.DisplayTile(Island, Id);
+    const Pos: Tm.Cell := Tile.Pos;
+    if (Pos <> Hit.Unwrap()) and not (Island.GodMode and Current.Tools.Wide and (Grid.Distance(
+      Pos,
+      Hit.Unwrap()
+    ) = 1))
+    then
+      continue;
+    end if;
+    const X: int32 := cast Math.RoundAwayFromZero(
+      cast View.Crop.Width as float64 * 0.5 +
+      (World.LocalCenterX(Pos.X, Pos.Y) - cast Island.CamX as float64) * Z
+    ) as int32;
+    const Y: int32 := cast Math.RoundAwayFromZero(
+      cast View.Crop.Height as float64 * 0.5 +
+      (World.LocalCenterY(
+        Pos.X,
+        Pos.Y
+      ) - cast Island.CamY as float64 - World.LevelOffsetPixels(Tile.Elevation)) * Z
+    ) as int32;
+    var Good: boolean := false;
+    var Symbol: Ui.Icon := Art.Tool(10, 0, false);
+    var Side: int32 := W div 3;
+    var Lift: int32 := 0;
+    if Island.GodMode then
+      const Brush: Editor.Tool := Current.Tools.Brush;
+      const Next: World.HexTile := Editor.Paint(Tile, Brush);
+      Good := (Next.Elevation <> Tile.Elevation) or (Next.Trees <> Tile.Trees);
+      const Slot: int32 := case Brush of
+        when Editor.Tool.Lift: 4;
+        when Editor.Tool.Dig: 5;
+        when Editor.Tool.Clear: 8;
+        when Editor.Tool.Forest, Editor.Tool.Plant: 10;
+      end case;
+      Symbol := Art.Tool(Slot, 0, false);
+    elsif Tool is Some(_) then
+      Good := B.CheckSite(
+        Current.Builder,
+        Island,
+        Current.Keeper,
+        Current.Timber,
+        Pos
+      ) = B.Notice.Quiet;
+      Symbol := Art.House(Tool.Unwrap(), 0);
+      Side := W * 15 div 16;
+      Lift := Side div 4;
+    end if;
+
+    const Color: G.Color := if Good then
+      G.Color(Red := 0.42, Green := 1.0, Blue := 0.62)
+    else
+      G.Color(Red := 1.0, Green := 0.15, Blue := 0.09)
+    end if;
+    const Rim: Ui.Icon := Ui.Icon(
+      Asset := Light.Brush, Tint := Color,
+      Source := G.Rect(X := 0, Y := 0, Width := 256, Height := 176)
+    );
+    Items := Items + [Mark($"rim-{Id}", Rim, X, Y, W, H)];
+    if Good then
+      Symbol.Tint.Alpha := 0.65;
+      Items := Items + [Mark($"ghost-{Id}", Symbol, X, Y - Lift, Side, Side)];
+    end if;
+  end for;
+
+  return Items;
+end function;
+
+end unit;
+

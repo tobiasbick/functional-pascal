@@ -101,6 +101,51 @@ begin
   end if;
 end procedure;
 
+function Caption(var Out: Ink.Batch; Item: Geo.Node; Box: G.Rect): G.Rect;
+begin
+  if Item.Spec.Art is None then
+    return Box;
+  end if;
+  const Art: M.Icon := Item.Spec.Art.Unwrap();
+  const Side: int32 := Art.Size;
+  var Dest: G.Rect := Box;
+  var Text: G.Rect := Box;
+  if Side > 0 then
+    Dest := G.Rect(
+      X := Box.X + (Box.Width - Side) div 2,
+      Y := Box.Y + (Box.Height - Side) div 2, Width := Side, Height := Side
+    );
+    if Item.Spec.Text <> '' then
+      if Art.Above then
+        Dest.Y := Box.Y + 2;
+        Text.Y := Box.Y + Side + 2;
+        Text.Height := Box.Height - Side - 4;
+      else
+        Dest.X := Box.X + 6;
+        Text.X := Box.X + Side + 8;
+        Text.Width := Box.Width - Side - 12;
+      end if;
+    end if;
+  end if;
+  const Tint: G.Color := if Item.Enabled then
+    Art.Tint
+  else
+    Art.Tint with
+      Alpha := Art.Tint.Alpha * 0.4;
+    end with
+  end if;
+  Ink.EmitNamed(
+    var Out,
+    Art.Asset,
+    G.Shader.Sprite,
+    Art.Source,
+    Dest,
+    B.Intersect(Item.Clip, Box),
+    Tint
+  );
+  return Text;
+end function;
+
 procedure Control(var Out: Ink.Batch; Item: Geo.Node; Style: M.Theme; Local: I.State);
 begin
   const Spec: M.Control := Item.Spec;
@@ -114,13 +159,18 @@ begin
     else
       TextColor(Item, Style, false)
     end if;
+    const TextBox: G.Rect := Caption(var Out, Item, Item.Box);
+    if (Spec.Text = '') or (TextBox.Width <= 0) or (TextBox.Height <= 0) then
+      return;
+    end if;
+
     WriteText(
       var Out,
       Style,
       Spec.Text,
       Color,
-      Item.Box,
-      Item.Clip,
+      TextBox,
+      B.Intersect(Item.Clip, TextBox),
       Spec.Horizontal = M.Align.Center
     );
     return;
@@ -268,10 +318,18 @@ begin
     else
       TextColor(Item, Style, Active)
     end if;
-    WriteText(
-      var Out, Style, Spec.Text, BtnTextInk,
-      B.Inset(Item.Box, 2), Item.Clip, true
-    );
+    const LabelBox: G.Rect := Caption(var Out, Item, B.Inset(Item.Box, 2));
+    if (Spec.Text <> '') and (LabelBox.Width > 0) and (LabelBox.Height > 0) then
+      WriteText(
+        var Out,
+        Style,
+        Spec.Text,
+        BtnTextInk,
+        LabelBox,
+        B.Intersect(Item.Clip, LabelBox),
+        true
+      );
+    end if;
   elsif Spec.Kind in [M.Kind.List, M.Kind.Menu] then
     Rows(var Out, Item, Style, Local);
   end if;

@@ -105,6 +105,20 @@ public type Theme = record
   end function;
 end record;
 
+// Atlas art for a button or a pointer-transparent label.
+public type Icon = record
+  // Scene texture and source rectangle in texels.
+  public Asset: string;
+  // Portion of the texture to draw.
+  public Source: G.Rect;
+  // Square side in grid pixels. Zero fills the label or button.
+  public Size: int32 := 0;
+  // Reserve space above the caption instead of to its left.
+  public Above: boolean := false;
+  // Linear multipliers for color and opacity.
+  public Tint: G.Color := G.Color(Red := 1.0, Green := 1.0, Blue := 1.0);
+end record;
+
 // One persistent identity in a back-to-front description of the screen.
 public type Control = record
   // Unique nonempty name, stable across frames.
@@ -113,6 +127,8 @@ public type Control = record
   public Kind: Kind;
   // Local offsets and positive size in grid pixels.
   public Box: G.Rect;
+  // Optional artwork for a button or label.
+  public Art: option of Icon := None;
   // Name of a preceding container or the empty string for the visible crop.
   public Parent: string := '';
   // Horizontal anchor within the parent.

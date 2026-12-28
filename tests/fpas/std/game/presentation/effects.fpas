@@ -1,0 +1,46 @@
+// [Documentation](../../../../../docs/pascal/std/game/testing.md)
+
+unit Tests.Fpas.Std.Game.Presentation.Effects;
+
+uses Std.Game.Scene2D.Effects as Effects;
+uses Std.Graphics as G;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+function Dot(U: float64; V: float64): G.Color;
+begin
+  if (U > 0.46) and (U < 0.54) and (V > 0.46) and (V < 0.54) then
+    return G.Color(Red := 1.0, Green := 1.0, Blue := 1.0);
+  end if;
+
+  return G.Color(Red := 0.3, Green := 0.3, Blue := 0.3);
+end function;
+
+@Test.Fact
+procedure BloomSpreadsOnlyBrightCoverageAndPreservesSymmetry();
+begin
+  const Source: G.Image := Effects.Bake(11, 11, Dot);
+  const Mask: G.Image := Effects.Bloom(Source, 128, 1);
+  const Center: int64 := (5 * 11 + 5) * 4 + 3;
+  Assert.Equal(0, cast Mask.Pixels[3] as int64);
+  Assert.IsTrue(Mask.Pixels[Center] > Mask.Pixels[Center + 4]);
+  Assert.IsTrue(Mask.Pixels[Center + 4] > 0);
+  Assert.Equal(Mask.Pixels[Center - 44], Mask.Pixels[Center + 4]);
+  Assert.Equal(Mask.Pixels[Center - 4], Mask.Pixels[Center + 44]);
+  Assert.Equal(255, cast Source.Pixels[Center] as int64);
+end procedure;
+
+@Test.Fact
+procedure PaddedTransparentEmittersStayDark();
+begin
+  const Source: G.Image := G.Image(
+    Width := 1, Height := 2, Stride := 8, Space := G.Encoding.Linear,
+    Pixels := [255, 255, 255, 0, 255, 255, 255, 255, 0, 0, 0, 255]
+  );
+  const Mask: G.Image := Effects.Bloom(Source, 20, 2);
+  Assert.Equal(0, cast Mask.Pixels[3] as int64);
+  Assert.Equal(0, cast Mask.Pixels[7] as int64);
+end procedure;
+
+end unit;
+

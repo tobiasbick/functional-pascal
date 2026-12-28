@@ -137,37 +137,12 @@ public procedure Place(
 );
 requires Work.Tool is Some(_);
 begin
-  const Building: Kind := Work.Tool.Unwrap();
-  if (Building <> Kind.Store) and (Work.Pending(Building)
-    or ((Building = Kind.Workshop) and (Work.Home is Some(_)))
-    or ((Building = Kind.Cottage) and Keeper.Placed)
-    or ((Building = Kind.Cabin) and (Timber.Home is Some(_))))
-  then
-    Work.Message := Notice.Duplicate;
+  Work.Message := CheckSite(Work, Island, Keeper, Timber, Pos);
+  if Work.Message <> Notice.Quiet then
     return;
   end if;
   const Id: int64 := Pos.Id();
-  if not Paths.Dry(
-    Island,
-    Pos
-  ) or Island.Tiles[Id].Occupied or (Island.Tiles[Id].Trees <> World.Cover.Bare)
-  then
-    Work.Message := Notice.Land;
-    return;
-  end if;
-  const Reach: Paths.Routes := Paths.Search(Island, Pos);
-  if Reach.Cells.Length() < 2 then
-    Work.Message := Notice.Blocked;
-    return;
-  end if;
-
-  for Other: int64 in Island.Tiles do
-    if Island.Tiles[Other].Occupied and not (Other in Reach.Parent) then
-      Work.Message := Notice.Blocked;
-      return;
-    end if;
-  end for;
-
+  const Building: Kind := Work.Tool.Unwrap();
   const Logs: int64 := Price(Work, Timber, Building);
   Work.Sites[Id] := Site(Pos := Pos, Building := Building, Needed := Logs);
   Island.Tiles[Id] := Island.Tiles[Id] with
@@ -189,6 +164,46 @@ begin
 
   F.TerrainChanged(var Island, var Keeper);
 end procedure;
+
+// Test Pos for Work's tool on Island against Keeper and Timber without reserving it.
+public function CheckSite(
+  Work: State;
+  Island: World.State;
+  Keeper: F.State;
+  Timber: L.State;
+  Pos: Tm.Cell
+): Notice;
+requires Work.Tool is Some(_);
+begin
+  const Building: Kind := Work.Tool.Unwrap();
+  if (Building <> Kind.Store) and (Work.Pending(Building)
+    or ((Building = Kind.Workshop) and (Work.Home is Some(_)))
+    or ((Building = Kind.Cottage) and Keeper.Placed)
+    or ((Building = Kind.Cabin) and (Timber.Home is Some(_))))
+  then
+    return Notice.Duplicate;
+  end if;
+  const Id: int64 := Pos.Id();
+  if not Paths.Dry(
+    Island,
+    Pos
+  ) or Island.Tiles[Id].Occupied or (Island.Tiles[Id].Trees <> World.Cover.Bare)
+  then
+    return Notice.Land;
+  end if;
+  const Reach: Paths.Routes := Paths.Search(Island, Pos);
+  if Reach.Cells.Length() < 2 then
+    return Notice.Blocked;
+  end if;
+
+  for Other: int64 in Island.Tiles do
+    if Island.Tiles[Other].Occupied and not (Other in Reach.Parent) then
+      return Notice.Blocked;
+    end if;
+  end for;
+
+  return Notice.Quiet;
+end function;
 
 // Finish the workshop first, then the starter store. Reserve its eight logs for the two homes.
 function Job(Work: State; Reach: Paths.Routes; Keeper: F.State; Timber: L.State): option of Tm.Cell;

@@ -125,6 +125,15 @@ Read `Nodes[Id].Box` for the whole rectangle and `Clip` for its visible part.
 `Row`, `Offset` and `Limit` hold the effective selection, scroll position and maximum offset.
 `Row` is −1 for a control without selectable rows. Use [the displayed layout](ui-input.md#use-the-displayed-layout) for input.
 
+## Add illustrations to controls
+
+Set `Control.Art` to an `Icon` for a button or label.
+Supply the name of a sprite asset and a source rectangle in texels.
+A positive `Size` draws a square icon in grid pixels. Zero fills the available box.
+Set `Above` to put the caption below the icon. Otherwise, the caption appears to its right.
+Use `Tint` for color and opacity. The control clips the image and counts it against the page sprite budget.
+Labels let pointer events reach the scene, including when a label shows a placement preview.
+
 ## Measure and draw text
 
 Use `Page.Theme` to set the colors, the optional nine-slice `Skin` and the optional proportional `Typeface`.
@@ -193,7 +202,7 @@ The pixel supplies solid fills, borders and the shade behind a dialog. The bitma
 | `InvalidTypeface` | Check the asset name, RGBA image, glyph references, pairs, metrics and source rectangles passed to `FromAtlas`. Each source must fit the image. |
 | `InvalidId(Id)` | Supply a unique name for every control. |
 | `InvalidParent(Id)` | Declare a container before the child. |
-| `InvalidControl(Id)` | Check the box, spacing, rows and selection. |
+| `InvalidControl(Id)` | Check the box, icon, spacing, rows and selection. |
 | `InvalidDialog(Id)` | Supply exactly the requested root dialog. Put only its descendants after it. |
 | `TooLarge` | Limit each page to 1024 controls. Check the sprite budget in `Page.MaxSprites`. |
 

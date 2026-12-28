@@ -8,6 +8,7 @@ uses Std.Math as Math;
 
 uses Endless.Assets as Assets;
 uses Endless.Forester as F;
+uses Endless.Lighting as Light;
 uses Endless.Residents as R;
 uses Endless.World as World;
 
@@ -105,7 +106,7 @@ begin
     Destination := R.Box(HomeX, HomeY, 121.0 * Z, 0.87)
   );
   var Result: R.Frame := R.Frame(
-    Items := [Hut],
+    Items := [Hut] + Light.HouseLight(Hut, 21, 60, Tick),
     Hits := [S.Region(Id := 600, Area := Hut.Destination)]
   );
 

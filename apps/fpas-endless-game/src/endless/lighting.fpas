@@ -1,0 +1,113 @@
+// [Documentation](../../docs/README.md)
+
+unit Endless.Lighting;
+
+uses Std.Game.Scene2D as S;
+uses Std.Game.Scene2D.Effects as Fx;
+uses Std.Graphics as G;
+uses Std.Math as Math;
+
+// Linear bloom texture for the occupied houses.
+public const Glow: string := 'lantern-glow';
+
+// Soft ground footprint for trees and buildings.
+public const Shade: string := 'canopy-shade';
+
+// Translucent brush fill with a bright hexagonal rim.
+public const Brush: string := 'brush-rim';
+
+function Lamp(U: float64; V: float64): G.Color;
+begin
+  const X: float64 := U - 0.5;
+  const Y: float64 := V - 0.5;
+  const Light: float32 := if X * X + Y * Y < 0.013 then
+    1.0
+  else
+    0.0
+  end if;
+  return G.Color(Red := Light, Green := Light, Blue := Light);
+end function;
+
+function Footprint(U: float64; V: float64): G.Color;
+begin
+  const X: float64 := U * 2.0 - 1.0;
+  const Y: float64 := V * 2.0 - 1.0;
+  const R: float64 := X * X + Y * Y;
+  return G.Color(
+    Red := 0.055, Green := 0.088, Blue := 0.024,
+    Alpha := if R >= 1.0 then
+      0.0
+    else
+      cast ((1.0 - R) * 0.59) as float32
+    end if
+  );
+end function;
+
+function Hex(U: float64; V: float64): G.Color;
+begin
+  const X: float64 := Math.Abs(U * 2.0 - 1.0);
+  const Y: float64 := Math.Abs(V * 2.0 - 1.0);
+  const Edge: float64 := X + Y * 0.5;
+  return G.Color(
+    Red := 1.0, Green := 1.0, Blue := 1.0,
+    Alpha := if Edge > 1.0 then
+      0.0
+    elsif (Edge > 0.96) or (Y > 0.94) then
+      1.0
+    else
+      0.26
+    end if
+  );
+end function;
+
+// Bake the reusable masks once per asset load.
+public function Masks(): array of S.Asset;
+ensures (Items: array of S.Asset): Items.Length() = 3;
+begin
+  return [
+    S.Asset(
+      Name := Glow,
+      Image := Fx.Bloom(Fx.Bake(64, 64, Lamp), 128, 8),
+      Filter := G.Filter.Linear
+    ),
+    S.Asset(Name := Shade, Image := Fx.Bake(64, 64, Footprint), Filter := G.Filter.Linear),
+    S.Asset(Name := Brush, Image := Fx.Bake(256, 176, Hex), Filter := G.Filter.Linear)
+  ];
+end function;
+
+// Place a shadow and an additive lantern at relative percentages X and Y in House.
+// Tick controls the flicker. Keep these out of the hit list.
+public function HouseLight(House: S.Sprite; X: int32; Y: int32; Tick: int64): array of S.Sprite;
+requires (X >= 0) and (X <= 100) and (Y >= 0) and (Y <= 100) and (House.Id >= 0) and (House.Id <
+  10000)
+  and (House.Destination.Width >= 4) and (House.Destination.Width <= 4096);
+ensures (Items: array of S.Sprite): Items.Length() = 2;
+begin
+  const B: G.Rect := House.Destination;
+  const W: int32 := B.Width;
+  const Size: int32 := W div 2;
+  const Source: G.Rect := G.Rect(X := 0, Y := 0, Width := 64, Height := 64);
+  const Id: int64 := 20000 + House.Id * 2;
+  const Phase: float64 := cast Tick as float64 * 0.24 + cast House.Id as float64;
+  return [
+    S.Sprite(
+      Id := Id, Ground := Some(-1), Asset := Shade, Source := Source,
+      Destination := G.Rect(X := B.X, Y := B.Y + W * 72 div 100, Width := W, Height := W div 3)
+    ),
+    S.Sprite(
+      Id := Id + 1, Ground := Some(1), Asset := Glow, Source := Source,
+      Destination := G.Rect(
+        X := B.X + W * X div 100 - Size div 2,
+        Y := B.Y + W * Y div 100 - Size div 2, Width := Size, Height := Size
+      ),
+      Tint := G.Color(
+        Red := 1.0, Green := 0.54, Blue := 0.10,
+        Alpha := cast (0.82 + 0.13 * Math.Sin(Phase)) as float32
+      ),
+      Blend := G.Blend.Additive
+    )
+  ];
+end function;
+
+end unit;
+

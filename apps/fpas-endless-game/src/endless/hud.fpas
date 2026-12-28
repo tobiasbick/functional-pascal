@@ -9,6 +9,7 @@ uses Std.Graphics as G;
 uses Endless.Builder as B;
 uses Endless.Forester as F;
 uses Endless.Lumber as L;
+uses Endless.Menu.Art as Art;
 uses Endless.Menu.Builder as BuilderCard;
 uses Endless.Menu.Editor as Palette;
 uses Endless.Menu.Forester as Card;
@@ -50,94 +51,115 @@ end function;
 function TopBar(Current: M.Model; Local: Ui.State): array of Ui.Control;
 begin
   const Lang: M.Language := Current.Config.Lang;
+  const Building: boolean := Local.IsOpen(
+    WinBuild
+  ) and not Current.Island.GodMode and (Current.Keeper.Input = F.Mode.Map)
+    and (Current.Timber.Input = L.Mode.Map) and not Current.Builder.Panel
+    and (Current.Builder.Tool is None);
+  const Rail: boolean := Building or Current.Island.GodMode;
   return [
     Ui.Control(
-      Id := 'hud-top-bar',
-      Kind := Ui.Kind.Panel,
-      Box := G.Rect(X := 20, Y := 20, Width := 666, Height := 46),
-      Horizontal := Ui.Align.EndEdge,
-      Vertical := Ui.Align.Start,
-      Flow := Ui.Flow.Row,
-      Gap := 6,
-      Padding := 4,
-      Transparent := true
+      Id := 'quick-stock',
+      Kind := Ui.Kind.Button,
+      Box := G.Rect(X := 16, Y := 14, Width := 164, Height := 52),
+      Art := Some(Art.Tool(0, 40, false)),
+      Text := $"{Current.Timber.Wood()} / {Current.Timber.Space()}",
+      Tip := Pick(Lang, 'Holz im Lager', 'Logs stored')
+    ),
+    Ui.Control(
+      Id := 'hud-top-bar', Kind := Ui.Kind.Panel, Transparent := true,
+      Box := G.Rect(X := 16, Y := 14, Width := 282, Height := 50),
+      Horizontal := Ui.Align.EndEdge, Flow := Ui.Flow.Row, Gap := 6
     ),
     Ui.Control(
       Id := BtnSpeed0,
       Kind := Ui.Kind.Button,
       Parent := 'hud-top-bar',
-      Box := G.Rect(X := 0, Y := 0, Width := 78, Height := 38),
-      Text := 'Pause',
+      Box := G.Rect(X := 0, Y := 0, Width := 50, Height := 48),
+      Art := Some(Art.Tool(14, 32, false)),
       Tip := Pick(Lang, 'Zeit anhalten', 'Pause simulation'),
       Highlight := Current.Speed = 0
     ),
     Ui.Control(
-      Id := BtnSpeed1,
-      Kind := Ui.Kind.Button,
-      Parent := 'hud-top-bar',
-      Box := G.Rect(X := 0, Y := 0, Width := 52, Height := 38),
-      Text := '1×',
-      Tip := Pick(Lang, 'Normale Geschwindigkeit', 'Normal speed'),
-      Highlight := Current.Speed = 1
+      Id := BtnSpeed1, Kind := Ui.Kind.Button, Parent := 'hud-top-bar',
+      Box := G.Rect(X := 0, Y := 0, Width := 52, Height := 48), Text := '1×',
+      Tip := Pick(Lang, 'Normale Geschwindigkeit', 'Normal speed'), Highlight := Current.Speed = 1
     ),
     Ui.Control(
-      Id := BtnSpeed2,
-      Kind := Ui.Kind.Button,
-      Parent := 'hud-top-bar',
-      Box := G.Rect(X := 0, Y := 0, Width := 52, Height := 38),
-      Text := '2×',
-      Tip := Pick(Lang, 'Doppelte Geschwindigkeit', 'Double speed'),
-      Highlight := Current.Speed = 2
-    ),
-    Ui.Control(
-      Id := BtnToggleStock,
-      Kind := Ui.Kind.Button,
-      Parent := 'hud-top-bar',
-      Box := G.Rect(X := 0, Y := 0, Width := 78, Height := 38),
-      Text := Pick(Lang, 'Lager', 'Stock'),
-      Tip := Pick(Lang, 'Lagerfenster zeigen', 'Toggle stock window'),
-      Highlight := Local.IsOpen(WinStock)
-    ),
-    Ui.Control(
-      Id := BtnToggleBuild,
-      Kind := Ui.Kind.Button,
-      Parent := 'hud-top-bar',
-      Box := G.Rect(X := 0, Y := 0, Width := 78, Height := 38),
-      Text := Pick(Lang, 'Bauen', 'Build'),
-      Tip := Pick(Lang, 'Baufenster zeigen', 'Toggle build window'),
-      Highlight := Local.IsOpen(
-        WinBuild
-      ) and not Current.Island.GodMode and (Current.Keeper.Input = F.Mode.Map)
-        and (Current.Timber.Input = L.Mode.Map) and not Current.Builder.Panel
-        and (Current.Builder.Tool is None)
-    ),
-    Ui.Control(
-      Id := Palette.ToggleId,
-      Kind := Ui.Kind.Button,
-      Parent := 'hud-top-bar',
-      Box := G.Rect(X := 0, Y := 0, Width := 126, Height := 38),
-      Text := 'God Mode',
-      Tip := Pick(Lang, 'Gelände bearbeiten (G)', 'Edit terrain (G)'),
-      Highlight := Current.Island.GodMode
+      Id := BtnSpeed2, Kind := Ui.Kind.Button, Parent := 'hud-top-bar',
+      Box := G.Rect(X := 0, Y := 0, Width := 52, Height := 48), Text := '2×',
+      Tip := Pick(Lang, 'Doppelte Geschwindigkeit', 'Double speed'), Highlight := Current.Speed = 2
     ),
     Ui.Control(
       Id := BtnToggleInspector,
       Kind := Ui.Kind.Button,
       Parent := 'hud-top-bar',
-      Box := G.Rect(X := 0, Y := 0, Width := 66, Height := 38),
-      Text := 'Info',
-      Tip := Pick(Lang, 'Inspektor zeigen', 'Toggle inspector'),
+      Box := G.Rect(X := 0, Y := 0, Width := 50, Height := 48),
+      Art := Some(Art.Tool(15, 35, false)),
+      Tip := Pick(Lang, 'Inspektor', 'Inspector'),
       Highlight := Local.IsOpen(WinInspector)
     ),
     Ui.Control(
-      Id := BtnPauseMenu,
-      Kind := Ui.Kind.Button,
-      Parent := 'hud-top-bar',
-      Box := G.Rect(X := 0, Y := 0, Width := 78, Height := 38),
-      Text := Pick(Lang, 'Menü', 'Menu'),
-      Tip := Pick(Lang, 'Pausenmenü öffnen (Esc)', 'Open pause menu (Esc)')
-    )
+      Id := BtnPauseMenu, Kind := Ui.Kind.Button, Parent := 'hud-top-bar',
+      Box := G.Rect(X := 0, Y := 0, Width := 50, Height := 48), Art := Some(Art.Tool(3, 36, false)),
+      Tip := Pick(Lang, 'Menü (Esc)', 'Menu (Esc)')
+    ),
+    Ui.Control(
+      Id := 'dock', Kind := Ui.Kind.Panel,
+      Box := if Rail then
+        G.Rect(X := 14, Y := 0, Width := 76, Height := 222)
+      else
+        G.Rect(X := 0, Y := 14, Width := 404, Height := 98)
+      end if,
+      Horizontal := if Rail then
+        Ui.Align.Start
+      else
+        Ui.Align.Center
+      end if,
+      Vertical := if Rail then
+        Ui.Align.Center
+      else
+        Ui.Align.EndEdge
+      end if,
+      Flow := if Rail then
+        Ui.Flow.Column
+      else
+        Ui.Flow.Row
+      end if, Padding := 9, Gap := 7
+    ),
+    DockButton(BtnToggleStock, Pick(Lang, 'Lager', 'Storage'), 0, Local.IsOpen(WinStock), Rail),
+    DockButton(BtnToggleBuild, Pick(Lang, 'Bauen', 'Build'), 1, Building, Rail),
+    DockButton(Palette.ToggleId, Pick(Lang, 'Gelände', 'Terrain'), 2, Current.Island.GodMode, Rail),
+    Art.Leaves(Rail, false), Art.Leaves(Rail, true)
   ];
+end function;
+
+function DockButton(
+  Id: string;
+  Caption: string;
+  Slot: int32;
+  Active: boolean;
+  Rail: boolean
+): Ui.Control;
+begin
+  return Ui.Control(
+    Id := Id, Kind := Ui.Kind.Button, Parent := 'dock',
+    Box := if Rail then
+      G.Rect(X := 0, Y := 0, Width := 58, Height := 63)
+    else
+      G.Rect(X := 0, Y := 0, Width := 124, Height := 80)
+    end if,
+    Art := Some(Art.Tool(Slot, 46, true)), Text := if Rail then
+      ''
+    else
+      Caption
+    end if,
+    Tip := if Rail then
+      Caption
+    else
+      ''
+    end if, Highlight := Active
+  );
 end function;
 
 function StockWindow(Current: M.Model): array of Ui.Control;
@@ -149,7 +171,7 @@ begin
     Ui.Control(
       Id := WinStock,
       Kind := Ui.Kind.Window,
-      Box := G.Rect(X := 20, Y := 20, Width := 230, Height := 196),
+      Box := G.Rect(X := 20, Y := 76, Width := 230, Height := 196),
       Horizontal := Ui.Align.Start,
       Vertical := Ui.Align.Start,
       Flow := Ui.Flow.Column,
@@ -190,72 +212,76 @@ begin
   ];
 end function;
 
+function CardButton(Current: M.Model; Id: string; Kind: B.Kind): Ui.Control;
+begin
+  const Lang: M.Language := Current.Config.Lang;
+  const Price: int64 := B.Price(Current.Builder, Current.Timber, Kind);
+  const Owner: string := case Kind of
+    when B.Kind.Workshop: if Current.Builder.Home is Some(_) then
+        'Momo'
+      else
+        ''
+      end if;
+    when B.Kind.Cottage: if Current.Keeper.Placed then
+        'Fips'
+      else
+        ''
+      end if;
+    when B.Kind.Cabin: if Current.Timber.Home is Some(_) then
+        'Bruno'
+      else
+        ''
+      end if;
+    when B.Kind.Store: '';
+  end case;
+  const Detail: string := if Owner <> '' then
+    Owner
+  elsif (Kind <> B.Kind.Store) and Current.Builder.Pending(Kind) then
+    Pick(Lang, 'Geplant', 'Queued')
+  elsif Price = 0 then
+    Pick(Lang, 'Bausatz', 'Free kit')
+  else
+    $"{Price} {Pick(Lang,'Holz','wood')}"
+  end if;
+  return Ui.Control(
+    Id := Id, Kind := Ui.Kind.Button, Parent := 'houses',
+    Box := G.Rect(X := 0, Y := 0, Width := 180, Height := 134),
+    Art := Some(Art.House(Kind, 74)),
+    Text := (if Kind = B.Kind.Cabin then
+      Pick(Lang, 'Brunos Hütte', 'Bruno''s cabin')
+    else
+      BuilderCard.Name(Kind, Lang = M.Language.German)
+    end if) + #10 + Detail
+  );
+end function;
+
 function BuildWindow(Current: M.Model): array of Ui.Control;
 begin
-  const Inner: int32 := 316;
-  const Lang: M.Language := Current.Config.Lang;
-  const Built: boolean := Current.Keeper.Placed;
   return [
     Ui.Control(
       Id := WinBuild,
       Kind := Ui.Kind.Window,
-      Box := G.Rect(X := 20, Y := 20, Width := Inner + 30, Height := 330),
-      Horizontal := Ui.Align.Start,
+      Box := G.Rect(X := 0, Y := 12, Width := 766, Height := 198),
+      Horizontal := Ui.Align.Center,
       Vertical := Ui.Align.EndEdge,
-      Flow := Ui.Flow.Column,
-      Gap := 8,
-      Padding := 14,
-      Text := Pick(Lang, 'Bauen', 'Build'),
+      Padding := 12,
+      Text := Pick(Current.Config.Lang, 'Bauen', 'Build') + '  ·  ' + BuilderCard.Status(Current),
       Draggable := true,
       Closable := true
     ),
     Ui.Control(
-      Id := 'build-hint',
-      Kind := Ui.Kind.Label,
+      Id := 'houses',
+      Kind := Ui.Kind.Panel,
+      Transparent := true,
+      Box := G.Rect(X := 0, Y := 0, Width := 741, Height := 134),
       Parent := WinBuild,
-      Box := G.Rect(X := 0, Y := 0, Width := Inner, Height := 46),
-      Text := BuilderCard.Summary(Current)
+      Flow := Ui.Flow.Row,
+      Gap := 7
     ),
-    Ui.Control(
-      Id := 'build-workshop', Kind := Ui.Kind.Button, Parent := WinBuild,
-      Box := G.Rect(X := 0, Y := 0, Width := Inner, Height := 40),
-      Text := if Current.Builder.Home is None then
-        Pick(Lang, 'Bauhütte für Momo', 'Workshop for Momo')
-      else
-        Pick(Lang, 'Momo · Bauarbeiter', 'Momo · Builder')
-      end if,
-      Highlight := Current.Builder.Home is None
-    ),
-    Ui.Control(
-      Id := 'build-store',
-      Kind := Ui.Kind.Button,
-      Parent := WinBuild,
-      Box := G.Rect(X := 0, Y := 0, Width := Inner, Height := 40),
-      Text := Wood.StoreLabel(Current),
-      Highlight := B.Price(Current.Builder, Current.Timber, B.Kind.Store) = 0
-    ),
-    Ui.Control(
-      Id := 'build-forester', Kind := Ui.Kind.Button, Parent := WinBuild,
-      Box := G.Rect(X := 0, Y := 0, Width := Inner, Height := 40),
-      Text := if Built then
-        Pick(Lang, 'Fips finden (F)', 'Find Fips (F)')
-      elsif Current.Builder.Pending(B.Kind.Cottage) then
-        Pick(Lang, 'Forsthaus · geplant', 'Cottage · queued')
-      else
-        $"{Pick(Lang, 'Forsthaus', 'Cottage')} · {B.Cost} {Pick(Lang, 'Holz', 'wood')}"
-      end if
-    ),
-    Ui.Control(
-      Id := 'build-cabin', Kind := Ui.Kind.Button, Parent := WinBuild,
-      Box := G.Rect(X := 0, Y := 0, Width := Inner, Height := 40),
-      Text := if Current.Timber.Home is Some(_) then
-        Pick(Lang, 'Bruno · Holzfäller', 'Bruno · Woodcutter')
-      elsif Current.Builder.Pending(B.Kind.Cabin) then
-        Pick(Lang, 'Hütte · geplant', 'Cabin · queued')
-      else
-        $"{Pick(Lang, 'Holzfällerhütte', 'Cabin')} · {B.Cost} {Pick(Lang, 'Holz', 'wood')}"
-      end if
-    )
+    CardButton(Current, 'build-workshop', B.Kind.Workshop),
+    CardButton(Current, 'build-store', B.Kind.Store),
+    CardButton(Current, 'build-forester', B.Kind.Cottage),
+    CardButton(Current, 'build-cabin', B.Kind.Cabin)
   ];
 end function;
 
@@ -336,9 +362,9 @@ begin
     Ui.Control(
       Id := WinInspector,
       Kind := Ui.Kind.Window,
-      Box := G.Rect(X := 20, Y := 20, Width := Inner + 30, Height := 242),
+      Box := G.Rect(X := 20, Y := 78, Width := Inner + 30, Height := 242),
       Horizontal := Ui.Align.EndEdge,
-      Vertical := Ui.Align.EndEdge,
+      Vertical := Ui.Align.Start,
       Flow := Ui.Flow.Column,
       Gap := 6,
       Padding := 14,
@@ -463,7 +489,8 @@ begin
     Items := Items + BuildWindow(Current);
   end if;
 
-  if (Current.Keeper.Input <> F.Mode.Mark) and Local.IsOpen(
+  if (Current.Keeper.Input = F.Mode.Map) and (Current.Timber.Input = L.Mode.Map)
+    and not Current.Builder.Panel and (Current.Builder.Tool is None) and Local.IsOpen(
     WinInspector
   ) and (Current.Island.Selected is Some(_))
   then

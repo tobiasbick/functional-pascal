@@ -120,9 +120,9 @@ begin
   );
   Assert.Equal(4, StartGame.Changes.Length());
   Assert.IsTrue(StartGame.Changes[0] is Ui.Change.Dismiss);
-  Assert.IsTrue(StartGame.Changes[1] is Ui.Change.Panel(Hud.WinStock, true));
-  Assert.IsTrue(StartGame.Changes[2] is Ui.Change.Panel(Hud.WinBuild, true));
-  Assert.IsTrue(StartGame.Changes[3] is Ui.Change.Panel(Hud.WinInspector, true));
+  Assert.IsTrue(StartGame.Changes[1] is Ui.Change.Panel(Hud.WinStock, false));
+  Assert.IsTrue(StartGame.Changes[2] is Ui.Change.Panel(Hud.WinBuild, false));
+  Assert.IsTrue(StartGame.Changes[3] is Ui.Change.Panel(Hud.WinInspector, false));
   Assert.IsTrue(StartGame.Action is Some(M.Action.StartNewGame));
 
   const OpenLoad: Ui.Reply of M.Action := MenuState.Handle(
@@ -222,7 +222,16 @@ begin
   for Entry: S.Asset in Items do
     Assert.IsTrue(Entry.Name <> '');
     Assert.NotEqual(Assets.FontName, Entry.Name);
-    Assert.Equal(G.Filter.Nearest, Entry.Filter);
+    if Entry.Name in [
+      Assets.SkinName,
+      Assets.GroveName,
+      Assets.ToolsName,
+      Assets.CloudTerrainName
+    ]
+    then
+      Assert.Equal(G.Filter.Linear, Entry.Filter);
+    end if;
+
     Assert.IsTrue(Entry.Image.IsValid());
     HasSkin := HasSkin or (Entry.Name = Assets.SkinName);
   end for;

@@ -5,8 +5,10 @@ unit Endless.Menu.Lumber;
 uses Std.Game.Ui as Ui;
 uses Std.Graphics as G;
 
+uses Endless.Assets as Assets;
 uses Endless.Builder as B;
 uses Endless.Lumber as L;
+uses Endless.Menu.Art as Art;
 uses Endless.Model as M;
 
 // Shared panel for the woodcutter and stores.
@@ -75,13 +77,23 @@ begin
     Ui.Control(
       Id := WindowId, Kind := Ui.Kind.Window,
       Box := G.Rect(
-        X := 20, Y := 20, Width := 286, Height := 266
+        X := 16, Y := 78, Width := 286, Height := 366
       ),
-      Horizontal := Ui.Align.Start, Vertical := Ui.Align.EndEdge, Flow := Ui.Flow.Column,
+      Horizontal := Ui.Align.EndEdge, Vertical := Ui.Align.Start, Flow := Ui.Flow.Column,
       Padding := 14, Gap := 6, Text := Title, Draggable := true, Closable := true
-    ),
+    )
+  ] + Art.Badge(
+    WindowId, 'bruno-portrait', if Work.Home is Some(_) then
+      Art.Portrait(Assets.CutterName, Current.Tick)
+    else
+      Art.House(B.Kind.Store, 79)
+    end if
+  ) + [
     Ui.Control(
-      Id := 'lumber-status', Parent := WindowId, Kind := Ui.Kind.Label,
+      Id := 'lumber-status',
+      Horizontal := Ui.Align.Center,
+      Parent := WindowId,
+      Kind := Ui.Kind.Label,
       Box := G.Rect(X := 0, Y := 0, Width := 256, Height := 50),
       Text := Status(Current, De) + #10 + Note
     )

@@ -196,13 +196,17 @@ public type Vertex = record
   // Linear per-vertex color multiplier (supports smooth hillshading and fog tinting).
   public Tint: Vulkan.Color := Vulkan.Color(Red := 1.0, Green := 1.0, Blue := 1.0);
 
-  // Return whether all coordinates and the tint color in Self are finite and valid.
+  // Amount of white reflection at bright texels. Zero preserves the tinted sample.
+  public Sheen: float32 := 0.0;
+
+  // Return whether all coordinates, sheen and tint in Self are finite and valid.
   public function IsValid(Self: Vertex): boolean;
   begin
     return (Self.X >= -65536.0) and (Self.X <= 65536.0)
       and (Self.Y >= -65536.0) and (Self.Y <= 65536.0)
       and (Self.U >= 0.0) and (Self.U <= 1.0)
       and (Self.V >= 0.0) and (Self.V <= 1.0)
+      and (Self.Sheen >= 0.0) and (Self.Sheen <= 1.0)
       and Self.Tint.IsValid();
   end function;
 end record;

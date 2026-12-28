@@ -1,0 +1,176 @@
+// [Documentation](../../../docs/README.md)
+
+unit Endless.Menu.Art;
+
+uses Std.Game.Ui as Ui;
+uses Std.Graphics as G;
+
+uses Endless.Assets as Assets;
+uses Endless.Builder as B;
+
+// Return the square artwork for Slot in the illustrated toolbar at Size grid pixels.
+// Above selects a caption under the icon.
+public function Tool(Slot: int32; Size: int32; Above: boolean): Ui.Icon;
+requires (Slot >= 0) and (Slot < 16) and (Size >= 0);
+ensures (Image: Ui.Icon): Image.Asset = Assets.ToolsName;
+begin
+  const Col: int32 := Slot mod 4;
+  const Row: int32 := Slot div 4;
+  const X: int32 := case Col of
+    when 0: 34;
+    when 1: 318;
+    when 2: 627;
+    else 927;
+  end case;
+  const Y: int32 := case Row of
+    when 0: 35;
+    when 1: 325;
+    when 2: 627;
+    else 920;
+  end case;
+  return Ui.Icon(
+    Asset := Assets.ToolsName, Size := Size, Above := Above,
+    Source := G.Rect(
+      X := X, Y := Y, Width := if Col = 0 then
+        284
+      else
+        300
+      end if, Height := if Row = 0 then
+        285
+      else
+        299
+      end if
+    )
+  );
+end function;
+
+// Return the atlas image of Building for the build card or placement preview at Size.
+public function House(Building: B.Kind; Size: int32): Ui.Icon;
+requires Size >= 0;
+ensures (Image: Ui.Icon): Image.Source.Width = 256;
+begin
+  const Name: string := case Building of
+    when B.Kind.Workshop: Assets.WorkshopName;
+    when B.Kind.Cottage: Assets.CottageName;
+    when B.Kind.Cabin, B.Kind.Store: Assets.TimberName;
+  end case;
+  return Ui.Icon(
+    Asset := Name, Size := Size, Above := true,
+    Source := G.Rect(
+      X := if Building = B.Kind.Store then
+        256
+      else
+        0
+      end if, Y := 0, Width := 256, Height := 256
+    )
+  );
+end function;
+
+// Return a waving portrait from the named resident sheet for the current Tick.
+public function Portrait(Name: string; Tick: int64): Ui.Icon;
+requires (Name <> '') and (Tick >= 0);
+ensures (Image: Ui.Icon): Image.Source.Width = 128;
+begin
+  const Wave: boolean := Tick mod 90 < 19;
+  return Ui.Icon(
+    Asset := Name, Size := 96,
+    Source := G.Rect(
+      X := if Wave then
+        128
+      else
+        0
+      end if, Y := 0, Width := 128, Height := 128
+    )
+  );
+end function;
+
+// Place Image in a framed portrait below the title of Parent.
+public function Badge(Parent: string; Id: string; Image: Ui.Icon): array of Ui.Control;
+requires (Parent <> '') and (Id <> '') and (Image.Size <= 100);
+ensures (Items: array of Ui.Control): Items.Length() = 4;
+begin
+  const Group: string := Id + '-frame';
+  const Box: G.Rect := G.Rect(X := 0, Y := 0, Width := 100, Height := 100);
+  return [
+    Ui.Control(
+      Id := Group, Parent := Parent, Kind := Ui.Kind.Panel, Transparent := true,
+      Horizontal := Ui.Align.Center, Box := G.Rect(X := 0, Y := 0, Width := 156, Height := 100)
+    ),
+    Ui.Control(
+      Id := Id + '-rim', Parent := Group, Kind := Ui.Kind.Label,
+      Horizontal := Ui.Align.Center, Box := Box,
+      Art := Some(
+        Ui.Icon(
+          Asset := Assets.SkinName,
+          Source := G.Rect(X := 0, Y := 192, Width := 64, Height := 64)
+        )
+      )
+    ),
+    Ui.Control(
+      Id := Id, Parent := Group, Kind := Ui.Kind.Label,
+      Horizontal := Ui.Align.Center, Box := Box, Art := Some(Image)
+    ),
+    Ui.Control(
+      Id := Id + '-flowers', Parent := Group, Kind := Ui.Kind.Label,
+      Box := G.Rect(X := 15, Y := 65, Width := 43, Height := 28),
+      Art := Some(
+        Ui.Icon(
+          Asset := Assets.GroveName,
+          Source := G.Rect(X := 50, Y := 577, Width := 390, Height := 254)
+        )
+      )
+    )
+  ];
+end function;
+
+// Frame the dock or side Rail with a decorative flower or leaf at the Far end.
+public function Leaves(Rail: boolean; Far: boolean): Ui.Control;
+ensures (Item: Ui.Control): Item.Kind = Ui.Kind.Label;
+begin
+  const X: int32 := if Rail then
+    3
+  elsif Far then
+    196
+  else
+    -196
+  end if;
+  const Y: int32 := if Rail then
+    if Far then
+      102
+    else
+      -102
+    end if
+  else
+    12
+  end if;
+  return Ui.Control(
+    Id := if Far then
+      'dock-leaf'
+    else
+      'dock-daisy'
+    end if,
+    Kind := Ui.Kind.Label, Horizontal := if Rail then
+      Ui.Align.Start
+    else
+      Ui.Align.Center
+    end if,
+    Vertical := if Rail then
+      Ui.Align.Center
+    else
+      Ui.Align.EndEdge
+    end if,
+    Box := G.Rect(X := X, Y := Y, Width := 37, Height := 26),
+    Art := Some(
+      Ui.Icon(
+        Asset := Assets.GroveName, Source := if Far then
+          G.Rect(X := 531, Y := 578, Width := 271, Height := 250)
+        else
+          G.Rect(X := 50, Y := 577, Width := 390, Height := 254)
+        end if
+      )
+    )
+  );
+end function;
+
+end unit;
+

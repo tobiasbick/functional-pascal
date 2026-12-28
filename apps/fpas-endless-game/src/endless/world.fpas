@@ -287,8 +287,35 @@ begin
   Island := Illuminate(Island);
 end procedure;
 
-// Generate an island from Seed and WaterPercent with sight at the origin.
+// Generate a new island with mature woodland outside the central building area.
+// Seed sets the terrain and trees. WaterPercent sets the share of submerged cells.
 public function Generate(Seed: uint64; WaterPercent: int32): State;
+requires (WaterPercent >= 15) and (WaterPercent <= 35);
+ensures (Island: State): (Island.TotalCount() = 91) and (Island.DiscoveredCount() > 0);
+begin
+  var Island: State := Landscape(Seed, WaterPercent);
+  const Grid: Tm.Grid := IslandGrid();
+  const Season: int32 := cast (Seed mod 19) as int32;
+  for Id: int64 in Island.Tiles do
+    const Tile: HexTile := Island.Tiles[Id];
+    const Ring: int64 := Grid.Distance(Tile.Pos, Island.Focus);
+    if (Tile.Elevation < 0) or (Ring < 3) or (Ring > 4) then
+      continue;
+    end if;
+    const Score: int32 := (200 + Season + Tile.Pos.X * 13 + Tile.Pos.Y * 7) mod 11;
+    if Score < 4 then
+      Island.Tiles[Id].Trees := if Score = 0 then
+        Cover.Forest
+      else
+        Cover.Tree
+      end if;
+    end if;
+  end for;
+
+  return Island;
+end function;
+
+function Landscape(Seed: uint64; WaterPercent: int32): State;
 requires (WaterPercent >= 15) and (WaterPercent <= 35);
 ensures (Island: State): (Island.TotalCount() = 91) and (Island.DiscoveredCount() > 0);
 begin
@@ -319,7 +346,7 @@ end function;
 public function Create(): State;
 ensures (Island: State): Island.TotalCount() = 91;
 begin
-  return Generate(1, 25);
+  return Landscape(1, 25);
 end function;
 
 // Set camera pan offset clamped so the island stays reachable inside the viewport.
@@ -423,7 +450,17 @@ public function PickHex(
   ScreenY: int32
 ): option of Tm.Cell;
 begin
-  const View: G.Viewport := Display.View;
+  return PickAt(Island, Display.View, ScreenX, ScreenY);
+end function;
+
+// Pick the same frontmost tile as a click using the current View and drawable coordinates.
+public function PickAt(
+  Island: State;
+  View: G.Viewport;
+  ScreenX: int32;
+  ScreenY: int32
+): option of Tm.Cell;
+begin
   if not View.IsValid() or not View.Area.Contains(ScreenX, ScreenY) then
     return None;
   end if;

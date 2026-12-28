@@ -7,6 +7,7 @@ uses Std.Graphics as G;
 
 uses Endless.Hud as Hud;
 uses Endless.Menu.Bitmap as Bitmap;
+uses Endless.Menu.Preview as Preview;
 uses Endless.Model as M;
 
 // Control identifiers shared by Endless.Menu.View and Endless.Menu.State.
@@ -449,7 +450,11 @@ begin
   const Lang: M.Language := Current.Config.Lang;
   var Controls: array of Ui.Control := case Current.Mode of
     when M.ScreenMode.Title: MainMenu(Current);
-    when M.ScreenMode.Playing: Hud.Controls(Current, Local);
+    when M.ScreenMode.Playing: Preview.Controls(
+      Current,
+      Local,
+      View
+    ) + Hud.Controls(Current, Local);
   end case;
 
   if Current.Mode = M.ScreenMode.Title then

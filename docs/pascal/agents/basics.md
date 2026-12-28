@@ -14,6 +14,8 @@ Decimal integers allow single `_` separators; hex literals start with `$`.
 Fractional literals require digits on both sides of `.` (`1.5`, `2.0e-3`).
 An expected type resolves compatible literals; otherwise whole numbers default
 to `int64` and fractions to `float64`. Convert explicitly with `cast Value as Target`.
+For a float, choose a rounding policy before converting to an integer, for example `cast Math.Floor(X) as int32`.
+Use `Math.ExactInt64(X)` to reject a fractional `float64` at runtime. See [numeric conversions](../language/basics/primitive-types.md#conversions).
 Use `const Letter: char := 'é';` for a single scalar. `cast Letter as int64`
 returns its code point, and `cast Letter as string` returns one-scalar text.
 `cast Code as char` requires a valid Unicode scalar code point of type `int64`.

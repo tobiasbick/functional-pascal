@@ -14,11 +14,16 @@ uses Std.Ui.Window.Storage as Storage;
 uses Std.Ui.Window.Transitions as Transitions;
 uses Std.Ui.Window.UriList as UriList;
 #if target.os = 'windows'
+uses Std.Ui.Window.Windows.Input as Native;
 uses Std.Ui.Window.Windows.Layout as Layout;
+uses Std.Ui.Window.Windows.Text as Ime;
 #else
+uses Std.Ui.Window.Wayland.Composition as Ime;
+uses Std.Ui.Window.Wayland.Input as Native;
 uses Std.Ui.Window.Wayland.Modes as Modes;
 uses Std.Ui.Window.Wayland.Protocol as Protocol;
 uses Std.Ui.Window.X11.Desktop as X11;
+uses Std.Ui.Window.X11.Gestures as Gestures;
 #endif
 type RedrawSample = record
   Width: int32;
@@ -205,6 +210,134 @@ begin
     UriList.Parse(Bytes, Block.Count() - 1) = ['/tmp/a b', '/tmp/café'],
     'Local file URI decoding and final line without newline'
   );
+end procedure;
+
+procedure NativeInput();
+begin
+  using const Block: C.Block of Storage.State := C.Allocate(1);
+  const Data: Storage.View := Block.Address();
+  Storage.Pinch(Data, 20, 10, 2.0, true, false);
+  Storage.Pinch(Data, 20, 10, 3.0, false, false);
+  Storage.Pinch(Data, 22, 14, 1.5, false, true);
+  const Zoom: Events.Event := Storage.Next(Data).Unwrap();
+  Require((Zoom.Kind = Events.Kind.Pinch) and (Zoom.Factor = 1.5) and (Zoom.X = 20), 'zoom in');
+  Require(Storage.Next(Data).Unwrap().Factor = 0.5, 'relative zoom out');
+  C.Store(Data.Scrolling, true);
+  Storage.Focus(Data, false);
+  Require(Storage.Next(Data).Unwrap().Phase = Events.ScrollSource.Cancelled, 'focus cancellation');
+  Storage.Push(Data, Events.Event(Kind := Events.Kind.Edit, StartCp := 3, DeleteCp := 2));
+  const Empty: Events.Event := Storage.Next(Data).Unwrap();
+  Require(
+    (Empty.Kind = Events.Kind.Edit) and (Empty.StartCp = 3) and (Empty.DeleteCp = 2)
+    and (Empty.Text = ''), 'deletion without insertion'
+  );
+  Require(
+    not Storage.SetDocument(Data, Some(Events.Document(Text := 'a', Cursor := 2))),
+    'invalid caret'
+  );
+  Require(
+    Storage.SetDocument(Data, Some(Events.Document(Text := '🚀éab', Anchor := 3, Cursor := 2))),
+    'editor'
+  );
+  Require((C.Load(Data.Anchor) = 7) and (C.Load(Data.CursorByte) = 6), 'UTF-8 offsets');
+#if target.os = 'windows'
+  Require(Ime.DocumentFeed(Data, None) = 44, 'document byte count');
+  using const Feed: C.Block of uint32 := C.Allocate(11);
+  Feed.Store(0, 40);
+  Require(Ime.DocumentFeed(Data, Some(Feed.Address())) = 0, 'short IME buffer');
+  Feed.Store(0, 44);
+  Require(Ime.DocumentFeed(Data, Some(Feed.Address())) = 44, 'document feed');
+  Require(
+    (Feed.Load(2) = 5) and (Feed.Load(4) = 1) and (Feed.Load(5) = 6)
+    and (Feed.Load(7) = 6), 'UTF-16 range and byte offset'
+  );
+  Native.ApplyGesture(Data, 3, 1, 10, 20, 100);
+  Native.ApplyGesture(Data, 3, 4, 10, 20, 150);
+  Require(Storage.Next(Data).Unwrap().Factor = 1.5, 'WM_GESTURE zoom');
+  Native.ApplyGesture(Data, 4, 1, 20, 30, 0);
+  Native.ApplyGesture(Data, 4, 2, 15, 50, 0);
+  Require(Storage.Next(Data).Unwrap().Phase = Events.ScrollSource.Fingers, 'pan start');
+  Require(Storage.Next(Data).Unwrap().Kind = Events.Kind.Motion, 'pan position');
+  Require(Storage.Next(Data).Unwrap().Phase = Events.ScrollSource.Momentum, 'pan inertia');
+  Require(Storage.Next(Data).Unwrap().DeltaY = 20, 'pan delta');
+#else
+  using const Args: C.Block of Protocol.Argument := C.Allocate(3);
+  C.Store(Data.Wayland.Framed, true);
+  Args.Store(1, Protocol.Argument(Number := 0));
+  Args.Store(2, Protocol.Argument(Signed := 2560));
+  Native.Pointer(Data, 4, Args.Address());
+  Args.Store(0, Protocol.Argument(Number := 1));
+  Native.Pointer(Data, 6, Args.Address());
+  Native.Pointer(Data, 5, Args.Address());
+  Native.Pointer(Data, 7, Args.Address());
+  Native.Pointer(Data, 5, Args.Address());
+  Require(Storage.Next(Data).Unwrap().Phase = Events.ScrollSource.Fingers, 'late axis source');
+  Require(Storage.Next(Data).Unwrap().DeltaY = -120, 'axis units');
+  Require(Storage.Next(Data).Unwrap().Phase = Events.ScrollSource.Momentum, 'finger lift');
+  C.Store(Data.Wayland.Enabled, true);
+  using const Commit: C.Block of C.Char := C.TextBlock('猫');
+  Args.Store(0, Protocol.Argument(Text := Some(Commit.Address())));
+  Ime.Receive(Data, 3, Args.Address());
+  Args.Store(0, Protocol.Argument(Number := 2));
+  Args.Store(1, Protocol.Argument(Number := 1));
+  Ime.Receive(Data, 4, Args.Address());
+  Require(Storage.Next(Data) is None, 'edit before done');
+  Args.Store(0, Protocol.Argument(Number := 0));
+  Ime.Receive(Data, 5, Args.Address());
+  const Change: Events.Event := Storage.Next(Data).Unwrap();
+  Require(
+    (Change.Kind = Events.Kind.Edit) and (Change.StartCp = 1) and (Change.DeleteCp = 3)
+    and (Change.Text = '猫'), 'combined IME edit'
+  );
+  Args.Store(0, Protocol.Argument(Number := 1));
+  Ime.Receive(Data, 4, Args.Address());
+  Args.Store(0, Protocol.Argument(Number := 0));
+  Ime.Receive(Data, 5, Args.Address());
+  Require(Storage.Next(Data) is None, 'deletion split a UTF-8 character');
+  C.Store(Data.Wayland.TextV1, true);
+  Args.Store(0, Protocol.Argument(Signed := -2));
+  Args.Store(1, Protocol.Argument(Number := 2));
+  Ime.Receive(Data, 9, Args.Address());
+  Args.Store(0, Protocol.Argument(Number := 0));
+  Args.Store(1, Protocol.Argument(Text := Some(Commit.Address())));
+  Ime.Receive(Data, 7, Args.Address());
+  const Legacy: Events.Event := Storage.Next(Data).Unwrap();
+  Require(
+    (Legacy.Kind = Events.Kind.Edit) and (Legacy.StartCp = 1) and (Legacy.DeleteCp = 1)
+    and (Legacy.Text = '猫'), 'text input v1 relative deletion'
+  );
+  Args.Store(0, Protocol.Argument(Signed := -2));
+  Args.Store(1, Protocol.Argument(Number := 2));
+  Ime.Receive(Data, 9, Args.Address());
+  Args.Store(0, Protocol.Argument(Number := 1));
+  Args.Store(1, Protocol.Argument(Text := Some(Commit.Address())));
+  Ime.Receive(Data, 7, Args.Address());
+  Require(Storage.Next(Data) is None, 'stale serial');
+  using const Packet: C.Block of uint32 := C.Allocate(26);
+  C.Store(Data.X.InputOpcode, cast 131 as uint8);
+  Packet.Store(0, 35 + 131 * 256);
+  Packet.Store(1, 17);
+  Packet.Store(2, 27);
+  Gestures.Receive(Data, Packet.Address());
+  Packet.Store(2, 28);
+  Packet.Store(11, 42 * 65536);
+  Packet.Store(17, 98304);
+  Gestures.Receive(Data, Packet.Address());
+  const Scale: Events.Event := Storage.Next(Data).Unwrap();
+  Require((Scale.X = 42) and (Scale.Factor = 1.5), 'XInput pinch');
+#endif
+  Require(
+    Storage.SetDocument(Data, Some(Events.Document(Text := 'hidden', Password := true))),
+    'password mode'
+  );
+  Require(
+    (C.Load(Data.DocumentSize) = 0) and (C.CopyText(C.Element(Data.Document, 0)) = ''),
+    'private text'
+  );
+#if target.os = 'windows'
+  Require(Ime.DocumentFeed(Data, None) = 0, 'password document feed');
+#endif
+  Require(Storage.SetDocument(Data, None) and not C.Load(Data.Editing), 'end editing');
 end procedure;
 
 procedure TextAndFileDrop();
@@ -610,6 +743,7 @@ begin
   Overflow(Block.Address());
   Changes(Block.Address());
   DroppedUris();
+  NativeInput();
   TextAndFileDrop();
   OverflowPayloads();
   ClipboardMachine();

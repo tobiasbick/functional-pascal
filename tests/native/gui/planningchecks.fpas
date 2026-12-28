@@ -108,6 +108,13 @@ end function;
 
 function OnMonthCalendar(V: S.MonthChange): int64;
 begin
+  if V.Moved >= 0 then
+    Assert.Equal(0, V.Moved);
+    Assert.Equal(1, V.MovedDays);
+    Assert.Equal(-1, V.Index);
+    return 7;
+  end if;
+
   return if V.Index = 0 then
     3
   elsif V.Activated then
@@ -189,12 +196,13 @@ begin
   );
 end function;
 
-function Month(): View;
+function Month(Movable: boolean): View;
 begin
   return View.Planning(
     Part.MonthCalendar(
       S.Month(
         Id := 'month',
+        Movable := Movable,
         Visible := I.Date(Year := 2026, Month := 1),
         Today := First,
         Events := [S.MonthEvent(Title := 'Review', First := First, Hour := 9.0)]
@@ -260,8 +268,9 @@ begin
   Gesture(Chart(true), Chart(true), 300.0, 72.0, false, false, [3]);
   Gesture(Chart(true), Chart(true), 300.0, 72.0, true, false, []);
   Gesture(Chart(false), Chart(true), 300.0, 72.0, true, false, []);
-  Gesture(Month(), Month(), 400.0, 98.0, false, false, [4]);
-  Gesture(Month(), Month(), 400.0, 165.0, false, true, [6, 5]);
+  Gesture(Month(false), Month(false), 400.0, 98.0, false, false, [4]);
+  Gesture(Month(true), Month(true), 400.0, 98.0, true, false, [8]);
+  Gesture(Month(false), Month(false), 400.0, 165.0, false, true, [6, 5]);
   Reject(View.Planning(Part.Kanban(S.Board(Id := '', Columns := []), Content, OnKanban)));
   Reject(
     View.Planning(

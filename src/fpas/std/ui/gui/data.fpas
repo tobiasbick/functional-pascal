@@ -22,6 +22,8 @@ public type Sort = record
   public Column: int32 := -1;
   // Put larger values first.
   public Descending: boolean := false;
+  // After descending order, clear the sort and report column -1.
+  public Clearable: boolean := false;
 end record;
 
 // Optional details for a list row.

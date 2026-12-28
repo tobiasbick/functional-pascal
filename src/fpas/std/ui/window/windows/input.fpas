@@ -36,6 +36,138 @@ function ToClient(Id: uint64; var Position: Point): int32 external User name 'Sc
 
 function Capture(Id: uint64): uint64 external User name 'SetCapture';
 
+// GESTUREINFO on Win64. POINTS contains signed screen coordinates.
+@C.Layout
+type GestureInfo = record
+  Size: uint32 := 56;
+  Flags: uint32 := 0;
+  Kind: uint32 := 0;
+  Target: uint64 := 0;
+  X: int16 := 0;
+  Y: int16 := 0;
+  Instance: uint32 := 0;
+  Sequence: uint32 := 0;
+  Arguments: uint64 := 0;
+  Extra: uint32 := 0;
+end record;
+
+@C.Layout
+type Config = record
+  Kind: uint32;
+  Want: uint32;
+  Blocked: uint32 := 0;
+end record;
+
+function Configure(
+  Id: uint64;
+  Reserved: uint32;
+  Count: uint32;
+  Items: cpointer of Config;
+  Size: uint32
+): int32 external User name 'SetGestureConfig';
+
+function ReadGesture(Id: int64; var Info: GestureInfo): int32 external User name 'GetGestureInfo';
+
+function CloseGesture(Id: int64): int32 external User name 'CloseGestureInfoHandle';
+
+// Enable two-finger pan with inertia and native zoom for window Id.
+public procedure EnableGestures(Id: uint64);
+begin
+  using const Items: C.Block of Config := C.Allocate(2);
+  Items.Store(0, Config(Kind := 3, Want := 1));
+  Items.Store(1, Config(Kind := 4, Want := 17));
+  discard Configure(Id, 0, 2, Items.Address(), 12);
+end procedure;
+
+// Consume a zoom or pan Handle for Id and queue its events in Data.
+// Return false to leave ownership of other gestures to DefWindowProc.
+public function Gesture(Data: Storage.View; Id: uint64; Handle: int64): boolean;
+begin
+  var Info: GestureInfo := GestureInfo();
+  if (ReadGesture(Handle, var Info) = 0) or ((Info.Kind <> 3) and (Info.Kind <> 4)) then
+    return false;
+  end if;
+
+  discard CloseGesture(Handle);
+  var Position: Point := Point(X := cast Info.X as int32, Y := cast Info.Y as int32);
+  if ToClient(Id, var Position) = 0 then
+    return true;
+  end if;
+
+  ApplyGesture(Data, Info.Kind, Info.Flags, Position.X, Position.Y, Info.Arguments);
+  return true;
+end function;
+
+// Translate a native zoom or pan Kind, Flags, client point X and Y, and Arguments into events for Data.
+public procedure ApplyGesture(
+  Data: Storage.View;
+  Kind: uint32;
+  Flags: uint32;
+  X: int32;
+  Y: int32;
+  Arguments: uint64
+);
+begin
+  const Start: boolean := (Flags and 1) <> 0;
+  const Finish: boolean := (Flags and 4) <> 0;
+  if Kind = 3 then
+    Storage.Pinch(
+      Data,
+      X,
+      Y,
+      cast (Arguments and $ffffffff) as float32,
+      Start,
+      Finish
+    );
+    return;
+  end if;
+
+  const Inertia: boolean := (Flags and 2) <> 0;
+  if Start or (Inertia and C.Load(Data.Scrolling)) then
+    Storage.Push(
+      Data, Events.Event(
+        Kind := Events.Kind.ScrollPhase, Phase := if Inertia then
+          Events.ScrollSource.Momentum
+        else
+          Events.ScrollSource.Fingers
+        end if
+      )
+    );
+    C.Store(Data.Scrolling, not Inertia);
+  end if;
+
+  if Start then
+    Storage.Push(Data, Events.Event(Kind := Events.Kind.Motion, X := X, Y := Y));
+  else
+    Storage.Push(
+      Data, Events.Event(
+        Kind := Events.Kind.Wheel, X := X, Y := Y,
+        DeltaX := C.Load(Data.PanX) - X, DeltaY := Y - C.Load(Data.PanY)
+      )
+    );
+  end if;
+
+  C.Store(Data.PanX, X);
+  C.Store(Data.PanY, Y);
+  if Finish and C.Load(Data.Scrolling) then
+    Storage.Push(
+      Data,
+      Events.Event(Kind := Events.Kind.ScrollPhase, Phase := Events.ScrollSource.Momentum)
+    );
+    C.Store(Data.Scrolling, false);
+  end if;
+end procedure;
+
+@C.Layout
+type Source = record
+  Device: uint32 := 0;
+  Origin: uint32 := 0;
+end record;
+
+function CurrentSource(
+  var FromDevice: Source
+): int32 external User name 'GetCurrentInputMessageSource';
+
 function Captured(): uint64 external User name 'GetCapture';
 
 function ReleaseCapture(): int32 external User name 'ReleaseCapture';
@@ -165,6 +297,7 @@ end procedure;
 // Clear tracked pointer presence in Data and queue a Leave event on WM_MOUSELEAVE.
 public procedure OnLeave(Data: Storage.View);
 begin
+  C.Store(Data.OverMaximize, false);
   C.Store(Data.PointerInside, false);
   Storage.Push(
     Data, Events.Event(
@@ -186,6 +319,11 @@ public procedure Pointer(
 );
 begin
   var Position: Point := Point(X := Coordinate(Param), Y := Coordinate(Param shr 16));
+  const NonClient: boolean := (Message >= $a0) and (Message <= $a3);
+  if NonClient and (ToClient(Id, var Position) = 0) then
+    return;
+  end if;
+
   if (Message = $20a) or (Message = $20e) then
     if ToClient(Id, var Position) = 0 then
       Position := Point(X := C.Load(Data.LastPointerX), Y := C.Load(Data.LastPointerY));
@@ -195,6 +333,32 @@ begin
     end if;
 
     const Delta: int32 := Coordinate(cast ((Key shr 16) and $ffff) as int64);
+    var FromDevice: Source := Source();
+    if (Message = $20a) and ((Key and 8) <> 0) and (Delta <> 0)
+      and (CurrentSource(var FromDevice) <> 0) and (FromDevice.Device = 16)
+    then
+      const Ratio: float32 := 1.0 + (cast (if Delta > 0 then
+        Delta
+      else
+        -Delta
+      end if) as float32) / 1200.0;
+      Storage.Push(
+        Data, Events.Event(
+          Kind := Events.Kind.Pinch, X := Position.X, Y := Position.Y,
+          Factor := if Delta > 0 then
+            Ratio
+          else
+            1.0 / Ratio
+          end if
+        )
+      );
+      return;
+    end if;
+
+    Storage.Push(
+      Data,
+      Events.Event(Kind := Events.Kind.ScrollPhase, Phase := Events.ScrollSource.Wheel)
+    );
     Storage.Push(
       Data, Events.Event(
         Kind := Events.Kind.Wheel, X := Position.X, Y := Position.Y,
@@ -214,10 +378,17 @@ begin
 
   C.Store(Data.LastPointerX, Position.X);
   C.Store(Data.LastPointerY, Position.Y);
-  if Message = $200 then
-    if not C.Load(Data.PointerInside) then
+  if (Message = $200) or (Message = $a0) then
+    if not C.Load(Data.PointerInside) or (C.Load(Data.OverMaximize) <> NonClient) then
       C.Store(Data.PointerInside, true);
-      var Track: TrackMouse := TrackMouse(Size := 24, Flags := 2, Window := Id, HoverTime := 0);
+      C.Store(Data.OverMaximize, NonClient);
+      var Track: TrackMouse := TrackMouse(
+        Size := 24, Flags := if NonClient then
+          $12
+        else
+          2
+        end if, Window := Id, HoverTime := 0
+      );
       discard TrackMouseEvent(var Track);
     end if;
 
@@ -225,10 +396,11 @@ begin
     return;
   end if;
 
-  const Down: boolean := (Message = $201) or (Message = $204) or (Message = $207) or (Message =
+  const Down: boolean := (Message = $a1) or (Message = $a3) or (Message = $201) or (Message =
+    $204) or (Message = $207) or (Message =
     $20b);
   const Button: int32 := case Message of
-    when $201, $202: 1;
+    when $a1, $a2, $a3, $201, $202: 1;
     when $207, $208: 2;
     when $204, $205: 3;
     else if ((Key shr 16) and 1) <> 0 then
@@ -241,8 +413,11 @@ begin
   if Down then
     C.Store(Data.LastSerial, Serial);
     discard Capture(Id);
-  elsif (Key and $73) = 0 then
+  elsif NonClient or ((Key and $73) = 0) then
+    // ReleaseCapture sends WM_CAPTURECHANGED before we can queue the button up.
+    C.Store(Data.ReleasingCapture, true);
     ReleasePointer(Id);
+    C.Store(Data.ReleasingCapture, false);
   end if;
 
   Storage.Push(

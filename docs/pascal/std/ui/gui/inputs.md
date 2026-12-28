@@ -5,6 +5,9 @@ Use [Views](views.md) for the controls.
 
 ## Text and codes
 
+Set `FieldStyle.Badge` to show a label at the trailing edge of a text field.
+Choose `FieldStyle.BadgeTone` from `Std.Ui.Gui.Feedback.Tone`. Empty text hides the badge.
+
 Use [Field](widgets/field.md) for a labeled line, search or text area.
 Set the mode with `Inputs.Kind`. Set the label, placeholder, hint and validation text with `Inputs.FieldStyle`.
 Use [PasswordStrength](widgets/passwordstrength.md) with the same model value as a masked line.

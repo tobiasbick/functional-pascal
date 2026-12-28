@@ -1,0 +1,274 @@
+// [Documentation](../docs/behavior.md#native-windows-input)
+
+program GalleryWin32;
+
+uses Std.Console as Console;
+uses Std.Interop.C as C;
+uses Std.Process as Process;
+uses Std.Text.Format as Format;
+uses Std.Text.Parse as Parse;
+
+library User
+  windows 'user32.dll';
+end library;
+
+library Gdi
+  windows 'gdi32.dll';
+end library;
+
+library Kernel
+  windows 'kernel32.dll';
+end library;
+
+@C.Layout
+type Point = record
+  X: int32;
+  Y: int32;
+end record;
+
+@C.Layout
+type Rect = record
+  Left: int32;
+  Top: int32;
+  Right: int32;
+  Bottom: int32;
+end record;
+
+// Win64 INPUT with a MOUSEINPUT payload.
+@C.Layout
+type Mouse = record
+  Kind: uint32;
+  Padding: uint32;
+  X: int32;
+  Y: int32;
+  Data: uint32;
+  Flags: uint32;
+  Stamp: uint32;
+  Extra: uint64;
+end record;
+
+function Awareness(Context: int64): int64 external User name 'SetThreadDpiAwarenessContext';
+
+function Owner(Id: uint64; var Pid: uint32): uint32 external User name 'GetWindowThreadProcessId';
+
+function Foreground(): uint64 external User name 'GetForegroundWindow';
+
+function Activate(Id: uint64): int32 external User name 'SetForegroundWindow';
+
+function AtPoint(Packed: int64): uint64 external User name 'WindowFromPoint';
+
+function Dpi(Id: uint64): uint32 external User name 'GetDpiForWindow';
+
+function Client(Id: uint64; var Area: Rect): int32 external User name 'GetClientRect';
+
+function Screen(Id: uint64; var P: Point): int32 external User name 'ClientToScreen';
+
+function Cursor(var P: Point): int32 external User name 'GetCursorPos';
+
+function Move(X: int32; Y: int32): int32 external User name 'SetCursorPos';
+
+function Send(Count: uint32; var Item: Mouse; Bytes: int32): uint32 external User name 'SendInput';
+
+function Hit(
+  Id: uint64;
+  Msg: uint32;
+  Key: uint64;
+  Param: int64
+): int64 external User name 'SendMessageW';
+
+function Zoomed(Id: uint64): int32 external User name 'IsZoomed';
+
+function Minimized(Id: uint64): int32 external User name 'IsIconic';
+
+function Context(Id: uint64): uint64 external User name 'GetDC';
+
+function Release(Id: uint64; Dc: uint64): int32 external User name 'ReleaseDC';
+
+function Pixel(Dc: uint64; X: int32; Y: int32): uint32 external Gdi name 'GetPixel';
+
+function MemoryDc(Dc: uint64): uint64 external Gdi name 'CreateCompatibleDC';
+
+function Bitmap(Dc: uint64; W: int32; H: int32): uint64 external Gdi name 'CreateCompatibleBitmap';
+
+function SelectImage(Dc: uint64; Image: uint64): uint64 external Gdi name 'SelectObject';
+
+function FreeImage(Image: uint64): int32 external Gdi name 'DeleteObject';
+
+function FreeDc(Dc: uint64): int32 external Gdi name 'DeleteDC';
+
+function PrintClient(Id: uint64; Dc: uint64; Flags: uint32): int32 external User name 'PrintWindow';
+
+procedure WaitMs(Delay: uint32) external Kernel name 'Sleep';
+
+procedure Check(Valid: boolean; Detail: string);
+begin
+  if not Valid then
+    panic(Detail);
+  end if;
+end procedure;
+
+function Px(Id: uint64; Value: int32): int32;
+begin
+  return cast ((cast Value as int64 * cast Dpi(Id) as int64 + 48) div 96) as int32;
+end function;
+
+function Position(Id: uint64; X: int32; Y: int32): Point;
+begin
+  var P: Point := Point(X := Px(Id, X), Y := Px(Id, Y));
+  if X < 0 then
+    var Area: Rect := Rect();
+    Check(Client(Id, var Area) <> 0, 'client bounds');
+    P.X := Area.Right + P.X;
+  end if;
+
+  Check(Screen(Id, var P) <> 0, 'client to screen');
+  return P;
+end function;
+
+function Region(Id: uint64; P: Point): int64;
+begin
+  return Hit(Id, $84, 0, (cast P.X as int64 and $ffff) or ((cast P.Y as int64 and $ffff) shl 16));
+end function;
+
+procedure Hover(Id: uint64; P: Point);
+begin
+  Check(Move(P.X, P.Y) <> 0, 'move pointer');
+  WaitMs(55);
+  var Actual: Point := Point();
+  Check(Cursor(var Actual) <> 0, 'cursor position');
+  Check(Actual = P, $"Pointer moved during test: {Actual.X - P.X}, {Actual.Y - P.Y}");
+  Check(
+    AtPoint((cast P.X as int64 and $ffffffff) or (cast P.Y as int64 shl 32)) = Id,
+    'Gallery obscured'
+  );
+end procedure;
+
+procedure Click(Id: uint64; P: Point; Twice: boolean);
+begin
+  Hover(Id, P);
+  var Down: Mouse := Mouse(Flags := 2);
+  var Up: Mouse := Mouse(Flags := 4);
+  for I: int64 := 1 to (if Twice then
+    2
+  else
+    1
+  end if) do
+    Check(Foreground() = Id, 'Gallery lost focus before click');
+    Check(Send(1, var Down, 40) = 1, 'press');
+    WaitMs(65);
+    Check(Send(1, var Up, 40) = 1, 'release');
+    WaitMs(55);
+  end for;
+
+  WaitMs(550);
+end procedure;
+
+procedure Resize(Id: uint64);
+begin
+  var Before: Rect := Rect();
+  var After: Rect := Rect();
+  Check(Client(Id, var Before) <> 0, 'client before resize');
+  const Edge: Point := Position(Id, -3, 120);
+  Check(Region(Id, Edge) = 11, 'right edge hit');
+  Hover(Id, Edge);
+  Check(Foreground() = Id, 'Gallery lost focus before resize');
+  var Down: Mouse := Mouse(Flags := 2);
+  var Up: Mouse := Mouse(Flags := 4);
+  Check(Send(1, var Down, 40) = 1, 'press edge');
+  WaitMs(110);
+  const Moved: int32 := Move(Edge.X - 60, Edge.Y);
+  WaitMs(180);
+  Check(Send(1, var Up, 40) = 1, 'release edge');
+  WaitMs(350);
+  Check((Moved <> 0) and (Client(Id, var After) <> 0), 'client after resize');
+  Check((Before.Right > After.Right) and (Before.Bottom = After.Bottom), 'drag right edge');
+end procedure;
+
+// Read the composited client, including GPU presentation, without capturing other windows.
+function Selection(Id: uint64): Point;
+begin
+  var Area: Rect := Rect();
+  Check(Client(Id, var Area) <> 0, 'client size');
+  const Dc: uint64 := Context(Id);
+  Check(Dc <> 0, 'window DC');
+  const Copy: uint64 := MemoryDc(Dc);
+  const Image: uint64 := Bitmap(Dc, Area.Right, Area.Bottom);
+  Check(Release(Id, Dc) <> 0, 'release DC');
+  Check((Image <> 0) and (Copy <> 0), 'capture allocation');
+  const Previous: uint64 := SelectImage(Copy, Image);
+  const Painted: int32 := PrintClient(Id, Copy, 3);
+  const Home: uint32 := Pixel(Copy, Px(Id, 185), Px(Id, 158));
+  const Buttons: uint32 := Pixel(Copy, Px(Id, 185), Px(Id, 192));
+  discard SelectImage(Copy, Previous);
+  discard FreeImage(Image);
+  discard FreeDc(Copy);
+  Check((Painted <> 0) and (Home <> $ffffffff) and (Buttons <> $ffffffff), 'sidebar pixels');
+  return Point(X := cast Home as int32, Y := cast Buttons as int32);
+end function;
+
+begin
+  const Args: array of string := Process.Arguments();
+  Check(Args.Length() = 2, 'Pass the gallery HWND and process ID');
+  const Id: uint64 := cast Parse.Int64(Args[0], Format.Radix.Decimal).Unwrap() as uint64;
+  const Expected: int64 := Parse.Int64(Args[1], Format.Radix.Decimal).Unwrap();
+  var Pid: uint32 := 0;
+  Check((Owner(Id, var Pid) <> 0) and (cast Pid as int64 = Expected), 'Gallery owner');
+  Check(Awareness(-4) <> 0, 'DPI awareness');
+  var Original: Point := Point();
+  Check(Cursor(var Original) <> 0, 'cursor position');
+  Check(Zoomed(Id) = 0, 'Start with a restored window');
+  const Caption: Point := Position(Id, 350, 20);
+  const Max: Point := Position(Id, -69, 20);
+  const Buttons: Point := Position(Id, 95, 192);
+  Check(Region(Id, Caption) = 2, 'caption hit');
+  Check(Region(Id, Buttons) = 1, 'sidebar hit');
+  Check(Region(Id, Max) = 9, 'maximize hit');
+  Check(Region(Id, Position(Id, 1, 120)) = 10, 'resize hit');
+  if Foreground() <> Id then
+    discard Activate(Id);
+    WaitMs(350);
+    if Foreground() <> Id then
+      // Only activate a visible, unobscured gallery on its empty content margin.
+      Hover(Id, Position(Id, 255, 75));
+      var Down: Mouse := Mouse(Flags := 2);
+      var Up: Mouse := Mouse(Flags := 4);
+      Check(Send(1, var Down, 40) = 1, 'activate gallery');
+      Check(Send(1, var Up, 40) = 1, 'release');
+      WaitMs(350);
+    end if;
+  end if;
+
+  Check(Foreground() = Id, 'Gallery lost focus');
+  Hover(Id, Caption);
+  const Before: Point := Selection(Id);
+  Click(Id, Buttons, false);
+  Hover(Id, Caption);
+  WaitMs(450);
+  const After: Point := Selection(Id);
+  Console.WriteLn($"DPI {Dpi(Id)} sidebar {Before.X}/{Before.Y} -> {After.X}/{After.Y}");
+  Click(Id, Max, false);
+  const Enlarged: boolean := Zoomed(Id) <> 0;
+  Console.WriteLn($"maximize {Enlarged}");
+  if Enlarged then
+    Click(Id, Position(Id, -69, 20), false);
+    Check(Zoomed(Id) = 0, 'restore button');
+  end if;
+
+  Click(Id, Caption, true);
+  Check(Zoomed(Id) <> 0, 'double-click maximize');
+  Click(Id, Position(Id, 85, 20), true);
+  Check(Zoomed(Id) = 0, 'double-click restore');
+  Resize(Id);
+  Click(Id, Position(Id, -115, 20), false);
+  Check(Minimized(Id) <> 0, 'minimize button');
+  Check(Move(Original.X, Original.Y) <> 0, 'restore cursor');
+  Check(
+    (Before.X <> Before.Y) and (Before.X = After.Y) and (Before.Y = After.X),
+    'Sidebar selection did not move to Buttons'
+  );
+  Check(Enlarged, 'Maximize button failed');
+  Console.WriteLn('PASS Windows gallery input');
+end;
+
+end program;
+

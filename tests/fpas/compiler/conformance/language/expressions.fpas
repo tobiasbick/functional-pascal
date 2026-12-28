@@ -280,6 +280,56 @@ begin
 end procedure;
 
 @Test.Fact
+procedure RejectsUnprovenFloatCastsInBothCommandsAndTheCheckCache();
+begin
+  for Source: string in ['float16', 'float32', 'float64', 'float128'] do
+    Harness.RejectDeclarations(
+      'function Convert(X: ' + Source + '): int32; begin return cast X as int32; end function;',
+      ['error FP3100', 'Float-to-integer cast requires an integral value']
+    );
+  end for;
+
+  Harness.RejectDeclarations(
+    'function Fill(Width: int32; Fraction: float64): uint32;'#10 +
+    'begin return cast (cast (Width - 2) as float64 * Fraction) as uint32; end function;',
+    ['error FP3100', 'Std.Math.Round']
+  );
+  Harness.RejectDeclarations(
+    'function Floor(X: float64): float64; begin return X; end function;'#10 +
+    'function F(X: float64): int64; begin return cast Floor(X) as int64; end function;',
+    ['error FP3100']
+  );
+  Harness.RejectStatements(
+    'var X: float64 := 3.0; X := 1.5; discard cast X as int32;',
+    ['error FP3100']
+  );
+  Harness.RejectDeclarations(
+    'function F(X: float64): int64; begin return cast (if X > 0.0 then 1.0 else X end if) as int64; end function;',
+    ['error FP3100']
+  );
+end procedure;
+
+@Test.Fact
+procedure BuildsProvenFloatCastsAndExplicitExactConversions();
+begin
+  Harness.RunSource(
+    'program Pixels; uses Std.Math as M;'#10 +
+    'function Draw(X: float64): int32; begin'#10 +
+    '  const Low: float64 := M.Floor(X);'#10 +
+    '  const High: float64 := if X > 0.0 then M.Ceiling(X) else 0.0 end if;'#10 +
+    '  return cast ((High - Low) * 2.0) as int32;'#10 +
+    'end function;'#10 +
+    'begin'#10 +
+    '  if (Draw(3.2) <> 2) or (cast M.Truncate(-1.75) as int64 <> -1)'#10 +
+    '    or (cast M.Round(2.5) as int8 <> 2) or (cast M.RoundAwayFromZero(2.5) as uint8 <> 3)'#10 +
+    '    or (cast 42.0 as int32 <> 42) or (M.ExactInt64(-3.0) <> -3)'#10 +
+    '    or (M.ExactUInt128(18446744073709551617.0) <> 18446744073709551617)'#10 +
+    '  then panic(''incorrect conversion''); end if;'#10 +
+    'end; end program;', 0, '', []
+  );
+end procedure;
+
+@Test.Fact
 procedure RejectsNegativeUint8();
 begin
   Harness.RejectStatements('  const A: uint8 := -1;', ['Integer literal out of range']);

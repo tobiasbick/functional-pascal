@@ -304,7 +304,7 @@ begin
     WholeSecondsInDay := WholeSecondsInDay - 1;
   end if;
 
-  const TotalSeconds: int64 := (cast DaysWhole as int64) * 86400 + WholeSecondsInDay;
+  const TotalSeconds: int64 := Math.ExactInt64(DaysWhole) * 86400 + WholeSecondsInDay;
   return case Time.FromUnix(TotalSeconds, Nanoseconds) of
     when Ok(const Instant: Time.Instant): Ok(Instant);
     when Error(_): Error(Model.AstronomyError.OutOfRange);

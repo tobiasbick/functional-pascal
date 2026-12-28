@@ -3,6 +3,7 @@
 unit Std.Ui.Gui.Inputs;
 
 uses Std.Interop.C as C;
+uses Std.Ui.Gui.Feedback as Feedback;
 uses Std.Ui.Gui.Layout as Layout;
 uses Std.Ui.Gui.Navigation as Nav;
 
@@ -22,6 +23,10 @@ public type FieldStyle = record
   public Prefix: string := '';
   // Fixed text after the editable value.
   public Suffix: string := '';
+  // Trailing badge text. Empty text hides the badge.
+  public Badge: string := '';
+  // Color of the trailing badge.
+  public BadgeTone: Feedback.Tone := Feedback.Tone.Neutral;
   // Requested field width.
   public Width: Layout.Extent := Layout.Extent.Fit;
   // Editor to present.

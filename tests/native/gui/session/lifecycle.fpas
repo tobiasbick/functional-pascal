@@ -541,6 +541,21 @@ begin
 
   Assert.IsTrue(Core.FocusedId(CaretEng.Ui) <> 0);
   Assert.IsTrue(SawCaretWakeup);
+  Assert.IsTrue(Platform.TakeCommands(CaretEng.Bridge).Document is Some(_));
+  GuiSession.IngestWindowEvent(var CaretEng, Window.Event(Kind := Window.Kind.Edit, Text := '🚀a'));
+  discard GuiSession.Step(var CaretEng, NowMs + 16, None).Unwrap();
+  const Inserted: Window.Document := Platform.TakeCommands(CaretEng.Bridge).Document.Unwrap();
+  Assert.Equal('🚀a', Inserted.Text);
+  Assert.Equal(cast 2 as int32, Inserted.Cursor);
+  GuiSession.IngestWindowEvent(
+    var CaretEng,
+    Window.Event(Kind := Window.Kind.Edit, StartCp := 1, DeleteCp := 1, Text := 'é')
+  );
+  discard GuiSession.Step(var CaretEng, NowMs + 32, None).Unwrap();
+  Assert.Equal('🚀é', Platform.TakeCommands(CaretEng.Bridge).Document.Unwrap().Text);
+  GuiSession.IngestWindowEvent(var CaretEng, Window.Event(Kind := Window.Kind.Edit, DeleteCp := 1));
+  discard GuiSession.Step(var CaretEng, NowMs + 48, None).Unwrap();
+  Assert.Equal('é', Platform.TakeCommands(CaretEng.Bridge).Document.Unwrap().Text);
   GuiSession.Close(var CaretEng);
 
   // Part B: Tooltip hover timer schedules a positive finite CUI wakeup deadline.
@@ -664,6 +679,14 @@ begin
   Assert.Equal(0, F3.WidgetMessages);
   Assert.IsFalse(Eng.NeedsRedraw);
   Assert.IsTrue(Core.GeometryHash(Eng.Ui) <> HashBefore);
+
+  // A tap queues a release for the next frame. One more redraw settles that release.
+  Assert.IsTrue(Core.NeedsRedraw(Eng.Ui));
+  NowMs := GuiSession.ComputeDeadline(Eng, NowMs).Unwrap();
+  const F4: GuiSession.FrameStep := GuiSession.Step(var Eng, NowMs, None).Unwrap();
+  Assert.IsTrue(F4.RanFrame and F4.Presented);
+  Assert.Equal(0, F4.WidgetMessages);
+  Assert.Equal(1, Mvu.Model(Eng.Mvu).Count);
   Assert.IsTrue(GuiSession.ComputeDeadline(Eng, NowMs) is None);
 
   GuiSession.Close(var Eng);
@@ -1062,6 +1085,26 @@ end function;
 public function RunKeyMapAndRouterContracts(): boolean;
 ensures (Passed: boolean): Passed;
 begin
+  var Gestures: Router.State := Router.State();
+  Router.EnqueueWindowEvent(
+    var Gestures,
+    Window.Event(Kind := Window.Kind.ScrollPhase, Phase := Window.ScrollSource.Fingers)
+  );
+  Router.EnqueueWindowEvent(var Gestures, Window.Event(Kind := Window.Kind.Wheel, DeltaY := 120));
+  Router.EnqueueWindowEvent(
+    var Gestures,
+    Window.Event(Kind := Window.Kind.ScrollPhase, Phase := Window.ScrollSource.Momentum)
+  );
+  Router.EnqueueWindowEvent(var Gestures, Window.Event(Kind := Window.Kind.Pinch, Factor := 1.5));
+  Router.EnqueueWindowEvent(var Gestures, Window.Event(Kind := Window.Kind.Edit, DeleteCp := 1));
+  Router.EnqueueWindowEvent(var Gestures, Window.Event(Kind := Window.Kind.Edit, Text := 'é'));
+  Assert.Equal(2, Router.TakeBatch(var Gestures).PreFrame.Length());
+  for Frame: int64 := 1 to 4 do
+    Assert.Equal(1, Router.TakeBatch(var Gestures).PreFrame.Length());
+  end for;
+
+  Assert.Equal(0, Gestures.Queue.Length());
+
   // KeyMap.KeyFromWindow: mapped, modifier-only, and unmapped physical scan codes.
   Assert.Equal(Core.Key.Escape, KeyMap.KeyFromWindow(1));
   Assert.Equal(Core.Key.Digit1, KeyMap.KeyFromWindow(2));
@@ -1248,7 +1291,7 @@ begin
       Assert.Equal(cast 100.0 as float32, X);
       Assert.Equal(cast 50.0 as float32, Y);
       Assert.Equal(cast 7 as uint64, Rev);
-    when Router.Input.PointerButton(_, _, _, _, _, _), Router.Input.PointerLeave, Router.Input.CaptureLost, Router.Input.Scroll(_, _, _), Router.Input.Key(_, _, _, _), Router.Input.Text(_), Router.Input.Focus(_), Router.Input.FileHover(_, _, _, _), Router.Input.FileDrop(_, _, _, _):
+    when Router.Input.PointerButton(_, _, _, _, _, _), Router.Input.PointerLeave, Router.Input.CaptureLost, Router.Input.Scroll(_, _, _), Router.Input.Native(_), Router.Input.Key(_, _, _, _), Router.Input.Text(_), Router.Input.Focus(_), Router.Input.FileHover(_, _, _, _), Router.Input.FileDrop(_, _, _, _):
       Assert.Fail('Expected PointerMove scaled by Event.Scale');
   end case;
 
@@ -1268,7 +1311,7 @@ begin
       Assert.Equal(cast 100.0 as float32, X);
       Assert.Equal(cast 50.0 as float32, Y);
       Assert.Equal(cast 8 as uint64, Rev);
-    when Router.Input.PointerButton(_, _, _, _, _, _), Router.Input.PointerLeave, Router.Input.CaptureLost, Router.Input.Scroll(_, _, _), Router.Input.Key(_, _, _, _), Router.Input.Text(_), Router.Input.Focus(_), Router.Input.FileHover(_, _, _, _), Router.Input.FileDrop(_, _, _, _):
+    when Router.Input.PointerButton(_, _, _, _, _, _), Router.Input.PointerLeave, Router.Input.CaptureLost, Router.Input.Scroll(_, _, _), Router.Input.Native(_), Router.Input.Key(_, _, _, _), Router.Input.Text(_), Router.Input.Focus(_), Router.Input.FileHover(_, _, _, _), Router.Input.FileDrop(_, _, _, _):
       Assert.Fail('Expected PointerMove scaled by Event.Dpi / 96');
   end case;
 
@@ -1288,7 +1331,7 @@ begin
       Assert.Equal(cast 42.0 as float32, X);
       Assert.Equal(cast 17.0 as float32, Y);
       Assert.Equal(cast 9 as uint64, Rev);
-    when Router.Input.PointerButton(_, _, _, _, _, _), Router.Input.PointerLeave, Router.Input.CaptureLost, Router.Input.Scroll(_, _, _), Router.Input.Key(_, _, _, _), Router.Input.Text(_), Router.Input.Focus(_), Router.Input.FileHover(_, _, _, _), Router.Input.FileDrop(_, _, _, _):
+    when Router.Input.PointerButton(_, _, _, _, _, _), Router.Input.PointerLeave, Router.Input.CaptureLost, Router.Input.Scroll(_, _, _), Router.Input.Native(_), Router.Input.Key(_, _, _, _), Router.Input.Text(_), Router.Input.Focus(_), Router.Input.FileHover(_, _, _, _), Router.Input.FileDrop(_, _, _, _):
       Assert.Fail('Expected PointerMove with fallback scale 1.0');
   end case;
 
@@ -1316,7 +1359,7 @@ begin
       Assert.Equal(cast 100.0 as float32, Y);
       Assert.Equal(cast 10 as uint64, Rev);
       Assert.Equal(cast 55 as uint32, Ser);
-    when Router.Input.PointerMove(_, _, _), Router.Input.PointerLeave, Router.Input.CaptureLost, Router.Input.Scroll(_, _, _), Router.Input.Key(_, _, _, _), Router.Input.Text(_), Router.Input.Focus(_), Router.Input.FileHover(_, _, _, _), Router.Input.FileDrop(_, _, _, _):
+    when Router.Input.PointerMove(_, _, _), Router.Input.PointerLeave, Router.Input.CaptureLost, Router.Input.Scroll(_, _, _), Router.Input.Native(_), Router.Input.Key(_, _, _, _), Router.Input.Text(_), Router.Input.Focus(_), Router.Input.FileHover(_, _, _, _), Router.Input.FileDrop(_, _, _, _):
       Assert.Fail('Expected PointerButton for valid button code');
   end case;
 
@@ -1338,7 +1381,7 @@ begin
       Assert.Equal(cast 3.0 as float32, Dx);
       Assert.Equal(cast -6.0 as float32, Dy);
       Assert.Equal(cast 11 as uint64, Rev);
-    when Router.Input.PointerMove(_, _, _), Router.Input.PointerButton(_, _, _, _, _, _), Router.Input.PointerLeave, Router.Input.CaptureLost, Router.Input.Key(_, _, _, _), Router.Input.Text(_), Router.Input.Focus(_), Router.Input.FileHover(_, _, _, _), Router.Input.FileDrop(_, _, _, _):
+    when Router.Input.PointerMove(_, _, _), Router.Input.PointerButton(_, _, _, _, _, _), Router.Input.PointerLeave, Router.Input.CaptureLost, Router.Input.Native(_), Router.Input.Key(_, _, _, _), Router.Input.Text(_), Router.Input.Focus(_), Router.Input.FileHover(_, _, _, _), Router.Input.FileDrop(_, _, _, _):
       Assert.Fail('Expected Scroll event from Wheel');
   end case;
 
@@ -1379,7 +1422,7 @@ begin
       Assert.IsTrue(Down);
       Assert.Equal(Core.ModShift + Core.ModControl, Mods);
       Assert.IsTrue(Rep);
-    when Router.Input.PointerMove(_, _, _), Router.Input.PointerButton(_, _, _, _, _, _), Router.Input.PointerLeave, Router.Input.CaptureLost, Router.Input.Scroll(_, _, _), Router.Input.Text(_), Router.Input.Focus(_), Router.Input.FileHover(_, _, _, _), Router.Input.FileDrop(_, _, _, _):
+    when Router.Input.PointerMove(_, _, _), Router.Input.PointerButton(_, _, _, _, _, _), Router.Input.PointerLeave, Router.Input.CaptureLost, Router.Input.Scroll(_, _, _), Router.Input.Native(_), Router.Input.Text(_), Router.Input.Focus(_), Router.Input.FileHover(_, _, _, _), Router.Input.FileDrop(_, _, _, _):
       Assert.Fail('Expected Key event');
   end case;
 
@@ -1391,7 +1434,7 @@ begin
       Assert.Equal(cast 40.0 as float32, X);
       Assert.Equal(cast 20.0 as float32, Y);
       Assert.Equal(cast 12 as uint64, Rev);
-    when Router.Input.PointerMove(_, _, _), Router.Input.PointerButton(_, _, _, _, _, _), Router.Input.PointerLeave, Router.Input.CaptureLost, Router.Input.Scroll(_, _, _), Router.Input.Key(_, _, _, _), Router.Input.Text(_), Router.Input.Focus(_), Router.Input.FileDrop(_, _, _, _):
+    when Router.Input.PointerMove(_, _, _), Router.Input.PointerButton(_, _, _, _, _, _), Router.Input.PointerLeave, Router.Input.CaptureLost, Router.Input.Scroll(_, _, _), Router.Input.Native(_), Router.Input.Key(_, _, _, _), Router.Input.Text(_), Router.Input.Focus(_), Router.Input.FileDrop(_, _, _, _):
       Assert.Fail('Expected FileHover event');
   end case;
 

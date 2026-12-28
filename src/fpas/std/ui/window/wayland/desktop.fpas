@@ -8,6 +8,7 @@ uses Std.Time as Time;
 uses Std.Ui.Window.Model as Model;
 uses Std.Ui.Window.Storage as Storage;
 uses Std.Ui.Window.Wayland.Client as Client;
+uses Std.Ui.Window.Wayland.Composition as Composition;
 uses Std.Ui.Window.Wayland.Connection as Connection;
 uses Std.Ui.Window.Wayland.Data_Device as DataDevice;
 uses Std.Ui.Window.Wayland.Layout as Layout;
@@ -166,6 +167,13 @@ begin
   Text.Cleanup(Data);
   Services.Cleanup(Data, Healthy);
   if Healthy then
+    Composition.Close(Data);
+    if C.Load(W.TextV1) then
+      Client.Drop(W.TextManager);
+    else
+      Client.Release(W.TextManager, 0);
+    end if;
+
     Client.Release(W.Top, 0);
     Client.Release(W.Role, 0);
     Client.Release(Data.Id, 0);
@@ -177,6 +185,15 @@ begin
     Client.Drop(W.Base);
   end if;
 
+  if Healthy then
+    Client.Release(W.Pinch, 0);
+  else
+    Client.Drop(W.Pinch);
+    Client.Drop(W.TextInput);
+    Client.Drop(W.TextManager);
+  end if;
+
+  Client.Drop(W.Gestures);
   Client.Drop(W.Keyboard);
   Client.Drop(W.Pointer);
   Client.Drop(W.Seat);

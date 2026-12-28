@@ -334,7 +334,7 @@ begin
       panic('Incorrect quantity conversion');
     end if;
 
-    Sum := Sum + cast Length.ToMeters() as int64 + Wire.Length();
+    Sum := Sum + Math.ExactInt64(Length.ToMeters()) + Wire.Length();
   end for;
 
   return Sum;

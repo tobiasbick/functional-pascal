@@ -227,6 +227,59 @@ begin
   return ArrayList.Finish(Units);
 end function;
 
+function UnitsBefore(Data: Storage.View; Offset: int32): int64;
+begin
+  return EncodeUtf16(
+    C.CopyTextBytes(C.Element(Data.Document, 0), cast Offset as int64)
+  ).Length() - 1;
+end function;
+
+// Return the required IMR_DOCUMENTFEED size in bytes for Data. Fill Buffer
+// with RECONVERTSTRING and UTF-16 text if supplied. Return zero on refusal.
+public function DocumentFeed(Data: Storage.View; Buffer: option of cpointer of uint32): int64;
+ensures (Size: int64): Size >= 0;
+begin
+  if not C.Load(Data.Editing) or C.Load(Data.Password) then
+    return 0;
+  end if;
+  const Units: array of uint16 := EncodeUtf16(C.CopyText(C.Element(Data.Document, 0)));
+  const Size: int64 := 32 + 2 * Units.Length();
+  if Buffer is None then
+    return Size;
+  end if;
+  const Header: cpointer of uint32 := Buffer.Unwrap();
+  if (cast C.Load(Header) as int64) < Size then
+    return 0;
+  end if;
+  const A: int64 := UnitsBefore(Data, C.Load(Data.Anchor));
+  const B: int64 := UnitsBefore(Data, C.Load(Data.CursorByte));
+  const First: int64 := if A < B then
+    A
+  else
+    B
+  end if;
+  const Count: int64 := A + B - 2 * First;
+  const Fields: array of int64 := [
+    Size,
+    0,
+    Units.Length() - 1,
+    32,
+    Count,
+    2 * First,
+    Count,
+    2 * First
+  ];
+  for I: int64 := 0 to 7 do
+    C.Store(C.Offset(Header, I), cast Fields[I] as uint32);
+  end for;
+  const Destination: cpointer of uint16 := C.Assume(C.Erase(C.Offset(Header, 8)));
+  for I: int64 := 0 to Units.Length() - 1 do
+    C.Store(C.Offset(Destination, I), Units[I]);
+  end for;
+
+  return Size;
+end function;
+
 // Decode a Win32 WM_CHAR UTF-16 code unit in Key for Data, combining UTF-16 surrogate pairs
 // across consecutive messages and queueing non-empty filtered UTF-8 text.
 public procedure OnChar(Data: Storage.View; Key: uint64);

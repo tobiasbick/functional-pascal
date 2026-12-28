@@ -254,6 +254,10 @@ public type InputEventKind = enum
   Touch = 7;
   // Touch contact movement.
   TouchMove = 8;
+  // Trackpad gesture state.
+  ScrollPhase = 9;
+  // Relative zoom factor.
+  Pinch = 10;
 end enum;
 
 // ABI of cui_input_event for cui_dispatch_input.
@@ -279,6 +283,10 @@ public type InputEvent = record
   public Focused: boolean := false;
   // Borrowed NUL-terminated UTF-8 payload for Text events.
   public Text: option of cpointer of C.Char := None;
+  // Scroll phase for subsequent deltas.
+  public Phase: int32 := 0;
+  // Relative pinch factor.
+  public Scale: float32 := 0.0;
 end record;
 
 // ABI of cui_window_frame reported to custom title bars.
@@ -288,6 +296,10 @@ public type WindowFrame = record
   public Maximized: boolean := false;
   // Whether the host window can be resized and maximized.
   public Resizable: boolean := false;
+  // True if the platform draws the window controls.
+  public SystemButtons: boolean := false;
+  // Reserved window control area in points.
+  public SystemButtonsRect: Rect := Rect();
 end record;
 
 // Custom title-bar window button actions matching cui_window_button.
@@ -333,6 +345,17 @@ public type TextureUpdateFn = cpointer of procedure(
   Height: int32;
   Pixels: option of cpointer of C.Untyped;
   Stride: int32
+);
+
+// Receive the borrowed UTF-8 document and selection in code points.
+// User identifies the host, Password marks secret text and Edit identifies the editor.
+public type SetEditDocFn = cpointer of procedure(
+  User: cpointer of C.Untyped;
+  Text: option of cpointer of C.Char;
+  StartCp: int32;
+  EndCp: int32;
+  Password: boolean;
+  Edit: option of cpointer of C.Untyped
 );
 
 // Renderer callback that releases a texture handle.
@@ -434,6 +457,8 @@ public type PlatformIface = record
   public WindowFrame: option of WindowFrameFn := None;
   // Optional custom title-bar button hook.
   public WindowButton: option of WindowButtonFn := None;
+  // Optional IME synchronization callback.
+  public SetEditDoc: option of SetEditDocFn := None;
 end record;
 
 // ABI of cui_allocator. Leave callbacks None to use CUI's default allocator.
@@ -838,6 +863,57 @@ public procedure InputScroll(
   Dx: float32;
   Dy: float32
 ) external Cui name 'cui_input_scroll';
+
+// Send a relative pinch factor to Ui.
+public procedure InputPinch(Ui: Context; Scale: float32) external Cui name 'cui_input_pinch';
+
+// Set the spacing multiplier for buttons and inspectors on Ui.
+public procedure SetSpacing(Ui: Context; Factor: float32) external Cui name 'fpas_cui_set_spacing';
+
+// Set the source of subsequent scroll deltas on Ui.
+public procedure InputScrollPhase(
+  Ui: Context;
+  Phase: int32
+) external Cui name 'cui_input_scroll_phase';
+
+// Select the code point range StartCp to EndCp in the focused field of Ui.
+public procedure InputSelection(
+  Ui: Context;
+  StartCp: int32;
+  EndCp: int32
+) external Cui name 'cui_input_selection';
+
+// Replace Count code points from StartCp in Ui with UTF-8 Text.
+public procedure InputReplace(
+  Ui: Context;
+  StartCp: int32;
+  Count: int32;
+  Text: cpointer of C.Char
+) external Cui name 'cui_input_replace';
+
+// Replace Count code points from StartCp with UTF-8 Text and set BaseCp and ExtentCp in Ui.
+public procedure InputReplaceSelection(
+  Ui: Context;
+  StartCp: int32;
+  Count: int32;
+  Text: cpointer of C.Char;
+  BaseCp: int32;
+  ExtentCp: int32
+) external Cui name 'cui_input_replace_sel';
+
+// Register Bounds for zoom target Id in Ui.
+public procedure PinchRegion(
+  Ui: Context;
+  Id: uint32;
+  Bounds: Rect
+) external Cui name 'cui_pinch_region';
+
+// Return true and write Scale if target Id received a pinch in Ui.
+public function PinchTake(
+  Ui: Context;
+  Id: uint32;
+  Scale: cpointer of float32
+): boolean external Cui name 'cui_pinch_take';
 
 // Feed keyboard KeyCode transition Down with modifier bitmask Mods.
 public procedure InputKey(

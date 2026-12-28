@@ -9,6 +9,7 @@ uses Std.Ui.Window.Model as Model;
 uses Std.Ui.Window.Storage as Storage;
 uses Std.Ui.Window.X11.Clipboard as X11Clipboard;
 uses Std.Ui.Window.X11.Dnd as Dnd;
+uses Std.Ui.Window.X11.Gestures as Gestures;
 uses Std.Ui.Window.X11.Input as Input;
 uses Std.Ui.Window.X11.Properties as Properties;
 uses Std.Ui.Window.X11.RandR as RandR;
@@ -218,6 +219,7 @@ begin
   X11Clipboard.Open(Data);
   Dnd.Open(Data);
   RandR.Discover(Data);
+  Gestures.SelectPinch(Data);
   const Mapped: int64 := Properties.Status(Connection, Map(Connection, Id));
   if Mapped <> 0 then
     return Some(Model.WindowError.Native('xcb_map_window', Mapped));

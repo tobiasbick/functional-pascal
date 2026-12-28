@@ -68,6 +68,11 @@ Expect `PASS Buttons.SaveSendsOneMessage`. If the rectangle has zero width, chec
 
 ## Inspect a frame
 
+Send `Input.ScrollPhase` before the scroll deltas. Use 0 for a wheel, 1 for fingers, 2 for momentum and 3 for cancellation.
+`Input.Pinch` sends a zoom factor at the pointer. A factor of 1.1 zooms in by 10 percent.
+`Input.Selection`, `Input.Replace` and `Input.ReplaceSelection` address the focused field in Unicode code points.
+Send at most one selection and one replacement per frame. Use `ReplaceSelection` to set the resulting selection in the same edit.
+
 `Run` creates a fresh context at scale one with reduced motion. Return observations from the callback.
 Make assertions after `Run` releases editor buffers and destroys the context. Never keep a copy of the driver.
 Return a failed lookup as a result when the test must report an error.

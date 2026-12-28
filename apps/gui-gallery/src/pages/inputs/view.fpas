@@ -2,6 +2,8 @@
 
 unit Pages.Inputs.View;
 
+uses Std.Text.Strings as Strings;
+uses Std.Ui.Gui.Feedback as Feedback;
 uses Std.Ui.Gui.Icons as Icons;
 uses Std.Ui.Gui.Inputs as Fields;
 uses Std.Ui.Gui.Layout as Layout;
@@ -60,11 +62,16 @@ end function;
 
 function TextFields(S: Local.State): View;
 begin
+  const Verified: boolean := Strings.IndexOf(S.Email, '@') is Some(_);
   const Items: array of View := [
     View.Field(
       'name',
       S.Name,
-      Fields.FieldStyle(Label := 'Full name', Placeholder := 'Maya Okafor', Capacity := 64),
+      Fields.FieldStyle(
+        Label := 'Full name',
+        Placeholder := 'Maya Okafor',
+        Capacity := 64
+      ),
       function(Value: string): Local.Message begin
         return Local.Message.Name(Value);
       end function
@@ -74,6 +81,16 @@ begin
       S.Email,
       Fields.FieldStyle(
         Label := 'Email',
+        Badge := if Verified then
+          'Verified'
+        else
+          'Optional'
+        end if,
+        BadgeTone := if Verified then
+          Feedback.Tone.Success
+        else
+          Feedback.Tone.Neutral
+        end if,
         Icon := Icons.AtSign,
         Hint := 'We never share your email.',
         Capacity := 96

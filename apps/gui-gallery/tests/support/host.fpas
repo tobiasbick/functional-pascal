@@ -5,6 +5,7 @@ unit Tests.Support.Host;
 uses Std.Process as Process;
 uses Std.Test.Gui as Gui;
 uses Std.Ui.Gui as Desktop;
+uses Std.Ui.Gui.Views as Views;
 
 uses App.Host as AppHost;
 uses App.State as Model;
@@ -49,9 +50,12 @@ public function Present(
 begin
   const Path: string := Evidence.Target();
   Evidence.Stimulus(Path, Events);
+  const Describe: function(State: Model.State): Views.View of Model.Message := Scene.WindowView(
+    AppHost.Settings(Scene.WindowTitle, 1240, 820)
+  );
   const Shot: Gui.Snapshot of Model.Message := Gui.StepWithShortcuts(
     var Driver,
-    Scene.Describe(Before),
+    Describe(Before),
     Events,
     1.0 / 60.0,
     Scene.Subscribe(Before).Shortcuts

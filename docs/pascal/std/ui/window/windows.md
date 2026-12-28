@@ -16,7 +16,13 @@ A minimized window reports zero drawable pixels.
 
 The input adapter extracts the scan code, extended flag and previous key state.
 It converts wheel coordinates from the screen to the client and tracks pointer leave with `TrackMouseEvent` (`WM_MOUSELEAVE`).
+The adapter enables zoom and pan on `WM_GESTURENOTIFY`.
+It converts zoom distances to relative factors and reports contact, inertia and release for pan gestures.
+It also accepts Ctrl+wheel as zoom when Windows identifies the source as a touchpad.
+Other wheel events retain their wheel deltas and modifiers.
 `WM_CAPTURECHANGED` emits `Event.Kind.CaptureLost` when another window takes pointer capture.
+The adapter ignores the synchronous capture change from its own button release.
+This keeps a normal click separate from a cancelled gesture.
 `WM_SETCURSOR` applies the active `Cursor` shape in the client area.
 `WM_GETMINMAXINFO` enforces `MinWidth` and `MinHeight` scaled by monitor DPI.
 An auto-reset event and the thread message queue share one `MsgWaitForMultipleObjectsEx` wait.
@@ -31,6 +37,8 @@ Both paths exclude ASCII control characters from committed text.
 On `WM_IME_COMPOSITION`, the adapter queries `GCS_RESULTSTR` through `imm32.dll` (`ImmGetCompositionStringW`).
 It queues the committed UTF-8 string once and clears `GCS_RESULTSTR` before forwarding to `DefWindowProcW`.
 Preedit text stays in the system IME window without duplicate `WM_CHAR` commits.
+For `IMR_DOCUMENTFEED`, the adapter supplies UTF-16 text and converts the selection to UTF-16 units and byte offsets.
+It refuses requests for password fields or undersized buffers.
 `WM_IME_ENDCOMPOSITION` and focus loss clear pending surrogate and composition state.
 `SetTextInputRect` converts logical caret points to client pixels and updates `ImmSetCompositionWindow` (`CFS_POINT`) and `ImmSetCandidateWindow` (`CFS_EXCLUDE`).
 
@@ -40,7 +48,13 @@ Preedit text stays in the system IME window without duplicate `WM_CHAR` commits.
 Continuous `FileHover` events require an OLE `IDropTarget` implementation and are not emitted by `WM_DROPFILES`.
 
 When `Options.CustomTitleBar` is true, `WM_NCCALCSIZE` removes the standard frame and trims maximized border overflow.
+The backend requests rounded corners with `DWMWCP_ROUND` before it shows the window.
+Windows 11 controls the radius and keeps maximized and snapped windows square.
+Earlier Windows versions ignore the preference. Windows with a system title bar keep the system default.
 `WM_NCHITTEST` resolves the 8-point resize borders and calls the installed `CaptionHitTest` hook in logical points.
+For `HTMAXBUTTON`, the adapter converts non-client mouse coordinates to client pixels.
+It forwards motion and left button events to the custom button and tracks non-client leave separately.
+Windows handles caption dragging and double-clicks.
 `WM_ENTERSIZEMOVE` and `WM_EXITSIZEMOVE` bracket modal resize and move loops.
 During that loop, `WM_SIZE` and `WM_PAINT` call the installed `LiveRedraw` hook with drawable pixels and DPI.
 

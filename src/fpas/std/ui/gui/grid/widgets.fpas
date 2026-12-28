@@ -168,7 +168,10 @@ begin
   end for;
 
   using const Sort: C.Block of Data.Sort := C.Allocate(1);
-  Sort.Store(0, Data.Sort(Column := Order.Column, Descending := Order.Descending));
+  Sort.Store(
+    0,
+    Data.Sort(Column := Order.Column, Descending := Order.Descending, Clearable := Order.Clearable)
+  );
   using const Selected: C.Block of boolean := C.Allocate(N + 1);
   for I: int64 := 0 to N - 1 do
     Selected.Store(I, Style.Value.Selected[I]);
@@ -227,7 +230,11 @@ begin
   if not Frame.Live and (Frame.Failure is None) then
     const Value: Data.Sort := Sort.Load(0);
     var Next: G.State := Style.Value;
-    Next.Sort := D.Sort(Column := Value.Column, Descending := Value.Descending);
+    Next.Sort := D.Sort(
+      Column := Value.Column,
+      Descending := Value.Descending,
+      Clearable := Value.Clearable
+    );
     for I: int64 := 0 to N - 1 do
       if Selected.Load(I) <> Style.Value.Selected[I] then
         Next.Selected[I] := Selected.Load(I);

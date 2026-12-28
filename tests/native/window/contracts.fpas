@@ -58,10 +58,17 @@ begin
     'Std.Ui.Window.Transitions', 'Std.Ui.Window.UriList'
   ];
   if Process.Platform() = 'windows' then
-    Names := Names + ['Std.Ui.Window.Windows.Layout'];
+    Names := Names + [
+      'Std.Ui.Window.Windows.Layout',
+      'Std.Ui.Window.Windows.Input',
+      'Std.Ui.Window.Windows.Text'
+    ];
   else
     Names := Names + [
       'Std.Ui.Window.Wayland.Protocol',
+      'Std.Ui.Window.Wayland.Input',
+      'Std.Ui.Window.Wayland.Composition',
+      'Std.Ui.Window.X11.Gestures',
       'Std.Ui.Window.Wayland.Modes',
       'Std.Ui.Window.X11.Desktop'
     ];

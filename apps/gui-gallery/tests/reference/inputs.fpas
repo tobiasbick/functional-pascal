@@ -3,6 +3,7 @@
 unit Tests.Reference.Inputs;
 
 uses Std.Interop.C as C;
+uses Std.Ui.Gui.Feedback as Feedback;
 uses Std.Ui.Gui.Inputs as Fields;
 uses Std.Ui.Gui.Layout as Layout;
 
@@ -85,6 +86,8 @@ begin
     0,
     Native.FieldOptions(
       Label := Some(Text(Ui, 'Email')),
+      Badge := Some(Text(Ui, 'Verified')),
+      BadgeTone := Feedback.Tone.Success,
       Icon := Some(Text(Ui, #57422)),
       Hint := Some(Text(Ui, 'We never share your email.'))
     )

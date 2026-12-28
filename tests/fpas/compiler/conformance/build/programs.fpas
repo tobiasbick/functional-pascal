@@ -285,9 +285,12 @@ begin
 end procedure;
 
 @Test.Fact
-procedure RunsInexactIntegerConversion();
+procedure RejectsInexactIntegerConversion();
 begin
-  Harness.CompileAndRun('runtime/inexact-integer-conversion.fpas', 1, '', ['FP5101']);
+  Harness.RejectFixture(
+    'runtime/inexact-integer-conversion.fpas',
+    ['FP3100', 'Float-to-integer cast']
+  );
 end procedure;
 
 @Test.Fact

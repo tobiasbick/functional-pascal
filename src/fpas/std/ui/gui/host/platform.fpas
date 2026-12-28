@@ -4,6 +4,7 @@ unit Std.Ui.Gui.Host.Platform;
 
 uses Std.Interop.C as C;
 uses Std.Ui.Gui.Host.Core as Core;
+uses Std.Ui.Window.Events as Events;
 
 library Memory
   windows 'ucrtbase.dll';
@@ -25,6 +26,8 @@ public type PendingCommands = record
   public Cursor: option of Core.Cursor := None;
   // Last IME caret rectangle in logical points requested during the frame.
   public CaretRect: option of Core.Rect := None;
+  // Latest editor snapshot. None disables text input.
+  public Document: option of Events.Document := None;
   // Last UTF-8 clipboard text copied synchronously during set_clipboard.
   public ClipboardText: option of string := None;
   // Last custom title-bar window button clicked during the frame.
@@ -72,6 +75,16 @@ public type Mailbox = record
   public HasPendingCaret: boolean;
   // Last IME caret rectangle requested during the frame.
   public PendingCaret: Core.Rect;
+  // Bounded UTF-8 snapshot copied before the CUI frame ends.
+  public DocBytes: array of C.Char length 4001;
+  // A field still owns the edit session.
+  public Editing: boolean;
+  // The field must never expose its contents.
+  public Secret: boolean;
+  // Selection anchor in code points.
+  public Anchor: int32;
+  // Caret in code points.
+  public CursorCp: int32;
   // Total set_clipboard callbacks observed.
   public SetClipboardCount: int64;
   // Whether a clipboard write is pending for post-frame application.
@@ -271,6 +284,38 @@ begin
   C.Store(C.Element(Box.EmptyClip, 0), C.ToChar(0));
 end procedure;
 
+procedure OnEditDoc(
+  User: cpointer of C.Untyped;
+  Text: option of cpointer of C.Char;
+  StartCp: int32;
+  EndCp: int32;
+  Password: boolean;
+  Edit: option of cpointer of C.Untyped
+);
+begin
+  const Box: cpointer of Mailbox := C.Assume(User);
+  C.Store(Box.Editing, (Text is Some(_)) and (Edit is Some(_)));
+  C.Store(Box.Secret, Password);
+  C.Store(Box.Anchor, cast 0 as int32);
+  C.Store(Box.CursorCp, cast 0 as int32);
+  C.Store(C.Element(Box.DocBytes, 0), C.ToChar(0));
+  if Password or (Text is None) or (Edit is None) then
+    return;
+  end if;
+
+  for I: int64 := 0 to 4000 do
+    const Ch: C.Char := C.Load(C.Offset(Text.Unwrap(), I));
+    C.Store(C.Element(Box.DocBytes, I), Ch);
+    if Ch = C.ToChar(0) then
+      C.Store(Box.Anchor, StartCp);
+      C.Store(Box.CursorCp, EndCp);
+      return;
+    end if;
+  end for;
+
+  C.Store(C.Element(Box.DocBytes, 0), C.ToChar(0));
+end procedure;
+
 procedure InstallPlatform(Ui: Core.Context; Box: cpointer of Mailbox);
 begin
   using const Platform: C.Block of Core.PlatformIface := C.Allocate(1);
@@ -284,7 +329,8 @@ begin
       SetTextInputRect := Some(C.Callback(OnSetTextInputRect)),
       DrawEmoji := None,
       WindowFrame := Some(C.Callback(OnWindowFrame)),
-      WindowButton := Some(C.Callback(OnWindowButton))
+      WindowButton := Some(C.Callback(OnWindowButton)),
+      SetEditDoc := Some(C.Callback(OnEditDoc))
     )
   );
   Core.SetPlatform(Ui, Some(Platform.Address()));
@@ -402,6 +448,15 @@ public function TakeCommands(Bridge: State): PendingCommands;
 begin
   const Box: cpointer of Mailbox := Bridge.Box;
   var ResultCommands: PendingCommands := PendingCommands();
+  if C.Load(Box.Editing) then
+    ResultCommands.Document := Some(
+      Events.Document(
+        Text := C.CopyText(C.Element(Box.DocBytes, 0)),
+        Anchor := C.Load(Box.Anchor), Cursor := C.Load(Box.CursorCp), Password := C.Load(Box.Secret)
+      )
+    );
+  end if;
+
   if C.Load(Box.HasPendingCursor) then
     ResultCommands.Cursor := Some(C.Load(Box.PendingCursor));
     C.Store(Box.HasPendingCursor, false);

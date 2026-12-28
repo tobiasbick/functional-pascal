@@ -25,7 +25,7 @@ begin
     L.BoxOptions(Gap := 14.0, PadBottom := 8.0), [
       View.Heading('Components for FPas', 1),
       View.StyledText(
-        'Forms, tables, charts, planning boards and chat pieces that draw themselves the same way on Windows, macOS and Linux. Every one works from the keyboard.',
+        'Forms, tables, charts, planning boards and chat pieces that draw themselves the same way on Windows, macOS and Linux. Most work from the keyboard.',
         Nav.TextStyle(Color := Secondary, Points := 15.0)
       ),
       View.Container(
@@ -55,7 +55,7 @@ function Metrics(): View;
 begin
   return View.Container(
     L.BoxOptions(Flow := L.Flow.Grid, Columns := 3, MinColumnWidth := 200.0, Gap := 16.0), [
-      Metric('components', Charts.Metric(Label := 'Components', Value := '150', Icon := Icons.Box)),
+      Metric('components', Charts.Metric(Label := 'Components', Value := '210', Icon := Icons.Box)),
       Metric(
         'time', Charts.Metric(
           Label := 'Frame time', Value := '0.4 ms', Icon := Icons.Zap,

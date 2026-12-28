@@ -2,6 +2,7 @@
 
 program FloatPairs;
 
+uses Std.Math as Math;
 uses Std.Process as Process;
 
 function Products(A: float64; B: float64; C: float64; D: float64): float64;
@@ -43,7 +44,7 @@ begin
   const C: float64 := X + 3.0;
   const D: float64 := X + 4.0;
   const E: float64 := X + 5.0;
-  const Whole: int64 := cast X as int64;
+  const Whole: int64 := Math.ExactInt64(X);
   return A + B + C + D + E + cast Whole as float64;
 end function;
 

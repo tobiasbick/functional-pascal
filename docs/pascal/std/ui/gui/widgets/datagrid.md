@@ -49,5 +49,6 @@ Pass an empty Selected array to disable selection. Otherwise supply one flag per
 HideChecks removes the checkbox column. Click a row or use Shift and Ctrl to change the selection.
 Tab focuses the grid. Use arrows to move and Space to toggle. Ctrl+A selects all. Escape clears.
 Set receives a `G.State` when the selected rows or sort order change. Apply the order in your model.
+Set `State.Sort.Clearable` to let a third click restore column −1. Rebuild the display indices in source order without discarding edited records.
 
 [Source](../../../../../../src/fpas/std/ui/gui/grid/widgets.fpas)

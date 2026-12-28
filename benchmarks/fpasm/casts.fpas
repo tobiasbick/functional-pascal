@@ -3,6 +3,7 @@
 program BenchCasts;
 
 uses Std.Console as Console;
+uses Std.Math as Math;
 uses Std.Process as Process;
 uses Std.Time as Time;
 
@@ -50,7 +51,7 @@ begin
     panic('Incorrect conversion checksum');
   end if;
 
-  return cast Total as int64;
+  return Math.ExactInt64(Total);
 end function;
 
 // Alternate between the lower and upper halves. A step of 2048 is exact even above 2^63.

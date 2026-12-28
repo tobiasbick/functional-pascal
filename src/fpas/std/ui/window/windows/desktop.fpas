@@ -22,6 +22,17 @@ library Shell
   windows 'shell32.dll';
 end library;
 
+library Dwm
+  windows 'dwmapi.dll';
+end library;
+
+function SetWindowAttribute(
+  Id: uint64;
+  Attribute: uint32;
+  var Value: int32;
+  Bytes: uint32
+): int32 external Dwm name 'DwmSetWindowAttribute';
+
 type Callback = cpointer of function(Id: uint64; Message: uint32; Key: uint64; Param: int64): int64;
 
 @C.Layout
@@ -269,6 +280,13 @@ begin
   C.Store(Data.Clipboard.Sequence, ClipboardSequence());
   if AddClipboardListener(Id) <> 0 then
     C.Store(Data.Saved.ClipboardListener, true);
+  end if;
+
+  if Settings.CustomTitleBar then
+    // Older versions of Windows ignore this Windows 11 preference.
+    const WindowCornerPreference: uint32 := 33;
+    var RoundCorners: int32 := 2;
+    discard SetWindowAttribute(Id, WindowCornerPreference, var RoundCorners, 4);
   end if;
 
   if Settings.Fullscreen then

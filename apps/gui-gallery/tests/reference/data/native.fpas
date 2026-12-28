@@ -30,6 +30,8 @@ public type Sort = record
   public Column: int32;
   // Native Descending field.
   public Descending: boolean;
+  // Allow the third click to restore the original row order.
+  public Clearable: boolean := false;
 end record;
 
 // CUI Options layout.

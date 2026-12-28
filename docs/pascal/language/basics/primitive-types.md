@@ -58,9 +58,16 @@ Use `cast Value as Target` for a checked conversion, such as `cast 100 as int64`
 Put parentheses around a binary expression to convert its result, as in
 `cast (Left + Right) as int64`.
 
-- **To integer**: requires an exact integral value within the target's bounds
-  (otherwise fails at compile time for literals or runtime `FP5101` for dynamic
-  values).
+- **Float to integer** requires proof that the value is integral. Both `check` and `build` report `FP3100` if proof fails.
+  Choose a rounding policy with [Std.Math](../../std/math.md), for example `cast Math.Floor(X) as int32`.
+  The compiler recognizes `Floor`, `Ceiling`, `Truncate`, `Round` and `RoundAwayFromZero` from that unit.
+  It also follows earlier immutable bindings in the same unit, integer conversions to floats, signs and parentheses.
+  Sums, differences and products preserve this property when both operands are integral.
+  For an `if` or `case` expression, all result branches must be integral.
+  Division and arbitrary function calls need an explicit choice.
+  Use `Math.ExactInt64(X)` for a `float64` or `Math.ExactUInt128(X)` for a `float128` to reject fractions at runtime.
+- **Runtime integer conversions** check the target range. An out-of-range value reports `FP5101` even after rounding.
+  A conversion from `decimal` also checks integrality at runtime.
 - **To float or `decimal`**: rounds the source value with round-to-nearest
   ties-to-even; overflow to infinity or nonzero rounding to zero fails (`FP5101`).
 - **Literal conversions** use the exact mathematical value. `cast 1.0 as int64`

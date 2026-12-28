@@ -159,8 +159,8 @@ begin
   );
   Stress.RunIn(Home, Source, '', 0, '', '', 4096);
   const Trap: string := 'FP5101: Float64 result is out of range';
-  Harness.Run(Home, 'fixture.exe', ['first'], 1, '', [Trap, 'float64_pairs.fpas:9)']);
-  Harness.Run(Home, 'fixture.exe', ['second'], 1, '', [Trap, 'float64_pairs.fpas:10)']);
+  Harness.Run(Home, 'fixture.exe', ['first'], 1, '', [Trap, 'float64_pairs.fpas:10)']);
+  Harness.Run(Home, 'fixture.exe', ['second'], 1, '', [Trap, 'float64_pairs.fpas:11)']);
 
   // Check packed ADDPD, MULPD and SUBPD with a register operand.
   // Standalone executables without foreign calls initialize MXCSR once at startup.
@@ -226,7 +226,7 @@ end procedure;
   'fraction',
   1,
   '',
-  'FP5101: Numeric value cannot be represented'
+  'FP5101: Float64 value cannot be represented as Int64'
 )
 @Test.InlineData(
   'numerics/floating_formats',

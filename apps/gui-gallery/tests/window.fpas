@@ -8,10 +8,12 @@ uses Std.Test.Assert as Assert;
 uses Std.Test.Gui as Gui;
 uses Std.Text.Format as Format;
 uses Std.Text.Parse as Parse;
+uses Std.Ui.Gui as Desktop;
 
 uses App.Host as Host;
 uses App.State as Model;
 uses Shared.Catalog as Catalog;
+uses Tests.Support.Chrome as Chrome;
 uses Tests.Support.Evidence as Evidence;
 uses Tests.Support.Host as Frames;
 uses Tests.Support.Hover as Hover;
@@ -37,6 +39,12 @@ begin
   Console.WriteLn('RUN ' + Label);
   Evidence.Scenario(Label);
   case Name of
+    when 'title':
+      var Settings: Desktop.Options := Frames.WindowSettings('Title tools', 1100, 1040);
+      Assert.IsTrue(Gui.RunWindow(Settings, Chrome.TitleTools));
+      Settings.MinWidth := 550;
+      Settings.Width := 550;
+      Assert.IsTrue(Gui.RunWindow(Settings, Chrome.TitleTools));
     when 'desktop':
       Assert.Equal(
         1240.0,
@@ -91,7 +99,8 @@ begin
     return;
   end if;
 
-  Console.WriteLn('TOTAL ' + Format.Int64(3 + Catalog.Items.Length(), Format.Radix.Decimal));
+  Console.WriteLn('TOTAL ' + Format.Int64(4 + Catalog.Items.Length(), Format.Radix.Decimal));
+  Exercise('title');
   Exercise('desktop');
   Exercise('drawer');
   Exercise('browse');

@@ -37,6 +37,8 @@ public type Input = enum
   CaptureLost;
   // Scroll wheel delta in logical lines at geometry Revision.
   Scroll(Dx: float32; Dy: float32; Revision: uint64);
+  // Native trackpad or IME operation. Deliver before the layout pass.
+  Native(Item: Window.Event);
   // Keyboard key transition routed through cui_dispatch_input.
   Key(KeyCode: Core.Key; Down: boolean; Mods: int32; Repeated: boolean);
   // Committed UTF-8 text chunk routed through cui_dispatch_input.
@@ -311,7 +313,7 @@ begin
 
       C.Store(Box.Consumed, false);
       return false;
-    when Core.InputEventKind.Text, Core.InputEventKind.MouseMove, Core.InputEventKind.MouseButton, Core.InputEventKind.MouseLeave, Core.InputEventKind.Scroll, Core.InputEventKind.Touch, Core.InputEventKind.TouchMove:
+    when Core.InputEventKind.Text, Core.InputEventKind.MouseMove, Core.InputEventKind.MouseButton, Core.InputEventKind.MouseLeave, Core.InputEventKind.Scroll, Core.InputEventKind.Touch, Core.InputEventKind.TouchMove, Core.InputEventKind.ScrollPhase, Core.InputEventKind.Pinch:
       C.Store(Box.Consumed, false);
       return false;
   end case;
@@ -356,7 +358,7 @@ begin
       end if;
 
       Router.Queue := Router.Queue + [Item];
-    when Input.PointerMove(_, _, _), Input.PointerLeave, Input.CaptureLost, Input.Scroll(_, _, _), Input.Key(_, _, _, _), Input.Focus(_), Input.FileHover(_, _, _, _):
+    when Input.PointerMove(_, _, _), Input.PointerLeave, Input.CaptureLost, Input.Scroll(_, _, _), Input.Native(_), Input.Key(_, _, _, _), Input.Focus(_), Input.FileHover(_, _, _, _):
       Router.Queue := Router.Queue + [Item];
   end case;
 end procedure;
@@ -393,6 +395,8 @@ begin
       Enqueue(var Router, Input.PointerLeave);
     when Window.Kind.CaptureLost:
       Enqueue(var Router, Input.CaptureLost);
+    when Window.Kind.Pinch, Window.Kind.ScrollPhase, Window.Kind.Edit:
+      Enqueue(var Router, Input.Native(Event));
     when Window.Kind.Wheel:
       Enqueue(
         var Router,
@@ -464,7 +468,7 @@ begin
             Router.PointerPressed := false;
             Router.GestureCancelled := true;
           end if;
-        when Input.PointerMove(_, _, _), Input.PointerLeave, Input.Scroll(_, _, _), Input.Key(_, _, _, _), Input.Text(_), Input.FileHover(_, _, _, _), Input.FileDrop(_, _, _, _):
+        when Input.PointerMove(_, _, _), Input.PointerLeave, Input.Scroll(_, _, _), Input.Native(_), Input.Key(_, _, _, _), Input.Text(_), Input.FileHover(_, _, _, _), Input.FileDrop(_, _, _, _):
           Held := Held + [Ev];
       end case;
     end for;
@@ -520,6 +524,18 @@ begin
         end if;
 
         Consumed := Index + 1;
+      when Input.Native(const NativeEvent: Window.Event):
+        if HasDispatch or HasDrop or HasPointer then
+          break;
+        end if;
+
+        Out.PreFrame := Out.PreFrame + [Ev];
+        Consumed := Index + 1;
+        if NativeEvent.Kind = Window.Kind.Edit then
+          break;
+        end if;
+
+        HasPointer := true;
       when Input.PointerLeave, Input.CaptureLost, Input.Scroll(_, _, _), Input.FileHover(_, _, _, _):
         if HasDispatch or HasDrop then
           break;
@@ -660,6 +676,32 @@ begin
         end if;
 
         Core.InputMouseLeave(Ui);
+      when Input.Native(const Item: Window.Event):
+        if (Item.Kind = Window.Kind.Pinch) and (Item.Factor > 0.0) then
+          const Scale: float32 := if Item.Scale > 0.0 then
+            Item.Scale
+          else
+            1.0
+          end if;
+          Core.InputMouseMove(
+            Ui,
+            (cast Item.X as float32) / Scale,
+            (cast Item.Y as float32) / Scale
+          );
+          Core.InputPinch(Ui, Item.Factor);
+        elsif Item.Kind = Window.Kind.ScrollPhase then
+          Core.InputScrollPhase(
+            Ui, case Item.Phase of
+              when Window.ScrollSource.Wheel: 0;
+              when Window.ScrollSource.Fingers: 1;
+              when Window.ScrollSource.Momentum: 2;
+              when Window.ScrollSource.Cancelled: 3;
+            end case
+          );
+        elsif (Item.Kind = Window.Kind.Edit) and Editors.ValidText(Item.Text) then
+          using const Replacement: C.Block of C.Char := C.TextBlock(Item.Text);
+          Core.InputReplace(Ui, Item.StartCp, Item.DeleteCp, Replacement.Address());
+        end if;
       when Input.Scroll(const Dx: float32, const Dy: float32, _):
         Core.InputScroll(Ui, Dx, Dy);
       when Input.FileHover(const Active: boolean, const X: float32, const Y: float32, _):
@@ -813,7 +855,7 @@ begin
         if not Active then
           OnFocusLossOrOverflow(var Router);
         end if;
-      when Input.PointerMove(_, _, _), Input.PointerButton(_, _, _, _, _, _), Input.PointerLeave, Input.CaptureLost, Input.Scroll(_, _, _), Input.FileHover(_, _, _, _), Input.FileDrop(_, _, _, _):
+      when Input.PointerMove(_, _, _), Input.PointerButton(_, _, _, _, _, _), Input.PointerLeave, Input.CaptureLost, Input.Scroll(_, _, _), Input.Native(_), Input.FileHover(_, _, _, _), Input.FileDrop(_, _, _, _):
         null;
     end case;
   end for;

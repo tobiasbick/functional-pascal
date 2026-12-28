@@ -30,5 +30,6 @@ Drag a week event or its bottom edge to move or resize it.
 Drag a Gantt bar or either end to change its dates.
 With month focus, use the arrows to select a day and Page Up or Page Down to change months.
 Press Home for today and Enter to activate the selection.
+Set `Movable := true` to drag an event on a wide grid. Apply the signed `MovedDays` offset to the event at `Moved` when that index is nonnegative.
 
 [Source](../../../../../../src/fpas/std/ui/gui/planning/widgets.fpas)

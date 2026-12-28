@@ -108,7 +108,7 @@ begin
   const Row: Frame := S.Reveal(var D, Initial, 'brand');
   const Open: Frame := S.Click(var D, Row, 'brand');
   const Choices: array of Gui.Part := Inspect.Popup(Open).Parts;
-  Assert.Equal(10, Choices.Length());
+  Assert.Equal(11, Choices.Length());
   Assert.Equal('saturation-value', Choices[0].Role);
   Assert.Equal('hue', Choices[1].Role);
   const Pick: Frame := S.Tap(var D, Open, Inspect.Point(Choices[5].Area));
@@ -127,6 +127,12 @@ begin
   Assert.Equal(255, Value.Green);
   Assert.IsTrue((Value.Red <= 1) and (Value.Blue <= 1));
   Assert.Equal(137, Value.Alpha);
+  const Hex: Frame := S.Tap(var D, Green, Inspect.Point(Inspect.Popup(Green).Parts[10].Area));
+  const Typed: Frame := S.Send(var D, Hex, [Input.EnterText('#123456')]);
+  Assert.Equal(
+    Fields.Color(Red := 18, Green := 52, Blue := 86, Alpha := 137),
+    Typed.After.Fields.Brand
+  );
   return true;
 end function;
 

@@ -82,6 +82,7 @@ Desktop transfer failures can report `WindowError.Timeout` or `WindowError.Limit
 | `BeginMove(Owner, Serial)` | Start an interactive window move with the pointer press `Serial` or timestamp. |
 | `SetCursor(Owner, Shape)` | Set `Cursor` to `Arrow`, `Hand`, `Text`, `ResizeHorizontal`, `ResizeVertical`, `Move` or `NotAllowed`. |
 | `SetTextInputRect(Owner, Area)` | Send `CaretRect` (`X`, `Y`, `Width`, `Height` in logical points) to the input method. `Width` and `Height` must be non-negative. |
+| `SetDocument(Owner, Value)` | Supply the active editor text and selection. Pass `None` when editing ends. |
 | `NativeHandle(Owner)` | Return `NativeDisplay` (`Kind` and borrowed `Handle`). `NativeDisplayKind` distinguishes `Win32`, `Xcb` and `Wayland`. |
 
 `NativeHandle(Owner)` borrows the native `HWND`, `xcb_connection_t *` or `wl_display *` pointer.

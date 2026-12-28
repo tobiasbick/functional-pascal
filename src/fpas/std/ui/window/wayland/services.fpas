@@ -412,9 +412,24 @@ public function SetTextInputRect(
   Area: Model.CaretRect
 ): result of (boolean, Model.WindowError);
 begin
-  discard Data;
-  discard Area;
-  return Error(Model.WindowError.Unsupported);
+  if C.Load(Data.Wayland.TextInput) = 0 then
+    return Error(Model.WindowError.Unsupported);
+  end if;
+  const X: int32 := cast Area.X as int32;
+  const Y: int32 := cast Area.Y as int32;
+  const Width: int32 := cast Area.Width as int32;
+  const Height: int32 := cast Area.Height as int32;
+  if (C.Load(Data.Wayland.CaretX) <> X) or (C.Load(Data.Wayland.CaretY) <> Y)
+    or (C.Load(Data.Wayland.CaretWidth) <> Width) or (C.Load(Data.Wayland.CaretHeight) <> Height)
+  then
+    C.Store(Data.Wayland.CaretX, X);
+    C.Store(Data.Wayland.CaretY, Y);
+    C.Store(Data.Wayland.CaretWidth, Width);
+    C.Store(Data.Wayland.CaretHeight, Height);
+    C.Store(Data.DocDirty, true);
+  end if;
+
+  return Ok(true);
 end function;
 
 // Start an interactive Wayland toplevel move for Data using press Serial.

@@ -390,6 +390,8 @@ resolved references, and diagnostics.
 - [effects/propagation.fpas](../../../../src/fpas/compiler/compiler/semantic/flow/effects/propagation.fpas) Propagates effects through the call graph and checks contract clauses.
 - [rules.fpas](../../../../src/fpas/compiler/compiler/semantic/rules.fpas) Applies the value rules below to checked bodies and generic instances. Only `None`, empty collections and calls need checks for missing type context.
 - [rules/entries.fpas](../../../../src/fpas/compiler/compiler/semantic/rules/entries.fpas) Checks bindings to runtime entries.
+- [rules/conversions.fpas](../../../../src/fpas/compiler/compiler/semantic/rules/conversions.fpas) Proves integrality for float-to-integer casts using resolved types, symbols and immutable initializers.
+  Only the two exact conversion functions in the standard math unit can send their input directly to a checked integer conversion.
 - [rules/instances.fpas](../../../../src/fpas/compiler/compiler/semantic/rules/instances.fpas) Finds generic instances and applies the rules to each one.
 - [rules/literals.fpas](../../../../src/fpas/compiler/compiler/semantic/rules/literals.fpas) Checks literal ranges, conversions, and bit selections.
 - [rules/model.fpas](../../../../src/fpas/compiler/compiler/semantic/rules/model.fpas) Defines the context and the findings of a rule.

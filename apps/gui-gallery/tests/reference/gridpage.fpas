@@ -21,7 +21,7 @@ public type State = record
   // Unfiltered sample records.
   public Data: P.List := P.List(Items := [], Order := []);
   // Active header.
-  public Sort: Table.Sort := Table.Sort(Column := 3, Descending := true);
+  public Sort: Table.Sort := Table.Sort(Clearable := true, Column := 3, Descending := true);
   // Row selection.
   public Flags: array of boolean := [];
   // Filter chips.

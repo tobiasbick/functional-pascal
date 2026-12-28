@@ -3,6 +3,7 @@
 unit Tests.Reference.Inputs.Native;
 
 uses Std.Interop.C as C;
+uses Std.Ui.Gui.Feedback as Feedback;
 uses Std.Ui.Gui.Inputs as Inputs;
 uses Std.Ui.Gui.Navigation as Nav;
 
@@ -45,6 +46,10 @@ public type FieldOptions = record
   public Prefix: option of cpointer of C.Char := None;
   // Trailing text.
   public Suffix: option of cpointer of C.Char := None;
+  // Optional trailing badge. The frame owns the UTF-8 bytes.
+  public Badge: option of cpointer of C.Char := None;
+  // Color of the trailing badge.
+  public BadgeTone: Feedback.Tone := Feedback.Tone.Neutral;
 end record;
 
 // Layout of cui_tag_opts.

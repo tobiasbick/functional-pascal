@@ -24,6 +24,41 @@ type Input = Gui.Input;
 
 type Msg = Model.Message;
 
+// Check both segments and each action on the App chrome page in D.
+public function TitleTools(var D: Gui.Driver): boolean;
+begin
+  const Start: Frame := Steps.Open(var D, 30);
+  var Current: Frame := Steps.Reveal(var D, Start, 'desktop-title-main/title-search');
+  const Side: Gui.Control := Gui.Find(Current.Shot, 'desktop-title-side').Unwrap();
+  const Main: Gui.Control := Gui.Find(Current.Shot, 'desktop-title-main').Unwrap();
+  Assert.Equal('title-bar', Side.Role);
+  Assert.Equal('title-bar', Main.Role);
+  Assert.IsTrue('Workspace' in Side.Texts);
+  Assert.IsTrue('harbor_town' in Main.Texts);
+  Assert.IsTrue((Side.Area.Width > 0.0) and (Main.Area.Width > 0.0));
+  Assert.Equal(Side.Area.Y, Main.Area.Y);
+  Assert.Equal(Side.Area.Height, Main.Area.Height);
+  Assert.IsTrue(Side.Area.X + Side.Area.Width <= Main.Area.X);
+  Assert.IsTrue((Main.Area.Y >= 0.0) and (Main.Area.Y + Main.Area.Height <= Current.Shot.Height));
+  for Key: string in ['title-search', 'title-share', 'title-more'] do
+    const Id: string := 'desktop-title-main/' + Key;
+    const Tool: Gui.Control := Gui.Find(Current.Shot, Id).Unwrap();
+    Assert.IsTrue(Tool.Enabled and (Tool.Area.Width > 0.0) and (Tool.Area.Height > 0.0));
+    Assert.IsTrue((Tool.Area.X >= Main.Area.X) and (Tool.Area.Y >= Main.Area.Y));
+    Assert.IsTrue(Tool.Area.X + Tool.Area.Width <= Main.Area.X + Main.Area.Width);
+    Assert.IsTrue(Tool.Area.Y + Tool.Area.Height <= Main.Area.Y + Main.Area.Height);
+    Current := Steps.Click(var D, Current, Id);
+    Assert.Equal(
+      [Msg.Desktop(Desk.Message.Edit(Desktop.Event.Invoke(Key)))],
+      Current.Shot.Messages
+    );
+    Current := Steps.Send(var D, Current, []);
+    Assert.Empty(Current.Shot.Messages);
+  end for;
+
+  return true;
+end function;
+
 // Hold the host reply across a page transition. No system window or clipboard command runs.
 public procedure Commands(var D: Gui.Driver; Start: Frame);
 begin

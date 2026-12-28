@@ -99,6 +99,8 @@ public type Config = record
   public Workers: int64 := 4;
   // Optional root content padding in logical points.
   public ContentPadding: option of float32 := Some(16.0);
+  // Scale button and inspector spacing. Zero selects the default.
+  public Spacing: float32 := 1.0;
   // Optional callback receiving the borrowed native display handle on the owner thread.
   public OnNativeDisplay: option of procedure(Display: Window.NativeDisplay) := None;
 end record;
@@ -545,6 +547,7 @@ begin
     (cast LogicalH as float64) * (cast Scale as float64)
   ) as int64) as int32;
   Core.SetViewport(Ui, LogicalW, LogicalH, Scale);
+  Core.SetSpacing(Ui, Settings.Spacing);
   if Settings.ReducedMotion then
     Core.SetReducedMotion(Ui, true);
   end if;
@@ -702,7 +705,7 @@ begin
       Eng.NeedsRedraw := true;
     when Window.Kind.Wake:
       Eng.NeedsRedraw := true;
-    when Window.Kind.Motion, Window.Kind.Button, Window.Kind.Leave, Window.Kind.CaptureLost, Window.Kind.Wheel, Window.Kind.Key, Window.Kind.Text, Window.Kind.FileHover, Window.Kind.FileDrop:
+    when Window.Kind.Motion, Window.Kind.Button, Window.Kind.Leave, Window.Kind.CaptureLost, Window.Kind.Wheel, Window.Kind.Pinch, Window.Kind.ScrollPhase, Window.Kind.Edit, Window.Kind.Key, Window.Kind.Text, Window.Kind.FileHover, Window.Kind.FileDrop:
       Router.EnqueueWindowEvent(var Eng.Router, Event);
     when Window.Kind.Topology, Window.Kind.Mode, Window.Kind.Clipboard:
       null;
@@ -1368,6 +1371,7 @@ begin
       null;
   end case;
 
+  discard Window.SetDocument(Win, Commands.Document);
   case Commands.ClipboardText of
     when Some(const Text: string):
       if Editors.ValidText(Text) then
@@ -1618,7 +1622,7 @@ ensures (Outcome: result of (boolean, SessionError)): not (Outcome is Ok(false))
                 end if;
               when Window.Kind.Clipboard:
                 NeedClipboardSync := true;
-              when Window.Kind.Close, Window.Kind.Redraw, Window.Kind.Key, Window.Kind.Motion, Window.Kind.Button, Window.Kind.Wheel, Window.Kind.Wake, Window.Kind.Overflow, Window.Kind.Topology, Window.Kind.Mode, Window.Kind.Text, Window.Kind.Leave, Window.Kind.CaptureLost, Window.Kind.FileHover, Window.Kind.FileDrop:
+              when Window.Kind.Close, Window.Kind.Redraw, Window.Kind.Key, Window.Kind.Motion, Window.Kind.Button, Window.Kind.Wheel, Window.Kind.Pinch, Window.Kind.ScrollPhase, Window.Kind.Edit, Window.Kind.Wake, Window.Kind.Overflow, Window.Kind.Topology, Window.Kind.Mode, Window.Kind.Text, Window.Kind.Leave, Window.Kind.CaptureLost, Window.Kind.FileHover, Window.Kind.FileDrop:
                 null;
             end case;
 
@@ -1700,7 +1704,7 @@ ensures (Outcome: result of (boolean, SessionError)): not (Outcome is Ok(false))
                   PostInspect := true;
                 when Window.Kind.Clipboard:
                   PostClipboard := true;
-                when Window.Kind.Close, Window.Kind.Redraw, Window.Kind.Key, Window.Kind.Motion, Window.Kind.Button, Window.Kind.Wheel, Window.Kind.Wake, Window.Kind.Overflow, Window.Kind.Topology, Window.Kind.Text, Window.Kind.Leave, Window.Kind.CaptureLost, Window.Kind.FileHover, Window.Kind.FileDrop:
+                when Window.Kind.Close, Window.Kind.Redraw, Window.Kind.Key, Window.Kind.Motion, Window.Kind.Button, Window.Kind.Wheel, Window.Kind.Pinch, Window.Kind.ScrollPhase, Window.Kind.Edit, Window.Kind.Wake, Window.Kind.Overflow, Window.Kind.Topology, Window.Kind.Text, Window.Kind.Leave, Window.Kind.CaptureLost, Window.Kind.FileHover, Window.Kind.FileDrop:
                   null;
               end case;
 

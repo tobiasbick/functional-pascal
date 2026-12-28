@@ -17,6 +17,7 @@ uses App.View as Gallery;
 uses Pages.Controls.View as Controls;
 uses Pages.DataGrid.State as GM;
 uses Pages.Layout.View as Scene;
+uses Shared.Screenshot as Screenshot;
 
 type Transition = Mvu.Transition of (boolean, boolean, boolean);
 
@@ -42,12 +43,22 @@ end procedure;
 procedure RunLayout(Empty: boolean; Width: int32);
 requires Width >= 360;
 begin
+  const Settings: Gui.Options := Gui.Options(
+    Title := 'GUI Gallery',
+    Width := Width,
+    Height := 320,
+    ContentPadding := None
+  );
+  if Screenshot.Requested(Describe(Empty), Settings) then
+    return;
+  end if;
+
   discard Gui.Run(
     Empty,
     Update,
     Describe,
     Notify,
-    Gui.Options(Title := 'GUI Gallery', Width := Width, Height := 320, ContentPadding := None)
+    Settings
   ).Unwrap();
 end procedure;
 
@@ -142,9 +153,14 @@ begin
     Initial.Accent := Nav.Accent.Violet;
   end if;
 
+  const Settings: Gui.Options := Host.Settings(Gallery.WindowTitle, Width, Height);
+  if Screenshot.Requested(Gallery.Describe(Initial), Settings) then
+    return;
+  end if;
+
   discard Gui.RunWithSubscriptions(
-    Initial, Host.Dispatch, Gallery.Describe, Host.Observe,
-    Host.Settings(Gallery.WindowTitle, Width, Height), Gallery.Subscribe
+    Initial, Host.Dispatch, Gallery.WindowView(Settings), Host.Observe,
+    Settings, Gallery.Subscribe
   ).Unwrap();
 end procedure;
 

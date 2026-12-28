@@ -62,7 +62,7 @@ begin
     return Error(KernelError.InvalidKernel);
   end if;
 
-  return Ok(cast X as int64);
+  return Ok(Math.ExactInt64(X));
 end function;
 
 function Interpolate(

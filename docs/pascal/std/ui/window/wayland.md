@@ -21,6 +21,17 @@ The drawable dimensions include this scale. Fractional scaling is outside this A
 ## Dispatch
 
 The adapter responds to shell pings and tracks pointer and keyboard capabilities on one seat.
+With `zwp_pointer_gestures_v1`, the adapter converts cumulative pinch scales to relative factors.
+With pointer version 5, it reads both axes and the source at the end of each frame.
+When the last finger axis stops, it sends `Momentum`. On pointer leave, it cancels an active gesture.
+
+The [text input adapter](../../../../../src/fpas/std/ui/window/wayland/composition.fpas) uses `zwp_text_input_v3` when available.
+On compositors that supply only `zwp_text_input_v1`, it activates the editor on keyboard focus and applies deletions with `commit_string`.
+It sends the caret rectangle, content type and UTF-8 selection offsets for the focused editor.
+With version 3, the `done` event combines surrounding deletions and committed text into one edit.
+It rejects deletions with stale serials or offsets inside a UTF-8 code point.
+The adapter does not display temporary preedit text.
+
 On `wl_keyboard.keymap`, it maps the `XKB_V1` descriptor with `mmap` into `libxkbcommon.so.0`, compiles the keymap and always closes the descriptor.
 It tracks `wl_keyboard.modifiers` (`Shift`, `Control`, `Alt`, `Super` and layout group) and locale compose sequences.
 Key presses and client-side repeats emit `Event.Kind.Text` for committed UTF-8 text outside shortcuts and control characters.
@@ -41,7 +52,7 @@ After the initial configure, a `Resizing` configure calls the installed `LiveRed
 `Minimize`, `Maximize`, `Restore` and `BeginMove` send `xdg_toplevel` requests, using the press serial for moves.
 `SetSize` updates the stored logical client size and schedules a redraw at the active integer scale.
 `PlacementOf` reports logical dimensions and confirmed state with `Positioned` set to false.
-`SetPosition` and `SetTextInputRect` return `WindowError.Unsupported`.
+`SetPosition` returns `WindowError.Unsupported`. Without the text input protocol, `SetTextInputRect` also returns this error.
 `NativeHandle` returns `NativeDisplayKind.Wayland` with the borrowed `wl_display *`.
 
 When `wl_shm` and `libwayland-cursor.so.0` are present, the adapter loads themed cursors scaled for the active integer surface scale.

@@ -3,6 +3,7 @@
 unit Std.Test.Gui;
 
 uses Std.Interop.C as C;
+uses Std.Math as Math;
 uses Std.Test.Gui.Inspection as Inspect;
 uses Std.Text.Format as Format;
 uses Std.Ui.Gui as Gui;
@@ -73,6 +74,16 @@ public type Input = enum
   MoveTo(X: float32; Y: float32);
   Button(Index: int32; Down: boolean);
   Scroll(X: float32; Y: float32);
+  // Specify wheel (0), fingers (1), momentum (2) or cancellation (3).
+  ScrollPhase(Phase: int32);
+  // Zoom by a positive factor at the pointer.
+  Pinch(Scale: float32);
+  // Set a selection in code points in the focused field.
+  Selection(StartCp: int32; EndCp: int32);
+  // Replace Count code points from StartCp and put the caret after Value.
+  Replace(StartCp: int32; Count: int32; Value: string);
+  // Replace text and set the resulting selection in code points.
+  ReplaceSelection(StartCp: int32; Count: int32; Value: string; BaseCp: int32; ExtentCp: int32);
   Keyboard(Code: int32; Down: boolean; Modifiers: int32);
   EnterText(Value: string);
   WindowFocus(Active: boolean);
@@ -204,6 +215,7 @@ begin
   end case;
 
   Core.SetViewport(Context.Ui, InitialWidth, InitialHeight, Scale);
+  Core.SetSpacing(Context.Ui, Settings.Spacing);
   Inspect.Motion(Context.Ui, true);
   var Host: Driver := Driver(
     Ui := Context.Ui,
@@ -376,6 +388,18 @@ begin
         Inspect.Mouse(Ui, Index, Down);
       when Input.Scroll(const X: float32, const Y: float32):
         Inspect.Wheel(Ui, X, Y);
+      when Input.ScrollPhase(const Phase: int32):
+        Core.InputScrollPhase(Ui, Phase);
+      when Input.Pinch(const Factor: float32):
+        Core.InputPinch(Ui, Factor);
+      when Input.Selection(const First: int32, const Last: int32):
+        Core.InputSelection(Ui, First, Last);
+      when Input.Replace(const First: int32, const Count: int32, const Value: string):
+        using const Replacement: C.Block of C.Char := C.TextBlock(Value);
+        Core.InputReplace(Ui, First, Count, Replacement.Address());
+      when Input.ReplaceSelection(const First: int32, const Count: int32, const Value: string, const BaseCp: int32, const ExtentCp: int32):
+        using const Delta: C.Block of C.Char := C.TextBlock(Value);
+        Core.InputReplaceSelection(Ui, First, Count, Delta.Address(), BaseCp, ExtentCp);
       when Input.Keyboard(const Code: int32, const Down: boolean, const Modifiers: int32):
         Dispatched := Dispatched + [
           Router.Input.Key(Core.KeyFromCode(Code), Down, Modifiers, false)
@@ -429,8 +453,12 @@ begin
         when Some(const ReadRev: function(): uint64): ReadRev();
         when None: Host.Revision;
       end case;
-      const WidthPx: int32 := cast (Host.Width * Host.Scale) as int32;
-      const HeightPx: int32 := cast (Host.Height * Host.Scale) as int32;
+      const WidthPx: int32 := cast Math.RoundAwayFromZero(
+        cast (Host.Width * Host.Scale) as float64
+      ) as int32;
+      const HeightPx: int32 := cast Math.RoundAwayFromZero(
+        cast (Host.Height * Host.Scale) as float64
+      ) as int32;
       if (WidthPx > 0) and (HeightPx > 0) then
         const PresentFn: function(
           DrawData: option of cpointer of Core.DrawData;

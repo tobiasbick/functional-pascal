@@ -11,12 +11,15 @@ uses Std.Test as Test;
 uses Std.Test.Assert as Assert;
 
 uses Endless.Builder as B;
+uses Endless.Builder.View as Construction;
 uses Endless.Editor as Editor;
 uses Endless.Lumber as L;
 uses Endless.Menu.View as View;
 uses Endless.Model as M;
+uses Endless.Residents as R;
 uses Endless.Scene as Scene;
 uses Endless.Theme as Theme;
+uses Endless.World as World;
 
 function Cell(X: int32; Y: int32): Tm.Cell;
 begin
@@ -151,6 +154,40 @@ begin
   Assert.Equal(B.Cost, Trips);
   Assert.Equal(B.Cost, State.Timber.Wood());
   Assert.IsTrue(State.Island.Wear.Length() > 0);
+end procedure;
+
+@Test.Fact
+procedure EveryConstructionFrameFitsTheBarAtEveryZoomExtreme();
+begin
+  const Pos: Tm.Cell := Cell(0, 0);
+  var Work: B.State := B.State(Home := Some(Pos), Pos := Pos, Doing := B.Phase.Hammering);
+  var Island: World.State := World.Create();
+  for Zoom: float64 in [World.MinZoom, 1.0, 1.25, World.MaxZoom] do
+    Island.Zoom := Zoom;
+    for Logs: int64 in [0, B.Cost] do
+      Work.Sites[Pos.Id()] := B.Site(
+        Pos := Pos, Building := B.Kind.Workshop,
+        Needed := Logs, Delivered := Logs
+      );
+      var Previous: int32 := 0;
+      for Age: int32 := 0 to B.BuildTicks - 1 do
+        Work.Age := Age;
+        const Frame: R.Frame := Construction.Draw(Work, Island, 1, 640.0, 360.0);
+        const Track: S.Sprite := Frame.Items[1];
+        const Fill: int32 := if Frame.Items[2].Id = Track.Id + 1 then
+          Frame.Items[2].Destination.Width
+        else
+          0
+        end if;
+        Assert.IsTrue((Previous <= Fill) and (Fill <= Track.Destination.Width - 2));
+        if (Zoom = 1.0) and (Logs = 0) then
+          Assert.Equal(Age, Fill);
+        end if;
+
+        Previous := Fill;
+      end for;
+    end for;
+  end for;
 end procedure;
 
 @Test.Fact

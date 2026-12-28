@@ -15,6 +15,9 @@ The host can process a bounded batch, perform work and then call `Wait`.
 | `Motion` | Read `X` and `Y` in client pixels relative to the top left. |
 | `Button` | Read `Pressed`, `X`, `Y`, `Code` and `Serial`. Primary, middle and secondary have codes 1, 2 and 3. |
 | `Wheel` | Read `DeltaX` and `DeltaY`. A positive notch is 120 units to the right or up. |
+| `ScrollPhase` | Read `Phase` before the next delta. Values are `Wheel`, `Fingers`, `Momentum` and `Cancelled`. |
+| `Pinch` | Multiply the current zoom by `Factor` at client position `X`, `Y`. |
+| `Edit` | Replace `DeleteCp` Unicode code points at `StartCp` with `Text`. Empty text deletes the range. |
 | `Leave` | Clear pointer hover state because the pointer left the client area. |
 | `CaptureLost` | Cancel an active pointer drag because another window took capture. |
 | `FileHover` | Read `Hovering`, `X` and `Y` in client pixels for an external file drag. |
@@ -28,6 +31,11 @@ The host can process a bounded batch, perform work and then call `Wait`.
 
 Physical key numbers use Linux input codes. The Win32 adapter translates scan set 1.
 The X11 adapter assumes an evdev keymap. Unmapped Win32 keys retain their native scan code.
+Use `Document.Text` with zero-based code point positions in `Anchor` and `Cursor`.
+`SetDocument` returns `Ok(false)` for invalid offsets, embedded NUL or more than 4000 UTF-8 bytes.
+Set `Password` to suppress the text and selection before the adapter stores them.
+A `Momentum` phase indicates finger lift. The adapter does not generate extra deltas.
+
 `Key` delivers physical presses and shortcuts, while `Text` delivers committed Unicode characters for the active layout.
 Ignore repeated presses for shortcuts that toggle a setting.
 

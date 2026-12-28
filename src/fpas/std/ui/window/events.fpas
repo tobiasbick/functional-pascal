@@ -58,6 +58,37 @@ public type Kind = enum
   Clipboard;
   // Confirmed desktop window state changed.
   State;
+  // Relative zoom at the pointer.
+  Pinch;
+  // Source of subsequent wheel deltas.
+  ScrollPhase;
+  // Replace a range in the focused document, in Unicode code points.
+  Edit;
+end enum;
+
+// Focused editor state. All offsets count Unicode code points.
+public type Document = record
+  // Plain text. Do not supply password contents.
+  public Text: string := '';
+  // Selection anchor.
+  public Anchor: int32 := 0;
+  // Caret position.
+  public Cursor: int32 := 0;
+  // Suppress surrounding text and suggestions.
+  public Password: boolean := false;
+end record;
+
+// Source and lifetime of a scrolling gesture.
+@C.Enum
+public type ScrollSource = enum
+  // Discrete wheel or unknown source.
+  Wheel;
+  // Direct manipulation.
+  Fingers;
+  // Fingers lifted. Subsequent deltas are inertial.
+  Momentum;
+  // Gesture abandoned without choosing an action.
+  Cancelled;
 end enum;
 
 // Fixed C-layout slot queued inside callback storage. Heap payloads are owned until popped or
@@ -104,6 +135,14 @@ public type Slot = record
   public DeltaX: int32;
   // Vertical scroll distance. An upward notch is 120.
   public DeltaY: int32;
+  // Relative distance since the previous pinch update.
+  public Factor: float32;
+  // Phase for a ScrollPhase event.
+  public Phase: ScrollSource;
+  // First code point of an Edit operation.
+  public StartCp: int32;
+  // Number of code points replaced by Text.
+  public DeleteCp: int32;
   // Monitor DPI at receipt for this geometry revision.
   public Dpi: int32;
   // Input press serial or timestamp for interactive move requests.
@@ -168,6 +207,14 @@ public type Event = record
   public DeltaX: int32 := 0;
   // Vertical scroll distance. An upward notch is 120.
   public DeltaY: int32 := 0;
+  // Relative distance since the previous pinch update.
+  public Factor: float32 := 1.0;
+  // Phase for a ScrollPhase event.
+  public Phase: ScrollSource := ScrollSource.Wheel;
+  // First code point of an Edit operation.
+  public StartCp: int32 := 0;
+  // Number of code points replaced by Text.
+  public DeleteCp: int32 := 0;
   // Monitor DPI at receipt for this geometry revision.
   public Dpi: int32 := 96;
   // Monitor scale factor equal to Dpi / 96.0 at receipt.
@@ -420,6 +467,10 @@ begin
     Y := Value.Y,
     DeltaX := Value.DeltaX,
     DeltaY := Value.DeltaY,
+    Factor := Value.Factor,
+    Phase := Value.Phase,
+    StartCp := Value.StartCp,
+    DeleteCp := Value.DeleteCp,
     Dpi := Value.Dpi,
     Serial := Value.Serial,
     Hovering := Value.Hovering,
@@ -437,9 +488,9 @@ begin
   end if;
 
   var FilteredText: string := '';
-  if Value.Kind = Kind.Text then
+  if Value.Kind in [Kind.Text, Kind.Edit] then
     FilteredText := FilterText(Value.Text);
-    if FilteredText = '' then
+    if (FilteredText = '') and ((Value.Kind = Kind.Text) or (Value.Text <> '')) then
       return;
     end if;
   end if;
@@ -467,7 +518,7 @@ begin
   end if;
 
   var Item: Slot := MakeSlot(Value);
-  if Value.Kind = Kind.Text then
+  if Value.Kind in [Kind.Text, Kind.Edit] then
     var TextPtr: option of cpointer of uint8 := None;
     var TextLen: int32 := 0;
     if not PackText(FilteredText, var TextPtr, var TextLen) then
@@ -557,6 +608,7 @@ begin
     Y := Raw.Y,
     DeltaX := Raw.DeltaX,
     DeltaY := Raw.DeltaY,
+    Factor := Raw.Factor, Phase := Raw.Phase, StartCp := Raw.StartCp, DeleteCp := Raw.DeleteCp,
     Dpi := EffectiveDpi,
     Scale := cast EffectiveDpi as float32 / 96.0,
     Serial := Raw.Serial,

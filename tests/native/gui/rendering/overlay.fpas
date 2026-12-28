@@ -11,6 +11,7 @@ uses Std.Game.Scene2D as Scene;
 uses Std.Graphics as Graphics;
 uses Std.Graphics.Vulkan as Vulkan;
 uses Std.Interop.C as C;
+uses Std.Math as Math;
 uses Std.Test.Assert as Assert;
 uses Std.Text.Format as Format;
 uses Std.Time as Time;
@@ -386,8 +387,8 @@ begin
         Kind := Window.Kind.Button,
         Code := 1,
         Pressed := true,
-        X := cast (40.0 * Scale) as int32,
-        Y := cast (22.0 * Scale) as int32,
+        X := cast Math.RoundAwayFromZero(40.0 * cast Scale as float64) as int32,
+        Y := cast Math.RoundAwayFromZero(22.0 * cast Scale as float64) as int32,
         Dpi := InitialSnap.Dpi,
         Revision := InitialSnap.Revision
       );

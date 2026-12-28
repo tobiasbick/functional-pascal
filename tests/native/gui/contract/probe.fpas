@@ -307,7 +307,7 @@ begin
       C.Store(Box.Consumed, false);
       C.Store(Box.DestinationCode, RouteDestCuiDefault);
       return false;
-    when Cui.InputEventKind.MouseMove, Cui.InputEventKind.MouseButton, Cui.InputEventKind.MouseLeave, Cui.InputEventKind.Scroll, Cui.InputEventKind.Touch, Cui.InputEventKind.TouchMove:
+    when Cui.InputEventKind.MouseMove, Cui.InputEventKind.MouseButton, Cui.InputEventKind.MouseLeave, Cui.InputEventKind.Scroll, Cui.InputEventKind.Touch, Cui.InputEventKind.TouchMove, Cui.InputEventKind.ScrollPhase, Cui.InputEventKind.Pinch:
       C.Store(Box.Consumed, false);
       C.Store(Box.DestinationCode, RouteDestCuiDefault);
       return false;

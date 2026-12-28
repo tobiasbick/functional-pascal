@@ -2,6 +2,7 @@
   "version": 1,
   "name": "gui-gallery",
   "kind": "program",
+  "subsystem": "gui",
   "entry": "src/main.fpas",
   "references": ["navigation.fpasproj"]
 }

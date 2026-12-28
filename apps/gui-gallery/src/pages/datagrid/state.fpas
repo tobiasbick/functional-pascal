@@ -14,7 +14,9 @@ public type State = record
   // Display order and names.
   public PeopleList: People.List := People.List(Items := [], Order := []);
   // Header and display row flags.
-  public Grid: G.State := G.State(Sort := D.Sort(Column := 3, Descending := true));
+  public Grid: G.State := G.State(
+    Sort := D.Sort(Clearable := true, Column := 3, Descending := true)
+  );
   // Source folder state.
   public Source: boolean := true;
   // Nested folder state.

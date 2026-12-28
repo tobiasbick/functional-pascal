@@ -83,10 +83,36 @@ public type State = record
   public LastPointerX: int32;
   // Last recorded pointer Y coordinate in client pixels.
   public LastPointerY: int32;
+  // Previous distance in the current pinch sequence.
+  public PinchDistance: float32;
+  // Last native pan coordinates.
+  public PanX: int32;
+  // Last native vertical pan coordinate.
+  public PanY: int32;
+  // True while fingers control the scroll position.
+  public Scrolling: boolean;
+  // Last published document and UTF-8 selection offsets for an input method.
+  public Document: array of C.Char length 4001;
+  // Size of the bounded surrounding text in bytes.
+  public DocumentSize: int32;
+  // Byte offset of the selection anchor.
+  public Anchor: int32;
+  // Byte offset of the insertion point.
+  public CursorByte: int32;
+  // A text field has keyboard focus.
+  public Editing: boolean;
+  // Do not share a secret document with the input method.
+  public Password: boolean;
+  // A changed document must be committed to the compositor.
+  public DocDirty: boolean;
   // Most recent pointer or key press serial/timestamp for interactive move requests.
   public LastSerial: uint32;
   // True while the pointer is tracked inside the client area.
   public PointerInside: boolean;
+  // Win32 tracks the custom maximize button separately from the client area.
+  public OverMaximize: boolean;
+  // Ignore the synchronous capture change during a normal Win32 button release.
+  public ReleasingCapture: boolean;
   // Pending Win32 UTF-16 high surrogate awaiting its low surrogate pair.
   public HighSurrogate: uint16;
   // Count of Win32 WM_IME_COMPOSITION commits pending WM_CHAR reconciliation.
@@ -151,6 +177,17 @@ end procedure;
 // Update focus in Data and invalidate held inputs and pending composition on loss.
 public procedure Focus(Data: View; Active: boolean);
 begin
+  if not Active then
+    C.Store(Data.PinchDistance, cast 0.0 as float32);
+    if C.Load(Data.Scrolling) then
+      Push(
+        Data,
+        Events.Event(Kind := Events.Kind.ScrollPhase, Phase := Events.ScrollSource.Cancelled)
+      );
+      C.Store(Data.Scrolling, false);
+    end if;
+  end if;
+
   if C.Load(Data.Focused) <> Active then
     C.Store(Data.Focused, Active);
     if not Active then
@@ -320,6 +357,114 @@ begin
     Scale := cast Dpi as float32 / 96.0
   );
 end function;
+
+// Store Value as UTF-8 for the native input method. Reject invalid selections.
+// With no focused field or a password, retain no surrounding text.
+public function SetDocument(Data: View; Value: option of Events.Document): boolean;
+begin
+  const Active: boolean := Value is Some(_);
+  const Doc: Events.Document := if Active then
+    Value.Unwrap()
+  else
+    Events.Document()
+  end if;
+  const Content: string := if Doc.Password then
+    ''
+  else
+    Doc.Text
+  end if;
+  const Bytes: array of uint8 := Content.ToUtf8Bytes();
+  if Bytes.Length() > 4000 then
+    return false;
+  end if;
+  var A: int32 := -1;
+  var B: int32 := -1;
+  var Cp: int32 := 0;
+  for I: int64 := 0 to Bytes.Length() do
+    if I < Bytes.Length() then
+      if Bytes[I] = 0 then
+        return false;
+      end if;
+
+      if (Bytes[I] and $c0) = $80 then
+        continue;
+      end if;
+    end if;
+
+    if Cp = Doc.Anchor then
+      A := cast I as int32;
+    end if;
+
+    if Cp = Doc.Cursor then
+      B := cast I as int32;
+    end if;
+
+    Cp := Cp + 1;
+  end for;
+
+  if Doc.Password then
+    A := 0;
+    B := 0;
+  end if;
+
+  if (A < 0) or (B < 0) then
+    return false;
+  end if;
+
+  if (Active = C.Load(Data.Editing)) and (Doc.Password = C.Load(Data.Password))
+    and (A = C.Load(Data.Anchor)) and (B = C.Load(Data.CursorByte))
+    and (Content = C.CopyText(C.Element(Data.Document, 0)))
+  then
+    return true;
+  end if;
+
+  C.Store(Data.Editing, Active);
+  C.Store(Data.Password, Doc.Password);
+  C.Store(Data.DocDirty, true);
+  C.Store(Data.Anchor, A);
+  C.Store(Data.CursorByte, B);
+  for I: int64 := 0 to Bytes.Length() - 1 do
+    C.Store(
+      C.Element(Data.Document, I), C.ToChar(
+        if Bytes[I] > 127 then
+          (cast Bytes[I] as int64) - 256
+        else
+          cast Bytes[I] as int64
+        end if
+      )
+    );
+  end for;
+
+  C.Store(C.Element(Data.Document, Bytes.Length()), C.ToChar(0));
+  C.Store(Data.DocumentSize, cast Bytes.Length() as int32);
+  return true;
+end function;
+
+// Convert an absolute finger Distance at client coordinates X and Y to an incremental zoom.
+// Start establishes a new baseline. Finish discards it after the last sample.
+public procedure Pinch(
+  Data: View;
+  X: int32;
+  Y: int32;
+  Distance: float32;
+  Start: boolean;
+  Finish: boolean
+);
+begin
+  const Previous: float32 := C.Load(Data.PinchDistance);
+  if not Start and (Previous > 0.0) and (Distance > 0.0) and (Distance <> Previous) then
+    Push(
+      Data,
+      Events.Event(Kind := Events.Kind.Pinch, X := X, Y := Y, Factor := Distance / Previous)
+    );
+  end if;
+
+  if Finish or (Distance <= 0.0) or (not Start and (Previous <= 0.0)) then
+    C.Store(Data.PinchDistance, cast 0.0 as float32);
+  else
+    C.Store(Data.PinchDistance, Distance);
+  end if;
+end procedure;
 
 end unit;
 

@@ -2,13 +2,10 @@
 
 program NativeFloat64ConvertRange;
 
-function ToInteger(Value: float64): int64;
-begin
-  return cast Value as int64;
-end function;
+uses Std.Math as Math;
 
 begin
-  discard ToInteger(9223372036854775808.0);
+  discard cast Math.Round(9223372036854775808.0) as int64;
 end;
 
 end program;

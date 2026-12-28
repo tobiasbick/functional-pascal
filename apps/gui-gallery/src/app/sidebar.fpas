@@ -48,7 +48,7 @@ begin
         Nav.TextStyle(Typeface := Nav.Font.Medium, Points := 12.0, NoWrap := true)
       ),
       View.Spacer,
-      View.Badge('v1.5', Nav.Size.Small)
+      View.Badge('v1.6', Nav.Size.Small)
     ]
   );
 end function;

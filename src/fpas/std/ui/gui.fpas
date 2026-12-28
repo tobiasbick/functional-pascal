@@ -5,9 +5,11 @@ unit Std.Ui.Gui;
 uses Std.Interop.C as C;
 uses Std.Time as Time;
 uses Std.Ui.Gui.Events as Events;
+uses Std.Ui.Gui.Host.Core as Core;
 uses Std.Ui.Gui.Host.Desktop as HostDesktop;
 uses Std.Ui.Gui.Host.Editors as Editors;
 uses Std.Ui.Gui.Host.Session as Session;
+uses Std.Ui.Gui.Rendering.Frame as Frame;
 uses Std.Ui.Gui.Views as Views;
 uses Std.Ui.Mvu as Mvu;
 uses Std.Ui.Window as Window;
@@ -45,6 +47,8 @@ public type Options = record
   public Workers: int64 := 4;
   // Inset the view by this many logical points. None uses the CUI root directly.
   public ContentPadding: option of float32 := Some(16.0);
+  // Scale button and inspector spacing. Zero selects the default.
+  public Spacing: float32 := 1.0;
 end record;
 
 // Failures that end the desktop session.
@@ -70,6 +74,90 @@ begin
   return case Choice of
     when Renderer.Automatic, Renderer.Software, Renderer.Vulkan: true;
   end case;
+end function;
+
+// Render Tree with message type M for Count frames at scale one, using Settings
+// for size, padding and fonts. Return true if the final frame was written to Path.
+public function SavePng of M(
+  Tree: Views.View of M;
+  Settings: Options;
+  Count: int64;
+  Path: string
+): boolean;
+requires (Settings.Width > 0) and (Settings.Height > 0);
+begin
+  const Width: int32 := Settings.Width;
+  const Height: int32 := Settings.Height;
+  const Area: int64 := (cast Width as int64) * (cast Height as int64);
+  if (Path = '') or not Editors.ValidText(Path) or (Count < 1) or (Area > 536870911) then
+    return false;
+  end if;
+
+  const RendererOpt: option of Core.SwRenderer := Core.SwCreate();
+  if RendererOpt is None then
+    return false;
+  end if;
+  const Sw: Core.SwRenderer := RendererOpt.Unwrap();
+  using const Desc: C.Block of Core.ContextDesc := C.Allocate(1);
+  Desc.Store(
+    0,
+    Core.ContextDesc(Renderer := Core.SwIface(Sw), LoadSystemCjk := Settings.LoadSystemCjk)
+  );
+  const ContextOpt: option of Core.Context := Core.Create(Some(Desc.Address()));
+  if ContextOpt is None then
+    Core.SwDestroy(Sw);
+    return false;
+  end if;
+  const Ui: Core.Context := ContextOpt.Unwrap();
+  Core.SetViewport(Ui, cast Width as float32, cast Height as float32, 1.0);
+  Core.SetSpacing(Ui, Settings.Spacing);
+  var Buffers: Editors.Table := Editors.Open();
+  for Tick: int64 := 1 to Count do
+    Core.BeginFrame(Ui, 1.0 / 60.0);
+    const Failed: boolean := Frame.Paint(
+      Ui,
+      Tree,
+      var Buffers,
+      Tick,
+      None,
+      false,
+      Settings.ContentPadding,
+      []
+    ) is Error(_);
+    Core.EndFrame(Ui);
+    if Failed then
+      Editors.ReleaseTextures(Ui, var Buffers);
+      Editors.Sweep(var Buffers, 0);
+      Core.Destroy(Ui);
+      Core.SwDestroy(Sw);
+      return false;
+    end if;
+  end for;
+
+  using const Pixels: C.Block of uint8 := C.Allocate(Area * 4);
+  const Stride: int32 := Width * 4;
+  Core.SwRender(
+    Sw,
+    Core.GetDrawData(Ui).Unwrap(),
+    C.Erase(Pixels.Address()),
+    Width,
+    Height,
+    Stride,
+    Core.SwFormat.Rgba
+  );
+  using const FileName: C.Block of C.Char := C.TextBlock(Path);
+  const Saved: boolean := Core.WritePng(
+    FileName.Address(),
+    C.Erase(Pixels.Address()),
+    Width,
+    Height,
+    Stride
+  );
+  Editors.ReleaseTextures(Ui, var Buffers);
+  Editors.Sweep(var Buffers, 0);
+  Core.Destroy(Ui);
+  Core.SwDestroy(Sw);
+  return Saved;
 end function;
 
 function MapRenderer(Choice: Renderer): HostDesktop.RendererChoice;
@@ -169,6 +257,7 @@ begin
       Capacity := Settings.Capacity,
       Workers := Settings.Workers,
       ContentPadding := Settings.ContentPadding,
+      Spacing := Settings.Spacing,
       OnNativeDisplay := DisplayHook
     ),
     Renderer := MapRenderer(Settings.Renderer)

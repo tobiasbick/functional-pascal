@@ -20,6 +20,7 @@ uses Std.Ui.Window.Windows.Software as WinSoftware;
 uses Std.Ui.Window.Linux.Desktop as Desktop;
 uses Std.Ui.Window.Linux.Modes as Modes;
 uses Std.Ui.Window.Linux.Pump as Pump;
+uses Std.Ui.Window.Wayland.Composition as Composition;
 uses Std.Ui.Window.Wayland.Software as WaylandSoftware;
 uses Std.Ui.Window.X11.Software as X11Software;
 #endif
@@ -386,6 +387,24 @@ begin
 #else
   return Pump.SetTextInputRect(Data, Area);
 #endif
+end function;
+
+// Update the focused document on Owner. Return false for invalid selection offsets.
+public function SetDocument(
+  Owner: Handle;
+  Value: option of Events.Document
+): result of (boolean, Model.WindowError);
+begin
+  const Data: Storage.View := try Borrow(Owner);
+  if not Storage.SetDocument(Data, Value) then
+    return Ok(false);
+  end if;
+#if target.os = 'linux'
+  if C.Load(Data.Protocol) = 3 then
+    Composition.Publish(Data);
+  end if;
+#endif
+  return Ok(true);
 end function;
 
 // Start an interactive window move for Owner using press Serial or timestamp.

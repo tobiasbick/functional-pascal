@@ -252,7 +252,13 @@ begin
   Assert.IsTrue(Reverse.After.Grid.Grid.Sort.Descending);
   Assert.IsTrue(Reverse.After.Grid.PeopleList.Order <> Sort.After.Grid.PeopleList.Order);
   const Restore: Frame := Steps.Tap(var D, Reverse, Steps.Move(Reverse, 'people', 0.13, 0.05));
-  Assert.Equal(Sort.After.Grid.PeopleList.Order, Restore.After.Grid.PeopleList.Order);
+  Assert.Equal(-1, Restore.After.Grid.Grid.Sort.Column);
+  Assert.IsTrue(Restore.After.Grid.Grid.Sort.Clearable);
+  for I: int64 := 0 to Restore.After.Grid.PeopleList.Order.Length() - 1 do
+    Assert.Equal(I, Restore.After.Grid.PeopleList.Order[I]);
+  end for;
+
+  Assert.Equal('Ada', Restore.After.Grid.PeopleList.Items[Person].Name);
 end procedure;
 
 // The first Monday standup snaps to the next half hour and keeps its duration.

@@ -102,7 +102,7 @@ begin
   return Nav.Notice(Title := D.Cards[(cast Id as int64) - 1].Title);
 end function;
 
-function Appointments(Now: I.Date): array of S.MonthEvent;
+function Appointments(Now: I.Date; Offsets: array of int32): array of S.MonthEvent;
 begin
   const Base: int32 := Days(I.Date(Year := Now.Year, Month := Now.Month, Day := 1));
   const Tones: array of F.Tone := [
@@ -117,7 +117,7 @@ begin
   ];
   var Items: array of S.MonthEvent := [];
   for J: int64 := 0 to D.Titles.Length() - 1 do
-    const Start: int32 := Base + (cast ((J * 5) mod 27) as int32);
+    const Start: int32 := Base + Offsets[J] + (cast ((J * 5) mod 27) as int32);
     const Span: boolean := (J = 2) or (J = 9);
     Items := Items + [
       S.MonthEvent(
@@ -234,7 +234,7 @@ begin
         Item.MonthCalendar(
           S.Month(
             Id := 'month',
-            Events := Appointments(Now),
+            Movable := true, Events := Appointments(Now, State.Offsets),
             Visible := State.Visible,
             Selected := State.Selected
           ),

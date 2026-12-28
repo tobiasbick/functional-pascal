@@ -2,6 +2,8 @@
 
 unit Std.Ui.Gui.Files;
 
+uses Std.Ui.Gui.Data as Data;
+
 // Local folder and current selection.
 public type Browser = record
   // Folder to show.
@@ -90,6 +92,8 @@ public type Tree = record
   public Draggable: boolean := false;
   // Show indentation lines.
   public Guides: boolean := false;
+  // Optional header sort. The application owns the order of sibling links.
+  public Sort: option of Data.Sort := None;
 end record;
 
 // Proposed tree state after navigation or a drop.

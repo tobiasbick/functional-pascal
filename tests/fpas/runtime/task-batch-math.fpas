@@ -15,7 +15,7 @@ begin
   return function(): result of (int64, Fault) begin
     const Magnitude: float64 := Math.Hypot(Math.Pow(Base, cast Index as float64), 0.0);
     const Bucket: float64 := Math.Modulo(Math.Floor(Math.Log2(Magnitude)), 8.0);
-    return Ok(cast Bucket as int64);
+    return Ok(Math.ExactInt64(Bucket));
   end function;
 end function;
 

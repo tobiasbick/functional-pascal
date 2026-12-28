@@ -101,16 +101,23 @@ begin
   );
 end function;
 
-// Sort the current display order by Column. Equal keys keep their previous order.
+// Sort the current display order by Column. Column -1 restores source order. Equal keys keep their previous order.
 public procedure Sort(var Data: List; Column: int32; Descending: boolean);
 begin
   if Data.Items.Length() = 0 then
     Data.Items := array.Generate(Count, Make);
+  end if;
+
+  if (Column < 0) or (Data.Order.Length() = 0) then
     Data.Order := array.Generate(
       Count, function(I: int64): int64 begin
         return I;
       end function
     );
+  end if;
+
+  if Column < 0 then
+    return;
   end if;
   const Items: array of Person := Data.Items;
   Data.Order := Arrays.SortBy(

@@ -3,6 +3,7 @@
 unit Std.Text.Format.Scale;
 
 uses Std.Collections.ArrayList as ArrayList;
+uses Std.Math as Numbers;
 uses Std.Text.Builder as Builder;
 uses Std.Text.Format.Integers as Integers;
 uses Std.Text.Format.Real as Real;
@@ -183,7 +184,7 @@ begin
     Exponent
   end if;
   const Drop: uint128 := cast (113 - Precision + Normal - Exponent) as uint128;
-  const Wide: uint128 := cast (Magnitude * 5192296858534827628530496329220096.0) as uint128;
+  const Wide: uint128 := Numbers.ExactUInt128(Magnitude * 5192296858534827628530496329220096.0);
   return BinaryNumber(
     Significand := Wide shr Drop,
     Exponent := Normal - Precision + 1,

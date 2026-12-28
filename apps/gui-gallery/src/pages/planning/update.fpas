@@ -23,6 +23,10 @@ begin
     when Local.Message.Month(const E: P.MonthChange):
       Next.Visible := E.Visible;
       Next.Selected := E.Selected;
+      const Index: int64 := cast E.Moved as int64;
+      if (Index >= 0) and (Index < Current.Offsets.Length()) then
+        Next.Offsets[Index] := Current.Offsets[Index] + E.MovedDays;
+      end if;
   end case;
 
   return Next;

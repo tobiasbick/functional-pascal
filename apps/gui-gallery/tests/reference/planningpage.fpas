@@ -83,6 +83,12 @@ public type State = record
   public Visible: I.Date := I.Date();
   // Selected day.
   public Selected: I.Date := I.Date();
+  // Cumulative day offset per original appointment.
+  public Offsets: array of int32 := array.Generate(
+    D.Titles.Length(), function(J: int64): int32 begin
+      return 0;
+    end function
+  );
 end record;
 
 function Optional(Ui: Raw.Context; Value: string): option of cpointer of C.Char;
@@ -292,7 +298,7 @@ begin
   ];
   using const E: C.Block of N.Appointment := C.Allocate(12);
   for J: int64 := 0 to 11 do
-    const Start: int32 := Base + (cast ((J * 5) mod 27) as int32);
+    const Start: int32 := Base + V.Offsets[J] + (cast ((J * 5) mod 27) as int32);
     const Span: boolean := (J = 2) or (J = 9);
     E.Store(
       J, N.Appointment(
@@ -315,7 +321,7 @@ begin
   Visible.Store(0, V.Visible);
   Selected.Store(0, V.Selected);
   using const O: C.Block of N.Month := C.Allocate(1);
-  O.Store(0, N.Month(Selected := Selected.Address()));
+  O.Store(0, N.Month(Movable := true, Selected := Selected.Address()));
   const R: N.Response := N.MonthCalendar(
     Ui,
     Text(Ui, 'month'),
@@ -326,6 +332,11 @@ begin
   );
   V.Visible := Visible.Load(0);
   V.Selected := Selected.Load(0);
+  if R.Moved >= 0 then
+    const Index: int64 := cast R.Moved as int64;
+    V.Offsets[Index] := V.Offsets[Index] + R.MovedDays;
+  end if;
+
   if R.Index >= 0 then
     Toast(Ui, D.Titles[cast R.Index as int64], 'Opened from the month calendar');
   end if;

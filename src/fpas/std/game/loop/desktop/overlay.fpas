@@ -6,6 +6,7 @@ uses Std.Collections.ArrayList as ArrayList;
 uses Std.Execution.Mailboxes as Mailboxes;
 uses Std.Graphics.Vulkan as Vulkan;
 uses Std.Interop.C as C;
+uses Std.Math as Math;
 uses Std.Ui.Gui.Events as GuiEvents;
 uses Std.Ui.Gui.Host.Core as Core;
 uses Std.Ui.Gui.Host.Editors as Editors;
@@ -301,6 +302,8 @@ function MakeInstance of (TModel, TAction, TUiModel, TUiMsg)(
               when None:
                 null;
             end case;
+          when W.Kind.Pinch, W.Kind.ScrollPhase, W.Kind.Edit:
+            Router.Enqueue(var State.Router, Router.Input.Native(Event));
           when W.Kind.Wheel:
             const X: float32 := LogicalCoord(Event.X, Scale);
             const Y: float32 := LogicalCoord(Event.Y, Scale);
@@ -469,7 +472,7 @@ function MakeInstance of (TModel, TAction, TUiModel, TUiMsg)(
           else
             const WakeSec: float32 := Core.NextWakeup(Current.Ui);
             if (WakeSec >= 0.0) and (WakeSec <= 1.0e9) then
-              const WakeMs: uint64 := cast (WakeSec * 1000.0) as uint64;
+              const WakeMs: uint64 := cast Math.Ceiling(cast WakeSec as float64 * 1000.0) as uint64;
               const WakeAt: uint64 := SaturatingAdd(NowMs, WakeMs);
               case Result of
                 when Some(const Existing: uint64):

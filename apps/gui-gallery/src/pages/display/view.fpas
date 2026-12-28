@@ -58,6 +58,10 @@ public function People(Sort: D.Sort): array of int64;
 
 begin
   const Indices: array of int64 := [0, 1, 2, 3, 4];
+  if Sort.Column < 0 then
+    return Indices;
+  end if;
+
   return Arrays.SortBy(Indices, Before);
 end function;
 
@@ -295,7 +299,7 @@ begin
   const Muted: Layout.Color := Layout.Color.Theme(Layout.ColorRole.TextMuted);
   return View.Container(
     Layout.BoxOptions(
-      Flow := Layout.Flow.Row,
+      Flow := Layout.Flow.Row, Align := Layout.Alignment.Baseline,
       Height := Layout.Extent.Fixed(36.0),
       PadX := 12.0,
       Gap := 12.0

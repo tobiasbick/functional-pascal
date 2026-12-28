@@ -7,7 +7,7 @@ uses Std.Ui.Gui.Data as D;
 // State of the table, tree, tasks and questions across page changes.
 public type State = record
   // Current sort header and direction.
-  public Sort: D.Sort := D.Sort(Column := 0);
+  public Sort: D.Sort := D.Sort(Clearable := true, Column := 0);
   // Person index in the source data.
   public Person: int64 := 1;
   // Source, components and assets branches.

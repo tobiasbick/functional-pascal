@@ -352,7 +352,16 @@ begin
   using const Last: C.Block of int32 := C.Allocate(1);
   Api.Virtual(Ui, Text(Ui, 'big'), 10000, 36.0, Px(220.0), First.Address(), Last.Address());
   for I: int64 := (cast First.Load(0) as int64) to (cast Last.Load(0) as int64) - 1 do
-    Box(Ui, Raw.BoxOptions(Flow := Layout.Flow.Row, Height := Px(36.0), PadX := 12.0, Gap := 12.0));
+    Box(
+      Ui,
+      Raw.BoxOptions(
+        Flow := Layout.Flow.Row,
+        Align := Layout.Alignment.Baseline,
+        Height := Px(36.0),
+        PadX := 12.0,
+        Gap := 12.0
+      )
+    );
     DrawIcon(Ui, Text(Ui, #57548), 16.0, Muted);
     Label(Ui, Numbers[I], Native.TextOptions(Width := Fill, Tabular := true, NoWrap := true));
     Label(Ui, Amounts[I], Native.TextOptions(Points := 13.0, Tabular := true, NoWrap := true));

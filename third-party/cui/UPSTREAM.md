@@ -1,17 +1,17 @@
 # CUI upstream snapshot
 
 The amalgamated [`cui.c`](upstream/cui.c) and [`cui.h`](upstream/cui.h) come
-from CUI 1.5.0 on the fork branch `master`.
+from CUI 1.6.0 on the fork branch `master`.
 Generate both files with `python3 tools/amalgamate.py` from
-[`480abe6e696eca97b5f652d517711a7a0cef3123`](https://github.com/tobiasbick/CUI/commit/480abe6e696eca97b5f652d517711a7a0cef3123).
-Keep LF line endings. The fork matches [upstream](https://github.com/yappologistic/CUI/commit/480abe6e696eca97b5f652d517711a7a0cef3123) at this revision.
+[`f6e58e61ab16ee3f4a51ab1eb6266c65f8a78d25`](https://github.com/tobiasbick/CUI/commit/f6e58e61ab16ee3f4a51ab1eb6266c65f8a78d25).
+Keep LF line endings. The fork matches [upstream](https://github.com/yappologistic/CUI/commit/f6e58e61ab16ee3f4a51ab1eb6266c65f8a78d25) at this revision.
 See the [native window loop](../../docs/pascal/std/ui/gui/host.md#native-window-loop) and
 [picker and hover card regression results](../../docs/future/gui-behavior-tests.md#phase-2--isolated-regression-tests-implemented).
 
 | File | SHA-256 |
 | --- | --- |
-| `cui.c` | `bc79cc83b62adec5195c47fce0978298c531b828f88c6612afd81772069b4de7` |
-| `cui.h` | `3f7b04471b83473bc6c6625e76fa006ce7ff08bc0ca94bb28c98880916f09a1e` |
+| `cui.c` | `56ee109fd6df87bde7d548612295d4f1cc36fb0e36ca648062f29f67ba291254` |
+| `cui.h` | `3bca79fead7bb394f9599e12c7784ac8210042c819011a46d2d8d3a95addebb0` |
 
 ## Core-only build
 
@@ -27,6 +27,8 @@ On Windows and Linux x86-64, the tab options occupy 40 bytes and each graph edge
 Trace options occupy 88 bytes. The trace and flame graph functions return 32 and 24 bytes respectively.
 The native bindings use the default tab size, edge style and trace gutter width.
 The C inspection adapter reads draw data through the matching header.
+Use the matching field, sort, month, input event, window frame and platform records.
+The SDK adapter sets theme spacing through the C header. FPAS does not copy the theme record.
 
 The unmodified CUI Debug suite passed 43 of 43 tests on Windows and 36 of 36 on Linux with Xvfb.
 The [separate menu probe](../../docs/future/cui-upstream-bugs.md#cui-186) is outside that suite.

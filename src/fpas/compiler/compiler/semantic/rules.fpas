@@ -3,6 +3,7 @@
 unit Compiler.Semantic.Rules;
 
 uses Compiler.Semantic.Model as Model;
+uses Compiler.Semantic.Rules.Conversions as Conversions;
 uses Compiler.Semantic.Rules.Literals as Literals;
 uses Compiler.Semantic.Rules.Model as Rules;
 uses Compiler.Semantic.Rules.Ownership as Ownership;
@@ -158,6 +159,10 @@ procedure CheckExpression(
 );
 begin
   const Info: Model.Expression := Model.ExpressionAt(UnitData, Id);
+  if Node.Tag = Nodes.Kind.CastValue then
+    Add(Codes.TypeMismatch, var Found, Conversions.Check(State, UnitData, Scope, Node));
+  end if;
+
   if (Node.Tag = Nodes.Kind.Name) and (Info.SymbolId >= 0) then
     const Binding: Model.Symbol := Model.SymbolAt(State, Info.SymbolId);
     if (Binding.Kind = Model.SymbolKind.Parameter) and not Binding.IsMutable

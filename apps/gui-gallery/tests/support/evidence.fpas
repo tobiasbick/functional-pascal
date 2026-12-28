@@ -63,6 +63,10 @@ begin
         Number(
         cast Key as int64
       ) + ' ' + Flag(Down) + ' mods=' + Number(cast Mods as int64);
+      when Input.ScrollPhase(const Phase: int32): 'scroll-phase ' + Number(cast Phase as int64);
+      when Input.Pinch(const Factor: float32): 'pinch ' + RealText(Factor);
+      when Input.Selection(_, _): 'selection';
+      when Input.Replace(_, _, _), Input.ReplaceSelection(_, _, _, _, _): 'replace [redacted]';
       when Input.EnterText(_): 'text [redacted]';
       when Input.WindowFocus(const Active: boolean): 'focus ' + Flag(Active);
       when Input.Resize(const W: float32, const H: float32): 'resize ' + RealText(

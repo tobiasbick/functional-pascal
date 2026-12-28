@@ -3,6 +3,8 @@
 unit Std.Ui.Gui.Files.Widgets;
 
 uses Std.Interop.C as C;
+uses Std.Ui.Gui.Data as SortModel;
+uses Std.Ui.Gui.Data.Native as TableData;
 uses Std.Ui.Gui.Files as D;
 uses Std.Ui.Gui.Files.Native as N;
 uses Std.Ui.Gui.Grid.Native as Grid;
@@ -146,6 +148,13 @@ begin
   if (Count < 1) or (Count > 2147483647) or (T.Cursor < -1) or (T.Cursor >= Count) then
     return false;
   end if;
+
+  if T.Sort is Some(_) then
+    const Column: int32 := T.Sort.Unwrap().Column;
+    if (Column < -1) or (Column > 2) then
+      return false;
+    end if;
+  end if;
   var Seen: array of boolean := array.CreateFilled(Count, false);
   var Visited: int64 := 0;
   for I: int64 := -1 to Count - 1 do
@@ -227,7 +236,7 @@ function Table of M(
 ): option of D.Event;
 begin
   if not Valid(Value) then
-    F.Failure := Some('Invalid tree links or cursor.');
+    F.Failure := Some('Invalid tree links, cursor or sort column.');
     return None;
   end if;
   const Count: int64 := Value.Rows.Length();
@@ -289,7 +298,7 @@ begin
         else
           3
         end if,
-        Sortable := false,
+        Sortable := Value.Sort is Some(_),
         Fixed := false,
         Priority := cast J as int32,
         DescendingFirst := false
@@ -299,7 +308,22 @@ begin
 
   using const Cursor: C.Block of int32 := C.Allocate(1);
   Cursor.Store(0, cast Value.Cursor as int32);
+  using const Order: C.Block of TableData.Sort := C.Allocate(1);
+  var SortPtr: option of cpointer of TableData.Sort := None;
+  if Value.Sort is Some(_) then
+    const Initial: SortModel.Sort := Value.Sort.Unwrap();
+    Order.Store(
+      0,
+      TableData.Sort(
+        Column := Initial.Column,
+        Descending := Initial.Descending,
+        Clearable := Initial.Clearable
+      )
+    );
+    SortPtr := Some(Order.Address());
+  end if;
   var O: N.Table := N.Table(
+    Sort := SortPtr,
     Height := Raw.Extent(Kind := Raw.SizeKind.Fixed, Value := 400.0),
     Root := cast Value.Root as int32,
     Cursor := Cursor.Address(),
@@ -328,6 +352,17 @@ begin
   const E: N.Events := N.Finish(F.Ui);
   var Next: D.Change := D.Change(Value := Value, Activated := cast E.Activated as int64);
   Next.Value.Cursor := cast Cursor.Load(0) as int64;
+  if E.SortChanged and (Value.Sort is Some(_)) then
+    const Updated: TableData.Sort := Order.Load(0);
+    Next.Value.Sort := Some(
+      SortModel.Sort(
+        Column := Updated.Column,
+        Descending := Updated.Descending,
+        Clearable := Updated.Clearable
+      )
+    );
+  end if;
+
   if E.Count > 0 then
     Next.Value.Root := cast N.Move(
       Nodes.Address(),

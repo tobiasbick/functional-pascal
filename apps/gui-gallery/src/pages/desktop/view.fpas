@@ -26,6 +26,7 @@ begin
     L.BoxOptions(
       Width := L.Extent.Fill,
       Flow := L.Flow.Row,
+      Align := L.Alignment.Start,
       Background := L.Color.Theme(L.ColorRole.Surface)
     ),
     [

@@ -10,6 +10,8 @@ uses Std.Interop.C as C;
 public type State = record
   // Root window on the selected screen.
   public Root: uint32;
+  // XInput extension opcode after successful gesture selection.
+  public InputOpcode: uint8;
   // Screen width in pixels.
   public Width: uint16;
   // Screen height in pixels.

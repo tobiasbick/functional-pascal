@@ -51,13 +51,13 @@ public type Class = cpointer of Interface;
 @C.Layout
 public type Descriptors = record
   // xdg_wm_base, xdg_surface and xdg_toplevel.
-  public Classes: array of Interface length 3;
+  public Classes: array of Interface length 9;
   // Opcode tables for the three classes.
-  public Messages: array of Message length 27;
+  public Messages: array of Message length 74;
   // Static name and signature bytes. Each message uses a 48-byte slot.
-  public Text: array of C.Char length 1536;
+  public Text: array of C.Char length 4096;
   // Up to four typed arguments for each descriptor.
-  public Types: array of Item length 108;
+  public Types: array of Item length 370;
 end record;
 
 // Wayland array value supplied during callback dispatch.
@@ -152,7 +152,7 @@ begin
   const Entry: cpointer of Message := C.Element(Table.Messages, Index);
   C.Store(Entry.Name, Some(Text(Table, 48 * Index, Name)));
   C.Store(Entry.Signature, Some(Text(Table, 48 * Index + 36, Signature)));
-  C.Store(Entry.Types, Some(C.Element(Table.Types, Index * 4)));
+  C.Store(Entry.Types, Some(C.Element(Table.Types, Index * 5)));
 end procedure;
 
 procedure Bind(
@@ -167,7 +167,7 @@ begin
   const Target: Class := C.Element(Table.Classes, Index);
   C.Store(
     Target, Interface(
-      Name := Some(Text(Table, 1296 + Index * 48, Name)), Version := 1,
+      Name := Some(Text(Table, 3552 + Index * 48, Name)), Version := 1,
       Requests := Requests, Methods := Some(C.Element(Table.Messages, First)), Count := Count,
       Events := Some(C.Element(Table.Messages, First + cast Requests as int64))
     )
@@ -176,7 +176,7 @@ end procedure;
 
 procedure Specify(Table: cpointer of Descriptors; Index: int64; Slot: int64; Definition: Class);
 begin
-  const ArgumentType: cpointer of Item := C.Element(Table.Types, Index * 4 + Slot);
+  const ArgumentType: cpointer of Item := C.Element(Table.Types, Index * 5 + Slot);
   C.Store(ArgumentType.Value, Some(C.Erase(Definition)));
 end procedure;
 
@@ -220,6 +220,73 @@ begin
   Define(Table, 24, 'set_minimized', '');
   Define(Table, 25, 'configure', 'iia');
   Define(Table, 26, 'close', '');
+
+  Bind(Table, 3, 'zwp_pointer_gestures_v1', 27, 2, 0);
+  Define(Table, 27, 'get_swipe_gesture', 'no');
+  Define(Table, 28, 'get_pinch_gesture', 'no');
+  Specify(Table, 28, 0, C.Element(Table.Classes, 4));
+  Specify(Table, 28, 1, Pointer);
+  Bind(Table, 4, 'zwp_pointer_gesture_pinch_v1', 29, 1, 3);
+  Define(Table, 29, 'destroy', '');
+  Define(Table, 30, 'begin', 'uuou');
+  Specify(Table, 30, 2, Surface);
+  Define(Table, 31, 'update', 'uffff');
+  Define(Table, 32, 'end', 'uui');
+
+  Bind(Table, 5, 'zwp_text_input_manager_v3', 33, 2, 0);
+  Define(Table, 33, 'destroy', '');
+  Define(Table, 34, 'get_text_input', 'no');
+  Specify(Table, 34, 0, C.Element(Table.Classes, 6));
+  Specify(Table, 34, 1, Seat);
+  Bind(Table, 6, 'zwp_text_input_v3', 35, 8, 6);
+  Define(Table, 35, 'destroy', '');
+  Define(Table, 36, 'enable', '');
+  Define(Table, 37, 'disable', '');
+  Define(Table, 38, 'set_surrounding_text', 'sii');
+  Define(Table, 39, 'set_text_change_cause', 'u');
+  Define(Table, 40, 'set_content_type', 'uu');
+  Define(Table, 41, 'set_cursor_rectangle', 'iiii');
+  Define(Table, 42, 'commit', '');
+  Define(Table, 43, 'enter', 'o');
+  Specify(Table, 43, 0, Surface);
+  Define(Table, 44, 'leave', 'o');
+  Specify(Table, 44, 0, Surface);
+  Define(Table, 45, 'preedit_string', '?sii');
+  Define(Table, 46, 'commit_string', '?s');
+  Define(Table, 47, 'delete_surrounding_text', 'uu');
+  Define(Table, 48, 'done', 'u');
+  Bind(Table, 7, 'zwp_text_input_manager_v1', 49, 1, 0);
+  Define(Table, 49, 'create_text_input', 'n');
+  Specify(Table, 49, 0, C.Element(Table.Classes, 8));
+  Bind(Table, 8, 'zwp_text_input_v1', 50, 11, 13);
+  Define(Table, 50, 'activate', 'oo');
+  Define(Table, 51, 'deactivate', 'o');
+  Define(Table, 52, 'show_input_panel', '');
+  Define(Table, 53, 'hide_input_panel', '');
+  Define(Table, 54, 'reset', '');
+  Define(Table, 55, 'set_surrounding_text', 'suu');
+  Define(Table, 56, 'set_content_type', 'uu');
+  Define(Table, 57, 'set_cursor_rectangle', 'iiii');
+  Define(Table, 58, 'set_preferred_language', 's');
+  Define(Table, 59, 'commit_state', 'u');
+  Define(Table, 60, 'invoke_action', 'uu');
+  Define(Table, 61, 'enter', 'o');
+  Define(Table, 62, 'leave', '');
+  Define(Table, 63, 'modifiers_map', 'a');
+  Define(Table, 64, 'input_panel_state', 'u');
+  Define(Table, 65, 'preedit_string', 'uss');
+  Define(Table, 66, 'preedit_styling', 'uuu');
+  Define(Table, 67, 'preedit_cursor', 'i');
+  Define(Table, 68, 'commit_string', 'us');
+  Define(Table, 69, 'cursor_position', 'ii');
+  Define(Table, 70, 'delete_surrounding_text', 'iu');
+  Define(Table, 71, 'keysym', 'uuuuu');
+  Define(Table, 72, 'language', 'us');
+  Define(Table, 73, 'text_direction', 'uu');
+  Specify(Table, 50, 0, Seat);
+  Specify(Table, 50, 1, Surface);
+  Specify(Table, 51, 0, Seat);
+  Specify(Table, 61, 0, Surface);
 end procedure;
 
 #endif

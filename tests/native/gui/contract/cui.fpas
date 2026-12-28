@@ -317,6 +317,10 @@ public type InputEventKind = enum
   Touch = 7;
   // Touch contact movement.
   TouchMove = 8;
+  // Trackpad gesture state.
+  ScrollPhase = 9;
+  // Relative zoom factor.
+  Pinch = 10;
 end enum;
 
 // ABI of cui_input_event for cui_dispatch_input.
@@ -342,6 +346,10 @@ public type InputEvent = record
   public Focused: boolean := false;
   // Borrowed NUL-terminated UTF-8 payload for Text events.
   public Text: option of cpointer of C.Char := None;
+  // Scroll phase for subsequent deltas.
+  public Phase: int32 := 0;
+  // Relative pinch factor.
+  public Scale: float32 := 0.0;
 end record;
 
 // Routing callback invoked synchronously by cui_dispatch_input.
@@ -358,6 +366,10 @@ public type WindowFrame = record
   public Maximized: boolean := false;
   // Whether the window allows resizing and maximization.
   public Resizable: boolean := false;
+  // True if the platform draws the window controls.
+  public SystemButtons: boolean := false;
+  // Reserved window control area in points.
+  public SystemButtonsRect: Rect := Rect();
 end record;
 
 // Window caption button actions defined by cui_window_button.
@@ -388,6 +400,17 @@ end enum;
 public type SetClipboardFn = cpointer of procedure(
   User: cpointer of C.Untyped;
   Text: cpointer of C.Char
+);
+
+// Receive the borrowed UTF-8 document and selection in code points.
+// User identifies the host, Password marks secret text and Edit identifies the editor.
+public type SetEditDocFn = cpointer of procedure(
+  User: cpointer of C.Untyped;
+  Text: option of cpointer of C.Char;
+  StartCp: int32;
+  EndCp: int32;
+  Password: boolean;
+  Edit: option of cpointer of C.Untyped
 );
 
 // Platform callback that returns a kept-alive NUL-terminated clipboard buffer.
@@ -441,6 +464,8 @@ public type PlatformIface = record
   public WindowFrame: option of WindowFrameFn := None;
   // Optional custom title-bar button hook.
   public WindowButton: option of WindowButtonFn := None;
+  // Optional IME synchronization callback.
+  public SetEditDoc: option of SetEditDocFn := None;
 end record;
 
 // ABI of cui_draw_data returned by cui_get_draw_data.

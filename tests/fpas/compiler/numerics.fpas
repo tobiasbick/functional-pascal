@@ -2,6 +2,8 @@
 
 program Numerics;
 
+uses Std.Math as Math;
+
 procedure AssertTrue(Flag: boolean; Label: string);
 begin
   if not Flag then
@@ -125,7 +127,7 @@ begin
     cast 0.1 as decimal + cast 0.2 as decimal = cast 0.3 as decimal,
     'exact literal decimal'
   );
-  AssertTrue(cast (F64Mix + 0.5) as int8 = 2, 'runtime float64 to int8');
+  AssertTrue(cast Math.Round(F64Mix + 0.5) as int8 = 2, 'runtime float64 to int8');
   AssertTrue(cast U64Max as int128 > 0, 'uint64 to int128');
   AssertTrue(cast I32Max as float64 = 2147483647.0, 'int32 to float64');
   AssertTrue(cast I16Min as decimal = -32768.0, 'int16 to decimal');

@@ -43,7 +43,62 @@ begin
   return Item;
 end function;
 
-// Decode one pointer Opcode on Data. Args uses the negotiated wl_pointer v4 layout.
+procedure FlushAxes(Data: Storage.View);
+begin
+  const X: int32 := C.Load(Data.Wayland.WheelX);
+  const Y: int32 := C.Load(Data.Wayland.WheelY);
+  var Active: uint32 := C.Load(Data.Wayland.Axes);
+  if (X <> 0) or (Y <> 0) then
+    if C.Load(Data.Wayland.AxisSource) = 1 then
+      if X <> 0 then
+        Active := Active or 2;
+      end if;
+
+      if Y <> 0 then
+        Active := Active or 1;
+      end if;
+
+      if not C.Load(Data.Scrolling) then
+        Storage.Push(
+          Data,
+          Events.Event(Kind := Events.Kind.ScrollPhase, Phase := Events.ScrollSource.Fingers)
+        );
+        C.Store(Data.Scrolling, true);
+      end if;
+    else
+      Active := 0;
+      C.Store(Data.Scrolling, false);
+      Storage.Push(
+        Data,
+        Events.Event(Kind := Events.Kind.ScrollPhase, Phase := Events.ScrollSource.Wheel)
+      );
+    end if;
+
+    Storage.Push(
+      Data, Events.Event(
+        Kind := Events.Kind.Wheel, X := C.Load(Data.LastPointerX),
+        Y := C.Load(Data.LastPointerY), DeltaX := X, DeltaY := Y
+      )
+    );
+  end if;
+
+  Active := Active and (3 xor C.Load(Data.Wayland.Stops));
+  if (Active = 0) and C.Load(Data.Scrolling) then
+    Storage.Push(
+      Data,
+      Events.Event(Kind := Events.Kind.ScrollPhase, Phase := Events.ScrollSource.Momentum)
+    );
+    C.Store(Data.Scrolling, false);
+  end if;
+
+  C.Store(Data.Wayland.Axes, Active);
+  C.Store(Data.Wayland.WheelX, cast 0 as int32);
+  C.Store(Data.Wayland.WheelY, cast 0 as int32);
+  C.Store(Data.Wayland.Stops, cast 0 as uint32);
+  C.Store(Data.Wayland.AxisSource, cast 0 as uint32);
+end procedure;
+
+// Decode a pointer Opcode on Data. Buffer Args until frame on version 5.
 public procedure Pointer(Data: Storage.View; Opcode: uint32; Args: Client.Arguments);
 begin
   const Scale: int32 := if C.Load(Data.Wayland.Scale) > 0 then
@@ -64,6 +119,15 @@ begin
       discard Services.ApplyCursor(Data);
       Storage.Push(Data, Events.Event(Kind := Events.Kind.Motion, X := X, Y := Y));
     when 1:
+      if C.Load(Data.Scrolling) then
+        Storage.Push(
+          Data,
+          Events.Event(Kind := Events.Kind.ScrollPhase, Phase := Events.ScrollSource.Cancelled)
+        );
+        C.Store(Data.Scrolling, false);
+        C.Store(Data.Wayland.Axes, cast 0 as uint32);
+      end if;
+
       C.Store(Data.PointerInside, false);
       Storage.Push(Data, Events.Event(Kind := Events.Kind.Leave));
     when 2:
@@ -101,28 +165,27 @@ begin
         )
       );
     when 4:
-      const X: int32 := C.Load(Data.LastPointerX);
-      const Y: int32 := C.Load(Data.LastPointerY);
-      const Vertical: boolean := Client.At(Args, 1).Number = 0;
       const Delta: int32 := Pixel(Client.At(Args, 2).Signed, 12);
-      Storage.Push(
-        Data,
-        Events.Event(
-          Kind := Events.Kind.Wheel,
-          X := X,
-          Y := Y,
-          DeltaX := if Vertical then
-            0
-          else
-            Delta
-          end if,
-          DeltaY := if Vertical then
-            -Delta
-          else
-            0
-          end if
-        )
-      );
+      if Client.At(Args, 1).Number = 0 then
+        C.Store(Data.Wayland.WheelY, -Delta);
+      else
+        C.Store(Data.Wayland.WheelX, Delta);
+      end if;
+
+      if not C.Load(Data.Wayland.Framed) then
+        FlushAxes(Data);
+      end if;
+    when 5:
+      FlushAxes(Data);
+    when 6:
+      C.Store(Data.Wayland.AxisSource, Client.At(Args, 0).Number);
+    when 7:
+      const Mask: uint32 := if Client.At(Args, 1).Number = 0 then
+        1
+      else
+        2
+      end if;
+      C.Store(Data.Wayland.Stops, C.Load(Data.Wayland.Stops) or Mask);
     else
       null;
   end case;

@@ -7,6 +7,7 @@ uses Std.Interop.C as C;
 uses Std.Ui.Window.Storage as Storage;
 uses Std.Ui.Window.Transitions as Transitions;
 uses Std.Ui.Window.Wayland.Client as Client;
+uses Std.Ui.Window.Wayland.Composition as Composition;
 uses Std.Ui.Window.Wayland.Configure as Configure;
 uses Std.Ui.Window.Wayland.Data_Device as DataDevice;
 uses Std.Ui.Window.Wayland.Input as Input;
@@ -36,6 +37,10 @@ begin
       [Protocol.Argument(Object := 0)]
     );
     C.Store(Slot, Id);
+    if Tag = 9 then
+      C.Store(Data.Wayland.Framed, Client.Version(Seat) >= 5);
+    end if;
+
     Client.Listen(Data, Id, Tag, Callback);
   elsif not Present and (C.Load(Slot) <> 0) then
     if Client.Version(C.Load(Slot)) >= 3 then
@@ -59,10 +64,52 @@ begin
   end if;
 end procedure;
 
+procedure AttachExtensions(Data: Storage.View; Callback: Client.Dispatcher);
+begin
+  const Pointer: uint64 := C.Load(Data.Wayland.Pointer);
+  const Gestures: uint64 := C.Load(Data.Wayland.Gestures);
+  if (Pointer <> 0) and (Gestures <> 0) and (C.Load(Data.Wayland.Pinch) = 0) then
+    const Pinch: uint64 := Client.Request(
+      Gestures, 1, Some(C.Element(Data.Wayland.Shell.Classes, 4)), 1, 0,
+      [Protocol.Argument(Object := 0), Protocol.Argument(Object := Pointer)]
+    );
+    C.Store(Data.Wayland.Pinch, Pinch);
+    Client.Listen(Data, Pinch, 11, Callback);
+  end if;
+  const Seat: uint64 := C.Load(Data.Wayland.Seat);
+  const Manager: uint64 := C.Load(Data.Wayland.TextManager);
+  if (Seat <> 0) and (Manager <> 0) and (C.Load(Data.Wayland.TextInput) = 0) then
+    const Editor: uint64 := if C.Load(Data.Wayland.TextV1) then
+      Client.Request(
+        Manager,
+        0,
+        Some(C.Element(Data.Wayland.Shell.Classes, 8)),
+        1,
+        0,
+        [Protocol.Argument(Object := 0)]
+      )
+    else
+      Client.Request(
+        Manager, 1, Some(C.Element(Data.Wayland.Shell.Classes, 6)), 1, 0,
+        [Protocol.Argument(Object := 0), Protocol.Argument(Object := Seat)]
+      )
+    end if;
+    C.Store(Data.Wayland.TextInput, Editor);
+    C.Store(Data.DocDirty, true);
+    Client.Listen(Data, Editor, 12, Callback);
+  end if;
+end procedure;
+
 procedure SeatChanged(Data: Storage.View; Flags: uint32; Callback: Client.Dispatcher);
 begin
+  if (Flags and 1) = 0 then
+    Client.Release(Data.Wayland.Pinch, 0);
+    C.Store(Data.PinchDistance, cast 0.0 as float32);
+  end if;
+
   Device(Data, Data.Wayland.Pointer, (Flags and 1) <> 0, 0, Protocol.Pointer, 9, Callback);
   Device(Data, Data.Wayland.Keyboard, (Flags and 2) <> 0, 1, Protocol.Keyboard, 10, Callback);
+  AttachExtensions(Data, Callback);
 end procedure;
 
 procedure Global(Data: Storage.View; Args: Client.Arguments; Callback: Client.Dispatcher);
@@ -102,8 +149,8 @@ begin
     DataDevice.EnsureDevice(Data);
   elsif (Kind = 'wl_seat') and (C.Load(Data.Wayland.Seat) = 0) then
     const Seat: uint64 := Client.Bind(
-      Data, Name, Protocol.Seat, if Version > 4 then
-        4
+      Data, Name, Protocol.Seat, if Version > 5 then
+        5
       else
         Version
       end if
@@ -112,6 +159,38 @@ begin
     C.Store(Data.Wayland.Seat, Seat);
     Client.Listen(Data, Seat, 8, Callback);
     DataDevice.EnsureDevice(Data);
+    AttachExtensions(Data, Callback);
+  elsif (Kind = 'zwp_pointer_gestures_v1') and (C.Load(Data.Wayland.Gestures) = 0) then
+    C.Store(
+      Data.Wayland.Gestures,
+      Client.Bind(Data, Name, C.Element(Data.Wayland.Shell.Classes, 3), 1)
+    );
+    C.Store(Data.Wayland.GesturesId, Name);
+    AttachExtensions(Data, Callback);
+  elsif (Kind = 'zwp_text_input_manager_v1') and (C.Load(Data.Wayland.TextManager) = 0) then
+    C.Store(Data.Wayland.TextV1, true);
+    C.Store(
+      Data.Wayland.TextManager,
+      Client.Bind(Data, Name, C.Element(Data.Wayland.Shell.Classes, 7), 1)
+    );
+    C.Store(Data.Wayland.TextManagerId, Name);
+    AttachExtensions(Data, Callback);
+  elsif (Kind = 'zwp_text_input_manager_v3') and ((C.Load(
+    Data.Wayland.TextManager
+  ) = 0) or C.Load(Data.Wayland.TextV1))
+  then
+    if C.Load(Data.Wayland.TextV1) then
+      Composition.Close(Data);
+      Client.Drop(Data.Wayland.TextManager);
+      C.Store(Data.Wayland.TextV1, false);
+    end if;
+
+    C.Store(
+      Data.Wayland.TextManager,
+      Client.Bind(Data, Name, C.Element(Data.Wayland.Shell.Classes, 5), 1)
+    );
+    C.Store(Data.Wayland.TextManagerId, Name);
+    AttachExtensions(Data, Callback);
   elsif Kind = 'wl_output' then
     for I: int64 := 0 to 31 do
       const Item: cpointer of Layout.Output := C.Element(Data.Wayland.Outputs, I);
@@ -136,10 +215,24 @@ procedure Removed(Data: Storage.View; Name: uint32; Callback: Client.Dispatcher)
 begin
   if (Name = C.Load(Data.Wayland.CompositorId)) or (Name = C.Load(Data.Wayland.BaseId)) then
     C.Store(Data.Wayland.Failed, true);
+  elsif Name = C.Load(Data.Wayland.GesturesId) then
+    Client.Release(Data.Wayland.Pinch, 0);
+    Client.Drop(Data.Wayland.Gestures);
+    C.Store(Data.Wayland.GesturesId, cast 0 as uint32);
+  elsif Name = C.Load(Data.Wayland.TextManagerId) then
+    Composition.Close(Data);
+    if C.Load(Data.Wayland.TextV1) then
+      Client.Drop(Data.Wayland.TextManager);
+    else
+      Client.Release(Data.Wayland.TextManager, 0);
+    end if;
+
+    C.Store(Data.Wayland.TextManagerId, cast 0 as uint32);
   elsif (C.Load(Data.Wayland.Seat) <> 0) and (Name = C.Load(Data.Wayland.SeatId)) then
     DataDevice.SeatRemoved(Data);
     Text.Cleanup(Data);
     SeatChanged(Data, 0, Callback);
+    Composition.Close(Data);
     Client.Drop(Data.Wayland.Seat);
     C.Store(Data.Wayland.SeatId, cast 0 as uint32);
   elsif (C.Load(Data.Wayland.Shm) <> 0) and (Name = C.Load(Data.Wayland.ShmId)) then
@@ -210,6 +303,23 @@ begin
       Input.Pointer(Data, Opcode, Args);
     when 10:
       Input.Keyboard(Data, Opcode, Args);
+      if C.Load(Data.Wayland.TextV1) and ((Opcode = 1) or (Opcode = 2)) then
+        C.Store(Data.DocDirty, true);
+        Composition.Publish(Data);
+      end if;
+    when 11:
+      if Opcode = 0 then
+        C.Store(Data.PinchDistance, cast 1.0 as float32);
+      elsif Opcode = 1 then
+        Storage.Pinch(
+          Data, C.Load(Data.LastPointerX), C.Load(Data.LastPointerY),
+          (cast Client.At(Args, 3).Signed as float32) / 256.0, false, false
+        );
+      else
+        C.Store(Data.PinchDistance, cast 0.0 as float32);
+      end if;
+    when 12:
+      Composition.Receive(Data, Opcode, Args);
     else
       null;
   end case;

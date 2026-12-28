@@ -117,6 +117,58 @@ public type State = record
   public Keyboard: uint64;
   // Pointer proxy.
   public Pointer: uint64;
+  // Optional pointer gesture factory.
+  public Gestures: uint64;
+  // Registry name of the gesture factory.
+  public GesturesId: uint32;
+  // Pinch listener for the current pointer.
+  public Pinch: uint64;
+  // Finger axes still in motion.
+  public Axes: uint32;
+  // Last axis source.
+  public AxisSource: uint32;
+  // True if the pointer supports wl_pointer.frame.
+  public Framed: boolean;
+  // Axis values and stops buffered until the frame supplies its source.
+  public WheelX: int32;
+  // Vertical delta in wheel units.
+  public WheelY: int32;
+  // Mask of axes that stop in this frame.
+  public Stops: uint32;
+  // Use the v1 protocol if the compositor has no text-input-v3.
+  public TextV1: boolean;
+  // Byte displacement for a v1 deletion relative to the cursor.
+  public DeleteIndex: int32;
+  // Byte count for a v1 deletion.
+  public DeleteLength: uint32;
+  // Optional text input factory.
+  public TextManager: uint64;
+  // Registry name of the text factory.
+  public TextManagerId: uint32;
+  // Seat text input proxy.
+  public TextInput: uint64;
+  // Surface has input method focus.
+  public Entered: boolean;
+  // Text input is enabled on this surface.
+  public Enabled: boolean;
+  // Number of state commits sent to this proxy.
+  public CommitSerial: uint32;
+  // Last caret rectangle in surface coordinates.
+  public CaretX: int32;
+  // Vertical caret position.
+  public CaretY: int32;
+  // Caret width.
+  public CaretWidth: int32;
+  // Caret height.
+  public CaretHeight: int32;
+  // Commit and deletion accumulate until done.
+  public CommitText: array of C.Char length 4001;
+  // Reject the whole batch for a malformed payload.
+  public InvalidBatch: boolean;
+  // Bytes to delete before the selection.
+  public BeforeBytes: uint32;
+  // Bytes to delete after the selection.
+  public AfterBytes: uint32;
   // Serial from the most recent wl_pointer.enter event.
   public PointerEnterSerial: uint32;
   // Loaded wl_cursor_theme pointer for pointer cursor shapes, or zero.

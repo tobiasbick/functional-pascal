@@ -37,6 +37,7 @@ begin
   const Icon: option of cpointer of C.Char := Text.OptionalText(var Frame, Style.Icon);
   const Prefix: option of cpointer of C.Char := Text.OptionalText(var Frame, Style.Prefix);
   const Suffix: option of cpointer of C.Char := Text.OptionalText(var Frame, Style.Suffix);
+  const Badge: option of cpointer of C.Char := Text.OptionalText(var Frame, Style.Badge);
   const Validation: option of cpointer of C.Char := Text.OptionalText(var Frame, Style.Validation);
   if Frame.Failure is Some(_) then
     return;
@@ -59,6 +60,8 @@ begin
       Height := Style.Height,
       Prefix := Prefix,
       Suffix := Suffix,
+      Badge := Badge,
+      BadgeTone := Style.BadgeTone,
       Width := Layout.Extent(Style.Width)
     )
   );

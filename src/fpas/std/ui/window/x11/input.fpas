@@ -11,6 +11,7 @@ uses Std.Ui.Window.Storage as Storage;
 uses Std.Ui.Window.Transitions as Transitions;
 uses Std.Ui.Window.X11.Clipboard as X11Clipboard;
 uses Std.Ui.Window.X11.Dnd as Dnd;
+uses Std.Ui.Window.X11.Gestures as Gestures;
 uses Std.Ui.Window.X11.Properties as Properties;
 uses Std.Ui.Window.X11.Text as Text;
 
@@ -281,6 +282,10 @@ begin
       end if;
       Storage.Push(
         Data,
+        Events.Event(Kind := Events.Kind.ScrollPhase, Phase := Events.ScrollSource.Wheel)
+      );
+      Storage.Push(
+        Data,
         Events.Event(
           Kind := Events.Kind.Wheel,
           DeltaX := Horizontal,
@@ -468,6 +473,10 @@ begin
     end if;
 
     const Item: WireEvent := C.Load(Found.Unwrap());
+    if (Item.Input.Kind and $7f) = 35 then
+      Gestures.Receive(Data, C.Assume(C.Erase(Found.Unwrap())));
+    end if;
+
     Properties.Free(C.Erase(Found.Unwrap()));
     const Kind: uint8 := Item.Input.Kind and $7f;
     if Release is Some(_) then

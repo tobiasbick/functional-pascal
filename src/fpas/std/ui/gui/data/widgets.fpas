@@ -84,7 +84,10 @@ begin
   end if;
 
   using const SortBy: C.Block of Api.Sort := C.Allocate(1);
-  SortBy.Store(0, Api.Sort(Column := Sort.Column, Descending := Sort.Descending));
+  SortBy.Store(
+    0,
+    Api.Sort(Column := Sort.Column, Descending := Sort.Descending, Clearable := Sort.Clearable)
+  );
   using const Settings: C.Block of Api.Options := C.Allocate(1);
   Settings.Store(0, Api.Options(Sort := SortBy.Address(), Selectable := Choose is Some(_)));
   if Api.Table(
@@ -100,7 +103,9 @@ begin
       Sort.Descending))
     then
       Frame.Messages := Frame.Messages + [
-        OnSort(D.Sort(Column := Next.Column, Descending := Next.Descending))
+        OnSort(
+          D.Sort(Column := Next.Column, Descending := Next.Descending, Clearable := Next.Clearable)
+        )
       ];
     end if;
 

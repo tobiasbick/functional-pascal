@@ -328,7 +328,7 @@ begin
           FirstWeekday := Style.FirstWeekday,
           Today := Style.Today,
           CellHeight := Style.CellHeight,
-          Hour12 := Style.Hour12
+          Movable := Style.Movable, Hour12 := Style.Hour12
         )
       );
       const R: N.Response := N.MonthCalendar(
@@ -340,7 +340,9 @@ begin
         Opt.Address()
       );
       W.Focus(var F, Scope, Style.Id);
-      if not F.Live and ((R.Index >= 0) or R.Clicked or R.Activated or R.Changed) then
+      if not F.Live and ((R.Index >= 0) or R.Clicked or R.Activated or R.Changed or (R.Moved >=
+        0))
+      then
         Buttons.Activate(
           var F, Change(
             P.MonthChange(
@@ -349,7 +351,7 @@ begin
               Index := R.Index,
               Clicked := R.Clicked,
               Activated := R.Activated,
-              Changed := R.Changed
+              Changed := R.Changed, Moved := R.Moved, MovedDays := R.MovedDays
             )
           ), if R.Index >= 0 then
             Style.Events[cast R.Index as int64].Feedback

@@ -139,6 +139,26 @@ begin
 end procedure;
 
 @Test.Fact
+procedure FloatCastProofChangesInvalidateCheckedAndBuiltPrograms();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Prefix: string := 'program Pixels; uses Std.Math as M;'#10 +
+    'function Width(X: float64): int32; begin return cast ';
+  const Suffix: string := ' as int32; end function;'#10 +
+    'begin if Width(2.75) <> 2 then panic(''wrong width''); end if; end; end program;';
+  Harness.Write(Work.Directory, 'pixels.fpas', Prefix + 'M.Floor(X)' + Suffix);
+  Harness.Compile(Work.Directory, 'pixels.fpas', 'program.elf');
+  discard Harness.Compiler(Work.Directory, ['check', 'pixels.fpas'], 0);
+
+  Harness.Write(Work.Directory, 'pixels.fpas', Prefix + '(X * 1.0)' + Suffix);
+  Harness.Reject(Work.Directory, 'pixels.fpas', ['error FP3100', 'Float-to-integer cast']);
+
+  Harness.Write(Work.Directory, 'pixels.fpas', Prefix + 'M.Truncate(X)' + Suffix);
+  Harness.Compile(Work.Directory, 'pixels.fpas', 'program.elf');
+  Harness.Run(Work.Directory, 'program.elf', [], 0, '', []);
+end procedure;
+
+@Test.Fact
 procedure FiniteGenericCallsHaveNoLoweringDepthLimit();
 begin
   var Source: string := 'program Chain;'#10 +

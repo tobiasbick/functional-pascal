@@ -8,8 +8,8 @@ uses Std.Text.Format as Format;
 
 procedure Run();
 begin
-  Console.WriteLn(Format.Int64(cast Math.Hypot(3.0, 4.0) as int64, Format.Radix.Decimal));
-  Console.WriteLn(Format.Int64(cast Math.Log2(8.0) as int64, Format.Radix.Decimal));
+  Console.WriteLn(Format.Int64(Math.ExactInt64(Math.Hypot(3.0, 4.0)), Format.Radix.Decimal));
+  Console.WriteLn(Format.Int64(Math.ExactInt64(Math.Log2(8.0)), Format.Radix.Decimal));
 end procedure;
 
 begin

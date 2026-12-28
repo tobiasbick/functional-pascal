@@ -8,6 +8,7 @@ Use a [Table](widgets/table.md) for a small set of rows.
 
 Pass the total count and a function that builds cells for one display index.
 Keep an array of record indices. Sort this array when the header changes.
+Data grids and tree tables use `Data.Sort.Clearable`. If the column becomes −1, restore source order within each group.
 Translate each display index through the array before you read or edit a record.
 Use the record key in each [GridEdit](widgets/gridedit.md) ID.
 

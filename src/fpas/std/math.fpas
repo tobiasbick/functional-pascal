@@ -118,6 +118,20 @@ public function Truncate(Value: float64): float64 external PlatformMath name 'tr
 // Return Value rounded to the nearest integer, with ties away from zero.
 public function RoundAwayFromZero(Value: float64): float64 external PlatformMath name 'round';
 
+// Return Value as int64. A fraction or a value outside the target range raises FP5101.
+public function ExactInt64(Value: float64): int64;
+ensures (Whole: int64): cast Whole as float64 = Value;
+begin
+  return cast Value as int64;
+end function;
+
+// Return Value as uint128 without narrowing its significand. A fraction or overflow raises FP5101.
+public function ExactUInt128(Value: float128): uint128;
+ensures (Whole: uint128): cast Whole as float128 = Value;
+begin
+  return cast Value as uint128;
+end function;
+
 // Return the remainder after dividing Value by nonzero Divisor with the quotient truncated.
 public function Modulo(Value: float64; Divisor: float64): float64 external PlatformMath name 'fmod';
 

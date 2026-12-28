@@ -74,7 +74,7 @@ begin
     Raw.BoxOptions(Flow := Layout.Flow.Grid, Columns := 3, MinColumnWidth := 200.0, Gap := 16.0)
   );
   var O: V.MetricOptions := V.MetricOptions(Icon := Some(Text(Ui, #57441)));
-  V.Metric(Ui, Text(Ui, 'Components'), Text(Ui, '150'), var O);
+  V.Metric(Ui, Text(Ui, 'Components'), Text(Ui, '210'), var O);
   const Values: array of float32 := [9.0, 7.0, 8.0, 6.0, 5.0, 6.0, 4.0, 4.0, 3.0];
   using const Data: C.Block of float32 := C.Allocate(9);
   for K: int64 := 0 to 8 do
@@ -220,7 +220,7 @@ begin
   Native.Heading(Ui, Text(Ui, 'Components for FPas'), 1);
   Label(
     Ui,
-    'Forms, tables, charts, planning boards and chat pieces that draw themselves the same way on Windows, macOS and Linux. Every one works from the keyboard.',
+    'Forms, tables, charts, planning boards and chat pieces that draw themselves the same way on Windows, macOS and Linux. Most work from the keyboard.',
     Native.TextOptions(
       Points := 15.0,
       Color := L.Color(Layout.Color.Theme(Layout.ColorRole.TextSecondary))

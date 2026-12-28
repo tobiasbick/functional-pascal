@@ -12,6 +12,7 @@ uses Std.Ui.Gui.Events as Events;
 uses Std.Ui.Gui.Feedback as F;
 uses Std.Ui.Gui.Inputs as Fields;
 uses Std.Ui.Gui.Navigation as Nav;
+uses Std.Ui.Gui.Planning as Planning;
 
 uses App.State as Model;
 uses App.Update as AppUpdate;
@@ -31,6 +32,7 @@ uses Pages.Inputs.State as InputsState;
 uses Pages.Inputs.View as Inputs;
 uses Pages.Navigation.State as NavigationState;
 uses Pages.Pickers.State as PM;
+uses Pages.Planning.State as Schedule;
 uses Pages.Selection.State as SelectionState;
 uses Pages.SmartInputs.State as SmartInputsState;
 uses Shared.People as People;
@@ -213,6 +215,9 @@ begin
   const Original: Model.State := Model.State(Page := 7);
   const Names: array of int64 := [4, 0, 3, 1, 2];
   Assert.Equal(Names, DataPage.People(Original.Data.Sort));
+  Assert.IsTrue(Original.Data.Sort.Clearable);
+  const Source: array of int64 := [0, 1, 2, 3, 4];
+  Assert.Equal(Source, DataPage.People(D.Sort(Column := -1, Clearable := true)));
   var State: Model.State := Original;
   for Change: DisplayState.Message in [
     DisplayState.Message.SelectPerson(4),
@@ -487,6 +492,34 @@ begin
     const B: People.Person := Data.Items[Data.Order[I]];
     Assert.IsTrue(A.Team > B.Team or (A.Team = B.Team and A.Name <= B.Name));
   end for;
+
+  People.Sort(var Data, -1, false);
+  for I: int64 := 0 to People.Count - 1 do
+    Assert.Equal(I, Data.Order[I]);
+  end for;
+end procedure;
+
+@Test.Fact
+procedure MonthMovesAccumulateByEvent();
+begin
+  var State: Model.State := Model.State();
+  for Days: int32 in [3, -5] do
+    State := AppUpdate.Update(
+      State, Model.Message.Planning(
+        Schedule.Message.Month(
+          Planning.MonthChange(
+            Visible := State.Planning.Today,
+            Selected := State.Planning.Today,
+            Moved := 2,
+            MovedDays := Days
+          )
+        )
+      )
+    ).Model;
+  end for;
+
+  Assert.Equal(-2, State.Planning.Offsets[2]);
+  Assert.Equal(0, State.Planning.Offsets[1]);
 end procedure;
 
 end unit;

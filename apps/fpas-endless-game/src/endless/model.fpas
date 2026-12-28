@@ -329,10 +329,12 @@ begin
         Next.Keeper.Message := F.Notice.Quiet;
         Next.Island := World.SetCamera(
           Current.Island,
-          cast World.LocalCenterX(Pos.X, Pos.Y) as int32,
-          cast (World.LocalCenterY(Pos.X, Pos.Y) - World.LevelOffsetPixels(
-            Current.Island.Tiles[Pos.Id()].Elevation
-          )) as int32
+          cast Math.RoundAwayFromZero(World.LocalCenterX(Pos.X, Pos.Y)) as int32,
+          cast Math.RoundAwayFromZero(
+            World.LocalCenterY(Pos.X, Pos.Y) - World.LevelOffsetPixels(
+              Current.Island.Tiles[Pos.Id()].Elevation
+            )
+          ) as int32
         );
       end if;
     when Action.LumberMode(const Value: L.Mode):

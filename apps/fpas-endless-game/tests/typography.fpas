@@ -156,8 +156,8 @@ begin
   end if;
 
   const Point: Ui.State := Ui.State(
-    Pointed := true, X := cast (120.0 * Layout.View.ScaleX) as int32,
-    Y := cast (250.0 * Layout.View.ScaleY) as int32
+    Pointed := true, X := cast Math.Floor(120.0 * Layout.View.ScaleX) as int32,
+    Y := cast Math.Floor(250.0 * Layout.View.ScaleY) as int32
   );
   Assert.Equal(Menu.BtnStart, Layout.Hit(Point.X, Point.Y));
   const Hover: S.Scene := Ui.Draw(World, Layout, Point).Unwrap();

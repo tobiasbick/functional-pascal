@@ -30,7 +30,10 @@ fpas run tests/window.fpasproj
 ```
 
 On Linux without a display, use `xvfb-run -a -s '-screen 0 1920x1200x24 -noreset' fpas run tests/window.fpasproj`.
-Expect `PASS desktop`, `PASS drawer` and `PASS browse`, followed by `PASS page 0` through `PASS page 33`.
+Expect `PASS title`, `PASS desktop`, `PASS drawer` and `PASS browse`, followed by `PASS page 0` through `PASS page 33`.
+The [title test](../tests/support/chrome.fpas) checks both named segments at widths of 1100 and 550 points.
+Each tool must fit inside the main segment and send its command exactly once.
+The test and the interactive gallery use the same [window view](../src/app/view.fpas).
 
 The [test host](../tests/support/host.fpas) selects software rendering when `CUI_RENDERER` is unset or empty.
 Set `CUI_RENDERER` to `software` or `vulkan` to require that renderer.
@@ -49,6 +52,31 @@ Select Reset. Open Overlays through the drawer, open the notifications sheet and
 
 Each resize and layout wait has a 60-frame limit. The gallery checks widget behavior.
 OS focus transfer, close cancellation and process cleanup belong to separate platform integration tests.
+
+## Native Windows input
+
+The [Windows probe](../tests/win32.fpas) moves the desktop pointer and sends real mouse clicks.
+Run it on an idle Windows desktop with a separate, visible gallery window.
+Leave the default page, theme and size unchanged. Keep the pointer still during the test.
+Build the [gallery](../gui-gallery.fpasproj) and the probe from the gallery directory in PowerShell.
+
+```powershell
+fpas build gui-gallery.fpasproj .temp-data/gallery.exe
+fpas build tests/win32.fpas .temp-data/input.exe
+$gallery = Start-Process .temp-data/gallery.exe -PassThru
+try {
+    Start-Sleep -Seconds 3
+    $gallery.Refresh()
+    .temp-data/input.exe $gallery.MainWindowHandle $gallery.Id
+    if ($LASTEXITCODE -ne 0) { throw 'Windows input test failed' }
+} finally {
+    if (!$gallery.HasExited) { [void]$gallery.CloseMainWindow() }
+}
+```
+
+The probe checks the window owner, DPI-scaled hit regions and the selection change from Overview to Buttons.
+It maximizes and restores the window with the button and with double-clicks on both caption segments.
+It then drags the right edge and clicks Minimize.
 
 ## Page journeys
 
@@ -104,6 +132,8 @@ it compares draw geometry with two colors at zero height and repeats at a positi
 The cursor test advances the graph by eight seconds. [Canvas](../tests/support/editing.fpas) checks the result card in a real window.
 
 [Targets](../tests/behavior/targets.fpas) drives the password eye, tag removal, calendar, color picker and dialog close button.
+The color picker test enters a hexadecimal RGB value and checks that the alpha channel stays unchanged.
+The grid test cycles through both sort directions and verifies that the third click restores the source order and keeps edits.
 It passes the current subscription shortcuts through the same key handler as the window.
 [Surfaces](../tests/behavior/surfaces.fpas) checks the account and reaction focus targets and anchored tooltips.
 A tooltip check verifies the string shown by CUI. It does not exercise an operating system accessibility service.

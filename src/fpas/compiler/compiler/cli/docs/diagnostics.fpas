@@ -203,8 +203,8 @@ begin
     when Codes.InvalidValue: Semantic.Describe(
       'Invalid runtime value',
       'A runtime operation rejected a value. Typical cases include integer overflow, division by zero, and an inexact or out-of-range conversion.',
-      '`cast Value as int64` fails when a runtime `float64` value is `1.5`.',
-      'Validate the value before the operation. For a float-to-integer conversion, supply an exact integer in the destination range.'
+      '`Math.ExactInt64(Value)` rejects the fractional value `1.5`. A rounded float can still exceed the integer range.',
+      'Check the destination range. For a fractional value, choose a rounding function before the cast.'
     );
     when Codes.NativeBorrow: Semantic.Describe(
       'Native borrow conflict',

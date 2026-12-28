@@ -41,6 +41,9 @@ Set Hour12 for a twelve-hour clock. CellHeight defaults to 104 points or 44 in c
 MonthEvent.Last is inclusive. Leave it unset for a single day.
 Set AllDay for a bar or Hour for a timed entry.
 Store Visible and Selected from MonthChange. Index identifies an event or is −1.
+Set `Month.Movable` to enable drag and drop on wide month grids.
+When `MonthChange.Moved` is nonnegative, use it as the event index. Add `MovedDays` to `First` and to `Last` if present.
+Negative offsets move the event earlier. A value of −1 for `Moved` means that no event moved.
 Clicked reports a day selection, Activated reports a double-click or Enter, and Changed reports a month change.
 
 [Public types](../../../../../src/fpas/std/ui/gui/planning.fpas) ·

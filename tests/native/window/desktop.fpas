@@ -18,6 +18,17 @@ library Kernel
   windows 'kernel32.dll';
 end library;
 
+library Dwm
+  windows 'dwmapi.dll';
+end library;
+
+function ReadAttribute(
+  Id: uint64;
+  Attribute: uint32;
+  var Value: int32;
+  Bytes: uint32
+): int32 external Dwm name 'DwmGetWindowAttribute';
+
 @C.Layout
 type WinPoint = record
   X: int32;
@@ -260,12 +271,25 @@ begin
     Width := 2.0,
     Height := 18.0
   );
-  if Snap.Desktop = Window.Backend.Win32 then
+  Require(
+    Window.SetDocument(Owner, Some(Window.Document(Text := 'a🚀', Cursor := 2))) is Ok(true),
+    'publish editor'
+  );
+  if Snap.Desktop = Window.Backend.Wayland then
+    const Response: result of (boolean, Window.WindowError) := Window.SetTextInputRect(
+      Owner,
+      Caret
+    );
+    Require(
+      (Response is Ok(true)) or (Response is Error(Window.WindowError.Unsupported)),
+      'Wayland caret capability'
+    );
+  elsif Snap.Desktop = Window.Backend.Win32 then
     Require(Window.SetTextInputRect(Owner, Caret) is Ok(true), 'Win32 SetTextInputRect failed');
   else
     Require(
       Window.SetTextInputRect(Owner, Caret) is Error(Window.WindowError.Unsupported),
-      'Linux SetTextInputRect must report Unsupported'
+      'X11 SetTextInputRect must report Unsupported'
     );
   end if;
 
@@ -321,12 +345,32 @@ begin
 end procedure;
 
 #if target.os = 'windows'
+procedure CheckCorners(Id: uint64; Expected: int32);
+begin
+  var Preference: int32 := -1;
+  // Windows versions before Windows 11 do not expose DWMWA_WINDOW_CORNER_PREFERENCE.
+  if ReadAttribute(Id, 33, var Preference, 4) = 0 then
+    Require(Preference = Expected, $"Expected corner preference {Expected}, got {Preference}");
+  end if;
+end procedure;
+
 procedure ProbeWin32Messages(Owner: Window.Handle; Title: string);
 begin
   const Id: uint64 := FindOwned(Title);
+  CheckCorners(Id, 0);
   DrainPending(Owner);
 
   // 1. WM_CHAR accented 'é', non-BMP '🚀', stray low surrogate + 'A', control chars + 'B'.
+  Require(
+    Window.SetDocument(Owner, Some(Window.Document(Text := 'a🚀', Cursor := 2))) is Ok(true),
+    'publish IME document'
+  );
+  Require(Send(Id, $288, 7, 0) = 40, 'WM_IME_REQUEST document size');
+  Require(Window.SetDocument(Owner, None) is Ok(true), 'clear IME document');
+  Require(Send(Id, $288, 7, 0) = 0, 'inactive IME document');
+  Require(Post(Id, $20a, 120 shl 16, 0) <> 0, 'post mouse wheel');
+  Require(Expect(Owner, Window.Kind.ScrollPhase).Phase = Window.ScrollSource.Wheel, 'wheel phase');
+  Require(Expect(Owner, Window.Kind.Wheel).DeltaY = 120, 'wheel delta');
   Require(Post(Id, $102, $00e9, 0) <> 0, 'post accented WM_CHAR');
   Require(Post(Id, $102, $d83d, 0) <> 0, 'post high surrogate WM_CHAR');
   Require(Post(Id, $102, $de80, 0) <> 0, 'post low surrogate WM_CHAR');
@@ -440,6 +484,7 @@ begin
     )
   ).Unwrap();
   const Id: uint64 := FindOwned(Title);
+  CheckCorners(Id, 2);
   const Snap: Window.Snapshot := Window.Inspect(Custom).Unwrap();
   const Dpi: int32 := Snap.Dpi;
 

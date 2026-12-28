@@ -138,6 +138,17 @@ begin
   return ReadNumber(UnitData, Id, false);
 end function;
 
+// Return whether the literal at Id in UnitData represents a whole number.
+public function IsWhole(UnitData: Model.UnitSemantics; Id: int64): boolean;
+begin
+  case Signed(UnitData, Id) of
+    when Some(const Found: Spelling):
+      return NumInteger.EncodeInteger(Found.Number, ImageWire.Int128Type, true) <> None;
+    when None:
+      return false;
+  end case;
+end function;
+
 // Return the numeric literal or the negated numeric literal at node Id in UnitData that its
 // recorded type cannot hold. Return None for every other node.
 public function CheckLiteral(

@@ -10,6 +10,7 @@ uses Std.Ui.Mvu as Mvu;
 
 uses Pages.Controls.State as Local;
 uses Pages.Controls.Update as Changes;
+uses Shared.Screenshot as Screenshot;
 
 type View = Views.View of Local.Msg;
 
@@ -130,10 +131,18 @@ end function;
 public procedure Run(Width: int32; ShowDialog: boolean);
 requires Width >= 600;
 begin
-  discard Gui.Run(
-    Local.State(Dialog := ShowDialog), Changes.Update, Describe, Notify,
-    Gui.Options(Title := 'Workspace', Width := Width, Height := 540, MinWidth := 600)
-  ).Unwrap();
+  const Initial: Local.State := Local.State(Dialog := ShowDialog);
+  const Settings: Gui.Options := Gui.Options(
+    Title := 'Workspace',
+    Width := Width,
+    Height := 540,
+    MinWidth := 600
+  );
+  if Screenshot.Requested(Describe(Initial), Settings) then
+    return;
+  end if;
+
+  discard Gui.Run(Initial, Changes.Update, Describe, Notify, Settings).Unwrap();
 end procedure;
 
 end unit;

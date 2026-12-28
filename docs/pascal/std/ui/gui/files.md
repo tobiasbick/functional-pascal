@@ -19,6 +19,8 @@ The application decides what to do with the chosen path.
 ## Project tree
 
 `Table` displays Name, Size and Kind. Use stable row indices and −1 for missing links or a missing cursor.
+Set `Tree.Sort` to `Some(Data.Sort(Clearable := true))` to enable header sorting.
+Use the sort in the returned tree to reorder sibling links. Keep the original links to restore them when the column becomes −1.
 Link each row exactly once from the root through child and sibling indices. Each child must identify its parent.
 Enable guides or dragging as needed. Use Shift or Ctrl to select several rows. Escape cancels a drag.
 Type a prefix to find a row. Right-click or press Shift+F10 to open its menu.

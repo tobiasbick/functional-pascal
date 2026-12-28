@@ -3,6 +3,7 @@
 program SmallValues;
 
 uses Std.Console as Console;
+uses Std.Math as Math;
 
 type Item = record
   // Text retained after the array goes out of scope.
@@ -47,9 +48,9 @@ begin
     const Singles: array of float32 := [B * 2.0, B + 1.5];
     const J: int64 := I mod 2;
     if Halves[J] < 0.0 then
-      Total := Total + (cast (Singles[J] - 0.5) as int64);
+      Total := Total + Math.ExactInt64(cast (Singles[J] - 0.5) as float64);
     else
-      Total := Total + (cast (Halves[J] * 2.0) as int64);
+      Total := Total + Math.ExactInt64(cast (Halves[J] * 2.0) as float64);
     end if;
   end for;
 

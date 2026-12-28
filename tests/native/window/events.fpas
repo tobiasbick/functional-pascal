@@ -70,6 +70,10 @@ begin
       panic('Wrong session');
     end if;
 
+    if (Kind = Window.Kind.Button) and (Item.Kind = Window.Kind.CaptureLost) then
+      panic('Normal button release must not cancel the click');
+    end if;
+
     if Item.Kind = Kind then
       return Item;
     end if;

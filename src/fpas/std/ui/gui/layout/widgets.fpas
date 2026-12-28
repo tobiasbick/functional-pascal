@@ -400,8 +400,10 @@ public procedure TitleBar of TMsg(
   Style: Nav.TitleBarStyle
 );
 begin
+  const First: int32 := Widgets.Mark(Frame);
   if NavigationWidgets.BeginTitleBar(var Frame, Id, Style) then
     const Local: string := Composition.ScopeId(Scope, Id);
+    Widgets.RecordWidget(var Frame, First, 'title-bar', Local, true);
     for Child: Views.View of TMsg in Children do
       Draw(var Frame, var Buffers, Local, Child);
     end for;

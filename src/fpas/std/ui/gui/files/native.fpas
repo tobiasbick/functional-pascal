@@ -3,6 +3,7 @@
 unit Std.Ui.Gui.Files.Native;
 
 uses Std.Interop.C as C;
+uses Std.Ui.Gui.Data.Native as TableData;
 uses Std.Ui.Gui.Grid.Native as Grid;
 uses Std.Ui.Gui.Host.Cui as Raw;
 
@@ -108,7 +109,7 @@ public type Table = record
   // CUI Root field.
   public Root: int32;
   // CUI Sort field.
-  public Sort: option of cpointer of C.Untyped := None;
+  public Sort: option of cpointer of TableData.Sort := None;
   // CUI Cursor field.
   public Cursor: cpointer of int32;
   // CUI Guides field.

@@ -30,6 +30,7 @@ For seeded samples, see [Std.Math.Random](math/random.md).
 | Geometry | `Hypot(X, Y)`, `Radians(Angle)`, `Degrees(Angle)` |
 | Hyperbolic functions | `Sinh(Value)`, `Cosh(Value)`, `Tanh(Value)`, `Asinh(Value)`, `Acosh(Value)`, `Atanh(Value)` |
 | Rounding | `Floor(Value)`, `Ceiling(Value)`, `Truncate(Value)`, `Round(Value)`, `RoundAwayFromZero(Value)` |
+| Exact integer conversion | `ExactInt64(Value)` takes a `float64`. `ExactUInt128(Value)` takes a `float128`. |
 | Floating-point remainders | `Modulo(Value, Divisor)` uses a truncated quotient. `Remainder(Value, Divisor)` uses a quotient rounded to nearest, ties to even. |
 | Signs and bounds | `Abs(Value)`, `Sign(Value)`, `SignBit(Value)`, `CopySign(Magnitude, SignSource)`, `Min(Left, Right)`, `Max(Left, Right)`, `Clamp(Value, Low, High)` |
 | Interpolation and arithmetic | `Lerp(Start, Finish, Weight)`, `FusedMultiplyAdd(Left, Right, Addend)` |
@@ -52,8 +53,10 @@ subnormal value. `MaxFinite` is the largest finite value.
   `Gamma` has poles at zero and the negative integers.
   `LogGamma` requires positive input and remains finite past the overflow limit of `Gamma`.
 - The rounding routines, including `Floor` and `Round`, return `float64`.
-  A cast to an integer type requires an exact whole number within the target
-  type's range. An invalid dynamic cast reports `FP5101`.
+  Use a rounding function before a cast if the compiler cannot prove that the float is integral.
+  For example, `cast Math.Floor(X) as int32` rounds down and checks the range at runtime.
+  Use `ExactInt64` or `ExactUInt128` to require an exact value at runtime.
+  Both functions report `FP5101` for a fraction or a value outside the destination range.
   [Numeric conversions](../language/basics/primitive-types.md#conversions)
 - `Round` rounds halfway values to the even integer. `RoundAwayFromZero`
   rounds halfway values to the integer with greater magnitude.
@@ -102,8 +105,8 @@ uses Std.Math as Math;
 uses Std.Text.Format as Format;
 
 begin
-  Console.WriteLn(Format.Int64(cast Math.Hypot(3.0, 4.0) as int64, Format.Radix.Decimal));
-  Console.WriteLn(Format.Int64(cast Math.Log2(8.0) as int64, Format.Radix.Decimal));
+  Console.WriteLn(Format.Int64(Math.ExactInt64(Math.Hypot(3.0, 4.0)), Format.Radix.Decimal));
+  Console.WriteLn(Format.Int64(Math.ExactInt64(Math.Log2(8.0)), Format.Radix.Decimal));
 end;
 
 end program;

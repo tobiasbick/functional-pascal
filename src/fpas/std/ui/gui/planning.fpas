@@ -214,6 +214,8 @@ public type Month = record
   public CellHeight: float32 := 0.0;
   // Use a twelve-hour clock.
   public Hour12: boolean := false;
+  // Allow users to drag events between days.
+  public Movable: boolean := false;
 end record;
 
 // MonthChange settings and values.
@@ -230,6 +232,10 @@ public type MonthChange = record
   public Activated: boolean := false;
   // Month changed.
   public Changed: boolean := false;
+  // Zero-based index of the dropped event, or -1.
+  public Moved: int32 := -1;
+  // Signed day offset to apply to both ends of the event.
+  public MovedDays: int32 := 0;
 end record;
 
 // Planning views with messages M and card content V.

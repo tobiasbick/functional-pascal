@@ -61,6 +61,7 @@ type Payload = union
   CreateData: cpointer of Storage.View;
   Position: cpointer of Rect;
   MinMax: cpointer of MinMaxInfo;
+  Feed: cpointer of uint32;
 end union;
 
 function BeginPaint(Id: uint64; var Report: Paint): uint64 external User name 'BeginPaint';
@@ -403,6 +404,22 @@ begin
       end if;
     when $109:
       return Text.OnUniChar(Data, Key);
+    when $288:
+      if Key = 7 then
+        return Text.DocumentFeed(
+          Data, if Param = 0 then
+            None
+          else
+            Some(Payload(Bits := Param).Feed)
+          end if
+        );
+      end if;
+    when $11a:
+      Input.EnableGestures(Id);
+    when $119:
+      if Input.Gesture(Data, Id, Param) then
+        return 0;
+      end if;
     when $10f:
       if (Param and $0800) <> 0 then
         const Remaining: int64 := Text.OnImeComposition(Data, Id, Param);
@@ -414,6 +431,20 @@ begin
       end if;
     when $110:
       Text.OnImeEndComposition(Data);
+    when $a0, $a1, $a2, $a3:
+      if C.Load(Data.CustomTitleBar) then
+        // Keep HTMAXBUTTON for Windows snap layouts. The custom button owns its clicks.
+        if Key = 9 then
+          Input.Pointer(Data, Id, Message, Key, Param);
+          return 0;
+        elsif (Message = $a0) and C.Load(Data.OverMaximize) then
+          Input.OnLeave(Data);
+        end if;
+      end if;
+    when $2a2:
+      if C.Load(Data.OverMaximize) then
+        Input.OnLeave(Data);
+      end if;
     when $200, $201, $202, $204, $205, $207, $208, $20a, $20b, $20c, $20e:
       Input.Pointer(Data, Id, Message, Key, Param);
       return if (Message = $20b) or (Message = $20c) then
@@ -422,7 +453,7 @@ begin
         0
       end if;
     when $215:
-      if Param <> cast Id as int64 then
+      if (Param <> cast Id as int64) and not C.Load(Data.ReleasingCapture) then
         Storage.Push(Data, Events.Event(Kind := Events.Kind.CaptureLost));
       end if;
 
@@ -435,7 +466,10 @@ begin
       Input.DropFiles(Data, Key);
       return 0;
     when $2a3:
-      Input.OnLeave(Data);
+      if not C.Load(Data.OverMaximize) then
+        Input.OnLeave(Data);
+      end if;
+
       return 0;
     when $31d:
       if ClipboardSequence() <> C.Load(Data.Clipboard.Sequence) then

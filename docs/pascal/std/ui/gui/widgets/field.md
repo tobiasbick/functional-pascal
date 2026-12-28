@@ -20,6 +20,7 @@ Edit a labeled line, a project query or a multiline value. Pass the ID, current 
 ## Interaction and focus
 
 Click or press Tab to focus. The example sends the query on edits and Enter.
+Set `FieldStyle.Badge` and `BadgeTone` to display a status at the end of the field. Omit the label to hide it.
 Search adds a clear action. Multiline accepts newlines. Height sets the text area height in points.
 Line is the default mode. Only Line supports Password and its reveal control.
 

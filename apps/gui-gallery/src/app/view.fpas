@@ -3,6 +3,7 @@
 unit App.View;
 
 uses Std.Process as Process;
+uses Std.Ui.Gui as Window;
 uses Std.Ui.Gui.Desktop as Desktop;
 uses Std.Ui.Gui.Events as Events;
 uses Std.Ui.Gui.Icons as Icons;
@@ -199,16 +200,50 @@ begin
   );
 end function;
 
-// Show the current gallery destination and its navigation controls.
-public function Describe(State: Model.State): View;
-requires (State.Page >= 0) and (State.Page < Pages.Items.Length());
+function DescribeShell(State: Model.State; Framed: boolean): View;
 begin
-  const Body: View := View.Responsive(
+  var Body: View := View.Responsive(
     Model.SidebarThreshold,
     Shell(State, true),
     Shell(State, false)
   );
+  if Framed then
+    Body := View.Container(
+      Layout.BoxOptions(
+        Width := Layout.Extent.Fill,
+        Height := Layout.Extent.Fill,
+        Padding := 1.0,
+        Background := Layout.Color.Theme(Layout.ColorRole.BorderStrong)
+      ),
+      [Body]
+    );
+  end if;
+
   return View.Appearance(State.Theme, State.Accent, View.Group([Body, Overlays(State)]));
+end function;
+
+// Show the current gallery destination and its navigation controls.
+public function Describe(State: Model.State): View;
+requires (State.Page >= 0) and (State.Page < Pages.Items.Length());
+begin
+  return DescribeShell(State, false);
+end function;
+
+// Return the gallery view for State with an edge around the custom Windows caption and content.
+function DescribeFramed(State: Model.State): View;
+requires (State.Page >= 0) and (State.Page < Pages.Items.Length());
+begin
+  return DescribeShell(State, true);
+end function;
+
+// Select the interactive view for Settings. Fullscreen windows need no outer edge.
+public function WindowView(Settings: Window.Options): function(State: Model.State): View;
+begin
+  if Settings.CustomTitleBar and not Settings.Fullscreen then
+    return DescribeFramed;
+  end if;
+
+  return Describe;
 end function;
 
 // Subscribe to viewport changes and the gallery's two primary shortcuts.

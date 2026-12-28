@@ -11,6 +11,8 @@ Set `Tabular` for equal-width digits and `Width` to reserve a fixed width or sha
 CUI scrolls the table horizontally when the columns do not fit.
 
 A header click proposes a `D.Sort`. The table leaves row order to the application.
+Set `Clearable := true` to cycle through both directions and then clear the sort.
+When `Column = -1`, restore the source order. Keep `Clearable` when you store the new sort.
 Map each selected display index to a record before sorting again.
 Keep equal keys in their original order when sorting.
 

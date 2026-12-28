@@ -5,7 +5,7 @@ Explore the CUI component gallery through `Std.Ui.Gui` and `Std.Ui.Mvu`. Close t
 
 ## CUI acceptance criteria
 
-Use only widgets, options and behavior from the [pinned CUI version](https://github.com/tobiasbick/CUI/tree/480abe6e696eca97b5f652d517711a7a0cef3123). Report a missing reference before adding a feature.
+Use only widgets, options and behavior from the [pinned CUI version](https://github.com/tobiasbick/CUI/tree/f6e58e61ab16ee3f4a51ab1eb6266c65f8a78d25). Report a missing reference before adding a feature.
 Preserve the upstream scene’s data, layout, styling and interactions. Verify the direct CUI fixture independently of the FPAS implementation.
 Extend the [pixel test](#pixel-test) for each new or changed scene. Match viewport, scale, fonts, renderer, theme, accent, input and animation timing.
 Require **zero differing RGBA pixels**. Investigate differences before accepting a change. A missing comparison leaves the scene unverified.
@@ -78,6 +78,8 @@ Pass `buttons 1080` to capture all six sections in a 1480-point window.
 
 Select Inputs or pass `inputs` to open the form. Pass `inputs 1080` for a 1480-point capture.
 The grid uses two columns when each column has at least 260 points.
+The Email field shows Verified when the sample contains `@` and Optional otherwise. This example does not verify addresses.
+Open the Brand color picker to type a six-digit RGB value such as `#123456`. The opacity stays unchanged.
 Edit either password field to update both fields and the strength meter.
 The short password warning follows the CUI threshold of eight UTF-8 bytes. Use sample data.
 
@@ -147,6 +149,8 @@ New project shows a confirmation toast.
 
 Select Data display or run `data`. Choose Name, Role or Status to sort the table.
 Choose a person and sort again. The same person stays selected.
+Click the same header through both directions to restore the original order.
+The invoice rows align the amount and status with the invoice text baseline.
 Open the folders under src and select a component. The list beside the tree shows three meetings.
 Drag a task to change its position. The gallery confirms a move with Order saved.
 Expand the questions independently. Scroll the invoice list to inspect 10,000 rows.
@@ -246,6 +250,7 @@ Press Tab and Enter to follow the next heading. Select **Introduction** to retur
 
 Select Data grid or run `grid`. The [sample data](src/shared/people.fpas) includes 2,000 generated records.
 The grid uses a stable sort. Rows with equal keys keep their previous order.
+Cycle through both directions to clear the sort. Edits stay with their records.
 
 - Type in Search, open Team or add a filter. As in CUI, the bar retains its own values.
   It does not remove rows from the example.
@@ -290,6 +295,7 @@ The next card replaces it. The example shows a toast and does not store a list o
 ## Planning
 
 Select Planning or run `planning`. Drag a card to reorder it or move it to another column.
+On a wide month grid, drag an event to a different day. A multi-day event keeps its duration.
 The In progress count turns red above three cards. Click + to see the column name.
 Click a card, event or task to see its details in a toast.
 
@@ -400,9 +406,13 @@ Run `fpas run tests/verify.fpasproj -- fast` without a display. Use `full` for [
 
 ### Pixel test
 
+The [capture helper](src/shared/screenshot.fpas) calls `Gui.SavePng` for a requested screenshot.
+It uses the same initial view as the interactive window.
+
 The [test bindings](docs/reference.md) use the installed SDK. Follow the [display and FFmpeg instructions](docs/verification.md#select-a-run).
 For the workspace suite alone, run `fpas test --jobs 1 gui-gallery.workspace`. Nested builds use `fpas` from `PATH` or `FPAS_APP_TEST_COMPILER`.
-Windows can dim an inactive title bar. Check the focus state of both retained images if the title bars differ.
+The gallery and reference render the same number of frames for the navigation scenes.
+The dark comparison starts the reference with the dark theme and violet accent.
 
 The tests compare every RGBA pixel against direct CUI at scale one with the software renderer.
 They capture frame one for the empty window and grid. Navigation captures wait for animations to settle.
@@ -496,4 +506,4 @@ The references for [Overlays](tests/reference/overlays.fpas), [Navigation](tests
 The [navigation test](tests/navigationmodel.fpas) checks the captions, order, and icons against the reference catalog.
 [Reference program](tests/cui-reference.fpas) · [Reference navigation](tests/reference/navigation.fpas) ·
 [Reference catalog](tests/navigationcatalog.fpas) ·
-[CUI snapshot](https://github.com/tobiasbick/CUI/tree/480abe6e696eca97b5f652d517711a7a0cef3123)
+[CUI snapshot](https://github.com/tobiasbick/CUI/tree/f6e58e61ab16ee3f4a51ab1eb6266c65f8a78d25)

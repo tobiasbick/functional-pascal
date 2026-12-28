@@ -4,6 +4,8 @@ unit Tests.Reference.Navigation;
 
 uses Std.Interop.C as C;
 uses Std.Process as Process;
+uses Std.Text.Format as Format;
+uses Std.Text.Parse as Parse;
 uses Std.Ui.Gui.Layout as Layout;
 uses Std.Ui.Gui.Navigation as Nav;
 uses Std.Ui.Window as Window;
@@ -218,6 +220,8 @@ begin
             when Window.Kind.Wheel:
               InputScroll(Ui, cast Ev.DeltaX as float32 / 120.0, cast Ev.DeltaY as float32 / 120.0);
               NeedsRedraw := true;
+            when Window.Kind.Pinch, Window.Kind.ScrollPhase, Window.Kind.Edit:
+              null;
             when Window.Kind.State, Window.Kind.Key, Window.Kind.Wake, Window.Kind.Overflow, Window.Kind.Topology, Window.Kind.Mode, Window.Kind.Text, Window.Kind.CaptureLost, Window.Kind.Clipboard, Window.Kind.FileHover, Window.Kind.FileDrop:
               null;
           end case;
@@ -277,14 +281,29 @@ begin
   using const Iface: C.Block of Raw.RendererIface := C.Allocate(1);
   Iface.Store(0, Raw.SwIface(Sw));
   using const Desc: C.Block of Raw.ContextDesc := C.Allocate(1);
-  Desc.Store(0, Raw.ContextDesc());
+  var Style: Raw.ContextDesc := Raw.ContextDesc();
+  if Process.Environment('CUI_THEME') is Ok('dark') then
+    Style.Theme := Raw.Theme.Dark;
+  end if;
+
+  if Process.Environment('CUI_ACCENT') is Ok('violet') then
+    Style.Accent := Raw.Accent.Violet;
+  end if;
+
+  Desc.Store(0, Style);
   const Ui: Raw.Context := Raw.CreateContext(Some(Desc.Address())).Unwrap();
   Raw.SetRenderer(Ui, Some(Iface.Address()));
 
   Raw.SetViewport(Ui, cast Width as float32, cast Height as float32, 1.0);
-  Raw.BeginFrame(Ui, 1.0 / 60.0);
-  Draw(Ui, User);
-  Raw.EndFrame(Ui);
+  const Frames: int64 := case Process.Environment('CUI_SCREENSHOT_FRAMES') of
+    when Ok(const N: string): Parse.Int64(N, Format.Radix.Decimal).Unwrap();
+    when Error(_): 1;
+  end case;
+  for Tick: int64 := 1 to Frames do
+    Raw.BeginFrame(Ui, 1.0 / 60.0);
+    Draw(Ui, User);
+    Raw.EndFrame(Ui);
+  end for;
 
   var Saved: boolean := false;
   case Raw.GetDrawData(Ui) of
@@ -407,7 +426,7 @@ begin
   Raw.Spacer(Ui);
   using const Options: C.Block of Native.BadgeOptions := C.Allocate(1);
   Options.Store(0, Native.BadgeOptions(Size := Nav.Size.Small));
-  Native.Badge(Ui, Text(Ui, 'v1.5'), Options.Address());
+  Native.Badge(Ui, Text(Ui, 'v1.6'), Options.Address());
   Raw.EndBox(Ui);
 end procedure;
 

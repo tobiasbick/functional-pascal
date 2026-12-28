@@ -21,6 +21,12 @@ public type State = record
   public Visible: I.Date := I.Date();
   // Selected day.
   public Selected: I.Date := I.Date();
+  // Cumulative day offset per original appointment.
+  public Offsets: array of int32 := array.Generate(
+    D.Titles.Length(), function(J: int64): int32 begin
+      return 0;
+    end function
+  );
 end record;
 
 // Actions from the four planning controls.

@@ -44,6 +44,8 @@ public type Alignment = enum
   EndAt;
   // Stretch children that accept the cross-axis space.
   Stretch;
+  // Align text baselines in rows. Other flows use Start.
+  Baseline;
 end enum;
 
 // Distribute free space on the main axis.

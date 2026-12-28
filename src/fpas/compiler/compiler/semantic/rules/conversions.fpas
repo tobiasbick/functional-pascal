@@ -1,0 +1,159 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/build/compiler-source.md#semantic-model)
+
+unit Compiler.Semantic.Rules.Conversions;
+
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Semantic.Rules.Literals as Literals;
+uses Compiler.Semantic.Rules.Model as Rules;
+uses Compiler.Semantic.Types as Types;
+uses Compiler.Syntax.Nodes as Nodes;
+
+function Shape(State: Model.WorkspaceSemantics; Scope: Rules.Context; Id: int64): Types.TypeInfo;
+begin
+  return Types.Read(
+    State.TypeTable, if Id in Scope.Bound then
+      Scope.Bound[Id]
+    else
+      Id
+    end if
+  );
+end function;
+
+function Whole(
+  State: Model.WorkspaceSemantics;
+  UnitData: Model.UnitSemantics;
+  Scope: Rules.Context;
+  Id: int64;
+  var Known: dict of int64 to boolean
+): boolean;
+begin
+  const Node: Nodes.Node := Model.NodeAt(UnitData, Id);
+  const Info: Model.Expression := Model.ExpressionAt(UnitData, Id);
+  if Shape(State, Scope, Info.TypeId).Tag in [
+    Types.Kind.IntegerValue,
+    Types.Kind.SubrangeValue
+  ]
+  then
+    return true;
+  elsif Node.Tag = Nodes.Kind.Literal then
+    return Literals.IsWhole(UnitData, Id);
+  elsif (Node.Tag = Nodes.Kind.Group) or (Node.Tag = Nodes.Kind.CastValue)
+    or ((Node.Tag = Nodes.Kind.Unary) and (Node.Name = '-'))
+  then
+    return Whole(State, UnitData, Scope, Node.FirstChild, var Known);
+  elsif (Node.Tag = Nodes.Kind.Binary) and (Node.Name in ['+', '-', '*']) then
+    return Whole(State, UnitData, Scope, Node.FirstChild, var Known)
+      and Whole(State, UnitData, Scope, Node.LastChild, var Known);
+  elsif Node.Tag in [Nodes.Kind.IfExpr, Nodes.Kind.CaseExpr] then
+    var Child: int64 := Node.FirstChild;
+    if Node.Tag = Nodes.Kind.CaseExpr then
+      Child := Model.NodeAt(UnitData, Child).NextSibling;
+    end if;
+
+    while Child >= 0 do
+      const Arm: Nodes.Node := Model.NodeAt(UnitData, Child);
+      if not Whole(State, UnitData, Scope, Arm.LastChild, var Known) then
+        return false;
+      end if;
+
+      Child := Arm.NextSibling;
+    end while;
+
+    return true;
+  elsif (Node.Tag = Nodes.Kind.Call) and (Info.SymbolId >= 0) then
+    const Routine: Model.Symbol := Model.SymbolAt(State, Info.SymbolId);
+    return (Routine.Kind in [Model.SymbolKind.Routine, Model.SymbolKind.CImport])
+      and State.Units[Routine.OwnerUnit].Standard and (Routine.QualifiedName in [
+      'Std.Math.Floor', 'Std.Math.Ceiling', 'Std.Math.Truncate',
+      'Std.Math.Round', 'Std.Math.RoundAwayFromZero'
+    ]);
+  elsif (Node.Tag = Nodes.Kind.Name) and (Info.SymbolId >= 0) then
+    const Entry: Model.Symbol := Model.SymbolAt(State, Info.SymbolId);
+    if (Entry.OwnerUnit = UnitData.UnitId) and (Entry.NodeId >= 0)
+      and (Entry.Kind in [Model.SymbolKind.LocalBinding, Model.SymbolKind.Constant])
+    then
+      const Declared: Nodes.Node := Model.NodeAt(UnitData, Entry.NodeId);
+      if (Declared.Tag in [
+        Nodes.Kind.ConstStmt,
+        Nodes.Kind.ConstDecl
+      ]) and (Declared.LastChild >= 0)
+        and (Declared.EndByte <= Node.StartByte)
+      then
+        if not (Entry.Id in Known) then
+          const Proven: boolean := Whole(State, UnitData, Scope, Declared.LastChild, var Known);
+          Known[Entry.Id] := Proven;
+        end if;
+
+        return Known[Entry.Id];
+      end if;
+    end if;
+  end if;
+
+  return false;
+end function;
+
+// Only the SDK primitives can pass their parameter directly to the checked machine conversion.
+function ExactParameter(
+  State: Model.WorkspaceSemantics;
+  UnitData: Model.UnitSemantics;
+  Node: Nodes.Node
+): boolean;
+begin
+  if not UnitData.Standard or (UnitData.Source.Heading.Name <> 'Std.Math') then
+    return false;
+  end if;
+  const Id: int64 := Model.ExpressionAt(UnitData, Node.FirstChild).SymbolId;
+  if (Id < 0) or (Model.NodeAt(UnitData, Node.FirstChild).Tag <> Nodes.Kind.Name) then
+    return false;
+  end if;
+  const Entry: Model.Symbol := Model.SymbolAt(State, Id);
+  return (Entry.Kind = Model.SymbolKind.Parameter) and (Entry.EnclosingSymbol >= 0)
+    and (Model.SymbolAt(State, Entry.EnclosingSymbol).QualifiedName in [
+    'Std.Math.ExactInt64', 'Std.Math.ExactUInt128'
+  ]);
+end function;
+
+// Check the resolved nonliteral cast Node in UnitData using State and the bindings in Scope.
+// Return the operand when it needs an explicit rounding decision.
+public function Check(
+  State: Model.WorkspaceSemantics;
+  UnitData: Model.UnitSemantics;
+  Scope: Rules.Context;
+  Node: Nodes.Node
+): option of Rules.Finding;
+requires Node.Tag = Nodes.Kind.CastValue;
+begin
+  const Target: Types.TypeInfo := Shape(
+    State,
+    Scope,
+    Model.ExpressionAt(UnitData, Node.LastChild).TypeId
+  );
+  if not (Target.Tag in [Types.Kind.IntegerValue, Types.Kind.SubrangeValue]) then
+    return None;
+  end if;
+  const Source: Types.TypeInfo := Shape(
+    State,
+    Scope,
+    Model.ExpressionAt(UnitData, Node.FirstChild).TypeId
+  );
+  var Known: dict of int64 to boolean := [:];
+  if (Source.Tag = Types.Kind.FractionValue) and (Source.Name <> 'decimal')
+    and not Whole(
+    State,
+    UnitData,
+    Scope,
+    Node.FirstChild,
+    var Known
+  ) and not ExactParameter(State, UnitData, Node)
+  then
+    return Rules.AtNode(
+      UnitData, Node.FirstChild,
+      'Float-to-integer cast requires an integral value. Use Std.Math.Round, Floor, Ceiling or Truncate before the cast'
+    );
+  end if;
+
+  return None;
+end function;
+
+end unit;
+

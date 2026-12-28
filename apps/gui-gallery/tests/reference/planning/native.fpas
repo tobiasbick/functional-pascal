@@ -138,6 +138,8 @@ public type Month = record
   public Hour12: boolean := false;
   // Today field.
   public Today: I.Date := I.Date();
+  // Enable dragging events to a different day.
+  public Movable: boolean := false;
 end record;
 
 // Response settings and values.
@@ -151,6 +153,10 @@ public type Response = record
   public Activated: boolean;
   // Changed field.
   public Changed: boolean;
+  // Event index on drop, or -1.
+  public Moved: int32;
+  // Signed distance from the original day.
+  public MovedDays: int32;
 end record;
 
 // Call cui_kanban_begin for Ui with the supplied frame data.

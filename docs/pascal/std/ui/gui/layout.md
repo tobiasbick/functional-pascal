@@ -6,6 +6,10 @@ Use [`Std.Ui.Gui.Views`](views.md) to create the nodes.
 
 ## Containers
 
+Set `BoxOptions.Align` to `Alignment.Baseline` to align text of different sizes in a row.
+Other flows treat this value as `Alignment.Start`.
+`Gui.Options.Spacing` scales button and inspector gaps and padding. The default multiplier is 1. Zero also selects 1.
+
 Pass `Layout.BoxOptions` and an array of children to `View.Container`.
 
 | `Flow` | Placement |

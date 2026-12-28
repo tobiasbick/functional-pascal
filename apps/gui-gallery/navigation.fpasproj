@@ -9,6 +9,7 @@
     "Shared"
   ],
   "exports": [
+    "Shared.Screenshot",
     "App.Host",
     "App.State",
     "App.Update",

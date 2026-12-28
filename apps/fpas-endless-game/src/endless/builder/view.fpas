@@ -97,17 +97,20 @@ begin
   );
   Frame.Items := Frame.Items + [Back];
   const Hammer: boolean := (Work.Doing = B.Phase.Hammering) and (Site.Pos = Work.Pos);
-  const Built: float64 := if Hammer then
-    cast Work.Age as float64 / cast B.BuildTicks as float64
+  // Keep the ratio exact until the final division into whole pixels.
+  const Pixels: int32 := Width - 2;
+  const Built: int32 := if Hammer then
+    Work.Age
   else
-    0.0
+    0
   end if;
-  const Fraction: float64 := if Site.Needed = 0 then
-    Built
+  const Fill: int32 := if Site.Needed = 0 then
+    Pixels * Built div B.BuildTicks
+  elsif Site.Delivered < Site.Needed then
+    cast (cast Pixels as int64 * Site.Delivered div (2 * Site.Needed)) as int32
   else
-    (cast Site.Delivered as float64 / cast Site.Needed as float64 + Built) * 0.5
+    Pixels * (B.BuildTicks + Built) div (2 * B.BuildTicks)
   end if;
-  const Fill: int32 := cast (cast (Width - 2) as float64 * Fraction) as int32;
   if Fill > 0 then
     const Bar: S.Sprite := Back with
       Id := Sprite.Id + 2;

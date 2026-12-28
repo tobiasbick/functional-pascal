@@ -72,6 +72,12 @@ public type Snapshot = Model.Snapshot;
 // Notification family for an Event.
 public type Kind = Events.Kind;
 
+// Scroll gesture phase reported by the native backend.
+public type ScrollSource = Events.ScrollSource;
+
+// Surrounding text and selection for a focused editor.
+public type Document = Events.Document;
+
 // Input or state change copied from the owning window.
 public type Event = Events.Event;
 
@@ -203,6 +209,15 @@ requires (Area.Width >= 0.0) and (Area.Height >= 0.0);
 ensures (Outcome: result of (boolean, WindowError)): not (Outcome is Ok(false));
 begin
   return Host.SetTextInputRect(Owner, Area);
+end function;
+
+// Publish the focused editor to Owner. Pass None on blur. Return false on invalid offsets.
+public function SetDocument(
+  Owner: Handle;
+  Value: option of Document
+): result of (boolean, WindowError);
+begin
+  return Host.SetDocument(Owner, Value);
 end function;
 
 // Begin an interactive window move for Owner using the pointer press Serial or timestamp.

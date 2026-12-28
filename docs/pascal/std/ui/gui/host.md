@@ -65,6 +65,14 @@ both call the editor's message handler.
 
 ## Shared CUI core and session engine
 
+The host bindings include scroll phases, pinch regions, IME edits and the optional `SetEditDoc` callback.
+`SystemButtonsRect` reserves space when a platform draws the window controls.
+The host applies [pinch, scroll phase and edit events](../window/events.md) before layout.
+It separates successive replacements across frames so each edit reaches CUI.
+After each frame, it copies the focused document and selection to the window adapter.
+For documents over 4000 UTF-8 bytes, it sends an empty context. Password text stays private.
+See [Windows](../window/windows.md), [Wayland](../window/wayland.md) and [X11](../window/x11.md) for platform support.
+
 The [session engine](../../../../../src/fpas/std/ui/gui/host/session.fpas) uses the [CUI core](../../../../../src/fpas/std/ui/gui/host/core.fpas) for each frame.
 The [input router](../../../../../src/fpas/std/ui/gui/host/router.fpas) uses [key and window maps](../../../../../src/fpas/std/ui/gui/host/keymap.fpas) and the displayed hit regions.
 The [platform bridge](../../../../../src/fpas/std/ui/gui/host/platform.fpas) records cursor, caret, clipboard and title-bar requests.
@@ -90,6 +98,10 @@ On Windows, invoke `bin/fpas.exe`. The [run command](../../../program-structure/
 adds the SDK library directory to the child process's search path.
 
 ## Verification
+
+Use `Gui.SavePng(Tree, Settings, Count, Path)` to draw a fixed view without a window.
+It renders Count frames at 60 Hz and scale one. It uses the software renderer and does not dispatch messages.
+The function returns false for invalid dimensions or paths, a failed paint operation or a failed write.
 
 The native GUI test draws into a CUI context without a window. It sends keys
 and mouse input and checks scoped editing, submission, focus, live redraw,

@@ -33,6 +33,9 @@ A compositor can wait for the first image before reporting a current output.
 Use the [presentation probe](../../graphics/vulkan/testing.md#desktop-probes) for a mapped Wayland window.
 Reserve physical mode changes for a dedicated interactive display.
 
+On Windows 11, the desktop probe reads the corner preference from the Desktop Window Manager.
+It checks the system default for standard windows and rounded corners for custom title bars.
+
 ## Source
 
 - [Open and release](../../../../../tests/native/window/lifetime.fpas)

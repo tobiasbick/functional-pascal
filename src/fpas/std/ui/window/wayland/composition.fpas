@@ -1,0 +1,275 @@
+// [Documentation](../../../../../../docs/pascal/std/ui/window/wayland.md)
+
+unit Std.Ui.Window.Wayland.Composition;
+
+#if target.os = 'linux'
+uses Std.Interop.C as C;
+uses Std.Ui.Window.Events as Events;
+uses Std.Ui.Window.Storage as Storage;
+uses Std.Ui.Window.Wayland.Client as Client;
+uses Std.Ui.Window.Wayland.Protocol as Protocol;
+
+procedure Clear(Data: Storage.View);
+begin
+  C.Store(Data.Wayland.DeleteLength, cast 0 as uint32);
+  C.Store(Data.Wayland.DeleteIndex, cast 0 as int32);
+  C.Store(Data.Wayland.BeforeBytes, cast 0 as uint32);
+  C.Store(Data.Wayland.AfterBytes, cast 0 as uint32);
+  C.Store(Data.Wayland.InvalidBatch, false);
+  C.Store(C.Element(Data.Wayland.CommitText, 0), C.ToChar(0));
+end procedure;
+
+// Commit a changed document or caret for Data only while its surface has IME focus.
+public procedure Publish(Data: Storage.View);
+begin
+  const Id: uint64 := C.Load(Data.Wayland.TextInput);
+  const V1: boolean := C.Load(Data.Wayland.TextV1);
+  if (Id = 0) or (not V1 and not C.Load(Data.Wayland.Entered)) or not C.Load(Data.DocDirty) then
+    return;
+  end if;
+
+  C.Store(Data.DocDirty, false);
+  if not C.Load(Data.Editing) or (V1 and not C.Load(Data.Focused)) then
+    if not C.Load(Data.Wayland.Enabled) then
+      return;
+    end if;
+
+    if V1 then
+      Client.Send(Id, 1, [Protocol.Argument(Object := C.Load(Data.Wayland.Seat))]);
+    else
+      Client.Send(Id, 2, []);
+    end if;
+
+    Clear(Data);
+    C.Store(Data.Wayland.Enabled, false);
+  else
+    if not C.Load(Data.Wayland.Enabled) then
+      if V1 then
+        Client.Send(
+          Id,
+          0,
+          [
+            Protocol.Argument(Object := C.Load(Data.Wayland.Seat)),
+            Protocol.Argument(Object := C.Load(Data.Id))
+          ]
+        );
+      else
+        Client.Send(Id, 1, []);
+      end if;
+
+      C.Store(Data.Wayland.Enabled, true);
+    end if;
+
+    if C.Load(Data.Password) then
+      Client.Send(
+        Id, if V1 then
+          6
+        else
+          5
+        end if, [Protocol.Argument(Number := 192), Protocol.Argument(Number := 8)]
+      );
+    else
+      Client.Send(
+        Id, if V1 then
+          6
+        else
+          5
+        end if, [Protocol.Argument(Number := 0), Protocol.Argument(Number := 0)]
+      );
+    end if;
+
+    Client.Send(
+      Id, if V1 then
+        5
+      else
+        3
+      end if, [
+        Protocol.Argument(Text := Some(C.Element(Data.Document, 0))),
+        Protocol.Argument(Signed := C.Load(Data.CursorByte)),
+        Protocol.Argument(Signed := C.Load(Data.Anchor))
+      ]
+    );
+    Client.Send(
+      Id, if V1 then
+        7
+      else
+        6
+      end if, [
+        Protocol.Argument(Signed := C.Load(Data.Wayland.CaretX)),
+        Protocol.Argument(Signed := C.Load(Data.Wayland.CaretY)),
+        Protocol.Argument(Signed := C.Load(Data.Wayland.CaretWidth)),
+        Protocol.Argument(Signed := C.Load(Data.Wayland.CaretHeight))
+      ]
+    );
+  end if;
+
+  C.Store(Data.Wayland.CommitSerial, C.Load(Data.Wayland.CommitSerial) + 1);
+  if V1 then
+    Client.Send(Id, 9, [Protocol.Argument(Number := C.Load(Data.Wayland.CommitSerial))]);
+  else
+    Client.Send(Id, 7, []);
+  end if;
+end procedure;
+
+// Return the code point index at Offset, or -1 inside a UTF-8 scalar.
+function CodePoint(Bytes: array of uint8; Offset: int64): int32;
+begin
+  if (Offset < 0) or (Offset > Bytes.Length()) then
+    return -1;
+  end if;
+  var Count: int32 := 0;
+  for I: int64 := 0 to Offset do
+    if I = Bytes.Length() then
+      return Count;
+    end if;
+
+    if (Bytes[I] and $c0) = $80 then
+      if I = Offset then
+        return -1;
+      end if;
+    elsif I < Offset then
+      Count := Count + 1;
+    end if;
+  end for;
+
+  return Count;
+end function;
+
+procedure Finish(Data: Storage.View; Serial: uint32);
+begin
+  if not C.Load(
+    Data.Wayland.Enabled
+  ) or not C.Load(Data.Editing) or C.Load(Data.Wayland.InvalidBatch)
+  then
+    return;
+  end if;
+  const Commit: string := C.CopyText(C.Element(Data.Wayland.CommitText, 0));
+  const Left: int64 := cast C.Load(Data.Wayland.BeforeBytes) as int64;
+  const Right: int64 := cast C.Load(Data.Wayland.AfterBytes) as int64;
+  if (Left = 0) and (Right = 0) and (C.Load(Data.Wayland.DeleteLength) = 0) then
+    if Commit <> '' then
+      Storage.Push(Data, Events.Event(Kind := Events.Kind.Text, Text := Commit));
+    end if;
+
+    return;
+  end if;
+
+  if (Serial <> C.Load(Data.Wayland.CommitSerial)) or C.Load(Data.Password) then
+    return;
+  end if;
+  const Bytes: array of uint8 := C.CopyText(C.Element(Data.Document, 0)).ToUtf8Bytes();
+  const A: int64 := cast C.Load(Data.Anchor) as int64;
+  const B: int64 := cast C.Load(Data.CursorByte) as int64;
+  const V1: boolean := C.Load(Data.Wayland.TextV1);
+  const FromByte: int64 := if V1 then
+    B + cast C.Load(Data.Wayland.DeleteIndex) as int64
+  else
+    (if A < B then
+      A
+    else
+      B
+    end if) - Left
+  end if;
+  const ToByte: int64 := if V1 then
+    FromByte + cast C.Load(Data.Wayland.DeleteLength) as int64
+  else
+    (if A > B then
+      A
+    else
+      B
+    end if) + Right
+  end if;
+  const First: int32 := CodePoint(Bytes, FromByte);
+  const Last: int32 := CodePoint(Bytes, ToByte);
+  if (First >= 0) and (Last >= First) then
+    Storage.Push(
+      Data, Events.Event(
+        Kind := Events.Kind.Edit, StartCp := First,
+        DeleteCp := Last - First, Text := Commit
+      )
+    );
+  end if;
+end procedure;
+
+procedure SaveCommit(Data: Storage.View; Value: option of cpointer of C.Char);
+begin
+  C.Store(C.Element(Data.Wayland.CommitText, 0), C.ToChar(0));
+  if Value is Some(_) then
+    for I: int64 := 0 to 4000 do
+      const Ch: C.Char := C.Load(C.Offset(Value.Unwrap(), I));
+      C.Store(C.Element(Data.Wayland.CommitText, I), Ch);
+      if Ch = C.ToChar(0) then
+        return;
+      end if;
+    end for;
+
+    C.Store(Data.Wayland.InvalidBatch, true);
+  end if;
+end procedure;
+
+// Decode Opcode and Args for Data. Version 1 commits on commit_string and version 3 on done.
+public procedure Receive(Data: Storage.View; Opcode: uint32; Args: Client.Arguments);
+begin
+  if C.Load(Data.Wayland.TextV1) and (Opcode > 1) then
+    if Opcode = 9 then
+      C.Store(Data.Wayland.DeleteIndex, Client.At(Args, 0).Signed);
+      C.Store(Data.Wayland.DeleteLength, Client.At(Args, 1).Number);
+    elsif Opcode = 7 then
+      SaveCommit(Data, Client.At(Args, 1).Text);
+      Finish(Data, Client.At(Args, 0).Number);
+      Clear(Data);
+    end if;
+
+    return;
+  end if;
+
+  case Opcode of
+    when 0:
+      if Client.At(Args, 0).Object = C.Load(Data.Id) then
+        C.Store(Data.Wayland.Entered, true);
+        C.Store(Data.DocDirty, true);
+        Publish(Data);
+      end if;
+    when 1:
+      C.Store(Data.Wayland.Entered, false);
+      C.Store(Data.Wayland.Enabled, false);
+      Clear(Data);
+    when 3:
+      SaveCommit(Data, Client.At(Args, 0).Text);
+    when 4:
+      C.Store(Data.Wayland.BeforeBytes, Client.At(Args, 0).Number);
+      C.Store(Data.Wayland.AfterBytes, Client.At(Args, 1).Number);
+    when 5:
+      Finish(Data, Client.At(Args, 0).Number);
+      Clear(Data);
+    else
+      null;
+  end case;
+end procedure;
+
+// Release the seat input method and all pending edits before Data loses the seat.
+public procedure Close(Data: Storage.View);
+begin
+  if C.Load(Data.Wayland.TextV1) then
+    if C.Load(Data.Wayland.Enabled) then
+      Client.Send(
+        C.Load(Data.Wayland.TextInput),
+        1,
+        [Protocol.Argument(Object := C.Load(Data.Wayland.Seat))]
+      );
+    end if;
+
+    Client.Drop(Data.Wayland.TextInput);
+  else
+    Client.Release(Data.Wayland.TextInput, 0);
+  end if;
+
+  C.Store(Data.Wayland.Entered, false);
+  C.Store(Data.Wayland.Enabled, false);
+  C.Store(Data.Wayland.CommitSerial, cast 0 as uint32);
+  Clear(Data);
+end procedure;
+#endif
+
+end unit;
+

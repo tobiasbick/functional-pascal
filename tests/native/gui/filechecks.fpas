@@ -4,6 +4,7 @@ unit Gui.FileChecks;
 
 uses Std.Interop.C as C;
 uses Std.Test.Assert as Assert;
+uses Std.Ui.Gui.Data as TableData;
 uses Std.Ui.Gui.Files as A;
 uses Std.Ui.Gui.Mapping as Mapping;
 uses Std.Ui.Gui.Views as Gui;
@@ -229,6 +230,13 @@ begin
   Reject(Node(A.Item.Terminal('x' #0, '> ')));
   Reject(Node(A.Item.Table(A.Tree(Rows := [A.Node(Name := 'loop', Sibling := 0)]))));
   Reject(Node(A.Item.Table(A.Tree(Rows := [A.Node(Name := 'root', Child := 2)]))));
+  Reject(
+    Node(
+      A.Item.Table(
+        A.Tree(Rows := [A.Node(Name := 'file')], Sort := Some(TableData.Sort(Column := 3)))
+      )
+    )
+  );
 end procedure;
 
 end unit;

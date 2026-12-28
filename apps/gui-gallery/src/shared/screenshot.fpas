@@ -1,0 +1,36 @@
+// [Documentation](../../README.md#pixel-test)
+
+unit Shared.Screenshot;
+
+uses Std.Process as Process;
+uses Std.Text.Format as Format;
+uses Std.Text.Parse as Parse;
+uses Std.Ui.Gui as Gui;
+uses Std.Ui.Gui.Views as Views;
+
+// Return false for interactive runs. For a requested PNG, draw Tree at the logical
+// size and padding from Settings and save the last software frame at scale one.
+public function Requested of M(Tree: Views.View of M; Settings: Gui.Options): boolean;
+requires (Settings.Width > 0) and (Settings.Height > 0);
+begin
+  const Path: string := case Process.Environment('CUI_SCREENSHOT') of
+    when Ok(const Name: string): Name;
+    when Error(_): '';
+  end case;
+  if Path = '' then
+    return false;
+  end if;
+
+  const Count: int64 := case Process.Environment('CUI_SCREENSHOT_FRAMES') of
+    when Ok(const N: string): Parse.Int64(N, Format.Radix.Decimal).Unwrap();
+    when Error(_): 1;
+  end case;
+  if not Gui.SavePng(Tree, Settings, Count, Path) then
+    panic('Could not write gallery screenshot');
+  end if;
+
+  return true;
+end function;
+
+end unit;
+

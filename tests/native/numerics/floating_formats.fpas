@@ -2,6 +2,7 @@
 
 program FloatingFormats;
 
+uses Std.Math as Numbers;
 uses Std.Process as Process;
 
 #if target.os = 'linux'
@@ -51,7 +52,7 @@ end function;
 
 function ExactInteger(Value: float32): int64;
 begin
-  return cast Value as int64;
+  return Numbers.ExactInt64(cast Value as float64);
 end function;
 
 procedure CheckRounding(
@@ -146,7 +147,7 @@ begin
     CheckSingleOperations(5.0, 3.0);
     CheckDoubleRounding(
       0.00000000000000011102230246251565404236316680908203125,
-      (cast NearbyInteger(9007199254740992.0) as int64) + 1
+      Numbers.ExactInt64(NearbyInteger(9007199254740992.0)) + 1
     );
     if SetRounding(0) <> cast 0 as int32 then
       panic('Could not restore the rounding mode');

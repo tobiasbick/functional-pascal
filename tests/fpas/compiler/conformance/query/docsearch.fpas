@@ -143,7 +143,7 @@ end procedure;
 @Test.InlineData('FP3102', 'Combine(1)')
 @Test.InlineData('FP3103', 'Combine(1, 2, 3)')
 @Test.InlineData('FP3104', 'Combine(1, Left := 2)')
-@Test.InlineData('FP5101', 'cast Value as int64')
+@Test.InlineData('FP5101', 'Math.ExactInt64(Value)')
 @Test.InlineData('FP5103', 'Error(NotFound)')
 @Test.InlineData('FP5104', 'requires a nonempty name')
 @Test.InlineData('FP5106', 'Assert.Equal(2, 3)')

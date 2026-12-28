@@ -1,0 +1,146 @@
+// [Documentation](../../../../../../docs/pascal/std/ui/window/x11.md)
+
+unit Std.Ui.Window.X11.Gestures;
+
+#if target.os = 'linux'
+uses Std.Interop.C as C;
+uses Std.Ui.Window.Storage as Storage;
+uses Std.Ui.Window.X11.Properties as Properties;
+
+library Xcb
+  linux 'libxcb.so.1';
+end library;
+
+@C.Layout
+type Vector = record
+  Base: cpointer of C.Untyped;
+  Size: uint64;
+end record;
+
+@C.Layout
+type Request = record
+  Count: uint64 := 1;
+  Extension: uint64 := 0;
+  Opcode: uint8;
+  IsVoid: uint8;
+end record;
+
+function Query(
+  Connection: uint64;
+  Size: uint16;
+  Name: string
+): Properties.Cookie external Xcb name 'xcb_query_extension';
+
+function Reply(
+  Connection: uint64;
+  Sequence: uint32;
+  ErrorOut: uint64
+): option of cpointer of uint32 external Xcb name 'xcb_wait_for_reply';
+
+function Send(
+  Connection: uint64;
+  Flags: int32;
+  Parts: cpointer of Vector;
+  var Info: Request
+): uint32 external Xcb name 'xcb_send_request';
+
+// Send one checked, already padded XI request in the connection's native byte order.
+function Submit(
+  Connection: uint64;
+  Major: uint8;
+  Minor: uint32;
+  VoidRequest: uint8;
+  Body: array of uint32
+): uint32;
+begin
+  const Length: int64 := Body.Length() + 1;
+  using const Words: C.Block of uint32 := C.Allocate(Length);
+  Words.Store(0, (cast Major as uint32) or (Minor shl 8) or ((cast Length as uint32) shl 16));
+  for I: int64 := 0 to Body.Length() - 1 do
+    Words.Store(I + 1, Body[I]);
+  end for;
+
+  // XCB reserves the two preceding iovecs for its own use.
+  using const Parts: C.Block of Vector := C.Allocate(3);
+  Parts.Store(2, Vector(Base := C.Erase(Words.Address()), Size := cast (4 * Length) as uint64));
+  var Info: Request := Request(Opcode := Major, IsVoid := VoidRequest);
+  return Send(Connection, 3, C.Offset(Parts.Address(), 2), var Info);
+end function;
+
+// Select pinch events for Data only if the server advertises XI 2.4.
+public procedure SelectPinch(Data: Storage.View);
+begin
+  const Connection: uint64 := C.Load(Data.Instance);
+  const Found: option of cpointer of uint32 := Reply(
+    Connection,
+    Query(Connection, 15, 'XInputExtension').Sequence,
+    0
+  );
+  if Found is None then
+    return;
+  end if;
+  const Extension: uint32 := C.Load(C.Offset(Found.Unwrap(), 2));
+  Properties.Free(C.Erase(Found.Unwrap()));
+  if (Extension and 255) = 0 then
+    return;
+  end if;
+  const Major: uint8 := cast ((Extension shr 8) and 255) as uint8;
+  const Version: option of cpointer of uint32 := Reply(
+    Connection,
+    Submit(Connection, Major, 47, 0, [$40002]),
+    0
+  );
+  if Version is None then
+    return;
+  end if;
+  const Api: uint32 := C.Load(C.Offset(Version.Unwrap(), 2));
+  Properties.Free(C.Erase(Version.Unwrap()));
+  if ((Api and $ffff) <> 2) or ((Api shr 16) < 4) then
+    return;
+  end if;
+  // One mask for XIAllMasterDevices, with bits 27 through 29 set.
+  const Sequence: uint32 := Submit(
+    Connection,
+    Major,
+    46,
+    1,
+    [cast C.Load(Data.Id) as uint32, 1, $10001, $38000000]
+  );
+  if (Sequence <> 0) and (Properties.Status(
+    Connection,
+    Properties.Cookie(Sequence := Sequence)
+  ) = 0)
+  then
+    C.Store(Data.X.InputOpcode, Major);
+  end if;
+end procedure;
+
+// Read one XCB GenericEvent at Words for Data. XCB inserts full_sequence
+// after the first eight words. Check the wire length before reading the tail.
+public procedure Receive(Data: Storage.View; Words: cpointer of uint32);
+begin
+  const Major: uint8 := C.Load(Data.X.InputOpcode);
+  if (Major = 0) or (((C.Load(Words) shr 8) and 255) <> cast Major as uint32)
+    or (C.Load(
+    C.Offset(Words, 1)
+  ) < 17) or (C.Load(C.Offset(Words, 6)) <> cast C.Load(Data.Id) as uint32)
+  then
+    return;
+  end if;
+  const Kind: uint32 := C.Load(C.Offset(Words, 2)) and $ffff;
+  if Kind = 27 then
+    C.Store(Data.PinchDistance, cast 1.0 as float32);
+  elsif Kind = 28 then
+    const Fixed: cpointer of int32 := C.Assume(C.Erase(Words));
+    Storage.Pinch(
+      Data, C.Load(C.Offset(Fixed, 11)) div 65536, C.Load(C.Offset(Fixed, 12)) div 65536,
+      (cast C.Load(C.Offset(Fixed, 17)) as float32) / 65536.0, false, false
+    );
+  elsif Kind = 29 then
+    C.Store(Data.PinchDistance, cast 0.0 as float32);
+  end if;
+end procedure;
+#endif
+
+end unit;
+

@@ -180,7 +180,7 @@ These fixtures exercise compiled programs during integration tests.
   The [character tests](../../../../tests/native/text/characters.fpas) run the fixture and invalid input checks with both compilers.
 - [Option patterns](../../../../tests/fpas/compiler/option_cases.fpas) and [scalar patterns](../../../../tests/fpas/parser/patterns.fpas) cover case matching.
 - [Case arms](../../../../tests/fpas/compiler/cases.fpas), [variant payloads](../../../../tests/fpas/compiler/payload_cases.fpas), and [result payloads](../../../../tests/fpas/compiler/result_cases.fpas) cover typed pattern bindings.
-- [Inexact conversion](../../../../tests/fpas/runtime/inexact-integer-conversion.fpas) exercises a runtime cast failure.
+- [Inexact conversion](../../../../tests/fpas/runtime/inexact-integer-conversion.fpas) checks that both commands reject an unrounded float before code generation.
 - [Foreign calls](../../../../tests/fpas/compiler/ffi.fpas) exercise native calls and library fallback.
 - [FFI bindings](../../../../tests/fpas/compiler/ffibindings.fpas) import a native test function.
 - [Generic unit](../../../../tests/fpas/compiler/generics-unit/genericunit.fpas) supplies a generic record and routine.

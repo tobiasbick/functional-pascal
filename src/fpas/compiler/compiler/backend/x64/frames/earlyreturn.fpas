@@ -10,6 +10,7 @@ uses Compiler.Backend.X64.Frames.Layout as Frame;
 uses Compiler.Backend.X64.Frames.Registers as Registers;
 uses Compiler.Backend.X64.Machine.Operands as Operands;
 uses Compiler.Backend.X64.Machine.Transfers as Transfers;
+uses Compiler.Backend.X64.Xmm as Xmm;
 uses Compiler.Ssa.Opcodes as Op;
 uses Runtime.Layout as Layout;
 uses Runtime.Memory as Mem;
@@ -39,36 +40,6 @@ begin
     or (F.Constant[Body.Operand] and Op.IsMachineInt(Graph.RegisterTypes[Body.Operand]));
 end function;
 
-// Store the folded results of F in ascending input order before its executable entries.
-// The external entry and all direct self calls share this read-only table.
-public procedure Prepare(var F: Frame.Layout);
-requires F.State <> Mem.NullAddress;
-begin
-  const Values: array of uint64 := F.Boundary.Outputs;
-  if (Values.Length() < 2) or not Encoding.FitsOperand(F.Boundary.First)
-    or not Encoding.FitsOperand(F.Boundary.Last)
-  then
-    return;
-  end if;
-
-  // Place the public guard halfway into a code region. The private entry
-  // follows the guard, so moving earlier routines cannot shift the hot path.
-  const Region: uint64 := Encoding.CodeRegion;
-  const Entry: uint64 := Code.Here(F.State) + cast Values.Length() as uint64 * Layout.WordSize;
-  const Pad: uint64 := (Region + Region div 2 - Entry mod Region) mod Region;
-  discard Buffer.Reserve(Code.Output(F.State), Pad);
-  F.BoundaryTable := Code.Here(F.State);
-  for I: int64 := 0 to Values.Length() - 1 do
-    const Index: int64 := if F.Boundary.Lower then
-      I
-    else
-      Values.Length() - 1 - I
-    end if;
-    Code.Emit64(F.State, Values[Index]);
-  end for;
-end procedure;
-
-// Each guard only spans a base result, a table lookup and a hook check.
 // The short Jcc opcodes 70..7f correspond to the near opcodes 0f 80..8f.
 function Skip(State: Mem.Address; Condition: uint64): uint64;
 begin
@@ -76,52 +47,9 @@ begin
   return Buffer.Reserve(Code.Output(State), 1);
 end function;
 
-// RAX contains the base result. The outer comparison already checked the far end.
-// Keep the original argument intact for the full call when a hook is active.
-procedure FoldedResult(F: Frame.Layout; Guard: Machine.Instruction; ReturnsArgument: boolean);
-begin
-  const State: Mem.Address := F.State;
-  if F.BoundaryTable = 0 then
-    // MOV preserves the comparison flags. Select the single result on equality.
-    Encoding.Immediate(State, Encoding.Rdx, F.Boundary.Outputs[0]);
-    Code.EmitBytes(State, [$48, $0f, $44, $c2]); // cmove rax, rdx
-    return;
-  end if;
-
-  Encoding.ImmediateOp(State, Operands.Compare, Encoding.Arg0, F.Boundary.First);
-  var Test: Machine.Instruction := Guard;
-  Test.Aux0 := if F.Boundary.Lower then
-    2
-  else
-    4
-  end if;
-  const Base: uint64 := Skip(State, Operands.WordCondition(Test));
-
-  if not ReturnsArgument then
-    Encoding.Move(State, Encoding.Rax, Encoding.Arg0);
-  end if;
-  const Lowest: uint64 := if F.Boundary.Lower then
-    F.Boundary.First
-  else
-    F.Boundary.Last
-  end if;
-  if Lowest <> 0 then
-    Encoding.ImmediateOp(State, Operands.Subtract, Encoding.Rax, Lowest);
-  end if;
-
-  Encoding.Address(State, Encoding.Rdx, Code.TargetData, F.BoundaryTable);
-  Code.EmitBytes(State, [$48, $8b, $04, $c2]); // mov rax, [rdx + rax * 8]
-  Transfers.PatchShort(State, Base, Code.Here(State));
-end procedure;
-
 // Share the guard between the external entry and closed recursive calls.
 // If the guard cannot return, fall through to the prologue or call.
-function Emit(
-  F: Frame.Layout;
-  Graph: Machine.Routine;
-  Context: boolean;
-  InlineCall: boolean
-): int64;
+function Emit(F: Frame.Layout; Graph: Machine.Routine; Context: boolean; Destination: int64): int64;
 begin
   if not F.Inline or F.PureLeaf or (F.Captures <> 0) or (Graph.ParameterCount <> 1)
     or (Graph.Slots.Length() <> 0) or F.Consumes or (F.ResultSlot >= 0)
@@ -153,38 +81,35 @@ begin
 
     // RAX, RDX, R10 and R11 are volatile on both targets. Preserve Arg0 on fallback.
     const State: Mem.Address := F.State;
-    if F.RegisterEntry <> cast 0 as uint64 then
-      Encoding.Move(State, Encoding.Rax, Encoding.Arg0);
+    const Input: uint64 := if F.RegisterEntry <> 0 then
+      Encoding.Arg0
     else
-      Encoding.IndirectOp(State, cast $8b as uint64, Encoding.Rax, Encoding.Arg0, cast 0 as uint64);
+      Encoding.Rax
+    end if;
+    if Input = Encoding.Rax then
+      Encoding.IndirectOp(State, $8b, Input, Encoding.Arg0, 0);
     end if;
 
-    const Expanded: boolean := Context and (F.Boundary.Side = Side)
-      and ((F.BoundaryTable <> 0) or ((F.Boundary.Outputs.Length() = 1)
-      and Encoding.FitsOperand(F.Boundary.Last)));
-    var NormalCase: uint64 := Operands.WordCondition(Guard) xor cast (1 - Side) as uint64;
-    if Expanded then
-      Encoding.ImmediateOp(State, Operands.Compare, Encoding.Rax, F.Boundary.Last);
-      var Test: Machine.Instruction := Guard;
-      Test.Aux0 := if F.Boundary.Lower then
-        cast 4 as uint64
-      else
-        cast 2 as uint64
-      end if;
-      NormalCase := Operands.WordCondition(Test);
-    else
-      Operands.Combine(F, Operands.Compare, Encoding.Rax, Bound);
+    Operands.Combine(F, Operands.Compare, Input, Bound);
+    const NormalCase: uint64 := Operands.WordCondition(Guard) xor cast (1 - Side) as uint64;
+    const Forward: boolean := (Destination >= 0) and (F.Forward.Width > 0)
+      and (F.Forward.Source[Destination] > 0);
+    var Normal: uint64 := 0;
+    if not Forward then
+      Normal := Skip(State, NormalCase);
     end if;
-
-    const Normal: uint64 := Skip(State, NormalCase);
-
     const Value: int64 := Graph.Blocks[Edge.Target].Operand;
-    if Value <> Arg then
+    if Value = Arg then
+      Encoding.Move(State, Encoding.Rax, Input);
+    else
       Encoding.Immediate(State, Encoding.Rax, F.ConstantBits[Value]);
     end if;
 
-    if Expanded then
-      FoldedResult(F, Guard, Value = Arg);
+    if Forward then
+      // Only a non-base input has all its ancestors in the recursive arm.
+      // MOV preserves the guard flags. Keep the argument intact for active hooks.
+      Encoding.VectorWord(State, cast F.Forward.Source[Destination] as uint64, Encoding.Rdx, false);
+      Code.EmitBytes(State, [$48, $0f, cast (NormalCase - $40) as uint8, $c2]); // cmovcc rax, rdx
     end if;
 
     if Context then
@@ -194,14 +119,16 @@ begin
       Registers.LoadFlags(State, Encoding.R10, Encoding.R11);
     end if;
 
-    if InlineCall then
+    if F.SelfEntry <> 0 then
       Code.EmitBytes(State, [$74, $05]);
     else
       // A nonzero state skips RET and enters the ordinary prologue.
       Code.EmitBytes(State, [$75, $01, $c3]);
     end if;
 
-    Transfers.PatchShort(State, Normal, Code.Here(State));
+    if not Forward then
+      Transfers.PatchShort(State, Normal, Code.Here(State));
+    end if;
     const Other: Machine.Edge := Entry.Edges[1 - Side];
     if not Entry.Poll and (Other.Moves.Length() = 0) then
       return Other.Target;
@@ -220,18 +147,25 @@ public function Enter(F: Frame.Layout; Graph: Machine.Routine; Context: boolean)
 requires (F.State <> Mem.NullAddress) and (Graph.Blocks.Length() > 0);
 ensures (Target: int64): (Target >= -1) and (Target < Graph.Blocks.Length());
 begin
-  return Emit(F, Graph, Context, false);
+  return Emit(F, Graph, Context, -1);
 end function;
 
-// Call the private entry of F for Graph. The guard can skip this five-byte
-// relative call when R9 is clear and the result is already in RAX.
-public procedure SelfCall(F: Frame.Layout; Graph: Machine.Routine);
+// Call the private entry of F for Graph and its result Destination. After the first
+// call, pass the completed result and the required child results to later siblings.
+public procedure SelfCall(F: Frame.Layout; Graph: Machine.Routine; Destination: int64);
 requires (F.State <> Mem.NullAddress) and (Graph.Blocks.Length() > 0)
   and (F.SelfEntry <> cast 0 as uint64);
 begin
-  discard Emit(F, Graph, true, true);
+  discard Emit(F, Graph, true, Destination);
   Code.Emit(F.State, cast $e8 as uint64);
   Code.Relative(F.State, Code.TargetData, F.SelfEntry);
+  if (F.Forward.Width > 0) and (Destination = F.Forward.Producer) then
+    for I: int64 := F.Forward.Width downto 2 do
+      Xmm.Registers(F.State, $6f, cast I as uint64, cast (I - 1) as uint64); // movdqa
+    end for;
+
+    Encoding.VectorWord(F.State, 1, Encoding.Rax, true);
+  end if;
 end procedure;
 
 end unit;

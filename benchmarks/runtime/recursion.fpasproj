@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "name": "bench-recursion",
+  "kind": "program",
+  "entry": "recursion.fpas",
+  "output": "../../build/benchmarks/bench-recursion"
+}

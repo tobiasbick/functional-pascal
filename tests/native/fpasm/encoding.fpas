@@ -28,8 +28,8 @@ begin
   return Find(Image, Pattern, 0) >= 0;
 end function;
 
-// Check the table and both self calls in the release image at Path. Each lookup must still
-// test the hook flags and conditionally skip a five-byte relative call.
+// Check dynamic result forwarding and the hook fallback in the release image at Path.
+// Neither entry may embed the first eight recursive results as a lookup table.
 public procedure RecursiveCalls(Path: string);
 requires Path <> '';
 begin
@@ -40,13 +40,19 @@ begin
     Table := Table + [Value, 0, 0, 0, 0, 0, 0, 0];
   end for;
 
-  const Start: int64 := Find(Image, Table, 0);
-  Assert.IsTrue(Start >= 0);
-  Assert.Equal(32, (Start + Table.Length()) mod 64);
-  const Guard: array of uint8 := [$48, $8b, $04, $c2, $4d, $85, $c9, $74, $05, $e8];
-  const First: int64 := Find(Image, Guard, 0);
+  Assert.IsFalse(Contains(Image, Table));
+
+  // The actual first call exports the older result in XMM2 and its own result in XMM1.
+  const Guard: array of uint8 := [$4d, $85, $c9, $74, $05, $e8];
+  const Save: array of uint8 := [$66, $0f, $6f, $d1, $66, $48, $0f, $6e, $c8];
+  const At: int64 := Find(Image, Save, 0);
+  const First: int64 := At - Guard.Length() - 4;
   Assert.IsTrue(First >= 0);
-  Assert.IsTrue(Find(Image, Guard, First + Guard.Length()) >= 0);
+  Assert.Equal(First, Find(Image, Guard, First));
+
+  // The second site uses the forwarded word above the base range. Hooks still call.
+  const Read: array of uint8 := [$66, $48, $0f, $7e, $d2, $48, $0f, $47, $c2];
+  Assert.IsTrue(Find(Image, Read + Guard, At + Save.Length()) >= 0);
 end procedure;
 
 // Check x86-64 memory instructions in the release image at Path. Managed payloads

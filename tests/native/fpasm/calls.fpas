@@ -20,6 +20,33 @@ begin
 end procedure;
 
 @Test.Fact
+procedure RecursiveSiblingsKeepTheDeclaredWordWidth();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Sources(
+    Work.Directory,
+    'public function Blend(N: uint8): uint8;'#10'begin'#10'block entry:'#10
+    '%stop: boolean := u8.ult N, 3'#10'branch %stop, done, more'#10
+    'block done:'#10'return 239'#10'block more:'#10
+    '%a: uint8 := u8.sub N, 1'#10'%left: uint8 := call Blend(%a)'#10
+    '%weighted: uint8 := u8.mul %left, 3'#10
+    '%b: uint8 := u8.sub N, 3'#10'%right: uint8 := call Blend(%b)'#10
+    '%result: uint8 := u8.add %weighted, %right'#10'return %result'#10'end function;'#10,
+    'begin if (K.Blend(3) <> 188) or (K.Blend(17) <> 176) then '#10
+    'panic(''Incorrect narrow result''); end if;'
+  );
+  for Release: boolean in [false, true] do
+    const Mode: array of string := if Release then
+      ['--release']
+    else
+      []
+    end if;
+    discard Harness.Compiler(Work.Directory, ['build'] + Mode + ['example.fpas', 'blend.exe'], 0);
+    Harness.Run(Work.Directory, 'blend.exe', [], 0, '', []);
+  end for;
+end procedure;
+
+@Test.Fact
 procedure RecursiveWordArithmeticKeepsItsWrappingResult();
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();

@@ -133,7 +133,7 @@ The [native CPU tests](../../../../tests/native/fpasm/cpu.fpas) check these erro
 ## Compare SDK routines
 
 - The [benchmark tests](../../../../tests/native/fpasm/benchmarks.fpas) check all five byte search checksums and six shared counter implementations.
-  For [recursive integers](../cli/benchmarks.md#recursive-fibonacci), they check the results for 30 and 47, the table entries, the entry alignment and both guarded calls in each release image.
+  For [recursive integers](../cli/benchmarks.md#recursive-fibonacci), they check the results for 30 and 47, register transfers, both guarded calls and the absence of a precomputed result table.
   They check the output of the search, PNG and span benchmarks for both the portable and SDK paths.
   They also build 128 copies of the scalar search and check the loop size, bytes and placement without timing thresholds.
 - The [byte search checks](../../../../benchmarks/fpasm/bytescan/checks.fpas) compare portable FPAS, scalar FPASM, SSE2 and the SDK search with identical bytes.

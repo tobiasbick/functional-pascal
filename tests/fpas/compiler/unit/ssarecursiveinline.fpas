@@ -55,90 +55,92 @@ begin
   );
 end function;
 
-function Fold(Graph: Ssa.Graph): Inline.Boundary;
+function Analyze(Graph: Ssa.Graph; Capacity: int64): Inline.Plan;
 begin
   Assert.Equal('', Verify.Check(Graph));
-  const Plan: RegAlloc.Assignment := RegAlloc.Allocate(
+  const Registers: RegAlloc.Assignment := RegAlloc.Allocate(
     Program.Module(), Graph, RegAlloc.TargetDesc(CallerSaved := [10, 11], CalleeSaved := [3]), false
   );
-  return Inline.Analyze(Graph, RoutineId, Plan.Constant, Plan.ConstantBits);
+  return Inline.Analyze(Graph, RoutineId, Registers.Constant, Registers.ConstantBits, Capacity);
+end function;
+
+// Replace both changes without changing the order of the calls or the operation on their results.
+function Strides(Graph: Ssa.Graph; A: uint64; B: uint64): Ssa.Graph;
+begin
+  var Changed: Ssa.Graph := Graph;
+  Changed.Blocks[2].Operations[0].Bits := A;
+  Changed.Blocks[2].Operations[3].Bits := B;
+  return Changed;
 end function;
 
 @Test.Fact
-procedure FoldsConsecutiveInputsAtEitherEndOfTheBaseRange();
+procedure ForwardsOnlyResultsAlongTheFirstCallPath();
 begin
-  const Down: Inline.Boundary := Fold(Branch(3, 10, Op.Sub));
-  Assert.Equal(0, Down.Side);
-  Assert.IsTrue(Down.Lower);
-  Assert.Equal(cast 11 as uint64, Down.First);
-  Assert.Equal(cast 18 as uint64, Down.Last);
-  Assert.Equal([cast 19 as uint64, 29, 48, 77, 125, 202, 327, 529], Down.Outputs);
+  const Down: Ssa.Graph := Branch(3, 10, Op.Sub);
+  const Plan: Inline.Plan := Analyze(Strides(Down, 2, 6), 3);
+  Assert.Equal(5, Plan.Producer);
+  Assert.Equal(3, Plan.Width);
+  Assert.Equal(0, Plan.Source[5]);
+  Assert.Equal(3, Plan.Source[8]);
+  Assert.Equal(0, Analyze(Strides(Down, 2, 6), 2).Width);
+  Assert.Equal(0, Analyze(Strides(Down, 2, 5), 5).Width);
+  Assert.Equal(0, Analyze(Strides(Down, 3, 1), 5).Width);
+  Assert.Equal(1, Analyze(Strides(Down, 3, 3), 5).Width);
 
-  const Up: Inline.Boundary := Fold(Branch(4, 6, Op.Add));
-  Assert.Equal(0, Up.Side);
-  Assert.IsFalse(Up.Lower);
-  Assert.Equal(cast 6 as uint64, Up.First);
-  Assert.Equal(cast 0 as uint64, Up.Last);
-  Assert.Equal([cast 15 as uint64, 22, 37, 59, 96, 155, 251], Up.Outputs);
-
+  const Up: Ssa.Graph := Branch(4, 6, Op.Add);
+  Assert.Equal(2, Analyze(Up, 2).Width);
   var Reversed: Ssa.Graph := Branch(4, 10, Op.Sub);
   Reversed.Blocks[0].Edges := [Ssa.Edge(Target := 2), Ssa.Edge(Target := 1)];
-  const Other: Inline.Boundary := Fold(Reversed);
-  Assert.Equal(1, Other.Side);
-  Assert.IsTrue(Other.Lower);
-  Assert.Equal(Down.First, Other.First);
-  Assert.Equal(Down.Last, Other.Last);
-  Assert.Equal(Down.Outputs, Other.Outputs);
+  Assert.Equal(2, Analyze(Reversed, 2).Width);
 end procedure;
 
 @Test.Fact
-procedure FoldsOnlyProvenWordOperations();
+procedure ComposesIntegerDivisionsAndShifts();
 begin
-  var Kernel: Ssa.Graph := Branch(3, 10, Op.WordIntrinsic);
+  const Divide: Ssa.Graph := Branch(3, 2, Op.IntegerDivide);
+  Assert.Equal(3, Analyze(Strides(Divide, 3, 27), 3).Width);
+  Assert.Equal(0, Analyze(Strides(Divide, 3, 18), 4).Width);
+  Assert.Equal(0, Analyze(Strides(Divide, 0, 3), 4).Width);
+  Assert.Equal(0, Analyze(Strides(Divide, 1, 3), 4).Width);
+  const Shift: Ssa.Graph := Branch(3, 1, Op.ShiftRight);
+  Assert.Equal(3, Analyze(Strides(Shift, 2, 6), 4).Width);
+  Assert.Equal(0, Analyze(Strides(Shift, 3, 64), 4).Width);
+  var Mixed: Ssa.Graph := Strides(Shift, 2, 16);
+  Mixed.Blocks[2].Operations[4].Kind := Op.IntegerDivide;
+  Assert.Equal(2, Analyze(Mixed, 2).Width);
+end procedure;
+
+@Test.Fact
+procedure RejectsWraparoundAndUnreachableOrNondecreasingSteps();
+begin
+  var Kernel: Ssa.Graph := Branch(3, 1, Op.WordIntrinsic);
   Kernel.Blocks[2].Operations[1].Aux0 := Modular.Subtract;
   Kernel.Blocks[2].Operations[4].Aux0 := Modular.Subtract;
   Kernel.Blocks[2].Operations[6].Kind := Op.WordIntrinsic;
   Kernel.Blocks[2].Operations[6].Aux0 := Modular.Add;
-  Assert.Equal(Fold(Branch(3, 10, Op.Sub)).Outputs, Fold(Kernel).Outputs);
+  Assert.Equal(2, Analyze(Kernel, 2).Width);
+  Assert.Equal(0, Analyze(Strides(Kernel, 1, 3), 3).Width);
+  Assert.Equal(0, Analyze(Strides(Kernel, 0, 1), 3).Width);
 
-  Kernel.Blocks[2].Operations[6].Aux0 := Modular.MultiplyHigh;
-  Assert.Equal(-1, Fold(Kernel).Side);
+  Assert.Equal(0, Analyze(Branch(3, 0, Op.Sub), 2).Width);
+  Assert.Equal(0, Analyze(Branch(3, $ffffffffffffffff, Op.Sub), 2).Width);
+  Assert.Equal(0, Analyze(Branch(4, $fffffffffffffffe, Op.Add), 2).Width);
+  Assert.Equal(0, Analyze(Branch(3, 10, Op.Add), 2).Width);
+  Assert.Equal(0, Analyze(Branch(0, 10, Op.Sub), 2).Width);
 end procedure;
 
 @Test.Fact
-procedure StopsBeforeTheFirstOverflowOrUnresolvedChild();
+procedure KeepsForeignCallsDebuggingAndUnrelatedArguments();
 begin
-  const One: Inline.Boundary := Fold(Branch(3, $6000000000000000, Op.Sub));
-  Assert.Equal(One.First, One.Last);
-  Assert.Equal([cast $bfffffffffffffff as uint64], One.Outputs);
-
-  var Cycle: Ssa.Graph := Branch(3, 10, Op.Sub);
-  Cycle.Blocks[2].Operations[3].Bits := 0;
-  Assert.Equal(-1, Fold(Cycle).Side);
-end procedure;
-
-@Test.Fact
-procedure KeepsCallsWhenArgumentsOrResultsCanTrapOrRecurseAgain();
-begin
-  // The second input underflows, the final sum overflows, or no next input exists.
-  Assert.Equal(-1, Fold(Branch(3, 0, Op.Sub)).Side);
-  Assert.Equal(-1, Fold(Branch(3, $8000000000000001, Op.Sub)).Side);
-  Assert.Equal(-1, Fold(Branch(3, $ffffffffffffffff, Op.Sub)).Side);
-  Assert.Equal(-1, Fold(Branch(3, 10, Op.Add)).Side);
-
   var Other: Ssa.Graph := Branch(3, 10, Op.Sub);
   Other.Blocks[2].Operations[5].Aux0 := RoutineId + 1;
-  Assert.Equal(-1, Fold(Other).Side);
-end procedure;
-
-@Test.Fact
-procedure LeavesDebugGraphsAndUnsupportedGuardsOrOperationsAlone();
-begin
+  Assert.Equal(0, Analyze(Other, 2).Width);
+  var Dependent: Ssa.Graph := Branch(3, 10, Op.Sub);
+  Dependent.Blocks[2].Operations[4].Inputs[0] := 5;
+  Assert.Equal(0, Analyze(Dependent, 2).Width);
   var Debug: Ssa.Graph := Branch(3, 10, Op.Sub);
   Debug.Debugging := true;
-  Assert.Equal(-1, Fold(Debug).Side);
-  Assert.Equal(-1, Fold(Branch(0, 10, Op.Sub)).Side);
-  Assert.Equal(-1, Fold(Branch(3, 10, Op.IntegerDivide)).Side);
+  Assert.Equal(0, Analyze(Debug, 2).Width);
 end procedure;
 
 end unit;

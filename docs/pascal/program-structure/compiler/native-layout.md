@@ -68,8 +68,9 @@ Both entries use the same body and return a value in `RAX`.
 The register entry uses the same offset table as [caller storage](#caller-storage).
 The result type determines which entry a routine can have.
 
-For integer leaves and direct recursion, the allocator can put a 64-bit arithmetic or bitwise result in the first argument register.
-The next instruction must use the value as its first argument or return it. That instruction must also be its last use.
+For integer leaves and direct recursion, the allocator can keep a 64-bit result in the first argument register.
+It works back from a return or the first argument of a call through adjacent arithmetic and bitwise operations.
+Each result must have its last use in the next instruction. For a subtraction, only the left operand can share the destination.
 If the body calls only itself and preserves `R8` and `R9`, recursive calls can pass the execution pointer and hook state in these registers.
 The external entry loads both values. The code reloads them after each runtime hook.
 With hooks off, a routine that already tested its [early return](native-backend.md#stack-maps) can jump to the other block after it links the frame.
@@ -88,20 +89,21 @@ One branch must return the argument or a constant without other work.
 If the test succeeds and both tasks and hooks are inactive, the caller puts the result in `RAX` and skips the call.
 Otherwise, the call enters the prologue. With hooks active, the original body runs and the profiler counts each call.
 
-The [SSA analysis](../../../../src/fpas/compiler/compiler/ssa/passes/recursiveinline.fpas) can evaluate up to eight consecutive inputs next to the base range.
-This limits the result data to 64 bytes per routine.
-The graph must have three blocks, one `int64` or `uint64` argument and a result of the same type.
-The recursive block must contain at least one self call and at most 16 operations.
-Each call must reach the base case or an input that the compiler has already evaluated.
-The compiler stops at the first possible trap, unknown result, side effect or unresolved call.
-For wrapping FPASM addition, subtraction and multiplication, it also stops if the checked operation would overflow.
+The [SSA analysis](../../../../src/fpas/compiler/compiler/ssa/passes/recursiveinline.fpas) can prove that a later call needs a result from the first call.
+The routine must have a guard, a base return and one straight-line recursive block.
+It must use only integer operations and calls to itself. It cannot access mutable state.
 
-For one result, the caller selects it on equality.
-For several results, the compiler puts a table in ascending input order before the executable entry.
-It pads the space before the table so the entry starts at byte 32 of a 64-byte region.
-This keeps the recursive call sites at the same offsets within their regions when earlier routines change size.
-The entry and the self calls check both limits before they read the table.
-If the limits do not fit the comparisons, the original base test remains.
+Let the first call be `F(g(x))`. Each later argument must apply the same change `g` one or more times.
+For example, subtracting six equals three steps of two. Dividing a positive integer by nine equals two divisions by three.
+The analysis checks that each step approaches the base range without wrapping.
+If any call fails these checks, all calls keep their normal evaluation order.
+
+The first call computes its result at run time. The caller shifts the earlier results up one register and copies `RAX` to `XMM1`.
+The private call path can use `XMM1` through `XMM5`. The scalar prologue uses only `XMM0`.
+A later call still tests its argument against the original base condition.
+Inside the base range it returns the argument or the base constant.
+Outside that range, all intermediate inputs had to enter the recursive block. The matching register therefore contains a completed result.
+The compiler stores no table of function results. Arithmetic checks and the original frame chain remain active.
 Debugging, active tasks and runtime hooks preserve the original calls.
 See the [FPAS and FPASM benchmark](../cli/benchmarks.md#recursive-fibonacci) for a pair of source programs.
 

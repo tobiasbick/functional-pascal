@@ -98,7 +98,7 @@ begin
       Arc.HandOff(F, Graph, Step, B, OpIndex);
       Frame.LoadArguments(F, Step.Inputs);
       if (F.SelfEntry <> cast 0 as uint64) and (Step.Aux0 = F.Routine) then
-        EarlyReturn.SelfCall(F, Graph);
+        EarlyReturn.SelfCall(F, Graph, Step.Destination);
       else
         Code.Emit(F.State, cast $e8 as uint64);
         Code.Relative(F.State, Code.TargetFunction, Entry);

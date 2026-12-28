@@ -75,34 +75,29 @@ begin
   return cast 0 as uint64;
 end function;
 
-// For integer routines, identify producers of the next call's first word
-// or the value passed to the return sequence. Allocation checks the last use.
+// These binary operations can use the register of a dying input as their destination.
+function InPlace(Step: Ssa.Instruction): boolean;
+begin
+  return (Step.Kind in [Op.Add, Op.Sub, Op.Mul, Op.BitAnd, Op.BitOr, Op.BitXor])
+    or ((Step.Kind = Op.WordIntrinsic) and (Step.Aux0 in [Word.Add, Word.Subtract, Word.Multiply]));
+end function;
+
+// Work back from a return or first call argument in Graph. Pass the target register
+// through adjacent integer operations. Allocation checks the last use at each step.
 public function Destinations(Graph: Ssa.Graph): array of int64;
 requires Graph.Blocks.Length() > 0;
 ensures (Locations: array of int64): Locations.Length() = Graph.ValueTypes.Length();
 begin
   var Locations: array of int64 := array.CreateFilled(Graph.ValueTypes.Length(), -1);
   for Body: Ssa.Block in Graph.Blocks do
-    for I: int64 := 0 to Body.Operations.Length() - 1 do
+    for I: int64 := Body.Operations.Length() - 1 downto 0 do
       const Step: Ssa.Instruction := Body.Operations[I];
       const Id: int64 := Step.Destination;
       if (Id < 0) or not (Graph.ValueTypes[Id] in [Op.TypeInt64, Op.TypeUInt64]) then
         continue;
       end if;
-      const Direct: boolean := (Step.Kind in [
-        Op.Add,
-        Op.Sub,
-        Op.Mul,
-        Op.BitAnd,
-        Op.BitOr,
-        Op.BitXor
-      ])
-        or ((Step.Kind = Op.WordIntrinsic) and (Step.Aux0 in [
-        Word.Add,
-        Word.Subtract,
-        Word.Multiply
-      ]));
-      if not Direct then
+
+      if (Step.Kind <> Op.Call) and not InPlace(Step) then
         continue;
       end if;
 
@@ -110,6 +105,11 @@ begin
         const Next: Ssa.Instruction := Body.Operations[I + 1];
         if (Next.Kind = Op.Call) and (Next.Inputs.Length() > 0) and (Next.Inputs[0] = Id) then
           Locations[Id] := cast Encoding.Arg0 as int64;
+        elsif (Next.Destination >= 0) and (Locations[Next.Destination] >= 0) and InPlace(Next)
+          and ((Next.Inputs[0] = Id) or ((Next.Inputs[1] = Id) and (Next.Kind <> Op.Sub)
+          and not ((Next.Kind = Op.WordIntrinsic) and (Next.Aux0 = Word.Subtract))))
+        then
+          Locations[Id] := Locations[Next.Destination];
         end if;
       elsif (Body.Terminator = Op.TermReturn) and (Body.Operand = Id) then
         Locations[Id] := cast Encoding.Arg0 as int64;

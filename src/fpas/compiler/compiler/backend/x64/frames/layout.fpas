@@ -24,6 +24,9 @@ uses Compiler.Ssa.Scratch as Scratch;
 uses Runtime.Layout as Abi;
 uses Runtime.Memory as Mem;
 
+// Integer recursion leaves XMM1 through XMM5 volatile and unused on both targets.
+const AuxiliaryResults: int64 := 5;
+
 // Frame layout, hardware register map, and slot-displacement map for one SSA routine.
 public type Layout = record
   public State: Mem.Address;
@@ -58,10 +61,8 @@ public type Layout = record
   // True for scalar constants without a location. ConstantBits holds their values.
   public Constant: array of boolean;
   public ConstantBits: array of uint64;
-  // Checked results at the boundary between the base and recursive cases.
-  public Boundary: RecursiveInline.Boundary;
-  // File offset of the shared result words, or zero for an immediate result.
-  public BoundaryTable: uint64 := 0;
+  // Proven sibling results passed in private registers on return from a self call.
+  public Forward: RecursiveInline.Plan;
   public EntryLoadValue: array of int64;
   public EntryLoadFrame: array of int64;
   public UsedCallee: array of int64;
@@ -627,10 +628,10 @@ begin
     ValueRoles := Graph.ValueRoles,
     Constant := Alloc.Constant,
     ConstantBits := Alloc.ConstantBits,
-    Boundary := if Scalar and (RegisterEntry <> cast 0 as uint64) then
-      RecursiveInline.Analyze(Graph, Routine, Alloc.Constant, Alloc.ConstantBits)
+    Forward := if Scalar and (RegisterEntry <> cast 0 as uint64) then
+      RecursiveInline.Analyze(Graph, Routine, Alloc.Constant, Alloc.ConstantBits, AuxiliaryResults)
     else
-      RecursiveInline.Boundary()
+      RecursiveInline.Plan()
     end if,
     EntryLoadValue := EntryLoadValue,
     EntryLoadFrame := EntryLoadFrame,

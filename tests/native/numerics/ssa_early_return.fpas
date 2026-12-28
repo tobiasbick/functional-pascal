@@ -115,6 +115,47 @@ begin
   return N * Product(N - 1);
 end function;
 
+// A later recursive call must still run when it writes a global.
+function Mark(N: int64): int64;
+begin
+  if N < 3 then
+    return N;
+  end if;
+
+  Visits := Visits + 1;
+  return Mark(N - 1) - Mark(N - 3);
+end function;
+
+// Intermediate inputs can enter the base range before the last sibling.
+function Stride(N: int64): int64;
+begin
+  if N < 4 then
+    return N;
+  end if;
+
+  return Stride(N - 2) - Stride(N - 4) + Stride(N - 8);
+end function;
+
+// Non-power-of-two divisions must preserve the rounding of the first call.
+function Split(N: uint64): uint64;
+begin
+  if N <= 1 then
+    return N;
+  end if;
+
+  return Split(N div 3) * 2 + Split(N div 9) + 1;
+end function;
+
+// A zero denominator must still trap after the second recursive call.
+function Ratio(N: int64): int64;
+begin
+  if N < 2 then
+    return N;
+  end if;
+
+  return Ratio(N - 1) div Ratio(N - 2);
+end function;
+
 begin
   const Args: array of string := Process.Arguments();
   if 'overflow' in Args then
@@ -134,7 +175,10 @@ begin
     panic('Expected overflow in the first recursive case');
   elsif 'product' in Args then
     discard Product(22);
-    panic('Expected overflow outside the folded interval');
+    panic('Expected product overflow');
+  elsif 'ratio' in Args then
+    discard Ratio(5);
+    panic('Expected division by zero');
   end if;
 
   if (Width(0) <> 0) or (Width(1) <> 1) or (Width(32) <> 6)
@@ -162,6 +206,40 @@ begin
   then
     panic('Incorrect recursive product');
   end if;
+
+  Visits := 0;
+  const Marked: int64 := Mark(9);
+  if (Visits <> 18) or (Marked <> 0) then
+    panic('Missing observable sibling call');
+  end if;
+
+  var Expected: array of int64 := [];
+  for N: int64 := -4 to 24 do
+    const Value: int64 := if N < 4 then
+      N
+    else
+      Expected[N + 2] - Expected[N] + Expected[N - 4]
+    end if;
+    if Stride(N) <> Value then
+      panic('Incorrect signed stride result');
+    end if;
+
+    Expected := Expected + [Value];
+  end for;
+
+  var Parts: array of uint64 := [];
+  for N: int64 := 0 to 99 do
+    const Value: uint64 := if N <= 1 then
+      cast N as uint64
+    else
+      Parts[N div 3] * 2 + Parts[N div 9] + 1
+    end if;
+    if Split(cast N as uint64) <> Value then
+      panic('Incorrect partition result');
+    end if;
+
+    Parts := Parts + [Value];
+  end for;
 
   Console.WriteLn('ok');
 end;

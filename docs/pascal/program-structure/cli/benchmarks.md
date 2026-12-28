@@ -132,6 +132,7 @@ See the [scientific computing benchmarks](benchmark-science.md) for paired relea
 | `returns` | [returns.fpasproj](../../../../benchmarks/runtime/returns.fpasproj), [returns.fpas](../../../../benchmarks/runtime/returns.fpas) | Return a new record for three inputs out of four. Return an existing record for the fourth input. |
 | `membership` | [membership.fpasproj](../../../../benchmarks/runtime/membership.fpasproj), [membership.fpas](../../../../benchmarks/runtime/membership.fpas) | Test 17 constant enum values and integers. Each group of 24 lookups has 17 hits and 7 misses. |
 | `integer` | [integer.fpasproj](../../../../benchmarks/runtime/integer.fpasproj), [integer.fpas](../../../../benchmarks/runtime/integer.fpas) | Measure masked products, signed clock offsets, a base-257 identifier, unsigned time conversions, sample phase updates and absolute differences between successive counter values. Each case uses 33,554,432 iterations or 32,768 in quick mode. |
+| `recursion` | [recursion.fpasproj](../../../../benchmarks/runtime/recursion.fpasproj), [recursion.fpas](../../../../benchmarks/runtime/recursion.fpas) | Count paths with steps of two, six and ten, then count tree nodes with divisors three and nine. A separate case uses steps of two and three that cannot reuse a result along the first branch. |
 | `arrays` | [arrays.fpasproj](../../../../benchmarks/runtime/arrays.fpasproj), [arrays.fpas](../../../../benchmarks/runtime/arrays.fpas) | Stable sorting of mixed and ordered data, filtering and unchanged byte updates |
 | `dictionary` | [dictionary.fpasproj](../../../../benchmarks/runtime/dictionary.fpasproj), [dictionary.fpas](../../../../benchmarks/runtime/dictionary.fpas) | Key and value arrays, paired 32-bit halves in keys and unchanged updates |
 | `schema` | [schema.fpasproj](../../../../benchmarks/std/text/schema.fpasproj), [schema.fpas](../../../../benchmarks/std/text/schema.fpas) | Validate valid and invalid nested arrays against a compiled JSON schema |
@@ -215,7 +216,9 @@ Both return `2971215073` for input 47 and `832040` for input 30 in quick mode. N
 The default benchmark groups exclude these programs.
 
 [Partial inlining](../compiler/native-layout.md#partial-inlining) can reduce the number of calls in a release build.
-For these two kernels, the compiler can evaluate inputs 2 through 9 and keep both recursive calls for larger inputs.
+In these kernels, the first recursive call also provides the result for the second call in a register.
+The program computes the results at run time. The number of evaluated calls grows linearly with the input.
+Elapsed time includes process startup and does not measure the cost of traversing the full recursion tree.
 Profiling counts the original calls, so its elapsed time does not measure the optimized path.
 
 ## Collection values

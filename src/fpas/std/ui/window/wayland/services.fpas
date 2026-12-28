@@ -4,6 +4,7 @@ unit Std.Ui.Window.Wayland.Services;
 
 #if target.os = 'linux'
 uses Std.Interop.C as C;
+uses Std.Math as Math;
 uses Std.Ui.Window.Model as Model;
 uses Std.Ui.Window.Storage as Storage;
 uses Std.Ui.Window.Wayland.Client as Client;
@@ -415,10 +416,10 @@ begin
   if C.Load(Data.Wayland.TextInput) = 0 then
     return Error(Model.WindowError.Unsupported);
   end if;
-  const X: int32 := cast Area.X as int32;
-  const Y: int32 := cast Area.Y as int32;
-  const Width: int32 := cast Area.Width as int32;
-  const Height: int32 := cast Area.Height as int32;
+  const X: int32 := cast Math.Truncate(cast Area.X as float64) as int32;
+  const Y: int32 := cast Math.Truncate(cast Area.Y as float64) as int32;
+  const Width: int32 := cast Math.Truncate(cast Area.Width as float64) as int32;
+  const Height: int32 := cast Math.Truncate(cast Area.Height as float64) as int32;
   if (C.Load(Data.Wayland.CaretX) <> X) or (C.Load(Data.Wayland.CaretY) <> Y)
     or (C.Load(Data.Wayland.CaretWidth) <> Width) or (C.Load(Data.Wayland.CaretHeight) <> Height)
   then

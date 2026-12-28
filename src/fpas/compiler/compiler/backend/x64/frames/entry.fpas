@@ -316,9 +316,6 @@ begin
 
   const Inherit: boolean := (F.RegisterEntry <> cast 0 as uint64) and F.ScalarFrame
     and Registers.CanInheritContext(Graph);
-  if Inherit then
-    EarlyReturn.Prepare(var F);
-  end if;
 
   Code.SetSlot(State, Code.FunctionOffsets, F.Routine, Code.Here(State));
   if F.RegisterEntry <> cast 0 as uint64 then

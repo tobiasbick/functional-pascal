@@ -60,6 +60,7 @@
     "benchmarks/runtime/returns.fpasproj",
     "benchmarks/runtime/membership.fpasproj",
     "benchmarks/runtime/integer.fpasproj",
+    "benchmarks/runtime/recursion.fpasproj",
     "benchmarks/runtime/arrays.fpasproj",
     "benchmarks/runtime/dictionary.fpasproj",
     "benchmarks/std/text/json.fpasproj",

@@ -7,165 +7,135 @@ uses Compiler.Ssa.Opcodes as Op;
 uses Compiler.Ssa.Passes.ConstantEvaluation as Eval;
 uses Compiler.Ssa.Word as Word;
 
-// Limit the proof to a small block and at most one cache line of stored results.
-const MaxOperations: int64 := 16;
-const MaxResults: int64 := 8;
-
-// A contiguous range of proven inputs next to the base case.
-public type Boundary = record
-  // Branch index of the base case, or -1 without a proof.
-  public Side: int64 := -1;
-  // True if smaller inputs take the base case.
-  public Lower: boolean := false;
-  // First input on the recursive side of the comparison.
-  public First: uint64 := 0;
-  // Final input reached by walking away from the base case.
-  public Last: uint64 := 0;
-  // Results in input order from First through Last, inclusive.
-  public Outputs: array of uint64 := [];
+// A closed recursion can return subexpressions along with its ordinary result.
+// For a first call F(g(x)), result K is F(g^K(x)). All values come from the running program.
+public type Plan = record
+  // Destination of the first self call, or -1 without a proof.
+  public Producer: int64 := -1;
+  // Number of auxiliary results to pass to the parent.
+  public Width: int64 := 0;
+  // Index of the available result for each later call. Zero keeps a real call.
+  public Source: array of int64 := [];
 end record;
 
-// Only a literal can be discarded with the block that defines it.
-function Literal(Step: Ssa.Instruction; Id: int64): boolean;
-begin
-  return (Step.Destination = Id) and (Step.Kind in [Op.ConstBits, Op.LoadConst]);
-end function;
+type Change = record
+  Factor: boolean := false;
+  Amount: uint64 := 0;
+end record;
 
-// Evaluate one input in SSA order. Stop at any unknown result or potential trap.
-function Evaluate(
+// Classify the argument change. Every admitted step moves monotonically toward
+// the base case. For addition and subtraction, the nearest input must not wrap.
+function Argument(
   Graph: Ssa.Graph;
-  Routine: uint64;
+  Step: Ssa.Instruction;
+  Arg: int64;
+  Lower: boolean;
+  Nearest: uint64;
   Constant: array of boolean;
-  Bits: array of uint64;
-  Prefix: Boundary;
-  Input: uint64
-): Eval.Fact;
+  Bits: array of uint64
+): Change;
 begin
-  const Entry: Ssa.Block := Graph.Blocks[0];
-  const Test: Ssa.Instruction := Entry.Operations[1];
-  const Arg: int64 := Entry.Parameters[0];
-  const Limit: uint64 := Bits[Test.Inputs[1]];
-  const Base: Ssa.Block := Graph.Blocks[Entry.Edges[Prefix.Side].Target];
-  const Body: Ssa.Block := Graph.Blocks[Entry.Edges[1 - Prefix.Side].Target];
-  const Kind: uint64 := Graph.ResultType;
-  var Known: array of boolean := Constant;
-  var Values: array of uint64 := Bits;
-  Known[Arg] := true;
-  Values[Arg] := Input;
-  var Called: boolean := false;
-  for Step: Ssa.Instruction in Body.Operations do
-    const Id: int64 := Step.Destination;
-    if (Id < 0) or (Graph.ValueTypes[Id] <> Kind) then
-      return Eval.Fact();
-    end if;
-
-    if Known[Id] and Literal(Step, Id) then
-      continue;
-    end if;
-
-    for Source: int64 in Step.Inputs do
-      if not Known[Source] or (Graph.ValueTypes[Source] <> Kind) then
-        return Eval.Fact();
-      end if;
-    end for;
-
-    if (Step.Kind = Op.Call) and (Step.Aux0 = Routine) and (Step.Inputs.Length() = 1) then
-      const Actual: uint64 := Values[Step.Inputs[0]];
-      const Taken: Eval.Fact := Eval.Compare(Test.Aux0, Kind, Actual, Limit);
-      if Taken.Kind <> Eval.FactKnown then
-        return Eval.Fact();
-      elsif (Taken.Bits <> 0) = (Prefix.Side = 0) then
-        Values[Id] := if Base.Operand = Arg then
-          Actual
-        else
-          Values[Base.Operand]
-        end if;
-      else
-        // A call may only refer to an earlier, completely evaluated input.
-        const Offset: Eval.Fact := if Prefix.Lower then
-          Eval.Binary(Op.Sub, Kind, Actual, Prefix.First)
-        else
-          Eval.Binary(Op.Sub, Kind, Prefix.First, Actual)
-        end if;
-        if (Offset.Kind <> Eval.FactKnown) or (Offset.Bits >=
-          cast Prefix.Outputs.Length() as uint64)
-        then
-          return Eval.Fact();
-        end if;
-
-        Values[Id] := Prefix.Outputs[cast Offset.Bits as int64];
-      end if;
-
-      Called := true;
-    else
-      // The checked result is also the wrapping result when no bits are lost.
-      // Leave a wrapping step in the original body if this proof overflows.
-      var Operation: uint64 := Step.Kind;
-      if Step.Kind = Op.WordIntrinsic then
-        Operation := case Step.Aux0 of
-          when Word.Add: Op.Add;
-          when Word.Subtract: Op.Sub;
-          when Word.Multiply: Op.Mul;
-          else Op.WordIntrinsic;
-        end case;
-      end if;
-
-      if (Step.Inputs.Length() <> 2) or not Eval.IsBinary(Operation) then
-        return Eval.Fact();
-      end if;
-
-      const Value: Eval.Fact := Eval.Binary(
-        Operation, Kind, Values[Step.Inputs[0]], Values[Step.Inputs[1]]
-      );
-      if Value.Kind <> Eval.FactKnown then
-        return Eval.Fact();
-      end if;
-
-      Values[Id] := Value.Bits;
-    end if;
-
-    Known[Id] := true;
-  end for;
-
-  if not Called or not Known[Body.Operand] then
-    return Eval.Fact();
+  if (Step.Inputs.Length() <> 2) or (Step.Inputs[0] <> Arg) or not Constant[Step.Inputs[1]] then
+    return Change();
+  end if;
+  const T: uint64 := Graph.ValueTypes[Arg];
+  const K: uint64 := Bits[Step.Inputs[1]];
+  if (K = 0) or (Op.IsSignedInt(T) and (K > $7fffffffffffffff)) then
+    return Change();
+  end if;
+  var Kind: uint64 := Step.Kind;
+  if Kind = Op.WordIntrinsic then
+    Kind := case Step.Aux0 of
+      when Word.Add: Op.Add;
+      when Word.Subtract: Op.Sub;
+      when Word.ShiftRight: Op.ShiftRight;
+      else Op.WordIntrinsic;
+    end case;
   end if;
 
-  return Eval.Fact(Kind := Eval.FactKnown, Bits := Values[Body.Operand]);
+  // For positive inputs, a logical shift and a division by the same power of two agree.
+  if Lower and (Nearest > 0) and (not Op.IsSignedInt(T) or (Nearest <= $7fffffffffffffff)) then
+    if (Kind = Op.IntegerDivide) and (K > 1) then
+      return Change(Factor := true, Amount := K);
+    elsif (Kind = Op.ShiftRight) and (K < Word.Width(T)) then
+      return Change(Factor := true, Amount := cast 1 as uint64 shl K);
+    end if;
+  end if;
+
+  const TowardsBase: uint64 := if Lower then
+    Op.Sub
+  else
+    Op.Add
+  end if;
+  if (Kind <> TowardsBase) or (Eval.Binary(Kind, T, Nearest, K).Kind <> Eval.FactKnown) then
+    return Change();
+  end if;
+
+  return Change(Amount := K);
 end function;
 
-// Find the first consecutive inputs of Routine whose recursive calls can be folded.
-// Graph holds its SSA body. Constant and Bits identify literals. Return Side = -1
-// if even the first input cannot be proved safe.
+// A translation composes by addition. Positive integer divisors compose by
+// multiplication. Divide the target instead of overflowing a trial product.
+function Distance(First: Change; Next: Change; Capacity: int64): int64;
+begin
+  if (Next.Amount = 0) or (First.Factor <> Next.Factor) then
+    return 0;
+  end if;
+
+  var Remaining: uint64 := Next.Amount;
+  for I: int64 := 1 to Capacity do
+    if Remaining = First.Amount then
+      return I;
+    elsif Remaining < First.Amount then
+      break;
+    elsif First.Factor then
+      if Remaining mod First.Amount <> 0 then
+        break;
+      end if;
+
+      Remaining := Remaining div First.Amount;
+    else
+      Remaining := Remaining - First.Amount;
+    end if;
+  end for;
+
+  return 0;
+end function;
+
+// Analyze the straight-line recursive arm of Graph for self calls to Routine.
+// Constant and Bits identify literals. Capacity limits the private return registers.
+// Return an empty plan if any sibling could invalidate a forwarded result.
 public function Analyze(
   Graph: Ssa.Graph;
   Routine: uint64;
   Constant: array of boolean;
-  Bits: array of uint64
-): Boundary;
+  Bits: array of uint64;
+  Capacity: int64
+): Plan;
 requires (Graph.Blocks.Length() > 0) and (Constant.Length() = Graph.ValueTypes.Length())
-  and (Bits.Length() = Constant.Length());
-ensures (Result: Boundary): (Result.Side >= -1) and (Result.Side <= 1);
+  and (Bits.Length() = Constant.Length()) and (Capacity > 0);
+ensures (Result: Plan): (Result.Width >= 0) and (Result.Width <= Capacity);
 begin
   const Entry: Ssa.Block := Graph.Blocks[0];
-  const Kind: uint64 := Graph.ResultType;
+  const T: uint64 := Graph.ResultType;
   if Graph.Runtime or Graph.Debugging or (Graph.Slots.Length() <> 0) or (Graph.CaptureCount <> 0)
     or (Graph.Blocks.Length() <> 3) or (Graph.ParameterCount <> 1)
     or (Entry.Parameters.Length() <> 1) or (Entry.Operations.Length() <> 2)
-    or (Entry.Terminator <> Op.TermBranch) or not (Kind in [Op.TypeInt64, Op.TypeUInt64])
+    or (Entry.Terminator <> Op.TermBranch) or not Op.IsMachineInt(T)
     or (Entry.Edges[0].Arguments.Length() <> 0) or (Entry.Edges[1].Arguments.Length() <> 0)
   then
-    return Boundary();
+    return Plan();
   end if;
 
   const Test: Ssa.Instruction := Entry.Operations[1];
   const Arg: int64 := Entry.Parameters[0];
   if (Test.Kind <> Op.Compare) or (Test.Destination <> Entry.Operand)
     or (Test.Aux0 < 2) or (Test.Aux0 > 5) or (Test.Inputs[0] <> Arg)
-    or not Literal(Entry.Operations[0], Test.Inputs[1]) or not Constant[Test.Inputs[1]]
-    or (Graph.ValueTypes[Arg] <> Kind) or (Graph.ValueTypes[Test.Inputs[1]] <> Kind)
+    or not (Entry.Operations[0].Kind in [Op.ConstBits, Op.LoadConst])
+    or (Entry.Operations[0].Destination <> Test.Inputs[1]) or not Constant[Test.Inputs[1]]
+    or (Graph.ValueTypes[Arg] <> T) or (Graph.ValueTypes[Test.Inputs[1]] <> T)
   then
-    return Boundary();
+    return Plan();
   end if;
 
   const Side: int64 := if Graph.Blocks[Entry.Edges[0].Target].Operations.Length() <= 1 then
@@ -176,53 +146,82 @@ begin
   const Base: Ssa.Block := Graph.Blocks[Entry.Edges[Side].Target];
   const Body: Ssa.Block := Graph.Blocks[Entry.Edges[1 - Side].Target];
   if (Base.Terminator <> Op.TermReturn) or (Base.Aux <> 0) or (Base.Operations.Length() > 1)
-    or ((Base.Operations.Length() = 1) and not Literal(Base.Operations[0], Base.Operand))
+    or ((Base.Operations.Length() = 1) and not (Base.Operations[0].Kind in [
+    Op.ConstBits,
+    Op.LoadConst
+  ]))
     or ((Base.Operand <> Arg) and not Constant[Base.Operand])
     or (Body.Terminator <> Op.TermReturn) or (Body.Aux <> 0)
-    or (Body.Operations.Length() > MaxOperations)
   then
-    return Boundary();
+    return Plan();
   end if;
 
   const Lower: boolean := (Test.Aux0 <= 3) = (Side = 0);
   const Inclusive: boolean := ((Test.Aux0 = 3) or (Test.Aux0 = 5)) = (Side = 0);
-  const Limit: uint64 := Bits[Test.Inputs[1]];
   const Direction: uint64 := if Lower then
     Op.Add
   else
     Op.Sub
   end if;
-  var Input: uint64 := Limit;
-  if Inclusive then
-    const Next: Eval.Fact := Eval.Binary(Direction, Kind, Limit, 1);
-    if Next.Kind <> Eval.FactKnown then
-      return Boundary();
-    end if;
-
-    Input := Next.Bits;
+  const Offset: uint64 := if Inclusive then
+    1
+  else
+    0
+  end if;
+  const Nearest: Eval.Fact := Eval.Binary(Direction, T, Bits[Test.Inputs[1]], Offset);
+  if Nearest.Kind <> Eval.FactKnown then
+    return Plan();
   end if;
 
-  var Prefix: Boundary := Boundary(Side := Side, Lower := Lower, First := Input);
-  while Prefix.Outputs.Length() < MaxResults do
-    const Result: Eval.Fact := Evaluate(Graph, Routine, Constant, Bits, Prefix, Input);
-    if Result.Kind <> Eval.FactKnown then
-      break;
+  var Steps: array of Change := array.CreateFilled(Graph.ValueTypes.Length(), Change());
+  var First: Change := Change();
+  var Result: Plan := Plan();
+  for Step: Ssa.Instruction in Body.Operations do
+    const Id: int64 := Step.Destination;
+    if (Id < 0) or (Graph.ValueTypes[Id] <> T) then
+      return Plan();
     end if;
 
-    Prefix.Last := Input;
-    Prefix.Outputs := Prefix.Outputs + [Result.Bits];
-    const Next: Eval.Fact := Eval.Binary(Direction, Kind, Input, 1);
-    if Next.Kind <> Eval.FactKnown then
-      break;
+    if Step.Kind = Op.Call then
+      // A tail jump has no opportunity to pass the caller's own results back.
+      if (Step.Aux0 <> Routine) or (Step.Inputs.Length() <> 1) or (Body.Operand = Id) then
+        return Plan();
+      end if;
+      const Next: Change := Steps[Step.Inputs[0]];
+      if Result.Producer < 0 then
+        if Next.Amount = 0 then
+          return Plan();
+        end if;
+
+        First := Next;
+        Result.Producer := Id;
+        Result.Source := array.CreateFilled(Graph.ValueTypes.Length(), 0);
+      else
+        const Index: int64 := Distance(First, Next, Capacity);
+        if Index = 0 then
+          return Plan();
+        end if;
+
+        Result.Source[Id] := Index;
+        if Index > Result.Width then
+          Result.Width := Index;
+        end if;
+      end if;
+    elsif (Step.Kind in [Op.ConstBits, Op.LoadConst]) and Constant[Id] then
+      continue;
+    elsif (Step.Kind in [Op.WordIntrinsic, Op.IntegerDivide, Op.Modulo, Op.Neg, Op.BitNot])
+      or Eval.IsBinary(Step.Kind)
+    then
+      Steps[Id] := Argument(Graph, Step, Arg, Lower, Nearest.Bits, Constant, Bits);
+    else
+      return Plan();
     end if;
+  end for;
 
-    Input := Next.Bits;
-  end while;
-
-  return if Prefix.Outputs.Length() > 0 then
-    Prefix
+  return if Result.Width > 0 then
+    Result
   else
-    Boundary()
+    Plan()
   end if;
 end function;
 

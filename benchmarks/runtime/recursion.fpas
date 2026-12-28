@@ -1,0 +1,64 @@
+// [Documentation](../../docs/pascal/program-structure/cli/benchmarks.md#workloads)
+
+program BenchRecursion;
+
+uses Std.Console as Console;
+uses Std.Process as Process;
+
+// Count paths that stop below the threshold after steps of two, six or ten.
+function Paths(N: int64): int64;
+begin
+  if N < 10 then
+    return 1;
+  end if;
+
+  return Paths(N - 2) + Paths(N - 6) + Paths(N - 10);
+end function;
+
+// Count the nodes in a tree whose branches take one third and one ninth of the input.
+function Nodes(N: uint64): uint64;
+begin
+  if N < 1 then
+    return 1;
+  end if;
+
+  return 1 + Nodes(N div 3) + Nodes(N div 9);
+end function;
+
+// Use different step sizes that cannot share results along the first branch.
+function Separate(N: int64): int64;
+begin
+  if N < 3 then
+    return N;
+  end if;
+
+  return Separate(N - 2) + Separate(N - 3);
+end function;
+
+begin
+  const Args: array of string := Process.Arguments();
+  const Rounds: int64 := if '--quick' in Args then
+    1
+  else
+    128
+  end if;
+  var Total: int64 := 0;
+  if 'recursion-steps' in Args then
+    for I: int64 := 0 to Rounds * 1024 - 1 do
+      Total := Total + Paths(22 + (I and 7));
+    end for;
+  elsif 'recursion-division' in Args then
+    for I: int64 := 0 to Rounds * 256 - 1 do
+      Total := Total + cast Nodes(cast (65536 + I) as uint64) as int64;
+    end for;
+  else
+    for I: int64 := 0 to Rounds - 1 do
+      Total := Total + Separate(38 + (I and 3));
+    end for;
+  end if;
+
+  Console.WriteLn($"checksum={Total}");
+end;
+
+end program;
+

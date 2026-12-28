@@ -29,6 +29,7 @@ public const Groups: array of string := [
   'returns',
   'membership',
   'integer',
+  'recursion',
   'arrays',
   'dictionary',
   'schema',
@@ -73,7 +74,7 @@ begin
     return 'compiler';
   elsif Name in [
     'arrays', 'dictionary', 'dict-remove', 'heap', 'integer', 'lifetimes',
-    'lifetimes-serial', 'membership', 'owned-append', 'returns', 'values'
+    'lifetimes-serial', 'membership', 'owned-append', 'recursion', 'returns', 'values'
   ]
   then
     return 'runtime';
@@ -376,6 +377,8 @@ begin
     ];
   elsif Name = 'membership' then
     return ['membership-enum', 'membership-int'];
+  elsif Name = 'recursion' then
+    return ['recursion-steps', 'recursion-division', 'recursion-separate'];
   elsif Name = 'integer' then
     return [
       'integer-products', 'integer-offsets', 'integer-id', 'integer-ticks',

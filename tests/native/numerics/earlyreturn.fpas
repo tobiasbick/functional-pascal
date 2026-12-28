@@ -59,6 +59,10 @@ begin
     ['FP5101: Integer overflow', 'at Product (', 'at Product (']
   );
 
+  Harness.Run(
+    Work.Directory, 'returns.exe', ['ratio'], 1, '',
+    ['FP5101: Integer division by zero', 'at Ratio (', 'at Ratio (']
+  );
   const Report: Json.JsonDocument := CallProfile.Run(Work.Directory, 'returns.exe');
 
   // Width visits 1, 1, 6 and 64 frames. Count visits 1 and 5 frames.
@@ -70,6 +74,7 @@ begin
   Assert.Equal(2, CallProfile.Calls(Report, 'Ascend'));
   Assert.Equal(295, CallProfile.Calls(Report, 'Rise'));
   Assert.Equal(40, CallProfile.Calls(Report, 'Product'));
+  Assert.Equal(37, CallProfile.Calls(Report, 'Mark'));
 end procedure;
 
 end unit;

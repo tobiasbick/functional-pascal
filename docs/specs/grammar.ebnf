@@ -291,9 +291,9 @@ constraint_ref      = qualified_id [ data_type_arguments ] ;
 
 (* Instance signatures start with Self. Static signatures have no receiver. *)
 constraint_type     = 'constraint' { constraint_method } 'end' 'constraint' ;
-constraint_method   = ( 'function' identifier '(' instance_param_list ')' ':' type_expr
+constraint_method   = ( [ 'pure' ] 'function' identifier '(' instance_param_list ')' ':' type_expr
                       | 'procedure' identifier '(' instance_param_list ')'
-                      | 'static' 'function' identifier '(' [ param_list ] ')' ':' type_expr
+                      | 'static' [ 'pure' ] 'function' identifier '(' [ param_list ] ')' ':' type_expr
                       | 'static' 'procedure' identifier '(' [ param_list ] ')' ) ';' ;
 
 (* ---- 2.3 Type Expressions ------------------------------------- *)
@@ -340,7 +340,7 @@ data_type_arguments = 'of' type_expr
 (* Explicit constructor type applications are rejected; arguments   *)
 (* belong in annotations and aliases, not constructor expressions. *)
 
-function_type       = 'function' '(' [ formal_type_list ] ')' ':' type_expr ;
+function_type       = [ 'pure' ] 'function' '(' [ formal_type_list ] ')' ':' type_expr ;
 procedure_type      = 'procedure' '(' [ formal_type_list ] ')' ;
 c_variadic_type     = 'function' '(' formal_type_list ';' '...' ')' ':' type_expr
                     | 'procedure' '(' formal_type_list ';' '...' ')' ;
@@ -371,7 +371,7 @@ instance_function_decl = instance_function_heading ';'
                          { requires_clause }
                          { ensures_clause }
                          { nested_decl } 'begin' statement_list 'end' 'function' ';' ;
-instance_function_heading = 'function' identifier [ type_params ]
+instance_function_heading = [ 'pure' ] 'function' identifier [ type_params ]
                             '(' [ instance_param_list ] ')' ':' type_expr ;
 instance_procedure_decl = instance_procedure_heading ';'
                           { where_clause ';' }
@@ -429,7 +429,7 @@ function_decl       = function_heading ';'
                       { ensures_clause }
                       { nested_decl } 'begin' statement_list 'end' 'function' ';' ;
 
-function_heading    = 'function' identifier [ type_params ]
+function_heading    = [ 'pure' ] 'function' identifier [ type_params ]
                       '(' [ param_list ] ')' ':' type_expr ;
 
 procedure_decl      = procedure_heading ';'

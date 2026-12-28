@@ -42,8 +42,65 @@ begin
   end case;
 end procedure;
 
+type BoxedArray = record
+  public Items: array of int64;
+end record;
+
+pure function MakePureArray(Seed: int64): array of int64;
+begin
+  return [Seed, Seed + 1, Seed + 2];
+end function;
+
+pure function MakePureRecord(Seed: int64): BoxedArray;
+begin
+  return BoxedArray(Items := [Seed, Seed + 1]);
+end function;
+
+function ForgetPureArray(Seed: int64): Memory.Weak of array of int64;
+begin
+  return Memory.Weaken(MakePureArray(Seed));
+end function;
+
+function ForgetPureRecord(Seed: int64): Memory.Weak of array of int64;
+begin
+  return Memory.Weaken(MakePureRecord(Seed).Items);
+end function;
+
+procedure CheckPureIdentityIsolation();
+begin
+  const First: array of int64 := MakePureArray(9);
+  const SecondLost: Memory.Weak of array of int64 := ForgetPureArray(9);
+  if Reaches(SecondLost, 9) then
+    panic('Equal pure array results shared storage identity');
+  end if;
+
+  if (First.Length() <> 3) or (First[0] <> 9) then
+    panic('First pure array was corrupted');
+  end if;
+
+  const FirstRec: BoxedArray := MakePureRecord(11);
+  const SecondRecLost: Memory.Weak of array of int64 := ForgetPureRecord(11);
+  if Reaches(SecondRecLost, 11) then
+    panic('Equal pure record array fields shared storage identity');
+  end if;
+
+  if (FirstRec.Items.Length() <> 2) or (FirstRec.Items[0] <> 11) then
+    panic('First pure record array was corrupted');
+  end if;
+
+  const Captured: array of int64 := MakePureArray(13);
+  const Reader: function(): int64 := function(): int64 begin
+    return Captured[0];
+  end function;
+  const OtherLost: Memory.Weak of array of int64 := ForgetPureArray(13);
+  if Reaches(OtherLost, 13) or (Reader() <> 13) then
+    panic('Captured pure array shared identity with dropped pure result');
+  end if;
+end procedure;
+
 begin
   CheckPromotion();
+  CheckPureIdentityIsolation();
   const Held: array of int64 := Make(1);
   const Strong: Memory.Weak of array of int64 := Memory.Weaken(Held);
   const Lost: Memory.Weak of array of int64 := Forget(2);

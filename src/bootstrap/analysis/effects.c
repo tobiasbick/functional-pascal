@@ -174,6 +174,8 @@ static void visit_code(Effects *e, ContractUse use)
             visit_global(e, op.b);
             break;
         case FPAS_OP_GLOBAL_SET:
+            if (e->context == CONTRACT)
+                fail(e->c, e->pos, "A contract clause cannot write to a mutable global");
             visit_global(e, op.a);
             break;
         case FPAS_OP_ATOMIC:

@@ -266,6 +266,8 @@ begin
       Wire.Wide(var Output, Shape.Lowest);
       Wire.Wide(var Output, Shape.Highest);
     end if;
+
+    Wire.Flag(var Output, Shape.IsPure);
   end for;
 end procedure;
 
@@ -324,6 +326,7 @@ begin
   else
     0
   end if;
+  const IsPure: boolean := Wire.ReadFlag(var Input);
   return Types.TypeInfo(
     Tag := Tag,
     Name := Name,
@@ -335,7 +338,8 @@ begin
     ParameterNames := Labels,
     HasBounds := HasBounds,
     Lowest := Low,
-    Highest := High
+    Highest := High,
+    IsPure := IsPure
   );
 end function;
 

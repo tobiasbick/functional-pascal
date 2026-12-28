@@ -114,7 +114,7 @@ begin
   while Id >= 0 do
     const Item: Nodes.Node := Model.NodeAt(UnitData, Id);
     if Item.Tag = Nodes.Kind.Method then
-      if not (Item.Modifier in ['static function', 'static procedure']) then
+      if not (Item.Modifier in ['static function', 'static pure function', 'static procedure']) then
         CheckReceiver(State, var UnitData, Owner, Item);
       end if;
 

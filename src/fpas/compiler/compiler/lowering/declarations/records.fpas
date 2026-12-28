@@ -103,7 +103,9 @@ begin
       const StaticCall: boolean := not IsRelease and Modifiers.IsStaticModifier(Item);
       const IsFunction: boolean := Item.Modifier in [
         'function',
+        'pure function',
         'static function',
+        'static pure function',
         'release function'
       ];
       const IsGeneric: boolean := Syntax.ChildOf(Tree, Item, Nodes.Kind.TypeParameter) >= 0;

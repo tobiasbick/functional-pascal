@@ -8,6 +8,7 @@ uses Std.Test.Assert as Assert;
 uses Compiler.Ssa.Model as Ssa;
 uses Compiler.Ssa.Opcodes as Op;
 uses Compiler.Ssa.Passes.CommonSubexpressions as Cse;
+uses Compiler.Ssa.Program as SsaProgram;
 uses Compiler.Ssa.Verify as Verify;
 
 const Word: uint64 := Op.TypeInt64;
@@ -62,6 +63,51 @@ begin
   Assert.Equal('', Verify.Check(Actual));
   Assert.Equal(Expected, Actual);
   Assert.Equal(Actual, Cse.Optimize(Actual));
+end procedure;
+
+@Test.Fact
+procedure ReusesOnlyDominatingPureCallsWithTheSameTargetAndOrderedValues();
+begin
+  const Prog: SsaProgram.Module := SsaProgram.Module(
+    Routines := [
+      SsaProgram.Routine(PureScalar := true),
+      SsaProgram.Routine(PureScalar := true),
+      SsaProgram.Routine(PureScalar := false)
+    ]
+  );
+  const Graph: Ssa.Graph := NewGraph(
+    [Word, Word, Flag], Word, [Word, Word, Flag, Word, Word, Word, Word, Word, Word, Word, Word],
+    [
+      Ssa.Block(
+        Parameters := [0, 1, 2],
+        Operations := [Instr(Op.CopyValue, 3, [0], 0), Instr(Op.Call, 4, [0, 1], 0)],
+        Terminator := Op.TermBranch, Operand := 2,
+        Edges := [Ssa.Edge(Target := 1), Ssa.Edge(Target := 2)]
+      ),
+      Ssa.Block(
+        Operations := [
+          Instr(Op.Call, 5, [3, 1], 0),
+          Instr(Op.Call, 6, [1, 0], 0),
+          Instr(Op.Call, 7, [0, 1], 1),
+          Instr(Op.Call, 8, [0, 1], 2),
+          Instr(Op.Call, 9, [0, 1], 2)
+        ],
+        Terminator := Op.TermReturn, Operand := 9
+      ),
+      Ssa.Block(
+        Operations := [Instr(Op.Call, 10, [1, 0], 0)],
+        Terminator := Op.TermReturn, Operand := 10
+      )
+    ]
+  );
+
+  var Expected: Ssa.Graph := Graph;
+  Expected.Blocks[1].Operations[0] := Instr(Op.CopyValue, 5, [4], 0);
+  var Changed: boolean := false;
+  Assert.Equal(Expected, Cse.OptimizeForModule(Prog, Graph, var Changed));
+  Assert.Equal(true, Changed);
+  Assert.Equal(Expected, Cse.OptimizeForModule(Prog, Expected, var Changed));
+  Assert.Equal(false, Changed);
 end procedure;
 
 @Test.Fact

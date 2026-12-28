@@ -342,7 +342,11 @@ begin
       end if;
 
       if Entry.Kind = Model.SymbolKind.Method then
-        const IsStatic: boolean := Entry.Modifier in ['static function', 'static procedure'];
+        const IsStatic: boolean := Entry.Modifier in [
+          'static function',
+          'static pure function',
+          'static procedure'
+        ];
         if Entry.Modifier = 'release procedure' then
           Model.Problem(
             var UnitData,

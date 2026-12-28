@@ -1,0 +1,118 @@
+// [Documentation](../../../docs/pascal/language/functions/pure.md)
+
+program PureSubstitution;
+
+uses Std.Console as Console;
+uses Std.Graphics as Geo;
+uses Std.Math as Math;
+uses Std.Math.Bits as Bits;
+uses Std.Math.Integer as IntMath;
+uses Std.Time.Calendar as Cal;
+
+var EvalCount: int64 := 0;
+
+function Counted(Value: uint64): uint64;
+begin
+  EvalCount := EvalCount + 1;
+  return Value;
+end function;
+
+pure function HalfCheck(Value: int64): int64;
+begin
+  if Value = 0 then
+    panic('zero input');
+  end if;
+
+  return 100 div Value;
+end function;
+
+pure function NegateZero(Value: float64): float64;
+begin
+  return -Value;
+end function;
+
+pure function BoundedDiverge(Flag: boolean; Steps: int64): int64;
+begin
+  if not Flag then
+    return 0;
+  end if;
+
+  var Total: int64 := 0;
+  var I: int64 := 0;
+  while I < Steps do
+    Total := Total + 1;
+    I := I + 1;
+  end while;
+
+  return Total;
+end function;
+
+begin
+  // 1. Gcd substitution with counted argument evaluation preserved.
+  const FromCall: uint64 := IntMath.Gcd(Counted(48), Counted(18));
+  const CallsAfterFirst: int64 := EvalCount;
+  const Substituted: uint64 := 6;
+  discard Counted(48);
+  discard Counted(18);
+  if (FromCall <> Substituted) or (CallsAfterFirst <> 2) or (EvalCount <> 4) then
+    panic('Gcd substitution or argument evaluation count mismatch');
+  end if;
+
+  // 2. Calendar substitution preserving exact Ok and Error variants.
+  if Cal.DaysInMonth(2000, 2) <> Ok(29) then
+    panic('Leap century date mismatch');
+  end if;
+
+  if Cal.DaysInMonth(1900, 2) <> Ok(28) then
+    panic('Non-leap century date mismatch');
+  end if;
+
+  if Cal.DaysInMonth(2024, 13) <> Error(Cal.CalendarError.InvalidDate) then
+    panic('Invalid month error variant mismatch');
+  end if;
+
+  // 3. Bits and Geometry pure methods.
+  const SignedMin: int64 := -9223372036854775807 - 1;
+  if Bits.CountOnes(SignedMin) <> 1 then
+    panic('CountOnes signed minimum mismatch');
+  end if;
+
+  const Box: Geo.Rect := Geo.Rect(X := 10, Y := 20, Width := 5, Height := 4);
+  if not Box.Contains(10, 20) or Box.Contains(15, 20) or Box.Contains(10, 24) then
+    panic('Rect.Contains edge semantics mismatch');
+  end if;
+
+  // 4. Signed zero observation via SignBit.
+  const PosZ: float64 := 0.0;
+  const NegZ: float64 := NegateZero(PosZ);
+  if Math.SignBit(PosZ) or not Math.SignBit(NegZ) then
+    panic('Signed zero sign bit mismatch');
+  end if;
+
+  // 5. Untaken branch failure must not run.
+  const SafeBranch: int64 := if true then
+    42
+  else
+    HalfCheck(0)
+  end if;
+  if SafeBranch <> 42 then
+    panic('Untaken branch mismatch');
+  end if;
+
+  // 6. Bounded divergence control in untaken branch.
+  if BoundedDiverge(false, 1000000) <> 0 then
+    panic('Untaken loop branch executed');
+  end if;
+
+  // 7. Identical dominating pure calls agree.
+  const A: uint64 := IntMath.Gcd(48, 18);
+  const B: uint64 := IntMath.Gcd(48, 18);
+  if (A <> 6) or (B <> 6) or (A <> B) then
+    panic('Repeated pure call mismatch');
+  end if;
+
+  Console.WriteLn('pure-sub-ok');
+end;
+
+end program;
+

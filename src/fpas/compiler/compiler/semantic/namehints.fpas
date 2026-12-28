@@ -129,6 +129,7 @@ begin
       const TypeMember: boolean := (Entry.Kind = Model.SymbolKind.EnumVariant) or (Entry.Modifier in
         [
         'static function',
+        'static pure function',
         'static procedure'
       ]);
       if (TypeMember = Base.TypeValue) and (Entry.Access = Model.Visibility.PublicName)

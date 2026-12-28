@@ -156,7 +156,7 @@ begin
   Out := Propagation.Optimize(Out);
   Out := Simplify.Optimize(Out);
   var CseChanged: boolean := false;
-  Out := Cse.OptimizeTracked(Out, var CseChanged);
+  Out := Cse.OptimizeForModule(Prog, Out, var CseChanged);
   if CseChanged then
     Out := Simplify.Optimize(Out);
   end if;

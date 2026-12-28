@@ -111,6 +111,7 @@ begin
     (Node.Tag = Nodes.Kind.VarDecl) or (Node.Modifier = 'var')
   );
   var Entry: Model.Symbol := Model.SymbolAt(State, Id);
+  Entry.IsPure := Node.Modifier in ['pure function', 'static pure function'];
   const Shape: Types.Kind := Nominal(Node.Tag);
   if Shape <> Types.Kind.Unknown then
     Entry.TypeId := Model.Intern(var State, Types.TypeInfo(Tag := Shape, Declaration := Id));

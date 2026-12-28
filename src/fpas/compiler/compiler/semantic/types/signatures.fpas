@@ -254,8 +254,13 @@ begin
   const Described: int64 := Model.Intern(
     var State,
     Types.TypeInfo(
-      Tag := Tag, Name := Marker, Parts := Children, Borrows := Borrows,
-      ParameterNames := Labels, Escaping := Escapes
+      Tag := Tag,
+      Name := Marker,
+      Parts := Children,
+      Borrows := Borrows,
+      ParameterNames := Labels,
+      Escaping := Escapes,
+      IsPure := (Tag = Types.Kind.Callable) and (Node.Modifier = 'pure')
     )
   );
   Model.SetExpression(
@@ -432,8 +437,12 @@ begin
       Entry.TypeId := Model.Intern(
         var State,
         Types.TypeInfo(
-          Tag := Types.Kind.Callable, Parts := Shapes, Borrows := Modes,
-          ParameterNames := Labels, Escaping := ArrayList.Finish(EscapesBuf),
+          Tag := Types.Kind.Callable,
+          Parts := Shapes,
+          Borrows := Modes,
+          ParameterNames := Labels,
+          Escaping := ArrayList.Finish(EscapesBuf),
+          IsPure := Entry.IsPure,
           Name := if Pool.ChildOf(UnitData.Source.Tree, Node, Nodes.Kind.Variadic) >= 0 then
             '...'
           else

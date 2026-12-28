@@ -120,7 +120,7 @@ typedef struct {
      */
     VECTOR(Field) fields;
     VECTOR(Variant) variants;
-    bool payload, error;
+    bool payload, error, pure;
     bool checking_finite, finite; /* Active path and proven finite layouts. */
     Id next_interned; /* Next descriptor in a layout bucket or a declaration's application list. */
     uint64_t visit; /* Most recent visit in a type property check. */
@@ -199,7 +199,7 @@ struct Function {
     Function *definition, *parent;
     Function *next_instance; /* First specialization on a definition, or the next one on an instance. */
     TypeDeclaration *owner;
-    bool visible, instance, release, checking, external, parallel_node, trim_captures, deferred;
+    bool visible, instance, release, pure, checking, external, parallel_node, trim_captures, deferred;
     bool variadic;
     AnnotationList *annotations;
     Id index;

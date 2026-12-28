@@ -143,10 +143,15 @@ begin
       end for;
       const Args: string := '(' + Strings.Join(Params, '; ') + ')';
       const Returned: string := Parts[Parts.Length() - 1];
+      const Prefix: string := if Shape.IsPure then
+        'pure '
+      else
+        ''
+      end if;
       return if Returned = '' then
         'procedure' + Args
       else
-        'function' + Args + ': ' + Returned
+        Prefix + 'function' + Args + ': ' + Returned
       end if;
     when Types.Kind.Unknown, Types.Kind.VoidValue, Types.Kind.BoolValue, Types.Kind.TextValue, Types.Kind.IntegerValue, Types.Kind.FractionValue, Types.Kind.RecordValue, Types.Kind.EnumValue, Types.Kind.ErrorValue, Types.Kind.DistinctValue, Types.Kind.SubrangeValue, Types.Kind.OpaqueValue, Types.Kind.TypeParameter, Types.Kind.ConstraintValue, Types.Kind.AddressValue, Types.Kind.CharValue:
       return '';

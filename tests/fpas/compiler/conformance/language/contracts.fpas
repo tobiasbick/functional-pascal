@@ -187,5 +187,122 @@ begin
   );
 end procedure;
 
+@Test.Fact
+procedure RejectsGlobalWriteInRequiresAndEnsures();
+begin
+  Harness.RejectSource(
+    'program Fixture;'#10
+    'var Counter: int64 := 0;'#10
+    'function Bump(): boolean; begin Counter := Counter + 1; return true; end function;'#10
+    'function Run(): int64; requires Bump(); begin return 1; end function;'#10
+    'begin discard Run(); end; end program;',
+    ['FP3073: A contract clause cannot write to a mutable global']
+  );
+  Harness.RejectSource(
+    'program Fixture;'#10
+    'var Counter: int64 := 0;'#10
+    'function Bump(): boolean; begin Counter := Counter + 1; return true; end function;'#10
+    'function Run(): int64; ensures Bump(); begin return 1; end function;'#10
+    'begin discard Run(); end; end program;',
+    ['FP3073: A contract clause cannot write to a mutable global']
+  );
+end procedure;
+
+@Test.Fact
+procedure RejectsGlobalWriteThroughHelperAndCallbackInContract();
+begin
+  Harness.RejectSource(
+    'program Fixture;'#10
+    'var Counter: int64 := 0;'#10
+    'procedure Touch(); begin Counter := Counter + 1; end procedure;'#10
+    'function Check(): boolean; begin Touch(); return true; end function;'#10
+    'function Run(): int64; requires Check(); begin return 1; end function;'#10
+    'begin discard Run(); end; end program;',
+    ['FP3073: A contract clause cannot write to a mutable global']
+  );
+  Harness.RejectSource(
+    'program Fixture;'#10
+    'var Counter: int64 := 0;'#10
+    'function Bump(): boolean; begin Counter := Counter + 1; return true; end function;'#10
+    'const Hook: function(): boolean := Bump;'#10
+    'function Run(): int64; requires Hook(); begin return 1; end function;'#10
+    'begin discard Run(); end; end program;',
+    ['FP3073: A contract clause cannot write to a mutable global']
+  );
+end procedure;
+
+@Test.Fact
+procedure RejectsGlobalWriteThroughVarParameterInContract();
+begin
+  Harness.RejectSource(
+    'program Fixture;'#10
+    'var Counter: int64 := 0;'#10
+    'procedure Inc(var Value: int64); begin Value := Value + 1; end procedure;'#10
+    'function Check(): boolean; begin Inc(var Counter); return true; end function;'#10
+    'function Run(): int64; requires Check(); begin return 1; end function;'#10
+    'begin discard Run(); end; end program;',
+    ['FP3073: A contract clause cannot write to a mutable global']
+  );
+end procedure;
+
+@Test.Fact
+procedure RejectsGlobalWriteThroughSecondUnitInContract();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory,
+    'state.fpas',
+    'unit State;'#10
+    'var Counter: int64 := 0;'#10
+    'public function Bump(): boolean; begin Counter := Counter + 1; return true; end function;'#10
+    'end unit;'#10
+  );
+  Harness.Write(
+    Work.Directory,
+    'fixture.fpas',
+    'program Fixture;'#10
+    'uses State as State;'#10
+    'function Run(): int64; requires State.Bump(); begin return 1; end function;'#10
+    'begin discard Run(); end; end program;'#10
+  );
+  const Checked: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['check', 'fixture.fpas'],
+    1
+  );
+  const Built: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['build', 'fixture.fpas', 'program.exe'],
+    1
+  );
+  Harness.ExpectText(
+    Checked.Diagnostic,
+    ['FP3073: A contract clause cannot write to a mutable global']
+  );
+  Harness.ExpectText(
+    Built.Diagnostic,
+    ['FP3073: A contract clause cannot write to a mutable global']
+  );
+end procedure;
+
+@Test.Fact
+procedure AllowsReadOnlyGlobalAndLocalCopyMutationInContract();
+begin
+  Harness.RunSource(
+    'program Fixture;'#10
+    'var Counter: int64 := 5;'#10
+    'procedure Inc(var Value: int64); begin Value := Value + 1; end procedure;'#10
+    'function LocalCopy(): boolean;'#10
+    'begin'#10
+    '  var Copy: int64 := Counter;'#10
+    '  Inc(var Copy);'#10
+    '  return Copy = 6;'#10
+    'end function;'#10
+    'function Run(): int64; requires LocalCopy(); ensures Counter = 5; begin return 1; end function;'#10
+    'begin discard Run(); end; end program;',
+    0, '', []
+  );
+end procedure;
+
 end unit;
 

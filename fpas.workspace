@@ -41,6 +41,7 @@
     "tests/native/native-tests.fpasproj",
     "benchmarks/bootstrap/chunks.fpasproj",
     "benchmarks/bootstrap/wire.fpasproj",
+    "benchmarks/language/pure/pure.fpasproj",
     "benchmarks/fpasm/atomics.fpasproj",
     "benchmarks/fpasm/casts.fpasproj",
     "benchmarks/fpasm/fib.fpasproj",

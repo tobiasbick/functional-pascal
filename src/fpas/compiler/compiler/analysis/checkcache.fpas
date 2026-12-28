@@ -36,7 +36,7 @@ uses Compiler.Workspace.Store as Workspace;
 public const Suffix: string := '.fpunit';
 
 // Payload format version for checked unit cache entries and prebuilt std.units bundles.
-public const PayloadVersion: string := '21';
+public const PayloadVersion: string := '23';
 
 type UnitMeta = record
   public Cache: Session := Session();

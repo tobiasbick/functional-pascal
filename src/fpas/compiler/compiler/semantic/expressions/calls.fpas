@@ -2,6 +2,8 @@
 
 unit Compiler.Semantic.Expressions.Calls;
 
+uses Std.Collections.LinkedHashMap as Maps;
+
 uses Compiler.Semantic.Declarations.Annotations.Runtime as RuntimeRoutines;
 uses Compiler.Semantic.Expressions.Calls.Arguments as Calls;
 uses Compiler.Semantic.Expressions.Calls.Binding as Binding;
@@ -178,7 +180,7 @@ begin
     if ((Routine.Kind = Model.SymbolKind.Routine)
       and (Routine.EnclosingSymbol = State.Units[Routine.OwnerUnit].HeaderSymbol))
       or ((Routine.Kind = Model.SymbolKind.Method)
-      and (Routine.Modifier in ['static function', 'static procedure']))
+      and (Routine.Modifier in ['static function', 'static pure function', 'static procedure']))
     then
       if Types.Same(State.TypeTable, Args[0].Value.TypeId, Signature) then
         return;
@@ -387,6 +389,57 @@ begin
     Args,
     Expected
   );
+  if Scope.Owner >= 0 then
+    for Item: Binding.Argument in Args do
+      if not Item.Borrowed or (Item.Slot < 0) then
+        continue;
+      end if;
+
+      var Designator: int64 := Item.NodeId;
+      while Model.NodeAt(UnitData, Designator).Tag in [
+        Nodes.Kind.NamedArg,
+        Nodes.Kind.VarArg
+      ] do
+        Designator := Model.NodeAt(UnitData, Designator).FirstChild;
+      end while;
+
+      case Maps.TryGet(UnitData.Places, Designator) of
+        when Some(const TargetPlace: Model.Place):
+          const Root: Model.Symbol := Model.SymbolAt(State, TargetPlace.Root);
+          if not (Root.Kind in [Model.SymbolKind.GlobalVar, Model.SymbolKind.Parameter]) then
+            continue;
+          end if;
+          var Parameter: int64 := -1;
+          if Resolved.SymbolId >= 0 then
+            const Routine: Model.Symbol := Model.SymbolAt(State, Resolved.SymbolId);
+            if (Routine.Kind in [Model.SymbolKind.Routine, Model.SymbolKind.Method])
+              and (Item.Slot < Routine.Parameters.Length())
+            then
+              Parameter := Routine.Parameters[Item.Slot];
+            end if;
+          end if;
+
+          if Parameter >= 0 then
+            UnitData.BorrowCalls := UnitData.BorrowCalls + [
+              Model.BorrowCall(Caller := Scope.Owner, Parameter := Parameter, Root := Root.Id)
+            ];
+          elsif Root.Kind = Model.SymbolKind.Parameter then
+            // An indirect call can write any borrowed argument.
+            UnitData.ParamWrites := UnitData.ParamWrites + [Root.Id];
+          else
+            UnitData.HostEffects := UnitData.HostEffects + [
+              Model.EffectUse(
+                Owner := Scope.Owner, Site := Model.NameRange(Model.NodeAt(UnitData, Designator)),
+                Restriction := 'write to a mutable global', Fact := Model.EffectMutableGlobalWrite
+              )
+            ];
+          end if;
+        when None:
+          null;
+      end case;
+    end for;
+  end if;
+
   if (Resolved.SymbolId >= 0) and (UnitData.Problems.Length() = Before) then
     const Name: string := Generics.Unresolved(State, Resolved.SymbolId, Resolved.Substitutions);
     if Name <> '' then

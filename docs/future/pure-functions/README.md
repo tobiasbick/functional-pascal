@@ -1,7 +1,8 @@
 # Pure functions and guaranteed referential transparency
 
-This proposal defines a checked functional subset of FPAS. All seven phases are open.
-The [language handbook](../../pascal/language/semantics.md) describes the rules in force.
+See [pure functions](../../pascal/language/functions/pure.md) for the checked declarations, library APIs and scalar call optimization.
+Conditional purity for generic collection operations and broader substitutions remain open.
+The [language handbook](../../pascal/language/semantics.md) describes the general value and effect rules.
 An ordinary function can write output or change a caller's value.
 
 ## Goal
@@ -39,4 +40,4 @@ Phase 7 is independent of language acceptance.
 3. Review any change to the set of valid contract expressions separately from the declaration syntax.
 4. If a candidate needs observable identity, keep it outside the value domain and record the reason.
 
-This plan authorizes documentation only. The [future work index](../README.md) lists related proposals.
+The [future work index](../README.md) lists related proposals.

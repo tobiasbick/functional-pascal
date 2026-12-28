@@ -219,6 +219,8 @@ void parse_parameters(Parser *p, Function *fn)
             }
             Field field = {0};
             field.borrow = take_word(p, "var");
+            if (field.borrow && fn->pure)
+                fail(p->c, position(p), "A pure function cannot have a var parameter");
             Position pos = position(p);
             Id token = p->at;
             Function *routine = p->routine == fn ? fn : NULL;
@@ -365,11 +367,12 @@ static Id parse_type_context(Parser *p, bool pointer_target)
         Id failure = parse_type(p);
         result = compound(p->c, TY_RESULT, success, failure);
         require(p, ')');
-    } else if (word(p, "function") || word(p, "procedure")) {
+    } else if (word(p, "function") || word(p, "procedure") || pure_prefix(p)) {
+        bool pure = take_word(p, "pure");
         bool returns = take_word(p, "function");
         if (!returns)
             ++p->at;
-        Function fn = {0};
+        Function fn = {.pure = pure};
         parse_parameters(p, &fn);
         if (fn.variadic && !pointer_target)
             fail(p->c, position(p), "Variadic callable types need cpointer of");

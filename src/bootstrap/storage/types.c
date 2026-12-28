@@ -139,7 +139,7 @@ Id signature(Compiler *c, const Function *fn)
         if (type->kind != TY_CALL || symbolic_type(id) != abstract ||
             type->fields.count != fn->parameters.count || canonical_type(c, type->first) != returned)
             continue;
-        bool same_labels = type->first == fn->result;
+        bool same_labels = (type->first == fn->result) && (type->pure == fn->pure);
         Id k = 0;
         for (; k < type->fields.count; ++k) {
             Field left = type->fields.data[k], right = fn->parameters.data[k];
@@ -158,6 +158,7 @@ Id signature(Compiler *c, const Function *fn)
     Type *type = allocate(c, 1, sizeof(*type));
     type->kind = TY_CALL;
     type->first = fn->result;
+    type->pure = fn->pure;
     type->canonical = canonical;
     for (Id i = 0; i < fn->parameters.count; ++i)
         PUSH(c, type->fields, fn->parameters.data[i]);

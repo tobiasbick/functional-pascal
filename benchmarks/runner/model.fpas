@@ -12,6 +12,7 @@ public const Categories: array of string := ['compiler', 'runtime', 'std'];
 public const Groups: array of string := [
   'self-build',
   'wire',
+  'pure',
   'collections',
   'strings',
   'values',
@@ -70,7 +71,7 @@ public function CategoryOf(Name: string): string;
 requires Name in Groups;
 ensures (Category: string): Category in Categories;
 begin
-  if Name in ['self-build', 'wire', 'fpasm', 'casts', 'atomics'] then
+  if Name in ['self-build', 'wire', 'pure', 'fpasm', 'casts', 'atomics'] then
     return 'compiler';
   elsif Name in [
     'arrays', 'dictionary', 'dict-remove', 'heap', 'integer', 'lifetimes',
@@ -93,6 +94,8 @@ begin
     return 'src/fpas/compiler/fpas.fpasproj';
   elsif Name = 'wire' then
     return 'benchmarks/bootstrap/wire.fpasproj';
+  elsif Name = 'pure' then
+    return 'benchmarks/language/pure/pure.fpasproj';
   elsif Category = 'compiler' then
     const Kernel: string := if Name = 'fpasm' then
       'search'

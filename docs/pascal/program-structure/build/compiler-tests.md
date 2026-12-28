@@ -39,6 +39,8 @@ Language rules, checks, and lowering.
 | Source | Coverage |
 | --- | --- |
 | [Contracts](../../../../tests/fpas/compiler/conformance/language/contracts.fpas) | Contract checks, diagnostics, and frame state across closure compilation |
+| [Pure functions](../../../../tests/fpas/compiler/conformance/language/purefunctions.fpas) | `pure function` declarations, value domain, closures, callbacks, generics, and diagnostics |
+| [Pure cache transitions](../../../../tests/fpas/compiler/conformance/analysis/purecache.fpas) | Three-unit cache invalidation when private helpers or exported promises change |
 | [Declarations](../../../../tests/fpas/compiler/conformance/language/declarations.fpas) | Declaration validation, subrange lowering, and malformed variant syntax |
 | [Type aliases](../../../../tests/fpas/compiler/conformance/language/typealiases.fpas) | Alias cycles and forward references to recursive records |
 | [Recursive types](../../../../tests/fpas/compiler/conformance/language/recursivetypes.fpas) | Finite values, recursive variants, and shared field types |

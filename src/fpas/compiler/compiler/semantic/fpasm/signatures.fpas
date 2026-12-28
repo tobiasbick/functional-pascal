@@ -100,7 +100,9 @@ begin
     end if;
   end for;
 
-  if (Decl.Modifier = 'function') and not Catalog.Scalar(ResultName(State, Routine)) then
+  if (Decl.Modifier in ['function', 'pure function'])
+    and not Catalog.Scalar(ResultName(State, Routine))
+  then
     Model.Problem(
       var Item, Routine.NameSpan, Codes.KernelSignature,
       'An FPASM function must return a scalar.'

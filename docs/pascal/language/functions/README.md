@@ -12,5 +12,6 @@ Routines, `var` borrows, closures, generic routines, and contracts.
 | [Constraints](../types/constraints.md) | Multiple requirements, `where`, static methods and operator requirements |
 | [Type inference and effects](../semantics.md) | How context determines a type, which changes reach the caller and which effects a call permits |
 | [Contracts](contracts.md) | `requires` preconditions, `ensures` postconditions, `FP5104` |
+| [Pure functions](pure.md) | Checked `pure function` declarations, function types, value domain, `FP3076`, `FP3077` |
 
 [Language reference](../README.md)

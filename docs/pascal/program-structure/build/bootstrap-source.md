@@ -352,6 +352,8 @@ aliases, and method receivers. They reject overlapping exclusive borrows.
 [Contract tests](../../../../tests/bootstrap/contracts.fpas) check indirect calls and result bindings.
 They check that a `try` exit ends argument borrows before the postconditions run.
 
+[Pure function tests](../../../../tests/bootstrap/purefunctions.fpas) check that the C bootstrap parses `pure function` declarations, methods, nested functions, and function types, and rejects invalid modifier combinations.
+
 [Literal tests](../../../../tests/bootstrap/literals.fpas) check conversions, enum ordinals,
 error messages, and strings with embedded zero bytes.
 

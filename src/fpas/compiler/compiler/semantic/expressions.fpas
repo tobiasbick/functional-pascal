@@ -127,11 +127,19 @@ function ReadClosure(
   Scope: Scopes.Frame;
   Id: int64;
   Node: Nodes.Node;
+  Expected: int64;
   Body: Scopes.CodeReader
 ): Model.Expression;
 begin
   const SymbolId: int64 := Interfaces.Declare(var State, var UnitData, Id, Scope.Owner);
   UnitData.Closures := UnitData.Closures + [SymbolId];
+  const ExpectShape: Types.TypeInfo := Types.Read(State.TypeTable, Expected);
+  if (ExpectShape.Tag = Types.Kind.Callable) and ExpectShape.IsPure then
+    var Marked: Model.Symbol := Model.SymbolAt(State, SymbolId);
+    Marked.IsPure := true;
+    Model.SaveSymbol(var State, Marked);
+  end if;
+
   Signatures.Resolve(var State, var UnitData, Scope, SymbolId);
   TypeCheck.ValidateDeclaration(var State, var UnitData, SymbolId);
   const Entry: Model.Symbol := Model.SymbolAt(State, SymbolId);
@@ -323,7 +331,7 @@ begin
     when Nodes.Kind.IfExpr, Nodes.Kind.CaseExpr:
       return Branches(var State, var UnitData, Scope, Node, Expected, Body);
     when Nodes.Kind.Closure:
-      return ReadClosure(var State, var UnitData, Scope, Id, Node, Body);
+      return ReadClosure(var State, var UnitData, Scope, Id, Node, Expected, Body);
     when Nodes.Kind.Update:
       return RewriteRecord(var State, var UnitData, Scope, Node, Expected, Body);
     when Nodes.Kind.Invalid, Nodes.Kind.ConstDecl, Nodes.Kind.VarDecl, Nodes.Kind.TypeAlias, Nodes.Kind.DistinctType, Nodes.Kind.SubrangeType, Nodes.Kind.OpaqueType, Nodes.Kind.RecordType, Nodes.Kind.EnumType, Nodes.Kind.ErrorType, Nodes.Kind.AnnotationType, Nodes.Kind.Routine, Nodes.Kind.Method, Nodes.Kind.CLibrary, Nodes.Kind.LibraryFiles, Nodes.Kind.CImport, Nodes.Kind.Field, Nodes.Kind.Variant, Nodes.Kind.Parameter, Nodes.Kind.TypeParameter, Nodes.Kind.Annotation, Nodes.Kind.Precondition, Nodes.Kind.Postcondition, Nodes.Kind.NamedType, Nodes.Kind.ArrayType, Nodes.Kind.DictType, Nodes.Kind.OptionType, Nodes.Kind.ResultType, Nodes.Kind.PointerType, Nodes.Kind.CallableType, Nodes.Kind.Block, Nodes.Kind.ConstStmt, Nodes.Kind.VarStmt, Nodes.Kind.UsingStmt, Nodes.Kind.Assign, Nodes.Kind.Access, Nodes.Kind.ReturnStmt, Nodes.Kind.DiscardStmt, Nodes.Kind.PanicStmt, Nodes.Kind.NullStmt, Nodes.Kind.BreakStmt, Nodes.Kind.ContinueStmt, Nodes.Kind.ParallelStmt, Nodes.Kind.IfStmt, Nodes.Kind.CaseStmt, Nodes.Kind.ForStmt, Nodes.Kind.WhileStmt, Nodes.Kind.RepeatStmt, Nodes.Kind.Branch, Nodes.Kind.Arm, Nodes.Kind.Pair, Nodes.Kind.FieldInit, Nodes.Kind.NamePattern, Nodes.Kind.LiteralPattern, Nodes.Kind.BindPattern, Nodes.Kind.IgnorePattern, Nodes.Kind.ValuePattern, Nodes.Kind.RangePattern, Nodes.Kind.FieldPattern, Nodes.Kind.Variadic, Nodes.Kind.ConstraintType, Nodes.Kind.Conformance, Nodes.Kind.KernelBlock, Nodes.Kind.KernelRegister, Nodes.Kind.KernelStep, Nodes.Kind.KernelEdge, Nodes.Kind.KernelOperand, Nodes.Kind.KernelLiteral:

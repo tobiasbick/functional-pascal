@@ -388,6 +388,7 @@ resolved references, and diagnostics.
 - [effects/sites.fpas](../../../../src/fpas/compiler/compiler/semantic/flow/effects/sites.fpas) Collects the explicit and implicit calls in routine bodies.
 - [effects/implied.fpas](../../../../src/fpas/compiler/compiler/semantic/flow/effects/implied.fpas) Resolves implicit calls for each instance of a generic routine.
 - [effects/propagation.fpas](../../../../src/fpas/compiler/compiler/semantic/flow/effects/propagation.fpas) Propagates effects through the call graph and checks contract clauses.
+- [effects/purity.fpas](../../../../src/fpas/compiler/compiler/semantic/flow/effects/purity.fpas) Verifies `pure function` declarations, closures, generic instantiations, value domain, and shortest call paths.
 - [rules.fpas](../../../../src/fpas/compiler/compiler/semantic/rules.fpas) Applies the value rules below to checked bodies and generic instances. Only `None`, empty collections and calls need checks for missing type context.
 - [rules/entries.fpas](../../../../src/fpas/compiler/compiler/semantic/rules/entries.fpas) Checks bindings to runtime entries.
 - [rules/conversions.fpas](../../../../src/fpas/compiler/compiler/semantic/rules/conversions.fpas) Proves integrality for float-to-integer casts using resolved types, symbols and immutable initializers.

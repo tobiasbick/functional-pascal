@@ -127,6 +127,7 @@ begin
           Fn.ObjectUnit
         end if,
         Prebuilt := Fn.Prebuilt,
+        PureScalar := Fn.PureScalar,
         Entry := cast Fn.Entry as uint64,
         Graph := Fn.Graph,
         Traces := Traces,

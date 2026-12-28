@@ -121,10 +121,60 @@ begin
   end case;
 end function;
 
+// Classify the fine-grained effect bits for a direct call to Callee.
+public function FactMask(State: Model.WorkspaceSemantics; Callee: Model.Expression): int64;
+begin
+  if Interop.PointerSignature(State, Callee.TypeId) <> Types.Pending then
+    return Model.EffectForeignCall or Model.EffectMayPerformIo;
+  end if;
+
+  if Callee.SymbolId >= 0 then
+    const Entry: Model.Symbol := Model.SymbolAt(State, Callee.SymbolId);
+    if Entry.Kind = Model.SymbolKind.CImport then
+      return Model.EffectForeignCall or Model.EffectMayPerformIo;
+    end if;
+  end if;
+
+  const Name: string := Callee.BuiltinName;
+  case Callee.BuiltinUnit of
+    when '', 'value', 'array', 'Std.Collections.Native', 'Std.Reflection.Native':
+      return 0;
+    when 'Std.Memory.Native':
+      return Model.EffectEscapeOrIdentity or Model.EffectMayPerformIo;
+    when 'Std.Execution.Native':
+      return Model.EffectEscapeOrIdentity or Model.EffectNondeterministic
+        or Model.EffectMayPerformIo;
+    when 'Runtime.Memory':
+      return Model.EffectRawOrAtomic or Model.EffectMayPerformIo;
+    when 'Std.Process.Native':
+      if Name in ['WallClock', 'Environment'] then
+        return Model.EffectNondeterministic or Model.EffectMayPerformIo;
+      end if;
+
+      return Model.EffectMayPerformIo;
+    when 'Std.Io.Fs.Native':
+      if Name = 'SliceBytes' then
+        return 0;
+      end if;
+
+      return Model.EffectMayPerformIo;
+    when 'Std.Process':
+      if Name in ['Arguments', 'ExecutablePath', 'Platform'] then
+        return Model.EffectNondeterministic or Model.EffectMayPerformIo;
+      end if;
+
+      return Model.EffectMayPerformIo;
+    else
+      return Model.EffectMayPerformIo;
+  end case;
+end function;
+
 // Describe the direct or propagated Effect that prevents a call in a contract.
 public function ContractMessage(Effect: string): string;
 begin
-  if Effect = 'span store' then
+  if Effect = 'write to a mutable global' then
+    return 'A contract clause cannot write to a mutable global';
+  elsif Effect = 'span store' then
     return 'A contract clause cannot call a routine that writes an FPASM span';
   elsif (Atomics.Instruction(Effect) <> '') or Strings.StartsWith(Effect, Atomics.UnitName + '.')
     or Strings.StartsWith(Effect, 'Runtime.Memory.')
@@ -167,8 +217,14 @@ begin
   if IsHost(State, Callee) then
     const Where: Nodes.Span := Model.NameRange(Called);
     const Effect: string := EffectLabel(State, Callee);
+    const Mask: int64 := FactMask(State, Callee);
     UnitData.HostEffects := UnitData.HostEffects + [
-      Model.EffectUse(Owner := Scope.Owner, Site := Where, Restriction := Effect)
+      Model.EffectUse(
+        Owner := Scope.Owner,
+        Site := Where,
+        Restriction := Effect,
+        Fact := Mask
+      )
     ];
     if Scope.ContractAt >= 0 then
       const At: int64 := if Called.Tag = Nodes.Kind.Member then

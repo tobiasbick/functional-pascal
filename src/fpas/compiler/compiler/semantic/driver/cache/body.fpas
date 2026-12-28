@@ -190,6 +190,7 @@ begin
     Wire.Number(var Output, Ids.Symbol(var Plan, State, Item.Owner));
     Symbols.Span(var Output, Item.Site);
     Wire.Text(var Output, Item.Restriction);
+    Wire.Number(var Output, Item.Fact);
   end for;
 end procedure;
 
@@ -199,10 +200,48 @@ begin
   const Count: int64 := Wire.Count(var Input);
   for Slot: int64 := 1 to Count do
     const Item: Model.EffectUse := Model.EffectUse(
-      Owner := Ids.ReadSymbol(var Input, Plan), Site := Symbols.ReadSpan(var Input),
-      Restriction := Wire.ReadText(var Input)
+      Owner := Ids.ReadSymbol(var Input, Plan),
+      Site := Symbols.ReadSpan(var Input),
+      Restriction := Wire.ReadText(var Input),
+      Fact := Wire.ReadNumber(var Input)
     );
     if not Input.Valid then
+      return [];
+    end if;
+
+    ArrayList.Append(var Items, Item);
+  end for;
+
+  return ArrayList.Finish(Items);
+end function;
+
+procedure WriteBorrowCalls(
+  var Output: Wire.Writer;
+  var Plan: Ids.Packed;
+  State: Model.WorkspaceSemantics;
+  Items: array of Model.BorrowCall
+);
+begin
+  Wire.Number(var Output, Items.Length());
+  for Item: Model.BorrowCall in Items do
+    Wire.Number(var Output, Ids.Symbol(var Plan, State, Item.Caller));
+    Wire.Number(var Output, Ids.Symbol(var Plan, State, Item.Parameter));
+    Wire.Number(var Output, Ids.Symbol(var Plan, State, Item.Root));
+  end for;
+end procedure;
+
+function ReadBorrowCalls(var Input: Wire.Reader; Plan: Ids.Bound): array of Model.BorrowCall;
+begin
+  var Items: ArrayList.Buffer of Model.BorrowCall := ArrayList.Empty();
+  const Count: int64 := Wire.Count(var Input);
+  for Slot: int64 := 1 to Count do
+    const Item: Model.BorrowCall := Model.BorrowCall(
+      Caller := Ids.ReadSymbol(var Input, Plan),
+      Parameter := Ids.ReadSymbol(var Input, Plan),
+      Root := Ids.ReadSymbol(var Input, Plan)
+    );
+    if not Input.Valid or (Item.Root < 0) or (Item.Parameter < 0) or (Item.Caller < 0) then
+      Input.Valid := false;
       return [];
     end if;
 
@@ -325,6 +364,8 @@ begin
   WriteReferences(var Data, var Plan, State, Source);
   WriteUses(var Data, var Plan, State, Source.HostEffects);
   WriteUses(var Data, var Plan, State, Source.ContractCalls);
+  Symbols.Sequence(var Data, var Plan, State, Source.ParamWrites);
+  WriteBorrowCalls(var Data, var Plan, State, Source.BorrowCalls);
   Symbols.Sequence(var Data, var Plan, State, Source.Closures);
   Wire.Number(var Data, Source.IndirectCalls.Length());
   for Item: Model.IndirectCall in Source.IndirectCalls do
@@ -355,6 +396,8 @@ begin
   ReadReferences(var Input, Plan, var Source);
   Source.HostEffects := ReadUses(var Input, Plan);
   Source.ContractCalls := ReadUses(var Input, Plan);
+  Source.ParamWrites := Symbols.ReadSequence(var Input, Plan);
+  Source.BorrowCalls := ReadBorrowCalls(var Input, Plan);
   Source.Closures := Symbols.ReadSequence(var Input, Plan);
   var Indirect: ArrayList.Buffer of Model.IndirectCall := ArrayList.Empty();
   const Calls: int64 := Wire.Count(var Input);

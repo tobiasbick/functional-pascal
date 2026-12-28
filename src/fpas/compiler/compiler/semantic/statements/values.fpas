@@ -172,13 +172,20 @@ begin
   if UnitData.Problems.Length() = Before then
     case Places.Check(State, var UnitData, Node.FirstChild, Places.Usage.Assignment) of
       when Some(const Place: Model.Place):
-        if Model.SymbolAt(State, Place.Root).Kind = Model.SymbolKind.GlobalVar then
+        const RootSym: Model.Symbol := Model.SymbolAt(State, Place.Root);
+        if RootSym.Kind = Model.SymbolKind.GlobalVar then
           UnitData.HostEffects := UnitData.HostEffects + [
             Model.EffectUse(
-              Owner := Frame.Owner, Site := Model.NameRange(Node),
-              Restriction := 'write to a mutable global'
+              Owner := Frame.Owner,
+              Site := Model.NameRange(Node),
+              Restriction := 'write to a mutable global',
+              Fact := Model.EffectMutableGlobalWrite
             )
           ];
+        elsif (RootSym.Kind = Model.SymbolKind.Parameter) and RootSym.IsMutable
+          and (Frame.Owner >= 0)
+        then
+          UnitData.ParamWrites := UnitData.ParamWrites + [Place.Root];
         end if;
       when None:
         null;

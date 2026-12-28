@@ -163,6 +163,17 @@ public function Read(
   Body: function(var State: Cursor.State; Closing: string): int64
 ): int64;
 begin
+  const PureCallable: boolean := Cursor.At(Input, 'pure') and (Cursor.PeekWord(Input) in [
+    'function',
+    'procedure'
+  ]);
+  if PureCallable then
+    if Cursor.PeekWord(Input) = 'procedure' then
+      Cursor.Problem(var Input, 'Only functions can be declared pure');
+    end if;
+
+    Cursor.Advance(var Input);
+  end if;
   const Head: string := Input.Word;
   const Tag: Nodes.Kind := case Head of
     when 'array': Nodes.Kind.ArrayType;
@@ -178,6 +189,10 @@ begin
   else
     Cursor.TakeNode(var Input, Tag, -1)
   end if;
+  if PureCallable and (Tag = Nodes.Kind.CallableType) and (Head = 'function') then
+    Cursor.SetModifier(var Input, Id, 'pure');
+  end if;
+
   if Tag = Nodes.Kind.NamedType then
     Named(var Input, Id, AllowArguments, Expr, Body);
   else

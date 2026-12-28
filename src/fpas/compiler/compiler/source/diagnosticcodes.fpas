@@ -91,6 +91,8 @@ public const ParallelCycle: string := 'FP3072';
 public const ContractIo: string := 'FP3073';
 public const ContractResult: string := 'FP3074';
 public const ParallelCapture: string := 'FP3075';
+public const PureViolation: string := 'FP3076';
+public const PureDeclaration: string := 'FP3077';
 
 // Annotations and reflection
 public const AnnotationArgument: string := 'FP3080';

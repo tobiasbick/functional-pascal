@@ -408,7 +408,12 @@ begin
   const Slot: uint64 := MBaseRoutines + cast ArrayList.Length(MNewRoutines) as uint64;
   ArrayList.Append(
     var MNewRoutines,
-    Program.Routine(Prebuilt := true, ObjectUnit := Obj.UnitName, Captures := Obj.Captures)
+    Program.Routine(
+      Prebuilt := true,
+      PureScalar := (Obj.Flags and UnitObject.FlagPureScalar) <> 0,
+      ObjectUnit := Obj.UnitName,
+      Captures := Obj.Captures
+    )
   );
   // Register before recursing into signature and generic argument types.
   MRoutineByKey[Name] := Slot;
@@ -423,7 +428,8 @@ begin
       Signature := SigId,
       Captures := Obj.Captures,
       ObjectUnit := Obj.UnitName,
-      Prebuilt := true
+      Prebuilt := true,
+      PureScalar := (Obj.Flags and UnitObject.FlagPureScalar) <> 0
     )
   );
 

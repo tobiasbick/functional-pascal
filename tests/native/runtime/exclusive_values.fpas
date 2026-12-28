@@ -201,7 +201,7 @@ begin
   Require((Singles[0] = 3.25) and (Singles[258] = -7.5), 'single writes');
   Require((Halves[257] = -1.5) and (Halves[258] = 0.125), 'half writes');
   for I: int64 := 1 to 257 do
-    Require(cast Singles[I] as int64 = I, 'single bits');
+    Require(Singles[I] = cast I as float32, 'single bits');
   end for;
 end procedure;
 

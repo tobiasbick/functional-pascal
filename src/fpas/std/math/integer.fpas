@@ -3,7 +3,7 @@
 unit Std.Math.Integer;
 
 // Add Left and Right, keeping the low bits of T.
-public function WrappingAdd of T(Left: T; Right: T): T;
+public pure function WrappingAdd of T(Left: T; Right: T): T;
 where T: Integral;
 begin
   const Zero: T := cast 0 as T;
@@ -21,14 +21,14 @@ begin
 end function;
 
 // Subtract Right from Left, keeping the low bits of T.
-public function WrappingSubtract of T(Left: T; Right: T): T;
+public pure function WrappingSubtract of T(Left: T; Right: T): T;
 where T: Integral;
 begin
   return not WrappingAdd(not Left, Right);
 end function;
 
 // Multiply Left and Right, keeping the low bits of T.
-public function WrappingMultiply of T(Left: T; Right: T): T;
+public pure function WrappingMultiply of T(Left: T; Right: T): T;
 where T: Integral;
 begin
   const Zero: T := cast 0 as T;
@@ -61,7 +61,7 @@ begin
 end function;
 
 // Return the sum of Left and Right, or None if it is outside T.
-public function CheckedAdd of T(Left: T; Right: T): option of T;
+public pure function CheckedAdd of T(Left: T; Right: T): option of T;
 where T: Integral;
 begin
   const Zero: T := cast 0 as T;
@@ -76,7 +76,7 @@ begin
 end function;
 
 // Return Left minus Right, or None if it is outside T.
-public function CheckedSubtract of T(Left: T; Right: T): option of T;
+public pure function CheckedSubtract of T(Left: T; Right: T): option of T;
 where T: Integral;
 begin
   const Zero: T := cast 0 as T;
@@ -91,7 +91,7 @@ begin
 end function;
 
 // Return the product of Left and Right, or None if it is outside T.
-public function CheckedMultiply of T(Left: T; Right: T): option of T;
+public pure function CheckedMultiply of T(Left: T; Right: T): option of T;
 where T: Integral;
 begin
   const Zero: T := cast 0 as T;
@@ -117,7 +117,7 @@ begin
 end function;
 
 // Return the magnitude of signed Value, including the minimum int64 value.
-public function Magnitude(Value: int64): uint64;
+public pure function Magnitude(Value: int64): uint64;
 begin
   if Value < 0 then
     return (cast (not Value) as uint64) + 1;
@@ -127,7 +127,7 @@ begin
 end function;
 
 // Return -1 for a negative Value, 1 for a positive Value, and 0 for zero.
-public function Sign(Value: int64): int64;
+public pure function Sign(Value: int64): int64;
 ensures (Direction: int64): (Direction >= -1) and (Direction <= 1);
 begin
   if Value = 0 then
@@ -142,7 +142,7 @@ begin
 end function;
 
 // Return the smaller of Left and Right.
-public function Min(Left: int64; Right: int64): int64;
+public pure function Min(Left: int64; Right: int64): int64;
 ensures (Smallest: int64): (Smallest <= Left) and (Smallest <= Right);
 begin
   return if Right < Left then
@@ -153,7 +153,7 @@ begin
 end function;
 
 // Return the greater of Left and Right.
-public function Max(Left: int64; Right: int64): int64;
+public pure function Max(Left: int64; Right: int64): int64;
 ensures (Greatest: int64): (Greatest >= Left) and (Greatest >= Right);
 begin
   return if Right > Left then
@@ -164,7 +164,7 @@ begin
 end function;
 
 // Restrict Value to the closed interval [Low, High].
-public function Clamp(Value: int64; Low: int64; High: int64): int64;
+public pure function Clamp(Value: int64; Low: int64; High: int64): int64;
 requires Low <= High;
 ensures (Clamped: int64): (Clamped >= Low) and (Clamped <= High);
 begin
@@ -172,7 +172,7 @@ begin
 end function;
 
 // Return the greatest common divisor of Left and Right. Two zeroes return zero.
-public function Gcd(Left: uint64; Right: uint64): uint64;
+public pure function Gcd(Left: uint64; Right: uint64): uint64;
 begin
   var Dividend: uint64 := Left;
   var Divisor: uint64 := Right;
@@ -187,7 +187,7 @@ end function;
 
 // Return the least common multiple of Left and Right. Either zero returns zero.
 // The multiplication is checked for uint64 overflow.
-public function Lcm(Left: uint64; Right: uint64): uint64;
+public pure function Lcm(Left: uint64; Right: uint64): uint64;
 begin
   if (Left = 0) or (Right = 0) then
     return 0;
@@ -197,7 +197,7 @@ begin
 end function;
 
 // Return the largest integer whose square is at most Value.
-public function Sqrt(Value: uint64): uint64;
+public pure function Sqrt(Value: uint64): uint64;
 ensures (Root: uint64): Root < 4294967296;
 begin
   var Lower: uint64 := 0;
@@ -217,7 +217,7 @@ end function;
 
 // Return the number of ordered selections of Count distinct items from Total.
 // Return zero when Count exceeds Total. The product is checked for uint64 overflow.
-public function Permutations(Total: uint64; Count: uint64): uint64;
+public pure function Permutations(Total: uint64; Count: uint64): uint64;
 begin
   if Count > Total then
     return 0;
@@ -231,14 +231,14 @@ begin
 end function;
 
 // Return Value factorial. Zero factorial is one. The product is checked for uint64 overflow.
-public function Factorial(Value: uint64): uint64;
+public pure function Factorial(Value: uint64): uint64;
 begin
   return Permutations(Value, Value);
 end function;
 
 // Return the number of unordered selections of Count distinct items from Total.
 // Return zero when Count exceeds Total. The result is checked for uint64 overflow.
-public function Combinations(Total: uint64; Count: uint64): uint64;
+public pure function Combinations(Total: uint64; Count: uint64): uint64;
 begin
   if Count > Total then
     return 0;

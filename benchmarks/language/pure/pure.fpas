@@ -1,0 +1,50 @@
+// [Documentation](../../../docs/pascal/program-structure/cli/benchmarks.md#workloads)
+
+program BenchPure;
+
+uses Std.Console as Console;
+uses Std.Math.Bits as Bits;
+uses Std.Math.Integer as IntMath;
+uses Std.Process as Process;
+uses Std.Time.Calendar as Cal;
+
+pure function Mix(A: uint64; B: uint64): uint64;
+begin
+  return IntMath.Gcd(A, B) + IntMath.Lcm((A mod 97) + 1, (B mod 89) + 1) +
+    Bits.CountOnes(A xor B);
+end function;
+
+begin
+  const Quick: boolean := '--quick' in Process.Arguments();
+  const Rounds: int64 := if Quick then
+    2048
+  else
+    1048576
+  end if;
+
+  var Acc: uint64 := 0;
+  for I: int64 := 1 to Rounds do
+    const X: uint64 := cast (I * 2654435761 + 17) as uint64;
+    const Y: uint64 := cast (I * 40503 + 13) as uint64;
+    // Repeated dominating pure scalar calls on identical inputs (eligible for PureScalar CSE).
+    const R1: uint64 := Mix(X, Y);
+    const R2: uint64 := Mix(X, Y);
+    const R3: uint64 := Mix(X, Y);
+    const Leap1: int64 := if Cal.IsLeapYear(2000 + (I mod 400)) then
+      1
+    else
+      0
+    end if;
+    const Leap2: int64 := if Cal.IsLeapYear(2000 + (I mod 400)) then
+      1
+    else
+      0
+    end if;
+    Acc := IntMath.WrappingAdd(Acc, R1 + R2 + R3 + cast (Leap1 + Leap2) as uint64);
+  end for;
+
+  Console.WriteLn($"checksum={Acc}");
+end;
+
+end program;
+

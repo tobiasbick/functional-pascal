@@ -67,7 +67,7 @@ static void record(Parser *p, TypeDeclaration *decl, const char *closing)
                 fail(p->c, position(p), "A release procedure cannot be static");
             ++p->at;
         }
-        if (static_method || release || word(p, "function") || word(p, "procedure")) {
+        if (static_method || release || pure_prefix(p) || word(p, "function") || word(p, "procedure")) {
             if (release && marks)
                 fail(p->c, annotation_position(marks), "Release procedures do not support annotations");
             Function *fn = parse_routine(p, decl, visible, !static_method && !release, release, 0);
@@ -123,6 +123,9 @@ static void constraint_type(Parser *p, TypeDeclaration *decl)
     while (!take_word(p, "end")) {
         Position pos = position(p);
         bool instance = !take_word(p, "static");
+        bool pure_method = pure_prefix(p);
+        if (pure_method)
+            ++p->at;
         if (!word(p, "function") && !word(p, "procedure"))
             fail(p->c, pos, "A constraint contains only method signatures");
         bool returns = take_word(p, "function");
@@ -130,7 +133,7 @@ static void constraint_type(Parser *p, TypeDeclaration *decl)
             ++p->at;
         Function *fn = allocate(p->c, 1, sizeof(*fn));
         *fn = (Function){.unit = p->unit, .pos = pos, .owner = decl, .visible = true, .instance = instance,
-                         .index = NONE};
+                         .pure = pure_method, .index = NONE};
         fn->name = declaration_name(p);
         if (word(p, "of"))
             fail(p->c, position(p), "A constraint method cannot declare type parameters");
@@ -312,9 +315,9 @@ void parse_declarations(Parser *p, bool program)
             parse_library(p, visible);
         } else if (take_word(p, "type")) {
             data_type(p, marks);
-        } else if (word(p, "function") || word(p, "procedure")) {
+        } else if (word(p, "function") || word(p, "procedure") || pure_prefix(p)) {
             uint32_t flags = runtime_annotation_flags(p, marks);
-            PUSH(p->c, p->values, p->at + 1);
+            PUSH(p->c, p->values, p->at + (word(p, "pure") ? 2 : 1));
             Function *fn = parse_routine(p, NULL, visible, false, false, flags);
             if (marks && fn->generic.items.count)
                 fail(p->c, annotation_position(marks), "Annotations require a non-generic routine");

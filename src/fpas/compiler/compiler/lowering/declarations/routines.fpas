@@ -115,7 +115,7 @@ begin
     if ImageRoutines.CompilingRuntime() then
       Origin.FailAt(Item.StartByte, 'A runtime routine cannot contain a nested routine');
     end if;
-    const IsFunction: boolean := Item.Modifier = 'function';
+    const IsFunction: boolean := Item.Modifier in ['function', 'pure function'];
     const IsGeneric: boolean := Syntax.ChildOf(Tree, Item, Nodes.Kind.TypeParameter) >= 0;
     if IsGeneric then
       const Slot: int64 := Templates.RegisterGenericRoutine(
@@ -389,7 +389,13 @@ begin
   end if;
 
   Bindings.ScopeClose(Mark);
-  ImageRoutines.FinishFunctionAt(Slot, Name, Signature, Captures.Length());
+  ImageRoutines.FinishDeclaredFunctionAt(
+    Slot,
+    Name,
+    Signature,
+    Captures.Length(),
+    DeclNode.Modifier in ['pure function', 'static pure function']
+  );
 end procedure;
 
 // Compile the anonymous routine at NodeId in Tree, including its captured values.
@@ -504,7 +510,13 @@ begin
     Ffi.CompileBinding(Ffi.ExternalBinding(Tree, Item), Heading, Slot, SaveError);
     return;
   end if;
-  const IsFunction: boolean := Item.Modifier in ['function', 'static function', 'release function'];
+  const IsFunction: boolean := Item.Modifier in [
+    'function',
+    'pure function',
+    'static function',
+    'static pure function',
+    'release function'
+  ];
   const SavedScope: Sym.ScopeSnapshot := Sym.SuspendFrameScope();
   CompileRoutineBody(Tree, Item, Qualifier + Heading.Name, Heading, IsFunction, Slot, [], true);
   Sym.ResumeFrameScope(SavedScope);

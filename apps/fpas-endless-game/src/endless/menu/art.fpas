@@ -66,59 +66,34 @@ begin
   );
 end function;
 
-// Return a waving portrait from the named resident sheet for the current Tick.
-public function Portrait(Name: string; Tick: int64): Ui.Icon;
-requires (Name <> '') and (Tick >= 0);
-ensures (Image: Ui.Icon): Image.Source.Width = 128;
+// Return the illustrated badge for the named resident.
+public function Portrait(Name: string): Ui.Icon;
+requires Name in [Assets.ForesterName, Assets.CutterName, Assets.BuilderName];
+ensures (Image: Ui.Icon): Image.Source.Width = 724;
 begin
-  const Wave: boolean := Tick mod 90 < 19;
+  const Column: int32 := if Name = Assets.ForesterName then
+    0
+  elsif Name = Assets.CutterName then
+    1
+  else
+    2
+  end if;
   return Ui.Icon(
-    Asset := Name, Size := 96,
-    Source := G.Rect(
-      X := if Wave then
-        128
-      else
-        0
-      end if, Y := 0, Width := 128, Height := 128
-    )
+    Asset := Assets.PortraitsName, Size := 142,
+    Source := G.Rect(X := Column * 724, Y := 0, Width := 724, Height := 724)
   );
 end function;
 
-// Place Image in a framed portrait below the title of Parent.
+// Center Image in a resident card under Parent with the control Id.
 public function Badge(Parent: string; Id: string; Image: Ui.Icon): array of Ui.Control;
-requires (Parent <> '') and (Id <> '') and (Image.Size <= 100);
-ensures (Items: array of Ui.Control): Items.Length() = 4;
+requires (Parent <> '') and (Id <> '') and (Image.Size <= 142);
+ensures (Items: array of Ui.Control): Items.Length() = 1;
 begin
-  const Group: string := Id + '-frame';
-  const Box: G.Rect := G.Rect(X := 0, Y := 0, Width := 100, Height := 100);
   return [
     Ui.Control(
-      Id := Group, Parent := Parent, Kind := Ui.Kind.Panel, Transparent := true,
-      Horizontal := Ui.Align.Center, Box := G.Rect(X := 0, Y := 0, Width := 156, Height := 100)
-    ),
-    Ui.Control(
-      Id := Id + '-rim', Parent := Group, Kind := Ui.Kind.Label,
-      Horizontal := Ui.Align.Center, Box := Box,
-      Art := Some(
-        Ui.Icon(
-          Asset := Assets.SkinName,
-          Source := G.Rect(X := 0, Y := 192, Width := 64, Height := 64)
-        )
-      )
-    ),
-    Ui.Control(
-      Id := Id, Parent := Group, Kind := Ui.Kind.Label,
-      Horizontal := Ui.Align.Center, Box := Box, Art := Some(Image)
-    ),
-    Ui.Control(
-      Id := Id + '-flowers', Parent := Group, Kind := Ui.Kind.Label,
-      Box := G.Rect(X := 15, Y := 65, Width := 43, Height := 28),
-      Art := Some(
-        Ui.Icon(
-          Asset := Assets.GroveName,
-          Source := G.Rect(X := 50, Y := 577, Width := 390, Height := 254)
-        )
-      )
+      Id := Id, Parent := Parent, Kind := Ui.Kind.Label,
+      Horizontal := Ui.Align.Center, Box := G.Rect(X := 0, Y := 0, Width := 148, Height := 142),
+      Art := Some(Image)
     )
   ];
 end function;
@@ -130,9 +105,9 @@ begin
   const X: int32 := if Rail then
     3
   elsif Far then
-    196
+    228
   else
-    -196
+    -228
   end if;
   const Y: int32 := if Rail then
     if Far then
@@ -159,7 +134,7 @@ begin
     else
       Ui.Align.EndEdge
     end if,
-    Box := G.Rect(X := X, Y := Y, Width := 37, Height := 26),
+    Box := G.Rect(X := X, Y := Y, Width := 49, Height := 38),
     Art := Some(
       Ui.Icon(
         Asset := Assets.GroveName, Source := if Far then

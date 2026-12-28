@@ -101,6 +101,7 @@ If drawing a complete page would exceed the budget, `Draw` returns `UiError.TooL
 Set `Enabled` to false to disable a control and its descendants. A disabled control still covers the map.
 Use `Highlight` to emphasize a label, button or item. Set `Tip` on a pointer target to show help at the pointer.
 The tip stays within the crop and cannot receive input.
+Skinned tooltips and drag labels use the dialog frame. They reserve space for its fixed borders before the crop limit applies.
 
 ### Position controls
 

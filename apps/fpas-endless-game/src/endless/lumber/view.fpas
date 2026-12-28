@@ -44,7 +44,7 @@ begin
   var Left: boolean := false;
   if Work.Doing = L.Phase.Walking then
     const T: float64 := cast Work.Age as float64 / cast F.WalkTicks as float64;
-    R.Stride(Island, Work.Next, T, 2.8, var Px, var Py, var Left);
+    R.Stride(Island, Work.Pos, Work.Next, T, 2.8, var Px, var Py, var Left);
   elsif Work.Doing = L.Phase.Chopping then
     Px := Px - 12.0;
     if Slot = 5 then
@@ -73,7 +73,7 @@ procedure Building(
 begin
   const Z: float64 := Island.Zoom;
   const Px: float64 := X + World.LocalCenterX(Pos.X, Pos.Y) * Z;
-  const Py: float64 := Y + (R.FootY(Pos, Island) - 11.0) * Z;
+  const Py: float64 := Y + (R.FootY(Pos, Island) + 8.0) * Z;
   const Site: S.Sprite := S.Sprite(
     Id := Id, Asset := Assets.TimberName, Ground := Some(0),
     Source := G.Rect(
@@ -121,6 +121,10 @@ begin
   if Work.Home is Some(_) then
     Building(var Frame, Island, Work.Home.Unwrap(), 700, X, Y, Tick);
     const Bruno: S.Sprite := Body(Work, Island, Tick, X, Y);
+    if Work.Input = L.Mode.Panel then
+      Frame.Items := Frame.Items + [R.Ring(712, Bruno.Destination)];
+    end if;
+
     Frame.Items := Frame.Items + [R.Shadow(704, Bruno.Destination), Bruno];
     Frame.Hits := Frame.Hits + [S.Region(Id := Bruno.Id, Area := Bruno.Destination)];
   end if;

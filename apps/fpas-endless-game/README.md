@@ -20,7 +20,11 @@ On Windows PowerShell, run `fpas.exe build --release fpas-endless-game.fpasproj`
 
 Keep the working directory at `apps/fpas-endless-game` so the application loads its `assets/*.png` files.
 Pass `--once` to render one frame and exit with a status report.
-Add `--play` to start on the island.
+Add `--play` to start on a generated island.
+
+Use `--reference` to open the same village for each visual comparison.
+The game starts paused with Fips selected and Bruno on the way to the store.
+Select `1×` or `2×` to resume work. The village uses the normal simulation and camera controls.
 
 ## Menu text
 
@@ -108,9 +112,12 @@ Construction uses the logs when you select a valid site. The new capacity become
 
 ## Footpaths
 
+When Momo finishes a building, she connects its entrance to a reachable finished building if one exists.
+She prefers existing paths. Residents follow the curves of the sand paths in both directions.
+
 Every completed step wears a path in both directions. Momo, Fips and Bruno share the paths.
 After three crossings, all three residents prefer the path even if it takes more steps.
-Paths widen and darken through the tenth crossing. Residents walk across grass when a path does not reach the destination.
+Paths widen through the tenth crossing. Residents walk across grass when a path does not reach the destination.
 Water and steep slopes block paths.
 
 ## God Mode

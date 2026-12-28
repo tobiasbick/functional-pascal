@@ -7,6 +7,7 @@ uses Std.Game.Scene2D as S;
 uses Std.Game.Tilemap as Tm;
 uses Std.Game.Ui as Ui;
 uses Std.Graphics as G;
+uses Std.Math as Math;
 uses Std.Test as Test;
 uses Std.Test.Assert as Assert;
 
@@ -16,6 +17,7 @@ uses Endless.Editor as Editor;
 uses Endless.Lumber as L;
 uses Endless.Menu.View as View;
 uses Endless.Model as M;
+uses Endless.Paths as Paths;
 uses Endless.Residents as R;
 uses Endless.Scene as Scene;
 uses Endless.Theme as Theme;
@@ -218,6 +220,49 @@ begin
         Assert.Equal(Node.Box.Height, Node.Clip.Height);
         Assert.Equal(Node.Box.Width, Node.Clip.Width);
       end for;
+    end for;
+  end for;
+end procedure;
+
+@Test.Fact
+procedure MomoConnectsTheFinishedStoreToTheWorkshop();
+begin
+  var State: M.Model := M.Model(Mode := M.ScreenMode.Playing);
+  const Workshop: Tm.Cell := Cell(0, 0);
+  const Depot: Tm.Cell := Cell(1, 0);
+  Place(var State, B.Kind.Workshop, Workshop);
+  Place(var State, B.Kind.Store, Depot);
+  Assert.Equal(0, Paths.Traffic(State.Island, Workshop, Depot));
+  Run(var State, 400);
+  Assert.IsTrue(Depot.Id() in State.Timber.Stores);
+  Assert.IsTrue(Paths.Traffic(State.Island, Workshop, Depot) >= Paths.Established);
+  Assert.Equal(
+    Paths.Traffic(State.Island, Workshop, Depot),
+    Paths.Traffic(State.Island, Depot, Workshop)
+  );
+end procedure;
+
+@Test.Fact
+procedure TheSameLaneWorksInBothDirectionsAndMeetsBothDoors();
+begin
+  const Island: World.State := World.Create();
+  const A: Tm.Cell := Cell(0, 0);
+  for BCell: Tm.Cell in World.IslandGrid().Neighbors(A) do
+    for I: int32 := 0 to 12 do
+      const T: float64 := cast I as float64 / 12.0;
+      var X: float64 := R.FootX(A, Island);
+      var Y: float64 := R.FootY(A, Island);
+      var BackX: float64 := R.FootX(BCell, Island);
+      var BackY: float64 := R.FootY(BCell, Island);
+      var Left: boolean := false;
+      R.Stride(Island, A, BCell, T, 0.0, var X, var Y, var Left);
+      R.Stride(Island, BCell, A, 1.0 - T, 0.0, var BackX, var BackY, var Left);
+      Assert.IsTrue(Math.Abs(X - BackX) < 0.00001);
+      Assert.IsTrue(Math.Abs(Y - BackY) < 0.00001);
+      if I = 12 then
+        Assert.IsTrue(Math.Abs(X - R.FootX(BCell, Island)) < 0.00001);
+        Assert.IsTrue(Math.Abs(Y - R.FootY(BCell, Island)) < 0.00001);
+      end if;
     end for;
   end for;
 end procedure;

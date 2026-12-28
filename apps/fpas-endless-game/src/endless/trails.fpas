@@ -9,67 +9,77 @@ uses Std.Graphics as G;
 uses Std.Math as Math;
 
 uses Endless.Assets as Assets;
+uses Endless.Lanes as Lanes;
 uses Endless.Paths as Paths;
-uses Endless.Residents as R;
 uses Endless.World as World;
 
-function Point(X: float64; Y: float64; Alpha: float64): G.Vertex;
+function Point(X: float64; Y: float64; U: float64; V: float64; Alpha: float64): G.Vertex;
 begin
   return G.Vertex(
-    X := cast X as float32, Y := cast Y as float32, U := 0.5, V := 0.5,
-    Tint := G.Color(Red := 0.64, Green := 0.34, Blue := 0.12, Alpha := cast Alpha as float32)
+    X := cast X as float32,
+    Y := cast Y as float32,
+    U := cast U as float32,
+    V := cast V as float32,
+    Tint := G.Color(Red := 1.0, Green := 1.0, Blue := 1.0, Alpha := cast Alpha as float32)
   );
 end function;
 
-// A narrow ribbon of packed soil with soft edges and a small bend between tiles.
+// Sample the same center line as the walking sprites. Round both ends beyond the foot anchors.
 procedure Ribbon(
   var Faces: List.Buffer of S.Face;
   X: float64;
   Y: float64;
-  Dx: float64;
-  Dy: float64;
-  Width: float64;
-  Bend: float64;
-  Alpha: float64
+  Lane: Lanes.Lane;
+  Zoom: float64;
+  Weight: float64;
+  Established: boolean
 );
 begin
-  const Length: float64 := Math.Sqrt(Dx * Dx + Dy * Dy);
-  const Nx: float64 := -Dy / Length;
-  const Ny: float64 := Dx / Length;
+  const Width: float64 := (if Established then
+    4.65 + Weight * 1.7
+  else
+    2.8
+  end if) * Zoom;
+  const Alpha: float64 := if Established then
+    1.0
+  else
+    0.18 + Weight * 1.65
+  end if;
   var Last: array of G.Vertex := [];
-  for I: int32 := 0 to 3 do
-    const T: float64 := cast I as float64 / 3.0;
-    const Curve: float64 := if I = 1 then
-      Bend
-    elsif I = 2 then
-      -0.5 * Bend
+  for I: int32 := -2 to 14 do
+    const T: float64 := Math.Max(0.0, Math.Min(1.0, cast I as float64 / 12.0));
+    const EndOffset: float64 := (cast I as float64 - T * 12.0) * Width * 0.50;
+    const P: Lanes.Point := Lane.At(T);
+    const Before: Lanes.Point := Lane.At(Math.Max(0.0, T - 0.04));
+    const After: Lanes.Point := Lane.At(Math.Min(1.0, T + 0.04));
+    const Dx: float64 := After.X - Before.X;
+    const Dy: float64 := After.Y - Before.Y;
+    const Length: float64 := Math.Max(0.0001, Math.Sqrt(Dx * Dx + Dy * Dy));
+    const Nx: float64 := -Dy / Length;
+    const Ny: float64 := Dx / Length;
+    const Cx: float64 := X + P.X * Zoom + EndOffset * Ny;
+    const Cy: float64 := Y + P.Y * Zoom - EndOffset * Nx;
+    const W: float64 := Width * (if (I = -2) or (I = 14) then
+      0.12
+    elsif (I = -1) or (I = 13) then
+      0.86
     else
-      0.0
-    end if;
-    const Cx: float64 := X + T * Dx + Curve * Nx;
-    const Cy: float64 := Y + T * Dy + Curve * Ny;
-    const W: float64 := if I = 2 then
-      Width * 0.86
-    else
-      Width
-    end if;
+      1.0 + 0.06 * Math.Sin(T * 18.0 + Lane.A.X)
+    end if);
+    const U: float64 := (cast I as float64 + 2.0) / 16.0;
     const Row: array of G.Vertex := [
-      Point(Cx - Nx * W, Cy - Ny * W, 0.0),
-      Point(Cx - Nx * W * 0.52, Cy - Ny * W * 0.52, Alpha),
-      Point(Cx + Nx * W * 0.42, Cy + Ny * W * 0.42, Alpha * 0.94),
-      Point(Cx + Nx * W, Cy + Ny * W, 0.0)
+      Point(Cx - Nx * W, Cy - Ny * W, U, 0.0, Alpha),
+      Point(Cx + Nx * W, Cy + Ny * W, U, 1.0, Alpha)
     ];
-    if I > 0 then
-      for J: int64 := 0 to 2 do
-        List.Append(
-          var Faces,
-          S.Face(Asset := Assets.WhiteName, A := Last[J], B := Last[J + 1], C := Row[J])
-        );
-        List.Append(
-          var Faces,
-          S.Face(Asset := Assets.WhiteName, A := Row[J], B := Last[J + 1], C := Row[J + 1])
-        );
-      end for;
+    if I > -2 then
+      List.Append(
+        var Faces,
+        S.Face(Asset := Assets.SandName, A := Last[0], B := Last[1], C := Row[0])
+      );
+      List.Append(
+        var Faces,
+        S.Face(Asset := Assets.SandName, A := Row[0], B := Last[1], C := Row[1])
+      );
     end if;
 
     Last := Row;
@@ -91,8 +101,6 @@ begin
     return;
   end if;
   const Z: float64 := Island.Zoom;
-  const Ax: float64 := R.FootX(Pos, Island);
-  const Ay: float64 := R.FootY(Pos, Island);
   for Near: Tm.Cell in World.IslandGrid().Neighbors(Pos) do
     if (World.LocalCenterY(Near.X, Near.Y) >= World.LocalCenterY(Pos.X, Pos.Y))
       or not Paths.CanStep(Island, Pos, Near)
@@ -102,11 +110,8 @@ begin
     const N: int32 := Paths.Traffic(Island, Pos, Near);
     if N > 0 then
       const Weight: float64 := cast N as float64 / cast Paths.FullWear as float64;
-      const Bend: float64 := cast ((Pos.X * 13 + Near.Y * 7) mod 5) as float64;
       Ribbon(
-        var Faces, X + Ax * Z, Y + Ay * Z,
-        (R.FootX(Near, Island) - Ax) * Z, (R.FootY(Near, Island) - Ay) * Z,
-        (4.0 + 8.0 * Weight) * Z, Bend * Z, 0.15 + 0.80 * Weight
+        var Faces, X, Y, Lanes.Between(Island, Pos, Near), Z, Weight, N >= Paths.Established
       );
     end if;
   end for;

@@ -18,6 +18,7 @@ uses Endless.Lumber as Lumber;
 uses Endless.Lumber.View as TimberView;
 uses Endless.Model as M;
 uses Endless.Residents as Residents;
+uses Endless.Scenery as Scenery;
 uses Endless.Theme as Theme;
 uses Endless.Trails as Trails;
 uses Endless.World as World;
@@ -509,33 +510,33 @@ begin
   var B: float64 := 1.00;
   if Level >= 3 then
     R := 1.00;
-    Gr := 1.00;
-    B := 0.90;
+    Gr := 0.85;
+    B := 0.32;
   elsif Level = 2 then
     R := 0.83;
-    Gr := 0.99;
-    B := 0.90;
+    Gr := 0.85;
+    B := 0.25;
   elsif Level = 1 then
     R := 0.68;
-    Gr := 0.96;
-    B := 0.90;
+    Gr := 0.81;
+    B := 0.22;
   elsif Level = 0 then
-    R := 0.57;
-    Gr := 0.91;
-    B := 0.72;
+    R := 0.68;
+    Gr := 0.77;
+    B := 0.23;
   elsif Level = -1 then
     // Luminous shallow crystal turquoise pond matching title-backdrop.png!
-    R := 0.48;
-    Gr := 0.93;
-    B := 0.89;
+    R := 0.13;
+    Gr := 0.74;
+    B := 0.69;
   elsif Level = -2 then
-    R := 0.72;
-    Gr := 0.90;
-    B := 0.96;
+    R := 0.09;
+    Gr := 0.46;
+    B := 0.45;
   else
-    R := 0.50;
-    Gr := 0.72;
-    B := 0.86;
+    R := 0.05;
+    Gr := 0.35;
+    B := 0.37;
   end if;
 
   if Sight = World.Fog.Explored then
@@ -583,6 +584,7 @@ begin
   const TickF: float64 := cast Picture.Tick as float64;
 
   var TerrainList: List.Buffer of S.Face := List.Empty();
+  var Canopies: List.Buffer of S.Face := List.Empty();
   var TuftList: List.Buffer of S.Sprite := List.Empty();
   var NextId: int64 := 1000;
 
@@ -616,12 +618,12 @@ begin
   const WaterDriftX: float64 := Math.Sin(TickF * 0.04) * 18.0;
   const WaterDriftY: float64 := Math.Cos(TickF * 0.03) * 11.0;
   const InkColor: G.Color := G.Color(Red := 0.31, Green := 0.23, Blue := 0.10, Alpha := 0.55);
-  const GridColor: G.Color := G.Color(Red := 0.35, Green := 0.28, Blue := 0.09, Alpha := 0.15);
+  const GridColor: G.Color := G.Color(Red := 0.35, Green := 0.28, Blue := 0.09, Alpha := 0.13);
   const SelectColor: G.Color := G.Color(Red := 1.0, Green := 0.62, Blue := 0.06, Alpha := 1.0);
   const MarkColor: G.Color := G.Color(Red := 0.02, Green := 0.88, Blue := 0.71, Alpha := 0.97);
   const Marking: boolean := Picture.Keeper.Input = F.Mode.Mark;
   const ShoreShade: G.Color := G.Color(Red := 0.05, Green := 0.32, Blue := 0.31, Alpha := 0.26);
-  const ShoreFoam: G.Color := G.Color(Red := 0.88, Green := 0.98, Blue := 0.98, Alpha := 0.65);
+  const ShoreFoam: G.Color := G.Color(Red := 0.88, Green := 0.98, Blue := 0.98, Alpha := 0.40);
 
   for Entry: HexDraw in Sorted do
     const Tile: World.HexTile := Entry.Tile;
@@ -827,13 +829,18 @@ begin
             List.Append(var TerrainList, EdgeFace);
           end for;
         elsif Picture.Config.ShowHexGrid and (not IsWater or Island.GodMode) then
-          for EdgeFace: S.Face in MakeLineQuad(P1X, P1Y, P2X, P2Y, 0.7 * Z, GridColor) do
+          for EdgeFace: S.Face in MakeLineQuad(P1X, P1Y, P2X, P2Y, 0.55 * Z, GridColor) do
             List.Append(var TerrainList, EdgeFace);
           end for;
         end if;
       end if;
 
-      if Marked or (not Marking and (Island.Selected = Some(Tile.Pos))) then
+      if Marked or (not Marking and (Picture.Keeper.Input <> F.Mode.Panel)
+        and (Picture.Timber.Input <> Lumber.Mode.Panel) and not Picture.Builder.Panel
+        and (Island.Selected = Some(
+        Tile.Pos
+      )))
+      then
         for EdgeFace: S.Face in MakeLineQuad(
           P1X, P1Y, P2X, P2Y, 2.4 * Z, if Marked then
             MarkColor
@@ -846,7 +853,7 @@ begin
       end if;
     end for;
 
-    Trails.Draw(var TerrainList, Island, Tile.Pos, OriginX, OriginY);
+    Scenery.Scatter(var TuftList, var NextId, Tile, Scx, Scy, Z);
     if Tile.Occupied then
       continue;
     end if;
@@ -860,7 +867,7 @@ begin
       else
         0.0
       end if;
-      Forest.Draw(var TerrainList, Tile, Scx, Scy, Z, Picture.Tick, Fall);
+      Forest.Draw(var Canopies, Tile, Scx, Scy, Z, Picture.Tick, Fall);
       continue;
     end if;
 
@@ -913,7 +920,7 @@ begin
         const X: int32 := PositiveMod(Seed * 7 + 4, 57) - 28;
         const Y: int32 := PositiveMod(Seed * 11 + 3, 41) - 14;
         const Phase: float32 := cast (cast Seed as float64 * 0.17) as float32;
-        if Pick < 8 then
+        if (Pick < 8) and (Pick <> 1) then
           const Variant: int32 := case Pick of
             when 1, 2: 1;
             when 3, 6: 2;
@@ -944,6 +951,18 @@ begin
     end if;
   end for;
 
+  // A curve can leave the two hexagons at a bend. Paint the entire road network
+  // over the finished ground, then add tree shadows and crowns in depth order.
+  if Island.Wear.Length() > 0 then
+    for Entry: HexDraw in Sorted do
+      Trails.Draw(var TerrainList, Island, Entry.Tile.Pos, OriginX, OriginY);
+    end for;
+  end if;
+
+  for Face: S.Face in List.Finish(Canopies) do
+    List.Append(var TerrainList, Face);
+  end for;
+
   const People: Residents.Frame := KeeperView.Draw(
     Picture.Keeper,
     Island,
@@ -972,9 +991,9 @@ begin
     Clear := Theme.SkyClear(),
     Triangles := List.Finish(TerrainList),
     Layers := [
-      S.Layer(Id := 0, Items := []),
+      S.Layer(Id := 0, Items := List.Finish(TuftList)),
       S.Layer(Id := 1, Items := People.Items + Wood.Items + Crew.Items),
-      S.Layer(Id := 2, Items := List.Finish(TuftList))
+      S.Layer(Id := 2, Items := [])
     ],
     WindTime := WindClock
   );

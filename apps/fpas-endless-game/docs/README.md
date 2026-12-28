@@ -9,21 +9,22 @@ The same clock drives [construction](../README.md#momo-the-builder), [Fips and h
 | File | Responsibility |
 | --- | --- |
 | [main.fpas](../src/main.fpas) | Parse CLI flags, load assets, route mouse hex picks and WASD/arrow panning, and launch the window. |
-| [lighting.fpas](../src/endless/lighting.fpas) | Bake the ground shadow, brush outline and bloom mask. Place light over each lantern. |
+| [lighting.fpas](../src/endless/lighting.fpas) | Bake ground shadows, selection rings, brush outlines and bloom masks. Place light over each lantern. |
 | [menu/enamel.fpas](../src/endless/menu/enamel.fpas) | Shade rounded corners, wood trim and button states for the nine-slice atlas. |
-| [menu/art.fpas](../src/endless/menu/art.fpas) | Select tools, building illustrations and animated portraits. |
+| [menu/art.fpas](../src/endless/menu/art.fpas) | Select tools, building illustrations and illustrated portrait badges. |
 | [menu/preview.fpas](../src/endless/menu/preview.fpas) | Use pointer coordinates and placement rules to preview each affected hex. |
 | [assets.fpas](../src/endless/assets.fpas) | Decode painted PNGs, build procedural sprites and include the selected font image. |
 | [editor.fpas](../src/endless/editor.fpas) | Apply terrain and tree brushes and restore the tiles from one stroke. |
-| [forest.fpas](../src/endless/forest.fpas) | Draw each tree after its terrain surface and before the next row of tiles. |
+| [forest.fpas](../src/endless/forest.fpas) | Draw tree shadows and crowns in depth order over the finished roads. |
 | [forester.fpas](../src/endless/forester.fpas) | Handle player orders, planting, supply trips and patrols. |
 | [forester/district.fpas](../src/endless/forester/district.fpas) | Select district cells and find the next clearing or scouting destination. |
 | [paths.fpas](../src/endless/paths.fpas) | Track foot traffic and find the lowest-cost routes across known land with Dijkstra's algorithm. |
-| [trails.fpas](../src/endless/trails.fpas) | Draw each worn path once at the height of its endpoints. |
+| [lanes.fpas](../src/endless/lanes.fpas) | Join worn approaches with cubic curves and share their anchors with the walking animation. |
+| [trails.fpas](../src/endless/trails.fpas) | Draw sand ribbons with rounded ends. Sample the same curves that residents follow. |
 | [builder.fpas](../src/endless/builder.fpas) | Reserve sites, assign jobs, collect logs and open completed buildings. |
 | [builder/view.fpas](../src/endless/builder/view.fpas) | Draw Momo, his workshop, scaffolding and progress bars. |
 | [menu/builder.fpas](../src/endless/menu/builder.fpas) | Show placement instructions, material costs, current work and waiting sites. |
-| [tests/builder.fpas](../tests/builder.fpas) | Check starter supplies, site order, transport, flooding, construction and controls. |
+| [tests/builder.fpas](../tests/builder.fpas) | Check starter supplies, site order, transport, flooding, construction, connections and walking curves. |
 | [residents.fpas](../src/endless/residents.fpas) | Share walking positions, sprite geometry, shadows and hit regions. |
 | [lumber.fpas](../src/endless/lumber.fpas) | Handle tree maturity, cutting, delivery and storage capacity. |
 | [lumber/view.fpas](../src/endless/lumber/view.fpas) | Draw Bruno, the cabin and the log stores. |
@@ -35,11 +36,14 @@ The same clock drives [construction](../README.md#momo-the-builder), [Fips and h
 | [menu/editor.fpas](../src/endless/menu/editor.fpas) | Build the God Mode palette and map buttons to actions. |
 | [tests/editor.fpas](../tests/editor.fpas) | Test brush limits, flooding, undo, tree rendering, fog, picking and the German and English controls. |
 | [font.fpas](../src/endless/font.fpas) | Select a local regular face, bake the menu characters and check their coverage. |
+| [reference.fpas](../src/endless/reference.fpas) | Set the camera, terrain, paths, stores and residents for the paused village. |
+| [tests/reference.fpas](../tests/reference.fpas) | Check the opening layout, road visibility and Bruno's first delivery after play resumes. |
 | [model.fpas](../src/endless/model.fpas) | Define `ScreenMode`, `Model`, `Settings`, `Action`, save-slot metadata, and deterministic tick updates. |
 | [terrain.fpas](../src/endless/terrain.fpas) | Generate connected land, water and walkable hills from a seed and water percentage. |
 | [tests/terrain.fpas](../tests/terrain.fpas) | Check elevation shares, seed replay, settings and paths across generated land. |
 | [world.fpas](../src/endless/world.fpas) | Define the radius-5 `Shape.Flat` grass hex island (91 tiles), joint player and resident sight, and camera clamping. |
 | [theme.fpas](../src/endless/theme.fpas) | Combine the nine-slice parchment skin, colors and selected typeface in `Std.Game.Ui.Theme`. |
+| [scenery.fpas](../src/endless/scenery.fpas) | Place shrubs, wildflowers and stones on visible tiles. |
 | [scene.fpas](../src/endless/scene.fpas) | Build the title scene or the playing hex-island scene with fog of war and wind-swaying grass tufts. |
 | [hud.fpas](../src/endless/hud.fpas) | Build the floating in-game `Lager`, `Bauen`, and `Inspektor` windows, top-right speed bar, and modal pause dialog. |
 | [menu/state.fpas](../src/endless/menu/state.fpas) | Keep the startup theme in the view callback and handle menu, HUD and dialog signals. |
@@ -57,11 +61,11 @@ It uses the largest whole size from 16 through 18 pixels per em that keeps each 
 Two lines then fit under each building illustration. The font must have space advance and visible menu characters.
 
 `Ui.FromAtlas` returns the `ui-font` asset and matching metrics.
-The font uses a signed distance field. Linear sampling applies to the font, skin, painted scenery and tool icons.
+The font uses a signed distance field. The game increases stroke weight without changing advances. Linear sampling applies to the font, skin, painted scenery and tool icons.
 `Assets.LoadAll` and `Theme.Cozy` use the same selection. The simulation owns no font data.
 If loading fails, the game omits the texture and uses a bitmap scale of two. Display substitutions leave saved names unchanged.
 The desktop uploads its bitmap for text and solid fills in either case.
-With `--once`, expect 26 uploads with a local font or 25 with the bitmap alone.
+With `--once`, expect 30 uploads with a local font or 29 with the bitmap alone.
 
 ## Assets
 
@@ -81,6 +85,8 @@ The [menu tests](../tests/menu.fpas) prepare a full title frame with an empty as
 - `assets/timber.png` contains the cabin and storehouse in two `256x256` cells.
 - `assets/forester-home.png` contains the cottage. Smoke rises from the chimney after construction.
 - `assets/forester.png` contains eight poses in two rows of four `128x128` cells. The top row includes eye contact, a wave and two strides.
+- `assets/portraits.png` contains three `724×724` portraits for the resident cards.
+- `assets/woodland.png` supplies rocks, flowering shrubs, pond stones and wildflowers.
 - `assets/grove.png` contains four trees, daisies, grass, lilies and reeds. The crowns move in the wind while the roots stay fixed.
 - `assets/tools.png` contains sixteen icons for the toolbar, residents and brush previews.
 

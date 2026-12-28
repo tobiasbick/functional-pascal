@@ -34,11 +34,11 @@ begin
   const Y: float64 := V * 2.0 - 1.0;
   const R: float64 := X * X + Y * Y;
   return G.Color(
-    Red := 0.055, Green := 0.088, Blue := 0.024,
+    Red := 0.044, Green := 0.040, Blue := 0.006,
     Alpha := if R >= 1.0 then
       0.0
     else
-      cast ((1.0 - R) * 0.59) as float32
+      cast (Math.Min(1.0, (1.0 - R) * 9.0) * (0.36 + 0.11 * (1.0 - R))) as float32
     end if
   );
 end function;
@@ -60,9 +60,28 @@ begin
   );
 end function;
 
+// Soft golden outline for the resident whose command window is open.
+public const Focus: string := 'resident-focus';
+
+function Halo(U: float64; V: float64): G.Color;
+begin
+  const X: float64 := Math.Abs(U * 2.0 - 1.0);
+  const Y: float64 := Math.Abs(V * 2.0 - 1.0);
+  const D: float64 := Math.Abs(Math.Max(X, Y + 0.44 * X) - 0.82);
+  const Fade: float64 := Math.Max(0.0, 1.0 - 6.0 * D);
+  return G.Color(
+    Red := 1.0, Green := 0.62, Blue := 0.025,
+    Alpha := if D < 0.035 then
+      1.0
+    else
+      cast (0.66 * Fade * Fade) as float32
+    end if
+  );
+end function;
+
 // Bake the reusable masks once per asset load.
 public function Masks(): array of S.Asset;
-ensures (Items: array of S.Asset): Items.Length() = 3;
+ensures (Items: array of S.Asset): Items.Length() = 4;
 begin
   return [
     S.Asset(
@@ -70,6 +89,7 @@ begin
       Image := Fx.Bloom(Fx.Bake(64, 64, Lamp), 128, 8),
       Filter := G.Filter.Linear
     ),
+    S.Asset(Name := Focus, Image := Fx.Bake(192, 128, Halo), Filter := G.Filter.Linear),
     S.Asset(Name := Shade, Image := Fx.Bake(64, 64, Footprint), Filter := G.Filter.Linear),
     S.Asset(Name := Brush, Image := Fx.Bake(256, 176, Hex), Filter := G.Filter.Linear)
   ];
@@ -85,14 +105,19 @@ ensures (Items: array of S.Sprite): Items.Length() = 2;
 begin
   const B: G.Rect := House.Destination;
   const W: int32 := B.Width;
-  const Size: int32 := W div 2;
+  const Size: int32 := W div 3;
   const Source: G.Rect := G.Rect(X := 0, Y := 0, Width := 64, Height := 64);
   const Id: int64 := 20000 + House.Id * 2;
   const Phase: float64 := cast Tick as float64 * 0.24 + cast House.Id as float64;
   return [
     S.Sprite(
       Id := Id, Ground := Some(-1), Asset := Shade, Source := Source,
-      Destination := G.Rect(X := B.X, Y := B.Y + W * 72 div 100, Width := W, Height := W div 3)
+      Destination := G.Rect(
+        X := B.X + W div 24,
+        Y := B.Y + W * 56 div 100,
+        Width := W * 11 div 10,
+        Height := W * 38 div 100
+      )
     ),
     S.Sprite(
       Id := Id + 1, Ground := Some(1), Asset := Glow, Source := Source,

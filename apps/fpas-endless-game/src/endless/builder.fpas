@@ -289,6 +289,27 @@ begin
   end if;
 end procedure;
 
+// Tie a completed doorstep into the village, preferring the paths Momo already uses.
+procedure Connect(var Island: World.State; Work: State; Door: Tm.Cell);
+begin
+  const Routes: Paths.Routes := Paths.Search(Island, Door);
+  for Pos: Tm.Cell in Routes.Cells do
+    if (Pos <> Door) and Island.Tiles[Pos.Id()].Occupied and not (Pos.Id() in Work.Sites) then
+      var Here: Tm.Cell := Pos;
+      while Here <> Door do
+        const Prev: Tm.Cell := Routes.Parent[Here.Id()];
+        while Paths.Traffic(Island, Here, Prev) < Paths.Established do
+          Paths.Cross(var Island, Here, Prev);
+        end while;
+
+        Here := Prev;
+      end while;
+
+      return;
+    end if;
+  end for;
+end procedure;
+
 procedure Finish(
   var Work: State;
   var Island: World.State;
@@ -315,6 +336,7 @@ begin
   end case;
 
   discard Dict.Remove(var Work.Sites, Id);
+  Connect(var Island, Work, Item.Pos);
   Work.Target := None;
   BeginPhase(var Work, Phase.Waving);
 end procedure;

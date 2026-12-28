@@ -65,7 +65,7 @@ begin
   var Left: boolean := false;
   if Agent.Doing = F.Phase.Walking then
     const Progress: float64 := cast Agent.Age as float64 / cast F.WalkTicks as float64;
-    R.Stride(Island, Agent.Next, Progress, 3.2, var Px, var Py, var Left);
+    R.Stride(Island, Agent.Pos, Agent.Next, Progress, 3.2, var Px, var Py, var Left);
   elsif Agent.Doing = F.Phase.Digging then
     Py := Py + 2.0 * Math.Sin(cast Agent.Age as float64 * 0.65);
   end if;
@@ -99,7 +99,7 @@ begin
   end if;
   const Z: float64 := Island.Zoom;
   const HomeX: float64 := X + World.LocalCenterX(Agent.Hut.X, Agent.Hut.Y) * Z;
-  const HomeY: float64 := Y + (R.FootY(Agent.Hut, Island) - 13.0) * Z;
+  const HomeY: float64 := Y + (R.FootY(Agent.Hut, Island) + 6.0) * Z;
   const Hut: S.Sprite := S.Sprite(
     Id := 600, Asset := Assets.CottageName, Ground := Some(0),
     Source := G.Rect(X := 0, Y := 0, Width := 256, Height := 256),
@@ -136,6 +136,10 @@ begin
   const Body: S.Sprite := Resident(Agent, Island, Tick, X, Y);
   const B: G.Rect := Body.Destination;
   const Shadow: S.Sprite := R.Shadow(604, B);
+  if Agent.Input = F.Mode.Panel then
+    Result.Items := Result.Items + [R.Ring(612, B)];
+  end if;
+
   Result.Items := Result.Items + [Shadow, Body];
   if (Pose(Agent) = 1) and (Agent.Attention = 0) then
     const Rise: float64 := cast (Agent.Age - 9) as float64 / 16.0;

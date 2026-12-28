@@ -19,18 +19,18 @@ function Storybook(): Ui.Skin;
 begin
   return Ui.Skin(
     Asset := Assets.SkinName,
-    Panel := Slice(8, 8, 14),
+    Panel := Slice(8, 8, 19),
     Dialog := Slice(64, 8, 15),
-    Window := Slice(120, 8, 14),
+    Window := Slice(120, 8, 19),
     Header := Slice(176, 8, 10),
-    Button := Slice(8, 64, 14),
-    ButtonHover := Slice(64, 64, 14),
-    ButtonActive := Slice(120, 64, 14),
-    Disabled := Slice(176, 64, 14),
-    Primary := Slice(8, 120, 14),
-    PrimaryHover := Slice(64, 120, 14),
-    PrimaryActive := Slice(120, 120, 14),
-    Close := Slice(176, 120, 14)
+    Button := Slice(8, 64, 15),
+    ButtonHover := Slice(64, 64, 15),
+    ButtonActive := Slice(120, 64, 15),
+    Disabled := Slice(176, 64, 15),
+    Primary := Slice(8, 120, 15),
+    PrimaryHover := Slice(64, 120, 15),
+    PrimaryActive := Slice(120, 120, 15),
+    Close := Slice(176, 120, 15)
   );
 end function;
 
@@ -47,7 +47,7 @@ begin
     Edge := G.Color(Red := 0.16, Green := 0.08, Blue := 0.035, Alpha := 1.0),
     Hot := G.Color(Red := 0.98, Green := 0.83, Blue := 0.56, Alpha := 1.0),
     Accent := G.Color(Red := 0.82, Green := 0.25, Blue := 0.06, Alpha := 1.0),
-    Ink := G.Color(Red := 0.085, Green := 0.042, Blue := 0.018, Alpha := 1.0),
+    Ink := G.Color(Red := 0.085, Green := 0.022, Blue := 0.006, Alpha := 1.0),
     Muted := G.Color(Red := 0.42, Green := 0.34, Blue := 0.24, Alpha := 1.0),
     Shade := G.Color(Red := 0.06, Green := 0.045, Blue := 0.025, Alpha := 0.30),
     Scale := 2,

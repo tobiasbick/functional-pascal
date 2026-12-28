@@ -61,8 +61,8 @@ begin
     Ui.Control(
       Id := 'quick-stock',
       Kind := Ui.Kind.Button,
-      Box := G.Rect(X := 16, Y := 14, Width := 164, Height := 52),
-      Art := Some(Art.Tool(0, 40, false)),
+      Box := G.Rect(X := 16, Y := 14, Width := 190, Height := 58),
+      Art := Some(Art.Tool(0, 46, false)),
       Text := $"{Current.Timber.Wood()} / {Current.Timber.Space()}",
       Tip := Pick(Lang, 'Holz im Lager', 'Logs stored')
     ),
@@ -109,7 +109,7 @@ begin
       Box := if Rail then
         G.Rect(X := 14, Y := 0, Width := 76, Height := 222)
       else
-        G.Rect(X := 0, Y := 14, Width := 404, Height := 98)
+        G.Rect(X := 0, Y := 14, Width := 470, Height := 114)
       end if,
       Horizontal := if Rail then
         Ui.Align.Start
@@ -125,7 +125,15 @@ begin
         Ui.Flow.Column
       else
         Ui.Flow.Row
-      end if, Padding := 9, Gap := 7
+      end if, Padding := if Rail then
+        9
+      else
+        12
+      end if, Gap := if Rail then
+        7
+      else
+        4
+      end if
     ),
     DockButton(BtnToggleStock, Pick(Lang, 'Lager', 'Storage'), 0, Local.IsOpen(WinStock), Rail),
     DockButton(BtnToggleBuild, Pick(Lang, 'Bauen', 'Build'), 1, Building, Rail),
@@ -147,9 +155,17 @@ begin
     Box := if Rail then
       G.Rect(X := 0, Y := 0, Width := 58, Height := 63)
     else
-      G.Rect(X := 0, Y := 0, Width := 124, Height := 80)
+      G.Rect(X := 0, Y := 0, Width := 146, Height := 90)
     end if,
-    Art := Some(Art.Tool(Slot, 46, true)), Text := if Rail then
+    Art := Some(
+      Art.Tool(
+        Slot, if Rail then
+          46
+        else
+          54
+        end if, true
+      )
+    ), Text := if Rail then
       ''
     else
       Caption

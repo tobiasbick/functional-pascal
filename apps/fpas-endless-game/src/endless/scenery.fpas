@@ -1,0 +1,79 @@
+// [Documentation](../../docs/README.md)
+
+unit Endless.Scenery;
+
+uses Std.Collections.ArrayList as List;
+uses Std.Game.Scene2D as S;
+uses Std.Graphics as G;
+uses Std.Math as Math;
+
+uses Endless.Assets as Assets;
+uses Endless.World as World;
+
+function Pixel(Value: float64): int32;
+begin
+  return cast Math.RoundAwayFromZero(Value) as int32;
+end function;
+
+procedure Place(
+  var Items: List.Buffer of S.Sprite;
+  var Id: int64;
+  X: float64;
+  Y: float64;
+  Size: float64;
+  Slot: int32
+);
+begin
+  const W: int32 := Pixel(Size);
+  const H: int32 := W * 7 div 10;
+  List.Append(
+    var Items, S.Sprite(
+      Id := Id, Asset := Assets.WoodlandName,
+      Source := case Slot of
+        when 0: G.Rect(X := 83, Y := 164, Width := 520, Height := 351);
+        when 1: G.Rect(X := 652, Y := 151, Width := 510, Height := 371);
+        when 2: G.Rect(X := 81, Y := 755, Width := 505, Height := 340);
+        else G.Rect(X := 642, Y := 722, Width := 527, Height := 354);
+      end case,
+      Destination := G.Rect(X := Pixel(X) - W div 2, Y := Pixel(Y) - H, Width := W, Height := H)
+    )
+  );
+  Id := Id + 1;
+end procedure;
+
+// Anchor small details at the edges of Tile around projected center X, Y.
+// Zoom scales both the artwork and its local offset. Advance Id for each sprite appended to Items.
+public procedure Scatter(
+  var Items: List.Buffer of S.Sprite;
+  var Id: int64;
+  Tile: World.HexTile;
+  X: float64;
+  Y: float64;
+  Zoom: float64
+);
+requires (Zoom >= World.MinZoom) and (Zoom <= World.MaxZoom);
+begin
+  const Q: int32 := Tile.Pos.X;
+  const R: int32 := Tile.Pos.Y;
+  const Seed: int32 := (Q * 5 + R * 13 + 210) mod 7;
+  if Tile.Sight <> World.Fog.Visible then
+    return;
+  elsif Tile.Elevation < 0 then
+    if Tile.Elevation = -1 then
+      Place(var Items, var Id, X + 31.0 * Zoom, Y + 20.0 * Zoom, 29.0 * Zoom, 2);
+    end if;
+  elsif Tile.Occupied then
+    Place(var Items, var Id, X - 48.0 * Zoom, Y + 16.0 * Zoom, 29.0 * Zoom, 1);
+  elsif Tile.Trees <> World.Cover.Bare then
+    if Tile.Elevation > 0 then
+      Place(var Items, var Id, X - 27.0 * Zoom, Y + 27.0 * Zoom, 37.0 * Zoom, Seed mod 2);
+    elsif Seed < 4 then
+      Place(var Items, var Id, X + 28.0 * Zoom, Y + 25.0 * Zoom, 31.0 * Zoom, 1);
+    end if;
+  elsif Seed < 5 then
+    Place(var Items, var Id, X + 24.0 * Zoom, Y - 16.0 * Zoom, 24.0 * Zoom, 3);
+  end if;
+end procedure;
+
+end unit;
+

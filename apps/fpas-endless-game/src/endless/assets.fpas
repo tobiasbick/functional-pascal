@@ -3,6 +3,7 @@
 unit Endless.Assets;
 
 uses Std.Game.Scene2D as S;
+uses Std.Game.Scene2D.Effects as Effects;
 uses Std.Game.Ui as Ui;
 uses Std.Graphics as G;
 uses Std.Graphics.Png as Png;
@@ -306,6 +307,29 @@ begin
   return G.Image(Width := W, Height := H, Space := G.Encoding.Srgb, Pixels := Data);
 end function;
 
+// Add fine grain at a fixed world scale. Preserve transparency along texture boundaries.
+function Meadow(Image: G.Image): G.Image;
+begin
+  const Source: array of uint8 := Image.Pixels;
+  var Pixels: array of uint8 := array.CreateFilled(Source.Length(), cast 255 as uint8);
+  var Seed: int64 := 12731;
+  for I: int64 := 0 to Source.Length() div 4 - 1 do
+    Seed := Seed * 48271 mod 2147483647;
+    const Grain: int32 := cast (Seed mod 24) as int32;
+    const J: int64 := I * 4;
+    for K: int64 := 0 to 2 do
+      const C: int32 := cast Source[J + K] as int32;
+      Pixels[J + K] := cast (C * (255 - Grain) div 255) as uint8;
+    end for;
+
+    Pixels[J + 3] := Source[J + 3];
+  end for;
+
+  return Image with
+    Pixels := Pixels;
+  end with;
+end function;
+
 // Keep fallback atlases large enough for every source rectangle in the title, HUD and world.
 function Painted(
   Roots: array of string;
@@ -325,7 +349,13 @@ begin
     case Decode(Root + '/' + File) of
       when Some(const Image: G.Image):
         if (Image.Width = Width) and (Image.Height = Height) then
-          return S.Asset(Name := Name, Image := Image, Filter := Sampling);
+          return S.Asset(
+            Name := Name, Image := if Name = MeadowTerrainName then
+              Meadow(Image)
+            else
+              Image
+            end if, Filter := Sampling
+          );
         end if;
       when None:
         null;
@@ -344,8 +374,35 @@ begin
   );
 end function;
 
+// Large illustrated portrait badges for Fips, Bruno and Momo.
+public const PortraitsName: string := 'portraits';
+
+// Rock, shrub, pond and wildflower illustrations.
+public const WoodlandName: string := 'woodland';
+
+// Road surface with a fine, irregular grass border.
+public const SandName: string := 'sand';
+
+function Sand(U: float64; V: float64): G.Color;
+begin
+  const Grain: float64 := Math.Sin(U * 193.0 + V * 67.0) * Math.Sin(V * 96.0 + U * 212.0);
+  const Edge: float64 := Math.Abs(V - 0.5) * 2.0 + 0.036 * Math.Sin(U * 74.0) +
+    0.042 * Math.Sin(U * 131.0 + V * 7.0) + Grain * 0.023;
+  const Shade: float64 := if Edge > 0.80 then
+    0.72
+  else
+    1.0
+  end if;
+  const Light: float64 := Shade * (0.95 + 0.05 * Grain);
+  return G.Color(
+    Red := cast Light as float32, Green := cast (0.60 * Light) as float32,
+    Blue := cast (0.205 * Light) as float32,
+    Alpha := cast Math.Min(1.0, Math.Max(0.0, (0.94 - Edge) * 16.0)) as float32
+  );
+end function;
+
 // Number of distinct art textures used by the title, HUD and island.
-public const ArtCount: int64 := 24;
+public const ArtCount: int64 := 28;
 
 // Load the sprite sheets and terrain from Roots in order. An empty search uses generated images.
 public function Art(Roots: array of string): array of S.Asset;
@@ -364,6 +421,9 @@ begin
     Painted(Roots, WorkshopName, 512, 256, Clear),
     Painted(Roots, CutterName, 512, 256, Clear),
     Painted(Roots, TimberName, 512, 256, Clear),
+    Painted(Roots, PortraitsName, 2172, 724, Clear),
+    Painted(Roots, WoodlandName, 1254, 1254, Clear),
+    S.Asset(Name := SandName, Image := Effects.Bake(256, 48, Sand), Filter := G.Filter.Linear),
     Painted(Roots, GroveName, 1774, 887, Clear),
     Painted(Roots, MeadowTerrainName, 1024, 1024, White),
     Painted(Roots, CloudTerrainName, 1254, 1254, White),

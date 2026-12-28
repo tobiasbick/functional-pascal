@@ -28,13 +28,17 @@ begin
       return Mix(Cream, Honey, Y / 68.0);
     end if;
 
-    return Mix(G.Color(Red := 1.0, Green := 0.94, Blue := 0.74), Cream, Y / 48.0);
+    return Mix(
+      G.Color(Red := 1.0, Green := 0.93, Blue := 0.72),
+      G.Color(Red := 1.0, Green := 0.76, Blue := 0.39),
+      Y / 48.0
+    );
   elsif Row = 1 then
     if Column = 3 then
       return G.Color(Red := 0.64, Green := 0.57, Blue := 0.42);
     end if;
     const Gold: float64 := if Column = 0 then
-      0.23
+      0.42
     elsif Column = 1 then
       0.68
     else
@@ -46,8 +50,8 @@ begin
   end if;
 
   return Mix(
-    G.Color(Red := 0.33, Green := 0.59, Blue := 0.035),
-    G.Color(Red := 0.042, Green := 0.22, Blue := 0.016),
+    G.Color(Red := 0.33, Green := 0.70, Blue := 0.035),
+    G.Color(Red := 0.042, Green := 0.31, Blue := 0.016),
     Y / 54.0 + (if Column = 1 then
       -0.21
     elsif Column = 2 then
@@ -58,32 +62,37 @@ begin
   );
 end function;
 
-// The last row holds a round frame behind the resident portraits.
-function Medallion(X: float64; Y: float64): G.Color;
-begin
-  const R: float64 := Math.Sqrt(X * X + Y * Y);
-  if R > 31.0 then
-    return G.Color(Alpha := 0.0);
-  elsif (R > 29.5) or ((R > 25.0) and (R < 26.0)) then
-    return G.Color(Red := 0.16, Green := 0.055, Blue := 0.008);
-  elsif R > 25.0 then
-    return Mix(
-      G.Color(Red := 1.0, Green := 0.72, Blue := 0.20),
-      G.Color(Red := 0.56, Green := 0.17, Blue := 0.025), (Y + 31.0) / 62.0
-    );
-  end if;
-
-  return Mix(
-    G.Color(Red := 0.35, Green := 0.64, Blue := 0.10),
-    G.Color(Red := 1.0, Green := 0.91, Blue := 0.52), (Y + 24.0) / 48.0
-  );
-end function;
-
 // Keep all curved borders inside the fixed corners of the nine-slice pieces.
 function Enamel(U: float64; V: float64): G.Color;
 begin
-  if (V >= 0.75) and (U < 0.25) then
-    return Medallion(U * 256.0 - 32.0, V * 256.0 - 224.0);
+  if V >= 0.75 then
+    const X: float64 := U * 256.0;
+    const Y: float64 := V * 256.0 - 192.0;
+    const Empty: boolean := X >= 64.0;
+    const Dx: float64 := Math.Max(
+      0.0, Math.Abs(
+        X - (if Empty then
+          96.0
+        else
+          32.0
+        end if)
+      ) - 18.0
+    );
+    const Dy: float64 := Math.Max(0.0, Math.Abs(Y - 32.0) - 18.0);
+    const Radius: float64 := Math.Sqrt(Dx * Dx + Dy * Dy);
+    if (Radius > 13.0) or (Empty and ((cast Math.Floor(X + Y) as int32) mod 12 < 4)) then
+      return G.Color(Alpha := 0.0);
+    elsif Radius > 10.5 then
+      return G.Color(Red := 0.68, Green := 0.31, Blue := 0.075);
+    elsif Empty then
+      return G.Color(Alpha := 0.0);
+    end if;
+
+    return Mix(
+      G.Color(Red := 1.0, Green := 0.96, Blue := 0.79),
+      G.Color(Red := 0.95, Green := 0.64, Blue := 0.25),
+      Y / 64.0
+    );
   end if;
   const Px: float64 := U * 256.0 - 8.0;
   const Py: float64 := V * 256.0 - 8.0;
@@ -92,9 +101,13 @@ begin
   const X: float64 := Px - cast Col as float64 * 56.0;
   const Y: float64 := Py - cast Row as float64 * 56.0;
   const Radius: float64 := if (Row = 0) and (Col = 3) then
-    8.0
+    9.0
   else
-    13.0
+    if Row = 0 then
+      18.0
+    else
+      14.0
+    end if
   end if;
   const Dx: float64 := Math.Max(0.0, Math.Abs(X - 24.0) - 23.5 + Radius);
   const Dy: float64 := Math.Max(0.0, Math.Abs(Y - 24.0) - 23.5 + Radius);
@@ -107,26 +120,44 @@ begin
   const Shine: G.Color := G.Color(Red := 1.0, Green := 0.98, Blue := 0.81);
   const Base: G.Color := Face(Row, Col, Y);
   const Trim: boolean := (Row = 0) and (Col < 3);
+  const Bottom: boolean := Y > 31.0;
   const Rim: float64 := if Trim then
-    5.0
+    10.0
   else
-    2.3
+    4.0
   end if;
+  const Stripe: float64 := 0.41 + 0.22 * Math.Sin(
+    Y * 1.48 + Math.Sin(X * 0.18)
+  ) + 0.13 * Math.Cos(X * 1.38);
   var Color: G.Color := Base;
-  if Depth < 1.9 then
+  if Depth < 2.5 then
     Color := Ink;
-  elsif Trim and (Depth < Rim) then
-    Color := Mix(
-      Gold, Ink, if Y > 31.0 then
-        0.5
-      else
-        0.07
-      end if
-    );
-  elsif Y > 41.0 then
-    Color := Mix(Base, Ink, (Y - 41.0) * 0.115);
-  elsif (Y < 15.0) and (Depth < Rim + 2.4) then
-    Color := Mix(Base, Shine, 0.65);
+  elsif Trim and (Depth <= Rim) then
+    Color := if Depth < 3.9 then
+      Mix(
+        Gold, Shine, if Bottom then
+          0.04
+        else
+          0.48
+        end if
+      )
+    elsif Depth >= Rim - 1.35 then
+      Mix(Ink, Gold, 0.18)
+    else
+      Mix(
+        Ink, Gold, Stripe + (if Bottom then
+          0.02
+        else
+          0.22
+        end if)
+      )
+    end if;
+  elsif Bottom and (Depth < Rim + 2.1) then
+    Color := Mix(Ink, Base, 0.46);
+  elsif Depth < Rim + 1.5 then
+    Color := Mix(Base, Shine, 0.72);
+  elsif Y > 34.0 then
+    Color := Mix(Base, Gold, (Y - 34.0) * 0.025);
   end if;
 
   return Color with

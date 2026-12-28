@@ -170,13 +170,14 @@ begin
   );
   Assert.Equal(Menu.BtnStart, Layout.Hit(Point.X, Point.Y));
   const Hover: S.Scene := Ui.Draw(World, Layout, Point).Unwrap();
-  const Panel: Ui.NineSlice := Layout.Theme.Skin.Unwrap().Panel;
+  const Dialog: Ui.NineSlice := Layout.Theme.Skin.Unwrap().Dialog;
   const TipSize: G.Point := Measure(Layout.Theme, Button.Spec.Tip);
-  var Extra: int64 := if TipSize.Y + 10 <= (cast (Panel.Top + Panel.Bottom) as int64) then
-    1
-  else
-    9
-  end if;
+  const Center: S.Sprite := Hover.Hud[Plain.Hud.Length() + 4];
+  Assert.Equal(Dialog.Source.X + Dialog.Left, Center.Source.X);
+  Assert.Equal(Dialog.Source.Y + Dialog.Top, Center.Source.Y);
+  Assert.IsTrue((cast Center.Destination.Width as int64) >= TipSize.X);
+  Assert.IsTrue((cast Center.Destination.Height as int64) >= TipSize.Y);
+  var Extra: int64 := 9;
   for Letter: char in Button.Spec.Tip do
     if Letter <> ' ' then
       Extra := Extra + 1;

@@ -1,0 +1,128 @@
+// [Documentation](../../docs/README.md)
+
+unit Endless.Reference;
+
+uses Std.Game.Tilemap as Tm;
+
+uses Endless.Forester as F;
+uses Endless.Lumber as L;
+uses Endless.Model as M;
+uses Endless.Paths as Paths;
+uses Endless.World as World;
+
+// Lay out the village relative to the clearing where Fips greets the player.
+function Cell(Q: int32; R: int32): Tm.Cell;
+begin
+  return Tm.Cell(X := Q + 1, Y := R - 1);
+end function;
+
+function Village(): World.State;
+begin
+  var Map: World.State := World.Create();
+  var Land: dict of int64 to World.HexTile := [:];
+  for Id: int64 in Map.Tiles do
+    const Pos: Tm.Cell := Map.Tiles[Id].Pos;
+    const Q: int32 := Pos.X - 1;
+    const R: int32 := Pos.Y + 1;
+    const Row: int32 := Q + R * 2;
+    var Tile: World.HexTile := World.HexTile(Pos := Pos, Sight := World.Fog.Visible);
+    if (Pos = Cell(-2, 1)) or (Pos = Cell(-2, 2)) or (Pos = Cell(-1, 1)) then
+      Tile.Elevation := if Pos = Cell(-2, 2) then
+        -2
+      else
+        -1
+      end if;
+    elsif (Pos = Cell(-1, 0)) or (Pos = Cell(0, -1)) or (Pos = Cell(1, -2)) then
+      Tile.Occupied := true;
+    elsif (Q <= -3) or ((Q <= -1) and (Row <= -2)) or ((Row >= 4) and (Pos <> Cell(-2, 3)))
+      or (Q >= 2) or (Row <= -5)
+    then
+      Tile.Trees := if (Q = 2) or (Pos = Cell(-2, 0)) or (Pos = Cell(-1, -1)) then
+        World.Cover.Tree
+      else
+        World.Cover.Forest
+      end if;
+      Tile.Variant := if (Pos = Cell(-1, -1)) or (Pos = Cell(2, 0)) then
+        0
+      else
+        1
+      end if;
+      if (Q <= -3) and (Row < 2) then
+        Tile.Elevation := 2;
+      elsif ((Q < 0) and (Row < 0)) or (Row <= -5) then
+        Tile.Elevation := 1;
+      end if;
+    end if;
+
+    Land[Id] := Tile;
+  end for;
+
+  Map.Tiles := Land;
+  Map.Focus := Cell(0, 0);
+  Map.Selected := Some(Map.Focus);
+  Map := World.SetCamera(Map, 132, -86);
+  return World.SetZoom(Map, World.MaxZoom);
+end function;
+
+procedure Footpath(var Map: World.State; A: Tm.Cell; B: Tm.Cell);
+begin
+  for I: int32 := 1 to 7 do
+    Paths.Cross(var Map, A, B);
+  end for;
+end procedure;
+
+// Return a paused village for visual comparison. Use the normal speed controls to resume play.
+public function Create(): M.Model;
+ensures (Game: M.Model): (Game.Mode = M.ScreenMode.Playing) and (Game.Speed = 0)
+  and Game.Keeper.Placed and (Game.Timber.Home is Some(_)) and (Game.Timber.Wood() = 12);
+begin
+  const Cottage: Tm.Cell := Cell(-1, 0);
+  const Cabin: Tm.Cell := Cell(0, -1);
+  const Store: Tm.Cell := Cell(1, -2);
+  const Clearing: Tm.Cell := Cell(0, 0);
+  const Bend: Tm.Cell := Cell(1, -1);
+  var Map: World.State := Village();
+  Footpath(var Map, Cottage, Clearing);
+  Footpath(var Map, Clearing, Bend);
+  Footpath(var Map, Bend, Cabin);
+  Footpath(var Map, Bend, Store);
+
+  var Keeper: F.State := F.State();
+  F.MoveIn(var Keeper, var Map, Cottage);
+  Keeper.Pos := Clearing;
+  Keeper.Next := Clearing;
+  Keeper.Stock := 2;
+  Keeper.Input := F.Mode.Panel;
+  Keeper.Age := 14;
+  Keeper.Sites := [:];
+  for Pos: Tm.Cell in [
+    Cell(-2, 0),
+    Cell(-1, -1),
+    Cell(-2, -1),
+    Cell(2, -1),
+    Cell(2, 0),
+    Cell(1, 0)
+  ] do
+    Keeper.Sites[Pos.Id()] := Pos;
+  end for;
+
+  World.ScoutAt(var Map, World.Resident.Forester, Clearing);
+
+  var Timber: L.State := L.State();
+  L.MoveIn(var Timber, var Map, Cabin);
+  Timber.Stores[Store.Id()] := L.Depot(Pos := Store, Logs := 12);
+  Timber.Pos := Bend;
+  Timber.Next := Store;
+  Timber.Doing := L.Phase.Walking;
+  Timber.Age := 2;
+  Timber.Carrying := true;
+  World.ScoutAt(var Map, World.Resident.Cutter, Bend);
+
+  return M.Model(
+    Mode := M.ScreenMode.Playing, Island := Map, Speed := 0,
+    Keeper := Keeper, Timber := Timber
+  );
+end function;
+
+end unit;
+

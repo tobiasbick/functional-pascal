@@ -368,8 +368,23 @@ begin
     Font.Bitmap.Measure(Text, Style.Scale)
   end if;
   const Crop: G.Rect := Screen.View.Crop;
-  const Width: int32 := B.Clamp(Size.X + 16, Crop.Width);
-  const Height: int32 := B.Clamp(Size.Y + 10, Crop.Height);
+  // Keep the text inside the unstretched borders, even for one short line.
+  var PadX: int64 := 16;
+  var PadY: int64 := 10;
+  if Style.Skin is Some(_) then
+    const Frame: Skin.NineSlice := Style.Skin.Unwrap().Dialog;
+    const W: int64 := cast (Frame.Left + Frame.Right) as int64;
+    const H: int64 := cast (Frame.Top + Frame.Bottom) as int64;
+    if W > PadX then
+      PadX := W;
+    end if;
+
+    if H > PadY then
+      PadY := H;
+    end if;
+  end if;
+  const Width: int32 := B.Clamp(Size.X + PadX, Crop.Width);
+  const Height: int32 := B.Clamp(Size.Y + PadY, Crop.Height);
   const X: int32 := Crop.X + B.Clamp(
     At.Unwrap().X - (cast Crop.X as int64) + 7,
     Crop.Width - Width
@@ -384,7 +399,7 @@ begin
   const Box: G.Rect := G.Rect(X := X, Y := Y, Width := Width, Height := Height);
   if Style.Skin is Some(_) then
     const Sk: Skin.Skin := Style.Skin.Unwrap();
-    Ink.Slice(var Out, Sk.Asset, Sk.Panel, Box, Crop, White);
+    Ink.Slice(var Out, Sk.Asset, Sk.Dialog, Box, Crop, White);
   else
     Ink.Frame(
       var Out, Box, Crop, Style.Accent, if Drag then

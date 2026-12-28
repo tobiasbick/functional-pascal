@@ -38,7 +38,7 @@ begin
   var Left: boolean := false;
   if Work.Doing = B.Phase.Walking then
     const T: float64 := cast Work.Age as float64 / cast F.WalkTicks as float64;
-    R.Stride(Island, Work.Next, T, 3.8, var Px, var Py, var Left);
+    R.Stride(Island, Work.Pos, Work.Next, T, 3.8, var Px, var Py, var Left);
   elsif Slot = 5 then
     Px := Px + 4.0;
     Py := Py + 3.0;
@@ -62,7 +62,7 @@ function Building(
 begin
   const Z: float64 := Island.Zoom;
   const Px: float64 := X + World.LocalCenterX(Pos.X, Pos.Y) * Z;
-  const Py: float64 := Y + (R.FootY(Pos, Island) - 11.0) * Z;
+  const Py: float64 := Y + (R.FootY(Pos, Island) + 8.0) * Z;
   return S.Sprite(
     Id := Id, Asset := Assets.WorkshopName, Ground := Some(0),
     Source := G.Rect(
@@ -155,6 +155,10 @@ begin
       Frame.Hits := Frame.Hits + [S.Region(Id := Hut.Id, Area := Hut.Destination)];
     end if;
     const Momo: S.Sprite := Body(Work, Island, Tick, X, Y);
+    if Work.Panel then
+      Frame.Items := Frame.Items + [R.Ring(912, Momo.Destination)];
+    end if;
+
     Frame.Items := Frame.Items + [R.Shadow(904, Momo.Destination), Momo];
     Frame.Hits := Frame.Hits + [S.Region(Id := Momo.Id, Area := Momo.Destination)];
   end if;

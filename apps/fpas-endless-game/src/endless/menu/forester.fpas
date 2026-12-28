@@ -58,7 +58,13 @@ function Button(Id: string; Label: string; Active: boolean): Ui.Control;
 begin
   return Ui.Control(
     Id := Id, Parent := WindowId, Kind := Ui.Kind.Button,
-    Box := G.Rect(X := 0, Y := 0, Width := 256, Height := 36), Text := Label, Highlight := Active
+    Box := G.Rect(
+      X := 0, Y := 0, Width := 256, Height := if Id in ['forester-district', 'forester-plant'] then
+        48
+      else
+        36
+      end if
+    ), Text := Label, Highlight := Active
   );
 end function;
 
@@ -66,20 +72,55 @@ function Command(Id: string; Tip: string; Slot: int32; Active: boolean): Ui.Cont
 begin
   return Ui.Control(
     Id := Id, Parent := 'orders', Kind := Ui.Kind.Button, Tip := Tip, Highlight := Active,
-    Box := G.Rect(X := 0, Y := 0, Width := 80, Height := 43), Art := Some(Art.Tool(Slot, 34, false))
+    Box := G.Rect(X := 0, Y := 0, Width := 80, Height := 48), Art := Some(Art.Tool(Slot, 37, false))
   );
 end function;
 
-function Seedling(Index: int32; Count: int32): Ui.Control;
+function Seedling(Index: int32; Count: int32): array of Ui.Control;
 begin
-  var Image: Ui.Icon := Art.Tool(10, 38, false);
-  if Index >= Count then
-    Image.Tint.Alpha := 0.18;
+  const Parent: string := $"seed-{Index}";
+  const Box: G.Rect := G.Rect(X := 0, Y := 0, Width := 62, Height := 54);
+  var Slot: array of Ui.Control := [
+    Ui.Control(
+      Id := Parent,
+      Kind := Ui.Kind.Panel,
+      Parent := 'seedlings',
+      Transparent := true,
+      Box := Box
+    ),
+    Ui.Control(
+      Id := Parent + '-rim', Kind := Ui.Kind.Label, Parent := Parent, Box := Box,
+      Art := Some(
+        Ui.Icon(
+          Asset := Assets.SkinName,
+          Source := G.Rect(
+            X := if Index < Count then
+              0
+            else
+              64
+            end if, Y := 192, Width := 64, Height := 64
+          )
+        )
+      )
+    )
+  ];
+  if Index < Count then
+    Slot := Slot + [
+      Ui.Control(
+        Id := $"sprout-{Index}", Kind := Ui.Kind.Label,
+        Parent := Parent, Box := Box, Art := Some(Art.Tool(10, 48, false))
+      )
+    ];
   end if;
 
+  return Slot;
+end function;
+
+function Line(Id: string; Caption: string): Ui.Control;
+begin
   return Ui.Control(
-    Id := $"sprout-{Index}", Kind := Ui.Kind.Label, Parent := 'seedlings',
-    Box := G.Rect(X := 0, Y := 0, Width := 48, Height := 40), Art := Some(Image)
+    Id := Id, Parent := WindowId, Kind := Ui.Kind.Label, Text := Caption,
+    Horizontal := Ui.Align.Center, Box := G.Rect(X := 0, Y := 0, Width := 256, Height := 24)
   );
 end function;
 
@@ -124,49 +165,43 @@ begin
     $"{Text(De, 'Setzlinge', 'Saplings')}: {Agent.Stock} / {F.Capacity}"
   end if;
   const Height: int32 := if Commands then
-    468
+    590
   elsif Marking then
     306
   else
     178
-  end if;
-  const Detail: string := if Commands then
-    #10 + Progress(Current, De)
-  else
-    ''
   end if;
   var Items: array of Ui.Control := [
     Ui.Control(
       Id := WindowId, Kind := Ui.Kind.Window,
       Box := G.Rect(X := 16, Y := 78, Width := 286, Height := Height),
       Horizontal := Ui.Align.EndEdge, Vertical := Ui.Align.Start, Flow := Ui.Flow.Column,
-      Padding := 14, Gap := 6, Text := Title, Draggable := true, Closable := true
+      Padding := 15, Gap := if Commands then
+        8
+      else
+        6
+      end if, Text := Title, Draggable := true, Closable := true
     )
   ];
   if Commands then
-    Items := Items + Art.Badge(
-      WindowId,
-      'fips-portrait',
-      Art.Portrait(Assets.ForesterName, Current.Tick)
-    );
+    Items := Items + Art.Badge(WindowId, 'fips-portrait', Art.Portrait(Assets.ForesterName)) + [
+      Line('forester-status', Status(Agent, De)),
+      Line('district-count', Progress(Current, De)),
+      Line('bag-count', Note)
+    ];
+  else
+    Items := Items + [
+      Ui.Control(
+        Id := 'forester-status',
+        Horizontal := Ui.Align.Center,
+        Parent := WindowId,
+        Kind := Ui.Kind.Label,
+        Box := G.Rect(X := 0, Y := 0, Width := 256, Height := 50),
+        Text := Status(Agent, De) + #10 + Note
+      )
+    ];
   end if;
 
-  Items := Items + [
-    Ui.Control(
-      Id := 'forester-status',
-      Horizontal := Ui.Align.Center,
-      Parent := WindowId,
-      Kind := Ui.Kind.Label,
-      Box := G.Rect(
-        X := 0, Y := 0, Width := 256, Height := if Commands then
-          74
-        else
-          50
-        end if
-      ),
-      Text := Status(Agent, De) + #10 + Note + Detail
-    )
-  ];
   if Marking then
     return Items + [
       Button('district-all', Text(De, 'Ganze Insel', 'Whole island'), false),
@@ -188,23 +223,23 @@ begin
   return Items + [
     Ui.Control(
       Id := 'seedlings', Parent := WindowId, Kind := Ui.Kind.Panel, Transparent := true,
-      Horizontal := Ui.Align.Center, Flow := Ui.Flow.Row, Gap := 5,
-      Box := G.Rect(X := 0, Y := 0, Width := 154, Height := 40)
-    ),
-    Seedling(0, Agent.Stock), Seedling(1, Agent.Stock), Seedling(2, Agent.Stock),
-    Button('forester-district', Text(De, 'Revier festlegen', 'Set district'), false) with
-      Art := Some(Art.Tool(11, 28, false));
+      Horizontal := Ui.Align.Center, Flow := Ui.Flow.Row, Gap := 10,
+      Box := G.Rect(X := 0, Y := 0, Width := 206, Height := 54)
+    )
+  ] + Seedling(0, Agent.Stock) + Seedling(1, Agent.Stock) + Seedling(2, Agent.Stock) + [
+    Button('forester-district', Text(De, 'Revier festlegen', 'Set district'), true) with
+      Art := Some(Art.Tool(11, 38, false));
     end with,
     Button(
       'forester-plant',
       Text(De, 'Baum pflanzen', 'Plant a tree'),
       Agent.Order = F.Job.Plant
     ) with
-      Art := Some(Art.Tool(10, 28, false));
+      Art := Some(Art.Tool(10, 38, false));
     end with,
     Ui.Control(
       Id := 'orders', Parent := WindowId, Kind := Ui.Kind.Panel, Transparent := true,
-      Flow := Ui.Flow.Row, Gap := 8, Box := G.Rect(X := 0, Y := 0, Width := 256, Height := 43)
+      Flow := Ui.Flow.Row, Gap := 8, Box := G.Rect(X := 0, Y := 0, Width := 256, Height := 48)
     ),
     Command('forester-go', Text(De, 'Gehe zu ...', 'Walk to ...'), 12, Agent.Order = F.Job.Visit),
     Command('forester-home', Text(De, 'Nach Hause', 'Go home'), 13, Agent.Order = F.Job.Home),

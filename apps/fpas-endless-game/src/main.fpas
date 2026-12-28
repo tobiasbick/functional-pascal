@@ -21,6 +21,7 @@ uses Endless.Forester as F;
 uses Endless.Lumber as L;
 uses Endless.Menu.State as MenuState;
 uses Endless.Model as M;
+uses Endless.Reference as Reference;
 uses Endless.Scene as Scene;
 uses Endless.Theme as Theme;
 uses Endless.World as World;
@@ -175,7 +176,7 @@ end function;
 
 function ProbeDone(Model: M.Model; Stats: D.Statistics): boolean;
 begin
-  return Model.Tick >= 20;
+  return (Model.Tick >= 20) or ((Model.Speed = 0) and (Stats.Frames >= 20));
 end function;
 
 function Run(Args: array of string): result of (D.Report of M.Model, D.DesktopError);
@@ -191,7 +192,9 @@ begin
   end if;
 
   var InitialModel: M.Model := M.Model(Seeds := Random.Seed(Time.MonotonicNanoseconds().Unwrap()));
-  if '--play' in Args then
+  if '--reference' in Args then
+    InitialModel := Reference.Create();
+  elsif '--play' in Args then
     InitialModel.Mode := M.ScreenMode.Playing;
     InitialModel.Island := World.Generate(
       Random.NextUInt64(var InitialModel.Seeds),

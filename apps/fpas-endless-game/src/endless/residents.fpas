@@ -7,7 +7,8 @@ uses Std.Game.Tilemap as Tm;
 uses Std.Graphics as G;
 uses Std.Math as Math;
 
-uses Endless.Assets as Assets;
+uses Endless.Lanes as Lanes;
+uses Endless.Lighting as Lighting;
 uses Endless.World as World;
 
 // Sprites and matching input rectangles for one displayed frame.
@@ -34,30 +35,21 @@ end function;
 public function FootX(Pos: Tm.Cell; Island: World.State): float64;
 requires Pos.Id() in Island.Tiles;
 begin
-  return World.LocalCenterX(Pos.X, Pos.Y) + (if Island.Tiles[Pos.Id()].Occupied then
-    -32.0
-  else
-    -16.0
-  end if);
+  return Lanes.Anchor(Island, Pos).X;
 end function;
 
 // Return the walking height on tile Pos of Island.
 public function FootY(Pos: Tm.Cell; Island: World.State): float64;
 requires Pos.Id() in Island.Tiles;
 begin
-  const Tile: World.HexTile := Island.Tiles[Pos.Id()];
-  return World.LocalCenterY(Pos.X, Pos.Y) - World.LevelOffsetPixels(Tile.Elevation) +
-    (if Tile.Occupied then
-    35.0
-  else
-    23.0
-  end if);
+  return Lanes.Anchor(Island, Pos).Y;
 end function;
 
-// Interpolate the foot position (X, Y) toward Next on Island at fraction T.
+// Interpolate (X, Y) from Pos to Next on Island at T.
 // Height sets the bounce of a step. Left reports the walking direction.
 public procedure Stride(
   Island: World.State;
+  Pos: Tm.Cell;
   Next: Tm.Cell;
   T: float64;
   Height: float64;
@@ -65,28 +57,46 @@ public procedure Stride(
   var Y: float64;
   var Left: boolean
 );
-requires (Next.Id() in Island.Tiles) and (T >= 0.0) and (T <= 1.0);
+requires (Pos.Id() in Island.Tiles) and (Next.Id() in Island.Tiles) and (T >= 0.0) and (T <= 1.0);
 begin
-  const Dx: float64 := FootX(Next, Island) - X;
-  Left := Dx < 0.0;
-  X := X + T * Dx;
-  Y := Y + T * (FootY(Next, Island) - Y) - Height * (1.0 - Math.Cos(T * 12.56637));
+  if Pos = Next then
+    return;
+  end if;
+  const Lane: Lanes.Lane := Lanes.Between(Island, Pos, Next);
+  const P: Lanes.Point := Lane.At(T);
+  Left := Lane.D.X < Lane.A.X;
+  X := P.X;
+  Y := P.Y - Height * (1.0 - Math.Cos(T * 12.56637));
 end procedure;
+
+// Place a warm selection ring with Id at the feet of the resident in B.
+public function Ring(Id: int64; B: G.Rect): S.Sprite;
+requires (B.Width >= 4) and (B.Height >= 4);
+begin
+  return S.Sprite(
+    Id := Id, Asset := Lighting.Focus, Ground := Some(2),
+    Source := G.Rect(X := 0, Y := 0, Width := 192, Height := 128),
+    Destination := G.Rect(
+      X := B.X - B.Width div 8, Y := B.Y + B.Height * 48 div 100,
+      Width := B.Width * 5 div 4, Height := B.Height * 4 div 5
+    )
+  );
+end function;
 
 // Return a soft shadow sprite with Id under the body rectangle B.
 public function Shadow(Id: int64; B: G.Rect): S.Sprite;
 requires (B.Width > 0) and (B.Height > 0);
 begin
   return S.Sprite(
-    Id := Id, Asset := Assets.SmokeName, Ground := Some(2),
-    Source := G.Rect(X := 0, Y := 0, Width := 24, Height := 24),
+    Id := Id, Asset := Lighting.Shade, Ground := Some(2),
+    Source := G.Rect(X := 0, Y := 0, Width := 64, Height := 64),
     Destination := G.Rect(
-      X := B.X,
-      Y := B.Y + B.Height * 4 div 5,
+      X := B.X + B.Width div 7,
+      Y := B.Y + B.Height * 76 div 100,
       Width := B.Width,
-      Height := B.Height div 4
+      Height := B.Height * 27 div 100
     ),
-    Tint := G.Color(Red := 0.16, Green := 0.12, Blue := 0.06, Alpha := 0.70)
+    Tint := G.Color(Red := 1.0, Green := 1.0, Blue := 1.0, Alpha := 0.96)
   );
 end function;
 

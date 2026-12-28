@@ -3,6 +3,7 @@
 unit Endless.Font;
 
 uses Std.Game.Ui as Ui;
+uses Std.Graphics as G;
 uses Std.Graphics.TrueType as T;
 uses Std.Process as Process;
 
@@ -74,6 +75,30 @@ begin
   return true;
 end function;
 
+// Increase stroke weight without changing advances or line breaks in the layout.
+function Bold(Image: G.Image): G.Image;
+begin
+  const Source: array of uint8 := Image.Pixels;
+  var Pixels: array of uint8 := array.CreateFilled(Source.Length(), cast 255 as uint8);
+  for I: int64 := 0 to Pixels.Length() div 4 - 1 do
+    const Index: int64 := I * 4 + 3;
+    const A: int32 := cast Source[Index] as int32;
+    if A = 0 then
+      Pixels[Index] := 0;
+    else
+      Pixels[Index] := if A > 219 then
+        255
+      else
+        cast (A + 36) as uint8
+      end if;
+    end if;
+  end for;
+
+  return Image with
+    Pixels := Pixels;
+  end with;
+end function;
+
 function Bake(Face: T.Font; Codes: array of int64): option of Ui.FontAsset;
 begin
   const Metrics: T.Metrics := Face.GetMetrics();
@@ -106,7 +131,9 @@ begin
 
   case Ui.FromAtlas(Result.Unwrap(), Assets.FontName) of
     when Ok(const Item: Ui.FontAsset):
-      return Some(Item);
+      var Choice: Ui.FontAsset := Item;
+      Choice.Asset.Image := Bold(Item.Asset.Image);
+      return Some(Choice);
     when Error(_):
       return None;
   end case;

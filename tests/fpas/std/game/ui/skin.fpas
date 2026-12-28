@@ -212,5 +212,34 @@ begin
   Assert.IsTrue(U.Draw(S.Scene(), Small, Local) is Error(U.UiError.TooLarge));
 end procedure;
 
+@Test.Fact
+procedure AShortTooltipReservesBothDialogBorders();
+begin
+  const View: G.Viewport := F.View(320, 200);
+  const Local: U.State := U.State(Pointed := true, X := 56, Y := 60);
+  const Style: U.Skin := MakeSkin() with
+    Dialog := U.NineSlice(
+      Source := F.Box(0, 0, 48, 48),
+      Left := 18,
+      Right := 18,
+      Top := 18,
+      Bottom := 18
+    );
+  end with;
+  const Page: U.Page := U.Page(
+    Theme := U.Theme(Skin := Some(Style), Typeface := Some(MakeTypeface())),
+    Controls := [
+      U.Control(Id := 'speed', Kind := U.Kind.Button, Box := F.Box(12, 12, 68, 42), Tip := 'A')
+    ]
+  );
+  const Layout: U.Layout := U.Arrange(Page, View, Local).Unwrap();
+  const Drawn: S.Scene := U.Draw(S.Scene(), Layout, Local).Unwrap();
+  const N: int64 := Drawn.Hud.Length();
+  Assert.Equal(19, N);
+  Assert.Equal(F.Box(18, 18, 12, 12), Drawn.Hud[N - 6].Source);
+  Assert.Equal(9, Drawn.Hud[N - 6].Destination.Width);
+  Assert.Equal(16, Drawn.Hud[N - 6].Destination.Height);
+end procedure;
+
 end unit;
 

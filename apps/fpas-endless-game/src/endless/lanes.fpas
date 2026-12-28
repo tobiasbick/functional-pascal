@@ -1,0 +1,111 @@
+// [Documentation](../../docs/README.md)
+
+unit Endless.Lanes;
+
+uses Std.Game.Tilemap as Tm;
+uses Std.Math as Math;
+
+uses Endless.Paths as Paths;
+uses Endless.World as World;
+
+// World coordinates of a door, lane junction or point along a path.
+public type Point = record
+  // Horizontal position before zoom and camera translation.
+  public X: float64;
+  // Projected height including the terrace lift.
+  public Y: float64;
+end record;
+
+// Cubic path shared by the road mesh and the residents' walking animation.
+public type Lane = record
+  // Starting foot position.
+  public A: Point;
+  // First control point.
+  public B: Point;
+  // Last control point.
+  public C: Point;
+  // Final foot position.
+  public D: Point;
+
+  // Return the position at fraction T along Self.
+  public function At(Self: Lane; T: float64): Point;
+  requires (T >= 0.0) and (T <= 1.0);
+  begin
+    const U: float64 := 1.0 - T;
+    return Point(
+      X := U * U * U * Self.A.X + 3.0 * U * T * (U * Self.B.X + T * Self.C.X) + T * T * T *
+        Self.D.X,
+      Y := U * U * U * Self.A.Y + 3.0 * U * T * (U * Self.B.Y + T * Self.C.Y) + T * T * T * Self.D.Y
+    );
+  end function;
+end record;
+
+// Return the projected foot position on Pos in Island.
+public function Anchor(Island: World.State; Pos: Tm.Cell): Point;
+requires Pos.Id() in Island.Tiles;
+begin
+  const Tile: World.HexTile := Island.Tiles[Pos.Id()];
+  return Point(
+    X := World.LocalCenterX(Pos.X, Pos.Y) - (if Tile.Occupied then
+      12.0
+    else
+      9.0
+    end if),
+    Y := World.LocalCenterY(Pos.X, Pos.Y) - World.LevelOffsetPixels(Tile.Elevation) +
+      (if Tile.Occupied then
+      16.0
+    else
+      12.0
+    end if)
+  );
+end function;
+
+// Align each end with the most nearly opposite worn approach at the junction.
+function Handle(Island: World.State; Here: Tm.Cell; There: Tm.Cell; A: Point; D: Point): Point;
+begin
+  const Dx: float64 := D.X - A.X;
+  const Dy: float64 := D.Y - A.Y;
+  if Island.Tiles[Here.Id()].Occupied then
+    return Point(X := A.X + Dx * 0.22, Y := A.Y + Dy * 0.42);
+  end if;
+  var Best: float64 := -2.0;
+  var Result: Point := Point(X := A.X + Dx * 0.33 + Dy * 0.08, Y := A.Y + Dy * 0.33 - Dx * 0.08);
+  if Paths.Traffic(Island, Here, There) = 0 then
+    return Result;
+  end if;
+
+  for Other: Tm.Cell in World.IslandGrid().Neighbors(Here) do
+    if (Other = There) or not Paths.CanStep(Island, Here, Other)
+      or (Paths.Traffic(Island, Here, Other) = 0)
+    then
+      continue;
+    end if;
+    const P: Point := Anchor(Island, Other);
+    const Vx: float64 := A.X - P.X;
+    const Vy: float64 := A.Y - P.Y;
+    const Score: float64 := (Dx * Vx + Dy * Vy) / Math.Sqrt(
+      (Dx * Dx + Dy * Dy) * (Vx * Vx + Vy * Vy)
+    );
+    if Score > Best then
+      Best := Score;
+      Result := Point(X := A.X + (D.X - P.X) * 0.22, Y := A.Y + (D.Y - P.Y) * 0.22);
+    end if;
+  end for;
+
+  return Result;
+end function;
+
+// Build the same curve in either direction between Start and Finish on Island.
+public function Between(Island: World.State; Start: Tm.Cell; Finish: Tm.Cell): Lane;
+requires (Start.Id() in Island.Tiles) and (Finish.Id() in Island.Tiles) and (Start <> Finish);
+begin
+  const A: Point := Anchor(Island, Start);
+  const D: Point := Anchor(Island, Finish);
+  return Lane(
+    A := A, B := Handle(Island, Start, Finish, A, D),
+    C := Handle(Island, Finish, Start, D, A), D := D
+  );
+end function;
+
+end unit;
+

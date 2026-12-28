@@ -100,7 +100,7 @@ end function;
 // Show a placement prompt or Momo's current work and queue for Current.
 public function Controls(Current: M.Model): array of Ui.Control;
 requires Current.Builder.Panel or (Current.Builder.Tool is Some(_));
-ensures (Items: array of Ui.Control): Items.Length() = 7;
+ensures (Items: array of Ui.Control): Items.Length() = 4;
 begin
   const Work: B.State := Current.Builder;
   const De: boolean := Current.Config.Lang = M.Language.German;
@@ -135,9 +135,9 @@ begin
       Id := WindowId, Kind := Ui.Kind.Window,
       Box := G.Rect(
         X := 16, Y := 78, Width := 286, Height := if Work.Panel then
-          320
+          368
         else
-          266
+          314
         end if
       ),
       Horizontal := Ui.Align.EndEdge, Vertical := Ui.Align.Start, Flow := Ui.Flow.Column,
@@ -147,7 +147,7 @@ begin
     WindowId, 'momo-portrait', if Work.Tool is Some(_) then
       Art.House(Work.Tool.Unwrap(), 79)
     else
-      Art.Portrait(Assets.BuilderName, Current.Tick)
+      Art.Portrait(Assets.BuilderName)
     end if
   ) + [
     Ui.Control(

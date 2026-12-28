@@ -49,14 +49,24 @@ begin
   const U: float32 := cast ((Center - Half) / 1774.0) as float32;
   const EndU: float32 := cast ((Center + Half) / 1774.0) as float32;
   const Root: float32 := 0.598;
-  const Low: float32 := cast (Y + Size * 0.13) as float32;
-  const High: float32 := cast (Y - Size * 0.15) as float32;
-  const L: G.Vertex := G.Vertex(X := Left, Y := High, U := 0.0, V := 0.0);
-  const R: G.Vertex := G.Vertex(X := Right, Y := Low, U := 1.0, V := 1.0);
+  const Low: float32 := cast (Y + Size * 0.085) as float32;
+  const High: float32 := cast (Y - Size * 0.29) as float32;
+  const L: G.Vertex := G.Vertex(
+    X := Left + (cast Span as float32) * 0.52,
+    Y := High,
+    U := 0.0,
+    V := 0.0
+  );
+  const R: G.Vertex := G.Vertex(
+    X := Right + (cast Span as float32) * 0.25,
+    Y := Low,
+    U := 1.0,
+    V := 1.0
+  );
   List.Append(
     var Faces, S.Face(
       Asset := Lighting.Shade, A := L, B := L with
-        X := Right;
+        X := R.X;
         U := 1.0;
       end with, C := R
     )
@@ -64,7 +74,7 @@ begin
   List.Append(
     var Faces, S.Face(
       Asset := Lighting.Shade, A := L, B := R, C := R with
-        X := Left;
+        X := L.X;
         U := 0.0;
       end with
     )

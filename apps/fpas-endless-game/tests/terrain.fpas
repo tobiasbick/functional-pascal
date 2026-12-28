@@ -3,7 +3,6 @@
 unit Tests.Terrain;
 
 uses Std.Game as Game;
-uses Std.Game.Tilemap as Tm;
 uses Std.Test as Test;
 uses Std.Test.Assert as Assert;
 

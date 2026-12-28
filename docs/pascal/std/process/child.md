@@ -213,4 +213,4 @@ end program;
 ```
 
 Source [Std.Process.Child](../../../../src/fpas/std/process/child.fpas).
-See the [child process fixture](../../../../tests/fpas/std/process/child.fpas).
+See the [native child process tests](../../../../tests/native/process/processrobustness.fpas).

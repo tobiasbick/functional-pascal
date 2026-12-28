@@ -61,6 +61,7 @@ and the [native SDK tests](../../../../tests/native/native-tests.fpasproj).
 | [Dialogs](../../../../tests/fpas/std/game/ui/modal.fpas) | Focus order and restoration, blocked input, pending transitions and press ownership |
 | [Game commands](../../../../tests/fpas/std/game/ui/dispatch.fpas) | Local changes at step zero, a rejected drop and two ordered commands on one step |
 | [UI window](../../../../tests/fpas/std/game/ui/desktop.fpas) | Atlas name conflicts, invalid modal state, pause on startup and a restored pause |
+| [UI windows](../../../../tests/fpas/std/game/ui/windows.fpas) | Draggable and closable in-game `Std.Game.Ui` window controls |
 | [Desktop](../../../../tests/fpas/std/game/desktop.fpas) | Save on exit, restart, failed writes, wake, upload lifetime, draw order, playback and measurements |
 | [SDK](../../../../tests/native/game/sdk.fpas) | Private implementation units, private session fields, public reference and a standalone [example](../../../../examples/std/game/replay.fpas) |
 | [Portable example](../../../../tests/native/game/courier.fpas) | Copy Night Mail to an empty directory. Build with the installed SDK and check the walk and the delivery. Optionally display the jump course. |

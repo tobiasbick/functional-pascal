@@ -11,6 +11,7 @@ uses Std.Text.Json as Json;
 uses Std.Time as Time;
 
 uses Compiler.Source.Files.Listings as Listings;
+uses Compiler.Source.Files.PathIdentity as PathIdentity;
 uses Compiler.Source.Wire.Stream as Stream;
 
 // Number of lowercase hexadecimal characters in an encoded content fingerprint.
@@ -321,7 +322,8 @@ end function;
 
 function DigestForStat(Path: string; Info: Fs.EntryInfo): result of (array of uint8, Fs.IoError);
 begin
-  case Maps.TryGet(FileCache, Path) of
+  const Key: string := PathIdentity.Key(Path);
+  case Maps.TryGet(FileCache, Key) of
     when Some(const Cached: CachedFile) if SameMetadata(Cached, Info):
       return Ok(Cached.Digest);
     when Some(_), None:
@@ -332,7 +334,7 @@ begin
   if IsStable(Info) then
     Maps.Set(
       var FileCache,
-      Path,
+      Key,
       CachedFile(
         Size := Info.Size,
         Identity := Info.Identity,
@@ -365,7 +367,8 @@ begin
   var Output: Builder.Buffer := Builder.Empty();
   for Byte: uint8 in Digest do
     const Value: int64 := cast Byte as int64;
-    Builder.Append(var Output, HexDigits[Value shr 4] + HexDigits[Value and 15]);
+    Builder.Append(var Output, HexDigits[Value shr 4]);
+    Builder.Append(var Output, HexDigits[Value and 15]);
   end for;
 
   return Builder.Finish(Output);

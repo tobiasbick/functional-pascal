@@ -123,5 +123,119 @@ begin
   );
 end procedure;
 
+function StereoInfo(Blocks: int64): array of uint8;
+begin
+  var Data: array of uint8 := Info(Blocks);
+  // Set channel count bits (bits 3..1 of byte 20) to 1 (2 channels) while keeping 48 kHz, 16-bit.
+  Data[20] := (Data[20] and $F1) or 2;
+  return Data;
+end function;
+
+function StereoFrame(Mode: uint8; N: uint8; Payload: array of uint8): array of uint8;
+begin
+  const Header: array of uint8 := [255, 248, 154, cast ((cast Mode as int64) * 16 + 8) as uint8, N];
+  const Body: array of uint8 := Header + [cast Crc(Header, 8, 7) as uint8] + Payload;
+  const Check: int64 := Crc(Body, 16, $8005);
+  return Body + [cast (Check div 256) as uint8, cast (Check mod 256) as uint8];
+end function;
+
+procedure AppendBits(var Bytes: array of uint8; var BitPos: int64; Value: int64; Width: int64);
+begin
+  const Mask: int64 := (1 shl Width) - 1;
+  const UnsignedVal: int64 := Value and Mask;
+  for I: int64 := Width - 1 downto 0 do
+    const ByteIdx: int64 := BitPos div 8;
+    const Shift: int64 := 7 - (BitPos mod 8);
+    if ByteIdx >= Bytes.Length() then
+      Bytes := Bytes + [cast 0 as uint8];
+    end if;
+
+    if ((UnsignedVal shr I) and 1) <> 0 then
+      Bytes[ByteIdx] := Bytes[ByteIdx] or (cast (1 shl Shift) as uint8);
+    end if;
+
+    BitPos := BitPos + 1;
+  end for;
+end procedure;
+
+function ConstantStereoPayload(
+  LeftVal: int64;
+  LeftWidth: int64;
+  RightVal: int64;
+  RightWidth: int64
+): array of uint8;
+begin
+  var Bytes: array of uint8 := [];
+  var BitPos: int64 := 0;
+  AppendBits(var Bytes, var BitPos, 0, 8);
+  AppendBits(var Bytes, var BitPos, LeftVal, LeftWidth);
+  AppendBits(var Bytes, var BitPos, 0, 8);
+  AppendBits(var Bytes, var BitPos, RightVal, RightWidth);
+  return Bytes;
+end function;
+
+@Test.Fact
+procedure DecodesStereoModes1And8And9AndRejectsDecorrelationOverflow();
+begin
+  const Header: array of uint8 := StereoInfo(1);
+  // Target signed 16-bit samples: L = 16384 (0.5), R = -8192 (-0.25), Side = L - R = 24576.
+  var Expected: array of float32 := array.CreateFilled(1024, cast 0.0 as float32);
+  for I: int64 := 0 to 511 do
+    Expected[I * 2] := cast 0.5 as float32;
+    Expected[I * 2 + 1] := cast -0.25 as float32;
+  end for;
+
+  // Mode 1: independent stereo (16-bit L, 16-bit R).
+  const Mode1Payload: array of uint8 := ConstantStereoPayload(16384, 16, -8192, 16);
+  const Mode1Clip: A.Clip := A.Clip.Decode(
+    Header + StereoFrame(1, 0, Mode1Payload),
+    A.Limits()
+  ).Unwrap();
+  Assert.Equal(Expected, Mode1Clip.Samples());
+
+  // Mode 8: left-side stereo (16-bit L, 17-bit Side = L - R).
+  const Mode8Payload: array of uint8 := ConstantStereoPayload(16384, 16, 24576, 17);
+  const Mode8Clip: A.Clip := A.Clip.Decode(
+    Header + StereoFrame(8, 0, Mode8Payload),
+    A.Limits()
+  ).Unwrap();
+  Assert.Equal(Expected, Mode8Clip.Samples());
+
+  // Mode 9: side-right stereo (17-bit Side = L - R, 16-bit R).
+  const Mode9Payload: array of uint8 := ConstantStereoPayload(24576, 17, -8192, 16);
+  const Mode9Clip: A.Clip := A.Clip.Decode(
+    Header + StereoFrame(9, 0, Mode9Payload),
+    A.Limits()
+  ).Unwrap();
+  Assert.Equal(Expected, Mode9Clip.Samples());
+
+  // Mode 8 positive overflow: L = 32767, Side = -1 -> R = 32768 (>= Limit).
+  const Mode8PosOverflow: array of uint8 := ConstantStereoPayload(32767, 16, -1, 17);
+  Assert.IsTrue(
+    A.Clip.Decode(
+      Header + StereoFrame(8, 0, Mode8PosOverflow),
+      A.Limits()
+    ) is Error(A.AudioError.InvalidData)
+  );
+
+  // Mode 8 negative overflow: L = -32768, Side = 1 -> R = -32769 (< -Limit).
+  const Mode8NegOverflow: array of uint8 := ConstantStereoPayload(-32768, 16, 1, 17);
+  Assert.IsTrue(
+    A.Clip.Decode(
+      Header + StereoFrame(8, 0, Mode8NegOverflow),
+      A.Limits()
+    ) is Error(A.AudioError.InvalidData)
+  );
+
+  // Mode 9 positive overflow: Side = 1, R = 32767 -> L = 32768 (>= Limit).
+  const Mode9Overflow: array of uint8 := ConstantStereoPayload(1, 17, 32767, 16);
+  Assert.IsTrue(
+    A.Clip.Decode(
+      Header + StereoFrame(9, 0, Mode9Overflow),
+      A.Limits()
+    ) is Error(A.AudioError.InvalidData)
+  );
+end procedure;
+
 end unit;
 

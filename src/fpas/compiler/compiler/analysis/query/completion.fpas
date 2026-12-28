@@ -345,7 +345,9 @@ begin
     Results.Parameter := Labels[ArgumentIndex];
   end if;
 
-  Results.Mode := if Signature.Borrows[ArgumentIndex] then
+  Results.Mode := if (ArgumentIndex < Signature.Borrows.Length())
+    and Signature.Borrows[ArgumentIndex]
+  then
     'var'
   else
     'value'

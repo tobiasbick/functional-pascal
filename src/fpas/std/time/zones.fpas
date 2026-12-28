@@ -2,6 +2,7 @@
 
 unit Std.Time.Zones;
 
+uses Std.Bytes as ByteBuf;
 uses Std.Io.Fs as Fs;
 uses Std.Io.Fs.File as File;
 uses Std.Io.Fs.Path as Path;
@@ -170,18 +171,18 @@ end function;
 function ReadZoneFile(Source: string): result of (array of uint8, Fs.IoError);
 begin
   using const Input: File.Reader := try File.OpenReadWithLinks(Source, File.LinkPolicy.Follow);
-  var Data: array of uint8 := [];
+  var Data: ByteBuf.Buffer := ByteBuf.Empty();
   while true do
     const Chunk: array of uint8 := try File.ReadChunk(Input, 65536);
     if Chunk.Length() = 0 then
-      return Ok(Data);
+      return Ok(ByteBuf.Finish(Data));
     end if;
 
-    if Data.Length() + Chunk.Length() > cast Tzif.MaxBytes as int64 then
+    if ByteBuf.Length(Data) + Chunk.Length() > cast Tzif.MaxBytes as int64 then
       return Error(Fs.IoError.Limit);
     end if;
 
-    Data := Data + Chunk;
+    ByteBuf.AppendBytes(var Data, Chunk);
   end while;
 end function;
 

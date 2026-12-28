@@ -212,5 +212,139 @@ begin
   Assert.Equal(1, InvalidCount);
 end procedure;
 
+@Test.Fact
+procedure CoversAllRemainingSchemaBuilderCombinatorsAndKeywords();
+begin
+  // Object combinators: OfType, Types, WithId, WithAnchor, WithDynamicAnchor, WithRef,
+  // WithDynamicRef, WithDescription, WithDefault, WithProperty, WithPatternProperty,
+  // WithPropertyNames, WithMinProperties, WithMaxProperties, WithUnevaluatedProperties,
+  // AllOf, AnyOf, Not, IfThenElse, WithMaxLength, WithFormat, WithMaximum,
+  // WithExclusiveMinimum, WithExclusiveMaximum, WithPrefixItems, WithUnevaluatedItems,
+  // WithContains, WithMaxItems, WithUniqueItems, ToValue.
+  const NameSchema: SB.Node := SB.WithFormat(
+    SB.WithMaxLength(SB.WithMinLength(SB.OfType('string'), 1), 16),
+    'hostname'
+  );
+  const ScoreSchema: SB.Node := SB.WithExclusiveMaximum(
+    SB.WithExclusiveMinimum(
+      SB.WithMaximum(
+        SB.WithMinimum(SB.Types(['integer', 'number']), Writer.Integer(0)),
+        Writer.Integer(100)
+      ),
+      Writer.Integer(0)
+    ),
+    Writer.Integer(100)
+  );
+  const ListSchema: SB.Node := SB.WithUniqueItems(
+    SB.WithMaxItems(
+      SB.WithContains(
+        SB.WithUnevaluatedItems(
+          SB.WithPrefixItems(SB.Array(), [SB.String()]),
+          SB.Integer()
+        ),
+        SB.WithMinimum(SB.Integer(), Writer.Integer(5))
+      ),
+      4
+    ),
+    true
+  );
+  const Conditional: SB.Node := SB.IfThenElse(
+    SB.WithRequired(SB.WithProperty(SB.Any(), 'flag', SB.Const(Writer.Boolean(true))), ['flag']),
+    Some(SB.WithRequired(SB.Any(), ['extra'])),
+    Some(SB.Not(SB.WithRequired(SB.Any(), ['forbidden'])))
+  );
+  const ObjNode: SB.Node := SB.WithUnevaluatedProperties(
+    SB.WithMaxProperties(
+      SB.WithMinProperties(
+        SB.WithPropertyNames(
+          SB.WithPatternProperty(
+            SB.WithProperty(
+              SB.WithDefault(
+                SB.WithDescription(
+                  SB.WithDynamicAnchor(
+                    SB.WithAnchor(
+                      SB.WithId(SB.WithDraft2020_12(SB.Object()), 'https://example.test/full'),
+                      'root'
+                    ),
+                    'dyn'
+                  ),
+                  'Full builder coverage'
+                ),
+                Writer.Object([]).Unwrap()
+              ),
+              'score',
+              ScoreSchema
+            ),
+            '^x_',
+            SB.AllOf([SB.AnyOf([SB.String(), SB.Integer()]), SB.Not(SB.Null())])
+          ),
+          NameSchema
+        ),
+        1
+      ),
+      5
+    ),
+    SB.Bool(false)
+  );
+  const Combined: SB.Node := SB.AllOf([ObjNode, Conditional]);
+  Assert.IsOk(SB.ToValue(Combined));
+  Assert.IsOk(SB.Build(SB.WithProperty(Combined, 'list', ListSchema)));
+  const CompiledObj: Schema.CompiledSchema := Schema.Compile(
+    SB.Build(Combined).Unwrap(),
+    Schema.DefaultOptions()
+  ).Unwrap();
+  Assert.IsTrue(
+    Schema.ValidateBytes(CompiledObj, '{"score":50,"x_a":"hi"}'.ToUtf8Bytes()).Unwrap().Valid
+  );
+  Assert.IsFalse(
+    Schema.ValidateBytes(CompiledObj, '{"score":0}'.ToUtf8Bytes()).Unwrap().Valid
+  );
+  Assert.IsFalse(
+    Schema.ValidateBytes(CompiledObj, '{"score":100}'.ToUtf8Bytes()).Unwrap().Valid
+  );
+  Assert.IsFalse(
+    Schema.ValidateBytes(CompiledObj, '{}'.ToUtf8Bytes()).Unwrap().Valid
+  );
+  Assert.IsFalse(
+    Schema.ValidateBytes(CompiledObj, '{"score":50,"extra_unknown":1}'.ToUtf8Bytes()).Unwrap().Valid
+  );
+
+  // PrefixItems, UnevaluatedItems, Contains, MaxItems, UniqueItems.
+  const CompiledList: Schema.CompiledSchema := Schema.Compile(
+    SB.Build(ListSchema).Unwrap(),
+    Schema.DefaultOptions()
+  ).Unwrap();
+  Assert.IsTrue(Schema.ValidateBytes(CompiledList, '["head",5,6]'.ToUtf8Bytes()).Unwrap().Valid);
+  Assert.IsFalse(Schema.ValidateBytes(CompiledList, '["head",1,2]'.ToUtf8Bytes()).Unwrap().Valid);
+  Assert.IsFalse(Schema.ValidateBytes(CompiledList, '["head",5,5]'.ToUtf8Bytes()).Unwrap().Valid);
+  Assert.IsFalse(
+    Schema.ValidateBytes(CompiledList, '["head",5,"bad"]'.ToUtf8Bytes()).Unwrap().Valid
+  );
+  Assert.IsFalse(
+    Schema.ValidateBytes(CompiledList, '["head",5,6,7,8]'.ToUtf8Bytes()).Unwrap().Valid
+  );
+
+  // WithRef and WithDynamicRef build cleanly.
+  const RefDoc: Schema.SchemaDocument := SB.Build(
+    SB.WithDynamicRef(
+      SB.WithDef(SB.WithRef(SB.Any(), '#/$defs/item'), 'item', SB.Integer()),
+      '#dyn'
+    )
+  ).Unwrap();
+  const RefJson: string := Schema.Serialize(RefDoc);
+  Assert.IsTrue(Json.Parse(RefJson.ToUtf8Bytes()) is Ok(_));
+
+  // IfThenElse with None branches.
+  Assert.IsOk(SB.Build(SB.IfThenElse(SB.Bool(true), None, None)));
+
+  // Nesting deeper than JSON writer depth returns LimitExceeded.
+  var Deep: SB.Node := SB.Bool(true);
+  for Level: int64 := 1 to 260 do
+    Deep := SB.Not(Deep);
+  end for;
+
+  Assert.IsTrue(SB.Build(Deep) is Error(Schema.SchemaError.LimitExceeded(_, _)));
+end procedure;
+
 end unit;
 

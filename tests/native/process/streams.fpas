@@ -315,5 +315,80 @@ begin
   Assert.IsTrue(Released);
 end procedure;
 
+@Test.Fact
+procedure StandardStreamsRejectInvalidOpsPreserveBinaryUtf8AndLargeWrites();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory,
+    'std_streams.fpas',
+    'program StdStreams;'#10
+    'uses Std.Console as Console;'#10
+    'uses Std.Io.Fs as Fs;'#10
+    'uses Std.Io.Fs.File as File;'#10
+    'uses Std.Io.Fs.Native as Native;'#10
+    'uses Std.Io.Streams as Streams;'#10
+    'uses Std.Process as Process;'#10
+    'procedure Check(Cond: boolean; Msg: string); begin if not Cond then panic(Msg); end if; end procedure;'#10
+    'begin'#10
+    '  case Process.Arguments()[0] of'#10
+    '    when ''binary'':'#10
+    '      Console.Write(''O'');'#10
+    '      begin'#10
+    '        using const Out: Native.Reader := Streams.OpenStdout().Unwrap();'#10
+    '        Check(File.ReadChunk(Out, 1) is Error(Fs.IoError.WrongType), ''stdout read'');'#10
+    '        Check(File.Seek(Out, 0) is Error(Fs.IoError.WrongType), ''stdout seek'');'#10
+    '        Check(File.WriteAll(Out, []).Unwrap() = 0, ''empty write'');'#10
+    '        const Payload: array of uint8 := [0, 10, 13, 128, 255];'#10
+    '        Check(File.WriteChunk(Out, Payload).Unwrap() = 5, ''stdout binary'');'#10
+    '      end;'#10
+    '      Console.Write(''o'');'#10
+    '      begin'#10
+    '        using const Err: Native.Reader := Streams.OpenStderr().Unwrap();'#10
+    '        Check(File.SetLength(Err, 0) is Error(Fs.IoError.WrongType), ''stderr resize'');'#10
+    '        const Payload: array of uint8 := [255, 0, 10, 13];'#10
+    '        Check(File.WriteAll(Err, Payload).Unwrap() = 4, ''stderr binary'');'#10
+    '      end;'#10
+    '      using const Again: Native.Reader := Streams.OpenStderr().Unwrap();'#10
+    '      discard File.WriteAll(Again, ''e''.ToUtf8Bytes()).Unwrap();'#10
+    '    when ''utf8'':'#10
+    '      using const Out: Native.Reader := Streams.OpenStdout().Unwrap();'#10
+    '      discard File.WriteAll(Out, [195]).Unwrap();'#10
+    '      Console.Write(''!'');'#10
+    '      discard File.WriteAll(Out, [188]).Unwrap();'#10
+    '    when ''large'':'#10
+    '      using const Out: Native.Reader := Streams.OpenStdout().Unwrap();'#10
+    '      using const Err: Native.Reader := Streams.OpenStderr().Unwrap();'#10
+    '      discard File.WriteAll(Out, array.CreateFilled(70000, cast 254 as uint8)).Unwrap();'#10
+    '      discard File.WriteAll(Err, array.CreateFilled(70000, cast 255 as uint8)).Unwrap();'#10
+    '    else'#10
+    '      panic(''mode'');'#10
+    '  end case;'#10
+    'end;'#10
+    'end program;'#10
+  );
+  Harness.Compile(Work.Directory, 'std_streams.fpas', 'std_streams.exe');
+  const Exe: string := Harness.Join(Work.Directory, 'std_streams.exe');
+
+  const Binary: Child.RunOutput := Child.Run(Exe, ['binary'], Child.RunLimits()).Unwrap();
+  Assert.Equal(Child.ExitStatus.Exited(0), Binary.Status);
+  Assert.Equal([cast 79 as uint8, 0, 10, 13, 128, 255, 111], Binary.Stdout);
+  Assert.Equal([cast 255 as uint8, 0, 10, 13, 101], Binary.Stderr);
+
+  const Split: Child.RunOutput := Child.Run(Exe, ['utf8'], Child.RunLimits()).Unwrap();
+  Assert.Equal(Child.ExitStatus.Exited(0), Split.Status);
+  Assert.Equal([cast 195 as uint8, 33, 188], Split.Stdout);
+  Assert.Empty(Split.Stderr);
+
+  const Large: Child.RunOutput := Child.Run(
+    Exe,
+    ['large'],
+    Child.RunLimits(MaxOutputBytes := 200000)
+  ).Unwrap();
+  Assert.Equal(Child.ExitStatus.Exited(0), Large.Status);
+  Assert.Equal(array.CreateFilled(70000, cast 254 as uint8), Large.Stdout);
+  Assert.Equal(array.CreateFilled(70000, cast 255 as uint8), Large.Stderr);
+end procedure;
+
 end unit;
 

@@ -161,8 +161,6 @@ end function;
 
 // Build the two sample frames in seconds and order them by depth and time.
 public function Generate(): array of E.Span;
-requires true;
-ensures true;
 begin
   var T: Trace := Trace();
   Frame(var T, 'Frame 4812', 0.0, 0.0164);

@@ -204,7 +204,7 @@ begin
   Mem.StoreU64(Gate, Layout.CpuGateRunning, Remaining);
   if (Remaining = cast 0 as uint64)
     and ((Mem.AtomicLoadU64(Gate, Layout.CpuGateExclusive) <> cast 0 as uint64)
-    or (Mem.LoadU64(Gate, Layout.CpuGateSerial) <> cast 0 as uint64))
+    or (Mem.LoadU8(Gate, Layout.CpuGateSerial) <> cast 0 as uint8))
   then
     Sync.Notify(Lock, cast 0 as uint64);
   end if;

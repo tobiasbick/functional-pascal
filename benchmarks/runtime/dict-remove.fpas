@@ -7,28 +7,36 @@ uses Std.Console as Console;
 uses Std.Process as Process;
 
 begin
-  const Count: int64 := if '--quick' in Process.Arguments() then
+  const Quick: boolean := '--quick' in Process.Arguments();
+  const Count: int64 := if Quick then
     128
   else
-    2048
+    4096
   end if;
-  var Items: dict of int64 to int64 := [:];
-  for I: int64 := 0 to Count - 1 do
-    Items[I] := I + 1;
-  end for;
-
+  const Rounds: int64 := if Quick then
+    1
+  else
+    16
+  end if;
   var Sum: int64 := 0;
-  for I: int64 := 0 to Count - 1 do
-    const Key: int64 := (I * 7919) mod Count;
-    Sum := Sum + Items[Key] * (I + 1);
-    if not Dictionaries.Remove(var Items, Key) then
-      panic('Missing dictionary key');
+  for Round: int64 := 0 to Rounds - 1 do
+    var Items: dict of int64 to int64 := [:];
+    for I: int64 := 0 to Count - 1 do
+      Items[I] := I + 1 + Round;
+    end for;
+
+    for I: int64 := 0 to Count - 1 do
+      const Key: int64 := (I * 7919) mod Count;
+      Sum := Sum + Items[Key] * (I + 1);
+      if not Dictionaries.Remove(var Items, Key) then
+        panic('Missing dictionary key');
+      end if;
+    end for;
+
+    if Items.Length() <> 0 then
+      panic('Dictionary is not empty');
     end if;
   end for;
-
-  if Items.Length() <> 0 then
-    panic('Dictionary is not empty');
-  end if;
 
   Console.WriteLn($"checksum={Sum}");
 end;

@@ -195,6 +195,8 @@ begin
     and (OpsCount < MaxTinyCallerOps) do
     const Body: Ssa.Block := Output.Blocks[B];
     var DidInline: boolean := false;
+    var LoopKnown: boolean := Body.Backward;
+    var BlockInLoop: boolean := Body.Backward;
     for I: int64 := 0 to Body.Operations.Length() - 1 do
       const Step: Ssa.Instruction := Body.Operations[I];
       if Step.Kind <> Op.Call then
@@ -211,13 +213,24 @@ begin
       const CalleeOps: int64 := Flow.TotalOps(Callee);
       const IsTrivial: boolean := (CalleeOps <= TrivialCalleeOps)
         and (Callee.Blocks.Length() = 1);
-      const InLoop: boolean := Body.Backward or Repeats(Output, B);
-      if (CallCounts[CalleeId] < 2) and not InLoop and not IsTrivial then
-        continue;
-      end if;
-
       const IsTiny: boolean := (CalleeOps <= TinyCalleeOps)
         and (Callee.Blocks.Length() <= TinyCalleeBlocks);
+      if not IsTrivial and (CallCounts[CalleeId] < 2) then
+        if not LoopKnown then
+          BlockInLoop := Repeats(Output, B);
+          LoopKnown := true;
+        end if;
+
+        if not BlockInLoop then
+          continue;
+        end if;
+      end if;
+
+      if not IsTiny and not LoopKnown then
+        BlockInLoop := Repeats(Output, B);
+        LoopKnown := true;
+      end if;
+      const InLoop: boolean := BlockInLoop;
       const CallerCap: int64 := if IsTiny or InLoop then
         MaxTinyCallerOps
       else

@@ -187,9 +187,10 @@ static Value source_info(Generator *g, Id type, Position pos)
 
 static Function *binding_wrapper(Compiler *c, const AnnotationMark *mark)
 {
-    for (Id i = 0; i < c->functions.count; ++i)
-        if (c->functions.data[i]->definition == mark->wrapper)
-            return c->functions.data[i];
+    for (Function *fn = mark->wrapper ? mark->wrapper->next_instance : NULL; fn; fn = fn->next_instance) {
+        if (!fn->checking)
+            return fn;
+    }
     fail(c, mark->pos, "Missing reflected argument binding");
 }
 

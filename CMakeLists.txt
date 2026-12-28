@@ -221,6 +221,8 @@ if(BUILD_TESTING)
     add_executable(fpas-runtime-reachability-test tests/bootstrap/runtime_reachability.c
         src/bootstrap/output/runtime_reachability.c)
     target_include_directories(fpas-runtime-reachability-test PRIVATE src/bootstrap)
+    add_executable(fpas-object-relocations-test tests/bootstrap/object_relocations.c)
+    target_link_libraries(fpas-object-relocations-test PRIVATE fpas_bootstrap_codegen fpas_bootstrap_target)
     add_library(fpas-native-fixture SHARED tests/bootstrap/foreign/fixture.c)
     add_library(fpas-ffi-layout SHARED tests/bootstrap/foreign/fpas-ffi-layout.c)
     add_library(fpas-ffi-stream SHARED tests/bootstrap/foreign/fpas-ffi-stream.c)
@@ -232,6 +234,7 @@ if(BUILD_TESTING)
     add_library(fpas-ffi-features SHARED tests/bootstrap/foreign/fpas-ffi-features.c)
     add_custom_target(fpas-test-tools DEPENDS fpas-bootstrap
         fpas-verifier-metadata-test fpas-bignum-divide-test fpas-runtime-reachability-test
+        fpas-object-relocations-test
         fpas-native-fixture fpas-ffi-layout fpas-ffi-stream fpas-ffi-values fpas-ffi-callbacks
         fpas-ffi-aggregates fpas-ffi-variadic fpas-ffi-plugin fpas-ffi-features)
     if(NOT WIN32)
@@ -251,6 +254,7 @@ if(BUILD_TESTING)
     add_test(NAME bootstrap.verifier-metadata COMMAND fpas-verifier-metadata-test)
     add_test(NAME bootstrap.bignum-divide COMMAND fpas-bignum-divide-test)
     add_test(NAME bootstrap.runtime-reachability COMMAND fpas-runtime-reachability-test)
+    add_test(NAME bootstrap.object-relocations COMMAND fpas-object-relocations-test)
     add_test(NAME bootstrap.compile-and-start COMMAND "${CMAKE_COMMAND}"
         "-DBOOTSTRAP=$<TARGET_FILE:fpas-bootstrap>"
         "-DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/bootstrap/smoke.fpas"

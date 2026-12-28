@@ -92,5 +92,83 @@ begin
   );
 end procedure;
 
+@Test.Fact
+procedure ValidatesMakeTimeFromUtcDayNumberAddYearsMakeDateAndIsoWeekBoundaries();
+begin
+  // MakeTime valid and invalid bounds.
+  const Noon: Calendar.TimeOfDay := Calendar.MakeTime(12, 30, 45, 999999999).Unwrap();
+  Assert.Equal('12:30:45.999999999', Calendar.FormatTime(Noon));
+  Assert.IsTrue(Calendar.MakeTime(-1, 0, 0, 0) is Error(Calendar.CalendarError.InvalidTime));
+  Assert.IsTrue(Calendar.MakeTime(24, 0, 0, 0) is Error(Calendar.CalendarError.InvalidTime));
+  Assert.IsTrue(Calendar.MakeTime(0, 60, 0, 0) is Error(Calendar.CalendarError.InvalidTime));
+  Assert.IsTrue(Calendar.MakeTime(0, 0, 60, 0) is Error(Calendar.CalendarError.InvalidTime));
+  Assert.IsTrue(
+    Calendar.MakeTime(0, 0, 0, 1000000000) is Error(Calendar.CalendarError.InvalidTime)
+  );
+
+  // FromDayNumber boundaries.
+  Assert.IsTrue(Calendar.FromDayNumber(-719163) is Error(Calendar.CalendarError.OutOfRange));
+  Assert.IsTrue(Calendar.FromDayNumber(2932897) is Error(Calendar.CalendarError.OutOfRange));
+
+  // MakeDate boundaries.
+  Assert.IsTrue(Calendar.MakeDate(0, 1, 1) is Error(Calendar.CalendarError.InvalidDate));
+  Assert.IsTrue(Calendar.MakeDate(10000, 1, 1) is Error(Calendar.CalendarError.InvalidDate));
+  Assert.Equal('0001-01-01', Calendar.FormatDate(Calendar.MakeDate(1, 1, 1).Unwrap()));
+  Assert.Equal('9999-12-31', Calendar.FormatDate(Calendar.MakeDate(9999, 12, 31).Unwrap()));
+
+  // AddYears boundaries.
+  const First: Calendar.Date := Calendar.MakeDate(1, 1, 1).Unwrap();
+  const Last: Calendar.Date := Calendar.MakeDate(9999, 12, 31).Unwrap();
+  Assert.IsTrue(Calendar.AddYears(First, -1) is Error(Calendar.CalendarError.OutOfRange));
+  Assert.IsTrue(Calendar.AddYears(Last, 1) is Error(Calendar.CalendarError.OutOfRange));
+
+  // FromIsoWeek boundaries.
+  Assert.IsTrue(
+    Calendar.FromIsoWeek(
+      2024,
+      0,
+      Calendar.Weekday.Monday
+    ) is Error(Calendar.CalendarError.InvalidDate)
+  );
+  Assert.IsTrue(
+    Calendar.FromIsoWeek(
+      2024,
+      54,
+      Calendar.Weekday.Monday
+    ) is Error(Calendar.CalendarError.InvalidDate)
+  );
+  Assert.IsTrue(
+    Calendar.FromIsoWeek(0, 1, Calendar.Weekday.Monday) is Error(Calendar.CalendarError.InvalidDate)
+  );
+  Assert.IsTrue(
+    Calendar.FromIsoWeek(
+      10000,
+      1,
+      Calendar.Weekday.Monday
+    ) is Error(Calendar.CalendarError.InvalidDate)
+  );
+
+  // FromUtc boundaries.
+  const StartUtc: Time.Instant := Calendar.ToUtc(
+    Calendar.ParseLocal('0001-01-01T00:00:00').Unwrap()
+  );
+  const EndUtc: Time.Instant := Calendar.ToUtc(
+    Calendar.ParseLocal('9999-12-31T23:59:59.999999999').Unwrap()
+  );
+  Assert.Equal('0001-01-01T00:00:00', Calendar.FormatLocal(Calendar.FromUtc(StartUtc).Unwrap()));
+  Assert.Equal(
+    '9999-12-31T23:59:59.999999999',
+    Calendar.FormatLocal(Calendar.FromUtc(EndUtc).Unwrap())
+  );
+  Assert.IsTrue(
+    Calendar.FromUtc(Time.Add(StartUtc, Time.FromNanoseconds(-1).Unwrap()).Unwrap()) is
+    Error(Calendar.CalendarError.OutOfRange)
+  );
+  Assert.IsTrue(
+    Calendar.FromUtc(Time.Add(EndUtc, Time.FromNanoseconds(1).Unwrap()).Unwrap()) is
+    Error(Calendar.CalendarError.OutOfRange)
+  );
+end procedure;
+
 end unit;
 

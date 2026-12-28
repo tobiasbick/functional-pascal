@@ -344,9 +344,18 @@ public type Binomial = record
 
   function DirectCdf(Self: Binomial; Successes: int64): float64;
   begin
-    var Acc: Numerics.NeumaierAccumulator := Numerics.NeumaierAccumulator.Zero();
-    for J: int64 := 0 to Successes do
-      Acc := Acc.Add(Self.Pmf(J));
+    const Ratio: float64 := Self.Prob / (1.0 - Self.Prob);
+    var Term: float64 := Self.Pmf(0);
+    var Acc: Numerics.NeumaierAccumulator := Numerics.NeumaierAccumulator.Zero().Add(Term);
+    for J: int64 := 0 to Successes - 1 do
+      if Term = 0.0 then
+        Term := Self.Pmf(J + 1);
+      else
+        Term := Term * ((cast (Self.TrialCount - J) as float64) / (cast (J + 1) as float64)) *
+          Ratio;
+      end if;
+
+      Acc := Acc.Add(Term);
     end for;
 
     return Math.Clamp(Acc.Total(), 0.0, 1.0);
@@ -354,9 +363,26 @@ public type Binomial = record
 
   function DirectUpperTail(Self: Binomial; Successes: int64): float64;
   begin
-    var Acc: Numerics.NeumaierAccumulator := Numerics.NeumaierAccumulator.Zero();
-    for J: int64 := Successes + 1 to Self.TrialCount do
-      Acc := Acc.Add(Self.Pmf(J));
+    if Self.Prob < 1.0e-307 then
+      var DirectAcc: Numerics.NeumaierAccumulator := Numerics.NeumaierAccumulator.Zero();
+      for J: int64 := Self.TrialCount downto Successes + 1 do
+        DirectAcc := DirectAcc.Add(Self.Pmf(J));
+      end for;
+
+      return Math.Clamp(DirectAcc.Total(), 0.0, 1.0);
+    end if;
+
+    const Ratio: float64 := (1.0 - Self.Prob) / Self.Prob;
+    var Term: float64 := Self.Pmf(Self.TrialCount);
+    var Acc: Numerics.NeumaierAccumulator := Numerics.NeumaierAccumulator.Zero().Add(Term);
+    for J: int64 := Self.TrialCount downto Successes + 2 do
+      if Term = 0.0 then
+        Term := Self.Pmf(J - 1);
+      else
+        Term := Term * ((cast J as float64) / (cast (Self.TrialCount - J + 1) as float64)) * Ratio;
+      end if;
+
+      Acc := Acc.Add(Term);
     end for;
 
     return Math.Clamp(Acc.Total(), 0.0, 1.0);

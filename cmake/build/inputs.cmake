@@ -59,7 +59,7 @@ function(fpas_producers)
     fpas_digest(imports "${repository}" ${compiler_std})
     set(engine ${compiler_files})
     list(FILTER engine EXCLUDE REGEX
-        "/compiler/(cli/(docs/|commands/(browse/|editing/|transform/|(cacheoutput|initproject|lint|lintbaseline)[.]fpas$))|docs/|refactor/)")
+        "/compiler/cli/(docs/|refactor/|commands/(browse/|editing/|transform/|(cacheoutput|initproject|lint|lintbaseline)[.]fpas$))")
     set(backend ${engine})
     list(FILTER backend INCLUDE REGEX "/compiler/(backend|lowering|source|ssa)/")
     list(REMOVE_ITEM engine ${backend})

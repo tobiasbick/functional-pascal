@@ -1,0 +1,228 @@
+// [Documentation](../../../docs/pascal/program-structure/cli/benchmarks.md#workloads)
+
+program BenchExecution;
+
+uses Std.Console as Console;
+uses Std.Execution.Actors as Actors;
+uses Std.Execution.Tasks as Tasks;
+uses Std.Process as Process;
+
+type TaskError = error
+  Failed;
+end error;
+
+type CounterState = record
+  public Total: int64 := 0;
+  public Count: int64 := 0;
+end record;
+
+function SelectedCase(Args: array of string): string;
+begin
+  for Arg: string in Args do
+    if Arg <> '--quick' then
+      return Arg;
+    end if;
+  end for;
+
+  return 'exec-tasks';
+end function;
+
+function ComputeItem(Seed: int64): int64;
+begin
+  var Items: array of int64 := array.CreateFilled(32, 0);
+  var Acc: int64 := Seed;
+  for I: int64 := 0 to Items.Length() - 1 do
+    Acc := (Acc * 1103515245 + 12345 + I) mod 1000003;
+    Items[I] := Acc;
+  end for;
+
+  var Total: int64 := 0;
+  for Value: int64 in Items do
+    Total := (Total + Value) mod 1000000007;
+  end for;
+
+  return Total;
+end function;
+
+function RunTasks(Rounds: int64): int64;
+begin
+  var Sum: int64 := 0;
+  for Round: int64 := 0 to Rounds - 1 do
+    var Inputs: array of int64 := [];
+    for I: int64 := 0 to 15 do
+      Inputs := Inputs + [Round * 16 + I + 1];
+    end for;
+
+    const Batch: array of int64 := Tasks.MapBounded(
+      Inputs,
+      4,
+      function(Item: int64): result of (int64, TaskError) begin
+        return Ok(ComputeItem(Item));
+      end function
+    ).Unwrap();
+    for Value: int64 in Batch do
+      Sum := (Sum + Value) mod 1000000007;
+    end for;
+
+    const Scoped: int64 := Tasks.Run(
+      function(Within: Tasks.Scope): result of (int64, TaskError) begin
+        var Handles: array of Tasks.Handle of (int64, TaskError) := [];
+        for I: int64 := 0 to 7 do
+          const Seed: int64 := Round * 8 + I + 100;
+          Handles := Handles + [
+            Tasks.Start(
+              Within,
+              function(): result of (int64, TaskError) begin
+                return Ok(ComputeItem(Seed));
+              end function
+            )
+          ];
+        end for;
+
+        var Part: int64 := 0;
+        for Handle: Tasks.Handle of (int64, TaskError) in Handles do
+          Part := (Part + Tasks.Join(Handle).Unwrap().Unwrap()) mod 1000000007;
+        end for;
+
+        return Ok(Part);
+      end function,
+      4
+    ).Unwrap();
+    Sum := (Sum + Scoped) mod 1000000007;
+  end for;
+
+  return Sum;
+end function;
+
+function RunActorsTell(PerProducer: int64): int64;
+begin
+  const Producers: int64 := 4;
+  return Tasks.Run(
+    function(Within: Tasks.Scope): result of (int64, TaskError) begin
+      const Target: Actors.Actor of (CounterState, int64, int64, TaskError) := Actors.Spawn(
+        Within,
+        CounterState(),
+        function(var State: CounterState; Value: int64): result of (int64, TaskError) begin
+          State.Total := State.Total + Value;
+          State.Count := State.Count + 1;
+          return Ok(State.Total);
+        end function,
+        Actors.SpawnOptions(Capacity := 64)
+      );
+      const Addr: Actors.Ref of (int64, int64, TaskError) := Actors.Address(Target);
+      var Handles: array of Tasks.Handle of (int64, TaskError) := [];
+      for P: int64 := 0 to Producers - 1 do
+        const ProducerId: int64 := P;
+        Handles := Handles + [
+          Tasks.Start(
+            Within,
+            function(): result of (int64, TaskError) begin
+              var Sent: int64 := 0;
+              for I: int64 := 1 to PerProducer do
+                const Value: int64 := ProducerId * PerProducer + I;
+                if not Actors.TellWhenReady(Addr, Value) then
+                  return Error(TaskError.Failed);
+                end if;
+
+                Sent := Sent + 1;
+              end for;
+
+              return Ok(Sent);
+            end function
+          )
+        ];
+      end for;
+
+      for Handle: Tasks.Handle of (int64, TaskError) in Handles do
+        discard Tasks.Join(Handle).Unwrap().Unwrap();
+      end for;
+
+      Actors.Close(Target);
+      const Final: CounterState := Actors.Join(Target).Unwrap();
+      const ExpectedCount: int64 := Producers * PerProducer;
+      const ExpectedTotal: int64 := ExpectedCount * (ExpectedCount + 1) div 2;
+      if (Final.Count <> ExpectedCount) or (Final.Total <> ExpectedTotal) then
+        panic('Unexpected actor tell final state');
+      end if;
+
+      return Ok(Final.Total);
+    end function,
+    5
+  ).Unwrap();
+end function;
+
+function RunActorsAsk(Calls: int64): int64;
+begin
+  return Tasks.Run(
+    function(Within: Tasks.Scope): result of (int64, TaskError) begin
+      const Target: Actors.Actor of (CounterState, int64, int64, TaskError) := Actors.Spawn(
+        Within,
+        CounterState(),
+        function(var State: CounterState; Value: int64): result of (int64, TaskError) begin
+          State.Total := State.Total + Value;
+          State.Count := State.Count + 1;
+          return Ok(State.Total);
+        end function,
+        Actors.SpawnOptions(Capacity := 16)
+      );
+      const Addr: Actors.Ref of (int64, int64, TaskError) := Actors.Address(Target);
+      var Sum: int64 := 0;
+      for I: int64 := 1 to Calls do
+        case Actors.Ask(Addr, I, 10000) of
+          when Actors.Answer.Replied(Ok(const Reply: int64)):
+            Sum := (Sum + Reply) mod 1000000007;
+          when Actors.Answer.Replied(Error(_)), Actors.Answer.Busy, Actors.Answer.TimedOut, Actors.Answer.Closed:
+            panic('Unexpected actor ask failure');
+        end case;
+      end for;
+
+      Actors.Close(Target);
+      const Final: CounterState := Actors.Join(Target).Unwrap();
+      if Final.Count <> Calls then
+        panic('Unexpected actor ask count');
+      end if;
+
+      return Ok(Sum);
+    end function,
+    4
+  ).Unwrap();
+end function;
+
+begin
+  const Args: array of string := Process.Arguments();
+  const Quick: boolean := '--quick' in Args;
+  const Name: string := SelectedCase(Args);
+  var Checksum: int64 := 0;
+  if Name = 'exec-tasks' then
+    Checksum := RunTasks(
+      if Quick then
+        4
+      else
+        64
+      end if
+    );
+  elsif Name = 'exec-actors-tell' then
+    Checksum := RunActorsTell(
+      if Quick then
+        64
+      else
+        1024
+      end if
+    );
+  elsif Name = 'exec-actors-ask' then
+    Checksum := RunActorsAsk(
+      if Quick then
+        64
+      else
+        1024
+      end if
+    );
+  else
+    panic('Unknown execution benchmark case: ' + Name);
+  end if;
+
+  Console.WriteLn($"checksum={Checksum}");
+end;
+
+end program;
+

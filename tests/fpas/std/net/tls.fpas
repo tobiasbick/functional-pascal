@@ -64,5 +64,118 @@ begin
   Assert.IsTrue(AcceptWith(Peer, Credential) is Error(Tls.TlsError.Certificate));
 end procedure;
 
+function RepeatChar(Ch: string; Count: int64): string;
+begin
+  var Out: string := '';
+  for I: int64 := 1 to Count do
+    Out := Out + Ch;
+  end for;
+
+  return Out;
+end function;
+
+function UpgradeAndClose(
+  Peer: Net.TcpStream;
+  ServerName: string;
+  TimeoutMs: uint64
+): result of (boolean, Tls.TlsError);
+begin
+  using const Link: Tls.TlsStream := try Tls.Upgrade(Peer, ServerName, TimeoutMs);
+  return Ok(true);
+end function;
+
+@Test.Fact
+procedure UpgradeValidatesServerNameBoundariesAndPeerFailures();
+begin
+  const Label63: string := RepeatChar('a', 63);
+  const Label64: string := RepeatChar('a', 64);
+  const Name253: string := RepeatChar('a', 63) + '.' + RepeatChar('b', 63) + '.' +
+    RepeatChar('c', 63) + '.' + RepeatChar('d', 61);
+  const Name254: string := Name253 + 'e';
+  Assert.Equal(253, Name253.Length());
+  Assert.Equal(254, Name254.Length());
+
+  using const Listener: Net.TcpListener := Net.ListenTcp(
+    Net.Endpoint(Address := '127.0.0.1', Port := 0)
+  ).Unwrap();
+  const At: Net.Endpoint := Net.Endpoint(
+    Address := '127.0.0.1',
+    Port := Net.LocalPort(Listener).Unwrap()
+  );
+
+  // Invalid DNS names rejected before handshake (both Connect and Upgrade).
+  for Bad: string in ['', '127.0.0.1', '::1', '123.456', '..', Label64, Name254] do
+    Assert.IsTrue(Tls.Connect(At, Bad, 100) is Error(Tls.TlsError.InvalidName));
+    using const Client: Net.TcpStream := Net.ConnectTcp(At, 1000).Unwrap();
+    using const Peer: Net.TcpStream := Net.Accept(Listener, 1000).Unwrap();
+    Assert.IsTrue(UpgradeAndClose(Client, Bad, 100) is Error(Tls.TlsError.InvalidName));
+  end for;
+
+  // Valid boundary DNS names (63-char label, 253-char total) pass validation and time out against idle peer.
+  for Good: string in [Label63, Name253] do
+    begin
+      using const IdleListener: Net.TcpListener := Net.ListenTcp(
+        Net.Endpoint(Address := '127.0.0.1', Port := 0)
+      ).Unwrap();
+      const IdleAt: Net.Endpoint := Net.Endpoint(
+        Address := '127.0.0.1',
+        Port := Net.LocalPort(IdleListener).Unwrap()
+      );
+      Assert.IsTrue(Tls.Connect(IdleAt, Good, 40) is Error(Tls.TlsError.Timeout));
+    end;
+
+    using const Client: Net.TcpStream := Net.ConnectTcp(At, 1000).Unwrap();
+    using const Peer: Net.TcpStream := Net.Accept(Listener, 1000).Unwrap();
+    Assert.IsTrue(UpgradeAndClose(Client, Good, 40) is Error(Tls.TlsError.Timeout));
+  end for;
+
+  // Plaintext response fails TLS handshake (Protocol). Use a fresh listener so earlier
+  // timed-out Connect sockets are not sitting in the accept queue.
+  begin
+    using const PlainListener: Net.TcpListener := Net.ListenTcp(
+      Net.Endpoint(Address := '127.0.0.1', Port := 0)
+    ).Unwrap();
+    const PlainAt: Net.Endpoint := Net.Endpoint(
+      Address := '127.0.0.1',
+      Port := Net.LocalPort(PlainListener).Unwrap()
+    );
+    using const Client: Net.TcpStream := Net.ConnectTcp(PlainAt, 1000).Unwrap();
+    using const Peer: Net.TcpStream := Net.Accept(PlainListener, 1000).Unwrap();
+    discard Net.Write(Peer, 'NOT-TLS-SERVER-HELLO'.ToUtf8Bytes(), 1000).Unwrap();
+    discard Net.ShutdownWrite(Peer).Unwrap();
+    Assert.IsTrue(UpgradeAndClose(Client, 'localhost', 1000) is Error(Tls.TlsError.Protocol));
+  end;
+
+  // Immediate close fails handshake cleanly (Truncated or Transport or Protocol).
+  begin
+    using const CloseListener: Net.TcpListener := Net.ListenTcp(
+      Net.Endpoint(Address := '127.0.0.1', Port := 0)
+    ).Unwrap();
+    const CloseAt: Net.Endpoint := Net.Endpoint(
+      Address := '127.0.0.1',
+      Port := Net.LocalPort(CloseListener).Unwrap()
+    );
+    using const Client: Net.TcpStream := Net.ConnectTcp(CloseAt, 1000).Unwrap();
+    begin
+      using const Peer: Net.TcpStream := Net.Accept(CloseListener, 1000).Unwrap();
+    end;
+
+    const CloseRes: result of (boolean, Tls.TlsError) := UpgradeAndClose(Client, 'localhost', 1000);
+    case CloseRes of
+      when Error(const Cause: Tls.TlsError):
+        Assert.IsTrue(
+          Cause in [
+            Tls.TlsError.Closed,
+            Tls.TlsError.Truncated,
+            Tls.TlsError.Transport,
+            Tls.TlsError.Protocol
+          ]
+        );
+      when Ok(_):
+        Assert.Fail('Expected TLS failure when peer closes immediately');
+    end case;
+  end;
+end procedure;
+
 end unit;
 

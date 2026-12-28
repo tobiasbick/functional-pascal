@@ -51,6 +51,10 @@ public type History = record
   public Overlap: array of float64 := array.CreateFilled(576, 0.0);
   // Circular array of sixteen vectors.
   public Memory: array of float64 := array.CreateFilled(1024, 0.0);
+  // Scratch buffer for paired subband samples.
+  Pair: array of float64 := array.CreateFilled(32, 0.0);
+  // Scratch buffer for cosine transform output.
+  Dct: array of float64 := array.CreateFilled(32, 0.0);
   // Start of the most recent vector.
   public Base: int64 := 0;
 end record;
@@ -102,14 +106,12 @@ requires (Lines.Length() = 576) and (At >= 0) and (Stride in [
   2
 ]) and (At + 575 * Stride < Output.Length());
 begin
-  var Pair: array of float64 := array.CreateFilled(32, 0.0);
-  var Dct: array of float64 := array.CreateFilled(32, 0.0);
   for Slot: int64 := 0 to 17 do
     for I: int64 := 0 to 15 do
       const A: float64 := Lines[I * 18 + Slot];
       const B: float64 := Lines[(31 - I) * 18 + Slot];
-      Pair[I] := A + B;
-      Pair[I + 16] := A - B;
+      State.Pair[I] := A + B;
+      State.Pair[I + 16] := A - B;
     end for;
 
     for I: int64 := 0 to 31 do
@@ -117,21 +119,21 @@ begin
       const Start: int64 := (I and 1) * 16;
       const Row: int64 := I * 16;
       for J: int64 := 0 to 15 do
-        Value := Value + Pair[Start + J] * Tables.Cosine[Row + J];
+        Value := Value + State.Pair[Start + J] * Tables.Cosine[Row + J];
       end for;
 
-      Dct[I] := Value;
+      State.Dct[I] := Value;
     end for;
     const Base: int64 := (State.Base + 960) and 1023;
     State.Base := Base;
     for I: int64 := 0 to 15 do
-      State.Memory[Base + I] := Dct[16 + I];
-      State.Memory[Base + 48 + I] := -Dct[I];
+      State.Memory[Base + I] := State.Dct[16 + I];
+      State.Memory[Base + 48 + I] := -State.Dct[I];
     end for;
 
     State.Memory[Base + 16] := 0.0;
     for I: int64 := 1 to 31 do
-      State.Memory[Base + 48 - I] := -Dct[I];
+      State.Memory[Base + 48 - I] := -State.Dct[I];
     end for;
 
     for I: int64 := 0 to 31 do
@@ -142,7 +144,7 @@ begin
         Sample := Sample + Tables.Filter[Row + J] * State.Memory[Offset];
       end for;
 
-      Output[At + (Slot * 32 + I) * Stride] := cast Sample as float32;
+      Output[At + (Slot * 32 + I) * Stride] := cast Math.Clamp(Sample, -3.4e38, 3.4e38) as float32;
     end for;
   end for;
 end procedure;

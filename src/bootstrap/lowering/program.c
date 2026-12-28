@@ -14,7 +14,8 @@ static void globals(Compiler *c)
         Value init = global->external ? load_constant(&g, global->type, 0)
                                       : evaluate(&g, global->expression, global->type);
         if (init.type == TY_VOID || owned_type(c, init.type))
-            fail(c, global->expression->pos, "Global initializer needs a non-resource value");
+            fail(c, (Position){global->unit, global->name_offset},
+                 "Global initializer needs a non-resource value");
         EMIT(&g, RETURN, init.reg, 0, 0, 0);
         fn->result = global->type = init.type;
         global->initializer = function_add(c, fn);

@@ -58,16 +58,10 @@ static void add_dynamic_symbol(FpnBuffer *file, size_t string_start, Elf64_Sym *
     fpn_append(file, "", 1);
 }
 
-static bool file_name(FpasString file, const char *name)
-{
-    size_t length = strlen(name);
-    return file.bytes != NULL && file.length == length && memcmp(file.bytes, name, length) == 0;
-}
-
 static bool needs_library(const FpnCode *code, const char *name)
 {
     for (size_t index = 0; index < code->platform_symbol_count; ++index)
-        if (file_name(code->platform_symbols[index].file, name))
+        if (fpas_string_equals_cstr(code->platform_symbols[index].file, name))
             return true;
     return false;
 }

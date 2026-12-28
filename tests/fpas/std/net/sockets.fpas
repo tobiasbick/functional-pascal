@@ -2,9 +2,12 @@
 
 unit Tests.Fpas.Std.Net.Sockets;
 
+uses Std.Execution.Tasks as Tasks;
+uses Std.Execution.Timers as Timers;
 uses Std.Net.Sockets as Tcp;
 uses Std.Test as Test;
 uses Std.Test.Assert as Assert;
+uses Std.Time as Time;
 
 function ReadExactly(Stream: Tcp.TcpStream; Count: uint64): array of uint8;
 begin
@@ -110,6 +113,81 @@ begin
   Assert.IsTrue(Tcp.ShutdownWrite(Client).Unwrap());
   Assert.Equal(array.CreateFilled(cast Sent as int64, cast 255 as uint8), ReadExactly(Peer, Sent));
   Assert.Equal(0, Tcp.Read(Peer, 8, 2000).Unwrap().Length());
+end procedure;
+
+function AcceptAndClose(
+  Channel: Tcp.ListenerChannel;
+  TimeoutMs: uint64
+): result of (boolean, Tcp.SocketError);
+begin
+  using const Peer: Tcp.TcpStream := try Channel.Accept(TimeoutMs);
+  return Ok(true);
+end function;
+
+@Test.Fact
+procedure ShareListenerHandlesTimeoutBusyCancellationClosedAndRefused();
+begin
+  var BoundPort: uint16 := 0;
+  var StaleChannel: option of Tcp.ListenerChannel := None;
+
+  begin
+    using const Server: Tcp.TcpListener := Tcp.ListenTcp(
+      Tcp.Endpoint(Address := '127.0.0.1', Port := 0)
+    ).Unwrap();
+    BoundPort := Tcp.LocalPort(Server).Unwrap();
+    const At: Tcp.Endpoint := Tcp.Endpoint(Address := '127.0.0.1', Port := BoundPort);
+    const Channel: Tcp.ListenerChannel := Tcp.ShareListener(Server).Unwrap();
+    StaleChannel := Some(Channel);
+
+    // Immediate timeout on empty listener.
+    Assert.IsTrue(Channel.Accept(0) is Error(Tcp.SocketError.Timeout));
+
+    // Concurrent accept + client connect, plus Read(..., 0, 0) -> Limit.
+    const Accepted: boolean := Tasks.Run(
+      function(Scope: Tasks.Scope): result of (boolean, Tcp.SocketError) begin
+        const Waiter: Tasks.Handle of (boolean, Tcp.SocketError) := Tasks.Start(
+          Scope, function(): result of (boolean, Tcp.SocketError) begin
+            return AcceptAndClose(Channel, 2000);
+          end function
+        );
+        discard Timers.Sleep(Time.FromMilliseconds(20)).Unwrap();
+        // A second accept while the waiter holds the listener returns Busy.
+        Assert.IsTrue(AcceptAndClose(Channel, 50) is Error(Tcp.SocketError.Busy));
+        using const Client: Tcp.TcpStream := try Tcp.ConnectTcp(At, 2000);
+        Assert.IsTrue(Tcp.Read(Client, 0, 0) is Error(Tcp.SocketError.Limit));
+        return Tasks.Join(Waiter).Unwrap();
+      end function, 2
+    ).Unwrap();
+    Assert.IsTrue(Accepted);
+
+    // Cancellation stops a pending Accept cleanly.
+    const Cancelled: boolean := Tasks.Run(
+      function(Scope: Tasks.Scope): result of (boolean, Tcp.SocketError) begin
+        const Pending: Tasks.Handle of (boolean, Tcp.SocketError) := Tasks.Start(
+          Scope, function(): result of (boolean, Tcp.SocketError) begin
+            return AcceptAndClose(Channel, 5000);
+          end function
+        );
+        discard Timers.Sleep(Time.FromMilliseconds(20)).Unwrap();
+        Tasks.Cancel(Pending);
+        return Ok(Tasks.Join(Pending) is None);
+      end function, 1
+    ).Unwrap();
+    Assert.IsTrue(Cancelled);
+  end;
+
+  // Stale ListenerChannel after owner scope closes returns ConnectionClosed.
+  Assert.IsTrue(StaleChannel.Unwrap().Accept(50) is Error(Tcp.SocketError.ConnectionClosed));
+
+  // Connecting to a closed loopback port fails (ConnectionRefused or Timeout/Other on slow firewalls).
+  case Tcp.ConnectTcp(Tcp.Endpoint(Address := '127.0.0.1', Port := BoundPort), 500) of
+    when Error(const Cause: Tcp.SocketError):
+      Assert.IsTrue(
+        Cause in [Tcp.SocketError.ConnectionRefused, Tcp.SocketError.Timeout, Tcp.SocketError.Other]
+      );
+    when Ok(_):
+      Assert.Fail('Expected connection to closed port to fail');
+  end case;
 end procedure;
 
 end unit;

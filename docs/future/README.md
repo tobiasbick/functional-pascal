@@ -10,11 +10,9 @@ Use this index for open work and deferred decisions. The [handbook](../pascal/RE
 | [CUI upstream bugs](cui-upstream-bugs.md) | Verify symptoms and search existing reports before filing |
 | [CUI pull request checklist](cui-checklist.md) | Check regressions and evidence for a proposed upstream fix |
 | [Dogfooding gaps](dogfooding-gaps.md) | Gaps found in FPAS applications and tests |
+| [Agent-friendly tooling review](agent-reviews.md) | Deferred language, CLI, documentation, standard library and dependency proposals |
 | [GUI behavior tests](gui-behavior-tests.md) | Test the public GUI driver and isolated widget behavior |
-| [Muse Glimmer agent review](muse-glimmer.md) | Agent-friendly language, CLI, documentation and dependency proposals |
-| [NemoChonk-Nano-95B-A7B agent review](nemochonk-nano-95b-a7b.md) | Agent-friendly language, CLI and documentation proposals |
 | [Pure functions and referential transparency](pure-functions/README.md) | Check effects, prove when a call can be replaced by its value and verify the guarantees across units and native targets |
-| [Qwen4-35B-A3B review](qwen4-35b-a3b.md) | Deferred decisions on extension methods, the terminal escape character and reproducible dependencies |
 | [Runtime gaps](runtime-gaps.md) | Native targets, static ELF linking, deferred execution features and unchecked FPASM pointers |
 | [Scientific computing](science/README.md) | Quantities, performance, linear algebra, numerics, statistics, physics, signals, chemistry, geography, astronomy and dimensional analysis |
 | [TrueType gaps](truetype-gaps.md) | Reconsider multi-channel signed distance fields only if an application shows excessive corner rounding |

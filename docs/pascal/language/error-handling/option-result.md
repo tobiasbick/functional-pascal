@@ -27,7 +27,7 @@ Only error families satisfy that constraint.
   - `Res.Unwrap(): T` — returns the `Ok` payload or aborts with `panic` (`FP5103`)
     on `Error`. The diagnostic shows a bounded preview of the error value.
     For an I/O error, the preview includes the variant and any OS error code.
-- For typed error domains, declare an `error ... end error` family; see
+- For expected error domains, declare an `error ... end error` family; see
   [enums and error families](../types/enums.md#error-families).
 
 ## Propagation with `try`

@@ -299,17 +299,27 @@ public procedure WaitFor(Gate: Mem.Address; Index: uint64; Milliseconds: uint64)
 begin
 #if target.os = 'windows'
   // A zero result reports a timeout through GetLastError. The caller rechecks either way.
-  discard Sleep(Signal(Gate, Index), Gate, cast Milliseconds as uint32, cast 0 as uint32);
+  const Limit: uint32 := if Milliseconds > cast $fffffffe as uint64 then
+    cast $ffffffff as uint32
+  else
+    cast Milliseconds as uint32
+  end if;
+  discard Sleep(Signal(Gate, Index), Gate, Limit, cast 0 as uint32);
 #else
   // Condition variables are initialized with CLOCK_MONOTONIC (1).
   const Deadline: Mem.Address := Mem.Stack(16);
   if ClockGet(cast 1 as int32, Deadline) <> cast 0 as int32 then
     AbortProcess();
   end if;
-  var Seconds: uint64 := Mem.LoadU64(
-    Deadline,
-    cast 0 as uint64
-  ) + Milliseconds div cast 1000 as uint64;
+  const NowSec: uint64 := Mem.LoadU64(Deadline, cast 0 as uint64);
+  const AddSec: uint64 := Milliseconds div cast 1000 as uint64;
+  const MaxSigned: uint64 := cast $7fffffffffffffff as uint64;
+  if (NowSec >= MaxSigned) or (AddSec > MaxSigned - NowSec - cast 1 as uint64) then
+    Wait(Gate, Index);
+    return;
+  end if;
+
+  var Seconds: uint64 := NowSec + AddSec;
   const Now: uint64 := Mem.LoadU64(Deadline, cast 8 as uint64);
   var Nanos: uint64 := Now + (Milliseconds mod cast 1000 as uint64) * cast 1000000 as uint64;
   if Nanos >= cast 1000000000 as uint64 then

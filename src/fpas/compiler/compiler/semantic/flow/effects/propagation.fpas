@@ -3,7 +3,9 @@
 unit Compiler.Semantic.Flow.Effects.Propagation;
 
 uses Std.Collections.ArrayList as ArrayList;
+uses Std.Collections.Arrays as Arrays;
 uses Std.Collections.LinkedHashMap as Maps;
+uses Std.Text.Format as Format;
 
 uses Compiler.Semantic.Flow.Effects as Effects;
 uses Compiler.Semantic.Flow.Effects.Graphs as Graphs;
@@ -33,6 +35,12 @@ begin
   for Part: int64 in Shape.Parts do
     const Component: Types.TypeInfo := Types.Read(Store, Part);
     Hash := (Hash shl 5) xor Maps.HashInt64(
+      Types.TagCode(Component.Tag)
+    ) xor Maps.HashInt64(
+      Component.Parts.Length()
+    ) xor Maps.HashInt64(
+      Component.Borrows.Length()
+    ) xor Maps.HashInt64(
       Component.Declaration
     ) xor Maps.HashText(Component.Name);
   end for;
@@ -109,17 +117,17 @@ begin
 end function;
 
 procedure AddSigNode(
-  var Map: Maps.Table of (string, array of int64);
+  var Map: Maps.Table of (string, dict of int64 to boolean);
   SigKey: string;
   NodeId: int64
 );
 begin
-  var Items: array of int64 := case Maps.TryGet(Map, SigKey) of
-    when Some(const Existing: array of int64): Existing;
-    when None: [];
+  var Items: dict of int64 to boolean := case Maps.TryGet(Map, SigKey) of
+    when Some(const Existing: dict of int64 to boolean): Existing;
+    when None: [:];
   end case;
   if not (NodeId in Items) then
-    Items := Items + [NodeId];
+    Items[NodeId] := true;
     Maps.Set(var Map, SigKey, Items);
   end if;
 end procedure;
@@ -203,48 +211,97 @@ begin
   return Bits;
 end function;
 
-procedure SortIndirects(var Items: array of Model.SymbolIndirect);
+function IndirectBefore(Left: Model.SymbolIndirect; Right: Model.SymbolIndirect): boolean;
 begin
-  for I: int64 := 1 to Items.Length() - 1 do
-    const Key: Model.SymbolIndirect := Items[I];
-    var J: int64 := I - 1;
-    while (J >= 0) and ((Items[J].Slot > Key.Slot)
-      or ((Items[J].Slot = Key.Slot) and (Items[J].SigKey > Key.SigKey))) do
-      Items[J + 1] := Items[J];
-      J := J - 1;
-    end while;
+  return (Left.Slot < Right.Slot) or ((Left.Slot = Right.Slot) and (Left.SigKey < Right.SigKey));
+end function;
 
-    Items[J + 1] := Key;
-  end for;
-end procedure;
-
-procedure SortCallableEffects(var Items: array of Model.CallableEffect);
+function CallableEffectBefore(Left: Model.CallableEffect; Right: Model.CallableEffect): boolean;
 begin
-  for I: int64 := 1 to Items.Length() - 1 do
-    const Key: Model.CallableEffect := Items[I];
-    var J: int64 := I - 1;
-    while (J >= 0) and (Items[J].SigKey > Key.SigKey) do
-      Items[J + 1] := Items[J];
-      J := J - 1;
-    end while;
+  return Left.SigKey < Right.SigKey;
+end function;
 
-    Items[J + 1] := Key;
-  end for;
-end procedure;
-
-procedure SortStrings(var Items: array of string);
+function StringBefore(Left: string; Right: string): boolean;
 begin
-  for I: int64 := 1 to Items.Length() - 1 do
-    const Key: string := Items[I];
-    var J: int64 := I - 1;
-    while (J >= 0) and (Items[J] > Key) do
-      Items[J + 1] := Items[J];
-      J := J - 1;
-    end while;
+  return Left < Right;
+end function;
 
-    Items[J + 1] := Key;
-  end for;
-end procedure;
+function AddMatchingEdges(
+  State: Model.WorkspaceSemantics;
+  var KeyCache: Maps.Table of (int64, string);
+  Targets: Graphs.EdgeMap;
+  CleanTargetsBySig: Maps.Table of (string, dict of int64 to boolean);
+  Signature: int64;
+  CallerId: int64;
+  var Callers: Graphs.EdgeMap;
+  var Dependencies: Graphs.EdgeMap
+): boolean;
+begin
+  var MatchedAny: boolean := false;
+  case Maps.TryGet(Targets, Signature) of
+    when Some(const Matches: dict of int64 to boolean):
+      MatchedAny := true;
+      for TargetId: int64 in Matches do
+        Graphs.AddEdge(var Callers, TargetId, CallerId);
+        Graphs.AddEdge(var Dependencies, CallerId, TargetId);
+      end for;
+    when None:
+      null;
+  end case;
+
+  if Maps.Length(CleanTargetsBySig) > 0 then
+    const SigKey: string := Graphs.CanonicalTypeKeyCached(var KeyCache, State, Signature);
+    case Maps.TryGet(CleanTargetsBySig, SigKey) of
+      when Some(const Matches: dict of int64 to boolean):
+        MatchedAny := true;
+        for TargetId: int64 in Matches do
+          Graphs.AddEdge(var Callers, TargetId, CallerId);
+          Graphs.AddEdge(var Dependencies, CallerId, TargetId);
+        end for;
+      when None:
+        null;
+    end case;
+  end if;
+
+  return MatchedAny;
+end function;
+
+function FindHostTarget(
+  State: Model.WorkspaceSemantics;
+  var KeyCache: Maps.Table of (int64, string);
+  Targets: Graphs.EdgeMap;
+  CleanTargetsBySig: Maps.Table of (string, dict of int64 to boolean);
+  Host: Graphs.FlagSet;
+  Signature: int64
+): int64;
+begin
+  case Maps.TryGet(Targets, Signature) of
+    when Some(const Matches: dict of int64 to boolean):
+      for TargetId: int64 in Matches do
+        if Maps.Contains(Host, TargetId) then
+          return TargetId;
+        end if;
+      end for;
+    when None:
+      null;
+  end case;
+
+  if Maps.Length(CleanTargetsBySig) > 0 then
+    const SigKey: string := Graphs.CanonicalTypeKeyCached(var KeyCache, State, Signature);
+    case Maps.TryGet(CleanTargetsBySig, SigKey) of
+      when Some(const Matches: dict of int64 to boolean):
+        for TargetId: int64 in Matches do
+          if Maps.Contains(Host, TargetId) then
+            return TargetId;
+          end if;
+        end for;
+      when None:
+        null;
+    end case;
+  end if;
+
+  return -1;
+end function;
 
 type CallableOrigin = enum
   Unknown;
@@ -357,15 +414,30 @@ begin
     Calls.Collect(var State)
   end if;
   const Targets: Graphs.EdgeMap := CallTargets(State, Implied.Targets, Implied.ExpandedUnits);
-  var ActiveTargetsBySig: Maps.Table of (string, array of int64) := Maps.Empty(Maps.HashText);
-  for Group: Maps.Entry of (int64, dict of int64 to boolean) in Maps.Entries(Targets) do
-    const SigKey: string := Graphs.CanonicalTypeKey(State, Group.Key);
-    for TargetId: int64 in Group.Value do
-      AddSigNode(var ActiveTargetsBySig, SigKey, TargetId);
-    end for;
+  var KeyCache: Maps.Table of (int64, string) := Maps.Empty(Maps.HashInt64);
+  var HasCleanUnits: boolean := false;
+  for Item: Model.UnitSemantics in State.Units do
+    if not ActiveUnit(Item, Implied.ExpandedUnits) then
+      HasCleanUnits := true;
+      break;
+    end if;
   end for;
 
-  var CleanTargetsBySig: Maps.Table of (string, array of int64) := Maps.Empty(Maps.HashText);
+  var ActiveTargetsBySig: Maps.Table of (string, dict of int64 to boolean) := Maps.Empty(
+    Maps.HashText
+  );
+  if HasCleanUnits then
+    for Group: Maps.Entry of (int64, dict of int64 to boolean) in Maps.Entries(Targets) do
+      const SigKey: string := Graphs.CanonicalTypeKeyCached(var KeyCache, State, Group.Key);
+      for TargetId: int64 in Group.Value do
+        AddSigNode(var ActiveTargetsBySig, SigKey, TargetId);
+      end for;
+    end for;
+  end if;
+
+  var CleanTargetsBySig: Maps.Table of (string, dict of int64 to boolean) := Maps.Empty(
+    Maps.HashText
+  );
   var Callers: Graphs.EdgeMap := Maps.Empty(Maps.HashInt64);
   var Direct: Graphs.FlagSet := Maps.Empty(Maps.HashInt64);
   var CpuHost: Graphs.FlagSet := Maps.Empty(Maps.HashInt64);
@@ -436,7 +508,7 @@ begin
 
       const SymId: int64 := Item.Symbols[Ind.Slot];
       case Maps.TryGet(ActiveTargetsBySig, Ind.SigKey) of
-        when Some(const Matches: array of int64):
+        when Some(const Matches: dict of int64 to boolean):
           for TargetId: int64 in Matches do
             Graphs.AddEdge(var Callers, TargetId, SymId);
             Graphs.AddEdge(var Dependencies, SymId, TargetId);
@@ -446,7 +518,7 @@ begin
       end case;
 
       case Maps.TryGet(CleanTargetsBySig, Ind.SigKey) of
-        when Some(const Matches: array of int64):
+        when Some(const Matches: dict of int64 to boolean):
           for TargetId: int64 in Matches do
             Graphs.AddEdge(var Callers, TargetId, SymId);
             Graphs.AddEdge(var Dependencies, SymId, TargetId);
@@ -543,30 +615,16 @@ begin
         AddFlag(var UnknownOrigin, Use.Owner);
       end if;
 
-      var MatchedAny: boolean := false;
-      case Maps.TryGet(Targets, Use.Signature) of
-        when Some(const Matches: dict of int64 to boolean):
-          MatchedAny := true;
-          for TargetId: int64 in Matches do
-            Graphs.AddEdge(var Callers, TargetId, Use.Owner);
-            Graphs.AddEdge(var Dependencies, Use.Owner, TargetId);
-          end for;
-        when None:
-          null;
-      end case;
-
-      const SigKey: string := Graphs.CanonicalTypeKey(State, Use.Signature);
-      case Maps.TryGet(CleanTargetsBySig, SigKey) of
-        when Some(const Matches: array of int64):
-          MatchedAny := true;
-          for TargetId: int64 in Matches do
-            Graphs.AddEdge(var Callers, TargetId, Use.Owner);
-            Graphs.AddEdge(var Dependencies, Use.Owner, TargetId);
-          end for;
-        when None:
-          null;
-      end case;
-
+      const MatchedAny: boolean := AddMatchingEdges(
+        State,
+        var KeyCache,
+        Targets,
+        CleanTargetsBySig,
+        Use.Signature,
+        Use.Owner,
+        var Callers,
+        var Dependencies
+      );
       if not MatchedAny and not Types.Generic(State.TypeTable, Use.Signature) then
         AddFlag(var MissingTarget, Use.Owner);
         AddFlag(var UnknownOrigin, Use.Owner);
@@ -582,30 +640,16 @@ begin
 
   for Slot: int64 := 0 to ArrayList.Length(Implied.Dispatches) - 1 do
     const Use: Calls.Dispatch := ArrayList.Get(Implied.Dispatches, Slot);
-    var MatchedAny: boolean := false;
-    case Maps.TryGet(Targets, Use.Signature) of
-      when Some(const Matches: dict of int64 to boolean):
-        MatchedAny := true;
-        for TargetId: int64 in Matches do
-          Graphs.AddEdge(var Callers, TargetId, Use.Caller);
-          Graphs.AddEdge(var Dependencies, Use.Caller, TargetId);
-        end for;
-      when None:
-        null;
-    end case;
-
-    const SigKey: string := Graphs.CanonicalTypeKey(State, Use.Signature);
-    case Maps.TryGet(CleanTargetsBySig, SigKey) of
-      when Some(const Matches: array of int64):
-        MatchedAny := true;
-        for TargetId: int64 in Matches do
-          Graphs.AddEdge(var Callers, TargetId, Use.Caller);
-          Graphs.AddEdge(var Dependencies, Use.Caller, TargetId);
-        end for;
-      when None:
-        null;
-    end case;
-
+    const MatchedAny: boolean := AddMatchingEdges(
+      State,
+      var KeyCache,
+      Targets,
+      CleanTargetsBySig,
+      Use.Signature,
+      Use.Caller,
+      var Callers,
+      var Dependencies
+    );
     if not MatchedAny then
       AddFlag(var MissingTarget, Use.Caller);
       AddFlag(var UnknownOrigin, Use.Caller);
@@ -650,43 +694,21 @@ begin
       continue;
     end if;
 
-    var Reported: boolean := false;
-    case Maps.TryGet(Targets, Use.Signature) of
-      when Some(const Matches: dict of int64 to boolean):
-        for TargetId: int64 in Matches do
-          if Maps.Contains(Host, TargetId) then
-            RejectContract(
-              var State,
-              Use.UnitId,
-              Use.ContractAt,
-              Graphs.FindRestriction(TargetId, Dependencies, Restrictions)
-            );
-            Reported := true;
-            break;
-          end if;
-        end for;
-      when None:
-        null;
-    end case;
-
-    if not Reported then
-      const SigKey: string := Graphs.CanonicalTypeKey(State, Use.Signature);
-      case Maps.TryGet(CleanTargetsBySig, SigKey) of
-        when Some(const Matches: array of int64):
-          for TargetId: int64 in Matches do
-            if Maps.Contains(Host, TargetId) then
-              RejectContract(
-                var State,
-                Use.UnitId,
-                Use.ContractAt,
-                Graphs.FindRestriction(TargetId, Dependencies, Restrictions)
-              );
-              break;
-            end if;
-          end for;
-        when None:
-          null;
-      end case;
+    const HostTarget: int64 := FindHostTarget(
+      State,
+      var KeyCache,
+      Targets,
+      CleanTargetsBySig,
+      Host,
+      Use.Signature
+    );
+    if HostTarget >= 0 then
+      RejectContract(
+        var State,
+        Use.UnitId,
+        Use.ContractAt,
+        Graphs.FindRestriction(HostTarget, Dependencies, Restrictions)
+      );
     end if;
   end for;
 
@@ -744,45 +766,22 @@ begin
         continue;
       end if;
 
-      var Reported: boolean := false;
-      case Maps.TryGet(Targets, Use.Signature) of
-        when Some(const Matches: dict of int64 to boolean):
-          for TargetId: int64 in Matches do
-            if Maps.Contains(Host, TargetId) then
-              var Item: Model.UnitSemantics := State.Units[Slot];
-              CheckContract(
-                var Item,
-                Use.ContractAt,
-                Graphs.FindRestriction(TargetId, Dependencies, Restrictions)
-              );
-              State.Units[Slot] := Item;
-              Reported := true;
-              break;
-            end if;
-          end for;
-        when None:
-          null;
-      end case;
-
-      if not Reported then
-        const SigKey: string := Graphs.CanonicalTypeKey(State, Use.Signature);
-        case Maps.TryGet(CleanTargetsBySig, SigKey) of
-          when Some(const Matches: array of int64):
-            for TargetId: int64 in Matches do
-              if Maps.Contains(Host, TargetId) then
-                var Item: Model.UnitSemantics := State.Units[Slot];
-                CheckContract(
-                  var Item,
-                  Use.ContractAt,
-                  Graphs.FindRestriction(TargetId, Dependencies, Restrictions)
-                );
-                State.Units[Slot] := Item;
-                break;
-              end if;
-            end for;
-          when None:
-            null;
-        end case;
+      const HostTarget: int64 := FindHostTarget(
+        State,
+        var KeyCache,
+        Targets,
+        CleanTargetsBySig,
+        Host,
+        Use.Signature
+      );
+      if HostTarget >= 0 then
+        var Item: Model.UnitSemantics := State.Units[Slot];
+        CheckContract(
+          var Item,
+          Use.ContractAt,
+          Graphs.FindRestriction(HostTarget, Dependencies, Restrictions)
+        );
+        State.Units[Slot] := Item;
       end if;
     end for;
 
@@ -818,7 +817,7 @@ begin
       continue;
     end if;
 
-    const SigKey: string := Graphs.CanonicalTypeKey(State, Group.Key);
+    const SigKey: string := Graphs.CanonicalTypeKeyCached(var KeyCache, State, Group.Key);
     for TargetId: int64 in Group.Value do
       const OwnerUnit: int64 := TargetOwnerUnit(State, Implied, TargetId);
       if (OwnerUnit < 0) or (OwnerUnit >= State.Units.Length())
@@ -857,16 +856,18 @@ begin
   end for;
 
   // Group implied dispatches by owning unit for indirect export and check summaries.
-  var DispatchesByUnit: array of array of Calls.Dispatch := array.CreateFilled(
+  var DispatchesByUnit: array of ArrayList.Buffer of Calls.Dispatch := array.CreateFilled(
     State.Units.Length(),
-    []
+    ArrayList.Empty()
   );
   for Slot: int64 := 0 to ArrayList.Length(Implied.Dispatches) - 1 do
     const Use: Calls.Dispatch := ArrayList.Get(Implied.Dispatches, Slot);
     if (Use.UnitId >= 0) and (Use.UnitId < State.Units.Length())
       and not State.Units[Use.UnitId].FlowValidated
     then
-      DispatchesByUnit[Use.UnitId] := DispatchesByUnit[Use.UnitId] + [Use];
+      var Buf: ArrayList.Buffer of Calls.Dispatch := DispatchesByUnit[Use.UnitId];
+      ArrayList.Append(var Buf, Use);
+      DispatchesByUnit[Use.UnitId] := Buf;
     end if;
   end for;
 
@@ -921,22 +922,26 @@ begin
     Item.ExportEffects := ArrayList.Finish(ExportEffectsBuf);
 
     // Build CallableTargets list sorted by SigKey.
-    var CallableList: array of Model.CallableEffect := [];
+    var CallableBuf: ArrayList.Buffer of Model.CallableEffect := ArrayList.Empty();
     for Row: Maps.Entry of (string, Model.CallableEffect) in Maps.Entries(
       CallablesByUnit[UnitId]
     ) do
-      CallableList := CallableList + [Row.Value];
+      ArrayList.Append(var CallableBuf, Row.Value);
     end for;
 
-    SortCallableEffects(var CallableList);
-    Item.CallableTargets := CallableList;
+    Item.CallableTargets := Arrays.SortBy(
+      ArrayList.Finish(CallableBuf),
+      CallableEffectBefore
+    );
 
     // Build ExportIndirects and IndirectCheckSigs only if this unit has indirect calls.
-    const UnitDispatches: array of Calls.Dispatch := DispatchesByUnit[UnitId];
-    var IndirectOwners: Maps.Table of (string, array of int64) := Maps.Empty(Maps.HashText);
+    const UnitDispatches: ArrayList.Buffer of Calls.Dispatch := DispatchesByUnit[UnitId];
+    var IndirectOwners: Maps.Table of (string, dict of int64 to boolean) := Maps.Empty(
+      Maps.HashText
+    );
     var CheckSigSet: dict of string to boolean := [:];
     var SensitiveSeeds: ArrayList.Buffer of int64 := ArrayList.Empty();
-    if (Item.IndirectCalls.Length() > 0) or (UnitDispatches.Length() > 0) then
+    if (Item.IndirectCalls.Length() > 0) or (ArrayList.Length(UnitDispatches) > 0) then
       for Group: array of int64 in Item.ParallelGroups do
         for Binding: int64 in Group do
           ArrayList.Append(var SensitiveSeeds, Binding);
@@ -982,21 +987,22 @@ begin
           continue;
         end if;
 
-        const SigKey: string := Graphs.CanonicalTypeKey(State, Use.Signature);
+        const SigKey: string := Graphs.CanonicalTypeKeyCached(var KeyCache, State, Use.Signature);
         AddSigNode(var IndirectOwners, SigKey, Use.Owner);
         if (Use.ContractAt >= 0) or Use.CpuOnly or Maps.Contains(Sensitive, Use.Owner) then
           CheckSigSet[SigKey] := true;
         end if;
       end for;
 
-      for Use: Calls.Dispatch in UnitDispatches do
+      for DispatchAt: int64 := 0 to ArrayList.Length(UnitDispatches) - 1 do
+        const Use: Calls.Dispatch := ArrayList.Get(UnitDispatches, DispatchAt);
         if Types.Generic(State.TypeTable, Use.Signature)
           or Types.Open(State.TypeTable, Use.Signature)
         then
           continue;
         end if;
 
-        const SigKey: string := Graphs.CanonicalTypeKey(State, Use.Signature);
+        const SigKey: string := Graphs.CanonicalTypeKeyCached(var KeyCache, State, Use.Signature);
         AddSigNode(var IndirectOwners, SigKey, Use.Caller);
         if (Use.ContractAt >= 0) or Maps.Contains(Sensitive, Use.Caller) then
           CheckSigSet[SigKey] := true;
@@ -1004,20 +1010,33 @@ begin
       end for;
     end if;
 
-    var IndirectList: array of Model.SymbolIndirect := [];
+    var IndirectBuf: ArrayList.Buffer of Model.SymbolIndirect := ArrayList.Empty();
     if Maps.Length(IndirectOwners) > 0 then
       var InterfaceSlotBySym: Maps.Table of (int64, int64) := Maps.Empty(Maps.HashInt64);
       for Slot: int64 := 0 to InterfaceLimit - 1 do
         Maps.Set(var InterfaceSlotBySym, Item.Symbols[Slot], Slot);
       end for;
 
-      for Row: Maps.Entry of (string, array of int64) in Maps.Entries(IndirectOwners) do
-        const SigKey: string := Row.Key;
+      var SigsByOwner: Maps.Table of (int64, ArrayList.Buffer of string) := Maps.Empty(
+        Maps.HashInt64
+      );
+      for Row: Maps.Entry of (string, dict of int64 to boolean) in Maps.Entries(IndirectOwners) do
+        for OwnerId: int64 in Row.Value do
+          var List: ArrayList.Buffer of string := case Maps.TryGet(SigsByOwner, OwnerId) of
+            when Some(const Existing: ArrayList.Buffer of string): Existing;
+            when None: ArrayList.Empty();
+          end case;
+          ArrayList.Append(var List, Row.Key);
+          Maps.Set(var SigsByOwner, OwnerId, List);
+        end for;
+      end for;
+
+      var Emitted: Maps.Table of (string, boolean) := Maps.Empty(Maps.HashText);
+      for Row: Maps.Entry of (int64, ArrayList.Buffer of string) in Maps.Entries(SigsByOwner) do
+        const OwnerSigs: array of string := ArrayList.Finish(Row.Value);
         var Seen: Graphs.FlagSet := Maps.Empty(Maps.HashInt64);
         var Queue: ArrayList.Buffer of int64 := ArrayList.Empty();
-        for OwnerId: int64 in Row.Value do
-          ArrayList.Append(var Queue, OwnerId);
-        end for;
+        ArrayList.Append(var Queue, Row.Key);
 
         var Pos: int64 := 0;
         while Pos < ArrayList.Length(Queue) do
@@ -1030,9 +1049,16 @@ begin
           Maps.Set(var Seen, Current, true);
           case Maps.TryGet(InterfaceSlotBySym, Current) of
             when Some(const Slot: int64):
-              IndirectList := IndirectList + [
-                Model.SymbolIndirect(Slot := Slot, SigKey := SigKey)
-              ];
+              for SigKey: string in OwnerSigs do
+                const DedupKey: string := Format.Int64(Slot, Format.Radix.Decimal) + ':' + SigKey;
+                if not Maps.Contains(Emitted, DedupKey) then
+                  Maps.Set(var Emitted, DedupKey, true);
+                  ArrayList.Append(
+                    var IndirectBuf,
+                    Model.SymbolIndirect(Slot := Slot, SigKey := SigKey)
+                  );
+                end if;
+              end for;
             when None:
               null;
           end case;
@@ -1054,16 +1080,14 @@ begin
       end for;
     end if;
 
-    SortIndirects(var IndirectList);
-    Item.ExportIndirects := IndirectList;
+    Item.ExportIndirects := Arrays.SortBy(ArrayList.Finish(IndirectBuf), IndirectBefore);
 
-    var CheckSigs: array of string := [];
+    var CheckSigBuf: ArrayList.Buffer of string := ArrayList.Empty();
     for SigKey: string in CheckSigSet do
-      CheckSigs := CheckSigs + [SigKey];
+      ArrayList.Append(var CheckSigBuf, SigKey);
     end for;
 
-    SortStrings(var CheckSigs);
-    Item.IndirectCheckSigs := CheckSigs;
+    Item.IndirectCheckSigs := Arrays.SortBy(ArrayList.Finish(CheckSigBuf), StringBefore);
     State.Units[UnitId] := Item;
   end for;
 end procedure;

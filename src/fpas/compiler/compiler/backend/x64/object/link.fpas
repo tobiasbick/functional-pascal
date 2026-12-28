@@ -35,11 +35,6 @@ public const LinkTypeId32: uint64 := Code.TargetTypeId32;
 public const LinkTrap: uint64 := Code.TargetTrap;
 public const LinkCLibrary: uint64 := Code.TargetCLibrary;
 
-type RoutineRef = record
-  public BundleIndex: int64;
-  public RoutineIndex: int64;
-end record;
-
 type ResolvedBundle = record
   public Ready: boolean := false;
   public Names: array of uint64 := [];
@@ -51,7 +46,7 @@ type ResolvedBundle = record
 end record;
 
 var Bundles: ArrayList.Buffer of UnitObject.Bundle := ArrayList.Empty();
-var ByName: dict of string to RoutineRef := [:];
+var ByName: dict of string to ObjectManifest.RoutineRef := [:];
 var ProgRoutines: dict of string to uint64 := [:];
 var ProgRoutineNames: array of string := [];
 var SlotBundle: array of int64 := [];
@@ -153,49 +148,6 @@ begin
   ArrayList.Append(var Bundles, Bundle);
 end procedure;
 
-function ProgramUsesParallel(Prog: Program.Module): boolean;
-begin
-  if Prog.Graphs.Length() > 0 then
-    return true;
-  end if;
-
-  for Routine: Program.Routine in Prog.Routines do
-    if Routine.Runtime or Routine.Omitted or Routine.Prebuilt then
-      continue;
-    end if;
-
-    for Body: Ssa.Block in Routine.Graph.Blocks do
-      for Step: Ssa.Instruction in Body.Operations do
-        if Step.Kind in [Op.RunGraph, Op.RunBatch, Op.TaskCall, Op.GenerateParallel] then
-          return true;
-        end if;
-      end for;
-    end for;
-  end for;
-
-  return false;
-end function;
-
-procedure BuildBundleIndex(ModeReject: int64);
-begin
-  ByName := [:];
-  for B: int64 := 0 to ArrayList.Length(Bundles) - 1 do
-    const Bundle: UnitObject.Bundle := ArrayList.Get(Bundles, B);
-    for I: int64 := 0 to Bundle.Routines.Length() - 1 do
-      const Name: string := Bundle.Routines[I].Name;
-      if Name in ByName then
-        if not Strings.StartsWith(Name, 'g:') then
-          ByName[Name] := RoutineRef(BundleIndex := -1, RoutineIndex := -1);
-        elsif (Bundle.Routines[I].Flags and ModeReject) = 0 then
-          ByName[Name] := RoutineRef(BundleIndex := B, RoutineIndex := I);
-        end if;
-      else
-        ByName[Name] := RoutineRef(BundleIndex := B, RoutineIndex := I);
-      end if;
-    end for;
-  end for;
-end procedure;
-
 // Index the active program's unique routine names before linking.
 // When InstallIndex already populated tables from ObjectManifest, skip duplicate scanning.
 public procedure IndexProgram(Prog: Program.Module);
@@ -242,13 +194,14 @@ begin
     end if;
   end for;
 
-  const ParallelProgram: boolean := ProgramUsesParallel(Prog);
+  const ParallelProgram: boolean := ObjectManifest.ProgramUsesParallel(Prog);
   const FirstReject: int64 := if ParallelProgram then
     UnitObject.FlagSerialOnly
   else
     UnitObject.FlagNoTailCalls
   end if;
-  BuildBundleIndex(FirstReject);
+  const BundleArray: array of UnitObject.Bundle := ArrayList.Finish(Bundles);
+  ByName := ObjectManifest.BuildRoutineIndex(BundleArray, FirstReject);
   if not ParallelProgram then
     for I: int64 := 0 to RCount - 1 do
       if not Prog.Routines[I].Prebuilt then
@@ -257,13 +210,11 @@ begin
 
       const Name: string := ProgRoutineNames[I];
       if (Name <> '') and (Name in ByName) then
-        const Ref: RoutineRef := ByName[Name];
+        const Ref: ObjectManifest.RoutineRef := ByName[Name];
         if Ref.BundleIndex >= 0 then
-          const Flags: int64 := ArrayList.Get(
-            Bundles, Ref.BundleIndex
-          ).Routines[Ref.RoutineIndex].Flags;
+          const Flags: int64 := BundleArray[Ref.BundleIndex].Routines[Ref.RoutineIndex].Flags;
           if (Flags and UnitObject.FlagNoTailCalls) <> 0 then
-            BuildBundleIndex(UnitObject.FlagSerialOnly);
+            ByName := ObjectManifest.BuildRoutineIndex(BundleArray, UnitObject.FlagSerialOnly);
             break;
           end if;
         end if;
@@ -284,7 +235,7 @@ begin
   for I: int64 := 0 to RCount - 1 do
     const Name: string := ProgRoutineNames[I];
     if (Name <> '') and (Name in ByName) and (ResolveRoutineName(Name) = cast I as uint64) then
-      const Ref: RoutineRef := ByName[Name];
+      const Ref: ObjectManifest.RoutineRef := ByName[Name];
       if Ref.BundleIndex >= 0 then
         SlotBundle[I] := Ref.BundleIndex;
         SlotRoutine[I] := Ref.RoutineIndex;

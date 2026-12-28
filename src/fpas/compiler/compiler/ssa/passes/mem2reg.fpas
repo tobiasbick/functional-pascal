@@ -132,7 +132,8 @@ begin
     ResetSlots := ArrayList.Empty();
     var NewOps: ArrayList.Buffer of Ssa.Instruction := ArrayList.Empty();
     var BlockChanged: boolean := false;
-    for Step: Ssa.Instruction in Body.Operations do
+    for OpIdx: int64 := 0 to Body.Operations.Length() - 1 do
+      const Step: Ssa.Instruction := Body.Operations[OpIdx];
       if (Step.Kind = Op.SlotStore) and not Escaped[cast Step.Aux0 as int64] then
         const S: int64 := cast Step.Aux0 as int64;
         if not MultiBlock[S] and not LoadBeforeDef[S] then
@@ -141,16 +142,31 @@ begin
           end if;
 
           Current[S] := Step.Inputs[0];
-          BlockChanged := true;
+          if not BlockChanged then
+            for Prev: int64 := 0 to OpIdx - 1 do
+              ArrayList.Append(var NewOps, Body.Operations[Prev]);
+            end for;
+
+            BlockChanged := true;
+          end if;
+
           continue;
         end if;
         var Clean: Ssa.Instruction := Step;
         if Clean.Aux1 <> cast 0 as uint64 then
           Clean.Aux1 := cast 0 as uint64;
-          BlockChanged := true;
+          if not BlockChanged then
+            for Prev: int64 := 0 to OpIdx - 1 do
+              ArrayList.Append(var NewOps, Body.Operations[Prev]);
+            end for;
+
+            BlockChanged := true;
+          end if;
         end if;
 
-        ArrayList.Append(var NewOps, Clean);
+        if BlockChanged then
+          ArrayList.Append(var NewOps, Clean);
+        end if;
       elsif (Step.Kind = Op.SlotClear) and not Escaped[cast Step.Aux0 as int64] then
         const S: int64 := cast Step.Aux0 as int64;
         if not MultiBlock[S] and not LoadBeforeDef[S] then
@@ -159,19 +175,42 @@ begin
           end if;
 
           Current[S] := -2;
-          BlockChanged := true;
+          if not BlockChanged then
+            for Prev: int64 := 0 to OpIdx - 1 do
+              ArrayList.Append(var NewOps, Body.Operations[Prev]);
+            end for;
+
+            BlockChanged := true;
+          end if;
+
           continue;
         end if;
         var Clean: Ssa.Instruction := Step;
         if Clean.Aux1 <> cast 0 as uint64 then
           Clean.Aux1 := cast 0 as uint64;
-          BlockChanged := true;
+          if not BlockChanged then
+            for Prev: int64 := 0 to OpIdx - 1 do
+              ArrayList.Append(var NewOps, Body.Operations[Prev]);
+            end for;
+
+            BlockChanged := true;
+          end if;
         end if;
 
-        ArrayList.Append(var NewOps, Clean);
+        if BlockChanged then
+          ArrayList.Append(var NewOps, Clean);
+        end if;
       elsif (Step.Kind = Op.SlotLoad) and not Escaped[cast Step.Aux0 as int64] then
         const S: int64 := cast Step.Aux0 as int64;
         if not MultiBlock[S] and not LoadBeforeDef[S] and (Current[S] >= 0) then
+          if not BlockChanged then
+            for Prev: int64 := 0 to OpIdx - 1 do
+              ArrayList.Append(var NewOps, Body.Operations[Prev]);
+            end for;
+
+            BlockChanged := true;
+          end if;
+
           ArrayList.Append(
             var NewOps,
             Ssa.Instruction(
@@ -181,9 +220,16 @@ begin
               Pc := Step.Pc
             )
           );
-          BlockChanged := true;
           continue;
         elsif not MultiBlock[S] and not LoadBeforeDef[S] and (Current[S] = -2) then
+          if not BlockChanged then
+            for Prev: int64 := 0 to OpIdx - 1 do
+              ArrayList.Append(var NewOps, Body.Operations[Prev]);
+            end for;
+
+            BlockChanged := true;
+          end if;
+
           ArrayList.Append(
             var NewOps,
             Ssa.Instruction(
@@ -194,18 +240,27 @@ begin
               Pc := Step.Pc
             )
           );
-          BlockChanged := true;
           continue;
         end if;
         var Clean: Ssa.Instruction := Step;
         if Clean.Aux1 <> cast 0 as uint64 then
           Clean.Aux1 := cast 0 as uint64;
-          BlockChanged := true;
+          if not BlockChanged then
+            for Prev: int64 := 0 to OpIdx - 1 do
+              ArrayList.Append(var NewOps, Body.Operations[Prev]);
+            end for;
+
+            BlockChanged := true;
+          end if;
         end if;
 
-        ArrayList.Append(var NewOps, Clean);
+        if BlockChanged then
+          ArrayList.Append(var NewOps, Clean);
+        end if;
       else
-        ArrayList.Append(var NewOps, Step);
+        if BlockChanged then
+          ArrayList.Append(var NewOps, Step);
+        end if;
       end if;
     end for;
 

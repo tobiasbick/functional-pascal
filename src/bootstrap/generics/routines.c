@@ -54,6 +54,21 @@ static void capture_parent(Compiler *c, Function *fn)
 {
     if (!fn->parent)
         return;
+    if (fn->captures.count == 0) {
+        for (Id i = 0; i < fn->parent->captures.count; ++i) {
+            Field field = fn->parent->captures.data[i];
+            field.initial = NULL;
+            PUSH(c, fn->captures, field);
+        }
+        for (Id i = 0; i < fn->parent->parameters.count; ++i) {
+            Field field = fn->parent->parameters.data[i];
+            field.initial = NULL;
+            field.unavailable = field.borrow || owned_type(c, field.type);
+            field.borrow = false;
+            PUSH(c, fn->captures, field);
+        }
+        return;
+    }
     for (Id i = 0; i < fn->parent->captures.count; ++i)
         add_capture(c, fn, fn->parent->captures.data[i]);
     for (Id i = 0; i < fn->parent->parameters.count; ++i) {
@@ -122,11 +137,12 @@ static Function *new_instance(Generator *g, Function *definition, Function *pare
         TypeDeclaration *owner = definition->owner;
         Id shape = applied_type(c, owner, owner->parameters.items.data);
         Id owner_type = resolve_type(c, shape, &fn->bindings, definition->pos);
-        if ((fn->instance || fn->release) && (fn->parameters.data[0].type != owner_type ||
-            fn->parameters.data[0].borrow || strcmp(spelling(c, fn->parameters.data[0].name), "Self") != 0))
-            fail(c, fn->pos, "A method receiver must be Self with the enclosing record type");
         if (fn->release && (fn->parameters.count != 1 || fn->result != TY_VOID))
             fail(c, fn->pos, "Release procedure requires a single value parameter of its record type");
+        if ((fn->instance || fn->release) && (fn->parameters.count == 0 ||
+            fn->parameters.data[0].type != owner_type ||
+            fn->parameters.data[0].borrow || strcmp(spelling(c, fn->parameters.data[0].name), "Self") != 0))
+            fail(c, fn->pos, "A method receiver must be Self with the enclosing record type");
     }
     return fn;
 }
@@ -199,10 +215,12 @@ Function *specialize_lambda(Generator *g, Function *definition)
     TypeBindings local = inference_bindings(g->c, definition->generic, &outer);
     Function *fn = new_instance(g, definition, g->fn, &local, g->fn->checking);
     fn->trim_captures = g->fn->parallel_node || g->fn->trim_captures;
-    bool *names = fn->trim_captures && definition->nested.count ? nested_capture_names(g, definition) : NULL;
+    uint32_t names_gen = 0;
+    uint32_t *names = fn->trim_captures && definition->nested.count
+        ? nested_capture_names(g, definition, &names_gen) : NULL;
     for (Id i = 0; i < g->locals.count; ++i) {
         Local source = g->locals.data[i];
-        if (names && source.graph_input && !names[source.name])
+        if (names && source.graph_input && names[source.name] != names_gen)
             continue;
         Field capture = {.name = source.name, .type = source.slot.type, .binding = source.binding,
                          .constant = source.constant, .graph_input = source.graph_input,

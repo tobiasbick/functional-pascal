@@ -65,13 +65,15 @@ begin
       const Count: int64 := Stream.Count(var Inp);
       for I: int64 := 1 to Count do
         const Source: string := Stream.ReadText(var Inp);
-        if not Fingerprints.MatchesDigest(Source, Stream.ReadFrame(var Inp)) then
+        const Frame: array of uint8 := Stream.ReadFrame(var Inp);
+        if not Inp.Valid or not Fingerprints.MatchesDigest(Source, Frame) then
           return false;
         end if;
       end for;
       const Missing: int64 := Stream.Count(var Inp);
       for I: int64 := 1 to Missing do
-        if Fs.Stat(Stream.ReadText(var Inp)) is Ok(_) then
+        const MissingPath: string := Stream.ReadText(var Inp);
+        if not Inp.Valid or (Fs.Stat(MissingPath) is Ok(_)) then
           return false;
         end if;
       end for;

@@ -386,13 +386,31 @@ begin
   end for;
 end procedure;
 
-// Initialize the linear clamp sampler, descriptor pool, pipeline layout, and 1x1 fallback texture.
-public function Open(Session: Driver.Context; Table: View): result of (boolean, Vulkan.VulkanError);
+// Release all texture slots, fallback resources, descriptors, layouts, and sampler handles.
+procedure ReleaseHandles(Data: Driver.View; Table: View);
 begin
-  if C.Load(Table.Ready) then
-    return Ok(true);
+  Collect(Data, Table, true);
+  const Fallback: cpointer of Slot := C.Element(Table.Slots, 0);
+  if not C.Load(Fallback.Live) then
+    if C.Load(Fallback.View) <> cast 0 as uint64 then
+      Resources.Drop(Data, 'ImageView', Fallback.View);
+    end if;
+
+    if C.Load(Fallback.Allocation.Object) <> cast 0 as uint64 then
+      Memory.Drop(Data, 'Image', Fallback.Allocation);
+    end if;
   end if;
 
+  Resources.Drop(Data, 'DescriptorPool', Table.Pool);
+  Resources.Drop(Data, 'PipelineLayout', Table.Layout);
+  Resources.Drop(Data, 'DescriptorSetLayout', Table.SetLayout);
+  Resources.Drop(Data, 'Sampler', Table.Sampler);
+  C.Store(Table.HoldDeferred, false);
+  C.Store(Table.Ready, false);
+end procedure;
+
+function OpenBody(Session: Driver.Context; Table: View): result of (boolean, Vulkan.VulkanError);
+begin
   const Data: Driver.View := Session.Data;
   const MakeSets: AllocateSets := C.Assume(try Driver.Device(Data, 'vkAllocateDescriptorSets'));
   discard try Driver.Device(Data, 'vkUpdateDescriptorSets');
@@ -477,6 +495,21 @@ begin
   C.Store(Table.HoldDeferred, false);
   C.Store(Table.Ready, true);
   return Ok(true);
+end function;
+
+// Initialize the linear clamp sampler, descriptor pool, pipeline layout, and 1x1 fallback texture.
+public function Open(Session: Driver.Context; Table: View): result of (boolean, Vulkan.VulkanError);
+begin
+  if C.Load(Table.Ready) then
+    return Ok(true);
+  end if;
+
+  const Outcome: result of (boolean, Vulkan.VulkanError) := OpenBody(Session, Table);
+  if not Outcome.IsOk() then
+    ReleaseHandles(Session.Data, Table);
+  end if;
+
+  return Outcome;
 end function;
 
 // Create a sampled R8 or RGBA8 UI texture and return its monotonic handle.
@@ -686,13 +719,7 @@ begin
     return;
   end if;
 
-  Collect(Data, Table, true);
-  Resources.Drop(Data, 'DescriptorPool', Table.Pool);
-  Resources.Drop(Data, 'PipelineLayout', Table.Layout);
-  Resources.Drop(Data, 'DescriptorSetLayout', Table.SetLayout);
-  Resources.Drop(Data, 'Sampler', Table.Sampler);
-  C.Store(Table.HoldDeferred, false);
-  C.Store(Table.Ready, false);
+  ReleaseHandles(Data, Table);
 end procedure;
 
 end unit;

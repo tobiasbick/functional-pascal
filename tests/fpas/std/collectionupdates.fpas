@@ -378,5 +378,25 @@ begin
   Assert.Equal(['first', 'middle', 'last'], LinkedList.Values(Snapshot));
 end procedure;
 
+@Test.Fact
+procedure ArrayDequePreservesOrderWhenPushFrontTriggersGrow();
+begin
+  var Queue: ArrayDeque.Queue of int64 := ArrayDeque.Empty();
+  // PushFront from empty grows 0 -> 16 -> 32 -> 64 while Head wraps backwards across capacity.
+  for I: int64 := 1 to 40 do
+    ArrayDeque.PushFront(var Queue, I);
+  end for;
+  const Snapshot: ArrayDeque.Queue of int64 := Queue;
+  Assert.Equal(40, ArrayDeque.Length(Queue));
+  Assert.Equal(Some(40), ArrayDeque.TryPeekFront(Queue));
+  Assert.Equal(Some(1), ArrayDeque.TryPeekBack(Queue));
+  for I: int64 := 40 downto 1 do
+    Assert.Equal(Some(I), ArrayDeque.PopFront(var Queue));
+  end for;
+
+  Assert.Equal(0, ArrayDeque.Length(Queue));
+  Assert.Equal(40, ArrayDeque.Length(Snapshot));
+end procedure;
+
 end unit;
 

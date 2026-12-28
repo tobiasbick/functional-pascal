@@ -213,7 +213,10 @@ begin
   end if;
 
   return case LiteralText(UnitData, Model.NodeAt(UnitData, Marker).FirstChild) of
-    when Some(const Bytes: array of uint8): RuntimeEntries.IdOf(Utf8.Decode(Bytes).Unwrap());
+    when Some(const Bytes: array of uint8): case Utf8.Decode(Bytes) of
+      when Ok(const Name: string): RuntimeEntries.IdOf(Name);
+      when Error(_): 0;
+    end case;
     when None: 0;
   end case;
 end function;

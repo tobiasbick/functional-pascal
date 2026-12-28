@@ -27,8 +27,6 @@ begin
 end function;
 
 procedure Run();
-requires true;
-ensures true;
 begin
   case RouteFor('List') of
     when Some(const Metadata: Route):

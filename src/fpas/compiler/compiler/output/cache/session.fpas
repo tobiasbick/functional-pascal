@@ -2,6 +2,7 @@
 
 unit Compiler.Output.Cache.Session;
 
+uses Std.Collections.ArrayList as ArrayList;
 uses Std.Io.Fs as Fs;
 uses Std.Io.Fs.File as Files;
 uses Std.Text.Json as Json;
@@ -39,22 +40,39 @@ function Image(
   Captured: dict of string to array of uint8
 ): ProgramImage;
 begin
-  var Paths: array of string := [];
+  var Paths: ArrayList.Buffer of string := ArrayList.Empty();
   for Path: string in Captured do
-    Paths := Paths + [Path];
+    ArrayList.Append(var Paths, Path);
   end for;
 
-  return ProgramImage(Executable := Executable, Inputs := Paths);
+  return ProgramImage(Executable := Executable, Inputs := ArrayList.Finish(Paths));
 end function;
 
 // Restore verified executable bytes at a new path and make the result runnable.
 public procedure RestoreExecutable(Path: string; Executable: array of uint8);
 begin
-  discard Files.CreateBytes(Path, Executable).Unwrap();
-  const Info: Fs.EntryInfo := Fs.Stat(Path).Unwrap();
-  if Info.Attributes.Executable = Some(false) then
-    discard Fs.SetAttribute(Path, Fs.Attribute.Executable, true, false).Unwrap();
-  end if;
+  case Files.CreateBytes(Path, Executable) of
+    when Ok(_):
+      null;
+    when Error(const Cause: Fs.IoError):
+      Diagnostics.FailOutput(Path, 'Cannot write executable: ' + Fs.ErrorName(Cause), '');
+  end case;
+
+  case Fs.Stat(Path) of
+    when Ok(const Info: Fs.EntryInfo):
+      if Info.Attributes.Executable = Some(false) then
+        case Fs.SetAttribute(Path, Fs.Attribute.Executable, true, false) of
+          when Ok(_):
+            null;
+          when Error(const Cause: Fs.IoError):
+            Diagnostics.FailOutput(
+              Path, 'Cannot mark executable runnable: ' + Fs.ErrorName(Cause), ''
+            );
+        end case;
+      end if;
+    when Error(const Cause: Fs.IoError):
+      Diagnostics.FailOutput(Path, 'Cannot stat executable: ' + Fs.ErrorName(Cause), '');
+  end case;
 end procedure;
 
 // Build or restore a native executable at OutputPath. Selection chooses the execution mode.
@@ -129,7 +147,13 @@ begin
   Diagnostics.FinishCompilation();
 
   Native.WriteExecutable(OutputPath, var Compiled);
-  const Executable: array of uint8 := Fs.ReadBytes(OutputPath).Unwrap();
+  var Executable: array of uint8 := [];
+  case Fs.ReadBytes(OutputPath) of
+    when Ok(const Data: array of uint8):
+      Executable := Data;
+    when Error(_):
+      Diagnostics.FailOutput(OutputPath, 'Cannot read the compiled executable.', '');
+  end case;
   const Digests: dict of string to array of uint8 := Cache.BuildDigests(Snapshot, Exe, Tool);
   if (Digests[Exe].Length() > 0) and Seed.Consistent and Snapshot.Consistent
     and Fingerprints.MatchesDigests(Digests)

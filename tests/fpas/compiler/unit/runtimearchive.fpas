@@ -1,0 +1,270 @@
+// [Documentation](../../../../docs/pascal/program-structure/build/runtime-archive.md#source)
+
+unit Tests.Fpas.Compiler.Unit.RuntimeArchive;
+
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+uses Compiler.Source.Files.RuntimeArchive as Archive;
+uses Compiler.Source.RuntimeContracts as Contracts;
+uses Compiler.Source.Target as Target;
+uses Compiler.Source.Wire as RawWire;
+uses Compiler.Source.Wire.Stream as Stream;
+
+function SampleArchive(): Archive.Contents;
+begin
+  return Archive.Contents(
+    Units := ['Native.Sample': 'native/sample.fpas'],
+    Texts := ['kernel32.dll'.ToUtf8Bytes(), 'GetTickCount64'.ToUtf8Bytes()],
+    Members := [
+      Archive.Member(
+        Name := 'Native.Sample.Ping'.ToUtf8Bytes(),
+        Entry := 0,
+        Returned := 5,
+        Parameters := [5, 10],
+        Code := [cast $c3 as uint8],
+        Storage := 8,
+        Links := [0, 1, 0, 0]
+      )
+    ]
+  );
+end function;
+
+function Seal(Payload: array of uint8): array of uint8;
+begin
+  var Out: Stream.Writer := Stream.Writer();
+  Stream.Wide(var Out, RawWire.Checksum(Payload, 0, Payload.Length()));
+  Stream.Append(var Out, Payload);
+  return Stream.Finish(Out);
+end function;
+
+procedure WriteStandardUnits(var Out: Stream.Writer);
+begin
+  Stream.Number(var Out, 1);
+  Stream.Text(var Out, 'Native.Sample');
+  Stream.Text(var Out, 'native/sample.fpas');
+  Stream.Number(var Out, 0);
+end procedure;
+
+procedure WriteHeader(var Out: Stream.Writer; MagicText: string);
+begin
+  Stream.Text(var Out, MagicText);
+end procedure;
+
+@Test.Fact
+procedure RoundTripsArchiveAndCachesLazyMemberDecode();
+begin
+  const Saved: Archive.Contents := Archive.Selected;
+  const Original: Archive.Contents := SampleArchive();
+  const Encoded: array of uint8 := Archive.Encode(Original);
+  const Decoded: Archive.Contents := Archive.Decode(Encoded).Unwrap();
+
+  Assert.Equal(1, Decoded.Units.Length());
+  Assert.Equal('native/sample.fpas', Decoded.Units['Native.Sample']);
+  Assert.Equal(2, Decoded.Texts.Length());
+  Assert.Equal(1, Decoded.Members.Length());
+  Assert.Equal(0, Decoded.Members[0].Code.Length());
+  Assert.IsTrue(Decoded.Members[0].BodyLength > 0);
+
+  Archive.Selected := Decoded;
+  const Loaded: Archive.Member := Archive.LoadMember(0).Unwrap();
+  Assert.Equal([cast $c3 as uint8], Loaded.Code);
+  Assert.Equal([0, 1, 0, 0], Loaded.Links);
+  // Second load returns the cached decoded member.
+  Assert.Equal([cast $c3 as uint8], Archive.Selected.Members[0].Code);
+  const Cached: Archive.Member := Archive.LoadMember(0).Unwrap();
+  Assert.Equal([cast $c3 as uint8], Cached.Code);
+  // Out-of-range member IDs are rejected.
+  Assert.IsTrue(Archive.LoadMember(-1) is Error(_));
+  Assert.IsTrue(Archive.LoadMember(1) is Error(_));
+  Archive.Selected := Saved;
+end procedure;
+
+@Test.Fact
+procedure RejectsBadHeaderDigestAndMagic();
+begin
+  const Encoded: array of uint8 := Archive.Encode(SampleArchive());
+
+  // Truncated header.
+  Assert.IsTrue(Archive.Decode([1, 2, 3]) is Error(_));
+
+  // Flipped digest byte.
+  var BadDigest: array of uint8 := Encoded;
+  BadDigest[0] := BadDigest[0] xor 1;
+  Assert.IsTrue(Archive.Decode(BadDigest) is Error(_));
+
+  // Wrong target magic with valid checksum.
+  var BadMagic: Stream.Writer := Stream.Writer();
+  WriteHeader(var BadMagic, 'FPAS ARC archive 2 unknown-target');
+  WriteStandardUnits(var BadMagic);
+  Stream.Number(var BadMagic, 0);
+  Assert.IsTrue(Archive.Decode(Seal(Stream.Finish(BadMagic))) is Error(_));
+end procedure;
+
+@Test.Fact
+procedure RejectsInvalidTocEntriesAndTrailingBody();
+begin
+  const MagicText: string := 'FPAS ARC archive 2 ' + Target.HostTarget();
+
+  // Empty unit name.
+  var EmptyUnit: Stream.Writer := Stream.Writer();
+  WriteHeader(var EmptyUnit, MagicText);
+  Stream.Number(var EmptyUnit, 1);
+  Stream.Text(var EmptyUnit, '');
+  Stream.Text(var EmptyUnit, 'a.fpas');
+  Assert.IsTrue(Archive.Decode(Seal(Stream.Finish(EmptyUnit))) is Error(_));
+
+  // Duplicate unit name.
+  var DupUnit: Stream.Writer := Stream.Writer();
+  WriteHeader(var DupUnit, MagicText);
+  Stream.Number(var DupUnit, 2);
+  Stream.Text(var DupUnit, 'U');
+  Stream.Text(var DupUnit, 'a.fpas');
+  Stream.Text(var DupUnit, 'U');
+  Stream.Text(var DupUnit, 'b.fpas');
+  Assert.IsTrue(Archive.Decode(Seal(Stream.Finish(DupUnit))) is Error(_));
+
+  // Zero members.
+  var ZeroMembers: Stream.Writer := Stream.Writer();
+  WriteHeader(var ZeroMembers, MagicText);
+  WriteStandardUnits(var ZeroMembers);
+  Stream.Number(var ZeroMembers, 0);
+  Assert.IsTrue(Archive.Decode(Seal(Stream.Finish(ZeroMembers))) is Error(_));
+
+  // Helper body bytes (valid framed code + empty links).
+  var BodyOut: Stream.Writer := Stream.Writer();
+  Stream.Frame(var BodyOut, [cast $c3 as uint8]);
+  Stream.Numbers(var BodyOut, []);
+  const ValidBody: array of uint8 := Stream.Finish(BodyOut);
+
+  // Unaligned storage (not divisible by 8).
+  var Unaligned: Stream.Writer := Stream.Writer();
+  WriteHeader(var Unaligned, MagicText);
+  WriteStandardUnits(var Unaligned);
+  Stream.Number(var Unaligned, 1);
+  Stream.Frame(var Unaligned, 'Fn'.ToUtf8Bytes());
+  Stream.Number(var Unaligned, 0);
+  Stream.Number(var Unaligned, 5);
+  Stream.Numbers(var Unaligned, []);
+  Stream.Number(var Unaligned, 3);
+  Stream.Number(var Unaligned, ValidBody.Length());
+  Stream.Append(var Unaligned, ValidBody);
+  Assert.IsTrue(Archive.Decode(Seal(Stream.Finish(Unaligned))) is Error(_));
+
+  // Huge storage (> 16777216).
+  var Huge: Stream.Writer := Stream.Writer();
+  WriteHeader(var Huge, MagicText);
+  WriteStandardUnits(var Huge);
+  Stream.Number(var Huge, 1);
+  Stream.Frame(var Huge, 'Fn'.ToUtf8Bytes());
+  Stream.Number(var Huge, 0);
+  Stream.Number(var Huge, 5);
+  Stream.Numbers(var Huge, []);
+  Stream.Number(var Huge, 16777224);
+  Stream.Number(var Huge, ValidBody.Length());
+  Stream.Append(var Huge, ValidBody);
+  Assert.IsTrue(Archive.Decode(Seal(Stream.Finish(Huge))) is Error(_));
+
+  // Invalid return type (>= 19).
+  var BadRet: Stream.Writer := Stream.Writer();
+  WriteHeader(var BadRet, MagicText);
+  WriteStandardUnits(var BadRet);
+  Stream.Number(var BadRet, 1);
+  Stream.Frame(var BadRet, 'Fn'.ToUtf8Bytes());
+  Stream.Number(var BadRet, 0);
+  Stream.Number(var BadRet, 19);
+  Stream.Numbers(var BadRet, []);
+  Stream.Number(var BadRet, 0);
+  Stream.Number(var BadRet, ValidBody.Length());
+  Stream.Append(var BadRet, ValidBody);
+  Assert.IsTrue(Archive.Decode(Seal(Stream.Finish(BadRet))) is Error(_));
+
+  // Invalid entry ID (> RuntimeEntryResolveObject).
+  var BadEntry: Stream.Writer := Stream.Writer();
+  WriteHeader(var BadEntry, MagicText);
+  WriteStandardUnits(var BadEntry);
+  Stream.Number(var BadEntry, 1);
+  Stream.Frame(var BadEntry, 'Fn'.ToUtf8Bytes());
+  Stream.Number(var BadEntry, Contracts.RuntimeEntryResolveObject + 1);
+  Stream.Number(var BadEntry, 5);
+  Stream.Numbers(var BadEntry, []);
+  Stream.Number(var BadEntry, 0);
+  Stream.Number(var BadEntry, ValidBody.Length());
+  Stream.Append(var BadEntry, ValidBody);
+  Assert.IsTrue(Archive.Decode(Seal(Stream.Finish(BadEntry))) is Error(_));
+
+  // Invalid parameter type (0 or 19).
+  for BadParam: int64 in [0, 19] do
+    var Out: Stream.Writer := Stream.Writer();
+    WriteHeader(var Out, MagicText);
+    WriteStandardUnits(var Out);
+    Stream.Number(var Out, 1);
+    Stream.Frame(var Out, 'Fn'.ToUtf8Bytes());
+    Stream.Number(var Out, 0);
+    Stream.Number(var Out, 5);
+    Stream.Numbers(var Out, [BadParam]);
+    Stream.Number(var Out, 0);
+    Stream.Number(var Out, ValidBody.Length());
+    Stream.Append(var Out, ValidBody);
+    Assert.IsTrue(Archive.Decode(Seal(Stream.Finish(Out))) is Error(_));
+  end for;
+
+  // Trailing body byte after declared member payload.
+  var Trailing: Stream.Writer := Stream.Writer();
+  WriteHeader(var Trailing, MagicText);
+  WriteStandardUnits(var Trailing);
+  Stream.Number(var Trailing, 1);
+  Stream.Frame(var Trailing, 'Fn'.ToUtf8Bytes());
+  Stream.Number(var Trailing, 0);
+  Stream.Number(var Trailing, 5);
+  Stream.Numbers(var Trailing, []);
+  Stream.Number(var Trailing, 0);
+  Stream.Number(var Trailing, ValidBody.Length());
+  Stream.Append(var Trailing, ValidBody);
+  Stream.Append(var Trailing, [0]);
+  Assert.IsTrue(Archive.Decode(Seal(Stream.Finish(Trailing))) is Error(_));
+end procedure;
+
+@Test.Fact
+procedure RejectsCorruptMemberBodyOnLazyDecode();
+begin
+  const Saved: Archive.Contents := Archive.Selected;
+  // Valid TOC, but member links length is not divisible by 4.
+  const Corrupt: Archive.Contents := Archive.Contents(
+    Members := [
+      Archive.Member(
+        Name := 'Native.Sample.Bad'.ToUtf8Bytes(),
+        Entry := 0,
+        Returned := 5,
+        Parameters := [],
+        Code := [cast $c3 as uint8],
+        Storage := 0,
+        Links := [0, 1, 2]
+      )
+    ]
+  );
+  const Decoded: Archive.Contents := Archive.Decode(Archive.Encode(Corrupt)).Unwrap();
+  Archive.Selected := Decoded;
+  Assert.IsTrue(Archive.LoadMember(0) is Error(_));
+
+  // Empty code inside member body also fails lazy decode.
+  const EmptyCode: Archive.Contents := Archive.Contents(
+    Members := [
+      Archive.Member(
+        Name := 'Native.Sample.Empty'.ToUtf8Bytes(),
+        Entry := 0,
+        Returned := 5,
+        Parameters := [],
+        Code := [],
+        Storage := 0,
+        Links := []
+      )
+    ]
+  );
+  Archive.Selected := Archive.Decode(Archive.Encode(EmptyCode)).Unwrap();
+  Assert.IsTrue(Archive.LoadMember(0) is Error(_));
+  Archive.Selected := Saved;
+end procedure;
+
+end unit;
+

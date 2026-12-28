@@ -136,15 +136,23 @@ begin
     end function
   );
   var LoopParams: array of int64 := array.CreateFilled(ParamCount, 0);
+  const BaseTypeLen: int64 := Output.ValueTypes.Length();
+  var ExtraTypes: array of uint64 := array.CreateFilled(ParamCount, cast 0 as uint64);
+  var ExtraRoles: array of uint64 := array.CreateFilled(ParamCount, cast 0 as uint64);
+  var ExtraTraced: array of boolean := array.CreateFilled(ParamCount, false);
   for I: int64 := 0 to ParamCount - 1 do
     const OldId: int64 := EntryParams[I];
-    const NewId: int64 := Output.ValueTypes.Length();
-    Output.ValueTypes := Output.ValueTypes + [Output.ValueTypes[OldId]];
-    Output.ValueRoles := Output.ValueRoles + [Output.ValueRoles[OldId]];
-    Output.ValueTraced := Output.ValueTraced + [Output.ValueTraced[OldId]];
+    const NewId: int64 := BaseTypeLen + I;
+    ExtraTypes[I] := Output.ValueTypes[OldId];
+    ExtraRoles[I] := Output.ValueRoles[OldId];
+    ExtraTraced[I] := Output.ValueTraced[OldId];
     LoopParams[I] := NewId;
     Map[OldId] := NewId;
   end for;
+
+  Output.ValueTypes := Output.ValueTypes + ExtraTypes;
+  Output.ValueRoles := Output.ValueRoles + ExtraRoles;
+  Output.ValueTraced := Output.ValueTraced + ExtraTraced;
 
   // Prepend LoopParams to block 1's parameters and pass EntryParams from block 0.
   Output.Blocks[1].Parameters := LoopParams + Output.Blocks[1].Parameters;

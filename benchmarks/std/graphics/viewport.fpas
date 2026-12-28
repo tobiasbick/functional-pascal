@@ -6,12 +6,21 @@ uses Std.Console as Console;
 uses Std.Game.Scene2D as S;
 uses Std.Game.Ui as Ui;
 uses Std.Graphics as G;
+uses Std.Process as Process;
 uses Std.Time as Time;
 
-const TransformIterations: int64 := 100000;
-const UiIterations: int64 := 500;
+type Measurement = record
+  NsPerOp: uint64;
+  Checksum: uint64;
+end record;
 
-function MeasureTransform(Mode: G.ScaleMode; DrawW: int32; DrawH: int32): uint64;
+function MeasureTransform(
+  Mode: G.ScaleMode;
+  DrawW: int32;
+  DrawH: int32;
+  Warmup: int64;
+  Iterations: int64
+): Measurement;
 begin
   const Grid: G.Grid := G.Grid(Width := 1280, Height := 720);
   const View: G.Viewport := if Mode = G.ScaleMode.Cover then
@@ -19,9 +28,26 @@ begin
   else
     G.Fit(Grid, DrawW, DrawH, G.Camera()).Unwrap()
   end if;
+
+  for I: int64 := 0 to Warmup - 1 do
+    const X: int32 := cast ((I * 13) mod (cast DrawW as int64)) as int32;
+    const Y: int32 := cast ((I * 7) mod (cast DrawH as int64)) as int32;
+    discard View.Pick(X, Y);
+    discard G.Project(
+      View,
+      G.Rect(
+        X := cast (I mod 900) as int32,
+        Y := cast (I mod 400) as int32,
+        Width := 64,
+        Height := 64
+      ),
+      None
+    );
+  end for;
+
   const Start: uint64 := Time.MonotonicNanoseconds().Unwrap();
   var Sink: int64 := 0;
-  for I: int64 := 0 to TransformIterations - 1 do
+  for I: int64 := 0 to Iterations - 1 do
     const X: int32 := cast ((I * 13) mod (cast DrawW as int64)) as int32;
     const Y: int32 := cast ((I * 7) mod (cast DrawH as int64)) as int32;
     const Hit: option of G.Point := View.Pick(X, Y);
@@ -43,11 +69,11 @@ begin
     end if;
   end for;
   const Elapsed: uint64 := Time.MonotonicNanoseconds().Unwrap() - Start;
-  if Sink = -1 then
-    Console.WriteLn('unreachable');
-  end if;
 
-  return Elapsed div (cast TransformIterations as uint64);
+  return Measurement(
+    NsPerOp := Elapsed div (cast Iterations as uint64),
+    Checksum := cast Sink as uint64
+  );
 end function;
 
 function MakeWindowsPage(): Ui.Page;
@@ -103,7 +129,7 @@ begin
   );
 end function;
 
-function MeasureWindowsUi(): uint64;
+function MeasureWindowsUi(Warmup: int64; Iterations: int64): Measurement;
 begin
   const View: G.Viewport := G.Cover(
     G.Grid(Width := 1280, Height := 720),
@@ -114,9 +140,20 @@ begin
   const Page: Ui.Page := MakeWindowsPage();
   var Owner: Ui.Session := Ui.Session.Start(Ui.State());
   Ui.Apply(var Owner, Ui.Change.Raise('stock'));
+
+  for I: int64 := 0 to Warmup - 1 do
+    Ui.Apply(
+      var Owner,
+      Ui.Change.Move('stock', cast (I mod 80) as int32, cast (I mod 40) as int32)
+    );
+    const Local: Ui.State := Owner.Snapshot();
+    const Layout: Ui.Layout := Ui.Arrange(Page, View, Local).Unwrap();
+    discard Ui.Draw(S.Scene(), Layout, Local).Unwrap();
+  end for;
+
   const Start: uint64 := Time.MonotonicNanoseconds().Unwrap();
   var Sink: int64 := 0;
-  for I: int64 := 0 to UiIterations - 1 do
+  for I: int64 := 0 to Iterations - 1 do
     Ui.Apply(
       var Owner,
       Ui.Change.Move('stock', cast (I mod 80) as int32, cast (I mod 40) as int32)
@@ -128,20 +165,60 @@ begin
   end for;
   const Elapsed: uint64 := Time.MonotonicNanoseconds().Unwrap() - Start;
   Ui.Close(var Owner);
-  if Sink = -1 then
-    Console.WriteLn('unreachable');
-  end if;
 
-  return Elapsed div (cast UiIterations as uint64);
+  return Measurement(
+    NsPerOp := Elapsed div (cast Iterations as uint64),
+    Checksum := cast Sink as uint64
+  );
 end function;
 
 begin
-  const FitNs: uint64 := MeasureTransform(G.ScaleMode.Fit, 1920, 1032);
-  const CoverNs: uint64 := MeasureTransform(G.ScaleMode.Cover, 1920, 1032);
-  const UiNs: uint64 := MeasureWindowsUi();
-  Console.WriteLn($"viewport fit   pick+project: {FitNs} ns/op ({TransformIterations} iters)");
-  Console.WriteLn($"viewport cover pick+project: {CoverNs} ns/op ({TransformIterations} iters)");
-  Console.WriteLn($"ui 3-window    arrange+draw: {UiNs} ns/op ({UiIterations} iters)");
+  const Quick: boolean := '--quick' in Process.Arguments();
+  const TransformWarmup: int64 := if Quick then
+    256
+  else
+    4096
+  end if;
+  const TransformIterations: int64 := if Quick then
+    4096
+  else
+    100000
+  end if;
+  const UiWarmup: int64 := if Quick then
+    4
+  else
+    32
+  end if;
+  const UiIterations: int64 := if Quick then
+    32
+  else
+    500
+  end if;
+
+  const Fit: Measurement := MeasureTransform(
+    G.ScaleMode.Fit,
+    1920,
+    1032,
+    TransformWarmup,
+    TransformIterations
+  );
+  const Cover: Measurement := MeasureTransform(
+    G.ScaleMode.Cover,
+    1920,
+    1032,
+    TransformWarmup,
+    TransformIterations
+  );
+  const UiRun: Measurement := MeasureWindowsUi(UiWarmup, UiIterations);
+  const TotalChecksum: uint64 := Fit.Checksum + Cover.Checksum + UiRun.Checksum;
+  Console.WriteLn($"checksum={TotalChecksum}");
+  Console.WriteLn(
+    $"viewport fit   pick+project: {Fit.NsPerOp} ns/op ({TransformIterations} iters)"
+  );
+  Console.WriteLn(
+    $"viewport cover pick+project: {Cover.NsPerOp} ns/op ({TransformIterations} iters)"
+  );
+  Console.WriteLn($"ui 3-window    arrange+draw: {UiRun.NsPerOp} ns/op ({UiIterations} iters)");
 end;
 
 end program;

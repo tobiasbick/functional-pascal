@@ -11,8 +11,11 @@ bool fpn_pe_imports(FpnCode *code, uint32_t rva, FpnBuffer *out, uint32_t *direc
     for (size_t i = 0; i < count && capacity < FPN_LIMIT; ++i) {
         const FpnPlatformSymbol *symbol = &code->platform_symbols[i];
         size_t remaining = FPN_LIMIT - capacity;
-        size_t lengths = symbol->file.length + symbol->symbol.length;
-        capacity += remaining < 64 || lengths > remaining - 64 ? remaining : 64 + lengths;
+        if (remaining < 64 || symbol->file.length > remaining - 64 ||
+            symbol->symbol.length > remaining - 64 - symbol->file.length) {
+            return false;
+        }
+        capacity += 64 + symbol->file.length + symbol->symbol.length;
     }
     fpn_append(out, NULL, capacity);
     size_t written = 0, table_size = 0;

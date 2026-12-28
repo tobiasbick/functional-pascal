@@ -111,10 +111,10 @@ begin
   return Kernel;
 end function;
 
-function BuildInputReal(SampleRateHzVal: float64): array of float64;
+function BuildInputReal(Length: int64; SampleRateHzVal: float64): array of float64;
 begin
   return array.Generate(
-    FftLength,
+    Length,
     function(I: int64): float64 begin
       const T: float64 := (cast I as float64) / SampleRateHzVal;
       return 0.75 * Math.Sin(Math.Tau * ToneFreqHz * T) +
@@ -167,11 +167,13 @@ end function;
 function RunFftRoundTrip(
   Plan: Transforms.FftPlan;
   InputReal: array of float64;
+  TargetBin: int64;
   var Spectrum: Transforms.ComplexBuffer;
   Iterations: int64
 ): FftResult;
 requires Iterations > 0;
 begin
+  const Length: int64 := InputReal.Length();
   var AccReal: float64 := 0.0;
   const T0: uint64 := Time.MonotonicNanoseconds().Unwrap();
   for Iter: int64 := 0 to Iterations - 1 do
@@ -181,7 +183,7 @@ begin
       Transforms.Direction.Inverse,
       var Spectrum
     ).Unwrap();
-    AccReal := AccReal + Spectrum.Real[0] + Spectrum.Real[ToneBin];
+    AccReal := AccReal + Spectrum.Real[0] + Spectrum.Real[TargetBin];
   end for;
   const T1: uint64 := Time.MonotonicNanoseconds().Unwrap();
 
@@ -200,7 +202,7 @@ begin
     var Spectrum
   ).Unwrap();
   var MaxErr: float64 := 0.0;
-  for I: int64 := 0 to FftLength - 1 do
+  for I: int64 := 0 to Length - 1 do
     const ReErr: float64 := Math.Abs(Spectrum.Real[I] - InputReal[I]);
     const ImErr: float64 := Math.Abs(Spectrum.Imaginary[I]);
     if ReErr > MaxErr then
@@ -219,7 +221,7 @@ begin
   var Check: int64 := 0;
   Check := AddChecksumFloat(Check, AccReal / (cast Iterations as float64), 100000.0);
   Check := AddChecksumFloat(Check, TimeEnergy, 1000.0);
-  Check := AddChecksumFloat(Check, Spectrum.Real[ToneBin], 100000.0);
+  Check := AddChecksumFloat(Check, Spectrum.Real[TargetBin], 100000.0);
   return FftResult(
     Checksum := Check,
     ElapsedNs := T1 - T0,
@@ -359,6 +361,34 @@ begin
   );
 end function;
 
+function RunDirectConvolve(
+  Input: array of float64;
+  Kernel: array of float64;
+  var Output: array of float64;
+  Iterations: int64
+): ThroughputResult;
+requires Iterations > 0;
+begin
+  var Acc: float64 := 0.0;
+  var LastLen: int64 := 0;
+  const T0: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  for Iter: int64 := 0 to Iterations - 1 do
+    LastLen := Signal.DirectConvolve(Input, Kernel, var Output).Unwrap();
+    Acc := Acc + Output[(Iter * 13) mod LastLen] + Output[LastLen div 2];
+  end for;
+  const T1: uint64 := Time.MonotonicNanoseconds().Unwrap();
+
+  var Check: int64 := 0;
+  Check := AddChecksumInt(Check, LastLen);
+  Check := AddChecksumFloat(Check, Acc / (cast Iterations as float64), 100000.0);
+  Check := AddChecksumFloat(Check, Output[Kernel.Length()], 100000.0);
+  return ThroughputResult(
+    Checksum := Check,
+    ElapsedNs := T1 - T0,
+    Iterations := Iterations
+  );
+end function;
+
 procedure ReportThroughput(Name: string; Iters: int64; ElapsedNs: uint64);
 begin
   const Ms: float64 := (cast ElapsedNs as float64) / 1000000.0;
@@ -373,12 +403,145 @@ begin
   );
 end procedure;
 
+procedure PrintFftDetail(Name: string; Res: FftResult);
 begin
-  const Quick: boolean := '--quick' in Process.Arguments();
-  const Detail: boolean := '--detail' in Process.Arguments();
+  const Ms: float64 := (cast Res.ElapsedNs as float64) / 1000000.0;
+  const ParsevalText: string := Format.Float64(
+    Res.ParsevalRelError,
+    Format.RealStyle.Scientific(6)
+  );
+  const RoundTripText: string := Format.Float64(
+    Res.RoundTripMaxError,
+    Format.RealStyle.Scientific(6)
+  );
+  Console.WriteLn($"elapsed_ms={Ms:F4}");
+  ReportThroughput(Name, Res.Iterations, Res.ElapsedNs);
+  Console.WriteLn($"error=fft_parseval_rel max={ParsevalText}");
+  Console.WriteLn($"error=fft_roundtrip_max max={RoundTripText}");
+end procedure;
 
+begin
+  const Args: array of string := Process.Arguments();
+  const Quick: boolean := '--quick' in Args;
+  const Detail: boolean := '--detail' in Args;
+  const SampleRate: Units.Frequency := Units.Frequency.FromHertz(SampleRateHz);
+
+  if 'signal-fft-16k' in Args then
+    const Len16k: int64 := 16384;
+    const Bin16k: int64 := 512;
+    const Iters: int64 := if Quick then
+      2
+    else
+      64
+    end if;
+    const Input16k: array of float64 := BuildInputReal(Len16k, SampleRateHz);
+    const Plan16k: Transforms.FftPlan := Transforms.FftPlan.Create(Len16k).Unwrap();
+    var Spec16k: Transforms.ComplexBuffer := Transforms.ComplexBuffer.Zero(Len16k).Unwrap();
+    const Res: FftResult := RunFftRoundTrip(Plan16k, Input16k, Bin16k, var Spec16k, Iters);
+    Console.WriteLn($"checksum={Res.Checksum}");
+    if Detail then
+      PrintFftDetail('fft_16k_roundtrip', Res);
+    end if;
+
+    return;
+  end if;
+
+  if 'signal-fir' in Args then
+    const FirBlocks: int64 := if Quick then
+      8
+    else
+      512
+    end if;
+    const InterleavedLen: int64 := BlockFrames * StereoChannels;
+    const FirKernel: array of float64 := BuildSincLowPassKernel(FirTapCount, 0.08);
+    const FirInput: array of float64 := BuildFirInput(InterleavedLen);
+    var Fir: Signal.FirFilter := Signal.FirFilter.Create(FirKernel, StereoChannels).Unwrap();
+    var FirOutput: array of float64 := array.CreateFilled(InterleavedLen, 0.0);
+    var FirBlockTimes: array of uint64 := array.CreateFilled(FirBlocks, cast 0 as uint64);
+    const Res: StreamingResult := RunFirStreaming(
+      var Fir,
+      FirInput,
+      var FirOutput,
+      var FirBlockTimes,
+      FirBlocks
+    );
+    Console.WriteLn($"checksum={Res.Checksum}");
+    if Detail then
+      ReportStreaming('fir_64tap_stereo_256', Res);
+    end if;
+
+    return;
+  end if;
+
+  if 'signal-biquad' in Args then
+    const BiquadBlocks: int64 := if Quick then
+      32
+    else
+      2048
+    end if;
+    const InterleavedLen: int64 := BlockFrames * StereoChannels;
+    const FirInput: array of float64 := BuildFirInput(InterleavedLen);
+    const BiquadInput32: array of float32 := array.Generate(
+      InterleavedLen,
+      function(I: int64): float32 begin
+        return cast FirInput[I] as float32;
+      end function
+    );
+    const Coeffs: Signal.BiquadCoefficients := Signal.BiquadCoefficients.LowPass(
+      Units.Frequency.FromHertz(BiquadCutoffHz),
+      SampleRate,
+      BiquadButterworthQ
+    ).Unwrap();
+    var Biquad: Signal.BiquadFilter := Signal.BiquadFilter.Create(Coeffs, StereoChannels).Unwrap();
+    var BiquadOutput32: array of float32 := array.CreateFilled(
+      InterleavedLen,
+      cast 0.0 as float32
+    );
+    var BiquadBlockTimes: array of uint64 := array.CreateFilled(BiquadBlocks, cast 0 as uint64);
+    const Res: StreamingResult := RunBiquadStreaming(
+      var Biquad,
+      BiquadInput32,
+      var BiquadOutput32,
+      var BiquadBlockTimes,
+      BiquadBlocks
+    );
+    Console.WriteLn($"checksum={Res.Checksum}");
+    if Detail then
+      ReportStreaming('biquad_stereo_256', Res);
+    end if;
+
+    return;
+  end if;
+
+  if 'signal-convolve' in Args then
+    const ConvIters: int64 := if Quick then
+      8
+    else
+      256
+    end if;
+    const ConvInput: array of float64 := BuildInputReal(FftLength, SampleRateHz);
+    const ConvKernel: array of float64 := BuildSincLowPassKernel(FirTapCount, 0.08);
+    var ConvOutput: array of float64 := array.CreateFilled(
+      FftLength + FirTapCount - 1,
+      0.0
+    );
+    const Res: ThroughputResult := RunDirectConvolve(
+      ConvInput,
+      ConvKernel,
+      var ConvOutput,
+      ConvIters
+    );
+    Console.WriteLn($"checksum={Res.Checksum}");
+    if Detail then
+      ReportThroughput('direct_convolve_1024x64', Res.Iterations, Res.ElapsedNs);
+    end if;
+
+    return;
+  end if;
+
+  // Default case: signal-fft-1k (1024-pt FFT round-trip + Hann window spectral analysis).
   const FftIters: int64 := if Quick then
-    3
+    4
   else
     1000
   end if;
@@ -387,64 +550,14 @@ begin
   else
     1000
   end if;
-  const FirBlocks: int64 := if Quick then
-    3
-  else
-    301
-  end if;
-  const BiquadBlocks: int64 := if Quick then
-    50
-  else
-    1000
-  end if;
-
-  const SampleRate: Units.Frequency := Units.Frequency.FromHertz(SampleRateHz);
-  const InterleavedLen: int64 := BlockFrames * StereoChannels;
-  const FirKernel: array of float64 := BuildSincLowPassKernel(FirTapCount, 0.08);
-  const InputReal: array of float64 := BuildInputReal(SampleRateHz);
-  const FirInput: array of float64 := BuildFirInput(InterleavedLen);
-  const BiquadInput32: array of float32 := array.Generate(
-    InterleavedLen,
-    function(I: int64): float32 begin
-      return cast FirInput[I] as float32;
-    end function
-  );
-
-  // Time plan creation, window fill, filter initialization, and reusable buffer allocation.
-  const SetupStart: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  const InputReal: array of float64 := BuildInputReal(FftLength, SampleRateHz);
   const Plan: Transforms.FftPlan := Transforms.FftPlan.Create(FftLength).Unwrap();
   var WindowWeights: array of float64 := array.CreateFilled(FftLength, 0.0);
   discard Signal.FillWindow(Signal.WindowKind.Hann, var WindowWeights).Unwrap();
   var Windowed: array of float64 := array.CreateFilled(FftLength, 0.0);
   var Spectrum: Transforms.ComplexBuffer := Transforms.ComplexBuffer.Zero(FftLength).Unwrap();
-  var Fir: Signal.FirFilter := Signal.FirFilter.Create(FirKernel, StereoChannels).Unwrap();
-  var FirOutput: array of float64 := array.CreateFilled(InterleavedLen, 0.0);
-  const Coeffs: Signal.BiquadCoefficients := Signal.BiquadCoefficients.LowPass(
-    Units.Frequency.FromHertz(BiquadCutoffHz),
-    SampleRate,
-    BiquadButterworthQ
-  ).Unwrap();
-  var Biquad: Signal.BiquadFilter := Signal.BiquadFilter.Create(Coeffs, StereoChannels).Unwrap();
-  var BiquadOutput32: array of float32 := array.CreateFilled(
-    InterleavedLen,
-    cast 0.0 as float32
-  );
-  const SetupEnd: uint64 := Time.MonotonicNanoseconds().Unwrap();
-  const SetupElapsedNs: uint64 := SetupEnd - SetupStart;
 
-  var FirBlockTimes: array of uint64 := array.CreateFilled(FirBlocks, cast 0 as uint64);
-  var BiquadBlockTimes: array of uint64 := array.CreateFilled(BiquadBlocks, cast 0 as uint64);
-
-  const PlanScratch: int64 := Plan.ScratchBytes();
-  // Payload bytes of pre-allocated FFT/analysis/filter working storage (excluding timing logs).
-  const TotalScratch: int64 := PlanScratch +
-    (FftLength * 8 * 3) +
-    ((FirTapCount + FirTapCount * StereoChannels) * 8) +
-    (InterleavedLen * 8 * 2) +
-    (StereoChannels * 8 * 2) +
-    (InterleavedLen * 4 * 2);
-
-  const FftRes: FftResult := RunFftRoundTrip(Plan, InputReal, var Spectrum, FftIters);
+  const FftRes: FftResult := RunFftRoundTrip(Plan, InputReal, ToneBin, var Spectrum, FftIters);
   const WinRes: ThroughputResult := RunWindowAnalysis(
     Plan,
     SampleRate,
@@ -454,51 +567,15 @@ begin
     var Spectrum,
     WindowIters
   );
-  const FirRes: StreamingResult := RunFirStreaming(
-    var Fir,
-    FirInput,
-    var FirOutput,
-    var FirBlockTimes,
-    FirBlocks
-  );
-  const BiquadRes: StreamingResult := RunBiquadStreaming(
-    var Biquad,
-    BiquadInput32,
-    var BiquadOutput32,
-    var BiquadBlockTimes,
-    BiquadBlocks
-  );
 
   var Check: int64 := 0;
   Check := AddChecksumInt(Check, FftRes.Checksum);
   Check := AddChecksumInt(Check, WinRes.Checksum);
-  Check := AddChecksumInt(Check, FirRes.Checksum);
-  Check := AddChecksumInt(Check, BiquadRes.Checksum);
   Console.WriteLn($"checksum={Check}");
 
   if Detail then
-    const TotalNs: uint64 := FftRes.ElapsedNs + WinRes.ElapsedNs +
-      FirRes.ElapsedNs + BiquadRes.ElapsedNs;
-    const TotalMs: float64 := (cast TotalNs as float64) / 1000000.0;
-    const SetupMs: float64 := (cast SetupElapsedNs as float64) / 1000000.0;
-    const ParsevalText: string := Format.Float64(
-      FftRes.ParsevalRelError,
-      Format.RealStyle.Scientific(6)
-    );
-    const RoundTripText: string := Format.Float64(
-      FftRes.RoundTripMaxError,
-      Format.RealStyle.Scientific(6)
-    );
-    Console.WriteLn($"elapsed_ms={TotalMs:F4}");
-    Console.WriteLn(
-      $"phase=setup ms={SetupMs:F4} ns={SetupElapsedNs} scratch_bytes={TotalScratch} fft_plan_scratch_bytes={PlanScratch}"
-    );
-    ReportThroughput('fft_1024_roundtrip', FftRes.Iterations, FftRes.ElapsedNs);
+    PrintFftDetail('fft_1024_roundtrip', FftRes);
     ReportThroughput('window_analysis_1024', WinRes.Iterations, WinRes.ElapsedNs);
-    ReportStreaming('fir_64tap_stereo_256', FirRes);
-    ReportStreaming('biquad_stereo_256', BiquadRes);
-    Console.WriteLn($"error=fft_parseval_rel max={ParsevalText}");
-    Console.WriteLn($"error=fft_roundtrip_max max={RoundTripText}");
   end if;
 end;
 

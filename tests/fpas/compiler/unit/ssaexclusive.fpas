@@ -1,0 +1,536 @@
+// [Documentation](../../../../docs/pascal/program-structure/build/compiler-tests.md#conformance-units)
+
+unit Tests.Fpas.Compiler.Unit.SsaExclusive;
+
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+uses Compiler.Ssa.Model as Ssa;
+uses Compiler.Ssa.Opcodes as Op;
+uses Compiler.Ssa.Passes.Exclusive as Exclusive;
+uses Compiler.Ssa.Program as Program;
+uses Compiler.Ssa.Verify as Verify;
+
+function ArrayProg(): Program.Module;
+begin
+  return Program.Module(
+    Types := [Program.TypeDesc(Kind := Program.KindArray, First := Op.TypeInt64)]
+  );
+end function;
+
+function NestedProg(): Program.Module;
+begin
+  const Arr: uint64 := Program.FirstDescriptor;
+  return Program.Module(
+    Types := [
+      Program.TypeDesc(Kind := Program.KindArray, First := Op.TypeInt64),
+      Program.TypeDesc(Kind := Program.KindRecord, FieldTypes := [Arr])
+    ]
+  );
+end function;
+
+function CountOp(Ops: array of Ssa.Instruction; Kind: uint64): int64;
+begin
+  var Total: int64 := 0;
+  for Step: Ssa.Instruction in Ops do
+    if Step.Kind = Kind then
+      Total := Total + 1;
+    end if;
+  end for;
+
+  return Total;
+end function;
+
+function FindOp(Ops: array of Ssa.Instruction; Kind: uint64): int64;
+begin
+  for I: int64 := 0 to Ops.Length() - 1 do
+    if Ops[I].Kind = Kind then
+      return I;
+    end if;
+  end for;
+
+  return -1;
+end function;
+
+@Test.Fact
+procedure SlotLoadReplaceStoreConsumesWhenDeadAndCopiesWhenLive();
+begin
+  const Arr: uint64 := Program.FirstDescriptor;
+  const Prog: Program.Module := ArrayProg();
+
+  // Dead source: SlotLoad -> ReplaceIndex -> SlotStore -> TermReturnVoid.
+  const DeadGraph: Ssa.Graph := Ssa.Graph(
+    ParameterCount := 2,
+    EntryTypes := [Op.TypeInt64, Op.TypeInt64],
+    EntryRoles := [Op.RoleValue, Op.RoleValue],
+    EntrySlots := [-1, -1],
+    ResultType := Op.TypeVoid,
+    Slots := [Ssa.Slot(TypeId := Arr, Traced := true)],
+    ValueTypes := [Op.TypeInt64, Op.TypeInt64, Arr, Arr],
+    ValueRoles := [Op.RoleValue, Op.RoleValue, Op.RoleValue, Op.RoleValue],
+    ValueTraced := [false, false, true, true],
+    Blocks := [
+      Ssa.Block(
+        Parameters := [0, 1],
+        Operations := [
+          Ssa.Instruction(Kind := Op.SlotLoad, Aux0 := 0, Destination := 2),
+          Ssa.Instruction(Kind := Op.ReplaceIndex, Inputs := [2, 0, 1], Destination := 3),
+          Ssa.Instruction(Kind := Op.SlotStore, Aux0 := 0, Inputs := [3])
+        ],
+        Terminator := Op.TermReturnVoid
+      )
+    ]
+  );
+  Assert.Equal('', Verify.Check(DeadGraph));
+  const DeadOpt: Ssa.Graph := Exclusive.OptimizeModule(Prog, [DeadGraph])[0];
+  Assert.Equal('', Verify.Check(DeadOpt));
+  const DeadOps: array of Ssa.Instruction := DeadOpt.Blocks[0].Operations;
+  Assert.Equal(0, CountOp(DeadOps, Op.Share));
+  const DeadRep: int64 := FindOp(DeadOps, Op.ReplaceIndex);
+  Assert.IsTrue(DeadRep >= 0);
+  Assert.Equal(Exclusive.Consumes, DeadOps[DeadRep].Aux1);
+
+  // Live source: source value 2 is returned after SlotStore.
+  const LiveGraph: Ssa.Graph := Ssa.Graph(
+    ParameterCount := 2,
+    EntryTypes := [Op.TypeInt64, Op.TypeInt64],
+    EntryRoles := [Op.RoleValue, Op.RoleValue],
+    EntrySlots := [-1, -1],
+    ResultType := Arr,
+    Slots := [Ssa.Slot(TypeId := Arr, Traced := true)],
+    ValueTypes := [Op.TypeInt64, Op.TypeInt64, Arr, Arr],
+    ValueRoles := [Op.RoleValue, Op.RoleValue, Op.RoleValue, Op.RoleValue],
+    ValueTraced := [false, false, true, true],
+    Blocks := [
+      Ssa.Block(
+        Parameters := [0, 1],
+        Operations := [
+          Ssa.Instruction(Kind := Op.SlotLoad, Aux0 := 0, Destination := 2),
+          Ssa.Instruction(Kind := Op.ReplaceIndex, Inputs := [2, 0, 1], Destination := 3),
+          Ssa.Instruction(Kind := Op.SlotStore, Aux0 := 0, Inputs := [3])
+        ],
+        Terminator := Op.TermReturn,
+        Operand := 2
+      )
+    ]
+  );
+  Assert.Equal('', Verify.Check(LiveGraph));
+  const LiveOpt: Ssa.Graph := Exclusive.OptimizeModule(Prog, [LiveGraph])[0];
+  Assert.Equal('', Verify.Check(LiveOpt));
+  const LiveOps: array of Ssa.Instruction := LiveOpt.Blocks[0].Operations;
+  Assert.IsTrue(CountOp(LiveOps, Op.Share) > 0);
+  const LiveRep: int64 := FindOp(LiveOps, Op.ReplaceIndex);
+  Assert.IsTrue(LiveRep >= 0);
+  Assert.Equal(Exclusive.Copies, LiveOps[LiveRep].Aux1);
+end procedure;
+
+@Test.Fact
+procedure SkippedLoadAliasesBlocksTakenAndAllowsDistinctSlotAndConstBits();
+begin
+  const Arr: uint64 := Program.FirstDescriptor;
+  const Prog: Program.Module := ArrayProg();
+
+  // Aliasing SlotLoad from the same slot between ReplaceIndex and SlotStore forces Copies
+  // (SkippedLoadAliases returns true, so StoresBack returns false even when the reload is dead).
+  // When the reload is live past SlotStore, it is Shared and emits Op.Share.
+  const SameSlotGraph: Ssa.Graph := Ssa.Graph(
+    ParameterCount := 2,
+    EntryTypes := [Op.TypeInt64, Op.TypeInt64],
+    EntryRoles := [Op.RoleValue, Op.RoleValue],
+    EntrySlots := [-1, -1],
+    ResultType := Arr,
+    Slots := [Ssa.Slot(TypeId := Arr, Traced := true)],
+    ValueTypes := [Op.TypeInt64, Op.TypeInt64, Arr, Arr, Arr],
+    ValueRoles := [Op.RoleValue, Op.RoleValue, Op.RoleValue, Op.RoleValue, Op.RoleValue],
+    ValueTraced := [false, false, true, true, true],
+    Blocks := [
+      Ssa.Block(
+        Parameters := [0, 1],
+        Operations := [
+          Ssa.Instruction(Kind := Op.SlotLoad, Aux0 := 0, Destination := 2),
+          Ssa.Instruction(Kind := Op.ReplaceIndex, Inputs := [2, 0, 1], Destination := 3),
+          Ssa.Instruction(Kind := Op.SlotLoad, Aux0 := 0, Destination := 4),
+          Ssa.Instruction(Kind := Op.SlotStore, Aux0 := 0, Inputs := [3])
+        ],
+        Terminator := Op.TermReturn,
+        Operand := 4
+      )
+    ]
+  );
+  Assert.Equal('', Verify.Check(SameSlotGraph));
+  const SameOpt: Ssa.Graph := Exclusive.OptimizeModule(Prog, [SameSlotGraph])[0];
+  Assert.Equal('', Verify.Check(SameOpt));
+  const SameOps: array of Ssa.Instruction := SameOpt.Blocks[0].Operations;
+  Assert.IsTrue(CountOp(SameOps, Op.Share) > 0);
+  Assert.Equal(Exclusive.Copies, SameOps[FindOp(SameOps, Op.ReplaceIndex)].Aux1);
+
+  // Dead aliasing SlotLoad from the same slot still forces Copies (not Consumes).
+  var DeadSameGraph: Ssa.Graph := SameSlotGraph;
+  DeadSameGraph.ResultType := Op.TypeVoid;
+  DeadSameGraph.Blocks[0].Terminator := Op.TermReturnVoid;
+  DeadSameGraph.Blocks[0].Operand := -1;
+  Assert.Equal('', Verify.Check(DeadSameGraph));
+  const DeadSameOpt: Ssa.Graph := Exclusive.OptimizeModule(Prog, [DeadSameGraph])[0];
+  Assert.Equal('', Verify.Check(DeadSameOpt));
+  const DeadSameOps: array of Ssa.Instruction := DeadSameOpt.Blocks[0].Operations;
+  Assert.Equal(Exclusive.Copies, DeadSameOps[FindOp(DeadSameOps, Op.ReplaceIndex)].Aux1);
+
+  // Aliasing SlotLoad after LoadBorrow also forces Share (when live) + Copies.
+  const BorrowAliasGraph: Ssa.Graph := Ssa.Graph(
+    ParameterCount := 3,
+    EntryTypes := [Arr, Op.TypeInt64, Op.TypeInt64],
+    EntryRoles := [Op.RoleBorrow, Op.RoleValue, Op.RoleValue],
+    EntrySlots := [-1, -1, -1],
+    ResultType := Arr,
+    Slots := [Ssa.Slot(TypeId := Arr, Traced := true)],
+    ValueTypes := [Arr, Op.TypeInt64, Op.TypeInt64, Arr, Arr, Arr],
+    ValueRoles := [
+      Op.RoleBorrow, Op.RoleValue, Op.RoleValue, Op.RoleValue, Op.RoleValue, Op.RoleValue
+    ],
+    ValueTraced := [true, false, false, true, true, true],
+    Blocks := [
+      Ssa.Block(
+        Parameters := [0, 1, 2],
+        Operations := [
+          Ssa.Instruction(Kind := Op.LoadBorrow, Inputs := [0], Destination := 3),
+          Ssa.Instruction(Kind := Op.ReplaceIndex, Inputs := [3, 1, 2], Destination := 4),
+          Ssa.Instruction(Kind := Op.SlotLoad, Aux0 := 0, Destination := 5),
+          Ssa.Instruction(Kind := Op.StoreBorrow, Inputs := [0, 4])
+        ],
+        Terminator := Op.TermReturn,
+        Operand := 5
+      )
+    ]
+  );
+  Assert.Equal('', Verify.Check(BorrowAliasGraph));
+  const BorrowOpt: Ssa.Graph := Exclusive.OptimizeModule(Prog, [BorrowAliasGraph])[0];
+  Assert.Equal('', Verify.Check(BorrowOpt));
+  const BorrowOps: array of Ssa.Instruction := BorrowOpt.Blocks[0].Operations;
+  Assert.IsTrue(CountOp(BorrowOps, Op.Share) > 0);
+  Assert.Equal(Exclusive.Copies, BorrowOps[FindOp(BorrowOps, Op.ReplaceIndex)].Aux1);
+
+  // Distinct slot SlotLoad and ConstBits keep Taken + Consumes.
+  const DistinctGraph: Ssa.Graph := Ssa.Graph(
+    ParameterCount := 2,
+    EntryTypes := [Op.TypeInt64, Op.TypeInt64],
+    EntryRoles := [Op.RoleValue, Op.RoleValue],
+    EntrySlots := [-1, -1],
+    ResultType := Op.TypeVoid,
+    Slots := [
+      Ssa.Slot(TypeId := Arr, Traced := true),
+      Ssa.Slot(TypeId := Arr, Traced := true)
+    ],
+    ValueTypes := [Op.TypeInt64, Op.TypeInt64, Arr, Arr, Arr, Op.TypeInt64],
+    ValueRoles := [
+      Op.RoleValue, Op.RoleValue, Op.RoleValue, Op.RoleValue, Op.RoleValue, Op.RoleValue
+    ],
+    ValueTraced := [false, false, true, true, true, false],
+    Blocks := [
+      Ssa.Block(
+        Parameters := [0, 1],
+        Operations := [
+          Ssa.Instruction(Kind := Op.SlotLoad, Aux0 := 0, Destination := 2),
+          Ssa.Instruction(Kind := Op.ReplaceIndex, Inputs := [2, 0, 1], Destination := 3),
+          Ssa.Instruction(Kind := Op.SlotLoad, Aux0 := 1, Destination := 4),
+          Ssa.Instruction(Kind := Op.ConstBits, Bits := 7, Destination := 5),
+          Ssa.Instruction(Kind := Op.SlotStore, Aux0 := 0, Inputs := [3])
+        ],
+        Terminator := Op.TermReturnVoid
+      )
+    ]
+  );
+  Assert.Equal('', Verify.Check(DistinctGraph));
+  const DistinctOpt: Ssa.Graph := Exclusive.OptimizeModule(Prog, [DistinctGraph])[0];
+  Assert.Equal('', Verify.Check(DistinctOpt));
+  const DistinctOps: array of Ssa.Instruction := DistinctOpt.Blocks[0].Operations;
+  Assert.Equal(0, CountOp(DistinctOps, Op.Share));
+  Assert.Equal(Exclusive.Consumes, DistinctOps[FindOp(DistinctOps, Op.ReplaceIndex)].Aux1);
+end procedure;
+
+@Test.Fact
+procedure MayWriteLocationDistinguishesSameSlotAndDistinctSlotBorrows();
+begin
+  const Arr: uint64 := Program.FirstDescriptor;
+  const Prog: Program.Module := ArrayProg();
+
+  // Callee 1 reads its array parameter (index 0) and ignores a borrow parameter (index 1).
+  const Callee: Ssa.Graph := Ssa.Graph(
+    ParameterCount := 2,
+    EntryTypes := [Arr, Arr],
+    EntryRoles := [Op.RoleValue, Op.RoleBorrow],
+    EntrySlots := [-1, -1],
+    ResultType := Op.TypeInt64,
+    ValueTypes := [Arr, Arr, Op.TypeInt64],
+    ValueRoles := [Op.RoleValue, Op.RoleBorrow, Op.RoleValue],
+    ValueTraced := [true, true, false],
+    Blocks := [
+      Ssa.Block(
+        Parameters := [0, 1],
+        Operations := [
+          Ssa.Instruction(Kind := Op.Length, Inputs := [0], Destination := 2)
+        ],
+        Terminator := Op.TermReturn,
+        Operand := 2
+      )
+    ]
+  );
+
+  // Same-slot borrow passed to read-only callee keeps the SlotLoad Shared (emits Op.Share).
+  const SameBorrow: Ssa.Graph := Ssa.Graph(
+    ResultType := Op.TypeInt64,
+    Slots := [
+      Ssa.Slot(TypeId := Arr, Traced := true),
+      Ssa.Slot(TypeId := Arr, Traced := true)
+    ],
+    ValueTypes := [Arr, Arr, Arr, Op.TypeInt64],
+    ValueRoles := [Op.RoleValue, Op.RolePlace, Op.RoleBorrow, Op.RoleValue],
+    ValueTraced := [true, false, true, false],
+    Blocks := [
+      Ssa.Block(
+        Operations := [
+          Ssa.Instruction(Kind := Op.SlotLoad, Aux0 := 0, Destination := 0),
+          Ssa.Instruction(Kind := Op.LocalPlace, Aux0 := 0, Destination := 1),
+          Ssa.Instruction(Kind := Op.Borrow, Inputs := [1], Destination := 2),
+          Ssa.Instruction(Kind := Op.Call, Aux0 := 1, Inputs := [0, 2], Destination := 3)
+        ],
+        Terminator := Op.TermReturn,
+        Operand := 3
+      )
+    ]
+  );
+  Assert.Equal('', Verify.Check(SameBorrow));
+  const SameOpt: Ssa.Graph := Exclusive.OptimizeModule(Prog, [SameBorrow, Callee])[0];
+  Assert.Equal(Op.Share, SameOpt.Blocks[0].Operations[1].Kind);
+  Assert.Equal([0], SameOpt.Blocks[0].Operations[1].Inputs);
+
+  // Distinct-slot borrow allows Peeked with no Share emitted.
+  const OtherBorrow: Ssa.Graph := Ssa.Graph(
+    ResultType := Op.TypeInt64,
+    Slots := [
+      Ssa.Slot(TypeId := Arr, Traced := true),
+      Ssa.Slot(TypeId := Arr, Traced := true)
+    ],
+    ValueTypes := [Arr, Arr, Arr, Op.TypeInt64],
+    ValueRoles := [Op.RoleValue, Op.RolePlace, Op.RoleBorrow, Op.RoleValue],
+    ValueTraced := [true, false, true, false],
+    Blocks := [
+      Ssa.Block(
+        Operations := [
+          Ssa.Instruction(Kind := Op.SlotLoad, Aux0 := 0, Destination := 0),
+          Ssa.Instruction(Kind := Op.LocalPlace, Aux0 := 1, Destination := 1),
+          Ssa.Instruction(Kind := Op.Borrow, Inputs := [1], Destination := 2),
+          Ssa.Instruction(Kind := Op.Call, Aux0 := 1, Inputs := [0, 2], Destination := 3)
+        ],
+        Terminator := Op.TermReturn,
+        Operand := 3
+      )
+    ]
+  );
+  Assert.Equal('', Verify.Check(OtherBorrow));
+  const OtherOpt: Ssa.Graph := Exclusive.OptimizeModule(Prog, [OtherBorrow, Callee])[0];
+  Assert.Equal(0, CountOp(OtherOpt.Blocks[0].Operations, Op.Share));
+end procedure;
+
+@Test.Fact
+procedure NestedContainerUpdateSharesChildWhenTakenAndFallsBackWhenReloadedLive();
+begin
+  const Arr: uint64 := Program.FirstDescriptor;
+  const Rec: uint64 := Arr + 1;
+  const Prog: Program.Module := NestedProg();
+
+  // SlotLoad -> GetField -> ReplaceIndex -> ReplaceField -> SlotStore.
+  const Nested: Ssa.Graph := Ssa.Graph(
+    ParameterCount := 2,
+    EntryTypes := [Op.TypeInt64, Op.TypeInt64],
+    EntryRoles := [Op.RoleValue, Op.RoleValue],
+    EntrySlots := [-1, -1],
+    ResultType := Op.TypeVoid,
+    Slots := [Ssa.Slot(TypeId := Rec, Traced := true)],
+    ValueTypes := [Op.TypeInt64, Op.TypeInt64, Rec, Arr, Arr, Rec],
+    ValueRoles := [
+      Op.RoleValue, Op.RoleValue, Op.RoleValue, Op.RoleValue, Op.RoleValue, Op.RoleValue
+    ],
+    ValueTraced := [false, false, true, true, true, true],
+    Blocks := [
+      Ssa.Block(
+        Parameters := [0, 1],
+        Operations := [
+          Ssa.Instruction(Kind := Op.SlotLoad, Aux0 := 0, Destination := 2),
+          Ssa.Instruction(Kind := Op.GetField, Aux0 := 0, Inputs := [2], Destination := 3),
+          Ssa.Instruction(Kind := Op.ReplaceIndex, Inputs := [3, 0, 1], Destination := 4),
+          Ssa.Instruction(Kind := Op.ReplaceField, Aux0 := 0, Inputs := [2, 4], Destination := 5),
+          Ssa.Instruction(Kind := Op.SlotStore, Aux0 := 0, Inputs := [5])
+        ],
+        Terminator := Op.TermReturnVoid
+      )
+    ]
+  );
+  Assert.Equal('', Verify.Check(Nested));
+  const Opt: Ssa.Graph := Exclusive.OptimizeModule(Prog, [Nested])[0];
+  Assert.Equal('', Verify.Check(Opt));
+  const Ops: array of Ssa.Instruction := Opt.Blocks[0].Operations;
+  var FoundTwoOpShare: boolean := false;
+  for Step: Ssa.Instruction in Ops do
+    if (Step.Kind = Op.Share) and (Step.Inputs = [2, 3]) then
+      FoundTwoOpShare := true;
+    end if;
+  end for;
+
+  Assert.IsTrue(FoundTwoOpShare);
+  Assert.Equal(Exclusive.Consumes, Ops[FindOp(Ops, Op.ReplaceIndex)].Aux1);
+  Assert.Equal(Exclusive.Consumes, Ops[FindOp(Ops, Op.ReplaceField)].Aux1);
+
+  // Live reload between ReplaceIndex and ReplaceField blocks Taken on the child.
+  const LiveReload: Ssa.Graph := Ssa.Graph(
+    ParameterCount := 2,
+    EntryTypes := [Op.TypeInt64, Op.TypeInt64],
+    EntryRoles := [Op.RoleValue, Op.RoleValue],
+    EntrySlots := [-1, -1],
+    ResultType := Rec,
+    Slots := [Ssa.Slot(TypeId := Rec, Traced := true)],
+    ValueTypes := [Op.TypeInt64, Op.TypeInt64, Rec, Arr, Arr, Rec, Rec],
+    ValueRoles := [
+      Op.RoleValue, Op.RoleValue, Op.RoleValue, Op.RoleValue, Op.RoleValue, Op.RoleValue,
+      Op.RoleValue
+    ],
+    ValueTraced := [false, false, true, true, true, true, true],
+    Blocks := [
+      Ssa.Block(
+        Parameters := [0, 1],
+        Operations := [
+          Ssa.Instruction(Kind := Op.SlotLoad, Aux0 := 0, Destination := 2),
+          Ssa.Instruction(Kind := Op.GetField, Aux0 := 0, Inputs := [2], Destination := 3),
+          Ssa.Instruction(Kind := Op.ReplaceIndex, Inputs := [3, 0, 1], Destination := 4),
+          Ssa.Instruction(Kind := Op.SlotLoad, Aux0 := 0, Destination := 6),
+          Ssa.Instruction(Kind := Op.ReplaceField, Aux0 := 0, Inputs := [2, 4], Destination := 5),
+          Ssa.Instruction(Kind := Op.SlotStore, Aux0 := 0, Inputs := [5])
+        ],
+        Terminator := Op.TermReturn,
+        Operand := 6
+      )
+    ]
+  );
+  Assert.Equal('', Verify.Check(LiveReload));
+  const ReloadOpt: Ssa.Graph := Exclusive.OptimizeModule(Prog, [LiveReload])[0];
+  Assert.Equal('', Verify.Check(ReloadOpt));
+  const ReloadOps: array of Ssa.Instruction := ReloadOpt.Blocks[0].Operations;
+  var ReloadTwoOpShare: boolean := false;
+  for Step: Ssa.Instruction in ReloadOps do
+    if (Step.Kind = Op.Share) and (Step.Inputs = [2, 3]) then
+      ReloadTwoOpShare := true;
+    end if;
+  end for;
+
+  Assert.IsFalse(ReloadTwoOpShare);
+  Assert.Equal(Exclusive.Copies, ReloadOps[FindOp(ReloadOps, Op.ReplaceIndex)].Aux1);
+end procedure;
+
+@Test.Fact
+procedure FoldAppendOneFoldsSingleUseAndPreservesMultiUse();
+begin
+  const Arr: uint64 := Program.FirstDescriptor;
+  const Prog: Program.Module := ArrayProg();
+
+  const SingleUse: Ssa.Graph := Ssa.Graph(
+    ParameterCount := 2,
+    EntryTypes := [Arr, Op.TypeInt64],
+    EntryRoles := [Op.RoleValue, Op.RoleValue],
+    EntrySlots := [-1, -1],
+    ResultType := Arr,
+    ValueTypes := [Arr, Op.TypeInt64, Arr, Arr],
+    ValueRoles := [Op.RoleValue, Op.RoleValue, Op.RoleValue, Op.RoleValue],
+    ValueTraced := [true, false, true, true],
+    Blocks := [
+      Ssa.Block(
+        Parameters := [0, 1],
+        Operations := [
+          Ssa.Instruction(Kind := Op.MakeAggregate, Inputs := [1], Destination := 2),
+          Ssa.Instruction(Kind := Op.Concat, Aux0 := 0, Inputs := [0, 2], Destination := 3)
+        ],
+        Terminator := Op.TermReturn,
+        Operand := 3
+      )
+    ]
+  );
+  const Folded: Ssa.Graph := Exclusive.OptimizeModule(Prog, [SingleUse])[0];
+  const FoldedOps: array of Ssa.Instruction := Folded.Blocks[0].Operations;
+  Assert.Equal(0, CountOp(FoldedOps, Op.MakeAggregate));
+  const CatIdx: int64 := FindOp(FoldedOps, Op.Concat);
+  Assert.IsTrue(CatIdx >= 0);
+  Assert.Equal(cast 1 as uint64, FoldedOps[CatIdx].Aux0);
+  Assert.Equal([0, 1], FoldedOps[CatIdx].Inputs);
+
+  // Multi-use singleton array must not be folded away.
+  const MultiUse: Ssa.Graph := Ssa.Graph(
+    ParameterCount := 2,
+    EntryTypes := [Arr, Op.TypeInt64],
+    EntryRoles := [Op.RoleValue, Op.RoleValue],
+    EntrySlots := [-1, -1],
+    ResultType := Arr,
+    ValueTypes := [Arr, Op.TypeInt64, Arr, Arr],
+    ValueRoles := [Op.RoleValue, Op.RoleValue, Op.RoleValue, Op.RoleValue],
+    ValueTraced := [true, false, true, true],
+    Blocks := [
+      Ssa.Block(
+        Parameters := [0, 1],
+        Operations := [
+          Ssa.Instruction(Kind := Op.MakeAggregate, Inputs := [1], Destination := 2),
+          Ssa.Instruction(Kind := Op.Concat, Aux0 := 0, Inputs := [0, 2], Destination := 3)
+        ],
+        Terminator := Op.TermReturn,
+        Operand := 2
+      )
+    ]
+  );
+  const Unchanged: Ssa.Graph := Exclusive.OptimizeModule(Prog, [MultiUse])[0];
+  const UnchangedOps: array of Ssa.Instruction := Unchanged.Blocks[0].Operations;
+  Assert.Equal(1, CountOp(UnchangedOps, Op.MakeAggregate));
+  const UnCatIdx: int64 := FindOp(UnchangedOps, Op.Concat);
+  Assert.IsTrue(UnCatIdx >= 0);
+  Assert.Equal(cast 0 as uint64, UnchangedOps[UnCatIdx].Aux0);
+end procedure;
+
+@Test.Fact
+procedure ExposedRoutineSharesOnReturnWhileInternalDoesNot();
+begin
+  const Arr: uint64 := Program.FirstDescriptor;
+  const Prog: Program.Module := ArrayProg();
+
+  // Routine 0 returns its array parameter directly and is exposed via MakeClosure in routine 1.
+  const RetArr: Ssa.Graph := Ssa.Graph(
+    ParameterCount := 1,
+    EntryTypes := [Arr],
+    EntryRoles := [Op.RoleValue],
+    EntrySlots := [-1],
+    ResultType := Arr,
+    ValueTypes := [Arr],
+    ValueRoles := [Op.RoleValue],
+    ValueTraced := [true],
+    Blocks := [
+      Ssa.Block(Parameters := [0], Terminator := Op.TermReturn, Operand := 0)
+    ]
+  );
+  const ClosureMaker: Ssa.Graph := Ssa.Graph(
+    ResultType := Op.TypeVoid,
+    ValueTypes := [Arr],
+    ValueRoles := [Op.RoleValue],
+    ValueTraced := [true],
+    Blocks := [
+      Ssa.Block(
+        Operations := [
+          Ssa.Instruction(Kind := Op.MakeClosure, Aux0 := 0, Destination := 0)
+        ],
+        Terminator := Op.TermReturnVoid
+      )
+    ]
+  );
+  // Routine 2 is identical to routine 0 but never referenced by closure/callback/graph.
+  const Opts: array of Ssa.Graph := Exclusive.OptimizeModule(
+    Prog, [RetArr, ClosureMaker, RetArr]
+  );
+  Assert.Equal(1, CountOp(Opts[0].Blocks[0].Operations, Op.Share));
+  Assert.Equal(0, CountOp(Opts[2].Blocks[0].Operations, Op.Share));
+end procedure;
+
+end unit;
+

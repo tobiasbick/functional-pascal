@@ -100,6 +100,10 @@ begin
         end if;
       end for;
     end for;
+
+    if (HandleUses > 2) or (PlaceUses > 1) then
+      return -1;
+    end if;
   end for;
 
   if (HandleUses <> 2) or (PlaceUses <> 1) then

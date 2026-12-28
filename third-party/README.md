@@ -14,14 +14,3 @@ The standard library bundles tables generated from the Unicode 17.0.0
 character database. The SDK ships the [Unicode license](cui/LICENSE-Unicode.txt)
 in the same notice directory.
 [Unicode data and regeneration](../docs/pascal/std/text/unicode.md#regenerate-the-tables)
-
-## Repository tools
-
-The [skill lock file](../skills-lock.json) records the source repository and revision for each copied skill.
-These skills stay in the source tree. The SDK excludes them.
-
-| Source | Skills | License |
-| --- | --- | --- |
-| `cursor/plugins` | `cli-for-agents` | [MIT](../.agents/skills/LICENSE.cursor-cli-for-agents) |
-| `cursor/plugins` | `unslop` | [MIT](../.agents/skills/LICENSE.cursor-pstack) |
-| `mattpocock/skills` | `codebase-design`, `design-an-interface`, `diagnosing-bugs`, `improve-codebase-architecture`, `writing-for-agents` | [MIT](../.agents/skills/LICENSE.mattpocock) |

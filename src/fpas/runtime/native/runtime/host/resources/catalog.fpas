@@ -64,7 +64,8 @@ end function;
 public function Busy(Slot: Mem.Address; Mask: uint8; AtOffset: boolean): boolean;
 begin
   return (Mem.LoadU8(Slot, cast 24 as uint64) and Mask) <> cast 0 as uint8
-    or (not AtOffset and Mem.LoadU8(Slot, cast 26 as uint64) <> cast 0 as uint8);
+    or (not AtOffset and Mem.LoadU8(Slot, cast 26 as uint64) <> cast 0 as uint8)
+    or (AtOffset and (Mem.LoadU8(Slot, cast 26 as uint64) = cast 255 as uint8));
 end function;
 
 // Reject concurrent use of an occupied direction. Exclusive controls wait for completion.

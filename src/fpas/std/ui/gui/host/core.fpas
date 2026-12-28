@@ -769,13 +769,16 @@ public function NeedsRedraw(Ui: Context): boolean external Cui name 'cui_needs_r
 public function NextWakeup(Ui: Context): float32 external Cui name 'cui_next_wakeup';
 
 // Request another frame on Ui.
-public procedure RequestRedraw(Ui: Context) external Cui name 'cui_request_redraw';
+public procedure RequestRedraw(Ui: Context);
+begin
+  Raw.Redraw(Ui);
+end procedure;
 
 // Request a frame within Seconds even without new input.
-public procedure RequestWakeup(
-  Ui: Context;
-  Seconds: float32
-) external Cui name 'cui_request_wakeup';
+public procedure RequestWakeup(Ui: Context; Seconds: float32);
+begin
+  Raw.RequestWakeup(Ui, Seconds);
+end procedure;
 
 // Return elapsed seconds accumulated in Ui.
 public function Time(Ui: Context): float64 external Cui name 'cui_time';
@@ -871,13 +874,16 @@ public procedure InputFileDrop(
 ) external Cui name 'cui_input_file_drop';
 
 // Return the number of unclaimed dropped file paths remaining in the current frame.
-public function DroppedFileCount(Ui: Context): int32 external Cui name 'cui_dropped_file_count';
+public function DroppedFileCount(Ui: Context): int32;
+begin
+  return Raw.DroppedCount(Ui);
+end function;
 
 // Borrow one dropped UTF-8 file path at Index during the current frame.
-public function DroppedFile(
-  Ui: Context;
-  Index: int32
-): option of cpointer of C.Char external Cui name 'cui_dropped_file';
+public function DroppedFile(Ui: Context; Index: int32): option of cpointer of C.Char;
+begin
+  return Raw.DroppedPath(Ui, Index);
+end function;
 
 // Return whether an external file drag is currently hovering over the viewport.
 public function FileDragActive(Ui: Context): boolean external Cui name 'cui_file_drag_active';
@@ -886,10 +892,16 @@ public function FileDragActive(Ui: Context): boolean external Cui name 'cui_file
 public function FocusedId(Ui: Context): uint32 external Cui name 'cui_focused_id';
 
 // Request keyboard focus on native widget Id, or clear focus when zero.
-public procedure FocusId(Ui: Context; Id: uint32) external Cui name 'cui_focus_id';
+public procedure FocusId(Ui: Context; Id: uint32);
+begin
+  Raw.Focus(Ui, Id);
+end procedure;
 
 // Return whether Ui considers the host window focused.
-public function WindowFocused(Ui: Context): boolean external Cui name 'cui_window_focused';
+public function WindowFocused(Ui: Context): boolean;
+begin
+  return Raw.WindowFocused(Ui);
+end function;
 
 // Return CUI's keyboard capture hint for text editors.
 public function WantsKeyboard(Ui: Context): boolean external Cui name 'cui_wants_keyboard';
@@ -910,13 +922,16 @@ public function GetClipboardText(
 ): option of cpointer of C.Char external Cui name 'cui_get_clipboard_text';
 
 // Write NUL-terminated UTF-8 Text through the registered platform callback.
-public procedure SetClipboardText(
-  Ui: Context;
-  Text: cpointer of C.Char
-) external Cui name 'cui_set_clipboard_text';
+public procedure SetClipboardText(Ui: Context; Text: cpointer of C.Char);
+begin
+  Raw.SetClipboardText(Ui, Text);
+end procedure;
 
 // Resolve native identifier Id within the current CUI identity scope.
-public function MakeId(Ui: Context; Id: cpointer of C.Char): uint32 external Cui name 'cui_make_id';
+public function MakeId(Ui: Context; Id: cpointer of C.Char): uint32;
+begin
+  return Raw.MakeId(Ui, Id);
+end function;
 
 // Return the logical layout rectangle of native widget Id from the last completed frame.
 public function GetRect(Ui: Context; Id: uint32): Rect external Cui name 'cui_get_rect';

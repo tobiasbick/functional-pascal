@@ -35,6 +35,28 @@ begin
   Assert.Equal($10000, Utf8.DecodeAt([$F0, $90, $80, $80], 0).Unwrap().CodePoint);
   Assert.IsTrue(Utf8.Decode([$F4, $90, $80, $80]) is Error(Utf8.DecodeError.InvalidScalar(0)));
   Assert.Equal(1114111, Utf8.DecodeAt([$F4, $8F, $BF, $BF], 0).Unwrap().CodePoint);
+
+  // DecodeAt bounds at and past end.
+  const Sample: array of uint8 := 'a'.ToUtf8Bytes();
+  Assert.IsTrue(Utf8.DecodeAt(Sample, 1) is Error(Utf8.DecodeError.InvalidSequence(1)));
+  Assert.IsTrue(Utf8.DecodeAt(Sample, 5) is Error(Utf8.DecodeError.InvalidSequence(5)));
+
+  // Surrogate boundaries: U+D7FF valid, U+D800 and U+DFFF rejected, U+E000 valid.
+  Assert.Equal($D7FF, Utf8.DecodeAt([$ED, $9F, $BF], 0).Unwrap().CodePoint);
+  Assert.IsTrue(Utf8.DecodeAt([$ED, $A0, $80], 0) is Error(Utf8.DecodeError.InvalidScalar(0)));
+  Assert.IsTrue(Utf8.DecodeAt([$ED, $BF, $BF], 0) is Error(Utf8.DecodeError.InvalidScalar(0)));
+  Assert.Equal($E000, Utf8.DecodeAt([$EE, $80, $80], 0).Unwrap().CodePoint);
+
+  // Invalid continuation bytes for 3-byte and 4-byte leaders.
+  Assert.IsTrue(Utf8.DecodeAt([$E2, $41, $80], 0) is Error(Utf8.DecodeError.InvalidSequence(0)));
+  Assert.IsTrue(Utf8.DecodeAt([$E2, $80, $41], 0) is Error(Utf8.DecodeError.InvalidSequence(0)));
+  Assert.IsTrue(
+    Utf8.DecodeAt([$F0, $90, $41, $80], 0) is Error(Utf8.DecodeError.InvalidSequence(0))
+  );
+  Assert.IsTrue(
+    Utf8.DecodeAt([$F0, $90, $80, $C0], 0) is Error(Utf8.DecodeError.InvalidSequence(0))
+  );
+  Assert.IsTrue(Utf8.DecodeAt([$80], 0) is Error(Utf8.DecodeError.InvalidSequence(0)));
 end procedure;
 
 end unit;

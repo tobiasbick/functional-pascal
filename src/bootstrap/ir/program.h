@@ -6,6 +6,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 #include "runtime_entries.h"
 
 /* Byte budget for verifier scratch storage. */
@@ -199,6 +200,25 @@ typedef struct {
     size_t length; /* Number of bytes available through bytes. */
     bool usable_name; /* Nonempty and free of embedded NUL bytes, as required for names. */
 } FpasString;
+
+/* Return whether left and right contain identical bytes. */
+static inline bool fpas_string_equals(FpasString left, FpasString right)
+{
+    return left.length == right.length &&
+           (left.length == 0 || (left.bytes != NULL && right.bytes != NULL &&
+                                 memcmp(left.bytes, right.bytes, left.length) == 0));
+}
+
+/* Return whether text matches the NUL-terminated string expected. */
+static inline bool fpas_string_equals_cstr(FpasString text, const char *expected)
+{
+    if (expected == NULL) {
+        return false;
+    }
+    size_t length = strlen(expected);
+    return text.bytes != NULL && text.length == length &&
+           (length == 0 || memcmp(text.bytes, expected, length) == 0);
+}
 
 /* Typed literal loaded into a guest register. */
 typedef struct {

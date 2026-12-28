@@ -28,6 +28,11 @@ bool fpn_write_executable(const char *path, const FpnBuffer *buffer)
         return false;
     }
     size_t target_len = wcslen(target);
+    if (target_len > SIZE_MAX / sizeof(wchar_t) - 48) {
+        free(target);
+        fputs("fpas-native: output path too long\n", stderr);
+        return false;
+    }
     wchar_t *staged = malloc((target_len + 48) * sizeof(*staged));
     if (staged == NULL) {
         free(target);

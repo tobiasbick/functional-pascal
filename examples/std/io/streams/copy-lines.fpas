@@ -7,8 +7,6 @@ uses Std.Io.Fs.File as File;
 uses Std.Io.Streams as Streams;
 
 procedure Run();
-requires true;
-ensures true;
 begin
   using const Input: File.Reader := Streams.OpenStdin().Unwrap();
   var Lines: Streams.Lines := Streams.NewLines(4096).Unwrap();

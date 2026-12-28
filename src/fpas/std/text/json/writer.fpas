@@ -169,7 +169,9 @@ begin
       Builder.Append(var Output, ',');
     end if;
 
-    Builder.Append(var Output, Json.Quote(Entry.Name) + ':' + Entry.Item.Encoded);
+    Builder.Append(var Output, Json.Quote(Entry.Name));
+    Builder.Append(var Output, ':');
+    Builder.Append(var Output, Entry.Item.Encoded);
   end for;
 
   Builder.Append(var Output, '}');

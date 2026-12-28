@@ -2,6 +2,8 @@
 
 unit Compiler.Ssa.Passes.Simplify;
 
+uses Std.Collections.ArrayList as ArrayList;
+
 uses Compiler.Ssa.Model as Ssa;
 uses Compiler.Ssa.Opcodes as Op;
 uses Compiler.Ssa.Scratch as Scratch;
@@ -16,14 +18,21 @@ end procedure;
 
 function Resolve(Alias: Mem.Address; Id: int64): int64;
 begin
-  var Current: int64 := Id;
-  var Next: int64 := Scratch.GetIdx(Alias, Current);
-  while Next <> Current do
-    Current := Next;
-    Next := Scratch.GetIdx(Alias, Current);
+  var Root: int64 := Id;
+  var Next: int64 := Scratch.GetIdx(Alias, Root);
+  while Next <> Root do
+    Root := Next;
+    Next := Scratch.GetIdx(Alias, Root);
   end while;
 
-  return Current;
+  var Current: int64 := Id;
+  while Current <> Root do
+    Next := Scratch.GetIdx(Alias, Current);
+    Scratch.SetIdx(Alias, Current, Root);
+    Current := Next;
+  end while;
+
+  return Root;
 end function;
 
 function Remap(Ids: array of int64; Map: Mem.Address): array of int64;
@@ -371,6 +380,7 @@ begin
       var Target: int64 := Body.Edges[E].Target;
       var Args: array of int64 := Body.Edges[E].Arguments;
       var Steps: int64 := 0;
+      var EdgeDirty: boolean := false;
       while (Target > 0) and (Steps < 8) do
         const Next: Ssa.Block := Output.Blocks[Target];
         if (Next.Parameters.Length() = 0) and (Next.Operations.Length() = 0)
@@ -382,6 +392,7 @@ begin
           Scratch.SetU64(Preds, Target, Scratch.GetU64(Preds, Target) + cast 1 as uint64);
           Args := [];
           Rewritten := true;
+          EdgeDirty := true;
           Dirty := true;
           Steps := Steps + 1;
         else
@@ -389,7 +400,7 @@ begin
         end if;
       end while;
 
-      if Dirty then
+      if EdgeDirty then
         Body.Edges[E].Target := Target;
         Body.Edges[E].Arguments := Args;
       end if;
@@ -407,6 +418,8 @@ begin
       continue;
     end if;
 
+    var HostOps: ArrayList.Buffer of Ssa.Instruction := ArrayList.Empty();
+    var MergedAny: boolean := false;
     while (Output.Blocks[B].Terminator = Op.TermJump) and not Output.Blocks[B].Backward do
       const T: int64 := Output.Blocks[B].Edges[0].Target;
       if (T <= 0) or (T = B) or (Scratch.GetU64(Preds, T) <> cast 1 as uint64) then
@@ -427,7 +440,18 @@ begin
       end if;
 
       var Host: Ssa.Block := Output.Blocks[B];
-      Host.Operations := Host.Operations + TargetBlock.Operations;
+      if not MergedAny then
+        for OpItem: Ssa.Instruction in Host.Operations do
+          ArrayList.Append(var HostOps, OpItem);
+        end for;
+
+        MergedAny := true;
+      end if;
+
+      for OpItem: Ssa.Instruction in TargetBlock.Operations do
+        ArrayList.Append(var HostOps, OpItem);
+      end for;
+
       Host.Terminator := TargetBlock.Terminator;
       Host.Operand := TargetBlock.Operand;
       Host.Aux := TargetBlock.Aux;
@@ -439,6 +463,12 @@ begin
       Scratch.SetU64(Preds, T, cast 0 as uint64);
       Merged := true;
     end while;
+
+    if MergedAny then
+      var Host: Ssa.Block := Output.Blocks[B];
+      Host.Operations := ArrayList.Finish(HostOps);
+      Output.Blocks[B] := Host;
+    end if;
   end for;
 
   Scratch.Free(Preds);

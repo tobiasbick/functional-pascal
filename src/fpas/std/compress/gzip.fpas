@@ -2,6 +2,7 @@
 
 unit Std.Compress.Gzip;
 
+uses Std.Bytes as ByteBuf;
 uses Std.Compress.Crc32 as Crc32;
 uses Std.Compress.Deflate.Inflate as Inflate;
 uses Std.Compress.Gzip.Deflate as Deflate;
@@ -124,7 +125,7 @@ begin
     return Error(GzipError.InvalidState);
   end if;
 
-  var Output: array of uint8 := [];
+  var Output: ByteBuf.Buffer := ByteBuf.Empty();
   var Pos: int64 := 0;
   while Pos < Input.Length() do
     case State.Phase of
@@ -203,11 +204,7 @@ begin
               State.MemberCrc := Crc32.Update(State.MemberCrc, Plain);
               State.MemberSize := cast ((cast State.MemberSize as uint64 +
                 cast Plain.Length() as uint64) and $FFFFFFFF) as uint32;
-              if Output.Length() = 0 then
-                Output := Plain;
-              else
-                Output := Output + Plain;
-              end if;
+              ByteBuf.AppendBytes(var Output, Plain);
             end if;
 
             if Completed then
@@ -241,7 +238,7 @@ begin
     end case;
   end while;
 
-  return Ok(Output);
+  return Ok(ByteBuf.Finish(Output));
 end function;
 
 // Verify that at least one complete gzip member was decoded and no partial member remains.

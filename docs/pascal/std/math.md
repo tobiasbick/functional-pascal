@@ -31,7 +31,7 @@ For seeded samples, see [Std.Math.Random](math/random.md).
 | Floating-point remainders | `Modulo(Value, Divisor)` uses a truncated quotient. `Remainder(Value, Divisor)` uses a quotient rounded to nearest, ties to even. |
 | Signs and bounds | `Abs(Value)`, `Sign(Value)`, `SignBit(Value)`, `CopySign(Magnitude, SignSource)`, `Min(Left, Right)`, `Max(Left, Right)`, `Clamp(Value, Low, High)` |
 | Interpolation and arithmetic | `Lerp(Start, Finish, Weight)`, `FusedMultiplyAdd(Left, Right, Addend)` |
-| Binary representation | `BinaryExponent(Value)`, `Decompose(Value)`, `ScaleByPowerOfTwo(Value, Exponent)`, `NextAfter(Value, Toward)`, `Ulp(Value)`, `IsNormal(Value)`, `IsSubnormal(Value)` |
+| Binary representation | `BinaryExponent(Value)`, `Decompose(Value)`, `ScaleByPowerOfTwo(Value, Exponent)`, `NextAfter(Value, Toward)`, `Ulp(Value)`, `IsFinite(Value)`, `IsNormal(Value)`, `IsSubnormal(Value)`, `CanonicalZero(Value)` |
 | Special functions | `Erf(Value)`, `Erfc(Value)`, `Gamma(Value)`, `LogGamma(Value)` |
 
 Constants are `Pi`, `Tau`, `E`, `Ln2`, `Ln10`, `Sqrt2`, `MaxFinite`,
@@ -67,6 +67,8 @@ subnormal value. `MaxFinite` is the largest finite value.
   in `[0.5, 1)`. Zero keeps its sign and uses exponent 0.
 - `Ulp` gives the distance to the next greater magnitude. At `MaxFinite`
   and its negative, it uses the distance to the lower magnitude.
+- `IsFinite` returns `true` for values within `[-MaxFinite, MaxFinite]`.
+  `CanonicalZero` maps `-0.0` to `+0.0`.
 
 FPAS real values are finite. A domain error or overflow that makes a C math
 routine return NaN or infinity reports `FP5206`. Underflow can yield a signed

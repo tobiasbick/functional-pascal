@@ -101,6 +101,7 @@ begin
             );
             if not (Use.Alias in Existing.Imports) or (Existing.Imports[Use.Alias] <> Found) then
               Shared := false;
+              break;
             end if;
           end if;
         end for;
@@ -112,6 +113,8 @@ begin
           end if;
 
           return Previous;
+        else
+          discard Maps.Remove(var Work.Seen, Key);
         end if;
       end if;
     when Some(_), None:

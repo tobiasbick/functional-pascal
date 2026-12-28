@@ -2,6 +2,7 @@
 
 #include "codegen/x64/x64.h"
 
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -91,6 +92,12 @@ bool fpn_raw_memory(FpnCode *code, const FpasFunction *function, FpasInstruction
     case FPAS_OP_ATOMIC:
         return atomic_memory(code, function, instruction);
     case FPAS_OP_RUNTIME_STACK:
+        if (instruction.b > (uint32_t)INT32_MAX ||
+            code->runtime_stack > (uint32_t)INT32_MAX - instruction.b ||
+            (uint64_t)(-(int64_t)fpn_slot(function, 0)) + (uint64_t)(code->runtime_stack + instruction.b) > (uint64_t)INT32_MAX) {
+            fputs("fpas-native: runtime stack frame overflow\n", stderr);
+            return false;
+        }
         code->runtime_stack += instruction.b;
         fpn_frame_op(code, 0x8d, RAX, fpn_slot(function, 0) - (int32_t)code->runtime_stack);
         save(code, function, instruction.a);

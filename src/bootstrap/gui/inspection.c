@@ -1,5 +1,7 @@
 // [Documentation](../../../docs/pascal/std/ui/gui/testing.md#inspect-a-frame)
 
+#include <limits.h>
+
 // Copy the node layout before the next frame invalidates its storage.
 
 typedef struct {
@@ -45,12 +47,15 @@ static int observation_layer(cui_ctx *ui, const cui_node *n, cui_id *anchor) {
 
 // Identify the rows a widget adds, including passive widgets with no CUI ID.
 CUI_API int fpas_cui_position(cui_ctx *ui) {
+    if (!ui) return 0;
     return ui->node_count;
 }
 
 // Compare draw geometry within one session without exposing renderer buffers.
 CUI_API uint32_t fpas_cui_geometry(cui_ctx *ui) {
+    if (!ui) return 0;
     const cui_draw_data *d = cui_get_draw_data(ui);
+    if (!d) return 0;
     uint32_t h = 0;
     if (d->vertex_count > 0) h = cui__hash(d->vertices, (size_t)d->vertex_count * sizeof *d->vertices, h);
     if (d->index_count > 0) h = cui__hash(d->indices, (size_t)d->index_count * sizeof *d->indices, h);
@@ -89,11 +94,12 @@ CUI_API bool fpas_cui_observe(cui_ctx *ui, int index, fpas_cui_node *out) {
         const cui__ring_paint *ring = n->paint_data;
         out->fraction = ring->value;
         if (ring->label) {
+            size_t len = strlen(ring->label);
             out->text = ring->label;
-            out->length = (int)strlen(ring->label);
+            out->length = len > (size_t)INT_MAX ? INT_MAX : (int)len;
         }
     }
-    if ((n->flags & CUI_NF_TEXT) && n->text_len > 0) {
+    if (!out->text && (n->flags & CUI_NF_TEXT) && n->text_len > 0) {
         out->icon = n->font == CUI_FONT_ICONS;
         out->text = n->text;
         out->length = n->text_len;

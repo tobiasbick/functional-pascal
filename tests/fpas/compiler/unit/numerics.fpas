@@ -1,0 +1,360 @@
+// [Documentation](../../../../docs/pascal/program-structure/build/compiler-tests.md#conformance-units)
+
+unit Tests.Fpas.Compiler.Unit.Numerics;
+
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+uses Compiler.Metadata.Encoding as ImageWire;
+uses Compiler.Numerics.BinaryFloat as BinaryFloat;
+uses Compiler.Numerics.Decimal as Decimal;
+uses Compiler.Numerics.Integer as Integer;
+uses Compiler.Source.Numerics.Literal as NumLiteral;
+
+function DecLit(Digits: string; Exponent: int64; Negative: boolean): NumLiteral.LiteralSpec;
+begin
+  return NumLiteral.MakeLiteral(Digits, Exponent, false, Exponent < 0, Negative);
+end function;
+
+function IntLit(Digits: string; Negative: boolean): NumLiteral.LiteralSpec;
+begin
+  return NumLiteral.MakeLiteral(Digits, 0, false, false, Negative);
+end function;
+
+function HexLit(Digits: string; Negative: boolean): NumLiteral.LiteralSpec;
+begin
+  return NumLiteral.MakeLiteral(Digits, 0, true, false, Negative);
+end function;
+
+function Zeros(Count: int64): array of uint8;
+begin
+  return array.CreateFilled(Count, cast 0 as uint8);
+end function;
+
+function RepeatChar(Ch: string; Count: int64): string;
+begin
+  var Out: string := '';
+  for I: int64 := 1 to Count do
+    Out := Out + Ch;
+  end for;
+
+  return Out;
+end function;
+
+procedure AssertBytes(Expected: array of uint8; Actual: array of uint8);
+begin
+  Assert.Equal(Expected, Actual);
+end procedure;
+
+@Test.Fact
+procedure EncodesFloat16BoundariesAndRounding();
+begin
+  // +0.0, -0.0, 1.0, -1.0.
+  AssertBytes(
+    [0, 0],
+    BinaryFloat.EncodeBinaryFloat(DecLit('0', 0, false), ImageWire.Float16Type).Unwrap()
+  );
+  AssertBytes(
+    [0, 128],
+    BinaryFloat.EncodeBinaryFloat(DecLit('0', 0, true), ImageWire.Float16Type).Unwrap()
+  );
+  AssertBytes(
+    [0, 60],
+    BinaryFloat.EncodeBinaryFloat(DecLit('1', 0, false), ImageWire.Float16Type).Unwrap()
+  );
+  AssertBytes(
+    [0, 188],
+    BinaryFloat.EncodeBinaryFloat(DecLit('1', 0, true), ImageWire.Float16Type).Unwrap()
+  );
+
+  // Smallest subnormal: 2^-24 = 59604644775390625 * 10^-24.
+  AssertBytes(
+    [1, 0],
+    BinaryFloat.EncodeBinaryFloat(
+      DecLit('59604644775390625', -24, false),
+      ImageWire.Float16Type
+    ).Unwrap()
+  );
+  // Half of smallest subnormal (2^-25) ties to even 0 -> underflow (None).
+  Assert.IsTrue(
+    BinaryFloat.EncodeBinaryFloat(
+      DecLit('298023223876953125', -25, false),
+      ImageWire.Float16Type
+    ) is None
+  );
+  // Strictly above 2^-25 rounds up to smallest subnormal.
+  AssertBytes(
+    [1, 0],
+    BinaryFloat.EncodeBinaryFloat(
+      DecLit('298023223876953126', -25, false),
+      ImageWire.Float16Type
+    ).Unwrap()
+  );
+  // Subnormal-to-normal carry: midpoint (2047/2048)*2^-14 = 610053539276123046875 * 10^-25 -> 0x0400.
+  AssertBytes(
+    [0, 4],
+    BinaryFloat.EncodeBinaryFloat(
+      DecLit('610053539276123046875', -25, false),
+      ImageWire.Float16Type
+    ).Unwrap()
+  );
+  // At 2048 (2^11), ULP is 2^(11-10) = 2: 2049 ties to 2048, 2051 ties to 2052.
+  AssertBytes(
+    [0, 104],
+    BinaryFloat.EncodeBinaryFloat(IntLit('2049', false), ImageWire.Float16Type).Unwrap()
+  );
+  AssertBytes(
+    [2, 104],
+    BinaryFloat.EncodeBinaryFloat(IntLit('2051', false), ImageWire.Float16Type).Unwrap()
+  );
+
+  // Max finite 65504 (0x7BFF), rounding below midpoint 65519 -> 65504, overflow at 65520.
+  AssertBytes(
+    [255, 123],
+    BinaryFloat.EncodeBinaryFloat(IntLit('65504', false), ImageWire.Float16Type).Unwrap()
+  );
+  AssertBytes(
+    [255, 123],
+    BinaryFloat.EncodeBinaryFloat(IntLit('65519', false), ImageWire.Float16Type).Unwrap()
+  );
+  Assert.IsTrue(
+    BinaryFloat.EncodeBinaryFloat(IntLit('65520', false), ImageWire.Float16Type) is None
+  );
+
+  // Oversized hex literal overflows Float16 (Bias + 4 = 19 bits -> 5 hex digits = 20 bits).
+  Assert.IsTrue(
+    BinaryFloat.EncodeBinaryFloat(HexLit('10000', false), ImageWire.Float16Type) is None
+  );
+end procedure;
+
+@Test.Fact
+procedure EncodesFloat32Float64AndFloat128();
+begin
+  // Float32: +0.0, -0.0, 1.0, -1.0, smallest subnormal (2^-149).
+  AssertBytes(
+    [0, 0, 0, 0],
+    BinaryFloat.EncodeBinaryFloat(DecLit('0', 0, false), ImageWire.Float32Type).Unwrap()
+  );
+  AssertBytes(
+    [0, 0, 0, 128],
+    BinaryFloat.EncodeBinaryFloat(DecLit('0', 0, true), ImageWire.Float32Type).Unwrap()
+  );
+  AssertBytes(
+    [0, 0, 128, 63],
+    BinaryFloat.EncodeBinaryFloat(DecLit('1', 0, false), ImageWire.Float32Type).Unwrap()
+  );
+  AssertBytes(
+    [0, 0, 128, 191],
+    BinaryFloat.EncodeBinaryFloat(DecLit('1', 0, true), ImageWire.Float32Type).Unwrap()
+  );
+  AssertBytes(
+    [1, 0, 0, 0],
+    BinaryFloat.EncodeBinaryFloat(DecLit('14012985', -52, false), ImageWire.Float32Type).Unwrap()
+  );
+  Assert.IsTrue(
+    BinaryFloat.EncodeBinaryFloat(DecLit('1', -60, false), ImageWire.Float32Type) is None
+  );
+  Assert.IsTrue(
+    BinaryFloat.EncodeBinaryFloat(DecLit('1', 41, false), ImageWire.Float32Type) is None
+  );
+  Assert.IsTrue(
+    BinaryFloat.EncodeBinaryFloat(HexLit(RepeatChar('f', 33), false), ImageWire.Float32Type) is None
+  );
+
+  // Float64: +0.0, -0.0, 1.0, -1.0, overflow.
+  AssertBytes(
+    Zeros(8),
+    BinaryFloat.EncodeBinaryFloat(DecLit('0', 0, false), ImageWire.Float64Type).Unwrap()
+  );
+  AssertBytes(
+    Zeros(7) + [128],
+    BinaryFloat.EncodeBinaryFloat(DecLit('0', 0, true), ImageWire.Float64Type).Unwrap()
+  );
+  AssertBytes(
+    [0, 0, 0, 0, 0, 0, 240, 63],
+    BinaryFloat.EncodeBinaryFloat(DecLit('1', 0, false), ImageWire.Float64Type).Unwrap()
+  );
+  AssertBytes(
+    [0, 0, 0, 0, 0, 0, 240, 191],
+    BinaryFloat.EncodeBinaryFloat(DecLit('1', 0, true), ImageWire.Float64Type).Unwrap()
+  );
+  Assert.IsTrue(
+    BinaryFloat.EncodeBinaryFloat(DecLit('1', 311, false), ImageWire.Float64Type) is None
+  );
+  Assert.IsTrue(
+    BinaryFloat.EncodeBinaryFloat(DecLit('1', -340, false), ImageWire.Float64Type) is None
+  );
+
+  // Float128: +0.0, -0.0, 1.0, -1.0, overflow.
+  AssertBytes(
+    Zeros(16),
+    BinaryFloat.EncodeBinaryFloat(DecLit('0', 0, false), ImageWire.Float128Type).Unwrap()
+  );
+  AssertBytes(
+    Zeros(15) + [128],
+    BinaryFloat.EncodeBinaryFloat(DecLit('0', 0, true), ImageWire.Float128Type).Unwrap()
+  );
+  AssertBytes(
+    Zeros(14) + [255, 63],
+    BinaryFloat.EncodeBinaryFloat(DecLit('1', 0, false), ImageWire.Float128Type).Unwrap()
+  );
+  AssertBytes(
+    Zeros(14) + [255, 191],
+    BinaryFloat.EncodeBinaryFloat(DecLit('1', 0, true), ImageWire.Float128Type).Unwrap()
+  );
+  Assert.IsTrue(
+    BinaryFloat.EncodeBinaryFloat(DecLit('1', 4936, false), ImageWire.Float128Type) is None
+  );
+end procedure;
+
+@Test.Fact
+procedure EncodesAndDecodesIntegerBoundsAndFlags();
+begin
+  // int8 .. int128 min/max & out-of-range.
+  AssertBytes(
+    [127],
+    Integer.EncodeInteger(IntLit('127', false), ImageWire.Int8Type, false).Unwrap()
+  );
+  Assert.IsTrue(Integer.EncodeInteger(IntLit('128', false), ImageWire.Int8Type, false) is None);
+  AssertBytes(
+    [128],
+    Integer.EncodeInteger(IntLit('128', true), ImageWire.Int8Type, false).Unwrap()
+  );
+  Assert.IsTrue(Integer.EncodeInteger(IntLit('129', true), ImageWire.Int8Type, false) is None);
+  AssertBytes(
+    [255],
+    Integer.EncodeInteger(IntLit('255', false), ImageWire.UInt8Type, false).Unwrap()
+  );
+  Assert.IsTrue(Integer.EncodeInteger(IntLit('1', true), ImageWire.UInt8Type, false) is None);
+
+  AssertBytes(
+    [255, 127],
+    Integer.EncodeInteger(IntLit('32767', false), ImageWire.Int16Type, false).Unwrap()
+  );
+  AssertBytes(
+    [0, 128],
+    Integer.EncodeInteger(IntLit('32768', true), ImageWire.Int16Type, false).Unwrap()
+  );
+  AssertBytes(
+    [255, 255],
+    Integer.EncodeInteger(IntLit('65535', false), ImageWire.UInt16Type, false).Unwrap()
+  );
+
+  AssertBytes(
+    [255, 255, 255, 127],
+    Integer.EncodeInteger(IntLit('2147483647', false), ImageWire.Int32Type, false).Unwrap()
+  );
+  AssertBytes(
+    [0, 0, 0, 128],
+    Integer.EncodeInteger(IntLit('2147483648', true), ImageWire.Int32Type, false).Unwrap()
+  );
+
+  const Min64Bytes: array of uint8 := Integer.EncodeInteger(
+    IntLit('9223372036854775808', true), ImageWire.Int64Type, false
+  ).Unwrap();
+  AssertBytes([0, 0, 0, 0, 0, 0, 0, 128], Min64Bytes);
+  Assert.Equal(-9223372036854775807 - 1, Integer.DecodeSigned64(Min64Bytes));
+  Assert.Equal(0, Integer.DecodeSigned64(Zeros(8)));
+  Assert.Equal(-1, Integer.DecodeSigned64(array.CreateFilled(8, cast 255 as uint8)));
+  Assert.Equal(
+    9223372036854775807,
+    Integer.DecodeSigned64([255, 255, 255, 255, 255, 255, 255, 127])
+  );
+
+  // int128 max and min.
+  AssertBytes(
+    array.CreateFilled(15, cast 255 as uint8) + [127],
+    Integer.EncodeInteger(
+      IntLit('170141183460469231731687303715884105727', false),
+      ImageWire.Int128Type,
+      false
+    ).Unwrap()
+  );
+  AssertBytes(
+    Zeros(15) + [128],
+    Integer.EncodeInteger(
+      IntLit('170141183460469231731687303715884105728', true),
+      ImageWire.Int128Type,
+      false
+    ).Unwrap()
+  );
+  Assert.IsTrue(
+    Integer.EncodeInteger(
+      IntLit('170141183460469231731687303715884105728', false),
+      ImageWire.Int128Type,
+      false
+    ) is None
+  );
+
+  // Negative zero encodes to zero for signed and rejects for unsigned.
+  AssertBytes([0], Integer.EncodeInteger(IntLit('0', true), ImageWire.Int8Type, false).Unwrap());
+  Assert.IsTrue(Integer.EncodeInteger(IntLit('0', true), ImageWire.UInt8Type, false) is None);
+
+  // Fraction flag gating.
+  const FracLit: NumLiteral.LiteralSpec := NumLiteral.MakeLiteral('420', -1, false, true, false);
+  Assert.IsTrue(Integer.EncodeInteger(FracLit, ImageWire.Int64Type, false) is None);
+  AssertBytes(
+    [42, 0, 0, 0, 0, 0, 0, 0],
+    Integer.EncodeInteger(FracLit, ImageWire.Int64Type, true).Unwrap()
+  );
+  Assert.IsTrue(Integer.TryInt64(FracLit) is None);
+
+  // TryInt64 boundaries.
+  Assert.Equal(
+    Some(-9223372036854775807 - 1),
+    Integer.TryInt64(IntLit('9223372036854775808', true))
+  );
+  Assert.Equal(Some(9223372036854775807), Integer.TryInt64(IntLit('9223372036854775807', false)));
+  Assert.IsTrue(Integer.TryInt64(IntLit('9223372036854775808', false)) is None);
+  Assert.IsTrue(Integer.TryInt64(IntLit('9223372036854775809', true)) is None);
+end procedure;
+
+@Test.Fact
+procedure EncodesDecimalRoundingCarryNegativeZeroAndHexLimit();
+begin
+  // -0 keeps sign byte 1, zero exponent, zero coefficient.
+  AssertBytes([1] + Zeros(20), Decimal.EncodeDecimal(DecLit('0', 0, true)).Unwrap());
+
+  // Ties-to-even at 34 significant digits:
+  // Even last digit (2) followed by 5 stays 2.
+  const EvenMid: array of uint8 := Decimal.EncodeDecimal(
+    DecLit(RepeatChar('1', 33) + '25', 0, false)
+  ).Unwrap();
+  Assert.Equal(cast 0 as uint8, EvenMid[0]);
+  // Exponent = +1 because 1 digit dropped.
+  AssertBytes([1, 0, 0, 0], EvenMid[1..4]);
+
+  // Sticky non-zero digit after 5 forces round-up even when last kept digit is even.
+  const Sticky: array of uint8 := Decimal.EncodeDecimal(
+    DecLit(RepeatChar('1', 33) + '251', 0, false)
+  ).Unwrap();
+  AssertBytes([2, 0, 0, 0], Sticky[1..4]);
+  Assert.IsTrue(EvenMid[5..20] <> Sticky[5..20]);
+
+  // Odd last digit (3) followed by 5 rounds up to 4 (EvenMid + 2).
+  const OddMid: array of uint8 := Decimal.EncodeDecimal(
+    DecLit(RepeatChar('1', 33) + '35', 0, false)
+  ).Unwrap();
+  AssertBytes([1, 0, 0, 0], OddMid[1..4]);
+  Assert.Equal(
+    (cast EvenMid[5] as int64 + 2) mod 256,
+    cast OddMid[5] as int64
+  );
+  Assert.Equal(
+    (cast EvenMid[5] as int64 + 1) mod 256,
+    cast Sticky[5] as int64
+  );
+
+  // All-9s carry across 34 digits increases exponent (34 nines + '5' -> 10^35 -> exp 35, coeff 1).
+  const AllNines: array of uint8 := Decimal.EncodeDecimal(
+    DecLit(RepeatChar('9', 34) + '5', 0, false)
+  ).Unwrap();
+  AssertBytes([35, 0, 0, 0], AllNines[1..4]);
+  AssertBytes([1] + Zeros(15), AllNines[5..20]);
+
+  // Oversized hex literal (> 5104 hex digits) returns None.
+  Assert.IsTrue(Decimal.EncodeDecimal(HexLit(RepeatChar('1', 5105), false)) is None);
+end procedure;
+
+end unit;
+

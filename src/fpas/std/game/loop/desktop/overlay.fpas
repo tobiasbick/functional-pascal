@@ -2,6 +2,7 @@
 
 unit Std.Game.Loop.Desktop.Overlay;
 
+uses Std.Collections.ArrayList as ArrayList;
 uses Std.Execution.Mailboxes as Mailboxes;
 uses Std.Graphics.Vulkan as Vulkan;
 uses Std.Interop.C as C;
@@ -134,6 +135,7 @@ type OverlayState of (TUiModel, TUiMsg) = record
   HasLastFrame: boolean := false;
   NeedsRedraw: boolean := true;
   PointerCaptured: boolean := false;
+  PointerOverGui: boolean := false;
   PendingDisplayed: option of Router.DisplayedFrame := None;
   PendingCommands: Platform.PendingCommands := Platform.PendingCommands();
   LastWidth: int32 := 0;
@@ -179,15 +181,22 @@ begin
     GameModel: TModel;
     Paused: boolean
   ): Transition of (TUiModel, TAction) := Config.Update;
+  var CommandBuf: ArrayList.Buffer of Command of TAction := ArrayList.Empty();
+  for Cmd: Command of TAction in OutCommands do
+    ArrayList.Append(var CommandBuf, Cmd);
+  end for;
+
   for Msg: TUiMsg in Messages do
     const Step: Transition of (TUiModel, TAction) := UpdateFn(State.Model, Msg, GameModel, Paused);
     State.Model := Step.Model;
-    if Step.Commands.Length() > 0 then
-      OutCommands := OutCommands + Step.Commands;
-    end if;
+    for Cmd: Command of TAction in Step.Commands do
+      ArrayList.Append(var CommandBuf, Cmd);
+    end for;
 
     State.NeedsRedraw := true;
   end for;
+
+  OutCommands := ArrayList.Finish(CommandBuf);
 
   case Config.Subscribe of
     when Some(const SubFn: function(Ui: TUiModel): GuiEvents.Subscriptions of TUiMsg):
@@ -219,6 +228,16 @@ begin
   end case;
 end procedure;
 
+function SaturatingAdd(A: uint64; B: uint64): uint64;
+begin
+  const MaxU64: uint64 := not cast 0 as uint64;
+  return if B > MaxU64 - A then
+    MaxU64
+  else
+    A + B
+  end if;
+end function;
+
 function MakeInstance of (TModel, TAction, TUiModel, TUiMsg)(
   Box: Mailboxes.Mailbox of OverlayState of (TUiModel, TUiMsg);
   Config: Spec of (TModel, TAction, TUiModel, TUiMsg)
@@ -242,11 +261,13 @@ function MakeInstance of (TModel, TAction, TUiModel, TUiMsg)(
             const Y: float32 := LogicalCoord(Event.Y, Scale);
             const OverGui: boolean := Router.HitTestGui(State.Router.Displayed, X, Y);
             if State.PointerCaptured or OverGui then
+              State.PointerOverGui := OverGui;
               Router.Enqueue(var State.Router, Router.Input.PointerMove(X, Y, Event.Revision));
               State.NeedsRedraw := true;
               Out.Consumed := true;
               Out.NeedsRedraw := true;
-            else
+            elsif State.PointerOverGui then
+              State.PointerOverGui := false;
               // Keep hover state clean when moving off the overlay onto the game world.
               Router.Enqueue(var State.Router, Router.Input.PointerMove(X, Y, Event.Revision));
             end if;
@@ -430,13 +451,13 @@ function MakeInstance of (TModel, TAction, TUiModel, TUiMsg)(
         else
           case EventState.WaitMs(Current.Events, NowMs) of
             when Some(const Wait: uint64):
-              Result := Some(NowMs + Wait);
+              Result := Some(SaturatingAdd(NowMs, Wait));
             when None:
               null;
           end case;
 
           if Core.NeedsRedraw(Current.Ui) then
-            const AnimAt: uint64 := NowMs + cast 16 as uint64;
+            const AnimAt: uint64 := SaturatingAdd(NowMs, cast 16 as uint64);
             case Result of
               when Some(const Existing: uint64):
                 if AnimAt < Existing then
@@ -447,9 +468,9 @@ function MakeInstance of (TModel, TAction, TUiModel, TUiMsg)(
             end case;
           else
             const WakeSec: float32 := Core.NextWakeup(Current.Ui);
-            if WakeSec >= 0.0 then
+            if (WakeSec >= 0.0) and (WakeSec <= 1.0e9) then
               const WakeMs: uint64 := cast (WakeSec * 1000.0) as uint64;
-              const WakeAt: uint64 := NowMs + WakeMs;
+              const WakeAt: uint64 := SaturatingAdd(NowMs, WakeMs);
               case Result of
                 when Some(const Existing: uint64):
                   if WakeAt < Existing then

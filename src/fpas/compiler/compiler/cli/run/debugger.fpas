@@ -2,6 +2,7 @@
 
 unit Compiler.Cli.Run.Debugger;
 
+uses Std.Bytes as ByteBuf;
 uses Std.Io.Fs as Fs;
 uses Std.Io.Fs.File as Files;
 uses Std.Io.Fs.Native as Native;
@@ -45,6 +46,8 @@ begin
   EventsUi.Publish('{"event":"output","stream":' + Json.Quote(Stream) + Payload + '}');
 end procedure;
 
+const MaxTailBytes: int64 := 16777216;
+
 function ReadTail(Path: string; Offset: int64): result of (array of uint8, Fs.IoError);
 begin
   using const Input: Files.Reader := try Files.OpenRead(Path);
@@ -54,37 +57,23 @@ begin
   end if;
 
   discard try Files.Seek(Input, cast Offset as uint64);
-  var Chunks: array of array of uint8 := [];
-  var Size: int64 := 0;
-  while true do
+  var Buffer: ByteBuf.Buffer := ByteBuf.Empty();
+  while ByteBuf.Length(Buffer) < MaxTailBytes do
     const Chunk: array of uint8 := try Files.ReadChunk(Input, cast 65536 as uint64);
     if Chunk.Length() = 0 then
       break;
     end if;
 
-    Chunks := Chunks + [Chunk];
-    Size := Size + Chunk.Length();
+    const Remaining: int64 := MaxTailBytes - ByteBuf.Length(Buffer);
+    if Chunk.Length() <= Remaining then
+      ByteBuf.AppendBytes(var Buffer, Chunk);
+    else
+      ByteBuf.AppendBytes(var Buffer, Bytes.SliceBytes(Chunk, 0, Remaining));
+      break;
+    end if;
   end while;
 
-  if Chunks.Length() = 0 then
-    return Ok([]);
-  end if;
-
-  if Chunks.Length() = 1 then
-    return Ok(Chunks[0]);
-  end if;
-
-  var Pending: array of uint8 := array.CreateFilled(Size, cast 0 as uint8);
-  var At: int64 := 0;
-  for Chunk: array of uint8 in Chunks do
-    for I: int64 := 0 to Chunk.Length() - 1 do
-      Pending[At + I] := Chunk[I];
-    end for;
-
-    At := At + Chunk.Length();
-  end for;
-
-  return Ok(Pending);
+  return Ok(ByteBuf.Finish(Buffer));
 end function;
 
 procedure ReadEvents(Path: string; var Published: int64; var Failed: boolean);
@@ -100,14 +89,26 @@ begin
   var Start: int64 := 0;
   for Index: int64 := 0 to Pending.Length() - 1 do
     if Pending[Index] = 10 then
-      const Text: string := Utf8.Decode(
-        Bytes.SliceBytes(Pending, Start, Index - Start)
-      ).Unwrap();
-      EventsUi.Publish(Text);
-      Failed := Failed or Strings.StartsWith(Text, '{"event":"error",');
+      case Utf8.Decode(Bytes.SliceBytes(Pending, Start, Index - Start)) of
+        when Ok(const Text: string):
+          EventsUi.Publish(Text);
+          Failed := Failed or Strings.StartsWith(Text, '{"event":"error",');
+        when Error(_):
+          null;
+      end case;
+
       Start := Index + 1;
     end if;
   end for;
+
+  if (Pending.Length() = MaxTailBytes) and (Start = 0) then
+    Failed := true;
+    EventsUi.Publish(
+      '{"event":"error","message":"Debugger event exceeded 16 MiB limit."}'
+    );
+    Published := Published + Pending.Length();
+    return;
+  end if;
 
   Published := Published + Start;
 end procedure;

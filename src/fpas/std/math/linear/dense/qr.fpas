@@ -245,7 +245,7 @@ begin
 
     const SigmaScaled: float64 := Math.Sqrt(ScaledSumSq);
     const Sigma: float64 := MaxCol * SigmaScaled;
-    if (Sigma = 0.0) or (Sigma <= Cutoff) then
+    if (Sigma = 0.0) or not (Sigma > Cutoff) then
       return Error(Storage.DenseError.RankDeficient(K));
     end if;
 

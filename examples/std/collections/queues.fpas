@@ -13,8 +13,6 @@ begin
 end function;
 
 procedure Run();
-requires true;
-ensures true;
 begin
   var Requests: ArrayDeque.Queue of string := ArrayDeque.Empty();
   var Deadlines: PriorityQueue.Queue of int64 := PriorityQueue.Empty(Earlier);

@@ -29,6 +29,18 @@ enum { FPAS_INTEGER_TEXT_SIZE = 41 };
 /* Borrow the process-lifetime format for a primitive integer type ID, or return NULL for another
  * type. */
 const FpasIntegerType *fpas_integer_type(uint8_t type);
+/* Mask bits to the storage width of an integer type (1..128 bits). */
+static inline FpasBits fpas_integer_narrow(FpasBits bits, unsigned int width)
+{
+    if (width <= 64) {
+        bits.high = 0;
+        if (width < 64) {
+            bits.low &= (UINT64_C(1) << width) - 1;
+        }
+    }
+    return bits;
+}
+
 /* Check that bits uses only the storage width defined by type. */
 bool fpas_integer_bits_valid(const FpasIntegerType *type, FpasBits bits);
 

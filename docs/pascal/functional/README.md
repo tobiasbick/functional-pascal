@@ -113,7 +113,7 @@ The second batch has a measurement. Its empty positive subset leaves the initial
 The empty batch returns `None` before the fold.
 
 Only `PrintTotal` chooses the output text. A test can call `SumPositive` directly without capturing console output.
-Use [a typed error](../language/error-handling/option-result.md#report-a-missing-value) if callers must distinguish an empty batch from an offline station.
+Use [an expected error](../language/error-handling/option-result.md#report-a-missing-value) if callers must distinguish an empty batch from an offline station.
 Keep the sum within the [integer range](../language/basics/primitive-types.md).
 
 ## Choose a transformation

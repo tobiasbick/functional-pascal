@@ -19,10 +19,16 @@ TypeDeclaration *find_type_declaration(Compiler *c, Unit *unit, Id name)
 
 Id primitive_type(Compiler *c, Id name)
 {
-    const char *text = spelling(c, name);
+    if (name == NONE)
+        return NONE;
+    if (c->primitive_names[TY_INT] == c->primitive_names[TY_UINT]) {
+        for (Id id = 0; id < FPAS_FIRST_DESCRIPTOR; ++id) {
+            const char *primitive = fpas_type_name(id);
+            c->primitive_names[id] = primitive != NULL ? name_id(c, primitive) : NONE;
+        }
+    }
     for (Id id = TY_VOID; id < FPAS_FIRST_DESCRIPTOR; ++id) {
-        const char *primitive = fpas_type_name(id);
-        if (primitive != NULL && strcmp(text, primitive) == 0)
+        if (c->primitive_names[id] == name)
             return id;
     }
     return NONE;
@@ -50,23 +56,24 @@ Id unqualified_name(Parser *p, const char *role)
 void check_unit_names(Parser *p)
 {
     /* A parameter must also be distinct from declarations later in the unit. */
-    bool *declared = p->values.count ? allocate(p->c, p->c->strings.count, sizeof(*declared)) : NULL;
+    uint32_t mark = 0;
+    uint32_t *declared = p->values.count ? acquire_name_marks(p->c, &mark) : NULL;
     for (Id i = 0; i < p->values.count; ++i) {
         Id index = p->values.data[i];
         Token name = p->unit->tokens.data[index];
-        if (declared[name.name]) {
+        if (declared[name.name] == mark) {
             Token keyword = p->unit->tokens.data[index - 1];
             bool library = strcmp(spelling(p->c, keyword.name), "library") == 0;
             fail(p->c, (Position){p->unit, name.offset}, library ? "Duplicate C library %s" : "Duplicate name %s",
                  spelling(p->c, name.name));
         }
-        declared[name.name] = true;
+        declared[name.name] = mark;
     }
     for (Id i = 0; i < p->parameters.count; ++i) {
         ParameterName param = p->parameters.data[i];
         Token name = p->unit->tokens.data[param.token];
         Position pos = {p->unit, name.offset};
-        if (declared && param.routine && !param.routine->external && declared[name.name])
+        if (declared && param.routine && !param.routine->external && declared[name.name] == mark)
             fail(p->c, pos, "Duplicate name %s", spelling(p->c, name.name));
         if (param.callback != NONE) {
             const Type *type = type_at(p->c, resolve_type(p->c, param.callback, NULL, pos));

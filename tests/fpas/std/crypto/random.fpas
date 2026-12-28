@@ -24,5 +24,16 @@ begin
   Assert.IsTrue(Random.RandomBytes(9223372036854775807) is Error(Random.RandomError.Limit));
 end procedure;
 
+@Test.Fact
+procedure ProducesDistinctNonZeroDraws();
+begin
+  const First: array of uint8 := Random.RandomBytes(32).Unwrap();
+  const Second: array of uint8 := Random.RandomBytes(32).Unwrap();
+  const Zeros: array of uint8 := array.CreateFilled(32, cast 0 as uint8);
+  Assert.IsTrue(First <> Zeros);
+  Assert.IsTrue(Second <> Zeros);
+  Assert.IsTrue(First <> Second);
+end procedure;
+
 end unit;
 

@@ -190,7 +190,8 @@ Value read_binding(Generator *g, Reference ref, Position pos);
 /* Compact the reserved input registers of g without changing instruction offsets. */
 void compact_inputs(Generator *g, Id locals, Id registers);
 /* Mark source names a closure and its named nested routines can reference. */
-bool *nested_capture_names(Generator *g, Function *definition);
+/* Mark names referenced by definition and any inherited capture window using compiler scratch storage. */
+uint32_t *nested_capture_names(Generator *g, Function *definition, uint32_t *generation);
 /* Emit a dependency graph for the explicitly typed bindings in block. */
 void compile_parallel(Generator *g, Block *block, uint32_t cpu_percent);
 Function *lexical_parent(Generator *g, Function *definition);

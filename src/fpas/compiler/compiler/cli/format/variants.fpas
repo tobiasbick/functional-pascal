@@ -102,17 +102,14 @@ begin
   return Directives.HiddenRange(First := EndByte, Past := EndByte);
 end function;
 
-function HasRegion(Regions: array of Edit; First: int64; Past: int64): boolean;
+function RegionKey(First: int64; Past: int64): string;
 begin
-  return Arrays.Any(
-    Regions, function(Item: Edit): boolean begin
-      return (Item.First = First) and (Item.Past = Past);
-    end function
-  );
+  return Diagnostics.FormatDecimal(First) + ':' + Diagnostics.FormatDecimal(Past);
 end function;
 
 procedure CollectRegions(
   var Regions: array of Edit;
+  var SeenRegions: dict of string to boolean;
   Original: Directives.Document;
   Rendered: Directives.Document
 );
@@ -124,7 +121,9 @@ begin
     const New: Directives.HiddenRange := NextHidden(Rendered, Index);
     if (First < Old.First) or (Start < New.First) then
       // The first selection containing a shared region determines its layout.
-      if not HasRegion(Regions, First, Old.First) then
+      const Key: string := RegionKey(First, Old.First);
+      if not (Key in SeenRegions) then
+        SeenRegions[Key] := true;
         Regions := Regions + [
           Edit(
             First := First, Past := Old.First, Replacement := Text.Decode(
@@ -140,12 +139,12 @@ begin
   end for;
 end procedure;
 
-function Covered(Document: Directives.Document; Regions: array of Edit): boolean;
+function Covered(Document: Directives.Document; SeenRegions: dict of string to boolean): boolean;
 begin
   var First: int64 := 0;
   for Index: int64 := 0 to Document.Hidden.Length() do
     const Fence: Directives.HiddenRange := NextHidden(Document, Index);
-    if (First < Fence.First) and not HasRegion(Regions, First, Fence.First) then
+    if (First < Fence.First) and not (RegionKey(First, Fence.First) in SeenRegions) then
       return false;
     end if;
 
@@ -184,6 +183,7 @@ begin
   var TargetFailure: array of Diagnostics.Diagnostic := [];
   var ImportEdits: array of Edit := [];
   var ImportChanges: array of int64 := [];
+  var SeenImports: dict of int64 to boolean := [:];
   const Ending: string := Source.Newline(Data);
   for View: Directives.View in Directives.FormattingViews(Path, Data) do
     const Document: Directives.Document := ForParsing(View.Document);
@@ -208,7 +208,8 @@ begin
     Valid := Valid + [Parsed(Platform := View.Platform, Syntax := Syntax)];
 
     for Item: Imports.Edit in Imports.Plan(Document, Syntax.Heading, Ending) do
-      if not (Item.Keyword in ImportChanges) then
+      if not (Item.Keyword in SeenImports) then
+        SeenImports[Item.Keyword] := true;
         ImportChanges := ImportChanges + [Item.Keyword];
         ImportEdits := ImportEdits + [
           Edit(First := Item.First, Past := Item.Past, Replacement := Item.Replacement)
@@ -227,12 +228,13 @@ begin
 
   if Invalid.Length() > 0 then
     var Visible: array of Edit := [];
+    var VisibleSeen: dict of string to boolean := [:];
     for View: Parsed in Valid do
-      CollectRegions(var Visible, View.Syntax.Document, View.Syntax.Document);
+      CollectRegions(var Visible, var VisibleSeen, View.Syntax.Document, View.Syntax.Document);
     end for;
 
     for Syntax: Pool.SyntaxFile in Invalid do
-      if not Covered(Syntax.Document, Visible) then
+      if not Covered(Syntax.Document, VisibleSeen) then
         return Error(Syntax.ParseDiagnostics);
       end if;
     end for;
@@ -244,6 +246,7 @@ begin
   end if;
   const Bytes: array of uint8 := Ordered.Unwrap().ToUtf8Bytes();
   var Regions: array of Edit := [];
+  var RegionsSeen: dict of string to boolean := [:];
   var Inputs: array of Source.Source := [];
   for View: Parsed in Valid do
     const Syntax: Pool.SyntaxFile := if ImportEdits.Length() = 0 then
@@ -267,7 +270,7 @@ begin
       return PreservationFailure(Path);
     end if;
 
-    CollectRegions(var Regions, Syntax.Document, Rendered);
+    CollectRegions(var Regions, var RegionsSeen, Syntax.Document, Rendered);
     Inputs := Inputs + [Input];
   end for;
 

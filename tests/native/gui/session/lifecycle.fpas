@@ -8,9 +8,11 @@ uses Std.Interop.C as C;
 uses Std.Math as Math;
 uses Std.Test.Assert as Assert;
 uses Std.Text.Format as Format;
+uses Std.Ui.Gui.Desktop as Desktop;
 uses Std.Ui.Gui.Events as Events;
 uses Std.Ui.Gui.Feedback as Feedback;
 uses Std.Ui.Gui.Host.Core as Core;
+uses Std.Ui.Gui.Host.KeyMap as KeyMap;
 uses Std.Ui.Gui.Host.Platform as Platform;
 uses Std.Ui.Gui.Host.Router as Router;
 uses Std.Ui.Gui.Host.Session as GuiSession;
@@ -1055,7 +1057,530 @@ begin
   return Threads.Run(RunInScope, 2).Unwrap();
 end function;
 
-// Run all Phase 2 GUI session lifecycle checks (Tests 3 through 7).
+// Headless deterministic tests for all 8 Std.Ui.Gui.Host.KeyMap functions and
+// Std.Ui.Gui.Host.Router event translation, focus-loss reset, HitTestGui, and HitTestCaption fallback.
+public function RunKeyMapAndRouterContracts(): boolean;
+ensures (Passed: boolean): Passed;
+begin
+  // KeyMap.KeyFromWindow: mapped, modifier-only, and unmapped physical scan codes.
+  Assert.Equal(Core.Key.Escape, KeyMap.KeyFromWindow(1));
+  Assert.Equal(Core.Key.Digit1, KeyMap.KeyFromWindow(2));
+  Assert.Equal(Core.Key.Digit0, KeyMap.KeyFromWindow(11));
+  Assert.Equal(Core.Key.Minus, KeyMap.KeyFromWindow(12));
+  Assert.Equal(Core.Key.Equal, KeyMap.KeyFromWindow(13));
+  Assert.Equal(Core.Key.Backspace, KeyMap.KeyFromWindow(14));
+  Assert.Equal(Core.Key.Tab, KeyMap.KeyFromWindow(15));
+  Assert.Equal(Core.Key.Q, KeyMap.KeyFromWindow(16));
+  Assert.Equal(Core.Key.P, KeyMap.KeyFromWindow(25));
+  Assert.Equal(Core.Key.LeftBracket, KeyMap.KeyFromWindow(26));
+  Assert.Equal(Core.Key.RightBracket, KeyMap.KeyFromWindow(27));
+  Assert.Equal(Core.Key.Enter, KeyMap.KeyFromWindow(28));
+  Assert.Equal(Core.Key.A, KeyMap.KeyFromWindow(30));
+  Assert.Equal(Core.Key.L, KeyMap.KeyFromWindow(38));
+  Assert.Equal(Core.Key.Semicolon, KeyMap.KeyFromWindow(39));
+  Assert.Equal(Core.Key.Apostrophe, KeyMap.KeyFromWindow(40));
+  Assert.Equal(Core.Key.Grave, KeyMap.KeyFromWindow(41));
+  Assert.Equal(Core.Key.Backslash, KeyMap.KeyFromWindow(43));
+  Assert.Equal(Core.Key.Z, KeyMap.KeyFromWindow(44));
+  Assert.Equal(Core.Key.M, KeyMap.KeyFromWindow(50));
+  Assert.Equal(Core.Key.Comma, KeyMap.KeyFromWindow(51));
+  Assert.Equal(Core.Key.Period, KeyMap.KeyFromWindow(52));
+  Assert.Equal(Core.Key.Slash, KeyMap.KeyFromWindow(53));
+  Assert.Equal(Core.Key.Space, KeyMap.KeyFromWindow(57));
+  Assert.Equal(Core.Key.F1, KeyMap.KeyFromWindow(59));
+  Assert.Equal(Core.Key.F10, KeyMap.KeyFromWindow(68));
+  Assert.Equal(Core.Key.F11, KeyMap.KeyFromWindow(87));
+  Assert.Equal(Core.Key.F12, KeyMap.KeyFromWindow(88));
+  Assert.Equal(Core.Key.Enter, KeyMap.KeyFromWindow(96));
+  Assert.Equal(Core.Key.Home, KeyMap.KeyFromWindow(102));
+  Assert.Equal(Core.Key.Up, KeyMap.KeyFromWindow(103));
+  Assert.Equal(Core.Key.PageUp, KeyMap.KeyFromWindow(104));
+  Assert.Equal(Core.Key.Left, KeyMap.KeyFromWindow(105));
+  Assert.Equal(Core.Key.Right, KeyMap.KeyFromWindow(106));
+  Assert.Equal(Core.Key.End, KeyMap.KeyFromWindow(107));
+  Assert.Equal(Core.Key.Down, KeyMap.KeyFromWindow(108));
+  Assert.Equal(Core.Key.PageDown, KeyMap.KeyFromWindow(109));
+  Assert.Equal(Core.Key.NoneKey, KeyMap.KeyFromWindow(110));
+  Assert.Equal(Core.Key.Delete, KeyMap.KeyFromWindow(111));
+  Assert.Equal(Core.Key.NoneKey, KeyMap.KeyFromWindow(29));
+  Assert.Equal(Core.Key.NoneKey, KeyMap.KeyFromWindow(42));
+  Assert.Equal(Core.Key.NoneKey, KeyMap.KeyFromWindow(-1));
+  Assert.Equal(Core.Key.NoneKey, KeyMap.KeyFromWindow(999));
+
+  // KeyMap.ModifiersFromWindow: all 16 bitmask combinations.
+  for Mask: int32 := 0 to 15 do
+    const Shift: boolean := (Mask and 1) <> 0;
+    const Ctrl: boolean := (Mask and 2) <> 0;
+    const Alt: boolean := (Mask and 4) <> 0;
+    const Super: boolean := (Mask and 8) <> 0;
+    const ExpectedMods: int32 := (if Shift then
+      Core.ModShift
+    else
+      0
+    end if) +
+      (if Ctrl then
+      Core.ModControl
+    else
+      0
+    end if) +
+      (if Alt then
+      Core.ModAlt
+    else
+      0
+    end if) +
+      (if Super then
+      Core.ModSuper
+    else
+      0
+    end if);
+    Assert.Equal(ExpectedMods, KeyMap.ModifiersFromWindow(Shift, Ctrl, Alt, Super));
+  end for;
+
+  // KeyMap.ButtonFromWindow.
+  Assert.Equal(Some(Core.MouseButton.Left), KeyMap.ButtonFromWindow(1));
+  Assert.Equal(Some(Core.MouseButton.Middle), KeyMap.ButtonFromWindow(2));
+  Assert.Equal(Some(Core.MouseButton.Right), KeyMap.ButtonFromWindow(3));
+  Assert.IsTrue(KeyMap.ButtonFromWindow(0) is None);
+  Assert.IsTrue(KeyMap.ButtonFromWindow(-1) is None);
+  Assert.IsTrue(KeyMap.ButtonFromWindow(4) is None);
+  Assert.IsTrue(KeyMap.ButtonFromWindow(5) is None);
+
+  // KeyMap.WheelLines: 120 units -> 3.0 lines per notch.
+  Assert.Equal(cast 0.0 as float32, KeyMap.WheelLines(0));
+  Assert.Equal(cast 3.0 as float32, KeyMap.WheelLines(120));
+  Assert.Equal(cast -3.0 as float32, KeyMap.WheelLines(-120));
+  Assert.Equal(cast 1.0 as float32, KeyMap.WheelLines(40));
+  Assert.Equal(cast -1.5 as float32, KeyMap.WheelLines(-60));
+
+  // KeyMap.CursorToWindow: all variants.
+  Assert.Equal(Window.Cursor.Arrow, KeyMap.CursorToWindow(Core.Cursor.Arrow));
+  Assert.Equal(Window.Cursor.Arrow, KeyMap.CursorToWindow(Core.Cursor.Count));
+  Assert.Equal(Window.Cursor.Hand, KeyMap.CursorToWindow(Core.Cursor.Hand));
+  Assert.Equal(Window.Cursor.Text, KeyMap.CursorToWindow(Core.Cursor.Text));
+  Assert.Equal(Window.Cursor.ResizeHorizontal, KeyMap.CursorToWindow(Core.Cursor.ResizeEw));
+  Assert.Equal(Window.Cursor.ResizeVertical, KeyMap.CursorToWindow(Core.Cursor.ResizeNs));
+  Assert.Equal(Window.Cursor.Move, KeyMap.CursorToWindow(Core.Cursor.Move));
+  Assert.Equal(Window.Cursor.NotAllowed, KeyMap.CursorToWindow(Core.Cursor.NotAllowed));
+
+  // KeyMap.CaptionToWindow: all variants.
+  Assert.Equal(Window.CaptionHit.Client, KeyMap.CaptionToWindow(Core.TitleBarHit.NoneHit));
+  Assert.Equal(Window.CaptionHit.Caption, KeyMap.CaptionToWindow(Core.TitleBarHit.Caption));
+  Assert.Equal(Window.CaptionHit.Maximize, KeyMap.CaptionToWindow(Core.TitleBarHit.Maximize));
+
+  // KeyMap.WindowStateToDesktop: verify swapped Minimized (1 -> 2) and Maximized (2 -> 1).
+  Assert.Equal(Desktop.WindowState.Normal, KeyMap.WindowStateToDesktop(Window.WindowState.Normal));
+  Assert.Equal(
+    Desktop.WindowState.Minimized,
+    KeyMap.WindowStateToDesktop(Window.WindowState.Minimized)
+  );
+  Assert.Equal(
+    Desktop.WindowState.Maximized,
+    KeyMap.WindowStateToDesktop(Window.WindowState.Maximized)
+  );
+  Assert.Equal(
+    Desktop.WindowState.Fullscreen,
+    KeyMap.WindowStateToDesktop(Window.WindowState.Fullscreen)
+  );
+  Assert.IsTrue(
+    KeyMap.WindowStateToDesktop(Window.WindowState.Minimized) <> Desktop.WindowState.Maximized
+  );
+  Assert.IsTrue(
+    KeyMap.WindowStateToDesktop(Window.WindowState.Maximized) <> Desktop.WindowState.Minimized
+  );
+
+  // KeyMap.ShortcutKey: uppercase A..Z accepted, everything else rejected.
+  const ExpectedKeys: array of Core.Key := [
+    Core.Key.A,
+    Core.Key.B,
+    Core.Key.C,
+    Core.Key.D,
+    Core.Key.E,
+    Core.Key.F,
+    Core.Key.G,
+    Core.Key.H,
+    Core.Key.I,
+    Core.Key.J,
+    Core.Key.K,
+    Core.Key.L,
+    Core.Key.M,
+    Core.Key.N,
+    Core.Key.O,
+    Core.Key.P,
+    Core.Key.Q,
+    Core.Key.R,
+    Core.Key.S,
+    Core.Key.T,
+    Core.Key.U,
+    Core.Key.V,
+    Core.Key.W,
+    Core.Key.X,
+    Core.Key.Y,
+    Core.Key.Z
+  ];
+  for Idx: int64 := 0 to 25 do
+    const Letter: char := cast (65 + Idx) as char;
+    Assert.Equal(Some(ExpectedKeys[Idx]), KeyMap.ShortcutKey(Letter));
+  end for;
+
+  Assert.IsTrue(KeyMap.ShortcutKey('a') is None);
+  Assert.IsTrue(KeyMap.ShortcutKey('z') is None);
+  Assert.IsTrue(KeyMap.ShortcutKey('0') is None);
+  Assert.IsTrue(KeyMap.ShortcutKey('@') is None);
+  Assert.IsTrue(KeyMap.ShortcutKey('[') is None);
+
+  // Router.EnqueueWindowEvent: scale precedence (Scale > Dpi/96 > 1.0), button, wheel, text,
+  // FileDrop validation, and ignored window event kinds.
+  var Rt: Router.State := Router.State();
+  Router.EnqueueWindowEvent(
+    var Rt,
+    Window.Event(
+      Kind := Window.Kind.Motion,
+      X := 200,
+      Y := 100,
+      Scale := 2.0,
+      Dpi := 144,
+      Revision := 7
+    )
+  );
+  Assert.Equal(1, Rt.Queue.Length());
+  case Rt.Queue[0] of
+    when Router.Input.PointerMove(const X: float32, const Y: float32, const Rev: uint64):
+      Assert.Equal(cast 100.0 as float32, X);
+      Assert.Equal(cast 50.0 as float32, Y);
+      Assert.Equal(cast 7 as uint64, Rev);
+    when Router.Input.PointerButton(_, _, _, _, _, _), Router.Input.PointerLeave, Router.Input.CaptureLost, Router.Input.Scroll(_, _, _), Router.Input.Key(_, _, _, _), Router.Input.Text(_), Router.Input.Focus(_), Router.Input.FileHover(_, _, _, _), Router.Input.FileDrop(_, _, _, _):
+      Assert.Fail('Expected PointerMove scaled by Event.Scale');
+  end case;
+
+  Router.EnqueueWindowEvent(
+    var Rt,
+    Window.Event(
+      Kind := Window.Kind.Motion,
+      X := 150,
+      Y := 75,
+      Scale := 0.0,
+      Dpi := 144,
+      Revision := 8
+    )
+  );
+  case Rt.Queue[1] of
+    when Router.Input.PointerMove(const X: float32, const Y: float32, const Rev: uint64):
+      Assert.Equal(cast 100.0 as float32, X);
+      Assert.Equal(cast 50.0 as float32, Y);
+      Assert.Equal(cast 8 as uint64, Rev);
+    when Router.Input.PointerButton(_, _, _, _, _, _), Router.Input.PointerLeave, Router.Input.CaptureLost, Router.Input.Scroll(_, _, _), Router.Input.Key(_, _, _, _), Router.Input.Text(_), Router.Input.Focus(_), Router.Input.FileHover(_, _, _, _), Router.Input.FileDrop(_, _, _, _):
+      Assert.Fail('Expected PointerMove scaled by Event.Dpi / 96');
+  end case;
+
+  Router.EnqueueWindowEvent(
+    var Rt,
+    Window.Event(
+      Kind := Window.Kind.Motion,
+      X := 42,
+      Y := 17,
+      Scale := 0.0,
+      Dpi := 0,
+      Revision := 9
+    )
+  );
+  case Rt.Queue[2] of
+    when Router.Input.PointerMove(const X: float32, const Y: float32, const Rev: uint64):
+      Assert.Equal(cast 42.0 as float32, X);
+      Assert.Equal(cast 17.0 as float32, Y);
+      Assert.Equal(cast 9 as uint64, Rev);
+    when Router.Input.PointerButton(_, _, _, _, _, _), Router.Input.PointerLeave, Router.Input.CaptureLost, Router.Input.Scroll(_, _, _), Router.Input.Key(_, _, _, _), Router.Input.Text(_), Router.Input.Focus(_), Router.Input.FileHover(_, _, _, _), Router.Input.FileDrop(_, _, _, _):
+      Assert.Fail('Expected PointerMove with fallback scale 1.0');
+  end case;
+
+  // Button: valid code enqueues and updates LastSerial; invalid code is ignored.
+  Router.EnqueueWindowEvent(
+    var Rt,
+    Window.Event(
+      Kind := Window.Kind.Button,
+      Code := 3,
+      Pressed := true,
+      X := 100,
+      Y := 200,
+      Scale := 2.0,
+      Revision := 10,
+      Serial := 55
+    )
+  );
+  Assert.Equal(4, Rt.Queue.Length());
+  Assert.Equal(cast 55 as uint32, Rt.LastSerial);
+  case Rt.Queue[3] of
+    when Router.Input.PointerButton(const Btn: Core.MouseButton, const Down: boolean, const X: float32, const Y: float32, const Rev: uint64, const Ser: uint32):
+      Assert.Equal(Core.MouseButton.Right, Btn);
+      Assert.IsTrue(Down);
+      Assert.Equal(cast 50.0 as float32, X);
+      Assert.Equal(cast 100.0 as float32, Y);
+      Assert.Equal(cast 10 as uint64, Rev);
+      Assert.Equal(cast 55 as uint32, Ser);
+    when Router.Input.PointerMove(_, _, _), Router.Input.PointerLeave, Router.Input.CaptureLost, Router.Input.Scroll(_, _, _), Router.Input.Key(_, _, _, _), Router.Input.Text(_), Router.Input.Focus(_), Router.Input.FileHover(_, _, _, _), Router.Input.FileDrop(_, _, _, _):
+      Assert.Fail('Expected PointerButton for valid button code');
+  end case;
+
+  Router.EnqueueWindowEvent(
+    var Rt,
+    Window.Event(Kind := Window.Kind.Button, Code := 4, Pressed := true, Serial := 99)
+  );
+  Assert.Equal(4, Rt.Queue.Length());
+  Assert.Equal(cast 55 as uint32, Rt.LastSerial);
+
+  // Wheel.
+  Router.EnqueueWindowEvent(
+    var Rt,
+    Window.Event(Kind := Window.Kind.Wheel, DeltaX := 120, DeltaY := -240, Revision := 11)
+  );
+  Assert.Equal(5, Rt.Queue.Length());
+  case Rt.Queue[4] of
+    when Router.Input.Scroll(const Dx: float32, const Dy: float32, const Rev: uint64):
+      Assert.Equal(cast 3.0 as float32, Dx);
+      Assert.Equal(cast -6.0 as float32, Dy);
+      Assert.Equal(cast 11 as uint64, Rev);
+    when Router.Input.PointerMove(_, _, _), Router.Input.PointerButton(_, _, _, _, _, _), Router.Input.PointerLeave, Router.Input.CaptureLost, Router.Input.Key(_, _, _, _), Router.Input.Text(_), Router.Input.Focus(_), Router.Input.FileHover(_, _, _, _), Router.Input.FileDrop(_, _, _, _):
+      Assert.Fail('Expected Scroll event from Wheel');
+  end case;
+
+  // Leave, CaptureLost, Key, Text (non-empty vs empty), Focus, FileHover.
+  Router.EnqueueWindowEvent(var Rt, Window.Event(Kind := Window.Kind.Leave));
+  Router.EnqueueWindowEvent(var Rt, Window.Event(Kind := Window.Kind.CaptureLost));
+  Router.EnqueueWindowEvent(
+    var Rt,
+    Window.Event(
+      Kind := Window.Kind.Key,
+      Code := 30,
+      Pressed := true,
+      Shift := true,
+      Control := true,
+      Repeated := true
+    )
+  );
+  Router.EnqueueWindowEvent(var Rt, Window.Event(Kind := Window.Kind.Text, Text := ''));
+  Router.EnqueueWindowEvent(var Rt, Window.Event(Kind := Window.Kind.Text, Text := 'ok'));
+  Router.EnqueueWindowEvent(var Rt, Window.Event(Kind := Window.Kind.Focus, Focused := false));
+  Router.EnqueueWindowEvent(
+    var Rt,
+    Window.Event(
+      Kind := Window.Kind.FileHover,
+      Hovering := true,
+      X := 80,
+      Y := 40,
+      Scale := 2.0,
+      Revision := 12
+    )
+  );
+  Assert.Equal(11, Rt.Queue.Length());
+  Assert.IsTrue(Rt.Queue[5] is Router.Input.PointerLeave);
+  Assert.IsTrue(Rt.Queue[6] is Router.Input.CaptureLost);
+  case Rt.Queue[7] of
+    when Router.Input.Key(const Code: Core.Key, const Down: boolean, const Mods: int32, const Rep: boolean):
+      Assert.Equal(Core.Key.A, Code);
+      Assert.IsTrue(Down);
+      Assert.Equal(Core.ModShift + Core.ModControl, Mods);
+      Assert.IsTrue(Rep);
+    when Router.Input.PointerMove(_, _, _), Router.Input.PointerButton(_, _, _, _, _, _), Router.Input.PointerLeave, Router.Input.CaptureLost, Router.Input.Scroll(_, _, _), Router.Input.Text(_), Router.Input.Focus(_), Router.Input.FileHover(_, _, _, _), Router.Input.FileDrop(_, _, _, _):
+      Assert.Fail('Expected Key event');
+  end case;
+
+  Assert.IsTrue(Rt.Queue[8] is Router.Input.Text('ok'));
+  Assert.IsTrue(Rt.Queue[9] is Router.Input.Focus(false));
+  case Rt.Queue[10] of
+    when Router.Input.FileHover(const Active: boolean, const X: float32, const Y: float32, const Rev: uint64):
+      Assert.IsTrue(Active);
+      Assert.Equal(cast 40.0 as float32, X);
+      Assert.Equal(cast 20.0 as float32, Y);
+      Assert.Equal(cast 12 as uint64, Rev);
+    when Router.Input.PointerMove(_, _, _), Router.Input.PointerButton(_, _, _, _, _, _), Router.Input.PointerLeave, Router.Input.CaptureLost, Router.Input.Scroll(_, _, _), Router.Input.Key(_, _, _, _), Router.Input.Text(_), Router.Input.Focus(_), Router.Input.FileDrop(_, _, _, _):
+      Assert.Fail('Expected FileHover event');
+  end case;
+
+  // FileDrop: valid path enqueued; empty batch, empty path, and >64 paths rejected.
+  Router.EnqueueWindowEvent(
+    var Rt,
+    Window.Event(
+      Kind := Window.Kind.FileDrop,
+      Paths := ['/tmp/a.txt'],
+      X := 60,
+      Y := 30,
+      Scale := 2.0,
+      Revision := 13
+    )
+  );
+  Assert.Equal(12, Rt.Queue.Length());
+  Assert.IsTrue(Rt.DropFailure is Router.DropError.NoneError);
+
+  Router.EnqueueWindowEvent(var Rt, Window.Event(Kind := Window.Kind.FileDrop, Paths := []));
+  Assert.Equal(12, Rt.Queue.Length());
+  Assert.IsTrue(Rt.DropFailure is Router.DropError.InvalidPath);
+
+  Rt.DropFailure := Router.DropError.NoneError;
+  Router.EnqueueWindowEvent(var Rt, Window.Event(Kind := Window.Kind.FileDrop, Paths := ['']));
+  Assert.Equal(12, Rt.Queue.Length());
+  Assert.IsTrue(Rt.DropFailure is Router.DropError.InvalidPath);
+
+  Rt.DropFailure := Router.DropError.NoneError;
+  const TooMany: array of string := array.CreateFilled(Router.MaxDroppedFilesPerFrame + 1, 'a');
+  Router.EnqueueWindowEvent(var Rt, Window.Event(Kind := Window.Kind.FileDrop, Paths := TooMany));
+  Assert.Equal(12, Rt.Queue.Length());
+  case Rt.DropFailure of
+    when Router.DropError.LimitExceeded(const Count: int64, const Limit: int64):
+      Assert.Equal(Router.MaxDroppedFilesPerFrame + 1, Count);
+      Assert.Equal(Router.MaxDroppedFilesPerFrame, Limit);
+    when Router.DropError.NoneError, Router.DropError.InvalidPath:
+      Assert.Fail('Expected DropError.LimitExceeded');
+  end case;
+
+  // Ignored window events must not enqueue anything.
+  const IgnoredKinds: array of Window.Kind := [
+    Window.Kind.Close,
+    Window.Kind.Redraw,
+    Window.Kind.Geometry,
+    Window.Kind.Wake,
+    Window.Kind.Overflow,
+    Window.Kind.Topology,
+    Window.Kind.Mode,
+    Window.Kind.Clipboard,
+    Window.Kind.State
+  ];
+  for Kind: Window.Kind in IgnoredKinds do
+    Router.EnqueueWindowEvent(var Rt, Window.Event(Kind := Kind));
+  end for;
+
+  Assert.Equal(12, Rt.Queue.Length());
+
+  // Router.OnFocusLossOrOverflow resets deferred paste and pointer gesture state.
+  Rt.Deferred := Router.DeferredPaste(
+    Active := true,
+    TargetId := 42,
+    Generation := 3,
+    RequestId := 9,
+    KeyReleased := true
+  );
+  Rt.PointerPressed := true;
+  Rt.GestureCancelled := true;
+  Rt.JustReleasedMouse := true;
+  Router.OnFocusLossOrOverflow(var Rt);
+  Assert.IsFalse(Rt.Deferred.Active);
+  Assert.Equal(cast 0 as uint32, Rt.Deferred.TargetId);
+  Assert.IsFalse(Rt.PointerPressed);
+  Assert.IsFalse(Rt.GestureCancelled);
+  Assert.IsFalse(Rt.JustReleasedMouse);
+
+  // Router.HitTestGui: invalid frame, active modal, hit kinds, bounds, zero-sized rect.
+  var Disp: Router.DisplayedFrame := Router.DisplayedFrame();
+  Assert.IsFalse(Router.HitTestGui(Disp, 10.0, 10.0));
+
+  Disp.Valid := true;
+  Disp.ModalId := 7;
+  Assert.IsTrue(Router.HitTestGui(Disp, -100.0, -100.0));
+
+  Disp.ModalId := 0;
+  Disp.Hits := [
+    Core.HitRegion(
+      Area := Core.Rect(X := 10.0, Y := 10.0, Width := 20.0, Height := 20.0),
+      Interactive := 1
+    ),
+    Core.HitRegion(
+      Area := Core.Rect(X := 40.0, Y := 10.0, Width := 20.0, Height := 20.0),
+      Blocker := 1
+    ),
+    Core.HitRegion(
+      Area := Core.Rect(X := 70.0, Y := 10.0, Width := 20.0, Height := 20.0),
+      Opaque := 1
+    ),
+    Core.HitRegion(Area := Core.Rect(X := 100.0, Y := 10.0, Width := 20.0, Height := 20.0)),
+    Core.HitRegion(
+      Area := Core.Rect(X := 130.0, Y := 10.0, Width := 0.0, Height := 20.0),
+      Interactive := 1
+    )
+  ];
+  Assert.IsTrue(Router.HitTestGui(Disp, 10.0, 10.0));
+  Assert.IsFalse(Router.HitTestGui(Disp, 30.0, 10.0));
+  Assert.IsTrue(Router.HitTestGui(Disp, 45.0, 15.0));
+  Assert.IsTrue(Router.HitTestGui(Disp, 75.0, 15.0));
+  Assert.IsFalse(Router.HitTestGui(Disp, 105.0, 15.0));
+  Assert.IsFalse(Router.HitTestGui(Disp, 130.0, 15.0));
+
+  // Router.HitTestCaption fallback (when LayoutRevision <> Displayed.Revision).
+  const Settings: GuiSession.Config := GuiSession.Config(
+    Title := 'CaptionFallback',
+    Width := 400,
+    Height := 300,
+    Scale := 1.0,
+    ReducedMotion := true,
+    ContentPadding := None
+  );
+  var Eng: GuiSession.Engine of (LifeModel, LifeMsg, NoHost) := GuiSession.Open(
+    LifeModel(),
+    LifeUpdate,
+    IdleView,
+    IgnoreHost,
+    BasicSubscribe,
+    Settings,
+    GuiSession.RecordingPresenter()
+  ).Unwrap();
+  var CapRt: Router.State := Router.State(LayoutRevision := 2);
+  const MaxRect: Core.Rect := Core.Rect(X := 300.0, Y := 0.0, Width := 40.0, Height := 32.0);
+  const CloseRect: Core.Rect := Core.Rect(X := 340.0, Y := 0.0, Width := 40.0, Height := 32.0);
+  const BarRect: Core.Rect := Core.Rect(X := 0.0, Y := 0.0, Width := 400.0, Height := 32.0);
+  var Cap: Core.CaptionSnapshot := Core.CaptionSnapshot(
+    Bars := [BarRect, Core.Rect(), Core.Rect(), Core.Rect()],
+    Count := 1,
+    Maximize := MaxRect,
+    HasMaximize := 1,
+    Dragging := 0
+  );
+  CapRt.Displayed := Router.DisplayedFrame(
+    Valid := true,
+    Revision := 1,
+    Caption := Cap,
+    HasCaption := true,
+    Hits := [
+      Core.HitRegion(Area := MaxRect, Interactive := 1),
+      Core.HitRegion(Area := CloseRect, Interactive := 1),
+      Core.HitRegion(Area := Core.Rect(X := 100.0, Y := 0.0, Width := 50.0, Height := 32.0))
+    ]
+  );
+
+  // Outside bar, caption drag area, non-interactive hit, interactive non-max hit, maximize hit.
+  Assert.Equal(Window.CaptionHit.Client, Router.HitTestCaption(CapRt, Eng.Ui, 50.0, 50.0));
+  Assert.Equal(Window.CaptionHit.Caption, Router.HitTestCaption(CapRt, Eng.Ui, 50.0, 10.0));
+  Assert.Equal(Window.CaptionHit.Caption, Router.HitTestCaption(CapRt, Eng.Ui, 120.0, 10.0));
+  Assert.Equal(Window.CaptionHit.Maximize, Router.HitTestCaption(CapRt, Eng.Ui, 310.0, 10.0));
+  Assert.Equal(Window.CaptionHit.Client, Router.HitTestCaption(CapRt, Eng.Ui, 350.0, 10.0));
+
+  // Maximize without matching hit region still returns Maximize.
+  CapRt.Displayed.Hits := [];
+  Assert.Equal(Window.CaptionHit.Maximize, Router.HitTestCaption(CapRt, Eng.Ui, 310.0, 10.0));
+
+  // Dragging suppresses caption hit testing.
+  Cap.Dragging := 1;
+  CapRt.Displayed.Caption := Cap;
+  Assert.Equal(Window.CaptionHit.Client, Router.HitTestCaption(CapRt, Eng.Ui, 50.0, 10.0));
+
+  // Count clamping (< 0 and > 4) and HasCaption = false.
+  Cap.Dragging := 0;
+  Cap.Count := -1;
+  CapRt.Displayed.Caption := Cap;
+  Assert.Equal(Window.CaptionHit.Client, Router.HitTestCaption(CapRt, Eng.Ui, 50.0, 10.0));
+
+  Cap.Count := 10;
+  CapRt.Displayed.Caption := Cap;
+  Assert.Equal(Window.CaptionHit.Caption, Router.HitTestCaption(CapRt, Eng.Ui, 50.0, 10.0));
+
+  CapRt.Displayed.HasCaption := false;
+  Assert.Equal(Window.CaptionHit.Client, Router.HitTestCaption(CapRt, Eng.Ui, 50.0, 10.0));
+
+  CapRt.Displayed.HasCaption := true;
+  CapRt.Displayed.Valid := false;
+  Assert.Equal(Window.CaptionHit.Client, Router.HitTestCaption(CapRt, Eng.Ui, 50.0, 10.0));
+
+  GuiSession.Close(var Eng);
+  return true;
+end function;
+
+// Run all Phase 2 GUI session lifecycle checks (Tests 3 through 7) plus KeyMap/Router contracts.
 public function RunAll(): int64;
 ensures (Count: int64): Count = 5;
 begin
@@ -1064,6 +1589,7 @@ begin
   Assert.IsTrue(RunCustomCloseConfirmation());
   Assert.IsTrue(RunCloseDuringPendingJobAndLiveResize());
   Assert.IsTrue(RunNonBlockingAnimationAndMinimizedSuppression());
+  Assert.IsTrue(RunKeyMapAndRouterContracts());
   return 5;
 end function;
 

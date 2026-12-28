@@ -17,38 +17,6 @@ const SinObliquityJ2000: float64 := 0.39777696911260602;
 // Relative transverse radius threshold below which a direction is treated as an exact pole.
 const PoleTransverseTolerance: float64 := 1.0e-15;
 
-// Return the scaled Euclidean norm of (X, Y, Z) to avoid intermediate squaring overflow.
-function ScaledNorm3(X: float64; Y: float64; Z: float64): float64;
-begin
-  const MaxComp: float64 := Math.Max(Math.Abs(X), Math.Max(Math.Abs(Y), Math.Abs(Z)));
-  if MaxComp = 0.0 then
-    return 0.0;
-  end if;
-
-  const SX: float64 := X / MaxComp;
-  const SY: float64 := Y / MaxComp;
-  const SZ: float64 := Z / MaxComp;
-  return MaxComp * Math.Sqrt(SX * SX + SY * SY + SZ * SZ);
-end function;
-
-// Normalize a finite angle in radians into the half-open interval [0, Tau).
-// Canonicalizes Tau and -0.0 to 0.0.
-function NormalizeAngleRadians(Radians: float64): float64;
-requires Model.IsFiniteFloat64(Radians);
-ensures (Normalized: float64): (Normalized >= 0.0) and (Normalized < Math.Tau);
-begin
-  var Wrapped: float64 := Math.Modulo(Radians, Math.Tau);
-  if Wrapped < 0.0 then
-    Wrapped := Wrapped + Math.Tau;
-  end if;
-
-  if (Wrapped = 0.0) or (Wrapped >= Math.Tau) then
-    return 0.0;
-  end if;
-
-  return Wrapped;
-end function;
-
 // Rotate a 3D velocity vector from ICRS equatorial J2000 into mean ecliptic J2000.
 function EquatorialToEclipticVelocity(Velocity: Vec.Velocity3): Vec.Velocity3;
 begin
@@ -119,7 +87,7 @@ begin
     return Error(Model.AstronomyError.OutOfRange);
   end if;
 
-  const Radius: float64 := ScaledNorm3(X, Y, Z);
+  const Radius: float64 := Model.ScaledNorm3(X, Y, Z);
   if not Model.IsFiniteFloat64(Radius) then
     return Error(Model.AstronomyError.OutOfRange);
   end if;
@@ -150,7 +118,7 @@ begin
     );
   end if;
 
-  const LonRad: float64 := NormalizeAngleRadians(Math.Atan2(Y, X));
+  const LonRad: float64 := Model.NormalizeAngleRadians(Math.Atan2(Y, X));
   const LatRad: float64 := Math.Atan2(Z, Rho);
   return Ok(
     Model.SphericalPosition(

@@ -132,12 +132,7 @@ bool fpas_host_release(FpasHostOperation operation)
 
 static bool matches_name(const FpasProgram *program, uint32_t name, const char *expected)
 {
-    if (expected == NULL || name >= program->string_count) {
-        return false;
-    }
-    FpasString string = program->strings[name];
-    size_t length = strlen(expected);
-    return string.bytes != NULL && string.length == length && memcmp(string.bytes, expected, length) == 0;
+    return name < program->string_count && fpas_string_equals_cstr(program->strings[name], expected);
 }
 
 FpasHostOperation fpas_host_import_operation(const FpasProgram *program, size_t import)

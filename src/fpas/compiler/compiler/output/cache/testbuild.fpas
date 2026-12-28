@@ -2,6 +2,7 @@
 
 unit Compiler.Output.Cache.TestBuild;
 
+uses Std.Collections.ArrayList as ArrayList;
 uses Std.Io.Fs as Fs;
 uses Std.Io.Fs.Path as Paths;
 uses Std.Test.Native as Native;
@@ -184,7 +185,7 @@ begin
   const SavedOptimize: boolean := Stream.ReadFlag(var Reader);
   const FileCount: int64 := Stream.Count(var Reader);
   const EntryCount: int64 := Stream.Count(var Reader);
-  if not Reader.Valid then
+  if not Reader.Valid or (FileCount < 0) or (EntryCount < 0) then
     return Error(InvalidCache);
   end if;
 
@@ -214,23 +215,29 @@ begin
   );
 
   const SameDirectory: boolean := Base = Locations.Absolute('.');
-  var Entries: array of string := [];
+  var EntryBuf: ArrayList.Buffer of string := ArrayList.Empty();
   for Index: int64 := 1 to EntryCount do
     const Entry: string := Stream.ReadText(var Reader);
-    Entries := Entries + [
+    if not Reader.Valid then
+      return Error(InvalidCache);
+    end if;
+
+    ArrayList.Append(
+      var EntryBuf,
       if SameDirectory then
         Entry
       else
         Paths.Join(Base, Entry, Paths.NativeStyle())
       end if
-    ];
+    );
   end for;
-  var Images: array of array of uint8 := [];
+  const Entries: array of string := ArrayList.Finish(EntryBuf);
   const ImageCount: int64 := if EntryCount = 0 then
     1
   else
     EntryCount
   end if;
+  var ImageBuf: ArrayList.Buffer of array of uint8 := ArrayList.Empty();
   const OwnerId: array of uint8 := Identity.PathId(Project);
   for Index: int64 := 1 to ImageCount do
     const Image: array of uint8 := Stream.ReadFrame(var Reader);
@@ -238,8 +245,9 @@ begin
       return Error(InvalidCache);
     end if;
 
-    Images := Images + [Image];
+    ArrayList.Append(var ImageBuf, Image);
   end for;
+  const Images: array of array of uint8 := ArrayList.Finish(ImageBuf);
 
   if not Stream.Done(Reader) then
     return Error(InvalidCache);

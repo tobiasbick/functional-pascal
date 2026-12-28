@@ -65,14 +65,16 @@ end function;
 //   0..127: PartialHeads[16], 128..255: FullHeads[16], 256: LargeHead,
 //   264: DirBuckets, 272: DirCapacity, 280: DirCount, 288: (unused),
 //   296: CacheHead, 304: CacheCount, 320..447: OwnedHeads[16].
+// Return the byte offset of the page directory bucket array in an allocator.
 @Rt.Routine
-function AllocatorDirBuckets(): uint64;
+public function AllocatorDirBuckets(): uint64;
 begin
   return cast 264 as uint64;
 end function;
 
+// Return the byte offset of the page directory capacity in an allocator.
 @Rt.Routine
-function AllocatorDirCapacity(): uint64;
+public function AllocatorDirCapacity(): uint64;
 begin
   return cast 272 as uint64;
 end function;

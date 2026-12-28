@@ -64,7 +64,10 @@ bool fpn_runtime_code(FpnRuntimeObject *runtime, FpnCode *code)
         if (ELF64_ST_TYPE(symbol->input.st_info) == STT_FUNC) {
             for (size_t j = 0; j < FPN_IMPORT_COUNT; ++j) {
                 if (strcmp(symbol->name, imports[j]) == 0) {
-                    code->import_slots[j] = fpn_runtime_symbol_offset(runtime, symbol);
+                    size_t offset = fpn_runtime_symbol_offset(runtime, symbol);
+                    if (offset != 0) {
+                        code->import_slots[j] = offset;
+                    }
                 }
             }
         }
@@ -76,24 +79,17 @@ const FpnRuntimeSymbol *fpn_runtime_external(const FpnRuntimeObject *runtime, Fp
 {
     for (size_t i = 1; i < runtime->symbol_count; ++i) {
         const FpnRuntimeSymbol *symbol = &runtime->symbols[i];
-        if (symbol->external && strlen(symbol->name) == name.length &&
-            memcmp(symbol->name, name.bytes, name.length) == 0) {
+        if (symbol->external && fpas_string_equals_cstr(name, symbol->name)) {
             return symbol;
         }
     }
     return NULL;
 }
 
-static bool same_file(FpasString file, const char *name)
-{
-    size_t length = strlen(name);
-    return file.bytes != NULL && file.length == length && memcmp(file.bytes, name, length) == 0;
-}
-
 static bool loaded_library(FpasString file)
 {
-    return same_file(file, FPN_ELF_LIBC) || same_file(file, FPN_ELF_LIBM) ||
-           same_file(file, FPN_ELF_LIBSSL) || same_file(file, FPN_ELF_LIBCRYPTO);
+    return fpas_string_equals_cstr(file, FPN_ELF_LIBC) || fpas_string_equals_cstr(file, FPN_ELF_LIBM) ||
+           fpas_string_equals_cstr(file, FPN_ELF_LIBSSL) || fpas_string_equals_cstr(file, FPN_ELF_LIBCRYPTO);
 }
 
 /* Give each platform symbol a GOT slot. Share the slot of a runtime import with the same name and

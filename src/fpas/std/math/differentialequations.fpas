@@ -121,7 +121,7 @@ begin
     return Some(OdeError.EmptyState);
   end if;
 
-  if Options.StepSize <= 0.0 then
+  if (not (Options.StepSize > 0.0)) or not Math.IsFinite(Options.StepSize) then
     return Some(OdeError.InvalidStepSize(Options.StepSize));
   end if;
 
@@ -142,19 +142,19 @@ begin
     return Some(OdeError.EmptyState);
   end if;
 
-  if Options.InitialStep <= 0.0 then
+  if (not (Options.InitialStep > 0.0)) or not Math.IsFinite(Options.InitialStep) then
     return Some(OdeError.InvalidStepSize(Options.InitialStep));
   end if;
 
-  if Options.MinStep <= 0.0 then
+  if (not (Options.MinStep > 0.0)) or not Math.IsFinite(Options.MinStep) then
     return Some(OdeError.InvalidStepSize(Options.MinStep));
   end if;
 
-  if Options.MinStep > Options.InitialStep then
+  if not (Options.MinStep <= Options.InitialStep) then
     return Some(OdeError.InvalidStepSize(Options.MinStep));
   end if;
 
-  if Options.MaxStep < Options.InitialStep then
+  if (not (Options.MaxStep >= Options.InitialStep)) or not Math.IsFinite(Options.MaxStep) then
     return Some(OdeError.InvalidStepSize(Options.MaxStep));
   end if;
 
@@ -166,7 +166,7 @@ begin
     return Some(OdeError.InvalidBudget(Options.MaxRejectedSteps));
   end if;
 
-  if Options.RelativeTolerance < 0.0 then
+  if (not (Options.RelativeTolerance >= 0.0)) or not Math.IsFinite(Options.RelativeTolerance) then
     return Some(OdeError.InvalidTolerance);
   end if;
 
@@ -177,7 +177,9 @@ begin
 
   for I: int64 := 0 to ToleranceCount - 1 do
     const AbsTol: float64 := Options.AbsoluteTolerances[I];
-    if (AbsTol < 0.0) or ((AbsTol = 0.0) and (Options.RelativeTolerance = 0.0)) then
+    if (not (AbsTol >= 0.0)) or not Math.IsFinite(AbsTol)
+      or ((AbsTol = 0.0) and (Options.RelativeTolerance = 0.0))
+    then
       return Some(OdeError.InvalidTolerance);
     end if;
   end for;
@@ -683,6 +685,10 @@ begin
     end for;
 
     const ErrNorm: float64 := Math.Sqrt(SumSquaredError / (cast StateSize as float64));
+    if not (ErrNorm >= 0.0) then
+      return Error(OdeError.StepSizeTooSmall(Step, CurrentTime));
+    end if;
+
     if ErrNorm <= 1.0 then
       CurrentTime := NextTime;
       for I: int64 := 0 to StateSize - 1 do

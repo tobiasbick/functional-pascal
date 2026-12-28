@@ -134,5 +134,54 @@ begin
   );
 end procedure;
 
+@Test.Fact
+procedure RejectsZeroParameterReleaseProcedure();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory,
+    'fixture.fpas',
+    'program Fixture; type Bad = record'#10
+    '  release procedure Drop(); begin null; end procedure;'#10
+    'end record; begin null; end; end program;'
+  );
+  Bootstrap.Compile(
+    Work.Directory,
+    'fixture.fpas',
+    1,
+    'An instance method requires a receiver parameter'
+  );
+  Harness.Reject(
+    Work.Directory,
+    'fixture.fpas',
+    ['An instance method needs Self as its first parameter']
+  );
+end procedure;
+
+@Test.Fact
+procedure RejectsExternalGlobalOfResourceType();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory,
+    'fixture.fpas',
+    'program Fixture;'#10
+    'library Lib'#10
+    '  windows ''ucrtbase.dll'';'#10
+    '  linux ''libc.so.6'';'#10
+    'end library;'#10
+    'type Handle = record release procedure Drop(Self: Handle); begin null; end procedure; end record;'#10
+    'const Bad: Handle external Lib name ''sym'';'#10
+    'begin null; end; end program;'
+  );
+  Bootstrap.Compile(
+    Work.Directory,
+    'fixture.fpas',
+    1,
+    'An external constant needs a C data pointer type'
+  );
+  Harness.Reject(Work.Directory, 'fixture.fpas', ['external']);
+end procedure;
+
 end unit;
 

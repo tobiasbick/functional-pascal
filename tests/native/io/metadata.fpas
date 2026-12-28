@@ -3,6 +3,7 @@
 unit Tests.Native.Io.Metadata;
 
 uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.File as File;
 uses Std.Test as Test;
 uses Std.Test.Assert as Assert;
 
@@ -23,6 +24,66 @@ begin
   Assert.Equal(Some(Accessed), Info.AccessedAt);
   Assert.Equal(Some(Modified), Info.ModifiedAt);
   Assert.IsTrue(Info.Identity <> None);
+end procedure;
+
+@Test.Fact
+procedure CoversMoveReplacingErrorNamesTimeLimitsPreEpochExistsAndDescribe();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Src: string := Harness.Join(Work.Directory, 'src.bin');
+  const Dst: string := Harness.Join(Work.Directory, 'dst.bin');
+  Assert.IsFalse(Fs.Exists(Src).Unwrap());
+  discard Fs.WriteBytes(Src, [1, 2, 3]).Unwrap();
+  discard Fs.WriteBytes(Dst, [9]).Unwrap();
+  Assert.IsTrue(Fs.Exists(Src).Unwrap());
+
+  Assert.IsTrue(File.MoveReplacing(Src, Dst).Unwrap());
+  Assert.IsFalse(Fs.Exists(Src).Unwrap());
+  Assert.Equal([cast 1 as uint8, 2, 3], Fs.ReadBytes(Dst).Unwrap());
+
+  // Nanosecond limit >= 1e9 returns IoError.Limit.
+  const TooManyNanos: Fs.FileTime := Fs.FileTime(Seconds := 1700000000, Nanoseconds := 1000000000);
+  Assert.IsTrue(
+    Fs.SetTime(Dst, Fs.TimeField.Modified, TooManyNanos, false) is Error(Fs.IoError.Limit)
+  );
+
+  // Pre-epoch timestamp round-trips on supported filesystems.
+  const PreEpoch: Fs.FileTime := Fs.FileTime(Seconds := -86400, Nanoseconds := 0);
+  case Fs.SetTime(Dst, Fs.TimeField.Modified, PreEpoch, false) of
+    when Ok(true):
+      Assert.Equal(Some(PreEpoch), Fs.Stat(Dst).Unwrap().ModifiedAt);
+    when Ok(false):
+      Assert.Fail('SetTime returned false');
+    when Error(const Cause: Fs.IoError):
+      Assert.IsTrue(Cause in [Fs.IoError.Limit, Fs.IoError.Other]);
+  end case;
+
+  // All 16 Fs.ErrorName variants return exact names.
+  Assert.Equal('NotFound', Fs.ErrorName(Fs.IoError.NotFound));
+  Assert.Equal('AccessDenied', Fs.ErrorName(Fs.IoError.AccessDenied));
+  Assert.Equal('Limit', Fs.ErrorName(Fs.IoError.Limit));
+  Assert.Equal('Timeout', Fs.ErrorName(Fs.IoError.Timeout));
+  Assert.Equal('Other', Fs.ErrorName(Fs.IoError.Other));
+  Assert.Equal('AlreadyExists', Fs.ErrorName(Fs.IoError.AlreadyExists));
+  Assert.Equal('NotEmpty', Fs.ErrorName(Fs.IoError.NotEmpty));
+  Assert.Equal('WrongType', Fs.ErrorName(Fs.IoError.WrongType));
+  Assert.Equal('CrossDevice', Fs.ErrorName(Fs.IoError.CrossDevice));
+  Assert.Equal('InvalidPath', Fs.ErrorName(Fs.IoError.InvalidPath));
+  Assert.Equal('InvalidText', Fs.ErrorName(Fs.IoError.InvalidText));
+  Assert.Equal('Busy', Fs.ErrorName(Fs.IoError.Busy));
+  Assert.Equal('DiskFull', Fs.ErrorName(Fs.IoError.DiskFull));
+  Assert.Equal('TerminalInputRequired', Fs.ErrorName(Fs.IoError.TerminalInputRequired));
+  Assert.Equal('TerminalOutputRequired', Fs.ErrorName(Fs.IoError.TerminalOutputRequired));
+  Assert.Equal(
+    'TerminalInputAndOutputRequired',
+    Fs.ErrorName(Fs.IoError.TerminalInputAndOutputRequired)
+  );
+
+  // Fs.Describe preserves operation, path, and error variant.
+  const Diag: Fs.IoDiagnostic := Fs.Describe('File.OpenRead', Dst, Fs.IoError.NotFound);
+  Assert.Equal('File.OpenRead', Diag.Operation);
+  Assert.Equal(Dst, Diag.Path);
+  Assert.Equal(Fs.IoError.NotFound, Diag.Cause);
 end procedure;
 
 end unit;

@@ -35,8 +35,8 @@ end record;
 // The largest legal simple path costs less than 2^62. Grid distance adds less than 2^33.
 function Before(Left: Candidate; Right: Candidate): boolean;
 begin
-  const A: int64 := Left.Cost + Left.Remaining;
-  const B: int64 := Right.Cost + Right.Remaining;
+  const A: int128 := (cast Left.Cost as int128) + (cast Left.Remaining as int128);
+  const B: int128 := (cast Right.Cost as int128) + (cast Right.Remaining as int128);
   if A <> B then
     return A < B;
   end if;
@@ -153,7 +153,11 @@ begin
       if Price is None then
         continue;
       end if;
-      const Cost: int64 := Current.Cost + (cast Price.Unwrap() as int64);
+      const StepCost: int64 := cast Price.Unwrap() as int64;
+      if (StepCost <= 0) or (StepCost > Budget - Current.Cost) then
+        continue;
+      end if;
+      const Cost: int64 := Current.Cost + StepCost;
       if (Cost > Budget) or (Known and (Reached[Id] <= Cost)) then
         continue;
       end if;

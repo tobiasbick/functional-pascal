@@ -24,8 +24,6 @@ end function;
 
 // Show the responsive gallery grid.
 public function View(): Scene;
-requires true;
-ensures true;
 begin
   const Grid: Scene := Scene.Container(
     Layout.BoxOptions(
@@ -88,8 +86,6 @@ end function;
 
 // Show stacking, mirrored rows and a horizontal strip. Button activations only preview the layout.
 public function Sections(): array of Scene;
-requires true;
-ensures true;
 begin
   const Row: Scene := Scene.Container(
     Layout.BoxOptions(Flow := Layout.Flow.Row, Gap := 12.0), array.Generate(6, Card)

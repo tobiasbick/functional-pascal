@@ -315,10 +315,12 @@ begin
         const Stream: Mem.Address := Mem.LoadAddress(State, cast 88 as uint64);
         Mem.StoreU8(Stream, cast 21 as uint64, cast 1 as uint8);
         if not Wire.BeginOutput(Stream, Started, Timeout, Reply) then
+          Wire.EndControl(Stream);
           return cast 0 as uint64;
         end if;
         const Complete: boolean := Handshake(State, File, Started, Timeout, Reply);
         Wire.EndOutput(Stream);
+        Wire.EndControl(Stream);
         if not Complete then
           if Objects.ReadU32(Reply, cast 4 as uint64) = Layout.TlsTimeout then
             Faults.Local(Reply, Layout.TlsProtocol);
@@ -326,8 +328,6 @@ begin
 
           return cast 0 as uint64;
         end if;
-
-        Wire.EndControl(Stream);
       end if;
     end if;
   end while;

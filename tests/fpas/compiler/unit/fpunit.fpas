@@ -5,8 +5,47 @@ unit Tests.Fpas.Compiler.Unit.FpUnit;
 uses Std.Test as Test;
 uses Std.Test.Assert as Assert;
 
+uses Compiler.Source.Wire as RawWire;
+uses Compiler.Source.Wire.Stream as Stream;
 uses Compiler.Workspace.FpLib as FpLib;
 uses Compiler.Workspace.FpUnit as FpUnit;
+
+function SealFpUnit(Payload: array of uint8): array of uint8;
+begin
+  return Payload + RawWire.U32(RawWire.Checksum(Payload, 0, Payload.Length()));
+end function;
+
+procedure WriteSectionTable(
+  var Out: Stream.Writer;
+  Offsets: array of int64;
+  Lengths: array of int64
+);
+begin
+  for I: int64 := 0 to FpUnit.SectionCount - 1 do
+    Stream.Number(var Out, Offsets[I]);
+    Stream.Number(var Out, Lengths[I]);
+  end for;
+end procedure;
+
+procedure WriteUnitHeader(
+  var Out: Stream.Writer;
+  Version: int64;
+  TargetName: string;
+  CompilerDigest: array of uint8;
+  UnitName: string;
+  InterfaceDigest: array of uint8;
+  BodyDigest: array of uint8
+);
+begin
+  Stream.Append(var Out, 'FPASUNT1'.ToUtf8Bytes());
+  Stream.Number(var Out, Version);
+  Stream.Text(var Out, TargetName);
+  Stream.Frame(var Out, CompilerDigest);
+  Stream.Text(var Out, UnitName);
+  Stream.Frame(var Out, InterfaceDigest);
+  Stream.Frame(var Out, BodyDigest);
+  Stream.Number(var Out, 0);
+end procedure;
 
 function Digest(Seed: uint8): array of uint8;
 begin
@@ -146,6 +185,113 @@ begin
   FpUnit.RememberSpecsSection('demo/unit.fpunit', Tool, Specs);
   FpUnit.ClearCodeSections();
   Assert.IsTrue(FpUnit.PeekSpecsSection('demo/unit.fpunit', Tool).Length() = 0);
+  FpUnit.RetainCodeSections := false;
+end procedure;
+
+@Test.Fact
+procedure RejectsValidChecksumStructuralCorruptions();
+begin
+  const GoodDigest: array of uint8 := Digest(1);
+  const ShortDigest: array of uint8 := [1, 2, 3];
+  const ZeroRanges: array of int64 := [0, 0, 0, 0, 0];
+
+  // Bad format version.
+  var BadVer: Stream.Writer := Stream.Writer();
+  WriteUnitHeader(var BadVer, 99, 'windows-x86_64', GoodDigest, 'Demo.V', GoodDigest, GoodDigest);
+  WriteSectionTable(var BadVer, ZeroRanges, ZeroRanges);
+  Assert.IsTrue(FpUnit.Open(SealFpUnit(Stream.Finish(BadVer)), false) is None);
+
+  // Wrong digest length.
+  var BadDig: Stream.Writer := Stream.Writer();
+  WriteUnitHeader(
+    var BadDig,
+    FpUnit.FormatVersion,
+    'windows-x86_64',
+    ShortDigest,
+    'Demo.D',
+    GoodDigest,
+    GoodDigest
+  );
+  WriteSectionTable(var BadDig, ZeroRanges, ZeroRanges);
+  Assert.IsTrue(FpUnit.Open(SealFpUnit(Stream.Finish(BadDig)), false) is None);
+
+  // Empty UnitName.
+  var EmptyName: Stream.Writer := Stream.Writer();
+  WriteUnitHeader(
+    var EmptyName,
+    FpUnit.FormatVersion,
+    'windows-x86_64',
+    GoodDigest,
+    '',
+    GoodDigest,
+    GoodDigest
+  );
+  WriteSectionTable(var EmptyName, ZeroRanges, ZeroRanges);
+  Assert.IsTrue(FpUnit.Open(SealFpUnit(Stream.Finish(EmptyName)), false) is None);
+
+  // Non-zero offset on an empty section.
+  var BadEmptyOff: Stream.Writer := Stream.Writer();
+  WriteUnitHeader(
+    var BadEmptyOff,
+    FpUnit.FormatVersion,
+    'windows-x86_64',
+    GoodDigest,
+    'Demo.E',
+    GoodDigest,
+    GoodDigest
+  );
+  WriteSectionTable(var BadEmptyOff, [4, 0, 0, 0, 0], ZeroRanges);
+  Assert.IsTrue(FpUnit.Open(SealFpUnit(Stream.Finish(BadEmptyOff)), false) is None);
+
+  // Gapped non-empty section offset.
+  var Gapped: Stream.Writer := Stream.Writer();
+  WriteUnitHeader(
+    var Gapped,
+    FpUnit.FormatVersion,
+    'windows-x86_64',
+    GoodDigest,
+    'Demo.G',
+    GoodDigest,
+    GoodDigest
+  );
+  WriteSectionTable(var Gapped, [0, 3, 0, 0, 0], [2, 2, 0, 0, 0]);
+  Stream.Append(var Gapped, [1, 2, 3, 4, 5]);
+  Assert.IsTrue(FpUnit.Open(SealFpUnit(Stream.Finish(Gapped)), false) is None);
+
+  // Trailing undeclared payload bytes.
+  var Trailing: Stream.Writer := Stream.Writer();
+  WriteUnitHeader(
+    var Trailing,
+    FpUnit.FormatVersion,
+    'windows-x86_64',
+    GoodDigest,
+    'Demo.T',
+    GoodDigest,
+    GoodDigest
+  );
+  WriteSectionTable(var Trailing, [0, 0, 0, 0, 0], [2, 0, 0, 0, 0]);
+  Stream.Append(var Trailing, [1, 2, 99]);
+  Assert.IsTrue(FpUnit.Open(SealFpUnit(Stream.Finish(Trailing)), false) is None);
+end procedure;
+
+@Test.Fact
+procedure OpenHeaderSkipsChecksumAndCachesCodeSections();
+begin
+  const Code: array of uint8 := [10, 20, 30];
+  var Bytes: array of uint8 := FpUnit.Encode(SamplePackage('Demo.Hdr', [1, 2], Code), false);
+  // Flip a byte inside the trailing section payload (before the 4-byte checksum).
+  Bytes[Bytes.Length() - 5] := Bytes[Bytes.Length() - 5] xor 1;
+  Assert.IsTrue(FpUnit.Open(Bytes, false) is None);
+  Assert.IsTrue(FpUnit.OpenHeader(Bytes) is Some(_));
+
+  const Tool: array of uint8 := Digest(8);
+  FpUnit.ClearCodeSections();
+  FpUnit.RetainCodeSections := true;
+  FpUnit.RememberCodeSection('demo/code.fpunit', Tool, Code);
+  Assert.IsTrue(FpUnit.TakeCodeSection('demo/code.fpunit', Digest(9)) is None);
+  FpUnit.RememberCodeSection('demo/code.fpunit', Tool, Code);
+  Assert.IsTrue(FpUnit.TakeCodeSection('demo/code.fpunit', Tool).Unwrap() = Code);
+  Assert.IsTrue(FpUnit.TakeCodeSection('demo/code.fpunit', Tool) is None);
   FpUnit.RetainCodeSections := false;
 end procedure;
 

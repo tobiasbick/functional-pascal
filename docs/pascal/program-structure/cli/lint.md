@@ -15,7 +15,7 @@ bin/fpas lint fpas.workspace --max-lines 500 --max-nesting 3
 
 The command checks sources owned by the selected projects or their references.
 Semantic lint reuses checked units from the same [configured
-cache](projects.md#cache-directory) as `fpas check` and runs the lint rules
+cache](../projects/projects.md#cache-directory) as `fpas check` and runs the lint rules
 with the current thresholds. If compiler analysis fails, the report includes
 its diagnostics.
 

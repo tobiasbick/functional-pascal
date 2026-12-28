@@ -8,7 +8,7 @@ For the two studies, review the evidence from the library phases and record the 
 1. List inputs, output quantity, canonical unit, numeric representation, valid range and assumptions.
 2. Specify the rounding rule, expected error and behavior outside the supported range.
 3. Use distinct parameter types for incompatible quantities. Reserve contracts for obligations under the caller's control.
-4. Return a typed error for invalid external input, unavailable data or failure to converge. Include useful context.
+4. Return an expected error for invalid external input, unavailable data or failure to converge. Include useful context.
 5. Document which failures follow the language's checked numeric behavior. Test limits before an operation that promises a recoverable error.
 
 ## Checked arithmetic

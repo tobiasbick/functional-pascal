@@ -212,19 +212,58 @@ begin
   const MeanY: float64 := Descriptive.ShiftedMean(Y);
 
   var MaxAbsDx: float64 := 0.0;
+  var MaxAbsDy: float64 := 0.0;
+  for I: int64 := 0 to N - 1 do
+    const AbsDx: float64 := Math.Abs(X[I] - MeanX);
+    if not (AbsDx = AbsDx) then
+      return Error(Model.StatsError.SingularFit);
+    end if;
+
+    if AbsDx > MaxAbsDx then
+      MaxAbsDx := AbsDx;
+    end if;
+
+    const AbsDy: float64 := Math.Abs(Y[I] - MeanY);
+    if not (AbsDy = AbsDy) then
+      return Error(Model.StatsError.SingularFit);
+    end if;
+
+    if AbsDy > MaxAbsDy then
+      MaxAbsDy := AbsDy;
+    end if;
+  end for;
+
+  if (not (MaxAbsDx > 0.0)) or not Math.IsFinite(MaxAbsDx) or not Math.IsFinite(MaxAbsDy) then
+    return Error(Model.StatsError.SingularFit);
+  end if;
+
+  if MaxAbsDy = 0.0 then
+    const FlatStdErr: option of float64 := if N > 2 then
+      Some(0.0)
+    else
+      None
+    end if;
+    return Ok(
+      Model.RegressionResult(
+        Count := N,
+        Intercept := MeanY,
+        Slope := 0.0,
+        Residuals := array.CreateFilled(N, 0.0),
+        ResidualSumOfSquares := 0.0,
+        RSquared := 1.0,
+        ResidualStdError := FlatStdErr
+      )
+    );
+  end if;
+
   var SumDxAcc: Numerics.NeumaierAccumulator := Numerics.NeumaierAccumulator.Zero();
   var SumDyAcc: Numerics.NeumaierAccumulator := Numerics.NeumaierAccumulator.Zero();
   var SxxAcc: Numerics.NeumaierAccumulator := Numerics.NeumaierAccumulator.Zero();
   var SyyAcc: Numerics.NeumaierAccumulator := Numerics.NeumaierAccumulator.Zero();
   var SxyAcc: Numerics.NeumaierAccumulator := Numerics.NeumaierAccumulator.Zero();
   for I: int64 := 0 to N - 1 do
-    const Dx: float64 := X[I] - MeanX;
-    const Dy: float64 := Y[I] - MeanY;
-    const AbsDx: float64 := Math.Abs(Dx);
-    if AbsDx > MaxAbsDx then
-      MaxAbsDx := AbsDx;
-    end if;
-
+    const Dx: float64 := (X[I] - MeanX) / MaxAbsDx;
+    const Dy: float64 := (Y[I] - MeanY) / MaxAbsDy;
     SumDxAcc := SumDxAcc.Add(Dx);
     SumDyAcc := SumDyAcc.Add(Dy);
     SxxAcc := SxxAcc.Add(Dx * Dx);
@@ -237,37 +276,115 @@ begin
   const Sxx: float64 := SxxAcc.Total() - (SumDx * SumDx) / NFloat;
   const Syy: float64 := SyyAcc.Total() - (SumDy * SumDy) / NFloat;
   const Sxy: float64 := SxyAcc.Total() - (SumDx * SumDy) / NFloat;
-  if (MaxAbsDx = 0.0) or (Sxx <= NFloat * Dense.Float64Epsilon * MaxAbsDx * MaxAbsDx) then
+  if not (Sxx > NFloat * Dense.Float64Epsilon) then
     return Error(Model.StatsError.SingularFit);
   end if;
 
-  const Slope: float64 := Sxy / Sxx;
-  const Intercept: float64 := MeanY - Slope * MeanX;
-
-  var Residuals: array of float64 := array.CreateFilled(N, 0.0);
-  var RssAcc: Numerics.NeumaierAccumulator := Numerics.NeumaierAccumulator.Zero();
-  for I: int64 := 0 to N - 1 do
-    // Center both axes so a large common offset in X does not cancel precision in the intercept.
-    const Residual: float64 := (Y[I] - MeanY) - Slope * (X[I] - MeanX);
-    Residuals[I] := Residual;
-    RssAcc := RssAcc.Add(Residual * Residual);
-  end for;
-
-  const RawRss: float64 := RssAcc.Total();
-  const Rss: float64 := if RawRss < 0.0 then
-    0.0
-  else
-    RawRss
+  const ScaledSlope: float64 := Sxy / Sxx;
+  const AbsScaledSlope: float64 := Math.Abs(ScaledSlope);
+  var LogSlope: float64 := 0.0;
+  if AbsScaledSlope > 0.0 then
+    LogSlope := Math.Log(AbsScaledSlope) + Math.Log(MaxAbsDy) - Math.Log(MaxAbsDx);
+    if LogSlope >= 709.0 then
+      return Error(Model.StatsError.SingularFit);
+    end if;
   end if;
 
+  const Slope: float64 := if AbsScaledSlope = 0.0 then
+    0.0
+  elsif (MaxAbsDx < 1.0e-300) or (MaxAbsDy > 1.0e300) then
+    Math.CopySign(Math.Exp(LogSlope), ScaledSlope)
+  elsif (MaxAbsDy > 1.0) and (MaxAbsDx < 1.0) and (AbsScaledSlope <= Math.MaxFinite / MaxAbsDy) then
+    (ScaledSlope * MaxAbsDy) / MaxAbsDx
+  else
+    (ScaledSlope / MaxAbsDx) * MaxAbsDy
+  end if;
+  if not Math.IsFinite(Slope) then
+    return Error(Model.StatsError.SingularFit);
+  end if;
+
+  if (Slope <> 0.0) and (MeanX <> 0.0)
+    and (Math.Log(Math.Abs(Slope)) + Math.Log(Math.Abs(MeanX)) >= 709.0)
+  then
+    return Error(Model.StatsError.SingularFit);
+  end if;
+
+  const Term: float64 := Slope * MeanX;
+  if ((MeanY > 0.0) and (Term < 0.0) and (MeanY > Math.MaxFinite + Term))
+    or ((MeanY < 0.0) and (Term > 0.0) and (MeanY < -Math.MaxFinite + Term))
+  then
+    return Error(Model.StatsError.SingularFit);
+  end if;
+
+  const Intercept: float64 := MeanY - Term;
+  if not Math.IsFinite(Intercept) then
+    return Error(Model.StatsError.SingularFit);
+  end if;
+
+  var Residuals: array of float64 := array.CreateFilled(N, 0.0);
+  var MaxAbsRes: float64 := 0.0;
+  for I: int64 := 0 to N - 1 do
+    // Compute normalized residual first to avoid intermediate overflow when MaxAbsDy is huge.
+    const ResNorm: float64 := (Y[I] - MeanY) / MaxAbsDy - ScaledSlope * ((X[I] - MeanX) / MaxAbsDx);
+    if (MaxAbsDy > 1.0) and (Math.Abs(ResNorm) > Math.MaxFinite / MaxAbsDy) then
+      return Error(Model.StatsError.SingularFit);
+    end if;
+
+    const Residual: float64 := ResNorm * MaxAbsDy;
+    Residuals[I] := Residual;
+    const AbsRes: float64 := Math.Abs(Residual);
+    if not Math.IsFinite(AbsRes) then
+      return Error(Model.StatsError.SingularFit);
+    end if;
+
+    if AbsRes > MaxAbsRes then
+      MaxAbsRes := AbsRes;
+    end if;
+  end for;
+
+  var RssScaled: float64 := 0.0;
+  if MaxAbsRes > 0.0 then
+    var RssAcc: Numerics.NeumaierAccumulator := Numerics.NeumaierAccumulator.Zero();
+    for I: int64 := 0 to N - 1 do
+      const ResScaled: float64 := Residuals[I] / MaxAbsRes;
+      RssAcc := RssAcc.Add(ResScaled * ResScaled);
+    end for;
+
+    const RawScaled: float64 := RssAcc.Total();
+    if RawScaled > 0.0 then
+      RssScaled := RawScaled;
+    end if;
+  end if;
+
+  if (MaxAbsRes > 0.0) and (RssScaled > 0.0)
+    and (2.0 * Math.Log(MaxAbsRes) + Math.Log(RssScaled) >= 709.0)
+  then
+    return Error(Model.StatsError.SingularFit);
+  end if;
+
+  const Rss: float64 := if MaxAbsRes = 0.0 then
+    0.0
+  else
+    (RssScaled * MaxAbsRes) * MaxAbsRes
+  end if;
+  const ResRatio: float64 := if MaxAbsRes = 0.0 then
+    0.0
+  else
+    MaxAbsRes / MaxAbsDy
+  end if;
+  const RatioSq: float64 := ResRatio * ResRatio;
   const RSquared: float64 := if Syy <= 0.0 then
     if Rss = 0.0 then
       1.0
     else
       0.0
     end if
+  elsif MaxAbsRes = 0.0 then
+    1.0
+  elsif not Math.IsFinite(RatioSq) then
+    0.0
   else
-    Math.Clamp(1.0 - Rss / Syy, 0.0, 1.0)
+    Math.Clamp(1.0 - (RssScaled / Syy) * RatioSq, 0.0, 1.0)
   end if;
 
   const ResidualStdError: option of float64 := if N > 2 then
@@ -324,17 +441,38 @@ begin
         when Ok(const Coefficients: Dense.Vector):
           const Fitted: Dense.Vector := Dense.MultiplyVector(Design, Coefficients).Unwrap();
           const Residuals: Dense.Vector := Dense.VectorSubtract(Response, Fitted).Unwrap();
-          var RssAcc: Numerics.NeumaierAccumulator := Numerics.NeumaierAccumulator.Zero();
+          var MaxAbsRes: float64 := 0.0;
           for I: int64 := 0 to Residuals.Length() - 1 do
-            const Residual: float64 := Residuals.Get(I);
-            RssAcc := RssAcc.Add(Residual * Residual);
+            const AbsRes: float64 := Math.Abs(Residuals.Get(I));
+            if AbsRes > MaxAbsRes then
+              MaxAbsRes := AbsRes;
+            end if;
           end for;
 
-          const RawRss: float64 := RssAcc.Total();
-          const Rss: float64 := if RawRss < 0.0 then
+          var RssScaled: float64 := 0.0;
+          if MaxAbsRes > 0.0 then
+            var RssAcc: Numerics.NeumaierAccumulator := Numerics.NeumaierAccumulator.Zero();
+            for I: int64 := 0 to Residuals.Length() - 1 do
+              const ResScaled: float64 := Residuals.Get(I) / MaxAbsRes;
+              RssAcc := RssAcc.Add(ResScaled * ResScaled);
+            end for;
+
+            const RawScaled: float64 := RssAcc.Total();
+            if RawScaled > 0.0 then
+              RssScaled := RawScaled;
+            end if;
+          end if;
+
+          if (MaxAbsRes > 0.0) and (RssScaled > 0.0)
+            and (2.0 * Math.Log(MaxAbsRes) + Math.Log(RssScaled) >= 709.0)
+          then
+            return Error(Model.StatsError.SingularFit);
+          end if;
+
+          const Rss: float64 := if MaxAbsRes = 0.0 then
             0.0
           else
-            RawRss
+            (RssScaled * MaxAbsRes) * MaxAbsRes
           end if;
 
           const ResidualStdError: option of float64 := if M > N then

@@ -1,6 +1,7 @@
 /* [Documentation](../../../docs/pascal/program-structure/build/bootstrap-source.md#output-and-storage) */
 
 #include "compiler.h"
+#include <stdlib.h>
 
 Type *type_at(const Compiler *c, Id id)
 {
@@ -41,17 +42,58 @@ Id canonical_type(const Compiler *c, Id id)
     return type && type->canonical ? type->canonical : id;
 }
 
+static uint32_t layout_hash(const Compiler *c, const Type *type)
+{
+    if (type->kind == TY_CALL) {
+        uint32_t hash = canonical_type(c, type->first);
+        for (Id i = 0; i < type->fields.count; ++i)
+            hash = hash * 31 + canonical_type(c, type->fields.data[i].type);
+        return hash;
+    }
+    return (type->kind * 31 + canonical_type(c, type->first)) * 31 + canonical_type(c, type->second);
+}
+
+static void grow_type_buckets(Compiler *c)
+{
+    if (c->type_bucket_cap > SIZE_MAX / 2)
+        fail(c, (Position){0}, "Compiler storage size overflow");
+    size_t next_cap = c->type_bucket_cap ? c->type_bucket_cap * 2 : 4096;
+    if (next_cap > SIZE_MAX / sizeof(*c->type_buckets))
+        fail(c, (Position){0}, "Compiler storage size overflow");
+    Id *buckets = calloc(next_cap, sizeof(*buckets));
+    if (!buckets)
+        fail(c, (Position){0}, "Out of memory");
+    size_t mask = next_cap - 1;
+    for (size_t i = 0; i < c->type_bucket_cap; ++i) {
+        for (Id id = c->type_buckets[i], next; id; id = next) {
+            Type *type = type_at(c, id);
+            next = type->next_interned;
+            Id *slot = &buckets[layout_hash(c, type) & mask];
+            type->next_interned = *slot;
+            *slot = id;
+        }
+    }
+    free(c->type_buckets);
+    c->type_buckets = buckets;
+    c->type_bucket_cap = next_cap;
+}
+
 /* Hash runtime layouts so signatures that differ only in labels share a bucket. */
 static Id *layout_bucket(Compiler *c, uint32_t hash)
 {
-    return &c->type_buckets[hash % (sizeof c->type_buckets / sizeof *c->type_buckets)];
+    if (!c->type_buckets)
+        grow_type_buckets(c);
+    return &c->type_buckets[hash & (c->type_bucket_cap - 1)];
 }
 
 static Id insert_layout(Compiler *c, Type *type, bool abstract, Id *bucket)
 {
     type->next_interned = *bucket;
     *bucket = abstract ? add_symbolic_type(c, type) : add_type(c, type);
-    return *bucket;
+    Id inserted = *bucket;
+    if (((size_t)c->types.count + (size_t)c->symbolic_types.count) * 2 >= c->type_bucket_cap)
+        grow_type_buckets(c);
+    return inserted;
 }
 
 Id compound(Compiler *c, Id kind, Id first, Id second)

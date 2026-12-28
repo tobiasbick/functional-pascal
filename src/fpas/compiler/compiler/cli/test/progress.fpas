@@ -116,8 +116,15 @@ begin
       var Offset: int64 := 0;
       var Cells: int64 := 0;
       while Offset < Data.Length() do
-        const Scalar: Utf8.Scalar := Utf8.DecodeAt(Data, Offset).Unwrap();
-        const Code: int64 := Scalar.CodePoint;
+        var Code: int64 := 63;
+        var NextOffset: int64 := Offset + 1;
+        case Utf8.DecodeAt(Data, Offset) of
+          when Ok(const Scalar: Utf8.Scalar):
+            Code := Scalar.CodePoint;
+            NextOffset := Scalar.NextOffset;
+          when Error(_):
+            null;
+        end case;
         const Cost: int64 := if Code < 128 then
           1
         else
@@ -133,7 +140,7 @@ begin
           Line := Line + string.FromCodePoint(Code);
         end if;
 
-        Offset := Scalar.NextOffset;
+        Offset := NextOffset;
         Cells := Cells + Cost;
       end while;
 
@@ -169,12 +176,8 @@ begin
   Passed := 0;
   SuiteStarted := Clock.Clock().Unwrap();
   LastPaint := SuiteStarted;
-  Active := [];
-  StartedAt := [];
-  for I: int64 := 1 to Slots do
-    Active := Active + [-1];
-    StartedAt := StartedAt + [cast 0 as uint64];
-  end for;
+  Active := array.CreateFilled(Slots, -1);
+  StartedAt := array.CreateFilled(Slots, cast 0 as uint64);
 
   Progress.Event(
     'tests.selected', 'Selected', Number(Rows.Length()) + ' tests  ' + Progress.Display(Suite),

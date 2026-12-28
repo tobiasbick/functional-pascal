@@ -217,11 +217,11 @@ begin
       null;
   end case;
 
-  var LocalMatched: array of string := [];
+  var LocalMatched: dict of string to boolean := [:];
   for Prop: Model.PropertyEntry in Node.Properties do
     case Json.Field(Ctx.Instance, InstanceIdx, Prop.Name) of
       when Some(const ValIdx: int64):
-        LocalMatched := LocalMatched + [Prop.Name];
+        LocalMatched[Prop.Name] := true;
         State.AddProp(var Notes, Prop.Name);
         if not RunEval(
           var Ctx, EvalFn, Prop.SchemaNode, ValIdx, Pointer.AppendToken(InstancePath, Prop.Name)
@@ -239,7 +239,7 @@ begin
     for Pat: Model.PatternEntry in Node.PatternProperties do
       if Regex.IsMatch(Pat.Compiled, K) then
         if not State.HasProp(LocalMatched, K) then
-          LocalMatched := LocalMatched + [K];
+          LocalMatched[K] := true;
         end if;
 
         State.AddProp(var Notes, K);

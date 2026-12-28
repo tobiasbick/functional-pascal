@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "name": "bench-json",
+  "kind": "program",
+  "entry": "json.fpas",
+  "output": "../../../build/benchmarks/bench-json"
+}

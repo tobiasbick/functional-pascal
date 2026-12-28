@@ -154,9 +154,10 @@ bool fpn_coff_archive(FpnCoff *link, FpnObjectBytes archive)
         size_t size = 0;
         size_t i = 48;
         for (; i < 58 && header[i] >= '0' && header[i] <= '9'; ++i) {
-            if (size > FPN_LIMIT / 10u)
+            size_t digit = (size_t)(header[i] - '0');
+            if (size > (FPN_LIMIT - digit) / 10u)
                 return false;
-            size = size * 10u + header[i] - '0';
+            size = size * 10u + digit;
         }
         for (; i < 58 && header[i] == ' '; ++i) {}
         position += ARCHIVE_HEADER;

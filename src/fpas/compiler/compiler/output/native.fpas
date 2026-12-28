@@ -148,6 +148,7 @@ public function CompileTestSuite(
 requires Graph.Roots.Length() > 0;
 ensures (Out: SsaProgram.Module): Out.Routines.Length() > 0;
 begin
+  discard Phases.Switch('semantics');
   RequireRuntime();
   var World: Model.WorkspaceSemantics := Analysis.CheckNativeTarget('', Some(Graph));
   const StandardRoot: string := Analysis.StandardLibraryRoot();
@@ -157,6 +158,7 @@ begin
   end if;
 
   var Target: Driver.CheckedTarget := Driver.CheckedTarget.Accept(var World);
+  discard Phases.Switch('lowering');
   const Module: SsaProgram.Module := Lower.TestSuite(
     var Target,
     StandardRoot,
@@ -164,6 +166,7 @@ begin
     DebugInfo,
     Optimize
   );
+  discard Phases.Switch('');
   if not Optimize and not DebugInfo then
     SaveDevObjects(Module);
   end if;

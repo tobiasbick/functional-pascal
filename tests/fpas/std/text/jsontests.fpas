@@ -50,6 +50,46 @@ begin
   Assert.IsNone(Json.TryToFloat32(Json.JsonValue.NumberValue('1e100')));
   Assert.IsNone(Json.TryToFloat64(Json.JsonValue.NumberValue('1 ')));
   Assert.IsNone(Json.TryToFloat128(Json.JsonValue.StringValue('1')));
+
+  // 128-bit integer boundaries and rejection cases.
+  const I128Min: string := '-170141183460469231731687303715884105728';
+  const I128Max: string := '170141183460469231731687303715884105727';
+  const U128Max: string := '340282366920938463463374607431768211455';
+  Assert.Equal(
+    Some((cast -170141183460469231731687303715884105727 as int128) - 1),
+    Json.TryToInt128(Json.JsonValue.NumberValue(I128Min))
+  );
+  Assert.Equal(
+    Some(cast 170141183460469231731687303715884105727 as int128),
+    Json.TryToInt128(Json.JsonValue.NumberValue(I128Max))
+  );
+  Assert.Equal(
+    Some(cast 0 as int128),
+    Json.TryToInt128(Json.JsonValue.NumberValue('-0'))
+  );
+  Assert.IsNone(
+    Json.TryToInt128(Json.JsonValue.NumberValue('-170141183460469231731687303715884105729'))
+  );
+  Assert.IsNone(
+    Json.TryToInt128(Json.JsonValue.NumberValue('170141183460469231731687303715884105728'))
+  );
+  Assert.IsNone(Json.TryToInt128(Json.JsonValue.NumberValue('1.0')));
+  Assert.IsNone(Json.TryToInt128(Json.JsonValue.NumberValue('1e2')));
+  Assert.IsNone(Json.TryToInt128(Json.JsonValue.NumberValue('01')));
+
+  Assert.Equal(
+    Some(cast 340282366920938463463374607431768211455 as uint128),
+    Json.TryToUInt128(Json.JsonValue.NumberValue(U128Max))
+  );
+  // ScalarParse.UInt128 rejects leading minus signs, including '-0'.
+  Assert.IsNone(Json.TryToUInt128(Json.JsonValue.NumberValue('-0')));
+  Assert.IsNone(Json.TryToUInt128(Json.JsonValue.NumberValue('-1')));
+  Assert.IsNone(
+    Json.TryToUInt128(Json.JsonValue.NumberValue('340282366920938463463374607431768211456'))
+  );
+  Assert.IsNone(Json.TryToUInt128(Json.JsonValue.NumberValue('1.0')));
+  Assert.IsNone(Json.TryToUInt128(Json.JsonValue.NumberValue('1e2')));
+  Assert.IsNone(Json.TryToUInt128(Json.JsonValue.NumberValue('01')));
 end procedure;
 
 @Test.Fact('Typed JSON construction quotes text and rejects duplicate keys or excessive depth')

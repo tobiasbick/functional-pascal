@@ -16,6 +16,7 @@ public type Node = record
   public BoolValue: boolean := true;
   public Fields: array of Writer.Field := [];
   Containers: array of ObjectMap := [];
+  public TooDeep: boolean := false;
 end record;
 
 function DropContainer(Items: array of ObjectMap; Name: string): array of ObjectMap;
@@ -56,7 +57,8 @@ begin
     IsBool := false,
     BoolValue := true,
     Fields := ArrayList.Finish(Out),
-    Containers := Containers
+    Containers := Containers,
+    TooDeep := Base.TooDeep
   );
 end function;
 
@@ -76,8 +78,24 @@ begin
   return Writer.Array(ArrayList.Finish(Values)).Unwrap();
 end function;
 
+// Record that building a nested schema exceeded the JSON writer depth limit.
+public function MarkTooDeep(Base: Node): Node;
+begin
+  return Node(
+    IsBool := false,
+    BoolValue := true,
+    Fields := Base.Fields,
+    Containers := Base.Containers,
+    TooDeep := true
+  );
+end function;
+
 public function NodeToWriter(Item: Node): result of (Writer.Value, Writer.WriteError);
 begin
+  if Item.TooDeep then
+    return Error(Writer.WriteError.TooDeep);
+  end if;
+
   if Item.IsBool then
     return Ok(Writer.Boolean(Item.BoolValue));
   end if;
@@ -108,14 +126,44 @@ begin
   return Writer.Object(ArrayList.Finish(Out));
 end function;
 
-public function NodeArrayValue(Items: array of Node): Writer.Value;
+// Attach a nested builder schema as a field, propagating depth overflow without panicking.
+public function PutNodeField(Base: Node; Name: string; Sub: Node): Node;
 begin
+  if Base.TooDeep then
+    return Base;
+  end if;
+
+  case NodeToWriter(Sub) of
+    when Ok(const Val: Writer.Value):
+      return PutField(Base, Name, Val);
+    when Error(_):
+      return MarkTooDeep(Base);
+  end case;
+end function;
+
+// Attach an array of nested builder schemas as a field, propagating depth overflow.
+public function PutNodeArrayField(Base: Node; Name: string; Items: array of Node): Node;
+begin
+  if Base.TooDeep then
+    return Base;
+  end if;
+
   var Values: ArrayList.Buffer of Writer.Value := ArrayList.Empty();
   for Item: Node in Items do
-    ArrayList.Append(var Values, NodeToWriter(Item).Unwrap());
+    case NodeToWriter(Item) of
+      when Ok(const Val: Writer.Value):
+        ArrayList.Append(var Values, Val);
+      when Error(_):
+        return MarkTooDeep(Base);
+    end case;
   end for;
 
-  return Writer.Array(ArrayList.Finish(Values)).Unwrap();
+  case Writer.Array(ArrayList.Finish(Values)) of
+    when Ok(const Arr: Writer.Value):
+      return PutField(Base, Name, Arr);
+    when Error(_):
+      return MarkTooDeep(Base);
+  end case;
 end function;
 
 public function AppendObjectEntry(
@@ -163,6 +211,26 @@ begin
     Writer.Boolean(false),
     ArrayList.Finish(NextContainers)
   );
+end function;
+
+// Insert or replace a nested schema inside an object container field, propagating depth overflow.
+public function AppendNodeObjectEntry(
+  Base: Node;
+  ContainerKey: string;
+  EntryName: string;
+  Sub: Node
+): Node;
+begin
+  if Base.TooDeep then
+    return Base;
+  end if;
+
+  case NodeToWriter(Sub) of
+    when Ok(const Val: Writer.Value):
+      return AppendObjectEntry(Base, ContainerKey, EntryName, Val);
+    when Error(_):
+      return MarkTooDeep(Base);
+  end case;
 end function;
 
 end unit;

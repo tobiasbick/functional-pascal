@@ -140,7 +140,7 @@ end function;
 
 // Return the L1 norm (sum of absolute values) of `Item`, accumulated left-to-right.
 public function VectorNorm1(Item: Storage.Vector): float64;
-ensures (Norm: float64): Norm >= 0.0;
+ensures (Norm: float64): not (Norm < 0.0);
 begin
   const Data: array of float64 := Storage.VectorBuffer(Item);
   var Total: float64 := 0.0;
@@ -153,12 +153,16 @@ end function;
 
 // Return the L-infinity norm (maximum absolute element) of `Item`.
 public function VectorNormInfinity(Item: Storage.Vector): float64;
-ensures (Norm: float64): Norm >= 0.0;
+ensures (Norm: float64): not (Norm < 0.0);
 begin
   const Data: array of float64 := Storage.VectorBuffer(Item);
   var Peak: float64 := 0.0;
   for I: int64 := 0 to Item.Length() - 1 do
     const Mag: float64 := Math.Abs(Data[I]);
+    if not (Mag = Mag) then
+      return Mag;
+    end if;
+
     if Mag > Peak then
       Peak := Mag;
     end if;
@@ -169,11 +173,11 @@ end function;
 
 // Return the scaled Euclidean (L2) norm of `Item` without unnecessary overflow or underflow.
 public function VectorNorm2(Item: Storage.Vector): float64;
-ensures (Norm: float64): Norm >= 0.0;
+ensures (Norm: float64): not (Norm < 0.0);
 begin
   const Scale: float64 := VectorNormInfinity(Item);
-  if Scale = 0.0 then
-    return 0.0;
+  if (not (Scale = Scale)) or (Scale = 0.0) or (Scale > Math.MaxFinite) then
+    return Scale;
   end if;
 
   const Data: array of float64 := Storage.VectorBuffer(Item);
@@ -192,7 +196,7 @@ public function VectorDistance2(
   Right: Storage.Vector
 ): result of (float64, Storage.DenseError);
 ensures (Distance: result of (float64, Storage.DenseError)): not Distance.IsOk()
-  or (Distance.Unwrap() >= 0.0);
+  or not (Distance.Unwrap() < 0.0);
 begin
   const Count: int64 := Left.Length();
   if Count <> Right.Length() then
@@ -204,13 +208,17 @@ begin
   var Scale: float64 := 0.0;
   for I: int64 := 0 to Count - 1 do
     const Mag: float64 := Math.Abs(LeftData[I] - RightData[I]);
+    if not (Mag = Mag) then
+      return Ok(Mag);
+    end if;
+
     if Mag > Scale then
       Scale := Mag;
     end if;
   end for;
 
-  if Scale = 0.0 then
-    return Ok(0.0);
+  if (Scale = 0.0) or (Scale > Math.MaxFinite) then
+    return Ok(Scale);
   end if;
 
   var SumSquares: float64 := 0.0;
@@ -334,7 +342,7 @@ end function;
 
 // Return the induced 1-norm (maximum absolute column sum) of `Item`.
 public function MatrixNorm1(Item: Storage.Matrix): float64;
-ensures (Norm: float64): Norm >= 0.0;
+ensures (Norm: float64): not (Norm < 0.0);
 begin
   if Item.IsEmpty() then
     return 0.0;
@@ -353,6 +361,10 @@ begin
 
   var Peak: float64 := 0.0;
   for C: int64 := 0 to Cols - 1 do
+    if not (ColSums[C] = ColSums[C]) then
+      return ColSums[C];
+    end if;
+
     if ColSums[C] > Peak then
       Peak := ColSums[C];
     end if;
@@ -363,7 +375,7 @@ end function;
 
 // Return the induced infinity-norm (maximum absolute row sum) of `Item`.
 public function MatrixNormInfinity(Item: Storage.Matrix): float64;
-ensures (Norm: float64): Norm >= 0.0;
+ensures (Norm: float64): not (Norm < 0.0);
 begin
   if Item.IsEmpty() then
     return 0.0;
@@ -380,6 +392,10 @@ begin
       RowSum := RowSum + Math.Abs(Data[RowBase + C]);
     end for;
 
+    if not (RowSum = RowSum) then
+      return RowSum;
+    end if;
+
     if RowSum > Peak then
       Peak := RowSum;
     end if;
@@ -390,12 +406,16 @@ end function;
 
 // Return the maximum absolute entry of `Item`.
 public function MatrixNormMaxAbs(Item: Storage.Matrix): float64;
-ensures (Norm: float64): Norm >= 0.0;
+ensures (Norm: float64): not (Norm < 0.0);
 begin
   const Data: array of float64 := Storage.MatrixBuffer(Item);
   var Peak: float64 := 0.0;
   for I: int64 := 0 to Item.ElementCount() - 1 do
     const Mag: float64 := Math.Abs(Data[I]);
+    if not (Mag = Mag) then
+      return Mag;
+    end if;
+
     if Mag > Peak then
       Peak := Mag;
     end if;
@@ -406,11 +426,11 @@ end function;
 
 // Return the scaled Frobenius norm of `Item` without unnecessary overflow or underflow.
 public function MatrixNormFrobenius(Item: Storage.Matrix): float64;
-ensures (Norm: float64): Norm >= 0.0;
+ensures (Norm: float64): not (Norm < 0.0);
 begin
   const Scale: float64 := MatrixNormMaxAbs(Item);
-  if Scale = 0.0 then
-    return 0.0;
+  if (not (Scale = Scale)) or (Scale = 0.0) or (Scale > Math.MaxFinite) then
+    return Scale;
   end if;
 
   const Data: array of float64 := Storage.MatrixBuffer(Item);

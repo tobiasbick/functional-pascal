@@ -67,8 +67,6 @@ end function;
 
 // Show text and media samples. Mark Model.Swatch and send the clicked swatch back to the page.
 public function Sections(Model: Local.Model): array of Node;
-requires true;
-ensures true;
 begin
   const Caption: Nav.TextStyle := Nav.TextStyle(
     Points := 12.0, Color := L.Color.Theme(L.ColorRole.TextSecondary)

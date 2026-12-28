@@ -126,5 +126,34 @@ begin
   );
 end procedure;
 
+@Test.Fact
+procedure EncodeStyleCoversAttributesAndTrueColor();
+begin
+  Assert.Equal(#27'[0m', Tui.EncodeStyle(Tui.Style()));
+  Assert.Equal(#27'[0;1m', Tui.EncodeStyle(Tui.Style(Bold := true)));
+  Assert.Equal(#27'[0;4m', Tui.EncodeStyle(Tui.Style(Underlined := true)));
+  Assert.Equal(#27'[0;7m', Tui.EncodeStyle(Tui.Style(Inverse := true)));
+  Assert.Equal(
+    #27'[0;38;2;10;20;30m',
+    Tui.EncodeStyle(Tui.Style(Foreground := Some(Tui.Rgb(Red := 10, Green := 20, Blue := 30))))
+  );
+  Assert.Equal(
+    #27'[0;48;2;40;50;60m',
+    Tui.EncodeStyle(Tui.Style(Background := Some(Tui.Rgb(Red := 40, Green := 50, Blue := 60))))
+  );
+  Assert.Equal(
+    #27'[0;1;4;7;38;2;1;2;3;48;2;4;5;6m',
+    Tui.EncodeStyle(
+      Tui.Style(
+        Foreground := Some(Tui.Rgb(Red := 1, Green := 2, Blue := 3)),
+        Background := Some(Tui.Rgb(Red := 4, Green := 5, Blue := 6)),
+        Bold := true,
+        Underlined := true,
+        Inverse := true
+      )
+    )
+  );
+end procedure;
+
 end unit;
 

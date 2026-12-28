@@ -119,6 +119,7 @@ begin
     Metadata, Frame, Request.Body, Produce, Target, Receive, Transport.Limits(Endpoint)
   );
   var Final: Progress := Take(Target);
+  Boxes.Close(Target.Slot);
   if Final.Failure <> None then
     return Error(Final.Failure.Unwrap());
   end if;

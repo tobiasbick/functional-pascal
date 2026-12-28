@@ -136,8 +136,9 @@ begin
   if Fields.Length() < 4 then
     return None;
   end if;
-  var Commands: array of array of string := [];
-  var Timeouts: array of uint64 := [];
+  const EntryCount: int64 := Fields.Length() - 3;
+  var Commands: array of array of string := array.CreateFilled(EntryCount, []);
+  var Timeouts: array of uint64 := array.CreateFilled(EntryCount, cast 0 as uint64);
   for Index: int64 := 3 to Fields.Length() - 1 do
     const Nodes: array of int64 := try ArrayAt(Document, Fields[Index]);
     if Nodes.Length() < 2 then
@@ -147,13 +148,14 @@ begin
     if Timeout < 1 then
       return None;
     end if;
-    var Args: array of string := [];
-    for Position: int64 := 1 to Nodes.Length() - 1 do
-      Args := Args + [try StringAt(Document, Nodes[Position])];
+    const ArgCount: int64 := Nodes.Length() - 1;
+    var Args: array of string := array.CreateFilled(ArgCount, '');
+    for Position: int64 := 1 to ArgCount do
+      Args[Position - 1] := try StringAt(Document, Nodes[Position]);
     end for;
 
-    Commands := Commands + [Args];
-    Timeouts := Timeouts + [cast Timeout as uint64];
+    Commands[Index - 3] := Args;
+    Timeouts[Index - 3] := cast Timeout as uint64;
   end for;
 
   return Some(

@@ -977,5 +977,83 @@ begin
   ExpectDenseError(Dense.DenseError.DimensionMismatch(3, 1, 2, 1), Dense.SolveCholesky(A, BadVec));
 end procedure;
 
+@Test.Fact('Norms and distances handle extreme finite scales without overflow or underflow')
+procedure ExtremeScaleNormsAndDistance();
+begin
+  const VecHuge: Dense.Vector := Dense.Vector.FromArray([3.0e200, 4.0e200]).Unwrap();
+  const VecZero: Dense.Vector := Dense.Vector.FromArray([0.0, 0.0]).Unwrap();
+  Assert.CloseTo(5.0e200, Dense.VectorNorm2(VecHuge), 1.0e186);
+  Assert.CloseTo(5.0e200, Dense.VectorDistance2(VecHuge, VecZero).Unwrap(), 1.0e186);
+  const VecTiny: Dense.Vector := Dense.Vector.FromArray([3.0e-200, 4.0e-200]).Unwrap();
+  Assert.CloseTo(5.0e-200, Dense.VectorNorm2(VecTiny), 1.0e-214);
+  const MatHuge: Dense.Matrix := Dense.Matrix.FromRows([[3.0e200, 0.0], [0.0, 4.0e200]]).Unwrap();
+  Assert.CloseTo(5.0e200, Dense.MatrixNormFrobenius(MatHuge), 1.0e186);
+end procedure;
+
+@Test.Fact('FactorQrWithTolerance handles tight, loose, zero tolerance, tiny scale, and rejections')
+procedure QrToleranceAndEdgeCases();
+begin
+  // Near-rank-deficient 3x2 matrix: col 1 = 2 * col 0 + [0, 0, 1e-8].
+  const NearDef: Dense.Matrix := Dense.Matrix.FromRows(
+    [
+      [1.0, 2.0],
+      [2.0, 4.0],
+      [2.0, 4.0 + 1.0e-8]
+    ]
+  ).Unwrap();
+
+  // Tight tolerance rejects column 1; loose tolerance succeeds.
+  ExpectDenseError(
+    Dense.DenseError.RankDeficient(1),
+    Dense.FactorQrWithTolerance(NearDef, 1.0e-6)
+  );
+  const QrLoose: Dense.QrFactorization := Dense.FactorQrWithTolerance(NearDef, 1.0e-12).Unwrap();
+  Assert.Equal(3, QrLoose.Rows());
+  Assert.Equal(2, QrLoose.Columns());
+  Assert.InRange(QrLoose.DiagonalRatio(), 0.0, 1.0);
+
+  // Zero tolerance accepts a well-conditioned 1e-300 scale matrix without underflow.
+  const TinyScale: Dense.Matrix := Dense.Matrix.FromRows(
+    [
+      [1.0e-300, 0.0],
+      [0.0, 1.0e-300],
+      [0.0, 0.0]
+    ]
+  ).Unwrap();
+  const QrTiny: Dense.QrFactorization := Dense.FactorQrWithTolerance(TinyScale, 0.0).Unwrap();
+  Assert.CloseTo(1.0, QrTiny.DiagonalRatio(), 1.0e-14);
+
+  // Zero tolerance still rejects exact rank-deficient and zero matrices.
+  const ExactDef: Dense.Matrix := Dense.Matrix.FromRows(
+    [
+      [1.0, 2.0],
+      [0.0, 0.0],
+      [0.0, 0.0]
+    ]
+  ).Unwrap();
+  ExpectDenseError(
+    Dense.DenseError.RankDeficient(1),
+    Dense.FactorQrWithTolerance(ExactDef, 0.0)
+  );
+  ExpectDenseError(
+    Dense.DenseError.RankDeficient(0),
+    Dense.FactorQrWithTolerance(Dense.Matrix.Zeros(3, 2).Unwrap(), 0.0)
+  );
+
+  // Empty and underdetermined inputs are rejected by FactorQrWithTolerance.
+  ExpectDenseError(
+    Dense.DenseError.EmptyInput,
+    Dense.FactorQrWithTolerance(Dense.Matrix.Empty(), 1.0e-12)
+  );
+  ExpectDenseError(
+    Dense.DenseError.EmptyInput,
+    Dense.FactorQrWithTolerance(Dense.Matrix.Zeros(0, 2).Unwrap(), 1.0e-12)
+  );
+  ExpectDenseError(
+    Dense.DenseError.Underdetermined(2, 3),
+    Dense.FactorQrWithTolerance(Dense.Matrix.Zeros(2, 3).Unwrap(), 1.0e-12)
+  );
+end procedure;
+
 end unit;
 

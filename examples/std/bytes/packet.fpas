@@ -7,8 +7,6 @@ uses Std.Console as Console;
 uses Std.Text.Format as Format;
 
 procedure Run();
-requires true;
-ensures true;
 begin
   const Payload: array of uint8 := [65, 66, 67];
   var Packet: Bytes.Buffer := Bytes.Empty();

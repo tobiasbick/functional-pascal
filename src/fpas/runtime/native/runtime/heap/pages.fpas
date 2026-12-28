@@ -183,8 +183,9 @@ begin
   return cast 65535 as uint64;
 end function;
 
+// Return the bitmask that clears the offset within a 64 KiB page.
 @Rt.Routine
-function PageBaseMask(): uint64;
+public function PageBaseMask(): uint64;
 begin
   return cast $ffffffffffff0000 as uint64;
 end function;

@@ -351,5 +351,56 @@ begin
   Assert.IsTrue(Gzip.Decompress(BadDist, 1024) is Error(Gzip.GzipError.InvalidStream));
 end procedure;
 
+@Test.Fact
+procedure ReportsInvalidStateAfterFinishOrErrorAndHandlesZeroLengthFextra();
+begin
+  // Zero-length FEXTRA flag (0x04) with XLEN = 0x00, 0x00 followed by compressed 'ok'.
+  const OkWire: array of uint8 := Gzip.Compress('ok'.ToUtf8Bytes()).Unwrap();
+  var ZeroExtra: array of uint8 := Arrays.Slice(OkWire, 0, 10) + [0, 0] +
+    Arrays.Slice(OkWire, 10, OkWire.Length() - 10);
+  ZeroExtra[3] := ZeroExtra[3] or $04;
+  Assert.Equal('ok'.ToUtf8Bytes(), Gzip.Decompress(ZeroExtra, 16).Unwrap());
+
+  // Decoder returns InvalidState after FinishDecoder succeeds.
+  var DoneDec: Gzip.Decoder := Gzip.StartDecoder(Gzip.DecoderOptions());
+  discard Gzip.DecodeChunk(var DoneDec, StoredFixture()).Unwrap();
+  discard Gzip.FinishDecoder(var DoneDec).Unwrap();
+  Assert.IsTrue(Gzip.DecodeChunk(var DoneDec, []) is Error(Gzip.GzipError.InvalidState));
+  Assert.IsTrue(Gzip.FinishDecoder(var DoneDec) is Error(Gzip.GzipError.InvalidState));
+
+  // Decoder returns InvalidState after a header failure.
+  var BadDec: Gzip.Decoder := Gzip.StartDecoder(Gzip.DecoderOptions());
+  Assert.IsTrue(
+    Gzip.DecodeChunk(
+      var BadDec,
+      [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    ) is Error(Gzip.GzipError.InvalidHeader)
+  );
+  Assert.IsTrue(Gzip.DecodeChunk(var BadDec, []) is Error(Gzip.GzipError.InvalidState));
+  Assert.IsTrue(Gzip.FinishDecoder(var BadDec) is Error(Gzip.GzipError.InvalidState));
+
+  // Truncated FEXTRA / FNAME / FCOMMENT / FHCRC headers report Truncated, then InvalidState.
+  const PartialHeaders: array of array of uint8 := [
+    [$1F, $8B, $08, $04, $00, $00, $00, $00, $00, $FF, $02],
+    [$1F, $8B, $08, $04, $00, $00, $00, $00, $00, $FF, $02, $00, $45],
+    [$1F, $8B, $08, $08, $00, $00, $00, $00, $00, $FF, $61],
+    [$1F, $8B, $08, $10, $00, $00, $00, $00, $00, $FF, $68],
+    [$1F, $8B, $08, $02, $00, $00, $00, $00, $00, $FF, $5E]
+  ];
+  for Partial: array of uint8 in PartialHeaders do
+    var Dec: Gzip.Decoder := Gzip.StartDecoder(Gzip.DecoderOptions());
+    Assert.Equal([], Gzip.DecodeChunk(var Dec, Partial).Unwrap());
+    Assert.IsTrue(Gzip.FinishDecoder(var Dec) is Error(Gzip.GzipError.Truncated));
+    Assert.IsTrue(Gzip.FinishDecoder(var Dec) is Error(Gzip.GzipError.InvalidState));
+  end for;
+
+  // Encoder returns InvalidState after FinishEncoder.
+  var Enc: Gzip.Encoder := Gzip.StartEncoder();
+  discard Gzip.EncodeChunk(var Enc, 'abc'.ToUtf8Bytes()).Unwrap();
+  discard Gzip.FinishEncoder(var Enc).Unwrap();
+  Assert.IsTrue(Gzip.EncodeChunk(var Enc, [1]) is Error(Gzip.GzipError.InvalidState));
+  Assert.IsTrue(Gzip.FinishEncoder(var Enc) is Error(Gzip.GzipError.InvalidState));
+end procedure;
+
 end unit;
 

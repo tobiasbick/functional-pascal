@@ -81,5 +81,89 @@ begin
   Assert.Equal(2, App.HostRequests().Length());
 end procedure;
 
+type FocusMsg = enum
+  RequestFocus(Id: string);
+  RequestScroll(Req: Mvu.ScrollRequest);
+  Noop;
+end enum;
+
+function FocusUpdate(Model: int64; Msg: FocusMsg): Mvu.Transition of (int64, FocusMsg, int64);
+begin
+  return case Msg of
+    when FocusMsg.RequestFocus(const Id: string): Mvu.Transition(
+      Model := Model + 1,
+      Commands := [Mvu.Command.Host(Mvu.HostRequest.Control(Mvu.HostAction.Focus(Id)))]
+    );
+    when FocusMsg.RequestScroll(const Req: Mvu.ScrollRequest): Mvu.Transition(
+      Model := Model + 1,
+      Commands := [Mvu.Command.Host(Mvu.HostRequest.Control(Mvu.HostAction.Scroll(Req)))]
+    );
+    when FocusMsg.Noop: Mvu.Transition(Model := Model);
+  end case;
+end function;
+
+procedure IgnoreFocusHost(Model: int64; Request: Mvu.HostRequest of int64);
+begin
+  discard Model;
+  discard Request;
+end procedure;
+
+var LateSubSelectorCalls: int64 := 0;
+
+function LateSubWork(Emit: procedure(Value: FocusMsg)): option of FocusMsg;
+begin
+  if false then
+    Emit(FocusMsg.Noop);
+  end if;
+
+  return None;
+end function;
+
+function LateSubSelector(Model: int64): array of Mvu.Subscription of FocusMsg;
+begin
+  discard Model;
+  LateSubSelectorCalls := LateSubSelectorCalls + 1;
+  return [Mvu.Subscription(Id := 'late-sub', Work := LateSubWork)];
+end function;
+
+@Test.Fact
+procedure TakeFocusAndCloseClearsPendingFocusScrollAndSubscriptions();
+begin
+  var Session: Mvu.Session of (int64, FocusMsg, string, int64) := Mvu.Start(
+    0,
+    FocusUpdate,
+    IgnoreFocusHost,
+    4
+  );
+
+  // Initially no focus request is queued.
+  Assert.IsTrue(Mvu.TakeFocus(var Session) is None);
+
+  // Focus request is delivered once by TakeFocus and cleared afterward.
+  Mvu.Dispatch(var Session, FocusMsg.RequestFocus('editor-1'));
+  Assert.Equal(Some('editor-1'), Mvu.TakeFocus(var Session));
+  Assert.IsTrue(Mvu.TakeFocus(var Session) is None);
+
+  // Later focus request overwrites an unconsumed one.
+  Mvu.Dispatch(var Session, FocusMsg.RequestFocus('first'));
+  Mvu.Dispatch(var Session, FocusMsg.RequestFocus('second'));
+  Assert.Equal(Some('second'), Mvu.TakeFocus(var Session));
+  Assert.IsTrue(Mvu.TakeFocus(var Session) is None);
+
+  // Close clears pending focus and scroll requests and ignores SetSubscriptions afterward.
+  Mvu.Dispatch(var Session, FocusMsg.RequestFocus('before-close'));
+  Mvu.Dispatch(var Session, FocusMsg.RequestScroll(Mvu.ScrollRequest.To('list', 42.0)));
+  Mvu.Close(var Session);
+  Assert.IsTrue(Mvu.TakeFocus(var Session) is None);
+  Assert.Equal(0, Mvu.TakeScroll(var Session).Length());
+
+  LateSubSelectorCalls := 0;
+  Mvu.SetSubscriptions(var Session, LateSubSelector);
+  Assert.Equal(0, LateSubSelectorCalls);
+  Assert.IsTrue(Session.DescribeSources is None);
+  Assert.Equal(0, Session.SourceIds.Length());
+  Assert.IsTrue(Mvu.TakeWork(var Session) is None);
+end procedure;
+
 end unit;
 

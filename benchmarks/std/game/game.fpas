@@ -8,8 +8,10 @@ uses Std.Game.Navigation as Navigation;
 uses Std.Game.Physics2D as Physics;
 uses Std.Game.Scene2D as Scene2D;
 uses Std.Game.Tilemap as Tilemap;
+uses Std.Game.Ui as Ui;
 uses Std.Graphics as G;
 uses Std.Process as Process;
+uses Std.Ui.Window as W;
 
 function IsOpen(Place: Navigation.Location): boolean;
 begin
@@ -18,6 +20,7 @@ end function;
 
 function MoveCost(Origin: Navigation.Location; Destination: Navigation.Location): option of int32;
 begin
+  discard Origin;
   if Destination.Tile.Terrain <> 0 then
     return None;
   end if;
@@ -25,107 +28,360 @@ begin
   return Some(10);
 end function;
 
-function MakeTerrain(Position: Tilemap.Cell): int64;
+function MakeNavTerrain(Position: Tilemap.Cell): int64;
 begin
-  if (Position.X = 10) and (Position.Y >= 2) and (Position.Y <= 25) then
+  const X: int32 := Position.X;
+  const Y: int32 := Position.Y;
+  // Multi-region walls with staggered doorways forcing detours across all 4x4 regions.
+  if (X = 24) and (Y >= 4) and (Y <= 116) and (Y <> 60) then
     return 1;
   end if;
 
-  if (Position.X = 20) and (Position.Y >= 6) and (Position.Y <= 29) then
+  if (X = 56) and (Y >= 12) and (Y <= 124) and (Y <> 22) then
+    return 1;
+  end if;
+
+  if (X = 88) and (Y >= 2) and (Y <= 110) and (Y <> 98) then
+    return 1;
+  end if;
+
+  if (Y = 64) and (X >= 28) and (X <= 52) and (X <> 40) then
     return 1;
   end if;
 
   return 0;
 end function;
 
+function RunNav(Quick: boolean): int64;
 begin
-  const Quick: boolean := '--quick' in Process.Arguments();
   const Rounds: int64 := if Quick then
-    8
+    1
   else
-    64
+    16
   end if;
-
   const Grid: Tilemap.Grid := Tilemap.Grid(
     First := Tilemap.Cell(X := 0, Y := 0),
-    Last := Tilemap.Cell(X := 31, Y := 31),
+    Last := Tilemap.Cell(X := 127, Y := 127),
     Kind := Tilemap.Topology.Diagonal
   );
-  const Limits: Tilemap.Settings := Tilemap.Settings(Grid := Grid, Side := 32, Capacity := 4);
+  const Limits: Tilemap.Settings := Tilemap.Settings(Grid := Grid, Side := 32, Capacity := 16);
   var Board: Tilemap.Board := Tilemap.Board.Open(Limits).Unwrap();
-  discard Tilemap.Load(var Board, Tilemap.Cell(X := 0, Y := 0), MakeTerrain).Unwrap();
+  for Ry: int32 := 0 to 3 do
+    for Rx: int32 := 0 to 3 do
+      discard Tilemap.Load(var Board, Tilemap.Cell(X := Rx, Y := Ry), MakeNavTerrain).Unwrap();
+    end for;
+  end for;
+
   const Policy: Navigation.Rules := Navigation.Rules(
     Passable := IsOpen,
     Cost := MoveCost,
     Diagonals := Navigation.Diagonal.BothOpen,
-    MaxCells := 4096
-  );
-
-  const Platforms: array of Physics.Platform := [
-    Physics.Platform(
-      Id := 1,
-      Bounds := Physics.Box(X := 0, Y := 120, Width := 400, Height := 16),
-      Kind := Physics.Surface.Solid
-    ),
-    Physics.Platform(
-      Id := 2,
-      Bounds := Physics.Box(X := 160, Y := 72, Width := 96, Height := 12),
-      Kind := Physics.Surface.OneWay
-    )
-  ];
-  const World: Physics.World := Physics.World.Create(
-    Physics.Settings(Gravity := 2, Platforms := Platforms)
-  ).Unwrap();
-
-  var Sprites: array of Scene2D.Sprite := [];
-  for I: int64 := 0 to 127 do
-    const X: int32 := cast ((I * 19) mod 300) as int32;
-    const Y: int32 := cast ((I * 23) mod 200) as int32;
-    Sprites := Sprites + [
-      Scene2D.Sprite(
-        Id := I + 1,
-        Asset := 'sheet',
-        Source := G.Rect(X := 0, Y := 0, Width := 16, Height := 16),
-        Destination := G.Rect(X := X, Y := Y, Width := 16, Height := 16)
-      )
-    ];
-  end for;
-
-  const Scene: Scene2D.Scene := Scene2D.Scene(
-    Eye := Camera.Camera(X := 0, Y := 0, Zoom := 1),
-    Layers := [Scene2D.Layer(Id := 1, Items := Sprites)]
-  );
-  const View: G.Viewport := G.Viewport(
-    Camera := G.Camera(),
-    Scale := 1,
-    Crop := G.Rect(X := 0, Y := 0, Width := 320, Height := 240),
-    Area := G.Rect(X := 0, Y := 0, Width := 320, Height := 240)
+    MaxCells := 65536
   );
 
   var Sum: int64 := 0;
   for I: int64 := 0 to Rounds - 1 do
-    const Route: Navigation.Route := Navigation.FindPath(
+    const Start: Tilemap.Cell := Tilemap.Cell(X := 2, Y := 2 + cast ((I * 3) mod 16) as int32);
+    const Goal: Tilemap.Cell := Tilemap.Cell(X := 124, Y := 122 - cast ((I * 3) mod 16) as int32);
+    const Route: Navigation.Route := Navigation.FindPath(Board, Start, Goal, Policy).Unwrap();
+    const Reach: Navigation.Area := Navigation.Reachable(
       Board,
-      Tilemap.Cell(X := 1, Y := 1 + cast (I mod 6) as int32),
-      Tilemap.Cell(X := 30, Y := 28 - cast (I mod 6) as int32),
+      Start,
+      200 + (I mod 4) * 30,
       Policy
     ).Unwrap();
-    Sum := Sum + Route.Steps().Length() + Route.Cost().Unwrap();
-
-    var Actor: Physics.Body := Physics.Body(
-      Bounds := Physics.Box(X := 10 + (I mod 200), Y := 10, Width := 16, Height := 16),
-      Velocity := Physics.Vector(X := 2, Y := 0)
-    );
-    for Tick: int64 := 0 to 15 do
-      Actor := World.Step(Actor).Unwrap().Body;
-    end for;
-
-    Sum := Sum + Actor.Bounds.X + Actor.Bounds.Y;
-    const Batch: Scene2D.Batch := Scene2D.Prepare(Scene, View, 256).Unwrap();
-    Sum := Sum + Batch.Items.Length();
+    Sum := Sum + Route.Steps().Length() + Route.Cost().Unwrap() + Reach.Entries().Length();
   end for;
 
-  Console.WriteLn($"checksum={Sum}");
+  return Sum;
+end function;
+
+function MakePhysicsTerrain(Position: Tilemap.Cell): int64;
+begin
+  // Solid ground floor across the bottom rows and periodic pillars.
+  if Position.Y >= 40 then
+    return 1;
+  end if;
+
+  if (Position.Y >= 34) and ((Position.X mod 12) = 0) then
+    return 2;
+  end if;
+
+  return 0;
+end function;
+
+function ClassifyTile(Position: Tilemap.Cell; Tile: Tilemap.Tile): option of Physics.Surface;
+begin
+  discard Position;
+  if Tile.Terrain = 1 then
+    return Some(Physics.Surface.Solid);
+  elsif Tile.Terrain = 2 then
+    return Some(Physics.Surface.OneWay);
+  end if;
+
+  return None;
+end function;
+
+function RunPhysics(Quick: boolean): int64;
+begin
+  const Rounds: int64 := if Quick then
+    2
+  else
+    16
+  end if;
+  const Ticks: int64 := if Quick then
+    8
+  else
+    16
+  end if;
+  const Grid: Tilemap.Grid := Tilemap.Grid(
+    First := Tilemap.Cell(X := 0, Y := 0),
+    Last := Tilemap.Cell(X := 63, Y := 63),
+    Kind := Tilemap.Topology.Square
+  );
+  const Limits: Tilemap.Settings := Tilemap.Settings(Grid := Grid, Side := 32, Capacity := 4);
+  var Board: Tilemap.Board := Tilemap.Board.Open(Limits).Unwrap();
+  for Ry: int32 := 0 to 1 do
+    for Rx: int32 := 0 to 1 do
+      discard Tilemap.Load(var Board, Tilemap.Cell(X := Rx, Y := Ry), MakePhysicsTerrain).Unwrap();
+    end for;
+  end for;
+
+  var Platforms: array of Physics.Platform := [];
+  for P: int64 := 0 to 67 do
+    const Col: int64 := P mod 17;
+    const Row: int64 := P div 17;
+    const Kind: Physics.Surface := if (P mod 3) = 0 then
+      Physics.Surface.OneWay
+    else
+      Physics.Surface.Solid
+    end if;
+    Platforms := Platforms + [
+      Physics.Platform(
+        Id := P + 1,
+        Bounds := Physics.Box(
+          X := Col * 58,
+          Y := 240 + Row * 88,
+          Width := 44,
+          Height := 12
+        ),
+        Kind := Kind
+      )
+    ];
+  end for;
+
+  const Layer: Physics.TileLayer := Physics.TileLayer(
+    Board := Board,
+    Width := 16,
+    Height := 16,
+    Classify := ClassifyTile,
+    MaxCells := 4096
+  );
+  const World: Physics.World := Physics.World.Create(
+    Physics.Settings(Gravity := 2, Platforms := Platforms, Tiles := Some(Layer))
+  ).Unwrap();
+
+  var Sum: int64 := 0;
+  for I: int64 := 0 to Rounds - 1 do
+    for B: int64 := 0 to 31 do
+      var Actor: Physics.Body := Physics.Body(
+        Bounds := Physics.Box(
+          X := 8 + B * 30 + (I mod 7),
+          Y := 16 + (B mod 4) * 32,
+          Width := 14,
+          Height := 14
+        ),
+        Velocity := Physics.Vector(X := cast ((B mod 5) - 2) as int32, Y := 0)
+      );
+      for Tick: int64 := 0 to Ticks - 1 do
+        const Step: Physics.Motion := World.Step(Actor).Unwrap();
+        Actor := Step.Body;
+        Sum := Sum + Step.Impacts.Length() + Step.Contacts.Length();
+      end for;
+
+      Sum := Sum + Actor.Bounds.X + Actor.Bounds.Y;
+    end for;
+  end for;
+
+  return Sum;
+end function;
+
+function RunScene(Quick: boolean): int64;
+begin
+  const Rounds: int64 := if Quick then
+    4
+  else
+    64
+  end if;
+  var Layers: array of Scene2D.Layer := [];
+  const Scrolls: array of Camera.Scroll := [
+    Camera.Scroll(X := 0.25, Y := 0.25),
+    Camera.Scroll(X := 0.5, Y := 0.5),
+    Camera.Scroll(X := 1.0, Y := 1.0),
+    Camera.Scroll(X := 1.25, Y := 1.25)
+  ];
+  for L: int64 := 0 to 3 do
+    var Items: array of Scene2D.Sprite := [];
+    for I: int64 := 0 to 511 do
+      const X: int32 := cast (((I * 53 + L * 97) mod 1600) - 200) as int32;
+      const Y: int32 := cast (((I * 41 + L * 71) mod 1000) - 120) as int32;
+      Items := Items + [
+        Scene2D.Sprite(
+          Id := L * 1000 + I + 1,
+          Asset := 'sheet',
+          Source := G.Rect(X := 0, Y := 0, Width := 16, Height := 16),
+          Destination := G.Rect(X := X, Y := Y, Width := 16, Height := 16)
+        )
+      ];
+    end for;
+
+    Layers := Layers + [
+      Scene2D.Layer(Id := L + 1, Scroll := Scrolls[L], Items := Items)
+    ];
+  end for;
+
+  const View: G.Viewport := G.Viewport(
+    Camera := G.Camera(),
+    Scale := 1,
+    Crop := G.Rect(X := 0, Y := 0, Width := 640, Height := 360),
+    Area := G.Rect(X := 0, Y := 0, Width := 640, Height := 360)
+  );
+
+  var Sum: int64 := 0;
+  for I: int64 := 0 to Rounds - 1 do
+    const Scene: Scene2D.Scene := Scene2D.Scene(
+      Eye := Camera.Camera(
+        X := cast ((I * 23) mod 480) as float64,
+        Y := cast ((I * 13) mod 240) as float64,
+        Zoom := 1
+      ),
+      Layers := Layers
+    );
+    const Batch: Scene2D.Batch := Scene2D.Prepare(Scene, View, 4096).Unwrap();
+    Sum := Sum + Batch.Items.Length();
+    if Batch.Items.Length() > 0 then
+      const Sample: Scene2D.Sprite := Batch.Items[(I * 11) mod Batch.Items.Length()];
+      Sum := Sum + cast Sample.Destination.X as int64 + cast Sample.Destination.Y as int64;
+    end if;
+  end for;
+
+  return Sum;
+end function;
+
+function MakeMultiWindowPage(): Ui.Page;
+begin
+  var Controls: array of Ui.Control := [];
+  for WIdx: int64 := 0 to 5 do
+    const WinId: string := $"win-{WIdx}";
+    const X: int32 := cast (16 + (WIdx mod 3) * 380) as int32;
+    const Y: int32 := cast (20 + (WIdx div 3) * 320) as int32;
+    Controls := Controls + [
+      Ui.Control(
+        Id := WinId,
+        Kind := Ui.Kind.Window,
+        Box := G.Rect(X := X, Y := Y, Width := 340, Height := 280),
+        Text := $"Window {WIdx}",
+        Draggable := true,
+        Closable := true
+      ),
+      Ui.Control(
+        Id := $"{WinId}-lbl",
+        Kind := Ui.Kind.Label,
+        Parent := WinId,
+        Box := G.Rect(X := 10, Y := 8, Width := 300, Height := 20),
+        Text := $"Status panel #{WIdx}"
+      ),
+      Ui.Control(
+        Id := $"{WinId}-btn",
+        Kind := Ui.Kind.Button,
+        Parent := WinId,
+        Box := G.Rect(X := 10, Y := 36, Width := 160, Height := 28),
+        Text := 'Apply'
+      ),
+      Ui.Control(
+        Id := $"{WinId}-list",
+        Kind := Ui.Kind.List,
+        Parent := WinId,
+        Box := G.Rect(X := 10, Y := 72, Width := 300, Height := 160),
+        Rows := ['Iron', 'Timber', 'Grain', 'Stone', 'Copper', 'Fiber'],
+        Selected := Some(WIdx mod 6)
+      )
+    ];
+  end for;
+
+  return Ui.Page(Controls := Controls);
+end function;
+
+function RunUi(Quick: boolean): int64;
+begin
+  const Rounds: int64 := if Quick then
+    8
+  else
+    256
+  end if;
+  const View: G.Viewport := G.Cover(
+    G.Grid(Width := 1280, Height := 720),
+    1920,
+    1080,
+    G.Camera()
+  ).Unwrap();
+  const Page: Ui.Page := MakeMultiWindowPage();
+  var Owner: Ui.Session := Ui.Session.Start(Ui.State());
+  Ui.Apply(var Owner, Ui.Change.Raise('win-0'));
+  var Sum: int64 := 0;
+
+  for I: int64 := 0 to Rounds - 1 do
+    Ui.Apply(
+      var Owner,
+      Ui.Change.Move('win-0', cast (I mod 60) as int32, cast (I mod 40) as int32)
+    );
+    const Local: Ui.State := Owner.Snapshot();
+    const Layout: Ui.Layout := Ui.Arrange(Page, View, Local).Unwrap();
+    const Drawn: Scene2D.Scene := Ui.Draw(Scene2D.Scene(), Layout, Local).Unwrap();
+    const Report: G.Report := G.Report(Status := G.Status.Presented, View := Some(View));
+    discard Ui.Present(var Owner, Layout, Report);
+
+    const Px: int32 := cast (100 + ((I * 137) mod 1100)) as int32;
+    const Py: int32 := cast (80 + ((I * 97) mod 580)) as int32;
+    const MoveRes: Ui.Delivery := Ui.Route(
+      var Owner,
+      W.Event(Kind := W.Kind.Motion, X := Px, Y := Py)
+    );
+    const ClickRes: Ui.Delivery := Ui.Route(
+      var Owner,
+      W.Event(Kind := W.Kind.Button, Code := 1, Pressed := (I mod 2) = 0, X := Px, Y := Py)
+    );
+    Sum := Sum + Drawn.Hud.Length() + Layout.Order.Length() +
+      (if MoveRes.Consumed then
+      1
+    else
+      0
+    end if) +
+      (if ClickRes.Consumed then
+      2
+    else
+      0
+    end if);
+  end for;
+
+  Ui.Close(var Owner);
+  return Sum;
+end function;
+
+begin
+  const Args: array of string := Process.Arguments();
+  const Quick: boolean := '--quick' in Args;
+  const Checksum: int64 := if 'game-physics' in Args then
+    RunPhysics(Quick)
+  elsif 'game-scene' in Args then
+    RunScene(Quick)
+  elsif 'game-ui' in Args then
+    RunUi(Quick)
+  else
+    RunNav(Quick)
+  end if;
+
+  Console.WriteLn($"checksum={Checksum}");
 end;
 
 end program;

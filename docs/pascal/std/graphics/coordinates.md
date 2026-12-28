@@ -75,4 +75,6 @@ The adjacent point (42, 24) has no hit. The last visible point (1322, 743) selec
 ## Source
 
 - [Integer transforms and half-open rectangles](../../../../src/fpas/std/graphics/geometry.fpas)
+- [Viewport benchmark](../../../../benchmarks/std/graphics/viewport.fpas)
+- [Viewport benchmark manifest](../../../../benchmarks/std/graphics/viewport.fpasproj)
 - [Coordinate checks](testing.md)

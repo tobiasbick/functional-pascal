@@ -5,6 +5,7 @@ program BenchAudioCodecs;
 uses Std.Audio as Audio;
 uses Std.Console as Console;
 uses Std.Encoding.Base64 as Base64;
+uses Std.Io.Fs as Fs;
 uses Std.Math as Math;
 uses Std.Process as Process;
 
@@ -90,14 +91,66 @@ begin
   );
 end function;
 
-function RunDecode(Data: array of uint8; Rounds: int64): uint64;
+function RunDecode(Data: array of uint8; Rounds: int64; StartOffset: int64): uint64;
 begin
   const Limit: Audio.Limits := Audio.Limits();
   var Sum: uint64 := 0;
   for I: int64 := 0 to Rounds - 1 do
     const Clip: Audio.Clip := Audio.Clip.Decode(Data, Limit).Unwrap();
     const Samples: array of float32 := Clip.Samples();
-    const Sample: float32 := Samples[(I * 31) mod Samples.Length()];
+    const Base: int64 := if StartOffset < Samples.Length() then
+      StartOffset
+    else
+      0
+    end if;
+    const Span: int64 := Samples.Length() - Base;
+    const Sample: float32 := Samples[Base + ((I * 31) mod Span)];
+    const Scaled: int64 := cast Math.Round((cast Sample as float64) * 1000.0) as int64;
+    Sum := Sum + (cast Clip.Frames() as uint64) + (cast (if Scaled < 0 then
+      -Scaled
+    else
+      Scaled
+    end if) as uint64);
+  end for;
+
+  return Sum;
+end function;
+
+function RunStreamSeek(Data: array of uint8; Seeks: int64): uint64;
+begin
+  const Stream: Audio.Stream := Audio.Stream.Open(
+    cast Data.Length() as uint64,
+    function(At: uint64; Count: uint64): result of (array of uint8, Fs.IoError) begin
+      const Total: uint64 := cast Data.Length() as uint64;
+      if (Count = 0) or (At >= Total) then
+        return Ok([]);
+      end if;
+
+      const Take: uint64 := if Count > Total - At then
+        Total - At
+      else
+        Count
+      end if;
+      return Ok(Data[cast At as int64..cast (At + Take - 1) as int64]);
+    end function
+  ).Unwrap();
+  const TotalFrames: int64 := Stream.Frames();
+  const Chunk: int64 := 256;
+  const MaxFirst: int64 := if TotalFrames > Chunk then
+    TotalFrames - Chunk
+  else
+    0
+  end if;
+  var Sum: uint64 := 0;
+  for I: int64 := 0 to Seeks - 1 do
+    const First: int64 := if MaxFirst > 0 then
+      (I * 2657) mod (MaxFirst + 1)
+    else
+      0
+    end if;
+    const Clip: Audio.Clip := Stream.Read(First, Chunk).Unwrap();
+    const Samples: array of float32 := Clip.Samples();
+    const Sample: float32 := Samples[(I * 17) mod Samples.Length()];
     const Scaled: int64 := cast Math.Round((cast Sample as float64) * 1000.0) as int64;
     Sum := Sum + (cast Clip.Frames() as uint64) + (cast (if Scaled < 0 then
       -Scaled
@@ -119,14 +172,23 @@ begin
         8
       else
         256
-      end if
+      end if, 0
     );
   elsif 'mp3-decode' in Args then
+    // Skip the 529-sample MP3 startup silence delay so --quick checks decoded PCM.
     Checksum := RunDecode(
       SampleMp3(), if Quick then
         8
       else
         256
+      end if, 529
+    );
+  elsif 'audio-stream-seek' in Args then
+    Checksum := RunStreamSeek(
+      MakeWav(16384), if Quick then
+        16
+      else
+        512
       end if
     );
   else
@@ -135,7 +197,7 @@ begin
         32
       else
         1024
-      end if
+      end if, 0
     );
   end if;
 

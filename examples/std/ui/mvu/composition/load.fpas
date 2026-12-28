@@ -42,8 +42,6 @@ begin
 end function;
 
 procedure Run();
-requires true;
-ensures true;
   function Job(): string;
   begin
     return case Load('notes.txt') of

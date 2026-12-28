@@ -347,5 +347,34 @@ begin
   Harness.Run(Work.Directory, 'live.exe', [Harness.CompilerPath(), 'malformed'], 0, '', []);
 end procedure;
 
+@Test.Fact
+procedure EmitsHexOutputEventsForInvalidUtf8Streams();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory, 'rawout.fpas',
+    'program RawOut;'#10 +
+    'uses Std.Io.Fs.File as File;'#10 +
+    'uses Std.Io.Streams as Streams;'#10 +
+    'begin'#10 +
+    '  const Data: array of uint8 := [255, 254, 10];'#10 +
+    '  using const Out: File.Writer := Streams.OpenStdout().Unwrap();'#10 +
+    '  discard File.WriteAll(Out, Data).Unwrap();'#10 +
+    '  using const Err: File.Writer := Streams.OpenStderr().Unwrap();'#10 +
+    '  discard File.WriteAll(Err, Data).Unwrap();'#10 +
+    'end; end program;'#10
+  );
+  const Session: Harness.Execution := Harness.Compiler(
+    Work.Directory, ['debug', 'rawout.fpas', '--command', 'continue'], 0
+  );
+  Harness.ExpectText(
+    Session.Output, [
+      '"stream":"stdout","hex":"fffe0a"',
+      '"stream":"stderr","hex":"fffe0a"',
+      '"event":"exited","exitCode":0'
+    ]
+  );
+end procedure;
+
 end unit;
 

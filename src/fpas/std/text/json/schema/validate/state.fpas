@@ -13,9 +13,9 @@ end record;
 
 // Tracked annotations for unevaluatedProperties and unevaluatedItems.
 public type Annotations = record
-  public Props: array of string := [];
+  public Props: dict of string to boolean := [:];
   public AllItems: boolean := false;
-  public Items: array of int64 := [];
+  public Items: dict of int64 to boolean := [:];
 end record;
 
 public type EvalResult = record
@@ -103,39 +103,25 @@ begin
   return Arrays.Slice(Scope, 0, Scope.Length() - 1);
 end function;
 
-public function HasProp(Props: array of string; Name: string): boolean;
+public function HasProp(Props: dict of string to boolean; Name: string): boolean;
 begin
-  for Entry: string in Props do
-    if Entry = Name then
-      return true;
-    end if;
-  end for;
-
-  return false;
+  return Name in Props;
 end function;
 
 public procedure AddProp(var Notes: Annotations; Name: string);
 begin
-  if not HasProp(Notes.Props, Name) then
-    Notes.Props := Notes.Props + [Name];
-  end if;
+  Notes.Props[Name] := true;
 end procedure;
 
-public function HasItem(Items: array of int64; Index: int64): boolean;
+public function HasItem(Items: dict of int64 to boolean; Index: int64): boolean;
 begin
-  for Entry: int64 in Items do
-    if Entry = Index then
-      return true;
-    end if;
-  end for;
-
-  return false;
+  return Index in Items;
 end function;
 
 public procedure AddItem(var Notes: Annotations; Index: int64);
 begin
-  if (not Notes.AllItems) and (not HasItem(Notes.Items, Index)) then
-    Notes.Items := Notes.Items + [Index];
+  if not Notes.AllItems then
+    Notes.Items[Index] := true;
   end if;
 end procedure;
 

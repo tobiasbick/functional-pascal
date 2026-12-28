@@ -2,6 +2,7 @@
 
 unit Compiler.Workspace.ProjectChecks;
 
+uses Std.Collections.ArrayList as ArrayList;
 uses Std.Collections.Arrays as Arrays;
 uses Std.Text.Strings as Strings;
 
@@ -73,11 +74,12 @@ function Reachable(
   Specs: dict of string to Model.ProjectSpec
 ): dict of string to boolean;
 begin
-  var Pending: array of string := [Root];
+  var Pending: ArrayList.Buffer of string := ArrayList.Empty();
+  ArrayList.Append(var Pending, Root);
   var Seen: dict of string to boolean := [Root: true];
   var Slot: int64 := 0;
-  while Slot < Pending.Length() do
-    const Path: string := Pending[Slot];
+  while Slot < ArrayList.Length(Pending) do
+    const Path: string := ArrayList.Get(Pending, Slot);
     Slot := Slot + 1;
     for Reference: string in Specs[Path].References do
       if Reference in Seen then
@@ -85,7 +87,7 @@ begin
       end if;
 
       Seen[Reference] := true;
-      Pending := Pending + [Reference];
+      ArrayList.Append(var Pending, Reference);
     end for;
   end while;
 
@@ -93,15 +95,21 @@ begin
 end function;
 
 // Return the overlapping namespaces of First and Second, or None when they share no unit names.
-function Overlap(First: Model.ProjectSpec; Second: Model.ProjectSpec): option of string;
+function Overlap(
+  First: Model.ProjectSpec;
+  FirstLower: array of string;
+  Second: Model.ProjectSpec;
+  SecondLower: array of string
+): option of string;
 begin
-  for Left: string in First.Namespaces do
-    const Outer: string := Strings.LowerAscii(Left);
-    for Right: string in Second.Namespaces do
-      const Inner: string := Strings.LowerAscii(Right);
+  for LeftIdx: int64 := 0 to First.Namespaces.Length() - 1 do
+    const Outer: string := FirstLower[LeftIdx];
+    for RightIdx: int64 := 0 to Second.Namespaces.Length() - 1 do
+      const Inner: string := SecondLower[RightIdx];
       if Names.Within(Outer, Inner) or Names.Within(Inner, Outer) then
         return Some(
-          'Namespace ' + Left + ' of ' + First.Path + ' overlaps ' + Right + ' of ' + Second.Path
+          'Namespace ' + First.Namespaces[LeftIdx] + ' of ' + First.Path + ' overlaps ' +
+          Second.Namespaces[RightIdx] + ' of ' + Second.Path
         );
       end if;
     end for;
@@ -117,23 +125,31 @@ function Conflicts(
   Standard: boolean
 ): array of Diagnostics.Diagnostic;
 begin
-  var Shared: array of Conflict := [];
+  const Lowered: array of array of string := Arrays.Map(
+    Projects,
+    function(Spec: Model.ProjectSpec): array of string begin
+      return Arrays.Map(Spec.Namespaces, Strings.LowerAscii);
+    end function
+  );
+  var SharedBuf: ArrayList.Buffer of Conflict := ArrayList.Empty();
   for First: int64 := 0 to Projects.Length() - 2 do
     for Second: int64 := First + 1 to Projects.Length() - 1 do
-      case Overlap(Projects[First], Projects[Second]) of
+      case Overlap(Projects[First], Lowered[First], Projects[Second], Lowered[Second]) of
         when Some(const Message: string):
-          Shared := Shared + [
+          ArrayList.Append(
+            var SharedBuf,
             Conflict(
               First := Projects[First].Path,
               Second := Projects[Second].Path,
               Message := Message
             )
-          ];
+          );
         when None:
           null;
       end case;
     end for;
   end for;
+  const Shared: array of Conflict := ArrayList.Finish(SharedBuf);
 
   if (Shared.Length() = 0) or (Roots.Length() = 0) then
     return [];

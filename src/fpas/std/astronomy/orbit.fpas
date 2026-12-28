@@ -24,38 +24,6 @@ const EquatorialTolerance: float64 := 1.0e-12;
 // Relative angular momentum threshold below which motion is classified as rectilinear/singular.
 const SingularMomentumTolerance: float64 := 1.0e-15;
 
-// Return the scaled Euclidean norm of (X, Y, Z) to avoid intermediate squaring overflow.
-function ScaledNorm3(X: float64; Y: float64; Z: float64): float64;
-begin
-  const MaxComp: float64 := Math.Max(Math.Abs(X), Math.Max(Math.Abs(Y), Math.Abs(Z)));
-  if MaxComp = 0.0 then
-    return 0.0;
-  end if;
-
-  const SX: float64 := X / MaxComp;
-  const SY: float64 := Y / MaxComp;
-  const SZ: float64 := Z / MaxComp;
-  return MaxComp * Math.Sqrt(SX * SX + SY * SY + SZ * SZ);
-end function;
-
-// Normalize a finite angle in radians into the half-open interval [0, Tau).
-// Canonicalizes Tau and -0.0 to 0.0.
-function NormalizeAngleRadians(Radians: float64): float64;
-requires Model.IsFiniteFloat64(Radians);
-ensures (Normalized: float64): (Normalized >= 0.0) and (Normalized < Math.Tau);
-begin
-  var Wrapped: float64 := Math.Modulo(Radians, Math.Tau);
-  if Wrapped < 0.0 then
-    Wrapped := Wrapped + Math.Tau;
-  end if;
-
-  if (Wrapped = 0.0) or (Wrapped >= Math.Tau) then
-    return 0.0;
-  end if;
-
-  return Wrapped;
-end function;
-
 // Return the dot product of two 3-component tuples.
 function Dot3(
   AX: float64;
@@ -73,7 +41,7 @@ end function;
 function TrueToMeanAnomaly(TrueAnomaly: float64; Eccentricity: float64): float64;
 begin
   if Eccentricity = 0.0 then
-    return NormalizeAngleRadians(TrueAnomaly);
+    return Model.NormalizeAngleRadians(TrueAnomaly);
   end if;
 
   const SinNu: float64 := Math.Sin(TrueAnomaly);
@@ -82,7 +50,7 @@ begin
     Math.Sqrt(1.0 - Eccentricity * Eccentricity) * SinNu,
     Eccentricity + CosNu
   );
-  return NormalizeAngleRadians(EccAnom - Eccentricity * Math.Sin(EccAnom));
+  return Model.NormalizeAngleRadians(EccAnom - Eccentricity * Math.Sin(EccAnom));
 end function;
 
 // Evaluate two-body state derivative [vx, vy, vz, ax, ay, az] with overflow-safe scaling.
@@ -118,7 +86,7 @@ begin
     return Ok([VX, VY, VZ, AccelFactor * RX, AccelFactor * RY, AccelFactor * RZ]);
   end if;
 
-  const R: float64 := ScaledNorm3(RX, RY, RZ);
+  const R: float64 := Model.ScaledNorm3(RX, RY, RZ);
   if (not Model.IsFiniteFloat64(R)) or (R = 0.0) then
     return Error('position at central body origin or non-finite');
   end if;
@@ -199,7 +167,7 @@ begin
     return Some(Model.AstronomyError.OutOfRange);
   end if;
 
-  const R: float64 := ScaledNorm3(RX, RY, RZ);
+  const R: float64 := Model.ScaledNorm3(RX, RY, RZ);
   if not Model.IsFiniteFloat64(R) then
     return Some(Model.AstronomyError.OutOfRange);
   end if;
@@ -271,7 +239,7 @@ begin
     return Error(Model.AstronomyError.OutOfRange);
   end if;
 
-  const R: float64 := ScaledNorm3(RX, RY, RZ);
+  const R: float64 := Model.ScaledNorm3(RX, RY, RZ);
   if not Model.IsFiniteFloat64(R) then
     return Error(Model.AstronomyError.OutOfRange);
   end if;
@@ -280,7 +248,7 @@ begin
     return Error(Model.AstronomyError.SingularOrbit('position at central body origin'));
   end if;
 
-  const V: float64 := ScaledNorm3(VX, VY, VZ);
+  const V: float64 := Model.ScaledNorm3(VX, VY, VZ);
   if not Model.IsFiniteFloat64(V) then
     return Error(Model.AstronomyError.OutOfRange);
   end if;
@@ -322,7 +290,7 @@ begin
   end if;
 
   if Eccentricity = 0.0 then
-    return Ok(NormalizeAngleRadians(M));
+    return Ok(Model.NormalizeAngleRadians(M));
   end if;
 
   // Since f(E) = E - e*sin(E) - M is strictly increasing with f(-pi) <= 0 <= f(pi),
@@ -344,7 +312,7 @@ begin
     const CosE: float64 := Math.Cos(E);
     const F: float64 := E - Eccentricity * SinE - M;
     if Math.Abs(F) <= KeplerTolerance then
-      return Ok(NormalizeAngleRadians(E));
+      return Ok(Model.NormalizeAngleRadians(E));
     end if;
 
     if F < 0.0 then
@@ -380,7 +348,7 @@ begin
     const Delta: float64 := Math.Abs(NextE - E);
     E := NextE;
     if (Delta <= KeplerTolerance * (1.0 + Math.Abs(E))) or ((High - Low) <= KeplerTolerance) then
-      return Ok(NormalizeAngleRadians(E));
+      return Ok(Model.NormalizeAngleRadians(E));
     end if;
   end for;
 
@@ -522,8 +490,8 @@ begin
     return Error(Model.AstronomyError.OutOfRange);
   end if;
 
-  const R: float64 := ScaledNorm3(RX, RY, RZ);
-  const V: float64 := ScaledNorm3(VX, VY, VZ);
+  const R: float64 := Model.ScaledNorm3(RX, RY, RZ);
+  const V: float64 := Model.ScaledNorm3(VX, VY, VZ);
   if (not Model.IsFiniteFloat64(R)) or (not Model.IsFiniteFloat64(V)) then
     return Error(Model.AstronomyError.OutOfRange);
   end if;
@@ -536,7 +504,7 @@ begin
   const HX: float64 := RY * VZ - RZ * VY;
   const HY: float64 := RZ * VX - RX * VZ;
   const HZ: float64 := RX * VY - RY * VX;
-  const H: float64 := ScaledNorm3(HX, HY, HZ);
+  const H: float64 := Model.ScaledNorm3(HX, HY, HZ);
   if not Model.IsFiniteFloat64(H) then
     return Error(Model.AstronomyError.OutOfRange);
   end if;
@@ -553,7 +521,7 @@ begin
   const EX: float64 := VXHX / GravitationalParameter - RX / R;
   const EY: float64 := VXHY / GravitationalParameter - RY / R;
   const EZ: float64 := VXHZ / GravitationalParameter - RZ / R;
-  const Ecc: float64 := ScaledNorm3(EX, EY, EZ);
+  const Ecc: float64 := Model.ScaledNorm3(EX, EY, EZ);
   if (not Model.IsFiniteFloat64(Energy)) or (not Model.IsFiniteFloat64(Ecc)) then
     return Error(Model.AstronomyError.OutOfRange);
   end if;
@@ -580,7 +548,7 @@ begin
   if IsEquatorial and IsCircular then
     Raan := 0.0;
     ArgP := 0.0;
-    MeanAnom := NormalizeAngleRadians(
+    MeanAnom := Model.NormalizeAngleRadians(
       if HZ >= 0.0 then
         Math.Atan2(RY, RX)
       else
@@ -589,7 +557,7 @@ begin
     );
   elsif IsEquatorial then
     Raan := 0.0;
-    ArgP := NormalizeAngleRadians(
+    ArgP := Model.NormalizeAngleRadians(
       if HZ >= 0.0 then
         Math.Atan2(EY, EX)
       else
@@ -612,7 +580,7 @@ begin
     MeanAnom := TrueToMeanAnomaly(TrueAnom, Ecc);
   elsif IsCircular then
     // Ascending node direction n = k x h = (-HY, HX, 0).
-    Raan := NormalizeAngleRadians(Math.Atan2(HX, -HY));
+    Raan := Model.NormalizeAngleRadians(Math.Atan2(HX, -HY));
     ArgP := 0.0;
     const NHatX: float64 := -HY / NodeNorm;
     const NHatY: float64 := HX / NodeNorm;
@@ -622,12 +590,12 @@ begin
     const PHatX: float64 := -HHatZ * NHatY;
     const PHatY: float64 := HHatZ * NHatX;
     const PHatZ: float64 := HHatX * NHatY - HHatY * NHatX;
-    MeanAnom := NormalizeAngleRadians(
+    MeanAnom := Model.NormalizeAngleRadians(
       Math.Atan2(Dot3(RX, RY, RZ, PHatX, PHatY, PHatZ), Dot3(RX, RY, RZ, NHatX, NHatY, 0.0))
     );
   else
     // General inclined, eccentric elliptic orbit.
-    Raan := NormalizeAngleRadians(Math.Atan2(HX, -HY));
+    Raan := Model.NormalizeAngleRadians(Math.Atan2(HX, -HY));
     const NHatX: float64 := -HY / NodeNorm;
     const NHatY: float64 := HX / NodeNorm;
     const HHatX: float64 := HX / H;
@@ -636,7 +604,7 @@ begin
     const PHatX: float64 := -HHatZ * NHatY;
     const PHatY: float64 := HHatZ * NHatX;
     const PHatZ: float64 := HHatX * NHatY - HHatY * NHatX;
-    ArgP := NormalizeAngleRadians(
+    ArgP := Model.NormalizeAngleRadians(
       Math.Atan2(Dot3(EX, EY, EZ, PHatX, PHatY, PHatZ), Dot3(EX, EY, EZ, NHatX, NHatY, 0.0))
     );
     const EHatX: float64 := EX / Ecc;
@@ -689,7 +657,7 @@ begin
   const Elements: Model.KeplerElements := try ElementsFromState(Initial, GravitationalParameter);
   const A: float64 := Elements.SemiMajorAxis.ToMeters();
   const MeanMotion: float64 := Math.Sqrt(GravitationalParameter / A) / A;
-  const NextMeanAnom: float64 := NormalizeAngleRadians(
+  const NextMeanAnom: float64 := Model.NormalizeAngleRadians(
     Elements.MeanAnomaly.ToRadians() + MeanMotion * ElapsedSeconds
   );
   if not Model.IsFiniteFloat64(NextMeanAnom) then

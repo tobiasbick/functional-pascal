@@ -7,6 +7,8 @@ Id function_add(Compiler *c, Function *fn)
     fn->type = signature(c, fn);
     FunctionTable *table = fn->checking ? &c->checked_routines : &c->functions;
     Id id = table->count;
+    if (!fn->checking)
+        fn->index = id;
     PUSH(c, *table, fn);
     return id;
 }

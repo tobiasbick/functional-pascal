@@ -308,7 +308,7 @@ static void interpolation(Lexer *lexer)
                 Token item = read_token(lexer);
                 if (item.kind == '(' || item.kind == '[')
                     ++depth;
-                if (item.kind == ')' || item.kind == ']')
+                if ((item.kind == ')' || item.kind == ']') && depth > 0)
                     --depth;
                 append_token(lexer, item);
             }

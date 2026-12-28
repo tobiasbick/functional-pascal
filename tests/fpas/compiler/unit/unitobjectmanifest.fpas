@@ -367,6 +367,7 @@ begin
   Skip['n3:Feature.Node'] := cast 100 as uint64;
   var FilteredTypes: dict of string to UnitObject.ManifestType := [:];
   var FilteredGlobals: dict of string to UnitObject.ManifestGlobal := [:];
+  var FilteredOwnedByInit: dict of string to string := [:];
   var FilteredCLibs: dict of string to UnitObject.ManifestCLibrary := [:];
   var FilteredCImports: dict of string to UnitObject.ManifestCImport := [:];
   Assert.IsTrue(
@@ -375,6 +376,7 @@ begin
       Skip,
       var FilteredTypes,
       var FilteredGlobals,
+      var FilteredOwnedByInit,
       var FilteredCLibs,
       var FilteredCImports
     ) is Ok(_)
@@ -443,7 +445,7 @@ begin
   );
 
   Assert.Equal('', ObjectManifest.VerifyCoverage(Prog, [Bundle]));
-  Assert.Equal('', ObjectManifest.Materialize(var Prog, [Bundle]));
+  Assert.IsTrue(ObjectManifest.MaterializeWithIndex(var Prog, [Bundle]) is Ok(_));
 
   const NodeId: int64 := FindTypeByKey(Prog, 'n3:Feature.Node');
   Assert.IsTrue(NodeId >= cast Program.FirstDescriptor as int64);
@@ -583,6 +585,159 @@ begin
   var Corrupt: array of uint8 := Encoded;
   Corrupt[Corrupt.Length() - 1] := Corrupt[Corrupt.Length() - 1] xor cast 1 as uint8;
   Assert.IsTrue(UnitSpecs.Decode(Corrupt, false) is None);
+end procedure;
+
+@Test.Fact
+procedure MergesManifestGlobalOwnershipAndBackfillsInitializer();
+begin
+  var Globals: dict of string to UnitObject.ManifestGlobal := [:];
+  var OwnedByInit: dict of string to string := [:];
+
+  // Insert unowned reference without initializer.
+  const Ref: UnitObject.ManifestGlobal := UnitObject.ManifestGlobal(
+    Key := 'Mod.G:1:p5',
+    Name := 'Mod.G',
+    TypeKey := 'p5',
+    InitializerName := '',
+    Mutable := true,
+    Owned := false
+  );
+  UnitObject.MergeManifestGlobal(Ref, var Globals, var OwnedByInit);
+  Assert.IsFalse(Globals['Mod.G:1:p5'].Owned);
+  Assert.Equal('', Globals['Mod.G:1:p5'].InitializerName);
+  Assert.Equal(0, OwnedByInit.Length());
+
+  // Upgrade to owned and backfill initializer name.
+  const Def: UnitObject.ManifestGlobal := UnitObject.ManifestGlobal(
+    Key := 'Mod.G:1:p5',
+    Name := 'Mod.G',
+    TypeKey := 'p5',
+    InitializerName := 'Mod.InitG',
+    Mutable := true,
+    Owned := true
+  );
+  UnitObject.MergeManifestGlobal(Def, var Globals, var OwnedByInit);
+  Assert.IsTrue(Globals['Mod.G:1:p5'].Owned);
+  Assert.Equal('Mod.InitG', Globals['Mod.G:1:p5'].InitializerName);
+  Assert.Equal('Mod.G:1:p5', OwnedByInit['Mod.InitG']);
+
+  // Subsequent duplicate with different initializer does not overwrite the owned entry.
+  const Other: UnitObject.ManifestGlobal := UnitObject.ManifestGlobal(
+    Key := 'Mod.G:1:p5',
+    Name := 'Mod.G',
+    TypeKey := 'p5',
+    InitializerName := 'Mod.OtherInit',
+    Mutable := false,
+    Owned := true
+  );
+  UnitObject.MergeManifestGlobal(Other, var Globals, var OwnedByInit);
+  Assert.Equal('Mod.InitG', Globals['Mod.G:1:p5'].InitializerName);
+  Assert.IsTrue(Globals['Mod.G:1:p5'].Mutable);
+  Assert.IsFalse('Mod.OtherInit' in OwnedByInit);
+end procedure;
+
+@Test.Fact
+procedure RejectsOutOfRangeRoutineDependencyIndices();
+begin
+  const Bundle: UnitObject.Bundle := UnitObject.Bundle(
+    Names := ['A.Fn'],
+    Globals := ['A.G:0:p5'],
+    CImports := ['lib|fn|0|f(p0:0:)'],
+    CLibraries := ['lib' + #0],
+    TypeKeys := ['p5']
+  );
+  const BadLinks: array of array of int64 := [
+    [0, TargetFunction, -1],
+    [0, TargetFunction, 1],
+    [0, TargetGlobalData, 1],
+    [0, TargetSymbolCache, 1],
+    [0, TargetCLibrary, 1],
+    [0, TargetTypeSelector, 1]
+  ];
+  for Links: array of int64 in BadLinks do
+    const Obj: UnitObject.RoutineObject := UnitObject.RoutineObject(
+      Name := 'A.Caller',
+      SigKey := 'A:0:f(p0:0:)',
+      EntryOffset := 0,
+      Code := [cast $c3 as uint8],
+      Links := Links
+    );
+    const Deps: ObjectLink.RoutineDependencies := ObjectLink.RoutineDeps(Bundle, Obj);
+    Assert.IsFalse(Deps.Valid);
+  end for;
+end procedure;
+
+@Test.Fact
+procedure SelectsGenericVariantMatchingParallelOrSerialProgramMode();
+begin
+  const VoidSig: string := 'f(p0:0:)';
+  const GenName: string := 'g:Demo.Work(p5,)';
+  const SerialObj: UnitObject.RoutineObject := UnitObject.RoutineObject(
+    Name := GenName,
+    SigKey := 'g:0:' + VoidSig,
+    UnitName := 'Demo',
+    SignatureKey := VoidSig,
+    Flags := UnitObject.FlagSerialOnly,
+    TailWords := 1,
+    EntryOffset := 0,
+    Code := [cast $c3 as uint8, 0, 0, 0],
+    Links := []
+  );
+  const ParallelObj: UnitObject.RoutineObject := UnitObject.RoutineObject(
+    Name := GenName,
+    SigKey := 'g:0:' + VoidSig,
+    UnitName := 'Demo',
+    SignatureKey := VoidSig,
+    Flags := UnitObject.FlagNoTailCalls,
+    TailWords := 2,
+    EntryOffset := 0,
+    Code := [cast $c3 as uint8, 0, 0, 0],
+    Links := []
+  );
+  const Bundle: UnitObject.Bundle := UnitObject.Bundle(
+    Routines := [SerialObj, ParallelObj]
+  );
+  const ReverseBundle: UnitObject.Bundle := UnitObject.Bundle(
+    Routines := [ParallelObj, SerialObj]
+  );
+  const SigType: Program.TypeDesc := Program.TypeDesc(
+    Kind := Program.KindCallable,
+    First := Op.TypeVoid
+  );
+  var SerialProg: Program.Module := Program.Module(
+    Strings := [[], GenName.ToUtf8Bytes()],
+    Types := [SigType],
+    Routines := [
+      Program.Routine(
+        Name := cast 1 as uint64,
+        Signature := Program.FirstDescriptor,
+        Prebuilt := true
+      )
+    ],
+    RoutineGenericOrigins := [
+      0: Program.GenericOrigin(Key := 'Demo.Work', Arguments := [cast Op.TypeInt64 as int64])
+    ]
+  );
+  var ParallelProg: Program.Module := SerialProg;
+  ParallelProg.Graphs := [Program.Graph()];
+
+  // Parallel program skips FlagSerialOnly and picks FlagNoTailCalls (TailWords = 2).
+  ObjectLink.Reset();
+  ObjectLink.AddBundle(Bundle);
+  ObjectLink.IndexProgram(ParallelProg);
+  Assert.Equal(
+    UnitObject.FlagNoTailCalls,
+    ObjectLink.PrebuiltFlags(ParallelProg, cast 0 as uint64)
+  );
+  Assert.Equal(2, ObjectLink.TailWords(ParallelProg, cast 0 as uint64));
+
+  // Serial program skips FlagNoTailCalls and picks FlagSerialOnly (TailWords = 1).
+  ObjectLink.Reset();
+  ObjectLink.AddBundle(ReverseBundle);
+  ObjectLink.IndexProgram(SerialProg);
+  Assert.Equal(UnitObject.FlagSerialOnly, ObjectLink.PrebuiltFlags(SerialProg, cast 0 as uint64));
+  Assert.Equal(1, ObjectLink.TailWords(SerialProg, cast 0 as uint64));
+  ObjectLink.Reset();
 end procedure;
 
 end unit;

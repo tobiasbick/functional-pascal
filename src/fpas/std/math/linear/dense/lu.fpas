@@ -310,15 +310,23 @@ begin
   for K: int64 := 0 to Dim - 1 do
     var PivotRow: int64 := K;
     var BestAbs: float64 := Math.Abs(Data[K * Dim + K]);
+    if not (BestAbs = BestAbs) then
+      return Error(Storage.DenseError.Singular(K));
+    end if;
+
     for Row: int64 := K + 1 to Dim - 1 do
       const CandidateAbs: float64 := Math.Abs(Data[Row * Dim + K]);
+      if not (CandidateAbs = CandidateAbs) then
+        return Error(Storage.DenseError.Singular(K));
+      end if;
+
       if CandidateAbs > BestAbs then
         BestAbs := CandidateAbs;
         PivotRow := Row;
       end if;
     end for;
 
-    if (BestAbs = 0.0) or (BestAbs <= Cutoff) then
+    if (BestAbs = 0.0) or not (BestAbs > Cutoff) then
       return Error(Storage.DenseError.Singular(K));
     end if;
 

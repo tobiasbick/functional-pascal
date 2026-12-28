@@ -74,5 +74,31 @@ begin
   end for;
 end procedure;
 
+@Test.Fact('Prepared normalizers, Greek final sigma, and case growth match direct calls')
+procedure PreparedNormalizersAndCaseGrowth();
+begin
+  const Nfc: Unicode.Normalizer := Unicode.PrepareNormalizer(Unicode.Form.NFC);
+  const Nfd: Unicode.Normalizer := Unicode.PrepareNormalizer(Unicode.Form.NFD);
+  const Nfkc: Unicode.Normalizer := Unicode.PrepareNormalizer(Unicode.Form.NFKC);
+  const Nfkd: Unicode.Normalizer := Unicode.PrepareNormalizer(Unicode.Form.NFKD);
+
+  Assert.Equal('Å', Unicode.NormalizeWith('A'#778, Nfc));
+  Assert.Equal('A'#778, Unicode.NormalizeWith('Å', Nfd));
+  Assert.Equal('ffi1', Unicode.NormalizeWith('ﬃ①', Nfkc));
+  Assert.Equal('ffi1', Unicode.NormalizeWith('ﬃ①', Nfkd));
+  Assert.Equal('ﬃ①', Unicode.NormalizeWith('ﬃ①', Nfc));
+
+  // Final sigma contexts.
+  Assert.Equal('σ', Unicode.Lower('Σ'));
+  Assert.Equal('α σ', Unicode.Lower('Α Σ'));
+  Assert.Equal('ας ', Unicode.Lower('ΑΣ '));
+  Assert.Equal('ας.', Unicode.Lower('ΑΣ.'));
+  Assert.Equal('ασα', Unicode.Lower('ΑΣΑ'));
+
+  // Multi-byte expansion on Upper and CaseFold.
+  Assert.Equal('SSSSSSSS', Unicode.Upper('ßßßß'));
+  Assert.Equal('ssssssss', Unicode.CaseFold('ßßßß'));
+end procedure;
+
 end unit;
 

@@ -2,6 +2,7 @@
 
 unit Std.Text.Strings;
 
+uses Std.Bytes as ByteBuf;
 uses Std.Collections.ArrayList as ArrayList;
 uses Std.Text.Builder as Builder;
 uses Std.Text.Strings.Scan as Scan;
@@ -204,24 +205,29 @@ begin
     return Text;
   end if;
 
-  const Bytes: array of uint8 := Text.ToUtf8Bytes();
-  var Output: array of uint8 := [];
+  const SourceBytes: array of uint8 := Text.ToUtf8Bytes();
+  var Output: ByteBuf.Buffer := ByteBuf.Empty();
+  ByteBuf.Reserve(var Output, SourceBytes.Length());
   if Needle = '' then
     // Insert at each scalar start and once after the final scalar.
     const Insert: array of uint8 := Replacement.ToUtf8Bytes();
-    for Byte: uint8 in Bytes do
-      if Scan.ScalarStart(Byte) then
-        Output := Output + Insert;
+    for Byte: uint8 in SourceBytes do
+      if Scan.ScalarStart(Byte) and (Insert.Length() > 0) then
+        ByteBuf.AppendBytes(var Output, Insert);
       end if;
 
-      Output := Output + [Byte];
+      ByteBuf.Append(var Output, Byte);
     end for;
 
-    return Utf8.Decode(Output + Insert).Unwrap();
+    if Insert.Length() > 0 then
+      ByteBuf.AppendBytes(var Output, Insert);
+    end if;
+
+    return Utf8.Decode(ByteBuf.Finish(Output)).Unwrap();
   end if;
 
   const Pattern: Scan.Pattern := Scan.Prepare(Needle);
-  var Hit: int64 := Scan.Find(Bytes, Pattern, 0);
+  var Hit: int64 := Scan.Find(SourceBytes, Pattern, 0);
   if Hit < 0 then
     return Text;
   end if;
@@ -230,27 +236,23 @@ begin
   const Insert: array of uint8 := Replacement.ToUtf8Bytes();
   var Position: int64 := 0;
   repeat
-    if Hit - Position > 16 then
-      Output := Output + Bytes[Position..Hit - 1];
-    else
-      for Byte: uint8 in Bytes[Position..Hit - 1] do
-        Output := Output + [Byte];
-      end for;
-    end if;
+    for Index: int64 := Position to Hit - 1 do
+      ByteBuf.Append(var Output, SourceBytes[Index]);
+    end for;
 
     if Insert.Length() > 0 then
-      Output := Output + Insert;
+      ByteBuf.AppendBytes(var Output, Insert);
     end if;
 
     Position := Hit + Pattern.Bytes.Length();
-    Hit := Scan.Find(Bytes, Pattern, Position);
+    Hit := Scan.Find(SourceBytes, Pattern, Position);
   until Hit < 0;
 
-  if Position < Bytes.Length() then
-    Output := Output + Bytes[Position..Bytes.Length() - 1];
-  end if;
+  for Index: int64 := Position to SourceBytes.Length() - 1 do
+    ByteBuf.Append(var Output, SourceBytes[Index]);
+  end for;
 
-  return Utf8.Decode(Output).Unwrap();
+  return Utf8.Decode(ByteBuf.Finish(Output)).Unwrap();
 end function;
 
 // Unicode 17.0 White_Space, expressed as scalar character codes.

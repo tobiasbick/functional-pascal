@@ -264,7 +264,12 @@ struct Compiler {
     Id *string_slots; /* One-based IDs in a hash table with twice the string vector capacity. */
     VECTOR(Type *) types;
     VECTOR(Type *) symbolic_types;
-    Id type_buckets[1024]; /* Heads of compound and callable layout chains, zero when empty. */
+    Id *type_buckets; /* Heads of compound and callable layout chains, zero when empty. */
+    size_t type_bucket_cap;
+    Id primitive_names[FPAS_FIRST_DESCRIPTOR]; /* Pre-interned built-in type spellings, NONE if absent. */
+    uint32_t *name_marks; /* Reusable generation-stamped table indexed by interned string ID. */
+    size_t name_mark_cap;
+    uint32_t name_mark_gen;
     uint64_t type_walk; /* Each traversal visits shared child layouts once. */
     VECTOR(TypeDeclaration *) declarations;
     VECTOR(Function *) routines;
@@ -311,6 +316,8 @@ void *allocate(Compiler *c, size_t count, size_t width);
  * Update capacity using the same element width.
  */
 void *grow(Compiler *c, const void *old, uint32_t *capacity, size_t width);
+/* Acquire a reusable generation-stamped mark array indexed by interned string ID. */
+uint32_t *acquire_name_marks(Compiler *c, uint32_t *generation);
 /* Release every source buffer and arena block and free compiler c. */
 void release_compiler(Compiler *c);
 /* Write the one-based line and UTF-8 byte column for pos in a loaded unit. */

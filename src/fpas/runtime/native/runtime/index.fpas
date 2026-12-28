@@ -2,62 +2,16 @@
 
 unit Native.Runtime.Index;
 
+uses Native.Runtime.Heap.PageDir as PageDir;
+uses Native.Runtime.Heap.Pages as Pages;
 uses Runtime as Rt;
 uses Runtime.Layout as Layout;
 uses Runtime.Memory as Mem;
 
 @Rt.Routine
-function AllocatorDirBuckets(): uint64;
-begin
-  return cast 264 as uint64;
-end function;
-
-@Rt.Routine
-function AllocatorDirCapacity(): uint64;
-begin
-  return cast 272 as uint64;
-end function;
-
-@Rt.Routine
-function PageSize(): uint64;
-begin
-  return cast 65536 as uint64;
-end function;
-
-@Rt.Routine
-function PageBaseMask(): uint64;
-begin
-  return cast $ffffffffffff0000 as uint64;
-end function;
-
-@Rt.Routine
 function PageAlignmentMask(): uint64;
 begin
   return cast 15 as uint64;
-end function;
-
-@Rt.Routine
-function PageSlotSize(): uint64;
-begin
-  return cast 24 as uint64;
-end function;
-
-@Rt.Routine
-function PageAllocBitmap(): uint64;
-begin
-  return cast 96 as uint64;
-end function;
-
-@Rt.Routine
-function PageSlotInverse(): uint64;
-begin
-  return cast 376 as uint64;
-end function;
-
-@Rt.Routine
-function PageDataOffset(): uint64;
-begin
-  return cast 384 as uint64;
 end function;
 
 @Rt.Routine
@@ -118,17 +72,17 @@ end function;
 public function Lookup(Heap: Mem.Address; Value: uint64): Mem.Address;
 begin
   // No heap object lies in the first 64 KiB, which also keeps page base 0 out of the directory.
-  if Value < PageSize() then
+  if Value < PageDir.PageSize() then
     return Mem.NullAddress;
   end if;
 
   if (Value and PageAlignmentMask()) = cast 0 as uint64 then
     const Allocator: Mem.Address := Mem.LoadAddress(Heap, Layout.HeapObjects);
     if Allocator <> Mem.NullAddress then
-      const DirCapacity: uint64 := Mem.LoadU64(Allocator, AllocatorDirCapacity());
+      const DirCapacity: uint64 := Mem.LoadU64(Allocator, PageDir.AllocatorDirCapacity());
       if DirCapacity <> cast 0 as uint64 then
-        const PageBits: uint64 := Value and PageBaseMask();
-        const DirBuckets: Mem.Address := Mem.LoadAddress(Allocator, AllocatorDirBuckets());
+        const PageBits: uint64 := Value and Pages.PageBaseMask();
+        const DirBuckets: Mem.Address := Mem.LoadAddress(Allocator, PageDir.AllocatorDirBuckets());
         const DirMask: uint64 := DirCapacity - cast 1 as uint64;
         const PageWord: uint64 := PageBits shr cast 16 as uint64;
         var DirBucket: uint64 := (PageWord xor (PageWord shr cast 16 as uint64)) and DirMask;
@@ -139,7 +93,7 @@ begin
         end while;
 
         if Entry = PageBits then
-          const DataOffset: uint64 := PageDataOffset();
+          const DataOffset: uint64 := Pages.PageDataOffset();
           const Offset: uint64 := Value - PageBits;
           if Offset < DataOffset then
             return Mem.NullAddress;
@@ -149,13 +103,13 @@ begin
           const Candidate: Mem.Address := Mem.AddressFromBits(Value);
           const Slot: uint64 := ((Offset - DataOffset) * Mem.LoadU64(
             Page,
-            PageSlotInverse()
+            Pages.PageSlotInverse()
           )) shr cast 32 as uint64;
-          if Slot * Mem.LoadU64(Page, PageSlotSize()) <> Offset - DataOffset then
+          if Slot * Mem.LoadU64(Page, Pages.PageSlotSize()) <> Offset - DataOffset then
             return Mem.NullAddress;
           end if;
 
-          const WordOffset: uint64 := PageAllocBitmap() +
+          const WordOffset: uint64 := Pages.PageAllocBitmap() +
             ((Slot shr cast 6 as uint64) shl cast 3 as uint64);
           const Bit: uint64 := cast 1 as uint64 shl (Slot and cast 63 as uint64);
           if (Mem.LoadU64(Page, WordOffset) and Bit) <> cast 0 as uint64 then

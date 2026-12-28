@@ -96,14 +96,49 @@ begin
   ).Unwrap();
 end function;
 
-function RunPng(Quick: boolean; Filter: uint8): uint64;
+function MakeAdam7Png(Width: int64; Height: int64): array of uint8;
 begin
-  const Rounds: int64 := if Quick then
-    16
-  else
-    512
-  end if;
-  const Data: array of uint8 := MakePng(64, 64, Filter);
+  const XOff: array of int64 := [0, 4, 0, 2, 0, 1, 0];
+  const YOff: array of int64 := [0, 0, 4, 0, 2, 0, 1];
+  const Dx: array of int64 := [8, 8, 4, 4, 2, 2, 1];
+  const Dy: array of int64 := [8, 8, 8, 4, 4, 2, 2];
+  var Rows: array of uint8 := [];
+  for Pass: int64 := 0 to 6 do
+    if (Width > XOff[Pass]) and (Height > YOff[Pass]) then
+      const Pw: int64 := 1 + (Width - 1 - XOff[Pass]) div Dx[Pass];
+      const Ph: int64 := 1 + (Height - 1 - YOff[Pass]) div Dy[Pass];
+      const Stride: int64 := 1 + Pw * 4;
+      var Block: array of uint8 := array.CreateFilled(Ph * Stride, cast 0 as uint8);
+      for Ry: int64 := 0 to Ph - 1 do
+        const RowStart: int64 := Ry * Stride;
+        const Sy: int64 := YOff[Pass] + Ry * Dy[Pass];
+        Block[RowStart] := 0;
+        for Rx: int64 := 0 to Pw - 1 do
+          const Sx: int64 := XOff[Pass] + Rx * Dx[Pass];
+          const At: int64 := RowStart + 1 + Rx * 4;
+          Block[At] := cast ((Sx * 7 + Sy * 3) mod 256) as uint8;
+          Block[At + 1] := cast ((Sx * 5 + Sy * 11) mod 256) as uint8;
+          Block[At + 2] := cast ((Sx * 13 + Sy * 17) mod 256) as uint8;
+          Block[At + 3] := 255;
+        end for;
+      end for;
+
+      Rows := Rows + Block;
+    end if;
+  end for;
+
+  const Signature: array of uint8 := [137, 80, 78, 71, 13, 10, 26, 10];
+  const Header: array of uint8 := MakeChunk(
+    [73, 72, 68, 82],
+    WordBE(Width) + WordBE(Height) + [8, 6, 0, 0, 1]
+  );
+  const Data: array of uint8 := MakeChunk([73, 68, 65, 84], ZlibWrap(Rows));
+  const EndChunk: array of uint8 := [0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130];
+  return Signature + Header + Data + EndChunk;
+end function;
+
+function RunPngData(Data: array of uint8; Rounds: int64): uint64;
+begin
   const Limit: Png.Limits := Png.Limits();
   var Sum: uint64 := 0;
   for I: int64 := 0 to Rounds - 1 do
@@ -113,6 +148,39 @@ begin
   end for;
 
   return Sum;
+end function;
+
+function RunPng(Quick: boolean; Filter: uint8): uint64;
+begin
+  const Rounds: int64 := if Quick then
+    16
+  else
+    512
+  end if;
+  const Data: array of uint8 := MakePng(64, 64, Filter);
+  return RunPngData(Data, Rounds);
+end function;
+
+function RunPngLarge(Quick: boolean): uint64;
+begin
+  const Rounds: int64 := if Quick then
+    4
+  else
+    128
+  end if;
+  const Data: array of uint8 := MakePng(256, 256, 4);
+  return RunPngData(Data, Rounds);
+end function;
+
+function RunPngAdam7(Quick: boolean): uint64;
+begin
+  const Rounds: int64 := if Quick then
+    4
+  else
+    128
+  end if;
+  const Data: array of uint8 := MakeAdam7Png(128, 128);
+  return RunPngData(Data, Rounds);
 end function;
 
 function RunJpeg(Quick: boolean): uint64;
@@ -139,6 +207,10 @@ begin
   const Quick: boolean := '--quick' in Args;
   const Checksum: uint64 := if 'jpeg-decode' in Args then
     RunJpeg(Quick)
+  elsif 'png-large' in Args then
+    RunPngLarge(Quick)
+  elsif 'png-adam7' in Args then
+    RunPngAdam7(Quick)
   elsif 'png-none' in Args then
     RunPng(Quick, 0)
   elsif 'png-up' in Args then

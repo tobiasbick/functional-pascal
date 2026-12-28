@@ -199,6 +199,7 @@ end procedure;
 public procedure Close(Pool: Mem.Address);
 begin
   if (Mem.LoadU8(Pool, Layout.CpuPoolBorrowed) = cast 0 as uint8)
+    and (Started(Pool) > cast 0 as uint64)
     and (Mem.LoadU64(Pool, Layout.CpuPoolClosing) = cast 0 as uint64)
     and (Mem.LoadU64(Pool, Layout.CpuPoolPending) = cast 0 as uint64)
     and (not Execution.Terminating())
@@ -279,7 +280,7 @@ begin
   end if;
 
   if not Start(Pool, cast 0 as uint64) then
-    Close(Pool);
+    Destroy(Pool);
     return Mem.NullAddress;
   end if;
 

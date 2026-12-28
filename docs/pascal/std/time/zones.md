@@ -45,7 +45,7 @@ When the next daylight period starts as the previous one ends,
 `Offset`, `Abbreviation`, and `Daylight`. `OffsetSeconds(Value)` reads the offset
 as seconds east of UTC.
 
-`Resolve(Zone, Civil)` returns a unique mapping or a typed error.
+`Resolve(Zone, Civil)` returns a unique mapping or an expected error.
 The local date must fall in years 1 through 9999.
 The UTC instant can fall outside those years.
 An invalid local day or time returns `OutOfRange`.

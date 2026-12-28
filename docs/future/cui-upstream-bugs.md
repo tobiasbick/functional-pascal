@@ -18,7 +18,7 @@ Keep full output and drafts in `.temp-data/cui-NNN/`. Use the [review checklist]
 
 ## App API proposals
 
-The [GUI host](../pascal/std/ui/gui/host.md#native-window-loop) uses these APIs for live resize, close requests and worker replies.
+The [GUI host](../pascal/std/ui/gui/host.md#native-window-loop) used these APIs before moving to [`Std.Ui.Window`](../pascal/std/ui/window.md). They remain here for upstream tracking.
 
 | ID | Revision | Requested behavior | Status | Issue, PR or evidence |
 | --- | --- | --- | --- | --- |
@@ -30,7 +30,7 @@ The [GUI host](../pascal/std/ui/gui/host.md#native-window-loop) uses these APIs 
 
 | ID | Revision | Requested behavior | Status | Issue, PR or evidence |
 | --- | --- | --- | --- | --- |
-| <a id="cui-187"></a>CUI-187 | `ecebbd1` | **Add optional native Wayland, Vulkan and Direct3D 12 support to the single-file distribution.** Support both the `cui.h` and `cui.c` pair and the standalone `cui_single.h` header. Applications then do not need to copy [extra CUI sources](../../third-party/cui/UPSTREAM.md#optional-backends-and-renderers). Keep the default dependencies unchanged. | Ready | 2026-12-20, Ubuntu x86-64 under WSL. Ran `python3 tools/amalgamate.py` on [upstream](https://github.com/yappologistic/CUI/blob/ecebbd1b20796a94dc4af1e2500dfabad5bb6e3f/tools/amalgamate.py#L38-L68). Both outputs omit all three implementations, as [documented](https://github.com/yappologistic/CUI/blob/ecebbd1/docs/platform.md#L13). A search of open and closed issues and PRs for the generator, single-file builds and these backends found no matching proposal. On 2026-12-23 the `480abe6` generator still omitted these implementations. The separate Wayland backend also needs `cui_wayland_keymap.h`. |
+| <a id="cui-187"></a>CUI-187 | `ecebbd1` | **Add optional native Wayland, Vulkan and Direct3D 12 support to the single-file distribution.** Support both the `cui.h` and `cui.c` pair and the standalone `cui_single.h` header. Applications then do not need to copy extra CUI sources (see the [core-only build](../../third-party/cui/UPSTREAM.md#core-only-build)). Keep the default dependencies unchanged. | Ready | 2026-12-20, Ubuntu x86-64 under WSL. Ran `python3 tools/amalgamate.py` on [upstream](https://github.com/yappologistic/CUI/blob/ecebbd1b20796a94dc4af1e2500dfabad5bb6e3f/tools/amalgamate.py#L38-L68). Both outputs omit all three implementations, as [documented](https://github.com/yappologistic/CUI/blob/ecebbd1/docs/platform.md#L13). A search of open and closed issues and PRs for the generator, single-file builds and these backends found no matching proposal. On 2026-12-23 the `480abe6` generator still omitted these implementations. The separate Wayland backend also needs `cui_wayland_keymap.h`. |
 
 ## Progress, lists and charts
 

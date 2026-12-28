@@ -4,7 +4,6 @@
   "kind": "units",
   "namespaces": ["Compiler.Ssa"],
   "exports": [
-    "Compiler.Ssa.Allocation.EdgeCopies",
     "Compiler.Ssa.Allocation.Liveness",
     "Compiler.Ssa.Allocation.RegAlloc",
     "Compiler.Ssa.Allocation.StackMaps",

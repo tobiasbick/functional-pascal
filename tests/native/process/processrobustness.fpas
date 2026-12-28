@@ -479,5 +479,252 @@ begin
   Assert.Equal('oktwo words', File.ReadText(Path).Unwrap());
 end procedure;
 
+function ChildHelperSource(): string;
+begin
+  return 'program ChildHelper;'#10
+    'uses Std.Console as Console;'#10
+    'uses Std.Execution.Timers as Timers;'#10
+    'uses Std.Io.Fs.File as File;'#10
+    'uses Std.Io.Fs.Native as FsNative;'#10
+    'uses Std.Io.Streams as Streams;'#10
+    'uses Std.Process as Process;'#10
+    'uses Std.Time as Time;'#10
+    '#if target.os = ''windows'''#10
+    'library Kernel32 windows ''kernel32.dll''; end library;'#10
+    'function GetStdHandle(Which: int32): uint64 external Kernel32 name ''GetStdHandle'';'#10
+    'function CloseHandle(H: uint64): int32 external Kernel32 name ''CloseHandle'';'#10
+    '#else'#10
+    'library LibC linux ''libc.so.6''; end library;'#10
+    'function CloseFd(Fd: int32): int32 external LibC name ''close'';'#10
+    '#endif'#10
+    'begin'#10
+    '  const Args: array of string := Process.Arguments();'#10
+    '  if Args.Length() = 0 then return; end if;'#10
+    '  case Args[0] of'#10
+    '    when ''check'':'#10
+    '      if Args.Length() <> 4 then panic(''arg count''); end if;'#10
+    '      if Args[1] <> '''' then panic(''empty arg''); end if;'#10
+    '      if Args[2] <> ''literal with spaces'' then panic(''spaces arg''); end if;'#10
+    '      if Args[3] <> ''quote" and slash''#92 then panic(''quote arg''); end if;'#10
+    '      Console.Write(''hello'');'#10
+    '      Console.WriteError(''note'');'#10
+    '      Process.SetExitCode(7);'#10
+    '    when ''flood'':'#10
+    '      using const Out: FsNative.Reader := Streams.OpenStdout().Unwrap();'#10
+    '      discard File.WriteAll(Out, array.CreateFilled(200000, cast 65 as uint8)).Unwrap();'#10
+    '    when ''sleep'':'#10
+    '      discard Timers.Sleep(Time.FromSeconds(30)).Unwrap();'#10
+    '    when ''close-output'':'#10
+    '#if target.os = ''windows'''#10
+    '      discard CloseHandle(GetStdHandle(-11));'#10
+    '      discard CloseHandle(GetStdHandle(-12));'#10
+    '#else'#10
+    '      discard CloseFd(1);'#10
+    '      discard CloseFd(2);'#10
+    '#endif'#10
+    '      discard Timers.Sleep(Time.FromSeconds(30)).Unwrap();'#10
+    '    when ''interactive'':'#10
+    '      using const Inp: FsNative.Reader := Streams.OpenStdin().Unwrap();'#10
+    '      using const Out: FsNative.Reader := Streams.OpenStdout().Unwrap();'#10
+    '      var Data: array of uint8 := File.ReadChunk(Inp, 64).Unwrap();'#10
+    '      while Data.Length() > 0 do'#10
+    '        discard File.WriteAll(Out, Data).Unwrap();'#10
+    '        Data := File.ReadChunk(Inp, 64).Unwrap();'#10
+    '      end while;'#10
+    '      Process.SetExitCode(4);'#10
+    '    when ''queued-input'':'#10
+    '      discard Timers.Sleep(Time.FromMilliseconds(40)).Unwrap();'#10
+    '      using const Inp: FsNative.Reader := Streams.OpenStdin().Unwrap();'#10
+    '      using const Out: FsNative.Reader := Streams.OpenStdout().Unwrap();'#10
+    '      var Data: array of uint8 := File.ReadChunk(Inp, 64).Unwrap();'#10
+    '      while Data.Length() > 0 do'#10
+    '        discard File.WriteAll(Out, Data).Unwrap();'#10
+    '        Data := File.ReadChunk(Inp, 64).Unwrap();'#10
+    '      end while;'#10
+    '      Process.SetExitCode(4);'#10
+    '    when ''context'':'#10
+    '      const Mode: string := Args[1];'#10
+    '      const Val: string := Process.Environment(''FPAS_CHILD_OVERRIDE'').Unwrap();'#10
+    '      if Val <> ''Gr''#252#223''e'' then panic(''override mismatch''); end if;'#10
+    '      if Process.Environment(''FPAS_CHILD_REMOVE'') is Ok(_) then panic(''removed present''); end if;'#10
+    '      if Mode = ''inherit'' then'#10
+    '        if not (Process.Environment(''FPAS_CHILD_KEEP'') is Ok(''kept'')) then panic(''inherit missing''); end if;'#10
+    '      else'#10
+    '        if Process.Environment(''FPAS_CHILD_KEEP'') is Ok(_) then panic(''replace leaked''); end if;'#10
+    '      end if;'#10
+    '    when ''exit0'':'#10
+    '      null;'#10
+    '    else'#10
+    '      panic(''unknown mode'');'#10
+    '  end case;'#10
+    'end;'#10
+    'end program;'#10;
+end function;
+
+@Test.Fact
+procedure RunEnforcesLimitsDeadlinesAndContextOptions();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(Work.Directory, 'helper.fpas', ChildHelperSource());
+  Harness.Compile(Work.Directory, 'helper.fpas', 'helper.exe');
+  const Executable: string := Harness.Join(Work.Directory, 'helper.exe');
+
+  Assert.IsTrue(
+    Child.Start(Executable + '/missing-child', []) is Error(Child.IoError.NotFound)
+  );
+  const Captured: Child.RunOutput := Child.Run(
+    Executable,
+    ['check', '', 'literal with spaces', 'quote" and slash'#92],
+    Child.RunLimits()
+  ).Unwrap();
+  Assert.Equal(Child.ExitStatus.Exited(7), Captured.Status);
+  Assert.Equal('hello'.ToUtf8Bytes(), Captured.Stdout);
+  Assert.Equal('note'.ToUtf8Bytes(), Captured.Stderr);
+
+  const Large: Child.RunOutput := Child.Run(
+    Executable,
+    ['flood'],
+    Child.RunLimits(MaxOutputBytes := 200000)
+  ).Unwrap();
+  Assert.Equal(Child.ExitStatus.Exited(0), Large.Status);
+  Assert.Equal(200000, Large.Stdout.Length());
+  Assert.IsTrue(
+    Child.Run(Executable, ['flood'], Child.RunLimits(MaxOutputBytes := 5)) is
+    Error(Child.IoError.Limit)
+  );
+  Assert.IsTrue(
+    Child.Run(Executable, ['sleep'], Child.RunLimits(TimeoutMs := 40)) is
+    Error(Child.IoError.Timeout)
+  );
+
+#if target.os = 'windows'
+  const Spelling: string := 'fpas_child_override';
+#else
+  const Spelling: string := 'FPAS_CHILD_OVERRIDE';
+#endif
+  const Settings: Child.StartOptions := Child.StartOptions(
+    WorkingDirectory := Work.Directory,
+    Environment := [Spelling: 'Gr'#252#223'e'],
+    UnsetEnvironment := ['FPAS_CHILD_REMOVE']
+  );
+  const InheritedSettings: Child.StartOptions := Settings with
+    Environment := [Spelling: 'Gr'#252#223'e', 'FPAS_CHILD_KEEP': 'kept'];
+  end with;
+  const Inherited: Child.RunOutput := Child.RunWithOptions(
+    Executable,
+    ['context', 'inherit'],
+    InheritedSettings,
+    Child.RunLimits()
+  ).Unwrap();
+  Assert.Equal(Child.ExitStatus.Exited(0), Inherited.Status);
+  const Replacement: Child.StartOptions := Settings with
+    WorkingDirectory := Work.Directory;
+    InheritEnvironment := false;
+  end with;
+  const Isolated: Child.RunOutput := Child.RunWithOptions(
+    Executable,
+    ['context', 'replace'],
+    Replacement,
+    Child.RunLimits()
+  ).Unwrap();
+  Assert.Equal(Child.ExitStatus.Exited(0), Isolated.Status);
+  const Bad: Child.StartOptions := Child.StartOptions(Environment := ['bad=name': 'value']);
+  Assert.IsTrue(
+    Child.StartWithOptions(Executable, [], Bad) is Error(Child.IoError.InvalidText)
+  );
+  const Conflicting: Child.StartOptions := Child.StartOptions(
+    InteractiveStdin := true,
+    InheritStdin := true
+  );
+  Assert.IsTrue(
+    Child.StartWithOptions(Executable, [], Conflicting) is Error(Child.IoError.WrongType)
+  );
+end procedure;
+
+@Test.Fact
+procedure EventsInteractiveStdinAndSlotReuseBehaveCleanly();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(Work.Directory, 'helper.fpas', ChildHelperSource());
+  Harness.Compile(Work.Directory, 'helper.fpas', 'helper.exe');
+  const Executable: string := Harness.Join(Work.Directory, 'helper.exe');
+
+  begin
+    using const Task: Child.Handle := Child.Start(Executable, ['sleep']).Unwrap();
+    Assert.IsNone(Child.Poll(Task).Unwrap());
+    Assert.IsNone(Child.WaitNext(Task, 20).Unwrap());
+    Assert.IsTrue(Child.Stop(Task).Unwrap());
+    Assert.IsFalse(Child.Stop(Task).Unwrap());
+    var SawExit: boolean := false;
+    var SawClose: boolean := false;
+    while not (SawExit and SawClose) do
+      case Child.WaitNext(Task, 2000).Unwrap() of
+        when Some(Child.Event.Exited(_)):
+          Assert.IsFalse(SawExit);
+          SawExit := true;
+        when Some(Child.Event.OutputClosed):
+          Assert.IsFalse(SawClose);
+          SawClose := true;
+        when Some(_), None:
+          Assert.Fail('Expected exit or pipe closure after stopping');
+      end case;
+    end while;
+
+    Assert.IsNone(Child.Poll(Task).Unwrap());
+  end;
+
+  begin
+    using const Task: Child.Handle := Child.Start(Executable, ['close-output']).Unwrap();
+    Assert.IsTrue(
+      Child.WaitNext(Task, 3000).Unwrap() is Some(Child.Event.OutputClosed)
+    );
+    Assert.IsNone(Child.Poll(Task).Unwrap());
+    Assert.IsTrue(Child.Stop(Task).Unwrap());
+    Assert.IsTrue(
+      Child.WaitNext(Task, 3000).Unwrap() is Some(Child.Event.Exited(_))
+    );
+  end;
+
+  const Payload: array of uint8 := [0, 255, 13, 10];
+  begin
+    using const Task: Child.Handle := Child.StartWithOptions(
+      Executable,
+      ['interactive'],
+      Child.StartOptions(InteractiveStdin := true)
+    ).Unwrap();
+    Assert.Equal(cast 4 as uint64, Child.WriteStdin(Task, Payload, 3000).Unwrap());
+    var Output: array of uint8 := [];
+    var ErrorOutput: array of uint8 := [];
+    var Status: option of Child.ExitStatus := None;
+    Assert.IsTrue(Child.CloseStdin(Task).Unwrap());
+    Assert.IsFalse(Child.CloseStdin(Task).Unwrap());
+    Assert.IsTrue(Child.WriteStdin(Task, Payload, 0) is Error(Child.IoError.Other));
+    Capture(Task, '', var Output, var ErrorOutput, var Status);
+    Assert.Equal(Some(Child.ExitStatus.Exited(4)), Status);
+    Assert.Equal(Payload, Output);
+  end;
+
+  begin
+    using const Task: Child.Handle := Child.StartWithOptions(
+      Executable,
+      ['queued-input'],
+      Child.StartOptions(InteractiveStdin := true)
+    ).Unwrap();
+    Assert.Equal(cast 4 as uint64, Child.WriteStdin(Task, Payload, 3000).Unwrap());
+    Assert.IsTrue(Child.CloseStdin(Task).Unwrap());
+    var Output: array of uint8 := [];
+    var ErrorOutput: array of uint8 := [];
+    var Status: option of Child.ExitStatus := None;
+    Capture(Task, '', var Output, var ErrorOutput, var Status);
+    Assert.Equal(Some(Child.ExitStatus.Exited(4)), Status);
+    Assert.Equal(Payload, Output);
+  end;
+
+  // More sequential children than a single active runtime slot table.
+  for Index: int64 := 1 to 260 do
+    using const Scoped: Child.Handle := Child.Start(Executable, ['exit0']).Unwrap();
+  end for;
+end procedure;
+
 end unit;
 

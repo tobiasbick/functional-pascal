@@ -130,12 +130,23 @@ end function;
 
 function EmitTestExecutables(var Compiled: CompiledTests; Scratch: string): Cache.Artifacts;
 begin
-  var Executables: array of array of uint8 := [];
+  var Executables: array of array of uint8 := array.CreateFilled(
+    Compiled.Programs.Length(), []
+  );
   for Index: int64 := 0 to Compiled.Programs.Length() - 1 do
     const Path: string := TestCases.ImagePath(Scratch, Index);
     NativeOutput.RestoreDevObjects(Compiled.Programs[Index].Bundles);
     NativeOutput.WriteExecutable(Path, var Compiled.Programs[Index].Program);
-    Executables := Executables + [Fs.ReadBytes(Path).Unwrap()];
+    case Fs.ReadBytes(Path) of
+      when Ok(const Bytes: array of uint8):
+        Executables[Index] := Bytes;
+      when Error(const Cause: Fs.IoError):
+        Diagnostics.FailOutput(
+          Path,
+          'Cannot read compiled test binary: ' + Fs.ErrorName(Cause),
+          ''
+        );
+    end case;
   end for;
 
   return Cache.Artifacts(Entries := Compiled.Entries, Images := Executables);

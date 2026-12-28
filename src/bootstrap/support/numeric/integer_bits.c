@@ -2,22 +2,11 @@
 
 #include "numeric/integer.h"
 
-static FpasBits narrow(FpasBits bits, unsigned int width)
-{
-    if (width <= 64) {
-        bits.high = 0;
-        if (width < 64) {
-            bits.low &= (UINT64_C(1) << width) - 1;
-        }
-    }
-    return bits;
-}
-
 static FpasBits bits_not(FpasBits value, unsigned int width)
 {
     value.low = ~value.low;
     value.high = ~value.high;
-    return narrow(value, width);
+    return fpas_integer_narrow(value, width);
 }
 
 static FpasBits bits_combine(FpasBits left, FpasBits right, unsigned int width, uint16_t opcode)
@@ -33,7 +22,7 @@ static FpasBits bits_combine(FpasBits left, FpasBits right, unsigned int width, 
         value.low = left.low ^ right.low;
         value.high = left.high ^ right.high;
     }
-    return narrow(value, width);
+    return fpas_integer_narrow(value, width);
 }
 
 /* count is 1..127. A 64-bit shift is expressed by moving one half into the other. */
@@ -72,8 +61,8 @@ FpasIntegerStatus fpas_integer_bits(uint16_t opcode, const FpasIntegerType *type
                                          FpasBits left, FpasBits right, FpasBits *result)
 {
     unsigned int width = type->width;
-    left = narrow(left, width);
-    right = narrow(right, width);
+    left = fpas_integer_narrow(left, width);
+    right = fpas_integer_narrow(right, width);
 
     switch (opcode) {
     case FPAS_OP_BIT_NOT:
@@ -92,7 +81,7 @@ FpasIntegerStatus fpas_integer_bits(uint16_t opcode, const FpasIntegerType *type
         }
         FpasBits shifted = count == 0 ? left :
                              opcode == FPAS_OP_SHL ? shift_left(left, count) : shift_right(left, count);
-        *result = narrow(shifted, width);
+        *result = fpas_integer_narrow(shifted, width);
         return FPAS_INTEGER_OK;
     }
     default:

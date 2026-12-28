@@ -132,11 +132,11 @@ The runtime recorded `62,013,635` managed allocations (`7.59 GB` cumulative, dow
 
 ### Engineering findings fixed
 
-1. Direct component arithmetic in [spatial.fpas](../../../src/fpas/std/units/vectors/spatial.fpas): `Position3.Translate` and `Rotation3.ApplyVelocity` previously called `ToVector`, `FromVector`, `Linear.Add3`, and `QuatRotateVec3`.
+1. Direct component arithmetic in [spatial.fpas](../../../src/fpas/std/units/vectors/spatial.fpas): `Position3.Translate` and `Rotation3.ApplyVelocity` earlier called `ToVector`, `FromVector`, `Linear.Add3`, and `QuatRotateVec3`.
    Each call allocated a temporary `Vector3` (`104 B`).
    Direct component arithmetic and a flat `FrameTransform3` removed `6,000,000` temporary allocations.
    This fix sped up `flat_trans3` (`1967.496 ms` to `488.238 ms`, `4.03x`), `flat_rot3` (`2181.071 ms` to `787.817 ms`, `2.77x`), `flat_pass3` (`4123.703 ms` to `1276.055 ms`, `3.23x`), and `flat_rot3_4` (`15644.453 ms` to `3766.430 ms`, `4.15x`).
-2. AVX2 and SSE2 loop vectorizer register-clobber fix in [vectorloop.fpas](../../../src/fpas/compiler/compiler/backend/x64/machine/vectorloop.fpas) (`EmitVectorKernel`): a spilled binary node (`Node.Reg < 0`) with two spilled children previously loaded both operands into `YMM4` or `XMM4` and clobbered the left operand.
+2. AVX2 and SSE2 loop vectorizer register-clobber fix in [vectorloop.fpas](../../../src/fpas/compiler/compiler/backend/x64/machine/vectorloop.fpas) (`EmitVectorKernel`): a spilled binary node (`Node.Reg < 0`) with two spilled children earlier loaded both operands into `YMM4` or `XMM4` and clobbered the left operand.
    The updated emitter preserves both operands, and [vectorloops.fpas](../../../tests/native/numerics/vectorloops.fpas) (`Tests.Native.Numerics.VectorLoops`) verifies the fix.
 
 ### Combined Phase 3 storage decision

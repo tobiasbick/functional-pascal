@@ -923,6 +923,36 @@ begin
   return Ok(Item);
 end function;
 
+// Insert or upgrade Item in GlobalsOut and record its initializer key when owned.
+public procedure MergeManifestGlobal(
+  Item: ManifestGlobal;
+  var GlobalsOut: dict of string to ManifestGlobal;
+  var OwnedGlobalByInitOut: dict of string to string
+);
+begin
+  if not (Item.Key in GlobalsOut) then
+    GlobalsOut[Item.Key] := Item;
+    if Item.Owned and (Item.InitializerName <> '')
+      and not (Item.InitializerName in OwnedGlobalByInitOut)
+    then
+      OwnedGlobalByInitOut[Item.InitializerName] := Item.Key;
+    end if;
+  elsif Item.Owned and not GlobalsOut[Item.Key].Owned then
+    var Existing: ManifestGlobal := GlobalsOut[Item.Key];
+    Existing.Owned := true;
+    if (Existing.InitializerName = '') and (Item.InitializerName <> '') then
+      Existing.InitializerName := Item.InitializerName;
+    end if;
+
+    GlobalsOut[Item.Key] := Existing;
+    if (Existing.InitializerName <> '') and not (Existing.InitializerName in
+      OwnedGlobalByInitOut)
+    then
+      OwnedGlobalByInitOut[Existing.InitializerName] := Existing.Key;
+    end if;
+  end if;
+end procedure;
+
 // Decode framed manifest bytes into caller dictionaries, skipping any type whose key is already
 // present in SkipTypes or TypesOut without decoding or parsing its body.
 public function DecodeManifestInto(
@@ -930,6 +960,7 @@ public function DecodeManifestInto(
   SkipTypes: dict of string to uint64;
   var TypesOut: dict of string to ManifestType;
   var GlobalsOut: dict of string to ManifestGlobal;
+  var OwnedGlobalByInitOut: dict of string to string;
   var CLibsOut: dict of string to ManifestCLibrary;
   var CImportsOut: dict of string to ManifestCImport
 ): result of (boolean, string);
@@ -971,20 +1002,18 @@ begin
     end if;
 
     const Owned: boolean := (Flags and 2) <> 0;
-    if not (Key in GlobalsOut) then
-      GlobalsOut[Key] := ManifestGlobal(
+    MergeManifestGlobal(
+      ManifestGlobal(
         Key := Key,
         Name := Name,
         TypeKey := TypeKey,
         InitializerName := InitName,
         Mutable := (Flags and 1) <> 0,
         Owned := Owned
-      );
-    elsif Owned and not GlobalsOut[Key].Owned then
-      var Existing: ManifestGlobal := GlobalsOut[Key];
-      Existing.Owned := true;
-      GlobalsOut[Key] := Existing;
-    end if;
+      ),
+      var GlobalsOut,
+      var OwnedGlobalByInitOut
+    );
   end for;
 
   const CLibCount: int64 := Stream.Count(var Input);

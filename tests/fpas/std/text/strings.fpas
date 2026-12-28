@@ -1,4 +1,4 @@
-// [Documentation](../../../../docs/pascal/std/text/strings.md#tests)
+// [Documentation](../../../../docs/pascal/std/text/strings.md#verification)
 
 unit Tests.Fpas.Std.Text.Strings;
 
@@ -51,6 +51,16 @@ begin
   Assert.Equal('unchanged', Strings.Replace('unchanged', 'zz', 'y'));
   Assert.Equal('🎉🎉', Strings.Replace('abab', 'ab', '🎉'));
   Assert.Equal('bbbb', Strings.Replace('aaaa', 'aa', 'bb'));
+
+  var BigInput: string := '';
+  var BigExpected: string := '';
+  for I: int64 := 1 to 200 do
+    BigInput := BigInput + 'a-b';
+    BigExpected := BigExpected + 'a+b';
+  end for;
+
+  Assert.Equal(BigExpected, Strings.Replace(BigInput, '-', '+'));
+  Assert.Equal('..a..b..c..', Strings.Replace('abc', '', '..'));
 end procedure;
 
 @Test.Fact

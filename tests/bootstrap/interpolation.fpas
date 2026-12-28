@@ -50,6 +50,15 @@ procedure RejectsMalformedFields();
 begin
   Reject('$"oops }"', 'Unexpected }');
   Reject('$"{[1, 2]}"', 'Expected a primitive format argument');
+  Reject('$"{ ) }"', 'Expected an expression');
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory,
+    'bad.fpas',
+    'program Bad; begin discard $"{ ] }"; end; end program;'
+  );
+  Bootstrap.Compile(Work.Directory, 'bad.fpas', 1, 'Expected '')''');
+  Harness.Reject(Work.Directory, 'bad.fpas', ['Expected an expression']);
 end procedure;
 
 @Test.Fact

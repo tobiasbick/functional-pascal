@@ -188,6 +188,36 @@ begin
   return true;
 end function;
 
+function TryLoadSdkIndex(
+  StandardRoot: string;
+  ManifestBytes: array of uint8;
+  var Sources: Files.Cache;
+  Capture: boolean;
+  ManifestPath: string;
+  var StandardManifest: string;
+  var StandardRoots: array of string;
+  var StandardProjects: array of Projects.ProjectSpec;
+  var StandardIndexCache: option of Units.Index;
+  var StandardDigest: array of uint8
+): boolean;
+begin
+  case SdkIndex.Decode(StandardRoot, ManifestBytes) of
+    when Some(const Loaded: SdkIndex.LoadedSdk) if CurrentManifests(
+      Loaded,
+      var Sources,
+      Capture
+    ):
+      StandardManifest := ManifestPath;
+      StandardRoots := Loaded.Roots;
+      StandardProjects := Loaded.Projects;
+      StandardIndexCache := Some(Loaded.Index);
+      StandardDigest := Loaded.Digest;
+      return true;
+    when Some(_), None:
+      return false;
+  end case;
+end function;
+
 // Open the project graph from known root manifests and captured input bytes.
 // StandardRoot is empty when the caller only needs project sources. Mode selects the workspace roots
 // and whether to load references. A direct project is always retained for command validation.
@@ -224,21 +254,18 @@ begin
       when Some(const Lib: FpLib.ArchiveIndex):
         case FpLib.SliceManifest(Lib) of
           when Some(const ManifestBytes: array of uint8):
-            case SdkIndex.Decode(StandardRoot, ManifestBytes) of
-              when Some(const Loaded: SdkIndex.LoadedSdk) if CurrentManifests(
-                Loaded,
-                var Sources,
-                Capture
-              ):
-                StandardManifest := LibPath;
-                StandardRoots := Loaded.Roots;
-                StandardProjects := Loaded.Projects;
-                StandardIndexCache := Some(Loaded.Index);
-                StandardDigest := Loaded.Digest;
-                LoadedFromIndex := true;
-              when Some(_), None:
-                null;
-            end case;
+            LoadedFromIndex := TryLoadSdkIndex(
+              StandardRoot,
+              ManifestBytes,
+              var Sources,
+              Capture,
+              LibPath,
+              var StandardManifest,
+              var StandardRoots,
+              var StandardProjects,
+              var StandardIndexCache,
+              var StandardDigest
+            );
           when None:
             null;
         end case;
@@ -249,21 +276,18 @@ begin
     if not LoadedFromIndex then
       case Files.Bytes(var Sources, IndexPath, Capture) of
         when Some(const IndexBytes: array of uint8):
-          case SdkIndex.Decode(StandardRoot, IndexBytes) of
-            when Some(const Loaded: SdkIndex.LoadedSdk) if CurrentManifests(
-              Loaded,
-              var Sources,
-              Capture
-            ):
-              StandardManifest := IndexPath;
-              StandardRoots := Loaded.Roots;
-              StandardProjects := Loaded.Projects;
-              StandardIndexCache := Some(Loaded.Index);
-              StandardDigest := Loaded.Digest;
-              LoadedFromIndex := true;
-            when Some(_), None:
-              null;
-          end case;
+          LoadedFromIndex := TryLoadSdkIndex(
+            StandardRoot,
+            IndexBytes,
+            var Sources,
+            Capture,
+            IndexPath,
+            var StandardManifest,
+            var StandardRoots,
+            var StandardProjects,
+            var StandardIndexCache,
+            var StandardDigest
+          );
         when None:
           null;
       end case;
@@ -456,10 +480,15 @@ end function;
 // Return the selected project roots in invocation order.
 public function RootProjects(State: Snapshot): array of Projects.ProjectSpec;
 begin
-  var Roots: array of Projects.ProjectSpec := [];
+  var ByPath: dict of string to Projects.ProjectSpec := [:];
   for Spec: Projects.ProjectSpec in State.Projects do
-    if Spec.Path in State.Roots then
-      Roots := Roots + [Spec];
+    ByPath[Spec.Path] := Spec;
+  end for;
+
+  var Roots: array of Projects.ProjectSpec := [];
+  for Path: string in State.Roots do
+    if Path in ByPath then
+      Roots := Roots + [ByPath[Path]];
     end if;
   end for;
 

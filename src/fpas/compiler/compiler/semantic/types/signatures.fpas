@@ -2,6 +2,8 @@
 
 unit Compiler.Semantic.Types.Signatures;
 
+uses Std.Collections.ArrayList as ArrayList;
+
 uses Compiler.Semantic.Model as Model;
 uses Compiler.Semantic.NameHints as Hints;
 uses Compiler.Semantic.Scopes as Scopes;
@@ -109,16 +111,18 @@ begin
     );
     return Resolved;
   end if;
-  var Arguments: array of int64 := [];
+  var ArgumentsBuf: ArrayList.Buffer of int64 := ArrayList.Empty();
   var Child: int64 := Node.FirstChild;
   while Child >= 0 do
     const Arg: int64 := ResolveNode(var State, var UnitData, Scope, Child, var Context);
-    Arguments := Arguments + [Arg];
+    ArrayList.Append(var ArgumentsBuf, Arg);
     Child := Model.NodeAt(UnitData, Child).NextSibling;
   end while;
   const Instance: int64 := Model.Intern(
     var State,
-    Types.TypeInfo(Tag := Types.Kind.Instance, Declaration := Id, Parts := Arguments)
+    Types.TypeInfo(
+      Tag := Types.Kind.Instance, Declaration := Id, Parts := ArrayList.Finish(ArgumentsBuf)
+    )
   );
   Model.SetExpression(
     var UnitData,
@@ -396,23 +400,24 @@ begin
     if (Entry.Kind = Model.SymbolKind.EnumVariant) and (Entry.Parameters.Length() = 0) then
       Entry.TypeId := Model.SymbolAt(State, Entry.EnclosingSymbol).TypeId;
     else
-      var Shapes: array of int64 := [];
-      var Modes: array of boolean := [];
-      var Escapes: array of int64 := [];
-      var Labels: array of string := [];
-      for Param: int64 in Entry.Parameters do
-        const Parameter: Model.Symbol := Model.SymbolAt(State, Param);
+      const ParamCount: int64 := Entry.Parameters.Length();
+      var Shapes: array of int64 := array.CreateFilled(ParamCount + 1, Types.Pending);
+      var Modes: array of boolean := array.CreateFilled(ParamCount, false);
+      var EscapesBuf: ArrayList.Buffer of int64 := ArrayList.Empty();
+      var Labels: array of string := array.CreateFilled(ParamCount, '');
+      for Slot: int64 := 0 to ParamCount - 1 do
+        const Parameter: Model.Symbol := Model.SymbolAt(State, Entry.Parameters[Slot]);
         const Stored: boolean := (Entry.Kind = Model.SymbolKind.EnumVariant)
           and (Types.Read(State.TypeTable, Parameter.TypeId).Tag = Types.Kind.Callable);
         const ParamNode: Nodes.Node := Model.NodeAt(UnitData, Parameter.NodeId);
         if Stored or (ParamNode.Modifier = 'escaping') then
           TypeCheck.Callback(State, var UnitData, ParamNode, Parameter.TypeId);
-          Escapes := Escapes + [Shapes.Length()];
+          ArrayList.Append(var EscapesBuf, Slot);
         end if;
 
-        Shapes := Shapes + [Parameter.TypeId];
-        Modes := Modes + [Parameter.IsMutable];
-        Labels := Labels + [Parameter.Name];
+        Shapes[Slot] := Parameter.TypeId;
+        Modes[Slot] := Parameter.IsMutable;
+        Labels[Slot] := Parameter.Name;
       end for;
       var Returned: int64 := Types.Pending;
       if Entry.Kind = Model.SymbolKind.EnumVariant then
@@ -423,11 +428,12 @@ begin
         Returned := ResolveNode(var State, var UnitData, Scope, TypeNode, var Context);
       end if;
 
+      Shapes[ParamCount] := Returned;
       Entry.TypeId := Model.Intern(
         var State,
         Types.TypeInfo(
-          Tag := Types.Kind.Callable, Parts := Shapes + [Returned], Borrows := Modes,
-          ParameterNames := Labels, Escaping := Escapes,
+          Tag := Types.Kind.Callable, Parts := Shapes, Borrows := Modes,
+          ParameterNames := Labels, Escaping := ArrayList.Finish(EscapesBuf),
           Name := if Pool.ChildOf(UnitData.Source.Tree, Node, Nodes.Kind.Variadic) >= 0 then
             '...'
           else

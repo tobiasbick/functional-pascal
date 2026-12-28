@@ -13,12 +13,14 @@
   ],
   "references": [
     "../../../../src/fpas/compiler/compiler-source.fpasproj",
+    "../../../../src/fpas/compiler/compiler-numerics.fpasproj",
     "../../../../src/fpas/compiler/compiler-format.fpasproj",
     "../../../../src/fpas/compiler/compiler-syntax.fpasproj",
     "../../../../src/fpas/compiler/compiler-workspace.fpasproj",
     "../../../../src/fpas/compiler/compiler-semantic.fpasproj",
     "../../../../src/fpas/compiler/compiler-ssa.fpasproj",
     "../../../../src/fpas/compiler/compiler-backend.fpasproj",
-    "../../../../src/fpas/compiler/compiler-analysis.fpasproj"
+    "../../../../src/fpas/compiler/compiler-analysis.fpasproj",
+    "../../../../src/fpas/compiler/compiler-cli.fpasproj"
   ]
 }

@@ -26,8 +26,6 @@ begin
 end function;
 
 procedure Run();
-requires true;
-ensures true;
 begin
   const Size: Console.Dimensions := Console.Dimensions(Columns := 24, Rows := 1);
   var State: Headless.Session of (int64, int64, string) := Headless.Start(

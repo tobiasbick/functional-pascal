@@ -16,7 +16,10 @@ end record;
 // Decode the UTF-8 half-open Start to Past byte range of Source for display.
 public function Decode(Source: array of uint8; Start: int64; Past: int64): string;
 begin
-  return Utf8.DecodeSlice(Source, Start, Past - Start).Unwrap();
+  return case Utf8.DecodeSlice(Source, Start, Past - Start) of
+    when Ok(const Text: string): Text;
+    when Error(_): '';
+  end case;
 end function;
 
 // Return the end of the range Start to Past in Source capped at Limit bytes and aligned to a UTF-8

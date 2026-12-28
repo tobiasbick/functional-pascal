@@ -29,9 +29,12 @@ public const Groups: array of string := [
   'arrays',
   'dictionary',
   'schema',
+  'json',
+  'numbers',
   'heap',
   'lifetimes',
   'lifetimes-serial',
+  'execution',
   'crypto',
   'encoding',
   'math',
@@ -48,6 +51,7 @@ public const Groups: array of string := [
   'units',
   'units-vectors',
   'images',
+  'font-raster',
   'audio-codecs',
   'net',
   'game',
@@ -114,8 +118,10 @@ begin
     return 'benchmarks/std/geography/geography.fpasproj';
   elsif Name = 'astronomy' then
     return 'benchmarks/std/astronomy/astronomy.fpasproj';
-  elsif Name in ['regex', 'schema', 'search', 'strings', 'unicode'] then
+  elsif Name in ['json', 'numbers', 'regex', 'schema', 'search', 'strings', 'unicode'] then
     return 'benchmarks/std/text/' + Name + '.fpasproj';
+  elsif Name = 'execution' then
+    return 'benchmarks/std/execution/execution.fpasproj';
   elsif Name = 'time' then
     return 'benchmarks/std/time/time.fpasproj';
   elsif Name = 'units' then
@@ -124,6 +130,8 @@ begin
     return 'benchmarks/std/units/vectors.fpasproj';
   elsif Name = 'images' then
     return 'benchmarks/std/graphics/images.fpasproj';
+  elsif Name = 'font-raster' then
+    return 'benchmarks/std/graphics/font-raster.fpasproj';
   elsif Name = 'audio-codecs' then
     return 'benchmarks/std/audio/codecs.fpasproj';
   elsif Name = 'net' then
@@ -356,11 +364,17 @@ begin
   if Name = 'unicode' then
     return ['unicode-ascii', 'unicode-mixed', 'utf8-ascii', 'utf8-mixed', 'unicode-category'];
   elsif Name = 'tui' then
-    return ['tui', 'tui-clip', 'tui-encode'];
+    return ['tui', 'tui-clip', 'tui-encode', 'tui-layout', 'tui-diff', 'tui-editor'];
   elsif Name = 'collections' then
     return ['collections', 'tree-map', 'list-set', 'list-history', 'priority-queue', 'list-large'];
   elsif Name = 'schema' then
     return ['schema', 'schema-unique'];
+  elsif Name = 'json' then
+    return ['json-parse', 'json-serialize', 'json-lines'];
+  elsif Name = 'numbers' then
+    return ['format-int', 'format-real', 'parse-int', 'parse-real'];
+  elsif Name = 'execution' then
+    return ['exec-tasks', 'exec-actors-tell', 'exec-actors-ask'];
   elsif Name = 'regex' then
     return ['regex', 'regex-miss'];
   elsif Name = 'gzip' then
@@ -374,7 +388,8 @@ begin
   elsif Name = 'atomics' then
     return [
       'atomic-mailbox', 'atomic-fpas', 'atomic-raw', 'atomic-fpasm',
-      'atomic-cas-fpas', 'atomic-cas-fpasm'
+      'atomic-cas-fpas', 'atomic-cas-fpasm',
+      'atomic-fpas-shared', 'atomic-fpasm-shared', 'atomic-cas-fpasm-shared'
     ];
   elsif Name = 'search' then
     return [
@@ -403,9 +418,20 @@ begin
   elsif Name = 'lifetimes-serial' then
     return ['serial-read-wide', 'serial-release-wide', 'serial-mvu-headless'];
   elsif Name = 'images' then
-    return ['png-decode', 'png-none', 'png-up', 'png-average', 'png-paeth', 'jpeg-decode'];
+    return [
+      'png-decode', 'png-none', 'png-up', 'png-average', 'png-paeth', 'jpeg-decode',
+      'png-large', 'png-adam7'
+    ];
+  elsif Name = 'font-raster' then
+    return ['truetype-coverage', 'truetype-sdf'];
   elsif Name = 'audio-codecs' then
-    return ['wav-decode', 'flac-decode', 'mp3-decode'];
+    return ['wav-decode', 'flac-decode', 'mp3-decode', 'audio-stream-seek'];
+  elsif Name = 'time' then
+    return ['time', 'time-rfc3339', 'time-zones'];
+  elsif Name = 'game' then
+    return ['game-nav', 'game-physics', 'game-scene', 'game-ui'];
+  elsif Name = 'signal' then
+    return ['signal-fft-1k', 'signal-fft-16k', 'signal-fir', 'signal-biquad', 'signal-convolve'];
   elsif Name = 'net' then
     return ['net', 'net-sse', 'net-multipart'];
   elsif Name <> 'values' then

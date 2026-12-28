@@ -52,7 +52,7 @@ begin
     (cast Math.Ulp(Math.MaxFinite) as float128) * 0.5;
   const UnderflowLimit: float128 := (cast Math.MinPositive as float128) * 0.5;
   const Magnitude: float128 := Abs128(Candidate);
-  if (Magnitude >= OverflowLimit) or (Magnitude <= UnderflowLimit) then
+  if not (Magnitude < OverflowLimit) or (Magnitude <= UnderflowLimit) then
     return Error(UnitError.OutOfRange);
   end if;
 
@@ -72,7 +72,7 @@ begin
     (cast Math.Ulp(Math.MaxFinite) as float128) * 0.5;
   const UnderflowLimit: float128 := (cast Math.MinPositive as float128) * 0.5;
   const Magnitude: float128 := Abs128(Candidate);
-  if Magnitude >= OverflowLimit then
+  if not (Magnitude < OverflowLimit) then
     return Error(UnitError.OutOfRange);
   end if;
 

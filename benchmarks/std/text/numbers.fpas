@@ -1,0 +1,276 @@
+// [Documentation](../../../docs/pascal/program-structure/cli/benchmarks.md#workloads)
+
+program BenchNumbers;
+
+uses Std.Console as Console;
+uses Std.Process as Process;
+uses Std.Text.Format as Format;
+uses Std.Text.Parse as Parse;
+
+const ChecksumMod: int64 := 1000000007;
+
+function MixChecksum(Current: int64; Delta: int64): int64;
+begin
+  const Normalized: int64 := Delta mod ChecksumMod;
+  const Adjusted: int64 := if Normalized < 0 then
+    Normalized + ChecksumMod
+  else
+    Normalized
+  end if;
+  return (Current * 31 + Adjusted) mod ChecksumMod;
+end function;
+
+function SelectedCase(Args: array of string): string;
+begin
+  for Arg: string in Args do
+    if Arg <> '--quick' then
+      return Arg;
+    end if;
+  end for;
+
+  return 'format-int';
+end function;
+
+function FormatInt(Rounds: int64): int64;
+begin
+  const Bases: array of Format.Radix := [
+    Format.Radix.Decimal,
+    Format.Radix.Hexadecimal,
+    Format.Radix.Octal,
+    Format.Radix.Binary
+  ];
+  const Signed: array of int64 := [
+    0, 1, -1, 42, -123456789, 2147483647, -2147483648,
+    9223372036854775807, -9223372036854775808
+  ];
+  const Unsigned: array of uint64 := [
+    0, 255, 65535, 1000000007, 18446744073709551615
+  ];
+  var Sum: int64 := 0;
+  for Round: int64 := 0 to Rounds - 1 do
+    const Base: Format.Radix := Bases[Round mod Bases.Length()];
+    const Offset: int64 := Round * 131;
+    for Value: int64 in Signed do
+      const Text: string := Format.Int64(
+        if (Value > -9223372036854775808 + Offset) and (Value < 9223372036854775807 - Offset) then
+          Value + Offset
+        else
+          Value
+        end if,
+        Base
+      );
+      Sum := MixChecksum(Sum, Text.Length());
+      Sum := MixChecksum(Sum, cast Text[Text.Length() - 1] as int64);
+    end for;
+
+    for Value: uint64 in Unsigned do
+      const Text: string := Format.UInt64(Value xor cast Offset as uint64, Base);
+      Sum := MixChecksum(Sum, Text.Length());
+      Sum := MixChecksum(Sum, cast Text[0] as int64);
+    end for;
+
+    const Wide: int128 := cast (Round * 997 + 1) as int128 * 1000000000000000000;
+    const WideText: string := Format.Int128(Wide, Format.Radix.Decimal);
+    Sum := MixChecksum(Sum, WideText.Length());
+  end for;
+
+  return Sum;
+end function;
+
+function FormatReal(Rounds: int64): int64;
+begin
+  const Values: array of float64 := [
+    0.0, -0.0, 1.0, -3.141592653589793, 2.718281828459045,
+    123456.789012345, 0.00000123456789, 1.0e20, -9.87654321e-12
+  ];
+  const Decimals: array of decimal := [
+    0.0, 19.99, -123456789.0123456789, 3.14159265358979323846
+  ];
+  var Sum: int64 := 0;
+  for Round: int64 := 0 to Rounds - 1 do
+    const Scale: float64 := 1.0 + cast (Round mod 17) as float64 * 0.125;
+    for Value: float64 in Values do
+      const Scaled: float64 := Value * Scale;
+      const Rt: string := Format.Float64(Scaled, Format.RealStyle.RoundTrip);
+      const Fixed: string := Format.Float64(Scaled, Format.RealStyle.Fixed(6));
+      const Sci: string := Format.Float64(Scaled, Format.RealStyle.Scientific(8));
+      const Narrow: string := Format.Float32(cast Scaled as float32, Format.RealStyle.RoundTrip);
+      Sum := MixChecksum(Sum, Rt.Length());
+      Sum := MixChecksum(Sum, Fixed.Length());
+      Sum := MixChecksum(Sum, Sci.Length());
+      Sum := MixChecksum(Sum, Narrow.Length());
+    end for;
+
+    for Value: decimal in Decimals do
+      const Text: string := Format.Decimal(Value, Format.RealStyle.Fixed(8));
+      Sum := MixChecksum(Sum, Text.Length());
+    end for;
+  end for;
+
+  return Sum;
+end function;
+
+function ParseInt(Rounds: int64): int64;
+begin
+  const DecTexts: array of string := [
+    '0', '42', '-123456789', '2147483647', '-2147483648',
+    '9223372036854775807', '-9223372036854775808'
+  ];
+  const HexTexts: array of string := ['0', 'ff', '-deadbeef', '7fffffffffffffff'];
+  const BinTexts: array of string := ['0', '101010', '-1111111100001111'];
+  const OctTexts: array of string := ['0', '755', '-12345670'];
+  const U64Texts: array of string := ['0', '1000000007', '18446744073709551615'];
+  const WideTexts: array of string := [
+    '170141183460469231731687303715884105727',
+    '-170141183460469231731687303715884105728'
+  ];
+  var Sum: int64 := 0;
+  for Round: int64 := 0 to Rounds - 1 do
+    for Text: string in DecTexts do
+      const Value: int64 := Parse.Int64(Text, Format.Radix.Decimal).Unwrap();
+      Sum := MixChecksum(Sum, cast (Value and $FFFF) as int64);
+    end for;
+
+    for Text: string in HexTexts do
+      const Value: int64 := Parse.Int64(Text, Format.Radix.Hexadecimal).Unwrap();
+      Sum := MixChecksum(Sum, cast (Value and $FFFF) as int64);
+    end for;
+
+    for Text: string in BinTexts do
+      const Value: int64 := Parse.Int64(Text, Format.Radix.Binary).Unwrap();
+      Sum := MixChecksum(Sum, cast (Value and $FFFF) as int64);
+    end for;
+
+    for Text: string in OctTexts do
+      const Value: int64 := Parse.Int64(Text, Format.Radix.Octal).Unwrap();
+      Sum := MixChecksum(Sum, cast (Value and $FFFF) as int64);
+    end for;
+
+    for Text: string in U64Texts do
+      const Value: uint64 := Parse.UInt64(Text, Format.Radix.Decimal).Unwrap();
+      Sum := MixChecksum(Sum, cast (Value and $FFFF) as int64);
+    end for;
+
+    for Text: string in WideTexts do
+      const Value: int128 := Parse.Int128(Text, Format.Radix.Decimal).Unwrap();
+      Sum := MixChecksum(Sum, cast (Value mod 65521) as int64);
+    end for;
+  end for;
+
+  return Sum;
+end function;
+
+function ParseReal(Rounds: int64): int64;
+begin
+  const FloatTexts: array of string := [
+    '0', '-0.0', '1', '-3.141592653589793', '2.718281828459045',
+    '123456.789012345', '1.23456789e-6', '1.0e20', '-9.87654321e-12',
+    '5e-324', '1.7976931348623157e308', '0.1', '0.2', '0.3'
+  ];
+  const Float32Texts: array of string := [
+    '0', '-3.1415927', '123456.789', '1.2345679e-6', '1.0e20', '-9.876543e-12'
+  ];
+  const DecTexts: array of string := [
+    '0.0', '19.99', '-123456789.0123456789', '3.14159265358979323846'
+  ];
+  var Sum: int64 := 0;
+  for Round: int64 := 0 to Rounds - 1 do
+    for Text: string in FloatTexts do
+      const Value64: float64 := Parse.Float64(Text).Unwrap();
+      Sum := MixChecksum(
+        Sum, if Value64 >= 0.0 then
+          1
+        else
+          2
+        end if
+      );
+      const Bucket: int64 := if Value64 > 1.0e10 then
+        5
+      elsif Value64 > 10.0 then
+        4
+      elsif Value64 > 1.0 then
+        3
+      elsif Value64 > 0.0 then
+        2
+      elsif Value64 = 0.0 then
+        1
+      elsif Value64 > -1.0 then
+        -1
+      else
+        -2
+      end if;
+      Sum := MixChecksum(Sum, Bucket);
+    end for;
+
+    for Text: string in Float32Texts do
+      const Value32: float32 := Parse.Float32(Text).Unwrap();
+      Sum := MixChecksum(
+        Sum, if Value32 >= 0.0 then
+          3
+        else
+          5
+        end if
+      );
+    end for;
+
+    for Text: string in DecTexts do
+      const Value: decimal := Parse.Decimal(Text).Unwrap();
+      Sum := MixChecksum(
+        Sum, if Value >= 0.0 then
+          7
+        else
+          11
+        end if
+      );
+    end for;
+  end for;
+
+  return Sum;
+end function;
+
+begin
+  const Args: array of string := Process.Arguments();
+  const Quick: boolean := '--quick' in Args;
+  const Name: string := SelectedCase(Args);
+  var Checksum: int64 := 0;
+  if Name = 'format-int' then
+    Checksum := FormatInt(
+      if Quick then
+        64
+      else
+        2048
+      end if
+    );
+  elsif Name = 'format-real' then
+    Checksum := FormatReal(
+      if Quick then
+        32
+      else
+        512
+      end if
+    );
+  elsif Name = 'parse-int' then
+    Checksum := ParseInt(
+      if Quick then
+        64
+      else
+        2048
+      end if
+    );
+  elsif Name = 'parse-real' then
+    Checksum := ParseReal(
+      if Quick then
+        32
+      else
+        512
+      end if
+    );
+  else
+    panic('Unknown numbers benchmark case: ' + Name);
+  end if;
+
+  Console.WriteLn($"checksum={Checksum}");
+end;
+
+end program;
+

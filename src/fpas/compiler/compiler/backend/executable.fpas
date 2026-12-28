@@ -125,6 +125,7 @@ begin
   var State: Mem.Address := Mem.NullAddress;
   const Invalid: string := Prepare(var Prog, var State);
   if Invalid <> '' then
+    ObjectLink.Reset();
     return Invalid;
   end if;
 

@@ -29,7 +29,7 @@ begin
 
     if Token.Word in ['(', '['] then
       Depth := Depth + 1;
-    elsif Token.Word in [')', ']'] then
+    elsif (Token.Word in [')', ']']) and (Depth > 0) then
       Depth := Depth - 1;
     end if;
 

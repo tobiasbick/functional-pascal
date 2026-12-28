@@ -42,20 +42,9 @@ static FpasBits power_of_two(unsigned int exponent)
     return (FpasBits){.high = UINT64_C(1) << (exponent - 64)};
 }
 
-static FpasBits narrow(FpasBits bits, unsigned int width)
-{
-    if (width <= 64) {
-        bits.high = 0;
-        if (width < 64) {
-            bits.low &= (UINT64_C(1) << width) - 1;
-        }
-    }
-    return bits;
-}
-
 bool fpas_integer_bits_valid(const FpasIntegerType *type, FpasBits bits)
 {
-    return compare_bits(narrow(bits, type->width), bits) == 0;
+    return compare_bits(fpas_integer_narrow(bits, type->width), bits) == 0;
 }
 
 static FpasBits subtract_bits(FpasBits left, FpasBits right)
@@ -67,7 +56,7 @@ static FpasBits subtract_bits(FpasBits left, FpasBits right)
 static SignedMagnitude unpack(const FpasIntegerType *type, FpasBits bits)
 {
     bool negative = type->is_signed && compare_bits(bits, power_of_two(type->width - 1)) >= 0;
-    FpasBits magnitude = negative ? narrow(subtract_bits((FpasBits){0}, bits), type->width) : bits;
+    FpasBits magnitude = negative ? fpas_integer_narrow(subtract_bits((FpasBits){0}, bits), type->width) : bits;
     return (SignedMagnitude){magnitude, negative};
 }
 
@@ -78,7 +67,7 @@ static bool pack(const FpasIntegerType *type, SignedMagnitude value, FpasBits *r
         if (!type->is_signed || compare_bits(value.magnitude, power_of_two(type->width - 1)) > 0) {
             return false;
         }
-        *result = narrow(subtract_bits((FpasBits){0}, value.magnitude), type->width);
+        *result = fpas_integer_narrow(subtract_bits((FpasBits){0}, value.magnitude), type->width);
         return true;
     }
 

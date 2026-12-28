@@ -1,0 +1,233 @@
+// [Documentation](../../../docs/pascal/program-structure/cli/benchmarks.md#workloads)
+
+program BenchJson;
+
+uses Std.Console as Console;
+uses Std.Process as Process;
+uses Std.Text.Builder as Builder;
+uses Std.Text.Format as Format;
+uses Std.Text.Json as Json;
+uses Std.Text.Json.Lines as JsonLines;
+
+const ChecksumMod: int64 := 1000000007;
+
+function MixChecksum(Current: int64; Delta: int64): int64;
+begin
+  const Normalized: int64 := Delta mod ChecksumMod;
+  const Adjusted: int64 := if Normalized < 0 then
+    Normalized + ChecksumMod
+  else
+    Normalized
+  end if;
+  return (Current * 31 + Adjusted) mod ChecksumMod;
+end function;
+
+function SelectedCase(Args: array of string): string;
+begin
+  for Arg: string in Args do
+    if Arg <> '--quick' then
+      return Arg;
+    end if;
+  end for;
+
+  return 'json-parse';
+end function;
+
+procedure AppendRecord(var Out: Builder.Buffer; Index: int64);
+begin
+  const Whole: int64 := (Index * 37) mod 997;
+  const Frac: int64 := (Index * 19) mod 100;
+  const Suffix: string := if (Index mod 3) = 0 then
+    'Grüße-αβγ'
+  elsif (Index mod 3) = 1 then
+    '日本語-ok'
+  else
+    'metric-🙂'
+  end if;
+  const Label: string := 'rec-' + Format.Int64(Index, Format.Radix.Decimal) + '-"q"\\p\t' + Suffix;
+  Builder.Append(var Out, '{"id":');
+  Builder.Append(var Out, Format.Int64(Index + 1000, Format.Radix.Decimal));
+  Builder.Append(var Out, ',"ok":');
+  Builder.Append(
+    var Out, if (Index mod 2) = 0 then
+      'true'
+    else
+      'false'
+    end if
+  );
+  Builder.Append(var Out, ',"note":');
+  Builder.Append(
+    var Out, if (Index mod 5) = 0 then
+      'null'
+    else
+      Json.Quote(Label)
+    end if
+  );
+  Builder.Append(var Out, ',"score":');
+  Builder.Append(var Out, Format.Int64(Whole, Format.Radix.Decimal));
+  Builder.Append(var Out, '.');
+  if Frac < 10 then
+    Builder.Append(var Out, '0');
+  end if;
+
+  Builder.Append(var Out, Format.Int64(Frac, Format.Radix.Decimal));
+  Builder.Append(var Out, ',"meta":{"zone":"eu-central","rank":');
+  Builder.Append(var Out, Format.Int64((Index * 13) mod 251, Format.Radix.Decimal));
+  Builder.Append(var Out, ',"tags":["alpha","');
+  Builder.Append(var Out, Suffix);
+  Builder.Append(var Out, '"],"values":[');
+  Builder.Append(var Out, Format.Int64(Index, Format.Radix.Decimal));
+  Builder.Append(var Out, ',');
+  Builder.Append(var Out, Format.Int64(Index * 3 + 1, Format.Radix.Decimal));
+  Builder.Append(var Out, ',');
+  Builder.Append(var Out, Format.Float64(cast Index as float64 * 0.25, Format.RealStyle.Fixed(2)));
+  Builder.Append(var Out, ']}}');
+end procedure;
+
+// Build an approximately 64 KiB nested UTF-8 JSON document.
+function BuildDocument(): array of uint8;
+begin
+  var Out: Builder.Buffer := Builder.Empty();
+  Builder.Append(var Out, '{"version":1,"source":"bench\"suite\\v1","records":[');
+  for Index: int64 := 0 to 319 do
+    if Index > 0 then
+      Builder.Append(var Out, ',');
+    end if;
+
+    AppendRecord(var Out, Index);
+  end for;
+
+  Builder.Append(var Out, ']}');
+  return Builder.Finish(Out).ToUtf8Bytes();
+end function;
+
+// Build an approximately 64 KiB NDJSON byte stream.
+function BuildNdjson(): array of uint8;
+begin
+  var Out: Builder.Buffer := Builder.Empty();
+  for Index: int64 := 0 to 319 do
+    AppendRecord(var Out, Index);
+    Builder.Append(var Out, #10);
+  end for;
+
+  return Builder.Finish(Out).ToUtf8Bytes();
+end function;
+
+function RunParse(Rounds: int64): int64;
+begin
+  const Payload: array of uint8 := BuildDocument();
+  var Sum: int64 := MixChecksum(0, Payload.Length());
+  for Round: int64 := 0 to Rounds - 1 do
+    const Doc: Json.JsonDocument := Json.Parse(Payload).Unwrap();
+    const RecordsNode: int64 := Json.Field(Doc, Doc.Root, 'records').Unwrap();
+    const FirstNode: int64 := Json.Item(Doc, RecordsNode, Round mod 320).Unwrap();
+    const IdNode: int64 := Json.Field(Doc, FirstNode, 'id').Unwrap();
+    const Id: int64 := Json.TryToInt64(Doc.GetNode(IdNode).Value).Unwrap();
+    Sum := MixChecksum(Sum, Doc.NodeCount());
+    Sum := MixChecksum(Sum, Id);
+  end for;
+
+  return Sum;
+end function;
+
+function RunSerialize(Rounds: int64): int64;
+begin
+  const Payload: array of uint8 := BuildDocument();
+  const Doc: Json.JsonDocument := Json.Parse(Payload).Unwrap();
+  var Sum: int64 := MixChecksum(0, Doc.NodeCount());
+  for Round: int64 := 0 to Rounds - 1 do
+    const Text: string := Json.Serialize(Doc);
+    const Encoded: array of uint8 := Text.ToUtf8Bytes();
+    Sum := MixChecksum(Sum, Encoded.Length());
+    Sum := MixChecksum(Sum, cast Encoded[Round mod Encoded.Length()] as int64);
+  end for;
+
+  return Sum;
+end function;
+
+function RunLines(Rounds: int64): int64;
+begin
+  const Stream: array of uint8 := BuildNdjson();
+  const ChunkSize: int64 := 257;
+  var Sum: int64 := MixChecksum(0, Stream.Length());
+  for Round: int64 := 0 to Rounds - 1 do
+    var Reader: JsonLines.Reader := JsonLines.Reader();
+    var Offset: int64 := 0;
+    var Count: int64 := 0;
+    while Offset < Stream.Length() do
+      const Stop: int64 := if Offset + ChunkSize < Stream.Length() then
+        Offset + ChunkSize
+      else
+        Stream.Length()
+      end if;
+      const Chunk: array of uint8 := Stream[Offset..Stop - 1];
+      var Cursor: int64 := 0;
+      while Cursor < Chunk.Length() do
+        case JsonLines.Feed(var Reader, Chunk, var Cursor).Unwrap() of
+          when Some(const Doc: Json.JsonDocument):
+            Count := Count + 1;
+            Sum := MixChecksum(Sum, Doc.NodeCount());
+          when None:
+            null;
+        end case;
+      end while;
+
+      Offset := Stop;
+    end while;
+
+    case JsonLines.Finish(var Reader).Unwrap() of
+      when Some(const Doc: Json.JsonDocument):
+        Count := Count + 1;
+        Sum := MixChecksum(Sum, Doc.NodeCount());
+      when None:
+        null;
+    end case;
+
+    if Count <> 320 then
+      panic('Unexpected NDJSON record count');
+    end if;
+
+    Sum := MixChecksum(Sum, Count);
+  end for;
+
+  return Sum;
+end function;
+
+begin
+  const Args: array of string := Process.Arguments();
+  const Quick: boolean := '--quick' in Args;
+  const Name: string := SelectedCase(Args);
+  var Checksum: int64 := 0;
+  if Name = 'json-parse' then
+    Checksum := RunParse(
+      if Quick then
+        2
+      else
+        24
+      end if
+    );
+  elsif Name = 'json-serialize' then
+    Checksum := RunSerialize(
+      if Quick then
+        2
+      else
+        24
+      end if
+    );
+  elsif Name = 'json-lines' then
+    Checksum := RunLines(
+      if Quick then
+        2
+      else
+        16
+      end if
+    );
+  else
+    panic('Unknown json benchmark case: ' + Name);
+  end if;
+
+  Console.WriteLn($"checksum={Checksum}");
+end;
+
+end program;
+

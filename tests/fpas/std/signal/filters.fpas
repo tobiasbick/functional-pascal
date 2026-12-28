@@ -547,5 +547,256 @@ begin
   Assert.LessThan(StopbandAmp / PassbandAmp, 0.06);
 end procedure;
 
+@Test.Fact(
+  'Biquad and FIR enforce bounds, coefficients accessor, uninitialized guards, overflow, and 1-tap tail'
+)
+procedure FilterBoundsOverflowAndUninitializedGuards();
+begin
+  const MaxInt64: int64 := 9223372036854775807;
+  const Rate: Units.Frequency := Units.Frequency.FromHertz(48000.0);
+  const ZeroRate: Units.Frequency := Units.Frequency.FromHertz(0.0);
+  const ValidCutoff: Units.Frequency := Units.Frequency.FromHertz(1000.0);
+  const Nyquist: Units.Frequency := Units.Frequency.FromHertz(24000.0);
+
+  // LowPass / HighPass sample-rate, cutoff/Nyquist, and quality bounds.
+  Assert.IsTrue(
+    IsSignalErrorKind(
+      ExpectSignalError(Signal.BiquadCoefficients.LowPass(ValidCutoff, ZeroRate, 0.707)),
+      Signal.SignalError.InvalidSampleRate
+    )
+  );
+  Assert.IsTrue(
+    IsSignalErrorKind(
+      ExpectSignalError(Signal.BiquadCoefficients.HighPass(ValidCutoff, ZeroRate, 0.707)),
+      Signal.SignalError.InvalidSampleRate
+    )
+  );
+  Assert.IsTrue(
+    IsSignalErrorKind(
+      ExpectSignalError(Signal.BiquadCoefficients.LowPass(ZeroRate, Rate, 0.707)),
+      Signal.SignalError.OutOfRange
+    )
+  );
+  Assert.IsTrue(
+    IsSignalErrorKind(
+      ExpectSignalError(Signal.BiquadCoefficients.LowPass(Nyquist, Rate, 0.707)),
+      Signal.SignalError.OutOfRange
+    )
+  );
+  Assert.IsTrue(
+    IsSignalErrorKind(
+      ExpectSignalError(Signal.BiquadCoefficients.LowPass(ValidCutoff, Rate, 0.0)),
+      Signal.SignalError.OutOfRange
+    )
+  );
+  Assert.IsTrue(
+    IsSignalErrorKind(
+      ExpectSignalError(Signal.BiquadCoefficients.LowPass(ValidCutoff, Rate, -1.0)),
+      Signal.SignalError.OutOfRange
+    )
+  );
+  Assert.IsTrue(
+    IsSignalErrorKind(
+      ExpectSignalError(Signal.BiquadCoefficients.HighPass(ZeroRate, Rate, 0.707)),
+      Signal.SignalError.OutOfRange
+    )
+  );
+  Assert.IsTrue(
+    IsSignalErrorKind(
+      ExpectSignalError(Signal.BiquadCoefficients.HighPass(Nyquist, Rate, 0.707)),
+      Signal.SignalError.OutOfRange
+    )
+  );
+  Assert.IsTrue(
+    IsSignalErrorKind(
+      ExpectSignalError(Signal.BiquadCoefficients.HighPass(ValidCutoff, Rate, 0.0)),
+      Signal.SignalError.OutOfRange
+    )
+  );
+  Assert.IsTrue(
+    IsSignalErrorKind(
+      ExpectSignalError(Signal.BiquadCoefficients.HighPass(ValidCutoff, Rate, -0.5)),
+      Signal.SignalError.OutOfRange
+    )
+  );
+
+  // BiquadFilter.Coefficients accessor returns exact stored coefficients.
+  const Coeffs: Signal.BiquadCoefficients := Signal.BiquadCoefficients.LowPass(
+    ValidCutoff,
+    Rate,
+    0.7071067811865476
+  ).Unwrap();
+  var Bq: Signal.BiquadFilter := Signal.BiquadFilter.Create(Coeffs, 2).Unwrap();
+  Assert.Equal(Coeffs, Bq.Coefficients());
+
+  // BiquadFilter.Create rejects channels=0 and unstable raw coefficients.
+  Assert.IsTrue(
+    IsSignalErrorKind(
+      ExpectSignalError(Signal.BiquadFilter.Create(Coeffs, 0)),
+      Signal.SignalError.InvalidChannelCount
+    )
+  );
+  const UnstableRaw: Signal.BiquadCoefficients := Signal.BiquadCoefficients(
+    B0 := 1.0,
+    B1 := 0.0,
+    B2 := 0.0,
+    A1 := 0.0,
+    A2 := 1.0
+  );
+  Assert.IsFalse(UnstableRaw.IsStable());
+  Assert.IsTrue(
+    IsSignalErrorKind(
+      ExpectSignalError(Signal.BiquadFilter.Create(UnstableRaw, 1)),
+      Signal.SignalError.UnstableFilter
+    )
+  );
+
+  // BiquadFilter negative frames, INT64_MAX overflow, and short buffer mismatches.
+  var Buf64: array of float64 := [0.0, 0.0];
+  var Buf32: array of float32 := [cast 0.0 as float32, cast 0.0 as float32];
+  Assert.IsTrue(
+    IsSignalErrorKind(
+      ExpectSignalError(Signal.BiquadFilter.ProcessInterleaved(var Bq, Buf64, -1, var Buf64)),
+      Signal.SignalError.InvalidFrameCount
+    )
+  );
+  Assert.IsTrue(
+    IsSignalErrorKind(
+      ExpectSignalError(Signal.BiquadFilter.ProcessInterleaved32(var Bq, Buf32, -1, var Buf32)),
+      Signal.SignalError.InvalidFrameCount
+    )
+  );
+  Assert.IsTrue(
+    IsSignalErrorKind(
+      ExpectSignalError(Signal.BiquadFilter.FlushInterleaved(var Bq, -1, var Buf64)),
+      Signal.SignalError.InvalidFrameCount
+    )
+  );
+  Assert.IsTrue(
+    IsSignalErrorKind(
+      ExpectSignalError(
+        Signal.BiquadFilter.ProcessInterleaved(var Bq, Buf64, MaxInt64, var Buf64)
+      ),
+      Signal.SignalError.OutOfRange
+    )
+  );
+  Assert.IsTrue(
+    IsSignalErrorKind(
+      ExpectSignalError(
+        Signal.BiquadFilter.ProcessInterleaved32(var Bq, Buf32, MaxInt64, var Buf32)
+      ),
+      Signal.SignalError.OutOfRange
+    )
+  );
+  Assert.IsTrue(
+    IsSignalErrorKind(
+      ExpectSignalError(Signal.BiquadFilter.FlushInterleaved(var Bq, MaxInt64, var Buf64)),
+      Signal.SignalError.OutOfRange
+    )
+  );
+  var Short64: array of float64 := [0.0];
+  var Short32: array of float32 := [cast 0.0 as float32];
+  Assert.IsTrue(
+    IsSignalErrorKind(
+      ExpectSignalError(Signal.BiquadFilter.ProcessInterleaved(var Bq, Short64, 1, var Buf64)),
+      Signal.SignalError.LengthMismatch(0, 0)
+    )
+  );
+  Assert.IsTrue(
+    IsSignalErrorKind(
+      ExpectSignalError(Signal.BiquadFilter.ProcessInterleaved(var Bq, Buf64, 1, var Short64)),
+      Signal.SignalError.LengthMismatch(0, 0)
+    )
+  );
+  Assert.IsTrue(
+    IsSignalErrorKind(
+      ExpectSignalError(Signal.BiquadFilter.ProcessInterleaved32(var Bq, Short32, 1, var Buf32)),
+      Signal.SignalError.LengthMismatch(0, 0)
+    )
+  );
+  Assert.IsTrue(
+    IsSignalErrorKind(
+      ExpectSignalError(Signal.BiquadFilter.ProcessInterleaved32(var Bq, Buf32, 1, var Short32)),
+      Signal.SignalError.LengthMismatch(0, 0)
+    )
+  );
+  Assert.IsTrue(
+    IsSignalErrorKind(
+      ExpectSignalError(Signal.BiquadFilter.FlushInterleaved(var Bq, 1, var Short64)),
+      Signal.SignalError.LengthMismatch(0, 0)
+    )
+  );
+
+  // FirFilter negative frames, INT64_MAX overflow, short buffer mismatch, and 1-tap TailFrames = 0.
+  var Fir2: Signal.FirFilter := Signal.FirFilter.Create([0.5, 0.25], 2).Unwrap();
+  Assert.IsTrue(
+    IsSignalErrorKind(
+      ExpectSignalError(Signal.FirFilter.ProcessInterleaved(var Fir2, Buf64, -1, var Buf64)),
+      Signal.SignalError.InvalidFrameCount
+    )
+  );
+  Assert.IsTrue(
+    IsSignalErrorKind(
+      ExpectSignalError(Signal.FirFilter.ProcessInterleaved32(var Fir2, Buf32, -1, var Buf32)),
+      Signal.SignalError.InvalidFrameCount
+    )
+  );
+  Assert.IsTrue(
+    IsSignalErrorKind(
+      ExpectSignalError(Signal.FirFilter.ProcessInterleaved(var Fir2, Buf64, MaxInt64, var Buf64)),
+      Signal.SignalError.OutOfRange
+    )
+  );
+  Assert.IsTrue(
+    IsSignalErrorKind(
+      ExpectSignalError(
+        Signal.FirFilter.ProcessInterleaved32(var Fir2, Buf32, MaxInt64, var Buf32)
+      ),
+      Signal.SignalError.OutOfRange
+    )
+  );
+  Assert.IsTrue(
+    IsSignalErrorKind(
+      ExpectSignalError(Signal.FirFilter.ProcessInterleaved(var Fir2, Short64, 1, var Buf64)),
+      Signal.SignalError.LengthMismatch(0, 0)
+    )
+  );
+  Assert.IsTrue(
+    IsSignalErrorKind(
+      ExpectSignalError(Signal.FirFilter.ProcessInterleaved(var Fir2, Buf64, 1, var Short64)),
+      Signal.SignalError.LengthMismatch(0, 0)
+    )
+  );
+  Assert.IsTrue(
+    IsSignalErrorKind(
+      ExpectSignalError(Signal.FirFilter.ProcessInterleaved32(var Fir2, Short32, 1, var Buf32)),
+      Signal.SignalError.LengthMismatch(0, 0)
+    )
+  );
+  Assert.IsTrue(
+    IsSignalErrorKind(
+      ExpectSignalError(Signal.FirFilter.ProcessInterleaved32(var Fir2, Buf32, 1, var Short32)),
+      Signal.SignalError.LengthMismatch(0, 0)
+    )
+  );
+  Assert.IsTrue(
+    IsSignalErrorKind(
+      ExpectSignalError(Signal.FirFilter.FlushInterleaved(var Fir2, var Short64)),
+      Signal.SignalError.LengthMismatch(0, 0)
+    )
+  );
+
+  // 1-tap FIR has TailFrames = 0, FlushInterleaved returns 0, DelaySnapshot returns [].
+  var FirOne: Signal.FirFilter := Signal.FirFilter.Create([2.0], 1).Unwrap();
+  Assert.Equal(0, FirOne.TailFrames());
+  var EmptyOut: array of float64 := [];
+  Assert.Equal(0, Signal.FirFilter.FlushInterleaved(var FirOne, var EmptyOut).Unwrap());
+  Assert.Equal(0, FirOne.DelaySnapshot(0).Unwrap().Length());
+  var OneIn: array of float64 := [1.5, -2.0];
+  var OneOut: array of float64 := [0.0, 0.0];
+  Assert.Equal(2, Signal.FirFilter.ProcessInterleaved(var FirOne, OneIn, 2, var OneOut).Unwrap());
+  AssertArrayNear([3.0, -4.0], OneOut, 1.0e-14);
+end procedure;
+
 end unit;
 

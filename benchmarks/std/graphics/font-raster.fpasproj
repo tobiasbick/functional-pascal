@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "name": "bench-font-raster",
+  "kind": "program",
+  "entry": "font-raster.fpas",
+  "output": "../../../build/benchmarks/bench-font-raster"
+}

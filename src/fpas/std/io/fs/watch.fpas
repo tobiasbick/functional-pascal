@@ -2,6 +2,7 @@
 
 unit Std.Io.Fs.Watch;
 
+uses Std.Collections.ArrayList as ArrayList;
 uses Std.Io.Fs as Fs;
 uses Std.Io.Fs.Directory as Directory;
 uses Std.Io.Fs.Native as Native;
@@ -57,7 +58,7 @@ begin
   if Raw.Length() mod 2 <> 0 then
     return Error(Fs.IoError.Other);
   end if;
-  var Changes: array of Change := [];
+  var Changes: ArrayList.Buffer of Change := ArrayList.Empty();
   for Index: int64 := 0 to Raw.Length() div 2 - 1 do
     var Kind: ChangeKind := ChangeKind.Rescan;
     case Raw[2 * Index] of
@@ -77,10 +78,10 @@ begin
         return Error(Fs.IoError.Other);
     end case;
 
-    Changes := Changes + [Change(Kind := Kind, RelativePath := Raw[2 * Index + 1])];
+    ArrayList.Append(var Changes, Change(Kind := Kind, RelativePath := Raw[2 * Index + 1]));
   end for;
 
-  return Ok(Changes);
+  return Ok(ArrayList.Finish(Changes));
 end function;
 
 // State for successive scans of the same directory. Initialize with Snapshot.
@@ -146,24 +147,24 @@ end function;
 
 function Delta(Old: TreeState; Current: TreeState): array of Change;
 begin
-  var Changes: array of Change := [];
+  var Changes: ArrayList.Buffer of Change := ArrayList.Empty();
   for Path: string in Old.Entries do
     if Path in Current.Entries then
       if Different(Old.Entries[Path], Current.Entries[Path]) then
-        Changes := Changes + [Change(Kind := ChangeKind.Modified, RelativePath := Path)];
+        ArrayList.Append(var Changes, Change(Kind := ChangeKind.Modified, RelativePath := Path));
       end if;
     else
-      Changes := Changes + [Change(Kind := ChangeKind.Removed, RelativePath := Path)];
+      ArrayList.Append(var Changes, Change(Kind := ChangeKind.Removed, RelativePath := Path));
     end if;
   end for;
 
   for Path: string in Current.Entries do
     if not (Path in Old.Entries) then
-      Changes := Changes + [Change(Kind := ChangeKind.Added, RelativePath := Path)];
+      ArrayList.Append(var Changes, Change(Kind := ChangeKind.Added, RelativePath := Path));
     end if;
   end for;
 
-  return Changes;
+  return ArrayList.Finish(Changes);
 end function;
 
 // Wait for changes since State. Wake is an open watch on the same root.

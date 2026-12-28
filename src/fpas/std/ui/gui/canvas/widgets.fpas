@@ -2,6 +2,7 @@
 
 unit Std.Ui.Gui.Canvas.Widgets;
 
+uses Std.Collections.ArrayList as ArrayList;
 uses Std.Interop.C as C;
 uses Std.Ui.Gui.Canvas as D;
 uses Std.Ui.Gui.Canvas.Bars.Widgets as Bars;
@@ -27,10 +28,10 @@ begin
   Nav.Text(Ui, Bars.Text(Ui, Value), Style.Address());
 end procedure;
 
-procedure CameraChange(Before: D.Camera; After: D.Camera; var Changes: array of D.Event);
+procedure CameraChange(Before: D.Camera; After: D.Camera; var Changes: ArrayList.Buffer of D.Event);
 begin
   if (Before.X <> After.X) or (Before.Y <> After.Y) or (Before.Zoom <> After.Zoom) then
-    Changes := Changes + [D.Event.Moved(After)];
+    ArrayList.Append(var Changes, D.Event.Moved(After));
   end if;
 end procedure;
 
@@ -105,7 +106,7 @@ public function Graph(
   Layers: boolean
 ): array of D.Event;
 begin
-  var Changes: array of D.Event := [];
+  var ChangesBuf: ArrayList.Buffer of D.Event := ArrayList.Empty();
   using const Camera: C.Block of D.Camera := C.Allocate(1);
   Camera.Store(0, View);
   Bars.Box(
@@ -119,15 +120,23 @@ begin
     )
   );
   var Style: N.GraphStyle := N.GraphStyle(Height := Fixed(Height), NoGrid := not Grid);
-  var First: D.Bounds := Nodes[0].Area;
-  var Last: D.Bounds := Nodes[Nodes.Length() - 1].Area;
+  var First: D.Bounds := if Nodes.Length() > 0 then
+    Nodes[0].Area
+  else
+    D.Bounds()
+  end if;
+  var Last: D.Bounds := if Nodes.Length() > 0 then
+    Nodes[Nodes.Length() - 1].Area
+  else
+    D.Bounds()
+  end if;
   if N.Graph(Ui, Bars.Text(Ui, Id), Camera.Address(), var Style) then
     for K: int64 := 0 to Nodes.Length() - 1 do
       const Node: D.Node := Nodes[K];
       var Area: D.Bounds := Node.Area;
       DrawNode(Ui, Node, var Area);
       if (Area.X <> Node.Area.X) or (Area.Y <> Node.Area.Y) then
-        Changes := Changes + [D.Event.Positioned(Node.Id, Area.X, Area.Y)];
+        ArrayList.Append(var ChangesBuf, D.Event.Positioned(Node.Id, Area.X, Area.Y));
       end if;
 
       if K = 0 then
@@ -176,16 +185,16 @@ begin
   );
   discard N.Rail(Ui, Bars.Text(Ui, 'zoom'), Camera.Address(), var Rail);
   if (Grid <> Flags.Load(0)) or (Layers <> Flags.Load(1)) then
-    Changes := Changes + [D.Event.Options(Flags.Load(0), Flags.Load(1))];
+    ArrayList.Append(var ChangesBuf, D.Event.Options(Flags.Load(0), Flags.Load(1)));
   end if;
 
-  CameraChange(View, Camera.Load(0), var Changes);
+  CameraChange(View, Camera.Load(0), var ChangesBuf);
   People(Ui, Camera.Address(), Users);
   R.EndBox(Ui);
-  return Changes;
+  return ArrayList.Finish(ChangesBuf);
 end function;
 
-function DrawCard(Ui: R.Context; Card: D.Card; var Changes: array of D.Event): D.Bounds;
+function DrawCard(Ui: R.Context; Card: D.Card; var Changes: ArrayList.Buffer of D.Event): D.Bounds;
 begin
   var Style: N.CardStyle := N.CardStyle(
     Tone := Card.Tone, Radius := if Card.Pill then
@@ -229,29 +238,29 @@ begin
     Card.Area.Width) or (Area.Height <> Card.Area.Height)
   then
     Next.Area := Area;
-    Changes := Changes + [D.Event.Edited(Next)];
+    ArrayList.Append(var Changes, D.Event.Edited(Next));
   end if;
 
   return Area;
 end function;
 
-procedure Menu(Ui: R.Context; Key: N.Text; var Changes: array of D.Event);
+procedure Menu(Ui: R.Context; Key: N.Text; var Changes: ArrayList.Buffer of D.Event);
 begin
   var Target: N.Target := N.Target();
   if N.Menu(Ui, Key, var Target) then
     var Style: Nav.MenuItemOptions := Nav.MenuItemOptions(Icon := Some(Bars.Text(Ui, Icons.Trash)));
     if Target.Item >= 0 then
       if Nav.MenuItem(Ui, Bars.Text(Ui, 'Delete idea'), var Style) then
-        Changes := Changes + [D.Event.DeleteCard(Target.Item)];
+        ArrayList.Append(var Changes, D.Event.DeleteCard(Target.Item));
       end if;
     elsif Target.Link >= 0 then
       if Nav.MenuItem(Ui, Bars.Text(Ui, 'Delete line'), var Style) then
-        Changes := Changes + [D.Event.DeleteLine(Target.Link)];
+        ArrayList.Append(var Changes, D.Event.DeleteLine(Target.Link));
       end if;
     else
       Style := Nav.MenuItemOptions(Icon := Some(Bars.Text(Ui, Icons.Plus)));
       if Nav.MenuItem(Ui, Bars.Text(Ui, 'New idea here'), var Style) then
-        Changes := Changes + [D.Event.Create(-1, Target.X, Target.Y)];
+        ArrayList.Append(var Changes, D.Event.Create(-1, Target.X, Target.Y));
       end if;
     end if;
 
@@ -259,23 +268,23 @@ begin
   end if;
 end procedure;
 
-procedure Events(Ui: R.Context; var Changes: array of D.Event);
+procedure Events(Ui: R.Context; var Changes: ArrayList.Buffer of D.Event);
 begin
   var A: int32 := 0;
   var B: int32 := 0;
   var X: float32 := 0.0;
   var Y: float32 := 0.0;
   while N.Joined(Ui, var A, var B) do
-    Changes := Changes + [D.Event.Connect(A, B)];
+    ArrayList.Append(var Changes, D.Event.Connect(A, B));
   end while;
 
   while N.Dropped(Ui, var A, var X, var Y) do
-    Changes := Changes + [D.Event.Create(A, X, Y)];
+    ArrayList.Append(var Changes, D.Event.Create(A, X, Y));
   end while;
 
   while N.Activated(Ui, var A, var X, var Y) do
     if A < 0 then
-      Changes := Changes + [D.Event.Create(-1, X, Y)];
+      ArrayList.Append(var Changes, D.Event.Create(-1, X, Y));
     end if;
   end while;
 end procedure;
@@ -290,7 +299,7 @@ public function Board(
   Lines: array of D.Line
 ): array of D.Event;
 begin
-  var Changes: array of D.Event := [];
+  var ChangesBuf: ArrayList.Buffer of D.Event := ArrayList.Empty();
   using const Camera: C.Block of D.Camera := C.Allocate(1);
   Camera.Store(0, View);
   const Key: N.Text := Bars.Text(Ui, Id);
@@ -312,18 +321,18 @@ begin
     var Deleted: array of int32 := [];
     var Removed: array of int32 := [];
     while N.Deleted(Ui, var Number) do
-      Changes := Changes + [D.Event.DeleteCard(Number)];
+      ArrayList.Append(var ChangesBuf, D.Event.DeleteCard(Number));
       Deleted := Deleted + [Number];
     end while;
 
     while N.Removed(Ui, var Number) do
-      Changes := Changes + [D.Event.DeleteLine(Number)];
+      ArrayList.Append(var ChangesBuf, D.Event.DeleteLine(Number));
       Removed := Removed + [Number];
     end while;
 
     for Card: D.Card in Cards do
       if not (Card.Id in Deleted) then
-        const Area: D.Bounds := DrawCard(Ui, Card, var Changes);
+        const Area: D.Bounds := DrawCard(Ui, Card, var ChangesBuf);
         const H: float32 := if Area.Height > 0.0 then
           Area.Height
         else
@@ -360,25 +369,25 @@ begin
         discard N.Link(Ui, Line.Id, Line.Source, Line.Target, var Options);
         const Label: string := C.CopyText(Buffer.Address);
         if Label <> Line.Label then
-          Changes := Changes + [D.Event.Named(Line.Id, Label)];
+          ArrayList.Append(var ChangesBuf, D.Event.Named(Line.Id, Label));
         end if;
       end if;
     end for;
 
-    Events(Ui, var Changes);
+    Events(Ui, var ChangesBuf);
     N.EndBoard(Ui);
   end if;
 
-  Menu(Ui, Key, var Changes);
+  Menu(Ui, Key, var ChangesBuf);
   var Fit: D.Bounds := D.Bounds(X := 0.0, Y := 0.0, Width := 0.0);
   if Right > Left then
     Fit := D.Bounds(X := Left, Y := Top, Width := Right - Left, Height := Bottom - Top);
   end if;
   var Rail: N.Controls := N.Controls(Content := Fit);
   discard N.Rail(Ui, Bars.Text(Ui, 'zoom'), Camera.Address(), var Rail);
-  CameraChange(View, Camera.Load(0), var Changes);
+  CameraChange(View, Camera.Load(0), var ChangesBuf);
   R.EndBox(Ui);
-  return Changes;
+  return ArrayList.Finish(ChangesBuf);
 end function;
 
 end unit;

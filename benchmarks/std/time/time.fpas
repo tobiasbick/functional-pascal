@@ -4,16 +4,89 @@ program BenchTime;
 
 uses Std.Console as Console;
 uses Std.Process as Process;
+uses Std.Time as Time;
 uses Std.Time.Calendar as Calendar;
+uses Std.Time.Zones as Zones;
 
+function SelectedCase(Args: array of string): string;
 begin
-  const Quick: boolean := '--quick' in Process.Arguments();
-  const Rounds: int64 := if Quick then
-    256
-  else
-    16384
+  for Arg: string in Args do
+    if Arg <> '--quick' then
+      return Arg;
+    end if;
+  end for;
+
+  return 'time';
+end function;
+
+function BigEndian(Value: int64; Width: int64): array of uint8;
+begin
+  var Bytes: array of uint8 := array.CreateFilled(Width, cast 0 as uint8);
+  var Remaining: int128 := cast Value as int128;
+  if Value < 0 then
+    Remaining := Remaining + (if Width = 4 then
+      cast 4294967296 as int128
+    else
+      18446744073709551616
+    end if);
   end if;
 
+  for Index: int64 := 1 to Width do
+    Bytes[Width - Index] := cast (Remaining mod 256) as uint8;
+    Remaining := Remaining div 256;
+  end for;
+
+  return Bytes;
+end function;
+
+function Epoch(Text: string): int64;
+begin
+  return Time.ToUnix(Calendar.ToUtc(Calendar.ParseLocal(Text).Unwrap())).Seconds;
+end function;
+
+function TzifHeader(Version: string; Count: int64): array of uint8;
+begin
+  return ('TZif' + Version).ToUtf8Bytes() + array.CreateFilled(15, cast 0 as uint8) +
+    BigEndian(0, 4) + BigEndian(0, 4) + BigEndian(0, 4) +
+    BigEndian(Count, 4) + BigEndian(2, 4) + BigEndian(9, 4);
+end function;
+
+function TzifBlock(Width: int64; Times: array of int64): array of uint8;
+begin
+  var Bytes: array of uint8 := [];
+  for Value: int64 in Times do
+    Bytes := Bytes + BigEndian(Value, Width);
+  end for;
+
+  if Times.Length() = 3 then
+    Bytes := Bytes + [cast 0 as uint8, cast 1 as uint8, cast 0 as uint8];
+  end if;
+
+  return Bytes + BigEndian(3600, 4) + [cast 0 as uint8, cast 0 as uint8] +
+    BigEndian(7200, 4) + [cast 1 as uint8, cast 4 as uint8] + 'CET'#0'CEST'#0.ToUtf8Bytes();
+end function;
+
+function BerlinTzif(): array of uint8;
+begin
+  const Times: array of int64 := [
+    Epoch('1901-12-01T10:00:00'),
+    Epoch('2026-03-29T01:00:00'),
+    Epoch('2026-10-25T01:00:00')
+  ];
+  const Footer: string := 'CET-1CEST,M3.5.0,M10.5.0/3';
+  return TzifHeader('2', 0) + TzifBlock(4, []) + TzifHeader('2', Times.Length()) +
+    TzifBlock(8, Times) + (#10 + Footer + #10).ToUtf8Bytes();
+end function;
+
+function LordHoweTzifV3(): array of uint8;
+begin
+  const Footer: string := '<+1030>-10:30<+11>-11,M10.1.0,M4.1.0';
+  return TzifHeader('3', 0) + TzifBlock(4, []) + TzifHeader('3', 0) + TzifBlock(8, []) +
+    (#10 + Footer + #10).ToUtf8Bytes();
+end function;
+
+function RunCalendar(Rounds: int64): int64;
+begin
   var Sum: int64 := 0;
   for I: int64 := 0 to Rounds - 1 do
     const Year: int64 := 1900 + (I mod 250);
@@ -29,6 +102,117 @@ begin
     const Week: Calendar.WeekDate := Calendar.IsoWeek(Parsed);
     Sum := Sum + Week.Year + Week.Week + Calendar.DayOfYear(Parsed);
   end for;
+
+  return Sum;
+end function;
+
+function RunRfc3339(Rounds: int64): int64;
+begin
+  const Samples: array of string := [
+    '2026-03-29T01:59:59Z',
+    '2026-06-15T14:30:45.123456789+02:00',
+    '2026-10-25T02:15:00.5-05:30',
+    '2024-02-29T23:59:59+05:45',
+    '1999-12-31T23:59:59-00:00',
+    '2050-07-04T08:00:00.25-04:00'
+  ];
+  var Sum: int64 := 0;
+  for I: int64 := 0 to Rounds - 1 do
+    const Input: string := Samples[I mod Samples.Length()];
+    const Parsed: Zones.OffsetDateTime := Zones.ParseRfc3339(Input).Unwrap();
+    const Formatted: string := Zones.FormatRfc3339(Parsed).Unwrap();
+    if Formatted <> Input then
+      panic('RFC 3339 round-trip mismatch');
+    end if;
+
+    const Offset: int64 := case Parsed.Offset of
+      when Some(const Value: Zones.UtcOffset): Zones.OffsetSeconds(Value);
+      when None: 0;
+    end case;
+    Sum := (Sum * 31 + Formatted.Length() + (Offset div 60)) mod 1000000007;
+  end for;
+
+  return Sum;
+end function;
+
+function RunZones(Rounds: int64): int64;
+begin
+  const Berlin: Zones.TimeZone := Zones.FromTzif('Europe/Berlin', BerlinTzif()).Unwrap();
+  const Island: Zones.TimeZone := Zones.FromTzif('Australia/Lord_Howe', LordHoweTzifV3()).Unwrap();
+  const SpringGap: Calendar.LocalDateTime := Calendar.ParseLocal('2026-03-29T02:30:00').Unwrap();
+  const AutumnOverlap: Calendar.LocalDateTime := Calendar.ParseLocal(
+    '2026-10-25T02:30:00'
+  ).Unwrap();
+  const NormalSummer: Calendar.LocalDateTime := Calendar.ParseLocal('2026-07-15T12:00:00').Unwrap();
+  const BaseInstants: array of Time.Instant := [
+    Calendar.ToUtc(Calendar.ParseLocal('2026-03-29T00:59:59').Unwrap()),
+    Calendar.ToUtc(Calendar.ParseLocal('2026-03-29T01:00:00').Unwrap()),
+    Calendar.ToUtc(Calendar.ParseLocal('2026-10-25T01:00:00').Unwrap()),
+    Calendar.ToUtc(Calendar.ParseLocal('2040-06-01T12:00:00').Unwrap()),
+    Calendar.ToUtc(Calendar.ParseLocal('2040-12-01T12:00:00').Unwrap())
+  ];
+  var Sum: int64 := 0;
+  for I: int64 := 0 to Rounds - 1 do
+    const Moment: Time.Instant := BaseInstants[I mod BaseInstants.Length()];
+    const InBerlin: Zones.ZonedDateTime := Zones.At(Berlin, Moment).Unwrap();
+    const InIsland: Zones.ZonedDateTime := Zones.At(Island, Moment).Unwrap();
+    Sum := (Sum * 31 + Zones.OffsetSeconds(InBerlin.Offset) +
+      Zones.OffsetSeconds(InIsland.Offset)) mod 1000000007;
+    if (I mod 3) = 0 then
+      if not (Zones.Resolve(Berlin, SpringGap) is Error(Zones.ZoneError.NonexistentLocalTime)) then
+        panic('Expected skipped spring-forward local time');
+      end if;
+
+      Sum := (Sum + 7) mod 1000000007;
+    elsif (I mod 3) = 1 then
+      if not (Zones.Resolve(Berlin, AutumnOverlap) is
+        Error(Zones.ZoneError.AmbiguousLocalTime(_, _)))
+      then
+        panic('Expected ambiguous fall-back local time');
+      end if;
+
+      Sum := (Sum + 13) mod 1000000007;
+    else
+      const Resolved: Zones.ZonedDateTime := Zones.Resolve(Berlin, NormalSummer).Unwrap();
+      Sum := (Sum + Zones.OffsetSeconds(Resolved.Offset)) mod 1000000007;
+    end if;
+  end for;
+
+  return Sum;
+end function;
+
+begin
+  const Args: array of string := Process.Arguments();
+  const Quick: boolean := '--quick' in Args;
+  const Name: string := SelectedCase(Args);
+  var Sum: int64 := 0;
+  if Name = 'time' then
+    Sum := RunCalendar(
+      if Quick then
+        256
+      else
+        16384
+      end if
+    );
+  elsif Name = 'time-rfc3339' then
+    Sum := RunRfc3339(
+      if Quick then
+        128
+      else
+        8192
+      end if
+    );
+  elsif Name = 'time-zones' then
+    Sum := RunZones(
+      if Quick then
+        64
+      else
+        2048
+      end if
+    );
+  else
+    panic('Unknown time benchmark case: ' + Name);
+  end if;
 
   Console.WriteLn($"checksum={Sum}");
 end;

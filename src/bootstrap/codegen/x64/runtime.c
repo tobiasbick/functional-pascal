@@ -3,6 +3,7 @@
 #include "codegen/x64/x64.h"
 #include "verify/instructions/instruction.h"
 
+#include <limits.h>
 #include <stdio.h>
 
 /* Windows x64 stack guards need a probe for every 4 KiB, independent of image alignment. */
@@ -25,7 +26,13 @@ void fpn_reserve_stack(FpnCode *code, uint32_t bytes)
 
 void fpn_reserve_frame(FpnCode *code, const FpasFunction *function, uint32_t scratch)
 {
-    uint32_t bytes = ((uint32_t)(-fpn_slot(function, 0)) + scratch + FPN_FRAME_RESERVE + 15u) & ~15u;
+    uint64_t total = (uint64_t)(-(int64_t)fpn_slot(function, 0)) + (uint64_t)scratch +
+                     (uint64_t)FPN_FRAME_RESERVE + 15u;
+    if (total > (uint64_t)INT32_MAX) {
+        code->file.failed = true;
+        return;
+    }
+    uint32_t bytes = (uint32_t)total & ~15u;
     fpn_reserve_stack(code, bytes);
     code->runtime_stack = 0;
 }

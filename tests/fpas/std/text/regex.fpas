@@ -116,5 +116,49 @@ begin
   Assert.IsFalse(Regex.IsMatch(Regex.Compile('(a+)+b').Unwrap(), Repeated));
 end procedure;
 
+@Test.Fact('Non-word boundaries, whole-text anchors, zero limits, emoji zero-width, and bad syntax')
+procedure AnchorsZeroLimitsAndMalformedInputs();
+begin
+  // \B matches inside a word and fails at word boundaries.
+  Assert.IsTrue(Regex.IsMatch(Regex.Compile('\Bcat\B').Unwrap(), 'scatter'));
+  Assert.IsFalse(Regex.IsMatch(Regex.Compile('\Bcat\B').Unwrap(), 'cat'));
+
+  // \A and \z stay anchored to the whole input even with Multiline enabled.
+  const Multi: Regex.Options := Regex.Options(Multiline := true);
+  Assert.IsTrue(Regex.IsMatch(Regex.CompileWith('\Aa', Multi).Unwrap(), 'a'#10'b'));
+  Assert.IsFalse(Regex.IsMatch(Regex.CompileWith('\Ab', Multi).Unwrap(), 'a'#10'b'));
+  Assert.IsTrue(Regex.IsMatch(Regex.CompileWith('b\z', Multi).Unwrap(), 'a'#10'b'));
+  Assert.IsFalse(Regex.IsMatch(Regex.CompileWith('a\z', Multi).Unwrap(), 'a'#10'b'));
+
+  // Limit = 0 returns no matches/splits/replacements.
+  const Empty: Regex.Pattern := Regex.Compile('').Unwrap();
+  Assert.Equal(0, Regex.FindAll(Empty, 'abc', 0).Length());
+  Assert.Equal(['a,b'], Regex.Split(Regex.Compile(',').Unwrap(), 'a,b', 0));
+  Assert.Equal('a,b', Regex.Replace(Regex.Compile(',').Unwrap(), 'a,b', ';', 0).Unwrap());
+
+  // Out-of-range FindFrom returns None.
+  Assert.IsNone(Regex.FindFrom(Regex.Compile('a').Unwrap(), 'abc', 4));
+
+  // Zero-width match across 4-byte emoji advances by Unicode scalar, not byte.
+  Assert.IsError(Regex.Compile('(?=)'));
+  const ZeroHits: array of Regex.Match := Regex.FindAll(Empty, '🙂', 5);
+  Assert.Equal(2, ZeroHits.Length());
+  Assert.Equal(0, ZeroHits[0].Whole.Start);
+  Assert.Equal(1, ZeroHits[1].Whole.Start);
+
+  // Replacement $0, ${0}, and trailing '$'.
+  const Word: Regex.Pattern := Regex.Compile('a+').Unwrap();
+  Assert.Equal('[aa][aa]', Regex.Replace(Word, 'aa', '[$0][${0}]', 1).Unwrap());
+  Assert.IsError(Regex.Replace(Word, 'aa', 'end$', 1));
+
+  // Malformed escapes and empty character classes.
+  Assert.IsError(Regex.Compile(#92));
+  Assert.IsError(Regex.Compile('\x'));
+  Assert.IsError(Regex.Compile('\u12'));
+  Assert.IsError(Regex.Compile('\q'));
+  Assert.IsError(Regex.Compile('[]'));
+  Assert.IsError(Regex.Compile('[^]'));
+end procedure;
+
 end unit;
 

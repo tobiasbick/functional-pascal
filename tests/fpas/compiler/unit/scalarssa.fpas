@@ -5,7 +5,6 @@ unit Tests.Fpas.Compiler.Unit.ScalarSsa;
 uses Std.Test as Test;
 uses Std.Test.Assert as Assert;
 
-uses Compiler.Ssa.Allocation.EdgeCopies as Copies;
 uses Compiler.Ssa.Build as Build;
 uses Compiler.Ssa.Model as Ssa;
 uses Compiler.Ssa.Opcodes as Op;
@@ -237,21 +236,6 @@ begin
   Assert.Equal([Join.Parameters[0], Join.Parameters[1]], Join.Operations[0].Inputs);
   Assert.Equal([Join.Operations[0].Destination, Join.Parameters[2]], Join.Operations[1].Inputs);
   Assert.Equal(Join.Operations[1].Destination, Join.Operand);
-end procedure;
-
-@Test.Fact
-procedure BackEdgeSwapsOverlappingParameterSlots();
-begin
-  const Graph: Ssa.Graph := LoopGraph();
-  const Back: Ssa.Edge := Graph.Blocks[2].Edges[0];
-  const Parameters: array of int64 := Graph.Blocks[Back.Target].Parameters;
-  var Slots: array of int64 := [0, 0, 0, 17, 31, 0, 0, 0];
-  for Move: Copies.Move in Copies.Schedule(Back.Arguments, Parameters, Graph.ValueTypes.Length()) do
-    Slots[Move.Destination] := Slots[Move.Source];
-  end for;
-
-  Assert.Equal(31, Slots[3]);
-  Assert.Equal(17, Slots[4]);
 end procedure;
 
 @Test.Fact

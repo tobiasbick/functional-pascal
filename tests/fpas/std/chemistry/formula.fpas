@@ -285,6 +285,16 @@ begin
   Assert.Equal(2, AmmoniumSulfateDimer.CountOfSymbol('S'));
   Assert.Equal(8, AmmoniumSulfateDimer.CountOfSymbol('O'));
   Assert.Equal(30, AmmoniumSulfateDimer.TotalAtoms);
+
+  // ParsedFormula.CountOf looks up by atomic number (Z), returning 0 when absent.
+  Assert.Equal(2, Water.CountOf(1));
+  Assert.Equal(1, Water.CountOf(8));
+  Assert.Equal(0, Water.CountOf(6));
+  Assert.Equal(0, Water.CountOf(0));
+  Assert.Equal(7, PrussianBlue.CountOf(26));
+  Assert.Equal(18, PrussianBlue.CountOf(6));
+  Assert.Equal(18, PrussianBlue.CountOf(7));
+  Assert.Equal(0, PrussianBlue.CountOf(99));
 end procedure;
 
 @Test.Fact('Elements sorts ascending by atomic number while DisplayOrder keeps first appearance')

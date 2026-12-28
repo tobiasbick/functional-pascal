@@ -485,12 +485,15 @@ begin
       'tui': '162',
       'tui-clip': '14',
       'tui-encode': '675288',
+      'tui-layout': '494',
+      'tui-diff': '213604',
+      'tui-editor': '2864',
       'regex': '61376',
       'regex-miss': '2048',
       'dict-remove': '537920',
       'owned-append': '349504',
-      'gzip-encode': '218',
-      'gzip-decode': '14848',
+      'gzip-encode': '4580',
+      'gzip-decode': '28736',
       'gzip-stream': '69632',
       'pipes': '8587720',
       'byte-search': '262656',
@@ -577,6 +580,8 @@ begin
       'encoding': '44596',
       'math': '33760',
       'time': '570145',
+      'time-rfc3339': '917933562',
+      'time-zones': '379459307',
       'units': '267496',
       'png-decode': '4338',
       'png-none': '4366',
@@ -584,9 +589,12 @@ begin
       'png-average': '3924',
       'png-paeth': '4338',
       'jpeg-decode': '5467',
+      'png-large': '2341',
+      'png-adam7': '1372',
       'wav-decode': '40767',
       'flac-decode': '28800',
-      'mp3-decode': '27648',
+      'mp3-decode': '27650',
+      'audio-stream-seek': '8640',
       'net': '6168',
       'net-sse': '1024',
       'net-multipart': '1968'
@@ -616,7 +624,11 @@ begin
       'math-numerics': '337108119',
       'math-statistics': '10494897',
       'physics': '72810529',
-      'signal': '539479',
+      'signal-fft-1k': '464170',
+      'signal-fft-16k': '5195000',
+      'signal-fir': '81750',
+      'signal-biquad': '999994845',
+      'signal-convolve': '999994621',
       'chemistry': '2259845',
       'geography': '750388911',
       'astronomy': '995911959',
@@ -648,9 +660,55 @@ begin
       'atomic-fpasm': '130816',
       'atomic-cas-fpas': '130816',
       'atomic-cas-fpasm': '130816',
+      'atomic-fpas-shared': '130816',
+      'atomic-fpasm-shared': '130816',
+      'atomic-cas-fpasm-shared': '130816',
       'io-workers': '256',
       'lines-short': '245760',
       'lines-long': '262016'
+    ],
+    true
+  );
+end procedure;
+
+@Test.Fact
+@Test.TimeLimit(120000)
+procedure ProfilesNewTextAndExecutionGroupsAndSavesProfiles();
+begin
+  CheckProfiles(
+    ['numbers', 'json', 'execution', 'font-raster'],
+    [
+      'format-int': '407864263',
+      'format-real': '358903812',
+      'parse-int': '13775667',
+      'parse-real': '74291213',
+      'json-parse': '570320181',
+      'json-serialize': '65053923',
+      'json-lines': '61344248',
+      'exec-tasks': '540380419',
+      'exec-actors-tell': '32896',
+      'exec-actors-ask': '45760',
+      'truetype-coverage': '6312126',
+      'truetype-sdf': '3382275'
+    ],
+    true
+  );
+end procedure;
+
+@Test.Fact
+@Test.TimeLimit(120000)
+procedure ProfilesPreviouslyUncoveredGroupsAndSavesProfiles();
+begin
+  CheckProfiles(
+    ['math-linear', 'game', 'io', 'gui'],
+    [
+      'math-linear': '6575984510',
+      'game-nav': '2378',
+      'game-physics': '38960',
+      'game-scene': '3112',
+      'game-ui': '3430',
+      'io': '13312',
+      'gui': '35215'
     ],
     true
   );

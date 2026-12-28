@@ -2,6 +2,7 @@
 
 #include "codegen/elf/runtime_object.h"
 
+#include <limits.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -78,7 +79,12 @@ bool fpn_bootstrap_elf_relocations(const FpnElfRelocateWork *work)
     for (size_t i = 1; i < runtime->symbol_count; ++i) {
         const FpnRuntimeSymbol *symbol = &runtime->symbols[i];
         if (symbol->external) {
-            int32_t displacement = (int32_t)symbol->got - (int32_t)(symbol->jump + 6);
+            int64_t delta = (int64_t)symbol->got - ((int64_t)symbol->jump + 6);
+            if (delta < INT32_MIN || delta > INT32_MAX ||
+                symbol->jump > file->length || file->length - symbol->jump < 6) {
+                return false;
+            }
+            int32_t displacement = (int32_t)delta;
             memcpy(file->data + symbol->jump + 2, &displacement, sizeof(displacement));
         }
     }

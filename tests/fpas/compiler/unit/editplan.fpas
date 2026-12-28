@@ -1,0 +1,94 @@
+// [Documentation](../../../../docs/pascal/program-structure/build/compiler-tests.md#conformance-units)
+
+unit Tests.Fpas.Compiler.Unit.EditPlan;
+
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Text.Utf8 as Utf8;
+
+uses Compiler.Cli.Shared.EditPlan as EditPlan;
+
+@Test.Fact
+procedure OrdersAndAppliesAdjacentAndUtf8Edits();
+begin
+  const Source: string := 'αβγ é foo';
+  const Original: array of uint8 := Source.ToUtf8Bytes();
+  // 'αβγ' = bytes 0..6, ' ' = 6..7, 'é' = 7..9, ' ' = 9..10, 'foo' = 10..13.
+  const Plan: EditPlan.FilePlan := EditPlan.Prepare(
+    'sample.fpas',
+    Original,
+    [
+      EditPlan.Edit(StartByte := 10, EndByte := 13, Expected := 'foo', Replacement := 'bar'),
+      EditPlan.Edit(StartByte := 0, EndByte := 6, Expected := 'αβγ', Replacement := 'xyz'),
+      EditPlan.Edit(StartByte := 6, EndByte := 7, Expected := ' ', Replacement := '_'),
+      EditPlan.Edit(StartByte := 7, EndByte := 9, Expected := 'é', Replacement := 'E')
+    ]
+  ).Unwrap();
+
+  Assert.Equal(4, Plan.Edits.Length());
+  Assert.Equal(0, Plan.Edits[0].StartByte);
+  Assert.Equal(6, Plan.Edits[1].StartByte);
+  Assert.Equal(7, Plan.Edits[2].StartByte);
+  Assert.Equal(10, Plan.Edits[3].StartByte);
+  Assert.Equal('xyz_E bar', Utf8.Decode(Plan.Corrected).Unwrap());
+end procedure;
+
+@Test.Fact
+procedure RejectsOverlappingDuplicateOutOfRangeAndMismatchedEdits();
+begin
+  const Original: array of uint8 := 'abcdef'.ToUtf8Bytes();
+
+  // Overlapping ranges.
+  Assert.IsTrue(
+    EditPlan.Prepare(
+      'a.fpas',
+      Original,
+      [
+        EditPlan.Edit(StartByte := 1, EndByte := 4, Expected := 'bcd', Replacement := 'x'),
+        EditPlan.Edit(StartByte := 3, EndByte := 5, Expected := 'de', Replacement := 'y')
+      ]
+    ) is Error(_)
+  );
+
+  // Duplicate StartByte.
+  Assert.IsTrue(
+    EditPlan.Prepare(
+      'a.fpas',
+      Original,
+      [
+        EditPlan.Edit(StartByte := 2, EndByte := 2, Expected := '', Replacement := 'x'),
+        EditPlan.Edit(StartByte := 2, EndByte := 3, Expected := 'c', Replacement := 'y')
+      ]
+    ) is Error(_)
+  );
+
+  // Past-EOF EndByte.
+  Assert.IsTrue(
+    EditPlan.Prepare(
+      'a.fpas',
+      Original,
+      [EditPlan.Edit(StartByte := 4, EndByte := 7, Expected := 'efg', Replacement := 'x')]
+    ) is Error(_)
+  );
+
+  // Mismatched Expected length.
+  Assert.IsTrue(
+    EditPlan.Prepare(
+      'a.fpas',
+      Original,
+      [EditPlan.Edit(StartByte := 1, EndByte := 3, Expected := 'bcd', Replacement := 'x')]
+    ) is Error(_)
+  );
+
+  // Mismatched Expected bytes of matching length.
+  Assert.IsTrue(
+    EditPlan.Prepare(
+      'a.fpas',
+      Original,
+      [EditPlan.Edit(StartByte := 1, EndByte := 3, Expected := 'xy', Replacement := 'z')]
+    ) is Error(_)
+  );
+end procedure;
+
+end unit;
+

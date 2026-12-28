@@ -307,6 +307,8 @@ published compiler uses the FPAS [native backend](../compiler/native-backend.md)
 | [codegen/pe/bootstrap_relocations.c](../../../../src/bootstrap/codegen/pe/bootstrap_relocations.c) | Apply COFF object relocations and record absolute address sites. |
 | [codegen/pe/bootstrap_imports.c](../../../../src/bootstrap/codegen/pe/bootstrap_imports.c) | Write PE32+ import descriptors, thunks, and names. |
 
+The [object relocation test](../../../../tests/bootstrap/object_relocations.c) checks archive validation, import parsing, relocation arithmetic, jump stub bounds, and weak external selection.
+
 ## Tests
 
 [Bootstrap generics tests](../../../../tests/bootstrap/genericstests.fpas) use

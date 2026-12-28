@@ -120,6 +120,6 @@ invalid order
 ```
 
 Change `-1` to `0` to see the difference between absence and zero.
-If callers need the reason, [return a typed error and propagate it with `try`](../language/error-handling/option-result.md#report-a-missing-value).
+If callers need the reason, [return an expected error and propagate it with `try`](../language/error-handling/option-result.md#report-a-missing-value).
 
 Next, [move the calculation into a unit](first-project.md) so tests can call it directly.

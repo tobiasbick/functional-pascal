@@ -2,6 +2,7 @@
 
 unit Compiler.Analysis.CheckCache;
 
+uses Std.Bytes as ByteBuf;
 uses Std.Collections.ArrayList as ArrayList;
 uses Std.Collections.Arrays as Arrays;
 uses Std.Collections.LinkedHashMap as Maps;
@@ -55,9 +56,31 @@ end record;
 var CachedStdRoot: string := '';
 var CachedStdDigest: array of uint8 := [];
 var CachedCompilerDigest: array of uint8 := [];
+var CachedProcessDigest: array of uint8 := [];
+var CachedProcessDigestLoaded: boolean := false;
 var CachedStdLoaded: boolean := false;
 var CachedStdLib: option of FpLib.ArchiveIndex := None;
 var CachedStdIndex: option of StdUnits.BundleIndex := None;
+
+function CompilerExecutableDigest(): option of array of uint8;
+begin
+  if CachedProcessDigestLoaded then
+    return if CachedProcessDigest.Length() > 0 then
+      Some(CachedProcessDigest)
+    else
+      None
+    end if;
+  end if;
+
+  CachedProcessDigestLoaded := true;
+  case Artifacts.UnitDigest(Process.ExecutablePath()) of
+    when Ok(const Digest: array of uint8):
+      CachedProcessDigest := Digest;
+      return Some(Digest);
+    when Error(_):
+      return None;
+  end case;
+end function;
 
 // Persistent settings and tool identity for this analysis invocation.
 public type Session = record
@@ -79,14 +102,14 @@ begin
   end if;
 
   Fingerprints.LoadStatCache(Directory);
-  case Artifacts.UnitDigest(Process.ExecutablePath()) of
-    when Ok(const Digest: array of uint8):
+  case CompilerExecutableDigest() of
+    when Some(const Digest: array of uint8):
       return Session(
         Directory := Directory,
         Tool := Suffix + ':' + PayloadVersion + ':' + Fingerprints.Text(Digest),
         CompilerDigest := Digest
       );
-    when Error(_):
+    when None:
       return Session();
   end case;
 end function;
@@ -127,10 +150,10 @@ begin
   end if;
 
   var CompilerDigest: array of uint8 := [];
-  case Artifacts.UnitDigest(Process.ExecutablePath()) of
-    when Ok(const Digest: array of uint8):
+  case CompilerExecutableDigest() of
+    when Some(const Digest: array of uint8):
       CompilerDigest := Digest;
-    when Error(_):
+    when None:
       return None;
   end case;
 
@@ -854,7 +877,13 @@ begin
     return [];
   end if;
 
-  var Data: array of uint8 := SourceDigest + Dependencies;
+  var Data: ByteBuf.Buffer := ByteBuf.Empty();
+  ByteBuf.Reserve(
+    var Data,
+    (2 + Item.Source.Heading.UsesItems.Length()) * FpUnit.DigestLength
+  );
+  ByteBuf.AppendBytes(var Data, SourceDigest);
+  ByteBuf.AppendBytes(var Data, Dependencies);
   for Use: Nodes.UsesItem in Item.Source.Heading.UsesItems do
     if Use.Alias in Item.Imports then
       const DepDigest: array of uint8 := State.Units[Item.Imports[Use.Alias]].InterfaceDigest;
@@ -862,11 +891,11 @@ begin
         return [];
       end if;
 
-      Data := Data + DepDigest;
+      ByteBuf.AppendBytes(var Data, DepDigest);
     end if;
   end for;
 
-  return Fingerprints.ContentDigest(Data);
+  return Fingerprints.ContentDigest(ByteBuf.Finish(Data));
 end function;
 
 function AllImportsHaveInterface(
@@ -1040,7 +1069,7 @@ begin
 
     const PrevValidated: boolean := Saved.FromStdBundle
       or ((Saved.BodyTag <> '') and SemanticCache.SummaryWasValidated(Saved.SummaryBytes));
-    Item.SourceValidatedClean := PrevValidated;
+    Item.SourceValidatedClean := false;
     var Retained: Model.RecordData := Saved;
     Retained.SummaryBytes := [];
     if Item.Checks > 0 then
@@ -1071,23 +1100,22 @@ begin
     var Item: Model.UnitSemantics := State.Units[Id];
     const Meta: UnitMeta := Metas[Id];
     var AllImportsSpecClean: boolean := true;
-    if Meta.GenericExport then
-      for Use: Nodes.UsesItem in Item.Source.Heading.UsesItems do
-        if Use.Alias in Item.Imports then
-          if not State.Units[Item.Imports[Use.Alias]].SpecClean then
-            AllImportsSpecClean := false;
-            break;
-          end if;
+    for Use: Nodes.UsesItem in Item.Source.Heading.UsesItems do
+      if Use.Alias in Item.Imports then
+        if not State.Units[Item.Imports[Use.Alias]].SpecClean then
+          AllImportsSpecClean := false;
+          break;
         end if;
-      end for;
-    end if;
+      end if;
+    end for;
 
-    Item.SpecClean := Meta.Saved.FromStdBundle
-      or (Meta.Restored and Meta.PreviouslyValidated and AllImportsSpecClean);
+    Item.SpecClean := Meta.Saved.FromStdBundle;
     if not Meta.Restored or (Item.Problems.Length() > 0)
       or (Meta.Saved.SourceDigest.Length() <> FpUnit.DigestLength)
     then
       Metas[Id].WasDirty := true;
+      Item.SpecClean := false;
+      Item.SourceValidatedClean := false;
       State.Units[Id] := Item;
       continue;
     end if;
@@ -1102,6 +1130,9 @@ begin
             Meta.Dependencies
           );
           if ExpectedFlow = Sum.FlowStamp then
+            Item.SourceValidatedClean := Meta.PreviouslyValidated;
+            Item.SpecClean := Meta.Saved.FromStdBundle
+              or (Meta.PreviouslyValidated and AllImportsSpecClean);
             SemanticCache.ApplySummary(var State, var Item, Sum);
             Item.InterfaceDigest := SemanticCache.InterfaceDigest(
               State,
@@ -1118,14 +1149,21 @@ begin
             State.Units[Id] := Item;
           else
             Metas[Id].WasDirty := true;
+            Item.SpecClean := false;
+            Item.SourceValidatedClean := false;
             State.Units[Id] := Item;
           end if;
         else
+          Item.SourceValidatedClean := Meta.PreviouslyValidated;
+          Item.SpecClean := Meta.Saved.FromStdBundle
+            or (Meta.PreviouslyValidated and AllImportsSpecClean);
           SemanticCache.ApplySummary(var State, var Item, Sum);
           State.Units[Id] := Item;
         end if;
       when None:
         Metas[Id].WasDirty := true;
+        Item.SpecClean := false;
+        Item.SourceValidatedClean := false;
         State.Units[Id] := Item;
     end case;
   end for;
@@ -1185,6 +1223,8 @@ begin
         );
         if not Item.FlowValidated then
           Metas[Id].WasDirty := true;
+          Item.SpecClean := false;
+          Item.SourceValidatedClean := false;
           Item.ExportFlowDigest := SemanticCache.ExportFlowDigest(Item);
           Item.FlowStamp := ExpectedFlow;
         elsif (ExpectedFlow.Length() <> FpUnit.DigestLength) or (ExpectedFlow <> Item.FlowStamp)
@@ -1192,6 +1232,7 @@ begin
         then
           Item.FlowValidated := false;
           Item.SpecClean := false;
+          Item.SourceValidatedClean := false;
           Metas[Id].WasDirty := true;
           NewlyDirty := true;
         end if;

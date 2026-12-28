@@ -43,7 +43,7 @@ begin
   end if;
 
   const Invocation: string := case Target of
-    when '../program-structure/cli/cache.md', 'cache.md': 'cache show --help';
+    when '../program-structure/cli/cache.md': 'cache show --help';
     when '../program-structure/cli/api-lookup.md#search-the-sdk': 'doc --help';
     when '../program-structure/cli/cli.md#compiler-invocation': 'build --help';
     when '../program-structure/cli/checking.md#applying-diagnostic-corrections', '../program-structure/cli/diagnostics.md': 'check --help';
@@ -59,16 +59,13 @@ begin
     when '../program-structure/cli/source-queries.md#completing-incomplete-source': 'query complete --help';
     when '../program-structure/cli/terminal-testing.md', 'terminal-testing.md': 'doc terminal-testing';
     when '../program-structure/cli/testing.md', '../program-structure/cli/testing.md#running-tests', 'testing.md': 'doc testing';
-    when '../program-structure/projects/projects.md', '../program-structure/projects/projects.md#namespaces', '../program-structure/projects/projects.md#selecting-one-workspace-project', '../projects/projects.md#selecting-one-workspace-project', 'projects.md#selecting-one-workspace-project': 'doc projects';
+    when '../program-structure/projects/projects.md', '../program-structure/projects/projects.md#namespaces', '../program-structure/projects/projects.md#selecting-one-workspace-project', '../projects/projects.md#selecting-one-workspace-project': 'doc projects';
     when 'patterns.md': 'doc patterns';
     when 'fpasm.md', '../program-structure/compiler/fpasm.md': 'doc fpasm';
     when 'common-errors.md': 'doc common-errors';
-    when '../std/test.md': 'doc Std.Test';
-    when '../std/test/assert.md': 'doc Std.Test.Assert';
     when '../std/math.md': 'doc Std.Math';
     when '../std/math/differentialequations.md': 'doc Std.Math.DifferentialEquations';
     when '../std/math/interpolation.md': 'doc Std.Math.Interpolation';
-    when '../std/math/linear.md': 'doc Std.Math.Linear';
     when '../std/math/linear/dense.md': 'doc Std.Math.Linear.Dense';
     when '../std/math/numerics.md': 'doc Std.Math.Numerics';
     when '../std/math/rational.md': 'doc Std.Math.Rational';
@@ -81,7 +78,6 @@ begin
     when '../std/chemistry.md': 'doc Std.Chemistry';
     when '../std/chemistry/stoichiometry.md': 'doc Std.Chemistry.Stoichiometry';
     when '../std/geography.md': 'doc Std.Geography';
-    when '../std/collections/arrays.md': 'doc Std.Collections.Arrays';
     when '../std/collections/arrayview.md': 'doc Std.Collections.ArrayView';
     when '../std/collections/README.md': 'doc Std.Collections';
     when '../std/collections/sequences.md': 'doc Std.Collections.Sequences';
@@ -110,7 +106,7 @@ begin
     when '../std/net/websocket.md': 'doc Std.Net.WebSocket';
     when '../std/physics.md': 'doc Std.Physics';
     when '../std/physics/domains.md': 'doc Std.Physics.Thermodynamics';
-    when '../std/process/child.md', '../std/process/child.md#pseudoterminals': 'doc Std.Process.Child';
+    when '../std/process/child.md': 'doc Std.Process.Child';
     when '../std/process/child.md#detached-launch': 'doc Std.Process.Child.StartDetached';
     when '../std/process/child.md#independent-streams': 'doc Std.Process.Child.Share';
     when '../std/process/signals.md': 'doc Std.Process.Signals';
@@ -136,7 +132,7 @@ begin
     when '../std/ui/tui/first-app.md', '../tui/first-app.md', 'tui/host.md': 'doc tui';
     when '../std/ui/tui/editor.md': 'doc Std.Ui.Tui.Editor';
     when '../std/ui/tui/compositions.md': 'doc Std.Ui.Tui.Views';
-    when '../std/ui/tui.md', '../std/ui/tui.md#cell-width': 'doc Std.Ui.Tui';
+    when '../std/ui/tui.md': 'doc Std.Ui.Tui';
     when '../std/ui/tui/frames.md': 'doc Std.Ui.Tui.Frames';
     when '../std/ui/tui/host.md': 'doc Std.Ui.Tui.Host';
     when '../std/ui/tui/host.md#headless-sessions': 'doc Std.Ui.Tui.Headless';
@@ -204,9 +200,9 @@ begin
     if InFence then
       Text.Append(var Output, Line + #10);
       InFence := not Strings.StartsWith(Line, '```');
-    elsif Line = RepositoryOnly then
+    elsif Strings.TrimEnd(Line) = RepositoryOnly then
       Skipping := true;
-    elsif Line = EndRepositoryOnly then
+    elsif Strings.TrimEnd(Line) = EndRepositoryOnly then
       Skipping := false;
     elsif not Skipping and (Strings.IndexOf(Line, RepositoryOnly) is None) then
       if Strings.StartsWith(Line, '```') then

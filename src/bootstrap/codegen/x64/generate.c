@@ -3,6 +3,7 @@
 #include "codegen/x64/x64.h"
 #include "diagnostic_codes.h"
 
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -358,8 +359,19 @@ static bool lower_function(FpnCode *code, size_t index, size_t trace_start, uint
             local_places[instruction.b] = true;
         }
         if (instruction.opcode == FPAS_OP_RUNTIME_STACK) {
+            if (instruction.b > (uint32_t)INT32_MAX || scratch > (uint32_t)INT32_MAX - instruction.b) {
+                fprintf(stderr, "fpas-native: runtime stack overflow in %.*s\n", (int)name.length, name.bytes);
+                free(local_places);
+                return false;
+            }
             scratch += instruction.b;
         }
+    }
+    uint64_t base_frame = (uint64_t)(-(int64_t)fpn_slot(function, 0));
+    if (base_frame + (uint64_t)scratch + (uint64_t)FPN_FRAME_RESERVE + 15u > (uint64_t)INT32_MAX) {
+        fprintf(stderr, "fpas-native: frame size overflow in %.*s\n", (int)name.length, name.bytes);
+        free(local_places);
+        return false;
     }
     bool *updates = NULL;
     if (code->direct_objects && framed &&
@@ -433,10 +445,14 @@ bool fpn_generate(FpnCode *code)
         code->runtime_hooks[entry] = SIZE_MAX;
     }
     size_t functions = code->program->function_count;
-    code->strings = calloc(code->program->string_count, sizeof(*code->strings));
-    code->functions = calloc(functions, sizeof(*code->functions));
-    code->instructions = calloc(code->program->instruction_count, sizeof(*code->instructions));
-    if (code->strings == NULL || code->functions == NULL || code->instructions == NULL) {
+    size_t string_count = code->program->string_count;
+    size_t instruction_count = code->program->instruction_count;
+    code->strings = string_count ? calloc(string_count, sizeof(*code->strings)) : NULL;
+    code->functions = functions ? calloc(functions, sizeof(*code->functions)) : NULL;
+    code->instructions = instruction_count ? calloc(instruction_count, sizeof(*code->instructions)) : NULL;
+    if ((string_count && code->strings == NULL) ||
+        (functions && code->functions == NULL) ||
+        (instruction_count && code->instructions == NULL)) {
         return false;
     }
     bool *reachable = fpn_reachable(code, functions);

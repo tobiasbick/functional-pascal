@@ -151,5 +151,104 @@ begin
   Assert.Equal(0, Mvu.Model(Session));
 end procedure;
 
+type StreamMsg = enum
+  RunOnce(Value: int64);
+  RunStream(Id: string; Finish: option of int64);
+  Item(Value: int64);
+end enum;
+
+function StreamUpdate(Model: int64; Msg: StreamMsg): Mvu.Transition of (int64, StreamMsg, int64);
+begin
+  return case Msg of
+    when StreamMsg.RunOnce(const Value: int64): Mvu.Transition(
+      Model := Model,
+      Commands := [
+        Mvu.Command.Start(
+          'once',
+          function(): StreamMsg begin
+            return StreamMsg.Item(Value);
+          end function
+        )
+      ]
+    );
+    when StreamMsg.RunStream(const Id: string, const Finish: option of int64): Mvu.Transition(
+      Model := Model,
+      Commands := [
+        Mvu.Command.StartStream(
+          Id,
+          function(Emit: procedure(Value: StreamMsg)): option of StreamMsg begin
+            Emit(StreamMsg.Item(10));
+            Emit(StreamMsg.Item(20));
+            return case Finish of
+              when Some(const Last: int64): Some(StreamMsg.Item(Last));
+              when None: None;
+            end case;
+          end function
+        )
+      ]
+    );
+    when StreamMsg.Item(const Value: int64): Mvu.Transition(Model := Model + Value);
+  end case;
+end function;
+
+procedure IgnoreStreamHost(Model: int64; Request: Mvu.HostRequest of int64);
+begin
+  discard Model;
+  discard Request;
+end procedure;
+
+var StreamEmitted: array of int64 := [];
+
+procedure CollectStreamItem(Value: StreamMsg);
+begin
+  case Value of
+    when StreamMsg.Item(const V: int64):
+      StreamEmitted := StreamEmitted + [V];
+    when StreamMsg.RunOnce(_), StreamMsg.RunStream(_, _):
+      Assert.Fail('Expected StreamMsg.Item');
+  end case;
+end procedure;
+
+@Test.Fact
+procedure RunWithRepliesHandlesOnceAndStartStream();
+begin
+  var Session: Mvu.Session of (int64, StreamMsg, string, int64) := Mvu.Start(
+    0,
+    StreamUpdate,
+    IgnoreStreamHost,
+    8
+  );
+  StreamEmitted := [];
+
+  // Once job via RunWithReplies returns Some(final) and does not call Emit.
+  Mvu.Dispatch(var Session, StreamMsg.RunOnce(42));
+  const OnceJob: Mvu.Job of StreamMsg := Mvu.TakeWork(var Session).Unwrap();
+  const OnceResult: option of StreamMsg := Mvu.RunWithReplies(OnceJob, CollectStreamItem);
+  Assert.Equal(0, StreamEmitted.Length());
+  Assert.Equal(Some(StreamMsg.Item(42)), OnceResult);
+  Assert.Equal(Mvu.Admission.Accepted, Mvu.Complete(var Session, OnceJob, OnceResult));
+  discard Mvu.Advance(var Session);
+  Assert.Equal(42, Mvu.Model(Session));
+
+  // StartStream job with a final message emits intermediate replies and returns Some(final).
+  Mvu.Dispatch(var Session, StreamMsg.RunStream('s1', Some(30)));
+  const StreamJob1: Mvu.Job of StreamMsg := Mvu.TakeWork(var Session).Unwrap();
+  const StreamResult1: option of StreamMsg := Mvu.RunWithReplies(StreamJob1, CollectStreamItem);
+  Assert.Equal([10, 20], StreamEmitted);
+  Assert.Equal(Some(StreamMsg.Item(30)), StreamResult1);
+  Assert.Equal(Mvu.Admission.Accepted, Mvu.Complete(var Session, StreamJob1, StreamResult1));
+  discard Mvu.Advance(var Session);
+  Assert.Equal(72, Mvu.Model(Session));
+
+  // StartStream job with no final message emits intermediate replies and returns None.
+  StreamEmitted := [];
+  Mvu.Dispatch(var Session, StreamMsg.RunStream('s2', None));
+  const StreamJob2: Mvu.Job of StreamMsg := Mvu.TakeWork(var Session).Unwrap();
+  const StreamResult2: option of StreamMsg := Mvu.RunWithReplies(StreamJob2, CollectStreamItem);
+  Assert.Equal([10, 20], StreamEmitted);
+  Assert.IsTrue(StreamResult2 is None);
+  Assert.Equal(Mvu.Admission.Accepted, Mvu.Complete(var Session, StreamJob2, StreamResult2));
+end procedure;
+
 end unit;
 

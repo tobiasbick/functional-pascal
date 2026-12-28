@@ -375,8 +375,6 @@ end procedure;
 
 // Verify geometry and interactions in an independent native CUI context.
 public procedure Run(Ui: Raw.Context);
-requires true;
-ensures true;
 begin
   ResponsiveGrid(Ui);
   BoundsAndDirection(Ui);

@@ -5,75 +5,315 @@ program BenchTui;
 uses Std.Console as Console;
 uses Std.Process as Process;
 uses Std.Ui.Tui as Tui;
+uses Std.Ui.Tui.Editor as Editor;
 uses Std.Ui.Tui.Frames as Frames;
 uses Std.Ui.Tui.Views as Views;
 
+function MakeStyledGrid(Size: Console.Dimensions): array of Frames.Cell;
 begin
-  const Args: array of string := Process.Arguments();
-  const Rounds: int64 := if '--quick' in Args then
+  return array.Generate(
+    Size.Columns * Size.Rows, function(Index: int64): Frames.Cell begin
+      const Col: int64 := Index mod Size.Columns;
+      const Row: int64 := Index div Size.Columns;
+      return Frames.Cell(
+        Text := '▀',
+        Appearance := Tui.Style(
+          Foreground := Some(
+            Tui.Rgb(
+              Red := cast ((Col * 3) mod 256) as uint8,
+              Green := cast ((Row * 5) mod 256) as uint8,
+              Blue := cast ((Col + Row) mod 256) as uint8
+            )
+          ),
+          Background := Some(
+            Tui.Rgb(
+              Red := cast ((Col * 7) mod 256) as uint8,
+              Green := cast ((Row * 2) mod 256) as uint8,
+              Blue := cast (255 - ((Col + Row) mod 256)) as uint8
+            )
+          )
+        )
+      );
+    end function
+  );
+end function;
+
+function RunEncode(Quick: boolean): int64;
+begin
+  const Rounds: int64 := if Quick then
     2
   else
     128
   end if;
-  if 'tui-encode' in Args then
-    const Size: Console.Dimensions := Console.Dimensions(Columns := 200, Rows := 50);
-    const Grid: array of Frames.Cell := array.Generate(
-      Size.Columns * Size.Rows, function(Index: int64): Frames.Cell begin
-        const Col: int64 := Index mod Size.Columns;
-        const Row: int64 := Index div Size.Columns;
-        return Frames.Cell(
-          Text := '▀',
-          Appearance := Tui.Style(
-            Foreground := Some(
-              Tui.Rgb(
-                Red := cast ((Col * 3) mod 256) as uint8,
-                Green := cast ((Row * 5) mod 256) as uint8,
-                Blue := cast ((Col + Row) mod 256) as uint8
-              )
-            ),
-            Background := Some(
-              Tui.Rgb(
-                Red := cast ((Col * 7) mod 256) as uint8,
-                Green := cast ((Row * 2) mod 256) as uint8,
-                Blue := cast (255 - ((Col + Row) mod 256)) as uint8
-              )
-            )
-          )
-        );
-      end function
+  const Size: Console.Dimensions := Console.Dimensions(Columns := 200, Rows := 50);
+  const Frame: Frames.Frame of int64 := Frames.Frame(
+    Area := Size,
+    Grid := MakeStyledGrid(Size),
+    Targets := []
+  );
+  var Count: int64 := 0;
+  for I: int64 := 1 to Rounds do
+    var Front: Frames.Buffer := Frames.Buffer();
+    Count := Count + Frames.Encode(var Front, Frame, Size).Length();
+  end for;
+
+  return Count;
+end function;
+
+function RunClip(Quick: boolean): int64;
+begin
+  const Rounds: int64 := if Quick then
+    2
+  else
+    128
+  end if;
+  var Tail: string := 'x';
+  for I: int64 := 1 to 12 do
+    Tail := Tail + Tail;
+  end for;
+
+  const Input: string := '界' + Tail;
+  var Count: int64 := 0;
+  for I: int64 := 1 to Rounds do
+    const Visible: string := Tui.Clip(Input, 8);
+    if Visible <> '界xxxxxx' then
+      panic('Incorrect clipped text');
+    end if;
+
+    Count := Count + Visible.Length();
+  end for;
+
+  return Count;
+end function;
+
+function BuildDashboard(Round: int64): Views.View of int64;
+begin
+  const Accent: Tui.Style := Tui.Style(
+    Bold := true,
+    Foreground := Some(Tui.Rgb(Red := 90, Green := 200, Blue := 255))
+  );
+  const Dim: Tui.Style := Tui.Style(
+    Foreground := Some(Tui.Rgb(Red := 140, Green := 150, Blue := 165))
+  );
+  const KeyInk: Tui.Style := Tui.Style(Inverse := true, Bold := true);
+  const BarInk: Tui.Style := Tui.Style(
+    Foreground := Some(Tui.Rgb(Red := 230, Green := 235, Blue := 240)),
+    Background := Some(Tui.Rgb(Red := 35, Green := 45, Blue := 60))
+  );
+
+  var NavItems: array of Views.View of int64 := [];
+  for I: int64 := 0 to 11 do
+    const Label: string := if (I mod 3) = 0 then
+      $"Overview 界 {I}"
+    elsif (I mod 3) = 1 then
+      'Metrics e'#769 + $" {I}"
+    else
+      $"Logs 🙂 {I}"
+    end if;
+    NavItems := NavItems + [
+      Views.MenuItem($"nav-{I}", Label, 28, I = (Round mod 12), I + Round, Accent)
+    ];
+  end for;
+  const Sidebar: Views.View of int64 := Views.ScrollPanel(
+    Views.View.Column(NavItems, Views.Flow()),
+    'Navigation 界',
+    30,
+    34,
+    Accent,
+    48,
+    12,
+    Round mod 36
+  );
+
+  const Samples: array of int64 := [12, 24, 18, 36, 48, 42, 60, 54, 72, 66, 84, 78, 90, 64, 52];
+  const Spark: string := Views.Sparkline(Samples, 96);
+  const Meter: string := Views.Progress((Round * 17) mod 101, 44);
+  var TableRows: array of Views.View of int64 := [];
+  for R: int64 := 0 to 15 do
+    const RowText: string := Views.TableRow(
+      [
+        Views.ColumnValue(Text := $"svc-{R}", Width := 12),
+        Views.ColumnValue(
+          Text := if (R mod 2) = 0 then
+            '界 active'
+          else
+            'e'#769' ready'
+          end if, Width := 16
+        ),
+        Views.ColumnValue(Text := $"{(R * 7 + Round) mod 100}%", Width := 8),
+        Views.ColumnValue(
+          Text := Views.HorizontalBar(cast (R + 1) as float32, 16.0, 20),
+          Width := 22
+        )
+      ],
+      R = (Round mod 16),
+      (R mod 4) = 0
     );
-    const Frame: Frames.Frame of int64 := Frames.Frame(Area := Size, Grid := Grid, Targets := []);
-    var Count: int64 := 0;
-    for I: int64 := 1 to Rounds do
-      var Front: Frames.Buffer := Frames.Buffer();
-      Count := Count + Frames.Encode(var Front, Frame, Size).Length();
-    end for;
+    TableRows := TableRows + [Views.View.Text(RowText, Dim)];
+  end for;
 
-    Console.WriteLn($"checksum={Count}");
-    return;
+  const Header: Views.View of int64 := Views.View.Row(
+    [
+      Views.Tab('tab-0', 'Status', 100, (Round mod 3) = 0, Accent),
+      Views.Tab('tab-1', 'Jobs 界', 101, (Round mod 3) = 1, Accent),
+      Views.Tab('tab-2', 'Trace 🙂', 102, (Round mod 3) = 2, Accent)
+    ],
+    Views.Flow(Gap := 2)
+  );
+  const MainBody: Views.View of int64 := Views.View.Column(
+    [
+      Header,
+      Views.View.Text('CPU  ' + Spark + '  ' + Meter, Accent),
+      Views.View.Column(TableRows, Views.Flow()),
+      Views.View.Row(
+        [
+          Views.View.Button('act-ok', 'Deploy', 200 + Round, true),
+          Views.View.Button('act-stop', 'Stop', 300 + Round, false)
+        ],
+        Views.Flow(Gap := 2)
+      )
+    ],
+    Views.Flow(Gap := 1)
+  );
+  const MainPanel: Views.View of int64 := Views.Panel(
+    MainBody,
+    'Cluster Dashboard',
+    90,
+    34,
+    Accent
+  );
+  const Body: Views.View of int64 := Views.View.Row([Sidebar, MainPanel], Views.Flow());
+  return Views.WithStatus(
+    Body,
+    120,
+    [
+      Views.StatusItem(Key := 'q', Label := 'Quit'),
+      Views.StatusItem(Key := 'Tab', Label := 'Focus'),
+      Views.StatusItem(Label := $"120x40 round {Round}", Right := true)
+    ],
+    BarInk,
+    KeyInk
+  );
+end function;
+
+function RunLayout(Quick: boolean): int64;
+begin
+  const Rounds: int64 := if Quick then
+    4
+  else
+    128
   end if;
+  const Size: Console.Dimensions := Console.Dimensions(Columns := 120, Rows := 40);
+  var Sum: int64 := 0;
+  for I: int64 := 1 to Rounds do
+    const Root: Views.View of int64 := BuildDashboard(I);
+    const Frame: Frames.Frame of int64 := Frames.Render(Root, Size, Some('nav-2')).Unwrap();
+    const Line: string := Frames.Line(Frame, 4).Unwrap();
+    Sum := Sum + Line.Length() + Frames.Activate(Frame, 'nav-2').Unwrap();
+  end for;
 
-  if 'tui-clip' in Args then
-    var Tail: string := 'x';
-    for I: int64 := 1 to 12 do
-      Tail := Tail + Tail;
-    end for;
+  return Sum;
+end function;
 
-    const Input: string := '界' + Tail;
-    var Count: int64 := 0;
-    for I: int64 := 1 to Rounds do
-      const Visible: string := Tui.Clip(Input, 8);
-      if Visible <> '界xxxxxx' then
-        panic('Incorrect clipped text');
-      end if;
-
-      Count := Count + Visible.Length();
-    end for;
-
-    Console.WriteLn($"checksum={Count}");
-    return;
+function RunDiff(Quick: boolean): int64;
+begin
+  const Rounds: int64 := if Quick then
+    8
+  else
+    256
   end if;
+  const Size: Console.Dimensions := Console.Dimensions(Columns := 120, Rows := 40);
+  const TotalCells: int64 := Size.Columns * Size.Rows;
+  // Mutate ~3% of cells (144 of 4800) each round against a persistent Front buffer.
+  const DirtyCount: int64 := TotalCells * 3 div 100;
+  var Grid: array of Frames.Cell := MakeStyledGrid(Size);
+  var Front: Frames.Buffer := Frames.Buffer();
+  const InitialFrame: Frames.Frame of int64 := Frames.Frame(
+    Area := Size,
+    Grid := Grid,
+    Targets := []
+  );
+  var Count: int64 := Frames.Encode(var Front, InitialFrame, Size).Length();
+  const Glyphs: array of string := ['#', '*', '+', '=', '@', '%'];
 
+  for I: int64 := 1 to Rounds do
+    var NextGrid: array of Frames.Cell := Grid;
+    for K: int64 := 0 to DirtyCount - 1 do
+      const Index: int64 := (I * 97 + K * 31) mod TotalCells;
+      const Red: uint8 := cast ((I * 13 + K * 7) mod 256) as uint8;
+      const Green: uint8 := cast ((I * 5 + K * 19) mod 256) as uint8;
+      const Blue: uint8 := cast ((I * 11 + K * 3) mod 256) as uint8;
+      NextGrid[Index] := Frames.Cell(
+        Text := Glyphs[(I + K) mod Glyphs.Length()],
+        Appearance := Tui.Style(
+          Bold := ((I + K) mod 2) = 0,
+          Foreground := Some(Tui.Rgb(Red := Red, Green := Green, Blue := Blue)),
+          Background := Some(Tui.Rgb(Red := 255 - Red, Green := 255 - Green, Blue := 255 - Blue))
+        )
+      );
+    end for;
+
+    const NextFrame: Frames.Frame of int64 := Frames.Frame(
+      Area := Size,
+      Grid := NextGrid,
+      Targets := []
+    );
+    Count := Count + Frames.Encode(var Front, NextFrame, Size).Length();
+    Grid := NextGrid;
+  end for;
+
+  return Count;
+end function;
+
+function RunEditor(Quick: boolean): int64;
+begin
+  const Rounds: int64 := if Quick then
+    16
+  else
+    512
+  end if;
+  const Plain: Console.Modifiers := Console.Modifiers(Shift := false, Alt := false, Ctrl := false);
+  const Shift: Console.Modifiers := Console.Modifiers(Shift := true, Alt := false, Ctrl := false);
+  const Events: array of Console.Event := [
+    Console.Event.KeyPressed(Console.Key.Home, Plain),
+    Console.Event.KeyPressed(Console.Key.Right, Plain),
+    Console.Event.KeyPressed(Console.Key.Right, Plain),
+    Console.Event.KeyPressed(Console.Key.Down, Shift),
+    Console.Event.TextEntered('界e'#769'!', Plain),
+    Console.Event.KeyPressed(Console.Key.Enter, Plain),
+    Console.Event.TextEntered('🙂 ok', Plain),
+    Console.Event.KeyPressed(Console.Key.Left, Plain),
+    Console.Event.KeyPressed(Console.Key.Backspace, Plain),
+    Console.Event.KeyPressed(Console.Key.Up, Plain),
+    Console.Event.KeyPressed(Console.Key.EndKey, Plain),
+    Console.Event.KeyPressed(Console.Key.Delete, Plain)
+  ];
+  const Seed: string := 'alpha 界 beta'#10'café e'#769' 🙂 delta'#10'gamma epsilon';
+  const Size: Console.Dimensions := Console.Dimensions(Columns := 40, Rows := 6);
+  var Sum: int64 := 0;
+  for I: int64 := 1 to Rounds do
+    var Draft: Editor.State := Editor.StartLines(Seed);
+    for E: Console.Event in Events do
+      Draft := Editor.Apply(Draft, E);
+    end for;
+
+    const Line: string := Editor.Line(Draft, 32);
+    const Field: Views.View of int64 := Editor.Field('ed', 'Notes', Draft, true, 36, 4, I);
+    const Frame: Frames.Frame of int64 := Frames.Render(Field, Size, Some('ed')).Unwrap();
+    Sum := Sum + Draft.Text.Length() + Draft.Caret + Draft.Anchor + Line.Length() +
+      Frames.Line(Frame, 1).Unwrap().Length();
+  end for;
+
+  return Sum;
+end function;
+
+function RunDefault(Quick: boolean): int64;
+begin
+  const Rounds: int64 := if Quick then
+    2
+  else
+    128
+  end if;
   const Size: Console.Dimensions := Console.Dimensions(Columns := 80, Rows := 25);
   var Sum: int64 := 0;
   for I: int64 := 1 to Rounds do
@@ -93,7 +333,27 @@ begin
     Sum := Sum + Line.Length() + Frames.Activate(Frame, 'run').Unwrap();
   end for;
 
-  Console.WriteLn($"checksum={Sum}");
+  return Sum;
+end function;
+
+begin
+  const Args: array of string := Process.Arguments();
+  const Quick: boolean := '--quick' in Args;
+  const Checksum: int64 := if 'tui-encode' in Args then
+    RunEncode(Quick)
+  elsif 'tui-clip' in Args then
+    RunClip(Quick)
+  elsif 'tui-layout' in Args then
+    RunLayout(Quick)
+  elsif 'tui-diff' in Args then
+    RunDiff(Quick)
+  elsif 'tui-editor' in Args then
+    RunEditor(Quick)
+  else
+    RunDefault(Quick)
+  end if;
+
+  Console.WriteLn($"checksum={Checksum}");
 end;
 
 end program;

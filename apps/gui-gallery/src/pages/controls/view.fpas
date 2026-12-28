@@ -129,7 +129,6 @@ end function;
 // Open the interactive controls scene at Width points. ShowDialog opens the review on entry.
 public procedure Run(Width: int32; ShowDialog: boolean);
 requires Width >= 600;
-ensures true;
 begin
   discard Gui.Run(
     Local.State(Dialog := ShowDialog), Changes.Update, Describe, Notify,

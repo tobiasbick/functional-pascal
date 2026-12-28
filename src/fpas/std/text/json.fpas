@@ -161,10 +161,16 @@ begin
   const Hex: string := '0123456789abcdef';
   var Output: Builder.Buffer := Builder.Empty();
   var Start: int64 := 0;
+  var Opened: boolean := false;
   for At: int64 := 0 to Bytes.Length() - 1 do
     const Code: int64 := cast Bytes[At] as int64;
     if (Code >= 32) and (Code <> 34) and (Code <> 92) then
       continue;
+    end if;
+
+    if not Opened then
+      Builder.Append(var Output, '"');
+      Opened := true;
     end if;
 
     if At > Start then
@@ -191,7 +197,8 @@ begin
     Builder.Append(var Output, Utf8.DecodeSlice(Bytes, Start, Bytes.Length() - Start).Unwrap());
   end if;
 
-  return '"' + Builder.Finish(Output) + '"';
+  Builder.Append(var Output, '"');
+  return Builder.Finish(Output);
 end function;
 
 // Look up Name at object node Index. Return None for a missing field or invalid node.
@@ -265,7 +272,8 @@ begin
           Builder.Append(var Output, ',');
         end if;
 
-        Builder.Append(var Output, Quote(Keys[At]) + ':');
+        Builder.Append(var Output, Quote(Keys[At]));
+        Builder.Append(var Output, ':');
         WriteNode(Doc, Values[At], var Output);
       end for;
 

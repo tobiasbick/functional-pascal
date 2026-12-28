@@ -2,6 +2,7 @@
 
 program EditLoopBench;
 
+uses Std.Collections.Arrays as Arrays;
 uses Std.Console as Console;
 uses Std.Io.Fs as Fs;
 uses Std.Io.Fs.File as File;
@@ -50,17 +51,7 @@ end record;
 function ComputeStats(Samples: array of int64): WallStats;
 requires Samples.Length() > 0;
 begin
-  var Sorted: array of int64 := Samples;
-  for I: int64 := 1 to Sorted.Length() - 1 do
-    const Key: int64 := Sorted[I];
-    var J: int64 := I - 1;
-    while (J >= 0) and (Sorted[J] > Key) do
-      Sorted[J + 1] := Sorted[J];
-      J := J - 1;
-    end while;
-
-    Sorted[J + 1] := Key;
-  end for;
+  const Sorted: array of int64 := Arrays.Sort(Samples);
 
   const Count: int64 := Sorted.Length();
   const Median: int64 := if (Count mod 2) = 1 then
@@ -175,8 +166,21 @@ begin
     OutFile,
     ErrFile
   );
+  const StartMs: uint64 := case Time.MonotonicMilliseconds() of
+    when Ok(const Ms: uint64): Ms;
+    when Error(_): cast 0 as uint64;
+  end case;
+  const DeadlineMs: uint64 := StartMs + BuildTimeoutMs;
   while true do
-    case try Child.WaitNext(Proc, BuildTimeoutMs) of
+    const NowMs: uint64 := case Time.MonotonicMilliseconds() of
+      when Ok(const Ms: uint64): Ms;
+      when Error(_): DeadlineMs;
+    end case;
+    if NowMs >= DeadlineMs then
+      return Error(Fs.IoError.Timeout);
+    end if;
+
+    case try Child.WaitNext(Proc, DeadlineMs - NowMs) of
       when Some(Child.Event.Exited(const Status: Child.ExitStatus)):
         return Ok(Status);
       when Some(Child.Event.Stdout(_)), Some(Child.Event.Stderr(_)), Some(Child.Event.OutputClosed):
@@ -333,7 +337,7 @@ begin
     )
   );
 
-  // W0: no source edit, new output path.
+  // W0: no source edit, reused output path.
   var W0Times: array of int64 := [];
   for I: int64 := 1 to Runs do
     const Res: RunOutcome := try RunBuild(
@@ -433,7 +437,7 @@ begin
     const Nonce: string := NextNonce();
     const ExportFn: string := 'public function BenchExport' + Nonce +
       '(): int64;'#10'begin'#10'  return ' + Nonce + ';'#10'end function;'#10#10'end unit;';
-    discard try Ws.WritePatched(W3Path, W3Orig, 'end unit;', ExportFn);
+    discard try Ws.WritePatchedLast(W3Path, W3Orig, 'end unit;', ExportFn);
     const Res: RunOutcome := try RunBuild(
       Compiler, SrcDir, BaseDir, CacheDir, ProjectPath, OutputPath, 'off',
       Spec.Name + ' W3 run ' + Format.Int64(I, Format.Radix.Decimal)
@@ -444,7 +448,7 @@ begin
   const JsonlNonce: string := NextNonce();
   const JsonlExport: string := 'public function BenchExport' + JsonlNonce +
     '(): int64;'#10'begin'#10'  return ' + JsonlNonce + ';'#10'end function;'#10#10'end unit;';
-  discard try Ws.WritePatched(W3Path, W3Orig, 'end unit;', JsonlExport);
+  discard try Ws.WritePatchedLast(W3Path, W3Orig, 'end unit;', JsonlExport);
   const W3Jsonl: RunOutcome := try RunBuild(
     Compiler, SrcDir, BaseDir, CacheDir, ProjectPath, OutputPath, 'jsonl', Spec.Name + ' W3 jsonl'
   );

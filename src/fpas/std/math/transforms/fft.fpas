@@ -282,6 +282,65 @@ public type FftPlan = record
   end function;
 end record;
 
+procedure RunButterflies(
+  Plan: FftPlan;
+  var Re: array of float64;
+  var Im: array of float64;
+  IsInverse: boolean
+);
+begin
+  const N: int64 := Plan.PlanLength;
+  if N <= 1 then
+    return;
+  end if;
+
+  const TwCos: array of float64 := Plan.TwiddleCos;
+  const TwSin: array of float64 := Plan.TwiddleSin;
+  const TwiddleSign: float64 := if IsInverse then
+    -1.0
+  else
+    1.0
+  end if;
+
+  var Size: int64 := 2;
+  while Size <= N do
+    const Half: int64 := Size div 2;
+    const Stride: int64 := N div Size;
+    var Base: int64 := 0;
+    while Base < N do
+      for J: int64 := 0 to Half - 1 do
+        const Even: int64 := Base + J;
+        const Odd: int64 := Even + Half;
+        const TwiddleIdx: int64 := J * Stride;
+        const Wr: float64 := TwCos[TwiddleIdx];
+        const Wi: float64 := TwiddleSign * TwSin[TwiddleIdx];
+        const OddR: float64 := Re[Odd];
+        const OddI: float64 := Im[Odd];
+        const Tr: float64 := Wr * OddR - Wi * OddI;
+        const Ti: float64 := Wr * OddI + Wi * OddR;
+        const EvenR: float64 := Re[Even];
+        const EvenI: float64 := Im[Even];
+        Re[Even] := EvenR + Tr;
+        Im[Even] := EvenI + Ti;
+        Re[Odd] := EvenR - Tr;
+        Im[Odd] := EvenI - Ti;
+      end for;
+
+      Base := Base + Size;
+    end while;
+
+    Size := Size * 2;
+  end while;
+
+  if IsInverse then
+    const Scale: float64 := 1.0 / (cast N as float64);
+    for I: int64 := 0 to N - 1 do
+      Re[I] := Re[I] * Scale;
+      Im[I] := Im[I] * Scale;
+    end for;
+  end if;
+end procedure;
+
 // Execute a radix-2 FFT in place on Data using Plan with zero heap allocations.
 public function ExecuteInPlace(
   Plan: FftPlan;
@@ -299,8 +358,6 @@ begin
   end if;
 
   const BitRev: array of int64 := Plan.BitReverse;
-  const TwCos: array of float64 := Plan.TwiddleCos;
-  const TwSin: array of float64 := Plan.TwiddleSin;
   var Re: array of float64 := Data.Real;
   Data.Real := [];
   var Im: array of float64 := Data.Imaginary;
@@ -318,52 +375,7 @@ begin
     end if;
   end for;
 
-  if N > 1 then
-    const IsInverse: boolean := Dir = Model.Direction.Inverse;
-    const TwiddleSign: float64 := if IsInverse then
-      -1.0
-    else
-      1.0
-    end if;
-
-    var Size: int64 := 2;
-    while Size <= N do
-      const Half: int64 := Size div 2;
-      const Stride: int64 := N div Size;
-      var Base: int64 := 0;
-      while Base < N do
-        for J: int64 := 0 to Half - 1 do
-          const Even: int64 := Base + J;
-          const Odd: int64 := Even + Half;
-          const TwiddleIdx: int64 := J * Stride;
-          const Wr: float64 := TwCos[TwiddleIdx];
-          const Wi: float64 := TwiddleSign * TwSin[TwiddleIdx];
-          const OddR: float64 := Re[Odd];
-          const OddI: float64 := Im[Odd];
-          const Tr: float64 := Wr * OddR - Wi * OddI;
-          const Ti: float64 := Wr * OddI + Wi * OddR;
-          const EvenR: float64 := Re[Even];
-          const EvenI: float64 := Im[Even];
-          Re[Even] := EvenR + Tr;
-          Im[Even] := EvenI + Ti;
-          Re[Odd] := EvenR - Tr;
-          Im[Odd] := EvenI - Ti;
-        end for;
-
-        Base := Base + Size;
-      end while;
-
-      Size := Size * 2;
-    end while;
-
-    if IsInverse then
-      const Scale: float64 := 1.0 / (cast N as float64);
-      for I: int64 := 0 to N - 1 do
-        Re[I] := Re[I] * Scale;
-        Im[I] := Im[I] * Scale;
-      end for;
-    end if;
-  end if;
+  RunButterflies(Plan, var Re, var Im, Dir = Model.Direction.Inverse);
 
   Data.Real := Re;
   Data.Imaginary := Im;
@@ -397,8 +409,6 @@ begin
   end if;
 
   const BitRev: array of int64 := Plan.BitReverse;
-  const TwCos: array of float64 := Plan.TwiddleCos;
-  const TwSin: array of float64 := Plan.TwiddleSin;
   const InRe: array of float64 := Input.Real;
   const InIm: array of float64 := Input.Imaginary;
   var OutRe: array of float64 := Output.Real;
@@ -412,52 +422,7 @@ begin
     OutIm[I] := InIm[Rev];
   end for;
 
-  if N > 1 then
-    const IsInverse: boolean := Dir = Model.Direction.Inverse;
-    const TwiddleSign: float64 := if IsInverse then
-      -1.0
-    else
-      1.0
-    end if;
-
-    var Size: int64 := 2;
-    while Size <= N do
-      const Half: int64 := Size div 2;
-      const Stride: int64 := N div Size;
-      var Base: int64 := 0;
-      while Base < N do
-        for J: int64 := 0 to Half - 1 do
-          const Even: int64 := Base + J;
-          const Odd: int64 := Even + Half;
-          const TwiddleIdx: int64 := J * Stride;
-          const Wr: float64 := TwCos[TwiddleIdx];
-          const Wi: float64 := TwiddleSign * TwSin[TwiddleIdx];
-          const OddR: float64 := OutRe[Odd];
-          const OddI: float64 := OutIm[Odd];
-          const Tr: float64 := Wr * OddR - Wi * OddI;
-          const Ti: float64 := Wr * OddI + Wi * OddR;
-          const EvenR: float64 := OutRe[Even];
-          const EvenI: float64 := OutIm[Even];
-          OutRe[Even] := EvenR + Tr;
-          OutIm[Even] := EvenI + Ti;
-          OutRe[Odd] := EvenR - Tr;
-          OutIm[Odd] := EvenI - Ti;
-        end for;
-
-        Base := Base + Size;
-      end while;
-
-      Size := Size * 2;
-    end while;
-
-    if IsInverse then
-      const Scale: float64 := 1.0 / (cast N as float64);
-      for I: int64 := 0 to N - 1 do
-        OutRe[I] := OutRe[I] * Scale;
-        OutIm[I] := OutIm[I] * Scale;
-      end for;
-    end if;
-  end if;
+  RunButterflies(Plan, var OutRe, var OutIm, Dir = Model.Direction.Inverse);
 
   Output.Real := OutRe;
   Output.Imaginary := OutIm;
@@ -485,8 +450,6 @@ begin
   end if;
 
   const BitRev: array of int64 := Plan.BitReverse;
-  const TwCos: array of float64 := Plan.TwiddleCos;
-  const TwSin: array of float64 := Plan.TwiddleSin;
   var OutRe: array of float64 := Output.Real;
   Output.Real := [];
   var OutIm: array of float64 := Output.Imaginary;
@@ -498,37 +461,7 @@ begin
     OutIm[I] := 0.0;
   end for;
 
-  if N > 1 then
-    var Size: int64 := 2;
-    while Size <= N do
-      const Half: int64 := Size div 2;
-      const Stride: int64 := N div Size;
-      var Base: int64 := 0;
-      while Base < N do
-        for J: int64 := 0 to Half - 1 do
-          const Even: int64 := Base + J;
-          const Odd: int64 := Even + Half;
-          const TwiddleIdx: int64 := J * Stride;
-          const Wr: float64 := TwCos[TwiddleIdx];
-          const Wi: float64 := TwSin[TwiddleIdx];
-          const OddR: float64 := OutRe[Odd];
-          const OddI: float64 := OutIm[Odd];
-          const Tr: float64 := Wr * OddR - Wi * OddI;
-          const Ti: float64 := Wr * OddI + Wi * OddR;
-          const EvenR: float64 := OutRe[Even];
-          const EvenI: float64 := OutIm[Even];
-          OutRe[Even] := EvenR + Tr;
-          OutIm[Even] := EvenI + Ti;
-          OutRe[Odd] := EvenR - Tr;
-          OutIm[Odd] := EvenI - Ti;
-        end for;
-
-        Base := Base + Size;
-      end while;
-
-      Size := Size * 2;
-    end while;
-  end if;
+  RunButterflies(Plan, var OutRe, var OutIm, false);
 
   Output.Real := OutRe;
   Output.Imaginary := OutIm;

@@ -217,10 +217,11 @@ begin
     Saved := array.CreateFilled(3 * Size, EmptySlots);
   end if;
 
+  var Matches: ArrayList.Buffer of Model.Match := ArrayList.Empty();
   var Generation: int64 := 0;
   var Start: int64 := First;
 
-  while (Start <= Input.Points.Length()) and (Results.Length() < Limit) do
+  while (Start <= Input.Points.Length()) and (ArrayList.Length(Matches) < Limit) do
     var Base: int64 := 0;
     var Count: int64 := 0;
     var Candidate: array of int64 := [];
@@ -317,13 +318,14 @@ begin
       break;
     end if;
 
-    Results := Results + [Captures(Candidate)];
+    ArrayList.Append(var Matches, Captures(Candidate));
     Start := Candidate[1];
     if Start = Candidate[0] then
       Start := Start + 1;
     end if;
   end while;
 
+  Results := ArrayList.Finish(Matches);
   return Results.Length() > 0;
 end function;
 

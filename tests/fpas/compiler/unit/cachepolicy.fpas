@@ -1,0 +1,220 @@
+// [Documentation](../../../../docs/pascal/program-structure/build/compiler-tests.md#conformance-units)
+
+unit Tests.Fpas.Compiler.Unit.CachePolicy;
+
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.File as File;
+uses Std.Io.Fs.Path as Paths;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+uses Compiler.Source.Wire.Stream as Stream;
+uses Compiler.Workspace.Cache.Gc as Gc;
+uses Compiler.Workspace.Cache.Policy as Policy;
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+function EncodeBuildReceipt(
+  Owner: string;
+  Context: string;
+  Image: array of uint8;
+  Target: string
+): array of uint8;
+begin
+  var Out: Stream.Writer := Stream.Writer();
+  Stream.Append(var Out, 'FPASARTIFACT3'.ToUtf8Bytes());
+  Stream.Text(var Out, Owner);
+  Stream.Text(var Out, Context);
+  Stream.Frame(var Out, Image);
+  Stream.Text(var Out, Target);
+  Stream.Number(var Out, 0);
+  return Stream.Finish(Out);
+end function;
+
+const Hex16: string := '0123456789abcdef';
+const Hex80: string := '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+
+procedure WriteAgedFile(Dir: string; Name: string; Data: array of uint8; ModifiedSeconds: int64);
+begin
+  const Path: string := Harness.Join(Dir, Name);
+  discard File.WriteBytes(Path, Data).Unwrap();
+  discard Fs.SetTime(
+    Path,
+    Fs.TimeField.Modified,
+    Fs.FileTime(Seconds := ModifiedSeconds, Nanoseconds := 0),
+    false
+  ).Unwrap();
+end procedure;
+
+@Test.Fact
+procedure ClassifiesAllCacheArtifactKinds();
+begin
+  Assert.Equal(
+    Policy.ArtifactKind.Build,
+    Policy.Classify(Hex16 + '.build', Fs.EntryKind.RegularFile)
+  );
+  Assert.Equal(Policy.ArtifactKind.Run, Policy.Classify(Hex16 + '.run', Fs.EntryKind.RegularFile));
+  Assert.Equal(
+    Policy.ArtifactKind.Tests,
+    Policy.Classify(Hex16 + '.tests', Fs.EntryKind.RegularFile)
+  );
+  Assert.Equal(
+    Policy.ArtifactKind.Tests,
+    Policy.Classify(Hex16 + '.test-history', Fs.EntryKind.RegularFile)
+  );
+  Assert.Equal(
+    Policy.ArtifactKind.Debug,
+    Policy.Classify(Hex16 + '.debug', Fs.EntryKind.RegularFile)
+  );
+  Assert.Equal(
+    Policy.ArtifactKind.Profile,
+    Policy.Classify(Hex16 + '.profile', Fs.EntryKind.RegularFile)
+  );
+  Assert.Equal(
+    Policy.ArtifactKind.Check,
+    Policy.Classify(Hex16 + '.check-1', Fs.EntryKind.RegularFile)
+  );
+  Assert.Equal(
+    Policy.ArtifactKind.Index,
+    Policy.Classify(Hex16 + '.query-index-1', Fs.EntryKind.RegularFile)
+  );
+  Assert.Equal(
+    Policy.ArtifactKind.UnitCheck,
+    Policy.Classify(Hex16 + '.fpunit', Fs.EntryKind.RegularFile)
+  );
+  Assert.Equal(
+    Policy.ArtifactKind.UnitCheck,
+    Policy.Classify(Hex16 + '.unit-1', Fs.EntryKind.RegularFile)
+  );
+  Assert.Equal(
+    Policy.ArtifactKind.UnitCheck,
+    Policy.Classify(Hex16 + '.body-1', Fs.EntryKind.RegularFile)
+  );
+  Assert.Equal(
+    Policy.ArtifactKind.UnitCheck,
+    Policy.Classify(Hex80 + '.fpobj', Fs.EntryKind.RegularFile)
+  );
+  Assert.Equal(
+    Policy.ArtifactKind.Lock,
+    Policy.Classify(Hex16 + '.build.lock', Fs.EntryKind.RegularFile)
+  );
+  Assert.Equal(Policy.ArtifactKind.Control, Policy.Classify('.gc-stamp', Fs.EntryKind.RegularFile));
+  Assert.Equal(Policy.ArtifactKind.Control, Policy.Classify('.gc.lock', Fs.EntryKind.RegularFile));
+  Assert.Equal(
+    Policy.ArtifactKind.Control,
+    Policy.Classify('.stat-cache', Fs.EntryKind.RegularFile)
+  );
+  Assert.Equal(Policy.ArtifactKind.Temp, Policy.Classify('.test-123', Fs.EntryKind.Directory));
+  Assert.Equal(
+    Policy.ArtifactKind.Temp,
+    Policy.Classify('.fpas-build-abc', Fs.EntryKind.Directory)
+  );
+  Assert.Equal(Policy.ArtifactKind.Other, Policy.Classify('notes.txt', Fs.EntryKind.RegularFile));
+  Assert.Equal(Policy.ArtifactKind.Other, Policy.Classify('subdir', Fs.EntryKind.Directory));
+  Assert.Equal(Policy.ArtifactKind.Other, Policy.Classify('.gc-stamp', Fs.EntryKind.Directory));
+end procedure;
+
+@Test.Fact
+procedure ValidatesConfigureErrorBoundaries();
+begin
+  const Restore: Policy.Settings := Policy.Current();
+  Assert.IsTrue(Policy.Configure(Policy.CliOverrides(MaxMb := Some(-1))) is Error(_));
+  Assert.IsTrue(Policy.Configure(Policy.CliOverrides(MaxMb := Some(1048577))) is Error(_));
+  Assert.IsTrue(Policy.Configure(Policy.CliOverrides(MaxAgeDays := Some(-1))) is Error(_));
+  Assert.IsTrue(Policy.Configure(Policy.CliOverrides(MaxAgeDays := Some(36501))) is Error(_));
+  Assert.IsTrue(Policy.Configure(Policy.CliOverrides(GcMode := Some('maybe'))) is Error(_));
+  Assert.IsTrue(Policy.Configure(Policy.CliOverrides(CacheDir := Some('   '))) is Error(_));
+
+  const Valid: Policy.Settings := Policy.Configure(
+    Policy.CliOverrides(MaxMb := Some(4), MaxAgeDays := Some(2), GcMode := Some('off'))
+  ).Unwrap();
+  Assert.Equal(4, Valid.MaxMb);
+  Assert.Equal(4194304, Valid.BudgetBytes);
+  Assert.Equal(3145728, Valid.LowWaterBytes);
+  Assert.Equal(2, Valid.MaxAgeDays);
+  Assert.Equal(172800, Valid.MaxAgeSeconds);
+  Assert.IsFalse(Valid.GcEnabled);
+  Assert.Equal('cli', Policy.SourceName(Valid.MaxMbSource));
+
+  discard Policy.Configure(
+    Policy.CliOverrides(
+      MaxMb := Some(Restore.MaxMb),
+      MaxAgeDays := Some(Restore.MaxAgeDays),
+      GcMode := Some(
+        if Restore.GcEnabled then
+          'on'
+        else
+          'off'
+        end if
+      )
+    )
+  ).Unwrap();
+end procedure;
+
+@Test.Fact
+procedure SweepsDeadBuildTargetsAndEvictsDownToLowWater();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Home: string := Work.Directory;
+  const Restore: Policy.Settings := Policy.Current();
+  const Now: int64 := 1700000000;
+
+  // Configure a 1 MiB budget (768 KiB low-water) and 14-day max age.
+  discard Policy.Configure(
+    Policy.CliOverrides(MaxMb := Some(1), MaxAgeDays := Some(14), GcMode := Some('on'))
+  ).Unwrap();
+
+  // Build receipt pointing at a missing executable target is expired as dead.
+  const MissingTarget: string := Paths.Join(Home, 'gone.exe', Paths.NativeStyle());
+  const DeadName: string := '1111111111111111.build';
+  WriteAgedFile(
+    Home,
+    DeadName,
+    EncodeBuildReceipt('demo', 'ctx', [1, 2, 3], MissingTarget),
+    Now
+  );
+
+  // Five 250 KiB run artifacts (1250 KiB total > 1024 KiB budget).
+  // Evicting oldest two leaves 750 KiB (<= 768 KiB low-water).
+  const Chunk: array of uint8 := array.CreateFilled(256000, cast 7 as uint8);
+  WriteAgedFile(Home, '2222222222222222.run', Chunk, Now - 50);
+  WriteAgedFile(Home, '3333333333333333.run', Chunk, Now - 40);
+  WriteAgedFile(Home, '4444444444444444.run', Chunk, Now - 30);
+  WriteAgedFile(Home, '5555555555555555.run', Chunk, Now - 20);
+  WriteAgedFile(Home, '6666666666666666.run', Chunk, Now - 10);
+
+  // Dry-run plans removals without deleting files.
+  const Plan: Gc.ClearResult := Gc.SweepDirectory(Home, Now, true);
+  Assert.Equal(3, Plan.RemovedEntries);
+  Assert.Equal(3, Plan.RemainingEntries);
+  Assert.IsTrue(Fs.Exists(Harness.Join(Home, DeadName)).Unwrap());
+  Assert.IsTrue(Fs.Exists(Harness.Join(Home, '2222222222222222.run')).Unwrap());
+
+  // Real sweep removes the dead build receipt and the two oldest run files.
+  const Applied: Gc.ClearResult := Gc.SweepDirectory(Home, Now, false);
+  Assert.Equal(3, Applied.RemovedEntries);
+  Assert.Equal(3, Applied.RemainingEntries);
+  Assert.Equal(768000, Applied.RemainingBytes);
+  Assert.IsFalse(Fs.Exists(Harness.Join(Home, DeadName)).Unwrap());
+  Assert.IsFalse(Fs.Exists(Harness.Join(Home, '2222222222222222.run')).Unwrap());
+  Assert.IsFalse(Fs.Exists(Harness.Join(Home, '3333333333333333.run')).Unwrap());
+  Assert.IsTrue(Fs.Exists(Harness.Join(Home, '4444444444444444.run')).Unwrap());
+  Assert.IsTrue(Fs.Exists(Harness.Join(Home, '5555555555555555.run')).Unwrap());
+  Assert.IsTrue(Fs.Exists(Harness.Join(Home, '6666666666666666.run')).Unwrap());
+
+  discard Policy.Configure(
+    Policy.CliOverrides(
+      MaxMb := Some(Restore.MaxMb),
+      MaxAgeDays := Some(Restore.MaxAgeDays),
+      GcMode := Some(
+        if Restore.GcEnabled then
+          'on'
+        else
+          'off'
+        end if
+      )
+    )
+  ).Unwrap();
+end procedure;
+
+end unit;
+

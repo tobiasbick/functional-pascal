@@ -25,34 +25,115 @@ end function;
 function BuildSubtree(Depth: int64; Seed: int64): Views.View of ChildMsg;
 begin
   if Depth <= 0 then
-    return Views.View.Button('b' + $"{Seed}", 'Click', ChildMsg.Pressed(Seed), true);
+    const Kind: int64 := Seed mod 3;
+    if Kind = 0 then
+      return Views.View.Button('b' + $"{Seed}", 'Click', ChildMsg.Pressed(Seed), true);
+    elsif Kind = 1 then
+      return Views.View.Link('l' + $"{Seed}", 'Open', ChildMsg.Toggled((Seed mod 2) = 0));
+    else
+      return Views.View.IconButton('i' + $"{Seed}", '+', 'Add', ChildMsg.Pressed(Seed * 3 + 1));
+    end if;
   end if;
 
-  return Views.View.Container(
-    Layout.BoxOptions(Gap := 4.0),
-    [
-      Views.View.Text('Row'),
-      BuildSubtree(Depth - 1, Seed * 2),
-      BuildSubtree(Depth - 1, Seed * 2 + 1)
-    ]
-  );
+  const Left: Views.View of ChildMsg := BuildSubtree(Depth - 1, Seed * 2);
+  const Right: Views.View of ChildMsg := BuildSubtree(Depth - 1, Seed * 2 + 1);
+  const Shape: int64 := (Depth + Seed) mod 4;
+  if Shape = 0 then
+    return Views.View.Container(
+      Layout.BoxOptions(Gap := 4.0),
+      [Views.View.Text('Row'), Left, Views.View.Gap(2.0), Right]
+    );
+  elsif Shape = 1 then
+    return Views.View.Column(
+      [Views.View.Card('Section', Left), Views.View.Separator, Right]
+    );
+  elsif Shape = 2 then
+    return Views.View.Row(
+      [Views.View.Box(Left), Views.View.Spacer, Right]
+    );
+  else
+    return Views.View.Group([Left, Right]);
+  end if;
+end function;
+
+function MsgValue(Msg: ParentMsg): int64;
+begin
+  case Msg of
+    when ParentMsg.Wrapped(const Inner: ChildMsg):
+      case Inner of
+        when ChildMsg.Pressed(const Id: int64):
+          return Id;
+        when ChildMsg.Toggled(const Flag: boolean):
+          return if Flag then
+            17
+          else
+            5
+          end if;
+      end case;
+  end case;
+end function;
+
+function SumMapped(Node: Views.View of ParentMsg): int64;
+begin
+  case Node of
+    when Views.View.Button(_, _, const Msg: ParentMsg, _):
+      return MsgValue(Msg);
+    when Views.View.Link(_, _, const Msg: ParentMsg):
+      return MsgValue(Msg);
+    when Views.View.IconButton(_, _, _, const Msg: ParentMsg):
+      return MsgValue(Msg);
+    when Views.View.Scope(_, const Child: Views.View of ParentMsg):
+      return SumMapped(Child);
+    when Views.View.Box(const Child: Views.View of ParentMsg):
+      return SumMapped(Child);
+    when Views.View.Card(_, const Child: Views.View of ParentMsg):
+      return SumMapped(Child);
+    when Views.View.Container(_, const Children: array of Views.View of ParentMsg):
+      var Total: int64 := 0;
+      for Child: Views.View of ParentMsg in Children do
+        Total := Total + SumMapped(Child);
+      end for;
+
+      return Total;
+    when Views.View.Column(const Children: array of Views.View of ParentMsg):
+      var Total: int64 := 0;
+      for Child: Views.View of ParentMsg in Children do
+        Total := Total + SumMapped(Child);
+      end for;
+
+      return Total;
+    when Views.View.Row(const Children: array of Views.View of ParentMsg):
+      var Total: int64 := 0;
+      for Child: Views.View of ParentMsg in Children do
+        Total := Total + SumMapped(Child);
+      end for;
+
+      return Total;
+    when Views.View.Group(const Children: array of Views.View of ParentMsg):
+      var Total: int64 := 0;
+      for Child: Views.View of ParentMsg in Children do
+        Total := Total + SumMapped(Child);
+      end for;
+
+      return Total;
+    when Views.View.Desktop(_), Views.View.Files(_), Views.View.Creative(_), Views.View.Instrument(_, _, _), Views.View.Developer(_), Views.View.Audio(_), Views.View.Ai(_), Views.View.Motion(_), Views.View.Visualization(_), Views.View.Planning(_), Views.View.Social(_), Views.View.CodeBlock(_, _, _), Views.View.JsonView(_, _), Views.View.FilterBar(_, _), Views.View.DataGrid(_, _, _), Views.View.GridEdit(_, _), Views.View.TreeCell(_, _), Views.View.TocAnchor(_), Views.View.Toc(_, _, _, _), Views.View.Banner(_, _, _, _, _, _), Views.View.HoverCard(_, _, _), Views.View.ConfirmPopover(_, _, _), Views.View.ExpandableText(_, _, _, _), Views.View.ExpandableCard(_, _, _, _, _), Views.View.Countdown(_, _, _), Views.View.Checklist(_, _, _, _, _), Views.View.Veil(_, _, _, _, _), Views.View.Image(_, _, _), Views.View.Dropzone(_, _, _), Views.View.AvatarUpload(_, _, _), Views.View.SignaturePad(_, _, _), Views.View.MultiSelect(_, _, _, _, _), Views.View.DateRangePicker(_, _, _, _), Views.View.RangeCalendar(_, _, _, _), Views.View.TimePicker(_, _, _, _), Views.View.WheelPicker(_, _, _, _, _), Views.View.TimeDial(_, _, _, _), Views.View.RulerSlider(_, _, _, _), Views.View.HistogramSlider(_, _, _, _, _), Views.View.InlineEdit(_, _, _, _), Views.View.Scrub(_, _, _, _), Views.View.MoneyInput(_, _, _, _), Views.View.ShortcutRecorder(_, _, _, _), Views.View.EmojiPicker(_, _, _, _), Views.View.SplitButton(_, _, _, _, _, _), Views.View.ToggleGroup(_, _, _, _, _, _), Views.View.ConfirmButton(_, _, _, _), Views.View.StatusButton(_, _, _, _, _, _), Views.View.Reactions(_, _, _), Views.View.ThemeSwitcher(_, _, _), Views.View.ThemeToggle(_, _), Views.View.UserMenu(_, _, _, _, _, _), Views.View.SwipeItem(_, _, _, _, _), Views.View.SpeedDial(_, _, _, _), Views.View.LineChart(_, _, _), Views.View.BarChart(_, _, _), Views.View.DonutChart(_, _, _, _, _), Views.View.PatternMeter(_, _, _), Views.View.Gauge(_, _, _), Views.View.Table(_, _, _, _, _, _, _), Views.View.TreeNode(_, _, _, _, _), Views.View.TreeLeaf(_, _, _, _, _), Views.View.StyledListItem(_, _, _, _), Views.View.ReorderList(_, _, _, _, _), Views.View.Accordion(_, _, _, _, _), Views.View.VirtualList(_, _, _, _, _), Views.View.Alert(_, _, _, _), Views.View.Progress(_, _), Views.View.Meter(_, _, _, _), Views.View.Spinner(_, _, _), Views.View.Skeleton(_, _), Views.View.SkeletonGroup(_, _, _), Views.View.StatusSpinner(_, _, _), Views.View.TimelineItem(_, _), Views.View.ProgressRing(_, _, _), Views.View.StyledBadge(_, _), Views.View.Avatar(_, _), Views.View.AvatarGroup(_, _, _), Views.View.EmptyState(_, _, _, _), Views.View.Scroll(_, _), Views.View.ScrollArea(_, _), Views.View.CardSurface(_, _, _), Views.View.Split(_, _, _, _, _, _), Views.View.Spacer, Views.View.Gap(_), Views.View.Separator, Views.View.Dialog(_, _, _, _, _), Views.View.StyledDialog(_, _, _, _, _, _), Views.View.Text(_), Views.View.StyledButton(_, _, _, _), Views.View.ButtonGroup(_), Views.View.CopyButton(_, _, _), Views.View.HoldButton(_, _, _, _), Views.View.Menu(_, _, _, _, _, _), Views.View.DialogFooter(_), Views.View.Popover(_, _, _), Views.View.ContextMenu(_, _, _), Views.View.Icon(_, _, _), Views.View.ListItem(_, _, _, _, _), Views.View.Checkbox(_, _, _, _), Views.View.Switch(_, _, _, _), Views.View.Slider(_, _, _, _, _), Views.View.CheckRow(_, _, _, _, _), Views.View.Radio(_, _, _, _, _, _), Views.View.RadioCards(_, _, _, _), Views.View.ValueSlider(_, _, _, _, _, _), Views.View.RangeSlider(_, _, _, _, _, _), Views.View.Chip(_, _, _, _), Views.View.Rating(_, _, _, _), Views.View.TextInput(_, _, _), Views.View.TextArea(_, _, _), Views.View.SearchInput(_, _, _), Views.View.Field(_, _, _, _), Views.View.TagInput(_, _, _, _, _, _), Views.View.CodeInput(_, _, _, _, _), Views.View.PasswordStrength(_), Views.View.Select(_, _, _, _, _), Views.View.DatePicker(_, _, _, _), Views.View.NumberInput(_, _, _, _, _, _), Views.View.ColorPicker(_, _, _), Views.View.PillTabs(_, _, _, _), Views.View.Breadcrumb(_, _, _), Views.View.Pagination(_, _, _, _), Views.View.Stepper(_, _), Views.View.Tabs(_, _, _, _, _), Views.View.Empty, Views.View.Responsive(_, _, _), Views.View.Appearance(_, _, _), Views.View.TitleBar(_, _, _), Views.View.StyledText(_, _), Views.View.Heading(_, _), Views.View.Badge(_, _), Views.View.NavSection(_), Views.View.NavItem(_, _, _, _, _, _), Views.View.Segmented(_, _, _, _, _, _), Views.View.AccentSwatch(_, _, _, _), Views.View.Sheet(_, _, _, _, _, _), Views.View.CommandPalette(_, _, _, _, _):
+      return 0;
+  end case;
 end function;
 
 begin
   const Quick: boolean := '--quick' in Process.Arguments();
   const Rounds: int64 := if Quick then
-    32
+    16
   else
-    512
+    128
   end if;
-  const Child: Views.View of ChildMsg := BuildSubtree(4, 1);
+  const Child: Views.View of ChildMsg := BuildSubtree(5, 1);
 
   var Sum: int64 := 0;
   for I: int64 := 0 to Rounds - 1 do
     const Mapped: Views.View of ParentMsg := Mapping.MapView(Child, Lift, 'panel');
-    if Mapped is Views.View.Scope(_, _) then
-      Sum := Sum + 1;
-    end if;
+    Sum := Sum + SumMapped(Mapped) + (I mod 3);
   end for;
 
   Console.WriteLn($"checksum={Sum}");

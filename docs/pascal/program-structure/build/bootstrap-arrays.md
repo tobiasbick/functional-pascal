@@ -207,7 +207,7 @@ Configuration, CUI and the standard library alone took 138.3 s in that Linux run
 The Release compiler build remains the largest task that uses code from the C bootstrap compiler.
 A separate Windows diagnostic run counted 18,155,427 array replacements during this step.
 They copied 9,260,481,093 bytes.
-The next C measurement should group these bytes by calling routine and the reason each write kept the copy path.
+The next C measurement must group these bytes by calling routine and the reason each write kept the copy path.
 Distinguish retained snapshots from temporary reads before changing the ownership test.
 
 ### Archive diagnostics

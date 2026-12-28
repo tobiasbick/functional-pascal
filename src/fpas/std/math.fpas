@@ -332,6 +332,22 @@ begin
   return BinaryParts(Fraction := ScaleByPowerOfTwo(Value, -Exponent), Exponent := Exponent);
 end function;
 
+// Return true if Value is finite (neither NaN nor infinite).
+public function IsFinite(Value: float64): boolean;
+begin
+  return (Value >= -MaxFinite) and (Value <= MaxFinite);
+end function;
+
+// Normalize -0.0 to +0.0 while preserving every other value.
+public function CanonicalZero(Value: float64): float64;
+begin
+  return if Value = 0.0 then
+    0.0
+  else
+    Value
+  end if;
+end function;
+
 // Return true if Value has at least the minimum positive normal magnitude.
 public function IsNormal(Value: float64): boolean;
 begin

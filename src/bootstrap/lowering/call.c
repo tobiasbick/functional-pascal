@@ -27,16 +27,21 @@ static Call target(Generator *g, Expr *expr, Id expected, bool probe)
         }
         owner = hint(g, callee->left, NONE);
         Type *type = type_at(g->c, owner);
+        TypeDeclaration *owner_decl = type ? type->declaration : NULL;
         if (type && type->kind == TY_RECORD)
             routine = find_method(type->declaration, callee->name, true);
         else if (type && type->kind == TY_PARAMETER && type->requirements.count) {
-            for (Id i = 0; !routine && i < type->requirements.count; ++i)
-                routine = find_method(type_at(g->c, type->requirements.data[i])->declaration, callee->name, true);
+            for (Id i = 0; !routine && i < type->requirements.count; ++i) {
+                TypeDeclaration *req_decl = type_at(g->c, type->requirements.data[i])->declaration;
+                routine = find_method(req_decl, callee->name, true);
+                if (routine)
+                    owner_decl = req_decl;
+            }
             if (!routine)
                 fail(g->c, callee->pos, "No constraint on %s declares %s",
                      spelling(g->c, type->name), spelling(g->c, callee->name));
         }
-        if (routine && !routine->visible && !in_record_unit(g, type->declaration))
+        if (routine && !routine->visible && !in_record_unit(g, owner_decl))
             fail(g->c, callee->pos, "Private method %s", spelling(g->c, callee->name));
         if (routine)
             call.receiver = callee->left;

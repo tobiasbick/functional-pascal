@@ -3,6 +3,7 @@
 unit Compiler.Lowering.Deferred.Prebuilt;
 
 uses Std.Collections.ArrayList as ArrayList;
+uses Std.Collections.Arrays as Arrays;
 uses Std.Text.Builder as TextBuilder;
 uses Std.Text.Format as Format;
 uses Std.Text.Strings as Strings;
@@ -288,12 +289,7 @@ begin
     return '';
   end if;
 
-  var Slice: array of uint8 := array.CreateFilled(Stop - Start, cast 0 as uint8);
-  for I: int64 := 0 to Stop - Start - 1 do
-    Slice[I] := Bytes[Start + I];
-  end for;
-
-  case Utf8.Decode(Slice) of
+  case Utf8.Decode(Arrays.Slice(Bytes, Start, Stop - Start)) of
     when Ok(const Text: string):
       return Text;
     when Error(_):

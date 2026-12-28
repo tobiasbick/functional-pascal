@@ -235,18 +235,32 @@ begin
     const Count: uint64 := if Quick then
       512
     else
-      16384
+      262144
     end if;
-    if Args.Length() = 0 then
-      panic('Select a counter or --measure');
+    var Selected: string := 'atomic-mailbox';
+    for Arg: string in Args do
+      if (Arg <> '--quick') and (Arg <> '--shared') then
+        Selected := Arg;
+        break;
+      end if;
+    end for;
+    var Workers: int64 := if '--shared' in Args then
+      4
+    else
+      1
     end if;
-    const Result: Sample := Run(
-      Args[0], if '--shared' in Args then
-        4
-      else
-        1
-      end if, Count
-    );
+    var Counter: string := Selected;
+    if Selected = 'atomic-fpas-shared' then
+      Workers := 4;
+      Counter := 'atomic-fpas';
+    elsif Selected = 'atomic-fpasm-shared' then
+      Workers := 4;
+      Counter := 'atomic-fpasm';
+    elsif Selected = 'atomic-cas-fpasm-shared' then
+      Workers := 4;
+      Counter := 'atomic-cas-fpasm';
+    end if;
+    const Result: Sample := Run(Counter, Workers, Count);
     Console.WriteLn($"checksum={Result.Sum}");
   end if;
 end;

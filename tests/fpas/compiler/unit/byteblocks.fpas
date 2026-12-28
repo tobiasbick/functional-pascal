@@ -5,7 +5,9 @@ unit Tests.Fpas.Compiler.Unit.ByteBlocks;
 uses Std.Test as Test;
 uses Std.Test.Assert as Assert;
 
+uses Compiler.Source.Diagnostics as Diagnostics;
 uses Compiler.Source.Wire as Blocks;
+uses Compiler.Source.Wire.Diagnostics as WireDiag;
 uses Compiler.Source.Wire.Stream as Stream;
 
 @Test.Fact
@@ -131,6 +133,77 @@ begin
   end for;
 
   Assert.IsTrue(Stream.Done(Input));
+end procedure;
+
+@Test.Fact
+procedure RoundTripsDiagnosticsWithOptionalFieldsAndRejectsBadPayloads();
+begin
+  const Rich: Diagnostics.Diagnostic := Diagnostics.Diagnostic(
+    Message := 'Type mismatch',
+    Code := 'FP3001',
+    Phase := 'semantic',
+    Source := Diagnostics.Location(FilePath := 'src/a.fpas', Line := 10, Column := 5),
+    EndSource := Diagnostics.Location(FilePath := 'src/a.fpas', Line := 10, Column := 9),
+    StartByte := 100,
+    EndByte := 104,
+    Excerpt := 'test'.ToUtf8Bytes(),
+    ExcerptStart := 96,
+    Help := 'Convert the value explicitly.',
+    Expected := Some(
+      Diagnostics.Expectation(Kind := 'type', Expected := ['int64', 'uint64'], Found := 'string')
+    ),
+    Fix := Some(
+      Diagnostics.LocalFix(Title := 'Cast value', ExpectedText := 'x', NewText := 'cast x as int64')
+    ),
+    Argument := Some(
+      Diagnostics.ArgumentInfo(Index := 2, Parameter := 'Count', Mode := 'value')
+    ),
+    Call := Some(
+      Diagnostics.CallInfo(
+        Signature := 'Foo(A: int64; Count: int64)',
+        Provided := ['A'],
+        Missing := ['Count']
+      )
+    ),
+    Related := [
+      Diagnostics.RelatedLocation(
+        Message := 'Declared here',
+        Source := Diagnostics.Location(FilePath := 'src/b.fpas', Line := 3, Column := 1)
+      )
+    ]
+  );
+  const Minimal: Diagnostics.Diagnostic := Diagnostics.Diagnostic(Message := 'Simple error');
+
+  var Out: Stream.Writer := Stream.Writer();
+  WireDiag.Write(var Out, [Rich, Minimal]);
+  const Bytes: array of uint8 := Stream.Finish(Out);
+  var Inp: Stream.Reader := Stream.Reader(Data := Bytes);
+  const Loaded: array of Diagnostics.Diagnostic := WireDiag.Read(var Inp);
+  Assert.IsTrue(Stream.Done(Inp));
+  Assert.Equal(2, Loaded.Length());
+  Assert.Equal(Rich, Loaded[0]);
+  Assert.Equal(Minimal, Loaded[1]);
+
+  // Empty array round-trip.
+  var EmptyOut: Stream.Writer := Stream.Writer();
+  WireDiag.Write(var EmptyOut, []);
+  var EmptyInp: Stream.Reader := Stream.Reader(Data := Stream.Finish(EmptyOut));
+  Assert.Equal(0, WireDiag.Read(var EmptyInp).Length());
+  Assert.IsTrue(Stream.Done(EmptyInp));
+
+  // Wrong version tag.
+  var BadTagOut: Stream.Writer := Stream.Writer();
+  Stream.Text(var BadTagOut, 'diagnostics-1');
+  Stream.Number(var BadTagOut, 0);
+  var BadTagInp: Stream.Reader := Stream.Reader(Data := Stream.Finish(BadTagOut));
+  Assert.Equal(0, WireDiag.Read(var BadTagInp).Length());
+  Assert.IsFalse(BadTagInp.Valid);
+
+  // Truncated slices fail cleanly without trapping.
+  const Truncated: array of uint8 := Bytes[0..(Bytes.Length() div 2)];
+  var ShortInp: Stream.Reader := Stream.Reader(Data := Truncated);
+  Assert.Equal(0, WireDiag.Read(var ShortInp).Length());
+  Assert.IsFalse(ShortInp.Valid);
 end procedure;
 
 end unit;

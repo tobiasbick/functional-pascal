@@ -55,12 +55,40 @@ void *grow(Compiler *c, const void *old, uint32_t *capacity, size_t width)
     return memory;
 }
 
+uint32_t *acquire_name_marks(Compiler *c, uint32_t *generation)
+{
+    size_t needed = c->strings.count;
+    if (needed > c->name_mark_cap) {
+        size_t cap = c->name_mark_cap ? c->name_mark_cap : 1024;
+        while (cap < needed) {
+            if (cap > SIZE_MAX / 2 / sizeof(*c->name_marks))
+                fail(c, (Position){0}, "Compiler storage size overflow");
+            cap *= 2;
+        }
+        uint32_t *grown = realloc(c->name_marks, cap * sizeof(*grown));
+        if (!grown)
+            fail(c, (Position){0}, "Out of memory");
+        memset(grown + c->name_mark_cap, 0, (cap - c->name_mark_cap) * sizeof(*grown));
+        c->name_marks = grown;
+        c->name_mark_cap = cap;
+    }
+    if (++c->name_mark_gen == 0) {
+        c->name_mark_gen = 1;
+        if (c->name_marks && c->name_mark_cap)
+            memset(c->name_marks, 0, c->name_mark_cap * sizeof(*c->name_marks));
+    }
+    *generation = c->name_mark_gen;
+    return c->name_marks;
+}
+
 void release_compiler(Compiler *c)
 {
     for (Id i = 0; i < c->units.count; ++i) {
         free(c->units.data[i]->tokens.data);
         free(c->units.data[i]->source);
     }
+    free(c->name_marks);
+    free(c->type_buckets);
     while (c->allocations) {
         Allocation *memory = c->allocations;
         c->allocations = memory->header.next;

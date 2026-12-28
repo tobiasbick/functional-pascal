@@ -372,5 +372,32 @@ begin
   Assert.IsTrue(DupRequired is Error(_));
 end procedure;
 
+@Test.Fact
+procedure FromJsonPreservesAnnotationsAndEnforcesDepthLimit();
+begin
+  const Raw: string := '{"$schema":"https://json-schema.org/draft/2020-12/schema","x-note":"keep","type":"string"}';
+  const Parsed: Json.JsonDocument := Json.Parse(Raw.ToUtf8Bytes()).Unwrap();
+  const Doc: Schema.SchemaDocument := Schema.FromJson(Parsed).Unwrap();
+  Assert.Equal(Raw, Schema.Serialize(Doc));
+  Assert.Equal(Schema.Dialect.Draft2020_12, Doc.Dialect);
+  const Compiled: Schema.CompiledSchema := Schema.Compile(Doc, Schema.DefaultOptions()).Unwrap();
+  Assert.IsTrue(CheckValid(Compiled, '"hello"'));
+  Assert.IsFalse(CheckValid(Compiled, '123'));
+
+  // Enforce MaxDepth during schema compilation.
+  var DeepSchemaText: string := '{"type":"integer"}';
+  for Level: int64 := 1 to 10 do
+    DeepSchemaText := '{"type":"array","items":' + DeepSchemaText + '}';
+  end for;
+  var ShallowOpts: Schema.CompileOptions := Schema.DefaultOptions();
+  ShallowOpts.Limits.MaxDepth := 5;
+  Assert.IsTrue(
+    Schema.CompileBytes(
+      DeepSchemaText.ToUtf8Bytes(),
+      ShallowOpts
+    ) is Error(Schema.SchemaError.LimitExceeded(_, _))
+  );
+end procedure;
+
 end unit;
 

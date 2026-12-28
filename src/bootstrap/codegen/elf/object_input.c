@@ -101,18 +101,37 @@ static bool open_object(FpnRuntimeObject *runtime, FpnObjectBytes input)
            add_symbols(runtime, section_base, table_index);
 }
 
-static size_t find_definition(const FpnRuntimeObject *runtime, const char *name)
+typedef struct {
+    const char *name;
+    size_t index;
+} FpnSymbolEntry;
+
+static int compare_symbol_entry(const void *left, const void *right)
 {
-    for (size_t i = 1; i < runtime->symbol_count; ++i) {
-        const FpnRuntimeSymbol *symbol = &runtime->symbols[i];
-        if (symbol->input.st_shndx != SHN_UNDEF && ELF64_ST_BIND(symbol->input.st_info) != STB_LOCAL &&
-            strcmp(symbol->name, name) == 0)
-            return i;
-    }
-    return 0;
+    const FpnSymbolEntry *a = left, *b = right;
+    int cmp = strcmp(a->name, b->name);
+    if (cmp != 0)
+        return cmp;
+    return (a->index > b->index) - (a->index < b->index);
 }
 
-static bool scan_relocations(FpnRuntimeObject *runtime, const FpnRuntimeSection *entry)
+static size_t find_definition(const FpnSymbolEntry *defs, size_t count, const char *name)
+{
+    if (count == 0)
+        return 0;
+    size_t low = 0, high = count;
+    while (low < high) {
+        size_t mid = low + (high - low) / 2;
+        if (strcmp(defs[mid].name, name) < 0)
+            low = mid + 1;
+        else
+            high = mid;
+    }
+    return low < count && strcmp(defs[low].name, name) == 0 ? defs[low].index : 0;
+}
+
+static bool scan_relocations(FpnRuntimeObject *runtime, const FpnRuntimeSection *entry,
+                             const FpnSymbolEntry *defs, size_t def_count)
 {
     const Elf64_Shdr *section = &entry->input;
     if (runtime->sections[section->sh_link].input.sh_type != SHT_SYMTAB)
@@ -134,7 +153,7 @@ static bool scan_relocations(FpnRuntimeObject *runtime, const FpnRuntimeSection 
         if (index == 0 || type == FPN_ELF_RELOC_NONE || symbol->input.st_shndx != SHN_UNDEF)
             continue;
         if (!symbol->external && !symbol->definition) {
-            symbol->definition = find_definition(runtime, symbol->name);
+            symbol->definition = find_definition(defs, def_count, symbol->name);
             if (!symbol->definition) {
                 if (strncmp(symbol->name, "fpas_", 5) == 0 || strncmp(symbol->name, "fpn_", 4) == 0) {
                     fprintf(stderr, "fpas-native: unresolved ELF symbol %s\n", symbol->name);
@@ -157,10 +176,26 @@ bool fpn_runtime_open(FpnRuntimeObject *runtime, const FpnCode *code)
 {
     if (!open_object(runtime, code->runtime))
         return false;
+    FpnSymbolEntry *defs = runtime->symbol_count > 1
+        ? malloc((runtime->symbol_count - 1) * sizeof(*defs)) : NULL;
+    if (runtime->symbol_count > 1 && defs == NULL)
+        return false;
+    size_t def_count = 0;
+    for (size_t i = 1; i < runtime->symbol_count; ++i) {
+        const FpnRuntimeSymbol *symbol = &runtime->symbols[i];
+        if (symbol->input.st_shndx != SHN_UNDEF && ELF64_ST_BIND(symbol->input.st_info) != STB_LOCAL)
+            defs[def_count++] = (FpnSymbolEntry){symbol->name, i};
+    }
+    if (def_count > 1)
+        qsort(defs, def_count, sizeof(*defs), compare_symbol_entry);
+    bool ok = true;
     for (size_t i = 0; i < runtime->section_count; ++i) {
         const FpnRuntimeSection *section = &runtime->sections[i];
-        if (section->input.sh_type == SHT_RELA && !scan_relocations(runtime, section))
-            return false;
+        if (section->input.sh_type == SHT_RELA && !scan_relocations(runtime, section, defs, def_count)) {
+            ok = false;
+            break;
+        }
     }
-    return true;
+    free(defs);
+    return ok;
 }

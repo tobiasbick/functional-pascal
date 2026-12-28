@@ -2,6 +2,7 @@
 
 unit Compiler.Cli.Shared.EditPlan;
 
+uses Std.Bytes as ByteBuf;
 uses Std.Io.Fs as Fs;
 uses Std.Test.Native as Bytes;
 uses Std.Text.Json as Json;
@@ -62,7 +63,8 @@ begin
   const Ordered: array of Edit := OrderByOffset(Edits);
   var PreviousStart: int64 := -1;
   var Cursor: int64 := 0;
-  var Corrected: array of uint8 := [];
+  var CorrectedBuf: ByteBuf.Buffer := ByteBuf.Empty();
+  ByteBuf.Reserve(var CorrectedBuf, Original.Length());
   for Item: Edit in Ordered do
     const Expected: array of uint8 := Item.Expected.ToUtf8Bytes();
     if (Item.StartByte < Cursor) or (Item.StartByte = PreviousStart)
@@ -76,18 +78,22 @@ begin
       return Error('The expected source bytes do not match in ' + Path + '.');
     end if;
 
-    Corrected := Corrected + Bytes.SliceBytes(
-      Original,
-      Cursor,
-      Item.StartByte - Cursor
-    ) + Item.Replacement.ToUtf8Bytes();
+    ByteBuf.AppendBytes(
+      var CorrectedBuf, Bytes.SliceBytes(Original, Cursor, Item.StartByte - Cursor)
+    );
+    ByteBuf.AppendBytes(var CorrectedBuf, Item.Replacement.ToUtf8Bytes());
     PreviousStart := Item.StartByte;
     Cursor := Item.EndByte;
   end for;
 
-  Corrected := Corrected + Bytes.SliceBytes(Original, Cursor, Original.Length() - Cursor);
+  ByteBuf.AppendBytes(
+    var CorrectedBuf, Bytes.SliceBytes(Original, Cursor, Original.Length() - Cursor)
+  );
   return Ok(
-    FilePlan(Path := Path, Original := Original, Corrected := Corrected, Edits := Ordered)
+    FilePlan(
+      Path := Path, Original := Original, Corrected := ByteBuf.Finish(CorrectedBuf),
+      Edits := Ordered
+    )
   );
 end function;
 

@@ -5,6 +5,7 @@ unit Std.Ui.Tui.Views;
 
 uses Std.Collections.ArrayList as ArrayList;
 uses Std.Console as Console;
+uses Std.Math as Math;
 uses Std.Math.Integer as Int;
 uses Std.Text.Builder as Builder;
 uses Std.Text.Format as Format;
@@ -359,12 +360,17 @@ begin
     return '';
   end if;
 
-  const Ratio: float64 := if WideAmount >= WidePeak then
-    1.0
-  else
-    WideAmount / WidePeak
+  if WideAmount >= WidePeak then
+    return RepeatText('━', Width);
   end if;
-  const Full: int64 := Int.Clamp(cast (Ratio * cast Width as float64) as int64, 0, Width);
+
+  const Ratio: float64 := WideAmount / WidePeak;
+  const Scaled: float64 := Math.Floor(Ratio * cast Width as float64);
+  if Scaled >= cast Width as float64 then
+    return RepeatText('━', Width);
+  end if;
+
+  const Full: int64 := Int.Clamp(cast Scaled as int64, 0, Width);
   return RepeatText('━', Full);
 end function;
 

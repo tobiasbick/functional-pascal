@@ -14,9 +14,10 @@ static bool library_for(FpnObjectBytes map, const char *name, FpasString *librar
         const uint8_t *stop = memchr(line, '\n', (size_t)(end - line));
         if (stop == NULL)
             stop = end;
-        if ((size_t)(stop - line) > length + 1 && line[length] == ' ' && memcmp(line, name, length) == 0) {
+        const uint8_t *line_end = stop > line && stop[-1] == '\r' ? stop - 1 : stop;
+        if ((size_t)(line_end - line) > length + 1 && line[length] == ' ' && memcmp(line, name, length) == 0) {
             *library = (FpasString){.bytes = (const char *)line + length + 1,
-                                    .length = (size_t)(stop - line) - length - 1};
+                                    .length = (size_t)(line_end - line) - length - 1};
             return true;
         }
         line = stop == end ? end : stop + 1;

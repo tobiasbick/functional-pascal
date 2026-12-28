@@ -58,6 +58,28 @@ begin
   Assert.IsTrue(Dns.Resolve('localhost/other') is Error(Dns.DnsError.InvalidName));
   Assert.IsTrue(Dns.Resolve('localhost'#0'other') is Error(Dns.DnsError.InvalidName));
   Assert.IsTrue(Dns.Resolve('localhost ') is Error(Dns.DnsError.InvalidName));
+  Assert.IsTrue(Dns.Resolve('[::1]') is Error(Dns.DnsError.InvalidName));
+  var Name255: string := '';
+  for Part: int64 := 1 to 4 do
+    for I: int64 := 1 to 62 do
+      Name255 := Name255 + 'b';
+    end for;
+
+    if Part < 4 then
+      Name255 := Name255 + '.';
+    end if;
+  end for;
+
+  Name255 := Name255 + 'cdef';
+  Assert.Equal(255, Name255.Length());
+  Assert.IsTrue(Dns.Resolve(Name255) is Error(Dns.DnsError.InvalidName));
+  // Trailing dot: local numeric/name resolution rejects or accepts per resolver policy.
+  case Dns.Resolve('localhost.') of
+    when Ok(const Addrs: array of string):
+      Assert.IsTrue(('127.0.0.1' in Addrs) or ('::1' in Addrs));
+    when Error(const Cause: Dns.DnsError):
+      Assert.IsTrue(Cause in [Dns.DnsError.InvalidName, Dns.DnsError.NotFound]);
+  end case;
 end procedure;
 
 @Test.Theory

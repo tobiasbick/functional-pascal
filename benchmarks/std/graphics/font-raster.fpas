@@ -1,0 +1,248 @@
+// [Documentation](../../../docs/pascal/program-structure/cli/benchmarks.md#workloads)
+
+program BenchFontRaster;
+
+uses Std.Console as Console;
+uses Std.Graphics.TrueType as T;
+uses Std.Process as Process;
+
+type Tables = dict of string to array of uint8;
+
+function Zeros(Count: int64): array of uint8;
+begin
+  return array.CreateFilled(Count, cast 0 as uint8);
+end function;
+
+function Word(Value: int64): array of uint8;
+begin
+  return [cast ((Value and $FF00) shr 8) as uint8, cast (Value and 255) as uint8];
+end function;
+
+function Long(Value: int64): array of uint8;
+begin
+  return Word((Value and $FFFF0000) shr 16) + Word(Value);
+end function;
+
+function Words(Values: array of int64): array of uint8;
+begin
+  var Data: array of uint8 := [];
+  for Value: int64 in Values do
+    Data := Data + Word(Value);
+  end for;
+
+  return Data;
+end function;
+
+function PackSfnt(Items: Tables): array of uint8;
+begin
+  const Start: int64 := 12 + Items.Length() * 16;
+  var Header: array of uint8 := Long(65536) + Word(Items.Length()) + Zeros(6);
+  var Body: array of uint8 := [];
+  for Tag: string in Items do
+    const Chunk: array of uint8 := Items[Tag];
+    Body := Body + Zeros((4 - Body.Length() mod 4) mod 4);
+    Header := Header + Tag.ToUtf8Bytes() + Long(0) + Long(
+      Start + Body.Length()
+    ) + Long(Chunk.Length());
+    Body := Body + Chunk;
+  end for;
+
+  return Header + Body;
+end function;
+
+function SimpleGlyph(
+  Ends: array of int64;
+  Flags: array of uint8;
+  X: array of int64;
+  Y: array of int64
+): array of uint8;
+begin
+  var Data: array of uint8 := Word(
+    Ends.Length()
+  ) + Zeros(8) + Words(Ends) + Word(0) + Flags;
+  var Last: int64 := 0;
+  for Value: int64 in X do
+    Data := Data + Word(Value - Last);
+    Last := Value;
+  end for;
+
+  Last := 0;
+  for Value: int64 in Y do
+    Data := Data + Word(Value - Last);
+    Last := Value;
+  end for;
+
+  return Data;
+end function;
+
+function MakeCurvedGlyph(Index: int64): array of uint8;
+begin
+  const Skew: int64 := (Index mod 5) * 18;
+  const Lift: int64 := (Index mod 3) * 20;
+  if Index = 0 then
+    // .notdef outer box with an inner counter.
+    return SimpleGlyph(
+      [3, 7],
+      [1, 1, 1, 1, 1, 1, 1, 1],
+      [60, 460, 460, 60, 140, 140, 380, 380],
+      [0, 0, 700, 700, 80, 620, 620, 80]
+    );
+  elsif (Index mod 3) = 1 then
+    // Closed rounded arch with quadratic Bezier corners and an inner hole.
+    return SimpleGlyph(
+      [7, 15],
+      [1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0],
+      [
+        40, 320, 580 + Skew, 620 + Skew, 580 + Skew, 320, 40, 0,
+        160, 310, 460 + Skew, 480 + Skew, 460 + Skew, 310, 160, 140
+      ],
+      [
+        40, -40, 40, 360 + Lift, 660 + Lift, 760 + Lift, 660 + Lift, 360 + Lift,
+        180, 120, 180, 360 + Lift, 540 + Lift, 610 + Lift, 540 + Lift, 360 + Lift
+      ]
+    );
+  elsif (Index mod 3) = 2 then
+    // S-like curved petal using alternating on-curve and off-curve points.
+    return SimpleGlyph(
+      [7],
+      [1, 0, 1, 0, 1, 0, 1, 0],
+      [80, 340, 560 + Skew, 520 + Skew, 300, 80, 60, 120],
+      [20, -30, 180, 360 + Lift, 520 + Lift, 700 + Lift, 480 + Lift, 240]
+    );
+  else
+    // Curved diamond ring with an interior quadratic cutout.
+    return SimpleGlyph(
+      [7, 11],
+      [1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0],
+      [
+        300, 580 + Skew, 600 + Skew, 580 + Skew, 300, 40, 20, 40,
+        300, 180, 300, 420 + Skew
+      ],
+      [
+        0, 80, 360 + Lift, 640 + Lift, 720 + Lift, 640 + Lift, 360 + Lift, 80,
+        200, 360 + Lift, 520 + Lift, 360 + Lift
+      ]
+    );
+  end if;
+end function;
+
+function BuildSyntheticFont(GlyphCount: int64): array of uint8;
+begin
+  const LastCode: int64 := 64 + GlyphCount - 1;
+  // Format 4 cmap with two segments: [65..LastCode] -> [1..GlyphCount-1], sentinel 0xFFFF.
+  const Cmap4: array of uint8 := Words(
+    [4, 32, 0, 4, 4, 1, 0, LastCode, 65535, 0, 65, 65535, -64, 1, 0, 0]
+  );
+  var Metrics: array of int64 := [];
+  var Offsets: array of int64 := [0];
+  var Glyf: array of uint8 := [];
+  for I: int64 := 0 to GlyphCount - 1 do
+    const Advance: int64 := 560 + (I mod 4) * 35;
+    const Lsb: int64 := 20 + (I mod 3) * 10;
+    Metrics := Metrics + [Advance, Lsb];
+    const Shape: array of uint8 := MakeCurvedGlyph(I);
+    Glyf := Glyf + Shape;
+    Offsets := Offsets + [Glyf.Length()];
+  end for;
+
+  var Loca: array of uint8 := [];
+  for Off: int64 in Offsets do
+    Loca := Loca + Long(Off);
+  end for;
+
+  var Items: Tables := [:];
+  Items['head'] := Long(65536) + Zeros(8) + Long($5F0F3CF5) + Words(
+    [0, 1000]
+  ) + Zeros(30) + Words([1, 0]);
+  Items['maxp'] := Long(65536) + Word(GlyphCount) + Zeros(26);
+  Items['hhea'] := Long(65536) + Words([800, -200, 20]) + Zeros(24) + Word(GlyphCount);
+  Items['hmtx'] := Words(Metrics);
+  Items['OS/2'] := Words(
+    [4, 0, 400, 5]
+  ) + Zeros(54) + Word($C0) + Zeros(4) + Words([750, -250, 25]) + Zeros(22);
+  Items['cmap'] := Words([0, 1, 3, 1]) + Long(12) + Cmap4;
+  Items['kern'] := Words([0, 1, 0, 20, 1, 1, 6, 0, 0, 1, 2, -40]);
+  Items['loca'] := Loca;
+  Items['glyf'] := Glyf;
+  return PackSfnt(Items);
+end function;
+
+function AtlasChecksum(Page: T.Atlas; Round: int64): uint64;
+begin
+  const Pixels: array of uint8 := Page.Image.Pixels;
+  var Hash: uint64 := cast ((cast Page.Image.Width as int64) * 1009 +
+    (cast Page.Image.Height as int64) * 37 +
+    Page.Glyphs.Length()) as uint64;
+  // Sample the alpha channel across the entire atlas (RGBA layout, alpha at offset +3).
+  var At: int64 := 3;
+  var NonZero: uint64 := 0;
+  var SumAlpha: uint64 := 0;
+  while At < Pixels.Length() do
+    const A: uint64 := cast Pixels[At] as uint64;
+    if A > 0 then
+      NonZero := NonZero + 1;
+      SumAlpha := SumAlpha + A;
+    end if;
+
+    At := At + 4;
+  end while;
+
+  return Hash + SumAlpha + NonZero * 7 + cast Round as uint64;
+end function;
+
+function RunCoverage(Font: T.Font; Codes: array of int64; Quick: boolean): uint64;
+begin
+  const Rounds: int64 := if Quick then
+    4
+  else
+    64
+  end if;
+  const Bounds: T.Limits := T.Limits();
+  var Sum: uint64 := 0;
+  for I: int64 := 0 to Rounds - 1 do
+    const Page: T.Atlas := T.Bake(Font, Codes, 32.0, Bounds).Unwrap();
+    Sum := Sum + AtlasChecksum(Page, I);
+  end for;
+
+  return Sum;
+end function;
+
+function RunSdf(Font: T.Font; Codes: array of int64; Quick: boolean): uint64;
+begin
+  const Rounds: int64 := if Quick then
+    2
+  else
+    24
+  end if;
+  const Bounds: T.Limits := T.Limits();
+  const Opt: T.SdfOptions := T.SdfOptions(TexelsPerEm := 32, Spread := 4);
+  var Sum: uint64 := 0;
+  for I: int64 := 0 to Rounds - 1 do
+    const Page: T.Atlas := T.BakeSdf(Font, Codes, 24.0, Opt, Bounds).Unwrap();
+    Sum := Sum + AtlasChecksum(Page, I);
+  end for;
+
+  return Sum;
+end function;
+
+begin
+  const Args: array of string := Process.Arguments();
+  const Quick: boolean := '--quick' in Args;
+  const FontBytes: array of uint8 := BuildSyntheticFont(16);
+  const Font: T.Font := T.LoadBytes(FontBytes, T.Limits()).Unwrap();
+  var Codes: array of int64 := [];
+  for Code: int64 := 65 to 79 do
+    Codes := Codes + [Code];
+  end for;
+
+  const Checksum: uint64 := if 'truetype-sdf' in Args then
+    RunSdf(Font, Codes, Quick)
+  else
+    RunCoverage(Font, Codes, Quick)
+  end if;
+
+  Console.WriteLn($"checksum={Checksum}");
+end;
+
+end program;
+

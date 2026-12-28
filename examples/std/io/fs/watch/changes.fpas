@@ -9,8 +9,6 @@ uses Std.Io.Fs.Temp as Temp;
 uses Std.Io.Fs.Watch as Watch;
 
 procedure Run();
-requires true;
-ensures true;
 begin
   using const Scratch: Temp.Entry := Temp.CreateDirectory('', 'watch-').Unwrap();
   const Root: string := Temp.Path(Scratch).Unwrap();

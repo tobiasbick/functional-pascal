@@ -382,7 +382,7 @@ begin
   end if;
   const Profile: Mem.Address := Mem.LoadAddress(State, StateProfile());
   if (Metrics.InUpdate(Profile) <> cast 0 as uint64)
-    or (Mem.LoadU64(State, StateMailReady()) <> cast 0 as uint64)
+    or (Mem.AtomicLoadU64(State, StateMailReady()) <> cast 0 as uint64)
   then
     return;
   end if;
@@ -398,7 +398,7 @@ begin
     Mem.StoreU64(State, StateMailRip(), Rip);
     Mem.StoreU64(State, StateMailDepth(), Depth);
     Mem.StoreU64(State, StateMailTruncated(), Mem.LoadU64(TruncatedCell, cast 0 as uint64));
-    Mem.StoreU64(State, StateMailReady(), cast 1 as uint64);
+    Mem.AtomicStoreU64(State, StateMailReady(), cast 1 as uint64);
   end if;
 end procedure;
 
@@ -411,7 +411,7 @@ begin
     discard PthreadKill(ThreadId, cast 27 as int32);
   end if;
 
-  if Mem.LoadU64(State, StateMailReady()) <> cast 0 as uint64 then
+  if Mem.AtomicLoadU64(State, StateMailReady()) <> cast 0 as uint64 then
     Table.Lock();
     ApplySample(
       Profile,
@@ -421,7 +421,7 @@ begin
       Mem.LoadU64(State, StateMailTruncated())
     );
     Table.Unlock();
-    Mem.StoreU64(State, StateMailReady(), cast 0 as uint64);
+    Mem.AtomicStoreU64(State, StateMailReady(), cast 0 as uint64);
   end if;
 end procedure;
 #endif
@@ -457,7 +457,7 @@ begin
       end if;
 
       Table.Lock();
-      if Metrics.Finished(Profile) = cast 0 as uint64 then
+      if (Metrics.Finished(Profile) = cast 0 as uint64) and (DonePath <> Mem.NullAddress) then
         const Wall: uint64 := ReadNow(Profile) - Mem.LoadU64(Profile, Layout.ProfileStart);
         const Heap: Mem.Address := RuntimeState.Heap();
         Report.WriteSnapshot(
@@ -491,6 +491,38 @@ begin
   return Mem.NullAddress;
 end function;
 #endif
+@Rt.Routine
+procedure Cleanup(State: Mem.Address);
+begin
+#if target.os = 'windows'
+  const Handle: Mem.Address := Mem.LoadAddress(State, StateMainThread());
+  if Handle <> Mem.NullAddress then
+    discard CloseHandle(Handle);
+  end if;
+#else
+  const OldAct: Mem.Address := Mem.LoadAddress(State, StateExtra());
+  if OldAct <> Mem.NullAddress then
+    discard SigAction(cast 27 as int32, OldAct, Mem.NullAddress);
+  end if;
+#endif
+  Mem.StoreAddress(StateCell(), cast 0 as uint64, Mem.NullAddress);
+  const Extra: Mem.Address := Mem.LoadAddress(State, StateExtra());
+  if Extra <> Mem.NullAddress then
+    Platform.RawFree(Extra);
+  end if;
+  const DonePath: Mem.Address := Mem.LoadAddress(State, StateDonePath());
+  if DonePath <> Mem.NullAddress then
+    Platform.RawFree(DonePath);
+  end if;
+  const StopPath: Mem.Address := Mem.LoadAddress(State, StateStopPath());
+  if StopPath <> Mem.NullAddress then
+    Mem.Free(StopPath);
+  end if;
+  const Gate: Mem.Address := Mem.LoadAddress(State, StateGate());
+  Sync.Close(Gate, cast 1 as uint64);
+  Platform.RawFree(State);
+end procedure;
+
 // Start the background timer sampler and timeout snapshot watcher when needed.
 @Rt.Routine
 public procedure Start(Profile: Mem.Address);
@@ -546,6 +578,14 @@ begin
       Mem.StoreAddress(State, StateMainThread(), Handle);
       Mem.StoreAddress(State, StateExtra(), RawCtx);
       Mem.StoreAddress(State, StateAlignedContext(), Mem.AddressFromBits(Bits));
+    else
+      if Handle <> Mem.NullAddress then
+        discard CloseHandle(Handle);
+      end if;
+
+      if RawCtx <> Mem.NullAddress then
+        Platform.RawFree(RawCtx);
+      end if;
     end if;
 #else
     Mem.StoreU64(State, StateMainThread(), PthreadSelf());
@@ -556,8 +596,11 @@ begin
       Mem.StoreAddress(NewAct, cast 0 as uint64, Mem.Callback(OnSigProf));
       // SA_SIGINFO (4) | SA_RESTART (0x10000000)
       Mem.StoreU64(NewAct, cast 136 as uint64, cast 268435460 as uint64);
-      discard SigAction(cast 27 as int32, NewAct, OldAct);
-      Mem.StoreAddress(State, StateExtra(), OldAct);
+      if SigAction(cast 27 as int32, NewAct, OldAct) = cast 0 as int32 then
+        Mem.StoreAddress(State, StateExtra(), OldAct);
+      else
+        Platform.RawFree(OldAct);
+      end if;
     end if;
 #endif
   end if;
@@ -569,33 +612,7 @@ begin
     State
   )
   then
-    Mem.StoreAddress(StateCell(), cast 0 as uint64, Mem.NullAddress);
-#if target.os = 'windows'
-    const Handle: Mem.Address := Mem.LoadAddress(State, StateMainThread());
-    if Handle <> Mem.NullAddress then
-      discard CloseHandle(Handle);
-    end if;
-#else
-    const OldAct: Mem.Address := Mem.LoadAddress(State, StateExtra());
-    if OldAct <> Mem.NullAddress then
-      discard SigAction(cast 27 as int32, OldAct, Mem.NullAddress);
-    end if;
-#endif
-    const DonePath: Mem.Address := Mem.LoadAddress(State, StateDonePath());
-    if DonePath <> Mem.NullAddress then
-      Platform.RawFree(DonePath);
-    end if;
-    const Extra: Mem.Address := Mem.LoadAddress(State, StateExtra());
-    if Extra <> Mem.NullAddress then
-      Platform.RawFree(Extra);
-    end if;
-
-    if StopPath <> Mem.NullAddress then
-      Mem.Free(StopPath);
-    end if;
-
-    Sync.Close(Gate, cast 1 as uint64);
-    Platform.RawFree(State);
+    Cleanup(State);
   end if;
 end procedure;
 
@@ -614,33 +631,7 @@ begin
   Sync.Unlock(Gate);
   Sync.Join(Addressing.At(State, StateThread()));
 
-  Mem.StoreAddress(StateCell(), cast 0 as uint64, Mem.NullAddress);
-#if target.os = 'windows'
-  const Handle: Mem.Address := Mem.LoadAddress(State, StateMainThread());
-  if Handle <> Mem.NullAddress then
-    discard CloseHandle(Handle);
-  end if;
-#else
-  const OldAct: Mem.Address := Mem.LoadAddress(State, StateExtra());
-  if OldAct <> Mem.NullAddress then
-    discard SigAction(cast 27 as int32, OldAct, Mem.NullAddress);
-  end if;
-#endif
-  const Extra: Mem.Address := Mem.LoadAddress(State, StateExtra());
-  if Extra <> Mem.NullAddress then
-    Platform.RawFree(Extra);
-  end if;
-  const DonePath: Mem.Address := Mem.LoadAddress(State, StateDonePath());
-  if DonePath <> Mem.NullAddress then
-    Platform.RawFree(DonePath);
-  end if;
-  const StopPath: Mem.Address := Mem.LoadAddress(State, StateStopPath());
-  if StopPath <> Mem.NullAddress then
-    Mem.Free(StopPath);
-  end if;
-
-  Sync.Close(Gate, cast 1 as uint64);
-  Platform.RawFree(State);
+  Cleanup(State);
 end procedure;
 
 end unit;

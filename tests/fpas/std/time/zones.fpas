@@ -365,6 +365,11 @@ begin
   Assert.IsTrue(
     Zone.OpenFrom(Directory, 'Missing') is Error(Zone.ZoneError.UnknownZone('Missing'))
   );
+  Assert.IsTrue(Zone.OpenFrom(Directory, '') is Error(Zone.ZoneError.InvalidName));
+  Assert.IsTrue(Zone.OpenFrom(Directory, '../Berlin') is Error(Zone.ZoneError.InvalidName));
+  Assert.IsTrue(Zone.OpenFrom(Directory, 'Europe/../Berlin') is Error(Zone.ZoneError.InvalidName));
+  Assert.IsTrue(Zone.OpenFrom(Directory, 'Europe//Berlin') is Error(Zone.ZoneError.InvalidName));
+  Assert.IsTrue(Zone.OpenFrom(Directory, 'Europe'#92'Berlin') is Error(Zone.ZoneError.InvalidName));
 end procedure;
 
 @Test.Fact

@@ -55,8 +55,7 @@ static size_t export_index(const FpasProgram *program, const FpasFunction *fn)
 {
     FpasString name = program->strings[fn->name];
     for (size_t i = 0; i < sizeof(exports) / sizeof(*exports); ++i) {
-        if (name.length == strlen(exports[i].name) &&
-            memcmp(name.bytes, exports[i].name, name.length) == 0)
+        if (fpas_string_equals_cstr(name, exports[i].name))
             return i;
     }
     return SIZE_MAX;

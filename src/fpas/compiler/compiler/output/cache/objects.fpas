@@ -2,6 +2,7 @@
 
 unit Compiler.Output.Cache.Objects;
 
+uses Std.Bytes as ByteBuf;
 uses Std.Collections.ArrayList as ArrayList;
 uses Std.Collections.Arrays as Arrays;
 uses Std.Io.Fs as Fs;
@@ -436,7 +437,7 @@ begin
 
     Pos := Pos + 1;
     return true;
-  elsif (Tag = 97) or (Tag = 111) or (Tag = 107) then // 'a', 'o', 'k'
+  elsif (Tag = 97) or (Tag = 111) or (Tag = 107) or (Tag = 116) then // 'a', 'o', 'k', 't'
     if (Pos >= Bytes.Length()) or (Bytes[Pos] <> cast 40 as uint8) then
       return false;
     end if;
@@ -1108,7 +1109,10 @@ begin
     when Some(const At: int64): At;
     when None: ScopedName.Length();
   end case;
-  const Prefix: string := Strings.Slice(ScopedName, 2, Stop);
+  if Stop <= 2 then
+    return '';
+  end if;
+  const Prefix: string := Strings.Slice(ScopedName, 2, Stop - 2);
   const HashPos: option of int64 := Strings.IndexOf(Prefix, '#');
   const Base: string := case HashPos of
     when Some(const At: int64): Strings.Slice(Prefix, 0, At);
@@ -1200,7 +1204,7 @@ begin
     end if;
 
     return true;
-  elsif (Tag = 97) or (Tag = 111) or (Tag = 107) then // 'a', 'o', 'k'
+  elsif (Tag = 97) or (Tag = 111) or (Tag = 107) or (Tag = 116) then // 'a', 'o', 'k', 't'
     if (Pos >= Bytes.Length()) or (Bytes[Pos] <> cast 40 as uint8) then
       return true;
     end if;
@@ -1487,8 +1491,8 @@ begin
     return Item.InterfaceDigest;
   end if;
 
-  var Extra: array of uint8 := [];
   var Child: int64 := Syntax.Read(Tree, Item.Source.Root).FirstChild;
+  var ExtraBuf: ByteBuf.Buffer := ByteBuf.Empty();
   while Child >= 0 do
     const Decl: Nodes.Node := Syntax.Read(Tree, Child);
     if not Decl.Exported
@@ -1500,11 +1504,14 @@ begin
       and (Decl.EndByte > Decl.StartByte)
       and (Decl.EndByte <= Text.Length())
     then
-      Extra := Extra + Arrays.Slice(Text, Decl.StartByte, Decl.EndByte - Decl.StartByte);
+      ByteBuf.AppendBytes(
+        var ExtraBuf, Arrays.Slice(Text, Decl.StartByte, Decl.EndByte - Decl.StartByte)
+      );
     end if;
 
     Child := Decl.NextSibling;
   end while;
+  const Extra: array of uint8 := ByteBuf.Finish(ExtraBuf);
 
   if Extra.Length() = 0 then
     return Item.InterfaceDigest;
@@ -1590,14 +1597,17 @@ begin
         Active.LocalTypeHex[Prefix] := Fingerprints.Bytes(LocalTypeLayoutDigest(Item));
       end if;
 
-      var TmplBytes: array of uint8 := Tool + CodeDigest + Item.GenericDigest;
+      var TmplBuf: ByteBuf.Buffer := ByteBuf.Empty();
+      ByteBuf.AppendBytes(var TmplBuf, Tool);
+      ByteBuf.AppendBytes(var TmplBuf, CodeDigest);
+      ByteBuf.AppendBytes(var TmplBuf, Item.GenericDigest);
       for Use: Nodes.UsesItem in Item.Source.Heading.UsesItems do
         if Use.Alias in Item.Imports then
-          TmplBytes := TmplBytes + World.Units[Item.Imports[Use.Alias]].GenericDigest;
+          ByteBuf.AppendBytes(var TmplBuf, World.Units[Item.Imports[Use.Alias]].GenericDigest);
         end if;
       end for;
 
-      Active.LocalTemplateByPrefix[Prefix] := Fingerprints.Bytes(TmplBytes);
+      Active.LocalTemplateByPrefix[Prefix] := Fingerprints.Bytes(ByteBuf.Finish(TmplBuf));
       TextBuilder.Append(var SpecInputs, Prefix + ':' + Active.LocalTemplateByPrefix[Prefix]);
       if Prefix in Active.LocalTypeHex then
         TextBuilder.Append(var SpecInputs, Active.LocalTypeHex[Prefix]);

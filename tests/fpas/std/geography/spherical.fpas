@@ -620,5 +620,38 @@ begin
   );
 end procedure;
 
+@Test.Fact
+procedure ResolvesEllipsoidForEachCoordinateReferenceSystem();
+begin
+  const Wgs: Geo.Ellipsoid := Geo.EllipsoidForSystem(Geo.CoordinateReferenceSystem.Wgs84).Unwrap();
+  Assert.Equal('WGS84', Wgs.Name);
+  Assert.Equal(Geo.Wgs84SemiMajorAxisMeters, Wgs.SemiMajorAxis.ToMeters());
+  Assert.Equal(Geo.Wgs84InverseFlattening, Wgs.InverseFlattening);
+
+  const Grs: Geo.Ellipsoid := Geo.EllipsoidForSystem(Geo.CoordinateReferenceSystem.Grs80).Unwrap();
+  Assert.Equal('GRS80', Grs.Name);
+  Assert.Equal(Geo.Wgs84SemiMajorAxisMeters, Grs.SemiMajorAxis.ToMeters());
+  Assert.Equal(Geo.Grs80InverseFlattening, Grs.InverseFlattening);
+
+  const Sph: Geo.Ellipsoid := Geo.EllipsoidForSystem(
+    Geo.CoordinateReferenceSystem.Sphere(RadiusMeters := 6371000.0)
+  ).Unwrap();
+  Assert.Equal('Sphere', Sph.Name);
+  Assert.Equal(6371000.0, Sph.SemiMajorAxis.ToMeters());
+  Assert.Equal(6371000.0, Sph.SemiMinorAxis.ToMeters());
+  Assert.Equal(0.0, Sph.Flattening);
+
+  AssertInvalidRadius(
+    ExpectEllipsoidError(
+      Geo.EllipsoidForSystem(Geo.CoordinateReferenceSystem.Sphere(RadiusMeters := 0.0))
+    )
+  );
+  AssertInvalidRadius(
+    ExpectEllipsoidError(
+      Geo.EllipsoidForSystem(Geo.CoordinateReferenceSystem.Sphere(RadiusMeters := -5.0))
+    )
+  );
+end procedure;
+
 end unit;
 

@@ -102,7 +102,7 @@ end record;
 // Return true when Value is finite (neither NaN nor infinite).
 public function IsFiniteFloat64(Value: float64): boolean;
 begin
-  return (Value >= -Math.MaxFinite) and (Value <= Math.MaxFinite);
+  return Math.IsFinite(Value);
 end function;
 
 // Sample rate, channel count, memory ordering, and time origin for a sampled signal.

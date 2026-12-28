@@ -121,7 +121,39 @@ end error;
 // Return true when Value is a finite IEEE 754 binary64 number (neither NaN nor infinite).
 public function IsFiniteFloat64(Value: float64): boolean;
 begin
-  return (Value >= -Math.MaxFinite) and (Value <= Math.MaxFinite);
+  return Math.IsFinite(Value);
+end function;
+
+// Return the scaled Euclidean norm of (X, Y, Z) to avoid intermediate squaring overflow.
+public function ScaledNorm3(X: float64; Y: float64; Z: float64): float64;
+begin
+  const MaxComp: float64 := Math.Max(Math.Abs(X), Math.Max(Math.Abs(Y), Math.Abs(Z)));
+  if (not (MaxComp = MaxComp)) or (MaxComp = 0.0) or (MaxComp > Math.MaxFinite) then
+    return MaxComp;
+  end if;
+
+  const SX: float64 := X / MaxComp;
+  const SY: float64 := Y / MaxComp;
+  const SZ: float64 := Z / MaxComp;
+  return MaxComp * Math.Sqrt(SX * SX + SY * SY + SZ * SZ);
+end function;
+
+// Normalize a finite angle in radians into the half-open interval [0, Tau).
+// Canonicalizes Tau and -0.0 to 0.0.
+public function NormalizeAngleRadians(Radians: float64): float64;
+requires IsFiniteFloat64(Radians);
+ensures (Normalized: float64): (Normalized >= 0.0) and (Normalized < Math.Tau);
+begin
+  var Wrapped: float64 := Math.Modulo(Radians, Math.Tau);
+  if Wrapped < 0.0 then
+    Wrapped := Wrapped + Math.Tau;
+  end if;
+
+  if (Wrapped = 0.0) or (Wrapped >= Math.Tau) then
+    return 0.0;
+  end if;
+
+  return Wrapped;
 end function;
 
 // Astronomical instant represented as a two-part Julian Date (Jd1 + Jd2) on an explicit TimeScale.

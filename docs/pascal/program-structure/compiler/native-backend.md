@@ -260,7 +260,7 @@ The emitter rejects a construction with more than 64 fields or captures when it 
 - [Borrow check elimination](../../../../src/fpas/compiler/compiler/ssa/passes/borrowcheckelimination.fpas) and [borrow-check tests](../../../../tests/fpas/compiler/unit/ssaborrows.fpas)
 - [Native array reads](../../../../tests/native/numerics/ssa_bounds.fpas), [ascending array loops](../../../../tests/native/numerics/ssa_loop_bounds.fpas), and [application read override](../../../../tests/native/numerics/ssa_bounds_override.fpas)
 - [Register allocation and frame layout](../../../../src/fpas/compiler/compiler/backend/x64/frames/layout.fpas)
-- [Simultaneous edge assignments](../../../../src/fpas/compiler/compiler/ssa/allocation/edgecopies.fpas)
+- [Floating-point pair tests](../../../../tests/native/numerics/float64_pairs.fpas)
 - [Graph tests](../../../../tests/fpas/compiler/unit/scalarssa.fpas), [native fixture](../../../../tests/native/numerics/ssa_accumulate.fpas), [local borrow caller](../../../../tests/native/numerics/ssa_local_borrow.fpas), [borrow controls](../../../../tests/native/numerics/ssa_borrow_controls.fpas), and [execution tests](../../../../tests/native/numerics/scalarssa.fpas)
 
 ### Global constants

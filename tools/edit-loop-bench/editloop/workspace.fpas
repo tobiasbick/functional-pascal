@@ -141,6 +141,54 @@ begin
   end case;
 end function;
 
+// Replace only the last occurrence of OldText in OriginalBytes and write the result to FilePath.
+public function WritePatchedLast(
+  FilePath: string;
+  OriginalBytes: array of uint8;
+  OldText: string;
+  NewText: string
+): result of (boolean, string);
+requires (FilePath <> '') and (OldText <> '');
+begin
+  var Original: string := '';
+  case Utf8.Decode(OriginalBytes) of
+    when Ok(const Text: string):
+      Original := Text;
+    when Error(_):
+      return Error('File is not valid UTF-8: ' + FilePath);
+  end case;
+
+  var LastAt: int64 := -1;
+  var SearchFrom: int64 := 0;
+  while SearchFrom + OldText.Length() <= Original.Length() do
+    const Rest: string := Strings.Slice(Original, SearchFrom, Original.Length() - SearchFrom);
+    case Strings.IndexOf(Rest, OldText) of
+      when None:
+        break;
+      when Some(const Rel: int64):
+        LastAt := SearchFrom + Rel;
+        SearchFrom := LastAt + 1;
+    end case;
+  end while;
+
+  if LastAt < 0 then
+    return Error('Patch anchor not found in ' + FilePath + ': ' + OldText);
+  end if;
+
+  const Updated: string := Strings.Slice(Original, 0, LastAt) + NewText +
+    Strings.Slice(
+    Original,
+    LastAt + OldText.Length(),
+    Original.Length() - LastAt - OldText.Length()
+  );
+  case File.WriteBytes(FilePath, Updated.ToUtf8Bytes()) of
+    when Ok(_):
+      return Ok(true);
+    when Error(const Err: Fs.IoError):
+      return Error('Cannot write ' + FilePath + ': ' + Fs.ErrorName(Err));
+  end case;
+end function;
+
 // Restore FilePath to OriginalBytes.
 public function RestoreFile(
   FilePath: string;

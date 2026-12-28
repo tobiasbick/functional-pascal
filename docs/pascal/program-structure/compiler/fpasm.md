@@ -272,7 +272,7 @@ A proof must hold on every path to the access. It uses the same SSA length and i
 - A successful load or store proves the same interval for later accesses on that path.
   An offset and all lanes must fit in the interval. A 32-byte read can cover a 16-byte write at offset 16.
 - For `length - index >= width`, the compiler also proves `index <= length`.
-  An initial value can be zero, the length, a previously bounded index or the unsigned minimum of a start and the length.
+  An initial value can be zero, the length, an index bounded earlier or the unsigned minimum of a start and the length.
   Each loop increment must fit in the width that its branch guarantees. The length must stay constant in the loop.
   This permits a 16-byte tail after a loop with a 32-byte step.
 - For `index <= length - width` with a constant width, the compiler first needs an independent proof of `length >= width`.

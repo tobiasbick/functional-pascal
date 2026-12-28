@@ -53,8 +53,32 @@ begin
       Cut := A.Bottom;
     end if;
 
+    const AMinX: float64 := if A.X0 < A.X1 then
+      A.X0
+    else
+      A.X1
+    end if;
+    const AMaxX: float64 := if A.X0 > A.X1 then
+      A.X0
+    else
+      A.X1
+    end if;
     for J: int64 := 0 to I - 1 do
       const B: R.Edge := Edges[J];
+      const BMinX: float64 := if B.X0 < B.X1 then
+        B.X0
+      else
+        B.X1
+      end if;
+      const BMaxX: float64 := if B.X0 > B.X1 then
+        B.X0
+      else
+        B.X1
+      end if;
+      if (AMaxX <= BMinX) or (BMaxX <= AMinX) then
+        continue;
+      end if;
+
       const Lo: float64 := if A.Top > B.Top then
         A.Top
       else

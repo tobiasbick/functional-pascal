@@ -210,5 +210,100 @@ begin
   Assert.IsTrue(G.Options(Size := Grid, Scale := G.ScaleMode.Cover).IsValid());
 end procedure;
 
+@Test.Fact
+procedure OriginsCoverClipAndCoverValidityRejections();
+begin
+  // OriginFX / OriginFY in Fit mode match integer OriginX / OriginY.
+  const FitView: G.Viewport := G.Fit(
+    G.Grid(Width := 640, Height := 360),
+    1366,
+    768,
+    G.Camera()
+  ).Unwrap();
+  Assert.Equal(cast FitView.OriginX() as float32, FitView.OriginFX());
+  Assert.Equal(cast FitView.OriginY() as float32, FitView.OriginFY());
+
+  // OriginFX / OriginFY in Cover mode reflect exact fractional crop origin.
+  const WideCover: G.Viewport := G.Cover(
+    G.Grid(Width := 1280, Height := 720),
+    1920,
+    1032,
+    G.Camera()
+  ).Unwrap();
+  Assert.Equal(cast 0.0 as float32, WideCover.OriginFX());
+  Assert.CloseTo(-24.0, cast WideCover.OriginFY() as float64, 1.0e-3);
+
+  const PortraitCover: G.Viewport := G.Cover(
+    G.Grid(Width := 1280, Height := 720),
+    720,
+    1280,
+    G.Camera()
+  ).Unwrap();
+  Assert.IsTrue(PortraitCover.OriginFX() < 0.0);
+  Assert.Equal(cast 0.0 as float32, PortraitCover.OriginFY());
+
+  // Project in Cover mode with nonzero camera offset, zoom, and clip rectangle.
+  const CamCover: G.Viewport := G.Cover(
+    G.Grid(Width := 1280, Height := 720),
+    1280,
+    720,
+    G.Camera(X := 100, Y := 50, Zoom := 2)
+  ).Unwrap();
+  const Clipped: option of G.Rect := G.Project(
+    CamCover,
+    G.Rect(X := 110, Y := 60, Width := 50, Height := 40),
+    Some(G.Rect(X := 40, Y := 30, Width := 60, Height := 50))
+  );
+  // World in grid coords: [20..120, 20..100]; clip: [40..100, 30..80]; intersection: [40..100, 30..80].
+  Assert.Equal(Some(G.Rect(X := 40, Y := 30, Width := 60, Height := 50)), Clipped);
+  Assert.IsTrue(
+    G.Project(
+      CamCover,
+      G.Rect(X := 110, Y := 60, Width := 50, Height := 40),
+      Some(G.Rect(X := 500, Y := 500, Width := 10, Height := 10))
+    ) is None
+  );
+  Assert.IsTrue(
+    G.Project(CamCover, G.Rect(X := 0, Y := 0, Width := 0, Height := 10), None) is None
+  );
+
+  // Viewport.IsValid rejects invalid Cover scale and crop origin fields.
+  const BaseCover: G.Viewport := WideCover;
+  Assert.IsTrue(BaseCover.IsValid());
+
+  var Bad: G.Viewport := BaseCover with
+    ScaleX := 0.0;
+  end with;
+  Assert.IsFalse(Bad.IsValid());
+  Bad := BaseCover with
+    ScaleX := 32769.0;
+  end with;
+  Assert.IsFalse(Bad.IsValid());
+  Bad := BaseCover with
+    ScaleY := 0.0;
+  end with;
+  Assert.IsFalse(Bad.IsValid());
+  Bad := BaseCover with
+    ScaleY := 32769.0;
+  end with;
+  Assert.IsFalse(Bad.IsValid());
+  Bad := BaseCover with
+    CropOriginX := -0.5;
+  end with;
+  Assert.IsFalse(Bad.IsValid());
+  Bad := BaseCover with
+    CropOriginX := 16385.0;
+  end with;
+  Assert.IsFalse(Bad.IsValid());
+  Bad := BaseCover with
+    CropOriginY := -0.5;
+  end with;
+  Assert.IsFalse(Bad.IsValid());
+  Bad := BaseCover with
+    CropOriginY := 16385.0;
+  end with;
+  Assert.IsFalse(Bad.IsValid());
+end procedure;
+
 end unit;
 

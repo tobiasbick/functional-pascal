@@ -125,5 +125,7 @@ UNORM targets keep direct sRGB-encoded values.
 
 - [Instruction shapes and interface checks](../../../../../src/fpas/std/graphics/vulkan/spirv.fpas)
 - [Vertex and fragment instructions](../../../../../src/fpas/std/graphics/vulkan/shaders.fpas)
+- [Mesh shader instructions](../../../../../src/fpas/std/graphics/vulkan/mesh/shaders.fpas)
 - [Shader module creation and release](../../../../../src/fpas/std/graphics/vulkan/modules.fpas)
 - [Graphics pipeline and blend state](../../../../../src/fpas/std/graphics/vulkan/pipeline.fpas)
+- [Wind displacement checks](../../../../../tests/fpas/std/graphics/wind.fpas)

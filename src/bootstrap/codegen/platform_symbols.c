@@ -6,11 +6,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-static bool same(FpasString left, FpasString right)
-{
-    return left.length == right.length && memcmp(left.bytes, right.bytes, left.length) == 0;
-}
-
 /* Return the first file of library for the target system, or false when it lists none. */
 static bool target_file(const FpasProgram *program, uint32_t library, FpasString *file)
 {
@@ -40,7 +35,8 @@ bool fpn_platform_symbol(FpnCode *code, uint32_t import, size_t *index)
 bool fpn_platform_binding(FpnCode *code, FpasString file, FpasString symbol, size_t *index)
 {
     for (size_t i = 0; i < code->platform_symbol_count; ++i) {
-        if (same(code->platform_symbols[i].file, file) && same(code->platform_symbols[i].symbol, symbol)) {
+        if (fpas_string_equals(code->platform_symbols[i].file, file) &&
+            fpas_string_equals(code->platform_symbols[i].symbol, symbol)) {
             *index = i;
             return true;
         }

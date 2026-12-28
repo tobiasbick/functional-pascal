@@ -119,7 +119,8 @@ bool satisfies_user_constraint(Compiler *c, Id type, Id required, const TypeBind
         return false;
     const Type *declared = type_at(c, found);
     for (Id i = 0; i < constraint->parameters.items.count; ++i)
-        if (resolve_type(c, wanted->arguments[i], bindings, constraint->pos) != declared->arguments[i])
+        if (canonical_type(c, resolve_type(c, wanted->arguments[i], bindings, constraint->pos)) !=
+            canonical_type(c, declared->arguments[i]))
             return false;
     return true;
 }

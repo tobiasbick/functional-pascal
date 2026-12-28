@@ -765,5 +765,253 @@ begin
   ExpectUnknownUnit(5, 'µΩ', UnwrapParseError(UnitsText.ParseResistance('12.5 µΩ')));
 end procedure;
 
+@Test.Fact
+procedure CoversAllFormatAndSymbolRoutinesRoundTripsAndOverflow();
+begin
+  const Style: Format.RealStyle := Format.RealStyle.RoundTrip;
+
+  // Base quantities.
+  const LenText: string := UnitsText.FormatLength(
+    Units.Length.FromMeters(12.5),
+    Units.LengthUnit.Centimeter,
+    Style
+  ).Unwrap();
+  Assert.Equal('1250 cm', LenText);
+  Assert.Equal(12.5, UnitsText.ParseLength(LenText).Unwrap().ToMeters());
+  Assert.Equal('cm', UnitsText.LengthSymbol(Units.LengthUnit.Centimeter));
+
+  const MassText: string := UnitsText.FormatMass(
+    Units.Mass.FromKilograms(2.5),
+    Units.MassUnit.Gram,
+    Style
+  ).Unwrap();
+  Assert.Equal('2500 g', MassText);
+  Assert.Equal(2.5, UnitsText.ParseMass(MassText).Unwrap().ToKilograms());
+  Assert.Equal('g', UnitsText.MassSymbol(Units.MassUnit.Gram));
+
+  const DurText: string := UnitsText.FormatDuration(
+    Units.DurationFromSeconds(90),
+    Units.DurationUnit.Minute,
+    Format.RealStyle.Fixed(1)
+  );
+  Assert.Equal('1.5 min', DurText);
+  Assert.Equal(
+    cast 90000000000 as int128,
+    Units.DurationToNanoseconds(UnitsText.ParseDuration(DurText).Unwrap())
+  );
+
+  const CurrText: string := UnitsText.FormatElectricCurrent(
+    Units.ElectricCurrent.FromAmperes(0.25),
+    Units.ElectricCurrentUnit.Milliampere,
+    Style
+  ).Unwrap();
+  Assert.Equal('250 mA', CurrText);
+  Assert.Equal(0.25, UnitsText.ParseElectricCurrent(CurrText).Unwrap().ToAmperes());
+  Assert.Equal('mA', UnitsText.ElectricCurrentSymbol(Units.ElectricCurrentUnit.Milliampere));
+
+  const AmtText: string := UnitsText.FormatAmountOfSubstance(
+    Units.AmountOfSubstance.FromMoles(1.5),
+    Units.AmountOfSubstanceUnit.Millimole,
+    Style
+  ).Unwrap();
+  Assert.Equal('1500 mmol', AmtText);
+  Assert.Equal(1.5, UnitsText.ParseAmountOfSubstance(AmtText).Unwrap().ToMoles());
+  Assert.Equal('mmol', UnitsText.AmountOfSubstanceSymbol(Units.AmountOfSubstanceUnit.Millimole));
+
+  const LumText: string := UnitsText.FormatLuminousIntensity(
+    Units.LuminousIntensity.FromCandelas(0.75),
+    Units.LuminousIntensityUnit.Millicandela,
+    Style
+  ).Unwrap();
+  Assert.Equal('750 mcd', LumText);
+  Assert.Equal(0.75, UnitsText.ParseLuminousIntensity(LumText).Unwrap().ToCandelas());
+  Assert.Equal('mcd', UnitsText.LuminousIntensitySymbol(Units.LuminousIntensityUnit.Millicandela));
+
+  // Geometry quantities.
+  const AreaText: string := UnitsText.FormatArea(
+    Units.Area.FromSquareMeters(0.025),
+    Units.AreaUnit.SquareCentimeter,
+    Style
+  ).Unwrap();
+  Assert.Equal('250 cm²', AreaText);
+  Assert.Equal(0.025, UnitsText.ParseArea(AreaText).Unwrap().ToSquareMeters());
+  Assert.Equal('cm²', UnitsText.AreaSymbol(Units.AreaUnit.SquareCentimeter));
+
+  const VolText: string := UnitsText.FormatVolume(
+    Units.Volume.FromCubicMeters(0.002),
+    Units.VolumeUnit.Liter,
+    Style
+  ).Unwrap();
+  Assert.Equal('2 L', VolText);
+  Assert.Equal(0.002, UnitsText.ParseVolume(VolText).Unwrap().ToCubicMeters());
+  Assert.Equal('L', UnitsText.VolumeSymbol(Units.VolumeUnit.Liter));
+
+  const AngleText: string := UnitsText.FormatAngle(
+    Units.Angle.FromRadians(Math.Pi * 0.5),
+    Units.AngleUnit.Degree,
+    Format.RealStyle.Fixed(1)
+  ).Unwrap();
+  Assert.Equal('90.0 deg', AngleText);
+  Assert.CloseTo(Math.Pi * 0.5, UnitsText.ParseAngle(AngleText).Unwrap().ToRadians(), 1.0e-12);
+  Assert.Equal('deg', UnitsText.AngleSymbol(Units.AngleUnit.Degree));
+
+  const CycText: string := UnitsText.FormatCycles(
+    Units.Cycles.FromCycles(60.0),
+    Units.CyclesUnit.Cycle,
+    Style
+  ).Unwrap();
+  Assert.Equal('60 cycle', CycText);
+  Assert.Equal(60.0, UnitsText.ParseCycles(CycText).Unwrap().ToCycles());
+  Assert.Equal('cycle', UnitsText.CyclesSymbol(Units.CyclesUnit.Cycle));
+
+  // Motion quantities.
+  const AccelText: string := UnitsText.FormatAcceleration(
+    Units.Acceleration.FromMetersPerSecondSquared(9.5),
+    Units.AccelerationUnit.MetersPerSecondSquared,
+    Style
+  ).Unwrap();
+  Assert.Equal('9.5 m/s²', AccelText);
+  Assert.Equal(9.5, UnitsText.ParseAcceleration(AccelText).Unwrap().ToMetersPerSecondSquared());
+  Assert.Equal('m/s²', UnitsText.AccelerationSymbol(Units.AccelerationUnit.MetersPerSecondSquared));
+
+  const FreqText: string := UnitsText.FormatFrequency(
+    Units.Frequency.FromHertz(2500.0),
+    Units.FrequencyUnit.Kilohertz,
+    Style
+  ).Unwrap();
+  Assert.Equal('2.5 kHz', FreqText);
+  Assert.Equal(2500.0, UnitsText.ParseFrequency(FreqText).Unwrap().ToHertz());
+  Assert.Equal('kHz', UnitsText.FrequencySymbol(Units.FrequencyUnit.Kilohertz));
+
+  // Mechanics quantities.
+  const DensText: string := UnitsText.FormatDensity(
+    Units.Density.FromKilogramsPerCubicMeter(1000.0),
+    Units.DensityUnit.GramsPerCubicCentimeter,
+    Style
+  ).Unwrap();
+  Assert.Equal('1 g/cm³', DensText);
+  Assert.Equal(1000.0, UnitsText.ParseDensity(DensText).Unwrap().ToKilogramsPerCubicMeter());
+  Assert.Equal('g/cm³', UnitsText.DensitySymbol(Units.DensityUnit.GramsPerCubicCentimeter));
+
+  const ForceText: string := UnitsText.FormatForce(
+    Units.Force.FromNewtons(3500.0),
+    Units.ForceUnit.Kilonewton,
+    Style
+  ).Unwrap();
+  Assert.Equal('3.5 kN', ForceText);
+  Assert.Equal(3500.0, UnitsText.ParseForce(ForceText).Unwrap().ToNewtons());
+  Assert.Equal('kN', UnitsText.ForceSymbol(Units.ForceUnit.Kilonewton));
+
+  const PressText: string := UnitsText.FormatPressure(
+    Units.Pressure.FromPascals(101325.0),
+    Units.PressureUnit.Kilopascal,
+    Style
+  ).Unwrap();
+  Assert.Equal('101.325 kPa', PressText);
+  Assert.Equal(101325.0, UnitsText.ParsePressure(PressText).Unwrap().ToPascals());
+  Assert.Equal('kPa', UnitsText.PressureSymbol(Units.PressureUnit.Kilopascal));
+
+  const EnergyText: string := UnitsText.FormatEnergy(
+    Units.Energy.FromJoules(4200.0),
+    Units.EnergyUnit.Kilojoule,
+    Style
+  ).Unwrap();
+  Assert.Equal('4.2 kJ', EnergyText);
+  Assert.Equal(4200.0, UnitsText.ParseEnergy(EnergyText).Unwrap().ToJoules());
+  Assert.Equal('kJ', UnitsText.EnergySymbol(Units.EnergyUnit.Kilojoule));
+
+  const PowerText: string := UnitsText.FormatPower(
+    Units.Power.FromWatts(2500.0),
+    Units.PowerUnit.Kilowatt,
+    Style
+  ).Unwrap();
+  Assert.Equal('2.5 kW', PowerText);
+  Assert.Equal(2500.0, UnitsText.ParsePower(PowerText).Unwrap().ToWatts());
+  Assert.Equal('kW', UnitsText.PowerSymbol(Units.PowerUnit.Kilowatt));
+
+  // Electricity quantities.
+  const ChargeText: string := UnitsText.FormatElectricCharge(
+    Units.ElectricCharge.FromCoulombs(0.5),
+    Units.ElectricChargeUnit.Millicoulomb,
+    Style
+  ).Unwrap();
+  Assert.Equal('500 mC', ChargeText);
+  Assert.Equal(0.5, UnitsText.ParseElectricCharge(ChargeText).Unwrap().ToCoulombs());
+  Assert.Equal('mC', UnitsText.ElectricChargeSymbol(Units.ElectricChargeUnit.Millicoulomb));
+
+  const VoltText: string := UnitsText.FormatVoltage(
+    Units.Voltage.FromVolts(12000.0),
+    Units.VoltageUnit.Kilovolt,
+    Style
+  ).Unwrap();
+  Assert.Equal('12 kV', VoltText);
+  Assert.Equal(12000.0, UnitsText.ParseVoltage(VoltText).Unwrap().ToVolts());
+  Assert.Equal('kV', UnitsText.VoltageSymbol(Units.VoltageUnit.Kilovolt));
+
+  const CapText: string := UnitsText.FormatCapacitance(
+    Units.Capacitance.FromFarads(0.002),
+    Units.CapacitanceUnit.Millifarad,
+    Style
+  ).Unwrap();
+  Assert.Equal('2 mF', CapText);
+  Assert.Equal(0.002, UnitsText.ParseCapacitance(CapText).Unwrap().ToFarads());
+  Assert.Equal('mF', UnitsText.CapacitanceSymbol(Units.CapacitanceUnit.Millifarad));
+
+  // Chemistry quantities.
+  const MolarText: string := UnitsText.FormatMolarMass(
+    Units.MolarMass.FromKilogramsPerMole(0.018),
+    Units.MolarMassUnit.GramsPerMole,
+    Style
+  ).Unwrap();
+  Assert.Equal('18 g/mol', MolarText);
+  Assert.Equal(0.018, UnitsText.ParseMolarMass(MolarText).Unwrap().ToKilogramsPerMole());
+  Assert.Equal('g/mol', UnitsText.MolarMassSymbol(Units.MolarMassUnit.GramsPerMole));
+
+  const AmtConcText: string := UnitsText.FormatAmountConcentration(
+    Units.AmountConcentration.FromMolesPerCubicMeter(250.0),
+    Units.AmountConcentrationUnit.MolesPerLiter,
+    Style
+  ).Unwrap();
+  Assert.Equal('0.25 mol/L', AmtConcText);
+  Assert.Equal(
+    250.0,
+    UnitsText.ParseAmountConcentration(AmtConcText).Unwrap().ToMolesPerCubicMeter()
+  );
+
+  const MassConcText: string := UnitsText.FormatMassConcentration(
+    Units.MassConcentration.FromKilogramsPerCubicMeter(2.5),
+    Units.MassConcentrationUnit.MilligramsPerLiter,
+    Style
+  ).Unwrap();
+  Assert.Equal('2500 mg/L', MassConcText);
+  Assert.Equal(
+    2.5,
+    UnitsText.ParseMassConcentration(MassConcText).Unwrap().ToKilogramsPerCubicMeter()
+  );
+
+  // Overflow during unit conversion reports UnitError.OutOfRange.
+  Assert.IsTrue(
+    UnitsText.FormatLength(
+      Units.Length.FromMeters(Math.MaxFinite),
+      Units.LengthUnit.Millimeter,
+      Style
+    ) is Error(Units.UnitError.OutOfRange)
+  );
+  Assert.IsTrue(
+    UnitsText.FormatArea(
+      Units.Area.FromSquareMeters(Math.MaxFinite),
+      Units.AreaUnit.SquareMillimeter,
+      Style
+    ) is Error(Units.UnitError.OutOfRange)
+  );
+  Assert.IsTrue(
+    UnitsText.FormatVolume(
+      Units.Volume.FromCubicMeters(Math.MaxFinite),
+      Units.VolumeUnit.CubicMillimeter,
+      Style
+    ) is Error(Units.UnitError.OutOfRange)
+  );
+end procedure;
+
 end unit;
 

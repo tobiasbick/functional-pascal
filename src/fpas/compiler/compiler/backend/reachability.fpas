@@ -282,6 +282,10 @@ begin
 
     const Graph: Ssa.Graph := Routine.Graph;
     for Body: Ssa.Block in Graph.Blocks do
+      if Past = Code.Missing then
+        break;
+      end if;
+
       for Step: Ssa.Instruction in Body.Operations do
         if Past = Code.Missing then
           break;

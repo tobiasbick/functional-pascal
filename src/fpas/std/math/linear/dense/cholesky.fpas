@@ -205,7 +205,7 @@ begin
     end for;
 
     const Diag: float64 := Aii - SumSq;
-    if Diag <= DimFloat * Storage.Float64Epsilon * Aii then
+    if not (Diag > DimFloat * Storage.Float64Epsilon * Aii) then
       return Error(Storage.DenseError.NotPositiveDefinite(I));
     end if;
 

@@ -593,6 +593,8 @@ begin
   const Cmds: cpointer of UiModel.Command := List.Commands.Unwrap();
   const TotalIndices: int64 := cast List.IndexCount as int64;
   var LastDesc: uint64 := 0;
+  var LastTexHandle: uint64 := 0;
+  var LastTexValid: boolean := false;
   for I: int64 := 0 to (cast List.CommandCount as int64) - 1 do
     const Cmd: UiModel.Command := C.Load(C.Offset(Cmds, I));
     if Cmd.IndexCount = 0 then
@@ -605,22 +607,26 @@ begin
       continue;
     end if;
 
-    const X0: int32 := ClampInt32(
-      cast Math.Floor(cast Cmd.ClipX as float64) as int32,
-      0,
-      TargetWidth
+    const ClipX0: float64 := Math.Floor(cast Cmd.ClipX as float64);
+    const ClipY0: float64 := Math.Floor(cast Cmd.ClipY as float64);
+    const ClipX1: float64 := Math.Ceiling(
+      (cast Cmd.ClipX as float64) + (cast Cmd.ClipWidth as float64)
     );
-    const Y0: int32 := ClampInt32(
-      cast Math.Floor(cast Cmd.ClipY as float64) as int32,
-      0,
-      TargetHeight
+    const ClipY1: float64 := Math.Ceiling(
+      (cast Cmd.ClipY as float64) + (cast Cmd.ClipHeight as float64)
     );
-    const X1: int32 := ClampInt32(
-      cast Math.Ceiling(cast (Cmd.ClipX + Cmd.ClipWidth) as float64) as int32, 0, TargetWidth
-    );
-    const Y1: int32 := ClampInt32(
-      cast Math.Ceiling(cast (Cmd.ClipY + Cmd.ClipHeight) as float64) as int32, 0, TargetHeight
-    );
+    if (not Math.IsFinite(ClipX0)) or (not Math.IsFinite(ClipY0))
+      or (not Math.IsFinite(ClipX1)) or (not Math.IsFinite(ClipY1))
+    then
+      continue;
+    end if;
+
+    const MaxW: float64 := cast TargetWidth as float64;
+    const MaxH: float64 := cast TargetHeight as float64;
+    const X0: int32 := cast Math.Clamp(ClipX0, 0.0, MaxW) as int32;
+    const Y0: int32 := cast Math.Clamp(ClipY0, 0.0, MaxH) as int32;
+    const X1: int32 := cast Math.Clamp(ClipX1, 0.0, MaxW) as int32;
+    const Y1: int32 := cast Math.Clamp(ClipY1, 0.0, MaxH) as int32;
     if (X1 <= X0) or (Y1 <= Y0) then
       continue;
     end if;
@@ -630,10 +636,15 @@ begin
     else
       List.FontAtlas
     end if;
-    var Desc: uint64 := Textures.DescriptorFor(Tex, TexHandle);
-    if Desc <> LastDesc then
-      BindDesc(CmdBuf, 0, Layout, 0, 1, var Desc, 0, 0);
-      LastDesc := Desc;
+    if (not LastTexValid) or (TexHandle <> LastTexHandle) then
+      var Desc: uint64 := Textures.DescriptorFor(Tex, TexHandle);
+      if Desc <> LastDesc then
+        BindDesc(CmdBuf, 0, Layout, 0, 1, var Desc, 0, 0);
+        LastDesc := Desc;
+      end if;
+
+      LastTexHandle := TexHandle;
+      LastTexValid := true;
     end if;
 
     var Clip: Scissor := Scissor(

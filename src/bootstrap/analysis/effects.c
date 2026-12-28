@@ -12,6 +12,7 @@ typedef enum { CONTRACT, GENERATOR, INITIALIZER } EffectContext;
 typedef struct {
     Compiler *c;
     Indices *closures;
+    const FpasInstruction ***single_defs;
     bool *visited_functions, *visited_owners;
     Indices pending;
     Position pos;
@@ -60,24 +61,39 @@ static void visit_owner(Effects *e, Id type)
     }
 }
 
-/* Follow a value through copies with a unique, immutable definition. */
-static Id closure_target(Compiler *c, const Function *fn, Id reg)
+/* Sentinel stored in single_defs when a register has multiple defs or its address is taken. */
+static const FpasInstruction multi_def_sentinel = {0};
+
+static const FpasInstruction **function_defs(Effects *e, const Function *fn)
 {
+    if (!e->single_defs[fn->index]) {
+        const FpasInstruction **defs = allocate(e->c, fn->registers.count ? fn->registers.count : 1,
+                                                sizeof(*defs));
+        for (Id i = 0; i < fn->code.count; ++i) {
+            const FpasInstruction *op = &fn->code.data[i];
+            if (op->opcode == FPAS_OP_LOCAL_PLACE && op->b < fn->registers.count) {
+                defs[op->b] = &multi_def_sentinel;
+            }
+            Id write = fpas_register_access(*op).write;
+            if (write != NONE && write < fn->registers.count)
+                defs[write] = defs[write] ? &multi_def_sentinel : op;
+        }
+        e->single_defs[fn->index] = defs;
+    }
+    return e->single_defs[fn->index];
+}
+
+/* Follow a value through copies with a unique, immutable definition. */
+static Id closure_target(Effects *e, const Function *fn, Id reg)
+{
+    Compiler *c = e->c;
     size_t remaining = fn->registers.count;
     size_t globals = c->globals.count;
     while (remaining--) {
-        const FpasInstruction *definition = NULL;
-        for (Id i = 0; i < fn->code.count; ++i) {
-            const FpasInstruction *op = &fn->code.data[i];
-            if (op->opcode == FPAS_OP_LOCAL_PLACE && op->b == reg)
-                return NONE;
-            if (fpas_register_access(*op).write != reg)
-                continue;
-            if (definition)
-                return NONE;
-            definition = op;
-        }
-        if (!definition)
+        if (reg >= fn->registers.count)
+            return NONE;
+        const FpasInstruction *definition = function_defs(e, fn)[reg];
+        if (!definition || definition == &multi_def_sentinel)
             return NONE;
         if (definition->opcode == FPAS_OP_MAKE_CLOSURE)
             return definition->b;
@@ -114,7 +130,7 @@ static void visit_global(Effects *e, Id id)
 static void visit_indirect(Effects *e, const Function *fn, FpasInstruction op)
 {
     if (e->context != CONTRACT || op.opcode == FPAS_OP_GENERATE_PARALLEL) {
-        Id target = closure_target(e->c, fn, op.b);
+        Id target = closure_target(e, fn, op.b);
         if (target != NONE) {
             visit_function(e, target);
             return;
@@ -209,6 +225,7 @@ void check_effects(Compiler *c)
     if (!c->contracts.count && !c->generators.count && !c->globals.count)
         return;
     Effects e = {.c = c, .closures = allocate(c, c->types.count, sizeof(Indices)),
+        .single_defs = allocate(c, c->functions.count, sizeof(*e.single_defs)),
         .visited_functions = allocate(c, c->functions.count, sizeof(bool)),
         .visited_owners = allocate(c, c->types.count, sizeof(bool))};
     bool *known_closure = allocate(c, c->functions.count, sizeof(bool));

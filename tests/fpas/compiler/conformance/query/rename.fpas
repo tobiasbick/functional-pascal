@@ -354,5 +354,35 @@ begin
   Assert.ContainsText('"status":"usage_error"', Mixed.Output);
 end procedure;
 
+@Test.Fact
+procedure RenamesMultipleOccurrencesOnSameLineWithMultiByteUtf8();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Before: string := 'program Utf8Line;'#10 +
+    'begin const Tag: string := ''αβγ''; const Seed: int64 := 1; const Note: string := ''é''; const Sum: int64 := Seed + Seed; discard Tag; discard Note; discard Sum; end; end program;'#10;
+  Harness.Write(Work.Directory, 'main.fpas', Before);
+
+  // 'Seed' starts at byte column 44 (1-based) on line 2 after 'αβγ' (6 UTF-8 bytes).
+  const Plan: string := Preview(
+    Work.Directory,
+    'main.fpas',
+    'main.fpas',
+    '2',
+    '44',
+    'SumVal',
+    0
+  );
+  Harness.ExpectText(
+    Plan, [
+      '"status":"ok"',
+      '"newName":"SumVal","rechecked":true',
+      '"startByte":61,"endByte":65,"expectedText":"Seed","newText":"SumVal"',
+      '"startByte":127,"endByte":131,"expectedText":"Seed","newText":"SumVal"',
+      '"startByte":134,"endByte":138,"expectedText":"Seed","newText":"SumVal"'
+    ]
+  );
+  Assert.Equal(Before, File.ReadText(Harness.Join(Work.Directory, 'main.fpas')).Unwrap());
+end procedure;
+
 end unit;
 

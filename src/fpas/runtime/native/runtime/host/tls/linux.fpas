@@ -405,15 +405,14 @@ begin
   if Reading then
     Mem.StoreU8(Stream, cast 21 as uint64, cast 1 as uint8);
     if not Wire.BeginOutput(Stream, Started, Timeout, Reply) then
+      Wire.EndControl(Stream);
       return false;
     end if;
   end if;
   const Sent: boolean := Flush(Stream, File, Output, Started, Timeout, Reply);
   if Reading then
     Wire.EndOutput(Stream);
-    if Sent then
-      Wire.EndControl(Stream);
-    end if;
+    Wire.EndControl(Stream);
   end if;
 
   return Sent;

@@ -81,15 +81,6 @@ type Lambda12Result = record
   M12b: float64;
 end record;
 
-function CanonicalZero(Value: float64): float64;
-begin
-  return if Value = 0.0 then
-    0.0
-  else
-    Value
-  end if;
-end function;
-
 function TwoSum(U: float64; V: float64): SumPair;
 begin
   const S: float64 := U + V;
@@ -145,11 +136,11 @@ begin
   end if;
 
   return case Q of
-    when 0: SinCos(SinVal := CanonicalZero(S), CosVal := CanonicalZero(C));
-    when 1: SinCos(SinVal := CanonicalZero(C), CosVal := CanonicalZero(-S));
-    when 2: SinCos(SinVal := CanonicalZero(-S), CosVal := CanonicalZero(-C));
-    when 3: SinCos(SinVal := CanonicalZero(-C), CosVal := CanonicalZero(S));
-    else SinCos(SinVal := CanonicalZero(S), CosVal := CanonicalZero(C));
+    when 0: SinCos(SinVal := Model.CanonicalZero(S), CosVal := Model.CanonicalZero(C));
+    when 1: SinCos(SinVal := Model.CanonicalZero(C), CosVal := Model.CanonicalZero(-S));
+    when 2: SinCos(SinVal := Model.CanonicalZero(-S), CosVal := Model.CanonicalZero(-C));
+    when 3: SinCos(SinVal := Model.CanonicalZero(-C), CosVal := Model.CanonicalZero(S));
+    else SinCos(SinVal := Model.CanonicalZero(S), CosVal := Model.CanonicalZero(C));
   end case;
 end function;
 
@@ -185,7 +176,7 @@ begin
     Ang := -Ang;
   end if;
 
-  return CanonicalZero(Ang);
+  return Model.CanonicalZero(Ang);
 end function;
 
 function NormalizePair(X: float64; Y: float64): SinCos;
@@ -895,8 +886,8 @@ begin
   else
     -1.0
   end if;
-  Lat1 := CanonicalZero(Lat1 * LatSign);
-  Lat2 := CanonicalZero(Lat2 * LatSign);
+  Lat1 := Model.CanonicalZero(Lat1 * LatSign);
+  Lat2 := Model.CanonicalZero(Lat2 * LatSign);
 
   // Coincident points
   if (Lat1 = Lat2) and (Lon12 = 0.0) and (Math.Abs(Lon12s) = 0.0) then

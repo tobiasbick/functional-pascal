@@ -92,7 +92,8 @@ end record;
 // Unresolved or indeterminate type information.
 public const Pending: int64 := 0;
 
-function TagCode(Tag: Kind): int64;
+// Return the stable integer tag code for a type kind.
+public function TagCode(Tag: Kind): int64;
 begin
   return case Tag of
     when Kind.Unknown: 0;

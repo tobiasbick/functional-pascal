@@ -97,3 +97,4 @@ The [runtime archive tests](../../../../tests/native/toolchain/runtimesources.fp
 - [Runtime declarations in the program image](../../../../src/fpas/compiler/compiler/image/routines/runtimearchive.fpas)
 - [Member selection and rebinding](../../../../src/fpas/compiler/compiler/backend/x64/archive/link.fpas)
 - [Runtime archive selection, validation, and publication](../../../../src/fpas/compiler/compiler/output/runtimearchive.fpas)
+- [Runtime archive unit tests](../../../../tests/fpas/compiler/unit/runtimearchive.fpas)

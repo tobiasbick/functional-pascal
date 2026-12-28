@@ -242,23 +242,9 @@ begin
   Console.WriteLn(Builder.Finish(Output));
 end procedure;
 
-// Render one debugger event. Translate reported source locations at the CLI boundary.
-public procedure Publish(RecordText: string);
+// Render one parsed debugger event.
+procedure PublishParsed(RecordBytes: array of uint8; Doc: Json.JsonDocument);
 begin
-  if not Human and ('"event":"error"' in RecordText) then
-    const ErrorDoc: Json.JsonDocument := Json.Parse(RecordText.ToUtf8Bytes()).Unwrap();
-    ReportError(Value(ErrorDoc, ErrorDoc.Root, 'message'), 1);
-    return;
-  end if;
-
-  if not Human and not ('"event":"stopped"' in RecordText) and not ('"event":"stack"' in RecordText)
-    and not ('"event":"breakpoint"' in RecordText)
-  then
-    Console.WriteLn(RecordText);
-    return;
-  end if;
-  const RecordBytes: array of uint8 := RecordText.ToUtf8Bytes();
-  const Doc: Json.JsonDocument := Json.Parse(RecordBytes).Unwrap();
   const Kind: string := Value(Doc, Doc.Root, 'event');
   if not Human then
     WriteProtocol(RecordBytes, Doc, Kind);
@@ -328,6 +314,35 @@ begin
   then
     Console.Write('(debug) ');
   end if;
+end procedure;
+
+// Render one debugger event. Translate reported source locations at the CLI boundary.
+public procedure Publish(RecordText: string);
+begin
+  if not Human and ('"event":"error"' in RecordText) then
+    case Json.Parse(RecordText.ToUtf8Bytes()) of
+      when Ok(const ErrorDoc: Json.JsonDocument):
+        ReportError(Value(ErrorDoc, ErrorDoc.Root, 'message'), 1);
+      when Error(_):
+        Console.WriteLn(RecordText);
+    end case;
+
+    return;
+  end if;
+
+  if not Human and not ('"event":"stopped"' in RecordText) and not ('"event":"stack"' in RecordText)
+    and not ('"event":"breakpoint"' in RecordText)
+  then
+    Console.WriteLn(RecordText);
+    return;
+  end if;
+  const RecordBytes: array of uint8 := RecordText.ToUtf8Bytes();
+  case Json.Parse(RecordBytes) of
+    when Ok(const Doc: Json.JsonDocument):
+      PublishParsed(RecordBytes, Doc);
+    when Error(_):
+      Console.WriteLn(RecordText);
+  end case;
 end procedure;
 
 end unit;

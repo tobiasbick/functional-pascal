@@ -86,7 +86,12 @@ end function;
 // Create an enum schema matching any value in Values (supports explicit Writer.Null()).
 public function Enum(Values: array of Writer.Value): Node;
 begin
-  return Enc.PutField(Any(), 'enum', Writer.Array(Values).Unwrap());
+  case Writer.Array(Values) of
+    when Ok(const Arr: Writer.Value):
+      return Enc.PutField(Any(), 'enum', Arr);
+    when Error(_):
+      return Enc.MarkTooDeep(Any());
+  end case;
 end function;
 
 // Create a const schema matching Value exactly (supports explicit Writer.Null()).
@@ -105,24 +110,24 @@ end function;
 public function AllOf(Schemas: array of Node): Node;
 requires Schemas.Length() > 0;
 begin
-  return Enc.PutField(Any(), 'allOf', Enc.NodeArrayValue(Schemas));
+  return Enc.PutNodeArrayField(Any(), 'allOf', Schemas);
 end function;
 
 public function AnyOf(Schemas: array of Node): Node;
 requires Schemas.Length() > 0;
 begin
-  return Enc.PutField(Any(), 'anyOf', Enc.NodeArrayValue(Schemas));
+  return Enc.PutNodeArrayField(Any(), 'anyOf', Schemas);
 end function;
 
 public function OneOf(Schemas: array of Node): Node;
 requires Schemas.Length() > 0;
 begin
-  return Enc.PutField(Any(), 'oneOf', Enc.NodeArrayValue(Schemas));
+  return Enc.PutNodeArrayField(Any(), 'oneOf', Schemas);
 end function;
 
 public function Not(Inner: Node): Node;
 begin
-  return Enc.PutField(Any(), 'not', Enc.NodeToWriter(Inner).Unwrap());
+  return Enc.PutNodeField(Any(), 'not', Inner);
 end function;
 
 public function IfThenElse(
@@ -131,17 +136,17 @@ public function IfThenElse(
   ElseSchema: option of Node
 ): Node;
 begin
-  var Out: Node := Enc.PutField(Any(), 'if', Enc.NodeToWriter(Cond).Unwrap());
+  var Out: Node := Enc.PutNodeField(Any(), 'if', Cond);
   case ThenSchema of
     when Some(const T: Node):
-      Out := Enc.PutField(Out, 'then', Enc.NodeToWriter(T).Unwrap());
+      Out := Enc.PutNodeField(Out, 'then', T);
     when None:
       null;
   end case;
 
   case ElseSchema of
     when Some(const E: Node):
-      Out := Enc.PutField(Out, 'else', Enc.NodeToWriter(E).Unwrap());
+      Out := Enc.PutNodeField(Out, 'else', E);
     when None:
       null;
   end case;
@@ -188,7 +193,7 @@ end function;
 public function WithDef(Base: Node; Name: string; DefSchema: Node): Node;
 requires Name <> '';
 begin
-  return Enc.AppendObjectEntry(Base, '$defs', Name, Enc.NodeToWriter(DefSchema).Unwrap());
+  return Enc.AppendNodeObjectEntry(Base, '$defs', Name, DefSchema);
 end function;
 
 public function WithTitle(Base: Node; Text: string): Node;
@@ -216,7 +221,7 @@ end function;
 // Object modifiers.
 public function WithProperty(Base: Node; Name: string; PropSchema: Node): Node;
 begin
-  return Enc.AppendObjectEntry(Base, 'properties', Name, Enc.NodeToWriter(PropSchema).Unwrap());
+  return Enc.AppendNodeObjectEntry(Base, 'properties', Name, PropSchema);
 end function;
 
 public function WithProperties(Base: Node; Props: array of Property): Node;
@@ -236,27 +241,22 @@ end function;
 
 public function WithAdditionalProperties(Base: Node; Extra: Node): Node;
 begin
-  return Enc.PutField(Base, 'additionalProperties', Enc.NodeToWriter(Extra).Unwrap());
+  return Enc.PutNodeField(Base, 'additionalProperties', Extra);
 end function;
 
 public function WithUnevaluatedProperties(Base: Node; Extra: Node): Node;
 begin
-  return Enc.PutField(Base, 'unevaluatedProperties', Enc.NodeToWriter(Extra).Unwrap());
+  return Enc.PutNodeField(Base, 'unevaluatedProperties', Extra);
 end function;
 
 public function WithPatternProperty(Base: Node; Pattern: string; PropSchema: Node): Node;
 begin
-  return Enc.AppendObjectEntry(
-    Base,
-    'patternProperties',
-    Pattern,
-    Enc.NodeToWriter(PropSchema).Unwrap()
-  );
+  return Enc.AppendNodeObjectEntry(Base, 'patternProperties', Pattern, PropSchema);
 end function;
 
 public function WithPropertyNames(Base: Node; NameSchema: Node): Node;
 begin
-  return Enc.PutField(Base, 'propertyNames', Enc.NodeToWriter(NameSchema).Unwrap());
+  return Enc.PutNodeField(Base, 'propertyNames', NameSchema);
 end function;
 
 public function WithMinProperties(Base: Node; Count: int64): Node;
@@ -274,23 +274,23 @@ end function;
 // Array modifiers.
 public function WithItems(Base: Node; ItemSchema: Node): Node;
 begin
-  return Enc.PutField(Base, 'items', Enc.NodeToWriter(ItemSchema).Unwrap());
+  return Enc.PutNodeField(Base, 'items', ItemSchema);
 end function;
 
 public function WithPrefixItems(Base: Node; Prefix: array of Node): Node;
 requires Prefix.Length() > 0;
 begin
-  return Enc.PutField(Base, 'prefixItems', Enc.NodeArrayValue(Prefix));
+  return Enc.PutNodeArrayField(Base, 'prefixItems', Prefix);
 end function;
 
 public function WithUnevaluatedItems(Base: Node; Extra: Node): Node;
 begin
-  return Enc.PutField(Base, 'unevaluatedItems', Enc.NodeToWriter(Extra).Unwrap());
+  return Enc.PutNodeField(Base, 'unevaluatedItems', Extra);
 end function;
 
 public function WithContains(Base: Node; ItemSchema: Node): Node;
 begin
-  return Enc.PutField(Base, 'contains', Enc.NodeToWriter(ItemSchema).Unwrap());
+  return Enc.PutNodeField(Base, 'contains', ItemSchema);
 end function;
 
 public function WithMinItems(Base: Node; Count: int64): Node;

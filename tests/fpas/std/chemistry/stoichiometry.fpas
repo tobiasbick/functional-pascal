@@ -2,6 +2,7 @@
 
 unit Tests.Fpas.Std.Chemistry.Stoichiometry;
 
+uses Std.Chemistry.Formula as Formula;
 uses Std.Chemistry.Stoichiometry as Stoichiometry;
 uses Std.Test as Test;
 uses Std.Test.Assert as Assert;
@@ -117,7 +118,8 @@ begin
     when Stoichiometry.ChemistryError.NegativeValue: false;
     when Stoichiometry.ChemistryError.ZeroDivisor: false;
     when Stoichiometry.ChemistryError.AmbiguousEquation(_): false;
-    when Stoichiometry.ChemistryError.CoefficientOverflow: false;
+    when Stoichiometry.ChemistryError.CoefficientOverflow: Expected is
+      Stoichiometry.ChemistryError.CoefficientOverflow;
     when Stoichiometry.ChemistryError.OutOfRange: false;
   end case;
 end function;
@@ -228,6 +230,96 @@ begin
     IsStoichiometryErrorKind(
       ExpectStoichiometryError(Stoichiometry.BalanceFormulas(['Fe3+', 'Cl-'], ['FeCl3'])),
       Stoichiometry.ChemistryError.UnsupportedNotation(0, '')
+    )
+  );
+end procedure;
+
+@Test.Fact('Direct Balance handles identity, empty, zero-count, negative basis, and overflow')
+procedure DirectBalanceEdgeCases();
+begin
+  const H2: Formula.ParsedFormula := Formula.Parse('H2').Unwrap();
+  const O2: Formula.ParsedFormula := Formula.Parse('O2').Unwrap();
+  const H2O: Formula.ParsedFormula := Formula.Parse('H2O').Unwrap();
+
+  // Direct Balance identity: H2 -> H2.
+  const Identity: Stoichiometry.BalancedEquation := Stoichiometry.Balance([H2], [H2]).Unwrap();
+  Assert.Equal([1], Identity.ReactantCoefficients);
+  Assert.Equal([1], Identity.ProductCoefficients);
+  Assert.Equal(1, Identity.ElementChecks.Length());
+  Assert.Equal('H', Identity.ElementChecks[0].Symbol);
+  Assert.Equal(2, Identity.ElementChecks[0].AtomsPerSide);
+
+  // Direct Balance empty reactant/product sides.
+  Assert.IsTrue(
+    IsStoichiometryErrorKind(
+      ExpectStoichiometryError(Stoichiometry.Balance([], [H2O])),
+      Stoichiometry.ChemistryError.EmptyEquation
+    )
+  );
+  Assert.IsTrue(
+    IsStoichiometryErrorKind(
+      ExpectStoichiometryError(Stoichiometry.Balance([H2], [])),
+      Stoichiometry.ChemistryError.EmptyEquation
+    )
+  );
+
+  // Direct Balance rejects an empty ParsedFormula and a zero-count ElementCount.
+  const EmptySpecies: Formula.ParsedFormula := Formula.ParsedFormula(
+    Source := '',
+    Elements := [],
+    DisplayOrder := [],
+    TotalAtoms := 0
+  );
+  Assert.IsTrue(
+    IsStoichiometryErrorKind(
+      ExpectStoichiometryError(Stoichiometry.Balance([EmptySpecies], [H2])),
+      Stoichiometry.ChemistryError.ImpossibleEquation
+    )
+  );
+  const ZeroCountSpecies: Formula.ParsedFormula := Formula.ParsedFormula(
+    Source := 'H0',
+    Elements := [Formula.ElementCount(AtomicNumber := 1, Symbol := 'H', Count := 0)],
+    DisplayOrder := [Formula.ElementCount(AtomicNumber := 1, Symbol := 'H', Count := 0)],
+    TotalAtoms := 0
+  );
+  Assert.IsTrue(
+    IsStoichiometryErrorKind(
+      ExpectStoichiometryError(Stoichiometry.Balance([ZeroCountSpecies], [H2])),
+      Stoichiometry.ChemistryError.ImpossibleEquation
+    )
+  );
+
+  // Nullity-1 negative basis: ['H2', 'H2O'] -> ['O2'] requires negative H2 coeff.
+  Assert.IsTrue(
+    IsStoichiometryErrorKind(
+      ExpectStoichiometryError(Stoichiometry.Balance([H2, H2O], [O2])),
+      Stoichiometry.ChemistryError.ImpossibleEquation
+    )
+  );
+
+  // CoefficientOverflow: H_1 -> H_(9223372036854775807) has exact basis [int64.max, 1],
+  // which triggers CoefficientOverflow when SumElementSide or rational scaling exceeds int64.
+  // Specifically, H_(2^62) + O_(1) -> H_(3)*O_(1) forces H coeff 3 and product 2^62 -> overflows 128/64.
+  const BigA: Formula.ParsedFormula := Formula.ParsedFormula(
+    Source := 'H',
+    Elements := [
+      Formula.ElementCount(AtomicNumber := 1, Symbol := 'H', Count := 4611686018427387904)
+    ],
+    DisplayOrder := [
+      Formula.ElementCount(AtomicNumber := 1, Symbol := 'H', Count := 4611686018427387904)
+    ],
+    TotalAtoms := 4611686018427387904
+  );
+  const BigB: Formula.ParsedFormula := Formula.ParsedFormula(
+    Source := 'H3',
+    Elements := [Formula.ElementCount(AtomicNumber := 1, Symbol := 'H', Count := 3)],
+    DisplayOrder := [Formula.ElementCount(AtomicNumber := 1, Symbol := 'H', Count := 3)],
+    TotalAtoms := 3
+  );
+  Assert.IsTrue(
+    IsStoichiometryErrorKind(
+      ExpectStoichiometryError(Stoichiometry.Balance([BigA], [BigB])),
+      Stoichiometry.ChemistryError.CoefficientOverflow
     )
   );
 end procedure;

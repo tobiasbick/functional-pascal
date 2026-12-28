@@ -112,7 +112,7 @@ begin
         break;
       end if;
 
-      Shift := Shift + Item.Replacement.Length() - (Item.EndByte - Item.StartByte);
+      Shift := Shift + Item.Replacement.ToUtf8Bytes().Length() - (Item.EndByte - Item.StartByte);
     end for;
   end if;
 

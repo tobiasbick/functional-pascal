@@ -109,10 +109,19 @@ begin
   end case;
 end procedure;
 
+procedure ClearActiveTask of (S, Q, R, E)(Ctx: ActorState of (S, Q, R, E));
+where E: Error;
+begin
+  if Ctx.Placement is Placement.Shared then
+    discard Mailboxes.Receive(Ctx.ActiveTask, 0);
+  end if;
+end procedure;
+
 function ExecuteTurn of (S, Q, R, E)(Ctx: ActorState of (S, Q, R, E); InitialState: S): boolean;
 where E: Error;
 begin
   if Mailboxes.Receive(Ctx.Stopped, 0) is Mailboxes.Delivery.Closed then
+    ClearActiveTask(Ctx);
     PublishDone(Ctx, None);
     return false;
   end if;
@@ -124,6 +133,7 @@ begin
     case Mailboxes.Receive(Ctx.Inbox, 0) of
       when Mailboxes.Delivery.Received(const Item: Envelope of (Q, R, E)):
         if Mailboxes.Receive(Ctx.Stopped, 0) is Mailboxes.Delivery.Closed then
+          ClearActiveTask(Ctx);
           Reject(Item);
           PublishDone(Ctx, None);
           return false;
@@ -132,6 +142,7 @@ begin
         Deliver(Ctx.Handle, var Current, Item);
         Processed := Processed + 1;
       when Mailboxes.Delivery.Closed:
+        ClearActiveTask(Ctx);
         if Mailboxes.Receive(Ctx.Stopped, 0) is Mailboxes.Delivery.Closed then
           PublishDone(Ctx, None);
         else
@@ -141,6 +152,7 @@ begin
         return false;
       when Mailboxes.Delivery.TimedOut:
         if Mailboxes.Receive(Ctx.Stopped, 0) is Mailboxes.Delivery.Closed then
+          ClearActiveTask(Ctx);
           PublishDone(Ctx, None);
           return false;
         end if;
@@ -150,16 +162,20 @@ begin
         end if;
 
         // A sender can signal between the empty check and the return of the state.
+        ClearActiveTask(Ctx);
         discard Mailboxes.Offer(Ctx.StateSlot, Current);
-        return HasSignal(Ctx.Signal);
+        return HasSignal(Ctx.Signal)
+          or (Mailboxes.Receive(Ctx.Stopped, 0) is Mailboxes.Delivery.Closed);
     end case;
   end while;
 
   if Mailboxes.Receive(Ctx.Stopped, 0) is Mailboxes.Delivery.Closed then
+    ClearActiveTask(Ctx);
     PublishDone(Ctx, None);
     return false;
   end if;
 
+  ClearActiveTask(Ctx);
   discard Mailboxes.Offer(Ctx.StateSlot, Current);
   return true;
 end function;
@@ -176,12 +192,13 @@ begin
 
       case Ctx.Placement of
         when Placement.Shared:
+          const Registered: Mailboxes.Mailbox of boolean := Mailboxes.Open(1);
           const Task: Tasks.Handle of (boolean, TurnError) := Tasks.Start(
             Ctx.Scope,
             function(): result of (boolean, TurnError) begin
+              discard Mailboxes.Receive(Registered, MaxJoinWaitMs);
               const More: boolean := ExecuteTurn(Ctx, InitialState);
               if More then
-                discard Mailboxes.Receive(Ctx.ActiveTask, 0);
                 ScheduleTurn(Ctx);
               end if;
 
@@ -190,10 +207,16 @@ begin
           );
           discard Mailboxes.Receive(Ctx.ActiveTask, 0);
           discard Mailboxes.Offer(Ctx.ActiveTask, Task);
+          Mailboxes.Close(Registered);
           if Mailboxes.Receive(Ctx.Stopped, 0) is Mailboxes.Delivery.Closed then
-            Tasks.Cancel(Task);
-            discard Mailboxes.Offer(Ctx.CancelledTask, Task);
-            PublishDone(Ctx, None);
+            case Mailboxes.Receive(Ctx.ActiveTask, 0) of
+              when Mailboxes.Delivery.Received(const Running: Tasks.Handle of (boolean, TurnError)):
+                Tasks.Cancel(Running);
+                discard Mailboxes.Offer(Ctx.CancelledTask, Running);
+                PublishDone(Ctx, None);
+              when Mailboxes.Delivery.TimedOut, Mailboxes.Delivery.Closed:
+                null;
+            end case;
           end if;
         when Placement.Bound(const Target: Dispatchers.Dispatcher):
           if not Dispatchers.Enqueue(

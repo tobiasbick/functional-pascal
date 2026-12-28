@@ -2,6 +2,7 @@
 
 #include "codegen/pe/coff.h"
 
+#include <limits.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -77,9 +78,15 @@ bool fpn_bootstrap_coff_relocations(const FpnCoffRelocateWork *work)
         for (size_t j = 0; j < object->symbol_count; ++j) {
             const FpnCoffSymbol *symbol = &object->symbols[j];
             if (symbol->jump != 0) {
+                if (symbol->jump < FPN_PE_TEXT_RVA)
+                    return false;
                 size_t offset = symbol->jump - FPN_PE_TEXT_RVA;
-                int32_t delta = (int32_t)code->platform_symbols[symbol->import_index].slot -
-                                (int32_t)(symbol->jump + 6u);
+                int64_t delta64 = (int64_t)code->platform_symbols[symbol->import_index].slot -
+                                  ((int64_t)symbol->jump + 6);
+                if (delta64 < INT32_MIN || delta64 > INT32_MAX ||
+                    offset > code->file.length || code->file.length - offset < 6u)
+                    return false;
+                int32_t delta = (int32_t)delta64;
                 memcpy(code->file.data + offset + 2u, &delta, sizeof(delta));
             }
         }

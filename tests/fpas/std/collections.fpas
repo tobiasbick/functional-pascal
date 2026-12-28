@@ -757,5 +757,57 @@ begin
   Assert.Equal([999], LinkedHashSet.Values(LinkedHashSet.Difference(SmallSet, LargeSet)));
 end procedure;
 
+@Test.Fact
+procedure PriorityQueueCompactsOnShrinkBitSetClearsAndHashesAreConsistent();
+begin
+  var Heap: PriorityQueue.Queue of int64 := PriorityQueue.Empty(BeforeInt);
+  for I: int64 := 0 to 127 do
+    PriorityQueue.Push(var Heap, 127 - I);
+  end for;
+  const FullCap: int64 := Heap.Items.Length();
+  Assert.IsTrue(FullCap >= 128);
+  const Saved: PriorityQueue.Queue of int64 := Heap;
+
+  // Pop down to 32 elements so Count * 4 <= Items.Length() triggers shrink compaction.
+  for I: int64 := 0 to 95 do
+    Assert.Equal(Some(I), PriorityQueue.Pop(var Heap));
+  end for;
+
+  Assert.Equal(32, PriorityQueue.Length(Heap));
+  Assert.IsTrue(Heap.Items.Length() < FullCap);
+  Assert.Equal(128, PriorityQueue.Length(Saved));
+  Assert.Equal(Some(0), PriorityQueue.TryPeek(Saved));
+  Assert.Equal(Some(96), PriorityQueue.TryPeek(Heap));
+
+  // BitSet Clear, Exclude, and sparse iteration across distant words.
+  var Bits: BitSet.Set := BitSet.Empty();
+  BitSet.Include(var Bits, 1);
+  BitSet.Include(var Bits, 64);
+  BitSet.Include(var Bits, 2000);
+  BitSet.Exclude(var Bits, 64);
+  var Sparse: array of int64 := [];
+  for Index: int64 in Bits do
+    Sparse := Sparse + [Index];
+  end for;
+
+  Assert.Equal([1, 2000], Sparse);
+  BitSet.Clear(var Bits);
+  var EmptyList: array of int64 := [];
+  for Index: int64 in Bits do
+    EmptyList := EmptyList + [Index];
+  end for;
+
+  Assert.Equal([], EmptyList);
+
+  // LinkedHashMap.HashText and HashInt64 determinism and distinctness.
+  Assert.Equal(LinkedHashMap.HashText('alpha'), LinkedHashMap.HashText('alpha'));
+  Assert.IsTrue(LinkedHashMap.HashText('alpha') <> LinkedHashMap.HashText('beta'));
+  Assert.Equal(LinkedHashMap.HashInt64(0), LinkedHashMap.HashInt64(0));
+  Assert.IsTrue(
+    LinkedHashMap.HashInt64(-9223372036854775807 - 1) <>
+    LinkedHashMap.HashInt64(9223372036854775807)
+  );
+end procedure;
+
 end unit;
 

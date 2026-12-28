@@ -372,7 +372,7 @@ begin
         break;
       end if;
 
-      if (Edge.Target <= 0) or (Edge.Target >= Graph.Blocks.Length()) then
+      if (Edge.Target = 0) or (Edge.Target >= Graph.Blocks.Length()) then
         Issue := InBlock(
           B,
           'invalid edge target ' + Format.Int64(Edge.Target, Format.Radix.Decimal)

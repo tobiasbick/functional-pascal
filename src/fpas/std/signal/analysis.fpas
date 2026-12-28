@@ -23,16 +23,6 @@ begin
   return Ok(RateHz);
 end function;
 
-// Canonicalize signed negative zero to positive zero.
-function CanonicalZero(Value: float64): float64;
-begin
-  return if Value = 0.0 then
-    0.0
-  else
-    Value
-  end if;
-end function;
-
 // Validate channel extraction dimensions and bounds without overflow.
 // Returns the validated FrameCount on success.
 function ValidateChannelExtraction(
@@ -250,7 +240,7 @@ begin
     return Error(Model.SignalError.OutOfRange);
   end if;
 
-  return Ok(CanonicalZero(SignedHz));
+  return Ok(Math.CanonicalZero(SignedHz));
 end function;
 
 // Return the nonnegative physical frequency corresponding to transform Bin of a Length-point
@@ -400,7 +390,7 @@ begin
     return Error(Model.SignalError.OutOfRange);
   end if;
 
-  return Ok(Model.DecibelValue.Finite(Decibels := CanonicalZero(Decibels)));
+  return Ok(Model.DecibelValue.Finite(Decibels := Math.CanonicalZero(Decibels)));
 end function;
 
 // Convert a nonnegative Power relative to a strictly positive Reference into decibels (10 * log10).
@@ -432,7 +422,7 @@ begin
     return Error(Model.SignalError.OutOfRange);
   end if;
 
-  return Ok(Model.DecibelValue.Finite(Decibels := CanonicalZero(Decibels)));
+  return Ok(Model.DecibelValue.Finite(Decibels := Math.CanonicalZero(Decibels)));
 end function;
 
 // Measure peak amplitude, RMS amplitude, mean power, and full-scale dBFS levels of Samples in one pass.

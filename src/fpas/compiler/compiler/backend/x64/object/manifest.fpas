@@ -36,7 +36,7 @@ public type PreparedIndex = record
   public TypeKeyCache: dict of uint64 to string := [:];
 end record;
 
-type RoutineRef = record
+public type RoutineRef = record
   public BundleIndex: int64;
   public RoutineIndex: int64;
 end record;
@@ -83,7 +83,6 @@ var MAllManifestsDecoded: boolean := false;
 var MActiveBundle: int64 := -1;
 var MGlobalInitPresent: dict of string to boolean := [:];
 var MOwnedGlobalByInit: dict of string to string := [:];
-var MOwnedGlobalSeenCount: int64 := 0;
 var MPendingBundles: ArrayList.Buffer of int64 := ArrayList.Empty();
 var MExpandedRoutines: dict of string to boolean := [:];
 var MQueue: ArrayList.Buffer of RoutineRef := ArrayList.Empty();
@@ -122,7 +121,6 @@ begin
   MActiveBundle := -1;
   MGlobalInitPresent := [:];
   MOwnedGlobalByInit := [:];
-  MOwnedGlobalSeenCount := 0;
   MPendingBundles := ArrayList.Empty();
   MExpandedRoutines := [:];
   MQueue := ArrayList.Empty();
@@ -139,7 +137,7 @@ begin
   return false;
 end function;
 
-function ProgramUsesParallel(Prog: Program.Module): boolean;
+public function ProgramUsesParallel(Prog: Program.Module): boolean;
 begin
   if Prog.Graphs.Length() > 0 then
     return true;
@@ -162,7 +160,7 @@ begin
   return false;
 end function;
 
-function BuildRoutineIndex(
+public function BuildRoutineIndex(
   Bundles: array of UnitObject.Bundle;
   ModeReject: int64
 ): dict of string to RoutineRef;
@@ -228,6 +226,7 @@ procedure MergeInMemoryManifest(
   SkipTypes: dict of string to uint64;
   var TypesOut: dict of string to UnitObject.ManifestType;
   var GlobalsOut: dict of string to UnitObject.ManifestGlobal;
+  var OwnedGlobalByInitOut: dict of string to string;
   var CLibsOut: dict of string to UnitObject.ManifestCLibrary;
   var CImportsOut: dict of string to UnitObject.ManifestCImport
 );
@@ -239,13 +238,7 @@ begin
   end for;
 
   for Item: UnitObject.ManifestGlobal in Bundle.Manifest.Globals do
-    if not (Item.Key in GlobalsOut) then
-      GlobalsOut[Item.Key] := Item;
-    elsif Item.Owned and not GlobalsOut[Item.Key].Owned then
-      var Existing: UnitObject.ManifestGlobal := GlobalsOut[Item.Key];
-      Existing.Owned := true;
-      GlobalsOut[Item.Key] := Existing;
-    end if;
+    UnitObject.MergeManifestGlobal(Item, var GlobalsOut, var OwnedGlobalByInitOut);
   end for;
 
   for Item: UnitObject.ManifestCLibrary in Bundle.Manifest.CLibraries do
@@ -276,6 +269,7 @@ begin
       MTypeByKey,
       var MTypesByKey,
       var MGlobalsByKey,
+      var MOwnedGlobalByInit,
       var MCLibsByKey,
       var MCImportsByKey
     );
@@ -286,6 +280,7 @@ begin
     MTypeByKey,
     var MTypesByKey,
     var MGlobalsByKey,
+    var MOwnedGlobalByInit,
     var MCLibsByKey,
     var MCImportsByKey
   );
@@ -936,18 +931,6 @@ begin
             return Error(Reason);
         end case;
 
-        if MGlobalsByKey.Length() > MOwnedGlobalSeenCount then
-          MOwnedGlobalSeenCount := MGlobalsByKey.Length();
-          for MgKey: string in MGlobalsByKey do
-            const Mg: UnitObject.ManifestGlobal := MGlobalsByKey[MgKey];
-            if Mg.Owned and (Mg.InitializerName <> '')
-              and not (Mg.InitializerName in MOwnedGlobalByInit)
-            then
-              MOwnedGlobalByInit[Mg.InitializerName] := Mg.Key;
-            end if;
-          end for;
-        end if;
-
         for InitName: string in MissingInits do
           if (InitName in MGlobalInitPresent) or not (InitName in MOwnedGlobalByInit) then
             continue;
@@ -1136,18 +1119,6 @@ begin
   return Out;
 end function;
 
-// Materialize missing types, globals, C libraries, C imports, and prebuilt routine stubs
-// required by reachable prebuilt routines in Prog from loaded bundle link manifests.
-public function Materialize(var Prog: Program.Module; Bundles: array of UnitObject.Bundle): string;
-begin
-  case MaterializeWithIndex(var Prog, Bundles) of
-    when Ok(_):
-      return '';
-    when Error(const Reason: string):
-      return Reason;
-  end case;
-end function;
-
 // Verify that every prebuilt routine in Prog has complete manifest coverage in Bundles.
 public function VerifyCoverage(Prog: Program.Module; Bundles: array of UnitObject.Bundle): string;
 begin
@@ -1158,6 +1129,7 @@ begin
   var TypeKeyCache: dict of uint64 to string := [:];
   var Index: ManifestIndex := BuildIndex(Prog, Bundles, var TypeKeyCache);
   const EmptySkip: dict of string to uint64 := [:];
+  var IgnoredOwnedByInit: dict of string to string := [:];
   for Bundle: UnitObject.Bundle in Bundles do
     if Bundle.ManifestBytes.Length() > 0 then
       case UnitObject.DecodeManifestInto(
@@ -1165,6 +1137,7 @@ begin
         EmptySkip,
         var Index.TypesByKey,
         var Index.GlobalsByKey,
+        var IgnoredOwnedByInit,
         var Index.CLibsByKey,
         var Index.CImportsByKey
       ) of
@@ -1179,6 +1152,7 @@ begin
         EmptySkip,
         var Index.TypesByKey,
         var Index.GlobalsByKey,
+        var IgnoredOwnedByInit,
         var Index.CLibsByKey,
         var Index.CImportsByKey
       );

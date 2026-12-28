@@ -140,5 +140,19 @@ begin
   Assert.Equal(-Step * Step, Math.FusedMultiplyAdd(1.0 + Step, 1.0 - Step, -1.0));
 end procedure;
 
+@Test.Fact('IsFinite and CanonicalZero classify boundary float64 values')
+procedure FiniteAndCanonicalZero();
+begin
+  Assert.IsTrue(Math.IsFinite(0.0));
+  Assert.IsTrue(Math.IsFinite(-0.0));
+  Assert.IsTrue(Math.IsFinite(Math.MinPositive));
+  Assert.IsTrue(Math.IsFinite(Math.MinNormal));
+  Assert.IsTrue(Math.IsFinite(Math.MaxFinite));
+  Assert.IsTrue(Math.IsFinite(-Math.MaxFinite));
+  Assert.IsFalse(Math.SignBit(Math.CanonicalZero(-0.0)));
+  Assert.Equal(0.0, Math.CanonicalZero(0.0));
+  Assert.Equal(-2.5, Math.CanonicalZero(-2.5));
+end procedure;
+
 end unit;
 

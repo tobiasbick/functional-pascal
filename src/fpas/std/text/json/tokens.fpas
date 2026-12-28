@@ -183,7 +183,8 @@ begin
         return Ok(Part);
       end if;
 
-      return Ok(Builder.Finish(Buffer) + Part);
+      Builder.Append(var Buffer, Part);
+      return Ok(Builder.Finish(Buffer));
     elsif Bytes[At] < 32 then
       return Error(ParseError.Invalid(At, 'Unescaped control character in JSON string'));
     end if;

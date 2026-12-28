@@ -318,7 +318,8 @@ begin
       Part.Cropper(
         S.Crop(Id := 'test', Picture := P, Value := S.Region(Width := 20.0, Height := 20.0)),
         function(V: S.Region): int64 begin
-          return cast V.X as int64;
+          Assert.Equal(cast 1.0 as float32, V.X);
+          return 1;
         end function
       )
     ), 8, 6, 101

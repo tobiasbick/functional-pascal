@@ -14,6 +14,7 @@ Use this index for open work and deferred decisions. The [handbook](../pascal/RE
 | [GUI behavior tests](gui-behavior-tests.md) | Test the public GUI driver and isolated widget behavior |
 | [Pure functions and referential transparency](pure-functions/README.md) | Check effects, prove when a call can be replaced by its value and verify the guarantees across units and native targets |
 | [Runtime gaps](runtime-gaps.md) | Native targets, static ELF linking, deferred execution features and unchecked FPASM pointers |
+| [Standard library](std/README.md) | Eight phases for binary data, diagnostics, formats, compression, exact arithmetic, system services, testing and databases |
 | [TrueType gaps](truetype-gaps.md) | Reconsider multi-channel signed distance fields only if an application shows excessive corner rounding |
 | [WebAssembly targets](wasm/README.md) | Cross-compile FPAS to wasm32 for freestanding modules, WASI commands and browser applications with CUI |
 

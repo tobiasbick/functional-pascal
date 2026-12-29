@@ -1,0 +1,715 @@
+// [Documentation](../../../../docs/pascal/std/diagnostics/trace.md)
+
+unit Tests.Fpas.Std.Diagnostics.Trace;
+
+uses Std.Crypto.Random as Random;
+uses Std.Diagnostics.Log as Log;
+uses Std.Diagnostics.Trace as Trace;
+uses Std.Execution.Mailboxes as Mailboxes;
+uses Std.Execution.Tasks as Tasks;
+uses Std.Io.Fs as Fs;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Text.Utf8 as Utf8;
+uses Std.Time as Time;
+
+type TaskErr = error
+  Failed;
+end error;
+
+function MakeIntBox(Initial: int64): Mailboxes.Mailbox of int64;
+begin
+  const Box: Mailboxes.Mailbox of int64 := Mailboxes.Open(1);
+  discard Mailboxes.Send(Box, Initial);
+  return Box;
+end function;
+
+function NextInt(Box: Mailboxes.Mailbox of int64): int64;
+begin
+  case Mailboxes.Receive(Box, 5000) of
+    when Mailboxes.Delivery.Received(const Current: int64):
+      discard Mailboxes.Send(Box, Current + 1);
+      return Current;
+    when Mailboxes.Delivery.TimedOut, Mailboxes.Delivery.Closed:
+      Assert.Fail('Integer counter mailbox failed');
+      return 0;
+  end case;
+end function;
+
+function MakeU64SeqBox(Initial: uint64): Mailboxes.Mailbox of uint64;
+begin
+  const Box: Mailboxes.Mailbox of uint64 := Mailboxes.Open(1);
+  discard Mailboxes.Send(Box, Initial);
+  return Box;
+end function;
+
+function NextStep(Box: Mailboxes.Mailbox of uint64; Values: array of uint64): uint64;
+begin
+  case Mailboxes.Receive(Box, 5000) of
+    when Mailboxes.Delivery.Received(const Index: uint64):
+      discard Mailboxes.Send(Box, Index + 1);
+      const Pos: int64 := if (cast Index as int64) < Values.Length() then
+        cast Index as int64
+      else
+        Values.Length() - 1
+      end if;
+      return Values[Pos];
+    when Mailboxes.Delivery.TimedOut, Mailboxes.Delivery.Closed:
+      Assert.Fail('Sequence mailbox failed');
+      return 0;
+  end case;
+end function;
+
+function FixedInstant(): Time.Instant;
+begin
+  return Time.FromUnix(1767323045, 0).Unwrap();
+end function;
+
+function FixedWall(): result of (Time.Instant, Time.IoError);
+begin
+  return Ok(FixedInstant());
+end function;
+
+function FixedMono(): result of (uint64, Time.IoError);
+begin
+  return Ok(1000);
+end function;
+
+function SequenceRandom(
+  Counter: Mailboxes.Mailbox of int64;
+  Entries: array of array of uint8
+): function(Count: int64): result of (array of uint8, Random.RandomError);
+begin
+  return function(Count: int64): result of (array of uint8, Random.RandomError) begin
+    const Index: int64 := NextInt(Counter);
+    if Index >= Entries.Length() then
+      return Error(Random.RandomError.Unavailable);
+    end if;
+
+    const Item: array of uint8 := Entries[Index];
+    Assert.Equal(Count, Item.Length());
+    return Ok(Item);
+  end function;
+end function;
+
+function SampleTraceBytes(): array of uint8;
+begin
+  return [$01, $23, $45, $67, $89, $ab, $cd, $ef, $fe, $dc, $ba, $98, $76, $54, $32, $10];
+end function;
+
+function SampleSpanBytesA(): array of uint8;
+begin
+  return [$00, $11, $22, $33, $44, $55, $66, $77];
+end function;
+
+function SampleSpanBytesB(): array of uint8;
+begin
+  return [$88, $99, $aa, $bb, $cc, $dd, $ee, $ff];
+end function;
+
+function DecodeMemoryText(Dest: Log.Destination): string;
+begin
+  return Utf8.Decode(Log.MemoryBytes(Dest)).Unwrap();
+end function;
+
+function HasSpanRecord(
+  Items: array of Trace.SpanRecord;
+  Kind: Trace.SpanEventKind;
+  Target: Trace.SpanId
+): boolean;
+begin
+  const TargetHex: string := Trace.FormatSpanId(Target);
+  for Item: Trace.SpanRecord in Items do
+    if (Item.Kind = Kind) and (Trace.FormatSpanId(Item.Ctx.Span) = TargetHex) then
+      return true;
+    end if;
+  end for;
+
+  return false;
+end function;
+
+function FindEnded(
+  Items: array of Trace.SpanRecord;
+  Target: Trace.SpanId
+): option of Trace.SpanRecord;
+begin
+  const TargetHex: string := Trace.FormatSpanId(Target);
+  for Item: Trace.SpanRecord in Items do
+    if (Item.Kind = Trace.SpanEventKind.Ended) and (Trace.FormatSpanId(
+      Item.Ctx.Span
+    ) = TargetHex)
+    then
+      return Some(Item);
+    end if;
+  end for;
+
+  return None;
+end function;
+
+function CountStarted(Items: array of Trace.SpanRecord): int64;
+begin
+  var Total: int64 := 0;
+  for Item: Trace.SpanRecord in Items do
+    if Item.Kind = Trace.SpanEventKind.Started then
+      Total := Total + 1;
+    end if;
+  end for;
+
+  return Total;
+end function;
+
+function CountEnded(Items: array of Trace.SpanRecord): int64;
+begin
+  var Total: int64 := 0;
+  for Item: Trace.SpanRecord in Items do
+    if Item.Kind = Trace.SpanEventKind.Ended then
+      Total := Total + 1;
+    end if;
+  end for;
+
+  return Total;
+end function;
+
+function SameBytes(Left: array of uint8; Right: array of uint8): boolean;
+begin
+  if Left.Length() <> Right.Length() then
+    return false;
+  end if;
+
+  for Index: int64 := 0 to Left.Length() - 1 do
+    if Left[Index] <> Right[Index] then
+      return false;
+    end if;
+  end for;
+
+  return true;
+end function;
+
+@Test.Fact
+procedure TraceAndSpanIdsRoundTripAndRejectInvalid();
+begin
+  const TraceRaw: array of uint8 := SampleTraceBytes();
+  const Tid: Trace.TraceId := Trace.TraceIdFromBytes(TraceRaw).Unwrap();
+  Assert.IsTrue(Trace.IsValidTraceId(Tid));
+  Assert.IsTrue(SameBytes(Trace.TraceIdToBytes(Tid), TraceRaw));
+  Assert.Equal('0123456789abcdeffedcba9876543210', Trace.FormatTraceId(Tid));
+  Assert.Equal(
+    '0123456789abcdeffedcba9876543210',
+    Trace.FormatTraceId(Trace.ParseTraceId('0123456789ABCDEFFEDCBA9876543210').Unwrap())
+  );
+  Assert.Equal(
+    '0123456789abcdeffedcba9876543210',
+    Trace.FormatTraceId(Trace.ParseTraceId('0123456789AbCdEfFeDcBa9876543210').Unwrap())
+  );
+
+  const ZeroTrace: array of uint8 := array.CreateFilled(16, cast 0 as uint8);
+  Assert.IsTrue(Trace.TraceIdFromBytes(ZeroTrace) is Error(Trace.TraceError.InvalidId));
+  Assert.IsTrue(
+    Trace.ParseTraceId('00000000000000000000000000000000') is Error(Trace.TraceError.InvalidId)
+  );
+  Assert.IsTrue(Trace.TraceIdFromBytes([]) is Error(Trace.TraceError.InvalidId));
+  Assert.IsTrue(
+    Trace.TraceIdFromBytes(
+      array.CreateFilled(15, cast 1 as uint8)
+    ) is Error(Trace.TraceError.InvalidId)
+  );
+  Assert.IsTrue(
+    Trace.TraceIdFromBytes(
+      array.CreateFilled(17, cast 1 as uint8)
+    ) is Error(Trace.TraceError.InvalidId)
+  );
+  Assert.IsTrue(Trace.ParseTraceId('0123456789abcdef') is Error(Trace.TraceError.InvalidId));
+  Assert.IsTrue(
+    Trace.ParseTraceId('0123456789abcdeffedcba987654321g') is Error(Trace.TraceError.InvalidId)
+  );
+
+  const SpanRaw: array of uint8 := SampleSpanBytesA();
+  const Sid: Trace.SpanId := Trace.SpanIdFromBytes(SpanRaw).Unwrap();
+  Assert.IsTrue(Trace.IsValidSpanId(Sid));
+  Assert.IsTrue(SameBytes(Trace.SpanIdToBytes(Sid), SpanRaw));
+  Assert.Equal('0011223344556677', Trace.FormatSpanId(Sid));
+  Assert.Equal(
+    '0011223344556677',
+    Trace.FormatSpanId(Trace.ParseSpanId('0011223344556677').Unwrap())
+  );
+  Assert.Equal(
+    '8899aabbccddeeff',
+    Trace.FormatSpanId(Trace.ParseSpanId('8899AABBCCDDEEFF').Unwrap())
+  );
+
+  const ZeroSpan: array of uint8 := array.CreateFilled(8, cast 0 as uint8);
+  Assert.IsTrue(Trace.SpanIdFromBytes(ZeroSpan) is Error(Trace.TraceError.InvalidId));
+  Assert.IsTrue(Trace.ParseSpanId('0000000000000000') is Error(Trace.TraceError.InvalidId));
+  Assert.IsTrue(
+    Trace.SpanIdFromBytes(
+      array.CreateFilled(7, cast 1 as uint8)
+    ) is Error(Trace.TraceError.InvalidId)
+  );
+  Assert.IsTrue(
+    Trace.SpanIdFromBytes(
+      array.CreateFilled(9, cast 1 as uint8)
+    ) is Error(Trace.TraceError.InvalidId)
+  );
+  Assert.IsTrue(Trace.ParseSpanId('00112233445566zz') is Error(Trace.TraceError.InvalidId));
+end procedure;
+
+@Test.Fact
+procedure NestedSpansRetainTraceAndRecordParent();
+begin
+  const Rec: Trace.Recorder := Trace.OpenMemoryRecorder(16).Unwrap();
+  const Counter: Mailboxes.Mailbox of int64 := MakeIntBox(0);
+  const Tracer: Trace.Tracer := Trace.NewTracerWith(
+    Rec,
+    FixedWall,
+    FixedMono,
+    SequenceRandom(
+      Counter,
+      [
+        SampleTraceBytes(),
+        SampleSpanBytesA(),
+        SampleSpanBytesB(),
+        [$10, $20, $30, $40, $50, $60, $70, $80]
+      ]
+    )
+  );
+  using const Root: Trace.ActiveSpan := Trace.Start(Tracer, 'root', None).Unwrap();
+  const RootCtx: Trace.Context := Trace.ContextOf(Root);
+  Assert.IsTrue(RootCtx.ParentSpan is None);
+  Assert.Equal('0123456789abcdeffedcba9876543210', Trace.FormatTraceId(RootCtx.Trace));
+  Assert.Equal('0011223344556677', Trace.FormatSpanId(RootCtx.Span));
+
+  using const Child: Trace.ActiveSpan := Trace.Start(Tracer, 'child', Some(RootCtx)).Unwrap();
+  const ChildCtx: Trace.Context := Trace.ContextOf(Child);
+  Assert.Equal(Trace.FormatTraceId(RootCtx.Trace), Trace.FormatTraceId(ChildCtx.Trace));
+  Assert.Equal('8899aabbccddeeff', Trace.FormatSpanId(ChildCtx.Span));
+  Assert.Equal(
+    Trace.FormatSpanId(RootCtx.Span),
+    Trace.FormatSpanId(ChildCtx.ParentSpan.Unwrap())
+  );
+
+  using const Grand: Trace.ActiveSpan := Trace.Start(Tracer, 'grandchild', Some(ChildCtx)).Unwrap();
+  const GrandCtx: Trace.Context := Trace.ContextOf(Grand);
+  Assert.Equal(Trace.FormatTraceId(RootCtx.Trace), Trace.FormatTraceId(GrandCtx.Trace));
+  Assert.Equal(
+    Trace.FormatSpanId(ChildCtx.Span),
+    Trace.FormatSpanId(GrandCtx.ParentSpan.Unwrap())
+  );
+
+  Assert.IsTrue(Trace.Finish(Grand, Trace.Outcome.Succeeded).IsOk());
+  Assert.IsTrue(Trace.Finish(Child, Trace.Outcome.Succeeded).IsOk());
+  Assert.IsTrue(Trace.Finish(Root, Trace.Outcome.Succeeded).IsOk());
+
+  const Items: array of Trace.SpanRecord := Trace.Records(Rec);
+  Assert.Equal(6, Items.Length());
+  Assert.Equal(3, CountStarted(Items));
+  Assert.Equal(3, CountEnded(Items));
+  Assert.IsTrue(HasSpanRecord(Items, Trace.SpanEventKind.Started, RootCtx.Span));
+  Assert.IsTrue(HasSpanRecord(Items, Trace.SpanEventKind.Ended, RootCtx.Span));
+  Assert.IsTrue(HasSpanRecord(Items, Trace.SpanEventKind.Started, ChildCtx.Span));
+  Assert.IsTrue(HasSpanRecord(Items, Trace.SpanEventKind.Ended, ChildCtx.Span));
+  Assert.IsTrue(HasSpanRecord(Items, Trace.SpanEventKind.Started, GrandCtx.Span));
+  Assert.IsTrue(HasSpanRecord(Items, Trace.SpanEventKind.Ended, GrandCtx.Span));
+end procedure;
+
+@Test.Fact
+procedure WallClockJumpUsesMonotonicDuration();
+begin
+  const Rec: Trace.Recorder := Trace.OpenMemoryRecorder(8).Unwrap();
+  const WallStep: Mailboxes.Mailbox of int64 := MakeIntBox(0);
+  const MonoStep: Mailboxes.Mailbox of uint64 := MakeU64SeqBox(0);
+  const StartInstant: Time.Instant := FixedInstant();
+  const EarlierInstant: Time.Instant := Time.FromUnix(1767323045 - 3600, 0).Unwrap();
+  const Tracer: Trace.Tracer := Trace.NewTracerWith(
+    Rec,
+    function(): result of (Time.Instant, Time.IoError) begin
+      if NextInt(WallStep) = 0 then
+        return Ok(StartInstant);
+      end if;
+
+      return Ok(EarlierInstant);
+    end function,
+    function(): result of (uint64, Time.IoError) begin
+      return Ok(NextStep(MonoStep, [100000, 142000]));
+    end function,
+    Random.RandomBytes
+  );
+  using const Span: Trace.ActiveSpan := Trace.Start(Tracer, 'clock-jump', None).Unwrap();
+  const Ended: Trace.SpanRecord := Trace.Finish(Span, Trace.Outcome.Succeeded).Unwrap();
+  Assert.Equal(StartInstant.Seconds, Ended.StartUtc.Seconds);
+  Assert.Equal(cast 42000 as uint64, Ended.DurationNs.Unwrap());
+end procedure;
+
+@Test.Fact
+procedure FinishStatusesAndAlreadyFinished();
+begin
+  const Rec: Trace.Recorder := Trace.OpenMemoryRecorder(16).Unwrap();
+  const Tracer: Trace.Tracer := Trace.NewTracerWith(Rec, FixedWall, FixedMono, Random.RandomBytes);
+  if true then
+    using const S1: Trace.ActiveSpan := Trace.Start(Tracer, 'ok-span', None).Unwrap();
+    const E1: Trace.SpanRecord := Trace.Finish(S1, Trace.Outcome.Succeeded).Unwrap();
+    Assert.IsTrue(E1.Status is Some(Trace.Outcome.Succeeded));
+    Assert.IsTrue(
+      Trace.Finish(S1, Trace.Outcome.Cancelled) is Error(Trace.TraceError.AlreadyFinished)
+    );
+  end if;
+
+  if true then
+    using const S2: Trace.ActiveSpan := Trace.Start(Tracer, 'fail-span', None).Unwrap();
+    const E2: Trace.SpanRecord := Trace.Finish(S2, Trace.Outcome.Failed('db')).Unwrap();
+    Assert.IsTrue(E2.Status is Some(Trace.Outcome.Failed('db')));
+  end if;
+
+  if true then
+    using const S3: Trace.ActiveSpan := Trace.Start(Tracer, 'cancel-span', None).Unwrap();
+    const E3: Trace.SpanRecord := Trace.Finish(S3, Trace.Outcome.Cancelled).Unwrap();
+    Assert.IsTrue(E3.Status is Some(Trace.Outcome.Cancelled));
+  end if;
+
+  const Items: array of Trace.SpanRecord := Trace.Records(Rec);
+  Assert.Equal(6, Items.Length());
+end procedure;
+
+procedure EarlyExitHelper(Tracer: Trace.Tracer);
+begin
+  using const Abandoned: Trace.ActiveSpan := Trace.Start(Tracer, 'early-return', None).Unwrap();
+  Assert.IsTrue(Trace.IsValidSpanId(Trace.ContextOf(Abandoned).Span));
+  return;
+end procedure;
+
+@Test.Fact
+procedure UnfinishedScopeExitRecordsUnfinished();
+begin
+  const Rec: Trace.Recorder := Trace.OpenMemoryRecorder(8).Unwrap();
+  const Tracer: Trace.Tracer := Trace.NewTracerWith(Rec, FixedWall, FixedMono, Random.RandomBytes);
+  if true then
+    using const Dropped: Trace.ActiveSpan := Trace.Start(Tracer, 'dropped', None).Unwrap();
+    Assert.IsTrue(Trace.IsValidTraceId(Trace.ContextOf(Dropped).Trace));
+  end if;
+
+  EarlyExitHelper(Tracer);
+  const Items: array of Trace.SpanRecord := Trace.Records(Rec);
+  Assert.Equal(4, Items.Length());
+  Assert.IsTrue(Items[1].Status is Some(Trace.Outcome.Unfinished));
+  Assert.IsTrue(Items[3].Status is Some(Trace.Outcome.Unfinished));
+end procedure;
+
+@Test.Fact
+procedure OutputErrorsAndConfigValidation();
+begin
+  Assert.IsTrue(Trace.OpenMemoryRecorder(0) is Error(Trace.TraceError.InvalidConfig(_)));
+  Assert.IsTrue(Trace.OpenMemoryRecorder(-5) is Error(Trace.TraceError.InvalidConfig(_)));
+
+  const SmallRec: Trace.Recorder := Trace.OpenMemoryRecorder(1).Unwrap();
+  const SmallTracer: Trace.Tracer := Trace.NewTracerWith(
+    SmallRec,
+    FixedWall,
+    FixedMono,
+    Random.RandomBytes
+  );
+  Assert.IsTrue(Trace.Start(SmallTracer, '', None) is Error(Trace.TraceError.InvalidConfig(_)));
+
+  using const FullSpan: Trace.ActiveSpan := Trace.Start(SmallTracer, 'full', None).Unwrap();
+  Assert.IsTrue(
+    Trace.Finish(FullSpan, Trace.Outcome.Succeeded) is Error(Trace.TraceError.RecorderFull)
+  );
+
+  Trace.CloseRecorder(SmallRec);
+  Assert.IsTrue(
+    Trace.Start(SmallTracer, 'after-close', None) is Error(Trace.TraceError.RecorderClosed)
+  );
+
+  const TinyLog: Log.Destination := Log.OpenMemory(
+    Log.MemoryOptions(
+      Format := Log.FormatKind.JsonLines,
+      MaxEventBytes := 4096,
+      CapacityBytes := 65536,
+      MaxEntries := 1
+    )
+  ).Unwrap();
+  const TinyLogger: Log.Logger := Log.NewLoggerWithClock(Log.Severity.Info, TinyLog, FixedWall);
+  const TinyRec: Trace.Recorder := Trace.LogRecorder(TinyLogger, 'app.trace');
+  const TinyTracer: Trace.Tracer := Trace.NewTracerWith(
+    TinyRec,
+    FixedWall,
+    FixedMono,
+    Random.RandomBytes
+  );
+  using const LogSpan: Trace.ActiveSpan := Trace.Start(TinyTracer, 'tiny', None).Unwrap();
+  Assert.IsTrue(
+    Trace.Finish(
+      LogSpan,
+      Trace.Outcome.Succeeded
+    ) is Error(Trace.TraceError.OutputFailed(Log.LogError.DestinationFull(_, _, _)))
+  );
+
+  const FailingLog: Log.Destination := Log.OpenCustom(
+    Log.FormatKind.Text,
+    4096,
+    false,
+    function(Data: array of uint8): result of (uint64, Fs.IoError) begin
+      discard Data;
+      return Error(Fs.IoError.Other);
+    end function,
+    function(): result of (boolean, Fs.IoError) begin
+      return Ok(true);
+    end function
+  ).Unwrap();
+  const FailRec: Trace.Recorder := Trace.LogRecorder(
+    Log.NewLoggerWithClock(Log.Severity.Info, FailingLog, FixedWall),
+    'app.trace'
+  );
+  const FailTracer: Trace.Tracer := Trace.NewTracerWith(
+    FailRec,
+    FixedWall,
+    FixedMono,
+    Random.RandomBytes
+  );
+  Assert.IsTrue(
+    Trace.Start(
+      FailTracer,
+      'io-fail',
+      None
+    ) is Error(Trace.TraceError.OutputFailed(Log.LogError.Io(Fs.IoError.Other)))
+  );
+end procedure;
+
+@Test.Fact
+procedure RandomZeroRetryAndAllZeroFailure();
+begin
+  const Rec: Trace.Recorder := Trace.OpenMemoryRecorder(8).Unwrap();
+  const Zero16: array of uint8 := array.CreateFilled(16, cast 0 as uint8);
+  const Zero8: array of uint8 := array.CreateFilled(8, cast 0 as uint8);
+  const RetryCounter: Mailboxes.Mailbox of int64 := MakeIntBox(0);
+  const RetryTracer: Trace.Tracer := Trace.NewTracerWith(
+    Rec,
+    FixedWall,
+    FixedMono,
+    SequenceRandom(RetryCounter, [Zero16, Zero16, SampleTraceBytes(), Zero8, SampleSpanBytesA()])
+  );
+  using const Retried: Trace.ActiveSpan := Trace.Start(RetryTracer, 'retried', None).Unwrap();
+  Assert.Equal(
+    '0123456789abcdeffedcba9876543210',
+    Trace.FormatTraceId(Trace.ContextOf(Retried).Trace)
+  );
+  Assert.Equal('0011223344556677', Trace.FormatSpanId(Trace.ContextOf(Retried).Span));
+  Assert.IsTrue(Trace.Finish(Retried, Trace.Outcome.Succeeded).IsOk());
+
+  const AlwaysZeroTracer: Trace.Tracer := Trace.NewTracerWith(
+    Rec,
+    FixedWall,
+    FixedMono,
+    function(Count: int64): result of (array of uint8, Random.RandomError) begin
+      return Ok(array.CreateFilled(Count, cast 0 as uint8));
+    end function
+  );
+  Assert.IsTrue(
+    Trace.Start(AlwaysZeroTracer, 'always-zero', None) is Error(Trace.TraceError.InvalidId)
+  );
+end procedure;
+
+@Test.Fact
+procedure ConcurrentSiblingsAndTaskIsolation();
+begin
+  const Rec: Trace.Recorder := Trace.OpenMemoryRecorder(64).Unwrap();
+  const Tracer: Trace.Tracer := Trace.NewTracerWith(Rec, FixedWall, FixedMono, Random.RandomBytes);
+  using const Root: Trace.ActiveSpan := Trace.Start(Tracer, 'concurrent-root', None).Unwrap();
+  const RootCtx: Trace.Context := Trace.ContextOf(Root);
+  const SiblingContexts: Mailboxes.Mailbox of Trace.Context := Mailboxes.Open(4);
+  const UnrelatedContexts: Mailboxes.Mailbox of Trace.Context := Mailboxes.Open(2);
+
+  const RunOutcome: result of (boolean, TaskErr) := Tasks.Run(
+    function(Scope: Tasks.Scope): result of (boolean, TaskErr) begin
+      const T1: Tasks.Handle of (boolean, TaskErr) := Tasks.Start(
+        Scope,
+        function(): result of (boolean, TaskErr) begin
+          using const S: Trace.ActiveSpan := Trace.Start(
+            Tracer,
+            'sibling-1',
+            Some(RootCtx)
+          ).Unwrap();
+          discard Mailboxes.Send(SiblingContexts, Trace.ContextOf(S));
+          discard Trace.Finish(S, Trace.Outcome.Succeeded).Unwrap();
+          return Ok(true);
+        end function
+      );
+      const T2: Tasks.Handle of (boolean, TaskErr) := Tasks.Start(
+        Scope,
+        function(): result of (boolean, TaskErr) begin
+          using const S: Trace.ActiveSpan := Trace.Start(
+            Tracer,
+            'sibling-2',
+            Some(RootCtx)
+          ).Unwrap();
+          discard Mailboxes.Send(SiblingContexts, Trace.ContextOf(S));
+          discard Trace.Finish(S, Trace.Outcome.Failed('child-error')).Unwrap();
+          return Ok(true);
+        end function
+      );
+      const T3: Tasks.Handle of (boolean, TaskErr) := Tasks.Start(
+        Scope,
+        function(): result of (boolean, TaskErr) begin
+          using const S: Trace.ActiveSpan := Trace.Start(
+            Tracer,
+            'sibling-3',
+            Some(RootCtx)
+          ).Unwrap();
+          discard Mailboxes.Send(SiblingContexts, Trace.ContextOf(S));
+          discard Trace.Finish(S, Trace.Outcome.Succeeded).Unwrap();
+          return Ok(true);
+        end function
+      );
+      const Other: Tasks.Handle of (boolean, TaskErr) := Tasks.Start(
+        Scope,
+        function(): result of (boolean, TaskErr) begin
+          using const S: Trace.ActiveSpan := Trace.Start(Tracer, 'unrelated', None).Unwrap();
+          discard Mailboxes.Send(UnrelatedContexts, Trace.ContextOf(S));
+          discard Trace.Finish(S, Trace.Outcome.Succeeded).Unwrap();
+          return Ok(true);
+        end function
+      );
+      Assert.IsTrue(Tasks.Join(T1) is Some(Ok(true)));
+      Assert.IsTrue(Tasks.Join(T2) is Some(Ok(true)));
+      Assert.IsTrue(Tasks.Join(T3) is Some(Ok(true)));
+      Assert.IsTrue(Tasks.Join(Other) is Some(Ok(true)));
+      return Ok(true);
+    end function,
+    4
+  );
+  Assert.IsTrue(RunOutcome is Ok(true));
+  Assert.IsTrue(Trace.Finish(Root, Trace.Outcome.Succeeded).IsOk());
+
+  const RootTraceHex: string := Trace.FormatTraceId(RootCtx.Trace);
+  const RootSpanHex: string := Trace.FormatSpanId(RootCtx.Span);
+  for Index: int64 := 1 to 3 do
+    case Mailboxes.Receive(SiblingContexts, 5000) of
+      when Mailboxes.Delivery.Received(const Ctx: Trace.Context):
+        Assert.Equal(RootTraceHex, Trace.FormatTraceId(Ctx.Trace));
+        Assert.Equal(RootSpanHex, Trace.FormatSpanId(Ctx.ParentSpan.Unwrap()));
+      when Mailboxes.Delivery.TimedOut, Mailboxes.Delivery.Closed:
+        Assert.Fail('Missing sibling context');
+    end case;
+  end for;
+
+  case Mailboxes.Receive(UnrelatedContexts, 5000) of
+    when Mailboxes.Delivery.Received(const OtherCtx: Trace.Context):
+      Assert.NotEqual(RootTraceHex, Trace.FormatTraceId(OtherCtx.Trace));
+      Assert.IsTrue(OtherCtx.ParentSpan is None);
+    when Mailboxes.Delivery.TimedOut, Mailboxes.Delivery.Closed:
+      Assert.Fail('Missing unrelated task context');
+  end case;
+
+  const Items: array of Trace.SpanRecord := Trace.Records(Rec);
+  Assert.Equal(10, Items.Length());
+  Assert.Equal(5, CountStarted(Items));
+  Assert.Equal(5, CountEnded(Items));
+  var FailedCount: int64 := 0;
+  for Item: Trace.SpanRecord in Items do
+    if Item.Kind = Trace.SpanEventKind.Started then
+      Assert.IsTrue(FindEnded(Items, Item.Ctx.Span) is Some(_));
+    elsif Item.Status is Some(Trace.Outcome.Failed('child-error')) then
+      FailedCount := FailedCount + 1;
+    end if;
+  end for;
+
+  Assert.Equal(1, FailedCount);
+end procedure;
+
+@Test.Fact
+procedure CancelledTaskScopeRecordsUnfinished();
+begin
+  const Rec: Trace.Recorder := Trace.OpenMemoryRecorder(16).Unwrap();
+  const Tracer: Trace.Tracer := Trace.NewTracerWith(Rec, FixedWall, FixedMono, Random.RandomBytes);
+  const StartedBox: Mailboxes.Mailbox of Trace.Context := Mailboxes.Open(1);
+  const Gate: Mailboxes.Mailbox of boolean := Mailboxes.Open(1);
+  const RunOutcome: result of (boolean, TaskErr) := Tasks.Run(
+    function(Scope: Tasks.Scope): result of (boolean, TaskErr) begin
+      const Worker: Tasks.Handle of (boolean, TaskErr) := Tasks.Start(
+        Scope,
+        function(): result of (boolean, TaskErr) begin
+          using const S: Trace.ActiveSpan := Trace.Start(Tracer, 'cancelled-work', None).Unwrap();
+          discard Mailboxes.Send(StartedBox, Trace.ContextOf(S));
+          discard Mailboxes.Receive(Gate, 60000);
+          return Ok(true);
+        end function
+      );
+      case Mailboxes.Receive(StartedBox, 5000) of
+        when Mailboxes.Delivery.Received(const Ctx: Trace.Context):
+          Assert.IsTrue(Trace.IsValidSpanId(Ctx.Span));
+        when Mailboxes.Delivery.TimedOut, Mailboxes.Delivery.Closed:
+          Assert.Fail('Worker did not start span');
+      end case;
+
+      Tasks.Cancel(Worker);
+      const Joined: option of result of (boolean, TaskErr) := Tasks.Join(Worker);
+      Assert.IsTrue(Joined is None);
+      return Ok(true);
+    end function,
+    2
+  );
+  Assert.IsTrue(RunOutcome is Ok(true));
+
+  const Items: array of Trace.SpanRecord := Trace.Records(Rec);
+  Assert.Equal(2, Items.Length());
+  Assert.Equal(Trace.SpanEventKind.Ended, Items[1].Kind);
+  Assert.IsTrue(Items[1].Status is Some(Trace.Outcome.Unfinished));
+end procedure;
+
+procedure EmitFixedLogSample(Style: Log.FormatKind; var OutText: string);
+begin
+  const Dest: Log.Destination := Log.OpenMemory(
+    Log.MemoryOptions(
+      Format := Style,
+      MaxEventBytes := 4096,
+      CapacityBytes := 65536,
+      MaxEntries := 32
+    )
+  ).Unwrap();
+  const BaseLogger: Log.Logger := Log.NewLoggerWithClock(Log.Severity.Info, Dest, FixedWall);
+  const Rec: Trace.Recorder := Trace.LogRecorder(BaseLogger, 'app.trace');
+  const RandStep: Mailboxes.Mailbox of int64 := MakeIntBox(0);
+  const MonoStep: Mailboxes.Mailbox of uint64 := MakeU64SeqBox(0);
+  const Tracer: Trace.Tracer := Trace.NewTracerWith(
+    Rec,
+    FixedWall,
+    function(): result of (uint64, Time.IoError) begin
+      return Ok(NextStep(MonoStep, [1000, 2000, 17000, 43000]));
+    end function,
+    SequenceRandom(RandStep, [SampleTraceBytes(), SampleSpanBytesA(), SampleSpanBytesB()])
+  );
+  using const Root: Trace.ActiveSpan := Trace.Start(Tracer, 'req', None).Unwrap();
+  using const Child: Trace.ActiveSpan := Trace.Start(
+    Tracer,
+    'query',
+    Some(Trace.ContextOf(Root))
+  ).Unwrap();
+  Assert.IsTrue(Trace.Finish(Child, Trace.Outcome.Failed('db')).IsOk());
+  const UserLog: Log.Logger := Trace.LoggerFor(Root, BaseLogger);
+  Assert.IsTrue(Log.Emit(UserLog, Log.Severity.Info, 'app.http', 'handled', []).IsOk());
+  Assert.IsTrue(Trace.Finish(Root, Trace.Outcome.Succeeded).IsOk());
+  OutText := DecodeMemoryText(Dest);
+end procedure;
+
+@Test.Fact
+procedure LogIntegrationMatchesByteForByte();
+begin
+  var JsonOut: string := '';
+  EmitFixedLogSample(Log.FormatKind.JsonLines, var JsonOut);
+  const ExpectedJson: string := '{"time":"2026-01-02T03:04:05Z","severity":"info","category":"app.trace","message":"span.start","traceId":"0123456789abcdeffedcba9876543210","spanId":"0011223344556677","fields":{"span.name":"req"}}'#10 +
+    '{"time":"2026-01-02T03:04:05Z","severity":"info","category":"app.trace","message":"span.start","traceId":"0123456789abcdeffedcba9876543210","spanId":"8899aabbccddeeff","fields":{"span.name":"query","span.parent":"0011223344556677"}}'#10 +
+    '{"time":"2026-01-02T03:04:05Z","severity":"error","category":"app.trace","message":"span.end","traceId":"0123456789abcdeffedcba9876543210","spanId":"8899aabbccddeeff","fields":{"span.name":"query","span.parent":"0011223344556677","span.durationNs":15000,"span.status":"failed","span.reason":"db"}}'#10 +
+    '{"time":"2026-01-02T03:04:05Z","severity":"info","category":"app.http","message":"handled","traceId":"0123456789abcdeffedcba9876543210","spanId":"0011223344556677","fields":{}}'#10 +
+    '{"time":"2026-01-02T03:04:05Z","severity":"info","category":"app.trace","message":"span.end","traceId":"0123456789abcdeffedcba9876543210","spanId":"0011223344556677","fields":{"span.name":"req","span.durationNs":42000,"span.status":"ok"}}'#10;
+  Assert.Equal(ExpectedJson, JsonOut);
+
+  var TextOut: string := '';
+  EmitFixedLogSample(Log.FormatKind.Text, var TextOut);
+  const ExpectedText: string := '2026-01-02T03:04:05Z INFO app.trace "span.start" trace=0123456789abcdeffedcba9876543210 span=0011223344556677 | span.name="req"'#10 +
+    '2026-01-02T03:04:05Z INFO app.trace "span.start" trace=0123456789abcdeffedcba9876543210 span=8899aabbccddeeff | span.name="query" span.parent="0011223344556677"'#10 +
+    '2026-01-02T03:04:05Z ERROR app.trace "span.end" trace=0123456789abcdeffedcba9876543210 span=8899aabbccddeeff | span.name="query" span.parent="0011223344556677" span.durationNs=15000 span.status="failed" span.reason="db"'#10 +
+    '2026-01-02T03:04:05Z INFO app.http "handled" trace=0123456789abcdeffedcba9876543210 span=0011223344556677'#10 +
+    '2026-01-02T03:04:05Z INFO app.trace "span.end" trace=0123456789abcdeffedcba9876543210 span=0011223344556677 | span.name="req" span.durationNs=42000 span.status="ok"'#10;
+  Assert.Equal(ExpectedText, TextOut);
+end procedure;
+
+end unit;
+

@@ -1,0 +1,600 @@
+// [Documentation](../../../../docs/pascal/std/diagnostics/log.md)
+
+unit Tests.Fpas.Std.Diagnostics.Log;
+
+uses Std.Diagnostics.Log as Log;
+uses Std.Execution.Mailboxes as Mailboxes;
+uses Std.Execution.Tasks as Tasks;
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.File as File;
+uses Std.Io.Fs.Temp as Temp;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Text.Format as TextFormat;
+uses Std.Text.Json as Json;
+uses Std.Text.Json.Lines as JsonLines;
+uses Std.Text.Utf8 as Utf8;
+uses Std.Time as Time;
+
+type WorkerError = error
+  Failed;
+end error;
+
+function MakeCounter(): Mailboxes.Mailbox of int64;
+begin
+  const Box: Mailboxes.Mailbox of int64 := Mailboxes.Open(1);
+  discard Mailboxes.Send(Box, 0);
+  return Box;
+end function;
+
+function IncCounter(Box: Mailboxes.Mailbox of int64): int64;
+begin
+  case Mailboxes.Receive(Box, 5000) of
+    when Mailboxes.Delivery.Received(const Current: int64):
+      const Next: int64 := Current + 1;
+      discard Mailboxes.Send(Box, Next);
+      return Next;
+    when Mailboxes.Delivery.TimedOut, Mailboxes.Delivery.Closed:
+      Assert.Fail('Counter mailbox failed');
+      return 0;
+  end case;
+end function;
+
+function ReadCounter(Box: Mailboxes.Mailbox of int64): int64;
+begin
+  case Mailboxes.Receive(Box, 5000) of
+    when Mailboxes.Delivery.Received(const Current: int64):
+      discard Mailboxes.Send(Box, Current);
+      return Current;
+    when Mailboxes.Delivery.TimedOut, Mailboxes.Delivery.Closed:
+      Assert.Fail('Counter mailbox failed');
+      return 0;
+  end case;
+end function;
+
+function FixedInstant(): Time.Instant;
+begin
+  return Time.FromUnix(1767323045, 0).Unwrap();
+end function;
+
+function FixedTrace(): Log.TraceRef;
+begin
+  return Log.TraceRef(
+    TraceHigh := $0123456789abcdef,
+    TraceLow := $fedcba9876543210,
+    SpanId := $0011223344556677
+  );
+end function;
+
+function SampleEvent(): Log.Event;
+begin
+  return Log.Event(
+    Timestamp := FixedInstant(),
+    Level := Log.Severity.Warn,
+    Category := 'app.auth',
+    Message := 'line1'#10'tab'#9'quote"slash\',
+    Trace := Some(FixedTrace()),
+    Fields := [
+      Log.TextField('message', 'user-message'),
+      Log.TextField('severity', 'override'),
+      Log.BoolField('ok', true),
+      Log.SignedField('delta', -42),
+      Log.UnsignedField('count', 99),
+      Log.RealField('ratio', 1.5),
+      Log.Sensitive(Log.TextField('token', 'secret-value')),
+      Log.Sensitive(Log.SignedField('pin', 1234))
+    ]
+  );
+end function;
+
+function ParseAllJsonLines(Data: array of uint8): array of Json.JsonDocument;
+begin
+  var Reader: JsonLines.Reader := JsonLines.Reader(Limit := 65536);
+  var Docs: array of Json.JsonDocument := [];
+  var Cursor: int64 := 0;
+  while Cursor < Data.Length() do
+    case JsonLines.Feed(var Reader, Data, var Cursor) of
+      when Ok(Some(const Doc: Json.JsonDocument)):
+        Docs := Docs + [Doc];
+      when Ok(None):
+        null;
+      when Error(_):
+        Assert.Fail('Expected valid JSON Lines record');
+    end case;
+  end while;
+
+  case JsonLines.Finish(var Reader) of
+    when Ok(Some(const Doc: Json.JsonDocument)):
+      Docs := Docs + [Doc];
+    when Ok(None):
+      null;
+    when Error(_):
+      Assert.Fail('Expected clean JSON Lines finish');
+  end case;
+
+  return Docs;
+end function;
+
+function StringField(Doc: Json.JsonDocument; ObjectIndex: int64; Name: string): string;
+begin
+  const FieldIdx: int64 := Json.Field(Doc, ObjectIndex, Name).Unwrap();
+  case Doc.GetNode(FieldIdx).Value of
+    when Json.JsonValue.StringValue(const Text: string):
+      return Text;
+    when Json.JsonValue.NullValue, Json.JsonValue.BoolValue(_), Json.JsonValue.NumberValue(_), Json.JsonValue.ArrayValue(_), Json.JsonValue.ObjectValue(_, _):
+      Assert.Fail('Expected JSON string field: ' + Name);
+      return '';
+  end case;
+end function;
+
+@Test.Fact
+procedure EncodesTextAndJsonLinesByteForByte();
+begin
+  const Item: Log.Event := SampleEvent();
+  const TraceHex: string := '0123456789abcdeffedcba9876543210';
+  const SpanHex: string := '0011223344556677';
+
+  const ExpectedText: string := '2026-01-02T03:04:05Z WARN app.auth "line1\ntab\tquote\"slash\\" trace=' +
+    TraceHex +
+    ' span=' + SpanHex + ' | message="user-message" severity="override" ok=true delta=-42' +
+    ' count=99 ratio=1.5 token=[REDACTED] pin=[REDACTED]'#10;
+  const ActualText: array of uint8 := Log.EncodeEvent(Item, Log.FormatKind.Text, 4096).Unwrap();
+  Assert.Equal(ExpectedText.ToUtf8Bytes(), ActualText);
+
+  const ExpectedJson: string := '{"time":"2026-01-02T03:04:05Z","severity":"warn","category":"app.auth",' +
+    '"message":"line1\u000atab\u0009quote\"slash\\","traceId":"' + TraceHex + '","spanId":"' +
+    SpanHex + '","fields":{"message":"user-message","severity":"override","ok":true,' +
+    '"delta":-42,"count":99,"ratio":1.5,"token":"[REDACTED]","pin":"[REDACTED]"}}'#10;
+  const ActualJson: array of uint8 := Log.EncodeEvent(
+    Item,
+    Log.FormatKind.JsonLines,
+    4096
+  ).Unwrap();
+  Assert.Equal(ExpectedJson.ToUtf8Bytes(), ActualJson);
+
+  // Confirm user fields stay isolated inside "fields" and cannot overwrite metadata.
+  const Docs: array of Json.JsonDocument := ParseAllJsonLines(ActualJson);
+  Assert.Equal(1, Docs.Length());
+  const Doc: Json.JsonDocument := Docs[0];
+  Assert.Equal('warn', StringField(Doc, Doc.Root, 'severity'));
+  Assert.Equal('line1'#10'tab'#9'quote"slash\', StringField(Doc, Doc.Root, 'message'));
+  const FieldsObj: int64 := Json.Field(Doc, Doc.Root, 'fields').Unwrap();
+  Assert.Equal('user-message', StringField(Doc, FieldsObj, 'message'));
+  Assert.Equal('override', StringField(Doc, FieldsObj, 'severity'));
+  Assert.Equal('[REDACTED]', StringField(Doc, FieldsObj, 'token'));
+  Assert.Equal('[REDACTED]', StringField(Doc, FieldsObj, 'pin'));
+end procedure;
+
+@Test.Fact
+procedure FiltersBeforeCallingClockOrFieldBuilder();
+begin
+  const Dest: Log.Destination := Log.OpenMemory(Log.MemoryOptions()).Unwrap();
+  const ClockCalls: Mailboxes.Mailbox of int64 := MakeCounter();
+  const BuilderCalls: Mailboxes.Mailbox of int64 := MakeCounter();
+  const Logger: Log.Logger := Log.NewLoggerWithClock(
+    Log.Severity.Warn,
+    Dest,
+    function(): result of (Time.Instant, Time.IoError) begin
+      discard IncCounter(ClockCalls);
+      return Ok(FixedInstant());
+    end function
+  );
+
+  Assert.IsFalse(Log.IsEnabled(Logger, Log.Severity.Info));
+  Assert.IsTrue(Log.IsEnabled(Logger, Log.Severity.Warn));
+  Assert.IsTrue(Log.IsEnabled(Logger, Log.Severity.Fatal));
+
+  const FilteredEager: result of (boolean, Log.LogError) := Log.Emit(
+    Logger,
+    Log.Severity.Info,
+    'net',
+    'ignored',
+    []
+  );
+  Assert.Equal(Ok(false), FilteredEager);
+  Assert.Equal(0, ReadCounter(ClockCalls));
+
+  const FilteredLazy: result of (boolean, Log.LogError) := Log.EmitLazy(
+    Logger,
+    Log.Severity.Debug,
+    'net',
+    'ignored-lazy',
+    function(): array of Log.Field begin
+      discard IncCounter(BuilderCalls);
+      return [Log.SignedField('cost', 1)];
+    end function
+  );
+  Assert.Equal(Ok(false), FilteredLazy);
+  Assert.Equal(0, ReadCounter(ClockCalls));
+  Assert.Equal(0, ReadCounter(BuilderCalls));
+
+  const EmittedLazy: result of (boolean, Log.LogError) := Log.EmitLazy(
+    Logger,
+    Log.Severity.Err,
+    'net',
+    'recorded',
+    function(): array of Log.Field begin
+      discard IncCounter(BuilderCalls);
+      return [Log.SignedField('cost', 1)];
+    end function
+  );
+  Assert.Equal(Ok(true), EmittedLazy);
+  Assert.Equal(1, ReadCounter(ClockCalls));
+  Assert.Equal(1, ReadCounter(BuilderCalls));
+  Assert.Equal(1, Log.MemoryEntries(Dest).Length());
+end procedure;
+
+@Test.Fact
+procedure RejectsDuplicateFieldsInvalidEncodingAndOversizedEvents();
+begin
+  const Dest: Log.Destination := Log.OpenMemory(
+    Log.MemoryOptions(Format := Log.FormatKind.JsonLines, MaxEventBytes := 128)
+  ).Unwrap();
+  const Logger: Log.Logger := Log.NewLoggerWithClock(
+    Log.Severity.Trace,
+    Dest,
+    function(): result of (Time.Instant, Time.IoError) begin
+      return Ok(FixedInstant());
+    end function
+  );
+
+  const DupRes: result of (boolean, Log.LogError) := Log.Emit(
+    Logger,
+    Log.Severity.Info,
+    'cfg',
+    'dup',
+    [Log.TextField('id', '1'), Log.SignedField('id', 2)]
+  );
+  Assert.IsTrue(DupRes is Error(Log.LogError.DuplicateField('id')));
+  Assert.Equal(0, Log.MemoryEntries(Dest).Length());
+
+  const DupText: result of (array of uint8, Log.LogError) := Log.EncodeEvent(
+    Log.Event(
+      Timestamp := FixedInstant(),
+      Level := Log.Severity.Info,
+      Category := 'cfg',
+      Message := 'dup',
+      Fields := [Log.Sensitive(Log.TextField('k', 'a')), Log.TextField('k', 'b')]
+    ),
+    Log.FormatKind.Text,
+    256
+  );
+  Assert.IsTrue(DupText is Error(Log.LogError.DuplicateField('k')));
+
+  // Invalid timestamp fraction reports EncodingFailed before writing.
+  const BadTime: result of (array of uint8, Log.LogError) := Log.EncodeEvent(
+    Log.Event(
+      Timestamp := Time.Instant(Seconds := 1767323045, Fraction := 1000000000),
+      Level := Log.Severity.Info,
+      Category := 'time',
+      Message := 'bad',
+      Fields := []
+    ),
+    Log.FormatKind.JsonLines,
+    256
+  );
+  Assert.IsTrue(BadTime is Error(Log.LogError.EncodingFailed(_)));
+
+  // Sensitive real field is redacted before formatting its value.
+  const RedactedReal: result of (array of uint8, Log.LogError) := Log.EncodeEvent(
+    Log.Event(
+      Timestamp := FixedInstant(),
+      Level := Log.Severity.Info,
+      Category := 'math',
+      Message := 'masked',
+      Fields := [Log.Sensitive(Log.RealField('v', 3.25))]
+    ),
+    Log.FormatKind.JsonLines,
+    256
+  );
+  Assert.IsTrue(RedactedReal.IsOk());
+  const MaskedDocs: array of Json.JsonDocument := ParseAllJsonLines(RedactedReal.Unwrap());
+  Assert.Equal(1, MaskedDocs.Length());
+  const MaskedFields: int64 := Json.Field(MaskedDocs[0], MaskedDocs[0].Root, 'fields').Unwrap();
+  Assert.Equal('[REDACTED]', StringField(MaskedDocs[0], MaskedFields, 'v'));
+
+  var BigMsg: string := '';
+  for Index: int64 := 0 to 160 do
+    BigMsg := BigMsg + 'x';
+  end for;
+  const Oversized: result of (boolean, Log.LogError) := Log.Emit(
+    Logger,
+    Log.Severity.Info,
+    'size',
+    BigMsg,
+    []
+  );
+  Assert.IsTrue(Oversized is Error(Log.LogError.EventTooLarge(_, 128)));
+  Assert.Equal(0, Log.MemoryEntries(Dest).Length());
+  Assert.Equal(0, Log.MemoryUsedBytes(Dest));
+end procedure;
+
+@Test.Fact
+procedure EnforcesBoundedMemoryCapacityAndEntryLimits();
+begin
+  const ByteDest: Log.Destination := Log.OpenMemory(
+    Log.MemoryOptions(Format := Log.FormatKind.Text, MaxEventBytes := 256, CapacityBytes := 60)
+  ).Unwrap();
+  const Logger: Log.Logger := Log.NewLoggerWithClock(
+    Log.Severity.Info,
+    ByteDest,
+    function(): result of (Time.Instant, Time.IoError) begin
+      return Ok(FixedInstant());
+    end function
+  );
+
+  Assert.Equal(Ok(true), Log.Emit(Logger, Log.Severity.Info, 'a', 'one', []));
+  const FirstBytes: array of uint8 := Log.MemoryBytes(ByteDest);
+  const FullByteRes: result of (boolean, Log.LogError) := Log.Emit(
+    Logger,
+    Log.Severity.Info,
+    'a',
+    'two-is-too-long',
+    []
+  );
+  Assert.IsTrue(FullByteRes is Error(Log.LogError.DestinationFull(_, _, 60)));
+  Assert.Equal(1, Log.MemoryEntries(ByteDest).Length());
+  Assert.Equal(FirstBytes, Log.MemoryBytes(ByteDest));
+
+  const EntryDest: Log.Destination := Log.OpenMemory(
+    Log.MemoryOptions(
+      Format := Log.FormatKind.Text,
+      MaxEventBytes := 256,
+      CapacityBytes := 4096,
+      MaxEntries := 2
+    )
+  ).Unwrap();
+  const EntryLogger: Log.Logger := Log.NewLoggerWithClock(
+    Log.Severity.Info,
+    EntryDest,
+    function(): result of (Time.Instant, Time.IoError) begin
+      return Ok(FixedInstant());
+    end function
+  );
+
+  Assert.Equal(Ok(true), Log.Emit(EntryLogger, Log.Severity.Info, 'c', '1', []));
+  Assert.Equal(Ok(true), Log.Emit(EntryLogger, Log.Severity.Info, 'c', '2', []));
+  Assert.IsTrue(
+    Log.Emit(
+      EntryLogger,
+      Log.Severity.Info,
+      'c',
+      '3',
+      []
+    ) is Error(Log.LogError.DestinationFull(_, _, 4096))
+  );
+  Assert.Equal(2, Log.MemoryEntries(EntryDest).Length());
+end procedure;
+
+@Test.Fact
+procedure HandlesCustomPartialWriteIoErrorFlushFailureAndClose();
+begin
+  const ShortCalls: Mailboxes.Mailbox of int64 := MakeCounter();
+  const ShortDest: Log.Destination := Log.OpenCustom(
+    Log.FormatKind.Text,
+    256,
+    false,
+    function(Data: array of uint8): result of (uint64, Fs.IoError) begin
+      discard IncCounter(ShortCalls);
+      return Ok(cast (Data.Length() - 1) as uint64);
+    end function,
+    function(): result of (boolean, Fs.IoError) begin
+      return Ok(true);
+    end function
+  ).Unwrap();
+
+  const ShortRes: result of (boolean, Log.LogError) := Log.WriteRaw(
+    ShortDest,
+    'hello'#10.ToUtf8Bytes()
+  );
+  Assert.IsTrue(ShortRes is Error(Log.LogError.PartialWrite(5, 6)));
+  Assert.Equal(1, ReadCounter(ShortCalls));
+
+  const IoDest: Log.Destination := Log.OpenCustom(
+    Log.FormatKind.Text,
+    256,
+    false,
+    function(Data: array of uint8): result of (uint64, Fs.IoError) begin
+      discard Data;
+      return Error(Fs.IoError.DiskFull);
+    end function,
+    function(): result of (boolean, Fs.IoError) begin
+      return Ok(true);
+    end function
+  ).Unwrap();
+  Assert.IsTrue(
+    Log.WriteRaw(IoDest, 'hi'#10.ToUtf8Bytes()) is Error(Log.LogError.Io(Fs.IoError.DiskFull))
+  );
+
+  const FlushDest: Log.Destination := Log.OpenCustom(
+    Log.FormatKind.Text,
+    256,
+    true,
+    function(Data: array of uint8): result of (uint64, Fs.IoError) begin
+      return Ok(cast Data.Length() as uint64);
+    end function,
+    function(): result of (boolean, Fs.IoError) begin
+      return Error(Fs.IoError.Other);
+    end function
+  ).Unwrap();
+  Assert.IsTrue(
+    Log.WriteRaw(
+      FlushDest,
+      'hi'#10.ToUtf8Bytes()
+    ) is Error(Log.LogError.FlushFailed(Fs.IoError.Other))
+  );
+  Assert.IsTrue(Log.Flush(FlushDest) is Error(Log.LogError.FlushFailed(Fs.IoError.Other)));
+
+  Log.Close(FlushDest);
+  Assert.IsTrue(Log.WriteRaw(FlushDest, 'hi'#10.ToUtf8Bytes()) is Error(Log.LogError.Closed));
+  Assert.IsTrue(Log.Flush(FlushDest) is Error(Log.LogError.Closed));
+end procedure;
+
+@Test.Fact
+procedure WritesAppendsFlushesAndClosesFileSession();
+begin
+  using const Dir: Temp.Entry := Temp.CreateDirectory('', 'fpas-log-').Unwrap();
+  const LogPath: string := Temp.Path(Dir).Unwrap() + '/events.jsonl';
+
+  var EscapedDest: option of Log.Destination := None;
+  begin
+    using const Session: Log.FileSession := Log.OpenFile(
+      LogPath,
+      Log.FileOptions(Append := false)
+    ).Unwrap();
+    const Dest: Log.Destination := Log.FileDestination(Session);
+    EscapedDest := Some(Dest);
+    Assert.IsTrue(Log.Flush(Dest) is Error(Log.LogError.InvalidConfig(_)));
+    const Logger: Log.Logger := Log.NewLoggerWithClock(
+      Log.Severity.Info,
+      Dest,
+      function(): result of (Time.Instant, Time.IoError) begin
+        return Ok(FixedInstant());
+      end function
+    );
+    Assert.Equal(Ok(true), Log.Emit(Logger, Log.Severity.Info, 'file', 'first', []));
+    Assert.Equal(Ok(true), Log.FlushFile(Session));
+  end;
+
+  Assert.IsTrue(
+    Log.WriteRaw(EscapedDest.Unwrap(), '{}'#10.ToUtf8Bytes()) is Error(Log.LogError.Closed)
+  );
+
+  begin
+    using const Session: Log.FileSession := Log.OpenFile(
+      LogPath,
+      Log.FileOptions(Append := true)
+    ).Unwrap();
+    const Logger: Log.Logger := Log.NewLoggerWithClock(
+      Log.Severity.Info,
+      Log.FileDestination(Session),
+      function(): result of (Time.Instant, Time.IoError) begin
+        return Ok(FixedInstant());
+      end function
+    );
+    Assert.Equal(Ok(true), Log.Emit(Logger, Log.Severity.Warn, 'file', 'second', []));
+    Assert.Equal(Ok(true), Log.FlushFile(Session));
+  end;
+
+  const Raw: array of uint8 := File.ReadBytes(LogPath).Unwrap();
+  const Docs: array of Json.JsonDocument := ParseAllJsonLines(Raw);
+  Assert.Equal(2, Docs.Length());
+  Assert.Equal('first', StringField(Docs[0], Docs[0].Root, 'message'));
+  Assert.Equal('second', StringField(Docs[1], Docs[1].Root, 'message'));
+end procedure;
+
+function WriteBatch(
+  Logger: Log.Logger;
+  WorkerId: int64;
+  Count: int64
+): result of (int64, WorkerError);
+begin
+  for Index: int64 := 0 to Count - 1 do
+    const Outcome: result of (boolean, Log.LogError) := Log.Emit(
+      Logger,
+      Log.Severity.Info,
+      'worker',
+      'event-' + TextFormat.Int64(WorkerId, TextFormat.Radix.Decimal) + '-' +
+      TextFormat.Int64(Index, TextFormat.Radix.Decimal),
+      [Log.SignedField('worker', WorkerId), Log.SignedField('seq', Index)]
+    );
+    if not (Outcome = Ok(true)) then
+      return Error(WorkerError.Failed);
+    end if;
+  end for;
+
+  return Ok(Count);
+end function;
+
+function RunConcurrent(Logger: Log.Logger): result of (int64, WorkerError);
+begin
+  return Tasks.Run(
+    function(Scope: Tasks.Scope): result of (int64, WorkerError) begin
+      var Handles: array of Tasks.Handle of (int64, WorkerError) := [];
+      for Worker: int64 := 0 to 3 do
+        const Id: int64 := Worker;
+        Handles := Handles + [
+          Tasks.Start(
+            Scope,
+            function(): result of (int64, WorkerError) begin
+              return WriteBatch(Logger, Id, 16);
+            end function
+          )
+        ];
+      end for;
+
+      var Total: int64 := 0;
+      for Handle: Tasks.Handle of (int64, WorkerError) in Handles do
+        case Tasks.Join(Handle) of
+          when Some(Ok(const Written: int64)):
+            Total := Total + Written;
+          when Some(Error(_)), None:
+            return Error(WorkerError.Failed);
+        end case;
+      end for;
+
+      return Ok(Total);
+    end function,
+    4
+  );
+end function;
+
+@Test.Fact
+procedure SerializesConcurrentTaskWritesWithoutInterleaving();
+begin
+  const MemDest: Log.Destination := Log.OpenMemory(
+    Log.MemoryOptions(Format := Log.FormatKind.JsonLines)
+  ).Unwrap();
+  const MemLogger: Log.Logger := Log.NewLoggerWithClock(
+    Log.Severity.Info,
+    MemDest,
+    function(): result of (Time.Instant, Time.IoError) begin
+      return Ok(FixedInstant());
+    end function
+  );
+  Assert.Equal(Ok(64), RunConcurrent(MemLogger));
+  const MemDocs: array of Json.JsonDocument := ParseAllJsonLines(Log.MemoryBytes(MemDest));
+  Assert.Equal(64, MemDocs.Length());
+
+  const TextMemDest: Log.Destination := Log.OpenMemory(
+    Log.MemoryOptions(Format := Log.FormatKind.Text)
+  ).Unwrap();
+  const TextMemLogger: Log.Logger := Log.NewLoggerWithClock(
+    Log.Severity.Info,
+    TextMemDest,
+    function(): result of (Time.Instant, Time.IoError) begin
+      return Ok(FixedInstant());
+    end function
+  );
+  Assert.Equal(Ok(64), RunConcurrent(TextMemLogger));
+  const TextDecoded: string := Utf8.Decode(Log.MemoryBytes(TextMemDest)).Unwrap();
+  var LineCount: int64 := 0;
+  for Byte: uint8 in TextDecoded.ToUtf8Bytes() do
+    if Byte = 10 then
+      LineCount := LineCount + 1;
+    end if;
+  end for;
+
+  Assert.Equal(64, LineCount);
+
+  using const Dir: Temp.Entry := Temp.CreateDirectory('', 'fpas-log-mt-').Unwrap();
+  const LogPath: string := Temp.Path(Dir).Unwrap() + '/concurrent.jsonl';
+  using const Session: Log.FileSession := Log.OpenFile(
+    LogPath,
+    Log.FileOptions(Append := false)
+  ).Unwrap();
+  const FileLogger: Log.Logger := Log.NewLoggerWithClock(
+    Log.Severity.Info,
+    Log.FileDestination(Session),
+    function(): result of (Time.Instant, Time.IoError) begin
+      return Ok(FixedInstant());
+    end function
+  );
+  Assert.Equal(Ok(64), RunConcurrent(FileLogger));
+  Assert.Equal(Ok(true), Log.FlushFile(Session));
+  const FileDocs: array of Json.JsonDocument := ParseAllJsonLines(File.ReadBytes(LogPath).Unwrap());
+  Assert.Equal(64, FileDocs.Length());
+end procedure;
+
+end unit;
+

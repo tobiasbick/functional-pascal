@@ -1,0 +1,598 @@
+// [Documentation](../../../../docs/pascal/std/diagnostics/benchmark.md)
+
+unit Tests.Fpas.Std.Diagnostics.Benchmark;
+
+uses Std.Diagnostics.Benchmark as Bench;
+uses Std.Execution.Mailboxes as Mailboxes;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Time as Time;
+
+function ReadCell(Box: Mailboxes.Mailbox of uint64): uint64;
+begin
+  case Mailboxes.Receive(Box, 0) of
+    when Mailboxes.Delivery.Received(const Value: uint64):
+      Assert.Equal(Mailboxes.Admission.Accepted, Mailboxes.Offer(Box, Value));
+      return Value;
+    when Mailboxes.Delivery.TimedOut, Mailboxes.Delivery.Closed:
+      Assert.Fail('Expected state value in mailbox');
+      return 0;
+  end case;
+end function;
+
+function TakeCell(Box: Mailboxes.Mailbox of uint64): uint64;
+begin
+  case Mailboxes.Receive(Box, 0) of
+    when Mailboxes.Delivery.Received(const Value: uint64):
+      return Value;
+    when Mailboxes.Delivery.TimedOut, Mailboxes.Delivery.Closed:
+      Assert.Fail('Expected state value in mailbox');
+      return 0;
+  end case;
+end function;
+
+procedure AdvanceCell(Box: Mailboxes.Mailbox of uint64; Delta: uint64);
+begin
+  const Current: uint64 := TakeCell(Box);
+  Assert.Equal(Mailboxes.Admission.Accepted, Mailboxes.Offer(Box, Current + Delta));
+end procedure;
+
+function DrainEvents(Box: Mailboxes.Mailbox of string): array of string;
+begin
+  var Items: array of string := [];
+  while true do
+    case Mailboxes.Receive(Box, 0) of
+      when Mailboxes.Delivery.Received(const Entry: string):
+        Items := Items + [Entry];
+      when Mailboxes.Delivery.TimedOut, Mailboxes.Delivery.Closed:
+        break;
+    end case;
+  end while;
+
+  return Items;
+end function;
+
+@Test.Fact
+procedure SummarizeTimingsMatchesKnownSets();
+begin
+  const Odd: Bench.TimingSummary := Bench.SummarizeTimings([50, 10, 30, 20, 40]);
+  Assert.Equal(cast 30 as uint64, Odd.MedianNs);
+  Assert.Equal(cast 10 as uint64, Odd.MadNs);
+  Assert.Equal(cast 10 as uint64, Odd.MinNs);
+  Assert.Equal(cast 50 as uint64, Odd.MaxNs);
+  Assert.Equal([cast 50 as uint64, 10, 30, 20, 40], Odd.SamplesNs);
+
+  const Even: Bench.TimingSummary := Bench.SummarizeTimings([100, 10, 40, 20]);
+  Assert.Equal(cast 30 as uint64, Even.MedianNs);
+  Assert.Equal(cast 15 as uint64, Even.MadNs);
+  Assert.Equal(cast 10 as uint64, Even.MinNs);
+  Assert.Equal(cast 100 as uint64, Even.MaxNs);
+
+  const Single: Bench.TimingSummary := Bench.SummarizeTimings([77]);
+  Assert.Equal(cast 77 as uint64, Single.MedianNs);
+  Assert.Equal(cast 0 as uint64, Single.MadNs);
+  Assert.Equal(cast 77 as uint64, Single.MinNs);
+  Assert.Equal(cast 77 as uint64, Single.MaxNs);
+end procedure;
+
+@Test.Fact
+procedure CalibrateStopsAtMinSampleNs();
+begin
+  const ClockBox: Mailboxes.Mailbox of uint64 := Mailboxes.Open(1);
+  Assert.Equal(Mailboxes.Admission.Accepted, Mailboxes.Offer(ClockBox, 100));
+
+  const Config: Bench.BenchConfig := Bench.BenchConfig(
+    MinSampleNs := 1000,
+    MaxIterations := 1024,
+    TimeBudgetNs := 1000000,
+    WarmupPairs := 0,
+    Samples := 1
+  );
+
+  const Outcome: result of (int64, Bench.BenchmarkError) := Bench.CalibrateWithClock(
+    function(): uint64 begin
+      AdvanceCell(ClockBox, 5000);
+      return 1;
+    end function,
+    function(Input: uint64; Iterations: int64): uint64 begin
+      AdvanceCell(ClockBox, 200 * (cast Iterations as uint64));
+      return Input + cast Iterations as uint64;
+    end function,
+    Config,
+    function(): result of (uint64, Time.IoError) begin
+      return Ok(ReadCell(ClockBox));
+    end function
+  );
+
+  Mailboxes.Close(ClockBox);
+  // 1->200, 2->400, 4->800, 8->1600 >= 1000.
+  Assert.Equal(cast 8 as int64, Outcome.Unwrap());
+end procedure;
+
+@Test.Fact
+procedure CalibrateCapsAtMaxIterations();
+begin
+  const ClockBox: Mailboxes.Mailbox of uint64 := Mailboxes.Open(1);
+  Assert.Equal(Mailboxes.Admission.Accepted, Mailboxes.Offer(ClockBox, 0));
+
+  const Config: Bench.BenchConfig := Bench.BenchConfig(
+    MinSampleNs := 1000000,
+    MaxIterations := 10,
+    TimeBudgetNs := 10000000,
+    WarmupPairs := 0,
+    Samples := 1
+  );
+
+  const Outcome: result of (int64, Bench.BenchmarkError) := Bench.CalibrateWithClock(
+    function(): uint64 begin
+      return 0;
+    end function,
+    function(Input: uint64; Iterations: int64): uint64 begin
+      AdvanceCell(ClockBox, cast Iterations as uint64);
+      return Input;
+    end function,
+    Config,
+    function(): result of (uint64, Time.IoError) begin
+      return Ok(ReadCell(ClockBox));
+    end function
+  );
+
+  Mailboxes.Close(ClockBox);
+  // Doubles 1 -> 2 -> 4 -> 8 -> capped at 10.
+  Assert.Equal(cast 10 as int64, Outcome.Unwrap());
+end procedure;
+
+@Test.Fact
+procedure CalibrateRespectsTimeBudget();
+begin
+  const ClockBox: Mailboxes.Mailbox of uint64 := Mailboxes.Open(1);
+  Assert.Equal(Mailboxes.Admission.Accepted, Mailboxes.Offer(ClockBox, 0));
+
+  const Config: Bench.BenchConfig := Bench.BenchConfig(
+    MinSampleNs := 1000000,
+    MaxIterations := 1024,
+    TimeBudgetNs := 500,
+    WarmupPairs := 0,
+    Samples := 1
+  );
+
+  const Outcome: result of (int64, Bench.BenchmarkError) := Bench.CalibrateWithClock(
+    function(): uint64 begin
+      return 0;
+    end function,
+    function(Input: uint64; Iterations: int64): uint64 begin
+      AdvanceCell(ClockBox, 100 * (cast Iterations as uint64));
+      return Input;
+    end function,
+    Config,
+    function(): result of (uint64, Time.IoError) begin
+      return Ok(ReadCell(ClockBox));
+    end function
+  );
+
+  Mailboxes.Close(ClockBox);
+  // Cumulative: 1->100, 2->300, 4->700 >= 500.
+  Assert.Equal(cast 4 as int64, Outcome.Unwrap());
+end procedure;
+
+@Test.Fact
+procedure CompareAlternatesOrderAndPreparesEachMember();
+begin
+  const ClockBox: Mailboxes.Mailbox of uint64 := Mailboxes.Open(1);
+  const PrepBox: Mailboxes.Mailbox of uint64 := Mailboxes.Open(1);
+  const LogBox: Mailboxes.Mailbox of string := Mailboxes.Open(64);
+  Assert.Equal(Mailboxes.Admission.Accepted, Mailboxes.Offer(ClockBox, 0));
+  Assert.Equal(Mailboxes.Admission.Accepted, Mailboxes.Offer(PrepBox, 0));
+
+  const Config: Bench.BenchConfig := Bench.BenchConfig(
+    MinSampleNs := 100,
+    MaxIterations := 1,
+    TimeBudgetNs := 100000000,
+    WarmupPairs := 1,
+    Samples := 3,
+    ExpectedChecksum := Some(cast 42 as uint64)
+  );
+
+  const Report: Bench.PairReport := Bench.CompareWithClock(
+    'order-test',
+    function(): uint64 begin
+      const Id: uint64 := TakeCell(PrepBox) + 1;
+      Assert.Equal(Mailboxes.Admission.Accepted, Mailboxes.Offer(PrepBox, Id));
+      Assert.Equal(Mailboxes.Admission.Accepted, Mailboxes.Offer(LogBox, 'prepare'));
+      // Advance clock outside timed interval to prove setup is excluded from elapsed time.
+      AdvanceCell(ClockBox, 50000);
+      return Id;
+    end function,
+    function(Input: uint64; Iterations: int64): uint64 begin
+      Assert.Equal(Mailboxes.Admission.Accepted, Mailboxes.Offer(LogBox, 'baseline'));
+      AdvanceCell(ClockBox, 100 * (cast Iterations as uint64));
+      return if Input > 0 then
+        42
+      else
+        0
+      end if;
+    end function,
+    function(Input: uint64; Iterations: int64): uint64 begin
+      Assert.Equal(Mailboxes.Admission.Accepted, Mailboxes.Offer(LogBox, 'candidate'));
+      AdvanceCell(ClockBox, 50 * (cast Iterations as uint64));
+      return if Input > 0 then
+        42
+      else
+        0
+      end if;
+    end function,
+    Config,
+    function(): result of (uint64, Time.IoError) begin
+      return Ok(ReadCell(ClockBox));
+    end function
+  ).Unwrap();
+
+  const Events: array of string := DrainEvents(LogBox);
+  const PrepCount: uint64 := ReadCell(PrepBox);
+  Mailboxes.Close(ClockBox);
+  Mailboxes.Close(PrepBox);
+  Mailboxes.Close(LogBox);
+
+  Assert.Equal(cast 9 as uint64, PrepCount);
+  Assert.Equal(
+    [
+      'prepare', 'baseline',
+      'prepare', 'baseline', 'prepare', 'candidate',
+      'prepare', 'baseline', 'prepare', 'candidate',
+      'prepare', 'candidate', 'prepare', 'baseline',
+      'prepare', 'baseline', 'prepare', 'candidate'
+    ],
+    Events
+  );
+  Assert.Equal(cast 3 as int64, Report.Observations.Length());
+  Assert.Equal(Bench.PairOrder.BaselineFirst, Report.Observations[0].Order);
+  Assert.Equal(Bench.PairOrder.CandidateFirst, Report.Observations[1].Order);
+  Assert.Equal(Bench.PairOrder.BaselineFirst, Report.Observations[2].Order);
+  Assert.Equal(cast 100 as uint64, Report.Observations[0].BaselineNs);
+  Assert.Equal(cast 50 as uint64, Report.Observations[0].CandidateNs);
+  Assert.Equal(Bench.MemoryCounter.Unavailable, Report.MemoryPeak);
+end procedure;
+
+@Test.Fact
+procedure CompareInvalidatesOnlyMismatchedPairs();
+begin
+  const ClockBox: Mailboxes.Mailbox of uint64 := Mailboxes.Open(1);
+  const BaseCall: Mailboxes.Mailbox of uint64 := Mailboxes.Open(1);
+  const CandCall: Mailboxes.Mailbox of uint64 := Mailboxes.Open(1);
+  Assert.Equal(Mailboxes.Admission.Accepted, Mailboxes.Offer(ClockBox, 0));
+  Assert.Equal(Mailboxes.Admission.Accepted, Mailboxes.Offer(BaseCall, 0));
+  Assert.Equal(Mailboxes.Admission.Accepted, Mailboxes.Offer(CandCall, 0));
+
+  const Config: Bench.BenchConfig := Bench.BenchConfig(
+    MinSampleNs := 10,
+    MaxIterations := 1,
+    TimeBudgetNs := 1000000,
+    WarmupPairs := 0,
+    Samples := 3,
+    ExpectedChecksum := Some(cast 99 as uint64)
+  );
+
+  // Calls: 1 = calibration, 2 = sample 0 (bad baseline), 3 = sample 1 (bad candidate), 4 = sample 2 (ok).
+  const Report: Bench.PairReport := Bench.CompareWithClock(
+    'checksum-test',
+    function(): uint64 begin
+      return 0;
+    end function,
+    function(Input: uint64; Iterations: int64): uint64 begin
+      const Call: uint64 := TakeCell(BaseCall) + 1;
+      Assert.Equal(Mailboxes.Admission.Accepted, Mailboxes.Offer(BaseCall, Call));
+      AdvanceCell(ClockBox, 100 * (cast Iterations as uint64));
+      return if Call = 2 then
+        11
+      else
+        99
+      end if;
+    end function,
+    function(Input: uint64; Iterations: int64): uint64 begin
+      const Call: uint64 := TakeCell(CandCall) + 1;
+      Assert.Equal(Mailboxes.Admission.Accepted, Mailboxes.Offer(CandCall, Call));
+      AdvanceCell(ClockBox, 50 * (cast Iterations as uint64));
+      return if Call = 2 then
+        22
+      else
+        99
+      end if;
+    end function,
+    Config,
+    function(): result of (uint64, Time.IoError) begin
+      return Ok(ReadCell(ClockBox));
+    end function
+  ).Unwrap();
+
+  Mailboxes.Close(ClockBox);
+  Mailboxes.Close(BaseCall);
+  Mailboxes.Close(CandCall);
+
+  Assert.Equal(cast 3 as int64, Report.Observations.Length());
+  Assert.IsFalse(Report.Observations[0].Valid);
+  Assert.Equal(Some('Baseline checksum mismatch'), Report.Observations[0].InvalidReason);
+  Assert.IsFalse(Report.Observations[1].Valid);
+  Assert.Equal(Some('Candidate checksum mismatch'), Report.Observations[1].InvalidReason);
+  Assert.IsTrue(Report.Observations[2].Valid);
+  Assert.Equal(cast 1 as int64, Report.Summary.Baseline.ValidCount);
+  Assert.Equal(cast 2 as int64, Report.Summary.InvalidPairs);
+  Assert.Equal(Some(0.5), Report.Summary.Ratio.MedianRatio);
+end procedure;
+
+@Test.Fact
+procedure CompareDetectsPairChecksumMismatchWithoutExpected();
+begin
+  const ClockBox: Mailboxes.Mailbox of uint64 := Mailboxes.Open(1);
+  Assert.Equal(Mailboxes.Admission.Accepted, Mailboxes.Offer(ClockBox, 0));
+
+  const Config: Bench.BenchConfig := Bench.BenchConfig(
+    MinSampleNs := 10,
+    MaxIterations := 1,
+    TimeBudgetNs := 1000000,
+    WarmupPairs := 0,
+    Samples := 1,
+    ExpectedChecksum := None
+  );
+
+  const Report: Bench.PairReport := Bench.CompareWithClock(
+    'pair-mismatch',
+    function(): uint64 begin
+      return 0;
+    end function,
+    function(Input: uint64; Iterations: int64): uint64 begin
+      AdvanceCell(ClockBox, 10);
+      return 1;
+    end function,
+    function(Input: uint64; Iterations: int64): uint64 begin
+      AdvanceCell(ClockBox, 10);
+      return 2;
+    end function,
+    Config,
+    function(): result of (uint64, Time.IoError) begin
+      return Ok(ReadCell(ClockBox));
+    end function
+  ).Unwrap();
+
+  Mailboxes.Close(ClockBox);
+  Assert.IsFalse(Report.Observations[0].Valid);
+  Assert.Equal(
+    Some('Checksum mismatch between baseline and candidate'),
+    Report.Observations[0].InvalidReason
+  );
+  Assert.Equal(cast 0 as int64, Report.Summary.Baseline.ValidCount);
+  Assert.Equal(cast 1 as int64, Report.Summary.InvalidPairs);
+end procedure;
+
+@Test.Fact
+procedure SummarizeObservationsMatchesKnownSet();
+begin
+  const Obs: array of Bench.Observation := [
+    Bench.Observation(
+      SampleIndex := 0,
+      Order := Bench.PairOrder.BaselineFirst,
+      Iterations := 10,
+      BaselineNs := 100,
+      CandidateNs := 50,
+      BaselineChecksum := 7,
+      CandidateChecksum := 7,
+      Valid := true
+    ),
+    Bench.Observation(
+      SampleIndex := 1,
+      Order := Bench.PairOrder.CandidateFirst,
+      Iterations := 10,
+      BaselineNs := 200,
+      CandidateNs := 300,
+      BaselineChecksum := 7,
+      CandidateChecksum := 7,
+      Valid := true
+    ),
+    Bench.Observation(
+      SampleIndex := 2,
+      Order := Bench.PairOrder.BaselineFirst,
+      Iterations := 10,
+      BaselineNs := 400,
+      CandidateNs := 200,
+      BaselineChecksum := 7,
+      CandidateChecksum := 7,
+      Valid := true
+    ),
+    Bench.Observation(
+      SampleIndex := 3,
+      Order := Bench.PairOrder.CandidateFirst,
+      Iterations := 10,
+      BaselineNs := 900,
+      CandidateNs := 10,
+      BaselineChecksum := 7,
+      CandidateChecksum := 8,
+      Valid := false,
+      InvalidReason := Some('mismatch')
+    )
+  ];
+
+  // Baseline ns/op: [10.0, 20.0, 40.0] -> median 20.0, MAD 10.0, min 10.0, max 40.0.
+  // Candidate ns/op: [5.0, 30.0, 20.0] -> median 20.0, MAD 10.0, min 5.0, max 30.0.
+  // Ratio candidate/baseline: [0.5, 1.5, 0.5] -> median 0.5, min 0.5, max 1.5.
+  const Summary: Bench.PairSummary := Bench.SummarizeObservations(Obs);
+  Assert.Equal(cast 3 as int64, Summary.Baseline.ValidCount);
+  Assert.CloseTo(20.0, Summary.Baseline.MedianNsPerOp, 1.0e-12);
+  Assert.CloseTo(10.0, Summary.Baseline.MadNsPerOp, 1.0e-12);
+  Assert.CloseTo(10.0, Summary.Baseline.MinNsPerOp, 1.0e-12);
+  Assert.CloseTo(40.0, Summary.Baseline.MaxNsPerOp, 1.0e-12);
+
+  Assert.Equal(cast 3 as int64, Summary.Candidate.ValidCount);
+  Assert.CloseTo(20.0, Summary.Candidate.MedianNsPerOp, 1.0e-12);
+  Assert.CloseTo(10.0, Summary.Candidate.MadNsPerOp, 1.0e-12);
+  Assert.CloseTo(5.0, Summary.Candidate.MinNsPerOp, 1.0e-12);
+  Assert.CloseTo(30.0, Summary.Candidate.MaxNsPerOp, 1.0e-12);
+
+  Assert.Equal(cast 3 as int64, Summary.Ratio.ValidPairs);
+  Assert.Equal(cast 0 as int64, Summary.Ratio.ExcludedZeroDenominators);
+  Assert.IsTrue(Summary.Ratio.ExcludedReason is None);
+  Assert.CloseTo(0.5, Summary.Ratio.MedianRatio.Unwrap(), 1.0e-12);
+  Assert.CloseTo(0.5, Summary.Ratio.MinRatio.Unwrap(), 1.0e-12);
+  Assert.CloseTo(1.5, Summary.Ratio.MaxRatio.Unwrap(), 1.0e-12);
+  Assert.Equal(cast 2 as int64, Summary.Ratio.CandidateFasterPairs);
+  Assert.Equal(cast 1 as int64, Summary.InvalidPairs);
+end procedure;
+
+@Test.Fact
+procedure SummarizeObservationsExcludesZeroBaseline();
+begin
+  const AllZero: array of Bench.Observation := [
+    Bench.Observation(
+      SampleIndex := 0,
+      Order := Bench.PairOrder.BaselineFirst,
+      Iterations := 5,
+      BaselineNs := 0,
+      CandidateNs := 25,
+      BaselineChecksum := 1,
+      CandidateChecksum := 1,
+      Valid := true
+    )
+  ];
+
+  const ZeroSummary: Bench.PairSummary := Bench.SummarizeObservations(AllZero);
+  Assert.Equal(cast 1 as int64, ZeroSummary.Baseline.ValidCount);
+  Assert.Equal(cast 0 as int64, ZeroSummary.Ratio.ValidPairs);
+  Assert.Equal(cast 1 as int64, ZeroSummary.Ratio.ExcludedZeroDenominators);
+  Assert.Equal(Some('Baseline elapsed nanoseconds is zero'), ZeroSummary.Ratio.ExcludedReason);
+  Assert.IsTrue(ZeroSummary.Ratio.MedianRatio is None);
+  Assert.IsTrue(ZeroSummary.Ratio.MinRatio is None);
+  Assert.IsTrue(ZeroSummary.Ratio.MaxRatio is None);
+
+  const Mixed: array of Bench.Observation := AllZero + [
+    Bench.Observation(
+      SampleIndex := 1,
+      Order := Bench.PairOrder.CandidateFirst,
+      Iterations := 5,
+      BaselineNs := 50,
+      CandidateNs := 100,
+      BaselineChecksum := 1,
+      CandidateChecksum := 1,
+      Valid := true
+    )
+  ];
+
+  const MixedSummary: Bench.PairSummary := Bench.SummarizeObservations(Mixed);
+  Assert.Equal(cast 2 as int64, MixedSummary.Baseline.ValidCount);
+  Assert.Equal(cast 1 as int64, MixedSummary.Ratio.ValidPairs);
+  Assert.Equal(cast 1 as int64, MixedSummary.Ratio.ExcludedZeroDenominators);
+  Assert.Equal(Some('Baseline elapsed nanoseconds is zero'), MixedSummary.Ratio.ExcludedReason);
+  Assert.CloseTo(2.0, MixedSummary.Ratio.MedianRatio.Unwrap(), 1.0e-12);
+end procedure;
+
+@Test.Fact
+procedure JsonRoundTripAndRecomputeMatchRawObservations();
+begin
+  const Obs: array of Bench.Observation := [
+    Bench.Observation(
+      SampleIndex := 0,
+      Order := Bench.PairOrder.BaselineFirst,
+      Iterations := 4,
+      BaselineNs := 40,
+      CandidateNs := 20,
+      BaselineChecksum := 123,
+      CandidateChecksum := 123,
+      Valid := true
+    ),
+    Bench.Observation(
+      SampleIndex := 1,
+      Order := Bench.PairOrder.CandidateFirst,
+      Iterations := 4,
+      BaselineNs := 0,
+      CandidateNs := 12,
+      BaselineChecksum := 123,
+      CandidateChecksum := 123,
+      Valid := true
+    )
+  ];
+  const Original: Bench.PairReport := Bench.PairReport(
+    Name := 'round-trip',
+    Iterations := 4,
+    WarmupPairs := 2,
+    MemoryPeak := Bench.MemoryCounter.Unavailable,
+    Observations := Obs,
+    Summary := Bench.SummarizeObservations(Obs)
+  );
+
+  const Encoded: string := Bench.ToJson(Original).Unwrap();
+  const Decoded: Bench.PairReport := Bench.FromJson(Encoded.ToUtf8Bytes()).Unwrap();
+  const Recomputed: Bench.PairReport := Bench.Recompute(Decoded);
+  Assert.Equal(Bench.MemoryCounter.Unavailable, Decoded.MemoryPeak);
+  Assert.Equal(Original.Observations, Decoded.Observations);
+  Assert.Equal(Original.Summary.Ratio.ValidPairs, Recomputed.Summary.Ratio.ValidPairs);
+  Assert.Equal(
+    Original.Summary.Ratio.ExcludedZeroDenominators,
+    Recomputed.Summary.Ratio.ExcludedZeroDenominators
+  );
+  Assert.CloseTo(
+    Original.Summary.Ratio.MedianRatio.Unwrap(),
+    Recomputed.Summary.Ratio.MedianRatio.Unwrap(),
+    1.0e-12
+  );
+
+  const MeasuredReport: Bench.PairReport := Original with
+    MemoryPeak := Bench.MemoryCounter.Measured(4096);
+  end with;
+  const MeasuredJson: string := Bench.ToJson(MeasuredReport).Unwrap();
+  const MeasuredDecoded: Bench.PairReport := Bench.FromJson(MeasuredJson.ToUtf8Bytes()).Unwrap();
+  Assert.Equal(Bench.MemoryCounter.Measured(4096), MeasuredDecoded.MemoryPeak);
+
+  const BadVersion: Bench.PairReport := Original with
+    Version := 2;
+  end with;
+  Assert.IsTrue(Bench.ToJson(BadVersion).Unwrap() <> '');
+  Assert.IsTrue(Bench.FromJson(Bench.ToJson(BadVersion).Unwrap().ToUtf8Bytes()) is Error(_));
+
+  const BadFormat: Bench.PairReport := Original with
+    Format := 'other-format';
+  end with;
+  Assert.IsTrue(Bench.FromJson(Bench.ToJson(BadFormat).Unwrap().ToUtf8Bytes()) is Error(_));
+
+  Assert.IsTrue(Bench.FromJson('{"version":1}'.ToUtf8Bytes()) is Error(_));
+end procedure;
+
+@Test.Fact
+procedure LiveCompareSmokeTest();
+begin
+  const Config: Bench.BenchConfig := Bench.BenchConfig(
+    MinSampleNs := 1000,
+    MaxIterations := 1000,
+    TimeBudgetNs := 500000000,
+    WarmupPairs := 1,
+    Samples := 3
+  );
+
+  const Report: Bench.PairReport := Bench.Compare(
+    'live-smoke',
+    function(): uint64 begin
+      return 1;
+    end function,
+    function(Input: uint64; Iterations: int64): uint64 begin
+      var Total: uint64 := Input;
+      for Step: int64 := 1 to Iterations do
+        Total := Total + cast Step as uint64;
+      end for;
+
+      return Total;
+    end function,
+    function(Input: uint64; Iterations: int64): uint64 begin
+      var Total: uint64 := Input;
+      for Step: int64 := 1 to Iterations do
+        Total := Total + cast Step as uint64;
+      end for;
+
+      return Total;
+    end function,
+    Config
+  ).Unwrap();
+
+  Assert.IsTrue(Report.Iterations >= 1);
+  Assert.IsTrue(Report.Observations.Length() >= 1);
+  Assert.Equal(Bench.MemoryCounter.Unavailable, Report.MemoryPeak);
+  Assert.Equal(cast 0 as int64, Report.Summary.InvalidPairs);
+end procedure;
+
+end unit;
+

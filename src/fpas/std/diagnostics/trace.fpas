@@ -1,0 +1,576 @@
+// [Documentation](../../../../docs/pascal/std/diagnostics/trace.md)
+
+unit Std.Diagnostics.Trace;
+
+uses Std.Collections.ArrayList as ArrayList;
+uses Std.Crypto.Random as Random;
+uses Std.Diagnostics.Log as Log;
+uses Std.Diagnostics.Trace.Id as IdCodec;
+uses Std.Execution.Mailboxes as Mailboxes;
+uses Std.Time as Time;
+
+// Copyable 16-byte trace identifier.
+public type TraceId = IdCodec.TraceId;
+
+// Copyable 8-byte span identifier.
+public type SpanId = IdCodec.SpanId;
+
+// Failure returned by trace identifier, span lifecycle, clock, random, or recorder operations.
+public type TraceError = IdCodec.TraceError;
+
+// Copyable trace context propagated explicitly across function calls and tasks.
+public type Context = record
+  // Trace identifier shared by a root span and all descendants.
+  public Trace: TraceId;
+  // Identifier of the current span.
+  public Span: SpanId;
+  // Identifier of the parent span, or None for a root span.
+  public ParentSpan: option of SpanId := None;
+end record;
+
+// Completion status recorded when a span ends.
+public type Outcome = enum
+  // The span completed normally. (Named Succeeded because Ok is a reserved keyword.)
+  Succeeded;
+  // The span completed with an expected failure and reason text.
+  Failed(Reason: string);
+  // The span stopped due to cancellation.
+  Cancelled;
+  // The active span left its owning scope without an explicit Finish call.
+  Unfinished;
+end enum;
+
+// Lifecycle event kind emitted to a recorder.
+public type SpanEventKind = enum
+  // Emitted when a span starts.
+  Started;
+  // Emitted once when a span finishes explicitly or leaves scope unfinished.
+  Ended;
+end enum;
+
+// Structured start or end record for one span.
+public type SpanRecord = record
+  // Whether this record marks span start or span end.
+  public Kind: SpanEventKind;
+  // Human-readable span name.
+  public Name: string;
+  // Trace, span, and optional parent context for this event.
+  public Ctx: Context;
+  // UTC wall-clock timestamp recorded when the span started.
+  public StartUtc: Time.Instant;
+  // Monotonic elapsed duration in nanoseconds for Ended records, or None for Started records.
+  public DurationNs: option of uint64 := None;
+  // Completion outcome for Ended records, or None for Started records.
+  public Status: option of Outcome := None;
+end record;
+
+type RecorderKind = enum
+  Memory;
+  LogSink;
+end enum;
+
+type MemoryState = record
+  Closed: boolean := false;
+  Capacity: int64 := 0;
+  Items: ArrayList.Buffer of SpanRecord := ArrayList.Empty();
+end record;
+
+// Copyable handle to a destination that receives span start and end records.
+public type Recorder = record
+  Kind: RecorderKind;
+  MemoryBox: option of Mailboxes.Mailbox of MemoryState := None;
+  LogOutput: option of Log.Logger := None;
+  LogCategory: string := '';
+end record;
+
+// Copyable configuration used to start new root and child spans.
+public type Tracer = record
+  // Recorder receiving span start and end events.
+  public Output: Recorder;
+  // Wall clock used to capture UTC StartUtc instants.
+  public WallClock: function(): result of (Time.Instant, Time.IoError);
+  // Monotonic clock used to measure elapsed duration in nanoseconds.
+  public MonoClock: function(): result of (uint64, Time.IoError);
+  // Random byte source used to produce nonzero trace and span identifiers.
+  public SupplyRandom: function(Count: int64): result of (array of uint8, Random.RandomError);
+end record;
+
+// Owned handle for one running span. Bind with `using const` so scope exit records Unfinished.
+public type ActiveSpan = record
+  // Copyable context identifying this span and its optional parent.
+  public Ctx: Context;
+  // Human-readable name of this span.
+  public Name: string;
+  // UTC start instant captured when the span started.
+  public StartUtc: Time.Instant;
+  StartMonoNs: uint64;
+  Output: Recorder;
+  MonoClock: function(): result of (uint64, Time.IoError);
+  Pending: Mailboxes.Mailbox of boolean;
+
+  // Finish the span as Outcome.Unfinished if explicit Finish was not called before scope exit.
+  release procedure Release(Self: ActiveSpan);
+  begin
+    if not ClaimPending(Self.Pending) then
+      return;
+    end if;
+
+    var Elapsed: uint64 := 0;
+    case Self.MonoClock() of
+      when Ok(const EndMono: uint64):
+        if EndMono >= Self.StartMonoNs then
+          Elapsed := EndMono - Self.StartMonoNs;
+        end if;
+      when Error(_):
+        Elapsed := 0;
+    end case;
+
+    const Entry: SpanRecord := SpanRecord(
+      Kind := SpanEventKind.Ended,
+      Name := Self.Name,
+      Ctx := Self.Ctx,
+      StartUtc := Self.StartUtc,
+      DurationNs := Some(Elapsed),
+      Status := Some(Outcome.Unfinished)
+    );
+    discard EmitRecord(Self.Output, Entry);
+  end procedure;
+end record;
+
+function AcquireMemory(Box: Mailboxes.Mailbox of MemoryState): MemoryState;
+begin
+  while true do
+    case Mailboxes.Receive(Box, 60000) of
+      when Mailboxes.Delivery.Received(const State: MemoryState):
+        return State;
+      when Mailboxes.Delivery.TimedOut:
+        null;
+      when Mailboxes.Delivery.Closed:
+        panic('Trace memory recorder lock closed unexpectedly');
+    end case;
+  end while;
+end function;
+
+procedure ReleaseMemory(Box: Mailboxes.Mailbox of MemoryState; State: MemoryState);
+begin
+  if Mailboxes.Send(Box, State) <> Mailboxes.Admission.Accepted then
+    panic('Trace memory recorder lock refused state return');
+  end if;
+end procedure;
+
+function ClaimPending(Box: Mailboxes.Mailbox of boolean): boolean;
+begin
+  while true do
+    case Mailboxes.Receive(Box, 60000) of
+      when Mailboxes.Delivery.Received(const StillPending: boolean):
+        discard Mailboxes.Send(Box, false);
+        return StillPending;
+      when Mailboxes.Delivery.TimedOut:
+        null;
+      when Mailboxes.Delivery.Closed:
+        return false;
+    end case;
+  end while;
+end function;
+
+function StatusLabel(State: Outcome): string;
+begin
+  return case State of
+    when Outcome.Succeeded: 'ok';
+    when Outcome.Failed(_): 'failed';
+    when Outcome.Cancelled: 'cancelled';
+    when Outcome.Unfinished: 'unfinished';
+  end case;
+end function;
+
+function EmitLogRecord(
+  Base: Log.Logger;
+  Category: string;
+  Entry: SpanRecord
+): result of (boolean, TraceError);
+begin
+  const Scoped: Log.Logger := AttachToLogger(Entry.Ctx, Base);
+  var Fields: array of Log.Field := [Log.TextField('span.name', Entry.Name)];
+  case Entry.Ctx.ParentSpan of
+    when Some(const ParentId: SpanId):
+      Fields := Fields + [Log.TextField('span.parent', FormatSpanId(ParentId))];
+    when None:
+      null;
+  end case;
+
+  var Message: string := 'span.start';
+  var Level: Log.Severity := Log.Severity.Info;
+  if Entry.Kind = SpanEventKind.Ended then
+    Message := 'span.end';
+    case Entry.DurationNs of
+      when Some(const Nanos: uint64):
+        Fields := Fields + [Log.UnsignedField('span.durationNs', Nanos)];
+      when None:
+        null;
+    end case;
+
+    case Entry.Status of
+      when Some(const State: Outcome):
+        Fields := Fields + [Log.TextField('span.status', StatusLabel(State))];
+        case State of
+          when Outcome.Failed(const Reason: string):
+            Level := Log.Severity.Err;
+            Fields := Fields + [Log.TextField('span.reason', Reason)];
+          when Outcome.Unfinished:
+            Level := Log.Severity.Warn;
+          when Outcome.Succeeded, Outcome.Cancelled:
+            null;
+        end case;
+      when None:
+        null;
+    end case;
+  end if;
+
+  const Event: Log.Event := Log.Event(
+    Timestamp := Entry.StartUtc,
+    Level := Level,
+    Category := Category,
+    Message := Message,
+    Trace := Scoped.Trace,
+    Fields := Fields
+  );
+  case Log.EmitEvent(Scoped, Event) of
+    when Ok(const Emitted: boolean):
+      return Ok(Emitted);
+    when Error(const Cause: Log.LogError):
+      return Error(TraceError.OutputFailed(Cause));
+  end case;
+end function;
+
+function EmitRecord(Rec: Recorder; Entry: SpanRecord): result of (boolean, TraceError);
+begin
+  case Rec.Kind of
+    when RecorderKind.Memory:
+      case Rec.MemoryBox of
+        when None:
+          return Error(TraceError.RecorderClosed);
+        when Some(const Box: Mailboxes.Mailbox of MemoryState):
+          var State: MemoryState := AcquireMemory(Box);
+          if State.Closed then
+            ReleaseMemory(Box, State);
+            return Error(TraceError.RecorderClosed);
+          end if;
+
+          if ArrayList.Length(State.Items) >= State.Capacity then
+            ReleaseMemory(Box, State);
+            return Error(TraceError.RecorderFull);
+          end if;
+
+          ArrayList.Append(var State.Items, Entry);
+          ReleaseMemory(Box, State);
+          return Ok(true);
+      end case;
+    when RecorderKind.LogSink:
+      case Rec.LogOutput of
+        when None:
+          return Error(TraceError.RecorderClosed);
+        when Some(const Base: Log.Logger):
+          return EmitLogRecord(Base, Rec.LogCategory, Entry);
+      end case;
+  end case;
+end function;
+
+// Return true when Id is nonzero.
+public function IsValidTraceId(Id: TraceId): boolean;
+begin
+  return IdCodec.IsValidTraceId(Id);
+end function;
+
+// Decode a nonzero 16-byte big-endian trace identifier from Data.
+public function TraceIdFromBytes(Data: array of uint8): result of (TraceId, TraceError);
+ensures (Result: result of (TraceId, TraceError)): not Result.IsOk()
+  or IsValidTraceId(Result.Unwrap());
+begin
+  return IdCodec.TraceIdFromBytes(Data);
+end function;
+
+// Encode Id as 16 bytes in big-endian network order.
+public function TraceIdToBytes(Id: TraceId): array of uint8;
+ensures (Encoded: array of uint8): Encoded.Length() = 16;
+begin
+  return IdCodec.TraceIdToBytes(Id);
+end function;
+
+// Format Id as 32 lowercase hexadecimal ASCII characters.
+public function FormatTraceId(Id: TraceId): string;
+ensures (Text: string): Text.ToUtf8Bytes().Length() = 32;
+begin
+  return IdCodec.FormatTraceId(Id);
+end function;
+
+// Parse exactly 32 case-insensitive hexadecimal characters into a nonzero TraceId.
+public function ParseTraceId(Text: string): result of (TraceId, TraceError);
+ensures (Result: result of (TraceId, TraceError)): not Result.IsOk()
+  or IsValidTraceId(Result.Unwrap());
+begin
+  return IdCodec.ParseTraceId(Text);
+end function;
+
+// Return true when Id is nonzero.
+public function IsValidSpanId(Id: SpanId): boolean;
+begin
+  return IdCodec.IsValidSpanId(Id);
+end function;
+
+// Decode a nonzero 8-byte big-endian span identifier from Data.
+public function SpanIdFromBytes(Data: array of uint8): result of (SpanId, TraceError);
+ensures (Result: result of (SpanId, TraceError)): not Result.IsOk()
+  or IsValidSpanId(Result.Unwrap());
+begin
+  return IdCodec.SpanIdFromBytes(Data);
+end function;
+
+// Encode Id as 8 bytes in big-endian network order.
+public function SpanIdToBytes(Id: SpanId): array of uint8;
+ensures (Encoded: array of uint8): Encoded.Length() = 8;
+begin
+  return IdCodec.SpanIdToBytes(Id);
+end function;
+
+// Format Id as 16 lowercase hexadecimal ASCII characters.
+public function FormatSpanId(Id: SpanId): string;
+ensures (Text: string): Text.ToUtf8Bytes().Length() = 16;
+begin
+  return IdCodec.FormatSpanId(Id);
+end function;
+
+// Parse exactly 16 case-insensitive hexadecimal characters into a nonzero SpanId.
+public function ParseSpanId(Text: string): result of (SpanId, TraceError);
+ensures (Result: result of (SpanId, TraceError)): not Result.IsOk()
+  or IsValidSpanId(Result.Unwrap());
+begin
+  return IdCodec.ParseSpanId(Text);
+end function;
+
+// Convert Ctx into a raw Log.TraceRef without formatting identifiers as text.
+public function ToTraceRef(Ctx: Context): Log.TraceRef;
+begin
+  return Log.TraceRef(
+    TraceHigh := IdCodec.TraceHigh(Ctx.Trace),
+    TraceLow := IdCodec.TraceLow(Ctx.Trace),
+    SpanId := IdCodec.SpanValue(Ctx.Span)
+  );
+end function;
+
+// Return a copy of Output with Ctx attached as its raw trace reference.
+public function AttachToLogger(Ctx: Context; Output: Log.Logger): Log.Logger;
+ensures (Next: Log.Logger): Next.Trace = Some(ToTraceRef(Ctx));
+begin
+  return Log.WithTraceRef(Output, ToTraceRef(Ctx));
+end function;
+
+// Return a copy of Output with Span's context attached as its raw trace reference.
+public function LoggerFor(Span: ActiveSpan; Output: Log.Logger): Log.Logger;
+ensures (Next: Log.Logger): Next.Trace = Some(ToTraceRef(Span.Ctx));
+begin
+  return AttachToLogger(Span.Ctx, Output);
+end function;
+
+// Create a bounded, serialized in-memory span recorder holding at most Capacity records.
+public function OpenMemoryRecorder(Capacity: int64): result of (Recorder, TraceError);
+begin
+  if Capacity <= 0 then
+    return Error(TraceError.InvalidConfig('Capacity must be greater than zero'));
+  end if;
+
+  const Box: Mailboxes.Mailbox of MemoryState := Mailboxes.Open(1);
+  ReleaseMemory(Box, MemoryState(Capacity := Capacity));
+  return Ok(Recorder(Kind := RecorderKind.Memory, MemoryBox := Some(Box)));
+end function;
+
+// Return a snapshot of all span records retained in a memory recorder.
+public function Records(Rec: Recorder): array of SpanRecord;
+begin
+  if Rec.Kind <> RecorderKind.Memory then
+    return [];
+  end if;
+
+  case Rec.MemoryBox of
+    when None:
+      return [];
+    when Some(const Box: Mailboxes.Mailbox of MemoryState):
+      const State: MemoryState := AcquireMemory(Box);
+      const Snapshot: ArrayList.Buffer of SpanRecord := State.Items;
+      ReleaseMemory(Box, State);
+      return ArrayList.Finish(Snapshot);
+  end case;
+end function;
+
+// Mark a memory recorder closed so future span start and end emissions return RecorderClosed.
+// Log recorders do not own their underlying Log.Destination and remain unaffected.
+public procedure CloseRecorder(Rec: Recorder);
+begin
+  if Rec.Kind <> RecorderKind.Memory then
+    return;
+  end if;
+
+  case Rec.MemoryBox of
+    when None:
+      return;
+    when Some(const Box: Mailboxes.Mailbox of MemoryState):
+      var State: MemoryState := AcquireMemory(Box);
+      State.Closed := true;
+      ReleaseMemory(Box, State);
+  end case;
+end procedure;
+
+// Create a recorder that emits span.start and span.end events through Output under Category.
+public function LogRecorder(Output: Log.Logger; Category: string): Recorder;
+begin
+  return Recorder(
+    Kind := RecorderKind.LogSink,
+    LogOutput := Some(Output),
+    LogCategory := Category
+  );
+end function;
+
+// Create a Tracer using Time.Now, Time.MonotonicNanoseconds, and Random.RandomBytes.
+public function NewTracer(Output: Recorder): Tracer;
+begin
+  return Tracer(
+    Output := Output,
+    WallClock := Time.Now,
+    MonoClock := Time.MonotonicNanoseconds,
+    SupplyRandom := Random.RandomBytes
+  );
+end function;
+
+// Create a Tracer with caller-supplied wall clock, monotonic clock, and random byte callbacks.
+public function NewTracerWith(
+  Output: Recorder;
+  WallClock: escaping function(): result of (Time.Instant, Time.IoError);
+  MonoClock: escaping function(): result of (uint64, Time.IoError);
+  SupplyRandom: escaping function(Count: int64): result of (array of uint8, Random.RandomError)
+): Tracer;
+begin
+  return Tracer(
+    Output := Output,
+    WallClock := WallClock,
+    MonoClock := MonoClock,
+    SupplyRandom := SupplyRandom
+  );
+end function;
+
+// Start a root span (when Parent is None) or a child span (when Parent is Some).
+// Returns an owned ActiveSpan only after IDs, clocks, and the Started record succeed.
+public function Start(
+  T: Tracer;
+  Name: string;
+  Parent: option of Context
+): result of (ActiveSpan, TraceError);
+ensures (Result: result of (ActiveSpan, TraceError)): (Name.ToUtf8Bytes().Length() > 0)
+  or (Result is Error(TraceError.InvalidConfig(_)));
+begin
+  if Name.ToUtf8Bytes().Length() = 0 then
+    return Error(TraceError.InvalidConfig('Span name must not be empty'));
+  end if;
+
+  var TraceValue: TraceId := TraceId();
+  var ParentSpanValue: option of SpanId := None;
+  case Parent of
+    when Some(const P: Context):
+      if not IsValidTraceId(P.Trace) then
+        return Error(TraceError.InvalidId);
+      end if;
+
+      if not IsValidSpanId(P.Span) then
+        return Error(TraceError.InvalidId);
+      end if;
+
+      TraceValue := P.Trace;
+      ParentSpanValue := Some(P.Span);
+    when None:
+      TraceValue := try IdCodec.GenerateTraceId(T.SupplyRandom);
+      ParentSpanValue := None;
+  end case;
+
+  const SpanValue: SpanId := try IdCodec.GenerateSpanId(T.SupplyRandom);
+  var StartUtc: Time.Instant := Time.Instant(Seconds := 0, Fraction := 0);
+  case T.WallClock() of
+    when Ok(const Stamp: Time.Instant):
+      StartUtc := Stamp;
+    when Error(const Cause: Time.IoError):
+      return Error(TraceError.ClockUnavailable(Cause));
+  end case;
+
+  var StartMono: uint64 := 0;
+  case T.MonoClock() of
+    when Ok(const Nanos: uint64):
+      StartMono := Nanos;
+    when Error(const Cause: Time.IoError):
+      return Error(TraceError.ClockUnavailable(Cause));
+  end case;
+  const Ctx: Context := Context(
+    Trace := TraceValue,
+    Span := SpanValue,
+    ParentSpan := ParentSpanValue
+  );
+  const StartEntry: SpanRecord := SpanRecord(
+    Kind := SpanEventKind.Started,
+    Name := Name,
+    Ctx := Ctx,
+    StartUtc := StartUtc
+  );
+  discard try EmitRecord(T.Output, StartEntry);
+  const Pending: Mailboxes.Mailbox of boolean := Mailboxes.Open(1);
+  discard Mailboxes.Send(Pending, true);
+  return Ok(
+    ActiveSpan(
+      Ctx := Ctx,
+      Name := Name,
+      StartUtc := StartUtc,
+      StartMonoNs := StartMono,
+      Output := T.Output,
+      MonoClock := T.MonoClock,
+      Pending := Pending
+    )
+  );
+end function;
+
+// Return the copyable Context for Span.
+public function ContextOf(Span: ActiveSpan): Context;
+ensures (Ctx: Context): IsValidTraceId(Ctx.Trace) and IsValidSpanId(Ctx.Span);
+begin
+  return Span.Ctx;
+end function;
+
+// Explicitly finish Span with Status so the caller can observe clock or recorder errors.
+public function Finish(Span: ActiveSpan; Status: Outcome): result of (SpanRecord, TraceError);
+ensures (Result: result of (SpanRecord, TraceError)): not Result.IsOk()
+  or ((Result.Unwrap().Kind = SpanEventKind.Ended) and (Result.Unwrap().DurationNs is Some(_)));
+begin
+  if not ClaimPending(Span.Pending) then
+    return Error(TraceError.AlreadyFinished);
+  end if;
+
+  var EndMono: uint64 := 0;
+  case Span.MonoClock() of
+    when Ok(const Nanos: uint64):
+      EndMono := Nanos;
+    when Error(const Cause: Time.IoError):
+      return Error(TraceError.ClockUnavailable(Cause));
+  end case;
+  const Elapsed: uint64 := if EndMono >= Span.StartMonoNs then
+    EndMono - Span.StartMonoNs
+  else
+    0
+  end if;
+  const Entry: SpanRecord := SpanRecord(
+    Kind := SpanEventKind.Ended,
+    Name := Span.Name,
+    Ctx := Span.Ctx,
+    StartUtc := Span.StartUtc,
+    DurationNs := Some(Elapsed),
+    Status := Some(Status)
+  );
+  discard try EmitRecord(Span.Output, Entry);
+  return Ok(Entry);
+end function;
+
+end unit;
+

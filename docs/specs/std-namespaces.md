@@ -69,6 +69,9 @@ The public catalogue is the `exports` list in
 | `Std.Crypto.Hash` | Compute cryptographic digests of bytes and files |
 | `Std.Crypto.Hmac` | Authenticate messages with HMAC-SHA-256 |
 | `Std.Crypto.Random` | Get cryptographically secure random bytes from the operating system |
+| [`Std.Diagnostics.Benchmark`](../pascal/std/diagnostics/benchmark.md) | Calibrate, run alternating paired benchmarks, compute ratios and serialize versioned reports |
+| [`Std.Diagnostics.Log`](../pascal/std/diagnostics/log.md) | Emit structured text or JSON Lines log events with severity filtering, redaction and serialized destinations |
+| [`Std.Diagnostics.Trace`](../pascal/std/diagnostics/trace.md) | Track monotonic trace spans with nonzero IDs, explicit task context and log attachment |
 | [`Std.Encoding.Base32`](../pascal/std/encoding/base32.md) | Encode and decode RFC 4648 Base32 |
 | `Std.Encoding.Base64` | Encode and decode standard and URL-safe Base64 |
 | [`Std.Encoding.Hex`](../pascal/std/encoding/hex.md) | Encode and decode hexadecimal ASCII bytes |
@@ -226,6 +229,9 @@ Only that project can import units that are missing from its `exports` list.
 | `Std.Astronomy.Model`, `Std.Astronomy.TimeScales`, `Std.Astronomy.Frames`, `Std.Astronomy.Orbit` | `Std.Astronomy` |
 | `Std.Audio.Device.*`, `Std.Audio.Model`, `Std.Audio.Pcm`, `Std.Audio.Mixer.*`, `Std.Audio.Session.*`, `Std.Audio.Sources`, `Std.Audio.Wav.*` | `Std.Audio` |
 | `Std.Bytes.Binary.Codec` | `Std.Bytes.Binary` |
+| `Std.Diagnostics.Benchmark.Stats` | `Std.Diagnostics.Benchmark` |
+| `Std.Diagnostics.Log.Format`, `Std.Diagnostics.Log.Sink` | `Std.Diagnostics.Log` |
+| `Std.Diagnostics.Trace.Id` | `Std.Diagnostics.Trace` |
 | `Std.Chemistry.Model` | `Std.Chemistry.*` |
 | `Std.Collections.LinkedHashMap.Hashing`, `Std.Collections.LinkedHashMap.Order` | `Std.Collections.LinkedHashMap` |
 | `Std.Collections.TreeMap.Order` | `Std.Collections.TreeMap` |
@@ -333,6 +339,8 @@ Moving a directory does not rename an API.
 - Each task declares its error family in its `result` type. `IoError` belongs
   to `Std.Io.Fs` and covers failures reported by host I/O operations.
 - General text parsing and formatting belong to `Std.Text`.
+- `Std.Diagnostics.Log`, `Std.Diagnostics.Trace` and `Std.Diagnostics.Benchmark` are optional caller-supplied utilities.
+  They stay independent of the compiler profiler and keep low-level libraries free of logging dependencies.
 - Use one unit per compression codec under `Std.Compress`. [`Std.Compress.Gzip`](../pascal/std/compress/gzip.md) owns gzip streams.
   Archive formats belong under `Std.Archive`.
 - [`Std.Time`](../pascal/std/time.md) owns clocks and elapsed durations.
@@ -405,7 +413,6 @@ available APIs. Deliver only the units that a concrete interface needs.
 | Cryptography | `Std.Crypto` and a justified child | Cryptographic capabilities with a distinct interface |
 | Databases | `Std.Db` and one child per database | Connections and statements for that database |
 | Archives | `Std.Archive.Zip`, `Std.Archive.Tar` | Named archive entries |
-| Diagnostics | `Std.Diagnostics.Log`, `Std.Diagnostics.Trace` | Structured diagnostic evidence that is not a compiler diagnostic |
 
 An optional child must have one home. It must not repeat its parent's
 operations.

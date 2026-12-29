@@ -1,0 +1,259 @@
+// [Documentation](../../../../../docs/pascal/std/diagnostics/trace.md)
+
+unit Std.Diagnostics.Trace.Id;
+
+uses Std.Bytes.Binary as Binary;
+uses Std.Crypto.Random as Random;
+uses Std.Diagnostics.Log as Log;
+uses Std.Encoding.Hex as Hex;
+uses Std.Text.Utf8 as Utf8;
+uses Std.Time as Time;
+
+const MaxRandomAttempts: int64 := 4;
+
+// Failure returned by trace identifier, span lifecycle, clock, random, or recorder operations.
+public type TraceError = error
+  // A trace or span identifier was malformed, wrong length, or all zero.
+  InvalidId;
+  // The span was already finished explicitly or by scope exit.
+  AlreadyFinished;
+  // The random byte supplier failed while creating a fresh identifier.
+  RandomUnavailable(Cause: Random.RandomError);
+  // The configured wall or monotonic clock failed.
+  ClockUnavailable(Cause: Time.IoError);
+  // The underlying log destination rejected or failed to emit a span event.
+  OutputFailed(Cause: Log.LogError);
+  // The bounded memory recorder reached its configured entry capacity.
+  RecorderFull;
+  // The recorder was already closed.
+  RecorderClosed;
+  // A recorder capacity or span name configuration was invalid.
+  InvalidConfig(Reason: string);
+end error;
+
+// Copyable 16-byte trace identifier stored as two big-endian 64-bit halves.
+public type TraceId = record
+  High: uint64 := 0;
+  Low: uint64 := 0;
+end record;
+
+// Copyable 8-byte span identifier stored as one big-endian 64-bit value.
+public type SpanId = record
+  Value: uint64 := 0;
+end record;
+
+// Return the upper 64 bits of Id for raw Log.TraceRef construction.
+public function TraceHigh(Id: TraceId): uint64;
+begin
+  return Id.High;
+end function;
+
+// Return the lower 64 bits of Id for raw Log.TraceRef construction.
+public function TraceLow(Id: TraceId): uint64;
+begin
+  return Id.Low;
+end function;
+
+// Return the raw 64-bit value of Id for Log.TraceRef construction.
+public function SpanValue(Id: SpanId): uint64;
+begin
+  return Id.Value;
+end function;
+
+// Return true when Id is nonzero.
+public function IsValidTraceId(Id: TraceId): boolean;
+begin
+  return (Id.High <> 0) or (Id.Low <> 0);
+end function;
+
+// Return true when Id is nonzero.
+public function IsValidSpanId(Id: SpanId): boolean;
+begin
+  return Id.Value <> 0;
+end function;
+
+// Decode a nonzero 16-byte big-endian trace identifier from Data.
+public function TraceIdFromBytes(Data: array of uint8): result of (TraceId, TraceError);
+ensures (Outcome: result of (TraceId, TraceError)): not Outcome.IsOk()
+  or IsValidTraceId(Outcome.Unwrap());
+begin
+  if Data.Length() <> 16 then
+    return Error(TraceError.InvalidId);
+  end if;
+
+  var High: uint64 := 0;
+  case Binary.GetU64(Data, 0, Binary.ByteOrder.BigEndian) of
+    when Ok(const Parsed: uint64):
+      High := Parsed;
+    when Error(_):
+      return Error(TraceError.InvalidId);
+  end case;
+
+  var Low: uint64 := 0;
+  case Binary.GetU64(Data, 8, Binary.ByteOrder.BigEndian) of
+    when Ok(const Parsed: uint64):
+      Low := Parsed;
+    when Error(_):
+      return Error(TraceError.InvalidId);
+  end case;
+
+  if (High = 0) and (Low = 0) then
+    return Error(TraceError.InvalidId);
+  end if;
+
+  return Ok(TraceId(High := High, Low := Low));
+end function;
+
+// Encode Id as 16 bytes in big-endian network order.
+public function TraceIdToBytes(Id: TraceId): array of uint8;
+ensures (Encoded: array of uint8): Encoded.Length() = 16;
+begin
+  var Writer: Binary.Writer := Binary.NewWriter();
+  discard Binary.WriteU64(var Writer, Id.High, Binary.ByteOrder.BigEndian);
+  discard Binary.WriteU64(var Writer, Id.Low, Binary.ByteOrder.BigEndian);
+  return Binary.Finish(Writer);
+end function;
+
+// Format Id as 32 lowercase hexadecimal ASCII characters.
+public function FormatTraceId(Id: TraceId): string;
+ensures (Text: string): Text.ToUtf8Bytes().Length() = 32;
+begin
+  const Encoded: array of uint8 := Hex.Encode(TraceIdToBytes(Id)).Unwrap();
+  return Utf8.Decode(Encoded).Unwrap();
+end function;
+
+// Parse exactly 32 case-insensitive hexadecimal characters into a nonzero TraceId.
+public function ParseTraceId(Text: string): result of (TraceId, TraceError);
+ensures (Outcome: result of (TraceId, TraceError)): not Outcome.IsOk()
+  or IsValidTraceId(Outcome.Unwrap());
+begin
+  const Input: array of uint8 := Text.ToUtf8Bytes();
+  if Input.Length() <> 32 then
+    return Error(TraceError.InvalidId);
+  end if;
+
+  case Hex.Decode(Input) of
+    when Ok(const Raw: array of uint8):
+      return TraceIdFromBytes(Raw);
+    when Error(_):
+      return Error(TraceError.InvalidId);
+  end case;
+end function;
+
+// Decode a nonzero 8-byte big-endian span identifier from Data.
+public function SpanIdFromBytes(Data: array of uint8): result of (SpanId, TraceError);
+ensures (Outcome: result of (SpanId, TraceError)): not Outcome.IsOk()
+  or IsValidSpanId(Outcome.Unwrap());
+begin
+  if Data.Length() <> 8 then
+    return Error(TraceError.InvalidId);
+  end if;
+
+  var Value: uint64 := 0;
+  case Binary.GetU64(Data, 0, Binary.ByteOrder.BigEndian) of
+    when Ok(const Parsed: uint64):
+      Value := Parsed;
+    when Error(_):
+      return Error(TraceError.InvalidId);
+  end case;
+
+  if Value = 0 then
+    return Error(TraceError.InvalidId);
+  end if;
+
+  return Ok(SpanId(Value := Value));
+end function;
+
+// Encode Id as 8 bytes in big-endian network order.
+public function SpanIdToBytes(Id: SpanId): array of uint8;
+ensures (Encoded: array of uint8): Encoded.Length() = 8;
+begin
+  var Writer: Binary.Writer := Binary.NewWriter();
+  discard Binary.WriteU64(var Writer, Id.Value, Binary.ByteOrder.BigEndian);
+  return Binary.Finish(Writer);
+end function;
+
+// Format Id as 16 lowercase hexadecimal ASCII characters.
+public function FormatSpanId(Id: SpanId): string;
+ensures (Text: string): Text.ToUtf8Bytes().Length() = 16;
+begin
+  const Encoded: array of uint8 := Hex.Encode(SpanIdToBytes(Id)).Unwrap();
+  return Utf8.Decode(Encoded).Unwrap();
+end function;
+
+// Parse exactly 16 case-insensitive hexadecimal characters into a nonzero SpanId.
+public function ParseSpanId(Text: string): result of (SpanId, TraceError);
+ensures (Outcome: result of (SpanId, TraceError)): not Outcome.IsOk()
+  or IsValidSpanId(Outcome.Unwrap());
+begin
+  const Input: array of uint8 := Text.ToUtf8Bytes();
+  if Input.Length() <> 16 then
+    return Error(TraceError.InvalidId);
+  end if;
+
+  case Hex.Decode(Input) of
+    when Ok(const Raw: array of uint8):
+      return SpanIdFromBytes(Raw);
+    when Error(_):
+      return Error(TraceError.InvalidId);
+  end case;
+end function;
+
+// Generate a fresh nonzero TraceId using Supply, retrying boundedly if all zeros are returned.
+public function GenerateTraceId(
+  Supply: function(Count: int64): result of (array of uint8, Random.RandomError)
+): result of (TraceId, TraceError);
+ensures (Outcome: result of (TraceId, TraceError)): not Outcome.IsOk()
+  or IsValidTraceId(Outcome.Unwrap());
+begin
+  for Attempt: int64 := 1 to MaxRandomAttempts do
+    case Supply(16) of
+      when Error(const Cause: Random.RandomError):
+        return Error(TraceError.RandomUnavailable(Cause));
+      when Ok(const Raw: array of uint8):
+        if Raw.Length() <> 16 then
+          return Error(TraceError.InvalidId);
+        end if;
+
+        case TraceIdFromBytes(Raw) of
+          when Ok(const Id: TraceId):
+            return Ok(Id);
+          when Error(_):
+            null;
+        end case;
+    end case;
+  end for;
+
+  return Error(TraceError.InvalidId);
+end function;
+
+// Generate a fresh nonzero SpanId using Supply, retrying boundedly if all zeros are returned.
+public function GenerateSpanId(
+  Supply: function(Count: int64): result of (array of uint8, Random.RandomError)
+): result of (SpanId, TraceError);
+ensures (Outcome: result of (SpanId, TraceError)): not Outcome.IsOk()
+  or IsValidSpanId(Outcome.Unwrap());
+begin
+  for Attempt: int64 := 1 to MaxRandomAttempts do
+    case Supply(8) of
+      when Error(const Cause: Random.RandomError):
+        return Error(TraceError.RandomUnavailable(Cause));
+      when Ok(const Raw: array of uint8):
+        if Raw.Length() <> 8 then
+          return Error(TraceError.InvalidId);
+        end if;
+
+        case SpanIdFromBytes(Raw) of
+          when Ok(const Id: SpanId):
+            return Ok(Id);
+          when Error(_):
+            null;
+        end case;
+    end case;
+  end for;
+
+  return Error(TraceError.InvalidId);
+end function;
+
+end unit;
+

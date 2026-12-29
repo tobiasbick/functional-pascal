@@ -1,0 +1,977 @@
+// [Documentation](../../../../docs/pascal/std/diagnostics/benchmark.md)
+
+unit Std.Diagnostics.Benchmark;
+
+uses Std.Diagnostics.Benchmark.Stats as Stats;
+uses Std.Text.Json as Json;
+uses Std.Text.Json.Writer as Writer;
+uses Std.Time as Time;
+
+const ReportVersion: int64 := 1;
+const ReportFormat: string := 'fpas-diagnostics-benchmark';
+const RatioDefinition: string := 'candidate_divided_by_baseline';
+const ZeroBaselineReason: string := 'Baseline elapsed nanoseconds is zero';
+
+// Execution order used for one paired benchmark sample.
+public type PairOrder = enum
+  // Measure the baseline workload before the candidate workload.
+  BaselineFirst;
+  // Measure the candidate workload before the baseline workload.
+  CandidateFirst;
+end enum;
+
+// Peak memory reading attached to a benchmark report.
+public type MemoryCounter = enum
+  // The host or runtime did not provide a peak memory counter.
+  Unavailable;
+  // Measured peak memory usage in bytes.
+  Measured(Bytes: uint64);
+end enum;
+
+// Errors reported by benchmark configuration, clock access, and report encoding or decoding.
+public type BenchmarkError = error
+  // A benchmark name or numeric configuration value is invalid.
+  InvalidConfig(Reason: string);
+  // Reading the monotonic clock failed with `Cause`.
+  ClockUnavailable(Cause: Time.IoError);
+  // A serialized report is malformed, unsupported, or contains non-finite numbers.
+  InvalidReport(Reason: string);
+end error;
+
+// Min, median, MAD, max, and raw elapsed samples in nanoseconds.
+public type TimingSummary = record
+  // Median elapsed nanoseconds across the samples.
+  public MedianNs: uint64 := 0;
+  // Median absolute deviation from the median in nanoseconds.
+  public MadNs: uint64 := 0;
+  // Minimum elapsed nanoseconds across the samples.
+  public MinNs: uint64 := 0;
+  // Maximum elapsed nanoseconds across the samples.
+  public MaxNs: uint64 := 0;
+  // Individual elapsed nanoseconds in input order.
+  public SamplesNs: array of uint64 := [];
+end record;
+
+// Parameters controlling calibration, warmup, sampling, and checksum verification.
+public type BenchConfig = record
+  // Minimum target duration in nanoseconds for one calibration sample.
+  public MinSampleNs: uint64 := 5000000;
+  // Maximum iteration count allowed during calibration.
+  public MaxIterations: int64 := 10000000;
+  // Total time budget in nanoseconds for calibration and sampling.
+  public TimeBudgetNs: uint64 := 2000000000;
+  // Number of unrecorded warmup pairs executed before measured samples.
+  public WarmupPairs: int64 := 2;
+  // Maximum number of measured pairs to record.
+  public Samples: int64 := 7;
+  // Optional expected checksum that both baseline and candidate results must match.
+  public ExpectedChecksum: option of uint64 := None;
+end record;
+
+// Raw measurement recorded for one paired sample.
+public type Observation = record
+  // Zero-based index of the pair in execution order.
+  public SampleIndex: int64;
+  // Order in which baseline and candidate executed for this pair.
+  public Order: PairOrder;
+  // Shared iteration count executed by both members of this pair.
+  public Iterations: int64;
+  // Elapsed monotonic nanoseconds for the baseline member.
+  public BaselineNs: uint64;
+  // Elapsed monotonic nanoseconds for the candidate member.
+  public CandidateNs: uint64;
+  // Checksum returned by the baseline workload.
+  public BaselineChecksum: uint64;
+  // Checksum returned by the candidate workload.
+  public CandidateChecksum: uint64;
+  // True when checksum verification passed for this pair.
+  public Valid: boolean;
+  // Reason this pair was invalidated, or `None` when valid.
+  public InvalidReason: option of string := None;
+end record;
+
+// Per-operation timing distribution in nanoseconds per iteration.
+public type Distribution = record
+  // Number of valid observations included in this distribution.
+  public ValidCount: int64 := 0;
+  // Median elapsed nanoseconds per operation.
+  public MedianNsPerOp: float64 := 0.0;
+  // Median absolute deviation in nanoseconds per operation.
+  public MadNsPerOp: float64 := 0.0;
+  // Minimum elapsed nanoseconds per operation.
+  public MinNsPerOp: float64 := 0.0;
+  // Maximum elapsed nanoseconds per operation.
+  public MaxNsPerOp: float64 := 0.0;
+end record;
+
+// Paired ratio summary computed as candidate elapsed time divided by baseline elapsed time.
+public type RatioSummary = record
+  // Number of valid pairs with nonzero baseline time included in the ratio statistics.
+  public ValidPairs: int64 := 0;
+  // Number of valid pairs excluded because baseline elapsed nanoseconds was zero.
+  public ExcludedZeroDenominators: int64 := 0;
+  // Explicit exclusion reason when `ExcludedZeroDenominators > 0`, otherwise `None`.
+  public ExcludedReason: option of string := None;
+  // Median of `CandidateNs / BaselineNs`, or `None` when no valid ratio exists.
+  public MedianRatio: option of float64 := None;
+  // Minimum of `CandidateNs / BaselineNs`, or `None` when no valid ratio exists.
+  public MinRatio: option of float64 := None;
+  // Maximum of `CandidateNs / BaselineNs`, or `None` when no valid ratio exists.
+  public MaxRatio: option of float64 := None;
+  // Number of valid pairs with nonzero baseline where `CandidateNs < BaselineNs`.
+  public CandidateFasterPairs: int64 := 0;
+end record;
+
+// Summary derived exclusively from raw paired observations.
+public type PairSummary = record
+  // Baseline time-per-operation distribution over valid pairs.
+  public Baseline: Distribution;
+  // Candidate time-per-operation distribution over valid pairs.
+  public Candidate: Distribution;
+  // Paired ratio distribution defined as candidate time divided by baseline time.
+  public Ratio: RatioSummary;
+  // Number of observations marked invalid or with nonpositive iteration count.
+  public InvalidPairs: int64 := 0;
+end record;
+
+// Versioned paired benchmark report containing raw observations and their derived summary.
+public type PairReport = record
+  // Report schema version. Current version is `1`.
+  public Version: int64 := 1;
+  // Report format identifier (`'fpas-diagnostics-benchmark'`).
+  public Format: string := 'fpas-diagnostics-benchmark';
+  // Benchmark name.
+  public Name: string;
+  // Shared iteration count executed per member in each recorded pair.
+  public Iterations: int64;
+  // Number of unrecorded warmup pairs executed before measurement.
+  public WarmupPairs: int64;
+  // Peak memory reading for the run, or `MemoryCounter.Unavailable`.
+  public MemoryPeak: MemoryCounter := MemoryCounter.Unavailable;
+  // Raw observations recorded during the run.
+  public Observations: array of Observation;
+  // Summary derived from `Observations`.
+  public Summary: PairSummary;
+end record;
+
+type MeasuredMember = record
+  ElapsedNs: uint64;
+  Checksum: uint64;
+  FinishNs: uint64;
+end record;
+
+// Compute median, MAD, min, and max of nonempty unsigned nanosecond `Samples`.
+public function SummarizeTimings(Samples: array of uint64): TimingSummary;
+requires Samples.Length() > 0;
+ensures (Summary: TimingSummary): (Summary.MinNs <= Summary.MedianNs) and (Summary.MedianNs <=
+  Summary.MaxNs);
+begin
+  const Computed: Stats.TimingStats := Stats.ComputeTimings(Samples);
+  return TimingSummary(
+    MedianNs := Computed.MedianNs,
+    MadNs := Computed.MadNs,
+    MinNs := Computed.MinNs,
+    MaxNs := Computed.MaxNs,
+    SamplesNs := Samples
+  );
+end function;
+
+// Recompute per-operation distributions and paired ratios (`candidate / baseline`) from
+// `Observations`. Exclude invalid pairs and zero-baseline denominators from ratio statistics.
+public function SummarizeObservations(Observations: array of Observation): PairSummary;
+begin
+  var BaselineRates: array of float64 := [];
+  var CandidateRates: array of float64 := [];
+  var Ratios: array of float64 := [];
+  var InvalidPairs: int64 := 0;
+  var ExcludedZeroDenominators: int64 := 0;
+  var CandidateFasterPairs: int64 := 0;
+
+  for Obs: Observation in Observations do
+    if (not Obs.Valid) or (Obs.Iterations <= 0) then
+      InvalidPairs := InvalidPairs + 1;
+      continue;
+    end if;
+
+    const Ops: float64 := cast Obs.Iterations as float64;
+    const BaselineRate: float64 := (cast Obs.BaselineNs as float64) / Ops;
+    const CandidateRate: float64 := (cast Obs.CandidateNs as float64) / Ops;
+    BaselineRates := BaselineRates + [BaselineRate];
+    CandidateRates := CandidateRates + [CandidateRate];
+
+    if Obs.BaselineNs = 0 then
+      ExcludedZeroDenominators := ExcludedZeroDenominators + 1;
+    else
+      const PairRatio: float64 := (cast Obs.CandidateNs as float64) /
+        (cast Obs.BaselineNs as float64);
+      Ratios := Ratios + [PairRatio];
+      if Obs.CandidateNs < Obs.BaselineNs then
+        CandidateFasterPairs := CandidateFasterPairs + 1;
+      end if;
+    end if;
+  end for;
+
+  const BaselineStats: Stats.FloatStats := Stats.ComputeFloats(BaselineRates);
+  const CandidateStats: Stats.FloatStats := Stats.ComputeFloats(CandidateRates);
+  const RatioStats: Stats.FloatStats := Stats.ComputeFloats(Ratios);
+  const HasRatio: boolean := RatioStats.Count > 0;
+  const ExcludedReason: option of string := if ExcludedZeroDenominators > 0 then
+    Some(ZeroBaselineReason)
+  else
+    None
+  end if;
+
+  return PairSummary(
+    Baseline := Distribution(
+      ValidCount := BaselineStats.Count,
+      MedianNsPerOp := BaselineStats.Median,
+      MadNsPerOp := BaselineStats.Mad,
+      MinNsPerOp := BaselineStats.Min,
+      MaxNsPerOp := BaselineStats.Max
+    ),
+    Candidate := Distribution(
+      ValidCount := CandidateStats.Count,
+      MedianNsPerOp := CandidateStats.Median,
+      MadNsPerOp := CandidateStats.Mad,
+      MinNsPerOp := CandidateStats.Min,
+      MaxNsPerOp := CandidateStats.Max
+    ),
+    Ratio := RatioSummary(
+      ValidPairs := RatioStats.Count,
+      ExcludedZeroDenominators := ExcludedZeroDenominators,
+      ExcludedReason := ExcludedReason,
+      MedianRatio := if HasRatio then
+        Some(RatioStats.Median)
+      else
+        None
+      end if,
+      MinRatio := if HasRatio then
+        Some(RatioStats.Min)
+      else
+        None
+      end if,
+      MaxRatio := if HasRatio then
+        Some(RatioStats.Max)
+      else
+        None
+      end if,
+      CandidateFasterPairs := CandidateFasterPairs
+    ),
+    InvalidPairs := InvalidPairs
+  );
+end function;
+
+// Return a copy of `Report` with `Summary` recomputed from `Report.Observations`.
+public function Recompute(Report: PairReport): PairReport;
+begin
+  return Report with
+    Summary := SummarizeObservations(Report.Observations);
+  end with;
+end function;
+
+function ValidateConfig(Config: BenchConfig): option of BenchmarkError;
+begin
+  if Config.MinSampleNs = 0 then
+    return Some(BenchmarkError.InvalidConfig('MinSampleNs must be greater than zero'));
+  elsif Config.MaxIterations <= 0 then
+    return Some(BenchmarkError.InvalidConfig('MaxIterations must be greater than zero'));
+  elsif Config.TimeBudgetNs = 0 then
+    return Some(BenchmarkError.InvalidConfig('TimeBudgetNs must be greater than zero'));
+  elsif Config.WarmupPairs < 0 then
+    return Some(BenchmarkError.InvalidConfig('WarmupPairs must not be negative'));
+  elsif Config.Samples <= 0 then
+    return Some(BenchmarkError.InvalidConfig('Samples must be greater than zero'));
+  end if;
+
+  return None;
+end function;
+
+function ElapsedNs(StartNs: uint64; FinishNs: uint64): uint64;
+begin
+  if FinishNs >= StartNs then
+    return FinishNs - StartNs;
+  end if;
+
+  return 0;
+end function;
+
+function ReadClock(
+  Clock: function(): result of (uint64, Time.IoError)
+): result of (uint64, BenchmarkError);
+begin
+  case Clock() of
+    when Ok(const Stamp: uint64):
+      return Ok(Stamp);
+    when Error(const Cause: Time.IoError):
+      return Error(BenchmarkError.ClockUnavailable(Cause));
+  end case;
+end function;
+
+function MeasureMember of F(
+  Prepare: function(): F;
+  Work: function(Input: F; Iterations: int64): uint64;
+  Iterations: int64;
+  Clock: function(): result of (uint64, Time.IoError)
+): result of (MeasuredMember, BenchmarkError);
+begin
+  const Input: F := Prepare();
+  const StartNs: uint64 := try ReadClock(Clock);
+  const Checksum: uint64 := Work(Input, Iterations);
+  const FinishNs: uint64 := try ReadClock(Clock);
+
+  return Ok(
+    MeasuredMember(
+      ElapsedNs := ElapsedNs(StartNs, FinishNs),
+      Checksum := Checksum,
+      FinishNs := FinishNs
+    )
+  );
+end function;
+
+// Calibrate an iteration count for `Work` using the supplied monotonic `Clock`.
+// Double iterations starting at `1` until sample elapsed time reaches `Config.MinSampleNs`,
+// total calibration time reaches `Config.TimeBudgetNs`, or count reaches `Config.MaxIterations`.
+public function CalibrateWithClock of F(
+  Prepare: function(): F;
+  Work: function(Input: F; Iterations: int64): uint64;
+  Config: BenchConfig;
+  Clock: function(): result of (uint64, Time.IoError)
+): result of (int64, BenchmarkError);
+begin
+  case ValidateConfig(Config) of
+    when Some(const Cause: BenchmarkError):
+      return Error(Cause);
+    when None:
+      null;
+  end case;
+
+  const CalibrationStart: uint64 := try ReadClock(Clock);
+  var Iterations: int64 := 1;
+  while true do
+    const Sample: MeasuredMember := try MeasureMember(Prepare, Work, Iterations, Clock);
+    const TotalNs: uint64 := ElapsedNs(CalibrationStart, Sample.FinishNs);
+    if (Sample.ElapsedNs >= Config.MinSampleNs) or (Iterations >= Config.MaxIterations)
+      or (TotalNs >= Config.TimeBudgetNs)
+    then
+      return Ok(Iterations);
+    end if;
+
+    if Iterations > (Config.MaxIterations div 2) then
+      Iterations := Config.MaxIterations;
+    else
+      Iterations := Iterations * 2;
+    end if;
+  end while;
+
+  return Ok(Iterations);
+end function;
+
+// Calibrate an iteration count for `Work` using `Time.MonotonicNanoseconds`.
+public function Calibrate of F(
+  Prepare: function(): F;
+  Work: function(Input: F; Iterations: int64): uint64;
+  Config: BenchConfig
+): result of (int64, BenchmarkError);
+begin
+  return CalibrateWithClock(Prepare, Work, Config, Time.MonotonicNanoseconds);
+end function;
+
+// Run a paired benchmark using the supplied monotonic `Clock`.
+// Calibrate once with `Baseline`, run `Config.WarmupPairs`, and record alternating pairs with
+// fresh `Prepare()` inputs outside the timed intervals. Return a report with raw observations.
+public function CompareWithClock of F(
+  Name: string;
+  Prepare: function(): F;
+  Baseline: function(Input: F; Iterations: int64): uint64;
+  Candidate: function(Input: F; Iterations: int64): uint64;
+  Config: BenchConfig;
+  Clock: function(): result of (uint64, Time.IoError)
+): result of (PairReport, BenchmarkError);
+begin
+  if Name = '' then
+    return Error(BenchmarkError.InvalidConfig('Benchmark name must not be empty'));
+  end if;
+
+  case ValidateConfig(Config) of
+    when Some(const Cause: BenchmarkError):
+      return Error(Cause);
+    when None:
+      null;
+  end case;
+
+  const RunStartNs: uint64 := try ReadClock(Clock);
+  const Iterations: int64 := try CalibrateWithClock(Prepare, Baseline, Config, Clock);
+
+  for WarmupIndex: int64 := 0 to Config.WarmupPairs - 1 do
+    const BaselineInput: F := Prepare();
+    discard Baseline(BaselineInput, Iterations);
+    const CandidateInput: F := Prepare();
+    discard Candidate(CandidateInput, Iterations);
+  end for;
+
+  var Observations: array of Observation := [];
+  for SampleIndex: int64 := 0 to Config.Samples - 1 do
+    const Order: PairOrder := if (SampleIndex mod 2) = 0 then
+      PairOrder.BaselineFirst
+    else
+      PairOrder.CandidateFirst
+    end if;
+
+    var BaselineNs: uint64 := 0;
+    var CandidateNs: uint64 := 0;
+    var BaselineChecksum: uint64 := 0;
+    var CandidateChecksum: uint64 := 0;
+    var PairFinishNs: uint64 := RunStartNs;
+    case Order of
+      when PairOrder.BaselineFirst:
+        const First: MeasuredMember := try MeasureMember(Prepare, Baseline, Iterations, Clock);
+        const Second: MeasuredMember := try MeasureMember(Prepare, Candidate, Iterations, Clock);
+        BaselineNs := First.ElapsedNs;
+        BaselineChecksum := First.Checksum;
+        CandidateNs := Second.ElapsedNs;
+        CandidateChecksum := Second.Checksum;
+        PairFinishNs := Second.FinishNs;
+      when PairOrder.CandidateFirst:
+        const First: MeasuredMember := try MeasureMember(Prepare, Candidate, Iterations, Clock);
+        const Second: MeasuredMember := try MeasureMember(Prepare, Baseline, Iterations, Clock);
+        CandidateNs := First.ElapsedNs;
+        CandidateChecksum := First.Checksum;
+        BaselineNs := Second.ElapsedNs;
+        BaselineChecksum := Second.Checksum;
+        PairFinishNs := Second.FinishNs;
+    end case;
+
+    var Valid: boolean := true;
+    var InvalidReason: option of string := None;
+    case Config.ExpectedChecksum of
+      when Some(const Expected: uint64):
+        if BaselineChecksum <> Expected then
+          Valid := false;
+          InvalidReason := Some('Baseline checksum mismatch');
+        elsif CandidateChecksum <> Expected then
+          Valid := false;
+          InvalidReason := Some('Candidate checksum mismatch');
+        end if;
+      when None:
+        null;
+    end case;
+
+    if Valid and (BaselineChecksum <> CandidateChecksum) then
+      Valid := false;
+      InvalidReason := Some('Checksum mismatch between baseline and candidate');
+    end if;
+
+    Observations := Observations + [
+      Observation(
+        SampleIndex := SampleIndex,
+        Order := Order,
+        Iterations := Iterations,
+        BaselineNs := BaselineNs,
+        CandidateNs := CandidateNs,
+        BaselineChecksum := BaselineChecksum,
+        CandidateChecksum := CandidateChecksum,
+        Valid := Valid,
+        InvalidReason := InvalidReason
+      )
+    ];
+
+    if ElapsedNs(RunStartNs, PairFinishNs) >= Config.TimeBudgetNs then
+      break;
+    end if;
+  end for;
+
+  return Ok(
+    PairReport(
+      Version := ReportVersion,
+      Format := ReportFormat,
+      Name := Name,
+      Iterations := Iterations,
+      WarmupPairs := Config.WarmupPairs,
+      MemoryPeak := MemoryCounter.Unavailable,
+      Observations := Observations,
+      Summary := SummarizeObservations(Observations)
+    )
+  );
+end function;
+
+// Run a paired benchmark using `Time.MonotonicNanoseconds`.
+public function Compare of F(
+  Name: string;
+  Prepare: function(): F;
+  Baseline: function(Input: F; Iterations: int64): uint64;
+  Candidate: function(Input: F; Iterations: int64): uint64;
+  Config: BenchConfig
+): result of (PairReport, BenchmarkError);
+begin
+  return CompareWithClock(Name, Prepare, Baseline, Candidate, Config, Time.MonotonicNanoseconds);
+end function;
+
+function WrapWrite(
+  Outcome: result of (Writer.Value, Writer.WriteError)
+): result of (Writer.Value, BenchmarkError);
+begin
+  case Outcome of
+    when Ok(const Item: Writer.Value):
+      return Ok(Item);
+    when Error(const Cause: Writer.WriteError):
+      return Error(
+        BenchmarkError.InvalidReport(
+          case Cause of
+            when Writer.WriteError.DuplicateField(const Name: string): 'Duplicate JSON field: ' +
+              Name;
+            when Writer.WriteError.TooDeep: 'JSON nesting limit exceeded';
+          end case
+        )
+      );
+  end case;
+end function;
+
+function EncodeOrder(Order: PairOrder): string;
+begin
+  return case Order of
+    when PairOrder.BaselineFirst: 'baseline_first';
+    when PairOrder.CandidateFirst: 'candidate_first';
+  end case;
+end function;
+
+function DecodeOrder(Text: string): result of (PairOrder, BenchmarkError);
+begin
+  if Text = 'baseline_first' then
+    return Ok(PairOrder.BaselineFirst);
+  elsif Text = 'candidate_first' then
+    return Ok(PairOrder.CandidateFirst);
+  end if;
+
+  return Error(BenchmarkError.InvalidReport('Unknown pair order: ' + Text));
+end function;
+
+function EncodeOptionString(Value: option of string): Writer.Value;
+begin
+  return case Value of
+    when Some(const Text: string): Writer.String(Text);
+    when None: Writer.Null();
+  end case;
+end function;
+
+function EncodeFloat(Value: float64; FieldName: string): result of (Writer.Value, BenchmarkError);
+begin
+  if not Stats.IsFinite(Value) then
+    return Error(BenchmarkError.InvalidReport('Non-finite float value in field ' + FieldName));
+  end if;
+
+  return Ok(Writer.Real(cast Value as float128));
+end function;
+
+function EncodeOptionFloat(
+  Value: option of float64;
+  FieldName: string
+): result of (Writer.Value, BenchmarkError);
+begin
+  case Value of
+    when Some(const Number: float64):
+      return EncodeFloat(Number, FieldName);
+    when None:
+      return Ok(Writer.Null());
+  end case;
+end function;
+
+function EncodeMemoryPeak(Counter: MemoryCounter): result of (Writer.Value, BenchmarkError);
+begin
+  case Counter of
+    when MemoryCounter.Unavailable:
+      return WrapWrite(
+        Writer.Object([Writer.Field(Name := 'status', Item := Writer.String('unavailable'))])
+      );
+    when MemoryCounter.Measured(const Bytes: uint64):
+      return WrapWrite(
+        Writer.Object(
+          [
+            Writer.Field(Name := 'status', Item := Writer.String('measured')),
+            Writer.Field(Name := 'bytes', Item := Writer.Unsigned(cast Bytes as uint128))
+          ]
+        )
+      );
+  end case;
+end function;
+
+function EncodeObservation(Obs: Observation): result of (Writer.Value, BenchmarkError);
+begin
+  return WrapWrite(
+    Writer.Object(
+      [
+        Writer.Field(Name := 'sampleIndex', Item := Writer.Integer(cast Obs.SampleIndex as int128)),
+        Writer.Field(Name := 'order', Item := Writer.String(EncodeOrder(Obs.Order))),
+        Writer.Field(Name := 'iterations', Item := Writer.Integer(cast Obs.Iterations as int128)),
+        Writer.Field(Name := 'baselineNs', Item := Writer.Unsigned(cast Obs.BaselineNs as uint128)),
+        Writer.Field(
+          Name := 'candidateNs',
+          Item := Writer.Unsigned(cast Obs.CandidateNs as uint128)
+        ),
+        Writer.Field(
+          Name := 'baselineChecksum',
+          Item := Writer.Unsigned(cast Obs.BaselineChecksum as uint128)
+        ),
+        Writer.Field(
+          Name := 'candidateChecksum',
+          Item := Writer.Unsigned(cast Obs.CandidateChecksum as uint128)
+        ),
+        Writer.Field(Name := 'valid', Item := Writer.Boolean(Obs.Valid)),
+        Writer.Field(Name := 'invalidReason', Item := EncodeOptionString(Obs.InvalidReason))
+      ]
+    )
+  );
+end function;
+
+function EncodeDistribution(
+  Dist: Distribution;
+  Prefix: string
+): result of (Writer.Value, BenchmarkError);
+begin
+  const MedianVal: Writer.Value := try EncodeFloat(Dist.MedianNsPerOp, Prefix + '.medianNsPerOp');
+  const MadVal: Writer.Value := try EncodeFloat(Dist.MadNsPerOp, Prefix + '.madNsPerOp');
+  const MinVal: Writer.Value := try EncodeFloat(Dist.MinNsPerOp, Prefix + '.minNsPerOp');
+  const MaxVal: Writer.Value := try EncodeFloat(Dist.MaxNsPerOp, Prefix + '.maxNsPerOp');
+
+  return WrapWrite(
+    Writer.Object(
+      [
+        Writer.Field(Name := 'validCount', Item := Writer.Integer(cast Dist.ValidCount as int128)),
+        Writer.Field(Name := 'medianNsPerOp', Item := MedianVal),
+        Writer.Field(Name := 'madNsPerOp', Item := MadVal),
+        Writer.Field(Name := 'minNsPerOp', Item := MinVal),
+        Writer.Field(Name := 'maxNsPerOp', Item := MaxVal)
+      ]
+    )
+  );
+end function;
+
+function EncodeRatioSummary(Ratio: RatioSummary): result of (Writer.Value, BenchmarkError);
+begin
+  const MedianVal: Writer.Value := try EncodeOptionFloat(Ratio.MedianRatio, 'ratio.medianRatio');
+  const MinVal: Writer.Value := try EncodeOptionFloat(Ratio.MinRatio, 'ratio.minRatio');
+  const MaxVal: Writer.Value := try EncodeOptionFloat(Ratio.MaxRatio, 'ratio.maxRatio');
+
+  return WrapWrite(
+    Writer.Object(
+      [
+        Writer.Field(Name := 'validPairs', Item := Writer.Integer(cast Ratio.ValidPairs as int128)),
+        Writer.Field(
+          Name := 'excludedZeroDenominators',
+          Item := Writer.Integer(cast Ratio.ExcludedZeroDenominators as int128)
+        ),
+        Writer.Field(Name := 'excludedReason', Item := EncodeOptionString(Ratio.ExcludedReason)),
+        Writer.Field(Name := 'medianRatio', Item := MedianVal),
+        Writer.Field(Name := 'minRatio', Item := MinVal),
+        Writer.Field(Name := 'maxRatio', Item := MaxVal),
+        Writer.Field(
+          Name := 'candidateFasterPairs',
+          Item := Writer.Integer(cast Ratio.CandidateFasterPairs as int128)
+        )
+      ]
+    )
+  );
+end function;
+
+// Encode `Report` as a versioned JSON object containing raw observations and summary statistics.
+// Return `InvalidReport` when a floating-point field is non-finite or JSON encoding fails.
+public function ToJson(Report: PairReport): result of (string, BenchmarkError);
+begin
+  const MemoryVal: Writer.Value := try EncodeMemoryPeak(Report.MemoryPeak);
+  var ObsValues: array of Writer.Value := [];
+  for Obs: Observation in Report.Observations do
+    const Encoded: Writer.Value := try EncodeObservation(Obs);
+    ObsValues := ObsValues + [Encoded];
+  end for;
+
+  const ObservationsVal: Writer.Value := try WrapWrite(Writer.Array(ObsValues));
+  const BaselineVal: Writer.Value := try EncodeDistribution(Report.Summary.Baseline, 'baseline');
+  const CandidateVal: Writer.Value := try EncodeDistribution(Report.Summary.Candidate, 'candidate');
+  const RatioVal: Writer.Value := try EncodeRatioSummary(Report.Summary.Ratio);
+  const SummaryVal: Writer.Value := try WrapWrite(
+    Writer.Object(
+      [
+        Writer.Field(Name := 'baseline', Item := BaselineVal),
+        Writer.Field(Name := 'candidate', Item := CandidateVal),
+        Writer.Field(Name := 'ratio', Item := RatioVal),
+        Writer.Field(
+          Name := 'invalidPairs',
+          Item := Writer.Integer(cast Report.Summary.InvalidPairs as int128)
+        )
+      ]
+    )
+  );
+  const RootVal: Writer.Value := try WrapWrite(
+    Writer.Object(
+      [
+        Writer.Field(Name := 'version', Item := Writer.Integer(cast Report.Version as int128)),
+        Writer.Field(Name := 'format', Item := Writer.String(Report.Format)),
+        Writer.Field(Name := 'name', Item := Writer.String(Report.Name)),
+        Writer.Field(
+          Name := 'iterations',
+          Item := Writer.Integer(cast Report.Iterations as int128)
+        ),
+        Writer.Field(
+          Name := 'warmupPairs',
+          Item := Writer.Integer(cast Report.WarmupPairs as int128)
+        ),
+        Writer.Field(Name := 'ratioDefinition', Item := Writer.String(RatioDefinition)),
+        Writer.Field(Name := 'memoryPeak', Item := MemoryVal),
+        Writer.Field(Name := 'observations', Item := ObservationsVal),
+        Writer.Field(Name := 'summary', Item := SummaryVal)
+      ]
+    )
+  );
+
+  return Ok(Writer.Finish(RootVal));
+end function;
+
+function RequireField(
+  Doc: Json.JsonDocument;
+  ObjIndex: int64;
+  Name: string
+): result of (int64, BenchmarkError);
+begin
+  case Json.Field(Doc, ObjIndex, Name) of
+    when Some(const Index: int64):
+      return Ok(Index);
+    when None:
+      return Error(BenchmarkError.InvalidReport('Missing required field: ' + Name));
+  end case;
+end function;
+
+function RequireString(
+  Doc: Json.JsonDocument;
+  ObjIndex: int64;
+  Name: string
+): result of (string, BenchmarkError);
+begin
+  const FieldIndex: int64 := try RequireField(Doc, ObjIndex, Name);
+  case Doc.GetNode(FieldIndex).Value of
+    when Json.JsonValue.StringValue(const Text: string):
+      return Ok(Text);
+    when Json.JsonValue.NullValue, Json.JsonValue.BoolValue(_), Json.JsonValue.NumberValue(_), Json.JsonValue.ArrayValue(_), Json.JsonValue.ObjectValue(_, _):
+      return Error(BenchmarkError.InvalidReport('Expected string for field: ' + Name));
+  end case;
+end function;
+
+function RequireOptionString(
+  Doc: Json.JsonDocument;
+  ObjIndex: int64;
+  Name: string
+): result of (option of string, BenchmarkError);
+begin
+  const FieldIndex: int64 := try RequireField(Doc, ObjIndex, Name);
+  case Doc.GetNode(FieldIndex).Value of
+    when Json.JsonValue.NullValue:
+      return Ok(None);
+    when Json.JsonValue.StringValue(const Text: string):
+      return Ok(Some(Text));
+    when Json.JsonValue.BoolValue(_), Json.JsonValue.NumberValue(_), Json.JsonValue.ArrayValue(_), Json.JsonValue.ObjectValue(_, _):
+      return Error(BenchmarkError.InvalidReport('Expected string or null for field: ' + Name));
+  end case;
+end function;
+
+function RequireInt64(
+  Doc: Json.JsonDocument;
+  ObjIndex: int64;
+  Name: string
+): result of (int64, BenchmarkError);
+begin
+  const FieldIndex: int64 := try RequireField(Doc, ObjIndex, Name);
+  case Json.TryToInt64(Doc.GetNode(FieldIndex).Value) of
+    when Some(const Number: int64):
+      return Ok(Number);
+    when None:
+      return Error(BenchmarkError.InvalidReport('Expected int64 for field: ' + Name));
+  end case;
+end function;
+
+function RequireUInt64(
+  Doc: Json.JsonDocument;
+  ObjIndex: int64;
+  Name: string
+): result of (uint64, BenchmarkError);
+begin
+  const FieldIndex: int64 := try RequireField(Doc, ObjIndex, Name);
+  case Json.TryToUInt64(Doc.GetNode(FieldIndex).Value) of
+    when Some(const Number: uint64):
+      return Ok(Number);
+    when None:
+      return Error(BenchmarkError.InvalidReport('Expected uint64 for field: ' + Name));
+  end case;
+end function;
+
+function RequireBool(
+  Doc: Json.JsonDocument;
+  ObjIndex: int64;
+  Name: string
+): result of (boolean, BenchmarkError);
+begin
+  const FieldIndex: int64 := try RequireField(Doc, ObjIndex, Name);
+  case Doc.GetNode(FieldIndex).Value of
+    when Json.JsonValue.BoolValue(const Flag: boolean):
+      return Ok(Flag);
+    when Json.JsonValue.NullValue, Json.JsonValue.NumberValue(_), Json.JsonValue.StringValue(_), Json.JsonValue.ArrayValue(_), Json.JsonValue.ObjectValue(_, _):
+      return Error(BenchmarkError.InvalidReport('Expected boolean for field: ' + Name));
+  end case;
+end function;
+
+function DecodeMemoryPeak(
+  Doc: Json.JsonDocument;
+  ObjIndex: int64
+): result of (MemoryCounter, BenchmarkError);
+begin
+  const Status: string := try RequireString(Doc, ObjIndex, 'status');
+  if Status = 'unavailable' then
+    return Ok(MemoryCounter.Unavailable);
+  elsif Status = 'measured' then
+    const Bytes: uint64 := try RequireUInt64(Doc, ObjIndex, 'bytes');
+    return Ok(MemoryCounter.Measured(Bytes));
+  end if;
+
+  return Error(BenchmarkError.InvalidReport('Unknown memoryPeak status: ' + Status));
+end function;
+
+function DecodeObservation(
+  Doc: Json.JsonDocument;
+  ItemIndex: int64
+): result of (Observation, BenchmarkError);
+begin
+  case Doc.GetNode(ItemIndex).Value of
+    when Json.JsonValue.ObjectValue(_, _):
+      null;
+    when Json.JsonValue.NullValue, Json.JsonValue.BoolValue(_), Json.JsonValue.NumberValue(_), Json.JsonValue.StringValue(_), Json.JsonValue.ArrayValue(_):
+      return Error(BenchmarkError.InvalidReport('Expected observation object'));
+  end case;
+
+  const SampleIndex: int64 := try RequireInt64(Doc, ItemIndex, 'sampleIndex');
+  const OrderText: string := try RequireString(Doc, ItemIndex, 'order');
+  const Order: PairOrder := try DecodeOrder(OrderText);
+  const Iterations: int64 := try RequireInt64(Doc, ItemIndex, 'iterations');
+  const BaselineNs: uint64 := try RequireUInt64(Doc, ItemIndex, 'baselineNs');
+  const CandidateNs: uint64 := try RequireUInt64(Doc, ItemIndex, 'candidateNs');
+  const BaselineChecksum: uint64 := try RequireUInt64(Doc, ItemIndex, 'baselineChecksum');
+  const CandidateChecksum: uint64 := try RequireUInt64(Doc, ItemIndex, 'candidateChecksum');
+  const Valid: boolean := try RequireBool(Doc, ItemIndex, 'valid');
+  const InvalidReason: option of string := try RequireOptionString(
+    Doc,
+    ItemIndex,
+    'invalidReason'
+  );
+
+  return Ok(
+    Observation(
+      SampleIndex := SampleIndex,
+      Order := Order,
+      Iterations := Iterations,
+      BaselineNs := BaselineNs,
+      CandidateNs := CandidateNs,
+      BaselineChecksum := BaselineChecksum,
+      CandidateChecksum := CandidateChecksum,
+      Valid := Valid,
+      InvalidReason := InvalidReason
+    )
+  );
+end function;
+
+function ParseDocument(Data: array of uint8): result of (Json.JsonDocument, BenchmarkError);
+begin
+  case Json.Parse(Data) of
+    when Ok(const Parsed: Json.JsonDocument):
+      return Ok(Parsed);
+    when Error(const Cause: Json.ParseError):
+      return Error(
+        BenchmarkError.InvalidReport(
+          case Cause of
+            when Json.ParseError.Invalid(_, const Message: string): 'Invalid JSON: ' + Message;
+          end case
+        )
+      );
+  end case;
+end function;
+
+function RequireArray(
+  Doc: Json.JsonDocument;
+  ObjIndex: int64;
+  Name: string
+): result of (array of int64, BenchmarkError);
+begin
+  const FieldIndex: int64 := try RequireField(Doc, ObjIndex, Name);
+  case Doc.GetNode(FieldIndex).Value of
+    when Json.JsonValue.ArrayValue(const Items: array of int64):
+      return Ok(Items);
+    when Json.JsonValue.NullValue, Json.JsonValue.BoolValue(_), Json.JsonValue.NumberValue(_), Json.JsonValue.StringValue(_), Json.JsonValue.ObjectValue(_, _):
+      return Error(BenchmarkError.InvalidReport('Expected array for field: ' + Name));
+  end case;
+end function;
+
+// Decode a versioned benchmark report from UTF-8 JSON bytes in `Data`.
+// Always recompute `Summary` from the saved raw observations.
+public function FromJson(Data: array of uint8): result of (PairReport, BenchmarkError);
+begin
+  const Doc: Json.JsonDocument := try ParseDocument(Data);
+
+  case Doc.GetNode(Doc.Root).Value of
+    when Json.JsonValue.ObjectValue(_, _):
+      null;
+    when Json.JsonValue.NullValue, Json.JsonValue.BoolValue(_), Json.JsonValue.NumberValue(_), Json.JsonValue.StringValue(_), Json.JsonValue.ArrayValue(_):
+      return Error(BenchmarkError.InvalidReport('Expected a JSON object at document root'));
+  end case;
+
+  const Version: int64 := try RequireInt64(Doc, Doc.Root, 'version');
+  if Version <> ReportVersion then
+    return Error(BenchmarkError.InvalidReport('Unsupported report version'));
+  end if;
+
+  const Format: string := try RequireString(Doc, Doc.Root, 'format');
+  if Format <> ReportFormat then
+    return Error(BenchmarkError.InvalidReport('Unsupported report format: ' + Format));
+  end if;
+
+  const Name: string := try RequireString(Doc, Doc.Root, 'name');
+  if Name = '' then
+    return Error(BenchmarkError.InvalidReport('Report name must not be empty'));
+  end if;
+
+  const Iterations: int64 := try RequireInt64(Doc, Doc.Root, 'iterations');
+  if Iterations < 0 then
+    return Error(BenchmarkError.InvalidReport('Report iterations must not be negative'));
+  end if;
+
+  const WarmupPairs: int64 := try RequireInt64(Doc, Doc.Root, 'warmupPairs');
+  if WarmupPairs < 0 then
+    return Error(BenchmarkError.InvalidReport('Report warmupPairs must not be negative'));
+  end if;
+
+  const RatioDef: string := try RequireString(Doc, Doc.Root, 'ratioDefinition');
+  if RatioDef <> RatioDefinition then
+    return Error(BenchmarkError.InvalidReport('Unsupported ratioDefinition: ' + RatioDef));
+  end if;
+
+  const MemoryIndex: int64 := try RequireField(Doc, Doc.Root, 'memoryPeak');
+  const MemoryPeak: MemoryCounter := try DecodeMemoryPeak(Doc, MemoryIndex);
+
+  const ObsItems: array of int64 := try RequireArray(Doc, Doc.Root, 'observations');
+
+  var Observations: array of Observation := [];
+  for ItemIndex: int64 in ObsItems do
+    const Obs: Observation := try DecodeObservation(Doc, ItemIndex);
+    Observations := Observations + [Obs];
+  end for;
+
+  return Ok(
+    PairReport(
+      Version := Version,
+      Format := Format,
+      Name := Name,
+      Iterations := Iterations,
+      WarmupPairs := WarmupPairs,
+      MemoryPeak := MemoryPeak,
+      Observations := Observations,
+      Summary := SummarizeObservations(Observations)
+    )
+  );
+end function;
+
+end unit;
+

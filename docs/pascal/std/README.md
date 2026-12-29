@@ -66,6 +66,9 @@ Build and run the [standard library examples](../../../examples/std/README.md). 
 | [Std.Crypto.Hash](crypto/hash.md) | Compute SHA-256 of bytes or a file |
 | [Std.Crypto.Hmac](crypto/hmac.md) | Authenticate bytes with HMAC-SHA-256 |
 | [Std.Crypto.Random](crypto/random.md) | Read cryptographically secure random bytes |
+| [Std.Diagnostics.Benchmark](diagnostics/benchmark.md) | Calibrate paired benchmarks, compute ratios and serialize versioned JSON reports |
+| [Std.Diagnostics.Log](diagnostics/log.md) | Emit structured text or JSON Lines log events with filtering and redaction |
+| [Std.Diagnostics.Trace](diagnostics/trace.md) | Track monotonic trace spans with nonzero IDs and explicit task context |
 | [Std.Encoding.Base32](encoding/base32.md) | Encode and decode RFC 4648 Base32 in chunks |
 | [Std.Encoding.Base64](encoding/base64.md) | Encode and decode Base64 in chunks |
 | [Std.Encoding.Hex](encoding/hex.md) | Encode and decode hexadecimal ASCII bytes in chunks |

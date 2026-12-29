@@ -1,0 +1,459 @@
+// [Documentation](../../../../../docs/pascal/std/diagnostics/log.md)
+
+unit Std.Diagnostics.Log.Format;
+
+uses Std.Bytes.Binary as Binary;
+uses Std.Encoding.Hex as Hex;
+uses Std.Io.Fs as Fs;
+uses Std.Text.Builder as Builder;
+uses Std.Text.Format as TextFormat;
+uses Std.Text.Json.Writer as JsonWriter;
+uses Std.Text.Utf8 as Utf8;
+uses Std.Time as Time;
+uses Std.Time.Zones as Zones;
+
+// Maximum supported encoded event size in bytes.
+public const MaxAllowedEventBytes: int64 := 65536;
+
+// Replacement text emitted for fields marked sensitive.
+public const RedactedText: string := '[REDACTED]';
+
+// Ordered log severity levels from least to most severe.
+public type Severity = enum
+  // Fine-grained diagnostic detail.
+  Trace;
+  // Debugging information for development and triage.
+  Debug;
+  // Routine lifecycle and progress events.
+  Info;
+  // Unexpected situations that do not stop the operation.
+  Warn;
+  // Failed operations that require attention. (Named Err because Error is a reserved keyword.)
+  Err;
+  // Unrecoverable failures that threaten the process.
+  Fatal;
+end enum;
+
+// Supported structured field value kinds.
+public type FieldValue = enum
+  // UTF-8 string value.
+  Text(Value: string);
+  // Boolean value.
+  Bool(Value: boolean);
+  // Signed 64-bit integer value.
+  Signed(Value: int64);
+  // Unsigned 64-bit integer value.
+  Unsigned(Value: uint64);
+  // Finite IEEE 754 binary64 floating-point value.
+  Real(Value: float64);
+end enum;
+
+// A named structured field attached to a log event.
+public type Field = record
+  // Field name. Duplicate names within one event are rejected.
+  public Name: string;
+  // Field payload. Ignored when Sensitive is true.
+  public Value: FieldValue;
+  // When true, emit '[REDACTED]' instead of formatting Value.
+  public Sensitive: boolean := false;
+end record;
+
+// Copyable trace and span identifier pair attached to a log event.
+public type TraceRef = record
+  // Most significant 64 bits of the 16-byte trace ID.
+  public TraceHigh: uint64;
+  // Least significant 64 bits of the 16-byte trace ID.
+  public TraceLow: uint64;
+  // 8-byte span ID.
+  public SpanId: uint64;
+end record;
+
+// One structured log event ready for encoding and delivery.
+public type Event = record
+  // Event timestamp on the Unix time scale, formatted as UTC RFC 3339.
+  public Timestamp: Time.Instant;
+  // Event severity level.
+  public Level: Severity;
+  // Logical emitter category or subsystem name.
+  public Category: string;
+  // Human-readable event message.
+  public Message: string;
+  // Optional trace and span identifiers formatted at the output boundary.
+  public Trace: option of TraceRef := None;
+  // Ordered user fields, emitted separately from event metadata.
+  public Fields: array of Field := [];
+end record;
+
+// Output encoding format for a log destination.
+public type FormatKind = enum
+  // Single-line human-readable text ending with LF.
+  Text;
+  // Compact UTF-8 JSON object per event ending with LF.
+  JsonLines;
+end enum;
+
+// Failure reported by configuration, encoding, clock, or destination operations.
+public type LogError = error
+  // Invalid configuration or unsupported operation for a destination kind.
+  InvalidConfig(Reason: string);
+  // An event repeats the field Name.
+  DuplicateField(Name: string);
+  // The encoded event byte length exceeds Limit.
+  EventTooLarge(Actual: int64; Limit: int64);
+  // Timestamp, identifier, number, or JSON encoding failed.
+  EncodingFailed(Reason: string);
+  // The configured clock failed to produce a timestamp.
+  ClockUnavailable(Cause: Time.IoError);
+  // A bounded memory destination cannot accept Required additional bytes.
+  DestinationFull(Used: int64; Required: int64; Capacity: int64);
+  // The writer accepted fewer bytes than Expected; the event is not retried.
+  PartialWrite(Written: uint64; Expected: uint64);
+  // The underlying writer reported an I/O error.
+  Io(Cause: Fs.IoError);
+  // Flushing the destination failed.
+  FlushFailed(Cause: Fs.IoError);
+  // The destination or its owning session is closed.
+  Closed;
+end error;
+
+// Return the numeric rank of Level for minimum-severity comparisons.
+public function SeverityRank(Level: Severity): int64;
+begin
+  return case Level of
+    when Severity.Trace: 0;
+    when Severity.Debug: 1;
+    when Severity.Info: 2;
+    when Severity.Warn: 3;
+    when Severity.Err: 4;
+    when Severity.Fatal: 5;
+  end case;
+end function;
+
+function SeverityLower(Level: Severity): string;
+begin
+  return case Level of
+    when Severity.Trace: 'trace';
+    when Severity.Debug: 'debug';
+    when Severity.Info: 'info';
+    when Severity.Warn: 'warn';
+    when Severity.Err: 'error';
+    when Severity.Fatal: 'fatal';
+  end case;
+end function;
+
+function SeverityUpper(Level: Severity): string;
+begin
+  return case Level of
+    when Severity.Trace: 'TRACE';
+    when Severity.Debug: 'DEBUG';
+    when Severity.Info: 'INFO';
+    when Severity.Warn: 'WARN';
+    when Severity.Err: 'ERROR';
+    when Severity.Fatal: 'FATAL';
+  end case;
+end function;
+
+// Validate that MaxEventBytes lies within 1..65536.
+public function ValidateMaxEventBytes(MaxEventBytes: int64): result of (int64, LogError);
+begin
+  if (MaxEventBytes < 1) or (MaxEventBytes > MaxAllowedEventBytes) then
+    return Error(LogError.InvalidConfig('MaxEventBytes must be between 1 and 65536'));
+  end if;
+
+  return Ok(MaxEventBytes);
+end function;
+
+function CheckUniqueFields(Fields: array of Field): result of (boolean, LogError);
+begin
+  for Index: int64 := 0 to Fields.Length() - 1 do
+    const Name: string := Fields[Index].Name;
+    for Prior: int64 := 0 to Index - 1 do
+      if Fields[Prior].Name = Name then
+        return Error(LogError.DuplicateField(Name));
+      end if;
+    end for;
+  end for;
+
+  return Ok(true);
+end function;
+
+function IsFiniteFloat64(Value: float64): boolean;
+begin
+  return (Value = Value) and (Value - Value = 0.0);
+end function;
+
+function FormatTimestamp(Moment: Time.Instant): result of (string, LogError);
+begin
+  if (Moment.Fraction < 0) or (Moment.Fraction >= 1000000000) then
+    return Error(LogError.EncodingFailed('Timestamp fraction out of range'));
+  end if;
+
+  const UtcValue: Zones.OffsetDateTime := Zones.OffsetDateTime(
+    Moment := Moment,
+    Offset := Some(Zones.UtcOffset(Seconds := 0))
+  );
+  case Zones.FormatRfc3339(UtcValue) of
+    when Ok(const Text: string):
+      return Ok(Text);
+    when Error(_):
+      return Error(LogError.EncodingFailed('Could not format UTC RFC 3339 timestamp'));
+  end case;
+end function;
+
+function HexFromBytes(Raw: array of uint8): result of (string, LogError);
+begin
+  case Hex.Encode(Raw) of
+    when Error(_):
+      return Error(LogError.EncodingFailed('Could not encode identifier bytes as hex'));
+    when Ok(const Encoded: array of uint8):
+      case Utf8.Decode(Encoded) of
+        when Ok(const Text: string):
+          return Ok(Text);
+        when Error(_):
+          return Error(LogError.EncodingFailed('Could not decode hex identifier text'));
+      end case;
+  end case;
+end function;
+
+function FormatTraceId(Ref: TraceRef): result of (string, LogError);
+begin
+  var Writer: Binary.Writer := Binary.NewWriter();
+  if Binary.WriteU64(var Writer, Ref.TraceHigh, Binary.ByteOrder.BigEndian) is Error(_) then
+    return Error(LogError.EncodingFailed('Could not serialize trace ID high bits'));
+  end if;
+
+  if Binary.WriteU64(var Writer, Ref.TraceLow, Binary.ByteOrder.BigEndian) is Error(_) then
+    return Error(LogError.EncodingFailed('Could not serialize trace ID low bits'));
+  end if;
+
+  return HexFromBytes(Binary.Finish(Writer));
+end function;
+
+function FormatSpanId(Ref: TraceRef): result of (string, LogError);
+begin
+  var Writer: Binary.Writer := Binary.NewWriter();
+  if Binary.WriteU64(var Writer, Ref.SpanId, Binary.ByteOrder.BigEndian) is Error(_) then
+    return Error(LogError.EncodingFailed('Could not serialize span ID'));
+  end if;
+
+  return HexFromBytes(Binary.Finish(Writer));
+end function;
+
+function EscapeText(Content: string; Quote: boolean): string;
+begin
+  const Bytes: array of uint8 := Content.ToUtf8Bytes();
+  const HexDigits: string := '0123456789abcdef';
+  var Output: Builder.Buffer := Builder.Empty();
+  var Start: int64 := 0;
+  if Quote then
+    Builder.Append(var Output, '"');
+  end if;
+
+  for At: int64 := 0 to Bytes.Length() - 1 do
+    const Code: int64 := cast Bytes[At] as int64;
+    if (Code >= 32) and (Code <> 34) and (Code <> 92) then
+      continue;
+    end if;
+
+    if At > Start then
+      Builder.Append(var Output, Utf8.DecodeSlice(Bytes, Start, At - Start).Unwrap());
+    end if;
+
+    if Code = 9 then
+      Builder.Append(var Output, '\t');
+    elsif Code = 10 then
+      Builder.Append(var Output, '\n');
+    elsif Code = 13 then
+      Builder.Append(var Output, '\r');
+    elsif Code = 34 then
+      Builder.Append(var Output, '\"');
+    elsif Code = 92 then
+      Builder.Append(var Output, '\\');
+    else
+      Builder.Append(
+        var Output,
+        '\u00' + cast HexDigits[Code div 16] as string + cast HexDigits[Code mod 16] as string
+      );
+    end if;
+
+    Start := At + 1;
+  end for;
+
+  if Start < Bytes.Length() then
+    Builder.Append(var Output, Utf8.DecodeSlice(Bytes, Start, Bytes.Length() - Start).Unwrap());
+  end if;
+
+  if Quote then
+    Builder.Append(var Output, '"');
+  end if;
+
+  return Builder.Finish(Output);
+end function;
+
+function EncodeTextFieldValue(Item: Field): result of (string, LogError);
+begin
+  if Item.Sensitive then
+    return Ok(RedactedText);
+  end if;
+
+  case Item.Value of
+    when FieldValue.Text(const Value: string):
+      return Ok(EscapeText(Value, true));
+    when FieldValue.Bool(const Value: boolean):
+      return Ok(
+        if Value then
+          'true'
+        else
+          'false'
+        end if
+      );
+    when FieldValue.Signed(const Value: int64):
+      return Ok(TextFormat.Int64(Value, TextFormat.Radix.Decimal));
+    when FieldValue.Unsigned(const Value: uint64):
+      return Ok(TextFormat.UInt64(Value, TextFormat.Radix.Decimal));
+    when FieldValue.Real(const Value: float64):
+      if not IsFiniteFloat64(Value) then
+        return Error(LogError.EncodingFailed('Floating-point field must be finite: ' + Item.Name));
+      end if;
+
+      return Ok(TextFormat.Float64(Value, TextFormat.RealStyle.RoundTrip));
+  end case;
+end function;
+
+function EncodeTextLine(Item: Event; TimestampText: string): result of (array of uint8, LogError);
+begin
+  var Output: Builder.Buffer := Builder.Empty();
+  Builder.Append(var Output, TimestampText);
+  Builder.Append(var Output, ' ');
+  Builder.Append(var Output, SeverityUpper(Item.Level));
+  Builder.Append(var Output, ' ');
+  Builder.Append(var Output, EscapeText(Item.Category, false));
+  Builder.Append(var Output, ' ');
+  Builder.Append(var Output, EscapeText(Item.Message, true));
+
+  case Item.Trace of
+    when Some(const Ref: TraceRef):
+      const TraceHex: string := try FormatTraceId(Ref);
+      const SpanHex: string := try FormatSpanId(Ref);
+      Builder.Append(var Output, ' trace=');
+      Builder.Append(var Output, TraceHex);
+      Builder.Append(var Output, ' span=');
+      Builder.Append(var Output, SpanHex);
+    when None:
+      null;
+  end case;
+
+  if Item.Fields.Length() > 0 then
+    Builder.Append(var Output, ' |');
+    for Entry: Field in Item.Fields do
+      const Formatted: string := try EncodeTextFieldValue(Entry);
+      Builder.Append(var Output, ' ');
+      Builder.Append(var Output, EscapeText(Entry.Name, false));
+      Builder.Append(var Output, '=');
+      Builder.Append(var Output, Formatted);
+    end for;
+  end if;
+
+  Builder.Append(var Output, #10);
+  return Ok(Builder.Finish(Output).ToUtf8Bytes());
+end function;
+
+function EncodeJsonFieldValue(Item: Field): result of (JsonWriter.Value, LogError);
+begin
+  if Item.Sensitive then
+    return Ok(JsonWriter.String(RedactedText));
+  end if;
+
+  case Item.Value of
+    when FieldValue.Text(const Value: string):
+      return Ok(JsonWriter.String(Value));
+    when FieldValue.Bool(const Value: boolean):
+      return Ok(JsonWriter.Boolean(Value));
+    when FieldValue.Signed(const Value: int64):
+      return Ok(JsonWriter.Integer(cast Value as int128));
+    when FieldValue.Unsigned(const Value: uint64):
+      return Ok(JsonWriter.Unsigned(cast Value as uint128));
+    when FieldValue.Real(const Value: float64):
+      if not IsFiniteFloat64(Value) then
+        return Error(LogError.EncodingFailed('Floating-point field must be finite: ' + Item.Name));
+      end if;
+
+      const Wide: float128 := cast Value as float128;
+      if not ((Wide = Wide) and (Wide - Wide = 0.0)) then
+        return Error(LogError.EncodingFailed('Floating-point field must be finite: ' + Item.Name));
+      end if;
+
+      return Ok(JsonWriter.Real(Wide));
+  end case;
+end function;
+
+function BuildJsonObject(
+  Entries: array of JsonWriter.Field
+): result of (JsonWriter.Value, LogError);
+begin
+  case JsonWriter.Object(Entries) of
+    when Ok(const Value: JsonWriter.Value):
+      return Ok(Value);
+    when Error(JsonWriter.WriteError.DuplicateField(const Name: string)):
+      return Error(LogError.DuplicateField(Name));
+    when Error(JsonWriter.WriteError.TooDeep):
+      return Error(LogError.EncodingFailed('JSON object exceeded nesting limit'));
+  end case;
+end function;
+
+function EncodeJsonLine(Item: Event; TimestampText: string): result of (array of uint8, LogError);
+begin
+  var UserFields: array of JsonWriter.Field := [];
+  for Entry: Field in Item.Fields do
+    const Encoded: JsonWriter.Value := try EncodeJsonFieldValue(Entry);
+    UserFields := UserFields + [JsonWriter.Field(Name := Entry.Name, Item := Encoded)];
+  end for;
+
+  const FieldsObj: JsonWriter.Value := try BuildJsonObject(UserFields);
+  var RootFields: array of JsonWriter.Field := [
+    JsonWriter.Field(Name := 'time', Item := JsonWriter.String(TimestampText)),
+    JsonWriter.Field(Name := 'severity', Item := JsonWriter.String(SeverityLower(Item.Level))),
+    JsonWriter.Field(Name := 'category', Item := JsonWriter.String(Item.Category)),
+    JsonWriter.Field(Name := 'message', Item := JsonWriter.String(Item.Message))
+  ];
+  case Item.Trace of
+    when Some(const Ref: TraceRef):
+      const TraceHex: string := try FormatTraceId(Ref);
+      const SpanHex: string := try FormatSpanId(Ref);
+      RootFields := RootFields + [
+        JsonWriter.Field(Name := 'traceId', Item := JsonWriter.String(TraceHex)),
+        JsonWriter.Field(Name := 'spanId', Item := JsonWriter.String(SpanHex))
+      ];
+    when None:
+      null;
+  end case;
+
+  RootFields := RootFields + [JsonWriter.Field(Name := 'fields', Item := FieldsObj)];
+  const RootObj: JsonWriter.Value := try BuildJsonObject(RootFields);
+  return Ok((JsonWriter.Finish(RootObj) + #10).ToUtf8Bytes());
+end function;
+
+// Encode Item completely into UTF-8 bytes using Style, enforcing uniqueness, redaction, and limit.
+public function EncodeEvent(
+  Item: Event;
+  Style: FormatKind;
+  MaxEventBytes: int64
+): result of (array of uint8, LogError);
+begin
+  const Limit: int64 := try ValidateMaxEventBytes(MaxEventBytes);
+  discard try CheckUniqueFields(Item.Fields);
+  const TimestampText: string := try FormatTimestamp(Item.Timestamp);
+  const Payload: array of uint8 := case Style of
+    when FormatKind.Text: try EncodeTextLine(Item, TimestampText);
+    when FormatKind.JsonLines: try EncodeJsonLine(Item, TimestampText);
+  end case;
+
+  if Payload.Length() > Limit then
+    return Error(LogError.EventTooLarge(Payload.Length(), Limit));
+  end if;
+
+  return Ok(Payload);
+end function;
+
+end unit;
+

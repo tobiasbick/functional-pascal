@@ -1,0 +1,331 @@
+// [Documentation](../../../../docs/pascal/std/diagnostics/log.md)
+
+unit Std.Diagnostics.Log;
+
+uses Std.Diagnostics.Log.Format as LogFormat;
+uses Std.Diagnostics.Log.Sink as LogSink;
+uses Std.Io.Fs as Fs;
+uses Std.Time as Time;
+
+// Ordered log severity levels from Trace through Fatal.
+public type Severity = LogFormat.Severity;
+
+// Supported structured field value kinds.
+public type FieldValue = LogFormat.FieldValue;
+
+// Named structured field attached to a log event.
+public type Field = LogFormat.Field;
+
+// Copyable trace and span identifier pair attached to a log event.
+public type TraceRef = LogFormat.TraceRef;
+
+// One structured log event ready for encoding and delivery.
+public type Event = LogFormat.Event;
+
+// Output encoding format for a log destination.
+public type FormatKind = LogFormat.FormatKind;
+
+// Failure reported by configuration, encoding, clock, or destination operations.
+public type LogError = LogFormat.LogError;
+
+// Configuration for a bounded in-memory log destination.
+public type MemoryOptions = LogSink.MemoryOptions;
+
+// Configuration for a file-backed JSON Lines log session.
+public type FileOptions = LogSink.FileOptions;
+
+// Configuration for a standard-error text log destination.
+public type StderrOptions = LogSink.StderrOptions;
+
+// Copyable, non-owning handle to a serialized log destination.
+public type Destination = LogSink.Destination;
+
+// Owned handle for an open file log session. Bind with `using const`.
+public type FileSession = LogSink.FileSession;
+
+// Copyable, non-owning logger carrying a minimum severity, destination, trace ref, and clock.
+public type Logger = record
+  // Minimum severity emitted by this logger.
+  public Minimum: Severity;
+  // Serialized destination that receives encoded events.
+  public Output: Destination;
+  // Optional trace context attached by Emit and EmitLazy.
+  public Trace: option of TraceRef := None;
+  // Clock callback used by Emit and EmitLazy only when an event passes severity filtering.
+  public Clock: function(): result of (Time.Instant, Time.IoError);
+end record;
+
+// Construct a string-valued structured field.
+public function TextField(Name: string; Value: string): Field;
+ensures (Item: Field): (Item.Name = Name) and not Item.Sensitive;
+begin
+  return Field(Name := Name, Value := FieldValue.Text(Value));
+end function;
+
+// Construct a Boolean-valued structured field.
+public function BoolField(Name: string; Value: boolean): Field;
+ensures (Item: Field): (Item.Name = Name) and not Item.Sensitive;
+begin
+  return Field(Name := Name, Value := FieldValue.Bool(Value));
+end function;
+
+// Construct a signed 64-bit integer structured field.
+public function SignedField(Name: string; Value: int64): Field;
+ensures (Item: Field): (Item.Name = Name) and not Item.Sensitive;
+begin
+  return Field(Name := Name, Value := FieldValue.Signed(Value));
+end function;
+
+// Construct an unsigned 64-bit integer structured field.
+public function UnsignedField(Name: string; Value: uint64): Field;
+ensures (Item: Field): (Item.Name = Name) and not Item.Sensitive;
+begin
+  return Field(Name := Name, Value := FieldValue.Unsigned(Value));
+end function;
+
+// Construct a floating-point structured field. Non-finite values are rejected on encode.
+public function RealField(Name: string; Value: float64): Field;
+ensures (Item: Field): (Item.Name = Name) and not Item.Sensitive;
+begin
+  return Field(Name := Name, Value := FieldValue.Real(Value));
+end function;
+
+// Return a copy of Item marked sensitive so its value is redacted before formatting.
+public function Sensitive(Item: Field): Field;
+ensures (Masked: Field): (Masked.Name = Item.Name) and Masked.Sensitive;
+begin
+  return Field(Name := Item.Name, Value := Item.Value, Sensitive := true);
+end function;
+
+// Encode Item completely into UTF-8 bytes using Style, enforcing uniqueness, redaction, and limit.
+public function EncodeEvent(
+  Item: Event;
+  Style: FormatKind;
+  MaxEventBytes: int64
+): result of (array of uint8, LogError);
+ensures (Outcome: result of (array of uint8, LogError)): not Outcome.IsOk()
+  or (Outcome.Unwrap().Length() <= MaxEventBytes);
+begin
+  return LogFormat.EncodeEvent(Item, Style, MaxEventBytes);
+end function;
+
+// Create a bounded in-memory log destination.
+public function OpenMemory(Options: MemoryOptions): result of (Destination, LogError);
+ensures (Outcome: result of (Destination, LogError)): not Outcome.IsOk()
+  or (Outcome.Unwrap().MaxEventBytes = Options.MaxEventBytes);
+begin
+  return LogSink.OpenMemory(Options);
+end function;
+
+// Return a snapshot of all encoded entries stored in a memory destination.
+public function MemoryEntries(Dest: Destination): array of array of uint8;
+begin
+  return LogSink.MemoryEntries(Dest);
+end function;
+
+// Return all encoded entries concatenated as one byte array for a memory destination.
+public function MemoryBytes(Dest: Destination): array of uint8;
+begin
+  return LogSink.MemoryBytes(Dest);
+end function;
+
+// Return the total encoded bytes currently retained in a memory destination.
+public function MemoryUsedBytes(Dest: Destination): int64;
+ensures (Used: int64): Used >= 0;
+begin
+  return LogSink.MemoryUsedBytes(Dest);
+end function;
+
+// Create a serialized text destination that writes complete events to stderr.
+public function OpenStderr(Options: StderrOptions): result of (Destination, LogError);
+ensures (Outcome: result of (Destination, LogError)): not Outcome.IsOk()
+  or ((Outcome.Unwrap().Style = FormatKind.Text)
+  and (Outcome.Unwrap().MaxEventBytes = Options.MaxEventBytes));
+begin
+  return LogSink.OpenStderr(Options);
+end function;
+
+// Open a scoped JSON Lines file session at Path. Rejects final symbolic links.
+public function OpenFile(Path: string; Options: FileOptions): result of (FileSession, LogError);
+begin
+  return LogSink.OpenFile(Path, Options);
+end function;
+
+// Return a copyable destination referencing Session's serialized file channel.
+public function FileDestination(Session: FileSession): Destination;
+ensures (Dest: Destination): Dest.Style = FormatKind.JsonLines;
+begin
+  return LogSink.FileDestination(Session);
+end function;
+
+// Synchronize Session's open file to storage while holding the destination lock.
+public function FlushFile(Session: FileSession): result of (boolean, LogError);
+begin
+  return LogSink.FlushFile(Session);
+end function;
+
+// Create a custom serialized destination backed by caller-supplied write and flush callbacks.
+public function OpenCustom(
+  Style: FormatKind;
+  MaxEventBytes: int64;
+  AutoFlush: boolean;
+  WriteFn: escaping function(Data: array of uint8): result of (uint64, Fs.IoError);
+  FlushFn: escaping function(): result of (boolean, Fs.IoError)
+): result of (Destination, LogError);
+ensures (Outcome: result of (Destination, LogError)): not Outcome.IsOk()
+  or ((Outcome.Unwrap().Style = Style) and (Outcome.Unwrap().MaxEventBytes = MaxEventBytes));
+begin
+  return LogSink.OpenCustom(Style, MaxEventBytes, AutoFlush, WriteFn, FlushFn);
+end function;
+
+// Write an already-encoded event payload through Dest under its serialized lock.
+public function WriteRaw(Dest: Destination; Payload: array of uint8): result of (boolean, LogError);
+begin
+  return LogSink.WriteRaw(Dest, Payload);
+end function;
+
+// Encode Item completely for Dest and write it atomically under Dest's serialized lock.
+public function WriteEvent(Dest: Destination; Item: Event): result of (boolean, LogError);
+begin
+  return LogSink.WriteEvent(Dest, Item);
+end function;
+
+// Flush buffered output for Dest. Use FlushFile for a FileSession destination.
+public function Flush(Dest: Destination): result of (boolean, LogError);
+begin
+  return LogSink.Flush(Dest);
+end function;
+
+// Close Dest so subsequent writes and flushes return LogError.Closed.
+public procedure Close(Dest: Destination);
+begin
+  LogSink.Close(Dest);
+end procedure;
+
+// Create a logger using Time.Now as its wall clock.
+public function NewLogger(Minimum: Severity; Output: Destination): Logger;
+ensures (Created: Logger): (Created.Minimum = Minimum) and (Created.Trace = None);
+begin
+  return Logger(Minimum := Minimum, Output := Output, Clock := Time.Now);
+end function;
+
+// Create a logger with an explicit clock callback.
+public function NewLoggerWithClock(
+  Minimum: Severity;
+  Output: Destination;
+  Clock: escaping function(): result of (Time.Instant, Time.IoError)
+): Logger;
+ensures (Created: Logger): (Created.Minimum = Minimum) and (Created.Trace = None);
+begin
+  return Logger(Minimum := Minimum, Output := Output, Clock := Clock);
+end function;
+
+// Return a copy of Log with its minimum severity set to Minimum.
+public function WithMinimum(Log: Logger; Minimum: Severity): Logger;
+ensures (Next: Logger): Next.Minimum = Minimum;
+begin
+  return Logger(Minimum := Minimum, Output := Log.Output, Trace := Log.Trace, Clock := Log.Clock);
+end function;
+
+// Return a copy of Log with Ref attached to future Emit and EmitLazy events.
+public function WithTraceRef(Log: Logger; Ref: TraceRef): Logger;
+ensures (Next: Logger): Next.Trace = Some(Ref);
+begin
+  return Logger(
+    Minimum := Log.Minimum,
+    Output := Log.Output,
+    Trace := Some(Ref),
+    Clock := Log.Clock
+  );
+end function;
+
+// Return a copy of Log with no trace reference attached.
+public function WithoutTrace(Log: Logger): Logger;
+ensures (Next: Logger): Next.Trace = None;
+begin
+  return Logger(Minimum := Log.Minimum, Output := Log.Output, Trace := None, Clock := Log.Clock);
+end function;
+
+// Return true when Level is at or above Log.Minimum.
+public function IsEnabled(Log: Logger; Level: Severity): boolean;
+begin
+  return LogFormat.SeverityRank(Level) >= LogFormat.SeverityRank(Log.Minimum);
+end function;
+
+function ReadClock(
+  Clock: function(): result of (Time.Instant, Time.IoError)
+): result of (Time.Instant, LogError);
+begin
+  case Clock() of
+    when Ok(const Stamp: Time.Instant):
+      return Ok(Stamp);
+    when Error(const Cause: Time.IoError):
+      return Error(LogError.ClockUnavailable(Cause));
+  end case;
+end function;
+
+// Emit a structured event with eager Fields. Returns Ok(false) without reading the clock when
+// filtered out, or Ok(true) when written.
+public function Emit(
+  Log: Logger;
+  Level: Severity;
+  Category: string;
+  Message: string;
+  Fields: array of Field
+): result of (boolean, LogError);
+begin
+  if not IsEnabled(Log, Level) then
+    return Ok(false);
+  end if;
+
+  const Timestamp: Time.Instant := try ReadClock(Log.Clock);
+  const Item: Event := Event(
+    Timestamp := Timestamp,
+    Level := Level,
+    Category := Category,
+    Message := Message,
+    Trace := Log.Trace,
+    Fields := Fields
+  );
+  return LogSink.WriteEvent(Log.Output, Item);
+end function;
+
+// Emit a structured event, calling BuildFields and the clock only when Level is enabled.
+// Returns Ok(false) when filtered out, or Ok(true) when written.
+public function EmitLazy(
+  Log: Logger;
+  Level: Severity;
+  Category: string;
+  Message: string;
+  BuildFields: function(): array of Field
+): result of (boolean, LogError);
+begin
+  if not IsEnabled(Log, Level) then
+    return Ok(false);
+  end if;
+
+  const Timestamp: Time.Instant := try ReadClock(Log.Clock);
+  const Fields: array of Field := BuildFields();
+  const Item: Event := Event(
+    Timestamp := Timestamp,
+    Level := Level,
+    Category := Category,
+    Message := Message,
+    Trace := Log.Trace,
+    Fields := Fields
+  );
+  return LogSink.WriteEvent(Log.Output, Item);
+end function;
+
+// Emit a fully constructed Event. Returns Ok(false) when Item.Level is below Log.Minimum.
+public function EmitEvent(Log: Logger; Item: Event): result of (boolean, LogError);
+begin
+  if not IsEnabled(Log, Item.Level) then
+    return Ok(false);
+  end if;
+
+  return LogSink.WriteEvent(Log.Output, Item);
+end function;
+
+end unit;
+

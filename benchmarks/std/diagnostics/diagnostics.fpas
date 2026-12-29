@@ -1,0 +1,202 @@
+// [Documentation](../../../docs/pascal/program-structure/cli/benchmarks.md#workloads)
+
+program BenchDiagnostics;
+
+uses Std.Console as Console;
+uses Std.Crypto.Random as Random;
+uses Std.Diagnostics.Log as Log;
+uses Std.Diagnostics.Trace as Trace;
+uses Std.Process as Process;
+uses Std.Time as Time;
+
+const FixedEpochSeconds: int64 := 1767225600;
+
+function SelectedCase(Args: array of string): string;
+begin
+  for Arg: string in Args do
+    if Arg <> '--quick' then
+      return Arg;
+    end if;
+  end for;
+
+  return 'diagnostics-log-disabled';
+end function;
+
+function FixedClock(): result of (Time.Instant, Time.IoError);
+begin
+  return Ok(Time.Instant(Seconds := FixedEpochSeconds, Fraction := 0));
+end function;
+
+function FixedMonoClock(): result of (uint64, Time.IoError);
+begin
+  return Ok(1000);
+end function;
+
+function FixedRandom(Count: int64): result of (array of uint8, Random.RandomError);
+begin
+  return Ok(
+    array.Generate(
+      Count, function(I: int64): uint8 begin
+        return cast ((I * 17 + 5) mod 256) as uint8;
+      end function
+    )
+  );
+end function;
+
+function NeverBuildFields(): array of Log.Field;
+begin
+  panic('Lazy field builder must not run for disabled severity');
+  return [];
+end function;
+
+function RunLogDisabled(Rounds: int64): uint64;
+begin
+  const Dest: Log.Destination := Log.OpenMemory(
+    Log.MemoryOptions(
+      Format := Log.FormatKind.JsonLines,
+      MaxEventBytes := 1024,
+      CapacityBytes := 65536,
+      MaxEntries := 16
+    )
+  ).Unwrap();
+  const Logger: Log.Logger := Log.NewLoggerWithClock(Log.Severity.Warn, Dest, FixedClock);
+
+  var Sum: uint64 := 0;
+  for I: int64 := 0 to Rounds - 1 do
+    const Emitted: boolean := Log.EmitLazy(
+      Logger,
+      Log.Severity.Debug,
+      'bench.diagnostics',
+      'disabled event',
+      NeverBuildFields
+    ).Unwrap();
+    if Emitted then
+      panic('Disabled log event was emitted');
+    end if;
+
+    Sum := Sum + 1;
+  end for;
+
+  if (Log.MemoryEntries(Dest).Length() <> 0) or (Log.MemoryUsedBytes(Dest) <> 0) then
+    panic('Disabled log destination recorded unexpected data');
+  end if;
+
+  Log.Close(Dest);
+  return Sum;
+end function;
+
+function RunLogEnabled(Rounds: int64): uint64;
+begin
+  const Dest: Log.Destination := Log.OpenMemory(
+    Log.MemoryOptions(
+      Format := Log.FormatKind.JsonLines,
+      MaxEventBytes := 1024,
+      CapacityBytes := 2 * 1024 * 1024,
+      MaxEntries := Rounds
+    )
+  ).Unwrap();
+  const Logger: Log.Logger := Log.NewLoggerWithClock(Log.Severity.Info, Dest, FixedClock);
+
+  for I: int64 := 0 to Rounds - 1 do
+    const Emitted: boolean := Log.Emit(
+      Logger,
+      Log.Severity.Info,
+      'bench.diagnostics',
+      'request handled',
+      [
+        Log.TextField('path', '/api/items'),
+        Log.SignedField('status', 200 + (I mod 5)),
+        Log.BoolField('ok', (I mod 2) = 0),
+        Log.Sensitive(Log.TextField('token', 'secret-value'))
+      ]
+    ).Unwrap();
+    if not Emitted then
+      panic('Enabled log event was dropped');
+    end if;
+  end for;
+
+  const Entries: array of array of uint8 := Log.MemoryEntries(Dest);
+  const UsedBytes: int64 := Log.MemoryUsedBytes(Dest);
+  if Entries.Length() <> Rounds then
+    panic('Unexpected log entry count');
+  end if;
+
+  if UsedBytes <= 0 then
+    panic('Expected positive log byte count');
+  end if;
+
+  Log.Close(Dest);
+  return cast UsedBytes as uint64;
+end function;
+
+function RunTraceSpans(Rounds: int64): uint64;
+begin
+  const Rec: Trace.Recorder := Trace.OpenMemoryRecorder(4 * Rounds).Unwrap();
+  const Tracer: Trace.Tracer := Trace.NewTracerWith(Rec, FixedClock, FixedMonoClock, FixedRandom);
+
+  var Sum: uint64 := 0;
+  for I: int64 := 0 to Rounds - 1 do
+    using const Parent: Trace.ActiveSpan := Trace.Start(Tracer, 'bench.parent', None).Unwrap();
+    using const Child: Trace.ActiveSpan := Trace.Start(
+      Tracer,
+      'bench.child',
+      Some(Trace.ContextOf(Parent))
+    ).Unwrap();
+    const ChildEnd: Trace.SpanRecord := Trace.Finish(Child, Trace.Outcome.Succeeded).Unwrap();
+    const ParentEnd: Trace.SpanRecord := Trace.Finish(Parent, Trace.Outcome.Succeeded).Unwrap();
+    if ChildEnd.Ctx.ParentSpan <> Some(ParentEnd.Ctx.Span) then
+      panic('Child span lost parent linkage');
+    end if;
+
+    Sum := Sum + (cast ChildEnd.Name.Length() as uint64) +
+      (cast ParentEnd.Name.Length() as uint64);
+  end for;
+
+  const Recorded: array of Trace.SpanRecord := Trace.Records(Rec);
+  if Recorded.Length() <> (4 * Rounds) then
+    panic('Unexpected span record count');
+  end if;
+
+  Trace.CloseRecorder(Rec);
+  return Sum + (cast Recorded.Length() as uint64);
+end function;
+
+begin
+  const Args: array of string := Process.Arguments();
+  const Quick: boolean := '--quick' in Args;
+  const Name: string := SelectedCase(Args);
+  var Sum: uint64 := 0;
+
+  if Name = 'diagnostics-log-disabled' then
+    Sum := RunLogDisabled(
+      if Quick then
+        2048
+      else
+        65536
+      end if
+    );
+  elsif Name = 'diagnostics-log-enabled' then
+    Sum := RunLogEnabled(
+      if Quick then
+        128
+      else
+        4096
+      end if
+    );
+  elsif Name = 'diagnostics-trace-spans' then
+    Sum := RunTraceSpans(
+      if Quick then
+        128
+      else
+        4096
+      end if
+    );
+  else
+    panic('Unknown diagnostics benchmark case: ' + Name);
+  end if;
+
+  Console.WriteLn($"checksum={Sum}");
+end;
+
+end program;
+

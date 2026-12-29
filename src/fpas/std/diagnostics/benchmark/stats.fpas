@@ -1,0 +1,121 @@
+// [Documentation](../../../../../docs/pascal/std/diagnostics/benchmark.md)
+
+unit Std.Diagnostics.Benchmark.Stats;
+
+uses Std.Collections.Arrays as Arrays;
+
+// Median, spread, and bounds computed from integer nanosecond samples.
+public type TimingStats = record
+  // Median elapsed nanoseconds.
+  public MedianNs: uint64 := 0;
+  // Median absolute deviation from the median in nanoseconds.
+  public MadNs: uint64 := 0;
+  // Minimum elapsed nanoseconds.
+  public MinNs: uint64 := 0;
+  // Maximum elapsed nanoseconds.
+  public MaxNs: uint64 := 0;
+end record;
+
+// Count, median, spread, and bounds computed from floating-point samples.
+public type FloatStats = record
+  // Number of samples included in the summary.
+  public Count: int64 := 0;
+  // Median value across the samples.
+  public Median: float64 := 0.0;
+  // Median absolute deviation from the median.
+  public Mad: float64 := 0.0;
+  // Minimum value across the samples.
+  public Min: float64 := 0.0;
+  // Maximum value across the samples.
+  public Max: float64 := 0.0;
+end record;
+
+// Return true when `Value` is neither NaN nor infinite.
+public function IsFinite(Value: float64): boolean;
+begin
+  return (Value = Value) and ((Value - Value) = 0.0);
+end function;
+
+// Return the median of a nonempty, ascending array of unsigned nanosecond samples.
+public function MedianU64(Ordered: array of uint64): uint64;
+requires Ordered.Length() > 0;
+begin
+  const Mid: int64 := Ordered.Length() div 2;
+  if (Ordered.Length() mod 2) = 1 then
+    return Ordered[Mid];
+  end if;
+
+  return Ordered[Mid - 1] + (Ordered[Mid] - Ordered[Mid - 1]) div 2;
+end function;
+
+// Return the median of a nonempty, ascending array of finite float64 samples.
+public function MedianF64(Ordered: array of float64): float64;
+requires Ordered.Length() > 0;
+begin
+  const Mid: int64 := Ordered.Length() div 2;
+  if (Ordered.Length() mod 2) = 1 then
+    return Ordered[Mid];
+  end if;
+
+  return Ordered[Mid - 1] + (Ordered[Mid] - Ordered[Mid - 1]) / 2.0;
+end function;
+
+// Compute median, MAD, min, and max of nonempty unsigned nanosecond `Samples`.
+public function ComputeTimings(Samples: array of uint64): TimingStats;
+requires Samples.Length() > 0;
+ensures (Summary: TimingStats): (Summary.MinNs <= Summary.MedianNs) and (Summary.MedianNs <=
+  Summary.MaxNs);
+begin
+  const Ordered: array of uint64 := Arrays.Sort(Samples);
+  const Count: int64 := Ordered.Length();
+  const Center: uint64 := MedianU64(Ordered);
+  const Deviations: array of uint64 := Arrays.Map(
+    Samples, function(Value: uint64): uint64 begin
+      return if Value >= Center then
+        Value - Center
+      else
+        Center - Value
+      end if;
+    end function
+  );
+
+  return TimingStats(
+    MedianNs := Center,
+    MadNs := MedianU64(Arrays.Sort(Deviations)),
+    MinNs := Ordered[0],
+    MaxNs := Ordered[Count - 1]
+  );
+end function;
+
+// Compute count, median, MAD, min, and max of finite float64 `Samples`.
+// Return zeroed statistics with `Count = 0` when `Samples` is empty.
+public function ComputeFloats(Samples: array of float64): FloatStats;
+begin
+  if Samples.Length() = 0 then
+    return FloatStats();
+  end if;
+
+  const Ordered: array of float64 := Arrays.Sort(Samples);
+  const Count: int64 := Ordered.Length();
+  const Center: float64 := MedianF64(Ordered);
+  const Deviations: array of float64 := Arrays.Map(
+    Samples, function(Value: float64): float64 begin
+      return if Value >= Center then
+        Value - Center
+      else
+        Center - Value
+      end if;
+    end function
+  );
+
+  return FloatStats(
+    Count := Count,
+    Median := Center,
+    Mad := MedianF64(Arrays.Sort(Deviations)),
+    Min := Ordered[0],
+    Max := Ordered[Count - 1]
+  );
+end function;
+
+end unit;
+

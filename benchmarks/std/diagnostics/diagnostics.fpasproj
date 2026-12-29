@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "name": "bench-diagnostics",
+  "kind": "program",
+  "entry": "diagnostics.fpas",
+  "output": "../../../build/benchmarks/bench-diagnostics"
+}

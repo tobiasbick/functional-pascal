@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "name": "std-diagnostics-tests",
+  "kind": "tests",
+  "outputDir": "../../../build/std-diagnostics-tests",
+  "root": "../../..",
+  "namespaces": ["Tests.Fpas.Std.Diagnostics"]
+}

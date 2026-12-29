@@ -2,7 +2,7 @@
 
 unit Benchmarks.Runner.Model;
 
-uses Std.Collections.Arrays as Arrays;
+uses Std.Diagnostics.Benchmark as DiagBench;
 uses Std.Text.Strings as Strings;
 
 // Selectable categories for grouping benchmark targets.
@@ -43,6 +43,7 @@ public const Groups: array of string := [
   'crypto',
   'encoding',
   'bytes-binary',
+  'diagnostics',
   'math',
   'math-linear',
   'math-dense',
@@ -282,41 +283,19 @@ public type SuiteReport = record
   public Benchmarks: array of BenchmarkResult;
 end record;
 
-function Median(Ordered: array of uint64): uint64;
-begin
-  const Mid: int64 := Ordered.Length() div 2;
-  if (Ordered.Length() mod 2) = 1 then
-    return Ordered[Mid];
-  end if;
-
-  return Ordered[Mid - 1] + (Ordered[Mid] - Ordered[Mid - 1]) div 2;
-end function;
-
 // Compute the median, median absolute deviation and range of nonempty Samples in nanoseconds.
 public function SummarizeTimings(Samples: array of uint64): TimingSummary;
 requires Samples.Length() > 0;
 ensures (Summary: TimingSummary): (Summary.MinNs <= Summary.MedianNs) and (Summary.MedianNs <=
   Summary.MaxNs);
 begin
-  const Ordered: array of uint64 := Arrays.Sort(Samples);
-  const Count: int64 := Ordered.Length();
-  const Center: uint64 := Median(Ordered);
-  const Deviations: array of uint64 := Arrays.Map(
-    Samples, function(Value: uint64): uint64 begin
-      return if Value >= Center then
-        Value - Center
-      else
-        Center - Value
-      end if;
-    end function
-  );
-
+  const Summary: DiagBench.TimingSummary := DiagBench.SummarizeTimings(Samples);
   return TimingSummary(
-    MedianNs := Center,
-    MadNs := Median(Arrays.Sort(Deviations)),
-    MinNs := Ordered[0],
-    MaxNs := Ordered[Count - 1],
-    SamplesNs := Samples
+    MedianNs := Summary.MedianNs,
+    MadNs := Summary.MadNs,
+    MinNs := Summary.MinNs,
+    MaxNs := Summary.MaxNs,
+    SamplesNs := Summary.SamplesNs
   );
 end function;
 
@@ -422,6 +401,8 @@ begin
     return ['net', 'net-sse', 'net-sse-long', 'net-multipart'];
   elsif Name = 'bytes-binary' then
     return ['binary-reader', 'encoding-hex', 'encoding-base32', 'uuid'];
+  elsif Name = 'diagnostics' then
+    return ['diagnostics-log-disabled', 'diagnostics-log-enabled', 'diagnostics-trace-spans'];
   elsif Name <> 'values' then
     return [Name];
   end if;

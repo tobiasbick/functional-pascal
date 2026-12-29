@@ -64,7 +64,7 @@ Apply the [shared checklist](verification.md) before [phase 2](02-diagnostics.md
 
 ## Phase 1 completion record
 
-Status: complete on native Windows x86-64. Linux and WSL native runs remain open.
+Status: complete on native Windows x86-64 and native Linux x86-64 (WSL2).
 
 ### Delivered APIs
 
@@ -99,5 +99,6 @@ All consumer checksums matched their baselines.
 
 ### Remaining limits
 
-- Run `.\build.sh test --all` on native Linux or WSL on its Linux filesystem.
+- Verified on Linux x86-64 (WSL2): `bytes-tests` (8/8), `encoding-tests` (12/12), `uuid-tests` (9/9), `audio-tests`, `compress-tests`, `graphics-tests`, and `./build.sh test --all` passed (3,963/3,969 initial run; 5 benchmark timeouts passed solo; `PublishedCompilerReproducesItself` expects a release/dist compiler rather than a dev compiler).
+- `binary-reader` on Linux x86-64 (WSL2): 4,194,878 managed allocations, 6 native allocations (70,176 bytes), checksum `8902058988011520` (matches Windows).
 - Public `result`-returning `Std.Bytes.Binary` reads still allocate one managed `Ok` wrapper per call.

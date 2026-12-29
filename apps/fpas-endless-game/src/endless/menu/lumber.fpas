@@ -3,7 +3,6 @@
 unit Endless.Menu.Lumber;
 
 uses Std.Game.Ui as Ui;
-uses Std.Graphics as G;
 
 uses Endless.Assets as Assets;
 uses Endless.Builder as B;
@@ -56,14 +55,6 @@ begin
   end case;
 end function;
 
-function Button(Id: string; Caption: string): Ui.Control;
-begin
-  return Ui.Control(
-    Id := Id, Parent := WindowId, Kind := Ui.Kind.Button, Text := Caption,
-    Box := G.Rect(X := 0, Y := 0, Width := 256, Height := 36)
-  );
-end function;
-
 // Return localized delivery information for Current.
 public function Controls(Current: M.Model): array of Ui.Control;
 requires Current.Timber.Input <> L.Mode.Map;
@@ -71,49 +62,53 @@ ensures (Items: array of Ui.Control): Items.Length() >= 3;
 begin
   const De: boolean := Current.Config.Lang = M.Language.German;
   const Work: L.State := Current.Timber;
-  const Title: string := Text(De, 'Bruno · Holzfäller', 'Bruno · Woodcutter');
-  const Note: string := $"{Text(De, 'Holz', 'Wood')}: {Work.Wood()} / {Work.Space()}";
-  var Items: array of Ui.Control := [
-    Ui.Control(
-      Id := WindowId, Kind := Ui.Kind.Window,
-      Box := G.Rect(
-        X := 16, Y := 78, Width := 286, Height := 414
-      ),
-      Horizontal := Ui.Align.EndEdge, Vertical := Ui.Align.Start, Flow := Ui.Flow.Column,
-      Padding := 14, Gap := 6, Text := Title, Draggable := true, Closable := true
-    )
-  ] + Art.Badge(
-    WindowId, 'bruno-portrait', if Work.Home is Some(_) then
-      Art.Portrait(Assets.CutterName)
-    else
-      Art.House(B.Kind.Store, 79)
-    end if
-  ) + [
-    Ui.Control(
-      Id := 'lumber-status',
-      Horizontal := Ui.Align.Center,
-      Parent := WindowId,
-      Kind := Ui.Kind.Label,
-      Box := G.Rect(X := 0, Y := 0, Width := 256, Height := 50),
-      Text := Status(Current, De) + #10 + Note
-    )
-  ];
-  if Work.Home is None then
-    Items := Items + [Button('build-cabin', Text(De, 'Holzfällerhütte', 'Woodcutter cabin'))];
+  const Home: boolean := Work.Home is Some(_);
+  const Picture: Ui.Icon := if Home then
+    Art.Portrait(Assets.CutterName)
   else
-    Items := Items + [
-      Button(
-        'bruno-toggle', if Work.Paused then
-          Text(De, 'Weiterarbeiten', 'Resume work')
-        else
-          Text(De, 'Pause machen', 'Take a break')
-        end if
-      )
-    ];
+    Art.House(B.Kind.Store, 166)
   end if;
-
-  Items := Items + [Button('build-store', StoreLabel(Current))];
-  return Items + [Button('lumber-close', Text(De, 'Schließen', 'Close'))];
+  const Name: string := if Home then
+    'Bruno'
+  else
+    Text(De, 'Lager', 'Store')
+  end if;
+  const Role: string := if Home then
+    Text(De, 'Holzfäller', 'Woodcutter')
+  else
+    Text(De, 'Vorräte', 'Supplies')
+  end if;
+  const Note: string := $"{Text(De, 'Holz', 'Wood')}: {Work.Wood()} / {Work.Space()}";
+  const Toggle: Ui.Control := if Home then
+    Art.Button(
+      WindowId, 'bruno-toggle', if Work.Paused then
+        Text(De, 'Weiterarbeiten', 'Resume work')
+      else
+        Text(De, 'Pause machen', 'Take a break')
+      end if, 327, true
+    ) with
+      Art := Some(
+        Art.Tool(
+          if Work.Paused then
+            1
+          else
+            14
+          end if, 36, false
+        )
+      );
+    end with
+  else
+    Art.Button(WindowId, 'build-cabin', Text(De, 'Holzfällerhütte', 'Woodcutter cabin'), 327, true)
+  end if;
+  return Art.Card(WindowId, 'bruno-portrait', Picture, Name, Role, 577) + [
+    Art.Line(WindowId, 'lumber-status', Status(Current, De), 249, 30, 120),
+    Art.Line(WindowId, 'lumber-stock', Note, 282, 32, 126),
+    Toggle,
+    Art.Button(WindowId, 'build-store', StoreLabel(Current), 391, false) with
+      Art := Some(Art.Tool(0, 40, false));
+    end with,
+    Art.Button(WindowId, 'lumber-close', Text(De, 'Schließen', 'Close'), 455, false)
+  ];
 end function;
 
 // Return the localized storehouse button text including the cost in Current.

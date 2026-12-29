@@ -34,6 +34,38 @@ type CopyToImage = cpointer of procedure(
   var Area: Abi.ImageCopyRegion
 );
 
+// VkImageBlit, with both offsets starting at the origin.
+@C.Layout
+type Blit = record
+  SrcAspect: uint32;
+  SrcLevel: uint32;
+  SrcLayer: uint32;
+  SrcCount: uint32;
+  SrcOrigin: array of int32 length 3;
+  SrcWidth: int32;
+  SrcHeight: int32;
+  SrcDepth: int32;
+  DstAspect: uint32;
+  DstLevel: uint32;
+  DstLayer: uint32;
+  DstCount: uint32;
+  DstOrigin: array of int32 length 3;
+  DstWidth: int32;
+  DstHeight: int32;
+  DstDepth: int32;
+end record;
+
+type BlitImage = cpointer of procedure(
+  Buffer: uint64;
+  Source: uint64;
+  SourceLayout: uint32;
+  Target: uint64;
+  TargetLayout: uint32;
+  Count: uint32;
+  var Region: Blit;
+  Filter: uint32
+);
+
 type Staging = record
   Device: Driver.View;
   Target: Memory.Slot;
@@ -59,6 +91,56 @@ begin
   return Ok(true);
 end function;
 
+// The new subresources start together in TRANSFER_DST. Make the previous
+// level readable for each downsample and retire it before advancing.
+procedure Generate(
+  Buffer: uint64;
+  Image: uint64;
+  Width: int32;
+  Height: int32;
+  Levels: uint32;
+  Barrier: Abi.ImageBarrier;
+  Transition: PipelineBarrier;
+  Copy: BlitImage
+);
+begin
+  var W: int32 := Width;
+  var H: int32 := Height;
+  var Edge: Abi.ImageBarrier := Barrier with
+    Levels := 1;
+  end with;
+  for I: uint32 := 1 to Levels - 1 do
+    Edge.BaseMip := I - 1;
+    Edge.Before := 7;
+    Edge.After := 6;
+    Edge.SourceAccess := $1000;
+    Edge.DestinationAccess := $800;
+    Transition(Buffer, $1000, $1000, 0, 0, 0, 0, 0, 1, var Edge);
+    var Area: Blit := Blit(
+      SrcAspect := 1, SrcLevel := I - 1, SrcCount := 1,
+      SrcWidth := W, SrcHeight := H, SrcDepth := 1, DstAspect := 1, DstLevel := I,
+      DstCount := 1, DstWidth := if W > 1 then
+        W div 2
+      else
+        1
+      end if,
+      DstHeight := if H > 1 then
+        H div 2
+      else
+        1
+      end if, DstDepth := 1
+    );
+    Copy(Buffer, Image, 6, Image, 7, 1, var Area, 1);
+    W := Area.DstWidth;
+    H := Area.DstHeight;
+    Edge.Before := 6;
+    Edge.After := 5;
+    Edge.SourceAccess := $800;
+    Edge.DestinationAccess := $20;
+    Transition(Buffer, $1000, $80, 0, 0, 0, 0, 0, 1, var Edge);
+  end for;
+end procedure;
+
 // Fill Bytes of tightly packed staging data on Session. Copy Width by Height pixels to Image at X, Y.
 // Initial permits discarding the old contents. Otherwise preserve pixels outside the rectangle.
 // Return Ok(true) after the submission completes and the staging buffer can be released.
@@ -76,6 +158,22 @@ public function Region(
 requires (Image <> 0) and (X >= 0) and (Y >= 0) and (Width > 0) and (Height > 0) and (Bytes > 0);
 ensures (Answer: result of (boolean, Model.VulkanError)): not (Answer is Ok(false));
 begin
+  return StageRegion(Session, Image, Initial, X, Y, Width, Height, Bytes, 1, Fill);
+end function;
+
+function StageRegion(
+  Session: Driver.Context;
+  Image: uint64;
+  Initial: boolean;
+  X: int32;
+  Y: int32;
+  Width: int32;
+  Height: int32;
+  Bytes: int64;
+  Levels: uint32;
+  Fill: procedure(Address: cpointer of uint8)
+): result of (boolean, Model.VulkanError);
+begin
   const Data: Driver.View := Session.Data;
   if C.Load(Data.InFlight) then
     return Error(Model.VulkanError.InvalidReply('busy upload command pool'));
@@ -88,11 +186,12 @@ begin
 
   const Transition: PipelineBarrier := C.Assume(try Driver.Device(Data, 'vkCmdPipelineBarrier'));
   const Transfer: CopyToImage := C.Assume(try Driver.Device(Data, 'vkCmdCopyBufferToImage'));
+  const Downsample: BlitImage := C.Assume(try Driver.Device(Data, 'vkCmdBlitImage'));
   const CommandsId: uint64 := C.Load(Data.Buffer);
   var Edge: Abi.ImageBarrier := Abi.ImageBarrier(
     Tag := 45, DestinationAccess := $1000, After := 7,
     SourceFamily := $ffffffff, DestinationFamily := $ffffffff, Image := Image,
-    Aspect := 1, Levels := 1, Layers := 1
+    Aspect := 1, Levels := Levels, Layers := 1
   );
   var Area: Abi.ImageCopyRegion := Abi.ImageCopyRegion(
     Aspect := 1,
@@ -114,6 +213,12 @@ begin
   discard try Commands.BeginRecording(Data);
   Transition(CommandsId, SourceStage, $1000, 0, 0, 0, 0, 0, 1, var Edge);
   Transfer(CommandsId, C.Load(Stage.Target.Object), Image, 7, 1, var Area);
+  if Levels > 1 then
+    Generate(CommandsId, Image, Width, Height, Levels, Edge, Transition, Downsample);
+    Edge.Levels := 1;
+    Edge.BaseMip := Levels - 1;
+  end if;
+
   Edge.SourceAccess := $1000;
   Edge.DestinationAccess := $20;
   Edge.Before := 7;
@@ -135,8 +240,8 @@ begin
   const Row: int64 := (cast Source.Width as int64) * 4;
   const Stride: int64 := Source.RowBytes();
   const Rows: int64 := cast Source.Height as int64;
-  return Region(
-    Session, Image, true, 0, 0, Source.Width, Source.Height, Row * Rows,
+  return StageRegion(
+    Session, Image, true, 0, 0, Source.Width, Source.Height, Row * Rows, Source.Levels,
     procedure(Address: cpointer of uint8) begin
       for Y: int64 := 0 to Rows - 1 do
         const Offset: int64 := Y * Stride;

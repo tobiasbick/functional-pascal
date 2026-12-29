@@ -4,10 +4,12 @@ unit Endless.Scenery;
 
 uses Std.Collections.ArrayList as List;
 uses Std.Game.Scene2D as S;
+uses Std.Game.Tilemap as Tm;
 uses Std.Graphics as G;
 uses Std.Math as Math;
 
 uses Endless.Assets as Assets;
+uses Endless.Paths as Paths;
 uses Endless.World as World;
 
 function Pixel(Value: float64): int32;
@@ -41,37 +43,288 @@ begin
   Id := Id + 1;
 end procedure;
 
-// Anchor small details at the edges of Tile around projected center X, Y.
-// Zoom scales both the artwork and its local offset. Advance Id for each sprite appended to Items.
-public procedure Scatter(
+function GrassTuft(
+  Id: int64;
+  CenterX: int32;
+  CenterY: int32;
+  OffsetX: int32;
+  OffsetY: int32;
+  Variant: int32;
+  Phase: float32;
+  Sway: float32;
+  Zoom: float64
+): S.Sprite;
+begin
+  const Flowers: boolean := Variant = 2;
+  const Dw: int32 := cast Math.RoundAwayFromZero(
+    (if Flowers then
+      39.0
+    else
+      23.0
+    end if) * Zoom
+  ) as int32;
+  const Dh: int32 := cast Math.RoundAwayFromZero(
+    (if Flowers then
+      25.0
+    else
+      19.0
+    end if) * Zoom
+  ) as int32;
+  const Ox: int32 := cast Math.RoundAwayFromZero(cast OffsetX as float64 * Zoom) as int32;
+  const Oy: int32 := cast Math.RoundAwayFromZero(cast OffsetY as float64 * Zoom) as int32;
+  return S.Sprite(
+    Id := Id,
+    Asset := Assets.GroveName,
+    Source := if Flowers then
+      G.Rect(X := 50, Y := 577, Width := 390, Height := 254)
+    else
+      G.Rect(X := 531, Y := 578, Width := 271, Height := 250)
+    end if,
+    Destination := G.Rect(
+      X := CenterX + Ox - Dw div 2,
+      Y := CenterY + Oy - Dh + Dh div 10,
+      Width := if Dw < 1 then
+        1
+      else
+        Dw
+      end if,
+      Height := if Dh < 1 then
+        1
+      else
+        Dh
+      end if
+    ),
+    Sway := cast (cast Sway as float64 * Zoom) as float32,
+    WindPhase := Phase
+  );
+end function;
+
+function WaterPropSprite(
+  Id: int64;
+  CenterX: int32;
+  CenterY: int32;
+  Slot: int32;
+  Size: float64;
+  OffsetX: float64;
+  OffsetY: float64;
+  Alpha: float32;
+  Zoom: float64
+): S.Sprite;
+begin
+  const Px: int32 := cast Math.RoundAwayFromZero(Size * Zoom) as int32;
+  const Ox: int32 := cast Math.RoundAwayFromZero(OffsetX * Zoom) as int32;
+  const Oy: int32 := cast Math.RoundAwayFromZero(OffsetY * Zoom) as int32;
+  const Dim: int32 := if Px < 1 then
+    1
+  else
+    Px
+  end if;
+  return S.Sprite(
+    Id := Id,
+    Asset := if Slot < 2 then
+      Assets.WaterPropsName
+    else
+      Assets.GroveName
+    end if,
+    Source := case Slot of
+      when 2: G.Rect(X := 891, Y := 569, Width := 410, Height := 273);
+      when 3: G.Rect(X := 1390, Y := 519, Width := 326, Height := 325);
+      else G.Rect(X := Slot * 48, Y := 0, Width := 48, Height := 48);
+    end case,
+    Destination := G.Rect(
+      X := CenterX + Ox - Dim div 2,
+      Y := CenterY + Oy - (if Slot = 2 then
+        Dim div 3
+      else
+        if Slot = 3 then
+          Dim * 9 div 10
+        else
+          Dim div 2
+        end if
+      end if),
+      Width := Dim,
+      Height := if Slot = 2 then
+        Dim * 2 div 3
+      else
+        Dim
+      end if
+    ),
+    Tint := G.Color(Red := 1.0, Green := 1.0, Blue := 1.0, Alpha := Alpha)
+  );
+end function;
+
+function PositiveMod(Value: int32; Modulus: int32): int32;
+begin
+  return ((Value mod Modulus) + Modulus) mod Modulus;
+end function;
+
+procedure Water(
   var Items: List.Buffer of S.Sprite;
   var Id: int64;
+  Island: World.State;
   Tile: World.HexTile;
   X: float64;
   Y: float64;
-  Zoom: float64
+  Tick: float64
 );
-requires (Zoom >= World.MinZoom) and (Zoom <= World.MaxZoom);
 begin
   const Q: int32 := Tile.Pos.X;
   const R: int32 := Tile.Pos.Y;
-  const Seed: int32 := (Q * 5 + R * 13 + 210) mod 7;
-  if Tile.Sight <> World.Fog.Visible then
+  const Seed: int32 := PositiveMod(Q * 37 + R * 17 + 9, 100);
+  const Z: float64 := Island.Zoom;
+  const Time: float64 := if Tile.Sight = World.Fog.Visible then
+    Tick
+  else
+    0.0
+  end if;
+  const Phase: float64 := Time * 0.046 + cast Seed as float64;
+  const Px: int32 := Pixel(X);
+  const Py: int32 := Pixel(Y);
+  const Ox: float64 := cast (Seed mod 39 - 20) as float64;
+  if Tile.Elevation = -1 then
+    // Root the reeds against a bank and float the lilies in the open water.
+    var Side: float64 := -1.0;
+    for Near: Tm.Cell in World.IslandGrid().Neighbors(Tile.Pos) do
+      if (Near.Id() in Island.Tiles) and (Island.Tiles[Near.Id()].Sight <> World.Fog.Hidden)
+        and (Island.Tiles[Near.Id()].Elevation >= 0) and (Near.X <> Q)
+      then
+        Side := if Near.X > Q then
+          1.0
+        else
+          -1.0
+        end if;
+        break;
+      end if;
+    end for;
+
+    if Seed mod 3 <> 0 then
+      List.Append(var Items, WaterPropSprite(Id, Px, Py, 3, 43.0, Side * 44.0, -6.0, 1.0, Z));
+      Id := Id + 1;
+    end if;
+
+    if Seed mod 4 <> 1 then
+      List.Append(
+        var Items, WaterPropSprite(
+          Id, Px, Py, 2, 45.0,
+          -Side * 14.0, 7.0 + Math.Sin(Phase) * 1.1, 1.0, Z
+        )
+      );
+      Id := Id + 1;
+    end if;
+
+    if Seed mod 3 <> 1 then
+      Place(var Items, var Id, X - Side * 41.0 * Z, Y - 10.0 * Z, 34.0 * Z, 2);
+    end if;
+  end if;
+
+  for K: int32 := 0 to 1 do
+    const Sign: float64 := if K = 0 then
+      -1.0
+    else
+      1.0
+    end if;
+    const W: int32 := Pixel((19.0 + 5.0 * Math.Sin(Phase + Sign)) * Z);
+    const H: int32 := Pixel(5.5 * Z);
+    List.Append(
+      var Items, S.Sprite(
+        Id := Id, Asset := Assets.RippleName,
+        Source := G.Rect(X := 0, Y := 0, Width := 32, Height := 16),
+        Destination := G.Rect(
+          X := Px + Pixel((Ox * Sign + 4.0 * Math.Sin(Phase)) * Z) - W div 2,
+          Y := Py + Pixel((25.0 * Sign + 2.0 * Math.Cos(Phase)) * Z), Width := W, Height := H
+        ),
+        Tint := G.Color(
+          Red := 0.70,
+          Green := 1.0,
+          Blue := 0.88,
+          Alpha := cast (0.32 + 0.18 * Math.Cos(Phase + Sign)) as float32
+        )
+      )
+    );
+    Id := Id + 1;
+  end for;
+end procedure;
+
+procedure Meadow(
+  var TuftList: List.Buffer of S.Sprite;
+  var NextId: int64;
+  Q: int32;
+  R: int32;
+  Tcx: int32;
+  Tcy: int32;
+  Z: float64
+);
+begin
+  // Anchor small groups to axial coordinates so they stay put as the camera moves.
+  const Seed: int32 := Q * 37 + R * 23 + Q * R * 13;
+  const Pick: int32 := PositiveMod(Seed, 11);
+  const X: int32 := PositiveMod(Seed * 7 + 4, 57) - 28;
+  const Y: int32 := PositiveMod(Seed * 11 + 3, 41) - 14;
+  const Phase: float32 := cast (cast Seed as float64 * 0.17) as float32;
+  if (Pick < 8) and (Pick <> 1) then
+    const Variant: int32 := case Pick of
+      when 1, 2: 1;
+      when 3, 6: 2;
+      when 4, 5: 3;
+      else 0;
+    end case;
+    List.Append(var TuftList, GrassTuft(NextId, Tcx, Tcy, X, Y, Variant, Phase, 2.2, Z));
+    NextId := NextId + 1;
+    if (Pick = 3) or (Pick = 6) then
+      const Side: int32 := if X > 0 then
+        -19
+      else
+        19
+      end if;
+      List.Append(
+        var TuftList, GrassTuft(
+          NextId, Tcx, Tcy, X + Side, Y + 6, if Pick = 3 then
+            1
+          else
+            0
+          end if, Phase + 0.55, 1.7, Z
+        )
+      );
+      NextId := NextId + 1;
+    end if;
+  end if;
+end procedure;
+
+// Anchor details on Tile of Island at projected center X, Y. Tick animates the water.
+// Advance Id for each sprite appended to Items.
+public procedure Scatter(
+  var Items: List.Buffer of S.Sprite;
+  var Id: int64;
+  Island: World.State;
+  Tile: World.HexTile;
+  X: float64;
+  Y: float64;
+  Tick: float64
+);
+requires (Island.Zoom >= World.MinZoom) and (Island.Zoom <= World.MaxZoom) and (Tick >= 0.0);
+begin
+  const Q: int32 := Tile.Pos.X;
+  const R: int32 := Tile.Pos.Y;
+  const Seed: int32 := PositiveMod(Q * 53 + R * 19 + Q * R * 7, 11);
+  const Z: float64 := Island.Zoom;
+  if Tile.Sight = World.Fog.Hidden then
     return;
   elsif Tile.Elevation < 0 then
-    if Tile.Elevation = -1 then
-      Place(var Items, var Id, X + 31.0 * Zoom, Y + 20.0 * Zoom, 29.0 * Zoom, 2);
-    end if;
+    Water(var Items, var Id, Island, Tile, X, Y, Tick);
   elsif Tile.Occupied then
-    Place(var Items, var Id, X - 48.0 * Zoom, Y + 16.0 * Zoom, 29.0 * Zoom, 1);
+    Place(var Items, var Id, X - 63.0 * Z, Y + 17.0 * Z, 41.0 * Z, 1);
   elsif Tile.Trees <> World.Cover.Bare then
     if Tile.Elevation > 0 then
-      Place(var Items, var Id, X - 27.0 * Zoom, Y + 27.0 * Zoom, 37.0 * Zoom, Seed mod 2);
-    elsif Seed < 4 then
-      Place(var Items, var Id, X + 28.0 * Zoom, Y + 25.0 * Zoom, 31.0 * Zoom, 1);
+      Place(var Items, var Id, X - 27.0 * Z, Y + 27.0 * Z, 43.0 * Z, Seed mod 2);
+    elsif Seed < 6 then
+      Place(var Items, var Id, X + 28.0 * Z, Y + 25.0 * Z, 34.0 * Z, 1);
     end if;
-  elsif Seed < 5 then
-    Place(var Items, var Id, X + 24.0 * Zoom, Y - 16.0 * Zoom, 24.0 * Zoom, 3);
+  elsif not Paths.OnRoad(Island, Tile.Pos) then
+    if (Seed < 3) and (Q <> 0) then
+      Place(var Items, var Id, X + 28.0 * Z, Y - 16.0 * Z, 34.0 * Z, 3);
+    end if;
+
+    Meadow(var Items, var Id, Q, R, Pixel(X), Pixel(Y), Z);
   end if;
 end procedure;
 

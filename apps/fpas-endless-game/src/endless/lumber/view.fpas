@@ -53,12 +53,17 @@ begin
     end if;
   end if;
 
-  const Size: float64 := 61.0 + Math.Sin(cast Tick as float64 * 0.16);
-  return S.Sprite(
+  const Size: float64 := 91.0 + Math.Sin(cast Tick as float64 * 0.16);
+  const BodyImage: S.Sprite := S.Sprite(
     Id := 710, Asset := Assets.CutterName, Ground := Some(3),
-    Source := G.Rect(X := (Slot mod 4) * 128, Y := (Slot div 4) * 128, Width := 128, Height := 128),
+    Source := R.Pose(Slot),
     Destination := R.Box(X + Px * Z, Y + Py * Z, Size * Z, 0.95), FlipX := Left and (Slot >= 2)
   );
+  if Work.Carrying and (Work.Doing = L.Phase.Walking) then
+    return R.Loaded(BodyImage, 0, Work.Age);
+  end if;
+
+  return BodyImage;
 end function;
 
 procedure Building(
@@ -73,17 +78,17 @@ procedure Building(
 begin
   const Z: float64 := Island.Zoom;
   const Px: float64 := X + World.LocalCenterX(Pos.X, Pos.Y) * Z;
-  const Py: float64 := Y + (R.FootY(Pos, Island) + 8.0) * Z;
+  const Py: float64 := Y + (R.FootY(Pos, Island) - 1.0) * Z;
   const Site: S.Sprite := S.Sprite(
     Id := Id, Asset := Assets.TimberName, Ground := Some(0),
     Source := G.Rect(
       X := if Id = 700 then
         0
       else
-        256
-      end if, Y := 0, Width := 256, Height := 256
+        887
+      end if, Y := 0, Width := 887, Height := 887
     ),
-    Destination := R.Box(Px, Py, 120.0 * Z, 0.9)
+    Destination := R.Box(Px, Py, World.HouseSize(Island, Pos) * Z, 0.9)
   );
   Frame.Items := Frame.Items + [Site] + Light.HouseLight(
     Site, if Id = 700 then

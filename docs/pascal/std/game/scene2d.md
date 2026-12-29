@@ -146,4 +146,14 @@ Use `Desktop.Context.Display` when you receive a pointer event. Before the first
 | `InvalidAsset(Name)`, `MissingAsset(Name)` | Check the upload names and the assets of all visible sprites. |
 | `CommandLimit(Limit)` | Reduce the number of visible copies or raise the renderer limit. The host rejects the whole frame before submission. |
 
+## Draw and capture a scene
+
+Use [Depth.Billboard](../../../../src/fpas/std/game/scene2d/depth.fpas) to place a sprite on a textured quad.
+Set `Foot` to the ground position and `Part` to the order at equal positions. Paint projected shadows first.
+`Depth.Composite` appends the faces and returns hit regions in the same order.
+
+Use [Capture.Render](../../../../src/fpas/std/game/scene2d/capture.fpas) to render several scenes with one set of assets.
+Supply the graphics settings, output size and all textures, including the bitmap atlas for game controls.
+The call requires a Vulkan device. It returns one sRGB image per scene without opening a window.
+
 [Scene source](../../../../src/fpas/std/game/scene2d.fpas) · [Placement and culling](../../../../src/fpas/std/game/scene2d/placement.fpas) · [Tests](testing.md)

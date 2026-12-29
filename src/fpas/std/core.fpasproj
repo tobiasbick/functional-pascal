@@ -60,6 +60,8 @@
     "Std.Game.Navigation",
     "Std.Game.Physics2D",
     "Std.Game.Scene2D",
+    "Std.Game.Scene2D.Capture",
+    "Std.Game.Scene2D.Depth",
     "Std.Game.Scene2D.Effects",
     "Std.Game.Tilemap",
     "Std.Game.Ui",

@@ -125,7 +125,13 @@ begin
   return Resources.Create(
     Data,
     'Sampler',
-    SamplerInfo(Tag := 31, Mag := Filter, Min := Filter, U := 2, V := 2, W := 2),
+    SamplerInfo(
+      Tag := 31, Mag := Filter, Min := Filter, Mipmap := Filter, MaxLod := if Linear then
+        14.0
+      else
+        0.0
+      end if, U := 2, V := 2, W := 2
+    ),
     Target
   );
 end function;

@@ -10,6 +10,15 @@ uses Std.Graphics as G;
 
 const MaxControls: int64 := 1024;
 
+function ValidIcon(Art: M.Icon): boolean;
+begin
+  const Rect: G.Rect := Art.Source;
+  return (Art.Asset <> '') and (Rect.X >= 0) and (Rect.Y >= 0)
+    and (Rect.Width > 0) and (Rect.Height > 0)
+    and (Rect.Width <= 16384 - Rect.X) and (Rect.Height <= 16384 - Rect.Y)
+    and Art.Tint.IsValid();
+end function;
+
 function Valid(Spec: M.Control): boolean;
 begin
   const Box: G.Rect := Spec.Box;
@@ -17,19 +26,30 @@ begin
     or (Box.Width < 1) or (Box.Width > 16384) or (Box.Height < 1) or (Box.Height > 16384)
     or (Spec.Extent < 0) or (Spec.Extent > 1048576) or (Spec.Padding < 0)
     or (Spec.Padding > 8192) or (Spec.Gap < 0) or (Spec.Gap > 16384)
-    or (Spec.Rows.Length() > 65536)
+    or (Spec.Rows.Length() > 65536) or (Spec.TextPercent < 50) or (Spec.TextPercent > 300)
+    or ((Spec.TextPercent <> 100) and not (Spec.Kind in [M.Kind.Button, M.Kind.Label]))
   then
     return false;
   end if;
 
   if Spec.Art is Some(_) then
     const Art: M.Icon := Spec.Art.Unwrap();
-    const Rect: G.Rect := Art.Source;
-    if not (Spec.Kind in [M.Kind.Button, M.Kind.Label]) or (Art.Asset = '')
+    if not (Spec.Kind in [M.Kind.Button, M.Kind.Label]) or not ValidIcon(Art)
       or (Art.Size < 0) or (Art.Size > Box.Width) or (Art.Size > Box.Height)
-      or (Rect.X < 0) or (Rect.Y < 0) or (Rect.Width < 1) or (Rect.Height < 1)
-      or (Rect.Width > 16384 - Rect.X) or (Rect.Height > 16384 - Rect.Y)
-      or not Art.Tint.IsValid()
+    then
+      return false;
+    end if;
+  end if;
+
+  if Spec.Backdrop is Some(_) then
+    const Image: M.Icon := Spec.Backdrop.Unwrap();
+    if Spec.Transparent or not (Spec.Kind in [
+      M.Kind.Button,
+      M.Kind.Label,
+      M.Kind.Panel,
+      M.Kind.Window
+    ])
+      or not ValidIcon(Image) or (Image.Size <> 0) or Image.Above
     then
       return false;
     end if;

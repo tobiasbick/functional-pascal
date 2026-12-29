@@ -143,39 +143,64 @@ begin
   Run(var State, 900);
   Assert.Equal(L.Capacity * 2, State.Timber.Space());
   Assert.IsTrue(State.Timber.Wood() > L.Capacity - Builder.Cost);
-  Assert.IsTrue(State.Island.Wear.Length() > 0);
+  Assert.IsTrue(State.Island.Roads.Length() > 0);
   State := Act(State, M.Action.StartNewGame);
-  Assert.Equal(0, State.Island.Wear.Length());
+  Assert.Equal(0, State.Island.Roads.Length());
   Assert.Equal(0, State.Timber.Stores.Length());
   Assert.Equal(0, State.Timber.Wood());
   Assert.IsTrue(State.Timber.Home is None);
 end procedure;
 
 @Test.Fact
-procedure WornDetourWinsUntilFloodedAndTrafficIsBidirectional();
+procedure FieldWorkLeavesNoRoadsAndCrossingsOutliveTheFinalSurface();
 begin
   var Island: World.State := World.Create();
-  const A: Tm.Cell := Cell(0, 0);
+  const A: Tm.Cell := Cell(-1, 0);
   const B: Tm.Cell := Cell(1, 0);
-  const Via: Tm.Cell := Cell(0, 1);
-  Assert.IsTrue(Paths.FirstStep(Paths.Search(Island, A), B) = B);
-  for I: int32 := 1 to Paths.Established do
+  const Via: Tm.Cell := Cell(0, 0);
+  const Trees: Tm.Cell := Cell(0, 1);
+  for I: int32 := 1 to 50 do
+    Paths.Cross(var Island, Via, Trees);
+  end for;
+
+  Assert.Equal(0, Island.Roads.Length());
+  for Pos: Tm.Cell in [A, B] do
+    Island.Tiles[Pos.Id()] := Island.Tiles[Pos.Id()] with
+      Occupied := true;
+      Entrance := World.Door.Cottage;
+    end with;
+  end for;
+
+  Paths.Rebuild(var Island);
+  Assert.Equal(2, Island.Roads.Length());
+  Assert.IsTrue(Paths.Linked(Island, A, Via) and Paths.Linked(Island, Via, B));
+  Assert.Equal(0, Paths.Traffic(Island, Via, A));
+  for I: int64 := 1 to Paths.FullWear do
     Paths.Cross(var Island, A, Via);
-    Paths.Cross(var Island, Via, B);
-  end for;
-
-  Assert.Equal(Paths.Established, Paths.Traffic(Island, B, Via));
-  Assert.IsTrue(Paths.FirstStep(Paths.Search(Island, A), B) = Via);
-  Assert.IsTrue(Paths.FirstStep(Paths.Search(Island, B), A) = Via);
-  for I: int32 := 1 to 20 do
     Paths.Cross(var Island, Via, A);
+    Paths.Cross(var Island, Via, Trees);
   end for;
 
-  Assert.Equal(Paths.FullWear, Paths.Traffic(Island, A, Via));
-  Island.Tiles[Via.Id()] := Island.Tiles[Via.Id()] with
-    Elevation := -1;
-  end with;
-  Assert.IsTrue(Paths.FirstStep(Paths.Search(Island, A), B) = B);
+  Paths.Rebuild(var Island);
+  Assert.Equal(2 * Paths.FullWear, Paths.Traffic(Island, Via, A));
+  Assert.Equal(0, Paths.Traffic(Island, B, Via));
+  Assert.IsFalse(Paths.Linked(Island, Via, Trees));
+  Assert.IsTrue(Paths.Compaction(0) < Paths.Compaction(8));
+  Assert.IsTrue(Paths.Compaction(8) < Paths.Compaction(Paths.FullWear));
+  Assert.IsTrue(Paths.Compaction(2 * Paths.FullWear) = 1.0);
+
+  Island.Tiles[Via.Id()].Elevation := -1;
+  Paths.Rebuild(var Island);
+  Assert.IsFalse(Paths.OnRoad(Island, Via));
+  Assert.IsTrue(Paths.OnRoad(Island, A) and Paths.OnRoad(Island, B));
+  const Detour: Tm.Cell := Paths.FirstStep(Paths.Search(Island, A), B);
+  Assert.IsTrue((Detour <> Via) and Paths.Linked(Island, A, Detour));
+  Island.Tiles[Via.Id()].Elevation := 0;
+  Assert.IsTrue(Paths.FirstStep(Paths.Search(Island, A), B) = Detour);
+
+  Island.Tiles[A.Id()].Elevation := 3;
+  Paths.Rebuild(var Island);
+  Assert.Equal(0, Island.Roads.Length());
 end procedure;
 
 @Test.Fact
@@ -253,8 +278,10 @@ begin
     if (State.Timber.Doing = L.Phase.Chopping) and (State.Timber.Age = L.ChopTicks - 1) then
       const Frame: S.Scene := Scene.Draw(State, Area);
       for Face: S.Face in Frame.Triangles do
-        if Face.Asset = Assets.GroveName then
-          SeenFall := Face.B.Y > Face.A.Y + 40.0;
+        if (Face.Asset = Assets.GroveName) and (Face.A.Tint.Alpha = 1.0) and (Face.A.V = 0.0)
+          and (Face.B.V = 0.0) and (Face.B.Y > Face.A.Y + 40.0)
+        then
+          SeenFall := true;
           break;
         end if;
       end for;

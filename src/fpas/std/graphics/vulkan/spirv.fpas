@@ -69,7 +69,9 @@ public const VectorShuffle: int64 := 79;
 public const CompositeConstruct: int64 := 80;
 // Extract one block member.
 public const CompositeExtract: int64 := 81;
-// Sample a texture at an explicit level of detail.
+// Select the mip level from fragment derivatives.
+public const ImageSampleImplicitLod: int64 := 87;
+// Sample the explicitly selected mip level.
 public const ImageSampleExplicitLod: int64 := 88;
 // Truncate floating-point values to signed integers.
 public const ConvertFToS: int64 := 110;
@@ -190,6 +192,8 @@ begin
       end if;
     when CompositeExtract:
       return 'idil';
+    when ImageSampleImplicitLod:
+      return 'idii';
     when ImageSampleExplicitLod:
       return 'idiili';
     when ReturnVoid, FunctionEnd:

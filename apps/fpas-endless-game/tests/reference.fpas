@@ -30,13 +30,16 @@ begin
   Assert.IsTrue(Scene.Keeper.Input = F.Mode.Panel);
   Assert.IsTrue(Scene.Island.Selected.Unwrap() = Scene.Keeper.Pos);
   Assert.Equal(2, Scene.Keeper.Stock);
-  Assert.IsTrue(Scene.Island.Zoom = World.MaxZoom);
+  Assert.IsTrue((Scene.Island.Zoom > 1.0) and (Scene.Island.Zoom < World.MaxZoom));
+  const Generated: World.State := World.Generate(1, 25);
   Assert.Equal(24, Scene.Timber.Space());
   Assert.Equal(12, Scene.Timber.Wood());
   var Houses: int64 := 0;
   var Pond: int64 := 0;
   for Id: int64 in Scene.Island.Tiles do
     const Tile: World.HexTile := Scene.Island.Tiles[Id];
+    Assert.Equal(Generated.Tiles[Id].Elevation, Tile.Elevation);
+    Assert.Equal(Generated.Tiles[Id].Trees, Tile.Trees);
     if Tile.Occupied then
       Assert.IsTrue((Tile.Trees = World.Cover.Bare) and (Tile.Elevation >= 0));
       Houses := Houses + 1;
@@ -46,14 +49,12 @@ begin
   end for;
 
   Assert.Equal(3, Houses);
-  Assert.Equal(3, Pond);
-  const Bend: Tm.Cell := Scene.Timber.Pos;
-  Assert.IsTrue(
-    Paths.Traffic(Scene.Island, Scene.Keeper.Hut, Scene.Keeper.Pos) >= Paths.Established
-  );
-  Assert.IsTrue(Paths.Traffic(Scene.Island, Scene.Keeper.Pos, Bend) >= Paths.Established);
-  Assert.IsTrue(Paths.Traffic(Scene.Island, Bend, Scene.Timber.Home.Unwrap()) >= Paths.Established);
-  Assert.IsTrue(Paths.Traffic(Scene.Island, Bend, Scene.Timber.Next) >= Paths.Established);
+  Assert.Equal(23, Pond);
+  Assert.Equal(4, Scene.Island.Roads.Length());
+  Assert.IsTrue(Paths.OnRoad(Scene.Island, Scene.Keeper.Hut));
+  Assert.IsTrue(Paths.OnRoad(Scene.Island, Scene.Timber.Home.Unwrap()));
+  Assert.IsTrue(Paths.OnRoad(Scene.Island, Scene.Timber.Next));
+  Assert.IsFalse(Paths.OnRoad(Scene.Island, Scene.Keeper.Pos));
 end procedure;
 
 @Test.Fact
@@ -106,13 +107,13 @@ begin
 
   Assert.IsTrue(Sand and Trees);
   var Focus: int64 := 0;
-  for Item: S.Sprite in Picture.Layers[1].Items do
+  for Item: S.Face in Picture.Triangles do
     if Item.Asset = Lighting.Focus then
       Focus := Focus + 1;
     end if;
   end for;
 
-  Assert.Equal(1, Focus);
+  Assert.Equal(2, Focus);
   Assert.IsTrue(S.Prepare(Picture, View, 4096).IsOk());
 end procedure;
 

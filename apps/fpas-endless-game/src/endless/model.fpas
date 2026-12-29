@@ -441,8 +441,8 @@ begin
       Next.Island := World.AdjustZoom(Next.Island, DeltaY);
     when Action.ResetCamera:
       Next.Island.CamX := 0;
-      Next.Island.CamY := 0;
-      Next.Island.Zoom := 1.0;
+      Next.Island.CamY := World.VillagePan;
+      Next.Island.Zoom := World.VillageZoom;
     when Action.SetSpeed(const Value: int32):
       if (Value >= 0) and (Value <= 2) then
         Next.Speed := Value;

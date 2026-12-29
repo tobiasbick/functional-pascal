@@ -1,0 +1,170 @@
+// [Documentation](../../../../../docs/pascal/std/game/scene2d.md)
+
+unit Std.Game.Scene2D.Depth;
+
+uses Std.Collections.ArrayList as List;
+uses Std.Collections.Arrays as Arrays;
+uses Std.Game.Scene2D as S;
+uses Std.Graphics as G;
+uses Std.Math as Math;
+
+// A deformable, textured billboard in projected grid pixels. Its origin for sorting
+// is independent of the visible bounds. This keeps accessories attached as a unit.
+public type Card = record
+  // Texture name for both triangles.
+  public Asset: string;
+  // Screen row of the contact point.
+  public Foot: float64;
+  // Tie breaker for parts at the same contact point.
+  public Part: int32 := 0;
+  // Top left corner with normalized texture coordinates.
+  public A: G.Vertex;
+  // Top right corner.
+  public B: G.Vertex;
+  // Bottom right corner.
+  public C: G.Vertex;
+  // Bottom left corner.
+  public D: G.Vertex;
+  // Optional picking region in the same coordinate system.
+  public Target: option of S.Region := None;
+end record;
+
+// Convert a non-repeating, unclipped sprite from an atlas of Width by Height texels.
+// Apply horizontal wind at Time in radians. Foot and Part control depth order.
+public function Billboard(
+  Item: S.Sprite;
+  Width: int32;
+  Height: int32;
+  Foot: float64;
+  Part: int32;
+  Time: float32
+): Card;
+requires Item.Bounds() is Some(_) and (Width > 0) and (Height > 0) and (Item.Source.X >= 0)
+  and (Item.Source.Y >= 0) and (Item.Source.Width > 0) and (Item.Source.Height > 0)
+  and (Item.Source.X <= Width - Item.Source.Width) and (Item.Source.Y <= Height -
+  Item.Source.Height)
+  and (Item.Clip is None) and not Item.RepeatX and not Item.RepeatY
+  and (Item.Shader = G.Shader.Sprite) and (Item.Blend = G.Blend.Over);
+ensures (Value: Card): Value.Asset = Item.Asset;
+begin
+  const Box: G.Rect := Item.Bounds().Unwrap();
+  const Left: float32 := cast Box.X as float32;
+  const Right: float32 := Left + cast Box.Width as float32;
+  const Top: float32 := cast Box.Y as float32;
+  const Bottom: float32 := Top + cast Box.Height as float32;
+  const Wind: float32 := if Item.Sway = 0.0 then
+    0.0
+  else
+    Item.Sway * cast Math.Sin(cast (Time + Item.WindPhase) as float64) as float32
+  end if;
+  const Src: G.Rect := Item.Source;
+  const X: float32 := cast Src.X as float32 / cast Width as float32;
+  const Y: float32 := cast Src.Y as float32 / cast Height as float32;
+  const Z: float32 := cast (Src.X + Src.Width) as float32 / cast Width as float32;
+  const W: float32 := cast (Src.Y + Src.Height) as float32 / cast Height as float32;
+  const A: G.Vertex := G.Vertex(
+    X := Left + Wind, Y := Top,
+    U := if Item.FlipX then
+      Z
+    else
+      X
+    end if, V := if Item.FlipY then
+      W
+    else
+      Y
+    end if,
+    Tint := Item.Tint
+  );
+  const C: G.Vertex := G.Vertex(
+    X := Right, Y := Bottom,
+    U := if Item.FlipX then
+      X
+    else
+      Z
+    end if, V := if Item.FlipY then
+      Y
+    else
+      W
+    end if,
+    Tint := Item.Tint
+  );
+  return Card(
+    Asset := Item.Asset, Foot := Foot, Part := Part, A := A,
+    B := A with
+      X := Right + Wind;
+      U := C.U;
+    end with, C := C,
+    D := C with
+      X := Left;
+      U := A.U;
+    end with
+  );
+end function;
+
+// Append both triangles of Item to Faces in winding order.
+public procedure Paint(var Faces: List.Buffer of S.Face; Item: Card);
+requires (Item.Asset <> '') and (Faces.Count <= List.MaxLength - 2);
+begin
+  List.Append(var Faces, S.Face(Asset := Item.Asset, A := Item.A, B := Item.B, C := Item.C));
+  List.Append(var Faces, S.Face(Asset := Item.Asset, A := Item.A, B := Item.C, C := Item.D));
+end procedure;
+
+function OnGround(
+  V: G.Vertex;
+  Foot: float64;
+  Slant: float64;
+  Rise: float64;
+  Tint: G.Color
+): G.Vertex;
+begin
+  const H: float64 := Foot - cast V.Y as float64;
+  return V with
+    X := V.X + cast (Slant * H) as float32;
+    Y := cast (Foot - Rise * H) as float32;
+    Tint := Tint;
+    Sheen := 0.0;
+  end with;
+end function;
+
+// Project the alpha silhouette of Item from its Foot onto the ground.
+// Slant and Rise give the horizontal and upward displacement per pixel of height.
+// Use a black Tint for a constant shadow color with the texture's original coverage.
+public function Shadow(Item: Card; Slant: float64; Rise: float64; Tint: G.Color): Card;
+requires Tint.IsValid() and (Rise > 0.0);
+ensures (Value: Card): (Value.Asset = Item.Asset) and (Value.Target is None);
+begin
+  return Card(
+    Asset := Item.Asset, Foot := Item.Foot,
+    A := OnGround(Item.A, Item.Foot, Slant, Rise, Tint),
+    B := OnGround(Item.B, Item.Foot, Slant, Rise, Tint),
+    C := OnGround(Item.C, Item.Foot, Slant, Rise, Tint),
+    D := OnGround(Item.D, Item.Foot, Slant, Rise, Tint)
+  );
+end function;
+
+function Before(A: Card; B: Card): boolean;
+begin
+  return (A.Foot < B.Foot) or ((A.Foot = B.Foot) and (A.Part < B.Part));
+end function;
+
+// Append Items from back to front to Faces. Return targets in that same order for picking.
+public function Composite(
+  var Faces: List.Buffer of S.Face;
+  Items: array of Card
+): array of S.Region;
+requires Items.Length() <= (List.MaxLength - Faces.Count) div 2;
+ensures (Hits: array of S.Region): Hits.Length() <= Items.Length();
+begin
+  var Hits: List.Buffer of S.Region := List.Empty();
+  for Item: Card in Arrays.SortBy(Items, Before) do
+    Paint(var Faces, Item);
+    if Item.Target is Some(_) then
+      List.Append(var Hits, Item.Target.Unwrap());
+    end if;
+  end for;
+
+  return List.Finish(Hits);
+end function;
+
+end unit;
+

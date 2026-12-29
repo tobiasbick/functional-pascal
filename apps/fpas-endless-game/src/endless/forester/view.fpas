@@ -71,13 +71,13 @@ begin
   end if;
   const Breath: float64 := Math.Sin(cast Tick as float64 * 0.18);
   const Size: float64 := if Slot < 2 then
-    63.0
+    96.0
   else
-    56.0
+    90.0
   end if;
   return S.Sprite(
     Id := 610, Asset := Assets.ForesterName,
-    Source := G.Rect(X := (Slot mod 4) * 128, Y := (Slot div 4) * 128, Width := 128, Height := 128),
+    Source := R.Pose(Slot),
     Destination := R.Box(X + Px * Z, Y + Py * Z, (Size + Breath) * Z, 0.94),
     Ground := Some(3), FlipX := Left and (Slot >= 2)
   );
@@ -99,11 +99,12 @@ begin
   end if;
   const Z: float64 := Island.Zoom;
   const HomeX: float64 := X + World.LocalCenterX(Agent.Hut.X, Agent.Hut.Y) * Z;
-  const HomeY: float64 := Y + (R.FootY(Agent.Hut, Island) + 6.0) * Z;
+  const HomeY: float64 := Y + (R.FootY(Agent.Hut, Island) - 1.0) * Z;
+  const Side: float64 := World.HouseSize(Island, Agent.Hut);
   const Hut: S.Sprite := S.Sprite(
     Id := 600, Asset := Assets.CottageName, Ground := Some(0),
-    Source := G.Rect(X := 0, Y := 0, Width := 256, Height := 256),
-    Destination := R.Box(HomeX, HomeY, 121.0 * Z, 0.87)
+    Source := G.Rect(X := 0, Y := 0, Width := 1254, Height := 1254),
+    Destination := R.Box(HomeX, HomeY, Side * Z, 0.865)
   );
   var Result: R.Frame := R.Frame(
     Items := [Hut] + Light.HouseLight(Hut, 21, 60, Tick),
@@ -118,8 +119,8 @@ begin
         Id := 601 + I, Asset := Assets.SmokeName, Ground := Some(1),
         Source := G.Rect(X := 0, Y := 0, Width := 24, Height := 24),
         Destination := R.Box(
-          HomeX + (14.0 + T * 16.0) * Z,
-          HomeY - (90.0 + T * 36.0) * Z,
+          HomeX + (Side * 0.14 + T * 16.0) * Z,
+          HomeY - (Side * 0.745 + T * 36.0) * Z,
           (13.0 + T * 18.0) * Z,
           0.5
         ),

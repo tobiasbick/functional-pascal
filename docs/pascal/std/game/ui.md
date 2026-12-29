@@ -135,6 +135,9 @@ Set `Above` to put the caption below the icon. Otherwise, the caption appears to
 Use `Tint` for color and opacity. The control clips the image and counts it against the page sprite budget.
 Labels let pointer events reach the scene, including when a label shows a placement preview.
 
+Use `Control.Backdrop` to fill a control with an illustration. The foreground icon and text remain separate.
+Use `Control.TextPercent` to scale the text between 50 and 300 percent. The default is 100.
+
 ## Measure and draw text
 
 Use `Page.Theme` to set the colors, the optional nine-slice `Skin` and the optional proportional `Typeface`.

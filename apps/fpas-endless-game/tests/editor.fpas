@@ -7,6 +7,7 @@ uses Std.Game.Scene2D as S;
 uses Std.Game.Tilemap as Tm;
 uses Std.Game.Ui as Ui;
 uses Std.Graphics as G;
+uses Std.Math.Random as Random;
 uses Std.Test as Test;
 uses Std.Test.Assert as Assert;
 
@@ -14,6 +15,7 @@ uses Endless.Assets as Assets;
 uses Endless.Builder as B;
 uses Endless.Editor as Editor;
 uses Endless.Hud as Hud;
+uses Endless.Menu.Blueprints as Plans;
 uses Endless.Menu.Editor as Palette;
 uses Endless.Menu.Preview as Preview;
 uses Endless.Menu.State as Menu;
@@ -118,7 +120,7 @@ begin
   Assert.Equal(6, Count);
   var Faces: int64 := 0;
   for Face: S.Face in Scene.Draw(State, Screen()).Triangles do
-    if Face.Asset = Assets.GroveName then
+    if (Face.Asset = Assets.GroveName) and (Face.A.V = 0.0) and (Face.A.Tint.Alpha = 1.0) then
       Faces := Faces + 1;
     end if;
   end for;
@@ -157,10 +159,17 @@ begin
   Assert.IsTrue(State.Island.Tiles[Edge.Id()].Sight = World.Fog.Visible);
   Assert.IsTrue(State.Island.Tiles[Edge.Id()].Trees = World.Cover.Bare);
   State := Act(State, M.Action.PaintHex(Edge));
+  var Seeds: Random.Generator := State.Seeds;
+  const Fresh: World.State := World.Generate(
+    Random.NextUInt64(var Seeds),
+    State.Config.WaterPercent
+  );
   State := Act(State, M.Action.StartNewGame);
   Assert.IsFalse(State.Island.GodMode);
   Assert.Equal(0, State.Tools.History.Length());
-  Assert.IsTrue(State.Island.Tiles[Edge.Id()].Trees = World.Cover.Bare);
+  for Id: int64 in Fresh.Tiles do
+    Assert.Equal(Fresh.Tiles[Id].Trees, State.Island.Tiles[Id].Trees);
+  end for;
 end procedure;
 
 @Test.Fact
@@ -293,7 +302,8 @@ begin
     State.Island := World.SetZoom(State.Island, Zoom);
     const Ghost: array of Ui.Control := Preview.Controls(State, Local, Area);
     Assert.Equal(2, Ghost.Length());
-    Assert.Equal(Assets.WorkshopName, Ghost[1].Art.Unwrap().Asset);
+    Assert.Equal(Plans.Name, Ghost[0].Art.Unwrap().Asset);
+    Assert.Equal(Plans.House(B.Kind.Workshop).Source, Ghost[1].Art.Unwrap().Source);
     Assert.Equal(0, State.Builder.Sites.Length());
   end for;
 

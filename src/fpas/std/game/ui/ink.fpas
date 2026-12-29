@@ -114,7 +114,17 @@ begin
   end for;
 end procedure;
 
+function Scaled(Value: int64; Percent: int32): int64;
+begin
+  return (Value * cast Percent as int64 + (if Value < 0 then
+    -50
+  else
+    50
+  end if)) div 100;
+end function;
+
 // Append proportional Text rendered with Face to Output inside Box and Clip.
+// Centered controls horizontal alignment. Percent requests a scaled caption that still fits Box.
 public procedure WriteWithTypeface(
   var Output: Batch;
   Face: Typography.Typeface;
@@ -122,21 +132,29 @@ public procedure WriteWithTypeface(
   Color: G.Color;
   Box: G.Rect;
   Clip: G.Rect;
-  Centered: boolean
+  Centered: boolean;
+  Percent: int32
 );
-requires (Face.LineHeight > 0) and (0 in Face.Glyphs);
+requires (Percent >= 50) and (Percent <= 300) and (Face.LineHeight > 0) and (0 in Face.Glyphs);
 begin
   const Visible: G.Rect := B.Intersect(Box, Clip);
   if (Visible.Width = 0) or (Text = '') or Output.Full or (Color.Alpha = 0.0) then
     return;
   end if;
   const Size: G.Point := Face.Measure(Text);
+  var Scale: int32 := Percent;
+  if Percent <> 100 then
+    while (Scale > 50) and ((Scaled(Size.X, Scale) > cast Box.Width as int64)
+      or (Scaled(Size.Y, Scale) > cast Box.Height as int64)) do
+      Scale := Scale - 1;
+    end while;
+  end if;
   const Left: int64 := cast (Box.X + (if Centered then
-    Center(Size.X, Box.Width)
+    Center(Scaled(Size.X, Scale), Box.Width)
   else
     0
   end if)) as int64;
-  const Top: int64 := cast (Box.Y + Center(Size.Y, Box.Height)) as int64;
+  const Top: int64 := cast (Box.Y + Center(Scaled(Size.Y, Scale), Box.Height)) as int64;
   const Right: int64 := cast (Visible.X + Visible.Width) as int64;
   const Bottom: int64 := cast (Visible.Y + Visible.Height) as int64;
   var At: Typography.Cursor := Typography.Cursor();
@@ -150,14 +168,19 @@ begin
         null;
       when Some(const Item: Typography.Glyph):
         // Test the ink before narrowing. A negative bearing can reach back into the clip.
-        const X: int64 := Left + At.X;
-        const Y: int64 := Top + At.Y;
+        const X: int64 := Left + Scaled(At.X, Scale);
+        const Y: int64 := Top + Scaled(At.Y, Scale);
+        const W: int64 := Scaled(cast Item.Width as int64, Scale);
+        const H: int64 := Scaled(cast Item.Height as int64, Scale);
         if (X < Right) and (Y < Bottom)
-          and (X + (cast Item.Width as int64) > cast Visible.X as int64)
-          and (Y + (cast Item.Height as int64) > cast Visible.Y as int64)
+          and (X + W > cast Visible.X as int64)
+          and (Y + H > cast Visible.Y as int64)
         then
           const Dest: G.Rect := G.Rect(
-            X := cast X as int32, Y := cast Y as int32, Width := Item.Width, Height := Item.Height
+            X := cast X as int32,
+            Y := cast Y as int32,
+            Width := cast W as int32,
+            Height := cast H as int32
           );
           EmitNamed(var Output, Face.Asset, Face.Shader, Item.Source, Dest, Visible, Color);
         end if;

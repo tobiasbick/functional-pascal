@@ -72,6 +72,7 @@ Release the buffer after the last submission when the renderer closes.
 
 ## Source
 
+- [Offscreen target and readback](../../../../../src/fpas/std/graphics/vulkan/offscreen.fpas)
 - [Command validation, clipping and draws](../../../../../src/fpas/std/graphics/vulkan/quads.fpas)
 - [Triangle validation and draws](../../../../../src/fpas/std/graphics/vulkan/mesh.fpas)
 - [Index prefix and instance attributes](../../../../../src/fpas/std/graphics/vulkan/instances.fpas)

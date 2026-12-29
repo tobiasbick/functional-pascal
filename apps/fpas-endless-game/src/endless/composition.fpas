@@ -1,0 +1,135 @@
+// [Documentation](../../docs/README.md)
+
+unit Endless.Composition;
+
+uses Std.Collections.ArrayList as List;
+uses Std.Game.Scene2D as S;
+uses Std.Game.Scene2D.Depth as Depth;
+uses Std.Graphics as G;
+
+uses Endless.Assets as Assets;
+uses Endless.Lighting as Light;
+uses Endless.Residents as R;
+
+// World sheets. Menu atlases stay in the sprite pass above the landscape.
+function Sheet(Name: string): G.Grid;
+begin
+  return case Name of
+    when Assets.ForesterName, Assets.TimberName, Assets.CutterName, Assets.WorkshopName, Assets.BuilderName, Assets.GroveName: G.Grid(
+      Width := 1774,
+      Height := 887
+    );
+    when Assets.WoodlandName, Assets.CottageName, Assets.CarriersName: G.Grid(
+      Width := 1254,
+      Height := 1254
+    );
+    when Assets.WaterPropsName: G.Grid(Width := 192, Height := 48);
+    when Assets.SmokeName: G.Grid(Width := 24, Height := 24);
+    when Assets.SparkleName: G.Grid(Width := 16, Height := 16);
+    when Assets.RippleName: G.Grid(Width := 32, Height := 16);
+    when Light.Shade, Light.Glow: G.Grid(Width := 64, Height := 64);
+    when Light.Focus: G.Grid(Width := 192, Height := 128);
+    when Assets.WhiteName: G.Grid(Width := 1, Height := 1);
+    else G.Grid(Width := 2172, Height := 724);
+  end case;
+end function;
+
+// Queue a group of ground decorations from Items in Cards. Time is the shared wind phase.
+public procedure Scatter(
+  var Cards: List.Buffer of Depth.Card;
+  Items: array of S.Sprite;
+  Time: float32
+);
+requires Time >= 0.0;
+begin
+  for Item: S.Sprite in Items do
+    const Size: G.Grid := Sheet(Item.Asset);
+    const B: G.Rect := Item.Destination;
+    const Foot: float64 := cast (B.Y + B.Height) as float64;
+    List.Append(var Cards, Depth.Billboard(Item, Size.Width, Size.Height, Foot, -1, Time));
+  end for;
+end procedure;
+
+// Give each building and resident in Frame a projected contact row in Cards.
+// Keep the smoke, lamp and construction bars in front of their own roof only.
+public procedure Village(var Cards: List.Buffer of Depth.Card; Frame: R.Frame);
+requires Frame.Hits.Length() <= Frame.Items.Length();
+begin
+  var Walker: float64 := 0.0;
+  for Item: S.Sprite in Frame.Items do
+    if Item.Ground = Some(3) then
+      const B: G.Rect := Item.Destination;
+      Walker := cast B.Y as float64 + cast B.Height as float64 * 0.95;
+    end if;
+  end for;
+  var Door: float64 := 0.0;
+  for Item: S.Sprite in Frame.Items do
+    const Part: int32 := Item.Ground.Unwrap();
+    const B: G.Rect := Item.Destination;
+    if Part = 0 then
+      Door := cast B.Y as float64 + cast B.Height as float64 *
+        (if Item.Asset = Assets.CottageName then
+        0.84
+      else
+        0.87
+      end if);
+    end if;
+    const Foot: float64 := if Part >= 2 then
+      Walker
+    else
+      Door
+    end if;
+    const Size: G.Grid := Sheet(Item.Asset);
+    var Plane: Depth.Card := Depth.Billboard(Item, Size.Width, Size.Height, Foot, Part, 0.0);
+    if Item.Asset = Light.Shade then
+      Plane.Foot := -32000.0;
+    elsif (Part = 0) or (Part = 3) then
+      Plane.Target := Some(S.Region(Id := Item.Id, Area := B));
+    end if;
+
+    List.Append(var Cards, Plane);
+  end for;
+end procedure;
+
+// Add directional silhouettes to Ground and sort Cards by foot position.
+// Return the visible content's hit regions in the same back-to-front order.
+public function Draw(
+  var Ground: List.Buffer of S.Face;
+  Cards: array of Depth.Card
+): array of S.Region;
+requires Cards.Length() <= (List.MaxLength - Ground.Count) div 4;
+ensures (Hits: array of S.Region): Hits.Length() <= Cards.Length();
+begin
+  for Item: Depth.Card in Cards do
+    if (Item.Part = 0) or (Item.Part = 3) then
+      const Actor: boolean := Item.Part = 3;
+      Depth.Paint(
+        var Ground, Depth.Shadow(
+          Item, if Actor then
+            0.32
+          else
+            0.39
+          end if,
+          if Actor then
+            0.16
+          else
+            0.38
+          end if,
+          G.Color(
+            Red := 0.012, Green := 0.022, Blue := 0.001,
+            Alpha := if Actor then
+              0.26
+            else
+              0.40
+            end if
+          )
+        )
+      );
+    end if;
+  end for;
+
+  return Depth.Composite(var Ground, Cards);
+end function;
+
+end unit;
+

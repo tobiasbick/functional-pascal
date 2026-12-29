@@ -7,6 +7,7 @@ uses Std.Game.Tilemap as Tm;
 uses Std.Graphics as G;
 uses Std.Math as Math;
 
+uses Endless.Assets as Assets;
 uses Endless.Lanes as Lanes;
 uses Endless.Lighting as Lighting;
 uses Endless.World as World;
@@ -29,6 +30,31 @@ begin
     Y := cast Math.RoundAwayFromZero(Y - Size * Anchor) as int32,
     Width := Side, Height := Side
   );
+end function;
+
+// Return a frame from the four-column resident sheet, keeping the transparent gutter.
+public function Pose(Slot: int32): G.Rect;
+requires (Slot >= 0) and (Slot <= 7);
+ensures (Area: G.Rect): (Area.Width = 443) and (Area.Height = 443);
+begin
+  return G.Rect(
+    X := (Slot mod 4) * 1774 div 4,
+    Y := (Slot div 4) * 443,
+    Width := 443,
+    Height := 443
+  );
+end function;
+
+// Give Body the alternating loaded strides for Row at Age ticks. Row zero is the lumberjack.
+public function Loaded(Body: S.Sprite; Row: int32; Age: int32): S.Sprite;
+requires (Row >= 0) and (Row <= 1) and (Age >= 0);
+ensures (Image: S.Sprite): Image.Id = Body.Id;
+begin
+  const FrameIndex: int32 := (Age div 5) mod 2;
+  return Body with
+    Asset := Assets.CarriersName;
+    Source := G.Rect(X := FrameIndex * 627, Y := Row * 627, Width := 627, Height := 627);
+  end with;
 end function;
 
 // Return the walking lane on tile Pos of Island.
@@ -77,8 +103,8 @@ begin
     Id := Id, Asset := Lighting.Focus, Ground := Some(2),
     Source := G.Rect(X := 0, Y := 0, Width := 192, Height := 128),
     Destination := G.Rect(
-      X := B.X - B.Width div 8, Y := B.Y + B.Height * 48 div 100,
-      Width := B.Width * 5 div 4, Height := B.Height * 4 div 5
+      X := B.X - B.Width div 13, Y := B.Y + B.Height * 51 div 100,
+      Width := B.Width * 15 div 13, Height := B.Height * 4 div 5
     )
   );
 end function;

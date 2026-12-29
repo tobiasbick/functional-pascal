@@ -104,13 +104,25 @@ begin
   if Item.TitleHeight <= 0 then
     return None;
   end if;
-  const Width: int32 := Item.Box.Width - 2;
+  const Inset: int32 := if Item.Spec.Backdrop is Some(_) and (Item.Box.Width >= 120)
+    and (Item.Box.Height >= 120)
+  then
+    18
+  else
+    1
+  end if;
+  const Width: int32 := Item.Box.Width - 2 * Inset;
   if Width <= 0 then
     return None;
   end if;
 
   return Some(
-    G.Rect(X := Item.Box.X + 1, Y := Item.Box.Y + 1, Width := Width, Height := Item.TitleHeight)
+    G.Rect(
+      X := Item.Box.X + Inset,
+      Y := Item.Box.Y + Inset,
+      Width := Width,
+      Height := Item.TitleHeight
+    )
   );
 end function;
 

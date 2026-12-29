@@ -11,6 +11,7 @@ uses Endless.Builder as B;
 uses Endless.Editor as Editor;
 uses Endless.Lighting as Light;
 uses Endless.Menu.Art as Art;
+uses Endless.Menu.Blueprints as Plans;
 uses Endless.Model as M;
 uses Endless.World as World;
 
@@ -79,7 +80,15 @@ begin
         when Editor.Tool.Clear: 8;
         when Editor.Tool.Forest, Editor.Tool.Plant: 10;
       end case;
-      Symbol := Art.Tool(Slot, 0, false);
+      if Slot = 10 then
+        Symbol := Ui.Icon(
+          Asset := Plans.Name,
+          Source := G.Rect(X := 512, Y := 192, Width := 128, Height := 128)
+        );
+        Side := W div 4;
+      else
+        Symbol := Art.Tool(Slot, 0, false);
+      end if;
     elsif Tool is Some(_) then
       Good := B.CheckSite(
         Current.Builder,
@@ -88,23 +97,31 @@ begin
         Current.Timber,
         Pos
       ) = B.Notice.Quiet;
-      Symbol := Art.House(Tool.Unwrap(), 0);
-      Side := W * 15 div 16;
-      Lift := Side div 4;
+      Symbol := Plans.House(Tool.Unwrap());
+      Side := W * 10 div 9;
+      Lift := Side div 3;
     end if;
 
     const Color: G.Color := if Good then
-      G.Color(Red := 0.42, Green := 1.0, Blue := 0.62)
+      G.Color(Red := 0.39, Green := 1.0, Blue := 0.24)
     else
       G.Color(Red := 1.0, Green := 0.15, Blue := 0.09)
     end if;
-    const Rim: Ui.Icon := Ui.Icon(
-      Asset := Light.Brush, Tint := Color,
-      Source := G.Rect(X := 0, Y := 0, Width := 256, Height := 176)
-    );
+    const Rim: Ui.Icon := if not Island.GodMode and Good then
+      Ui.Icon(Asset := Plans.Name, Source := G.Rect(X := 512, Y := 0, Width := 256, Height := 176))
+    else
+      Ui.Icon(
+        Asset := Light.Brush, Tint := Color,
+        Source := G.Rect(X := 0, Y := 0, Width := 256, Height := 176)
+      )
+    end if;
     Items := Items + [Mark($"rim-{Id}", Rim, X, Y, W, H)];
     if Good then
-      Symbol.Tint.Alpha := 0.65;
+      Symbol.Tint.Alpha := if Island.GodMode then
+        0.78
+      else
+        0.97
+      end if;
       Items := Items + [Mark($"ghost-{Id}", Symbol, X, Y - Lift, Side, Side)];
     end if;
   end for;

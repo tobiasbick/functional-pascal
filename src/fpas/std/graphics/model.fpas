@@ -72,6 +72,8 @@ public type Image = record
   public Space: Encoding := Encoding.Srgb;
   // Required shader for this data. Distance samples need linear encoding and filtering.
   public Shader: Shader := Shader.Sprite;
+  // Number of levels including the source. The renderer builds lower levels on upload.
+  public Levels: uint32 := 1;
   // Source bytes including any row padding.
   public Pixels: array of uint8;
 
@@ -95,16 +97,49 @@ public type Image = record
     if (Self.Width < 1) or (Self.Height < 1) or (Self.Width > 16384) or (Self.Height > 16384) then
       return false;
     end if;
+
+    if (Self.Levels < 1) or (Self.Levels > 15)
+      or ((Self.Levels > 1) and (Self.Shader <> Shader.Sprite))
+    then
+      return false;
+    end if;
+    const Smallest: int64 := 1 shl (cast Self.Levels as int64 - 1);
+    if (cast Self.Width as int64 < Smallest) and (cast Self.Height as int64 < Smallest) then
+      return false;
+    end if;
     const Row: int64 := (cast Self.Width as int64) * 4;
     const Step: int64 := Self.RowBytes();
     return (Step >= Row) and ((cast Self.Height as int64 - 1) * Step + Row <= Self.Pixels.Length());
+  end function;
+
+  // Return the unpadded allocation budget for all RGBA8 levels of Self.
+  public function TextureBytes(Self: Image): int64;
+  requires Self.IsValid();
+  ensures (Size: int64): Size >= cast Self.Width as int64 * cast Self.Height as int64 * 4;
+  begin
+    var W: int64 := cast Self.Width as int64;
+    var H: int64 := cast Self.Height as int64;
+    var Total: int64 := 0;
+    for Level: uint32 := 1 to Self.Levels do
+      Total := Total + W * H * 4;
+      if W > 1 then
+        W := W div 2;
+      end if;
+
+      if H > 1 then
+        H := H div 2;
+      end if;
+    end for;
+
+    return Total;
   end function;
 
   // Return whether Self contains valid data for the requested Sampling.
   public function Supports(Self: Image; Sampling: Filter): boolean;
   ensures (Accepted: boolean): not Accepted or Self.IsValid();
   begin
-    return Self.IsValid() and ((Self.Shader = Shader.Sprite) or (Sampling = Filter.Linear));
+    return Self.IsValid() and (((Self.Shader = Shader.Sprite) and (Self.Levels = 1)) or (Sampling =
+      Filter.Linear));
   end function;
 end record;
 

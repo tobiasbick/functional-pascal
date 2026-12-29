@@ -1,0 +1,194 @@
+// [Documentation](../docs/README.md)
+
+program EndlessVisual;
+
+uses Std.Console as Console;
+uses Std.Game as Game;
+uses Std.Game.Scene2D as S;
+uses Std.Game.Scene2D.Capture as Capture;
+uses Std.Game.Tilemap as Tm;
+uses Std.Game.Ui as Ui;
+uses Std.Graphics as G;
+uses Std.Io.Fs as Fs;
+uses Std.Process as Process;
+
+uses Endless.Assets as Assets;
+uses Endless.Builder as B;
+uses Endless.Editor as Ed;
+uses Endless.Menu.View as View;
+uses Endless.Model as M;
+uses Endless.Reference as Reference;
+uses Endless.Scene as Scene;
+uses Endless.Theme as Theme;
+uses Endless.World as World;
+
+const W: int32 := Assets.GridWidth;
+const H: int32 := Assets.GridHeight;
+
+function Cell(X: int32; Y: int32): Tm.Cell;
+begin
+  return Tm.Cell(X := X, Y := Y);
+end function;
+
+procedure Act(var State: M.Model; Value: M.Action);
+begin
+  State := M.Step(
+    State, Game.Tick(
+      Number := 1,
+      Actions := [Game.Action(Target := 1, Sequence := 1, Value := Value)], Keys := Game.Keys()
+    )
+  ).Model;
+end procedure;
+
+procedure Run(var State: M.Model; Count: int32);
+begin
+  for I: int32 := 1 to Count do
+    State := M.Step(State, Game.Tick(Number := 1, Actions := [], Keys := Game.Keys())).Model;
+  end for;
+end procedure;
+
+procedure Place(var State: M.Model; Building: B.Kind; Pos: Tm.Cell);
+begin
+  Act(var State, M.Action.PlanSite(Building));
+  Act(var State, M.Action.PlaceSite(Pos));
+end procedure;
+
+function Village(Start: M.Model): M.Model;
+begin
+  var State: M.Model := Start;
+  Place(var State, B.Kind.Workshop, Cell(1, 0));
+  Place(var State, B.Kind.Store, Cell(2, -2));
+  Place(var State, B.Kind.Cottage, Cell(-2, 1));
+  Place(var State, B.Kind.Cabin, Cell(0, -1));
+  for Wave: int32 := 1 to 12 do
+    Run(var State, 250);
+    if State.Keeper.Placed and (State.Builder.Sites.Length() = 0) then
+      break;
+    end if;
+  end for;
+
+  if not State.Keeper.Placed or (State.Builder.Sites.Length() <> 0) then
+    Console.WriteErrorLn(
+      $"Sites {State.Builder.Sites.Length()}, wood {State.Timber.Wood()}, capacity {State.Timber.Space()}, tick {State.Tick}"
+    );
+    panic('Incomplete village');
+  end if;
+
+  Act(var State, M.Action.FindForester);
+  return State;
+end function;
+
+function Picture(State: M.Model): S.Scene;
+begin
+  const Screen: G.Viewport := G.Cover(Assets.Graphics().Size, W, H, G.Camera()).Unwrap();
+  const Local: Ui.State := Ui.State(Pointed := true, X := 640, Y := 401);
+  const Layout: Ui.Layout := Ui.Arrange(
+    View.Build(State, Local, Screen, Theme.Cozy(None)),
+    Screen,
+    Local
+  ).Unwrap();
+  return Ui.Draw(Scene.Draw(State, Screen), Layout, Local).Unwrap();
+end function;
+
+// Average four by four source pixels in the final framebuffer. Write a binary PPM.
+function Sample(Frame: G.Image): array of uint8;
+requires (Frame.Width = W) and (Frame.Height = H);
+begin
+  const Header: array of uint8 := [80, 54, 10, 51, 50, 48, 32, 49, 56, 48, 10, 50, 53, 53, 10];
+  var Data: array of uint8 := array.CreateFilled(320 * 180 * 3, cast 0 as uint8);
+  var I: int64 := 0;
+  for Y: int64 := 0 to 179 do
+    for X: int64 := 0 to 319 do
+      for Channel: int64 := 0 to 2 do
+        var Sum: int32 := 0;
+        for Row: int64 := 0 to 3 do
+          const Offset: int64 := ((Y * 4 + Row) * 1280 + X * 4) * 4 + Channel;
+          for Col: int64 := 0 to 3 do
+            Sum := Sum + cast Frame.Pixels[Offset + Col * 4] as int32;
+          end for;
+        end for;
+
+        Data[I] := cast (Sum div 16) as uint8;
+        I := I + 1;
+      end for;
+    end for;
+  end for;
+
+  return Header + Data;
+end function;
+
+function Matches(Expected: array of uint8; Actual: array of uint8): boolean;
+begin
+  if Expected.Length() <> Actual.Length() then
+    return false;
+  end if;
+  var Drift: int64 := 0;
+  var Changed: int64 := 0;
+  for I: int64 := 0 to Expected.Length() - 1 do
+    const Diff: int64 := cast Expected[I] as int64 - cast Actual[I] as int64;
+    const Delta: int64 := if Diff < 0 then
+      -Diff
+    else
+      Diff
+    end if;
+    Drift := Drift + Delta;
+    if Delta > 14 then
+      Changed := Changed + 1;
+    end if;
+  end for;
+
+  return (Changed <= 48) and (Drift <= Actual.Length() div 2);
+end function;
+
+begin
+  const RecordFrames: boolean := '--record' in Process.Arguments();
+  const Root: string := if Fs.Exists('visual/visual.fpasproj').Unwrap() then
+    'visual/'
+  else
+    'apps/fpas-endless-game/visual/'
+  end if;
+  const Start: M.Model := M.Model(Mode := M.ScreenMode.Playing, Island := World.Generate(1, 25));
+  var Build: M.Model := Start;
+  Act(var Build, M.Action.PlanSite(B.Kind.Cottage));
+  var Brush: M.Model := Start;
+  Brush.Island.GodMode := true;
+  Brush.Tools.Wide := true;
+  Brush.Tools.Brush := Ed.Tool.Forest;
+  const Frames: array of S.Scene := [
+    Picture(Start),
+    Picture(Village(Start)),
+    Picture(Reference.Create()),
+    Picture(Build),
+    Picture(Brush)
+  ];
+  const Names: array of string := ['island', 'village', 'reference', 'building', 'forest'];
+  const Art: array of S.Asset := Assets.LoadAll(None) + [Ui.Bitmap.Atlas()];
+  for Item: S.Asset in Art do
+    if (Item.Name = Assets.CottageName) and (Item.Image.Levels < 2) then
+      panic('Missing game assets');
+    end if;
+  end for;
+
+  case Capture.Render(Assets.Graphics(), W, H, Art, Frames) of
+    when Ok(const Images: array of G.Image):
+      for I: int64 := 0 to Images.Length() - 1 do
+        const Actual: array of uint8 := Sample(Images[I]);
+        const Path: string := Root + Names[I] + '.ppm';
+        if RecordFrames then
+          discard Fs.WriteBytes(Path, Actual).Unwrap();
+          Console.WriteLn('Recorded ' + Path);
+        elsif not Fs.Exists(Path).Unwrap() or not Matches(Fs.ReadBytes(Path).Unwrap(), Actual) then
+          Console.WriteErrorLn('Visual regression in ' + Path);
+          Process.SetExitCode(1);
+        else
+          Console.WriteLn('Passed ' + Path);
+        end if;
+      end for;
+    when Error(const Why: Capture.CaptureError):
+      Console.WriteErrorLn(Why);
+      Process.SetExitCode(1);
+  end case;
+end;
+
+end program;
+

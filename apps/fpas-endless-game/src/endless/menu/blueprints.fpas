@@ -1,0 +1,238 @@
+// [Documentation](../../../docs/README.md)
+
+unit Endless.Menu.Blueprints;
+
+uses Std.Game.Scene2D as S;
+uses Std.Game.Scene2D.Effects as Fx;
+uses Std.Game.Ui as Ui;
+uses Std.Graphics as G;
+uses Std.Math as Math;
+
+uses Endless.Builder as B;
+
+// Construction silhouettes, the dashed plot and the planting mark share one atlas.
+public const Name: string := 'site-plans';
+
+const Empty: G.Color := G.Color(Alpha := 0.0);
+const Cream: G.Color := G.Color(Red := 1.0, Green := 0.95, Blue := 0.63);
+
+function Disc(X: float64; Y: float64; Radius: float64): boolean;
+begin
+  return X * X + Y * Y < Radius * Radius;
+end function;
+
+function Sprout(X: float64; Y: float64): G.Color;
+begin
+  const U: float64 := Math.Abs(X - 64.0);
+  const V: float64 := Y - 53.0;
+  if Disc(U - V * 0.62 - 27.0, V + U * 0.52, 23.0)
+    or ((U < 4.0) and (Y >= 54.0) and (Y <= 99.0))
+  then
+    return Cream;
+  end if;
+
+  if (Y < 112.0) and Disc(U, (Y - 112.0) * 1.84, 36.0) then
+    return Cream with
+      Alpha := 0.70;
+    end with;
+  end if;
+
+  return Empty;
+end function;
+
+function Plot(U: float64; V: float64): G.Color;
+begin
+  const X: float64 := Math.Abs(U - 128.0);
+  const Y: float64 := Math.Abs(V - 88.0);
+  const Side: float64 := X + Y * 0.72727;
+  if (Side > 128.0) or (Y > 88.0) then
+    return Empty;
+  end if;
+  const Run: float64 := if X < 64.0 then
+    X
+  else
+    64.0 + (88.0 - Y) * 1.21
+  end if;
+  if ((Side > 121.5) or (Y > 82.0)) and (Math.Cos(Run * 0.245) > -0.46) then
+    return Cream;
+  end if;
+
+  return Cream with
+    Alpha := 0.18;
+  end with;
+end function;
+
+function Flag(X: float64; Y: float64): G.Color;
+begin
+  if (X >= -4.0) and (X < 55.0) and (Math.Abs(Y - 24.0) < (57.0 - X) * 0.33) then
+    return if Math.Abs(Y - 24.0) < (44.0 - X) * 0.31 then
+      G.Color(Red := 1.0, Green := 0.046, Blue := 0.006)
+    else
+      Cream
+    end if;
+  end if;
+
+  return if Math.Abs(X) <= 3.5 then
+    G.Color(Red := 0.21, Green := 0.045, Blue := 0.008)
+  else
+    Cream
+  end if;
+end function;
+
+function Cabin(
+  X: float64;
+  Y: float64;
+  Store: boolean;
+  Cottage: boolean;
+  Workshop: boolean
+): G.Color;
+begin
+  // A gable on the front and a receding roof with the construction flag on the ridge.
+  const Ridge: float64 := if Store then
+    90.0
+  elsif Workshop then
+    83.0
+  else
+    68.0
+  end if;
+  const Pitch: float64 := (146.0 - Ridge) / 64.0;
+  const EndY: float64 := 144.0 - (X - 143.0) * 0.305;
+  const Peak: float64 := Ridge - (X - 79.0) * 0.305;
+  const Gable: float64 := Ridge + Math.Abs(X - 79.0) * Pitch;
+  const Hip: float64 := Ridge - 27.0 + (X - 169.0) * Pitch;
+  const Roof: float64 := if X < 79.0 then
+    Gable
+  else
+    Math.Max(Hip, Peak)
+  end if;
+  const Eave: float64 := if X <= 143.0 then
+    146.0
+  else
+    EndY
+  end if;
+  if (Y >= 4.0) and (Y <= (Ridge - 9.0)) and (X > 126.0)
+    and ((X < 143.0) or ((X < 189.0) and (Math.Abs(Y - 24.0) < (190.0 - X) * 0.33)))
+  then
+    return Flag(X - 135.0, Y);
+  end if;
+
+  if (X >= 12.0) and (X <= 234.0) and (Y > Roof - 4.0) and (Y < Eave + 4.0) then
+    if (Y < Roof + 3.0) or (Y > Eave - 3.0) or (Math.Abs(Y - Gable) <= 3.8) then
+      return Cream;
+    elsif Cottage and Disc(X - 79.0, Y - 116.0, 14.0) and not Disc(X - 79.0, Y - 116.0, 8.0) then
+      return Cream;
+    end if;
+
+    return Cream with
+      Alpha := if Y < Gable then
+        0.34
+      else
+        0.18
+      end if;
+    end with;
+  end if;
+
+  const Floor: float64 := if X <= 124.0 then
+    223.0 + (X - 124.0) * 0.13
+  else
+    223.0 - (X - 124.0) * 0.36
+  end if;
+  if (X < 28.0) or (X > 215.0) or (Y < Eave) or (Y > Floor + 3.0) then
+    return Empty;
+  end if;
+
+  if (X < 35.0) or (Math.Abs(X - 124.0) < 4.5) or (X > 208.0) or (Y > Floor - 3.0) then
+    return Cream;
+  end if;
+
+  if Store and (X < 120.0) then
+    for C: int32 := 0 to 2 do
+      const Offset: float64 := X - 50.0 - cast C as float64 * 28.0;
+      const Level: float64 := Y - 193.0 - cast C as float64 * 3.5;
+      if Disc(Offset, Level, 15.0) and not Disc(Offset, Level, 10.0) then
+        return Cream;
+      end if;
+    end for;
+  elsif not Store and (Math.Abs(X - 73.0) <= 23.0) and (Y > 164.0) then
+    if (Math.Abs(X - 73.0) > 17.0) or (Y <= 170.0) or Disc(X - 84.0, Y - 194.0, 4.0) then
+      return Cream;
+    end if;
+  end if;
+
+  if (X >= 149.0) and (X <= 191.0) and (Math.Abs(Y + (X - 149.0) * 0.32 - 169.0) < 17.0) then
+    if (X < 155.0) or (X > 185.0) or (Math.Abs(X - 170.0) < 2.5)
+      or (Math.Abs(Y + (X - 149.0) * 0.32 - 169.0) > 11.5)
+    then
+      return Cream;
+    end if;
+  end if;
+
+  return Cream with
+    Alpha := 0.26;
+  end with;
+end function;
+
+function Draw(U: float64; V: float64): G.Color;
+begin
+  const X: float64 := U * 768.0;
+  const Y: float64 := V * 512.0;
+  if X >= 512.0 then
+    if Y < 176.0 then
+      return Plot(X - 512.0, Y);
+    end if;
+
+    if (Y >= 192.0) and (Y < 320.0) and (X < 640.0) then
+      return Sprout(X - 512.0, Y - 192.0);
+    end if;
+
+    return Empty;
+  end if;
+
+  return Cabin(
+    if X >= 256.0 then
+      X - 256.0
+    else
+      X
+    end if,
+    if Y >= 256.0 then
+      Y - 256.0
+    else
+      Y
+    end if,
+    (X >= 256.0) and (Y < 256.0), (X < 256.0) and (Y >= 256.0), (X < 256.0) and (Y < 256.0)
+  );
+end function;
+
+// Return the procedural atlas of plot outlines, flags and translucent previews.
+public function Atlas(): S.Asset;
+ensures (Page: S.Asset): (Page.Name = Name) and Page.Image.IsValid();
+begin
+  return S.Asset(
+    Name := Name, Image := Fx.Bake(768, 512, Draw) with
+      Levels := 3;
+    end with, Filter := G.Filter.Linear
+  );
+end function;
+
+// Return the ghost silhouette for Building.
+public function House(Building: B.Kind): Ui.Icon;
+begin
+  return Ui.Icon(
+    Asset := Name, Source := G.Rect(
+      X := if Building in [B.Kind.Store, B.Kind.Cabin] then
+        256
+      else
+        0
+      end if,
+      Y := if Building in [B.Kind.Cottage, B.Kind.Cabin] then
+        256
+      else
+        0
+      end if,
+      Width := 256, Height := 256
+    )
+  );
+end function;
+
+end unit;
+

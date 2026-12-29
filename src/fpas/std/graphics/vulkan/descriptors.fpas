@@ -16,7 +16,7 @@ uses Std.Graphics.Vulkan.Ui.Textures as UiTextures;
 uses Std.Interop.C as C;
 
 // Allocate two clamp-to-edge samplers, a descriptor per texture and the layout for Context.
-// Both samplers use normalized coordinates and mip level zero. Close also handles partial setup.
+// Linear filtering can select mip levels. Both samplers use normalized coordinates. Close also handles partial setup.
 public function Open(Context: Canvas.Context): result of (boolean, Model.VulkanError);
 requires Context.Settings.IsValid();
 ensures (Answer: result of (boolean, Model.VulkanError)): not (Answer is Ok(false));

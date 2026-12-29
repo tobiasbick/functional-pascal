@@ -1,0 +1,171 @@
+// [Documentation](../../../../../docs/pascal/std/graphics/vulkan/batches.md)
+
+unit Std.Graphics.Vulkan.Offscreen;
+
+uses Std.Graphics.Geometry as Geometry;
+uses Std.Graphics.Model as G;
+uses Std.Graphics.Vulkan.Abi as Abi;
+uses Std.Graphics.Vulkan.Canvas as Canvas;
+uses Std.Graphics.Vulkan.Commands as Commands;
+uses Std.Graphics.Vulkan.Compute as Compute;
+uses Std.Graphics.Vulkan.Driver as Driver;
+uses Std.Graphics.Vulkan.Images as Images;
+uses Std.Graphics.Vulkan.Mapping as Mapping;
+uses Std.Graphics.Vulkan.Memory as Memory;
+uses Std.Graphics.Vulkan.Mesh as Mesh;
+uses Std.Graphics.Vulkan.Model as V;
+uses Std.Graphics.Vulkan.Pipeline as Pipeline;
+uses Std.Graphics.Vulkan.Quads as Quads;
+uses Std.Graphics.Vulkan.RenderPass as RenderPass;
+uses Std.Graphics.Vulkan.Resources as Resources;
+uses Std.Interop.C as C;
+
+@C.Layout
+type Targets = record
+  Image: Memory.Allocation;
+  Buffer: Memory.Allocation;
+  View: uint64;
+  Pass: uint64;
+  Framebuffer: uint64;
+end record;
+
+type Destination = cpointer of Targets;
+
+type Surface = record
+  Data: Driver.View;
+  Target: Destination;
+
+  release procedure Close(Self: Surface);
+  begin
+    Resources.Drop(Self.Data, 'Framebuffer', Self.Target.Framebuffer);
+    Resources.Drop(Self.Data, 'RenderPass', Self.Target.Pass);
+    Resources.Drop(Self.Data, 'ImageView', Self.Target.View);
+    Memory.Drop(Self.Data, 'Image', Self.Target.Image);
+    Memory.Drop(Self.Data, 'Buffer', Self.Target.Buffer);
+  end procedure;
+end record;
+
+type Barrier = cpointer of procedure(
+  Buffer: uint64;
+  Source: uint32;
+  Target: uint32;
+  Flags: uint32;
+  Count: uint32;
+  Global: uint64;
+  Buffers: uint32;
+  BufferBarriers: uint64;
+  ImagesCount: uint32;
+  var Edge: Abi.ImageBarrier
+);
+
+type Copy = cpointer of procedure(
+  Buffer: uint64;
+  Source: uint64;
+  Layout: uint32;
+  Target: uint64;
+  Count: uint32;
+  var Area: Abi.ImageCopyRegion
+);
+
+function Readback(
+  Data: Driver.View;
+  Target: Destination;
+  Width: uint32;
+  Height: uint32
+): result of (boolean, V.VulkanError);
+begin
+  const Sync: Barrier := C.Assume(try Driver.Device(Data, 'vkCmdPipelineBarrier'));
+  const Read: Copy := C.Assume(try Driver.Device(Data, 'vkCmdCopyImageToBuffer'));
+  const Buffer: uint64 := C.Load(Data.Buffer);
+  const Image: uint64 := C.Load(Target.Image.Object);
+  var Edge: Abi.ImageBarrier := Abi.ImageBarrier(
+    Tag := 45, SourceAccess := $100, DestinationAccess := $800, Before := 2, After := 6,
+    SourceFamily := $ffffffff, DestinationFamily := $ffffffff, Image := Image,
+    Aspect := 1, Levels := 1, Layers := 1
+  );
+  Sync(Buffer, $400, $1000, 0, 0, 0, 0, 0, 1, var Edge);
+  var Area: Abi.ImageCopyRegion := Abi.ImageCopyRegion(
+    Aspect := 1, Layers := 1, Width := Width, Height := Height, Depth := 1
+  );
+  const Output: uint64 := C.Load(Target.Buffer.Object);
+  Read(Buffer, Image, 6, Output, 1, var Area);
+  return Compute.RecordBufferBarrier(
+    Data,
+    Output,
+    0,
+    C.Load(Target.Buffer.Size),
+    $1000,
+    $4000,
+    $1000,
+    $2000
+  );
+end function;
+
+// Render a validated Frame on Context at View into W by H sRGB pixels.
+// NeedsSdf selects the distance shader for text. Wait for all writes before returning the image.
+public function Draw(
+  Context: Canvas.Context;
+  View: Geometry.Viewport;
+  Frame: G.Frame;
+  W: int32;
+  H: int32;
+  NeedsSdf: boolean
+): result of (G.Image, V.VulkanError);
+requires Context.Settings.IsValid() and View.IsValid() and (W > 0) and (H > 0)
+  and (W <= 8192) and (H <= 8192);
+ensures (Shot: result of (G.Image, V.VulkanError)): (Shot is Error(_))
+  or ((Shot.Unwrap().Width = W) and (Shot.Unwrap().Height = H));
+begin
+  const Session: Driver.Context := Context.Session;
+  const Data: Driver.View := Session.Data;
+  const Width: uint32 := cast W as uint32;
+  const Height: uint32 := cast H as uint32;
+  using const Slots: C.Block of Targets := C.Allocate(1);
+  const Target: Destination := Slots.Address();
+  using const Owned: Surface := Surface(Data := Data, Target := Target);
+  discard try Images.Open(Session, Target.Image, 43, $11, Width, Height);
+  discard try Images.View(Data, C.Load(Target.Image.Object), 43, Target.View);
+  discard try Memory.Buffer(
+    Session,
+    Target.Buffer,
+    (cast W as int64) * (cast H as int64) * 4,
+    Memory.Usage.Readback
+  );
+  discard try RenderPass.ColorPass(Data, 43, 2, Target.Pass);
+  discard try RenderPass.Framebuffer(
+    Data,
+    C.Load(Target.Pass),
+    Target.View,
+    Width,
+    Height,
+    Target.Framebuffer
+  );
+  discard try Pipeline.Prepare(Context, C.Load(Target.Pass), 43, NeedsSdf);
+
+  discard try Mesh.Prepare(Context, C.Load(Target.Pass), 43, Frame.Triangles.Length());
+  discard try Commands.BeginRecording(Data);
+  discard try Commands.ColorPass(
+    Data,
+    C.Load(Target.Pass),
+    C.Load(Target.Framebuffer),
+    Width,
+    Height,
+    Quads.Background(Frame.Clear),
+    function(Device: Driver.View): result of (boolean, V.VulkanError) begin
+      discard try Mesh.Paint(Context, View, Frame.Triangles);
+      return Quads.Paint(Context, View, Frame.Quads, Frame.WindTime);
+    end function
+  );
+  discard try Readback(Data, Target, Width, Height);
+  discard try Commands.EndRecording(Data);
+  discard try Commands.Transfer(Data);
+  const Pixels: array of uint8 := try Mapping.ReadBytes(
+    Data,
+    Target.Buffer,
+    (cast W as int64) * (cast H as int64) * 4
+  );
+  return Ok(G.Image(Width := W, Height := H, Space := G.Encoding.Srgb, Pixels := Pixels));
+end function;
+
+end unit;
+

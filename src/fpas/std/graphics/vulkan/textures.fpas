@@ -98,22 +98,31 @@ begin
     );
     var Features: Abi.FormatProperties := Abi.FormatProperties();
     Inspect(C.Load(Session.Data.Physical), Format, var Features);
+    // A linear blit needs both format feature bits on the optimal image.
+    if (Image.Levels > 1) and ((Features.Optimal and $c00) <> $c00) then
+      return Error(Model.VulkanError.Unsupported('filtered mip blit'));
+    end if;
+
     // Sampled image and linear filtering for optimal tiling.
     if (Features.Optimal and $1001) <> $1001 then
       return Error(Model.VulkanError.Unsupported('linear texture filtering'));
     end if;
   end if;
 
-  discard try Images.Open(
+  discard try Images.OpenLevels(
     Session,
     Slot.Allocation,
     Format,
-    6,
+    if Image.Levels > 1 then
+      7
+    else
+      6
+    end if,
     cast Image.Width as uint32,
-    cast Image.Height as uint32
+    cast Image.Height as uint32, Image.Levels
   );
   const Handle: uint64 := C.Load(Slot.Allocation.Object);
-  discard try Images.View(Session.Data, Handle, Format, Slot.View);
+  discard try Images.ViewLevels(Session.Data, Handle, Format, Slot.View, Image.Levels);
   discard try Transfers.Upload(Session, Handle, Image);
   Descriptors.Bind(Context, Slot, Sampling);
   return Ok(true);
@@ -133,7 +142,7 @@ begin
   if not Image.Supports(Sampling) then
     return Error(ErrorKind.InvalidImage);
   end if;
-  const Bytes: int64 := (cast Image.Width as int64) * (cast Image.Height as int64) * 4;
+  const Bytes: int64 := Image.TextureBytes();
   if Bytes > Context.Settings.MaxBytes then
     return Error(ErrorKind.BudgetExceeded('texture bytes'));
   end if;
@@ -159,7 +168,10 @@ begin
 
       C.Store(State.Serial, C.Load(State.Serial) + 1);
       C.Store(State.Bytes, C.Load(State.Bytes) + Bytes);
-      C.Store(State.Uploaded, C.Load(State.Uploaded) + Bytes);
+      C.Store(
+        State.Uploaded,
+        C.Load(State.Uploaded) + cast Image.Width as int64 * cast Image.Height as int64 * 4
+      );
       C.Store(Slot.Bytes, Bytes);
       C.Store(Slot.Width, Image.Width);
       C.Store(Slot.Height, Image.Height);

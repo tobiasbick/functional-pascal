@@ -5,7 +5,7 @@ Use this index for open work and deferred decisions. The [handbook](../pascal/RE
 | Topic | Scope |
 | --- | --- |
 | [API clients and real-time media](api-clients/README.md) | Audio, WebRTC, SIP and interoperability tests |
-| [Bootstrap performance and code size](bootstrap-performance.md) | Stage 1 array copies, runtime generation and C bootstrap size |
+| [Bootstrap performance and code size](bootstrap-performance.md) | Build the full CLI in Stage 1, share native bindings and measure build time and code size |
 | [Build performance](build-performance.md) | Shorter edit and test cycles, unit reuse, bootstrap time and compiler memory use |
 | [CUI upstream bugs](cui-upstream-bugs.md) | Verify symptoms and search existing reports before filing |
 | [CUI pull request checklist](cui-checklist.md) | Check regressions and evidence for a proposed upstream fix |

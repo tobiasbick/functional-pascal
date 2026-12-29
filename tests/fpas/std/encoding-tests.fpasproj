@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "name": "std-encoding-tests",
+  "kind": "tests",
+  "outputDir": "../../../build/std-encoding-tests",
+  "root": "../../..",
+  "namespaces": ["Tests.Fpas.Std.Encoding"]
+}

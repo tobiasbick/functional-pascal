@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "name": "bench-bytes-binary",
+  "kind": "program",
+  "entry": "binary.fpas",
+  "output": "../../../build/benchmarks/bench-bytes-binary"
+}

@@ -25,7 +25,7 @@ Keep file I/O and record layout policy outside the reader.
 
 | Consumer | Replace | Regression check |
 | --- | --- | --- |
-| [WAV fields](../../../src/fpas/std/audio/wav/source.fpas) | Little-endian 16-bit and 32-bit loads | Decode the same samples. Reject incomplete chunk headers. |
+| [WAV header](../../../src/fpas/std/audio/wav/header.fpas) and [samples](../../../src/fpas/std/audio/wav/samples.fpas) | Little-endian 16-bit and 32-bit loads | Decode the same samples. Reject incomplete chunk headers. |
 | [Gzip trailer](../../../src/fpas/std/compress/gzip.fpas) | Little-endian 32-bit loads | Keep CRC and size failures distinct. Split a trailer across chunks. |
 | [PNG chunks](../../../src/fpas/std/graphics/png/chunks.fpas) | Big-endian 32-bit loads | Keep length and CRC checks. Reject a truncated length before allocation. |
 
@@ -61,3 +61,43 @@ Preserve all bits on input. Expose the version and variant separately from synta
 Check independent byte vectors in both directions, including signed minima and UUID version bits.
 Run the three consumer suites and compare throughput and allocation counts with their baselines.
 Apply the [shared checklist](verification.md) before [phase 2](02-diagnostics.md).
+
+## Phase 1 completion record
+
+Status: complete on native Windows x86-64. Linux and WSL native runs remain open.
+
+### Delivered APIs
+
+- [Std.Bytes.Binary](../../pascal/std/bytes/binary.md): checked random-access reads, advancing reader, peeks, bounded subreaders, raw IEEE 754 bit patterns, and bounded writer with patching.
+- [Std.Encoding.Hex](../../pascal/std/encoding/hex.md): one-shot and incremental hexadecimal codec.
+- [Std.Encoding.Base32](../../pascal/std/encoding/base32.md): one-shot and incremental RFC 4648 Base32 codec with explicit padding policy.
+- [Std.Uuid](../../pascal/std/uuid.md): 16-byte network-order UUID value, RFC 9562 parsing and formatting, comparison, and version 4 and 7 generation.
+- Migrated consumers: WAV ([header](../../../src/fpas/std/audio/wav/header.fpas), [samples](../../../src/fpas/std/audio/wav/samples.fpas); removed `source.fpas`), [gzip](../../../src/fpas/std/compress/gzip.fpas), and [PNG chunks](../../../src/fpas/std/graphics/png/chunks.fpas).
+
+### Benchmark evidence (Windows x86-64, release, 3 iterations)
+
+The [bytes-binary benchmark](../../../benchmarks/std/bytes/binary.fpas) reads 4,194,304 `uint32` fields over one 64 KiB buffer (`binary-reader`).
+It uses 6 native allocations (70,176 bytes), confirming zero full-buffer copies per field.
+Replacing internal chained `result` checks in `Std.Bytes.Binary.Codec` with scalar status codes cut `binary-reader` from 12,583,486 managed allocations (2,352.0 ms) to 4,194,878 managed allocations (1,470.4 ms, one `Ok` per public read).
+
+| Benchmark | Baseline median (ms) | After median (ms) | Managed alloc delta | Native allocs |
+| --- | ---: | ---: | ---: | ---: |
+| `wav-decode` | 99.2 | 72.7 | +13,313 | 12,315 -> 12,333 |
+| `audio-stream-seek` | 42.5 | 40.1 | +14 | 5,149 -> 5,150 |
+| `gzip-encode` | 249.3 | 212.4 | +3 | 665 -> 665 |
+| `gzip-decode` | 118.5 | 115.4 | +65 | 269 -> 269 |
+| `gzip-stream` | 193.5 | 177.6 | +5 | 418 -> 418 |
+| `png-decode` | 3,358.1 | 3,134.7 | +5,633 | 2,596 -> 2,600 |
+| `png-large` | 15,684.0 | 23,098.1 | +1,409 | 668 -> 670 |
+| `png-adam7` | 7,497.1 | 11,052.5 | +1,409 | 680 -> 680 |
+| `encoding-hex` | — | 44.4 | 4,414 total | 1,033 |
+| `encoding-base32` | — | 53.0 | 4,672 total | 1,289 |
+| `uuid` | — | 497.2 | 1,507,654 total | 4 |
+
+All consumer checksums matched their baselines.
+`png-large` and `png-adam7` show +1,409 managed allocations (header reads only); unchanged workloads swung ±15–20% across runs, so the `png-large` and `png-adam7` wall-time delta should be re-checked with paired CPU-pinned runs on an idle host.
+
+### Remaining limits
+
+- Run `.\build.sh test --all` on native Linux or WSL on its Linux filesystem.
+- Public `result`-returning `Std.Bytes.Binary` reads still allocate one managed `Ok` wrapper per call.

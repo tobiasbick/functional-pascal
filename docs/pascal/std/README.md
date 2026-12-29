@@ -52,6 +52,7 @@ Build and run the [standard library examples](../../../examples/std/README.md). 
 | [Std.Astronomy.Ephemeris, Orientation and Tables](astronomy/data.md) | Offline SPK states, IAU rotations and IERS time data |
 | [Std.Audio](audio.md) | Mix clips offline or use a [session](audio/session.md) for native or simulated output |
 | [Std.Bytes](bytes.md) | Build a packed byte buffer |
+| [Std.Bytes.Binary](bytes/binary.md) | Read and write checked multi-byte integers, float bit patterns and bounded ranges |
 | [Std.Bytes.Scan](bytes/scan.md) | Find the next occurrence of either of two bytes |
 | [Std.Chemistry.Elements](chemistry.md#stdchemistryelements) | Pinned IUPAC CIAAW 2024 element catalogue (Z = 1..118) with interval, uncertainty, and missing weights |
 | [Std.Chemistry.Formula](chemistry.md#stdchemistryformula) | Parse neutral formulas, ions and hydrates with nested groups and safety limits |
@@ -65,7 +66,9 @@ Build and run the [standard library examples](../../../examples/std/README.md). 
 | [Std.Crypto.Hash](crypto/hash.md) | Compute SHA-256 of bytes or a file |
 | [Std.Crypto.Hmac](crypto/hmac.md) | Authenticate bytes with HMAC-SHA-256 |
 | [Std.Crypto.Random](crypto/random.md) | Read cryptographically secure random bytes |
+| [Std.Encoding.Base32](encoding/base32.md) | Encode and decode RFC 4648 Base32 in chunks |
 | [Std.Encoding.Base64](encoding/base64.md) | Encode and decode Base64 in chunks |
+| [Std.Encoding.Hex](encoding/hex.md) | Encode and decode hexadecimal ASCII bytes in chunks |
 | [Std.Execution.Actors](execution/actors.md) | Isolate mutable state in scoped stackless actors |
 | [Std.Execution.Atomics](execution/atomics.md) | Share integer cells across workers and FPASM kernels |
 | [Std.Execution.Dispatchers](execution/dispatchers.md) | Run bound actors on an application-controlled thread |
@@ -205,6 +208,7 @@ Build and run the [standard library examples](../../../examples/std/README.md). 
 | [Std.Units](units.md) | Strongly typed SI base, temperature, and derived physical quantities with exact conversions and relations |
 | [Std.Units.Text](units/text.md) | Parse, format, and serialize physical quantities in `<number> <symbol>` text |
 | [Std.Units.Vectors](units/vectors.md) | Typed 2D and 3D physical positions, free vectors, unit directions, rotations, and rigid frame transforms |
+| [Std.Uuid](uuid.md) | Parse, format, compare and generate RFC 9562 UUIDs (versions 4 and 7) |
 
 See [Runtime support](../program-structure/runtime/runtime-support.md) for the host implementation.
 

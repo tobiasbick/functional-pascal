@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "name": "std-bytes-tests",
+  "kind": "tests",
+  "outputDir": "../../../build/std-bytes-tests",
+  "root": "../../..",
+  "namespaces": ["Tests.Fpas.Std.Bytes"]
+}

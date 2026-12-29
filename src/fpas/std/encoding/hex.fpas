@@ -1,0 +1,171 @@
+// [Documentation](../../../../docs/pascal/std/encoding/hex.md)
+
+unit Std.Encoding.Hex;
+
+uses Std.Bytes as Bytes;
+
+// Stream error with a zero-based input byte position.
+public type CodecError = error
+  // Invalid hexadecimal character.
+  CharacterAt(Position: int64);
+  // Trailing half byte with no matching second digit.
+  OddLengthAt(Position: int64);
+  // Output cannot fit in a byte buffer or byte offset overflows.
+  LimitAt(Position: int64);
+  // The caller already finished the stream.
+  ClosedAt(Position: int64);
+end error;
+
+// State for one transformation. Keep fields unchanged between calls.
+public type State = record
+  // True for hexadecimal input.
+  public Decoding: boolean;
+  // Input bytes consumed.
+  Offset: int64 := 0;
+  // True when one decoded high nibble awaits its low nibble.
+  HasHigh: boolean := false;
+  // Pending high nibble value in 0..15.
+  HighNibble: uint8 := 0;
+  // End of input received.
+  Done: boolean := false;
+end record;
+
+// Start a stream. Set Decoding to true for hexadecimal input or false for raw bytes.
+public function Start(Decoding: boolean): State;
+ensures (S: State): (S.Decoding = Decoding) and (S.Offset = 0);
+begin
+  return State(Decoding := Decoding);
+end function;
+
+function Digit(Nibble: int64): uint8;
+begin
+  if Nibble < 10 then
+    return cast (Nibble + 48) as uint8;
+  end if;
+
+  return cast (Nibble + 87) as uint8;
+end function;
+
+function Value(N: int64): int64;
+begin
+  if (N >= 48) and (N <= 57) then
+    return N - 48;
+  end if;
+
+  if (N >= 65) and (N <= 70) then
+    return N - 55;
+  end if;
+
+  if (N >= 97) and (N <= 102) then
+    return N - 87;
+  end if;
+
+  return -1;
+end function;
+
+// Consume Input and return complete output bytes. S remains unchanged on error.
+public function Feed(var S: State; Input: array of uint8): result of (array of uint8, CodecError);
+ensures (R: result of (array of uint8, CodecError)): (R is Error(_)) or (R.Unwrap().Length() <=
+  Bytes.MaxLength);
+begin
+  if S.Done then
+    return Error(CodecError.ClosedAt(S.Offset));
+  end if;
+
+  const Offset: int64 := S.Offset;
+  if not S.Decoding then
+    if (Input.Length() > 9223372036854775807 - Offset) or (Input.Length() > Bytes.MaxLength div
+      2)
+    then
+      return Error(CodecError.LimitAt(Offset));
+    end if;
+
+    var Output: array of uint8 := array.CreateFilled(Input.Length() * 2, 0);
+    for Index: int64 := 0 to Input.Length() - 1 do
+      const ByteValue: int64 := cast Input[Index] as int64;
+      Output[Index * 2] := Digit(ByteValue shr 4);
+      Output[Index * 2 + 1] := Digit(ByteValue and 15);
+    end for;
+
+    S.Offset := Offset + Input.Length();
+    return Ok(Output);
+  end if;
+
+  const Carry: int64 := if S.HasHigh then
+    1
+  else
+    0
+  end if;
+  if (Input.Length() > 9223372036854775807 - Offset)
+    or (Input.Length() > Bytes.MaxLength * 2 + 1 - Carry)
+  then
+    return Error(CodecError.LimitAt(Offset));
+  end if;
+
+  var Output: array of uint8 := array.CreateFilled((Input.Length() + Carry) div 2, 0);
+  var HasHigh: boolean := S.HasHigh;
+  var HighNibble: uint8 := S.HighNibble;
+  var Written: int64 := 0;
+  for Index: int64 := 0 to Input.Length() - 1 do
+    const Nibble: int64 := Value(cast Input[Index] as int64);
+    if Nibble < 0 then
+      return Error(CodecError.CharacterAt(Offset + Index));
+    end if;
+
+    if HasHigh then
+      Output[Written] := cast (((cast HighNibble as int64) shl 4) or Nibble) as uint8;
+      Written := Written + 1;
+      HasHigh := false;
+      HighNibble := 0;
+    else
+      HighNibble := cast Nibble as uint8;
+      HasHigh := true;
+    end if;
+  end for;
+
+  S.HasHigh := HasHigh;
+  S.HighNibble := HighNibble;
+  S.Offset := Offset + Input.Length();
+  return Ok(Output);
+end function;
+
+// Finish S once. Reject a trailing half byte when decoding.
+public function Finish(var S: State): result of (array of uint8, CodecError);
+ensures (R: result of (array of uint8, CodecError)): (R is Error(_)) or (R.Unwrap().Length() = 0);
+begin
+  if S.Done then
+    return Error(CodecError.ClosedAt(S.Offset));
+  end if;
+
+  S.Done := true;
+  if S.Decoding and S.HasHigh then
+    return Error(CodecError.OddLengthAt(S.Offset - 1));
+  end if;
+
+  return Ok([]);
+end function;
+
+// Encode Input as lowercase hexadecimal ASCII bytes.
+public function Encode(Input: array of uint8): result of (array of uint8, CodecError);
+ensures (R: result of (array of uint8, CodecError)): (R is Error(_)) or (R.Unwrap().Length() =
+  Input.Length() * 2);
+begin
+  var S: State := Start(false);
+  const Main: array of uint8 := try Feed(var S, Input);
+  discard try Finish(var S);
+  return Ok(Main);
+end function;
+
+// Decode hexadecimal ASCII bytes into raw bytes. Reject invalid characters and odd lengths.
+public function Decode(Input: array of uint8): result of (array of uint8, CodecError);
+ensures (R: result of (array of uint8, CodecError)): (R is Error(_)) or (R.Unwrap().Length() * 2 =
+  Input.Length());
+begin
+  var S: State := Start(true);
+  const Main: array of uint8 := try Feed(var S, Input);
+  discard try Finish(var S);
+  return Ok(Main);
+end function;
+
+end unit;
+

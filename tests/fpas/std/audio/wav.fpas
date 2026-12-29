@@ -228,6 +228,14 @@ begin
 
   Assert.IsTrue(Decode(Container(FormatChunk + Body[0..8])) is Error(A.AudioError.Truncated));
   Assert.IsTrue(
+    Decode(Container(FormatChunk + Body + 'JUN'.ToUtf8Bytes())) is Error(A.AudioError.Truncated)
+  );
+  Assert.IsTrue(
+    Decode(
+      Container(FormatChunk + Body + 'JUNK'.ToUtf8Bytes() + [1, 2, 3])
+    ) is Error(A.AudioError.Truncated)
+  );
+  Assert.IsTrue(
     Decode(
       Container(FormatChunk + 'data'.ToUtf8Bytes() + Word($FFFFFFFF))
     ) is Error(A.AudioError.Truncated)

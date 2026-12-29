@@ -1,0 +1,1098 @@
+// [Documentation](../../../../docs/pascal/std/bytes/binary.md)
+
+unit Std.Bytes.Binary;
+
+uses Std.Bytes as Bytes;
+uses Std.Bytes.Binary.Codec as Codec;
+uses Std.Interop.C as C;
+
+// Byte order for multi-byte integer and floating-point fields.
+public type ByteOrder = Codec.ByteOrder;
+
+// Failure returned by checked binary read, navigation, and write operations.
+public type BinaryError = Codec.BinaryError;
+
+// Cursor over a bounded range of an immutable byte array snapshot.
+// Positions are reported relative to the start of the underlying array.
+public type Reader = record
+  Data: array of uint8 := [];
+  Start: int64 := 0;
+  EndPos: int64 := 0;
+  Pos: int64 := 0;
+end record;
+
+// Bounded binary output buffer backed by Std.Bytes.
+public type Writer = record
+  Data: Bytes.Buffer := Bytes.Empty();
+  Limit: int64 := Bytes.MaxLength;
+end record;
+
+// Return the byte at Offset in Data, or an error if Offset is outside bounds.
+public function GetU8(Data: array of uint8; Offset: int64): result of (uint8, BinaryError);
+begin
+  const Status: int64 := Codec.RangeStatus(Data.Length(), 0, Data.Length(), Offset, 1);
+  if Status <> Codec.StatusOk then
+    return Error(Codec.RangeError(Status, Offset, 1));
+  end if;
+
+  return Ok(Data[Offset]);
+end function;
+
+// Return the two's complement int8 at Offset in Data.
+public function GetI8(Data: array of uint8; Offset: int64): result of (int8, BinaryError);
+begin
+  const Status: int64 := Codec.RangeStatus(Data.Length(), 0, Data.Length(), Offset, 1);
+  if Status <> Codec.StatusOk then
+    return Error(Codec.RangeError(Status, Offset, 1));
+  end if;
+
+  return Ok(Codec.U8ToI8(Data[Offset]));
+end function;
+
+// Return the unsigned 16-bit integer at Offset in Data using Order.
+public function GetU16(
+  Data: array of uint8;
+  Offset: int64;
+  Order: ByteOrder
+): result of (uint16, BinaryError);
+begin
+  const Status: int64 := Codec.RangeStatus(Data.Length(), 0, Data.Length(), Offset, 2);
+  if Status <> Codec.StatusOk then
+    return Error(Codec.RangeError(Status, Offset, 2));
+  end if;
+
+  return Ok(Codec.DecodeU16(Data, Offset, Order));
+end function;
+
+// Return the two's complement int16 at Offset in Data using Order.
+public function GetI16(
+  Data: array of uint8;
+  Offset: int64;
+  Order: ByteOrder
+): result of (int16, BinaryError);
+begin
+  const Status: int64 := Codec.RangeStatus(Data.Length(), 0, Data.Length(), Offset, 2);
+  if Status <> Codec.StatusOk then
+    return Error(Codec.RangeError(Status, Offset, 2));
+  end if;
+
+  return Ok(Codec.U16ToI16(Codec.DecodeU16(Data, Offset, Order)));
+end function;
+
+// Return the unsigned 32-bit integer at Offset in Data using Order.
+public function GetU32(
+  Data: array of uint8;
+  Offset: int64;
+  Order: ByteOrder
+): result of (uint32, BinaryError);
+begin
+  const Status: int64 := Codec.RangeStatus(Data.Length(), 0, Data.Length(), Offset, 4);
+  if Status <> Codec.StatusOk then
+    return Error(Codec.RangeError(Status, Offset, 4));
+  end if;
+
+  return Ok(Codec.DecodeU32(Data, Offset, Order));
+end function;
+
+// Return the two's complement int32 at Offset in Data using Order.
+public function GetI32(
+  Data: array of uint8;
+  Offset: int64;
+  Order: ByteOrder
+): result of (int32, BinaryError);
+begin
+  const Status: int64 := Codec.RangeStatus(Data.Length(), 0, Data.Length(), Offset, 4);
+  if Status <> Codec.StatusOk then
+    return Error(Codec.RangeError(Status, Offset, 4));
+  end if;
+
+  return Ok(Codec.U32ToI32(Codec.DecodeU32(Data, Offset, Order)));
+end function;
+
+// Return the unsigned 64-bit integer at Offset in Data using Order.
+public function GetU64(
+  Data: array of uint8;
+  Offset: int64;
+  Order: ByteOrder
+): result of (uint64, BinaryError);
+begin
+  const Status: int64 := Codec.RangeStatus(Data.Length(), 0, Data.Length(), Offset, 8);
+  if Status <> Codec.StatusOk then
+    return Error(Codec.RangeError(Status, Offset, 8));
+  end if;
+
+  return Ok(Codec.DecodeU64(Data, Offset, Order));
+end function;
+
+// Return the two's complement int64 at Offset in Data using Order.
+public function GetI64(
+  Data: array of uint8;
+  Offset: int64;
+  Order: ByteOrder
+): result of (int64, BinaryError);
+begin
+  const Status: int64 := Codec.RangeStatus(Data.Length(), 0, Data.Length(), Offset, 8);
+  if Status <> Codec.StatusOk then
+    return Error(Codec.RangeError(Status, Offset, 8));
+  end if;
+
+  return Ok(Codec.U64ToI64(Codec.DecodeU64(Data, Offset, Order)));
+end function;
+
+// Return the unsigned 128-bit integer at Offset in Data using Order.
+public function GetU128(
+  Data: array of uint8;
+  Offset: int64;
+  Order: ByteOrder
+): result of (uint128, BinaryError);
+begin
+  const Status: int64 := Codec.RangeStatus(Data.Length(), 0, Data.Length(), Offset, 16);
+  if Status <> Codec.StatusOk then
+    return Error(Codec.RangeError(Status, Offset, 16));
+  end if;
+
+  return Ok(Codec.DecodeU128(Data, Offset, Order));
+end function;
+
+// Return the two's complement int128 at Offset in Data using Order.
+public function GetI128(
+  Data: array of uint8;
+  Offset: int64;
+  Order: ByteOrder
+): result of (int128, BinaryError);
+begin
+  const Status: int64 := Codec.RangeStatus(Data.Length(), 0, Data.Length(), Offset, 16);
+  if Status <> Codec.StatusOk then
+    return Error(Codec.RangeError(Status, Offset, 16));
+  end if;
+
+  return Ok(Codec.U128ToI128(Codec.DecodeU128(Data, Offset, Order)));
+end function;
+
+// Return the raw IEEE 754 binary32 bit pattern of Value, preserving sign, infinity, and NaN bits.
+public function Float32ToBits(Value: float32): uint32;
+begin
+  return cast C.FromFloat32(Value) as uint32;
+end function;
+
+// Convert raw IEEE 754 binary32 bits to a finite float32, or return None for NaN or infinity.
+public function TryFloat32FromBits(Bits: uint32): option of float32;
+begin
+  return C.ToFloat32(cast Bits as C.Float32Bits);
+end function;
+
+// Return the raw IEEE 754 binary64 bit pattern of Value, preserving sign, infinity, and NaN bits.
+public function Float64ToBits(Value: float64): uint64;
+begin
+  return cast C.FromFloat64(Value) as uint64;
+end function;
+
+// Convert raw IEEE 754 binary64 bits to a finite float64, or return None for NaN or infinity.
+public function TryFloat64FromBits(Bits: uint64): option of float64;
+begin
+  return C.ToFloat64(cast Bits as C.Float64Bits);
+end function;
+
+// Create a reader over all bytes of Data without copying the array.
+public function FromBytes(Data: array of uint8): Reader;
+ensures (R: Reader): (R.Start = 0) and (R.Pos = 0) and (R.EndPos = Data.Length());
+begin
+  return Reader(Data := Data, Start := 0, EndPos := Data.Length(), Pos := 0);
+end function;
+
+// Create a zero-copy reader restricted to Count bytes starting at Start in Data.
+public function FromRange(
+  Data: array of uint8;
+  Start: int64;
+  Count: int64
+): result of (Reader, BinaryError);
+begin
+  const Status: int64 := Codec.RangeStatus(Data.Length(), 0, Data.Length(), Start, Count);
+  if Status <> Codec.StatusOk then
+    return Error(Codec.RangeError(Status, Start, Count));
+  end if;
+
+  return Ok(Reader(Data := Data, Start := Start, EndPos := Start + Count, Pos := Start));
+end function;
+
+// Return the current byte position of R relative to the original input array.
+public function Position(R: Reader): int64;
+ensures (Pos: int64): Pos = R.Pos;
+begin
+  return R.Pos;
+end function;
+
+// Return the inclusive start offset of R in the original input array.
+public function StartOffset(R: Reader): int64;
+ensures (Offset: int64): Offset = R.Start;
+begin
+  return R.Start;
+end function;
+
+// Return the exclusive end offset of R in the original input array.
+public function EndOffset(R: Reader): int64;
+ensures (Offset: int64): Offset = R.EndPos;
+begin
+  return R.EndPos;
+end function;
+
+// Return the number of unread bytes left inside R.
+public function Remaining(R: Reader): int64;
+ensures (Count: int64): Count >= 0;
+begin
+  if (R.Start < 0) or (R.EndPos < R.Start) or (R.EndPos > R.Data.Length())
+    or (R.Pos < R.Start) or (R.Pos > R.EndPos)
+  then
+    return 0;
+  end if;
+
+  return R.EndPos - R.Pos;
+end function;
+
+// Return true when R has no unread bytes remaining.
+public function IsEmpty(R: Reader): boolean;
+ensures (Empty: boolean): Empty = (Remaining(R) = 0);
+begin
+  return Remaining(R) = 0;
+end function;
+
+// Read the next byte from R without advancing its position.
+public function PeekU8(R: Reader): result of (uint8, BinaryError);
+begin
+  const Status: int64 := Codec.RangeStatus(R.Data.Length(), R.Start, R.EndPos, R.Pos, 1);
+  if Status <> Codec.StatusOk then
+    return Error(Codec.RangeError(Status, R.Pos, 1));
+  end if;
+
+  return Ok(R.Data[R.Pos]);
+end function;
+
+// Read the next two's complement int8 from R without advancing its position.
+public function PeekI8(R: Reader): result of (int8, BinaryError);
+begin
+  const Status: int64 := Codec.RangeStatus(R.Data.Length(), R.Start, R.EndPos, R.Pos, 1);
+  if Status <> Codec.StatusOk then
+    return Error(Codec.RangeError(Status, R.Pos, 1));
+  end if;
+
+  return Ok(Codec.U8ToI8(R.Data[R.Pos]));
+end function;
+
+// Read the next unsigned 16-bit integer from R in Order without advancing.
+public function PeekU16(R: Reader; Order: ByteOrder): result of (uint16, BinaryError);
+begin
+  const Status: int64 := Codec.RangeStatus(R.Data.Length(), R.Start, R.EndPos, R.Pos, 2);
+  if Status <> Codec.StatusOk then
+    return Error(Codec.RangeError(Status, R.Pos, 2));
+  end if;
+
+  return Ok(Codec.DecodeU16(R.Data, R.Pos, Order));
+end function;
+
+// Read the next two's complement int16 from R in Order without advancing.
+public function PeekI16(R: Reader; Order: ByteOrder): result of (int16, BinaryError);
+begin
+  const Status: int64 := Codec.RangeStatus(R.Data.Length(), R.Start, R.EndPos, R.Pos, 2);
+  if Status <> Codec.StatusOk then
+    return Error(Codec.RangeError(Status, R.Pos, 2));
+  end if;
+
+  return Ok(Codec.U16ToI16(Codec.DecodeU16(R.Data, R.Pos, Order)));
+end function;
+
+// Read the next unsigned 32-bit integer from R in Order without advancing.
+public function PeekU32(R: Reader; Order: ByteOrder): result of (uint32, BinaryError);
+begin
+  const Status: int64 := Codec.RangeStatus(R.Data.Length(), R.Start, R.EndPos, R.Pos, 4);
+  if Status <> Codec.StatusOk then
+    return Error(Codec.RangeError(Status, R.Pos, 4));
+  end if;
+
+  return Ok(Codec.DecodeU32(R.Data, R.Pos, Order));
+end function;
+
+// Read the next two's complement int32 from R in Order without advancing.
+public function PeekI32(R: Reader; Order: ByteOrder): result of (int32, BinaryError);
+begin
+  const Status: int64 := Codec.RangeStatus(R.Data.Length(), R.Start, R.EndPos, R.Pos, 4);
+  if Status <> Codec.StatusOk then
+    return Error(Codec.RangeError(Status, R.Pos, 4));
+  end if;
+
+  return Ok(Codec.U32ToI32(Codec.DecodeU32(R.Data, R.Pos, Order)));
+end function;
+
+// Read the next unsigned 64-bit integer from R in Order without advancing.
+public function PeekU64(R: Reader; Order: ByteOrder): result of (uint64, BinaryError);
+begin
+  const Status: int64 := Codec.RangeStatus(R.Data.Length(), R.Start, R.EndPos, R.Pos, 8);
+  if Status <> Codec.StatusOk then
+    return Error(Codec.RangeError(Status, R.Pos, 8));
+  end if;
+
+  return Ok(Codec.DecodeU64(R.Data, R.Pos, Order));
+end function;
+
+// Read the next two's complement int64 from R in Order without advancing.
+public function PeekI64(R: Reader; Order: ByteOrder): result of (int64, BinaryError);
+begin
+  const Status: int64 := Codec.RangeStatus(R.Data.Length(), R.Start, R.EndPos, R.Pos, 8);
+  if Status <> Codec.StatusOk then
+    return Error(Codec.RangeError(Status, R.Pos, 8));
+  end if;
+
+  return Ok(Codec.U64ToI64(Codec.DecodeU64(R.Data, R.Pos, Order)));
+end function;
+
+// Read the next unsigned 128-bit integer from R in Order without advancing.
+public function PeekU128(R: Reader; Order: ByteOrder): result of (uint128, BinaryError);
+begin
+  const Status: int64 := Codec.RangeStatus(R.Data.Length(), R.Start, R.EndPos, R.Pos, 16);
+  if Status <> Codec.StatusOk then
+    return Error(Codec.RangeError(Status, R.Pos, 16));
+  end if;
+
+  return Ok(Codec.DecodeU128(R.Data, R.Pos, Order));
+end function;
+
+// Read the next two's complement int128 from R in Order without advancing.
+public function PeekI128(R: Reader; Order: ByteOrder): result of (int128, BinaryError);
+begin
+  const Status: int64 := Codec.RangeStatus(R.Data.Length(), R.Start, R.EndPos, R.Pos, 16);
+  if Status <> Codec.StatusOk then
+    return Error(Codec.RangeError(Status, R.Pos, 16));
+  end if;
+
+  return Ok(Codec.U128ToI128(Codec.DecodeU128(R.Data, R.Pos, Order)));
+end function;
+
+// Copy the next Count bytes from R without advancing its position.
+public function PeekBytes(R: Reader; Count: int64): result of (array of uint8, BinaryError);
+begin
+  const Status: int64 := Codec.RangeStatus(R.Data.Length(), R.Start, R.EndPos, R.Pos, Count);
+  if Status <> Codec.StatusOk then
+    return Error(Codec.RangeError(Status, R.Pos, Count));
+  end if;
+
+  if Count = 0 then
+    return Ok([]);
+  end if;
+
+  return Ok(R.Data[R.Pos..R.Pos + Count - 1]);
+end function;
+
+// Read the next byte from R and advance its position by 1.
+public function ReadU8(var R: Reader): result of (uint8, BinaryError);
+begin
+  const Status: int64 := Codec.RangeStatus(R.Data.Length(), R.Start, R.EndPos, R.Pos, 1);
+  if Status <> Codec.StatusOk then
+    return Error(Codec.RangeError(Status, R.Pos, 1));
+  end if;
+
+  const Value: uint8 := R.Data[R.Pos];
+  R.Pos := R.Pos + 1;
+  return Ok(Value);
+end function;
+
+// Read the next two's complement int8 from R and advance its position by 1.
+public function ReadI8(var R: Reader): result of (int8, BinaryError);
+begin
+  const Status: int64 := Codec.RangeStatus(R.Data.Length(), R.Start, R.EndPos, R.Pos, 1);
+  if Status <> Codec.StatusOk then
+    return Error(Codec.RangeError(Status, R.Pos, 1));
+  end if;
+
+  const Value: int8 := Codec.U8ToI8(R.Data[R.Pos]);
+  R.Pos := R.Pos + 1;
+  return Ok(Value);
+end function;
+
+// Read the next unsigned 16-bit integer from R in Order and advance by 2 bytes.
+public function ReadU16(var R: Reader; Order: ByteOrder): result of (uint16, BinaryError);
+begin
+  const Status: int64 := Codec.RangeStatus(R.Data.Length(), R.Start, R.EndPos, R.Pos, 2);
+  if Status <> Codec.StatusOk then
+    return Error(Codec.RangeError(Status, R.Pos, 2));
+  end if;
+
+  const Value: uint16 := Codec.DecodeU16(R.Data, R.Pos, Order);
+  R.Pos := R.Pos + 2;
+  return Ok(Value);
+end function;
+
+// Read the next two's complement int16 from R in Order and advance by 2 bytes.
+public function ReadI16(var R: Reader; Order: ByteOrder): result of (int16, BinaryError);
+begin
+  const Status: int64 := Codec.RangeStatus(R.Data.Length(), R.Start, R.EndPos, R.Pos, 2);
+  if Status <> Codec.StatusOk then
+    return Error(Codec.RangeError(Status, R.Pos, 2));
+  end if;
+
+  const Value: int16 := Codec.U16ToI16(Codec.DecodeU16(R.Data, R.Pos, Order));
+  R.Pos := R.Pos + 2;
+  return Ok(Value);
+end function;
+
+// Read the next unsigned 32-bit integer from R in Order and advance by 4 bytes.
+public function ReadU32(var R: Reader; Order: ByteOrder): result of (uint32, BinaryError);
+begin
+  const Status: int64 := Codec.RangeStatus(R.Data.Length(), R.Start, R.EndPos, R.Pos, 4);
+  if Status <> Codec.StatusOk then
+    return Error(Codec.RangeError(Status, R.Pos, 4));
+  end if;
+
+  const Value: uint32 := Codec.DecodeU32(R.Data, R.Pos, Order);
+  R.Pos := R.Pos + 4;
+  return Ok(Value);
+end function;
+
+// Read the next two's complement int32 from R in Order and advance by 4 bytes.
+public function ReadI32(var R: Reader; Order: ByteOrder): result of (int32, BinaryError);
+begin
+  const Status: int64 := Codec.RangeStatus(R.Data.Length(), R.Start, R.EndPos, R.Pos, 4);
+  if Status <> Codec.StatusOk then
+    return Error(Codec.RangeError(Status, R.Pos, 4));
+  end if;
+
+  const Value: int32 := Codec.U32ToI32(Codec.DecodeU32(R.Data, R.Pos, Order));
+  R.Pos := R.Pos + 4;
+  return Ok(Value);
+end function;
+
+// Read the next unsigned 64-bit integer from R in Order and advance by 8 bytes.
+public function ReadU64(var R: Reader; Order: ByteOrder): result of (uint64, BinaryError);
+begin
+  const Status: int64 := Codec.RangeStatus(R.Data.Length(), R.Start, R.EndPos, R.Pos, 8);
+  if Status <> Codec.StatusOk then
+    return Error(Codec.RangeError(Status, R.Pos, 8));
+  end if;
+
+  const Value: uint64 := Codec.DecodeU64(R.Data, R.Pos, Order);
+  R.Pos := R.Pos + 8;
+  return Ok(Value);
+end function;
+
+// Read the next two's complement int64 from R in Order and advance by 8 bytes.
+public function ReadI64(var R: Reader; Order: ByteOrder): result of (int64, BinaryError);
+begin
+  const Status: int64 := Codec.RangeStatus(R.Data.Length(), R.Start, R.EndPos, R.Pos, 8);
+  if Status <> Codec.StatusOk then
+    return Error(Codec.RangeError(Status, R.Pos, 8));
+  end if;
+
+  const Value: int64 := Codec.U64ToI64(Codec.DecodeU64(R.Data, R.Pos, Order));
+  R.Pos := R.Pos + 8;
+  return Ok(Value);
+end function;
+
+// Read the next unsigned 128-bit integer from R in Order and advance by 16 bytes.
+public function ReadU128(var R: Reader; Order: ByteOrder): result of (uint128, BinaryError);
+begin
+  const Status: int64 := Codec.RangeStatus(R.Data.Length(), R.Start, R.EndPos, R.Pos, 16);
+  if Status <> Codec.StatusOk then
+    return Error(Codec.RangeError(Status, R.Pos, 16));
+  end if;
+
+  const Value: uint128 := Codec.DecodeU128(R.Data, R.Pos, Order);
+  R.Pos := R.Pos + 16;
+  return Ok(Value);
+end function;
+
+// Read the next two's complement int128 from R in Order and advance by 16 bytes.
+public function ReadI128(var R: Reader; Order: ByteOrder): result of (int128, BinaryError);
+begin
+  const Status: int64 := Codec.RangeStatus(R.Data.Length(), R.Start, R.EndPos, R.Pos, 16);
+  if Status <> Codec.StatusOk then
+    return Error(Codec.RangeError(Status, R.Pos, 16));
+  end if;
+
+  const Value: int128 := Codec.U128ToI128(Codec.DecodeU128(R.Data, R.Pos, Order));
+  R.Pos := R.Pos + 16;
+  return Ok(Value);
+end function;
+
+// Read the next IEEE 754 binary32 raw bit pattern from R in Order and advance by 4 bytes.
+public function ReadFloat32Bits(var R: Reader; Order: ByteOrder): result of (uint32, BinaryError);
+begin
+  const Status: int64 := Codec.RangeStatus(R.Data.Length(), R.Start, R.EndPos, R.Pos, 4);
+  if Status <> Codec.StatusOk then
+    return Error(Codec.RangeError(Status, R.Pos, 4));
+  end if;
+
+  const Value: uint32 := Codec.DecodeU32(R.Data, R.Pos, Order);
+  R.Pos := R.Pos + 4;
+  return Ok(Value);
+end function;
+
+// Read the next IEEE 754 binary64 raw bit pattern from R in Order and advance by 8 bytes.
+public function ReadFloat64Bits(var R: Reader; Order: ByteOrder): result of (uint64, BinaryError);
+begin
+  const Status: int64 := Codec.RangeStatus(R.Data.Length(), R.Start, R.EndPos, R.Pos, 8);
+  if Status <> Codec.StatusOk then
+    return Error(Codec.RangeError(Status, R.Pos, 8));
+  end if;
+
+  const Value: uint64 := Codec.DecodeU64(R.Data, R.Pos, Order);
+  R.Pos := R.Pos + 8;
+  return Ok(Value);
+end function;
+
+// Advance R by Count bytes and return the new position, or leave R unchanged on error.
+public function Skip(var R: Reader; Count: int64): result of (int64, BinaryError);
+begin
+  const Status: int64 := Codec.RangeStatus(R.Data.Length(), R.Start, R.EndPos, R.Pos, Count);
+  if Status <> Codec.StatusOk then
+    return Error(Codec.RangeError(Status, R.Pos, Count));
+  end if;
+
+  const NextPos: int64 := R.Pos + Count;
+  R.Pos := NextPos;
+  return Ok(NextPos);
+end function;
+
+// Return a zero-copy child reader bounded to the next Count bytes without advancing R.
+public function PeekSubReader(R: Reader; Count: int64): result of (Reader, BinaryError);
+begin
+  const Status: int64 := Codec.RangeStatus(R.Data.Length(), R.Start, R.EndPos, R.Pos, Count);
+  if Status <> Codec.StatusOk then
+    return Error(Codec.RangeError(Status, R.Pos, Count));
+  end if;
+
+  return Ok(Reader(Data := R.Data, Start := R.Pos, EndPos := R.Pos + Count, Pos := R.Pos));
+end function;
+
+// Return a zero-copy child reader bounded to the next Count bytes and advance R past them.
+public function SubReader(var R: Reader; Count: int64): result of (Reader, BinaryError);
+begin
+  const Status: int64 := Codec.RangeStatus(R.Data.Length(), R.Start, R.EndPos, R.Pos, Count);
+  if Status <> Codec.StatusOk then
+    return Error(Codec.RangeError(Status, R.Pos, Count));
+  end if;
+
+  const NextPos: int64 := R.Pos + Count;
+  const Child: Reader := Reader(Data := R.Data, Start := R.Pos, EndPos := NextPos, Pos := R.Pos);
+  R.Pos := NextPos;
+  return Ok(Child);
+end function;
+
+// Copy the next Count bytes from R and advance R by Count bytes.
+public function ReadBytes(var R: Reader; Count: int64): result of (array of uint8, BinaryError);
+begin
+  const Status: int64 := Codec.RangeStatus(R.Data.Length(), R.Start, R.EndPos, R.Pos, Count);
+  if Status <> Codec.StatusOk then
+    return Error(Codec.RangeError(Status, R.Pos, Count));
+  end if;
+
+  if Count = 0 then
+    return Ok([]);
+  end if;
+
+  const NextPos: int64 := R.Pos + Count;
+  const Items: array of uint8 := R.Data[R.Pos..NextPos - 1];
+  R.Pos := NextPos;
+  return Ok(Items);
+end function;
+
+// Copy all unread bytes from R and advance its position to the end of its range.
+public function ReadRemaining(var R: Reader): array of uint8;
+begin
+  const Left: int64 := Remaining(R);
+  if Left = 0 then
+    return [];
+  end if;
+
+  const Items: array of uint8 := R.Data[R.Pos..R.EndPos - 1];
+  R.Pos := R.EndPos;
+  return Items;
+end function;
+
+// Create an empty writer bounded by Bytes.MaxLength.
+public function NewWriter(): Writer;
+ensures (W: Writer): (Written(W) = 0) and (Limit(W) = Bytes.MaxLength);
+begin
+  return Writer(Data := Bytes.Empty(), Limit := Bytes.MaxLength);
+end function;
+
+// Create an empty writer limited to MaxBytes bytes.
+public function WithLimit(MaxBytes: int64): result of (Writer, BinaryError);
+begin
+  if (MaxBytes < 0) or (MaxBytes > Bytes.MaxLength) then
+    return Error(BinaryError.InvalidRange(0, MaxBytes));
+  end if;
+
+  return Ok(Writer(Data := Bytes.Empty(), Limit := MaxBytes));
+end function;
+
+// Return the number of bytes written to W so far.
+public function Written(W: Writer): int64;
+ensures (Count: int64): Count >= 0;
+begin
+  return Bytes.Length(W.Data);
+end function;
+
+// Return the configured maximum byte count for W.
+public function Limit(W: Writer): int64;
+ensures (MaxBytes: int64): MaxBytes = W.Limit;
+begin
+  return W.Limit;
+end function;
+
+// Return the remaining writable capacity of W before hitting its limit.
+public function RemainingCapacity(W: Writer): int64;
+ensures (Count: int64): Count >= 0;
+begin
+  const Used: int64 := Bytes.Length(W.Data);
+  if (W.Limit < Used) or (W.Limit > Bytes.MaxLength) then
+    return 0;
+  end if;
+
+  return W.Limit - Used;
+end function;
+
+// Reserve capacity for Count additional bytes in W and return the new total reserved target.
+public function Reserve(var W: Writer; Count: int64): result of (int64, BinaryError);
+begin
+  const WrittenCount: int64 := Bytes.Length(W.Data);
+  const Status: int64 := Codec.WriteLimitStatus(WrittenCount, W.Limit, Count);
+  if Status <> Codec.StatusOk then
+    return Error(Codec.WriteLimitError(Status, WrittenCount, Count));
+  end if;
+
+  const Target: int64 := WrittenCount + Count;
+  Bytes.Reserve(var W.Data, Target);
+  return Ok(Target);
+end function;
+
+// Return a snapshot of the bytes written to W so far.
+public function Finish(W: Writer): array of uint8;
+ensures (Output: array of uint8): Output.Length() = Written(W);
+begin
+  return Bytes.Finish(W.Data);
+end function;
+
+// Append one unsigned byte to W and return its start offset.
+public function WriteU8(var W: Writer; Value: uint8): result of (int64, BinaryError);
+begin
+  const At: int64 := Bytes.Length(W.Data);
+  const Status: int64 := Codec.WriteLimitStatus(At, W.Limit, 1);
+  if Status <> Codec.StatusOk then
+    return Error(Codec.WriteLimitError(Status, At, 1));
+  end if;
+
+  Bytes.Append(var W.Data, Value);
+  return Ok(At);
+end function;
+
+// Append one two's complement int8 to W and return its start offset.
+public function WriteI8(var W: Writer; Value: int8): result of (int64, BinaryError);
+begin
+  const At: int64 := Bytes.Length(W.Data);
+  const Status: int64 := Codec.WriteLimitStatus(At, W.Limit, 1);
+  if Status <> Codec.StatusOk then
+    return Error(Codec.WriteLimitError(Status, At, 1));
+  end if;
+
+  Bytes.Append(var W.Data, Codec.I8ToU8(Value));
+  return Ok(At);
+end function;
+
+// Append an unsigned 16-bit integer to W in Order and return its start offset.
+public function WriteU16(
+  var W: Writer;
+  Value: uint16;
+  Order: ByteOrder
+): result of (int64, BinaryError);
+begin
+  const At: int64 := Bytes.Length(W.Data);
+  const Status: int64 := Codec.WriteLimitStatus(At, W.Limit, 2);
+  if Status <> Codec.StatusOk then
+    return Error(Codec.WriteLimitError(Status, At, 2));
+  end if;
+
+  Codec.AppendU16(var W.Data, Value, Order);
+  return Ok(At);
+end function;
+
+// Append a two's complement int16 to W in Order and return its start offset.
+public function WriteI16(
+  var W: Writer;
+  Value: int16;
+  Order: ByteOrder
+): result of (int64, BinaryError);
+begin
+  const At: int64 := Bytes.Length(W.Data);
+  const Status: int64 := Codec.WriteLimitStatus(At, W.Limit, 2);
+  if Status <> Codec.StatusOk then
+    return Error(Codec.WriteLimitError(Status, At, 2));
+  end if;
+
+  Codec.AppendU16(var W.Data, Codec.I16ToU16(Value), Order);
+  return Ok(At);
+end function;
+
+// Append an unsigned 32-bit integer to W in Order and return its start offset.
+public function WriteU32(
+  var W: Writer;
+  Value: uint32;
+  Order: ByteOrder
+): result of (int64, BinaryError);
+begin
+  const At: int64 := Bytes.Length(W.Data);
+  const Status: int64 := Codec.WriteLimitStatus(At, W.Limit, 4);
+  if Status <> Codec.StatusOk then
+    return Error(Codec.WriteLimitError(Status, At, 4));
+  end if;
+
+  Codec.AppendU32(var W.Data, Value, Order);
+  return Ok(At);
+end function;
+
+// Append a two's complement int32 to W in Order and return its start offset.
+public function WriteI32(
+  var W: Writer;
+  Value: int32;
+  Order: ByteOrder
+): result of (int64, BinaryError);
+begin
+  const At: int64 := Bytes.Length(W.Data);
+  const Status: int64 := Codec.WriteLimitStatus(At, W.Limit, 4);
+  if Status <> Codec.StatusOk then
+    return Error(Codec.WriteLimitError(Status, At, 4));
+  end if;
+
+  Codec.AppendU32(var W.Data, Codec.I32ToU32(Value), Order);
+  return Ok(At);
+end function;
+
+// Append an unsigned 64-bit integer to W in Order and return its start offset.
+public function WriteU64(
+  var W: Writer;
+  Value: uint64;
+  Order: ByteOrder
+): result of (int64, BinaryError);
+begin
+  const At: int64 := Bytes.Length(W.Data);
+  const Status: int64 := Codec.WriteLimitStatus(At, W.Limit, 8);
+  if Status <> Codec.StatusOk then
+    return Error(Codec.WriteLimitError(Status, At, 8));
+  end if;
+
+  Codec.AppendU64(var W.Data, Value, Order);
+  return Ok(At);
+end function;
+
+// Append a two's complement int64 to W in Order and return its start offset.
+public function WriteI64(
+  var W: Writer;
+  Value: int64;
+  Order: ByteOrder
+): result of (int64, BinaryError);
+begin
+  const At: int64 := Bytes.Length(W.Data);
+  const Status: int64 := Codec.WriteLimitStatus(At, W.Limit, 8);
+  if Status <> Codec.StatusOk then
+    return Error(Codec.WriteLimitError(Status, At, 8));
+  end if;
+
+  Codec.AppendU64(var W.Data, Codec.I64ToU64(Value), Order);
+  return Ok(At);
+end function;
+
+// Append an unsigned 128-bit integer to W in Order and return its start offset.
+public function WriteU128(
+  var W: Writer;
+  Value: uint128;
+  Order: ByteOrder
+): result of (int64, BinaryError);
+begin
+  const At: int64 := Bytes.Length(W.Data);
+  const Status: int64 := Codec.WriteLimitStatus(At, W.Limit, 16);
+  if Status <> Codec.StatusOk then
+    return Error(Codec.WriteLimitError(Status, At, 16));
+  end if;
+
+  Codec.AppendU128(var W.Data, Value, Order);
+  return Ok(At);
+end function;
+
+// Append a two's complement int128 to W in Order and return its start offset.
+public function WriteI128(
+  var W: Writer;
+  Value: int128;
+  Order: ByteOrder
+): result of (int64, BinaryError);
+begin
+  const At: int64 := Bytes.Length(W.Data);
+  const Status: int64 := Codec.WriteLimitStatus(At, W.Limit, 16);
+  if Status <> Codec.StatusOk then
+    return Error(Codec.WriteLimitError(Status, At, 16));
+  end if;
+
+  Codec.AppendU128(var W.Data, Codec.I128ToU128(Value), Order);
+  return Ok(At);
+end function;
+
+// Append the raw IEEE 754 binary32 bits of Value to W in Order and return the start offset.
+public function WriteFloat32(
+  var W: Writer;
+  Value: float32;
+  Order: ByteOrder
+): result of (int64, BinaryError);
+begin
+  const At: int64 := Bytes.Length(W.Data);
+  const Status: int64 := Codec.WriteLimitStatus(At, W.Limit, 4);
+  if Status <> Codec.StatusOk then
+    return Error(Codec.WriteLimitError(Status, At, 4));
+  end if;
+
+  Codec.AppendU32(var W.Data, Float32ToBits(Value), Order);
+  return Ok(At);
+end function;
+
+// Append the raw IEEE 754 binary64 bits of Value to W in Order and return the start offset.
+public function WriteFloat64(
+  var W: Writer;
+  Value: float64;
+  Order: ByteOrder
+): result of (int64, BinaryError);
+begin
+  const At: int64 := Bytes.Length(W.Data);
+  const Status: int64 := Codec.WriteLimitStatus(At, W.Limit, 8);
+  if Status <> Codec.StatusOk then
+    return Error(Codec.WriteLimitError(Status, At, 8));
+  end if;
+
+  Codec.AppendU64(var W.Data, Float64ToBits(Value), Order);
+  return Ok(At);
+end function;
+
+// Append all bytes in Items to W and return the start offset.
+public function WriteBytes(var W: Writer; Items: array of uint8): result of (int64, BinaryError);
+begin
+  const At: int64 := Bytes.Length(W.Data);
+  const Count: int64 := Items.Length();
+  const Status: int64 := Codec.WriteLimitStatus(At, W.Limit, Count);
+  if Status <> Codec.StatusOk then
+    return Error(Codec.WriteLimitError(Status, At, Count));
+  end if;
+
+  Bytes.AppendBytes(var W.Data, Items);
+  return Ok(At);
+end function;
+
+// Overwrite the unsigned byte at Offset in W and return Offset.
+public function SetU8(var W: Writer; Offset: int64; Value: uint8): result of (int64, BinaryError);
+begin
+  const Status: int64 := Codec.PatchRangeStatus(Bytes.Length(W.Data), Offset, 1);
+  if Status <> Codec.StatusOk then
+    return Error(Codec.PatchRangeError(Offset, 1));
+  end if;
+
+  Bytes.Set(var W.Data, Offset, Value);
+  return Ok(Offset);
+end function;
+
+// Overwrite the two's complement int8 at Offset in W and return Offset.
+public function SetI8(var W: Writer; Offset: int64; Value: int8): result of (int64, BinaryError);
+begin
+  const Status: int64 := Codec.PatchRangeStatus(Bytes.Length(W.Data), Offset, 1);
+  if Status <> Codec.StatusOk then
+    return Error(Codec.PatchRangeError(Offset, 1));
+  end if;
+
+  Bytes.Set(var W.Data, Offset, Codec.I8ToU8(Value));
+  return Ok(Offset);
+end function;
+
+// Overwrite the unsigned 16-bit integer at Offset in W using Order and return Offset.
+public function SetU16(
+  var W: Writer;
+  Offset: int64;
+  Value: uint16;
+  Order: ByteOrder
+): result of (int64, BinaryError);
+begin
+  const Status: int64 := Codec.PatchRangeStatus(Bytes.Length(W.Data), Offset, 2);
+  if Status <> Codec.StatusOk then
+    return Error(Codec.PatchRangeError(Offset, 2));
+  end if;
+
+  Codec.SetU16(var W.Data, Offset, Value, Order);
+  return Ok(Offset);
+end function;
+
+// Overwrite the two's complement int16 at Offset in W using Order and return Offset.
+public function SetI16(
+  var W: Writer;
+  Offset: int64;
+  Value: int16;
+  Order: ByteOrder
+): result of (int64, BinaryError);
+begin
+  const Status: int64 := Codec.PatchRangeStatus(Bytes.Length(W.Data), Offset, 2);
+  if Status <> Codec.StatusOk then
+    return Error(Codec.PatchRangeError(Offset, 2));
+  end if;
+
+  Codec.SetU16(var W.Data, Offset, Codec.I16ToU16(Value), Order);
+  return Ok(Offset);
+end function;
+
+// Overwrite the unsigned 32-bit integer at Offset in W using Order and return Offset.
+public function SetU32(
+  var W: Writer;
+  Offset: int64;
+  Value: uint32;
+  Order: ByteOrder
+): result of (int64, BinaryError);
+begin
+  const Status: int64 := Codec.PatchRangeStatus(Bytes.Length(W.Data), Offset, 4);
+  if Status <> Codec.StatusOk then
+    return Error(Codec.PatchRangeError(Offset, 4));
+  end if;
+
+  Codec.SetU32(var W.Data, Offset, Value, Order);
+  return Ok(Offset);
+end function;
+
+// Overwrite the two's complement int32 at Offset in W using Order and return Offset.
+public function SetI32(
+  var W: Writer;
+  Offset: int64;
+  Value: int32;
+  Order: ByteOrder
+): result of (int64, BinaryError);
+begin
+  const Status: int64 := Codec.PatchRangeStatus(Bytes.Length(W.Data), Offset, 4);
+  if Status <> Codec.StatusOk then
+    return Error(Codec.PatchRangeError(Offset, 4));
+  end if;
+
+  Codec.SetU32(var W.Data, Offset, Codec.I32ToU32(Value), Order);
+  return Ok(Offset);
+end function;
+
+// Overwrite the unsigned 64-bit integer at Offset in W using Order and return Offset.
+public function SetU64(
+  var W: Writer;
+  Offset: int64;
+  Value: uint64;
+  Order: ByteOrder
+): result of (int64, BinaryError);
+begin
+  const Status: int64 := Codec.PatchRangeStatus(Bytes.Length(W.Data), Offset, 8);
+  if Status <> Codec.StatusOk then
+    return Error(Codec.PatchRangeError(Offset, 8));
+  end if;
+
+  Codec.SetU64(var W.Data, Offset, Value, Order);
+  return Ok(Offset);
+end function;
+
+// Overwrite the two's complement int64 at Offset in W using Order and return Offset.
+public function SetI64(
+  var W: Writer;
+  Offset: int64;
+  Value: int64;
+  Order: ByteOrder
+): result of (int64, BinaryError);
+begin
+  const Status: int64 := Codec.PatchRangeStatus(Bytes.Length(W.Data), Offset, 8);
+  if Status <> Codec.StatusOk then
+    return Error(Codec.PatchRangeError(Offset, 8));
+  end if;
+
+  Codec.SetU64(var W.Data, Offset, Codec.I64ToU64(Value), Order);
+  return Ok(Offset);
+end function;
+
+// Overwrite the unsigned 128-bit integer at Offset in W using Order and return Offset.
+public function SetU128(
+  var W: Writer;
+  Offset: int64;
+  Value: uint128;
+  Order: ByteOrder
+): result of (int64, BinaryError);
+begin
+  const Status: int64 := Codec.PatchRangeStatus(Bytes.Length(W.Data), Offset, 16);
+  if Status <> Codec.StatusOk then
+    return Error(Codec.PatchRangeError(Offset, 16));
+  end if;
+
+  Codec.SetU128(var W.Data, Offset, Value, Order);
+  return Ok(Offset);
+end function;
+
+// Overwrite the two's complement int128 at Offset in W using Order and return Offset.
+public function SetI128(
+  var W: Writer;
+  Offset: int64;
+  Value: int128;
+  Order: ByteOrder
+): result of (int64, BinaryError);
+begin
+  const Status: int64 := Codec.PatchRangeStatus(Bytes.Length(W.Data), Offset, 16);
+  if Status <> Codec.StatusOk then
+    return Error(Codec.PatchRangeError(Offset, 16));
+  end if;
+
+  Codec.SetU128(var W.Data, Offset, Codec.I128ToU128(Value), Order);
+  return Ok(Offset);
+end function;
+
+// Overwrite the raw IEEE 754 binary32 bits of Value at Offset in W using Order and return Offset.
+public function SetFloat32(
+  var W: Writer;
+  Offset: int64;
+  Value: float32;
+  Order: ByteOrder
+): result of (int64, BinaryError);
+begin
+  const Status: int64 := Codec.PatchRangeStatus(Bytes.Length(W.Data), Offset, 4);
+  if Status <> Codec.StatusOk then
+    return Error(Codec.PatchRangeError(Offset, 4));
+  end if;
+
+  Codec.SetU32(var W.Data, Offset, Float32ToBits(Value), Order);
+  return Ok(Offset);
+end function;
+
+// Overwrite the raw IEEE 754 binary64 bits of Value at Offset in W using Order and return Offset.
+public function SetFloat64(
+  var W: Writer;
+  Offset: int64;
+  Value: float64;
+  Order: ByteOrder
+): result of (int64, BinaryError);
+begin
+  const Status: int64 := Codec.PatchRangeStatus(Bytes.Length(W.Data), Offset, 8);
+  if Status <> Codec.StatusOk then
+    return Error(Codec.PatchRangeError(Offset, 8));
+  end if;
+
+  Codec.SetU64(var W.Data, Offset, Float64ToBits(Value), Order);
+  return Ok(Offset);
+end function;
+
+// Overwrite bytes starting at Offset in W with Items and return Offset.
+public function SetBytes(
+  var W: Writer;
+  Offset: int64;
+  Items: array of uint8
+): result of (int64, BinaryError);
+begin
+  const Count: int64 := Items.Length();
+  const Status: int64 := Codec.PatchRangeStatus(Bytes.Length(W.Data), Offset, Count);
+  if Status <> Codec.StatusOk then
+    return Error(Codec.PatchRangeError(Offset, Count));
+  end if;
+
+  for I: int64 := 0 to Count - 1 do
+    Bytes.Set(var W.Data, Offset + I, Items[I]);
+  end for;
+
+  return Ok(Offset);
+end function;
+
+end unit;
+

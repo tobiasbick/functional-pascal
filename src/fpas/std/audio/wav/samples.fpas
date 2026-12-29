@@ -5,7 +5,7 @@ unit Std.Audio.Wav.Samples;
 uses Std.Audio.Encoded as IO;
 uses Std.Audio.Pcm as Pcm;
 uses Std.Audio.Wav.Header as Header;
-uses Std.Audio.Wav.Source as Source;
+uses Std.Bytes.Binary as Binary;
 uses Std.Interop.C as C;
 
 #if target.arch = 'x86_64'
@@ -13,6 +13,16 @@ uses Std.Audio.Wav.X64 as IntegerPcm;
 #else
 uses Std.Audio.Wav.Portable as IntegerPcm;
 #endif
+function U32(Data: array of uint8; At: int64): result of (uint32, Pcm.AudioError);
+begin
+  case Binary.GetU32(Data, At, Binary.ByteOrder.LittleEndian) of
+    when Ok(const Value: uint32):
+      return Ok(Value);
+    when Error(_):
+      return Error(Pcm.AudioError.Truncated);
+  end case;
+end function;
+
 // Decode Count complete frames from First in Info through ReadAt. Return complete interleaved samples.
 public function Read(
   Info: Header.Info;
@@ -46,7 +56,7 @@ begin
     if Info.Floating then
       var At: int64 := 0;
       while At < Data.Length() do
-        const Bits: uint32 := cast Source.U32(Data, At) as uint32;
+        const Bits: uint32 := try U32(Data, At);
         const Sample: option of float32 := C.ToFloat32(cast Bits as C.Float32Bits);
         if Sample is None then
           return Error(Pcm.AudioError.NonFinite);

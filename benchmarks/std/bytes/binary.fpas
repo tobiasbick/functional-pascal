@@ -1,0 +1,197 @@
+// [Documentation](../../../docs/pascal/program-structure/cli/benchmarks.md#workloads)
+
+program BenchBytesBinary;
+
+uses Std.Bytes.Binary as Binary;
+uses Std.Console as Console;
+uses Std.Encoding.Base32 as Base32;
+uses Std.Encoding.Hex as Hex;
+uses Std.Process as Process;
+uses Std.Time as Time;
+uses Std.Uuid as Uuid;
+
+function SelectedCase(Args: array of string): string;
+begin
+  for Arg: string in Args do
+    if Arg <> '--quick' then
+      return Arg;
+    end if;
+  end for;
+
+  return 'binary-reader';
+end function;
+
+function MakePayload(Length: int64): array of uint8;
+begin
+  return array.Generate(
+    Length, function(I: int64): uint8 begin
+      return cast ((I * 37 + 13) mod 256) as uint8;
+    end function
+  );
+end function;
+
+function RunBinaryReader(Rounds: int64): uint64;
+begin
+  const Payload: array of uint8 := MakePayload(65536);
+  const FieldCount: int64 := Payload.Length() div 4;
+
+  var Sum: uint64 := 0;
+  for I: int64 := 0 to Rounds - 1 do
+    var Reader: Binary.Reader := Binary.FromBytes(Payload);
+    for J: int64 := 0 to FieldCount - 1 do
+      const Value: uint32 := Binary.ReadU32(var Reader, Binary.ByteOrder.LittleEndian).Unwrap();
+      Sum := Sum + (cast Value as uint64);
+    end for;
+
+    if Binary.Remaining(Reader) <> 0 then
+      panic('Binary reader left unread bytes');
+    end if;
+  end for;
+
+  return Sum;
+end function;
+
+function RunHex(Rounds: int64): uint64;
+begin
+  const Payload: array of uint8 := MakePayload(4096);
+
+  var Sum: uint64 := 0;
+  for I: int64 := 0 to Rounds - 1 do
+    const Encoded: array of uint8 := Hex.Encode(Payload).Unwrap();
+    const Decoded: array of uint8 := Hex.Decode(Encoded).Unwrap();
+    if (Decoded.Length() <> Payload.Length()) or (Decoded <> Payload) then
+      panic('Hex round-trip mismatch');
+    end if;
+
+    Sum := Sum + (cast Encoded.Length() as uint64) + (cast Decoded[
+      I mod Decoded.Length()
+    ] as uint64);
+  end for;
+
+  return Sum;
+end function;
+
+function RunBase32(Rounds: int64): uint64;
+begin
+  const Payload: array of uint8 := MakePayload(4096);
+
+  var Sum: uint64 := 0;
+  for I: int64 := 0 to Rounds - 1 do
+    const Encoded: array of uint8 := Base32.Encode(Payload, Base32.Padding.Required).Unwrap();
+    const Decoded: array of uint8 := Base32.Decode(Encoded, Base32.Padding.Required).Unwrap();
+    if (Decoded.Length() <> Payload.Length()) or (Decoded <> Payload) then
+      panic('Base32 round-trip mismatch');
+    end if;
+
+    Sum := Sum + (cast Encoded.Length() as uint64) + (cast Decoded[
+      I mod Decoded.Length()
+    ] as uint64);
+  end for;
+
+  return Sum;
+end function;
+
+function RunUuid(Rounds: int64): uint64;
+begin
+  const V4Text: string := '550e8400-e29b-41d4-a716-446655440000';
+  const V7Text: string := '018f6d24-7a1e-7c3b-9b5a-2f4e6d8c0a12';
+  const EntropyV4: array of uint8 := MakePayload(16);
+  const EntropyV7: array of uint8 := MakePayload(10);
+  const BaseSeconds: int64 := 1715523456;
+
+  var Sum: uint64 := 0;
+  for I: int64 := 0 to Rounds - 1 do
+    const ParsedV4: Uuid.Uuid := Uuid.Parse(V4Text).Unwrap();
+    const FormattedV4: string := Uuid.Format(ParsedV4);
+    if (FormattedV4 <> V4Text) or (Uuid.Version(ParsedV4) <> 4)
+      or (Uuid.VariantOf(ParsedV4) <> Uuid.Variant.Rfc9562)
+    then
+      panic('UUIDv4 round-trip mismatch');
+    end if;
+
+    const ParsedV7: Uuid.Uuid := Uuid.Parse(V7Text).Unwrap();
+    const FormattedV7: string := Uuid.Format(ParsedV7);
+    if (FormattedV7 <> V7Text) or (Uuid.Version(ParsedV7) <> 7)
+      or (Uuid.VariantOf(ParsedV7) <> Uuid.Variant.Rfc9562)
+    then
+      panic('UUIDv7 round-trip mismatch');
+    end if;
+
+    const BuiltV4: Uuid.Uuid := Uuid.FromRandomV4(EntropyV4).Unwrap();
+    const BuiltV4Text: string := Uuid.Format(BuiltV4);
+    if Uuid.Compare(Uuid.Parse(BuiltV4Text).Unwrap(), BuiltV4) <> 0 then
+      panic('Built UUIDv4 round-trip mismatch');
+    end if;
+
+    const Stamp: Time.Instant := Time.Instant(
+      Seconds := BaseSeconds + I,
+      Fraction := (I mod 1000) * 1000000
+    );
+    const BuiltV7: Uuid.Uuid := Uuid.FromPartsV7(Stamp, EntropyV7).Unwrap();
+    const BuiltV7Text: string := Uuid.Format(BuiltV7);
+    if Uuid.Compare(Uuid.Parse(BuiltV7Text).Unwrap(), BuiltV7) <> 0 then
+      panic('Built UUIDv7 round-trip mismatch');
+    end if;
+
+    const BuiltV4Bytes: array of uint8 := Uuid.ToBytes(BuiltV4);
+    const BuiltV4Head: uint64 := cast Binary.GetU16(
+      BuiltV4Bytes,
+      6,
+      Binary.ByteOrder.BigEndian
+    ).Unwrap() as uint64;
+    const Ms: uint64 := Uuid.UnixMilliseconds(BuiltV7).Unwrap();
+    Sum := (Sum * 31 + (cast FormattedV4.Length() as uint64) +
+      (cast FormattedV7.Length() as uint64) +
+      BuiltV4Head + (Ms mod 1000000)) mod 1000000007;
+  end for;
+
+  return Sum;
+end function;
+
+begin
+  const Args: array of string := Process.Arguments();
+  const Quick: boolean := '--quick' in Args;
+  const Name: string := SelectedCase(Args);
+  var Sum: uint64 := 0;
+
+  if Name = 'binary-reader' then
+    Sum := RunBinaryReader(
+      if Quick then
+        8
+      else
+        256
+      end if
+    );
+  elsif Name = 'encoding-hex' then
+    Sum := RunHex(
+      if Quick then
+        8
+      else
+        256
+      end if
+    );
+  elsif Name = 'encoding-base32' then
+    Sum := RunBase32(
+      if Quick then
+        8
+      else
+        256
+      end if
+    );
+  elsif Name = 'uuid' then
+    Sum := RunUuid(
+      if Quick then
+        128
+      else
+        4096
+      end if
+    );
+  else
+    panic('Unknown bytes-binary benchmark case: ' + Name);
+  end if;
+
+  Console.WriteLn($"checksum={Sum}");
+end;
+
+end program;
+

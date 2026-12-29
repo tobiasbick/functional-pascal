@@ -41,6 +41,7 @@ The public catalogue is the `exports` list in
 | [`Std.Astronomy.Ephemeris`](../pascal/std/astronomy/data.md), [`Std.Astronomy.Orientation`](../pascal/std/astronomy/data.md), [`Std.Astronomy.Tables`](../pascal/std/astronomy/data.md) | Offline ephemerides, Earth orientation, and reference tables |
 | [`Std.Audio`](../pascal/std/audio.md) | Mix PCM, decode WAV, MP3 and FLAC files and control native or simulated output |
 | `Std.Bytes` | Grow a packed byte buffer |
+| [`Std.Bytes.Binary`](../pascal/std/bytes/binary.md) | Read and write checked multi-byte integers, raw float bit patterns and bounded byte ranges |
 | [`Std.Bytes.Scan`](../pascal/std/bytes/scan.md) | Find a delimiter in a packed byte array |
 | [`Std.Chemistry.Elements`](../pascal/std/chemistry.md#stdchemistryelements) | Pinned IUPAC CIAAW 2024 element catalogue (Z = 1..118) with interval, uncertainty, and missing weights |
 | [`Std.Chemistry.Formula`](../pascal/std/chemistry.md#stdchemistryformula) | Parse neutral formulas, ions and hydrates with nested groups and explicit notation errors |
@@ -68,7 +69,9 @@ The public catalogue is the `exports` list in
 | `Std.Crypto.Hash` | Compute cryptographic digests of bytes and files |
 | `Std.Crypto.Hmac` | Authenticate messages with HMAC-SHA-256 |
 | `Std.Crypto.Random` | Get cryptographically secure random bytes from the operating system |
+| [`Std.Encoding.Base32`](../pascal/std/encoding/base32.md) | Encode and decode RFC 4648 Base32 |
 | `Std.Encoding.Base64` | Encode and decode standard and URL-safe Base64 |
+| [`Std.Encoding.Hex`](../pascal/std/encoding/hex.md) | Encode and decode hexadecimal ASCII bytes |
 | `Std.Execution.Actors` | Isolate mutable state in scoped stackless actors |
 | `Std.Execution.Atomics` | Share aligned integer cells across workers and FPASM kernels |
 | `Std.Execution.Dispatchers` | Run bound actors on an application-controlled thread |
@@ -208,6 +211,7 @@ The public catalogue is the `exports` list in
 | [`Std.Units`](../pascal/std/units.md) | Strongly typed SI base, temperature, and derived physical quantities with exact conversions and cross-quantity relations |
 | [`Std.Units.Text`](../pascal/std/units/text.md) | Parse, format, and canonically serialize physical quantities in `<number> <symbol>` text |
 | [`Std.Units.Vectors`](../pascal/std/units/vectors.md) | Typed 2D and 3D physical positions, free vectors, unit directions, rotations, and rigid frame transforms |
+| [`Std.Uuid`](../pascal/std/uuid.md) | Parse, format, compare and generate UUIDs (versions 4 and 7) |
 
 Diagnostics, generated declarations, and editor lookup must use these paths.
 
@@ -221,6 +225,7 @@ Only that project can import units that are missing from its `exports` list.
 | `Std.Ai.OpenAi.Answers`, `Std.Ai.OpenAi.Choices`, `Std.Ai.OpenAi.Model`, `Std.Ai.OpenAi.Requests`, `Std.Ai.OpenAi.Responses`, `Std.Ai.OpenAi.Stream`, `Std.Ai.OpenAi.Transport` | `Std.Ai.OpenAi` |
 | `Std.Astronomy.Model`, `Std.Astronomy.TimeScales`, `Std.Astronomy.Frames`, `Std.Astronomy.Orbit` | `Std.Astronomy` |
 | `Std.Audio.Device.*`, `Std.Audio.Model`, `Std.Audio.Pcm`, `Std.Audio.Mixer.*`, `Std.Audio.Session.*`, `Std.Audio.Sources`, `Std.Audio.Wav.*` | `Std.Audio` |
+| `Std.Bytes.Binary.Codec` | `Std.Bytes.Binary` |
 | `Std.Chemistry.Model` | `Std.Chemistry.*` |
 | `Std.Collections.LinkedHashMap.Hashing`, `Std.Collections.LinkedHashMap.Order` | `Std.Collections.LinkedHashMap` |
 | `Std.Collections.TreeMap.Order` | `Std.Collections.TreeMap` |
@@ -391,7 +396,6 @@ available APIs. Deliver only the units that a concrete interface needs.
 
 | Domain | Canonical homes | Placement rule |
 | --- | --- | --- |
-| Byte storage | `Std.Bytes.Binary` | Explicit multi-byte layouts. File bytes stay in `Std.Io.Fs.File` |
 | Process and host | `Std.Process.Hardware`, `Std.Process.Users` | Hardware observations, and account inventories. Arguments and child processes already have homes |
 | Platform access | `Std.Platform.Windows`, `Std.Platform.Unix` | Facilities that cannot keep a portable contract |
 | Data formats | `Std.Encoding`, `Std.Encoding.Xml`, `Std.Encoding.Yaml`, `Std.Encoding.Csv`, `Std.Encoding.Cbor` | Codecs for arbitrary bytes or structured formats other than JSON. JSON remains `Std.Text.Json` |

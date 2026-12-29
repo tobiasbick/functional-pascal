@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "name": "std-uuid-tests",
+  "kind": "tests",
+  "outputDir": "../../../build/std-uuid-tests",
+  "root": "../../..",
+  "namespaces": ["Tests.Fpas.Std.Uuid"]
+}

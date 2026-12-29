@@ -42,6 +42,7 @@ public const Groups: array of string := [
   'execution',
   'crypto',
   'encoding',
+  'bytes-binary',
   'math',
   'math-linear',
   'math-dense',
@@ -419,6 +420,8 @@ begin
     return ['signal-fft-1k', 'signal-fft-16k', 'signal-fir', 'signal-biquad', 'signal-convolve'];
   elsif Name = 'net' then
     return ['net', 'net-sse', 'net-sse-long', 'net-multipart'];
+  elsif Name = 'bytes-binary' then
+    return ['binary-reader', 'encoding-hex', 'encoding-base32', 'uuid'];
   elsif Name <> 'values' then
     return [Name];
   end if;

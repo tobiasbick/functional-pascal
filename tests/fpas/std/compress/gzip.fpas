@@ -402,5 +402,37 @@ begin
   Assert.IsTrue(Gzip.FinishEncoder(var Enc) is Error(Gzip.GzipError.InvalidState));
 end procedure;
 
+@Test.Fact
+procedure ValidatesTrailerSplitAcrossChunkBoundaries();
+begin
+  const Valid: array of uint8 := StoredFixture();
+  const Expected: array of uint8 := 'Hello, stored!'.ToUtf8Bytes();
+  const TrailerStart: int64 := Valid.Length() - 8;
+
+  for SplitAt: int64 := TrailerStart + 1 to Valid.Length() - 1 do
+    var Dec: Gzip.Decoder := Gzip.StartDecoder(Gzip.DecoderOptions(MaxOutputBytes := Some(1024)));
+    var Out: Bytes.Buffer := Bytes.Empty();
+    Bytes.AppendBytes(var Out, Gzip.DecodeChunk(var Dec, Arrays.Slice(Valid, 0, SplitAt)).Unwrap());
+    Bytes.AppendBytes(
+      var Out,
+      Gzip.DecodeChunk(var Dec, Arrays.Slice(Valid, SplitAt, Valid.Length() - SplitAt)).Unwrap()
+    );
+    Bytes.AppendBytes(var Out, Gzip.FinishDecoder(var Dec).Unwrap());
+    Assert.Equal(Expected, Bytes.Finish(Out));
+  end for;
+
+  Assert.Equal(Expected, DecodeSplit(Valid, 3, Some(1024)).Unwrap());
+
+  var BadCrc: array of uint8 := Valid;
+  BadCrc[TrailerStart] := BadCrc[TrailerStart] xor $01;
+  Assert.IsTrue(DecodeSplit(BadCrc, 1, Some(1024)) is Error(Gzip.GzipError.InvalidChecksum));
+  Assert.IsTrue(DecodeSplit(BadCrc, 3, Some(1024)) is Error(Gzip.GzipError.InvalidChecksum));
+
+  var BadSize: array of uint8 := Valid;
+  BadSize[TrailerStart + 4] := BadSize[TrailerStart + 4] xor $01;
+  Assert.IsTrue(DecodeSplit(BadSize, 1, Some(1024)) is Error(Gzip.GzipError.InvalidLength));
+  Assert.IsTrue(DecodeSplit(BadSize, 3, Some(1024)) is Error(Gzip.GzipError.InvalidLength));
+end procedure;
+
 end unit;
 

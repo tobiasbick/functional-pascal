@@ -12,6 +12,7 @@
     "Std.Astronomy.Tables",
     "Std.Audio",
     "Std.Bytes",
+    "Std.Bytes.Binary",
     "Std.Bytes.Scan",
     "Std.Chemistry.Elements",
     "Std.Chemistry.Formula",
@@ -39,7 +40,9 @@
     "Std.Crypto.Hash",
     "Std.Crypto.Hmac",
     "Std.Crypto.Random",
+    "Std.Encoding.Base32",
     "Std.Encoding.Base64",
+    "Std.Encoding.Hex",
     "Std.Execution.Actors",
     "Std.Execution.Dispatchers",
     "Std.Execution.Mailboxes",
@@ -177,6 +180,7 @@
     "Std.Ui.Window",
     "Std.Units",
     "Std.Units.Text",
-    "Std.Units.Vectors"
+    "Std.Units.Vectors",
+    "Std.Uuid"
   ]
 }

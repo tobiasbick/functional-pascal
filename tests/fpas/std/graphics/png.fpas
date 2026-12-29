@@ -85,6 +85,13 @@ begin
   Bad := File;
   Bad[8] := 255;
   Assert.IsTrue(Decode(Bad) is Error(Png.PngError.InvalidChunk));
+  Assert.IsTrue(Decode(F.Signature + [0, 0, 1]) is Error(Png.PngError.InvalidChunk));
+  Assert.IsTrue(Decode(F.Header(1, 1, 2, 8, 0) + [0, 0, 1]) is Error(Png.PngError.InvalidChunk));
+  Assert.IsTrue(
+    Decode(
+      F.Header(1, 1, 2, 8, 0) + F.Word($7FFFFFFF) + F.IDAT + [0, 0, 0, 0]
+    ) is Error(Png.PngError.InvalidChunk)
+  );
   for At: int64 in [32, File.Length() - 13, File.Length() - 1] do
     Bad := File;
     Bad[At] := Bad[At] xor 1;

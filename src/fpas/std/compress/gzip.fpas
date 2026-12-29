@@ -3,6 +3,7 @@
 unit Std.Compress.Gzip;
 
 uses Std.Bytes as ByteBuf;
+uses Std.Bytes.Binary as Binary;
 uses Std.Compress.Crc32 as Crc32;
 uses Std.Compress.Deflate.Inflate as Inflate;
 uses Std.Compress.Gzip.Deflate as Deflate;
@@ -109,12 +110,6 @@ begin
   end if;
 end procedure;
 
-function ReadLe32(Data: array of uint8; Offset: int64): uint32;
-begin
-  return (cast Data[Offset] as uint32) or ((cast Data[Offset + 1] as uint32) shl 8)
-    or ((cast Data[Offset + 2] as uint32) shl 16) or ((cast Data[Offset + 3] as uint32) shl 24);
-end function;
-
 // Feed one chunk of gzip bytes and return any decoded plaintext produced so far.
 public function DecodeChunk(
   var State: Decoder;
@@ -154,8 +149,13 @@ begin
         State.HeaderBuf := State.HeaderBuf + [Byte];
         State.HeaderCrc := Crc32.UpdateByte(State.HeaderCrc, Byte);
         if State.HeaderBuf.Length() = 2 then
-          State.ExtraLeft := (cast State.HeaderBuf[0] as int64) +
-            ((cast State.HeaderBuf[1] as int64) * 256);
+          case Binary.GetU16(State.HeaderBuf, 0, Binary.ByteOrder.LittleEndian) of
+            when Ok(const ExtraLen: uint16):
+              State.ExtraLeft := cast ExtraLen as int64;
+            when Error(_):
+              return Fail(var State, GzipError.InvalidHeader);
+          end case;
+
           if State.ExtraLeft = 0 then
             AdvanceHeaderPhase(var State);
           else
@@ -183,8 +183,14 @@ begin
         State.HeaderBuf := State.HeaderBuf + [Byte];
         if State.HeaderBuf.Length() = 2 then
           const Expected: uint32 := (State.HeaderCrc xor (cast $FFFFFFFF as uint32)) and $FFFF;
-          const Got: uint32 := (cast State.HeaderBuf[0] as uint32)
-            or ((cast State.HeaderBuf[1] as uint32) shl 8);
+          var Got: uint32 := 0;
+          case Binary.GetU16(State.HeaderBuf, 0, Binary.ByteOrder.LittleEndian) of
+            when Ok(const Value: uint16):
+              Got := cast Value as uint32;
+            when Error(_):
+              return Fail(var State, GzipError.InvalidHeader);
+          end case;
+
           if Got <> Expected then
             return Fail(var State, GzipError.InvalidHeader);
           end if;
@@ -222,13 +228,24 @@ begin
         State.TrailerBuf := State.TrailerBuf + [Byte];
         if State.TrailerBuf.Length() = 8 then
           const ExpectedCrc: uint32 := State.MemberCrc xor (cast $FFFFFFFF as uint32);
-          if ReadLe32(State.TrailerBuf, 0) <> ExpectedCrc then
-            return Fail(var State, GzipError.InvalidChecksum);
-          end if;
+          var Trailer: Binary.Reader := Binary.FromBytes(State.TrailerBuf);
+          case Binary.ReadU32(var Trailer, Binary.ByteOrder.LittleEndian) of
+            when Ok(const ActualCrc: uint32):
+              if ActualCrc <> ExpectedCrc then
+                return Fail(var State, GzipError.InvalidChecksum);
+              end if;
+            when Error(_):
+              return Fail(var State, GzipError.Truncated);
+          end case;
 
-          if ReadLe32(State.TrailerBuf, 4) <> State.MemberSize then
-            return Fail(var State, GzipError.InvalidLength);
-          end if;
+          case Binary.ReadU32(var Trailer, Binary.ByteOrder.LittleEndian) of
+            when Ok(const ActualSize: uint32):
+              if ActualSize <> State.MemberSize then
+                return Fail(var State, GzipError.InvalidLength);
+              end if;
+            when Error(_):
+              return Fail(var State, GzipError.Truncated);
+          end case;
 
           State.MembersCompleted := State.MembersCompleted + 1;
           State.Phase := MemberPhase.BetweenMembers;

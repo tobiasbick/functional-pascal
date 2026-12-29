@@ -4,7 +4,7 @@ unit Std.Audio.Wav.Header;
 
 uses Std.Audio.Encoded as IO;
 uses Std.Audio.Pcm as Pcm;
-uses Std.Audio.Wav.Source as Source;
+uses Std.Bytes.Binary as Binary;
 
 const Riff: int64 := $46464952;
 const Wave: int64 := $45564157;
@@ -32,15 +32,40 @@ public type Info = record
   end function;
 end record;
 
+function U16(Data: array of uint8; At: int64): result of (int64, Pcm.AudioError);
+begin
+  case Binary.GetU16(Data, At, Binary.ByteOrder.LittleEndian) of
+    when Ok(const Value: uint16):
+      return Ok(cast Value as int64);
+    when Error(_):
+      return Error(Pcm.AudioError.Truncated);
+  end case;
+end function;
+
+function U32(Data: array of uint8; At: int64): result of (int64, Pcm.AudioError);
+begin
+  case Binary.GetU32(Data, At, Binary.ByteOrder.LittleEndian) of
+    when Ok(const Value: uint32):
+      return Ok(cast Value as int64);
+    when Error(_):
+      return Error(Pcm.AudioError.Truncated);
+  end case;
+end function;
+
 function Encoding(
   Data: array of uint8;
   Channels: int64;
   Bits: int64
 ): result of (int64, Pcm.AudioError);
 begin
-  const Tag: int64 := Source.U16(Data, 0);
+  const Tag: int64 := try U16(Data, 0);
   if Data.Length() > 16 then
-    if (Data.Length() < 18) or (Source.U16(Data, 16) <> Data.Length() - 18) then
+    if Data.Length() < 18 then
+      return Error(Pcm.AudioError.InvalidData);
+    end if;
+
+    const ExtraSize: int64 := try U16(Data, 16);
+    if ExtraSize <> Data.Length() - 18 then
       return Error(Pcm.AudioError.InvalidData);
     end if;
   end if;
@@ -56,8 +81,9 @@ begin
   if Data.Length() <> 40 then
     return Error(Pcm.AudioError.InvalidData);
   end if;
-  const Mask: int64 := Source.U32(Data, 20);
-  if (Source.U16(Data, 18) <> Bits) or (Data[28..39] <> SubtypeTail)
+  const ValidBits: int64 := try U16(Data, 18);
+  const Mask: int64 := try U32(Data, 20);
+  if (ValidBits <> Bits) or (Data[28..39] <> SubtypeTail)
     or ((Mask <> 0) and (Mask <> (if Channels = 1 then
     4
   else
@@ -67,14 +93,14 @@ begin
     return Error(Pcm.AudioError.Unsupported);
   end if;
 
-  return Ok(Source.U32(Data, 24));
+  return Ok(try U32(Data, 24));
 end function;
 
 function ParseFormat(Data: array of uint8): result of (Info, Pcm.AudioError);
 begin
-  const Channels: int64 := Source.U16(Data, 2);
-  const Rate: int64 := Source.U32(Data, 4);
-  const Bits: int64 := Source.U16(Data, 14);
+  const Channels: int64 := try U16(Data, 2);
+  const Rate: int64 := try U32(Data, 4);
+  const Bits: int64 := try U16(Data, 14);
   if (Channels = 0) or (Rate = 0) or (Bits = 0) then
     return Error(Pcm.AudioError.InvalidData);
   end if;
@@ -87,7 +113,9 @@ begin
   end if;
 
   const Step: int64 := Channels * (Bits div 8);
-  if (Source.U16(Data, 12) <> Step) or (Source.U32(Data, 8) <> Rate * Step) then
+  const BlockAlign: int64 := try U16(Data, 12);
+  const ByteRate: int64 := try U32(Data, 8);
+  if (BlockAlign <> Step) or (ByteRate <> Rate * Step) then
     return Error(Pcm.AudioError.InvalidData);
   end if;
 
@@ -99,7 +127,7 @@ begin
   if Size < 4 then
     return Error(Pcm.AudioError.Truncated);
   end if;
-  const Kind: int64 := Source.U32(try IO.Exact(ReadAt, 0, 4), 0);
+  const Kind: int64 := try U32(try IO.Exact(ReadAt, 0, 4), 0);
   if (Kind = $58464952) or (Kind = $34364652) then
     return Error(Pcm.AudioError.Unsupported);
   end if;
@@ -113,10 +141,12 @@ begin
   end if;
 
   const Rest: array of uint8 := try IO.Exact(ReadAt, 4, 8);
-  if Source.U32(Rest, 4) <> Wave then
+  const Form: int64 := try U32(Rest, 4);
+  if Form <> Wave then
     return Error(Pcm.AudioError.UnknownFormat);
   end if;
-  const Past: int64 := Source.U32(Rest, 0) + 8;
+  const RiffSize: int64 := try U32(Rest, 0);
+  const Past: int64 := RiffSize + 8;
   if (cast Past as uint64) > Size then
     return Error(Pcm.AudioError.Truncated);
   end if;
@@ -148,8 +178,8 @@ begin
     end if;
 
     const Chunk: array of uint8 := try IO.Exact(ReadAt, Pos, 8);
-    const Kind: int64 := Source.U32(Chunk, 0);
-    const Length: int64 := Source.U32(Chunk, 4);
+    const Kind: int64 := try U32(Chunk, 0);
+    const Length: int64 := try U32(Chunk, 4);
     Pos := Pos + 8;
     const Padded: int64 := Length + (Length mod 2);
     if Padded > Past - Pos then

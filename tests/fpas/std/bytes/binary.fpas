@@ -1,0 +1,499 @@
+// [Documentation](../../../../docs/pascal/std/bytes/binary.md)
+
+unit Tests.Fpas.Std.Bytes.Binary;
+
+uses Std.Bytes.Binary as Binary;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+const MaxInt64: int64 := 9223372036854775807;
+
+function MinI64(): int64;
+begin
+  return (-9223372036854775807) - 1;
+end function;
+
+function Sign128(): uint128;
+begin
+  return (cast 1 as uint128) shl 127;
+end function;
+
+function MaxU128(): uint128;
+begin
+  return not (cast 0 as uint128);
+end function;
+
+function MinI128(): int128;
+begin
+  return not (cast (not Sign128()) as int128);
+end function;
+
+function MaxI128(): int128;
+begin
+  return cast (not Sign128()) as int128;
+end function;
+
+procedure ExpectInvalidRange of T(Res: result of (T, Binary.BinaryError); Pos: int64; Req: int64);
+begin
+  case Res of
+    when Error(Binary.BinaryError.InvalidRange(const P: int64, const R: int64)):
+      Assert.Equal(Pos, P);
+      Assert.Equal(Req, R);
+    when Error(Binary.BinaryError.UnexpectedEof(_, _)):
+      Assert.Fail('Expected InvalidRange, got UnexpectedEof');
+    when Error(Binary.BinaryError.LimitExceeded(_, _)):
+      Assert.Fail('Expected InvalidRange, got LimitExceeded');
+    when Ok(_):
+      Assert.Fail('Expected InvalidRange, got Ok');
+  end case;
+end procedure;
+
+procedure ExpectUnexpectedEof of T(Res: result of (T, Binary.BinaryError); Pos: int64; Req: int64);
+begin
+  case Res of
+    when Error(Binary.BinaryError.UnexpectedEof(const P: int64, const R: int64)):
+      Assert.Equal(Pos, P);
+      Assert.Equal(Req, R);
+    when Error(Binary.BinaryError.InvalidRange(_, _)):
+      Assert.Fail('Expected UnexpectedEof, got InvalidRange');
+    when Error(Binary.BinaryError.LimitExceeded(_, _)):
+      Assert.Fail('Expected UnexpectedEof, got LimitExceeded');
+    when Ok(_):
+      Assert.Fail('Expected UnexpectedEof, got Ok');
+  end case;
+end procedure;
+
+procedure ExpectLimitExceeded of T(Res: result of (T, Binary.BinaryError); Pos: int64; Req: int64);
+begin
+  case Res of
+    when Error(Binary.BinaryError.LimitExceeded(const P: int64, const R: int64)):
+      Assert.Equal(Pos, P);
+      Assert.Equal(Req, R);
+    when Error(Binary.BinaryError.InvalidRange(_, _)):
+      Assert.Fail('Expected LimitExceeded, got InvalidRange');
+    when Error(Binary.BinaryError.UnexpectedEof(_, _)):
+      Assert.Fail('Expected LimitExceeded, got UnexpectedEof');
+    when Ok(_):
+      Assert.Fail('Expected LimitExceeded, got Ok');
+  end case;
+end procedure;
+
+@Test.Fact
+procedure RandomAccessVectorsMatchBothByteOrders();
+begin
+  const Bytes16: array of uint8 := [
+    $01, $23, $45, $67, $89, $AB, $CD, $EF,
+    $FE, $DC, $BA, $98, $76, $54, $32, $10
+  ];
+  const LE: Binary.ByteOrder := Binary.ByteOrder.LittleEndian;
+  const BE: Binary.ByteOrder := Binary.ByteOrder.BigEndian;
+
+  Assert.Equal(cast $01 as uint8, Binary.GetU8(Bytes16, 0).Unwrap());
+  Assert.Equal(cast $89 as uint8, Binary.GetU8(Bytes16, 4).Unwrap());
+  Assert.Equal(cast (-119) as int8, Binary.GetI8(Bytes16, 4).Unwrap());
+  Assert.Equal(cast (-1) as int8, Binary.GetI8([$FF], 0).Unwrap());
+  Assert.Equal(cast (-128) as int8, Binary.GetI8([$80], 0).Unwrap());
+  Assert.Equal(cast 127 as int8, Binary.GetI8([$7F], 0).Unwrap());
+
+  Assert.Equal(cast $2301 as uint16, Binary.GetU16(Bytes16, 0, LE).Unwrap());
+  Assert.Equal(cast $0123 as uint16, Binary.GetU16(Bytes16, 0, BE).Unwrap());
+  Assert.Equal(cast (-32768) as int16, Binary.GetI16([$00, $80], 0, LE).Unwrap());
+  Assert.Equal(cast (-32768) as int16, Binary.GetI16([$80, $00], 0, BE).Unwrap());
+
+  Assert.Equal(cast $67452301 as uint32, Binary.GetU32(Bytes16, 0, LE).Unwrap());
+  Assert.Equal(cast $01234567 as uint32, Binary.GetU32(Bytes16, 0, BE).Unwrap());
+  Assert.Equal(cast (-2147483648) as int32, Binary.GetI32([$00, $00, $00, $80], 0, LE).Unwrap());
+  Assert.Equal(cast (-2147483648) as int32, Binary.GetI32([$80, $00, $00, $00], 0, BE).Unwrap());
+
+  Assert.Equal(cast $EFCDAB8967452301 as uint64, Binary.GetU64(Bytes16, 0, LE).Unwrap());
+  Assert.Equal(cast $0123456789ABCDEF as uint64, Binary.GetU64(Bytes16, 0, BE).Unwrap());
+  const MinI64LE: array of uint8 := [$00, $00, $00, $00, $00, $00, $00, $80];
+  const MinI64BE: array of uint8 := [$80, $00, $00, $00, $00, $00, $00, $00];
+  Assert.Equal(MinI64(), Binary.GetI64(MinI64LE, 0, LE).Unwrap());
+  Assert.Equal(MinI64(), Binary.GetI64(MinI64BE, 0, BE).Unwrap());
+
+  const ExpectedU128BE: uint128 := ((cast $0123456789ABCDEF as uint128) shl 64)
+    or (cast $FEDCBA9876543210 as uint128);
+  const ExpectedU128LE: uint128 := ((cast $1032547698BADCFE as uint128) shl 64)
+    or (cast $EFCDAB8967452301 as uint128);
+  Assert.Equal(ExpectedU128BE, Binary.GetU128(Bytes16, 0, BE).Unwrap());
+  Assert.Equal(ExpectedU128LE, Binary.GetU128(Bytes16, 0, LE).Unwrap());
+  Assert.Equal(
+    cast (-1) as int128,
+    Binary.GetI128(array.CreateFilled(16, cast $FF as uint8), 0, LE).Unwrap()
+  );
+  Assert.Equal(
+    cast (-1) as int128,
+    Binary.GetI128(array.CreateFilled(16, cast $FF as uint8), 0, BE).Unwrap()
+  );
+end procedure;
+
+procedure VerifySignedAndUnsignedRoundTrip(Order: Binary.ByteOrder);
+begin
+  var W: Binary.Writer := Binary.NewWriter();
+
+  Assert.Equal(0, Binary.WriteU8(var W, cast 0 as uint8).Unwrap());
+  discard Binary.WriteU8(var W, cast 255 as uint8).Unwrap();
+  discard Binary.WriteI8(var W, cast (-128) as int8).Unwrap();
+  discard Binary.WriteI8(var W, cast (-1) as int8).Unwrap();
+  discard Binary.WriteI8(var W, cast 0 as int8).Unwrap();
+  discard Binary.WriteI8(var W, cast 1 as int8).Unwrap();
+  discard Binary.WriteI8(var W, cast 127 as int8).Unwrap();
+
+  discard Binary.WriteU16(var W, cast 0 as uint16, Order).Unwrap();
+  discard Binary.WriteU16(var W, cast 65535 as uint16, Order).Unwrap();
+  discard Binary.WriteI16(var W, cast (-32768) as int16, Order).Unwrap();
+  discard Binary.WriteI16(var W, cast (-1) as int16, Order).Unwrap();
+  discard Binary.WriteI16(var W, cast 0 as int16, Order).Unwrap();
+  discard Binary.WriteI16(var W, cast 1 as int16, Order).Unwrap();
+  discard Binary.WriteI16(var W, cast 32767 as int16, Order).Unwrap();
+
+  discard Binary.WriteU32(var W, cast 0 as uint32, Order).Unwrap();
+  discard Binary.WriteU32(var W, cast $FFFFFFFF as uint32, Order).Unwrap();
+  discard Binary.WriteI32(var W, cast (-2147483648) as int32, Order).Unwrap();
+  discard Binary.WriteI32(var W, cast (-1) as int32, Order).Unwrap();
+  discard Binary.WriteI32(var W, cast 0 as int32, Order).Unwrap();
+  discard Binary.WriteI32(var W, cast 1 as int32, Order).Unwrap();
+  discard Binary.WriteI32(var W, cast 2147483647 as int32, Order).Unwrap();
+
+  discard Binary.WriteU64(var W, cast 0 as uint64, Order).Unwrap();
+  discard Binary.WriteU64(var W, not (cast 0 as uint64), Order).Unwrap();
+  discard Binary.WriteI64(var W, MinI64(), Order).Unwrap();
+  discard Binary.WriteI64(var W, -1, Order).Unwrap();
+  discard Binary.WriteI64(var W, 0, Order).Unwrap();
+  discard Binary.WriteI64(var W, 1, Order).Unwrap();
+  discard Binary.WriteI64(var W, MaxInt64, Order).Unwrap();
+
+  discard Binary.WriteU128(var W, cast 0 as uint128, Order).Unwrap();
+  discard Binary.WriteU128(var W, MaxU128(), Order).Unwrap();
+  discard Binary.WriteI128(var W, MinI128(), Order).Unwrap();
+  discard Binary.WriteI128(var W, cast (-1) as int128, Order).Unwrap();
+  discard Binary.WriteI128(var W, cast 0 as int128, Order).Unwrap();
+  discard Binary.WriteI128(var W, cast 1 as int128, Order).Unwrap();
+  discard Binary.WriteI128(var W, MaxI128(), Order).Unwrap();
+
+  const Raw: array of uint8 := Binary.Finish(W);
+  Assert.Equal(217, Raw.Length());
+
+  var R: Binary.Reader := Binary.FromBytes(Raw);
+  Assert.Equal(cast 0 as uint8, Binary.PeekU8(R).Unwrap());
+  Assert.Equal(cast 0 as uint8, Binary.ReadU8(var R).Unwrap());
+  Assert.Equal(cast 255 as uint8, Binary.ReadU8(var R).Unwrap());
+  Assert.Equal(cast (-128) as int8, Binary.PeekI8(R).Unwrap());
+  Assert.Equal(cast (-128) as int8, Binary.ReadI8(var R).Unwrap());
+  Assert.Equal(cast (-1) as int8, Binary.ReadI8(var R).Unwrap());
+  Assert.Equal(cast 0 as int8, Binary.ReadI8(var R).Unwrap());
+  Assert.Equal(cast 1 as int8, Binary.ReadI8(var R).Unwrap());
+  Assert.Equal(cast 127 as int8, Binary.ReadI8(var R).Unwrap());
+
+  Assert.Equal(cast 0 as uint16, Binary.PeekU16(R, Order).Unwrap());
+  Assert.Equal(cast 0 as uint16, Binary.ReadU16(var R, Order).Unwrap());
+  Assert.Equal(cast 65535 as uint16, Binary.ReadU16(var R, Order).Unwrap());
+  Assert.Equal(cast (-32768) as int16, Binary.PeekI16(R, Order).Unwrap());
+  Assert.Equal(cast (-32768) as int16, Binary.ReadI16(var R, Order).Unwrap());
+  Assert.Equal(cast (-1) as int16, Binary.ReadI16(var R, Order).Unwrap());
+  Assert.Equal(cast 0 as int16, Binary.ReadI16(var R, Order).Unwrap());
+  Assert.Equal(cast 1 as int16, Binary.ReadI16(var R, Order).Unwrap());
+  Assert.Equal(cast 32767 as int16, Binary.ReadI16(var R, Order).Unwrap());
+
+  Assert.Equal(cast 0 as uint32, Binary.PeekU32(R, Order).Unwrap());
+  Assert.Equal(cast 0 as uint32, Binary.ReadU32(var R, Order).Unwrap());
+  Assert.Equal(cast $FFFFFFFF as uint32, Binary.ReadU32(var R, Order).Unwrap());
+  Assert.Equal(cast (-2147483648) as int32, Binary.PeekI32(R, Order).Unwrap());
+  Assert.Equal(cast (-2147483648) as int32, Binary.ReadI32(var R, Order).Unwrap());
+  Assert.Equal(cast (-1) as int32, Binary.ReadI32(var R, Order).Unwrap());
+  Assert.Equal(cast 0 as int32, Binary.ReadI32(var R, Order).Unwrap());
+  Assert.Equal(cast 1 as int32, Binary.ReadI32(var R, Order).Unwrap());
+  Assert.Equal(cast 2147483647 as int32, Binary.ReadI32(var R, Order).Unwrap());
+
+  Assert.Equal(cast 0 as uint64, Binary.PeekU64(R, Order).Unwrap());
+  Assert.Equal(cast 0 as uint64, Binary.ReadU64(var R, Order).Unwrap());
+  Assert.Equal(not (cast 0 as uint64), Binary.ReadU64(var R, Order).Unwrap());
+  Assert.Equal(MinI64(), Binary.PeekI64(R, Order).Unwrap());
+  Assert.Equal(MinI64(), Binary.ReadI64(var R, Order).Unwrap());
+  Assert.Equal(-1, Binary.ReadI64(var R, Order).Unwrap());
+  Assert.Equal(0, Binary.ReadI64(var R, Order).Unwrap());
+  Assert.Equal(1, Binary.ReadI64(var R, Order).Unwrap());
+  Assert.Equal(MaxInt64, Binary.ReadI64(var R, Order).Unwrap());
+
+  Assert.Equal(cast 0 as uint128, Binary.PeekU128(R, Order).Unwrap());
+  Assert.Equal(cast 0 as uint128, Binary.ReadU128(var R, Order).Unwrap());
+  Assert.Equal(MaxU128(), Binary.ReadU128(var R, Order).Unwrap());
+  Assert.Equal(MinI128(), Binary.PeekI128(R, Order).Unwrap());
+  Assert.Equal(MinI128(), Binary.ReadI128(var R, Order).Unwrap());
+  Assert.Equal(cast (-1) as int128, Binary.ReadI128(var R, Order).Unwrap());
+  Assert.Equal(cast 0 as int128, Binary.ReadI128(var R, Order).Unwrap());
+  Assert.Equal(cast 1 as int128, Binary.ReadI128(var R, Order).Unwrap());
+  Assert.Equal(MaxI128(), Binary.ReadI128(var R, Order).Unwrap());
+
+  Assert.IsTrue(Binary.IsEmpty(R));
+  Assert.Equal(217, Binary.Position(R));
+end procedure;
+
+@Test.Fact
+procedure AllIntegerWidthsRoundTripInBothOrders();
+begin
+  VerifySignedAndUnsignedRoundTrip(Binary.ByteOrder.LittleEndian);
+  VerifySignedAndUnsignedRoundTrip(Binary.ByteOrder.BigEndian);
+end procedure;
+
+@Test.Fact
+procedure FloatingPointBitPatternsArePreserved();
+begin
+  const LE: Binary.ByteOrder := Binary.ByteOrder.LittleEndian;
+  const BE: Binary.ByteOrder := Binary.ByteOrder.BigEndian;
+
+  const PosZero32: float32 := cast 0.0 as float32;
+  const NegZero32: float32 := Binary.TryFloat32FromBits(cast $80000000 as uint32).Unwrap();
+  const Subnormal32Bits: uint32 := cast $00000001 as uint32;
+  const Subnormal32: float32 := Binary.TryFloat32FromBits(Subnormal32Bits).Unwrap();
+  const One32: float32 := cast 1.0 as float32;
+  const Sample32: float32 := cast (-42.5) as float32;
+
+  const PosZero64: float64 := 0.0;
+  const NegZero64: float64 := Binary.TryFloat64FromBits(cast $8000000000000000 as uint64).Unwrap();
+  const Subnormal64Bits: uint64 := cast $0000000000000001 as uint64;
+  const Subnormal64: float64 := Binary.TryFloat64FromBits(Subnormal64Bits).Unwrap();
+  const One64: float64 := 1.0;
+  const Sample64: float64 := -42.5;
+
+  Assert.Equal(cast $00000000 as uint32, Binary.Float32ToBits(PosZero32));
+  Assert.Equal(cast $80000000 as uint32, Binary.Float32ToBits(NegZero32));
+  Assert.Equal(Subnormal32Bits, Binary.Float32ToBits(Subnormal32));
+  Assert.Equal(cast $3F800000 as uint32, Binary.Float32ToBits(One32));
+  Assert.Equal(cast $C22A0000 as uint32, Binary.Float32ToBits(Sample32));
+
+  Assert.Equal(cast $0000000000000000 as uint64, Binary.Float64ToBits(PosZero64));
+  Assert.Equal(cast $8000000000000000 as uint64, Binary.Float64ToBits(NegZero64));
+  Assert.Equal(Subnormal64Bits, Binary.Float64ToBits(Subnormal64));
+  Assert.Equal(cast $3FF0000000000000 as uint64, Binary.Float64ToBits(One64));
+  Assert.Equal(cast $C045400000000000 as uint64, Binary.Float64ToBits(Sample64));
+
+  Assert.IsTrue(Binary.TryFloat32FromBits(cast $7F800000 as uint32) is None);
+  Assert.IsTrue(Binary.TryFloat32FromBits(cast $FF800000 as uint32) is None);
+  Assert.IsTrue(Binary.TryFloat32FromBits(cast $7FC01234 as uint32) is None);
+  Assert.IsTrue(Binary.TryFloat64FromBits(cast $7FF0000000000000 as uint64) is None);
+  Assert.IsTrue(Binary.TryFloat64FromBits(cast $FFF0000000000000 as uint64) is None);
+  Assert.IsTrue(Binary.TryFloat64FromBits(cast $7FF8123456789ABC as uint64) is None);
+
+  var W: Binary.Writer := Binary.NewWriter();
+  discard Binary.WriteFloat32(var W, NegZero32, LE).Unwrap();
+  discard Binary.WriteFloat32(var W, Sample32, BE).Unwrap();
+  discard Binary.WriteU32(var W, cast $7FC01234 as uint32, BE).Unwrap();
+  discard Binary.WriteU32(var W, cast $FF800000 as uint32, LE).Unwrap();
+  discard Binary.WriteFloat64(var W, NegZero64, BE).Unwrap();
+  discard Binary.WriteFloat64(var W, Sample64, LE).Unwrap();
+  discard Binary.WriteU64(var W, cast $7FF8123456789ABC as uint64, LE).Unwrap();
+  discard Binary.WriteU64(var W, cast $FFF0000000000000 as uint64, BE).Unwrap();
+
+  var R: Binary.Reader := Binary.FromBytes(Binary.Finish(W));
+  Assert.Equal(cast $80000000 as uint32, Binary.ReadFloat32Bits(var R, LE).Unwrap());
+  Assert.Equal(cast $C22A0000 as uint32, Binary.ReadFloat32Bits(var R, BE).Unwrap());
+  Assert.Equal(cast $7FC01234 as uint32, Binary.ReadFloat32Bits(var R, BE).Unwrap());
+  Assert.Equal(cast $FF800000 as uint32, Binary.ReadFloat32Bits(var R, LE).Unwrap());
+  Assert.Equal(cast $8000000000000000 as uint64, Binary.ReadFloat64Bits(var R, BE).Unwrap());
+  Assert.Equal(cast $C045400000000000 as uint64, Binary.ReadFloat64Bits(var R, LE).Unwrap());
+  Assert.Equal(cast $7FF8123456789ABC as uint64, Binary.ReadFloat64Bits(var R, LE).Unwrap());
+  Assert.Equal(cast $FFF0000000000000 as uint64, Binary.ReadFloat64Bits(var R, BE).Unwrap());
+  Assert.IsTrue(Binary.IsEmpty(R));
+end procedure;
+
+@Test.Fact
+procedure BoundsChecksPreventOverflowAndPreserveReaderPosition();
+begin
+  const Empty: array of uint8 := [];
+  var EmptyReader: Binary.Reader := Binary.FromBytes(Empty);
+  Assert.IsTrue(Binary.IsEmpty(EmptyReader));
+  ExpectUnexpectedEof(Binary.GetU8(Empty, 0), 0, 1);
+  ExpectInvalidRange(Binary.GetU8(Empty, -1), -1, 1);
+  ExpectInvalidRange(Binary.GetU32(Empty, 1, Binary.ByteOrder.LittleEndian), 1, 4);
+  ExpectUnexpectedEof(Binary.ReadU8(var EmptyReader), 0, 1);
+  ExpectInvalidRange(Binary.Skip(var EmptyReader, -1), 0, -1);
+  ExpectUnexpectedEof(Binary.Skip(var EmptyReader, MaxInt64), 0, MaxInt64);
+  Assert.Equal(0, Binary.Position(EmptyReader));
+
+  const Data: array of uint8 := [10, 20, 30, 40, 50];
+  ExpectInvalidRange(Binary.FromRange(Data, -1, 2), -1, 2);
+  ExpectInvalidRange(Binary.FromRange(Data, 2, -1), 2, -1);
+  ExpectInvalidRange(Binary.FromRange(Data, 6, 0), 6, 0);
+  ExpectUnexpectedEof(Binary.FromRange(Data, 3, 3), 3, 3);
+  ExpectUnexpectedEof(Binary.FromRange(Data, 2, MaxInt64), 2, MaxInt64);
+
+  var R: Binary.Reader := Binary.FromBytes(Data);
+  Assert.Equal(2, Binary.Skip(var R, 2).Unwrap());
+  ExpectUnexpectedEof(Binary.ReadU32(var R, Binary.ByteOrder.BigEndian), 2, 4);
+  Assert.Equal(2, Binary.Position(R));
+  ExpectUnexpectedEof(Binary.ReadBytes(var R, 4), 2, 4);
+  Assert.Equal(2, Binary.Position(R));
+  ExpectUnexpectedEof(Binary.ReadBytes(var R, MaxInt64), 2, MaxInt64);
+  Assert.Equal(2, Binary.Position(R));
+  ExpectInvalidRange(Binary.ReadBytes(var R, -3), 2, -3);
+  Assert.Equal(2, Binary.Position(R));
+  ExpectUnexpectedEof(Binary.SubReader(var R, 4), 2, 4);
+  Assert.Equal(2, Binary.Position(R));
+  ExpectUnexpectedEof(Binary.PeekBytes(R, 4), 2, 4);
+  Assert.Equal(2, Binary.Position(R));
+  Assert.Equal(3, Binary.Remaining(R));
+end procedure;
+
+@Test.Fact
+procedure SubReadersIsolateRangesAndReportOriginalOffsets();
+begin
+  const Data: array of uint8 := [0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
+  var Root: Binary.Reader := Binary.FromBytes(Data);
+
+  Assert.Equal(2, Binary.Skip(var Root, 2).Unwrap());
+  var Peeked: Binary.Reader := Binary.PeekSubReader(Root, 5).Unwrap();
+  Assert.Equal(2, Binary.Position(Root));
+  Assert.Equal(2, Binary.StartOffset(Peeked));
+  Assert.Equal(7, Binary.EndOffset(Peeked));
+
+  var Child: Binary.Reader := Binary.SubReader(var Root, 5).Unwrap();
+  Assert.Equal(7, Binary.Position(Root));
+  Assert.Equal(2, Binary.StartOffset(Child));
+  Assert.Equal(7, Binary.EndOffset(Child));
+  Assert.Equal(2, Binary.Position(Child));
+  Assert.Equal(5, Binary.Remaining(Child));
+
+  var GrandChild: Binary.Reader := Binary.SubReader(var Child, 3).Unwrap();
+  Assert.Equal(5, Binary.Position(Child));
+  Assert.Equal(2, Binary.StartOffset(GrandChild));
+  Assert.Equal(5, Binary.EndOffset(GrandChild));
+  Assert.Equal(
+    cast $0203 as uint16,
+    Binary.ReadU16(var GrandChild, Binary.ByteOrder.BigEndian).Unwrap()
+  );
+  Assert.Equal(4, Binary.Position(GrandChild));
+  ExpectUnexpectedEof(Binary.ReadU16(var GrandChild, Binary.ByteOrder.BigEndian), 4, 2);
+  Assert.Equal(4, Binary.Position(GrandChild));
+  Assert.Equal(cast 4 as uint8, Binary.ReadU8(var GrandChild).Unwrap());
+  Assert.IsTrue(Binary.IsEmpty(GrandChild));
+
+  const ChildRest: array of uint8 := [5, 6];
+  Assert.Equal(ChildRest, Binary.ReadRemaining(var Child));
+  Assert.Equal(7, Binary.Position(Child));
+  Assert.IsTrue(Binary.IsEmpty(Child));
+  ExpectUnexpectedEof(Binary.ReadU8(var Child), 7, 1);
+
+  const RootRest: array of uint8 := [7, 8, 9];
+  Assert.Equal(RootRest, Binary.ReadRemaining(var Root));
+  Assert.Equal(10, Binary.Position(Root));
+end procedure;
+
+@Test.Fact
+procedure ReadBytesHandlesZeroPartialFullAndRemaining();
+begin
+  const Data: array of uint8 := [11, 22, 33, 44, 55];
+  var R: Binary.Reader := Binary.FromBytes(Data);
+  const Empty: array of uint8 := [];
+  const Part: array of uint8 := [11, 22];
+  const Rest: array of uint8 := [33, 44, 55];
+
+  Assert.Equal(Empty, Binary.ReadBytes(var R, 0).Unwrap());
+  Assert.Equal(0, Binary.Position(R));
+  Assert.Equal(Part, Binary.ReadBytes(var R, 2).Unwrap());
+  Assert.Equal(2, Binary.Position(R));
+  Assert.Equal(Rest, Binary.PeekBytes(R, 3).Unwrap());
+  Assert.Equal(2, Binary.Position(R));
+  Assert.Equal(Rest, Binary.ReadBytes(var R, 3).Unwrap());
+  Assert.Equal(5, Binary.Position(R));
+  Assert.Equal(Empty, Binary.ReadBytes(var R, 0).Unwrap());
+  Assert.Equal(Empty, Binary.ReadRemaining(var R));
+  ExpectUnexpectedEof(Binary.ReadBytes(var R, 1), 5, 1);
+end procedure;
+
+@Test.Fact
+procedure WriterEnforcesLimitsAndCheckedReplacements();
+begin
+  ExpectInvalidRange(Binary.WithLimit(-1), 0, -1);
+  var W: Binary.Writer := Binary.WithLimit(8).Unwrap();
+  Assert.Equal(0, Binary.Written(W));
+  Assert.Equal(8, Binary.Limit(W));
+  Assert.Equal(8, Binary.RemainingCapacity(W));
+
+  Assert.Equal(4, Binary.Reserve(var W, 4).Unwrap());
+  ExpectLimitExceeded(Binary.Reserve(var W, 9), 0, 9);
+  ExpectInvalidRange(Binary.Reserve(var W, -1), 0, -1);
+
+  Assert.Equal(
+    0,
+    Binary.WriteU32(var W, cast $11223344 as uint32, Binary.ByteOrder.BigEndian).Unwrap()
+  );
+  Assert.Equal(4, Binary.Written(W));
+  Assert.Equal(4, Binary.RemainingCapacity(W));
+
+  ExpectLimitExceeded(
+    Binary.WriteU64(var W, cast 0 as uint64, Binary.ByteOrder.LittleEndian),
+    4,
+    8
+  );
+  Assert.Equal(4, Binary.Written(W));
+
+  Assert.Equal(4, Binary.WriteBytes(var W, [1, 2, 3, 4]).Unwrap());
+  Assert.Equal(8, Binary.Written(W));
+  Assert.Equal(0, Binary.RemainingCapacity(W));
+
+  const ExpectedBefore: array of uint8 := [$11, $22, $33, $44, 1, 2, 3, 4];
+  Assert.Equal(ExpectedBefore, Binary.Finish(W));
+  ExpectLimitExceeded(Binary.WriteU8(var W, cast 9 as uint8), 8, 1);
+  Assert.Equal(ExpectedBefore, Binary.Finish(W));
+
+  // Patch start, middle, and end cleanly.
+  Assert.Equal(0, Binary.SetU8(var W, 0, cast $AA as uint8).Unwrap());
+  Assert.Equal(
+    2,
+    Binary.SetU16(var W, 2, cast $BEEF as uint16, Binary.ByteOrder.BigEndian).Unwrap()
+  );
+  Assert.Equal(
+    4,
+    Binary.SetFloat32(var W, 4, cast 1.0 as float32, Binary.ByteOrder.BigEndian).Unwrap()
+  );
+  const ExpectedAfter: array of uint8 := [$AA, $22, $BE, $EF, $3F, $80, $00, $00];
+  Assert.Equal(ExpectedAfter, Binary.Finish(W));
+
+  // Reject invalid patches and preserve output.
+  ExpectInvalidRange(Binary.SetU8(var W, -1, cast 0 as uint8), -1, 1);
+  ExpectInvalidRange(
+    Binary.SetU16(var W, 7, cast 0 as uint16, Binary.ByteOrder.LittleEndian),
+    7,
+    2
+  );
+  ExpectInvalidRange(Binary.SetU32(var W, 5, cast 0 as uint32, Binary.ByteOrder.BigEndian), 5, 4);
+  ExpectInvalidRange(Binary.SetBytes(var W, 6, [1, 2, 3]), 6, 3);
+  ExpectInvalidRange(Binary.SetBytes(var W, 9, []), 9, 0);
+  Assert.Equal(ExpectedAfter, Binary.Finish(W));
+
+  // Empty patch at end offset succeeds.
+  Assert.Equal(8, Binary.SetBytes(var W, 8, []).Unwrap());
+  Assert.Equal(ExpectedAfter, Binary.Finish(W));
+end procedure;
+
+@Test.Fact
+procedure WriterSetCoversAllIntegerWidthsAndFloat64();
+begin
+  const LE: Binary.ByteOrder := Binary.ByteOrder.LittleEndian;
+  const BE: Binary.ByteOrder := Binary.ByteOrder.BigEndian;
+  var W: Binary.Writer := Binary.NewWriter();
+  discard Binary.WriteBytes(var W, array.CreateFilled(32, cast 0 as uint8)).Unwrap();
+
+  Assert.Equal(0, Binary.SetI8(var W, 0, cast (-128) as int8).Unwrap());
+  Assert.Equal(1, Binary.SetI16(var W, 1, cast (-32768) as int16, LE).Unwrap());
+  Assert.Equal(3, Binary.SetI32(var W, 3, cast (-2147483648) as int32, BE).Unwrap());
+  Assert.Equal(7, Binary.SetI64(var W, 7, MinI64(), LE).Unwrap());
+  Assert.Equal(15, Binary.SetI128(var W, 15, MinI128(), BE).Unwrap());
+
+  var R: Binary.Reader := Binary.FromBytes(Binary.Finish(W));
+  Assert.Equal(cast (-128) as int8, Binary.ReadI8(var R).Unwrap());
+  Assert.Equal(cast (-32768) as int16, Binary.ReadI16(var R, LE).Unwrap());
+  Assert.Equal(cast (-2147483648) as int32, Binary.ReadI32(var R, BE).Unwrap());
+  Assert.Equal(MinI64(), Binary.ReadI64(var R, LE).Unwrap());
+  Assert.Equal(MinI128(), Binary.ReadI128(var R, BE).Unwrap());
+  Assert.Equal(cast 0 as uint8, Binary.ReadU8(var R).Unwrap());
+  Assert.IsTrue(Binary.IsEmpty(R));
+
+  Assert.Equal(0, Binary.SetFloat64(var W, 0, -42.5, BE).Unwrap());
+  Assert.Equal(cast $C045400000000000 as uint64, Binary.GetU64(Binary.Finish(W), 0, BE).Unwrap());
+end procedure;
+
+end unit;
+

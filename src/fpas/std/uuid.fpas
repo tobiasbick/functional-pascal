@@ -1,0 +1,373 @@
+// [Documentation](../../../docs/pascal/std/uuid.md)
+
+unit Std.Uuid;
+
+uses Std.Bytes.Binary as Binary;
+uses Std.Crypto.Random as Random;
+uses Std.Encoding.Hex as Hex;
+uses Std.Text.Utf8 as Utf8;
+uses Std.Time as Time;
+
+// A 128-bit universally unique identifier stored in network byte order.
+public type Uuid = record
+  High: uint64 := 0;
+  Low: uint64 := 0;
+end record;
+
+// The RFC 9562 Nil UUID (all bits zero).
+public const Nil: Uuid := Uuid(High := 0, Low := 0);
+
+// The RFC 9562 Max UUID (all bits one).
+public const Max: Uuid := Uuid(High := $FFFFFFFFFFFFFFFF, Low := $FFFFFFFFFFFFFFFF);
+
+// The variant field defined in the high bits of octet 8.
+public type Variant = enum
+  // Reserved for NCS backward compatibility (bit pattern 0xxx).
+  Ncs;
+  // The variant specified in RFC 9562 (bit pattern 10xx).
+  Rfc9562;
+  // Reserved for Microsoft backward compatibility (bit pattern 110x).
+  Microsoft;
+  // Reserved for future definition (bit pattern 111x).
+  Future;
+end enum;
+
+// Failure returned by UUID parsing, decoding, or generation operations.
+public type UuidError = error
+  // A byte array did not have the required length.
+  InvalidLength(Length: int64);
+  // Input text did not match canonical hyphenated UUID syntax at Position.
+  InvalidSyntax(Position: int64);
+  // The random source failed with Cause.
+  RandomUnavailable(Cause: Random.RandomError);
+  // The clock source failed with Cause.
+  ClockUnavailable(Cause: Time.IoError);
+  // A Unix timestamp cannot fit in the 48-bit unsigned millisecond field of UUIDv7.
+  TimestampOutOfRange;
+end error;
+
+const CanonicalLength: int64 := 36;
+const HyphenByte: uint8 := 45;
+const MaxTimestampSeconds: int64 := 281474976710;
+const MaxUnixMilliseconds: uint64 := $FFFFFFFFFFFF;
+const NanosecondsPerSecond: int64 := 1000000000;
+const NanosecondsPerMillisecond: int64 := 1000000;
+const VersionMask: uint64 := $FFFFFFFFFFFF0FFF;
+const Version4Bits: uint64 := $0000000000004000;
+const Version7Bits: uint64 := $0000000000007000;
+const VariantMask: uint64 := $3FFFFFFFFFFFFFFF;
+const VariantRfc9562Bits: uint64 := $8000000000000000;
+
+function ReadBigEndianU64(Data: array of uint8; Offset: int64): result of (uint64, UuidError);
+begin
+  case Binary.GetU64(Data, Offset, Binary.ByteOrder.BigEndian) of
+    when Ok(const Value: uint64):
+      return Ok(Value);
+    when Error(_):
+      return Error(UuidError.InvalidLength(Data.Length()));
+  end case;
+end function;
+
+function CheckHyphen(Data: array of uint8; At: int64): result of (boolean, UuidError);
+begin
+  if At >= Data.Length() then
+    return Error(UuidError.InvalidSyntax(Data.Length()));
+  end if;
+
+  if Data[At] <> HyphenByte then
+    return Error(UuidError.InvalidSyntax(At));
+  end if;
+
+  return Ok(true);
+end function;
+
+function ParseHexGroup(
+  Data: array of uint8;
+  Start: int64;
+  Count: int64
+): result of (array of uint8, UuidError);
+begin
+  if Start >= Data.Length() then
+    return Error(UuidError.InvalidSyntax(Data.Length()));
+  end if;
+
+  const Remaining: int64 := Data.Length() - Start;
+  const Available: int64 := if Remaining < Count then
+    Remaining
+  else
+    Count
+  end if;
+
+  var State: Hex.State := Hex.Start(true);
+  var Decoded: array of uint8 := [];
+  case Hex.Feed(var State, Data[Start..Start + Available - 1]) of
+    when Ok(const Chunk: array of uint8):
+      Decoded := Chunk;
+    when Error(const Cause: Hex.CodecError):
+      case Cause of
+        when Hex.CodecError.CharacterAt(const Position: int64):
+          return Error(UuidError.InvalidSyntax(Start + Position));
+        when Hex.CodecError.OddLengthAt(const Position: int64):
+          return Error(UuidError.InvalidSyntax(Start + Position));
+        when Hex.CodecError.LimitAt(const Position: int64):
+          return Error(UuidError.InvalidSyntax(Start + Position));
+        when Hex.CodecError.ClosedAt(const Position: int64):
+          return Error(UuidError.InvalidSyntax(Start + Position));
+      end case;
+  end case;
+
+  if Available < Count then
+    return Error(UuidError.InvalidSyntax(Data.Length()));
+  end if;
+
+  case Hex.Finish(var State) of
+    when Ok(_):
+      return Ok(Decoded);
+    when Error(_):
+      return Error(UuidError.InvalidSyntax(Start + Count));
+  end case;
+end function;
+
+function UnixMillisecondsFromInstant(Timestamp: Time.Instant): result of (uint64, UuidError);
+begin
+  if (Timestamp.Seconds < 0) or (Timestamp.Seconds > MaxTimestampSeconds) then
+    return Error(UuidError.TimestampOutOfRange);
+  end if;
+
+  if (Timestamp.Fraction < 0) or (Timestamp.Fraction >= NanosecondsPerSecond) then
+    return Error(UuidError.TimestampOutOfRange);
+  end if;
+
+  const Ms: uint64 := (cast Timestamp.Seconds as uint64) * 1000 +
+    (cast (Timestamp.Fraction div NanosecondsPerMillisecond) as uint64);
+  if Ms > MaxUnixMilliseconds then
+    return Error(UuidError.TimestampOutOfRange);
+  end if;
+
+  return Ok(Ms);
+end function;
+
+// Decode 16 raw network-order bytes into a UUID, preserving all bits.
+public function FromBytes(Data: array of uint8): result of (Uuid, UuidError);
+ensures (Result: result of (Uuid, UuidError)): (Result is Ok(_)) = (Data.Length() = 16);
+begin
+  if Data.Length() <> 16 then
+    return Error(UuidError.InvalidLength(Data.Length()));
+  end if;
+
+  const High: uint64 := try ReadBigEndianU64(Data, 0);
+  const Low: uint64 := try ReadBigEndianU64(Data, 8);
+  return Ok(Uuid(High := High, Low := Low));
+end function;
+
+// Encode Value as 16 raw bytes in big-endian network order.
+public function ToBytes(Value: Uuid): array of uint8;
+ensures (Bytes: array of uint8): Bytes.Length() = 16;
+begin
+  var Writer: Binary.Writer := Binary.NewWriter();
+  discard Binary.WriteU64(var Writer, Value.High, Binary.ByteOrder.BigEndian);
+  discard Binary.WriteU64(var Writer, Value.Low, Binary.ByteOrder.BigEndian);
+  return Binary.Finish(Writer);
+end function;
+
+// Compare Left and Right in unsigned bytewise network order. Return -1, 0, or 1.
+public function Compare(Left: Uuid; Right: Uuid): int64;
+ensures (Order: int64): (Order >= -1) and (Order <= 1);
+begin
+  if Left.High < Right.High then
+    return -1;
+  elsif Left.High > Right.High then
+    return 1;
+  end if;
+
+  if Left.Low < Right.Low then
+    return -1;
+  elsif Left.Low > Right.Low then
+    return 1;
+  end if;
+
+  return 0;
+end function;
+
+// Return the 4-bit version nibble (0..15) stored in the high nibble of octet 6.
+public function Version(Value: Uuid): uint8;
+ensures (V: uint8): V <= 15;
+begin
+  return cast ((Value.High shr 12) and $F) as uint8;
+end function;
+
+// Return the variant classification decoded from the high bits of octet 8.
+public function VariantOf(Value: Uuid): Variant;
+begin
+  const Octet8: uint64 := Value.Low shr 56;
+  if (Octet8 and $80) = 0 then
+    return Variant.Ncs;
+  elsif (Octet8 and $C0) = $80 then
+    return Variant.Rfc9562;
+  elsif (Octet8 and $E0) = $C0 then
+    return Variant.Microsoft;
+  end if;
+
+  return Variant.Future;
+end function;
+
+// Return the embedded 48-bit Unix millisecond timestamp for an RFC 9562 version 7 UUID.
+public function UnixMilliseconds(Value: Uuid): option of uint64;
+ensures (Ms: option of uint64): (Ms is Some(_)) =
+  ((Version(Value) = 7) and (VariantOf(Value) = Variant.Rfc9562));
+begin
+  if (Version(Value) = 7) and (VariantOf(Value) = Variant.Rfc9562) then
+    return Some(Value.High shr 16);
+  end if;
+
+  return None;
+end function;
+
+// Parse a canonical 36-byte hyphenated UUID string (hex digits in either case), preserving all
+// bits.
+public function Parse(Text: string): result of (Uuid, UuidError);
+ensures (Result: result of (Uuid, UuidError)): (Result is Error(_))
+  or (Text.ToUtf8Bytes().Length() = CanonicalLength);
+begin
+  const Data: array of uint8 := Text.ToUtf8Bytes();
+  const G0: array of uint8 := try ParseHexGroup(Data, 0, 8);
+  discard try CheckHyphen(Data, 8);
+  const G1: array of uint8 := try ParseHexGroup(Data, 9, 4);
+  discard try CheckHyphen(Data, 13);
+  const G2: array of uint8 := try ParseHexGroup(Data, 14, 4);
+  discard try CheckHyphen(Data, 18);
+  const G3: array of uint8 := try ParseHexGroup(Data, 19, 4);
+  discard try CheckHyphen(Data, 23);
+  const G4: array of uint8 := try ParseHexGroup(Data, 24, 12);
+
+  if Data.Length() > CanonicalLength then
+    return Error(UuidError.InvalidSyntax(CanonicalLength));
+  end if;
+
+  return FromBytes(G0 + G1 + G2 + G3 + G4);
+end function;
+
+// Format Value as the canonical 36-character lowercase hyphenated ASCII UUID string.
+public function Format(Value: Uuid): string;
+ensures (Text: string): Text.Length() = CanonicalLength;
+begin
+  const Raw: array of uint8 := ToBytes(Value);
+  var HexBytes: array of uint8 := [];
+  case Hex.Encode(Raw) of
+    when Ok(const Encoded: array of uint8):
+      HexBytes := Encoded;
+    when Error(_):
+      return '';
+  end case;
+
+  const Hyphen: array of uint8 := [HyphenByte];
+  const Canonical: array of uint8 := HexBytes[0..7] +
+    Hyphen +
+    HexBytes[8..11] +
+    Hyphen +
+    HexBytes[12..15] +
+    Hyphen +
+    HexBytes[16..19] +
+    Hyphen +
+    HexBytes[20..31];
+
+  case Utf8.Decode(Canonical) of
+    when Ok(const Text: string):
+      return Text;
+    when Error(_):
+      return '';
+  end case;
+end function;
+
+// Construct an RFC 9562 version 4 UUID from 16 bytes of Entropy, setting the version and variant
+// bits.
+public function FromRandomV4(Entropy: array of uint8): result of (Uuid, UuidError);
+ensures (Result: result of (Uuid, UuidError)): (Result is Ok(_)) = (Entropy.Length() = 16);
+ensures (Result: result of (Uuid, UuidError)): (Result is Error(_))
+  or ((Version(Result.Unwrap()) = 4) and (VariantOf(Result.Unwrap()) = Variant.Rfc9562));
+begin
+  const Raw: Uuid := try FromBytes(Entropy);
+  const High: uint64 := (Raw.High and VersionMask) or Version4Bits;
+  const Low: uint64 := (Raw.Low and VariantMask) or VariantRfc9562Bits;
+  return Ok(Uuid(High := High, Low := Low));
+end function;
+
+// Construct an RFC 9562 version 7 UUID from a Unix Timestamp and 10 bytes of Entropy for octets
+// 6..15.
+public function FromPartsV7(
+  Timestamp: Time.Instant;
+  Entropy: array of uint8
+): result of (Uuid, UuidError);
+ensures (Result: result of (Uuid, UuidError)): (Result is Error(_))
+  or ((Version(Result.Unwrap()) = 7) and (VariantOf(Result.Unwrap()) = Variant.Rfc9562));
+begin
+  const Ms: uint64 := try UnixMillisecondsFromInstant(Timestamp);
+  if Entropy.Length() <> 10 then
+    return Error(UuidError.InvalidLength(Entropy.Length()));
+  end if;
+
+  const RandA: uint64 := ((cast Entropy[0] as uint64) shl 8) or (cast Entropy[1] as uint64);
+  const High: uint64 := (Ms shl 16) or (RandA and $0FFF) or Version7Bits;
+  const RandB: uint64 := try ReadBigEndianU64(Entropy, 2);
+  const Low: uint64 := (RandB and VariantMask) or VariantRfc9562Bits;
+  return Ok(Uuid(High := High, Low := Low));
+end function;
+
+// Generate an RFC 9562 version 4 UUID using SupplyRandom to obtain 16 bytes of entropy.
+public function NewV4With(
+  SupplyRandom: function(Count: int64): result of (array of uint8, Random.RandomError)
+): result of (Uuid, UuidError);
+ensures (Result: result of (Uuid, UuidError)): (Result is Error(_))
+  or ((Version(Result.Unwrap()) = 4) and (VariantOf(Result.Unwrap()) = Variant.Rfc9562));
+begin
+  case SupplyRandom(16) of
+    when Ok(const Entropy: array of uint8):
+      return FromRandomV4(Entropy);
+    when Error(const Cause: Random.RandomError):
+      return Error(UuidError.RandomUnavailable(Cause));
+  end case;
+end function;
+
+// Generate an RFC 9562 version 7 UUID using SupplyTime and SupplyRandom.
+public function NewV7With(
+  SupplyTime: function(): result of (Time.Instant, Time.IoError);
+  SupplyRandom: function(Count: int64): result of (array of uint8, Random.RandomError)
+): result of (Uuid, UuidError);
+ensures (Result: result of (Uuid, UuidError)): (Result is Error(_))
+  or ((Version(Result.Unwrap()) = 7) and (VariantOf(Result.Unwrap()) = Variant.Rfc9562));
+begin
+  var Timestamp: Time.Instant := Time.Instant(Seconds := 0, Fraction := 0);
+  case SupplyTime() of
+    when Ok(const InstantValue: Time.Instant):
+      Timestamp := InstantValue;
+    when Error(const Cause: Time.IoError):
+      return Error(UuidError.ClockUnavailable(Cause));
+  end case;
+
+  discard try UnixMillisecondsFromInstant(Timestamp);
+  case SupplyRandom(10) of
+    when Ok(const Entropy: array of uint8):
+      return FromPartsV7(Timestamp, Entropy);
+    when Error(const Cause: Random.RandomError):
+      return Error(UuidError.RandomUnavailable(Cause));
+  end case;
+end function;
+
+// Generate a random RFC 9562 version 4 UUID from the operating system entropy source.
+public function NewV4(): result of (Uuid, UuidError);
+ensures (Result: result of (Uuid, UuidError)): (Result is Error(_))
+  or ((Version(Result.Unwrap()) = 4) and (VariantOf(Result.Unwrap()) = Variant.Rfc9562));
+begin
+  return NewV4With(Random.RandomBytes);
+end function;
+
+// Generate a time-ordered RFC 9562 version 7 UUID from the system clock and entropy source.
+public function NewV7(): result of (Uuid, UuidError);
+ensures (Result: result of (Uuid, UuidError)): (Result is Error(_))
+  or ((Version(Result.Unwrap()) = 7) and (VariantOf(Result.Unwrap()) = Variant.Rfc9562));
+begin
+  return NewV7With(Time.Now, Random.RandomBytes);
+end function;
+
+end unit;
+

@@ -3,6 +3,7 @@
 unit Std.Graphics.Png.Chunks;
 
 uses Std.Bytes as Bytes;
+uses Std.Bytes.Binary as Binary;
 uses Std.Compress.Crc32 as Crc32;
 uses Std.Graphics.Png.Model as M;
 
@@ -14,10 +15,14 @@ const SRGB: uint32 := $73524742;
 const IDAT: uint32 := $49444154;
 const IEND: uint32 := $49454E44;
 
-function Read32(Data: array of uint8; At: int64): uint32;
+function U32(Data: array of uint8; At: int64): result of (uint32, M.PngError);
 begin
-  return ((cast Data[At] as uint32) shl 24) or ((cast Data[At + 1] as uint32) shl 16)
-    or ((cast Data[At + 2] as uint32) shl 8) or cast Data[At + 3] as uint32;
+  case Binary.GetU32(Data, At, Binary.ByteOrder.BigEndian) of
+    when Ok(const Value: uint32):
+      return Ok(Value);
+    when Error(_):
+      return Error(M.PngError.InvalidChunk);
+  end case;
 end function;
 
 function ValidName(Data: array of uint8; At: int64): boolean;
@@ -34,8 +39,8 @@ end function;
 
 function Header(Data: array of uint8; At: int64; MaxBytes: int64): result of (M.Source, M.PngError);
 begin
-  const W: int64 := cast Read32(Data, At) as int64;
-  const H: int64 := cast Read32(Data, At + 4) as int64;
+  const W: int64 := cast (try U32(Data, At)) as int64;
+  const H: int64 := cast (try U32(Data, At + 4)) as int64;
   const Kind: uint8 := Data[At + 9];
   if (W = 0) or (H = 0) or (W > 2147483647) or (H > 2147483647) then
     return Error(M.PngError.InvalidChunk);
@@ -91,10 +96,12 @@ begin
   const Mask: int64 := (1 shl Image.Depth) - 1;
   var Key: int64 := 0;
   for I: int64 := 0 to Image.Channels - 1 do
-    const Part: int64 := (cast Data[At + 2 * I] as int64) * 256 + cast Data[
-      At + 2 * I + 1
-    ] as int64;
-    Key := Key * 65536 + (Part and Mask);
+    case Binary.GetU16(Data, At + 2 * I, Binary.ByteOrder.BigEndian) of
+      when Ok(const Value: uint16):
+        Key := Key * 65536 + ((cast Value as int64) and Mask);
+      when Error(_):
+        return false;
+    end case;
   end for;
 
   Image.Key := Key;
@@ -128,16 +135,17 @@ begin
     if Count > 65536 then
       return Error(M.PngError.LimitExceeded);
     end if;
-    const Size: int64 := cast Read32(Data, Pos) as int64;
-    const Kind: uint32 := Read32(Data, Pos + 4);
+    const Size: int64 := cast (try U32(Data, Pos)) as int64;
+    const Kind: uint32 := try U32(Data, Pos + 4);
     const At: int64 := Pos + 8;
     if (Size > Data.Length() - Pos - 12) or not ValidName(Data, Pos + 4) then
       return Error(M.PngError.InvalidChunk);
     end if;
     const Past: int64 := At + Size;
     const Crc: uint32 := Crc32.UpdateRange(cast $FFFFFFFF as uint32, Data, Pos + 4, Past);
+    const ExpectedCrc: uint32 := try U32(Data, Past);
 
-    if (Crc xor (cast $FFFFFFFF as uint32)) <> Read32(Data, Past) then
+    if (Crc xor (cast $FFFFFFFF as uint32)) <> ExpectedCrc then
       return Error(M.PngError.InvalidChecksum);
     end if;
 

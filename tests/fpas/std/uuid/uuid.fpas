@@ -1,0 +1,419 @@
+// [Documentation](../../../../docs/pascal/std/uuid.md)
+
+unit Tests.Fpas.Std.Uuid.Uuid;
+
+uses Std.Crypto.Random as Random;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Time as Time;
+uses Std.Uuid as Uuid;
+
+@Test.Fact
+procedure NilAndMaxConstants();
+begin
+  const NilBytes: array of uint8 := [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+  const MaxBytes: array of uint8 := [
+    $FF,
+    $FF,
+    $FF,
+    $FF,
+    $FF,
+    $FF,
+    $FF,
+    $FF,
+    $FF,
+    $FF,
+    $FF,
+    $FF,
+    $FF,
+    $FF,
+    $FF,
+    $FF
+  ];
+
+  Assert.Equal('00000000-0000-0000-0000-000000000000', Uuid.Format(Uuid.Nil));
+  Assert.Equal('ffffffff-ffff-ffff-ffff-ffffffffffff', Uuid.Format(Uuid.Max));
+  Assert.Equal(NilBytes, Uuid.ToBytes(Uuid.Nil));
+  Assert.Equal(MaxBytes, Uuid.ToBytes(Uuid.Max));
+  Assert.Equal(Uuid.Nil, Uuid.FromBytes(NilBytes).Unwrap());
+  Assert.Equal(Uuid.Max, Uuid.FromBytes(MaxBytes).Unwrap());
+  Assert.Equal(Uuid.Nil, Uuid.Parse('00000000-0000-0000-0000-000000000000').Unwrap());
+  Assert.Equal(Uuid.Max, Uuid.Parse('FFFFFFFF-FFFF-FFFF-FFFF-FFFFFFFFFFFF').Unwrap());
+  Assert.Equal(0, cast Uuid.Version(Uuid.Nil) as int64);
+  Assert.Equal(15, cast Uuid.Version(Uuid.Max) as int64);
+  Assert.Equal(Uuid.Variant.Ncs, Uuid.VariantOf(Uuid.Nil));
+  Assert.Equal(Uuid.Variant.Future, Uuid.VariantOf(Uuid.Max));
+  Assert.IsNone(Uuid.UnixMilliseconds(Uuid.Nil));
+  Assert.IsNone(Uuid.UnixMilliseconds(Uuid.Max));
+end procedure;
+
+@Test.Fact
+procedure Rfc9562Version4VectorAndBitMasking();
+begin
+  // Raw entropy differs in both the version nibble (0x3) and variant bits (0x5B).
+  const RawEntropy: array of uint8 := [
+    $91,
+    $91,
+    $08,
+    $F7,
+    $52,
+    $D1,
+    $33,
+    $20,
+    $5B,
+    $AC,
+    $F8,
+    $47,
+    $DB,
+    $41,
+    $48,
+    $A8
+  ];
+  const Value: Uuid.Uuid := Uuid.FromRandomV4(RawEntropy).Unwrap();
+  Assert.Equal('919108f7-52d1-4320-9bac-f847db4148a8', Uuid.Format(Value));
+  Assert.Equal(4, cast Uuid.Version(Value) as int64);
+  Assert.Equal(Uuid.Variant.Rfc9562, Uuid.VariantOf(Value));
+  Assert.IsNone(Uuid.UnixMilliseconds(Value));
+
+  // Verify all-ones entropy still clears the non-version and non-variant bits properly.
+  const Ones: array of uint8 := [
+    $FF,
+    $FF,
+    $FF,
+    $FF,
+    $FF,
+    $FF,
+    $FF,
+    $FF,
+    $FF,
+    $FF,
+    $FF,
+    $FF,
+    $FF,
+    $FF,
+    $FF,
+    $FF
+  ];
+  const FromOnes: Uuid.Uuid := Uuid.FromRandomV4(Ones).Unwrap();
+  Assert.Equal('ffffffff-ffff-4fff-bfff-ffffffffffff', Uuid.Format(FromOnes));
+  Assert.Equal(4, cast Uuid.Version(FromOnes) as int64);
+  Assert.Equal(Uuid.Variant.Rfc9562, Uuid.VariantOf(FromOnes));
+
+  Assert.IsTrue(
+    Uuid.FromRandomV4([1, 2, 3]) is Error(Uuid.UuidError.InvalidLength(3))
+  );
+  Assert.IsTrue(
+    Uuid.FromRandomV4(array.CreateFilled(17, 0)) is Error(Uuid.UuidError.InvalidLength(17))
+  );
+end procedure;
+
+@Test.Fact
+procedure Rfc9562Version7VectorAndBitMasking();
+begin
+  const Stamp: Time.Instant := Time.FromUnix(1645557742, 0).Unwrap();
+  const Entropy: array of uint8 := [$0C, $C3, $18, $C4, $DC, $0C, $0C, $07, $39, $8F];
+  const Value: Uuid.Uuid := Uuid.FromPartsV7(Stamp, Entropy).Unwrap();
+  Assert.Equal('017f22e2-79b0-7cc3-98c4-dc0c0c07398f', Uuid.Format(Value));
+  Assert.Equal(7, cast Uuid.Version(Value) as int64);
+  Assert.Equal(Uuid.Variant.Rfc9562, Uuid.VariantOf(Value));
+  Assert.Equal(cast 1645557742000 as uint64, Uuid.UnixMilliseconds(Value).Unwrap());
+
+  // High bits in entropy octets 0 and 2 must be masked to version 7 and variant 0b10.
+  const MaskedEntropy: array of uint8 := [$FC, $C3, $D8, $C4, $DC, $0C, $0C, $07, $39, $8F];
+  const Masked: Uuid.Uuid := Uuid.FromPartsV7(Stamp, MaskedEntropy).Unwrap();
+  Assert.Equal(Value, Masked);
+
+  Assert.IsTrue(
+    Uuid.FromPartsV7(Stamp, [1, 2, 3]) is Error(Uuid.UuidError.InvalidLength(3))
+  );
+  Assert.IsTrue(
+    Uuid.FromPartsV7(Stamp, array.CreateFilled(11, 0)) is Error(Uuid.UuidError.InvalidLength(11))
+  );
+end procedure;
+
+@Test.Fact
+procedure PreservesAllVariantsAndVersions();
+begin
+  for V: int64 := 0 to 15 do
+    const Byte6: uint8 := cast (V shl 4) as uint8;
+    const Bytes: array of uint8 := [0, 1, 2, 3, 4, 5, Byte6, 7, $80, 9, 10, 11, 12, 13, 14, 15];
+    const Parsed: Uuid.Uuid := Uuid.FromBytes(Bytes).Unwrap();
+    Assert.Equal(V, cast Uuid.Version(Parsed) as int64);
+    Assert.Equal(Bytes, Uuid.ToBytes(Parsed));
+    Assert.Equal(Parsed, Uuid.Parse(Uuid.Format(Parsed)).Unwrap());
+  end for;
+
+  const VariantBytes: array of uint8 := [$00, $7F, $80, $BF, $C0, $DF, $E0, $FF];
+  const Expected: array of Uuid.Variant := [
+    Uuid.Variant.Ncs,
+    Uuid.Variant.Ncs,
+    Uuid.Variant.Rfc9562,
+    Uuid.Variant.Rfc9562,
+    Uuid.Variant.Microsoft,
+    Uuid.Variant.Microsoft,
+    Uuid.Variant.Future,
+    Uuid.Variant.Future
+  ];
+
+  for I: int64 := 0 to VariantBytes.Length() - 1 do
+    const Raw: array of uint8 := [
+      $01,
+      $7F,
+      $22,
+      $E2,
+      $79,
+      $B0,
+      $7C,
+      $C3,
+      VariantBytes[I],
+      $C4,
+      $DC,
+      $0C,
+      $0C,
+      $07,
+      $39,
+      $8F
+    ];
+    const Value: Uuid.Uuid := Uuid.FromBytes(Raw).Unwrap();
+    Assert.Equal(Expected[I], Uuid.VariantOf(Value));
+    Assert.Equal(Raw, Uuid.ToBytes(Value));
+    Assert.Equal(Value, Uuid.Parse(Uuid.Format(Value)).Unwrap());
+
+    if Expected[I] = Uuid.Variant.Rfc9562 then
+      Assert.Equal(cast 1645557742000 as uint64, Uuid.UnixMilliseconds(Value).Unwrap());
+    else
+      Assert.IsNone(Uuid.UnixMilliseconds(Value));
+    end if;
+  end for;
+end procedure;
+
+@Test.Fact
+procedure ParsesCaseInsensitivelyAndReportsExactSyntaxPositions();
+begin
+  const Upper: Uuid.Uuid := Uuid.Parse('919108F7-52D1-4320-9BAC-F847DB4148A8').Unwrap();
+  const Mixed: Uuid.Uuid := Uuid.Parse('919108f7-52D1-4320-9bAc-F847db4148A8').Unwrap();
+  Assert.Equal(Upper, Mixed);
+  Assert.Equal('919108f7-52d1-4320-9bac-f847db4148a8', Uuid.Format(Upper));
+
+  Assert.IsTrue(Uuid.Parse('') is Error(Uuid.UuidError.InvalidSyntax(0)));
+  Assert.IsTrue(Uuid.Parse('919108f') is Error(Uuid.UuidError.InvalidSyntax(7)));
+  Assert.IsTrue(Uuid.Parse('919108f7') is Error(Uuid.UuidError.InvalidSyntax(8)));
+  Assert.IsTrue(Uuid.Parse('919108f7-') is Error(Uuid.UuidError.InvalidSyntax(9)));
+  Assert.IsTrue(
+    Uuid.Parse('919108f7-52d1-4320-9bac-f847db4148a') is Error(Uuid.UuidError.InvalidSyntax(35))
+  );
+  Assert.IsTrue(
+    Uuid.Parse('919108f7-52d1-4320-9bac-f847db4148a80') is Error(Uuid.UuidError.InvalidSyntax(36))
+  );
+  Assert.IsTrue(
+    Uuid.Parse('919108f7-52d1-4320-9bac-f847db4148a8-') is Error(Uuid.UuidError.InvalidSyntax(36))
+  );
+  Assert.IsTrue(
+    Uuid.Parse('919108f7x52d1-4320-9bac-f847db4148a8') is Error(Uuid.UuidError.InvalidSyntax(8))
+  );
+  Assert.IsTrue(
+    Uuid.Parse('919108f7-52d1x4320-9bac-f847db4148a8') is Error(Uuid.UuidError.InvalidSyntax(13))
+  );
+  Assert.IsTrue(
+    Uuid.Parse('919108f7-52d1-4320x9bac-f847db4148a8') is Error(Uuid.UuidError.InvalidSyntax(18))
+  );
+  Assert.IsTrue(
+    Uuid.Parse('919108f7-52d1-4320-9bacx847db4148a8') is Error(Uuid.UuidError.InvalidSyntax(23))
+  );
+  Assert.IsTrue(
+    Uuid.Parse('919108g7-52d1-4320-9bac-f847db4148a8') is Error(Uuid.UuidError.InvalidSyntax(6))
+  );
+  Assert.IsTrue(
+    Uuid.Parse('919108f7-52d1-4320-9bac-f847db4148aZ') is Error(Uuid.UuidError.InvalidSyntax(35))
+  );
+  Assert.IsTrue(
+    Uuid.Parse('919108f752d143209bacf847db4148a8') is Error(Uuid.UuidError.InvalidSyntax(8))
+  );
+  Assert.IsTrue(
+    Uuid.Parse('{919108f7-52d1-4320-9bac-f847db4148a8}') is Error(Uuid.UuidError.InvalidSyntax(0))
+  );
+  Assert.IsTrue(
+    Uuid.Parse('urn:uuid:919108f7-52d1-4320-9bac-f847db4148a8') is
+    Error(Uuid.UuidError.InvalidSyntax(0))
+  );
+  Assert.IsTrue(
+    Uuid.Parse(' 919108f7-52d1-4320-9bac-f847db4148a8') is Error(Uuid.UuidError.InvalidSyntax(0))
+  );
+  Assert.IsTrue(
+    Uuid.Parse('919108f7-52d1-4320-9bac-f847db4148a8 ') is Error(Uuid.UuidError.InvalidSyntax(36))
+  );
+  Assert.IsTrue(
+    Uuid.Parse('91910é7-52d1-4320-9bac-f847db4148a8') is Error(Uuid.UuidError.InvalidSyntax(5))
+  );
+
+  // Invalid byte before the end of a short input reports the byte position, not length.
+  Assert.IsTrue(Uuid.Parse('123z') is Error(Uuid.UuidError.InvalidSyntax(3)));
+  Assert.IsTrue(Uuid.FromBytes([1, 2, 3]) is Error(Uuid.UuidError.InvalidLength(3)));
+  Assert.IsTrue(
+    Uuid.FromBytes(array.CreateFilled(15, 0)) is Error(Uuid.UuidError.InvalidLength(15))
+  );
+  Assert.IsTrue(
+    Uuid.FromBytes(array.CreateFilled(17, 0)) is Error(Uuid.UuidError.InvalidLength(17))
+  );
+end procedure;
+
+@Test.Fact
+procedure CompareUsesUnsignedNetworkOrder();
+begin
+  const A: Uuid.Uuid := Uuid.Parse('00000000-0000-0000-0000-000000000001').Unwrap();
+  const B: Uuid.Uuid := Uuid.Parse('00000000-0000-0000-7fff-ffffffffffff').Unwrap();
+  const C: Uuid.Uuid := Uuid.Parse('00000000-0000-0000-8000-000000000000').Unwrap();
+  const D: Uuid.Uuid := Uuid.Parse('7fffffff-ffff-ffff-0000-000000000000').Unwrap();
+  const E: Uuid.Uuid := Uuid.Parse('80000000-0000-0000-0000-000000000000').Unwrap();
+
+  Assert.Equal(0, Uuid.Compare(Uuid.Nil, Uuid.Nil));
+  Assert.Equal(0, Uuid.Compare(E, E));
+  Assert.Equal(-1, Uuid.Compare(Uuid.Nil, A));
+  Assert.Equal(1, Uuid.Compare(A, Uuid.Nil));
+  Assert.Equal(-1, Uuid.Compare(B, C));
+  Assert.Equal(1, Uuid.Compare(C, B));
+  Assert.Equal(-1, Uuid.Compare(C, D));
+  Assert.Equal(-1, Uuid.Compare(D, E));
+  Assert.Equal(1, Uuid.Compare(E, D));
+  Assert.Equal(-1, Uuid.Compare(E, Uuid.Max));
+end procedure;
+
+@Test.Fact
+procedure Version7TimestampBoundariesAndRollback();
+begin
+  const Entropy: array of uint8 := [0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
+
+  // Epoch zero.
+  const Epoch: Uuid.Uuid := Uuid.FromPartsV7(Time.FromUnix(0, 0).Unwrap(), Entropy).Unwrap();
+  Assert.Equal(cast 0 as uint64, Uuid.UnixMilliseconds(Epoch).Unwrap());
+  Assert.Equal(7, cast Uuid.Version(Epoch) as int64);
+  Assert.Equal(Uuid.Variant.Rfc9562, Uuid.VariantOf(Epoch));
+
+  // Maximum valid 48-bit Unix millisecond timestamp: 281474976710655 = 0xFFFFFFFFFFFF.
+  const MaxValidStamp: Time.Instant := Time.FromUnix(281474976710, 655999999).Unwrap();
+  const MaxV7: Uuid.Uuid := Uuid.FromPartsV7(MaxValidStamp, Entropy).Unwrap();
+  Assert.Equal(cast $FFFFFFFFFFFF as uint64, Uuid.UnixMilliseconds(MaxV7).Unwrap());
+
+  // One millisecond past maximum: 281474976710656.
+  const PastMaxStamp: Time.Instant := Time.FromUnix(281474976710, 656000000).Unwrap();
+  Assert.IsTrue(
+    Uuid.FromPartsV7(PastMaxStamp, Entropy) is Error(Uuid.UuidError.TimestampOutOfRange)
+  );
+
+  // Negative timestamp and large seconds overflow guard.
+  const NegativeStamp: Time.Instant := Time.FromUnix(-1, 999999999).Unwrap();
+  Assert.IsTrue(
+    Uuid.FromPartsV7(NegativeStamp, Entropy) is Error(Uuid.UuidError.TimestampOutOfRange)
+  );
+
+  const HugeStamp: Time.Instant := Time.FromUnix(9223372036854775807, 0).Unwrap();
+  Assert.IsTrue(
+    Uuid.FromPartsV7(HugeStamp, Entropy) is Error(Uuid.UuidError.TimestampOutOfRange)
+  );
+
+  // Invalid nanosecond fraction constructed directly.
+  const BadFraction: Time.Instant := Time.Instant(Seconds := 10, Fraction := 1000000000);
+  Assert.IsTrue(
+    Uuid.FromPartsV7(BadFraction, Entropy) is Error(Uuid.UuidError.TimestampOutOfRange)
+  );
+
+  // Equal timestamps and clock rollback succeed with valid version and variant bits.
+  const Later: Uuid.Uuid := Uuid.FromPartsV7(Time.FromUnix(2000, 0).Unwrap(), Entropy).Unwrap();
+  const Same: Uuid.Uuid := Uuid.FromPartsV7(Time.FromUnix(2000, 0).Unwrap(), Entropy).Unwrap();
+  const Earlier: Uuid.Uuid := Uuid.FromPartsV7(
+    Time.FromUnix(1999, 500000000).Unwrap(),
+    Entropy
+  ).Unwrap();
+  Assert.Equal(Later, Same);
+  Assert.Equal(cast 1999500 as uint64, Uuid.UnixMilliseconds(Earlier).Unwrap());
+  Assert.Equal(7, cast Uuid.Version(Earlier) as int64);
+  Assert.Equal(Uuid.Variant.Rfc9562, Uuid.VariantOf(Earlier));
+end procedure;
+
+function FailRandom(Count: int64): result of (array of uint8, Random.RandomError);
+begin
+  discard Count;
+  return Error(Random.RandomError.Unavailable);
+end function;
+
+function ShortRandom(Count: int64): result of (array of uint8, Random.RandomError);
+begin
+  discard Count;
+  return Ok([1, 2, 3]);
+end function;
+
+function UnexpectedRandom(Count: int64): result of (array of uint8, Random.RandomError);
+begin
+  discard Count;
+  Assert.Fail('SupplyRandom must not be called');
+  return Error(Random.RandomError.Unavailable);
+end function;
+
+function ZeroRandom(Count: int64): result of (array of uint8, Random.RandomError);
+begin
+  return Ok(array.CreateFilled(Count, 0));
+end function;
+
+function FailClock(): result of (Time.Instant, Time.IoError);
+begin
+  return Error(Time.IoError.Other);
+end function;
+
+function OutOfRangeClock(): result of (Time.Instant, Time.IoError);
+begin
+  return Ok(Time.Instant(Seconds := 281474976710, Fraction := 656000000));
+end function;
+
+function FixedClock(): result of (Time.Instant, Time.IoError);
+begin
+  return Ok(Time.Instant(Seconds := 1645557742, Fraction := 0));
+end function;
+
+@Test.Fact
+procedure DependencyInjectionPropagatesErrorsAndSkipsUnusedRandom();
+begin
+  Assert.IsTrue(
+    Uuid.NewV4With(FailRandom) is
+    Error(Uuid.UuidError.RandomUnavailable(Random.RandomError.Unavailable))
+  );
+  Assert.IsTrue(Uuid.NewV4With(ShortRandom) is Error(Uuid.UuidError.InvalidLength(3)));
+
+  Assert.IsTrue(
+    Uuid.NewV7With(FailClock, UnexpectedRandom) is
+    Error(Uuid.UuidError.ClockUnavailable(Time.IoError.Other))
+  );
+  Assert.IsTrue(
+    Uuid.NewV7With(OutOfRangeClock, UnexpectedRandom) is Error(Uuid.UuidError.TimestampOutOfRange)
+  );
+
+  Assert.IsTrue(
+    Uuid.NewV7With(FixedClock, FailRandom) is
+    Error(Uuid.UuidError.RandomUnavailable(Random.RandomError.Unavailable))
+  );
+  Assert.IsTrue(Uuid.NewV7With(FixedClock, ShortRandom) is Error(Uuid.UuidError.InvalidLength(3)));
+
+  const Generated: Uuid.Uuid := Uuid.NewV7With(FixedClock, ZeroRandom).Unwrap();
+  Assert.Equal(cast 1645557742000 as uint64, Uuid.UnixMilliseconds(Generated).Unwrap());
+end procedure;
+
+@Test.Fact
+procedure LiveGeneratorsProduceDistinctValidUuids();
+begin
+  const V4A: Uuid.Uuid := Uuid.NewV4().Unwrap();
+  const V4B: Uuid.Uuid := Uuid.NewV4().Unwrap();
+  Assert.Equal(4, cast Uuid.Version(V4A) as int64);
+  Assert.Equal(Uuid.Variant.Rfc9562, Uuid.VariantOf(V4A));
+  Assert.NotEqual(Uuid.Nil, V4A);
+  Assert.NotEqual(V4A, V4B);
+
+  const V7A: Uuid.Uuid := Uuid.NewV7().Unwrap();
+  const V7B: Uuid.Uuid := Uuid.NewV7().Unwrap();
+  Assert.Equal(7, cast Uuid.Version(V7A) as int64);
+  Assert.Equal(Uuid.Variant.Rfc9562, Uuid.VariantOf(V7A));
+  Assert.IsSome(Uuid.UnixMilliseconds(V7A));
+  Assert.NotEqual(Uuid.Nil, V7A);
+  Assert.NotEqual(V7A, V7B);
+end procedure;
+
+end unit;
+

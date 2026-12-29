@@ -31,6 +31,22 @@ begin
 end function;
 
 @Test.Fact
+procedure RepeatsAnImpactWithoutChangingTheInputActorOrWorld();
+begin
+  const Initial: P.Body := Actor(3, 13, -2, 5);
+  const World: P.World := Room(2, P.Surface.Solid);
+  const Before: P.Motion := World.Inspect(Initial).Unwrap();
+
+  const Landed: P.Motion := World.Step(Initial).Unwrap();
+  Assert.Equal(Actor(1, 14, -2, 0), Landed.Body);
+  Assert.IsTrue(Landed.Impacts.Length() > 0);
+  Assert.Equal(Actor(3, 13, -2, 5), Initial);
+  Assert.Equal(Before, World.Inspect(Initial).Unwrap());
+  Assert.Equal(Landed, World.Step(Initial).Unwrap());
+  Assert.Equal(Landed, Room(2, P.Surface.Solid).Step(Initial).Unwrap());
+end procedure;
+
+@Test.Fact
 procedure AppliesGravityBeforeTravelAndAllowsNegativeGravity();
 begin
   const Initial: P.Body := Actor(7, 5, -2, 1);

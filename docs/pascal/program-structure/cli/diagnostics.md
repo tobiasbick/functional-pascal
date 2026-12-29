@@ -198,7 +198,7 @@ Compiler and CLI diagnostic codes are listed here. See the
 | `FP3073` | `compile` | Host I/O, raw memory, an atomic operation, a span write or a global write in a contract |
 | `FP3074` | `compile` | Procedure postcondition names a result |
 | `FP3075` | `compile` | Parallel initializer captures a mutable binding or resource |
-| `FP3076` | `check` | Pure function breaks effect, capture, callback, import, or value-domain rules |
+| `FP3076` | `check` | A [pure function](../../language/functions/pure.md) uses a forbidden operation, value or capture. Follow the call path or check the named callback parameter and argument. |
 | `FP3077` | `compile` | Invalid pure declaration or `var` parameter on a pure function |
 | `FP3080` | `compile` | Invalid annotation argument |
 | `FP3081` | `compile` | Unknown annotation element |

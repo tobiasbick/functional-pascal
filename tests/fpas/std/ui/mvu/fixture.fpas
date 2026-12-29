@@ -42,26 +42,41 @@ begin
   return Execute;
 end function;
 
-function Update(Model: int64; Value: Message): Transition;
+pure function Reduce(Model: int64; Value: Message): int64;
 begin
   case Value of
     when Message.Add(const Amount: int64):
-      return Transition(Model := Model + Amount);
+      return Model + Amount;
+    when Message.Show(_):
+      return Model + 1;
+    when Message.Exit:
+      return Model + 100;
+    when Message.Load(_, _), Message.Cancel(_):
+      return Model;
+  end case;
+end function;
+
+function Update(Model: int64; Value: Message): Transition;
+begin
+  const Next: int64 := Reduce(Model, Value);
+  case Value of
+    when Message.Add(_):
+      return Transition(Model := Next);
     when Message.Load(const Id: string, const Amount: int64):
       const Work: Command := Command.Start(Id, Load(Amount));
-      return Transition(Model := Model, Commands := [Work]);
+      return Transition(Model := Next, Commands := [Work]);
     when Message.Cancel(const Id: string):
       const Cancel: Command := Command.Cancel(Id);
-      return Transition(Model := Model, Commands := [Cancel]);
+      return Transition(Model := Next, Commands := [Cancel]);
     when Message.Show(const Title: string):
       const Request: HostRequest := HostRequest.Custom(Title);
       const Show: Command := Command.Host(Request);
-      return Transition(Model := Model + 1, Commands := [Show]);
+      return Transition(Model := Next, Commands := [Show]);
     when Message.Exit:
       const Request: HostRequest := HostRequest.Control(Mvu.HostAction.Close);
       const Exit: Command := Command.Host(Request);
       const Skipped: Command := Command.Start('skipped', Load(9));
-      return Transition(Model := Model + 100, Commands := [Exit, Skipped]);
+      return Transition(Model := Next, Commands := [Exit, Skipped]);
   end case;
 end function;
 

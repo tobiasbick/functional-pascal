@@ -8,6 +8,7 @@ uses Std.Ui.Gui.Code as Code;
 uses Std.Ui.Gui.Mapping as Mapping;
 uses Std.Ui.Gui.Views as Gui;
 
+uses Gui.Host.Core as Core;
 uses Gui.Host.Cui as Raw;
 uses Gui.Host.Editors as Editors;
 uses Gui.Rendering.Frame as Render;
@@ -73,31 +74,6 @@ procedure Mouse(
   Down: boolean
 ) external Cui name 'cui_input_mouse_button';
 
-@C.Layout
-type Platform = record
-  // Test result storage.
-  public User: cpointer of C.Untyped;
-  // Clipboard writer.
-  public WriteText: cpointer of procedure(User: cpointer of C.Untyped; Value: cpointer of C.Char);
-  // Unused CUI hook.
-  public ReadText: option of cpointer of C.Untyped := None;
-  // Unused CUI hook.
-  public Cursor: option of cpointer of C.Untyped := None;
-  // Unused CUI hook.
-  public Caret: option of cpointer of C.Untyped := None;
-  // Unused CUI hook.
-  public Emoji: option of cpointer of C.Untyped := None;
-  // Unused CUI hook.
-  public WindowFrame: option of cpointer of C.Untyped := None;
-  // Unused CUI hook.
-  public WindowButton: option of cpointer of C.Untyped := None;
-end record;
-
-procedure Install(
-  Ui: Raw.Context;
-  Hooks: cpointer of Platform
-) external Cui name 'cui_set_platform';
-
 const Source: string := 'alpha'#10'beta'#10;
 
 procedure CopyText(User: cpointer of C.Untyped; Value: cpointer of C.Char);
@@ -114,9 +90,15 @@ begin
   Size(Ui, 800.0, 720.0, 1.0);
   using const Count: C.Block of int64 := C.Allocate(1);
   Count.Store(0, 0);
-  using const Hooks: C.Block of Platform := C.Allocate(1);
-  Hooks.Store(0, Platform(User := C.Erase(Count.Address()), WriteText := C.Callback(CopyText)));
-  Install(Ui, Hooks.Address());
+  using const Hooks: C.Block of Core.PlatformIface := C.Allocate(1);
+  Hooks.Store(
+    0,
+    Core.PlatformIface(
+      User := Some(C.Erase(Count.Address())),
+      SetClipboard := Some(C.Callback(CopyText))
+    )
+  );
+  Core.SetPlatform(Ui, Some(Hooks.Address()));
   var Buffers: Editors.Table := Editors.Open();
   const Item: View := View.CodeBlock(
     'sample',

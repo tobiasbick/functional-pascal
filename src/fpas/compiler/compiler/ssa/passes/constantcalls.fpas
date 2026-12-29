@@ -1,0 +1,161 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler/native-backend.md#scalar-ssa)
+
+unit Compiler.Ssa.Passes.ConstantCalls;
+
+uses Compiler.Ssa.Model as Ssa;
+uses Compiler.Ssa.Opcodes as Op;
+uses Compiler.Ssa.Passes.ConstantEvaluation as Evaluation;
+uses Compiler.Ssa.Program as Program;
+uses Compiler.Ssa.Scratch as Scratch;
+uses Runtime.Memory as Mem;
+
+const MaxValues: int64 := 128;
+const MaxSteps: int64 := 512;
+
+function Supported(TypeId: uint64): boolean;
+begin
+  return Op.IsMachineInt(TypeId) or (TypeId = Op.TypeBoolean);
+end function;
+
+// A call is a constant only after its executed path returns successfully.
+// Unsupported operations, checks, nested calls and exhausted budgets keep the original call.
+function Execute(
+  Graph: Ssa.Graph;
+  Kinds: Mem.Address;
+  Values: Mem.Address;
+  Incoming: Mem.Address
+): Evaluation.Fact;
+begin
+  const Dynamic: Evaluation.Fact := Evaluation.Fact(Kind := Evaluation.FactVarying);
+  var Remaining: int64 := MaxSteps;
+  var Index: int64 := 0;
+  while Remaining > 0 do
+    const Body: Ssa.Block := Graph.Blocks[Index];
+    Remaining := Remaining - Body.Operations.Length() - 1;
+    if Remaining < 0 then
+      return Dynamic;
+    end if;
+
+    for Step: Ssa.Instruction in Body.Operations do
+      if (Step.Destination < 0) or not Supported(Graph.ValueTypes[Step.Destination]) then
+        return Dynamic;
+      end if;
+      var Value: Evaluation.Fact := Evaluation.StepResult(Graph, Step, Kinds, Values);
+      if (Step.Kind in [Op.IntegerDivide, Op.Modulo])
+        and (Graph.ValueTypes[Step.Destination] = Op.TypeUInt64)
+      then
+        const Left: uint64 := Scratch.GetU64(Values, Step.Inputs[0]);
+        const Right: uint64 := Scratch.GetU64(Values, Step.Inputs[1]);
+        if Right = 0 then
+          return Dynamic;
+        end if;
+
+        Value := Evaluation.Fact(
+          Kind := Evaluation.FactKnown,
+          Bits := if Step.Kind = Op.Modulo then
+            Left mod Right
+          else
+            Left div Right
+          end if
+        );
+      end if;
+
+      if Value.Kind <> Evaluation.FactKnown then
+        return Dynamic;
+      end if;
+
+      Mem.StoreU8(Kinds, cast Step.Destination as uint64, Evaluation.FactKnown);
+      Scratch.SetU64(Values, Step.Destination, Value.Bits);
+    end for;
+
+    var Arm: int64 := 0;
+    if Body.Terminator = Op.TermReturn then
+      return Evaluation.GetFact(Kinds, Values, Body.Operand);
+    elsif Body.Terminator = Op.TermBranch then
+      if Scratch.GetU64(Values, Body.Operand) = 0 then
+        Arm := 1;
+      end if;
+    elsif Body.Terminator <> Op.TermJump then
+      return Dynamic;
+    end if;
+
+    // Block parameters are assigned simultaneously, including loop-carried swaps.
+    const Edge: Ssa.Edge := Body.Edges[Arm];
+    Index := Edge.Target;
+    const Params: array of int64 := Graph.Blocks[Index].Parameters;
+    Remaining := Remaining - Params.Length();
+    if Remaining < 0 then
+      return Dynamic;
+    end if;
+
+    for I: int64 := 0 to Params.Length() - 1 do
+      Scratch.SetU64(Incoming, I, Scratch.GetU64(Values, Edge.Arguments[I]));
+    end for;
+
+    for I: int64 := 0 to Params.Length() - 1 do
+      Mem.StoreU8(Kinds, cast Params[I] as uint64, Evaluation.FactKnown);
+      Scratch.SetU64(Values, Params[I], Scratch.GetU64(Incoming, I));
+    end for;
+  end while;
+
+  return Dynamic;
+end function;
+
+// Evaluate a verified direct Call to Routines with the caller's Kinds and Bits tables.
+// Return a varying fact if the call must remain at runtime.
+public function Evaluate(
+  Routines: array of Program.Routine;
+  Call: Ssa.Instruction;
+  Kinds: Mem.Address;
+  Bits: Mem.Address
+): Evaluation.Fact;
+requires Call.Kind = Op.Call;
+begin
+  const Dynamic: Evaluation.Fact := Evaluation.Fact(Kind := Evaluation.FactVarying);
+  if (Call.Aux0 >= cast Routines.Length() as uint64)
+    or not Routines[cast Call.Aux0 as int64].PureScalar
+  then
+    return Dynamic;
+  end if;
+  const Graph: Ssa.Graph := Routines[cast Call.Aux0 as int64].Graph;
+  const Count: int64 := Graph.ValueTypes.Length();
+  if Graph.Runtime or Graph.Debugging or (Graph.CaptureCount <> 0) or (Graph.Slots.Length() > 0)
+    or (Graph.Blocks.Length() = 0) or (Count = 0) or (Count > MaxValues) or not Supported(
+    Graph.ResultType
+  )
+    or (Graph.ParameterCount <> Call.Inputs.Length())
+    or (Graph.EntryTypes.Length() <> Graph.ParameterCount)
+    or (Graph.EntryRoles.Length() <> Graph.ParameterCount)
+    or (Graph.EntrySlots.Length() <> Graph.ParameterCount)
+    or (Call.Inputs.Length() <> Graph.Blocks[0].Parameters.Length())
+  then
+    return Dynamic;
+  end if;
+
+  for I: int64 := 0 to Call.Inputs.Length() - 1 do
+    if not Supported(Graph.EntryTypes[I]) or (Graph.EntryRoles[I] <> Op.RoleValue)
+      or (Graph.EntrySlots[I] >= 0)
+    then
+      return Dynamic;
+    end if;
+    const Value: Evaluation.Fact := Evaluation.GetFact(Kinds, Bits, Call.Inputs[I]);
+    if Value.Kind <> Evaluation.FactKnown then
+      return Value;
+    end if;
+  end for;
+
+  using const Storage: Scratch.Region := Scratch.Reserve(3 * Count);
+  const LocalKinds: Mem.Address := Storage.Base;
+  const LocalBits: Mem.Address := Scratch.Slice(Storage, Count, Count);
+  const Incoming: Mem.Address := Scratch.Slice(Storage, Count * 2, Count);
+  for I: int64 := 0 to Call.Inputs.Length() - 1 do
+    const Id: int64 := Graph.Blocks[0].Parameters[I];
+    Mem.StoreU8(LocalKinds, cast Id as uint64, Evaluation.FactKnown);
+    Scratch.SetU64(LocalBits, Id, Scratch.GetU64(Bits, Call.Inputs[I]));
+  end for;
+
+  return Execute(Graph, LocalKinds, LocalBits, Incoming);
+end function;
+
+end unit;
+

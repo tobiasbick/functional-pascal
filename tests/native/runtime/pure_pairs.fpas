@@ -1,0 +1,126 @@
+// [Documentation](../../../docs/pascal/language/functions/pure.md)
+
+program PurePairs;
+
+uses Std.Console as Console;
+uses Std.Math as Math;
+uses Std.Math.Integer as Integer;
+uses Std.Process as Process;
+
+var Trace: int64 := 0;
+
+function Counted(Value: uint64; Digit: int64): uint64;
+begin
+  Trace := Trace * 10 + Digit;
+  return Value;
+end function;
+
+type Guard = record
+  // Marker that identifies this resource in the release trace.
+  public Label: string;
+
+  // Write the label of Self when the enclosing scope releases it.
+  release procedure Drop(Self: Guard);
+  begin
+    Console.WriteLn(Self.Label);
+  end procedure;
+end record;
+
+pure function Quotient(Value: int64): int64;
+begin
+  return 42 div Value;
+end function;
+
+pure function Increment(Value: int64): int64;
+begin
+  return Value + 1;
+end function;
+
+pure function Twice(Value: float64): float64;
+begin
+  return Value * 2.0;
+end function;
+
+pure function Fail(Value: int64): int64;
+begin
+  if Value = 6 then
+    panic('first failure');
+  end if;
+
+  return Value;
+end function;
+
+pure function Positive(Value: int64): int64;
+ensures (Answer: int64): Answer > 0;
+begin
+  return Value;
+end function;
+
+pure function Pending(Wait: boolean): int64;
+begin
+  while Wait do
+    null;
+  end while;
+
+  return 1;
+end function;
+
+pure function Validate(Value: uint64): result of (uint64, string);
+begin
+  return if Value = 6 then
+    Ok(Value)
+  else
+    Error('input')
+  end if;
+end function;
+
+function Observe(Mode: string): result of (uint64, string);
+begin
+  using const First: Guard := Guard(Label := 'first');
+  const Left: uint64 := Counted(48, 1);
+  const Right: uint64 := Counted(18, 2);
+  const Value: uint64 := Integer.Gcd(Left, Right);
+  using const Second: Guard := Guard(Label := 'second');
+  if (Trace <> 12) or (Value <> 6) then
+    panic('argument order');
+  end if;
+
+  Console.WriteLn('before');
+  const N: int64 := cast Value as int64;
+  if Mode = 'overflow' then
+    discard Increment(9223372036854775807);
+  elsif Mode = 'division' then
+    discard Quotient(N - 6);
+  elsif Mode = 'panic' then
+    discard Fail(N);
+  elsif Mode = 'post' then
+    discard Positive(N - 6);
+  elsif Mode = 'infinity' then
+    discard Twice(Math.MaxFinite);
+  elsif Mode = 'wait' then
+    discard Pending(N = 6);
+  elsif Mode = 'error' then
+    return Ok(try Validate(0));
+  else
+    return Ok(try Validate(Value));
+  end if;
+
+  panic('second failure');
+end function;
+
+begin
+  const Mode: string := Process.Arguments()[0];
+  const Answer: result of (uint64, string) := Observe(Mode);
+  if Mode = 'error' then
+    if Answer <> Error('input') then
+      panic('changed error');
+    end if;
+  elsif Answer <> Ok(6) then
+    panic('changed result');
+  end if;
+
+  Console.WriteLn('after');
+end;
+
+end program;
+

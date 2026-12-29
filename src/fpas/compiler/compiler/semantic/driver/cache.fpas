@@ -11,6 +11,7 @@ uses Compiler.Semantic.Driver.Cache.Identities as Ids;
 uses Compiler.Semantic.Driver.Cache.Summary as Summary;
 uses Compiler.Semantic.Driver.Cache.Surface as Surface;
 uses Compiler.Semantic.Driver.Cache.Syntax as Tree;
+uses Compiler.Semantic.Flow.Effects.Conditional as Conditional;
 uses Compiler.Semantic.Model as Model;
 uses Compiler.Source.Directives as Directives;
 uses Compiler.Source.Files.Fingerprints as Fingerprints;
@@ -159,9 +160,7 @@ begin
   return Wire.Finish(Output);
 end function;
 
-// Fingerprint the exported flow facts of Item.
-public function ExportFlowDigest(Item: Model.UnitSemantics): array of uint8;
-ensures (Out: array of uint8): Out.Length() = DigestLength;
+function FlowDigest(Item: Model.FlowSummary): array of uint8;
 begin
   var Output: Wire.Writer := Wire.Writer();
   Wire.Numbers(var Output, Item.NoReturnFacts);
@@ -170,6 +169,7 @@ begin
     Wire.Number(var Output, Eff.Slot);
     Wire.Number(var Output, Eff.Bits);
     Wire.Numbers(var Output, Eff.WrittenSlots);
+    Wire.Numbers(var Output, Eff.CallbackSlots);
     Wire.Text(var Output, Eff.Restriction);
   end for;
 
@@ -181,6 +181,20 @@ begin
 
   Wire.Flag(var Output, Item.HasParallel);
   return Fingerprints.ContentDigest(Wire.Finish(Output));
+end function;
+
+// Fingerprint the exported flow facts of Item.
+public function ExportFlowDigest(Item: Model.UnitSemantics): array of uint8;
+ensures (Out: array of uint8): Out.Length() = DigestLength;
+begin
+  return FlowDigest(
+    Model.FlowSummary(
+      NoReturnFacts := Item.NoReturnFacts,
+      ExportEffects := Item.ExportEffects,
+      ExportIndirects := Item.ExportIndirects,
+      HasParallel := Item.HasParallel
+    )
+  );
 end function;
 
 // Fingerprint Item's exported generic bodies and transitive generic imports, or return empty bytes
@@ -441,13 +455,51 @@ begin
   return Summary.HasValidatedStamp(Bytes);
 end function;
 
-// Decode a unit's cached flow-validation summary from Bytes.
+// Decode Bytes within InterfaceLimit. Refuse summaries whose exported facts
+// no longer match their fingerprint, even when the fields are well formed.
 public function DecodeSummary(
   Bytes: array of uint8;
   InterfaceLimit: int64
 ): option of Model.FlowSummary;
 begin
-  return Summary.Decode(Bytes, InterfaceLimit);
+  const Decoded: Model.FlowSummary := try Summary.Decode(Bytes, InterfaceLimit);
+  if FlowDigest(Decoded) <> Decoded.ExportFlowDigest then
+    return None;
+  end if;
+
+  return Some(Decoded);
+end function;
+
+// Validate Bytes against the restored declarations of Item in State. Return None
+// if a write or callback slot is missing, misplaced or out of range.
+public function ValidatedSummary(
+  State: Model.WorkspaceSemantics;
+  Item: Model.UnitSemantics;
+  Bytes: array of uint8
+): option of Model.FlowSummary;
+begin
+  const Data: Model.FlowSummary := try DecodeSummary(Bytes, Item.InterfaceSymbols);
+  for Fact: Model.SymbolEffect in Data.ExportEffects do
+    if (Fact.CallbackSlots.Length() = 0) and (Fact.WrittenSlots.Length() = 0) then
+      continue;
+    end if;
+    const Routine: Model.Symbol := Model.SymbolAt(State, Item.Symbols[Fact.Slot]);
+    for Slot: int64 in Fact.WrittenSlots do
+      if Slot >= Routine.Parameters.Length() then
+        return None;
+      end if;
+    end for;
+
+    if (Fact.CallbackSlots.Length() > 0) and (Conditional.Positions(
+      State,
+      Routine
+    ) <> Fact.CallbackSlots)
+    then
+      return None;
+    end if;
+  end for;
+
+  return Some(Data);
 end function;
 
 // Apply a decoded flow-validation summary to Item and its interface symbols.

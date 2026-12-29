@@ -649,9 +649,11 @@ end procedure;
 procedure ProfilesFpasmAndLineInput();
 begin
   CheckProfiles(
-    ['wire', 'fpasm', 'casts', 'atomics', 'io-workers', 'lines'],
+    ['wire', 'pure', 'fpasm', 'casts', 'atomics', 'io-workers', 'lines'],
     [
       'wire': '1318794818',
+      'pure': '10904584',
+      'pure-constants': '134225920',
       'fpasm-portable': '1048448',
       'fpasm-scalar': '1048448',
       'fpasm-sse2': '1048448',

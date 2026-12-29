@@ -90,6 +90,9 @@ begin
   const Signed: int8 := -128;
   const Wide: uint128 := (cast 1 as uint128) shl 127;
   Assert.Equal(1, Bits.CountOnes(Signed));
+  Assert.Equal(1, Bits.CountOnes(cast -32768 as int16));
+  Assert.Equal(1, Bits.CountOnes(cast -2147483648 as int32));
+  Assert.Equal(1, Bits.CountOnes(cast -9223372036854775808 as int64));
   Assert.Equal(8, Bits.Length(Signed));
   Assert.Equal(8, Bits.CountOnes(cast -1 as int8));
   Assert.Equal(0, Bits.LeadingZeros(Signed));

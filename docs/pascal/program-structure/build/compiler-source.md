@@ -393,6 +393,7 @@ resolved references, and diagnostics.
 - [effects/sites.fpas](../../../../src/fpas/compiler/compiler/semantic/flow/effects/sites.fpas) Collects the explicit and implicit calls in routine bodies.
 - [effects/implied.fpas](../../../../src/fpas/compiler/compiler/semantic/flow/effects/implied.fpas) Resolves implicit calls for each instance of a generic routine.
 - [effects/propagation.fpas](../../../../src/fpas/compiler/compiler/semantic/flow/effects/propagation.fpas) Propagates effects through the call graph and checks contract clauses.
+- [effects/conditional.fpas](../../../../src/fpas/compiler/compiler/semantic/flow/effects/conditional.fpas) Checks generic callback requirements against the arguments of each call.
 - [effects/purity.fpas](../../../../src/fpas/compiler/compiler/semantic/flow/effects/purity.fpas) Verifies `pure function` declarations, closures, generic instantiations, value domain, and shortest call paths.
 - [rules.fpas](../../../../src/fpas/compiler/compiler/semantic/rules.fpas) Applies the value rules below to checked bodies and generic instances. Only `None`, empty collections and calls need checks for missing type context.
 - [rules/entries.fpas](../../../../src/fpas/compiler/compiler/semantic/rules/entries.fpas) Checks bindings to runtime entries.
@@ -460,6 +461,10 @@ The node table header stores the previous token's end and the current token's st
 [`check` and `build` share checked units](../cli/cache.md#incremental-builds) in `.fpunit` packages.
 Each analysis keeps the encoded body with its verified interface. SDK units share the archive buffer.
 The checker visits imports first. It propagates effects and compares export facts again before it saves new summaries.
+The [pure function checker](../../language/functions/pure.md) follows resolved calls, constants and checked inline callbacks.
+The contract and worker checks also track possible targets of indirect calls.
+The cache verifies the flow summary version, exported facts and parameter positions against the restored interface.
+If a callback requirement changes, the export fingerprint changes.
 Only matching transitive fingerprints permit reuse of return facts and generic validation results.
 If the public facts and generic dependencies stay the same, callers can keep their bodies undecoded.
 Explicit runtime builds use the [shared runtime cache](../cli/cache.md#runtime-unit-cache). Stage 1 checks runtime sources directly.

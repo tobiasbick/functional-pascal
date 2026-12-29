@@ -156,9 +156,13 @@ begin
         else
           Name + ' ' + Arguments[0]
         end if;
+        const Observed: string := case Captured.Status of
+          when Child.ExitStatus.Exited(const Code: int64): $"exit code {Code}";
+          when Child.ExitStatus.Signaled(const Number: uint64): $"signal {Number}";
+        end case;
         Assert.Fail(
-          Invocation + ' returned an unexpected exit status, expected ' +
-          Digits(cast Expected as uint64) + #10 + Output + Diagnostic
+          Invocation + $" returned {Observed}, expected exit code {Expected}" + #10 +
+          Output + Diagnostic
         );
       end if;
 

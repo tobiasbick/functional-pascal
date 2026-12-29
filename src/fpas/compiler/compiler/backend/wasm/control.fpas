@@ -2,6 +2,8 @@
 
 unit Compiler.Backend.Wasm.Control;
 
+uses Std.Text.Format as Format;
+
 uses Compiler.Backend.Code.Buffer as Buffer;
 uses Compiler.Backend.Wasm.Binary as Binary;
 uses Compiler.Backend.Wasm.Calls as Calls;
@@ -10,7 +12,6 @@ uses Compiler.Backend.Wasm.Numbers as Numbers;
 uses Compiler.Backend.Wasm.Owners as Owners;
 uses Compiler.Backend.Wasm.Roots as Roots;
 uses Compiler.Backend.Wasm.Scalar as Scalar;
-uses Compiler.Source.Diagnostics as Diagnostics;
 uses Compiler.Ssa.ControlFlow as Flow;
 uses Compiler.Ssa.Model as Ssa;
 uses Compiler.Ssa.Opcodes as Op;
@@ -212,7 +213,7 @@ begin
 
     if not Scalar.Emit(Out, Layout.Graph, Step, Layout.Functions) then
       if M.Unsupported = '' then
-        M.Unsupported := Diagnostics.FormatDecimal(cast Step.Kind as int64);
+        M.Unsupported := Format.UInt64(Step.Kind, Format.Radix.Decimal);
       end if;
 
       return false;
@@ -275,7 +276,7 @@ begin
     when Op.TermRawAbort:
       M.Fail(Out, 'runtime aborted');
     else
-      M.Unsupported := 'terminator ' + Diagnostics.FormatDecimal(cast Block.Terminator as int64);
+      M.Unsupported := 'terminator ' + Format.UInt64(Block.Terminator, Format.Radix.Decimal);
       return false;
   end case;
 

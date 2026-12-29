@@ -42,6 +42,14 @@ Each `.fpunit` file contains a header, five optional section ranges, the section
 | `3` | `Body` | On demand | Checked body and full syntax tree for diagnostics, `fpas query`, `fpas lint`, and refactoring |
 | `4` | `Specs` | Lazy | Cached generic specialization bundles encoded by [unitspecs.fpas](../../../../src/fpas/compiler/compiler/ssa/unitspecs.fpas) |
 
+### Flow summaries
+
+The interface payload stores a versioned [flow summary](../../../../src/fpas/compiler/compiler/semantic/driver/cache/summary.fpas).
+The validation stamp distinguishes a verified empty effect set from missing information.
+An exported symbol can record forbidden effects, writable parameter positions and the callback positions required for a pure call.
+The positions use declaration order. The export fingerprint covers both lists.
+When the summary fails validation, the checker analyzes the body again before it uses the guarantee.
+
 ## `.fplib` layout (library or standard library archive)
 
 A `.fplib` file bundles multiple `.fpunit` payloads and their project metadata into one indexed archive.

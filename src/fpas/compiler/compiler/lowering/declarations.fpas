@@ -279,7 +279,12 @@ begin
   return ArrayList.Finish(Slots);
 end function;
 
-procedure AnnotateRoutine(Tree: Syntax.Pool; Marks: Annotations.Markers; Slot: int64; Name: string);
+procedure AnnotateRoutine(
+  Tree: Syntax.Pool;
+  Marks: Annotations.Markers;
+  Slot: int64;
+  NodeId: int64
+);
 begin
   const SourceBytes: array of uint8 := SourceOrigin.Document().Text;
   var Entries: array of Arguments.Application := Marks.Values;
@@ -323,10 +328,11 @@ begin
     end with;
   end for;
 
+  const Entry: Sem.Symbol := Sem.SymbolAt(Context.Workspace(), Context.Declaration(NodeId));
   Annotations.RegisterRoutine(
     Marks with
       Values := Entries;
-    end with, Slot, Name
+    end with, Slot, Entry.Name, Entry.TypeId
   );
 end procedure;
 
@@ -585,7 +591,7 @@ begin
           const SavedLoops: Loops.LoopState := Loops.SuspendLoops();
           Routines.EmitDeclaration(FullTree, Item, '', Slot, SaveError);
           if Markers.Present and (Item.Tag <> Nodes.Kind.CImport) then
-            AnnotateRoutine(FullTree, Markers, Slot, Item.Name);
+            AnnotateRoutine(FullTree, Markers, Slot, NodeId);
           end if;
 
           Loops.ResumeLoops(SavedLoops);

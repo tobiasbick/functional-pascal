@@ -233,7 +233,8 @@ public const EffectMutableGlobalWrite: int64 := 128;
 public const EffectNondeterministic: int64 := 256;
 public const EffectRawOrAtomic: int64 := 512;
 public const EffectForeignCall: int64 := 1024;
-public const EffectImpureConst: int64 := 2048;
+// Effects that prevent a proof, independent of the conservative contract call graph.
+public const EffectForbidden: int64 := 2048;
 public const EffectEscapeOrIdentity: int64 := 4096;
 
 // Cached transitive effect bits for one interface symbol in a unit.
@@ -244,6 +245,8 @@ public type SymbolEffect = record
   public Bits: int64 := 0;
   // Positions of writable parameters that the routine can change.
   public WrittenSlots: array of int64 := [];
+  // Non-escaping callback parameters that a verified generic body invokes.
+  public CallbackSlots: array of int64 := [];
   // Parallel restriction label when EffectRestricted is set, or empty.
   public Restriction: string := '';
 end record;

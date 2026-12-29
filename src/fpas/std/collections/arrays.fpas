@@ -27,14 +27,32 @@ end function;
 public function Filter of T(Items: array of T; Match: function(Item: T): boolean): array of T;
 ensures (Output: array of T): Output.Length() <= Items.Length();
 begin
-  var Output: ArrayList.Buffer of T := ArrayList.Empty();
+  var Output: array of T := [];
+  var Count: int64 := 0;
   for Item: T in Items do
     if Match(Item) then
-      ArrayList.Append(var Output, Item);
+      if Count = Output.Length() then
+        const Remaining: int64 := Items.Length() - Count;
+        const Extra: int64 := if Count = 0 then
+          1
+        elsif Count < Remaining then
+          Count
+        else
+          Remaining
+        end if;
+        Output := Output + array.CreateFilled(Extra, Item);
+      end if;
+
+      Output[Count] := Item;
+      Count := Count + 1;
     end if;
   end for;
 
-  return ArrayList.Finish(Output);
+  return if Count = Output.Length() then
+    Output
+  else
+    Output[0..Count - 1]
+  end if;
 end function;
 
 function MatchIndex of T(Items: array of T; Match: function(Item: T): boolean): int64;

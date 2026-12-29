@@ -5,6 +5,7 @@ unit Compiler.Backend.Wasm.Kernels;
 uses Compiler.Backend.Code.Buffer as Buffer;
 uses Compiler.Backend.Wasm.Machine as M;
 uses Compiler.Backend.Wasm.Simd as Simd;
+uses Compiler.Source.DiagnosticCodes as Codes;
 uses Compiler.Source.Target as TargetInfo;
 uses Compiler.Ssa.Model as Ssa;
 uses Compiler.Ssa.Opcodes as Op;
@@ -365,7 +366,7 @@ begin
       Buffer.Byte(Out, $83);
       M.I64(Out, Mask);
       Buffer.Byte(Out, $51);
-      M.Guard(Out, 'FP5101: non-finite floating point result');
+      M.Guard(Out, Codes.InvalidValue + ': non-finite floating point result');
     when Op.KernelFloat:
       const Single: boolean := Graph.ValueTypes[Args[0]] = Op.TypeFloat32;
       for V: int64 in Args do

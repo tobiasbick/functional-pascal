@@ -47,6 +47,8 @@ public type Routine = record
   public Source: Origin.SourceLocation;
   // Image function index of the routine.
   public Slot: int64;
+  // Checked signature, including the purity of nested function types.
+  public TypeId: int64;
   // Reflection site ID for the routine annotations.
   public Site: int64;
   // Applications with compiled argument-binding wrappers.
@@ -153,9 +155,8 @@ begin
   end for;
 end procedure;
 
-// Attach Marks to routine Slot and add retained metadata for root-project routine Name to the
-// catalog.
-public procedure RegisterRoutine(Marks: Markers; Slot: int64; Name: string);
+// Attach Marks to routine Slot. Retain Name and its checked TypeId in the root project's catalog.
+public procedure RegisterRoutine(Marks: Markers; Slot: int64; Name: string; TypeId: int64);
 begin
   Attach(Marks, Slot, Arguments.OnRoutine, '', true);
   const Site: int64 := FindSite(Slot, Arguments.OnRoutine, '');
@@ -172,7 +173,7 @@ begin
   Catalog := Catalog + [
     Routine(
       Name := Units.ScopedName(Name), Source := Origin.PositionAt(Marks.Position),
-      Slot := Slot, Site := Site, Bindings := Bindings
+      Slot := Slot, TypeId := TypeId, Site := Site, Bindings := Bindings
     )
   ];
 end procedure;

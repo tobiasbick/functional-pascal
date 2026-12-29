@@ -153,7 +153,7 @@ begin
   var Out: Ssa.Graph := LowerMathIntrinsics(Prog, Graph, Index);
   Out := TailCalls.Optimize(Out, Index);
   Out := Enumerations.Optimize(Prog, Out);
-  Out := Propagation.Optimize(Out);
+  Out := Propagation.OptimizeCalls(Out, Prog.Routines);
   Out := Simplify.Optimize(Out);
   var CseChanged: boolean := false;
   Out := Cse.OptimizeForModule(Prog, Out, var CseChanged);

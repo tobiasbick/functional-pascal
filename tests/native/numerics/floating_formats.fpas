@@ -5,18 +5,33 @@ program FloatingFormats;
 uses Std.Math as Numbers;
 uses Std.Process as Process;
 
-#if target.os = 'linux'
 library Math
+  windows 'ucrtbase.dll';
   linux 'libm.so.6';
 end library;
 
+#if target.os = 'windows'
+const RoundUp: int32 := 512;
+#else
+const RoundUp: int32 := 2048;
+#endif
 function SetRounding(Mode: int32): int32 external Math name 'fesetround';
 
 function NearbyInteger(Value: float64): float64 external Math name 'nearbyint';
 
+pure function AddHalf(HalfAtOne: float64): float64;
+begin
+  return 1.0 + HalfAtOne;
+end function;
+
+pure function ConvertTie(IntegerTie: int64): float64;
+begin
+  return cast IntegerTie as float64;
+end function;
+
 procedure CheckDoubleRounding(HalfAtOne: float64; IntegerTie: int64);
 begin
-  if (1.0 + HalfAtOne <> 1.0) or (cast IntegerTie as float64 <> 9007199254740992.0) then
+  if (AddHalf(HalfAtOne) <> 1.0) or (ConvertTie(IntegerTie) <> 9007199254740992.0) then
     panic('Native float64 did not round ties to even');
   end if;
 
@@ -24,28 +39,28 @@ begin
     panic('Native float64 did not preserve the foreign rounding mode');
   end if;
 end procedure;
-#endif
-function HalfSum(Value: float16): float16;
+
+pure function HalfSum(Value: float16): float16;
 begin
   return Value + Value;
 end function;
 
-function QuadDivide(Value: float128; Divisor: float128): float128;
+pure function QuadDivide(Value: float128; Divisor: float128): float128;
 begin
   return Value / Divisor;
 end function;
 
-function DecimalDivide(Value: decimal; Divisor: decimal): decimal;
+pure function DecimalDivide(Value: decimal; Divisor: decimal): decimal;
 begin
   return Value / Divisor;
 end function;
 
-function DecimalMultiply(Value: decimal; Factor: decimal): decimal;
+pure function DecimalMultiply(Value: decimal; Factor: decimal): decimal;
 begin
   return Value * Factor;
 end function;
 
-function Narrow(Value: float32): float16;
+pure function Narrow(Value: float32): float16;
 begin
   return cast Value as float16;
 end function;
@@ -133,9 +148,8 @@ begin
       0.000000178813934326171875
     );
     CheckSingleOperations(5.0, 3.0);
-    #if target.os = 'linux'
     // FE_UPWARD changes MXCSR. FPAS arithmetic must still round ties to even.
-    if SetRounding(2048) <> cast 0 as int32 then
+    if SetRounding(RoundUp) <> cast 0 as int32 then
       panic('Could not set the rounding mode');
     end if;
 
@@ -152,7 +166,7 @@ begin
     if SetRounding(0) <> cast 0 as int32 then
       panic('Could not restore the rounding mode');
     end if;
-    #endif
+
     CheckDecimalOrder(1000.0, 999.9, 0.0);
     CheckDecimalOrder(1.0e100, 1.0e-100, 0.0);
   end if;

@@ -3,11 +3,11 @@
 unit Compiler.Backend.Wasm.Machine;
 
 uses Std.Io.Fs.Path as Paths;
+uses Std.Text.Format as Format;
 uses Std.Text.Utf8 as Utf8;
 
 uses Compiler.Backend.Code.Buffer as Buffer;
 uses Compiler.Backend.Wasm.Binary as Binary;
-uses Compiler.Source.Diagnostics as Diagnostics;
 uses Compiler.Source.Target as TargetInfo;
 uses Compiler.Ssa.Model as Ssa;
 uses Compiler.Ssa.Opcodes as Op;
@@ -194,7 +194,7 @@ begin
     Prefix := Paths.Name(
       Utf8.Decode(Image.Strings[cast Trace.Path as int64]).Unwrap(),
       Paths.NativeStyle()
-    ) + ':' + Diagnostics.FormatDecimal(cast Trace.Line as int64) + ': ';
+    ) + ':' + Format.UInt64(Trace.Line, Format.Radix.Decimal) + ': ';
   end for;
 
   return Prefix + Utf8.Decode(Image.Strings[cast Fn.Name as int64]).Unwrap() + ': ';

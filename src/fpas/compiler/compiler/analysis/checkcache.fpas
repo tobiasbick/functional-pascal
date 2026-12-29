@@ -36,7 +36,7 @@ uses Compiler.Workspace.Store as Workspace;
 public const Suffix: string := '.fpunit';
 
 // Payload format version for checked unit cache entries and prebuilt std.units bundles.
-public const PayloadVersion: string := '23';
+public const PayloadVersion: string := '24';
 
 type UnitMeta = record
   public Cache: Session := Session();
@@ -1055,7 +1055,7 @@ begin
     var DecodedSummary: option of Model.FlowSummary := None;
     if Restored then
       Item.PendingBody := Saved.Body;
-      DecodedSummary := SemanticCache.DecodeSummary(Saved.SummaryBytes, Item.InterfaceSymbols);
+      DecodedSummary := SemanticCache.ValidatedSummary(State, Item, Saved.SummaryBytes);
       Inputs.OnActivity('phase.started', 'Reuse', Path, Position, Total);
     else
       if (Item.Source.Heading.Kind = Nodes.FileKind.UnitFile)

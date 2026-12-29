@@ -1,0 +1,41 @@
+// [Documentation](../../../../docs/pascal/language/functions/pure.md)
+
+unit Tests.Fpas.Compiler.Unit.PureSource;
+
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+uses Compiler.Source.Diagnostics as Diagnostics;
+uses Compiler.Source.Scanner.Lexeme as Lexeme;
+
+pure function Position(Text: array of uint8; At: int64): Diagnostics.Location;
+begin
+  return Diagnostics.Locate('input', Text, At);
+end function;
+
+@Test.Fact
+procedure ResolvesBytePositionsAroundAllLineEndings();
+begin
+  const Text: array of uint8 := 'a'#13'b'#10'c'#13#10'd'.ToUtf8Bytes();
+  const Lines: array of int64 := [1, 1, 2, 2, 3, 3, 4, 4, 4];
+  const Columns: array of int64 := [1, 2, 1, 2, 1, 2, 1, 1, 2];
+  for Offset: int64 := 0 to Text.Length() do
+    const Site: Diagnostics.Location := Position(Text, Offset);
+    Assert.Equal('input', Site.FilePath);
+    Assert.Equal(Lines[Offset], Site.Line);
+    Assert.Equal(Columns[Offset], Site.Column);
+  end for;
+end procedure;
+
+@Test.Fact
+procedure ChecksDigitBoundariesThroughAPureCallback();
+begin
+  const Digit: pure function(Code: int64): boolean := Lexeme.IsDigit;
+  Assert.IsFalse(Digit(47));
+  Assert.IsTrue(Digit(48));
+  Assert.IsTrue(Digit(57));
+  Assert.IsFalse(Digit(58));
+end procedure;
+
+end unit;
+

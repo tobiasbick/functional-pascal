@@ -97,7 +97,10 @@ and `GetSignatureId()` identify a routine. Use the annotation lookup methods to
 read its metadata.
 
 `RoutineInfo.AsCallable(Action.typeinfo)` returns `option of Action` when `Action`
-is a callable type. A routine with a different signature gives `None`.
+is a callable type. A routine with an incompatible signature gives `None`.
+The lookup checks [purity](../language/functions/pure.md) even when the machine representations match.
+An ordinary type accepts a pure routine. A pure type requires a verified pure routine.
+Nested function types must match exactly. Parameter names can differ.
 
 To bind arguments, declare an annotation with no elements. Apply
 `@Reflect.Retention(Reflect.RetentionPolicy.Runtime)`,

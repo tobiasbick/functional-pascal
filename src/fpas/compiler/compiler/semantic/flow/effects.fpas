@@ -23,29 +23,25 @@ begin
   ];
 end function;
 
-function IsHost(State: Model.WorkspaceSemantics; Callee: Model.Expression): boolean;
+// Classify resolved operations only. New intrinsics require an explicit review.
+// The generator callback has a separate indirect-call check.
+function ValueOperation(UnitName: string; Name: string): boolean;
 begin
-  if Interop.PointerSignature(State, Callee.TypeId) <> Types.Pending then
-    return true;
-  end if;
-
-  if Callee.SymbolId >= 0 then
-    const Entry: Model.Symbol := Model.SymbolAt(State, Callee.SymbolId);
-    if Entry.Kind = Model.SymbolKind.CImport then
-      return true;
-    end if;
-  end if;
-
-  if Callee.BuiltinUnit = 'Std.Io.Fs.Native' then
-    return Callee.BuiltinName <> 'SliceBytes';
-  end if;
-
-  return (Callee.BuiltinUnit <> '') and not (Callee.BuiltinUnit in [
-    'value',
-    'array',
-    'Std.Collections.Native',
-    'Std.Reflection.Native'
-  ]);
+  return case UnitName of
+    when '': Name in ['', 'Some', 'Ok', 'Error'];
+    when 'value': Name in [
+      'FromCodePoint', 'ToUtf8Bytes', 'Length', 'Unwrap', 'IsOk',
+      'GetAnnotation', 'GetAnnotations', 'AsCallable'
+    ];
+    when 'array': Name in ['CreateFilled', 'Generate', 'GenerateParallel'];
+    when 'Std.Collections.Native': Name in [
+      'Array_SliceCopy', 'Dictionary_Lookup', 'Dictionary_Remove', 'String_Hash',
+      'String_FromUtf8', 'String_TryFromUtf8'
+    ];
+    when 'Std.Io.Fs.Native': Name = 'SliceBytes';
+    when 'Std.Reflection.Native': Name = 'GetRoutines';
+    else false;
+  end case;
 end function;
 
 function EffectLabel(State: Model.WorkspaceSemantics; Callee: Model.Expression): string;
@@ -136,9 +132,11 @@ begin
   end if;
 
   const Name: string := Callee.BuiltinName;
+  if ValueOperation(Callee.BuiltinUnit, Name) then
+    return 0;
+  end if;
+
   case Callee.BuiltinUnit of
-    when '', 'value', 'array', 'Std.Collections.Native', 'Std.Reflection.Native':
-      return 0;
     when 'Std.Memory.Native':
       return Model.EffectEscapeOrIdentity or Model.EffectMayPerformIo;
     when 'Std.Execution.Native':
@@ -149,12 +147,6 @@ begin
     when 'Std.Process.Native':
       if Name in ['WallClock', 'Environment'] then
         return Model.EffectNondeterministic or Model.EffectMayPerformIo;
-      end if;
-
-      return Model.EffectMayPerformIo;
-    when 'Std.Io.Fs.Native':
-      if Name = 'SliceBytes' then
-        return 0;
       end if;
 
       return Model.EffectMayPerformIo;
@@ -214,10 +206,10 @@ public procedure Observe(
 );
 begin
   const Called: Nodes.Node := Model.NodeAt(UnitData, CalledId);
-  if IsHost(State, Callee) then
+  const Mask: int64 := FactMask(State, Callee);
+  if Mask <> 0 then
     const Where: Nodes.Span := Model.NameRange(Called);
     const Effect: string := EffectLabel(State, Callee);
-    const Mask: int64 := FactMask(State, Callee);
     UnitData.HostEffects := UnitData.HostEffects + [
       Model.EffectUse(
         Owner := Scope.Owner,

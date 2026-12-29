@@ -114,7 +114,9 @@ end procedure;
 
 function Clearing(Island: World.State; Pos: Tm.Cell): boolean;
 begin
-  return Paths.Dry(Island, Pos) and not Island.Tiles[Pos.Id()].Occupied
+  return Paths.Dry(Island, Pos) and not Island.Tiles[
+    Pos.Id()
+  ].Occupied and not Paths.OnRoad(Island, Pos)
     and (Island.Tiles[Pos.Id()].Trees = World.Cover.Bare);
 end function;
 

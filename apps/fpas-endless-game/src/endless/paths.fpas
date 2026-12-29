@@ -32,11 +32,8 @@ begin
   return (Rise >= -1) and (Rise <= 1);
 end function;
 
-// Three completed crossings establish a path. More crossings widen it.
-public const Established: int32 := 3;
-
-// The worn path reaches its full width after this many crossings.
-public const FullWear: int32 := 10;
+// Packed earth reaches its final width here. Traffic keeps counting.
+public const FullWear: int64 := 32;
 
 function Index(Pos: Tm.Cell): int64;
 begin
@@ -57,25 +54,61 @@ begin
   end if;
 end function;
 
-// Return the combined wear in both directions between A and B on Island.
-public function Traffic(Island: World.State; A: Tm.Cell; B: Tm.Cell): int32;
-ensures (N: int32): (N >= 0) and (N <= FullWear);
+// Return whether a walkable road links A and B on Island, even before its first use.
+public function Linked(Island: World.State; A: Tm.Cell; B: Tm.Cell): boolean;
 begin
-  const Id: int64 := Edge(A, B);
-  return if Id in Island.Wear then
-    Island.Wear[Id]
+  return (Island.Roads.Length() > 0) and CanStep(Island, A, B) and (Edge(A, B) in Island.Roads);
+end function;
+
+// Return whether Pos belongs to any road on Island.
+public function OnRoad(Island: World.State; Pos: Tm.Cell): boolean;
+begin
+  if Island.Roads.Length() > 0 then
+    for Near: Tm.Cell in World.IslandGrid().Neighbors(Pos) do
+      if Linked(Island, Pos, Near) then
+        return true;
+      end if;
+    end for;
+  end if;
+
+  return false;
+end function;
+
+// Return all completed crossings between A and B on Island, counting both directions.
+public function Traffic(Island: World.State; A: Tm.Cell; B: Tm.Cell): int64;
+ensures (N: int64): N >= 0;
+begin
+  return if Linked(Island, A, B) then
+    Island.Roads[Edge(A, B)].Passes
   else
     0
   end if;
 end function;
 
-// Record one completed stride on Island from A to B.
+// Return the degree of compaction of an earth road after Passes crossings.
+public function Compaction(Passes: int64): float64;
+requires Passes >= 0;
+ensures (Weight: float64): (Weight >= 0.0) and (Weight <= 1.0);
+begin
+  return if Passes >= FullWear then
+    1.0
+  else
+    cast Passes as float64 / cast FullWear as float64
+  end if;
+end function;
+
+// Count one completed stride on Island from A to B. Field work never creates a road.
 public procedure Cross(var Island: World.State; A: Tm.Cell; B: Tm.Cell);
 requires CanStep(Island, A, B);
 begin
-  const N: int32 := Traffic(Island, A, B);
-  if N < FullWear then
-    Island.Wear[Edge(A, B)] := N + 1;
+  if Linked(Island, A, B) then
+    const Id: int64 := Edge(A, B);
+    const Section: World.Road := Island.Roads[Id];
+    if Section.Passes < 9223372036854775807 then
+      Island.Roads[Id] := Section with
+        Passes := Section.Passes + 1;
+      end with;
+    end if;
   end if;
 end procedure;
 
@@ -90,10 +123,39 @@ begin
   return (A.Cost < B.Cost) or ((A.Cost = B.Cost) and (A.Sequence < B.Sequence));
 end function;
 
-// Find every route from Origin on Island in one pass, so an unreachable clearing never blocks work.
-public function Search(Island: World.State; Origin: Tm.Cell): Routes;
-requires Dry(Island, Origin);
-ensures (Map: Routes): Origin.Id() in Map.Parent;
+// A fresh road is preferable to a shortcut over grass. At forks, packed earth wins.
+function StepCost(Island: World.State; A: Tm.Cell; B: Tm.Cell; Laying: boolean): int64;
+begin
+  const Key: int64 := Edge(A, B);
+  if Key in Island.Roads then
+    const N: int64 := Island.Roads[Key].Passes;
+    return if N >= FullWear then
+      1
+    elsif N >= FullWear div 4 then
+      2
+    else
+      3
+    end if;
+  end if;
+
+  if Laying then
+    // Prefer a gentle ramp and go around a tree stand when there is room.
+    const Slope: int64 := if Island.Tiles[A.Id()].Elevation = Island.Tiles[B.Id()].Elevation then
+      0
+    else
+      3
+    end if;
+    return 8 + Slope + (if Island.Tiles[B.Id()].Trees <> World.Cover.Bare then
+      48
+    else
+      0
+    end if);
+  end if;
+
+  return 3 * Island.TotalCount() + 1;
+end function;
+
+function Find(Island: World.State; Origin: Tm.Cell; Laying: boolean): Routes;
 begin
   const Grid: Tm.Grid := World.IslandGrid();
   var Map: Routes := Routes(Parent := [Origin.Id(): Origin]);
@@ -112,13 +174,21 @@ begin
       if not CanStep(Island, Here.Pos, Pos) then
         continue;
       end if;
-      // Even the longest existing path costs less than one cross-country step.
-      const Wear: int32 := Traffic(Island, Here.Pos, Pos);
-      const Cost: int64 := Here.Cost + (if Wear >= Established then
-        1
+
+      if Laying and Island.Tiles[
+        Pos.Id()
+      ].Occupied and (Island.Tiles[Pos.Id()].Entrance = World.Door.NoneSet)
+      then
+        continue;
+      end if;
+
+      // A resident may approach a door, but should avoid walking through a house.
+      const Through: int64 := if (Here.Pos <> Origin) and Island.Tiles[Here.Pos.Id()].Occupied then
+        4 * Island.TotalCount() * Island.TotalCount()
       else
-        Island.TotalCount() + 2 - cast Wear as int64
-      end if);
+        0
+      end if;
+      const Cost: int64 := Here.Cost + Through + StepCost(Island, Here.Pos, Pos, Laying);
       if not (Pos.Id() in Costs) or (Cost < Costs[Pos.Id()]) then
         Costs[Pos.Id()] := Cost;
         Map.Parent[Pos.Id()] := Here.Pos;
@@ -130,6 +200,52 @@ begin
 
   return Map;
 end function;
+
+// Find every route from Origin on Island in one pass so an unreachable clearing never blocks work.
+public function Search(Island: World.State; Origin: Tm.Cell): Routes;
+requires Dry(Island, Origin);
+ensures (Map: Routes): Origin.Id() in Map.Parent;
+begin
+  return Find(Island, Origin, false);
+end function;
+
+// Connect completed doors on Island. Preserve traffic on surviving sections.
+// Build a whole route or none so that a flooded gap cannot leave a spur in a field.
+public procedure Rebuild(var Island: World.State);
+begin
+  const Previous: dict of int64 to World.Road := Island.Roads;
+  Island.Roads := [:];
+  var Doors: dict of int64 to Tm.Cell := [:];
+  for Id: int64 in Island.Tiles do
+    const Tile: World.HexTile := Island.Tiles[Id];
+    if not Tile.Occupied or (Tile.Entrance = World.Door.NoneSet) or not Dry(Island, Tile.Pos) then
+      continue;
+    end if;
+
+    if Doors.Length() > 0 then
+      const Reach: Routes := Find(Island, Tile.Pos, true);
+      for Door: Tm.Cell in Reach.Cells do
+        if Door.Id() in Doors then
+          var Here: Tm.Cell := Door;
+          while Here <> Tile.Pos do
+            const Prev: Tm.Cell := Reach.Parent[Here.Id()];
+            const Key: int64 := Edge(Here, Prev);
+            Island.Roads[Key] := if Key in Previous then
+              Previous[Key]
+            else
+              World.Road()
+            end if;
+            Here := Prev;
+          end while;
+
+          break;
+        end if;
+      end for;
+    end if;
+
+    Doors[Id] := Tile.Pos;
+  end for;
+end procedure;
 
 // Follow the predecessors in Map to find the first step towards Goal.
 public function FirstStep(Map: Routes; Goal: Tm.Cell): Tm.Cell;

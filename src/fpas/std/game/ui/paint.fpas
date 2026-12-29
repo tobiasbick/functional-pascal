@@ -22,13 +22,37 @@ procedure WriteText(
   Color: G.Color;
   Box: G.Rect;
   Clip: G.Rect;
-  Centered: boolean
+  Centered: boolean;
+  Percent: int32
 );
 begin
   if Style.Typeface is Some(_) then
-    Ink.WriteWithTypeface(var Out, Style.Typeface.Unwrap(), Text, Color, Box, Clip, Centered);
+    Ink.WriteWithTypeface(
+      var Out,
+      Style.Typeface.Unwrap(),
+      Text,
+      Color,
+      Box,
+      Clip,
+      Centered,
+      Percent
+    );
   else
-    Ink.Write(var Out, Text, Style.Scale, Color, Box, Clip, Centered);
+    var Scale: int32 := (Style.Scale * Percent + 50) div 100;
+    if Scale > 8 then
+      Scale := 8;
+    end if;
+
+    while Scale > Style.Scale do
+      const Size: G.Point := Font.Bitmap.Measure(Text, Scale);
+      if (Size.X <= cast Box.Width as int64) and (Size.Y <= cast Box.Height as int64) then
+        break;
+      end if;
+
+      Scale := Scale - 1;
+    end while;
+
+    Ink.Write(var Out, Text, Scale, Color, Box, Clip, Centered);
   end if;
 end procedure;
 
@@ -80,7 +104,7 @@ begin
     end with;
     WriteText(
       var Out, Style, Item.Spec.Rows[N], TextColor(Item, Style, Selected),
-      Text, B.Intersect(Clip, Box), Item.Spec.Kind = M.Kind.Menu
+      Text, B.Intersect(Clip, Box), Item.Spec.Kind = M.Kind.Menu, 100
     );
   end for;
 end procedure;
@@ -119,7 +143,11 @@ begin
       if Art.Above then
         Dest.Y := Box.Y + 2;
         Text.Y := Box.Y + Side + 2;
-        Text.Height := Box.Height - Side - 4;
+        Text.Height := Box.Height - Side - (if Item.Spec.Backdrop is Some(_) then
+          12
+        else
+          4
+        end if);
       else
         Dest.X := Box.X + 6;
         Text.X := Box.X + Side + 8;
@@ -153,6 +181,32 @@ begin
     return;
   end if;
 
+  const Hover: boolean := Item.Enabled and (Local.Hover = Spec.Id);
+  const Pressed: boolean := Item.Enabled and (Local.Capture = Spec.Id) and Hover;
+  if Spec.Backdrop is Some(_) then
+    const Picture: M.Icon := Spec.Backdrop.Unwrap();
+    var Shade: G.Color := Picture.Tint;
+    if not Item.Enabled then
+      Shade.Alpha := Shade.Alpha * 0.62;
+    elsif Pressed then
+      Shade.Green := Shade.Green * 0.66;
+      Shade.Blue := Shade.Blue * 0.46;
+    elsif (Spec.Kind = M.Kind.Button) and (Hover or (Local.Focus = Spec.Id)) then
+      Shade.Green := Shade.Green * 0.89;
+      Shade.Blue := Shade.Blue * 0.68;
+    end if;
+
+    Ink.EmitNamed(
+      var Out,
+      Picture.Asset,
+      G.Shader.Sprite,
+      Picture.Source,
+      Item.Box,
+      Item.Clip,
+      Shade
+    );
+  end if;
+
   if Spec.Kind = M.Kind.Label then
     const Color: G.Color := if Spec.Highlight and Item.Enabled then
       Style.Accent
@@ -171,7 +225,7 @@ begin
       Color,
       TextBox,
       B.Intersect(Item.Clip, TextBox),
-      Spec.Horizontal = M.Align.Center
+      Spec.Horizontal = M.Align.Center, Spec.TextPercent
     );
     return;
   end if;
@@ -179,8 +233,6 @@ begin
   if (Spec.Kind = M.Kind.Panel) and Spec.Transparent then
     return;
   end if;
-  const Hover: boolean := Item.Enabled and (Local.Hover = Spec.Id);
-  const Pressed: boolean := Item.Enabled and (Local.Capture = Spec.Id) and Hover;
   const Active: boolean := Item.Enabled and (Spec.Highlight
     or Pressed or (Hover and Local.Dragging and (Spec.Kind = M.Kind.Slot)));
   const Edge: G.Color := if Item.Enabled and ((Local.Focus = Spec.Id) or (Spec.Kind =
@@ -207,7 +259,10 @@ begin
   else
     Style.Face
   end if;
-  if Style.Skin is Some(_) then
+  if Spec.Backdrop is Some(_) then
+    // Draw the standard decoration only for controls without an illustration.
+    null;
+  elsif Style.Skin is Some(_) then
     const Sk: Skin.Skin := Style.Skin.Unwrap();
     const Piece: Skin.NineSlice := case Spec.Kind of
       when M.Kind.Dialog: Sk.Dialog;
@@ -244,7 +299,9 @@ begin
     const TopWindow: boolean := (Spec.Kind = M.Kind.Window)
       and (Local.WindowOrder.Length() > 0)
       and (Local.WindowOrder[Local.WindowOrder.Length() - 1] = Spec.Id);
-    if Style.Skin is Some(_) then
+    if Spec.Backdrop is Some(_) then
+      null;
+    elsif Style.Skin is Some(_) then
       const Sk: Skin.Skin := Style.Skin.Unwrap();
       Ink.Slice(var Out, Sk.Asset, Sk.Header, Bar, Item.Clip, White);
     else
@@ -277,13 +334,17 @@ begin
       end if;
       WriteText(
         var Out, Style, Spec.Text, TitleInk,
-        TitleBox, B.Intersect(Item.Clip, TitleBox), false
+        TitleBox, B.Intersect(Item.Clip, TitleBox), false, 100
       );
     end if;
 
     if CloseBtn is Some(_) then
       const Cb: G.Rect := CloseBtn.Unwrap();
-      if Style.Skin is Some(_) then
+      if (Spec.Backdrop is Some(_)) and (Style.Skin is Some(_)) then
+        const Sk: Skin.Skin := Style.Skin.Unwrap();
+        Ink.Slice(var Out, Sk.Asset, Sk.Button, Cb, Item.Clip, White);
+        WriteText(var Out, Style, '×', Style.Ink, Cb, B.Intersect(Item.Clip, Cb), true, 146);
+      elsif Style.Skin is Some(_) then
         const Sk: Skin.Skin := Style.Skin.Unwrap();
         Ink.Slice(var Out, Sk.Asset, Sk.Close, Cb, Item.Clip, White);
         const Mark: string := if Style.Typeface is Some(_) then
@@ -294,11 +355,11 @@ begin
         WriteText(
           var Out, Style, Mark,
           G.Color(Red := 1.0, Green := 0.96, Blue := 0.88, Alpha := 1.0),
-          Cb, B.Intersect(Item.Clip, Cb), true
+          Cb, B.Intersect(Item.Clip, Cb), true, 100
         );
       else
         Ink.Frame(var Out, Cb, Item.Clip, Style.Edge, Style.Face);
-        WriteText(var Out, Style, 'x', Style.Ink, Cb, B.Intersect(Item.Clip, Cb), true);
+        WriteText(var Out, Style, 'x', Style.Ink, Cb, B.Intersect(Item.Clip, Cb), true, 100);
       end if;
     end if;
   end if;
@@ -310,7 +371,7 @@ begin
     const BtnTextInk: G.Color := if Style.Skin is Some(_) then
       if not Item.Enabled then
         Style.Muted
-      elsif Spec.Highlight then
+      elsif Spec.Highlight and (Spec.Backdrop is None) then
         G.Color(Red := 1.0, Green := 0.97, Blue := 0.90, Alpha := 1.0)
       else
         Style.Ink
@@ -327,7 +388,7 @@ begin
         BtnTextInk,
         LabelBox,
         B.Intersect(Item.Clip, LabelBox),
-        true
+        true, Spec.TextPercent
       );
     end if;
   elsif Spec.Kind in [M.Kind.List, M.Kind.Menu] then
@@ -415,7 +476,7 @@ begin
       Style.Surface
     else
       Style.Ink
-    end if, Box, Crop, true
+    end if, Box, Crop, true, 100
   );
 end procedure;
 

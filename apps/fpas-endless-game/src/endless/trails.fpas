@@ -31,20 +31,11 @@ procedure Ribbon(
   Y: float64;
   Lane: Lanes.Lane;
   Zoom: float64;
-  Weight: float64;
-  Established: boolean
+  Weight: float64
 );
 begin
-  const Width: float64 := (if Established then
-    4.65 + Weight * 1.7
-  else
-    2.8
-  end if) * Zoom;
-  const Alpha: float64 := if Established then
-    1.0
-  else
-    0.18 + Weight * 1.65
-  end if;
+  const Width: float64 := (6.6 + Weight * 5.2) * Zoom;
+  const Alpha: float64 := 0.92 + Weight * 0.08;
   var Last: array of G.Vertex := [];
   for I: int32 := -2 to 14 do
     const T: float64 := Math.Max(0.0, Math.Min(1.0, cast I as float64 / 12.0));
@@ -67,9 +58,15 @@ begin
       1.0 + 0.06 * Math.Sin(T * 18.0 + Lane.A.X)
     end if);
     const U: float64 := (cast I as float64 + 2.0) / 16.0;
+    // Fade the grass rim into the packed center at an adjoining lane.
+    const Inset: float64 := if (I <= 0) or (I >= 12) then
+      0.16
+    else
+      0.0
+    end if;
     const Row: array of G.Vertex := [
-      Point(Cx - Nx * W, Cy - Ny * W, U, 0.0, Alpha),
-      Point(Cx + Nx * W, Cy + Ny * W, U, 1.0, Alpha)
+      Point(Cx - Nx * W, Cy - Ny * W, U, Inset, Alpha),
+      Point(Cx + Nx * W, Cy + Ny * W, U, 1.0 - Inset, Alpha)
     ];
     if I > -2 then
       List.Append(
@@ -97,7 +94,7 @@ public procedure Draw(
 );
 requires Pos.Id() in Island.Tiles;
 begin
-  if (Island.Wear.Length() = 0) or not Paths.Dry(Island, Pos) then
+  if (Island.Roads.Length() = 0) or not Paths.Dry(Island, Pos) then
     return;
   end if;
   const Z: float64 := Island.Zoom;
@@ -107,12 +104,10 @@ begin
     then
       continue;
     end if;
-    const N: int32 := Paths.Traffic(Island, Pos, Near);
-    if N > 0 then
-      const Weight: float64 := cast N as float64 / cast Paths.FullWear as float64;
-      Ribbon(
-        var Faces, X, Y, Lanes.Between(Island, Pos, Near), Z, Weight, N >= Paths.Established
-      );
+
+    if Paths.Linked(Island, Pos, Near) then
+      const Weight: float64 := Paths.Compaction(Paths.Traffic(Island, Pos, Near));
+      Ribbon(var Faces, X, Y, Lanes.Between(Island, Pos, Near), Z, Weight);
     end if;
   end for;
 end procedure;

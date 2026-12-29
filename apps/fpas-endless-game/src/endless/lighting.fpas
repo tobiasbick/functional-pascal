@@ -95,7 +95,7 @@ begin
   ];
 end function;
 
-// Place a shadow and an additive lantern at relative percentages X and Y in House.
+// Place a contact shadow and a lantern at relative percentages X and Y in House.
 // Tick controls the flicker. Keep these out of the hit list.
 public function HouseLight(House: S.Sprite; X: int32; Y: int32; Tick: int64): array of S.Sprite;
 requires (X >= 0) and (X <= 100) and (Y >= 0) and (Y <= 100) and (House.Id >= 0) and (House.Id <
@@ -114,9 +114,9 @@ begin
       Id := Id, Ground := Some(-1), Asset := Shade, Source := Source,
       Destination := G.Rect(
         X := B.X + W div 24,
-        Y := B.Y + W * 56 div 100,
-        Width := W * 11 div 10,
-        Height := W * 38 div 100
+        Y := B.Y + W * 69 div 100,
+        Width := W * 93 div 100,
+        Height := W * 28 div 100
       )
     ),
     S.Sprite(
@@ -127,9 +127,8 @@ begin
       ),
       Tint := G.Color(
         Red := 1.0, Green := 0.54, Blue := 0.10,
-        Alpha := cast (0.82 + 0.13 * Math.Sin(Phase)) as float32
-      ),
-      Blend := G.Blend.Additive
+        Alpha := cast (0.53 + 0.10 * Math.Sin(Phase)) as float32
+      )
     )
   ];
 end function;

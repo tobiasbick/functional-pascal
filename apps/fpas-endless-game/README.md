@@ -38,10 +38,10 @@ The illustrated skin stays active in both cases. The game includes no font file.
 
 - In `Einstellungen`, click `Nächste Insel` to cycle through 15%, 25% and 35% water. The default is 25%.
 - Click `Neues Spiel` to generate a new island. The game rounds each share to whole hexes.
-- Hills cover 30% of the 91 tiles. Meadows cover the remaining land. The seven central tiles stay flat and dry. Small groups of trees grow in rings three and four.
+- Hills cover 30% of the 91 tiles. Meadows cover the remaining land. The seven central tiles stay flat and dry. Woodland surrounds the clearing. A small pond counts toward the water share.
 - Left-click a hex tile to select it in `Inspektor`; click it again or short right-click to reveal fog of war around it (hills grant +1 sight, mountains grant +2).
 - Right-click and drag, or use `WASD` / arrow keys, to pan the camera; scroll the mouse wheel to zoom; press `Space` to pause or resume.
-- Drag floating windows (`Lager`, `Bauen`, `Inspektor`) and dialogs by their title bars.
+- Drag floating windows (`Lager`, `Inspektor`) and dialogs by their title bars.
 - Click `×` to close a window. Use the magnifier for the inspector and the gear for the pause menu.
 - The counter shows stored wood and total space. Click it to open the stock window.
 - The bottom dock moves to the left when you open construction or terrain tools.
@@ -115,10 +115,10 @@ Construction uses the logs when you select a valid site. The new capacity become
 When Momo finishes a building, she connects its entrance to a reachable finished building if one exists.
 She prefers existing paths. Residents follow the curves of the sand paths in both directions.
 
-Every completed step wears a path in both directions. Momo, Fips and Bruno share the paths.
-After three crossings, all three residents prefer the path even if it takes more steps.
-Paths widen through the tenth crossing. Residents walk across grass when a path does not reach the destination.
-Water and steep slopes block paths.
+Each road section counts completed crossings in both directions. Select a tile and open the inspector to read the counts.
+Residents prefer connected roads. A road becomes wider and firmer through its first 32 crossings. The counter keeps increasing.
+Trips to trees and unfinished sites leave the grass intact. Water and steep slopes block routes.
+When the route changes, surviving sections retain their traffic counts.
 
 ## God Mode
 
@@ -147,6 +147,20 @@ fpas test tests/tests.fpasproj
 
 The tests run without a display. They check German and English controls at 1280 × 720 and 1920 × 1080.
 The local-font test uses an installed face when one is available. The bitmap test always runs.
+
+### Visual regression tests
+
+Run the [visual checks](visual/main.fpas) from the game directory on a machine with Vulkan.
+
+```sh
+fpas build --release visual/visual.fpasproj .build/visual-check
+./.build/visual-check
+```
+
+The test renders the island, a village built by Momo, the reference scene, a building preview and the forest brush.
+It uses the built-in bitmap font for repeatable results across machines. It compares 4 × 4 pixel averages with five PPM files.
+A frame fails if more than 48 channel samples differ by over 14 levels or the mean absolute difference exceeds 0.5.
+Use `--record` only to replace the comparison images after visual review.
 
 ## Files and documentation
 

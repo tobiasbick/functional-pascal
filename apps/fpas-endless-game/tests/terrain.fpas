@@ -62,7 +62,7 @@ begin
         const Tile: World.HexTile := Island.Tiles[Id];
         if Tile.Trees <> World.Cover.Bare then
           Assert.IsTrue(Tile.Elevation >= 0);
-          Assert.IsTrue(World.IslandGrid().Distance(Tile.Pos, Island.Focus) >= 3);
+          Assert.IsTrue(World.IslandGrid().Distance(Tile.Pos, Island.Focus) >= 2);
           Trees := Trees + 1;
         end if;
 

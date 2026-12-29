@@ -96,25 +96,33 @@ begin
     Tick := 10;
   end with;
   const Drawn: S.Scene := Scene.Draw(Current, View);
-  Assert.Equal(3, Drawn.Layers.Length());
+  Assert.Equal(0, Drawn.Layers.Length());
   Assert.IsTrue(Drawn.Map is Some(_));
   Assert.IsTrue(Drawn.WindTime > 0.0);
 
   // Triangles hold drifting sky clouds, layered soil cliffs, tops, inked rims, and selection.
   Assert.IsTrue(Drawn.Triangles.Length() > 546);
-  // Draw grass and pond life below the residents.
-  Assert.IsTrue(Drawn.Layers[0].Items.Length() > 0);
-  for Item: S.Sprite in Drawn.Layers[0].Items do
-    if (Item.Asset = Assets.GroveName) and (Item.Source.X < 810) then
-      Assert.IsTrue(Item.Sway > 0.0);
-    else
+  // Grass tips move in the sorted mesh while the roots stay fixed.
+  const Later: S.Scene := Scene.Draw(
+    Current with
+      Tick := 20;
+    end with, View
+  );
+  var Moving: boolean := false;
+  for I: int64 := 0 to Drawn.Triangles.Length() - 1 do
+    const Face: S.Face := Drawn.Triangles[I];
+    if (Face.Asset = Assets.GroveName) and (Face.A.V > 0.6) and (Face.A.V = Face.B.V)
+      and (Face.A.U < 0.46)
+    then
+      const Other: S.Face := Later.Triangles[I];
       Assert.IsTrue(
-        (Item.Asset = Assets.WaterPropsName) or (Item.Asset = Assets.WoodlandName) or (Item.Asset =
-          Assets.GroveName)
+        (Other.Asset = Face.Asset) and (Other.C.X = Face.C.X) and (Other.C.Y = Face.C.Y)
       );
+      Moving := Moving or (Other.A.X <> Face.A.X);
     end if;
   end for;
 
+  Assert.IsTrue(Moving);
   const Batch: S.Batch := S.Prepare(Drawn, View, 4096).Unwrap();
   Assert.Equal(Drawn.Triangles.Length(), Batch.Triangles.Length());
   const Display: S.Display := S.Display(View := View, Mapping := Batch.Mapping);

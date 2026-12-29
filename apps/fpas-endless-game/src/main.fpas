@@ -185,10 +185,10 @@ begin
   var Deadline: option of uint64 := None;
   if '--once' in Args then
     Finish := Some(Shown);
-    Deadline := Some(Time.MonotonicMilliseconds().Unwrap() + 20000);
+    Deadline := Some(20000);
   elsif '--probe' in Args then
     Finish := Some(ProbeDone);
-    Deadline := Some(Time.MonotonicMilliseconds().Unwrap() + 30000);
+    Deadline := Some(30000);
   end if;
 
   var InitialModel: M.Model := M.Model(Seeds := Random.Seed(Time.MonotonicNanoseconds().Unwrap()));
@@ -212,6 +212,10 @@ begin
     Effect := Silent,
     Finished := Finish
   );
+  if Deadline is Some(_) then
+    Deadline := Some(Time.MonotonicMilliseconds().Unwrap() + Deadline.Unwrap());
+  end if;
+
   return D.Run(
     App,
     D.Options(
@@ -220,11 +224,7 @@ begin
         Width := 1280,
         Height := 720
       ),
-      Graphics := G.Options(
-        Size := G.Grid(Width := Assets.GridWidth, Height := Assets.GridHeight),
-        Scale := G.ScaleMode.Cover,
-        MaxCommands := 4096
-      ),
+      Graphics := Assets.Graphics(),
       Workers := 1,
       DeadlineMs := Deadline
     )

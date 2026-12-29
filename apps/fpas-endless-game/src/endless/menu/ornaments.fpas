@@ -1,0 +1,207 @@
+// [Documentation](../../../docs/README.md)
+
+unit Endless.Menu.Ornaments;
+
+uses Std.Game.Scene2D as S;
+uses Std.Game.Scene2D.Effects as Fx;
+uses Std.Game.Ui as Ui;
+uses Std.Graphics as G;
+uses Std.Math as Math;
+
+const Name: string := 'village-buttons';
+const Empty: G.Color := G.Color(Alpha := 0.0);
+const Cocoa: G.Color := G.Color(Red := 0.105, Green := 0.032, Blue := 0.006);
+const Butter: G.Color := G.Color(Red := 1.0, Green := 0.95, Blue := 0.73);
+const Amber: G.Color := G.Color(Red := 1.0, Green := 0.65, Blue := 0.006);
+
+function Depth(X: float64; Y: float64; W: float64; H: float64; R: float64): float64;
+begin
+  const Dx: float64 := Math.Max(0.0, Math.Abs(X - W * 0.5) - W * 0.5 + R);
+  const Dy: float64 := Math.Max(0.0, Math.Abs(Y - H * 0.5) - H * 0.5 + R);
+  return R - Math.Sqrt(Dx * Dx + Dy * Dy);
+end function;
+
+function Body(X: float64; Y: float64; W: float64; H: float64; R: float64; Green: boolean): G.Color;
+begin
+  const D: float64 := Depth(X, Y, W, H, R);
+  const V: float64 := Y / H;
+  if D < 2.0 then
+    return Empty;
+  elsif D < 7.0 then
+    return Cocoa;
+  elsif (V > 0.53) and (D < 15.0) then
+    return if Green then
+      G.Color(Red := 0.12, Green := 0.22, Blue := 0.006)
+    else
+      G.Color(Red := 0.53, Green := 0.22, Blue := 0.046)
+    end if;
+  elsif D < 11.0 then
+    return Butter;
+  end if;
+  const T: float64 := Math.Min(
+    1.0, V * V + (if D < 16.0 then
+      0.24
+    else
+      0.0
+    end if)
+  );
+  return if Green then
+    G.Color(
+      Red := cast (0.62 - T * 0.29) as float32,
+      Green := cast (0.86 - T * 0.30) as float32, Blue := 0.012
+    )
+  else
+    G.Color(
+      Red := 1.0,
+      Green := cast (0.97 - T * 0.29) as float32,
+      Blue := cast (0.80 - T * 0.48) as float32
+    )
+  end if;
+end function;
+
+function Check(X: float64; Y: float64; Green: boolean): G.Color;
+begin
+  const R: float64 := X * X + Y * Y;
+  if R > 3570.0 then
+    return Empty;
+  end if;
+
+  if R > 2870.0 then
+    return if Green then
+      Butter
+    else
+      Cocoa
+    end if;
+  end if;
+
+  if (X > -32.0) and (X < 35.0) and (Math.Abs(Y - (18.0 - Math.Abs(X + 7.0))) < 11.0) then
+    return if Green then
+      Butter
+    else
+      Cocoa
+    end if;
+  end if;
+
+  return if Green then
+    G.Color(Red := 0.13, Green := 0.49, Blue := 0.008)
+  else
+    Amber
+  end if;
+end function;
+
+function Pixel(U: float64; V: float64): G.Color;
+begin
+  const X: float64 := U * 768.0;
+  const Y: float64 := V * 576.0;
+  if Y >= 384.0 then
+    return Body(X, Y - 384.0, 768.0, 192.0, 59.0, false);
+  elsif X >= 512.0 then
+    if Y < 128.0 then
+      return Check(
+        X - (if X < 640.0 then
+          576.0
+        else
+          704.0
+        end if), Y - 64.0, X >= 640.0
+      );
+    elsif Y < 320.0 then
+      const D: float64 := Depth(X - 512.0, Y - 128.0, 184.0, 184.0, 46.0);
+      if D < 2.0 then
+        return Empty;
+      end if;
+
+      if D < 5.0 then
+        return Butter;
+      end if;
+
+      return Amber;
+    end if;
+  elsif Y < 112.0 then
+    return Body(X, Y, 512.0, 112.0, 51.0, false);
+  elsif Y < 224.0 then
+    return Body(X, Y - 112.0, 512.0, 112.0, 51.0, true);
+  elsif Y < 288.0 then
+    const D: float64 := Depth(X, Y - 224.0, 270.0, 64.0, 32.0);
+    if D < 1.0 then
+      return Empty;
+    end if;
+
+    return if D < 5.0 then
+      G.Color(Red := 0.78, Green := 0.35, Blue := 0.09)
+    else
+      G.Color(Red := 1.0, Green := 0.67, Blue := 0.26)
+    end if;
+  elsif Y < 302.0 then
+    return G.Color(Red := 0.71, Green := 0.34, Blue := 0.075, Alpha := 0.74);
+  end if;
+
+  return Empty;
+end function;
+
+// Return the shared atlas for action bars, choice marks and the terrain tray.
+public function Atlas(): S.Asset;
+ensures (Page: S.Asset): (Page.Name = Name) and Page.Image.IsValid();
+begin
+  return S.Asset(
+    Name := Name, Image := Fx.Bake(768, 576, Pixel) with
+      Levels := 3;
+    end with,
+    Filter := G.Filter.Linear
+  );
+end function;
+
+function Icon(X: int32; Y: int32; W: int32; H: int32): Ui.Icon;
+begin
+  return Ui.Icon(Asset := Name, Source := G.Rect(X := X, Y := Y, Width := W, Height := H));
+end function;
+
+// Return a long action key. Primary selects the green face.
+public function Action(Primary: boolean): Ui.Icon;
+begin
+  return Icon(
+    0, if Primary then
+      112
+    else
+      0
+    end if, 512, 112
+  );
+end function;
+
+// Return a check mark for the selected terrain tool when Green, or a building card.
+public function Tick(Green: boolean): Ui.Icon;
+begin
+  return Icon(
+    if Green then
+      640
+    else
+      512
+    end if, 0, 128, 128
+  );
+end function;
+
+// Return a rounded selection border for a building card.
+public function Selection(): Ui.Icon;
+begin
+  return Icon(512, 128, 184, 184);
+end function;
+
+// Return the warm ribbon behind a villager's occupation.
+public function Ribbon(): Ui.Icon;
+begin
+  return Icon(0, 224, 270, 64);
+end function;
+
+// Return a thin line between parts of a character card.
+public function Rule(): Ui.Icon;
+begin
+  return Icon(30, 291, 294, 6);
+end function;
+
+// Return the raised cream tray behind the five terrain tools.
+public function Tray(): Ui.Icon;
+begin
+  return Icon(0, 384, 768, 192);
+end function;
+
+end unit;
+

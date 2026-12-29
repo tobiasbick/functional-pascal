@@ -184,7 +184,7 @@ begin
   S.Emit(var Code, S.Load, [Float2, UvVal, UvIn]);
   S.Emit(var Code, S.Load, [Float4, TintVal, ColorIn]);
   S.Emit(var Code, S.Load, [Sampler, Combined, Texture]);
-  S.Emit(var Code, S.ImageSampleExplicitLod, [Float4, Sampled, Combined, UvVal, Lod, Zero]);
+  S.Emit(var Code, S.ImageSampleImplicitLod, [Float4, Sampled, Combined, UvVal]);
   S.Emit(var Code, S.FMul, [Float4, Tinted, Sampled, TintVal]);
   S.Emit(var Code, S.Load, [Float, Sheen, SheenIn]);
   S.Emit(var Code, S.CompositeExtract, [Float, Red, Sampled, 0]);

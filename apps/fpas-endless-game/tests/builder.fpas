@@ -155,7 +155,7 @@ begin
   Assert.IsTrue(State.Keeper.Placed);
   Assert.Equal(B.Cost, Trips);
   Assert.Equal(B.Cost, State.Timber.Wood());
-  Assert.IsTrue(State.Island.Wear.Length() > 0);
+  Assert.IsTrue(State.Island.Roads.Length() > 0);
 end procedure;
 
 @Test.Fact
@@ -232,10 +232,11 @@ begin
   const Depot: Tm.Cell := Cell(1, 0);
   Place(var State, B.Kind.Workshop, Workshop);
   Place(var State, B.Kind.Store, Depot);
+  Assert.IsFalse(Paths.Linked(State.Island, Workshop, Depot));
   Assert.Equal(0, Paths.Traffic(State.Island, Workshop, Depot));
   Run(var State, 400);
   Assert.IsTrue(Depot.Id() in State.Timber.Stores);
-  Assert.IsTrue(Paths.Traffic(State.Island, Workshop, Depot) >= Paths.Established);
+  Assert.IsTrue(Paths.Linked(State.Island, Workshop, Depot));
   Assert.Equal(
     Paths.Traffic(State.Island, Workshop, Depot),
     Paths.Traffic(State.Island, Depot, Workshop)

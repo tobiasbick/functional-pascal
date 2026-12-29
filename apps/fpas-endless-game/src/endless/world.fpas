@@ -28,16 +28,36 @@ public const MinLevel: int32 := -3;
 public const MaxLevel: int32 := 3;
 
 // Upward vertical lift in logical pixels per discrete land plateau step.
-public const StepPixels: float64 := 20.0;
+public const StepPixels: float64 := 32.0;
 
 // Vertical offset of the flat turquoise water surface below level 0 land.
-public const WaterSurfaceOffset: float64 := -8.0;
+public const WaterSurfaceOffset: float64 := -17.0;
 
 // Minimum allowed camera zoom factor.
 public const MinZoom: float64 := 0.55;
 
+// Initial view of the clearing. Manual zoom also permits a whole-island overview.
+public const VillageZoom: float64 := 1.67;
+
+// Vertical offset that leaves room for roofs above the doorstep line.
+public const VillagePan: int32 := -15;
+
 // Maximum allowed camera zoom factor.
 public const MaxZoom: float64 := 2.20;
+
+// Building entrance measured from the horizontal center of an occupied cell.
+public type Door = enum
+  // A meadow or an unassigned plot.
+  NoneSet;
+  // A cottage with a staircase on the left.
+  Cottage;
+  // A cabin with a short front step.
+  Cabin;
+  // An open timber shed.
+  Store;
+  // A carpenter's workshop.
+  Workshop;
+end enum;
 
 // Fog-of-war state of one hexagonal tile.
 public type Fog = enum
@@ -88,8 +108,16 @@ public type HexTile = record
   public PlantedAt: int64 := -1;
   // A building reserves this tile against planting and terrain edits.
   public Occupied: boolean := false;
+  // Entrance shared by the building art, paths and walking residents.
+  public Entrance: Door := Door.NoneSet;
   // Current fog-of-war visibility.
   public Sight: Fog := Fog.Hidden;
+end record;
+
+// A section of earth road shared by both directions of travel.
+public type Road = record
+  // Completed crossings since this section was laid.
+  public Passes: int64 := 0;
 end record;
 
 // Starter floating island state with discrete -3..+3 plateaus, fog of war, pan, and zoom.
@@ -104,8 +132,8 @@ public type State = record
   public Focus: Tm.Cell := Tm.Cell(X := 0, Y := 0);
   // Current resident sight, independent of the player focus.
   public Scouts: dict of Resident to Tm.Cell := [:];
-  // Accumulated foot traffic by undirected edge.
-  public Wear: dict of int64 to int32 := [:];
+  // Only complete connections between finished doors have entries.
+  public Roads: dict of int64 to Road := [:];
   // Camera pan offset in unzoomed logical grid pixels.
   public CamX: int32 := 0;
   // Camera pan offset in unzoomed logical grid pixels.
@@ -234,6 +262,31 @@ begin
   end if;
 end function;
 
+// Return a scale for the building on Pos. Leave room for adjacent roofs on dense plots.
+public function HouseSize(Island: State; Pos: Tm.Cell): float64;
+requires Pos.Id() in Island.Tiles;
+ensures (Size: float64): (Size >= 120.0) and (Size <= 224.0);
+begin
+  var Size: float64 := case Island.Tiles[Pos.Id()].Entrance of
+    when Door.Cottage: 194.0;
+    when Door.Cabin: 173.0;
+    when Door.Store: 166.0;
+    when Door.Workshop: 159.0;
+    when Door.NoneSet: 156.0;
+  end case;
+  for Other: Tm.Cell in IslandGrid().Neighbors(Pos) do
+    if (Other.Id() in Island.Tiles) and Island.Tiles[Other.Id()].Occupied then
+      if Other.X <> Pos.X then
+        return 132.0;
+      end if;
+
+      Size := 154.0;
+    end if;
+  end for;
+
+  return Size;
+end function;
+
 // Combine player sight and resident sight. Only the outer ring reveals explored terrain.
 function Illuminate(Island: State): State;
 begin
@@ -295,16 +348,29 @@ ensures (Island: State): (Island.TotalCount() = 91) and (Island.DiscoveredCount(
 begin
   var Island: State := Landscape(Seed, WaterPercent);
   const Grid: Tm.Grid := IslandGrid();
+  Island.Zoom := VillageZoom;
+  Island.CamY := VillagePan;
+  Island.CamX := -12;
+  Island.Selected := None;
   const Season: int32 := cast (Seed mod 19) as int32;
   for Id: int64 in Island.Tiles do
     const Tile: HexTile := Island.Tiles[Id];
     const Ring: int64 := Grid.Distance(Tile.Pos, Island.Focus);
-    if (Tile.Elevation < 0) or (Ring < 3) or (Ring > 4) then
+    if (Tile.Elevation < 0) or (Ring < 2) then
       continue;
     end if;
     const Score: int32 := (200 + Season + Tile.Pos.X * 13 + Tile.Pos.Y * 7) mod 11;
-    if Score < 4 then
-      Island.Tiles[Id].Trees := if Score = 0 then
+    const Q: int32 := Tile.Pos.X;
+    const R: int32 := Tile.Pos.Y;
+    const Rim: boolean := Ring >= 3;
+    const Clearing: boolean := ((Q = -2) and (R = 1)) or ((Q = 2) and ((R = -1) or (R = -2)))
+      or ((Q = 0) and ((R = -2) or (R = 2))) or ((Q = 1) and (R = -2))
+      or ((Q = -2) and (R = 3));
+    const Border: boolean := (Q = -2) or (Q = 2) or (R = 2) or ((Q = -1) and (R = -1));
+    if not Clearing and ((Rim and ((Score < 8) or (Tile.Elevation > 0) or ((Q = -3) or (Q = 3))))
+      or (not Rim and Border and (Score < 7)))
+    then
+      Island.Tiles[Id].Trees := if Rim and ((Score < 4) or ((Q = -3) or (Q = 3))) then
         Cover.Forest
       else
         Cover.Tree

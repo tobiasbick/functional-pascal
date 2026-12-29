@@ -45,38 +45,49 @@ public function Anchor(Island: World.State; Pos: Tm.Cell): Point;
 requires Pos.Id() in Island.Tiles;
 begin
   const Tile: World.HexTile := Island.Tiles[Pos.Id()];
+  const DoorX: float64 := case Tile.Entrance of
+    when World.Door.Cottage: -0.212;
+    when World.Door.Cabin: -0.132;
+    when World.Door.Store: -0.154;
+    when World.Door.Workshop: -0.114;
+    when World.Door.NoneSet: -0.079;
+  end case;
+  const Offset: float64 := if Tile.Occupied then
+    DoorX * World.HouseSize(Island, Pos)
+  else
+    cast ((Pos.X * 29 + Pos.Y * 13 + 250) mod 27 - 13) as float64
+  end if;
   return Point(
-    X := World.LocalCenterX(Pos.X, Pos.Y) - (if Tile.Occupied then
-      12.0
-    else
-      9.0
-    end if),
+    X := World.LocalCenterX(Pos.X, Pos.Y) + Offset,
     Y := World.LocalCenterY(Pos.X, Pos.Y) - World.LevelOffsetPixels(Tile.Elevation) +
       (if Tile.Occupied then
-      16.0
+      28.0
     else
-      12.0
+      cast (4 + ((Pos.X * 7 + Pos.Y * 17 + 210) mod 17)) as float64
     end if)
   );
 end function;
 
-// Align each end with the most nearly opposite worn approach at the junction.
+// Align each end with the most nearly opposite connected approach at the junction.
 function Handle(Island: World.State; Here: Tm.Cell; There: Tm.Cell; A: Point; D: Point): Point;
 begin
   const Dx: float64 := D.X - A.X;
   const Dy: float64 := D.Y - A.Y;
   if Island.Tiles[Here.Id()].Occupied then
-    return Point(X := A.X + Dx * 0.22, Y := A.Y + Dy * 0.42);
+    return Point(
+      X := A.X + Dx * 0.08,
+      Y := A.Y + Math.Min(28.0, Math.Sqrt(Dx * Dx + Dy * Dy) * 0.34)
+    );
   end if;
   var Best: float64 := -2.0;
   var Result: Point := Point(X := A.X + Dx * 0.33 + Dy * 0.08, Y := A.Y + Dy * 0.33 - Dx * 0.08);
-  if Paths.Traffic(Island, Here, There) = 0 then
+  if not Paths.Linked(Island, Here, There) then
     return Result;
   end if;
 
   for Other: Tm.Cell in World.IslandGrid().Neighbors(Here) do
     if (Other = There) or not Paths.CanStep(Island, Here, Other)
-      or (Paths.Traffic(Island, Here, Other) = 0)
+      or not Paths.Linked(Island, Here, Other)
     then
       continue;
     end if;

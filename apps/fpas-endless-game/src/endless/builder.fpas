@@ -162,6 +162,7 @@ begin
     BeginPhase(var Work, Phase.Ready);
   end if;
 
+  Paths.Rebuild(var Island);
   F.TerrainChanged(var Island, var Keeper);
 end procedure;
 
@@ -289,27 +290,6 @@ begin
   end if;
 end procedure;
 
-// Tie a completed doorstep into the village, preferring the paths Momo already uses.
-procedure Connect(var Island: World.State; Work: State; Door: Tm.Cell);
-begin
-  const Routes: Paths.Routes := Paths.Search(Island, Door);
-  for Pos: Tm.Cell in Routes.Cells do
-    if (Pos <> Door) and Island.Tiles[Pos.Id()].Occupied and not (Pos.Id() in Work.Sites) then
-      var Here: Tm.Cell := Pos;
-      while Here <> Door do
-        const Prev: Tm.Cell := Routes.Parent[Here.Id()];
-        while Paths.Traffic(Island, Here, Prev) < Paths.Established do
-          Paths.Cross(var Island, Here, Prev);
-        end while;
-
-        Here := Prev;
-      end while;
-
-      return;
-    end if;
-  end for;
-end procedure;
-
 procedure Finish(
   var Work: State;
   var Island: World.State;
@@ -336,7 +316,15 @@ begin
   end case;
 
   discard Dict.Remove(var Work.Sites, Id);
-  Connect(var Island, Work, Item.Pos);
+  Island.Tiles[Id] := Island.Tiles[Id] with
+    Entrance := case Item.Building of
+      when Kind.Cottage: World.Door.Cottage;
+      when Kind.Cabin: World.Door.Cabin;
+      when Kind.Store: World.Door.Store;
+      when Kind.Workshop: World.Door.Workshop;
+    end case;
+  end with;
+  Paths.Rebuild(var Island);
   Work.Target := None;
   BeginPhase(var Work, Phase.Waving);
 end procedure;
@@ -344,6 +332,7 @@ end procedure;
 // Recheck Momo's route after a change to Island. Keep the load and all site deliveries in Work.
 public procedure TerrainChanged(var Work: State; var Island: World.State);
 begin
+  Paths.Rebuild(var Island);
   if Work.Home is None then
     return;
   end if;

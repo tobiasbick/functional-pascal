@@ -7,6 +7,7 @@ uses Std.Graphics as G;
 
 uses Endless.Editor as Editor;
 uses Endless.Menu.Art as Art;
+uses Endless.Menu.Ornaments as Trim;
 uses Endless.Model as M;
 
 // Window identifier for the terrain tools.
@@ -15,17 +16,39 @@ public const WindowId: string := 'god-tools';
 // Top bar switch for the island editor.
 public const ToggleId: string := 'god-toggle';
 
-function Button(Id: string; Label: string; Slot: int32; Active: boolean): Ui.Control;
+function Tool(
+  Id: string;
+  Caption: string;
+  Slot: int32;
+  Active: boolean;
+  Hint: string
+): array of Ui.Control;
 begin
-  return Ui.Control(
-    Id := Id,
-    Parent := 'brushes',
-    Kind := Ui.Kind.Button,
-    Text := Label,
-    Box := G.Rect(X := 0, Y := 0, Width := 104, Height := 87),
-    Art := Some(Art.Tool(Slot, 53, true)),
-    Highlight := Active
-  );
+  const X: int32 := 20 + (Slot - 4) * 125;
+  var Items: array of Ui.Control := [
+    Ui.Control(
+      Id := Id, Parent := WindowId, Kind := Ui.Kind.Button,
+      Box := G.Rect(X := X, Y := 18, Width := 120, Height := 116),
+      Art := Some(Art.Tool(Slot, 77, true)), Text := Caption, TextPercent := 134,
+      Tip := Hint, Highlight := Active, Backdrop := Some(
+        if Active then
+          Art.Leaf()
+        else
+          Art.Key(false)
+        end if
+      )
+    )
+  ];
+  if Active then
+    Items := Items + [
+      Art.Label(
+        WindowId, 'active-tool',
+        G.Rect(X := X + 87, Y := 10, Width := 37, Height := 37), Trim.Tick(true)
+      )
+    ];
+  end if;
+
+  return Items;
 end function;
 
 // Build the terrain tray for Current, including brush size and undo availability.
@@ -36,116 +59,97 @@ begin
   const De: boolean := Current.Config.Lang = M.Language.German;
   const Brush: Editor.Tool := Current.Tools.Brush;
   const Wide: boolean := Current.Tools.Wide;
-  const Hint: string := if Brush in [Editor.Tool.Plant, Editor.Tool.Forest] then
-    if De then
-      'Bäume nur an Land'
+  const Trees: string := if De then
+    'Bäume nur an Land'
+  else
+    'Trees grow on land'
+  end if;
+  return [
+    Ui.Control(
+      Id := WindowId, Kind := Ui.Kind.Panel, Backdrop := Some(Trim.Tray()),
+      Box := G.Rect(X := 0, Y := 9, Width := 660, Height := 154),
+      Horizontal := Ui.Align.Center, Vertical := Ui.Align.EndEdge
+    ),
+    Ui.Control(
+      Id := 'sizes', Kind := Ui.Kind.Panel, Transparent := true,
+      Horizontal := Ui.Align.Center, Vertical := Ui.Align.EndEdge,
+      Box := G.Rect(X := -402, Y := 31, Width := 118, Height := 110)
+    ),
+    Ui.Control(
+      Id := 'god-small', Parent := 'sizes', Kind := Ui.Kind.Button,
+      Box := G.Rect(X := 0, Y := 0, Width := 118, Height := 51),
+      Text := if De then
+        '1 Feld'
+      else
+        '1 tile'
+      end if, Highlight := not Wide,
+      Backdrop := Some(Trim.Action(not Wide)), TextPercent := 117
+    ),
+    Ui.Control(
+      Id := 'god-wide', Parent := 'sizes', Kind := Ui.Kind.Button,
+      Box := G.Rect(X := 0, Y := 59, Width := 118, Height := 51),
+      Text := if De then
+        '7 Felder'
+      else
+        '7 tiles'
+      end if, Highlight := Wide,
+      Backdrop := Some(Trim.Action(Wide)), TextPercent := 117
+    ),
+    Ui.Control(
+      Id := 'god-undo',
+      Kind := Ui.Kind.Button,
+      Horizontal := Ui.Align.Center,
+      Vertical := Ui.Align.EndEdge,
+      Box := G.Rect(X := 383, Y := 49, Width := 76, Height := 75),
+      Art := Some(Art.Tool(9, 49, false)),
+      Enabled := Current.Tools.History.Length() > 0,
+      Backdrop := Some(Art.Key(false)),
+      Tip := if De then
+        'Rückgängig (U)'
+      else
+        'Undo (U)'
+      end if
+    )
+  ] + Tool(
+    'god-lift', if De then
+      'Heben'
     else
-      'Trees grow on land'
-    end if
-  elsif Brush = Editor.Tool.Dig then
+      'Raise'
+    end if, 4, Brush = Editor.Tool.Lift, ''
+  ) +
+    Tool(
+    'god-dig', if De then
+      'Senken'
+    else
+      'Lower'
+    end if, 5, Brush = Editor.Tool.Dig,
     if De then
       'Unter 0: Wasser'
     else
       'Below 0: Water'
     end if
-  else
-    if De then
-      'Linksklick bearbeitet'
+  ) +
+    Tool(
+    'god-tree', if De then
+      'Baum'
     else
-      'Left click to edit'
-    end if
-  end if;
-  return [
-    Ui.Control(
-      Id := WindowId, Kind := Ui.Kind.Window,
-      Box := G.Rect(X := 0, Y := 12, Width := 798, Height := 151),
-      Horizontal := Ui.Align.Center, Vertical := Ui.Align.EndEdge,
-      Padding := 12, Text := (if De then
-        'Gelände'
-      else
-        'Terrain'
-      end if) + '  ·  ' + Hint,
-      Draggable := true, Closable := true
-    ),
-    Ui.Control(
-      Id := 'brushes',
-      Parent := WindowId,
-      Kind := Ui.Kind.Panel,
-      Transparent := true,
-      Flow := Ui.Flow.Row,
-      Box := G.Rect(X := 0, Y := 0, Width := 772, Height := 87),
-      Gap := 7
-    ),
-    Button(
-      'god-lift', if De then
-        'Heben'
-      else
-        'Raise'
-      end if, 4, Brush = Editor.Tool.Lift
-    ),
-    Button(
-      'god-dig', if De then
-        'Senken'
-      else
-        'Lower'
-      end if, 5, Brush = Editor.Tool.Dig
-    ),
-    Button(
-      'god-tree', if De then
-        'Baum'
-      else
-        'Tree'
-      end if, 6, Brush = Editor.Tool.Plant
-    ),
-    Button(
-      'god-forest', if De then
-        'Wald'
-      else
-        'Forest'
-      end if, 7, Brush = Editor.Tool.Forest
-    ),
-    Button(
-      'god-clear', if De then
-        'Roden'
-      else
-        'Clear'
-      end if, 8, Brush = Editor.Tool.Clear
-    ),
-    Ui.Control(
-      Id := 'sizes', Parent := 'brushes', Kind := Ui.Kind.Panel, Transparent := true,
-      Box := G.Rect(X := 0, Y := 0, Width := 104, Height := 87), Flow := Ui.Flow.Column, Gap := 5
-    ),
-    Ui.Control(
-      Id := 'god-small', Parent := 'sizes', Kind := Ui.Kind.Button,
-      Box := G.Rect(X := 0, Y := 0, Width := 104, Height := 41), Text := if De then
-        '1 Feld'
-      else
-        '1 tile'
-      end if, Highlight := not Wide
-    ),
-    Ui.Control(
-      Id := 'god-wide', Parent := 'sizes', Kind := Ui.Kind.Button,
-      Box := G.Rect(X := 0, Y := 0, Width := 104, Height := 41), Text := if De then
-        '7 Felder'
-      else
-        '7 tiles'
-      end if, Highlight := Wide
-    ),
-    Button(
-      'god-undo', if De then
-        'Zurück'
-      else
-        'Undo'
-      end if, 9, false
-    ) with
-      Enabled := Current.Tools.History.Length() > 0;
-      Tip := if De then
-        'Rückgängig (U)'
-      else
-        'Undo (U)'
-      end if;
-    end with
-  ];
+      'Tree'
+    end if, 6, Brush = Editor.Tool.Plant, Trees
+  ) +
+    Tool(
+    'god-forest', if De then
+      'Wald'
+    else
+      'Forest'
+    end if, 7, Brush = Editor.Tool.Forest, Trees
+  ) +
+    Tool(
+    'god-clear', if De then
+      'Roden'
+    else
+      'Clear'
+    end if, 8, Brush = Editor.Tool.Clear, ''
+  );
 end function;
 
 // Return the action for a palette button Id in Current, or None for other controls.

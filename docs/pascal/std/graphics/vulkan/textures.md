@@ -7,7 +7,7 @@ Check the first two values before indexing the slot table. A live slot must have
 ## Choose a sampler
 
 The renderer creates two [samplers](https://docs.vulkan.org/refpages/latest/refpages/source/VkSamplerCreateInfo.html).
-Each uses normalized coordinates, clamp-to-edge addressing and mip level zero.
+Both use normalized coordinates and clamp-to-edge addressing. The linear sampler interpolates between mip levels.
 One uses nearest filtering for both magnification and minification. The other uses linear filtering for both.
 The [upload call](../../graphics.md#supply-pixels) selects the sampler independently of the RGB encoding for color images.
 Distance fields require linear encoding and filtering. Reject a mismatch before waiting, allocating or charging the upload budget.
@@ -17,9 +17,9 @@ Distance fields require linear encoding and filtering. Reject a mismatch before 
 Validate the image and the renderer limits before device allocation.
 Wait for the previous graphics submission before reusing the command pool.
 Collect retired textures and check the remaining byte and slot budgets.
-The byte budget counts the unpadded RGBA rows.
+The byte budget counts unpadded RGBA rows across all levels.
 
-1. Query format and usage support for an optimal 2D image with one mip level, one layer and one sample.
+1. Query format and usage support for an optimal 2D image with the requested mip levels, one layer and one sample.
    Use `R8G8B8A8_SRGB` for sRGB input and `R8G8B8A8_UNORM` for linear input.
    For linear sampling, check the [optimal tiling features](https://docs.vulkan.org/refpages/latest/refpages/source/VkFormatFeatureFlagBits.html)
    for sampled images and linear filtering. Report `Unsupported('linear texture filtering')` if either feature is missing.
@@ -34,8 +34,8 @@ The byte budget counts the unpadded RGBA rows.
    before unmapping. Use offset zero and `VK_WHOLE_SIZE` to include the final partial atom.
    For a readback buffer, invalidate the same range before reading.
 5. On the graphics queue, change the layout from undefined to transfer destination.
-   Copy the buffer into the image. Change the layout to shader read-only.
-   The second barrier makes the transfer writes visible to fragment shader reads.
+   Copy the buffer into level zero. For each additional level, transition the previous level to a transfer source and blit with linear filtering.
+   Transition all levels to shader read-only before sampling.
 6. Submit with a fence. Wait for completion before releasing the staging buffer and its memory.
    Write the image view and selected sampler into the slot's combined descriptor on every upload.
    Record the filter for [sprite coordinates](shaders.md#draw-a-sprite) and the shader for command validation.

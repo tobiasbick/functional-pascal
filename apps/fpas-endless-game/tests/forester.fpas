@@ -283,9 +283,9 @@ begin
   Assert.IsTrue(State.Keeper.Attention > 0);
   const Frame: S.Scene := Scene.Draw(State, Screen());
   var Looking: boolean := false;
-  for Item: S.Sprite in Frame.Layers[1].Items do
-    if Item.Asset = Assets.ForesterName then
-      Looking := (Item.Source.X = 0) and (Item.Source.Y = 0);
+  for Face: S.Face in Frame.Triangles do
+    if (Face.Asset = Assets.ForesterName) and (Face.A.Tint.Alpha = 1.0) then
+      Looking := (Face.A.U = 0.0) and (Face.A.V = 0.0);
     end if;
   end for;
 

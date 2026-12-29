@@ -10,6 +10,7 @@ uses Endless.Builder as B;
 uses Endless.Forester as F;
 uses Endless.Forester.District as District;
 uses Endless.Menu.Art as Art;
+uses Endless.Menu.Ornaments as Trim;
 uses Endless.Model as M;
 uses Endless.World as World;
 
@@ -58,21 +59,22 @@ function Button(Id: string; Label: string; Active: boolean): Ui.Control;
 begin
   return Ui.Control(
     Id := Id, Parent := WindowId, Kind := Ui.Kind.Button,
-    Box := G.Rect(
-      X := 0, Y := 0, Width := 256, Height := if Id in ['forester-district', 'forester-plant'] then
-        48
-      else
-        36
-      end if
-    ), Text := Label, Highlight := Active
+    Box := G.Rect(X := 0, Y := 0, Width := 256, Height := 36),
+    Backdrop := Some(Trim.Action(Active)), Text := Label, Highlight := Active
   );
 end function;
 
 function Command(Id: string; Tip: string; Slot: int32; Active: boolean): Ui.Control;
 begin
   return Ui.Control(
-    Id := Id, Parent := 'orders', Kind := Ui.Kind.Button, Tip := Tip, Highlight := Active,
-    Box := G.Rect(X := 0, Y := 0, Width := 80, Height := 48), Art := Some(Art.Tool(Slot, 37, false))
+    Id := Id,
+    Parent := 'orders',
+    Kind := Ui.Kind.Button,
+    Tip := Tip,
+    Highlight := Active,
+    Box := G.Rect(X := 0, Y := 0, Width := 54, Height := 52),
+    Art := Some(Art.Tool(Slot, 36, false)),
+    Backdrop := Some(Art.Key(Active))
   );
 end function;
 
@@ -116,14 +118,6 @@ begin
   return Slot;
 end function;
 
-function Line(Id: string; Caption: string): Ui.Control;
-begin
-  return Ui.Control(
-    Id := Id, Parent := WindowId, Kind := Ui.Kind.Label, Text := Caption,
-    Horizontal := Ui.Align.Center, Box := G.Rect(X := 0, Y := 0, Width := 256, Height := 24)
-  );
-end function;
-
 function Progress(Current: M.Model; De: boolean): string;
 begin
   var Trees: int64 := 0;
@@ -145,6 +139,58 @@ begin
   return $"{Text(De, 'Revier', 'District')}: {Trees} / {Count}";
 end function;
 
+function Panel(Current: M.Model; De: boolean): array of Ui.Control;
+begin
+  const Agent: F.State := Current.Keeper;
+  return Art.Card(
+    WindowId, 'fips-portrait', Art.Portrait(Assets.ForesterName), 'Fips',
+    Text(De, 'Förster', 'Forester'), 607
+  ) + [
+    Art.Line(WindowId, 'bag-count', Text(De, 'Setzlinge', 'Saplings'), 245, 33, 134),
+    Ui.Control(
+      Id := 'seedlings', Parent := WindowId, Kind := Ui.Kind.Panel, Transparent := true,
+      Horizontal := Ui.Align.Center, Flow := Ui.Flow.Row, Gap := 10,
+      Box := G.Rect(X := 5, Y := 281, Width := 206, Height := 54)
+    )
+  ] + Seedling(0, Agent.Stock) + Seedling(1, Agent.Stock) + Seedling(2, Agent.Stock) + [
+    Art.Button(
+      WindowId,
+      'forester-district',
+      Text(De, 'Revier festlegen', 'Set district'),
+      346,
+      true
+    ) with
+      Art := Some(Art.Tool(11, 40, false));
+      Tip := Progress(Current, De);
+    end with,
+    Art.Button(
+      WindowId,
+      'forester-plant',
+      Text(De, 'Baum pflanzen', 'Plant a tree'),
+      406,
+      false
+    ) with
+      Art := Some(Art.Tool(10, 40, false));
+    end with,
+    Art.Rule(WindowId, 470),
+    Ui.Control(
+      Id := 'orders', Parent := WindowId, Kind := Ui.Kind.Panel, Transparent := true,
+      Horizontal := Ui.Align.Center, Flow := Ui.Flow.Row, Gap := 9,
+      Box := G.Rect(X := 5, Y := 474, Width := 243, Height := 52)
+    ),
+    Command('forester-go', Text(De, 'Hierhin gehen', 'Walk here'), 12, Agent.Order = F.Job.Visit),
+    Command('forester-home', Text(De, 'Nach Hause', 'Go home'), 13, Agent.Order = F.Job.Home),
+    Command('forester-wait', Text(De, 'Hier warten', 'Wait here'), 14, Agent.Order = F.Job.Wait),
+    Command(
+      'forester-auto',
+      Text(De, 'Wald pflegen', 'Tend the grove'),
+      7,
+      Agent.Order in [F.Job.Tend, F.Job.Inspect]
+    ),
+    Art.Line(WindowId, 'forester-status', Status(Agent, De), 524, 24, 98)
+  ];
+end function;
+
 // Return the resident controls for Current in the player's language.
 public function Controls(Current: M.Model): array of Ui.Control;
 requires Current.Keeper.Input <> F.Mode.Map;
@@ -152,7 +198,10 @@ ensures (Items: array of Ui.Control): Items.Length() >= 2;
 begin
   const Agent: F.State := Current.Keeper;
   const De: boolean := Current.Config.Lang = M.Language.German;
-  const Commands: boolean := (Agent.Input = F.Mode.Panel);
+  if Agent.Input = F.Mode.Panel then
+    return Panel(Current, De);
+  end if;
+
   const Marking: boolean := Agent.Input = F.Mode.Mark;
   const Title: string := if Marking then
     Text(De, 'Fips · Revier', 'Fips · District')
@@ -164,44 +213,26 @@ begin
   else
     $"{Text(De, 'Setzlinge', 'Saplings')}: {Agent.Stock} / {F.Capacity}"
   end if;
-  const Height: int32 := if Commands then
-    590
-  elsif Marking then
-    306
-  else
-    178
-  end if;
-  var Items: array of Ui.Control := [
+  const Items: array of Ui.Control := [
     Ui.Control(
       Id := WindowId, Kind := Ui.Kind.Window,
-      Box := G.Rect(X := 16, Y := 78, Width := 286, Height := Height),
-      Horizontal := Ui.Align.EndEdge, Vertical := Ui.Align.Start, Flow := Ui.Flow.Column,
-      Padding := 15, Gap := if Commands then
-        8
-      else
-        6
-      end if, Text := Title, Draggable := true, Closable := true
+      Box := G.Rect(
+        X := 16, Y := 78, Width := 286, Height := if Marking then
+          306
+        else
+          178
+        end if
+      ),
+      Horizontal := Ui.Align.EndEdge, Flow := Ui.Flow.Column,
+      Padding := 15, Gap := 6, Text := Title, Draggable := true, Closable := true
+    ),
+    Ui.Control(
+      Id := 'forester-status', Parent := WindowId, Kind := Ui.Kind.Label,
+      Horizontal := Ui.Align.Center,
+      Box := G.Rect(X := 0, Y := 0, Width := 256, Height := 50),
+      Text := Status(Agent, De) + #10 + Note
     )
   ];
-  if Commands then
-    Items := Items + Art.Badge(WindowId, 'fips-portrait', Art.Portrait(Assets.ForesterName)) + [
-      Line('forester-status', Status(Agent, De)),
-      Line('district-count', Progress(Current, De)),
-      Line('bag-count', Note)
-    ];
-  else
-    Items := Items + [
-      Ui.Control(
-        Id := 'forester-status',
-        Horizontal := Ui.Align.Center,
-        Parent := WindowId,
-        Kind := Ui.Kind.Label,
-        Box := G.Rect(X := 0, Y := 0, Width := 256, Height := 50),
-        Text := Status(Agent, De) + #10 + Note
-      )
-    ];
-  end if;
-
   if Marking then
     return Items + [
       Button('district-all', Text(De, 'Ganze Insel', 'Whole island'), false),
@@ -211,45 +242,7 @@ begin
     ];
   end if;
 
-  if not Commands then
-    return Items + [
-      Button(
-        'forester-cancel',
-        Text(De, 'Abbrechen', 'Cancel'), false
-      )
-    ];
-  end if;
-
-  return Items + [
-    Ui.Control(
-      Id := 'seedlings', Parent := WindowId, Kind := Ui.Kind.Panel, Transparent := true,
-      Horizontal := Ui.Align.Center, Flow := Ui.Flow.Row, Gap := 10,
-      Box := G.Rect(X := 0, Y := 0, Width := 206, Height := 54)
-    )
-  ] + Seedling(0, Agent.Stock) + Seedling(1, Agent.Stock) + Seedling(2, Agent.Stock) + [
-    Button('forester-district', Text(De, 'Revier festlegen', 'Set district'), true) with
-      Art := Some(Art.Tool(11, 38, false));
-    end with,
-    Button(
-      'forester-plant',
-      Text(De, 'Baum pflanzen', 'Plant a tree'),
-      Agent.Order = F.Job.Plant
-    ) with
-      Art := Some(Art.Tool(10, 38, false));
-    end with,
-    Ui.Control(
-      Id := 'orders', Parent := WindowId, Kind := Ui.Kind.Panel, Transparent := true,
-      Flow := Ui.Flow.Row, Gap := 8, Box := G.Rect(X := 0, Y := 0, Width := 256, Height := 48)
-    ),
-    Command('forester-go', Text(De, 'Gehe zu ...', 'Walk to ...'), 12, Agent.Order = F.Job.Visit),
-    Command('forester-home', Text(De, 'Nach Hause', 'Go home'), 13, Agent.Order = F.Job.Home),
-    Command('forester-wait', Text(De, 'Hier warten', 'Wait here'), 14, Agent.Order = F.Job.Wait),
-    Button(
-      'forester-auto',
-      Text(De, 'Wald pflegen', 'Tend the grove'),
-      Agent.Order in [F.Job.Tend, F.Job.Inspect]
-    )
-  ];
+  return Items + [Button('forester-cancel', Text(De, 'Abbrechen', 'Cancel'), false)];
 end function;
 
 // Translate a button Id and the current Agent interaction into a game action.

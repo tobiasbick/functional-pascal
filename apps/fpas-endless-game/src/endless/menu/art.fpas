@@ -7,6 +7,7 @@ uses Std.Graphics as G;
 
 uses Endless.Assets as Assets;
 uses Endless.Builder as B;
+uses Endless.Menu.Ornaments as Trim;
 
 // Return the square artwork for Slot in the illustrated toolbar at Size grid pixels.
 // Above selects a caption under the icon.
@@ -47,7 +48,7 @@ end function;
 // Return the atlas image of Building for the build card or placement preview at Size.
 public function House(Building: B.Kind; Size: int32): Ui.Icon;
 requires Size >= 0;
-ensures (Image: Ui.Icon): Image.Source.Width = 256;
+ensures (Image: Ui.Icon): Image.Source.Width >= 887;
 begin
   const Name: string := case Building of
     when B.Kind.Workshop: Assets.WorkshopName;
@@ -58,10 +59,20 @@ begin
     Asset := Name, Size := Size, Above := true,
     Source := G.Rect(
       X := if Building = B.Kind.Store then
-        256
+        887
       else
         0
-      end if, Y := 0, Width := 256, Height := 256
+      end if, Y := 0,
+      Width := if Building = B.Kind.Cottage then
+        1254
+      else
+        887
+      end if,
+      Height := if Building = B.Kind.Cottage then
+        1254
+      else
+        887
+      end if
     )
   );
 end function;
@@ -79,71 +90,149 @@ begin
     2
   end if;
   return Ui.Icon(
-    Asset := Assets.PortraitsName, Size := 142,
+    Asset := Assets.PortraitsName, Size := 170,
     Source := G.Rect(X := Column * 724, Y := 0, Width := 724, Height := 724)
   );
 end function;
 
-// Center Image in a resident card under Parent with the control Id.
-public function Badge(Parent: string; Id: string; Image: Ui.Icon): array of Ui.Control;
-requires (Parent <> '') and (Id <> '') and (Image.Size <= 142);
-ensures (Items: array of Ui.Control): Items.Length() = 1;
+function Frame(X: int32; Y: int32; Width: int32; Height: int32): Ui.Icon;
+begin
+  return Ui.Icon(
+    Asset := Assets.FramesName,
+    Source := G.Rect(X := X, Y := Y, Width := Width, Height := Height)
+  );
+end function;
+
+// Return a cream key with an optional amber selection.
+public function Key(Active: boolean): Ui.Icon;
+begin
+  const Face: Ui.Icon := Frame(692, 770, 408, 412);
+  return if Active then
+    Face with
+      Tint := G.Color(Red := 1.0, Green := 0.63, Blue := 0.015);
+    end with
+  else
+    Face
+  end if;
+end function;
+
+// Return a green key for the active terrain tool.
+public function Leaf(): Ui.Icon;
+begin
+  return Key(false) with
+    Tint := G.Color(Red := 0.37, Green := 0.82, Blue := 0.012);
+  end with;
+end function;
+
+// Return the long wooden dock with its flower and leaf corners.
+public function Dock(): Ui.Icon;
+begin
+  return Frame(540, 120, 707, 223);
+end function;
+
+// Return the leaf-framed resource counter.
+public function Counter(): Ui.Icon;
+begin
+  return Frame(570, 441, 645, 262);
+end function;
+
+// Return an illustrated Label in Parent. Box gives its bounds, Id its identity and Icon its image.
+public function Label(Parent: string; Id: string; Box: G.Rect; Icon: Ui.Icon): Ui.Control;
+requires Id <> '';
+begin
+  return Ui.Control(
+    Id := Id,
+    Parent := Parent,
+    Kind := Ui.Kind.Label,
+    Box := Box,
+    Art := Some(Icon)
+  );
+end function;
+
+// Return centered Text under Parent, tagged Id and placed at Y in a box of Height.
+// Percent gives the preferred type size relative to the body text.
+public function Line(
+  Parent: string;
+  Id: string;
+  Text: string;
+  Y: int32;
+  Height: int32;
+  Percent: int32
+): Ui.Control;
+requires (Parent <> '') and (Id <> '') and (Height > 0) and (Percent >= 50) and (Percent <= 300);
+begin
+  return Ui.Control(
+    Id := Id, Parent := Parent, Kind := Ui.Kind.Label, Text := Text,
+    Horizontal := Ui.Align.Center, TextPercent := Percent,
+    Box := G.Rect(X := 5, Y := Y, Width := 260, Height := Height)
+  );
+end function;
+
+// Return the thin rule at Y in the resident card Parent.
+public function Rule(Parent: string; Y: int32): Ui.Control;
+requires Parent <> '';
+begin
+  return Label(
+    Parent, $"{Parent}-line-{Y}", G.Rect(X := 0, Y := Y, Width := 238, Height := 2),
+    Trim.Rule()
+  ) with
+    Horizontal := Ui.Align.Center;
+  end with;
+end function;
+
+// Return a framed window with Caption and Role under the resident's PortraitImage.
+// WindowId and PortraitId identify the card and the picture. Height includes the frame.
+public function Card(
+  WindowId: string;
+  PortraitId: string;
+  PortraitImage: Ui.Icon;
+  Caption: string;
+  Role: string;
+  Height: int32
+): array of Ui.Control;
+requires (WindowId <> '') and (PortraitId <> '') and (Height >= 320);
+ensures (Controls: array of Ui.Control): Controls.Length() = 5;
 begin
   return [
     Ui.Control(
-      Id := Id, Parent := Parent, Kind := Ui.Kind.Label,
-      Horizontal := Ui.Align.Center, Box := G.Rect(X := 0, Y := 0, Width := 148, Height := 142),
-      Art := Some(Image)
-    )
+      Id := WindowId, Kind := Ui.Kind.Window,
+      Box := G.Rect(X := 8, Y := 80, Width := 310, Height := Height),
+      Horizontal := Ui.Align.EndEdge, Draggable := true, Closable := true,
+      Backdrop := Some(Frame(6, 24, 532, 1202))
+    ),
+    Label(
+      WindowId,
+      PortraitId,
+      G.Rect(X := 5, Y := 0, Width := 186, Height := 170),
+      PortraitImage
+    ) with
+      Horizontal := Ui.Align.Center;
+    end with,
+    Line(WindowId, WindowId + '-name', Caption, 164, 40, 202),
+    Line(WindowId, WindowId + '-role', Role, 203, 31, 113) with
+      Box := G.Rect(X := 5, Y := 203, Width := 160, Height := 31);
+      Backdrop := Some(Trim.Ribbon());
+    end with,
+    Rule(WindowId, 242)
   ];
 end function;
 
-// Frame the dock or side Rail with a decorative flower or leaf at the Far end.
-public function Leaves(Rail: boolean; Far: boolean): Ui.Control;
-ensures (Item: Ui.Control): Item.Kind = Ui.Kind.Label;
+// Return a centered action button in Parent, tagged Id and labeled Caption.
+// Y positions the top edge. Primary promotes a command on a green key.
+public function Button(
+  Parent: string;
+  Id: string;
+  Caption: string;
+  Y: int32;
+  Primary: boolean
+): Ui.Control;
+requires (Parent <> '') and (Id <> '');
 begin
-  const X: int32 := if Rail then
-    3
-  elsif Far then
-    228
-  else
-    -228
-  end if;
-  const Y: int32 := if Rail then
-    if Far then
-      102
-    else
-      -102
-    end if
-  else
-    12
-  end if;
   return Ui.Control(
-    Id := if Far then
-      'dock-leaf'
-    else
-      'dock-daisy'
-    end if,
-    Kind := Ui.Kind.Label, Horizontal := if Rail then
-      Ui.Align.Start
-    else
-      Ui.Align.Center
-    end if,
-    Vertical := if Rail then
-      Ui.Align.Center
-    else
-      Ui.Align.EndEdge
-    end if,
-    Box := G.Rect(X := X, Y := Y, Width := 49, Height := 38),
-    Art := Some(
-      Ui.Icon(
-        Asset := Assets.GroveName, Source := if Far then
-          G.Rect(X := 531, Y := 578, Width := 271, Height := 250)
-        else
-          G.Rect(X := 50, Y := 577, Width := 390, Height := 254)
-        end if
-      )
-    )
+    Id := Id, Parent := Parent, Kind := Ui.Kind.Button, Text := Caption,
+    Horizontal := Ui.Align.Center, Highlight := Primary,
+    Box := G.Rect(X := 5, Y := Y, Width := 260, Height := 56), TextPercent := 126,
+    Backdrop := Some(Trim.Action(Primary))
   );
 end function;
 

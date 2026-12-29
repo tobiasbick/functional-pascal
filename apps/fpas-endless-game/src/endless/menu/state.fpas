@@ -32,6 +32,11 @@ begin
       const Timber: option of M.Action := Wood.Activate(Id, Current.Timber);
       if Id = 'build-workshop' then
         return Ui.Reply(Action := Some(M.Action.PlanSite(B.Kind.Workshop)));
+      elsif Id = 'build-close' then
+        return Ui.Reply(
+          Changes := [Ui.Change.Panel(Hud.WinBuild, false)],
+          Action := Some(M.Action.BuilderPanel(false))
+        );
       elsif Id = 'builder-close' then
         return Ui.Reply(Action := Some(M.Action.BuilderPanel(false)));
       elsif Timber is Some(_) then
@@ -128,15 +133,11 @@ begin
           Changes := [Ui.Change.Panel(Hud.WinInspector, not Local.IsOpen(Hud.WinInspector))]
         );
       elsif Id = Hud.BtnExploreHere then
-        if Current.Island.Selected is Some(_) then
-          if Current.Island.GodMode then
-            return Ui.Reply(Action := Some(M.Action.PaintHex(Current.Island.Selected.Unwrap())));
-          end if;
-
-          return Ui.Reply(Action := Some(M.Action.ExploreHex(Current.Island.Selected.Unwrap())));
-        else
-          return Ui.Reply();
+        if Current.Island.GodMode then
+          return Ui.Reply(Action := Some(M.Action.PaintHex(Hud.Inspected(Current))));
         end if;
+
+        return Ui.Reply(Action := Some(M.Action.ExploreHex(Hud.Inspected(Current))));
       elsif Id = V.BtnMusicDown then
         return Ui.Reply(Action := Some(M.Action.AdjustMusic(-10)));
       elsif Id = V.BtnMusicUp then

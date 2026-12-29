@@ -78,6 +78,21 @@ public function Open(
 ): result of (boolean, Model.VulkanError);
 requires (Width > 0) and (Height > 0) and (Usage <> 0);
 begin
+  return OpenLevels(Session, Target, Format, Usage, Width, Height, 1);
+end function;
+
+// Allocate Levels mip levels in Target on Session for a Width by Height image with Format and Usage.
+public function OpenLevels(
+  Session: Driver.Context;
+  Target: Memory.Slot;
+  Format: uint32;
+  Usage: uint32;
+  Width: uint32;
+  Height: uint32;
+  Levels: uint32
+): result of (boolean, Model.VulkanError);
+requires (Width > 0) and (Height > 0) and (Usage <> 0) and (Levels >= 1);
+begin
   const Data: Driver.View := Session.Data;
   const Name: string := 'vkGetPhysicalDeviceImageFormatProperties';
   const Limits: Query := C.Assume(try Driver.Instance(Session, Name));
@@ -88,7 +103,9 @@ begin
   end if;
 
   discard try Driver.Checked(Data, Name, Status);
-  if (Width > Bound.Width) or (Height > Bound.Height) or ((Bound.Samples and 1) = 0) then
+  if (Width > Bound.Width) or (Height > Bound.Height) or (Levels > Bound.Levels)
+    or ((Bound.Samples and 1) = 0)
+  then
     return Error(Model.VulkanError.Unsupported('2D image extent or sample count'));
   end if;
   const Info: ImageInfo := ImageInfo(
@@ -98,7 +115,7 @@ begin
     Width := Width,
     Height := Height,
     Depth := 1,
-    Levels := 1,
+    Levels := Levels,
     Layers := 1,
     Samples := 1,
     Usage := Usage
@@ -115,10 +132,23 @@ public function View(
   Target: cpointer of uint64
 ): result of (boolean, Model.VulkanError);
 begin
+  return ViewLevels(Data, Image, Format, Target, 1);
+end function;
+
+// Expose Levels of Image with Format on Data. Store the identity color view in Target.
+public function ViewLevels(
+  Data: Driver.View;
+  Image: uint64;
+  Format: uint32;
+  Target: cpointer of uint64;
+  Levels: uint32
+): result of (boolean, Model.VulkanError);
+requires Levels > 0;
+begin
   return Resources.Create(
     Data, 'ImageView', ViewInfo(
       Tag := 15, Image := Image, Kind := 1,
-      Format := Format, Aspect := 1, Levels := 1, Layers := 1
+      Format := Format, Aspect := 1, Levels := Levels, Layers := 1
     ), Target
   );
 end function;

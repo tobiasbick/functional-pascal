@@ -129,6 +129,10 @@ public type Control = record
   public Box: G.Rect;
   // Optional artwork for a button or label.
   public Art: option of Icon := None;
+  // Optional illustration behind a panel, window, label or button. Stretch it over the box.
+  public Backdrop: option of Icon := None;
+  // Preferred label or button text size as a percentage of the theme size (50..300).
+  public TextPercent: int32 := 100;
   // Name of a preceding container or the empty string for the visible crop.
   public Parent: string := '';
   // Horizontal anchor within the parent.

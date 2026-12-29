@@ -9,6 +9,12 @@ The same clock drives [construction](../README.md#momo-the-builder), [Fips and h
 | File | Responsibility |
 | --- | --- |
 | [main.fpas](../src/main.fpas) | Parse CLI flags, load assets, route mouse hex picks and WASD/arrow panning, and launch the window. |
+| [composition.fpas](../src/endless/composition.fpas) | Order shadows, terrain details, trees, buildings and residents by their ground positions. |
+| [scene/title.fpas](../src/endless/scene/title.fpas) | Draw the title screen. |
+| [scene/surface.fpas](../src/endless/scene/surface.fpas) | Draw the island, shorelines, grass and clouds. |
+| [menu/blueprints.fpas](../src/endless/menu/blueprints.fpas) | Draw building outlines and brush marks. |
+| [menu/ornaments.fpas](../src/endless/menu/ornaments.fpas) | Make button frames and selection marks. |
+| [visual/main.fpas](../visual/main.fpas) | Compare five rendered scenes with the images in the [visual test project](../visual/visual.fpasproj). |
 | [lighting.fpas](../src/endless/lighting.fpas) | Bake ground shadows, selection rings, brush outlines and bloom masks. Place light over each lantern. |
 | [menu/enamel.fpas](../src/endless/menu/enamel.fpas) | Shade rounded corners, wood trim and button states for the nine-slice atlas. |
 | [menu/art.fpas](../src/endless/menu/art.fpas) | Select tools, building illustrations and illustrated portrait badges. |
@@ -65,7 +71,7 @@ The font uses a signed distance field. The game increases stroke weight without 
 `Assets.LoadAll` and `Theme.Cozy` use the same selection. The simulation owns no font data.
 If loading fails, the game omits the texture and uses a bitmap scale of two. Display substitutions leave saved names unchanged.
 The desktop uploads its bitmap for text and solid fills in either case.
-With `--once`, expect 30 uploads with a local font or 29 with the bitmap alone.
+With `--once`, expect 36 uploads with a local font or 35 with the bitmap alone.
 
 ## Assets
 
@@ -79,12 +85,15 @@ The [menu tests](../tests/menu.fpas) prepare a full title frame with an empty as
 - `assets/water-terrain.png` supplies the turquoise pond surface. The mesh shader varies the brightness of moving highlights.
 - `assets/water-props.png` supplies the fish that swim at different depths.
 - `assets/cloud-terrain.png` covers the unexplored hexes with a continuous cloud bank.
-- `assets/momo.png` contains eight poses for the builder in two rows of four `128x128` cells.
-- `assets/builder.png` contains the workshop and scaffolding in two `256x256` cells.
-- `assets/bruno.png` contains eight poses for the woodcutter. Each cell measures `128x128` pixels.
-- `assets/timber.png` contains the cabin and storehouse in two `256x256` cells.
+- `assets/mist.png` covers the edge of the explored land.
+- `assets/frames.png` supplies the supply counter, dock and resident card.
+- `assets/carriers.png` supplies the walking poses with logs.
+- `assets/momo.png` contains eight poses for the builder in two rows of four `443×443` cells.
+- `assets/builder.png` contains the workshop and scaffolding in two `887×887` cells.
+- `assets/bruno.png` contains eight poses for the woodcutter. Each cell measures `443×443` pixels.
+- `assets/timber.png` contains the cabin and storehouse in two `887×887` cells.
 - `assets/forester-home.png` contains the cottage. Smoke rises from the chimney after construction.
-- `assets/forester.png` contains eight poses in two rows of four `128x128` cells. The top row includes eye contact, a wave and two strides.
+- `assets/forester.png` contains eight poses in two rows of four `443×443` cells. The top row includes eye contact, a wave and two strides.
 - `assets/portraits.png` contains three `724×724` portraits for the resident cards.
 - `assets/woodland.png` supplies rocks, flowering shrubs, pond stones and wildflowers.
 - `assets/grove.png` contains four trees, daisies, grass, lilies and reeds. The crowns move in the wind while the roots stay fixed.
@@ -101,6 +110,6 @@ The [menu tests](../tests/menu.fpas) prepare a full title frame with an empty as
 - Clicking the selected hex again (or a short right-click) moves fog-of-war sight there.
 - Right-click drag, `WASD`, or arrow keys pan the camera. The mouse wheel zooms.
 - `Space` pauses or resumes. `Escape` opens the draggable pause dialog.
-- Floating windows (`Lager`, `Bauen`, `Inspektor`) can be dragged by their title bar, raised on click, closed with `×`, and toggled from the dock or the magnifier.
+- Floating windows (`Lager`, `Inspektor`) can be dragged by their title bar, raised on click, closed with `×`, and toggled from the dock or the magnifier.
 
 [Back to README](../README.md) · [Game concept](concept.md)

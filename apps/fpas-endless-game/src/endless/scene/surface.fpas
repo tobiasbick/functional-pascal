@@ -1,0 +1,671 @@
+// [Documentation](../../../docs/README.md)
+
+unit Endless.Scene.Surface;
+
+uses Std.Collections.ArrayList as List;
+uses Std.Collections.Arrays as Arrays;
+uses Std.Game.Scene2D as S;
+uses Std.Game.Scene2D.Depth as Depth;
+uses Std.Game.Tilemap as Tm;
+uses Std.Graphics as G;
+uses Std.Math as Math;
+
+uses Endless.Assets as Assets;
+uses Endless.Forester as F;
+uses Endless.Lumber as Lumber;
+uses Endless.Model as M;
+uses Endless.World as World;
+
+type HexDraw = record
+  Tile: World.HexTile;
+  LocalX: float64;
+  LocalY: float64;
+end record;
+
+function HexBefore(Left: HexDraw; Right: HexDraw): boolean;
+begin
+  if Left.LocalY <> Right.LocalY then
+    return Left.LocalY < Right.LocalY;
+  end if;
+
+  return Left.LocalX < Right.LocalX;
+end function;
+
+function PositiveMod(Value: int32; Modulus: int32): int32;
+begin
+  return ((Value mod Modulus) + Modulus) mod Modulus;
+end function;
+
+function ClampUnit(Value: float64): float32;
+begin
+  if Value < 0.0 then
+    return cast 0.0 as float32;
+  elsif Value > 1.0 then
+    return cast 1.0 as float32;
+  else
+    return cast Value as float32;
+  end if;
+end function;
+
+function TexCoord(Value: float64; Span: float64): float32;
+begin
+  const Norm: float64 := (Value + Span * 0.5) / Span;
+  if Norm < 0.01 then
+    return cast 0.01 as float32;
+  elsif Norm > 0.99 then
+    return cast 0.99 as float32;
+  else
+    return cast Norm as float32;
+  end if;
+end function;
+
+function SurfaceV(Y: float64; Water: boolean; Drift: float64; Span: float64): float32;
+begin
+  // Reflect each vertex across the equator so neighboring tiles share texture coordinates.
+  if Water then
+    const Distance: float64 := if Y < 0.0 then
+      -Y
+    else
+      Y
+    end if;
+    return TexCoord(Distance + Drift - 240.0, 540.0);
+  end if;
+
+  return TexCoord(Y, Span);
+end function;
+
+// Mirror the texture at grid vertices. Both sides of an edge use identical UVs.
+function Grain(V: G.Vertex; X: float64; Y: float64): G.Vertex;
+begin
+  const I: int32 := PositiveMod(cast Math.RoundAwayFromZero(X / 32.0) as int32, 8);
+  const J: int32 := PositiveMod(cast Math.RoundAwayFromZero(Y / 44.0) as int32, 6);
+  return V with
+    U := cast (Math.Abs(cast I as float64 - 4.0) / 4.0) as float32;
+    V := cast (Math.Abs(cast J as float64 - 3.0) / 3.0) as float32;
+    Tint := G.Color(Red := 1.0, Green := 1.0, Blue := 1.0);
+  end with;
+end function;
+
+function MakeLineQuad(
+  X1: float64;
+  Y1: float64;
+  X2: float64;
+  Y2: float64;
+  HalfThick: float64;
+  Tint: G.Color
+): array of S.Face;
+begin
+  const Dx: float64 := X2 - X1;
+  const Dy: float64 := Y2 - Y1;
+  const Len: float64 := Math.Sqrt(Dx * Dx + Dy * Dy);
+  if Len < 0.01 then
+    return [];
+  end if;
+
+  const Nx: float64 := -Dy / Len * HalfThick;
+  const Ny: float64 := Dx / Len * HalfThick;
+  const V0: G.Vertex := G.Vertex(
+    X := cast (X1 + Nx) as float32,
+    Y := cast (Y1 + Ny) as float32,
+    U := 0.5,
+    V := 0.5,
+    Tint := Tint
+  );
+  const V1: G.Vertex := G.Vertex(
+    X := cast (X2 + Nx) as float32,
+    Y := cast (Y2 + Ny) as float32,
+    U := 0.5,
+    V := 0.5,
+    Tint := Tint
+  );
+  const V2: G.Vertex := G.Vertex(
+    X := cast (X2 - Nx) as float32,
+    Y := cast (Y2 - Ny) as float32,
+    U := 0.5,
+    V := 0.5,
+    Tint := Tint
+  );
+  const V3: G.Vertex := G.Vertex(
+    X := cast (X1 - Nx) as float32,
+    Y := cast (Y1 - Ny) as float32,
+    U := 0.5,
+    V := 0.5,
+    Tint := Tint
+  );
+  return [
+    S.Face(Asset := Assets.WhiteName, A := V0, B := V1, C := V2),
+    S.Face(Asset := Assets.WhiteName, A := V0, B := V2, C := V3)
+  ];
+end function;
+
+procedure AppendCloudQuad(
+  var Out: List.Buffer of S.Face;
+  X: float64;
+  Y: float64;
+  W: float64;
+  H: float64;
+  Alpha: float32
+);
+begin
+  const Tint: G.Color := G.Color(Red := 1.0, Green := 0.99, Blue := 0.95, Alpha := Alpha);
+  const V0: G.Vertex := G.Vertex(
+    X := cast X as float32,
+    Y := cast Y as float32,
+    U := 0.0,
+    V := 0.0,
+    Tint := Tint
+  );
+  const V1: G.Vertex := G.Vertex(
+    X := cast (X + W) as float32,
+    Y := cast Y as float32,
+    U := 1.0,
+    V := 0.0,
+    Tint := Tint
+  );
+  const V2: G.Vertex := G.Vertex(
+    X := cast (X + W) as float32,
+    Y := cast (Y + H) as float32,
+    U := 1.0,
+    V := 1.0,
+    Tint := Tint
+  );
+  const V3: G.Vertex := G.Vertex(
+    X := cast X as float32,
+    Y := cast (Y + H) as float32,
+    U := 0.0,
+    V := 1.0,
+    Tint := Tint
+  );
+  List.Append(var Out, S.Face(Asset := Assets.CloudName, A := V0, B := V1, C := V2));
+  List.Append(var Out, S.Face(Asset := Assets.CloudName, A := V0, B := V2, C := V3));
+end procedure;
+
+procedure AppendCliffFace(
+  var Out: List.Buffer of S.Face;
+  X1: float64;
+  Y1: float64;
+  X2: float64;
+  Y2: float64;
+  Drop: float64;
+  Zoom: float64;
+  Section: int32;
+  Tint: G.Color
+);
+begin
+  // Keep the grass lip and soil strata fixed in world space at every zoom.
+  const Starts: array of float32 := [0.02, 0.26, 0.46, 0.59, 0.80];
+  const U0: float32 := Starts[cast PositiveMod(Section, 5) as int64];
+  const U1: float32 := U0 + 0.195;
+  const DropPx: float64 := Drop * Zoom;
+  const VMax: float32 := ClampUnit(0.08 + Drop / 62.0);
+  const A: G.Vertex := G.Vertex(
+    X := cast X1 as float32,
+    Y := cast Y1 as float32,
+    U := U0,
+    V := 0.02,
+    Tint := Tint
+  );
+  const B: G.Vertex := G.Vertex(
+    X := cast X2 as float32,
+    Y := cast Y2 as float32,
+    U := U1,
+    V := 0.02,
+    Tint := Tint
+  );
+  const C: G.Vertex := G.Vertex(
+    X := cast X2 as float32,
+    Y := cast (Y2 + DropPx) as float32,
+    U := U1,
+    V := VMax,
+    Tint := Tint
+  );
+  const D: G.Vertex := G.Vertex(
+    X := cast X1 as float32,
+    Y := cast (Y1 + DropPx) as float32,
+    U := U0,
+    V := VMax,
+    Tint := Tint
+  );
+  List.Append(var Out, S.Face(Asset := Assets.CliffWallName, A := A, B := B, C := C));
+  List.Append(var Out, S.Face(Asset := Assets.CliffWallName, A := A, B := C, C := D));
+end procedure;
+
+function NeighborDrop(Island: World.State; Tile: World.HexTile; Nq: int32; Nr: int32): float64;
+begin
+  const MyLift: float64 := World.LevelOffsetPixels(Tile.Elevation);
+  const NId: int64 := Tm.Cell(X := Nq, Y := Nr).Id();
+  if not (NId in Island.Tiles) then
+    return MyLift + 46.0;
+  end if;
+
+  const Neighbor: World.HexTile := World.DisplayTile(Island, NId);
+  if Neighbor.Sight = World.Fog.Hidden then
+    return MyLift + 26.0;
+  end if;
+
+  const OtherLift: float64 := World.LevelOffsetPixels(Neighbor.Elevation);
+  if MyLift > OtherLift then
+    return MyLift - OtherLift;
+  end if;
+
+  return 0.0;
+end function;
+
+function Reflection(Water: boolean; X: float64; Y: float64; Tick: float64): float32;
+begin
+  if not Water then
+    return 0.0;
+  end if;
+
+  return cast (0.50 + 0.48 * Math.Sin(X * 0.037 + Y * 0.023 + Tick * 0.11)) as float32;
+end function;
+
+function TopColor(Level: int32; Sight: World.Fog): G.Color;
+begin
+  // Warm the grassy shelves and darken the center of deeper pools.
+  var R: float64 := 1.00;
+  var Gr: float64 := 1.00;
+  var B: float64 := 1.00;
+  if Level >= 3 then
+    R := 1.00;
+    Gr := 0.85;
+    B := 0.32;
+  elsif Level = 2 then
+    R := 0.83;
+    Gr := 0.85;
+    B := 0.25;
+  elsif Level = 1 then
+    R := 0.68;
+    Gr := 0.74;
+    B := 0.14;
+  elsif Level = 0 then
+    R := 0.64;
+    Gr := 0.70;
+    B := 0.16;
+  elsif Level = -1 then
+    R := 0.06;
+    Gr := 0.63;
+    B := 0.52;
+  elsif Level = -2 then
+    R := 0.09;
+    Gr := 0.44;
+    B := 0.42;
+  else
+    R := 0.05;
+    Gr := 0.35;
+    B := 0.37;
+  end if;
+
+  if Sight = World.Fog.Explored then
+    R := R * 0.84 + 0.04;
+    Gr := Gr * 0.84 + 0.05;
+    B := B * 0.84 + 0.05;
+  end if;
+
+  return G.Color(
+    Red := ClampUnit(R),
+    Green := ClampUnit(Gr),
+    Blue := ClampUnit(B),
+    Alpha := 1.0
+  );
+end function;
+
+function CliffShade(SideTint: float64; Sight: World.Fog): G.Color;
+begin
+  var R: float64 := SideTint;
+  var Gr: float64 := SideTint * 0.97;
+  var B: float64 := SideTint * 0.93;
+  if Sight = World.Fog.Explored then
+    R := R * 0.60 + 0.30;
+    Gr := Gr * 0.60 + 0.34;
+    B := B * 0.60 + 0.38;
+  end if;
+
+  return G.Color(
+    Red := ClampUnit(R),
+    Green := ClampUnit(Gr),
+    Blue := ClampUnit(B),
+    Alpha := 1.0
+  );
+end function;
+
+// Paint a scalloped bank only at the frontier. Keep the hidden ground out of view.
+procedure FrontierMist(
+  var Faces: List.Buffer of S.Face;
+  Island: World.State;
+  Entries: array of HexDraw;
+  X: float64;
+  Y: float64;
+  Tick: float64
+);
+begin
+  if Island.GodMode then
+    return;
+  end if;
+  const Z: float64 := Island.Zoom;
+  for Entry: HexDraw in Entries do
+    if Entry.Tile.Sight <> World.Fog.Hidden then
+      continue;
+    end if;
+    var Border: boolean := false;
+    for Near: Tm.Cell in World.IslandGrid().Neighbors(Entry.Tile.Pos) do
+      if (Near.Id() in Island.Tiles) and (Island.Tiles[Near.Id()].Sight <> World.Fog.Hidden) then
+        Border := true;
+        break;
+      end if;
+    end for;
+
+    if Border then
+      const Drift: float64 := Math.Sin(Tick * 0.008 + Entry.LocalX + Entry.LocalY) * 4.0;
+      const Puff: S.Sprite := S.Sprite(
+        Id := 1,
+        Asset := Assets.MistName,
+        Source := G.Rect(X := 0, Y := 0, Width := 2172, Height := 724),
+        Destination := G.Rect(
+          X := cast Math.RoundAwayFromZero(X + (Entry.LocalX - 77.0 + Drift) * Z) as int32,
+          Y := cast Math.RoundAwayFromZero(Y + (Entry.LocalY - 60.0) * Z) as int32,
+          Width := cast Math.RoundAwayFromZero(154.0 * Z) as int32,
+          Height := cast Math.RoundAwayFromZero(125.0 * Z) as int32
+        ),
+        FlipX := Entry.Tile.Variant < 2
+      );
+      Depth.Paint(var Faces, Depth.Billboard(Puff, 2172, 724, Y, 0, 0.0));
+    end if;
+  end for;
+end procedure;
+
+// Paint the ground, terraces, shores, fog and selection in Picture into TerrainList.
+// OriginX and OriginY locate the world origin in logical pixels.
+public procedure Paint(
+  var TerrainList: List.Buffer of S.Face;
+  Picture: M.Model;
+  OriginX: float64;
+  OriginY: float64
+);
+requires (Picture.Island.Zoom >= World.MinZoom) and (Picture.Island.Zoom <= World.MaxZoom);
+begin
+  const Island: World.State := Picture.Island;
+  const Z: float64 := Island.Zoom;
+  const TickF: float64 := cast Picture.Tick as float64;
+
+  // Distant clouds drift behind the island.
+  const CloudTravel1: float64 := cast (((Picture.Tick div 2) + 120) mod 1520) as float64 - 160.0;
+  const CloudTravel2: float64 := cast (((Picture.Tick div 3) + 640) mod 1520) as float64 - 160.0;
+  const CloudTravel3: float64 := cast (((Picture.Tick div 4) + 1080) mod 1520) as float64 - 160.0;
+  AppendCloudQuad(var TerrainList, CloudTravel1, 74.0, 210.0, 92.0, 0.72);
+  AppendCloudQuad(var TerrainList, CloudTravel2, 220.0, 170.0, 74.0, 0.56);
+  AppendCloudQuad(var TerrainList, CloudTravel3, 520.0, 230.0, 100.0, 0.62);
+
+  var Order: List.Buffer of HexDraw := List.Empty();
+  List.Reserve(var Order, Island.Tiles.Length());
+  for Id: int64 in Island.Tiles do
+    const Tile: World.HexTile := World.DisplayTile(Island, Id);
+    List.Append(
+      var Order,
+      HexDraw(
+        Tile := Tile,
+        LocalX := World.LocalCenterX(Tile.Pos.X, Tile.Pos.Y),
+        LocalY := World.LocalCenterY(Tile.Pos.X, Tile.Pos.Y)
+      )
+    );
+  end for;
+
+  const Sorted: array of HexDraw := Arrays.SortBy(List.Finish(Order), HexBefore);
+
+  const WorldSpan: float64 := 1110.0;
+  const WaterSpan: float64 := 1160.0;
+  const CloudSpan: float64 := 1240.0;
+  const WaterDriftX: float64 := Math.Sin(TickF * 0.04) * 18.0;
+  const WaterDriftY: float64 := Math.Cos(TickF * 0.03) * 11.0;
+  const InkColor: G.Color := G.Color(Red := 0.31, Green := 0.23, Blue := 0.10, Alpha := 0.55);
+  const GridColor: G.Color := G.Color(Red := 0.16, Green := 0.22, Blue := 0.01, Alpha := 0.12);
+  const SelectColor: G.Color := G.Color(Red := 1.0, Green := 0.62, Blue := 0.06, Alpha := 1.0);
+  const MarkColor: G.Color := G.Color(Red := 0.02, Green := 0.88, Blue := 0.71, Alpha := 0.97);
+  const Marking: boolean := Picture.Keeper.Input = F.Mode.Mark;
+  const ShoreShade: G.Color := G.Color(Red := 0.006, Green := 0.045, Blue := 0.052, Alpha := 0.34);
+  const ShoreFoam: G.Color := G.Color(Red := 0.45, Green := 0.98, Blue := 0.87, Alpha := 0.30);
+
+  for Entry: HexDraw in Sorted do
+    const Tile: World.HexTile := Entry.Tile;
+    const Q: int32 := Tile.Pos.X;
+    const R: int32 := Tile.Pos.Y;
+    const BaseX: float64 := Entry.LocalX;
+    const BaseY: float64 := Entry.LocalY;
+    const IsHidden: boolean := Tile.Sight = World.Fog.Hidden;
+    const IsWater: boolean := not IsHidden and (Tile.Elevation < 0);
+    const Lift: float64 := if IsHidden then
+      0.0
+    else
+      World.LevelOffsetPixels(Tile.Elevation)
+    end if;
+    const Scx: float64 := OriginX + BaseX * Z;
+    const Scy: float64 := OriginY + (BaseY - Lift) * Z;
+
+    // Only the three near edges can expose their vertical walls.
+    if not IsHidden and not IsWater then
+      const X5: float64 := OriginX + (BaseX + World.CornerOffsetX(5)) * Z;
+      const Y5: float64 := OriginY + (BaseY + World.CornerOffsetY(5) - Lift) * Z;
+      const X4: float64 := OriginX + (BaseX + World.CornerOffsetX(4)) * Z;
+      const Y4: float64 := OriginY + (BaseY + World.CornerOffsetY(4) - Lift) * Z;
+      const X3: float64 := OriginX + (BaseX + World.CornerOffsetX(3)) * Z;
+      const Y3: float64 := OriginY + (BaseY + World.CornerOffsetY(3) - Lift) * Z;
+      const X2: float64 := OriginX + (BaseX + World.CornerOffsetX(2)) * Z;
+      const Y2: float64 := OriginY + (BaseY + World.CornerOffsetY(2) - Lift) * Z;
+
+      const Section: int32 := Q * 3 + R * 7 + Q * R;
+      const DropSW: float64 := NeighborDrop(Island, Tile, Q - 1, R + 1);
+      if DropSW > 0.0 then
+        AppendCliffFace(
+          var TerrainList,
+          X5,
+          Y5,
+          X4,
+          Y4,
+          DropSW,
+          Z,
+          Section - 1,
+          CliffShade(1.00, Tile.Sight)
+        );
+      end if;
+
+      const DropS: float64 := NeighborDrop(Island, Tile, Q, R + 1);
+      if DropS > 0.0 then
+        AppendCliffFace(
+          var TerrainList,
+          X4,
+          Y4,
+          X3,
+          Y3,
+          DropS,
+          Z,
+          Section,
+          CliffShade(0.81, Tile.Sight)
+        );
+      end if;
+
+      const DropSE: float64 := NeighborDrop(Island, Tile, Q + 1, R);
+      if DropSE > 0.0 then
+        AppendCliffFace(
+          var TerrainList,
+          X3,
+          Y3,
+          X2,
+          Y2,
+          DropSE,
+          Z,
+          Section + 1,
+          CliffShade(0.59, Tile.Sight)
+        );
+      end if;
+    end if;
+
+    // Sample all adjacent surfaces in world coordinates.
+    const AssetName: string := if IsHidden then
+      Assets.CloudTerrainName
+    elsif IsWater then
+      Assets.WaterTerrainName
+    else
+      Assets.MeadowTerrainName
+    end if;
+    const UvSpan: float64 := if IsHidden then
+      CloudSpan
+    elsif IsWater then
+      WaterSpan
+    else
+      WorldSpan
+    end if;
+    const Ux: float64 := if IsWater then
+      WaterDriftX
+    else
+      0.0
+    end if;
+    const Marked: boolean := Marking and (Tile.Pos.Id() in Picture.Keeper.Draft);
+    const FaceColor: G.Color := if Marked then
+      G.Color(Red := 0.32, Green := 1.0, Blue := 0.88, Alpha := 1.0)
+    elsif IsHidden then
+      G.Color(Red := 0.96, Green := 0.98, Blue := 1.00, Alpha := 0.88)
+    else
+      TopColor(Tile.Elevation, Tile.Sight)
+    end if;
+
+    // Adjacent water tiles share their rim color. Depth shades the center.
+    const RimColor: G.Color := if IsWater then
+      TopColor(-2, Tile.Sight)
+    else
+      FaceColor
+    end if;
+    for K: int32 := 0 to 5 do
+      const KNext: int32 := (K + 1) mod 6;
+      const X1: float64 := BaseX + World.CornerOffsetX(K);
+      const Y1: float64 := BaseY + World.CornerOffsetY(K);
+      const X2: float64 := BaseX + World.CornerOffsetX(KNext);
+      const Y2: float64 := BaseY + World.CornerOffsetY(KNext);
+      const P1X: float64 := OriginX + X1 * Z;
+      const P1Y: float64 := OriginY + (Y1 - Lift) * Z;
+      const P2X: float64 := OriginX + X2 * Z;
+      const P2Y: float64 := OriginY + (Y2 - Lift) * Z;
+      const VA: G.Vertex := G.Vertex(
+        X := cast Scx as float32,
+        Y := cast Scy as float32,
+        U := TexCoord(BaseX + Ux, UvSpan),
+        V := SurfaceV(BaseY, IsWater, WaterDriftY, UvSpan),
+        Sheen := Reflection(IsWater, BaseX, BaseY, TickF),
+        Tint := FaceColor
+      );
+      const VB: G.Vertex := G.Vertex(
+        X := cast P1X as float32,
+        Y := cast P1Y as float32,
+        U := TexCoord(X1 + Ux, UvSpan),
+        V := SurfaceV(Y1, IsWater, WaterDriftY, UvSpan),
+        Sheen := Reflection(IsWater, X1, Y1, TickF),
+        Tint := RimColor
+      );
+      const VC: G.Vertex := G.Vertex(
+        X := cast P2X as float32,
+        Y := cast P2Y as float32,
+        U := TexCoord(X2 + Ux, UvSpan),
+        V := SurfaceV(Y2, IsWater, WaterDriftY, UvSpan),
+        Sheen := Reflection(IsWater, X2, Y2, TickF),
+        Tint := RimColor
+      );
+      List.Append(var TerrainList, S.Face(Asset := AssetName, A := VA, B := VB, C := VC));
+
+      if not IsHidden and not IsWater and not Marked then
+        List.Append(
+          var TerrainList, S.Face(
+            Asset := Assets.GrainName,
+            A := Grain(VA, BaseX, BaseY), B := Grain(VB, X1, Y1), C := Grain(VC, X2, Y2)
+          )
+        );
+      end if;
+
+      // Crisp warm-brown ink outline on exposed plateau edges & soft foam where water meets land.
+      if not IsHidden then
+        const Nq: int32 := case K of
+          when 0: Q;
+          when 1: Q + 1;
+          when 2: Q + 1;
+          when 3: Q;
+          when 4: Q - 1;
+          else Q - 1;
+        end case;
+        const Nr: int32 := case K of
+          when 0: R - 1;
+          when 1: R - 1;
+          when 2: R;
+          when 3: R + 1;
+          when 4: R + 1;
+          else R;
+        end case;
+        const NId: int64 := Tm.Cell(X := Nq, Y := Nr).Id();
+        const HasNeighbor: boolean := NId in Island.Tiles;
+        const HigherEdge: boolean := not HasNeighbor
+          or (World.DisplayTile(Island, NId).Sight = World.Fog.Hidden)
+          or (Island.Tiles[NId].Elevation < Tile.Elevation);
+        if IsWater and HasNeighbor and ((K < 2) or (K = 5))
+          and (World.DisplayTile(Island, NId).Sight = World.Fog.Hidden)
+        then
+          // The cloud bank ends at sea level, above the pond.
+          const GapPx: float32 := cast (-World.WaterSurfaceOffset * Z) as float32;
+          const Mist: G.Color := G.Color(Red := 0.79, Green := 0.74, Blue := 0.77);
+          const A: G.Vertex := VB with
+            Y := VB.Y - GapPx;
+            Tint := Mist;
+            Sheen := 0.0;
+          end with;
+          const B: G.Vertex := VC with
+            Y := VC.Y - GapPx;
+            Tint := Mist;
+            Sheen := 0.0;
+          end with;
+          List.Append(var TerrainList, S.Face(Asset := Assets.WhiteName, A := A, B := B, C := VC));
+          List.Append(var TerrainList, S.Face(Asset := Assets.WhiteName, A := A, B := VC, C := VB));
+        elsif not IsWater and HigherEdge then
+          // The front wall already has an inked fringe under the grass.
+          if (K < 2) or (K = 5) then
+            for EdgeFace: S.Face in MakeLineQuad(P1X, P1Y, P2X, P2Y, 1.05 * Z, InkColor) do
+              List.Append(var TerrainList, EdgeFace);
+            end for;
+          end if;
+        elsif IsWater and HasNeighbor and (World.DisplayTile(Island, NId).Sight <> World.Fog.Hidden)
+          and (Island.Tiles[NId].Elevation >= 0)
+        then
+          for EdgeFace: S.Face in MakeLineQuad(P1X, P1Y, P2X, P2Y, 3.2 * Z, ShoreShade) do
+            List.Append(var TerrainList, EdgeFace);
+          end for;
+
+          for EdgeFace: S.Face in MakeLineQuad(P1X, P1Y, P2X, P2Y, 0.8 * Z, ShoreFoam) do
+            List.Append(var TerrainList, EdgeFace);
+          end for;
+        elsif Picture.Config.ShowHexGrid and (not IsWater or Island.GodMode) then
+          for EdgeFace: S.Face in MakeLineQuad(P1X, P1Y, P2X, P2Y, 0.78 * Z, GridColor) do
+            List.Append(var TerrainList, EdgeFace);
+          end for;
+        end if;
+      end if;
+
+      if Marked or (not Marking and not Island.GodMode and (Picture.Builder.Tool is None)
+        and (Picture.Keeper.Input <> F.Mode.Panel)
+        and (Picture.Timber.Input <> Lumber.Mode.Panel) and not Picture.Builder.Panel
+        and (Island.Selected = Some(
+        Tile.Pos
+      )))
+      then
+        for EdgeFace: S.Face in MakeLineQuad(
+          P1X, P1Y, P2X, P2Y, 1.55 * Z, if Marked then
+            MarkColor
+          else
+            SelectColor
+          end if
+        ) do
+          List.Append(var TerrainList, EdgeFace);
+        end for;
+      end if;
+    end for;
+  end for;
+
+  FrontierMist(var TerrainList, Island, Sorted, OriginX, OriginY, TickF);
+end procedure;
+
+end unit;
+

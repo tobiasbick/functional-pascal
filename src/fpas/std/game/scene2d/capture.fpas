@@ -1,0 +1,162 @@
+// [Documentation](../../../../../docs/pascal/std/game/scene2d.md)
+
+unit Std.Game.Scene2D.Capture;
+
+uses Std.Game.Scene2D as S;
+uses Std.Graphics as G;
+uses Std.Graphics.Vulkan as V;
+uses Std.Graphics.Vulkan.Canvas as Canvas;
+uses Std.Graphics.Vulkan.Compute.Device as Device;
+uses Std.Graphics.Vulkan.Descriptors as Descriptors;
+uses Std.Graphics.Vulkan.Driver as Driver;
+uses Std.Graphics.Vulkan.Mesh as Mesh;
+uses Std.Graphics.Vulkan.Offscreen as Offscreen;
+uses Std.Graphics.Vulkan.Quads as Quads;
+uses Std.Graphics.Vulkan.Resources as Resources;
+uses Std.Graphics.Vulkan.Textures as Textures;
+uses Std.Interop.C as C;
+
+// Identify whether a scene, the renderer or the Vulkan device rejected a capture.
+public type CaptureError = error
+  // Cause carries a missing asset, invalid scene or placement error.
+  Scene(Cause: S.SceneError) = 'Cannot prepare scene';
+  // Cause reports invalid settings, an upload failure or a draw limit.
+  Graphics(Cause: G.GraphicsError) = 'Cannot prepare renderer';
+  // Cause identifies a failed device operation.
+  DeviceFailed(Cause: V.VulkanError) = 'Cannot capture frame';
+end error;
+
+type Renderer = record
+  Context: Canvas.Context;
+
+  release procedure Close(Self: Renderer);
+  begin
+    discard Resources.Idle(Self.Context.Session.Data);
+    Descriptors.Close(Self.Context);
+    Textures.Collect(Self.Context, true);
+  end procedure;
+end record;
+
+type Shots = result of (array of G.Image, CaptureError);
+
+function RenderAll(
+  Context: Canvas.Context;
+  View: G.Viewport;
+  Width: int32;
+  Height: int32;
+  Assets: array of S.Asset;
+  Scenes: array of S.Scene
+): Shots;
+begin
+  var Live: S.Textures := [:];
+  for Item: S.Asset in Assets do
+    if (Item.Name = '') or (Item.Name in Live) then
+      return Error(CaptureError.Graphics(G.GraphicsError.InvalidImage));
+    end if;
+
+    case Textures.Upload(Context, Item.Image, Item.Filter) of
+      when Ok(const Key: G.Texture):
+        Live[Item.Name] := Key;
+      when Error(const Cause: G.GraphicsError):
+        return Error(CaptureError.Graphics(Cause));
+    end case;
+  end for;
+
+  var Frames: array of G.Image := [];
+  for Scene: S.Scene in Scenes do
+    const Batch: result of (S.Batch, S.SceneError) := S.Prepare(
+      Scene,
+      View,
+      Context.Settings.MaxCommands
+    );
+    case Batch of
+      when Error(const Problem: S.SceneError):
+        return Error(CaptureError.Scene(Problem));
+      when Ok(_):
+        null;
+    end case;
+    const Draw: result of (G.Frame, S.SceneError) := S.Frame(Batch.Unwrap(), Live, 0);
+    case Draw of
+      when Error(const Missing: S.SceneError):
+        return Error(CaptureError.Scene(Missing));
+      when Ok(_):
+        null;
+    end case;
+
+    const Frame: G.Frame := Draw.Unwrap();
+    const Sdf: result of (boolean, G.GraphicsError) := Quads.Validate(Context, Frame);
+    case Sdf of
+      when Error(const Invalid: G.GraphicsError):
+        return Error(CaptureError.Graphics(Invalid));
+      when Ok(_):
+        null;
+    end case;
+
+    case Mesh.Validate(Context, Frame.Triangles) of
+      when Error(const BadFace: G.GraphicsError):
+        return Error(CaptureError.Graphics(BadFace));
+      when Ok(_):
+        null;
+    end case;
+
+    case Offscreen.Draw(Context, View, Frame, Width, Height, Sdf.Unwrap()) of
+      when Ok(const Shot: G.Image):
+        Frames := Frames + [Shot];
+      when Error(const Failure: V.VulkanError):
+        return Error(CaptureError.DeviceFailed(Failure));
+    end case;
+  end for;
+
+  return Ok(Frames);
+end function;
+
+// Render Scenes in order at Width by Height pixels with the desktop Settings and shared Assets.
+// Return tightly packed sRGB images without opening a window. Each dimension is limited to 8192.
+public function Render(
+  Settings: G.Options;
+  Width: int32;
+  Height: int32;
+  Assets: array of S.Asset;
+  Scenes: array of S.Scene
+): result of (array of G.Image, CaptureError);
+ensures (Value: result of (array of G.Image, CaptureError)): (Value is Error(_))
+  or (Value.Unwrap().Length() = Scenes.Length());
+begin
+  if not Settings.IsValid() or (Width < 1) or (Height < 1) or (Width > 8192) or (Height > 8192) then
+    return Error(CaptureError.Graphics(G.GraphicsError.InvalidOptions));
+  end if;
+  const View: option of G.Viewport := G.Resolve(
+    Settings.Scale,
+    Settings.Size,
+    Width,
+    Height,
+    G.Camera()
+  );
+  if View is None then
+    return Error(CaptureError.Graphics(G.GraphicsError.InvalidOptions));
+  end if;
+
+  if Scenes.Length() = 0 then
+    return Ok([]);
+  end if;
+
+  const Captured: result of (Shots, V.VulkanError) := Device.WithDevice(
+    true,
+    function(Session: Driver.Context; Info: Device.Limits): result of (Shots, V.VulkanError) begin
+      using const Block: C.Block of Canvas.State := C.Allocate(1);
+      const Context: Canvas.Context := Canvas.Context(
+        Session := Session, Data := Block.Address(), Settings := Settings, WindowId := 1, Id := 1
+      );
+      using const Owner: Renderer := Renderer(Context := Context);
+      discard try Descriptors.Open(Context);
+      return Ok(RenderAll(Context, View.Unwrap(), Width, Height, Assets, Scenes));
+    end function
+  );
+  return case Captured of
+    when Ok(const Result: Shots): Result;
+    when Error(const Failure: V.VulkanError): Error(CaptureError.DeviceFailed(Failure));
+  end case;
+end function;
+
+end unit;
+

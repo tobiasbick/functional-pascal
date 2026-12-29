@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "name": "endless-visual",
+  "kind": "program",
+  "entry": "main.fpas",
+  "references": ["../endless.fpasproj"]
+}

@@ -52,6 +52,10 @@ The rectangular `Image` starts at the top left. Each pixel has four `uint8` valu
 For `Image.Shader = G.Shader.Sprite` (the default), supply straight alpha.
 Set `Space` to `Encoding.Srgb` (the default) or `Encoding.Linear`. Alpha is always linear.
 
+Set `Image.Levels` to request mipmaps for a sprite with linear filtering. Supply pixels for the first level only.
+Each dimension halves at each level, down to one pixel. `Image.TextureBytes()` includes the generated levels.
+Use `Image.Supports(Filter)` to check the image and filter together.
+
 For a [signed distance field](graphics/truetype.md#scale-text-with-a-distance-field), set `Image.Shader` to `G.Shader.Sdf`.
 Store the distance in alpha. Use `G.Encoding.Linear` and `G.Filter.Linear`.
 `Image.Supports(Filter)` checks the image and filter together. An incompatible upload returns `InvalidImage` before allocation.

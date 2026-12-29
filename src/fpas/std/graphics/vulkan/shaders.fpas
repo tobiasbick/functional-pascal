@@ -505,10 +505,11 @@ begin
   S.Emit(var Code, S.ConvertSToF, [Float2, Extent, TextureSize]);
   S.Emit(var Code, S.FDiv, [Float2, UV, Texel, Extent]);
   S.Emit(var Code, S.Load, [Sampler, Combined, Texture]);
-  S.Emit(var Code, S.ImageSampleExplicitLod, [Float4, Color, Combined, UV, Lod, Zero]);
   if Sdf then
+    S.Emit(var Code, S.ImageSampleExplicitLod, [Float4, Color, Combined, UV, Lod, Zero]);
     DistanceInk(var Code, Color, Tint);
   else
+    S.Emit(var Code, S.ImageSampleImplicitLod, [Float4, Color, Combined, UV]);
     S.Emit(var Code, S.FMul, [Float4, Tinted, Color, Tint]);
     Finish(var Code, Tinted);
   end if;

@@ -3,14 +3,13 @@
 unit Endless.Menu.Builder;
 
 uses Std.Game.Ui as Ui;
-uses Std.Graphics as G;
 
 uses Endless.Assets as Assets;
 uses Endless.Builder as B;
 uses Endless.Menu.Art as Art;
 uses Endless.Model as M;
 
-// Shared window for choosing a site and checking progress.
+// Window for Momo and the construction queue.
 public const WindowId: string := 'builder-card';
 
 function Text(De: boolean; German: string; English: string): string;
@@ -97,82 +96,44 @@ begin
   return Status(Current) + #10 + Note;
 end function;
 
-// Show a placement prompt or Momo's current work and queue for Current.
+// Return a short placement instruction or the last failed placement reason in Current.
+public function Prompt(Current: M.Model): string;
+ensures (Hint: string): Hint <> '';
+begin
+  if Current.Builder.Tool is None then
+    return Status(Current);
+  end if;
+  const De: boolean := Current.Config.Lang = M.Language.German;
+  return case Current.Builder.Message of
+    when B.Notice.Land: Text(De, 'Freie Wiese nötig', 'Needs open land');
+    when B.Notice.Blocked: Text(De, 'Kein Weg dorthin', 'No route there');
+    when B.Notice.Duplicate: Text(De, 'Schon eingeplant', 'Already planned');
+    when B.Notice.Quiet: Text(De, 'Freies Feld wählen', 'Pick open land');
+  end case;
+end function;
+
+// Show Momo's current work and queue for Current.
 public function Controls(Current: M.Model): array of Ui.Control;
-requires Current.Builder.Panel or (Current.Builder.Tool is Some(_));
-ensures (Items: array of Ui.Control): Items.Length() = 4;
+requires Current.Builder.Panel;
+ensures (Items: array of Ui.Control): Items.Length() >= 4;
 begin
   const Work: B.State := Current.Builder;
   const De: boolean := Current.Config.Lang = M.Language.German;
-  var Title: string := Text(De, 'Momo · Bauarbeiter', 'Momo · Builder');
   var Note: string := Summary(Current);
-  if Work.Tool is Some(_) then
-    const Building: B.Kind := Work.Tool.Unwrap();
-    Title := Name(Building, De);
-    const Hint: string := case Work.Message of
-      when B.Notice.Land: Text(De, 'Freie Wiese nötig', 'Needs open land');
-      when B.Notice.Blocked: Text(De, 'Kein Weg dorthin', 'No route there');
-      when B.Notice.Duplicate: Text(De, 'Schon eingeplant', 'Already planned');
-      when B.Notice.Quiet: Text(De, 'Freies Feld wählen', 'Pick open land');
-    end case;
-    const Logs: int64 := B.Price(Work, Current.Timber, Building);
-    Note := Hint + #10 + (if Logs = 0 then
-      Text(De, 'Bausatz inklusive', 'Includes a kit')
-    else
-      $"{Text(De, 'Kosten', 'Cost')}: {Logs} {Text(De, 'Holz', 'wood')}"
-    end if);
+  if Work.Target is Some(_) then
+    Note := Note + #10 + Materials(Work.Sites[Work.Target.Unwrap().Id()], De) +
+      #10 + $"{Text(De, 'Baustellen', 'Sites')}: {Work.Sites.Length()}";
   else
-    if Work.Target is Some(_) then
-      Note := Note + #10 + Materials(Work.Sites[Work.Target.Unwrap().Id()], De) +
-        #10 + $"{Text(De, 'Baustellen', 'Sites')}: {Work.Sites.Length()}";
-    else
-      Note := Note + #10 + $"{Text(De, 'Holz im Lager', 'Logs stored')}: {Current.Timber.Wood()}";
-    end if;
+    Note := Note + #10 + $"{Text(De, 'Holz im Lager', 'Logs stored')}: {Current.Timber.Wood()}";
   end if;
 
-  return [
-    Ui.Control(
-      Id := WindowId, Kind := Ui.Kind.Window,
-      Box := G.Rect(
-        X := 16, Y := 78, Width := 286, Height := if Work.Panel then
-          368
-        else
-          314
-        end if
-      ),
-      Horizontal := Ui.Align.EndEdge, Vertical := Ui.Align.Start, Flow := Ui.Flow.Column,
-      Padding := 14, Gap := 6, Text := Title, Draggable := true, Closable := true
-    )
-  ] + Art.Badge(
-    WindowId, 'momo-portrait', if Work.Tool is Some(_) then
-      Art.House(Work.Tool.Unwrap(), 79)
-    else
-      Art.Portrait(Assets.BuilderName)
-    end if
+  return Art.Card(
+    WindowId, 'momo-portrait', Art.Portrait(Assets.BuilderName), 'Momo',
+    Text(De, 'Bauarbeiter', 'Builder'), 524
   ) + [
-    Ui.Control(
-      Id := 'builder-status',
-      Horizontal := Ui.Align.Center,
-      Parent := WindowId,
-      Kind := Ui.Kind.Label,
-      Box := G.Rect(
-        X := 0, Y := 0, Width := 256, Height := if Work.Panel then
-          104
-        else
-          50
-        end if
-      ),
-      Text := Note
-    ),
-    Ui.Control(
-      Id := 'builder-close', Parent := WindowId, Kind := Ui.Kind.Button,
-      Box := G.Rect(X := 0, Y := 0, Width := 256, Height := 36),
-      Text := if Work.Panel then
-        Text(De, 'Schließen', 'Close')
-      else
-        Text(De, 'Abbrechen', 'Cancel')
-      end if
-    )
+    Art.Line(WindowId, 'builder-status', Note, 254, 121, 119),
+    Art.Rule(WindowId, 384),
+    Art.Button(WindowId, 'builder-close', Text(De, 'Schließen', 'Close'), 401, false)
   ];
 end function;
 

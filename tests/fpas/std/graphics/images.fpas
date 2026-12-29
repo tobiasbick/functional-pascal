@@ -7,6 +7,22 @@ uses Std.Test as Test;
 uses Std.Test.Assert as Assert;
 
 @Test.Fact
+procedure MipLevelsIncludeTheOddSizeAndSinglePixelTails();
+begin
+  var Source: G.Image := G.Image(
+    Width := 7, Height := 3, Levels := 3,
+    Pixels := array.CreateFilled(84, cast 255 as uint8)
+  );
+  Assert.IsTrue(Source.Supports(G.Filter.Linear));
+  Assert.IsFalse(Source.Supports(G.Filter.Nearest));
+  Assert.Equal(100, Source.TextureBytes());
+  Source.Levels := 4;
+  Assert.IsFalse(Source.IsValid());
+  Source.Levels := 0;
+  Assert.IsFalse(Source.IsValid());
+end procedure;
+
+@Test.Fact
 procedure StrideAndLastRow();
 begin
   const Pixels: array of uint8 := [cast 17 as uint8, 2, 3, 255, 99, 98, 1, 0, 3, 128];

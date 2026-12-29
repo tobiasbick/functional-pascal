@@ -2,6 +2,7 @@
 
 unit Endless.Assets;
 
+uses Std.Execution.Threads as Threads;
 uses Std.Game.Scene2D as S;
 uses Std.Game.Scene2D.Effects as Effects;
 uses Std.Game.Ui as Ui;
@@ -11,13 +12,24 @@ uses Std.Io.Fs as Fs;
 uses Std.Math as Math;
 
 uses Endless.Lighting as Lighting;
+uses Endless.Menu.Blueprints as Plans;
 uses Endless.Menu.Enamel as Enamel;
+uses Endless.Menu.Ornaments as Ornaments;
 
 // Logical drawing width in grid pixels matching the 16:9 backdrop image.
 public const GridWidth: int32 := 1280;
 
 // Logical drawing height in grid pixels matching the 16:9 backdrop image.
 public const GridHeight: int32 := 720;
+
+// Return the shared graphics settings for live play and visual checks.
+public function Graphics(): G.Options;
+begin
+  return G.Options(
+    Size := G.Grid(Width := GridWidth, Height := GridHeight),
+    Scale := G.ScaleMode.Cover, MaxBytes := 167772160, MaxCommands := 4096
+  );
+end function;
 
 // Asset name for the painted hero diorama backdrop.
 public const BackdropName: string := 'backdrop';
@@ -79,7 +91,16 @@ public const WaterTerrainName: string := 'water-terrain';
 // Asset name for pond sprites (goldfish, fish pair, lily pads, reeds, 48x48 each).
 public const WaterPropsName: string := 'water-props';
 
-// Asset name for the layered cliff wall with a grass fringe (384x96).
+// Soft clouds that cover the unexplored rim.
+public const MistName: string := 'mist';
+
+// Illustrated frames for the resident panel, toolbar and supplies.
+public const FramesName: string := 'frames';
+
+// Alternating loaded strides for the two log carriers.
+public const CarriersName: string := 'carriers';
+
+// Asset name for the layered cliff wall with a grass fringe.
 public const CliffWallName: string := 'cliff-wall';
 
 // Asset name for a solid white 1x1 texel used for inked rims and selection lines.
@@ -307,29 +328,6 @@ begin
   return G.Image(Width := W, Height := H, Space := G.Encoding.Srgb, Pixels := Data);
 end function;
 
-// Add fine grain at a fixed world scale. Preserve transparency along texture boundaries.
-function Meadow(Image: G.Image): G.Image;
-begin
-  const Source: array of uint8 := Image.Pixels;
-  var Pixels: array of uint8 := array.CreateFilled(Source.Length(), cast 255 as uint8);
-  var Seed: int64 := 12731;
-  for I: int64 := 0 to Source.Length() div 4 - 1 do
-    Seed := Seed * 48271 mod 2147483647;
-    const Grain: int32 := cast (Seed mod 24) as int32;
-    const J: int64 := I * 4;
-    for K: int64 := 0 to 2 do
-      const C: int32 := cast Source[J + K] as int32;
-      Pixels[J + K] := cast (C * (255 - Grain) div 255) as uint8;
-    end for;
-
-    Pixels[J + 3] := Source[J + 3];
-  end for;
-
-  return Image with
-    Pixels := Pixels;
-  end with;
-end function;
-
 // Keep fallback atlases large enough for every source rectangle in the title, HUD and world.
 function Painted(
   Roots: array of string;
@@ -350,11 +348,15 @@ begin
       when Some(const Image: G.Image):
         if (Image.Width = Width) and (Image.Height = Height) then
           return S.Asset(
-            Name := Name, Image := if Name = MeadowTerrainName then
-              Meadow(Image)
-            else
-              Image
-            end if, Filter := Sampling
+            Name := Name, Image := Image with
+              Levels := if Width >= 1100 then
+                4
+              elsif Width >= 256 then
+                3
+              else
+                1
+              end if;
+            end with, Filter := Sampling
           );
         end if;
       when None:
@@ -380,6 +382,17 @@ public const PortraitsName: string := 'portraits';
 // Rock, shrub, pond and wildflower illustrations.
 public const WoodlandName: string := 'woodland';
 
+// A fine layer of dappled light on the grass.
+public const GrainName: string := 'meadow-grain';
+
+function Grass(U: float64; V: float64): G.Color;
+begin
+  const Detail: float64 := Math.Sin(U * 3951.0 + V * 823.0) * Math.Sin(V * 1291.0 + U * 1193.0);
+  const Soft: float64 := Math.Sin(37.0 * U + V * 16.0) * Math.Sin(V * 26.0 - U * 19.0);
+  const Value: float32 := cast (0.50 + Detail * 0.35 + Soft * 0.15) as float32;
+  return G.Color(Red := Value, Green := Value, Blue := 0.08, Alpha := 0.145);
+end function;
+
 // Road surface with a fine, irregular grass border.
 public const SandName: string := 'sand';
 
@@ -389,47 +402,126 @@ begin
   const Edge: float64 := Math.Abs(V - 0.5) * 2.0 + 0.036 * Math.Sin(U * 74.0) +
     0.042 * Math.Sin(U * 131.0 + V * 7.0) + Grain * 0.023;
   const Shade: float64 := if Edge > 0.80 then
-    0.72
+    0.62
   else
     1.0
   end if;
-  const Light: float64 := Shade * (0.95 + 0.05 * Grain);
+  const Light: float64 := Shade * (0.93 + 0.07 * Grain);
   return G.Color(
-    Red := cast Light as float32, Green := cast (0.60 * Light) as float32,
-    Blue := cast (0.205 * Light) as float32,
+    Red := cast Light as float32, Green := cast (0.55 * Light) as float32,
+    Blue := cast (0.16 * Light) as float32,
     Alpha := cast Math.Min(1.0, Math.Max(0.0, (0.94 - Edge) * 16.0)) as float32
   );
 end function;
 
 // Number of distinct art textures used by the title, HUD and island.
-public const ArtCount: int64 := 28;
+public const ArtCount: int64 := 34;
 
-// Load the sprite sheets and terrain from Roots in order. An empty search uses generated images.
-public function Art(Roots: array of string): array of S.Asset;
-ensures (Items: array of S.Asset): Items.Length() = ArtCount;
+type LoadingError = error
+  Cancelled;
+end error;
+
+type Sheets = array of S.Asset;
+
+type Loader = Threads.Handle of (Sheets, LoadingError);
+
+// Keep the expensive terrain sheets in separate groups. Loading order never affects drawing.
+function DecodeGroup(Roots: array of string; Index: int32): Sheets;
 begin
   const White: uint8 := 255;
   const Clear: uint8 := 0;
-  return [
-    Painted(Roots, BackdropName, GridWidth, GridHeight, White),
-    Painted(Roots, LogoName, 390, 148, Clear),
-    S.Asset(Name := SkinName, Image := Enamel.Atlas(), Filter := G.Filter.Linear),
-    Painted(Roots, ToolsName, 1254, 1254, Clear),
-    Painted(Roots, ForesterName, 512, 256, Clear),
-    Painted(Roots, CottageName, 256, 256, Clear),
-    Painted(Roots, BuilderName, 512, 256, Clear),
-    Painted(Roots, WorkshopName, 512, 256, Clear),
-    Painted(Roots, CutterName, 512, 256, Clear),
-    Painted(Roots, TimberName, 512, 256, Clear),
-    Painted(Roots, PortraitsName, 2172, 724, Clear),
-    Painted(Roots, WoodlandName, 1254, 1254, Clear),
-    S.Asset(Name := SandName, Image := Effects.Bake(256, 48, Sand), Filter := G.Filter.Linear),
-    Painted(Roots, GroveName, 1774, 887, Clear),
-    Painted(Roots, MeadowTerrainName, 1024, 1024, White),
-    Painted(Roots, CloudTerrainName, 1254, 1254, White),
-    Painted(Roots, WaterTerrainName, 1024, 1024, White),
-    Painted(Roots, WaterPropsName, 192, 48, Clear),
-    Painted(Roots, CliffWallName, 384, 96, White),
+  return case Index of
+    when 0: [
+      Painted(Roots, BackdropName, GridWidth, GridHeight, White),
+      Painted(Roots, LogoName, 390, 148, Clear),
+      S.Asset(Name := SkinName, Image := Enamel.Atlas(), Filter := G.Filter.Linear),
+      Painted(Roots, ToolsName, 1254, 1254, Clear),
+      Painted(Roots, ForesterName, 1774, 887, Clear)
+    ];
+    when 1: [
+      Painted(Roots, MistName, 2172, 724, Clear),
+      Painted(Roots, FramesName, 1254, 1254, Clear),
+      Painted(Roots, CarriersName, 1254, 1254, Clear),
+      Painted(Roots, CottageName, 1254, 1254, Clear),
+      Painted(Roots, BuilderName, 1774, 887, Clear)
+    ];
+    when 2: [
+      Painted(Roots, WorkshopName, 1774, 887, Clear),
+      Painted(Roots, CutterName, 1774, 887, Clear),
+      Painted(Roots, TimberName, 1774, 887, Clear),
+      Painted(Roots, PortraitsName, 2172, 724, Clear),
+      Painted(Roots, WoodlandName, 1254, 1254, Clear)
+    ];
+    when 3: [
+      S.Asset(Name := GrainName, Image := Effects.Bake(128, 128, Grass), Filter := G.Filter.Linear),
+      S.Asset(Name := SandName, Image := Effects.Bake(256, 48, Sand), Filter := G.Filter.Linear),
+      Painted(Roots, GroveName, 1774, 887, Clear),
+      Painted(Roots, MeadowTerrainName, 1024, 1024, White),
+      Painted(Roots, CloudTerrainName, 1254, 1254, White)
+    ];
+    else [
+      Painted(Roots, WaterTerrainName, 1024, 1024, White),
+      Painted(Roots, WaterPropsName, 192, 48, Clear),
+      Painted(Roots, CliffWallName, 2172, 724, White)
+    ];
+  end case;
+end function;
+
+function Start(Within: Threads.Scope; Roots: array of string; Index: int32): Loader;
+begin
+  return Threads.Start(
+    Within, function(): result of (Sheets, LoadingError) begin
+      return Ok(DecodeGroup(Roots, Index));
+    end function, Threads.Options(Name := 'island textures')
+  );
+end function;
+
+function ReadSheets(Roots: array of string): Sheets;
+  function Load(Within: Threads.Scope): result of (Sheets, LoadingError);
+  begin
+    var Jobs: array of Loader := [];
+    for Index: int32 := 0 to 4 do
+      Jobs := Jobs + [Start(Within, Roots, Index)];
+    end for;
+
+    var Images: Sheets := [];
+    for Job: Loader in Jobs do
+      case Threads.Join(Job) of
+        when Some(Ok(const Group: Sheets)):
+          Images := Images + Group;
+        when Some(Error(_)), None:
+          return Error(LoadingError.Cancelled);
+      end case;
+    end for;
+
+    return Ok(Images);
+  end function;
+
+begin
+  if Roots.Length() > 0 then
+    case Threads.Run(Load, 5) of
+      when Ok(const Images: Sheets):
+        return Images;
+      when Error(_):
+        null;
+    end case;
+  end if;
+
+  var Pages: Sheets := [];
+  for Index: int32 := 0 to 4 do
+    Pages := Pages + DecodeGroup(Roots, Index);
+  end for;
+
+  return Pages;
+end function;
+
+// Load the sprite sheets from Roots in order before starting the game loop.
+// An empty search uses generated images.
+public function Art(Roots: array of string): array of S.Asset;
+ensures (Items: array of S.Asset): Items.Length() = ArtCount;
+begin
+  return ReadSheets(Roots) + [
+    Ornaments.Atlas(), Plans.Atlas(),
     S.Asset(
       Name := WhiteName,
       Image := G.Image(Width := 1, Height := 1, Pixels := [255, 255, 255, 255])

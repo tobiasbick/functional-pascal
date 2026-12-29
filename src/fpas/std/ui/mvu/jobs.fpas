@@ -4,6 +4,66 @@ unit Std.Ui.Mvu.Jobs;
 
 uses Std.Collections.Arrays as Arrays;
 
+#if target.os = 'web'
+// Each worker instance owns one job. A negative index selects synchronous execution.
+var Position: int64 := -1;
+var Paused: boolean := false;
+
+// Start or resume the worker at the next unreported index.
+public procedure BeginStep();
+ensures not Paused;
+begin
+  if Position < 0 then
+    Position := 0;
+  end if;
+
+  Paused := false;
+end procedure;
+
+// Report whether the worker must wait for admission before producing another message.
+public function Yielded(): boolean;
+begin
+  return Paused;
+end function;
+#endif
+// Turn Next into a stream of TMsg. Call Next with zero-based indices until it returns None.
+// A web worker yields after each Emit. Other callers consume the stream synchronously.
+public function Generate of TMsg(
+  Next: escaping function(Index: int64): option of TMsg
+): function(Emit: procedure(Value: TMsg)): option of TMsg;
+  function Stream(Emit: procedure(Value: TMsg)): option of TMsg;
+  begin
+    var Index: int64 := 0;
+#if target.os = 'web'
+    if Position >= 0 then
+      Index := Position;
+    end if;
+#endif
+    while true do
+      case Next(Index) of
+        when None:
+          return None;
+        when Some(const Value: TMsg):
+          Index := Index + 1;
+#if target.os = 'web'
+          if Position >= 0 then
+            Position := Index;
+            Paused := true;
+            Emit(Value);
+            return None;
+          end if;
+#endif
+          Emit(Value);
+      end case;
+    end while;
+
+    return None;
+  end function;
+
+begin
+  return Stream;
+end function;
+
 // Lifecycle of a scheduled generation.
 public type WorkPhase = enum
   Pending;

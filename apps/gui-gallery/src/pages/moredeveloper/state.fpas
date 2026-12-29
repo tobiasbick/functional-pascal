@@ -2,8 +2,9 @@
 
 unit Pages.MoreDeveloper.State;
 
-uses Std.Math as Math;
 uses Std.Ui.Gui.Developer as D;
+
+uses Shared.Curves as Curves;
 
 // Endpoints in the native gallery order.
 public const Endpoints: array of D.Endpoint := [
@@ -233,7 +234,7 @@ begin
   var Errors: array of float32 := [];
   for I: int64 := 0 to 95 do
     const X: float64 := (cast I as float64) / 96.0;
-    const V: float64 := 120.0 + 80.0 * Math.Sin(
+    const V: float64 := 120.0 + 80.0 * Curves.Sin(
       X * 6.28 * 2.0
     ) + (cast ((I * 37) mod 23) as float64);
     const W: int64 := 12 + ((I * 13) mod 9) + (if (I > 60) and (I < 70) then

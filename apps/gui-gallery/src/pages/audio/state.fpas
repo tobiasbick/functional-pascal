@@ -5,6 +5,8 @@ unit Pages.Audio.State;
 uses Std.Math as Math;
 uses Std.Ui.Gui.Audio as A;
 
+uses Shared.Curves as Curves;
+
 // Rotary controls followed by the six channels.
 public const Names: array of string := [
   'Cutoff',
@@ -92,8 +94,8 @@ begin
   for C: int64 := 0 to 1 do
     const T: float32 := (cast (Tick + C * 5) as float32) / 60.0;
     const Phase: float32 := T * (1.8 + 0.2 * K) + K * 0.31;
-    const Beat: float32 := cast Math.Modulo(cast Phase as float64, 1.0) as float32;
-    const Decay: float32 := cast Math.Exp(cast (-Beat * (2.5 + K)) as float64) as float32;
+    const Beat: float32 := Phase - (cast Math.Truncate(cast Phase as float64) as float32);
+    const Decay: float32 := cast Curves.Decay(cast (-Beat * (2.5 + K)) as float64) as float32;
     Peaks[C] := (0.3 + 0.1 * K) * (0.2 + 0.8 * Decay);
   end for;
 

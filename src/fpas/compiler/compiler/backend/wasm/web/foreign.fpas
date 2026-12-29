@@ -1,0 +1,277 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/compiler/web.md)
+
+unit Compiler.Backend.Wasm.Web.Foreign;
+
+uses Std.Text.Strings as Strings;
+uses Std.Text.Utf8 as Utf8;
+
+uses Compiler.Backend.Code.Buffer as Buffer;
+uses Compiler.Backend.Types as Types;
+uses Compiler.Backend.Wasm.Binary as Binary;
+uses Compiler.Backend.Wasm.Entries as Entries;
+uses Compiler.Backend.Wasm.Machine as M;
+uses Compiler.Ssa.Model as Ssa;
+uses Compiler.Ssa.Opcodes as Op;
+uses Compiler.Ssa.Program as Program;
+uses Runtime.Memory as Mem;
+
+type Import = record
+  Name: string;
+  Parameters: array of uint64;
+  Result: uint64;
+  Direct: boolean;
+end record;
+
+var Symbols: array of Import := [];
+var Indices: dict of uint64 to int64 := [:];
+
+// Clear the set of reachable CUI symbols for the next module.
+public procedure Reset();
+begin
+  Symbols := [];
+  Indices := [:];
+end procedure;
+
+// Number of additional C functions imported by the view tree.
+public function Count(): int64;
+begin
+  return Symbols.Length();
+end function;
+
+// Record the lowered C call in Graph. Step contains the signature after aggregate lowering.
+public procedure Observe(Graph: Ssa.Graph; Step: Ssa.Instruction);
+begin
+  if Step.Aux0 in Indices then
+    return;
+  end if;
+  const Name: string := Utf8.Decode(
+    M.Image.Strings[cast M.Image.CImports[cast Step.Aux0 as int64].Name as int64]
+  ).Unwrap();
+  if not (Strings.StartsWith(Name, 'cui_') or (Name in [
+    'web_context',
+    'realloc',
+    'free',
+    'memcpy',
+    'malloc'
+  ]))
+  then
+    return;
+  end if;
+  var Params: array of uint64 := [];
+  for V: int64 in Step.Inputs do
+    const Kind: uint64 := Graph.ValueTypes[V];
+    // The portable GUI stores texture handles and log capacity in uint64 slots.
+    // CUI uses uintptr_t and size_t for these fields.
+    if (Kind = Op.TypeUInt64) and (Name in [
+      'cui_image_viewer_ex',
+      'cui_cropper_ex',
+      'cui_image_compare_ex',
+      'cui_image_ex',
+      'cui_log_init',
+      'cui_result_card_ex',
+      'cui_draw_image'
+    ])
+    then
+      Params := Params + [Op.TypeUInt32];
+    else
+      Params := Params + [Kind];
+    end if;
+  end for;
+  const Signature: uint64 := M.Image.CImports[cast Step.Aux0 as int64].Signature;
+  var Result: uint64 := M.Image.Types[cast (Signature - Program.FirstDescriptor) as int64].First;
+  var Direct: boolean := false;
+  if Result in M.Image.CAggregates then
+    Result := cast M.Image.CAggregates[Result].DirectScalar as uint64;
+    Direct := Result <> Op.TypeVoid;
+  end if;
+
+  Indices[Step.Aux0] := Symbols.Length();
+  Symbols := Symbols + [
+    Import(Name := Name, Parameters := Params, Result := Result, Direct := Direct)
+  ];
+end procedure;
+
+function Abi(Id: uint64): uint64;
+begin
+  return case Id of
+    when Op.TypeFloat32: cast $7D as uint64;
+    when Op.TypeFloat64: cast $7C as uint64;
+    when Op.TypeUInt64, Op.TypeInt64: cast $7E as uint64;
+    else cast $7F as uint64;
+  end case;
+end function;
+
+// Append the signatures of the reachable CUI symbols to Out.
+public procedure Signatures(Out: Mem.Address);
+begin
+  for Item: Import in Symbols do
+    Buffer.Byte(Out, $60);
+    Binary.Index(
+      Out, Item.Parameters.Length() - (if Item.Direct then
+        1
+      else
+        0
+      end if)
+    );
+    for I: int64 := (if Item.Direct then
+      1
+    else
+      0
+    end if) to Item.Parameters.Length() - 1 do
+      Buffer.Byte(Out, Abi(Item.Parameters[I]));
+    end for;
+
+    if Item.Result = Op.TypeVoid then
+      Buffer.Byte(Out, 0);
+    else
+      Buffer.Byte(Out, 1);
+      Buffer.Byte(Out, Abi(Item.Result));
+    end if;
+  end for;
+end procedure;
+
+// Import CUI functions starting at Base.
+public procedure Imports(Out: Mem.Address; Base: int64);
+begin
+  for I: int64 := 0 to Symbols.Length() - 1 do
+    Buffer.Byte(Out, 3);
+    for B: uint8 in 'cui'.ToUtf8Bytes() do
+      Buffer.Byte(Out, cast B as uint64);
+    end for;
+
+    Entries.ExportItem(Out, Symbols[I].Name, 0, Base + I);
+  end for;
+end procedure;
+
+// Unwrap an optional C address in Value. Leave zero for None.
+public procedure Argument(Out: Mem.Address; Graph: Ssa.Graph; Value: int64);
+begin
+  M.Get(Out, Graph, Value, true);
+  Buffer.Byte(Out, $A7);
+  M.Access(Out, $28, 44);
+  M.Emit(Out, $04, $7F);
+  M.Get(Out, Graph, Value, true);
+  Buffer.Byte(Out, $A7);
+  M.Access(Out, $28, 80);
+  Buffer.Byte(Out, $05);
+  M.I32(Out, 0);
+  Buffer.Byte(Out, $0B);
+end procedure;
+
+// Wrap a nullable i32 pointer in a managed option.
+public procedure Optional(Out: Mem.Address);
+begin
+  M.Emit(Out, $21, M.Temp + 1);
+  M.I32(Out, 88);
+  M.Emit(Out, $10, M.Allocate);
+  M.Emit(Out, $22, M.Temp);
+  M.I32(Out, 0);
+  M.I32(Out, 88);
+  M.Emit(Out, $FC, 11);
+  Buffer.Byte(Out, 0);
+  M.Emit(Out, $20, M.Temp);
+  M.I32(Out, 88);
+  M.Access(Out, $36, 8);
+  for Offset: int64 in [16, 44] do
+    M.Emit(Out, $20, M.Temp);
+    M.Emit(Out, $20, M.Temp + 1);
+    Buffer.Byte(Out, $45);
+    Buffer.Byte(Out, $45);
+    M.Access(Out, $36, Offset);
+  end for;
+
+  M.Emit(Out, $20, M.Temp);
+  M.Emit(Out, $20, M.Temp + 1);
+  M.Access(Out, $36, 80);
+  M.Emit(Out, $20, M.Temp);
+  Buffer.Byte(Out, $AD);
+end procedure;
+
+// Emit a call in Graph to a reachable CUI symbol. Base is the first dynamic import.
+public function Invoke(
+  Out: Mem.Address;
+  Graph: Ssa.Graph;
+  Step: Ssa.Instruction;
+  Base: int64
+): boolean;
+begin
+  if not (Step.Aux0 in Indices) then
+    return false;
+  end if;
+  const Index: int64 := Indices[Step.Aux0];
+  const Item: Import := Symbols[Index];
+  for I: int64 := 0 to Step.Inputs.Length() - 1 do
+    const V: int64 := Step.Inputs[I];
+    const Id: uint64 := Item.Parameters[I];
+    if (Graph.ValueTypes[V] = Op.TypeUInt64) and (Id = Op.TypeUInt32) then
+      M.Get(Out, Graph, V, true);
+      M.I64(Out, $FFFFFFFF);
+      Buffer.Byte(Out, $56);
+      M.Guard(Out, 'CUI argument exceeds wasm32');
+    end if;
+
+    if Types.COptionPointer(M.Image, Id) then
+      Argument(Out, Graph, V);
+    elsif Id = Op.TypeString then
+      M.Get(Out, Graph, V, true);
+      Buffer.Byte(Out, $A7);
+      M.I32(Out, 80);
+      Buffer.Byte(Out, $6A);
+      M.Get(Out, Graph, V, true);
+      Buffer.Byte(Out, $A7);
+      M.Access(Out, $28, 16);
+      M.Emit(Out, $10, 6);
+      M.Emit(Out, $22, M.Temp);
+      Buffer.Byte(Out, $45);
+      M.Guard(Out, 'CUI text allocation failed');
+      M.Emit(Out, $20, M.Temp);
+    else
+      M.Get(Out, Graph, V, true);
+      case Abi(Id) of
+        when $7D:
+          Buffer.Byte(Out, $A7);
+          Buffer.Byte(Out, $BE);
+        when $7C:
+          Buffer.Byte(Out, $BF);
+        when $7F:
+          Buffer.Byte(Out, $A7);
+        else
+          null;
+      end case;
+    end if;
+  end for;
+
+  M.Emit(Out, $10, Base + Index);
+  if Item.Result <> Op.TypeVoid then
+    if Item.Direct then
+      M.Access(Out, $36, 0);
+    elsif Step.Destination < 0 then
+      Buffer.Byte(Out, $1A);
+    else
+      if Types.COptionPointer(M.Image, Item.Result) then
+        Optional(Out);
+      else
+        case Item.Result of
+          when Op.TypeBoolean, Op.TypeInt64, Op.TypeUInt64:
+            null;
+          when Op.TypeFloat32:
+            Buffer.Byte(Out, $BC);
+            Buffer.Byte(Out, $AD);
+          when Op.TypeFloat64:
+            Buffer.Byte(Out, $BD);
+          when Op.TypeInt8, Op.TypeInt16, Op.TypeInt32:
+            Buffer.Byte(Out, $AC);
+          else
+            Buffer.Byte(Out, $AD);
+        end case;
+      end if;
+
+      M.Put(Out, Graph, Step.Destination);
+    end if;
+  end if;
+
+  return true;
+end function;
+
+end unit;
+

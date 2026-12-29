@@ -1,0 +1,290 @@
+// [Documentation](../../../../docs/pascal/program-structure/compiler/web-widgets.md)
+
+program Schedule;
+
+uses Std.Text.Format as Format;
+uses Std.Ui.Gui as Gui;
+uses Std.Ui.Gui.Inputs as I;
+uses Std.Ui.Gui.Layout as L;
+uses Std.Ui.Gui.Planning as P;
+uses Std.Ui.Gui.Views as Views;
+uses Std.Ui.Mvu as Mvu;
+#if target.os <> 'web'
+uses Std.Test.Gui as Driver;
+#endif
+const First: I.Date := I.Date(Year := 2024, Month := 2, Day := 26);
+
+type Model = record
+  public Page: int64 := 0;
+  public Status: string := 'Start';
+  public Visible: I.Date := First;
+  public Selected: I.Date := I.Date(Year := 2024, Month := 2, Day := 28);
+  public Meeting: P.Event := P.Event(Title := 'Conference', Day := 0, Starts := 9.0, Ends := 10.0);
+  public Task: P.Task := P.Task(Name := 'Design', Starts := 0, Ends := 3, Progress := 0.5);
+end record;
+
+type Message = enum
+  Page(Index: int64);
+  Board(Action: P.BoardAction);
+  Task(Change: P.TaskChange);
+  Week(Change: P.WeekChange);
+  Month(Change: P.MonthChange);
+end enum;
+
+type Screen = Views.View of Message;
+
+type Item = P.Item of (Message, Screen);
+
+type Change = Mvu.Transition of (Model, Message, boolean);
+
+function Number(Value: int64): string;
+begin
+  return Format.Int64(Value, Format.Radix.Decimal);
+end function;
+
+function Text(V: int32): string;
+begin
+  return Number(cast V as int64);
+end function;
+
+function Update(State: Model; Msg: Message): Change;
+begin
+  var Next: Model := State;
+  case Msg of
+    when Message.Page(const Index: int64):
+      Next.Page := Index;
+    when Message.Task(const T: P.TaskChange):
+      if T.Value.Name = 'Design' then
+        Next.Task := T.Value;
+      end if;
+
+      Next.Status := (if T.Activated then
+        'Open '
+      else
+        'Task '
+      end if) + Number(T.Index) + ' ' + Text(T.Value.Starts) + ' ' + Text(T.Value.Ends);
+    when Message.Week(const W: P.WeekChange):
+      Next.Meeting := W.Value;
+      Next.Status := (if W.Activated then
+        'Open day '
+      else
+        'Day '
+      end if) + Text(W.Value.Day);
+    when Message.Month(const M: P.MonthChange):
+      Next.Visible := M.Visible;
+      Next.Selected := M.Selected;
+      Next.Status := if M.Moved >= 0 then
+        'Move ' + Text(M.Moved) + ' days ' + Text(M.MovedDays)
+      else
+        if M.Index >= 0 then
+          'Appointment ' + Text(M.Index)
+        else
+          if M.Activated then
+            'Activate ' + Text(M.Selected.Day)
+          else
+            'Month ' + Text(M.Visible.Month) + ' day ' + Text(M.Selected.Day)
+          end if
+        end if
+      end if;
+    when Message.Board(const Action: P.BoardAction):
+      Next.Status := case Action of
+        when P.BoardAction.Open(const Card: int32): 'Card ' + Text(Card);
+        when P.BoardAction.Add(const Lane: int32): 'Add ' + Text(Lane);
+        when P.BoardAction.Moved(const M: P.Move): 'Move ' + Text(
+          M.Card
+        ) + ' from ' + Text(M.Source) + ' to ' + Text(M.Target) + ' at ' + Text(M.Position);
+      end case;
+  end case;
+
+  return Change(Model := Next);
+end function;
+
+function Describe(State: Model): Screen;
+  function Page(Index: int64): Message;
+  begin
+    return Message.Page(Index);
+  end function;
+
+  function Month(M: P.MonthChange): Message;
+  begin
+    return Message.Month(M);
+  end function;
+
+  function Week(W: P.WeekChange): Message;
+  begin
+    return Message.Week(W);
+  end function;
+
+  function Task(T: P.TaskChange): Message;
+  begin
+    return Message.Task(T);
+  end function;
+
+  function Board(A: P.BoardAction): Message;
+  begin
+    return Message.Board(A);
+  end function;
+
+  function Card(Id: int32): Screen;
+  begin
+    return Screen.Text(
+      if Id = 41 then
+        'Outline'
+      else
+        'Review'
+      end if
+    );
+  end function;
+
+begin
+  const Content: Screen := case State.Page of
+    when 0: Screen.Planning(
+      Item.MonthCalendar(
+        P.Month(
+          Id := 'month',
+          Events := [P.MonthEvent(Title := 'Release', First := First, Hour := 9.0)],
+          Visible := State.Visible,
+          Selected := State.Selected,
+          Today := First,
+          Movable := true
+        ),
+        Month
+      )
+    );
+    when 1: Screen.Planning(
+      Item.WeekCalendar(
+        P.Week(
+          Id := 'week',
+          First := First,
+          Events := [State.Meeting],
+          StartHour := 8.0,
+          EndHour := 14.0,
+          Height := L.Extent.Fixed(400.0)
+        ),
+        Week
+      )
+    );
+    when 2: Screen.Column(
+      [
+        Screen.Planning(
+          Item.Gantt(
+            P.Schedule(
+              Id := 'tasks',
+              Origin := First,
+              Days := 14,
+              Tasks := [
+                State.Task,
+                P.Task(Name := 'Publish', Starts := 7, Ends := 7, Milestone := true, DependsOn := 0)
+              ]
+            ),
+            Task
+          )
+        ),
+        Screen.Planning(
+          Item.Gantt(
+            P.Schedule(
+              Id := 'reference',
+              Origin := First,
+              Days := 14,
+              ReadOnly := true,
+              Tasks := [P.Task(Name := 'Locked', Starts := 1, Ends := 2)]
+            ),
+            Task
+          )
+        )
+      ]
+    );
+    else Screen.Planning(
+      Item.Kanban(
+        P.Board(
+          Id := 'board',
+          Columns := [
+            P.Column(Title := 'Draft', Cards := [41, 42]),
+            P.Column(Title := 'Ready', Cards := [])
+          ]
+        ),
+        Card,
+        Board
+      )
+    );
+  end case;
+  return Screen.Column(
+    [
+      Screen.Text(State.Status),
+      Screen.Tabs('pages', ['Month', 'Week', 'Tasks', 'Board'], State.Page, Page, Content)
+    ]
+  );
+end function;
+
+procedure Notify(State: Model; Request: Mvu.HostRequest of boolean);
+begin
+  discard State;
+  discard Request;
+end procedure;
+
+#if target.os = 'web'
+var Session: Mvu.Session of (Model, Message, boolean, boolean) := Mvu.Start(
+  Model(),
+  Update,
+  Notify,
+  32
+);
+var Pending: array of Message := [];
+#else
+function Trace(var Host: Driver.Driver): Model;
+  procedure Frame(var Window: Driver.Driver; var State: Model; Inputs: array of Driver.Input);
+  begin
+    const Shot: Driver.Snapshot of Message := Driver.Step(
+      var Window,
+      Describe(State),
+      Inputs,
+      0.016
+    );
+    if Shot.Failure is Some(_) then
+      panic(Shot.Failure.Unwrap());
+    end if;
+
+    for Msg: Message in Shot.Messages do
+      State := Update(State, Msg).Model;
+    end for;
+  end procedure;
+
+  procedure Key(var Window: Driver.Driver; var State: Model; Name: string; Code: int32);
+  begin
+    Frame(var Window, var State, []);
+    if Name <> '' then
+      Frame(var Window, var State, [Driver.Input.Focus(Name, -1)]);
+    end if;
+
+    Frame(
+      var Window,
+      var State,
+      [Driver.Input.Keyboard(Code, true, 0), Driver.Input.Keyboard(Code, false, 0)]
+    );
+  end procedure;
+
+begin
+  var State: Model := Model();
+  Key(var Host, var State, 'month', 8);
+  Key(var Host, var State, '', 2);
+  for Index: int64 := 1 to 3 do
+    State.Page := Index;
+    Frame(var Host, var State, []);
+  end for;
+
+  return State;
+end function;
+#endif
+begin
+#if target.os = 'web'
+  Gui.Step(var Session, Describe, var Pending);
+#else
+  const State: Model := Driver.Run(720.0, 900.0, Trace);
+  if State.Status <> 'Activate 29' then
+    panic(State.Status);
+  end if;
+#endif
+end;
+
+end program;
+

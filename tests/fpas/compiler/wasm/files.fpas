@@ -1,0 +1,109 @@
+// [Documentation](../../../../docs/pascal/program-structure/compiler/wasi.md)
+
+program Files;
+
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.File as F;
+uses Std.Process as Process;
+
+const Path: string := '/data/test';
+
+procedure Save();
+begin
+  using const Out: F.Writer := F.OpenWrite(
+    Path,
+    F.WriteMode.Truncate,
+    F.LinkPolicy.Reject
+  ).Unwrap();
+  if F.WriteAll(Out, 'abcdef'.ToUtf8Bytes()).Unwrap() <> 6 then
+    panic('write');
+  end if;
+
+  discard F.Sync(Out).Unwrap();
+end procedure;
+
+procedure Check();
+begin
+  Save();
+  using const Dir: F.Root := F.OpenRoot('/data').Unwrap();
+  using const Input: F.Reader := F.OpenReadAt(Dir, 'test').Unwrap();
+  if F.Size(Input).Unwrap() <> 6 then
+    panic('size');
+  end if;
+
+  if F.Seek(Input, 4294967297).Unwrap() <> 4294967297 then
+    panic('wide offset');
+  end if;
+
+  if F.Seek(Input, 2).Unwrap() <> 2 then
+    panic('seek');
+  end if;
+
+  if F.Position(Input).Unwrap() <> 2 then
+    panic('position');
+  end if;
+
+  if F.ReadChunk(Input, 8).Unwrap() <> 'cdef'.ToUtf8Bytes() then
+    panic('read');
+  end if;
+
+  if F.ReadChunk(Input, 8).Unwrap().Length() <> 0 then
+    panic('eof');
+  end if;
+
+  if Fs.Stat('/data').Unwrap().Kind <> Fs.EntryKind.Directory then
+    panic('directory');
+  end if;
+
+  if Fs.StatAt(Dir, 'test').Unwrap().Size <> 6 then
+    panic('stat');
+  end if;
+
+  if F.WriteText('/data/text', 'Grüße').Unwrap() <> 7 then
+    panic('text write');
+  end if;
+
+  if F.ReadText('/data/text').Unwrap() <> 'Grüße' then
+    panic('text read');
+  end if;
+end procedure;
+
+begin
+  if not (F.ReadBytes('/outside/file') is Error(Fs.IoError.AccessDenied)) then
+    panic('outside');
+  end if;
+
+  if not (F.WriteText('/data/../bad', 'bad') is Error(Fs.IoError.AccessDenied)) then
+    panic('escape');
+  end if;
+
+  if Process.Arguments().Length() = 0 then
+    Check();
+  elsif Process.Arguments()[0] = 'panic' then
+    using const Input: F.Reader := F.OpenRead(Path).Unwrap();
+    Process.SetExitCode(37);
+    panic('close before exit');
+  else
+    if Process.Arguments()[0] = 'readonly' then
+      if F.ReadText(Path).Unwrap() <> 'abcdef' then
+        panic('read access');
+      end if;
+    end if;
+
+    case F.WriteText(Path, 'denied') of
+      when Error(const Cause: Fs.IoError):
+        if Cause <> Fs.IoError.AccessDenied then
+          panic('wrong denial');
+        end if;
+
+        if Fs.Describe('write', Path, Cause).NativeCode.Unwrap() <> 76 then
+          panic('wrong native code');
+        end if;
+      when Ok(_):
+        panic('missing write denial');
+    end case;
+  end if;
+end;
+
+end program;
+

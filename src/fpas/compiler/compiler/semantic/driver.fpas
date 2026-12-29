@@ -5,6 +5,8 @@ unit Compiler.Semantic.Driver;
 uses Std.Collections.ArrayList as ArrayList;
 
 uses Compiler.Semantic.Declarations.Interfaces as Interfaces;
+uses Compiler.Semantic.Driver.Capabilities as Capabilities;
+uses Compiler.Semantic.Driver.Exports as Exports;
 uses Compiler.Semantic.Driver.Sources as Sources;
 uses Compiler.Semantic.Flow.Captures as Captures;
 uses Compiler.Semantic.Flow.Effects.Propagation as Effects;
@@ -302,6 +304,16 @@ begin
   end if;
 
   Finish(var State);
+  CheckCapabilities(var State);
+end procedure;
+
+// Check target restrictions after resolving all source and cached references in State.
+public procedure CheckCapabilities(var State: Model.WorkspaceSemantics);
+begin
+  if State.BuildTarget.Arch = 'wasm32' then
+    Capabilities.Check(var State);
+    Exports.Check(var State);
+  end if;
 end procedure;
 
 function ReadUncached(

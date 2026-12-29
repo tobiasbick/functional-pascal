@@ -2,6 +2,7 @@
 
 unit Shared.Screenshot;
 
+#if target.os = 'windows' or target.os = 'linux'
 uses Std.Process as Process;
 uses Std.Text.Format as Format;
 uses Std.Text.Parse as Parse;
@@ -31,6 +32,7 @@ begin
 
   return true;
 end function;
+#endif
 
 end unit;
 

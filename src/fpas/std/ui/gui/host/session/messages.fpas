@@ -1,0 +1,28 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/compiler/web.md)
+
+unit Std.Ui.Gui.Host.Session.Messages;
+
+uses Std.Ui.Mvu as Mvu;
+
+// Deliver Items of TMsg to State in order. Stop after a close and return whether the model changed.
+// TModel and THost identify the session model and host request type.
+public function Send of (TModel, TMsg, THost)(
+  var State: Mvu.Session of (TModel, TMsg, boolean, THost);
+  Items: array of TMsg
+): boolean;
+begin
+  var Changed: boolean := false;
+  for Msg: TMsg in Items do
+    if not State.Open then
+      break;
+    end if;
+
+    Mvu.Dispatch(var State, Msg);
+    Changed := true;
+  end for;
+
+  return Changed;
+end function;
+
+end unit;
+

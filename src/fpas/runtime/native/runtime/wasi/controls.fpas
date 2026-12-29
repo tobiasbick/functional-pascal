@@ -1,0 +1,112 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler/wasi.md)
+
+unit Native.Runtime.Wasi.Controls;
+
+uses Native.Runtime.Wasi.Values as Values;
+uses Runtime as Rt;
+uses Runtime.Memory as Mem;
+
+library Preview 'wasi_snapshot_preview1';
+
+@Rt.Routine
+function Info(Fd: uint32; Output: Mem.Address): uint32 external Preview name 'fd_filestat_get';
+
+@Rt.Routine
+function Move(
+  Fd: uint32;
+  Offset: uint64;
+  Whence: uint32;
+  Output: Mem.Address
+): uint32 external Preview name 'fd_seek';
+
+@Rt.Routine
+function SetSize(Fd: uint32; Length: uint64): uint32 external Preview name 'fd_filestat_set_size';
+
+@Rt.Routine
+function Flush(Fd: uint32): uint32 external Preview name 'fd_sync';
+
+@Rt.Routine
+function Descriptor(Handle: Mem.Address): uint32;
+begin
+  return cast Mem.LoadU64(Handle, cast 80 as uint64) as uint32;
+end function;
+
+// Return the byte length of Handle. Mode and Offset complete the file control signature.
+@Rt.Routine
+public function Size(Handle: Mem.Address; Mode: uint64; Offset: uint64): uint64;
+begin
+  discard Mode;
+  discard Offset;
+  const Output: Mem.Address := Mem.Stack(64);
+  const Code: uint32 := Info(Descriptor(Handle), Output);
+  if Code <> 0 then
+    return Values.Failure(cast Code as uint64);
+  end if;
+
+  return Values.Success(Mem.LoadU64(Output, cast 32 as uint64), false);
+end function;
+
+// Query Handle in Mode 1 or seek to Offset in Mode 2. Return the resulting position.
+@Rt.Routine
+public function Seek(Handle: Mem.Address; Mode: uint64; Offset: uint64): uint64;
+begin
+  if Offset > $7FFFFFFFFFFFFFFF then
+    return Values.Failure(cast 61 as uint64);
+  end if;
+  const Output: Mem.Address := Mem.Stack(8);
+  const Code: uint32 := Move(
+    Descriptor(Handle), Offset, if Mode = 1 then
+      cast 1 as uint32
+    else
+      cast 0 as uint32
+    end if, Output
+  );
+  if Code <> 0 then
+    return Values.Failure(cast Code as uint64);
+  end if;
+
+  return Values.Success(Mem.LoadU64(Output, cast 0 as uint64), false);
+end function;
+
+// Set the length of Handle to Offset bytes in Mode 3 and return the new length.
+@Rt.Routine
+public function Resize(Handle: Mem.Address; Mode: uint64; Offset: uint64): uint64;
+begin
+  discard Mode;
+  const Code: uint32 := SetSize(Descriptor(Handle), Offset);
+  if Code <> 0 then
+    return Values.Failure(cast Code as uint64);
+  end if;
+
+  return Values.Success(Offset, false);
+end function;
+
+// Flush Handle in Mode 4 and return zero. Offset is unused.
+@Rt.Routine
+public function Sync(Handle: Mem.Address; Mode: uint64; Offset: uint64): uint64;
+begin
+  discard Mode;
+  discard Offset;
+  const Code: uint32 := Flush(Descriptor(Handle));
+  if Code <> 0 then
+    return Values.Failure(cast Code as uint64);
+  end if;
+
+  return Values.Success(cast 0 as uint64, false);
+end function;
+
+// Dispatch a dynamic Mode on Handle and return its result for Offset.
+@Rt.Routine
+public function Control(Handle: Mem.Address; Mode: uint64; Offset: uint64): uint64;
+begin
+  return case Mode of
+    when 0: Size(Handle, Mode, Offset);
+    when 1, 2: Seek(Handle, Mode, Offset);
+    when 3: Resize(Handle, Mode, Offset);
+    when 4: Sync(Handle, Mode, Offset);
+    else Values.Failure(cast 28 as uint64);
+  end case;
+end function;
+
+end unit;
+

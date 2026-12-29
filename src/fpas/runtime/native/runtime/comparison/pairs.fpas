@@ -3,7 +3,11 @@
 unit Native.Runtime.Comparison.Pairs;
 
 uses Native.Runtime.Addressing as Addressing;
+#if target.arch = 'wasm32'
+uses Native.Runtime.Wasm.Objects as Objects;
+#else
 uses Native.Runtime.Objects as Objects;
+#endif
 uses Runtime as Rt;
 uses Runtime.Memory as Mem;
 

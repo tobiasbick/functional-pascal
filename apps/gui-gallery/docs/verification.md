@@ -31,6 +31,28 @@ The [runner](../tests/verification/runner.fpas) resolves the compiler with `fpas
 It hashes the SDK library and sets the library search path for child processes.
 A headless frame checks that CUI loads. A separate window checks the requested renderer and the actual scale.
 No desktop switch or system input automation is necessary.
+See the [remaining native checks](future/behavior-tests.md#remaining-checks) for unavailable scales and separate diagnostics.
+
+## Browser
+
+Start the [browser gallery](../README.md#browser) in one terminal.
+Use Playwright with its Chromium and Firefox binaries for the [browser test](../tests/browser/gallery.mjs).
+From the gallery directory in a second terminal, run the following commands with the `playwright` package available to Node.js.
+
+```sh
+node tests/browser/gallery.mjs chromium
+node tests/browser/gallery.mjs firefox
+```
+
+Use `chrome` to test an installed Google Chrome. The optional second argument is the HTTP URL of the preview server.
+The third argument sets the display scale. For example, run `node tests/browser/gallery.mjs chrome http://127.0.0.1:8080/ 1.5` for 150 percent.
+The test checks the first canvas, pointer navigation, the theme shortcut, the command palette and all 34 destinations.
+It also checks timer transitions, the virtual grid, selection of an in-memory text file, the `ls` result, playback, disabled desktop commands, the drawer at 759 points and the sidebar at 760 points.
+The test uses a separate touch device at a width of 390 points. In Firefox it taps the drawer button and selects Buttons.
+In Chromium and Chrome it opens the drawer, swipes twice and selects Files.
+The test requires the session to return to idle and release its memory on close.
+Use the native `full` run for the direct CUI pixel comparisons.
+The browser test checks selected actions on the gallery pages. It does not compare the pages with desktop images.
 
 ## Choose a window renderer
 
@@ -67,7 +89,7 @@ Pixel comparisons always run with software rendering, including when a window te
 The [entry point](../tests/verify.fpas) selects one mode. The [fast project](../tests/fast.fpasproj)
 omits pixel tests. Keep its nonvisual test namespaces in sync with the [workspace tests](../tests/gui-gallery-tests.fpasproj).
 All test workers run in sequence. Each scenario starts with a new model and driver.
-The [window program](../tests/window.fpas) opens the desktop, drawer and Browse windows, then each catalog page.
+The [window program](../tests/window.fpas) opens the title bar, desktop, drawer and Browse windows, then each catalog page.
 Scale 1.25 repeats the same assertions only when the probe reports 1.25.
 The two Edit window widths are 1240 and 740 logical points. Browse starts at 1080 × 900.
 [Page journeys](behavior.md#page-journeys) start at 1240 × 900.

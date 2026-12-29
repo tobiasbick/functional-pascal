@@ -1,0 +1,173 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler/wasm.md)
+
+unit Compiler.Backend.Wasm.Collections;
+
+uses Compiler.Backend.Code.Buffer as Buffer;
+uses Compiler.Backend.Wasm.Machine as M;
+uses Compiler.Source.RuntimeContracts as Contracts;
+uses Compiler.Ssa.Model as Ssa;
+uses Compiler.Ssa.Opcodes as Op;
+uses Compiler.Ssa.Program as Program;
+uses Runtime.Memory as Mem;
+
+// Return the collection entry in Prog or -1 if the runtime is missing.
+public function Dispatch(Prog: Program.Module): int64;
+begin
+  for I: int64 := 0 to Prog.Routines.Length() - 1 do
+    if Prog.Routines[I].Entry = cast Contracts.RuntimeEntryManagedValue as uint64 then
+      return I;
+    end if;
+  end for;
+
+  return -1;
+end function;
+
+// Select the collection operation for Step in Graph. Zero selects inline lowering.
+public function Operation(Graph: Ssa.Graph; Step: Ssa.Instruction): uint64;
+begin
+  if Step.Kind = Op.StringChr then
+    return 12;
+  elsif Step.Kind = Op.StringFromUtf8 then
+    return if Graph.ValueTypes[Step.Destination] = Op.TypeString then
+      cast 13 as uint64
+    else
+      cast 14 as uint64
+    end if;
+  elsif Step.Kind = Op.ValueText then
+    return case Graph.ValueTypes[Step.Inputs[0]] of
+      when Op.TypeChar: cast 12 as uint64;
+      when Op.TypeBoolean: cast 17 as uint64;
+      when Op.TypeInt8, Op.TypeInt16, Op.TypeInt32, Op.TypeInt64: cast 15 as uint64;
+      when Op.TypeUInt8, Op.TypeUInt16, Op.TypeUInt32, Op.TypeUInt64: cast 16 as uint64;
+      else cast 0 as uint64;
+    end case;
+  elsif Step.Kind = Op.StringUtf8Bytes then
+    return 10;
+  elsif Step.Kind in [Op.BytesSlice, Op.ArraySlice] then
+    return 11;
+  end if;
+
+  if not (Step.Kind in [Op.Concat, Op.Compare, Op.GetIndex, Op.ReplaceIndex, Op.Contains]) then
+    return 0;
+  end if;
+  const First: uint64 := Graph.ValueTypes[Step.Inputs[0]];
+  if Step.Kind = Op.Concat then
+    return if First = Op.TypeString then
+      cast 2 as uint64
+    elsif Step.Aux0 = 1 then
+      cast 4 as uint64
+    else
+      cast 3 as uint64
+    end if;
+  elsif Step.Kind = Op.Compare then
+    if (Program.TypeKind(M.Image, First) in [
+      Program.KindArray,
+      Program.KindRecord,
+      Program.KindOption,
+      Program.KindResult,
+      Program.KindEnum
+    ]) and (Step.Aux0 < 2)
+    then
+      return 8;
+    end if;
+
+    return if First = Op.TypeString then
+      cast 1 as uint64
+    else
+      cast 0 as uint64
+    end if;
+  elsif (Step.Kind = Op.Contains) and (First = Op.TypeString) then
+    return 18;
+  elsif Program.TypeKind(M.Image, First) = Program.KindDictionary then
+    return if Step.Kind = Op.ReplaceIndex then
+      cast 6 as uint64
+    else
+      cast 5 as uint64
+    end if;
+  elsif (Step.Kind = Op.Contains) and (Graph.ValueTypes[Step.Inputs[1]] = Op.TypeString) then
+    return 7;
+  end if;
+
+  return 0;
+end function;
+
+// Call the selected runtime routine at Index for Step, using the current frame's argument words.
+public procedure Emit(Out: Mem.Address; Graph: Ssa.Graph; Step: Ssa.Instruction; Index: int64);
+begin
+  const Mode: uint64 := Operation(Graph, Step);
+  const Args: array of int64 := Step.Inputs;
+  if Mode in [cast 11 as uint64, 13, 14] then
+    M.Get(Out, Graph, Args[1], true);
+    M.Get(Out, Graph, Args[0], true);
+    Buffer.Byte(Out, $A7);
+    M.Access(Out, $29, 16);
+    Buffer.Byte(Out, $56);
+    M.Get(Out, Graph, Args[2], true);
+    M.Get(Out, Graph, Args[0], true);
+    Buffer.Byte(Out, $A7);
+    M.Access(Out, $29, 16);
+    M.Get(Out, Graph, Args[1], true);
+    Buffer.Byte(Out, $7D);
+    Buffer.Byte(Out, $56);
+    Buffer.Byte(Out, $72);
+    M.Guard(Out, 'invalid slice');
+  end if;
+
+  for I: int64 := 0 to Args.Length() - 1 do
+    M.Address(Out, M.WorkBase);
+    M.Get(Out, Graph, Args[I], true);
+    M.Access(Out, $37, I * 8);
+  end for;
+
+  M.Address(Out, M.WorkBase);
+  M.I64(
+    Out, if (Args.Length() > 1) and (Graph.ValueTypes[Args[1]] = Op.TypeString) then
+      cast 1 as uint64
+    else
+      cast 0 as uint64
+    end if
+  );
+  M.Access(Out, $37, 24);
+  M.I64(Out, 0);
+  M.I64(Out, Mode);
+  M.Address(Out, M.WorkBase);
+  Buffer.Byte(Out, $AD);
+  M.Emit(Out, $10, Index);
+  if Mode in [cast 1 as uint64, 8] then
+    M.I64(Out, 1);
+    const Codes: array of uint64 := [$51, $52, $54, $58, $56, $5A];
+    Buffer.Byte(Out, Codes[cast Step.Aux0 as int64]);
+  elsif Step.Kind in [Op.GetIndex, Op.Contains] then
+    Buffer.Byte(Out, $A7);
+    M.Emit(Out, $22, M.Temp);
+    M.Get(Out, Graph, Args[0], true);
+    Buffer.Byte(Out, $A7);
+    M.Access(Out, $28, 8);
+    Buffer.Byte(Out, $49);
+    if Step.Kind = Op.GetIndex then
+      Buffer.Byte(Out, $45);
+      M.Guard(Out, 'missing dictionary key');
+      M.Get(Out, Graph, Args[0], true);
+      Buffer.Byte(Out, $A7);
+      M.Emit(Out, $20, M.Temp);
+      Buffer.Byte(Out, $6A);
+      M.Access(
+        Out, if Graph.ValueTypes[Step.Destination] = Op.TypeBoolean then
+          cast $28 as uint64
+        else
+          cast $29 as uint64
+        end if, 8
+      );
+    end if;
+  end if;
+
+  M.Put(Out, Graph, Step.Destination);
+  if (Mode = 12) or (Mode = 13) then
+    M.Get(Out, Graph, Step.Destination, true);
+    Buffer.Byte(Out, $50);
+    M.Guard(Out, 'invalid Unicode text');
+  end if;
+end procedure;
+
+end unit;
+

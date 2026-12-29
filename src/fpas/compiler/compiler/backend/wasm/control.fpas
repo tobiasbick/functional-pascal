@@ -1,0 +1,457 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler/wasm.md)
+
+unit Compiler.Backend.Wasm.Control;
+
+uses Compiler.Backend.Code.Buffer as Buffer;
+uses Compiler.Backend.Wasm.Binary as Binary;
+uses Compiler.Backend.Wasm.Calls as Calls;
+uses Compiler.Backend.Wasm.Machine as M;
+uses Compiler.Backend.Wasm.Numbers as Numbers;
+uses Compiler.Backend.Wasm.Owners as Owners;
+uses Compiler.Backend.Wasm.Roots as Roots;
+uses Compiler.Backend.Wasm.Scalar as Scalar;
+uses Compiler.Source.Diagnostics as Diagnostics;
+uses Compiler.Ssa.ControlFlow as Flow;
+uses Compiler.Ssa.Model as Ssa;
+uses Compiler.Ssa.Opcodes as Op;
+uses Compiler.Ssa.Program as Program;
+uses Runtime.Memory as Mem;
+
+type Plan = record
+  Graph: Ssa.Graph;
+  Functions: dict of uint64 to int64;
+  Children: array of array of int64;
+  Loops: array of boolean;
+end record;
+
+function Transfer(
+  Out: Mem.Address;
+  Graph: Ssa.Graph;
+  Edge: Ssa.Edge;
+  Labels: array of int64;
+  Depth: int64
+): boolean;
+begin
+  const Label: int64 := Labels[Edge.Target];
+  if Label = -1 then
+    return false;
+  end if;
+
+  // Stack all sources first. The destination locals can overlap the sources in any order.
+  for Value: int64 in Edge.Arguments do
+    Scalar.Get(Out, Graph, Value);
+  end for;
+  const Parameters: array of int64 := Graph.Blocks[Edge.Target].Parameters;
+  for I: int64 := Parameters.Length() - 1 downto 0 do
+    Scalar.Put(Out, Graph, Parameters[I]);
+  end for;
+
+  if Label = -2 then
+    M.I32(Out, Edge.Target);
+    M.Emit(Out, $21, M.Temp + 4);
+    M.Emit(Out, $0C, Depth - 1);
+  else
+    M.Emit(Out, $0C, Depth - 1 - Label);
+  end if;
+
+  return true;
+end function;
+
+// Visit ready nodes in declaration order. The frame holds pending results until the block succeeds.
+function RunGraph(Out: Mem.Address; Layout: Plan; Step: Ssa.Instruction): boolean;
+begin
+  const Nodes: array of Program.GraphNode := M.Image.Graphs[cast Step.Aux0 as int64].Nodes;
+  var Done: array of boolean := array.CreateFilled(Nodes.Length(), false);
+  for Round: int64 := 0 to Nodes.Length() - 1 do
+    var Progress: boolean := false;
+    for I: int64 := 0 to Nodes.Length() - 1 do
+      if Done[I] then
+        continue;
+      end if;
+      const Node: Program.GraphNode := Nodes[I];
+      var Ready: boolean := true;
+      for J: int64 := 0 to Node.ArgKinds.Length() - 1 do
+        if (Node.ArgKinds[J] = 1) and not Done[cast Node.ArgIndices[J] as int64] then
+          Ready := false;
+        end if;
+      end for;
+
+      if not Ready then
+        continue;
+      end if;
+      const Target: Ssa.Graph := M.Image.Routines[cast Node.Target as int64].Graph;
+      M.Address(Out, 104 + (cast Step.Bits as int64 + I) * 8);
+      for J: int64 := 0 to Node.ArgKinds.Length() - 1 do
+        const Base: uint64 := if Node.ArgKinds[J] = 0 then
+          Step.Aux1
+        else
+          Step.Bits
+        end if;
+        M.Address(Out, 104 + cast (Base + Node.ArgIndices[J]) as int64 * 8);
+        M.Access(
+          Out, if Target.EntryTypes[J] = Op.TypeBoolean then
+            cast $28 as uint64
+          else
+            cast $29 as uint64
+          end if, 0
+        );
+      end for;
+
+      M.Emit(Out, $10, Layout.Functions[Node.Target]);
+      if Target.ResultType = Op.TypeBoolean then
+        Buffer.Byte(Out, $AD);
+      end if;
+
+      M.Access(Out, $37, 0);
+      Done[I] := true;
+      Progress := true;
+      break;
+    end for;
+
+    if not Progress then
+      return false;
+    end if;
+  end for;
+
+  return true;
+end function;
+
+// An escaped array must keep its old contents. Only a private slot can keep the permission.
+procedure Invalidate(Out: Mem.Address; Graph: Ssa.Graph; Step: Ssa.Instruction);
+begin
+  if Step.Kind in [Op.GetIndex, Op.ProvenElementRead, Op.Length] then
+    return;
+  end if;
+
+  if (Step.Kind = Op.SlotStore) and not Graph.Slots[cast Step.Aux0 as int64].Addressed then
+    return;
+  end if;
+  var Clear: boolean := (Step.Kind = Op.Share) and (Step.Inputs.Length() = 0);
+  for I: int64 := 0 to Step.Inputs.Length() - 1 do
+    if ((Step.Kind <> Op.ReplaceIndex) or (I <> 0)) and M.BytesType(
+      M.Image,
+      Graph.ValueTypes[Step.Inputs[I]]
+    )
+    then
+      Clear := true;
+    end if;
+  end for;
+
+  if Clear then
+    M.Address(Out, M.PrivateBytes);
+    M.I64(Out, 0);
+    M.Access(Out, $37, 0);
+  end if;
+end procedure;
+
+function Body(
+  Out: Mem.Address;
+  Layout: Plan;
+  Block: Ssa.Block;
+  Labels: array of int64;
+  Depth: int64
+): boolean;
+begin
+  for K: int64 := 0 to Block.Operations.Length() - 1 do
+    const Step: Ssa.Instruction := Block.Operations[K];
+    M.Pc := Step.Pc;
+    if M.PrivateBytes <> 0 then
+      Invalidate(Out, Layout.Graph, Step);
+    end if;
+    const RecordSite: boolean := not Layout.Graph.Runtime and ((Step.Kind in [
+      Op.Call,
+      Op.CallValue,
+      Op.RunGraph
+    ]) or Roots.Allocates(Layout.Graph, Step)
+      or ((Step.Inputs.Length() > 0) and Numbers.Software(Layout.Graph.ValueTypes[Step.Inputs[0]]))
+      or ((Step.Destination >= 0) and Numbers.Software(Layout.Graph.ValueTypes[Step.Destination])));
+    if RecordSite then
+      M.CallSite(Out, true);
+    end if;
+
+    if Step.Kind = Op.RunGraph then
+      if not RunGraph(Out, Layout, Step) then
+        return false;
+      end if;
+
+      M.CallSite(Out, false);
+      continue;
+    end if;
+
+    if Step.Kind = Op.CallValue then
+      const Tail: boolean := (K + 1 = Block.Operations.Length()) and (Step.Destination =
+        Block.Operand) and (Block.Terminator in [
+        Op.TermReturn,
+        Op.TermReturnVoid
+      ]) and (Layout.Graph.Slots.Length() = 0);
+      Calls.Indirect(Out, Layout.Graph, Step, Layout.Functions, Tail);
+      M.CallSite(Out, false);
+      continue;
+    end if;
+
+    if (Step.Kind = Op.Call) and (K + 1 = Block.Operations.Length()) and (Step.Destination =
+      Block.Operand)
+      and (Block.Terminator in [
+      Op.TermReturn,
+      Op.TermReturnVoid
+    ]) and (Layout.Graph.Slots.Length() = 0)
+      and (M.Image.Routines[cast Step.Aux0 as int64].Graph.ResultType = Layout.Graph.ResultType)
+    then
+      for Argument: int64 in Step.Inputs do
+        Scalar.Get(Out, Layout.Graph, Argument);
+      end for;
+
+      M.Leave(Out);
+      M.Emit(Out, $12, Layout.Functions[Step.Aux0]);
+      return true;
+    end if;
+    const Track: boolean := Roots.Allocates(Layout.Graph, Step);
+    if Track then
+      Roots.Collect(Out, false);
+    end if;
+
+    if not Scalar.Emit(Out, Layout.Graph, Step, Layout.Functions) then
+      if M.Unsupported = '' then
+        M.Unsupported := Diagnostics.FormatDecimal(cast Step.Kind as int64);
+      end if;
+
+      return false;
+    end if;
+
+    if RecordSite then
+      M.CallSite(Out, false);
+    end if;
+
+    if Track and (M.PrivateBytes <> 0) and (Step.Kind = Op.ReplaceIndex)
+      and M.BytesType(M.Image, Layout.Graph.ValueTypes[Step.Destination])
+    then
+      // Only a new allocation contributes to the collector threshold.
+      M.Get(Out, Layout.Graph, Step.Destination, true);
+      M.Get(Out, Layout.Graph, Step.Inputs[0], true);
+      Buffer.Byte(Out, $52);
+      M.Emit(Out, $04, $40);
+      Roots.Track(Out, Layout.Graph, Step);
+      Buffer.Byte(Out, $0B);
+      M.Address(Out, M.PrivateBytes);
+      M.Get(Out, Layout.Graph, Step.Destination, true);
+      M.Access(Out, $37, 0);
+    elsif Track then
+      Roots.Track(Out, Layout.Graph, Step);
+    end if;
+  end for;
+
+  M.Pc := Block.Pc;
+  case Block.Terminator of
+    when Op.TermJump:
+      return Transfer(Out, Layout.Graph, Block.Edges[0], Labels, Depth);
+    when Op.TermBranch:
+      Scalar.Get(Out, Layout.Graph, Block.Operand);
+      Buffer.Byte(Out, $04);
+      Buffer.Byte(Out, $40);
+      if not Transfer(Out, Layout.Graph, Block.Edges[0], Labels, Depth + 1) then
+        return false;
+      end if;
+
+      Buffer.Byte(Out, $05);
+      if not Transfer(Out, Layout.Graph, Block.Edges[1], Labels, Depth + 1) then
+        return false;
+      end if;
+
+      Buffer.Byte(Out, $0B);
+    when Op.TermReturn, Op.TermReturnVoid:
+      Owners.Pop(Out, Layout.Graph, Layout.Functions, -1, false);
+      if Block.Terminator = Op.TermReturn then
+        Scalar.Get(Out, Layout.Graph, Block.Operand);
+      end if;
+
+      M.Leave(Out);
+      Buffer.Byte(Out, $0F);
+    when Op.TermRaise:
+      if Layout.Graph.ValueTypes[Block.Operand] = Op.TypeString then
+        M.PanicText(Out, Layout.Graph, Block.Operand);
+      else
+        M.Fail(Out, 'failed to unwrap value');
+      end if;
+    when Op.TermRawAbort:
+      M.Fail(Out, 'runtime aborted');
+    else
+      M.Unsupported := 'terminator ' + Diagnostics.FormatDecimal(cast Block.Terminator as int64);
+      return false;
+  end case;
+
+  return true;
+end function;
+
+// A forward label encloses its immediate dominator and the preceding sibling subtrees.
+// A loop label encloses the complete subtree of its header.
+function Region(
+  Out: Mem.Address;
+  Layout: Plan;
+  Id: int64;
+  Start: int64;
+  var Labels: array of int64
+): boolean;
+begin
+  var Depth: int64 := Start;
+  if Layout.Loops[Id] then
+    Buffer.Byte(Out, $03);
+    Buffer.Byte(Out, $40);
+    Labels[Id] := Depth;
+    Depth := Depth + 1;
+  end if;
+
+  const Children: array of int64 := Layout.Children[Id];
+  for I: int64 := Children.Length() - 1 downto 0 do
+    Buffer.Byte(Out, $02);
+    Buffer.Byte(Out, $40);
+    Labels[Children[I]] := Depth;
+    Depth := Depth + 1;
+  end for;
+
+  if not Body(Out, Layout, Layout.Graph.Blocks[Id], Labels, Depth) then
+    return false;
+  end if;
+
+  for Child: int64 in Children do
+    Buffer.Byte(Out, $0B);
+    Labels[Child] := -1;
+    Depth := Depth - 1;
+    if not Region(Out, Layout, Child, Depth, var Labels) then
+      return false;
+    end if;
+  end for;
+
+  if Layout.Loops[Id] then
+    Buffer.Byte(Out, $0B);
+    Labels[Id] := -1;
+  end if;
+
+  return true;
+end function;
+
+// Irreducible loops have multiple entry points. Dispatch edges by block ID.
+function Dispatch(Out: Mem.Address; Layout: Plan): boolean;
+begin
+  const N: int64 := Layout.Graph.Blocks.Length();
+  const Labels: array of int64 := array.CreateFilled(N, -2);
+  M.I32(Out, 0);
+  M.Emit(Out, $21, M.Temp + 4);
+  M.Emit(Out, $03, $40);
+  for Id: int64 := 0 to N - 1 do
+    M.Emit(Out, $02, $40);
+  end for;
+
+  M.Emit(Out, $20, M.Temp + 4);
+  M.Emit(Out, $0E, N);
+  for Id: int64 := 0 to N - 1 do
+    Binary.Index(Out, Id);
+  end for;
+
+  Binary.Index(Out, 0);
+  for Id: int64 := 0 to N - 1 do
+    Buffer.Byte(Out, $0B);
+    if not Body(Out, Layout, Layout.Graph.Blocks[Id], Labels, N - Id) then
+      return false;
+    end if;
+  end for;
+
+  Buffer.Byte(Out, $0B);
+  return true;
+end function;
+
+// Write the verified Graph to Out using Functions for direct calls. Return false for
+// unsupported control flow, scalar operations or locals.
+public function Emit(
+  Out: Mem.Address;
+  Graph: Ssa.Graph;
+  Functions: dict of uint64 to int64
+): boolean;
+requires Graph.Blocks.Length() > 0;
+begin
+  const N: int64 := Graph.Blocks.Length();
+  const Tree: Flow.Dominators := Flow.ComputeDominators(Graph.Blocks);
+  var Children: array of array of int64 := array.CreateFilled(N, array.CreateFilled(0, 0));
+  var Loops: array of boolean := array.CreateFilled(N, false);
+  var Seen: array of boolean := array.CreateFilled(N, false);
+  var Irreducible: boolean := false;
+  for Id: int64 in Flow.ReversePostorder(Graph.Blocks) do
+    Seen[Id] := true;
+    if Id <> 0 then
+      const Parent: int64 := Tree.Parent[Id];
+      Children[Parent] := Children[Parent] + [Id];
+    end if;
+
+    for Edge: Ssa.Edge in Graph.Blocks[Id].Edges do
+      if Flow.Dominates(Tree, Edge.Target, Id) then
+        Loops[Edge.Target] := true;
+      elsif Seen[Edge.Target] then
+        Irreducible := true;
+      end if;
+    end for;
+  end for;
+
+  Binary.Index(Out, Graph.ValueTypes.Length() + 1);
+  for I: int64 := 0 to Graph.ValueTypes.Length() - 1 do
+    const Kind: uint64 := Graph.ValueTypes[I];
+    if Scalar.ValueType(Kind) = 0 then
+      return false;
+    end if;
+
+    Binary.Index(Out, 1);
+    if M.PackedLocal(Graph.ValueRoles[I]) then
+      Buffer.Byte(Out, $7B);
+    else
+      Buffer.Byte(Out, Scalar.ValueType(Kind));
+    end if;
+  end for;
+
+  Binary.Index(Out, 5);
+  Buffer.Byte(Out, $7F);
+  M.Pc := -1;
+  M.Enter(Out, Graph);
+  M.Protect(Out);
+  var Parameter: int64 := 0;
+  for I: int64 := 0 to Graph.EntryTypes.Length() - 1 do
+    if Graph.EntrySlots[I] >= 0 then
+      M.Address(Out, 104 + Graph.EntrySlots[I] * 8);
+      M.Emit(Out, $20, I);
+      if Graph.EntryTypes[I] = Op.TypeBoolean then
+        Buffer.Byte(Out, $AD);
+      end if;
+
+      M.Access(Out, $37, 0);
+    else
+      M.Emit(Out, $20, I);
+      Scalar.Put(Out, Graph, Graph.Blocks[0].Parameters[Parameter]);
+      Parameter := Parameter + 1;
+    end if;
+  end for;
+  var Labels: array of int64 := array.CreateFilled(N, -1);
+  const Layout: Plan := Plan(
+    Graph := Graph,
+    Functions := Functions,
+    Children := Children,
+    Loops := Loops
+  );
+  if Irreducible then
+    if not Dispatch(Out, Layout) then
+      return false;
+    end if;
+  elsif not Region(Out, Layout, 0, 0, var Labels) then
+    return false;
+  end if;
+
+  M.Catch(Out);
+  if not Graph.Runtime then
+    M.TraceCaller(Out);
+  end if;
+
+  Owners.Pop(Out, Graph, Functions, -1, true);
+  M.Leave(Out);
+  M.Emit(Out, $08, 0);
+  Buffer.Byte(Out, $0B);
+  return true;
+end function;
+
+end unit;
+

@@ -1,0 +1,160 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler/wasi.md)
+
+unit Native.Runtime.Wasi.Paths;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Wasi.Values as Values;
+uses Native.Runtime.Wasm.Storage as Storage;
+uses Runtime as Rt;
+uses Runtime.Memory as Mem;
+
+library Preview 'wasi_snapshot_preview1';
+
+@Rt.Routine
+function Prestat(Fd: uint32; Info: Mem.Address): uint32 external Preview name 'fd_prestat_get';
+
+@Rt.Routine
+function NameOf(
+  Fd: uint32;
+  Name: Mem.Address;
+  Length: uint32
+): uint32 external Preview name 'fd_prestat_dir_name';
+
+// Validate a slash-separated path of Length bytes at Data below an open directory.
+@Rt.Routine
+public function Valid(Data: Mem.Address; Length: uint64): boolean;
+begin
+  var Start: uint64 := 0;
+  var I: uint64 := 0;
+  while I <= Length do
+    const Ch: uint8 := if I = Length then
+      cast 47 as uint8
+    else
+      Mem.LoadU8(Data, I)
+    end if;
+    if (Ch = 0) or (Ch = 92) then
+      return false;
+    elsif Ch = 47 then
+      if (I = Start) or ((Mem.LoadU8(
+        Data,
+        Start
+      ) = 46) and ((I - Start = 1) or ((I - Start = 2) and (Mem.LoadU8(
+        Data,
+        Start + 1
+      ) = 46))))
+      then
+        return false;
+      end if;
+
+      Start := I + 1;
+    end if;
+
+    I := I + 1;
+  end while;
+
+  return true;
+end function;
+
+@Rt.Routine
+function Prefix(Data: Mem.Address; Size: uint64; Name: Mem.Address; Length: uint64): uint64;
+begin
+  if (Length = 1) and (Mem.LoadU8(
+    Name,
+    cast 0 as uint64
+  ) = 46) and (Mem.LoadU8(Data, cast 0 as uint64) <> 47)
+  then
+    if Mem.LoadU8(Data, cast 0 as uint64) = 46 then
+      if Size = 1 then
+        return 1;
+      elsif Mem.LoadU8(Data, cast 1 as uint64) = 47 then
+        return 2;
+      end if;
+    end if;
+
+    return 0;
+  end if;
+
+  if Length <= Size then
+    var I: uint64 := 0;
+    while (I < Length) and (Mem.LoadU8(Name, I) = Mem.LoadU8(Data, I)) do
+      I := I + 1;
+    end while;
+
+    if I = Length then
+      if (I = Size) or (Mem.LoadU8(Name, I - 1) = 47) then
+        return I;
+      elsif Mem.LoadU8(Data, I) = 47 then
+        return I + 1;
+      end if;
+    end if;
+  end if;
+
+  return Size + 1;
+end function;
+
+// Select the longest preopen for Path. Write the descriptor, relative bytes and length to Out.
+// Return zero or a WASI error.
+@Rt.Routine
+public function Resolve(Path: Mem.Address; Out: Mem.Address): uint64;
+begin
+  const Data: Mem.Address := Storage.Data(Path);
+  const Size: uint64 := Mem.LoadU64(Path, cast 16 as uint64);
+  if Size = 0 then
+    return 28;
+  end if;
+  const Info: Mem.Address := Mem.Stack(8);
+  const Name: Mem.Address := Mem.Stack(4096);
+  var Fd: uint64 := 3;
+  var Best: uint64 := 0;
+  var Skip: uint64 := 0;
+  while Fd <= $FFFFFFFF do
+    Mem.StoreU64(Info, cast 0 as uint64, cast 0 as uint64);
+    const Status: uint32 := Prestat(cast Fd as uint32, Info);
+    // Hosts return BADF or INVAL for the first descriptor after the preopens.
+    if (Status = 8) or (Status = 28) then
+      break;
+    elsif Status <> 0 then
+      return cast Status as uint64;
+    end if;
+    const Length: uint64 := Mem.LoadU64(Info, cast 0 as uint64) shr 32;
+    if (Mem.LoadU8(Info, cast 0 as uint64) <> 0) or (Length = 0) or (Length > 4096) then
+      return 29;
+    end if;
+    const Code: uint32 := NameOf(cast Fd as uint32, Name, cast Length as uint32);
+    if Code <> 0 then
+      return cast Code as uint64;
+    end if;
+    const Match: uint64 := Prefix(Data, Size, Name, Length);
+    if (Match <= Size) and ((Best = 0) or (Match > Skip)) then
+      Best := Fd;
+      Skip := Match;
+    end if;
+
+    Fd := Fd + 1;
+  end while;
+
+  if Best = 0 then
+    return 76;
+  end if;
+
+  Mem.StoreU64(Out, cast 0 as uint64, Best);
+  if Skip = Size then
+    const Dot: Mem.Address := Mem.StaticStorage(8);
+    Mem.StoreU8(Dot, cast 0 as uint64, cast 46 as uint8);
+    Mem.StoreAddress(Out, cast 8 as uint64, Dot);
+    Mem.StoreU64(Out, cast 16 as uint64, cast 1 as uint64);
+  else
+    const Relative: Mem.Address := Addressing.At(Data, Skip);
+    if not Valid(Relative, Size - Skip) then
+      return 76;
+    end if;
+
+    Mem.StoreAddress(Out, cast 8 as uint64, Relative);
+    Mem.StoreU64(Out, cast 16 as uint64, Size - Skip);
+  end if;
+
+  return 0;
+end function;
+
+end unit;
+

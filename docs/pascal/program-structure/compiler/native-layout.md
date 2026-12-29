@@ -345,6 +345,11 @@ computes the size, alignment, member offsets, and calling classes of
 C-compatible records and unions. The native backend uses those classes
 when it places arguments and results in C calls and callback stubs.
 
+The [wasm32 layout tests](../../../../tests/fpas/compiler/unit/wasmlayout.fpas) check 4-byte C pointers, 8-byte FPAS slots and aggregate classes.
+A record that contains one scalar of the same size passes directly under the [WebAssembly C ABI](https://github.com/WebAssembly/tool-conventions/blob/main/BasicCABI.md).
+Larger aggregates use a copy for an argument and caller storage for a result.
+The [browser adapter](web.md) uses this convention for its point callback.
+
 [C memory lowering](../../../../src/fpas/compiler/compiler/lowering/expressions/intrinsics/foreign/memory.fpas)
 emits allocation, address, load, and store operations.
 [Marshalling](../../../../src/fpas/compiler/compiler/lowering/expressions/intrinsics/foreign/marshal.fpas)

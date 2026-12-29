@@ -1,0 +1,39 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler/wasm.md)
+
+unit Native.Runtime.Wasm.Storage;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Runtime as Rt;
+uses Runtime.Memory as Mem;
+
+// Return the first data byte of the managed object Base.
+@Rt.Routine
+public function Data(Base: Mem.Address): Mem.Address;
+begin
+  return Addressing.At(Base, cast 80 as uint64);
+end function;
+
+// Allocate Count fields of Width bytes. Links marks a sequence of managed references.
+@Rt.Routine
+public function Create(Count: uint64; Width: uint64; Links: boolean): Mem.Address;
+begin
+  const Size: uint64 := 80 + Count * Width;
+  const Base: Mem.Address := Mem.Allocate(Size);
+  Mem.Zero(Base, cast 80 as uint64);
+  Mem.StoreU64(Base, cast 8 as uint64, Size);
+  Mem.StoreU64(Base, cast 16 as uint64, Count);
+  if Links then
+    const Map: Mem.Address := Mem.StaticStorage(16);
+    Mem.StoreU64(Map, cast 0 as uint64, cast 1 as uint64);
+    Mem.StoreU64(Map, cast 8 as uint64, cast 1 as uint64);
+    Mem.StoreAddress(Base, cast 24 as uint64, Map);
+  end if;
+  // Publish the allocation to the collector only after the header is complete.
+  const Block: Mem.Address := Mem.AddressFromBits(Mem.AddressBits(Base) - 8);
+  const Capacity: uint64 := Mem.LoadU64(Block, cast 0 as uint64) and $FFFFFFFF;
+  Mem.StoreU64(Block, cast 0 as uint64, Capacity or $8000000000000000);
+  return Base;
+end function;
+
+end unit;
+

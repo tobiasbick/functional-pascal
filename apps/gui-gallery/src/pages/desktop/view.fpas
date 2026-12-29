@@ -82,7 +82,11 @@ end function;
 function Host(M: S.Model): Node;
   function Button(Id: string; Label: string; Op: D.Request): Node;
   begin
+#if target.os = 'web'
+    return Node.Button(Id, Label, S.Message.Request(Op), false);
+#else
     return Node.Button(Id, Label, S.Message.Request(Op), M.Pending is None);
+#endif
   end function;
 
 begin
@@ -166,7 +170,15 @@ begin
     ),
     G.Section('Title bar', 'The top row of a window, with a segment over the sidebar.'),
     Title(),
-    G.Section('Window and clipboard', ''), Host(M)
+#if target.os = 'web'
+    G.Section(
+      'Window and clipboard',
+      'The window, rendering thread and clipboard buttons require the desktop app. Use the browser shortcuts to copy and paste text.'
+    ),
+#else
+    G.Section('Window and clipboard', ''),
+#endif
+    Host(M)
   ];
 end function;
 

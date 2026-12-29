@@ -1,0 +1,128 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler/wasm.md)
+
+unit Compiler.Backend.Wasm.Calls;
+
+uses Compiler.Backend.Code.Buffer as Buffer;
+uses Compiler.Backend.Wasm.Machine as M;
+uses Compiler.Ssa.Model as Ssa;
+uses Compiler.Ssa.Opcodes as Op;
+uses Compiler.Ssa.Program as Program;
+uses Runtime.Memory as Mem;
+
+function Matches(Graph: Ssa.Graph; Step: Ssa.Instruction; Target: Ssa.Graph): boolean;
+begin
+  if Target.ParameterCount + 1 <> Step.Inputs.Length() then
+    return false;
+  end if;
+
+  if (Step.Destination >= 0) and (Target.ResultType <> Graph.ValueTypes[Step.Destination]) then
+    return false;
+  end if;
+
+  for I: int64 := 0 to Target.ParameterCount - 1 do
+    if Target.EntryTypes[Target.CaptureCount + I] <> Graph.ValueTypes[Step.Inputs[I + 1]] then
+      return false;
+    end if;
+  end for;
+
+  return true;
+end function;
+
+// Dispatch a closure through its checked table index and its own capture layout.
+// A tail transfer pops its frame before entering a compatible target.
+public procedure Indirect(
+  Out: Mem.Address;
+  Graph: Ssa.Graph;
+  Step: Ssa.Instruction;
+  Functions: dict of uint64 to int64;
+  Tail: boolean
+);
+begin
+  M.Get(Out, Graph, Step.Inputs[0], true);
+  M.I64(Out, $FFFFFFFF);
+  Buffer.Byte(Out, $56);
+  M.Guard(Out, 'closure address outside wasm32');
+  M.Get(Out, Graph, Step.Inputs[0], true);
+  Buffer.Byte(Out, $A7);
+  M.Emit(Out, $22, M.Temp);
+  Buffer.Byte(Out, $45);
+  M.Guard(Out, 'null closure');
+  M.Emit(Out, $20, M.Temp);
+  M.Emit(Out, $23, 8);
+  M.I32(Out, 8);
+  Buffer.Byte(Out, $6A);
+  Buffer.Byte(Out, $49);
+  M.Emit(Out, $20, M.Temp);
+  M.Emit(Out, $23, 6);
+  M.I32(Out, 80);
+  Buffer.Byte(Out, $6B);
+  Buffer.Byte(Out, $4B);
+  Buffer.Byte(Out, $72);
+  M.Guard(Out, 'invalid closure address');
+  M.Emit(Out, $20, M.Temp);
+  M.Access(Out, $28, 32);
+  M.Emit(Out, $21, M.Temp + 1);
+  Buffer.Byte(Out, $02);
+  Buffer.Byte(Out, $40);
+  for I: int64 := 0 to M.Image.Routines.Length() - 1 do
+    const Id: uint64 := cast I as uint64;
+    if not (Id in Functions) then
+      continue;
+    end if;
+    const Target: Ssa.Graph := M.Image.Routines[I].Graph;
+    if not Matches(Graph, Step, Target) then
+      continue;
+    end if;
+
+    M.Emit(Out, $20, M.Temp + 1);
+    M.I32(Out, Functions[Id]);
+    Buffer.Byte(Out, $46);
+    Buffer.Byte(Out, $04);
+    Buffer.Byte(Out, $40);
+    M.Emit(Out, $20, M.Temp);
+    M.Access(Out, $28, 16);
+    M.I32(Out, Target.CaptureCount);
+    Buffer.Byte(Out, $47);
+    M.Guard(Out, 'invalid closure capture count');
+    for J: int64 := 0 to Target.CaptureCount - 1 do
+      M.Emit(Out, $20, M.Temp);
+      M.Access(
+        Out, if Target.EntryTypes[J] = Op.TypeBoolean then
+          cast $28 as uint64
+        else
+          cast $29 as uint64
+        end if, 80 + J * 8
+      );
+    end for;
+
+    for J: int64 := 1 to Step.Inputs.Length() - 1 do
+      M.Get(Out, Graph, Step.Inputs[J], false);
+    end for;
+
+    M.Emit(Out, $20, M.Temp + 1);
+    M.TableIndex(Out);
+    if Tail and (Target.ResultType = Graph.ResultType) then
+      M.Leave(Out);
+      M.Emit(Out, $13, Functions[Id]);
+      Buffer.Byte(Out, 0);
+    else
+      M.Emit(Out, $11, Functions[Id]);
+      Buffer.Byte(Out, 0);
+      if Step.Destination >= 0 then
+        M.Put(Out, Graph, Step.Destination);
+      elsif Target.ResultType <> Op.TypeVoid then
+        Buffer.Byte(Out, $1A);
+      end if;
+
+      M.Emit(Out, $0C, 1);
+    end if;
+
+    Buffer.Byte(Out, $0B);
+  end for;
+
+  M.Fail(Out, 'invalid closure table entry');
+  Buffer.Byte(Out, $0B);
+end procedure;
+
+end unit;
+

@@ -94,13 +94,24 @@ public function Row(Ui: Raw.Context; Index: int32): boolean external Cui name 'c
 // Start the next cell in Ui.
 public procedure Cell(Ui: Raw.Context) external Cui name 'cui_data_grid_cell';
 
+#if target.os = 'web'
+// Return true when Ui commits Buffer of Capacity bytes. Path identifies the editor.
+// The browser exposes only the committed Value to assistive technology.
+public function Edit(
+  Ui: Raw.Context;
+  Buffer: cpointer of C.Char;
+  Capacity: C.Size;
+  Path: cpointer of C.Char;
+  Value: cpointer of C.Char
+): boolean external Cui name 'cui_web_grid_edit';
+#else
 // Return true when Ui commits Buffer of Capacity bytes.
 public function Edit(
   Ui: Raw.Context;
   Buffer: cpointer of C.Char;
   Capacity: C.Size
 ): boolean external Cui name 'cui_data_grid_edit';
-
+#endif
 // Close the grid in Ui.
 public procedure Finish(Ui: Raw.Context) external Cui name 'cui_data_grid_end';
 

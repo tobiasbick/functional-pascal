@@ -12,6 +12,7 @@ uses Compiler.Lowering.Expressions.Values.State as Val;
 uses Compiler.Lowering.Expressions.Values.State.Payload as Payload;
 uses Compiler.Lowering.Targets.Context as Context;
 uses Compiler.Metadata.Encoding as ImageWire;
+uses Compiler.Source.Target as TargetInfo;
 uses Compiler.Syntax.Pool as Syntax;
 
 procedure CallArrayFactory(
@@ -65,11 +66,11 @@ begin
 
   const Layout: int64 := ImageTypes.InternType(ImageWire.KindArray, Element, 0);
   var Output: int64 := 0;
-  if Member = 'GenerateParallel' then
+  if (Member = 'GenerateParallel') and not TargetInfo.Wasm() then
     Factories.ValidateCount(Registers[0]);
     Output := ImageRoutines.AddRegister(Layout);
     discard ImageRoutines.Emit(ImageWire.OpGenerateParallel, Output, Registers[1], Registers[0], 0);
-  elsif Generate or (not Debug.Enabled and (Element in [
+  elsif Generate or (not TargetInfo.Wasm() and not Debug.Enabled and (Element in [
     ImageWire.BooleanType, ImageWire.Int8Type, ImageWire.UInt8Type, ImageWire.Int16Type,
     ImageWire.UInt16Type, ImageWire.Int32Type, ImageWire.UInt32Type, ImageWire.CharType,
     ImageWire.Float16Type, ImageWire.Float32Type

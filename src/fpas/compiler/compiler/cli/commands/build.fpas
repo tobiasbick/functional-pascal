@@ -263,9 +263,10 @@ begin
   const Style: PathOps.Style := PathOps.NativeStyle();
   const Extension: string := PathOps.Extension(SourcePath, Style);
   const Executable: boolean := Call.IsSupplied('--exe');
-  const TargetSpecified: boolean := Call.IsSupplied('--target');
   const Override: option of string := if Call.Arguments.Length() = 2 then
     Some(Call.Arguments[1])
+  elsif TargetInfo.Wasm() and (Extension = '.fpas') then
+    Some(PathOps.Stem(SourcePath, Style) + TargetInfo.Current().Suffix)
   else
     None
   end if;
@@ -292,28 +293,9 @@ begin
     return;
   end if;
 
-  if TargetSpecified and (Executable or (Extension = '.fpasproj') or (Extension =
-    '.workspace'))
-  then
-    Options.UsageError(
-      Call.CommandPath,
-      '--target requires a program source file and an output path. Omit --exe.',
-      JsonMode
-    );
+  if TargetInfo.Wasm() and Executable then
+    Options.UsageError(Call.CommandPath, '--exe requires the native target.', JsonMode);
     return;
-  end if;
-
-  if TargetSpecified then
-    const RequestedTarget: string := Options.TextOption(Call, '--target');
-    const SupportedTarget: string := TargetInfo.HostTarget();
-    if RequestedTarget <> SupportedTarget then
-      Options.UsageError(
-        Call.CommandPath,
-        'Unsupported --target ' + RequestedTarget + '. This SDK targets ' + SupportedTarget + '.',
-        JsonMode
-      );
-      return;
-    end if;
   end if;
   const Optimize: boolean := Call.GetValues('--release') = [Cli.Value.Flag(true)];
   var Results: array of Incremental.TargetResult := [];
@@ -327,6 +309,7 @@ begin
             Options.UsageError(Call.CommandPath, 'Source and output paths must differ.', JsonMode);
             return;
           end if;
+
           const CacheDir: string := Cache.DefaultDirectory(SourcePath);
           Progress.FileEvent('cache.selected', 'Cache', CacheDir);
           const Plan: Incremental.Plan := Incremental.Prepare(
@@ -335,6 +318,7 @@ begin
           );
           Results := Incremental.Publish(Exe, [Plan], Progress.BuildEvent);
         when None:
+
           Options.UsageError(
             Call.CommandPath,
             'Missing argument OUTPUT for a source file.',

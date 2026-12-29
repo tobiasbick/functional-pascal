@@ -26,6 +26,7 @@ Import `Views`, `Layout`, `Inputs` and `Icons` under their short names. Import `
 | `Instruments` | `Ins` | [instruments](widgets/instrument.md) |
 | `Developer` | `Dev` | [developer tools](developer.md) |
 | `Files` | `Files` | [file controls](files.md) |
+| `Files.Web` | `Web` | [read and save browser files](browser-files.md) |
 | `Audio` | `Au` | [mixer controls](audio.md) and [voice](voice.md) |
 | `Motion` | `Mo` | [effects and media controls](motion.md) |
 | `Planning` | `Plan` | [boards and calendars](planning.md) |

@@ -97,8 +97,8 @@ begin
   );
 end function;
 
-// Analyze the source, unit project, or test suite selected for one native target.
-function CheckTargetWithRuntime(
+// Check Path or its selected Project together with the source entry Runtime, when supplied.
+public function CheckTargetWithRuntime(
   Path: string;
   Project: option of Workspace.Snapshot;
   Runtime: string

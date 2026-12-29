@@ -3,6 +3,11 @@
 FPAS is a functional-first Pascal language with selected Ada conventions.
 Do not assume Delphi or Free Pascal compatibility. FPAS compiles programs to native executables.
 Use `fpas` from the SDK on your `PATH`.
+Use `fpas check --target wasi-wasm32 main.fpas` for a [WebAssembly check](../program-structure/cli/cli.md#webassembly-checks).
+Use `fpas build --target freestanding-wasm32 main.fpas` for an [import-free module](../program-structure/compiler/wasm.md).
+Use `--simd128` on wasm32 targets for [SIMD byte vectors](../program-structure/compiler/wasm.md#simd128).
+Use `fpas build --target wasi-wasm32 main.fpas` for a [WASI command](../program-structure/compiler/wasi.md).
+Use `fpas build --target web-wasm32 main.fpas` with the [browser host](../program-structure/compiler/web.md).
 In Windows PowerShell, you can also invoke `fpas.exe` by its full path.
 
 <!-- repository-only -->

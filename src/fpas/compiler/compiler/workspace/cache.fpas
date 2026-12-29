@@ -313,12 +313,19 @@ begin
   end case;
 end function;
 
-// Verify the FPAS owner and integrity footer on the executable stored in Data.
+// Verify the owner and checksum on a native image or the final custom section of a core module.
 public function Owns(Data: array of uint8; OwnerId: array of uint8): boolean;
 begin
   const Footer: int64 := Data.Length() - 20;
   const Marker: array of uint8 := 'FPASOUT1'.ToUtf8Bytes();
-  if Footer <= 0 then
+  if (Footer <= 0) or (OwnerId.Length() <> 8) then
+    return false;
+  end if;
+
+  if (Data[0] = 0) and (Data[1] = $61) and (Data[2] = $73) and (Data[3] = $6D)
+    and ((Footer < 11) or (Data[Footer - 3] <> 0) or (Data[Footer - 2] <> 21)
+    or (Data[Footer - 1] <> 8))
+  then
     return false;
   end if;
 

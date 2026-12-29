@@ -1,0 +1,218 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/build/compiler-source.md#semantic-model)
+
+unit Compiler.Semantic.Driver.Capabilities;
+
+uses Std.Collections.LinkedHashMap as Maps;
+uses Std.Text.Strings as Strings;
+
+uses Compiler.Semantic.Driver.Workers as Workers;
+uses Compiler.Semantic.Flow.Effects.Graphs as Graphs;
+uses Compiler.Semantic.Interop as Interop;
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Source.DiagnosticCodes as Codes;
+uses Compiler.Source.Target as TargetInfo;
+uses Compiler.Syntax.Nodes as Nodes;
+
+function Available(Build: TargetInfo.Description; Library: string; Name: string): boolean;
+begin
+  const Wasi: boolean := Build.HostInterface = 'wasi';
+  case Library of
+    when 'Std.Process':
+      return (Name in [
+        'Platform',
+        'SetExitCode'
+      ]) or (Wasi and (Name in ['Arguments', 'Environment']));
+    when 'Std.Process.Native':
+      return (Wasi and (Name in ['Clock', 'ClockNanoseconds', 'WallClock', 'Environment']))
+        or ((Build.HostInterface = 'web') and (Name in ['Clock', 'ClockNanoseconds']));
+    when 'Std.Console.Native':
+      return Wasi and (Name in ['Write', 'WriteLn', 'WriteError', 'WriteErrorLn', 'ReadLine']);
+    when 'Std.Io.Fs.Native':
+      return (Name in ['SliceBytes', 'ErrorCode', 'DigestBytes', 'DigestStep'])
+        or (Wasi and (Name in [
+        'ReadBytes', 'WriteBytes', 'AppendBytes', 'CreateBytes', 'OpenFile', 'OpenUnder',
+        'ReadChunk', 'HandleWrite', 'FileControl', 'Stat', 'RootStat'
+      ]));
+    when 'Std.Crypto.Native':
+      return (Name <> 'RandomBytes') or Wasi;
+    when 'Std.Interop.C':
+      return Name <> 'Open';
+    when 'Std.Interop.C.Native':
+      return not (Name in ['LibraryOpen', 'LibraryClose', 'LibraryFind', 'LastError']);
+    when 'Std.Execution.Native', 'Std.Execution.Atomics', 'Std.Io.Pipes.Native', 'Std.Net.Sockets.Native', 'Std.Net.Dns.Native', 'Std.Net.Tls.Native':
+      return false;
+    when 'Runtime.Memory':
+      return not Strings.StartsWith(Name, 'Atomic') and not (Name in [
+        'CurrentFiber', 'InheritedEnvironment', 'FramePointer', 'Sse32', 'CpuPause'
+      ]);
+    else
+      return true;
+  end case;
+end function;
+
+// Record an unavailable Library.Name reference at Site in Item, including routine values.
+// Owner identifies the enclosing declaration. Build selects the host interface.
+public procedure Observe(
+  Build: TargetInfo.Description;
+  var Item: Model.UnitSemantics;
+  Owner: int64;
+  Site: Nodes.Span;
+  Library: string;
+  Name: string
+);
+begin
+  if not Available(Build, Library, Name) then
+    Item.TargetUses := Item.TargetUses + [
+      Model.EffectUse(Owner := Owner, Site := Site, Restriction := Library + '.' + Name)
+    ];
+  end if;
+end procedure;
+
+function ForeignRequirement(
+  Item: Model.UnitSemantics;
+  Entry: Model.Symbol;
+  Build: TargetInfo.Description
+): string;
+begin
+  if Item.Standard then
+    const Library: string := Item.Source.Heading.Name;
+    if (Library = 'Std.Math') and (Entry.Name in [
+      'Floor',
+      'Ceiling',
+      'Truncate',
+      'CopySign',
+      'Sqrt'
+    ])
+    then
+      return '';
+    end if;
+
+    if (Library = 'Std.Text.Format.Scale') and (Entry.Name = 'CopySign') then
+      return '';
+    end if;
+
+    if Build.HostInterface = 'web' then
+      if Library in [
+        'Std.Ui.Window.Web',
+        'Std.Ui.Gui.Host.Session.Workers',
+        'Std.Ui.Gui.Host.Editors'
+      ]
+      then
+        return '';
+      end if;
+
+      if Strings.StartsWith(
+        Library,
+        'Std.Ui.Gui.'
+      ) and not Strings.StartsWith(Library, 'Std.Ui.Gui.Host.')
+      then
+        return '';
+      end if;
+
+      if Library in ['Std.Ui.Gui.Host.Cui', 'Std.Ui.Gui.Host.Core'] then
+        return '';
+      end if;
+
+      if (Library = 'Std.Ui.Gui.Host.Platform') and (Entry.Name in [
+        'RawAlloc',
+        'RawZeroed',
+        'RawFree'
+      ])
+      then
+        return '';
+      end if;
+    end if;
+  end if;
+
+  return 'native C import ' + Entry.Name;
+end function;
+
+procedure Reject(var Item: Model.UnitSemantics; Site: Nodes.Span; Operation: string; Name: string);
+begin
+  Model.Problem(var Item, Site, Codes.TargetOperation, Operation + ' is unavailable on ' + Name);
+end procedure;
+
+// Propagate requirements through resolved references in State and diagnose uses at application sites.
+// A unit can still expose a portable routine beside a host-specific wrapper.
+public procedure Check(var State: Model.WorkspaceSemantics);
+begin
+  var Direct: Graphs.FlagSet := Maps.Empty(Maps.HashInt64);
+  var Labels: Graphs.LabelMap := Maps.Empty(Maps.HashInt64);
+  var Calls: Graphs.EdgeMap := Maps.Empty(Maps.HashInt64);
+  var Callers: Graphs.EdgeMap := Maps.Empty(Maps.HashInt64);
+  for Item: Model.UnitSemantics in State.Units do
+    for Closure: int64 in Item.Closures do
+      const Parent: int64 := Model.SymbolAt(State, Closure).EnclosingSymbol;
+      if Parent >= 0 then
+        Graphs.AddEdge(var Calls, Parent, Closure);
+        Graphs.AddEdge(var Callers, Closure, Parent);
+      end if;
+    end for;
+
+    for Use: Model.EffectUse in Item.TargetUses do
+      Maps.Set(var Direct, Use.Owner, true);
+      Maps.Set(var Labels, Use.Owner, Use.Restriction);
+    end for;
+
+    for Page: array of Model.RefRecord in Item.References do
+      for Ref: Model.RefRecord in Page do
+        if Ref.EnclosingSymbol < 0 then
+          continue;
+        end if;
+        const Entry: Model.Symbol := Model.SymbolAt(State, Ref.TargetSymbol);
+        if Interop.DeclaredBinding(State, Entry.Id) then
+          const Requirement: string := ForeignRequirement(
+            State.Units[Entry.OwnerUnit],
+            Entry,
+            State.BuildTarget
+          );
+          if Requirement <> '' then
+            Maps.Set(var Direct, Entry.Id, true);
+            Maps.Set(var Labels, Entry.Id, Requirement);
+          end if;
+        elsif not (Entry.Kind in [Model.SymbolKind.Routine, Model.SymbolKind.Method]) then
+          continue;
+        end if;
+
+        Graphs.AddEdge(var Calls, Ref.EnclosingSymbol, Entry.Id);
+        Graphs.AddEdge(var Callers, Entry.Id, Ref.EnclosingSymbol);
+      end for;
+    end for;
+  end for;
+
+  State.Restricted := Graphs.Propagate(Direct, Callers);
+  for Id: int64 := 0 to State.Units.Length() - 1 do
+    var Item: Model.UnitSemantics := State.Units[Id];
+    if Item.Standard then
+      continue;
+    end if;
+
+    if State.BuildTarget.HostInterface = 'web' then
+      Workers.Check(State, var Item);
+    end if;
+    const Root: boolean := Id in State.TargetRoots;
+    for Use: Model.EffectUse in Item.TargetUses do
+      if Root or (Use.Owner = Item.HeaderSymbol) then
+        Reject(var Item, Use.Site, Use.Restriction, State.BuildTarget.Name);
+      end if;
+    end for;
+
+    for Page: array of Model.RefRecord in Item.References do
+      for Ref: Model.RefRecord in Page do
+        if (Root or (Ref.EnclosingSymbol = Item.HeaderSymbol)) and Maps.Contains(
+          State.Restricted,
+          Ref.TargetSymbol
+        )
+        then
+          const Reason: string := Graphs.FindRestriction(Ref.TargetSymbol, Calls, Labels);
+          Reject(var Item, Ref.UseSpan, Reason, State.BuildTarget.Name);
+        end if;
+      end for;
+    end for;
+
+    State.Units[Id] := Item;
+  end for;
+end procedure;
+
+end unit;
+

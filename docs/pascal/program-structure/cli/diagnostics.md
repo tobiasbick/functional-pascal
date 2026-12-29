@@ -214,6 +214,7 @@ Compiler and CLI diagnostic codes are listed here. See the
 | `FP3092` | `compile` | Unsupported C representation |
 | `FP3093` | `compile` | Invalid C operation |
 | `FP3094` | `compile` | Invalid C callback |
+| `FP3095` | `compile` | Operation unavailable on the selected target |
 | `FP3100` | `compile` | Value or operand type mismatch |
 | `FP3101` | `check` | Argument type mismatch |
 | `FP3102` | `compile` | Missing required arguments or payload fields |

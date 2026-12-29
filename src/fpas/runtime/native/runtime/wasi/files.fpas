@@ -1,0 +1,198 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler/wasi.md)
+
+unit Native.Runtime.Wasi.Files;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Wasi.Paths as Paths;
+uses Native.Runtime.Wasi.Streams as Streams;
+uses Native.Runtime.Wasi.Values as Values;
+uses Native.Runtime.Wasm.Storage as Storage;
+uses Runtime as Rt;
+uses Runtime.Memory as Mem;
+
+library Preview 'wasi_snapshot_preview1';
+
+@Rt.Routine
+function PathOpen(
+  Base: uint32;
+  Lookup: uint32;
+  Data: Mem.Address;
+  Length: uint32;
+  Flags: uint32;
+  Rights: uint64;
+  Inherited: uint64;
+  Options: uint32;
+  Result: Mem.Address
+): uint32 external Preview name 'path_open';
+
+@Rt.Routine
+function CloseFd(Fd: uint32): uint32 external Preview name 'fd_close';
+
+// Close an owned Handle once. Return the WASI status and leave borrowed streams open.
+@Rt.Routine
+public function Close(Handle: Mem.Address): uint64;
+begin
+  if Mem.LoadU64(Handle, cast 88 as uint64) = 0 then
+    return 0;
+  end if;
+
+  Mem.StoreU64(Handle, cast 88 as uint64, cast 0 as uint64);
+  return cast CloseFd(cast Mem.LoadU64(Handle, cast 80 as uint64) as uint32) as uint64;
+end function;
+
+@Rt.Routine
+function Component(
+  Base: uint64;
+  Data: Mem.Address;
+  Length: uint64;
+  Mode: uint64;
+  Output: Mem.Address
+): uint64;
+begin
+  const Access: uint64 := Mode and 7;
+  const Flags: uint32 := case Access of
+    when 2: cast 5 as uint32;
+    when 3: cast 9 as uint32;
+    when 4: cast 1 as uint32;
+    when 5: cast 2 as uint32;
+    else cast 0 as uint32;
+  end case;
+  // Readers can seek and query size. Writers can resize and flush. Whole-file modes need fewer rights.
+  const ReadRights: uint64 := 2 or 4 or 32 or 2097152;
+  const WriteRights: uint64 := 64 or 16 or 4194304;
+  const Directory: uint64 := 8192 or 1024 or 262144 or 524288;
+  const Rights: uint64 := if Access = 5 then
+    Directory
+  elsif Mode = 32 then
+    cast 2097154 as uint64
+  elsif Mode >= 32 then
+    cast 64 as uint64
+  elsif Access = 0 then
+    ReadRights
+  else
+    WriteRights
+  end if;
+  const Inherit: uint64 := if Access = 5 then
+    Directory or ReadRights or WriteRights
+  else
+    cast 0 as uint64
+  end if;
+  const Append: uint32 := if Access = 4 then
+    cast 1 as uint32
+  else
+    cast 0 as uint32
+  end if;
+  Mem.StoreU64(Output, cast 0 as uint64, cast 0 as uint64);
+  const Code: uint32 := PathOpen(
+    cast Base as uint32,
+    cast ((Mode shr 3) and 1) as uint32,
+    Data,
+    cast Length as uint32,
+    Flags,
+    Rights,
+    Inherit,
+    Append,
+    Output
+  );
+  if (Code = 0) and (Mem.LoadU64(Output, cast 0 as uint64) < 3) then
+    return 29;
+  end if;
+
+  return cast Code as uint64;
+end function;
+
+@Rt.Routine
+function Walk(
+  Base: uint64;
+  Data: Mem.Address;
+  Length: uint64;
+  Mode: uint64;
+  Output: Mem.Address
+): uint64;
+begin
+  var Parent: uint64 := Base;
+  var Start: uint64 := 0;
+  var I: uint64 := 0;
+  while I <= Length do
+    if (I = Length) or (Mem.LoadU8(Data, I) = 47) then
+      const Access: uint64 := if I = Length then
+        Mode
+      else
+        cast 5 as uint64
+      end if;
+      const Code: uint64 := Component(
+        Parent,
+        Addressing.At(Data, Start),
+        I - Start,
+        Access,
+        Output
+      );
+      if Start <> 0 then
+        const Released: uint32 := CloseFd(cast Parent as uint32);
+        if (Released <> 0) and (Code = 0) then
+          discard CloseFd(cast Mem.LoadU64(Output, cast 0 as uint64) as uint32);
+          return cast Released as uint64;
+        end if;
+      end if;
+
+      if Code <> 0 then
+        return Code;
+      end if;
+
+      Parent := Mem.LoadU64(Output, cast 0 as uint64);
+      Start := I + 1;
+    end if;
+
+    I := I + 1;
+  end while;
+
+  return 0;
+end function;
+
+// Open Path with Mode and return an owned file or a borrowed standard stream.
+@Rt.Routine
+public function Open(Path: Mem.Address; Mode: uint64): uint64;
+begin
+  if (Mode = 6) or (Mode = 16) or (Mode = 17) then
+    return Streams.Open(Path, Mode);
+  end if;
+  const Work: Mem.Address := Mem.Stack(24);
+  const Status: uint64 := Paths.Resolve(Path, Work);
+  if Status <> 0 then
+    return Values.Failure(Status);
+  end if;
+  const Output: Mem.Address := Mem.Stack(8);
+  const Code: uint64 := Walk(
+    Mem.LoadU64(Work, cast 0 as uint64),
+    Mem.LoadAddress(Work, cast 8 as uint64),
+    Mem.LoadU64(Work, cast 16 as uint64),
+    Mode,
+    Output
+  );
+  if Code <> 0 then
+    return Values.Failure(Code);
+  end if;
+
+  return Values.Handle(Mem.LoadU64(Output, cast 0 as uint64), true);
+end function;
+
+// Open Relative under Base using Mode. Reject links and parent components.
+@Rt.Routine
+public function OpenUnder(Base: Mem.Address; Relative: Mem.Address; Mode: uint64): uint64;
+begin
+  const Data: Mem.Address := Storage.Data(Relative);
+  const Length: uint64 := Mem.LoadU64(Relative, cast 16 as uint64);
+  if not Paths.Valid(Data, Length) then
+    return Values.Failure(cast 76 as uint64);
+  end if;
+  const Output: Mem.Address := Mem.Stack(8);
+  const Code: uint64 := Walk(Mem.LoadU64(Base, cast 80 as uint64), Data, Length, Mode, Output);
+  if Code <> 0 then
+    return Values.Failure(Code);
+  end if;
+
+  return Values.Handle(Mem.LoadU64(Output, cast 0 as uint64), true);
+end function;
+
+end unit;
+

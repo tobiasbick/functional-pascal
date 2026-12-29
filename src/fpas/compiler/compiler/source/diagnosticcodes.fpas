@@ -111,6 +111,8 @@ public const ExternalRoutine: string := 'FP3091';
 public const Representation: string := 'FP3092';
 public const NativeOperation: string := 'FP3093';
 public const Callback: string := 'FP3094';
+// The selected target has no adapter for the requested host operation.
+public const TargetOperation: string := 'FP3095';
 
 // Calls
 public const TypeMismatch: string := 'FP3100';

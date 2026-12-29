@@ -1,0 +1,206 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler/wasi.md)
+
+unit Native.Runtime.Wasi.Vectors;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Utf8 as Utf8;
+uses Native.Runtime.Wasi.Values as Values;
+uses Native.Runtime.Wasm.Storage as Storage;
+uses Runtime as Rt;
+uses Runtime.Memory as Mem;
+
+library Preview 'wasi_snapshot_preview1';
+
+@Rt.Routine
+function ArgsSize(
+  Count: Mem.Address;
+  Size: Mem.Address
+): uint32 external Preview name 'args_sizes_get';
+
+@Rt.Routine
+function ArgsGet(Table: Mem.Address; Buffer: Mem.Address): uint32 external Preview name 'args_get';
+
+@Rt.Routine
+function Measure(
+  Table: Mem.Address;
+  Index: uint64;
+  Base: uint64;
+  Size: uint64;
+  Item: Mem.Address
+): boolean;
+begin
+  const Ptr: uint64 := Mem.LoadU64(Table, Index * 4) and $FFFFFFFF;
+  if (Ptr < Base) or (Ptr >= Base + Size) then
+    return false;
+  end if;
+  const Start: Mem.Address := Mem.AddressFromBits(Ptr);
+  var N: uint64 := 0;
+  while (Ptr + N < Base + Size) and (Mem.LoadU8(Start, N) <> 0) do
+    N := N + 1;
+  end while;
+
+  Mem.StoreAddress(Item, cast 0 as uint64, Start);
+  Mem.StoreU64(Item, cast 8 as uint64, N);
+  return Ptr + N < Base + Size;
+end function;
+
+@Rt.Routine
+function Decode(Table: Mem.Address; Buffer: Mem.Address; Count: uint64; Size: uint64): uint64;
+begin
+  const Item: Mem.Address := Mem.Stack(16);
+  const List: Mem.Address := Storage.Create(Count - 1, cast 8 as uint64, true);
+  var I: uint64 := 1;
+  while I < Count do
+    if not Measure(Table, I, Mem.AddressBits(Buffer), Size, Item) then
+      return 0;
+    end if;
+    const P: Mem.Address := Mem.LoadAddress(Item, cast 0 as uint64);
+    const N: uint64 := Mem.LoadU64(Item, cast 8 as uint64);
+    if not Utf8.Valid(P, N) then
+      return 0;
+    end if;
+
+    Mem.StoreAddress(List, 80 + (I - 1) * 8, Values.Text(P, N));
+    I := I + 1;
+  end while;
+
+  return Mem.AddressBits(List);
+end function;
+
+// Return the argument vector without argv[0]. A null address signals a malformed host reply.
+@Rt.Routine
+public function Arguments(): uint64;
+begin
+  const Sizes: Mem.Address := Mem.Stack(16);
+  Mem.Zero(Sizes, cast 16 as uint64);
+  if ArgsSize(Sizes, Addressing.At(Sizes, cast 8 as uint64)) <> 0 then
+    return 0;
+  end if;
+  const Count: uint64 := Mem.LoadU64(Sizes, cast 0 as uint64);
+  const Size: uint64 := Mem.LoadU64(Sizes, cast 8 as uint64);
+  if Count = 0 then
+    return Mem.AddressBits(Storage.Create(cast 0 as uint64, cast 8 as uint64, true));
+  end if;
+
+  if (Count > Size) or (Count > 33554421) or (Size > 268435448) then
+    return 0;
+  end if;
+  const Table: Mem.Address := Mem.Allocate(Count * 4 + 4);
+  const Buffer: Mem.Address := Mem.Allocate(Size);
+  Mem.Zero(Table, Count * 4 + 4);
+  var Output: uint64 := 0;
+  if ArgsGet(Table, Buffer) = 0 then
+    Output := Decode(Table, Buffer, Count, Size);
+  end if;
+
+  Mem.Free(Buffer);
+  Mem.Free(Table);
+  return Output;
+end function;
+
+@Rt.Routine
+function EnvSize(
+  Count: Mem.Address;
+  Size: Mem.Address
+): uint32 external Preview name 'environ_sizes_get';
+
+@Rt.Routine
+function EnvGet(
+  Table: Mem.Address;
+  Buffer: Mem.Address
+): uint32 external Preview name 'environ_get';
+
+@Rt.Routine
+function Lookup(
+  Name: Mem.Address;
+  Table: Mem.Address;
+  Buffer: Mem.Address;
+  Count: uint64;
+  Size: uint64
+): uint64;
+begin
+  const Item: Mem.Address := Mem.Stack(16);
+  const Length: uint64 := Mem.LoadU64(Name, cast 16 as uint64);
+  var I: uint64 := 0;
+  while I < Count do
+    if not Measure(Table, I, Mem.AddressBits(Buffer), Size, Item) then
+      return Values.Failure(cast 29 as uint64);
+    end if;
+    const P: Mem.Address := Mem.LoadAddress(Item, cast 0 as uint64);
+    const N: uint64 := Mem.LoadU64(Item, cast 8 as uint64);
+    if (N > Length) and (Mem.LoadU8(P, Length) = 61) then
+      var J: uint64 := 0;
+      while (J < Length) and (Mem.LoadU8(Name, 80 + J) = Mem.LoadU8(P, J)) do
+        J := J + 1;
+      end while;
+
+      if J = Length then
+        const Start: Mem.Address := Addressing.At(P, Length + 1);
+        const Bytes: uint64 := N - Length - 1;
+        if Bytes > 65536 then
+          return Values.Fault(cast 2 as uint64, cast 0 as uint64);
+        end if;
+
+        if not Utf8.Valid(Start, Bytes) then
+          return Values.Fault(cast 10 as uint64, cast 0 as uint64);
+        end if;
+
+        return Values.Success(Mem.AddressBits(Values.Text(Start, Bytes)), true);
+      end if;
+    end if;
+
+    I := I + 1;
+  end while;
+
+  return Values.Fault(cast 0 as uint64, cast 0 as uint64);
+end function;
+
+// Return the UTF-8 environment value for Name or the host error.
+@Rt.Routine
+public function Environment(Name: Mem.Address): uint64;
+begin
+  const Length: uint64 := Mem.LoadU64(Name, cast 16 as uint64);
+  if (Length = 0) or (Length >= 65536) then
+    return Values.Fault(cast 10 as uint64, cast 0 as uint64);
+  end if;
+  var I: uint64 := 0;
+  while I < Length do
+    const B: uint8 := Mem.LoadU8(Name, 80 + I);
+    if (B = 0) or (B = 61) then
+      return Values.Fault(cast 10 as uint64, cast 0 as uint64);
+    end if;
+
+    I := I + 1;
+  end while;
+  const Sizes: Mem.Address := Mem.Stack(16);
+  Mem.Zero(Sizes, cast 16 as uint64);
+  const Code: uint32 := EnvSize(Sizes, Addressing.At(Sizes, cast 8 as uint64));
+  if Code <> 0 then
+    return Values.Failure(cast Code as uint64);
+  end if;
+  const Count: uint64 := Mem.LoadU64(Sizes, cast 0 as uint64);
+  const Size: uint64 := Mem.LoadU64(Sizes, cast 8 as uint64);
+  if Count = 0 then
+    return Values.Fault(cast 0 as uint64, cast 0 as uint64);
+  end if;
+
+  if (Count > Size) or (Count > 67108860) or (Size > 268435448) then
+    return Values.Failure(cast 61 as uint64);
+  end if;
+  const Table: Mem.Address := Mem.Allocate(Count * 4 + 4);
+  const Buffer: Mem.Address := Mem.Allocate(Size);
+  Mem.Zero(Table, Count * 4 + 4);
+  const Fetch: uint32 := EnvGet(Table, Buffer);
+  const Answer: uint64 := if Fetch = 0 then
+    Lookup(Name, Table, Buffer, Count, Size)
+  else
+    Values.Failure(cast Fetch as uint64)
+  end if;
+  Mem.Zero(Buffer, Size);
+  Mem.Free(Buffer);
+  Mem.Free(Table);
+  return Answer;
+end function;
+
+end unit;
+

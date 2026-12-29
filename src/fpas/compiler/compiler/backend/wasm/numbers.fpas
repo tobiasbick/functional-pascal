@@ -1,0 +1,244 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler/wasm.md)
+
+unit Compiler.Backend.Wasm.Numbers;
+
+uses Std.Text.Utf8 as Utf8;
+
+uses Compiler.Backend.Code.Buffer as Buffer;
+uses Compiler.Backend.Wasm.Integer as Checked;
+uses Compiler.Backend.Wasm.Machine as M;
+uses Compiler.Source.RuntimeContracts as Contracts;
+uses Compiler.Ssa.Model as Ssa;
+uses Compiler.Ssa.Opcodes as Op;
+uses Compiler.Ssa.Program as Program;
+uses Runtime.Memory as Mem;
+
+// Return whether Kind uses the FPAS software number representation.
+public function Software(Kind: uint64): boolean;
+begin
+  return Program.IsBoxed(Kind) or (Kind in [Op.TypeFloat16, Op.TypeFloat32]);
+end function;
+
+// Return the selected runtime dispatch entry, or -1 if this module has no numeric runtime.
+public function Dispatch(Prog: Program.Module): int64;
+begin
+  for I: int64 := 0 to Prog.Routines.Length() - 1 do
+    if Prog.Routines[I].Entry = cast Contracts.RuntimeEntryManagedNumber as uint64 then
+      return I;
+    end if;
+  end for;
+
+  return -1;
+end function;
+
+// Write the exact encoded constant C with the runtime's numeric cell header.
+public procedure Constant(Out: Mem.Address; C: Program.Constant);
+begin
+  if not Program.IsBoxed(C.TypeId) then
+    M.I64(Out, C.Low);
+    return;
+  end if;
+
+  Buffer.Align(M.Pool, 8);
+  M.WordPointer(Out, M.StaticStart + cast Buffer.Length(M.Pool) as int64);
+  discard Buffer.Reserve(M.Pool, 40);
+  Buffer.U64(M.Pool, (C.TypeId shl 32) or 10);
+  discard Buffer.Reserve(M.Pool, 32);
+  Buffer.U64(M.Pool, C.Low);
+  Buffer.U64(M.Pool, C.High);
+end procedure;
+
+procedure Word(Out: Mem.Address; Offset: int64; Value: uint64);
+begin
+  M.Address(Out, M.WorkBase);
+  M.I64(Out, Value);
+  M.Access(Out, $37, Offset);
+end procedure;
+
+// Pack the runtime argument words and pass the current frame's private conversion workspace.
+public function Evaluate(
+  Out: Mem.Address;
+  Graph: Ssa.Graph;
+  Step: Ssa.Instruction;
+  Functions: dict of uint64 to int64
+): boolean;
+begin
+  const Id: int64 := Dispatch(M.Image);
+  if (Id < 0) or not (cast Id as uint64 in Functions) then
+    return false;
+  end if;
+  const Mode: uint64 := if Step.Kind = Op.Convert then
+    cast 1 as uint64
+  elsif Step.Kind = Op.Compare then
+    cast 2 as uint64
+  else
+    cast 0 as uint64
+  end if;
+  const Operation: uint64 := if Mode = 1 then
+    Graph.ValueTypes[Step.Destination]
+  elsif Mode = 2 then
+    Step.Aux0
+  else
+    Step.Kind
+  end if;
+  Word(Out, 0, Graph.ValueTypes[Step.Inputs[0]]);
+  Word(Out, 8, Operation);
+  for I: int64 := 0 to Step.Inputs.Length() - 1 do
+    M.Address(Out, M.WorkBase);
+    M.Get(Out, Graph, Step.Inputs[I], true);
+    M.Access(Out, $37, 16 + I * 8);
+  end for;
+
+  M.Address(Out, M.WorkBase);
+  M.Address(Out, M.WorkBase + 40);
+  Buffer.Byte(Out, $AD);
+  M.Access(
+    Out, $37, if Mode = 1 then
+      24
+    else
+      32
+    end if
+  );
+  M.I64(Out, 0);
+  M.I64(Out, Mode);
+  M.Address(Out, M.WorkBase);
+  Buffer.Byte(Out, $AD);
+  M.Emit(Out, $10, Functions[cast Id as uint64]);
+  if Mode = 2 then
+    Buffer.Byte(Out, $A7);
+  end if;
+
+  M.Put(Out, Graph, Step.Destination);
+  return true;
+end function;
+
+procedure Finite(Out: Mem.Address; Graph: Ssa.Graph; D: int64);
+begin
+  M.Get(Out, Graph, D, true);
+  M.I64(Out, $7FF0000000000000);
+  Buffer.Byte(Out, $83);
+  M.I64(Out, $7FF0000000000000);
+  Buffer.Byte(Out, $51);
+  M.Guard(Out, 'non-finite floating point result');
+end procedure;
+
+// Emit checked f64 arithmetic or a supported portable math binding.
+public function Real(Out: Mem.Address; Graph: Ssa.Graph; Step: Ssa.Instruction): boolean;
+begin
+  const D: int64 := Step.Destination;
+  const Target: uint64 := Graph.ValueTypes[D];
+  const Source: uint64 := Graph.ValueTypes[Step.Inputs[0]];
+  for Input: int64 in Step.Inputs do
+    M.Get(Out, Graph, Input, true);
+    if Graph.ValueTypes[Input] = Op.TypeFloat64 then
+      Buffer.Byte(Out, $BF);
+    end if;
+  end for;
+
+  case Step.Kind of
+    when Op.Add:
+      Buffer.Byte(Out, $A0);
+    when Op.Sub:
+      Buffer.Byte(Out, $A1);
+    when Op.Mul:
+      Buffer.Byte(Out, $A2);
+    when Op.Divide:
+      Buffer.Byte(Out, $A3);
+    when Op.Neg:
+      Buffer.Byte(Out, $9A);
+    when Op.FloatAbs:
+      Buffer.Byte(Out, $99);
+    when Op.FloatSqrt:
+      Buffer.Byte(Out, $9F);
+    when Op.Compare:
+      const Codes: array of uint64 := [$61, $62, $63, $65, $64, $66];
+      Buffer.Byte(Out, Codes[cast Step.Aux0 as int64]);
+    when Op.CallC:
+      const Name: string := Utf8.Decode(
+        M.Image.Strings[cast M.Image.CImports[cast Step.Aux0 as int64].Name as int64]
+      ).Unwrap();
+      case Name of
+        when 'floor':
+          Buffer.Byte(Out, $9C);
+        when 'ceil':
+          Buffer.Byte(Out, $9B);
+        when 'sqrt':
+          Buffer.Byte(Out, $9F);
+        when 'trunc':
+          Buffer.Byte(Out, $9D);
+        when 'copysign', '_copysign':
+          Buffer.Byte(Out, $A6);
+        else
+          return false;
+      end case;
+    when Op.Convert:
+      if Source = Target then
+        // The input is already f64. Keep the fraction and the sign of zero.
+        null;
+      elsif Source = Op.TypeFloat64 then
+        Buffer.Byte(Out, $9D);
+        M.Get(Out, Graph, Step.Inputs[0], true);
+        Buffer.Byte(Out, $BF);
+        M.Get(Out, Graph, Step.Inputs[0], true);
+        Buffer.Byte(Out, $BF);
+        Buffer.Byte(Out, $9D);
+        Buffer.Byte(Out, $62);
+        M.Guard(Out, 'inexact floating point conversion');
+        M.Get(Out, Graph, Step.Inputs[0], true);
+        Buffer.Byte(Out, $BF);
+        if Op.IsSignedInt(Target) then
+          M.I64(Out, $C3E0000000000000);
+        else
+          M.I64(Out, 0);
+        end if;
+
+        Buffer.Byte(Out, $BF);
+        Buffer.Byte(Out, $63);
+        M.Get(Out, Graph, Step.Inputs[0], true);
+        Buffer.Byte(Out, $BF);
+        if Op.IsSignedInt(Target) then
+          M.I64(Out, $43E0000000000000);
+        else
+          M.I64(Out, $43F0000000000000);
+        end if;
+
+        Buffer.Byte(Out, $BF);
+        Buffer.Byte(Out, $66);
+        Buffer.Byte(Out, $72);
+        M.Guard(Out, 'invalid floating point conversion');
+        Buffer.Byte(
+          Out, if Op.IsSignedInt(Target) then
+            cast $B0 as uint64
+          else
+            cast $B1 as uint64
+          end if
+        );
+      else
+        Buffer.Byte(
+          Out, if Op.IsSignedInt(Source) then
+            cast $B9 as uint64
+          else
+            cast $BA as uint64
+          end if
+        );
+      end if;
+    else
+      return false;
+  end case;
+
+  if Target = Op.TypeFloat64 then
+    Buffer.Byte(Out, $BD);
+  end if;
+
+  M.Put(Out, Graph, D);
+  if Target = Op.TypeFloat64 then
+    Finite(Out, Graph, D);
+  elsif Op.IsMachineInt(Target) then
+    Checked.After(Out, Graph, Step);
+  end if;
+
+  return true;
+end function;
+
+end unit;
+

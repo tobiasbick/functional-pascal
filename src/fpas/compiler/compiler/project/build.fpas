@@ -61,11 +61,13 @@ function Targets(
 ): array of Executable;
 begin
   const Style: Paths.Style := Paths.NativeStyle();
-  const Name: string := TargetInfo.ExecutableName(Root.Name);
+  const Suffix: string := TargetInfo.Current().Suffix;
+  const Name: string := Root.Name + Suffix;
   case Root.Kind of
-    when Model.ProjectKind.Units:
-      return [];
-    when Model.ProjectKind.ProgramProject:
+    when Model.ProjectKind.Units, Model.ProjectKind.ProgramProject:
+      if (Root.Kind = Model.ProjectKind.Units) and (TargetInfo.ExportNames.Length() = 0) then
+        return [];
+      end if;
       const Output: string := case Override of
         when Some(const Path: string) if SharedDirectory: Paths.Join(Path, Name, Style);
         when Some(const Path: string): Path;
@@ -95,7 +97,7 @@ begin
         const Filename: string := if Entry = '' then
           Name
         else
-          TargetInfo.ExecutableName(Prefix + Paths.Stem(Entry, Style))
+          Prefix + Paths.Stem(Entry, Style) + Suffix
         end if;
         Planned := Planned + [
           Executable(Entry := Entry, Output := Paths.Join(Directory, Filename, Style))

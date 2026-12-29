@@ -1,0 +1,404 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler/wasm.md)
+
+unit Compiler.Backend.Wasm.Objects;
+
+uses Compiler.Backend.Code.Buffer as Buffer;
+uses Compiler.Backend.Wasm.Machine as M;
+uses Compiler.Backend.Wasm.Owners as Owners;
+uses Compiler.Ssa.Model as Ssa;
+uses Compiler.Ssa.Opcodes as Op;
+uses Compiler.Ssa.Passes.Exclusive as Exclusive;
+uses Compiler.Ssa.Program as Program;
+uses Runtime.Memory as Mem;
+
+// Return the static address of an immutable UTF-8 string with bytes Text.
+public function Literal(Text: array of uint8): int64;
+begin
+  Buffer.Align(M.Pool, 8);
+  const Offset: int64 := M.StaticStart + cast Buffer.Length(M.Pool) as int64;
+  Buffer.U64(M.Pool, 0);
+  Buffer.U64(M.Pool, cast (Text.Length() + 80) as uint64);
+  Buffer.U64(M.Pool, cast Text.Length() as uint64);
+  discard Buffer.Reserve(M.Pool, 56);
+  discard M.Bytes(Text);
+  return Offset;
+end function;
+
+procedure Read(Out: Mem.Address; Graph: Ssa.Graph; Value: int64);
+begin
+  M.Get(Out, Graph, Value, true);
+  Buffer.Byte(Out, $A7);
+end procedure;
+
+procedure Load(Out: Mem.Address; Graph: Ssa.Graph; Step: Ssa.Instruction; Offset: int64);
+begin
+  M.Access(
+    Out, if Graph.ValueTypes[Step.Destination] = Op.TypeBoolean then
+      cast $28 as uint64
+    else
+      cast $29 as uint64
+    end if, Offset
+  );
+end procedure;
+
+procedure Field(Out: Mem.Address; Offset: int64; Value: int64);
+begin
+  M.Emit(Out, $20, M.Temp);
+  M.I32(Out, Value);
+  M.Access(Out, $36, Offset);
+end procedure;
+
+// The stack and Temp + 1 hold the exact size, including the 80-byte header.
+// Reserve reusable byte buffers without crossing a CUI size class just for
+// alignment. Keep the exact size for zeroing, equality and transfer.
+procedure ByteCapacity(Out: Mem.Address);
+begin
+  const Page: int64 := 65536;
+  const MaxSize: int64 := 32 * 1024 * 1024 + 80;
+  M.I32(Out, 80 + Page);
+  Buffer.Byte(Out, $6B);
+  M.I32(Out, MaxSize - 80 - Page);
+  Buffer.Byte(Out, $4D);
+  M.Emit(Out, $04, $7F);
+  M.I32(Out, MaxSize);
+  // web_pages can lose two pages and 16 bytes to alignment and metadata.
+  for Pages: int64 in [256, 128, 32, 8] do
+    const Capacity: int64 := (Pages - 2) * Page - 16;
+    M.I32(Out, Capacity);
+    M.Emit(Out, $20, M.Temp + 1);
+    M.I32(Out, Capacity);
+    Buffer.Byte(Out, $4B);
+    Buffer.Byte(Out, $1B);
+  end for;
+
+  Buffer.Byte(Out, $05);
+  M.Emit(Out, $20, M.Temp + 1);
+  Buffer.Byte(Out, $0B);
+end procedure;
+
+procedure NewObject(
+  Out: Mem.Address;
+  Graph: Ssa.Graph;
+  Step: Ssa.Instruction;
+  Functions: dict of uint64 to int64
+);
+begin
+  const Owned: boolean := Step.Kind = Op.MakeOwnedObject;
+  const Count: int64 := if Owned then
+    cast (Step.Bits shr 32) as int64
+  else
+    Step.Inputs.Length()
+  end if;
+  const Size: int64 := 80 + Count * 8;
+  M.I32(Out, Size);
+  M.Emit(Out, $10, M.Allocate);
+  M.Emit(Out, $22, M.Temp);
+  M.I32(Out, 0);
+  M.I32(Out, 80);
+  Buffer.Byte(Out, $FC);
+  Buffer.Byte(Out, 11);
+  Buffer.Byte(Out, 0);
+  Field(Out, 8, Size);
+  Field(Out, 16, Count);
+  Field(Out, 40, cast Graph.ValueTypes[Step.Destination] as int64);
+  Field(Out, 56, 1);
+  if Step.Kind = Op.MakeClosure then
+    Field(Out, 32, Functions[Step.Aux0]);
+  elsif Step.Kind = Op.MakeVariant then
+    Field(Out, 44, cast Step.Aux0 as int64);
+  end if;
+
+  for I: int64 := 0 to Count - 1 do
+    M.Emit(Out, $20, M.Temp);
+    if Owned then
+      const Slot: int64 := cast (Step.Bits and $FFFFFFFF) as int64 + I;
+      M.Address(Out, 104 + Slot * 8);
+      M.Access(Out, $29, 0);
+    else
+      M.Get(Out, Graph, Step.Inputs[I], true);
+    end if;
+
+    M.Access(Out, $37, 80 + 8 * I);
+  end for;
+
+  M.Emit(Out, $20, M.Temp);
+  Buffer.Byte(Out, $AD);
+end procedure;
+
+procedure IndexAddress(Out: Mem.Address; Graph: Ssa.Graph; Step: Ssa.Instruction);
+begin
+  const Base: int64 := Step.Inputs[0];
+  const Position: int64 := Step.Inputs[1];
+  M.Get(Out, Graph, Position, true);
+  Read(Out, Graph, Base);
+  M.Access(Out, $29, 16);
+  Buffer.Byte(Out, $5A);
+  M.Guard(Out, 'index outside array');
+  Read(Out, Graph, Base);
+  Read(Out, Graph, Position);
+  M.I32(Out, 3);
+  Buffer.Byte(Out, $74);
+  Buffer.Byte(Out, $6A);
+  M.I32(Out, 80);
+  Buffer.Byte(Out, $6A);
+end procedure;
+
+// Locate a scalar key or array element. Leave its field index in the first temporary.
+procedure Find(Out: Mem.Address; Graph: Ssa.Graph; Step: Ssa.Instruction);
+begin
+  const Base: int64 := Step.Inputs[0];
+  const Key: int64 := Step.Inputs[1];
+  const Dict: boolean := Program.TypeKind(M.Image, Graph.ValueTypes[Base]) = Program.KindDictionary;
+  M.I32(Out, 0);
+  M.Emit(Out, $21, M.Temp);
+  Buffer.Byte(Out, $02);
+  Buffer.Byte(Out, $40);
+  Buffer.Byte(Out, $03);
+  Buffer.Byte(Out, $40);
+  M.Emit(Out, $20, M.Temp);
+  Read(Out, Graph, Base);
+  M.Access(Out, $28, 16);
+  Buffer.Byte(Out, $4F);
+  M.Emit(Out, $0D, 1);
+  Read(Out, Graph, Base);
+  M.Emit(Out, $20, M.Temp);
+  M.I32(Out, 3);
+  Buffer.Byte(Out, $74);
+  Buffer.Byte(Out, $6A);
+  if Program.IsBoxed(Graph.ValueTypes[Key]) then
+    M.Access(Out, $28, 80);
+    M.Emit(Out, $22, M.Temp + 1);
+    M.Access(Out, $29, 80);
+    Read(Out, Graph, Key);
+    M.Access(Out, $29, 80);
+    Buffer.Byte(Out, $51);
+    M.Emit(Out, $20, M.Temp + 1);
+    M.Access(Out, $29, 88);
+    Read(Out, Graph, Key);
+    M.Access(Out, $29, 88);
+    Buffer.Byte(Out, $51);
+    Buffer.Byte(Out, $71);
+  else
+    M.Access(Out, $29, 80);
+    M.Get(Out, Graph, Key, true);
+    Buffer.Byte(Out, $51);
+  end if;
+
+  M.Emit(Out, $0D, 1);
+  M.Emit(Out, $20, M.Temp);
+  M.I32(
+    Out, if Dict then
+      2
+    else
+      1
+    end if
+  );
+  Buffer.Byte(Out, $6A);
+  M.Emit(Out, $21, M.Temp);
+  M.Emit(Out, $0C, 0);
+  Buffer.Byte(Out, $0B);
+  Buffer.Byte(Out, $0B);
+  M.Emit(Out, $20, M.Temp);
+  Read(Out, Graph, Base);
+  M.Access(Out, $28, 16);
+  Buffer.Byte(Out, $49);
+end procedure;
+
+// Emit aggregate and explicit slot operations. Return false for unsupported instructions.
+public function Emit(
+  Out: Mem.Address;
+  Graph: Ssa.Graph;
+  Step: Ssa.Instruction;
+  Functions: dict of uint64 to int64
+): boolean;
+begin
+  const Slot: int64 := cast Step.Aux0 as int64;
+  case Step.Kind of
+    when Op.SlotLoad:
+      M.Address(Out, 104 + Slot * 8);
+      Load(Out, Graph, Step, 0);
+    when Op.SlotClear, Op.SlotStore:
+      M.Address(Out, 104 + Slot * 8);
+      if Step.Kind = Op.SlotStore then
+        M.Get(Out, Graph, Step.Inputs[0], true);
+      else
+        M.I64(Out, 0);
+      end if;
+
+      M.Access(Out, $37, 0);
+    when Op.LocalPlace:
+      M.Address(Out, 104 + Slot * 8);
+      Buffer.Byte(Out, $AD);
+    when Op.Borrow:
+      M.Get(Out, Graph, Step.Inputs[0], true);
+    when Op.EndBorrow, Op.Share:
+      return true;
+    when Op.LoadBorrow:
+      Read(Out, Graph, Step.Inputs[0]);
+      Load(Out, Graph, Step, 0);
+    when Op.StoreBorrow:
+      Read(Out, Graph, Step.Inputs[0]);
+      M.Get(Out, Graph, Step.Inputs[1], true);
+      M.Access(Out, $37, 0);
+    when Op.CleanupPush:
+      Owners.Push(Out, Graph, Slot);
+    when Op.CleanupPop:
+      Owners.Pop(Out, Graph, Functions, Slot, false);
+    when Op.DropOwner:
+      Owners.Drop(Out, Graph, Slot, Functions);
+    when Op.MoveOwned:
+      const From: int64 := 104 + cast Step.Aux1 as int64 * 8;
+      M.Address(Out, 104 + Slot * 8);
+      M.Address(Out, From);
+      M.Access(Out, $29, 0);
+      M.Access(Out, $37, 0);
+      M.Address(Out, From);
+      M.I64(Out, 0);
+      M.Access(Out, $37, 0);
+    when Op.MakeAggregate, Op.MakeClosure, Op.MakeVariant, Op.MakeOwnedObject:
+      NewObject(Out, Graph, Step, Functions);
+    when Op.AllocArray:
+      M.Get(Out, Graph, Step.Inputs[0], true);
+      M.I64(Out, 33554421);
+      Buffer.Byte(Out, $56);
+      M.Guard(Out, 'array too large');
+      Read(Out, Graph, Step.Inputs[0]);
+      M.I32(Out, 3);
+      Buffer.Byte(Out, $74);
+      M.I32(Out, 80);
+      Buffer.Byte(Out, $6A);
+      M.Emit(Out, $22, M.Temp + 1);
+      if M.Web and M.BytesType(M.Image, Graph.ValueTypes[Step.Destination]) then
+        ByteCapacity(Out);
+      end if;
+
+      M.Emit(Out, $10, M.Allocate);
+      M.Emit(Out, $22, M.Temp);
+      M.I32(Out, 0);
+      M.Emit(Out, $20, M.Temp + 1);
+      M.Emit(Out, $FC, 11);
+      Buffer.Byte(Out, 0);
+      M.Emit(Out, $20, M.Temp);
+      M.Emit(Out, $20, M.Temp + 1);
+      M.Access(Out, $36, 8);
+      M.Emit(Out, $20, M.Temp);
+      M.Get(Out, Graph, Step.Inputs[0], true);
+      M.Access(Out, $37, 16);
+      M.Emit(Out, $20, M.Temp);
+      Buffer.Byte(Out, $AD);
+    when Op.InitElement:
+      IndexAddress(Out, Graph, Step);
+      M.Get(Out, Graph, Step.Inputs[2], true);
+      M.Access(Out, $37, 0);
+    when Op.Contains:
+      Find(Out, Graph, Step);
+    when Op.Length:
+      Read(Out, Graph, Step.Inputs[0]);
+      M.Access(Out, $29, 16);
+      if Program.TypeKind(M.Image, Graph.ValueTypes[Step.Inputs[0]]) = Program.KindDictionary then
+        M.I64(Out, 1);
+        Buffer.Byte(Out, $88);
+      end if;
+    when Op.EnumOrdinal:
+      const Id: uint64 := Program.TypeStorage(M.Image, Graph.ValueTypes[Step.Inputs[0]]);
+      const Desc: Program.TypeDesc := M.Image.Types[cast (Id - Program.FirstDescriptor) as int64];
+      Buffer.Align(M.Pool, 8);
+      const Start: int64 := M.StaticStart + cast Buffer.Length(M.Pool) as int64;
+      for Variant: Program.VariantDesc in Desc.Variants do
+        Buffer.U64(M.Pool, Variant.Ordinal);
+      end for;
+
+      Read(Out, Graph, Step.Inputs[0]);
+      M.Access(Out, $28, 44);
+      M.I32(Out, 3);
+      Buffer.Byte(Out, $74);
+      M.Pointer(Out, Start);
+      Buffer.Byte(Out, $6A);
+      M.Access(Out, $29, 0);
+    when Op.GetTag:
+      Read(Out, Graph, Step.Inputs[0]);
+      M.Access(Out, $35, 44);
+    when Op.GetField, Op.TakeField:
+      Read(Out, Graph, Step.Inputs[0]);
+      Load(Out, Graph, Step, 80 + Slot * 8);
+    when Op.FieldPlace:
+      Read(Out, Graph, Step.Inputs[0]);
+      M.Access(Out, $28, 0);
+      M.I32(Out, 80 + Slot * 8);
+      Buffer.Byte(Out, $6A);
+      Buffer.Byte(Out, $AD);
+    when Op.GetIndex, Op.ProvenElementRead:
+      IndexAddress(Out, Graph, Step);
+      Load(Out, Graph, Step, 0);
+    when Op.ReplaceField, Op.ReplaceIndex:
+      Read(Out, Graph, Step.Inputs[0]);
+      M.Emit(Out, $21, M.Temp + 1);
+      const Consume: boolean := (M.PrivateBytes <> 0) and (Step.Kind = Op.ReplaceIndex)
+        and (Step.Aux1 = Exclusive.Consumes) and M.BytesType(
+        M.Image,
+        Graph.ValueTypes[Step.Inputs[0]]
+      );
+      if Consume then
+        M.Address(Out, M.PrivateBytes);
+        M.Access(Out, $28, 0);
+        M.Emit(Out, $20, M.Temp + 1);
+        Buffer.Byte(Out, $46);
+        M.Emit(Out, $04, $40);
+        M.Emit(Out, $20, M.Temp + 1);
+        M.Emit(Out, $21, M.Temp);
+        Buffer.Byte(Out, $05);
+      end if;
+
+      M.Emit(Out, $20, M.Temp + 1);
+      M.Access(Out, $28, 8);
+      M.Emit(Out, $10, M.Allocate);
+      M.Emit(Out, $22, M.Temp);
+      M.Emit(Out, $20, M.Temp + 1);
+      M.Emit(Out, $20, M.Temp + 1);
+      M.Access(Out, $28, 8);
+      Buffer.Byte(Out, $FC);
+      Buffer.Byte(Out, 10);
+      Buffer.Byte(Out, 0);
+      Buffer.Byte(Out, 0);
+      if Consume then
+        Buffer.Byte(Out, $0B);
+      end if;
+
+      if Step.Kind = Op.ReplaceIndex then
+        IndexAddress(Out, Graph, Step);
+        M.Emit(Out, $20, M.Temp + 1);
+        Buffer.Byte(Out, $6B);
+        M.Emit(Out, $20, M.Temp);
+        Buffer.Byte(Out, $6A);
+        M.Get(Out, Graph, Step.Inputs[2], true);
+        M.Access(Out, $37, 0);
+      else
+        M.Emit(Out, $20, M.Temp);
+        M.Get(Out, Graph, Step.Inputs[1], true);
+        M.Access(Out, $37, 80 + Slot * 8);
+      end if;
+
+      M.Emit(Out, $20, M.Temp);
+      Buffer.Byte(Out, $AD);
+    else
+      return false;
+  end case;
+
+  if Step.Destination >= 0 then
+    if (Step.Kind in [
+      Op.LocalPlace,
+      Op.FieldPlace,
+      Op.Borrow
+    ]) and (Graph.ValueTypes[Step.Destination] = Op.TypeBoolean)
+    then
+      Buffer.Byte(Out, $A7);
+    end if;
+
+    M.Put(Out, Graph, Step.Destination);
+  end if;
+
+  return true;
+end function;
+
+end unit;
+

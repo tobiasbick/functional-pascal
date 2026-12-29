@@ -9,14 +9,20 @@ uses Std.Io.Fs.Native as Native;
 uses Std.Io.Fs.Path as Paths;
 uses Std.Io.Fs.Temp as Temp;
 uses Std.Text.Json as Json;
+uses Std.Text.Strings as Strings;
 
 uses Compiler.Analysis as Analysis;
+uses Compiler.Backend.Wasm.Writer as Wasm;
+uses Compiler.Lowering.Lower as Lower;
 uses Compiler.Output.BuildEvents as Events;
 uses Compiler.Output.Native as NativeOutput;
+uses Compiler.Semantic.Driver as Driver;
+uses Compiler.Semantic.Model as Model;
 uses Compiler.Source.Diagnostics as Diagnostics;
 uses Compiler.Source.Files.Fingerprints as Fingerprints;
 uses Compiler.Source.Files.Inputs as Inputs;
 uses Compiler.Source.Files.PathIdentity as Identity;
+uses Compiler.Source.Target as TargetInfo;
 uses Compiler.Ssa.Program as SsaProgram;
 uses Compiler.Ssa.UnitObject as UnitObject;
 uses Compiler.Workspace.Cache as Cache;
@@ -70,10 +76,14 @@ begin
           case Cache.Load(Target.Location) of
             when Some(const Saved: Cache.Entry) if (Saved.Owner = Target.Owner) and (LiveDigest =
               Saved.Image):
-              const Executable: boolean := Info.Attributes.Executable <> Some(false);
+              const CorrectMode: boolean := if TargetInfo.Wasm() then
+                Info.Attributes.Executable <> Some(true)
+              else
+                Info.Attributes.Executable <> Some(false)
+              end if;
               return OutputState(
                 Available := true,
-                Fresh := Executable and Cache.Fresh(Saved, Target.Context, Exe),
+                Fresh := CorrectMode and Cache.Fresh(Saved, Target.Context, Exe),
                 Exists := true, Digest := LiveDigest, Files := Saved.Files
               );
             when Some(_), None:
@@ -108,6 +118,23 @@ begin
     when Ok(_), Error(_):
       return false;
   end case;
+end function;
+
+function WasmOutputProgram(
+  Source: string;
+  Owner: string;
+  Project: option of Workspace.Snapshot;
+  Optimize: boolean
+): SsaProgram.Module;
+begin
+  var World: Model.WorkspaceSemantics := Analysis.CheckTargetWithRuntime(
+    Source,
+    Project,
+    Analysis.RuntimeSource()
+  );
+  var Target: Driver.CheckedTarget := Driver.CheckedTarget.Accept(var World);
+  Lower.ClearPrebuilt();
+  return Lower.Program(var Target, Analysis.StandardLibraryRoot(), Owner, false, Optimize);
 end function;
 
 // Prepare a build of Source at Path with the Exe toolchain. Owner is the project manifest or,
@@ -146,7 +173,9 @@ begin
   ) + Json.Quote(Source) + Json.Quote(
     Analysis.StandardLibraryRoot()
   ) + Json.Quote(Analysis.RuntimeSource()) + Json.Quote(Analysis.ArchiveId) +
-    Json.Quote(ModeTag) + Json.Quote(SubsystemTag);
+    Json.Quote(ModeTag) + Json.Quote(SubsystemTag) + Json.Quote(TargetInfo.CacheKey()) + Json.Quote(
+    Strings.Join(TargetInfo.ExportNames, #0)
+  );
   const Location: string := Cache.LocationFor(CacheDir, Path, '.build');
   const Target: Plan := Plan(
     Path := Path,
@@ -168,14 +197,18 @@ begin
 
   Inputs.BeginDigestCapture(Seed, Fingerprints.ContentDigest);
   const Tool: array of uint8 := Cache.ToolDigest(Exe);
-  var Program: SsaProgram.Module := case Project of
-    when Some(const Graph: Workspace.Snapshot) if Source = '': NativeOutput.CompileTestSuite(
-      Graph,
-      false,
-      Optimize
-    );
-    when Some(_), None: NativeOutput.CompileNativeProgram(Source, Project, Optimize);
-  end case;
+  var Program: SsaProgram.Module := if TargetInfo.Wasm() then
+    WasmOutputProgram(Source, Owner, Project, Optimize)
+  else
+    case Project of
+      when Some(const Graph: Workspace.Snapshot) if Source = '': NativeOutput.CompileTestSuite(
+        Graph,
+        false,
+        Optimize
+      );
+      when Some(_), None: NativeOutput.CompileNativeProgram(Source, Project, Optimize);
+    end case
+  end if;
   Program.GuiSubsystem := GuiSubsystem;
   const Snapshot: Inputs.Snapshot := Inputs.EndCapture();
   if Tool.Length() = 0 then
@@ -260,8 +293,19 @@ begin
       case Target.Compiled of
         when Some(const Program: SsaProgram.Module):
           var ImageProgram: SsaProgram.Module := Program;
-          NativeOutput.RestoreDevObjects(Target.Bundles);
-          NativeOutput.WriteExecutable(Staged, var ImageProgram);
+          if TargetInfo.Wasm() then
+            const Issue: string := Wasm.Write(ImageProgram, Staged);
+            if Issue <> '' then
+              Diagnostics.FailOutput(
+                Path,
+                'Cannot emit the WebAssembly module: ' + Issue + '.',
+                'Check the selected target support for this operation.'
+              );
+            end if;
+          else
+            NativeOutput.RestoreDevObjects(Target.Bundles);
+            NativeOutput.WriteExecutable(Staged, var ImageProgram);
+          end if;
         when None:
           Diagnostics.FailOutput(
             Path,

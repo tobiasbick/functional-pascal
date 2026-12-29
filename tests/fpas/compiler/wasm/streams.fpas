@@ -1,0 +1,34 @@
+// [Documentation](../../../../docs/pascal/program-structure/compiler/wasi.md)
+
+program Streams;
+
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.File as File;
+uses Std.Io.Streams as Io;
+uses Std.Process as Process;
+
+begin
+  using const Input: File.Reader := Io.OpenStdin().Unwrap();
+  using const Output: File.Writer := Io.OpenStdout().Unwrap();
+  if Process.Arguments().Length() = 0 then
+    while true do
+      const Data: array of uint8 := File.ReadChunk(Input, 4096).Unwrap();
+      if Data.Length() = 0 then
+        break;
+      end if;
+
+      discard File.WriteAll(Output, Data).Unwrap();
+    end while;
+  else
+    if not (File.ReadChunk(Input, 1) is Error(Fs.IoError.Other)) then
+      panic('read count');
+    end if;
+
+    if not (File.WriteChunk(Output, 'x'.ToUtf8Bytes()) is Error(Fs.IoError.Other)) then
+      panic('no write progress');
+    end if;
+  end if;
+end;
+
+end program;
+

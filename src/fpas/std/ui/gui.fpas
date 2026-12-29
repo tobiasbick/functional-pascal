@@ -2,6 +2,50 @@
 
 unit Std.Ui.Gui;
 
+#if target.os = 'web'
+uses Std.Ui.Gui.Events as Events;
+uses Std.Ui.Gui.Host.EventState as EventState;
+uses Std.Ui.Gui.Host.Session as Session;
+uses Std.Ui.Gui.Views as Views;
+uses Std.Ui.Mvu as Mvu;
+
+// Process one browser call on State. Describe maps TModel to views emitting TMsg.
+// Pending holds messages until presentation. THost identifies synchronous host requests.
+public procedure Step of (TModel, TMsg, THost)(
+  var State: Mvu.Session of (TModel, TMsg, boolean, THost);
+  Describe: function(Model: TModel): Views.View of TMsg;
+  var Pending: array of TMsg
+);
+begin
+  Session.Step(var State, Describe, var Pending);
+end procedure;
+
+// Browser subscription data retained across calls. TMsg is the session message type.
+public type BrowserState of TMsg = record
+  // Events waiting for a successful canvas presentation.
+  public Pending: array of TMsg := [];
+  // The previous viewport, focus and active timer deadlines.
+  public Active: EventState.State of TMsg := EventState.State(Focused := false);
+end record;
+
+// Process one full-window browser call for State. Describe and Subscribe use the committed
+// TModel. Input retains events of TMsg across calls. THost identifies custom host requests.
+public procedure StepWithSubscriptions of (TModel, TMsg, THost)(
+  var State: Mvu.Session of (TModel, TMsg, boolean, THost);
+  Describe: function(Model: TModel): Views.View of TMsg;
+  var Input: BrowserState of TMsg;
+  Subscribe: escaping function(Model: TModel): Events.Subscriptions of TMsg
+);
+begin
+  Session.StepWithSubscriptions(
+    var State,
+    Describe,
+    var Input.Pending,
+    var Input.Active,
+    Subscribe
+  );
+end procedure;
+#else
 uses Std.Interop.C as C;
 uses Std.Time as Time;
 uses Std.Ui.Gui.Events as Events;
@@ -291,6 +335,8 @@ ensures (Outcome: result of (boolean, RunError)): not (Outcome is Ok(false));
 begin
   return RunWithSubscriptions(Initial, Update, Describe, Notify, Settings, EmptySources);
 end function;
+
+#endif
 
 end unit;
 

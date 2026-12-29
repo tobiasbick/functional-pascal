@@ -7,6 +7,15 @@ uses Std.Collections.Arrays as Arrays;
 uses Std.Ui.Mvu.Jobs as Jobs;
 uses Std.Ui.Mvu.Types as Types;
 
+// Build a message stream for StartStream or Subscription. Next receives the zero-based
+// index and returns Some(TMsg) for each reply or None to finish without a final message.
+public function Generate of TMsg(
+  Next: escaping function(Index: int64): option of TMsg
+): function(Emit: procedure(Value: TMsg)): option of TMsg;
+begin
+  return Jobs.Generate(Next);
+end function;
+
 // A stream of application messages of type TMsg that stays selected by ID.
 public type Subscription of TMsg = record
   // Nonempty ID unique among the selected subscriptions.

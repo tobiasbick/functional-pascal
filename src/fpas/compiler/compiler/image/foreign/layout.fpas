@@ -182,7 +182,7 @@ begin
   const Options: RecordOptions := Records[Id];
   const Types: array of int64 := FieldTypes(Id);
   const UnionType: boolean := IsUnion(Id);
-  const Windows: boolean := TargetInfo.LibraryOs = cast TargetInfo.OsWindows as uint64;
+  const Windows: boolean := TargetInfo.Current().Os = 'windows';
   var Offset: int64 := 0;
   var UnitBits: int64 := 0;
   var UsedBits: int64 := 0;
@@ -255,7 +255,7 @@ begin
   return Measure(Size := RoundUp(Offset, Largest * 8) div 8, Align := Largest);
 end function;
 
-// Return the C size and alignment of Id on x86-64. A type without a C layout has size zero.
+// Return the target C size and alignment of Id. A type without a C layout has size zero.
 public function Of(Id: int64): Measure;
 begin
   const Width: int64 := Primitive(Id);
@@ -266,7 +266,8 @@ begin
   if Kind = Wire.KindDistinct then
     return Of(Table.Read(Id).First);
   elsif Kind in [Wire.KindCPointer, Wire.KindOption] then
-    return Measure(Size := 8, Align := 8);
+    const Pointer: int64 := TargetInfo.Current().PointerBytes;
+    return Measure(Size := Pointer, Align := Pointer);
   elsif (Kind = Wire.KindEnum) and IsEnum(Id) then
     return Measure(Size := 4, Align := 4);
   elsif (Kind = Wire.KindArray) and IsArray(Id) then
@@ -365,11 +366,49 @@ begin
   return true;
 end function;
 
-// Return the layout and native calling classes of every complete C aggregate in the image.
+// A single scalar passes directly only if every enclosing aggregate has the same size.
+function WasmScalar(Id: int64): int64;
+begin
+  if IsArray(Id) then
+    return if FixedLength(Id) = 1 then
+      WasmScalar(Table.Read(Id).First)
+    else
+      0
+    end if;
+  end if;
+
+  if not IsRecord(Id) then
+    return Id;
+  end if;
+
+  var Scalar: int64 := 0;
+  for Field: int64 in FieldTypes(Id) do
+    if IsArray(Field) and (FixedLength(Field) = 0) then
+      return 0;
+    end if;
+
+    if Of(Field).Size = 0 then
+      continue;
+    end if;
+
+    if Scalar <> 0 then
+      return 0;
+    end if;
+
+    Scalar := WasmScalar(Field);
+    if (Scalar = 0) or (Of(Scalar).Size <> Of(Id).Size) then
+      return 0;
+    end if;
+  end for;
+
+  return Scalar;
+end function;
+
+// Return the layout and target calling classes of every complete C aggregate in the image.
 public function CallLayouts(Strings: array of array of uint8): dict of uint64 to Program.CAggregate;
 begin
   var Layouts: dict of uint64 to Program.CAggregate := [:];
-  const Windows: boolean := TargetInfo.LibraryOs = cast TargetInfo.OsWindows as uint64;
+  const Build: TargetInfo.Description := TargetInfo.Current();
   for Id: int64 in Records do
     const Shape: Measure := Of(Id);
     const Fields: array of int64 := FieldTypes(Id);
@@ -379,7 +418,10 @@ begin
       continue;
     end if;
     var Parts: array of Program.CEightbyte := [];
-    if Windows then
+    var Scalar: int64 := 0;
+    if Build.Arch = 'wasm32' then
+      Scalar := WasmScalar(Id);
+    elsif Build.Os = 'windows' then
       if Shape.Size in [1, 2, 4, 8] then
         Parts := [Program.CEightbyte.Integer];
       end if;
@@ -393,7 +435,7 @@ begin
     Layouts[cast Id as uint64] := Program.CAggregate(
       Size := Shape.Size,
       Align := Shape.Align,
-      Parts := Parts
+      Parts := Parts, DirectScalar := Scalar
     );
   end for;
 

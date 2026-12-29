@@ -33,6 +33,9 @@ Use `Icon`, `Width` and `Color` to set the glyph, card width and value color. Th
 
 ## Input
 
+The [browser adapter](../../../program-structure/compiler/web-widgets.md#operate-specialized-controls) exposes data labels and values.
+If the chart accepts a hit callback, the adapter also exposes actions for selectable data.
+
 Set `Hit` to map a zero-based CUI index to a message. Leave it empty for native feedback alone.
 Heatmap cells use row order. Radar reports the axis. The bar list reports the input row,
 even when the chart sorts the rows. Scatter counts points across all series in input order.

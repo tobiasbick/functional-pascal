@@ -42,6 +42,8 @@ public type CAggregate = record
   public Align: int64 := 1;
   // Class of each eightbyte. An empty array requires memory or an indirect argument.
   public Parts: array of CEightbyte := [];
+  // wasm32 scalar type ID for direct arguments and results. Zero selects a copy or result pointer.
+  public DirectScalar: int64 := 0;
 end record;
 
 // Runtime entry ID of the managed host dispatcher.
@@ -231,6 +233,9 @@ end record;
 
 // Complete in-memory typed SSA program handed from frontend lowering to the native backend.
 public type Module = record
+  // Qualified freestanding library names and corresponding routine slots.
+  public ExportNames: array of string := [];
+  public ExportSlots: array of uint64 := [];
   // Routine index of the program entry point.
   public Entry: uint64 := 0;
   // Eight-byte build owner identity packed in little-endian word order.

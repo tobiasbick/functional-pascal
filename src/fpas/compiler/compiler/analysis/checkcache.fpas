@@ -90,8 +90,8 @@ public type Session = record
   public Tool: string := '';
   // 40-byte compiler executable digest written into local .fpunit headers.
   CompilerDigest: array of uint8 := [];
-  // Filename qualifier for one runtime context, or empty for a project unit cache.
-  Qualifier: string := '';
+  // Filename qualifier for a runtime context or cross-target project.
+  public Qualifier: string := '';
 end record;
 
 // Read the compiler identity once when persistent caching is enabled.
@@ -106,7 +106,14 @@ begin
     when Some(const Digest: array of uint8):
       return Session(
         Directory := Directory,
-        Tool := Suffix + ':' + PayloadVersion + ':' + Fingerprints.Text(Digest),
+        Tool := Suffix + ':' + PayloadVersion + ':' + Fingerprints.Text(
+          Digest
+        ) + ':' + Target.CacheKey(),
+        Qualifier := if Target.Wasm() then
+          '.' + Target.CacheKey()
+        else
+          ''
+        end if,
         CompilerDigest := Digest
       );
     when None:
@@ -145,7 +152,9 @@ function EnsureStdBundle(
   StandardDigest: array of uint8
 ): option of StdUnits.BundleIndex;
 begin
-  if (StandardRoot = '') or (StandardDigest.Length() <> 40) or (Policy.Current().MaxMb = 0) then
+  if Target.Wasm() or (StandardRoot = '') or (StandardDigest.Length() <> 40)
+    or (Policy.Current().MaxMb = 0)
+  then
     return None;
   end if;
 
@@ -172,7 +181,7 @@ begin
   CachedStdIndex := None;
   case FpLib.OpenStd(StandardRoot) of
     when Some(const Lib: FpLib.ArchiveIndex):
-      if (Lib.TargetName = Target.HostTarget())
+      if (Lib.TargetName = Target.Current().Name)
         and (Lib.CompilerDigest = CompilerDigest)
         and (Lib.LibraryDigest = StandardDigest)
       then
@@ -189,7 +198,7 @@ begin
       case StdUnits.Open(Data) of
         when Some(const Opened: StdUnits.BundleIndex):
           if (Opened.PayloadVersion = PayloadVersion)
-            and (Opened.TargetName = Target.HostTarget())
+            and (Opened.TargetName = Target.Current().Name)
             and (Opened.CompilerDigest = CompilerDigest)
             and (Opened.SdkDigest = StandardDigest)
           then
@@ -283,7 +292,7 @@ begin
     when Ok(const Data: array of uint8):
       case FpUnit.Open(Data, false) of
         when Some(const Header: FpUnit.PackageHeader):
-          if (Header.TargetName <> Target.HostTarget())
+          if (Header.TargetName <> Target.Current().Name)
             or (Header.CompilerDigest <> Cache.CompilerDigest)
           then
             return Miss;
@@ -462,7 +471,7 @@ begin
       when Ok(const ExistingData: array of uint8):
         case FpUnit.Open(ExistingData, false) of
           when Some(const Header: FpUnit.PackageHeader):
-            if (Header.TargetName = Target.HostTarget())
+            if (Header.TargetName = Target.Current().Name)
               and (Header.CompilerDigest = Cache.CompilerDigest)
             then
               if SpecsPayload.Length() = 0 then
@@ -513,7 +522,7 @@ begin
     Dependencies
   end if;
   const Package: FpUnit.UnitPackage := FpUnit.UnitPackage(
-    TargetName := Target.HostTarget(),
+    TargetName := Target.Current().Name,
     CompilerDigest := Cache.CompilerDigest,
     UnitName := UnitName,
     InterfaceDigest := InterfaceDigest,
@@ -1299,9 +1308,11 @@ begin
     end for;
   end if;
 
-  if not KeepBodiesLazy then
+  if not KeepBodiesLazy or Target.Wasm() then
     SemanticCache.LoadAllBodies(var State);
   end if;
+
+  Driver.CheckCapabilities(var State);
 
   return State;
 end function;
@@ -1355,7 +1366,7 @@ begin
     return Driver.CheckWorkspace(var Snapshot);
   end if;
 
-  const Context: string := Cache.Tool + #0 + Target.HostTarget() + #0 + Snapshot.RuntimeSource;
+  const Context: string := Cache.Tool + #0 + Target.Current().Name + #0 + Snapshot.RuntimeSource;
   const Digest: array of uint8 := Fingerprints.ContentDigest(Context.ToUtf8Bytes());
   const RuntimeCache: Session := Cache with
     Tool := Context;

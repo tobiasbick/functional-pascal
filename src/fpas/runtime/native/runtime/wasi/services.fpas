@@ -1,0 +1,92 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler/wasi.md)
+
+unit Native.Runtime.Wasi.Services;
+
+uses Native.Runtime.Wasi.Values as Values;
+uses Native.Runtime.Wasm.Storage as Storage;
+uses Runtime as Rt;
+uses Runtime.Memory as Mem;
+
+library Preview 'wasi_snapshot_preview1';
+
+@Rt.Routine
+function ClockTime(
+  Id: uint32;
+  Precision: uint64;
+  Output: Mem.Address
+): uint32 external Preview name 'clock_time_get';
+
+@Rt.Routine
+function RandomGet(Buffer: Mem.Address; Count: uint32): uint32 external Preview name 'random_get';
+
+@Rt.Routine
+function Time(Id: uint32; Divisor: uint64): uint64;
+begin
+  const Output: Mem.Address := Mem.Stack(8);
+  const Code: uint32 := ClockTime(Id, cast 1 as uint64, Output);
+  if Code <> 0 then
+    return Values.Failure(cast Code as uint64);
+  end if;
+
+  return Values.Success(Mem.LoadU64(Output, cast 0 as uint64) div Divisor, false);
+end function;
+
+// Return elapsed milliseconds on the monotonic clock.
+@Rt.Routine
+public function Clock(): uint64;
+begin
+  return Time(cast 1 as uint32, cast 1000000 as uint64);
+end function;
+
+// Return elapsed nanoseconds on the monotonic clock.
+@Rt.Routine
+public function Nanos(): uint64;
+begin
+  return Time(cast 1 as uint32, cast 1 as uint64);
+end function;
+
+// Return nanoseconds since the Unix epoch.
+@Rt.Routine
+public function Wall(): uint64;
+begin
+  return Time(cast 0 as uint32, cast 1 as uint64);
+end function;
+
+// Return Count random bytes from the host or its I/O error.
+@Rt.Routine
+public function Random(Count: uint64): uint64;
+begin
+  if Count > 33554421 then
+    return Values.Failure(cast 61 as uint64);
+  end if;
+  const Bytes: Mem.Address := Storage.Create(Count, cast 8 as uint64, false);
+  if Count <> 0 then
+    const Block: Mem.Address := Mem.Allocate(Count);
+    const Code: uint32 := RandomGet(Block, cast Count as uint32);
+    if Code = 0 then
+      var I: uint64 := 0;
+      while I < Count do
+        Mem.StoreU64(Bytes, 80 + I * 8, cast Mem.LoadU8(Block, I) as uint64);
+        I := I + 1;
+      end while;
+    end if;
+
+    Mem.Zero(Block, Count);
+    Mem.Free(Block);
+    if Code <> 0 then
+      return Values.Failure(cast Code as uint64);
+    end if;
+  end if;
+
+  return Values.Success(Mem.AddressBits(Bytes), true);
+end function;
+
+// Return the host error number stored in Cause.
+@Rt.Routine
+public function ErrorCode(Cause: Mem.Address): uint64;
+begin
+  return Values.Success(Mem.LoadU64(Cause, cast 48 as uint64), false);
+end function;
+
+end unit;
+

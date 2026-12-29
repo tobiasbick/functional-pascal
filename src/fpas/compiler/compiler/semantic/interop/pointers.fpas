@@ -42,7 +42,7 @@ begin
 
     var Wide: boolean := false;
     if Interop.BoundaryString(State, Id, var Wide) then
-      if Wide and (TargetInfo.LibraryOs <> cast TargetInfo.OsWindows as uint64) then
+      if Wide and (TargetInfo.Current().Os <> 'windows') then
         return InvalidTarget;
       end if;
     elsif not Interop.BoundaryScalar(State, Id) and not Interop.BoundaryAggregate(State, Id) then

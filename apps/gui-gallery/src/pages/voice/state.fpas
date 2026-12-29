@@ -2,15 +2,16 @@
 
 unit Pages.Voice.State;
 
-uses Std.Math as Math;
 uses Std.Text.Strings as Strings;
 uses Std.Ui.Gui.Ai as AI;
 uses Std.Ui.Gui.Audio as A;
 uses Std.Ui.Gui.Navigation as Nav;
 
+uses Shared.Curves as Curves;
+
 function Sin(T: float32): float32;
 begin
-  return cast Math.Sin(cast T as float64) as float32;
+  return cast Curves.Sin(cast T as float64) as float32;
 end function;
 
 function Noise(T: float32; S: float32): float32;

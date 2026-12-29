@@ -6,34 +6,42 @@ uses Std.Interop.C.Libraries as Libraries;
 uses Std.Interop.C.Native as Native;
 uses Std.Reflection as Reflect;
 
-#if target.os = 'windows'
+#if target.os = 'windows' or target.arch = 'wasm32'
 // C `long`.
 public type Long = distinct int32;
 
 // C `unsigned long`.
 public type ULong = distinct uint32;
-
-// C `wchar_t`.
-public type WChar = distinct uint16;
 #else
 // C `long`.
 public type Long = distinct int64;
 
 // C `unsigned long`.
 public type ULong = distinct uint64;
-
+#endif
+#if target.os = 'windows'
+// C `wchar_t`.
+public type WChar = distinct uint16;
+#else
 // C `wchar_t`.
 public type WChar = distinct int32;
 #endif
 // C `char`.
 public type Char = distinct int8;
 
+#if target.arch = 'wasm32'
+// C `size_t`.
+public type Size = distinct uint32;
+
+// C `ptrdiff_t`.
+public type PtrDiff = distinct int32;
+#else
 // C `size_t`.
 public type Size = distinct uint64;
 
 // C `ptrdiff_t`.
 public type PtrDiff = distinct int64;
-
+#endif
 // C `void` as a pointer target.
 public type Untyped = Libraries.Untyped;
 
@@ -95,7 +103,7 @@ end annotation;
 
 // Return `Value` as a C `long`. `Value` must fit the target `long`.
 public function ToLong(Value: int64): Long;
-#if target.os = 'windows'
+#if target.os = 'windows' or target.arch = 'wasm32'
 requires (Value >= -2147483648) and (Value <= 2147483647);
 begin
   return cast (cast Value as int32) as Long;
@@ -108,7 +116,7 @@ end function;
 // Return the C `long` `Value` as an `int64`.
 public function FromLong(Value: Long): int64;
 begin
-#if target.os = 'windows'
+#if target.os = 'windows' or target.arch = 'wasm32'
   return cast (cast Value as int32) as int64;
 #else
   return cast Value as int64;
@@ -117,7 +125,7 @@ end function;
 
 // Return `Value` as a C `unsigned long`. `Value` must fit the target `unsigned long`.
 public function ToULong(Value: int64): ULong;
-#if target.os = 'windows'
+#if target.os = 'windows' or target.arch = 'wasm32'
 requires (Value >= 0) and (Value <= 4294967295);
 begin
   return cast (cast Value as uint32) as ULong;
@@ -130,7 +138,7 @@ end function;
 #endif
 // Return the C `unsigned long` `Value` as an `int64`. `Value` must fit `int64`.
 public function FromULong(Value: ULong): int64;
-#if target.os = 'windows'
+#if target.os = 'windows' or target.arch = 'wasm32'
 ensures (Converted: int64): Converted >= 0;
 begin
   return cast (cast Value as uint32) as int64;
@@ -179,6 +187,35 @@ begin
   return cast (cast Value as int8) as int64;
 end function;
 
+#if target.arch = 'wasm32'
+// Return Value as a C `size_t` when it fits the target width.
+public function ToSize(Value: int64): Size;
+requires (Value >= 0) and (Value <= 4294967295);
+begin
+  return cast (cast Value as uint32) as Size;
+end function;
+
+// Return the C byte count Value as an int64.
+public function FromSize(Value: Size): int64;
+ensures (Converted: int64): (Converted >= 0) and (Converted <= 4294967295);
+begin
+  return cast (cast Value as uint32) as int64;
+end function;
+
+// Return Value as a C `ptrdiff_t` when it fits the target width.
+public function ToPtrDiff(Value: int64): PtrDiff;
+requires (Value >= -2147483648) and (Value <= 2147483647);
+begin
+  return cast (cast Value as int32) as PtrDiff;
+end function;
+
+// Return the C pointer difference Value as an int64.
+public function FromPtrDiff(Value: PtrDiff): int64;
+ensures (Converted: int64): (Converted >= -2147483648) and (Converted <= 2147483647);
+begin
+  return cast (cast Value as int32) as int64;
+end function;
+#else
 // Return the nonnegative `Value` as a C `size_t`.
 public function ToSize(Value: int64): Size;
 requires Value >= 0;
@@ -206,6 +243,7 @@ begin
   return cast Value as int64;
 end function;
 
+#endif
 // Convert raw IEEE 754 binary32 bits to a finite `float32`, or return `None` for NaN or infinity.
 public function ToFloat32(Value: Float32Bits): option of float32;
 begin

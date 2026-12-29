@@ -5,6 +5,7 @@ unit Std.Ui.Gui.Motion.Widgets;
 uses Std.Interop.C as C;
 uses Std.Ui.Gui.Buttons.Widgets as Buttons;
 uses Std.Ui.Gui.Charts.Visualization.Series as S;
+uses Std.Ui.Gui.Host.Core as Core;
 uses Std.Ui.Gui.Host.Editors as Editors;
 uses Std.Ui.Gui.Layout as Layout;
 uses Std.Ui.Gui.Layout.Native as L;
@@ -361,7 +362,7 @@ begin
         N.Track(
           Title := Title.Unwrap(),
           Artist := Artist.Unwrap(),
-          Art := A.Art,
+          Art := cast A.Art as Core.NativeWord,
           Color := L.Color(A.Color),
           Position := A.Position,
           Duration := A.Duration,

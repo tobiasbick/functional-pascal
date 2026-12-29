@@ -1,0 +1,280 @@
+// [Documentation](../../../../docs/pascal/program-structure/compiler/web-widgets.md)
+
+program Filesystem;
+
+uses Std.Text.Format as Format;
+uses Std.Ui.Gui as Gui;
+uses Std.Ui.Gui.Files as D;
+uses Std.Ui.Gui.Views as Views;
+uses Std.Ui.Mvu as Mvu;
+#if target.os = 'web'
+uses Std.Ui.Gui.Feedback as Feedback;
+uses Std.Ui.Gui.Files.Web as Web;
+
+type Operation = Web.Request;
+#else
+uses Std.Test.Gui as Driver;
+
+type Operation = boolean;
+#endif
+type Model = record
+  public Page: int64 := 0;
+  public Status: string := 'Start';
+  public Listing: D.Browser := D.Browser(Filter := '*.txt');
+#if target.os = 'web'
+  public Data: array of uint8 := [];
+  public Transfer: string := '';
+#endif
+  public Lines: string := 'Result' + #10 + #27 + '[31mReady' + #27 + '[0m';
+end record;
+
+type Message = enum
+  Page(Index: int64);
+  Edit(Value: D.Event);
+#if target.os = 'web'
+  Finished(Value: Web.Reply);
+#endif
+end enum;
+
+type Screen = Views.View of Message;
+
+type Change = Mvu.Transition of (Model, Message, Operation);
+#if target.os = 'web'
+function Transfer(State: Model; Task: Operation): Change;
+begin
+  if State.Transfer = 'Waiting' then
+    return Change(Model := State);
+  end if;
+
+  return Change(
+    Model := State with
+      Transfer := 'Waiting';
+    end with,
+    Commands := [Mvu.Command.Host(Mvu.HostRequest.Custom(Task))]
+  );
+end function;
+#endif
+function Update(State: Model; Msg: Message): Change;
+begin
+  var Next: Model := State;
+  case Msg of
+#if target.os = 'web'
+    when Message.Finished(const Reply: Web.Reply):
+      case Reply of
+        when Web.Reply.Loaded(const Data: array of uint8):
+          Next.Data := Data;
+          Next.Transfer := 'Read ' + Format.Int64(Data.Length(), Format.Radix.Decimal) + ' bytes';
+        when Web.Reply.Saved:
+          Next.Transfer := 'File saved';
+        when Web.Reply.DownloadRequested:
+          Next.Transfer := 'Download requested';
+        when Web.Reply.Failed(const Reason: Web.Failure):
+          Next.Transfer := case Reason of
+            when Web.Failure.Cancelled: 'Export cancelled';
+            when Web.Failure.Denied: 'Permission denied';
+            when Web.Failure.Unavailable: 'File unavailable';
+            when Web.Failure.InvalidPath: 'Invalid path';
+            when Web.Failure.TooLarge: 'File too large';
+            when Web.Failure.Io: 'File error';
+          end case;
+      end case;
+#endif
+    when Message.Page(const I: int64):
+      Next.Page := I;
+    when Message.Edit(const E: D.Event):
+      case E of
+        when D.Event.Browsed(const Value: D.Browser, const Pick: string):
+          Next.Listing := Value;
+          Next.Status := if Value.Failed then
+            'Failed'
+          elsif Pick <> '' then
+            'Opened ' + Pick
+          else
+            'Selected ' + Value.Selected
+          end if;
+#if target.os = 'web'
+          if Pick <> '' then
+            return Transfer(Next, Web.Request.Read(Pick));
+          end if;
+#endif
+        when D.Event.Closed(const Path: string):
+          Next.Status := if Path = '' then
+            'Cancelled'
+          else
+            'Picked ' + Path
+          end if;
+          Next.Page := 1;
+#if target.os = 'web'
+          if Path <> '' then
+            if State.Page = 3 then
+              return Transfer(Next, Web.Request.Save(Path, State.Data));
+            end if;
+
+            return Transfer(Next, Web.Request.Read(Path));
+          end if;
+#endif
+        when D.Event.Submit(const Command: string):
+          Next.Status := 'Submitted ' + Command;
+        when D.Event.Clear:
+          Next.Status := 'Cleared';
+          Next.Lines := '';
+        when D.Event.Interrupt:
+          Next.Status := 'Interrupted';
+        when D.Event.Edited(_):
+          null;
+      end case;
+  end case;
+
+  return Change(Model := Next);
+end function;
+
+function Describe(State: Model): Screen;
+  function Page(I: int64): Message;
+  begin
+    return Message.Page(I);
+  end function;
+
+  function Edit(E: D.Event): Message;
+  begin
+    return Message.Edit(E);
+  end function;
+
+  function Tool(Id: string; Content: D.Item): Screen;
+  begin
+    return Screen.Files(D.Scene(Id := Id, Content := Content, Changed := Edit));
+  end function;
+
+begin
+  // Keep both dialogs in the view while closed. CUI resets the starting
+  // directory and name on the transition from hidden to visible.
+  const Content: Screen := if State.Page = 0 then
+    Tool('Console', D.Item.Terminal(State.Lines, '>'))
+  else
+    Screen.Column(
+      [
+        Tool('Documents', D.Item.Browse(State.Listing)),
+        Tool(
+          'Picker', D.Item.Pick(
+            D.Dialog(
+              Visible := State.Page = 2, Title := 'Choose a document', Filter := '*.txt'
+            )
+          )
+        ),
+        Tool(
+          'Save', D.Item.Pick(
+            D.Dialog(
+              Visible := State.Page = 3,
+              Title := 'Save document',
+              Save := true,
+              Name := 'output.txt'
+            )
+          )
+        )
+      ]
+    )
+  end if;
+  return Screen.Column(
+    [
+      Screen.Text(State.Status),
+#if target.os = 'web'
+      if State.Transfer = '' then
+        Screen.Empty
+      elsif State.Transfer = 'Waiting' then
+        Screen.Text(State.Transfer)
+      else
+        Screen.Alert('transfer', State.Transfer, Feedback.AlertStyle(), None)
+      end if,
+#endif
+      Screen.Tabs('pages', ['Shell', 'Browse', 'Open', 'Save as'], State.Page, Page, Content)
+    ]
+  );
+end function;
+
+procedure Notify(State: Model; Request: Mvu.HostRequest of Operation);
+begin
+  discard State;
+#if target.os = 'web'
+  case Request of
+    when Mvu.HostRequest.Custom(const Task: Operation):
+      if not Web.Submit(Task) then
+        panic('Unexpected concurrent file operation');
+      end if;
+    when Mvu.HostRequest.Control(_):
+      null;
+  end case;
+#else
+  discard Request;
+#endif
+end procedure;
+
+#if target.os = 'web'
+var Session: Mvu.Session of (Model, Message, boolean, Operation) := Mvu.Start(
+  Model(),
+  Update,
+  Notify,
+  32
+);
+var Pending: array of Message := [];
+#else
+function Trace(var Host: Driver.Driver): Model;
+  procedure Frame(var Window: Driver.Driver; var State: Model; Inputs: array of Driver.Input);
+  begin
+    const Shot: Driver.Snapshot of Message := Driver.Step(
+      var Window,
+      Describe(State),
+      Inputs,
+      0.016
+    );
+    if Shot.Failure is Some(_) then
+      panic(Shot.Failure.Unwrap());
+    end if;
+
+    for Msg: Message in Shot.Messages do
+      State := Update(State, Msg).Model;
+    end for;
+  end procedure;
+
+  procedure Key(var Window: Driver.Driver; var State: Model; Name: string; Code: int32);
+  begin
+    Frame(var Window, var State, []);
+    if Name <> '' then
+      Frame(var Window, var State, [Driver.Input.Focus(Name, -1)]);
+    end if;
+
+    Frame(
+      var Window,
+      var State,
+      [Driver.Input.Keyboard(Code, true, 0), Driver.Input.Keyboard(Code, false, 0)]
+    );
+  end procedure;
+
+begin
+  var State: Model := Model();
+  Frame(var Host, var State, []);
+  Frame(var Host, var State, [Driver.Input.Focus('pages', 3)]);
+  Key(var Host, var State, '', 1);
+  Frame(var Host, var State, [Driver.Input.EnterText('echo')]);
+  Key(var Host, var State, '', 2);
+  return State;
+end function;
+#endif
+begin
+#if target.os = 'web'
+  case Web.Take() of
+    when Some(const Reply: Web.Reply):
+      Mvu.Dispatch(var Session, Message.Finished(Reply));
+    when None:
+      null;
+  end case;
+
+  Gui.Step(var Session, Describe, var Pending);
+#else
+  const State: Model := Driver.Run(720.0, 900.0, Trace);
+  if State.Status <> 'Submitted echo' then
+    panic(State.Status);
+  end if;
+#endif
+end;
+
+end program;
+

@@ -35,6 +35,20 @@ begin
   const Release: Cli.OptionSpec := Cli.OptionSpec(
     Name := '--release', Description := 'Enable whole-program optimizations.'
   );
+  const TargetOption: Cli.OptionSpec := Options.TextSpec(
+    '--target', 'TARGET',
+    'Select the native host, freestanding-wasm32, wasi-wasm32 or web-wasm32.'
+  );
+  const SimdOption: Cli.OptionSpec := Cli.OptionSpec(
+    Name := '--simd128', Description := 'Use SIMD128 instructions for wasm32 byte vectors.'
+  );
+  const ExportOption: Cli.OptionSpec := Cli.OptionSpec(
+    Name := '--export',
+    Kind := Cli.OptionKind.Text,
+    Repeatable := true,
+    ValueName := 'UNIT.FUNCTION',
+    Description := 'Export a public int32 function from a freestanding wasm32 units project.'
+  );
   const BuildCmd: Cli.Command := Cli.Command(
     Name := 'build', Description := 'Build a program, project or workspace.',
     Options := [
@@ -42,11 +56,9 @@ begin
       ProjectSelector,
       Cli.OptionSpec(Name := '--exe', Description := 'Write a standalone executable.'),
       Release,
-      Options.TextSpec(
-        '--target',
-        'TARGET',
-        'Select the native target triple supported by this SDK.'
-      )
+      TargetOption,
+      SimdOption,
+      ExportOption
     ],
     Arguments := [
       Input, Cli.ArgumentSpec(
@@ -95,6 +107,9 @@ begin
     Options := [
       DiagnosticLimit,
       ProjectSelector,
+      TargetOption,
+      SimdOption,
+      ExportOption,
       Cli.OptionSpec(
         Name := '--stdin',
         Description := 'Read source text from standard input.'

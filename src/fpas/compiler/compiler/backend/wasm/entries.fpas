@@ -1,0 +1,163 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler/wasm.md)
+
+unit Compiler.Backend.Wasm.Entries;
+
+uses Compiler.Backend.Code.Buffer as Buffer;
+uses Compiler.Backend.Wasm.Binary as Binary;
+uses Compiler.Backend.Wasm.Machine as M;
+uses Compiler.Backend.Wasm.Roots as Roots;
+uses Compiler.Ssa.Opcodes as Op;
+uses Compiler.Ssa.Program as Program;
+uses Runtime.Memory as Mem;
+
+// Generate the public signature with Count i32 parameters and an optional i32 result.
+public procedure Signature(Out: Mem.Address; Count: int64; Returns: boolean);
+begin
+  Buffer.Byte(Out, $60);
+  Binary.Index(Out, Count);
+  for I: int64 := 1 to Count do
+    Buffer.Byte(Out, $7F);
+  end for;
+
+  if Returns then
+    Buffer.Byte(Out, 1);
+    Buffer.Byte(Out, $7F);
+  else
+    Buffer.Byte(Out, 0);
+  end if;
+end procedure;
+
+// Append one named export of Kind at Slot.
+public procedure ExportItem(Out: Mem.Address; Name: string; Kind: uint64; Slot: int64);
+begin
+  const Text: array of uint8 := Name.ToUtf8Bytes();
+  Binary.Index(Out, Text.Length());
+  for Byte: uint8 in Text do
+    Buffer.Byte(Out, cast Byte as uint64);
+  end for;
+
+  Buffer.Byte(Out, Kind);
+  Binary.Index(Out, Slot);
+end procedure;
+
+procedure Status(Out: Mem.Address; Value: int64);
+begin
+  M.I32(Out, Value);
+  M.Emit(Out, $24, 3);
+end procedure;
+
+procedure Restore(Out: Mem.Address);
+begin
+  for I: int64 := 0 to M.Image.Globals.Length() - 1 do
+    if Program.IsManaged(M.Image, M.Image.Globals[I].TypeId) then
+      M.Pointer(Out, M.StackBase);
+      M.I64(Out, 0);
+      M.Access(Out, $37, 32 + I * 8);
+    end if;
+  end for;
+
+  M.Pointer(Out, M.StackBase);
+  M.I64(Out, 0);
+  M.Access(Out, $37, 24);
+  M.Pointer(Out, M.StackStart);
+  M.Emit(Out, $24, 2);
+  M.I32(Out, 0);
+  M.Emit(Out, $24, 4);
+  M.I32(Out, 0);
+  M.Emit(Out, $24, 5);
+  M.Emit(Out, $23, 8);
+  M.Emit(Out, $24, 6);
+end procedure;
+
+procedure Initialize(Out: Mem.Address; Functions: dict of uint64 to int64);
+begin
+  M.Emit(Out, $23, 3);
+  M.I32(Out, 2);
+  Buffer.Byte(Out, $46);
+  M.Guard(Out, 'instance closed');
+  M.Emit(Out, $23, 3);
+  Buffer.Byte(Out, $45);
+  Buffer.Byte(Out, $04);
+  Buffer.Byte(Out, $40);
+  Status(Out, 1);
+  for I: int64 := 0 to M.Image.Globals.Length() - 1 do
+    const Item: Program.Global := M.Image.Globals[I];
+    if not (Item.Initializer in Functions) then
+      continue;
+    end if;
+
+    M.Pointer(Out, M.StackBase);
+    M.Emit(Out, $10, Functions[Item.Initializer]);
+    if Item.TypeId = Op.TypeBoolean then
+      Buffer.Byte(Out, $AD);
+    end if;
+
+    M.Access(Out, $37, 32 + I * 8);
+  end for;
+
+  Buffer.Byte(Out, $0B);
+end procedure;
+
+// Write a host entry for Main or a selected library Slot, with Count public parameters.
+// Catch only the private FPAS failure tag. Other engine traps must escape.
+public procedure Wrapper(
+  Out: Mem.Address;
+  Functions: dict of uint64 to int64;
+  Main: boolean;
+  Slot: uint64;
+  Count: int64
+);
+begin
+  M.Routine := cast Slot as int64;
+  M.Pc := -1;
+  Buffer.Byte(Out, 0);
+  // block, try_table (catch tag 0 at the enclosing block).
+  for Byte: uint64 in [cast 2 as uint64, $40, $1F, $40, 1, 0, 0, 0] do
+    Buffer.Byte(Out, Byte);
+  end for;
+
+  Initialize(Out, Functions);
+  for I: int64 := 0 to Count - 1 do
+    M.Emit(Out, $20, I);
+    Buffer.Byte(Out, $AC);
+  end for;
+
+  M.Emit(Out, $10, Functions[Slot]);
+  if Main and M.Web then
+    Roots.Collect(Out, true);
+    M.Emit(Out, $23, 0);
+  elsif Main then
+    Restore(Out);
+    Status(Out, 2);
+    M.Emit(Out, $23, 0);
+  else
+    Roots.Collect(Out, true);
+    Buffer.Byte(Out, $A7);
+  end if;
+
+  Buffer.Byte(Out, $0F);
+  Buffer.Byte(Out, $0B);
+  Buffer.Byte(Out, $00);
+  Buffer.Byte(Out, $0B);
+  Restore(Out);
+  Status(Out, 2);
+  if Main then
+    M.I32(Out, -1);
+  else
+    M.Emit(Out, $08, 0);
+  end if;
+
+  Buffer.Byte(Out, $0B);
+end procedure;
+
+// Emit the library shutdown function. A closed instance cannot initialize again.
+public procedure Close(Out: Mem.Address);
+begin
+  Buffer.Byte(Out, 0);
+  Restore(Out);
+  Status(Out, 2);
+  Buffer.Byte(Out, $0B);
+end procedure;
+
+end unit;
+

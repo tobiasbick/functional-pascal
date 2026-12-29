@@ -1,0 +1,514 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler/wasm.md)
+
+unit Compiler.Backend.Wasm.Kernels;
+
+uses Compiler.Backend.Code.Buffer as Buffer;
+uses Compiler.Backend.Wasm.Machine as M;
+uses Compiler.Backend.Wasm.Simd as Simd;
+uses Compiler.Source.Target as TargetInfo;
+uses Compiler.Ssa.Model as Ssa;
+uses Compiler.Ssa.Opcodes as Op;
+uses Compiler.Ssa.Word as Word;
+uses Runtime.Memory as Mem;
+
+procedure Pointer(Out: Mem.Address; Graph: Ssa.Graph; V: int64);
+begin
+  M.Get(Out, Graph, V, true);
+  Buffer.Byte(Out, $A7);
+end procedure;
+
+procedure CheckSpan(Out: Mem.Address; Graph: Ssa.Graph; Args: array of int64; Count: int64);
+begin
+  M.Get(Out, Graph, Args[2], true);
+  M.Get(Out, Graph, Args[1], true);
+  Buffer.Byte(Out, $56);
+  M.Get(Out, Graph, Args[1], true);
+  M.Get(Out, Graph, Args[2], true);
+  Buffer.Byte(Out, $7D);
+  M.I64(Out, cast Count as uint64);
+  Buffer.Byte(Out, $54);
+  Buffer.Byte(Out, $72);
+  M.Guard(Out, 'span outside array');
+  Pointer(Out, Graph, Args[0]);
+  Pointer(Out, Graph, Args[2]);
+  M.I32(Out, 3);
+  Buffer.Byte(Out, $74);
+  Buffer.Byte(Out, $6A);
+  M.Emit(Out, $21, M.Temp);
+end procedure;
+
+// Each vector definition has a private range in the frame. Edges transfer its address.
+procedure Vector(Out: Mem.Address; Graph: Ssa.Graph; Step: Ssa.Instruction; Count: int64);
+begin
+  const D: int64 := Step.Destination;
+  const Args: array of int64 := Step.Inputs;
+  if TargetInfo.Simd128 and (Count = 16) then
+    Simd.Vector(Out, Graph, Step);
+    return;
+  end if;
+
+  if not (Step.Kind in [Op.SpanStore, Op.ByteMask]) then
+    var Offset: int64 := M.Frame;
+    for Id: int64 := 0 to D do
+      if Op.IsVector(Graph.ValueRoles[Id]) and not M.PackedLocal(Graph.ValueRoles[Id]) then
+        Offset := Offset - Op.Lanes(Graph.ValueRoles[Id]);
+      end if;
+    end for;
+
+    M.Address(Out, Offset);
+    Buffer.Byte(Out, $AD);
+    M.Put(Out, Graph, D);
+  end if;
+
+  if Step.Kind = Op.ByteMask then
+    M.I64(Out, 0);
+  end if;
+
+  for I: int64 := 0 to Count - 1 do
+    if Step.Kind = Op.SpanStore then
+      M.Emit(Out, $20, M.Temp);
+      Pointer(Out, Graph, Args[3]);
+      M.Access(Out, $31, I);
+      M.Access(Out, $37, I * 8);
+    elsif Step.Kind = Op.ByteMask then
+      Pointer(Out, Graph, Args[0]);
+      M.Access(Out, $31, I);
+      M.I64(Out, 7);
+      Buffer.Byte(Out, $88);
+      M.I64(Out, cast I as uint64);
+      Buffer.Byte(Out, $86);
+      Buffer.Byte(Out, $84);
+    else
+      Pointer(Out, Graph, D);
+      if Step.Kind = Op.SpanLoad then
+        M.Emit(Out, $20, M.Temp);
+        M.Access(Out, $2D, I * 8);
+      elsif Step.Kind = Op.ByteSplat then
+        Pointer(Out, Graph, Args[0]);
+      else
+        Pointer(Out, Graph, Args[0]);
+        M.Access(Out, $2D, I);
+        Pointer(Out, Graph, Args[1]);
+        M.Access(Out, $2D, I);
+        if Step.Aux0 = Op.Compare then
+          Buffer.Byte(Out, $46);
+          M.I32(Out, 255);
+          Buffer.Byte(Out, $6C);
+        else
+          Buffer.Byte(
+            Out, if Step.Aux0 = Op.Add then
+              cast $6A as uint64
+            else
+              cast $72 as uint64
+            end if
+          );
+        end if;
+      end if;
+
+      M.Access(Out, $3A, I);
+    end if;
+  end for;
+
+  if Step.Kind = Op.ByteMask then
+    M.Put(Out, Graph, D);
+  end if;
+end procedure;
+
+// Normalize a machine word to its declared Kind after a wrapping operation.
+public procedure Normalize(Out: Mem.Address; Kind: uint64);
+begin
+  if Op.IsMachineInt(Kind) and (Word.Width(Kind) < 64) then
+    M.I64(Out, 64 - Word.Width(Kind));
+    Buffer.Byte(Out, $86);
+    M.I64(Out, 64 - Word.Width(Kind));
+    Buffer.Byte(
+      Out, if Op.IsSignedInt(Kind) then
+        cast $87 as uint64
+      else
+        cast $88 as uint64
+      end if
+    );
+  end if;
+end procedure;
+
+procedure High(Out: Mem.Address);
+begin
+  M.I64(Out, 32);
+  Buffer.Byte(Out, $88);
+end procedure;
+
+procedure Product(
+  Out: Mem.Address;
+  Graph: Ssa.Graph;
+  A: int64;
+  B: int64;
+  UpperA: boolean;
+  UpperB: boolean
+);
+begin
+  M.Get(Out, Graph, A, true);
+  if UpperA then
+    High(Out);
+  else
+    M.I64(Out, $FFFFFFFF);
+    Buffer.Byte(Out, $83);
+  end if;
+
+  M.Get(Out, Graph, B, true);
+  if UpperB then
+    High(Out);
+  else
+    M.I64(Out, $FFFFFFFF);
+    Buffer.Byte(Out, $83);
+  end if;
+
+  Buffer.Byte(Out, $7E);
+end procedure;
+
+function Arithmetic(Out: Mem.Address; Graph: Ssa.Graph; Step: Ssa.Instruction): boolean;
+begin
+  const Args: array of int64 := Step.Inputs;
+  const Kind: uint64 := Graph.ValueTypes[Args[0]];
+  const Width: uint64 := Word.Width(Kind);
+  const K: uint64 := Step.Aux0;
+  if K in [Word.LeadingZeros, Word.TrailingZeros, Word.BitLength, Word.CountOnes] then
+    if K = Word.BitLength then
+      M.I64(Out, 64);
+    end if;
+
+    M.Get(Out, Graph, Args[0], true);
+    if Width < 64 then
+      M.I64(Out, (cast 1 as uint64 shl Width) - 1);
+      Buffer.Byte(Out, $83);
+    end if;
+
+    if K = Word.TrailingZeros then
+      if Width < 64 then
+        M.I64(Out, cast 1 as uint64 shl Width);
+        Buffer.Byte(Out, $84);
+      end if;
+
+      Buffer.Byte(Out, $7A);
+    elsif K = Word.CountOnes then
+      Buffer.Byte(Out, $7B);
+    else
+      Buffer.Byte(Out, $79);
+      if K = Word.LeadingZeros then
+        M.I64(Out, 64 - Width);
+      end if;
+
+      Buffer.Byte(Out, $7D);
+    end if;
+
+    return true;
+  end if;
+
+  if K in [Word.SwapBytes, Word.Reverse] then
+    const Chunk: uint64 := if K = Word.SwapBytes then
+      cast 8 as uint64
+    else
+      cast 1 as uint64
+    end if;
+    M.I64(Out, 0);
+    var I: uint64 := 0;
+    while I < Width do
+      M.Get(Out, Graph, Args[0], true);
+      M.I64(Out, I);
+      Buffer.Byte(Out, $88);
+      M.I64(Out, (cast 1 as uint64 shl Chunk) - 1);
+      Buffer.Byte(Out, $83);
+      M.I64(Out, Width - Chunk - I);
+      Buffer.Byte(Out, $86);
+      Buffer.Byte(Out, $84);
+      I := I + Chunk;
+    end while;
+
+    Normalize(Out, Kind);
+    return true;
+  end if;
+
+  if (K = Word.MultiplyHigh) and (Width = 64) then
+    // Add the four half-word products without overflowing a partial sum.
+    const A: int64 := Args[0];
+    const B: int64 := Args[1];
+    Product(Out, Graph, A, B, false, false);
+    High(Out);
+    Product(Out, Graph, A, B, true, false);
+    Buffer.Byte(Out, $7C);
+    High(Out);
+    Product(Out, Graph, A, B, true, true);
+    Buffer.Byte(Out, $7C);
+    Product(Out, Graph, A, B, false, true);
+    Product(Out, Graph, A, B, false, false);
+    High(Out);
+    Product(Out, Graph, A, B, true, false);
+    Buffer.Byte(Out, $7C);
+    M.I64(Out, $FFFFFFFF);
+    Buffer.Byte(Out, $83);
+    Buffer.Byte(Out, $7C);
+    High(Out);
+    Buffer.Byte(Out, $7C);
+    if Op.IsSignedInt(Kind) then
+      for I: int64 := 0 to 1 do
+        M.Get(Out, Graph, Args[I], true);
+        M.I64(Out, 63);
+        Buffer.Byte(Out, $87);
+        M.Get(Out, Graph, Args[1 - I], true);
+        Buffer.Byte(Out, $83);
+        Buffer.Byte(Out, $7D);
+      end for;
+    end if;
+
+    return true;
+  end if;
+
+  if (K in [Word.RotateLeft, Word.RotateRight]) and (Width < 64) then
+    for I: int64 := 0 to 1 do
+      M.Get(Out, Graph, Args[0], true);
+      M.I64(Out, (cast 1 as uint64 shl Width) - 1);
+      Buffer.Byte(Out, $83);
+      if I = 1 then
+        M.I64(Out, Width);
+      end if;
+
+      M.Get(Out, Graph, Args[1], true);
+      M.I64(Out, Width - 1);
+      Buffer.Byte(Out, $83);
+      if I = 1 then
+        Buffer.Byte(Out, $7D);
+      end if;
+
+      Buffer.Byte(
+        Out, if (K = Word.RotateLeft) = (I = 0) then
+          cast $86 as uint64
+        else
+          cast $88 as uint64
+        end if
+      );
+    end for;
+
+    Buffer.Byte(Out, $84);
+    Normalize(Out, Kind);
+    return true;
+  end if;
+
+  M.Get(Out, Graph, Args[0], true);
+  if (K = Word.ShiftRight) and (Width < 64) then
+    M.I64(Out, (cast 1 as uint64 shl Width) - 1);
+    Buffer.Byte(Out, $83);
+  end if;
+
+  M.Get(Out, Graph, Args[1], true);
+  if (K in [Word.ShiftLeft, Word.ShiftRight, Word.ArithmeticRight]) and (Width < 64) then
+    M.I64(Out, Width - 1);
+    Buffer.Byte(Out, $83);
+  end if;
+
+  case K of
+    when Word.MultiplyHigh:
+      Buffer.Byte(Out, $7E);
+      M.I64(Out, Width);
+      Buffer.Byte(Out, $88);
+    when Word.Add:
+      Buffer.Byte(Out, $7C);
+    when Word.Subtract:
+      Buffer.Byte(Out, $7D);
+    when Word.Multiply:
+      Buffer.Byte(Out, $7E);
+    when Word.ShiftLeft:
+      Buffer.Byte(Out, $86);
+    when Word.ShiftRight:
+      Buffer.Byte(Out, $88);
+    when Word.ArithmeticRight:
+      Buffer.Byte(Out, $87);
+    when Word.RotateLeft, Word.RotateRight:
+      Buffer.Byte(
+        Out, if K = Word.RotateLeft then
+          cast $89 as uint64
+        else
+          cast $8A as uint64
+        end if
+      );
+    else
+      return false;
+  end case;
+
+  Normalize(Out, Kind);
+  return true;
+end function;
+
+procedure FloatValue(Out: Mem.Address; Graph: Ssa.Graph; Value: int64; Single: boolean);
+begin
+  M.Get(Out, Graph, Value, true);
+  if Single then
+    Buffer.Byte(Out, $A7);
+    Buffer.Byte(Out, $BE);
+  else
+    Buffer.Byte(Out, $BF);
+  end if;
+end procedure;
+
+// Emit the FPASM operation Step in Graph. Return false for unsupported instructions.
+public function Emit(Out: Mem.Address; Graph: Ssa.Graph; Step: Ssa.Instruction): boolean;
+begin
+  const Args: array of int64 := Step.Inputs;
+  const D: int64 := Step.Destination;
+  case Step.Kind of
+    when Op.CheckFinite:
+      const Mask: uint64 := if Graph.ValueTypes[Args[0]] = Op.TypeFloat32 then
+        cast $7F800000 as uint64
+      else
+        cast $7FF0000000000000 as uint64
+      end if;
+      M.Get(Out, Graph, Args[0], true);
+      M.I64(Out, Mask);
+      Buffer.Byte(Out, $83);
+      M.I64(Out, Mask);
+      Buffer.Byte(Out, $51);
+      M.Guard(Out, 'FP5101: non-finite floating point result');
+    when Op.KernelFloat:
+      const Single: boolean := Graph.ValueTypes[Args[0]] = Op.TypeFloat32;
+      for V: int64 in Args do
+        FloatValue(Out, Graph, V, Single);
+      end for;
+
+      if Step.Aux0 = Op.Compare then
+        const Compare: array of uint64 := [$61, $62, $63, $65, $64, $66];
+        Buffer.Byte(
+          Out, Compare[cast Step.Aux1 as int64] - (if Single then
+            cast 6 as uint64
+          else
+            cast 0 as uint64
+          end if)
+        );
+        if Step.Aux1 = 1 then
+          for V: int64 in Args do
+            FloatValue(Out, Graph, V, Single);
+            FloatValue(Out, Graph, V, Single);
+            Buffer.Byte(
+              Out, if Single then
+                cast $5B as uint64
+              else
+                cast $61 as uint64
+              end if
+            );
+            Buffer.Byte(Out, $71);
+          end for;
+        end if;
+      else
+        const Code: uint64 := case Step.Aux0 of
+          when Op.Add: cast $A0 as uint64;
+          when Op.Sub: cast $A1 as uint64;
+          when Op.Mul: cast $A2 as uint64;
+          when Op.Divide: cast $A3 as uint64;
+          else cast $9F as uint64;
+        end case;
+        if Single then
+          Buffer.Byte(Out, Code - 14);
+          Buffer.Byte(Out, $BC);
+          Buffer.Byte(Out, $AD);
+        else
+          Buffer.Byte(Out, Code);
+          Buffer.Byte(Out, $BD);
+        end if;
+      end if;
+    when Op.FeatureTest:
+      M.I32(Out, 0);
+    when Op.SpanKeep:
+      return true;
+    when Op.SpanAddress, Op.SpanLength:
+      Pointer(Out, Graph, Args[0]);
+      if Step.Kind = Op.SpanLength then
+        M.Access(Out, $29, 16);
+      else
+        M.I32(Out, 80);
+        Buffer.Byte(Out, $6A);
+        Buffer.Byte(Out, $AD);
+      end if;
+    when Op.SpanWritable:
+      Pointer(Out, Graph, Args[0]);
+      M.Access(Out, $28, 0);
+      M.Emit(Out, $22, M.Temp);
+      M.Access(Out, $28, 8);
+      M.Emit(Out, $10, M.Allocate);
+      M.Emit(Out, $22, M.Temp + 1);
+      M.Emit(Out, $20, M.Temp);
+      M.Emit(Out, $20, M.Temp);
+      M.Access(Out, $28, 8);
+      M.Emit(Out, $FC, 10);
+      Buffer.Byte(Out, 0);
+      Buffer.Byte(Out, 0);
+      Pointer(Out, Graph, Args[0]);
+      M.Emit(Out, $20, M.Temp + 1);
+      M.Access(Out, $36, 0);
+      M.Emit(Out, $20, M.Temp + 1);
+      Buffer.Byte(Out, $AD);
+    when Op.ByteSplat, Op.ByteBinary, Op.ByteMask, Op.SpanLoad, Op.SpanStore:
+      const V: int64 := if Step.Kind = Op.SpanStore then
+        Args[3]
+      elsif Step.Kind = Op.ByteMask then
+        Args[0]
+      else
+        D
+      end if;
+      const Count: int64 := Op.Lanes(Graph.ValueRoles[V]);
+      if Step.Kind in [Op.SpanLoad, Op.SpanStore] then
+        CheckSpan(Out, Graph, Args, Count);
+      end if;
+
+      if Count > 1 then
+        Vector(Out, Graph, Step, Count);
+        return true;
+      end if;
+
+      M.Emit(Out, $20, M.Temp);
+      if Step.Kind = Op.SpanStore then
+        M.Get(Out, Graph, Args[3], true);
+        M.Access(Out, $37, 0);
+      else
+        M.Access(
+          Out, if Graph.ValueTypes[D] = Op.TypeBoolean then
+            cast $28 as uint64
+          else
+            cast $29 as uint64
+          end if, 0
+        );
+      end if;
+    when Op.KernelSelect:
+      M.Get(Out, Graph, Args[1], false);
+      M.Get(Out, Graph, Args[2], false);
+      M.Get(Out, Graph, Args[0], false);
+      Buffer.Byte(Out, $1B);
+    when Op.KernelCast:
+      M.Get(Out, Graph, Args[0], true);
+      Normalize(Out, Graph.ValueTypes[D]);
+    when Op.InMask:
+      M.Get(Out, Graph, Args[0], true);
+      M.I64(Out, Step.Aux0);
+      Buffer.Byte(Out, $7D);
+      M.I64(Out, 64);
+      Buffer.Byte(Out, $54);
+      M.I64(Out, Step.Aux1);
+      M.Get(Out, Graph, Args[0], true);
+      M.I64(Out, Step.Aux0);
+      Buffer.Byte(Out, $7D);
+      Buffer.Byte(Out, $88);
+      Buffer.Byte(Out, $A7);
+      Buffer.Byte(Out, $71);
+    when Op.WordIntrinsic:
+      if not Arithmetic(Out, Graph, Step) then
+        return false;
+      end if;
+    else
+      return false;
+  end case;
+
+  if D >= 0 then
+    M.Put(Out, Graph, D);
+  end if;
+
+  return true;
+end function;
+
+end unit;
+

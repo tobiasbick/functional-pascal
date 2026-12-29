@@ -1,0 +1,189 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler/wasm.md)
+
+unit Native.Runtime.Wasm.Collections;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Wasm.Equality as Equality;
+uses Native.Runtime.Wasm.Text as Strings;
+uses Runtime as Rt;
+uses Runtime.Memory as Mem;
+
+@Rt.Routine
+function Create(Count: uint64; Width: uint64): Mem.Address;
+begin
+  const Size: uint64 := 80 + Count * Width;
+  const Base: Mem.Address := Mem.Allocate(Size);
+  Mem.Zero(Base, cast 80 as uint64);
+  Mem.StoreU64(Base, cast 8 as uint64, Size);
+  Mem.StoreU64(Base, cast 16 as uint64, Count);
+  return Base;
+end function;
+
+@Rt.Routine
+function Join(A: Mem.Address; Second: uint64; Width: uint64; Single: boolean): uint64;
+begin
+  const Left: uint64 := Mem.LoadU64(A, cast 16 as uint64);
+  const B: Mem.Address := Mem.AddressFromBits(Second);
+  const Right: uint64 := if Single then
+    cast 1 as uint64
+  else
+    Mem.LoadU64(B, cast 16 as uint64)
+  end if;
+  const Target: Mem.Address := Create(Left + Right, Width);
+  Mem.Copy(
+    Addressing.At(Target, cast 80 as uint64),
+    Addressing.At(A, cast 80 as uint64),
+    Left * Width
+  );
+  const Offset: uint64 := 80 + Left * Width;
+  if Single then
+    Mem.StoreU64(Target, Offset, Second);
+  else
+    Mem.Copy(Addressing.At(Target, Offset), Addressing.At(B, cast 80 as uint64), Right * Width);
+  end if;
+
+  return Mem.AddressBits(Target);
+end function;
+
+@Rt.Routine
+function Find(Base: Mem.Address; Key: uint64; Text: boolean; Stride: uint64): uint64;
+begin
+  const Limit: uint64 := Mem.LoadU64(Base, cast 8 as uint64);
+  var I: uint64 := 80;
+  while I < Limit do
+    const Item: uint64 := Mem.LoadU64(Base, I);
+    if (Key = Item) or (Text and (Equality.Compare(
+      Mem.AddressFromBits(Key),
+      Mem.AddressFromBits(Item)
+    ) = 1))
+    then
+      return I;
+    end if;
+
+    I := I + Stride;
+  end while;
+
+  return Limit;
+end function;
+
+// Run a collection Operation on the argument words at Args. Heap identifies the shared ABI context.
+// Return a value word, a comparison code or an offset within the dictionary.
+@Rt.Entry('managed_value')
+@Rt.Routine
+public function Run(Heap: Mem.Address; Operation: uint64; Args: Mem.Address): uint64;
+begin
+  discard Heap;
+  const Word: uint64 := Mem.LoadU64(Args, cast 0 as uint64);
+  if Operation = 12 then
+    return Strings.Character(Word);
+  elsif (Operation = 15) or (Operation = 16) then
+    return Strings.IntegerText(Word, Operation = 15);
+  elsif Operation = 17 then
+    const Size: uint64 := if Word = 0 then
+      cast 5 as uint64
+    else
+      cast 4 as uint64
+    end if;
+    const Flag: Mem.Address := Create(Size, cast 1 as uint64);
+    const Letters: Mem.Address := Mem.Stack(8);
+    Mem.StoreU64(
+      Letters, cast 0 as uint64, if Word = 0 then
+        cast $65736C6166 as uint64
+      else
+        cast $65757274 as uint64
+      end if
+    );
+    Mem.Copy(Addressing.At(Flag, cast 80 as uint64), Letters, Size);
+    return Mem.AddressBits(Flag);
+  end if;
+  const A: Mem.Address := Mem.LoadAddress(Args, cast 0 as uint64);
+  const B: uint64 := Mem.LoadU64(Args, cast 8 as uint64);
+  if (Operation = 13) or (Operation = 14) then
+    return Strings.Decode(A, B, Mem.LoadU64(Args, cast 16 as uint64), Operation = 14);
+  elsif Operation = 10 then
+    const N: uint64 := Mem.LoadU64(A, cast 16 as uint64);
+    const Bytes: Mem.Address := Create(N, cast 8 as uint64);
+    var Pos: uint64 := 0;
+    while Pos < N do
+      Mem.StoreU64(Bytes, 80 + Pos * 8, cast Mem.LoadU8(A, 80 + Pos) as uint64);
+      Pos := Pos + 1;
+    end while;
+
+    return Mem.AddressBits(Bytes);
+  elsif Operation = 11 then
+    const N: uint64 := Mem.LoadU64(Args, cast 16 as uint64);
+    const Slice: Mem.Address := Create(N, cast 8 as uint64);
+    Mem.Copy(Addressing.At(Slice, cast 80 as uint64), Addressing.At(A, 80 + B * 8), N * 8);
+    return Mem.AddressBits(Slice);
+  end if;
+
+  if Operation = 8 then
+    return Equality.Structural(A, Mem.AddressFromBits(B));
+  end if;
+
+  if Operation = 18 then
+    const Needle: Mem.Address := Mem.AddressFromBits(B);
+    const Limit: uint64 := Mem.LoadU64(A, cast 8 as uint64);
+    const Size: uint64 := Mem.LoadU64(Needle, cast 16 as uint64);
+    if Size = 0 then
+      return 0;
+    end if;
+    var Pos: uint64 := 80;
+    while Pos + Size <= Limit do
+      var N: uint64 := 0;
+      while (N < Size) and (Mem.LoadU8(A, Pos + N) = Mem.LoadU8(Needle, 80 + N)) do
+        N := N + 1;
+      end while;
+
+      if N = Size then
+        return Pos;
+      end if;
+
+      Pos := Pos + 1;
+    end while;
+
+    return Limit;
+  end if;
+
+  if Operation = 1 then
+    return Equality.Compare(A, Mem.AddressFromBits(B));
+  elsif Operation <= 4 then
+    return Join(
+      A, B, if Operation = 2 then
+        cast 1 as uint64
+      else
+        cast 8 as uint64
+      end if, Operation = 4
+    );
+  end if;
+
+  const Text: boolean := Mem.LoadU64(Args, cast 24 as uint64) <> 0;
+  const Offset: uint64 := Find(
+    A, B, Text, if Operation = 7 then
+      cast 8 as uint64
+    else
+      cast 16 as uint64
+    end if
+  );
+  if Operation <> 6 then
+    return Offset;
+  end if;
+  const Limit: uint64 := Mem.LoadU64(A, cast 8 as uint64);
+  const Extra: uint64 := if Limit = Offset then
+    cast 2 as uint64
+  else
+    cast 0 as uint64
+  end if;
+  const Target: Mem.Address := Create(Mem.LoadU64(A, cast 16 as uint64) + Extra, cast 8 as uint64);
+  Mem.Copy(
+    Addressing.At(Target, cast 80 as uint64),
+    Addressing.At(A, cast 80 as uint64),
+    Limit - 80
+  );
+  Mem.StoreU64(Target, Offset, B);
+  Mem.StoreU64(Target, Offset + 8, Mem.LoadU64(Args, cast 16 as uint64));
+  return Mem.AddressBits(Target);
+end function;
+
+end unit;
+

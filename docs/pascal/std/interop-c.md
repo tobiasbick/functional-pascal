@@ -10,14 +10,14 @@ Use `int32` for C `int` and `uint32` for C `unsigned int`. Use `int16` and
 `int64` for `short` and `long long`. These widths are the same on all supported
 targets. The unit declares the other C integer types as `distinct` types:
 
-| Type | C type | Windows x86-64 | Linux x86-64 |
-| --- | --- | --- | --- |
-| `C.Char` | `char` | `int8` | `int8` |
-| `C.Long` | `long` | `int32` | `int64` |
-| `C.ULong` | `unsigned long` | `uint32` | `uint64` |
-| `C.WChar` | `wchar_t` | `uint16` | `int32` |
-| `C.Size` | `size_t` | `uint64` | `uint64` |
-| `C.PtrDiff` | `ptrdiff_t` | `int64` | `int64` |
+| Type | C type | Windows x86-64 | Linux x86-64 | wasm32 checks |
+| --- | --- | --- | --- | --- |
+| `C.Char` | `char` | `int8` | `int8` | `int8` |
+| `C.Long` | `long` | `int32` | `int64` | `int32` |
+| `C.ULong` | `unsigned long` | `uint32` | `uint64` | `uint32` |
+| `C.WChar` | `wchar_t` | `uint16` | `int32` | `int32` |
+| `C.Size` | `size_t` | `uint64` | `uint64` | `uint32` |
+| `C.PtrDiff` | `ptrdiff_t` | `int64` | `int64` | `int32` |
 
 Each type has a pair of checked conversions, such as
 `C.ToLong(Value: int64): C.Long` and `C.FromLong(Value: C.Long): int64`.

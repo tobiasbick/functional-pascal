@@ -10,6 +10,16 @@ uses Std.Ui.Gui.Social as S;
 
 library Cui 'cui';
 
+#if target.os = 'web'
+// Read an alternate gesture for this fitted image. A zero result keeps pointer handling.
+function ImageInput(
+  Ui: R.Context;
+  Key: cpointer of C.Char;
+  Area: boolean;
+  Active: boolean;
+  var At: S.Point
+): int32 external Cui name 'cui_web_image_input';
+#endif
 function Mouse(Ui: R.Context): N.Vector external Cui name 'cui_mouse_pos';
 
 function Down(Ui: R.Context; Button: int32): boolean external Cui name 'cui_mouse_down';
@@ -172,6 +182,21 @@ begin
   if F.Live then
     return;
   end if;
+#if target.os = 'web'
+  var Point: S.Point := S.Point();
+  const Action: int32 := ImageInput(F.Ui, Key, Area, Start is Some(_), var Point);
+  if Action <> 0 then
+    const Gesture: S.Gesture := case Action of
+      when 1: S.Gesture.Press(Point);
+      when 2: S.Gesture.Release(Point);
+      when 3: S.Gesture.Wheel(Point, 1.0);
+      else S.Gesture.Wheel(Point, -1.0);
+    end case;
+    F.Messages := F.Messages + [Change(Gesture)];
+    return;
+  end if;
+#endif
+  // Pointer coordinates need the previous layout. Normalized actions do not.
   const Box: N.Rect := Fit(Signal.Bounds, Aspect);
   if (Box.Width <= 0.0) or (Box.Height <= 0.0) then
     return;

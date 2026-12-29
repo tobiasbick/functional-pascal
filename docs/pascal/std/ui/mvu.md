@@ -104,6 +104,12 @@ Return `Some(Message)` to submit a final message or `None` to finish without
 one. Call the emitter synchronously while the job runs. Use cancellation
 points in long-running work so the host can stop it.
 
+Use `Mvu.Generate(Next)` as the work routine for an indexed stream or subscription.
+The named function `Next(Index: int64): option of TMsg` receives indices starting at zero.
+Return `Some(Message)` to emit a message and advance one index. Return `None` to stop without a final message.
+The [browser worker](../../program-structure/compiler/web.md#run-background-jobs) waits for admission between indices.
+Other hosts run the generator synchronously on the calling thread. Check for cancellation in long-running producers.
+
 Most hosts use [`Std.Ui.Mvu.Runner`](mvu/runner.md) to start jobs and deliver
 progress and completion to the owner. A host with its own executor can
 claim a job with `TakeWork(var State)` in scheduling order. Use `Run(Job)`

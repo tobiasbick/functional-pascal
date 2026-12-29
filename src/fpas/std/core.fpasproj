@@ -153,6 +153,7 @@
     "Std.Ui.Gui.Events",
     "Std.Ui.Gui.Feedback",
     "Std.Ui.Gui.Files",
+    "Std.Ui.Gui.Files.Web",
     "Std.Ui.Gui.Grid",
     "Std.Ui.Gui.Icons",
     "Std.Ui.Gui.Inputs",
@@ -175,6 +176,7 @@
     "Std.Ui.Tui.Host",
     "Std.Ui.Tui.Views",
     "Std.Ui.Window",
+    "Std.Ui.Window.Web",
     "Std.Units",
     "Std.Units.Text",
     "Std.Units.Vectors"

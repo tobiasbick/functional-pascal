@@ -21,6 +21,7 @@ uses Compiler.Output.RuntimeArchive as RuntimeArchive;
 uses Compiler.Output.StdArchive as StdArchive;
 uses Compiler.Output.StdLib as StdLib;
 uses Compiler.Project.Manifest as Manifest;
+uses Compiler.Semantic.Driver as Driver;
 uses Compiler.Semantic.Model as Model;
 uses Compiler.Source.DiagnosticCodes as Codes;
 uses Compiler.Source.Diagnostics as Diagnostics;
@@ -253,6 +254,11 @@ begin
       return UnitCache.CheckForBuild(var Graph);
     end if;
 
+    if Target.Wasm() then
+      // Check the source entry without opening a native archive or writing to the SDK.
+      return Driver.CheckWorkspace(var Graph);
+    end if;
+
     return UnitCache.CheckRuntime(var Graph, Directory);
   end function;
 end procedure;
@@ -318,6 +324,10 @@ public function PrepareRuntime(
   JsonMode: boolean
 ): boolean;
 begin
+  if Target.Wasm() then
+    return false;
+  end if;
+
   const BuildStdArchive: boolean := Call.CommandPath = 'fpas runtime std-archive';
   const BuildStdLib: boolean := Call.CommandPath = 'fpas runtime std-lib';
   const BuildIndex: boolean := Call.CommandPath = 'fpas runtime index';

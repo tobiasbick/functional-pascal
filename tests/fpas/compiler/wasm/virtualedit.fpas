@@ -1,0 +1,213 @@
+// [Documentation](../../../../docs/pascal/program-structure/compiler/web-widgets.md)
+
+program Virtualedit;
+
+uses Std.Text.Format as Format;
+uses Std.Ui.Gui as Gui;
+uses Std.Ui.Gui.Grid as Grid;
+uses Std.Ui.Gui.Layout as Layout;
+uses Std.Ui.Gui.Views as Views;
+uses Std.Ui.Mvu as Mvu;
+#if target.os <> 'web'
+uses Std.Test.Gui as Driver;
+#endif
+type Model = record
+  public Changes: int64 := 0;
+  public Index: int64 := -1;
+  public Value: string := '';
+  public Rows: Grid.State := Grid.State();
+  public Flags: Grid.State := Grid.State();
+end record;
+
+type Message = enum
+  Rows(Value: Grid.State);
+  Flags(Value: Grid.State);
+  Commit(Index: int64; Value: string);
+end enum;
+
+type Screen = Views.View of Message;
+
+type Change = Mvu.Transition of (Model, Message, boolean);
+
+function Number(Value: int64): string;
+begin
+  return Format.Int64(Value, Format.Radix.Decimal);
+end function;
+
+function Update(State: Model; Msg: Message): Change;
+begin
+  var Next: Model := State;
+  case Msg of
+    when Message.Rows(const V: Grid.State):
+      Next.Rows := V;
+    when Message.Flags(const V: Grid.State):
+      Next.Flags := V;
+    when Message.Commit(const I: int64, const V: string):
+      Next.Changes := State.Changes + 1;
+      Next.Index := I;
+      Next.Value := V;
+  end case;
+
+  return Change(Model := Next);
+end function;
+
+function Describe(State: Model): Screen;
+  function Row(Index: int64): array of Screen;
+    function ChangeValue(Value: string): Message;
+    begin
+      return Message.Commit(Index, Value);
+    end function;
+
+  begin
+    const Current: string := if State.Index = Index then
+      State.Value
+    else
+      'Entry ' + Number(Index)
+    end if;
+    return [
+      Screen.Text('Record ' + Number(Index)),
+      Screen.GridEdit(Grid.Editor(Id := 'key' + Number(Index), Value := Current), ChangeValue)
+    ];
+  end function;
+
+  function Flag(Index: int64): array of Screen;
+    function ChangeFlag(Value: string): Message;
+    begin
+      return Message.Commit(1000 + Index, Value);
+    end function;
+
+  begin
+    const Current: string := if State.Index = 1000 + Index then
+      State.Value
+    else
+      'Flag ' + Number(Index)
+    end if;
+    return [
+      Screen.GridEdit(Grid.Editor(Id := 'key' + Number(Index), Value := Current), ChangeFlag)
+    ];
+  end function;
+
+  function Rows(V: Grid.State): Message;
+  begin
+    return Message.Rows(V);
+  end function;
+
+  function Flags(V: Grid.State): Message;
+  begin
+    return Message.Flags(V);
+  end function;
+
+begin
+  return Screen.Column(
+    [
+      Screen.Text(
+        'Commits ' + Number(State.Changes) + ' ' + Number(State.Index) + ' [' + State.Value + ']'
+      ),
+      Screen.DataGrid(
+        Grid.Options(
+          Id := 'Records',
+          Columns := [
+            Grid.Column(Title := 'Record', Width := 180.0),
+            Grid.Column(Title := 'Value', Width := 250.0)
+          ],
+          Count := 1000,
+          Value := State.Rows,
+          Height := Layout.Extent.Fixed(240.0)
+        ),
+        Row,
+        Rows
+      ),
+      Screen.DataGrid(
+        Grid.Options(
+          Id := 'Flags',
+          Columns := [Grid.Column(Title := 'Flag')],
+          Count := 2,
+          Value := State.Flags,
+          Height := Layout.Extent.Fixed(150.0)
+        ),
+        Flag,
+        Flags
+      )
+    ]
+  );
+end function;
+
+procedure Notify(State: Model; Request: Mvu.HostRequest of boolean);
+begin
+  discard State;
+  discard Request;
+end procedure;
+
+#if target.os = 'web'
+var Session: Mvu.Session of (Model, Message, boolean, boolean) := Mvu.Start(
+  Model(),
+  Update,
+  Notify,
+  32
+);
+var Pending: array of Message := [];
+#else
+function Trace(var Host: Driver.Driver): Model;
+  procedure Frame(var Window: Driver.Driver; var State: Model; Inputs: array of Driver.Input);
+  begin
+    const Shot: Driver.Snapshot of Message := Driver.Step(
+      var Window,
+      Describe(State),
+      Inputs,
+      0.016
+    );
+    if Shot.Failure is Some(_) then
+      panic(Shot.Failure.Unwrap());
+    end if;
+
+    for Msg: Message in Shot.Messages do
+      State := Update(State, Msg).Model;
+    end for;
+  end procedure;
+
+  procedure Key(var Window: Driver.Driver; var State: Model; Name: string; Code: int32);
+  begin
+    Frame(var Window, var State, []);
+    if Name <> '' then
+      Frame(var Window, var State, [Driver.Input.Focus(Name, -1)]);
+    end if;
+
+    Frame(
+      var Window,
+      var State,
+      [Driver.Input.Keyboard(Code, true, 0), Driver.Input.Keyboard(Code, false, 0)]
+    );
+  end procedure;
+
+begin
+  var State: Model := Model();
+  Key(var Host, var State, 'Records', 11);
+  Key(var Host, var State, '', 2);
+  Frame(var Host, var State, []);
+  Frame(var Host, var State, [Driver.Input.EnterText('First')]);
+  Key(var Host, var State, '', 2);
+  if (State.Value <> 'First') or (State.Index <> 0) then
+    panic('First row');
+  end if;
+
+  Key(var Host, var State, 'Flags', 11);
+  Key(var Host, var State, '', 2);
+  Frame(var Host, var State, []);
+  Frame(var Host, var State, [Driver.Input.EnterText('Done')]);
+  Key(var Host, var State, '', 2);
+  return State;
+end function;
+#endif
+begin
+#if target.os = 'web'
+  Gui.Step(var Session, Describe, var Pending);
+#else
+  const State: Model := Driver.Run(720.0, 900.0, Trace);
+  if (State.Changes <> 2) or (State.Index <> 1000) or (State.Value <> 'Done') then
+    panic('Scoped draft');
+  end if;
+#endif
+end;
+
+end program;
+

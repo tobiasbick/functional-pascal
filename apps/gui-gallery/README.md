@@ -1,6 +1,6 @@
 # FPas GUI based on CUI
 
-Explore the CUI component gallery through `Std.Ui.Gui` and `Std.Ui.Mvu`. Close the window to exit.
+Explore the CUI component gallery in a desktop window or a browser. Both targets use the same FPAS project, pages and MVU updates.
 [Gallery source](src/main.fpas)
 
 ## CUI acceptance criteria
@@ -35,10 +35,42 @@ fpas build gui-gallery.fpasproj .temp-data/gui-gallery.exe
 
 [App project](gui-gallery.fpasproj) · [App workspace](gui-gallery.workspace)
 
+## Browser
+
+Use an FPAS SDK with `web/cui-wasm32.wasm` and the matching browser modules.
+Put the SDK directory first on `PATH`. From the directory that contains `gui-gallery.fpasproj`, run this command on Windows or Linux.
+
+```sh
+fpas run tools/web.fpas
+```
+
+Open [the local gallery](http://127.0.0.1:8080/) after the build completes.
+Press Ctrl+C in the terminal to stop the server. Close the browser tab to end its session.
+The browser must support WebAssembly exception handling and tail calls.
+
+| Command | Result |
+| --- | --- |
+| `fpas run tools/web.fpas -- build` | Build the static site in `.temp-data/site/` without starting a server. |
+| `fpas run tools/web.fpas -- serve` | Serve the built site on the loopback interface without a rebuild. |
+| `fpas check --target web-wasm32 gui-gallery.fpasproj` | Check the browser program without building the site. |
+
+The [launcher](tools/web.fpas) calls the [site builder](tools/preview/build.fpas) and the [preview server](tools/preview/server.fpas).
+The builder runs `fpas build --release --target web-wasm32 gui-gallery.fpasproj .temp-data/site/main.wasm`.
+It copies the SDK host, widgets, the FPAS license and third-party notices. It also installs the [page](web/index.html) and [startup module](web/gallery.mjs).
+To publish the gallery, serve the contents of `.temp-data/site/` over HTTPS.
+Use `text/javascript` for `.mjs` and `application/wasm` for `.wasm`.
+
+The browser opens Overview. Select any of the 34 destinations in the sidebar or the compact drawer.
+The canvas follows the size of the tab. Click in the gallery or press Tab to give it keyboard focus.
+On a touch screen, tap the menu button to open the drawer. Swipe up or down to scroll.
+Hold briefly before dragging a control vertically.
+The desktop scene arguments and PNG capture apply only to the native program.
+See [Files](#files), [App chrome](#app-chrome) and [browser checks](docs/verification.md#browser).
+
 ## Gallery navigation
 
 Each destination has a view under `src/pages/`. Pages with local state own their messages and updates. The [page router](src/app/pages.fpas) maps page messages to [app updates](src/app/update.fpas). The app retains the state of inactive pages. The [entry point](src/main.fpas) uses the [shared host](src/app/host.fpas) for the local date at startup and monotonic timestamps for playback.
-Overview and Overlays use the same profile and preferences as Inputs and Selection. Pages share [section layouts](src/shared/sections.fpas).
+Overview and Overlays use the same profile and preferences as Inputs and Selection. Pages share [section layouts](src/shared/sections.fpas). The [sample curves](src/shared/curves.fpas) supply the chart, meter and waveform data on both targets.
 
 The window title is **FPas GUI Gallery**. Windows uses a CUI title bar in the navigation scenes. The docked sidebar extends to the top of the window. Its title segment shows the icon and title without a bottom border. The content segment holds the window buttons. In compact mode, one segment spans the window. Linux keeps the system frame. The compact header, drawer and sidebar show **FPas GUI based on CUI**. The layout and controls fixtures keep their system frames.
 
@@ -234,7 +266,7 @@ Reveal the landscape, sample key and ending. Select the picture or ending again 
 ![Disclosure](docs/images/disclosure.png)
 
 [Page](src/pages/disclosure/view.fpas) · [Update](src/pages/disclosure/update.fpas) · [State](src/pages/disclosure/state.fpas) ·
-[Landscape](src/shared/landscape.fpas)
+[Landscape](src/shared/landscape.fpas) · [RGBA image generator](src/shared/pixels.fpas)
 
 ## Reader
 
@@ -352,6 +384,10 @@ Select **Take the tour** to inspect the controls and simulated levels. The mixer
 ## Files
 
 Select Files or run `files`. Browse a folder, choose a path, move sample rows or type `help`. The dialogs do not write files. For `ls`, the host reads the current folder and sends the entries to the page update.
+In a browser, choose files with F4 or a folder with Shift+F4 while the list has focus. You can also drop files on the canvas.
+The list and `ls` show only entries from the last selection. The gallery does not request file contents.
+A new selection replaces the previous tree.
+
 [Page](src/pages/files/view.fpas) · [Update](src/pages/files/update.fpas) · [State](src/pages/files/state.fpas) · [Directory access](src/pages/files/host.fpas)
 
 ## Developer tools
@@ -383,7 +419,8 @@ The [model](src/pages/voice/state.fpas) simulates speech at 20 Hz with no audio 
 
 ## App chrome
 
-Run `desktop` for the [editor, docking, split view, title bar and window commands](docs/app-chrome.md).
+Select App chrome or run `desktop` for the [editor, docking, split view, title bar and window commands](docs/app-chrome.md).
+The browser disables the native window, rendering thread and clipboard buttons. Use the browser shortcuts to copy and paste in text fields.
 
 ## Controls
 

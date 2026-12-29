@@ -16,6 +16,6 @@ Use this index for open work and deferred decisions. The [handbook](../pascal/RE
 | [Runtime gaps](runtime-gaps.md) | Native targets, static ELF linking, deferred execution features and unchecked FPASM pointers |
 | [Standard library](std/README.md) | Eight phases for binary data, diagnostics, formats, compression, exact arithmetic, system services, testing and databases |
 | [TrueType gaps](truetype-gaps.md) | Reconsider multi-channel signed distance fields only if an application shows excessive corner rounding |
-| [WebAssembly targets](wasm/README.md) | Cross-compile FPAS to wasm32 for freestanding modules, WASI commands and browser applications with CUI |
+| [WebAssembly gaps](wasm-gaps.md) | Browser widgets, accessibility, file access, gallery tests, hardware measurements and portable math |
 
 Use the [documentation index](../README.md) to find implemented language, SDK and tool behavior.

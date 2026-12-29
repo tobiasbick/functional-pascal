@@ -347,8 +347,14 @@ begin
         C.ToSize(Data.ElementSize())
       );
       Widgets.Observe(var Frame, Scope, Id, Some(Name), [Selected]);
-      Native.Tooltip(Frame.Ui, Native.AccentName(Accent));
-      if Signal.Clicked and not Frame.Live then
+      const Title: cpointer of C.Char := Native.AccentName(Accent);
+      Native.Tooltip(Frame.Ui, Title);
+#if target.os = 'web'
+      const Clicked: boolean := Native.WebSwatch(Frame.Ui, Name, Title, Selected, Signal.Clicked);
+#else
+      const Clicked: boolean := Signal.Clicked;
+#endif
+      if Clicked and not Frame.Live then
         Frame.Messages := Frame.Messages + [Activate];
       end if;
     when None:

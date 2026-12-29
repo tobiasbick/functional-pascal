@@ -1,0 +1,90 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler/web.md)
+
+unit Std.Ui.Gui.Rendering.Browser;
+
+#if target.os = 'web'
+uses Std.Ui.Gui.Host.Cui as Raw;
+uses Std.Ui.Gui.Host.Editors as Editors;
+uses Std.Ui.Gui.Host.EventState as EventState;
+uses Std.Ui.Gui.Rendering.Frame as Paint;
+uses Std.Ui.Gui.Views as Views;
+uses Std.Ui.Mvu as Mvu;
+uses Std.Ui.Window.Web as Web;
+
+library Browser 'cui';
+
+function Context(): Raw.Context external Browser name 'web_context';
+
+var Buffers: Editors.Table := Editors.Open();
+var Number: int64 := 0;
+
+// Release all editor and texture storage before the browser destroys the context.
+public procedure Close();
+begin
+  Editors.ReleaseTextures(Context(), var Buffers);
+  Editors.Sweep(var Buffers, 0);
+end procedure;
+
+// Start the frame and return its CUI context. FullWindow lets the view own the root layout.
+public function Start(FullWindow: boolean): Raw.Context;
+begin
+  if Web.Call(
+    2, if FullWindow then
+      -2
+    else
+      -1
+    end if, ''
+  ) <> 0
+  then
+    panic('Cannot start a browser frame');
+  end if;
+
+  Number := Number + 1;
+  return Context();
+end function;
+
+// Render Tree and return messages of type TMsg. Apply Focus and Scroll once after layout submission.
+// OnDrop receives only the paths that remain after the widgets have handled this frame.
+public function Frame of TMsg(
+  Tree: Views.View of TMsg;
+  Focus: option of string;
+  Scroll: array of Mvu.ScrollRequest;
+  OnDrop: option of function(Paths: array of string): TMsg
+): array of TMsg;
+begin
+  const Result: result of (array of TMsg, Paint.PaintError) := Paint.Paint(
+    Context(),
+    Tree,
+    var Buffers,
+    Number,
+    Focus,
+    false,
+    None,
+    Scroll
+  );
+  Editors.Sweep(var Buffers, Number);
+  const Unclaimed: array of string := if OnDrop is Some(_) then
+    EventState.ReadDrop(Context())
+  else
+    []
+  end if;
+  if Web.Call(3, 0, '') <> 0 then
+    panic('Cannot complete a browser frame');
+  end if;
+
+  case Result of
+    when Ok(const Messages: array of TMsg):
+      if Unclaimed.Length() > 0 then
+        const Drop: function(Paths: array of string): TMsg := OnDrop.Unwrap();
+        return Messages + [Drop(Unclaimed)];
+      end if;
+
+      return Messages;
+    when Error(Paint.PaintError.Invalid(const Reason: string)):
+      panic(Reason);
+  end case;
+end function;
+#endif
+
+end unit;
+

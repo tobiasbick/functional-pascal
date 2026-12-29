@@ -16,6 +16,10 @@ The optional title, start folder, name, filter and filter label use CUI defaults
 On `Closed`, hide the dialog and keep drawing the closed control. An empty path means cancellation.
 The application decides what to do with the chosen path.
 
+On the web, [file controls](../../../program-structure/compiler/web-widgets.md#select-files) use the latest browser selection.
+Users can choose files or a folder. The browser lists the selected entries without revealing their operating system paths.
+Enable [browser file access](browser-files.md) to read bytes or request a save from the UI session.
+
 ## Project tree
 
 `Table` displays Name, Size and Kind. Use stable row indices and −1 for missing links or a missing cursor.

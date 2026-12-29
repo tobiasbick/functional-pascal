@@ -1,0 +1,377 @@
+// [Documentation](../../../../docs/pascal/program-structure/compiler/web-widgets.md)
+
+program Inspection;
+
+uses Std.Text.Format as Format;
+uses Std.Ui.Gui as Gui;
+uses Std.Ui.Gui.Developer as D;
+uses Std.Ui.Gui.Views as Views;
+uses Std.Ui.Mvu as Mvu;
+#if target.os <> 'web'
+uses Std.Test.Gui as Driver;
+#endif
+type Model = record
+  public Page: int64 := 0;
+  public Selected: int32 := -1;
+  public Track: D.Timeline := D.Timeline(Lanes := [D.Lane(Name := 'Queue')]);
+  public First: float64 := 0.0;
+  public Last: float64 := 0.0;
+  public Mods: int32 := 0;
+  public Status: string := 'Start';
+end record;
+
+type Message = enum
+  Page(Index: int64);
+  Edit(Value: D.Event);
+end enum;
+
+type Screen = Views.View of Message;
+
+type Change = Mvu.Transition of (Model, Message, boolean);
+
+function Number(Value: int64): string;
+begin
+  return Format.Int64(Value, Format.Radix.Decimal);
+end function;
+
+function IndexText(I: int32): string;
+begin
+  return Number(cast I as int64);
+end function;
+
+function Update(State: Model; Msg: Message): Change;
+begin
+  var Next: Model := State;
+  case Msg of
+    when Message.Page(const I: int64):
+      Next.Page := I;
+      Next.Selected := -1;
+    when Message.Edit(const E: D.Event):
+      case E of
+        when D.Event.TestAction(const A: int32, const R: int32, const All: boolean):
+          Next.Status := if All then
+            'Run all tests'
+          else
+            'Run ' + IndexText(R) + ' open ' + IndexText(A)
+          end if;
+        when D.Event.FrameClicked(const I: int32):
+          Next.Status := 'Frame ' + IndexText(I);
+        when D.Event.RevisionClicked(const I: int32):
+          Next.Status := 'Revision ' + IndexText(I);
+        when D.Event.FileOpened(const I: int32):
+          Next.Status := 'File ' + IndexText(I);
+        when D.Event.DayHovered(const S: int32, const I: int32):
+          Next.Status := 'Service ' + IndexText(S) + ' day ' + IndexText(I);
+        when D.Event.RangeChanged(const A: float64, const B: float64):
+          Next.First := A;
+          Next.Last := B;
+          Next.Status := 'Range changed';
+        when D.Event.Inspect(const T: D.Timeline):
+          Next.Track := T;
+          Next.Status := 'Span ' + IndexText(T.Selected);
+        when D.Event.SelectRow(const I: int32, const Open: boolean):
+          Next.Selected := I;
+          Next.Status := (if Open then
+            'Open '
+          else
+            'Selected '
+          end if) + IndexText(I);
+        when D.Event.OpenProblem(const I: int32):
+          Next.Status := 'Problem ' + IndexText(I);
+        when D.Event.Keys(const M: int32, const K: int32, _):
+          Next.Mods := M;
+          Next.Status := 'Key ' + IndexText(K);
+        when D.Event.Pairs(_), D.Event.Rules(_), D.Event.Scheduled(_, _, _), D.Event.Matched(_, _, _, _, _, _), D.Event.Requested(_, _, _), D.Event.EndpointChanged(_, _), D.Event.FlagChanged(_, _, _, _):
+          panic('Unexpected event');
+      end case;
+  end case;
+
+  return Change(Model := Next);
+end function;
+
+function Describe(State: Model): Screen;
+  function Page(I: int64): Message;
+  begin
+    return Message.Page(I);
+  end function;
+
+  function Edit(E: D.Event): Message;
+  begin
+    return Message.Edit(E);
+  end function;
+
+  function Tool(Id: string; Content: D.Item): Screen;
+  begin
+    return Screen.Developer(D.Scene(Id := Id, Content := Content, Changed := Edit));
+  end function;
+
+  function Request(Name: string): D.Request;
+  begin
+    return D.Request(
+      Name := Name,
+      Method := 'GET',
+      Status := 200,
+      Kind := 'text',
+      Bytes := 128.0,
+      Start := 0.0,
+      Timing := [1.0, 2.0, 1.0, 2.0, 1.0, 2.0]
+    );
+  end function;
+
+begin
+  const Position: int32 := State.Selected;
+  const Content: Screen := case State.Page of
+    when 0: Screen.Column(
+      [
+        Tool(
+          'cases',
+          D.Item.Tests(
+            [
+              D.TestCase(Name := 'Alpha', Depth := 0, Status := 1),
+              D.TestCase(Name := 'Beta', Depth := 0, Status := 2, Message := 'Mismatch')
+            ]
+          )
+        ),
+        Tool(
+          'frames',
+          D.Item.Stack(
+            [D.StackFrame(Name := 'Read', Path := 'io.pas', Line := 13, Column := 2)],
+            'Invalid',
+            'Missing data',
+            'pascal'
+          )
+        )
+      ]
+    );
+    when 1: Screen.Column(
+      [
+        Tool(
+          'revisions',
+          D.Item.Blame(
+            ['begin', 'end;'],
+            [0, 0],
+            [
+              D.Revision(
+                Hash := 'abc',
+                Author := 'Writer',
+                Summary := 'Add file',
+                Time := 1794211200
+              )
+            ],
+            'pascal',
+            1794211200,
+            1
+          )
+        ),
+        Tool(
+          'coverage',
+          D.Item.Coverage(
+            [
+              D.FileStats(
+                Path := 'main.pas',
+                Lines := 10,
+                LinesHit := 8,
+                Branches := 2,
+                BranchesHit := 1,
+                Routines := 2,
+                RoutinesHit := 2
+              )
+            ]
+          )
+        )
+      ]
+    );
+    when 2: Screen.Column(
+      [
+        Tool(
+          'monitor',
+          D.Item.Uptime([D.Service(Name := 'Docs', Days := [1.0, 0.5, -1.0])], 2024, 3, 1)
+        ),
+        Tool(
+          'hours',
+          D.Item.Histogram(
+            0.0,
+            60.0,
+            [D.Series(Name := 'Calls', Counts := [1.0, 3.0, 2.0], Tone := 1)],
+            State.First,
+            State.Last,
+            true
+          )
+        ),
+        Tool(
+          'keys',
+          D.Item.Keymap(
+            ['File'],
+            [D.Binding(Mods := 0, Key := 15, Action := 'Archive', Category := 0)],
+            State.Mods
+          )
+        )
+      ]
+    );
+    when 3: Screen.Column(
+      [
+        Tool(
+          'trace',
+          D.Item.Trace(
+            State.Track,
+            [
+              D.Span(Name := 'Parse', Start := 0.0, Finish := 0.6, Track := 0, Depth := 0),
+              D.Span(Name := 'Write', Start := 0.6, Finish := 0.9, Track := 0, Depth := 0)
+            ],
+            [D.Marker(Name := 'Ready', Time := 0.9)]
+          )
+        ),
+        Tool(
+          'network',
+          D.Item.Waterfall([Request('assets'), Request('contents')], Position, 1.0, 1.5)
+        )
+      ]
+    );
+    when 4: Screen.Column(
+      [
+        Tool(
+          'graph',
+          D.Item.Graph(
+            [D.Vertex(Label := 'First'), D.Vertex(Label := 'Second')],
+            [D.Edge(Source := 0, Target := 1)],
+            Position
+          )
+        ),
+        Tool(
+          'history',
+          D.Item.History(
+            [
+              D.Commit(
+                Hash := 'fff',
+                Message := 'Finish',
+                Author := 'Writer',
+                Date := 'Today',
+                Parent := 1
+              ),
+              D.Commit(Hash := 'aaa', Message := 'Start', Author := 'Writer', Date := 'Yesterday')
+            ],
+            Position
+          )
+        )
+      ]
+    );
+    else Screen.Column(
+      [
+        Tool(
+          'pipeline',
+          D.Item.Pipeline(
+            ['Build', 'Check'],
+            [
+              D.Job(Name := 'Compile', Stage := 0, Status := 1),
+              D.Job(Name := 'Verify', Stage := 1, Status := 2)
+            ],
+            Position
+          )
+        ),
+        Tool(
+          'problems',
+          D.Item.Problems(
+            [
+              D.Diagnostic(
+                Severity := 0,
+                Message := 'Expected name',
+                Path := 'main.pas',
+                Line := 2,
+                Column := 3,
+                Code := 'P1',
+                Source := 'Check'
+              )
+            ]
+          )
+        )
+      ]
+    );
+  end case;
+  return Screen.Column(
+    [
+      Screen.Text(State.Status),
+      Screen.Tabs(
+        'pages',
+        ['Tests', 'Source', 'Health', 'Timing', 'Changes', 'Checks'],
+        State.Page,
+        Page,
+        Content
+      )
+    ]
+  );
+end function;
+
+procedure Notify(State: Model; Request: Mvu.HostRequest of boolean);
+begin
+  discard State;
+  discard Request;
+end procedure;
+
+#if target.os = 'web'
+var Session: Mvu.Session of (Model, Message, boolean, boolean) := Mvu.Start(
+  Model(),
+  Update,
+  Notify,
+  32
+);
+var Pending: array of Message := [];
+#else
+function Trace(var Host: Driver.Driver): Model;
+  procedure Frame(var Window: Driver.Driver; var State: Model; Inputs: array of Driver.Input);
+  begin
+    const Shot: Driver.Snapshot of Message := Driver.Step(
+      var Window,
+      Describe(State),
+      Inputs,
+      0.016
+    );
+    if Shot.Failure is Some(_) then
+      panic(Shot.Failure.Unwrap());
+    end if;
+
+    for Msg: Message in Shot.Messages do
+      State := Update(State, Msg).Model;
+    end for;
+  end procedure;
+
+  procedure Key(var Window: Driver.Driver; var State: Model; Name: string; Code: int32);
+  begin
+    Frame(var Window, var State, []);
+    if Name <> '' then
+      Frame(var Window, var State, [Driver.Input.Focus(Name, -1)]);
+    end if;
+
+    Frame(
+      var Window,
+      var State,
+      [Driver.Input.Keyboard(Code, true, 0), Driver.Input.Keyboard(Code, false, 0)]
+    );
+  end procedure;
+
+begin
+  var State: Model := Model();
+  for I: int64 := 0 to 5 do
+    State := Update(State, Message.Page(I)).Model;
+    Frame(var Host, var State, []);
+    if I = 4 then
+      Key(var Host, var State, 'graph', 8);
+      Key(var Host, var State, '', 2);
+    end if;
+  end for;
+
+  return State;
+end function;
+#endif
+begin
+#if target.os = 'web'
+  Gui.Step(var Session, Describe, var Pending);
+#else
+  const State: Model := Driver.Run(720.0, 900.0, Trace);
+  if State.Status <> 'Open 0' then
+    panic('Graph selection');
+  end if;
+#endif
+end;
+
+end program;
+

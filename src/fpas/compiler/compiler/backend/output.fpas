@@ -6,6 +6,7 @@ uses Std.Text.Format as Format;
 
 uses Compiler.Backend.Code.Buffer as Buffer;
 uses Compiler.Backend.Code.Bytes as Bytes;
+uses Compiler.Source.Target as TargetInfo;
 uses Runtime as Rt;
 uses Runtime.Memory as Mem;
 
@@ -245,11 +246,16 @@ begin
   if File < cast 0 as int32 then
     return 'retry';
   end if;
+  const Mode: uint32 := if TargetInfo.Wasm() then
+    cast 420 as uint32
+  else
+    cast 493 as uint32
+  end if;
   const Complete: boolean := WriteAll(
     File,
     Buffer.Data(Image),
     Buffer.Length(Image)
-  ) and (SetMode(File, cast 493 as uint32) = cast 0 as int32);
+  ) and (SetMode(File, Mode) = cast 0 as int32);
   const Closed: boolean := CloseFile(File) = cast 0 as int32;
   var Failure: string := '';
   if not Complete or not Closed then

@@ -1,0 +1,545 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler/wasm.md)
+
+unit Compiler.Backend.Wasm.Machine;
+
+uses Std.Io.Fs.Path as Paths;
+uses Std.Text.Utf8 as Utf8;
+
+uses Compiler.Backend.Code.Buffer as Buffer;
+uses Compiler.Backend.Wasm.Binary as Binary;
+uses Compiler.Source.Diagnostics as Diagnostics;
+uses Compiler.Source.Target as TargetInfo;
+uses Compiler.Ssa.Model as Ssa;
+uses Compiler.Ssa.Opcodes as Op;
+uses Compiler.Ssa.Program as Program;
+uses Runtime.Memory as Mem;
+
+// Memory below StaticStart contains the diagnostic record and the shadow stack.
+public var StaticStart: int64 := 131072;
+
+// First byte of the shadow stack.
+public const StackBase: int64 := 8192;
+// Number of private machine globals.
+public const Globals: int64 := 9;
+
+// Web applications share memory and the indirect table with the CUI instance.
+public var Web: boolean := false;
+
+// Number of immutable address globals supplied by the browser.
+public const Bases: int64 := 6;
+
+// Current SSA module during emission.
+public var Image: Program.Module := Program.Module();
+// Current routine slot for trace lookup.
+public var Routine: int64 := 0;
+// Current instruction in the routine.
+public var Pc: int64 := -1;
+// Address of the static byte pool during module assembly.
+public var Pool: Mem.Address := Mem.NullAddress;
+// Address of the shared runtime binding table.
+public var Bindings: int64 := 0;
+// Address of the per-instance execution cells.
+public var Cells: int64 := 0;
+// Function index of the page supplier.
+public var Allocate: int64 := 0;
+// Current stack reservation, including the frame, explicit slots and runtime scratch.
+public var Frame: int64 := 0;
+// Base of private numeric scratch space in this frame.
+public var WorkBase: int64 := 0;
+
+// Root for the last private byte array in this call. Zero disables reuse.
+public var PrivateBytes: int64 := 0;
+
+// First temporary i32 local in this routine.
+public var Temp: int64 := 0;
+// Current unsupported SSA instruction for the output diagnostic.
+public var Unsupported: string := '';
+
+// Index of the collection entry or -1 for a module without managed allocations.
+public var Collector: int64 := -1;
+// First byte above the global root frame.
+public var StackStart: int64 := StackBase;
+
+var RootOffsets: array of int64 := [];
+var Addresses: dict of string to int64 := [:];
+
+// Bind Prog and its initially empty static Data buffer for one emission.
+public procedure Start(Prog: Program.Module; Data: Mem.Address);
+begin
+  Web := TargetInfo.Current().HostInterface = 'web';
+  // Recursive view dispatch needs room for the unoptimized root maps of nested controls.
+  StaticStart := if Web then
+    1048576
+  else
+    131072
+  end if;
+  Image := Prog;
+  Bindings := 0;
+  Cells := 0;
+  Collector := -1;
+  StackStart := StackBase + 32 + Prog.Globals.Length() * 8;
+  if Web then
+    StackStart := StackStart + 512;
+  end if;
+
+  Unsupported := '';
+  Pool := Data;
+  Addresses := [:];
+  Routine := cast Prog.Entry as int64;
+  Pc := -1;
+end procedure;
+
+// Finish the current emission before releasing the static storage.
+public procedure Finish();
+begin
+  Image := Program.Module();
+  Pool := Mem.NullAddress;
+  Addresses := [:];
+end procedure;
+
+// Emit one instruction Code with an unsigned Operand to Out.
+public procedure Emit(Out: Mem.Address; Code: uint64; Operand: int64);
+begin
+  Buffer.Byte(Out, Code);
+  if Web and ((Code = $23) or (Code = $24)) then
+    Binary.Index(Out, Operand + Bases);
+  else
+    Binary.Index(Out, Operand);
+  end if;
+end procedure;
+
+// Write an i32 constant Value to Out using signed LEB128.
+public procedure I32(Out: Mem.Address; Value: int64);
+begin
+  Buffer.Byte(Out, $41);
+  if Value < 0 then
+    Binary.IntegerBits(Out, not cast (-1 - Value) as uint64);
+  elsif Value > 2147483647 then
+    Binary.IntegerBits(Out, not cast (4294967295 - Value) as uint64);
+  else
+    Binary.IntegerBits(Out, cast Value as uint64);
+  end if;
+end procedure;
+
+// Write the integer word Bits to Out.
+public procedure I64(Out: Mem.Address; Bits: uint64);
+begin
+  Buffer.Byte(Out, $42);
+  Binary.IntegerBits(Out, Bits);
+end procedure;
+
+// Emit an imported i32 address at Slot without applying the private global offset.
+public procedure Imported(Out: Mem.Address; Slot: int64);
+begin
+  Buffer.Byte(Out, $23);
+  Binary.Index(Out, Slot);
+end procedure;
+
+// Emit the relocated module address Offset, preserving a null pointer.
+public procedure Pointer(Out: Mem.Address; Offset: int64);
+begin
+  I32(Out, Offset);
+  if Web and (Offset <> 0) then
+    Imported(Out, 0);
+    Buffer.Byte(Out, $6A);
+  end if;
+end procedure;
+
+// Emit a relocated address Offset as an FPAS word.
+public procedure WordPointer(Out: Mem.Address; Offset: int64);
+begin
+  Pointer(Out, Offset);
+  Buffer.Byte(Out, $AD);
+end procedure;
+
+// Relocate the relative index on the stack before an indirect call.
+public procedure TableIndex(Out: Mem.Address);
+begin
+  if Web then
+    I32(Out, Allocate + 1);
+    Buffer.Byte(Out, $6B);
+    Imported(Out, 2);
+    Buffer.Byte(Out, $6A);
+  end if;
+end procedure;
+
+// Emit a memory instruction Code with byte Offset and conservative alignment to Out.
+public procedure Access(Out: Mem.Address; Code: uint64; Offset: int64);
+begin
+  Emit(Out, Code, 0);
+  Binary.Index(Out, Offset);
+end procedure;
+
+// Append Data to static storage and return the linear address.
+public function Bytes(Data: array of uint8): int64;
+begin
+  const Offset: int64 := StaticStart + cast Buffer.Length(Pool) as int64;
+  for Byte: uint8 in Data do
+    Buffer.Byte(Pool, cast Byte as uint64);
+  end for;
+
+  return Offset;
+end function;
+
+// Return a human-readable source location for the current instruction.
+public function Site(): string;
+begin
+  const Fn: Program.Routine := Image.Routines[Routine];
+  var Prefix: string := '';
+  for Trace: Program.TracePoint in Fn.Traces do
+    if (Pc < 0) or (Trace.Pc > cast Pc as uint64) then
+      break;
+    end if;
+
+    Prefix := Paths.Name(
+      Utf8.Decode(Image.Strings[cast Trace.Path as int64]).Unwrap(),
+      Paths.NativeStyle()
+    ) + ':' + Diagnostics.FormatDecimal(cast Trace.Line as int64) + ': ';
+  end for;
+
+  return Prefix + Utf8.Decode(Image.Strings[cast Fn.Name as int64]).Unwrap() + ': ';
+end function;
+
+procedure Append(Out: Mem.Address; Message: string);
+begin
+  const Text: array of uint8 := if Message.ToUtf8Bytes().Length() <= 4000 then
+    Message.ToUtf8Bytes()
+  else
+    'FPAS failure [truncated]'.ToUtf8Bytes()
+  end if;
+  if not (Message in Addresses) then
+    Addresses[Message] := Bytes(Text);
+  end if;
+
+  Pointer(Out, 16);
+  Access(Out, $28, 0);
+  I32(Out, 8172 - Text.Length());
+  Buffer.Byte(Out, $4D);
+  Buffer.Byte(Out, $04);
+  Buffer.Byte(Out, $40);
+  Pointer(Out, 16);
+  Access(Out, $28, 0);
+  Pointer(Out, 20);
+  Buffer.Byte(Out, $6A);
+  Pointer(Out, Addresses[Message]);
+  I32(Out, Text.Length());
+  Buffer.Byte(Out, $FC);
+  Buffer.Byte(Out, 10);
+  Buffer.Byte(Out, 0);
+  Buffer.Byte(Out, 0);
+  Pointer(Out, 16);
+  Pointer(Out, 16);
+  Access(Out, $28, 0);
+  I32(Out, Text.Length());
+  Buffer.Byte(Out, $6A);
+  Access(Out, $36, 0);
+  Buffer.Byte(Out, $0B);
+end procedure;
+
+procedure RaiseTag(Out: Mem.Address);
+begin
+  Pointer(Out, 16);
+  Emit(Out, $24, 1);
+  Emit(Out, $08, 0);
+end procedure;
+
+// Append the reason and current source location before throwing the private tag.
+public procedure Fail(Out: Mem.Address; Reason: string);
+begin
+  Append(Out, Site() + Reason + #10);
+  RaiseTag(Out);
+end procedure;
+
+// Append an i32 string address. Omit an oversized message as a unit.
+procedure AppendString(Out: Mem.Address);
+begin
+  Emit(Out, $22, Temp);
+  Access(Out, $28, 16);
+  Emit(Out, $22, Temp + 1);
+  Pointer(Out, 16);
+  Access(Out, $28, 0);
+  Buffer.Byte(Out, $6A);
+  I32(Out, 8159);
+  Buffer.Byte(Out, $4D);
+  Emit(Out, $04, $40);
+  Pointer(Out, 16);
+  Access(Out, $28, 0);
+  Pointer(Out, 20);
+  Buffer.Byte(Out, $6A);
+  Emit(Out, $20, Temp);
+  I32(Out, 80);
+  Buffer.Byte(Out, $6A);
+  Emit(Out, $20, Temp + 1);
+  Emit(Out, $FC, 10);
+  Buffer.Byte(Out, 0);
+  Buffer.Byte(Out, 0);
+  Pointer(Out, 16);
+  Pointer(Out, 16);
+  Access(Out, $28, 0);
+  Emit(Out, $20, Temp + 1);
+  Buffer.Byte(Out, $6A);
+  Access(Out, $36, 0);
+  Append(Out, ''#10);
+  Buffer.Byte(Out, $05);
+  Append(Out, '[truncated]'#10);
+  Buffer.Byte(Out, $0B);
+end procedure;
+
+// Preserve the original UTF-8 bytes of a panic in Value of Graph.
+public procedure PanicText(Out: Mem.Address; Graph: Ssa.Graph; Value: int64);
+begin
+  Append(Out, Site());
+  Emit(Out, $20, Graph.EntryTypes.Length() + Value);
+  Buffer.Byte(Out, $A7);
+  AppendString(Out);
+  RaiseTag(Out);
+end procedure;
+
+// Raise Reason if the i32 condition on the operand stack is true.
+public procedure Guard(Out: Mem.Address; Reason: string);
+begin
+  Buffer.Byte(Out, $04);
+  Buffer.Byte(Out, $40);
+  Fail(Out, Reason);
+  Buffer.Byte(Out, $0B);
+end procedure;
+
+// Push the address of the current frame at Offset.
+public procedure Address(Out: Mem.Address; Offset: int64);
+begin
+  Emit(Out, $23, 2);
+  I32(Out, Frame - Offset);
+  Buffer.Byte(Out, $6B);
+end procedure;
+
+// Write the offsets of managed roots in a shadow frame. A null map has no roots.
+public function RootMap(Offsets: array of int64): int64;
+begin
+  if Offsets.Length() = 0 then
+    return 0;
+  end if;
+
+  Buffer.Align(Pool, 8);
+  const Map: int64 := StaticStart + cast Buffer.Length(Pool) as int64;
+  Buffer.U64(Pool, cast Offsets.Length() as uint64);
+  for Offset: int64 in Offsets do
+    Buffer.U64(Pool, cast Offset as uint64);
+  end for;
+
+  return Map;
+end function;
+
+// Save the call site while a callee can fail. A null site clears the pending call.
+public procedure CallSite(Out: Mem.Address; Active: boolean);
+begin
+  Address(Out, 72);
+  if Active then
+    const Name: string := '  at ' + Site();
+    if not (Name in Addresses) then
+      const Data: array of uint8 := Name.ToUtf8Bytes();
+      Buffer.Align(Pool, 8);
+      Addresses[Name] := StaticStart + cast Buffer.Length(Pool) as int64;
+      discard Buffer.Reserve(Pool, 16);
+      Buffer.U64(Pool, cast Data.Length() as uint64);
+      discard Buffer.Reserve(Pool, 56);
+      discard Bytes(Data);
+    end if;
+
+    Pointer(Out, Addresses[Name]);
+  else
+    I32(Out, 0);
+  end if;
+
+  Access(Out, $36, 0);
+end procedure;
+
+// Copy this frame's pending call site to the diagnostic before releasing scoped values.
+public procedure TraceCaller(Out: Mem.Address);
+begin
+  Address(Out, 72);
+  Access(Out, $28, 0);
+  Emit(Out, $22, Temp);
+  Emit(Out, $04, $40);
+  Emit(Out, $20, Temp);
+  AppendString(Out);
+  Buffer.Byte(Out, $0B);
+end procedure;
+
+// Return true if Role uses a packed WebAssembly local instead of a frame slot.
+public function PackedLocal(Role: uint64): boolean;
+begin
+  return TargetInfo.Simd128 and Op.IsVector(Role) and (Op.Lanes(Role) = 16);
+end function;
+
+// Return true for a byte array value in this module.
+public function BytesType(Prog: Program.Module; Kind: uint64): boolean;
+begin
+  const Id: uint64 := Program.TypeStorage(Prog, Kind);
+  return (Program.TypeKind(Prog, Id) = Program.KindArray)
+    and (Prog.Types[cast (Id - Program.FirstDescriptor) as int64].First = Op.TypeUInt8);
+end function;
+
+// Only run the ownership analysis on routines with indexed byte updates.
+public function WritesBytes(Prog: Program.Module; Graph: Ssa.Graph): boolean;
+begin
+  if Graph.Runtime or not Prog.Optimize or Prog.Debugging then
+    return false;
+  end if;
+
+  for Body: Ssa.Block in Graph.Blocks do
+    for Step: Ssa.Instruction in Body.Operations do
+      if (Step.Kind = Op.ReplaceIndex) and BytesType(Prog, Graph.ValueTypes[Step.Inputs[0]]) then
+        return true;
+      end if;
+    end for;
+  end for;
+
+  return false;
+end function;
+
+// Reserve the current routine's shadow frame after checking its full size.
+public procedure Enter(Out: Mem.Address; Graph: Ssa.Graph);
+begin
+  Temp := Graph.EntryTypes.Length() + Graph.ValueTypes.Length();
+  WorkBase := 104 + Graph.Slots.Length() * 16;
+  var Roots: array of int64 := [];
+  PrivateBytes := 0;
+  if WritesBytes(Image, Graph) then
+    PrivateBytes := WorkBase;
+    Roots := [PrivateBytes];
+    WorkBase := WorkBase + 8;
+  end if;
+
+  RootOffsets := array.CreateFilled(Graph.ValueTypes.Length(), -1);
+  if (Collector >= 0) and not Graph.Runtime then
+    for I: int64 := 0 to Graph.Slots.Length() - 1 do
+      if (Graph.Slots[I].Role in [Op.RoleValue, Op.RoleOwner]) and Program.IsManaged(
+        Image,
+        Graph.Slots[I].TypeId
+      )
+      then
+        Roots := Roots + [104 + 8 * I];
+      end if;
+    end for;
+
+    for I: int64 := 0 to Graph.ValueTypes.Length() - 1 do
+      if (Graph.ValueRoles[I] in [Op.RoleValue, Op.RoleOwner]) and Program.IsManaged(
+        Image,
+        Graph.ValueTypes[I]
+      )
+      then
+        RootOffsets[I] := WorkBase;
+        Roots := Roots + [WorkBase];
+        WorkBase := WorkBase + 8;
+      end if;
+    end for;
+  end if;
+
+  Frame := WorkBase + cast Graph.RuntimeStackBytes as int64;
+  if not Graph.Runtime then
+    Frame := Frame + 32;
+  end if;
+
+  for Kind: uint64 in Graph.ValueTypes do
+    if Kind in [
+      Op.TypeInt128,
+      Op.TypeUInt128,
+      Op.TypeFloat16,
+      Op.TypeFloat32,
+      Op.TypeFloat128,
+      Op.TypeDecimal
+    ]
+    then
+      Frame := Frame + 656;
+      break;
+    end if;
+  end for;
+
+  for Role: uint64 in Graph.ValueRoles do
+    if Op.IsVector(Role) and not PackedLocal(Role) then
+      Frame := Frame + Op.Lanes(Role);
+    end if;
+  end for;
+
+  Emit(Out, $23, 2);
+  Pointer(
+    Out, if Frame < StaticStart then
+      StaticStart - Frame
+    else
+      0
+    end if
+  );
+  Buffer.Byte(Out, $4A);
+  Guard(Out, 'FPAS shadow stack exhausted');
+  Emit(Out, $23, 2);
+  I32(Out, Frame);
+  Buffer.Byte(Out, $6A);
+  Emit(Out, $24, 2);
+  Address(Out, 0);
+  I64(Out, cast Frame as uint64);
+  Access(Out, $37, 0);
+  Address(Out, 0);
+  WordPointer(Out, RootMap(Roots));
+  Access(Out, $37, 8);
+  CallSite(Out, false);
+  Address(Out, 0);
+  I32(Out, Routine);
+  Access(Out, $36, 88);
+  Address(Out, 0);
+  I32(Out, 0);
+  Access(Out, $36, 40);
+  if WorkBase > 104 then
+    Address(Out, 104);
+    I32(Out, 0);
+    I32(Out, WorkBase - 104);
+    Buffer.Byte(Out, $FC);
+    Buffer.Byte(Out, 11);
+    Buffer.Byte(Out, 0);
+  end if;
+end procedure;
+
+// Pop the current frame before a return or tail transfer.
+public procedure Leave(Out: Mem.Address);
+begin
+  Address(Out, 0);
+  Emit(Out, $24, 2);
+end procedure;
+
+// Load an SSA Value from Graph, extending booleans to a full slot if Word is set.
+public procedure Get(Out: Mem.Address; Graph: Ssa.Graph; Value: int64; Word: boolean);
+begin
+  Emit(Out, $20, Graph.EntryTypes.Length() + Value);
+  if Word and (Graph.ValueTypes[Value] = 1) then
+    Buffer.Byte(Out, $AD);
+  end if;
+end procedure;
+
+// Store the top operand in SSA Value of Graph.
+public procedure Put(Out: Mem.Address; Graph: Ssa.Graph; Value: int64);
+begin
+  Emit(Out, $21, Graph.EntryTypes.Length() + Value);
+  if RootOffsets[Value] >= 0 then
+    Address(Out, RootOffsets[Value]);
+    Get(Out, Graph, Value, true);
+    Access(Out, $37, 0);
+  end if;
+end procedure;
+
+// Emit a catch for the FPAS tag only. The handler follows two end instructions.
+public procedure Protect(Out: Mem.Address);
+begin
+  for Byte: uint64 in [cast 2 as uint64, $40, $1F, $40, 1, 0, 0, 0] do
+    Buffer.Byte(Out, Byte);
+  end for;
+end procedure;
+
+// Finish the protected body and start the failure handler.
+public procedure Catch(Out: Mem.Address);
+begin
+  Buffer.Byte(Out, $0B);
+  Buffer.Byte(Out, $00);
+  Buffer.Byte(Out, $0B);
+end procedure;
+
+end unit;
+

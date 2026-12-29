@@ -1,0 +1,179 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler/web.md)
+
+unit Tests.Fpas.Compiler.Conformance.Build.WasmBrowser;
+
+uses Std.Io.Fs.File as File;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+procedure BuildModules(Names: array of string);
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Root: string := Work.Directory;
+  for Name: string in Names do
+    const Source: string := Name + '.fpas';
+    Harness.Write(Root, Source, File.ReadText(Harness.Fixture('compiler/wasm/' + Source)).Unwrap());
+    const Args: array of string := ['--target', 'web-wasm32', Source];
+    discard Harness.Compiler(Root, ['check'] + Args, 0);
+    for Mode: string in ['--json', '--release'] do
+      discard Harness.Compiler(Root, ['build', Mode] + Args, 0);
+      Assert.IsTrue(File.ReadBytes(Harness.Join(Root, Name + '.wasm')).Unwrap().Length() > 32);
+    end for;
+  end for;
+end procedure;
+
+@Test.Fact
+@Test.TimeLimit(600000)
+procedure WasmBrowserBuildsSessionAndCallbackModules();
+begin
+  BuildModules(['browser', 'jobs', 'interaction', 'collections']);
+end procedure;
+
+@Test.Fact
+@Test.TimeLimit(600000)
+procedure WasmBrowserBuildsEditorsAndSpecializedWidgets();
+begin
+  BuildModules(['editors', 'specialized', 'plots']);
+end procedure;
+
+@Test.Fact
+@Test.TimeLimit(600000)
+procedure WasmBrowserBuildsDeveloperAndPlanningViews();
+begin
+  BuildModules(['devtools', 'inspection', 'workbench', 'schedule']);
+end procedure;
+
+@Test.Fact
+@Test.TimeLimit(600000)
+procedure WasmBrowserBuildsFileMediaAndDrawingViews();
+begin
+  BuildModules(['filesystem', 'sharing', 'drawingtools', 'guides']);
+end procedure;
+
+@Test.Fact
+@Test.TimeLimit(600000)
+procedure WasmBrowserBuildsAdditionalEditors();
+begin
+  BuildModules(['formfields', 'appointments', 'commands', 'virtualedit']);
+end procedure;
+
+@Test.Fact
+@Test.TimeLimit(600000)
+procedure WasmBrowserBuildsDocumentsAndFeedback();
+begin
+  BuildModules(['details', 'reader']);
+end procedure;
+
+@Test.Fact
+procedure WasmWorkerRejectsPointerCapturesBeforeEmission();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Root: string := Work.Directory;
+  Harness.Write(
+    Root, 'invalid.fpas',
+    'program InvalidWorker;'#10
+    'uses Std.Interop.C as C;'#10
+    'uses Std.Ui.Mvu as Mvu;'#10
+    ''#10
+    'function Schedule(Pointer: cpointer of C.Untyped): Mvu.Command of (boolean, boolean);'#10
+    '  function Work(): boolean;'#10
+    '  begin'#10
+    '    discard Pointer;'#10
+    '    return true;'#10
+    '  end function;'#10
+    'begin'#10
+    '  return Mvu.Command.Start(''id'', Work);'#10
+    'end function;'#10
+    ''#10
+    'begin'#10
+    'end;'#10
+    'end program;'#10
+  );
+  for Command: string in ['check', 'check', 'build'] do
+    const Failure: Harness.Execution := Harness.Compiler(
+      Root,
+      [Command, '--target', 'web-wasm32', 'invalid.fpas'],
+      1
+    );
+    Assert.ContainsText(
+      'invalid.fpas:12:34: error FP3095: Unsafe web worker capture Pointer',
+      Failure.Output + Failure.Diagnostic
+    );
+  end for;
+end procedure;
+
+@Test.Fact
+procedure WasmSubscriptionRejectsNestedPointerInNamedField();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Root: string := Work.Directory;
+  Harness.Write(
+    Root, 'invalid.fpas',
+    'program InvalidSubscription;'#10
+    'uses Std.Interop.C as C;'#10
+    'uses Std.Ui.Mvu as Mvu;'#10
+    'type Holder = record'#10
+    '  public Address: cpointer of C.Untyped;'#10
+    'end record;'#10
+    'function Schedule(Input: Holder): Mvu.Subscription of boolean;'#10
+    '  function Work(Emit: procedure(Value: boolean)): option of boolean;'#10
+    '  begin'#10
+    '    discard Input;'#10
+    '    return Some(true);'#10
+    '  end function;'#10
+    'begin'#10
+    '  return Mvu.Subscription(Work := Work, Id := ''id'');'#10
+    'end function;'#10
+    'begin'#10
+    'end;'#10
+    'end program;'#10
+  );
+  for Command: string in ['check', 'check', 'build'] do
+    const Failure: Harness.Execution := Harness.Compiler(
+      Root, [Command, '--target', 'web-wasm32', 'invalid.fpas'], 1
+    );
+    Assert.ContainsText(
+      'invalid.fpas:14:35: error FP3095: Unsafe web worker capture Input',
+      Failure.Output + Failure.Diagnostic
+    );
+  end for;
+end procedure;
+
+@Test.Fact
+procedure WasmGeneratorChecksTheNamedProducerCapture();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Root: string := Work.Directory;
+  Harness.Write(
+    Root, 'invalid.fpas',
+    'program InvalidGenerator;'#10
+    'uses Std.Interop.C as C;'#10
+    'uses Std.Ui.Mvu as Mvu;'#10
+    'function Schedule(Address: cpointer of C.Untyped): Mvu.Command of (int64, boolean);'#10
+    '  function Read(Index: int64): option of int64;'#10
+    '  begin'#10
+    '    discard Address;'#10
+    '    return Some(Index);'#10
+    '  end function;'#10
+    'begin'#10
+    '  return Mvu.Command.StartStream(''id'', Mvu.Generate(Next := Read));'#10
+    'end function;'#10
+    'begin'#10
+    'end;'#10
+    'end program;'#10
+  );
+  for Command: string in ['check', 'check', 'build'] do
+    const Failure: Harness.Execution := Harness.Compiler(
+      Root, [Command, '--target', 'web-wasm32', 'invalid.fpas'], 1
+    );
+    Assert.ContainsText(
+      'error FP3095: Unsafe web worker capture Address',
+      Failure.Output + Failure.Diagnostic
+    );
+  end for;
+end procedure;
+
+end unit;
+

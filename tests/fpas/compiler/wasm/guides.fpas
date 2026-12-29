@@ -1,0 +1,241 @@
+// [Documentation](../../../../docs/pascal/program-structure/compiler/web-widgets.md)
+
+program Guides;
+
+uses Std.Text.Format as Format;
+uses Std.Ui.Gui as Gui;
+uses Std.Ui.Gui.Audio as A;
+uses Std.Ui.Gui.Icons as Icons;
+uses Std.Ui.Gui.Layout as L;
+uses Std.Ui.Gui.Motion as D;
+uses Std.Ui.Gui.Views as Views;
+uses Std.Ui.Mvu as Mvu;
+#if target.os <> 'web'
+uses Std.Test.Gui as Driver;
+#endif
+type Model = record
+  public Page: int64 := 0;
+  public Index: int64 := 0;
+  public Status: string := 'Start';
+  public Done: boolean := false;
+end record;
+
+type Message = enum
+  Page(Index: int64);
+  Move(Value: D.Event);
+  Audio(Value: A.Event);
+end enum;
+
+type Screen = Views.View of Message;
+
+type Change = Mvu.Transition of (Model, Message, boolean);
+
+function Update(State: Model; Msg: Message): Change;
+begin
+  var Next: Model := State;
+  case Msg of
+    when Message.Page(const I: int64):
+      Next.Page := I;
+      Next.Index := 0;
+    when Message.Move(const E: D.Event):
+      case E of
+        when D.Event.Complete:
+          Next.Done := true;
+        when D.Event.Select(const Index: int64):
+          Next.Status := 'App ' + Format.Int64(Index, Format.Radix.Decimal);
+        when D.Event.Player(_), D.Event.Seek(_), D.Event.Switch(_):
+          null;
+      end case;
+    when Message.Audio(const Audio: A.Event):
+      case Audio of
+        when A.Event.Navigate(const Index: int64, const Skipped: boolean):
+          Next.Index := Index;
+          Next.Status := if Skipped then
+            'Dismissed'
+          elsif Index < 0 then
+            'Completed'
+          else
+            'Guiding'
+          end if;
+        when A.Event.Seek(_), A.Event.Mute(_), A.Event.EndCall, A.Event.Adjust(_), A.Event.Sample(_), A.Event.Player(_):
+          null;
+      end case;
+  end case;
+
+  return Change(Model := Next);
+end function;
+
+function Describe(State: Model): Screen;
+  function Page(I: int64): Message;
+  begin
+    return Message.Page(I);
+  end function;
+
+  function Move(V: D.Event): Message;
+  begin
+    return Message.Move(V);
+  end function;
+
+  function Audio(V: A.Event): Message;
+  begin
+    return Message.Audio(V);
+  end function;
+
+  function Part(Id: string; Content: D.Item): Screen;
+  begin
+    return Screen.Motion(D.Scene(Id := Id, Content := Content, Changed := Some(Move)));
+  end function;
+
+begin
+  const Guide: A.Guide := A.Guide(
+    Index := State.Index, Steps := [
+      A.Step(Target := '', Title := 'Welcome', Description := 'Explore the controls'),
+      A.Step(Target := 'Gain', Title := 'Volume', Description := 'Turn the dial')
+    ], BlockTarget := true, NextLabel := 'Continue', DoneLabel := 'Finish'
+  );
+  const Content: Screen := if State.Page = 0 then
+    Screen.Column(
+      [
+        Part('Spark', D.Item.Shimmer('Working', D.Effect())),
+        Part('Caption', D.Item.Typewriter('Ready', D.Effect(Speed := 48.0))),
+        Part('Title', D.Item.Reveal('A message', D.Effect())),
+        Part('Activities', D.Item.Rotate(['Write', 'Read'], 2.0, D.Effect())),
+        Part('Banner', D.Item.GradientText('Morning', D.Gradient())),
+        Screen.Motion(
+          D.Scene(
+            Id := 'Light',
+            Content := D.Item.Spotlight(D.Light()),
+            Children := [Screen.Text('In focus')]
+          )
+        ),
+        Part('Wait', D.Item.Loader(D.Shape.Dots, 24.0, L.Color.Default)),
+        Part(
+          'Applications', D.Item.Dock(
+            [
+              D.Launch(
+                Item := D.Shortcut(Icon := Icons.Move, Label := 'Explorer'),
+                Running := true
+              ),
+              D.Launch(
+                Item := D.Shortcut(Icon := Icons.Image, Label := 'Photos', Badge := 3),
+                SeparatorBefore := true
+              )
+            ], 40.0, 1.3
+          )
+        ),
+        Screen.Text(
+          if State.Done then
+            'Typed'
+          else
+            'Starting'
+          end if
+        )
+      ]
+    )
+  else
+    Screen.Column(
+      [
+        Screen.Audio(
+          A.Scene(
+            Id := 'Gain',
+            Content := A.Item.Knob(
+              A.Dial(Range := A.Control(Value := 0.5, Minimum := 0.0, Maximum := 1.0))
+            )
+          )
+        ),
+        if State.Index < 0 then
+          Screen.Text('Tour closed')
+        else
+          Screen.Audio(
+            A.Scene(Id := 'Guide', Content := A.Item.Tour(Guide), Changed := Some(Audio))
+          )
+        end if
+      ]
+    )
+  end if;
+  return Screen.Column(
+    [
+      Screen.Text(State.Status),
+      Screen.Tabs('pages', ['Effects', 'Walkthrough'], State.Page, Page, Content)
+    ]
+  );
+end function;
+
+procedure Notify(State: Model; Request: Mvu.HostRequest of boolean);
+begin
+  discard State;
+  discard Request;
+end procedure;
+
+#if target.os = 'web'
+var Session: Mvu.Session of (Model, Message, boolean, boolean) := Mvu.Start(
+  Model(),
+  Update,
+  Notify,
+  32
+);
+var Pending: array of Message := [];
+#else
+function Trace(var Host: Driver.Driver): Model;
+  procedure Frame(var Window: Driver.Driver; var State: Model; Inputs: array of Driver.Input);
+  begin
+    const Shot: Driver.Snapshot of Message := Driver.Step(
+      var Window,
+      Describe(State),
+      Inputs,
+      0.016
+    );
+    if Shot.Failure is Some(_) then
+      panic(Shot.Failure.Unwrap());
+    end if;
+
+    for Msg: Message in Shot.Messages do
+      State := Update(State, Msg).Model;
+    end for;
+  end procedure;
+
+  procedure Key(var Window: Driver.Driver; var State: Model; Name: string; Code: int32);
+  begin
+    Frame(var Window, var State, []);
+    if Name <> '' then
+      Frame(var Window, var State, [Driver.Input.Focus(Name, -1)]);
+    end if;
+
+    Frame(
+      var Window,
+      var State,
+      [Driver.Input.Keyboard(Code, true, 0), Driver.Input.Keyboard(Code, false, 0)]
+    );
+  end procedure;
+
+begin
+  var State: Model := Model();
+  Frame(var Host, var State, []);
+  State.Page := 1;
+  Key(var Host, var State, '', 8);
+  if State.Index <> 1 then
+    panic('Next');
+  end if;
+
+  Key(var Host, var State, '', 7);
+  if State.Index <> 0 then
+    panic('Previous');
+  end if;
+
+  Key(var Host, var State, '', 3);
+  return State;
+end function;
+#endif
+begin
+#if target.os = 'web'
+  Gui.Step(var Session, Describe, var Pending);
+#else
+  const State: Model := Driver.Run(720.0, 900.0, Trace);
+  if (State.Index <> -1) or (State.Status <> 'Dismissed') then
+    panic(State.Status);
+  end if;
+#endif
+end;
+
+end program;
+

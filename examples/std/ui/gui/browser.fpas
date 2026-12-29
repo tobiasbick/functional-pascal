@@ -1,0 +1,119 @@
+// [Documentation](../../../../docs/pascal/program-structure/compiler/web.md)
+
+program BrowserDesktop;
+
+uses Std.Text.Format as Format;
+uses Std.Ui.Gui as Gui;
+uses Std.Ui.Gui.Navigation as Nav;
+uses Std.Ui.Gui.Views as Views;
+uses Std.Ui.Mvu as Mvu;
+
+type Model = record
+  public Count: int64 := 0;
+  public Name: string := '';
+  public Dark: boolean := false;
+end record;
+
+type Message = enum
+  Increment;
+  Theme;
+  Rename(Value: string);
+  Close;
+end enum;
+
+type Screen = Views.View of Message;
+
+type Change = Mvu.Transition of (Model, Message, boolean);
+
+function Update(State: Model; Msg: Message): Change;
+begin
+  case Msg of
+    when Message.Increment:
+      return Change(
+        Model := State with
+          Count := State.Count + 1;
+        end with
+      );
+    when Message.Theme:
+      return Change(
+        Model := State with
+          Dark := not State.Dark;
+        end with
+      );
+    when Message.Rename(const Value: string):
+      return Change(
+        Model := State with
+          Name := Value;
+        end with
+      );
+    when Message.Close:
+      return Change(
+        Model := State,
+        Commands := [Mvu.Command.Host(Mvu.HostRequest.Control(Mvu.HostAction.Close))]
+      );
+  end case;
+end function;
+
+function Rename(Value: string): Message;
+begin
+  return Message.Rename(Value);
+end function;
+
+function Describe(State: Model): Screen;
+begin
+  const Theme: Nav.Theme := if State.Dark then
+    Nav.Theme.Dark
+  else
+    Nav.Theme.Light
+  end if;
+  return Screen.Appearance(
+    Theme, Nav.Accent.Blue, Screen.Column(
+      [
+        Screen.Heading('Field notes', 1),
+        Screen.Text('Name'),
+        Screen.TextInput('name', State.Name, Rename),
+        Screen.Text('Hello, ' + State.Name),
+        Screen.Text('Observations: ' + Format.Int64(State.Count, Format.Radix.Decimal)),
+        Screen.Row(
+          [
+            Screen.Button('count', 'Add observation', Message.Increment, true),
+            Screen.Button('theme', 'Switch theme', Message.Theme, true),
+            Screen.Button('close', 'Close', Message.Close, true)
+          ]
+        )
+      ]
+    )
+  );
+end function;
+
+procedure Notify(State: Model; Request: Mvu.HostRequest of boolean);
+begin
+  discard State;
+  discard Request;
+end procedure;
+
+#if target.os = 'web'
+var Session: Mvu.Session of (Model, Message, boolean, boolean) := Mvu.Start(
+  Model(),
+  Update,
+  Notify,
+  32
+);
+var Pending: array of Message := [];
+#endif
+begin
+#if target.os = 'web'
+  Gui.Step(var Session, Describe, var Pending);
+#else
+  discard Gui.Run(
+    Model(),
+    Update,
+    Describe,
+    Notify,
+    Gui.Options(Title := 'Field notes', Renderer := Gui.Renderer.Software)
+  ).Unwrap();
+#endif
+end;
+
+end program;
+

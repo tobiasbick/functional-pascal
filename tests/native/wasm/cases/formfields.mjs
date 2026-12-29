@@ -1,0 +1,140 @@
+// [Documentation](../../../../docs/pascal/program-structure/compiler/web-widgets.md)
+
+import assert from 'node:assert/strict';
+import {inspectControls} from './assistive.mjs';
+
+// Check private inputs, selectors and emoji search in a mounted test session.
+export async function formfields({page,role,activate,key,focus,tab,button,status,state}) {
+  const text = async (label,value) => {
+    await activate(role('textbox',label));
+    await focus(label);
+    await page.keyboard.insertText(value);
+  };
+  await state('Verification','description','6 digits');
+  const code = page.locator('input[type=password][aria-label=Verification]');
+  await activate(code);
+  await page.waitForFunction(() => document.activeElement?.type === 'password');
+  await page.keyboard.type('5836');
+  await status('Digits 4');
+  await page.keyboard.insertText('91');
+  await status('Digits 6');
+  await inspectControls(page,[{role:'textbox',name:'Verification',focused:true,description:'6 digits'}],'583691');
+  assert.equal(await page.evaluate(() => document.body.innerHTML.includes('583691') ||
+    !!document.querySelector('textarea').value),false);
+  assert.equal(await code.inputValue(),'');
+  assert.equal(await code.getAttribute('inputmode'),'numeric');
+  await key('Tab');
+  await focus('Width');
+  assert(await page.evaluate(() => document.activeElement === document.querySelector('textarea')));
+  assert.equal(await code.inputValue(),'');
+  await state('Password strength','valuenow','0');
+
+  await text('Tags','Green');
+  await key('Enter');
+  await button('Remove Green').waitFor({state:'attached'});
+  await activate(button('Remove Blue'));
+  await status('Tags Green');
+  await activate(button('Edit Title'));
+  await focus('Title');
+  await key('Control+a');
+  await page.keyboard.insertText('Summary');
+  await key('Enter');
+  await status('Label Summary');
+  await activate(role('textbox','Amount'));
+  await focus('Amount');
+  await key('Control+a');
+  await page.keyboard.insertText('45.25');
+  await key('Enter');
+  await status('Paid');
+  await activate(button('Shortcut'));
+  await state('Shortcut','description','Press a shortcut');
+  await key('Control+k');
+  await status('Shortcut 2 25');
+
+  await activate(role('slider','Width'));
+  await focus('Width');
+  await key('ArrowRight');
+  await status('Width 26');
+  await state('Width','valuetext','26 px');
+  await key('Enter');
+  await role('textbox','Width').waitFor({state:'attached'});
+  await page.keyboard.insertText('38');
+  await key('Enter');
+  await status('Width 38');
+  await state('Width','valuenow',38);
+  await role('slider','Ink red').focus();
+  await key('End');
+  await status('Ink 255 255');
+  await state('Ink','description','#FF4080');
+  await role('slider','Ink alpha').focus();
+  await key('Home');
+  await status('Ink 255 0');
+  await activate(button('Ink'));
+  await state('Ink','expanded',true);
+  await activate(role('textbox','Ink hex'));
+  await focus('Ink hex');
+  await key('Escape');
+  await state('Ink','expanded',false);
+
+  await tab('Choices');
+  await activate(role('spinbutton','Wheel'));
+  await focus('Wheel');
+  await key('ArrowDown');
+  await status('Index 1');
+  await state('Wheel','valuetext','East');
+  await activate(role('slider','Speed'));
+  await focus('Speed');
+  await key('ArrowRight');
+  await status('Faster');
+  await state('Speed','valuenow','3');
+  await activate(role('slider','Count'));
+  await focus('Count');
+  await key('ArrowRight');
+  await status('Lower');
+  await key('Space');
+  await key('ArrowLeft');
+  await status('Upper');
+
+  await activate(role('combobox','Options'));
+  await state('Options','expanded','true');
+  await state('One','selected','true');
+  await activate(role('option','Two'));
+  await state('Two','selected','true');
+  await activate(button('Select all'));
+  await state('Three','selected','true');
+  await activate(button('Clear selection'));
+  await state('One','selected','false');
+  await key('Escape');
+  await state('Options','expanded','false');
+
+  const masked = page.locator('input[type=password][aria-label=Passphrase]');
+  await masked.focus();
+  await page.keyboard.type('quartz');
+  await status('Masked 6');
+  await inspectControls(page,[{role:'textbox',name:'Passphrase',focused:true}],'quartz');
+  assert.equal(await masked.inputValue(),'');
+  await key('Backspace');
+  await status('Masked 5');
+  assert(!await page.evaluate(() => document.body.innerHTML.includes('quart')));
+  await tab('Emoji');
+  await masked.waitFor({state:'detached'});
+  assert(await page.evaluate(() => document.activeElement === document.querySelector('textarea')));
+  const list = role('listbox','Symbols');
+  const first = list.getByRole('option').first();
+  assert.equal(await first.textContent(),'😀');
+  assert.match(await first.getAttribute('aria-label'),/grinning face/i);
+  assert.ok(Number(await first.getAttribute('aria-setsize')) > 100);
+  assert.ok(await list.getByRole('option').count() <= 128);
+  await activate(first);
+  await status('Selected 😀');
+  await activate(button('Skin tone'));
+  await activate(button('Dark skin tone'));
+  await state('Skin tone','description','Dark');
+  await activate(role('searchbox','Search emoji'));
+  await focus('Search emoji');
+  await page.keyboard.insertText('rocket');
+  const rocket = list.getByRole('option',{name:/^rocket$/i});
+  await rocket.waitFor({state:'attached'});
+  await activate(rocket);
+  await status('Selected 🚀');
+}

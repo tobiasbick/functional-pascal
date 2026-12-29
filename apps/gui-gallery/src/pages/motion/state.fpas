@@ -2,13 +2,14 @@
 
 unit Pages.Motion.State;
 
-uses Std.Math as Math;
 uses Std.Ui.Gui.Icons as Icons;
 uses Std.Ui.Gui.Motion as Mo;
 
+uses Shared.Curves as Curves;
+
 function Sin(X: float32): float32;
 begin
-  return cast Math.Sin(cast X as float64) as float32;
+  return cast Curves.Sin(cast X as float64) as float32;
 end function;
 
 // Quick settings in display order.

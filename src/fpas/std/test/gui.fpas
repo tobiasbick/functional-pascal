@@ -159,7 +159,19 @@ type Owner = record
   end procedure;
 end record;
 
-// Return copied evidence from Exercise. Assert on the result after cleanup.
+// The offscreen test context needs a texture owner for image controls.
+// Keep it alive until the context and its font atlas have been destroyed.
+type Textures = record
+  Renderer: Core.SwRenderer;
+
+  release procedure Close(Self: Textures);
+  begin
+    Core.SwDestroy(Self.Renderer);
+  end procedure;
+end record;
+
+// Run Exercise with Width and Height in logical points. Return its copied
+// evidence of type T. Assert on the result after cleanup.
 public function Run of T(
   Width: float32;
   Height: float32;
@@ -167,7 +179,11 @@ public function Run of T(
 ): T;
 requires (Width > 0.0) and (Height > 0.0);
 begin
+  using const Store: Textures := Textures(Renderer := Core.SwCreate().Unwrap());
+  using const Iface: C.Block of Core.RendererIface := C.Allocate(1);
+  Iface.Store(0, Core.SwIface(Store.Renderer));
   using const Context: Owner := Owner(Ui := Core.Create(None).Unwrap());
+  Core.SetRenderer(Context.Ui, Some(Iface.Address()));
   Core.SetViewport(Context.Ui, Width, Height, 1.0);
   Inspect.Motion(Context.Ui, true);
   var Host: Driver := Driver(

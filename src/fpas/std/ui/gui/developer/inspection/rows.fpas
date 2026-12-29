@@ -34,15 +34,22 @@ begin
   return P;
 end function;
 
+// The eight inline switches follow two pointers. The rollout array follows the switches.
+function Switches(Flag: cpointer of T.Flag): cpointer of uint8;
+begin
+  const P: cpointer of uint8 := C.Assume(C.Erase(Flag));
+  return C.Offset(P, 2 * C.SizeOf(N.Text));
+end function;
+
 // Read the switch and share for Index and Environment from Flag.
 public function ReadFlag(Index: int32; Flag: cpointer of T.Flag; Environment: int64): D.Event;
 begin
-  const P: cpointer of uint8 := C.Assume(C.Erase(Flag));
-  const Shares: cpointer of int32 := C.Assume(C.Erase(C.Offset(P, 24)));
+  const P: cpointer of uint8 := Switches(Flag);
+  const Shares: cpointer of int32 := C.Assume(C.Erase(C.Offset(P, 8)));
   return D.Event.FlagChanged(
     Index,
     cast Environment as int32,
-    C.Load(C.Offset(P, 16 + Environment)) <> 0,
+    C.Load(C.Offset(P, Environment)) <> 0,
     C.Load(C.Offset(Shares, Environment))
   );
 end function;
@@ -212,11 +219,11 @@ begin
   for J: int64 := 0 to Values.Length() - 1 do
     const V: D.Flag := Values[J];
     C.Store(C.Offset(Data, J), T.Flag(Key := Text(Ui, V.Key), Detail := Text(Ui, V.Detail)));
-    const P: cpointer of uint8 := C.Assume(C.Erase(C.Offset(Data, J)));
-    const Shares: cpointer of int32 := C.Assume(C.Erase(C.Offset(P, 24)));
+    const P: cpointer of uint8 := Switches(C.Offset(Data, J));
+    const Shares: cpointer of int32 := C.Assume(C.Erase(C.Offset(P, 8)));
     for K: int64 := 0 to V.Enabled.Length() - 1 do
       C.Store(
-        C.Offset(P, 16 + K), if V.Enabled[K] then
+        C.Offset(P, K), if V.Enabled[K] then
           1
         else
           0

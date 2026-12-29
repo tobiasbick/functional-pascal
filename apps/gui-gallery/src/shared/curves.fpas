@@ -1,0 +1,74 @@
+// [Documentation](../../README.md#gallery-navigation)
+
+unit Shared.Curves;
+
+uses Std.Math as Math;
+
+// Sample the gallery waves at Angle radians. The plots use float32 samples.
+public function Sin(Angle: float64): float64;
+begin
+#if target.arch = 'wasm32'
+  // Reduce the sample to the nearest half turn, then evaluate sin on [-pi/2, pi/2].
+  const Turns: float64 := Math.Round(Angle / Math.Pi);
+  const X: float64 := Angle - Turns * Math.Pi;
+  const Z: float64 := X * X;
+  var P: float64 := 1.0 / 355687428096000.0;
+  P := P * Z - 1.0 / 1307674368000.0;
+  P := P * Z + 1.0 / 6227020800.0;
+  P := P * Z - 1.0 / 39916800.0;
+  P := P * Z + 1.0 / 362880.0;
+  P := P * Z - 1.0 / 5040.0;
+  P := P * Z + 1.0 / 120.0;
+  P := P * Z - 1.0 / 6.0;
+  const Sample: float64 := X * (1.0 + Z * P);
+  return if (cast Turns as int64) mod 2 = 0 then
+    Sample
+  else
+    -Sample
+  end if;
+#else
+  return Math.Sin(Angle);
+#endif
+end function;
+
+// Sample a cosine wave at Angle radians.
+public function Cos(Angle: float64): float64;
+begin
+#if target.arch = 'wasm32'
+  return Sin(Angle + Math.Pi / 2.0);
+#else
+  return Math.Cos(Angle);
+#endif
+end function;
+
+// Return the exponential decay factor for a nonpositive Exponent in the sample charts.
+public function Decay(Exponent: float64): float64;
+requires Exponent <= 0.0;
+ensures (Factor: float64): (Factor >= 0.0) and (Factor <= 1.0);
+begin
+#if target.arch = 'wasm32'
+  // Values below this limit round to zero even in the largest float32 data series.
+  if Exponent < -120.0 then
+    return 0.0;
+  end if;
+  const Steps: int64 := cast Math.Round(-Exponent / Math.Ln2) as int64;
+  const X: float64 := Exponent + (cast Steps as float64) * Math.Ln2;
+  var Factor: float64 := 1.0;
+  for I: int64 := 12 downto 1 do
+    Factor := 1.0 + Factor * X / (cast I as float64);
+  end for;
+
+  var Remaining: int64 := Steps;
+  while Remaining > 60 do
+    Factor := Factor / 1152921504606846976.0;
+    Remaining := Remaining - 60;
+  end while;
+
+  return Factor / (cast ((cast 1 as int64) shl Remaining) as float64);
+#else
+  return Math.Exp(Exponent);
+#endif
+end function;
+
+end unit;
+

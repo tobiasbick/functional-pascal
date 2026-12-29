@@ -1,0 +1,88 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/compiler/wasi.md)
+
+unit Compiler.Backend.Wasm.Wasi.Command;
+
+uses Compiler.Backend.Code.Buffer as Buffer;
+uses Compiler.Backend.Wasm.Machine as M;
+uses Compiler.Backend.Wasm.Wasi.Imports as Imports;
+uses Compiler.Ssa.Model as Ssa;
+uses Compiler.Ssa.Program as Program;
+uses Runtime.Memory as Mem;
+
+// Generate _start. Run Main once, then write the failure record with Writer or exit normally.
+public procedure Start(Out: Mem.Address; Main: int64; Writer: int64);
+begin
+  Buffer.Byte(Out, 1);
+  Buffer.Byte(Out, 1);
+  Buffer.Byte(Out, $7F);
+  M.Emit(Out, $10, Main);
+  M.Emit(Out, $22, 0);
+  M.I32(Out, -1);
+  Buffer.Byte(Out, $46);
+  M.Emit(Out, $04, $40);
+  M.I64(Out, 2);
+  M.I64(Out, 20);
+  M.I32(Out, 16);
+  M.Access(Out, $35, 0);
+  M.Emit(Out, $10, Writer);
+  Buffer.Byte(Out, $1A);
+  M.I32(Out, 1);
+  Imports.ExitProcess(Out);
+  Buffer.Byte(Out, $0B);
+  M.Emit(Out, $20, 0);
+  M.Emit(Out, $04, $40);
+  M.Emit(Out, $20, 0);
+  Imports.ExitProcess(Out);
+  Buffer.Byte(Out, $0B);
+  Buffer.Byte(Out, $0B);
+end procedure;
+
+// Emit Step in Graph through the selected runtime adapter in Functions.
+public function Emit(
+  Out: Mem.Address;
+  Graph: Ssa.Graph;
+  Step: Ssa.Instruction;
+  Functions: dict of uint64 to int64
+): boolean;
+begin
+  const Name: string := Imports.Operation(M.Image, Graph, Step);
+  const Id: uint64 := Imports.Helper(Imports.Adapter(Name));
+  if (Id = Program.Absent) or not (Id in Functions) then
+    M.Unsupported := Name;
+    return false;
+  end if;
+
+  if Name = 'console.write' then
+    M.Get(Out, Graph, Step.Inputs[0], true);
+    M.I64(Out, 1);
+    Buffer.Byte(Out, $7C);
+    M.Get(Out, Graph, Step.Inputs[1], true);
+    M.I64(Out, 80);
+    Buffer.Byte(Out, $7C);
+    M.Get(Out, Graph, Step.Inputs[1], true);
+    Buffer.Byte(Out, $A7);
+    M.Access(Out, $29, 16);
+    M.Emit(Out, $10, Functions[Id]);
+    Buffer.Byte(Out, $A7);
+    M.Guard(Out, 'WASI console write failed');
+  else
+    for Input: int64 in Step.Inputs do
+      M.Get(Out, Graph, Input, true);
+    end for;
+
+    M.Emit(Out, $10, Functions[Id]);
+    if Step.Destination >= 0 then
+      M.Put(Out, Graph, Step.Destination);
+      M.Get(Out, Graph, Step.Destination, true);
+      Buffer.Byte(Out, $50);
+      M.Guard(Out, 'invalid WASI reply for ' + Name);
+    else
+      Buffer.Byte(Out, $1A);
+    end if;
+  end if;
+
+  return true;
+end function;
+
+end unit;
+

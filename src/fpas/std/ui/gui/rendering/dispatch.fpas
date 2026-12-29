@@ -157,7 +157,7 @@ begin
     when Views.View.SignaturePad(const Id: string, const Style: Cap.Pad, const Change: function(
       V: Cap.Ink
     ): TMsg):
-      Capture.SignaturePad(var Frame, Id, Style, Change);
+      Capture.SignaturePad(var Frame, Scope, Id, Style, Change);
     when Views.View.MultiSelect(const Id: string, const Items: array of string, const Value: array of boolean, const Style: P.MultiStyle, const Change: function(
       V: array of boolean
     ): TMsg):

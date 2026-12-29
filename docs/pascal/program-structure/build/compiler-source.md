@@ -307,6 +307,10 @@ The build caches store their entries in the [artifact cache](#artifact-cache).
 - [session.fpas](../../../../src/fpas/compiler/compiler/output/cache/session.fpas) Stores and restores native executables for the debugger and profiler.
 - [testbuild.fpas](../../../../src/fpas/compiler/compiler/output/cache/testbuild.fpas) Saves test builds and validates cache inputs.
 
+### WebAssembly backend
+
+The [WebAssembly backend](../compiler/wasm.md) emits freestanding modules, [WASI commands](../compiler/wasi.md) and [browser programs](../compiler/web.md) directly from verified SSA.
+
 ### Native backend
 
 The [native backend](../compiler/native-backend.md) in `compiler/backend/` lowers the
@@ -341,7 +345,8 @@ resolved references, and diagnostics.
 
 - [captures.fpas](../../../../src/fpas/compiler/compiler/semantic/flow/captures.fpas) Resolves closure environments from checked references.
 - [driver.fpas](../../../../src/fpas/compiler/compiler/semantic/driver.fpas) Checks interfaces and bodies in dependency order. Registration and checking update one workspace model. The cache reader keeps serialized unit data separately.
-- [sources.fpas](../../../../src/fpas/compiler/compiler/semantic/driver/sources.fpas) Selects source files and resolves their imports.
+- [sources.fpas](../../../../src/fpas/compiler/compiler/semantic/driver/sources.fpas) selects roots and imports. [capabilities.fpas](../../../../src/fpas/compiler/compiler/semantic/driver/capabilities.fpas) checks host requirements through fresh and cached references.
+- [exports.fpas](../../../../src/fpas/compiler/compiler/semantic/driver/exports.fpas) checks explicit library export names, visibility and signatures.
 - [model.fpas](../../../../src/fpas/compiler/compiler/semantic/model.fpas) Shares empty collections across symbols and expressions. Changes to a copy leave the original snapshot intact. `ExpressionAt` sees pending writes to the active page. Call `FlushBuffers` before reading the entire table.
 - [types.fpas](../../../../src/fpas/compiler/compiler/semantic/types.fpas) Interns types and checks compatibility. The table caches scalar IDs on first use. Never carry IDs across workspace analyses.
 - [interfaces.fpas](../../../../src/fpas/compiler/compiler/semantic/declarations/interfaces.fpas) Registers declarations and resolves uses aliases.

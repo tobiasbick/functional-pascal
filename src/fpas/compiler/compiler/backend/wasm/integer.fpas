@@ -1,0 +1,172 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler/wasm.md)
+
+unit Compiler.Backend.Wasm.Integer;
+
+uses Compiler.Backend.Code.Buffer as Buffer;
+uses Compiler.Backend.Wasm.Machine as M;
+uses Compiler.Ssa.Model as Ssa;
+uses Compiler.Ssa.Opcodes as Op;
+uses Compiler.Ssa.Word as Word;
+uses Runtime.Memory as Mem;
+
+const Sign: uint64 := $8000000000000000;
+const Ones: uint64 := $FFFFFFFFFFFFFFFF;
+
+procedure Read(Out: Mem.Address; Graph: Ssa.Graph; Value: int64);
+begin
+  M.Emit(Out, $20, Graph.EntryTypes.Length() + Value);
+end procedure;
+
+// Test divisors before the engine can trap. Signed remainder permits MIN mod -1.
+public procedure Before(Out: Mem.Address; Graph: Ssa.Graph; Step: Ssa.Instruction);
+begin
+  if not (Step.Kind in [Op.IntegerDivide, Op.Modulo]) then
+    return;
+  end if;
+
+  Read(Out, Graph, Step.Inputs[1]);
+  Buffer.Byte(Out, $50);
+  M.Guard(Out, 'division by zero');
+  if (Step.Kind = Op.IntegerDivide) and (Graph.ValueTypes[Step.Destination] = Op.TypeInt64) then
+    Read(Out, Graph, Step.Inputs[0]);
+    M.I64(Out, Sign);
+    Buffer.Byte(Out, $51);
+    Read(Out, Graph, Step.Inputs[1]);
+    M.I64(Out, Ones);
+    Buffer.Byte(Out, $51);
+    Buffer.Byte(Out, $71);
+    M.Guard(Out, 'integer overflow');
+  end if;
+end procedure;
+
+procedure Multiply(Out: Mem.Address; Graph: Ssa.Graph; Step: Ssa.Instruction; Signed: boolean);
+begin
+  const A: int64 := Step.Inputs[0];
+  const B: int64 := Step.Inputs[1];
+  Read(Out, Graph, B);
+  M.I64(Out, 0);
+  Buffer.Byte(Out, $52);
+  Buffer.Byte(Out, $04);
+  Buffer.Byte(Out, $40);
+  if Signed then
+    Read(Out, Graph, Step.Destination);
+    M.I64(Out, Sign);
+    Buffer.Byte(Out, $51);
+    Read(Out, Graph, B);
+    M.I64(Out, Ones);
+    Buffer.Byte(Out, $51);
+    Buffer.Byte(Out, $71);
+    M.Guard(Out, 'integer overflow');
+  end if;
+
+  Read(Out, Graph, Step.Destination);
+  Read(Out, Graph, B);
+  Buffer.Byte(
+    Out, if Signed then
+      cast $7F as uint64
+    else
+      cast $80 as uint64
+    end if
+  );
+  Read(Out, Graph, A);
+  Buffer.Byte(Out, $52);
+  M.Guard(Out, 'integer overflow');
+  Buffer.Byte(Out, $0B);
+end procedure;
+
+// Check the normalized result word after an FPAS operation. Explicit wrapping operations bypass this check.
+public procedure After(Out: Mem.Address; Graph: Ssa.Graph; Step: Ssa.Instruction);
+begin
+  if not (Step.Kind in [Op.Add, Op.Sub, Op.Mul, Op.Neg, Op.IntegerDivide, Op.Convert]) then
+    return;
+  end if;
+  const D: int64 := Step.Destination;
+  const Kind: uint64 := Graph.ValueTypes[D];
+  if not Op.IsMachineInt(Kind) then
+    return;
+  end if;
+  const Signed: boolean := Op.IsSignedInt(Kind);
+  const Width: uint64 := Word.Width(Kind);
+  const A: int64 := Step.Inputs[0];
+  if Step.Kind = Op.Convert then
+    if Op.IsMachineInt(Graph.ValueTypes[A]) and (Signed <> Op.IsSignedInt(Graph.ValueTypes[A])) then
+      Read(Out, Graph, D);
+      M.I64(Out, 0);
+      Buffer.Byte(Out, $53);
+      M.Guard(Out, 'invalid integer conversion');
+    end if;
+  elsif Width = 64 then
+    if Step.Kind = Op.Mul then
+      Multiply(Out, Graph, Step, Signed);
+    elsif Step.Kind = Op.Neg then
+      Read(Out, Graph, A);
+      M.I64(Out, Sign);
+      Buffer.Byte(Out, $51);
+      M.Guard(Out, 'integer overflow');
+    elsif Step.Kind in [Op.Add, Op.Sub] then
+      const B: int64 := Step.Inputs[1];
+      if Signed then
+        // Addition changes both operand signs. Subtraction requires opposite input signs.
+        Read(Out, Graph, A);
+        Read(Out, Graph, D);
+        Buffer.Byte(Out, $85);
+        Read(Out, Graph, B);
+        Read(
+          Out, Graph, if Step.Kind = Op.Add then
+            D
+          else
+            A
+          end if
+        );
+        Buffer.Byte(Out, $85);
+        Buffer.Byte(Out, $83);
+        M.I64(Out, 0);
+        Buffer.Byte(Out, $53);
+      else
+        Read(
+          Out, Graph, if Step.Kind = Op.Add then
+            D
+          else
+            A
+          end if
+        );
+        Read(
+          Out, Graph, if Step.Kind = Op.Add then
+            A
+          else
+            B
+          end if
+        );
+        Buffer.Byte(Out, $54);
+      end if;
+
+      M.Guard(Out, 'integer overflow');
+    end if;
+  end if;
+
+  if Width < 64 then
+    Read(Out, Graph, D);
+    M.I64(Out, 64 - Width);
+    Buffer.Byte(Out, $86);
+    M.I64(Out, 64 - Width);
+    Buffer.Byte(
+      Out, if Signed then
+        cast $87 as uint64
+      else
+        cast $88 as uint64
+      end if
+    );
+    Read(Out, Graph, D);
+    Buffer.Byte(Out, $52);
+    M.Guard(
+      Out, if Step.Kind = Op.Convert then
+        'invalid integer conversion'
+      else
+        'integer overflow'
+      end if
+    );
+  end if;
+end procedure;
+
+end unit;
+

@@ -7,11 +7,14 @@ uses Std.Interop.C as C;
 uses Std.Ui.Gui.Host.Core as Core;
 uses Std.Ui.Gui.Host.Cui as Raw;
 
+#if target.os = 'web'
+library Memory 'cui';
+#else
 library Memory
   windows 'ucrtbase.dll';
   linux 'libc.so.6';
 end library;
-
+#endif
 function Resize(
   Address: option of cpointer of C.Char;
   Size: C.Size
@@ -188,13 +191,13 @@ public procedure ReleaseTextures(Ui: Core.Context; var Buffers: Table);
 begin
   for Item: Map.Entry of (string, Texture) in Map.Entries(Buffers.Images) do
     if Item.Value.Handle <> 0 then
-      Core.ImageDestroy(Ui, Item.Value.Handle);
+      Core.ImageDestroy(Ui, cast Item.Value.Handle as Core.NativeWord);
     end if;
   end for;
 
   for Item: Map.Entry of (string, uint64) in Map.Entries(Buffers.Photos) do
     if Item.Value <> 0 then
-      Core.ImageDestroy(Ui, Item.Value);
+      Core.ImageDestroy(Ui, cast Item.Value as Core.NativeWord);
     end if;
   end for;
 

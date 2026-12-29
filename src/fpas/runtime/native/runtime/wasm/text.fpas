@@ -1,0 +1,109 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler/wasm.md)
+
+unit Native.Runtime.Wasm.Text;
+
+uses Native.Runtime.Utf8 as Utf8;
+uses Native.Runtime.Wasm.Storage as Storage;
+uses Runtime as Rt;
+uses Runtime.Memory as Mem;
+
+// Encode Unicode scalar Code as UTF-8. Return zero for invalid input.
+@Rt.Routine
+public function Character(Code: uint64): uint64;
+begin
+  if (Code > $10FFFF) or ((Code >= $D800) and (Code <= $DFFF)) then
+    return 0;
+  end if;
+  const N: uint64 := if Code < 128 then
+    cast 1 as uint64
+  elsif Code < 2048 then
+    cast 2 as uint64
+  elsif Code < 65536 then
+    cast 3 as uint64
+  else
+    cast 4 as uint64
+  end if;
+  const Base: Mem.Address := Storage.Create(N, cast 1 as uint64, false);
+  var I: uint64 := N - 1;
+  var Rest: uint64 := Code;
+  while I > 0 do
+    Mem.StoreU8(Base, 80 + I, cast (128 or (Rest and 63)) as uint8);
+    Rest := Rest shr 6;
+    I := I - 1;
+  end while;
+  const Prefix: uint64 := case N of
+    when 2: cast 192 as uint64;
+    when 3: cast 224 as uint64;
+    when 4: cast 240 as uint64;
+    else cast 0 as uint64;
+  end case;
+  Mem.StoreU8(Base, cast 80 as uint64, cast (Prefix or Rest) as uint8);
+  return Mem.AddressBits(Base);
+end function;
+
+// Decode Count bytes from Source at Start. Wrap the string in an option when Optional is set.
+@Rt.Routine
+public function Decode(
+  Source: Mem.Address;
+  Start: uint64;
+  Count: uint64;
+  Optional: boolean
+): uint64;
+begin
+  const Text: Mem.Address := Storage.Create(Count, cast 1 as uint64, false);
+  var I: uint64 := 0;
+  while I < Count do
+    Mem.StoreU8(Text, 80 + I, Mem.LoadU8(Source, 80 + (Start + I) * 8));
+    I := I + 1;
+  end while;
+
+  if not Utf8.Valid(Storage.Data(Text), Count) then
+    if Optional then
+      return Mem.AddressBits(Storage.Create(cast 0 as uint64, cast 8 as uint64, false));
+    end if;
+
+    return 0;
+  elsif not Optional then
+    return Mem.AddressBits(Text);
+  end if;
+  const Box: Mem.Address := Storage.Create(cast 1 as uint64, cast 8 as uint64, true);
+  Mem.StoreU64(Box, cast 40 as uint64, cast 1 as uint64 shl 32);
+  Mem.StoreAddress(Box, cast 80 as uint64, Text);
+  return Mem.AddressBits(Box);
+end function;
+
+// Format Word as a decimal integer. Signed selects two's complement interpretation.
+@Rt.Routine
+public function IntegerText(Word: uint64; Signed: boolean): uint64;
+begin
+  const Negative: boolean := Signed and ((Word shr 63) <> 0);
+  var N: uint64 := if Negative then
+    (Word xor $FFFFFFFFFFFFFFFF) + 1
+  else
+    Word
+  end if;
+  var Digits: uint64 := 1;
+  var Rest: uint64 := N;
+  while Rest >= 10 do
+    Rest := Rest div 10;
+    Digits := Digits + 1;
+  end while;
+  const Sign: uint64 := if Negative then
+    cast 1 as uint64
+  else
+    cast 0 as uint64
+  end if;
+  const Size: uint64 := Digits + Sign;
+  const Base: Mem.Address := Storage.Create(Size, cast 1 as uint64, false);
+  Mem.StoreU8(Base, cast 80 as uint64, cast 45 as uint8);
+  while Digits > 0 do
+    Digits := Digits - 1;
+    Mem.StoreU8(Base, 80 + Sign + Digits, cast (48 + N mod 10) as uint8);
+    N := N div 10;
+  end while;
+
+  return Mem.AddressBits(Base);
+end function;
+
+end unit;
+

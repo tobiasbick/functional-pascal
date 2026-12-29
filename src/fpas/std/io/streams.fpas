@@ -6,8 +6,10 @@ uses Std.Bytes.Chunks as Chunks;
 uses Std.Io.Fs as Fs;
 uses Std.Io.Fs.File as File;
 uses Std.Io.Fs.Native as Bytes;
+#if target.arch = 'x86_64'
 uses Std.Io.Pipes as Pipes;
 uses Std.Process.Native as Clock;
+#endif
 uses Std.Text.Utf8 as Utf8;
 
 #if target.arch = 'x86_64'
@@ -163,6 +165,7 @@ begin
   end while;
 end function;
 
+#if target.arch = 'x86_64'
 // Read one UTF-8 line from a pipe. Keep partial byte sequences across a timeout.
 public function ReadPipeLine(
   Input: Pipes.Handle;
@@ -200,6 +203,8 @@ begin
     end if;
   end while;
 end function;
+
+#endif
 
 end unit;
 

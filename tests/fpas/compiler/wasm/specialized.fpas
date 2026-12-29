@@ -1,0 +1,459 @@
+// [Documentation](../../../../docs/pascal/program-structure/compiler/web-widgets.md)
+
+program Specialized;
+
+uses Std.Text.Format as Format;
+uses Std.Ui.Gui as Gui;
+uses Std.Ui.Gui.Ai as Ai;
+uses Std.Ui.Gui.Audio as Audio;
+uses Std.Ui.Gui.Creative as Art;
+uses Std.Ui.Gui.Feedback as Feedback;
+uses Std.Ui.Gui.Inputs as Input;
+uses Std.Ui.Gui.Layout as Layout;
+uses Std.Ui.Gui.Motion as Motion;
+uses Std.Ui.Gui.Views as Views;
+uses Std.Ui.Mvu as Mvu;
+#if target.os <> 'web'
+uses Std.Test.Gui as Driver;
+#endif
+type Model = record
+  public Page: int64 := 0;
+  public Gain: float32 := 2.0;
+  public Pan: float32 := 0.0;
+  public Voice: Audio.Playback := Audio.Playback();
+  public Muted: boolean := false;
+  public Stops: int32 := 3;
+  public Aspect: int32 := 0;
+  public Preset: int32 := 0;
+  public Seed: uint32 := 45;
+  public Locked: boolean := false;
+  public Colors: Art.Palette := Art.Palette(
+    Colors := [
+      Input.Color(Red := 255, Green := 0, Blue := 0),
+      Input.Color(Red := 0, Green := 0, Blue := 255)
+    ], Locked := [false, false], Seed := 4
+  );
+  public Ratio: float32 := 0.5;
+  public Shade: float32 := 10.0;
+  public Dismissed: boolean := false;
+  public Vote: int32 := 0;
+  public Selected: int64 := -1;
+  public Draft: string := '';
+  public Count: int64 := 0;
+  public Light: boolean := false;
+  public Playhead: float32 := 25.0;
+  public Playing: boolean := false;
+  public Position: float32 := 0.25;
+  public Tab: int64 := 0;
+end record;
+
+type Message = enum
+  Page(Index: int64);
+  AudioChange(Id: string; Value: Audio.Event);
+  Studio(Id: string; Value: Art.Event);
+  Chat(Value: Ai.Event);
+  Move(Value: Motion.Event);
+end enum;
+
+type Screen = Views.View of Message;
+
+type Change = Mvu.Transition of (Model, Message, boolean);
+
+function Number(Value: int64): string;
+begin
+  return Format.Int64(Value, Format.Radix.Decimal);
+end function;
+
+function Update(State: Model; Msg: Message): Change;
+begin
+  var Next: Model := State;
+  case Msg of
+    when Message.Page(const Index: int64):
+      Next.Page := Index;
+    when Message.AudioChange(const Id: string, const Event: Audio.Event):
+      case Event of
+        when Audio.Event.Adjust(const V: float32):
+          if Id = 'gain' then
+            Next.Gain := V;
+          else
+            Next.Pan := V;
+          end if;
+        when Audio.Event.Player(const P: Audio.Playback):
+          Next.Voice := P;
+        when Audio.Event.Mute(const V: boolean):
+          Next.Muted := V;
+        when Audio.Event.Seek(const V: float32):
+          Next.Position := V;
+        when Audio.Event.EndCall:
+          null;
+        when Audio.Event.Navigate(_, _):
+          null;
+        when Audio.Event.Sample(_):
+          null;
+      end case;
+    when Message.Studio(const Id: string, const Event: Art.Event):
+      case Event of
+        when Art.Event.Chosen(const I: int32, _):
+          if Id = 'steps' then
+            Next.Stops := I;
+          elsif Id = 'shape' then
+            Next.Aspect := I;
+          else
+            Next.Preset := I;
+          end if;
+        when Art.Event.Adjusted(const V: float32, _):
+          if Id = 'mix' then
+            Next.Ratio := V;
+          else
+            Next.Shade := V;
+          end if;
+        when Art.Event.Seeded(const V: uint32, const L: boolean, _):
+          Next.Seed := V;
+          Next.Locked := L;
+        when Art.Event.Recolored(const P: Art.Palette, _):
+          Next.Colors := P;
+        when Art.Event.Removed:
+          Next.Dismissed := true;
+        when Art.Event.Canvas(_):
+          null;
+      end case;
+    when Message.Chat(const Event: Ai.Event):
+      case Event of
+        when Ai.Event.Select(const I: int64):
+          Next.Selected := I;
+        when Ai.Event.React(const R: Ai.Response):
+          Next.Vote := R.Vote;
+        when Ai.Event.Compose(const Edit: Ai.Edit):
+          if Edit.Send then
+            Next.Draft := '';
+            Next.Count := State.Count + 1;
+          else
+            Next.Draft := Edit.Draft;
+          end if;
+        when Ai.Event.Tick(_):
+          null;
+      end case;
+    when Message.Move(const Event: Motion.Event):
+      case Event of
+        when Motion.Event.Switch(const On: boolean):
+          Next.Light := On;
+        when Motion.Event.Player(const T: Motion.Transport):
+          Next.Playing := T.Playing;
+          Next.Playhead := T.Position;
+        when Motion.Event.Seek(const V: float32):
+          Next.Position := V;
+        when Motion.Event.Select(const I: int64):
+          Next.Tab := I;
+        when Motion.Event.Complete:
+          null;
+      end case;
+  end case;
+
+  return Change(Model := Next);
+end function;
+
+function Sound(State: Model): Screen;
+  function Control(Id: string; Value: Audio.Item): Screen;
+    function Adjust(V: Audio.Event): Message;
+    begin
+      return Message.AudioChange(Id, V);
+    end function;
+
+  begin
+    return Screen.Audio(Audio.Scene(Id := Id, Content := Value, Changed := Some(Adjust)));
+  end function;
+
+begin
+  const Levels: array of float32 := [0.2, 0.5, 0.1, 0.7, 0.8, 0.3];
+  return Screen.Column(
+    [
+      Control(
+        'gain', Audio.Item.Knob(
+          Audio.Dial(
+            Range := Audio.Control(
+              Value := State.Gain,
+              Minimum := 0.0, Maximum := 10.0, Step := 1.0, Label := 'Gain', UnitText := 'dB'
+            )
+          )
+        )
+      ),
+      Control(
+        'pan', Audio.Item.Fader(
+          Audio.Track(
+            Range := Audio.Control(
+              Value := State.Pan,
+              Minimum := -5.0, Maximum := 5.0, Step := 1.0, Label := 'Pan'
+            ), Horizontal := true
+          )
+        )
+      ),
+      Control(
+        'fixed', Audio.Item.Knob(
+          Audio.Dial(
+            Range := Audio.Control(
+              Value := 4.0,
+              Minimum := 0.0, Maximum := 10.0, Disabled := true, Label := 'Fixed'
+            )
+          )
+        )
+      ),
+      Screen.Audio(
+        Audio.Scene(
+          Id := 'output', Content := Audio.Item.LevelMeter(
+            Audio.Meter(Levels := [0.5, 1.0], Horizontal := true)
+          )
+        )
+      ),
+      Control(
+        'clip', Audio.Item.VoiceWave(
+          Audio.Wave(
+            Data := Audio.Signal(Levels := Levels),
+            Clip := true, Progress := Some(State.Position)
+          )
+        )
+      ),
+      Control(
+        'note',
+        Audio.Item.VoiceNote(Audio.Note(Levels := Levels, Duration := 24.0, Player := State.Voice))
+      ),
+      Control(
+        'call', Audio.Item.VoiceSession(
+          Audio.Session(
+            State := Audio.VoiceState.Idle,
+            Data := Audio.Signal(Levels := Levels), Muted := Some(State.Muted), Label := 'Meeting'
+          )
+        )
+      )
+    ]
+  );
+end function;
+
+function Studio(State: Model): Screen;
+  function Control(Id: string; Label: string; Value: Art.Item): Screen;
+    function Adjust(V: Art.Event): Message;
+    begin
+      return Message.Studio(Id, V);
+    end function;
+
+  begin
+    return Screen.Creative(
+      Art.Scene(Id := Id, Label := Label, Content := Value, Changed := Adjust)
+    );
+  end function;
+
+begin
+  return Screen.Column(
+    [
+      Control('steps', 'Stops', Art.Item.Steps(State.Stops, 1, 7, Art.Tool())),
+      Control('mix', 'Dry', Art.Item.Ratio('Wet', State.Ratio, Feedback.Tone.Info)),
+      Control(
+        'shade', 'Hue', Art.Item.Gradient(
+          Art.Track.Hue, State.Shade, 0.0, 100.0, 1.0,
+          State.Colors.Colors[0], false, Art.Tool()
+        )
+      ),
+      Control('shape', 'Aspect', Art.Item.Aspect(State.Aspect, true)),
+      Control('choice', 'Preset', Art.Item.Options(['Small', 'Large'], State.Preset, Art.Tool())),
+      Control('palette', 'Palette', Art.Item.Strip(State.Colors, 'Palette')),
+      Control('seed', 'Seed', Art.Item.Seed(State.Seed, State.Locked, '')),
+      if State.Dismissed then
+        Screen.Text('Removed')
+      else
+        Control('status', 'Done', Art.Item.Tag(Art.Status.Success, true, true))
+      end if
+    ]
+  );
+end function;
+
+function Conversation(State: Model): Screen;
+  function Adjust(V: Ai.Event): Message;
+  begin
+    return Message.Chat(V);
+  end function;
+
+  function Part(Id: string; Content: Ai.Item): Screen;
+  begin
+    return Screen.Ai(Ai.Scene(Id := Id, Content := Content, Changed := Some(Adjust)));
+  end function;
+
+begin
+  const Guide: Ai.Source := Ai.Source(Title := 'Guide', Url := 'https://example.org/');
+  return Screen.Column(
+    [
+      Screen.Text('Selected ' + Number(State.Selected) + ' Sent ' + Number(State.Count)),
+      Part(
+        'plan',
+        Ai.Item.AgentPlan(
+          'Build',
+          [Ai.Step(Title := 'Read', State := Ai.Status.Done), Ai.Step(Title := 'Run')]
+        )
+      ),
+      Part('status', Ai.Item.AgentStatus('Complete', Ai.Status.Done, 1.0, '')),
+      Part(
+        'tool',
+        Ai.Item.ToolCall(
+          Ai.Tool(Name := 'Inspect', Input := 'Sample input', State := Ai.Status.Done)
+        )
+      ),
+      Screen.Ai(
+        Ai.Scene(
+          Id := 'notes', Content := Ai.Item.Reasoning(false, 1.0, 'Notes'),
+          Children := [Screen.Text('Expanded notes')]
+        )
+      ),
+      Part('sources', Ai.Item.SourceList([Guide])),
+      Part('reference', Ai.Item.Citation(3, Guide)),
+      Part('capacity', Ai.Item.ContextMeter(42.0, 100.0, [], 'tokens')),
+      Part('reactions', Ai.Item.ResponseActions(Ai.Actions(Vote := State.Vote))),
+      Part(
+        'suggest',
+        Ai.Item.PromptSuggestions(
+          [Ai.Suggestion(Title := 'Explain'), Ai.Suggestion(Title := 'Check')],
+          2
+        )
+      ),
+      Part(
+        'prompt',
+        Ai.Item.ChatComposer(
+          Ai.Composer(Draft := State.Draft, Placeholder := 'Ask', Capacity := 256, Mic := true)
+        )
+      )
+    ]
+  );
+end function;
+
+function Transport(State: Model): Screen;
+  function Adjust(V: Motion.Event): Message;
+  begin
+    return Message.Move(V);
+  end function;
+
+  function Part(Id: string; Content: Motion.Item): Screen;
+  begin
+    return Screen.Motion(Motion.Scene(Id := Id, Content := Content, Changed := Some(Adjust)));
+  end function;
+
+begin
+  return Screen.Column(
+    [
+      Part(
+        'light',
+        Motion.Item.ControlTile(Motion.Tile(Label := 'Light', On := State.Light, Detail := 'Desk'))
+      ),
+      Part(
+        'song', Motion.Item.NowPlaying(
+          Motion.Track(
+            Title := 'Recording', Artist := 'Studio',
+            Duration := 100.0, Position := State.Playhead, Playing := State.Playing
+          )
+        )
+      ),
+      Part(
+        'scrub',
+        Motion.Item.Waveform(
+          Motion.Signal(Peaks := [0.2, 0.5, 0.1, 0.9], Progress := Some(State.Position))
+        )
+      ),
+      Part(
+        'sections', Motion.Item.TabBar(
+          [
+            Motion.Shortcut(Icon := #57536, Label := 'Music'),
+            Motion.Shortcut(Icon := #57559, Label := 'Books')
+          ], State.Tab, Layout.Extent.Fill, false
+        )
+      )
+    ]
+  );
+end function;
+
+function Describe(State: Model): Screen;
+  function Page(Index: int64): Message;
+  begin
+    return Message.Page(Index);
+  end function;
+
+begin
+  return Screen.Tabs(
+    'pages', ['Sound', 'Studio', 'Conversation', 'Player'], State.Page, Page,
+    case State.Page of
+      when 0: Sound(State);
+      when 1: Studio(State);
+      when 2: Conversation(State);
+      else Transport(State);
+    end case
+  );
+end function;
+
+procedure Notify(State: Model; Request: Mvu.HostRequest of boolean);
+begin
+  discard State;
+  discard Request;
+end procedure;
+
+#if target.os = 'web'
+var Session: Mvu.Session of (Model, Message, boolean, boolean) := Mvu.Start(
+  Model(),
+  Update,
+  Notify,
+  32
+);
+var Pending: array of Message := [];
+#else
+function Trace(var Host: Driver.Driver): Model;
+  procedure Frame(var Window: Driver.Driver; var State: Model; Inputs: array of Driver.Input);
+  begin
+    const Shot: Driver.Snapshot of Message := Driver.Step(
+      var Window,
+      Describe(State),
+      Inputs,
+      0.016
+    );
+    if Shot.Failure is Some(_) then
+      panic(Shot.Failure.Unwrap());
+    end if;
+
+    for Msg: Message in Shot.Messages do
+      State := Update(State, Msg).Model;
+    end for;
+  end procedure;
+
+  procedure Key(var Window: Driver.Driver; var State: Model; Name: string; Code: int32);
+  begin
+    Frame(var Window, var State, []);
+    if Name <> '' then
+      Frame(var Window, var State, [Driver.Input.Focus(Name, -1)]);
+    end if;
+
+    Frame(
+      var Window,
+      var State,
+      [Driver.Input.Keyboard(Code, true, 0), Driver.Input.Keyboard(Code, false, 0)]
+    );
+  end procedure;
+
+begin
+  var State: Model := Model();
+  Key(var Host, var State, 'gain', 8);
+  Key(var Host, var State, 'pan', 12);
+  State.Page := 1;
+  Key(var Host, var State, 'steps', 8);
+  State.Page := 2;
+  Frame(var Host, var State, []);
+  State.Page := 3;
+  Key(var Host, var State, 'light', 2);
+  return State;
+end function;
+#endif
+begin
+#if target.os = 'web'
+  Gui.Step(var Session, Describe, var Pending);
+#else
+  const State: Model := Driver.Run(720.0, 900.0, Trace);
+  if (State.Gain <> 3.0) or (State.Pan <> 5.0) or (State.Stops <> 4) or not State.Light then
+    panic('Specialized controls');
+  end if;
+#endif
+end;
+
+end program;
+

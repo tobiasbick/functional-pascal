@@ -1,0 +1,225 @@
+// [Documentation](../../../../../../docs/pascal/std/ui/gui/browser-files.md)
+
+unit Std.Ui.Gui.Files.Web;
+
+#if target.os = 'web'
+uses Std.Interop.C as C;
+uses Std.Text.Strings as Strings;
+uses Std.Ui.Window.Web as Window;
+
+library Browser 'cui';
+
+// Maximum byte count for one browser read or save.
+public const MaxBytes: int64 := 4194304;
+
+// One file operation for the browser session.
+public type Request = enum
+  // Read the file at Path in the current selection.
+  Read(Path: string);
+  // Offer Data for export. Use the last component of Path as the suggested name.
+  Save(Path: string; Data: array of uint8);
+end enum;
+
+// Recoverable outcomes of a file request.
+public type Failure = enum
+  // The user dismissed the save prompt.
+  Cancelled;
+  // The host or browser denied the operation.
+  Denied;
+  // The selection changed or the requested file does not exist.
+  Unavailable;
+  // The path has an invalid component or exceeds the CUI path limit.
+  InvalidPath;
+  // The input or output exceeds MaxBytes.
+  TooLarge;
+  // The browser failed to read, download or write the data.
+  Io;
+end enum;
+
+// Completion of the single outstanding file operation.
+public type Reply = enum
+  // The selected file contains Data, including any zero bytes.
+  Loaded(Data: array of uint8);
+  // The browser closed the chosen file after writing all bytes.
+  Saved;
+  // The browser received a download request. It does not report disk completion.
+  DownloadRequested;
+  // The operation failed for Reason.
+  Failed(Reason: Failure);
+end enum;
+
+// A file or folder in the current selection. File names exclude the parent path.
+public type Entry = record
+  // Name in the selected folder.
+  public Name: string;
+  // True for a directory with selected descendants.
+  public Folder: boolean;
+  // File length in bytes, or zero for a folder.
+  public Size: uint64;
+  // Last modification time in Unix seconds, or zero for a folder.
+  public Modified: int64;
+end record;
+
+@C.Layout
+type Row = record
+  Name: cpointer of C.Char;
+  Folder: boolean;
+  Size: uint64;
+  Modified: int64;
+end record;
+
+function List(
+  User: option of cpointer of C.Untyped;
+  Path: cpointer of C.Char;
+  Rows: cpointer of Row;
+  Capacity: int32;
+  Names: cpointer of C.Char;
+  Bytes: C.Size;
+  Hidden: boolean
+): int32 external Browser name 'cui_web_file_list';
+
+// Return the direct children of Path in the browser selection or None for an unknown folder.
+// Hidden includes dot names. Listing names does not grant access to file contents.
+public function Entries(Path: string; Hidden: boolean): option of array of Entry;
+begin
+  if (Path.ToUtf8Bytes().Length() >= 1024) or (Strings.IndexOf(Path, #0) is Some(_)) then
+    return None;
+  end if;
+
+  using const Folder: C.Block of C.Char := C.TextBlock(Path);
+  using const Names: C.Block of C.Char := C.Allocate(65535);
+  using const Rows: C.Block of Row := C.Allocate(1024);
+  const Count: int32 := List(
+    None, Folder.Address(), Rows.Address(), cast Rows.Count() as int32, Names.Address(),
+    C.ToSize(Names.Count()), Hidden
+  );
+  if (Count < 0) or (cast Count as int64 > Rows.Count()) then
+    return None;
+  end if;
+
+  const Base: cpointer of Row := Rows.Address();
+  return Some(
+    array.Generate(
+      cast Count as int64, function(Index: int64): Entry begin
+        const Item: Row := C.Load(C.Offset(Base, Index));
+        return Entry(
+          Name := C.CopyText(Item.Name),
+          Folder := Item.Folder,
+          Size := Item.Size,
+          Modified := Item.Modified
+        );
+      end function
+    )
+  );
+end function;
+
+function Start(
+  Save: boolean;
+  Name: cpointer of C.Char;
+  Length: int32;
+  Data: option of cpointer of uint8;
+  Count: int32
+): boolean external Browser name 'cui_web_file_start';
+
+function Receive(
+  Data: option of cpointer of uint8;
+  Capacity: int32
+): int32 external Browser name 'cui_web_file_receive';
+
+function Send(Save: boolean; Path: string; Data: array of uint8): boolean;
+begin
+  // Pass explicit lengths so a NUL cannot redirect an operation to a prefix.
+  using const Name: C.Block of C.Char := C.TextBlock(
+    if Path.Length() <= 1023 then
+      Path
+    else
+      ''
+    end if
+  );
+  const Length: int32 := cast (Name.Count() - 1) as int32;
+  const Count: int64 := Data.Length();
+  if Count > MaxBytes then
+    return Start(Save, Name.Address(), Length, None, cast (MaxBytes + 1) as int32);
+  elsif Count = 0 then
+    return Start(Save, Name.Address(), Length, None, 0);
+  end if;
+
+  using const Buffer: C.Block of uint8 := C.Allocate(Count);
+  for I: int64 := 0 to Count - 1 do
+    Buffer.Store(I, Data[I]);
+  end for;
+
+  return Start(Save, Name.Address(), Length, Some(Buffer.Address()), cast Count as int32);
+end function;
+
+// Submit Task from the UI host callback. Return false when a request or its reply still occupies the session.
+public function Submit(Task: Request): boolean;
+begin
+  case Task of
+    when Request.Read(const Path: string):
+      return Send(false, Path, []);
+    when Request.Save(const Path: string, const Data: array of uint8):
+      return Send(true, Path, Data);
+  end case;
+end function;
+
+function CopyData(Count: int32): Reply;
+requires (Count >= 0) and (cast Count as int64 <= MaxBytes);
+begin
+  if Count = 0 then
+    return Reply.Loaded([]);
+  end if;
+
+  const Size: int64 := cast Count as int64;
+  using const Buffer: C.Block of uint8 := C.Allocate(Size);
+  if Receive(Some(Buffer.Address()), Count) <> Count then
+    return Reply.Failed(Failure.Io);
+  end if;
+
+  const Base: cpointer of uint8 := Buffer.Address();
+  const Data: array of uint8 := array.Generate(
+    Size,
+    function(Index: int64): uint8 begin
+      return C.Load(C.Offset(Base, Index));
+    end function
+  );
+  return Reply.Loaded(Data);
+end function;
+
+// Return the next reply once, before Gui.Step draws the frame. Return None outside a frame or while waiting.
+public function Take(): option of Reply;
+begin
+  if Window.Phase() <> 2 then
+    return None;
+  end if;
+
+  const Code: int32 := Receive(None, 0);
+  case Code of
+    when -1:
+      return None;
+    when -2:
+      return Some(Reply.Saved);
+    when -3:
+      return Some(Reply.DownloadRequested);
+    when -4:
+      return Some(Reply.Failed(Failure.Cancelled));
+    when -5:
+      return Some(Reply.Failed(Failure.Denied));
+    when -6:
+      return Some(Reply.Failed(Failure.Unavailable));
+    when -7:
+      return Some(Reply.Failed(Failure.InvalidPath));
+    when -8:
+      return Some(Reply.Failed(Failure.TooLarge));
+    else
+      if (Code < 0) or (cast Code as int64 > MaxBytes) then
+        return Some(Reply.Failed(Failure.Io));
+      end if;
+
+      return Some(CopyData(Code));
+  end case;
+end function;
+#endif
+
+end unit;
+

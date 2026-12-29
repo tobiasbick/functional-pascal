@@ -1,0 +1,68 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler/wasm.md)
+
+unit Compiler.Backend.Wasm.Binary;
+
+uses Compiler.Backend.Code.Buffer as Buffer;
+uses Runtime.Memory as Mem;
+
+// Append an unsigned LEB128 index or length to Out. Reject values outside the u32 range.
+public procedure Index(Out: Mem.Address; Value: int64);
+begin
+  if (Value < 0) or (Value > 4294967295) then
+    Buffer.Fail(Out);
+    return;
+  end if;
+  var Rest: uint64 := cast Value as uint64;
+  while Rest >= 128 do
+    Buffer.Byte(Out, (Rest and 127) or 128);
+    Rest := Rest shr 7;
+  end while;
+
+  Buffer.Byte(Out, Rest);
+end procedure;
+
+// Append the shortest signed LEB128 representation of the 64-bit pattern Bits to Out.
+public procedure IntegerBits(Out: Mem.Address; Bits: uint64);
+begin
+  var Rest: uint64 := Bits;
+  const Negative: boolean := (Bits shr 63) <> 0;
+  while true do
+    const Part: uint64 := Rest and 127;
+    Rest := Rest shr 7;
+    if Negative then
+      Rest := Rest or cast $FE00000000000000 as uint64;
+    end if;
+
+    if ((Rest = 0) and (Part < 64)) or ((Rest = cast $FFFFFFFFFFFFFFFF as uint64) and (Part >=
+      64))
+    then
+      Buffer.Byte(Out, Part);
+      return;
+    end if;
+
+    Buffer.Byte(Out, Part or 128);
+  end while;
+end procedure;
+
+// Append a length and its bytes to Out. Clear Payload for reuse after copying.
+public procedure Sized(Out: Mem.Address; Payload: Mem.Address);
+begin
+  if Buffer.Failed(Payload) then
+    Buffer.Fail(Out);
+    return;
+  end if;
+
+  Index(Out, cast Buffer.Length(Payload) as int64);
+  discard Buffer.AppendFrom(Out, Buffer.Data(Payload), Buffer.Length(Payload));
+  Buffer.Truncate(Payload, cast 0 as uint64);
+end procedure;
+
+// Write section Id with Payload to Out and clear Payload.
+public procedure Section(Out: Mem.Address; Id: uint64; Payload: Mem.Address);
+begin
+  Buffer.Byte(Out, Id);
+  Sized(Out, Payload);
+end procedure;
+
+end unit;
+

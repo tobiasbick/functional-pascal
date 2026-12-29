@@ -8,7 +8,11 @@ uses Native.Runtime.Numbers.DecimalCast as DecimalCast;
 uses Native.Runtime.Numbers.Ordering as Ordering;
 uses Native.Runtime.Numbers.Real as Real;
 uses Native.Runtime.Numbers.Representation as Storage;
+#if target.arch = 'wasm32'
+uses Native.Runtime.Wasm.Objects as Objects;
+#else
 uses Native.Runtime.Objects as Objects;
+#endif
 uses Native.Runtime.WideBits as Words;
 uses Native.Runtime.WideInteger as Wide;
 uses Runtime as Rt;
@@ -167,6 +171,7 @@ begin
   end if;
 end function;
 
+#if target.arch = 'x86_64'
 @Rt.Routine
 function Binary32(Opcode: uint64; Left: uint64; Right: uint64): uint64;
 begin
@@ -191,6 +196,7 @@ begin
   return Bits;
 end function;
 
+#endif
 // Perform arithmetic, conversion, or comparison in Heap using the entry's word arguments.
 @Rt.Entry('managed_number')
 @Rt.Routine
@@ -214,6 +220,7 @@ begin
 
   const Left: uint64 := Mem.LoadU64(Arguments, cast 16 as uint64);
   const Right: uint64 := Mem.LoadU64(Arguments, cast 24 as uint64);
+#if target.arch = 'x86_64'
   if Format = Layout.TypeFloat32 and (Mem.Sse32(
     0, cast 0 as uint64, cast 0 as uint64
   ) and cast 65472 as uint64) = cast 8064 as uint64
@@ -221,6 +228,7 @@ begin
     return Binary32(Opcode, Left, Right);
   end if;
 
+#endif
   const Integer: boolean := Format < Layout.TypeFloat16;
   if Integer and (Opcode = cast 2 as uint64 or Opcode = cast 17 as uint64) then
     return AddWide(

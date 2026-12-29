@@ -13,6 +13,14 @@ that matches the task. The `examples` can refer to files outside the current dir
 For a single file, give `fpas build` an output path. The compiler uses the exact filename you supply.
 Run the executable directly or use `fpas run main.fpas`.
 Development builds can reuse checked standard units and native code from the SDK.
+For [WebAssembly checks](../program-structure/cli/cli.md#webassembly-checks), pass `--target freestanding-wasm32`, `--target wasi-wasm32` or `--target web-wasm32` to `check`.
+The compiler reads SDK sources and separates cached results by target.
+Use `build --target freestanding-wasm32` for [programs and libraries](../program-structure/compiler/wasm.md).
+Add `--simd128` to `check` and `build` for the [SIMD128 profile](../program-structure/compiler/wasm.md#simd128).
+For GPU presentation, pass `{renderer:'webgl2'}` to [mount](../program-structure/compiler/web.md#select-a-renderer).
+Repeat `--export Unit.Function` to select public `int32` functions in one units project.
+Use `build --target wasi-wasm32` for [WASI commands](../program-structure/compiler/wasi.md).
+Use `build --target web-wasm32` with the [browser files](../program-structure/compiler/web.md) from the SDK's `web/` directory.
 Use `--release` for whole-program optimization.
 
 Check a [typed kernel](fpasm.md) with `fpas check search.fpasm`. Build the importing program.

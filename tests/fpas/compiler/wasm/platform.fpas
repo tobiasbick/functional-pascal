@@ -1,0 +1,23 @@
+// [Documentation](../../../../docs/pascal/program-structure/compiler/wasi.md)
+
+program Platform;
+
+uses Std.Process as Process;
+
+begin
+#if target.os = 'wasi'
+  if Process.Platform() <> 'wasi' then
+    panic('expected wasi');
+  end if;
+#elsif target.os = 'freestanding'
+  if Process.Platform() <> 'freestanding' then
+    panic('expected freestanding');
+  end if;
+#else
+  panic('unexpected target');
+#endif
+  Process.SetExitCode(42);
+end;
+
+end program;
+

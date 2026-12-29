@@ -1,0 +1,97 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler/wasi.md)
+
+unit Native.Runtime.Wasi.Metadata;
+
+uses Native.Runtime.Wasi.Paths as Paths;
+uses Native.Runtime.Wasi.Values as Values;
+uses Native.Runtime.Wasm.Storage as Storage;
+uses Runtime as Rt;
+uses Runtime.Memory as Mem;
+
+library Preview 'wasi_snapshot_preview1';
+
+@Rt.Routine
+function Info(
+  Base: uint32;
+  Flags: uint32;
+  Path: Mem.Address;
+  Length: uint32;
+  Output: Mem.Address
+): uint32 external Preview name 'path_filestat_get';
+
+@Rt.Routine
+procedure Timestamp(Data: Mem.Address; Offset: uint64; Nanos: uint64);
+begin
+  Mem.StoreU64(Data, Offset, cast 1 as uint64);
+  Mem.StoreU64(Data, Offset + 8, Nanos div 1000000000);
+  Mem.StoreU64(Data, Offset + 16, Nanos mod 1000000000);
+end procedure;
+
+@Rt.Routine
+function Inspect(Base: uint64; Follow: uint64; Path: Mem.Address; Length: uint64): uint64;
+begin
+  const Output: Mem.Address := Mem.Stack(64);
+  const Code: uint32 := Info(
+    cast Base as uint32,
+    cast Follow as uint32,
+    Path,
+    cast Length as uint32,
+    Output
+  );
+  if Code <> 0 then
+    return Values.Failure(cast Code as uint64);
+  end if;
+  const Raw: Mem.Address := Storage.Create(cast 20 as uint64, cast 8 as uint64, false);
+  const Data: Mem.Address := Storage.Data(Raw);
+  Mem.Zero(Data, cast 160 as uint64);
+  const Kind: uint64 := case Mem.LoadU8(Output, cast 16 as uint64) of
+    when 4: cast 0 as uint64;
+    when 3: cast 1 as uint64;
+    when 7: cast 2 as uint64;
+    else cast 3 as uint64;
+  end case;
+  Mem.StoreU64(Data, cast 0 as uint64, Kind);
+  Mem.StoreU64(Data, cast 8 as uint64, Mem.LoadU64(Output, cast 32 as uint64));
+  Mem.StoreU64(Data, cast 24 as uint64, cast 1 as uint64);
+  Mem.StoreU64(Data, cast 32 as uint64, Mem.LoadU64(Output, cast 0 as uint64));
+  Mem.StoreU64(Data, cast 40 as uint64, Mem.LoadU64(Output, cast 8 as uint64));
+  Mem.StoreU64(Data, cast 56 as uint64, Mem.LoadU64(Output, cast 24 as uint64));
+  Timestamp(Data, cast 64 as uint64, Mem.LoadU64(Output, cast 48 as uint64));
+  Timestamp(Data, cast 88 as uint64, Mem.LoadU64(Output, cast 40 as uint64));
+  Timestamp(Data, cast 112 as uint64, Mem.LoadU64(Output, cast 56 as uint64));
+  return Values.Success(Mem.AddressBits(Raw), true);
+end function;
+
+// Return metadata for Path in a preopen. Follow selects final link traversal.
+@Rt.Routine
+public function Stat(Path: Mem.Address; Follow: uint64): uint64;
+begin
+  const Work: Mem.Address := Mem.Stack(24);
+  const Code: uint64 := Paths.Resolve(Path, Work);
+  if Code <> 0 then
+    return Values.Failure(Code);
+  end if;
+
+  return Inspect(
+    Mem.LoadU64(Work, cast 0 as uint64),
+    Follow,
+    Mem.LoadAddress(Work, cast 8 as uint64),
+    Mem.LoadU64(Work, cast 16 as uint64)
+  );
+end function;
+
+// Return metadata for Relative below Base without following a final link.
+@Rt.Routine
+public function RootStat(Base: Mem.Address; Relative: Mem.Address): uint64;
+begin
+  const Data: Mem.Address := Storage.Data(Relative);
+  const Length: uint64 := Mem.LoadU64(Relative, cast 16 as uint64);
+  if not Paths.Valid(Data, Length) then
+    return Values.Failure(cast 76 as uint64);
+  end if;
+
+  return Inspect(Mem.LoadU64(Base, cast 80 as uint64), cast 0 as uint64, Data, Length);
+end function;
+
+end unit;
+

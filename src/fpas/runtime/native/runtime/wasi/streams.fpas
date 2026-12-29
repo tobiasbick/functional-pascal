@@ -1,0 +1,148 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler/wasi.md)
+
+unit Native.Runtime.Wasi.Streams;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Wasi.Values as Values;
+uses Native.Runtime.Wasm.Storage as Storage;
+uses Runtime as Rt;
+uses Runtime.Memory as Mem;
+
+library Preview 'wasi_snapshot_preview1';
+
+@Rt.Routine
+function WriteFd(
+  Fd: uint32;
+  Vectors: Mem.Address;
+  Count: uint32;
+  Written: Mem.Address
+): uint32 external Preview name 'fd_write';
+
+@Rt.Routine
+function ReadFd(
+  Fd: uint32;
+  Vectors: Mem.Address;
+  Count: uint32;
+  Received: Mem.Address
+): uint32 external Preview name 'fd_read';
+
+// Read at most Limit bytes from Fd into Block. Store the count at Received and return the WASI status.
+@Rt.Routine
+public function Read(Fd: uint64; Block: Mem.Address; Limit: uint64; Received: Mem.Address): uint64;
+begin
+  const Work: Mem.Address := Mem.Stack(8);
+  Mem.StoreU64(Work, cast 0 as uint64, Mem.AddressBits(Block) or (Limit shl 32));
+  Mem.StoreU64(Received, cast 0 as uint64, cast 0 as uint64);
+  const Code: uint32 := ReadFd(cast Fd as uint32, Work, cast 1 as uint32, Received);
+  if (Code = 0) and (Mem.LoadU64(Received, cast 0 as uint64) > Limit) then
+    return 29;
+  end if;
+
+  return cast Code as uint64;
+end function;
+
+@Rt.Routine
+function Send(Fd: uint64; Data: Mem.Address; Length: uint64; Written: Mem.Address): uint64;
+begin
+  const Work: Mem.Address := Mem.Stack(8);
+  Mem.StoreU64(Work, cast 0 as uint64, Mem.AddressBits(Data) or (Length shl 32));
+  Mem.StoreU64(Written, cast 0 as uint64, cast 0 as uint64);
+  const Code: uint32 := WriteFd(cast Fd as uint32, Work, cast 1 as uint32, Written);
+  const Count: uint64 := Mem.LoadU64(Written, cast 0 as uint64);
+  if (Code = 0) and ((Count = 0) or (Count > Length)) then
+    return 29;
+  end if;
+
+  return cast Code as uint64;
+end function;
+
+// Write Length bytes from Data to Fd. Return the WASI error or zero after all bytes.
+@Rt.Routine
+public function Write(Fd: uint64; Data: Mem.Address; Length: uint64): uint64;
+begin
+  const Written: Mem.Address := Mem.Stack(8);
+  var Offset: uint64 := 0;
+  while Offset < Length do
+    const Code: uint64 := Send(Fd, Addressing.At(Data, Offset), Length - Offset, Written);
+    if Code <> 0 then
+      return Code;
+    end if;
+
+    Offset := Offset + Mem.LoadU64(Written, cast 0 as uint64);
+  end while;
+
+  return 0;
+end function;
+
+// Return a borrowed standard stream for Mode. Path must be empty.
+@Rt.Routine
+public function Open(Path: Mem.Address; Mode: uint64): uint64;
+begin
+  if Mem.LoadU64(Path, cast 16 as uint64) = 0 then
+    if Mode = 6 then
+      return Values.Handle(cast 0 as uint64, false);
+    elsif (Mode = 16) or (Mode = 17) then
+      return Values.Handle(Mode - 15, false);
+    end if;
+  end if;
+
+  return Values.Failure(cast 76 as uint64);
+end function;
+
+// Pack up to 64 KiB from Bytes and report the byte count written through Handle.
+@Rt.Routine
+public function WriteChunk(Handle: Mem.Address; Bytes: Mem.Address): uint64;
+begin
+  const Size: uint64 := Mem.LoadU64(Bytes, cast 16 as uint64);
+  const Count: uint64 := if Size > 65536 then
+    cast 65536 as uint64
+  else
+    Size
+  end if;
+  if Count = 0 then
+    return Values.Success(cast 0 as uint64, false);
+  end if;
+  const Block: Mem.Address := Mem.Allocate(Count);
+  var I: uint64 := 0;
+  while I < Count do
+    Mem.StoreU8(Block, I, Mem.LoadU8(Bytes, 80 + I * 8));
+    I := I + 1;
+  end while;
+  const Written: Mem.Address := Mem.Stack(8);
+  const Status: uint64 := Send(Mem.LoadU64(Handle, cast 80 as uint64), Block, Count, Written);
+  Mem.Free(Block);
+  if Status <> 0 then
+    return Values.Failure(Status);
+  end if;
+
+  return Values.Success(Mem.LoadU64(Written, cast 0 as uint64), false);
+end function;
+
+// Read at most Limit bytes through Handle. An empty successful array means EOF.
+@Rt.Routine
+public function ReadChunk(Handle: Mem.Address; Limit: uint64): uint64;
+begin
+  if (Limit = 0) or (Limit > 65536) then
+    return Values.Failure(cast 61 as uint64);
+  end if;
+  const Block: Mem.Address := Mem.Allocate(Limit);
+  const Work: Mem.Address := Mem.Stack(8);
+  const Status: uint64 := Read(Mem.LoadU64(Handle, cast 80 as uint64), Block, Limit, Work);
+  if Status <> 0 then
+    Mem.Free(Block);
+    return Values.Failure(Status);
+  end if;
+  const Count: uint64 := Mem.LoadU64(Work, cast 0 as uint64);
+  const Bytes: Mem.Address := Storage.Create(Count, cast 8 as uint64, false);
+  var I: uint64 := 0;
+  while I < Count do
+    Mem.StoreU64(Bytes, 80 + I * 8, cast Mem.LoadU8(Block, I) as uint64);
+    I := I + 1;
+  end while;
+
+  Mem.Free(Block);
+  return Values.Success(Mem.AddressBits(Bytes), true);
+end function;
+
+end unit;
+

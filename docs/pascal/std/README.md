@@ -71,7 +71,11 @@ Build and run the [standard library examples](../../../examples/std/README.md). 
 | [Std.Diagnostics.Trace](diagnostics/trace.md) | Track monotonic trace spans with nonzero IDs and explicit task context |
 | [Std.Encoding.Base32](encoding/base32.md) | Encode and decode RFC 4648 Base32 in chunks |
 | [Std.Encoding.Base64](encoding/base64.md) | Encode and decode Base64 in chunks |
+| [Std.Encoding.Csv](encoding/csv.md) | Read and write RFC 4180 CSV and TSV streams with optional headers |
 | [Std.Encoding.Hex](encoding/hex.md) | Encode and decode hexadecimal ASCII bytes in chunks |
+| [Std.Encoding.Toml](encoding/toml.md) | Parse and write TOML 1.0 documents with typed date/time and float nodes |
+| [Std.Encoding.Xml](encoding/xml.md) | Read and write XML 1.0 UTF-8 events with namespace tracking |
+| [Std.Encoding.Yaml](encoding/yaml.md) | Parse and write a strict single-document YAML 1.2 subset |
 | [Std.Execution.Actors](execution/actors.md) | Isolate mutable state in scoped stackless actors |
 | [Std.Execution.Atomics](execution/atomics.md) | Share integer cells across workers and FPASM kernels |
 | [Std.Execution.Dispatchers](execution/dispatchers.md) | Run bound actors on an application-controlled thread |
@@ -156,6 +160,7 @@ Build and run the [standard library examples](../../../examples/std/README.md). 
 | [Std.Text.Builder](text/builder.md) | Incremental string assembly |
 | [Std.Text.Format](text/format.md) | Format indexed messages, integers, binary floats, and decimal values |
 | [Std.Text.Json](text/json.md) | Parse, query, and write UTF-8 JSON |
+| [Std.Text.Json.Codec](text/json/codec.md) | Typed JSON codec helpers and `fpas codec json` runtime |
 | [Std.Text.Json.Lines](text/json/lines.md) | Read and write individual JSON records |
 | [Std.Text.Json.Schema](text/json/schema.md) | Parse, compile, and validate JSON Schema Draft 2020-12 documents |
 | [Std.Text.Json.Schema.Builder](text/json/schema.md#building-schemas) | Construct JSON Schema Draft 2020-12 documents from typed builders |

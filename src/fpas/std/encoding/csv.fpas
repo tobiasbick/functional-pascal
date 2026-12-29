@@ -1,0 +1,118 @@
+// [Documentation](../../../../docs/pascal/std/encoding/csv.md)
+
+unit Std.Encoding.Csv;
+
+uses Std.Encoding.Csv.Lexer as Lexer;
+uses Std.Encoding.Csv.Writer as Writer;
+
+// Policy for comparing each data row width against the expected column count.
+public type WidthPolicy = Lexer.WidthPolicy;
+
+// Line ending emitted after each CSV row.
+public type LineEnding = Writer.LineEnding;
+
+// Resource limits enforced before expanding quotes or allocating output buffers.
+public type Limits = Lexer.Limits;
+
+// Options for streaming and one-shot CSV parsing.
+public type ReadOptions = Lexer.ReadOptions;
+
+// Options for deterministic CSV encoding.
+public type WriteOptions = Writer.WriteOptions;
+
+// Column names from a CSV header row with name-to-index lookup methods.
+public type Header = Lexer.Header;
+
+// Complete CSV parse result with an optional header and data rows.
+public type Table = Lexer.Table;
+
+// Structured CSV error carrying exact zero-based byte offset and one-based line and column.
+public type CsvError = Lexer.CsvError;
+
+// Stateful streaming CSV reader. Create values with NewReader.
+public type Reader = Lexer.Reader;
+
+// Return default read options configured for tab-separated values (TSV).
+public function TabReadOptions(): ReadOptions;
+ensures (Opts: ReadOptions): Opts.Delimiter = 9;
+begin
+  return Lexer.TabReadOptions();
+end function;
+
+// Return default write options configured for tab-separated values (TSV).
+public function TabWriteOptions(): WriteOptions;
+ensures (Opts: WriteOptions): Opts.Delimiter = 9;
+begin
+  return Writer.TabWriteOptions();
+end function;
+
+// Create a streaming CSV reader after validating Options.
+public function NewReader(Options: ReadOptions): result of (Reader, CsvError);
+ensures (Out: result of (Reader, CsvError)): (Out is Error(_))
+  or ((Out.Unwrap().Options.Delimiter < 128) and (Out.Unwrap().Options.ExpectedColumns >= 0));
+begin
+  return Lexer.NewReader(Options);
+end function;
+
+// Feed one UTF-8 byte chunk into R and return all data rows completed by Chunk.
+// On error, R is marked closed and subsequent calls return StreamClosed.
+public function Feed(
+  var R: Reader;
+  Chunk: array of uint8
+): result of (array of array of string, CsvError);
+ensures (Out: result of (array of array of string, CsvError)): (Out is Error(_))
+  or (Out.Unwrap().Length() <= R.Options.Budget.MaxRows);
+begin
+  return Lexer.Feed(var R, Chunk);
+end function;
+
+// Finalize R and return any trailing row completed by end of input.
+// Rejects incomplete UTF-8 sequences and unterminated quoted fields.
+public function Finish(var R: Reader): result of (array of array of string, CsvError);
+ensures (Out: result of (array of array of string, CsvError)): (Out is Error(_))
+  or (Out.Unwrap().Length() <= R.Options.Budget.MaxRows);
+begin
+  return Lexer.Finish(var R);
+end function;
+
+// Return the parsed header row when HasHeader is true and the header has completed.
+public function HeaderOf(R: Reader): option of Header;
+ensures (Found: option of Header): (Found is None)
+  or (Found.Unwrap().Names.Length() <= R.Options.Budget.MaxFieldsPerRow);
+begin
+  return Lexer.HeaderOf(R);
+end function;
+
+// Parse a complete UTF-8 byte array into a Table according to Options.
+public function Parse(Input: array of uint8; Options: ReadOptions): result of (Table, CsvError);
+ensures (Out: result of (Table, CsvError)): (Out is Error(_))
+  or (Out.Unwrap().Rows.Length() <= Options.Budget.MaxRows);
+begin
+  return Lexer.Parse(Input, Options);
+end function;
+
+// Encode Rows into UTF-8 CSV bytes using deterministic quoting rules.
+// An empty Rows array produces zero bytes. A single empty field produces "" followed by line ending.
+public function Write(
+  Rows: array of array of string;
+  Options: WriteOptions
+): result of (array of uint8, CsvError);
+ensures (Out: result of (array of uint8, CsvError)): (Out is Error(_))
+  or (Out.Unwrap().Length() <= Options.Budget.MaxOutputBytes);
+begin
+  return Writer.Write(Rows, Options);
+end function;
+
+// Encode Data (optional header followed by data rows) into UTF-8 CSV bytes.
+public function WriteTable(
+  Data: Table;
+  Options: WriteOptions
+): result of (array of uint8, CsvError);
+ensures (Out: result of (array of uint8, CsvError)): (Out is Error(_))
+  or (Out.Unwrap().Length() <= Options.Budget.MaxOutputBytes);
+begin
+  return Writer.WriteTable(Data, Options);
+end function;
+
+end unit;
+

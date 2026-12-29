@@ -1,0 +1,480 @@
+// [Documentation](../../../../../docs/pascal/std/text/json/codec.md)
+
+unit Tests.Fpas.Std.Text.Json.Codec;
+
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Text.Json as Json;
+uses Std.Text.Json.Codec as Codec;
+uses Std.Text.Json.Writer as Writer;
+
+// Lifecycle state for the handwritten reference codec.
+type Status = enum
+  Active;
+  Paused;
+  Closed;
+end enum;
+
+// Nested mailing address record for the handwritten reference codec.
+type Address = record
+  public City: string;
+  public Zip: int32;
+end record;
+
+// Top-level profile record for the handwritten reference codec.
+type Profile = record
+  public Id: int64;
+  public Nickname: option of string;
+  public Tags: array of string;
+  public Home: Address;
+  public State: Status;
+end record;
+
+function DecodeStatus(
+  Doc: Json.JsonDocument;
+  Index: int64;
+  Path: string
+): result of (Status, Codec.CodecError);
+begin
+  const Text: string := try Codec.DecodeString(Doc, Index, Path);
+  if Text = 'Active' then
+    return Ok(Status.Active);
+  elsif Text = 'Paused' then
+    return Ok(Status.Paused);
+  elsif Text = 'Closed' then
+    return Ok(Status.Closed);
+  end if;
+
+  return Error(Codec.InvalidVariantError('Status', Text, Path, Doc.GetNode(Index).Position));
+end function;
+
+function EncodeStatus(State: Status): Writer.Value;
+begin
+  return case State of
+    when Status.Active: Codec.EncodeString('Active');
+    when Status.Paused: Codec.EncodeString('Paused');
+    when Status.Closed: Codec.EncodeString('Closed');
+  end case;
+end function;
+
+function DecodeAddress(
+  Doc: Json.JsonDocument;
+  Index: int64;
+  Path: string
+): result of (Address, Codec.CodecError);
+begin
+  const Obj: Codec.ObjectView := try Codec.RequireObject(Doc, Index, Path);
+  discard try Codec.RejectUnknownFields(Doc, Obj, ['city', 'zip'], Path);
+  const CityIndex: int64 := try Codec.RequireField(Doc, Obj, 'city', Path);
+  const ZipIndex: int64 := try Codec.RequireField(Doc, Obj, 'zip', Path);
+  const City: string := try Codec.DecodeString(Doc, CityIndex, Codec.FieldPath(Path, 'city'));
+  const Zip: int32 := try Codec.DecodeInt32(Doc, ZipIndex, Codec.FieldPath(Path, 'zip'));
+  return Ok(Address(City := City, Zip := Zip));
+end function;
+
+function EncodeAddress(Home: Address; Path: string): result of (Writer.Value, Codec.CodecError);
+begin
+  return Codec.EncodeObject(
+    [
+      Writer.Field(Name := 'city', Item := Codec.EncodeString(Home.City)),
+      Writer.Field(Name := 'zip', Item := Codec.EncodeInt64(cast Home.Zip as int64))
+    ],
+    Path
+  );
+end function;
+
+function DecodeProfile(Bytes: array of uint8): result of (Profile, Codec.CodecError);
+begin
+  const Doc: Json.JsonDocument := try Codec.ParseDocument(Bytes);
+  const Root: string := Codec.RootPath();
+  const Obj: Codec.ObjectView := try Codec.RequireObject(Doc, Doc.Root, Root);
+  discard try Codec.RejectUnknownFields(
+    Doc,
+    Obj,
+    ['id', 'nickname', 'tags', 'home', 'state'],
+    Root
+  );
+
+  const IdIndex: int64 := try Codec.RequireField(Doc, Obj, 'id', Root);
+  const Id: int64 := try Codec.DecodeInt64(Doc, IdIndex, Codec.FieldPath(Root, 'id'));
+
+  const Nickname: option of string := case Codec.OptionalField(Doc, Obj, 'nickname') of
+    when None: None;
+    when Some(const NickIndex: int64): Some(
+      try Codec.DecodeString(Doc, NickIndex, Codec.FieldPath(Root, 'nickname'))
+    );
+  end case;
+
+  const TagsPath: string := Codec.FieldPath(Root, 'tags');
+  const TagsIndex: int64 := try Codec.RequireField(Doc, Obj, 'tags', Root);
+  const TagItems: array of int64 := try Codec.RequireArray(Doc, TagsIndex, TagsPath);
+  var Tags: array of string := [];
+  for At: int64 := 0 to TagItems.Length() - 1 do
+    Tags := Tags + [try Codec.DecodeString(Doc, TagItems[At], Codec.IndexPath(TagsPath, At))];
+  end for;
+
+  const HomeIndex: int64 := try Codec.RequireField(Doc, Obj, 'home', Root);
+  const Home: Address := try DecodeAddress(Doc, HomeIndex, Codec.FieldPath(Root, 'home'));
+
+  const StateIndex: int64 := try Codec.RequireField(Doc, Obj, 'state', Root);
+  const State: Status := try DecodeStatus(Doc, StateIndex, Codec.FieldPath(Root, 'state'));
+
+  return Ok(Profile(Id := Id, Nickname := Nickname, Tags := Tags, Home := Home, State := State));
+end function;
+
+function EncodeProfile(Value: Profile): result of (string, Codec.CodecError);
+begin
+  const Root: string := Codec.RootPath();
+  const NickValue: Writer.Value := case Value.Nickname of
+    when None: Codec.EncodeNull();
+    when Some(const Text: string): Codec.EncodeString(Text);
+  end case;
+
+  var TagValues: array of Writer.Value := [];
+  for Tag: string in Value.Tags do
+    TagValues := TagValues + [Codec.EncodeString(Tag)];
+  end for;
+
+  const TagsEncoded: Writer.Value := try Codec.EncodeArray(
+    TagValues,
+    Codec.FieldPath(Root, 'tags')
+  );
+  const HomeEncoded: Writer.Value := try EncodeAddress(Value.Home, Codec.FieldPath(Root, 'home'));
+  const RootEncoded: Writer.Value := try Codec.EncodeObject(
+    [
+      Writer.Field(Name := 'id', Item := Codec.EncodeInt64(Value.Id)),
+      Writer.Field(Name := 'nickname', Item := NickValue),
+      Writer.Field(Name := 'tags', Item := TagsEncoded),
+      Writer.Field(Name := 'home', Item := HomeEncoded),
+      Writer.Field(Name := 'state', Item := EncodeStatus(Value.State))
+    ],
+    Root
+  );
+  return Ok(Codec.Finish(RootEncoded));
+end function;
+
+@Test.Fact('Reference codec round-trips records, nested objects, arrays, and enums')
+procedure RoundTripProfile();
+begin
+  const Sample: Profile := Profile(
+    Id := 42,
+    Nickname := Some('ace'),
+    Tags := ['core', 'json'],
+    Home := Address(City := 'Berlin', Zip := 10115),
+    State := Status.Paused
+  );
+  const Encoded: string := EncodeProfile(Sample).Unwrap();
+  Assert.Equal(
+    '{"id":42,"nickname":"ace","tags":["core","json"],"home":{"city":"Berlin","zip":10115},"state":"Paused"}',
+    Encoded
+  );
+  Assert.Equal(Sample, DecodeProfile(Encoded.ToUtf8Bytes()).Unwrap());
+
+  const ClosedSample: Profile := Sample with
+    State := Status.Closed;
+    Tags := [];
+  end with;
+  Assert.Equal(
+    ClosedSample,
+    DecodeProfile(EncodeProfile(ClosedSample).Unwrap().ToUtf8Bytes()).Unwrap()
+  );
+end procedure;
+
+@Test.Fact('Absent and null optional fields decode to None and encode as null')
+procedure OptionalFieldSemantics();
+begin
+  const Absent: string := '{"id":1,"tags":[],"home":{"city":"Oslo","zip":150},"state":"Active"}';
+  const NullField: string := '{"id":1,"nickname":null,"tags":[],"home":{"city":"Oslo","zip":150},"state":"Active"}';
+  const FromAbsent: Profile := DecodeProfile(Absent.ToUtf8Bytes()).Unwrap();
+  const FromNull: Profile := DecodeProfile(NullField.ToUtf8Bytes()).Unwrap();
+  Assert.IsNone(FromAbsent.Nickname);
+  Assert.IsNone(FromNull.Nickname);
+  Assert.Equal(NullField, EncodeProfile(FromAbsent).Unwrap());
+end procedure;
+
+@Test.Fact(
+  'Missing, unknown, invalid variant, and nested array index errors report exact paths and offsets'
+)
+procedure StructuredErrorDiagnostics();
+begin
+  // Missing nested field reports the nested field path and the enclosing object offset.
+  const MissingZip: string := '{"id":1,"tags":[],"home":{"city":"Oslo"},"state":"Active"}';
+  case DecodeProfile(MissingZip.ToUtf8Bytes()) of
+    when Error(const Err: Codec.CodecError):
+      Assert.Equal(Codec.ErrorKind.MissingField, Err.Kind);
+      Assert.Equal('$.home.zip', Err.Path);
+      Assert.Equal(25, Err.Offset);
+    when Ok(_):
+      panic('Expected MissingField');
+  end case;
+
+  // Unknown field reports the unexpected field path and value offset.
+  const ExtraField: string := '{"id":1,"extra":true,"tags":[],"home":{"city":"Oslo","zip":1},"state":"Active"}';
+  case DecodeProfile(ExtraField.ToUtf8Bytes()) of
+    when Error(const Err: Codec.CodecError):
+      Assert.Equal(Codec.ErrorKind.UnknownField, Err.Kind);
+      Assert.Equal('$.extra', Err.Path);
+      Assert.Equal(16, Err.Offset);
+    when Ok(_):
+      panic('Expected UnknownField');
+  end case;
+
+  // Invalid enum variant reports InvalidVariant at the variant string offset.
+  const BadState: string := '{"id":1,"tags":[],"home":{"city":"Oslo","zip":1},"state":"Deleted"}';
+  case DecodeProfile(BadState.ToUtf8Bytes()) of
+    when Error(const Err: Codec.CodecError):
+      Assert.Equal(Codec.ErrorKind.InvalidVariant, Err.Kind);
+      Assert.Equal('$.state', Err.Path);
+      Assert.Equal(57, Err.Offset);
+    when Ok(_):
+      panic('Expected InvalidVariant');
+  end case;
+
+  // Wrong element type inside an array reports the exact index path.
+  const BadTag: string := '{"id":1,"tags":["ok",99],"home":{"city":"Oslo","zip":1},"state":"Active"}';
+  case DecodeProfile(BadTag.ToUtf8Bytes()) of
+    when Error(const Err: Codec.CodecError):
+      Assert.Equal(Codec.ErrorKind.TypeMismatch, Err.Kind);
+      Assert.Equal('$.tags[1]', Err.Path);
+      Assert.Equal(21, Err.Offset);
+    when Ok(_):
+      panic('Expected TypeMismatch at $.tags[1]');
+  end case;
+end procedure;
+
+@Test.Fact(
+  'Integer decoders distinguish OutOfRange from TypeMismatch for fractions, exponents, and wrong types'
+)
+procedure IntegerErrorsAndBoundaries();
+begin
+  const OverflowZip: string := '{"id":1,"tags":[],"home":{"city":"Oslo","zip":2147483648},"state":"Active"}';
+  case DecodeProfile(OverflowZip.ToUtf8Bytes()) of
+    when Error(const Err: Codec.CodecError):
+      Assert.Equal(Codec.ErrorKind.OutOfRange, Err.Kind);
+      Assert.Equal('$.home.zip', Err.Path);
+      Assert.Equal(46, Err.Offset);
+    when Ok(_):
+      panic('Expected int32 overflow OutOfRange');
+  end case;
+
+  const UnderflowZip: string := '{"id":1,"tags":[],"home":{"city":"Oslo","zip":-2147483649},"state":"Active"}';
+  case DecodeProfile(UnderflowZip.ToUtf8Bytes()) of
+    when Error(const Err: Codec.CodecError):
+      Assert.Equal(Codec.ErrorKind.OutOfRange, Err.Kind);
+      Assert.Equal('$.home.zip', Err.Path);
+      Assert.Equal(46, Err.Offset);
+    when Ok(_):
+      panic('Expected int32 underflow OutOfRange');
+  end case;
+
+  const FractionalZip: string := '{"id":1,"tags":[],"home":{"city":"Oslo","zip":1.5},"state":"Active"}';
+  case DecodeProfile(FractionalZip.ToUtf8Bytes()) of
+    when Error(const Err: Codec.CodecError):
+      Assert.Equal(Codec.ErrorKind.TypeMismatch, Err.Kind);
+      Assert.Equal('$.home.zip', Err.Path);
+      Assert.Equal(46, Err.Offset);
+    when Ok(_):
+      panic('Expected TypeMismatch for fractional number');
+  end case;
+
+  const ExponentZip: string := '{"id":1,"tags":[],"home":{"city":"Oslo","zip":1e2},"state":"Active"}';
+  case DecodeProfile(ExponentZip.ToUtf8Bytes()) of
+    when Error(const Err: Codec.CodecError):
+      Assert.Equal(Codec.ErrorKind.TypeMismatch, Err.Kind);
+      Assert.Equal('$.home.zip', Err.Path);
+    when Ok(_):
+      panic('Expected TypeMismatch for exponent number');
+  end case;
+
+  const StringZip: string := '{"id":1,"tags":[],"home":{"city":"Oslo","zip":"10115"},"state":"Active"}';
+  case DecodeProfile(StringZip.ToUtf8Bytes()) of
+    when Error(const Err: Codec.CodecError):
+      Assert.Equal(Codec.ErrorKind.TypeMismatch, Err.Kind);
+      Assert.Equal('$.home.zip', Err.Path);
+    when Ok(_):
+      panic('Expected TypeMismatch for string');
+  end case;
+end procedure;
+
+@Test.Fact('RequireObject detects duplicate keys and ParseDocument reports malformed JSON')
+procedure DuplicateAndParseErrors();
+begin
+  // Synthetic document with a duplicate key checks RequireObject's DuplicateField path.
+  const DupDoc: Json.JsonDocument := Json.JsonDocument(
+    Root := 2,
+    Nodes := [
+      Json.JsonNode(Position := 5, Value := Json.JsonValue.NumberValue('1')),
+      Json.JsonNode(Position := 12, Value := Json.JsonValue.NumberValue('2')),
+      Json.JsonNode(Position := 0, Value := Json.JsonValue.ObjectValue(['a', 'a'], [0, 1]))
+    ]
+  );
+  case Codec.RequireObject(DupDoc, DupDoc.Root, Codec.RootPath()) of
+    when Error(const Err: Codec.CodecError):
+      Assert.Equal(Codec.ErrorKind.DuplicateField, Err.Kind);
+      Assert.Equal('$.a', Err.Path);
+      Assert.Equal(12, Err.Offset);
+    when Ok(_):
+      panic('Expected DuplicateField');
+  end case;
+
+  // Raw duplicate key in JSON text is rejected during parsing.
+  case Codec.ParseDocument('{"a":1,"a":2}'.ToUtf8Bytes()) of
+    when Error(const Err: Codec.CodecError):
+      Assert.Equal(Codec.ErrorKind.ParseFailure, Err.Kind);
+      Assert.Equal('$', Err.Path);
+      Assert.Equal(7, Err.Offset);
+    when Ok(_):
+      panic('Expected ParseFailure for duplicate raw key');
+  end case;
+
+  // Malformed syntax reports ParseFailure.
+  case Codec.ParseDocument('{'.ToUtf8Bytes()) of
+    when Error(const Err: Codec.CodecError):
+      Assert.Equal(Codec.ErrorKind.ParseFailure, Err.Kind);
+      Assert.Equal('$', Err.Path);
+    when Ok(_):
+      panic('Expected ParseFailure');
+  end case;
+
+  // Wide object (> 16 fields) with duplicate key triggers map-based duplicate detection.
+  var Nodes: array of Json.JsonNode := [];
+  var Keys: array of string := [];
+  var Values: array of int64 := [];
+  for At: int64 := 0 to 16 do
+    Nodes := Nodes + [Json.JsonNode(Position := At * 4, Value := Json.JsonValue.NullValue)];
+    Keys := Keys + [$"k{At}"];
+    Values := Values + [At];
+  end for;
+
+  Nodes := Nodes + [Json.JsonNode(Position := 100, Value := Json.JsonValue.NullValue)];
+  Keys := Keys + ['k3'];
+  Values := Values + [17];
+  const WideRoot: int64 := Nodes.Length();
+  Nodes := Nodes + [
+    Json.JsonNode(Position := 0, Value := Json.JsonValue.ObjectValue(Keys, Values))
+  ];
+  const WideDupDoc: Json.JsonDocument := Json.JsonDocument(Root := WideRoot, Nodes := Nodes);
+  case Codec.RequireObject(WideDupDoc, WideDupDoc.Root, Codec.RootPath()) of
+    when Error(const Err: Codec.CodecError):
+      Assert.Equal(Codec.ErrorKind.DuplicateField, Err.Kind);
+      Assert.Equal('$.k3', Err.Path);
+      Assert.Equal(100, Err.Offset);
+    when Ok(_):
+      panic('Expected DuplicateField in wide object');
+  end case;
+end procedure;
+
+@Test.Fact('Scalar decoders and encoder helpers cover all supported numeric and container types')
+procedure ScalarAndEncoderCoverage();
+begin
+  const Doc: Json.JsonDocument := Codec.ParseDocument(
+    '[true,-128,127,255,-32768,32767,65535,-2147483648,2147483647,4294967295,-1,18446744073709551615,-170141183460469231731687303715884105728,340282366920938463463374607431768211455,1.5,2.25,3.125,12.34,null]'.ToUtf8Bytes()
+  ).Unwrap();
+  const Items: array of int64 := Codec.RequireArray(Doc, Doc.Root, '$').Unwrap();
+
+  Assert.Equal(true, Codec.DecodeBool(Doc, Items[0], '$[0]').Unwrap());
+  Assert.Equal(cast -128 as int8, Codec.DecodeInt8(Doc, Items[1], '$[1]').Unwrap());
+  Assert.Equal(cast 127 as int8, Codec.DecodeInt8(Doc, Items[2], '$[2]').Unwrap());
+  Assert.Equal(cast 255 as uint8, Codec.DecodeUInt8(Doc, Items[3], '$[3]').Unwrap());
+  Assert.Equal(cast -32768 as int16, Codec.DecodeInt16(Doc, Items[4], '$[4]').Unwrap());
+  Assert.Equal(cast 32767 as int16, Codec.DecodeInt16(Doc, Items[5], '$[5]').Unwrap());
+  Assert.Equal(cast 65535 as uint16, Codec.DecodeUInt16(Doc, Items[6], '$[6]').Unwrap());
+  Assert.Equal(cast -2147483648 as int32, Codec.DecodeInt32(Doc, Items[7], '$[7]').Unwrap());
+  Assert.Equal(cast 2147483647 as int32, Codec.DecodeInt32(Doc, Items[8], '$[8]').Unwrap());
+  Assert.Equal(cast 4294967295 as uint32, Codec.DecodeUInt32(Doc, Items[9], '$[9]').Unwrap());
+  Assert.Equal(
+    cast 18446744073709551615 as uint64,
+    Codec.DecodeUInt64(Doc, Items[11], '$[11]').Unwrap()
+  );
+  Assert.Equal(
+    (cast -170141183460469231731687303715884105727 as int128) - 1,
+    Codec.DecodeInt128(Doc, Items[12], '$[12]').Unwrap()
+  );
+  Assert.Equal(
+    cast 340282366920938463463374607431768211455 as uint128,
+    Codec.DecodeUInt128(Doc, Items[13], '$[13]').Unwrap()
+  );
+  Assert.Equal(cast 1.5 as float32, Codec.DecodeFloat32(Doc, Items[14], '$[14]').Unwrap());
+  Assert.Equal(2.25, Codec.DecodeFloat64(Doc, Items[15], '$[15]').Unwrap());
+  Assert.Equal(cast 3.125 as float128, Codec.DecodeFloat128(Doc, Items[16], '$[16]').Unwrap());
+  Assert.Equal(cast 12.34 as decimal, Codec.DecodeDecimal(Doc, Items[17], '$[17]').Unwrap());
+  Assert.IsTrue(Codec.IsNull(Doc, Items[18]));
+
+  // Negative integer decoded as unsigned reports OutOfRange.
+  case Codec.DecodeUInt8(Doc, Items[10], '$[10]') of
+    when Error(const Err: Codec.CodecError):
+      Assert.Equal(Codec.ErrorKind.OutOfRange, Err.Kind);
+    when Ok(_):
+      panic('Expected OutOfRange for negative unsigned');
+  end case;
+
+  // Encoder helpers produce compact UTF-8 JSON bytes.
+  const EncodedArr: Writer.Value := Codec.EncodeArray(
+    [
+      Codec.EncodeNull(),
+      Codec.EncodeBool(false),
+      Codec.EncodeString('hi'),
+      Codec.EncodeInt64(-7),
+      Codec.EncodeUInt64(8),
+      Codec.EncodeInt128(-9),
+      Codec.EncodeUInt128(10),
+      Codec.EncodeFloat32(cast 1.5 as float32),
+      Codec.EncodeFloat64(2.5),
+      Codec.EncodeFloat128(cast 3.5 as float128),
+      Codec.EncodeDecimal(cast 4.25 as decimal)
+    ],
+    '$'
+  ).Unwrap();
+  Assert.Equal(
+    '[null,false,"hi",-7,8,-9,10,1.5,2.5,3.5,4.25]'.ToUtf8Bytes(),
+    Codec.FinishBytes(EncodedArr)
+  );
+
+  // EncodeObject reports DuplicateField.
+  case Codec.EncodeObject(
+    [
+      Writer.Field(Name := 'x', Item := Codec.EncodeInt64(1)),
+      Writer.Field(Name := 'x', Item := Codec.EncodeInt64(2))
+    ],
+    '$'
+  ) of
+    when Error(const Err: Codec.CodecError):
+      Assert.Equal(Codec.ErrorKind.DuplicateField, Err.Kind);
+      Assert.Equal('$.x', Err.Path);
+    when Ok(_):
+      panic('Expected DuplicateField from EncodeObject');
+  end case;
+
+  // EncodeArray reports TooDeep beyond 256 nesting levels.
+  var Deep: Writer.Value := Codec.EncodeNull();
+  for Level: int64 := 1 to 256 do
+    Deep := Codec.EncodeArray([Deep], '$').Unwrap();
+  end for;
+
+  case Codec.EncodeArray([Deep], '$') of
+    when Error(const Err: Codec.CodecError):
+      Assert.Equal(Codec.ErrorKind.TooDeep, Err.Kind);
+      Assert.Equal('$', Err.Path);
+    when Ok(_):
+      panic('Expected TooDeep from EncodeArray');
+  end case;
+end procedure;
+
+@Test.Fact('Path helpers use dot notation for simple keys and bracket-quoted notation otherwise')
+procedure PathHelpers();
+begin
+  Assert.Equal('$', Codec.RootPath());
+  Assert.Equal('$.home', Codec.FieldPath('$', 'home'));
+  Assert.Equal('$.home.zip', Codec.FieldPath('$.home', 'zip'));
+  Assert.Equal('$.tags[1]', Codec.IndexPath('$.tags', 1));
+  Assert.Equal('$["a.b"]', Codec.FieldPath('$', 'a.b'));
+  Assert.Equal('$["a b"]', Codec.FieldPath('$', 'a b'));
+  Assert.Equal('$["a[0]"]', Codec.FieldPath('$', 'a[0]'));
+  Assert.Equal('$["a]b"]', Codec.FieldPath('$', 'a]b'));
+  Assert.Equal('$["a\"b"]', Codec.FieldPath('$', 'a"b'));
+  Assert.Equal('$["a''b"]', Codec.FieldPath('$', 'a''b'));
+  Assert.Equal('$[""]', Codec.FieldPath('$', ''));
+end procedure;
+
+end unit;
+

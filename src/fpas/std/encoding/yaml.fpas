@@ -1,0 +1,112 @@
+// [Documentation](../../../../docs/pascal/std/encoding/yaml.md)
+
+unit Std.Encoding.Yaml;
+
+uses Std.Encoding.Yaml.Parser as Parser;
+uses Std.Encoding.Yaml.Scanner as Scanner;
+uses Std.Encoding.Yaml.Writer as Writer;
+
+// A YAML scalar, sequence of node indices, or string-keyed mapping with parallel keys and indices.
+public type YamlValue = Scanner.YamlValue;
+
+// A YAML value paired with its zero-based byte offset and one-based line and column.
+public type YamlNode = Scanner.YamlNode;
+
+// A YAML document arena whose node indices are local to that document.
+public type YamlDocument = Scanner.YamlDocument;
+
+// Positive resource budgets enforced when reading or writing a YAML document.
+public type Limits = Scanner.Limits;
+
+// Options controlling YAML reading.
+public type ReadOptions = Scanner.ReadOptions;
+
+// Options controlling YAML writing.
+public type WriteOptions = Scanner.WriteOptions;
+
+// A YAML read or write failure with position, path, and diagnostic message.
+public type YamlError = Scanner.YamlError;
+
+// Return the default positive resource limits.
+public function DefaultLimits(): Limits;
+ensures (Result: Limits): (Result.MaxInputBytes > 0) and (Result.MaxDepth > 0)
+  and (Result.MaxNodes > 0) and (Result.MaxStringBytes > 0) and (Result.MaxEntries > 0)
+  and (Result.MaxOutputBytes > 0);
+begin
+  return Scanner.DefaultLimits();
+end function;
+
+// Return default YAML read options.
+public function DefaultReadOptions(): ReadOptions;
+begin
+  return Scanner.DefaultReadOptions();
+end function;
+
+// Return default YAML write options.
+public function DefaultWriteOptions(): WriteOptions;
+begin
+  return Scanner.DefaultWriteOptions();
+end function;
+
+// Parse one UTF-8 YAML 1.2 configuration document from Bytes using Options.
+public function Read(
+  Bytes: array of uint8;
+  Options: ReadOptions
+): result of (YamlDocument, YamlError);
+begin
+  return Parser.Read(Bytes, Options);
+end function;
+
+// Parse one UTF-8 YAML 1.2 configuration document from Bytes using default options.
+public function Parse(Bytes: array of uint8): result of (YamlDocument, YamlError);
+begin
+  return Parser.Read(Bytes, Scanner.DefaultReadOptions());
+end function;
+
+// Serialize Doc into deterministic block YAML 1.2 UTF-8 bytes using Options.
+public function Write(
+  Doc: YamlDocument;
+  Options: WriteOptions
+): result of (array of uint8, YamlError);
+begin
+  return Writer.Write(Doc, Options);
+end function;
+
+// Look up Key at mapping node Index in Doc. Return None when missing or not a mapping.
+public function Field(Doc: YamlDocument; Index: int64; Key: string): option of int64;
+begin
+  if (Index < 0) or (Index >= Doc.NodeCount()) then
+    return None;
+  end if;
+
+  case Doc.GetNode(Index).Value of
+    when YamlValue.MappingValue(const Keys: array of string, const Values: array of int64):
+      for At: int64 := 0 to Keys.Length() - 1 do
+        if Keys[At] = Key then
+          return Some(Values[At]);
+        end if;
+      end for;
+    when YamlValue.NullValue, YamlValue.BoolValue(_), YamlValue.IntValue(_), YamlValue.FloatValue(_), YamlValue.StringValue(_), YamlValue.SequenceValue(_):
+      null;
+  end case;
+
+  return None;
+end function;
+
+// Look up a zero-based sequence Element at node Index in Doc. Return None outside the sequence.
+public function Item(Doc: YamlDocument; Index: int64; Element: int64): option of int64;
+begin
+  if (Index < 0) or (Index >= Doc.NodeCount()) or (Element < 0) then
+    return None;
+  end if;
+
+  case Doc.GetNode(Index).Value of
+    when YamlValue.SequenceValue(const Items: array of int64) if Element < Items.Length():
+      return Some(Items[Element]);
+    when YamlValue.SequenceValue(_), YamlValue.NullValue, YamlValue.BoolValue(_), YamlValue.IntValue(_), YamlValue.FloatValue(_), YamlValue.StringValue(_), YamlValue.MappingValue(_, _):
+      return None;
+  end case;
+end function;
+
+end unit;
+

@@ -1,0 +1,209 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/build/compiler-source.md#cli)
+
+unit Compiler.Cli.Commands.Codec.Command;
+
+uses Std.Console as Console;
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.Directory as Dir;
+uses Std.Io.Fs.File as File;
+uses Std.Io.Fs.Path as Paths;
+uses Std.Process as Process;
+uses Std.Process.CommandLine as Cli;
+uses Std.Text.Json as Json;
+uses Std.Text.Strings as Strings;
+uses Std.Text.Utf8 as Utf8;
+
+uses Compiler.Cli.Commands.Codec.Emit as Emit;
+uses Compiler.Cli.Commands.Codec.Validate as Validate;
+uses Compiler.Cli.Shared.Diagnostics as Reports;
+uses Compiler.Cli.Shared.Options as Options;
+uses Compiler.Source.Diagnostics as SourceDiagnostics;
+
+function ReadTypeNames(Call: Cli.Invocation): array of string;
+begin
+  var Names: array of string := [];
+  for Entry: Cli.Value in Call.GetValues('--type') do
+    case Entry of
+      when Cli.Value.Text(const Name: string):
+        Names := Names + [Name];
+      when Cli.Value.Flag(_), Cli.Value.Integer(_):
+        null;
+    end case;
+  end for;
+
+  return Names;
+end function;
+
+function HasMatchingKey(Path: string; Key: string): boolean;
+begin
+  case File.ReadBytes(Path) of
+    when Error(_):
+      return false;
+    when Ok(const Bytes: array of uint8):
+      case Utf8.Decode(Bytes) of
+        when Error(_):
+          return false;
+        when Ok(const Text: string):
+          const Expected: string := Emit.KeyPrefix + Key;
+          const Lines: array of string := Strings.Split(Text, #10);
+          var Limit: int64 := 5;
+          if Lines.Length() < Limit then
+            Limit := Lines.Length();
+          end if;
+
+          for Index: int64 := 0 to Limit - 1 do
+            const Line: string := Strings.TrimEnd(Lines[Index]);
+            if Line = Expected then
+              return true;
+            end if;
+
+            if Strings.StartsWith(Line, 'unit ') then
+              return false;
+            end if;
+          end for;
+
+          return false;
+      end case;
+  end case;
+end function;
+
+function WriteAtomic(Path: string; Data: array of uint8): result of (boolean, string);
+begin
+  const Parent: string := Paths.Parent(Path, Paths.NativeStyle());
+  if Parent <> '' then
+    case Dir.CreateAll(Parent) of
+      when Ok(_):
+        null;
+      when Error(_):
+        return Error('Cannot create output directory ' + Parent + '.');
+    end case;
+  end if;
+
+  case Fs.Stat(Path) of
+    when Ok(const Info: Fs.EntryInfo):
+      if Info.Kind <> Fs.EntryKind.RegularFile then
+        return Error('Output path ' + Path + ' is not a regular file.');
+      end if;
+
+      case File.ReplaceBytes(Path, Data) of
+        when Ok(_):
+          return Ok(true);
+        when Error(_):
+          return Error('Cannot replace output file ' + Path + '.');
+      end case;
+    when Error(Fs.IoError.NotFound):
+      case File.CreateBytes(Path, Data) of
+        when Ok(_):
+          return Ok(true);
+        when Error(Fs.IoError.AlreadyExists):
+          case File.ReplaceBytes(Path, Data) of
+            when Ok(_):
+              return Ok(true);
+            when Error(_):
+              return Error('Cannot replace output file ' + Path + '.');
+          end case;
+        when Error(_):
+          return Error('Cannot create output file ' + Path + '.');
+      end case;
+    when Error(_):
+      return Error('Cannot inspect output path ' + Path + '.');
+  end case;
+end function;
+
+procedure Fail(Message: string; JsonMode: boolean);
+begin
+  if JsonMode then
+    Console.WriteLn(
+      Reports.Header('failed') + ',"message":' + Json.Quote(Message) +
+      Reports.ProblemField(Message, 1) + '}'
+    );
+  else
+    Console.WriteErrorLn(Reports.StyledError('fpas: ' + Message));
+  end if;
+
+  Process.SetExitCode(1);
+end procedure;
+
+function QuoteArray(Items: array of string): string;
+begin
+  var Quoted: array of string := array.CreateFilled(Items.Length(), '');
+  for Index: int64 := 0 to Items.Length() - 1 do
+    Quoted[Index] := Json.Quote(Items[Index]);
+  end for;
+
+  return '[' + Strings.Join(Quoted, ',') + ']';
+end function;
+
+procedure ReportSuccess(
+  Plan: Validate.Plan;
+  OutputPath: string;
+  Cached: boolean;
+  JsonMode: boolean
+);
+begin
+  if JsonMode then
+    Console.WriteLn(
+      '{"version":1,"command":"codec json","unit":' + Json.Quote(Plan.UnitName) +
+      ',"output":' + Json.Quote(OutputPath) +
+      ',"cacheKey":' + Json.Quote(Plan.CacheKey) +
+      ',"cached":' + (if Cached then
+        'true'
+      else
+        'false'
+      end if) +
+      ',"types":' + QuoteArray(Plan.SelectedTypes) + '}'
+    );
+  elsif Cached then
+    Console.WriteLn('Cached ' + OutputPath + ' (' + Plan.CacheKey + ')');
+  else
+    Console.WriteLn('Generated ' + OutputPath + ' (' + Plan.CacheKey + ')');
+  end if;
+end procedure;
+
+// Execute `fpas codec json`. Writes output only after checking and validation succeed.
+public procedure Execute(Call: Cli.Invocation; JsonMode: boolean);
+requires Call.CommandPath = 'fpas codec json';
+begin
+  const OutputPath: string := Options.TextOption(Call, '--output');
+  if OutputPath = '' then
+    Options.UsageError(Call.CommandPath, '--output requires a nonempty file path.', JsonMode);
+    return;
+  end if;
+
+  const DocLink: string := if Call.IsSupplied('--doc-link') then
+    Options.TextOption(Call, '--doc-link')
+  else
+    ''
+  end if;
+  const Req: Validate.Request := Validate.Request(
+    InputPath := Call.Arguments[0],
+    TypeNames := ReadTypeNames(Call),
+    UnitName := Options.TextOption(Call, '--unit'),
+    DocLink := DocLink,
+    AllowUnknown := Call.IsSupplied('--allow-unknown')
+  );
+  SourceDiagnostics.BeginCompilation(8);
+  case Validate.Build(Req) of
+    when Validate.Outcome.SemanticFailed(const Problems: array of SourceDiagnostics.Diagnostic, const Limited: boolean):
+      SourceDiagnostics.OnError(Problems, Limited);
+      Process.SetExitCode(1);
+    when Validate.Outcome.Rejected(const Message: string):
+      Fail(Message, JsonMode);
+    when Validate.Outcome.Ready(const Plan: Validate.Plan):
+      if HasMatchingKey(OutputPath, Plan.CacheKey) then
+        ReportSuccess(Plan, OutputPath, true, JsonMode);
+        return;
+      end if;
+
+      const Content: array of uint8 := Emit.Source(Plan).ToUtf8Bytes();
+      case WriteAtomic(OutputPath, Content) of
+        when Ok(_):
+          ReportSuccess(Plan, OutputPath, false, JsonMode);
+        when Error(const Message: string):
+          Fail(Message, JsonMode);
+      end case;
+  end case;
+end procedure;
+
+end unit;
+

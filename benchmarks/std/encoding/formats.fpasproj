@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "name": "bench-formats",
+  "kind": "program",
+  "entry": "formats.fpas",
+  "output": "../../../build/benchmarks/bench-formats"
+}

@@ -1,0 +1,916 @@
+// [Documentation](../../../docs/pascal/program-structure/cli/benchmarks.md#workloads)
+
+program BenchFormats;
+
+uses Std.Console as Console;
+uses Std.Diagnostics.Benchmark as DiagBench;
+uses Std.Encoding.Csv as Csv;
+uses Std.Encoding.Toml as Toml;
+uses Std.Encoding.Xml as Xml;
+uses Std.Encoding.Yaml as Yaml;
+uses Std.Process as Process;
+uses Std.Text.Builder as Builder;
+uses Std.Text.Format as Format;
+uses Std.Text.Json as Json;
+uses Std.Text.Json.Codec as Codec;
+uses Std.Text.Json.Writer as JsonWriter;
+uses Std.Time as Time;
+
+const Lf: string := #10;
+const Dq: string := #34;
+const RootNs: string := 'urn:fpas:bench:root';
+const MetaNs: string := 'urn:fpas:bench:meta';
+const AltMetaNs: string := 'urn:fpas:bench:meta-alt';
+
+type ItemKind = enum
+  Alpha;
+  Beta;
+  Gamma;
+end enum;
+
+type Meta = record
+  public Zone: string;
+  public Rank: int64;
+  public Active: boolean;
+end record;
+
+type Envelope = record
+  public Id: int64;
+  public Note: option of string;
+  public Tags: array of string;
+  public Info: Meta;
+  public Kind: ItemKind;
+end record;
+
+type CaseScale = record
+  CsvRows: int64;
+  XmlBranches: int64;
+  XmlDepth: int64;
+  YamlEntries: int64;
+  TomlServices: int64;
+  JsonRecords: int64;
+end record;
+
+function ScaleFor(Quick: boolean): CaseScale;
+begin
+  if Quick then
+    return CaseScale(
+      CsvRows := 250,
+      XmlBranches := 8,
+      XmlDepth := 6,
+      YamlEntries := 24,
+      TomlServices := 20,
+      JsonRecords := 100
+    );
+  end if;
+
+  return CaseScale(
+    CsvRows := 4000,
+    XmlBranches := 64,
+    XmlDepth := 10,
+    YamlEntries := 256,
+    TomlServices := 200,
+    JsonRecords := 1500
+  );
+end function;
+
+function SelectedCase(Args: array of string): string;
+begin
+  for Arg: string in Args do
+    if (Arg <> '--quick') and (Arg <> '--summary') then
+      return Arg;
+    end if;
+  end for;
+
+  return 'formats-csv-parse';
+end function;
+
+function Mix(Current: uint64; Value: uint64): uint64;
+begin
+  return (Current * 131 + Value + 17) mod 1000000007;
+end function;
+
+function BuildCsvRow(Index: int64): array of string;
+begin
+  const Region: string := if (Index mod 3) = 0 then
+    'eu-central'
+  elsif (Index mod 3) = 1 then
+    'us-west'
+  else
+    'ap-northeast'
+  end if;
+  const Suffix: string := if (Index mod 3) = 0 then
+    'Grüße-αβγ'
+  elsif (Index mod 3) = 1 then
+    '日本語'
+  else
+    'metric-🙂'
+  end if;
+  const QuotedText: string := if (Index mod 7) = 0 then
+    'item, ' + Dq + 'quoted' + Dq + Lf + 'line2'
+  else
+    'item, ' + Dq + Suffix + Dq
+  end if;
+  const Whole: int64 := (Index * 37) mod 1000;
+  const Frac: int64 := (Index * 19) mod 100;
+  const FracText: string := if Frac < 10 then
+    '0' + Format.Int64(Frac, Format.Radix.Decimal)
+  else
+    Format.Int64(Frac, Format.Radix.Decimal)
+  end if;
+
+  return [
+    Format.Int64(Index + 1000, Format.Radix.Decimal),
+    'svc-' + Format.Int64(Index mod 32, Format.Radix.Decimal),
+    Region,
+    QuotedText,
+    Suffix,
+    Format.Int64(Whole, Format.Radix.Decimal) + '.' + FracText,
+    if (Index mod 2) = 0 then
+      'true'
+    else
+      'false'
+    end if,
+    if (Index mod 5) = 0 then
+      ''
+    else
+      'note-' + Format.Int64(Index, Format.Radix.Decimal)
+    end if
+  ];
+end function;
+
+function BuildCsvTable(RowCount: int64): Csv.Table;
+begin
+  const HeaderNames: array of string := [
+    'id',
+    'service',
+    'region',
+    'description',
+    'label',
+    'score',
+    'active',
+    'note'
+  ];
+  const Rows: array of array of string := array.Generate(
+    RowCount, function(I: int64): array of string begin
+      return BuildCsvRow(I);
+    end function
+  );
+  return Csv.Table(Header := Some(Csv.Header(Names := HeaderNames)), Rows := Rows);
+end function;
+
+function BuildCsvBytes(RowCount: int64): array of uint8;
+begin
+  return Csv.WriteTable(BuildCsvTable(RowCount), Csv.WriteOptions()).Unwrap();
+end function;
+
+function RunCsvParse(Payload: array of uint8): uint64;
+begin
+  const Opts: Csv.ReadOptions := Csv.ReadOptions(
+    HasHeader := true,
+    Width := Csv.WidthPolicy.RequireMatch
+  );
+  const TableData: Csv.Table := Csv.Parse(Payload, Opts).Unwrap();
+  var Sum: uint64 := Mix(0, cast TableData.Rows.Length() as uint64);
+  for Row: array of string in TableData.Rows do
+    Sum := Mix(Sum, cast Row[0].Length() as uint64);
+    Sum := Mix(Sum, cast Row[3].Length() as uint64);
+  end for;
+
+  return Sum;
+end function;
+
+function RunCsvWrite(TableData: Csv.Table): uint64;
+begin
+  const Encoded: array of uint8 := Csv.WriteTable(TableData, Csv.WriteOptions()).Unwrap();
+  var Sum: uint64 := Mix(0, cast Encoded.Length() as uint64);
+  if Encoded.Length() > 0 then
+    Sum := Mix(Sum, cast Encoded[0] as uint64);
+    Sum := Mix(Sum, cast Encoded[Encoded.Length() div 2] as uint64);
+    Sum := Mix(Sum, cast Encoded[Encoded.Length() - 1] as uint64);
+  end if;
+
+  return Sum;
+end function;
+
+function BuildXmlBytes(Branches: int64; Depth: int64): array of uint8;
+begin
+  var Out: Builder.Buffer := Builder.Empty();
+  Builder.Append(
+    var Out,
+    '<root xmlns="' + RootNs + '" xmlns:m="' + MetaNs + '" version="1.0">'
+  );
+  for B: int64 := 0 to Branches - 1 do
+    const BText: string := Format.Int64(B, Format.Radix.Decimal);
+    Builder.Append(var Out, '<branch id="b-' + BText + '" m:tag="t&amp;' + BText + '">');
+    for D: int64 := 0 to Depth - 1 do
+      const DText: string := Format.Int64(D, Format.Radix.Decimal);
+      Builder.Append(var Out, '<node depth="' + DText + '"');
+      if D = (Depth div 2) then
+        Builder.Append(var Out, ' xmlns:m="' + AltMetaNs + '"');
+      end if;
+
+      Builder.Append(
+        var Out,
+        ' m:label="v&lt;' + BText + ':' + DText + '&gt; &quot;ok&quot;">'
+      );
+      Builder.Append(
+        var Out,
+        'text &amp; &lt;' + BText + '&gt; &#x27;' + DText + '&#x27;'
+      );
+    end for;
+
+    Builder.Append(var Out, '<!-- branch-' + BText + ' -->');
+    Builder.Append(var Out, '<?bench id="' + BText + '"?>');
+    for D: int64 := 0 to Depth - 1 do
+      Builder.Append(var Out, '</node>');
+    end for;
+
+    Builder.Append(var Out, '</branch>');
+  end for;
+
+  Builder.Append(var Out, '</root>');
+  return Builder.Finish(Out).ToUtf8Bytes();
+end function;
+
+function RunXmlParse(Payload: array of uint8): uint64;
+begin
+  const Events: array of Xml.Event := Xml.ReadEvents(
+    Payload,
+    Xml.DefaultReadOptions()
+  ).Unwrap();
+  var Sum: uint64 := Mix(0, cast Events.Length() as uint64);
+  for Item: Xml.Event in Events do
+    case Item of
+      when Xml.Event.StartElement(const Name: Xml.ExpandedName, const Attrs: array of Xml.Attribute, _):
+        Sum := Mix(Sum, cast Name.LocalName.Length() as uint64);
+        Sum := Mix(Sum, cast Attrs.Length() as uint64);
+      when Xml.Event.Text(const Content: string):
+        Sum := Mix(Sum, cast Content.Length() as uint64);
+      when Xml.Event.EndElement(_), Xml.Event.Comment(_), Xml.Event.ProcessingInstruction(_, _):
+        Sum := Mix(Sum, 1);
+    end case;
+  end for;
+
+  return Sum;
+end function;
+
+function RunXmlWrite(Events: array of Xml.Event): uint64;
+begin
+  const Encoded: array of uint8 := Xml.WriteEvents(
+    Events,
+    Xml.DefaultWriteOptions()
+  ).Unwrap();
+  var Sum: uint64 := Mix(0, cast Encoded.Length() as uint64);
+  if Encoded.Length() > 0 then
+    Sum := Mix(Sum, cast Encoded[0] as uint64);
+    Sum := Mix(Sum, cast Encoded[Encoded.Length() div 2] as uint64);
+    Sum := Mix(Sum, cast Encoded[Encoded.Length() - 1] as uint64);
+  end if;
+
+  return Sum;
+end function;
+
+function BuildYamlBytes(Entries: int64): array of uint8;
+begin
+  var Out: Builder.Buffer := Builder.Empty();
+  Builder.Append(var Out, 'version: 2' + Lf);
+  Builder.Append(var Out, 'mode: ' + Dq + 'true' + Dq + Lf);
+  Builder.Append(var Out, 'defaults: {retries: 3, timeout: 1.5, disabled: false, note: null}' + Lf);
+  Builder.Append(var Out, 'services:' + Lf);
+  for I: int64 := 0 to Entries - 1 do
+    const IText: string := Format.Int64(I, Format.Radix.Decimal);
+    const Port: int64 := 8000 + (I mod 1000);
+    const Weight: string := Format.Int64((I * 7) mod 100, Format.Radix.Decimal) + '.' +
+      Format.Int64((I * 13) mod 10, Format.Radix.Decimal);
+    const BoolWord: string := if (I mod 2) = 0 then
+      'true'
+    else
+      'false'
+    end if;
+    const NullWord: string := if (I mod 5) = 0 then
+      'null'
+    else
+      Dq + 'null' + Dq
+    end if;
+    const CodeLabel: string := if (I mod 3) = 0 then
+      Dq + '007' + Dq
+    elsif (I mod 3) = 1 then
+      Dq + 'false' + Dq
+    else
+      Dq + '3.14' + Dq
+    end if;
+
+    Builder.Append(var Out, '  - name: svc-' + IText + Lf);
+    Builder.Append(var Out, '    port: ' + Format.Int64(Port, Format.Radix.Decimal) + Lf);
+    Builder.Append(var Out, '    weight: ' + Weight + Lf);
+    Builder.Append(var Out, '    enabled: ' + BoolWord + Lf);
+    Builder.Append(var Out, '    fallback: ' + NullWord + Lf);
+    Builder.Append(var Out, '    code: ' + CodeLabel + Lf);
+    Builder.Append(
+      var Out,
+      '    tags: [alpha, ' + Dq + IText + Dq + ', ' + Dq + 'yes' + Dq + ']' + Lf
+    );
+    Builder.Append(
+      var Out,
+      '    meta: {zone: eu-central, tier: ' + Format.Int64(I mod 4, Format.Radix.Decimal) + '}' + Lf
+    );
+    Builder.Append(var Out, '    ports:' + Lf);
+    Builder.Append(var Out, '      - ' + Format.Int64(Port, Format.Radix.Decimal) + Lf);
+    Builder.Append(var Out, '      - ' + Format.Int64(Port + 1, Format.Radix.Decimal) + Lf);
+  end for;
+
+  return Builder.Finish(Out).ToUtf8Bytes();
+end function;
+
+function RunYamlParse(Payload: array of uint8): uint64;
+begin
+  const Doc: Yaml.YamlDocument := Yaml.Read(Payload, Yaml.DefaultReadOptions()).Unwrap();
+  var Sum: uint64 := Mix(0, cast Doc.NodeCount() as uint64);
+  Sum := Mix(Sum, cast Doc.Root as uint64);
+  case Yaml.Field(Doc, Doc.Root, 'services') of
+    when Some(const ServicesIdx: int64):
+      case Doc.GetNode(ServicesIdx).Value of
+        when Yaml.YamlValue.SequenceValue(const Items: array of int64):
+          Sum := Mix(Sum, cast Items.Length() as uint64);
+        when Yaml.YamlValue.NullValue, Yaml.YamlValue.BoolValue(_), Yaml.YamlValue.IntValue(_), Yaml.YamlValue.FloatValue(_), Yaml.YamlValue.StringValue(_), Yaml.YamlValue.MappingValue(_, _):
+          panic('Expected YAML services sequence');
+      end case;
+    when None:
+      panic('Missing YAML services field');
+  end case;
+
+  return Sum;
+end function;
+
+function RunYamlWrite(Doc: Yaml.YamlDocument): uint64;
+begin
+  const Encoded: array of uint8 := Yaml.Write(Doc, Yaml.DefaultWriteOptions()).Unwrap();
+  var Sum: uint64 := Mix(0, cast Encoded.Length() as uint64);
+  if Encoded.Length() > 0 then
+    Sum := Mix(Sum, cast Encoded[0] as uint64);
+    Sum := Mix(Sum, cast Encoded[Encoded.Length() div 2] as uint64);
+    Sum := Mix(Sum, cast Encoded[Encoded.Length() - 1] as uint64);
+  end if;
+
+  return Sum;
+end function;
+
+function BuildTomlBytes(ServiceCount: int64): array of uint8;
+begin
+  var Out: Builder.Buffer := Builder.Empty();
+  Builder.Append(var Out, 'title = "FPAS Formats Benchmark"' + Lf);
+  Builder.Append(var Out, 'net.host = "127.0.0.1"' + Lf);
+  Builder.Append(var Out, 'net.tls.min_version = "1.3"' + Lf);
+  Builder.Append(var Out, 'limits.max_inf = inf' + Lf);
+  Builder.Append(var Out, 'limits.min_inf = -inf' + Lf);
+  Builder.Append(var Out, 'limits.missing = nan' + Lf + Lf);
+  Builder.Append(var Out, '[global]' + Lf);
+  Builder.Append(var Out, 'created_date = 2026-04-15' + Lf);
+  Builder.Append(var Out, 'daily_time = 09:30:45.123' + Lf);
+  Builder.Append(var Out, 'local_stamp = 2026-04-15T09:30:45.123' + Lf);
+  Builder.Append(var Out, 'offset_utc = 2026-04-15T09:30:45Z' + Lf);
+  Builder.Append(var Out, 'offset_unknown = 2026-04-15T09:30:45-00:00' + Lf + Lf);
+  for I: int64 := 0 to ServiceCount - 1 do
+    const IText: string := Format.Int64(I, Format.Radix.Decimal);
+    const Port: int64 := 9000 + (I mod 1000);
+    const Day: int64 := 1 + (I mod 28);
+    const DayText: string := if Day < 10 then
+      '0' + Format.Int64(Day, Format.Radix.Decimal)
+    else
+      Format.Int64(Day, Format.Radix.Decimal)
+    end if;
+    const OffsetText: string := if (I mod 3) = 0 then
+      'Z'
+    elsif (I mod 3) = 1 then
+      '-00:00'
+    else
+      '+02:00'
+    end if;
+    const FloatText: string := if (I mod 11) = 0 then
+      '+inf'
+    elsif (I mod 13) = 0 then
+      '-inf'
+    elsif (I mod 17) = 0 then
+      'nan'
+    else
+      Format.Int64((I * 3) mod 100, Format.Radix.Decimal) + '.' +
+      Format.Int64((I * 7) mod 100, Format.Radix.Decimal)
+    end if;
+
+    Builder.Append(var Out, '[[services]]' + Lf);
+    Builder.Append(var Out, 'name = "svc-' + IText + '"' + Lf);
+    Builder.Append(var Out, 'port = ' + Format.Int64(Port, Format.Radix.Decimal) + Lf);
+    Builder.Append(var Out, 'score = ' + FloatText + Lf);
+    Builder.Append(
+      var Out,
+      'enabled = ' + if (I mod 2) = 0 then
+        'true'
+      else
+        'false'
+      end if + Lf
+    );
+    Builder.Append(var Out, 'release_date = 2026-04-' + DayText + Lf);
+    Builder.Append(var Out, 'check_time = 12:15:30.250' + Lf);
+    Builder.Append(var Out, 'local_dt = 2026-04-' + DayText + 'T12:15:30.250' + Lf);
+    Builder.Append(
+      var Out,
+      'updated_at = 2026-04-' + DayText + 'T12:15:30' + OffsetText + Lf
+    );
+    Builder.Append(
+      var Out,
+      'endpoint = { host = "node-' + IText + '", port = ' + Format.Int64(
+        Port,
+        Format.Radix.Decimal
+      ) + ' }' + Lf
+    );
+    Builder.Append(var Out, 'tags = ["alpha", "beta", "n-' + IText + '"]' + Lf + Lf);
+  end for;
+
+  return Builder.Finish(Out).ToUtf8Bytes();
+end function;
+
+function RunTomlParse(Payload: array of uint8): uint64;
+begin
+  const Doc: Toml.TomlDocument := Toml.Read(Payload, Toml.DefaultReadOptions()).Unwrap();
+  var Sum: uint64 := Mix(0, cast Doc.NodeCount() as uint64);
+  Sum := Mix(Sum, cast Doc.Root as uint64);
+  case Toml.Field(Doc, Doc.Root, 'services') of
+    when Some(const ServicesIdx: int64):
+      case Doc.GetNode(ServicesIdx).Value of
+        when Toml.TomlValue.ArrayValue(const Items: array of int64):
+          Sum := Mix(Sum, cast Items.Length() as uint64);
+        when Toml.TomlValue.StringValue(_), Toml.TomlValue.IntValue(_), Toml.TomlValue.FloatValue(_), Toml.TomlValue.BoolValue(_), Toml.TomlValue.LocalDateValue(_), Toml.TomlValue.LocalTimeValue(_), Toml.TomlValue.LocalDateTimeValue(_), Toml.TomlValue.OffsetDateTimeValue(_), Toml.TomlValue.TableValue(_, _):
+          panic('Expected TOML services array');
+      end case;
+    when None:
+      panic('Missing TOML services key');
+  end case;
+
+  return Sum;
+end function;
+
+function RunTomlWrite(Doc: Toml.TomlDocument): uint64;
+begin
+  const Encoded: array of uint8 := Toml.Write(Doc, Toml.DefaultWriteOptions()).Unwrap();
+  var Sum: uint64 := Mix(0, cast Encoded.Length() as uint64);
+  if Encoded.Length() > 0 then
+    Sum := Mix(Sum, cast Encoded[0] as uint64);
+    Sum := Mix(Sum, cast Encoded[Encoded.Length() div 2] as uint64);
+    Sum := Mix(Sum, cast Encoded[Encoded.Length() - 1] as uint64);
+  end if;
+
+  return Sum;
+end function;
+
+function EncodeKind(Kind: ItemKind): string;
+begin
+  return case Kind of
+    when ItemKind.Alpha: 'alpha';
+    when ItemKind.Beta: 'beta';
+    when ItemKind.Gamma: 'gamma';
+  end case;
+end function;
+
+function DecodeKind(
+  Doc: Json.JsonDocument;
+  Index: int64;
+  Path: string
+): result of (ItemKind, Codec.CodecError);
+begin
+  const Text: string := try Codec.DecodeString(Doc, Index, Path);
+  if Text = 'alpha' then
+    return Ok(ItemKind.Alpha);
+  elsif Text = 'beta' then
+    return Ok(ItemKind.Beta);
+  elsif Text = 'gamma' then
+    return Ok(ItemKind.Gamma);
+  end if;
+
+  return Error(Codec.InvalidVariantError('ItemKind', Text, Path, Doc.GetNode(Index).Position));
+end function;
+
+function EncodeMeta(Value: Meta; Path: string): result of (JsonWriter.Value, Codec.CodecError);
+begin
+  return Codec.EncodeObject(
+    [
+      JsonWriter.Field(Name := 'zone', Item := Codec.EncodeString(Value.Zone)),
+      JsonWriter.Field(Name := 'rank', Item := Codec.EncodeInt64(Value.Rank)),
+      JsonWriter.Field(Name := 'active', Item := Codec.EncodeBool(Value.Active))
+    ],
+    Path
+  );
+end function;
+
+function DecodeMeta(
+  Doc: Json.JsonDocument;
+  Index: int64;
+  Path: string
+): result of (Meta, Codec.CodecError);
+begin
+  const Obj: Codec.ObjectView := try Codec.RequireObject(Doc, Index, Path);
+  discard try Codec.RejectUnknownFields(Doc, Obj, ['zone', 'rank', 'active'], Path);
+  const ZoneIdx: int64 := try Codec.RequireField(Doc, Obj, 'zone', Path);
+  const RankIdx: int64 := try Codec.RequireField(Doc, Obj, 'rank', Path);
+  const ActiveIdx: int64 := try Codec.RequireField(Doc, Obj, 'active', Path);
+  const Zone: string := try Codec.DecodeString(Doc, ZoneIdx, Codec.FieldPath(Path, 'zone'));
+  const Rank: int64 := try Codec.DecodeInt64(Doc, RankIdx, Codec.FieldPath(Path, 'rank'));
+  const Active: boolean := try Codec.DecodeBool(Doc, ActiveIdx, Codec.FieldPath(Path, 'active'));
+  return Ok(Meta(Zone := Zone, Rank := Rank, Active := Active));
+end function;
+
+function EncodeEnvelope(
+  Value: Envelope;
+  Path: string
+): result of (JsonWriter.Value, Codec.CodecError);
+begin
+  const NoteVal: JsonWriter.Value := case Value.Note of
+    when Some(const Text: string): Codec.EncodeString(Text);
+    when None: Codec.EncodeNull();
+  end case;
+  const TagVals: array of JsonWriter.Value := array.Generate(
+    Value.Tags.Length(), function(I: int64): JsonWriter.Value begin
+      return Codec.EncodeString(Value.Tags[I]);
+    end function
+  );
+  const TagsVal: JsonWriter.Value := try Codec.EncodeArray(TagVals, Codec.FieldPath(Path, 'tags'));
+  const InfoVal: JsonWriter.Value := try EncodeMeta(Value.Info, Codec.FieldPath(Path, 'info'));
+  return Codec.EncodeObject(
+    [
+      JsonWriter.Field(Name := 'id', Item := Codec.EncodeInt64(Value.Id)),
+      JsonWriter.Field(Name := 'note', Item := NoteVal),
+      JsonWriter.Field(Name := 'tags', Item := TagsVal),
+      JsonWriter.Field(Name := 'info', Item := InfoVal),
+      JsonWriter.Field(Name := 'kind', Item := Codec.EncodeString(EncodeKind(Value.Kind)))
+    ],
+    Path
+  );
+end function;
+
+function DecodeEnvelope(
+  Doc: Json.JsonDocument;
+  Index: int64;
+  Path: string
+): result of (Envelope, Codec.CodecError);
+begin
+  const Obj: Codec.ObjectView := try Codec.RequireObject(Doc, Index, Path);
+  discard try Codec.RejectUnknownFields(Doc, Obj, ['id', 'note', 'tags', 'info', 'kind'], Path);
+  const IdIdx: int64 := try Codec.RequireField(Doc, Obj, 'id', Path);
+  const Id: int64 := try Codec.DecodeInt64(Doc, IdIdx, Codec.FieldPath(Path, 'id'));
+  const Note: option of string := case Codec.OptionalField(Doc, Obj, 'note') of
+    when Some(const NoteIdx: int64): Some(
+      try Codec.DecodeString(Doc, NoteIdx, Codec.FieldPath(Path, 'note'))
+    );
+    when None: None;
+  end case;
+  const TagsIdx: int64 := try Codec.RequireField(Doc, Obj, 'tags', Path);
+  const TagsPath: string := Codec.FieldPath(Path, 'tags');
+  const TagNodes: array of int64 := try Codec.RequireArray(Doc, TagsIdx, TagsPath);
+  var Tags: array of string := array.CreateFilled(TagNodes.Length(), '');
+  for I: int64 := 0 to TagNodes.Length() - 1 do
+    Tags[I] := try Codec.DecodeString(Doc, TagNodes[I], Codec.IndexPath(TagsPath, I));
+  end for;
+
+  const InfoIdx: int64 := try Codec.RequireField(Doc, Obj, 'info', Path);
+  const Info: Meta := try DecodeMeta(Doc, InfoIdx, Codec.FieldPath(Path, 'info'));
+  const KindIdx: int64 := try Codec.RequireField(Doc, Obj, 'kind', Path);
+  const Kind: ItemKind := try DecodeKind(Doc, KindIdx, Codec.FieldPath(Path, 'kind'));
+  return Ok(Envelope(Id := Id, Note := Note, Tags := Tags, Info := Info, Kind := Kind));
+end function;
+
+function BuildEnvelopes(Count: int64): array of Envelope;
+begin
+  return array.Generate(
+    Count, function(I: int64): Envelope begin
+      const Kind: ItemKind := if (I mod 3) = 0 then
+        ItemKind.Alpha
+      elsif (I mod 3) = 1 then
+        ItemKind.Beta
+      else
+        ItemKind.Gamma
+      end if;
+      const Note: option of string := if (I mod 4) = 0 then
+        None
+      else
+        Some('note-' + Format.Int64(I, Format.Radix.Decimal) + '-Grüße')
+      end if;
+      const Zone: string := if (I mod 2) = 0 then
+        'eu-central'
+      else
+        'us-east'
+      end if;
+      return Envelope(
+        Id := I + 10000,
+        Note := Note,
+        Tags := ['alpha', 't-' + Format.Int64(I mod 16, Format.Radix.Decimal)],
+        Info := Meta(Zone := Zone, Rank := (I * 13) mod 251, Active := (I mod 2) = 0),
+        Kind := Kind
+      );
+    end function
+  );
+end function;
+
+function EncodeEnvelopeBatch(Records: array of Envelope): array of uint8;
+begin
+  const RootPath: string := Codec.RootPath();
+  const RecordsPath: string := Codec.FieldPath(RootPath, 'records');
+  var EncodedItems: array of JsonWriter.Value := array.CreateFilled(
+    Records.Length(),
+    Codec.EncodeNull()
+  );
+  for I: int64 := 0 to Records.Length() - 1 do
+    EncodedItems[I] := EncodeEnvelope(Records[I], Codec.IndexPath(RecordsPath, I)).Unwrap();
+  end for;
+
+  const ArrVal: JsonWriter.Value := Codec.EncodeArray(EncodedItems, RecordsPath).Unwrap();
+  const RootVal: JsonWriter.Value := Codec.EncodeObject(
+    [JsonWriter.Field(Name := 'records', Item := ArrVal)],
+    RootPath
+  ).Unwrap();
+  return Codec.FinishBytes(RootVal);
+end function;
+
+function RunJsonCodecDecode(Payload: array of uint8): uint64;
+begin
+  const Doc: Json.JsonDocument := Codec.ParseDocument(Payload).Unwrap();
+  const RootPath: string := Codec.RootPath();
+  const RootObj: Codec.ObjectView := Codec.RequireObject(Doc, Doc.Root, RootPath).Unwrap();
+  discard Codec.RejectUnknownFields(Doc, RootObj, ['records'], RootPath).Unwrap();
+  const RecordsIdx: int64 := Codec.RequireField(Doc, RootObj, 'records', RootPath).Unwrap();
+  const RecordsPath: string := Codec.FieldPath(RootPath, 'records');
+  const Nodes: array of int64 := Codec.RequireArray(Doc, RecordsIdx, RecordsPath).Unwrap();
+
+  var Sum: uint64 := Mix(0, cast Nodes.Length() as uint64);
+  for I: int64 := 0 to Nodes.Length() - 1 do
+    const Item: Envelope := DecodeEnvelope(
+      Doc,
+      Nodes[I],
+      Codec.IndexPath(RecordsPath, I)
+    ).Unwrap();
+    Sum := Mix(Sum, cast Item.Id as uint64);
+    Sum := Mix(Sum, cast Item.Info.Rank as uint64);
+  end for;
+
+  return Sum;
+end function;
+
+function RunJsonCodecEncode(Records: array of Envelope): uint64;
+begin
+  const Encoded: array of uint8 := EncodeEnvelopeBatch(Records);
+  var Sum: uint64 := Mix(0, cast Encoded.Length() as uint64);
+  if Encoded.Length() > 0 then
+    Sum := Mix(Sum, cast Encoded[0] as uint64);
+    Sum := Mix(Sum, cast Encoded[Encoded.Length() div 2] as uint64);
+    Sum := Mix(Sum, cast Encoded[Encoded.Length() - 1] as uint64);
+  end if;
+
+  return Sum;
+end function;
+
+function FormatMs(Nanos: uint64): string;
+begin
+  return Format.Float64(cast Nanos as float64 / 1000000.0, Format.RealStyle.Fixed(3));
+end function;
+
+procedure PrintSummaryRow(Label: string; SamplesNs: array of uint64; Checksum: uint64);
+begin
+  const Summary: DiagBench.TimingSummary := DiagBench.SummarizeTimings(SamplesNs);
+  Console.WriteLn(
+    $"{Label}: median={FormatMs(Summary.MedianNs)} ms mad={FormatMs(Summary.MadNs)} ms min={FormatMs(Summary.MinNs)} ms max={FormatMs(Summary.MaxNs)} ms checksum={Checksum}"
+  );
+end procedure;
+
+function RunSummary(Scale: CaseScale): uint64;
+begin
+  const Rounds: int64 := 5;
+  var Total: uint64 := 0;
+
+  const CsvBytes: array of uint8 := BuildCsvBytes(Scale.CsvRows);
+  const CsvTableData: Csv.Table := Csv.Parse(
+    CsvBytes,
+    Csv.ReadOptions(HasHeader := true, Width := Csv.WidthPolicy.RequireMatch)
+  ).Unwrap();
+  discard RunCsvParse(CsvBytes);
+  var Samples: array of uint64 := array.CreateFilled(Rounds, cast 0 as uint64);
+  var LastSum: uint64 := 0;
+  for I: int64 := 0 to Rounds - 1 do
+    const T0: uint64 := Time.MonotonicNanoseconds().Unwrap();
+    LastSum := RunCsvParse(CsvBytes);
+    const T1: uint64 := Time.MonotonicNanoseconds().Unwrap();
+    Samples[I] := if T1 >= T0 then
+      T1 - T0
+    else
+      0
+    end if;
+  end for;
+
+  PrintSummaryRow('formats-csv-parse', Samples, LastSum);
+  Total := Mix(Total, LastSum);
+
+  discard RunCsvWrite(CsvTableData);
+  for I: int64 := 0 to Rounds - 1 do
+    const T0: uint64 := Time.MonotonicNanoseconds().Unwrap();
+    LastSum := RunCsvWrite(CsvTableData);
+    const T1: uint64 := Time.MonotonicNanoseconds().Unwrap();
+    Samples[I] := if T1 >= T0 then
+      T1 - T0
+    else
+      0
+    end if;
+  end for;
+
+  PrintSummaryRow('formats-csv-write', Samples, LastSum);
+  Total := Mix(Total, LastSum);
+
+  const XmlBytes: array of uint8 := BuildXmlBytes(Scale.XmlBranches, Scale.XmlDepth);
+  const XmlEvents: array of Xml.Event := Xml.ReadEvents(
+    XmlBytes,
+    Xml.DefaultReadOptions()
+  ).Unwrap();
+  discard RunXmlParse(XmlBytes);
+  for I: int64 := 0 to Rounds - 1 do
+    const T0: uint64 := Time.MonotonicNanoseconds().Unwrap();
+    LastSum := RunXmlParse(XmlBytes);
+    const T1: uint64 := Time.MonotonicNanoseconds().Unwrap();
+    Samples[I] := if T1 >= T0 then
+      T1 - T0
+    else
+      0
+    end if;
+  end for;
+
+  PrintSummaryRow('formats-xml-parse', Samples, LastSum);
+  Total := Mix(Total, LastSum);
+
+  discard RunXmlWrite(XmlEvents);
+  for I: int64 := 0 to Rounds - 1 do
+    const T0: uint64 := Time.MonotonicNanoseconds().Unwrap();
+    LastSum := RunXmlWrite(XmlEvents);
+    const T1: uint64 := Time.MonotonicNanoseconds().Unwrap();
+    Samples[I] := if T1 >= T0 then
+      T1 - T0
+    else
+      0
+    end if;
+  end for;
+
+  PrintSummaryRow('formats-xml-write', Samples, LastSum);
+  Total := Mix(Total, LastSum);
+
+  const YamlBytes: array of uint8 := BuildYamlBytes(Scale.YamlEntries);
+  const YamlDoc: Yaml.YamlDocument := Yaml.Read(YamlBytes, Yaml.DefaultReadOptions()).Unwrap();
+  discard RunYamlParse(YamlBytes);
+  for I: int64 := 0 to Rounds - 1 do
+    const T0: uint64 := Time.MonotonicNanoseconds().Unwrap();
+    LastSum := RunYamlParse(YamlBytes);
+    const T1: uint64 := Time.MonotonicNanoseconds().Unwrap();
+    Samples[I] := if T1 >= T0 then
+      T1 - T0
+    else
+      0
+    end if;
+  end for;
+
+  PrintSummaryRow('formats-yaml-parse', Samples, LastSum);
+  Total := Mix(Total, LastSum);
+
+  discard RunYamlWrite(YamlDoc);
+  for I: int64 := 0 to Rounds - 1 do
+    const T0: uint64 := Time.MonotonicNanoseconds().Unwrap();
+    LastSum := RunYamlWrite(YamlDoc);
+    const T1: uint64 := Time.MonotonicNanoseconds().Unwrap();
+    Samples[I] := if T1 >= T0 then
+      T1 - T0
+    else
+      0
+    end if;
+  end for;
+
+  PrintSummaryRow('formats-yaml-write', Samples, LastSum);
+  Total := Mix(Total, LastSum);
+
+  const TomlBytes: array of uint8 := BuildTomlBytes(Scale.TomlServices);
+  const TomlDoc: Toml.TomlDocument := Toml.Read(TomlBytes, Toml.DefaultReadOptions()).Unwrap();
+  discard RunTomlParse(TomlBytes);
+  for I: int64 := 0 to Rounds - 1 do
+    const T0: uint64 := Time.MonotonicNanoseconds().Unwrap();
+    LastSum := RunTomlParse(TomlBytes);
+    const T1: uint64 := Time.MonotonicNanoseconds().Unwrap();
+    Samples[I] := if T1 >= T0 then
+      T1 - T0
+    else
+      0
+    end if;
+  end for;
+
+  PrintSummaryRow('formats-toml-parse', Samples, LastSum);
+  Total := Mix(Total, LastSum);
+
+  discard RunTomlWrite(TomlDoc);
+  for I: int64 := 0 to Rounds - 1 do
+    const T0: uint64 := Time.MonotonicNanoseconds().Unwrap();
+    LastSum := RunTomlWrite(TomlDoc);
+    const T1: uint64 := Time.MonotonicNanoseconds().Unwrap();
+    Samples[I] := if T1 >= T0 then
+      T1 - T0
+    else
+      0
+    end if;
+  end for;
+
+  PrintSummaryRow('formats-toml-write', Samples, LastSum);
+  Total := Mix(Total, LastSum);
+
+  const Records: array of Envelope := BuildEnvelopes(Scale.JsonRecords);
+  const JsonBytes: array of uint8 := EncodeEnvelopeBatch(Records);
+  discard RunJsonCodecDecode(JsonBytes);
+  for I: int64 := 0 to Rounds - 1 do
+    const T0: uint64 := Time.MonotonicNanoseconds().Unwrap();
+    LastSum := RunJsonCodecDecode(JsonBytes);
+    const T1: uint64 := Time.MonotonicNanoseconds().Unwrap();
+    Samples[I] := if T1 >= T0 then
+      T1 - T0
+    else
+      0
+    end if;
+  end for;
+
+  PrintSummaryRow('formats-json-codec-decode', Samples, LastSum);
+  Total := Mix(Total, LastSum);
+
+  discard RunJsonCodecEncode(Records);
+  for I: int64 := 0 to Rounds - 1 do
+    const T0: uint64 := Time.MonotonicNanoseconds().Unwrap();
+    LastSum := RunJsonCodecEncode(Records);
+    const T1: uint64 := Time.MonotonicNanoseconds().Unwrap();
+    Samples[I] := if T1 >= T0 then
+      T1 - T0
+    else
+      0
+    end if;
+  end for;
+
+  PrintSummaryRow('formats-json-codec-encode', Samples, LastSum);
+  Total := Mix(Total, LastSum);
+
+  return Total;
+end function;
+
+begin
+  const Args: array of string := Process.Arguments();
+  const Quick: boolean := '--quick' in Args;
+  const SummaryMode: boolean := '--summary' in Args;
+  const Scale: CaseScale := ScaleFor(Quick);
+  var Sum: uint64 := 0;
+
+  if SummaryMode then
+    Sum := RunSummary(Scale);
+  else
+    const Name: string := SelectedCase(Args);
+    if Name = 'formats-csv-parse' then
+      const Payload: array of uint8 := BuildCsvBytes(Scale.CsvRows);
+      Sum := RunCsvParse(Payload);
+    elsif Name = 'formats-csv-write' then
+      const TableData: Csv.Table := BuildCsvTable(Scale.CsvRows);
+      Sum := RunCsvWrite(TableData);
+    elsif Name = 'formats-xml-parse' then
+      const Payload: array of uint8 := BuildXmlBytes(Scale.XmlBranches, Scale.XmlDepth);
+      Sum := RunXmlParse(Payload);
+    elsif Name = 'formats-xml-write' then
+      const Payload: array of uint8 := BuildXmlBytes(Scale.XmlBranches, Scale.XmlDepth);
+      const Events: array of Xml.Event := Xml.ReadEvents(
+        Payload,
+        Xml.DefaultReadOptions()
+      ).Unwrap();
+      Sum := RunXmlWrite(Events);
+    elsif Name = 'formats-yaml-parse' then
+      const Payload: array of uint8 := BuildYamlBytes(Scale.YamlEntries);
+      Sum := RunYamlParse(Payload);
+    elsif Name = 'formats-yaml-write' then
+      const Payload: array of uint8 := BuildYamlBytes(Scale.YamlEntries);
+      const Doc: Yaml.YamlDocument := Yaml.Read(Payload, Yaml.DefaultReadOptions()).Unwrap();
+      Sum := RunYamlWrite(Doc);
+    elsif Name = 'formats-toml-parse' then
+      const Payload: array of uint8 := BuildTomlBytes(Scale.TomlServices);
+      Sum := RunTomlParse(Payload);
+    elsif Name = 'formats-toml-write' then
+      const Payload: array of uint8 := BuildTomlBytes(Scale.TomlServices);
+      const Doc: Toml.TomlDocument := Toml.Read(Payload, Toml.DefaultReadOptions()).Unwrap();
+      Sum := RunTomlWrite(Doc);
+    elsif Name = 'formats-json-codec-decode' then
+      const Records: array of Envelope := BuildEnvelopes(Scale.JsonRecords);
+      const Payload: array of uint8 := EncodeEnvelopeBatch(Records);
+      Sum := RunJsonCodecDecode(Payload);
+    elsif Name = 'formats-json-codec-encode' then
+      const Records: array of Envelope := BuildEnvelopes(Scale.JsonRecords);
+      Sum := RunJsonCodecEncode(Records);
+    else
+      panic('Unknown formats benchmark case: ' + Name);
+    end if;
+  end if;
+
+  Console.WriteLn($"checksum={Sum}");
+end;
+
+end program;
+

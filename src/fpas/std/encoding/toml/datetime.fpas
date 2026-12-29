@@ -1,0 +1,249 @@
+// [Documentation](../../../../../docs/pascal/std/encoding/toml.md)
+
+unit Std.Encoding.Toml.DateTime;
+
+uses Std.Text.Strings as Strings;
+uses Std.Time.Calendar as Calendar;
+uses Std.Time.Zones as Zones;
+
+// Parsed TOML date or time value keeping all four TOML 1.0 kinds distinct.
+public type ParsedDateTime = enum
+  // Offset date-time preserving Z, -00:00 (Offset = None), or +/-HH:MM.
+  Offset(Value: Zones.OffsetDateTime);
+  // Local date-time without a UTC offset.
+  Local(Value: Calendar.LocalDateTime);
+  // Local calendar date without a clock reading.
+  DateOnly(Value: Calendar.Date);
+  // Local clock reading without a calendar date.
+  TimeOnly(Value: Calendar.TimeOfDay);
+end enum;
+
+// Failure reason from parsing or formatting a TOML date or time value.
+public type DateTimeError = error
+  // Text does not match the TOML 1.0 date or time grammar.
+  InvalidSyntax(Message: string);
+  // Component is outside the supported range (years 0001..9999, valid calendar/clock/offset, <= 9 fractional digits).
+  InvalidRange(Message: string);
+end error;
+
+function ParseDigits(Text: string; Start: int64; Count: int64): int64;
+begin
+  if (Start < 0) or (Count < 1) or (Start > Text.Length()) or (Count > Text.Length() - Start) then
+    return -1;
+  end if;
+
+  var Value: int64 := 0;
+  for Index: int64 := Start to Start + Count - 1 do
+    const Code: int64 := (cast Text[Index] as int64) - 48;
+    if (Code < 0) or (Code > 9) then
+      return -1;
+    end if;
+
+    Value := Value * 10 + Code;
+  end for;
+
+  return Value;
+end function;
+
+function IsDigitChar(Symbol: char): boolean;
+begin
+  return (Symbol >= '0') and (Symbol <= '9');
+end function;
+
+function CheckTime(Text: string; Start: int64; Stop: int64): result of (string, DateTimeError);
+begin
+  const Length: int64 := Stop - Start;
+  if (Length < 8) or (Text[Start + 2] <> ':') or (Text[Start + 5] <> ':') then
+    return Error(DateTimeError.InvalidSyntax('Expected HH:MM:SS time reading'));
+  end if;
+
+  const Hour: int64 := ParseDigits(Text, Start, 2);
+  const Minute: int64 := ParseDigits(Text, Start + 3, 2);
+  const Second: int64 := ParseDigits(Text, Start + 6, 2);
+  if (Hour < 0) or (Minute < 0) or (Second < 0) then
+    return Error(DateTimeError.InvalidSyntax('Expected digits in HH:MM:SS time reading'));
+  end if;
+
+  if Length > 8 then
+    if (Text[Start + 8] <> '.') or (Length = 9) then
+      return Error(DateTimeError.InvalidSyntax('Expected fractional digits after decimal point'));
+    end if;
+
+    const FracLen: int64 := Length - 9;
+    for Index: int64 := Start + 9 to Stop - 1 do
+      if not IsDigitChar(Text[Index]) then
+        return Error(DateTimeError.InvalidSyntax('Expected digit in fractional seconds'));
+      end if;
+    end for;
+
+    if FracLen > 9 then
+      return Error(DateTimeError.InvalidRange('Fractional seconds support at most 9 digits'));
+    end if;
+  end if;
+
+  if (Hour > 23) or (Minute > 59) or (Second > 59) then
+    return Error(DateTimeError.InvalidRange('Time component is outside 00:00:00..23:59:59'));
+  end if;
+
+  return Ok(Strings.Slice(Text, Start, Length));
+end function;
+
+function ParseDatePart(Text: string): result of (Calendar.Date, DateTimeError);
+begin
+  if (Text.Length() <> 10) or (Text[4] <> '-') or (Text[7] <> '-') then
+    return Error(DateTimeError.InvalidSyntax('Expected YYYY-MM-DD calendar date'));
+  end if;
+
+  const Year: int64 := ParseDigits(Text, 0, 4);
+  const Month: int64 := ParseDigits(Text, 5, 2);
+  const Day: int64 := ParseDigits(Text, 8, 2);
+  if (Year < 0) or (Month < 0) or (Day < 0) then
+    return Error(DateTimeError.InvalidSyntax('Expected digits in YYYY-MM-DD calendar date'));
+  end if;
+
+  case Calendar.ParseDate(Text) of
+    when Ok(const Value: Calendar.Date):
+      return Ok(Value);
+    when Error(_):
+      return Error(
+        DateTimeError.InvalidRange('Date is invalid or outside supported years 0001..9999')
+      );
+  end case;
+end function;
+
+// Parse a TOML 1.0 local time (HH:MM:SS or HH:MM:SS.frac with 1..9 fractional digits).
+public function ParseLocalTime(Text: string): result of (Calendar.TimeOfDay, DateTimeError);
+requires Text <> '';
+begin
+  const Checked: string := try CheckTime(Text, 0, Text.Length());
+  case Calendar.ParseTime(Checked) of
+    when Ok(const Value: Calendar.TimeOfDay):
+      return Ok(Value);
+    when Error(_):
+      return Error(
+        DateTimeError.InvalidRange('Time reading is outside 00:00:00..23:59:59.999999999')
+      );
+  end case;
+end function;
+
+// Parse a TOML 1.0 local date (YYYY-MM-DD) in supported years 0001..9999.
+public function ParseLocalDate(Text: string): result of (Calendar.Date, DateTimeError);
+requires Text <> '';
+begin
+  return ParseDatePart(Text);
+end function;
+
+// Parse a TOML 1.0 date, local date-time, or offset date-time.
+// Accepts T, t, or a single space between date and time, and Z, z, -00:00, or +/-HH:MM offsets.
+public function ParseDateOrDateTime(Text: string): result of (ParsedDateTime, DateTimeError);
+requires Text <> '';
+begin
+  const Length: int64 := Text.Length();
+  if Length = 10 then
+    const Day: Calendar.Date := try ParseDatePart(Text);
+    return Ok(ParsedDateTime.DateOnly(Day));
+  end if;
+
+  if Length < 19 then
+    return Error(DateTimeError.InvalidSyntax('Expected YYYY-MM-DD date or full date-time'));
+  end if;
+
+  const Day: Calendar.Date := try ParseDatePart(Strings.Slice(Text, 0, 10));
+  const Sep: char := Text[10];
+  if (Sep <> 'T') and (Sep <> 't') and (Sep <> ' ') then
+    return Error(DateTimeError.InvalidSyntax('Expected T, t, or space between date and time'));
+  end if;
+
+  var OffsetStart: int64 := Length;
+  var HasOffset: boolean := false;
+  var IsZulu: boolean := false;
+  const Last: char := Text[Length - 1];
+  if (Last = 'Z') or (Last = 'z') then
+    OffsetStart := Length - 1;
+    HasOffset := true;
+    IsZulu := true;
+  else
+    const Candidate: int64 := Length - 6;
+    if Candidate >= 19 then
+      const Sign: char := Text[Candidate];
+      if (Sign = '+') or (Sign = '-') then
+        OffsetStart := Candidate;
+        HasOffset := true;
+      end if;
+    end if;
+  end if;
+
+  const TimeText: string := try CheckTime(Text, 11, OffsetStart);
+  if not HasOffset then
+    const Clock: Calendar.TimeOfDay := try ParseLocalTime(TimeText);
+    return Ok(ParsedDateTime.Local(Calendar.LocalDateTime(Day := Day, Clock := Clock)));
+  end if;
+
+  var OffsetText: string := 'Z';
+  if not IsZulu then
+    if (Length - OffsetStart <> 6) or (Text[OffsetStart + 3] <> ':') then
+      return Error(DateTimeError.InvalidSyntax('Expected UTC offset in +HH:MM or -HH:MM form'));
+    end if;
+
+    const OffHour: int64 := ParseDigits(Text, OffsetStart + 1, 2);
+    const OffMin: int64 := ParseDigits(Text, OffsetStart + 4, 2);
+    if (OffHour < 0) or (OffMin < 0) then
+      return Error(DateTimeError.InvalidSyntax('Expected digits in UTC offset'));
+    end if;
+
+    if (OffHour > 23) or (OffMin > 59) then
+      return Error(DateTimeError.InvalidRange('UTC offset must be within -23:59..+23:59'));
+    end if;
+
+    OffsetText := Strings.Slice(Text, OffsetStart, 6);
+  end if;
+
+  const Normalized: string := Strings.Slice(Text, 0, 10) + 'T' + TimeText + OffsetText;
+  case Zones.ParseRfc3339(Normalized) of
+    when Ok(const Value: Zones.OffsetDateTime):
+      return Ok(ParsedDateTime.Offset(Value));
+    when Error(_):
+      return Error(DateTimeError.InvalidRange('Offset date-time is outside supported range'));
+  end case;
+end function;
+
+// Format a local date as YYYY-MM-DD.
+public function FormatLocalDate(Value: Calendar.Date): string;
+ensures (Output: string): Output.Length() = 10;
+begin
+  return Calendar.FormatDate(Value);
+end function;
+
+// Format a local time as HH:MM:SS with minimal fractional digits when nonzero.
+public function FormatLocalTime(Value: Calendar.TimeOfDay): string;
+ensures (Output: string): Output.Length() >= 8;
+begin
+  return Calendar.FormatTime(Value);
+end function;
+
+// Format a local date-time as YYYY-MM-DDTHH:MM:SS with optional fractional digits.
+public function FormatLocalDateTime(Value: Calendar.LocalDateTime): string;
+ensures (Output: string): Output.Length() >= 19;
+begin
+  return Calendar.FormatLocal(Value);
+end function;
+
+// Format an offset date-time preserving Z, -00:00, and +/-HH:MM offsets.
+public function FormatOffsetDateTime(
+  Value: Zones.OffsetDateTime
+): result of (string, DateTimeError);
+begin
+  case Zones.FormatRfc3339(Value) of
+    when Ok(const Text: string):
+      return Ok(Text);
+    when Error(Zones.ZoneError.OffsetHasSeconds):
+      return Error(DateTimeError.InvalidRange('TOML UTC offsets must be in whole minutes'));
+    when Error(Zones.ZoneError.InvalidOffset):
+      return Error(DateTimeError.InvalidRange('TOML UTC offset is outside -23:59..+23:59'));
+    when Error(_):
+      return Error(DateTimeError.InvalidRange('Offset date-time is outside supported range'));
+  end case;
+end function;
+
+end unit;
+

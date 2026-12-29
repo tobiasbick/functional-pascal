@@ -42,4 +42,36 @@ Open work:
 
 - Unbox non-escaping scalar `result` returns in registers or caller stack slots, keeping the error payload cold.
 
+## Uniqueness loss on nested `var` record fields
+
+Reading a nested buffer field by value before passing the same field by `var` drops uniqueness and triggers copy-on-write cloning on every append.
+In [writer.fpas](../../src/fpas/std/encoding/toml/writer.fpas), reading `ByteBuf.Length(State.Output)` before `ByteBuf.AppendBytes(var State.Output, Raw)` turned `formats-toml-write` into an O(n²) loop (`2,232.41 MiB` managed, `2,127.98 MiB` native, `53,828` native allocations for 200 services).
+Moving `Output` out of `WriterState` and tracking `OutputBytes` separately dropped full allocations to `89.34 MiB` managed, `0.86 MiB` native, and `31` native allocations.
+
+Open work:
+
+- Preserve uniqueness across non-escaping read-only calls on a nested `var` field, or report an optimization diagnostic when a `var` buffer loses exclusivity in a loop.
+
+## Finite-only floating-point types
+
+FPAS `float32`, `float64`, `float128`, and `decimal` trap on non-finite values (`FP5101`).
+Formats that define `inf`, `-inf`, or `nan` tokens must model them with a tagged enum such as `TomlFloat` in [toml.fpas](../../src/fpas/std/encoding/toml.fpas).
+This keeps arithmetic finite by default, but callers must match explicitly on `Finite`, `PosInf`, `NegInf`, and `NaN`.
+
+Open decision:
+
+- Keep finite-only floats as the language default with library enums for interchange formats, or add a dedicated IEEE-754 non-finite wrapper type in `Std`.
+
+## Formatter alignment and build-hook ergonomics for `fpas codec json`
+
+Two small tooling gaps surfaced during Phase 3 deliverable 3.5 ([codec.md](../pascal/std/text/json/codec.md)):
+
+- The emitter in [emit.fpas](../../src/fpas/compiler/compiler/cli/commands/codec/emit.fpas) produces valid FPAS, but `EncodeObject([...])` literals can trigger minor `FP3501` formatting hints under `fpas fmt --check`.
+- Generated codecs are invoked explicitly via `fpas codec json` rather than declared as a `.fpasproj` build step.
+
+Open work:
+
+- Run the emitted source through the compiler formatter or match its exact indentation rules.
+- Evaluate an optional declarative code-generation step in `.fpasproj` manifests once more generators exist.
+
 [Future work](README.md)

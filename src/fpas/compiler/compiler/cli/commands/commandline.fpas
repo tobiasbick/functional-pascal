@@ -5,6 +5,7 @@ unit Compiler.Cli.Commands.CommandLine;
 uses Std.Process.CommandLine as Cli;
 
 uses Compiler.Cli.Commands.Browse.Spec as Browse;
+uses Compiler.Cli.Commands.Codec.Spec as Codec;
 uses Compiler.Cli.Commands.Editing.Spec as Editing;
 uses Compiler.Cli.Commands.InitProject as InitProject;
 uses Compiler.Cli.Commands.SourceCommands as SourceCommands;
@@ -504,7 +505,8 @@ begin
       SchemaCmd,
       FormatCommand.Spec(),
       Requests.Spec(PageLimit, PageCursor)
-    ] + InitProject.Commands() + Toolchain.RuntimeCommands() + Editing.Commands() + Browse.Commands(
+    ] + InitProject.Commands() + Toolchain.RuntimeCommands() + Codec.Commands() +
+      Editing.Commands() + Browse.Commands(
       PageLimit,
       PageCursor
     ) +

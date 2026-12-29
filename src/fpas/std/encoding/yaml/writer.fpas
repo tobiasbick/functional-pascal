@@ -1,0 +1,583 @@
+// [Documentation](../../../../../docs/pascal/std/encoding/yaml.md)
+
+unit Std.Encoding.Yaml.Writer;
+
+uses Std.Collections.LinkedHashMap as LinkedHashMap;
+uses Std.Encoding.Yaml.Scanner as Scanner;
+uses Std.Text.Builder as Builder;
+uses Std.Text.Format as Format;
+uses Std.Text.Utf8 as Utf8;
+
+type YamlValue = Scanner.YamlValue;
+
+type YamlNode = Scanner.YamlNode;
+
+type YamlDocument = Scanner.YamlDocument;
+
+type Limits = Scanner.Limits;
+
+type WriteOptions = Scanner.WriteOptions;
+
+type YamlError = Scanner.YamlError;
+
+type Position = Scanner.Position;
+
+type WriterState = record
+  Doc: YamlDocument;
+  Budget: Limits;
+  Output: Builder.Buffer := Builder.Empty();
+  OutputBytes: int64 := 0;
+  Active: array of boolean;
+end record;
+
+const Lf: string := string.FromCodePoint(10);
+
+function ChildFieldPath(Parent: string; Key: string): string;
+begin
+  if Parent = '' then
+    return Key;
+  end if;
+
+  return Parent + '.' + Key;
+end function;
+
+function ChildItemPath(Parent: string; Index: int64): string;
+begin
+  return Parent + '[' + Format.Int64(Index, Format.Radix.Decimal) + ']';
+end function;
+
+function NodePos(Doc: YamlDocument; Index: int64): Position;
+begin
+  if (Index >= 0) and (Index < Doc.NodeCount()) then
+    const Node: YamlNode := Doc.GetNode(Index);
+    return Position(Offset := Node.Offset, Line := Node.Line, Column := Node.Column);
+  end if;
+
+  return Position();
+end function;
+
+function Emit(
+  var State: WriterState;
+  Text: string;
+  Path: string;
+  Pos: Position
+): result of (boolean, YamlError);
+begin
+  const ByteCount: int64 := Text.ToUtf8Bytes().Length();
+  if ByteCount > State.Budget.MaxOutputBytes - State.OutputBytes then
+    return Error(Scanner.FailAt(Pos, Path, 'YAML output exceeds MaxOutputBytes'));
+  end if;
+
+  State.OutputBytes := State.OutputBytes + ByteCount;
+  Builder.Append(var State.Output, Text);
+  return Ok(true);
+end function;
+
+function EmitIndent(
+  var State: WriterState;
+  Spaces: int64;
+  Path: string;
+  Pos: Position
+): result of (boolean, YamlError);
+begin
+  if Spaces <= 0 then
+    return Ok(true);
+  end if;
+
+  if Spaces > State.Budget.MaxOutputBytes - State.OutputBytes then
+    return Error(Scanner.FailAt(Pos, Path, 'YAML output exceeds MaxOutputBytes'));
+  end if;
+
+  const Chunk: string := '                ';
+  var Remaining: int64 := Spaces;
+  while Remaining >= 16 do
+    Builder.Append(var State.Output, Chunk);
+    State.OutputBytes := State.OutputBytes + 16;
+    Remaining := Remaining - 16;
+  end while;
+
+  if Remaining > 0 then
+    var Tail: string := '';
+    for I: int64 := 1 to Remaining do
+      Tail := Tail + ' ';
+    end for;
+
+    Builder.Append(var State.Output, Tail);
+    State.OutputBytes := State.OutputBytes + Remaining;
+  end if;
+
+  return Ok(true);
+end function;
+
+function IsLeadingIndicator(Code: int64): boolean;
+begin
+  // - ? : , [ ] { } # & * ! | > ' " % @ `
+  return (Code = 45) or (Code = 63) or (Code = 58) or (Code = 44) or (Code = 91) or (Code = 93)
+    or (Code = 123) or (Code = 125) or (Code = 35) or (Code = 38) or (Code = 42) or (Code = 33)
+    or (Code = 124) or (Code = 62) or (Code = 39) or (Code = 34) or (Code = 37) or (Code = 64)
+    or (Code = 96);
+end function;
+
+function IsDocMarkerPrefix(Text: string): boolean;
+begin
+  const Bytes: array of uint8 := Text.ToUtf8Bytes();
+  if Bytes.Length() < 3 then
+    return false;
+  end if;
+
+  const IsDashes: boolean := (Bytes[0] = 45) and (Bytes[1] = 45) and (Bytes[2] = 45);
+  const IsDots: boolean := (Bytes[0] = 46) and (Bytes[1] = 46) and (Bytes[2] = 46);
+  if not (IsDashes or IsDots) then
+    return false;
+  end if;
+
+  return (Bytes.Length() = 3) or Scanner.IsSeparatorOrEnd(cast Bytes[3] as int64);
+end function;
+
+function NeedsQuoting(Text: string; IsKey: boolean): boolean;
+begin
+  if Text = '' then
+    return true;
+  end if;
+
+  if Scanner.IsNullSpelling(Text) or Scanner.IsBoolSpelling(Text)
+    or Scanner.IsSpecialFloatSpelling(Text) or Scanner.IsDecimalIntSpelling(Text)
+    or Scanner.IsDecimalFloatSpelling(Text) or IsDocMarkerPrefix(Text)
+  then
+    return true;
+  end if;
+
+  const Bytes: array of uint8 := Text.ToUtf8Bytes();
+  const Size: int64 := Bytes.Length();
+  const First: int64 := cast Bytes[0] as int64;
+  const Last: int64 := cast Bytes[Size - 1] as int64;
+  if Scanner.IsHorizontalSpace(First) or Scanner.IsHorizontalSpace(Last)
+    or IsLeadingIndicator(First)
+  then
+    return true;
+  end if;
+
+  var Offset: int64 := 0;
+  while Offset < Size do
+    const Sc: Utf8.Scalar := Utf8.DecodeAt(Bytes, Offset).Unwrap();
+    const Cp: int64 := Sc.CodePoint;
+    if (Cp < 32) or (Cp = 127) or (Cp = 34) or (Cp = 92) or (Cp = $85) or (Cp = $A0)
+      or (Cp = $2028) or (Cp = $2029)
+    then
+      return true;
+    end if;
+
+    if Cp = 58 then
+      if IsKey then
+        return true;
+      end if;
+
+      if Sc.NextOffset = Size then
+        return true;
+      end if;
+
+      const AfterColon: int64 := cast Bytes[Sc.NextOffset] as int64;
+      if Scanner.IsHorizontalSpace(AfterColon) or (AfterColon = 44) or (AfterColon = 91)
+        or (AfterColon = 93) or (AfterColon = 123) or (AfterColon = 125)
+      then
+        return true;
+      end if;
+    end if;
+
+    if (Cp = 35) and (Offset > 0) then
+      const BeforeHash: int64 := cast Bytes[Offset - 1] as int64;
+      if Scanner.IsHorizontalSpace(BeforeHash) then
+        return true;
+      end if;
+    end if;
+
+    if (Cp = 44) or (Cp = 91) or (Cp = 93) or (Cp = 123) or (Cp = 125) then
+      if IsKey then
+        return true;
+      end if;
+    end if;
+
+    Offset := Sc.NextOffset;
+  end while;
+
+  return false;
+end function;
+
+function EscapeDoubleQuoted(Text: string): string;
+begin
+  const Hex: string := '0123456789abcdef';
+  const Bytes: array of uint8 := Text.ToUtf8Bytes();
+  const Size: int64 := Bytes.Length();
+  var Output: Builder.Buffer := Builder.Empty();
+  var RunStart: int64 := 0;
+  Builder.Append(var Output, '"');
+
+  var Offset: int64 := 0;
+  while Offset < Size do
+    const Sc: Utf8.Scalar := Utf8.DecodeAt(Bytes, Offset).Unwrap();
+    const Cp: int64 := Sc.CodePoint;
+    var Escaped: string := '';
+    if Cp = 0 then
+      Escaped := '\0';
+    elsif Cp = 7 then
+      Escaped := '\a';
+    elsif Cp = 8 then
+      Escaped := '\b';
+    elsif Cp = 9 then
+      Escaped := '\t';
+    elsif Cp = 10 then
+      Escaped := '\n';
+    elsif Cp = 11 then
+      Escaped := '\v';
+    elsif Cp = 12 then
+      Escaped := '\f';
+    elsif Cp = 13 then
+      Escaped := '\r';
+    elsif Cp = 27 then
+      Escaped := '\e';
+    elsif Cp = 34 then
+      Escaped := '\"';
+    elsif Cp = 92 then
+      Escaped := '\\';
+    elsif Cp = $85 then
+      Escaped := '\N';
+    elsif Cp = $A0 then
+      Escaped := '\_';
+    elsif Cp = $2028 then
+      Escaped := '\L';
+    elsif Cp = $2029 then
+      Escaped := '\P';
+    elsif (Cp < 32) or (Cp = 127) then
+      Escaped := '\x' + cast Hex[Cp div 16] as string + cast Hex[Cp mod 16] as string;
+    end if;
+
+    if Escaped <> '' then
+      if Offset > RunStart then
+        Builder.Append(var Output, Utf8.DecodeSlice(Bytes, RunStart, Offset - RunStart).Unwrap());
+      end if;
+
+      Builder.Append(var Output, Escaped);
+      RunStart := Sc.NextOffset;
+    end if;
+
+    Offset := Sc.NextOffset;
+  end while;
+
+  if RunStart < Size then
+    Builder.Append(var Output, Utf8.DecodeSlice(Bytes, RunStart, Size - RunStart).Unwrap());
+  end if;
+
+  Builder.Append(var Output, '"');
+  return Builder.Finish(Output);
+end function;
+
+function FormatString(
+  Text: string;
+  IsKey: boolean;
+  Budget: Limits;
+  Path: string;
+  Pos: Position
+): result of (string, YamlError);
+begin
+  if Text.ToUtf8Bytes().Length() > Budget.MaxStringBytes then
+    return Error(Scanner.FailAt(Pos, Path, 'String exceeds MaxStringBytes'));
+  end if;
+
+  if NeedsQuoting(Text, IsKey) then
+    return Ok(EscapeDoubleQuoted(Text));
+  end if;
+
+  return Ok(Text);
+end function;
+
+function FormatFloat(Number: float64; Path: string; Pos: Position): result of (string, YamlError);
+begin
+  if (Number <> Number) or (Number - Number <> 0.0) then
+    return Error(Scanner.FailAt(Pos, Path, 'Non-finite floating-point value cannot be written'));
+  end if;
+
+  const Raw: string := Format.Float64(Number, Format.RealStyle.RoundTrip);
+  const Bytes: array of uint8 := Raw.ToUtf8Bytes();
+  for I: int64 := 0 to Bytes.Length() - 1 do
+    const Byte: uint8 := Bytes[I];
+    if (Byte = 46) or (Byte = 101) or (Byte = 69) then
+      return Ok(Raw);
+    end if;
+  end for;
+
+  // Ensure emitted floats remain distinguishable from decimal integers when parsed back.
+  return Ok(Raw + '.0');
+end function;
+
+function IsNonEmptyCollection(Doc: YamlDocument; Index: int64): boolean;
+begin
+  if (Index < 0) or (Index >= Doc.NodeCount()) then
+    return false;
+  end if;
+
+  case Doc.GetNode(Index).Value of
+    when YamlValue.SequenceValue(const Items: array of int64):
+      return Items.Length() > 0;
+    when YamlValue.MappingValue(const Keys: array of string, _):
+      return Keys.Length() > 0;
+    when YamlValue.NullValue, YamlValue.BoolValue(_), YamlValue.IntValue(_), YamlValue.FloatValue(_), YamlValue.StringValue(_):
+      return false;
+  end case;
+end function;
+
+function CheckNodeIndex(
+  State: WriterState;
+  Index: int64;
+  Path: string
+): result of (boolean, YamlError);
+begin
+  if (Index < 0) or (Index >= State.Doc.NodeCount()) then
+    return Error(Scanner.FailAt(Position(), Path, 'YAML node index out of range'));
+  end if;
+
+  if State.Active[Index] then
+    return Error(
+      Scanner.FailAt(NodePos(State.Doc, Index), Path, 'Cyclic reference in YAML document')
+    );
+  end if;
+
+  return Ok(true);
+end function;
+
+function WriteScalar(
+  var State: WriterState;
+  Value: YamlValue;
+  Path: string;
+  Pos: Position
+): result of (boolean, YamlError);
+begin
+  case Value of
+    when YamlValue.NullValue:
+      return Emit(var State, 'null', Path, Pos);
+    when YamlValue.BoolValue(const Flag: boolean):
+      return Emit(
+        var State,
+        if Flag then
+          'true'
+        else
+          'false'
+        end if,
+        Path,
+        Pos
+      );
+    when YamlValue.IntValue(const Number: int64):
+      return Emit(var State, Format.Int64(Number, Format.Radix.Decimal), Path, Pos);
+    when YamlValue.FloatValue(const Number: float64):
+      const Text: string := try FormatFloat(Number, Path, Pos);
+      return Emit(var State, Text, Path, Pos);
+    when YamlValue.StringValue(const Text: string):
+      const Formatted: string := try FormatString(Text, false, State.Budget, Path, Pos);
+      return Emit(var State, Formatted, Path, Pos);
+    when YamlValue.SequenceValue(_):
+      return Emit(var State, '[]', Path, Pos);
+    when YamlValue.MappingValue(_, _):
+      return Emit(var State, '{}', Path, Pos);
+  end case;
+end function;
+
+// Write the body of a non-empty sequence at IndentSpaces. If FirstLineIndented is false,
+// the caller already positioned the cursor after `- ` or at start of line.
+function WriteSequence(
+  var State: WriterState;
+  Items: array of int64;
+  IndentSpaces: int64;
+  Depth: int64;
+  Path: string;
+  Pos: Position
+): result of (boolean, YamlError);
+begin
+  if Depth > State.Budget.MaxDepth then
+    return Error(Scanner.FailAt(Pos, Path, 'YAML nesting exceeds MaxDepth'));
+  end if;
+
+  if Items.Length() > State.Budget.MaxEntries then
+    return Error(Scanner.FailAt(Pos, Path, 'Sequence exceeds MaxEntries'));
+  end if;
+
+  for I: int64 := 0 to Items.Length() - 1 do
+    const ChildIndex: int64 := Items[I];
+    const ItemPath: string := ChildItemPath(Path, I);
+    discard try CheckNodeIndex(State, ChildIndex, ItemPath);
+    const ChildPos: Position := NodePos(State.Doc, ChildIndex);
+
+    if I > 0 then
+      discard try Emit(var State, Lf, ItemPath, ChildPos);
+    end if;
+
+    discard try EmitIndent(var State, IndentSpaces, ItemPath, ChildPos);
+    const ChildValue: YamlValue := State.Doc.GetNode(ChildIndex).Value;
+    if IsNonEmptyCollection(State.Doc, ChildIndex) then
+      State.Active[ChildIndex] := true;
+      case ChildValue of
+        when YamlValue.MappingValue(const Keys: array of string, const Values: array of int64):
+          discard try Emit(var State, '- ', ItemPath, ChildPos);
+          discard try WriteMapping(
+            var State,
+            Keys,
+            Values,
+            IndentSpaces + 2,
+            false,
+            Depth + 1,
+            ItemPath,
+            ChildPos
+          );
+        when YamlValue.SequenceValue(const SubItems: array of int64):
+          discard try Emit(var State, '-' + Lf, ItemPath, ChildPos);
+          discard try WriteSequence(
+            var State,
+            SubItems,
+            IndentSpaces + 2,
+            Depth + 1,
+            ItemPath,
+            ChildPos
+          );
+        when YamlValue.NullValue, YamlValue.BoolValue(_), YamlValue.IntValue(_), YamlValue.FloatValue(_), YamlValue.StringValue(_):
+          null;
+      end case;
+
+      State.Active[ChildIndex] := false;
+    else
+      discard try Emit(var State, '- ', ItemPath, ChildPos);
+      discard try WriteScalar(var State, ChildValue, ItemPath, ChildPos);
+    end if;
+  end for;
+
+  return Ok(true);
+end function;
+
+// Write the body of a non-empty mapping at IndentSpaces. When IndentFirst is false,
+// the first key starts immediately after `- ` on the current line.
+function WriteMapping(
+  var State: WriterState;
+  Keys: array of string;
+  Values: array of int64;
+  IndentSpaces: int64;
+  IndentFirst: boolean;
+  Depth: int64;
+  Path: string;
+  Pos: Position
+): result of (boolean, YamlError);
+begin
+  if Depth > State.Budget.MaxDepth then
+    return Error(Scanner.FailAt(Pos, Path, 'YAML nesting exceeds MaxDepth'));
+  end if;
+
+  if Keys.Length() <> Values.Length() then
+    return Error(Scanner.FailAt(Pos, Path, 'Mapping keys and values lengths differ'));
+  end if;
+
+  if Keys.Length() > State.Budget.MaxEntries then
+    return Error(Scanner.FailAt(Pos, Path, 'Mapping exceeds MaxEntries'));
+  end if;
+
+  var Seen: LinkedHashMap.Table of (string, boolean) := LinkedHashMap.Empty(
+    LinkedHashMap.HashText
+  );
+  for I: int64 := 0 to Keys.Length() - 1 do
+    const Key: string := Keys[I];
+    const ChildIndex: int64 := Values[I];
+    const EntryPath: string := ChildFieldPath(Path, Key);
+    if LinkedHashMap.Contains(Seen, Key) then
+      return Error(Scanner.FailAt(Pos, EntryPath, 'Duplicate mapping key: ' + Key));
+    end if;
+
+    LinkedHashMap.Set(var Seen, Key, true);
+    discard try CheckNodeIndex(State, ChildIndex, EntryPath);
+    const ChildPos: Position := NodePos(State.Doc, ChildIndex);
+
+    if I > 0 then
+      discard try Emit(var State, Lf, EntryPath, ChildPos);
+      discard try EmitIndent(var State, IndentSpaces, EntryPath, ChildPos);
+    elsif IndentFirst then
+      discard try EmitIndent(var State, IndentSpaces, EntryPath, ChildPos);
+    end if;
+
+    const KeyText: string := try FormatString(Key, true, State.Budget, EntryPath, Pos);
+    discard try Emit(var State, KeyText, EntryPath, Pos);
+
+    const ChildValue: YamlValue := State.Doc.GetNode(ChildIndex).Value;
+    if IsNonEmptyCollection(State.Doc, ChildIndex) then
+      discard try Emit(var State, ':' + Lf, EntryPath, ChildPos);
+      State.Active[ChildIndex] := true;
+      case ChildValue of
+        when YamlValue.SequenceValue(const SubItems: array of int64):
+          discard try WriteSequence(
+            var State,
+            SubItems,
+            IndentSpaces + 2,
+            Depth + 1,
+            EntryPath,
+            ChildPos
+          );
+        when YamlValue.MappingValue(const SubKeys: array of string, const SubValues: array of int64):
+          discard try WriteMapping(
+            var State,
+            SubKeys,
+            SubValues,
+            IndentSpaces + 2,
+            true,
+            Depth + 1,
+            EntryPath,
+            ChildPos
+          );
+        when YamlValue.NullValue, YamlValue.BoolValue(_), YamlValue.IntValue(_), YamlValue.FloatValue(_), YamlValue.StringValue(_):
+          null;
+      end case;
+
+      State.Active[ChildIndex] := false;
+    else
+      discard try Emit(var State, ': ', EntryPath, ChildPos);
+      discard try WriteScalar(var State, ChildValue, EntryPath, ChildPos);
+    end if;
+  end for;
+
+  return Ok(true);
+end function;
+
+// Serialize Doc into deterministic block YAML 1.2 UTF-8 bytes using Options.
+public function Write(
+  Doc: YamlDocument;
+  Options: WriteOptions
+): result of (array of uint8, YamlError);
+begin
+  discard try Scanner.ValidateLimits(Options.Budget, '');
+  if Doc.NodeCount() > Options.Budget.MaxNodes then
+    return Error(Scanner.FailAt(Position(), '', 'YAML document exceeds MaxNodes'));
+  end if;
+
+  if (Doc.Root < 0) or (Doc.Root >= Doc.NodeCount()) then
+    return Error(Scanner.FailAt(Position(), '', 'YAML root node index out of range'));
+  end if;
+
+  var State: WriterState := WriterState(
+    Doc := Doc,
+    Budget := Options.Budget,
+    Active := array.CreateFilled(Doc.NodeCount(), false)
+  );
+  const RootPos: Position := NodePos(Doc, Doc.Root);
+  State.Active[Doc.Root] := true;
+  if IsNonEmptyCollection(Doc, Doc.Root) then
+    case Doc.GetNode(Doc.Root).Value of
+      when YamlValue.SequenceValue(const Items: array of int64):
+        discard try WriteSequence(var State, Items, 0, 1, '', RootPos);
+      when YamlValue.MappingValue(const Keys: array of string, const Values: array of int64):
+        discard try WriteMapping(var State, Keys, Values, 0, true, 1, '', RootPos);
+      when YamlValue.NullValue, YamlValue.BoolValue(_), YamlValue.IntValue(_), YamlValue.FloatValue(_), YamlValue.StringValue(_):
+        null;
+    end case;
+  else
+    discard try WriteScalar(var State, Doc.GetNode(Doc.Root).Value, '', RootPos);
+  end if;
+
+  State.Active[Doc.Root] := false;
+  discard try Emit(var State, Lf, '', RootPos);
+  return Ok(Builder.Finish(State.Output).ToUtf8Bytes());
+end function;
+
+end unit;
+

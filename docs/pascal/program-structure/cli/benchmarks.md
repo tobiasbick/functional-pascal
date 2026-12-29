@@ -145,6 +145,7 @@ See the [scientific computing benchmarks](benchmark-science.md) for paired relea
 | `execution` | [execution.fpasproj](../../../../benchmarks/std/execution/execution.fpasproj), [execution.fpas](../../../../benchmarks/std/execution/execution.fpas) | Measure `Std.Execution.Tasks` dispatch and `Std.Execution.Actors` tell/ask throughput across concurrent workers |
 | `crypto` | [crypto.fpasproj](../../../../benchmarks/std/crypto/crypto.fpasproj), [crypto.fpas](../../../../benchmarks/std/crypto/crypto.fpas) | Compute SHA-256 and HMAC-SHA-256 digests over a 4 KiB payload |
 | `encoding` | [encoding.fpasproj](../../../../benchmarks/std/encoding/encoding.fpasproj), [encoding.fpas](../../../../benchmarks/std/encoding/encoding.fpas) | Encode and decode a 4 KiB payload with RFC 4648 Base64 |
+| `formats` | [formats.fpasproj](../../../../benchmarks/std/encoding/formats.fpasproj), [formats.fpas](../../../../benchmarks/std/encoding/formats.fpas) | Measure separate parsing and writing for CSV, XML, YAML, TOML, and typed `Std.Text.Json.Codec` records |
 | `bytes-binary` | [binary.fpasproj](../../../../benchmarks/std/bytes/binary.fpasproj), [binary.fpas](../../../../benchmarks/std/bytes/binary.fpas) | Read 64 KiB of little-endian `uint32` fields with `Std.Bytes.Binary`, round-trip 4 KiB payloads with `Std.Encoding.Hex` and `Std.Encoding.Base32`, and parse, build, and format RFC 9562 v4 and v7 UUIDs |
 | `diagnostics` | [diagnostics.fpasproj](../../../../benchmarks/std/diagnostics/diagnostics.fpasproj), [diagnostics.fpas](../../../../benchmarks/std/diagnostics/diagnostics.fpas) | Measure filtered `Std.Diagnostics.Log.EmitLazy`, structured JSON Lines logging with redaction, and nested `Std.Diagnostics.Trace` spans |
 | `math` | [math.fpasproj](../../../../benchmarks/std/math/math.fpasproj), [math.fpas](../../../../benchmarks/std/math/math.fpas) | Exercise `Std.Math.Bits` and wrapping integer arithmetic |
@@ -199,6 +200,13 @@ In quick mode it uses 128 writes and 32,768 elements.
 `net-sse` parses SSE comments, IDs, retries, and multi-line events without a socket.
 `net-sse-long` checks a 32 KiB UTF-8 data value with CR and LF in separate chunks.
 `net-multipart` prepares and parses a two-part multipart form in memory.
+`formats` splits parsing and writing across ten cases:
+`formats-csv-parse` and `formats-csv-write` (4,000 rows × 8 columns with quoted delimiters, doubled quotes, embedded newlines, and UTF-8; 250 rows with `--quick`);
+`formats-xml-parse` and `formats-xml-write` (64 branches × depth 10 with default and shadowed namespaces, attributes, entity escapes, comments, and processing instructions; 8 branches × depth 6 with `--quick`);
+`formats-yaml-parse` and `formats-yaml-write` (256 service entries with block and flow sequences and mappings plus quoted number, boolean, and null strings; 24 entries with `--quick`);
+`formats-toml-parse` and `formats-toml-write` (200 `[[services]]` entries with dotted keys, tables, inline tables, all four date/time types, and `inf`/`-inf`/`nan` floats; 20 entries with `--quick`);
+`formats-json-codec-decode` and `formats-json-codec-encode` (1,500 nested records using `Std.Text.Json.Codec` with a required integer, optional string, string array, nested record, and fieldless enum; 100 records with `--quick`).
+Pass `--summary` to run all ten cases in-process with `Std.Time.MonotonicNanoseconds` and print median, MAD, min, and max timings via `Std.Diagnostics.Benchmark.SummarizeTimings`.
 `game` runs pathfinding across two obstacles, steps a physics body, and prepares 128 sprites per round.
 `io` normalizes paths and reads 64-line temporary files through `Streams.ReadLine`.
 `gui` maps messages across a nested view tree without opening a window.

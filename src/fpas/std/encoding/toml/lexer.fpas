@@ -1,0 +1,1738 @@
+// [Documentation](../../../../../docs/pascal/std/encoding/toml.md)
+
+unit Std.Encoding.Toml.Lexer;
+
+uses Std.Bytes as ByteBuf;
+uses Std.Encoding.Toml.DateTime as DateTime;
+uses Std.Text.Builder as Builder;
+uses Std.Text.Format as Format;
+uses Std.Text.Parse as Parse;
+uses Std.Text.Utf8 as Utf8;
+uses Std.Time.Calendar as Calendar;
+uses Std.Time.Zones as Zones;
+
+// Resource limits enforced before decoding, expanding, or allocating TOML data.
+public type Limits = record
+  // Maximum input size in UTF-8 bytes.
+  public MaxInputBytes: int64 := 16777216;
+  // Maximum container and table nesting depth.
+  public MaxDepth: int64 := 64;
+  // Maximum number of arena nodes produced while parsing.
+  public MaxNodes: int64 := 262144;
+  // Maximum byte length of any single parsed string or key.
+  public MaxStringBytes: int64 := 4194304;
+  // Maximum number of key-value definition entries recorded while parsing.
+  public MaxEntries: int64 := 131072;
+  // Maximum output size in UTF-8 bytes when writing TOML.
+  public MaxOutputBytes: int64 := 16777216;
+end record;
+
+// Error reported while reading, validating, or writing a TOML document.
+public type TomlError = error
+  // Input contains invalid UTF-8 bytes or bare CR control characters.
+  InvalidUtf8(Offset: int64; Line: int64; Column: int64; Path: string; Message: string);
+  // Input violates TOML 1.0 lexical or grammatical rules.
+  Syntax(Offset: int64; Line: int64; Column: int64; Path: string; Message: string);
+  // A key, explicit table, or table member is defined more than once.
+  Duplicate(Offset: int64; Line: int64; Column: int64; Path: string; Message: string);
+  // A declaration conflicts with the provenance of an earlier definition.
+  Conflict(Offset: int64; Line: int64; Column: int64; Path: string; Message: string);
+  // A number, Unicode scalar, or date/time value is outside supported bounds.
+  OutOfRange(Offset: int64; Line: int64; Column: int64; Path: string; Message: string);
+  // An input, depth, node, string, entry, or output budget was exceeded.
+  LimitExceeded(Offset: int64; Line: int64; Column: int64; Path: string; Message: string);
+  // A document passed to Write contains a reference cycle.
+  Cycle(Offset: int64; Line: int64; Column: int64; Path: string; Message: string);
+  // A document passed to Write has an invalid root, node index, or key/value layout.
+  InvalidDocument(Offset: int64; Line: int64; Column: int64; Path: string; Message: string);
+end error;
+
+// Return the default positive resource limits.
+public function DefaultLimits(): Limits;
+ensures (Budget: Limits): (Budget.MaxInputBytes > 0) and (Budget.MaxDepth > 0)
+  and (Budget.MaxNodes > 0) and (Budget.MaxStringBytes > 0)
+  and (Budget.MaxEntries > 0) and (Budget.MaxOutputBytes > 0);
+begin
+  return Limits();
+end function;
+
+// Verify that every limit in Budget is strictly positive.
+public function ValidateLimits(Budget: Limits): result of (boolean, TomlError);
+begin
+  if (Budget.MaxInputBytes <= 0) or (Budget.MaxDepth <= 0) or (Budget.MaxNodes <= 0)
+    or (Budget.MaxStringBytes <= 0) or (Budget.MaxEntries <= 0) or (Budget.MaxOutputBytes <= 0)
+  then
+    return Error(
+      TomlError.LimitExceeded(0, 1, 1, '', 'All TOML resource limits must be strictly positive')
+    );
+  end if;
+
+  return Ok(true);
+end function;
+
+// Return the zero-based byte offset carried by Failure.
+public function ErrorOffset(Failure: TomlError): int64;
+begin
+  return case Failure of
+    when TomlError.InvalidUtf8(const Offset: int64, _, _, _, _): Offset;
+    when TomlError.Syntax(const Offset: int64, _, _, _, _): Offset;
+    when TomlError.Duplicate(const Offset: int64, _, _, _, _): Offset;
+    when TomlError.Conflict(const Offset: int64, _, _, _, _): Offset;
+    when TomlError.OutOfRange(const Offset: int64, _, _, _, _): Offset;
+    when TomlError.LimitExceeded(const Offset: int64, _, _, _, _): Offset;
+    when TomlError.Cycle(const Offset: int64, _, _, _, _): Offset;
+    when TomlError.InvalidDocument(const Offset: int64, _, _, _, _): Offset;
+  end case;
+end function;
+
+// Return the one-based line number carried by Failure.
+public function ErrorLine(Failure: TomlError): int64;
+begin
+  return case Failure of
+    when TomlError.InvalidUtf8(_, const Line: int64, _, _, _): Line;
+    when TomlError.Syntax(_, const Line: int64, _, _, _): Line;
+    when TomlError.Duplicate(_, const Line: int64, _, _, _): Line;
+    when TomlError.Conflict(_, const Line: int64, _, _, _): Line;
+    when TomlError.OutOfRange(_, const Line: int64, _, _, _): Line;
+    when TomlError.LimitExceeded(_, const Line: int64, _, _, _): Line;
+    when TomlError.Cycle(_, const Line: int64, _, _, _): Line;
+    when TomlError.InvalidDocument(_, const Line: int64, _, _, _): Line;
+  end case;
+end function;
+
+// Return the one-based Unicode scalar column number carried by Failure.
+public function ErrorColumn(Failure: TomlError): int64;
+begin
+  return case Failure of
+    when TomlError.InvalidUtf8(_, _, const Column: int64, _, _): Column;
+    when TomlError.Syntax(_, _, const Column: int64, _, _): Column;
+    when TomlError.Duplicate(_, _, const Column: int64, _, _): Column;
+    when TomlError.Conflict(_, _, const Column: int64, _, _): Column;
+    when TomlError.OutOfRange(_, _, const Column: int64, _, _): Column;
+    when TomlError.LimitExceeded(_, _, const Column: int64, _, _): Column;
+    when TomlError.Cycle(_, _, const Column: int64, _, _): Column;
+    when TomlError.InvalidDocument(_, _, const Column: int64, _, _): Column;
+  end case;
+end function;
+
+// Return the dotted TOML key path carried by Failure.
+public function ErrorPath(Failure: TomlError): string;
+begin
+  return case Failure of
+    when TomlError.InvalidUtf8(_, _, _, const Path: string, _): Path;
+    when TomlError.Syntax(_, _, _, const Path: string, _): Path;
+    when TomlError.Duplicate(_, _, _, const Path: string, _): Path;
+    when TomlError.Conflict(_, _, _, const Path: string, _): Path;
+    when TomlError.OutOfRange(_, _, _, const Path: string, _): Path;
+    when TomlError.LimitExceeded(_, _, _, const Path: string, _): Path;
+    when TomlError.Cycle(_, _, _, const Path: string, _): Path;
+    when TomlError.InvalidDocument(_, _, _, const Path: string, _): Path;
+  end case;
+end function;
+
+// Return the diagnostic message carried by Failure.
+public function ErrorMessage(Failure: TomlError): string;
+begin
+  return case Failure of
+    when TomlError.InvalidUtf8(_, _, _, _, const Message: string): Message;
+    when TomlError.Syntax(_, _, _, _, const Message: string): Message;
+    when TomlError.Duplicate(_, _, _, _, const Message: string): Message;
+    when TomlError.Conflict(_, _, _, _, const Message: string): Message;
+    when TomlError.OutOfRange(_, _, _, _, const Message: string): Message;
+    when TomlError.LimitExceeded(_, _, _, _, const Message: string): Message;
+    when TomlError.Cycle(_, _, _, _, const Message: string): Message;
+    when TomlError.InvalidDocument(_, _, _, _, const Message: string): Message;
+  end case;
+end function;
+
+// One-based source position paired with a zero-based byte offset.
+public type SourcePos = record
+  // Zero-based UTF-8 byte offset.
+  public Offset: int64;
+  // One-based line number.
+  public Line: int64;
+  // One-based Unicode scalar column number.
+  public Column: int64;
+end record;
+
+// A TOML key segment text with its starting source position.
+public type KeyToken = record
+  // Decoded key text.
+  public Text: string;
+  // Starting source position of the key token.
+  public Pos: SourcePos;
+end record;
+
+// Parsed scalar literal produced by the value lexer.
+public type ScalarToken = enum
+  StringLit(Text: string);
+  IntLit(Number: int64);
+  FloatFinite(Value: float64);
+  FloatPosInf;
+  FloatNegInf;
+  FloatNaN;
+  BoolLit(Flag: boolean);
+  LocalDateLit(Value: Calendar.Date);
+  LocalTimeLit(Value: Calendar.TimeOfDay);
+  LocalDateTimeLit(Value: Calendar.LocalDateTime);
+  OffsetDateTimeLit(Value: Zones.OffsetDateTime);
+end enum;
+
+// Stateful byte cursor over validated UTF-8 TOML source bytes.
+public type Cursor = record
+  // Raw UTF-8 input bytes.
+  public Source: array of uint8;
+  // Zero-based byte offset of the next byte to read.
+  public Offset: int64 := 0;
+  // One-based line number at Offset.
+  public Line: int64 := 1;
+  // One-based Unicode scalar column number at Offset.
+  public Column: int64 := 1;
+  // Resource budget enforced while scanning strings.
+  public Budget: Limits;
+end record;
+
+// Compute the line and column of ByteOffset by scanning Source from index zero.
+public function PositionAt(Source: array of uint8; ByteOffset: int64): SourcePos;
+begin
+  const Stop: int64 := if ByteOffset < 0 then
+    0
+  elsif ByteOffset > Source.Length() then
+    Source.Length()
+  else
+    ByteOffset
+  end if;
+  var Line: int64 := 1;
+  var Column: int64 := 1;
+  var At: int64 := 0;
+  while At < Stop do
+    const Byte: uint8 := Source[At];
+    if Byte = 10 then
+      Line := Line + 1;
+      Column := 1;
+    elsif (Byte and $C0) <> $80 then
+      Column := Column + 1;
+    end if;
+
+    At := At + 1;
+  end while;
+
+  return SourcePos(Offset := Stop, Line := Line, Column := Column);
+end function;
+
+// Validate Budget, MaxInputBytes, UTF-8 encoding, and initialize a lexer Cursor.
+public function OpenCursor(Source: array of uint8; Budget: Limits): result of (Cursor, TomlError);
+begin
+  discard try ValidateLimits(Budget);
+  if Source.Length() > Budget.MaxInputBytes then
+    return Error(
+      TomlError.LimitExceeded(0, 1, 1, '', 'TOML input exceeds MaxInputBytes limit')
+    );
+  end if;
+
+  case Utf8.Decode(Source) of
+    when Ok(_):
+      null;
+    when Error(Utf8.DecodeError.InvalidSequence(const Off: int64)):
+      const Pos: SourcePos := PositionAt(Source, Off);
+      return Error(
+        TomlError.InvalidUtf8(Pos.Offset, Pos.Line, Pos.Column, '', 'Invalid UTF-8 byte sequence')
+      );
+    when Error(Utf8.DecodeError.InvalidScalar(const Off: int64)):
+      const Pos: SourcePos := PositionAt(Source, Off);
+      return Error(
+        TomlError.InvalidUtf8(Pos.Offset, Pos.Line, Pos.Column, '', 'Invalid UTF-8 scalar value')
+      );
+  end case;
+
+  // Reject bare CR anywhere in the input (TOML 1.0 allows CR only in CRLF).
+  var Line: int64 := 1;
+  var Column: int64 := 1;
+  for At: int64 := 0 to Source.Length() - 1 do
+    const Byte: uint8 := Source[At];
+    if Byte = 13 then
+      if (At + 1 >= Source.Length()) or (Source[At + 1] <> 10) then
+        return Error(
+          TomlError.InvalidUtf8(At, Line, Column, '', 'Bare carriage return must be followed by LF')
+        );
+      end if;
+    elsif Byte = 10 then
+      Line := Line + 1;
+      Column := 1;
+    elsif (Byte and $C0) <> $80 then
+      Column := Column + 1;
+    end if;
+  end for;
+
+  return Ok(Cursor(Source := Source, Budget := Budget));
+end function;
+
+// Return the current SourcePos of Cur.
+public function CurrentPos(Cur: Cursor): SourcePos;
+begin
+  return SourcePos(Offset := Cur.Offset, Line := Cur.Line, Column := Cur.Column);
+end function;
+
+// Return the byte at Offset + Delta, or -1 if past EOF.
+public function PeekAt(Cur: Cursor; Delta: int64): int64;
+begin
+  const Index: int64 := Cur.Offset + Delta;
+  if (Index < 0) or (Index >= Cur.Source.Length()) then
+    return -1;
+  end if;
+
+  return cast Cur.Source[Index] as int64;
+end function;
+
+// Return the next byte without advancing, or -1 at EOF.
+public function Peek(Cur: Cursor): int64;
+begin
+  return PeekAt(Cur, 0);
+end function;
+
+// Return whether Cur has reached the end of input.
+public function AtEnd(Cur: Cursor): boolean;
+begin
+  return Cur.Offset >= Cur.Source.Length();
+end function;
+
+// Advance past one ASCII byte (not newline).
+public procedure AdvanceAscii(var Cur: Cursor);
+begin
+  const Byte: uint8 := Cur.Source[Cur.Offset];
+  Cur.Offset := Cur.Offset + 1;
+  if Byte = 10 then
+    Cur.Line := Cur.Line + 1;
+    Cur.Column := 1;
+  else
+    Cur.Column := Cur.Column + 1;
+  end if;
+end procedure;
+
+// Advance past LF or CRLF and update line/column. Caller verified newline starts at Offset.
+public procedure AdvanceNewline(var Cur: Cursor);
+begin
+  if Peek(Cur) = 13 then
+    Cur.Offset := Cur.Offset + 2;
+  else
+    Cur.Offset := Cur.Offset + 1;
+  end if;
+
+  Cur.Line := Cur.Line + 1;
+  Cur.Column := 1;
+end procedure;
+
+// Return true if Byte is a TOML horizontal whitespace character (space or tab).
+public function IsHorizWs(Byte: int64): boolean;
+begin
+  return (Byte = 32) or (Byte = 9);
+end function;
+
+// Return true if Byte is a TOML newline start (LF or CR).
+public function IsNewline(Byte: int64): boolean;
+begin
+  return (Byte = 10) or (Byte = 13);
+end function;
+
+// Return true if Byte is an ASCII bare-key character ([A-Za-z0-9_-]).
+public function IsBareKeyByte(Byte: int64): boolean;
+begin
+  return ((Byte >= 65) and (Byte <= 90)) or ((Byte >= 97) and (Byte <= 122))
+    or ((Byte >= 48) and (Byte <= 57)) or (Byte = 95) or (Byte = 45);
+end function;
+
+// Return true if Text is non-empty and contains only TOML bare-key characters.
+public function IsBareKey(Text: string): boolean;
+begin
+  if Text = '' then
+    return false;
+  end if;
+
+  const Bytes: array of uint8 := Text.ToUtf8Bytes();
+  for Byte: uint8 in Bytes do
+    if not IsBareKeyByte(cast Byte as int64) then
+      return false;
+    end if;
+  end for;
+
+  return true;
+end function;
+
+function IsDigitByte(Byte: int64): boolean;
+begin
+  return (Byte >= 48) and (Byte <= 57);
+end function;
+
+function HexValue(Byte: int64): int64;
+begin
+  if (Byte >= 48) and (Byte <= 57) then
+    return Byte - 48;
+  elsif (Byte >= 65) and (Byte <= 70) then
+    return Byte - 55;
+  elsif (Byte >= 97) and (Byte <= 102) then
+    return Byte - 87;
+  end if;
+
+  return -1;
+end function;
+
+function IsDisallowedControl(Byte: int64; AllowNewline: boolean): boolean;
+begin
+  if Byte = 127 then
+    return true;
+  end if;
+
+  if Byte >= 32 then
+    return false;
+  end if;
+
+  if Byte = 9 then
+    return false;
+  end if;
+
+  if AllowNewline and ((Byte = 10) or (Byte = 13)) then
+    return false;
+  end if;
+
+  return true;
+end function;
+
+// Skip horizontal whitespace (space and tab).
+public procedure SkipHorizWs(var Cur: Cursor);
+begin
+  while IsHorizWs(Peek(Cur)) do
+    AdvanceAscii(var Cur);
+  end while;
+end procedure;
+
+// Skip an optional # comment to the end of line (leaving the newline unconsumed).
+public function SkipComment(var Cur: Cursor; Path: string): result of (boolean, TomlError);
+begin
+  if Peek(Cur) <> 35 then
+    return Ok(false);
+  end if;
+
+  AdvanceAscii(var Cur);
+  while (not AtEnd(Cur)) and (not IsNewline(Peek(Cur))) do
+    const Byte: int64 := Peek(Cur);
+    if Byte < 128 then
+      if IsDisallowedControl(Byte, false) then
+        const Pos: SourcePos := CurrentPos(Cur);
+        return Error(
+          TomlError.Syntax(
+            Pos.Offset,
+            Pos.Line,
+            Pos.Column,
+            Path,
+            'Disallowed control character in comment'
+          )
+        );
+      end if;
+
+      AdvanceAscii(var Cur);
+    else
+      if (Byte and $C0) <> $80 then
+        Cur.Column := Cur.Column + 1;
+      end if;
+
+      Cur.Offset := Cur.Offset + 1;
+    end if;
+  end while;
+
+  return Ok(true);
+end function;
+
+// Skip horizontal whitespace, comments, and blank lines.
+public function SkipWsAndComments(var Cur: Cursor; Path: string): result of (boolean, TomlError);
+begin
+  while not AtEnd(Cur) do
+    SkipHorizWs(var Cur);
+    if Peek(Cur) = 35 then
+      discard try SkipComment(var Cur, Path);
+    elsif IsNewline(Peek(Cur)) then
+      AdvanceNewline(var Cur);
+    else
+      break;
+    end if;
+  end while;
+
+  return Ok(true);
+end function;
+
+// Require horizontal whitespace, an optional comment, and then a newline or EOF.
+public function ExpectLineEnd(var Cur: Cursor; Path: string): result of (boolean, TomlError);
+begin
+  SkipHorizWs(var Cur);
+  if Peek(Cur) = 35 then
+    discard try SkipComment(var Cur, Path);
+  end if;
+
+  if AtEnd(Cur) then
+    return Ok(true);
+  end if;
+
+  if IsNewline(Peek(Cur)) then
+    AdvanceNewline(var Cur);
+    return Ok(true);
+  end if;
+
+  const Pos: SourcePos := CurrentPos(Cur);
+  return Error(
+    TomlError.Syntax(Pos.Offset, Pos.Line, Pos.Column, Path, 'Expected newline or end of file')
+  );
+end function;
+
+function CheckedAppendBytes(
+  var Out: ByteBuf.Buffer;
+  Bytes: array of uint8;
+  MaxBytes: int64;
+  Pos: SourcePos;
+  Path: string
+): result of (boolean, TomlError);
+begin
+  const Current: int64 := ByteBuf.Length(Out);
+  if Bytes.Length() > MaxBytes - Current then
+    return Error(
+      TomlError.LimitExceeded(
+        Pos.Offset,
+        Pos.Line,
+        Pos.Column,
+        Path,
+        'String exceeds MaxStringBytes limit'
+      )
+    );
+  end if;
+
+  ByteBuf.AppendBytes(var Out, Bytes);
+  return Ok(true);
+end function;
+
+function CheckedAppendByte(
+  var Out: ByteBuf.Buffer;
+  Byte: uint8;
+  MaxBytes: int64;
+  Pos: SourcePos;
+  Path: string
+): result of (boolean, TomlError);
+begin
+  if ByteBuf.Length(Out) >= MaxBytes then
+    return Error(
+      TomlError.LimitExceeded(
+        Pos.Offset,
+        Pos.Line,
+        Pos.Column,
+        Path,
+        'String exceeds MaxStringBytes limit'
+      )
+    );
+  end if;
+
+  ByteBuf.Append(var Out, Byte);
+  return Ok(true);
+end function;
+
+function CheckedAppendCodePoint(
+  var Out: ByteBuf.Buffer;
+  CodePoint: int64;
+  MaxBytes: int64;
+  Pos: SourcePos;
+  Path: string
+): result of (boolean, TomlError);
+begin
+  if (CodePoint < 0) or (CodePoint > $10FFFF) or ((CodePoint >= $D800) and (CodePoint <=
+    $DFFF))
+  then
+    return Error(
+      TomlError.OutOfRange(
+        Pos.Offset,
+        Pos.Line,
+        Pos.Column,
+        Path,
+        'Unicode escape is not a valid scalar value'
+      )
+    );
+  end if;
+
+  const Encoded: array of uint8 := string.FromCodePoint(CodePoint).ToUtf8Bytes();
+  return CheckedAppendBytes(var Out, Encoded, MaxBytes, Pos, Path);
+end function;
+
+function ScanHexEscape(
+  var Cur: Cursor;
+  Digits: int64;
+  EscPos: SourcePos;
+  Path: string
+): result of (int64, TomlError);
+begin
+  var Value: int64 := 0;
+  for Index: int64 := 1 to Digits do
+    const Byte: int64 := Peek(Cur);
+    const Nibble: int64 := HexValue(Byte);
+    if Nibble < 0 then
+      const Pos: SourcePos := CurrentPos(Cur);
+      return Error(
+        TomlError.Syntax(
+          Pos.Offset,
+          Pos.Line,
+          Pos.Column,
+          Path,
+          'Expected hexadecimal digit in Unicode escape'
+        )
+      );
+    end if;
+
+    Value := (Value shl 4) or Nibble;
+    AdvanceAscii(var Cur);
+  end for;
+
+  if (Value > $10FFFF) or ((Value >= $D800) and (Value <= $DFFF)) then
+    return Error(
+      TomlError.OutOfRange(
+        EscPos.Offset,
+        EscPos.Line,
+        EscPos.Column,
+        Path,
+        'Unicode escape is a surrogate or out of range'
+      )
+    );
+  end if;
+
+  return Ok(Value);
+end function;
+
+function ScanBasicEscape(
+  var Cur: Cursor;
+  var Out: ByteBuf.Buffer;
+  Multiline: boolean;
+  Path: string
+): result of (boolean, TomlError);
+begin
+  const EscPos: SourcePos := CurrentPos(Cur);
+  AdvanceAscii(var Cur);
+  if AtEnd(Cur) then
+    return Error(
+      TomlError.Syntax(
+        EscPos.Offset,
+        EscPos.Line,
+        EscPos.Column,
+        Path,
+        'Unterminated escape sequence'
+      )
+    );
+  end if;
+
+  const Next: int64 := Peek(Cur);
+  if Multiline and (IsHorizWs(Next) or IsNewline(Next)) then
+    // Line-ending backslash: optional horizontal ws then newline, then trim all following ws/newlines.
+    while IsHorizWs(Peek(Cur)) do
+      AdvanceAscii(var Cur);
+    end while;
+
+    if not IsNewline(Peek(Cur)) then
+      const Pos: SourcePos := CurrentPos(Cur);
+      return Error(
+        TomlError.Syntax(
+          Pos.Offset,
+          Pos.Line,
+          Pos.Column,
+          Path,
+          'Invalid escape sequence after backslash'
+        )
+      );
+    end if;
+
+    while (not AtEnd(Cur)) and (IsHorizWs(Peek(Cur)) or IsNewline(Peek(Cur))) do
+      if IsNewline(Peek(Cur)) then
+        AdvanceNewline(var Cur);
+      else
+        AdvanceAscii(var Cur);
+      end if;
+    end while;
+
+    return Ok(true);
+  end if;
+
+  AdvanceAscii(var Cur);
+  case Next of
+    when 98:
+      return CheckedAppendByte(var Out, 8, Cur.Budget.MaxStringBytes, EscPos, Path);
+    when 116:
+      return CheckedAppendByte(var Out, 9, Cur.Budget.MaxStringBytes, EscPos, Path);
+    when 110:
+      return CheckedAppendByte(var Out, 10, Cur.Budget.MaxStringBytes, EscPos, Path);
+    when 102:
+      return CheckedAppendByte(var Out, 12, Cur.Budget.MaxStringBytes, EscPos, Path);
+    when 114:
+      return CheckedAppendByte(var Out, 13, Cur.Budget.MaxStringBytes, EscPos, Path);
+    when 34:
+      return CheckedAppendByte(var Out, 34, Cur.Budget.MaxStringBytes, EscPos, Path);
+    when 92:
+      return CheckedAppendByte(var Out, 92, Cur.Budget.MaxStringBytes, EscPos, Path);
+    when 117:
+      const Scalar: int64 := try ScanHexEscape(var Cur, 4, EscPos, Path);
+      return CheckedAppendCodePoint(var Out, Scalar, Cur.Budget.MaxStringBytes, EscPos, Path);
+    when 85:
+      const Scalar: int64 := try ScanHexEscape(var Cur, 8, EscPos, Path);
+      return CheckedAppendCodePoint(var Out, Scalar, Cur.Budget.MaxStringBytes, EscPos, Path);
+    else
+      return Error(
+        TomlError.Syntax(
+          EscPos.Offset,
+          EscPos.Line,
+          EscPos.Column,
+          Path,
+          'Unknown escape sequence in basic string'
+        )
+      );
+  end case;
+end function;
+
+function ScanSingleBasicString(var Cur: Cursor; Path: string): result of (string, TomlError);
+begin
+  const Start: SourcePos := CurrentPos(Cur);
+  AdvanceAscii(var Cur);
+  var Out: ByteBuf.Buffer := ByteBuf.Empty();
+  while not AtEnd(Cur) do
+    const Byte: int64 := Peek(Cur);
+    if Byte = 34 then
+      AdvanceAscii(var Cur);
+      return Ok(Utf8.Decode(ByteBuf.Finish(Out)).Unwrap());
+    elsif Byte = 92 then
+      discard try ScanBasicEscape(var Cur, var Out, false, Path);
+    elsif Byte < 128 then
+      if IsDisallowedControl(Byte, false) then
+        const Pos: SourcePos := CurrentPos(Cur);
+        return Error(
+          TomlError.Syntax(
+            Pos.Offset,
+            Pos.Line,
+            Pos.Column,
+            Path,
+            'Unescaped control character in basic string'
+          )
+        );
+      end if;
+
+      discard try CheckedAppendByte(
+        var Out,
+        cast Byte as uint8,
+        Cur.Budget.MaxStringBytes,
+        CurrentPos(Cur),
+        Path
+      );
+      AdvanceAscii(var Cur);
+    else
+      const RunStart: int64 := Cur.Offset;
+      while (not AtEnd(Cur)) and (Peek(Cur) >= 128) do
+        if (Peek(Cur) and $C0) <> $80 then
+          Cur.Column := Cur.Column + 1;
+        end if;
+
+        Cur.Offset := Cur.Offset + 1;
+      end while;
+
+      const Chunk: array of uint8 := Cur.Source[RunStart..Cur.Offset - 1];
+      discard try CheckedAppendBytes(
+        var Out,
+        Chunk,
+        Cur.Budget.MaxStringBytes,
+        CurrentPos(Cur),
+        Path
+      );
+    end if;
+  end while;
+
+  return Error(
+    TomlError.Syntax(Start.Offset, Start.Line, Start.Column, Path, 'Unterminated basic string')
+  );
+end function;
+
+function ScanMultilineBasicString(var Cur: Cursor; Path: string): result of (string, TomlError);
+begin
+  const Start: SourcePos := CurrentPos(Cur);
+  AdvanceAscii(var Cur);
+  AdvanceAscii(var Cur);
+  AdvanceAscii(var Cur);
+  if IsNewline(Peek(Cur)) then
+    AdvanceNewline(var Cur);
+  end if;
+
+  var Out: ByteBuf.Buffer := ByteBuf.Empty();
+  while not AtEnd(Cur) do
+    const Byte: int64 := Peek(Cur);
+    if Byte = 34 then
+      const QuotePos: SourcePos := CurrentPos(Cur);
+      var Count: int64 := 0;
+      while Peek(Cur) = 34 do
+        AdvanceAscii(var Cur);
+        Count := Count + 1;
+      end while;
+
+      if Count <= 2 then
+        for Index: int64 := 1 to Count do
+          discard try CheckedAppendByte(var Out, 34, Cur.Budget.MaxStringBytes, QuotePos, Path);
+        end for;
+      elsif Count <= 5 then
+        for Index: int64 := 1 to Count - 3 do
+          discard try CheckedAppendByte(var Out, 34, Cur.Budget.MaxStringBytes, QuotePos, Path);
+        end for;
+
+        return Ok(Utf8.Decode(ByteBuf.Finish(Out)).Unwrap());
+      else
+        return Error(
+          TomlError.Syntax(
+            QuotePos.Offset,
+            QuotePos.Line,
+            QuotePos.Column,
+            Path,
+            'Too many consecutive quotes in multiline basic string'
+          )
+        );
+      end if;
+    elsif Byte = 92 then
+      discard try ScanBasicEscape(var Cur, var Out, true, Path);
+    elsif IsNewline(Byte) then
+      AdvanceNewline(var Cur);
+      discard try CheckedAppendByte(var Out, 10, Cur.Budget.MaxStringBytes, CurrentPos(Cur), Path);
+    elsif Byte < 128 then
+      if IsDisallowedControl(Byte, false) then
+        const Pos: SourcePos := CurrentPos(Cur);
+        return Error(
+          TomlError.Syntax(
+            Pos.Offset,
+            Pos.Line,
+            Pos.Column,
+            Path,
+            'Unescaped control character in multiline basic string'
+          )
+        );
+      end if;
+
+      discard try CheckedAppendByte(
+        var Out,
+        cast Byte as uint8,
+        Cur.Budget.MaxStringBytes,
+        CurrentPos(Cur),
+        Path
+      );
+      AdvanceAscii(var Cur);
+    else
+      const RunStart: int64 := Cur.Offset;
+      while (not AtEnd(Cur)) and (Peek(Cur) >= 128) do
+        if (Peek(Cur) and $C0) <> $80 then
+          Cur.Column := Cur.Column + 1;
+        end if;
+
+        Cur.Offset := Cur.Offset + 1;
+      end while;
+
+      const Chunk: array of uint8 := Cur.Source[RunStart..Cur.Offset - 1];
+      discard try CheckedAppendBytes(
+        var Out,
+        Chunk,
+        Cur.Budget.MaxStringBytes,
+        CurrentPos(Cur),
+        Path
+      );
+    end if;
+  end while;
+
+  return Error(
+    TomlError.Syntax(
+      Start.Offset,
+      Start.Line,
+      Start.Column,
+      Path,
+      'Unterminated multiline basic string'
+    )
+  );
+end function;
+
+function ScanSingleLiteralString(var Cur: Cursor; Path: string): result of (string, TomlError);
+begin
+  const Start: SourcePos := CurrentPos(Cur);
+  AdvanceAscii(var Cur);
+  var Out: ByteBuf.Buffer := ByteBuf.Empty();
+  while not AtEnd(Cur) do
+    const Byte: int64 := Peek(Cur);
+    if Byte = 39 then
+      AdvanceAscii(var Cur);
+      return Ok(Utf8.Decode(ByteBuf.Finish(Out)).Unwrap());
+    elsif Byte < 128 then
+      if IsDisallowedControl(Byte, false) then
+        const Pos: SourcePos := CurrentPos(Cur);
+        return Error(
+          TomlError.Syntax(
+            Pos.Offset,
+            Pos.Line,
+            Pos.Column,
+            Path,
+            'Control character is not allowed in literal string'
+          )
+        );
+      end if;
+
+      discard try CheckedAppendByte(
+        var Out,
+        cast Byte as uint8,
+        Cur.Budget.MaxStringBytes,
+        CurrentPos(Cur),
+        Path
+      );
+      AdvanceAscii(var Cur);
+    else
+      const RunStart: int64 := Cur.Offset;
+      while (not AtEnd(Cur)) and (Peek(Cur) >= 128) do
+        if (Peek(Cur) and $C0) <> $80 then
+          Cur.Column := Cur.Column + 1;
+        end if;
+
+        Cur.Offset := Cur.Offset + 1;
+      end while;
+
+      const Chunk: array of uint8 := Cur.Source[RunStart..Cur.Offset - 1];
+      discard try CheckedAppendBytes(
+        var Out,
+        Chunk,
+        Cur.Budget.MaxStringBytes,
+        CurrentPos(Cur),
+        Path
+      );
+    end if;
+  end while;
+
+  return Error(
+    TomlError.Syntax(Start.Offset, Start.Line, Start.Column, Path, 'Unterminated literal string')
+  );
+end function;
+
+function ScanMultilineLiteralString(var Cur: Cursor; Path: string): result of (string, TomlError);
+begin
+  const Start: SourcePos := CurrentPos(Cur);
+  AdvanceAscii(var Cur);
+  AdvanceAscii(var Cur);
+  AdvanceAscii(var Cur);
+  if IsNewline(Peek(Cur)) then
+    AdvanceNewline(var Cur);
+  end if;
+
+  var Out: ByteBuf.Buffer := ByteBuf.Empty();
+  while not AtEnd(Cur) do
+    const Byte: int64 := Peek(Cur);
+    if Byte = 39 then
+      const QuotePos: SourcePos := CurrentPos(Cur);
+      var Count: int64 := 0;
+      while Peek(Cur) = 39 do
+        AdvanceAscii(var Cur);
+        Count := Count + 1;
+      end while;
+
+      if Count <= 2 then
+        for Index: int64 := 1 to Count do
+          discard try CheckedAppendByte(var Out, 39, Cur.Budget.MaxStringBytes, QuotePos, Path);
+        end for;
+      elsif Count <= 5 then
+        for Index: int64 := 1 to Count - 3 do
+          discard try CheckedAppendByte(var Out, 39, Cur.Budget.MaxStringBytes, QuotePos, Path);
+        end for;
+
+        return Ok(Utf8.Decode(ByteBuf.Finish(Out)).Unwrap());
+      else
+        return Error(
+          TomlError.Syntax(
+            QuotePos.Offset,
+            QuotePos.Line,
+            QuotePos.Column,
+            Path,
+            'Too many consecutive quotes in multiline literal string'
+          )
+        );
+      end if;
+    elsif IsNewline(Byte) then
+      AdvanceNewline(var Cur);
+      discard try CheckedAppendByte(var Out, 10, Cur.Budget.MaxStringBytes, CurrentPos(Cur), Path);
+    elsif Byte < 128 then
+      if IsDisallowedControl(Byte, false) then
+        const Pos: SourcePos := CurrentPos(Cur);
+        return Error(
+          TomlError.Syntax(
+            Pos.Offset,
+            Pos.Line,
+            Pos.Column,
+            Path,
+            'Control character is not allowed in multiline literal string'
+          )
+        );
+      end if;
+
+      discard try CheckedAppendByte(
+        var Out,
+        cast Byte as uint8,
+        Cur.Budget.MaxStringBytes,
+        CurrentPos(Cur),
+        Path
+      );
+      AdvanceAscii(var Cur);
+    else
+      const RunStart: int64 := Cur.Offset;
+      while (not AtEnd(Cur)) and (Peek(Cur) >= 128) do
+        if (Peek(Cur) and $C0) <> $80 then
+          Cur.Column := Cur.Column + 1;
+        end if;
+
+        Cur.Offset := Cur.Offset + 1;
+      end while;
+
+      const Chunk: array of uint8 := Cur.Source[RunStart..Cur.Offset - 1];
+      discard try CheckedAppendBytes(
+        var Out,
+        Chunk,
+        Cur.Budget.MaxStringBytes,
+        CurrentPos(Cur),
+        Path
+      );
+    end if;
+  end while;
+
+  return Error(
+    TomlError.Syntax(
+      Start.Offset,
+      Start.Line,
+      Start.Column,
+      Path,
+      'Unterminated multiline literal string'
+    )
+  );
+end function;
+
+// Scan one TOML bare key or single-line quoted key.
+public function ScanKey(var Cur: Cursor; Path: string): result of (KeyToken, TomlError);
+begin
+  SkipHorizWs(var Cur);
+  const Start: SourcePos := CurrentPos(Cur);
+  const Byte: int64 := Peek(Cur);
+  if Byte = 34 then
+    if (PeekAt(Cur, 1) = 34) and (PeekAt(Cur, 2) = 34) then
+      return Error(
+        TomlError.Syntax(
+          Start.Offset,
+          Start.Line,
+          Start.Column,
+          Path,
+          'Multiline basic strings are not allowed as keys'
+        )
+      );
+    end if;
+
+    const Text: string := try ScanSingleBasicString(var Cur, Path);
+    return Ok(KeyToken(Text := Text, Pos := Start));
+  elsif Byte = 39 then
+    if (PeekAt(Cur, 1) = 39) and (PeekAt(Cur, 2) = 39) then
+      return Error(
+        TomlError.Syntax(
+          Start.Offset,
+          Start.Line,
+          Start.Column,
+          Path,
+          'Multiline literal strings are not allowed as keys'
+        )
+      );
+    end if;
+
+    const Text: string := try ScanSingleLiteralString(var Cur, Path);
+    return Ok(KeyToken(Text := Text, Pos := Start));
+  elsif IsBareKeyByte(Byte) then
+    const RunStart: int64 := Cur.Offset;
+    while IsBareKeyByte(Peek(Cur)) do
+      AdvanceAscii(var Cur);
+    end while;
+
+    const Length: int64 := Cur.Offset - RunStart;
+    if Length > Cur.Budget.MaxStringBytes then
+      return Error(
+        TomlError.LimitExceeded(
+          Start.Offset,
+          Start.Line,
+          Start.Column,
+          Path,
+          'Key exceeds MaxStringBytes limit'
+        )
+      );
+    end if;
+
+    const Text: string := Utf8.DecodeSlice(Cur.Source, RunStart, Length).Unwrap();
+    return Ok(KeyToken(Text := Text, Pos := Start));
+  end if;
+
+  return Error(
+    TomlError.Syntax(
+      Start.Offset,
+      Start.Line,
+      Start.Column,
+      Path,
+      'Expected bare or quoted TOML key'
+    )
+  );
+end function;
+
+function IsValueTerminator(Byte: int64): boolean;
+begin
+  return (Byte < 0) or IsHorizWs(Byte) or IsNewline(Byte) or (Byte = 35) or (Byte = 44)
+    or (Byte = 93) or (Byte = 125);
+end function;
+
+function IsDateStart(Cur: Cursor): boolean;
+begin
+  return IsDigitByte(PeekAt(Cur, 0)) and IsDigitByte(PeekAt(Cur, 1))
+    and IsDigitByte(PeekAt(Cur, 2)) and IsDigitByte(PeekAt(Cur, 3))
+    and (PeekAt(Cur, 4) = 45);
+end function;
+
+function IsTimeStart(Cur: Cursor): boolean;
+begin
+  return IsDigitByte(PeekAt(Cur, 0)) and IsDigitByte(PeekAt(Cur, 1))
+    and (PeekAt(Cur, 2) = 58);
+end function;
+
+function ScanDateOrTimeToken(var Cur: Cursor; Path: string): result of (ScalarToken, TomlError);
+begin
+  const Start: SourcePos := CurrentPos(Cur);
+  if IsTimeStart(Cur) then
+    const RunStart: int64 := Cur.Offset;
+    while (not AtEnd(Cur)) and (not IsValueTerminator(Peek(Cur))) do
+      if Peek(Cur) >= 128 then
+        return Error(
+          TomlError.Syntax(
+            Cur.Offset,
+            Cur.Line,
+            Cur.Column,
+            Path,
+            'Unexpected non-ASCII character in time literal'
+          )
+        );
+      end if;
+
+      AdvanceAscii(var Cur);
+    end while;
+
+    const Text: string := Utf8.DecodeSlice(Cur.Source, RunStart, Cur.Offset - RunStart).Unwrap();
+    case DateTime.ParseLocalTime(Text) of
+      when Ok(const Value: Calendar.TimeOfDay):
+        return Ok(ScalarToken.LocalTimeLit(Value));
+      when Error(DateTime.DateTimeError.InvalidSyntax(const Msg: string)):
+        return Error(TomlError.Syntax(Start.Offset, Start.Line, Start.Column, Path, Msg));
+      when Error(DateTime.DateTimeError.InvalidRange(const Msg: string)):
+        return Error(TomlError.OutOfRange(Start.Offset, Start.Line, Start.Column, Path, Msg));
+    end case;
+  end if;
+
+  // Date, local date-time, or offset date-time.
+  const RunStart: int64 := Cur.Offset;
+  while (not AtEnd(Cur)) and (not IsValueTerminator(Peek(Cur))) do
+    if Peek(Cur) >= 128 then
+      return Error(
+        TomlError.Syntax(
+          Cur.Offset,
+          Cur.Line,
+          Cur.Column,
+          Path,
+          'Unexpected non-ASCII character in date/time literal'
+        )
+      );
+    end if;
+
+    AdvanceAscii(var Cur);
+  end while;
+
+  // Support TOML 1.0 single space separator between date and time (e.g. 1979-05-27 07:32:00Z).
+  if ((Cur.Offset - RunStart) = 10) and (Peek(Cur) = 32) and IsDigitByte(PeekAt(Cur, 1)) then
+    AdvanceAscii(var Cur);
+    while (not AtEnd(Cur)) and (not IsValueTerminator(Peek(Cur))) do
+      if Peek(Cur) >= 128 then
+        return Error(
+          TomlError.Syntax(
+            Cur.Offset,
+            Cur.Line,
+            Cur.Column,
+            Path,
+            'Unexpected non-ASCII character in date/time literal'
+          )
+        );
+      end if;
+
+      AdvanceAscii(var Cur);
+    end while;
+  end if;
+
+  const Text: string := Utf8.DecodeSlice(Cur.Source, RunStart, Cur.Offset - RunStart).Unwrap();
+  case DateTime.ParseDateOrDateTime(Text) of
+    when Ok(DateTime.ParsedDateTime.DateOnly(const Value: Calendar.Date)):
+      return Ok(ScalarToken.LocalDateLit(Value));
+    when Ok(DateTime.ParsedDateTime.Local(const Value: Calendar.LocalDateTime)):
+      return Ok(ScalarToken.LocalDateTimeLit(Value));
+    when Ok(DateTime.ParsedDateTime.Offset(const Value: Zones.OffsetDateTime)):
+      return Ok(ScalarToken.OffsetDateTimeLit(Value));
+    when Ok(DateTime.ParsedDateTime.TimeOnly(const Value: Calendar.TimeOfDay)):
+      return Ok(ScalarToken.LocalTimeLit(Value));
+    when Error(DateTime.DateTimeError.InvalidSyntax(const Msg: string)):
+      return Error(TomlError.Syntax(Start.Offset, Start.Line, Start.Column, Path, Msg));
+    when Error(DateTime.DateTimeError.InvalidRange(const Msg: string)):
+      return Error(TomlError.OutOfRange(Start.Offset, Start.Line, Start.Column, Path, Msg));
+  end case;
+end function;
+
+function IsDigitForBase(Byte: int64; Base: int64): boolean;
+begin
+  if Base = 2 then
+    return (Byte = 48) or (Byte = 49);
+  elsif Base = 8 then
+    return (Byte >= 48) and (Byte <= 55);
+  elsif Base = 10 then
+    return (Byte >= 48) and (Byte <= 57);
+  else
+    return HexValue(Byte) >= 0;
+  end if;
+end function;
+
+function ValidatePrefixedInt(
+  Raw: string;
+  Base: int64;
+  Radix: Format.Radix;
+  Start: SourcePos;
+  Path: string
+): result of (int64, TomlError);
+begin
+  const Bytes: array of uint8 := Raw.ToUtf8Bytes();
+  if Bytes.Length() <= 2 then
+    return Error(
+      TomlError.Syntax(
+        Start.Offset,
+        Start.Line,
+        Start.Column,
+        Path,
+        'Expected digits after integer base prefix'
+      )
+    );
+  end if;
+
+  var Clean: ByteBuf.Buffer := ByteBuf.Empty();
+  var PrevWasUnderscore: boolean := true;
+  for Index: int64 := 2 to Bytes.Length() - 1 do
+    const Byte: int64 := cast Bytes[Index] as int64;
+    if Byte = 95 then
+      if PrevWasUnderscore or (Index = Bytes.Length() - 1) then
+        return Error(
+          TomlError.Syntax(
+            Start.Offset,
+            Start.Line,
+            Start.Column,
+            Path,
+            'Underscore must sit between two digits'
+          )
+        );
+      end if;
+
+      PrevWasUnderscore := true;
+    elsif IsDigitForBase(Byte, Base) then
+      ByteBuf.Append(var Clean, Bytes[Index]);
+      PrevWasUnderscore := false;
+    else
+      return Error(
+        TomlError.Syntax(
+          Start.Offset,
+          Start.Line,
+          Start.Column,
+          Path,
+          'Invalid digit in prefixed integer literal'
+        )
+      );
+    end if;
+  end for;
+
+  const Stripped: string := Utf8.Decode(ByteBuf.Finish(Clean)).Unwrap();
+  case Parse.Int64(Stripped, Radix) of
+    when Ok(const Number: int64):
+      return Ok(Number);
+    when Error(Parse.ParseError.Range):
+      return Error(
+        TomlError.OutOfRange(
+          Start.Offset,
+          Start.Line,
+          Start.Column,
+          Path,
+          'Integer literal exceeds int64 range'
+        )
+      );
+    when Error(_):
+      return Error(
+        TomlError.Syntax(
+          Start.Offset,
+          Start.Line,
+          Start.Column,
+          Path,
+          'Invalid prefixed integer literal'
+        )
+      );
+  end case;
+end function;
+
+function ScanNumberOrSpecial(var Cur: Cursor; Path: string): result of (ScalarToken, TomlError);
+begin
+  const Start: SourcePos := CurrentPos(Cur);
+  const RunStart: int64 := Cur.Offset;
+  while (not AtEnd(Cur)) and (not IsValueTerminator(Peek(Cur))) do
+    if Peek(Cur) >= 128 then
+      return Error(
+        TomlError.Syntax(
+          Cur.Offset,
+          Cur.Line,
+          Cur.Column,
+          Path,
+          'Unexpected non-ASCII character in numeric literal'
+        )
+      );
+    end if;
+
+    AdvanceAscii(var Cur);
+  end while;
+
+  const Raw: string := Utf8.DecodeSlice(Cur.Source, RunStart, Cur.Offset - RunStart).Unwrap();
+  if (Raw = 'inf') or (Raw = '+inf') then
+    return Ok(ScalarToken.FloatPosInf);
+  elsif Raw = '-inf' then
+    return Ok(ScalarToken.FloatNegInf);
+  elsif (Raw = 'nan') or (Raw = '+nan') or (Raw = '-nan') then
+    return Ok(ScalarToken.FloatNaN);
+  end if;
+
+  const Bytes: array of uint8 := Raw.ToUtf8Bytes();
+  const Len: int64 := Bytes.Length();
+  if Len = 0 then
+    return Error(
+      TomlError.Syntax(Start.Offset, Start.Line, Start.Column, Path, 'Expected value')
+    );
+  end if;
+
+  if (Len >= 2) and (Bytes[0] = 48) then
+    if Bytes[1] = 120 then
+      return Ok(
+        ScalarToken.IntLit(try ValidatePrefixedInt(Raw, 16, Format.Radix.Hexadecimal, Start, Path))
+      );
+    elsif Bytes[1] = 111 then
+      return Ok(
+        ScalarToken.IntLit(try ValidatePrefixedInt(Raw, 8, Format.Radix.Octal, Start, Path))
+      );
+    elsif Bytes[1] = 98 then
+      return Ok(
+        ScalarToken.IntLit(try ValidatePrefixedInt(Raw, 2, Format.Radix.Binary, Start, Path))
+      );
+    end if;
+  end if;
+
+  var Clean: ByteBuf.Buffer := ByteBuf.Empty();
+  var At: int64 := 0;
+  if (Bytes[0] = 43) or (Bytes[0] = 45) then
+    ByteBuf.Append(var Clean, Bytes[0]);
+    At := 1;
+  end if;
+
+  if At >= Len then
+    return Error(
+      TomlError.Syntax(Start.Offset, Start.Line, Start.Column, Path, 'Expected digits after sign')
+    );
+  end if;
+
+  // Integer part: either a single '0', or [1-9] followed by digits and single internal underscores.
+  const FirstDigit: int64 := cast Bytes[At] as int64;
+  if not IsDigitByte(FirstDigit) then
+    return Error(
+      TomlError.Syntax(Start.Offset, Start.Line, Start.Column, Path, 'Invalid numeric literal')
+    );
+  end if;
+
+  var IsFloat: boolean := false;
+  if FirstDigit = 48 then
+    ByteBuf.Append(var Clean, 48);
+    At := At + 1;
+    if (At < Len) and ((IsDigitByte(cast Bytes[At] as int64)) or (Bytes[At] = 95)) then
+      return Error(
+        TomlError.Syntax(
+          Start.Offset,
+          Start.Line,
+          Start.Column,
+          Path,
+          'Leading zeros are not allowed in TOML numbers'
+        )
+      );
+    end if;
+  else
+    var PrevUnderscore: boolean := false;
+    while (At < Len) and (IsDigitByte(cast Bytes[At] as int64) or (Bytes[At] = 95)) do
+      if Bytes[At] = 95 then
+        if PrevUnderscore then
+          return Error(
+            TomlError.Syntax(
+              Start.Offset,
+              Start.Line,
+              Start.Column,
+              Path,
+              'Consecutive underscores are not allowed in numbers'
+            )
+          );
+        end if;
+
+        PrevUnderscore := true;
+      else
+        ByteBuf.Append(var Clean, Bytes[At]);
+        PrevUnderscore := false;
+      end if;
+
+      At := At + 1;
+    end while;
+
+    if PrevUnderscore then
+      return Error(
+        TomlError.Syntax(
+          Start.Offset,
+          Start.Line,
+          Start.Column,
+          Path,
+          'Underscore must sit between two digits'
+        )
+      );
+    end if;
+  end if;
+
+  // Optional fractional part.
+  if (At < Len) and (Bytes[At] = 46) then
+    IsFloat := true;
+    ByteBuf.Append(var Clean, 46);
+    At := At + 1;
+    if (At >= Len) or (not IsDigitByte(cast Bytes[At] as int64)) then
+      return Error(
+        TomlError.Syntax(
+          Start.Offset,
+          Start.Line,
+          Start.Column,
+          Path,
+          'Expected digit after decimal point'
+        )
+      );
+    end if;
+
+    var PrevUnderscore: boolean := false;
+    while (At < Len) and (IsDigitByte(cast Bytes[At] as int64) or (Bytes[At] = 95)) do
+      if Bytes[At] = 95 then
+        if PrevUnderscore then
+          return Error(
+            TomlError.Syntax(
+              Start.Offset,
+              Start.Line,
+              Start.Column,
+              Path,
+              'Consecutive underscores are not allowed in numbers'
+            )
+          );
+        end if;
+
+        PrevUnderscore := true;
+      else
+        ByteBuf.Append(var Clean, Bytes[At]);
+        PrevUnderscore := false;
+      end if;
+
+      At := At + 1;
+    end while;
+
+    if PrevUnderscore then
+      return Error(
+        TomlError.Syntax(
+          Start.Offset,
+          Start.Line,
+          Start.Column,
+          Path,
+          'Underscore must sit between two digits'
+        )
+      );
+    end if;
+  end if;
+
+  // Optional exponent part (leading zeros are allowed in TOML 1.0 exponents).
+  if (At < Len) and ((Bytes[At] = 101) or (Bytes[At] = 69)) then
+    IsFloat := true;
+    ByteBuf.Append(var Clean, Bytes[At]);
+    At := At + 1;
+    if (At < Len) and ((Bytes[At] = 43) or (Bytes[At] = 45)) then
+      ByteBuf.Append(var Clean, Bytes[At]);
+      At := At + 1;
+    end if;
+
+    if (At >= Len) or (not IsDigitByte(cast Bytes[At] as int64)) then
+      return Error(
+        TomlError.Syntax(
+          Start.Offset,
+          Start.Line,
+          Start.Column,
+          Path,
+          'Expected digit in float exponent'
+        )
+      );
+    end if;
+
+    var PrevUnderscore: boolean := false;
+    while (At < Len) and (IsDigitByte(cast Bytes[At] as int64) or (Bytes[At] = 95)) do
+      if Bytes[At] = 95 then
+        if PrevUnderscore then
+          return Error(
+            TomlError.Syntax(
+              Start.Offset,
+              Start.Line,
+              Start.Column,
+              Path,
+              'Consecutive underscores are not allowed in numbers'
+            )
+          );
+        end if;
+
+        PrevUnderscore := true;
+      else
+        ByteBuf.Append(var Clean, Bytes[At]);
+        PrevUnderscore := false;
+      end if;
+
+      At := At + 1;
+    end while;
+
+    if PrevUnderscore then
+      return Error(
+        TomlError.Syntax(
+          Start.Offset,
+          Start.Line,
+          Start.Column,
+          Path,
+          'Underscore must sit between two digits'
+        )
+      );
+    end if;
+  end if;
+
+  if At <> Len then
+    return Error(
+      TomlError.Syntax(
+        Start.Offset,
+        Start.Line,
+        Start.Column,
+        Path,
+        'Invalid trailing character in numeric literal'
+      )
+    );
+  end if;
+
+  const Stripped: string := Utf8.Decode(ByteBuf.Finish(Clean)).Unwrap();
+  if not IsFloat then
+    case Parse.Int64(Stripped, Format.Radix.Decimal) of
+      when Ok(const Number: int64):
+        return Ok(ScalarToken.IntLit(Number));
+      when Error(Parse.ParseError.Range):
+        return Error(
+          TomlError.OutOfRange(
+            Start.Offset,
+            Start.Line,
+            Start.Column,
+            Path,
+            'Integer literal exceeds int64 range'
+          )
+        );
+      when Error(_):
+        return Error(
+          TomlError.Syntax(Start.Offset, Start.Line, Start.Column, Path, 'Invalid integer literal')
+        );
+    end case;
+  end if;
+
+  case Parse.Float64(Stripped) of
+    when Ok(const Value: float64):
+      return Ok(ScalarToken.FloatFinite(Value));
+    when Error(Parse.ParseError.Range):
+      return Error(
+        TomlError.OutOfRange(
+          Start.Offset,
+          Start.Line,
+          Start.Column,
+          Path,
+          'Float literal is outside finite float64 range'
+        )
+      );
+    when Error(Parse.ParseError.Limit):
+      return Error(
+        TomlError.OutOfRange(
+          Start.Offset,
+          Start.Line,
+          Start.Column,
+          Path,
+          'Float literal has too many digits'
+        )
+      );
+    when Error(_):
+      return Error(
+        TomlError.Syntax(Start.Offset, Start.Line, Start.Column, Path, 'Invalid float literal')
+      );
+  end case;
+end function;
+
+// Scan one TOML scalar value (string, boolean, integer, float, or date/time).
+public function ScanScalar(var Cur: Cursor; Path: string): result of (ScalarToken, TomlError);
+begin
+  const Start: SourcePos := CurrentPos(Cur);
+  const Byte: int64 := Peek(Cur);
+  if Byte < 0 then
+    return Error(
+      TomlError.Syntax(
+        Start.Offset,
+        Start.Line,
+        Start.Column,
+        Path,
+        'Unexpected end of input while reading value'
+      )
+    );
+  end if;
+
+  if Byte = 34 then
+    if (PeekAt(Cur, 1) = 34) and (PeekAt(Cur, 2) = 34) then
+      return Ok(ScalarToken.StringLit(try ScanMultilineBasicString(var Cur, Path)));
+    end if;
+
+    return Ok(ScalarToken.StringLit(try ScanSingleBasicString(var Cur, Path)));
+  elsif Byte = 39 then
+    if (PeekAt(Cur, 1) = 39) and (PeekAt(Cur, 2) = 39) then
+      return Ok(ScalarToken.StringLit(try ScanMultilineLiteralString(var Cur, Path)));
+    end if;
+
+    return Ok(ScalarToken.StringLit(try ScanSingleLiteralString(var Cur, Path)));
+  elsif (Byte = 116) or (Byte = 102) then
+    const RunStart: int64 := Cur.Offset;
+    while (not AtEnd(Cur)) and (not IsValueTerminator(Peek(Cur))) do
+      if Peek(Cur) >= 128 then
+        return Error(
+          TomlError.Syntax(
+            Cur.Offset,
+            Cur.Line,
+            Cur.Column,
+            Path,
+            'Unexpected non-ASCII character in value'
+          )
+        );
+      end if;
+
+      AdvanceAscii(var Cur);
+    end while;
+
+    const Word: string := Utf8.DecodeSlice(Cur.Source, RunStart, Cur.Offset - RunStart).Unwrap();
+    if Word = 'true' then
+      return Ok(ScalarToken.BoolLit(true));
+    elsif Word = 'false' then
+      return Ok(ScalarToken.BoolLit(false));
+    end if;
+
+    return Error(
+      TomlError.Syntax(Start.Offset, Start.Line, Start.Column, Path, 'Unexpected keyword: ' + Word)
+    );
+  elsif IsDateStart(Cur) or IsTimeStart(Cur) then
+    return ScanDateOrTimeToken(var Cur, Path);
+  elsif IsDigitByte(Byte) or (Byte = 43) or (Byte = 45) or (Byte = 105) or (Byte = 110) then
+    return ScanNumberOrSpecial(var Cur, Path);
+  end if;
+
+  return Error(
+    TomlError.Syntax(
+      Start.Offset,
+      Start.Line,
+      Start.Column,
+      Path,
+      'Unexpected character while reading TOML value'
+    )
+  );
+end function;
+
+// Escape Text as a TOML 1.0 basic double-quoted string.
+public function QuoteBasicString(Text: string): string;
+begin
+  const Bytes: array of uint8 := Text.ToUtf8Bytes();
+  const Hex: string := '0123456789abcdef';
+  var Out: Builder.Buffer := Builder.Empty();
+  Builder.Append(var Out, '"');
+  var RunStart: int64 := 0;
+  for At: int64 := 0 to Bytes.Length() - 1 do
+    const Code: int64 := cast Bytes[At] as int64;
+    if (Code >= 32) and (Code <> 34) and (Code <> 92) and (Code <> 127) then
+      continue;
+    end if;
+
+    if At > RunStart then
+      Builder.Append(var Out, Utf8.DecodeSlice(Bytes, RunStart, At - RunStart).Unwrap());
+    end if;
+
+    case Code of
+      when 8:
+        Builder.Append(var Out, '\b');
+      when 9:
+        Builder.Append(var Out, '\t');
+      when 10:
+        Builder.Append(var Out, '\n');
+      when 12:
+        Builder.Append(var Out, '\f');
+      when 13:
+        Builder.Append(var Out, '\r');
+      when 34:
+        Builder.Append(var Out, '\"');
+      when 92:
+        Builder.Append(var Out, '\\');
+      else
+        Builder.Append(
+          var Out,
+          '\u00' + cast Hex[Code div 16] as string + cast Hex[Code mod 16] as string
+        );
+    end case;
+
+    RunStart := At + 1;
+  end for;
+
+  if RunStart < Bytes.Length() then
+    Builder.Append(var Out, Utf8.DecodeSlice(Bytes, RunStart, Bytes.Length() - RunStart).Unwrap());
+  end if;
+
+  Builder.Append(var Out, '"');
+  return Builder.Finish(Out);
+end function;
+
+// Format one TOML key segment bare if safe, or as a basic quoted string.
+public function FormatKey(Key: string): string;
+begin
+  if IsBareKey(Key) then
+    return Key;
+  end if;
+
+  return QuoteBasicString(Key);
+end function;
+
+// Format a sequence of key segments as a dotted TOML path.
+public function FormatPath(Segments: array of string): string;
+begin
+  if Segments.Length() = 0 then
+    return '';
+  end if;
+
+  var Out: Builder.Buffer := Builder.Empty();
+  for Index: int64 := 0 to Segments.Length() - 1 do
+    if Index > 0 then
+      Builder.Append(var Out, '.');
+    end if;
+
+    Builder.Append(var Out, FormatKey(Segments[Index]));
+  end for;
+
+  return Builder.Finish(Out);
+end function;
+
+end unit;
+

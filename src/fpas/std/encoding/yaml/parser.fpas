@@ -1,0 +1,932 @@
+// [Documentation](../../../../../docs/pascal/std/encoding/yaml.md)
+
+unit Std.Encoding.Yaml.Parser;
+
+uses Std.Collections.ArrayList as ArrayList;
+uses Std.Collections.LinkedHashMap as LinkedHashMap;
+uses Std.Encoding.Yaml.Scanner as Scanner;
+uses Std.Text.Format as Format;
+
+type YamlValue = Scanner.YamlValue;
+
+type YamlNode = Scanner.YamlNode;
+
+type YamlDocument = Scanner.YamlDocument;
+
+type Limits = Scanner.Limits;
+
+type ReadOptions = Scanner.ReadOptions;
+
+type YamlError = Scanner.YamlError;
+
+type Position = Scanner.Position;
+
+type ParserState = record
+  Input: Scanner.Cursor;
+  Budget: Limits;
+  Nodes: ArrayList.Buffer of YamlNode := ArrayList.Empty();
+end record;
+
+function ChildFieldPath(Parent: string; Key: string): string;
+begin
+  if Parent = '' then
+    return Key;
+  end if;
+
+  return Parent + '.' + Key;
+end function;
+
+function ChildItemPath(Parent: string; Index: int64): string;
+begin
+  return Parent + '[' + Format.Int64(Index, Format.Radix.Decimal) + ']';
+end function;
+
+function CheckDepth(
+  State: ParserState;
+  Depth: int64;
+  Pos: Position;
+  Path: string
+): result of (boolean, YamlError);
+begin
+  if Depth > State.Budget.MaxDepth then
+    return Error(Scanner.FailAt(Pos, Path, 'YAML nesting exceeds MaxDepth'));
+  end if;
+
+  return Ok(true);
+end function;
+
+function AddNode(
+  var State: ParserState;
+  Pos: Position;
+  Value: YamlValue;
+  Path: string
+): result of (int64, YamlError);
+begin
+  const Index: int64 := ArrayList.Length(State.Nodes);
+  if Index >= State.Budget.MaxNodes then
+    return Error(Scanner.FailAt(Pos, Path, 'YAML document exceeds MaxNodes'));
+  end if;
+
+  ArrayList.Append(
+    var State.Nodes,
+    YamlNode(Offset := Pos.Offset, Line := Pos.Line, Column := Pos.Column, Value := Value)
+  );
+  return Ok(Index);
+end function;
+
+// Skip blank lines, spaces in indentation, and `#` comments. Reject tabs in indentation.
+// Return true when positioned at a content byte, or false at end of input.
+function SkipBlankAndComments(var State: ParserState; Path: string): result of (boolean, YamlError);
+begin
+  while true do
+    while Scanner.PeekByte(State.Input) = 32 do
+      State.Input.Offset := State.Input.Offset + 1;
+      State.Input.Column := State.Input.Column + 1;
+    end while;
+
+    const Byte: int64 := Scanner.PeekByte(State.Input);
+    if Byte < 0 then
+      return Ok(false);
+    elsif Byte = 9 then
+      return Error(
+        Scanner.FailAt(
+          Scanner.CurrentPos(State.Input),
+          Path,
+          'Tab characters are not allowed in YAML indentation'
+        )
+      );
+    elsif Scanner.IsLineBreak(Byte) then
+      Scanner.AdvanceLineBreak(var State.Input);
+    elsif Byte = 35 then
+      Scanner.SkipCommentText(var State.Input);
+      if Scanner.IsLineBreak(Scanner.PeekByte(State.Input)) then
+        Scanner.AdvanceLineBreak(var State.Input);
+      end if;
+    else
+      return Ok(true);
+    end if;
+  end while;
+end function;
+
+// Skip whitespace and comments inside flow collections, rejecting tabs in line indentation
+// and rejecting document markers.
+function SkipFlowWhitespace(var State: ParserState; Path: string): result of (boolean, YamlError);
+begin
+  while true do
+    if State.Input.Column = 1 then
+      while Scanner.PeekByte(State.Input) = 32 do
+        State.Input.Offset := State.Input.Offset + 1;
+        State.Input.Column := State.Input.Column + 1;
+      end while;
+
+      if Scanner.PeekByte(State.Input) = 9 then
+        return Error(
+          Scanner.FailAt(
+            Scanner.CurrentPos(State.Input),
+            Path,
+            'Tab characters are not allowed in YAML indentation'
+          )
+        );
+      end if;
+
+      if Scanner.IsDocStart(State.Input) or Scanner.IsDocEnd(State.Input) then
+        return Error(
+          Scanner.FailAt(
+            Scanner.CurrentPos(State.Input),
+            Path,
+            'Unexpected document marker inside flow collection'
+          )
+        );
+      end if;
+    else
+      Scanner.SkipHorizontal(var State.Input);
+    end if;
+
+    const Byte: int64 := Scanner.PeekByte(State.Input);
+    if Byte < 0 then
+      return Ok(false);
+    elsif Scanner.IsLineBreak(Byte) then
+      Scanner.AdvanceLineBreak(var State.Input);
+    elsif Byte = 35 then
+      Scanner.SkipCommentText(var State.Input);
+      if Scanner.IsLineBreak(Scanner.PeekByte(State.Input)) then
+        Scanner.AdvanceLineBreak(var State.Input);
+      end if;
+    else
+      return Ok(true);
+    end if;
+  end while;
+end function;
+
+// Verify that only optional horizontal whitespace and an optional comment remain on the line.
+// Consume the trailing line break when present.
+function FinishLine(var State: ParserState; Path: string): result of (boolean, YamlError);
+begin
+  const PrevSpace: boolean := (State.Input.Offset > 0)
+    and Scanner.IsHorizontalSpace(cast State.Input.Source[State.Input.Offset - 1] as int64);
+  const HadSpace: boolean := PrevSpace or Scanner.IsHorizontalSpace(Scanner.PeekByte(State.Input));
+  Scanner.SkipHorizontal(var State.Input);
+  const Byte: int64 := Scanner.PeekByte(State.Input);
+  if Byte < 0 then
+    return Ok(true);
+  elsif Scanner.IsLineBreak(Byte) then
+    Scanner.AdvanceLineBreak(var State.Input);
+    return Ok(true);
+  elsif (Byte = 35) and HadSpace then
+    Scanner.SkipCommentText(var State.Input);
+    if Scanner.IsLineBreak(Scanner.PeekByte(State.Input)) then
+      Scanner.AdvanceLineBreak(var State.Input);
+    end if;
+
+    return Ok(true);
+  end if;
+
+  return Error(
+    Scanner.FailAt(Scanner.CurrentPos(State.Input), Path, 'Unexpected trailing content on line')
+  );
+end function;
+
+// Return true when State is at end of line, EOF, or a `#` comment separated by whitespace.
+function AtLineEndOrComment(State: ParserState; HadSpace: boolean): boolean;
+begin
+  const Byte: int64 := Scanner.PeekByte(State.Input);
+  return (Byte < 0) or Scanner.IsLineBreak(Byte) or ((Byte = 35) and HadSpace);
+end function;
+
+// Validate that an unquoted plain mapping key classifies as a string value.
+function ValidatePlainKey(Text: string; Pos: Position; Path: string): result of (string, YamlError);
+begin
+  if Text = '' then
+    return Error(Scanner.FailAt(Pos, Path, 'Mapping keys must be non-empty strings'));
+  end if;
+
+  case Scanner.ClassifyPlainScalar(Text, Pos, Path) of
+    when Ok(YamlValue.StringValue(const KeyText: string)):
+      return Ok(KeyText);
+    when Ok(_):
+      return Error(Scanner.FailAt(Pos, Path, 'Mapping keys must be strings'));
+    when Error(const Err: YamlError):
+      return Error(Err);
+  end case;
+end function;
+
+// Parse a flow sequence (`[...]`).
+function ParseFlowSequence(
+  var State: ParserState;
+  Depth: int64;
+  Path: string
+): result of (int64, YamlError);
+begin
+  const StartPos: Position := Scanner.CurrentPos(State.Input);
+  discard try CheckDepth(State, Depth + 1, StartPos, Path);
+  State.Input.Offset := State.Input.Offset + 1;
+  State.Input.Column := State.Input.Column + 1;
+
+  if not (try SkipFlowWhitespace(var State, Path)) then
+    return Error(Scanner.FailAt(StartPos, Path, 'Unclosed flow sequence'));
+  end if;
+
+  if Scanner.PeekByte(State.Input) = 93 then
+    State.Input.Offset := State.Input.Offset + 1;
+    State.Input.Column := State.Input.Column + 1;
+    return AddNode(var State, StartPos, YamlValue.SequenceValue([]), Path);
+  end if;
+
+  var Items: ArrayList.Buffer of int64 := ArrayList.Empty();
+  while true do
+    if ArrayList.Length(Items) >= State.Budget.MaxEntries then
+      return Error(
+        Scanner.FailAt(
+          Scanner.CurrentPos(State.Input),
+          Path,
+          'Sequence exceeds MaxEntries'
+        )
+      );
+    end if;
+
+    const ItemPath: string := ChildItemPath(Path, ArrayList.Length(Items));
+    const ItemIndex: int64 := try ParseFlowValue(var State, Depth + 1, ItemPath);
+    ArrayList.Append(var Items, ItemIndex);
+
+    if not (try SkipFlowWhitespace(var State, Path)) then
+      return Error(Scanner.FailAt(StartPos, Path, 'Unclosed flow sequence'));
+    end if;
+
+    const Sep: int64 := Scanner.PeekByte(State.Input);
+    if Sep = 44 then
+      State.Input.Offset := State.Input.Offset + 1;
+      State.Input.Column := State.Input.Column + 1;
+      if not (try SkipFlowWhitespace(var State, Path)) then
+        return Error(Scanner.FailAt(StartPos, Path, 'Unclosed flow sequence'));
+      end if;
+
+      if Scanner.PeekByte(State.Input) = 93 then
+        State.Input.Offset := State.Input.Offset + 1;
+        State.Input.Column := State.Input.Column + 1;
+        return AddNode(var State, StartPos, YamlValue.SequenceValue(ArrayList.Finish(Items)), Path);
+      end if;
+    elsif Sep = 93 then
+      State.Input.Offset := State.Input.Offset + 1;
+      State.Input.Column := State.Input.Column + 1;
+      return AddNode(var State, StartPos, YamlValue.SequenceValue(ArrayList.Finish(Items)), Path);
+    else
+      return Error(
+        Scanner.FailAt(Scanner.CurrentPos(State.Input), Path, 'Expected , or ] in flow sequence')
+      );
+    end if;
+  end while;
+end function;
+
+// Parse one string key inside a flow mapping.
+function ParseFlowKey(var State: ParserState; Path: string): result of (string, YamlError);
+begin
+  const KeyPos: Position := Scanner.CurrentPos(State.Input);
+  const MaxBytes: int64 := State.Budget.MaxStringBytes;
+  discard try Scanner.RejectUnsupportedStarter(State.Input, Path);
+  const Byte: int64 := Scanner.PeekByte(State.Input);
+  if (Byte = 91) or (Byte = 123) then
+    return Error(Scanner.FailAt(KeyPos, Path, 'Mapping keys must be strings'));
+  elsif Byte = 34 then
+    return Scanner.ScanDoubleQuoted(var State.Input, MaxBytes, Path);
+  elsif Byte = 39 then
+    return Scanner.ScanSingleQuoted(var State.Input, MaxBytes, Path);
+  end if;
+
+  const Raw: string := try Scanner.ScanPlainScalar(var State.Input, true, MaxBytes, Path);
+  return ValidatePlainKey(Raw, KeyPos, Path);
+end function;
+
+// Parse a flow mapping (`{...}`).
+function ParseFlowMapping(
+  var State: ParserState;
+  Depth: int64;
+  Path: string
+): result of (int64, YamlError);
+begin
+  const StartPos: Position := Scanner.CurrentPos(State.Input);
+  discard try CheckDepth(State, Depth + 1, StartPos, Path);
+  State.Input.Offset := State.Input.Offset + 1;
+  State.Input.Column := State.Input.Column + 1;
+
+  if not (try SkipFlowWhitespace(var State, Path)) then
+    return Error(Scanner.FailAt(StartPos, Path, 'Unclosed flow mapping'));
+  end if;
+
+  if Scanner.PeekByte(State.Input) = 125 then
+    State.Input.Offset := State.Input.Offset + 1;
+    State.Input.Column := State.Input.Column + 1;
+    return AddNode(var State, StartPos, YamlValue.MappingValue([], []), Path);
+  end if;
+
+  var Keys: ArrayList.Buffer of string := ArrayList.Empty();
+  var Values: ArrayList.Buffer of int64 := ArrayList.Empty();
+  var Seen: LinkedHashMap.Table of (string, boolean) := LinkedHashMap.Empty(
+    LinkedHashMap.HashText
+  );
+
+  while true do
+    if ArrayList.Length(Keys) >= State.Budget.MaxEntries then
+      return Error(
+        Scanner.FailAt(
+          Scanner.CurrentPos(State.Input),
+          Path,
+          'Mapping exceeds MaxEntries'
+        )
+      );
+    end if;
+
+    const KeyPos: Position := Scanner.CurrentPos(State.Input);
+    const Key: string := try ParseFlowKey(var State, Path);
+    const EntryPath: string := ChildFieldPath(Path, Key);
+    if LinkedHashMap.Contains(Seen, Key) then
+      return Error(Scanner.FailAt(KeyPos, EntryPath, 'Duplicate mapping key: ' + Key));
+    end if;
+
+    LinkedHashMap.Set(var Seen, Key, true);
+    if not (try SkipFlowWhitespace(var State, Path)) then
+      return Error(Scanner.FailAt(StartPos, Path, 'Unclosed flow mapping'));
+    end if;
+
+    if Scanner.PeekByte(State.Input) <> 58 then
+      return Error(
+        Scanner.FailAt(
+          Scanner.CurrentPos(State.Input),
+          EntryPath,
+          'Expected : after mapping key'
+        )
+      );
+    end if;
+
+    const ColonPos: Position := Scanner.CurrentPos(State.Input);
+    State.Input.Offset := State.Input.Offset + 1;
+    State.Input.Column := State.Input.Column + 1;
+    if not (try SkipFlowWhitespace(var State, EntryPath)) then
+      return Error(Scanner.FailAt(StartPos, Path, 'Unclosed flow mapping'));
+    end if;
+
+    const NextByte: int64 := Scanner.PeekByte(State.Input);
+    const ValueIndex: int64 := if (NextByte = 44) or (NextByte = 125) then
+      try AddNode(var State, ColonPos, YamlValue.NullValue, EntryPath)
+    else
+      try ParseFlowValue(var State, Depth + 1, EntryPath)
+    end if;
+
+    ArrayList.Append(var Keys, Key);
+    ArrayList.Append(var Values, ValueIndex);
+
+    if not (try SkipFlowWhitespace(var State, Path)) then
+      return Error(Scanner.FailAt(StartPos, Path, 'Unclosed flow mapping'));
+    end if;
+
+    const Sep: int64 := Scanner.PeekByte(State.Input);
+    if Sep = 44 then
+      State.Input.Offset := State.Input.Offset + 1;
+      State.Input.Column := State.Input.Column + 1;
+      if not (try SkipFlowWhitespace(var State, Path)) then
+        return Error(Scanner.FailAt(StartPos, Path, 'Unclosed flow mapping'));
+      end if;
+
+      if Scanner.PeekByte(State.Input) = 125 then
+        State.Input.Offset := State.Input.Offset + 1;
+        State.Input.Column := State.Input.Column + 1;
+        return AddNode(
+          var State,
+          StartPos,
+          YamlValue.MappingValue(ArrayList.Finish(Keys), ArrayList.Finish(Values)),
+          Path
+        );
+      end if;
+    elsif Sep = 125 then
+      State.Input.Offset := State.Input.Offset + 1;
+      State.Input.Column := State.Input.Column + 1;
+      return AddNode(
+        var State,
+        StartPos,
+        YamlValue.MappingValue(ArrayList.Finish(Keys), ArrayList.Finish(Values)),
+        Path
+      );
+    else
+      return Error(
+        Scanner.FailAt(Scanner.CurrentPos(State.Input), Path, 'Expected , or } in flow mapping')
+      );
+    end if;
+  end while;
+end function;
+
+// Parse a single value inside a flow sequence or flow mapping.
+function ParseFlowValue(
+  var State: ParserState;
+  Depth: int64;
+  Path: string
+): result of (int64, YamlError);
+begin
+  const StartPos: Position := Scanner.CurrentPos(State.Input);
+  const MaxBytes: int64 := State.Budget.MaxStringBytes;
+  discard try Scanner.RejectUnsupportedStarter(State.Input, Path);
+  const Byte: int64 := Scanner.PeekByte(State.Input);
+  if Byte = 91 then
+    return ParseFlowSequence(var State, Depth, Path);
+  elsif Byte = 123 then
+    return ParseFlowMapping(var State, Depth, Path);
+  elsif Byte = 34 then
+    const Text: string := try Scanner.ScanDoubleQuoted(var State.Input, MaxBytes, Path);
+    return AddNode(var State, StartPos, YamlValue.StringValue(Text), Path);
+  elsif Byte = 39 then
+    const Text: string := try Scanner.ScanSingleQuoted(var State.Input, MaxBytes, Path);
+    return AddNode(var State, StartPos, YamlValue.StringValue(Text), Path);
+  elsif (Byte = 44) or (Byte = 93) or (Byte = 125) then
+    return Error(Scanner.FailAt(StartPos, Path, 'Expected a value in flow collection'));
+  elsif Byte = 58 then
+    return Error(Scanner.FailAt(StartPos, Path, 'Unexpected : in flow value'));
+  end if;
+
+  const Raw: string := try Scanner.ScanPlainScalar(var State.Input, true, MaxBytes, Path);
+  if Scanner.IsFlowMappingColon(State.Input) then
+    return Error(
+      Scanner.FailAt(StartPos, Path, 'Nested unbraced mapping is not allowed in flow context')
+    );
+  end if;
+
+  const Value: YamlValue := try Scanner.ClassifyPlainScalar(Raw, StartPos, Path);
+  return AddNode(var State, StartPos, Value, Path);
+end function;
+
+// Parse a value appearing after `key:` in a block mapping.
+function ParseMappingValue(
+  var State: ParserState;
+  MapIndent: int64;
+  ColonPos: Position;
+  Depth: int64;
+  EntryPath: string
+): result of (int64, YamlError);
+begin
+  const HadSpace: boolean := Scanner.IsHorizontalSpace(Scanner.PeekByte(State.Input));
+  Scanner.SkipHorizontal(var State.Input);
+  if AtLineEndOrComment(State, HadSpace) then
+    discard try FinishLine(var State, EntryPath);
+    if not (try SkipBlankAndComments(var State, EntryPath)) then
+      return AddNode(var State, ColonPos, YamlValue.NullValue, EntryPath);
+    end if;
+
+    if Scanner.IsDocStart(State.Input) or Scanner.IsDocEnd(State.Input) then
+      return AddNode(var State, ColonPos, YamlValue.NullValue, EntryPath);
+    end if;
+
+    const NextIndent: int64 := State.Input.Column;
+    if NextIndent > MapIndent then
+      return ParseBlockNode(var State, Depth, EntryPath);
+    elsif (NextIndent = MapIndent) and Scanner.IsSequenceEntry(State.Input) then
+      return ParseBlockSequence(var State, MapIndent, Depth, EntryPath);
+    end if;
+
+    return AddNode(var State, ColonPos, YamlValue.NullValue, EntryPath);
+  end if;
+
+  const ValPos: Position := Scanner.CurrentPos(State.Input);
+  const MaxBytes: int64 := State.Budget.MaxStringBytes;
+  discard try Scanner.RejectUnsupportedStarter(State.Input, EntryPath);
+  if Scanner.IsSequenceEntry(State.Input) then
+    return Error(
+      Scanner.FailAt(ValPos, EntryPath, 'Block sequence cannot start inline after mapping colon')
+    );
+  end if;
+
+  const Byte: int64 := Scanner.PeekByte(State.Input);
+  if Byte = 91 then
+    const NodeIndex: int64 := try ParseFlowSequence(var State, Depth, EntryPath);
+    discard try FinishLine(var State, EntryPath);
+    return Ok(NodeIndex);
+  elsif Byte = 123 then
+    const NodeIndex: int64 := try ParseFlowMapping(var State, Depth, EntryPath);
+    discard try FinishLine(var State, EntryPath);
+    return Ok(NodeIndex);
+  elsif Byte = 34 then
+    const Text: string := try Scanner.ScanDoubleQuoted(var State.Input, MaxBytes, EntryPath);
+    discard try FinishLine(var State, EntryPath);
+    return AddNode(var State, ValPos, YamlValue.StringValue(Text), EntryPath);
+  elsif Byte = 39 then
+    const Text: string := try Scanner.ScanSingleQuoted(var State.Input, MaxBytes, EntryPath);
+    discard try FinishLine(var State, EntryPath);
+    return AddNode(var State, ValPos, YamlValue.StringValue(Text), EntryPath);
+  end if;
+
+  const Raw: string := try Scanner.ScanPlainScalar(var State.Input, false, MaxBytes, EntryPath);
+  if Scanner.IsMappingColon(State.Input) then
+    return Error(
+      Scanner.FailAt(ValPos, EntryPath, 'Nested mapping is not allowed on the same line')
+    );
+  end if;
+
+  discard try FinishLine(var State, EntryPath);
+  const Value: YamlValue := try Scanner.ClassifyPlainScalar(Raw, ValPos, EntryPath);
+  return AddNode(var State, ValPos, Value, EntryPath);
+end function;
+
+// Parse one key at the current block mapping indentation level.
+function ParseBlockKey(var State: ParserState; Path: string): result of (string, YamlError);
+begin
+  const KeyPos: Position := Scanner.CurrentPos(State.Input);
+  const MaxBytes: int64 := State.Budget.MaxStringBytes;
+  discard try Scanner.RejectUnsupportedStarter(State.Input, Path);
+  const Byte: int64 := Scanner.PeekByte(State.Input);
+  if (Byte = 91) or (Byte = 123) or Scanner.IsSequenceEntry(State.Input) then
+    return Error(Scanner.FailAt(KeyPos, Path, 'Mapping keys must be strings'));
+  elsif Byte = 34 then
+    return Scanner.ScanDoubleQuoted(var State.Input, MaxBytes, Path);
+  elsif Byte = 39 then
+    return Scanner.ScanSingleQuoted(var State.Input, MaxBytes, Path);
+  end if;
+
+  const Raw: string := try Scanner.ScanPlainScalar(var State.Input, false, MaxBytes, Path);
+  return ValidatePlainKey(Raw, KeyPos, Path);
+end function;
+
+// Parse a block mapping starting from an already-scanned first key positioned just before `:`.
+function ParseBlockMappingFromFirstKey(
+  var State: ParserState;
+  FirstKeyPos: Position;
+  FirstKey: string;
+  Depth: int64;
+  Path: string
+): result of (int64, YamlError);
+begin
+  discard try CheckDepth(State, Depth + 1, FirstKeyPos, Path);
+  const MapIndent: int64 := FirstKeyPos.Column;
+  var Keys: ArrayList.Buffer of string := ArrayList.Empty();
+  var Values: ArrayList.Buffer of int64 := ArrayList.Empty();
+  var Seen: LinkedHashMap.Table of (string, boolean) := LinkedHashMap.Empty(
+    LinkedHashMap.HashText
+  );
+
+  var CurrentKeyPos: Position := FirstKeyPos;
+  var CurrentKey: string := FirstKey;
+
+  while true do
+    if ArrayList.Length(Keys) >= State.Budget.MaxEntries then
+      return Error(Scanner.FailAt(CurrentKeyPos, Path, 'Mapping exceeds MaxEntries'));
+    end if;
+
+    const EntryPath: string := ChildFieldPath(Path, CurrentKey);
+    if LinkedHashMap.Contains(Seen, CurrentKey) then
+      return Error(
+        Scanner.FailAt(CurrentKeyPos, EntryPath, 'Duplicate mapping key: ' + CurrentKey)
+      );
+    end if;
+
+    LinkedHashMap.Set(var Seen, CurrentKey, true);
+    const ColonPos: Position := Scanner.CurrentPos(State.Input);
+    State.Input.Offset := State.Input.Offset + 1;
+    State.Input.Column := State.Input.Column + 1;
+
+    const ValueIndex: int64 := try ParseMappingValue(
+      var State,
+      MapIndent,
+      ColonPos,
+      Depth + 1,
+      EntryPath
+    );
+    ArrayList.Append(var Keys, CurrentKey);
+    ArrayList.Append(var Values, ValueIndex);
+
+    if not (try SkipBlankAndComments(var State, Path)) then
+      break;
+    end if;
+
+    if Scanner.IsDocEnd(State.Input) then
+      break;
+    elsif Scanner.IsDocStart(State.Input) then
+      return Error(
+        Scanner.FailAt(
+          Scanner.CurrentPos(State.Input),
+          Path,
+          'Multiple YAML documents are not supported'
+        )
+      );
+    end if;
+
+    const NextIndent: int64 := State.Input.Column;
+    if NextIndent < MapIndent then
+      break;
+    elsif NextIndent > MapIndent then
+      return Error(
+        Scanner.FailAt(
+          Scanner.CurrentPos(State.Input),
+          Path,
+          'Unexpected indentation in block mapping'
+        )
+      );
+    end if;
+
+    CurrentKeyPos := Scanner.CurrentPos(State.Input);
+    CurrentKey := try ParseBlockKey(var State, Path);
+    Scanner.SkipHorizontal(var State.Input);
+    if not Scanner.IsMappingColon(State.Input) then
+      return Error(
+        Scanner.FailAt(
+          Scanner.CurrentPos(State.Input),
+          ChildFieldPath(Path, CurrentKey),
+          'Expected : after mapping key'
+        )
+      );
+    end if;
+  end while;
+
+  return AddNode(
+    var State,
+    FirstKeyPos,
+    YamlValue.MappingValue(ArrayList.Finish(Keys), ArrayList.Finish(Values)),
+    Path
+  );
+end function;
+
+// Parse one item value belonging to a block sequence entry starting at SeqIndent.
+function ParseSequenceItem(
+  var State: ParserState;
+  SeqIndent: int64;
+  DashPos: Position;
+  HadSpace: boolean;
+  Depth: int64;
+  ItemPath: string
+): result of (int64, YamlError);
+begin
+  if AtLineEndOrComment(State, HadSpace) then
+    discard try FinishLine(var State, ItemPath);
+    if not (try SkipBlankAndComments(var State, ItemPath)) then
+      return AddNode(var State, DashPos, YamlValue.NullValue, ItemPath);
+    end if;
+
+    if Scanner.IsDocStart(State.Input) or Scanner.IsDocEnd(State.Input) then
+      return AddNode(var State, DashPos, YamlValue.NullValue, ItemPath);
+    end if;
+
+    if State.Input.Column > SeqIndent then
+      return ParseBlockNode(var State, Depth, ItemPath);
+    end if;
+
+    return AddNode(var State, DashPos, YamlValue.NullValue, ItemPath);
+  end if;
+
+  if not HadSpace then
+    return Error(
+      Scanner.FailAt(
+        Scanner.CurrentPos(State.Input),
+        ItemPath,
+        'Expected whitespace after sequence indicator -'
+      )
+    );
+  end if;
+
+  return ParseBlockNode(var State, Depth, ItemPath);
+end function;
+
+// Parse a block sequence (`- item`).
+function ParseBlockSequence(
+  var State: ParserState;
+  SeqIndent: int64;
+  Depth: int64;
+  Path: string
+): result of (int64, YamlError);
+begin
+  const StartPos: Position := Scanner.CurrentPos(State.Input);
+  discard try CheckDepth(State, Depth + 1, StartPos, Path);
+  var Items: ArrayList.Buffer of int64 := ArrayList.Empty();
+
+  while true do
+    if ArrayList.Length(Items) >= State.Budget.MaxEntries then
+      return Error(
+        Scanner.FailAt(Scanner.CurrentPos(State.Input), Path, 'Sequence exceeds MaxEntries')
+      );
+    end if;
+
+    const DashPos: Position := Scanner.CurrentPos(State.Input);
+    const ItemPath: string := ChildItemPath(Path, ArrayList.Length(Items));
+    State.Input.Offset := State.Input.Offset + 1;
+    State.Input.Column := State.Input.Column + 1;
+
+    var HadSpace: boolean := false;
+    while Scanner.PeekByte(State.Input) = 32 do
+      HadSpace := true;
+      State.Input.Offset := State.Input.Offset + 1;
+      State.Input.Column := State.Input.Column + 1;
+    end while;
+
+    if Scanner.PeekByte(State.Input) = 9 then
+      return Error(
+        Scanner.FailAt(
+          Scanner.CurrentPos(State.Input),
+          ItemPath,
+          'Tab characters are not allowed in YAML indentation'
+        )
+      );
+    end if;
+
+    const ItemIndex: int64 := try ParseSequenceItem(
+      var State,
+      SeqIndent,
+      DashPos,
+      HadSpace,
+      Depth + 1,
+      ItemPath
+    );
+    ArrayList.Append(var Items, ItemIndex);
+
+    if not (try SkipBlankAndComments(var State, Path)) then
+      break;
+    end if;
+
+    if Scanner.IsDocEnd(State.Input) then
+      break;
+    elsif Scanner.IsDocStart(State.Input) then
+      return Error(
+        Scanner.FailAt(
+          Scanner.CurrentPos(State.Input),
+          Path,
+          'Multiple YAML documents are not supported'
+        )
+      );
+    end if;
+
+    const NextIndent: int64 := State.Input.Column;
+    if NextIndent < SeqIndent then
+      break;
+    elsif NextIndent > SeqIndent then
+      return Error(
+        Scanner.FailAt(
+          Scanner.CurrentPos(State.Input),
+          Path,
+          'Unexpected indentation in block sequence'
+        )
+      );
+    elsif not Scanner.IsSequenceEntry(State.Input) then
+      break;
+    end if;
+  end while;
+
+  return AddNode(var State, StartPos, YamlValue.SequenceValue(ArrayList.Finish(Items)), Path);
+end function;
+
+// Parse a block node (sequence, mapping, flow collection, or scalar) at the current cursor.
+function ParseBlockNode(
+  var State: ParserState;
+  Depth: int64;
+  Path: string
+): result of (int64, YamlError);
+begin
+  const StartPos: Position := Scanner.CurrentPos(State.Input);
+  const MaxBytes: int64 := State.Budget.MaxStringBytes;
+  discard try Scanner.RejectUnsupportedStarter(State.Input, Path);
+  if Scanner.IsSequenceEntry(State.Input) then
+    return ParseBlockSequence(var State, StartPos.Column, Depth, Path);
+  end if;
+
+  const Byte: int64 := Scanner.PeekByte(State.Input);
+  if Byte = 91 then
+    const NodeIndex: int64 := try ParseFlowSequence(var State, Depth, Path);
+    discard try FinishLine(var State, Path);
+    return Ok(NodeIndex);
+  elsif Byte = 123 then
+    const NodeIndex: int64 := try ParseFlowMapping(var State, Depth, Path);
+    discard try FinishLine(var State, Path);
+    return Ok(NodeIndex);
+  elsif Byte = 34 then
+    const Text: string := try Scanner.ScanDoubleQuoted(var State.Input, MaxBytes, Path);
+    Scanner.SkipHorizontal(var State.Input);
+    if Scanner.IsMappingColon(State.Input) then
+      return ParseBlockMappingFromFirstKey(var State, StartPos, Text, Depth, Path);
+    end if;
+
+    discard try FinishLine(var State, Path);
+    return AddNode(var State, StartPos, YamlValue.StringValue(Text), Path);
+  elsif Byte = 39 then
+    const Text: string := try Scanner.ScanSingleQuoted(var State.Input, MaxBytes, Path);
+    Scanner.SkipHorizontal(var State.Input);
+    if Scanner.IsMappingColon(State.Input) then
+      return ParseBlockMappingFromFirstKey(var State, StartPos, Text, Depth, Path);
+    end if;
+
+    discard try FinishLine(var State, Path);
+    return AddNode(var State, StartPos, YamlValue.StringValue(Text), Path);
+  end if;
+
+  const Raw: string := try Scanner.ScanPlainScalar(var State.Input, false, MaxBytes, Path);
+  if Scanner.IsMappingColon(State.Input) then
+    const KeyText: string := try ValidatePlainKey(Raw, StartPos, Path);
+    return ParseBlockMappingFromFirstKey(var State, StartPos, KeyText, Depth, Path);
+  end if;
+
+  discard try FinishLine(var State, Path);
+  const Value: YamlValue := try Scanner.ClassifyPlainScalar(Raw, StartPos, Path);
+  return AddNode(var State, StartPos, Value, Path);
+end function;
+
+// Parse one UTF-8 YAML 1.2 configuration document from Bytes using Options.
+public function Read(
+  Bytes: array of uint8;
+  Options: ReadOptions
+): result of (YamlDocument, YamlError);
+begin
+  discard try Scanner.ValidateLimits(Options.Budget, '');
+  if Bytes.Length() > Options.Budget.MaxInputBytes then
+    return Error(
+      Scanner.FailAt(Position(), '', 'YAML input exceeds MaxInputBytes')
+    );
+  end if;
+
+  discard try Scanner.ValidateUtf8(Bytes, '');
+  var State: ParserState := ParserState(
+    Input := Scanner.Cursor(Source := Bytes),
+    Budget := Options.Budget
+  );
+
+  // Skip an optional leading UTF-8 BOM.
+  if (Bytes.Length() >= 3) and (Bytes[0] = 239) and (Bytes[1] = 187) and (Bytes[2] = 191) then
+    State.Input.Offset := 3;
+  end if;
+
+  if not (try SkipBlankAndComments(var State, '')) then
+    const EmptyRoot: int64 := try AddNode(var State, Position(), YamlValue.NullValue, '');
+    return Ok(YamlDocument(Root := EmptyRoot, Nodes := ArrayList.Finish(State.Nodes)));
+  end if;
+
+  if (State.Input.Column = 1) and (Scanner.PeekByte(State.Input) = 37) then
+    return Error(
+      Scanner.FailAt(Scanner.CurrentPos(State.Input), '', 'YAML directives (%) are not supported')
+    );
+  end if;
+
+  if Scanner.IsDocEnd(State.Input) then
+    return Error(
+      Scanner.FailAt(
+        Scanner.CurrentPos(State.Input),
+        '',
+        'Unexpected document end marker (...) before document content'
+      )
+    );
+  end if;
+
+  var RootIndex: int64 := 0;
+  if Scanner.IsDocStart(State.Input) then
+    Scanner.ConsumeMarker(var State.Input);
+    const HadSpace: boolean := Scanner.IsHorizontalSpace(Scanner.PeekByte(State.Input));
+    Scanner.SkipHorizontal(var State.Input);
+    if AtLineEndOrComment(State, HadSpace) then
+      discard try FinishLine(var State, '');
+      if not (try SkipBlankAndComments(var State, '')) then
+        RootIndex := try AddNode(var State, Position(), YamlValue.NullValue, '');
+      elsif Scanner.IsDocEnd(State.Input) then
+        RootIndex := try AddNode(var State, Position(), YamlValue.NullValue, '');
+      elsif Scanner.IsDocStart(State.Input) then
+        return Error(
+          Scanner.FailAt(
+            Scanner.CurrentPos(State.Input),
+            '',
+            'Multiple YAML documents are not supported'
+          )
+        );
+      else
+        RootIndex := try ParseBlockNode(var State, 0, '');
+      end if;
+    else
+      RootIndex := try ParseBlockNode(var State, 0, '');
+    end if;
+  else
+    RootIndex := try ParseBlockNode(var State, 0, '');
+  end if;
+
+  if try SkipBlankAndComments(var State, '') then
+    if Scanner.IsDocStart(State.Input) then
+      return Error(
+        Scanner.FailAt(
+          Scanner.CurrentPos(State.Input),
+          '',
+          'Multiple YAML documents are not supported'
+        )
+      );
+    elsif Scanner.IsDocEnd(State.Input) then
+      Scanner.ConsumeMarker(var State.Input);
+      discard try FinishLine(var State, '');
+      if try SkipBlankAndComments(var State, '') then
+        return Error(
+          Scanner.FailAt(
+            Scanner.CurrentPos(State.Input),
+            '',
+            'Unexpected content after document end marker (...)'
+          )
+        );
+      end if;
+    else
+      return Error(
+        Scanner.FailAt(
+          Scanner.CurrentPos(State.Input),
+          '',
+          'Unexpected trailing content after YAML document'
+        )
+      );
+    end if;
+  end if;
+
+  return Ok(YamlDocument(Root := RootIndex, Nodes := ArrayList.Finish(State.Nodes)));
+end function;
+
+end unit;
+

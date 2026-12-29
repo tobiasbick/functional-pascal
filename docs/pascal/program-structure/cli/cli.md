@@ -221,6 +221,13 @@ See the [SDK root tests](../../../../tests/fpas/compiler/conformance/cli/sdkroot
 Use [`fpas cache show` and `fpas cache clear`](cache.md) to inspect, limit, or clean disk usage.
 Use `--runtime-cache-dir DIR` to select the [shared runtime cache](cache.md#runtime-unit-cache).
 
+## Generating JSON codecs
+
+Use [`fpas codec json`](../../std/text/json/codec.md#generating-record-codecs) to generate typed
+JSON encoders and decoders from checked record declarations.
+Pass `--type UNIT.RECORD`, `--unit NAME`, and `--output FILE`.
+Add `--allow-unknown` to ignore unknown object keys.
+
 ## Creating a starter project
 
 Each template creates a new directory `NAME/` and a project file `NAME/NAME.fpasproj`.

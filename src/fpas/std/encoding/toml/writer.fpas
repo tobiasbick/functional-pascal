@@ -1,0 +1,494 @@
+// [Documentation](../../../../../docs/pascal/std/encoding/toml.md)
+
+unit Std.Encoding.Toml.Writer;
+
+uses Std.Bytes as ByteBuf;
+uses Std.Collections.LinkedHashMap as LinkedHashMap;
+uses Std.Encoding.Toml.DateTime as DateTime;
+uses Std.Encoding.Toml.Lexer as Lexer;
+uses Std.Encoding.Toml.Parser as Parser;
+uses Std.Text.Format as Format;
+uses Std.Time.Calendar as Calendar;
+uses Std.Time.Zones as Zones;
+
+type WriterState = record
+  Doc: Parser.TomlDocument;
+  Budget: Lexer.Limits;
+  OutputBytes: int64 := 0;
+  Visiting: LinkedHashMap.Table of (int64, boolean);
+  WroteSection: boolean := false;
+end record;
+
+function EmitText(
+  var State: WriterState;
+  var Output: ByteBuf.Buffer;
+  Text: string;
+  Path: string
+): result of (boolean, Lexer.TomlError);
+begin
+  const Raw: array of uint8 := Text.ToUtf8Bytes();
+  const Added: int64 := Raw.Length();
+  if Added > State.Budget.MaxOutputBytes - State.OutputBytes then
+    return Error(
+      Lexer.TomlError.LimitExceeded(0, 1, 1, Path, 'TOML output exceeds MaxOutputBytes limit')
+    );
+  end if;
+
+  ByteBuf.AppendBytes(var Output, Raw);
+  State.OutputBytes := State.OutputBytes + Added;
+  return Ok(true);
+end function;
+
+function MakeChildPath(Prefix: array of string; Key: string): array of string;
+begin
+  const Len: int64 := Prefix.Length();
+  var Child: array of string := array.CreateFilled(Len + 1, Key);
+  for Index: int64 := 0 to Len - 1 do
+    Child[Index] := Prefix[Index];
+  end for;
+
+  return Child;
+end function;
+
+function CheckNodeIndex(
+  State: WriterState;
+  Index: int64;
+  Path: string
+): result of (Parser.TomlNode, Lexer.TomlError);
+begin
+  if (Index < 0) or (Index >= State.Doc.NodeCount()) then
+    return Error(
+      Lexer.TomlError.InvalidDocument(0, 1, 1, Path, 'TOML node index is out of bounds')
+    );
+  end if;
+
+  return Ok(State.Doc.GetNode(Index));
+end function;
+
+function CheckDepth(
+  State: WriterState;
+  Depth: int64;
+  Path: string
+): result of (boolean, Lexer.TomlError);
+begin
+  if Depth > State.Budget.MaxDepth then
+    return Error(
+      Lexer.TomlError.LimitExceeded(0, 1, 1, Path, 'TOML output nesting exceeds MaxDepth limit')
+    );
+  end if;
+
+  return Ok(true);
+end function;
+
+function EnterNode(
+  var State: WriterState;
+  Index: int64;
+  Path: string
+): result of (boolean, Lexer.TomlError);
+begin
+  if LinkedHashMap.Contains(State.Visiting, Index) then
+    return Error(
+      Lexer.TomlError.Cycle(0, 1, 1, Path, 'TOML document contains a reference cycle')
+    );
+  end if;
+
+  LinkedHashMap.Set(var State.Visiting, Index, true);
+  return Ok(true);
+end function;
+
+procedure LeaveNode(var State: WriterState; Index: int64);
+begin
+  discard LinkedHashMap.Remove(var State.Visiting, Index);
+end procedure;
+
+function CheckUniqueKeys(Keys: array of string; Path: string): result of (boolean, Lexer.TomlError);
+begin
+  var Seen: LinkedHashMap.Table of (string, boolean) := LinkedHashMap.Empty(LinkedHashMap.HashText);
+  for Key: string in Keys do
+    if LinkedHashMap.Contains(Seen, Key) then
+      return Error(
+        Lexer.TomlError.Duplicate(0, 1, 1, Path, 'Table contains duplicate key: ' + Key)
+      );
+    end if;
+
+    LinkedHashMap.Set(var Seen, Key, true);
+  end for;
+
+  return Ok(true);
+end function;
+
+function FormatTomlFloat(Value: Parser.TomlFloat): string;
+begin
+  case Value of
+    when Parser.TomlFloat.PosInf:
+      return 'inf';
+    when Parser.TomlFloat.NegInf:
+      return '-inf';
+    when Parser.TomlFloat.NaN:
+      return 'nan';
+    when Parser.TomlFloat.Finite(const Number: float64):
+      const Text: string := Format.Float64(Number, Format.RealStyle.RoundTrip);
+      const Bytes: array of uint8 := Text.ToUtf8Bytes();
+      for Byte: uint8 in Bytes do
+        if (Byte = 46) or (Byte = 101) or (Byte = 69) then
+          return Text;
+        end if;
+      end for;
+
+      return Text + '.0';
+  end case;
+end function;
+
+function IsArrayOfTables(State: WriterState; Index: int64): boolean;
+begin
+  if (Index < 0) or (Index >= State.Doc.NodeCount()) then
+    return false;
+  end if;
+
+  case State.Doc.GetNode(Index).Value of
+    when Parser.TomlValue.ArrayValue(const Items: array of int64):
+      if Items.Length() = 0 then
+        return false;
+      end if;
+
+      for ItemIdx: int64 in Items do
+        if (ItemIdx < 0) or (ItemIdx >= State.Doc.NodeCount()) then
+          return false;
+        end if;
+
+        if not (State.Doc.GetNode(ItemIdx).Value is Parser.TomlValue.TableValue(_, _)) then
+          return false;
+        end if;
+      end for;
+
+      return true;
+    when Parser.TomlValue.StringValue(_), Parser.TomlValue.IntValue(_), Parser.TomlValue.FloatValue(_), Parser.TomlValue.BoolValue(_), Parser.TomlValue.LocalDateValue(_), Parser.TomlValue.LocalTimeValue(_), Parser.TomlValue.LocalDateTimeValue(_), Parser.TomlValue.OffsetDateTimeValue(_), Parser.TomlValue.TableValue(_, _):
+      return false;
+  end case;
+end function;
+
+function IsTableNode(State: WriterState; Index: int64): boolean;
+begin
+  if (Index < 0) or (Index >= State.Doc.NodeCount()) then
+    return false;
+  end if;
+
+  return State.Doc.GetNode(Index).Value is Parser.TomlValue.TableValue(_, _);
+end function;
+
+function WriteInlineValue(
+  var State: WriterState;
+  var Output: ByteBuf.Buffer;
+  Index: int64;
+  Path: array of string;
+  Depth: int64
+): result of (boolean, Lexer.TomlError);
+begin
+  const PathText: string := Lexer.FormatPath(Path);
+  discard try CheckDepth(State, Depth, PathText);
+  const Node: Parser.TomlNode := try CheckNodeIndex(State, Index, PathText);
+  case Node.Value of
+    when Parser.TomlValue.StringValue(const Text: string):
+      return EmitText(var State, var Output, Lexer.QuoteBasicString(Text), PathText);
+    when Parser.TomlValue.IntValue(const Number: int64):
+      return EmitText(var State, var Output, Format.Int64(Number, Format.Radix.Decimal), PathText);
+    when Parser.TomlValue.FloatValue(const Number: Parser.TomlFloat):
+      return EmitText(var State, var Output, FormatTomlFloat(Number), PathText);
+    when Parser.TomlValue.BoolValue(const Flag: boolean):
+      return EmitText(
+        var State,
+        var Output,
+        if Flag then
+          'true'
+        else
+          'false'
+        end if,
+        PathText
+      );
+    when Parser.TomlValue.LocalDateValue(const Value: Calendar.Date):
+      return EmitText(var State, var Output, DateTime.FormatLocalDate(Value), PathText);
+    when Parser.TomlValue.LocalTimeValue(const Value: Calendar.TimeOfDay):
+      return EmitText(var State, var Output, DateTime.FormatLocalTime(Value), PathText);
+    when Parser.TomlValue.LocalDateTimeValue(const Value: Calendar.LocalDateTime):
+      return EmitText(var State, var Output, DateTime.FormatLocalDateTime(Value), PathText);
+    when Parser.TomlValue.OffsetDateTimeValue(const Value: Zones.OffsetDateTime):
+      case DateTime.FormatOffsetDateTime(Value) of
+        when Ok(const Text: string):
+          return EmitText(var State, var Output, Text, PathText);
+        when Error(DateTime.DateTimeError.InvalidSyntax(const Msg: string)):
+          return Error(Lexer.TomlError.InvalidDocument(0, 1, 1, PathText, Msg));
+        when Error(DateTime.DateTimeError.InvalidRange(const Msg: string)):
+          return Error(Lexer.TomlError.OutOfRange(0, 1, 1, PathText, Msg));
+      end case;
+    when Parser.TomlValue.ArrayValue(const Items: array of int64):
+      discard try EnterNode(var State, Index, PathText);
+      discard try EmitText(var State, var Output, '[', PathText);
+      for At: int64 := 0 to Items.Length() - 1 do
+        if At > 0 then
+          discard try EmitText(var State, var Output, ', ', PathText);
+        end if;
+
+        case WriteInlineValue(var State, var Output, Items[At], Path, Depth + 1) of
+          when Ok(_):
+            null;
+          when Error(const Failure: Lexer.TomlError):
+            LeaveNode(var State, Index);
+            return Error(Failure);
+        end case;
+      end for;
+
+      LeaveNode(var State, Index);
+      return EmitText(var State, var Output, ']', PathText);
+    when Parser.TomlValue.TableValue(const Keys: array of string, const Values: array of int64):
+      if Keys.Length() <> Values.Length() then
+        return Error(
+          Lexer.TomlError.InvalidDocument(
+            0,
+            1,
+            1,
+            PathText,
+            'Table key and value array lengths differ'
+          )
+        );
+      end if;
+
+      discard try CheckUniqueKeys(Keys, PathText);
+      discard try EnterNode(var State, Index, PathText);
+      if Keys.Length() = 0 then
+        LeaveNode(var State, Index);
+        return EmitText(var State, var Output, '{}', PathText);
+      end if;
+
+      discard try EmitText(var State, var Output, '{ ', PathText);
+      for At: int64 := 0 to Keys.Length() - 1 do
+        if At > 0 then
+          discard try EmitText(var State, var Output, ', ', PathText);
+        end if;
+
+        const ChildPath: array of string := MakeChildPath(Path, Keys[At]);
+        const ChildPathText: string := Lexer.FormatPath(ChildPath);
+        case EmitText(var State, var Output, Lexer.FormatKey(Keys[At]) + ' = ', ChildPathText) of
+          when Ok(_):
+            null;
+          when Error(const Failure: Lexer.TomlError):
+            LeaveNode(var State, Index);
+            return Error(Failure);
+        end case;
+
+        case WriteInlineValue(var State, var Output, Values[At], ChildPath, Depth + 1) of
+          when Ok(_):
+            null;
+          when Error(const Failure: Lexer.TomlError):
+            LeaveNode(var State, Index);
+            return Error(Failure);
+        end case;
+      end for;
+
+      LeaveNode(var State, Index);
+      return EmitText(var State, var Output, ' }', PathText);
+  end case;
+end function;
+
+function WriteTableSection(
+  var State: WriterState;
+  var Output: ByteBuf.Buffer;
+  Index: int64;
+  Path: array of string;
+  Depth: int64;
+  ForceHeader: boolean;
+  ArrayHeader: boolean
+): result of (boolean, Lexer.TomlError);
+begin
+  const PathText: string := Lexer.FormatPath(Path);
+  discard try CheckDepth(State, Depth, PathText);
+  const Node: Parser.TomlNode := try CheckNodeIndex(State, Index, PathText);
+  case Node.Value of
+    when Parser.TomlValue.TableValue(const Keys: array of string, const Values: array of int64):
+      if Keys.Length() <> Values.Length() then
+        return Error(
+          Lexer.TomlError.InvalidDocument(
+            0,
+            1,
+            1,
+            PathText,
+            'Table key and value array lengths differ'
+          )
+        );
+      end if;
+
+      discard try CheckUniqueKeys(Keys, PathText);
+      discard try EnterNode(var State, Index, PathText);
+
+      var HasDirect: boolean := false;
+      var HasSection: boolean := false;
+      for At: int64 := 0 to Keys.Length() - 1 do
+        const ChildIdx: int64 := Values[At];
+        if IsTableNode(State, ChildIdx) or IsArrayOfTables(State, ChildIdx) then
+          HasSection := true;
+        else
+          HasDirect := true;
+        end if;
+      end for;
+
+      if (Path.Length() > 0) and (ForceHeader or ArrayHeader or HasDirect or (not HasSection)) then
+        if State.WroteSection then
+          case EmitText(var State, var Output, string.FromCodePoint(10), PathText) of
+            when Ok(_):
+              null;
+            when Error(const Failure: Lexer.TomlError):
+              LeaveNode(var State, Index);
+              return Error(Failure);
+          end case;
+        end if;
+
+        const Header: string := if ArrayHeader then
+          '[[' + PathText + ']]' + string.FromCodePoint(10)
+        else
+          '[' + PathText + ']' + string.FromCodePoint(10)
+        end if;
+        case EmitText(var State, var Output, Header, PathText) of
+          when Ok(_):
+            null;
+          when Error(const Failure: Lexer.TomlError):
+            LeaveNode(var State, Index);
+            return Error(Failure);
+        end case;
+
+        State.WroteSection := true;
+      end if;
+
+      // Pass 1: direct scalar and static-array entries.
+      for At: int64 := 0 to Keys.Length() - 1 do
+        const ChildIdx: int64 := Values[At];
+        if IsTableNode(State, ChildIdx) or IsArrayOfTables(State, ChildIdx) then
+          continue;
+        end if;
+
+        const ChildPath: array of string := MakeChildPath(Path, Keys[At]);
+        const ChildPathText: string := Lexer.FormatPath(ChildPath);
+        case EmitText(var State, var Output, Lexer.FormatKey(Keys[At]) + ' = ', ChildPathText) of
+          when Ok(_):
+            null;
+          when Error(const Failure: Lexer.TomlError):
+            LeaveNode(var State, Index);
+            return Error(Failure);
+        end case;
+
+        case WriteInlineValue(var State, var Output, ChildIdx, ChildPath, Depth + 1) of
+          when Ok(_):
+            null;
+          when Error(const Failure: Lexer.TomlError):
+            LeaveNode(var State, Index);
+            return Error(Failure);
+        end case;
+
+        case EmitText(var State, var Output, string.FromCodePoint(10), ChildPathText) of
+          when Ok(_):
+            null;
+          when Error(const Failure: Lexer.TomlError):
+            LeaveNode(var State, Index);
+            return Error(Failure);
+        end case;
+
+        State.WroteSection := true;
+      end for;
+
+      // Pass 2: child [table] and [[array.of.tables]] sections.
+      for At: int64 := 0 to Keys.Length() - 1 do
+        const ChildIdx: int64 := Values[At];
+        const ChildPath: array of string := MakeChildPath(Path, Keys[At]);
+        if IsTableNode(State, ChildIdx) then
+          case WriteTableSection(
+            var State,
+            var Output,
+            ChildIdx,
+            ChildPath,
+            Depth + 1,
+            false,
+            false
+          ) of
+            when Ok(_):
+              null;
+            when Error(const Failure: Lexer.TomlError):
+              LeaveNode(var State, Index);
+              return Error(Failure);
+          end case;
+        elsif IsArrayOfTables(State, ChildIdx) then
+          const ChildPathText: string := Lexer.FormatPath(ChildPath);
+          case EnterNode(var State, ChildIdx, ChildPathText) of
+            when Ok(_):
+              null;
+            when Error(const Failure: Lexer.TomlError):
+              LeaveNode(var State, Index);
+              return Error(Failure);
+          end case;
+
+          case State.Doc.GetNode(ChildIdx).Value of
+            when Parser.TomlValue.ArrayValue(const Items: array of int64):
+              for ItemIdx: int64 in Items do
+                case WriteTableSection(
+                  var State,
+                  var Output,
+                  ItemIdx,
+                  ChildPath,
+                  Depth + 1,
+                  true,
+                  true
+                ) of
+                  when Ok(_):
+                    null;
+                  when Error(const Failure: Lexer.TomlError):
+                    LeaveNode(var State, ChildIdx);
+                    LeaveNode(var State, Index);
+                    return Error(Failure);
+                end case;
+              end for;
+            when Parser.TomlValue.StringValue(_), Parser.TomlValue.IntValue(_), Parser.TomlValue.FloatValue(_), Parser.TomlValue.BoolValue(_), Parser.TomlValue.LocalDateValue(_), Parser.TomlValue.LocalTimeValue(_), Parser.TomlValue.LocalDateTimeValue(_), Parser.TomlValue.OffsetDateTimeValue(_), Parser.TomlValue.TableValue(_, _):
+              null;
+          end case;
+
+          LeaveNode(var State, ChildIdx);
+        end if;
+      end for;
+
+      LeaveNode(var State, Index);
+      return Ok(true);
+    when Parser.TomlValue.StringValue(_), Parser.TomlValue.IntValue(_), Parser.TomlValue.FloatValue(_), Parser.TomlValue.BoolValue(_), Parser.TomlValue.LocalDateValue(_), Parser.TomlValue.LocalTimeValue(_), Parser.TomlValue.LocalDateTimeValue(_), Parser.TomlValue.OffsetDateTimeValue(_), Parser.TomlValue.ArrayValue(_):
+      return Error(
+        Lexer.TomlError.InvalidDocument(0, 1, 1, PathText, 'Expected a TOML table node')
+      );
+  end case;
+end function;
+
+// Serialize Doc as deterministic UTF-8 TOML 1.0 bytes using Options.
+// Comments and original whitespace are not preserved.
+public function Write(
+  Doc: Parser.TomlDocument;
+  Options: Parser.WriteOptions
+): result of (array of uint8, Lexer.TomlError);
+begin
+  discard try Lexer.ValidateLimits(Options.Budget);
+  if (Doc.Root < 0) or (Doc.Root >= Doc.NodeCount()) then
+    return Error(
+      Lexer.TomlError.InvalidDocument(0, 1, 1, '', 'TOML document root index is out of bounds')
+    );
+  end if;
+
+  if not (Doc.GetNode(Doc.Root).Value is Parser.TomlValue.TableValue(_, _)) then
+    return Error(
+      Lexer.TomlError.InvalidDocument(0, 1, 1, '', 'TOML document root must be a table')
+    );
+  end if;
+
+  var State: WriterState := WriterState(
+    Doc := Doc,
+    Budget := Options.Budget,
+    Visiting := LinkedHashMap.Empty(LinkedHashMap.HashInt64)
+  );
+  var Output: ByteBuf.Buffer := ByteBuf.Empty();
+  discard try WriteTableSection(var State, var Output, Doc.Root, [], 0, false, false);
+  return Ok(ByteBuf.Finish(Output));
+end function;
+
+end unit;
+

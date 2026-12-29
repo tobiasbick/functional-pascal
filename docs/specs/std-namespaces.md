@@ -74,7 +74,11 @@ The public catalogue is the `exports` list in
 | [`Std.Diagnostics.Trace`](../pascal/std/diagnostics/trace.md) | Track monotonic trace spans with nonzero IDs, explicit task context and log attachment |
 | [`Std.Encoding.Base32`](../pascal/std/encoding/base32.md) | Encode and decode RFC 4648 Base32 |
 | `Std.Encoding.Base64` | Encode and decode standard and URL-safe Base64 |
+| [`Std.Encoding.Csv`](../pascal/std/encoding/csv.md) | Read and write RFC 4180 CSV and TSV streams with headers and row width policies |
 | [`Std.Encoding.Hex`](../pascal/std/encoding/hex.md) | Encode and decode hexadecimal ASCII bytes |
+| [`Std.Encoding.Toml`](../pascal/std/encoding/toml.md) | Parse and write TOML 1.0 documents with distinct date/time values and non-finite float tokens |
+| [`Std.Encoding.Xml`](../pascal/std/encoding/xml.md) | Stream and write XML 1.0 UTF-8 events with namespace tracking and entity normalization |
+| [`Std.Encoding.Yaml`](../pascal/std/encoding/yaml.md) | Parse and write a strict single-document YAML 1.2 configuration subset |
 | `Std.Execution.Actors` | Isolate mutable state in scoped stackless actors |
 | `Std.Execution.Atomics` | Share aligned integer cells across workers and FPASM kernels |
 | `Std.Execution.Dispatchers` | Run bound actors on an application-controlled thread |
@@ -159,6 +163,7 @@ The public catalogue is the `exports` list in
 | `Std.Text.Builder` | Assemble a string in parts |
 | `Std.Text.Format` | Format indexed messages, integers, binary floats, and decimal values |
 | `Std.Text.Json` | Parse, query, and serialize JSON |
+| [`Std.Text.Json.Codec`](../pascal/std/text/json/codec.md) | Typed JSON codec helpers and build-time record codec runtime |
 | `Std.Text.Json.Lines` | Read and write JSON Lines records |
 | `Std.Text.Json.Schema` | Parse, compile, and validate JSON Schema Draft 2020-12 documents |
 | `Std.Text.Json.Schema.Builder` | Build JSON Schema Draft 2020-12 documents from typed builders |
@@ -234,6 +239,10 @@ Only that project can import units that are missing from its `exports` list.
 | `Std.Diagnostics.Benchmark.Stats` | `Std.Diagnostics.Benchmark` |
 | `Std.Diagnostics.Log.Format`, `Std.Diagnostics.Log.Sink` | `Std.Diagnostics.Log` |
 | `Std.Diagnostics.Trace.Id` | `Std.Diagnostics.Trace` |
+| `Std.Encoding.Csv.Lexer`, `Std.Encoding.Csv.Writer` | `Std.Encoding.Csv` |
+| `Std.Encoding.Toml.DateTime`, `Std.Encoding.Toml.Lexer`, `Std.Encoding.Toml.Parser`, `Std.Encoding.Toml.Writer` | `Std.Encoding.Toml` |
+| `Std.Encoding.Xml.Names`, `Std.Encoding.Xml.Reader`, `Std.Encoding.Xml.Writer` | `Std.Encoding.Xml` |
+| `Std.Encoding.Yaml.Parser`, `Std.Encoding.Yaml.Scanner`, `Std.Encoding.Yaml.Writer` | `Std.Encoding.Yaml` |
 | `Std.Chemistry.Model` | `Std.Chemistry.*` |
 | `Std.Collections.LinkedHashMap.Hashing`, `Std.Collections.LinkedHashMap.Order` | `Std.Collections.LinkedHashMap` |
 | `Std.Collections.TreeMap.Order` | `Std.Collections.TreeMap` |
@@ -408,7 +417,7 @@ available APIs. Deliver only the units that a concrete interface needs.
 | --- | --- | --- |
 | Process and host | `Std.Process.Hardware`, `Std.Process.Users` | Hardware observations, and account inventories. Arguments and child processes already have homes |
 | Platform access | `Std.Platform.Windows`, `Std.Platform.Unix` | Facilities that cannot keep a portable contract |
-| Data formats | `Std.Encoding`, `Std.Encoding.Xml`, `Std.Encoding.Yaml`, `Std.Encoding.Csv`, `Std.Encoding.Cbor` | Codecs for arbitrary bytes or structured formats other than JSON. JSON remains `Std.Text.Json` |
+| Data formats | `Std.Encoding`, `Std.Encoding.Cbor` | Codecs for arbitrary bytes or structured formats other than JSON. JSON remains `Std.Text.Json` |
 | Localization | `Std.Globalization` | Locale-sensitive comparison and messages |
 | Algorithms | `Std.Algorithms` | Reusable algorithms that have no closer domain owner |
 | Concurrency | `Std.Execution` and a justified child | Mailboxes and other task tools |

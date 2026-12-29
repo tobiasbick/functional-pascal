@@ -1,0 +1,266 @@
+// [Documentation](../../../../../docs/pascal/std/encoding/csv.md)
+
+unit Std.Encoding.Csv.Writer;
+
+uses Std.Bytes as Bytes;
+uses Std.Collections.LinkedHashMap as Maps;
+uses Std.Encoding.Csv.Lexer as Lexer;
+
+const TabByte: uint8 := 9;
+const LineFeed: uint8 := 10;
+const CarriageReturn: uint8 := 13;
+const QuoteByte: uint8 := 34;
+const CommaByte: uint8 := 44;
+
+// Line ending emitted after each CSV row.
+public type LineEnding = enum
+  // Emit carriage return followed by line feed (CRLF).
+  CrLf;
+  // Emit line feed only (LF).
+  Lf;
+end enum;
+
+// Options for deterministic CSV encoding.
+public type WriteOptions = record
+  // Single ASCII field delimiter byte. Must not be quote, CR, LF, or non-ASCII.
+  public Delimiter: uint8 := CommaByte;
+  // Line ending written after every row.
+  public Ending: LineEnding := LineEnding.CrLf;
+  // Resource bounds enforced while generating output.
+  public Budget: Lexer.Limits := Lexer.Limits();
+end record;
+
+// Return default write options configured for tab-separated values (TSV).
+public function TabWriteOptions(): WriteOptions;
+ensures (Opts: WriteOptions): Opts.Delimiter = TabByte;
+begin
+  return WriteOptions(Delimiter := TabByte);
+end function;
+
+function NeedsQuoting(Raw: array of uint8; Delimiter: uint8; SingleEmpty: boolean): boolean;
+begin
+  if SingleEmpty then
+    return true;
+  end if;
+
+  for Index: int64 := 0 to Raw.Length() - 1 do
+    const ByteVal: uint8 := Raw[Index];
+    if (ByteVal = Delimiter)
+      or (ByteVal = QuoteByte) or (ByteVal = CarriageReturn) or (ByteVal = LineFeed)
+    then
+      return true;
+    end if;
+  end for;
+
+  return false;
+end function;
+
+function EncodedFieldLength(Raw: array of uint8; Quote: boolean): int64;
+begin
+  if not Quote then
+    return Raw.Length();
+  end if;
+
+  var Extra: int64 := 2;
+  for Index: int64 := 0 to Raw.Length() - 1 do
+    if Raw[Index] = QuoteByte then
+      Extra := Extra + 1;
+    end if;
+  end for;
+
+  return Raw.Length() + Extra;
+end function;
+
+function WriteRow(
+  var Out: Bytes.Buffer;
+  Row: array of string;
+  Options: WriteOptions;
+  LineNumber: int64
+): result of (int64, Lexer.CsvError);
+begin
+  const MaxOut: int64 := Options.Budget.MaxOutputBytes;
+  const MaxField: int64 := Options.Budget.MaxFieldBytes;
+  const MaxFields: int64 := Options.Budget.MaxFieldsPerRow;
+  const Delim: uint8 := Options.Delimiter;
+
+  if Row.Length() = 0 then
+    return Error(
+      Lexer.CsvError.InvalidOption(Out.Count, LineNumber, 1, 'Row must contain at least one field')
+    );
+  end if;
+
+  if Row.Length() > MaxFields then
+    return Error(
+      Lexer.CsvError.LimitExceeded(
+        Out.Count,
+        LineNumber,
+        MaxFields + 1,
+        'Row exceeds MaxFieldsPerRow'
+      )
+    );
+  end if;
+
+  const SingleEmpty: boolean := (Row.Length() = 1) and (Row[0].Length() = 0);
+  for Col: int64 := 0 to Row.Length() - 1 do
+    if Col > 0 then
+      if Out.Count >= MaxOut then
+        return Error(
+          Lexer.CsvError.LimitExceeded(
+            Out.Count,
+            LineNumber,
+            Col + 1,
+            'Output exceeds MaxOutputBytes'
+          )
+        );
+      end if;
+
+      Bytes.Append(var Out, Delim);
+    end if;
+
+    const Raw: array of uint8 := Row[Col].ToUtf8Bytes();
+    if Raw.Length() > MaxField then
+      return Error(
+        Lexer.CsvError.LimitExceeded(Out.Count, LineNumber, Col + 1, 'Field exceeds MaxFieldBytes')
+      );
+    end if;
+
+    const Quote: boolean := NeedsQuoting(Raw, Delim, SingleEmpty);
+    const Need: int64 := EncodedFieldLength(Raw, Quote);
+    if Need > MaxOut - Out.Count then
+      return Error(
+        Lexer.CsvError.LimitExceeded(
+          Out.Count,
+          LineNumber,
+          Col + 1,
+          'Output exceeds MaxOutputBytes'
+        )
+      );
+    end if;
+
+    if not Quote then
+      Bytes.AppendBytes(var Out, Raw);
+    else
+      Bytes.Append(var Out, QuoteByte);
+      for Index: int64 := 0 to Raw.Length() - 1 do
+        const ByteVal: uint8 := Raw[Index];
+        if ByteVal = QuoteByte then
+          Bytes.Append(var Out, QuoteByte);
+        end if;
+
+        Bytes.Append(var Out, ByteVal);
+      end for;
+
+      Bytes.Append(var Out, QuoteByte);
+    end if;
+  end for;
+
+  const EndingLen: int64 := case Options.Ending of
+    when LineEnding.CrLf: 2;
+    when LineEnding.Lf: 1;
+  end case;
+  if EndingLen > MaxOut - Out.Count then
+    return Error(
+      Lexer.CsvError.LimitExceeded(
+        Out.Count,
+        LineNumber,
+        Row.Length() + 1,
+        'Output exceeds MaxOutputBytes'
+      )
+    );
+  end if;
+
+  case Options.Ending of
+    when LineEnding.CrLf:
+      Bytes.Append(var Out, CarriageReturn);
+      Bytes.Append(var Out, LineFeed);
+    when LineEnding.Lf:
+      Bytes.Append(var Out, LineFeed);
+  end case;
+
+  return Ok(0);
+end function;
+
+// Encode Rows into UTF-8 CSV bytes using deterministic quoting rules.
+// An empty Rows array produces zero bytes. A single empty field produces "" followed by line ending.
+public function Write(
+  Rows: array of array of string;
+  Options: WriteOptions
+): result of (array of uint8, Lexer.CsvError);
+ensures (Out: result of (array of uint8, Lexer.CsvError)): (Out is Error(_))
+  or (Out.Unwrap().Length() <= Options.Budget.MaxOutputBytes);
+begin
+  discard try Lexer.ValidateDelimiter(Options.Delimiter);
+  discard try Lexer.ValidateLimits(Options.Budget);
+
+  if Rows.Length() > Options.Budget.MaxRows then
+    return Error(
+      Lexer.CsvError.LimitExceeded(0, Options.Budget.MaxRows + 1, 1, 'Rows exceed MaxRows')
+    );
+  end if;
+
+  if Rows.Length() = 0 then
+    return Ok([]);
+  end if;
+
+  var Out: Bytes.Buffer := Bytes.Empty();
+  for RowIndex: int64 := 0 to Rows.Length() - 1 do
+    discard try WriteRow(var Out, Rows[RowIndex], Options, RowIndex + 1);
+  end for;
+
+  return Ok(Bytes.Finish(Out));
+end function;
+
+// Encode Data (optional header followed by data rows) into UTF-8 CSV bytes.
+public function WriteTable(
+  Data: Lexer.Table;
+  Options: WriteOptions
+): result of (array of uint8, Lexer.CsvError);
+ensures (Out: result of (array of uint8, Lexer.CsvError)): (Out is Error(_))
+  or (Out.Unwrap().Length() <= Options.Budget.MaxOutputBytes);
+begin
+  discard try Lexer.ValidateDelimiter(Options.Delimiter);
+  discard try Lexer.ValidateLimits(Options.Budget);
+
+  if Data.Rows.Length() > Options.Budget.MaxRows then
+    return Error(
+      Lexer.CsvError.LimitExceeded(0, Options.Budget.MaxRows + 1, 1, 'Rows exceed MaxRows')
+    );
+  end if;
+
+  var Out: Bytes.Buffer := Bytes.Empty();
+  var FirstDataLine: int64 := 1;
+  case Data.Header of
+    when Some(const Hdr: Lexer.Header):
+      if Hdr.Names.Length() = 0 then
+        return Error(
+          Lexer.CsvError.InvalidOption(0, 1, 1, 'Header must contain at least one column')
+        );
+      end if;
+
+      var Seen: Maps.Table of (string, int64) := Maps.Empty(Maps.HashText);
+      for Col: int64 := 0 to Hdr.Names.Length() - 1 do
+        const Name: string := Hdr.Names[Col];
+        if Maps.Contains(Seen, Name) then
+          return Error(
+            Lexer.CsvError.DuplicateHeader(0, 1, Col + 1, $"Duplicate header column '{Name}'")
+          );
+        end if;
+
+        Maps.Set(var Seen, Name, Col);
+      end for;
+
+      discard try WriteRow(var Out, Hdr.Names, Options, 1);
+      FirstDataLine := 2;
+    when None:
+      null;
+  end case;
+
+  for RowIndex: int64 := 0 to Data.Rows.Length() - 1 do
+    discard try WriteRow(var Out, Data.Rows[RowIndex], Options, FirstDataLine + RowIndex);
+  end for;
+
+  return Ok(Bytes.Finish(Out));
+end function;
+
+end unit;
+

@@ -66,6 +66,10 @@ CLI projects live under `compiler/cli/` and use the shared CLI project. The test
 - [cache.fpas](../../../../src/fpas/compiler/compiler/cli/commands/cache.fpas) Resolves targets and runs `fpas cache show` and `fpas cache clear`.
 - [cacheoutput.fpas](../../../../src/fpas/compiler/compiler/cli/commands/cacheoutput.fpas) Formats `fpas cache` reports as aligned text or bounded JSON.
 - [checkfixes.fpas](../../../../src/fpas/compiler/compiler/cli/commands/checkfixes.fpas) Plans, checks, and applies compiler-suggested edits.
+- [codec/spec.fpas](../../../../src/fpas/compiler/compiler/cli/commands/codec/spec.fpas) Declares `fpas codec json` arguments and options.
+- [codec/validate.fpas](../../../../src/fpas/compiler/compiler/cli/commands/codec/validate.fpas) Validates selected record shapes and computes the transitive cache key.
+- [codec/emit.fpas](../../../../src/fpas/compiler/compiler/cli/commands/codec/emit.fpas) Emits typed FPAS JSON encoder and decoder routines.
+- [codec/command.fpas](../../../../src/fpas/compiler/compiler/cli/commands/codec/command.fpas) Runs validation, checks the output stamp, and writes generated units atomically.
 - [commandline.fpas](../../../../src/fpas/compiler/compiler/cli/commands/commandline.fpas) Declares CLI commands with [browsing](../cli/browsing.md#source), [editing](../cli/editing.md#source), and [refactoring](../cli/transformations.md#source) options.
 - [initproject.fpas](../../../../src/fpas/compiler/compiler/cli/commands/initproject.fpas) Creates console, library, test, desktop and terminal [starter projects](../cli/cli.md#creating-a-starter-project).
 - [projectcheck/report.fpas](../../../../src/fpas/compiler/compiler/cli/commands/projectcheck/report.fpas) Collects diagnostics and reports each blocking dependency once per selected project.

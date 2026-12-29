@@ -1,0 +1,176 @@
+// [Documentation](../../../../docs/pascal/std/encoding/xml.md)
+
+unit Std.Encoding.Xml;
+
+uses Std.Encoding.Xml.Names as Names;
+uses Std.Encoding.Xml.Reader as ReaderUnit;
+uses Std.Encoding.Xml.Writer as WriterUnit;
+
+// Pre-bound URI for the reserved `xml` namespace prefix.
+public const XmlNamespaceUri: string := Names.XmlNamespaceUri;
+
+// Reserved URI for the `xmlns` namespace prefix.
+public const XmlnsNamespaceUri: string := Names.XmlnsNamespaceUri;
+
+// Default maximum input size accepted by the reader (16 MiB).
+public const DefaultMaxInputBytes: int64 := Names.DefaultMaxInputBytes;
+
+// Default maximum element nesting depth.
+public const DefaultMaxDepth: int64 := Names.DefaultMaxDepth;
+
+// Default maximum number of attributes or namespace declarations on one element.
+public const DefaultMaxAttributes: int64 := Names.DefaultMaxAttributes;
+
+// Default maximum byte length of one text, attribute, comment, or PI value (16 MiB).
+public const DefaultMaxTextBytes: int64 := Names.DefaultMaxTextBytes;
+
+// Default maximum byte length of one XML name or target (4 KiB).
+public const DefaultMaxNameBytes: int64 := Names.DefaultMaxNameBytes;
+
+// Default maximum number of events emitted by a reader or accepted by a writer.
+public const DefaultMaxEvents: int64 := Names.DefaultMaxEvents;
+
+// Default maximum output size produced by the writer (16 MiB).
+public const DefaultMaxOutputBytes: int64 := Names.DefaultMaxOutputBytes;
+
+// Namespace-expanded XML name with its original lexical prefix.
+public type ExpandedName = Names.ExpandedName;
+
+// One normalized XML attribute.
+public type Attribute = Names.Attribute;
+
+// One namespace declaration on an element start tag.
+public type NamespaceDecl = Names.NamespaceDecl;
+
+// One event produced by the XML reader or consumed by the XML writer.
+public type Event = Names.Event;
+
+// Resource limits enforced before expanding or allocating XML content.
+public type Limits = Names.Limits;
+
+// Options for configuring an XML event reader.
+public type ReadOptions = Names.ReadOptions;
+
+// Options for configuring an XML event writer.
+public type WriteOptions = Names.WriteOptions;
+
+// Error reported by the XML reader or writer with byte offset and 1-based line and column.
+public type XmlError = Names.XmlError;
+
+// Incremental streaming XML 1.0 + Namespaces 1.0 UTF-8 event reader.
+public type Reader = ReaderUnit.Reader;
+
+// Incremental streaming XML 1.0 + Namespaces 1.0 UTF-8 event writer.
+public type Writer = WriterUnit.Writer;
+
+// Return the default XML resource limits.
+public function DefaultLimits(): Limits;
+ensures (L: Limits): (L.MaxInputBytes > 0) and (L.MaxDepth > 0) and (L.MaxAttributes > 0);
+begin
+  return Names.DefaultLimits();
+end function;
+
+// Return the default XML reader options.
+public function DefaultReadOptions(): ReadOptions;
+ensures (O: ReadOptions): O.Budget.MaxInputBytes > 0;
+begin
+  return Names.DefaultReadOptions();
+end function;
+
+// Return the default XML writer options.
+public function DefaultWriteOptions(): WriteOptions;
+ensures (O: WriteOptions): O.Budget.MaxOutputBytes > 0;
+begin
+  return Names.DefaultWriteOptions();
+end function;
+
+// Create a new streaming XML reader configured with `Options`.
+public function NewReader(Options: ReadOptions): result of (Reader, XmlError);
+begin
+  return ReaderUnit.NewReader(Options);
+end function;
+
+// Feed a UTF-8 byte chunk into `R` and return any completed XML events.
+public function Feed(var R: Reader; Chunk: array of uint8): result of (array of Event, XmlError);
+begin
+  return ReaderUnit.Feed(var R, Chunk);
+end function;
+
+// Finalize `R`, validate end-of-document invariants, and return any remaining events.
+public function FinishReader(var R: Reader): result of (array of Event, XmlError);
+begin
+  return ReaderUnit.Finish(var R);
+end function;
+
+// Parse a complete UTF-8 XML document from `Input` into an event array.
+public function ReadEvents(
+  Input: array of uint8;
+  Options: ReadOptions
+): result of (array of Event, XmlError);
+begin
+  return ReaderUnit.ReadEvents(Input, Options);
+end function;
+
+// Create a new XML event writer configured with `Options`.
+public function NewWriter(Options: WriteOptions): result of (Writer, XmlError);
+begin
+  return WriterUnit.NewWriter(Options);
+end function;
+
+// Write an element start tag with validated namespace declarations and attributes.
+public function StartElement(
+  var W: Writer;
+  Prefix: string;
+  LocalName: string;
+  Attributes: array of Attribute;
+  Namespaces: array of NamespaceDecl
+): result of (boolean, XmlError);
+begin
+  return WriterUnit.StartElement(var W, Prefix, LocalName, Attributes, Namespaces);
+end function;
+
+// Close the most recently opened element.
+public function EndElement(var W: Writer): result of (boolean, XmlError);
+begin
+  return WriterUnit.EndElement(var W);
+end function;
+
+// Write escaped character data.
+public function Text(var W: Writer; Content: string): result of (boolean, XmlError);
+begin
+  return WriterUnit.Text(var W, Content);
+end function;
+
+// Write an XML comment.
+public function Comment(var W: Writer; Content: string): result of (boolean, XmlError);
+begin
+  return WriterUnit.Comment(var W, Content);
+end function;
+
+// Write an XML processing instruction.
+public function ProcessingInstruction(
+  var W: Writer;
+  Target: string;
+  Data: string
+): result of (boolean, XmlError);
+begin
+  return WriterUnit.ProcessingInstruction(var W, Target, Data);
+end function;
+
+// Finish `W` and return the serialized UTF-8 XML bytes.
+public function FinishWriter(W: Writer): result of (array of uint8, XmlError);
+begin
+  return WriterUnit.Finish(W);
+end function;
+
+// Serialize a complete sequence of XML events into UTF-8 bytes.
+public function WriteEvents(
+  Events: array of Event;
+  Options: WriteOptions
+): result of (array of uint8, XmlError);
+begin
+  return WriterUnit.WriteEvents(Events, Options);
+end function;
+
+end unit;
+

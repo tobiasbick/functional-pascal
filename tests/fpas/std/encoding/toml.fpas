@@ -1,0 +1,630 @@
+// [Documentation](../../../../docs/pascal/std/encoding/toml.md)
+
+unit Tests.Fpas.Std.Encoding.Toml;
+
+uses Std.Encoding.Toml as Toml;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Text.Utf8 as Utf8;
+uses Std.Time.Calendar as Calendar;
+uses Std.Time.Zones as Zones;
+
+function LF(): string;
+begin
+  return string.FromCodePoint(10);
+end function;
+
+function CR(): string;
+begin
+  return string.FromCodePoint(13);
+end function;
+
+function DQ(): string;
+begin
+  return string.FromCodePoint(34);
+end function;
+
+function BS(): string;
+begin
+  return string.FromCodePoint(92);
+end function;
+
+function SQ(): string;
+begin
+  return string.FromCodePoint(39);
+end function;
+
+function ParseOk(Source: string): Toml.TomlDocument;
+begin
+  return Toml.Parse(Source.ToUtf8Bytes()).Unwrap();
+end function;
+
+function ParseErr(Source: string): Toml.TomlError;
+begin
+  case Toml.Parse(Source.ToUtf8Bytes()) of
+    when Ok(_):
+      Assert.Fail('Expected TOML parse error for: ' + Source);
+      return Toml.TomlError.Syntax(0, 1, 1, '', 'unreachable');
+    when Error(const Failure: Toml.TomlError):
+      return Failure;
+  end case;
+end function;
+
+function ExpectString(Doc: Toml.TomlDocument; Index: int64): string;
+begin
+  case Doc.GetNode(Index).Value of
+    when Toml.TomlValue.StringValue(const Text: string):
+      return Text;
+    when Toml.TomlValue.IntValue(_), Toml.TomlValue.FloatValue(_), Toml.TomlValue.BoolValue(_), Toml.TomlValue.LocalDateValue(_), Toml.TomlValue.LocalTimeValue(_), Toml.TomlValue.LocalDateTimeValue(_), Toml.TomlValue.OffsetDateTimeValue(_), Toml.TomlValue.ArrayValue(_), Toml.TomlValue.TableValue(_, _):
+      Assert.Fail('Expected StringValue node');
+      return '';
+  end case;
+end function;
+
+function ExpectInt(Doc: Toml.TomlDocument; Index: int64): int64;
+begin
+  case Doc.GetNode(Index).Value of
+    when Toml.TomlValue.IntValue(const Number: int64):
+      return Number;
+    when Toml.TomlValue.StringValue(_), Toml.TomlValue.FloatValue(_), Toml.TomlValue.BoolValue(_), Toml.TomlValue.LocalDateValue(_), Toml.TomlValue.LocalTimeValue(_), Toml.TomlValue.LocalDateTimeValue(_), Toml.TomlValue.OffsetDateTimeValue(_), Toml.TomlValue.ArrayValue(_), Toml.TomlValue.TableValue(_, _):
+      Assert.Fail('Expected IntValue node');
+      return 0;
+  end case;
+end function;
+
+function ExpectBool(Doc: Toml.TomlDocument; Index: int64): boolean;
+begin
+  case Doc.GetNode(Index).Value of
+    when Toml.TomlValue.BoolValue(const Flag: boolean):
+      return Flag;
+    when Toml.TomlValue.StringValue(_), Toml.TomlValue.IntValue(_), Toml.TomlValue.FloatValue(_), Toml.TomlValue.LocalDateValue(_), Toml.TomlValue.LocalTimeValue(_), Toml.TomlValue.LocalDateTimeValue(_), Toml.TomlValue.OffsetDateTimeValue(_), Toml.TomlValue.ArrayValue(_), Toml.TomlValue.TableValue(_, _):
+      Assert.Fail('Expected BoolValue node');
+      return false;
+  end case;
+end function;
+
+function ExpectFloat(Doc: Toml.TomlDocument; Index: int64): Toml.TomlFloat;
+begin
+  case Doc.GetNode(Index).Value of
+    when Toml.TomlValue.FloatValue(const Number: Toml.TomlFloat):
+      return Number;
+    when Toml.TomlValue.StringValue(_), Toml.TomlValue.IntValue(_), Toml.TomlValue.BoolValue(_), Toml.TomlValue.LocalDateValue(_), Toml.TomlValue.LocalTimeValue(_), Toml.TomlValue.LocalDateTimeValue(_), Toml.TomlValue.OffsetDateTimeValue(_), Toml.TomlValue.ArrayValue(_), Toml.TomlValue.TableValue(_, _):
+      Assert.Fail('Expected FloatValue node');
+      return Toml.TomlFloat.NaN;
+  end case;
+end function;
+
+procedure AssertFinite(Actual: Toml.TomlFloat; Expected: float64);
+begin
+  case Actual of
+    when Toml.TomlFloat.Finite(const Value: float64):
+      Assert.Equal(Expected, Value);
+    when Toml.TomlFloat.PosInf, Toml.TomlFloat.NegInf, Toml.TomlFloat.NaN:
+      Assert.Fail('Expected finite TomlFloat');
+  end case;
+end procedure;
+
+function FieldIdx(Doc: Toml.TomlDocument; TableIdx: int64; Key: string): int64;
+begin
+  return Toml.Field(Doc, TableIdx, Key).Unwrap();
+end function;
+
+@Test.Fact
+procedure EmptyAndCommentsAndLookupHelpers();
+begin
+  const Doc: Toml.TomlDocument := ParseOk('# comment only' + LF() + '  ' + LF());
+  Assert.Equal(1, Doc.NodeCount());
+  Assert.IsTrue(Toml.Field(Doc, Doc.Root, 'missing') is None);
+  Assert.IsTrue(Toml.Field(Doc, -1, 'x') is None);
+  Assert.IsTrue(Toml.Field(Doc, 99, 'x') is None);
+  Assert.IsTrue(Toml.Item(Doc, Doc.Root, 0) is None);
+  Assert.IsTrue(Toml.Item(Doc, -1, 0) is None);
+end procedure;
+
+@Test.Fact
+procedure BasicAndMultilineBasicStrings();
+begin
+  const Q: string := DQ();
+  const B: string := BS();
+  const Q3: string := Q + Q + Q;
+  const Src: string := 'basic = ' + Q + 'a' + B + 'b' + B + 't' + B + 'n' + B + 'f' + B + 'r' + B +
+    Q + B + B + 'z' + Q + LF() +
+    'uni = ' + Q + B + 'u00E9 ' + B + 'U0001F600' + Q + LF() +
+    'ml_trim = ' + Q3 + LF() + 'hello' + LF() + 'world' + Q3 + LF() +
+    'ml_crlf = ' + Q3 + CR() + LF() + 'a' + CR() + LF() + 'b' + Q3 + LF() +
+    'ml_fold = ' + Q3 + LF() + 'The quick brown ' + B + LF() + '    fox jumps' + B + '   ' + LF() +
+    LF() + '  over.' + Q3 + LF() +
+    'ml_four = ' + Q3 + 'quote' + Q3 + Q + LF() +
+    'ml_five = ' + Q3 + 'two' + Q3 + Q + Q + LF() +
+    'ml_esc3 = ' + Q3 + B + Q + Q + Q + 'ok' + Q3 + LF();
+
+  const Doc: Toml.TomlDocument := ParseOk(Src);
+  const ExpectedBasic: string := 'a' + string.FromCodePoint(8) + string.FromCodePoint(9) + LF() +
+    string.FromCodePoint(12) + CR() + Q + B + 'z';
+  Assert.Equal(ExpectedBasic, ExpectString(Doc, FieldIdx(Doc, Doc.Root, 'basic')));
+  Assert.Equal(
+    string.FromCodePoint($00E9) + ' ' + string.FromCodePoint($1F600),
+    ExpectString(Doc, FieldIdx(Doc, Doc.Root, 'uni'))
+  );
+  Assert.Equal('hello' + LF() + 'world', ExpectString(Doc, FieldIdx(Doc, Doc.Root, 'ml_trim')));
+  Assert.Equal('a' + LF() + 'b', ExpectString(Doc, FieldIdx(Doc, Doc.Root, 'ml_crlf')));
+  Assert.Equal(
+    'The quick brown fox jumpsover.',
+    ExpectString(Doc, FieldIdx(Doc, Doc.Root, 'ml_fold'))
+  );
+  Assert.Equal('quote' + Q, ExpectString(Doc, FieldIdx(Doc, Doc.Root, 'ml_four')));
+  Assert.Equal('two' + Q + Q, ExpectString(Doc, FieldIdx(Doc, Doc.Root, 'ml_five')));
+  Assert.Equal(Q3 + 'ok', ExpectString(Doc, FieldIdx(Doc, Doc.Root, 'ml_esc3')));
+end procedure;
+
+@Test.Fact
+procedure LiteralAndMultilineLiteralStrings();
+begin
+  const S: string := SQ();
+  const S3: string := S + S + S;
+  const B: string := BS();
+  const Src: string := 'lit = ' + S + 'C:' + B + 'Users' + B + 'name' + S + LF() +
+    'ml = ' + S3 + LF() + 'first ' + B + 'n' + LF() + 'second' + S3 + LF() +
+    'ml4 = ' + S3 + 'end' + S3 + S + LF() +
+    'ml5 = ' + S3 + 'end' + S3 + S + S + LF();
+
+  const Doc: Toml.TomlDocument := ParseOk(Src);
+  Assert.Equal('C:' + B + 'Users' + B + 'name', ExpectString(Doc, FieldIdx(Doc, Doc.Root, 'lit')));
+  Assert.Equal(
+    'first ' + B + 'n' + LF() + 'second',
+    ExpectString(Doc, FieldIdx(Doc, Doc.Root, 'ml'))
+  );
+  Assert.Equal('end' + S, ExpectString(Doc, FieldIdx(Doc, Doc.Root, 'ml4')));
+  Assert.Equal('end' + S + S, ExpectString(Doc, FieldIdx(Doc, Doc.Root, 'ml5')));
+end procedure;
+
+@Test.Fact
+procedure RejectsInvalidStringsAndEscapes();
+begin
+  const Q: string := DQ();
+  const Q3: string := Q + Q + Q;
+  const S3: string := SQ() + SQ() + SQ();
+  const B: string := BS();
+
+  Assert.IsTrue(ParseErr('a = ' + Q + B + 'q' + Q) is Toml.TomlError.Syntax(_, _, _, _, _));
+  Assert.IsTrue(ParseErr('a = ' + Q + B + 'uD800' + Q) is Toml.TomlError.OutOfRange(_, _, _, _, _));
+  Assert.IsTrue(
+    ParseErr('a = ' + Q + B + 'U00110000' + Q) is Toml.TomlError.OutOfRange(_, _, _, _, _)
+  );
+  Assert.IsTrue(
+    ParseErr(
+      'a = ' + Q + 'hi' + string.FromCodePoint(1) + Q
+    ) is Toml.TomlError.Syntax(_, _, _, _, _)
+  );
+  Assert.IsTrue(ParseErr('a = ' + Q3 + 'x' + Q3 + Q3) is Toml.TomlError.Syntax(_, _, _, _, _));
+  Assert.IsTrue(ParseErr('a = ' + S3 + 'x' + S3 + S3) is Toml.TomlError.Syntax(_, _, _, _, _));
+  Assert.IsTrue(ParseErr('a = ' + Q3 + B + ' x' + Q3) is Toml.TomlError.Syntax(_, _, _, _, _));
+end procedure;
+
+@Test.Fact
+procedure IntegersBasesAndBounds();
+begin
+  const Src: string := 'min = -9223372036854775808' + LF() +
+    'max = 9223372036854775807' + LF() +
+    'plus = +42' + LF() +
+    'zero = 0' + LF() +
+    'neg_zero = -0' + LF() +
+    'sep = 1_000_000' + LF() +
+    'hex = 0xdead_BEEF' + LF() +
+    'oct = 0o7_5_5' + LF() +
+    'bin = 0b1101_0110' + LF();
+
+  const Doc: Toml.TomlDocument := ParseOk(Src);
+  Assert.Equal(-9223372036854775807 - 1, ExpectInt(Doc, FieldIdx(Doc, Doc.Root, 'min')));
+  Assert.Equal(9223372036854775807, ExpectInt(Doc, FieldIdx(Doc, Doc.Root, 'max')));
+  Assert.Equal(42, ExpectInt(Doc, FieldIdx(Doc, Doc.Root, 'plus')));
+  Assert.Equal(0, ExpectInt(Doc, FieldIdx(Doc, Doc.Root, 'zero')));
+  Assert.Equal(0, ExpectInt(Doc, FieldIdx(Doc, Doc.Root, 'neg_zero')));
+  Assert.Equal(1000000, ExpectInt(Doc, FieldIdx(Doc, Doc.Root, 'sep')));
+  Assert.Equal(3735928559, ExpectInt(Doc, FieldIdx(Doc, Doc.Root, 'hex')));
+  Assert.Equal(493, ExpectInt(Doc, FieldIdx(Doc, Doc.Root, 'oct')));
+  Assert.Equal(214, ExpectInt(Doc, FieldIdx(Doc, Doc.Root, 'bin')));
+
+  Assert.IsTrue(ParseErr('a = 9223372036854775808') is Toml.TomlError.OutOfRange(_, _, _, _, _));
+  Assert.IsTrue(ParseErr('a = -9223372036854775809') is Toml.TomlError.OutOfRange(_, _, _, _, _));
+  Assert.IsTrue(ParseErr('a = 0x8000000000000000') is Toml.TomlError.OutOfRange(_, _, _, _, _));
+  Assert.IsTrue(ParseErr('a = 01') is Toml.TomlError.Syntax(_, _, _, _, _));
+  Assert.IsTrue(ParseErr('a = -01') is Toml.TomlError.Syntax(_, _, _, _, _));
+  Assert.IsTrue(ParseErr('a = 0_0') is Toml.TomlError.Syntax(_, _, _, _, _));
+  Assert.IsTrue(ParseErr('a = 1__2') is Toml.TomlError.Syntax(_, _, _, _, _));
+  Assert.IsTrue(ParseErr('a = 1_') is Toml.TomlError.Syntax(_, _, _, _, _));
+  Assert.IsTrue(ParseErr('a = _1') is Toml.TomlError.Syntax(_, _, _, _, _));
+  Assert.IsTrue(ParseErr('a = 0x_1') is Toml.TomlError.Syntax(_, _, _, _, _));
+  Assert.IsTrue(ParseErr('a = 0x1_') is Toml.TomlError.Syntax(_, _, _, _, _));
+  Assert.IsTrue(ParseErr('a = +0x1') is Toml.TomlError.Syntax(_, _, _, _, _));
+  Assert.IsTrue(ParseErr('a = -0b1') is Toml.TomlError.Syntax(_, _, _, _, _));
+  Assert.IsTrue(ParseErr('a = 0o8') is Toml.TomlError.Syntax(_, _, _, _, _));
+  Assert.IsTrue(ParseErr('a = 0b2') is Toml.TomlError.Syntax(_, _, _, _, _));
+end procedure;
+
+@Test.Fact
+procedure FloatsAndNonFiniteValues();
+begin
+  const Src: string := 'f1 = 3.1415' + LF() +
+    'f2 = 1e06' + LF() +
+    'f3 = 1_000.5_0' + LF() +
+    'f4 = -0.0' + LF() +
+    'pi = inf' + LF() +
+    'ppi = +inf' + LF() +
+    'ni = -inf' + LF() +
+    'n1 = nan' + LF() +
+    'n2 = +nan' + LF() +
+    'n3 = -nan' + LF();
+
+  const Doc: Toml.TomlDocument := ParseOk(Src);
+  AssertFinite(ExpectFloat(Doc, FieldIdx(Doc, Doc.Root, 'f1')), 3.1415);
+  AssertFinite(ExpectFloat(Doc, FieldIdx(Doc, Doc.Root, 'f2')), 1000000.0);
+  AssertFinite(ExpectFloat(Doc, FieldIdx(Doc, Doc.Root, 'f3')), 1000.5);
+  AssertFinite(ExpectFloat(Doc, FieldIdx(Doc, Doc.Root, 'f4')), 0.0);
+  Assert.IsTrue(ExpectFloat(Doc, FieldIdx(Doc, Doc.Root, 'pi')) is Toml.TomlFloat.PosInf);
+  Assert.IsTrue(ExpectFloat(Doc, FieldIdx(Doc, Doc.Root, 'ppi')) is Toml.TomlFloat.PosInf);
+  Assert.IsTrue(ExpectFloat(Doc, FieldIdx(Doc, Doc.Root, 'ni')) is Toml.TomlFloat.NegInf);
+  Assert.IsTrue(ExpectFloat(Doc, FieldIdx(Doc, Doc.Root, 'n1')) is Toml.TomlFloat.NaN);
+  Assert.IsTrue(ExpectFloat(Doc, FieldIdx(Doc, Doc.Root, 'n2')) is Toml.TomlFloat.NaN);
+  Assert.IsTrue(ExpectFloat(Doc, FieldIdx(Doc, Doc.Root, 'n3')) is Toml.TomlFloat.NaN);
+
+  Assert.IsTrue(ParseErr('a = 1e400') is Toml.TomlError.OutOfRange(_, _, _, _, _));
+  Assert.IsTrue(ParseErr('a = .7') is Toml.TomlError.Syntax(_, _, _, _, _));
+  Assert.IsTrue(ParseErr('a = 7.') is Toml.TomlError.Syntax(_, _, _, _, _));
+  Assert.IsTrue(ParseErr('a = 1e') is Toml.TomlError.Syntax(_, _, _, _, _));
+  Assert.IsTrue(ParseErr('a = 1._0') is Toml.TomlError.Syntax(_, _, _, _, _));
+  Assert.IsTrue(ParseErr('a = 1_.0') is Toml.TomlError.Syntax(_, _, _, _, _));
+  Assert.IsTrue(ParseErr('a = 1e_0') is Toml.TomlError.Syntax(_, _, _, _, _));
+  Assert.IsTrue(ParseErr('a = 1e0_') is Toml.TomlError.Syntax(_, _, _, _, _));
+  Assert.IsTrue(ParseErr('a = 00.5') is Toml.TomlError.Syntax(_, _, _, _, _));
+  Assert.IsTrue(ParseErr('a = Inf') is Toml.TomlError.Syntax(_, _, _, _, _));
+  Assert.IsTrue(ParseErr('a = NaN') is Toml.TomlError.Syntax(_, _, _, _, _));
+end procedure;
+
+@Test.Fact
+procedure FourDistinctDateTimeTypesAndOffsets();
+begin
+  const Src: string := 'ld = 1979-05-27' + LF() +
+    'lt = 07:32:00.123456789' + LF() +
+    'ldt = 1979-05-27 07:32:00.5' + LF() +
+    'odt_z = 1979-05-27T07:32:00Z' + LF() +
+    'odt_sp = 1979-05-27 07:32:00z' + LF() +
+    'odt_unk = 1979-05-27t07:32:00-00:00' + LF() +
+    'odt_pos = 1979-05-27T07:32:00+05:30' + LF();
+
+  const Doc: Toml.TomlDocument := ParseOk(Src);
+  case Doc.GetNode(FieldIdx(Doc, Doc.Root, 'ld')).Value of
+    when Toml.TomlValue.LocalDateValue(const D: Calendar.Date):
+      Assert.Equal('1979-05-27', Calendar.FormatDate(D));
+    when Toml.TomlValue.StringValue(_), Toml.TomlValue.IntValue(_), Toml.TomlValue.FloatValue(_), Toml.TomlValue.BoolValue(_), Toml.TomlValue.LocalTimeValue(_), Toml.TomlValue.LocalDateTimeValue(_), Toml.TomlValue.OffsetDateTimeValue(_), Toml.TomlValue.ArrayValue(_), Toml.TomlValue.TableValue(_, _):
+      Assert.Fail('Expected LocalDateValue');
+  end case;
+
+  case Doc.GetNode(FieldIdx(Doc, Doc.Root, 'lt')).Value of
+    when Toml.TomlValue.LocalTimeValue(const T: Calendar.TimeOfDay):
+      Assert.Equal('07:32:00.123456789', Calendar.FormatTime(T));
+    when Toml.TomlValue.StringValue(_), Toml.TomlValue.IntValue(_), Toml.TomlValue.FloatValue(_), Toml.TomlValue.BoolValue(_), Toml.TomlValue.LocalDateValue(_), Toml.TomlValue.LocalDateTimeValue(_), Toml.TomlValue.OffsetDateTimeValue(_), Toml.TomlValue.ArrayValue(_), Toml.TomlValue.TableValue(_, _):
+      Assert.Fail('Expected LocalTimeValue');
+  end case;
+
+  case Doc.GetNode(FieldIdx(Doc, Doc.Root, 'ldt')).Value of
+    when Toml.TomlValue.LocalDateTimeValue(const DT: Calendar.LocalDateTime):
+      Assert.Equal('1979-05-27T07:32:00.5', Calendar.FormatLocal(DT));
+    when Toml.TomlValue.StringValue(_), Toml.TomlValue.IntValue(_), Toml.TomlValue.FloatValue(_), Toml.TomlValue.BoolValue(_), Toml.TomlValue.LocalDateValue(_), Toml.TomlValue.LocalTimeValue(_), Toml.TomlValue.OffsetDateTimeValue(_), Toml.TomlValue.ArrayValue(_), Toml.TomlValue.TableValue(_, _):
+      Assert.Fail('Expected LocalDateTimeValue');
+  end case;
+
+  case Doc.GetNode(FieldIdx(Doc, Doc.Root, 'odt_z')).Value of
+    when Toml.TomlValue.OffsetDateTimeValue(const ODT: Zones.OffsetDateTime):
+      Assert.Equal('1979-05-27T07:32:00Z', Zones.FormatRfc3339(ODT).Unwrap());
+    when Toml.TomlValue.StringValue(_), Toml.TomlValue.IntValue(_), Toml.TomlValue.FloatValue(_), Toml.TomlValue.BoolValue(_), Toml.TomlValue.LocalDateValue(_), Toml.TomlValue.LocalTimeValue(_), Toml.TomlValue.LocalDateTimeValue(_), Toml.TomlValue.ArrayValue(_), Toml.TomlValue.TableValue(_, _):
+      Assert.Fail('Expected OffsetDateTimeValue for Z');
+  end case;
+
+  case Doc.GetNode(FieldIdx(Doc, Doc.Root, 'odt_sp')).Value of
+    when Toml.TomlValue.OffsetDateTimeValue(const ODT: Zones.OffsetDateTime):
+      Assert.Equal('1979-05-27T07:32:00Z', Zones.FormatRfc3339(ODT).Unwrap());
+    when Toml.TomlValue.StringValue(_), Toml.TomlValue.IntValue(_), Toml.TomlValue.FloatValue(_), Toml.TomlValue.BoolValue(_), Toml.TomlValue.LocalDateValue(_), Toml.TomlValue.LocalTimeValue(_), Toml.TomlValue.LocalDateTimeValue(_), Toml.TomlValue.ArrayValue(_), Toml.TomlValue.TableValue(_, _):
+      Assert.Fail('Expected OffsetDateTimeValue for space+z');
+  end case;
+
+  case Doc.GetNode(FieldIdx(Doc, Doc.Root, 'odt_unk')).Value of
+    when Toml.TomlValue.OffsetDateTimeValue(const ODT: Zones.OffsetDateTime):
+      Assert.IsTrue(ODT.Offset is None);
+      Assert.Equal('1979-05-27T07:32:00-00:00', Zones.FormatRfc3339(ODT).Unwrap());
+    when Toml.TomlValue.StringValue(_), Toml.TomlValue.IntValue(_), Toml.TomlValue.FloatValue(_), Toml.TomlValue.BoolValue(_), Toml.TomlValue.LocalDateValue(_), Toml.TomlValue.LocalTimeValue(_), Toml.TomlValue.LocalDateTimeValue(_), Toml.TomlValue.ArrayValue(_), Toml.TomlValue.TableValue(_, _):
+      Assert.Fail('Expected OffsetDateTimeValue for -00:00');
+  end case;
+
+  case Doc.GetNode(FieldIdx(Doc, Doc.Root, 'odt_pos')).Value of
+    when Toml.TomlValue.OffsetDateTimeValue(const ODT: Zones.OffsetDateTime):
+      Assert.Equal(19800, ODT.Offset.Unwrap().Seconds);
+      Assert.Equal('1979-05-27T07:32:00+05:30', Zones.FormatRfc3339(ODT).Unwrap());
+    when Toml.TomlValue.StringValue(_), Toml.TomlValue.IntValue(_), Toml.TomlValue.FloatValue(_), Toml.TomlValue.BoolValue(_), Toml.TomlValue.LocalDateValue(_), Toml.TomlValue.LocalTimeValue(_), Toml.TomlValue.LocalDateTimeValue(_), Toml.TomlValue.ArrayValue(_), Toml.TomlValue.TableValue(_, _):
+      Assert.Fail('Expected OffsetDateTimeValue for +05:30');
+  end case;
+
+  Assert.IsTrue(ParseErr('d = 0000-01-01') is Toml.TomlError.OutOfRange(_, _, _, _, _));
+  Assert.IsTrue(ParseErr('t = 07:32:00.1234567890') is Toml.TomlError.OutOfRange(_, _, _, _, _));
+  Assert.IsTrue(ParseErr('d = 2020-02-30') is Toml.TomlError.OutOfRange(_, _, _, _, _));
+  Assert.IsTrue(
+    ParseErr('o = 2020-01-01T00:00:00+24:00') is Toml.TomlError.OutOfRange(_, _, _, _, _)
+  );
+end procedure;
+
+@Test.Fact
+procedure KeysTablesArraysAndInlineTables();
+begin
+  const Q: string := DQ();
+  const Src: string := Q + Q + ' = ' + Q + 'empty' + Q + LF() +
+    'true = 1' + LF() +
+    'a.b.c = 42' + LF() +
+    'mix = [1, ' + Q + 'two' + Q + ', true, { x = 9 }, ]' + LF() +
+    'inl = { p.q = 5, p.r = 6 }' + LF() +
+    '[server.http]' + LF() +
+    'port = 8080' + LF() +
+    '[server]' + LF() +
+    'host = ' + Q + 'localhost' + Q + LF() +
+    '[[items]]' + LF() +
+    'name = ' + Q + 'one' + Q + LF() +
+    '[items.meta]' + LF() +
+    'tag = ' + Q + 'alpha' + Q + LF() +
+    '[[items]]' + LF() +
+    'name = ' + Q + 'two' + Q + LF();
+
+  const Doc: Toml.TomlDocument := ParseOk(Src);
+  Assert.Equal('empty', ExpectString(Doc, FieldIdx(Doc, Doc.Root, '')));
+  Assert.Equal(1, ExpectInt(Doc, FieldIdx(Doc, Doc.Root, 'true')));
+
+  const AIdx: int64 := FieldIdx(Doc, Doc.Root, 'a');
+  const BIdx: int64 := FieldIdx(Doc, AIdx, 'b');
+  Assert.Equal(42, ExpectInt(Doc, FieldIdx(Doc, BIdx, 'c')));
+
+  const MixIdx: int64 := FieldIdx(Doc, Doc.Root, 'mix');
+  Assert.Equal(1, ExpectInt(Doc, Toml.Item(Doc, MixIdx, 0).Unwrap()));
+  Assert.Equal('two', ExpectString(Doc, Toml.Item(Doc, MixIdx, 1).Unwrap()));
+  Assert.IsTrue(ExpectBool(Doc, Toml.Item(Doc, MixIdx, 2).Unwrap()));
+  Assert.Equal(9, ExpectInt(Doc, FieldIdx(Doc, Toml.Item(Doc, MixIdx, 3).Unwrap(), 'x')));
+  Assert.IsTrue(Toml.Item(Doc, MixIdx, 4) is None);
+
+  const InlIdx: int64 := FieldIdx(Doc, Doc.Root, 'inl');
+  const PIdx: int64 := FieldIdx(Doc, InlIdx, 'p');
+  Assert.Equal(5, ExpectInt(Doc, FieldIdx(Doc, PIdx, 'q')));
+  Assert.Equal(6, ExpectInt(Doc, FieldIdx(Doc, PIdx, 'r')));
+
+  const ServerIdx: int64 := FieldIdx(Doc, Doc.Root, 'server');
+  Assert.Equal('localhost', ExpectString(Doc, FieldIdx(Doc, ServerIdx, 'host')));
+  Assert.Equal(8080, ExpectInt(Doc, FieldIdx(Doc, FieldIdx(Doc, ServerIdx, 'http'), 'port')));
+
+  const ItemsIdx: int64 := FieldIdx(Doc, Doc.Root, 'items');
+  const Item0: int64 := Toml.Item(Doc, ItemsIdx, 0).Unwrap();
+  const Item1: int64 := Toml.Item(Doc, ItemsIdx, 1).Unwrap();
+  Assert.Equal('one', ExpectString(Doc, FieldIdx(Doc, Item0, 'name')));
+  Assert.Equal('alpha', ExpectString(Doc, FieldIdx(Doc, FieldIdx(Doc, Item0, 'meta'), 'tag')));
+  Assert.Equal('two', ExpectString(Doc, FieldIdx(Doc, Item1, 'name')));
+
+  Assert.IsTrue(ParseErr('t = { a = 1, }') is Toml.TomlError.Syntax(_, _, _, _, _));
+  Assert.IsTrue(ParseErr('t = {' + LF() + 'a = 1 }') is Toml.TomlError.Syntax(_, _, _, _, _));
+end procedure;
+
+@Test.Fact
+procedure DefinitionConflictsReportSecondDeclarationLocation();
+begin
+  // Duplicate scalar on line 2, col 1.
+  const DupKey: Toml.TomlError := ParseErr('a = 1' + LF() + 'a = 2');
+  Assert.IsTrue(DupKey is Toml.TomlError.Duplicate(_, _, _, _, _));
+  Assert.Equal(6, Toml.ErrorOffset(DupKey));
+  Assert.Equal(2, Toml.ErrorLine(DupKey));
+  Assert.Equal(1, Toml.ErrorColumn(DupKey));
+  Assert.Equal('a', Toml.ErrorPath(DupKey));
+
+  // Duplicate explicit table on line 3, col 2.
+  const DupTab: Toml.TomlError := ParseErr('[a]' + LF() + 'x = 1' + LF() + '[a]');
+  Assert.IsTrue(DupTab is Toml.TomlError.Duplicate(_, _, _, _, _));
+  Assert.Equal(11, Toml.ErrorOffset(DupTab));
+  Assert.Equal(3, Toml.ErrorLine(DupTab));
+  Assert.Equal(2, Toml.ErrorColumn(DupTab));
+  Assert.Equal('a', Toml.ErrorPath(DupTab));
+
+  // Scalar-to-table conflict.
+  const ScalarToTab: Toml.TomlError := ParseErr('a = 1' + LF() + '[a]');
+  Assert.IsTrue(ScalarToTab is Toml.TomlError.Conflict(_, _, _, _, _));
+  Assert.Equal(2, Toml.ErrorLine(ScalarToTab));
+  Assert.Equal(2, Toml.ErrorColumn(ScalarToTab));
+  Assert.Equal('a', Toml.ErrorPath(ScalarToTab));
+
+  // Table-to-scalar conflict.
+  const TabToScalar: Toml.TomlError := ParseErr('a.b = 1' + LF() + 'a = 2');
+  Assert.IsTrue(TabToScalar is Toml.TomlError.Conflict(_, _, _, _, _));
+  Assert.Equal(2, Toml.ErrorLine(TabToScalar));
+  Assert.Equal(1, Toml.ErrorColumn(TabToScalar));
+  Assert.Equal('a', Toml.ErrorPath(TabToScalar));
+
+  // Inline table extension conflict.
+  const InlExt: Toml.TomlError := ParseErr('a = { b = 1 }' + LF() + 'a.c = 2');
+  Assert.IsTrue(InlExt is Toml.TomlError.Conflict(_, _, _, _, _));
+  Assert.Equal(2, Toml.ErrorLine(InlExt));
+  Assert.Equal(1, Toml.ErrorColumn(InlExt));
+  Assert.Equal('a', Toml.ErrorPath(InlExt));
+
+  // Dotted after explicit table conflict.
+  const DotAfterExp: Toml.TomlError := ParseErr(
+    '[a.b]' + LF() + 'z = 9' + LF() + '[a]' + LF() + 'b.c = 1'
+  );
+  Assert.IsTrue(DotAfterExp is Toml.TomlError.Conflict(_, _, _, _, _));
+  Assert.Equal(4, Toml.ErrorLine(DotAfterExp));
+  Assert.Equal(1, Toml.ErrorColumn(DotAfterExp));
+  Assert.Equal('a.b', Toml.ErrorPath(DotAfterExp));
+
+  // Explicit after dotted table conflict.
+  const ExpAfterDot: Toml.TomlError := ParseErr('a.b = 1' + LF() + '[a]');
+  Assert.IsTrue(ExpAfterDot is Toml.TomlError.Conflict(_, _, _, _, _));
+  Assert.Equal(2, Toml.ErrorLine(ExpAfterDot));
+  Assert.Equal(2, Toml.ErrorColumn(ExpAfterDot));
+  Assert.Equal('a', Toml.ErrorPath(ExpAfterDot));
+
+  // Static array to array-of-tables conflict.
+  const StaticToArr: Toml.TomlError := ParseErr('items = []' + LF() + '[[items]]');
+  Assert.IsTrue(StaticToArr is Toml.TomlError.Conflict(_, _, _, _, _));
+  Assert.Equal(2, Toml.ErrorLine(StaticToArr));
+  Assert.Equal(3, Toml.ErrorColumn(StaticToArr));
+  Assert.Equal('items', Toml.ErrorPath(StaticToArr));
+
+  // Array-of-tables to table conflict.
+  const ArrToTab: Toml.TomlError := ParseErr('[[items]]' + LF() + '[items]');
+  Assert.IsTrue(ArrToTab is Toml.TomlError.Conflict(_, _, _, _, _));
+  Assert.Equal(2, Toml.ErrorLine(ArrToTab));
+  Assert.Equal(2, Toml.ErrorColumn(ArrToTab));
+  Assert.Equal('items', Toml.ErrorPath(ArrToTab));
+end procedure;
+
+@Test.Fact
+procedure RejectsInvalidUtf8BareCrAndMissingNewline();
+begin
+  const BadUtf8: array of uint8 := [97, 32, 61, 32, 255];
+  Assert.IsTrue(Toml.Parse(BadUtf8) is Error(Toml.TomlError.InvalidUtf8(_, _, _, _, _)));
+  Assert.IsTrue(ParseErr('a = 1' + CR() + 'b = 2') is Toml.TomlError.InvalidUtf8(_, _, _, _, _));
+  Assert.IsTrue(ParseErr('a = 1 b = 2') is Toml.TomlError.Syntax(_, _, _, _, _));
+  Assert.IsTrue(ParseErr('a = 1' + LF() + 'junk') is Toml.TomlError.Syntax(_, _, _, _, _));
+end procedure;
+
+@Test.Fact
+procedure WriterRoundTripsTypesDeterministically();
+begin
+  const Q: string := DQ();
+  const Src: string := 'title = ' + Q + 'demo' + Q + LF() +
+    Q + 'has space' + Q + ' = 7' + LF() +
+    'whole = 42.0' + LF() +
+    'pos = inf' + LF() +
+    'neg = -inf' + LF() +
+    'not_a_num = nan' + LF() +
+    'flag = true' + LF() +
+    'ld = 2024-02-29' + LF() +
+    'lt = 12:34:56.75' + LF() +
+    'ldt = 2024-02-29T12:34:56' + LF() +
+    'oz = 2024-02-29T12:34:56Z' + LF() +
+    'ounk = 2024-02-29T12:34:56-00:00' + LF() +
+    'opos = 2024-02-29T12:34:56+05:30' + LF() +
+    '[empty]' + LF() +
+    '[[rows]]' + LF() +
+    'id = 1' + LF() +
+    '[[rows]]' + LF() +
+    'id = 2' + LF();
+
+  const First: Toml.TomlDocument := ParseOk(Src);
+  const Bytes1: array of uint8 := Toml.Write(First, Toml.DefaultWriteOptions()).Unwrap();
+  const Text1: string := Utf8.Decode(Bytes1).Unwrap();
+  const Second: Toml.TomlDocument := Toml.Parse(Bytes1).Unwrap();
+  const Bytes2: array of uint8 := Toml.Write(Second, Toml.DefaultWriteOptions()).Unwrap();
+
+  Assert.Equal(Bytes1, Bytes2);
+  Assert.Equal('demo', ExpectString(Second, FieldIdx(Second, Second.Root, 'title')));
+  Assert.Equal(7, ExpectInt(Second, FieldIdx(Second, Second.Root, 'has space')));
+  AssertFinite(ExpectFloat(Second, FieldIdx(Second, Second.Root, 'whole')), 42.0);
+  Assert.IsTrue(ExpectFloat(Second, FieldIdx(Second, Second.Root, 'pos')) is Toml.TomlFloat.PosInf);
+  Assert.IsTrue(ExpectFloat(Second, FieldIdx(Second, Second.Root, 'neg')) is Toml.TomlFloat.NegInf);
+  Assert.IsTrue(
+    ExpectFloat(Second, FieldIdx(Second, Second.Root, 'not_a_num')) is Toml.TomlFloat.NaN
+  );
+  Assert.IsTrue(Text1.Length() > 0);
+  case Second.GetNode(FieldIdx(Second, Second.Root, 'ounk')).Value of
+    when Toml.TomlValue.OffsetDateTimeValue(const ODT: Zones.OffsetDateTime):
+      Assert.IsTrue(ODT.Offset is None);
+    when Toml.TomlValue.StringValue(_), Toml.TomlValue.IntValue(_), Toml.TomlValue.FloatValue(_), Toml.TomlValue.BoolValue(_), Toml.TomlValue.LocalDateValue(_), Toml.TomlValue.LocalTimeValue(_), Toml.TomlValue.LocalDateTimeValue(_), Toml.TomlValue.ArrayValue(_), Toml.TomlValue.TableValue(_, _):
+      Assert.Fail('Expected -00:00 offset preserved');
+  end case;
+end procedure;
+
+@Test.Fact
+procedure WriterDetectsCyclesAndInvalidDocuments();
+begin
+  const RootNode: Toml.TomlNode := Toml.TomlNode(
+    Offset := 0, Line := 1, Column := 1,
+    Value := Toml.TomlValue.TableValue(['self'], [0])
+  );
+  const Cyclic: Toml.TomlDocument := Toml.TomlDocument(Root := 0, Nodes := [RootNode]);
+  Assert.IsTrue(
+    Toml.Write(Cyclic, Toml.DefaultWriteOptions()) is Error(Toml.TomlError.Cycle(_, _, _, _, _))
+  );
+
+  const BadRoot: Toml.TomlDocument := Toml.TomlDocument(Root := 3, Nodes := [RootNode]);
+  Assert.IsTrue(
+    Toml.Write(
+      BadRoot,
+      Toml.DefaultWriteOptions()
+    ) is Error(Toml.TomlError.InvalidDocument(_, _, _, _, _))
+  );
+end procedure;
+
+@Test.Fact
+procedure EnforcesResourceLimits();
+begin
+  const Q: string := DQ();
+  const ZeroOpts: Toml.ReadOptions := Toml.ReadOptions(
+    Budget := Toml.Limits(MaxInputBytes := 0)
+  );
+  Assert.IsTrue(
+    Toml.Read('a = 1'.ToUtf8Bytes(), ZeroOpts) is Error(Toml.TomlError.LimitExceeded(_, _, _, _, _))
+  );
+
+  const SmallIn: Toml.ReadOptions := Toml.ReadOptions(
+    Budget := Toml.Limits(MaxInputBytes := 4)
+  );
+  Assert.IsTrue(
+    Toml.Read(
+      'a = 123'.ToUtf8Bytes(),
+      SmallIn
+    ) is Error(Toml.TomlError.LimitExceeded(_, _, _, _, _))
+  );
+
+  const SmallDepth: Toml.ReadOptions := Toml.ReadOptions(
+    Budget := Toml.Limits(MaxDepth := 1)
+  );
+  Assert.IsTrue(
+    Toml.Read(
+      'a = [[1]]'.ToUtf8Bytes(),
+      SmallDepth
+    ) is Error(Toml.TomlError.LimitExceeded(_, _, _, _, _))
+  );
+
+  const SmallNodes: Toml.ReadOptions := Toml.ReadOptions(
+    Budget := Toml.Limits(MaxNodes := 2)
+  );
+  Assert.IsTrue(
+    Toml.Read(
+      ('a = 1' + LF() + 'b = 2').ToUtf8Bytes(),
+      SmallNodes
+    ) is Error(Toml.TomlError.LimitExceeded(_, _, _, _, _))
+  );
+
+  const SmallStr: Toml.ReadOptions := Toml.ReadOptions(
+    Budget := Toml.Limits(MaxStringBytes := 3)
+  );
+  Assert.IsTrue(
+    Toml.Read(
+      ('a = ' + Q + 'abcd' + Q).ToUtf8Bytes(),
+      SmallStr
+    ) is Error(Toml.TomlError.LimitExceeded(_, _, _, _, _))
+  );
+
+  const SmallEntries: Toml.ReadOptions := Toml.ReadOptions(
+    Budget := Toml.Limits(MaxEntries := 1)
+  );
+  Assert.IsTrue(
+    Toml.Read(
+      ('a = 1' + LF() + 'b = 2').ToUtf8Bytes(),
+      SmallEntries
+    ) is Error(Toml.TomlError.LimitExceeded(_, _, _, _, _))
+  );
+
+  const Doc: Toml.TomlDocument := ParseOk('a = 123456');
+  const SmallOut: Toml.WriteOptions := Toml.WriteOptions(
+    Budget := Toml.Limits(MaxOutputBytes := 4)
+  );
+  Assert.IsTrue(
+    Toml.Write(Doc, SmallOut) is Error(Toml.TomlError.LimitExceeded(_, _, _, _, _))
+  );
+end procedure;
+
+end unit;
+

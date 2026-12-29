@@ -1,0 +1,130 @@
+// [Documentation](../../../../docs/pascal/std/encoding/toml.md)
+
+unit Std.Encoding.Toml;
+
+uses Std.Encoding.Toml.Lexer as Lexer;
+uses Std.Encoding.Toml.Parser as Parser;
+uses Std.Encoding.Toml.Writer as Writer;
+
+// Resource limits enforced before decoding, expanding, or allocating TOML data.
+public type Limits = Lexer.Limits;
+
+// Error reported while reading, validating, or writing a TOML document.
+public type TomlError = Lexer.TomlError;
+
+// Floating-point TOML value preserving finite, +inf, -inf, and nan safely.
+public type TomlFloat = Parser.TomlFloat;
+
+// Typed TOML 1.0 value stored inside a TomlDocument node arena.
+public type TomlValue = Parser.TomlValue;
+
+// Arena node pairing a TomlValue with its source location.
+public type TomlNode = Parser.TomlNode;
+
+// Parsed TOML document whose node indices refer into Nodes.
+public type TomlDocument = Parser.TomlDocument;
+
+// Options controlling TOML parsing limits.
+public type ReadOptions = Parser.ReadOptions;
+
+// Options controlling TOML serialization limits.
+public type WriteOptions = Parser.WriteOptions;
+
+// Return the default positive resource limits.
+public function DefaultLimits(): Limits;
+ensures (Budget: Limits): (Budget.MaxInputBytes > 0) and (Budget.MaxDepth > 0)
+  and (Budget.MaxNodes > 0) and (Budget.MaxStringBytes > 0)
+  and (Budget.MaxEntries > 0) and (Budget.MaxOutputBytes > 0);
+begin
+  return Lexer.DefaultLimits();
+end function;
+
+// Return default TOML parsing options.
+public function DefaultReadOptions(): ReadOptions;
+ensures (Options: ReadOptions): (Options.Budget.MaxInputBytes > 0)
+  and (Options.Budget.MaxDepth > 0) and (Options.Budget.MaxNodes > 0)
+  and (Options.Budget.MaxStringBytes > 0) and (Options.Budget.MaxEntries > 0)
+  and (Options.Budget.MaxOutputBytes > 0);
+begin
+  return Parser.DefaultReadOptions();
+end function;
+
+// Return default TOML serialization options.
+public function DefaultWriteOptions(): WriteOptions;
+ensures (Options: WriteOptions): (Options.Budget.MaxInputBytes > 0)
+  and (Options.Budget.MaxDepth > 0) and (Options.Budget.MaxNodes > 0)
+  and (Options.Budget.MaxStringBytes > 0) and (Options.Budget.MaxEntries > 0)
+  and (Options.Budget.MaxOutputBytes > 0);
+begin
+  return Parser.DefaultWriteOptions();
+end function;
+
+// Parse UTF-8 TOML 1.0 Bytes into a TomlDocument using Options.
+public function Read(
+  Bytes: array of uint8;
+  Options: ReadOptions
+): result of (TomlDocument, TomlError);
+begin
+  return Parser.Parse(Bytes, Options);
+end function;
+
+// Parse UTF-8 TOML 1.0 Bytes using default resource limits.
+public function Parse(Bytes: array of uint8): result of (TomlDocument, TomlError);
+begin
+  return Parser.Parse(Bytes, Parser.DefaultReadOptions());
+end function;
+
+// Serialize Doc as deterministic UTF-8 TOML 1.0 bytes using Options.
+// Value round-trips preserve semantics and types but can change comments and whitespace.
+public function Write(
+  Doc: TomlDocument;
+  Options: WriteOptions
+): result of (array of uint8, TomlError);
+begin
+  return Writer.Write(Doc, Options);
+end function;
+
+// Look up Key in the table node at Index. Return None when missing or when Index is not a table.
+public function Field(Doc: TomlDocument; Index: int64; Key: string): option of int64;
+begin
+  return Parser.Field(Doc, Index, Key);
+end function;
+
+// Look up zero-based Element in the array node at Index. Return None when out of bounds or not an array.
+public function Item(Doc: TomlDocument; Index: int64; Element: int64): option of int64;
+begin
+  return Parser.Item(Doc, Index, Element);
+end function;
+
+// Return the zero-based byte offset carried by Failure.
+public function ErrorOffset(Failure: TomlError): int64;
+begin
+  return Lexer.ErrorOffset(Failure);
+end function;
+
+// Return the one-based line number carried by Failure.
+public function ErrorLine(Failure: TomlError): int64;
+begin
+  return Lexer.ErrorLine(Failure);
+end function;
+
+// Return the one-based Unicode scalar column number carried by Failure.
+public function ErrorColumn(Failure: TomlError): int64;
+begin
+  return Lexer.ErrorColumn(Failure);
+end function;
+
+// Return the dotted TOML key path carried by Failure.
+public function ErrorPath(Failure: TomlError): string;
+begin
+  return Lexer.ErrorPath(Failure);
+end function;
+
+// Return the diagnostic message carried by Failure.
+public function ErrorMessage(Failure: TomlError): string;
+begin
+  return Lexer.ErrorMessage(Failure);
+end function;
+
+end unit;
+

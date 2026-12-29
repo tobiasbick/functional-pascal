@@ -1,0 +1,837 @@
+// [Documentation](../../../../../docs/pascal/std/text/json/codec.md)
+
+unit Std.Text.Json.Codec;
+
+uses Std.Collections.LinkedHashMap as Maps;
+uses Std.Text.Format as Format;
+uses Std.Text.Json as Json;
+uses Std.Text.Json.Tokens as Tokens;
+uses Std.Text.Json.Writer as Writer;
+uses Std.Text.Parse as ScalarParse;
+
+// Category of failure reported while decoding or encoding a typed JSON value.
+public type ErrorKind = enum
+  // Input bytes are not valid UTF-8 JSON.
+  ParseFailure;
+  // A JSON value has an unexpected kind or non-integer number syntax.
+  TypeMismatch;
+  // A required object field is absent.
+  MissingField;
+  // An object contains a field outside the allowed set.
+  UnknownField;
+  // A numeric value is outside the target type's representable range.
+  OutOfRange;
+  // A JSON value does not match any valid enum variant.
+  InvalidVariant;
+  // An object repeats a field name.
+  DuplicateField;
+  // A constructed value exceeds the JSON nesting limit of 256 levels.
+  TooDeep;
+  // Generic failure while encoding a value.
+  WriteFailure;
+end enum;
+
+// A structured codec diagnostic with kind, JSON path, byte offset, and message.
+public type CodecError = record
+  // Failure category.
+  public Kind: ErrorKind;
+  // Path identifying the failing JSON location (rooted at `$`).
+  public Path: string;
+  // Zero-based byte offset in the source document, or `0` for writer errors.
+  public Offset: int64;
+  // Human-readable failure description.
+  public Message: string;
+end record;
+
+// A validated view of a JSON object node and its parallel key and value-index arrays.
+public type ObjectView = record
+  // Zero-based byte offset of the object node (`{`) in the source document.
+  public Offset: int64;
+  // Object field names in source order.
+  public Keys: array of string;
+  // Node indices corresponding to `Keys`.
+  public Values: array of int64;
+end record;
+
+const SmallObjectFields: int64 := 16;
+
+function MakeError(Kind: ErrorKind; Path: string; Offset: int64; Message: string): CodecError;
+begin
+  return CodecError(Kind := Kind, Path := Path, Offset := Offset, Message := Message);
+end function;
+
+function NodeOffset(Doc: Json.JsonDocument; Index: int64; Fallback: int64): int64;
+begin
+  if (Index >= 0) and (Index < Doc.NodeCount()) then
+    return Doc.GetNode(Index).Position;
+  end if;
+
+  return Fallback;
+end function;
+
+function IsSimpleFieldName(Name: string): boolean;
+begin
+  const Bytes: array of uint8 := Name.ToUtf8Bytes();
+  if Bytes.Length() = 0 then
+    return false;
+  end if;
+
+  for Item: uint8 in Bytes do
+    const Code: int64 := cast Item as int64;
+    if (Code <= 32) or (Code = 34) or (Code = 39) or (Code = 46) or (Code = 91) or (Code = 92)
+      or (Code = 93)
+    then
+      return false;
+    end if;
+  end for;
+
+  return true;
+end function;
+
+// Return the root JSON path `$`.
+public function RootPath(): string;
+ensures (Result: string): Result = '$';
+begin
+  return '$';
+end function;
+
+// Append object member `Name` to `Base`.
+// Uses dot notation (`Base.Name`) unless `Name` is empty or contains `.`, `[`, `]`, `'`, `"`, `\`,
+// space, or a control byte, in which case it uses JSON-quoted bracket notation (`Base["..."]`).
+public function FieldPath(Base: string; Name: string): string;
+requires Base <> '';
+ensures (Result: string): Result <> '';
+begin
+  if IsSimpleFieldName(Name) then
+    return Base + '.' + Name;
+  end if;
+
+  return Base + '[' + Json.Quote(Name) + ']';
+end function;
+
+// Append zero-based array index `Index` to `Base` (`Base[Index]`).
+public function IndexPath(Base: string; Index: int64): string;
+requires (Base <> '') and (Index >= 0);
+ensures (Result: string): Result <> '';
+begin
+  return Base + '[' + $"{Index}" + ']';
+end function;
+
+// Parse UTF-8 JSON `Bytes` into a `JsonDocument`, mapping syntax errors to `ErrorKind.ParseFailure`.
+public function ParseDocument(Bytes: array of uint8): result of (Json.JsonDocument, CodecError);
+begin
+  case Json.Parse(Bytes) of
+    when Ok(const Doc: Json.JsonDocument):
+      return Ok(Doc);
+    when Error(Json.ParseError.Invalid(const Position: int64, const Message: string)):
+      return Error(MakeError(ErrorKind.ParseFailure, RootPath(), Position, Message));
+  end case;
+end function;
+
+// Return true when node `Index` in `Doc` holds JSON `null`.
+public function IsNull(Doc: Json.JsonDocument; Index: int64): boolean;
+requires (Index >= 0) and (Index < Doc.NodeCount());
+begin
+  return Doc.GetNode(Index).Value is Json.JsonValue.NullValue;
+end function;
+
+// Require node `Index` in `Doc` to be a JSON object without duplicate keys.
+public function RequireObject(
+  Doc: Json.JsonDocument;
+  Index: int64;
+  Path: string
+): result of (ObjectView, CodecError);
+requires (Index >= 0) and (Index < Doc.NodeCount());
+begin
+  const Node: Json.JsonNode := Doc.GetNode(Index);
+  case Node.Value of
+    when Json.JsonValue.ObjectValue(const Keys: array of string, const Values: array of int64):
+      if Keys.Length() <> Values.Length() then
+        return Error(
+          MakeError(
+            ErrorKind.TypeMismatch,
+            Path,
+            Node.Position,
+            'Malformed JSON object node'
+          )
+        );
+      end if;
+
+      if Keys.Length() <= SmallObjectFields then
+        for At: int64 := 0 to Keys.Length() - 1 do
+          for Prior: int64 := 0 to At - 1 do
+            if Keys[Prior] = Keys[At] then
+              return Error(
+                MakeError(
+                  ErrorKind.DuplicateField,
+                  FieldPath(Path, Keys[At]),
+                  NodeOffset(Doc, Values[At], Node.Position),
+                  'Duplicate field "' + Keys[At] + '"'
+                )
+              );
+            end if;
+          end for;
+        end for;
+      else
+        var Seen: Maps.Table of (string, boolean) := Maps.Empty(Maps.HashText);
+        for At: int64 := 0 to Keys.Length() - 1 do
+          if Maps.Contains(Seen, Keys[At]) then
+            return Error(
+              MakeError(
+                ErrorKind.DuplicateField,
+                FieldPath(Path, Keys[At]),
+                NodeOffset(Doc, Values[At], Node.Position),
+                'Duplicate field "' + Keys[At] + '"'
+              )
+            );
+          end if;
+
+          Maps.Set(var Seen, Keys[At], true);
+        end for;
+      end if;
+
+      return Ok(ObjectView(Offset := Node.Position, Keys := Keys, Values := Values));
+    when Json.JsonValue.NullValue, Json.JsonValue.BoolValue(_), Json.JsonValue.NumberValue(_), Json.JsonValue.StringValue(_), Json.JsonValue.ArrayValue(_):
+      return Error(MakeError(ErrorKind.TypeMismatch, Path, Node.Position, 'Expected JSON object'));
+  end case;
+end function;
+
+// Reject any field in `Obj` whose name is not present in `Known`.
+public function RejectUnknownFields(
+  Doc: Json.JsonDocument;
+  Obj: ObjectView;
+  Known: array of string;
+  Path: string
+): result of (boolean, CodecError);
+requires Obj.Keys.Length() = Obj.Values.Length();
+begin
+  for At: int64 := 0 to Obj.Keys.Length() - 1 do
+    const Name: string := Obj.Keys[At];
+    if not (Name in Known) then
+      return Error(
+        MakeError(
+          ErrorKind.UnknownField,
+          FieldPath(Path, Name),
+          NodeOffset(Doc, Obj.Values[At], Obj.Offset),
+          'Unknown field "' + Name + '"'
+        )
+      );
+    end if;
+  end for;
+
+  return Ok(true);
+end function;
+
+// Look up required field `Name` in `Obj`. Returns `ErrorKind.MissingField` at `Obj.Offset` if absent.
+public function RequireField(
+  Doc: Json.JsonDocument;
+  Obj: ObjectView;
+  Name: string;
+  Path: string
+): result of (int64, CodecError);
+requires Obj.Keys.Length() = Obj.Values.Length();
+begin
+  for At: int64 := 0 to Obj.Keys.Length() - 1 do
+    if Obj.Keys[At] = Name then
+      return Ok(Obj.Values[At]);
+    end if;
+  end for;
+
+  return Error(
+    MakeError(
+      ErrorKind.MissingField,
+      FieldPath(Path, Name),
+      Obj.Offset,
+      'Missing required field "' + Name + '"'
+    )
+  );
+end function;
+
+// Look up optional field `Name` in `Obj`. Maps both an absent field and JSON `null` to `None`.
+public function OptionalField(
+  Doc: Json.JsonDocument;
+  Obj: ObjectView;
+  Name: string
+): option of int64;
+requires Obj.Keys.Length() = Obj.Values.Length();
+begin
+  for At: int64 := 0 to Obj.Keys.Length() - 1 do
+    if Obj.Keys[At] = Name then
+      const ValueIndex: int64 := Obj.Values[At];
+      if (ValueIndex >= 0) and (ValueIndex < Doc.NodeCount()) and IsNull(Doc, ValueIndex) then
+        return None;
+      end if;
+
+      return Some(ValueIndex);
+    end if;
+  end for;
+
+  return None;
+end function;
+
+// Require node `Index` in `Doc` to be a JSON array and return its element node indices.
+public function RequireArray(
+  Doc: Json.JsonDocument;
+  Index: int64;
+  Path: string
+): result of (array of int64, CodecError);
+requires (Index >= 0) and (Index < Doc.NodeCount());
+begin
+  const Node: Json.JsonNode := Doc.GetNode(Index);
+  case Node.Value of
+    when Json.JsonValue.ArrayValue(const Items: array of int64):
+      return Ok(Items);
+    when Json.JsonValue.NullValue, Json.JsonValue.BoolValue(_), Json.JsonValue.NumberValue(_), Json.JsonValue.StringValue(_), Json.JsonValue.ObjectValue(_, _):
+      return Error(MakeError(ErrorKind.TypeMismatch, Path, Node.Position, 'Expected JSON array'));
+  end case;
+end function;
+
+// Construct an `ErrorKind.InvalidVariant` error for enum `TypeName` and rejected spelling `Value`.
+public function InvalidVariantError(
+  TypeName: string;
+  Value: string;
+  Path: string;
+  Offset: int64
+): CodecError;
+requires Offset >= 0;
+begin
+  return MakeError(
+    ErrorKind.InvalidVariant,
+    Path,
+    Offset,
+    'Invalid ' + TypeName + ' variant "' + Value + '"'
+  );
+end function;
+
+function IsCompleteNumber(Text: string): boolean;
+begin
+  var Cursor: Tokens.Cursor := Tokens.Cursor(Source := Text.ToUtf8Bytes());
+  case Tokens.ScanNumber(var Cursor) of
+    when Ok(_):
+      return Cursor.Position = Cursor.Source.Length();
+    when Error(_):
+      return false;
+  end case;
+end function;
+
+function HasFractionOrExponent(Text: string): boolean;
+begin
+  for Item: uint8 in Text.ToUtf8Bytes() do
+    if (Item = 46) or (Item = 69) or (Item = 101) then
+      return true;
+    end if;
+  end for;
+
+  return false;
+end function;
+
+function RequireNumberText(
+  Doc: Json.JsonDocument;
+  Index: int64;
+  Path: string;
+  TypeName: string
+): result of (string, CodecError);
+begin
+  const Node: Json.JsonNode := Doc.GetNode(Index);
+  case Node.Value of
+    when Json.JsonValue.NumberValue(const Text: string):
+      if IsCompleteNumber(Text) then
+        return Ok(Text);
+      end if;
+
+      return Error(
+        MakeError(
+          ErrorKind.TypeMismatch,
+          Path,
+          Node.Position,
+          'Expected JSON number for ' + TypeName
+        )
+      );
+    when Json.JsonValue.NullValue, Json.JsonValue.BoolValue(_), Json.JsonValue.StringValue(_), Json.JsonValue.ArrayValue(_), Json.JsonValue.ObjectValue(_, _):
+      return Error(
+        MakeError(
+          ErrorKind.TypeMismatch,
+          Path,
+          Node.Position,
+          'Expected JSON number for ' + TypeName
+        )
+      );
+  end case;
+end function;
+
+function RequireIntegerText(
+  Doc: Json.JsonDocument;
+  Index: int64;
+  Path: string;
+  TypeName: string
+): result of (string, CodecError);
+begin
+  const Node: Json.JsonNode := Doc.GetNode(Index);
+  case Node.Value of
+    when Json.JsonValue.NumberValue(const Text: string):
+      if IsCompleteNumber(Text) and not HasFractionOrExponent(Text) then
+        return Ok(Text);
+      end if;
+
+      return Error(
+        MakeError(
+          ErrorKind.TypeMismatch,
+          Path,
+          Node.Position,
+          'Expected JSON integer for ' + TypeName
+        )
+      );
+    when Json.JsonValue.NullValue, Json.JsonValue.BoolValue(_), Json.JsonValue.StringValue(_), Json.JsonValue.ArrayValue(_), Json.JsonValue.ObjectValue(_, _):
+      return Error(
+        MakeError(
+          ErrorKind.TypeMismatch,
+          Path,
+          Node.Position,
+          'Expected JSON integer for ' + TypeName
+        )
+      );
+  end case;
+end function;
+
+function MapSignedError(
+  Cause: ScalarParse.ParseError;
+  Path: string;
+  Offset: int64;
+  TypeName: string
+): CodecError;
+begin
+  case Cause of
+    when ScalarParse.ParseError.Range:
+      return MakeError(ErrorKind.OutOfRange, Path, Offset, 'Value out of range for ' + TypeName);
+    when ScalarParse.ParseError.Limit:
+      return MakeError(ErrorKind.OutOfRange, Path, Offset, 'Value out of range for ' + TypeName);
+    when ScalarParse.ParseError.Invalid(_, const Message: string):
+      return MakeError(ErrorKind.TypeMismatch, Path, Offset, Message);
+  end case;
+end function;
+
+function MapUnsignedError(
+  Cause: ScalarParse.ParseError;
+  Text: string;
+  Path: string;
+  Offset: int64;
+  TypeName: string
+): CodecError;
+begin
+  case Cause of
+    when ScalarParse.ParseError.Range:
+      return MakeError(ErrorKind.OutOfRange, Path, Offset, 'Value out of range for ' + TypeName);
+    when ScalarParse.ParseError.Limit:
+      return MakeError(ErrorKind.OutOfRange, Path, Offset, 'Value out of range for ' + TypeName);
+    when ScalarParse.ParseError.Invalid(_, const Message: string):
+      const Bytes: array of uint8 := Text.ToUtf8Bytes();
+      if (Bytes.Length() > 0) and (Bytes[0] = 45) then
+        return MakeError(ErrorKind.OutOfRange, Path, Offset, 'Value out of range for ' + TypeName);
+      end if;
+
+      return MakeError(ErrorKind.TypeMismatch, Path, Offset, Message);
+  end case;
+end function;
+
+function MapWriterError(Cause: Writer.WriteError; Path: string): CodecError;
+begin
+  case Cause of
+    when Writer.WriteError.DuplicateField(const Name: string):
+      return MakeError(
+        ErrorKind.DuplicateField,
+        FieldPath(Path, Name),
+        0,
+        'Duplicate field "' + Name + '"'
+      );
+    when Writer.WriteError.TooDeep:
+      return MakeError(ErrorKind.TooDeep, Path, 0, 'JSON nesting exceeds 256 levels');
+  end case;
+end function;
+
+// Decode a JSON boolean at `Index`.
+public function DecodeBool(
+  Doc: Json.JsonDocument;
+  Index: int64;
+  Path: string
+): result of (boolean, CodecError);
+requires (Index >= 0) and (Index < Doc.NodeCount());
+begin
+  const Node: Json.JsonNode := Doc.GetNode(Index);
+  case Node.Value of
+    when Json.JsonValue.BoolValue(const Flag: boolean):
+      return Ok(Flag);
+    when Json.JsonValue.NullValue, Json.JsonValue.NumberValue(_), Json.JsonValue.StringValue(_), Json.JsonValue.ArrayValue(_), Json.JsonValue.ObjectValue(_, _):
+      return Error(MakeError(ErrorKind.TypeMismatch, Path, Node.Position, 'Expected JSON boolean'));
+  end case;
+end function;
+
+// Decode a JSON string at `Index`.
+public function DecodeString(
+  Doc: Json.JsonDocument;
+  Index: int64;
+  Path: string
+): result of (string, CodecError);
+requires (Index >= 0) and (Index < Doc.NodeCount());
+begin
+  const Node: Json.JsonNode := Doc.GetNode(Index);
+  case Node.Value of
+    when Json.JsonValue.StringValue(const Text: string):
+      return Ok(Text);
+    when Json.JsonValue.NullValue, Json.JsonValue.BoolValue(_), Json.JsonValue.NumberValue(_), Json.JsonValue.ArrayValue(_), Json.JsonValue.ObjectValue(_, _):
+      return Error(MakeError(ErrorKind.TypeMismatch, Path, Node.Position, 'Expected JSON string'));
+  end case;
+end function;
+
+// Decode a JSON integer at `Index` as `int8`.
+public function DecodeInt8(
+  Doc: Json.JsonDocument;
+  Index: int64;
+  Path: string
+): result of (int8, CodecError);
+requires (Index >= 0) and (Index < Doc.NodeCount());
+begin
+  const Text: string := try RequireIntegerText(Doc, Index, Path, 'int8');
+  case ScalarParse.Int8(Text, Format.Radix.Decimal) of
+    when Ok(const Number: int8):
+      return Ok(Number);
+    when Error(const Cause: ScalarParse.ParseError):
+      return Error(MapSignedError(Cause, Path, Doc.GetNode(Index).Position, 'int8'));
+  end case;
+end function;
+
+// Decode a JSON integer at `Index` as `int16`.
+public function DecodeInt16(
+  Doc: Json.JsonDocument;
+  Index: int64;
+  Path: string
+): result of (int16, CodecError);
+requires (Index >= 0) and (Index < Doc.NodeCount());
+begin
+  const Text: string := try RequireIntegerText(Doc, Index, Path, 'int16');
+  case ScalarParse.Int16(Text, Format.Radix.Decimal) of
+    when Ok(const Number: int16):
+      return Ok(Number);
+    when Error(const Cause: ScalarParse.ParseError):
+      return Error(MapSignedError(Cause, Path, Doc.GetNode(Index).Position, 'int16'));
+  end case;
+end function;
+
+// Decode a JSON integer at `Index` as `int32`.
+public function DecodeInt32(
+  Doc: Json.JsonDocument;
+  Index: int64;
+  Path: string
+): result of (int32, CodecError);
+requires (Index >= 0) and (Index < Doc.NodeCount());
+begin
+  const Text: string := try RequireIntegerText(Doc, Index, Path, 'int32');
+  case ScalarParse.Int32(Text, Format.Radix.Decimal) of
+    when Ok(const Number: int32):
+      return Ok(Number);
+    when Error(const Cause: ScalarParse.ParseError):
+      return Error(MapSignedError(Cause, Path, Doc.GetNode(Index).Position, 'int32'));
+  end case;
+end function;
+
+// Decode a JSON integer at `Index` as `int64`.
+public function DecodeInt64(
+  Doc: Json.JsonDocument;
+  Index: int64;
+  Path: string
+): result of (int64, CodecError);
+requires (Index >= 0) and (Index < Doc.NodeCount());
+begin
+  const Text: string := try RequireIntegerText(Doc, Index, Path, 'int64');
+  case ScalarParse.Int64(Text, Format.Radix.Decimal) of
+    when Ok(const Number: int64):
+      return Ok(Number);
+    when Error(const Cause: ScalarParse.ParseError):
+      return Error(MapSignedError(Cause, Path, Doc.GetNode(Index).Position, 'int64'));
+  end case;
+end function;
+
+// Decode a JSON integer at `Index` as `int128`.
+public function DecodeInt128(
+  Doc: Json.JsonDocument;
+  Index: int64;
+  Path: string
+): result of (int128, CodecError);
+requires (Index >= 0) and (Index < Doc.NodeCount());
+begin
+  const Text: string := try RequireIntegerText(Doc, Index, Path, 'int128');
+  case ScalarParse.Int128(Text, Format.Radix.Decimal) of
+    when Ok(const Number: int128):
+      return Ok(Number);
+    when Error(const Cause: ScalarParse.ParseError):
+      return Error(MapSignedError(Cause, Path, Doc.GetNode(Index).Position, 'int128'));
+  end case;
+end function;
+
+// Decode a JSON integer at `Index` as `uint8`.
+public function DecodeUInt8(
+  Doc: Json.JsonDocument;
+  Index: int64;
+  Path: string
+): result of (uint8, CodecError);
+requires (Index >= 0) and (Index < Doc.NodeCount());
+begin
+  const Text: string := try RequireIntegerText(Doc, Index, Path, 'uint8');
+  case ScalarParse.UInt8(Text, Format.Radix.Decimal) of
+    when Ok(const Number: uint8):
+      return Ok(Number);
+    when Error(const Cause: ScalarParse.ParseError):
+      return Error(MapUnsignedError(Cause, Text, Path, Doc.GetNode(Index).Position, 'uint8'));
+  end case;
+end function;
+
+// Decode a JSON integer at `Index` as `uint16`.
+public function DecodeUInt16(
+  Doc: Json.JsonDocument;
+  Index: int64;
+  Path: string
+): result of (uint16, CodecError);
+requires (Index >= 0) and (Index < Doc.NodeCount());
+begin
+  const Text: string := try RequireIntegerText(Doc, Index, Path, 'uint16');
+  case ScalarParse.UInt16(Text, Format.Radix.Decimal) of
+    when Ok(const Number: uint16):
+      return Ok(Number);
+    when Error(const Cause: ScalarParse.ParseError):
+      return Error(MapUnsignedError(Cause, Text, Path, Doc.GetNode(Index).Position, 'uint16'));
+  end case;
+end function;
+
+// Decode a JSON integer at `Index` as `uint32`.
+public function DecodeUInt32(
+  Doc: Json.JsonDocument;
+  Index: int64;
+  Path: string
+): result of (uint32, CodecError);
+requires (Index >= 0) and (Index < Doc.NodeCount());
+begin
+  const Text: string := try RequireIntegerText(Doc, Index, Path, 'uint32');
+  case ScalarParse.UInt32(Text, Format.Radix.Decimal) of
+    when Ok(const Number: uint32):
+      return Ok(Number);
+    when Error(const Cause: ScalarParse.ParseError):
+      return Error(MapUnsignedError(Cause, Text, Path, Doc.GetNode(Index).Position, 'uint32'));
+  end case;
+end function;
+
+// Decode a JSON integer at `Index` as `uint64`.
+public function DecodeUInt64(
+  Doc: Json.JsonDocument;
+  Index: int64;
+  Path: string
+): result of (uint64, CodecError);
+requires (Index >= 0) and (Index < Doc.NodeCount());
+begin
+  const Text: string := try RequireIntegerText(Doc, Index, Path, 'uint64');
+  case ScalarParse.UInt64(Text, Format.Radix.Decimal) of
+    when Ok(const Number: uint64):
+      return Ok(Number);
+    when Error(const Cause: ScalarParse.ParseError):
+      return Error(MapUnsignedError(Cause, Text, Path, Doc.GetNode(Index).Position, 'uint64'));
+  end case;
+end function;
+
+// Decode a JSON integer at `Index` as `uint128`.
+public function DecodeUInt128(
+  Doc: Json.JsonDocument;
+  Index: int64;
+  Path: string
+): result of (uint128, CodecError);
+requires (Index >= 0) and (Index < Doc.NodeCount());
+begin
+  const Text: string := try RequireIntegerText(Doc, Index, Path, 'uint128');
+  case ScalarParse.UInt128(Text, Format.Radix.Decimal) of
+    when Ok(const Number: uint128):
+      return Ok(Number);
+    when Error(const Cause: ScalarParse.ParseError):
+      return Error(MapUnsignedError(Cause, Text, Path, Doc.GetNode(Index).Position, 'uint128'));
+  end case;
+end function;
+
+// Decode a JSON number at `Index` as `float32`.
+public function DecodeFloat32(
+  Doc: Json.JsonDocument;
+  Index: int64;
+  Path: string
+): result of (float32, CodecError);
+requires (Index >= 0) and (Index < Doc.NodeCount());
+begin
+  const Text: string := try RequireNumberText(Doc, Index, Path, 'float32');
+  case ScalarParse.Float32(Text) of
+    when Ok(const Number: float32):
+      return Ok(Number);
+    when Error(const Cause: ScalarParse.ParseError):
+      return Error(MapSignedError(Cause, Path, Doc.GetNode(Index).Position, 'float32'));
+  end case;
+end function;
+
+// Decode a JSON number at `Index` as `float64`.
+public function DecodeFloat64(
+  Doc: Json.JsonDocument;
+  Index: int64;
+  Path: string
+): result of (float64, CodecError);
+requires (Index >= 0) and (Index < Doc.NodeCount());
+begin
+  const Text: string := try RequireNumberText(Doc, Index, Path, 'float64');
+  case ScalarParse.Float64(Text) of
+    when Ok(const Number: float64):
+      return Ok(Number);
+    when Error(const Cause: ScalarParse.ParseError):
+      return Error(MapSignedError(Cause, Path, Doc.GetNode(Index).Position, 'float64'));
+  end case;
+end function;
+
+// Decode a JSON number at `Index` as `float128`.
+public function DecodeFloat128(
+  Doc: Json.JsonDocument;
+  Index: int64;
+  Path: string
+): result of (float128, CodecError);
+requires (Index >= 0) and (Index < Doc.NodeCount());
+begin
+  const Text: string := try RequireNumberText(Doc, Index, Path, 'float128');
+  case ScalarParse.Float128(Text) of
+    when Ok(const Number: float128):
+      return Ok(Number);
+    when Error(const Cause: ScalarParse.ParseError):
+      return Error(MapSignedError(Cause, Path, Doc.GetNode(Index).Position, 'float128'));
+  end case;
+end function;
+
+// Decode a JSON number at `Index` as `decimal`.
+public function DecodeDecimal(
+  Doc: Json.JsonDocument;
+  Index: int64;
+  Path: string
+): result of (decimal, CodecError);
+requires (Index >= 0) and (Index < Doc.NodeCount());
+begin
+  const Text: string := try RequireNumberText(Doc, Index, Path, 'decimal');
+  case ScalarParse.Decimal(Text) of
+    when Ok(const Number: decimal):
+      return Ok(Number);
+    when Error(const Cause: ScalarParse.ParseError):
+      return Error(MapSignedError(Cause, Path, Doc.GetNode(Index).Position, 'decimal'));
+  end case;
+end function;
+
+// Encode a JSON `null` value.
+public function EncodeNull(): Writer.Value;
+begin
+  return Writer.Null();
+end function;
+
+// Encode a JSON boolean value from `Flag`.
+public function EncodeBool(Flag: boolean): Writer.Value;
+begin
+  return Writer.Boolean(Flag);
+end function;
+
+// Encode a JSON string value from `Text`.
+public function EncodeString(Text: string): Writer.Value;
+begin
+  return Writer.String(Text);
+end function;
+
+// Encode a signed 64-bit integer as a JSON number.
+public function EncodeInt64(Number: int64): Writer.Value;
+begin
+  return Writer.Integer(cast Number as int128);
+end function;
+
+// Encode an unsigned 64-bit integer as a JSON number.
+public function EncodeUInt64(Number: uint64): Writer.Value;
+begin
+  return Writer.Unsigned(cast Number as uint128);
+end function;
+
+// Encode a signed 128-bit integer as a JSON number.
+public function EncodeInt128(Number: int128): Writer.Value;
+begin
+  return Writer.Integer(Number);
+end function;
+
+// Encode an unsigned 128-bit integer as a JSON number.
+public function EncodeUInt128(Number: uint128): Writer.Value;
+begin
+  return Writer.Unsigned(Number);
+end function;
+
+// Encode a finite `float32` value as a JSON number using round-trip formatting.
+public function EncodeFloat32(Number: float32): Writer.Value;
+requires (cast Number as float128 = cast Number as float128)
+  and (cast Number as float128 - cast Number as float128 = 0.0);
+begin
+  return Writer.Real(cast Number as float128);
+end function;
+
+// Encode a finite `float64` value as a JSON number using round-trip formatting.
+public function EncodeFloat64(Number: float64): Writer.Value;
+requires (cast Number as float128 = cast Number as float128)
+  and (cast Number as float128 - cast Number as float128 = 0.0);
+begin
+  return Writer.Real(cast Number as float128);
+end function;
+
+// Encode a finite `float128` value as a JSON number using round-trip formatting.
+public function EncodeFloat128(Number: float128): Writer.Value;
+requires (Number = Number) and (Number - Number = 0.0);
+begin
+  return Writer.Real(Number);
+end function;
+
+// Encode a `decimal` value as a JSON number without binary conversion.
+public function EncodeDecimal(Number: decimal): Writer.Value;
+begin
+  return Writer.Decimal(Number);
+end function;
+
+// Encode a JSON array containing `Items`, reporting nesting failures at `Path`.
+public function EncodeArray(
+  Items: array of Writer.Value;
+  Path: string
+): result of (Writer.Value, CodecError);
+begin
+  case Writer.Array(Items) of
+    when Ok(const Value: Writer.Value):
+      return Ok(Value);
+    when Error(const Cause: Writer.WriteError):
+      return Error(MapWriterError(Cause, Path));
+  end case;
+end function;
+
+// Encode a JSON object containing `Fields`, reporting duplicate keys or nesting failures at `Path`.
+public function EncodeObject(
+  Fields: array of Writer.Field;
+  Path: string
+): result of (Writer.Value, CodecError);
+begin
+  case Writer.Object(Fields) of
+    when Ok(const Value: Writer.Value):
+      return Ok(Value);
+    when Error(const Cause: Writer.WriteError):
+      return Error(MapWriterError(Cause, Path));
+  end case;
+end function;
+
+// Return the compact JSON text for `Item`.
+public function Finish(Item: Writer.Value): string;
+ensures (Output: string): Output <> '';
+begin
+  return Writer.Finish(Item);
+end function;
+
+// Return the compact UTF-8 JSON bytes for `Item`.
+public function FinishBytes(Item: Writer.Value): array of uint8;
+ensures (Output: array of uint8): Output.Length() > 0;
+begin
+  return Writer.Finish(Item).ToUtf8Bytes();
+end function;
+
+end unit;
+

@@ -1,0 +1,545 @@
+// [Documentation](../../../../../docs/pascal/std/encoding/xml.md)
+
+unit Std.Encoding.Xml.Writer;
+
+uses Std.Bytes as Bytes;
+uses Std.Collections.ArrayList as ArrayList;
+uses Std.Collections.LinkedHashMap as LinkedHashMap;
+uses Std.Encoding.Xml.Names as Names;
+
+type NsUndo = record
+  Prefix: string;
+  Previous: option of string;
+end record;
+
+type OpenElement = record
+  RawName: string;
+  Undo: array of NsUndo;
+end record;
+
+// Incremental streaming XML 1.0 + Namespaces 1.0 UTF-8 event writer.
+public type Writer = record
+  Budget: Names.Limits;
+  Output: Bytes.Buffer := Bytes.Empty();
+  SawRoot: boolean := false;
+  EventCount: int64 := 0;
+  NsMap: LinkedHashMap.Table of (string, string) := LinkedHashMap.Empty(LinkedHashMap.HashText);
+  Stack: ArrayList.Buffer of OpenElement := ArrayList.Empty();
+end record;
+
+// Create a new XML event writer configured with `Options`.
+public function NewWriter(Options: Names.WriteOptions): result of (Writer, Names.XmlError);
+begin
+  discard try Names.ValidateLimits(Options.Budget);
+  var NsMap: LinkedHashMap.Table of (string, string) := LinkedHashMap.Empty(
+    LinkedHashMap.HashText
+  );
+  LinkedHashMap.Set(var NsMap, 'xml', Names.XmlNamespaceUri);
+  return Ok(Writer(Budget := Options.Budget, NsMap := NsMap));
+end function;
+
+function WriteErrorAt(W: Writer; Message: string): Names.XmlError;
+begin
+  return Names.XmlError.Malformed(Bytes.Length(W.Output), 1, 1, Message);
+end function;
+
+function LimitErrorAt(W: Writer; Message: string): Names.XmlError;
+begin
+  return Names.XmlError.LimitExceeded(Bytes.Length(W.Output), 1, 1, Message);
+end function;
+
+function AppendRaw(
+  var Stage: Bytes.Buffer;
+  Raw: array of uint8;
+  Remaining: int64;
+  OutOffset: int64
+): result of (boolean, Names.XmlError);
+begin
+  if Raw.Length() > Remaining - Bytes.Length(Stage) then
+    return Error(Names.XmlError.LimitExceeded(OutOffset, 1, 1, 'Output byte limit exceeded'));
+  end if;
+
+  Bytes.AppendBytes(var Stage, Raw);
+  return Ok(true);
+end function;
+
+function AppendByte(
+  var Stage: Bytes.Buffer;
+  Value: uint8;
+  Remaining: int64;
+  OutOffset: int64
+): result of (boolean, Names.XmlError);
+begin
+  if Bytes.Length(Stage) >= Remaining then
+    return Error(Names.XmlError.LimitExceeded(OutOffset, 1, 1, 'Output byte limit exceeded'));
+  end if;
+
+  Bytes.Append(var Stage, Value);
+  return Ok(true);
+end function;
+
+function AppendEscapedText(
+  var Stage: Bytes.Buffer;
+  Raw: array of uint8;
+  Remaining: int64;
+  OutOffset: int64
+): result of (boolean, Names.XmlError);
+begin
+  for I: int64 := 0 to Raw.Length() - 1 do
+    const B: uint8 := Raw[I];
+    if B = 38 then
+      discard try AppendRaw(var Stage, '&amp;'.ToUtf8Bytes(), Remaining, OutOffset);
+    elsif B = 60 then
+      discard try AppendRaw(var Stage, '&lt;'.ToUtf8Bytes(), Remaining, OutOffset);
+    elsif B = 62 then
+      discard try AppendRaw(var Stage, '&gt;'.ToUtf8Bytes(), Remaining, OutOffset);
+    elsif B = 13 then
+      discard try AppendRaw(var Stage, '&#xD;'.ToUtf8Bytes(), Remaining, OutOffset);
+    else
+      discard try AppendByte(var Stage, B, Remaining, OutOffset);
+    end if;
+  end for;
+
+  return Ok(true);
+end function;
+
+function AppendEscapedAttr(
+  var Stage: Bytes.Buffer;
+  Raw: array of uint8;
+  Remaining: int64;
+  OutOffset: int64
+): result of (boolean, Names.XmlError);
+begin
+  for I: int64 := 0 to Raw.Length() - 1 do
+    const B: uint8 := Raw[I];
+    if B = 38 then
+      discard try AppendRaw(var Stage, '&amp;'.ToUtf8Bytes(), Remaining, OutOffset);
+    elsif B = 60 then
+      discard try AppendRaw(var Stage, '&lt;'.ToUtf8Bytes(), Remaining, OutOffset);
+    elsif B = 62 then
+      discard try AppendRaw(var Stage, '&gt;'.ToUtf8Bytes(), Remaining, OutOffset);
+    elsif B = 34 then
+      discard try AppendRaw(var Stage, '&quot;'.ToUtf8Bytes(), Remaining, OutOffset);
+    elsif B = 9 then
+      discard try AppendRaw(var Stage, '&#x9;'.ToUtf8Bytes(), Remaining, OutOffset);
+    elsif B = 10 then
+      discard try AppendRaw(var Stage, '&#xA;'.ToUtf8Bytes(), Remaining, OutOffset);
+    elsif B = 13 then
+      discard try AppendRaw(var Stage, '&#xD;'.ToUtf8Bytes(), Remaining, OutOffset);
+    else
+      discard try AppendByte(var Stage, B, Remaining, OutOffset);
+    end if;
+  end for;
+
+  return Ok(true);
+end function;
+
+function FormatQName(Prefix: string; LocalName: string): string;
+begin
+  if Prefix = '' then
+    return LocalName;
+  end if;
+
+  return Prefix + ':' + LocalName;
+end function;
+
+procedure RestoreNamespaces(var W: Writer; Undo: array of NsUndo);
+begin
+  var I: int64 := Undo.Length() - 1;
+  while I >= 0 do
+    const Item: NsUndo := Undo[I];
+    case Item.Previous of
+      when Some(const OldUri: string):
+        LinkedHashMap.Set(var W.NsMap, Item.Prefix, OldUri);
+      when None:
+        discard LinkedHashMap.Remove(var W.NsMap, Item.Prefix);
+    end case;
+
+    I := I - 1;
+  end while;
+end procedure;
+
+// Validate and check a text value against UTF-8, XML 1.0 `Char`, and `MaxTextBytes`.
+function ValidateValue(
+  W: Writer;
+  Value: string;
+  Label: string
+): result of (boolean, Names.XmlError);
+begin
+  const Raw: array of uint8 := Value.ToUtf8Bytes();
+  if Raw.Length() > W.Budget.MaxTextBytes then
+    return Error(LimitErrorAt(W, Label));
+  end if;
+
+  if not Names.IsValidXmlText(Value) then
+    return Error(WriteErrorAt(W, 'Text contains invalid UTF-8 or disallowed XML 1.0 character'));
+  end if;
+
+  return Ok(true);
+end function;
+
+// Write an element start tag with validated namespace declarations and attributes.
+// Returns `Ok(true)` on success. On error, `W` remains unchanged.
+public function StartElement(
+  var W: Writer;
+  Prefix: string;
+  LocalName: string;
+  Attributes: array of Names.Attribute;
+  Namespaces: array of Names.NamespaceDecl
+): result of (boolean, Names.XmlError);
+begin
+  if W.SawRoot and (ArrayList.Length(W.Stack) = 0) then
+    return Error(WriteErrorAt(W, 'Document cannot have more than one root element'));
+  end if;
+
+  if ArrayList.Length(W.Stack) >= W.Budget.MaxDepth then
+    return Error(LimitErrorAt(W, 'Element nesting depth limit exceeded'));
+  end if;
+
+  if W.EventCount >= W.Budget.MaxEvents then
+    return Error(LimitErrorAt(W, 'Event count limit exceeded'));
+  end if;
+
+  if Attributes.Length() > W.Budget.MaxAttributes then
+    return Error(LimitErrorAt(W, 'Attribute count limit exceeded'));
+  end if;
+
+  if Namespaces.Length() > W.Budget.MaxAttributes then
+    return Error(LimitErrorAt(W, 'Namespace declaration limit exceeded'));
+  end if;
+
+  if not Names.IsValidNCName(LocalName) then
+    return Error(WriteErrorAt(W, 'Invalid element local name'));
+  end if;
+
+  if Prefix <> '' then
+    if not Names.IsValidNCName(Prefix) then
+      return Error(WriteErrorAt(W, 'Invalid element prefix'));
+    end if;
+
+    if Prefix = 'xmlns' then
+      return Error(WriteErrorAt(W, 'Element prefix cannot be xmlns'));
+    end if;
+  end if;
+
+  const RawName: string := FormatQName(Prefix, LocalName);
+  const RawNameBytes: array of uint8 := RawName.ToUtf8Bytes();
+  if RawNameBytes.Length() > W.Budget.MaxNameBytes then
+    return Error(LimitErrorAt(W, 'Element name byte limit exceeded'));
+  end if;
+
+  const OutOffset: int64 := Bytes.Length(W.Output);
+  const Remaining: int64 := W.Budget.MaxOutputBytes - OutOffset;
+  var Stage: Bytes.Buffer := Bytes.Empty();
+  discard try AppendByte(var Stage, 60, Remaining, OutOffset);
+  discard try AppendRaw(var Stage, RawNameBytes, Remaining, OutOffset);
+
+  var NextNs: LinkedHashMap.Table of (string, string) := W.NsMap;
+  var SeenDecls: LinkedHashMap.Table of (string, boolean) := LinkedHashMap.Empty(
+    LinkedHashMap.HashText
+  );
+  var UndoBuf: ArrayList.Buffer of NsUndo := ArrayList.Empty();
+
+  for Decl: Names.NamespaceDecl in Namespaces do
+    if Decl.Prefix.ToUtf8Bytes().Length() > W.Budget.MaxNameBytes then
+      return Error(LimitErrorAt(W, 'Namespace prefix byte limit exceeded'));
+    end if;
+
+    discard try ValidateValue(W, Decl.Uri, 'Namespace URI byte limit exceeded');
+    discard try Names.ValidateNamespaceDecl(Decl.Prefix, Decl.Uri, OutOffset, 1, 1);
+    if LinkedHashMap.Contains(SeenDecls, Decl.Prefix) then
+      return Error(WriteErrorAt(W, $"Duplicate namespace declaration: {Decl.Prefix}"));
+    end if;
+
+    LinkedHashMap.Set(var SeenDecls, Decl.Prefix, true);
+    const Prev: option of string := LinkedHashMap.TryGet(NextNs, Decl.Prefix);
+    ArrayList.Append(var UndoBuf, NsUndo(Prefix := Decl.Prefix, Previous := Prev));
+    if Decl.Uri = '' then
+      discard LinkedHashMap.Remove(var NextNs, Decl.Prefix);
+    else
+      LinkedHashMap.Set(var NextNs, Decl.Prefix, Decl.Uri);
+    end if;
+
+    discard try AppendByte(var Stage, 32, Remaining, OutOffset);
+    if Decl.Prefix = '' then
+      discard try AppendRaw(var Stage, 'xmlns="'.ToUtf8Bytes(), Remaining, OutOffset);
+    else
+      discard try AppendRaw(var Stage, 'xmlns:'.ToUtf8Bytes(), Remaining, OutOffset);
+      discard try AppendRaw(var Stage, Decl.Prefix.ToUtf8Bytes(), Remaining, OutOffset);
+      discard try AppendRaw(var Stage, '="'.ToUtf8Bytes(), Remaining, OutOffset);
+    end if;
+
+    discard try AppendEscapedAttr(var Stage, Decl.Uri.ToUtf8Bytes(), Remaining, OutOffset);
+    discard try AppendByte(var Stage, 34, Remaining, OutOffset);
+  end for;
+
+  if (Prefix <> '') and (not LinkedHashMap.Contains(NextNs, Prefix)) then
+    return Error(WriteErrorAt(W, $"Undeclared element namespace prefix: {Prefix}"));
+  end if;
+
+  var SeenRaw: LinkedHashMap.Table of (string, boolean) := LinkedHashMap.Empty(
+    LinkedHashMap.HashText
+  );
+  var SeenExpanded: LinkedHashMap.Table of (string, boolean) := LinkedHashMap.Empty(
+    LinkedHashMap.HashText
+  );
+
+  for Attr: Names.Attribute in Attributes do
+    if not Names.IsValidNCName(Attr.Name.LocalName) then
+      return Error(WriteErrorAt(W, 'Invalid attribute local name'));
+    end if;
+
+    if (Attr.Name.Prefix = '') and (Attr.Name.LocalName = 'xmlns') then
+      return Error(
+        WriteErrorAt(W, 'Namespace declarations must be passed in Namespaces, not Attributes')
+      );
+    end if;
+
+    if Attr.Name.Prefix <> '' then
+      if not Names.IsValidNCName(Attr.Name.Prefix) then
+        return Error(WriteErrorAt(W, 'Invalid attribute prefix'));
+      end if;
+
+      if Attr.Name.Prefix = 'xmlns' then
+        return Error(
+          WriteErrorAt(W, 'Namespace declarations must be passed in Namespaces, not Attributes')
+        );
+      end if;
+    end if;
+
+    const AttrRawName: string := FormatQName(Attr.Name.Prefix, Attr.Name.LocalName);
+    const AttrRawBytes: array of uint8 := AttrRawName.ToUtf8Bytes();
+    if AttrRawBytes.Length() > W.Budget.MaxNameBytes then
+      return Error(LimitErrorAt(W, 'Attribute name byte limit exceeded'));
+    end if;
+
+    if LinkedHashMap.Contains(SeenRaw, AttrRawName) then
+      return Error(WriteErrorAt(W, $"Duplicate attribute: {AttrRawName}"));
+    end if;
+
+    LinkedHashMap.Set(var SeenRaw, AttrRawName, true);
+    var BoundUri: string := '';
+    if Attr.Name.Prefix <> '' then
+      case LinkedHashMap.TryGet(NextNs, Attr.Name.Prefix) of
+        when Some(const U: string):
+          BoundUri := U;
+        when None:
+          return Error(
+            WriteErrorAt(W, $"Undeclared attribute namespace prefix: {Attr.Name.Prefix}")
+          );
+      end case;
+    end if;
+
+    if (Attr.Name.NamespaceUri <> '') and (Attr.Name.NamespaceUri <> BoundUri) then
+      return Error(
+        WriteErrorAt(W, $"Attribute namespace URI does not match bound prefix: {AttrRawName}")
+      );
+    end if;
+
+    const ExpKey: string := Names.ExpandedKey(BoundUri, Attr.Name.LocalName);
+    if LinkedHashMap.Contains(SeenExpanded, ExpKey) then
+      return Error(WriteErrorAt(W, $"Duplicate expanded attribute name: {Attr.Name.LocalName}"));
+    end if;
+
+    LinkedHashMap.Set(var SeenExpanded, ExpKey, true);
+    discard try ValidateValue(W, Attr.Value, 'Attribute value byte limit exceeded');
+    discard try AppendByte(var Stage, 32, Remaining, OutOffset);
+    discard try AppendRaw(var Stage, AttrRawBytes, Remaining, OutOffset);
+    discard try AppendRaw(var Stage, '="'.ToUtf8Bytes(), Remaining, OutOffset);
+    discard try AppendEscapedAttr(var Stage, Attr.Value.ToUtf8Bytes(), Remaining, OutOffset);
+    discard try AppendByte(var Stage, 34, Remaining, OutOffset);
+  end for;
+
+  discard try AppendByte(var Stage, 62, Remaining, OutOffset);
+  Bytes.AppendBytes(var W.Output, Bytes.Finish(Stage));
+  W.NsMap := NextNs;
+  ArrayList.Append(
+    var W.Stack,
+    OpenElement(RawName := RawName, Undo := ArrayList.Finish(UndoBuf))
+  );
+  W.SawRoot := true;
+  W.EventCount := W.EventCount + 1;
+  return Ok(true);
+end function;
+
+// Close the most recently opened element. On error, `W` remains unchanged.
+public function EndElement(var W: Writer): result of (boolean, Names.XmlError);
+begin
+  if ArrayList.Length(W.Stack) = 0 then
+    return Error(WriteErrorAt(W, 'No open element to close'));
+  end if;
+
+  if W.EventCount >= W.Budget.MaxEvents then
+    return Error(LimitErrorAt(W, 'Event count limit exceeded'));
+  end if;
+
+  const TopIdx: int64 := ArrayList.Length(W.Stack) - 1;
+  const Top: OpenElement := ArrayList.Get(W.Stack, TopIdx);
+  const OutOffset: int64 := Bytes.Length(W.Output);
+  const Remaining: int64 := W.Budget.MaxOutputBytes - OutOffset;
+  var Stage: Bytes.Buffer := Bytes.Empty();
+  discard try AppendRaw(var Stage, '</'.ToUtf8Bytes(), Remaining, OutOffset);
+  discard try AppendRaw(var Stage, Top.RawName.ToUtf8Bytes(), Remaining, OutOffset);
+  discard try AppendByte(var Stage, 62, Remaining, OutOffset);
+
+  const Popped: OpenElement := ArrayList.Pop(var W.Stack).Unwrap();
+  RestoreNamespaces(var W, Popped.Undo);
+  Bytes.AppendBytes(var W.Output, Bytes.Finish(Stage));
+  W.EventCount := W.EventCount + 1;
+  return Ok(true);
+end function;
+
+// Write escaped character data. Non-whitespace text outside the root element is rejected.
+public function Text(var W: Writer; Content: string): result of (boolean, Names.XmlError);
+begin
+  if W.EventCount >= W.Budget.MaxEvents then
+    return Error(LimitErrorAt(W, 'Event count limit exceeded'));
+  end if;
+
+  discard try ValidateValue(W, Content, 'Text byte limit exceeded');
+  const Raw: array of uint8 := Content.ToUtf8Bytes();
+  if ArrayList.Length(W.Stack) = 0 then
+    for B: uint8 in Raw do
+      if not Names.IsXmlWhitespace(cast B as int64) then
+        return Error(WriteErrorAt(W, 'Non-whitespace text not allowed outside root element'));
+      end if;
+    end for;
+  end if;
+
+  const OutOffset: int64 := Bytes.Length(W.Output);
+  const Remaining: int64 := W.Budget.MaxOutputBytes - OutOffset;
+  var Stage: Bytes.Buffer := Bytes.Empty();
+  discard try AppendEscapedText(var Stage, Raw, Remaining, OutOffset);
+  Bytes.AppendBytes(var W.Output, Bytes.Finish(Stage));
+  W.EventCount := W.EventCount + 1;
+  return Ok(true);
+end function;
+
+// Write an XML comment. Rejects `--` inside `Content` and a trailing `-`.
+public function Comment(var W: Writer; Content: string): result of (boolean, Names.XmlError);
+begin
+  if W.EventCount >= W.Budget.MaxEvents then
+    return Error(LimitErrorAt(W, 'Event count limit exceeded'));
+  end if;
+
+  discard try ValidateValue(W, Content, 'Comment byte limit exceeded');
+  const Raw: array of uint8 := Content.ToUtf8Bytes();
+  var PrevDash: boolean := false;
+  for B: uint8 in Raw do
+    if B = 45 then
+      if PrevDash then
+        return Error(WriteErrorAt(W, '-- is not allowed inside XML comment'));
+      end if;
+
+      PrevDash := true;
+    else
+      PrevDash := false;
+    end if;
+  end for;
+
+  if PrevDash then
+    return Error(WriteErrorAt(W, 'XML comment cannot end with -'));
+  end if;
+
+  const OutOffset: int64 := Bytes.Length(W.Output);
+  const Remaining: int64 := W.Budget.MaxOutputBytes - OutOffset;
+  var Stage: Bytes.Buffer := Bytes.Empty();
+  discard try AppendRaw(var Stage, '<!--'.ToUtf8Bytes(), Remaining, OutOffset);
+  discard try AppendRaw(var Stage, Raw, Remaining, OutOffset);
+  discard try AppendRaw(var Stage, '-->'.ToUtf8Bytes(), Remaining, OutOffset);
+  Bytes.AppendBytes(var W.Output, Bytes.Finish(Stage));
+  W.EventCount := W.EventCount + 1;
+  return Ok(true);
+end function;
+
+// Write an XML processing instruction. Rejects target `xml` and `?>` inside `Data`.
+public function ProcessingInstruction(
+  var W: Writer;
+  Target: string;
+  Data: string
+): result of (boolean, Names.XmlError);
+begin
+  if W.EventCount >= W.Budget.MaxEvents then
+    return Error(LimitErrorAt(W, 'Event count limit exceeded'));
+  end if;
+
+  if Target.ToUtf8Bytes().Length() > W.Budget.MaxNameBytes then
+    return Error(LimitErrorAt(W, 'PI target byte limit exceeded'));
+  end if;
+
+  if not Names.IsValidNCName(Target) then
+    return Error(WriteErrorAt(W, 'PI target must be a valid NCName'));
+  end if;
+
+  if Names.EqualsAsciiIgnoreCase(Target, 'xml') then
+    return Error(WriteErrorAt(W, 'PI target xml is reserved'));
+  end if;
+
+  discard try ValidateValue(W, Data, 'PI data byte limit exceeded');
+  const DataRaw: array of uint8 := Data.ToUtf8Bytes();
+  var PrevQuestion: boolean := false;
+  for B: uint8 in DataRaw do
+    if PrevQuestion and (B = 62) then
+      return Error(WriteErrorAt(W, '?> is not allowed inside PI data'));
+    end if;
+
+    PrevQuestion := B = 63;
+  end for;
+
+  const OutOffset: int64 := Bytes.Length(W.Output);
+  const Remaining: int64 := W.Budget.MaxOutputBytes - OutOffset;
+  var Stage: Bytes.Buffer := Bytes.Empty();
+  discard try AppendRaw(var Stage, '<?'.ToUtf8Bytes(), Remaining, OutOffset);
+  discard try AppendRaw(var Stage, Target.ToUtf8Bytes(), Remaining, OutOffset);
+  if DataRaw.Length() > 0 then
+    discard try AppendByte(var Stage, 32, Remaining, OutOffset);
+    discard try AppendRaw(var Stage, DataRaw, Remaining, OutOffset);
+  end if;
+
+  discard try AppendRaw(var Stage, '?>'.ToUtf8Bytes(), Remaining, OutOffset);
+  Bytes.AppendBytes(var W.Output, Bytes.Finish(Stage));
+  W.EventCount := W.EventCount + 1;
+  return Ok(true);
+end function;
+
+// Finish `W` and return the serialized UTF-8 XML bytes.
+public function Finish(W: Writer): result of (array of uint8, Names.XmlError);
+begin
+  if not W.SawRoot then
+    return Error(WriteErrorAt(W, 'XML document has no root element'));
+  end if;
+
+  if ArrayList.Length(W.Stack) > 0 then
+    return Error(WriteErrorAt(W, 'Unclosed XML element at end of document'));
+  end if;
+
+  return Ok(Bytes.Finish(W.Output));
+end function;
+
+// Serialize a complete sequence of XML events into UTF-8 bytes.
+public function WriteEvents(
+  Events: array of Names.Event;
+  Options: Names.WriteOptions
+): result of (array of uint8, Names.XmlError);
+begin
+  var W: Writer := try NewWriter(Options);
+  for Item: Names.Event in Events do
+    case Item of
+      when Names.Event.StartElement(const Name: Names.ExpandedName, const Attributes: array of Names.Attribute, const Namespaces: array of Names.NamespaceDecl):
+        discard try StartElement(var W, Name.Prefix, Name.LocalName, Attributes, Namespaces);
+      when Names.Event.EndElement(_):
+        discard try EndElement(var W);
+      when Names.Event.Text(const Content: string):
+        discard try Text(var W, Content);
+      when Names.Event.Comment(const Content: string):
+        discard try Comment(var W, Content);
+      when Names.Event.ProcessingInstruction(const Target: string, const Data: string):
+        discard try ProcessingInstruction(var W, Target, Data);
+    end case;
+  end for;
+
+  return Finish(W);
+end function;
+
+end unit;
+

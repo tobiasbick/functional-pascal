@@ -1,0 +1,1047 @@
+// [Documentation](../../../../../docs/pascal/std/encoding/yaml.md)
+
+unit Std.Encoding.Yaml.Scanner;
+
+uses Std.Text.Builder as Builder;
+uses Std.Text.Format as Format;
+uses Std.Text.Parse as ScalarParse;
+uses Std.Text.Utf8 as Utf8;
+
+// A YAML scalar, sequence of node indices, or string-keyed mapping with parallel keys and indices.
+public type YamlValue = enum
+  // YAML null value (`null`, `Null`, `NULL`, `~`, or empty value).
+  NullValue;
+  // YAML Boolean value (`true`, `True`, `TRUE`, `false`, `False`, `FALSE`).
+  BoolValue(Flag: boolean);
+  // YAML decimal signed 64-bit integer value.
+  IntValue(Number: int64);
+  // YAML finite IEEE-754 binary64 real value.
+  FloatValue(Number: float64);
+  // YAML UTF-8 string value.
+  StringValue(Text: string);
+  // YAML sequence referencing child nodes by arena index.
+  SequenceValue(Items: array of int64);
+  // YAML mapping with parallel string keys and child node indices.
+  MappingValue(Keys: array of string; Values: array of int64);
+end enum;
+
+// A YAML value paired with its zero-based byte offset and one-based line and column.
+public type YamlNode = record
+  // Zero-based byte offset in the source input.
+  public Offset: int64;
+  // One-based line number in the source input.
+  public Line: int64;
+  // One-based column number in the source input.
+  public Column: int64;
+  // Parsed or constructed YAML value at this node.
+  public Value: YamlValue;
+end record;
+
+// A YAML document arena whose node indices are local to that document.
+public type YamlDocument = record
+  // Node index of the document root.
+  public Root: int64;
+  // Arena storing every node in the document.
+  public Nodes: array of YamlNode;
+
+  // Return the node at Index in Self.
+  public function GetNode(Self: YamlDocument; Index: int64): YamlNode;
+  requires (Index >= 0) and (Index < Self.Nodes.Length());
+  begin
+    return Self.Nodes[Index];
+  end function;
+
+  // Return the total number of nodes in Self.
+  public function NodeCount(Self: YamlDocument): int64;
+  ensures (Count: int64): Count >= 0;
+  begin
+    return Self.Nodes.Length();
+  end function;
+end record;
+
+// Positive resource budgets enforced when reading or writing a YAML document.
+public type Limits = record
+  // Maximum input length in UTF-8 bytes.
+  public MaxInputBytes: int64 := 1048576;
+  // Maximum nesting depth for sequences and mappings.
+  public MaxDepth: int64 := 64;
+  // Maximum number of arena nodes in a document.
+  public MaxNodes: int64 := 16384;
+  // Maximum decoded string or key length in UTF-8 bytes.
+  public MaxStringBytes: int64 := 65536;
+  // Maximum number of items in a sequence or entries in a mapping.
+  public MaxEntries: int64 := 4096;
+  // Maximum output length in UTF-8 bytes when writing.
+  public MaxOutputBytes: int64 := 1048576;
+end record;
+
+// Options controlling YAML reading.
+public type ReadOptions = record
+  // Resource budgets enforced while parsing.
+  public Budget: Limits := Limits();
+end record;
+
+// Options controlling YAML writing.
+public type WriteOptions = record
+  // Resource budgets enforced while serializing.
+  public Budget: Limits := Limits();
+end record;
+
+// A YAML read or write failure with position, path, and diagnostic message.
+public type YamlError = error
+  // Reports a failure at zero-based Offset, one-based Line and Column, and logical Path.
+  Failure(Offset: int64; Line: int64; Column: int64; Path: string; Message: string);
+end error;
+
+// A source position with zero-based byte offset and one-based line and column.
+public type Position = record
+  // Zero-based byte offset.
+  public Offset: int64 := 0;
+  // One-based line number.
+  public Line: int64 := 1;
+  // One-based column number.
+  public Column: int64 := 1;
+end record;
+
+// A mutable byte cursor tracking line and column numbers across UTF-8 YAML input.
+public type Cursor = record
+  // Source input bytes.
+  public Source: array of uint8;
+  // Current zero-based byte offset.
+  public Offset: int64 := 0;
+  // Current one-based line number.
+  public Line: int64 := 1;
+  // Current one-based column number.
+  public Column: int64 := 1;
+end record;
+
+// Return the default positive resource limits.
+public function DefaultLimits(): Limits;
+ensures (Result: Limits): (Result.MaxInputBytes > 0) and (Result.MaxDepth > 0)
+  and (Result.MaxNodes > 0) and (Result.MaxStringBytes > 0) and (Result.MaxEntries > 0)
+  and (Result.MaxOutputBytes > 0);
+begin
+  return Limits();
+end function;
+
+// Return default YAML read options.
+public function DefaultReadOptions(): ReadOptions;
+begin
+  return ReadOptions(Budget := DefaultLimits());
+end function;
+
+// Return default YAML write options.
+public function DefaultWriteOptions(): WriteOptions;
+begin
+  return WriteOptions(Budget := DefaultLimits());
+end function;
+
+// Construct a YamlError at Pos for Path with Message.
+public function FailAt(Pos: Position; Path: string; Message: string): YamlError;
+begin
+  return YamlError.Failure(Pos.Offset, Pos.Line, Pos.Column, Path, Message);
+end function;
+
+// Capture the current position of State.
+public function CurrentPos(State: Cursor): Position;
+begin
+  return Position(Offset := State.Offset, Line := State.Line, Column := State.Column);
+end function;
+
+// Verify that every field in Budget is strictly positive.
+public function ValidateLimits(Budget: Limits; Path: string): result of (boolean, YamlError);
+begin
+  const Origin: Position := Position();
+  if Budget.MaxInputBytes <= 0 then
+    return Error(FailAt(Origin, Path, 'MaxInputBytes must be positive'));
+  elsif Budget.MaxDepth <= 0 then
+    return Error(FailAt(Origin, Path, 'MaxDepth must be positive'));
+  elsif Budget.MaxNodes <= 0 then
+    return Error(FailAt(Origin, Path, 'MaxNodes must be positive'));
+  elsif Budget.MaxStringBytes <= 0 then
+    return Error(FailAt(Origin, Path, 'MaxStringBytes must be positive'));
+  elsif Budget.MaxEntries <= 0 then
+    return Error(FailAt(Origin, Path, 'MaxEntries must be positive'));
+  elsif Budget.MaxOutputBytes <= 0 then
+    return Error(FailAt(Origin, Path, 'MaxOutputBytes must be positive'));
+  end if;
+
+  return Ok(true);
+end function;
+
+// Return the next byte at State as an integer, or -1 at end of input.
+public function PeekByte(State: Cursor): int64;
+begin
+  if State.Offset >= State.Source.Length() then
+    return -1;
+  end if;
+
+  return cast State.Source[State.Offset] as int64;
+end function;
+
+// Return the byte at State.Offset + Ahead, or -1 outside the input.
+public function PeekAhead(State: Cursor; Ahead: int64): int64;
+requires Ahead >= 0;
+begin
+  if (State.Offset + Ahead < 0) or (State.Offset + Ahead >= State.Source.Length()) then
+    return -1;
+  end if;
+
+  return cast State.Source[State.Offset + Ahead] as int64;
+end function;
+
+// Return true when Byte is LF (10) or CR (13).
+public function IsLineBreak(Byte: int64): boolean;
+begin
+  return (Byte = 10) or (Byte = 13);
+end function;
+
+// Return true when Byte is space (32) or horizontal tab (9).
+public function IsHorizontalSpace(Byte: int64): boolean;
+begin
+  return (Byte = 32) or (Byte = 9);
+end function;
+
+// Return true when Byte is EOF, horizontal whitespace, or a line break.
+public function IsSeparatorOrEnd(Byte: int64): boolean;
+begin
+  return (Byte < 0) or IsHorizontalSpace(Byte) or IsLineBreak(Byte);
+end function;
+
+// Return true when Byte is an ASCII decimal digit ('0'..'9').
+public function IsDigit(Byte: int64): boolean;
+begin
+  return (Byte >= 48) and (Byte <= 57);
+end function;
+
+// Return the numeric value of an ASCII hex digit, or -1 otherwise.
+public function HexDigit(Byte: int64): int64;
+begin
+  if (Byte >= 48) and (Byte <= 57) then
+    return Byte - 48;
+  elsif (Byte >= 65) and (Byte <= 70) then
+    return Byte - 55;
+  elsif (Byte >= 97) and (Byte <= 102) then
+    return Byte - 87;
+  end if;
+
+  return -1;
+end function;
+
+// Return the UTF-8 encoded byte length of a valid Unicode scalar code point.
+public function Utf8Width(CodePoint: int64): int64;
+requires (CodePoint >= 0) and (CodePoint <= $10FFFF);
+ensures (Width: int64): (Width >= 1) and (Width <= 4);
+begin
+  if CodePoint < $80 then
+    return 1;
+  elsif CodePoint < $800 then
+    return 2;
+  elsif CodePoint < $10000 then
+    return 3;
+  end if;
+
+  return 4;
+end function;
+
+// Validate that Bytes is well-formed UTF-8 and return the first failure position if not.
+public function ValidateUtf8(Bytes: array of uint8; Path: string): result of (boolean, YamlError);
+begin
+  case Utf8.Decode(Bytes) of
+    when Ok(_):
+      return Ok(true);
+    when Error(Utf8.DecodeError.InvalidSequence(const BadOffset: int64)):
+      return Error(
+        FailAt(PositionAtOffset(Bytes, BadOffset), Path, 'Invalid UTF-8 byte sequence')
+      );
+    when Error(Utf8.DecodeError.InvalidScalar(const BadOffset: int64)):
+      return Error(FailAt(PositionAtOffset(Bytes, BadOffset), Path, 'Invalid UTF-8 scalar'));
+  end case;
+end function;
+
+// Compute one-based line and column for BadOffset inside Bytes.
+function PositionAtOffset(Bytes: array of uint8; BadOffset: int64): Position;
+begin
+  var Offset: int64 := 0;
+  var Line: int64 := 1;
+  var Column: int64 := 1;
+  const Stop: int64 := if BadOffset < Bytes.Length() then
+    BadOffset
+  else
+    Bytes.Length()
+  end if;
+  while Offset < Stop do
+    const Byte: int64 := cast Bytes[Offset] as int64;
+    if Byte = 13 then
+      if (Offset + 1 < Stop) and (cast Bytes[Offset + 1] as int64 = 10) then
+        Offset := Offset + 2;
+      else
+        Offset := Offset + 1;
+      end if;
+
+      Line := Line + 1;
+      Column := 1;
+    elsif Byte = 10 then
+      Offset := Offset + 1;
+      Line := Line + 1;
+      Column := 1;
+    elsif Byte < 128 then
+      Offset := Offset + 1;
+      Column := Column + 1;
+    else
+      case Utf8.DecodeAt(Bytes, Offset) of
+        when Ok(const Sc: Utf8.Scalar):
+          Offset := Sc.NextOffset;
+          Column := Column + 1;
+        when Error(_):
+          break;
+      end case;
+    end if;
+  end while;
+
+  return Position(Offset := BadOffset, Line := Line, Column := Column);
+end function;
+
+// Consume one line break (CRLF, LF, or CR) at State.
+public procedure AdvanceLineBreak(var State: Cursor);
+begin
+  const Byte: int64 := PeekByte(State);
+  if Byte = 13 then
+    if PeekAhead(State, 1) = 10 then
+      State.Offset := State.Offset + 2;
+    else
+      State.Offset := State.Offset + 1;
+    end if;
+
+    State.Line := State.Line + 1;
+    State.Column := 1;
+  elsif Byte = 10 then
+    State.Offset := State.Offset + 1;
+    State.Line := State.Line + 1;
+    State.Column := 1;
+  end if;
+end procedure;
+
+// Advance State over one valid non-line-break scalar (ASCII or UTF-8).
+public procedure AdvanceChar(var State: Cursor);
+begin
+  const Byte: int64 := PeekByte(State);
+  if Byte < 0 then
+    return;
+  elsif IsLineBreak(Byte) then
+    AdvanceLineBreak(var State);
+    return;
+  elsif Byte < 128 then
+    State.Offset := State.Offset + 1;
+    State.Column := State.Column + 1;
+    return;
+  end if;
+
+  const Sc: Utf8.Scalar := Utf8.DecodeAt(State.Source, State.Offset).Unwrap();
+  State.Offset := Sc.NextOffset;
+  State.Column := State.Column + 1;
+end procedure;
+
+// Advance State past ASCII spaces and horizontal tabs.
+public procedure SkipHorizontal(var State: Cursor);
+begin
+  while IsHorizontalSpace(PeekByte(State)) do
+    State.Offset := State.Offset + 1;
+    State.Column := State.Column + 1;
+  end while;
+end procedure;
+
+// Advance State past a `#` comment up to (not including) the line break or EOF.
+public procedure SkipCommentText(var State: Cursor);
+begin
+  while (PeekByte(State) >= 0) and not IsLineBreak(PeekByte(State)) do
+    AdvanceChar(var State);
+  end while;
+end procedure;
+
+// Return true when State is at column 1 pointing at `---` followed by separator or EOF.
+public function IsDocStart(State: Cursor): boolean;
+begin
+  return (State.Column = 1) and (PeekByte(State) = 45) and (PeekAhead(State, 1) = 45)
+    and (PeekAhead(State, 2) = 45) and IsSeparatorOrEnd(PeekAhead(State, 3));
+end function;
+
+// Return true when State is at column 1 pointing at `...` followed by separator or EOF.
+public function IsDocEnd(State: Cursor): boolean;
+begin
+  return (State.Column = 1) and (PeekByte(State) = 46) and (PeekAhead(State, 1) = 46)
+    and (PeekAhead(State, 2) = 46) and IsSeparatorOrEnd(PeekAhead(State, 3));
+end function;
+
+// Consume a three-character document marker (`---` or `...`) at State.
+public procedure ConsumeMarker(var State: Cursor);
+begin
+  State.Offset := State.Offset + 3;
+  State.Column := State.Column + 3;
+end procedure;
+
+// Return true when State points at a YAML block sequence entry indicator `-`.
+public function IsSequenceEntry(State: Cursor): boolean;
+begin
+  return (PeekByte(State) = 45) and IsSeparatorOrEnd(PeekAhead(State, 1));
+end function;
+
+// Return true when State points at a block mapping value separator `:`.
+public function IsMappingColon(State: Cursor): boolean;
+begin
+  return (PeekByte(State) = 58) and IsSeparatorOrEnd(PeekAhead(State, 1));
+end function;
+
+// Return true when State points at a flow mapping value separator `:`.
+public function IsFlowMappingColon(State: Cursor): boolean;
+begin
+  const Byte: int64 := PeekByte(State);
+  if Byte <> 58 then
+    return false;
+  end if;
+
+  const Next: int64 := PeekAhead(State, 1);
+  return IsSeparatorOrEnd(Next) or (Next = 44) or (Next = 93) or (Next = 125);
+end function;
+
+// Return true when Text matches one of the YAML 1.2 null spellings.
+public function IsNullSpelling(Text: string): boolean;
+begin
+  return (Text = '') or (Text = 'null') or (Text = 'Null') or (Text = 'NULL') or (Text = '~');
+end function;
+
+// Return true when Text matches one of the YAML 1.2 Boolean spellings.
+public function IsBoolSpelling(Text: string): boolean;
+begin
+  return (Text = 'true') or (Text = 'True') or (Text = 'TRUE') or (Text = 'false')
+    or (Text = 'False') or (Text = 'FALSE');
+end function;
+
+// Return true when Text is an optional sign followed by one or more ASCII decimal digits.
+public function IsDecimalIntSpelling(Text: string): boolean;
+begin
+  const Bytes: array of uint8 := Text.ToUtf8Bytes();
+  const Size: int64 := Bytes.Length();
+  if Size = 0 then
+    return false;
+  end if;
+
+  var At: int64 := 0;
+  if (Bytes[0] = 43) or (Bytes[0] = 45) then
+    At := 1;
+  end if;
+
+  if At = Size then
+    return false;
+  end if;
+
+  while At < Size do
+    if not IsDigit(cast Bytes[At] as int64) then
+      return false;
+    end if;
+
+    At := At + 1;
+  end while;
+
+  return true;
+end function;
+
+// Return true when Text is an optional sign followed by a decimal fraction or exponent spelling.
+public function IsDecimalFloatSpelling(Text: string): boolean;
+begin
+  const Bytes: array of uint8 := Text.ToUtf8Bytes();
+  const Size: int64 := Bytes.Length();
+  if Size = 0 then
+    return false;
+  end if;
+
+  var At: int64 := 0;
+  if (Bytes[0] = 43) or (Bytes[0] = 45) then
+    At := 1;
+  end if;
+
+  var WholeDigits: int64 := 0;
+  while (At < Size) and IsDigit(cast Bytes[At] as int64) do
+    WholeDigits := WholeDigits + 1;
+    At := At + 1;
+  end while;
+
+  var HasDot: boolean := false;
+  var FracDigits: int64 := 0;
+  if (At < Size) and (Bytes[At] = 46) then
+    HasDot := true;
+    At := At + 1;
+    while (At < Size) and IsDigit(cast Bytes[At] as int64) do
+      FracDigits := FracDigits + 1;
+      At := At + 1;
+    end while;
+  end if;
+
+  if (WholeDigits = 0) and (FracDigits = 0) then
+    return false;
+  end if;
+
+  var HasExp: boolean := false;
+  if (At < Size) and ((Bytes[At] = 101) or (Bytes[At] = 69)) then
+    HasExp := true;
+    At := At + 1;
+    if (At < Size) and ((Bytes[At] = 43) or (Bytes[At] = 45)) then
+      At := At + 1;
+    end if;
+
+    const ExpStart: int64 := At;
+    while (At < Size) and IsDigit(cast Bytes[At] as int64) do
+      At := At + 1;
+    end while;
+
+    if At = ExpStart then
+      return false;
+    end if;
+  end if;
+
+  return (At = Size) and (HasDot or HasExp);
+end function;
+
+// Return true when Text matches YAML 1.2 infinity or NaN spellings (rejected for finite float64).
+public function IsSpecialFloatSpelling(Text: string): boolean;
+begin
+  return (Text = '.inf') or (Text = '.Inf') or (Text = '.INF') or (Text = '+.inf')
+    or (Text = '+.Inf') or (Text = '+.INF') or (Text = '-.inf') or (Text = '-.Inf')
+    or (Text = '-.INF') or (Text = '.nan') or (Text = '.NaN') or (Text = '.NAN');
+end function;
+
+// Classify an unquoted YAML plain scalar according to the strict YAML 1.2 subset.
+public function ClassifyPlainScalar(
+  Text: string;
+  Pos: Position;
+  Path: string
+): result of (YamlValue, YamlError);
+begin
+  if IsNullSpelling(Text) then
+    return Ok(YamlValue.NullValue);
+  elsif (Text = 'true') or (Text = 'True') or (Text = 'TRUE') then
+    return Ok(YamlValue.BoolValue(true));
+  elsif (Text = 'false') or (Text = 'False') or (Text = 'FALSE') then
+    return Ok(YamlValue.BoolValue(false));
+  elsif IsSpecialFloatSpelling(Text) then
+    return Error(FailAt(Pos, Path, 'Non-finite floating-point value is not supported: ' + Text));
+  elsif IsDecimalIntSpelling(Text) then
+    case ScalarParse.Int64(Text, Format.Radix.Decimal) of
+      when Ok(const Number: int64):
+        return Ok(YamlValue.IntValue(Number));
+      when Error(_):
+        return Error(FailAt(Pos, Path, 'Integer value out of range for int64: ' + Text));
+    end case;
+  elsif IsDecimalFloatSpelling(Text) then
+    case ScalarParse.Float64(Text) of
+      when Ok(const Number: float64):
+        if (Number <> Number) or (Number - Number <> 0.0) then
+          return Error(FailAt(Pos, Path, 'Floating-point value is not finite: ' + Text));
+        end if;
+
+        return Ok(YamlValue.FloatValue(Number));
+      when Error(_):
+        return Error(FailAt(Pos, Path, 'Floating-point value out of range or invalid: ' + Text));
+    end case;
+  end if;
+
+  return Ok(YamlValue.StringValue(Text));
+end function;
+
+// Append Text to Output after verifying that TotalBytes + byte length stays within MaxBytes.
+function AppendChecked(
+  var Output: Builder.Buffer;
+  var TotalBytes: int64;
+  Text: string;
+  MaxBytes: int64;
+  Pos: Position;
+  Path: string
+): result of (boolean, YamlError);
+begin
+  const Added: int64 := Text.ToUtf8Bytes().Length();
+  if Added > MaxBytes - TotalBytes then
+    return Error(FailAt(Pos, Path, 'String exceeds MaxStringBytes'));
+  end if;
+
+  TotalBytes := TotalBytes + Added;
+  Builder.Append(var Output, Text);
+  return Ok(true);
+end function;
+
+// Append one Unicode scalar code point after checking MaxBytes.
+function AppendScalarChecked(
+  var Output: Builder.Buffer;
+  var TotalBytes: int64;
+  CodePoint: int64;
+  MaxBytes: int64;
+  Pos: Position;
+  Path: string
+): result of (boolean, YamlError);
+begin
+  const Width: int64 := Utf8Width(CodePoint);
+  if Width > MaxBytes - TotalBytes then
+    return Error(FailAt(Pos, Path, 'String exceeds MaxStringBytes'));
+  end if;
+
+  TotalBytes := TotalBytes + Width;
+  Builder.Append(var Output, string.FromCodePoint(CodePoint));
+  return Ok(true);
+end function;
+
+// Read exactly Count ASCII hex digits and validate that the result is a Unicode scalar value.
+function ReadHexEscape(
+  var State: Cursor;
+  Count: int64;
+  EscPos: Position;
+  Path: string
+): result of (int64, YamlError);
+begin
+  var Value: int64 := 0;
+  for I: int64 := 1 to Count do
+    const Byte: int64 := PeekByte(State);
+    const Digit: int64 := HexDigit(Byte);
+    if Digit < 0 then
+      return Error(FailAt(EscPos, Path, 'Invalid hexadecimal escape in double-quoted string'));
+    end if;
+
+    Value := Value * 16 + Digit;
+    State.Offset := State.Offset + 1;
+    State.Column := State.Column + 1;
+  end for;
+
+  if (Value > $10FFFF) or ((Value >= $D800) and (Value <= $DFFF)) then
+    return Error(FailAt(EscPos, Path, 'Invalid Unicode scalar escape in double-quoted string'));
+  end if;
+
+  return Ok(Value);
+end function;
+
+// Fold one or more line breaks inside a quoted scalar according to YAML 1.2 rules.
+function FoldQuotedNewlines(
+  var State: Cursor;
+  var Output: Builder.Buffer;
+  var TotalBytes: int64;
+  MaxBytes: int64;
+  StartPos: Position;
+  Path: string
+): result of (boolean, YamlError);
+begin
+  var Breaks: int64 := 0;
+  while true do
+    if IsLineBreak(PeekByte(State)) then
+      Breaks := Breaks + 1;
+      AdvanceLineBreak(var State);
+    elsif IsHorizontalSpace(PeekByte(State)) then
+      SkipHorizontal(var State);
+    else
+      break;
+    end if;
+  end while;
+
+  if PeekByte(State) < 0 then
+    return Error(FailAt(StartPos, Path, 'Unterminated quoted string'));
+  end if;
+
+  if Breaks = 1 then
+    return AppendScalarChecked(var Output, var TotalBytes, 32, MaxBytes, StartPos, Path);
+  end if;
+
+  for I: int64 := 1 to Breaks - 1 do
+    discard try AppendScalarChecked(var Output, var TotalBytes, 10, MaxBytes, StartPos, Path);
+  end for;
+
+  return Ok(true);
+end function;
+
+// Scan a YAML 1.2 double-quoted scalar starting at State, enforcing MaxBytes before expansion.
+public function ScanDoubleQuoted(
+  var State: Cursor;
+  MaxBytes: int64;
+  Path: string
+): result of (string, YamlError);
+requires (PeekByte(State) = 34) and (MaxBytes > 0);
+begin
+  const StartPos: Position := CurrentPos(State);
+  State.Offset := State.Offset + 1;
+  State.Column := State.Column + 1;
+
+  var Output: Builder.Buffer := Builder.Empty();
+  var TotalBytes: int64 := 0;
+  var PendingSpaces: Builder.Buffer := Builder.Empty();
+  var PendingBytes: int64 := 0;
+
+  while true do
+    const Byte: int64 := PeekByte(State);
+    if Byte < 0 then
+      return Error(FailAt(StartPos, Path, 'Unterminated double-quoted string'));
+    elsif Byte = 34 then
+      if PendingBytes > 0 then
+        discard try AppendChecked(
+          var Output,
+          var TotalBytes,
+          Builder.Finish(PendingSpaces),
+          MaxBytes,
+          CurrentPos(State),
+          Path
+        );
+      end if;
+
+      State.Offset := State.Offset + 1;
+      State.Column := State.Column + 1;
+      return Ok(Builder.Finish(Output));
+    elsif IsLineBreak(Byte) then
+      PendingSpaces := Builder.Empty();
+      PendingBytes := 0;
+      discard try FoldQuotedNewlines(
+        var State,
+        var Output,
+        var TotalBytes,
+        MaxBytes,
+        StartPos,
+        Path
+      );
+    elsif IsHorizontalSpace(Byte) then
+      if PendingBytes + 1 > MaxBytes - TotalBytes then
+        return Error(FailAt(CurrentPos(State), Path, 'String exceeds MaxStringBytes'));
+      end if;
+
+      Builder.Append(var PendingSpaces, string.FromCodePoint(Byte));
+      PendingBytes := PendingBytes + 1;
+      State.Offset := State.Offset + 1;
+      State.Column := State.Column + 1;
+    elsif Byte = 92 then
+      if PendingBytes > 0 then
+        discard try AppendChecked(
+          var Output,
+          var TotalBytes,
+          Builder.Finish(PendingSpaces),
+          MaxBytes,
+          CurrentPos(State),
+          Path
+        );
+        PendingSpaces := Builder.Empty();
+        PendingBytes := 0;
+      end if;
+
+      const EscPos: Position := CurrentPos(State);
+      State.Offset := State.Offset + 1;
+      State.Column := State.Column + 1;
+      const Next: int64 := PeekByte(State);
+      if Next < 0 then
+        return Error(FailAt(EscPos, Path, 'Unterminated escape in double-quoted string'));
+      elsif IsLineBreak(Next) then
+        AdvanceLineBreak(var State);
+        SkipHorizontal(var State);
+      else
+        State.Offset := State.Offset + 1;
+        State.Column := State.Column + 1;
+        var CodePoint: int64 := -1;
+        if Next = 48 then
+          CodePoint := 0;
+        elsif Next = 97 then
+          CodePoint := 7;
+        elsif Next = 98 then
+          CodePoint := 8;
+        elsif (Next = 116) or (Next = 9) then
+          CodePoint := 9;
+        elsif Next = 110 then
+          CodePoint := 10;
+        elsif Next = 118 then
+          CodePoint := 11;
+        elsif Next = 102 then
+          CodePoint := 12;
+        elsif Next = 114 then
+          CodePoint := 13;
+        elsif Next = 101 then
+          CodePoint := 27;
+        elsif Next = 32 then
+          CodePoint := 32;
+        elsif Next = 34 then
+          CodePoint := 34;
+        elsif Next = 47 then
+          CodePoint := 47;
+        elsif Next = 92 then
+          CodePoint := 92;
+        elsif Next = 78 then
+          CodePoint := $85;
+        elsif Next = 95 then
+          CodePoint := $A0;
+        elsif Next = 76 then
+          CodePoint := $2028;
+        elsif Next = 80 then
+          CodePoint := $2029;
+        elsif Next = 120 then
+          CodePoint := try ReadHexEscape(var State, 2, EscPos, Path);
+        elsif Next = 117 then
+          CodePoint := try ReadHexEscape(var State, 4, EscPos, Path);
+        elsif Next = 85 then
+          CodePoint := try ReadHexEscape(var State, 8, EscPos, Path);
+        else
+          return Error(FailAt(EscPos, Path, 'Unsupported escape sequence in double-quoted string'));
+        end if;
+
+        discard try AppendScalarChecked(
+          var Output,
+          var TotalBytes,
+          CodePoint,
+          MaxBytes,
+          EscPos,
+          Path
+        );
+      end if;
+    else
+      if PendingBytes > 0 then
+        discard try AppendChecked(
+          var Output,
+          var TotalBytes,
+          Builder.Finish(PendingSpaces),
+          MaxBytes,
+          CurrentPos(State),
+          Path
+        );
+        PendingSpaces := Builder.Empty();
+        PendingBytes := 0;
+      end if;
+
+      const ChunkStart: int64 := State.Offset;
+      const ChunkPos: Position := CurrentPos(State);
+      while true do
+        const Cur: int64 := PeekByte(State);
+        if (Cur < 0) or (Cur = 34) or (Cur = 92) or IsLineBreak(Cur) or IsHorizontalSpace(Cur) then
+          break;
+        end if;
+
+        const Width: int64 := if Cur < 128 then
+          1
+        else
+          Utf8.DecodeAt(State.Source, State.Offset).Unwrap().NextOffset - State.Offset
+        end if;
+        if TotalBytes + (State.Offset - ChunkStart) + Width > MaxBytes then
+          return Error(FailAt(CurrentPos(State), Path, 'String exceeds MaxStringBytes'));
+        end if;
+
+        AdvanceChar(var State);
+      end while;
+
+      const SliceLen: int64 := State.Offset - ChunkStart;
+      if SliceLen > 0 then
+        const Chunk: string := Utf8.DecodeSlice(State.Source, ChunkStart, SliceLen).Unwrap();
+        discard try AppendChecked(var Output, var TotalBytes, Chunk, MaxBytes, ChunkPos, Path);
+      end if;
+    end if;
+  end while;
+end function;
+
+// Scan a YAML 1.2 single-quoted scalar starting at State, enforcing MaxBytes before expansion.
+public function ScanSingleQuoted(
+  var State: Cursor;
+  MaxBytes: int64;
+  Path: string
+): result of (string, YamlError);
+requires (PeekByte(State) = 39) and (MaxBytes > 0);
+begin
+  const StartPos: Position := CurrentPos(State);
+  State.Offset := State.Offset + 1;
+  State.Column := State.Column + 1;
+
+  var Output: Builder.Buffer := Builder.Empty();
+  var TotalBytes: int64 := 0;
+  var PendingSpaces: Builder.Buffer := Builder.Empty();
+  var PendingBytes: int64 := 0;
+
+  while true do
+    const Byte: int64 := PeekByte(State);
+    if Byte < 0 then
+      return Error(FailAt(StartPos, Path, 'Unterminated single-quoted string'));
+    elsif Byte = 39 then
+      if PeekAhead(State, 1) = 39 then
+        if PendingBytes > 0 then
+          discard try AppendChecked(
+            var Output,
+            var TotalBytes,
+            Builder.Finish(PendingSpaces),
+            MaxBytes,
+            CurrentPos(State),
+            Path
+          );
+          PendingSpaces := Builder.Empty();
+          PendingBytes := 0;
+        end if;
+
+        discard try AppendScalarChecked(
+          var Output,
+          var TotalBytes,
+          39,
+          MaxBytes,
+          CurrentPos(State),
+          Path
+        );
+        State.Offset := State.Offset + 2;
+        State.Column := State.Column + 2;
+      else
+        if PendingBytes > 0 then
+          discard try AppendChecked(
+            var Output,
+            var TotalBytes,
+            Builder.Finish(PendingSpaces),
+            MaxBytes,
+            CurrentPos(State),
+            Path
+          );
+        end if;
+
+        State.Offset := State.Offset + 1;
+        State.Column := State.Column + 1;
+        return Ok(Builder.Finish(Output));
+      end if;
+    elsif IsLineBreak(Byte) then
+      PendingSpaces := Builder.Empty();
+      PendingBytes := 0;
+      discard try FoldQuotedNewlines(
+        var State,
+        var Output,
+        var TotalBytes,
+        MaxBytes,
+        StartPos,
+        Path
+      );
+    elsif IsHorizontalSpace(Byte) then
+      if PendingBytes + 1 > MaxBytes - TotalBytes then
+        return Error(FailAt(CurrentPos(State), Path, 'String exceeds MaxStringBytes'));
+      end if;
+
+      Builder.Append(var PendingSpaces, string.FromCodePoint(Byte));
+      PendingBytes := PendingBytes + 1;
+      State.Offset := State.Offset + 1;
+      State.Column := State.Column + 1;
+    else
+      if PendingBytes > 0 then
+        discard try AppendChecked(
+          var Output,
+          var TotalBytes,
+          Builder.Finish(PendingSpaces),
+          MaxBytes,
+          CurrentPos(State),
+          Path
+        );
+        PendingSpaces := Builder.Empty();
+        PendingBytes := 0;
+      end if;
+
+      const ChunkStart: int64 := State.Offset;
+      const ChunkPos: Position := CurrentPos(State);
+      while true do
+        const Cur: int64 := PeekByte(State);
+        if (Cur < 0) or (Cur = 39) or IsLineBreak(Cur) or IsHorizontalSpace(Cur) then
+          break;
+        end if;
+
+        const Width: int64 := if Cur < 128 then
+          1
+        else
+          Utf8.DecodeAt(State.Source, State.Offset).Unwrap().NextOffset - State.Offset
+        end if;
+        if TotalBytes + (State.Offset - ChunkStart) + Width > MaxBytes then
+          return Error(FailAt(CurrentPos(State), Path, 'String exceeds MaxStringBytes'));
+        end if;
+
+        AdvanceChar(var State);
+      end while;
+
+      const SliceLen: int64 := State.Offset - ChunkStart;
+      if SliceLen > 0 then
+        const Chunk: string := Utf8.DecodeSlice(State.Source, ChunkStart, SliceLen).Unwrap();
+        discard try AppendChecked(var Output, var TotalBytes, Chunk, MaxBytes, ChunkPos, Path);
+      end if;
+    end if;
+  end while;
+end function;
+
+// Scan an unquoted plain scalar on the current line up to a YAML indicator, comment, or line break.
+public function ScanPlainScalar(
+  var State: Cursor;
+  InFlow: boolean;
+  MaxBytes: int64;
+  Path: string
+): result of (string, YamlError);
+requires MaxBytes > 0;
+begin
+  const StartOffset: int64 := State.Offset;
+  const StartPos: Position := CurrentPos(State);
+  var LastNonSpaceEnd: int64 := StartOffset;
+  var PrevWasSpace: boolean := false;
+
+  while true do
+    const Byte: int64 := PeekByte(State);
+    if (Byte < 0) or IsLineBreak(Byte) then
+      break;
+    elsif (Byte = 35) and PrevWasSpace then
+      break;
+    elsif InFlow and ((Byte = 44) or (Byte = 91) or (Byte = 93) or (Byte = 123) or (Byte =
+      125))
+    then
+      break;
+    elsif (Byte = 58) and ((not InFlow and IsMappingColon(
+      State
+    )) or (InFlow and IsFlowMappingColon(State)))
+    then
+      break;
+    elsif IsHorizontalSpace(Byte) then
+      PrevWasSpace := true;
+      State.Offset := State.Offset + 1;
+      State.Column := State.Column + 1;
+    else
+      PrevWasSpace := false;
+      const Width: int64 := if Byte < 128 then
+        1
+      else
+        Utf8.DecodeAt(State.Source, State.Offset).Unwrap().NextOffset - State.Offset
+      end if;
+      if (State.Offset - StartOffset) + Width > MaxBytes then
+        return Error(FailAt(StartPos, Path, 'String exceeds MaxStringBytes'));
+      end if;
+
+      AdvanceChar(var State);
+      LastNonSpaceEnd := State.Offset;
+    end if;
+  end while;
+
+  const Len: int64 := LastNonSpaceEnd - StartOffset;
+  if Len = 0 then
+    return Ok('');
+  end if;
+
+  return Ok(Utf8.DecodeSlice(State.Source, StartOffset, Len).Unwrap());
+end function;
+
+// Reject unsupported YAML indicator characters at the start of a node.
+public function RejectUnsupportedStarter(
+  State: Cursor;
+  Path: string
+): result of (boolean, YamlError);
+begin
+  const Byte: int64 := PeekByte(State);
+  const Pos: Position := CurrentPos(State);
+  if Byte = 38 then
+    return Error(FailAt(Pos, Path, 'YAML anchors (&) are not supported'));
+  elsif Byte = 42 then
+    return Error(FailAt(Pos, Path, 'YAML aliases (*) are not supported'));
+  elsif Byte = 33 then
+    return Error(FailAt(Pos, Path, 'YAML explicit tags (!) are not supported'));
+  elsif Byte = 37 then
+    return Error(FailAt(Pos, Path, 'YAML directives (%) are not supported'));
+  elsif (Byte = 124) or (Byte = 62) then
+    return Error(FailAt(Pos, Path, 'YAML block scalars (| and >) are not supported'));
+  elsif (Byte = 64) or (Byte = 96) then
+    return Error(FailAt(Pos, Path, 'Reserved YAML indicator character is not supported'));
+  elsif Byte = 63 then
+    if IsSeparatorOrEnd(PeekAhead(State, 1)) then
+      return Error(FailAt(Pos, Path, 'Explicit YAML mapping keys (?) are not supported'));
+    end if;
+  end if;
+
+  return Ok(true);
+end function;
+
+end unit;
+

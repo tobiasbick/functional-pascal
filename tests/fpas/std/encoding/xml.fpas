@@ -1,0 +1,548 @@
+// [Documentation](../../../../docs/pascal/std/encoding/xml.md)
+
+unit Tests.Fpas.Std.Encoding.Xml;
+
+uses Std.Collections.ArrayList as ArrayList;
+uses Std.Encoding.Xml as Xml;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Text.Utf8 as Utf8;
+
+function StrOfBytes(Raw: array of uint8): string;
+begin
+  return Utf8.Decode(Raw).Unwrap();
+end function;
+
+function ReadAllOneShot(Text: string): result of (array of Xml.Event, Xml.XmlError);
+begin
+  return Xml.ReadEvents(Text.ToUtf8Bytes(), Xml.DefaultReadOptions());
+end function;
+
+function ReadAllByteByByte(
+  Input: array of uint8;
+  Options: Xml.ReadOptions
+): result of (array of Xml.Event, Xml.XmlError);
+begin
+  var R: Xml.Reader := try Xml.NewReader(Options);
+  var All: ArrayList.Buffer of Xml.Event := ArrayList.Empty();
+  for I: int64 := 0 to Input.Length() - 1 do
+    const Batch: array of Xml.Event := try Xml.Feed(var R, [Input[I]]);
+    const At: int64 := ArrayList.Length(All);
+    ArrayList.InsertAll(var All, At, Batch);
+  end for;
+
+  const Tail: array of Xml.Event := try Xml.FinishReader(var R);
+  const TailAt: int64 := ArrayList.Length(All);
+  ArrayList.InsertAll(var All, TailAt, Tail);
+  return Ok(ArrayList.Finish(All));
+end function;
+
+function IsMalformed(Res: result of (array of Xml.Event, Xml.XmlError)): boolean;
+begin
+  case Res of
+    when Error(Xml.XmlError.Malformed(_, _, _, _)):
+      return true;
+    when Error(_), Ok(_):
+      return false;
+  end case;
+end function;
+
+function IsUnsupported(Res: result of (array of Xml.Event, Xml.XmlError)): boolean;
+begin
+  case Res of
+    when Error(Xml.XmlError.Unsupported(_, _, _, _)):
+      return true;
+    when Error(_), Ok(_):
+      return false;
+  end case;
+end function;
+
+function IsLimitExceeded(Res: result of (array of Xml.Event, Xml.XmlError)): boolean;
+begin
+  case Res of
+    when Error(Xml.XmlError.LimitExceeded(_, _, _, _)):
+      return true;
+    when Error(_), Ok(_):
+      return false;
+  end case;
+end function;
+
+function IsClosed(Res: result of (array of Xml.Event, Xml.XmlError)): boolean;
+begin
+  case Res of
+    when Error(Xml.XmlError.Closed(_, _, _, _)):
+      return true;
+    when Error(_), Ok(_):
+      return false;
+  end case;
+end function;
+
+function ErrorLine(Err: Xml.XmlError): int64;
+begin
+  case Err of
+    when Xml.XmlError.Malformed(_, const Line: int64, _, _):
+      return Line;
+    when Xml.XmlError.LimitExceeded(_, const Line: int64, _, _):
+      return Line;
+    when Xml.XmlError.Unsupported(_, const Line: int64, _, _):
+      return Line;
+    when Xml.XmlError.Closed(_, const Line: int64, _, _):
+      return Line;
+  end case;
+end function;
+
+function ErrorColumn(Err: Xml.XmlError): int64;
+begin
+  case Err of
+    when Xml.XmlError.Malformed(_, _, const Column: int64, _):
+      return Column;
+    when Xml.XmlError.LimitExceeded(_, _, const Column: int64, _):
+      return Column;
+    when Xml.XmlError.Unsupported(_, _, const Column: int64, _):
+      return Column;
+    when Xml.XmlError.Closed(_, _, const Column: int64, _):
+      return Column;
+  end case;
+end function;
+
+function ErrorOffset(Err: Xml.XmlError): int64;
+begin
+  case Err of
+    when Xml.XmlError.Malformed(const Offset: int64, _, _, _):
+      return Offset;
+    when Xml.XmlError.LimitExceeded(const Offset: int64, _, _, _):
+      return Offset;
+    when Xml.XmlError.Unsupported(const Offset: int64, _, _, _):
+      return Offset;
+    when Xml.XmlError.Closed(const Offset: int64, _, _, _):
+      return Offset;
+  end case;
+end function;
+
+function ExpandedNamesEqual(A: Xml.ExpandedName; B: Xml.ExpandedName): boolean;
+begin
+  return (A.NamespaceUri = B.NamespaceUri) and (A.LocalName = B.LocalName) and (A.Prefix =
+    B.Prefix);
+end function;
+
+procedure AssertEventsMatch(Expected: array of Xml.Event; Actual: array of Xml.Event);
+begin
+  Assert.Equal(Expected.Length(), Actual.Length());
+  for I: int64 := 0 to Expected.Length() - 1 do
+    case Expected[I] of
+      when Xml.Event.StartElement(const EName: Xml.ExpandedName, const EAttrs: array of Xml.Attribute, const ENs: array of Xml.NamespaceDecl):
+        case Actual[I] of
+          when Xml.Event.StartElement(const AName: Xml.ExpandedName, const AAttrs: array of Xml.Attribute, const ANs: array of Xml.NamespaceDecl):
+            Assert.IsTrue(ExpandedNamesEqual(EName, AName));
+            Assert.Equal(EAttrs.Length(), AAttrs.Length());
+            for J: int64 := 0 to EAttrs.Length() - 1 do
+              Assert.IsTrue(ExpandedNamesEqual(EAttrs[J].Name, AAttrs[J].Name));
+              Assert.Equal(EAttrs[J].Value, AAttrs[J].Value);
+            end for;
+
+            Assert.Equal(ENs.Length(), ANs.Length());
+            for J: int64 := 0 to ENs.Length() - 1 do
+              Assert.Equal(ENs[J].Prefix, ANs[J].Prefix);
+              Assert.Equal(ENs[J].Uri, ANs[J].Uri);
+            end for;
+          when Xml.Event.EndElement(_), Xml.Event.Text(_), Xml.Event.Comment(_), Xml.Event.ProcessingInstruction(_, _):
+            Assert.Fail('Expected StartElement event');
+        end case;
+      when Xml.Event.EndElement(const EName: Xml.ExpandedName):
+        case Actual[I] of
+          when Xml.Event.EndElement(const AName: Xml.ExpandedName):
+            Assert.IsTrue(ExpandedNamesEqual(EName, AName));
+          when Xml.Event.StartElement(_, _, _), Xml.Event.Text(_), Xml.Event.Comment(_), Xml.Event.ProcessingInstruction(_, _):
+            Assert.Fail('Expected EndElement event');
+        end case;
+      when Xml.Event.Text(const EText: string):
+        case Actual[I] of
+          when Xml.Event.Text(const AText: string):
+            Assert.Equal(EText, AText);
+          when Xml.Event.StartElement(_, _, _), Xml.Event.EndElement(_), Xml.Event.Comment(_), Xml.Event.ProcessingInstruction(_, _):
+            Assert.Fail('Expected Text event');
+        end case;
+      when Xml.Event.Comment(const EText: string):
+        case Actual[I] of
+          when Xml.Event.Comment(const AText: string):
+            Assert.Equal(EText, AText);
+          when Xml.Event.StartElement(_, _, _), Xml.Event.EndElement(_), Xml.Event.Text(_), Xml.Event.ProcessingInstruction(_, _):
+            Assert.Fail('Expected Comment event');
+        end case;
+      when Xml.Event.ProcessingInstruction(const ETarget: string, const EData: string):
+        case Actual[I] of
+          when Xml.Event.ProcessingInstruction(const ATarget: string, const AData: string):
+            Assert.Equal(ETarget, ATarget);
+            Assert.Equal(EData, AData);
+          when Xml.Event.StartElement(_, _, _), Xml.Event.EndElement(_), Xml.Event.Text(_), Xml.Event.Comment(_):
+            Assert.Fail('Expected ProcessingInstruction event');
+        end case;
+    end case;
+  end for;
+end procedure;
+
+@Test.Fact
+procedure ParsesBasicDocumentAndStreamingMatches();
+begin
+  const Doc: string := '<?xml version="1.0" encoding="utf-8" standalone="yes"?>' +
+    '<?xml-stylesheet type="text/xsl" href="a.xsl"?>' +
+    '<!-- lead --><!-- - --><!---->' +
+    '<root a="1&amp;2" b=''&lt;&gt;&quot;&apos;''>' +
+    'hi &amp; &#65; &#x42; &#x1F600; <![CDATA[<raw>]]]>&gt;' +
+    '<?pi data??></root><!-- tail -->';
+  const OneShot: array of Xml.Event := ReadAllOneShot(Doc).Unwrap();
+  const Streamed: array of Xml.Event := ReadAllByteByByte(
+    Doc.ToUtf8Bytes(),
+    Xml.DefaultReadOptions()
+  ).Unwrap();
+  AssertEventsMatch(OneShot, Streamed);
+  Assert.Equal(9, OneShot.Length());
+
+  case OneShot[0] of
+    when Xml.Event.ProcessingInstruction(const Target: string, const Data: string):
+      Assert.Equal('xml-stylesheet', Target);
+      Assert.Equal('type="text/xsl" href="a.xsl"', Data);
+    when Xml.Event.StartElement(_, _, _), Xml.Event.EndElement(_), Xml.Event.Text(_), Xml.Event.Comment(_):
+      Assert.Fail('Expected stylesheet PI');
+  end case;
+
+  case OneShot[4] of
+    when Xml.Event.StartElement(const Name: Xml.ExpandedName, const Attrs: array of Xml.Attribute, _):
+      Assert.Equal('root', Name.LocalName);
+      Assert.Equal('', Name.NamespaceUri);
+      Assert.Equal('1&2', Attrs[0].Value);
+      Assert.Equal('<>"''', Attrs[1].Value);
+    when Xml.Event.EndElement(_), Xml.Event.Text(_), Xml.Event.Comment(_), Xml.Event.ProcessingInstruction(_, _):
+      Assert.Fail('Expected root StartElement');
+  end case;
+
+  case OneShot[5] of
+    when Xml.Event.Text(const Content: string):
+      Assert.Equal('hi & A B 😀 <raw>]>', Content);
+    when Xml.Event.StartElement(_, _, _), Xml.Event.EndElement(_), Xml.Event.Comment(_), Xml.Event.ProcessingInstruction(_, _):
+      Assert.Fail('Expected text event');
+  end case;
+
+  case OneShot[6] of
+    when Xml.Event.ProcessingInstruction(const Target: string, const Data: string):
+      Assert.Equal('pi', Target);
+      Assert.Equal('data?', Data);
+    when Xml.Event.StartElement(_, _, _), Xml.Event.EndElement(_), Xml.Event.Text(_), Xml.Event.Comment(_):
+      Assert.Fail('Expected pi event');
+  end case;
+end procedure;
+
+@Test.Fact
+procedure HandlesBomAndLineEndingAndAttributeNormalization();
+begin
+  const BomBytes: array of uint8 := [cast $EF as uint8, cast $BB as uint8, cast $BF as uint8];
+  const TabCrLf: string := StrOfBytes([9, 13, 10]);
+  const CrLf: string := StrOfBytes([13, 10]);
+  const Cr: string := StrOfBytes([13]);
+  const Lf: string := StrOfBytes([10]);
+  const Tab: string := StrOfBytes([9]);
+  const Body: string := '<?xml version="1.0" encoding="UTF-8"?>' +
+    '<r a="x' + TabCrLf + 'y" b="&#9;&#10;&#13;">' +
+    'line1' + CrLf + 'line2' + Cr + 'line3&#13;raw</r>';
+  const Input: array of uint8 := BomBytes + Body.ToUtf8Bytes();
+  const Events: array of Xml.Event := ReadAllByteByByte(Input, Xml.DefaultReadOptions()).Unwrap();
+  AssertEventsMatch(Xml.ReadEvents(Input, Xml.DefaultReadOptions()).Unwrap(), Events);
+
+  case Events[0] of
+    when Xml.Event.StartElement(_, const Attrs: array of Xml.Attribute, _):
+      Assert.Equal('x  y', Attrs[0].Value);
+      Assert.Equal(Tab + Lf + Cr, Attrs[1].Value);
+    when Xml.Event.EndElement(_), Xml.Event.Text(_), Xml.Event.Comment(_), Xml.Event.ProcessingInstruction(_, _):
+      Assert.Fail('Expected StartElement');
+  end case;
+
+  case Events[1] of
+    when Xml.Event.Text(const Content: string):
+      Assert.Equal('line1' + Lf + 'line2' + Lf + 'line3' + Cr + 'raw', Content);
+    when Xml.Event.StartElement(_, _, _), Xml.Event.EndElement(_), Xml.Event.Comment(_), Xml.Event.ProcessingInstruction(_, _):
+      Assert.Fail('Expected Text');
+  end case;
+end procedure;
+
+@Test.Fact
+procedure TracksNamespacesShadowingUnbindingAndXmlPrefix();
+begin
+  const Doc: string := '<root attr="plain" xml:lang="en" p:late="1" xmlns="urn:def" xmlns:p="urn:p1">' +
+    '<child xmlns="urn:def2" xmlns:p="urn:p2" p:a="v">' +
+    '<empty xmlns=""/>' +
+    '</child>' +
+    '<p:after/>' +
+    '</root>';
+  const Events: array of Xml.Event := ReadAllByteByByte(
+    Doc.ToUtf8Bytes(),
+    Xml.DefaultReadOptions()
+  ).Unwrap();
+
+  case Events[0] of
+    when Xml.Event.StartElement(const Name: Xml.ExpandedName, const Attrs: array of Xml.Attribute, _):
+      Assert.Equal('urn:def', Name.NamespaceUri);
+      Assert.Equal('', Name.Prefix);
+      // Default namespace must NOT apply to unprefixed attributes.
+      Assert.Equal('', Attrs[0].Name.NamespaceUri);
+      Assert.Equal('attr', Attrs[0].Name.LocalName);
+      // Pre-bound xml prefix.
+      Assert.Equal(Xml.XmlNamespaceUri, Attrs[1].Name.NamespaceUri);
+      Assert.Equal('lang', Attrs[1].Name.LocalName);
+      Assert.Equal('xml', Attrs[1].Name.Prefix);
+      // Attribute declared before xmlns:p.
+      Assert.Equal('urn:p1', Attrs[2].Name.NamespaceUri);
+      Assert.Equal('late', Attrs[2].Name.LocalName);
+    when Xml.Event.EndElement(_), Xml.Event.Text(_), Xml.Event.Comment(_), Xml.Event.ProcessingInstruction(_, _):
+      Assert.Fail('Expected root StartElement');
+  end case;
+
+  case Events[1] of
+    when Xml.Event.StartElement(const Name: Xml.ExpandedName, const Attrs: array of Xml.Attribute, _):
+      Assert.Equal('urn:def2', Name.NamespaceUri);
+      Assert.Equal('urn:p2', Attrs[0].Name.NamespaceUri);
+    when Xml.Event.EndElement(_), Xml.Event.Text(_), Xml.Event.Comment(_), Xml.Event.ProcessingInstruction(_, _):
+      Assert.Fail('Expected child StartElement');
+  end case;
+
+  case Events[2] of
+    when Xml.Event.StartElement(const Name: Xml.ExpandedName, _, _):
+      Assert.Equal('', Name.NamespaceUri);
+      Assert.Equal('empty', Name.LocalName);
+    when Xml.Event.EndElement(_), Xml.Event.Text(_), Xml.Event.Comment(_), Xml.Event.ProcessingInstruction(_, _):
+      Assert.Fail('Expected empty StartElement');
+  end case;
+
+  case Events[5] of
+    when Xml.Event.StartElement(const Name: Xml.ExpandedName, _, _):
+      Assert.Equal('urn:p1', Name.NamespaceUri);
+      Assert.Equal('after', Name.LocalName);
+    when Xml.Event.EndElement(_), Xml.Event.Text(_), Xml.Event.Comment(_), Xml.Event.ProcessingInstruction(_, _):
+      Assert.Fail('Expected p:after StartElement');
+  end case;
+end procedure;
+
+@Test.Fact
+procedure RejectsDtdAndEntityDeclarationsBeforeExpansion();
+begin
+  Assert.IsTrue(IsUnsupported(ReadAllOneShot('<!DOCTYPE r><r/>')));
+  Assert.IsTrue(IsUnsupported(ReadAllOneShot('<!ENTITY e "x"><r/>')));
+  Assert.IsTrue(IsUnsupported(ReadAllOneShot('<!ELEMENT r EMPTY><r/>')));
+  Assert.IsTrue(IsUnsupported(ReadAllOneShot('<!ATTLIST r a CDATA #IMPLIED><r/>')));
+  Assert.IsTrue(IsUnsupported(ReadAllOneShot('<!NOTATION n SYSTEM "u"><r/>')));
+  Assert.IsTrue(
+    IsUnsupported(
+      ReadAllByteByByte('<!DOCTYPE r [<!ENTITY a "boom">]>'.ToUtf8Bytes(), Xml.DefaultReadOptions())
+    )
+  );
+end procedure;
+
+@Test.Fact
+procedure RejectsNamespaceAndAttributeViolations();
+begin
+  Assert.IsTrue(IsMalformed(ReadAllOneShot('<a b="1" b="2"/>')));
+  Assert.IsTrue(
+    IsMalformed(ReadAllOneShot('<r xmlns:a="urn:x" xmlns:b="urn:x" a:k="1" b:k="2"/>'))
+  );
+  Assert.IsTrue(IsMalformed(ReadAllOneShot('<p:r/>')));
+  Assert.IsTrue(IsMalformed(ReadAllOneShot('<r a:b="1"/>')));
+  Assert.IsTrue(IsMalformed(ReadAllOneShot('<r xmlns:p=""/>')));
+  Assert.IsTrue(IsMalformed(ReadAllOneShot('<r xmlns:xml="http://wrong"/>')));
+  Assert.IsTrue(
+    IsMalformed(ReadAllOneShot('<r xmlns:other="http://www.w3.org/XML/1998/namespace"/>'))
+  );
+  Assert.IsTrue(IsMalformed(ReadAllOneShot('<r xmlns="http://www.w3.org/XML/1998/namespace"/>')));
+  Assert.IsTrue(IsMalformed(ReadAllOneShot('<r xmlns:xmlns="urn:x"/>')));
+  Assert.IsTrue(IsMalformed(ReadAllOneShot('<r xmlns:other="http://www.w3.org/2000/xmlns/"/>')));
+  Assert.IsTrue(IsMalformed(ReadAllOneShot('<xmlns:r/>')));
+  Assert.IsTrue(IsMalformed(ReadAllOneShot('<r xmlns:a="urn:x" xmlns:b="urn:x"><a:x></b:x></r>')));
+  Assert.IsTrue(
+    IsMalformed(
+      ReadAllOneShot(
+        '<r xmlns:xml="http://www.w3.org/XML/1998/namespace" xmlns:xml="http://www.w3.org/XML/1998/namespace"/>'
+      )
+    )
+  );
+end procedure;
+
+@Test.Fact
+procedure RejectsMalformedSyntaxAndCommentsAndCharRefs();
+begin
+  Assert.IsTrue(IsMalformed(ReadAllOneShot('')));
+  Assert.IsTrue(IsMalformed(ReadAllOneShot('   <!-- only comment -->  ')));
+  Assert.IsTrue(IsMalformed(ReadAllOneShot('<a/><b/>')));
+  Assert.IsTrue(IsMalformed(ReadAllOneShot('text<a/>')));
+  Assert.IsTrue(IsMalformed(ReadAllOneShot('<a/>text')));
+  Assert.IsTrue(IsMalformed(ReadAllOneShot('&#x20;<a/>')));
+  Assert.IsTrue(IsMalformed(ReadAllOneShot('<![CDATA[x]]><a/>')));
+  Assert.IsTrue(IsMalformed(ReadAllOneShot('<a></b>')));
+  Assert.IsTrue(IsMalformed(ReadAllOneShot('<a>')));
+  Assert.IsTrue(IsMalformed(ReadAllOneShot('<!-- a -- b --><r/>')));
+  Assert.IsTrue(IsMalformed(ReadAllOneShot('<!-- a ---><r/>')));
+  Assert.IsTrue(IsMalformed(ReadAllOneShot('<r>a]]>b</r>')));
+  Assert.IsTrue(
+    IsMalformed(ReadAllByteByByte('<r>a]]>b</r>'.ToUtf8Bytes(), Xml.DefaultReadOptions()))
+  );
+  Assert.IsTrue(IsMalformed(ReadAllOneShot('<r>&unknown;</r>')));
+  Assert.IsTrue(IsMalformed(ReadAllOneShot('<r>&;</r>')));
+  Assert.IsTrue(IsMalformed(ReadAllOneShot('<r>&#;</r>')));
+  Assert.IsTrue(IsMalformed(ReadAllOneShot('<r>&#x;</r>')));
+  Assert.IsTrue(IsMalformed(ReadAllOneShot('<r>&#X41;</r>')));
+  Assert.IsTrue(IsMalformed(ReadAllOneShot('<r>&#0;</r>')));
+  Assert.IsTrue(IsMalformed(ReadAllOneShot('<r>&#xB;</r>')));
+  Assert.IsTrue(IsMalformed(ReadAllOneShot('<r>&#xC;</r>')));
+  Assert.IsTrue(IsMalformed(ReadAllOneShot('<r>&#xD800;</r>')));
+  Assert.IsTrue(IsMalformed(ReadAllOneShot('<r>&#xFFFE;</r>')));
+  Assert.IsTrue(IsMalformed(ReadAllOneShot('<r>&#xFFFF;</r>')));
+  Assert.IsTrue(IsMalformed(ReadAllOneShot('<r>&#x110000;</r>')));
+  Assert.IsTrue(IsMalformed(ReadAllOneShot('<r a="x<y"/>')));
+  Assert.IsTrue(IsMalformed(ReadAllOneShot('<?XML x?><r/>')));
+  Assert.IsTrue(IsMalformed(ReadAllOneShot(' <?xml version="1.0"?><r/>')));
+  Assert.IsTrue(IsMalformed(ReadAllOneShot('<?xml?><r/>')));
+  Assert.IsTrue(IsUnsupported(ReadAllOneShot('<?xml version="1.1"?><r/>')));
+  Assert.IsTrue(IsUnsupported(ReadAllOneShot('<?xml version="1.0" encoding="ISO-8859-1"?><r/>')));
+  Assert.IsTrue(IsMalformed(ReadAllOneShot('<?xml version="1.0" standalone="maybe"?><r/>')));
+  Assert.IsTrue(
+    IsMalformed(ReadAllOneShot('<?xml version="1.0" standalone="yes" encoding="UTF-8"?><r/>'))
+  );
+end procedure;
+
+@Test.Fact
+procedure ReportsPositionsAndRejectsInvalidUtf8AndClosedReader();
+begin
+  const BadDoc: string := '<r>' + StrOfBytes([10]) + '  ' + StrOfBytes([13, 10]) + '  <a></b></r>';
+  const Res: result of (array of Xml.Event, Xml.XmlError) := ReadAllByteByByte(
+    BadDoc.ToUtf8Bytes(),
+    Xml.DefaultReadOptions()
+  );
+  case Res of
+    when Error(const Err: Xml.XmlError):
+      Assert.Equal(3, ErrorLine(Err));
+      Assert.Equal(6, ErrorColumn(Err));
+      Assert.Equal(13, ErrorOffset(Err));
+    when Ok(_):
+      Assert.Fail('Expected mismatched tag error');
+  end case;
+
+  const BadLead: array of uint8 := [60, 114, 62, cast $FF as uint8, 60, 47, 114, 62];
+  Assert.IsTrue(IsMalformed(Xml.ReadEvents(BadLead, Xml.DefaultReadOptions())));
+  Assert.IsTrue(IsMalformed(ReadAllByteByByte(BadLead, Xml.DefaultReadOptions())));
+
+  const TruncatedUtf8: array of uint8 := [60, 114, 62, cast $E2 as uint8, cast $82 as uint8];
+  Assert.IsTrue(IsMalformed(ReadAllByteByByte(TruncatedUtf8, Xml.DefaultReadOptions())));
+
+  var R: Xml.Reader := Xml.NewReader(Xml.DefaultReadOptions()).Unwrap();
+  discard Xml.Feed(var R, '<r/>'.ToUtf8Bytes()).Unwrap();
+  discard Xml.FinishReader(var R).Unwrap();
+  Assert.IsTrue(IsClosed(Xml.Feed(var R, [])));
+  Assert.IsTrue(IsClosed(Xml.FinishReader(var R)));
+end procedure;
+
+@Test.Fact
+procedure EnforcesReaderLimitsAtExactBoundaries();
+begin
+  var OptInput: Xml.ReadOptions := Xml.DefaultReadOptions();
+  OptInput.Budget.MaxInputBytes := 4;
+  Assert.IsTrue(Xml.ReadEvents('<r/>'.ToUtf8Bytes(), OptInput) is Ok(_));
+  Assert.IsTrue(IsLimitExceeded(Xml.ReadEvents('<rr/>'.ToUtf8Bytes(), OptInput)));
+
+  var OptDepth: Xml.ReadOptions := Xml.DefaultReadOptions();
+  OptDepth.Budget.MaxDepth := 2;
+  Assert.IsTrue(Xml.ReadEvents('<a><b/></a>'.ToUtf8Bytes(), OptDepth) is Ok(_));
+  Assert.IsTrue(IsLimitExceeded(Xml.ReadEvents('<a><b><c/></b></a>'.ToUtf8Bytes(), OptDepth)));
+
+  var OptAttrs: Xml.ReadOptions := Xml.DefaultReadOptions();
+  OptAttrs.Budget.MaxAttributes := 2;
+  Assert.IsTrue(Xml.ReadEvents('<r a="1" b="2"/>'.ToUtf8Bytes(), OptAttrs) is Ok(_));
+  Assert.IsTrue(IsLimitExceeded(Xml.ReadEvents('<r a="1" b="2" c="3"/>'.ToUtf8Bytes(), OptAttrs)));
+
+  var OptText: Xml.ReadOptions := Xml.DefaultReadOptions();
+  OptText.Budget.MaxTextBytes := 4;
+  Assert.IsTrue(Xml.ReadEvents('<r>abcd</r>'.ToUtf8Bytes(), OptText) is Ok(_));
+  Assert.IsTrue(IsLimitExceeded(Xml.ReadEvents('<r>abcde</r>'.ToUtf8Bytes(), OptText)));
+
+  var OptName: Xml.ReadOptions := Xml.DefaultReadOptions();
+  OptName.Budget.MaxNameBytes := 3;
+  Assert.IsTrue(Xml.ReadEvents('<abc/>'.ToUtf8Bytes(), OptName) is Ok(_));
+  Assert.IsTrue(IsLimitExceeded(Xml.ReadEvents('<abcd/>'.ToUtf8Bytes(), OptName)));
+
+  var OptEvents: Xml.ReadOptions := Xml.DefaultReadOptions();
+  OptEvents.Budget.MaxEvents := 3;
+  Assert.IsTrue(Xml.ReadEvents('<r>x</r>'.ToUtf8Bytes(), OptEvents) is Ok(_));
+  Assert.IsTrue(IsLimitExceeded(Xml.ReadEvents('<r>x<a/></r>'.ToUtf8Bytes(), OptEvents)));
+end procedure;
+
+@Test.Fact
+procedure RoundTripsEventsThroughWriterAndValidatesErrors();
+begin
+  const Source: string := '<?pi hello world?>' +
+    '<!-- note -->' +
+    '<p:root plain="a&amp;b&#9;&#10;&#13;&quot;&lt;&gt;" xml:lang="en" xmlns="urn:d" xmlns:p="urn:p">' +
+    '<child>x &lt; y &amp; z ]]&gt; 😀 &#13;</child>' +
+    '</p:root>';
+  const Parsed: array of Xml.Event := ReadAllOneShot(Source).Unwrap();
+  const Written: array of uint8 := Xml.WriteEvents(Parsed, Xml.DefaultWriteOptions()).Unwrap();
+  const Reparsed: array of Xml.Event := Xml.ReadEvents(Written, Xml.DefaultReadOptions()).Unwrap();
+  AssertEventsMatch(Parsed, Reparsed);
+
+  var W: Xml.Writer := Xml.NewWriter(Xml.DefaultWriteOptions()).Unwrap();
+  Assert.IsTrue(Xml.Text(var W, 'bad') is Error(_));
+  Assert.IsTrue(Xml.ProcessingInstruction(var W, 'XML', 'x') is Error(_));
+  Assert.IsTrue(Xml.ProcessingInstruction(var W, 'pi', 'a?>b') is Error(_));
+  Assert.IsTrue(Xml.Comment(var W, 'a--b') is Error(_));
+  Assert.IsTrue(Xml.Comment(var W, 'bad-') is Error(_));
+  Assert.IsTrue(Xml.StartElement(var W, 'p', 'root', [], []) is Error(_));
+  Assert.IsTrue(
+    Xml.StartElement(
+      var W,
+      '',
+      'root',
+      [
+        Xml.Attribute(
+          Name := Xml.ExpandedName(NamespaceUri := '', LocalName := 'xmlns', Prefix := ''),
+          Value := 'urn:x'
+        )
+      ],
+      []
+    ) is Error(_)
+  );
+  Assert.IsTrue(
+    Xml.StartElement(
+      var W,
+      '',
+      'root',
+      [
+        Xml.Attribute(
+          Name := Xml.ExpandedName(NamespaceUri := 'urn:a', LocalName := 'k', Prefix := 'a'),
+          Value := '1'
+        ),
+        Xml.Attribute(
+          Name := Xml.ExpandedName(NamespaceUri := 'urn:a', LocalName := 'k', Prefix := 'b'),
+          Value := '2'
+        )
+      ],
+      [
+        Xml.NamespaceDecl(Prefix := 'a', Uri := 'urn:a'),
+        Xml.NamespaceDecl(Prefix := 'b', Uri := 'urn:a')
+      ]
+    ) is Error(_)
+  );
+  Assert.IsTrue(Xml.FinishWriter(W) is Error(_));
+
+  Assert.IsTrue(Xml.StartElement(var W, '', 'root', [], []).Unwrap());
+  Assert.IsTrue(Xml.Text(var W, 'bad' + StrOfBytes([0]) + 'char') is Error(_));
+  Assert.IsTrue(Xml.FinishWriter(W) is Error(_));
+  Assert.IsTrue(Xml.EndElement(var W).Unwrap());
+  Assert.IsTrue(Xml.StartElement(var W, '', 'extra', [], []) is Error(_));
+  Assert.Equal('<root></root>'.ToUtf8Bytes(), Xml.FinishWriter(W).Unwrap());
+
+  var OptOut: Xml.WriteOptions := Xml.DefaultWriteOptions();
+  OptOut.Budget.MaxOutputBytes := 7;
+  var Limited: Xml.Writer := Xml.NewWriter(OptOut).Unwrap();
+  Assert.IsTrue(Xml.StartElement(var Limited, '', 'r', [], []).Unwrap());
+  Assert.IsTrue(Xml.Text(var Limited, '&') is Error(_));
+  Assert.IsTrue(Xml.EndElement(var Limited).Unwrap());
+  Assert.Equal('<r></r>'.ToUtf8Bytes(), Xml.FinishWriter(Limited).Unwrap());
+end procedure;
+
+end unit;
+

@@ -1,0 +1,560 @@
+// [Documentation](../../../../../docs/pascal/std/encoding/xml.md)
+
+unit Std.Encoding.Xml.Names;
+
+uses Std.Bytes as Bytes;
+uses Std.Text.Utf8 as Utf8;
+
+// Pre-bound URI for the reserved `xml` namespace prefix.
+public const XmlNamespaceUri: string := 'http://www.w3.org/XML/1998/namespace';
+
+// Reserved URI for the `xmlns` namespace prefix.
+public const XmlnsNamespaceUri: string := 'http://www.w3.org/2000/xmlns/';
+
+// Default maximum input size accepted by the reader (16 MiB).
+public const DefaultMaxInputBytes: int64 := 16777216;
+
+// Default maximum element nesting depth.
+public const DefaultMaxDepth: int64 := 256;
+
+// Default maximum number of attributes or namespace declarations on one element.
+public const DefaultMaxAttributes: int64 := 1024;
+
+// Default maximum byte length of one text, attribute, comment, or PI value (16 MiB).
+public const DefaultMaxTextBytes: int64 := 16777216;
+
+// Default maximum byte length of one XML name or target (4 KiB).
+public const DefaultMaxNameBytes: int64 := 4096;
+
+// Default maximum number of events emitted by a reader or accepted by a writer.
+public const DefaultMaxEvents: int64 := 1048576;
+
+// Default maximum output size produced by the writer (16 MiB).
+public const DefaultMaxOutputBytes: int64 := 16777216;
+
+// Namespace-expanded XML name with its original lexical prefix.
+public type ExpandedName = record
+  // Resolved namespace URI, or empty when unqualified.
+  public NamespaceUri: string;
+  // Unprefixed local part of the name.
+  public LocalName: string;
+  // Original lexical prefix, or empty when unprefixed.
+  public Prefix: string;
+end record;
+
+// One normalized XML attribute.
+public type Attribute = record
+  // Resolved attribute name. Unprefixed attributes never inherit the default namespace.
+  public Name: ExpandedName;
+  // Normalized attribute value.
+  public Value: string;
+end record;
+
+// One namespace declaration on an element start tag.
+public type NamespaceDecl = record
+  // Declared prefix, or empty for the default namespace.
+  public Prefix: string;
+  // Target namespace URI. Empty unbinds the default namespace.
+  public Uri: string;
+end record;
+
+// One event produced by the XML reader or consumed by the XML writer.
+public type Event = enum
+  // Opening of an element with its normalized attributes and namespace declarations.
+  StartElement(
+    Name: ExpandedName;
+    Attributes: array of Attribute;
+    Namespaces: array of NamespaceDecl
+  );
+  // Closing of the current element.
+  EndElement(Name: ExpandedName);
+  // Coalesced character data inside an element, including resolved entities and CDATA.
+  Text(Content: string);
+  // Content of an XML comment excluding delimiters.
+  Comment(Content: string);
+  // Processing instruction with its target name and optional data.
+  ProcessingInstruction(Target: string; Data: string);
+end enum;
+
+// Resource limits enforced before expanding or allocating XML content.
+public type Limits = record
+  // Maximum total UTF-8 input bytes accepted across a reader lifetime.
+  public MaxInputBytes: int64 := DefaultMaxInputBytes;
+  // Maximum open element depth.
+  public MaxDepth: int64 := DefaultMaxDepth;
+  // Maximum attributes or namespace declarations on a single element.
+  public MaxAttributes: int64 := DefaultMaxAttributes;
+  // Maximum UTF-8 bytes in one text run, attribute value, comment, or PI payload.
+  public MaxTextBytes: int64 := DefaultMaxTextBytes;
+  // Maximum UTF-8 bytes in one element name, attribute name, prefix, or PI target.
+  public MaxNameBytes: int64 := DefaultMaxNameBytes;
+  // Maximum events produced or written in one stream.
+  public MaxEvents: int64 := DefaultMaxEvents;
+  // Maximum UTF-8 bytes emitted by the writer.
+  public MaxOutputBytes: int64 := DefaultMaxOutputBytes;
+end record;
+
+// Options for configuring an XML event reader.
+public type ReadOptions = record
+  // Resource budget enforced while parsing.
+  public Budget: Limits := Limits();
+end record;
+
+// Options for configuring an XML event writer.
+public type WriteOptions = record
+  // Resource budget enforced while writing.
+  public Budget: Limits := Limits();
+end record;
+
+// Error reported by the XML reader or writer with byte offset and 1-based line and column.
+public type XmlError = error
+  // Well-formedness, encoding, character, or namespace violation.
+  Malformed(Offset: int64; Line: int64; Column: int64; Message: string);
+  // Input, output, depth, attribute, text, name, or event limit exceeded.
+  LimitExceeded(Offset: int64; Line: int64; Column: int64; Message: string);
+  // Unsupported construct such as DTD declarations or non-UTF-8 encoding.
+  Unsupported(Offset: int64; Line: int64; Column: int64; Message: string);
+  // Operation called on a reader or writer that has already finished or failed.
+  Closed(Offset: int64; Line: int64; Column: int64; Message: string);
+end error;
+
+// Qualified name split into optional prefix and required local name.
+public type QName = record
+  // Prefix before `:`, or empty when unprefixed.
+  public Prefix: string;
+  // Local name after `:` or the entire name when unprefixed.
+  public LocalName: string;
+end record;
+
+// Return the default XML resource limits.
+public function DefaultLimits(): Limits;
+ensures (L: Limits): (L.MaxInputBytes > 0) and (L.MaxDepth > 0) and (L.MaxAttributes > 0);
+begin
+  return Limits();
+end function;
+
+// Return the default XML reader options.
+public function DefaultReadOptions(): ReadOptions;
+ensures (O: ReadOptions): O.Budget.MaxInputBytes > 0;
+begin
+  return ReadOptions();
+end function;
+
+// Return the default XML writer options.
+public function DefaultWriteOptions(): WriteOptions;
+ensures (O: WriteOptions): O.Budget.MaxOutputBytes > 0;
+begin
+  return WriteOptions();
+end function;
+
+// Verify that every field in `Budget` is positive and within byte buffer bounds.
+public function ValidateLimits(Budget: Limits): result of (boolean, XmlError);
+begin
+  if Budget.MaxInputBytes <= 0 then
+    return Error(XmlError.Malformed(0, 1, 1, 'MaxInputBytes must be positive'));
+  end if;
+
+  if Budget.MaxDepth <= 0 then
+    return Error(XmlError.Malformed(0, 1, 1, 'MaxDepth must be positive'));
+  end if;
+
+  if Budget.MaxAttributes <= 0 then
+    return Error(XmlError.Malformed(0, 1, 1, 'MaxAttributes must be positive'));
+  end if;
+
+  if (Budget.MaxTextBytes <= 0) or (Budget.MaxTextBytes > Bytes.MaxLength) then
+    return Error(XmlError.Malformed(0, 1, 1, 'MaxTextBytes is out of range'));
+  end if;
+
+  if (Budget.MaxNameBytes <= 0) or (Budget.MaxNameBytes > Bytes.MaxLength) then
+    return Error(XmlError.Malformed(0, 1, 1, 'MaxNameBytes is out of range'));
+  end if;
+
+  if Budget.MaxEvents <= 0 then
+    return Error(XmlError.Malformed(0, 1, 1, 'MaxEvents must be positive'));
+  end if;
+
+  if (Budget.MaxOutputBytes <= 0) or (Budget.MaxOutputBytes > Bytes.MaxLength) then
+    return Error(XmlError.Malformed(0, 1, 1, 'MaxOutputBytes is out of range'));
+  end if;
+
+  return Ok(true);
+end function;
+
+// Return true when `CodePoint` matches the XML 1.0 Fifth Edition `Char` production.
+public function IsXmlChar(CodePoint: int64): boolean;
+begin
+  return (CodePoint = $9) or (CodePoint = $A) or (CodePoint = $D)
+    or ((CodePoint >= $20) and (CodePoint <= $D7FF))
+    or ((CodePoint >= $E000) and (CodePoint <= $FFFD))
+    or ((CodePoint >= $10000) and (CodePoint <= $10FFFF));
+end function;
+
+// Return true when `CodePoint` matches XML 1.0 whitespace (`S`).
+public function IsXmlWhitespace(CodePoint: int64): boolean;
+begin
+  return (CodePoint = $20) or (CodePoint = $9) or (CodePoint = $D) or (CodePoint = $A);
+end function;
+
+// Return true when `CodePoint` matches XML 1.0 Fifth Edition `NameStartChar`.
+public function IsNameStartChar(CodePoint: int64): boolean;
+begin
+  if (CodePoint >= 97) and (CodePoint <= 122) then
+    return true;
+  end if;
+
+  if (CodePoint >= 65) and (CodePoint <= 90) then
+    return true;
+  end if;
+
+  if (CodePoint = 95) or (CodePoint = 58) then
+    return true;
+  end if;
+
+  if CodePoint < $C0 then
+    return false;
+  end if;
+
+  return ((CodePoint >= $C0) and (CodePoint <= $D6))
+    or ((CodePoint >= $D8) and (CodePoint <= $F6))
+    or ((CodePoint >= $F8) and (CodePoint <= $2FF))
+    or ((CodePoint >= $370) and (CodePoint <= $37D))
+    or ((CodePoint >= $37F) and (CodePoint <= $1FFF))
+    or ((CodePoint >= $200C) and (CodePoint <= $200D))
+    or ((CodePoint >= $2070) and (CodePoint <= $218F))
+    or ((CodePoint >= $2C00) and (CodePoint <= $2FEF))
+    or ((CodePoint >= $3001) and (CodePoint <= $D7FF))
+    or ((CodePoint >= $F900) and (CodePoint <= $FDCF))
+    or ((CodePoint >= $FDF0) and (CodePoint <= $FFFD))
+    or ((CodePoint >= $10000) and (CodePoint <= $EFFFF));
+end function;
+
+// Return true when `CodePoint` matches XML 1.0 Fifth Edition `NameChar`.
+public function IsNameChar(CodePoint: int64): boolean;
+begin
+  if IsNameStartChar(CodePoint) then
+    return true;
+  end if;
+
+  if (CodePoint >= 48) and (CodePoint <= 57) then
+    return true;
+  end if;
+
+  return (CodePoint = 45) or (CodePoint = 46) or (CodePoint = $B7)
+    or ((CodePoint >= $0300) and (CodePoint <= $036F))
+    or ((CodePoint >= $203F) and (CodePoint <= $2040));
+end function;
+
+// Return true when `CodePoint` matches XML Namespaces 1.0 `NCNameStartChar`.
+public function IsNCNameStartChar(CodePoint: int64): boolean;
+begin
+  return (CodePoint <> 58) and IsNameStartChar(CodePoint);
+end function;
+
+// Return true when `CodePoint` matches XML Namespaces 1.0 `NCNameChar`.
+public function IsNCNameChar(CodePoint: int64): boolean;
+begin
+  return (CodePoint <> 58) and IsNameChar(CodePoint);
+end function;
+
+// Return true when `Text` is a valid UTF-8 XML 1.0 `Name`.
+public function IsValidName(Text: string): boolean;
+begin
+  const Raw: array of uint8 := Text.ToUtf8Bytes();
+  if Raw.Length() = 0 then
+    return false;
+  end if;
+
+  var Pos: int64 := 0;
+  var First: boolean := true;
+  while Pos < Raw.Length() do
+    case Utf8.DecodeAt(Raw, Pos) of
+      when Ok(const Sc: Utf8.Scalar):
+        if First then
+          if not IsNameStartChar(Sc.CodePoint) then
+            return false;
+          end if;
+
+          First := false;
+        elsif not IsNameChar(Sc.CodePoint) then
+          return false;
+        end if;
+
+        Pos := Sc.NextOffset;
+      when Error(_):
+        return false;
+    end case;
+  end while;
+
+  return true;
+end function;
+
+// Return true when `Text` is a valid UTF-8 XML Namespaces 1.0 `NCName`.
+public function IsValidNCName(Text: string): boolean;
+begin
+  const Raw: array of uint8 := Text.ToUtf8Bytes();
+  if Raw.Length() = 0 then
+    return false;
+  end if;
+
+  var Pos: int64 := 0;
+  var First: boolean := true;
+  while Pos < Raw.Length() do
+    case Utf8.DecodeAt(Raw, Pos) of
+      when Ok(const Sc: Utf8.Scalar):
+        if First then
+          if not IsNCNameStartChar(Sc.CodePoint) then
+            return false;
+          end if;
+
+          First := false;
+        elsif not IsNCNameChar(Sc.CodePoint) then
+          return false;
+        end if;
+
+        Pos := Sc.NextOffset;
+      when Error(_):
+        return false;
+    end case;
+  end while;
+
+  return true;
+end function;
+
+// Split `RawName` into an optional prefix and local name, validating XML Namespaces 1.0 `QName`.
+public function SplitQName(RawName: string): option of QName;
+begin
+  const Raw: array of uint8 := RawName.ToUtf8Bytes();
+  if Raw.Length() = 0 then
+    return None;
+  end if;
+
+  var ColonPos: int64 := -1;
+  var Pos: int64 := 0;
+  var FirstInPart: boolean := true;
+  while Pos < Raw.Length() do
+    case Utf8.DecodeAt(Raw, Pos) of
+      when Ok(const Sc: Utf8.Scalar):
+        if Sc.CodePoint = 58 then
+          if (ColonPos >= 0) or FirstInPart then
+            return None;
+          end if;
+
+          ColonPos := Pos;
+          FirstInPart := true;
+        elsif FirstInPart then
+          if not IsNCNameStartChar(Sc.CodePoint) then
+            return None;
+          end if;
+
+          FirstInPart := false;
+        elsif not IsNCNameChar(Sc.CodePoint) then
+          return None;
+        end if;
+
+        Pos := Sc.NextOffset;
+      when Error(_):
+        return None;
+    end case;
+  end while;
+
+  if FirstInPart then
+    return None;
+  end if;
+
+  if ColonPos < 0 then
+    return Some(QName(Prefix := '', LocalName := RawName));
+  end if;
+
+  const Prefix: string := Utf8.DecodeSlice(Raw, 0, ColonPos).Unwrap();
+  const Local: string := Utf8.DecodeSlice(Raw, ColonPos + 1, Raw.Length() - ColonPos - 1).Unwrap();
+  return Some(QName(Prefix := Prefix, LocalName := Local));
+end function;
+
+// Return true when `Text` is valid UTF-8 and every scalar matches XML 1.0 `Char`.
+public function IsValidXmlText(Text: string): boolean;
+begin
+  const Raw: array of uint8 := Text.ToUtf8Bytes();
+  var Pos: int64 := 0;
+  while Pos < Raw.Length() do
+    const B: int64 := cast Raw[Pos] as int64;
+    if B < 128 then
+      if not IsXmlChar(B) then
+        return false;
+      end if;
+
+      Pos := Pos + 1;
+    else
+      case Utf8.DecodeAt(Raw, Pos) of
+        when Ok(const Sc: Utf8.Scalar):
+          if not IsXmlChar(Sc.CodePoint) then
+            return false;
+          end if;
+
+          Pos := Sc.NextOffset;
+        when Error(_):
+          return false;
+      end case;
+    end if;
+  end while;
+
+  return true;
+end function;
+
+// Return the UTF-8 byte length required to encode Unicode scalar `CodePoint`.
+public function Utf8Width(CodePoint: int64): int64;
+requires (CodePoint >= 0) and (CodePoint <= $10FFFF)
+  and ((CodePoint < $D800) or (CodePoint > $DFFF));
+ensures (W: int64): (W >= 1) and (W <= 4);
+begin
+  if CodePoint < $80 then
+    return 1;
+  elsif CodePoint < $800 then
+    return 2;
+  elsif CodePoint < $10000 then
+    return 3;
+  end if;
+
+  return 4;
+end function;
+
+// Append the UTF-8 encoding of valid Unicode scalar `CodePoint` to `Buf`.
+public procedure AppendUtf8Scalar(var Buf: Bytes.Buffer; CodePoint: int64);
+requires (CodePoint >= 0) and (CodePoint <= $10FFFF)
+  and ((CodePoint < $D800) or (CodePoint > $DFFF))
+  and (Utf8Width(CodePoint) <= Bytes.MaxLength - Bytes.Length(Buf));
+begin
+  if CodePoint < $80 then
+    Bytes.Append(var Buf, cast CodePoint as uint8);
+  elsif CodePoint < $800 then
+    Bytes.Append(var Buf, cast ($C0 or (CodePoint shr 6)) as uint8);
+    Bytes.Append(var Buf, cast ($80 or (CodePoint and $3F)) as uint8);
+  elsif CodePoint < $10000 then
+    Bytes.Append(var Buf, cast ($E0 or (CodePoint shr 12)) as uint8);
+    Bytes.Append(var Buf, cast ($80 or ((CodePoint shr 6) and $3F)) as uint8);
+    Bytes.Append(var Buf, cast ($80 or (CodePoint and $3F)) as uint8);
+  else
+    Bytes.Append(var Buf, cast ($F0 or (CodePoint shr 18)) as uint8);
+    Bytes.Append(var Buf, cast ($80 or ((CodePoint shr 12) and $3F)) as uint8);
+    Bytes.Append(var Buf, cast ($80 or ((CodePoint shr 6) and $3F)) as uint8);
+    Bytes.Append(var Buf, cast ($80 or (CodePoint and $3F)) as uint8);
+  end if;
+end procedure;
+
+// Decode `Count` UTF-8 bytes starting at `Start` in `Input`.
+public function DecodeUtf8Slice(
+  Input: array of uint8;
+  Start: int64;
+  Count: int64
+): result of (string, Utf8.DecodeError);
+requires (Start >= 0) and (Count >= 0) and (Start <= Input.Length())
+  and (Count <= Input.Length() - Start);
+begin
+  return Utf8.DecodeSlice(Input, Start, Count);
+end function;
+
+// Compare `Text` against lowercase ASCII string `ExpectedLower` ignoring ASCII case.
+public function EqualsAsciiIgnoreCase(Text: string; ExpectedLower: string): boolean;
+begin
+  const A: array of uint8 := Text.ToUtf8Bytes();
+  const B: array of uint8 := ExpectedLower.ToUtf8Bytes();
+  if A.Length() <> B.Length() then
+    return false;
+  end if;
+
+  for I: int64 := 0 to A.Length() - 1 do
+    var ByteA: int64 := cast A[I] as int64;
+    if (ByteA >= 65) and (ByteA <= 90) then
+      ByteA := ByteA + 32;
+    end if;
+
+    if ByteA <> (cast B[I] as int64) then
+      return false;
+    end if;
+  end for;
+
+  return true;
+end function;
+
+// Build a collision-free lookup key for an expanded XML name.
+// Neither namespace URIs nor local names can contain U+0000 in XML 1.0.
+public function ExpandedKey(NamespaceUri: string; LocalName: string): string;
+begin
+  const UriBytes: array of uint8 := NamespaceUri.ToUtf8Bytes();
+  const LocalBytes: array of uint8 := LocalName.ToUtf8Bytes();
+  var KeyBytes: array of uint8 := array.CreateFilled(
+    UriBytes.Length() + 1 + LocalBytes.Length(),
+    cast 0 as uint8
+  );
+  for I: int64 := 0 to UriBytes.Length() - 1 do
+    KeyBytes[I] := UriBytes[I];
+  end for;
+
+  for I: int64 := 0 to LocalBytes.Length() - 1 do
+    KeyBytes[UriBytes.Length() + 1 + I] := LocalBytes[I];
+  end for;
+
+  return Utf8.Decode(KeyBytes).Unwrap();
+end function;
+
+// Validate a namespace declaration according to Namespaces in XML 1.0.
+public function ValidateNamespaceDecl(
+  Prefix: string;
+  Uri: string;
+  Offset: int64;
+  Line: int64;
+  Column: int64
+): result of (boolean, XmlError);
+requires (Offset >= 0) and (Line >= 1) and (Column >= 1);
+begin
+  if Prefix <> '' then
+    if not IsValidNCName(Prefix) then
+      return Error(XmlError.Malformed(Offset, Line, Column, 'Invalid namespace prefix'));
+    end if;
+
+    if Prefix = 'xmlns' then
+      return Error(XmlError.Malformed(Offset, Line, Column, 'Prefix xmlns cannot be declared'));
+    end if;
+
+    if Uri = '' then
+      return Error(
+        XmlError.Malformed(Offset, Line, Column, 'Prefixed namespace cannot be unbound in XML 1.0')
+      );
+    end if;
+
+    if Prefix = 'xml' then
+      if Uri <> XmlNamespaceUri then
+        return Error(XmlError.Malformed(Offset, Line, Column, 'Prefix xml must bind to XML URI'));
+      end if;
+
+      return Ok(true);
+    end if;
+
+    if Uri = XmlNamespaceUri then
+      return Error(XmlError.Malformed(Offset, Line, Column, 'XML URI can only bind to prefix xml'));
+    end if;
+
+    if Uri = XmlnsNamespaceUri then
+      return Error(XmlError.Malformed(Offset, Line, Column, 'XMLNS URI cannot be bound'));
+    end if;
+
+    return Ok(true);
+  end if;
+
+  if Uri = XmlNamespaceUri then
+    return Error(
+      XmlError.Malformed(Offset, Line, Column, 'XML URI cannot be bound as default namespace')
+    );
+  end if;
+
+  if Uri = XmlnsNamespaceUri then
+    return Error(
+      XmlError.Malformed(Offset, Line, Column, 'XMLNS URI cannot be bound as default namespace')
+    );
+  end if;
+
+  return Ok(true);
+end function;
+
+end unit;
+

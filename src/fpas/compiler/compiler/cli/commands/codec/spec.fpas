@@ -1,0 +1,73 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/build/compiler-source.md#cli)
+
+unit Compiler.Cli.Commands.Codec.Spec;
+
+uses Std.Process.CommandLine as Cli;
+
+uses Compiler.Cli.Shared.Options as Options;
+
+// Declare the `codec` parent command and its `json` code-generation subcommand.
+public function Commands(): array of Cli.Command;
+ensures (Items: array of Cli.Command): Items.Length() = 2;
+begin
+  return [
+    Cli.Command(
+      Name := 'codec',
+      Description := 'Generate typed FPAS codecs from checked declarations.',
+      Examples := [
+        'fpas codec json app.fpasproj --type App.Model.Profile --unit App.JsonCodecs --output src/app/jsoncodecs.fpas'
+      ]
+    ),
+    Cli.Command(
+      Name := 'json',
+      Parent := ['codec'],
+      Description := 'Generate JSON record encoders and decoders from checked FPAS records.',
+      Arguments := [
+        Cli.ArgumentSpec(
+          Name := 'INPUT',
+          Description := 'Path to a .fpasproj project or .workspace file.'
+        )
+      ],
+      Options := [
+        Cli.OptionSpec(
+          Name := '--type',
+          Kind := Cli.OptionKind.Text,
+          ValueName := 'UNIT.RECORD',
+          Required := true,
+          Repeatable := true,
+          Description := 'Qualified record type to generate a JSON codec for. Repeatable.'
+        ),
+        Cli.OptionSpec(
+          Name := '--unit',
+          Kind := Cli.OptionKind.Text,
+          ValueName := 'NAME',
+          Required := true,
+          Description := 'Generated FPAS unit name.'
+        ),
+        Cli.OptionSpec(
+          Name := '--output',
+          Kind := Cli.OptionKind.Text,
+          ValueName := 'FILE',
+          Required := true,
+          Description := 'Destination .fpas file path.'
+        ),
+        Cli.OptionSpec(
+          Name := '--allow-unknown',
+          Description := 'Allow unknown JSON object fields instead of rejecting them.'
+        ),
+        Options.TextSpec(
+          '--doc-link',
+          'PATH',
+          'Relative Markdown link for the generated file header comment.'
+        )
+      ],
+      Examples := [
+        'fpas codec json app.fpasproj --type App.Model.Profile --unit App.JsonCodecs --output src/app/jsoncodecs.fpas',
+        'fpas codec json fpas.workspace --type App.Model.User --type App.Model.Item --unit App.Codecs --output codecs.fpas --allow-unknown --json'
+      ]
+    )
+  ];
+end function;
+
+end unit;
+

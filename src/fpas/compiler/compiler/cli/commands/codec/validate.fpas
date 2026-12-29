@@ -1,0 +1,869 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/build/compiler-source.md#cli)
+
+unit Compiler.Cli.Commands.Codec.Validate;
+
+uses Std.Collections.ArrayList as List;
+uses Std.Collections.Arrays as Arrays;
+uses Std.Io.Fs.Path as Paths;
+uses Std.Text.Builder as Builder;
+uses Std.Text.Json as Json;
+uses Std.Text.Strings as Strings;
+
+uses Compiler.Analysis as Core;
+uses Compiler.Analysis.CheckCache as CheckCache;
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Semantic.Types as Types;
+uses Compiler.Semantic.Types.Spelling as Spelling;
+uses Compiler.Source.Diagnostics as SourceDiagnostics;
+uses Compiler.Source.Files.Fingerprints as Fingerprints;
+uses Compiler.Source.Scanner as Scanner;
+uses Compiler.Workspace.Store as Workspace;
+
+// Supported scalar type tags for generated JSON codecs.
+public type ScalarKind = enum
+  BoolKind;
+  StringKind;
+  Int8Kind;
+  Int16Kind;
+  Int32Kind;
+  Int64Kind;
+  Int128Kind;
+  UInt8Kind;
+  UInt16Kind;
+  UInt32Kind;
+  UInt64Kind;
+  UInt128Kind;
+  Float32Kind;
+  Float64Kind;
+  Float128Kind;
+  DecimalKind;
+end enum;
+
+// Supported shape categories in a validated codec plan.
+public type TypeKind = enum
+  ScalarType;
+  OptionType;
+  ArrayType;
+  RecordType;
+  EnumType;
+end enum;
+
+// One validated field or element type in `Plan.Types`.
+public type TypeRef = record
+  // Shape category.
+  public Kind: TypeKind;
+  // Scalar tag when `Kind = ScalarType`.
+  public Scalar: ScalarKind := ScalarKind.BoolKind;
+  // Element type index in `Plan.Types` for `OptionType` or `ArrayType`, or `-1`.
+  public Inner: int64 := -1;
+  // Target index in `Plan.Records` or `Plan.Enums`, or `-1`.
+  public TypeIndex: int64 := -1;
+  // Canonical type description used in diagnostics and cache keys.
+  public Label: string := '';
+end record;
+
+// One public field of a validated record type in declaration order.
+public type FieldSpec = record
+  // Public FPAS field name and JSON object key.
+  public Name: string;
+  // Index into `Plan.Types`.
+  public TypeId: int64;
+end record;
+
+// One reachable record type validated for JSON codec generation.
+public type RecordSpec = record
+  // Owning unit name.
+  public UnitName: string;
+  // Local record type name.
+  public TypeName: string;
+  // Qualified type name (`UnitName.TypeName`).
+  public FullName: string;
+  // Public fields in declaration order.
+  public Fields: array of FieldSpec := [];
+end record;
+
+// One reachable fieldless enum type validated for JSON codec generation.
+public type EnumSpec = record
+  // Owning unit name.
+  public UnitName: string;
+  // Local enum type name.
+  public TypeName: string;
+  // Qualified type name (`UnitName.TypeName`).
+  public FullName: string;
+  // Variant names in declaration order.
+  public Variants: array of string := [];
+end record;
+
+// One explicitly requested root record codec to expose publicly.
+public type RootSpec = record
+  // Index into `Plan.Records`.
+  public RecordIndex: int64;
+  // Disambiguated suffix used in public `Decode<CodecName>*` and `Encode<CodecName>*` routines.
+  public CodecName: string;
+end record;
+
+// Validated, deterministic codec generation plan derived from checked workspace semantics.
+public type Plan = record
+  // Generated FPAS unit name.
+  public UnitName: string := '';
+  // Optional relative Markdown link for the generated header comment.
+  public DocLink: string := '';
+  // True when unknown JSON object keys are ignored during decoding.
+  public AllowUnknown: boolean := false;
+  // Deterministic content fingerprint covering options and transitive record/enum shapes.
+  public CacheKey: string := '';
+  // Sorted unique `--type` selections.
+  public SelectedTypes: array of string := [];
+  // Explicitly requested root codecs.
+  public Roots: array of RootSpec := [];
+  // All reachable records (roots and transitively nested records).
+  public Records: array of RecordSpec := [];
+  // All reachable fieldless enums.
+  public Enums: array of EnumSpec := [];
+  // Interned validated type references.
+  public Types: array of TypeRef := [];
+end record;
+
+// Outcome of loading, checking, and validating a `fpas codec json` request.
+public type Outcome = enum
+  // Validation succeeded with a deterministic plan ready for code generation.
+  Ready(Plan: Plan);
+  // Request or type-shape validation failed with a human-readable error.
+  Rejected(Message: string);
+  // Input project/workspace produced compiler diagnostics.
+  SemanticFailed(Problems: array of SourceDiagnostics.Diagnostic; Limited: boolean);
+end enum;
+
+// Request parameters for `fpas codec json`.
+public type Request = record
+  // Path to the input `.fpasproj` or `.workspace` file.
+  public InputPath: string;
+  // Qualified record names selected by `--type`.
+  public TypeNames: array of string;
+  // Generated unit name selected by `--unit`.
+  public UnitName: string;
+  // Optional header documentation link selected by `--doc-link`.
+  public DocLink: string;
+  // True when `--allow-unknown` was supplied.
+  public AllowUnknown: boolean;
+end record;
+
+type Collector = record
+  public Records: List.Buffer of RecordSpec := List.Empty();
+  public Enums: List.Buffer of EnumSpec := List.Empty();
+  public Types: List.Buffer of TypeRef := List.Empty();
+  public RecordBySymbol: dict of int64 to int64 := [:];
+  public EnumBySymbol: dict of int64 to int64 := [:];
+  public ErrorMessage: string := '';
+end record;
+
+type QualifiedRef = record
+  public UnitName: string;
+  public TypeName: string;
+end record;
+
+// Return true when `Name` is a nonempty dot-separated sequence of valid FPAS identifiers.
+function IsQualifiedName(Name: string): boolean;
+begin
+  if Name = '' then
+    return false;
+  end if;
+
+  for Part: string in Strings.Split(Name, '.') do
+    if not Scanner.IsIdentifier(Part) then
+      return false;
+    end if;
+  end for;
+
+  return true;
+end function;
+
+function SplitQualifiedType(FullName: string): option of QualifiedRef;
+begin
+  var LastDot: int64 := -1;
+  for Index: int64 := 0 to FullName.Length() - 1 do
+    if FullName[Index] = '.' then
+      LastDot := Index;
+    end if;
+  end for;
+
+  if (LastDot <= 0) or (LastDot + 1 >= FullName.Length()) then
+    return None;
+  end if;
+  const UnitName: string := Strings.Slice(FullName, 0, LastDot);
+  const TypeName: string := Strings.Slice(FullName, LastDot + 1, FullName.Length() - LastDot - 1);
+  if not IsQualifiedName(UnitName) or not Scanner.IsIdentifier(TypeName) then
+    return None;
+  end if;
+
+  return Some(QualifiedRef(UnitName := UnitName, TypeName := TypeName));
+end function;
+
+function ScalarFor(Shape: Types.TypeInfo): option of ScalarKind;
+begin
+  if Shape.Tag = Types.Kind.BoolValue then
+    return Some(ScalarKind.BoolKind);
+  elsif Shape.Tag = Types.Kind.TextValue then
+    return Some(ScalarKind.StringKind);
+  elsif Shape.Tag = Types.Kind.IntegerValue then
+    return case Shape.Name of
+      when 'int8': Some(ScalarKind.Int8Kind);
+      when 'int16': Some(ScalarKind.Int16Kind);
+      when 'int32': Some(ScalarKind.Int32Kind);
+      when 'int64': Some(ScalarKind.Int64Kind);
+      when 'int128': Some(ScalarKind.Int128Kind);
+      when 'uint8': Some(ScalarKind.UInt8Kind);
+      when 'uint16': Some(ScalarKind.UInt16Kind);
+      when 'uint32': Some(ScalarKind.UInt32Kind);
+      when 'uint64': Some(ScalarKind.UInt64Kind);
+      when 'uint128': Some(ScalarKind.UInt128Kind);
+      else None;
+    end case;
+  elsif Shape.Tag = Types.Kind.FractionValue then
+    return case Shape.Name of
+      when 'float32': Some(ScalarKind.Float32Kind);
+      when 'float64': Some(ScalarKind.Float64Kind);
+      when 'float128': Some(ScalarKind.Float128Kind);
+      when 'decimal': Some(ScalarKind.DecimalKind);
+      else None;
+    end case;
+  end if;
+
+  return None;
+end function;
+
+function HasReleaseMethod(World: Model.WorkspaceSemantics; Sym: Model.Symbol): boolean;
+begin
+  for MemberName: string in Sym.Members do
+    const Member: Model.Symbol := Model.SymbolAt(World, Sym.Members[MemberName]);
+    if (Member.Kind = Model.SymbolKind.Method) and Strings.StartsWith(
+      Member.Modifier,
+      'release'
+    )
+    then
+      return true;
+    end if;
+  end for;
+
+  return false;
+end function;
+
+function OwnsType(World: Model.WorkspaceSemantics; TypeId: int64; Seen: array of int64): boolean;
+begin
+  if (TypeId = Types.Pending) or (TypeId in Seen) then
+    return false;
+  end if;
+
+  const Shape: Types.TypeInfo := Types.Read(World.TypeTable, TypeId);
+  if Shape.Tag = Types.Kind.OpaqueValue then
+    return true;
+  end if;
+
+  if Shape.Tag in [Types.Kind.RecordValue, Types.Kind.EnumValue, Types.Kind.ErrorValue] then
+    if Shape.Declaration < 0 then
+      return false;
+    end if;
+
+    const Entry: Model.Symbol := Model.SymbolAt(World, Shape.Declaration);
+    return Entry.IsOwned or HasReleaseMethod(World, Entry);
+  end if;
+
+  const Active: array of int64 := Seen + [TypeId];
+  if Shape.Tag in [
+    Types.Kind.ArrayValue,
+    Types.Kind.DictionaryValue,
+    Types.Kind.OptionValue,
+    Types.Kind.ResultValue
+  ]
+  then
+    for Part: int64 in Shape.Parts do
+      if OwnsType(World, Part, Active) then
+        return true;
+      end if;
+    end for;
+
+    return false;
+  end if;
+
+  if (Shape.Tag = Types.Kind.Instance) and (Shape.Declaration >= 0) then
+    const Entry: Model.Symbol := Model.SymbolAt(World, Shape.Declaration);
+    if Entry.IsOwned or HasReleaseMethod(World, Entry) then
+      return true;
+    end if;
+
+    for Part: int64 in Shape.Parts do
+      if OwnsType(World, Part, Active) then
+        return true;
+      end if;
+    end for;
+  end if;
+
+  return false;
+end function;
+
+function IsOwnedSymbol(World: Model.WorkspaceSemantics; Sym: Model.Symbol; TypeId: int64): boolean;
+begin
+  return Sym.IsOwned or HasReleaseMethod(World, Sym) or OwnsType(World, TypeId, []);
+end function;
+
+function AddTypeRef(var State: Collector; Ref: TypeRef): int64;
+begin
+  const Id: int64 := List.Length(State.Types);
+  List.Append(var State.Types, Ref);
+  return Id;
+end function;
+
+function VisitRecord(
+  World: Model.WorkspaceSemantics;
+  var State: Collector;
+  SymId: int64;
+  Active: array of int64;
+  ContextPath: string
+): int64;
+begin
+  const Sym: Model.Symbol := Model.SymbolAt(World, SymId);
+  const UnitData: Model.UnitSemantics := World.Units[Sym.OwnerUnit];
+  const UnitName: string := UnitData.Source.Heading.Name;
+  const FullName: string := UnitName + '.' + Sym.Name;
+  if SymId in Active then
+    var Cycle: string := '';
+    var Started: boolean := false;
+    for Item: int64 in Active do
+      if Item = SymId then
+        Started := true;
+      end if;
+
+      if Started then
+        const Node: Model.Symbol := Model.SymbolAt(World, Item);
+        const NodeUnit: string := World.Units[Node.OwnerUnit].Source.Heading.Name;
+        Cycle := Cycle + NodeUnit + '.' + Node.Name + ' -> ';
+      end if;
+    end for;
+
+    State.ErrorMessage := 'Recursive record cycle detected at ' + ContextPath + ': ' + Cycle +
+      FullName + '.';
+    return -1;
+  end if;
+
+  if SymId in State.RecordBySymbol then
+    return State.RecordBySymbol[SymId];
+  end if;
+
+  if Sym.TypeParameters.Length() > 0 then
+    State.ErrorMessage := 'Generic record ' + FullName + ' is not supported at ' + ContextPath +
+      '.';
+    return -1;
+  end if;
+
+  if (Sym.Access <> Model.Visibility.PublicName) or not (Sym.Name in UnitData.Surface.Exports) then
+    State.ErrorMessage := 'Record ' + FullName + ' is not publicly exported (referenced at ' +
+      ContextPath + ').';
+    return -1;
+  end if;
+
+  if UnitData.InternalOnly then
+    State.ErrorMessage := 'Record ' + FullName + ' belongs to an internal unit (referenced at ' +
+      ContextPath + ').';
+    return -1;
+  end if;
+
+  if IsOwnedSymbol(World, Sym, Sym.TypeId) then
+    State.ErrorMessage := 'Owned resource record ' + FullName + ' is not supported at ' +
+      ContextPath + '.';
+    return -1;
+  end if;
+
+  const RecordIndex: int64 := List.Length(State.Records);
+  List.Append(
+    var State.Records,
+    RecordSpec(UnitName := UnitName, TypeName := Sym.Name, FullName := FullName)
+  );
+  State.RecordBySymbol[SymId] := RecordIndex;
+  const NextActive: array of int64 := Active + [SymId];
+  var Fields: List.Buffer of FieldSpec := List.Empty();
+  for MemberName: string in Sym.Members do
+    const Member: Model.Symbol := Model.SymbolAt(World, Sym.Members[MemberName]);
+    if Member.Kind <> Model.SymbolKind.RecordField then
+      continue;
+    end if;
+    const FieldPath: string := FullName + '.' + Member.Name;
+    if Member.Access <> Model.Visibility.PublicName then
+      State.ErrorMessage := 'Non-public field ' + FieldPath +
+        ' cannot be encoded or decoded by a generated JSON codec.';
+      return -1;
+    end if;
+
+    const FieldTypeId: int64 := VisitType(World, var State, Member.TypeId, NextActive, FieldPath);
+    if FieldTypeId < 0 then
+      return -1;
+    end if;
+
+    List.Append(var Fields, FieldSpec(Name := Member.Name, TypeId := FieldTypeId));
+  end for;
+
+  const FinalFields: array of FieldSpec := List.Finish(Fields);
+  List.Set(
+    var State.Records,
+    RecordIndex,
+    RecordSpec(
+      UnitName := UnitName,
+      TypeName := Sym.Name,
+      FullName := FullName,
+      Fields := FinalFields
+    )
+  );
+  return RecordIndex;
+end function;
+
+function VisitEnum(
+  World: Model.WorkspaceSemantics;
+  var State: Collector;
+  SymId: int64;
+  ContextPath: string
+): int64;
+begin
+  const Sym: Model.Symbol := Model.SymbolAt(World, SymId);
+  const UnitData: Model.UnitSemantics := World.Units[Sym.OwnerUnit];
+  const UnitName: string := UnitData.Source.Heading.Name;
+  const FullName: string := UnitName + '.' + Sym.Name;
+  if SymId in State.EnumBySymbol then
+    return State.EnumBySymbol[SymId];
+  end if;
+
+  if Sym.TypeParameters.Length() > 0 then
+    State.ErrorMessage := 'Generic enum ' + FullName + ' is not supported at ' + ContextPath + '.';
+    return -1;
+  end if;
+
+  if (Sym.Access <> Model.Visibility.PublicName) or not (Sym.Name in UnitData.Surface.Exports) then
+    State.ErrorMessage := 'Enum ' + FullName + ' is not publicly exported (referenced at ' +
+      ContextPath + ').';
+    return -1;
+  end if;
+
+  if UnitData.InternalOnly then
+    State.ErrorMessage := 'Enum ' + FullName + ' belongs to an internal unit (referenced at ' +
+      ContextPath + ').';
+    return -1;
+  end if;
+
+  if IsOwnedSymbol(World, Sym, Sym.TypeId) then
+    State.ErrorMessage := 'Owned resource enum ' + FullName + ' is not supported at ' +
+      ContextPath + '.';
+    return -1;
+  end if;
+
+  if Sym.HasPayload then
+    State.ErrorMessage := 'Enum ' + FullName + ' has payload variants (referenced at ' +
+      ContextPath + '). Only fieldless enums are supported.';
+    return -1;
+  end if;
+
+  var Variants: List.Buffer of string := List.Empty();
+  for MemberName: string in Sym.Members do
+    const Member: Model.Symbol := Model.SymbolAt(World, Sym.Members[MemberName]);
+    if Member.Kind <> Model.SymbolKind.EnumVariant then
+      continue;
+    end if;
+
+    if Member.HasPayload or (Member.Parameters.Length() > 0) then
+      State.ErrorMessage := 'Enum ' + FullName + ' variant ' + Member.Name +
+        ' carries a payload (referenced at ' + ContextPath +
+        '). Only fieldless enums are supported.';
+      return -1;
+    end if;
+
+    List.Append(var Variants, Member.Name);
+  end for;
+
+  const VariantNames: array of string := List.Finish(Variants);
+  if VariantNames.Length() = 0 then
+    State.ErrorMessage := 'Enum ' + FullName + ' has no variants (referenced at ' + ContextPath +
+      ').';
+    return -1;
+  end if;
+
+  const EnumIndex: int64 := List.Length(State.Enums);
+  List.Append(
+    var State.Enums,
+    EnumSpec(
+      UnitName := UnitName,
+      TypeName := Sym.Name,
+      FullName := FullName,
+      Variants := VariantNames
+    )
+  );
+  State.EnumBySymbol[SymId] := EnumIndex;
+  return EnumIndex;
+end function;
+
+function VisitType(
+  World: Model.WorkspaceSemantics;
+  var State: Collector;
+  TypeId: int64;
+  Active: array of int64;
+  ContextPath: string
+): int64;
+begin
+  const DisplayName: string := Spelling.Display(World, TypeId, -1);
+  if OwnsType(World, TypeId, []) then
+    State.ErrorMessage := 'Owned resource type ' + DisplayName + ' is not supported at ' +
+      ContextPath + '.';
+    return -1;
+  end if;
+
+  const Shape: Types.TypeInfo := Types.Read(World.TypeTable, TypeId);
+  case ScalarFor(Shape) of
+    when Some(const ScalarTag: ScalarKind):
+      return AddTypeRef(
+        var State,
+        TypeRef(Kind := TypeKind.ScalarType, Scalar := ScalarTag, Label := Shape.Name)
+      );
+    when None:
+      null;
+  end case;
+
+  if Shape.Tag = Types.Kind.OptionValue then
+    if Shape.Parts.Length() <> 1 then
+      State.ErrorMessage := 'Invalid option type ' + DisplayName + ' at ' + ContextPath + '.';
+      return -1;
+    end if;
+
+    const InnerShape: Types.TypeInfo := Types.Read(World.TypeTable, Shape.Parts[0]);
+    if InnerShape.Tag = Types.Kind.OptionValue then
+      State.ErrorMessage := 'Nested option type ' + DisplayName + ' is not supported at ' +
+        ContextPath + '.';
+      return -1;
+    end if;
+
+    const InnerId: int64 := VisitType(World, var State, Shape.Parts[0], Active, ContextPath);
+    if InnerId < 0 then
+      return -1;
+    end if;
+
+    const InnerLabel: string := 'option of ' + List.Get(State.Types, InnerId).Label;
+    return AddTypeRef(
+      var State,
+      TypeRef(
+        Kind := TypeKind.OptionType,
+        Inner := InnerId,
+        Label := InnerLabel
+      )
+    );
+  end if;
+
+  if Shape.Tag = Types.Kind.ArrayValue then
+    if Shape.Name <> '' then
+      State.ErrorMessage := 'Fixed-length array type ' + DisplayName + ' is not supported at ' +
+        ContextPath + '.';
+      return -1;
+    end if;
+
+    if Shape.Parts.Length() <> 1 then
+      State.ErrorMessage := 'Invalid array type ' + DisplayName + ' at ' + ContextPath + '.';
+      return -1;
+    end if;
+
+    const ElemId: int64 := VisitType(World, var State, Shape.Parts[0], Active, ContextPath);
+    if ElemId < 0 then
+      return -1;
+    end if;
+
+    const ElemLabel: string := 'array of ' + List.Get(State.Types, ElemId).Label;
+    return AddTypeRef(
+      var State,
+      TypeRef(
+        Kind := TypeKind.ArrayType,
+        Inner := ElemId,
+        Label := ElemLabel
+      )
+    );
+  end if;
+
+  if Shape.Tag = Types.Kind.RecordValue then
+    if Shape.Declaration < 0 then
+      State.ErrorMessage := 'Unsupported built-in record type ' + DisplayName + ' at ' +
+        ContextPath + '.';
+      return -1;
+    end if;
+
+    const RecordIndex: int64 := VisitRecord(
+      World,
+      var State,
+      Shape.Declaration,
+      Active,
+      ContextPath
+    );
+    if RecordIndex < 0 then
+      return -1;
+    end if;
+
+    const Label: string := List.Get(State.Records, RecordIndex).FullName;
+    return AddTypeRef(
+      var State,
+      TypeRef(Kind := TypeKind.RecordType, TypeIndex := RecordIndex, Label := Label)
+    );
+  end if;
+
+  if Shape.Tag = Types.Kind.EnumValue then
+    if Shape.Declaration < 0 then
+      State.ErrorMessage := 'Unsupported built-in enum type ' + DisplayName + ' at ' +
+        ContextPath + '.';
+      return -1;
+    end if;
+
+    const EnumIndex: int64 := VisitEnum(World, var State, Shape.Declaration, ContextPath);
+    if EnumIndex < 0 then
+      return -1;
+    end if;
+
+    const Label: string := List.Get(State.Enums, EnumIndex).FullName;
+    return AddTypeRef(
+      var State,
+      TypeRef(Kind := TypeKind.EnumType, TypeIndex := EnumIndex, Label := Label)
+    );
+  end if;
+
+  const Shown: string := if DisplayName <> '' then
+    DisplayName
+  else
+    'unknown'
+  end if;
+  State.ErrorMessage := 'Unsupported field type ' + Shown + ' at ' + ContextPath + '.';
+  return -1;
+end function;
+
+function CanonicalTypeKey(TypesList: array of TypeRef; TypeId: int64): string;
+begin
+  const Ref: TypeRef := TypesList[TypeId];
+  return case Ref.Kind of
+    when TypeKind.ScalarType: 'scalar:' + Ref.Label;
+    when TypeKind.OptionType: 'option(' + CanonicalTypeKey(TypesList, Ref.Inner) + ')';
+    when TypeKind.ArrayType: 'array(' + CanonicalTypeKey(TypesList, Ref.Inner) + ')';
+    when TypeKind.RecordType: 'record:' + Ref.Label;
+    when TypeKind.EnumType: 'enum:' + Ref.Label;
+  end case;
+end function;
+
+function ComputeCacheKey(Data: Plan): string;
+begin
+  var Out: Builder.Buffer := Builder.Empty();
+  Builder.Append(var Out, 'json-codec-v1'#10);
+  Builder.Append(var Out, 'unit=' + Json.Quote(Data.UnitName) + #10);
+  Builder.Append(var Out, 'doc-link=' + Json.Quote(Data.DocLink) + #10);
+  Builder.Append(
+    var Out,
+    'allow-unknown=' + (if Data.AllowUnknown then
+      'true'
+    else
+      'false'
+    end if) + #10
+  );
+  Builder.Append(var Out, 'selected=[');
+  for Index: int64 := 0 to Data.SelectedTypes.Length() - 1 do
+    if Index > 0 then
+      Builder.Append(var Out, ',');
+    end if;
+
+    Builder.Append(var Out, Json.Quote(Data.SelectedTypes[Index]));
+  end for;
+
+  Builder.Append(var Out, ']'#10);
+  for Rec: RecordSpec in Data.Records do
+    Builder.Append(
+      var Out,
+      'record=' + Json.Quote(Rec.UnitName) + '.' + Json.Quote(Rec.TypeName) + '{'
+    );
+    for Field: FieldSpec in Rec.Fields do
+      Builder.Append(
+        var Out,
+        Json.Quote(Field.Name) + ':' + CanonicalTypeKey(Data.Types, Field.TypeId) + ';'
+      );
+    end for;
+
+    Builder.Append(var Out, '}'#10);
+  end for;
+
+  for Item: EnumSpec in Data.Enums do
+    Builder.Append(
+      var Out,
+      'enum=' + Json.Quote(Item.UnitName) + '.' + Json.Quote(Item.TypeName) + '{'
+    );
+    for Variant: string in Item.Variants do
+      Builder.Append(var Out, Json.Quote(Variant) + ';');
+    end for;
+
+    Builder.Append(var Out, '}'#10);
+  end for;
+
+  return Fingerprints.Bytes(Builder.Finish(Out).ToUtf8Bytes());
+end function;
+
+function AssignRoots(Records: array of RecordSpec; RootIndices: array of int64): array of RootSpec;
+begin
+  var ShortCounts: dict of string to int64 := [:];
+  for Index: int64 in RootIndices do
+    const Name: string := Records[Index].TypeName;
+    if Name in ShortCounts then
+      ShortCounts[Name] := ShortCounts[Name] + 1;
+    else
+      ShortCounts[Name] := 1;
+    end if;
+  end for;
+
+  var Used: dict of string to boolean := [:];
+  var Roots: List.Buffer of RootSpec := List.Empty();
+  for Index: int64 in RootIndices do
+    const Rec: RecordSpec := Records[Index];
+    var CodecName: string := if ShortCounts[Rec.TypeName] > 1 then
+      Strings.Replace(Rec.FullName, '.', '_')
+    else
+      Rec.TypeName
+    end if;
+    if CodecName in Used then
+      CodecName := CodecName + '_' + SourceDiagnostics.FormatDecimal(Index);
+    end if;
+
+    Used[CodecName] := true;
+    List.Append(var Roots, RootSpec(RecordIndex := Index, CodecName := CodecName));
+  end for;
+
+  return List.Finish(Roots);
+end function;
+
+function NormalizeSelections(Raw: array of string): result of (array of string, string);
+begin
+  if Raw.Length() = 0 then
+    return Error('Supply at least one --type UNIT.RECORD selector.');
+  end if;
+
+  var Unique: dict of string to boolean := [:];
+  var Items: List.Buffer of string := List.Empty();
+  for Entry: string in Raw do
+    if not (SplitQualifiedType(Entry) is Some(_)) then
+      return Error('Invalid --type selector "' + Entry + '". Expected UNIT.RECORD.');
+    end if;
+
+    if not (Entry in Unique) then
+      Unique[Entry] := true;
+      List.Append(var Items, Entry);
+    end if;
+  end for;
+
+  return Ok(Arrays.Sort(List.Finish(Items)));
+end function;
+
+function ResolveSelectedRecord(
+  World: Model.WorkspaceSemantics;
+  FullName: string
+): result of (int64, string);
+begin
+  const Ref: QualifiedRef := SplitQualifiedType(FullName).Unwrap();
+  if not (Ref.UnitName in World.Names) then
+    return Error('Unit ' + Ref.UnitName + ' was not found in the checked project or workspace.');
+  end if;
+
+  const Matches: array of int64 := World.Names[Ref.UnitName];
+  if Matches.Length() <> 1 then
+    return Error('Unit ' + Ref.UnitName + ' is ambiguous in the checked workspace.');
+  end if;
+
+  const UnitData: Model.UnitSemantics := World.Units[Matches[0]];
+  if not (Ref.TypeName in UnitData.Surface.Exports) then
+    if Ref.TypeName in UnitData.TopLevel then
+      return Error('Type ' + FullName + ' is private. Only public record types are supported.');
+    end if;
+
+    return Error('Type ' + FullName + ' was not found in unit ' + Ref.UnitName + '.');
+  end if;
+
+  const SymId: int64 := UnitData.Surface.Exports[Ref.TypeName];
+  const Sym: Model.Symbol := Model.SymbolAt(World, SymId);
+  if Sym.Kind <> Model.SymbolKind.TypeName then
+    return Error('Symbol ' + FullName + ' is not a type declaration.');
+  end if;
+
+  if Sym.TypeParameters.Length() > 0 then
+    return Error('Generic record ' + FullName + ' is not supported.');
+  end if;
+
+  const Shape: Types.TypeInfo := Types.Read(World.TypeTable, Sym.TypeId);
+  if (Shape.Tag <> Types.Kind.RecordValue) or (Shape.Declaration < 0) then
+    const Shown: string := Spelling.Display(World, Sym.TypeId, -1);
+    return Error('Type ' + FullName + ' (' + Shown + ') is not a record type.');
+  end if;
+
+  return Ok(Shape.Declaration);
+end function;
+
+// Load, semantically check, and validate `Req` without writing any output file.
+public function Build(Req: Request): Outcome;
+requires Req.InputPath <> '';
+begin
+  const Ext: string := Paths.Extension(Req.InputPath, Paths.NativeStyle());
+  if not (Ext in ['.fpasproj', '.workspace']) then
+    return Outcome.Rejected(
+      'Expected a .fpasproj project or .workspace file, found "' + Req.InputPath + '".'
+    );
+  end if;
+
+  if not IsQualifiedName(Req.UnitName) then
+    return Outcome.Rejected(
+      'Invalid --unit name "' + Req.UnitName + '". Expected a qualified FPAS unit name.'
+    );
+  end if;
+
+  var Selected: array of string := [];
+  case NormalizeSelections(Req.TypeNames) of
+    when Ok(const Names: array of string):
+      Selected := Names;
+    when Error(const Message: string):
+      return Outcome.Rejected(Message);
+  end case;
+
+  const Normal: string := Paths.Normalize(Req.InputPath, Paths.NativeStyle());
+  var Sources: Workspace.Snapshot := Core.Open(Normal, [:]);
+  const World: Model.WorkspaceSemantics := CheckCache.CheckProject(var Sources);
+  const Checked: Core.Report := Core.Problems(World, 8);
+  if Checked.Problems.Length() > 0 then
+    return Outcome.SemanticFailed(Checked.Problems, Checked.Limited);
+  end if;
+
+  var State: Collector := Collector();
+  var RootIndices: List.Buffer of int64 := List.Empty();
+  for FullName: string in Selected do
+    var SymId: int64 := -1;
+    case ResolveSelectedRecord(World, FullName) of
+      when Ok(const Id: int64):
+        SymId := Id;
+      when Error(const Message: string):
+        return Outcome.Rejected(Message);
+    end case;
+
+    const RecordIndex: int64 := VisitRecord(World, var State, SymId, [], FullName);
+    if RecordIndex < 0 then
+      return Outcome.Rejected(State.ErrorMessage);
+    end if;
+
+    List.Append(var RootIndices, RecordIndex);
+  end for;
+
+  const RecordsList: array of RecordSpec := List.Finish(State.Records);
+  const EnumsList: array of EnumSpec := List.Finish(State.Enums);
+  const TypesList: array of TypeRef := List.Finish(State.Types);
+  var ResultPlan: Plan := Plan(
+    UnitName := Req.UnitName,
+    DocLink := Req.DocLink,
+    AllowUnknown := Req.AllowUnknown,
+    SelectedTypes := Selected,
+    Roots := AssignRoots(RecordsList, List.Finish(RootIndices)),
+    Records := RecordsList,
+    Enums := EnumsList,
+    Types := TypesList
+  );
+  ResultPlan.CacheKey := ComputeCacheKey(ResultPlan);
+  return Outcome.Ready(ResultPlan);
+end function;
+
+end unit;
+

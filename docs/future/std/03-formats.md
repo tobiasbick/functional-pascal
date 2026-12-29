@@ -83,3 +83,68 @@ Run positive and negative fixtures for each profile. Record unsupported cases se
 Compare generated and handwritten JSON results, field paths and range errors.
 Measure throughput and peak memory for large rows, deep trees and repeated record conversion.
 Apply the [shared checklist](verification.md) before [phase 4](04-archives.md).
+
+## Delivered status
+
+Implemented and verified natively on `windows-x86_64` and `linux-x86_64` (WSL2 Ubuntu):
+
+- **3.1 [Std.Encoding.Csv](../../pascal/std/encoding/csv.md)**:
+  Streaming UTF-8 CSV/TSV reader and deterministic writer (`Csv.Lexer`, `Csv.Writer`).
+  Preserves offset, line, column, pending quotes, pending CR, and split UTF-8 across chunk boundaries.
+  Hot-path optimization removed per-byte `result` boxes and added tight ASCII/UTF-8 run scanning
+  (quick median `46.786 ms` -> `4.058 ms`, full `1,262,732` -> `231,781` allocs).
+- **3.2 [Std.Encoding.Xml](../../pascal/std/encoding/xml.md)**:
+  Streaming XML 1.0 (5e) + Namespaces 1.0 UTF-8 event reader and writer (`Xml.Names`, `Xml.Reader`, `Xml.Writer`).
+  Normalizes character references, predefined entities, and CDATA into text.
+  Rejects DTDs, external entities, undeclared prefixes, and duplicate expanded attributes before expansion.
+- **3.3 [Std.Encoding.Yaml](../../pascal/std/encoding/yaml.md)**:
+  Strict single-document YAML 1.2 configuration subset with string keys (`Yaml.Scanner`, `Yaml.Parser`, `Yaml.Writer`).
+  Treats dates and YAML 1.1 `yes`/`no`/`on`/`off` tokens as strings.
+  Rejects duplicate keys, cycles on write, anchors, aliases, explicit tags, directives, extra documents, and block scalars.
+- **3.4 [Std.Encoding.Toml](../../pascal/std/encoding/toml.md)**:
+  TOML 1.0 typed arena tree and deterministic writer (`Toml.DateTime`, `Toml.Lexer`, `Toml.Parser`, `Toml.Writer`).
+  Uses `TomlFloat` for `inf`/`-inf`/`nan` because FPAS `float64` is finite-only.
+  Keeps local dates, local times, local date-times, and offset date-times distinct and preserves `-00:00`, `Z`, and numeric offsets.
+  Fixed O(n²) COW copy in `Toml.Writer` (`2,232.41 MiB` -> `89.34 MiB` managed, `2,127.98 MiB` -> `0.86 MiB` native, `53,828` -> `31` native allocs).
+- **3.5 [Std.Text.Json.Codec](../../pascal/std/text/json/codec.md) and `fpas codec json`**:
+  Shared typed runtime helpers, handwritten reference codec tests, and build-time code generator (`Compiler.Cli.Commands.Codec.*`).
+  Validates transitive record and enum shapes through the existing parser and semantic driver with no new language syntax.
+  Rejects private fields, generic records, recursive cycles, owned resources, payload enums, and unsupported field types.
+  Embeds a `// fpas-json-codec-key: <hex>` cache stamp and verified byte-identical cross-project regeneration after nested type changes.
+
+### Test verification
+
+| Target | Command / suite | Result |
+| --- | --- | --- |
+| Windows x86-64 | `bin\fpas.exe check fpas.workspace` | `108/108` passed |
+| Windows x86-64 | `tests/fpas/std/encoding-tests.fpasproj` | `54 passed, 0 failed` |
+| Windows x86-64 | `tests/fpas/std/text-tests.fpasproj` | `66 passed, 0 failed` |
+| Windows x86-64 | `tests/native/native-tests.fpasproj --filter JsonCodec` | `7 passed, 0 failed` |
+| Windows x86-64 | `.\build.ps1 test --all` | CTest `8/8`, workspace `4066 passed, 2 failed` (timeout `EmitterChecksBufferLimitsAndSsaModule` passed solo in `24828 ms`; expected dev-vs-release `PublishedCompilerReproducesItself`) |
+| Linux x86-64 (WSL2) | `tests/fpas/std/encoding-tests.fpasproj` | `54 passed, 0 failed` |
+| Linux x86-64 (WSL2) | `tests/fpas/std/text-tests.fpasproj` | `66 passed, 0 failed` |
+| Linux x86-64 (WSL2) | `tests/native/native-tests.fpasproj --filter JsonCodec` | `7 passed, 0 failed` |
+| Linux x86-64 (WSL2) | `./build.sh test --all` | CTest `8/8`, workspace `4066 passed, 2 failed` (timeout `ParsesAllRepositorySources` passed solo in `14061 ms`; pre-existing `FP3095` in `DiagnosticCodes.EveryCodeHasANegativeTest`) |
+
+### Benchmarks (`benchmarks/runner/benchmarks.fpasproj -- --only formats --iterations 3 --warmup 1`)
+
+| Case | Win Median | Win RSS | Win Alloc | Win Native | Linux Median | Linux RSS |
+| --- | --- | --- | --- | --- | --- | --- |
+| `formats-csv-parse` | `181.1 ms` | `15.7 MiB` | `22.8 MiB` | `2.4 MiB` | `156.8 ms` | `14.0 MiB` |
+| `formats-csv-write` | `107.5 ms` | `14.8 MiB` | `13.6 MiB` | `2.3 MiB` | `81.4 ms` | `13.1 MiB` |
+| `formats-xml-parse` | `235.2 ms` | `12.9 MiB` | `31.2 MiB` | `292.1 KiB` | `223.7 ms` | `11.0 MiB` |
+| `formats-xml-write` | `299.0 ms` | `13.8 MiB` | `44.5 MiB` | `856.9 KiB` | `266.8 ms` | `11.6 MiB` |
+| `formats-yaml-parse` | `152.3 ms` | `13.6 MiB` | `48.9 MiB` | `304.7 KiB` | `112.9 ms` | `11.6 MiB` |
+| `formats-yaml-write` | `264.4 ms` | `15.2 MiB` | `83.3 MiB` | `588.2 KiB` | `223.3 ms` | `13.9 MiB` |
+| `formats-toml-parse` | `233.0 ms` | `14.7 MiB` | `61.3 MiB` | `300.0 KiB` | `317.2 ms` | `12.7 MiB` |
+| `formats-toml-write` | `374.3 ms` | `16.1 MiB` | `89.3 MiB` | `884.3 KiB` | `537.6 ms` | `14.7 MiB` |
+| `formats-json-codec-decode` | `454.8 ms` | `18.5 MiB` | `99.4 MiB` | `1.3 MiB` | `639.8 ms` | `17.2 MiB` |
+| `formats-json-codec-encode` | `240.4 ms` | `14.0 MiB` | `54.3 MiB` | `1.1 MiB` | `294.2 ms` | `12.2 MiB` |
+
+### Remaining limits
+
+- `Std.Encoding.Xml` excludes DTDs, external entities, and external resource loading by design.
+- `Std.Encoding.Yaml` covers one UTF-8 configuration document with string keys and excludes anchors, aliases, explicit tags, directives, block scalars, and non-finite reals.
+- `Std.Encoding.Toml` limits dates to years `0001..9999` (`Std.Time.Calendar`), accepts 1..9 fractional second digits, normalizes multiline CRLF to LF, and does not preserve comments or original whitespace across value round-trips.
+- `Std.Text.Json.Codec` maps both absent and `null` optional fields to `None` and emits `None` as `null`.
+- See [language-gaps.md](../language-gaps.md) for uniqueness loss on nested `var` fields, finite-only floats, and `fpas codec json` formatting and manifest integration notes.

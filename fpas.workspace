@@ -87,6 +87,7 @@
     "benchmarks/std/bytes/binary.fpasproj",
     "benchmarks/std/diagnostics/diagnostics.fpasproj",
     "benchmarks/std/encoding/encoding.fpasproj",
+    "benchmarks/std/encoding/formats.fpasproj",
     "benchmarks/std/execution/execution.fpasproj",
     "benchmarks/std/geography/geography.fpasproj",
     "benchmarks/std/graphics/font-raster.fpasproj",

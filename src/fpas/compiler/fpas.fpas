@@ -14,6 +14,7 @@ uses Compiler.Cli.Commands.Browse.Command as Browse;
 uses Compiler.Cli.Commands.Build as BuildCommands;
 uses Compiler.Cli.Commands.Cache as CacheCli;
 uses Compiler.Cli.Commands.CheckFixes as CheckFixes;
+uses Compiler.Cli.Commands.Codec.Command as CodecCommand;
 uses Compiler.Cli.Commands.CommandLine as CommandSpec;
 uses Compiler.Cli.Commands.Editing.Command as Editing;
 uses Compiler.Cli.Commands.InitProject as InitProject;
@@ -303,6 +304,11 @@ begin
     SourceDiagnostics.OnError := CliDiagnostics.ReportFailure;
   else
     SourceDiagnostics.OnError := CliDiagnostics.ReportTextFailure;
+  end if;
+
+  if Call.CommandPath = 'fpas codec json' then
+    CodecCommand.Execute(Call, JsonMode);
+    return;
   end if;
 
   if WorkspaceCommand then
@@ -637,6 +643,8 @@ begin
         'new'
       elsif Strings.StartsWith(Invocation.CommandPath, 'fpas profile ') then
         Strings.Slice(Invocation.CommandPath, 5, Invocation.CommandPath.Length() - 5)
+      elsif Invocation.CommandPath = 'fpas codec json' then
+        'codec json'
       else
         Invocation.CommandName
       end if;
@@ -647,6 +655,7 @@ begin
       end if;
       if Invocation.CommandName in [
         'cache',
+        'codec',
         'query',
         'refactor',
         'init',

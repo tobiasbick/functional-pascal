@@ -1,0 +1,947 @@
+// [Documentation](../../../../../docs/pascal/std/encoding/toml.md)
+
+unit Std.Encoding.Toml.Parser;
+
+uses Std.Collections.ArrayList as ArrayList;
+uses Std.Collections.LinkedHashMap as LinkedHashMap;
+uses Std.Encoding.Toml.Lexer as Lexer;
+uses Std.Text.Format as Format;
+uses Std.Time.Calendar as Calendar;
+uses Std.Time.Zones as Zones;
+
+// A TOML 1.0 floating-point value keeping non-finite values safe on FPAS finite-only float64.
+public type TomlFloat = enum
+  // A finite binary64 floating-point value.
+  Finite(Value: float64);
+  // Positive infinity (+inf or inf).
+  PosInf;
+  // Negative infinity (-inf).
+  NegInf;
+  // Not-a-number (nan, +nan, or -nan).
+  NaN;
+end enum;
+
+// A typed TOML 1.0 value stored inside a TomlDocument node arena.
+public type TomlValue = enum
+  // UTF-8 string value.
+  StringValue(Text: string);
+  // Exact signed 64-bit integer value.
+  IntValue(Number: int64);
+  // Floating-point value preserving finite, inf, -inf, and nan.
+  FloatValue(Number: TomlFloat);
+  // Boolean value.
+  BoolValue(Flag: boolean);
+  // Local calendar date without a time or offset.
+  LocalDateValue(Value: Calendar.Date);
+  // Local clock reading without a date or offset.
+  LocalTimeValue(Value: Calendar.TimeOfDay);
+  // Local date and clock reading without a UTC offset.
+  LocalDateTimeValue(Value: Calendar.LocalDateTime);
+  // RFC 3339 offset date-time preserving Z, -00:00 (Offset = None), and +/-HH:MM.
+  OffsetDateTimeValue(Value: Zones.OffsetDateTime);
+  // Array referencing child node indices in order.
+  ArrayValue(Items: array of int64);
+  // Table with parallel insertion-ordered key and child node-index arrays.
+  TableValue(Keys: array of string; Values: array of int64);
+end enum;
+
+// One arena node pairing a TomlValue with its starting source location.
+public type TomlNode = record
+  // Zero-based UTF-8 byte offset in the source document (0 for synthesized nodes).
+  public Offset: int64;
+  // One-based line number in the source document (1 for synthesized nodes).
+  public Line: int64;
+  // One-based Unicode scalar column number in the source document (1 for synthesized nodes).
+  public Column: int64;
+  // Parsed TOML value stored at this node.
+  public Value: TomlValue;
+end record;
+
+// A parsed TOML document whose node indices refer into Nodes.
+public type TomlDocument = record
+  // Index of the root table node.
+  public Root: int64;
+  // Arena containing all document nodes.
+  public Nodes: array of TomlNode;
+
+  // Return the node at Index in Self.
+  public function GetNode(Self: TomlDocument; Index: int64): TomlNode;
+  begin
+    return Self.Nodes[Index];
+  end function;
+
+  // Return the total number of nodes in Self.
+  public function NodeCount(Self: TomlDocument): int64;
+  begin
+    return Self.Nodes.Length();
+  end function;
+end record;
+
+// Options controlling TOML parsing limits.
+public type ReadOptions = record
+  // Resource limits checked before decoding, expanding, or allocating.
+  public Budget: Lexer.Limits := Lexer.Limits();
+end record;
+
+// Options controlling TOML serialization limits.
+public type WriteOptions = record
+  // Resource limits checked before emitting output bytes.
+  public Budget: Lexer.Limits := Lexer.Limits();
+end record;
+
+// Return default TOML parsing options with positive resource limits.
+public function DefaultReadOptions(): ReadOptions;
+begin
+  return ReadOptions(Budget := Lexer.DefaultLimits());
+end function;
+
+// Return default TOML serialization options with positive resource limits.
+public function DefaultWriteOptions(): WriteOptions;
+begin
+  return WriteOptions(Budget := Lexer.DefaultLimits());
+end function;
+
+// Provenance tracked for every defined path in the single definition table.
+type DefKind = enum
+  ImplicitTable;
+  ExplicitTable;
+  DottedTable;
+  InlineTable;
+  ArrayOfTables;
+  StaticArray;
+  Scalar;
+end enum;
+
+type DefEntry = record
+  Kind: DefKind;
+  NodeIndex: int64;
+  // Index into ParserState.Tables for table kinds, ParserState.Arrays for ArrayOfTables, or -1.
+  ContainerId: int64;
+end record;
+
+type TableBuffer = record
+  NodeIndex: int64;
+  Keys: ArrayList.Buffer of string := ArrayList.Empty();
+  Values: ArrayList.Buffer of int64 := ArrayList.Empty();
+end record;
+
+type ArrayBuffer = record
+  NodeIndex: int64;
+  Items: ArrayList.Buffer of int64 := ArrayList.Empty();
+end record;
+
+type ParserState = record
+  Cur: Lexer.Cursor;
+  Nodes: ArrayList.Buffer of TomlNode := ArrayList.Empty();
+  Tables: ArrayList.Buffer of TableBuffer := ArrayList.Empty();
+  Arrays: ArrayList.Buffer of ArrayBuffer := ArrayList.Empty();
+  // Single definition table mapping "<TableId>:<Key>" to its provenance and node/container IDs.
+  Defs: LinkedHashMap.Table of (string, DefEntry);
+  EntryCount: int64 := 0;
+  ActiveTableId: int64 := 0;
+  ActivePath: array of string := [];
+  ActiveDepth: int64 := 0;
+end record;
+
+function DefKey(TableId: int64; Key: string): string;
+begin
+  return Format.Int64(TableId, Format.Radix.Decimal) + ':' + Key;
+end function;
+
+function MakePath(Prefix: array of string; Key: string): array of string;
+begin
+  const Len: int64 := Prefix.Length();
+  var ResultPath: array of string := array.CreateFilled(Len + 1, Key);
+  for Index: int64 := 0 to Len - 1 do
+    ResultPath[Index] := Prefix[Index];
+  end for;
+
+  return ResultPath;
+end function;
+
+function CheckDepth(
+  State: ParserState;
+  Depth: int64;
+  Pos: Lexer.SourcePos;
+  Path: string
+): result of (boolean, Lexer.TomlError);
+begin
+  if Depth > State.Cur.Budget.MaxDepth then
+    return Error(
+      Lexer.TomlError.LimitExceeded(
+        Pos.Offset, Pos.Line, Pos.Column, Path, 'TOML nesting exceeds MaxDepth limit'
+      )
+    );
+  end if;
+
+  return Ok(true);
+end function;
+
+function AppendNode(
+  var State: ParserState;
+  Pos: Lexer.SourcePos;
+  Value: TomlValue;
+  Path: string
+): result of (int64, Lexer.TomlError);
+begin
+  if ArrayList.Length(State.Nodes) >= State.Cur.Budget.MaxNodes then
+    return Error(
+      Lexer.TomlError.LimitExceeded(
+        Pos.Offset, Pos.Line, Pos.Column, Path, 'TOML document exceeds MaxNodes limit'
+      )
+    );
+  end if;
+
+  const Index: int64 := ArrayList.Length(State.Nodes);
+  ArrayList.Append(
+    var State.Nodes,
+    TomlNode(Offset := Pos.Offset, Line := Pos.Line, Column := Pos.Column, Value := Value)
+  );
+  return Ok(Index);
+end function;
+
+function NewTableContainer(
+  var State: ParserState;
+  Pos: Lexer.SourcePos;
+  Path: string
+): result of (int64, Lexer.TomlError);
+begin
+  const NodeIdx: int64 := try AppendNode(var State, Pos, TomlValue.TableValue([], []), Path);
+  const TableId: int64 := ArrayList.Length(State.Tables);
+  ArrayList.Append(var State.Tables, TableBuffer(NodeIndex := NodeIdx));
+  return Ok(TableId);
+end function;
+
+function NewArrayOfTablesContainer(
+  var State: ParserState;
+  Pos: Lexer.SourcePos;
+  Path: string
+): result of (int64, Lexer.TomlError);
+begin
+  const NodeIdx: int64 := try AppendNode(var State, Pos, TomlValue.ArrayValue([]), Path);
+  const ArrayId: int64 := ArrayList.Length(State.Arrays);
+  ArrayList.Append(var State.Arrays, ArrayBuffer(NodeIndex := NodeIdx));
+  return Ok(ArrayId);
+end function;
+
+function RecordDef(
+  var State: ParserState;
+  ParentTableId: int64;
+  Key: string;
+  Entry: DefEntry;
+  Pos: Lexer.SourcePos;
+  Path: string
+): result of (boolean, Lexer.TomlError);
+begin
+  if State.EntryCount >= State.Cur.Budget.MaxEntries then
+    return Error(
+      Lexer.TomlError.LimitExceeded(
+        Pos.Offset, Pos.Line, Pos.Column, Path, 'TOML document exceeds MaxEntries limit'
+      )
+    );
+  end if;
+
+  LinkedHashMap.Set(var State.Defs, DefKey(ParentTableId, Key), Entry);
+  State.EntryCount := State.EntryCount + 1;
+  var Parent: TableBuffer := ArrayList.Get(State.Tables, ParentTableId);
+  ArrayList.Append(var Parent.Keys, Key);
+  ArrayList.Append(var Parent.Values, Entry.NodeIndex);
+  ArrayList.Set(var State.Tables, ParentTableId, Parent);
+  return Ok(true);
+end function;
+
+function UpdateDefKind(
+  var State: ParserState;
+  ParentTableId: int64;
+  Key: string;
+  Existing: DefEntry;
+  NewKind: DefKind
+): DefEntry;
+begin
+  const Updated: DefEntry := Existing with
+    Kind := NewKind;
+  end with;
+  LinkedHashMap.Set(var State.Defs, DefKey(ParentTableId, Key), Updated);
+  return Updated;
+end function;
+
+function LastArrayTableId(State: ParserState; ArrayId: int64): int64;
+begin
+  const Arr: ArrayBuffer := ArrayList.Get(State.Arrays, ArrayId);
+  const LastNode: int64 := ArrayList.Get(Arr.Items, ArrayList.Length(Arr.Items) - 1);
+  // Table nodes are looked up by scanning or storing TableId directly; use the node's ContainerId
+  // by matching NodeIndex? Keep a direct lookup table in Defs via special key "#<NodeIndex>".
+  return LinkedHashMap.TryGet(
+    State.Defs,
+    '#' + Format.Int64(LastNode, Format.Radix.Decimal)
+  ).Unwrap().ContainerId;
+end function;
+
+function AppendTableToArray(
+  var State: ParserState;
+  ArrayId: int64;
+  Pos: Lexer.SourcePos;
+  Path: string
+): result of (int64, Lexer.TomlError);
+begin
+  const TableId: int64 := try NewTableContainer(var State, Pos, Path);
+  const TableNode: int64 := ArrayList.Get(State.Tables, TableId).NodeIndex;
+  LinkedHashMap.Set(
+    var State.Defs,
+    '#' + Format.Int64(TableNode, Format.Radix.Decimal),
+    DefEntry(Kind := DefKind.ExplicitTable, NodeIndex := TableNode, ContainerId := TableId)
+  );
+  var Arr: ArrayBuffer := ArrayList.Get(State.Arrays, ArrayId);
+  ArrayList.Append(var Arr.Items, TableNode);
+  ArrayList.Set(var State.Arrays, ArrayId, Arr);
+  return Ok(TableId);
+end function;
+
+function ScanKeyPath(
+  var State: ParserState;
+  BasePath: array of string
+): result of (array of Lexer.KeyToken, Lexer.TomlError);
+begin
+  var Segments: ArrayList.Buffer of Lexer.KeyToken := ArrayList.Empty();
+  var CurrentPath: array of string := BasePath;
+  while true do
+    const Key: Lexer.KeyToken := try Lexer.ScanKey(var State.Cur, Lexer.FormatPath(CurrentPath));
+    ArrayList.Append(var Segments, Key);
+    CurrentPath := MakePath(CurrentPath, Key.Text);
+    Lexer.SkipHorizWs(var State.Cur);
+    if Lexer.Peek(State.Cur) = 46 then
+      Lexer.AdvanceAscii(var State.Cur);
+      Lexer.SkipHorizWs(var State.Cur);
+    else
+      break;
+    end if;
+  end while;
+
+  return Ok(ArrayList.Finish(Segments));
+end function;
+
+function ParseInlineTable(
+  var State: ParserState;
+  Start: Lexer.SourcePos;
+  BasePath: array of string;
+  Depth: int64
+): result of (int64, Lexer.TomlError);
+begin
+  const PathText: string := Lexer.FormatPath(BasePath);
+  discard try CheckDepth(State, Depth, Start, PathText);
+  Lexer.AdvanceAscii(var State.Cur);
+  const TableId: int64 := try NewTableContainer(var State, Start, PathText);
+  const TableNode: int64 := ArrayList.Get(State.Tables, TableId).NodeIndex;
+  Lexer.SkipHorizWs(var State.Cur);
+  if Lexer.Peek(State.Cur) = 125 then
+    Lexer.AdvanceAscii(var State.Cur);
+    return Ok(TableNode);
+  end if;
+
+  while true do
+    if Lexer.IsNewline(Lexer.Peek(State.Cur)) then
+      const Pos: Lexer.SourcePos := Lexer.CurrentPos(State.Cur);
+      return Error(
+        Lexer.TomlError.Syntax(
+          Pos.Offset,
+          Pos.Line,
+          Pos.Column,
+          PathText,
+          'Newlines are not allowed inside inline tables'
+        )
+      );
+    end if;
+
+    const KeyPath: array of Lexer.KeyToken := try ScanKeyPath(var State, BasePath);
+    Lexer.SkipHorizWs(var State.Cur);
+    if Lexer.Peek(State.Cur) <> 61 then
+      const Pos: Lexer.SourcePos := Lexer.CurrentPos(State.Cur);
+      return Error(
+        Lexer.TomlError.Syntax(
+          Pos.Offset, Pos.Line, Pos.Column, PathText, 'Expected = after key in inline table'
+        )
+      );
+    end if;
+
+    Lexer.AdvanceAscii(var State.Cur);
+    Lexer.SkipHorizWs(var State.Cur);
+    discard try AssignDottedKey(var State, TableId, BasePath, Depth, KeyPath);
+    Lexer.SkipHorizWs(var State.Cur);
+    if Lexer.Peek(State.Cur) = 44 then
+      Lexer.AdvanceAscii(var State.Cur);
+      Lexer.SkipHorizWs(var State.Cur);
+      if Lexer.Peek(State.Cur) = 125 then
+        const Pos: Lexer.SourcePos := Lexer.CurrentPos(State.Cur);
+        return Error(
+          Lexer.TomlError.Syntax(
+            Pos.Offset,
+            Pos.Line,
+            Pos.Column,
+            PathText,
+            'Trailing comma is not allowed in inline table'
+          )
+        );
+      end if;
+    elsif Lexer.Peek(State.Cur) = 125 then
+      Lexer.AdvanceAscii(var State.Cur);
+      return Ok(TableNode);
+    else
+      const Pos: Lexer.SourcePos := Lexer.CurrentPos(State.Cur);
+      return Error(
+        Lexer.TomlError.Syntax(
+          Pos.Offset, Pos.Line, Pos.Column, PathText, 'Expected , or } in inline table'
+        )
+      );
+    end if;
+  end while;
+end function;
+
+function ParseArray(
+  var State: ParserState;
+  Start: Lexer.SourcePos;
+  BasePath: array of string;
+  Depth: int64
+): result of (int64, Lexer.TomlError);
+begin
+  const PathText: string := Lexer.FormatPath(BasePath);
+  discard try CheckDepth(State, Depth, Start, PathText);
+  Lexer.AdvanceAscii(var State.Cur);
+  var Items: ArrayList.Buffer of int64 := ArrayList.Empty();
+  discard try Lexer.SkipWsAndComments(var State.Cur, PathText);
+  if Lexer.Peek(State.Cur) = 93 then
+    Lexer.AdvanceAscii(var State.Cur);
+    return AppendNode(var State, Start, TomlValue.ArrayValue([]), PathText);
+  end if;
+
+  while true do
+    const ItemNode: int64 := try ParseValue(var State, BasePath, Depth);
+    ArrayList.Append(var Items, ItemNode);
+    discard try Lexer.SkipWsAndComments(var State.Cur, PathText);
+    if Lexer.Peek(State.Cur) = 44 then
+      Lexer.AdvanceAscii(var State.Cur);
+      discard try Lexer.SkipWsAndComments(var State.Cur, PathText);
+      if Lexer.Peek(State.Cur) = 93 then
+        Lexer.AdvanceAscii(var State.Cur);
+        return AppendNode(
+          var State,
+          Start,
+          TomlValue.ArrayValue(ArrayList.Finish(Items)),
+          PathText
+        );
+      end if;
+    elsif Lexer.Peek(State.Cur) = 93 then
+      Lexer.AdvanceAscii(var State.Cur);
+      return AppendNode(var State, Start, TomlValue.ArrayValue(ArrayList.Finish(Items)), PathText);
+    else
+      const Pos: Lexer.SourcePos := Lexer.CurrentPos(State.Cur);
+      return Error(
+        Lexer.TomlError.Syntax(
+          Pos.Offset, Pos.Line, Pos.Column, PathText, 'Expected , or ] in TOML array'
+        )
+      );
+    end if;
+  end while;
+end function;
+
+function ScalarToValue(Token: Lexer.ScalarToken): TomlValue;
+begin
+  return case Token of
+    when Lexer.ScalarToken.StringLit(const Text: string): TomlValue.StringValue(Text);
+    when Lexer.ScalarToken.IntLit(const Number: int64): TomlValue.IntValue(Number);
+    when Lexer.ScalarToken.FloatFinite(const Value: float64): TomlValue.FloatValue(
+      TomlFloat.Finite(Value)
+    );
+    when Lexer.ScalarToken.FloatPosInf: TomlValue.FloatValue(TomlFloat.PosInf);
+    when Lexer.ScalarToken.FloatNegInf: TomlValue.FloatValue(TomlFloat.NegInf);
+    when Lexer.ScalarToken.FloatNaN: TomlValue.FloatValue(TomlFloat.NaN);
+    when Lexer.ScalarToken.BoolLit(const Flag: boolean): TomlValue.BoolValue(Flag);
+    when Lexer.ScalarToken.LocalDateLit(const Value: Calendar.Date): TomlValue.LocalDateValue(
+      Value
+    );
+    when Lexer.ScalarToken.LocalTimeLit(const Value: Calendar.TimeOfDay): TomlValue.LocalTimeValue(
+      Value
+    );
+    when Lexer.ScalarToken.LocalDateTimeLit(const Value: Calendar.LocalDateTime): TomlValue.LocalDateTimeValue(
+      Value
+    );
+    when Lexer.ScalarToken.OffsetDateTimeLit(const Value: Zones.OffsetDateTime): TomlValue.OffsetDateTimeValue(
+      Value
+    );
+  end case;
+end function;
+
+function ValueDefKind(State: ParserState; NodeIndex: int64): DefKind;
+begin
+  return case ArrayList.Get(State.Nodes, NodeIndex).Value of
+    when TomlValue.TableValue(_, _): DefKind.InlineTable;
+    when TomlValue.ArrayValue(_): DefKind.StaticArray;
+    when TomlValue.StringValue(_), TomlValue.IntValue(_), TomlValue.FloatValue(_), TomlValue.BoolValue(_), TomlValue.LocalDateValue(_), TomlValue.LocalTimeValue(_), TomlValue.LocalDateTimeValue(_), TomlValue.OffsetDateTimeValue(_): DefKind.Scalar;
+  end case;
+end function;
+
+function ParseValue(
+  var State: ParserState;
+  BasePath: array of string;
+  Depth: int64
+): result of (int64, Lexer.TomlError);
+begin
+  const Start: Lexer.SourcePos := Lexer.CurrentPos(State.Cur);
+  const Byte: int64 := Lexer.Peek(State.Cur);
+  if Byte = 91 then
+    return ParseArray(var State, Start, BasePath, Depth + 1);
+  elsif Byte = 123 then
+    return ParseInlineTable(var State, Start, BasePath, Depth + 1);
+  end if;
+
+  const Token: Lexer.ScalarToken := try Lexer.ScanScalar(var State.Cur, Lexer.FormatPath(BasePath));
+  return AppendNode(var State, Start, ScalarToValue(Token), Lexer.FormatPath(BasePath));
+end function;
+
+function AssignDottedKey(
+  var State: ParserState;
+  StartTableId: int64;
+  BasePath: array of string;
+  BaseDepth: int64;
+  Segments: array of Lexer.KeyToken
+): result of (boolean, Lexer.TomlError);
+begin
+  var TableId: int64 := StartTableId;
+  var Path: array of string := BasePath;
+  const Last: int64 := Segments.Length() - 1;
+  for Index: int64 := 0 to Last - 1 do
+    const Seg: Lexer.KeyToken := Segments[Index];
+    Path := MakePath(Path, Seg.Text);
+    const PathText: string := Lexer.FormatPath(Path);
+    discard try CheckDepth(State, BaseDepth + Index + 1, Seg.Pos, PathText);
+    const LookupKey: string := DefKey(TableId, Seg.Text);
+    case LinkedHashMap.TryGet(State.Defs, LookupKey) of
+      when Some(const Existing: DefEntry):
+        case Existing.Kind of
+          when DefKind.DottedTable, DefKind.ImplicitTable:
+            TableId := Existing.ContainerId;
+          when DefKind.ExplicitTable:
+            return Error(
+              Lexer.TomlError.Conflict(
+                Seg.Pos.Offset, Seg.Pos.Line, Seg.Pos.Column, PathText,
+                'Cannot extend explicitly defined table using dotted keys'
+              )
+            );
+          when DefKind.InlineTable:
+            return Error(
+              Lexer.TomlError.Conflict(
+                Seg.Pos.Offset, Seg.Pos.Line, Seg.Pos.Column, PathText,
+                'Cannot extend inline table using dotted keys'
+              )
+            );
+          when DefKind.ArrayOfTables:
+            return Error(
+              Lexer.TomlError.Conflict(
+                Seg.Pos.Offset, Seg.Pos.Line, Seg.Pos.Column, PathText,
+                'Cannot extend array of tables using dotted keys'
+              )
+            );
+          when DefKind.StaticArray, DefKind.Scalar:
+            return Error(
+              Lexer.TomlError.Conflict(
+                Seg.Pos.Offset, Seg.Pos.Line, Seg.Pos.Column, PathText,
+                'Cannot define dotted key under a non-table value'
+              )
+            );
+        end case;
+      when None:
+        const NextTableId: int64 := try NewTableContainer(var State, Seg.Pos, PathText);
+        const NextNode: int64 := ArrayList.Get(State.Tables, NextTableId).NodeIndex;
+        discard try RecordDef(
+          var State,
+          TableId,
+          Seg.Text,
+          DefEntry(Kind := DefKind.DottedTable, NodeIndex := NextNode, ContainerId := NextTableId),
+          Seg.Pos,
+          PathText
+        );
+        TableId := NextTableId;
+    end case;
+  end for;
+
+  const Leaf: Lexer.KeyToken := Segments[Last];
+  Path := MakePath(Path, Leaf.Text);
+  const LeafPath: string := Lexer.FormatPath(Path);
+  const LeafLookup: string := DefKey(TableId, Leaf.Text);
+  case LinkedHashMap.TryGet(State.Defs, LeafLookup) of
+    when Some(const Existing: DefEntry):
+      case Existing.Kind of
+        when DefKind.Scalar, DefKind.StaticArray:
+          return Error(
+            Lexer.TomlError.Duplicate(
+              Leaf.Pos.Offset, Leaf.Pos.Line, Leaf.Pos.Column, LeafPath,
+              'Duplicate key definition'
+            )
+          );
+        when DefKind.ImplicitTable, DefKind.ExplicitTable, DefKind.DottedTable, DefKind.InlineTable, DefKind.ArrayOfTables:
+          return Error(
+            Lexer.TomlError.Conflict(
+              Leaf.Pos.Offset, Leaf.Pos.Line, Leaf.Pos.Column, LeafPath,
+              'Key conflicts with an existing table or array of tables'
+            )
+          );
+      end case;
+    when None:
+      null;
+  end case;
+
+  const ValueNode: int64 := try ParseValue(var State, Path, BaseDepth + Last);
+  const Kind: DefKind := ValueDefKind(State, ValueNode);
+  discard try RecordDef(
+    var State,
+    TableId,
+    Leaf.Text,
+    DefEntry(Kind := Kind, NodeIndex := ValueNode, ContainerId := -1),
+    Leaf.Pos,
+    LeafPath
+  );
+  return Ok(true);
+end function;
+
+function OpenTableHeader(
+  var State: ParserState;
+  Segments: array of Lexer.KeyToken;
+  IsArrayOfTables: boolean
+): result of (boolean, Lexer.TomlError);
+begin
+  var TableId: int64 := 0;
+  var Path: array of string := [];
+  const Last: int64 := Segments.Length() - 1;
+  for Index: int64 := 0 to Last - 1 do
+    const Seg: Lexer.KeyToken := Segments[Index];
+    Path := MakePath(Path, Seg.Text);
+    const PathText: string := Lexer.FormatPath(Path);
+    discard try CheckDepth(State, Index + 1, Seg.Pos, PathText);
+    const LookupKey: string := DefKey(TableId, Seg.Text);
+    case LinkedHashMap.TryGet(State.Defs, LookupKey) of
+      when Some(const Existing: DefEntry):
+        case Existing.Kind of
+          when DefKind.ImplicitTable, DefKind.ExplicitTable, DefKind.DottedTable:
+            TableId := Existing.ContainerId;
+          when DefKind.ArrayOfTables:
+            TableId := LastArrayTableId(State, Existing.ContainerId);
+          when DefKind.InlineTable:
+            return Error(
+              Lexer.TomlError.Conflict(
+                Seg.Pos.Offset, Seg.Pos.Line, Seg.Pos.Column, PathText,
+                'Cannot define subtable inside an inline table'
+              )
+            );
+          when DefKind.StaticArray, DefKind.Scalar:
+            return Error(
+              Lexer.TomlError.Conflict(
+                Seg.Pos.Offset, Seg.Pos.Line, Seg.Pos.Column, PathText,
+                'Cannot traverse non-table value in table header'
+              )
+            );
+        end case;
+      when None:
+        const NextTableId: int64 := try NewTableContainer(var State, Seg.Pos, PathText);
+        const NextNode: int64 := ArrayList.Get(State.Tables, NextTableId).NodeIndex;
+        discard try RecordDef(
+          var State,
+          TableId,
+          Seg.Text,
+          DefEntry(
+            Kind := DefKind.ImplicitTable,
+            NodeIndex := NextNode,
+            ContainerId := NextTableId
+          ),
+          Seg.Pos,
+          PathText
+        );
+        TableId := NextTableId;
+    end case;
+  end for;
+
+  const Leaf: Lexer.KeyToken := Segments[Last];
+  Path := MakePath(Path, Leaf.Text);
+  const LeafPath: string := Lexer.FormatPath(Path);
+  discard try CheckDepth(State, Last + 1, Leaf.Pos, LeafPath);
+  const LeafLookup: string := DefKey(TableId, Leaf.Text);
+
+  if not IsArrayOfTables then
+    case LinkedHashMap.TryGet(State.Defs, LeafLookup) of
+      when Some(const Existing: DefEntry):
+        case Existing.Kind of
+          when DefKind.ImplicitTable:
+            discard UpdateDefKind(var State, TableId, Leaf.Text, Existing, DefKind.ExplicitTable);
+            State.ActiveTableId := Existing.ContainerId;
+            State.ActivePath := Path;
+            State.ActiveDepth := Last + 1;
+            return Ok(true);
+          when DefKind.ExplicitTable:
+            return Error(
+              Lexer.TomlError.Duplicate(
+                Leaf.Pos.Offset, Leaf.Pos.Line, Leaf.Pos.Column, LeafPath,
+                'Duplicate table definition'
+              )
+            );
+          when DefKind.DottedTable:
+            return Error(
+              Lexer.TomlError.Conflict(
+                Leaf.Pos.Offset, Leaf.Pos.Line, Leaf.Pos.Column, LeafPath,
+                'Cannot reopen table created by dotted keys'
+              )
+            );
+          when DefKind.InlineTable:
+            return Error(
+              Lexer.TomlError.Conflict(
+                Leaf.Pos.Offset, Leaf.Pos.Line, Leaf.Pos.Column, LeafPath,
+                'Cannot reopen inline table as a table header'
+              )
+            );
+          when DefKind.ArrayOfTables:
+            return Error(
+              Lexer.TomlError.Conflict(
+                Leaf.Pos.Offset, Leaf.Pos.Line, Leaf.Pos.Column, LeafPath,
+                'Cannot redefine array of tables as a table'
+              )
+            );
+          when DefKind.StaticArray, DefKind.Scalar:
+            return Error(
+              Lexer.TomlError.Conflict(
+                Leaf.Pos.Offset, Leaf.Pos.Line, Leaf.Pos.Column, LeafPath,
+                'Cannot redefine value as a table'
+              )
+            );
+        end case;
+      when None:
+        const NewId: int64 := try NewTableContainer(var State, Leaf.Pos, LeafPath);
+        const NewNode: int64 := ArrayList.Get(State.Tables, NewId).NodeIndex;
+        discard try RecordDef(
+          var State,
+          TableId,
+          Leaf.Text,
+          DefEntry(Kind := DefKind.ExplicitTable, NodeIndex := NewNode, ContainerId := NewId),
+          Leaf.Pos,
+          LeafPath
+        );
+        State.ActiveTableId := NewId;
+        State.ActivePath := Path;
+        State.ActiveDepth := Last + 1;
+        return Ok(true);
+    end case;
+  end if;
+
+  // [[array.of.tables]] header.
+  case LinkedHashMap.TryGet(State.Defs, LeafLookup) of
+    when Some(const Existing: DefEntry):
+      case Existing.Kind of
+        when DefKind.ArrayOfTables:
+          const NewId: int64 := try AppendTableToArray(
+            var State,
+            Existing.ContainerId,
+            Leaf.Pos,
+            LeafPath
+          );
+          State.ActiveTableId := NewId;
+          State.ActivePath := Path;
+          State.ActiveDepth := Last + 1;
+          return Ok(true);
+        when DefKind.StaticArray:
+          return Error(
+            Lexer.TomlError.Conflict(
+              Leaf.Pos.Offset, Leaf.Pos.Line, Leaf.Pos.Column, LeafPath,
+              'Cannot append [[array]] element to a static array'
+            )
+          );
+        when DefKind.ImplicitTable, DefKind.ExplicitTable, DefKind.DottedTable, DefKind.InlineTable, DefKind.Scalar:
+          return Error(
+            Lexer.TomlError.Conflict(
+              Leaf.Pos.Offset, Leaf.Pos.Line, Leaf.Pos.Column, LeafPath,
+              'Cannot redefine existing key as an array of tables'
+            )
+          );
+      end case;
+    when None:
+      const ArrayId: int64 := try NewArrayOfTablesContainer(var State, Leaf.Pos, LeafPath);
+      const ArrayNode: int64 := ArrayList.Get(State.Arrays, ArrayId).NodeIndex;
+      discard try RecordDef(
+        var State,
+        TableId,
+        Leaf.Text,
+        DefEntry(Kind := DefKind.ArrayOfTables, NodeIndex := ArrayNode, ContainerId := ArrayId),
+        Leaf.Pos,
+        LeafPath
+      );
+      const NewId: int64 := try AppendTableToArray(var State, ArrayId, Leaf.Pos, LeafPath);
+      State.ActiveTableId := NewId;
+      State.ActivePath := Path;
+      State.ActiveDepth := Last + 1;
+      return Ok(true);
+  end case;
+end function;
+
+function FinalizeDocument(var State: ParserState): TomlDocument;
+begin
+  const TableCount: int64 := ArrayList.Length(State.Tables);
+  for Index: int64 := 0 to TableCount - 1 do
+    const Buf: TableBuffer := ArrayList.Get(State.Tables, Index);
+    const Existing: TomlNode := ArrayList.Get(State.Nodes, Buf.NodeIndex);
+    ArrayList.Set(
+      var State.Nodes,
+      Buf.NodeIndex,
+      Existing with
+        Value := TomlValue.TableValue(ArrayList.Finish(Buf.Keys), ArrayList.Finish(Buf.Values));
+      end with
+    );
+  end for;
+
+  const ArrayCount: int64 := ArrayList.Length(State.Arrays);
+  for Index: int64 := 0 to ArrayCount - 1 do
+    const Buf: ArrayBuffer := ArrayList.Get(State.Arrays, Index);
+    const Existing: TomlNode := ArrayList.Get(State.Nodes, Buf.NodeIndex);
+    ArrayList.Set(
+      var State.Nodes,
+      Buf.NodeIndex,
+      Existing with
+        Value := TomlValue.ArrayValue(ArrayList.Finish(Buf.Items));
+      end with
+    );
+  end for;
+
+  return TomlDocument(Root := 0, Nodes := ArrayList.Finish(State.Nodes));
+end function;
+
+// Parse UTF-8 TOML 1.0 Bytes into a TomlDocument using Options.
+public function Parse(
+  Bytes: array of uint8;
+  Options: ReadOptions
+): result of (TomlDocument, Lexer.TomlError);
+begin
+  const Cur: Lexer.Cursor := try Lexer.OpenCursor(Bytes, Options.Budget);
+  var State: ParserState := ParserState(
+    Cur := Cur,
+    Defs := LinkedHashMap.Empty(LinkedHashMap.HashText)
+  );
+  const RootId: int64 := try NewTableContainer(
+    var State,
+    Lexer.SourcePos(Offset := 0, Line := 1, Column := 1),
+    ''
+  );
+  State.ActiveTableId := RootId;
+
+  while true do
+    const CurrentPath: string := Lexer.FormatPath(State.ActivePath);
+    discard try Lexer.SkipWsAndComments(var State.Cur, CurrentPath);
+    if Lexer.AtEnd(State.Cur) then
+      break;
+    end if;
+
+    if Lexer.Peek(State.Cur) = 91 then
+      var IsArray: boolean := false;
+      Lexer.AdvanceAscii(var State.Cur);
+      if Lexer.Peek(State.Cur) = 91 then
+        IsArray := true;
+        Lexer.AdvanceAscii(var State.Cur);
+      end if;
+
+      Lexer.SkipHorizWs(var State.Cur);
+      const Segments: array of Lexer.KeyToken := try ScanKeyPath(var State, []);
+      Lexer.SkipHorizWs(var State.Cur);
+      if IsArray then
+        if (Lexer.Peek(State.Cur) <> 93) or (Lexer.PeekAt(State.Cur, 1) <> 93) then
+          const Pos: Lexer.SourcePos := Lexer.CurrentPos(State.Cur);
+          return Error(
+            Lexer.TomlError.Syntax(
+              Pos.Offset, Pos.Line, Pos.Column, Lexer.FormatPath(State.ActivePath),
+              'Expected ]] to close array of tables header'
+            )
+          );
+        end if;
+
+        Lexer.AdvanceAscii(var State.Cur);
+        Lexer.AdvanceAscii(var State.Cur);
+      else
+        if Lexer.Peek(State.Cur) <> 93 then
+          const Pos: Lexer.SourcePos := Lexer.CurrentPos(State.Cur);
+          return Error(
+            Lexer.TomlError.Syntax(
+              Pos.Offset, Pos.Line, Pos.Column, Lexer.FormatPath(State.ActivePath),
+              'Expected ] to close table header'
+            )
+          );
+        end if;
+
+        Lexer.AdvanceAscii(var State.Cur);
+      end if;
+
+      discard try OpenTableHeader(var State, Segments, IsArray);
+      const ActivePathText: string := Lexer.FormatPath(State.ActivePath);
+      discard try Lexer.ExpectLineEnd(var State.Cur, ActivePathText);
+    else
+      const ActivePath: array of string := State.ActivePath;
+      const KeyPath: array of Lexer.KeyToken := try ScanKeyPath(var State, ActivePath);
+      Lexer.SkipHorizWs(var State.Cur);
+      if Lexer.Peek(State.Cur) <> 61 then
+        const Pos: Lexer.SourcePos := Lexer.CurrentPos(State.Cur);
+        return Error(
+          Lexer.TomlError.Syntax(
+            Pos.Offset, Pos.Line, Pos.Column, Lexer.FormatPath(State.ActivePath),
+            'Expected = after TOML key'
+          )
+        );
+      end if;
+
+      Lexer.AdvanceAscii(var State.Cur);
+      Lexer.SkipHorizWs(var State.Cur);
+      const ActiveTableId: int64 := State.ActiveTableId;
+      const ActiveDepth: int64 := State.ActiveDepth;
+      discard try AssignDottedKey(
+        var State,
+        ActiveTableId,
+        ActivePath,
+        ActiveDepth,
+        KeyPath
+      );
+      const ActivePathText: string := Lexer.FormatPath(State.ActivePath);
+      discard try Lexer.ExpectLineEnd(var State.Cur, ActivePathText);
+    end if;
+  end while;
+
+  return Ok(FinalizeDocument(var State));
+end function;
+
+// Look up Key in the table node at Index. Return None when missing or when Index is not a table.
+public function Field(Doc: TomlDocument; Index: int64; Key: string): option of int64;
+begin
+  if (Index < 0) or (Index >= Doc.NodeCount()) then
+    return None;
+  end if;
+
+  case Doc.GetNode(Index).Value of
+    when TomlValue.TableValue(const Keys: array of string, const Values: array of int64):
+      for At: int64 := 0 to Keys.Length() - 1 do
+        if Keys[At] = Key then
+          return Some(Values[At]);
+        end if;
+      end for;
+    when TomlValue.StringValue(_), TomlValue.IntValue(_), TomlValue.FloatValue(_), TomlValue.BoolValue(_), TomlValue.LocalDateValue(_), TomlValue.LocalTimeValue(_), TomlValue.LocalDateTimeValue(_), TomlValue.OffsetDateTimeValue(_), TomlValue.ArrayValue(_):
+      null;
+  end case;
+
+  return None;
+end function;
+
+// Look up zero-based Element in the array node at Index. Return None when out of bounds or not an array.
+public function Item(Doc: TomlDocument; Index: int64; Element: int64): option of int64;
+begin
+  if (Index < 0) or (Index >= Doc.NodeCount()) or (Element < 0) then
+    return None;
+  end if;
+
+  case Doc.GetNode(Index).Value of
+    when TomlValue.ArrayValue(const Items: array of int64) if Element < Items.Length():
+      return Some(Items[Element]);
+    when TomlValue.ArrayValue(_), TomlValue.StringValue(_), TomlValue.IntValue(_), TomlValue.FloatValue(_), TomlValue.BoolValue(_), TomlValue.LocalDateValue(_), TomlValue.LocalTimeValue(_), TomlValue.LocalDateTimeValue(_), TomlValue.OffsetDateTimeValue(_), TomlValue.TableValue(_, _):
+      return None;
+  end case;
+end function;
+
+end unit;
+

@@ -1,0 +1,490 @@
+// [Documentation](../../../../docs/pascal/std/encoding/yaml.md)
+
+unit Tests.Fpas.Std.Encoding.Yaml;
+
+uses Std.Encoding.Yaml as Yaml;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Text.Utf8 as Utf8;
+
+const Lf: string := string.FromCodePoint(10);
+const Tab: string := string.FromCodePoint(9);
+const Cr: string := string.FromCodePoint(13);
+
+function ParseOk(Text: string): Yaml.YamlDocument;
+begin
+  case Yaml.Parse(Text.ToUtf8Bytes()) of
+    when Ok(const Doc: Yaml.YamlDocument):
+      return Doc;
+    when Error(Yaml.YamlError.Failure(const Offset: int64, const Line: int64, const Column: int64, const Path: string, const Message: string)):
+      Assert.Equal('', $"offset={Offset} line={Line} col={Column} path={Path}: {Message}");
+      panic($"Unexpected YAML parse failure at offset={Offset} line={Line} col={Column} path={Path}: {Message}");
+  end case;
+end function;
+
+function WriteText(Doc: Yaml.YamlDocument): string;
+begin
+  const Bytes: array of uint8 := Yaml.Write(Doc, Yaml.DefaultWriteOptions()).Unwrap();
+  return Utf8.Decode(Bytes).Unwrap();
+end function;
+
+function ExpectParseError(Text: string): Yaml.YamlError;
+begin
+  case Yaml.Parse(Text.ToUtf8Bytes()) of
+    when Ok(_):
+      Assert.IsTrue(false);
+      panic('Expected YAML parse error but succeeded for: ' + Text);
+    when Error(const Err: Yaml.YamlError):
+      return Err;
+  end case;
+end function;
+
+function ExpectReadError(Text: string; Options: Yaml.ReadOptions): Yaml.YamlError;
+begin
+  case Yaml.Read(Text.ToUtf8Bytes(), Options) of
+    when Ok(_):
+      Assert.IsTrue(false);
+      panic('Expected YAML read error but succeeded');
+    when Error(const Err: Yaml.YamlError):
+      return Err;
+  end case;
+end function;
+
+function ExpectWriteError(Doc: Yaml.YamlDocument; Options: Yaml.WriteOptions): Yaml.YamlError;
+begin
+  case Yaml.Write(Doc, Options) of
+    when Ok(_):
+      Assert.IsTrue(false);
+      panic('Expected YAML write error but succeeded');
+    when Error(const Err: Yaml.YamlError):
+      return Err;
+  end case;
+end function;
+
+procedure ExpectString(Doc: Yaml.YamlDocument; Index: int64; Expected: string);
+begin
+  case Doc.GetNode(Index).Value of
+    when Yaml.YamlValue.StringValue(const Actual: string):
+      Assert.Equal(Expected, Actual);
+    when Yaml.YamlValue.NullValue, Yaml.YamlValue.BoolValue(_), Yaml.YamlValue.IntValue(_), Yaml.YamlValue.FloatValue(_), Yaml.YamlValue.SequenceValue(_), Yaml.YamlValue.MappingValue(_, _):
+      Assert.IsTrue(false);
+  end case;
+end procedure;
+
+procedure ExpectInt(Doc: Yaml.YamlDocument; Index: int64; Expected: int64);
+begin
+  case Doc.GetNode(Index).Value of
+    when Yaml.YamlValue.IntValue(const Actual: int64):
+      Assert.Equal(Expected, Actual);
+    when Yaml.YamlValue.NullValue, Yaml.YamlValue.BoolValue(_), Yaml.YamlValue.FloatValue(_), Yaml.YamlValue.StringValue(_), Yaml.YamlValue.SequenceValue(_), Yaml.YamlValue.MappingValue(_, _):
+      Assert.IsTrue(false);
+  end case;
+end procedure;
+
+procedure ExpectFloat(Doc: Yaml.YamlDocument; Index: int64; Expected: float64);
+begin
+  case Doc.GetNode(Index).Value of
+    when Yaml.YamlValue.FloatValue(const Actual: float64):
+      Assert.Equal(Expected, Actual);
+    when Yaml.YamlValue.NullValue, Yaml.YamlValue.BoolValue(_), Yaml.YamlValue.IntValue(_), Yaml.YamlValue.StringValue(_), Yaml.YamlValue.SequenceValue(_), Yaml.YamlValue.MappingValue(_, _):
+      Assert.IsTrue(false);
+  end case;
+end procedure;
+
+procedure ExpectBool(Doc: Yaml.YamlDocument; Index: int64; Expected: boolean);
+begin
+  case Doc.GetNode(Index).Value of
+    when Yaml.YamlValue.BoolValue(const Actual: boolean):
+      Assert.Equal(Expected, Actual);
+    when Yaml.YamlValue.NullValue, Yaml.YamlValue.IntValue(_), Yaml.YamlValue.FloatValue(_), Yaml.YamlValue.StringValue(_), Yaml.YamlValue.SequenceValue(_), Yaml.YamlValue.MappingValue(_, _):
+      Assert.IsTrue(false);
+  end case;
+end procedure;
+
+procedure ExpectNull(Doc: Yaml.YamlDocument; Index: int64);
+begin
+  Assert.IsTrue(Doc.GetNode(Index).Value is Yaml.YamlValue.NullValue);
+end procedure;
+
+@Test.Fact
+procedure ParsesEmptyDocumentAndMarkers();
+begin
+  const EmptyDoc: Yaml.YamlDocument := ParseOk('');
+  Assert.Equal(1, EmptyDoc.NodeCount());
+  ExpectNull(EmptyDoc, EmptyDoc.Root);
+
+  const CommentOnly: Yaml.YamlDocument := ParseOk('# comment' + Lf + '  # indented' + Lf);
+  ExpectNull(CommentOnly, CommentOnly.Root);
+
+  const MarkerEmpty: Yaml.YamlDocument := ParseOk('---' + Lf + '...' + Lf);
+  ExpectNull(MarkerEmpty, MarkerEmpty.Root);
+
+  const Wrapped: Yaml.YamlDocument := ParseOk('---' + Lf + 'name: fpas' + Lf + '...' + Lf);
+  const NameIdx: int64 := Yaml.Field(Wrapped, Wrapped.Root, 'name').Unwrap();
+  ExpectString(Wrapped, NameIdx, 'fpas');
+end procedure;
+
+@Test.Fact
+procedure ParsesNestedMappingsAndSequences();
+begin
+  const Input: string := 'app:' + Lf +
+    '  name: demo # inline comment' + Lf +
+    '  port: 8080' + Lf +
+    '  empty_seq: []' + Lf +
+    '  empty_map: {}' + Lf +
+    '  tags:' + Lf +
+    '    - alpha' + Lf +
+    '    - beta' + Lf +
+    'items:' + Lf +
+    '- title: first' + Lf +
+    '  count: 2' + Lf +
+    '- title: second' + Lf +
+    '  count: 5' + Lf +
+    'matrix:' + Lf +
+    '  - - 1' + Lf +
+    '    - 2' + Lf +
+    '  - [3, 4]' + Lf;
+
+  const Doc: Yaml.YamlDocument := ParseOk(Input);
+  const AppIdx: int64 := Yaml.Field(Doc, Doc.Root, 'app').Unwrap();
+  ExpectString(Doc, Yaml.Field(Doc, AppIdx, 'name').Unwrap(), 'demo');
+  ExpectInt(Doc, Yaml.Field(Doc, AppIdx, 'port').Unwrap(), 8080);
+
+  const EmptySeqIdx: int64 := Yaml.Field(Doc, AppIdx, 'empty_seq').Unwrap();
+  Assert.IsTrue(Yaml.Item(Doc, EmptySeqIdx, 0) is None);
+  const EmptyMapIdx: int64 := Yaml.Field(Doc, AppIdx, 'empty_map').Unwrap();
+  Assert.IsTrue(Yaml.Field(Doc, EmptyMapIdx, 'missing') is None);
+
+  const TagsIdx: int64 := Yaml.Field(Doc, AppIdx, 'tags').Unwrap();
+  ExpectString(Doc, Yaml.Item(Doc, TagsIdx, 0).Unwrap(), 'alpha');
+  ExpectString(Doc, Yaml.Item(Doc, TagsIdx, 1).Unwrap(), 'beta');
+  Assert.IsTrue(Yaml.Item(Doc, TagsIdx, 2) is None);
+
+  const ItemsIdx: int64 := Yaml.Field(Doc, Doc.Root, 'items').Unwrap();
+  const FirstIdx: int64 := Yaml.Item(Doc, ItemsIdx, 0).Unwrap();
+  ExpectString(Doc, Yaml.Field(Doc, FirstIdx, 'title').Unwrap(), 'first');
+  ExpectInt(Doc, Yaml.Field(Doc, FirstIdx, 'count').Unwrap(), 2);
+
+  const MatrixIdx: int64 := Yaml.Field(Doc, Doc.Root, 'matrix').Unwrap();
+  const Row0: int64 := Yaml.Item(Doc, MatrixIdx, 0).Unwrap();
+  const Row1: int64 := Yaml.Item(Doc, MatrixIdx, 1).Unwrap();
+  ExpectInt(Doc, Yaml.Item(Doc, Row0, 1).Unwrap(), 2);
+  ExpectInt(Doc, Yaml.Item(Doc, Row1, 0).Unwrap(), 3);
+end procedure;
+
+@Test.Fact
+procedure ParsesFlowCollections();
+begin
+  const Input: string := 'seq: [1, 2, "three", [true, null],]' + Lf +
+    'map: {a: 1, "b": 2, empty: , nested: {x: 3.5},}' + Lf +
+    'empty_list: []' + Lf +
+    'empty_obj: {}' + Lf;
+  const Doc: Yaml.YamlDocument := ParseOk(Input);
+
+  const SeqIdx: int64 := Yaml.Field(Doc, Doc.Root, 'seq').Unwrap();
+  ExpectInt(Doc, Yaml.Item(Doc, SeqIdx, 0).Unwrap(), 1);
+  ExpectString(Doc, Yaml.Item(Doc, SeqIdx, 2).Unwrap(), 'three');
+  const InnerSeq: int64 := Yaml.Item(Doc, SeqIdx, 3).Unwrap();
+  ExpectBool(Doc, Yaml.Item(Doc, InnerSeq, 0).Unwrap(), true);
+  ExpectNull(Doc, Yaml.Item(Doc, InnerSeq, 1).Unwrap());
+
+  const MapIdx: int64 := Yaml.Field(Doc, Doc.Root, 'map').Unwrap();
+  ExpectInt(Doc, Yaml.Field(Doc, MapIdx, 'a').Unwrap(), 1);
+  ExpectInt(Doc, Yaml.Field(Doc, MapIdx, 'b').Unwrap(), 2);
+  ExpectNull(Doc, Yaml.Field(Doc, MapIdx, 'empty').Unwrap());
+  const NestedIdx: int64 := Yaml.Field(Doc, MapIdx, 'nested').Unwrap();
+  ExpectFloat(Doc, Yaml.Field(Doc, NestedIdx, 'x').Unwrap(), 3.5);
+end procedure;
+
+@Test.Fact
+procedure ParsesPlainScalarsWithStrictYaml12Rules();
+begin
+  const Input: string := 'n1: null' + Lf +
+    'n2: Null' + Lf +
+    'n3: NULL' + Lf +
+    'n4: ~' + Lf +
+    'n5:' + Lf +
+    'b1: true' + Lf +
+    'b2: True' + Lf +
+    'b3: TRUE' + Lf +
+    'b4: false' + Lf +
+    'b5: False' + Lf +
+    'b6: FALSE' + Lf +
+    'y1: yes' + Lf +
+    'y2: no' + Lf +
+    'y3: on' + Lf +
+    'y4: off' + Lf +
+    'd1: 2026-04-12' + Lf +
+    'i1: 0' + Lf +
+    'i2: -42' + Lf +
+    'i3: +99' + Lf +
+    'f1: 3.14' + Lf +
+    'f2: -0.5' + Lf +
+    'f3: 1e3' + Lf +
+    'f4: 2.5E-2' + Lf +
+    'u1: https://example.com:8080/path' + Lf;
+  const Doc: Yaml.YamlDocument := ParseOk(Input);
+
+  ExpectNull(Doc, Yaml.Field(Doc, Doc.Root, 'n1').Unwrap());
+  ExpectNull(Doc, Yaml.Field(Doc, Doc.Root, 'n2').Unwrap());
+  ExpectNull(Doc, Yaml.Field(Doc, Doc.Root, 'n3').Unwrap());
+  ExpectNull(Doc, Yaml.Field(Doc, Doc.Root, 'n4').Unwrap());
+  ExpectNull(Doc, Yaml.Field(Doc, Doc.Root, 'n5').Unwrap());
+
+  ExpectBool(Doc, Yaml.Field(Doc, Doc.Root, 'b1').Unwrap(), true);
+  ExpectBool(Doc, Yaml.Field(Doc, Doc.Root, 'b2').Unwrap(), true);
+  ExpectBool(Doc, Yaml.Field(Doc, Doc.Root, 'b3').Unwrap(), true);
+  ExpectBool(Doc, Yaml.Field(Doc, Doc.Root, 'b4').Unwrap(), false);
+  ExpectBool(Doc, Yaml.Field(Doc, Doc.Root, 'b5').Unwrap(), false);
+  ExpectBool(Doc, Yaml.Field(Doc, Doc.Root, 'b6').Unwrap(), false);
+
+  ExpectString(Doc, Yaml.Field(Doc, Doc.Root, 'y1').Unwrap(), 'yes');
+  ExpectString(Doc, Yaml.Field(Doc, Doc.Root, 'y2').Unwrap(), 'no');
+  ExpectString(Doc, Yaml.Field(Doc, Doc.Root, 'y3').Unwrap(), 'on');
+  ExpectString(Doc, Yaml.Field(Doc, Doc.Root, 'y4').Unwrap(), 'off');
+  ExpectString(Doc, Yaml.Field(Doc, Doc.Root, 'd1').Unwrap(), '2026-04-12');
+
+  ExpectInt(Doc, Yaml.Field(Doc, Doc.Root, 'i1').Unwrap(), 0);
+  ExpectInt(Doc, Yaml.Field(Doc, Doc.Root, 'i2').Unwrap(), -42);
+  ExpectInt(Doc, Yaml.Field(Doc, Doc.Root, 'i3').Unwrap(), 99);
+
+  ExpectFloat(Doc, Yaml.Field(Doc, Doc.Root, 'f1').Unwrap(), 3.14);
+  ExpectFloat(Doc, Yaml.Field(Doc, Doc.Root, 'f2').Unwrap(), -0.5);
+  ExpectFloat(Doc, Yaml.Field(Doc, Doc.Root, 'f3').Unwrap(), 1000.0);
+  ExpectFloat(Doc, Yaml.Field(Doc, Doc.Root, 'f4').Unwrap(), 0.025);
+
+  ExpectString(Doc, Yaml.Field(Doc, Doc.Root, 'u1').Unwrap(), 'https://example.com:8080/path');
+end procedure;
+
+@Test.Fact
+procedure ParsesQuotedStringsAndYaml12Escapes();
+begin
+  const Input: string := 'dq: "\0\a\b\t\n\v\f\r\e\"\/\\\N\_\L\P\x41\u00e9\U0001f600"' + Lf +
+    'fold: "hello \' + Lf +
+    '    world"' + Lf +
+    'sq: ''it''''s a test''' + Lf +
+    's_lit: ''backslash\nkept''' + Lf +
+    'num_key: {"123": "456", "true": "false"}' + Lf;
+  const Doc: Yaml.YamlDocument := ParseOk(Input);
+
+  const ExpectedDq: string := string.FromCodePoint(0) +
+    string.FromCodePoint(7) +
+    string.FromCodePoint(8) +
+    string.FromCodePoint(9) +
+    string.FromCodePoint(10) +
+    string.FromCodePoint(11) +
+    string.FromCodePoint(12) +
+    string.FromCodePoint(13) +
+    string.FromCodePoint(27) +
+    '"/\' +
+    string.FromCodePoint($85) +
+    string.FromCodePoint($A0) +
+    string.FromCodePoint($2028) +
+    string.FromCodePoint($2029) +
+    'A' +
+    string.FromCodePoint($E9) +
+    string.FromCodePoint($1F600);
+  ExpectString(Doc, Yaml.Field(Doc, Doc.Root, 'dq').Unwrap(), ExpectedDq);
+  ExpectString(Doc, Yaml.Field(Doc, Doc.Root, 'fold').Unwrap(), 'hello world');
+  ExpectString(Doc, Yaml.Field(Doc, Doc.Root, 'sq').Unwrap(), 'it''s a test');
+  ExpectString(Doc, Yaml.Field(Doc, Doc.Root, 's_lit').Unwrap(), 'backslash\nkept');
+
+  const NumKeyMap: int64 := Yaml.Field(Doc, Doc.Root, 'num_key').Unwrap();
+  ExpectString(Doc, Yaml.Field(Doc, NumKeyMap, '123').Unwrap(), '456');
+  ExpectString(Doc, Yaml.Field(Doc, NumKeyMap, 'true').Unwrap(), 'false');
+end procedure;
+
+@Test.Fact
+procedure DeterministicWriterRoundTripsAmbiguousStrings();
+begin
+  const Input: string := 'str_int: "123"' + Lf +
+    'str_float: "3.14"' + Lf +
+    'str_bool: "true"' + Lf +
+    'str_null: "null"' + Lf +
+    'str_tilde: "~"' + Lf +
+    'str_inf: ".inf"' + Lf +
+    'str_nan: ".nan"' + Lf +
+    'str_date: "2026-01-01"' + Lf +
+    'str_empty: ""' + Lf +
+    'str_pad: " spaced "' + Lf +
+    'str_colon: "a: b"' + Lf +
+    'str_hash: "a # b"' + Lf +
+    'str_dash: "-item"' + Lf +
+    'str_nl: "line1\nline2"' + Lf +
+    'str_tab: "a\tb"' + Lf +
+    'float_whole: 1.0' + Lf +
+    'empty_seq: []' + Lf +
+    'empty_map: {}' + Lf +
+    'nested:' + Lf +
+    '  - name: one' + Lf +
+    '    list:' + Lf +
+    '      - x' + Lf +
+    '      - y' + Lf;
+
+  const Doc1: Yaml.YamlDocument := ParseOk(Input);
+  const Out1: string := WriteText(Doc1);
+  const Doc2: Yaml.YamlDocument := ParseOk(Out1);
+  const Out2: string := WriteText(Doc2);
+  Assert.Equal(Out1, Out2);
+
+  ExpectString(Doc2, Yaml.Field(Doc2, Doc2.Root, 'str_int').Unwrap(), '123');
+  ExpectString(Doc2, Yaml.Field(Doc2, Doc2.Root, 'str_float').Unwrap(), '3.14');
+  ExpectString(Doc2, Yaml.Field(Doc2, Doc2.Root, 'str_bool').Unwrap(), 'true');
+  ExpectString(Doc2, Yaml.Field(Doc2, Doc2.Root, 'str_null').Unwrap(), 'null');
+  ExpectString(Doc2, Yaml.Field(Doc2, Doc2.Root, 'str_tilde').Unwrap(), '~');
+  ExpectString(Doc2, Yaml.Field(Doc2, Doc2.Root, 'str_inf').Unwrap(), '.inf');
+  ExpectString(Doc2, Yaml.Field(Doc2, Doc2.Root, 'str_nan').Unwrap(), '.nan');
+  ExpectString(Doc2, Yaml.Field(Doc2, Doc2.Root, 'str_date').Unwrap(), '2026-01-01');
+  ExpectString(Doc2, Yaml.Field(Doc2, Doc2.Root, 'str_empty').Unwrap(), '');
+  ExpectString(Doc2, Yaml.Field(Doc2, Doc2.Root, 'str_pad').Unwrap(), ' spaced ');
+  ExpectString(Doc2, Yaml.Field(Doc2, Doc2.Root, 'str_colon').Unwrap(), 'a: b');
+  ExpectString(Doc2, Yaml.Field(Doc2, Doc2.Root, 'str_hash').Unwrap(), 'a # b');
+  ExpectString(Doc2, Yaml.Field(Doc2, Doc2.Root, 'str_dash').Unwrap(), '-item');
+  ExpectString(Doc2, Yaml.Field(Doc2, Doc2.Root, 'str_nl').Unwrap(), 'line1' + Lf + 'line2');
+  ExpectString(Doc2, Yaml.Field(Doc2, Doc2.Root, 'str_tab').Unwrap(), 'a' + Tab + 'b');
+  ExpectFloat(Doc2, Yaml.Field(Doc2, Doc2.Root, 'float_whole').Unwrap(), 1.0);
+end procedure;
+
+@Test.Fact
+procedure RejectsDuplicateAndNonStringKeys();
+begin
+  case ExpectParseError('a: 1' + Lf + 'b: 2' + Lf + 'a: 3' + Lf) of
+    when Yaml.YamlError.Failure(_, const Line: int64, const Column: int64, const Path: string, _):
+      Assert.Equal(3, Line);
+      Assert.Equal(1, Column);
+      Assert.Equal('a', Path);
+  end case;
+
+  case ExpectParseError('outer:' + Lf + '  x: 1' + Lf + '  x: 2' + Lf) of
+    when Yaml.YamlError.Failure(_, const Line: int64, _, const Path: string, _):
+      Assert.Equal(3, Line);
+      Assert.Equal('outer.x', Path);
+  end case;
+
+  discard ExpectParseError('{a: 1, a: 2}');
+  discard ExpectParseError('123: value');
+  discard ExpectParseError('true: value');
+  discard ExpectParseError('null: value');
+  discard ExpectParseError('~: value');
+  discard ExpectParseError('[a]: value');
+  discard ExpectParseError('{a: 1}: value');
+end procedure;
+
+@Test.Fact
+procedure RejectsUnsupportedYamlConstructsAndInvalidValues();
+begin
+  // Anchors, aliases, tags, directives, block scalars
+  discard ExpectParseError('a: &ref 1');
+  discard ExpectParseError('a: *ref');
+  discard ExpectParseError('a: !str 1');
+  discard ExpectParseError('%YAML 1.2' + Lf + '---' + Lf + 'a: 1');
+  discard ExpectParseError('a: |' + Lf + '  hello');
+  discard ExpectParseError('a: >' + Lf + '  hello');
+
+  // Multiple documents and extra markers
+  discard ExpectParseError('a: 1' + Lf + '---' + Lf + 'b: 2');
+  discard ExpectParseError('---' + Lf + 'a: 1' + Lf + '...' + Lf + 'b: 2');
+  discard ExpectParseError('---' + Lf + 'a: 1' + Lf + '...' + Lf + '...');
+  discard ExpectParseError('...' + Lf);
+
+  // Tab indentation
+  discard ExpectParseError('a:' + Lf + Tab + 'b: 1');
+  discard ExpectParseError(Tab + 'a: 1');
+
+  // Out-of-range int64 and non-finite floats
+  discard ExpectParseError('n: 9223372036854775808');
+  discard ExpectParseError('n: -9223372036854775809');
+  discard ExpectParseError('f: .inf');
+  discard ExpectParseError('f: +.inf');
+  discard ExpectParseError('f: -.inf');
+  discard ExpectParseError('f: .nan');
+  discard ExpectParseError('f: 1e400');
+
+  // Unclosed quotes and flow collections
+  discard ExpectParseError('a: "unclosed');
+  discard ExpectParseError('a: ''unclosed');
+  discard ExpectParseError('a: [1, 2');
+  discard ExpectParseError('a: {b: 1');
+
+  // Invalid escape and invalid UTF-8
+  discard ExpectParseError('a: "\q"');
+  discard ExpectParseError('a: "\uD800"');
+  const BadUtf8: array of uint8 := [97, 58, 32, 255];
+  Assert.IsTrue(Yaml.Parse(BadUtf8) is Error(_));
+
+  // Trailing CR/LF in single-line document rejection of extra content
+  discard ExpectParseError('a: 1' + Cr + Lf + 'b: 2' + Cr + Lf + '---');
+end procedure;
+
+@Test.Fact
+procedure DetectsCyclesAndOutOfRangeIndicesOnWrite();
+begin
+  const CyclicNodes: array of Yaml.YamlNode := [
+    Yaml.YamlNode(
+      Offset := 0,
+      Line := 1,
+      Column := 1,
+      Value := Yaml.YamlValue.SequenceValue([1])
+    ),
+    Yaml.YamlNode(
+      Offset := 0,
+      Line := 1,
+      Column := 1,
+      Value := Yaml.YamlValue.MappingValue(['self'], [0])
+    )
+  ];
+  const CyclicDoc: Yaml.YamlDocument := Yaml.YamlDocument(Root := 0, Nodes := CyclicNodes);
+  discard ExpectWriteError(CyclicDoc, Yaml.DefaultWriteOptions());
+
+  const BadIndexDoc: Yaml.YamlDocument := Yaml.YamlDocument(
+    Root := 0,
+    Nodes := [
+      Yaml.YamlNode(
+        Offset := 0,
+        Line := 1,
+        Column := 1,
+        Value := Yaml.YamlValue.SequenceValue([5])
+      )
+    ]
+  );
+  discard ExpectWriteError(BadIndexDoc, Yaml.DefaultWriteOptions());
+
+  const BadRootDoc: Yaml.YamlDocument := Yaml.YamlDocument(Root := -1, Nodes := []);
+  discard ExpectWriteError(BadRootDoc, Yaml.DefaultWriteOptions());
+end procedure;
+
+@Test.Fact
+procedure EnforcesResourceLimits();
+begin
+  const InputOpts: Yaml.ReadOptions := Yaml.ReadOptions(
+    Budget := Yaml.Limits(MaxInputBytes := 5)
+  );
+  discard ExpectReadError('key: value', InputOpts);
+
+  const DepthOpts: Yaml.ReadOptions := Yaml.ReadOptions(Budget := Yaml.Limits(MaxDepth := 1));
+  discard ExpectReadError('a: {b: 1}', DepthOpts);
+  Assert.IsTrue(Yaml.Read('a: 1'.ToUtf8Bytes(), DepthOpts) is Ok(_));
+
+  const NodeOpts: Yaml.ReadOptions := Yaml.ReadOptions(Budget := Yaml.Limits(MaxNodes := 2));
+  discard ExpectReadError('[1, 2, 3]', NodeOpts);
+
+  const StringOpts: Yaml.ReadOptions := Yaml.ReadOptions(
+    Budget := Yaml.Limits(MaxStringBytes := 4)
+  );
+  discard ExpectReadError('"\U0001f600\U0001f600"', StringOpts);
+  discard ExpectReadError('k: "hello"', StringOpts);
+  Assert.IsTrue(Yaml.Read('k: "abcd"'.ToUtf8Bytes(), StringOpts) is Ok(_));
+
+  const EntryOpts: Yaml.ReadOptions := Yaml.ReadOptions(Budget := Yaml.Limits(MaxEntries := 2));
+  discard ExpectReadError('[1, 2, 3]', EntryOpts);
+  discard ExpectReadError('{a: 1, b: 2, c: 3}', EntryOpts);
+
+  const Doc: Yaml.YamlDocument := ParseOk('message: hello world');
+  const OutputOpts: Yaml.WriteOptions := Yaml.WriteOptions(
+    Budget := Yaml.Limits(MaxOutputBytes := 5)
+  );
+  discard ExpectWriteError(Doc, OutputOpts);
+end procedure;
+
+end unit;
+

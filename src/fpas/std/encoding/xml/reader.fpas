@@ -1,0 +1,1737 @@
+// [Documentation](../../../../../docs/pascal/std/encoding/xml.md)
+
+unit Std.Encoding.Xml.Reader;
+
+uses Std.Bytes as Bytes;
+uses Std.Collections.ArrayList as ArrayList;
+uses Std.Collections.LinkedHashMap as LinkedHashMap;
+uses Std.Encoding.Xml.Names as Names;
+uses Std.Text.Utf8 as Utf8;
+
+const MaxXmlDeclBytes: int64 := 4096;
+const MaxRefBytes: int64 := 64;
+
+type ParserState = enum
+  Content;
+  AfterLt;
+  AfterLtBang;
+  AfterLtBangDash;
+  InComment;
+  InCommentDash1;
+  InCommentDash2;
+  InCdataPrefix;
+  InCdata;
+  AfterLtQuestion;
+  InPiTarget;
+  InPiTargetQuestion;
+  InPiAfterTarget;
+  InPiData;
+  InPiDataQuestion;
+  InXmlDecl;
+  InXmlDeclQuestion;
+  InTagName;
+  InTagSpace;
+  InEmptyTagSlash;
+  InAttrName;
+  InAttrAfterName;
+  InAttrBeforeValue;
+  InAttrValue;
+  InEndTagName;
+  InEndTagSpace;
+  InReference;
+end enum;
+
+type RefReturn = enum
+  ToContent;
+  ToAttrValue;
+end enum;
+
+type RawAttr = record
+  RawName: string;
+  Value: string;
+  Offset: int64;
+  Line: int64;
+  Column: int64;
+end record;
+
+type NsUndo = record
+  Prefix: string;
+  Previous: option of string;
+end record;
+
+type ElementFrame = record
+  RawName: string;
+  Expanded: Names.ExpandedName;
+  Undo: array of NsUndo;
+end record;
+
+// Incremental streaming XML 1.0 + Namespaces 1.0 UTF-8 event reader.
+public type Reader = record
+  Budget: Names.Limits;
+  State: ParserState := ParserState.Content;
+  RefTarget: RefReturn := RefReturn.ToContent;
+  Closed: boolean := false;
+  AtDocStart: boolean := true;
+  SawBom: boolean := false;
+  SawRoot: boolean := false;
+  SawCr: boolean := false;
+  Offset: int64 := 0;
+  Line: int64 := 1;
+  Column: int64 := 1;
+  InputBytes: int64 := 0;
+  EventCount: int64 := 0;
+  TokenOffset: int64 := 0;
+  TokenLine: int64 := 1;
+  TokenColumn: int64 := 1;
+  Utf8Buf: array of uint8 := [0, 0, 0, 0];
+  Utf8Len: int64 := 0;
+  Utf8Expected: int64 := 0;
+  Utf8StartOffset: int64 := 0;
+  Utf8StartLine: int64 := 1;
+  Utf8StartColumn: int64 := 1;
+  TextBrackets: int64 := 0;
+  CdataBrackets: int64 := 0;
+  CdataPrefixPos: int64 := 0;
+  TextBuf: Bytes.Buffer := Bytes.Empty();
+  NameBuf: Bytes.Buffer := Bytes.Empty();
+  AttrBuf: Bytes.Buffer := Bytes.Empty();
+  RefBuf: Bytes.Buffer := Bytes.Empty();
+  DeclBuf: Bytes.Buffer := Bytes.Empty();
+  PiTarget: string := '';
+  AttrQuote: int64 := 0;
+  AttrRawName: string := '';
+  AttrCount: int64 := 0;
+  NsCount: int64 := 0;
+  TagName: string := '';
+  RawAttrs: ArrayList.Buffer of RawAttr := ArrayList.Empty();
+  SeenRawAttrs: LinkedHashMap.Table of (string, boolean) := LinkedHashMap.Empty(
+    LinkedHashMap.HashText
+  );
+  NsMap: LinkedHashMap.Table of (string, string) := LinkedHashMap.Empty(LinkedHashMap.HashText);
+  Stack: ArrayList.Buffer of ElementFrame := ArrayList.Empty();
+end record;
+
+function ResetSeenAttrs(): LinkedHashMap.Table of (string, boolean);
+begin
+  return LinkedHashMap.Empty(LinkedHashMap.HashText);
+end function;
+
+function TokenMalformed(R: Reader; Message: string): Names.XmlError;
+begin
+  return Names.XmlError.Malformed(R.TokenOffset, R.TokenLine, R.TokenColumn, Message);
+end function;
+
+function TokenUnsupported(R: Reader; Message: string): Names.XmlError;
+begin
+  return Names.XmlError.Unsupported(R.TokenOffset, R.TokenLine, R.TokenColumn, Message);
+end function;
+
+// Create a new streaming XML reader configured with `Options`.
+public function NewReader(Options: Names.ReadOptions): result of (Reader, Names.XmlError);
+begin
+  discard try Names.ValidateLimits(Options.Budget);
+  var NsMap: LinkedHashMap.Table of (string, string) := LinkedHashMap.Empty(
+    LinkedHashMap.HashText
+  );
+  LinkedHashMap.Set(var NsMap, 'xml', Names.XmlNamespaceUri);
+  return Ok(Reader(Budget := Options.Budget, NsMap := NsMap));
+end function;
+
+function PushEvent(
+  var Out: ArrayList.Buffer of Names.Event;
+  var EventCount: int64;
+  MaxEvents: int64;
+  Item: Names.Event;
+  Offset: int64;
+  Line: int64;
+  Column: int64
+): result of (boolean, Names.XmlError);
+begin
+  if EventCount >= MaxEvents then
+    return Error(Names.XmlError.LimitExceeded(Offset, Line, Column, 'Event count limit exceeded'));
+  end if;
+
+  ArrayList.Append(var Out, Item);
+  EventCount := EventCount + 1;
+  return Ok(true);
+end function;
+
+function AppendLimited(
+  var Buf: Bytes.Buffer;
+  CodePoint: int64;
+  Limit: int64;
+  Label: string;
+  Offset: int64;
+  Line: int64;
+  Column: int64
+): result of (boolean, Names.XmlError);
+begin
+  const Width: int64 := Names.Utf8Width(CodePoint);
+  if Width > Limit - Bytes.Length(Buf) then
+    return Error(Names.XmlError.LimitExceeded(Offset, Line, Column, Label));
+  end if;
+
+  Names.AppendUtf8Scalar(var Buf, CodePoint);
+  return Ok(true);
+end function;
+
+function DecodeBuffer(Buf: Bytes.Buffer): string;
+begin
+  return Utf8.Decode(Bytes.Finish(Buf)).Unwrap();
+end function;
+
+function FlushText(
+  var R: Reader;
+  var Out: ArrayList.Buffer of Names.Event;
+  Offset: int64;
+  Line: int64;
+  Column: int64
+): result of (boolean, Names.XmlError);
+begin
+  R.TextBrackets := 0;
+  if Bytes.Length(R.TextBuf) = 0 then
+    return Ok(true);
+  end if;
+
+  const Content: string := DecodeBuffer(R.TextBuf);
+  R.TextBuf := Bytes.Empty();
+  const MaxEvents: int64 := R.Budget.MaxEvents;
+  return PushEvent(
+    var Out,
+    var R.EventCount,
+    MaxEvents,
+    Names.Event.Text(Content),
+    Offset,
+    Line,
+    Column
+  );
+end function;
+
+function IsEncNameStart(Ch: int64): boolean;
+begin
+  return ((Ch >= 65) and (Ch <= 90)) or ((Ch >= 97) and (Ch <= 122));
+end function;
+
+function IsEncNameChar(Ch: int64): boolean;
+begin
+  return IsEncNameStart(Ch) or ((Ch >= 48) and (Ch <= 57)) or (Ch = 46) or (Ch = 95) or (Ch = 45);
+end function;
+
+procedure SkipAsciiWs(BytesArr: array of uint8; var Pos: int64);
+begin
+  while Pos < BytesArr.Length() do
+    const Ch: int64 := cast BytesArr[Pos] as int64;
+    if not Names.IsXmlWhitespace(Ch) then
+      return;
+    end if;
+
+    Pos := Pos + 1;
+  end while;
+end procedure;
+
+function ReadPseudoAttr(
+  R: Reader;
+  Raw: array of uint8;
+  var Pos: int64
+): result of (Names.QName, Names.XmlError);
+begin
+  const NameStart: int64 := Pos;
+  while Pos < Raw.Length() do
+    const Ch: int64 := cast Raw[Pos] as int64;
+    if (Ch >= 97) and (Ch <= 122) then
+      Pos := Pos + 1;
+    else
+      break;
+    end if;
+  end while;
+
+  if Pos = NameStart then
+    return Error(TokenMalformed(R, 'Expected attribute name in XML declaration'));
+  end if;
+
+  const AttrName: string := Utf8.DecodeSlice(Raw, NameStart, Pos - NameStart).Unwrap();
+  SkipAsciiWs(Raw, var Pos);
+  if (Pos >= Raw.Length()) or ((cast Raw[Pos] as int64) <> 61) then
+    return Error(TokenMalformed(R, 'Expected = in XML declaration'));
+  end if;
+
+  Pos := Pos + 1;
+  SkipAsciiWs(Raw, var Pos);
+  if Pos >= Raw.Length() then
+    return Error(TokenMalformed(R, 'Expected quoted value in XML declaration'));
+  end if;
+
+  const Quote: int64 := cast Raw[Pos] as int64;
+  if (Quote <> 34) and (Quote <> 39) then
+    return Error(TokenMalformed(R, 'XML declaration attribute value must be quoted'));
+  end if;
+
+  Pos := Pos + 1;
+  const ValStart: int64 := Pos;
+  while (Pos < Raw.Length()) and ((cast Raw[Pos] as int64) <> Quote) do
+    Pos := Pos + 1;
+  end while;
+
+  if Pos >= Raw.Length() then
+    return Error(TokenMalformed(R, 'Unterminated value in XML declaration'));
+  end if;
+
+  const AttrVal: string := Utf8.DecodeSlice(Raw, ValStart, Pos - ValStart).Unwrap();
+  Pos := Pos + 1;
+  return Ok(Names.QName(Prefix := AttrName, LocalName := AttrVal));
+end function;
+
+function ValidateXmlDecl(var R: Reader): result of (boolean, Names.XmlError);
+begin
+  const Raw: array of uint8 := Bytes.Finish(R.DeclBuf);
+  R.DeclBuf := Bytes.Empty();
+  var Pos: int64 := 0;
+  SkipAsciiWs(Raw, var Pos);
+  if Pos >= Raw.Length() then
+    return Error(TokenMalformed(R, 'XML declaration requires version'));
+  end if;
+
+  const Ver: Names.QName := try ReadPseudoAttr(R, Raw, var Pos);
+  if Ver.Prefix <> 'version' then
+    return Error(TokenMalformed(R, 'XML declaration must start with version'));
+  end if;
+
+  if Ver.LocalName <> '1.0' then
+    return Error(TokenUnsupported(R, 'Only XML version 1.0 is supported'));
+  end if;
+
+  var SawWs: boolean := false;
+  while (Pos < Raw.Length()) and Names.IsXmlWhitespace(cast Raw[Pos] as int64) do
+    SawWs := true;
+    Pos := Pos + 1;
+  end while;
+
+  if Pos = Raw.Length() then
+    return Ok(true);
+  end if;
+
+  if not SawWs then
+    return Error(TokenMalformed(R, 'Missing whitespace in XML declaration'));
+  end if;
+
+  const Second: Names.QName := try ReadPseudoAttr(R, Raw, var Pos);
+  var SawStandalone: boolean := false;
+  if Second.Prefix = 'encoding' then
+    const EncBytes: array of uint8 := Second.LocalName.ToUtf8Bytes();
+    if (EncBytes.Length() = 0) or (not IsEncNameStart(cast EncBytes[0] as int64)) then
+      return Error(TokenMalformed(R, 'Invalid encoding name in XML declaration'));
+    end if;
+
+    for I: int64 := 1 to EncBytes.Length() - 1 do
+      if not IsEncNameChar(cast EncBytes[I] as int64) then
+        return Error(TokenMalformed(R, 'Invalid encoding name in XML declaration'));
+      end if;
+    end for;
+
+    if not Names.EqualsAsciiIgnoreCase(Second.LocalName, 'utf-8') then
+      return Error(TokenUnsupported(R, 'Only UTF-8 encoding is supported'));
+    end if;
+  elsif Second.Prefix = 'standalone' then
+    if (Second.LocalName <> 'yes') and (Second.LocalName <> 'no') then
+      return Error(TokenMalformed(R, 'XML standalone must be yes or no'));
+    end if;
+
+    SawStandalone := true;
+  else
+    return Error(TokenMalformed(R, 'Unexpected attribute in XML declaration'));
+  end if;
+
+  SawWs := false;
+  while (Pos < Raw.Length()) and Names.IsXmlWhitespace(cast Raw[Pos] as int64) do
+    SawWs := true;
+    Pos := Pos + 1;
+  end while;
+
+  if Pos = Raw.Length() then
+    return Ok(true);
+  end if;
+
+  if SawStandalone or (not SawWs) then
+    return Error(TokenMalformed(R, 'Unexpected trailing content in XML declaration'));
+  end if;
+
+  const Third: Names.QName := try ReadPseudoAttr(R, Raw, var Pos);
+  if Third.Prefix <> 'standalone' then
+    return Error(TokenMalformed(R, 'Expected standalone attribute in XML declaration'));
+  end if;
+
+  if (Third.LocalName <> 'yes') and (Third.LocalName <> 'no') then
+    return Error(TokenMalformed(R, 'XML standalone must be yes or no'));
+  end if;
+
+  SkipAsciiWs(Raw, var Pos);
+  if Pos <> Raw.Length() then
+    return Error(TokenMalformed(R, 'Unexpected trailing content in XML declaration'));
+  end if;
+
+  return Ok(true);
+end function;
+
+procedure RestoreNamespaces(
+  var NsMap: LinkedHashMap.Table of (string, string);
+  Undo: array of NsUndo
+);
+begin
+  var I: int64 := Undo.Length() - 1;
+  while I >= 0 do
+    const Item: NsUndo := Undo[I];
+    case Item.Previous of
+      when Some(const OldUri: string):
+        LinkedHashMap.Set(var NsMap, Item.Prefix, OldUri);
+      when None:
+        discard LinkedHashMap.Remove(var NsMap, Item.Prefix);
+    end case;
+
+    I := I - 1;
+  end while;
+end procedure;
+
+function ResolveReference(var R: Reader): result of (boolean, Names.XmlError);
+begin
+  const Raw: array of uint8 := Bytes.Finish(R.RefBuf);
+  R.RefBuf := Bytes.Empty();
+  if Raw.Length() = 0 then
+    return Error(TokenMalformed(R, 'Empty entity reference'));
+  end if;
+
+  var CodePoint: int64 := -1;
+  if (cast Raw[0] as int64) = 35 then
+    if Raw.Length() < 2 then
+      return Error(TokenMalformed(R, 'Empty character reference'));
+    end if;
+
+    var IsHex: boolean := false;
+    var Start: int64 := 1;
+    if (cast Raw[1] as int64) = 120 then
+      IsHex := true;
+      Start := 2;
+      if Raw.Length() < 3 then
+        return Error(TokenMalformed(R, 'Empty hexadecimal character reference'));
+      end if;
+    end if;
+
+    CodePoint := 0;
+    for I: int64 := Start to Raw.Length() - 1 do
+      const Ch: int64 := cast Raw[I] as int64;
+      var Digit: int64 := -1;
+      if (Ch >= 48) and (Ch <= 57) then
+        Digit := Ch - 48;
+      elsif IsHex and (Ch >= 65) and (Ch <= 70) then
+        Digit := Ch - 55;
+      elsif IsHex and (Ch >= 97) and (Ch <= 102) then
+        Digit := Ch - 87;
+      else
+        return Error(TokenMalformed(R, 'Invalid digit in character reference'));
+      end if;
+
+      CodePoint := if IsHex then
+        CodePoint * 16 + Digit
+      else
+        CodePoint * 10 + Digit
+      end if;
+      if CodePoint > $10FFFF then
+        return Error(TokenMalformed(R, 'Character reference out of Unicode range'));
+      end if;
+    end for;
+
+    if not Names.IsXmlChar(CodePoint) then
+      return Error(TokenMalformed(R, 'Character reference is not a valid XML 1.0 character'));
+    end if;
+  else
+    const Name: string := Utf8.Decode(Raw).Unwrap();
+    if Name = 'amp' then
+      CodePoint := 38;
+    elsif Name = 'lt' then
+      CodePoint := 60;
+    elsif Name = 'gt' then
+      CodePoint := 62;
+    elsif Name = 'quot' then
+      CodePoint := 34;
+    elsif Name = 'apos' then
+      CodePoint := 39;
+    else
+      return Error(TokenMalformed(R, $"Unknown entity reference: {Name}"));
+    end if;
+  end if;
+
+  const MaxText: int64 := R.Budget.MaxTextBytes;
+  const Off: int64 := R.TokenOffset;
+  const Ln: int64 := R.TokenLine;
+  const Col: int64 := R.TokenColumn;
+  case R.RefTarget of
+    when RefReturn.ToContent:
+      R.TextBrackets := 0;
+      discard try AppendLimited(
+        var R.TextBuf,
+        CodePoint,
+        MaxText,
+        'Text byte limit exceeded',
+        Off,
+        Ln,
+        Col
+      );
+      R.State := ParserState.Content;
+    when RefReturn.ToAttrValue:
+      discard try AppendLimited(
+        var R.AttrBuf,
+        CodePoint,
+        MaxText,
+        'Attribute value byte limit exceeded',
+        Off,
+        Ln,
+        Col
+      );
+      R.State := ParserState.InAttrValue;
+  end case;
+
+  return Ok(true);
+end function;
+
+function RecordRawAttribute(
+  var R: Reader;
+  Offset: int64;
+  Line: int64;
+  Column: int64
+): result of (boolean, Names.XmlError);
+begin
+  const RawName: string := R.AttrRawName;
+  if LinkedHashMap.Contains(R.SeenRawAttrs, RawName) then
+    return Error(Names.XmlError.Malformed(Offset, Line, Column, $"Duplicate attribute: {RawName}"));
+  end if;
+
+  const RawBytes: array of uint8 := RawName.ToUtf8Bytes();
+  const IsNsDecl: boolean := (RawName = 'xmlns')
+    or ((RawBytes.Length() > 6) and (RawBytes[0] = 120) and (RawBytes[1] = 109)
+    and (RawBytes[2] = 108) and (RawBytes[3] = 110) and (RawBytes[4] = 115)
+    and (RawBytes[5] = 58));
+  if IsNsDecl then
+    if R.NsCount >= R.Budget.MaxAttributes then
+      return Error(
+        Names.XmlError.LimitExceeded(Offset, Line, Column, 'Namespace declaration limit exceeded')
+      );
+    end if;
+
+    R.NsCount := R.NsCount + 1;
+  else
+    if R.AttrCount >= R.Budget.MaxAttributes then
+      return Error(
+        Names.XmlError.LimitExceeded(Offset, Line, Column, 'Attribute count limit exceeded')
+      );
+    end if;
+
+    R.AttrCount := R.AttrCount + 1;
+  end if;
+
+  LinkedHashMap.Set(var R.SeenRawAttrs, RawName, true);
+  const Val: string := DecodeBuffer(R.AttrBuf);
+  R.AttrBuf := Bytes.Empty();
+  ArrayList.Append(
+    var R.RawAttrs,
+    RawAttr(RawName := RawName, Value := Val, Offset := Offset, Line := Line, Column := Column)
+  );
+  R.AttrRawName := '';
+  return Ok(true);
+end function;
+
+function FinishStartTag(
+  var R: Reader;
+  var Out: ArrayList.Buffer of Names.Event;
+  IsEmpty: boolean;
+  Offset: int64;
+  Line: int64;
+  Column: int64
+): result of (boolean, Names.XmlError);
+begin
+  if ArrayList.Length(R.Stack) >= R.Budget.MaxDepth then
+    return Error(
+      Names.XmlError.LimitExceeded(Offset, Line, Column, 'Element nesting depth limit exceeded')
+    );
+  end if;
+
+  const RawList: array of RawAttr := ArrayList.Finish(R.RawAttrs);
+  R.RawAttrs := ArrayList.Empty();
+  R.SeenRawAttrs := ResetSeenAttrs();
+  R.AttrCount := 0;
+  R.NsCount := 0;
+
+  var NsDecls: ArrayList.Buffer of Names.NamespaceDecl := ArrayList.Empty();
+  var UndoBuf: ArrayList.Buffer of NsUndo := ArrayList.Empty();
+  for Item: RawAttr in RawList do
+    case Names.SplitQName(Item.RawName) of
+      when None:
+        return Error(
+          Names.XmlError.Malformed(
+            Item.Offset,
+            Item.Line,
+            Item.Column,
+            $"Invalid attribute name: {Item.RawName}"
+          )
+        );
+      when Some(const Q: Names.QName):
+        if (Q.Prefix = '') and (Q.LocalName = 'xmlns') then
+          discard try Names.ValidateNamespaceDecl(
+            '',
+            Item.Value,
+            Item.Offset,
+            Item.Line,
+            Item.Column
+          );
+          const Prev: option of string := LinkedHashMap.TryGet(R.NsMap, '');
+          ArrayList.Append(var UndoBuf, NsUndo(Prefix := '', Previous := Prev));
+          if Item.Value = '' then
+            discard LinkedHashMap.Remove(var R.NsMap, '');
+          else
+            LinkedHashMap.Set(var R.NsMap, '', Item.Value);
+          end if;
+
+          ArrayList.Append(var NsDecls, Names.NamespaceDecl(Prefix := '', Uri := Item.Value));
+        elsif Q.Prefix = 'xmlns' then
+          discard try Names.ValidateNamespaceDecl(
+            Q.LocalName,
+            Item.Value,
+            Item.Offset,
+            Item.Line,
+            Item.Column
+          );
+          const Prev: option of string := LinkedHashMap.TryGet(R.NsMap, Q.LocalName);
+          ArrayList.Append(var UndoBuf, NsUndo(Prefix := Q.LocalName, Previous := Prev));
+          LinkedHashMap.Set(var R.NsMap, Q.LocalName, Item.Value);
+          ArrayList.Append(
+            var NsDecls,
+            Names.NamespaceDecl(Prefix := Q.LocalName, Uri := Item.Value)
+          );
+        end if;
+    end case;
+  end for;
+
+  const ElemRawName: string := R.TagName;
+  R.TagName := '';
+  const ElemQOpt: option of Names.QName := Names.SplitQName(ElemRawName);
+  if ElemQOpt is None then
+    return Error(TokenMalformed(R, $"Invalid element name: {ElemRawName}"));
+  end if;
+
+  const ElemQ: Names.QName := ElemQOpt.Unwrap();
+  if ElemQ.Prefix = 'xmlns' then
+    return Error(TokenMalformed(R, 'Element prefix cannot be xmlns'));
+  end if;
+
+  var ElemUri: string := '';
+  if ElemQ.Prefix = '' then
+    case LinkedHashMap.TryGet(R.NsMap, '') of
+      when Some(const U: string):
+        ElemUri := U;
+      when None:
+        null;
+    end case;
+  else
+    case LinkedHashMap.TryGet(R.NsMap, ElemQ.Prefix) of
+      when Some(const U: string):
+        ElemUri := U;
+      when None:
+        return Error(TokenMalformed(R, $"Undeclared namespace prefix: {ElemQ.Prefix}"));
+    end case;
+  end if;
+
+  const ElemExpanded: Names.ExpandedName := Names.ExpandedName(
+    NamespaceUri := ElemUri,
+    LocalName := ElemQ.LocalName,
+    Prefix := ElemQ.Prefix
+  );
+
+  var Attrs: ArrayList.Buffer of Names.Attribute := ArrayList.Empty();
+  var SeenExpanded: LinkedHashMap.Table of (string, boolean) := LinkedHashMap.Empty(
+    LinkedHashMap.HashText
+  );
+  for Item: RawAttr in RawList do
+    const Q: Names.QName := Names.SplitQName(Item.RawName).Unwrap();
+    if ((Q.Prefix = '') and (Q.LocalName = 'xmlns')) or (Q.Prefix = 'xmlns') then
+      continue;
+    end if;
+
+    var AttrUri: string := '';
+    if Q.Prefix <> '' then
+      case LinkedHashMap.TryGet(R.NsMap, Q.Prefix) of
+        when Some(const U: string):
+          AttrUri := U;
+        when None:
+          return Error(
+            Names.XmlError.Malformed(
+              Item.Offset,
+              Item.Line,
+              Item.Column,
+              $"Undeclared namespace prefix: {Q.Prefix}"
+            )
+          );
+      end case;
+    end if;
+
+    const Key: string := Names.ExpandedKey(AttrUri, Q.LocalName);
+    if LinkedHashMap.Contains(SeenExpanded, Key) then
+      return Error(
+        Names.XmlError.Malformed(
+          Item.Offset,
+          Item.Line,
+          Item.Column,
+          $"Duplicate expanded attribute name: {Q.LocalName}"
+        )
+      );
+    end if;
+
+    LinkedHashMap.Set(var SeenExpanded, Key, true);
+    ArrayList.Append(
+      var Attrs,
+      Names.Attribute(
+        Name := Names.ExpandedName(
+          NamespaceUri := AttrUri,
+          LocalName := Q.LocalName,
+          Prefix := Q.Prefix
+        ),
+        Value := Item.Value
+      )
+    );
+  end for;
+
+  const UndoArr: array of NsUndo := ArrayList.Finish(UndoBuf);
+  const MaxEvents: int64 := R.Budget.MaxEvents;
+  const StartOff: int64 := R.TokenOffset;
+  const StartLn: int64 := R.TokenLine;
+  const StartCol: int64 := R.TokenColumn;
+  discard try PushEvent(
+    var Out,
+    var R.EventCount,
+    MaxEvents,
+    Names.Event.StartElement(ElemExpanded, ArrayList.Finish(Attrs), ArrayList.Finish(NsDecls)),
+    StartOff,
+    StartLn,
+    StartCol
+  );
+  R.SawRoot := true;
+  if IsEmpty then
+    discard try PushEvent(
+      var Out,
+      var R.EventCount,
+      MaxEvents,
+      Names.Event.EndElement(ElemExpanded),
+      Offset,
+      Line,
+      Column
+    );
+    RestoreNamespaces(var R.NsMap, UndoArr);
+  else
+    ArrayList.Append(
+      var R.Stack,
+      ElementFrame(RawName := ElemRawName, Expanded := ElemExpanded, Undo := UndoArr)
+    );
+  end if;
+
+  R.State := ParserState.Content;
+  return Ok(true);
+end function;
+
+function StepScalar(
+  var R: Reader;
+  var Out: ArrayList.Buffer of Names.Event;
+  CodePoint: int64;
+  Offset: int64;
+  Line: int64;
+  Column: int64
+): result of (boolean, Names.XmlError);
+begin
+  const MaxText: int64 := R.Budget.MaxTextBytes;
+  const MaxName: int64 := R.Budget.MaxNameBytes;
+  const MaxEvents: int64 := R.Budget.MaxEvents;
+
+  case R.State of
+    when ParserState.Content:
+      if (CodePoint = $FEFF) and R.AtDocStart and (not R.SawBom) and (Offset = 0) then
+        R.SawBom := true;
+        R.Column := 1;
+        return Ok(true);
+      end if;
+
+      if CodePoint = 60 then
+        R.TextBrackets := 0;
+        R.TokenOffset := Offset;
+        R.TokenLine := Line;
+        R.TokenColumn := Column;
+        R.State := ParserState.AfterLt;
+        return Ok(true);
+      end if;
+
+      if CodePoint = 38 then
+        if ArrayList.Length(R.Stack) = 0 then
+          return Error(
+            Names.XmlError.Malformed(
+              Offset,
+              Line,
+              Column,
+              'Reference not allowed outside root element'
+            )
+          );
+        end if;
+
+        R.TokenOffset := Offset;
+        R.TokenLine := Line;
+        R.TokenColumn := Column;
+        R.RefTarget := RefReturn.ToContent;
+        R.RefBuf := Bytes.Empty();
+        R.State := ParserState.InReference;
+        return Ok(true);
+      end if;
+
+      if ArrayList.Length(R.Stack) = 0 then
+        R.AtDocStart := false;
+        if Names.IsXmlWhitespace(CodePoint) then
+          return Ok(true);
+        end if;
+
+        return Error(
+          Names.XmlError.Malformed(
+            Offset,
+            Line,
+            Column,
+            'Non-whitespace text not allowed outside root element'
+          )
+        );
+      end if;
+
+      if CodePoint = 93 then
+        if R.TextBrackets < 2 then
+          R.TextBrackets := R.TextBrackets + 1;
+        end if;
+      elsif (CodePoint = 62) and (R.TextBrackets = 2) then
+        return Error(Names.XmlError.Malformed(Offset, Line, Column, ']]> is not allowed in text'));
+      else
+        R.TextBrackets := 0;
+      end if;
+
+      return AppendLimited(
+        var R.TextBuf,
+        CodePoint,
+        MaxText,
+        'Text byte limit exceeded',
+        Offset,
+        Line,
+        Column
+      );
+    when ParserState.AfterLt:
+      if CodePoint = 47 then
+        if ArrayList.Length(R.Stack) = 0 then
+          return Error(Names.XmlError.Malformed(Offset, Line, Column, 'Unexpected closing tag'));
+        end if;
+
+        const Off: int64 := R.TokenOffset;
+        const Ln: int64 := R.TokenLine;
+        const Col: int64 := R.TokenColumn;
+        discard try FlushText(var R, var Out, Off, Ln, Col);
+        R.NameBuf := Bytes.Empty();
+        R.State := ParserState.InEndTagName;
+        return Ok(true);
+      end if;
+
+      if CodePoint = 33 then
+        R.State := ParserState.AfterLtBang;
+        return Ok(true);
+      end if;
+
+      if CodePoint = 63 then
+        const Off: int64 := R.TokenOffset;
+        const Ln: int64 := R.TokenLine;
+        const Col: int64 := R.TokenColumn;
+        discard try FlushText(var R, var Out, Off, Ln, Col);
+        R.NameBuf := Bytes.Empty();
+        R.State := ParserState.AfterLtQuestion;
+        return Ok(true);
+      end if;
+
+      if R.SawRoot and (ArrayList.Length(R.Stack) = 0) then
+        return Error(
+          Names.XmlError.Malformed(Offset, Line, Column, 'Document cannot have more than one root')
+        );
+      end if;
+
+      if not Names.IsNameStartChar(CodePoint) then
+        return Error(Names.XmlError.Malformed(Offset, Line, Column, 'Invalid element name start'));
+      end if;
+
+      const StartOff: int64 := R.TokenOffset;
+      const StartLn: int64 := R.TokenLine;
+      const StartCol: int64 := R.TokenColumn;
+      discard try FlushText(var R, var Out, StartOff, StartLn, StartCol);
+      R.AtDocStart := false;
+      R.NameBuf := Bytes.Empty();
+      discard try AppendLimited(
+        var R.NameBuf,
+        CodePoint,
+        MaxName,
+        'Element name byte limit exceeded',
+        Offset,
+        Line,
+        Column
+      );
+      R.State := ParserState.InTagName;
+      return Ok(true);
+    when ParserState.AfterLtBang:
+      R.AtDocStart := false;
+      if CodePoint = 45 then
+        const Off: int64 := R.TokenOffset;
+        const Ln: int64 := R.TokenLine;
+        const Col: int64 := R.TokenColumn;
+        discard try FlushText(var R, var Out, Off, Ln, Col);
+        R.State := ParserState.AfterLtBangDash;
+        return Ok(true);
+      end if;
+
+      if CodePoint = 91 then
+        if ArrayList.Length(R.Stack) = 0 then
+          return Error(
+            Names.XmlError.Malformed(Offset, Line, Column, 'CDATA not allowed outside root element')
+          );
+        end if;
+
+        R.CdataPrefixPos := 0;
+        R.State := ParserState.InCdataPrefix;
+        return Ok(true);
+      end if;
+
+      return Error(TokenUnsupported(R, 'DTD and markup declarations are not supported'));
+    when ParserState.AfterLtBangDash:
+      if CodePoint <> 45 then
+        return Error(
+          Names.XmlError.Malformed(Offset, Line, Column, 'Expected -- to start comment')
+        );
+      end if;
+
+      R.TextBuf := Bytes.Empty();
+      R.State := ParserState.InComment;
+      return Ok(true);
+    when ParserState.InComment:
+      if CodePoint = 45 then
+        R.State := ParserState.InCommentDash1;
+        return Ok(true);
+      end if;
+
+      return AppendLimited(
+        var R.TextBuf,
+        CodePoint,
+        MaxText,
+        'Comment byte limit exceeded',
+        Offset,
+        Line,
+        Column
+      );
+    when ParserState.InCommentDash1:
+      if CodePoint = 45 then
+        R.State := ParserState.InCommentDash2;
+        return Ok(true);
+      end if;
+
+      discard try AppendLimited(
+        var R.TextBuf,
+        45,
+        MaxText,
+        'Comment byte limit exceeded',
+        Offset,
+        Line,
+        Column
+      );
+      R.State := ParserState.InComment;
+      return AppendLimited(
+        var R.TextBuf,
+        CodePoint,
+        MaxText,
+        'Comment byte limit exceeded',
+        Offset,
+        Line,
+        Column
+      );
+    when ParserState.InCommentDash2:
+      if CodePoint <> 62 then
+        return Error(
+          Names.XmlError.Malformed(Offset, Line, Column, '-- is not allowed inside XML comment')
+        );
+      end if;
+
+      const Body: string := DecodeBuffer(R.TextBuf);
+      R.TextBuf := Bytes.Empty();
+      R.State := ParserState.Content;
+      const Off: int64 := R.TokenOffset;
+      const Ln: int64 := R.TokenLine;
+      const Col: int64 := R.TokenColumn;
+      return PushEvent(
+        var Out,
+        var R.EventCount,
+        MaxEvents,
+        Names.Event.Comment(Body),
+        Off,
+        Ln,
+        Col
+      );
+    when ParserState.InCdataPrefix:
+      const Expected: array of int64 := [67, 68, 65, 84, 65, 91];
+      if CodePoint <> Expected[R.CdataPrefixPos] then
+        return Error(TokenUnsupported(R, 'Expected <![CDATA['));
+      end if;
+
+      R.CdataPrefixPos := R.CdataPrefixPos + 1;
+      if R.CdataPrefixPos = 6 then
+        R.CdataBrackets := 0;
+        R.State := ParserState.InCdata;
+      end if;
+
+      return Ok(true);
+    when ParserState.InCdata:
+      if CodePoint = 93 then
+        if R.CdataBrackets = 2 then
+          return AppendLimited(
+            var R.TextBuf,
+            93,
+            MaxText,
+            'Text byte limit exceeded',
+            Offset,
+            Line,
+            Column
+          );
+        end if;
+
+        R.CdataBrackets := R.CdataBrackets + 1;
+        return Ok(true);
+      end if;
+
+      if (CodePoint = 62) and (R.CdataBrackets = 2) then
+        R.CdataBrackets := 0;
+        R.TextBrackets := 0;
+        R.State := ParserState.Content;
+        return Ok(true);
+      end if;
+
+      for I: int64 := 1 to R.CdataBrackets do
+        discard try AppendLimited(
+          var R.TextBuf,
+          93,
+          MaxText,
+          'Text byte limit exceeded',
+          Offset,
+          Line,
+          Column
+        );
+      end for;
+
+      R.CdataBrackets := 0;
+      return AppendLimited(
+        var R.TextBuf,
+        CodePoint,
+        MaxText,
+        'Text byte limit exceeded',
+        Offset,
+        Line,
+        Column
+      );
+    when ParserState.AfterLtQuestion:
+      if not Names.IsNameStartChar(CodePoint) then
+        return Error(Names.XmlError.Malformed(Offset, Line, Column, 'Invalid PI target start'));
+      end if;
+
+      discard try AppendLimited(
+        var R.NameBuf,
+        CodePoint,
+        MaxName,
+        'PI target byte limit exceeded',
+        Offset,
+        Line,
+        Column
+      );
+      R.State := ParserState.InPiTarget;
+      return Ok(true);
+    when ParserState.InPiTarget:
+      if Names.IsXmlWhitespace(CodePoint) then
+        const Target: string := DecodeBuffer(R.NameBuf);
+        R.NameBuf := Bytes.Empty();
+        if Target = 'xml' then
+          if not R.AtDocStart then
+            return Error(TokenMalformed(R, 'XML declaration must appear at document start'));
+          end if;
+
+          R.AtDocStart := false;
+          R.DeclBuf := Bytes.Empty();
+          R.State := ParserState.InXmlDecl;
+          return Ok(true);
+        end if;
+
+        R.AtDocStart := false;
+        if Names.EqualsAsciiIgnoreCase(Target, 'xml') then
+          return Error(TokenMalformed(R, 'PI target xml is reserved'));
+        end if;
+
+        if not Names.IsValidNCName(Target) then
+          return Error(TokenMalformed(R, 'PI target must be a valid NCName'));
+        end if;
+
+        R.PiTarget := Target;
+        R.TextBuf := Bytes.Empty();
+        R.State := ParserState.InPiAfterTarget;
+        return Ok(true);
+      end if;
+
+      if CodePoint = 63 then
+        const Target: string := DecodeBuffer(R.NameBuf);
+        R.NameBuf := Bytes.Empty();
+        if Names.EqualsAsciiIgnoreCase(Target, 'xml') then
+          return Error(TokenMalformed(R, 'Invalid XML declaration or reserved PI target'));
+        end if;
+
+        if not Names.IsValidNCName(Target) then
+          return Error(TokenMalformed(R, 'PI target must be a valid NCName'));
+        end if;
+
+        R.AtDocStart := false;
+        R.PiTarget := Target;
+        R.TextBuf := Bytes.Empty();
+        R.State := ParserState.InPiTargetQuestion;
+        return Ok(true);
+      end if;
+
+      if not Names.IsNameChar(CodePoint) then
+        return Error(
+          Names.XmlError.Malformed(Offset, Line, Column, 'Invalid character in PI target')
+        );
+      end if;
+
+      return AppendLimited(
+        var R.NameBuf,
+        CodePoint,
+        MaxName,
+        'PI target byte limit exceeded',
+        Offset,
+        Line,
+        Column
+      );
+    when ParserState.InPiTargetQuestion:
+      if CodePoint <> 62 then
+        return Error(Names.XmlError.Malformed(Offset, Line, Column, 'Expected > to close PI'));
+      end if;
+
+      const Target: string := R.PiTarget;
+      R.PiTarget := '';
+      R.State := ParserState.Content;
+      const Off: int64 := R.TokenOffset;
+      const Ln: int64 := R.TokenLine;
+      const Col: int64 := R.TokenColumn;
+      return PushEvent(
+        var Out,
+        var R.EventCount,
+        MaxEvents,
+        Names.Event.ProcessingInstruction(Target, ''),
+        Off,
+        Ln,
+        Col
+      );
+    when ParserState.InPiAfterTarget:
+      if Names.IsXmlWhitespace(CodePoint) then
+        return Ok(true);
+      end if;
+
+      if CodePoint = 63 then
+        R.State := ParserState.InPiDataQuestion;
+        return Ok(true);
+      end if;
+
+      R.State := ParserState.InPiData;
+      return AppendLimited(
+        var R.TextBuf,
+        CodePoint,
+        MaxText,
+        'PI data byte limit exceeded',
+        Offset,
+        Line,
+        Column
+      );
+    when ParserState.InPiData:
+      if CodePoint = 63 then
+        R.State := ParserState.InPiDataQuestion;
+        return Ok(true);
+      end if;
+
+      return AppendLimited(
+        var R.TextBuf,
+        CodePoint,
+        MaxText,
+        'PI data byte limit exceeded',
+        Offset,
+        Line,
+        Column
+      );
+    when ParserState.InPiDataQuestion:
+      if CodePoint = 62 then
+        const Target: string := R.PiTarget;
+        const Data: string := DecodeBuffer(R.TextBuf);
+        R.PiTarget := '';
+        R.TextBuf := Bytes.Empty();
+        R.State := ParserState.Content;
+        const Off: int64 := R.TokenOffset;
+        const Ln: int64 := R.TokenLine;
+        const Col: int64 := R.TokenColumn;
+        return PushEvent(
+          var Out,
+          var R.EventCount,
+          MaxEvents,
+          Names.Event.ProcessingInstruction(Target, Data),
+          Off,
+          Ln,
+          Col
+        );
+      end if;
+
+      discard try AppendLimited(
+        var R.TextBuf,
+        63,
+        MaxText,
+        'PI data byte limit exceeded',
+        Offset,
+        Line,
+        Column
+      );
+      if CodePoint = 63 then
+        return Ok(true);
+      end if;
+
+      R.State := ParserState.InPiData;
+      return AppendLimited(
+        var R.TextBuf,
+        CodePoint,
+        MaxText,
+        'PI data byte limit exceeded',
+        Offset,
+        Line,
+        Column
+      );
+    when ParserState.InXmlDecl:
+      if CodePoint = 63 then
+        R.State := ParserState.InXmlDeclQuestion;
+        return Ok(true);
+      end if;
+
+      return AppendLimited(
+        var R.DeclBuf,
+        CodePoint,
+        MaxXmlDeclBytes,
+        'XML declaration exceeds maximum length',
+        Offset,
+        Line,
+        Column
+      );
+    when ParserState.InXmlDeclQuestion:
+      if CodePoint = 62 then
+        discard try ValidateXmlDecl(var R);
+        R.State := ParserState.Content;
+        return Ok(true);
+      end if;
+
+      return Error(
+        Names.XmlError.Malformed(Offset, Line, Column, 'Expected > to close XML declaration')
+      );
+    when ParserState.InTagName:
+      if Names.IsNameChar(CodePoint) then
+        return AppendLimited(
+          var R.NameBuf,
+          CodePoint,
+          MaxName,
+          'Element name byte limit exceeded',
+          Offset,
+          Line,
+          Column
+        );
+      end if;
+
+      R.TagName := DecodeBuffer(R.NameBuf);
+      R.NameBuf := Bytes.Empty();
+      R.RawAttrs := ArrayList.Empty();
+      R.SeenRawAttrs := ResetSeenAttrs();
+      R.AttrCount := 0;
+      R.NsCount := 0;
+      if Names.IsXmlWhitespace(CodePoint) then
+        R.State := ParserState.InTagSpace;
+        return Ok(true);
+      end if;
+
+      if CodePoint = 62 then
+        return FinishStartTag(var R, var Out, false, Offset, Line, Column);
+      end if;
+
+      if CodePoint = 47 then
+        R.State := ParserState.InEmptyTagSlash;
+        return Ok(true);
+      end if;
+
+      return Error(
+        Names.XmlError.Malformed(Offset, Line, Column, 'Invalid character in start tag')
+      );
+    when ParserState.InTagSpace:
+      if Names.IsXmlWhitespace(CodePoint) then
+        return Ok(true);
+      end if;
+
+      if CodePoint = 62 then
+        return FinishStartTag(var R, var Out, false, Offset, Line, Column);
+      end if;
+
+      if CodePoint = 47 then
+        R.State := ParserState.InEmptyTagSlash;
+        return Ok(true);
+      end if;
+
+      if not Names.IsNameStartChar(CodePoint) then
+        return Error(
+          Names.XmlError.Malformed(Offset, Line, Column, 'Invalid attribute name start')
+        );
+      end if;
+
+      R.NameBuf := Bytes.Empty();
+      discard try AppendLimited(
+        var R.NameBuf,
+        CodePoint,
+        MaxName,
+        'Attribute name byte limit exceeded',
+        Offset,
+        Line,
+        Column
+      );
+      R.State := ParserState.InAttrName;
+      return Ok(true);
+    when ParserState.InEmptyTagSlash:
+      if CodePoint <> 62 then
+        return Error(Names.XmlError.Malformed(Offset, Line, Column, 'Expected > after / in tag'));
+      end if;
+
+      return FinishStartTag(var R, var Out, true, Offset, Line, Column);
+    when ParserState.InAttrName:
+      if Names.IsNameChar(CodePoint) then
+        return AppendLimited(
+          var R.NameBuf,
+          CodePoint,
+          MaxName,
+          'Attribute name byte limit exceeded',
+          Offset,
+          Line,
+          Column
+        );
+      end if;
+
+      R.AttrRawName := DecodeBuffer(R.NameBuf);
+      R.NameBuf := Bytes.Empty();
+      if CodePoint = 61 then
+        R.State := ParserState.InAttrBeforeValue;
+        return Ok(true);
+      end if;
+
+      if Names.IsXmlWhitespace(CodePoint) then
+        R.State := ParserState.InAttrAfterName;
+        return Ok(true);
+      end if;
+
+      return Error(
+        Names.XmlError.Malformed(Offset, Line, Column, 'Expected = after attribute name')
+      );
+    when ParserState.InAttrAfterName:
+      if Names.IsXmlWhitespace(CodePoint) then
+        return Ok(true);
+      end if;
+
+      if CodePoint = 61 then
+        R.State := ParserState.InAttrBeforeValue;
+        return Ok(true);
+      end if;
+
+      return Error(
+        Names.XmlError.Malformed(Offset, Line, Column, 'Expected = after attribute name')
+      );
+    when ParserState.InAttrBeforeValue:
+      if Names.IsXmlWhitespace(CodePoint) then
+        return Ok(true);
+      end if;
+
+      if (CodePoint <> 34) and (CodePoint <> 39) then
+        return Error(
+          Names.XmlError.Malformed(Offset, Line, Column, 'Attribute value must be quoted')
+        );
+      end if;
+
+      R.AttrQuote := CodePoint;
+      R.AttrBuf := Bytes.Empty();
+      R.State := ParserState.InAttrValue;
+      return Ok(true);
+    when ParserState.InAttrValue:
+      if CodePoint = R.AttrQuote then
+        discard try RecordRawAttribute(var R, Offset, Line, Column);
+        R.State := ParserState.InTagSpace;
+        return Ok(true);
+      end if;
+
+      if CodePoint = 60 then
+        return Error(
+          Names.XmlError.Malformed(Offset, Line, Column, '< is not allowed in attribute value')
+        );
+      end if;
+
+      if CodePoint = 38 then
+        R.TokenOffset := Offset;
+        R.TokenLine := Line;
+        R.TokenColumn := Column;
+        R.RefTarget := RefReturn.ToAttrValue;
+        R.RefBuf := Bytes.Empty();
+        R.State := ParserState.InReference;
+        return Ok(true);
+      end if;
+
+      const OutCode: int64 := if (CodePoint = 9) or (CodePoint = 10) or (CodePoint = 13) then
+        32
+      else
+        CodePoint
+      end if;
+      return AppendLimited(
+        var R.AttrBuf,
+        OutCode,
+        MaxText,
+        'Attribute value byte limit exceeded',
+        Offset,
+        Line,
+        Column
+      );
+    when ParserState.InEndTagName:
+      if Names.IsNameChar(CodePoint) then
+        return AppendLimited(
+          var R.NameBuf,
+          CodePoint,
+          MaxName,
+          'End tag name byte limit exceeded',
+          Offset,
+          Line,
+          Column
+        );
+      end if;
+
+      const CloseName: string := DecodeBuffer(R.NameBuf);
+      R.NameBuf := Bytes.Empty();
+      const TopIdx: int64 := ArrayList.Length(R.Stack) - 1;
+      const Top: ElementFrame := ArrayList.Get(R.Stack, TopIdx);
+      if CloseName <> Top.RawName then
+        return Error(
+          TokenMalformed(R, $"Mismatched closing tag: expected {Top.RawName}, got {CloseName}")
+        );
+      end if;
+
+      if Names.IsXmlWhitespace(CodePoint) then
+        R.State := ParserState.InEndTagSpace;
+        return Ok(true);
+      end if;
+
+      if CodePoint = 62 then
+        const Popped: ElementFrame := ArrayList.Pop(var R.Stack).Unwrap();
+        RestoreNamespaces(var R.NsMap, Popped.Undo);
+        R.State := ParserState.Content;
+        const Off: int64 := R.TokenOffset;
+        const Ln: int64 := R.TokenLine;
+        const Col: int64 := R.TokenColumn;
+        return PushEvent(
+          var Out,
+          var R.EventCount,
+          MaxEvents,
+          Names.Event.EndElement(Popped.Expanded),
+          Off,
+          Ln,
+          Col
+        );
+      end if;
+
+      return Error(
+        Names.XmlError.Malformed(Offset, Line, Column, 'Expected > to close end tag')
+      );
+    when ParserState.InEndTagSpace:
+      if Names.IsXmlWhitespace(CodePoint) then
+        return Ok(true);
+      end if;
+
+      if CodePoint = 62 then
+        const Popped: ElementFrame := ArrayList.Pop(var R.Stack).Unwrap();
+        RestoreNamespaces(var R.NsMap, Popped.Undo);
+        R.State := ParserState.Content;
+        const Off: int64 := R.TokenOffset;
+        const Ln: int64 := R.TokenLine;
+        const Col: int64 := R.TokenColumn;
+        return PushEvent(
+          var Out,
+          var R.EventCount,
+          MaxEvents,
+          Names.Event.EndElement(Popped.Expanded),
+          Off,
+          Ln,
+          Col
+        );
+      end if;
+
+      return Error(
+        Names.XmlError.Malformed(Offset, Line, Column, 'Expected > to close end tag')
+      );
+    when ParserState.InReference:
+      if CodePoint = 59 then
+        return ResolveReference(var R);
+      end if;
+
+      const IsRefChar: boolean := (CodePoint = 35)
+        or ((CodePoint >= 48) and (CodePoint <= 57))
+        or ((CodePoint >= 65) and (CodePoint <= 90))
+        or ((CodePoint >= 97) and (CodePoint <= 122));
+      if not IsRefChar then
+        return Error(
+          Names.XmlError.Malformed(Offset, Line, Column, 'Invalid character in entity reference')
+        );
+      end if;
+
+      const Limit: int64 := if MaxRefBytes < MaxName then
+        MaxRefBytes
+      else
+        MaxName
+      end if;
+      return AppendLimited(
+        var R.RefBuf,
+        CodePoint,
+        Limit,
+        'Entity reference length limit exceeded',
+        Offset,
+        Line,
+        Column
+      );
+  end case;
+end function;
+
+function ConsumeScalar(
+  var R: Reader;
+  var Out: ArrayList.Buffer of Names.Event;
+  CodePoint: int64;
+  StartOffset: int64;
+  StartLine: int64;
+  StartColumn: int64;
+  Width: int64
+): result of (boolean, Names.XmlError);
+begin
+  if not Names.IsXmlChar(CodePoint) then
+    return Error(
+      Names.XmlError.Malformed(StartOffset, StartLine, StartColumn, 'Invalid XML 1.0 character')
+    );
+  end if;
+
+  if R.SawCr then
+    R.SawCr := false;
+    if CodePoint = 10 then
+      R.Offset := StartOffset + Width;
+      return Ok(true);
+    end if;
+  end if;
+
+  var EffectiveCode: int64 := CodePoint;
+  if CodePoint = 13 then
+    R.SawCr := true;
+    R.Offset := StartOffset + Width;
+    R.Line := StartLine + 1;
+    R.Column := 1;
+    EffectiveCode := 10;
+  elsif CodePoint = 10 then
+    R.Offset := StartOffset + Width;
+    R.Line := StartLine + 1;
+    R.Column := 1;
+  else
+    R.Offset := StartOffset + Width;
+    R.Column := StartColumn + 1;
+  end if;
+
+  return StepScalar(var R, var Out, EffectiveCode, StartOffset, StartLine, StartColumn);
+end function;
+
+function FeedInner(
+  var R: Reader;
+  Chunk: array of uint8
+): result of (array of Names.Event, Names.XmlError);
+begin
+  if Chunk.Length() > R.Budget.MaxInputBytes - R.InputBytes then
+    return Error(
+      Names.XmlError.LimitExceeded(R.Offset, R.Line, R.Column, 'Input byte limit exceeded')
+    );
+  end if;
+
+  R.InputBytes := R.InputBytes + Chunk.Length();
+  var Out: ArrayList.Buffer of Names.Event := ArrayList.Empty();
+  var Index: int64 := 0;
+  while Index < Chunk.Length() do
+    const ByteVal: int64 := cast Chunk[Index] as int64;
+    if R.Utf8Len = 0 then
+      if ByteVal < 128 then
+        const StartOff: int64 := R.Offset;
+        const StartLine: int64 := R.Line;
+        const StartCol: int64 := R.Column;
+        discard try ConsumeScalar(var R, var Out, ByteVal, StartOff, StartLine, StartCol, 1);
+        Index := Index + 1;
+        continue;
+      end if;
+
+      if (ByteVal < $C2) or (ByteVal > $F4) then
+        return Error(
+          Names.XmlError.Malformed(R.Offset, R.Line, R.Column, 'Invalid UTF-8 lead byte')
+        );
+      end if;
+
+      R.Utf8StartOffset := R.Offset;
+      R.Utf8StartLine := R.Line;
+      R.Utf8StartColumn := R.Column;
+      R.Utf8Expected := if ByteVal >= $F0 then
+        4
+      elsif ByteVal >= $E0 then
+        3
+      else
+        2
+      end if;
+      R.Utf8Buf[0] := Chunk[Index];
+      R.Utf8Len := 1;
+      Index := Index + 1;
+      continue;
+    end if;
+
+    if (ByteVal and $C0) <> $80 then
+      return Error(
+        Names.XmlError.Malformed(
+          R.Utf8StartOffset,
+          R.Utf8StartLine,
+          R.Utf8StartColumn,
+          'Invalid UTF-8 continuation byte'
+        )
+      );
+    end if;
+
+    R.Utf8Buf[R.Utf8Len] := Chunk[Index];
+    R.Utf8Len := R.Utf8Len + 1;
+    Index := Index + 1;
+    if R.Utf8Len = R.Utf8Expected then
+      const Seq: array of uint8 := R.Utf8Buf[0..R.Utf8Len - 1];
+      const Width: int64 := R.Utf8Len;
+      const StartOff: int64 := R.Utf8StartOffset;
+      const StartLine: int64 := R.Utf8StartLine;
+      const StartCol: int64 := R.Utf8StartColumn;
+      R.Utf8Len := 0;
+      R.Utf8Expected := 0;
+      case Utf8.DecodeAt(Seq, 0) of
+        when Ok(const Sc: Utf8.Scalar):
+          discard try ConsumeScalar(
+            var R,
+            var Out,
+            Sc.CodePoint,
+            StartOff,
+            StartLine,
+            StartCol,
+            Width
+          );
+        when Error(_):
+          return Error(
+            Names.XmlError.Malformed(StartOff, StartLine, StartCol, 'Invalid UTF-8 scalar sequence')
+          );
+      end case;
+    end if;
+  end while;
+
+  return Ok(ArrayList.Finish(Out));
+end function;
+
+// Feed a UTF-8 byte chunk into `R` and return any completed XML events.
+public function Feed(
+  var R: Reader;
+  Chunk: array of uint8
+): result of (array of Names.Event, Names.XmlError);
+begin
+  if R.Closed then
+    return Error(
+      Names.XmlError.Closed(R.Offset, R.Line, R.Column, 'XML reader is already closed')
+    );
+  end if;
+
+  case FeedInner(var R, Chunk) of
+    when Ok(const Events: array of Names.Event):
+      return Ok(Events);
+    when Error(const Err: Names.XmlError):
+      R.Closed := true;
+      return Error(Err);
+  end case;
+end function;
+
+// Finalize `R`, validate end-of-document invariants, and return any remaining events.
+public function Finish(var R: Reader): result of (array of Names.Event, Names.XmlError);
+begin
+  if R.Closed then
+    return Error(
+      Names.XmlError.Closed(R.Offset, R.Line, R.Column, 'XML reader is already closed')
+    );
+  end if;
+
+  R.Closed := true;
+  if R.Utf8Len > 0 then
+    return Error(
+      Names.XmlError.Malformed(
+        R.Utf8StartOffset,
+        R.Utf8StartLine,
+        R.Utf8StartColumn,
+        'Incomplete UTF-8 sequence at end of input'
+      )
+    );
+  end if;
+
+  if R.State <> ParserState.Content then
+    return Error(
+      Names.XmlError.Malformed(R.Offset, R.Line, R.Column, 'Unexpected end of XML document')
+    );
+  end if;
+
+  var Out: ArrayList.Buffer of Names.Event := ArrayList.Empty();
+  const Off: int64 := R.Offset;
+  const Ln: int64 := R.Line;
+  const Col: int64 := R.Column;
+  discard try FlushText(var R, var Out, Off, Ln, Col);
+  if not R.SawRoot then
+    return Error(
+      Names.XmlError.Malformed(R.Offset, R.Line, R.Column, 'XML document has no root element')
+    );
+  end if;
+
+  if ArrayList.Length(R.Stack) > 0 then
+    return Error(
+      Names.XmlError.Malformed(R.Offset, R.Line, R.Column, 'Unclosed XML element at end of input')
+    );
+  end if;
+
+  return Ok(ArrayList.Finish(Out));
+end function;
+
+// Parse a complete UTF-8 XML document from `Input` into an event array.
+public function ReadEvents(
+  Input: array of uint8;
+  Options: Names.ReadOptions
+): result of (array of Names.Event, Names.XmlError);
+begin
+  var R: Reader := try NewReader(Options);
+  const MainEvents: array of Names.Event := try Feed(var R, Input);
+  const TailEvents: array of Names.Event := try Finish(var R);
+  if TailEvents.Length() = 0 then
+    return Ok(MainEvents);
+  end if;
+
+  var All: ArrayList.Buffer of Names.Event := ArrayList.Empty();
+  ArrayList.InsertAll(var All, 0, MainEvents);
+  const At: int64 := ArrayList.Length(All);
+  ArrayList.InsertAll(var All, At, TailEvents);
+  return Ok(ArrayList.Finish(All));
+end function;
+
+end unit;
+

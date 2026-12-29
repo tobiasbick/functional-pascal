@@ -92,6 +92,7 @@ Use the case-sensitive project `name` with `--project`. Read executable paths fr
 | [Measure time, allocations and ARC](../program-structure/cli/profiling.md) | `fpas profile run --json app.fpasproj` |
 | [Record compiler and runtime baselines](../program-structure/cli/benchmarks.md) | `fpas build benchmarks/runner/benchmarks.fpasproj` <!-- repository-only --> |
 | [Inspect build and analysis caches](../program-structure/cli/cache.md) | `fpas cache show --json fpas.workspace` |
+| [Generate typed JSON record codecs](../std/text/json/codec.md#generating-record-codecs) | `fpas codec json app.fpasproj --type App.Model.Item --unit App.JsonCodecs --output app/jsoncodecs.fpas` |
 
 Use [`--json`](../program-structure/cli/cli.md#structured-output) for structured output.
 Read the exit status and diagnostics after each check or build. Read JSON reports from stdout.

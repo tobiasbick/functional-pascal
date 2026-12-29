@@ -1,0 +1,552 @@
+// [Documentation](../../../../docs/pascal/std/encoding/csv.md)
+
+unit Tests.Fpas.Std.Encoding.Csv;
+
+uses Std.Bytes as Bytes;
+uses Std.Collections.ArrayList as ArrayList;
+uses Std.Collections.Arrays as Arrays;
+uses Std.Encoding.Csv as Csv;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Text.Utf8 as Utf8;
+
+function CatBytes(Parts: array of array of uint8): array of uint8;
+begin
+  var Buf: Bytes.Buffer := Bytes.Empty();
+  for Part: array of uint8 in Parts do
+    Bytes.AppendBytes(var Buf, Part);
+  end for;
+
+  return Bytes.Finish(Buf);
+end function;
+
+function S(Text: string): array of uint8;
+begin
+  return Text.ToUtf8Bytes();
+end function;
+
+function TextOf(Raw: array of uint8): string;
+begin
+  return Utf8.Decode(Raw).Unwrap();
+end function;
+
+function AppendRows(
+  var Target: ArrayList.Buffer of array of string;
+  Rows: array of array of string
+): int64;
+begin
+  for Row: array of string in Rows do
+    ArrayList.Append(var Target, Row);
+  end for;
+
+  return Rows.Length();
+end function;
+
+function FeedChunked(
+  Data: array of uint8;
+  Options: Csv.ReadOptions;
+  ChunkSize: int64
+): result of (Csv.Table, Csv.CsvError);
+begin
+  var R: Csv.Reader := try Csv.NewReader(Options);
+  var Collected: ArrayList.Buffer of array of string := ArrayList.Empty();
+  var At: int64 := 0;
+  while At < Data.Length() do
+    const Size: int64 := if Data.Length() - At < ChunkSize then
+      Data.Length() - At
+    else
+      ChunkSize
+    end if;
+    const Chunk: array of uint8 := Arrays.Slice(Data, At, Size);
+    const Part: array of array of string := try Csv.Feed(var R, Chunk);
+    discard AppendRows(var Collected, Part);
+    At := At + Size;
+  end while;
+
+  const Tail: array of array of string := try Csv.Finish(var R);
+  discard AppendRows(var Collected, Tail);
+  return Ok(Csv.Table(Header := Csv.HeaderOf(R), Rows := ArrayList.Finish(Collected)));
+end function;
+
+procedure AssertRowsEqual(Expected: array of array of string; Actual: array of array of string);
+begin
+  Assert.Equal(Expected.Length(), Actual.Length());
+  for RowIndex: int64 := 0 to Expected.Length() - 1 do
+    Assert.Equal(Expected[RowIndex], Actual[RowIndex]);
+  end for;
+end procedure;
+
+procedure AssertErrorPos(
+  Cause: Csv.CsvError;
+  ExpectedOffset: int64;
+  ExpectedLine: int64;
+  ExpectedColumn: int64
+);
+begin
+  case Cause of
+    when Csv.CsvError.InvalidOption(const Off: int64, const Ln: int64, const Col: int64, _):
+      Assert.Equal(ExpectedOffset, Off);
+      Assert.Equal(ExpectedLine, Ln);
+      Assert.Equal(ExpectedColumn, Col);
+    when Csv.CsvError.InvalidUtf8(const Off: int64, const Ln: int64, const Col: int64, _):
+      Assert.Equal(ExpectedOffset, Off);
+      Assert.Equal(ExpectedLine, Ln);
+      Assert.Equal(ExpectedColumn, Col);
+    when Csv.CsvError.InvalidQuote(const Off: int64, const Ln: int64, const Col: int64, _):
+      Assert.Equal(ExpectedOffset, Off);
+      Assert.Equal(ExpectedLine, Ln);
+      Assert.Equal(ExpectedColumn, Col);
+    when Csv.CsvError.UnterminatedQuote(const Off: int64, const Ln: int64, const Col: int64, _):
+      Assert.Equal(ExpectedOffset, Off);
+      Assert.Equal(ExpectedLine, Ln);
+      Assert.Equal(ExpectedColumn, Col);
+    when Csv.CsvError.DuplicateHeader(const Off: int64, const Ln: int64, const Col: int64, _):
+      Assert.Equal(ExpectedOffset, Off);
+      Assert.Equal(ExpectedLine, Ln);
+      Assert.Equal(ExpectedColumn, Col);
+    when Csv.CsvError.WidthMismatch(const Off: int64, const Ln: int64, const Col: int64, _):
+      Assert.Equal(ExpectedOffset, Off);
+      Assert.Equal(ExpectedLine, Ln);
+      Assert.Equal(ExpectedColumn, Col);
+    when Csv.CsvError.LimitExceeded(const Off: int64, const Ln: int64, const Col: int64, _):
+      Assert.Equal(ExpectedOffset, Off);
+      Assert.Equal(ExpectedLine, Ln);
+      Assert.Equal(ExpectedColumn, Col);
+    when Csv.CsvError.StreamClosed(const Off: int64, const Ln: int64, const Col: int64, _):
+      Assert.Equal(ExpectedOffset, Off);
+      Assert.Equal(ExpectedLine, Ln);
+      Assert.Equal(ExpectedColumn, Col);
+  end case;
+end procedure;
+
+@Test.Fact
+procedure EmptyInputVsSingleEmptyField();
+begin
+  const Opts: Csv.ReadOptions := Csv.ReadOptions();
+  const WriteOpts: Csv.WriteOptions := Csv.WriteOptions();
+  const CrLf: array of uint8 := [13, 10];
+  const Lf: array of uint8 := [10];
+
+  const EmptyRows: array of array of string := [];
+  const EmptyBytes: array of uint8 := [];
+  Assert.Equal(EmptyBytes, Csv.Write(EmptyRows, WriteOpts).Unwrap());
+  const ParsedEmpty: Csv.Table := Csv.Parse(EmptyBytes, Opts).Unwrap();
+  Assert.IsTrue(ParsedEmpty.Header is None);
+  Assert.Equal(0, ParsedEmpty.Rows.Length());
+
+  const OneEmpty: array of array of string := [['']];
+  const OneEmptyCrLf: array of uint8 := CatBytes([S('""'), CrLf]);
+  Assert.Equal(OneEmptyCrLf, Csv.Write(OneEmpty, WriteOpts).Unwrap());
+  AssertRowsEqual(OneEmpty, Csv.Parse(OneEmptyCrLf, Opts).Unwrap().Rows);
+  AssertRowsEqual(OneEmpty, Csv.Parse(S('""'), Opts).Unwrap().Rows);
+
+  const WriteLf: Csv.WriteOptions := Csv.WriteOptions(Ending := Csv.LineEnding.Lf);
+  const OneEmptyLf: array of uint8 := CatBytes([S('""'), Lf]);
+  Assert.Equal(OneEmptyLf, Csv.Write(OneEmpty, WriteLf).Unwrap());
+  AssertRowsEqual(OneEmpty, Csv.Parse(OneEmptyLf, Opts).Unwrap().Rows);
+
+  const TwoEmpty: array of array of string := [['', '']];
+  const TwoEmptyCrLf: array of uint8 := CatBytes([S(','), CrLf]);
+  Assert.Equal(TwoEmptyCrLf, Csv.Write(TwoEmpty, WriteOpts).Unwrap());
+  AssertRowsEqual(TwoEmpty, Csv.Parse(TwoEmptyCrLf, Opts).Unwrap().Rows);
+  AssertRowsEqual(TwoEmpty, Csv.Parse(S(','), Opts).Unwrap().Rows);
+end procedure;
+
+@Test.Fact
+procedure TrailingSeparatorsQuotesAndEmbeddedNewlines();
+begin
+  const Opts: Csv.ReadOptions := Csv.ReadOptions();
+  const Cr: array of uint8 := [13];
+  const Lf: array of uint8 := [10];
+  const CrLf: array of uint8 := [13, 10];
+
+  AssertRowsEqual([['a', 'b', '']], Csv.Parse(S('a,b,'), Opts).Unwrap().Rows);
+  AssertRowsEqual([['a', 'b', '']], Csv.Parse(CatBytes([S('a,b,'), CrLf]), Opts).Unwrap().Rows);
+
+  const EmbeddedWire: array of uint8 := CatBytes(
+    [
+      S('"a,b","c""d","e'),
+      Lf,
+      S('f","g'),
+      CrLf,
+      S('h"'),
+      CrLf
+    ]
+  );
+  const FieldEf: string := TextOf(CatBytes([S('e'), Lf, S('f')]));
+  const FieldGh: string := TextOf(CatBytes([S('g'), CrLf, S('h')]));
+  const FieldIj: string := TextOf(CatBytes([S('i'), Cr, S('j')]));
+  AssertRowsEqual([['a,b', 'c"d', FieldEf, FieldGh]], Csv.Parse(EmbeddedWire, Opts).Unwrap().Rows);
+  AssertRowsEqual([['"']], Csv.Parse(S('""""'), Opts).Unwrap().Rows);
+  AssertRowsEqual(
+    [['a'], ['b']],
+    Csv.Parse(CatBytes([S('a'), Cr, S('b'), Lf]), Opts).Unwrap().Rows
+  );
+  AssertRowsEqual(
+    [['a', 'b'], ['c', 'd']],
+    Csv.Parse(CatBytes([S('a,b'), CrLf, S('c,d'), CrLf]), Opts).Unwrap().Rows
+  );
+
+  const Rows: array of array of string := [
+    ['plain', 'a,b', 'c"d'],
+    [FieldEf, FieldGh, FieldIj]
+  ];
+  const Wire: array of uint8 := Csv.Write(Rows, Csv.WriteOptions()).Unwrap();
+  AssertRowsEqual(Rows, Csv.Parse(Wire, Opts).Unwrap().Rows);
+end procedure;
+
+@Test.Fact
+procedure TabSeparatedAndCustomDelimiters();
+begin
+  const Tab: array of uint8 := [9];
+  const Lf: array of uint8 := [10];
+  const CrLf: array of uint8 := [13, 10];
+  const NoteVal: string := TextOf(CatBytes([S('a'), Tab, S('b'), Lf, S('c')]));
+  const Rows: array of array of string := [['name', 'note'], ['alpha', NoteVal], ['beta', 'x,y']];
+  const TabWire: array of uint8 := Csv.Write(Rows, Csv.TabWriteOptions()).Unwrap();
+  const ExpectedTab: array of uint8 := CatBytes(
+    [
+      S('name'),
+      Tab,
+      S('note'),
+      CrLf,
+      S('alpha'),
+      Tab,
+      S('"'),
+      S(NoteVal),
+      S('"'),
+      CrLf,
+      S('beta'),
+      Tab,
+      S('x,y'),
+      CrLf
+    ]
+  );
+  Assert.Equal(ExpectedTab, TabWire);
+  AssertRowsEqual(Rows, Csv.Parse(TabWire, Csv.TabReadOptions()).Unwrap().Rows);
+
+  const SemiWrite: Csv.WriteOptions := Csv.WriteOptions(
+    Delimiter := 59,
+    Ending := Csv.LineEnding.Lf
+  );
+  const SemiRead: Csv.ReadOptions := Csv.ReadOptions(Delimiter := 59);
+  const SemiRows: array of array of string := [['a;b', 'c,d']];
+  const SemiWire: array of uint8 := Csv.Write(SemiRows, SemiWrite).Unwrap();
+  Assert.Equal(CatBytes([S('"a;b";c,d'), Lf]), SemiWire);
+  AssertRowsEqual(SemiRows, Csv.Parse(SemiWire, SemiRead).Unwrap().Rows);
+end procedure;
+
+@Test.Fact
+procedure HeaderLookupAndDuplicateRejection();
+begin
+  const CrLf: array of uint8 := [13, 10];
+  const Opts: Csv.ReadOptions := Csv.ReadOptions(HasHeader := true);
+  const Data: array of uint8 := CatBytes(
+    [
+      S('id,name,city'),
+      CrLf,
+      S('1,Alice,Paris'),
+      CrLf,
+      S('2,Bob'),
+      CrLf
+    ]
+  );
+  const Parsed: Csv.Table := Csv.Parse(Data, Opts).Unwrap();
+  const Hdr: Csv.Header := Parsed.Header.Unwrap();
+  Assert.Equal(['id', 'name', 'city'], Hdr.Names);
+  Assert.Equal(Some(0), Hdr.IndexOf('id'));
+  Assert.Equal(Some(2), Hdr.IndexOf('city'));
+  Assert.Equal(None, Hdr.IndexOf('missing'));
+  Assert.Equal(Some('Alice'), Hdr.FieldOf(Parsed.Rows[0], 'name'));
+  Assert.Equal(None, Hdr.FieldOf(Parsed.Rows[1], 'city'));
+  Assert.Equal(None, Hdr.FieldOf(Parsed.Rows[0], 'missing'));
+
+  const DupBytes: array of uint8 := CatBytes([S('id,name,id'), CrLf, S('1,a,2'), CrLf]);
+  case Csv.Parse(DupBytes, Opts) of
+    when Ok(_):
+      Assert.Fail('Expected duplicate header error');
+    when Error(const Cause: Csv.CsvError):
+      Assert.IsTrue(Cause is Csv.CsvError.DuplicateHeader(_, _, _, _));
+      AssertErrorPos(Cause, 8, 1, 9);
+  end case;
+end procedure;
+
+@Test.Fact
+procedure WidthPolicies();
+begin
+  const CrLf: array of uint8 := [13, 10];
+  const Flex: Csv.ReadOptions := Csv.ReadOptions(
+    HasHeader := true,
+    Width := Csv.WidthPolicy.Flexible
+  );
+  const Mixed: array of uint8 := CatBytes([S('a,b'), CrLf, S('1'), CrLf, S('1,2,3'), CrLf]);
+  Assert.Equal(2, Csv.Parse(Mixed, Flex).Unwrap().Rows.Length());
+
+  const MatchHdr: Csv.ReadOptions := Csv.ReadOptions(
+    HasHeader := true,
+    Width := Csv.WidthPolicy.RequireMatch
+  );
+  case Csv.Parse(Mixed, MatchHdr) of
+    when Ok(_):
+      Assert.Fail('Expected width mismatch for short row');
+    when Error(const Cause: Csv.CsvError):
+      Assert.IsTrue(Cause is Csv.CsvError.WidthMismatch(_, _, _, _));
+      AssertErrorPos(Cause, 5, 2, 1);
+  end case;
+
+  const RejectShort: Csv.ReadOptions := Csv.ReadOptions(
+    HasHeader := true,
+    Width := Csv.WidthPolicy.RejectShort
+  );
+  Assert.Equal(
+    1,
+    Csv.Parse(CatBytes([S('a,b'), CrLf, S('1,2,3'), CrLf]), RejectShort).Unwrap().Rows.Length()
+  );
+  Assert.IsTrue(
+    Csv.Parse(CatBytes([S('a,b'), CrLf, S('1'), CrLf]), RejectShort) is Error(_)
+  );
+
+  const RejectWide: Csv.ReadOptions := Csv.ReadOptions(
+    HasHeader := true,
+    Width := Csv.WidthPolicy.RejectWide
+  );
+  Assert.Equal(
+    1,
+    Csv.Parse(CatBytes([S('a,b'), CrLf, S('1'), CrLf]), RejectWide).Unwrap().Rows.Length()
+  );
+  Assert.IsTrue(
+    Csv.Parse(CatBytes([S('a,b'), CrLf, S('1,2,3'), CrLf]), RejectWide) is Error(_)
+  );
+
+  const ExplicitWidth: Csv.ReadOptions := Csv.ReadOptions(
+    HasHeader := false,
+    Width := Csv.WidthPolicy.RequireMatch,
+    ExpectedColumns := 3
+  );
+  Assert.IsTrue(Csv.Parse(CatBytes([S('1,2'), CrLf]), ExplicitWidth) is Error(_));
+  Assert.Equal(
+    1,
+    Csv.Parse(CatBytes([S('1,2,3'), CrLf]), ExplicitWidth).Unwrap().Rows.Length()
+  );
+
+  const InferredWidth: Csv.ReadOptions := Csv.ReadOptions(
+    HasHeader := false,
+    Width := Csv.WidthPolicy.RequireMatch,
+    ExpectedColumns := 0
+  );
+  Assert.IsTrue(
+    Csv.Parse(CatBytes([S('1,2'), CrLf, S('3,4,5'), CrLf]), InferredWidth) is Error(_)
+  );
+  Assert.Equal(
+    2,
+    Csv.Parse(CatBytes([S('1,2'), CrLf, S('3,4'), CrLf]), InferredWidth).Unwrap().Rows.Length()
+  );
+end procedure;
+
+@Test.Fact
+procedure ResourceLimitsAtExactBoundaryAndPlusOne();
+begin
+  const CrLf: array of uint8 := [13, 10];
+  const InputLimit: Csv.ReadOptions := Csv.ReadOptions(Budget := Csv.Limits(MaxInputBytes := 5));
+  AssertRowsEqual([['12345']], Csv.Parse(S('12345'), InputLimit).Unwrap().Rows);
+  case Csv.Parse(S('123456'), InputLimit) of
+    when Ok(_):
+      Assert.Fail('Expected MaxInputBytes error');
+    when Error(const Cause: Csv.CsvError):
+      Assert.IsTrue(Cause is Csv.CsvError.LimitExceeded(_, _, _, _));
+      AssertErrorPos(Cause, 5, 1, 6);
+  end case;
+
+  const FieldLimit: Csv.ReadOptions := Csv.ReadOptions(Budget := Csv.Limits(MaxFieldBytes := 3));
+  AssertRowsEqual([['a"b']], Csv.Parse(S('"a""b"'), FieldLimit).Unwrap().Rows);
+  Assert.IsTrue(Csv.Parse(S('"a""bc"'), FieldLimit) is Error(_));
+  Assert.IsTrue(Csv.Parse(S('aé'), FieldLimit) is Ok(_));
+  Assert.IsTrue(Csv.Parse(S('éé'), FieldLimit) is Error(_));
+
+  const FieldsLimit: Csv.ReadOptions := Csv.ReadOptions(
+    Budget := Csv.Limits(MaxFieldsPerRow := 3)
+  );
+  AssertRowsEqual([['a', 'b', 'c']], Csv.Parse(S('a,b,c'), FieldsLimit).Unwrap().Rows);
+  case Csv.Parse(S('a,b,c,'), FieldsLimit) of
+    when Ok(_):
+      Assert.Fail('Expected MaxFieldsPerRow error');
+    when Error(const Cause: Csv.CsvError):
+      Assert.IsTrue(Cause is Csv.CsvError.LimitExceeded(_, _, _, _));
+      AssertErrorPos(Cause, 5, 1, 6);
+  end case;
+
+  const RowsLimit: Csv.ReadOptions := Csv.ReadOptions(
+    HasHeader := true,
+    Budget := Csv.Limits(MaxRows := 2)
+  );
+  Assert.Equal(
+    2,
+    Csv.Parse(
+      CatBytes([S('h'), CrLf, S('1'), CrLf, S('2'), CrLf]),
+      RowsLimit
+    ).Unwrap().Rows.Length()
+  );
+  case Csv.Parse(CatBytes([S('h'), CrLf, S('1'), CrLf, S('2'), CrLf, S('3'), CrLf]), RowsLimit) of
+    when Ok(_):
+      Assert.Fail('Expected MaxRows error');
+    when Error(const Cause: Csv.CsvError):
+      Assert.IsTrue(Cause is Csv.CsvError.LimitExceeded(_, _, _, _));
+      AssertErrorPos(Cause, 9, 4, 1);
+  end case;
+
+  const OutLimit: Csv.WriteOptions := Csv.WriteOptions(Budget := Csv.Limits(MaxOutputBytes := 5));
+  Assert.Equal(CatBytes([S('a,b'), CrLf]), Csv.Write([['a', 'b']], OutLimit).Unwrap());
+  Assert.IsTrue(Csv.Write([['a', 'bc']], OutLimit) is Error(_));
+end procedure;
+
+@Test.Fact
+procedure ChunkBoundariesPreserveRowsAndUtf8();
+begin
+  const CrLf: array of uint8 := [13, 10];
+  const Input: array of uint8 := CatBytes(
+    [
+      S('k,v'),
+      CrLf,
+      S('"a""b'),
+      CrLf,
+      S('c","é中😀"'),
+      CrLf,
+      S('x,y')
+    ]
+  );
+  const FieldAbc: string := TextOf(CatBytes([S('a"b'), CrLf, S('c')]));
+  const Opts: Csv.ReadOptions := Csv.ReadOptions(HasHeader := true);
+  const Expected: Csv.Table := Csv.Parse(Input, Opts).Unwrap();
+  Assert.Equal(['k', 'v'], Expected.Header.Unwrap().Names);
+  AssertRowsEqual([[FieldAbc, 'é中😀'], ['x', 'y']], Expected.Rows);
+
+  const OneByte: Csv.Table := FeedChunked(Input, Opts, 1).Unwrap();
+  Assert.Equal(Expected.Header.Unwrap().Names, OneByte.Header.Unwrap().Names);
+  AssertRowsEqual(Expected.Rows, OneByte.Rows);
+
+  const TwoByte: Csv.Table := FeedChunked(Input, Opts, 2).Unwrap();
+  Assert.Equal(Expected.Header.Unwrap().Names, TwoByte.Header.Unwrap().Names);
+  AssertRowsEqual(Expected.Rows, TwoByte.Rows);
+
+  for Split: int64 := 0 to Input.Length() do
+    var R: Csv.Reader := Csv.NewReader(Opts).Unwrap();
+    var Collected: ArrayList.Buffer of array of string := ArrayList.Empty();
+    discard AppendRows(var Collected, Csv.Feed(var R, Arrays.Slice(Input, 0, Split)).Unwrap());
+    discard AppendRows(
+      var Collected,
+      Csv.Feed(var R, Arrays.Slice(Input, Split, Input.Length() - Split)).Unwrap()
+    );
+    discard AppendRows(var Collected, Csv.Finish(var R).Unwrap());
+    AssertRowsEqual(Expected.Rows, ArrayList.Finish(Collected));
+  end for;
+end procedure;
+
+@Test.Fact
+procedure ChunkBoundariesPreserveErrorPositions();
+begin
+  const CrLf: array of uint8 := [13, 10];
+  const Opts: Csv.ReadOptions := Csv.ReadOptions();
+
+  const BadQuote: array of uint8 := CatBytes([S('a,b'), CrLf, S('"ok"x,z')]);
+  for Size: int64 := 1 to 2 do
+    case FeedChunked(BadQuote, Opts, Size) of
+      when Ok(_):
+        Assert.Fail('Expected invalid quote error');
+      when Error(const Cause: Csv.CsvError):
+        Assert.IsTrue(Cause is Csv.CsvError.InvalidQuote(_, _, _, _));
+        AssertErrorPos(Cause, 9, 2, 5);
+    end case;
+  end for;
+
+  const Unterminated: array of uint8 := CatBytes([S('a,b'), CrLf, S('"open'), CrLf, S('still')]);
+  for Size: int64 := 1 to 2 do
+    case FeedChunked(Unterminated, Opts, Size) of
+      when Ok(_):
+        Assert.Fail('Expected unterminated quote error');
+      when Error(const Cause: Csv.CsvError):
+        Assert.IsTrue(Cause is Csv.CsvError.UnterminatedQuote(_, _, _, _));
+        AssertErrorPos(Cause, 5, 2, 1);
+    end case;
+  end for;
+
+  const BadUtf8: array of uint8 := [97, 44, $C3, 32];
+  for Size: int64 := 1 to 2 do
+    case FeedChunked(BadUtf8, Opts, Size) of
+      when Ok(_):
+        Assert.Fail('Expected invalid UTF-8 error');
+      when Error(const Cause: Csv.CsvError):
+        Assert.IsTrue(Cause is Csv.CsvError.InvalidUtf8(_, _, _, _));
+        AssertErrorPos(Cause, 2, 1, 3);
+    end case;
+  end for;
+
+  const TruncatedUtf8: array of uint8 := [97, 10, $E4, $B8];
+  for Size: int64 := 1 to 2 do
+    case FeedChunked(TruncatedUtf8, Opts, Size) of
+      when Ok(_):
+        Assert.Fail('Expected incomplete UTF-8 error');
+      when Error(const Cause: Csv.CsvError):
+        Assert.IsTrue(Cause is Csv.CsvError.InvalidUtf8(_, _, _, _));
+        AssertErrorPos(Cause, 2, 2, 1);
+    end case;
+  end for;
+end procedure;
+
+@Test.Fact
+procedure RejectsInvalidDelimitersUtf8AndClosedStreams();
+begin
+  Assert.IsTrue(Csv.NewReader(Csv.ReadOptions(Delimiter := 34)) is Error(_));
+  Assert.IsTrue(Csv.NewReader(Csv.ReadOptions(Delimiter := 13)) is Error(_));
+  Assert.IsTrue(Csv.NewReader(Csv.ReadOptions(Delimiter := 10)) is Error(_));
+  Assert.IsTrue(Csv.NewReader(Csv.ReadOptions(Delimiter := 128)) is Error(_));
+  Assert.IsTrue(Csv.NewReader(Csv.ReadOptions(ExpectedColumns := -1)) is Error(_));
+  Assert.IsTrue(Csv.NewReader(Csv.ReadOptions(Budget := Csv.Limits(MaxRows := 0))) is Error(_));
+  Assert.IsTrue(Csv.Write([['a']], Csv.WriteOptions(Delimiter := 34)) is Error(_));
+  Assert.IsTrue(Csv.Write([[]], Csv.WriteOptions()) is Error(_));
+
+  // Overlong 2-byte sequence, UTF-16 surrogate, and out-of-range scalar.
+  Assert.IsTrue(Csv.Parse([$C0, $AF], Csv.ReadOptions()) is Error(_));
+  Assert.IsTrue(Csv.Parse([$ED, $A0, $80], Csv.ReadOptions()) is Error(_));
+  Assert.IsTrue(Csv.Parse([$F4, $90, $80, $80], Csv.ReadOptions()) is Error(_));
+
+  // Stray quote inside unquoted field and multi-byte char after closing quote.
+  Assert.IsTrue(Csv.Parse(S('ab"cd'), Csv.ReadOptions()) is Error(_));
+  Assert.IsTrue(Csv.Parse(S('"a"é'), Csv.ReadOptions()) is Error(_));
+
+  var R: Csv.Reader := Csv.NewReader(Csv.ReadOptions()).Unwrap();
+  Assert.Equal(0, Csv.Feed(var R, S('a,b')).Unwrap().Length());
+  AssertRowsEqual([['a', 'b']], Csv.Finish(var R).Unwrap());
+  case Csv.Feed(var R, S('c')) of
+    when Ok(_):
+      Assert.Fail('Expected StreamClosed after Finish');
+    when Error(const Cause: Csv.CsvError):
+      Assert.IsTrue(Cause is Csv.CsvError.StreamClosed(_, _, _, _));
+  end case;
+
+  Assert.IsTrue(Csv.Finish(var R) is Error(_));
+end procedure;
+
+@Test.Fact
+procedure WriteTableRoundTripAndDuplicateHeaderRejection();
+begin
+  const TableValue: Csv.Table := Csv.Table(
+    Header := Some(Csv.Header(Names := ['id', 'label'])),
+    Rows := [['1', 'one, two'], ['2', 'say "hi"']]
+  );
+  const Wire: array of uint8 := Csv.WriteTable(TableValue, Csv.WriteOptions()).Unwrap();
+  const Parsed: Csv.Table := Csv.Parse(Wire, Csv.ReadOptions(HasHeader := true)).Unwrap();
+  Assert.Equal(['id', 'label'], Parsed.Header.Unwrap().Names);
+  AssertRowsEqual(TableValue.Rows, Parsed.Rows);
+
+  const DupTable: Csv.Table := Csv.Table(
+    Header := Some(Csv.Header(Names := ['x', 'x'])),
+    Rows := [['1', '2']]
+  );
+  Assert.IsTrue(Csv.WriteTable(DupTable, Csv.WriteOptions()) is Error(_));
+
+  const EmptyHdr: Csv.Table := Csv.Table(Header := Some(Csv.Header(Names := [])), Rows := []);
+  Assert.IsTrue(Csv.WriteTable(EmptyHdr, Csv.WriteOptions()) is Error(_));
+end procedure;
+
+end unit;
+

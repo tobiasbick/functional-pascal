@@ -26,6 +26,102 @@ public const LibraryOs: uint64 := cast OsLinux as uint64;
 #else
 public const LibraryOs: uint64 := cast 0 as uint64;
 #endif
+// Target properties shared by source selection, semantics, caches and output.
+public type Description = record
+  // Canonical CLI name.
+  public Name: string;
+  // Source directive values.
+  public Os: string;
+  public Arch: string;
+  // Host interface, binary format and default output suffix.
+  public HostInterface: string;
+  public Format: string;
+  public Suffix: string;
+  // Calling convention and byte widths for C pointers and FPAS slots.
+  public Abi: string;
+  public PointerBytes: int64;
+  public SlotBytes: int64 := 8;
+end record;
+
+// An empty selection uses the compiler host, including during bootstrap.
+var Choice: string := '';
+
+// Enable WebAssembly SIMD128 for this invocation. Native targets reject the option.
+public var Simd128: boolean := false;
+
+// Qualified function names requested for the current freestanding library.
+public var ExportNames: array of string := [];
+
+// Return the targets accepted by this SDK.
+public function Supported(): array of string;
+begin
+  return [HostTarget(), 'freestanding-wasm32', 'wasi-wasm32', 'web-wasm32'];
+end function;
+
+// Select Name once before loading any sources. Return false for an unknown name.
+public function SelectTarget(Name: string): boolean;
+begin
+  if not (Name in Supported()) then
+    return false;
+  end if;
+
+  Choice := if Name = HostTarget() then
+    ''
+  else
+    Name
+  end if;
+  return true;
+end function;
+
+// Return whether this invocation checks a WebAssembly target.
+public function Wasm(): boolean;
+begin
+  return Choice <> '';
+end function;
+
+// Return the host default or the selected build description.
+public function Current(): Description;
+begin
+  if Wasm() then
+    const Os: string := case Choice of
+      when 'wasi-wasm32': 'wasi';
+      when 'web-wasm32': 'web';
+      else 'freestanding';
+    end case;
+    return Description(
+      Name := Choice, Os := Os, Arch := 'wasm32', HostInterface := Os,
+      Format := 'wasm', Suffix := '.wasm', Abi := 'wasm32-ilp32', PointerBytes := 4
+    );
+  end if;
+
+  const Windows: boolean := OperatingSystem() = 'windows';
+  return Description(
+    Name := HostTarget(), Os := OperatingSystem(), Arch := Architecture,
+    HostInterface := 'native', Format := if Windows then
+      'pe32+'
+    else
+      'elf'
+    end if,
+    Suffix := ExecutableSuffix(), Abi := if Windows then
+      'win64'
+    else
+      'sysv'
+    end if,
+    PointerBytes := 8
+  );
+end function;
+
+// Return the identity of the selected target, ABI and instruction profile.
+public function CacheKey(): string;
+begin
+  const Build: Description := Current();
+  return Build.Name + '-' + Build.Abi + (if Wasm() and Simd128 then
+    '-simd128'
+  else
+    '-baseline'
+  end if);
+end function;
+
 // Match an SDK math import by library, target file, symbol, and C ABI.
 // Types lists the value parameter types followed by the return type.
 public function WorkerMathImport(

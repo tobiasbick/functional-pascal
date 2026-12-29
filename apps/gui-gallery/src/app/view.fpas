@@ -229,6 +229,7 @@ begin
   return DescribeShell(State, false);
 end function;
 
+#if target.os = 'windows' or target.os = 'linux'
 // Return the gallery view for State with an edge around the custom Windows caption and content.
 function DescribeFramed(State: Model.State): View;
 requires (State.Page >= 0) and (State.Page < Pages.Items.Length());
@@ -245,8 +246,8 @@ begin
 
   return Describe;
 end function;
-
-// Subscribe to viewport changes and the gallery's two primary shortcuts.
+#endif
+// Select the window command, timers, viewport messages and shortcuts for State.
 public function Subscribe(State: Model.State): Events.Subscriptions of Model.Message;
 begin
   var Pending: option of Desktop.Command of Model.Message := None;

@@ -1,0 +1,111 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler/wasm.md)
+
+unit Compiler.Backend.Wasm.Simd;
+
+uses Compiler.Backend.Code.Buffer as Buffer;
+uses Compiler.Backend.Wasm.Binary as Binary;
+uses Compiler.Backend.Wasm.Machine as M;
+uses Compiler.Ssa.Model as Ssa;
+uses Compiler.Ssa.Opcodes as Op;
+uses Runtime.Memory as Mem;
+
+procedure Address(Out: Mem.Address; Graph: Ssa.Graph; Id: int64);
+begin
+  M.Get(Out, Graph, Id, true);
+  Buffer.Byte(Out, $A7);
+end procedure;
+
+procedure Access(Out: Mem.Address; Code: int64; Offset: int64);
+begin
+  M.Emit(Out, $FD, Code);
+  Binary.Index(Out, 0);
+  Binary.Index(Out, Offset);
+end procedure;
+
+// Pack the low byte of each eight-byte FPAS array slot. Each load covers two whole slots.
+procedure Gather(Out: Mem.Address);
+begin
+  for Pair: int64 := 0 to 7 do
+    M.Emit(Out, $20, M.Temp);
+    Access(Out, 0, Pair * 16);
+    var Width: int64 := 2;
+    while ((Pair + 1) mod Width) = 0 do
+      M.Emit(Out, $FD, 13);
+      for Lane: int64 := 0 to 15 do
+        const Part: int64 := Lane mod Width;
+        const Byte: int64 := if Width = 2 then
+          Part * 8
+        else
+          Part
+        end if;
+        Buffer.Byte(Out, cast (Byte + (Lane div Width mod 2) * 16) as uint64);
+      end for;
+
+      Width := Width * 2;
+    end while;
+  end for;
+end procedure;
+
+// Zero-extend two lanes at a time into checked FPAS slots. Clear all upper bytes.
+procedure Scatter(Out: Mem.Address; Graph: Ssa.Graph; Source: int64);
+begin
+  for Pair: int64 := 0 to 7 do
+    M.Emit(Out, $20, M.Temp);
+    M.Get(Out, Graph, Source, false);
+    M.I32(Out, 0);
+    M.Emit(Out, $FD, 15);
+    M.Emit(Out, $FD, 13);
+    for Lane: int64 := 0 to 15 do
+      Buffer.Byte(
+        Out, if Lane mod 8 = 0 then
+          cast (Pair * 2 + Lane div 8) as uint64
+        else
+          cast 16 as uint64
+        end if
+      );
+    end for;
+
+    Access(Out, 11, Pair * 16);
+  end for;
+end procedure;
+
+// Emit a checked v16u8 Step in Graph to Out. Keep packed lanes in v128 locals.
+// For spans the caller validates all lanes and leaves the first slot address in M.Temp.
+public procedure Vector(Out: Mem.Address; Graph: Ssa.Graph; Step: Ssa.Instruction);
+begin
+  const Args: array of int64 := Step.Inputs;
+  if Step.Kind = Op.SpanStore then
+    Scatter(Out, Graph, Args[3]);
+    return;
+  end if;
+
+  if Step.Kind = Op.ByteMask then
+    M.Get(Out, Graph, Args[0], false);
+    M.Emit(Out, $FD, $64);
+    Buffer.Byte(Out, $AD);
+    M.Put(Out, Graph, Step.Destination);
+    return;
+  end if;
+
+  if Step.Kind = Op.SpanLoad then
+    Gather(Out);
+  elsif Step.Kind = Op.ByteSplat then
+    Address(Out, Graph, Args[0]);
+    M.Emit(Out, $FD, $0F);
+  else
+    for Input: int64 in Args do
+      M.Get(Out, Graph, Input, false);
+    end for;
+    const Code: int64 := case Step.Aux0 of
+      when Op.Compare: $23;
+      when Op.Add: $6E;
+      else $50;
+    end case;
+    M.Emit(Out, $FD, Code);
+  end if;
+
+  M.Put(Out, Graph, Step.Destination);
+end procedure;
+
+end unit;
+

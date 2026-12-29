@@ -1,0 +1,50 @@
+// [Documentation](../../../../docs/pascal/program-structure/compiler/wasm.md)
+
+program Pixels;
+
+type Box = record
+  Data: array of uint8;
+end record;
+
+function Paint(Width: int64; Height: int64): array of uint8;
+begin
+  var Data: array of uint8 := array.CreateFilled(Width * Height * 4, 0);
+  for Y: int64 := 0 to Height - 1 do
+    for X: int64 := 0 to Width - 1 do
+      const At: int64 := (Y * Width + X) * 4;
+      Data[At] := cast (X mod 256) as uint8;
+      Data[At + 1] := cast (Y mod 256) as uint8;
+      Data[At + 2] := 127;
+      Data[At + 3] := 255;
+    end for;
+  end for;
+
+  return Data;
+end function;
+
+begin
+  var A: array of uint8 := Paint(288, 360);
+  for Y: int64 := 0 to 359 do
+    for X: int64 := 0 to 287 do
+      const At: int64 := (Y * 288 + X) * 4;
+      if (A[At] <> cast (X mod 256) as uint8) or (A[
+        At + 1
+      ] <> cast (Y mod 256) as uint8) or (A[At + 2] <> 127) or (A[At + 3] <> 255)
+      then
+        panic('invalid pixel');
+      end if;
+    end for;
+  end for;
+
+  const B: array of uint8 := A;
+  A[1] := 2;
+  const C: Box := Box(Data := A);
+  A[1] := 5;
+  A[2] := 9;
+  if (B[1] <> 0) or (C.Data[1] <> 2) or (C.Data[2] <> 127) or (A[1] <> 5) or (A[2] <> 9) then
+    panic('pixel data');
+  end if;
+end;
+
+end program;
+

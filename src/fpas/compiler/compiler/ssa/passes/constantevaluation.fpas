@@ -2,7 +2,10 @@
 
 unit Compiler.Ssa.Passes.ConstantEvaluation;
 
+uses Compiler.Ssa.Model as Ssa;
 uses Compiler.Ssa.Opcodes as Op;
+uses Compiler.Ssa.Scratch as Scratch;
+uses Runtime.Memory as Mem;
 
 // Marks a value that the analysis has not reached.
 public const FactUnknown: uint8 := cast 0 as uint8;
@@ -232,6 +235,76 @@ begin
   end if;
 
   return UnsignedArithmetic(Kind, TypeId, Left, Right);
+end function;
+
+// Read the kind and bits of SSA value Id from the caller's Kinds and FactBits tables.
+public function GetFact(Kinds: Mem.Address; FactBits: Mem.Address; Id: int64): Fact;
+begin
+  return Fact(
+    Kind := Mem.LoadU8(Kinds, cast Id as uint64),
+    Bits := Scratch.GetU64(FactBits, Id)
+  );
+end function;
+
+// Evaluate one non-call Step in Graph from the Kinds and FactBits tables.
+public function StepResult(
+  Graph: Ssa.Graph;
+  Step: Ssa.Instruction;
+  Kinds: Mem.Address;
+  FactBits: Mem.Address
+): Fact;
+begin
+  const DestType: uint64 := Graph.ValueTypes[Step.Destination];
+  if (Step.Kind = Op.ConstBits) or ((Step.Kind = Op.LoadConst) and Step.HasBits) then
+    if Op.IsUnboxedScalar(DestType) then
+      return Fact(
+        Kind := FactKnown,
+        Bits := Normalize(DestType, Step.Bits)
+      );
+    end if;
+
+    return Fact(Kind := FactVarying);
+  end if;
+
+  if Step.Kind in [Op.CopyValue, Op.BoolNot, Op.BitNot, Op.Convert] then
+    const Input: Fact := GetFact(Kinds, FactBits, Step.Inputs[0]);
+    if (Step.Kind = Op.CopyValue) or (Input.Kind <> FactKnown) then
+      return Input;
+    elsif Step.Kind = Op.BoolNot then
+      return Fact(Kind := FactKnown, Bits := Input.Bits xor cast 1 as uint64);
+    elsif Step.Kind = Op.Convert then
+      return Convert(Graph.ValueTypes[Step.Inputs[0]], DestType, Input.Bits);
+    end if;
+
+    return if Op.IsMachineInt(DestType) then
+      Fact(
+        Kind := FactKnown,
+        Bits := Normalize(DestType, not Input.Bits)
+      )
+    else
+      Fact(Kind := FactVarying)
+    end if;
+  end if;
+
+  if (Step.Kind <> Op.Compare) and not IsBinary(Step.Kind) then
+    return Fact(Kind := FactVarying);
+  end if;
+
+  const Left: Fact := GetFact(Kinds, FactBits, Step.Inputs[0]);
+  const Right: Fact := GetFact(Kinds, FactBits, Step.Inputs[1]);
+  if (Left.Kind = FactVarying) or (Right.Kind = FactVarying) then
+    return Fact(Kind := FactVarying);
+  elsif (Left.Kind = FactUnknown) or (Right.Kind = FactUnknown) then
+    return Fact();
+  end if;
+
+  if Step.Kind = Op.Compare then
+    return Compare(
+      Step.Aux0, Graph.ValueTypes[Step.Inputs[0]], Left.Bits, Right.Bits
+    );
+  end if;
+
+  return Binary(Step.Kind, DestType, Left.Bits, Right.Bits);
 end function;
 
 end unit;

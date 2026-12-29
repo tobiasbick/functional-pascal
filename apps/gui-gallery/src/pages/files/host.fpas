@@ -2,15 +2,34 @@
 
 unit Pages.Files.Host;
 
+#if target.os = 'web'
+uses Std.Ui.Gui.Files.Web as Web;
+#else
 uses Std.Io.Fs as Fs;
 uses Std.Io.Fs.Directory as Dir;
 uses Std.Io.Fs.Path as Paths;
 uses Std.Text.Strings as Strings;
-
+#endif
 // Return visible entries in Path. Append a slash to directory names.
 public function Entries(Path: string): option of array of string;
 begin
   var Items: array of string := [];
+#if target.os = 'web'
+  case Web.Entries(Path, false) of
+    when None:
+      return None;
+    when Some(const Rows: array of Web.Entry):
+      for Row: Web.Entry in Rows do
+        Items := Items + [
+          if Row.Folder then
+            Row.Name + '/'
+          else
+            Row.Name
+          end if
+        ];
+      end for;
+  end case;
+#else
   case Dir.List(Path) of
     when Error(_):
       return None;
@@ -34,7 +53,7 @@ begin
         end if;
       end for;
   end case;
-
+#endif
   return Some(Items);
 end function;
 

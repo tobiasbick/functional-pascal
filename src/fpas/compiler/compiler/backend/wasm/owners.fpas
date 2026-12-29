@@ -1,0 +1,188 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler/wasm.md)
+
+unit Compiler.Backend.Wasm.Owners;
+
+uses Compiler.Backend.Code.Buffer as Buffer;
+uses Compiler.Backend.Wasm.Machine as M;
+uses Compiler.Backend.Wasm.Wasi.Imports as Wasi;
+uses Compiler.Ssa.Model as Ssa;
+uses Compiler.Ssa.Opcodes as Op;
+uses Compiler.Ssa.Program as Program;
+uses Runtime.Memory as Mem;
+
+procedure Release(
+  Out: Mem.Address;
+  TypeId: uint64;
+  Fields: array of int64;
+  Functions: dict of uint64 to int64
+);
+begin
+  if Program.TypeKind(M.Image, TypeId) = Program.KindHostResource then
+    const Close: uint64 := Wasi.Helper('Files.Close');
+    if Close in Functions then
+      M.Emit(Out, $20, M.Temp);
+      for Field: int64 in Fields do
+        M.Access(Out, $28, 80 + Field * 8);
+      end for;
+
+      Buffer.Byte(Out, $AD);
+      M.Emit(Out, $10, Functions[Close]);
+      Buffer.Byte(Out, $A7);
+      M.Guard(Out, 'WASI file close failed');
+    end if;
+
+    return;
+  end if;
+
+  if Program.TypeKind(M.Image, TypeId) <> Program.KindRecord then
+    return;
+  end if;
+  const Desc: Program.TypeDesc := M.Image.Types[cast (TypeId - Program.FirstDescriptor) as int64];
+  if not Desc.Owns then
+    return;
+  end if;
+
+  if (Desc.Second <> Program.Absent) and (Desc.Second in Functions) then
+    M.Emit(Out, $20, M.Temp);
+    for Field: int64 in Fields do
+      M.Access(Out, $28, 80 + Field * 8);
+    end for;
+
+    Buffer.Byte(Out, $AD);
+    M.I32(Out, Functions[Desc.Second]);
+    M.TableIndex(Out);
+    M.Emit(Out, $11, Functions[Desc.Second]);
+    Buffer.Byte(Out, 0);
+  end if;
+
+  for I: int64 := Desc.FieldTypes.Length() - 1 downto 0 do
+    Release(Out, Desc.FieldTypes[I], Fields + [I], Functions);
+  end for;
+end procedure;
+
+// Clear Slot before invoking its release code. A second cleanup cannot release it again.
+public procedure Drop(
+  Out: Mem.Address;
+  Graph: Ssa.Graph;
+  Slot: int64;
+  Functions: dict of uint64 to int64
+);
+begin
+  M.Address(Out, 104 + 8 * Slot);
+  M.Access(Out, $28, 0);
+  M.Emit(Out, $22, M.Temp);
+  Buffer.Byte(Out, $04);
+  Buffer.Byte(Out, $40);
+  M.Address(Out, 104 + 8 * Slot);
+  M.I64(Out, 0);
+  M.Access(Out, $37, 0);
+  Release(Out, Graph.Slots[Slot].TypeId, [], Functions);
+  Buffer.Byte(Out, $0B);
+end procedure;
+
+procedure Count(Out: Mem.Address);
+begin
+  M.Address(Out, 40);
+  M.Access(Out, $28, 0);
+end procedure;
+
+procedure Top(Out: Mem.Address; Graph: Ssa.Graph);
+begin
+  M.Address(Out, 104 + Graph.Slots.Length() * 8);
+  Count(Out);
+  M.I32(Out, 2);
+  Buffer.Byte(Out, $74);
+  Buffer.Byte(Out, $6A);
+end procedure;
+
+// Remember a scoped Slot in acquisition order in the current shadow frame.
+public procedure Push(Out: Mem.Address; Graph: Ssa.Graph; Slot: int64);
+begin
+  Count(Out);
+  M.I32(Out, Graph.Slots.Length());
+  Buffer.Byte(Out, $4F);
+  M.Guard(Out, 'owner stack exhausted');
+  Top(Out, Graph);
+  M.I32(Out, Slot);
+  M.Access(Out, $36, 0);
+  M.Address(Out, 40);
+  Count(Out);
+  M.I32(Out, 1);
+  Buffer.Byte(Out, $6A);
+  M.Access(Out, $36, 0);
+end procedure;
+
+// Release Amount scoped owners in reverse order. A negative amount drains the frame.
+// During unwinding retain the primary failure and continue after a failed release.
+public procedure Pop(
+  Out: Mem.Address;
+  Graph: Ssa.Graph;
+  Functions: dict of uint64 to int64;
+  Amount: int64;
+  Unwinding: boolean
+);
+begin
+  var Scoped: array of int64 := [];
+  for B: Ssa.Block in Graph.Blocks do
+    for Step: Ssa.Instruction in B.Operations do
+      if (Step.Kind = Op.CleanupPush) and not (cast Step.Aux0 as int64 in Scoped) then
+        Scoped := Scoped + [cast Step.Aux0 as int64];
+      end if;
+    end for;
+  end for;
+
+  if Scoped.Length() = 0 then
+    return;
+  end if;
+
+  if Amount < 0 then
+    M.I32(Out, 0);
+  else
+    Count(Out);
+    M.I32(Out, Amount);
+    Buffer.Byte(Out, $6B);
+  end if;
+
+  M.Emit(Out, $21, M.Temp + 2);
+  Buffer.Byte(Out, $02);
+  Buffer.Byte(Out, $40);
+  Buffer.Byte(Out, $03);
+  Buffer.Byte(Out, $40);
+  Count(Out);
+  M.Emit(Out, $20, M.Temp + 2);
+  Buffer.Byte(Out, $4D);
+  M.Emit(Out, $0D, 1);
+  M.Address(Out, 40);
+  Count(Out);
+  M.I32(Out, 1);
+  Buffer.Byte(Out, $6B);
+  M.Access(Out, $36, 0);
+  Top(Out, Graph);
+  M.Access(Out, $28, 0);
+  M.Emit(Out, $21, M.Temp + 1);
+  for Slot: int64 in Scoped do
+    M.Emit(Out, $20, M.Temp + 1);
+    M.I32(Out, Slot);
+    Buffer.Byte(Out, $46);
+    Buffer.Byte(Out, $04);
+    Buffer.Byte(Out, $40);
+    if Unwinding then
+      M.Protect(Out);
+    end if;
+
+    Drop(Out, Graph, Slot, Functions);
+    if Unwinding then
+      M.Emit(Out, $0C, 1);
+      M.Catch(Out);
+    end if;
+
+    Buffer.Byte(Out, $0B);
+  end for;
+
+  M.Emit(Out, $0C, 0);
+  Buffer.Byte(Out, $0B);
+  Buffer.Byte(Out, $0B);
+end procedure;
+
+end unit;
+

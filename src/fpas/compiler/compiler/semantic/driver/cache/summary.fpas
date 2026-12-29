@@ -5,10 +5,13 @@ unit Compiler.Semantic.Driver.Cache.Summary;
 uses Compiler.Semantic.Model as Model;
 uses Compiler.Source.Wire.Stream as Wire;
 
+const FormatVersion: int64 := 1;
+
 // Encode the flow-validation summary and exported flow facts for Item after validation.
 public function Encode(Item: Model.UnitSemantics): array of uint8;
 begin
   var Output: Wire.Writer := Wire.Writer();
+  Wire.Number(var Output, FormatVersion);
   if Item.FlowValidated then
     Wire.Frame(var Output, Item.FlowStamp);
     Wire.Frame(var Output, Item.ExportFlowDigest);
@@ -18,6 +21,7 @@ begin
       Wire.Number(var Output, Eff.Slot);
       Wire.Number(var Output, Eff.Bits);
       Wire.Numbers(var Output, Eff.WrittenSlots);
+      Wire.Numbers(var Output, Eff.CallbackSlots);
       Wire.Text(var Output, Eff.Restriction);
     end for;
 
@@ -48,7 +52,7 @@ begin
   return Wire.Finish(Output);
 end function;
 
-// Report whether Data begins with a valid 40-byte flow-validated stamp.
+// Check the current summary version and the 40-byte validation stamp in Data.
 public function HasValidatedStamp(Data: array of uint8): boolean;
 begin
   if Data.Length() = 0 then
@@ -56,15 +60,35 @@ begin
   end if;
 
   var Input: Wire.Reader := Wire.Reader(Data := Data);
+  if Wire.ReadNumber(var Input) <> FormatVersion then
+    return false;
+  end if;
   const FlowStamp: array of uint8 := Wire.ReadFrame(var Input);
   return Input.Valid and (FlowStamp.Length() = 40);
 end function;
 
-// Decode a unit's cached flow-validation summary without mutating Item.
+function OrderedSlots(Slots: array of int64; Limit: int64): boolean;
+begin
+  var Previous: int64 := -1;
+  for Slot: int64 in Slots do
+    if (Slot <= Previous) or (Slot >= Limit) then
+      return false;
+    end if;
+
+    Previous := Slot;
+  end for;
+
+  return true;
+end function;
+
+// Decode the flow summary in Data for a unit with InterfaceLimit interface symbols.
 // Return None for missing, malformed, or out-of-range summaries.
 public function Decode(Data: array of uint8; InterfaceLimit: int64): option of Model.FlowSummary;
 begin
   var Input: Wire.Reader := Wire.Reader(Data := Data);
+  if Wire.ReadNumber(var Input) <> FormatVersion then
+    return None;
+  end if;
   const FlowStamp: array of uint8 := Wire.ReadFrame(var Input);
   if FlowStamp.Length() <> 40 then
     return None;
@@ -95,8 +119,17 @@ begin
     const Slot: int64 := Wire.ReadNumber(var Input);
     const Bits: int64 := Wire.ReadNumber(var Input);
     const WrittenSlots: array of int64 := Wire.ReadNumbers(var Input);
+    const CallbackSlots: array of int64 := Wire.ReadNumbers(var Input);
     const Restriction: string := Wire.ReadText(var Input);
-    if not Input.Valid or (Slot < 0) or (Slot >= InterfaceLimit) then
+    if not Input.Valid or (Slot < 0) or (Slot >= InterfaceLimit)
+      or not OrderedSlots(
+      WrittenSlots,
+      InterfaceLimit
+    ) or not OrderedSlots(CallbackSlots, InterfaceLimit)
+      or ((I > 0) and (Slot <= ExportEffects[I - 1].Slot))
+      or ((CallbackSlots.Length() > 0) and (((Bits and Model.EffectForbidden) <> 0)
+      or (WrittenSlots.Length() > 0)))
+    then
       return None;
     end if;
 
@@ -104,6 +137,7 @@ begin
       Slot := Slot,
       Bits := Bits,
       WrittenSlots := WrittenSlots,
+      CallbackSlots := CallbackSlots,
       Restriction := Restriction
     );
   end for;

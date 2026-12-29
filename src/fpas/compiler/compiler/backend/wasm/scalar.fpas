@@ -1,0 +1,361 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler/wasm.md)
+
+unit Compiler.Backend.Wasm.Scalar;
+
+uses Compiler.Backend.Code.Buffer as Buffer;
+uses Compiler.Backend.Wasm.Binary as Binary;
+uses Compiler.Backend.Wasm.Collections as Collections;
+uses Compiler.Backend.Wasm.Integer as Checked;
+uses Compiler.Backend.Wasm.Kernels as Kernels;
+uses Compiler.Backend.Wasm.Machine as M;
+uses Compiler.Backend.Wasm.Memory as Memory;
+uses Compiler.Backend.Wasm.Numbers as Numbers;
+uses Compiler.Backend.Wasm.Objects as Objects;
+uses Compiler.Backend.Wasm.Wasi.Command as Command;
+uses Compiler.Backend.Wasm.Wasi.Imports as Wasi;
+uses Compiler.Backend.Wasm.Web.Bindings as Browser;
+uses Compiler.Ssa.Model as Ssa;
+uses Compiler.Ssa.Opcodes as Op;
+uses Runtime.Memory as Mem;
+
+// Map a scalar TypeId to a core value type. FPAS integers use normalized 64-bit words.
+public function ValueType(TypeId: uint64): uint64;
+begin
+  return if TypeId = Op.TypeBoolean then
+    cast $7F as uint64
+  elsif TypeId <> Op.TypeVoid then
+    cast $7E as uint64
+  else
+    cast 0 as uint64
+  end if;
+end function;
+
+// Emit local.get for SSA Value. Parameters precede the SSA locals.
+public procedure Get(Out: Mem.Address; Graph: Ssa.Graph; Value: int64);
+begin
+  Buffer.Byte(Out, $20);
+  Binary.Index(Out, Graph.EntryTypes.Length() + Value);
+end procedure;
+
+// Emit local.set for SSA Value in Graph.
+public procedure Put(Out: Mem.Address; Graph: Ssa.Graph; Value: int64);
+begin
+  M.Put(Out, Graph, Value);
+end procedure;
+
+function Comparison(Mode: uint64; Operand: uint64): uint64;
+begin
+  const Base: uint64 := if Operand = Op.TypeBoolean then
+    cast $46 as uint64
+  else
+    cast $51 as uint64
+  end if;
+  if Mode < 2 then
+    return Base + Mode;
+  end if;
+  const Unsigned: uint64 := if Op.IsSignedInt(Operand) then
+    cast 0 as uint64
+  else
+    cast 1 as uint64
+  end if;
+  return Base + Unsigned + case Mode of
+    when 2: cast 2 as uint64;
+    when 3: cast 6 as uint64;
+    when 4: cast 4 as uint64;
+    else cast 8 as uint64;
+  end case;
+end function;
+
+// Emit Step in Graph to Out. Functions maps routine IDs to module indices.
+// Return false for instructions outside the supported operations.
+public function Emit(
+  Out: Mem.Address;
+  Graph: Ssa.Graph;
+  Step: Ssa.Instruction;
+  Functions: dict of uint64 to int64
+): boolean;
+begin
+  if M.Web and (Step.Kind in [
+    Op.CallC,
+    Op.CCallback, Op.StringHash, Op.CPin, Op.CRecall, Op.CUnpin,
+    Op.CAllocate,
+    Op.CFree,
+    Op.HostCall
+  ]) and Browser.Invoke(Out, Graph, Step)
+  then
+    return true;
+  end if;
+
+  if Wasi.Enabled() then
+    if Step.Kind in [Op.HostCall, Op.Arguments] then
+      return Command.Emit(Out, Graph, Step, Functions);
+    elsif (Step.Kind = Op.CallC) and M.Image.Routines[M.Routine].RuntimeDefault then
+      return Wasi.Invoke(Out, Graph, Step);
+    end if;
+  end if;
+
+  if M.Web and (Step.Kind in [
+    Op.CLoad,
+    Op.CStore,
+    Op.COffset,
+    Op.CFloatBits,
+    Op.CTextRead,
+    Op.CTextSlice,
+    Op.CTextWrite
+  ])
+  then
+    return Memory.Emit(Out, Graph, Step);
+  end if;
+
+  if Step.Kind = Op.KernelConvert then
+    return Emit(
+      Out, Graph, Step with
+        Kind := Op.Convert;
+      end with, Functions
+    );
+  end if;
+
+  if Collections.Operation(Graph, Step) <> 0 then
+    const Id: int64 := Collections.Dispatch(M.Image);
+    if (Id < 0) or not (cast Id as uint64 in Functions) then
+      return false;
+    end if;
+
+    Collections.Emit(Out, Graph, Step, Functions[cast Id as uint64]);
+    return true;
+  end if;
+
+  if (Step.Kind = Op.InMask) or ((Step.Kind >= Op.WordIntrinsic) and (Step.Kind <=
+    Op.FeatureTest))
+  then
+    return Kernels.Emit(Out, Graph, Step);
+  end if;
+
+  if Step.Kind in [
+    Op.AllocArray,
+    Op.InitElement,
+    Op.SlotLoad,
+    Op.SlotClear,
+    Op.SlotStore,
+    Op.LocalPlace,
+    Op.Borrow,
+    Op.EndBorrow,
+    Op.Share,
+    Op.LoadBorrow,
+    Op.StoreBorrow,
+    Op.CleanupPush,
+    Op.CleanupPop,
+    Op.DropOwner,
+    Op.MoveOwned,
+    Op.MakeAggregate,
+    Op.MakeClosure,
+    Op.MakeVariant,
+    Op.MakeOwnedObject,
+    Op.Contains,
+    Op.Length,
+    Op.GetField,
+    Op.TakeField,
+    Op.GetTag, Op.EnumOrdinal,
+    Op.FieldPlace,
+    Op.GetIndex,
+    Op.ProvenElementRead,
+    Op.ReplaceField,
+    Op.ReplaceIndex
+  ]
+  then
+    return Objects.Emit(Out, Graph, Step, Functions);
+  end if;
+
+  if Step.Kind in [
+    Op.Alloc,
+    Op.Free,
+    Op.LoadU64,
+    Op.LoadU8,
+    Op.StoreU64,
+    Op.StoreU8,
+    Op.LoadAddress,
+    Op.StoreAddress,
+    Op.RuntimeStack,
+    Op.RuntimeImage,
+    Op.RuntimeService,
+    Op.ZeroMemory,
+    Op.CopyMemory
+  ]
+  then
+    return Memory.Emit(Out, Graph, Step);
+  end if;
+
+  if (Step.Kind in [
+    Op.Add,
+    Op.Sub,
+    Op.Mul,
+    Op.Neg,
+    Op.Divide,
+    Op.IntegerDivide,
+    Op.Modulo,
+    Op.BitAnd, Op.BitOr, Op.BitXor, Op.BitNot, Op.ShiftLeft, Op.ShiftRight,
+    Op.Convert,
+    Op.Compare,
+    Op.FloatSqrt,
+    Op.FloatAbs,
+    Op.CallC
+  ]) and (Step.Destination >= 0) and (Step.Inputs.Length() > 0)
+  then
+    const Source: uint64 := Graph.ValueTypes[Step.Inputs[0]];
+    const Target: uint64 := Graph.ValueTypes[Step.Destination];
+    if Numbers.Software(Source) or Numbers.Software(Target) then
+      return Numbers.Evaluate(Out, Graph, Step, Functions);
+    elsif (Source = Op.TypeFloat64) or (Target = Op.TypeFloat64) then
+      return Numbers.Real(Out, Graph, Step);
+    end if;
+  end if;
+
+  if Step.Kind = Op.GlobalSet then
+    M.Pointer(Out, M.StackBase);
+    M.Get(Out, Graph, Step.Inputs[0], true);
+    M.Access(Out, $37, 32 + cast Step.Aux0 as int64 * 8);
+    return true;
+  end if;
+
+  Checked.Before(Out, Graph, Step);
+  if Step.Kind = Op.Neg then
+    Buffer.Byte(Out, $42);
+    Buffer.Byte(Out, 0);
+  end if;
+
+  for Input: int64 in Step.Inputs do
+    Get(Out, Graph, Input);
+  end for;
+
+  case Step.Kind of
+    when Op.ConstBits, Op.LoadConst:
+      if (Step.Kind = Op.LoadConst) and (Graph.ValueTypes[Step.Destination] = Op.TypeString) then
+        M.WordPointer(
+          Out,
+          Objects.Literal(
+            M.Image.Strings[cast M.Image.Constants[cast Step.Aux0 as int64].Low as int64]
+          )
+        );
+        Put(Out, Graph, Step.Destination);
+        return true;
+      end if;
+
+      if (Step.Kind = Op.LoadConst) and not Step.HasBits then
+        Numbers.Constant(Out, M.Image.Constants[cast Step.Aux0 as int64]);
+        Put(Out, Graph, Step.Destination);
+        return true;
+      end if;
+
+      if Graph.ValueTypes[Step.Destination] = Op.TypeBoolean then
+        Buffer.Byte(Out, $41);
+      else
+        Buffer.Byte(Out, $42);
+      end if;
+
+      Binary.IntegerBits(Out, Step.Bits);
+      case Graph.ValueTypes[Step.Destination] of
+        when Op.TypeInt8:
+          Buffer.Byte(Out, $C2);
+        when Op.TypeInt16:
+          Buffer.Byte(Out, $C3);
+        when Op.TypeInt32:
+          Buffer.Byte(Out, $C4);
+        else
+          null;
+      end case;
+    when Op.CopyValue, Op.CFloatBits:
+      null;
+    when Op.Convert:
+      null;
+    when Op.BitAnd:
+      Buffer.Byte(Out, $83);
+    when Op.BitOr:
+      Buffer.Byte(Out, $84);
+    when Op.BitXor:
+      Buffer.Byte(Out, $85);
+    when Op.BitNot:
+      M.I64(Out, $FFFFFFFFFFFFFFFF);
+      Buffer.Byte(Out, $85);
+    when Op.ShiftLeft:
+      Buffer.Byte(Out, $86);
+    when Op.ShiftRight:
+      Buffer.Byte(Out, $88);
+    when Op.Add:
+      Buffer.Byte(Out, $7C);
+    when Op.Sub, Op.Neg:
+      Buffer.Byte(Out, $7D);
+    when Op.Mul:
+      Buffer.Byte(Out, $7E);
+    when Op.IntegerDivide, Op.Modulo:
+      const Signed: boolean := Op.IsSignedInt(Graph.ValueTypes[Step.Inputs[0]]);
+      if Step.Kind = Op.IntegerDivide then
+        Buffer.Byte(
+          Out, if Signed then
+            cast $7F as uint64
+          else
+            cast $80 as uint64
+          end if
+        );
+      else
+        Buffer.Byte(
+          Out, if Signed then
+            cast $81 as uint64
+          else
+            cast $82 as uint64
+          end if
+        );
+      end if;
+    when Op.BoolNot:
+      Buffer.Byte(Out, $45);
+    when Op.Compare:
+      Buffer.Byte(Out, Comparison(Step.Aux0, Graph.ValueTypes[Step.Inputs[0]]));
+    when Op.Call:
+      Buffer.Byte(Out, $10);
+      Binary.Index(Out, Functions[Step.Aux0]);
+      if (Step.Destination < 0) and (M.Image.Routines[
+        cast Step.Aux0 as int64
+      ].Graph.ResultType <> Op.TypeVoid)
+      then
+        Buffer.Byte(Out, $1A);
+      end if;
+    when Op.GlobalGet:
+      M.Pointer(Out, M.StackBase);
+      M.Access(
+        Out, if Graph.ValueTypes[Step.Destination] = Op.TypeBoolean then
+          cast $28 as uint64
+        else
+          cast $29 as uint64
+        end if, 32 + cast Step.Aux0 as int64 * 8
+      );
+    when Op.GlobalPlace:
+      M.WordPointer(Out, M.StackBase + 32 + cast Step.Aux0 as int64 * 8);
+    when Op.Platform:
+      const Platform: string := if M.Web then
+        'web'
+      elsif Wasi.Enabled() then
+        'wasi'
+      else
+        'freestanding'
+      end if;
+      M.WordPointer(Out, Objects.Literal(Platform.ToUtf8Bytes()));
+    when Op.SetExitCode:
+      Buffer.Byte(Out, $A7);
+      M.Emit(Out, $24, 0);
+    else
+      return false;
+  end case;
+
+  if Step.Destination >= 0 then
+    if Step.Kind in [Op.BitNot, Op.BitAnd, Op.BitOr, Op.BitXor, Op.ShiftLeft, Op.ShiftRight] then
+      Kernels.Normalize(Out, Graph.ValueTypes[Step.Destination]);
+    end if;
+
+    Put(Out, Graph, Step.Destination);
+    Checked.After(Out, Graph, Step);
+  end if;
+
+  return true;
+end function;
+
+end unit;
+

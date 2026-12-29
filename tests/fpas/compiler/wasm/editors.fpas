@@ -1,0 +1,283 @@
+// [Documentation](../../../../docs/pascal/program-structure/compiler/web-widgets.md)
+
+program Editors;
+
+uses Std.Text.Format as Format;
+uses Std.Ui.Gui as Gui;
+uses Std.Ui.Gui.Data as Data;
+uses Std.Ui.Gui.Files as Files;
+uses Std.Ui.Gui.Grid as Grid;
+uses Std.Ui.Gui.Layout as Layout;
+uses Std.Ui.Gui.Views as Views;
+uses Std.Ui.Mvu as Mvu;
+#if target.os <> 'web'
+uses Std.Test.Gui as Driver;
+#endif
+type Model = record
+  public Names: array of string := ['Ada', 'Tom'];
+  public Cities: array of string := ['Bonn', 'Kiel'];
+  public Changes: int64 := 0;
+  public Expanded: boolean := false;
+  public Records: Grid.State := Grid.State();
+  public Filter: Grid.Filters := Grid.Filters(Masks := [0]);
+  public Tree: Files.Tree := Files.Tree(
+    Rows := [
+      Files.Node(Name := 'Workspace', Folder := true, Child := 1),
+      Files.Node(Name := 'plan.txt', Size := '16 KB', Kind := 'Text', Parent := 0)
+    ], Sort := Some(Data.Sort())
+  );
+  public Activated: int64 := -1;
+end record;
+
+type Message = enum
+  Name(Index: int64; Value: string);
+  City(Index: int64; Value: string);
+  Branch(Value: boolean);
+  Rows(Value: Grid.State);
+  Filter(Value: Grid.Filters);
+  FilesChanged(Value: Files.Event);
+end enum;
+
+type Screen = Views.View of Message;
+
+type Change = Mvu.Transition of (Model, Message, boolean);
+
+function Update(State: Model; Msg: Message): Change;
+begin
+  var Next: Model := State;
+  case Msg of
+    when Message.Name(const I: int64, const Value: string):
+      Next.Names[I] := Value;
+      Next.Changes := State.Changes + 1;
+    when Message.City(const I: int64, const Value: string):
+      Next.Cities[I] := Value;
+      Next.Changes := State.Changes + 1;
+    when Message.Branch(const Value: boolean):
+      Next.Expanded := Value;
+    when Message.Rows(const Value: Grid.State):
+      Next.Records := Value;
+    when Message.Filter(const Value: Grid.Filters):
+      Next.Filter := Value;
+    when Message.FilesChanged(const Value: Files.Event):
+      case Value of
+        when Files.Event.Edited(const Edit: Files.Change):
+          Next.Tree := Edit.Value;
+          if Edit.Activated >= 0 then
+            Next.Activated := Edit.Activated;
+          end if;
+        when Files.Event.Browsed(_, _):
+          panic('Unexpected browser event');
+        when Files.Event.Closed(_):
+          panic('Unexpected file dialog');
+        when Files.Event.Submit(_):
+          panic('Unexpected command');
+        when Files.Event.Interrupt:
+          panic('Unexpected interrupt');
+        when Files.Event.Clear:
+          panic('Unexpected clear');
+      end case;
+  end case;
+
+  return Change(Model := Next);
+end function;
+
+function Number(Value: int64): string;
+begin
+  return Format.Int64(Value, Format.Radix.Decimal);
+end function;
+
+function Describe(State: Model): Screen;
+  function Cells(Index: int64): array of Screen;
+    function Name(Value: string): Message;
+    begin
+      return Message.Name(Index, Value);
+    end function;
+
+    function City(Value: string): Message;
+    begin
+      return Message.City(Index, Value);
+    end function;
+
+    function Branch(Value: boolean): Message;
+    begin
+      return Message.Branch(Value);
+    end function;
+
+  begin
+    return [
+      Screen.TreeCell(
+        if Index = 0 then
+          Grid.Node(Label := 'Staff', Open := Some(State.Expanded))
+        else
+          Grid.Node(Label := 'Guest', Depth := 1)
+        end if, Branch
+      ),
+      Screen.GridEdit(Grid.Editor(Id := 'name' + Number(Index), Value := State.Names[Index]), Name),
+      Screen.GridEdit(
+        Grid.Editor(Id := 'city' + Number(Index), Value := State.Cities[Index], Capacity := 8),
+        City
+      )
+    ];
+  end function;
+
+  function Row(Position: int64): array of Screen;
+  begin
+    return Cells(
+      if State.Records.Sort.Descending then
+        1 - Position
+      else
+        Position
+      end if
+    );
+  end function;
+
+  function Rows(Value: Grid.State): Message;
+  begin
+    return Message.Rows(Value);
+  end function;
+
+  function Filter(Value: Grid.Filters): Message;
+  begin
+    return Message.Filter(Value);
+  end function;
+
+  function Edited(Value: Files.Event): Message;
+  begin
+    return Message.FilesChanged(Value);
+  end function;
+
+begin
+  return Screen.Column(
+    [
+      Screen.Text(
+        'Commits ' + Number(State.Changes) + ' ' + State.Names[0] + ' ' + State.Cities[0] + ' ' +
+        State.Names[1] + ' ' + State.Cities[1]
+      ),
+      Screen.DataGrid(
+        Grid.Options(
+          Id := 'people',
+          Columns := [
+            Grid.Column(Title := 'Team', Width := 140.0),
+            Grid.Column(Title := 'Name', Width := 180.0, Sortable := true),
+            Grid.Column(Title := 'City', Width := 190.0, Priority := 1)
+          ], Count := 2, Value := State.Records, Height := Layout.Extent.Fixed(162.0)
+        ), Row, Rows
+      ),
+      Screen.FilterBar(
+        Grid.Bar(
+          Id := 'records',
+          Fields := [Grid.Field(Name := 'Status', Values := ['Ready', 'Away'])],
+          Value := State.Filter
+        ), Filter
+      ),
+      Screen.Text(
+        'Filter ' + Number(
+          cast State.Filter.Masks[0] as int64
+        ) + ' ' + Number(State.Filter.Search.Length())
+      ),
+      Screen.Text('Activated ' + Number(State.Activated)),
+      Screen.Files(
+        Files.Scene(Id := 'documents', Content := Files.Item.Table(State.Tree), Changed := Edited)
+      )
+    ]
+  );
+end function;
+
+procedure Notify(State: Model; Request: Mvu.HostRequest of boolean);
+begin
+  discard State;
+  discard Request;
+end procedure;
+
+#if target.os = 'web'
+var Session: Mvu.Session of (Model, Message, boolean, boolean) := Mvu.Start(
+  Model(),
+  Update,
+  Notify,
+  32
+);
+var Pending: array of Message := [];
+#else
+function Trace(var Host: Driver.Driver): Model;
+  procedure Frame(var Window: Driver.Driver; var State: Model; Inputs: array of Driver.Input);
+  begin
+    const Shot: Driver.Snapshot of Message := Driver.Step(
+      var Window,
+      Describe(State),
+      Inputs,
+      0.016
+    );
+    if Shot.Failure is Some(_) then
+      panic(Shot.Failure.Unwrap());
+    end if;
+
+    for Msg: Message in Shot.Messages do
+      State := Update(State, Msg).Model;
+    end for;
+  end procedure;
+
+  procedure Key(var Window: Driver.Driver; var State: Model; Name: string; Code: int32);
+  begin
+    Frame(var Window, var State, []);
+    if Name <> '' then
+      Frame(var Window, var State, [Driver.Input.Focus(Name, -1)]);
+    end if;
+
+    Frame(
+      var Window,
+      var State,
+      [Driver.Input.Keyboard(Code, true, 0), Driver.Input.Keyboard(Code, false, 0)]
+    );
+  end procedure;
+
+begin
+  var State: Model := Model();
+  Key(var Host, var State, 'people', 11);
+  Key(var Host, var State, '', 2);
+  Frame(var Host, var State, []);
+  Frame(var Host, var State, [Driver.Input.EnterText('Draft')]);
+  Key(var Host, var State, '', 3);
+  if (State.Names[0] <> 'Ada') or (State.Changes <> 0) then
+    panic('Cancelled editor');
+  end if;
+
+  Key(var Host, var State, '', 2);
+  Frame(var Host, var State, []);
+  Frame(var Host, var State, [Driver.Input.EnterText('Zoë')]);
+  Key(var Host, var State, '', 2);
+  if (State.Names[0] <> 'Zoë') or (State.Changes <> 1) then
+    panic('Submitted editor');
+  end if;
+
+  Key(var Host, var State, '', 10);
+  Key(var Host, var State, '', 2);
+  Frame(var Host, var State, []);
+  Frame(var Host, var State, [Driver.Input.EnterText('Max')]);
+  Frame(var Host, var State, [Driver.Input.Focus('people', -1)]);
+  if (State.Names[1] <> 'Max') or (State.Changes <> 2) then
+    panic('Editor focus change');
+  end if;
+
+  Key(var Host, var State, 'documents', 11);
+  Key(var Host, var State, '', 8);
+  Key(var Host, var State, '', 10);
+  Key(var Host, var State, '', 2);
+  return State;
+end function;
+#endif
+begin
+#if target.os = 'web'
+  Gui.Step(var Session, Describe, var Pending);
+#else
+  const State: Model := Driver.Run(640.0, 820.0, Trace);
+  if (State.Activated <> 1) or not State.Tree.Rows[
+    0
+  ].Expanded or not State.Tree.Rows[1].Selected
+  then
+    panic('File activation');
+  end if;
+#endif
+end;
+
+end program;
+

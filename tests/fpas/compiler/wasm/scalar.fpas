@@ -1,0 +1,34 @@
+// [Documentation](../../../../docs/pascal/program-structure/compiler/wasm.md)
+
+program Scalar;
+
+uses Std.Process as Process;
+
+function Combine(A: int64; B: int64): int64;
+begin
+  if A < B then
+    return A * 3 + B;
+  else
+    return A - B;
+  end if;
+end function;
+
+begin
+  Process.SetExitCode(255);
+  var Left: int64 := 3;
+  var Right: int64 := 8;
+  var Sum: int64 := 0;
+  var I: int64 := 0;
+  while I < 5 do
+    Sum := Sum + Combine(Left, Right);
+    const Saved: int64 := Left;
+    Left := Right;
+    Right := Saved;
+    I := I + 1;
+  end while;
+
+  Process.SetExitCode(cast Sum as uint8);
+end;
+
+end program;
+

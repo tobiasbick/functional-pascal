@@ -1,0 +1,158 @@
+// [Documentation](../../../../../docs/pascal/language/functions/pure.md)
+
+unit Tests.Fpas.Compiler.Conformance.Analysis.ConditionalCache;
+
+uses Std.Io.Fs.Directory as Dir;
+uses Std.Io.Fs.File as File;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+const Check: array of string := ['check', '--cache-dir', 'cache', 'app.fpas'];
+const Build: array of string := ['build', '--cache-dir', 'cache', 'app.fpas', 'app.exe'];
+
+procedure Accept(DirName: string);
+begin
+  discard Harness.Compiler(DirName, Build, 0);
+  Harness.Run(DirName, 'app.exe', [], 0, '', []);
+  discard Harness.Compiler(DirName, Check, 0);
+end procedure;
+
+procedure Reject(DirName: string; Cause: string);
+begin
+  const Checked: Harness.Execution := Harness.Compiler(DirName, Check, 1);
+  const Built: Harness.Execution := Harness.Compiler(DirName, Build, 1);
+  Harness.ExpectText(Checked.Diagnostic, ['FP3076', Cause]);
+  Assert.Equal(Checked.Diagnostic, Built.Diagnostic);
+end procedure;
+
+procedure Provider(DirName: string; Action: string);
+begin
+  Harness.Write(
+    DirName, 'operator.fpas',
+    'unit Operator;'#10
+    'var Count: int64 := 0;'#10
+    'procedure Touch(); begin ' + Action + ' end procedure;'#10
+    'public function Apply of T(X: T; F: function(Item: T): T): T;'#10
+    'begin Touch(); return F(X); end function;'#10
+    'public function Relay of T(X: T; Action: function(Item: T): T): T;'#10
+    'begin return Apply(F := Action, X := X); end function; end unit;'
+  );
+end procedure;
+
+procedure Client(DirName: string; Capture: string);
+begin
+  Harness.Write(
+    DirName, 'middle.fpas',
+    'unit Middle; uses Operator as Op;'#10
+    'var Global: int64 := 1;'#10
+    'public pure function Transform(X: int64; Offset: int64): int64;'#10
+    'begin return Op.Relay(X, function(N: int64): int64 begin return N + ' + Capture +
+    '; end function); end function; end unit;'
+  );
+end procedure;
+
+@Test.Fact
+procedure RechecksGenericBodiesAndCapturedValuesInBothDirections();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Home: string := Work.Directory;
+  Provider(Home, 'null;');
+  Client(Home, 'Offset');
+  Harness.Write(
+    Home, 'app.fpas',
+    'program App; uses Middle as M;'#10
+    'pure function Compute(): int64; begin return M.Transform(41, 1); end function;'#10
+    'begin if Compute() <> 42 then panic(''stale result''); end if; end; end program;'
+  );
+
+  Accept(Home);
+  Provider(Home, 'Count := Count + 1;');
+  Reject(Home, 'Transform');
+  Provider(Home, 'null;');
+  Accept(Home);
+  Client(Home, 'Global');
+  Reject(Home, 'mutable global');
+  Client(Home, 'Offset');
+  Accept(Home);
+end procedure;
+
+@Test.Fact
+procedure ChecksEachConcreteInstanceBeforeReusingTheSameBody();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Home: string := Work.Directory;
+  Provider(Home, 'null;');
+  const Intro: string := 'program App; uses Operator as Op;'#10;
+  const Valid: string := Intro +
+    'pure function Id(X: int64): int64; begin return X; end function;'#10
+    'pure function Work(): int64; begin return Op.Apply(1, Id); end function;'#10
+    'begin if Work() <> 1 then panic(''value''); end if; end; end program;';
+  Harness.Write(Home, 'app.fpas', Valid);
+  Accept(Home);
+  Harness.Write(
+    Home, 'app.fpas', Intro +
+      'type Ptr = option of cpointer of int32;'#10
+    'function Run(P: Ptr): int64; begin discard Op.Apply(P, function(X: Ptr): Ptr begin return X; end function); return 1; end function;'#10
+    'pure function Work(): int64; begin return Run(None); end function;'#10
+    'begin null; end; end program;'
+  );
+  Reject(Home, 'cpointer');
+  Harness.Write(Home, 'app.fpas', Valid);
+  Accept(Home);
+end procedure;
+
+procedure Bundle(Home: string; Modifier: string);
+begin
+  Harness.Write(
+    Home, 'sdk/values.fpas',
+    'unit Std.Values; public ' + Modifier +
+    'function Read(): int64; begin return 42; end function; end unit;'
+  );
+  discard Harness.Compiler(Home, ['--std-root', 'sdk', 'runtime', 'std-lib', 'sdk/std.fplib'], 0);
+end procedure;
+
+@Test.Fact
+procedure RejectsStalePromisesAfterReplacingTheStandardArchive();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Home: string := Work.Directory;
+  discard Dir.Create(Harness.Join(Home, 'sdk')).Unwrap();
+  Harness.Write(Home, 'sdk/std.workspace', '{"version":1,"projects":["core.fpasproj"]}');
+  Harness.Write(
+    Home, 'sdk/core.fpasproj',
+    '{"version":1,"kind":"units","name":"standard","standard":true,' +
+    '"namespaces":["Std"],"exports":["Std.Values"]}'
+  );
+  Harness.Write(
+    Home, 'app.fpas',
+    'program App; uses Std.Values as V;'#10
+    'pure function Work(): int64; begin return V.Read(); end function;'#10
+    'begin if Work() <> 42 then panic(''value''); end if; end; end program;'
+  );
+
+  const Root: array of string := ['--std-root', 'sdk'];
+  Bundle(Home, 'pure ');
+  discard Harness.Compiler(Home, Root + Check, 0);
+  discard Harness.Compiler(Home, Root + Build, 0);
+  Harness.Run(Home, 'app.exe', [], 0, '', []);
+  Bundle(Home, '');
+  const Bad: Harness.Execution := Harness.Compiler(Home, Root + Build, 1);
+  Harness.ExpectText(Bad.Diagnostic, ['FP3076', 'non-pure imported routine']);
+  const Same: Harness.Execution := Harness.Compiler(Home, Root + Check, 1);
+  Assert.Equal(Bad.Diagnostic, Same.Diagnostic);
+
+  // Damaged and missing archives must fall back to the current source.
+  const Path: string := Harness.Join(Home, 'sdk/std.fplib');
+  Harness.Write(Home, 'sdk/std.fplib', 'invalid');
+  discard Harness.Compiler(Home, Root + Check, 1);
+  discard File.Delete(Path).Unwrap();
+  discard Harness.Compiler(Home, Root + Build, 1);
+  Bundle(Home, 'pure ');
+  discard Harness.Compiler(Home, Root + Build, 0);
+  Harness.Run(Home, 'app.exe', [], 0, '', []);
+end procedure;
+
+end unit;
+

@@ -5,6 +5,7 @@ unit Std.Ui.Gui.Social.Widgets;
 uses Std.Interop.C as C;
 uses Std.Ui.Gui.Buttons.Widgets as Buttons;
 uses Std.Ui.Gui.Disclosure.Images as Images;
+uses Std.Ui.Gui.Host.Core as Core;
 uses Std.Ui.Gui.Host.Cui as Raw;
 uses Std.Ui.Gui.Host.Editors as Editors;
 uses Std.Ui.Gui.Layout.Native as L;
@@ -38,8 +39,15 @@ end function;
 // The CUI end calls report the container ID. Focus the viewport or top card within it.
 procedure FocusChild of M(var F: W.FrameState of M; Scope: string; Id: string; Salt: uint32);
 begin
+  const Target: uint32 := Raw.LastId(F.Ui) xor Salt;
+  if F.Observe then
+    F.Controls := F.Controls + [
+      W.Submission(Name := Composition.ScopeId(Scope, Id), NativeId := Target, Enabled := true)
+    ];
+  end if;
+
   if not F.Live and (F.Focus = Some(Composition.ScopeId(Scope, Id))) then
-    Raw.Focus(F.Ui, Raw.LastId(F.Ui) xor Salt);
+    Raw.Focus(F.Ui, Target);
     Raw.Redraw(F.Ui);
     F.Focus := None;
   end if;
@@ -85,7 +93,7 @@ begin
           Status := Text.OptionalText(var F, Style.Status),
           Grouped := Style.Grouped,
           Last := Style.Last,
-          Avatar := Picture(var F, var B, Scope, Style.Avatar),
+          Avatar := cast Picture(var F, var B, Scope, Style.Avatar) as Core.NativeWord,
           Markdown := Style.Markdown
         )
       );
@@ -156,7 +164,7 @@ begin
           N.Person(
             Name := Name.Unwrap(),
             Color := L.Color(P.Color),
-            Avatar := Picture(var F, var B, Scope, P.Avatar),
+            Avatar := cast Picture(var F, var B, Scope, P.Avatar) as Core.NativeWord,
             Idle := P.Idle
           )
         );

@@ -1,0 +1,135 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler/wasm.md)
+
+unit Native.Runtime.Wasm.Equality;
+
+uses Native.Runtime.Comparison.Pairs as Pairs;
+uses Native.Runtime.Numbers.Ordering as Numbers;
+uses Runtime as Rt;
+uses Runtime.Memory as Mem;
+
+// Return zero, one or two for UTF-8 strings A and B in increasing, equal or decreasing order.
+@Rt.Routine
+public function Compare(A: Mem.Address; B: Mem.Address): uint64;
+begin
+  const Left: uint64 := Mem.LoadU64(A, cast 16 as uint64);
+  const Right: uint64 := Mem.LoadU64(B, cast 16 as uint64);
+  var I: uint64 := 0;
+  while (I < Left) and (I < Right) do
+    const X: uint8 := Mem.LoadU8(A, 80 + I);
+    const Y: uint8 := Mem.LoadU8(B, 80 + I);
+    if X <> Y then
+      return if X < Y then
+        cast 0 as uint64
+      else
+        cast 2 as uint64
+      end if;
+    end if;
+
+    I := I + 1;
+  end while;
+
+  return if Left < Right then
+    cast 0 as uint64
+  elsif Left > Right then
+    cast 2 as uint64
+  else
+    cast 1 as uint64
+  end if;
+end function;
+
+// Queue different child addresses once. A shared subtree can occur in many rows.
+// The field codes come from Compiler.Backend.Wasm.Roots.FieldKind.
+@Rt.Routine
+function Fields(A: Mem.Address; B: Mem.Address; Work: Mem.Address): boolean;
+begin
+  const Count: uint64 := Mem.LoadU64(A, 16);
+  if (Count <> Mem.LoadU64(
+    B,
+    16
+  )) or ((Mem.LoadU64(A, 40) shr 32) <> (Mem.LoadU64(B, 40) shr 32))
+  then
+    return false;
+  end if;
+
+  // Byte strings use the same managed header with one byte per element.
+  if Mem.LoadU64(A, 8) = Count + 80 then
+    return Compare(A, B) = 1;
+  end if;
+  const Map: Mem.Address := Mem.LoadAddress(A, 24);
+  const Width: uint64 := if Map = Mem.NullAddress then
+    0
+  else
+    Mem.LoadU64(Map, 0)
+  end if;
+  var I: uint64 := 0;
+  while I < Count do
+    const X: uint64 := Mem.LoadU64(A, 80 + I * 8);
+    const Y: uint64 := Mem.LoadU64(B, 80 + I * 8);
+    if X <> Y then
+      if Width = 0 then
+        return false;
+      end if;
+      const Kind: uint8 := Mem.LoadU8(Map, 8 + (I mod Width));
+      if Kind = 1 then
+        if (X = 0) or (Y = 0) then
+          return false;
+        end if;
+
+        discard Pairs.Add(Work, X, Y, 0);
+      elsif Kind = 7 then
+        if Compare(Mem.AddressFromBits(X), Mem.AddressFromBits(Y)) <> 1 then
+          return false;
+        end if;
+      elsif Kind = 5 then
+        const L: Mem.Address := Mem.AddressFromBits(X);
+        if Numbers.Cells(Mem.LoadU64(L, 40) shr 32, L, Mem.AddressFromBits(Y)) <> 1 then
+          return false;
+        end if;
+      elsif ((X <> 0) and (Y <> 0)) or not (((Kind = 2) and ((X or Y) = $8000))
+        or ((Kind = 4) and ((X or Y) = $80000000))
+        or ((Kind = 6) and ((X or Y) = $8000000000000000)))
+      then
+        return false;
+      end if;
+    end if;
+
+    I := I + 1;
+  end while;
+
+  return true;
+end function;
+
+// Compare the values at A and B. Use an iterative pair table for nested values.
+// Return one for equal values and zero for different values.
+@Rt.Routine
+public function Structural(A: Mem.Address; B: Mem.Address): uint64;
+begin
+  if A = B then
+    return 1;
+  end if;
+  const Work: Mem.Address := Mem.Stack(16);
+  Mem.Zero(Work, 16);
+  var Same: boolean := Fields(A, B, Work);
+  var I: uint64 := 1;
+  while Same and (Mem.LoadAddress(Work, 0) <> Mem.NullAddress) do
+    if I > Mem.LoadU64(Mem.LoadAddress(Work, 0), 0) then
+      break;
+    end if;
+    const Pair: Mem.Address := Pairs.Read(Work, I);
+    Same := Fields(Mem.LoadAddress(Pair, 0), Mem.LoadAddress(Pair, 8), Work);
+    I := I + 1;
+  end while;
+
+  if Mem.LoadAddress(Work, 0) <> Mem.NullAddress then
+    Mem.Free(Mem.LoadAddress(Work, 0));
+  end if;
+
+  return if Same then
+    cast 1 as uint64
+  else
+    cast 0 as uint64
+  end if;
+end function;
+
+end unit;
+

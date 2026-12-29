@@ -307,6 +307,10 @@ The build caches store their entries in the [artifact cache](#artifact-cache).
 - [session.fpas](../../../../src/fpas/compiler/compiler/output/cache/session.fpas) Stores and restores native executables for the debugger and profiler.
 - [testbuild.fpas](../../../../src/fpas/compiler/compiler/output/cache/testbuild.fpas) Saves test builds and validates cache inputs.
 
+### WebAssembly backend
+
+The [WebAssembly backend](../compiler/wasm.md) emits freestanding modules, [WASI commands](../compiler/wasi.md) and [browser programs](../compiler/web.md) directly from verified SSA.
+
 ### Native backend
 
 The [native backend](../compiler/native-backend.md) in `compiler/backend/` lowers the
@@ -341,7 +345,8 @@ resolved references, and diagnostics.
 
 - [captures.fpas](../../../../src/fpas/compiler/compiler/semantic/flow/captures.fpas) Resolves closure environments from checked references.
 - [driver.fpas](../../../../src/fpas/compiler/compiler/semantic/driver.fpas) Checks interfaces and bodies in dependency order. Registration and checking update one workspace model. The cache reader keeps serialized unit data separately.
-- [sources.fpas](../../../../src/fpas/compiler/compiler/semantic/driver/sources.fpas) Selects source files and resolves their imports.
+- [sources.fpas](../../../../src/fpas/compiler/compiler/semantic/driver/sources.fpas) selects roots and imports. [capabilities.fpas](../../../../src/fpas/compiler/compiler/semantic/driver/capabilities.fpas) checks host requirements through fresh and cached references.
+- [exports.fpas](../../../../src/fpas/compiler/compiler/semantic/driver/exports.fpas) checks explicit library export names, visibility and signatures.
 - [model.fpas](../../../../src/fpas/compiler/compiler/semantic/model.fpas) Shares empty collections across symbols and expressions. Changes to a copy leave the original snapshot intact. `ExpressionAt` sees pending writes to the active page. Call `FlushBuffers` before reading the entire table.
 - [types.fpas](../../../../src/fpas/compiler/compiler/semantic/types.fpas) Interns types and checks compatibility. The table caches scalar IDs on first use. Never carry IDs across workspace analyses.
 - [interfaces.fpas](../../../../src/fpas/compiler/compiler/semantic/declarations/interfaces.fpas) Registers declarations and resolves uses aliases.
@@ -388,6 +393,7 @@ resolved references, and diagnostics.
 - [effects/sites.fpas](../../../../src/fpas/compiler/compiler/semantic/flow/effects/sites.fpas) Collects the explicit and implicit calls in routine bodies.
 - [effects/implied.fpas](../../../../src/fpas/compiler/compiler/semantic/flow/effects/implied.fpas) Resolves implicit calls for each instance of a generic routine.
 - [effects/propagation.fpas](../../../../src/fpas/compiler/compiler/semantic/flow/effects/propagation.fpas) Propagates effects through the call graph and checks contract clauses.
+- [effects/conditional.fpas](../../../../src/fpas/compiler/compiler/semantic/flow/effects/conditional.fpas) Checks generic callback requirements against the arguments of each call.
 - [effects/purity.fpas](../../../../src/fpas/compiler/compiler/semantic/flow/effects/purity.fpas) Verifies `pure function` declarations, closures, generic instantiations, value domain, and shortest call paths.
 - [rules.fpas](../../../../src/fpas/compiler/compiler/semantic/rules.fpas) Applies the value rules below to checked bodies and generic instances. Only `None`, empty collections and calls need checks for missing type context.
 - [rules/entries.fpas](../../../../src/fpas/compiler/compiler/semantic/rules/entries.fpas) Checks bindings to runtime entries.
@@ -455,6 +461,10 @@ The node table header stores the previous token's end and the current token's st
 [`check` and `build` share checked units](../cli/cache.md#incremental-builds) in `.fpunit` packages.
 Each analysis keeps the encoded body with its verified interface. SDK units share the archive buffer.
 The checker visits imports first. It propagates effects and compares export facts again before it saves new summaries.
+The [pure function checker](../../language/functions/pure.md) follows resolved calls, constants and checked inline callbacks.
+The contract and worker checks also track possible targets of indirect calls.
+The cache verifies the flow summary version, exported facts and parameter positions against the restored interface.
+If a callback requirement changes, the export fingerprint changes.
 Only matching transitive fingerprints permit reuse of return facts and generic validation results.
 If the public facts and generic dependencies stay the same, callers can keep their bodies undecoded.
 Explicit runtime builds use the [shared runtime cache](../cli/cache.md#runtime-unit-cache). Stage 1 checks runtime sources directly.

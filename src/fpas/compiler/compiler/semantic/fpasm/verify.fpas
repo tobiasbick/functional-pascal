@@ -162,6 +162,12 @@ begin
   end if;
 
   Model.SetExpression(var Item, Here.Step, Model.Expression(BuiltinName := Action));
+  if State.BuildTarget.Arch = 'wasm32' then
+    Item.TargetUses := Item.TargetUses + [
+      Model.EffectUse(Owner := Here.Owner, Site := Model.NameRange(Step), Restriction := Step.Name)
+    ];
+  end if;
+
   Item.HostEffects := Item.HostEffects + [
     Model.EffectUse(
       Owner := Here.Owner, Site := Model.NameRange(Step), Restriction := Step.Name

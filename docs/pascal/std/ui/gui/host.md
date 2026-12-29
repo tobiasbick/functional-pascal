@@ -1,5 +1,8 @@
 # `Std.Ui.Gui`
 
+For `web-wasm32`, use [`Gui.Step` or `Gui.StepWithSubscriptions` with the browser host](../../../program-structure/compiler/web.md#drive-the-session).
+The following desktop entry points use a native window.
+
 `Gui.Run` opens a [`Std.Ui.Window`](../window.md) and presents CUI views from an
 [MVU session](../mvu.md). Call it on the main OS thread before starting a task
 scope. Use [`Std.Ui.Gui.Views`](views.md) to describe the view and give each
@@ -102,6 +105,9 @@ adds the SDK library directory to the child process's search path.
 Use `Gui.SavePng(Tree, Settings, Count, Path)` to draw a fixed view without a window.
 It renders Count frames at 60 Hz and scale one. It uses the software renderer and does not dispatch messages.
 The function returns false for invalid dimensions or paths, a failed paint operation or a failed write.
+
+The [test driver](../../../../../src/fpas/std/test/gui.fpas) binds software texture operations for images and drawing controls.
+It releases the CUI context before destroying the renderer.
 
 The native GUI test draws into a CUI context without a window. It sends keys
 and mouse input and checks scoped editing, submission, focus, live redraw,

@@ -47,10 +47,10 @@ process found
 
 ## Conditions
 
-| Property | Values for the native compiler |
-| --- | --- |
-| `target.os` | `'windows'` or `'linux'`. WSL builds use `'linux'`. |
-| `target.arch` | `'x86_64'` |
+| Property | Native host | [WebAssembly checks](../../program-structure/cli/cli.md#webassembly-checks) |
+| --- | --- | --- |
+| `target.os` | `'windows'` or `'linux'`. WSL uses `'linux'`. | `'freestanding'`, `'wasi'` or `'web'` |
+| `target.arch` | `'x86_64'` | `'wasm32'` |
 
 Compare either property with a single-quoted string using `=` or `<>`. Combine
 comparisons with `not`, `and`, and `or`, in that order of precedence. Use

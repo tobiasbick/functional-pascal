@@ -39,6 +39,10 @@ end record;
 
 // Calls that only the type arguments, owned values, and omitted fields of a program determine.
 public type Findings = record
+  // Callback applications in checked bodies, including lazy generic imports.
+  public Applications: ArrayList.Buffer of Sites.Application := ArrayList.Empty();
+  // Exclusions specific to one concrete callback application, never to its other uses.
+  public Exclusions: Graphs.LabelMap := Maps.Empty(Maps.HashInt64);
   // Direct calls.
   public Links: ArrayList.Buffer of Link := ArrayList.Empty();
   // Calls through callable values in instances of generic routines.
@@ -370,6 +374,7 @@ begin
   const Bodies: Sites.Bodies := Sites.Collect(State);
   var Work: Survey := Survey(Bodies := Bodies, NextNode := FirstInstanceId(State));
   var LoadedGenericUnits: Maps.Table of (int64, boolean) := Maps.Empty(Maps.HashInt64);
+  var CheckedTypes: Maps.Table of (int64, string) := Maps.Empty(Maps.HashInt64);
   for UnitId: int64 := 0 to State.Units.Length() - 1 do
     if not State.Units[UnitId].FlowValidated then
       Maps.Set(var LoadedGenericUnits, UnitId, true);
@@ -386,8 +391,24 @@ begin
     Position := Position + 1;
     const Template: Model.Symbol := Model.SymbolAt(State, Active.Root);
     const OwnerUnit: int64 := Template.OwnerUnit;
-    if Template.IsPure then
-      Purity.CheckInstance(var State, Template, Active.Bound.TypesByParameter);
+    // A private wrapper can hide the concrete element or captured type. Restrict
+    // only this instance, leaving ordinary calls and other substitutions alone.
+    const Bad: string := Purity.InstanceExclusion(
+      State,
+      Active.Bound.TypesByParameter,
+      var CheckedTypes
+    );
+    if Bad <> '' then
+      if Template.IsPure then
+        Purity.RejectInstance(var State, Template, Bad);
+      else
+        const Id: int64 := NodeOf(State, var Work, Active, Template.Id);
+        Maps.Set(
+          var Work.Found.Exclusions,
+          Id,
+          Template.Name + ' uses unsupported type (' + Bad + ')'
+        );
+      end if;
     end if;
 
     if not Maps.Contains(LoadedGenericUnits, OwnerUnit) then
@@ -408,6 +429,7 @@ begin
   end while;
 
   Work.Found.NextNode := Work.NextNode;
+  Work.Found.Applications := Work.Bodies.Applications;
   return Work.Found;
 end function;
 

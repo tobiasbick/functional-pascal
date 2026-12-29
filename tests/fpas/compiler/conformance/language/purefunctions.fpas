@@ -3,6 +3,7 @@
 unit Tests.Fpas.Compiler.Conformance.Language.PureFunctions;
 
 uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
 
 uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
 
@@ -21,7 +22,31 @@ begin
     1
   );
   Harness.ExpectText(Checked.Diagnostic, Expected);
-  Harness.ExpectText(Built.Diagnostic, Expected);
+  Assert.Equal(Checked.Diagnostic, Built.Diagnostic);
+end procedure;
+
+@Test.Fact
+procedure RetainsThePromiseInFormattedSignaturesAndQueries();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Home: string := Work.Directory;
+  Harness.Write(
+    Home, 'sample.fpas',
+    'program Sample;'#10
+    'pure function Twice(X:int64):int64; begin return X + X; end function;'#10
+    'begin discard Twice(2); end; end program;'
+  );
+  discard Harness.Compiler(Home, ['fmt', 'sample.fpas'], 0);
+  discard Harness.Compiler(Home, ['fmt', '--check', 'sample.fpas'], 0);
+  const Outline: Harness.Execution := Harness.Compiler(
+    Home, ['query', 'outline', 'sample.fpas', '--json'], 0
+  );
+  const Inspected: Harness.Execution := Harness.Compiler(
+    Home, ['query', 'inspect', 'sample.fpas', '--symbol', 'Twice'], 0
+  );
+  const Signature: string := '"signature":"pure function Twice(X: int64): int64;"';
+  Harness.ExpectText(Outline.Output, [Signature]);
+  Harness.ExpectText(Inspected.Output, [Signature]);
 end procedure;
 
 @Test.Fact
@@ -62,7 +87,7 @@ begin
     'function Mid(): int64; begin return Leaf(); end function;'#10
     'pure function Top(): int64; begin return Mid(); end function;'#10
     'begin discard Top(); end; end program;',
-    ['FP3076', 'Top -> Mid -> Leaf']
+    ['FP3076', 'Top -> Mid -> Leaf', 'The mutable global G is declared here.', 'Pass the value']
   );
 end procedure;
 

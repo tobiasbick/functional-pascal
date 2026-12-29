@@ -1,0 +1,377 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/compiler/web.md)
+
+unit Compiler.Backend.Wasm.Web.Bindings;
+
+uses Std.Text.Utf8 as Utf8;
+
+uses Compiler.Backend.Code.Buffer as Buffer;
+uses Compiler.Backend.Wasm.Binary as Binary;
+uses Compiler.Backend.Wasm.Entries as Entries;
+uses Compiler.Backend.Wasm.Machine as M;
+uses Compiler.Backend.Wasm.Web.Foreign as Foreign;
+uses Compiler.Ssa.Model as Ssa;
+uses Compiler.Ssa.Opcodes as Op;
+uses Compiler.Ssa.Program as Program;
+uses Runtime.Memory as Mem;
+
+// Function imports precede the private runtime and application routines.
+public const Fixed: int64 := 10;
+
+// Total number of imported functions after reachability analysis.
+public var Prefix: int64 := Fixed;
+// Adapter routines and their C signatures, in callback table order.
+public var Callbacks: array of uint64 := [];
+// Lowered signature of each adapter.
+public var Signatures: array of uint64 := [];
+// Table slot of each adapter relative to the application routine slots.
+public var Indices: dict of uint64 to int64 := [:];
+// Number of application routines before the callback slot.
+public var Slots: int64 := 0;
+
+procedure Name(Out: Mem.Address; Value: string);
+begin
+  const Data: array of uint8 := Value.ToUtf8Bytes();
+  Binary.Index(Out, Data.Length());
+  for B: uint8 in Data do
+    Buffer.Byte(Out, cast B as uint64);
+  end for;
+end procedure;
+
+// Emit the CUI calls and monotonic clock signatures to Out in import order.
+public procedure Types(Out: Mem.Address);
+begin
+  Entries.Signature(Out, 4, true);
+  Entries.Signature(Out, 3, false);
+  Entries.Signature(Out, 2, true);
+  Entries.Signature(Out, 1, false);
+  Buffer.Byte(Out, $60);
+  Buffer.Byte(Out, 0);
+  Buffer.Byte(Out, 1);
+  Buffer.Byte(Out, $7E);
+  Entries.Signature(Out, 1, true);
+  Entries.Signature(Out, 2, true);
+  Entries.Signature(Out, 1, true);
+  Entries.Signature(Out, 2, true);
+  // Browser job channel: operation, value or generation, type or ID, handle.
+  for Byte: uint64 in [cast $60 as uint64, 4, $7F, $7E, $7F, $7F, 1, $7E] do
+    Buffer.Byte(Out, Byte);
+  end for;
+
+  Foreign.Signatures(Out);
+end procedure;
+
+// Import CUI's constructors, table, bounded memory and immutable relocation bases.
+public procedure Imports(Image: Mem.Address; Section: Mem.Address);
+begin
+  Binary.Index(Section, Prefix + M.Bases + 2);
+  var I: int64 := 0;
+  for Item: string in [
+    'web_ui',
+    'web_round',
+    'calloc',
+    'free',
+    'clock',
+    'web_pages',
+    'web_string',
+    'strlen',
+    'web_hash',
+    'exchange'
+  ] do
+    Name(
+      Section, if Item in ['clock', 'exchange'] then
+        'browser'
+      else
+        'cui'
+      end if
+    );
+    Entries.ExportItem(Section, Item, 0, I);
+    I := I + 1;
+  end for;
+
+  Foreign.Imports(Section, Fixed);
+  Name(Section, 'cui');
+  Name(Section, '__indirect_function_table');
+  Buffer.Byte(Section, 1);
+  Buffer.Byte(Section, $70);
+  Buffer.Byte(Section, 0);
+  Binary.Index(Section, 1);
+  Name(Section, 'cui');
+  Name(Section, 'memory');
+  Buffer.Byte(Section, 2);
+  Buffer.Byte(Section, 1);
+  Binary.Index(Section, 1);
+  Binary.Index(Section, 4096);
+  for Item: string in ['base', 'data', 'table', 'stack', 'heap', 'limit'] do
+    Name(Section, 'layout');
+    Name(Section, Item);
+    Buffer.Byte(Section, 3);
+    Buffer.Byte(Section, $7F);
+    Buffer.Byte(Section, 0);
+  end for;
+
+  Binary.Section(Image, 2, Section);
+end procedure;
+
+// Publish the required Pages, stack offset and callback count before instantiation.
+public procedure Layout(Image: Mem.Address; Section: Mem.Address; Pages: int64);
+begin
+  Name(Section, 'FPASWEB2');
+  Buffer.U32(Section, $01060005);
+  Buffer.U32(Section, cast Pages as uint64);
+  Buffer.U32(Section, cast M.StaticStart as uint64);
+  Buffer.U32(Section, cast M.StackStart as uint64);
+  Buffer.U32(Section, cast (Slots + Callbacks.Length()) as uint64);
+  Binary.Section(Image, 0, Section);
+end procedure;
+
+// Set the browser lifecycle Phase and invoke Main. Return its status or -1 on failure.
+public procedure Dispatch(Body: Mem.Address; Phase: int64);
+begin
+  Buffer.Byte(Body, 0);
+  M.I32(Body, Phase);
+  M.Emit(Body, $24, 9);
+  M.Emit(Body, $10, Prefix);
+  if Phase = 3 then
+    M.Emit(Body, $10, Prefix + 2);
+  end if;
+
+  Buffer.Byte(Body, $0B);
+end procedure;
+
+function Signature(Index: int64): Program.TypeDesc;
+begin
+  return M.Image.Types[cast (Signatures[Index] - Program.FirstDescriptor) as int64];
+end function;
+
+// Emit the CUI callback signatures. All supported arguments are wasm32 words.
+public procedure CallbackTypes(Out: Mem.Address);
+begin
+  for I: int64 := 0 to Callbacks.Length() - 1 do
+    const Sig: Program.TypeDesc := Signature(I);
+    const Indirect: boolean := Sig.First in M.Image.CAggregates;
+    Entries.Signature(
+      Out, Sig.FieldTypes.Length() + (if Indirect then
+        1
+      else
+        0
+      end if), not Indirect and (Sig.First <> Op.TypeVoid)
+    );
+  end for;
+end procedure;
+
+// Supply a word window for callback Index and call its checked adapter from Functions.
+public procedure Thunk(Out: Mem.Address; Functions: dict of uint64 to int64; Index: int64);
+begin
+  Buffer.Byte(Out, 0);
+  const Sig: Program.TypeDesc := Signature(Index);
+  const Indirect: boolean := Sig.First in M.Image.CAggregates;
+  const Count: int64 := Sig.FieldTypes.Length();
+  const Size: int64 := 24 + Count * 8;
+  M.Emit(Out, $23, 2);
+  M.Pointer(Out, M.StaticStart - Size);
+  Buffer.Byte(Out, $4B);
+  M.Guard(Out, 'callback stack exhausted');
+  M.Emit(Out, $23, 2);
+  M.I64(Out, cast Size as uint64);
+  M.Access(Out, $37, 0);
+  M.Emit(Out, $23, 2);
+  M.I64(Out, 0);
+  M.Access(Out, $37, 8);
+  for I: int64 := 0 to Count - (if Indirect then
+    0
+  else
+    1
+  end if) do
+    M.Emit(Out, $23, 2);
+    M.Emit(
+      Out, $20, if Indirect then
+        (I + 1) mod (Count + 1)
+      else
+        I
+      end if
+    );
+    Buffer.Byte(Out, $AD);
+    M.Access(Out, $37, 16 + 8 * I);
+  end for;
+
+  M.Emit(Out, $23, 2);
+  M.I32(Out, 16);
+  Buffer.Byte(Out, $6A);
+  Buffer.Byte(Out, $AD);
+  M.Emit(Out, $23, 2);
+  M.I32(Out, Size);
+  Buffer.Byte(Out, $6A);
+  M.Emit(Out, $24, 2);
+  M.Emit(Out, $10, Functions[Callbacks[Index]]);
+  M.Emit(Out, $23, 2);
+  M.I32(Out, Size);
+  Buffer.Byte(Out, $6B);
+  M.Emit(Out, $24, 2);
+  if not Indirect and (Sig.First <> Op.TypeVoid) then
+    M.Emit(Out, $23, 2);
+    M.Access(Out, $28, 16 + 8 * Count);
+  end if;
+
+  Buffer.Byte(Out, $0B);
+end procedure;
+
+procedure Narrow(Out: Mem.Address; Graph: Ssa.Graph; V: int64);
+begin
+  M.Get(Out, Graph, V, true);
+  Buffer.Byte(Out, $A7);
+end procedure;
+
+// Emit Step in Graph if its C signature belongs to the web bridge.
+public function Invoke(Out: Mem.Address; Graph: Ssa.Graph; Step: Ssa.Instruction): boolean;
+begin
+  const Args: array of int64 := Step.Inputs;
+  if Step.Kind in [Op.CPin, Op.CRecall, Op.CUnpin] then
+    M.I32(Out, cast Step.Kind as int64 - 119);
+    M.Get(Out, Graph, Args[0], true);
+    const Id: uint64 := if Step.Kind = Op.CRecall then
+      Graph.ValueTypes[Step.Destination]
+    else
+      Graph.ValueTypes[Args[0]]
+    end if;
+    M.I32(Out, cast Id as int64);
+    M.I32(
+      Out, if Program.IsManaged(M.Image, Id) then
+        1
+      else
+        0
+      end if
+    );
+    M.Emit(Out, $10, 9);
+    if (Step.Kind = Op.CRecall) and (Id = Op.TypeBoolean) then
+      Buffer.Byte(Out, $A7);
+    end if;
+  elsif Step.Kind = Op.StringHash then
+    Narrow(Out, Graph, Args[0]);
+    M.I32(Out, 80);
+    Buffer.Byte(Out, $6A);
+    Narrow(Out, Graph, Args[0]);
+    M.Access(Out, $28, 16);
+    M.Emit(Out, $10, 8);
+    Buffer.Byte(Out, $AD);
+  elsif Step.Kind = Op.HostCall then
+    const Service: string := Utf8.Decode(
+      M.Image.Strings[cast M.Image.HostImports[cast Step.Aux0 as int64].Name as int64]
+    ).Unwrap();
+    if not (Service in ['process.clock', 'process.clock_ns']) then
+      return false;
+    end if;
+
+    M.I32(Out, 88);
+    M.Emit(Out, $10, M.Allocate);
+    M.Emit(Out, $22, M.Temp);
+    M.I32(Out, 0);
+    M.I32(Out, 80);
+    M.Emit(Out, $FC, 11);
+    Buffer.Byte(Out, 0);
+    M.Emit(Out, $20, M.Temp);
+    M.I64(Out, 88);
+    M.Access(Out, $37, 8);
+    M.Emit(Out, $20, M.Temp);
+    M.I64(Out, 1);
+    M.Access(Out, $37, 16);
+    M.Emit(Out, $20, M.Temp);
+    M.Emit(Out, $10, 4);
+    if Service = 'process.clock' then
+      M.I64(Out, 1000000);
+      Buffer.Byte(Out, $80);
+    end if;
+
+    M.Access(Out, $37, 80);
+    M.Emit(Out, $20, M.Temp);
+    Buffer.Byte(Out, $AD);
+  elsif Step.Kind = Op.CAllocate then
+    M.Get(Out, Graph, Args[0], true);
+    M.I64(Out, 268435440);
+    Buffer.Byte(Out, $56);
+    M.Guard(Out, 'C allocation too large');
+    M.Get(Out, Graph, Args[1], true);
+    M.I64(Out, 16);
+    Buffer.Byte(Out, $56);
+    M.Guard(Out, 'unsupported C alignment');
+    M.I32(Out, 1);
+    Narrow(Out, Graph, Args[0]);
+    M.Emit(Out, $10, 2);
+    Buffer.Byte(Out, $AD);
+  elsif Step.Kind = Op.CFree then
+    Narrow(Out, Graph, Args[0]);
+    M.Emit(Out, $10, 3);
+    return true;
+  elsif Step.Kind = Op.CCallback then
+    M.Imported(Out, 2);
+    M.I32(Out, Slots + Indices[Step.Aux0]);
+    Buffer.Byte(Out, $6A);
+    Buffer.Byte(Out, $AD);
+  else
+    const Key: string := Utf8.Decode(
+      M.Image.Strings[cast M.Image.CImports[cast Step.Aux0 as int64].Name as int64]
+    ).Unwrap();
+    case Key of
+      when 'web_send', 'web_poll', 'web_receive':
+        Narrow(Out, Graph, Args[0]);
+        if Args.Length() > 1 then
+          M.Get(Out, Graph, Args[1], true);
+        else
+          M.I64(Out, 0);
+        end if;
+
+        for I: int64 := 2 to 3 do
+          if I < Args.Length() then
+            Narrow(Out, Graph, Args[I]);
+          else
+            M.I32(Out, 0);
+          end if;
+        end for;
+
+        M.Emit(Out, $10, 9);
+      when 'web_phase':
+        M.Emit(Out, $23, 9);
+        Buffer.Byte(Out, $AD);
+      when 'web_ui':
+        Narrow(Out, Graph, Args[0]);
+        Narrow(Out, Graph, Args[1]);
+        Narrow(Out, Graph, Args[2]);
+        M.I32(Out, 80);
+        Buffer.Byte(Out, $6A);
+        Narrow(Out, Graph, Args[2]);
+        M.Access(Out, $28, 16);
+        M.Emit(Out, $10, 0);
+        Buffer.Byte(Out, $AC);
+      when 'web_round':
+        for Arg: int64 in Args do
+          Narrow(Out, Graph, Arg);
+        end for;
+
+        M.Emit(Out, $10, 1);
+        return true;
+      when 'web_allocate':
+        M.I32(Out, 1);
+        Narrow(Out, Graph, Args[0]);
+        M.Emit(Out, $10, 2);
+        Buffer.Byte(Out, $AD);
+      when 'web_free':
+        Narrow(Out, Graph, Args[0]);
+        M.Emit(Out, $10, 3);
+        return true;
+      when 'web_clock':
+        M.Emit(Out, $10, 4);
+      else
+        return Foreign.Invoke(Out, Graph, Step, Fixed);
+    end case;
+  end if;
+
+  if Step.Destination >= 0 then
+    M.Put(Out, Graph, Step.Destination);
+  else
+    Buffer.Byte(Out, $1A);
+  end if;
+
+  return true;
+end function;
+
+end unit;
+

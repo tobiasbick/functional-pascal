@@ -1,0 +1,24 @@
+// [Documentation](../../../../docs/pascal/program-structure/compiler/wasm.md)
+
+program ScanBench;
+
+uses Std.Bytes.Scan as Scan;
+
+begin
+  var Data: array of uint8 := [42];
+  for N: int64 := 1 to 16 do
+    Data := Data + Data;
+  end for;
+
+  Data := Data + [42, 42, 13];
+  for I: int64 := 0 to 15 do
+    if (Scan.UntilEither(Data, cast I as uint64, 10, 13) <> 65538)
+      or (Scan.UntilEither(Data, cast I as uint64, 10, 10) <> 65539)
+    then
+      panic('bad scan offset');
+    end if;
+  end for;
+end;
+
+end program;
+

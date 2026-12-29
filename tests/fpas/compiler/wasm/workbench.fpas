@@ -1,0 +1,322 @@
+// [Documentation](../../../../docs/pascal/program-structure/compiler/web-widgets.md)
+
+program Workbench;
+
+uses Std.Text.Format as Format;
+uses Std.Ui.Gui as Gui;
+uses Std.Ui.Gui.Desktop as D;
+uses Std.Ui.Gui.Editors as E;
+uses Std.Ui.Gui.Inputs as Fields;
+uses Std.Ui.Gui.Views as Views;
+uses Std.Ui.Mvu as Mvu;
+#if target.os <> 'web'
+uses Std.Test.Gui as Driver;
+#endif
+type Model = record
+  public Page: int64 := 0;
+  public Selected: int64 := 0;
+  public StateText: string := 'Ready';
+  public Properties: array of D.Group := [
+    D.Group(
+      Title := 'Transform', Rows := [
+        D.Property(Label := 'Visible', Current := D.Value.Switch(true)),
+        D.Property(Label := 'Name', Current := D.Value.Text('draft-property', 64)),
+        D.Property(
+          Label := 'Size',
+          Current := D.Value.Integer(3),
+          Minimum := 1.0,
+          Maximum := 8.0,
+          Step := 1.0
+        ),
+        D.Property(
+          Label := 'Level',
+          Current := D.Value.Number(0.5),
+          Minimum := 0.0,
+          Maximum := 1.0,
+          Step := 0.1
+        ),
+        D.Property(
+          Label := 'Position',
+          Current := D.Value.Vector([2.0, 4.0]),
+          Minimum := 0.0,
+          Maximum := 10.0,
+          Step := 1.0
+        ),
+        D.Property(Label := 'Shape', Current := D.Value.Choice(['Square', 'Circle'], 0)),
+        D.Property(
+          Label := 'Tint',
+          Current := D.Value.Color(Fields.Color(Red := 60, Green := 120, Blue := 180))
+        )
+      ]
+    )
+  ];
+  public Profile: E.Profile := E.Profile(Finish := 2.0);
+  public Curve: E.Curve := E.Curve(
+    Keys := [E.Key(X := 0.1, Y := 0.2), E.Key(X := 0.8, Y := 0.4)],
+    Capacity := 4,
+    Height := 240.0
+  );
+  public Ramp: E.Gradient := E.Gradient(
+    Stops := [
+      E.Stop(Position := 0.0, Color := Fields.Color(Red := 0, Green := 20, Blue := 0)),
+      E.Stop(Position := 1.0, Color := Fields.Color(Red := 220, Green := 240, Blue := 120))
+    ],
+    Capacity := 5
+  );
+  public Tracks: E.Timeline := E.Timeline(
+    Tracks := [
+      E.Track(
+        Name := 'Pan',
+        Keys := [E.Key(X := 0.5, Y := 1.0), E.Key(X := 1.0, Y := 0.0)],
+        Capacity := 4
+      ),
+      E.Track(Name := 'Audio', Clips := [E.Clip(Name := 'Track one', Start := 0.0, Finish := 1.5)])
+    ],
+    Finish := 4.0,
+    LoopEnd := 4.0
+  );
+  public Panels: array of D.Tab := [D.Tab(Title := 'Outline'), D.Tab(Title := 'Preview')];
+end record;
+
+type Message = enum
+  Page(Index: int64);
+  Edit(Value: D.Event);
+end enum;
+
+type Screen = Views.View of Message;
+
+type Change = Mvu.Transition of (Model, Message, boolean);
+
+function Number(Value: int64): string;
+begin
+  return Format.Int64(Value, Format.Radix.Decimal);
+end function;
+
+function Update(State: Model; Msg: Message): Change;
+begin
+  var Next: Model := State;
+  case Msg of
+    when Message.Page(const I: int64):
+      Next.Page := I;
+    when Message.Edit(const Evt: D.Event):
+      case Evt of
+        when D.Event.Properties(const Groups: array of D.Group):
+          Next.Properties := Groups;
+          Next.StateText := 'Properties changed';
+        when D.Event.Invoke(const Key: string):
+          Next.StateText := 'Action ' + Key;
+        when D.Event.Documents(const I: int64, const Close: int64, _, _):
+          Next.Selected := I;
+          Next.StateText := 'Document ' + Number(I) + ' close ' + Number(Close);
+        when D.Event.Panel(const Index: int64, const Open: boolean):
+          Next.Panels[Index].Open := Open;
+          Next.StateText := 'Panel ' + Number(Index);
+        when D.Event.ClearLog:
+          Next.StateText := 'Clear requested';
+        when D.Event.ResetDone:
+          Next.StateText := 'Reset';
+        when D.Event.Flame(const P: E.Profile):
+          Next.Profile := P;
+          Next.StateText := 'Span ' + Number(cast P.Selected as int64);
+        when D.Event.Curve(const C: E.Curve):
+          Next.Curve := C;
+          Next.StateText := 'Curve ' + Number(cast C.Selected as int64) + ' keys ' + Number(
+            C.Keys.Length()
+          );
+        when D.Event.Gradient(const G: E.Gradient):
+          Next.Ramp := G;
+          Next.StateText := 'Stop ' + Number(cast G.Selected as int64) + ' points ' + Number(
+            G.Stops.Length()
+          );
+        when D.Event.Timeline(const T: E.Timeline, const Toggle: boolean):
+          Next.Tracks := T;
+          Next.StateText := if Toggle then
+            'Playback'
+          else
+            'Track ' + Number(
+              cast T.TrackIndex as int64
+            ) + ' key ' + Number(cast T.KeyIndex as int64)
+          end if;
+      end case;
+  end case;
+
+  return Change(Model := Next);
+end function;
+
+function Describe(State: Model): Screen;
+  function Page(I: int64): Message;
+  begin
+    return Message.Page(I);
+  end function;
+
+  function Edit(Event: D.Event): Message;
+  begin
+    return Message.Edit(Event);
+  end function;
+
+  function Tool(Id: string; Content: D.Item): Screen;
+  begin
+    return Screen.Desktop(D.Scene(Id := Id, Content := Content, Changed := Edit));
+  end function;
+
+begin
+  const Commands: array of D.Action := [
+    D.Action(Key := 'save', Label := 'Save', Hint := 'Save document'),
+    D.Action(Key := 'debug', Label := 'Debug', Disabled := true)
+  ];
+  const Content: Screen := case State.Page of
+    when 0: Tool('properties', D.Item.Inspector(State.Properties));
+    when 1: Screen.Column(
+      [
+        Tool('menus', D.Item.Menus([D.Menu(Title := 'File', Items := Commands)])),
+        Tool(
+          'tools',
+          D.Item.Tools(
+            [D.Action(Key := 'pin', Label := 'Pin', Hint := 'Pin document', Toggle := Some(false))]
+          )
+        ),
+        Tool(
+          'docs',
+          D.Item.Documents(
+            [D.Tab(Title := 'Main', Dirty := true), D.Tab(Title := 'Readme')],
+            State.Selected
+          )
+        ),
+        Tool(
+          'status',
+          D.Item.Status(
+            [D.Action(Key := 'branch', Label := 'Branch'), D.Action(Spacer := true)],
+            0.5,
+            'Compiling'
+          )
+        ),
+        Tool('log', D.Item.Log([D.Line(Level := 1, Time := 1.0, Text := 'Build succeeded')]))
+      ]
+    );
+    when 2: Screen.Desktop(
+      D.Scene(
+        Id := 'panels',
+        Content := D.Item.Workspace(State.Panels, '', 410.0, false),
+        Changed := Edit,
+        Children := [Screen.Text('Left panel'), Screen.Text('Right panel')]
+      )
+    );
+    when 3: Screen.Column(
+      [Tool('curve', D.Item.Curve(State.Curve)), Tool('ramp', D.Item.Gradient(State.Ramp))]
+    );
+    else Screen.Column(
+      [
+        Tool('sequence', D.Item.Timeline(State.Tracks)),
+        Tool(
+          'profile',
+          D.Item.Flame(
+            [
+              E.Span(Name := 'Build', Start := 0.0, Finish := 2.0, Depth := 0),
+              E.Span(Name := 'Emit', Start := 0.5, Finish := 1.5, Depth := 1)
+            ],
+            State.Profile
+          )
+        )
+      ]
+    );
+  end case;
+  return Screen.Column(
+    [
+      Screen.Text(State.StateText),
+      Screen.Tabs(
+        'pages',
+        ['Inspector', 'Commands', 'Panels', 'Keys', 'Tracks'],
+        State.Page,
+        Page,
+        Content
+      )
+    ]
+  );
+end function;
+
+procedure Notify(State: Model; Request: Mvu.HostRequest of boolean);
+begin
+  discard State;
+  discard Request;
+end procedure;
+
+#if target.os = 'web'
+var Session: Mvu.Session of (Model, Message, boolean, boolean) := Mvu.Start(
+  Model(),
+  Update,
+  Notify,
+  32
+);
+var Pending: array of Message := [];
+#else
+function Trace(var Host: Driver.Driver): Model;
+  procedure Frame(var Window: Driver.Driver; var State: Model; Inputs: array of Driver.Input);
+  begin
+    const Shot: Driver.Snapshot of Message := Driver.Step(
+      var Window,
+      Describe(State),
+      Inputs,
+      0.016
+    );
+    if Shot.Failure is Some(_) then
+      panic(Shot.Failure.Unwrap());
+    end if;
+
+    for Msg: Message in Shot.Messages do
+      State := Update(State, Msg).Model;
+    end for;
+  end procedure;
+
+  procedure Key(var Window: Driver.Driver; var State: Model; Name: string; Code: int32);
+  begin
+    Frame(var Window, var State, []);
+    if Name <> '' then
+      Frame(var Window, var State, [Driver.Input.Focus(Name, -1)]);
+    end if;
+
+    Frame(
+      var Window,
+      var State,
+      [Driver.Input.Keyboard(Code, true, 0), Driver.Input.Keyboard(Code, false, 0)]
+    );
+  end procedure;
+
+begin
+  var State: Model := Model();
+  for I: int64 := 0 to 4 do
+    State.Page := I;
+    Frame(var Host, var State, []);
+    if I = 0 then
+      Frame(var Host, var State, []);
+      Frame(var Host, var State, []);
+      Frame(var Host, var State, [Driver.Input.Focus('pages', 4)]);
+      Key(var Host, var State, '', 1);
+      Key(var Host, var State, '', 1);
+      Key(var Host, var State, '', 2);
+      Key(var Host, var State, '', 1);
+      Key(var Host, var State, '', 1);
+      Key(var Host, var State, '', 8);
+    end if;
+  end for;
+
+  return State;
+end function;
+#endif
+begin
+#if target.os = 'web'
+  Gui.Step(var Session, Describe, var Pending);
+#else
+  const State: Model := Driver.Run(720.0, 900.0, Trace);
+  if (State.Properties[
+    0
+  ].Rows[
+    0
+  ].Current <> D.Value.Switch(false)) or (State.Properties[0].Rows[2].Current <> D.Value.Integer(4))
+  then
+    panic('Inspector change');
+  end if;
+#endif
+end;
+
+end program;
+

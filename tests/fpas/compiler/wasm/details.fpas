@@ -1,0 +1,294 @@
+// [Documentation](../../../../docs/pascal/program-structure/compiler/web-widgets.md)
+
+program Details;
+
+uses Std.Text.Format as Format;
+uses Std.Ui.Gui as Gui;
+uses Std.Ui.Gui.Code as Code;
+uses Std.Ui.Gui.Disclosure as X;
+uses Std.Ui.Gui.Layout as Layout;
+uses Std.Ui.Gui.Navigation as Nav;
+uses Std.Ui.Gui.Views as Views;
+uses Std.Ui.Mvu as Mvu;
+#if target.os <> 'web'
+uses Std.Test.Gui as Driver;
+#endif
+type Model = record
+  public Page: int64 := 0;
+  public Status: string := 'Start';
+  public Info: Code.Inspection := Code.Inspection();
+  public Shown: boolean := false;
+  public Expanded: boolean := false;
+  public Banner: boolean := true;
+  public Steps: array of X.Step := [
+    X.Step(Title := 'Account', Description := 'Check your profile', Action := 'Review account'),
+    X.Step(Title := 'Finish', Action := 'Complete')
+  ];
+  public Ratio: float32 := 0.5;
+end record;
+
+type Message = enum
+  Page(Index: int64);
+  Action(Value: string);
+  Inspect(V: Code.Inspection);
+  Shown(V: boolean);
+  Expanded(V: boolean);
+  Step(V: X.StepEvent);
+  Resize(V: float32);
+end enum;
+
+type Screen = Views.View of Message;
+
+type Change = Mvu.Transition of (Model, Message, boolean);
+
+function Number(Value: int64): string;
+begin
+  return Format.Int64(Value, Format.Radix.Decimal);
+end function;
+
+function Update(State: Model; Msg: Message): Change;
+begin
+  var Next: Model := State;
+  case Msg of
+    when Message.Page(const Index: int64):
+      Next.Page := Index;
+    when Message.Action(const V: string):
+      Next.Status := V;
+      if V = 'Dismissed' then
+        Next.Banner := false;
+      end if;
+    when Message.Inspect(const V: Code.Inspection):
+      Next.Info := V;
+      if V.Selected is Some(_) then
+        Next.Status := 'Selected ' + V.Selected.Unwrap().Path;
+      end if;
+    when Message.Shown(const V: boolean):
+      Next.Shown := V;
+    when Message.Expanded(const V: boolean):
+      Next.Expanded := V;
+    when Message.Step(const V: X.StepEvent):
+      case V of
+        when X.StepEvent.Action(const I: int64):
+          Next.Status := 'Run ' + Number(I);
+        when X.StepEvent.Toggle(const I: int64, const Done: boolean):
+          var Item: X.Step := Next.Steps[I];
+          Item.Done := Done;
+          Next.Steps[I] := Item;
+          Next.Status := 'Step ' + Number(I);
+      end case;
+    when Message.Resize(const V: float32):
+      Next.Ratio := V;
+      Next.Status := if V > 0.5 then
+        'Larger'
+      else
+        'Smaller'
+      end if;
+  end case;
+
+  return Change(Model := Next);
+end function;
+
+function Describe(State: Model): Screen;
+  function Page(V: int64): Message;
+  begin
+    return Message.Page(V);
+  end function;
+
+  function Inspect(V: Code.Inspection): Message;
+  begin
+    return Message.Inspect(V);
+  end function;
+
+  function Show(V: boolean): Message;
+  begin
+    return Message.Shown(V);
+  end function;
+
+  function Expand(V: boolean): Message;
+  begin
+    return Message.Expanded(V);
+  end function;
+
+  function Step(V: X.StepEvent): Message;
+  begin
+    return Message.Step(V);
+  end function;
+
+  function Resize(V: float32): Message;
+  begin
+    return Message.Resize(V);
+  end function;
+
+begin
+  const Content: Screen := case State.Page of
+    when 0: Screen.Column(
+      [
+        Screen.CodeBlock(
+          'code',
+          'return 2 + 3;',
+          Code.Block(Title := 'Sum', Language := 'pascal', LineNumbers := true)
+        ),
+        Screen.JsonView(
+          Code.Document(
+            Id := 'Request',
+            Source := '{"items":[{"name":"[open]","count":7}],"ok":true}',
+            ExpandDepth := 1,
+            Current := State.Info
+          ),
+          Inspect
+        ),
+        Screen.Split(
+          'Panes',
+          Layout.SplitOptions(Height := Layout.Extent.Fixed(90.0)),
+          State.Ratio,
+          Resize,
+          [Screen.Text('Left')],
+          [Screen.Text('Right')]
+        )
+      ]
+    );
+    when 1: Screen.Column(
+      [
+        Screen.Banner(
+          'New release',
+          State.Banner,
+          X.Banner(Action := 'Update', Dismissible := true),
+          Message.Action('Dismissed'),
+          Message.Action('Update requested'),
+          Nav.Notice()
+        ),
+        Screen.ExpandableCard(
+          'Details',
+          State.Expanded,
+          X.Card(Description := 'Extra information'),
+          Expand,
+          Screen.Text('More information')
+        ),
+        Screen.Veil(
+          'secret',
+          State.Shown,
+          X.Veil(Label := 'Reveal note', Toggle := true),
+          Show,
+          Screen.Text('Hidden by default')
+        ),
+        Screen.Checklist('list', State.Steps, X.ListStyle(Title := 'Setup'), Step, false),
+        Screen.Countdown('Reminder', 7200.0, X.Clock(Compact := true)),
+        Screen.ExpandableText(
+          'Notes',
+          'First line'#10'Second line'#10'Third line',
+          X.Excerpt(Lines := 1),
+          Message.Action('Toggled')
+        )
+      ]
+    );
+    else Screen.Column(
+      [
+        Screen.StyledButton(
+          'pick',
+          'Show options',
+          Nav.ButtonStyle(Popup := Nav.PopupAction.Toggle('Options')),
+          Message.Action('Opened')
+        ),
+        Screen.Popover(
+          'Options',
+          240.0,
+          Screen.Button('option', 'Inspect', Message.Action('Inspected'), true)
+        ),
+        Screen.StyledButton(
+          'ask',
+          'Request',
+          Nav.ButtonStyle(Popup := Nav.PopupAction.Open('Question')),
+          Message.Action('Asked')
+        ),
+        Screen.ConfirmPopover(
+          'Question',
+          X.Question(
+            Title := 'Continue?',
+            Description := 'Please review',
+            ConfirmLabel := 'Accept',
+            CancelLabel := 'Back'
+          ),
+          Message.Action('Accepted')
+        )
+      ]
+    );
+  end case;
+  return Screen.Column(
+    [
+      Screen.Text(State.Status),
+      Screen.Tabs('pages', ['Content', 'Disclosure', 'Popups'], State.Page, Page, Content)
+    ]
+  );
+end function;
+
+procedure Notify(State: Model; Request: Mvu.HostRequest of boolean);
+begin
+  discard State;
+  discard Request;
+end procedure;
+
+#if target.os = 'web'
+var Session: Mvu.Session of (Model, Message, boolean, boolean) := Mvu.Start(
+  Model(),
+  Update,
+  Notify,
+  32
+);
+var Pending: array of Message := [];
+#else
+function Trace(var Host: Driver.Driver): Model;
+  procedure Frame(var Window: Driver.Driver; var State: Model; Inputs: array of Driver.Input);
+  begin
+    const Shot: Driver.Snapshot of Message := Driver.Step(
+      var Window,
+      Describe(State),
+      Inputs,
+      0.016
+    );
+    if Shot.Failure is Some(_) then
+      panic(Shot.Failure.Unwrap());
+    end if;
+
+    for Msg: Message in Shot.Messages do
+      State := Update(State, Msg).Model;
+    end for;
+  end procedure;
+
+  procedure Key(var Window: Driver.Driver; var State: Model; Name: string; KeyCode: int32);
+  begin
+    Frame(var Window, var State, []);
+    if Name <> '' then
+      Frame(var Window, var State, [Driver.Input.Focus(Name, -1)]);
+    end if;
+
+    Frame(
+      var Window,
+      var State,
+      [Driver.Input.Keyboard(KeyCode, true, 0), Driver.Input.Keyboard(KeyCode, false, 0)]
+    );
+  end procedure;
+
+begin
+  var State: Model := Model();
+  Frame(var Host, var State, []);
+  State.Page := 1;
+  Frame(var Host, var State, []);
+  State.Page := 2;
+  Key(var Host, var State, 'pick', 2);
+  Key(var Host, var State, 'Options/option', 2);
+  return State;
+end function;
+#endif
+begin
+#if target.os = 'web'
+  Gui.Step(var Session, Describe, var Pending);
+#else
+  const State: Model := Driver.Run(720.0, 900.0, Trace);
+  if State.Status <> 'Inspected' then
+    panic(State.Status);
+  end if;
+#endif
+end;
+
+end program;
+

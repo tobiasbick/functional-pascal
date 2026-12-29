@@ -1,0 +1,471 @@
+// [Documentation](../../../../docs/pascal/program-structure/compiler/web.md)
+
+program Collections;
+
+uses Std.Text.Format as Format;
+uses Std.Ui.Gui as Gui;
+uses Std.Ui.Gui.Actions as Actions;
+uses Std.Ui.Gui.Data as Data;
+uses Std.Ui.Gui.Feedback as Feedback;
+uses Std.Ui.Gui.Grid as Grid;
+uses Std.Ui.Gui.Icons as Icons;
+uses Std.Ui.Gui.Inputs as Fields;
+uses Std.Ui.Gui.Layout as Layout;
+uses Std.Ui.Gui.Navigation as Nav;
+uses Std.Ui.Gui.Selection as Selection;
+uses Std.Ui.Gui.Views as Views;
+uses Std.Ui.Mvu as Mvu;
+#if target.os <> 'web'
+uses Std.Test.Gui as Driver;
+#endif
+type Model = record
+  public Card: int32 := 0;
+  public Flags: array of boolean := [true, false];
+  public Span: Selection.Interval := Selection.Interval(Low := 0.25, High := 0.75);
+  public Page: int64 := 0;
+  public Segment: int64 := 0;
+  public Color: int64 := 0;
+  public Amount: float64 := 2.0;
+  public Stars: int32 := 1;
+  public Folder: boolean := false;
+  public Leaf: boolean := false;
+  public Details: boolean := false;
+  public Clicks: int64 := 0;
+  public Order: Data.Sort := Data.Sort();
+  public Selected: int64 := 0;
+  public Rows: Grid.State := Grid.State(Selected := array.CreateFilled(1000, false));
+end record;
+
+type Message = enum
+  Card(Value: int32);
+  Flags(Value: array of boolean);
+  Span(Value: Selection.Interval);
+  Page(Index: int64);
+  Segment(Index: int64);
+  Color(Index: int64);
+  Amount(Value: float64);
+  Stars(Value: int32);
+  Folder(Value: boolean);
+  Leaf;
+  Details(Value: boolean);
+  Follow;
+  Order(Value: Data.Sort);
+  SelectRow(Index: int64);
+  Rows(Value: Grid.State);
+end enum;
+
+type Screen = Views.View of Message;
+
+type Change = Mvu.Transition of (Model, Message, boolean);
+
+function Update(State: Model; Msg: Message): Change;
+begin
+  var Next: Model := State;
+  case Msg of
+    when Message.Card(const Value: int32):
+      Next.Card := Value;
+    when Message.Flags(const Value: array of boolean):
+      Next.Flags := Value;
+    when Message.Span(const Value: Selection.Interval):
+      Next.Span := Value;
+    when Message.Page(const Index: int64):
+      Next.Page := Index;
+    when Message.Segment(const Index: int64):
+      Next.Segment := Index;
+    when Message.Color(const Index: int64):
+      Next.Color := Index;
+    when Message.Amount(const Value: float64):
+      Next.Amount := Value;
+    when Message.Stars(const Value: int32):
+      Next.Stars := Value;
+    when Message.Folder(const Value: boolean):
+      Next.Folder := Value;
+    when Message.Leaf:
+      Next.Leaf := not State.Leaf;
+    when Message.Details(const Value: boolean):
+      Next.Details := Value;
+    when Message.Follow:
+      Next.Clicks := State.Clicks + 1;
+    when Message.Order(const Value: Data.Sort):
+      Next.Order := Value;
+    when Message.SelectRow(const Index: int64):
+      Next.Selected := Index;
+    when Message.Rows(const Value: Grid.State):
+      Next.Rows := Value;
+  end case;
+
+  return Change(Model := Next);
+end function;
+
+function Choices(State: Model): Screen;
+  function Segment(Index: int64): Message;
+  begin
+    return Message.Segment(Index);
+  end function;
+
+  function Color(Index: int64): Message;
+  begin
+    return Message.Color(Index);
+  end function;
+
+  function Amount(Value: float64): Message;
+  begin
+    return Message.Amount(Value);
+  end function;
+
+  function Stars(Value: int32): Message;
+  begin
+    return Message.Stars(Value);
+  end function;
+
+  function Folder(Value: boolean): Message;
+  begin
+    return Message.Folder(Value);
+  end function;
+
+  function Details(Value: boolean): Message;
+  begin
+    return Message.Details(Value);
+  end function;
+
+begin
+  return Screen.Column(
+    [
+      Screen.Segmented(
+        'mode',
+        [Nav.Segment(Caption := 'Day'), Nav.Segment(Caption := 'Night')],
+        State.Segment,
+        Nav.Size.Small,
+        true,
+        Segment
+      ),
+      Screen.Select(
+        'color',
+        ['Red', 'Green', 'Blue'],
+        State.Color,
+        Fields.SelectStyle(Label := 'Color'),
+        Color
+      ),
+      Screen.NumberInput('amount', State.Amount, 0.0, 5.0, 'Amount', Amount),
+      Screen.Rating('stars', State.Stars, 5, Stars),
+      Screen.TreeNode(
+        'folder', 'Projects', State.Folder, Folder, [
+          Screen.TreeLeaf('file', 'Notes', '', State.Leaf, Some(Message.Leaf))
+        ]
+      ),
+      Screen.Accordion(
+        'details',
+        'Details',
+        State.Details,
+        Details,
+        Screen.Text('Expanded content')
+      ),
+      Screen.Link('docs', 'Manual', Message.Follow),
+      Screen.StyledListItem(
+        'recent',
+        'Recent',
+        Data.ItemStyle(Subtitle := 'History', Selected := State.Clicks > 0),
+        Message.Follow
+      ),
+      Screen.Text('Visits ' + Format.Int64(State.Clicks, Format.Radix.Decimal)),
+      Screen.Progress(0.5, Feedback.ProgressStyle(Label := 'Loading')),
+      Screen.ProgressRing('Complete', 0.75, 32.0),
+      Screen.Meter('Space', 2.0, 5.0, 'GB')
+    ]
+  );
+end function;
+
+function Records(State: Model): Screen;
+  function Order(Value: Data.Sort): Message;
+  begin
+    return Message.Order(Value);
+  end function;
+
+  function SelectRow(Index: int64): Message;
+  begin
+    return Message.SelectRow(Index);
+  end function;
+
+  function Row(Index: int64): array of Screen;
+  begin
+    return [Screen.Text('Row ' + Format.Int64(Index, Format.Radix.Decimal)), Screen.Text('Ready')];
+  end function;
+
+  function Rows(Value: Grid.State): Message;
+  begin
+    return Message.Rows(Value);
+  end function;
+
+begin
+  return Screen.Column(
+    [
+      Screen.Table(
+        'people',
+        [Data.Column(Title := 'Name', Sortable := true), Data.Column(Title := 'City')],
+        State.Order,
+        Order,
+        [[Screen.Text('Amy'), Screen.Text('Bonn')], [Screen.Text('Tom'), Screen.Text('Potsdam')]],
+        State.Selected,
+        Some(SelectRow)
+      ),
+      Screen.DataGrid(
+        Grid.Options(
+          Id := 'work',
+          Columns := [
+            Grid.Column(Title := 'Job', Sortable := true),
+            Grid.Column(Title := 'Status')
+          ],
+          Count := 1000,
+          Value := State.Rows,
+          Height := Layout.Extent.Fixed(240.0)
+        ), Row, Rows
+      )
+    ]
+  );
+end function;
+
+function Tools(State: Model): Screen;
+  function Card(Value: int32): Message;
+  begin
+    return Message.Card(Value);
+  end function;
+
+  function Flags(Value: array of boolean): Message;
+  begin
+    return Message.Flags(Value);
+  end function;
+
+  function Span(Value: Selection.Interval): Message;
+  begin
+    return Message.Span(Value);
+  end function;
+
+  function Follow(Index: int64): Message;
+  begin
+    if Index <> 0 then
+      panic('Unexpected breadcrumb');
+    end if;
+
+    return Message.Follow;
+  end function;
+
+begin
+  return Screen.Column(
+    [
+      Screen.NavSection('Navigation'),
+      Screen.NavItem('inbox', 'Inbox', '', '3', true, Message.Follow),
+      Screen.Breadcrumb(['Home', 'Tools'], false, Follow),
+      Screen.RadioCards(
+        'plans',
+        [
+          Selection.Choice(Title := 'Free'),
+          Selection.Choice(Title := 'Pro', Description := 'Extra storage')
+        ],
+        State.Card,
+        Card
+      ),
+      Screen.ToggleGroup(
+        'format',
+        [
+          Actions.Item(Label := 'Bold', Icon := Icons.Eye),
+          Actions.Item(Label := 'Italic', Icon := Icons.Undo)
+        ],
+        State.Flags,
+        false,
+        false,
+        Flags
+      ),
+      Screen.RangeSlider('interval', 'Range', 0.0, 1.0, State.Span, Span),
+      Screen.StatusButton('save', 'Save', '', Feedback.Status.Idle, 'Saved', Message.Follow),
+      Screen.Alert('notice', 'Read this', Feedback.AlertStyle(), None),
+      Screen.Text('Visits ' + Format.Int64(State.Clicks, Format.Radix.Decimal))
+    ]
+  );
+end function;
+
+function Describe(State: Model): Screen;
+  function Page(Index: int64): Message;
+  begin
+    return Message.Page(Index);
+  end function;
+
+begin
+  return Screen.Tabs(
+    'pages', ['Choices', 'Records', 'Tools'], State.Page, Page, if State.Page = 0 then
+      Choices(State)
+    elsif State.Page = 1 then
+      Records(State)
+    else
+      Tools(State)
+    end if
+  );
+end function;
+
+procedure Notify(State: Model; Request: Mvu.HostRequest of boolean);
+begin
+  discard State;
+  discard Request;
+end procedure;
+
+#if target.os = 'web'
+var Session: Mvu.Session of (Model, Message, boolean, boolean) := Mvu.Start(
+  Model(),
+  Update,
+  Notify,
+  32
+);
+var Pending: array of Message := [];
+#else
+function Trace(var Host: Driver.Driver): Model;
+  procedure Frame(var Window: Driver.Driver; var State: Model; Inputs: array of Driver.Input);
+  begin
+    const Shot: Driver.Snapshot of Message := Driver.Step(
+      var Window,
+      Describe(State),
+      Inputs,
+      0.016
+    );
+    if Shot.Failure is Some(_) then
+      panic(Shot.Failure.Unwrap());
+    end if;
+
+    for Msg: Message in Shot.Messages do
+      State := Update(State, Msg).Model;
+    end for;
+  end procedure;
+
+  procedure Key(var Window: Driver.Driver; var State: Model; Name: string; Code: int32);
+  begin
+    Frame(var Window, var State, []);
+    if Name <> '' then
+      Frame(var Window, var State, [Driver.Input.Focus(Name, -1)]);
+    end if;
+
+    Frame(
+      var Window,
+      var State,
+      [Driver.Input.Keyboard(Code, true, 0), Driver.Input.Keyboard(Code, false, 0)]
+    );
+  end procedure;
+
+begin
+  var State: Model := Model();
+  Key(var Host, var State, 'color', 2);
+  Key(var Host, var State, '', 10);
+  Key(var Host, var State, '', 2);
+  Key(var Host, var State, 'amount', 9);
+  Key(var Host, var State, 'folder', 2);
+  // Activate the leaf, accordion, link and list item in native tab order.
+  for I: int64 := 1 to 4 do
+    Key(var Host, var State, '', 1);
+    Key(var Host, var State, '', 2);
+  end for;
+
+  // Return to the tab strip and select Records.
+  Key(var Host, var State, '', 1);
+  Key(var Host, var State, '', 8);
+  if State.Page <> 1 then
+    panic('Records tab');
+  end if;
+
+  Key(var Host, var State, '', 1);
+  Key(var Host, var State, '', 1);
+  Key(var Host, var State, '', 2);
+  Key(var Host, var State, '', 2);
+  if not State.Order.Descending then
+    panic('Table sort');
+  end if;
+
+  Key(var Host, var State, '', 1);
+  Key(var Host, var State, '', 1);
+  Key(var Host, var State, '', 2);
+  if State.Selected <> 1 then
+    panic('Table selection');
+  end if;
+
+  Key(var Host, var State, '', 1);
+  Key(var Host, var State, '', 12);
+  Key(var Host, var State, '', 6);
+  if not State.Rows.Selected[999] then
+    panic('Grid selection');
+  end if;
+
+  Key(var Host, var State, '', 11);
+
+  // The sortable grid header precedes the tab strip in the next cycle.
+  Key(var Host, var State, '', 1);
+  Key(var Host, var State, '', 1);
+  Key(var Host, var State, '', 8);
+  Key(var Host, var State, '', 8);
+  if State.Page <> 2 then
+    panic('Tools tab');
+  end if;
+
+  for I: int64 := 1 to 2 do
+    Key(var Host, var State, '', 1);
+    Key(var Host, var State, '', 2);
+  end for;
+
+  if State.Clicks <> 4 then
+    panic('Navigation links');
+  end if;
+
+  Key(var Host, var State, '', 1);
+  Key(var Host, var State, '', 8);
+  if State.Card <> 1 then
+    panic('Radio card');
+  end if;
+
+  Key(var Host, var State, '', 1);
+  Key(var Host, var State, '', 1);
+  Key(var Host, var State, '', 2);
+  if not State.Flags[1] then
+    panic('Toggle group');
+  end if;
+
+  Key(var Host, var State, '', 1);
+  Key(var Host, var State, '', 8);
+  Key(var Host, var State, '', 6);
+  Key(var Host, var State, '', 7);
+  if (State.Span.Low <= 0.25) or (State.Span.High >= 0.75) then
+    panic('Range slider');
+  end if;
+
+  Key(var Host, var State, '', 1);
+  Key(var Host, var State, '', 2);
+  return State;
+end function;
+#endif
+begin
+#if target.os = 'web'
+  Gui.Step(var Session, Describe, var Pending);
+#else
+  const State: Model := Driver.Run(640.0, 820.0, Trace);
+  if State.Color <> 1 then
+    panic('Color');
+  end if;
+
+  if State.Amount <> 3.0 then
+    panic('Amount');
+  end if;
+
+  if not State.Leaf then
+    panic('Leaf');
+  end if;
+
+  if not State.Folder then
+    panic('Folder');
+  end if;
+
+  if not State.Details then
+    panic('Details');
+  end if;
+
+  if State.Clicks <> 5 then
+    panic('Links');
+  end if;
+#endif
+end;
+
+end program;
+

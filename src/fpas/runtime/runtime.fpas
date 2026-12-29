@@ -2,6 +2,7 @@
 
 program NativeRuntime;
 
+#if target.arch = 'x86_64'
 uses Native.Runtime.Abi.Numbers as NumbersAbi;
 uses Native.Runtime.Abi.Ownership as OwnershipAbi;
 uses Native.Runtime.Abi.Places as PlacesAbi;
@@ -25,7 +26,20 @@ uses Native.Runtime.Process as Process;
 uses Native.Runtime.Tasks as Tasks;
 uses Native.Runtime.Tasks.Context as Context;
 uses Native.Runtime.Values as Values;
-
+#elsif target.arch = 'wasm32'
+uses Native.Runtime.Numbers as Numbers;
+uses Native.Runtime.Wasm.Collections as Collections;
+uses Native.Runtime.Wasm.Collector as Collector;
+#if target.os = 'wasi'
+uses Native.Runtime.Wasi.Controls as WasiControls;
+uses Native.Runtime.Wasi.Files as WasiFiles;
+uses Native.Runtime.Wasi.Metadata as WasiMetadata;
+uses Native.Runtime.Wasi.Services as Services;
+uses Native.Runtime.Wasi.Streams as Streams;
+uses Native.Runtime.Wasi.Vectors as Vectors;
+uses Native.Runtime.Wasi.Whole as WasiWhole;
+#endif
+#endif
 begin
   null;
 end;

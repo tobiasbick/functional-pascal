@@ -275,7 +275,19 @@ begin
     return;
   end if;
   const Item: Editors.Buffer := Current.Unwrap();
-  if Api.Edit(Frame.Ui, Item.Address, C.ToSize(Style.Capacity)) and not Frame.Live then
+#if target.os = 'web'
+  const Name: option of cpointer of C.Char := Widgets.Text(var Frame, Path);
+  const Value: option of cpointer of C.Char := Widgets.Text(var Frame, Style.Value);
+  if (Name is None) or (Value is None) then
+    return;
+  end if;
+  const Commit: boolean := Api.Edit(
+    Frame.Ui, Item.Address, C.ToSize(Style.Capacity), Name.Unwrap(), Value.Unwrap()
+  );
+#else
+  const Commit: boolean := Api.Edit(Frame.Ui, Item.Address, C.ToSize(Style.Capacity));
+#endif
+  if Commit and not Frame.Live then
     Editors.Submitted(var Buffers, Path, Item);
     Frame.Messages := Frame.Messages + [Change(C.CopyText(Item.Address))];
   end if;

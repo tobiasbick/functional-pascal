@@ -1,0 +1,81 @@
+// [Documentation](../../../docs/pascal/language/functions/pure.md)
+
+unit Tests.Native.Runtime.PureObservations;
+
+uses Std.Io.Fs.File as File;
+uses Std.Process.Child as Child;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Text.Strings as Strings;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+procedure Compare(Home: string; Mode: string; Cause: string);
+begin
+  const Status: int64 := if Cause = '' then
+    0
+  else
+    1
+  end if;
+  const Output: string := 'before'#10'second'#10'first'#10 + if Status = 0 then
+    'after'#10
+  else
+    ''
+  end if;
+  const Original: Harness.Execution := Harness.RunWithEnv(
+    Home, 'original.exe', [Mode], [:], [], Status, Output
+  );
+  const Replaced: Harness.Execution := Harness.RunWithEnv(
+    Home, 'replaced.exe', [Mode], [:], [], Status, Output
+  );
+  Assert.Equal(Original.Diagnostic, Replaced.Diagnostic);
+  if Status = 0 then
+    Assert.Equal('', Original.Diagnostic);
+  else
+    Assert.ContainsText(Cause, Original.Diagnostic);
+    Assert.DoesNotContainText('second failure', Original.Diagnostic);
+  end if;
+end procedure;
+
+@Test.Theory
+@Test.InlineData(false)
+@Test.InlineData(true)
+procedure PreservesObservationsAcrossSubstitution(Release: boolean);
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Home: string := Work.Directory;
+  const Source: string := File.ReadText(
+    Harness.Join(Harness.Repository(), 'tests/native/runtime/pure_pairs.fpas')
+  ).Unwrap();
+  const Replaced: string := Strings.Replace(Source, 'Integer.Gcd(Left, Right)', '6');
+  Assert.IsTrue(Source <> Replaced);
+  const Flags: array of string := if Release then
+    ['build', '--release']
+  else
+    ['build']
+  end if;
+  Harness.Write(Home, 'pair.fpas', Source);
+  discard Harness.Compiler(Home, Flags + ['pair.fpas', 'original.exe'], 0);
+  Harness.Write(Home, 'pair.fpas', Replaced);
+  discard Harness.Compiler(Home, Flags + ['pair.fpas', 'replaced.exe'], 0);
+
+  Compare(Home, 'success', '');
+  Compare(Home, 'error', '');
+  Compare(Home, 'overflow', 'FP5101: Integer overflow');
+  Compare(Home, 'division', 'FP5101: Integer division by zero');
+  Compare(Home, 'panic', 'FP5103: first failure');
+  Compare(Home, 'post', 'FP5104: Postcondition failed');
+  Compare(Home, 'infinity', 'FP5101: Float64 result is out of range');
+
+  // A bounded observation detects deletion of the discarded call.
+  for Image: string in ['original.exe', 'replaced.exe'] do
+    const Run: result of (Child.RunOutput, Child.IoError) := Child.RunWithOptions(
+      Harness.Join(Home, Image), ['wait'], Child.StartOptions(WorkingDirectory := Home),
+      Child.RunLimits(TimeoutMs := 500)
+    );
+    Assert.IsTrue(Run is Error(Child.IoError.Timeout));
+  end for;
+end procedure;
+
+end unit;
+

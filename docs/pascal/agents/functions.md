@@ -80,6 +80,14 @@ Use `where T: operator +;` for the built-in numeric family.
 
 Pass a function to defer work. Use `function(): result of (A, E)` to start work in a [task scope](../std/execution/tasks.md).
 
+## Pure functions
+
+Use [`pure function`](../language/functions/pure.md) on a declaration or function type when the result depends only on input values.
+Pass external inputs, such as a timestamp, as arguments. Keep captures immutable.
+An ordinary function variable loses the guarantee even if it holds a pure function.
+For `Arrays.Map`, `Filter` and `Fold`, pass the pure function directly or supply a checked inline function.
+Use `FP3076` to trace the rejected operation. Use `FP3077` to find an invalid declaration or writable parameter.
+
 ## Contracts
 
 Named routines declare `requires Expr;` preconditions first.

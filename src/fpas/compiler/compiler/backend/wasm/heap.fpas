@@ -1,0 +1,226 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler/wasm.md)
+
+unit Compiler.Backend.Wasm.Heap;
+
+uses Compiler.Backend.Code.Buffer as Buffer;
+uses Compiler.Backend.Wasm.Machine as M;
+uses Runtime.Memory as Mem;
+
+// Generate the shared page supplier. Its input is a checked positive, aligned byte count.
+// The two words before each payload hold capacity and the next free block.
+public procedure Supplier(Out: Mem.Address);
+begin
+  // Locals are the candidate address, previous block, end and page delta.
+  Buffer.Byte(Out, 1);
+  Buffer.Byte(Out, 4);
+  Buffer.Byte(Out, $7F);
+  M.Emit(Out, $23, 4);
+  M.Emit(Out, $21, 1);
+  M.Emit(Out, $20, 0);
+  M.I32(Out, 268435448);
+  Buffer.Byte(Out, $4B);
+  M.Guard(Out, 'allocation too large');
+  if M.Web then
+    // Keep buffers available for another file or image of the same size.
+    // Split a block with a page or more to spare only before growing the heap.
+    M.I32(Out, 268435448);
+    M.I32(Out, 65535);
+    M.Emit(Out, $23, 6);
+    M.Emit(Out, $20, 0);
+    Buffer.Byte(Out, $6A);
+    M.I32(Out, 8);
+    Buffer.Byte(Out, $6A);
+    M.Emit(Out, $23, 7);
+    Buffer.Byte(Out, $4B);
+    Buffer.Byte(Out, $1B);
+    M.Emit(Out, $21, 4);
+  end if;
+
+  Buffer.Byte(Out, $02);
+  Buffer.Byte(Out, $40);
+  Buffer.Byte(Out, $03);
+  Buffer.Byte(Out, $40);
+  M.Emit(Out, $20, 1);
+  Buffer.Byte(Out, $45);
+  M.Emit(Out, $0D, 1);
+  M.Emit(Out, $20, 1);
+  M.Access(Out, $28, 0);
+  M.Emit(Out, $20, 0);
+  if M.Web then
+    // Unsigned subtraction also rejects blocks smaller than the request.
+    Buffer.Byte(Out, $6B);
+    M.Emit(Out, $20, 4);
+    Buffer.Byte(Out, $4D);
+  else
+    Buffer.Byte(Out, $4F);
+  end if;
+
+  Buffer.Byte(Out, $04);
+  Buffer.Byte(Out, $40);
+  M.Emit(Out, $20, 2);
+  Buffer.Byte(Out, $04);
+  Buffer.Byte(Out, $40);
+  M.Emit(Out, $20, 2);
+  M.Emit(Out, $20, 1);
+  M.Access(Out, $28, 4);
+  M.Access(Out, $36, 4);
+  Buffer.Byte(Out, $05);
+  M.Emit(Out, $20, 1);
+  M.Access(Out, $28, 4);
+  M.Emit(Out, $24, 4);
+  Buffer.Byte(Out, $0B);
+  // Keep the unused part of a large buffer available. A small record must not
+  // consume the capacity of a whole image on every subsequent collection.
+  M.Emit(Out, $20, 1);
+  M.Access(Out, $28, 0);
+  M.Emit(Out, $20, 0);
+  Buffer.Byte(Out, $6B);
+  M.Emit(Out, $22, 3);
+  M.I32(Out, 65536);
+  Buffer.Byte(Out, $4F);
+  M.Emit(Out, $04, $40);
+  M.Emit(Out, $20, 1);
+  M.Emit(Out, $20, 0);
+  M.Access(Out, $36, 0);
+  M.Emit(Out, $20, 1);
+  M.Emit(Out, $20, 0);
+  Buffer.Byte(Out, $6A);
+  M.I32(Out, 8);
+  Buffer.Byte(Out, $6A);
+  M.Emit(Out, $22, 4);
+  M.Emit(Out, $20, 3);
+  M.I32(Out, 8);
+  Buffer.Byte(Out, $6B);
+  M.Access(Out, $36, 0);
+  M.Emit(Out, $20, 4);
+  M.Emit(Out, $23, 4);
+  M.Access(Out, $36, 4);
+  M.Emit(Out, $20, 4);
+  M.Emit(Out, $24, 4);
+  Buffer.Byte(Out, $0B);
+
+  M.Emit(Out, $20, 1);
+  M.I32(Out, 1073741824);
+  M.Access(Out, $36, 4);
+  M.Emit(Out, $20, 1);
+  M.I32(Out, 8);
+  Buffer.Byte(Out, $6A);
+  Buffer.Byte(Out, $0F);
+  Buffer.Byte(Out, $0B);
+  M.Emit(Out, $20, 1);
+  M.Emit(Out, $21, 2);
+  M.Emit(Out, $20, 1);
+  M.Access(Out, $28, 4);
+  M.Emit(Out, $21, 1);
+  M.Emit(Out, $0C, 0);
+  Buffer.Byte(Out, $0B);
+  Buffer.Byte(Out, $0B);
+
+  // The maximum is 4096 pages. Validate the entire reservation before committing it.
+  M.Emit(Out, $23, 6);
+  M.Emit(Out, $22, 1);
+  M.Emit(Out, $20, 0);
+  Buffer.Byte(Out, $6A);
+  M.I32(Out, 8);
+  Buffer.Byte(Out, $6A);
+  M.Emit(Out, $22, 3);
+  M.I32(Out, 268435456);
+  Buffer.Byte(Out, $4B);
+  M.Guard(Out, 'heap exhausted');
+  if M.Web then
+    M.Emit(Out, $20, 3);
+    M.Emit(Out, $23, 7);
+    Buffer.Byte(Out, $4B);
+    Buffer.Byte(Out, $04);
+    Buffer.Byte(Out, $40);
+    M.Emit(Out, $20, 0);
+    M.Emit(Out, $10, 5);
+    M.Emit(Out, $22, 4);
+    Buffer.Byte(Out, $45);
+    M.Guard(Out, 'heap exhausted');
+
+    // Publish a link only after the owner has committed the new region.
+    M.Emit(Out, $20, 1);
+    M.Emit(Out, $20, 4);
+    M.Access(Out, $36, 0);
+    M.Emit(Out, $20, 1);
+    M.I32(Out, $20000000);
+    M.Access(Out, $36, 4);
+    M.Emit(Out, $20, 4);
+    M.Access(Out, $28, 0);
+    M.Emit(Out, $24, 7);
+    M.Emit(Out, $20, 4);
+    M.Emit(Out, $22, 1);
+    M.Emit(Out, $20, 0);
+    Buffer.Byte(Out, $6A);
+    M.I32(Out, 8);
+    Buffer.Byte(Out, $6A);
+    M.Emit(Out, $21, 3);
+    Buffer.Byte(Out, $0B);
+  else
+    M.Emit(Out, $20, 3);
+    M.Emit(Out, $23, 7);
+    Buffer.Byte(Out, $4B);
+    Buffer.Byte(Out, $04);
+    Buffer.Byte(Out, $40);
+    M.Emit(Out, $20, 3);
+    M.Emit(Out, $23, 7);
+    Buffer.Byte(Out, $6B);
+    M.I32(Out, 65535);
+    Buffer.Byte(Out, $6A);
+    M.I32(Out, 16);
+    Buffer.Byte(Out, $76);
+    M.Emit(Out, $22, 4);
+    M.Emit(Out, $40, 0);
+    M.I32(Out, -1);
+    Buffer.Byte(Out, $46);
+    M.Guard(Out, 'memory.grow failed');
+    M.Emit(Out, $3F, 0);
+    M.I32(Out, 16);
+    Buffer.Byte(Out, $74);
+    M.Emit(Out, $24, 7);
+    Buffer.Byte(Out, $0B);
+  end if;
+
+  M.Emit(Out, $20, 3);
+  M.Emit(Out, $24, 6);
+  M.Emit(Out, $20, 1);
+  M.Emit(Out, $20, 0);
+  M.Access(Out, $36, 0);
+  M.Emit(Out, $20, 1);
+  M.I32(Out, 1073741824);
+  M.Access(Out, $36, 4);
+  M.Emit(Out, $20, 1);
+  M.I32(Out, 8);
+  Buffer.Byte(Out, $6A);
+  Buffer.Byte(Out, $0B);
+end procedure;
+
+// Return the i32 payload address in Local to the free list.
+public procedure Release(Out: Mem.Address; Local: int64);
+begin
+  M.Emit(Out, $20, Local);
+  M.I32(Out, 8);
+  Buffer.Byte(Out, $6B);
+  M.Emit(Out, $22, Local);
+  M.Emit(Out, $23, 6);
+  Buffer.Byte(Out, $4F);
+  M.Guard(Out, 'invalid free');
+  M.Emit(Out, $20, Local);
+  M.I32(Out, 7);
+  Buffer.Byte(Out, $71);
+  M.Guard(Out, 'unaligned free');
+  M.Emit(Out, $20, Local);
+  M.Access(Out, $28, 4);
+  M.I32(Out, 1073741824);
+  Buffer.Byte(Out, $49);
+  M.Guard(Out, 'block already free');
+  M.Emit(Out, $20, Local);
+  M.Emit(Out, $23, 4);
+  M.Access(Out, $36, 4);
+  M.Emit(Out, $20, Local);
+  M.Emit(Out, $24, 4);
+end procedure;
+
+end unit;
+

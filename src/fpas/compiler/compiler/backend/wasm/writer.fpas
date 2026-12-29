@@ -1,0 +1,611 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler/wasm.md)
+
+unit Compiler.Backend.Wasm.Writer;
+
+uses Compiler.Backend.Code.Buffer as Buffer;
+uses Compiler.Backend.Output as Output;
+uses Compiler.Backend.Verify.Entries as RuntimeEntries;
+uses Compiler.Backend.Wasm.Binary as Binary;
+uses Compiler.Backend.Wasm.Collections as Collections;
+uses Compiler.Backend.Wasm.Control as Control;
+uses Compiler.Backend.Wasm.Entries as Entries;
+uses Compiler.Backend.Wasm.Heap as Heap;
+uses Compiler.Backend.Wasm.Machine as M;
+uses Compiler.Backend.Wasm.Numbers as Numbers;
+uses Compiler.Backend.Wasm.Roots as Roots;
+uses Compiler.Backend.Wasm.Scalar as Scalar;
+uses Compiler.Backend.Wasm.Wasi.Command as Command;
+uses Compiler.Backend.Wasm.Wasi.Imports as Wasi;
+uses Compiler.Backend.Wasm.Web.Bindings as Browser;
+uses Compiler.Backend.Wasm.Web.Foreign as Foreign;
+uses Compiler.Ssa.Model as Ssa;
+uses Compiler.Ssa.ModuleVerify as Verify;
+uses Compiler.Ssa.Opcodes as Op;
+uses Compiler.Ssa.Passes.ArrayInit as ArrayInit;
+uses Compiler.Ssa.Passes.DeadCodeElimination as Dce;
+uses Compiler.Ssa.Passes.Exclusive as Exclusive;
+uses Compiler.Ssa.Passes.GlobalConstants as Constants;
+uses Compiler.Ssa.Pipeline as Pipeline;
+uses Compiler.Ssa.Program as Program;
+uses Runtime.Memory as Mem;
+
+type Selection = record
+  Order: array of uint64;
+  Functions: dict of uint64 to int64;
+end record;
+
+procedure AddRoot(var Selected: Selection; Id: uint64);
+begin
+  if not (Id in Selected.Functions) then
+    Selected.Functions[Id] := 4 + Selected.Order.Length();
+    Selected.Order := Selected.Order + [Id];
+  end if;
+end procedure;
+
+procedure IncludeRelease(Prog: Program.Module; var Selected: Selection; Id: uint64);
+begin
+  if Program.TypeKind(Prog, Id) <> Program.KindRecord then
+    return;
+  end if;
+  const Desc: Program.TypeDesc := Prog.Types[cast (Id - Program.FirstDescriptor) as int64];
+  if not Desc.Owns then
+    return;
+  end if;
+
+  if (Desc.Second <> Program.Absent) and (Desc.Second < cast Prog.Routines.Length() as uint64)
+    and not Prog.Routines[
+    cast Desc.Second as int64
+  ].Omitted
+  then
+    AddRoot(var Selected, Desc.Second);
+  end if;
+
+  for Field: uint64 in Desc.FieldTypes do
+    IncludeRelease(Prog, var Selected, Field);
+  end for;
+end procedure;
+
+function SelectRoutines(Prog: Program.Module): Selection;
+begin
+  var Selected: Selection := Selection(Order := [], Functions := [:]);
+  Wasi.BeginModule(Prog);
+  Foreign.Reset();
+  Browser.Callbacks := [];
+  Browser.Signatures := [];
+  Browser.Indices := [:];
+  M.Collector := -1;
+  AddRoot(var Selected, Prog.Entry);
+  if Wasi.Enabled() and (Wasi.Helper('Streams.Write') <> Program.Absent) then
+    AddRoot(var Selected, Wasi.Helper('Streams.Write'));
+  end if;
+
+  for Id: uint64 in Prog.ExportSlots do
+    AddRoot(var Selected, Id);
+  end for;
+
+  for Item: Program.Global in Prog.Globals do
+    // Resolve routine aliases only when read. Their targets can require another host.
+    const Init: Ssa.Graph := Prog.Routines[cast Item.Initializer as int64].Graph;
+    var Alias: boolean := Program.TypeKind(Prog, Item.TypeId) = Program.KindCallable;
+    for Block: Ssa.Block in Init.Blocks do
+      for Step: Ssa.Instruction in Block.Operations do
+        if not (Step.Kind in [Op.MakeClosure, Op.CopyValue, Op.Share]) then
+          Alias := false;
+        end if;
+      end for;
+    end for;
+
+    if not Alias then
+      AddRoot(var Selected, Item.Initializer);
+    end if;
+  end for;
+  var I: int64 := 0;
+  while I < Selected.Order.Length() do
+    const Graph: Ssa.Graph := Prog.Routines[cast Selected.Order[I] as int64].Graph;
+    if not Graph.Runtime then
+      for Kind: uint64 in Graph.ValueTypes do
+        if Numbers.Software(Kind) then
+          const Dispatch: int64 := Numbers.Dispatch(Prog);
+          if Dispatch >= 0 then
+            AddRoot(var Selected, cast Dispatch as uint64);
+          end if;
+
+          break;
+        end if;
+      end for;
+    end if;
+
+    for Block: Ssa.Block in Graph.Blocks do
+      for Step: Ssa.Instruction in Block.Operations do
+        if Wasi.Enabled() then
+          if Prog.Routines[cast Selected.Order[I] as int64].RuntimeDefault then
+            Wasi.Observe(Prog, Step);
+          end if;
+
+          if Step.Kind in [Op.HostCall, Op.Arguments] then
+            const Name: string := Wasi.Operation(Prog, Graph, Step);
+            const Adapter: uint64 := Wasi.Helper(Wasi.Adapter(Name));
+            if (Name in [
+              'fs.file_open',
+              'fs.file_open_under'
+            ]) and (Wasi.Helper('Files.Close') <> Program.Absent)
+            then
+              AddRoot(var Selected, Wasi.Helper('Files.Close'));
+            end if;
+
+            if Adapter <> Program.Absent then
+              AddRoot(var Selected, Adapter);
+            end if;
+          end if;
+        end if;
+
+        if Step.Kind in [Op.CleanupPush, Op.DropOwner] then
+          IncludeRelease(Prog, var Selected, Graph.Slots[cast Step.Aux0 as int64].TypeId);
+        end if;
+
+        if (M.Collector < 0) and Roots.Allocates(Graph, Step) then
+          const Id: int64 := Roots.Entry(Prog);
+          if Id >= 0 then
+            AddRoot(var Selected, cast Id as uint64);
+            M.Collector := Selected.Functions[cast Id as uint64];
+          end if;
+        end if;
+
+        if Collections.Operation(Graph, Step) <> 0 then
+          const Id: int64 := Collections.Dispatch(Prog);
+          if Id >= 0 then
+            AddRoot(var Selected, cast Id as uint64);
+          end if;
+        end if;
+
+        if M.Web and (Step.Kind = Op.CallC) then
+          Foreign.Observe(Graph, Step);
+        end if;
+
+        if M.Web and (Step.Kind = Op.CCallback) then
+          if not (Step.Aux0 in Browser.Indices) then
+            Browser.Indices[Step.Aux0] := Browser.Callbacks.Length();
+            Browser.Callbacks := Browser.Callbacks + [Step.Aux0];
+            Browser.Signatures := Browser.Signatures + [Step.Aux1];
+          end if;
+
+          AddRoot(var Selected, Step.Aux0);
+        elsif Step.Kind in [Op.Call, Op.MakeClosure, Op.RuntimeCallback] then
+          AddRoot(var Selected, Step.Aux0);
+        elsif Step.Kind in [Op.GlobalGet, Op.GlobalSet, Op.GlobalPlace] then
+          AddRoot(var Selected, Prog.Globals[cast Step.Aux0 as int64].Initializer);
+        elsif Step.Kind = Op.RunGraph then
+          for Node: Program.GraphNode in Prog.Graphs[cast Step.Aux0 as int64].Nodes do
+            AddRoot(var Selected, Node.Target);
+          end for;
+        end if;
+      end for;
+    end for;
+
+    I := I + 1;
+  end while;
+
+  Browser.Prefix := Browser.Fixed + Foreign.Count();
+  const Prefix: int64 := if M.Web then
+    Browser.Prefix
+  else
+    Wasi.Count()
+  end if;
+  if Prefix > 0 then
+    for Id: uint64 in Selected.Order do
+      Selected.Functions[Id] := Selected.Functions[Id] + Prefix;
+    end for;
+
+    if M.Collector >= 0 then
+      M.Collector := M.Collector + Prefix;
+    end if;
+  end if;
+
+  return Selected;
+end function;
+
+function Signature(Out: Mem.Address; Graph: Ssa.Graph): boolean;
+begin
+  if Graph.Blocks.Length() = 0 then
+    return false;
+  end if;
+
+  Buffer.Byte(Out, $60);
+  Binary.Index(Out, Graph.EntryTypes.Length());
+  for Kind: uint64 in Graph.EntryTypes do
+    if Scalar.ValueType(Kind) = 0 then
+      return false;
+    end if;
+
+    Buffer.Byte(Out, Scalar.ValueType(Kind));
+  end for;
+
+  if Graph.ResultType = Op.TypeVoid then
+    Binary.Index(Out, 0);
+  elsif Scalar.ValueType(Graph.ResultType) <> 0 then
+    Binary.Index(Out, 1);
+    Buffer.Byte(Out, Scalar.ValueType(Graph.ResultType));
+  else
+    return false;
+  end if;
+
+  return true;
+end function;
+
+procedure Global(Out: Mem.Address; TypeId: uint64; Value: int64);
+begin
+  Buffer.Byte(Out, TypeId);
+  Buffer.Byte(Out, 1);
+  if TypeId = $7F then
+    M.I32(Out, Value);
+  else
+    M.I64(Out, cast Value as uint64);
+  end if;
+
+  Buffer.Byte(Out, $0B);
+end procedure;
+
+function ModuleBytes(
+  Prog: Program.Module;
+  Image: Mem.Address;
+  Section: Mem.Address;
+  Body: Mem.Address;
+  Code: Mem.Address
+): string;
+begin
+  M.Collector := -1;
+  const Selected: Selection := SelectRoutines(Prog);
+  const Prefix: int64 := if M.Web then
+    Browser.Prefix
+  else
+    Wasi.Count()
+  end if;
+  Browser.Slots := Selected.Order.Length();
+  if Wasi.Enabled() and (Wasi.Helper('Streams.Write') = Program.Absent) then
+    return 'missing WASI stream adapter';
+  end if;
+  const PublicBase: int64 := Prefix + 4 + Selected.Order.Length();
+  const Count: int64 := PublicBase + Prog.ExportSlots.Length() + (if M.Web then
+    3 + Browser.Callbacks.Length()
+  else
+    0
+  end if);
+  const LibraryMode: boolean := Prog.ExportNames.Length() > 0;
+  M.Allocate := Prefix + 3;
+  Buffer.U32(Image, $6D736100);
+  Buffer.U32(Image, 1);
+  Binary.Index(Section, Count);
+  if M.Web then
+    Browser.Types(Section);
+  else
+    Wasi.Types(Section);
+  end if;
+
+  Entries.Signature(Section, 0, true);
+  Entries.Signature(Section, 0, true);
+  Entries.Signature(Section, 0, false);
+  Entries.Signature(Section, 1, true);
+  for Id: uint64 in Selected.Order do
+    if not Signature(Section, Prog.Routines[cast Id as int64].Graph) then
+      return 'unsupported function signature or pinned local';
+    end if;
+  end for;
+
+  for Id: uint64 in Prog.ExportSlots do
+    Entries.Signature(Section, Prog.Routines[cast Id as int64].Graph.ParameterCount, true);
+  end for;
+
+  if M.Web then
+    for I: int64 := 1 to 3 do
+      Entries.Signature(Section, 0, true);
+    end for;
+
+    Browser.CallbackTypes(Section);
+  end if;
+
+  Binary.Section(Image, 1, Section);
+  if M.Web then
+    Browser.Imports(Image, Section);
+  else
+    Wasi.Write(Image, Section);
+  end if;
+
+  Binary.Index(Section, Count - Prefix);
+  for I: int64 := Prefix to Count - 1 do
+    Binary.Index(Section, I);
+  end for;
+
+  Binary.Section(Image, 3, Section);
+  if not M.Web then
+    Binary.Index(Section, 1);
+    Buffer.Byte(Section, $70);
+    Binary.Index(Section, 0);
+    Binary.Index(Section, PublicBase);
+    Binary.Section(Image, 4, Section);
+  end if;
+
+  // Emit the bodies first so all static strings and diagnostic sites have addresses.
+  Binary.Index(Code, Count - Prefix);
+  if LibraryMode then
+    Buffer.Byte(Body, 0);
+    M.I32(Body, 0);
+    Buffer.Byte(Body, $0B);
+  else
+    Entries.Wrapper(Body, Selected.Functions, true, Prog.Entry, 0);
+  end if;
+
+  Binary.Sized(Code, Body);
+  Buffer.Byte(Body, 0);
+  M.Emit(Body, $23, 1);
+  Buffer.Byte(Body, $0B);
+  Binary.Sized(Code, Body);
+  if Wasi.Enabled() then
+    Command.Start(Body, Prefix, Selected.Functions[Wasi.Helper('Streams.Write')]);
+  else
+    Entries.Close(Body);
+  end if;
+
+  Binary.Sized(Code, Body);
+  Heap.Supplier(Body);
+  Binary.Sized(Code, Body);
+  for Id: uint64 in Selected.Order do
+    M.Routine := cast Id as int64;
+    if not Control.Emit(Body, Prog.Routines[cast Id as int64].Graph, Selected.Functions) then
+      return M.Site() + 'unsupported operation ' + M.Unsupported;
+    end if;
+
+    Binary.Sized(Code, Body);
+  end for;
+
+  for Id: uint64 in Prog.ExportSlots do
+    Entries.Wrapper(
+      Body,
+      Selected.Functions,
+      false,
+      Id,
+      Prog.Routines[cast Id as int64].Graph.ParameterCount
+    );
+    Binary.Sized(Code, Body);
+  end for;
+
+  if M.Web then
+    for Phase: int64 := 1 to 3 do
+      Browser.Dispatch(Body, Phase);
+      Binary.Sized(Code, Body);
+    end for;
+
+    for I: int64 := 0 to Browser.Callbacks.Length() - 1 do
+      Browser.Thunk(Body, Selected.Functions, I);
+      Binary.Sized(Code, Body);
+    end for;
+  end if;
+  const Pages: int64 := (M.StaticStart + cast Buffer.Length(M.Pool) as int64 + 65535) div 65536;
+  if M.StackStart >= M.StaticStart then
+    return 'global roots exceed the shadow stack';
+  end if;
+
+  if (Pages >= 4096) or Buffer.Failed(M.Pool) then
+    return 'static data exceeds the module limit';
+  end if;
+
+  if not M.Web then
+    Binary.Index(Section, 1);
+    Binary.Index(Section, 1);
+    Binary.Index(Section, Pages);
+    Binary.Index(Section, 4096);
+    Binary.Section(Image, 5, Section);
+  end if;
+
+  // One private, parameterless failure tag uses the shutdown signature.
+  Binary.Index(Section, 1);
+  Binary.Index(Section, 0);
+  Binary.Index(Section, Prefix + 2);
+  Binary.Section(Image, 13, Section);
+  Binary.Index(
+    Section, if M.Web then
+      M.Globals + 1
+    else
+      M.Globals
+    end if
+  );
+  var Slot: int64 := 0;
+  for Value: int64 in [0, 0, M.StackStart, 0, 0, 0, Pages * 65536, Pages * 65536, Pages * 65536] do
+    if M.Web and (Slot in [2, 6, 7, 8]) then
+      Buffer.Byte(Section, $7F);
+      Buffer.Byte(Section, 1);
+      M.Imported(
+        Section, if Slot = 2 then
+          3
+        elsif Slot = 7 then
+          5
+        else
+          4
+        end if
+      );
+      Buffer.Byte(Section, $0B);
+    else
+      Global(Section, $7F, Value);
+    end if;
+
+    Slot := Slot + 1;
+  end for;
+
+  if M.Web then
+    Global(Section, $7F, 0);
+  end if;
+
+  Binary.Section(Image, 6, Section);
+
+  Binary.Index(
+    Section, if M.Web then
+      6
+    elsif Wasi.Enabled() then
+      2
+    else
+      3 + Prog.ExportNames.Length()
+    end if
+  );
+  if M.Web then
+    Entries.ExportItem(Section, 'fpas_alloc', 0, M.Allocate);
+    Entries.ExportItem(Section, 'fpas_start', 0, Prefix);
+    Entries.ExportItem(Section, 'fpas_event', 0, PublicBase);
+    Entries.ExportItem(Section, 'fpas_frame', 0, PublicBase + 1);
+    Entries.ExportItem(Section, 'fpas_close', 0, PublicBase + 2);
+    Entries.ExportItem(Section, 'fpas_error', 0, Prefix + 1);
+  else
+    Entries.ExportItem(Section, 'memory', 2, 0);
+    if Wasi.Enabled() then
+      Entries.ExportItem(Section, '_start', 0, Prefix + 2);
+    else
+      Entries.ExportItem(Section, 'fpas_error', 0, 1);
+    end if;
+
+    if LibraryMode then
+      Entries.ExportItem(Section, 'fpas_close', 0, 2);
+      for I: int64 := 0 to Prog.ExportNames.Length() - 1 do
+        Entries.ExportItem(Section, Prog.ExportNames[I], 0, PublicBase + I);
+      end for;
+    elsif not Wasi.Enabled() then
+      Entries.ExportItem(Section, 'fpas_main', 0, 0);
+    end if;
+  end if;
+
+  Binary.Section(Image, 7, Section);
+  Binary.Index(Section, 1);
+  Binary.Index(Section, 0);
+  if M.Web then
+    M.Imported(Section, 2);
+  else
+    M.I32(Section, Prefix + 4);
+  end if;
+
+  Buffer.Byte(Section, $0B);
+  Binary.Index(
+    Section, Selected.Order.Length() + (if M.Web then
+      Browser.Callbacks.Length()
+    else
+      0
+    end if)
+  );
+  for I: int64 := Prefix + 4 to PublicBase - 1 do
+    Binary.Index(Section, I);
+  end for;
+
+  if M.Web then
+    for I: int64 := 0 to Browser.Callbacks.Length() - 1 do
+      Binary.Index(Section, PublicBase + 3 + I);
+    end for;
+  end if;
+
+  Binary.Section(Image, 9, Section);
+  Binary.Section(Image, 10, Code);
+  Binary.Index(Section, 1);
+  Binary.Index(Section, 0);
+  if M.Web then
+    M.Imported(Section, 1);
+  else
+    M.I32(Section, M.StaticStart);
+  end if;
+
+  Buffer.Byte(Section, $0B);
+  Binary.Sized(Section, M.Pool);
+  Binary.Section(Image, 11, Section);
+  if M.Web then
+    Browser.Layout(Image, Section, Pages);
+  end if;
+
+  Buffer.Byte(Image, 0);
+  Binary.Index(Image, 21);
+  Binary.Index(Image, 8);
+  if Buffer.Failed(Image) then
+    return 'module exceeds the output buffer limit';
+  end if;
+
+  Output.AppendOwner(Image, Prog.Owner);
+  return if Buffer.Failed(Image) then
+    'module exceeds the output buffer limit'
+  else
+    ''
+  end if;
+end function;
+
+// Emit WebAssembly module Prog to Path. Return an empty string on success or
+// the verification, subset or output error. No native runtime member participates.
+public function Write(Prog: Program.Module; Path: string): string;
+requires Path <> '';
+begin
+  var Issue: string := Verify.Check(Prog);
+  if Issue = '' then
+    Issue := RuntimeEntries.Check(Prog);
+  end if;
+
+  if Issue <> '' then
+    return 'intermediate verification failed: ' + Issue;
+  end if;
+
+  var Prepared: Program.Module := Prog;
+  if Prog.Optimize then
+    Prepared := Constants.Optimize(Prog);
+  end if;
+
+  // Preallocate counted scalar arrays in both profiles. Repeated concatenation
+  // can exhaust the bounded WASM heap even when the final array fits.
+  var Changed: boolean := Prog.Optimize;
+  for Id: uint64 in SelectRoutines(Prepared).Order do
+    const I: int64 := cast Id as int64;
+    var Graph: Ssa.Graph := Prepared.Routines[I].Graph;
+    if Graph.Blocks.Length() = 0 then
+      continue;
+    end if;
+    var Initialized: boolean := false;
+    Graph := ArrayInit.Optimize(Graph, var Initialized, false);
+    if Prog.Optimize then
+      Graph := Pipeline.RunEarly(Prepared, Graph, Id);
+      if M.WritesBytes(Prepared, Graph) then
+        Graph := Exclusive.OptimizeSingle(Prepared, Graph);
+      end if;
+    elsif Initialized then
+      Graph := Dce.Optimize(Graph);
+    end if;
+
+    if Prog.Optimize or Initialized then
+      Prepared.Routines[I].Graph := Graph;
+      Changed := true;
+    end if;
+  end for;
+
+  if Changed then
+    Issue := Verify.Check(Prepared);
+    if Issue <> '' then
+      return 'optimized SSA verification failed: ' + Issue;
+    end if;
+  end if;
+
+  const Image: Mem.Address := Buffer.Create();
+  const Section: Mem.Address := Buffer.Create();
+  const Body: Mem.Address := Buffer.Create();
+  const Code: Mem.Address := Buffer.Create();
+  const Data: Mem.Address := Buffer.Create();
+  if (Code = Mem.NullAddress) or (Data = Mem.NullAddress) or (Image = Mem.NullAddress) or (Section =
+    Mem.NullAddress) or (Body = Mem.NullAddress)
+  then
+    Issue := 'cannot allocate WebAssembly buffers';
+  else
+    M.Start(Prepared, Data);
+    Issue := ModuleBytes(Prepared, Image, Section, Body, Code);
+    M.Finish();
+    if Issue = '' then
+      Issue := Output.Write(Path, Image);
+    end if;
+  end if;
+
+  Buffer.Release(Data);
+  Buffer.Release(Code);
+  Buffer.Release(Body);
+  Buffer.Release(Section);
+  Buffer.Release(Image);
+  return Issue;
+end function;
+
+end unit;
+

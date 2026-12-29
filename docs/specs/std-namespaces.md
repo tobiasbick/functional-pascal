@@ -173,6 +173,7 @@ The public catalogue is the `exports` list in
 | `Std.Time.Zones` | UTC offsets, named and local time zone rules, and RFC 3339 timestamps |
 | `Std.Ui.Tui` | Terminal row drawing, styling and display-cell measurement |
 | [`Std.Ui.Window`](../pascal/std/ui/window.md) | Native windows, display modes and input for a caller-owned event loop |
+| [`Std.Ui.Window.Web`](../pascal/program-structure/compiler/web.md) | Access the browser entry and CUI bridge |
 | [`Std.Ui.Tui.Editor`](../pascal/std/ui/tui/editor.md) | Text editing, cursor movement and selection in terminal fields |
 | `Std.Ui.Tui.Views` | Declarative terminal views and layout options |
 | `Std.Ui.Tui.Frames` | Cell rendering, frame presentation, and visible control routing |
@@ -181,7 +182,7 @@ The public catalogue is the `exports` list in
 | `Std.Ui.Mvu` | Model updates, message delivery, and the lifetime of deferred work |
 | `Std.Ui.Mvu.Composition` | Map child commands, subscriptions, and focus into a parent session |
 | `Std.Ui.Mvu.Runner` | Run MVU jobs and subscriptions in a task scope |
-| `Std.Ui.Gui` | Host a desktop MVU session in a CUI window |
+| `Std.Ui.Gui` | Host an MVU session on the desktop or in a browser |
 | `Std.Ui.Gui.Desktop` | Describe menus, tabs, property groups, log lines and desktop commands |
 | `Std.Ui.Gui.Editors` | Describe curves, gradients, clips, tracks and timelines |
 | `Std.Ui.Gui.Events` | Desktop window event subscriptions and timers |
@@ -193,6 +194,7 @@ The public catalogue is the `exports` list in
 | `Std.Ui.Gui.Instruments` | Readouts, dot charts, editable timelines and dot displays. |
 | `Std.Ui.Gui.Developer` | Traces, graphs, diagnostics, editors, schedules and shortcuts |
 | `Std.Ui.Gui.Files` | File controls, project trees and command input |
+| [`Std.Ui.Gui.Files.Web`](../pascal/std/ui/gui/browser-files.md) | Read selected files and request browser exports |
 | `Std.Ui.Gui.Audio` | Knobs, faders, level meters and mixer tours |
 | `Std.Ui.Gui.Motion` | Text effects, spotlights, loaders, dock, tiles, playback, waveforms and tabs |
 | `Std.Ui.Gui.Code` | Code block settings, JSON documents and selection results |

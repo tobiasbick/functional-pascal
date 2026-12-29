@@ -3,7 +3,6 @@
 unit Compiler.Semantic.Flow.Effects.Graphs;
 
 uses Std.Collections.ArrayList as ArrayList;
-uses Std.Collections.Arrays as Arrays;
 uses Std.Collections.LinkedHashMap as Maps;
 uses Std.Text.Builder as Builder;
 uses Std.Text.Format as Format;
@@ -66,7 +65,7 @@ begin
   var Child: int64 := Syntax.Read(Tree, Lib.NodeId).FirstChild;
   while Child >= 0 do
     const Group: Nodes.Node := Syntax.Read(Tree, Child);
-    if (Group.Name = TargetInfo.OperatingSystem()) and (Group.FirstChild >= 0)
+    if (Group.Name = TargetInfo.Current().Os) and (Group.FirstChild >= 0)
       and (Group.FirstChild = Group.LastChild)
     then
       return TargetInfo.WorkerMathImport(
@@ -369,12 +368,13 @@ begin
   );
 end function;
 
-// Return a shortest path from Owner to any node in Targets along Dependencies, or an empty
-// array when no target is reachable. Ties are broken by ascending symbol ID.
+// Return a shortest path from Owner to Targets, or an empty array if none exists.
+// Visit Dependencies in reference order and keep only edges in the proof graph Callers.
 public function FindShortestPath(
   Owner: int64;
   Targets: FlagSet;
-  Dependencies: EdgeMap
+  Dependencies: EdgeMap;
+  Callers: EdgeMap
 ): array of int64;
 begin
   if Maps.Contains(Targets, Owner) then
@@ -392,20 +392,18 @@ begin
     Slot := Slot + 1;
     case Maps.TryGet(Dependencies, Id) of
       when Some(const Neighbors: dict of int64 to boolean):
-        var Ordered: ArrayList.Buffer of int64 := ArrayList.Empty();
         for Next: int64 in Neighbors do
-          if not Maps.Contains(Parent, Next) then
-            ArrayList.Append(var Ordered, Next);
+          if Maps.Contains(Parent, Next) then
+            continue;
           end if;
-        end for;
 
-        const Sorted: array of int64 := Arrays.SortBy(
-          ArrayList.Finish(Ordered),
-          function(Left: int64; Right: int64): boolean begin
-            return Left < Right;
-          end function
-        );
-        for Next: int64 in Sorted do
+          case Maps.TryGet(Callers, Next) of
+            when Some(const Verified: dict of int64 to boolean) if Id in Verified:
+              null;
+            when Some(_), None:
+              continue;
+          end case;
+
           Maps.Set(var Parent, Next, Id);
           if Maps.Contains(Targets, Next) then
             Found := Next;

@@ -4,6 +4,7 @@ unit Std.Ui.Gui.Capture.Native;
 
 uses Std.Interop.C as C;
 uses Std.Ui.Gui.Capture as Cap;
+uses Std.Ui.Gui.Host.Core as Core;
 uses Std.Ui.Gui.Host.Cui as Raw;
 
 library Cui 'cui';
@@ -56,7 +57,7 @@ public function Avatar(
   Ui: Raw.Context;
   Id: cpointer of C.Char;
   Name: cpointer of C.Char;
-  var Image: uint64;
+  var Image: Core.NativeWord;
   Size: float32
 ): int32 external Cui name 'cui_avatar_upload';
 

@@ -1,0 +1,49 @@
+// [Documentation](../../../../docs/pascal/program-structure/compiler/wasi.md)
+
+program Services;
+
+uses Std.Crypto.Random as Crypto;
+uses Std.Io.Fs as Fs;
+uses Std.Process as P;
+uses Std.Time as Time;
+
+begin
+  if P.Platform() <> 'wasi' then
+    panic('platform');
+  end if;
+
+  if (P.Arguments().Length() > 0) and (P.Arguments()[0] = 'invalid') then
+    if not (P.Environment('FPAS_TEST') is Error(Fs.IoError.InvalidText)) then
+      panic('invalid environment text');
+    end if;
+  elsif P.Environment('FPAS_TEST').Unwrap() <> 'Grüße' then
+    panic('env');
+  end if;
+
+  if not (P.Environment('FPAS_ABSENT') is Error(Fs.IoError.NotFound)) then
+    panic('missing');
+  end if;
+
+  if not (P.Environment('=') is Error(Fs.IoError.InvalidText)) then
+    panic('invalid');
+  end if;
+
+  const Millis: uint64 := Time.MonotonicMilliseconds().Unwrap();
+  const T: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  if (Millis > T div 1000000) or (Time.MonotonicNanoseconds().Unwrap() < T)
+    or (Time.Now().Unwrap().Seconds <= 0)
+  then
+    panic('clock');
+  end if;
+
+  if (P.Arguments().Length() = 0) or (P.Arguments()[0] <> 'fail') then
+    if Crypto.RandomBytes(16).Unwrap().Length() <> 16 then
+      panic('random');
+    end if;
+  elsif not (Crypto.RandomBytes(16) is Error(Crypto.RandomError.Unavailable)) then
+    panic('random failure');
+  end if;
+end;
+
+end program;
+

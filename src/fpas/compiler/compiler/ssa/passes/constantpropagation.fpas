@@ -4,8 +4,10 @@ unit Compiler.Ssa.Passes.ConstantPropagation;
 
 uses Compiler.Ssa.Model as Ssa;
 uses Compiler.Ssa.Opcodes as Op;
+uses Compiler.Ssa.Passes.ConstantCalls as Calls;
 uses Compiler.Ssa.Passes.ConstantEvaluation as Evaluation;
 uses Compiler.Ssa.Passes.Simplify as Simplify;
+uses Compiler.Ssa.Program as Program;
 uses Compiler.Ssa.Scratch as Scratch;
 uses Runtime.Memory as Mem;
 
@@ -21,74 +23,6 @@ type Analysis = record
   public WorkBlock: Mem.Address;
   public WorkPos: Mem.Address;
 end record;
-
-function GetFact(FactKind: Mem.Address; FactBits: Mem.Address; Id: int64): Evaluation.Fact;
-begin
-  return Evaluation.Fact(
-    Kind := Mem.LoadU8(FactKind, cast Id as uint64),
-    Bits := Scratch.GetU64(FactBits, Id)
-  );
-end function;
-
-function Evaluate(
-  Graph: Ssa.Graph;
-  Step: Ssa.Instruction;
-  FactKind: Mem.Address;
-  FactBits: Mem.Address
-): Evaluation.Fact;
-begin
-  const DestType: uint64 := Graph.ValueTypes[Step.Destination];
-  if (Step.Kind = Op.ConstBits) or ((Step.Kind = Op.LoadConst) and Step.HasBits) then
-    if Op.IsUnboxedScalar(DestType) then
-      return Evaluation.Fact(
-        Kind := Evaluation.FactKnown,
-        Bits := Evaluation.Normalize(DestType, Step.Bits)
-      );
-    end if;
-
-    return Evaluation.Fact(Kind := Evaluation.FactVarying);
-  end if;
-
-  if Step.Kind in [Op.CopyValue, Op.BoolNot, Op.BitNot, Op.Convert] then
-    const Input: Evaluation.Fact := GetFact(FactKind, FactBits, Step.Inputs[0]);
-    if (Step.Kind = Op.CopyValue) or (Input.Kind <> Evaluation.FactKnown) then
-      return Input;
-    elsif Step.Kind = Op.BoolNot then
-      return Evaluation.Fact(Kind := Evaluation.FactKnown, Bits := Input.Bits xor cast 1 as uint64);
-    elsif Step.Kind = Op.Convert then
-      return Evaluation.Convert(Graph.ValueTypes[Step.Inputs[0]], DestType, Input.Bits);
-    end if;
-
-    return if Op.IsMachineInt(DestType) then
-      Evaluation.Fact(
-        Kind := Evaluation.FactKnown,
-        Bits := Evaluation.Normalize(DestType, not Input.Bits)
-      )
-    else
-      Evaluation.Fact(Kind := Evaluation.FactVarying)
-    end if;
-  end if;
-
-  if (Step.Kind <> Op.Compare) and not Evaluation.IsBinary(Step.Kind) then
-    return Evaluation.Fact(Kind := Evaluation.FactVarying);
-  end if;
-
-  const Left: Evaluation.Fact := GetFact(FactKind, FactBits, Step.Inputs[0]);
-  const Right: Evaluation.Fact := GetFact(FactKind, FactBits, Step.Inputs[1]);
-  if (Left.Kind = Evaluation.FactVarying) or (Right.Kind = Evaluation.FactVarying) then
-    return Evaluation.Fact(Kind := Evaluation.FactVarying);
-  elsif (Left.Kind = Evaluation.FactUnknown) or (Right.Kind = Evaluation.FactUnknown) then
-    return Evaluation.Fact();
-  end if;
-
-  if Step.Kind = Op.Compare then
-    return Evaluation.Compare(
-      Step.Aux0, Graph.ValueTypes[Step.Inputs[0]], Left.Bits, Right.Bits
-    );
-  end if;
-
-  return Evaluation.Binary(Step.Kind, DestType, Left.Bits, Right.Bits);
-end function;
 
 procedure BumpUse(UseCount: Mem.Address; Id: int64; var Total: int64);
 begin
@@ -219,7 +153,7 @@ end procedure;
 
 procedure Merge(State: Analysis; Id: int64; Incoming: Evaluation.Fact);
 begin
-  const Old: Evaluation.Fact := GetFact(State.FactKind, State.FactBits, Id);
+  const Old: Evaluation.Fact := Evaluation.GetFact(State.FactKind, State.FactBits, Id);
   if (Incoming.Kind = Evaluation.FactUnknown) or (Old.Kind = Evaluation.FactVarying)
     or ((Old.Kind = Incoming.Kind) and (Old.Bits = Incoming.Bits))
   then
@@ -244,7 +178,11 @@ procedure Transfer(Graph: Ssa.Graph; State: Analysis; Body: Ssa.Block);
 begin
   for I: int64 := 0 to Body.Edges.Length() - 1 do
     if Body.Terminator = Op.TermBranch then
-      const Condition: Evaluation.Fact := GetFact(State.FactKind, State.FactBits, Body.Operand);
+      const Condition: Evaluation.Fact := Evaluation.GetFact(
+        State.FactKind,
+        State.FactBits,
+        Body.Operand
+      );
       if (Condition.Kind = Evaluation.FactUnknown) or ((Condition.Kind = Evaluation.FactKnown)
         and ((Condition.Bits <> cast 0 as uint64) <> (I = 0)))
       then
@@ -255,13 +193,17 @@ begin
     Activate(State, Edge.Target);
     const Params: array of int64 := Graph.Blocks[Edge.Target].Parameters;
     for P: int64 := 0 to Params.Length() - 1 do
-      const Incoming: Evaluation.Fact := GetFact(State.FactKind, State.FactBits, Edge.Arguments[P]);
+      const Incoming: Evaluation.Fact := Evaluation.GetFact(
+        State.FactKind,
+        State.FactBits,
+        Edge.Arguments[P]
+      );
       Merge(State, Params[P], Incoming);
     end for;
   end for;
 end procedure;
 
-procedure RunAnalysis(Graph: Ssa.Graph; State: Analysis);
+procedure RunAnalysis(Graph: Ssa.Graph; State: Analysis; Routines: array of Program.Routine);
 begin
   Activate(State, 0);
   const Dynamic: Evaluation.Fact := Evaluation.Fact(Kind := Evaluation.FactVarying);
@@ -280,7 +222,11 @@ begin
       else
         const Step: Ssa.Instruction := Body.Operations[Pos];
         if Step.Destination >= 0 then
-          const Value: Evaluation.Fact := Evaluate(Graph, Step, State.FactKind, State.FactBits);
+          const Value: Evaluation.Fact := if Step.Kind = Op.Call then
+            Calls.Evaluate(Routines, Step, State.FactKind, State.FactBits)
+          else
+            Evaluation.StepResult(Graph, Step, State.FactKind, State.FactBits)
+          end if;
           Merge(State, Step.Destination, Value);
         end if;
       end if;
@@ -331,7 +277,11 @@ function Foldable(State: Analysis; Types: array of uint64; Step: Ssa.Instruction
 begin
   return (Step.Destination >= 0) and (Step.Kind <> Op.ConstBits)
     and Op.IsUnboxedScalar(Types[Step.Destination])
-    and (GetFact(State.FactKind, State.FactBits, Step.Destination).Kind = Evaluation.FactKnown);
+    and (Evaluation.GetFact(
+    State.FactKind,
+    State.FactBits,
+    Step.Destination
+  ).Kind = Evaluation.FactKnown);
 end function;
 
 // A block can have many known values. Build a single replacement array after the first hit.
@@ -362,11 +312,15 @@ end function;
 
 // Propagate scalar constants along executable edges of a verified Graph, reporting whether any
 // block changed. Preserves observable traps, trace positions, and scheduler polls.
-public function OptimizeTracked(Graph: Ssa.Graph; var Modified: boolean): Ssa.Graph;
+function OptimizeCore(
+  Graph: Ssa.Graph;
+  Routines: array of Program.Routine;
+  var Modified: boolean
+): Ssa.Graph;
 requires Graph.Blocks.Length() > 0;
 begin
   const State: Analysis := IndexUses(Graph);
-  RunAnalysis(Graph, State);
+  RunAnalysis(Graph, State, Routines);
   var Output: Ssa.Graph := Graph;
   var AnyChanged: boolean := false;
   var Pruned: boolean := false;
@@ -382,7 +336,11 @@ begin
     end for;
 
     if Body.Terminator = Op.TermBranch then
-      const Condition: Evaluation.Fact := GetFact(State.FactKind, State.FactBits, Body.Operand);
+      const Condition: Evaluation.Fact := Evaluation.GetFact(
+        State.FactKind,
+        State.FactBits,
+        Body.Operand
+      );
       if Condition.Kind = Evaluation.FactKnown then
         const Arm: int64 := if Condition.Bits = cast 0 as uint64 then
           1
@@ -410,6 +368,22 @@ begin
   end if;
 
   return Output;
+end function;
+
+// Propagate constants through verified Graph using the available bodies in Routines.
+// Keep calls without a bounded, successful evaluation at their original positions.
+public function OptimizeCalls(Graph: Ssa.Graph; Routines: array of Program.Routine): Ssa.Graph;
+requires Graph.Blocks.Length() > 0;
+begin
+  var Modified: boolean := false;
+  return OptimizeCore(Graph, Routines, var Modified);
+end function;
+
+// Return the locally folded Graph and set Modified if any block changed.
+public function OptimizeTracked(Graph: Ssa.Graph; var Modified: boolean): Ssa.Graph;
+requires Graph.Blocks.Length() > 0;
+begin
+  return OptimizeCore(Graph, [], var Modified);
 end function;
 
 // Run SCCP on verified Graph and fold known scalar constants and branches.

@@ -10,6 +10,7 @@ uses Compiler.Semantic.Model as Semantics;
 uses Compiler.Source.Diagnostics as Diagnostics;
 uses Compiler.Source.Files.Fingerprints as Fingerprints;
 uses Compiler.Source.Files.Inputs as Inputs;
+uses Compiler.Source.Target as TargetInfo;
 uses Compiler.Source.Wire.Diagnostics as CacheProblems;
 uses Compiler.Source.Wire.Stream as Wire;
 uses Compiler.Workspace.Cache as Artifacts;
@@ -157,10 +158,14 @@ begin
   var ToolKey: string := '';
   if Cache.Directory <> '' then
     Location := Artifacts.LocationFor(
-      Cache.Directory, Owner, '.check-1-' + Diagnostics.FormatDecimal(MaxErrors) +
+      Cache.Directory, Owner, Cache.Qualifier + '.check-1-' + Diagnostics.FormatDecimal(MaxErrors) +
         Artifacts.SelectionSuffix(Sources.SelectedRoot)
     );
     ToolKey := Cache.Tool + '|' + Core.StandardLibraryRoot();
+    for Name: string in TargetInfo.ExportNames do
+      ToolKey := ToolKey + #0 + Name;
+    end for;
+
     case Load(Location, Owner, ToolKey) of
       when Some(const Cached: Report.Summary):
         return Cached;

@@ -1,0 +1,86 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler/wasi.md)
+
+unit Tests.Fpas.Compiler.Conformance.Build.WasmCommand;
+
+uses Std.Io.Fs.File as File;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+function Has(Data: array of uint8; Name: string): boolean;
+begin
+  const Key: array of uint8 := Name.ToUtf8Bytes();
+  for I: int64 := 0 to Data.Length() - Key.Length() do
+    var J: int64 := 0;
+    while (J < Key.Length()) and (Data[I + J] = Key[J]) do
+      J := J + 1;
+    end while;
+
+    if J = Key.Length() then
+      return true;
+    end if;
+  end for;
+
+  return false;
+end function;
+
+@Test.Fact
+procedure WasmCommandSwitchesTargetAtOneOutput();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Root: string := Work.Directory;
+  Harness.Write(
+    Root, 'main.fpas',
+    'program Demo; uses Std.Process as P;'#10
+    'begin if P.Platform() = '''' then panic(''platform''); end if; end; end program;'
+  );
+  const Path: string := Harness.Join(Root, 'main.wasm');
+  for Target: string in ['wasi-wasm32', 'freestanding-wasm32', 'wasi-wasm32'] do
+    const Args: array of string := ['build', '--target', Target, 'main.fpas', 'main.wasm'];
+    discard Harness.Compiler(Root, Args, 0);
+    const Data: array of uint8 := File.ReadBytes(Path).Unwrap();
+    const Command: boolean := Target = 'wasi-wasm32';
+    Assert.Equal(Command, Has(Data, 'wasi_snapshot_preview1'));
+    Assert.Equal(Command, Has(Data, '_start'));
+    Assert.Equal(not Command, Has(Data, 'fpas_main'));
+    Assert.IsTrue(Has(Data, 'memory'));
+    Assert.IsTrue(not Has(Data, 'path_open'));
+    Assert.IsTrue(not Has(Data, 'args_get'));
+    discard Harness.Compiler(Root, Args, 0);
+    Assert.Equal(Data, File.ReadBytes(Path).Unwrap());
+  end for;
+end procedure;
+
+@Test.Fact
+procedure WasmCommandImportsOnlyReachableServices();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Root: string := Work.Directory;
+  Harness.Write(
+    Root, 'main.fpas',
+    'program Demo; uses Std.Console as C; uses Std.Process as P;'#10
+    'begin C.WriteLn(P.Arguments().Length()); P.SetExitCode(37); end; end program;'
+  );
+  const Args: array of string := ['--target', 'wasi-wasm32', 'main.fpas'];
+  discard Harness.Compiler(Root, ['check'] + Args, 0);
+  discard Harness.Compiler(Root, ['build', '--release'] + Args, 0);
+  const Data: array of uint8 := File.ReadBytes(Harness.Join(Root, 'main.wasm')).Unwrap();
+  for Name: string in ['args_sizes_get', 'args_get', 'fd_write', 'proc_exit', '_start'] do
+    Assert.IsTrue(Has(Data, Name));
+  end for;
+
+  for Name: string in [
+    'fd_read',
+    'fd_close',
+    'path_open',
+    'clock_time_get',
+    'environ_get',
+    'random_get'
+  ] do
+    Assert.IsTrue(not Has(Data, Name));
+  end for;
+end procedure;
+
+end unit;
+

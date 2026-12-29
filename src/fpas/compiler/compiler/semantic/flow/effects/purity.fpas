@@ -22,8 +22,12 @@ public type Facts = record
   public Forbidden: Graphs.FlagSet;
   // Direct reasons specific to purity, including calls across unit boundaries.
   public Reasons: Graphs.LabelMap;
+  // Mutable global responsible for the first rejected read in a body.
+  public GlobalReads: Maps.Table of (int64, int64);
   // Edges from a caller to its explicit and implicit dependencies.
   public Dependencies: Graphs.EdgeMap;
+  // Reverse edges that carry effects for pure calls.
+  public Callers: Graphs.EdgeMap;
   // Declaration that owns each concrete generic instance.
   public TemplateOfNode: Maps.Table of (int64, int64);
 end record;
@@ -36,7 +40,7 @@ end function;
 
 // Check whether Id belongs to the admitted pure value domain.
 // Returns an empty string when admitted, or a short reason describing the exclusion.
-function TypeExclusion(
+public function TypeExclusion(
   State: Model.WorkspaceSemantics;
   Id: int64;
   AllowGeneric: boolean;
@@ -122,7 +126,7 @@ begin
   return '';
 end function;
 
-function FormatPath(State: Model.WorkspaceSemantics; Path: array of int64): string;
+function FormatPath(State: Model.WorkspaceSemantics; Path: array of int64; Data: Facts): string;
 begin
   if Path.Length() <= 1 then
     return '';
@@ -130,8 +134,19 @@ begin
 
   var Parts: array of string := [];
   for Id: int64 in Path do
-    if Id < State.SymbolCount then
-      Parts := Parts + [Model.SymbolAt(State, Id).Name];
+    const SymbolId: int64 := case Maps.TryGet(Data.TemplateOfNode, Id) of
+      when Some(const Template: int64): Template;
+      when None: Id;
+    end case;
+    if SymbolId < State.SymbolCount then
+      const Name: string := Model.SymbolAt(State, SymbolId).Name;
+      Parts := Parts + [
+        if Name in ['', 'function', 'procedure'] then
+          '<closure>'
+        else
+          Name
+        end if
+      ];
     else
       Parts := Parts + ['<instance>'];
     end if;
@@ -177,7 +192,12 @@ procedure ReportEffect(
   Data: Facts
 );
 begin
-  const Path: array of int64 := Graphs.FindShortestPath(Id, Data.Roots, Data.Dependencies);
+  const Path: array of int64 := Graphs.FindShortestPath(
+    Id,
+    Data.Roots,
+    Data.Dependencies,
+    Data.Callers
+  );
   const Culprit: int64 := if Path.Length() > 0 then
     Path[Path.Length() - 1]
   else
@@ -192,32 +212,77 @@ begin
   else
     Sym.Name
   end if;
+  const Index: int64 := Item.Problems.Length();
   Report(
     var Item, Sym.NameSpan, 'Pure function ' + Name + ' has a forbidden effect: ' +
-      Reason + FormatPath(State, Path)
+      Reason + FormatPath(State, Path, Data)
   );
+  if Index = Item.Problems.Length() then
+    return;
+  end if;
+
+  case Maps.TryGet(Data.GlobalReads, Culprit) of
+    when Some(const GlobalId: int64):
+      const Binding: Model.Symbol := Model.SymbolAt(State, GlobalId);
+      const File: Directives.Document := State.Units[Binding.OwnerUnit].Source.Document;
+      Item.Problems[Index].Related := [
+        Diagnostics.RelatedLocation(
+          Message := 'The mutable global ' + Binding.Name + ' is declared here.',
+          Source := Diagnostics.Locate(File.Path, File.Text, Binding.NameSpan.StartByte)
+        )
+      ];
+      Item.Problems[Index].Help := 'Pass the value as an argument to the pure function.';
+    when None:
+      if 'requires a pure callback' in Reason then
+        Item.Problems[
+          Index
+        ].Help := 'Pass a checked pure function or an inline function with immutable captures.';
+      end if;
+  end case;
 end procedure;
 
-// Check the fully substituted type arguments of Sym once per concrete generic instance.
-public procedure CheckInstance(
-  var State: Model.WorkspaceSemantics;
-  Sym: Model.Symbol;
-  Arguments: dict of int64 to int64
-);
+// Return the first exclusion in the concrete Arguments of an instance in State.
+// Cache completed checks by concrete type. Each check has its own cycle guard.
+public function InstanceExclusion(
+  State: Model.WorkspaceSemantics;
+  Arguments: dict of int64 to int64;
+  var Checked: Maps.Table of (int64, string)
+): string;
 begin
-  var Seen: dict of int64 to boolean := [:];
   for Param: int64 in Arguments do
-    const Bad: string := TypeExclusion(State, Arguments[Param], false, var Seen);
+    const Id: int64 := Arguments[Param];
+    var Bad: string := '';
+    case Maps.TryGet(Checked, Id) of
+      when Some(const Previous: string):
+        Bad := Previous;
+      when None:
+        var Seen: dict of int64 to boolean := [:];
+        Bad := TypeExclusion(State, Id, false, var Seen);
+        Maps.Set(var Checked, Id, Bad);
+    end case;
+
     if Bad <> '' then
-      var UnitData: Model.UnitSemantics := State.Units[Sym.OwnerUnit];
-      Report(
-        var UnitData, Sym.NameSpan, 'Pure function ' + Sym.Name +
-          ' instantiated with unsupported type (' + Bad + ')'
-      );
-      State.Units[Sym.OwnerUnit] := UnitData;
-      return;
+      return Bad;
     end if;
   end for;
+
+  return '';
+end function;
+
+// Reject the pure instance of Sym in State with the supplied exclusion Reason.
+public procedure RejectInstance(
+  var State: Model.WorkspaceSemantics;
+  Sym: Model.Symbol;
+  Reason: string
+);
+requires Sym.IsPure and (Reason <> '');
+begin
+  var UnitData: Model.UnitSemantics := State.Units[Sym.OwnerUnit];
+  Report(
+    var UnitData, Sym.NameSpan, 'Pure function ' + Sym.Name +
+      ' instantiated with unsupported type (' + Reason + ')'
+  );
+  State.Units[Sym.OwnerUnit] := UnitData;
 end procedure;
 
 // Verify pure declarations in dirty units and each concrete instance, including cached templates.

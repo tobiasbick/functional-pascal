@@ -226,6 +226,10 @@ begin
     return Id;
   end if;
 
+  if (ExpectedUnit = '') and (State.BuildTarget.Arch = 'wasm32') then
+    State.TargetRoots[Id] := true;
+  end if;
+
   var Item: Model.UnitSemantics := ArrayList.Get(Work.Units, Id);
   const Heading: Syntax.Header := Item.Source.Heading;
   if ExpectedUnit <> '' then

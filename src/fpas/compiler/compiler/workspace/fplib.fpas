@@ -6,6 +6,7 @@ uses Std.Collections.Arrays as Arrays;
 uses Std.Io.Fs as Fs;
 uses Std.Io.Fs.Path as Paths;
 
+uses Compiler.Source.Target as Target;
 uses Compiler.Source.Wire as RawWire;
 uses Compiler.Source.Wire.Stream as Stream;
 uses Compiler.Workspace.FpUnit as FpUnit;
@@ -282,6 +283,10 @@ var CachedStdIndex: option of ArchiveIndex := None;
 // Open and validate StandardRoot/std.fplib once per process.
 public function OpenStd(StandardRoot: string): option of ArchiveIndex;
 begin
+  if Target.Wasm() then
+    return None;
+  end if;
+
   if StandardRoot = '' then
     return None;
   end if;

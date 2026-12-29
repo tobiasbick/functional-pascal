@@ -31,20 +31,19 @@ begin
   return -Value;
 end function;
 
-pure function BoundedDiverge(Flag: boolean; Steps: int64): int64;
+pure function Half(Value: float64): float64;
 begin
-  if not Flag then
-    return 0;
-  end if;
+  return Value / 2.0;
+end function;
 
-  var Total: int64 := 0;
-  var I: int64 := 0;
-  while I < Steps do
-    Total := Total + 1;
-    I := I + 1;
-  end while;
+pure function Keys(Items: dict of string to int64): string;
+begin
+  var Order: string := '';
+  for Key: string in Items do
+    Order := Order + Key;
+  end for;
 
-  return Total;
+  return Order;
 end function;
 
 begin
@@ -85,8 +84,16 @@ begin
   // 4. Signed zero observation via SignBit.
   const PosZ: float64 := 0.0;
   const NegZ: float64 := NegateZero(PosZ);
-  if Math.SignBit(PosZ) or not Math.SignBit(NegZ) then
+  if Math.SignBit(PosZ) or not Math.SignBit(NegZ) or Math.SignBit(NegateZero(-0.0)) then
     panic('Signed zero sign bit mismatch');
+  end if;
+
+  if not Math.IsSubnormal(Half(Math.MinNormal))
+    or (Half(Math.MinPositive) <> 0.0)
+    or not Math.SignBit(Half(-Math.MinPositive))
+    or (Half(Math.MinPositive * 3.0) <> Math.MinPositive * 2.0)
+  then
+    panic('Subnormal rounding mismatch');
   end if;
 
   // 5. Untaken branch failure must not run.
@@ -99,9 +106,9 @@ begin
     panic('Untaken branch mismatch');
   end if;
 
-  // 6. Bounded divergence control in untaken branch.
-  if BoundedDiverge(false, 1000000) <> 0 then
-    panic('Untaken loop branch executed');
+  // 6. A dictionary's iteration order is observable.
+  if (Keys(['a': 1, 'b': 2]) <> 'ab') or (Keys(['b': 2, 'a': 1]) <> 'ba') then
+    panic('Dictionary order mismatch');
   end if;
 
   // 7. Identical dominating pure calls agree.

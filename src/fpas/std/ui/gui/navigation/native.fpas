@@ -169,6 +169,17 @@ public procedure SetTheme(Ui: Raw.Context; Mode: Nav.Theme) external Cui name 'c
 // Apply Palette to the window.
 public procedure SetAccent(Ui: Raw.Context; Palette: Nav.Accent) external Cui name 'cui_set_accent';
 
+#if target.os = 'web'
+// Return Clicked or an accessible activation of Key in Ui. Caption names the
+// accent. Selected reports whether the current theme uses it.
+public function WebSwatch(
+  Ui: Raw.Context;
+  Key: cpointer of C.Char;
+  Caption: cpointer of C.Char;
+  Selected: boolean;
+  Clicked: boolean
+): boolean external Cui name 'cui_web_swatch';
+#endif
 // Read the native name of Palette for a tooltip.
 public function AccentName(
   Palette: Nav.Accent

@@ -1,0 +1,24 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler/wasm.md)
+
+unit Native.Runtime.Wasm.Objects;
+
+uses Runtime as Rt;
+uses Runtime.Memory as Mem;
+
+// Report a numeric runtime failure identified by Code to the current instance.
+@Rt.Routine
+public procedure Fail(Code: uint64);
+begin
+  discard Mem.Service(cast 29 as uint64, Code, cast 0 as uint64, cast 0 as uint64);
+end procedure;
+
+// Resolve a numeric cell Value in the instance's linear memory. Heap is the shared ABI argument.
+@Rt.Routine
+public function Get(Heap: Mem.Address; Value: uint64): Mem.Address;
+begin
+  discard Heap;
+  return Mem.AddressFromBits(Value);
+end function;
+
+end unit;
+

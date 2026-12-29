@@ -1,0 +1,259 @@
+// [Documentation](../../../../docs/pascal/program-structure/compiler/web.md)
+
+program Interaction;
+
+uses Std.Text.Format as Format;
+uses Std.Ui.Gui as Gui;
+uses Std.Ui.Gui.Capture as Cap;
+uses Std.Ui.Gui.Navigation as Nav;
+uses Std.Ui.Gui.Views as Views;
+uses Std.Ui.Mvu as Mvu;
+#if target.os = 'web'
+uses Std.Ui.Gui.Events as Events;
+#else
+uses Std.Test.Gui as Driver;
+#endif
+type Model = record
+  public Count: int64 := 0;
+  public Checked: boolean := false;
+  public Active: boolean := true;
+  public Level: float64 := 5.0;
+  public Overlay: int64 := 0;
+  public Photo: string := 'No photo';
+  public Status: string := 'Ready';
+end record;
+
+type Message = enum
+  Increment;
+  Unexpected;
+  Check(Value: boolean);
+  Toggle(Value: boolean);
+  Adjust(Value: float64);
+  Show(Index: int64);
+  Choose(Index: int64);
+  FileAction(Event: Cap.Event);
+#if target.os = 'web'
+  Dropped(Name: string);
+#endif
+end enum;
+
+type Screen = Views.View of Message;
+
+type Change = Mvu.Transition of (Model, Message, boolean);
+
+function Update(State: Model; Msg: Message): Change;
+begin
+  var Next: Model := State;
+  case Msg of
+    when Message.Increment:
+      Next.Count := State.Count + 1;
+    when Message.Unexpected:
+      panic('Disabled action');
+    when Message.Check(const Value: boolean):
+      Next.Checked := Value;
+    when Message.Toggle(const Value: boolean):
+      Next.Active := Value;
+    when Message.Adjust(const Value: float64):
+      Next.Level := Value;
+    when Message.Show(const Index: int64):
+      Next.Overlay := Index;
+    when Message.Choose(const Index: int64):
+      Next.Overlay := 0;
+      Next.Status := 'Command ' + Format.Int64(Index, Format.Radix.Decimal);
+    when Message.FileAction(Cap.Event.Browse):
+      Next.Status := 'Browse';
+    when Message.FileAction(Cap.Event.Files(const Paths: array of string)):
+      if Paths.Length() <> 1 then
+        panic('Expected one avatar');
+      end if;
+
+      Next.Photo := Paths[0];
+      Next.Status := 'Uploaded';
+#if target.os = 'web'
+    when Message.Dropped(const Name: string):
+      Next.Status := 'Unclaimed ' + Name;
+#endif
+  end case;
+
+  return Change(Model := Next);
+end function;
+
+function Describe(State: Model): Screen;
+  function Check(Value: boolean): Message;
+  begin
+    return Message.Check(Value);
+  end function;
+
+  function Toggle(Value: boolean): Message;
+  begin
+    return Message.Toggle(Value);
+  end function;
+
+  function Adjust(Value: float64): Message;
+  begin
+    return Message.Adjust(Value);
+  end function;
+
+  function Choose(Index: int64): Message;
+  begin
+    return Message.Choose(Index);
+  end function;
+
+  function Photo(Event: Cap.Event): Message;
+  begin
+    return Message.FileAction(Event);
+  end function;
+
+begin
+  const Dismiss: Message := Message.Show(0);
+  return Screen.Column(
+    [
+      Screen.Heading('Controls', 1),
+      Screen.AvatarUpload('photo', Cap.Photo(Name := 'User', Size := 88.0), Photo),
+      Screen.Text(State.Photo),
+      Screen.Text(State.Status),
+      Screen.Row(
+        [
+          Screen.Scope('first', Screen.Button('action', 'Add', Message.Increment, true)),
+          Screen.Scope('second', Screen.Button('action', 'Unavailable', Message.Unexpected, false))
+        ]
+      ),
+      Screen.Text('Count ' + Format.Int64(State.Count, Format.Radix.Decimal)),
+      Screen.Checkbox('check', 'Notify', State.Checked, Check),
+      Screen.Switch('enabled', 'Active', State.Active, Toggle),
+      Screen.Slider('level', 0.0, 10.0, State.Level, Adjust),
+      Screen.Row(
+        [
+          Screen.Button('open', 'Dialog', Message.Show(1), true),
+          Screen.Button('sheet', 'Sheet', Message.Show(2), true),
+          Screen.Button('commands', 'Commands', Message.Show(3), true)
+        ]
+      ),
+      Screen.StyledDialog(
+        'modal',
+        'Confirm',
+        Nav.DialogStyle(),
+        State.Overlay = 1,
+        Screen.Column(
+          [
+            Screen.Text('Review'),
+            Screen.DialogFooter([Screen.Button('dismiss', 'Done', Dismiss, true)])
+          ]
+        ),
+        Dismiss
+      ),
+      Screen.Sheet(
+        'side', 'Summary', Nav.SheetStyle(), State.Overlay = 2,
+        Screen.Button('dismiss', 'Return', Dismiss, true), Dismiss
+      ),
+      Screen.CommandPalette(
+        'palette',
+        State.Overlay = 3,
+        [Nav.Command(Title := 'First'), Nav.Command(Title := 'Second')],
+        Choose,
+        Dismiss
+      )
+    ]
+  );
+end function;
+
+procedure Notify(State: Model; Request: Mvu.HostRequest of boolean);
+begin
+  discard State;
+  discard Request;
+end procedure;
+
+#if target.os = 'web'
+function Subscribe(State: Model): Events.Subscriptions of Message;
+begin
+  discard State;
+  return Events.Subscriptions(
+    FilesDropped := Some(
+      function(Paths: array of string): Message begin
+        return Message.Dropped(Paths[0]);
+      end function
+    )
+  );
+end function;
+
+var Session: Mvu.Session of (Model, Message, boolean, boolean) := Mvu.Start(
+  Model(),
+  Update,
+  Notify,
+  32
+);
+var Input: Gui.BrowserState of Message := Gui.BrowserState();
+#else
+function Trace(var Host: Driver.Driver): Model;
+  procedure Frame(var Window: Driver.Driver; var State: Model; Inputs: array of Driver.Input);
+  begin
+    const Shot: Driver.Snapshot of Message := Driver.Step(
+      var Window,
+      Describe(State),
+      Inputs,
+      0.016
+    );
+    if Shot.Failure is Some(_) then
+      panic(Shot.Failure.Unwrap());
+    end if;
+
+    for Msg: Message in Shot.Messages do
+      State := Update(State, Msg).Model;
+    end for;
+  end procedure;
+
+  procedure Key(var Window: Driver.Driver; var State: Model; Name: string; Code: int32);
+  begin
+    Frame(var Window, var State, []);
+    if Name <> '' then
+      Frame(var Window, var State, [Driver.Input.Focus(Name, -1)]);
+    end if;
+
+    Frame(
+      var Window,
+      var State,
+      [Driver.Input.Keyboard(Code, true, 0), Driver.Input.Keyboard(Code, false, 0)]
+    );
+  end procedure;
+
+begin
+  var State: Model := Model();
+  Key(var Host, var State, 'first/action', 2);
+  Key(var Host, var State, 'check', 2);
+  Key(var Host, var State, 'enabled', 2);
+  Key(var Host, var State, 'level', 8);
+  Key(var Host, var State, 'open', 2);
+  if State.Overlay <> 1 then
+    panic('Dialog did not open');
+  end if;
+
+  Key(var Host, var State, '', 3);
+  Key(var Host, var State, 'sheet', 2);
+  if State.Overlay <> 2 then
+    panic('Sheet did not open');
+  end if;
+
+  Key(var Host, var State, '', 3);
+  Key(var Host, var State, 'commands', 2);
+  Key(var Host, var State, '', 10);
+  Key(var Host, var State, '', 2);
+  return State;
+end function;
+#endif
+begin
+#if target.os = 'web'
+  Gui.StepWithSubscriptions(var Session, Describe, var Input, Subscribe);
+#else
+  const State: Model := Driver.Run(580.0, 640.0, Trace);
+  if (State.Count <> 1) or not State.Checked or State.Active or (State.Level <= 5.0) then
+    panic('Unexpected control state');
+  end if;
+
+  if (State.Overlay <> 0) or (State.Status <> 'Command 1') then
+    panic('Unexpected palette selection');
+  end if;
+#endif
+end;
+
+end program;
+

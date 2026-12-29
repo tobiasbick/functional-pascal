@@ -1,0 +1,220 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler/wasm.md)
+
+unit Tests.Fpas.Compiler.Conformance.Build.WasmScalar;
+
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.File as File;
+uses Std.Process as Process;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+function Build(Root: string; Args: array of string; Expected: int64): string;
+begin
+  const Run: Harness.Execution := Harness.Compiler(
+    Root, ['build', '--json', '--target', 'freestanding-wasm32'] + Args,
+    Expected
+  );
+  return Run.Output;
+end function;
+
+procedure CheckSections(Data: array of uint8);
+begin
+  Assert.IsTrue(Data.Length() > 31);
+  const Header: array of uint8 := [0, $61, $73, $6D, 1, 0, 0, 0];
+  for I: int64 := 0 to 7 do
+    Assert.Equal(Header[I], Data[I]);
+  end for;
+
+  var At: int64 := 8;
+  const Sections: array of uint8 := [1, 3, 4, 5, 13, 6, 7, 9, 10, 11, 0];
+  for Id: uint8 in Sections do
+    Assert.Equal(Id, Data[At]);
+    At := At + 1;
+    var Size: int64 := 0;
+    var Factor: int64 := 1;
+    while true do
+      const Part: int64 := cast Data[At] as int64;
+      At := At + 1;
+      Size := Size + (Part mod 128) * Factor;
+      if Part < 128 then
+        break;
+      end if;
+
+      Factor := Factor * 128;
+      Assert.IsTrue(Factor <= 268435456);
+    end while;
+
+    if Id = 0 then
+      Assert.Equal(21, Size);
+      Assert.Equal(cast 8 as uint8, Data[At]);
+    end if;
+
+    At := At + Size;
+  end for;
+
+  Assert.Equal(Data.Length(), At);
+end procedure;
+
+@Test.Fact
+procedure WasmScalarBuildsReusesAndProtectsModules();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Root: string := Work.Directory;
+  const Source: string := File.ReadText(Harness.Fixture('compiler/wasm/scalar.fpas')).Unwrap();
+  Harness.Write(Root, 'main.fpas', Source);
+  Harness.Compile(Root, 'main.fpas', 'native.exe');
+  Harness.Run(Root, 'native.exe', [], 61, '', []);
+  const Path: string := Harness.Join(Root, 'main.wasm');
+  const Args: array of string := ['main.fpas'];
+  for Release: boolean in [false, true] do
+    const Options: array of string := if Release then
+      ['--release']
+    else
+      []
+    end if;
+    Assert.ContainsText('"status":"built"', Build(Root, Options + Args, 0));
+    const Bytes: array of uint8 := File.ReadBytes(Path).Unwrap();
+    CheckSections(Bytes);
+    if Process.Platform() = 'linux' then
+      Assert.Equal(Some(false), Fs.Stat(Path).Unwrap().Attributes.Executable);
+    end if;
+
+    Assert.ContainsText('"status":"reused"', Build(Root, Options + Args, 0));
+    discard Build(Root, Options + Args + ['copy.wasm'], 0);
+    Assert.Equal(Bytes, File.ReadBytes(Harness.Join(Root, 'copy.wasm')).Unwrap());
+  end for;
+
+  var Broken: array of uint8 := File.ReadBytes(Path).Unwrap();
+  Broken[Broken.Length() - 1] := Broken[Broken.Length() - 1] xor 1;
+  Harness.WriteBytes(Root, 'main.wasm', Broken);
+  Assert.ContainsText('cannot verify', Build(Root, Args, 1));
+  Assert.Equal(Broken, File.ReadBytes(Path).Unwrap());
+end procedure;
+
+@Test.Fact
+procedure WasmScalarChecksProjectOwnershipAndSelectedTargets();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Root: string := Work.Directory;
+  Harness.Write(
+    Root,
+    'entry.fpas',
+    'program Demo; uses Std.Process as P; begin P.SetExitCode(255); end; end program;'
+  );
+  Harness.Write(
+    Root,
+    'demo.fpasproj',
+    '{"version":1,"name":"Demo","kind":"program","entry":"entry.fpas"}'
+  );
+  Harness.Write(Root, 'demo.workspace', '{"version":1,"projects":["demo.fpasproj"]}');
+  const Args: array of string := ['demo.workspace', '--project', 'Demo'];
+  const Path: string := Harness.Join(Root, 'Demo.wasm');
+  discard Build(Root, Args, 0);
+  const Saved: array of uint8 := File.ReadBytes(Path).Unwrap();
+  CheckSections(Saved);
+  Assert.ContainsText('cannot verify', Build(Root, ['entry.fpas', 'Demo.wasm'], 1));
+  Assert.Equal(Saved, File.ReadBytes(Path).Unwrap());
+
+  Harness.Write(Root, 'entry.fpas', 'program Demo; begin null; end; end program;');
+  Assert.ContainsText('"status":"built"', Build(Root, Args, 0));
+  Assert.IsTrue(Saved <> File.ReadBytes(Path).Unwrap());
+  discard Harness.Compiler(
+    Root,
+    ['build', '--target', 'web-wasm32', 'entry.fpas', 'other.wasm'],
+    0
+  );
+  Assert.IsTrue(Fs.Stat(Harness.Join(Root, 'other.wasm')).IsOk());
+end procedure;
+
+@Test.Fact
+procedure WasmScalarPreservesOutputOnUnsupportedBuild();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Root: string := Work.Directory;
+  const Args: array of string := ['main.fpas', 'out.wasm'];
+  const Path: string := Harness.Join(Root, 'out.wasm');
+  Harness.Write(
+    Root, 'main.fpas',
+    'program Demo; uses Std.Process as P;'#10
+    'function Bounds(X: int64; Y: int64): uint8; begin'#10
+    'if (X < -65) and (Y > 127) and (X + Y = -1) then return 127; end if;'#10
+    'return 42; end function;'#10
+    'begin P.SetExitCode(Bounds(-9223372036854775807 - 1, 9223372036854775807)); end; end program;'
+  );
+  discard Build(Root, Args, 0);
+  const Saved: array of uint8 := File.ReadBytes(Path).Unwrap();
+  CheckSections(Saved);
+
+  Harness.Write(
+    Root, 'main.fpas',
+    'program Demo; uses Std.Console as C; begin C.WriteLn(''host''); end; end program;'
+  );
+  Assert.ContainsText('FP3095', Build(Root, Args, 1));
+  Assert.Equal(Saved, File.ReadBytes(Path).Unwrap());
+end procedure;
+
+@Test.Fact
+procedure WasmLibrarySelectsExportsAndInvalidatesReceipts();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Root: string := Work.Directory;
+  Harness.Write(
+    Root,
+    'calc.fpasproj',
+    '{"version":1,"name":"Calc","kind":"units","namespaces":["Calc"],"exports":["Calc"]}'
+  );
+  Harness.Write(
+    Root, 'calc.fpas',
+    'unit Calc; var Count: int32 := 10;'#10
+    'public function Add(X: int32): int32; begin Count := Count + X; return Count; end function;'#10
+    'public function Echo(X: int32): int32; begin return X; end function;'#10
+    'public function Wrong(X: int64): int64; begin return X; end function;'#10
+    'function Hidden(X: int32): int32; begin return X; end function; end unit;'
+  );
+  const One: array of string := ['--export', 'Calc.Add', 'calc.fpasproj'];
+  const Both: array of string := ['--export', 'Calc.Echo'] + One;
+  discard Harness.Compiler(Root, ['check', '--target', 'freestanding-wasm32'] + Both, 0);
+  Assert.ContainsText('"status":"built"', Build(Root, Both, 0));
+  const Path: string := Harness.Join(Root, 'Calc.wasm');
+  const Saved: array of uint8 := File.ReadBytes(Path).Unwrap();
+  CheckSections(Saved);
+  Assert.ContainsText('"status":"reused"', Build(Root, Both, 0));
+  Assert.ContainsText('"status":"built"', Build(Root, One, 0));
+  Assert.IsTrue(Saved <> File.ReadBytes(Path).Unwrap());
+
+  for Name: string in ['Calc.Hidden', 'Calc.Wrong', 'Calc.Missing', 'Calc.Add'] do
+    for Pass: int64 := 1 to 2 do
+      for Action: string in ['check', 'build'] do
+        const Run: Harness.Execution := Harness.Compiler(
+          Root,
+          [Action, '--target', 'freestanding-wasm32', '--export', Name] + One,
+          1
+        );
+        Assert.ContainsText('FP3095', Run.Diagnostic);
+      end for;
+    end for;
+  end for;
+end procedure;
+
+@Test.Fact
+procedure WasmBuildsRuntimeFixtures();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  for Name: string in [
+    'compiler/wasm/freestanding',
+    'compiler/closures',
+    'compiler/numerics',
+    'runtime/resource-cleanup',
+    'runtime/resource-cleanup-failure'
+  ] do
+    const Path: string := Harness.Fixture(Name + '.fpas');
+    Harness.Write(Work.Directory, 'test.fpas', File.ReadText(Path).Unwrap());
+    discard Build(Work.Directory, ['test.fpas', 'test.wasm'], 0);
+    CheckSections(File.ReadBytes(Harness.Join(Work.Directory, 'test.wasm')).Unwrap());
+  end for;
+end procedure;
+
+end unit;
+

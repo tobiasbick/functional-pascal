@@ -29,7 +29,7 @@ end function;
 // A successful promotion holds the old version while the source changes.
 procedure CheckPromotion();
 begin
-  var Current: array of int64 := Make(7);
+  var Current: array of int64 := MakePureArray(7);
   const Cell: Memory.Weak of array of int64 := Memory.Weaken(Current);
   case Memory.Target(Cell) of
     when Some(const Before: array of int64):
@@ -69,6 +69,11 @@ end function;
 procedure CheckPureIdentityIsolation();
 begin
   const First: array of int64 := MakePureArray(9);
+  var Copy: array of int64 := First;
+  Copy[0] := 42;
+  if (Copy[0] <> 42) or (First[0] <> 9) then
+    panic('Mutation changed another pure result');
+  end if;
   const SecondLost: Memory.Weak of array of int64 := ForgetPureArray(9);
   if Reaches(SecondLost, 9) then
     panic('Equal pure array results shared storage identity');

@@ -1,0 +1,394 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/build/compiler-source.md#semantic-model)
+
+unit Compiler.Semantic.Flow.Effects.Conditional;
+
+uses Std.Collections.ArrayList as ArrayList;
+uses Std.Collections.LinkedHashMap as Maps;
+
+uses Compiler.Semantic.Flow.Effects.Graphs as Graphs;
+uses Compiler.Semantic.Flow.Effects.Purity as Purity;
+uses Compiler.Semantic.Flow.Effects.Sites as Sites;
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Semantic.Types as Types;
+uses Compiler.Syntax.Nodes as Nodes;
+
+// Required callback positions, indexed by generic declaration ID.
+public type Requirements = Maps.Table of (int64, array of int64);
+
+function Unwrap(Item: Model.UnitSemantics; NodeId: int64): int64;
+begin
+  var Id: int64 := NodeId;
+  while (Id >= 0) and (Model.NodeAt(Item, Id).Tag in [Nodes.Kind.Group, Nodes.Kind.NamedArg]) do
+    Id := Model.NodeAt(Item, Id).FirstChild;
+  end while;
+
+  return Id;
+end function;
+
+function CallbackParameter(
+  State: Model.WorkspaceSemantics;
+  Item: Model.UnitSemantics;
+  NodeId: int64
+): int64;
+begin
+  const Id: int64 := Unwrap(Item, NodeId);
+  if (Id < 0) or (Model.NodeAt(Item, Id).Tag <> Nodes.Kind.Name) then
+    return -1;
+  end if;
+  const Param: int64 := Model.ExpressionAt(Item, Id).SymbolId;
+  if (Param < 0) or (Model.SymbolAt(State, Param).Kind <> Model.SymbolKind.Parameter) then
+    return -1;
+  end if;
+
+  return Param;
+end function;
+
+function CallbackExclusion(
+  State: Model.WorkspaceSemantics;
+  Shape: Types.TypeInfo;
+  var Seen: dict of int64 to boolean
+): string;
+begin
+  if (Shape.Tag <> Types.Kind.Callable) or (true in Shape.Borrows)
+    or (Shape.Parts.Length() = 0)
+    or (Types.Read(
+    State.TypeTable,
+    Shape.Parts[Shape.Parts.Length() - 1]
+  ).Tag = Types.Kind.VoidValue)
+  then
+    return 'expected a value function without var parameters';
+  end if;
+
+  for Component: int64 in Shape.Parts do
+    const Bad: string := Purity.TypeExclusion(State, Component, true, var Seen);
+    if Bad <> '' then
+      return Bad;
+    end if;
+  end for;
+
+  return '';
+end function;
+
+// Return the non-escaping callback slots of a candidate Sym in State.
+// The checked body must also prove invocation and absence of independent effects.
+public function Positions(State: Model.WorkspaceSemantics; Sym: Model.Symbol): array of int64;
+begin
+  if Sym.IsPure or (Sym.Kind <> Model.SymbolKind.Routine)
+    or (Sym.TypeParameters.Length() = 0) or (Sym.Modifier <> 'function')
+  then
+    return [];
+  end if;
+  const Shape: Types.TypeInfo := Types.Read(State.TypeTable, Sym.TypeId);
+  if (Shape.Parts.Length() <> Sym.Parameters.Length() + 1) or (Shape.Escaping.Length() > 0)
+    or (true in Shape.Borrows)
+  then
+    return [];
+  end if;
+
+  var Required: array of int64 := [];
+  var Seen: dict of int64 to boolean := [:];
+  for I: int64 := 0 to Shape.Parts.Length() - 1 do
+    const Part: Types.TypeInfo := Types.Read(State.TypeTable, Shape.Parts[I]);
+    if (I < Sym.Parameters.Length()) and (Part.Tag = Types.Kind.Callable) and not Part.IsPure then
+      if CallbackExclusion(State, Part, var Seen) <> '' then
+        return [];
+      end if;
+
+      Required := Required + [I];
+    elsif Purity.TypeExclusion(State, Shape.Parts[I], true, var Seen) <> '' then
+      return [];
+    end if;
+  end for;
+
+  return Required;
+end function;
+
+// Follow only direct parameter forwarding. A stored alias has lost the original guarantee.
+// A cycle of forwarders alone does not establish that any callback is invoked.
+procedure Forwarding(
+  State: Model.WorkspaceSemantics;
+  Site: Sites.Application;
+  var Edges: Graphs.EdgeMap;
+  var Candidates: dict of int64 to boolean
+);
+begin
+  if Site.Owner < 0 then
+    return;
+  end if;
+  const Item: Model.UnitSemantics := State.Units[Site.UnitId];
+  const Info: Model.Expression := Model.ExpressionAt(Item, Site.NodeId);
+  const Target: Model.Symbol := Model.SymbolAt(State, Info.SymbolId);
+  const Callee: int64 := Model.NodeAt(Item, Site.NodeId).FirstChild;
+  var Child: int64 := Model.NodeAt(Item, Callee).NextSibling;
+  while Child >= 0 do
+    const Arg: Model.Expression := Model.ExpressionAt(Item, Child);
+    if (Arg.ParameterSlot >= 0) and (Arg.ParameterSlot < Target.Parameters.Length())
+      and (Types.Read(State.TypeTable, Arg.TypeId).Tag = Types.Kind.Callable)
+    then
+      const Param: int64 := CallbackParameter(State, Item, Child);
+      if (Param >= 0) and (Model.SymbolAt(State, Param).EnclosingSymbol = Site.Owner) then
+        Graphs.AddEdge(var Edges, Target.Parameters[Arg.ParameterSlot], Param);
+        Candidates[Site.Owner] := true;
+      end if;
+    end if;
+
+    Child := Model.NodeAt(Item, Child).NextSibling;
+  end while;
+end procedure;
+
+// Collect callback positions invoked directly or through Applications in State.
+// Expanded lists the cached bodies loaded by generic instantiation. Use validated
+// summaries for other clean units.
+public function Collect(
+  State: Model.WorkspaceSemantics;
+  Expanded: dict of int64 to boolean;
+  Applications: ArrayList.Buffer of Sites.Application
+): Requirements;
+begin
+  var Found: Requirements := Maps.Empty(Maps.HashInt64);
+  var Calls: Graphs.FlagSet := Maps.Empty(Maps.HashInt64);
+  var Candidates: dict of int64 to boolean := [:];
+  for Item: Model.UnitSemantics in State.Units do
+    if Item.FlowValidated and not (Item.UnitId in Expanded) then
+      for Summary: Model.SymbolEffect in Item.ExportEffects do
+        if Summary.CallbackSlots.Length() = 0 then
+          continue;
+        end if;
+
+        const Target: Model.Symbol := Model.SymbolAt(State, Item.Symbols[Summary.Slot]);
+        Maps.Set(var Found, Target.Id, Summary.CallbackSlots);
+        for Slot: int64 in Summary.CallbackSlots do
+          Maps.Set(var Calls, Target.Parameters[Slot], true);
+        end for;
+      end for;
+
+      continue;
+    end if;
+
+    for Use: Model.IndirectCall in Item.IndirectCalls do
+      const Id: int64 := CallbackParameter(State, Item, Use.CalleeNode);
+      if Id >= 0 then
+        const Owner: int64 := Model.SymbolAt(State, Id).EnclosingSymbol;
+        if Owner >= 0 then
+          Maps.Set(var Calls, Id, true);
+          Candidates[Owner] := true;
+        end if;
+      end if;
+    end for;
+  end for;
+
+  var Edges: Graphs.EdgeMap := Maps.Empty(Maps.HashInt64);
+  for Site: Sites.Application in ArrayList.Finish(Applications) do
+    Forwarding(State, Site, var Edges, var Candidates);
+  end for;
+  const Invoked: Graphs.FlagSet := Graphs.Propagate(Calls, Edges);
+  for Owner: int64 in Candidates do
+    const Sym: Model.Symbol := Model.SymbolAt(State, Owner);
+    const Required: array of int64 := Positions(State, Sym);
+    var Complete: boolean := Required.Length() > 0;
+    for Slot: int64 in Required do
+      if not Maps.Contains(Invoked, Sym.Parameters[Slot]) then
+        Complete := false;
+        break;
+      end if;
+    end for;
+
+    if Complete then
+      Maps.Set(var Found, Owner, Required);
+    end if;
+  end for;
+
+  return Found;
+end function;
+
+function RequiredParameter(
+  State: Model.WorkspaceSemantics;
+  Required: Requirements;
+  Id: int64
+): boolean;
+begin
+  if Id < 0 then
+    return false;
+  end if;
+  const Param: Model.Symbol := Model.SymbolAt(State, Id);
+  if (Param.Kind <> Model.SymbolKind.Parameter) or (Param.EnclosingSymbol < 0) then
+    return false;
+  end if;
+
+  case Maps.TryGet(Required, Param.EnclosingSymbol) of
+    when Some(const Slots: array of int64):
+      const Params: array of int64 := Model.SymbolAt(State, Param.EnclosingSymbol).Parameters;
+      for Slot: int64 in Slots do
+        if (Slot >= 0) and (Slot < Params.Length()) and (Params[Slot] = Id) then
+          return true;
+        end if;
+      end for;
+    when None:
+      null;
+  end case;
+
+  return false;
+end function;
+
+// An anonymous argument is checked at its use. Never promote its ordinary type,
+// or an alias of that type, to a pure function value.
+function CheckInline(
+  State: Model.WorkspaceSemantics;
+  Required: Requirements;
+  Item: Model.UnitSemantics;
+  Owner: int64;
+  Id: int64;
+  var Callers: Graphs.EdgeMap;
+  var Dependencies: Graphs.EdgeMap
+): string;
+begin
+  if (Id < 0) or (Model.NodeAt(Item, Id).Tag <> Nodes.Kind.Closure) then
+    return 'call through a non-pure function type';
+  end if;
+  const Target: int64 := Model.ExpressionAt(Item, Id).SymbolId;
+  if Target < 0 then
+    return 'unresolved inline callback';
+  end if;
+  const Sym: Model.Symbol := Model.SymbolAt(State, Target);
+  var Seen: dict of int64 to boolean := [:];
+  const Bad: string := CallbackExclusion(State, Types.Read(State.TypeTable, Sym.TypeId), var Seen);
+  if Bad <> '' then
+    return 'unsupported callback signature (' + Bad + ')';
+  end if;
+
+  for Capture: Model.CapturedBinding in Sym.Captures do
+    const Binding: Model.Symbol := Model.SymbolAt(State, Capture.Binding);
+    if Binding.IsMutable or (not RequiredParameter(State, Required, Binding.Id)
+      and (Purity.TypeExclusion(State, Binding.TypeId, true, var Seen) <> ''))
+    then
+      return 'unsupported callback capture ' + Binding.Name;
+    end if;
+  end for;
+
+  Graphs.AddEdge(var Callers, Target, Owner);
+  Graphs.AddEdge(var Dependencies, Owner, Target);
+  return '';
+end function;
+
+// Resolve indirect Use in Item against Required. Connect inline bodies to
+// Callers and Dependencies. Return a reason for rejection, or an empty string on success.
+public function Resolve(
+  State: Model.WorkspaceSemantics;
+  Required: Requirements;
+  Item: Model.UnitSemantics;
+  Use: Model.IndirectCall;
+  var Callers: Graphs.EdgeMap;
+  var Dependencies: Graphs.EdgeMap
+): string;
+begin
+  if Types.Read(State.TypeTable, Use.Signature).IsPure
+    or RequiredParameter(State, Required, CallbackParameter(State, Item, Use.CalleeNode))
+  then
+    return '';
+  end if;
+
+  return CheckInline(
+    State, Required, Item, Use.Owner, Unwrap(Item, Use.CalleeNode),
+    var Callers, var Dependencies
+  );
+end function;
+
+function CheckArguments(
+  State: Model.WorkspaceSemantics;
+  Required: Requirements;
+  Site: Sites.Application;
+  Info: Model.Expression;
+  Slots: array of int64;
+  var Callers: Graphs.EdgeMap;
+  var Dependencies: Graphs.EdgeMap
+): string;
+begin
+  const Item: Model.UnitSemantics := State.Units[Site.UnitId];
+  const Target: Model.Symbol := Model.SymbolAt(State, Info.SymbolId);
+  var Seen: dict of int64 to boolean := [:];
+  for Sub: Model.TypeSubstitution in Info.Substitutions do
+    const Bad: string := Purity.TypeExclusion(State, Sub.ArgumentType, true, var Seen);
+    if Bad <> '' then
+      return Target.Name + ' uses unsupported type (' + Bad + ')';
+    end if;
+  end for;
+
+  const Callee: int64 := Model.NodeAt(Item, Site.NodeId).FirstChild;
+  var Child: int64 := Model.NodeAt(Item, Callee).NextSibling;
+  var Checked: int64 := 0;
+  while Child >= 0 do
+    const Arg: Model.Expression := Model.ExpressionAt(Item, Child);
+    if Arg.ParameterSlot in Slots then
+      const Id: int64 := Unwrap(Item, Child);
+      const ParamId: int64 := CallbackParameter(State, Item, Id);
+      const Forwarded: boolean := (ParamId >= 0)
+        and (Model.SymbolAt(State, ParamId).EnclosingSymbol = Site.Owner)
+        and RequiredParameter(State, Required, ParamId);
+      const Bad: string := if Types.Read(State.TypeTable, Arg.TypeId).IsPure or Forwarded then
+        ''
+      else
+        CheckInline(State, Required, Item, Site.Owner, Id, var Callers, var Dependencies)
+      end if;
+      if Bad <> '' then
+        const Param: Model.Symbol := Model.SymbolAt(State, Target.Parameters[Arg.ParameterSlot]);
+        const Actual: int64 := if Id < 0 then
+          -1
+        else
+          Model.ExpressionAt(Item, Id).SymbolId
+        end if;
+        const Name: string := if Actual >= 0 then
+          Model.SymbolAt(State, Actual).Name
+        else
+          ''
+        end if;
+        return Target.Name + ' requires a pure callback for ' + Param.Name +
+          if Name <> '' then
+          ', received ' + Name
+        else
+          ' (' + Bad + ')'
+        end if;
+      end if;
+
+      Checked := Checked + 1;
+    end if;
+
+    Child := Model.NodeAt(Item, Child).NextSibling;
+  end while;
+
+  return if Checked = Slots.Length() then
+    ''
+  else
+    'unresolved callbacks for ' + Target.Name
+  end if;
+end function;
+
+// Check Applications in State against Required. Add inline edges to Callers
+// and Dependencies and record unmet conditions in Reasons at the caller.
+public procedure Check(
+  State: Model.WorkspaceSemantics;
+  Required: Requirements;
+  Applications: ArrayList.Buffer of Sites.Application;
+  var Callers: Graphs.EdgeMap;
+  var Dependencies: Graphs.EdgeMap;
+  var Reasons: Graphs.LabelMap
+);
+begin
+  for Site: Sites.Application in ArrayList.Finish(Applications) do
+    const Info: Model.Expression := Model.ExpressionAt(State.Units[Site.UnitId], Site.NodeId);
+    case Maps.TryGet(Required, Info.SymbolId) of
+      when Some(const Slots: array of int64):
+        const Bad: string := CheckArguments(
+          State, Required, Site, Info, Slots,
+          var Callers, var Dependencies
+        );
+        if (Bad <> '') and not Maps.Contains(Reasons, Site.Owner) then
+          Maps.Set(var Reasons, Site.Owner, Bad);
+        end if;
+      when None:
+        null;
+    end case;
+  end for;
+end procedure;
+
+end unit;
+

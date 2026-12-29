@@ -2,7 +2,11 @@
 
 unit Native.Runtime.Numbers.Representation;
 
+#if target.arch = 'wasm32'
+uses Native.Runtime.Wasm.Objects as Objects;
+#else
 uses Native.Runtime.Objects as Objects;
+#endif
 uses Native.Runtime.WideBits as Words;
 uses Runtime as Rt;
 uses Runtime.Layout as Layout;

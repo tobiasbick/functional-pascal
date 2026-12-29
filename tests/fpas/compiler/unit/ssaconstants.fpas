@@ -385,5 +385,112 @@ begin
   Assert.Equal(1, Output.Routines[1].Graph.Blocks[0].Operations.Length());
 end procedure;
 
+function FoldCall(
+  Callee: Ssa.Graph;
+  PureScalar: boolean;
+  Left: uint64;
+  Right: uint64
+): Ssa.Instruction;
+begin
+  const Caller: Ssa.Graph := NewGraph(
+    [], Callee.ResultType, Callee.EntryTypes + [Callee.ResultType], [
+      Ssa.Block(
+        Operations := [Literal(0, Left), Literal(1, Right), Instr(Op.Call, 2, [0, 1], 0)],
+        Terminator := Op.TermReturn, Operand := 2
+      )
+    ]
+  );
+  const Routines: array of Program.Routine := [
+    Program.Routine(Graph := Callee, PureScalar := PureScalar)
+  ];
+  Assert.Equal('', Verify.Check(Callee));
+  const ResultGraph: Ssa.Graph := Propagation.OptimizeCalls(Caller, Routines);
+  Assert.Equal('', Verify.Check(ResultGraph));
+  return ResultGraph.Blocks[0].Operations[2];
+end function;
+
+@Test.Fact
+procedure FoldsOnlySuccessfulPureScalarCalls();
+begin
+  const Add: Ssa.Graph := NewGraph(
+    [Word, Word], Word, [Word, Word, Word], [
+      Ssa.Block(
+        Parameters := [0, 1], Operations := [Instr(Op.Add, 2, [0, 1], 0)],
+        Terminator := Op.TermReturn, Operand := 2
+      )
+    ]
+  );
+  const Answer: Ssa.Instruction := FoldCall(Add, true, 19, 23);
+  Assert.Equal(Op.ConstBits, Answer.Kind);
+  Assert.Equal(cast 42 as uint64, Answer.Bits);
+  Assert.Equal(2, Answer.Pc);
+  Assert.Equal(Op.Call, FoldCall(Add, false, 19, 23).Kind);
+  Assert.Equal(Op.Call, FoldCall(Add, true, 9223372036854775807, 1).Kind);
+  const Fault: Ssa.Graph := NewGraph(
+    [Word, Word], Word, [Word, Word, Word], [
+      Ssa.Block(
+        Parameters := [0, 1], Operations := [Instr(Op.IntegerDivide, 2, [0, 1], 0)],
+        Terminator := Op.TermReturn, Operand := 0
+      )
+    ]
+  );
+  // Even an unused intermediate result must not hide a failure.
+  Assert.Equal(Op.Call, FoldCall(Fault, true, 7, 0).Kind);
+end procedure;
+
+@Test.Fact
+procedure FoldsUnsignedDivisionAndRemainderWithoutSignedConversion();
+begin
+  const U: uint64 := Op.TypeUInt64;
+  const Max: uint64 := cast $FFFFFFFFFFFFFFFF as uint64;
+  for Kind: uint64 in [Op.IntegerDivide, Op.Modulo] do
+    const Callee: Ssa.Graph := NewGraph(
+      [U, U], U, [U, U, U], [
+        Ssa.Block(
+          Parameters := [0, 1], Operations := [Instr(Kind, 2, [0, 1], 0)],
+          Terminator := Op.TermReturn, Operand := 2
+        )
+      ]
+    );
+    const ResultStep: Ssa.Instruction := FoldCall(Callee, true, Max, 2);
+    Assert.Equal(Op.ConstBits, ResultStep.Kind);
+    Assert.Equal(
+      if Kind = Op.Modulo then
+        cast 1 as uint64
+      else
+        Max shr cast 1 as uint64
+      end if,
+      ResultStep.Bits
+    );
+    Assert.Equal(Op.Call, FoldCall(Callee, true, Max, 0).Kind);
+  end for;
+end procedure;
+
+@Test.Fact
+procedure BoundsPureEvaluationAndTransfersLoopParametersSimultaneously();
+begin
+  const Loop: Ssa.Graph := NewGraph(
+    [Word, Word], Word,
+    [Word, Word, Word, Word, Word, Word, Word, Word, Flag, Word],
+    [
+      Ssa.Block(
+        Parameters := [0, 1], Operations := [Literal(2, 0), Literal(3, 1)],
+        Terminator := Op.TermJump, Edges := [Ssa.Edge(Target := 1, Arguments := [0, 1, 0])]
+      ),
+      Ssa.Block(
+        Parameters := [4, 5, 6], Operations := [
+          Instr(Op.Sub, 7, [6, 3], 0), Instr(Op.Compare, 8, [6, 2], 1)
+        ], Terminator := Op.TermBranch, Operand := 8, Edges := [
+          Ssa.Edge(Target := 1, Arguments := [5, 4, 7]), Ssa.Edge(Target := 2, Arguments := [4])
+        ]
+      ),
+      Ssa.Block(Parameters := [9], Terminator := Op.TermReturn, Operand := 9)
+    ]
+  );
+  Assert.Equal(cast 42 as uint64, FoldCall(Loop, true, 3, 42).Bits);
+  Assert.Equal(cast 4 as uint64, FoldCall(Loop, true, 4, 42).Bits);
+  Assert.Equal(Op.Call, FoldCall(Loop, true, 1000000, 42).Kind);
+end procedure;
+
 end unit;
 

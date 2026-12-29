@@ -204,7 +204,28 @@ begin
 
   BeginProgram(var Target);
   const OrderKeys: array of string := UnitOrderKeys();
-  const Entry: int64 := LowerProgramEntry();
+  const Names: array of string := Context.Workspace().SelectedExports;
+  var Slots: array of uint64 := [];
+  var Entry: int64 := 0;
+  if Names.Length() = 0 then
+    Entry := LowerProgramEntry();
+  else
+    Bc.Prelude();
+    SourceUnits.Emit();
+    for Name: string in Names do
+      SourceUnits.EnsureUnitByScopedName(Name);
+      case Sym.SymbolAt(Name) of
+        when Sym.Symbol.Routine(const Slot: int64):
+          Slots := Slots + [cast Slot as uint64];
+          Deferred.Enqueue(Slot);
+        when Sym.Symbol.Hidden, Sym.Symbol.Binding(_, _, _, _), Sym.Symbol.Borrow(_, _), Sym.Symbol.Owner(_, _), Sym.Symbol.ResourceBorrow(_, _):
+          Origin.Fail('Missing checked WebAssembly library root');
+      end case;
+    end for;
+
+    Entry := cast Slots[0] as int64;
+    FinishEmission();
+  end if;
   const OwnerId: array of uint8 := Identity.PathId(Owner);
   const Built: SsaProgram.Module := Bc.NativeProgram(
     Entry,
@@ -218,7 +239,10 @@ begin
   );
   ResetCompiler();
   Debug.Enabled := false;
-  return Built;
+  return Built with
+    ExportNames := Names;
+    ExportSlots := Slots;
+  end with;
 end function;
 
 // Consume checked Target directly into an in-memory typed SSA test suite.

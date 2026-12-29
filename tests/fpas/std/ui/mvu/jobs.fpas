@@ -8,6 +8,31 @@ uses Std.Ui.Mvu as Mvu;
 
 uses Tests.Fpas.Std.Ui.Mvu.Fixture as App;
 
+var Generated: array of int64 := [];
+
+@Test.Fact
+procedure GeneratorStopsAtNoneWithoutAnExtraReply();
+  function Next(Index: int64): option of int64;
+  begin
+    if Index = 4 then
+      return None;
+    end if;
+
+    return Some(Index + 10);
+  end function;
+
+begin
+  Generated := [];
+  const Stream: function(Emit: procedure(Value: int64)): option of int64 := Mvu.Generate(Next);
+  const Last: option of int64 := Stream(
+    procedure(Value: int64) begin
+      Generated := Generated + [Value];
+    end procedure
+  );
+  Assert.IsTrue(Last is None);
+  Assert.Equal([10, 11, 12, 13], Generated);
+end procedure;
+
 @Test.Fact
 procedure WorkIsDeferredAndClaimedInOrder();
 begin

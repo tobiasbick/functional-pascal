@@ -8,6 +8,7 @@ uses Std.Time.Calendar as Cal;
 uses Std.Ui.Gui.Charts as V;
 uses Std.Ui.Gui.Inputs as I;
 
+uses Shared.Curves as Curves;
 uses Shared.Dates as Dates;
 
 // Bundle sizes in KB.
@@ -162,7 +163,7 @@ end function;
 
 function Peak(X: float64): float64;
 begin
-  return Math.Exp(-X * X);
+  return Curves.Decay(-X * X);
 end function;
 
 procedure Heat(var D: Data);
@@ -195,7 +196,7 @@ begin
     else
       3.2
     end if;
-    const Wave: float32 := cast Math.Sin((cast K as float64) / 40.0) as float32;
+    const Wave: float32 := cast Curves.Sin((cast K as float64) / 40.0) as float32;
     const Base: float32 := Scale * (0.6 + 0.4 * Wave * Wave);
     const R: float32 := (cast ((Seed shr 16) mod 1000) as float32) / 1000.0;
     if R >= 0.18 then
@@ -235,8 +236,8 @@ begin
   );
   for K: int64 := 0 to 1999 do
     const X: float32 := cast K as float32;
-    const A: float32 := cast Math.Sin(cast (X * 0.37) as float64) as float32;
-    const B: float32 := cast Math.Cos(cast (X * 0.043) as float64) as float32;
+    const A: float32 := cast Curves.Sin(cast (X * 0.37) as float64) as float32;
+    const B: float32 := cast Curves.Cos(cast (X * 0.043) as float64) as float32;
     const Close: float32 := Price * (1.0 + A * 0.012 + B * 0.008);
     const High: float32 := if Price > Close then
       Price

@@ -1,0 +1,116 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler/wasm.md)
+
+unit Native.Runtime.Wasm.Collector;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Runtime as Rt;
+uses Runtime.Memory as Mem;
+
+// The high bit of the allocator prefix distinguishes managed blocks from raw and free blocks.
+@Rt.Routine
+function Next(Block: Mem.Address): Mem.Address;
+begin
+  const Prefix: uint64 := Mem.LoadU64(Block, cast 0 as uint64);
+  if (Prefix and $FFFFFFFF00000000) = $2000000000000000 then
+    return Mem.AddressFromBits(Prefix and $FFFFFFFF);
+  end if;
+
+  return Addressing.At(Block, 8 + (Prefix and $FFFFFFFF));
+end function;
+
+// Recount a live edge and put a newly discovered object on the intrusive work list.
+@Rt.Routine
+function Retain(Heap: Mem.Address; Head: uint64; Value: uint64): uint64;
+begin
+  if Value < Mem.AddressBits(Heap) + 8 then
+    return Head;
+  end if;
+  const Base: Mem.Address := Mem.AddressFromBits(Value);
+  const Count: uint64 := Mem.LoadU64(Base, cast 0 as uint64);
+  Mem.StoreU64(Base, cast 0 as uint64, Count + 1);
+  if Count <> 0 then
+    return Head;
+  end if;
+
+  Mem.StoreU64(Base, cast 64 as uint64, Head);
+  return Value;
+end function;
+
+@Rt.Routine
+function Roots(Heap: Mem.Address; Stack: Mem.Address; Limit: uint64): uint64;
+begin
+  var Head: uint64 := 0;
+  var Frame: Mem.Address := Stack;
+  while Mem.AddressBits(Frame) < Limit do
+    const Map: Mem.Address := Mem.LoadAddress(Frame, cast 8 as uint64);
+    if Map <> Mem.NullAddress then
+      const Count: uint64 := Mem.LoadU64(Map, cast 0 as uint64);
+      var I: uint64 := 0;
+      while I < Count do
+        const Offset: uint64 := Mem.LoadU64(Map, 8 + I * 8);
+        Head := Retain(Heap, Head, Mem.LoadU64(Frame, Offset));
+        I := I + 1;
+      end while;
+    end if;
+
+    Frame := Addressing.At(Frame, Mem.LoadU64(Frame, cast 0 as uint64));
+  end while;
+
+  return Head;
+end function;
+
+// Rebuild reference counts from shadow frames and globals. Unreachable cycles have zero counts.
+// Return the number of live managed bytes in the region from Heap to EndAddress.
+@Rt.Entry('managed_read')
+@Rt.Routine
+public function Collect(Heap: Mem.Address; EndAddress: uint64; StackAddress: uint64): uint64;
+begin
+  var Block: Mem.Address := Heap;
+  while Mem.AddressBits(Block) < EndAddress do
+    if Mem.LoadU64(Block, cast 0 as uint64) >= $8000000000000000 then
+      Mem.StoreU64(Block, cast 8 as uint64, cast 0 as uint64);
+    end if;
+
+    Block := Next(Block);
+  end while;
+
+  const Stack: Mem.Address := Mem.AddressFromBits(StackAddress);
+  var Head: uint64 := Roots(Heap, Stack, Mem.LoadU64(Stack, cast 16 as uint64));
+  while Head <> 0 do
+    const Item: Mem.Address := Mem.AddressFromBits(Head);
+    Head := Mem.LoadU64(Item, cast 64 as uint64);
+    const Map: Mem.Address := Mem.LoadAddress(Item, cast 24 as uint64);
+    if Map <> Mem.NullAddress then
+      const Width: uint64 := Mem.LoadU64(Map, cast 0 as uint64);
+      const Count: uint64 := Mem.LoadU64(Item, cast 16 as uint64);
+      var I: uint64 := 0;
+      while I < Count do
+        if (Mem.LoadU8(Map, 8 + (I mod Width)) and 1) <> 0 then
+          Head := Retain(Heap, Head, Mem.LoadU64(Item, 80 + I * 8));
+        end if;
+
+        I := I + 1;
+      end while;
+    end if;
+  end while;
+
+  var Live: uint64 := 0;
+  Block := Heap;
+  while Mem.AddressBits(Block) < EndAddress do
+    const Following: Mem.Address := Next(Block);
+    if Mem.LoadU64(Block, cast 0 as uint64) >= $8000000000000000 then
+      if Mem.LoadU64(Block, cast 8 as uint64) = 0 then
+        Mem.Free(Addressing.At(Block, cast 8 as uint64));
+      else
+        Live := Live + Mem.AddressBits(Following) - Mem.AddressBits(Block) - 8;
+      end if;
+    end if;
+
+    Block := Following;
+  end while;
+
+  return Live;
+end function;
+
+end unit;
+

@@ -5,7 +5,7 @@ Use this index for open work and deferred decisions. The [handbook](../pascal/RE
 | Topic | Scope |
 | --- | --- |
 | [API clients and real-time media](api-clients/README.md) | Audio, WebRTC, SIP and interoperability tests |
-| [Bootstrap performance and code size](bootstrap-performance.md) | Stage 1 array copies, runtime generation and C bootstrap size |
+| [Bootstrap performance and code size](bootstrap-performance.md) | Build the full CLI in Stage 1, share native bindings and measure build time and code size |
 | [Build performance](build-performance.md) | Shorter edit and test cycles, unit reuse, bootstrap time and compiler memory use |
 | [CUI upstream bugs](cui-upstream-bugs.md) | Verify symptoms and search existing reports before filing |
 | [CUI pull request checklist](cui-checklist.md) | Check regressions and evidence for a proposed upstream fix |
@@ -13,10 +13,10 @@ Use this index for open work and deferred decisions. The [handbook](../pascal/RE
 | [Agent-friendly tooling review](agent-reviews.md) | Deferred language, CLI, documentation, standard library and dependency proposals |
 | [GUI behavior tests](gui-behavior-tests.md) | Test the public GUI driver and isolated widget behavior |
 | [Language and compiler gaps](language-gaps.md) | Owned-resource error mapping, reserved enum variant names and scalar `result` allocations |
-| [Pure functions and referential transparency](pure-functions/README.md) | Evaluate conditional purity for collection callbacks and further substitutions under the [value rules](../pascal/language/functions/pure.md) |
+| [Pure function gaps](pure-functions-gaps.md) | Generic callbacks, simulation state, call substitution, check times and compiler lint findings |
 | [Runtime gaps](runtime-gaps.md) | Native targets, static ELF linking, deferred execution features and unchecked FPASM pointers |
 | [Standard library](std/README.md) | Eight phases for binary data, diagnostics, formats, compression, exact arithmetic, system services, testing and databases |
 | [TrueType gaps](truetype-gaps.md) | Reconsider multi-channel signed distance fields only if an application shows excessive corner rounding |
-| [WebAssembly targets](wasm/README.md) | Cross-compile FPAS to wasm32 for freestanding modules, WASI commands and browser applications with CUI |
+| [WebAssembly gaps](wasm-gaps.md) | Browser widgets, accessibility, file access, gallery tests, hardware measurements and portable math |
 
 Use the [documentation index](../README.md) to find implemented language, SDK and tool behavior.

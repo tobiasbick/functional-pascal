@@ -1,0 +1,54 @@
+// [Documentation](../../../../../docs/pascal/program-structure/compiler/web.md)
+
+unit Std.Ui.Window.Web;
+
+uses Std.Interop.C as C;
+
+#if target.os = 'web'
+library Browser 'cui';
+
+// Current entry point. Zero starts the session, 1 delivers input, 2 draws and 3 closes.
+public function Phase(): int32 external Browser name 'web_phase';
+
+// Send Operation with Argument and borrowed UTF-8 Text. Return the CUI status or value.
+public function Call(
+  Operation: int32;
+  Argument: int32;
+  Text: string
+): int32 external Browser name 'web_ui';
+
+@C.Layout
+type Point = record
+  public X: int32;
+  public Y: int32;
+end record;
+
+type Transform = cpointer of function(Value: Point): Point;
+
+function RoundTrip(Value: Point; Callback: Transform): Point external Browser name 'web_round';
+
+function Allocate(Bytes: uint32): uint32 external Browser name 'web_allocate';
+
+procedure Release(Address: uint32) external Browser name 'web_free';
+
+function Swap(Value: Point): Point;
+begin
+  return Point(X := Value.Y, Y := Value.X);
+end function;
+
+// Verify the C ABI with a temporary allocation of Bytes and an indirect point callback.
+public function Probe(Bytes: uint32): boolean;
+requires (Bytes > 0) and (Bytes <= 33554432);
+begin
+  const Block: uint32 := Allocate(Bytes);
+  if Block = 0 then
+    return false;
+  end if;
+  const Out: Point := RoundTrip(Point(X := -5, Y := 37), C.Callback(Swap));
+  Release(Block);
+  return (Out.X = 37) and (Out.Y = -5);
+end function;
+#endif
+
+end unit;
+

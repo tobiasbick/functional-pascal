@@ -8,6 +8,14 @@ public type Generator = record
   public Counter: uint64;
 end record;
 
+// A sample and the generator that continues the same SplitMix64 sequence.
+public type Draw = record
+  // Sample from the full uint64 range.
+  public Value: uint64;
+  // State after this draw.
+  public Next: Generator;
+end record;
+
 // Return (Left + Right) mod 2^64 without overflowing checked uint64 arithmetic.
 function Add64Wrap(Left: uint64; Right: uint64): uint64;
 begin
@@ -33,7 +41,7 @@ begin
 end function;
 
 // Start a new sequence from SeedValue. Equal seeds give equal sequences.
-public function Seed(SeedValue: uint64): Generator;
+public pure function Seed(SeedValue: uint64): Generator;
 ensures (Initial: Generator): Initial.Counter = SeedValue;
 begin
   return Generator(Counter := SeedValue);
@@ -47,6 +55,15 @@ begin
   Mixed := Mul64Wrap(Mixed xor (Mixed shr 30), $BF58476D1CE4E5B9);
   Mixed := Mul64Wrap(Mixed xor (Mixed shr 27), $94D049BB133111EB);
   return Mixed xor (Mixed shr 31);
+end function;
+
+// Return the next sample and generator without changing State.
+public pure function DrawUInt64(State: Generator): Draw;
+ensures (Sample: Draw): Sample.Next.Counter = Add64Wrap(State.Counter, $9E3779B97F4A7C15);
+begin
+  var Next: Generator := State;
+  const Value: uint64 := NextUInt64(var Next);
+  return Draw(Value := Value, Next := Next);
 end function;
 
 // Advance State and draw uniformly from [0, Upper). Upper must be positive.

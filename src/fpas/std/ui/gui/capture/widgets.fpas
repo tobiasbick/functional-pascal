@@ -6,6 +6,7 @@ uses Std.Collections.LinkedHashMap as Map;
 uses Std.Interop.C as C;
 uses Std.Ui.Gui.Capture as Cap;
 uses Std.Ui.Gui.Capture.Native as Native;
+uses Std.Ui.Gui.Host.Core as Core;
 uses Std.Ui.Gui.Host.Cui as Raw;
 uses Std.Ui.Gui.Host.Editors as Editors;
 uses Std.Ui.Gui.Host.EventState as Events;
@@ -95,7 +96,7 @@ begin
     when None: 0;
   end case;
 
-  var Image: uint64 := Previous;
+  var Image: Core.NativeWord := cast Previous as Core.NativeWord;
 
   // CUI destroys the previous texture on a successful replacement.
   const Guard: boolean := Frame.Live and (Raw.DroppedCount(Frame.Ui) > 0);
@@ -114,8 +115,8 @@ begin
   end if;
 
   // A click in the same frame can take precedence over the drop result.
-  if (Image <> Previous) and not Frame.Live then
-    Map.Set(var Buffers.Photos, Path, Image);
+  if ((cast Image as uint64) <> Previous) and not Frame.Live then
+    Map.Set(var Buffers.Photos, Path, cast Image as uint64);
   end if;
 
   Widgets.Focus(var Frame, Scope, Id);
@@ -159,9 +160,10 @@ begin
   return Cap.Ink(Points := Data, Ends := Indices);
 end function;
 
-// Draw the native pad Id in Frame with Style. Send stroke snapshots to Change.
+// Draw pad Id under Scope in Frame with Style. Send stroke snapshots to Change.
 public procedure SignaturePad of TMsg(
   var Frame: Widgets.FrameState of TMsg;
+  Scope: string;
   Id: string;
   Style: Cap.Pad;
   Change: function(E: Cap.Ink): TMsg
@@ -186,7 +188,9 @@ begin
     return;
   end if;
 
-  if Native.Pad(Frame.Ui, Key.Unwrap(), Options.Address()) and not Frame.Live then
+  const Changed: boolean := Native.Pad(Frame.Ui, Key.Unwrap(), Options.Address());
+  Widgets.Focus(var Frame, Scope, Id);
+  if Changed and not Frame.Live then
     Frame.Messages := Frame.Messages + [Change(Snapshot(Frame.Ui, Key.Unwrap()))];
   end if;
 end procedure;

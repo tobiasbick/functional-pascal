@@ -15,6 +15,23 @@ begin
   Assert.Equal($06C45D188009454F, Random.NextUInt64(var State));
 end procedure;
 
+@Test.Fact('Value draws preserve their input and match the writable stream across wraparound')
+procedure ValueDraws();
+begin
+  const Initial: Random.Generator := Random.Seed($FFFFFFFFFFFFFFFF);
+  var Writable: Random.Generator := Initial;
+  var Current: Random.Generator := Initial;
+  for I: int64 := 1 to 64 do
+    const Sample: Random.Draw := Random.DrawUInt64(Current);
+    Assert.Equal(Sample, Random.DrawUInt64(Current));
+    Assert.Equal(Random.NextUInt64(var Writable), Sample.Value);
+    Assert.Equal(Writable, Sample.Next);
+    Current := Sample.Next;
+  end for;
+
+  Assert.Equal(Random.Seed($FFFFFFFFFFFFFFFF), Initial);
+end procedure;
+
 @Test.Fact('Bounded draws reject the biased prefix of the word range')
 procedure Rejection();
 begin

@@ -1,0 +1,343 @@
+// [Documentation](../../../../docs/pascal/program-structure/compiler/web-widgets.md)
+
+program Sharing;
+
+uses Std.Text.Format as Format;
+uses Std.Ui.Gui as Gui;
+uses Std.Ui.Gui.Disclosure as X;
+uses Std.Ui.Gui.Layout as L;
+uses Std.Ui.Gui.Social as S;
+uses Std.Ui.Gui.Views as Views;
+uses Std.Ui.Mvu as Mvu;
+#if target.os <> 'web'
+uses Std.Test.Gui as Driver;
+#endif
+type Model = record
+  public Page: int64 := 0;
+  public Status: string := 'Start';
+  public Reaction: S.Reaction := S.Reaction();
+  public Slide: int32 := 0;
+  public Divider: float32 := 0.5;
+  public View: S.Camera := S.Camera();
+  public Crop: S.Region := S.Region(X := 1.0, Y := 1.0, Width := 4.0, Height := 4.0);
+  public Start: option of S.Point := None;
+end record;
+
+type Message = enum
+  Page(Index: int64);
+  React(Value: S.Reaction);
+  Slide(Index: int32);
+  Swipe(Index: int32);
+  Camera(Value: S.Camera);
+  Region(Value: S.Region);
+  Compare(Value: float32);
+  Gesture(Value: S.Gesture);
+end enum;
+
+type Screen = Views.View of Message;
+
+type Change = Mvu.Transition of (Model, Message, boolean);
+
+function Number(Value: int32): string;
+begin
+  return Format.Int64(cast Value as int64, Format.Radix.Decimal);
+end function;
+
+function Update(State: Model; Msg: Message): Change;
+begin
+  var Next: Model := State;
+  case Msg of
+    when Message.Page(const I: int64):
+      Next.Page := I;
+    when Message.React(const V: S.Reaction):
+      Next.Reaction := V;
+      Next.Status := if V.Reply then
+        'Replying'
+      else
+        'Likes ' + Number(V.Likes)
+      end if;
+    when Message.Slide(const I: int32):
+      Next.Slide := I;
+      Next.Status := 'Slide ' + Number(I);
+    when Message.Swipe(const I: int32):
+      Next.Status := 'Swipe ' + Number(I);
+    when Message.Camera(const V: S.Camera):
+      Next.View := V;
+      Next.Status := if V.Zoom = 0.0 then
+        'Fit'
+      else
+        'Zoom'
+      end if;
+    when Message.Region(const V: S.Region):
+      Next.Crop := V;
+      Next.Status := if (V.Width = 5.0) and (V.Height = 5.0) then
+        'Resized'
+      elsif V.X = 2.0 then
+        'Moved'
+      else
+        'Crop'
+      end if;
+    when Message.Compare(const V: float32):
+      Next.Divider := V;
+      Next.Status := if V > 0.5 then
+        'More'
+      else
+        'Less'
+      end if;
+    when Message.Gesture(const V: S.Gesture):
+      case V of
+        when S.Gesture.Press(const At: S.Point):
+          Next.Start := Some(At);
+        when S.Gesture.Release(_):
+          Next.Start := None;
+          Next.Status := 'Released';
+        when S.Gesture.Wheel(_, _):
+          Next.Status := 'Scrolled';
+      end case;
+  end case;
+
+  return Change(Model := Next);
+end function;
+
+function Pixels(): X.Pixels;
+begin
+  var Data: array of uint8 := [];
+  for I: int64 := 0 to 63 do
+    Data := Data + [cast I as uint8, 160, 40, 255];
+  end for;
+
+  return X.Pixels(Width := 8, Height := 8, Data := Data);
+end function;
+
+function Describe(State: Model): Screen;
+  function Page(I: int64): Message;
+  begin
+    return Message.Page(I);
+  end function;
+
+  function React(V: S.Reaction): Message;
+  begin
+    return Message.React(V);
+  end function;
+
+  function Slide(V: int32): Message;
+  begin
+    return Message.Slide(V);
+  end function;
+
+  function Swipe(V: int32): Message;
+  begin
+    return Message.Swipe(V);
+  end function;
+
+  function Camera(V: S.Camera): Message;
+  begin
+    return Message.Camera(V);
+  end function;
+
+  function Region(V: S.Region): Message;
+  begin
+    return Message.Region(V);
+  end function;
+
+  function Compare(V: float32): Message;
+  begin
+    return Message.Compare(V);
+  end function;
+
+  function Gesture(V: S.Gesture): Message;
+  begin
+    return Message.Gesture(V);
+  end function;
+
+begin
+  const Pic: S.Image := S.Image(Id := 'tile', Width := 8, Height := 8, Load := Pixels);
+  const Content: Screen := case State.Page of
+    when 0: Screen.Column(
+      [
+        Screen.Social(S.Item.ChatDivider('Monday')),
+        Screen.Social(
+          S.Item.ChatMessage(
+            S.Bubble(Body := 'Hello', Author := 'Sam', Time := '08:30', Status := 'Read')
+          )
+        ),
+        Screen.Social(S.Item.TypingIndicator('Lou')),
+        Screen.Social(
+          S.Item.Comment(
+            S.Post(
+              Id := 'Feedback',
+              Author := 'Kim',
+              Body := 'Good morning',
+              Value := State.Reaction
+            ),
+            React
+          )
+        ),
+        Screen.Social(
+          S.Item.Presence(
+            'Guests',
+            [S.Person(Name := 'Eli'), S.Person(Name := 'Jo', Idle := true)],
+            2,
+            28.0
+          )
+        ),
+        Screen.Social(S.Item.Counter('Votes', 42.0, S.NumberStyle(Prefix := 'Total '))),
+        Screen.Social(
+          S.Item.Ticker(
+            'Prices',
+            [S.Figure(Label := 'Item', Value := '10', Delta := 2.0)],
+            20.0,
+            36.0
+          )
+        )
+      ]
+    );
+    when 1: Screen.Column(
+      [
+        Screen.Social(
+          S.Item.Carousel(
+            S.Tour(Id := 'Gallery', Index := State.Slide, Height := 115.0),
+            [Screen.Text('Beach'), Screen.Text('Lake'), Screen.Text('Desert')],
+            Slide
+          )
+        ),
+        Screen.Social(
+          S.Item.CardStack(
+            S.Deck(Id := 'Cards', Height := 120.0),
+            [Screen.Text('Top card'), Screen.Text('Next card')],
+            Swipe
+          )
+        )
+      ]
+    );
+    when 2: Screen.Column(
+      [
+        Screen.Social(
+          S.Item.ImageViewer(
+            S.Viewer(
+              Id := 'Photo',
+              Picture := Pic,
+              Value := State.View,
+              Height := L.Extent.Fixed(180.0)
+            ),
+            Camera
+          )
+        ),
+        Screen.Social(
+          S.Item.Cropper(
+            S.Crop(
+              Id := 'Frame',
+              Picture := Pic,
+              Value := State.Crop,
+              Minimum := 1.0,
+              Aspect := 1.0,
+              Height := L.Extent.Fixed(192.0)
+            ),
+            Region
+          )
+        ),
+        Screen.Social(
+          S.Item.ImageCompare(
+            S.Comparison(
+              Id := 'Split',
+              Before := Pic,
+              After := Pic,
+              Height := 145.0,
+              Position := State.Divider,
+              BeforeLabel := 'Old',
+              AfterLabel := 'New'
+            ),
+            Compare
+          )
+        )
+      ]
+    );
+    else Screen.Container(
+      L.BoxOptions(Width := L.Extent.Fixed(440.0), Height := L.Extent.Fixed(320.0)),
+      [Screen.Social(S.Item.ImageCanvas('Picture', Pic, State.Start, true, Gesture))]
+    );
+  end case;
+  return Screen.Column(
+    [
+      Screen.Text(State.Status),
+      Screen.Tabs(
+        'pages',
+        ['Chat', 'Cards and slides', 'Images', 'Paint'],
+        State.Page,
+        Page,
+        Content
+      )
+    ]
+  );
+end function;
+
+procedure Notify(State: Model; Request: Mvu.HostRequest of boolean);
+begin
+  discard State;
+  discard Request;
+end procedure;
+
+#if target.os = 'web'
+var Session: Mvu.Session of (Model, Message, boolean, boolean) := Mvu.Start(
+  Model(),
+  Update,
+  Notify,
+  32
+);
+var Pending: array of Message := [];
+#else
+function Trace(var Host: Driver.Driver): Model;
+  procedure Frame(var Window: Driver.Driver; var State: Model; Inputs: array of Driver.Input);
+  begin
+    const Shot: Driver.Snapshot of Message := Driver.Step(
+      var Window,
+      Describe(State),
+      Inputs,
+      0.016
+    );
+    if Shot.Failure is Some(_) then
+      panic(Shot.Failure.Unwrap());
+    end if;
+
+    for Msg: Message in Shot.Messages do
+      State := Update(State, Msg).Model;
+    end for;
+  end procedure;
+
+  procedure Key(var Window: Driver.Driver; var State: Model; Name: string; Code: int32);
+  begin
+    Frame(var Window, var State, []);
+    if Name <> '' then
+      Frame(var Window, var State, [Driver.Input.Focus(Name, -1)]);
+    end if;
+
+    Frame(
+      var Window,
+      var State,
+      [Driver.Input.Keyboard(Code, true, 0), Driver.Input.Keyboard(Code, false, 0)]
+    );
+  end procedure;
+
+begin
+  var State: Model := Model();
+  State.Page := 1;
+  Key(var Host, var State, 'Gallery', 8);
+  State.Page := 2;
+  Key(var Host, var State, 'Frame', 8);
+  Key(var Host, var State, 'Split', 8);
+  return State;
+end function;
+#endif
+begin
+#if target.os = 'web'
+  Gui.Step(var Session, Describe, var Pending);
+#else
+  const State: Model := Driver.Run(720.0, 900.0, Trace);
+  if (State.Slide <> 1) or (State.Crop.X <> 2.0) or (State.Divider <= 0.5) then
+    panic(State.Status);
+  end if;
+#endif
+end;
+
+end program;
+

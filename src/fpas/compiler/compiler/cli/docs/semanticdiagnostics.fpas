@@ -428,6 +428,12 @@ begin
       'A closure captures local state and cannot serve as a C callback.',
       'Use a named top-level routine or static record method with the exact signature.'
     );
+    when Codes.TargetOperation: Describe(
+      'Operation unavailable on the selected target',
+      'The selected target lacks a service used by this routine or a routine it references.',
+      'A freestanding-wasm32 program calls Std.Console.WriteLn.',
+      'Choose a compatible target or use a target directive to select a portable routine.'
+    );
     else '';
   end case;
 end function;

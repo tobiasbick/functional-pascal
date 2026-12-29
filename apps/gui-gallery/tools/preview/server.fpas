@@ -1,0 +1,118 @@
+// [Documentation](../../README.md#browser)
+
+unit Preview.Server;
+
+uses Std.Console as Console;
+uses Std.Execution.Mailboxes as Boxes;
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.Directory as Directory;
+uses Std.Io.Fs.File as File;
+uses Std.Net.Http as Http;
+uses Std.Net.Http.Server as Server;
+uses Std.Net.Sockets as Net;
+uses Std.Text.Strings as Strings;
+
+// Resolve only exact public site names. Never interpret a request path as a file system path.
+type RouteTable = dict of string to string;
+
+function Routes(Root: string): result of (RouteTable, Fs.IoError);
+begin
+  var Types: RouteTable := [
+    '/index.html': 'text/html; charset=utf-8',
+    '/main.wasm': 'application/wasm',
+    '/cui-wasm32.wasm': 'application/wasm'
+  ];
+  for Name: string in [
+    '/index.html',
+    '/main.wasm',
+    '/cui-wasm32.wasm',
+    '/gallery.mjs',
+    '/host.mjs'
+  ] do
+    if not (try Fs.Exists(Root + Name)) then
+      return Ok([:]);
+    end if;
+  end for;
+
+  for Folder: string in ['/', '/widgets/', '/LICENSE/'] do
+    for Name: string in try Directory.List(Root + Folder) do
+      if (Folder = '/LICENSE/') and Strings.EndsWith(Name, '.txt') then
+        Types[Folder + Name] := 'text/plain; charset=utf-8';
+      elsif (Folder <> '/LICENSE/') and Strings.EndsWith(Name, '.mjs') then
+        Types[Folder + Name] := 'text/javascript';
+      end if;
+    end for;
+  end for;
+
+  return Ok(Types);
+end function;
+
+function Listen(Root: string; Types: RouteTable): result of (boolean, Net.SocketError);
+begin
+  const Stop: Boxes.Mailbox of boolean := Boxes.Open(1);
+  using const Listener: Net.TcpListener := try Net.ListenTcp(
+    Net.Endpoint(Address := '127.0.0.1', Port := 8080)
+  );
+  Console.WriteLn('Open http://127.0.0.1:8080/ in a browser. Press Ctrl+C to stop.');
+  return Server.Serve(
+    Listener, Stop,
+    function(var Message: Server.Request): result of (Server.Response, Http.HttpError) begin
+      if Message.Method <> 'GET' then
+        return Ok(Server.Response(Status := 405));
+      end if;
+      const Path: string := if Message.Path = '/' then
+        '/index.html'
+      else
+        Message.Path
+      end if;
+      if not (Path in Types) then
+        return Ok(Server.Response(Status := 404));
+      end if;
+
+      case File.ReadBytes(Root + Path) of
+        when Error(_):
+          return Ok(Server.Response(Status := 404));
+        when Ok(const Bytes: array of uint8):
+          return Ok(
+            Server.Response(
+              Headers := [
+                Http.Header(Name := 'Content-Type', Value := Types[Path]),
+                Http.Header(Name := 'Cache-Control', Value := 'no-store')
+              ], Body := Bytes
+            )
+          );
+      end case;
+    end function, Server.Options(MaxBodyBytes := 0)
+  );
+end function;
+
+// Serve the built site under Root on the loopback interface. Return false on startup failure.
+public function Preview(Root: string): boolean;
+requires Root <> '';
+begin
+  const Site: result of (RouteTable, Fs.IoError) := Routes(Root);
+  if (Site is Error(_)) or not ('/index.html' in Site.Unwrap()) then
+    Console.WriteErrorLn(
+      'Missing or incomplete browser gallery. Run fpas run tools/web.fpas -- build first.'
+    );
+    return false;
+  end if;
+
+  case Listen(Root, Site.Unwrap()) of
+    when Error(const Problem: Net.SocketError):
+      if Problem in [Net.SocketError.AddressInUse, Net.SocketError.AccessDenied] then
+        Console.WriteErrorLn(
+          'Cannot open 127.0.0.1 on port 8080. Check for another preview server.'
+        );
+      else
+        Console.WriteErrorLn('Cannot serve the gallery on 127.0.0.1.');
+      end if;
+
+      return false;
+    when Ok(const Served: boolean):
+      return Served;
+  end case;
+end function;
+
+end unit;
+

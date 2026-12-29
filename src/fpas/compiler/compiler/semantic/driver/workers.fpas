@@ -1,0 +1,187 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler/web.md)
+
+unit Compiler.Semantic.Driver.Workers;
+
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Semantic.Types as Types;
+uses Compiler.Source.DiagnosticCodes as Codes;
+uses Compiler.Syntax.Nodes as Nodes;
+
+function Unsafe(State: Model.WorkspaceSemantics; Id: int64; Seen: array of int64): boolean;
+begin
+  if (Id < 0) or (Id in Seen) then
+    return false;
+  end if;
+  const Shape: Types.TypeInfo := Types.Read(State.TypeTable, Id);
+  if Shape.Tag in [
+    Types.Kind.ForeignPointer,
+    Types.Kind.AddressValue,
+    Types.Kind.OpaqueValue,
+    Types.Kind.Callable
+  ]
+  then
+    return true;
+  end if;
+  const Active: array of int64 := Seen + [Id];
+  for Part: int64 in Shape.Parts do
+    if Unsafe(State, Part, Active) then
+      return true;
+    end if;
+  end for;
+
+  if Shape.Declaration >= 0 then
+    const Decl: Model.Symbol := Model.SymbolAt(State, Shape.Declaration);
+    if Decl.IsOwned then
+      return true;
+    end if;
+
+    for Key: string in Decl.Members do
+      const Member: Model.Symbol := Model.SymbolAt(State, Decl.Members[Key]);
+      if (Member.Kind = Model.SymbolKind.RecordField) and Unsafe(State, Member.TypeId, Active) then
+        return true;
+      end if;
+
+      if Member.Kind = Model.SymbolKind.EnumVariant then
+        for Param: int64 in Member.Parameters do
+          if Unsafe(State, Model.SymbolAt(State, Param).TypeId, Active) then
+            return true;
+          end if;
+        end for;
+      end if;
+    end for;
+  end if;
+
+  return false;
+end function;
+
+procedure Validate(State: Model.WorkspaceSemantics; var Item: Model.UnitSemantics; Id: int64);
+begin
+  if Id < 0 then
+    return;
+  end if;
+
+  if Model.NodeAt(Item, Id).Tag = Nodes.Kind.Group then
+    const Inner: int64 := Model.NodeAt(Item, Id).FirstChild;
+    Validate(State, var Item, Inner);
+    return;
+  end if;
+  const Value: Model.Expression := Model.ExpressionAt(Item, Id);
+  const Node: Nodes.Node := Model.NodeAt(Item, Id);
+  const Site: Nodes.Span := Nodes.Span(StartByte := Node.StartByte, EndByte := Node.EndByte);
+  if (Node.Tag = Nodes.Kind.Call) and (Node.FirstChild >= 0) then
+    const Callee: Model.Expression := Model.ExpressionAt(Item, Node.FirstChild);
+    if Callee.SymbolId >= 0 then
+      const Factory: Model.Symbol := Model.SymbolAt(State, Callee.SymbolId);
+      if (Factory.Name = 'Generate') and (Factory.OwnerUnit >= 0)
+        and (State.Units[Factory.OwnerUnit].Source.Heading.Name = 'Std.Ui.Mvu')
+      then
+        const Arg: int64 := Model.NodeAt(Item, Node.FirstChild).NextSibling;
+        if Arg >= 0 then
+          const Child: Nodes.Node := Model.NodeAt(Item, Arg);
+          Validate(
+            State, var Item, if Child.Tag = Nodes.Kind.NamedArg then
+              Child.FirstChild
+            else
+              Arg
+            end if
+          );
+        end if;
+
+        return;
+      end if;
+    end if;
+  end if;
+
+  if (Value.SymbolId < 0) or (Model.SymbolAt(
+    State,
+    Value.SymbolId
+  ).Kind <> Model.SymbolKind.Routine)
+  then
+    Model.Problem(var Item, Site, Codes.TargetOperation, 'A web worker requires a named routine');
+    return;
+  end if;
+  const Entry: Model.Symbol := Model.SymbolAt(State, Value.SymbolId);
+  for Capture: Model.CapturedBinding in Entry.Captures do
+    const Binding: Model.Symbol := Model.SymbolAt(State, Capture.Binding);
+    if Binding.IsOwned or Binding.IsBorrowed or Unsafe(State, Binding.TypeId, []) then
+      Model.Problem(
+        var Item,
+        Site,
+        Codes.TargetOperation,
+        'Unsafe web worker capture ' + Binding.Name
+      );
+      return;
+    end if;
+  end for;
+
+  if Value.TypeId >= 0 then
+    const Signature: Types.TypeInfo := Types.Read(State.TypeTable, Value.TypeId);
+    if (Signature.Parts.Length() > 0) and Unsafe(
+      State,
+      Signature.Parts[Signature.Parts.Length() - 1],
+      []
+    )
+    then
+      Model.Problem(var Item, Site, Codes.TargetOperation, 'Unsafe web worker reply type');
+    end if;
+  end if;
+end procedure;
+
+// Check resolved command and subscription constructors after loading source or cached bodies.
+public procedure Check(State: Model.WorkspaceSemantics; var Item: Model.UnitSemantics);
+begin
+  for I: int64 := 0 to Item.Source.Tree.Count - 1 do
+    const Node: Nodes.Node := Model.NodeAt(Item, I);
+    if not (Node.Tag in [Nodes.Kind.Call, Nodes.Kind.Update]) or (Node.FirstChild < 0) then
+      continue;
+    end if;
+    const Callee: Model.Expression := Model.ExpressionAt(Item, Node.FirstChild);
+    // Record fields use their names. Only variant calls have formal parameter slots.
+    var Subscription: boolean := false;
+    const ResultType: int64 := Model.ExpressionAt(Item, I).TypeId;
+    if (Callee.TypeValue or (Node.Tag = Nodes.Kind.Update)) and (ResultType >= 0) then
+      const Decl: int64 := Types.Read(State.TypeTable, ResultType).Declaration;
+      if Decl >= 0 then
+        const RecordType: Model.Symbol := Model.SymbolAt(State, Decl);
+        Subscription := (RecordType.Name = 'Subscription')
+          and (State.Units[RecordType.OwnerUnit].Source.Heading.Name = 'Std.Ui.Mvu');
+      end if;
+    end if;
+
+    if not Subscription then
+      if (Callee.SymbolId < 0) or (Node.Tag <> Nodes.Kind.Call) then
+        continue;
+      end if;
+      const Entry: Model.Symbol := Model.SymbolAt(State, Callee.SymbolId);
+      if not (Entry.Name in [
+        'Start',
+        'StartStream'
+      ]) or (Entry.Kind <> Model.SymbolKind.EnumVariant)
+        or (State.Units[Entry.OwnerUnit].Source.Heading.Name <> 'Std.Ui.Mvu')
+      then
+        continue;
+      end if;
+    end if;
+
+    var Arg: int64 := Model.NodeAt(Item, Node.FirstChild).NextSibling;
+    while Arg >= 0 do
+      const Child: Nodes.Node := Model.NodeAt(Item, Arg);
+      if (Subscription and (Child.Name = 'Work'))
+        or (not Subscription and (Model.ExpressionAt(Item, Arg).ParameterSlot = 1))
+      then
+        Validate(
+          State, var Item, if Child.Tag in [Nodes.Kind.NamedArg, Nodes.Kind.FieldInit] then
+            Child.FirstChild
+          else
+            Arg
+          end if
+        );
+      end if;
+
+      Arg := Child.NextSibling;
+    end while;
+  end for;
+end procedure;
+
+end unit;
+

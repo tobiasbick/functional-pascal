@@ -2,6 +2,7 @@
 
 unit Compiler.Semantic.Expressions.Members;
 
+uses Compiler.Semantic.Driver.Capabilities as Capabilities;
 uses Compiler.Semantic.Expressions.Calls.Binding as Binding;
 uses Compiler.Semantic.Expressions.Members.Intrinsics as Intrinsics;
 uses Compiler.Semantic.Interop as Interop;
@@ -180,6 +181,17 @@ begin
       UnitData.Problems := UnitData.Problems + [
         Suggestions.UnknownMember(Issue, Written, Names, Hint)
       ];
+    end if;
+
+    if State.BuildTarget.Arch = 'wasm32' then
+      Capabilities.Observe(
+        State.BuildTarget,
+        var UnitData,
+        Scope.Owner,
+        Model.NameRange(Node),
+        UnitName,
+        Node.Name
+      );
     end if;
 
     return Model.Expression(

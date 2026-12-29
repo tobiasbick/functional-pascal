@@ -1,0 +1,203 @@
+// [Documentation](../../../../docs/pascal/program-structure/compiler/web-widgets.md)
+
+program Reader;
+
+uses Std.Text.Format as Format;
+uses Std.Ui.Gui as Gui;
+uses Std.Ui.Gui.Disclosure as X;
+uses Std.Ui.Gui.Feedback as F;
+uses Std.Ui.Gui.Layout as Layout;
+uses Std.Ui.Gui.Navigation as Nav;
+uses Std.Ui.Gui.Views as Views;
+uses Std.Ui.Mvu as Mvu;
+#if target.os <> 'web'
+uses Std.Test.Gui as Driver;
+#endif
+type Model = record
+  public Tab: int64 := 0;
+  public Status: string := 'Start';
+  public Page: int64 := 0;
+  public Section: int64 := 0;
+end record;
+
+type Message = enum
+  Tab(Index: int64);
+  Action(Value: string);
+  Page(Index: int64);
+  Section(Index: int64);
+end enum;
+
+type Screen = Views.View of Message;
+
+type Change = Mvu.Transition of (Model, Message, boolean);
+
+function Number(Value: int64): string;
+begin
+  return Format.Int64(Value, Format.Radix.Decimal);
+end function;
+
+function Update(State: Model; Msg: Message): Change;
+begin
+  var Next: Model := State;
+  case Msg of
+    when Message.Tab(const Index: int64):
+      Next.Tab := Index;
+    when Message.Action(const V: string):
+      Next.Status := V;
+    when Message.Page(const Index: int64):
+      Next.Page := Index;
+      Next.Status := 'Page ' + Number(Index + 1);
+    when Message.Section(const Index: int64):
+      Next.Section := Index;
+  end case;
+
+  return Change(Model := Next);
+end function;
+
+function Describe(State: Model): Screen;
+  function Tab(V: int64): Message;
+  begin
+    return Message.Tab(V);
+  end function;
+
+  function Page(V: int64): Message;
+  begin
+    return Message.Page(V);
+  end function;
+
+  function Section(V: int64): Message;
+  begin
+    return Message.Section(V);
+  end function;
+
+begin
+  const Content: Screen := case State.Tab of
+    when 0: Screen.Column(
+      [
+        Screen.Stepper(['Review', 'Read', 'Done'], 1),
+        Screen.Pagination('Pages', State.Page, 24, Page),
+        Screen.ScrollArea(
+          Layout.ScrollOptions(
+            Id := Some('reader'),
+            Height := Layout.Extent.Fixed(120.0),
+            Width := Layout.Extent.Fixed(300.0),
+            Gap := 0.0
+          ),
+          [
+            Screen.TocAnchor('overview'), Screen.Text('Overview'), Screen.Gap(192.0),
+            Screen.TocAnchor('summary'), Screen.Text('Summary'), Screen.Gap(240.0)
+          ]
+        ),
+        Screen.Toc(
+          'reader',
+          [
+            Nav.TocItem(Title := 'Overview', Anchor := 'overview'),
+            Nav.TocItem(Title := 'Summary', Anchor := 'summary', Level := 1)
+          ],
+          State.Section,
+          Section
+        ),
+        Screen.Text('Section ' + Number(State.Section)),
+        Screen.Button('info', 'Info', Message.Action('Information'), true),
+        Screen.HoverCard('Help', X.Hover(Delay := 0.05), Screen.Text('Article help'))
+      ]
+    );
+    else Screen.Column(
+      [
+        Screen.StatusSpinner('Upload', F.Status.Busy, 18.0),
+        Screen.TimelineItem(
+          'Created',
+          F.TimelineStyle(Time := 'Monday', Description := 'Ready for review', Last := true)
+        ),
+        Screen.Avatar('Alex', F.AvatarStyle(Status := 'online')),
+        Screen.AvatarGroup(['Mia', 'Laura', 'Max'], 2, 24.0),
+        Screen.EmptyState(
+          'empty',
+          'Results',
+          F.EmptyStyle(
+            Description := 'No matches',
+            Action := 'Reload',
+            Feedback := Nav.Notice(Title := 'Reloaded', Success := true)
+          ),
+          Message.Action('Refreshed')
+        )
+      ]
+    );
+  end case;
+  return Screen.Column(
+    [
+      Screen.Text(State.Status),
+      Screen.Tabs('pages', ['Article', 'Feedback'], State.Tab, Tab, Content)
+    ]
+  );
+end function;
+
+procedure Notify(State: Model; Request: Mvu.HostRequest of boolean);
+begin
+  discard State;
+  discard Request;
+end procedure;
+
+#if target.os = 'web'
+var Session: Mvu.Session of (Model, Message, boolean, boolean) := Mvu.Start(
+  Model(),
+  Update,
+  Notify,
+  32
+);
+var Pending: array of Message := [];
+#else
+function Trace(var Host: Driver.Driver): Model;
+  procedure Frame(var Window: Driver.Driver; var State: Model; Inputs: array of Driver.Input);
+  begin
+    const Shot: Driver.Snapshot of Message := Driver.Step(
+      var Window,
+      Describe(State),
+      Inputs,
+      0.016
+    );
+    if Shot.Failure is Some(_) then
+      panic(Shot.Failure.Unwrap());
+    end if;
+
+    for Msg: Message in Shot.Messages do
+      State := Update(State, Msg).Model;
+    end for;
+  end procedure;
+
+  procedure Key(var Window: Driver.Driver; var State: Model; Name: string; Code: int32);
+  begin
+    Frame(var Window, var State, []);
+    if Name <> '' then
+      Frame(var Window, var State, [Driver.Input.Focus(Name, -1)]);
+    end if;
+
+    Frame(
+      var Window,
+      var State,
+      [Driver.Input.Keyboard(Code, true, 0), Driver.Input.Keyboard(Code, false, 0)]
+    );
+  end procedure;
+
+begin
+  var State: Model := Model();
+  Frame(var Host, var State, []);
+  Frame(var Host, var State, []);
+  State.Tab := 1;
+  Key(var Host, var State, 'empty', 2);
+  return State;
+end function;
+#endif
+begin
+#if target.os = 'web'
+  Gui.Step(var Session, Describe, var Pending);
+#else
+  const State: Model := Driver.Run(720.0, 900.0, Trace);
+  if State.Status <> 'Refreshed' then
+    panic(State.Status);
+  end if;
+#endif
+end;
+
+end program;
+

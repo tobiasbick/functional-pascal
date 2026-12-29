@@ -1,0 +1,364 @@
+// [Documentation](../../../../docs/pascal/program-structure/compiler/web-widgets.md)
+
+program Formfields;
+
+uses Std.Math as Math;
+uses Std.Text.Format as Format;
+uses Std.Ui.Gui as Gui;
+uses Std.Ui.Gui.Inputs as I;
+uses Std.Ui.Gui.Pickers as P;
+uses Std.Ui.Gui.Selection as S;
+uses Std.Ui.Gui.Views as Views;
+uses Std.Ui.Mvu as Mvu;
+#if target.os <> 'web'
+uses Std.Test.Gui as Driver;
+#endif
+type Model = record
+  public Page: int64 := 0;
+  public Status: string := 'Start';
+  public Tags: string := 'Blue';
+  public Code: string := '';
+  // Value of the masked field. Only its length reaches the status line.
+  public Secret: string := '';
+  public Label: string := 'Text';
+  public Money: float64 := 12.5;
+  public Shortcut: I.Combo := I.Combo();
+  public Picker: I.EmojiState := I.EmojiState();
+  public Flags: array of boolean := [true, false, false];
+  public Choice: int64 := 0;
+  public Speed: float32 := 2.0;
+  public Width: float32 := 24.0;
+  public Ink: I.Color := I.Color(Red := 32, Green := 64, Blue := 128);
+  public Range: S.Interval := S.Interval(Low := 1.0, High := 4.0);
+end record;
+
+type Message = enum
+  Page(Index: int64);
+  Tag(Value: string);
+  Code(Value: string);
+  Secret(Value: string);
+  Label(Value: string);
+  Money(Value: float64);
+  Key(Value: I.Combo);
+  Pick(Value: Views.Pick);
+  Flags(Value: array of boolean);
+  Choice(Value: int64);
+  Speed(Value: float32);
+  Width(Value: float32);
+  Ink(Value: I.Color);
+  Range(Value: S.Interval);
+end enum;
+
+type Screen = Views.View of Message;
+
+type Change = Mvu.Transition of (Model, Message, boolean);
+
+function Number(Value: int64): string;
+begin
+  return Format.Int64(Value, Format.Radix.Decimal);
+end function;
+
+function Update(State: Model; Msg: Message): Change;
+begin
+  var Next: Model := State;
+  case Msg of
+    when Message.Page(const Index: int64):
+      Next.Page := Index;
+    when Message.Tag(const V: string):
+      Next.Tags := V;
+      Next.Status := 'Tags ' + V;
+    when Message.Code(const V: string):
+      Next.Code := V;
+      Next.Status := 'Digits ' + Number(V.ToUtf8Bytes().Length());
+    when Message.Secret(const V: string):
+      Next.Secret := V;
+      Next.Status := 'Masked ' + Number(V.ToUtf8Bytes().Length());
+    when Message.Label(const V: string):
+      Next.Label := V;
+      Next.Status := 'Label ' + V;
+    when Message.Money(const V: float64):
+      Next.Money := V;
+      Next.Status := if V = 45.25 then
+        'Paid'
+      else
+        'Amount'
+      end if;
+    when Message.Key(const V: I.Combo):
+      Next.Shortcut := V;
+      Next.Status := 'Shortcut ' + Number(
+        cast V.Modifiers as int64
+      ) + ' ' + Number(cast V.Key as int64);
+    when Message.Pick(const V: Views.Pick):
+      Next.Picker := V.State;
+      Next.Status := 'Selected ' + V.Selected;
+    when Message.Flags(const V: array of boolean):
+      Next.Flags := V;
+      Next.Status := if V[1] then
+        'Two'
+      else
+        'Single'
+      end if;
+    when Message.Choice(const V: int64):
+      Next.Choice := V;
+      Next.Status := 'Index ' + Number(V);
+    when Message.Speed(const V: float32):
+      Next.Speed := V;
+      Next.Status := if V > 2.0 then
+        'Faster'
+      else
+        'Slower'
+      end if;
+    when Message.Width(const V: float32):
+      Next.Width := V;
+      Next.Status := 'Width ' + Number(cast Math.Round(cast V as float64) as int64);
+    when Message.Ink(const V: I.Color):
+      Next.Ink := V;
+      Next.Status := 'Ink ' + Number(cast V.Red as int64) + ' ' + Number(cast V.Alpha as int64);
+    when Message.Range(const V: S.Interval):
+      Next.Range := V;
+      Next.Status := if V.High < 4.0 then
+        'Upper'
+      else
+        'Lower'
+      end if;
+  end case;
+
+  return Change(Model := Next);
+end function;
+
+function Describe(State: Model): Screen;
+  function Page(V: int64): Message;
+  begin
+    return Message.Page(V);
+  end function;
+
+  function Tag(V: string): Message;
+  begin
+    return Message.Tag(V);
+  end function;
+
+  function Code(V: string): Message;
+  begin
+    return Message.Code(V);
+  end function;
+
+  function Secret(V: string): Message;
+  begin
+    return Message.Secret(V);
+  end function;
+
+  function Label(V: string): Message;
+  begin
+    return Message.Label(V);
+  end function;
+
+  function Money(V: float64): Message;
+  begin
+    return Message.Money(V);
+  end function;
+
+  function Key(V: I.Combo): Message;
+  begin
+    return Message.Key(V);
+  end function;
+
+  function Pick(V: Views.Pick): Message;
+  begin
+    return Message.Pick(V);
+  end function;
+
+  function Flags(V: array of boolean): Message;
+  begin
+    return Message.Flags(V);
+  end function;
+
+  function Choice(V: int64): Message;
+  begin
+    return Message.Choice(V);
+  end function;
+
+  function Speed(V: float32): Message;
+  begin
+    return Message.Speed(V);
+  end function;
+
+  function Width(V: float32): Message;
+  begin
+    return Message.Width(V);
+  end function;
+
+  function Ink(V: I.Color): Message;
+  begin
+    return Message.Ink(V);
+  end function;
+
+  function Range(V: S.Interval): Message;
+  begin
+    return Message.Range(V);
+  end function;
+
+begin
+  const Content: Screen := case State.Page of
+    when 0: Screen.Column(
+      [
+        Screen.TagInput('tags', State.Tags, 'Tags', 'Name', 100, Tag),
+        Screen.InlineEdit('Title', State.Label, I.InlineStyle(), Label),
+        Screen.MoneyInput(
+          'money',
+          State.Money,
+          I.MoneyStyle(Label := 'Amount', Code := 'EUR', Symbol := '€'),
+          Money
+        ),
+        Screen.ShortcutRecorder('Key', State.Shortcut, 'Shortcut', Key),
+        Screen.CodeInput('Verification', State.Code, 6, 'Complete', Code),
+        Screen.PasswordStrength(''),
+        Screen.Scrub(
+          'width',
+          State.Width,
+          I.ScrubStyle(
+            Label := 'Width',
+            Minimum := 10.0,
+            Maximum := 100.0,
+            Step := 2.0,
+            Suffix := 'px'
+          ),
+          Width
+        ),
+        Screen.ColorPicker('Ink', State.Ink, Ink)
+      ]
+    );
+    when 1: Screen.Column(
+      [
+        Screen.MultiSelect(
+          'Options',
+          ['One', 'Two', 'Three'],
+          State.Flags,
+          P.MultiStyle(Searchable := true),
+          Flags
+        ),
+        Screen.WheelPicker(
+          'Wheel',
+          ['North', 'East', 'South', 'West'],
+          State.Choice,
+          P.WheelStyle(),
+          Choice
+        ),
+        Screen.RulerSlider(
+          'speed',
+          State.Speed,
+          P.RulerStyle(Label := 'Speed', Minimum := 0.0, Maximum := 10.0, Step := 1.0),
+          Speed
+        ),
+        Screen.HistogramSlider(
+          'histogram',
+          [1.0, 2.0, 4.0],
+          State.Range,
+          P.HistogramStyle(Label := 'Count', Minimum := 0.0, Maximum := 5.0),
+          Range
+        ),
+        Screen.Field(
+          'masked',
+          State.Secret,
+          I.FieldStyle(Label := 'Passphrase', Password := true),
+          Secret
+        )
+      ]
+    );
+    else Screen.EmojiPicker('Symbols', State.Picker, I.EmojiStyle(), Pick);
+  end case;
+  return Screen.Column(
+    [
+      Screen.Text(State.Status),
+      Screen.Tabs('pages', ['Editors', 'Choices', 'Emoji'], State.Page, Page, Content)
+    ]
+  );
+end function;
+
+procedure Notify(State: Model; Request: Mvu.HostRequest of boolean);
+begin
+  discard State;
+  discard Request;
+end procedure;
+
+#if target.os = 'web'
+var Session: Mvu.Session of (Model, Message, boolean, boolean) := Mvu.Start(
+  Model(),
+  Update,
+  Notify,
+  32
+);
+var Pending: array of Message := [];
+#else
+function Trace(var Host: Driver.Driver): Model;
+  procedure Frame(var Window: Driver.Driver; var State: Model; Inputs: array of Driver.Input);
+  begin
+    const Shot: Driver.Snapshot of Message := Driver.Step(
+      var Window,
+      Describe(State),
+      Inputs,
+      0.016
+    );
+    if Shot.Failure is Some(_) then
+      panic(Shot.Failure.Unwrap());
+    end if;
+
+    for Msg: Message in Shot.Messages do
+      State := Update(State, Msg).Model;
+    end for;
+  end procedure;
+
+  procedure Key(var Window: Driver.Driver; var State: Model; Name: string; Code: int32);
+  begin
+    Frame(var Window, var State, []);
+    if Name <> '' then
+      Frame(var Window, var State, [Driver.Input.Focus(Name, -1)]);
+    end if;
+
+    Frame(
+      var Window,
+      var State,
+      [Driver.Input.Keyboard(Code, true, 0), Driver.Input.Keyboard(Code, false, 0)]
+    );
+  end procedure;
+
+begin
+  var State: Model := Model();
+  Key(var Host, var State, 'Verification', 11);
+  Frame(var Host, var State, [Driver.Input.EnterText('5836')]);
+  if State.Status <> 'Digits 4' then
+    panic(State.Status);
+  end if;
+
+  Key(var Host, var State, 'width', 8);
+  if State.Width <> 26.0 then
+    panic(State.Status);
+  end if;
+
+  Key(var Host, var State, 'Ink', 2);
+  Key(var Host, var State, '', 3);
+
+  State.Page := 1;
+  Key(var Host, var State, 'masked', 11);
+  Frame(var Host, var State, [Driver.Input.EnterText('sample')]);
+  if State.Status <> 'Masked 6' then
+    panic(State.Status);
+  end if;
+
+  Key(var Host, var State, 'Wheel', 10);
+  Key(var Host, var State, 'speed', 8);
+  return State;
+end function;
+#endif
+begin
+#if target.os = 'web'
+  Gui.Step(var Session, Describe, var Pending);
+#else
+  const State: Model := Driver.Run(720.0, 900.0, Trace);
+  if (State.Choice <> 1) or (State.Speed <= 2.0) then
+    panic(State.Status);
+  end if;
+#endif
+end;
+
+end program;
+

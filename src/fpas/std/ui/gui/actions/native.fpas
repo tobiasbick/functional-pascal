@@ -4,6 +4,7 @@ unit Std.Ui.Gui.Actions.Native;
 
 uses Std.Interop.C as C;
 uses Std.Ui.Gui.Feedback as F;
+uses Std.Ui.Gui.Host.Core as Core;
 uses Std.Ui.Gui.Host.Cui as Raw;
 uses Std.Ui.Gui.Navigation as Nav;
 
@@ -120,7 +121,7 @@ public type UserOptions = record
   // Native Status field.
   public Status: option of cpointer of C.Char := None;
   // Native Avatar field.
-  public Avatar: uint64 := 0;
+  public Avatar: Core.NativeWord := 0;
   // Native Compact field.
   public Compact: boolean := false;
   // Native Placement field.

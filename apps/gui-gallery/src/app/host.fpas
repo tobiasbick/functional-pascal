@@ -25,6 +25,7 @@ begin
   return Initial;
 end function;
 
+#if target.os = 'windows' or target.os = 'linux'
 procedure ReportDisplay(Display: option of cpointer of C.Untyped);
 begin
   if Process.Environment('FPAS_GALLERY_DISPLAY') is Ok('1') then
@@ -58,7 +59,7 @@ begin
     ContentPadding := None
   );
 end function;
-
+#endif
 // The gallery has no custom host requests.
 public procedure Observe(Model: Navigation.State; Request: Mvu.HostRequest of boolean);
 begin

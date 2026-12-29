@@ -1,0 +1,193 @@
+// [Documentation](../../../../docs/pascal/program-structure/compiler/wasm.md)
+
+program Freestanding;
+
+uses Std.Bytes.Scan as Scan;
+uses Std.Interop.C as C;
+uses Std.Math as Math;
+uses Std.Process as Process;
+
+type Entry = record
+  public Label: string;
+  public Child: option of array of string;
+  public Weight: float64;
+  public Key: uint128;
+end record;
+
+procedure CheckRows();
+  function Row(I: int64): Entry;
+  begin
+    const Name: string := 'B' + 'onn';
+    return Entry(
+      Label := Name,
+      Child := Some([Name, 'Kiel']),
+      Weight := 0.0,
+      Key := cast I as uint128
+    );
+  end function;
+
+begin
+  const Left: array of Entry := array.Generate(48, Row);
+  var Right: array of Entry := array.Generate(48, Row);
+  Right[1].Weight := -0.0;
+  Right[3].Child := Some(['Bonn', 'Kiel']);
+  if Left <> Right then
+    panic('equal rows');
+  end if;
+
+  Right[47].Child := Some(['Bonn', 'Wien']);
+  if Left = Right then
+    panic('nested change');
+  end if;
+
+  Right[47].Child := None;
+  if Left = Right then
+    panic('variant change');
+  end if;
+
+  Right[47] := Row(46);
+  if Left = Right then
+    panic('boxed key');
+  end if;
+end procedure;
+
+function Item(I: int64): int64;
+begin
+  return I * 2;
+end function;
+
+function Loop(N: int64; Total: int64): int64;
+begin
+  if N = 0 then
+    return Total;
+  end if;
+
+  return Loop(N - 1, Total + 1);
+end function;
+
+function Capture(Seed: string): function(): string;
+begin
+  return function(): string begin
+    return Seed;
+  end function;
+end function;
+
+procedure CheckWide(Value: uint128);
+begin
+  const High: uint128 := Value shl 80;
+  const Both: uint128 := High or Value;
+  if ((Both shr 80) <> Value) or ((Both xor High) <> Value)
+    or ((Both and not Value) <> High)
+  then
+    panic('wide bit operations');
+  end if;
+end procedure;
+
+procedure CheckByteWrites();
+  function Snapshot(Value: array of uint8): function(): uint8;
+  begin
+    return function(): uint8 begin
+      return Value[0];
+    end function;
+  end function;
+
+  procedure Change(var Target: array of uint8; Original: array of uint8);
+  begin
+    Target[0] := 13;
+    if Original[0] <> 12 then
+      panic('changed argument');
+    end if;
+  end procedure;
+
+begin
+  var Data: array of uint8 := array.CreateFilled(256, 0);
+  var Saved: array of uint8 := [];
+  for I: int64 := 0 to 255 do
+    Data[0] := cast I as uint8;
+    if I = 77 then
+      Saved := Data;
+    end if;
+  end for;
+
+  const Read: function(): uint8 := Snapshot(Data);
+  Data[0] := 12;
+  const Before: array of uint8 := Data;
+  Change(var Data, Before);
+  if (Read() <> 255) or (Data[0] <> 13) or (Saved[0] <> 77) then
+    panic('byte array alias');
+  end if;
+end procedure;
+
+procedure CheckGrowth();
+begin
+  var Prefix: string := 'abc';
+  const Keep: function(): string := Capture(Prefix + 'def');
+  var Data: dict of string to string := [Prefix + 'key': Keep()];
+  for I: int64 := 1 to 30000 do
+    Prefix := 'abc' + Keep();
+    Data['hello'] := Prefix;
+  end for;
+
+  if (Keep() <> 'abcdef') or (Data[
+    'abckey'
+  ] <> Keep()) or (Data['hello'] <> 'abcabcdef') or (Data.Length() <> 2)
+  then
+    panic('lost a live reference');
+  end if;
+end procedure;
+
+procedure CheckReal(Value: float64);
+begin
+  const Same: float64 := cast Value as float64;
+  if (Same <> Value) or (Math.CopySign(1.0, Same) <> Math.CopySign(1.0, Value)) then
+    panic('float64 identity conversion');
+  end if;
+end procedure;
+
+begin
+  CheckReal(-0.25);
+  CheckReal(-0.0);
+  CheckRows();
+  CheckByteWrites();
+  CheckWide(37);
+  if (Math.Round(2.5) <> 2.0) or (Math.Round(3.5) <> 4.0) or (Math.Round(-1.5) <> -2.0)
+    or (Math.Round(2.5000000000000004) <> 3.0) or (Math.Round(2.4999999999999996) <> 2.0)
+    or (Math.CopySign(
+    1.0,
+    Math.Round(-0.25)
+  ) <> -1.0) or (Math.Sqrt(4.0) <> 2.0) or (Math.Truncate(-1.5) <> -1.0)
+  then
+    panic('floating point rounding');
+  end if;
+
+  if (C.FromSize(C.ToSize(4294967295)) <> 4294967295)
+    or (C.FromPtrDiff(C.ToPtrDiff(-2147483648)) <> -2147483648)
+    or (C.FromLong(C.ToLong(2147483647)) <> 2147483647)
+    or (C.FromULong(C.ToULong(4294967295)) <> 4294967295)
+  then
+    panic('C conversion');
+  end if;
+  const Bytes: array of uint8 := [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17];
+  if (Scan.UntilEither(Bytes, 0, 12, 13) <> 11) or (Scan.UntilEither(Bytes, 0, 17, 17) <> 16)
+    or (Scan.UntilEither(Bytes, 1, 23, 24) <> 17)
+  then
+    panic('byte scan');
+  end if;
+
+  CheckGrowth();
+  if Loop(80000, 0) <> 80000 then
+    panic('tail call');
+  end if;
+
+  const Seed: int64 := 3;
+  parallel
+    const A: int64 := Seed + 1;
+    const B: int64 := Seed * 2;
+    const Total: int64 := A + B;
+  end parallel;
+  const Values: array of int64 := array.GenerateParallel(6, Item);
+  Process.SetExitCode(cast (Total + Values[5]) as uint8);
+end;
+
+end program;
+

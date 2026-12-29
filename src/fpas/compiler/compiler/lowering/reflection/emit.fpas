@@ -18,13 +18,25 @@ uses Compiler.Lowering.Targets.Context as Context;
 uses Compiler.Lowering.Types as LoweredTypes;
 uses Compiler.Metadata.Encoding as Wire;
 uses Compiler.Semantic.Model as Sem;
+uses Compiler.Semantic.Types as SemanticTypes;
 uses Compiler.Source.Diagnostics.Origin as Origin;
 uses Compiler.Syntax.Nodes as Nodes;
 uses Compiler.Syntax.Pool as Syntax;
 
 var Lookups: dict of int64 to int64 := [:];
 var Lists: dict of int64 to int64 := [:];
-var Callables: dict of int64 to int64 := [:];
+
+// The runtime layout alone cannot distinguish pure from ordinary callbacks.
+type CallableLookup = record
+  // Checked type of the requested function.
+  public Requested: int64;
+  // Callable layout of the current specialization.
+  public Signature: int64;
+  // Image slot reserved for the lookup helper.
+  public Slot: int64;
+end record;
+
+var Callables: array of CallableLookup := [];
 var CatalogSlot: int64 := -1;
 
 // Clear reserved reflection helper slots before compiling a new image.
@@ -32,7 +44,7 @@ public procedure Reset();
 begin
   Lookups := [:];
   Lists := [:];
-  Callables := [:];
+  Callables := [];
   CatalogSlot := -1;
 end procedure;
 
@@ -195,12 +207,7 @@ begin
   return Slots[Key];
 end function;
 
-function ReflectionLayout(
-  Tree: Syntax.Pool;
-  CallId: int64;
-  Position: int64;
-  Message: string
-): int64;
+function DescriptorType(Tree: Syntax.Pool; CallId: int64; Position: int64): int64;
 begin
   const ArgNodes: array of int64 := Args.ArgumentNodes(Tree, CallId);
   if ArgNodes.Length() = 1 then
@@ -210,16 +217,21 @@ begin
     if (Value.Tag = Nodes.Kind.Member) and (Value.Name = 'typeinfo')
       and (Info.BuiltinName = 'typeinfo')
     then
-      case LoweredTypes.Layout(Context.Workspace(), Info.ReceiverType, Position) of
-        when Some(const TypeId: int64):
-          return TypeId;
-        when None:
-          Origin.FailAt(Position, Message);
-      end case;
+      return Info.ReceiverType;
     end if;
   end if;
 
   Origin.FailAt(Position, 'Expected typeinfo');
+end function;
+
+function ReflectionLayout(TypeId: int64; Position: int64; Message: string): int64;
+begin
+  case LoweredTypes.Layout(Context.Workspace(), TypeId, Position) of
+    when Some(const Layout: int64):
+      return Layout;
+    when None:
+      Origin.FailAt(Position, Message);
+  end case;
 end function;
 
 function OptionValue(Returned: int64; Item: option of int64): int64;
@@ -257,8 +269,7 @@ public procedure GetAnnotation(
 begin
   const Position: int64 := Syntax.Read(Tree, CallId).StartByte;
   const Described: int64 := ReflectionLayout(
-    Tree,
-    CallId,
+    DescriptorType(Tree, CallId, Position),
     Position,
     'GetAnnotation requires an annotation type literal'
   );
@@ -279,14 +290,28 @@ begin
   CallSiteLookup(Receiver, ReceiverType, Index, Returned);
 end procedure;
 
+function CallableSlot(Requested: int64; Signature: int64): int64;
+begin
+  for Lookup: CallableLookup in Callables do
+    if (Lookup.Requested = Requested) and (Lookup.Signature = Signature) then
+      return Lookup.Slot;
+    end if;
+  end for;
+  const Slot: int64 := Routines.ReserveFunction();
+  Callables := Callables + [
+    CallableLookup(Requested := Requested, Signature := Signature, Slot := Slot)
+  ];
+  return Slot;
+end function;
+
 // Emit a callable lookup for CallId on the routine description in Receiver of type ReceiverType.
 // The result is an option of the requested signature.
 public procedure AsCallable(Receiver: int64; ReceiverType: int64; Tree: Syntax.Pool; CallId: int64);
 begin
   const Position: int64 := Syntax.Read(Tree, CallId).StartByte;
+  const Requested: int64 := DescriptorType(Tree, CallId, Position);
   const Signature: int64 := ReflectionLayout(
-    Tree,
-    CallId,
+    Requested,
     Position,
     'AsCallable requires a callable type literal'
   );
@@ -294,7 +319,7 @@ begin
     Origin.FailAt(Position, 'AsCallable requires a callable type literal');
   end if;
   const Returned: int64 := ImageTypes.InternType(Wire.KindOption, Signature, 0);
-  CallSiteLookup(Receiver, ReceiverType, SlotFor(var Callables, Signature), Returned);
+  CallSiteLookup(Receiver, ReceiverType, CallableSlot(Requested, Signature), Returned);
 end procedure;
 
 // Emit a call returning the array of discoverable routine descriptors.
@@ -382,13 +407,21 @@ begin
   Routines.FinishFunctionAt(Slot, '$reflection.annotations'.ToUtf8Bytes(), Signature, 0);
 end procedure;
 
-procedure FinishCallables(Signature: int64; Slot: int64);
+procedure FinishCallables(Lookup: CallableLookup);
 begin
+  const Signature: int64 := Lookup.Signature;
+  const Store: SemanticTypes.Table := Context.Workspace().TypeTable;
   const Returned: int64 := ImageTypes.InternType(Wire.KindOption, Signature, 0);
   const Site: int64 := Routines.AddRegister(Wire.Int64Type);
   Routines.CurrentResult := Returned;
   for Entry: Annotations.Routine in Annotations.Routines() do
-    if Archive.FunctionSignature(Entry.Slot) = Signature then
+    if (Archive.FunctionSignature(Entry.Slot) = Signature)
+      and not SemanticTypes.Open(
+      Store,
+      Lookup.Requested
+    ) and not SemanticTypes.Open(Store, Entry.TypeId)
+      and SemanticTypes.Compatible(Store, Lookup.Requested, Entry.TypeId)
+    then
       const Branch: int64 := JumpIfSite(Site, Entry.Site);
       Payload.EmitMakeClosure(Entry.Slot, Signature, [], []);
       ReturnValue(OptionValue(Returned, Some(Val.ResultRegister)));
@@ -398,7 +431,7 @@ begin
 
   ReturnValue(OptionValue(Returned, None));
   const Access: int64 := ImageTypes.SignatureType(Returned, [Wire.Int64Type]);
-  Routines.FinishFunctionAt(Slot, '$reflection.callable'.ToUtf8Bytes(), Access, 0);
+  Routines.FinishFunctionAt(Lookup.Slot, '$reflection.callable'.ToUtf8Bytes(), Access, 0);
 end procedure;
 
 function SourceValue(Info: int64; Place: Origin.SourceLocation): int64;
@@ -458,8 +491,8 @@ begin
     FinishAnnotation(Described, Lists[Described], true);
   end for;
 
-  for Signature: int64 in Callables do
-    FinishCallables(Signature, Callables[Signature]);
+  for Lookup: CallableLookup in Callables do
+    FinishCallables(Lookup);
   end for;
 
   if CatalogSlot >= 0 then

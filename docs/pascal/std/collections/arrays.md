@@ -26,6 +26,10 @@ and `Fold` visit the input from left to right. `Find`, `FindIndex`,
 and `Any` stop at the first match. `All` stops at the first value that fails
 the test. For an empty array, `Any` returns false and `All` returns true.
 
+You can use `Map`, `Filter` and `Fold` in a [pure function](../../language/functions/pure.md#generic-callbacks)
+when the compiler verifies the callback and the concrete value types.
+An ordinary caller can pass a callback with effects. `Filter` calls its predicate once per input element.
+
 `FilterMap` skips `None` and preserves the order of the remaining results.
 `FlatMap` preserves the order of the input and of each returned array.
 Both sorting routines preserve the original order of ties.

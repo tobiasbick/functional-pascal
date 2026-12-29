@@ -1,0 +1,132 @@
+// [Documentation](../../../../docs/pascal/program-structure/compiler/web-widgets.md)
+
+import assert from 'node:assert/strict';
+
+// Check menus, confirmation, gestures and signature events in a mounted test session.
+export async function commands({page,role,activate,key,focus,tab,button,status,state,settle,tick}) {
+  assert(!await page.locator('textarea + div').evaluate(el => el.outerHTML.includes('Local note')));
+  await activate(button('Copy note'));
+  await status('Copied');
+  assert.equal(await page.evaluate(() => window.copied),'Local note');
+  await activate(button('Remove'));
+  await state('Remove','pressed','true');
+  await status('Copied');
+  await key('Escape');
+  await state('Remove','pressed','false');
+  await activate(button('Remove'));
+  await state('Remove','pressed','true');
+  await activate(button('Remove'));
+  await status('Removed');
+  await activate(button('Erase'));
+  await focus('Erase');
+  await key('Space');
+  await status('Removed');
+  await page.keyboard.down('Space');
+  try { await status('Erased'); }
+  finally { await page.keyboard.up('Space'); }
+  await activate(button('Review 1'));
+  await status('Count 2');
+  await state('Review 1','pressed','true');
+  await state('Review 1','description','2');
+  await activate(button('Save'));
+  await status('Item 0');
+  await activate(button('More Save'));
+  await state('More Save','expanded','true');
+  await activate(role('menuitem','Undo'));
+  await status('Item 2');
+  await state('More Save','expanded','false');
+  await activate(button('File'));
+  await state('File','expanded','true');
+  await state('Delete','disabled','true');
+  await activate(role('menuitem','Delete'));
+  await status('Item 2');
+  await activate(role('menuitem','Read'));
+  await status('Item 1');
+  await state('File','expanded','false');
+  await activate(button('User'));
+  await state('User','expanded','true');
+  await role('menu','User').getByRole('menuitem',{name:'Read'}).waitFor({state:'attached'});
+  await key('Escape');
+  await state('User','expanded','false');
+  await activate(button('Quick actions'));
+  await activate(button('Open'));
+  await status('Item 0');
+  await state('Quick actions','expanded','false');
+  await activate(button('Note commands'));
+  await state('Note commands','expanded','true');
+  await activate(role('menuitem','Read'));
+  await status('Item 1');
+  await state('Note commands','expanded','false');
+
+  await tab('Gestures');
+  await focus('Pen Signature');
+  await activate(button('Read message'));
+  await status('Item 0');
+  await activate(button('Restore'));
+  await status('Item 100');
+  const order = role('list','Priority').getByRole('listitem');
+  assert.deepEqual(await order.allTextContents(),['Alpha','Beta','Gamma']);
+  await state('Move Alpha up','disabled','true');
+  await activate(button('Move Alpha down'));
+  await status('Order 102');
+  assert.deepEqual(await order.allTextContents(),['Beta','Alpha','Gamma']);
+  await activate(button('Move Gamma up'));
+  await status('Order 120');
+  await state('Move Alpha down','disabled','true');
+  await state('Signature','description','0 strokes');
+  for (let i=1;i<=2;i++) {
+    const y = 320+30*i;
+    await page.mouse.move(170,y);
+    await page.mouse.down();
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => resolve())));
+    await page.mouse.move(260,y-18,{steps:5});
+    await page.mouse.up();
+    await page.getByText(new RegExp('^Strokes '+i+' Points [1-9][0-9]*$')).waitFor({state:'attached'});
+  }
+  await state('Signature','description','2 strokes');
+  await activate(button('Clear Signature'));
+  await status('Strokes 0 Points 0');
+  await state('Signature','description','0 strokes');
+
+  const pen = button('Pen Signature');
+  await pen.focus();
+  await focus('Pen Signature');
+  await key('ArrowUp');
+  await state('Pen Signature','description','Pen up. X 20%, Y 69%');
+  await key('Space');
+  await status('Strokes 1 Points 1');
+  await state('Pen Signature','pressed','true');
+  await settle();
+  const idle = await page.evaluate(() => app.frames);
+  await tick();
+  assert.equal(await page.evaluate(() => app.frames),idle);
+  await key('Shift+ArrowRight');
+  await status('Strokes 1 Points 2');
+  await state('Pen Signature','description','Pen down. X 30%, Y 69%');
+  await key('ArrowDown');
+  await status('Strokes 1 Points 3');
+  await key('Escape');
+  await state('Pen Signature','pressed','false');
+  await key('ArrowRight');
+  await status('Strokes 1 Points 3');
+  await page.setViewportSize({width:540,height:750});
+  await page.waitForFunction(() => document.querySelector('canvas').width === 540*devicePixelRatio);
+  await activate(pen);
+  await status('Strokes 2 Points 4');
+  await key('Shift+ArrowUp');
+  await status('Strokes 2 Points 5');
+  await key('Tab');
+  await focus('Clear Signature');
+  await state('Pen Signature','pressed','false');
+  await key('Enter');
+  await status('Strokes 0 Points 0');
+  await activate(pen);
+  await status('Strokes 1 Points 1');
+  await page.mouse.move(170,350);
+  await page.mouse.down();
+  await tick();
+  await page.mouse.move(230,380,{steps:4});
+  await page.mouse.up();
+  await state('Signature','description','2 strokes');
+  await state('Pen Signature','pressed','false');
+}

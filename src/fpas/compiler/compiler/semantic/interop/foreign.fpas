@@ -241,7 +241,7 @@ begin
     return;
   end if;
 
-  const IsWindows: boolean := TargetInfo.LibraryOs = cast TargetInfo.OsWindows as uint64;
+  const IsWindows: boolean := TargetInfo.Current().Os = 'windows';
   if Types.Read(State.TypeTable, Returned).Tag <> Types.Kind.VoidValue then
     var WideResult: boolean := false;
     if Interop.FlexibleRecord(State, Returned) then

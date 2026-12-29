@@ -2,6 +2,23 @@
 
 program GuiGallery;
 
+#if target.os = 'web'
+uses Std.Ui.Gui as Gui;
+uses Std.Ui.Mvu as Mvu;
+
+uses App.Host as Host;
+uses App.State as Navigation;
+uses App.View as Gallery;
+
+var Session: Mvu.Session of (Navigation.State, Navigation.Message, boolean, boolean) := Mvu.Start(
+  Host.InitialState(), Host.Dispatch, Host.Observe, 32
+);
+var Input: Gui.BrowserState of Navigation.Message := Gui.BrowserState();
+
+begin
+  Gui.StepWithSubscriptions(var Session, Gallery.Describe, var Input, Gallery.Subscribe);
+end;
+#else
 uses Std.Process as Process;
 uses Std.Text.Format as Format;
 uses Std.Text.Parse as Parse;
@@ -338,6 +355,7 @@ begin
     RunNavigation(SceneName, Width, Height);
   end if;
 end;
+#endif
 
 end program;
 

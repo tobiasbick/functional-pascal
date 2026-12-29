@@ -18,6 +18,9 @@ The flags refer to display indices. Remap them if selection must follow the reco
 For folders, store each open flag and include children only when the parent is open.
 Use [TreeCell](widgets/treecell.md) for the disclosure control.
 
+On the web, [keyboard navigation](../../../program-structure/compiler/web-widgets.md#edit-grid-cells) uses the submitted rows and visible columns.
+Use Enter or F2 to start editing. Escape discards the draft. Tab commits before moving to the next editor.
+
 [Public types](../../../../../src/fpas/std/ui/gui/grid.fpas) ·
 [CUI imports](../../../../../src/fpas/std/ui/gui/grid/native.fpas) ·
 [Renderer](../../../../../src/fpas/std/ui/gui/grid/widgets.fpas) ·

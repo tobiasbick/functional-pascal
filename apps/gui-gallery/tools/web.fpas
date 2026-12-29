@@ -1,0 +1,26 @@
+// [Documentation](../README.md#browser)
+
+program GalleryWeb;
+
+uses Std.Console as Console;
+uses Std.Process as Process;
+
+uses Preview.Build as Build;
+uses Preview.Server as Server;
+
+begin
+  const Args: array of string := Process.Arguments();
+  if (Args.Length() > 1) or ((Args.Length() = 1) and not (Args[0] in ['build', 'serve'])) then
+    Console.WriteErrorLn('Usage: fpas run tools/web.fpas [-- build|serve]');
+    Process.SetExitCode(1);
+  elsif ((Args.Length() = 0) or (Args[0] = 'build')) and not Build.Site() then
+    Process.SetExitCode(1);
+  elsif (Args.Length() = 0) or (Args[0] = 'serve') then
+    if not Server.Preview(Build.Output) then
+      Process.SetExitCode(1);
+    end if;
+  end if;
+end;
+
+end program;
+

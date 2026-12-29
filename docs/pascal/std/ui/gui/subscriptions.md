@@ -1,4 +1,13 @@
-# Desktop window events
+# Window events
+
+For a browser, pass the selector to [`Gui.StepWithSubscriptions`](../../../program-structure/compiler/web.md#drive-the-session).
+The browser supports focus, viewport, primary shortcuts, timers, background sources and dropped file names.
+It maps Ctrl and Command to the primary modifier.
+Widgets can claim a drop during layout. The browser sends the remaining names to `FilesDropped` after widget messages.
+A browser cannot intercept the native close request or observe a native layout snapshot.
+The browser host completes native window commands with `Desktop.Reply.Unavailable`.
+
+## Desktop window events
 
 Pass `Subscribe(Model)` to `Gui.RunWithSubscriptions`. Return an
 `Events.Subscriptions of TMsg` from `Std.Ui.Gui.Events`. The selector reads the

@@ -11,7 +11,9 @@ uses Std.Ui.Gui.Host.Cui as Raw;
 uses Std.Ui.Gui.Layout.Native as L;
 uses Std.Ui.Gui.Navigation.Widgets as Text;
 uses Std.Ui.Gui.Rendering.Widgets as W;
-
+#if target.os = 'web'
+uses Std.Ui.Window.Web as Web;
+#endif
 function Invalid of M(var F: W.FrameState of M): int32;
 begin
   F.Failure := Some('Invalid visualization data or dimensions.');
@@ -449,6 +451,16 @@ begin
   if Key is None then
     return;
   end if;
+#if target.os = 'web'
+  // Only marks with an FPAS hit handler are actions in the accessibility tree.
+  discard Web.Call(
+    11, if Chart.Hit is Some(_) then
+      1
+    else
+      0
+    end if, ''
+  );
+#endif
   const Index: int32 := Draw(var F, Key.Unwrap(), Chart.Plot);
   if F.Failure is Some(_) then
     return;

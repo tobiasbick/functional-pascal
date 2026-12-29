@@ -1,0 +1,32 @@
+// [Documentation](../../../../docs/pascal/program-structure/compiler/wasm.md)
+
+unit Lanes;
+
+// Add 5 modulo 256 to 16 bytes at Start in Data. Return the mask of values 4 or 19 before addition.
+public function Change(var Data: array of uint8; Start: uint64): uint32;
+begin
+  block entry:
+    %bytes: v16u8 := span.load<v16u8> Data, Start
+    %a: v16u8 := v16u8.splat 4
+    %b: v16u8 := v16u8.splat 19
+    %first: v16u8 := v16u8.eq %bytes, %a
+    %last: v16u8 := v16u8.eq %bytes, %b
+    %both: v16u8 := v16u8.or %first, %last
+    %mask: uint32 := v16u8.movemask %both
+    %five: v16u8 := v16u8.splat 5
+    %new: v16u8 := v16u8.add %bytes, %five
+    span.store<v16u8> Data, Start, %new
+    return %mask
+end function;
+
+// Store 16 bytes at Start in Data. A short span must fail before the first write.
+public procedure Fill(var Data: array of uint8; Start: uint64);
+begin
+  block entry:
+    %ones: v16u8 := v16u8.splat 255
+    span.store<v16u8> Data, Start, %ones
+    return
+end procedure;
+
+end unit;
+

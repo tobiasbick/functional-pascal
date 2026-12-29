@@ -1,0 +1,246 @@
+// [Documentation](../../../../../docs/pascal/program-structure/build/compiler-tests.md#conformance-units)
+
+unit Tests.Fpas.Compiler.Conformance.Analysis.WasmTargets;
+
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.File as File;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+const Free: string := 'freestanding-wasm32';
+const Wasi: string := 'wasi-wasm32';
+const Web: string := 'web-wasm32';
+
+procedure Reject(Root: string; Name: string; Source: string; Code: string);
+begin
+  Harness.Write(Root, 'main.fpas', Source);
+  const Args: array of string := ['--target', Name, 'main.fpas', '--json'];
+  const Checked: Harness.Execution := Harness.Compiler(Root, ['check'] + Args, 1);
+  Assert.ContainsText(Code, Checked.Output);
+  const Built: Harness.Execution := Harness.Compiler(Root, ['build'] + Args + ['out.wasm'], 1);
+  Harness.ExpectSameDiagnostics(Checked.Output, Built.Output);
+  Assert.Equal(Checked.Output, Harness.Compiler(Root, ['check'] + Args, 1).Output);
+end procedure;
+
+@Test.Fact
+procedure WasmTargetsUseSelectedBranchesAndReceipts();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Root: string := Work.Directory;
+  Harness.Write(
+    Root, 'lib.fpas',
+    'unit Lib;'#10'#if target.arch = ''x86_64'''#10'public const Value: int64 := 1;'#10
+    '#elsif target.os = ''freestanding'''#10'public const Value: string := ''free'';'#10
+    '#elsif target.os = ''wasi'''#10'public const Value: boolean := true;'#10
+    '#elsif target.os = ''web'''#10'public const Value: char := ''w'';'#10
+    '#else'#10'#error ''wrong architecture'''#10'#endif'#10'end unit;'
+  );
+  Harness.Write(
+    Root, 'lib.fpasproj',
+    '{"version":1,"kind":"units","name":"Library","namespaces":["Lib"],"exports":["Lib"]}'
+  );
+  Harness.Write(
+    Root, 'main.fpas',
+    'program Main; uses Lib as Lib;'#10
+    '#if target.arch = ''x86_64'''#10'const Selected: int64 := Lib.Value;'#10
+    '#elsif target.os = ''wasi'''#10'const Selected: boolean := Lib.Value;'#10
+    '#elsif target.os = ''web'''#10'const Selected: char := Lib.Value;'#10
+    '#else'#10'const Selected: string := Lib.Value;'#10'#endif'#10
+    'begin discard Selected; end; end program;'
+  );
+  Harness.Write(
+    Root, 'app.fpasproj',
+    '{"version":1,"kind":"program","name":"App","entry":"main.fpas","references":["lib.fpasproj"]}'
+  );
+  Harness.Write(
+    Root, 'all.workspace',
+    '{"version":1,"cacheDir":"receipts","projects":["app.fpasproj","lib.fpasproj"]}'
+  );
+  const Args: array of string := ['check', 'all.workspace', '--project', 'App'];
+  for Name: string in ['', Free, Wasi, Web, '', Web, Wasi, Free, ''] do
+    const Options: array of string := if Name = '' then
+      []
+    else
+      ['--target', Name]
+    end if;
+    discard Harness.Compiler(Root, Args + Options, 0);
+  end for;
+
+  discard Harness.Compiler(Root, ['build', '--target', Free, 'lib.fpasproj'], 0);
+  Harness.Write(Root, 'out.wasm', 'unrelated');
+  for Mode: string in ['--release', '--json'] do
+    const Result: Harness.Execution := Harness.Compiler(
+      Root, ['build', Mode, '--target', Web, 'app.fpasproj', 'out.wasm'], 1
+    );
+    Assert.ContainsText('cannot verify', Result.Diagnostic + Result.Output);
+    Assert.Equal('unrelated', File.ReadText(Harness.Join(Root, 'out.wasm')).Unwrap());
+  end for;
+
+  Harness.Write(
+    Root, 'lib.fpas',
+    'unit Lib;'#10'#if target.os = ''web'''#10'#error ''web branch'''#10'#endif'#10
+    'public const Value: boolean := true; end unit;'
+  );
+  for Name: string in [Wasi, Web, Wasi, Web] do
+    const Status: int64 := if Name = Web then
+      1
+    else
+      0
+    end if;
+    const Result: Harness.Execution := Harness.Compiler(Root, Args + ['--target', Name], Status);
+    if Status = 1 then
+      Assert.ContainsText('FP1111', Result.Diagnostic);
+    end if;
+  end for;
+  const Failed: Harness.Execution := Harness.Compiler(
+    Root, ['build', '--target', Web, 'all.workspace', '--project', 'App'], 1
+  );
+  Assert.ContainsText('FP1111', Failed.Diagnostic);
+
+  const Unknown: Harness.Execution := Harness.Compiler(
+    Root,
+    ['check', '--target', 'unknown', 'main.fpas'],
+    2
+  );
+  Harness.ExpectText(Unknown.Diagnostic, [Free, Wasi, Web]);
+end procedure;
+
+@Test.Fact
+procedure WasmTargetsCheckOperationsThroughCachedWrappers();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Root: string := Work.Directory;
+  Harness.Write(
+    Root, 'helpers.fpas',
+    'unit Helpers; uses Std.Process as Process;'#10
+    'public function Count(): int64; begin return Process.Arguments().Length(); end function;'#10
+    'public function Portable(): int64; begin return 42; end function; end unit;'
+  );
+  const Head: string := 'program Main; uses Helpers as H;'#10'begin'#10;
+  const Tail: string := #10'end; end program;';
+  Harness.Write(Root, 'main.fpas', Head + 'discard H.Portable();' + Tail);
+  discard Harness.Compiler(Root, ['check', '--target', Free, 'main.fpas'], 0);
+  Reject(Root, Free, Head + 'discard H.Count();' + Tail, 'FP3095');
+  Reject(Root, Free, Head + 'const F: function(): int64 := H.Count; discard F();' + Tail, 'FP3095');
+  discard Harness.Compiler(Root, ['check', '--target', Wasi, 'main.fpas'], 0);
+  Reject(
+    Root,
+    Web,
+    'program Main; uses Std.Process as P; begin discard P.Arguments(); end; end program;',
+    'FP3095'
+  );
+  Reject(
+    Root,
+    Free,
+    'program Main; uses Std.Console as C; begin C.WriteLn(''hello''); end; end program;',
+    'FP3095'
+  );
+  discard Harness.Compiler(Root, ['check', '--target', Wasi, 'main.fpas'], 0);
+  Reject(
+    Root,
+    Wasi,
+    'program Main; library Host linux ''libc.so.6''; end library; function Id(): int32 external Host name ''getpid''; begin discard Id(); end; end program;',
+    'FP3095'
+  );
+end procedure;
+
+@Test.Fact
+procedure WasmTargetsPreserveDiagnosticsAndRejectBlockingWork();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Root: string := Work.Directory;
+  Reject(
+    Root,
+    Web,
+    'program Main;'#10'#if target.os = ''web'''#10'#error ''active'''#10'#endif'#10'begin null; end; end program;',
+    'FP1111'
+  );
+  Reject(
+    Root,
+    Wasi,
+    'program Main;'#10'#if target.os = ''linux'''#10'#if target.cpu = ''bad'''#10'#endif'#10'#endif'#10'begin null; end; end program;',
+    'FP1110'
+  );
+  for Name: string in [Free, Wasi, Web] do
+    Reject(
+      Root, Name,
+      'program Main; uses Std.Execution.Mailboxes as M;'#10
+      'begin const Box: M.Mailbox of int64 := M.Open(2);'#10
+      'for I: int64 := 1 to 10 do discard M.Send(Box, I); end for;'#10
+      'discard M.Receive(Box, 10); M.Close(Box); end; end program;', 'FP3095'
+    );
+  end for;
+end procedure;
+
+@Test.Fact
+procedure WasmTargetsReadRuntimeSourcesWithoutNativeArtifacts();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Root: string := Work.Directory;
+  Harness.Write(Root, 'main.fpas', 'program Demo; begin null; end; end program;');
+  Harness.Write(
+    Root, 'runtime.fpas',
+    'program NativeRuntime;'#10'#if target.arch <> ''wasm32'''#10'#error ''native archive path'''#10
+    '#elsif target.os = ''web'''#10'#error ''web runtime'''#10'#endif'#10'begin null; end; end program;'
+  );
+  const Args: array of string := [
+    '--runtime-root', Root, '--runtime-cache-dir',
+    Harness.Join(Root, 'nativecache'), 'main.fpas', '--target'
+  ];
+  discard Harness.Compiler(Root, ['check'] + Args + [Free], 0);
+  const Built: Harness.Execution := Harness.Compiler(
+    Root,
+    ['build', '--release'] + Args + [Wasi],
+    1
+  );
+  Assert.ContainsText('FP3301', Built.Diagnostic);
+  Assert.IsTrue(Fs.Stat(Harness.Join(Root, 'nativecache')) is Error(_));
+  Assert.IsTrue(Fs.Stat(Harness.Join(Root, 'main.wasm')) is Error(_));
+  for Command: string in ['check', 'build'] do
+    const Result: Harness.Execution := Harness.Compiler(Root, [Command] + Args + [Web], 1);
+    Harness.ExpectText(Result.Diagnostic, ['runtime.fpas:5:', 'FP1111', 'web runtime']);
+  end for;
+end procedure;
+
+@Test.Fact
+procedure WasmTargetsRejectTasksAndAtomicOperations();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  for Name: string in [Free, Wasi, Web] do
+    Reject(
+      Work.Directory, Name,
+      'program Main; uses Std.Execution.Tasks as T;'#10
+      'type Fault = error Failed; end error;'#10
+      'function Work(S: T.Scope): result of (int64, Fault); begin return Ok(1); end function;'#10
+      'begin discard T.Run(Work, 1); end; end program;', 'FP3095'
+    );
+    Reject(
+      Work.Directory, Name,
+      'program Main; uses Std.Execution.Atomics as A;'#10
+      'begin const Cell: A.I64 := A.NewI64(0); discard A.LoadI64(Cell); end; end program;', 'FP3095'
+    );
+  end for;
+end procedure;
+
+@Test.Fact
+procedure WasmTargetsSelectIlp32();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory, 'widths.fpas',
+    'program Widths; uses Std.Interop.C as C;'#10
+    'begin const A: uint32 := cast C.ToSize(4294967295) as uint32;'#10
+    'const B: int32 := cast C.ToPtrDiff(-2147483648) as int32;'#10
+    'const D: int32 := cast C.ToLong(2147483647) as int32;'#10
+    'const E: uint32 := cast C.ToULong(4294967295) as uint32;'#10
+    'discard A; discard B; discard D; discard E; end; end program;'
+  );
+  for Name: string in [Free, Wasi, Web] do
+    discard Harness.Compiler(Work.Directory, ['check', '--target', Name, 'widths.fpas'], 0);
+  end for;
+end procedure;
+
+end unit;
+

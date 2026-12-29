@@ -1,0 +1,193 @@
+// [Documentation](../../../../docs/pascal/program-structure/compiler/web-widgets.md)
+
+program Appointments;
+
+uses Std.Text.Format as Format;
+uses Std.Ui.Gui as Gui;
+uses Std.Ui.Gui.Inputs as I;
+uses Std.Ui.Gui.Pickers as P;
+uses Std.Ui.Gui.Views as Views;
+uses Std.Ui.Mvu as Mvu;
+#if target.os <> 'web'
+uses Std.Test.Gui as Driver;
+#endif
+type Model = record
+  public Page: int64 := 0;
+  public Status: string := 'Start';
+  public Day: I.Date := I.Date(Year := 2024, Month := 2, Day := 28);
+  public Span: P.DateRange := P.DateRange(
+    First := I.Date(Year := 2024, Month := 2, Day := 28),
+    Last := I.Date(Year := 2024, Month := 2, Day := 29)
+  );
+  public Clock: P.Clock := P.Clock(Hour := 13, Minute := 30);
+end record;
+
+type Message = enum
+  Page(Index: int64);
+  Day(Value: I.Date);
+  Span(Value: P.DateRange);
+  Time(Value: P.Clock);
+end enum;
+
+type Screen = Views.View of Message;
+
+type Change = Mvu.Transition of (Model, Message, boolean);
+
+function Number(Value: int32): string;
+begin
+  return Format.Int64(cast Value as int64, Format.Radix.Decimal);
+end function;
+
+function DateText(Value: I.Date): string;
+begin
+  return Number(Value.Year) + '-' + Number(Value.Month) + '-' + Number(Value.Day);
+end function;
+
+function Update(State: Model; Msg: Message): Change;
+begin
+  var Next: Model := State;
+  case Msg of
+    when Message.Page(const Index: int64):
+      Next.Page := Index;
+    when Message.Day(const V: I.Date):
+      Next.Day := V;
+      Next.Status := 'Day ' + DateText(V);
+    when Message.Span(const V: P.DateRange):
+      Next.Span := V;
+      Next.Status := 'Span ' + DateText(V.First) + ' to ' + DateText(V.Last);
+    when Message.Time(const V: P.Clock):
+      Next.Clock := V;
+      Next.Status := 'Time ' + Number(V.Hour) + ' ' + Number(V.Minute);
+  end case;
+
+  return Change(Model := Next);
+end function;
+
+function Describe(State: Model): Screen;
+  function Page(V: int64): Message;
+  begin
+    return Message.Page(V);
+  end function;
+
+  function Day(V: I.Date): Message;
+  begin
+    return Message.Day(V);
+  end function;
+
+  function Span(V: P.DateRange): Message;
+  begin
+    return Message.Span(V);
+  end function;
+
+  function Time(V: P.Clock): Message;
+  begin
+    return Message.Time(V);
+  end function;
+
+begin
+  const Content: Screen := case State.Page of
+    when 0: Screen.Column(
+      [
+        Screen.DatePicker('day', State.Day, 'Departure', Day),
+        Screen.DateRangePicker('range', State.Span, P.RangeStyle(Label := 'Stay'), Span),
+        Screen.RangeCalendar('Calendar', State.Span, 2, Span)
+      ]
+    );
+    else Screen.Column(
+      [
+        Screen.TimePicker('arrival', State.Clock, P.TimeStyle(Label := 'Arrival'), Time),
+        Screen.TimePicker(
+          'local',
+          State.Clock,
+          P.TimeStyle(Label := 'Local', TwelveHour := true, MinuteStep := 15),
+          Time
+        ),
+        Screen.TimeDial('Clock', State.Clock, 200.0, Time)
+      ]
+    );
+  end case;
+  return Screen.Column(
+    [Screen.Text(State.Status), Screen.Tabs('pages', ['Dates', 'Times'], State.Page, Page, Content)]
+  );
+end function;
+
+procedure Notify(State: Model; Request: Mvu.HostRequest of boolean);
+begin
+  discard State;
+  discard Request;
+end procedure;
+
+#if target.os = 'web'
+var Session: Mvu.Session of (Model, Message, boolean, boolean) := Mvu.Start(
+  Model(),
+  Update,
+  Notify,
+  32
+);
+var Pending: array of Message := [];
+#else
+function Trace(var Host: Driver.Driver): Model;
+  procedure Frame(var Window: Driver.Driver; var State: Model; Inputs: array of Driver.Input);
+  begin
+    const Shot: Driver.Snapshot of Message := Driver.Step(
+      var Window,
+      Describe(State),
+      Inputs,
+      0.016
+    );
+    if Shot.Failure is Some(_) then
+      panic(Shot.Failure.Unwrap());
+    end if;
+
+    for Msg: Message in Shot.Messages do
+      State := Update(State, Msg).Model;
+    end for;
+  end procedure;
+
+  procedure Key(var Window: Driver.Driver; var State: Model; Name: string; Code: int32);
+  begin
+    Frame(var Window, var State, []);
+    if Name <> '' then
+      Frame(var Window, var State, [Driver.Input.Focus(Name, -1)]);
+    end if;
+
+    Frame(
+      var Window,
+      var State,
+      [Driver.Input.Keyboard(Code, true, 0), Driver.Input.Keyboard(Code, false, 0)]
+    );
+  end procedure;
+
+  procedure Click(var Window: Driver.Driver; var State: Model; X: float32; Y: float32);
+  begin
+    Frame(var Window, var State, []);
+    Frame(var Window, var State, [Driver.Input.MoveTo(X, Y)]);
+    Frame(var Window, var State, [Driver.Input.Button(0, true)]);
+    Frame(var Window, var State, [Driver.Input.Button(0, false)]);
+    Frame(var Window, var State, []);
+  end procedure;
+
+begin
+  var State: Model := Model();
+  Key(var Host, var State, 'day', 2);
+  Key(var Host, var State, '', 3);
+  const Shot: Driver.Snapshot of Message := Driver.Step(var Host, Describe(State), [], 0.016);
+  const Box: Driver.Bounds := Driver.Find(Shot, 'Calendar').Unwrap().Area;
+  Click(var Host, var State, Box.X + 126.0, Box.Y + 226.0);
+  Click(var Host, var State, Box.X + 438.0, Box.Y + 82.0);
+  return State;
+end function;
+#endif
+begin
+#if target.os = 'web'
+  Gui.Step(var Session, Describe, var Pending);
+#else
+  const State: Model := Driver.Run(720.0, 900.0, Trace);
+  if State.Status <> 'Span 2024-2-29 to 2024-3-1' then
+    panic(State.Status);
+  end if;
+#endif
+end;
+
+end program;
+

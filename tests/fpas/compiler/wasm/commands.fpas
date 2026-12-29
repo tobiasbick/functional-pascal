@@ -1,0 +1,232 @@
+// [Documentation](../../../../docs/pascal/program-structure/compiler/web-widgets.md)
+
+program Commands;
+
+uses Std.Text.Format as Format;
+uses Std.Ui.Gui as Gui;
+uses Std.Ui.Gui.Actions as A;
+uses Std.Ui.Gui.Capture as Cap;
+uses Std.Ui.Gui.Feedback as Feedback;
+uses Std.Ui.Gui.Icons as Icons;
+uses Std.Ui.Gui.Navigation as Nav;
+uses Std.Ui.Gui.Views as Views;
+uses Std.Ui.Mvu as Mvu;
+#if target.os <> 'web'
+uses Std.Test.Gui as Driver;
+#endif
+type Model = record
+  public Page: int64 := 0;
+  public Status: string := 'Start';
+  public Reactions: array of A.Reaction := [
+    A.Reaction(Icon := Icons.Eye, Count := 1),
+    A.Reaction(Icon := Icons.Heart, Count := 0)
+  ];
+  public Order: array of int32 := [0, 1, 2];
+end record;
+
+type Message = enum
+  Page(Value: int64);
+  Action(Value: string);
+  Reaction(Value: array of A.Reaction);
+  Order(Value: array of int32);
+end enum;
+
+type Screen = Views.View of Message;
+
+type Change = Mvu.Transition of (Model, Message, boolean);
+
+function Number(Value: int64): string;
+begin
+  return Format.Int64(Value, Format.Radix.Decimal);
+end function;
+
+function Update(State: Model; Msg: Message): Change;
+begin
+  var Next: Model := State;
+  case Msg of
+    when Message.Page(const Index: int64):
+      Next.Page := Index;
+      if Index = 1 then
+        return Change(
+          Model := Next,
+          Commands := [
+            Mvu.Command.Host(Mvu.HostRequest.Control(Mvu.HostAction.Focus('ink/Signature')))
+          ]
+        );
+      end if;
+    when Message.Action(const V: string):
+      Next.Status := V;
+    when Message.Reaction(const V: array of A.Reaction):
+      Next.Reactions := V;
+      Next.Status := 'Count ' + Number(cast V[0].Count as int64);
+    when Message.Order(const V: array of int32):
+      Next.Order := V;
+      Next.Status := 'Order ' + Number(
+        cast V[0] as int64
+      ) + Number(cast V[1] as int64) + Number(cast V[2] as int64);
+  end case;
+
+  return Change(Model := Next);
+end function;
+
+function Describe(State: Model): Screen;
+  function Page(V: int64): Message;
+  begin
+    return Message.Page(V);
+  end function;
+
+  function Select(V: int64): Message;
+  begin
+    return Message.Action('Item ' + Number(V));
+  end function;
+
+  function React(V: array of A.Reaction): Message;
+  begin
+    return Message.Reaction(V);
+  end function;
+
+  function Reorder(V: array of int32): Message;
+  begin
+    return Message.Order(V);
+  end function;
+
+  function Signed(V: Cap.Ink): Message;
+  begin
+    return Message.Action(
+      'Strokes ' + Number(V.Ends.Length()) + ' Points ' + Number(V.Points.Length())
+    );
+  end function;
+
+begin
+  const Menu: array of Nav.MenuEntry := [
+    Nav.MenuEntry.Label('Documents'),
+    Nav.MenuEntry.Item('Read', Icons.Eye, 'Ctrl+R', false, false),
+    Nav.MenuEntry.Separator,
+    Nav.MenuEntry.Item('Delete', Icons.Undo, '', true, true)
+  ];
+  const Items: array of A.Item := [
+    A.Item(Label := 'Open', Icon := Icons.Eye),
+    A.Item(Label := 'Undo', Icon := Icons.Undo)
+  ];
+  const Content: Screen := case State.Page of
+    when 0: Screen.Column(
+      [
+        Screen.CopyButton('Copy note', 'Local note', Message.Action('Copied')),
+        Screen.ConfirmButton('confirm', 'Remove', '', Message.Action('Removed')),
+        Screen.HoldButton(
+          'hold',
+          'Erase',
+          Nav.HoldStyle(Duration := 0.35),
+          Message.Action('Erased')
+        ),
+        Screen.Reactions('Review', State.Reactions, React),
+        Screen.SplitButton('split', 'Save', '', Nav.ButtonVariant.Default, Items, Select),
+        Screen.Menu('menu', 'File', '', false, Menu, Select),
+        Screen.UserMenu('user', 'User', 'Profile', 'Ready', Menu, Select),
+        Screen.SpeedDial('speed', Items, 'Quick actions', Select),
+        Screen.Button('note', 'Note', Message.Action('Note opened'), true),
+        Screen.ContextMenu('Note commands', Menu, Select)
+      ]
+    );
+    else Screen.Column(
+      [
+        Screen.SwipeItem(
+          'Mail',
+          [A.Swipe(Icon := Icons.Eye, Label := 'Read message', Tone := Feedback.Tone.Info)],
+          [A.Swipe(Icon := Icons.Undo, Label := 'Restore', Tone := Feedback.Tone.Info)],
+          Screen.Text('Notice'),
+          Select
+        ),
+        Screen.ReorderList(
+          'Priority',
+          State.Order,
+          [Screen.Text('Alpha'), Screen.Text('Beta'), Screen.Text('Gamma')],
+          Reorder,
+          Nav.Notice()
+        ),
+        Screen.Scope(
+          'ink',
+          Screen.SignaturePad('Signature', Cap.Pad(Placeholder := 'Sign here'), Signed)
+        )
+      ]
+    );
+  end case;
+  return Screen.Column(
+    [
+      Screen.Text(State.Status),
+      Screen.Tabs('pages', ['Commands', 'Gestures'], State.Page, Page, Content)
+    ]
+  );
+end function;
+
+procedure Notify(State: Model; Request: Mvu.HostRequest of boolean);
+begin
+  discard State;
+  discard Request;
+end procedure;
+
+#if target.os = 'web'
+var Session: Mvu.Session of (Model, Message, boolean, boolean) := Mvu.Start(
+  Model(),
+  Update,
+  Notify,
+  32
+);
+var Pending: array of Message := [];
+#else
+function Trace(var Host: Driver.Driver): Model;
+  procedure Frame(var Window: Driver.Driver; var State: Model; Inputs: array of Driver.Input);
+  begin
+    const Shot: Driver.Snapshot of Message := Driver.Step(
+      var Window,
+      Describe(State),
+      Inputs,
+      0.016
+    );
+    if Shot.Failure is Some(_) then
+      panic(Shot.Failure.Unwrap());
+    end if;
+
+    for Msg: Message in Shot.Messages do
+      State := Update(State, Msg).Model;
+    end for;
+  end procedure;
+
+  procedure Key(var Window: Driver.Driver; var State: Model; Name: string; Code: int32);
+  begin
+    Frame(var Window, var State, []);
+    if Name <> '' then
+      Frame(var Window, var State, [Driver.Input.Focus(Name, -1)]);
+    end if;
+
+    Frame(
+      var Window,
+      var State,
+      [Driver.Input.Keyboard(Code, true, 0), Driver.Input.Keyboard(Code, false, 0)]
+    );
+  end procedure;
+
+begin
+  var State: Model := Model();
+  Key(var Host, var State, 'confirm', 2);
+  if State.Status <> 'Start' then
+    panic(State.Status);
+  end if;
+
+  Key(var Host, var State, 'confirm', 2);
+  return State;
+end function;
+#endif
+begin
+#if target.os = 'web'
+  Gui.Step(var Session, Describe, var Pending);
+#else
+  const State: Model := Driver.Run(720.0, 900.0, Trace);
+  if State.Status <> 'Removed' then
+    panic(State.Status);
+  end if;
+#endif
+end;
+
+end program;
+

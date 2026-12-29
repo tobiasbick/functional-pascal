@@ -1,0 +1,55 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler/wasm.md)
+
+unit Tests.Fpas.Compiler.Conformance.Build.WasmSimd;
+
+uses Std.Io.Fs.File as File;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+@Test.Fact
+procedure WasmSimdSeparatesProfilesAtOneOutput();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Root: string := Work.Directory;
+  for Name: string in ['vectors.fpas', 'short.fpas', 'lanes.fpasm'] do
+    Harness.Write(Root, Name, File.ReadText(Harness.Fixture('compiler/wasm/' + Name)).Unwrap());
+  end for;
+
+  for Command: string in ['check', 'build'] do
+    const Failure: Harness.Execution := Harness.Compiler(
+      Root,
+      [Command, '--simd128', 'vectors.fpas', '--json'],
+      2
+    );
+    Assert.ContainsText('--simd128 requires a wasm32 target', Failure.Output + Failure.Diagnostic);
+  end for;
+  const Base: array of string := ['--target', 'freestanding-wasm32', '--json'];
+  var Baseline: array of uint8 := [];
+  for Simd: boolean in [false, true, false] do
+    const Options: array of string := if Simd then
+      Base + ['--simd128']
+    else
+      Base
+    end if;
+    discard Harness.Compiler(Root, ['check'] + Options + ['vectors.fpas'], 0);
+    const Args: array of string := ['build'] + Options + ['vectors.fpas', 'out.wasm'];
+    Assert.ContainsText('"status":"built"', Harness.Compiler(Root, Args, 0).Output);
+    const Data: array of uint8 := File.ReadBytes(Harness.Join(Root, 'out.wasm')).Unwrap();
+    if Simd then
+      Assert.IsTrue(Data <> Baseline);
+    elsif Baseline.Length() = 0 then
+      Baseline := Data;
+    else
+      Assert.Equal(Baseline, Data);
+    end if;
+
+    Assert.ContainsText('"status":"reused"', Harness.Compiler(Root, Args, 0).Output);
+  end for;
+
+  discard Harness.Compiler(Root, ['build', '--simd128'] + Base + ['short.fpas'], 0);
+end procedure;
+
+end unit;
+

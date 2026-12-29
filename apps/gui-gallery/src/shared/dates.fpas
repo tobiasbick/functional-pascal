@@ -2,9 +2,11 @@
 
 unit Shared.Dates;
 
-uses Std.Time as Time;
 uses Std.Time.Calendar as Cal;
+#if target.os = 'windows' or target.os = 'linux'
+uses Std.Time as Time;
 uses Std.Time.Zones as Zones;
+#endif
 uses Std.Ui.Gui.Inputs as I;
 
 // Convert a calendar date to a GUI date.
@@ -21,6 +23,14 @@ end function;
 // Use the local date, falling back to UTC when the system zone is unavailable.
 public function Today(): Cal.Date;
 begin
+#if target.os = 'web'
+  const Day: I.Date := I.Today();
+  return Cal.MakeDate(
+    cast Day.Year as int64,
+    cast Day.Month as int64,
+    cast Day.Day as int64
+  ).Unwrap();
+#else
   const Now: Time.Instant := Time.Now().Unwrap();
   case Zones.System() of
     when Ok(const Zone: Zones.TimeZone):
@@ -35,6 +45,7 @@ begin
   end case;
 
   return Cal.FromUtc(Now).Unwrap().Day;
+#endif
 end function;
 
 end unit;

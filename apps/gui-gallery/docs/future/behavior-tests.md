@@ -1,5 +1,7 @@
 # Gallery behavior tests
 
+See the [remaining checks](#remaining-checks) for native platforms and the [checkpoint review](#checkpoint-review) for individual assertions.
+
 Keep the [workspace](../../gui-gallery.workspace) independent. Run each test with the installed SDK.
 The shipped [entry point](../../src/main.fpas) has no test mode.
 Keep the [pixel tests](../../tests/pixels.fpas) as a separate check. Two images can share the same bug.
@@ -23,9 +25,10 @@ Run the [window test](../behavior.md#real-window) separately from this suite.
 
 The [headless suite](../behavior.md) checks messages, model changes and later presentations.
 The [strict diagnostics](../behavior.md#run-strict-diagnostics) run separately from the required workspace tests.
-On `480abe6`, Windows and Linux x86-64 each passed all 118 fast tests and 6 of 14 strict diagnostics.
+The strict baseline on `480abe6` passed 6 of 14 diagnostics on both Windows and Linux x86-64.
 All four dismissal and disabled input cases and both hover timer cases passed.
-The other eight checks still fail for alerts, calendar focus, country focus, the compact drawer, Languages focus, number input and the theme switch.
+Eight checks failed on that revision for alerts, calendar focus, country focus, the compact drawer, Languages focus, number input and the theme switch.
+The current SDK needs a separate diagnostics run. The fast suite excludes these probes.
 
 The original Linux x86-64 comparison below counts passes. Each comparison uses the same FPAS test binary.
 The loader trace and shared library hashes identify the isolated CUI build.
@@ -57,15 +60,14 @@ The [headless cases](../../tests/behavior/journey.fpas) and [window program](../
 The driver injects input directly into CUI. Each step returns a layout snapshot and ordered messages.
 Resize and settling waits stop after 60 frames. Keep the [window test](../behavior.md#real-window) outside the regular workspace.
 
-| Linux x86-64, software window, X11, scales 1 and 1.25 | Result |
+| Shared software window journey | Result on Windows and Linux x86-64 |
 | --- | --- |
 | 1240 × 820, sidebar | Palette, editing, Tab, resize and focus changes passed |
 | 740 × 820, drawer | The same checks passed, including the switch to a sidebar at 772 points |
 | 1080 × 900, Browse | Save, dark theme, compact resize, Reset, drawer navigation and sheet dismissal passed |
 
-All eight headless tests and the three window journeys passed on Linux with a separate SDK copy and a clean gallery build.
-Repeat them on Windows before counting cross-platform coverage.
-Use the normal desktop. The [inventory](../../tests/inventory/README.md) separates direct input from OS event delivery.
+Include the title bar and all 34 catalog pages in the [window tests](../verification.md#what-runs).
+The [inventory](../../tests/inventory/README.md) separates direct input from OS event delivery.
 Keep OS integration checks outside the application. No SDK build or test depends on this workspace.
 
 ## Phase 4 — Page journeys implemented, cross-platform review open
@@ -75,13 +77,9 @@ No SDK build, compiler test or handbook depends on the application.
 The [entry list](../../tests/inventory/entry.md) and 67 fixture headings link all 64 calls and their source groups to the [source map](../../tests/inventory/phase-4.md).
 The map records native assertions, product differences and the observations that still need host or driver support.
 
-| Linux x86-64 | Verified |
-| --- | --- |
-| Isolated gallery workspace | 118/118 fast tests including five verifier tests. See the [execution matrix](#execution-matrix) for pixel comparisons. |
-| Headless behavior | 79/79 cases, including 29 complete page scenes |
-| X11 software windows at scale 1 | 34/34 pages and 3/3 shared journeys |
-| X11 software windows at scale 1.25 | 34/34 pages and 3/3 shared journeys |
-| Selected pages | Grid and Canvas ran together with `fpas run tests/window.fpasproj -- 15 28` |
+Both desktop suites exercise all 34 pages in software windows.
+Check the [display scale](../verification.md#select-a-run) before comparing the two platforms.
+Run `fpas run tests/window.fpasproj -- 15 28` to isolate Grid and Canvas.
 
 Five pages load textures and require a real window. The headless count excludes them.
 The [interaction tests](../../tests/support/interaction.fpas) cover canceled and held presses, modal ownership and a save across navigation.
@@ -101,17 +99,19 @@ The Actions comparison binds the CUI switcher to the same theme as the toggle. S
 ### Checkpoint review
 
 The [six tables](../../tests/inventory/README.md#fixture-dispositions) assign all 1,375 source lines.
-Linux checks cover 419 outcomes. Another 341 have partial evidence and nine fail.
+The source inventory records 419 Linux outcomes, 341 partial checks and nine failing checkpoints.
+These counts refer to individual source lines. A passing page journey cannot change all rows for that page.
 Host contracts account for 413 rows, product differences for 110 and test helpers for 83.
 Of the 58 checks that needed driver support, 50 pass on Linux and three reproduce failures.
 The other five cover CLR meter limits, literal meter and ring captions and the legacy voice orb.
 [Color surfaces](../../tests/behavior/targets.fpas) also complete one previously partial check.
 A page pass gives evidence only for the actions and outcomes asserted in that journey.
 
-- Repeat the [headless](../behavior.md#page-journeys) and software window suites on Windows.
+- Match the Windows and Linux [page journeys](../behavior.md#page-journeys) to their individual source assertions.
+  Update each disposition only when both platforms verify the same outcome.
 - Recheck the [fourteen strict diagnostics](../behavior.md#run-strict-diagnostics) separately.
-  The date and country fields lose focus after pointer selection. The compact drawer needs scrolling to reach the accents.
-  A dismissed alert can repeat its message and stay hidden after removal and reinsertion.
+  Check date and country focus after pointer selection. Check the visibility of the drawer accents before scrolling.
+  Verify one alert dismissal and a fresh alert after removal and reinsertion.
 - Keep partial checks open where only one input path passes or the result still needs pixel or platform evidence.
 - Leave SDK validation, platform scheduling and renderer lifetimes with their owners.
   Keep the gallery runnable with an installed SDK alone.
@@ -158,30 +158,17 @@ The [entry point](../../tests/verify.fpas) belongs to this project only. It neve
 The [runner](../../tests/verification/runner.fpas) checks CUI, display scale and FFmpeg.
 It builds the window and capture programs once and serializes access to the display.
 
-### Execution matrix
+### Remaining checks
 
-| Run | When | Linux x86-64 result |
-| --- | --- | --- |
-| `fast` | Each affected change | 118/118 model, widget and report tests without a window |
-| `full` | Gallery changes and releases | 227 required executions across suites. Workspace check, 118 fast tests, 37 window cases at each scale and 35 pixel tests |
-| `stress` | Scheduled runs and timing changes | 189/189. Six headless controls and three window journeys ran 20 times, then once in reverse |
-| `diagnostics` | Candidate CUI changes | 0/14 on the pinned library. See the [checkpoint review](#checkpoint-review) |
-
-The full run counts OS input injection as blocked, skips fourteen strict probes and lists two CLR-only contracts.
-Keep these separate from the required runs.
-
-Run `full` and `stress` on Windows before claiming cross-platform coverage.
-Keep X11 separate from Wayland. On Linux, use the [Xvfb settings](../verification.md#select-a-run).
-With the default server reset, window creation failed intermittently between cases.
-The same isolated gallery binary passed all 37 cases at each scale with `-noreset`.
-Without a display, the window probe reported a block and returned status 2.
-The [Layout comparison](../layout.md) fixes the skeleton animation at 18 ms and uses the original PNG.
-Keep the first failed report even when the next run passes.
-
-Repeat the journeys with each available [window renderer](../verification.md#choose-a-window-renderer).
-Only software rendering has a pixel baseline.
-Real OS input remains blocked. Injected focus events test the application response.
-The two CLR publishing contracts have no native equivalent.
+1. Complete [full verification](../verification.md#select-a-run) on Windows at 1x and 1.25x and on Linux at 1.25x.
+   Check the actual scale before running the 38 window scenarios. The Windows display supplied 1.5x and Xvfb supplied 1x.
+   Keep X11, Wayland and each [window renderer](../verification.md#choose-a-window-renderer) separate.
+2. Repeat `stress` and run the [14 strict diagnostics](../behavior.md#run-strict-diagnostics) on both hosts with the same SDK.
+   Retain the first failed report. Check for intermittent timeouts on Buttons.
+3. Review the [partial and failing checkpoints](#checkpoint-review) against individual assertions.
+   Keep the four Linux font references out of the Windows pass count.
+4. Verify OS event delivery with a platform driver. Direct CUI input cannot establish this result.
+   Keep the two CLR-only publishing contracts separate from native checks.
 
 ### Failure report
 
@@ -214,7 +201,7 @@ Handle upstream reports, dependency updates and fixes as separate work.
 | 3 | Three pilot regressions | Paired before and after results for each isolated revision |
 | 4 | Controlled software windows | Shared desktop, drawer and Browse checks with bounded waits |
 | 5 onward | One related group per change, in wave order | Source-to-test links, negative cases and Windows and Linux results |
-| Final | [Verification and reports](../verification.md) implemented | Windows review, host observations, partial checks and regressions remain open |
+| Final | [Verification and reports](../verification.md) implemented | Resolve or document the [remaining checks](#remaining-checks) per platform. |
 
 The migration is complete when every applicable source behavior has a native assertion and the required platform runs pass.
 List approved platform or product differences with reasons. Keep unresolved failures and missing observations visible as open work.

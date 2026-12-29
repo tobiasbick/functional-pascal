@@ -4,9 +4,13 @@ Use `Std.Math.Random` for reproducible simulation, procedural generation, and
 test data. Import the unit with `uses Std.Math.Random as Random;`.
 The generator uses SplitMix64. Use [`Std.Crypto.Random`](../crypto/random.md) when you need secure random bytes.
 
-Call `Seed(SeedValue: uint64)` to create a `Generator`. Store the result in
-a `var` binding. Each draw updates the supplied state. The same seed and draw
-sequence reproduce the same results. Give independent tasks their own state.
+Call `Seed(SeedValue: uint64)` to create a `Generator`.
+The same seed and draw sequence reproduce the same results.
+Give independent tasks their own state.
+
+Use the [pure functions](../../language/functions/pure.md) `Seed` and `DrawUInt64` to keep previous states.
+`DrawUInt64(State)` returns a `Draw` with the sample in `Value` and the next generator in `Next`.
+Pass `Next` to the next call. The routines below advance a writable generator in place.
 
 | Routine | Result |
 | --- | --- |

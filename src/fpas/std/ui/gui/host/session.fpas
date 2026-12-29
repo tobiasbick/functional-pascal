@@ -2,6 +2,133 @@
 
 unit Std.Ui.Gui.Host.Session;
 
+uses Std.Ui.Gui.Host.Session.Messages as Messages;
+#if target.os = 'web'
+uses Std.Process as Process;
+uses Std.Ui.Gui.Events as Events;
+uses Std.Ui.Gui.Host.Core as Core;
+uses Std.Ui.Gui.Host.EventState as EventState;
+uses Std.Ui.Gui.Host.Session.Workers as Workers;
+uses Std.Ui.Gui.Rendering.Browser as Browser;
+uses Std.Ui.Gui.Views as Views;
+uses Std.Ui.Mvu as Mvu;
+uses Std.Ui.Window.Web as Web;
+
+procedure Finish of (TModel, TMsg, THost)(var State: Mvu.Session of (TModel, TMsg, boolean, THost));
+begin
+  Workers.Sync(var State);
+  if not State.Open then
+    Process.SetExitCode(2);
+  end if;
+end procedure;
+
+// Return true only for the UI thread's drawing entry.
+function Enter of (TModel, TMsg, THost)(
+  var State: Mvu.Session of (TModel, TMsg, boolean, THost);
+  var Pending: array of TMsg
+): boolean;
+begin
+  Process.SetExitCode(0);
+  if Workers.InWorker() then
+    if Web.Phase() <= 1 then
+      Workers.Execute(var State);
+    end if;
+
+    return false;
+  end if;
+
+  case Web.Phase() of
+    when 0:
+      null;
+    when 1:
+      const Event: int32 := Web.Call(1, 0, '');
+      if Event < 0 then
+        panic('invalid browser event');
+      end if;
+
+      if Event = 10 then
+        if Messages.Send(var State, Pending) then
+          Process.SetExitCode(1);
+        end if;
+
+        Pending := [];
+        if State.Open and Workers.Admit(var State) then
+          Process.SetExitCode(1);
+        end if;
+      end if;
+    when 2:
+      return true;
+    when 3:
+      Pending := [];
+      Browser.Close();
+      Mvu.Close(var State);
+    else
+      panic('invalid browser entry');
+  end case;
+
+  Finish(var State);
+  return false;
+end function;
+
+function Draw of (TModel, TMsg, THost)(
+  var State: Mvu.Session of (TModel, TMsg, boolean, THost);
+  Describe: function(Model: TModel): Views.View of TMsg;
+  OnDrop: option of function(Paths: array of string): TMsg
+): array of TMsg;
+begin
+  const Focus: option of string := Mvu.TakeFocus(var State);
+  const Scroll: array of Mvu.ScrollRequest := Mvu.TakeScroll(var State);
+  const Items: array of TMsg := Browser.Frame(Describe(Mvu.Model(State)), Focus, Scroll, OnDrop);
+  if Web.Call(4, 0, '') <> 0 then
+    Process.SetExitCode(1);
+  end if;
+
+  Finish(var State);
+  return Items;
+end function;
+
+// Execute one browser entry for State. Describe maps TModel to a view of TMsg.
+// THost identifies synchronous host requests. Pending waits for successful canvas presentation.
+public procedure Step of (TModel, TMsg, THost)(
+  var State: Mvu.Session of (TModel, TMsg, boolean, THost);
+  Describe: function(Model: TModel): Views.View of TMsg;
+  var Pending: array of TMsg
+);
+begin
+  if Enter(var State, var Pending) then
+    discard Browser.Start(false);
+    Pending := Draw(var State, Describe, None);
+  end if;
+end procedure;
+
+// Render the entire browser viewport for State. Describe builds the view and Subscribe selects
+// events from the committed model. Active retains timer deadlines. Pending holds TMsg values for presentation.
+// TModel and THost identify the model and custom host operation.
+public procedure StepWithSubscriptions of (TModel, TMsg, THost)(
+  var State: Mvu.Session of (TModel, TMsg, boolean, THost);
+  Describe: function(Model: TModel): Views.View of TMsg;
+  var Pending: array of TMsg;
+  var Active: EventState.State of TMsg;
+  Subscribe: escaping function(Model: TModel): Events.Subscriptions of TMsg
+);
+  function Sources(Model: TModel): array of Mvu.Subscription of TMsg;
+  begin
+    return Subscribe(Model).Work;
+  end function;
+
+begin
+  if (Web.Phase() = 0) and not Workers.InWorker() then
+    Mvu.SetSubscriptions(var State, Sources);
+  end if;
+
+  if Enter(var State, var Pending) then
+    const Selected: Events.Subscriptions of TMsg := Subscribe(Mvu.Model(State));
+    const Ui: Core.Context := Browser.Start(true);
+    const EventsNow: array of TMsg := EventState.BrowserMessages(Ui, var Active, Selected);
+    Pending := EventsNow + Draw(var State, Describe, Selected.FilesDropped);
+  end if;
+end procedure;
+#else
 uses Std.Collections.ArrayList as ArrayList;
 uses Std.Execution.Mailboxes as Mailboxes;
 uses Std.Execution.Threads as Threads;
@@ -1149,14 +1276,9 @@ begin
     DispatchedAny := true;
   end for;
 
-  for Msg: TMsg in Pass.Messages do
-    if not Eng.Mvu.Open then
-      break;
-    end if;
-
-    Mvu.Dispatch(var Eng.Mvu, Msg);
+  if Messages.Send(var Eng.Mvu, Pass.Messages) then
     DispatchedAny := true;
-  end for;
+  end if;
 
   if Eng.Mvu.Open and (UnclaimedDrops.Length() > 0) then
     case Eng.Selected.FilesDropped of
@@ -1990,6 +2112,8 @@ ensures (Outcome: result of (boolean, SessionError)): not (Outcome is Ok(false))
 begin
   return RunWithWindow(Initial, Update, Describe, Notify, EmptySources, Settings, Present);
 end function;
+
+#endif
 
 end unit;
 

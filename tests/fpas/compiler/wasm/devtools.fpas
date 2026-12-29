@@ -1,0 +1,276 @@
+// [Documentation](../../../../docs/pascal/program-structure/compiler/web-widgets.md)
+
+program Devtools;
+
+uses Std.Text.Format as Format;
+uses Std.Ui.Gui as Gui;
+uses Std.Ui.Gui.Developer as D;
+uses Std.Ui.Gui.Views as Views;
+uses Std.Ui.Mvu as Mvu;
+#if target.os <> 'web'
+uses Std.Test.Gui as Driver;
+#endif
+type Model = record
+  public Page: int64 := 0;
+  public Pairs: array of D.Pair := [D.Pair(Key := 'Left', Value := 'masked-draft', Secret := true)];
+  public Rules: array of D.Rule := [D.Rule(Group := true), D.Rule(Depth := 1)];
+  public Query: string := 'a';
+  public Subject: string := 'Aa';
+  public Flags: int32 := 0;
+  public Cron: string := '30 9 * * *';
+  public Http: D.Http := D.Http(
+    Method := 0,
+    Url := 'local/path',
+    Params := [],
+    Status := 200,
+    Seconds := 0.1,
+    Bytes := 123.0
+  );
+  public Features: array of boolean := [false, true];
+  public Share: array of int32 := [0, 25];
+  public Chosen: int32 := -1;
+  public Result: string := 'Idle';
+end record;
+
+type Message = enum
+  Page(Index: int64);
+  Edit(Value: D.Event);
+end enum;
+
+type Screen = Views.View of Message;
+
+type Change = Mvu.Transition of (Model, Message, boolean);
+
+function Number(Value: int64): string;
+begin
+  return Format.Int64(Value, Format.Radix.Decimal);
+end function;
+
+function Update(State: Model; Msg: Message): Change;
+begin
+  var Next: Model := State;
+  case Msg of
+    when Message.Page(const I: int64):
+      Next.Page := I;
+    when Message.Edit(const E: D.Event):
+      case E of
+        when D.Event.Pairs(const P: array of D.Pair):
+          Next.Pairs := P;
+          Next.Result := 'Pairs ' + Number(P.Length());
+        when D.Event.Rules(const R: array of D.Rule):
+          Next.Rules := R;
+          Next.Result := 'Rules ' + Number(R.Length());
+        when D.Event.Scheduled(const V: string, const Valid: boolean, _):
+          Next.Cron := V;
+          Next.Result := if Valid then
+            'Valid schedule'
+          else
+            'Invalid schedule'
+          end if;
+        when D.Event.Matched(const P: string, const S: string, const F: int32, _, const N: int32, _):
+          Next.Query := P;
+          Next.Subject := S;
+          Next.Flags := F;
+          Next.Result := 'Matches ' + Number(cast N as int64);
+        when D.Event.Requested(const Value: D.Http, const Send: boolean, _):
+          Next.Http := Value;
+          Next.Result := if Send then
+            'Submitted'
+          else
+            'Method ' + Number(cast Value.Method as int64)
+          end if;
+        when D.Event.EndpointChanged(const I: int32, const TryIt: int32):
+          Next.Chosen := I;
+          Next.Result := 'Endpoint ' + Number(
+            cast I as int64
+          ) + ' try ' + Number(cast TryIt as int64);
+        when D.Event.FlagChanged(_, const Env: int32, const Enabled: boolean, const Share: int32):
+          Next.Features[cast Env as int64] := Enabled;
+          Next.Share[cast Env as int64] := Share;
+          Next.Result := 'Environment ' + Number(cast Env as int64);
+        when D.Event.TestAction(_, _, _), D.Event.FrameClicked(_), D.Event.RevisionClicked(_), D.Event.FileOpened(_), D.Event.DayHovered(_, _), D.Event.RangeChanged(_, _), D.Event.Inspect(_), D.Event.SelectRow(_, _), D.Event.OpenProblem(_), D.Event.Keys(_, _, _):
+          panic('Unexpected event');
+      end case;
+  end case;
+
+  return Change(Model := Next);
+end function;
+
+function Describe(State: Model): Screen;
+  function Page(I: int64): Message;
+  begin
+    return Message.Page(I);
+  end function;
+
+  function Edit(E: D.Event): Message;
+  begin
+    return Message.Edit(E);
+  end function;
+
+  function Tool(Id: string; Content: D.Item): Screen;
+  begin
+    return Screen.Developer(D.Scene(Id := Id, Content := Content, Changed := Edit));
+  end function;
+
+begin
+  const Fields: array of D.Field := [
+    D.Field(Name := 'Title', Kind := 0),
+    D.Field(Name := 'Age', Kind := 1),
+    D.Field(Name := 'Color', Kind := 2, Choices := ['Red', 'Blue'])
+  ];
+  const Content: Screen := case State.Page of
+    when 0: Screen.Column(
+      [
+        Tool('headers', D.Item.Headers(State.Pairs, 3, false)),
+        Tool('locked', D.Item.Headers([D.Pair(Key := 'Frozen', Value := 'fixed-value')], 1, true))
+      ]
+    );
+    when 1: Screen.Column(
+      [
+        Tool('filter', D.Item.Query(Fields, State.Rules, 6, false, false)),
+        Tool(
+          'review',
+          D.Item.Query(Fields, [D.Rule(Group := true), D.Rule(Depth := 1)], 2, true, false)
+        )
+      ]
+    );
+    when 2: Screen.Column(
+      [
+        Tool('match', D.Item.Regex(State.Query, State.Subject, State.Flags)),
+        Tool('hour', D.Item.Schedule(State.Cron, 1794211200, true, 2))
+      ]
+    );
+    when 3: Screen.Column(
+      [
+        Tool('request', D.Item.RequestBar(State.Http, 'params')),
+        Tool(
+          'api',
+          D.Item.Api(
+            [
+              D.Endpoint(
+                Method := 'GET',
+                Path := '/entries',
+                Summary := 'List entries',
+                Tag := 'Tools'
+              ),
+              D.Endpoint(
+                Method := 'POST',
+                Path := '/save',
+                Summary := 'Store entry',
+                Tag := 'Tools'
+              )
+            ],
+            State.Chosen
+          )
+        )
+      ]
+    );
+    else Tool(
+      'features',
+      D.Item.Flags(
+        [
+          D.Flag(
+            Key := 'Compact',
+            Detail := 'Reduce spacing',
+            Enabled := State.Features,
+            Share := State.Share
+          )
+        ],
+        ['Local', 'Test']
+      )
+    );
+  end case;
+  return Screen.Column(
+    [
+      Screen.Text(State.Result),
+      Screen.Tabs(
+        'pages',
+        ['Pairs', 'Rules', 'Patterns', 'Requests', 'Features'],
+        State.Page,
+        Page,
+        Content
+      )
+    ]
+  );
+end function;
+
+procedure Notify(State: Model; Request: Mvu.HostRequest of boolean);
+begin
+  discard State;
+  discard Request;
+end procedure;
+
+#if target.os = 'web'
+var Session: Mvu.Session of (Model, Message, boolean, boolean) := Mvu.Start(
+  Model(),
+  Update,
+  Notify,
+  32
+);
+var Pending: array of Message := [];
+#else
+function Trace(var Host: Driver.Driver): Model;
+  procedure Frame(var Window: Driver.Driver; var State: Model; Inputs: array of Driver.Input);
+  begin
+    const Shot: Driver.Snapshot of Message := Driver.Step(
+      var Window,
+      Describe(State),
+      Inputs,
+      0.016
+    );
+    if Shot.Failure is Some(_) then
+      panic(Shot.Failure.Unwrap());
+    end if;
+
+    for Msg: Message in Shot.Messages do
+      State := Update(State, Msg).Model;
+    end for;
+  end procedure;
+
+  procedure Key(var Window: Driver.Driver; var State: Model; Name: string; Code: int32);
+  begin
+    Frame(var Window, var State, []);
+    if Name <> '' then
+      Frame(var Window, var State, [Driver.Input.Focus(Name, -1)]);
+    end if;
+
+    Frame(
+      var Window,
+      var State,
+      [Driver.Input.Keyboard(Code, true, 0), Driver.Input.Keyboard(Code, false, 0)]
+    );
+  end procedure;
+
+  procedure Click(var Window: Driver.Driver; var State: Model; X: float32; Y: float32);
+  begin
+    Frame(var Window, var State, []);
+    Frame(var Window, var State, [Driver.Input.MoveTo(X, Y)]);
+    Frame(var Window, var State, [Driver.Input.Button(0, true)]);
+    Frame(var Window, var State, [Driver.Input.Button(0, false)]);
+    Frame(var Window, var State, []);
+  end procedure;
+
+begin
+  var State: Model := Model();
+  Click(var Host, var State, 10.0, 82.0);
+  for I: int64 := 1 to 4 do
+    State.Page := I;
+    Frame(var Host, var State, []);
+  end for;
+
+  return State;
+end function;
+#endif
+begin
+#if target.os = 'web'
+  Gui.Step(var Session, Describe, var Pending);
+#else
+  const State: Model := Driver.Run(720.0, 900.0, Trace);
+  if State.Pairs[0].Enabled then
+    panic('Enable control');
+  end if;
+#endif
+end;
+
+end program;
+

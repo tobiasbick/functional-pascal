@@ -1,0 +1,14 @@
+<!-- [Documentation](../../docs/pascal/program-structure/compiler/web.md) -->
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FPAS</title>
+<style>body{margin:0}canvas{display:block;width:100vw;height:100dvh;touch-action:none}</style>
+<canvas aria-label="FPAS"></canvas>
+<script type="module">
+import {mount} from './host.mjs';
+function fail(error) { document.body.textContent = error.message; }
+mount(document.querySelector('canvas'), 'main.wasm', {onError:fail}).catch(fail);
+</script>
+</html>

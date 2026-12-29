@@ -5,6 +5,7 @@ unit Std.Ui.Gui.Canvas.Native;
 uses Std.Interop.C as C;
 uses Std.Ui.Gui.Canvas as D;
 uses Std.Ui.Gui.Feedback as F;
+uses Std.Ui.Gui.Host.Core as Core;
 uses Std.Ui.Gui.Host.Cui as R;
 
 library Cui 'cui';
@@ -51,7 +52,7 @@ public type Person = record
   public Says: option of Text;
   public Speaking: boolean;
   public Away: boolean := false;
-  public Avatar: uint64 := 0;
+  public Avatar: Core.NativeWord := 0;
 end record;
 
 // ABI of cui_live_cursors_opts.

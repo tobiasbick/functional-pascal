@@ -1,0 +1,78 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler/wasi.md)
+
+unit Native.Runtime.Wasi.Values;
+
+uses Native.Runtime.Wasm.Storage as Storage;
+uses Runtime as Rt;
+uses Runtime.Memory as Mem;
+
+// Copy Length validated UTF-8 bytes from Bytes into an immutable string.
+@Rt.Routine
+public function Text(Bytes: Mem.Address; Length: uint64): Mem.Address;
+begin
+  const Base: Mem.Address := Storage.Create(Length, cast 1 as uint64, false);
+  Mem.Copy(Storage.Data(Base), Bytes, Length);
+  return Base;
+end function;
+
+// Return a successful result containing Value. Link marks a managed payload.
+@Rt.Routine
+public function Success(Value: uint64; Link: boolean): uint64;
+begin
+  const Box: Mem.Address := Storage.Create(cast 1 as uint64, cast 8 as uint64, Link);
+  Mem.StoreU64(Box, cast 80 as uint64, Value);
+  return Mem.AddressBits(Box);
+end function;
+
+// Return a failed result with the portable Tag and original WASI Code.
+@Rt.Routine
+public function Fault(Tag: uint64; Code: uint64): uint64;
+begin
+  const Cause: Mem.Address := Storage.Create(cast 0 as uint64, cast 8 as uint64, false);
+  Mem.StoreU64(Cause, cast 40 as uint64, Tag shl 32);
+  Mem.StoreU64(Cause, cast 48 as uint64, Code);
+  const Box: uint64 := Success(Mem.AddressBits(Cause), true);
+  Mem.StoreU64(Mem.AddressFromBits(Box), cast 40 as uint64, cast 1 as uint64 shl 32);
+  return Box;
+end function;
+
+// Translate Preview 1 errno Code to the corresponding IoError result.
+@Rt.Routine
+public function Failure(Code: uint64): uint64;
+begin
+  const Tag: uint64 := case Code of
+    when 44: cast 0 as uint64;
+    when 2, 63, 69, 76: cast 1 as uint64;
+    when 1, 22, 27, 33, 37, 48, 51, 61: cast 2 as uint64;
+    when 73: cast 3 as uint64;
+    when 20: cast 5 as uint64;
+    when 55: cast 6 as uint64;
+    when 31, 54: cast 7 as uint64;
+    when 75: cast 8 as uint64;
+    when 28, 32: cast 9 as uint64;
+    when 25: cast 10 as uint64;
+    when 6, 10: cast 11 as uint64;
+    when 19, 52: cast 12 as uint64;
+    else cast 4 as uint64;
+  end case;
+  return Fault(Tag, Code);
+end function;
+
+// Return a handle for Fd. The second word distinguishes owned descriptors from standard streams.
+@Rt.Routine
+public function Handle(Fd: uint64; Owned: boolean): uint64;
+begin
+  const File: Mem.Address := Storage.Create(cast 2 as uint64, cast 8 as uint64, false);
+  Mem.StoreU64(File, cast 80 as uint64, Fd);
+  Mem.StoreU64(
+    File, cast 88 as uint64, if Owned then
+      cast 1 as uint64
+    else
+      cast 0 as uint64
+    end if
+  );
+  return Success(Mem.AddressBits(File), true);
+end function;
+
+end unit;
+

@@ -3,6 +3,7 @@
 unit Std.Ui.Gui.Social.Native;
 
 uses Std.Interop.C as C;
+uses Std.Ui.Gui.Host.Core as Core;
 uses Std.Ui.Gui.Host.Cui as Raw;
 uses Std.Ui.Gui.Navigation as Nav;
 uses Std.Ui.Gui.Social as S;
@@ -27,7 +28,7 @@ public type Chat = record
   // Last field.
   public Last: boolean := false;
   // Avatar field.
-  public Avatar: uint64 := 0;
+  public Avatar: Core.NativeWord := 0;
   // Markdown field.
   public Markdown: boolean := false;
   // ResultPtr field.
@@ -61,7 +62,7 @@ public type Person = record
   // Color field.
   public Color: Raw.Color;
   // Avatar field.
-  public Avatar: uint64 := 0;
+  public Avatar: Core.NativeWord := 0;
   // Idle field.
   public Idle: boolean := false;
 end record;

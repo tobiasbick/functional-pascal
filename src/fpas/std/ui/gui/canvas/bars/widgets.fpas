@@ -13,7 +13,9 @@ uses Std.Ui.Gui.Icons as Icons;
 uses Std.Ui.Gui.Layout as L;
 uses Std.Ui.Gui.Layout.Native as Layout;
 uses Std.Ui.Gui.Navigation.Native as Nav;
-
+#if target.os = 'web'
+uses Std.Ui.Window.Web as Web;
+#endif
 // Hold Value in the frame and return its address.
 public function Text(Ui: R.Context; Value: string): N.Text;
 begin
@@ -195,6 +197,10 @@ begin
         end if
       )
     );
+#if target.os = 'web'
+    // The checkbox and visible file name are separate CUI nodes.
+    discard Web.Call(12, 0, Items[K].Name);
+#endif
     discard R.Checkbox(Ui, Text(Ui, '##pick'), var Picked, None);
     C.Store(C.Offset(Flags, K), Picked);
     N.Icon(Ui, Text(Ui, Icons.Image), 15.0, Nav.ResolveColor(Ui, Muted));

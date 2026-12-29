@@ -9,6 +9,7 @@ uses Std.Text.Strings as Strings;
 uses Compiler.Source.Diagnostics as Diagnostics;
 uses Compiler.Source.Files.Inputs as Inputs;
 uses Compiler.Source.Files.PathIdentity as Identity;
+uses Compiler.Source.Target as TargetInfo;
 uses Compiler.Syntax.Pool as Syntax;
 uses Compiler.Workspace.Files as Files;
 uses Compiler.Workspace.FpLib as FpLib;
@@ -273,7 +274,7 @@ begin
         null;
     end case;
 
-    if not LoadedFromIndex then
+    if not LoadedFromIndex and not TargetInfo.Wasm() then
       case Files.Bytes(var Sources, IndexPath, Capture) of
         when Some(const IndexBytes: array of uint8):
           LoadedFromIndex := TryLoadSdkIndex(

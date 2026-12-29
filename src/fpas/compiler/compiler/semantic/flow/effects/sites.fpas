@@ -38,8 +38,19 @@ public type Site = record
   public Act: Action;
 end record;
 
+// One resolved application that can discharge callback requirements.
+public type Application = record
+  // Source unit and declaration containing the call.
+  public UnitId: int64;
+  public Owner: int64;
+  // Call expression with parameter slots and generic substitutions.
+  public NodeId: int64;
+end record;
+
 // The sites of a workspace.
 public type Bodies = record
+  // Direct calls to generic functions with ordinary callback parameters.
+  public Applications: ArrayList.Buffer of Application := ArrayList.Empty();
   // Sites that no type parameter affects.
   public Plain: ArrayList.Buffer of Site := ArrayList.Empty();
   // Sites in each generic routine, method, or field default.
@@ -183,10 +194,50 @@ begin
   end for;
 end procedure;
 
+// Identify direct generic functions whose signatures can carry callback requirements.
+public function HasCallbacks(State: Model.WorkspaceSemantics; Target: Model.Symbol): boolean;
+begin
+  if (Target.TypeParameters.Length() = 0) or Target.IsPure
+    or (Target.Kind <> Model.SymbolKind.Routine)
+  then
+    return false;
+  end if;
+  const Shape: Types.TypeInfo := Types.Read(State.TypeTable, Target.TypeId);
+  for Slot: int64 := 0 to Shape.Parts.Length() - 2 do
+    const Param: Types.TypeInfo := Types.Read(State.TypeTable, Shape.Parts[Slot]);
+    if (Param.Tag = Types.Kind.Callable) and not Param.IsPure then
+      return true;
+    end if;
+  end for;
+
+  return false;
+end function;
+
+// In a generic body, the closure can acquire additional effects after substitution.
+// Connect that concrete closure to the enclosing instance as well as its template.
+procedure AddInline(Item: Model.UnitSemantics; At: Place; Id: int64; var Found: Bodies);
+begin
+  var Child: int64 := Id;
+  while (Child >= 0) and (Model.NodeAt(Item, Child).Tag in [
+    Nodes.Kind.Group,
+    Nodes.Kind.NamedArg
+  ]) do
+    Child := Model.NodeAt(Item, Child).FirstChild;
+  end while;
+
+  if (Child >= 0) and (Model.NodeAt(Item, Child).Tag = Nodes.Kind.Closure) then
+    const Target: int64 := Model.ExpressionAt(Item, Child).SymbolId;
+    if Target >= 0 then
+      Add(var Found, At, Item.UnitId, true, Action.Invoke(Target, []));
+    end if;
+  end if;
+end procedure;
+
 procedure AddCall(
   State: Model.WorkspaceSemantics;
   UnitData: Model.UnitSemantics;
   At: Place;
+  Id: int64;
   Node: Nodes.Node;
   Info: Model.Expression;
   GenericOnly: boolean;
@@ -206,6 +257,20 @@ begin
       AddDefaults(State, UnitData, At, Node, Info, GenericOnly, var Found);
     end if;
   elsif Target.Kind in [Model.SymbolKind.Routine, Model.SymbolKind.Method] then
+    if HasCallbacks(State, Target) then
+      ArrayList.Append(
+        var Found.Applications,
+        Application(UnitId := UnitData.UnitId, Owner := At.Owner, NodeId := Id)
+      );
+      if At.Root >= 0 then
+        var Child: int64 := Model.NodeAt(UnitData, Node.FirstChild).NextSibling;
+        while Child >= 0 do
+          AddInline(UnitData, At, Child, var Found);
+          Child := Model.NodeAt(UnitData, Child).NextSibling;
+        end while;
+      end if;
+    end if;
+
     if (Target.EnclosingSymbol >= 0) and (Types.Read(
       State.TypeTable,
       Model.SymbolAt(State, Target.EnclosingSymbol).TypeId
@@ -262,7 +327,16 @@ begin
       );
     end if;
   elsif Node.Tag = Nodes.Kind.Call then
-    AddCall(State, UnitData, At, Node, Model.ExpressionAt(UnitData, Id), GenericOnly, var Found);
+    AddCall(
+      State,
+      UnitData,
+      At,
+      Id,
+      Node,
+      Model.ExpressionAt(UnitData, Id),
+      GenericOnly,
+      var Found
+    );
   elsif not Called and (Node.Tag in [Nodes.Kind.Name, Nodes.Kind.Member]) then
     const Info: Model.Expression := Model.ExpressionAt(UnitData, Id);
     if (Info.SymbolId >= 0) and ((At.Root >= 0)
@@ -325,6 +399,7 @@ begin
     const Root: int64 := RootOf(Found, Use.Owner);
     if Root >= 0 then
       const At: Place := Place(Owner := Use.Owner, Root := Root, ContractAt := Use.ContractAt);
+      AddInline(UnitData, At, Use.CalleeNode, var Found);
       Add(var Found, At, UnitData.UnitId, GenericOnly, Action.Dispatch(Use.Signature));
     end if;
   end for;

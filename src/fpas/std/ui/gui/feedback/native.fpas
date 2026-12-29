@@ -4,6 +4,7 @@ unit Std.Ui.Gui.Feedback.Native;
 
 uses Std.Interop.C as C;
 uses Std.Ui.Gui.Feedback as F;
+uses Std.Ui.Gui.Host.Core as Core;
 uses Std.Ui.Gui.Host.Cui as Raw;
 
 library Cui 'cui';
@@ -108,7 +109,7 @@ public type AvatarOptions = record
   // Diameter in points.
   public Size: float32 := 0.0;
   // Optional texture handle.
-  public Image: uint64 := 0;
+  public Image: Core.NativeWord := 0;
   // Presence text.
   public Status: option of cpointer of C.Char := None;
   // Use a rounded square.

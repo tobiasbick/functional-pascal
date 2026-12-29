@@ -1,0 +1,276 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/compiler/wasi.md)
+
+unit Compiler.Backend.Wasm.Wasi.Imports;
+
+uses Std.Text.Utf8 as Utf8;
+
+uses Compiler.Backend.Code.Buffer as Buffer;
+uses Compiler.Backend.Wasm.Binary as Binary;
+uses Compiler.Backend.Wasm.Machine as M;
+uses Compiler.Source.Target as TargetInfo;
+uses Compiler.Ssa.Model as Ssa;
+uses Compiler.Ssa.Opcodes as Op;
+uses Compiler.Ssa.Program as Program;
+uses Runtime.Memory as Mem;
+
+const Namespace: string := 'wasi_snapshot_preview1';
+
+var Names: array of string := [];
+var Indices: dict of string to int64 := [:];
+var Helpers: dict of string to uint64 := [:];
+
+// Report whether the current output is a WASI command.
+public function Enabled(): boolean;
+begin
+  return TargetInfo.Current().HostInterface = 'wasi';
+end function;
+
+procedure Include(Name: string);
+begin
+  if not (Name in Indices) then
+    Indices[Name] := Names.Length();
+    Names := Names + [Name];
+  end if;
+end procedure;
+
+// Index the SDK runtime routines in Prog for the current reachability pass.
+public procedure BeginModule(Prog: Program.Module);
+begin
+  Names := [];
+  Indices := [:];
+  Helpers := [:];
+  if Enabled() then
+    Include('proc_exit');
+    for I: int64 := 0 to Prog.Routines.Length() - 1 do
+      const Fn: Program.Routine := Prog.Routines[I];
+      if Fn.RuntimeDefault and Fn.Runtime and not Fn.Omitted then
+        Helpers[Utf8.Decode(Prog.Strings[cast Fn.Name as int64]).Unwrap()] := cast I as uint64;
+      end if;
+    end for;
+  end if;
+end procedure;
+
+// Return the SDK routine for Name or the absent sentinel.
+public function Helper(Name: string): uint64;
+begin
+  const Key: string := 'Native.Runtime.Wasi.' + Name;
+  return if Key in Helpers then
+    Helpers[Key]
+  else
+    Program.Absent
+  end if;
+end function;
+
+function ModeOf(Graph: Ssa.Graph; Value: int64): uint64;
+begin
+  for Block: Ssa.Block in Graph.Blocks do
+    for Inst: Ssa.Instruction in Block.Operations do
+      if Inst.Destination = Value then
+        if (Inst.Kind = Op.ConstBits) or ((Inst.Kind = Op.LoadConst) and Inst.HasBits) then
+          return Inst.Bits;
+        elsif Inst.Kind = Op.CopyValue then
+          return ModeOf(Graph, Inst.Inputs[0]);
+        end if;
+      end if;
+    end for;
+  end for;
+
+  return Program.Absent;
+end function;
+
+// Return the host operation selected by Step in Graph from Prog.
+public function Operation(Prog: Program.Module; Graph: Ssa.Graph; Step: Ssa.Instruction): string;
+begin
+  if Step.Kind = Op.Arguments then
+    return 'arguments';
+  elsif Step.Kind = Op.HostCall then
+    const Name: string := Utf8.Decode(
+      Prog.Strings[cast Prog.HostImports[cast Step.Aux0 as int64].Name as int64]
+    ).Unwrap();
+    if Name in ['fs.file_open', 'fs.file_control'] then
+      const Mode: uint64 := ModeOf(Graph, Step.Inputs[1]);
+      if (Name = 'fs.file_open') and (Mode in [cast 6 as uint64, 16, 17]) then
+        return 'fs.standard';
+      elsif Name = 'fs.file_control' then
+        return case Mode of
+          when 0: 'fs.size';
+          when 1, 2: 'fs.seek';
+          when 3: 'fs.resize';
+          when 4: 'fs.sync';
+          else Name;
+        end case;
+      end if;
+    end if;
+
+    return Name;
+  end if;
+
+  return '';
+end function;
+
+// Return the runtime routine that implements OperationName.
+public function Adapter(OperationName: string): string;
+begin
+  return case OperationName of
+    when 'console.write': 'Streams.Write';
+    when 'arguments': 'Vectors.Arguments';
+    when 'process.env': 'Vectors.Environment';
+    when 'process.clock': 'Services.Clock';
+    when 'process.clock_ns': 'Services.Nanos';
+    when 'process.wall_clock': 'Services.Wall';
+    when 'crypto.random': 'Services.Random';
+    when 'io.error_code': 'Services.ErrorCode';
+    when 'fs.standard': 'Streams.Open';
+    when 'fs.file_open': 'Files.Open';
+    when 'fs.file_open_under': 'Files.OpenUnder';
+    when 'fs.read': 'Whole.Read';
+    when 'fs.write': 'Whole.Write';
+    when 'fs.stat': 'Metadata.Stat';
+    when 'fs.root_stat': 'Metadata.RootStat';
+    when 'fs.size': 'Controls.Size';
+    when 'fs.seek': 'Controls.Seek';
+    when 'fs.resize': 'Controls.Resize';
+    when 'fs.sync': 'Controls.Sync';
+    when 'fs.file_control': 'Controls.Control';
+    when 'fs.handle_write': 'Streams.WriteChunk';
+    when 'fs.read_chunk': 'Streams.ReadChunk';
+    else '';
+  end case;
+end function;
+
+function ExternalName(Prog: Program.Module; Step: Ssa.Instruction): string;
+begin
+  return Utf8.Decode(
+    Prog.Strings[cast Prog.CImports[cast Step.Aux0 as int64].Name as int64]
+  ).Unwrap();
+end function;
+
+// Register a reachable raw call Step from the SDK runtime in Prog.
+public procedure Observe(Prog: Program.Module; Step: Ssa.Instruction);
+begin
+  if Enabled() and (Step.Kind = Op.CallC) then
+    Include(ExternalName(Prog, Step));
+  end if;
+end procedure;
+
+// Return the number of function indices reserved for Preview 1 imports.
+public function Count(): int64;
+begin
+  return Names.Length();
+end function;
+
+function Signature(Name: string): array of uint64;
+begin
+  return case Name of
+    when 'fd_close', 'fd_sync', 'proc_exit': [cast $7F as uint64];
+    when 'fd_write', 'fd_read': [cast $7F as uint64, $7F, $7F, $7F];
+    when 'fd_prestat_dir_name': [cast $7F as uint64, $7F, $7F];
+    when 'clock_time_get': [cast $7F as uint64, $7E, $7F];
+    when 'fd_seek': [cast $7F as uint64, $7E, $7F, $7F];
+    when 'fd_filestat_set_size': [cast $7F as uint64, $7E];
+    when 'path_open': [cast $7F as uint64, $7F, $7F, $7F, $7F, $7E, $7E, $7F, $7F];
+    when 'path_filestat_get': [cast $7F as uint64, $7F, $7F, $7F, $7F];
+    when 'args_sizes_get', 'args_get', 'environ_sizes_get', 'environ_get', 'random_get', 'fd_prestat_get', 'fd_filestat_get': [
+      cast $7F as uint64,
+      $7F
+    ];
+    else [];
+  end case;
+end function;
+
+// Append import signatures to the type section Out in function order.
+public procedure Types(Out: Mem.Address);
+begin
+  for Name: string in Names do
+    const Args: array of uint64 := Signature(Name);
+    if Args.Length() = 0 then
+      Buffer.Fail(Out);
+      return;
+    end if;
+
+    Buffer.Byte(Out, $60);
+    Binary.Index(Out, Args.Length());
+    for Kind: uint64 in Args do
+      Buffer.Byte(Out, Kind);
+    end for;
+
+    if Name = 'proc_exit' then
+      Buffer.Byte(Out, 0);
+    else
+      Buffer.Byte(Out, 1);
+      Buffer.Byte(Out, $7F);
+    end if;
+  end for;
+end procedure;
+
+procedure Text(Out: Mem.Address; Name: string);
+begin
+  const Bytes: array of uint8 := Name.ToUtf8Bytes();
+  Binary.Index(Out, Bytes.Length());
+  for B: uint8 in Bytes do
+    Buffer.Byte(Out, cast B as uint64);
+  end for;
+end procedure;
+
+// Append the import section to Image with Section as scratch storage.
+public procedure Write(Image: Mem.Address; Section: Mem.Address);
+begin
+  if Count() = 0 then
+    return;
+  end if;
+
+  Binary.Index(Section, Count());
+  for Name: string in Names do
+    Text(Section, Namespace);
+    Text(Section, Name);
+    Buffer.Byte(Section, 0);
+    Binary.Index(Section, Indices[Name]);
+  end for;
+
+  Binary.Section(Image, 2, Section);
+end procedure;
+
+// Emit a typed Preview 1 call from Graph. Return false for a mismatched signature.
+public function Invoke(Out: Mem.Address; Graph: Ssa.Graph; Step: Ssa.Instruction): boolean;
+begin
+  const Name: string := ExternalName(M.Image, Step);
+  const Kinds: array of uint64 := Signature(Name);
+  if not (Name in Indices) or (Kinds.Length() <> Step.Inputs.Length()) then
+    return false;
+  end if;
+
+  for I: int64 := 0 to Kinds.Length() - 1 do
+    const V: int64 := Step.Inputs[I];
+    if Kinds[I] = $7F then
+      M.Get(Out, Graph, V, true);
+      M.I64(Out, $FFFFFFFF);
+      Buffer.Byte(Out, $56);
+      M.Guard(Out, 'WASI operand outside wasm32');
+    end if;
+
+    M.Get(Out, Graph, V, true);
+    if Kinds[I] = $7F then
+      Buffer.Byte(Out, $A7);
+    end if;
+  end for;
+
+  M.Emit(Out, $10, Indices[Name]);
+  if Step.Destination < 0 then
+    Buffer.Byte(Out, $1A);
+  else
+    Buffer.Byte(Out, $AD);
+    M.Put(Out, Graph, Step.Destination);
+  end if;
+
+  return true;
+end function;
+
+// Return control to the host with the i32 status on the operand stack.
+public procedure ExitProcess(Out: Mem.Address);
+begin
+  M.Emit(Out, $10, Indices['proc_exit']);
+  Buffer.Byte(Out, $00);
+end procedure;
+
+end unit;
+

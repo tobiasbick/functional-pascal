@@ -156,6 +156,15 @@ Each block can have only one pending visit, even if both branch edges reach the 
 In release builds, the driver runs a two-phase SSA pipeline across all reachable program routines.
 Phase one lowers `Std.Math.Sqrt` to `Op.FloatSqrt` and `Std.Math.Abs` to `Op.FloatAbs`, lowers self-recursive tail calls to loop back-edges, runs constant propagation, CFG simplification,
 common subexpression elimination (including pure `Op.GetField` reads), and dead code elimination, and marks small loop-free leaf routines for inlining.
+
+Constant propagation evaluates direct [pure scalar calls](../../language/functions/pure.md#compiler-optimization) with known integer or Boolean arguments.
+The evaluator requires a body without captures, pinned slots or debugger state.
+It limits the graph to 128 SSA values and the executed path to 512 instructions, terminators and block parameter assignments.
+It transfers block arguments simultaneously and follows only the selected branch.
+It uses the scalar folding rules and checks the divisor for `uint64` division and remainder.
+A failure, unknown operation, nested call or exhausted budget leaves the original call in place.
+Common subexpression elimination can reuse a dominating call with the same target and ordered operand IDs.
+
 Module optimization devirtualizes zero-capture closure calls, splices small capturing closures at their call sites,
 promotes wrapper routines through up to three bottom-up inlining rounds with SROA and CSE, and specializes higher-order routines called
 with known zero-capture closures.
@@ -248,7 +257,7 @@ Larger constructions use the heap path and can refer to immutable bitmaps in the
 - [CFG simplification](../../../../src/fpas/compiler/compiler/ssa/passes/simplify.fpas), [live intervals](../../../../src/fpas/compiler/compiler/ssa/allocation/liveness.fpas), [linear-scan register allocation](../../../../src/fpas/compiler/compiler/ssa/allocation/regalloc.fpas), and [regalloc and simplify tests](../../../../tests/fpas/compiler/unit/ssaregalloc.fpas)
 - [Self tail-call lowering](../../../../src/fpas/compiler/compiler/ssa/passes/tailcalls.fpas), [leaf inlining](../../../../src/fpas/compiler/compiler/ssa/passes/inline.fpas), [call splicing and borrow elision](../../../../src/fpas/compiler/compiler/ssa/passes/inlinesplice.fpas), [slot promotion](../../../../src/fpas/compiler/compiler/ssa/passes/mem2reg.fpas), [scalar replacement](../../../../src/fpas/compiler/compiler/ssa/passes/sroa.fpas), and [high-level SSA tests](../../../../tests/fpas/compiler/unit/ssahighlevel.fpas)
 - [Array initialization lowering](../../../../src/fpas/compiler/compiler/ssa/passes/arrayinit.fpas), [closure devirtualization and splicing](../../../../src/fpas/compiler/compiler/ssa/passes/closures.fpas), [higher-order specialization](../../../../src/fpas/compiler/compiler/ssa/passes/specialize.fpas), [SSA pipeline driver](../../../../src/fpas/compiler/compiler/ssa/pipeline.fpas), [closure and array-init tests](../../../../tests/fpas/compiler/unit/ssaclosures.fpas), and [native closure fixture](../../../../tests/native/numerics/ssa_closures.fpas)
-- [Constant propagation](../../../../src/fpas/compiler/compiler/ssa/passes/constantpropagation.fpas), [constant evaluation](../../../../src/fpas/compiler/compiler/ssa/passes/constantevaluation.fpas), [strength reduction](../../../../src/fpas/compiler/compiler/ssa/passes/strengthreduction.fpas), [graph tests](../../../../tests/fpas/compiler/unit/ssaconstants.fpas), and [native fixture](../../../../tests/native/numerics/ssa_constants.fpas)
+- [Constant propagation](../../../../src/fpas/compiler/compiler/ssa/passes/constantpropagation.fpas), [constant evaluation](../../../../src/fpas/compiler/compiler/ssa/passes/constantevaluation.fpas), [constant calls](../../../../src/fpas/compiler/compiler/ssa/passes/constantcalls.fpas), [strength reduction](../../../../src/fpas/compiler/compiler/ssa/passes/strengthreduction.fpas), [graph tests](../../../../tests/fpas/compiler/unit/ssaconstants.fpas), and [native fixture](../../../../tests/native/numerics/ssa_constants.fpas)
 - [Common subexpression elimination](../../../../src/fpas/compiler/compiler/ssa/passes/commonsubexpressions.fpas), [dominance and value-numbering tests](../../../../tests/fpas/compiler/unit/ssacse.fpas), and [native overflow fixture](../../../../tests/native/numerics/ssa_cse.fpas)
 - [Dead code elimination](../../../../src/fpas/compiler/compiler/ssa/passes/deadcodeelimination.fpas), [liveness and edge tests](../../../../tests/fpas/compiler/unit/ssadce.fpas), and [discarded sum fixture](../../../../tests/native/numerics/ssa_dce.fpas)
 - [Bounds check elimination](../../../../src/fpas/compiler/compiler/ssa/passes/boundscheckelimination.fpas), [control-flow traversal](../../../../src/fpas/compiler/compiler/ssa/controlflow.fpas), and [proof tests](../../../../tests/fpas/compiler/unit/ssabounds.fpas)

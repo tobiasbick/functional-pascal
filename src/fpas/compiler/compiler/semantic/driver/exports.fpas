@@ -1,0 +1,91 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/build/compiler-source.md#semantic-model)
+
+unit Compiler.Semantic.Driver.Exports;
+
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Semantic.Types as Types;
+uses Compiler.Source.DiagnosticCodes as Codes;
+uses Compiler.Source.Target as TargetInfo;
+uses Compiler.Workspace.ProjectChecks as Checks;
+
+function Valid(State: Model.WorkspaceSemantics; Entry: Model.Symbol): boolean;
+begin
+  if (Entry.Access <> Model.Visibility.PublicName) or (Entry.TypeParameters.Length() <> 0)
+    or (Entry.TypeId < 0)
+  then
+    return false;
+  end if;
+  const Signature: Types.TypeInfo := Types.Read(State.TypeTable, Entry.TypeId);
+  if (Signature.Tag <> Types.Kind.Callable) or (Signature.Parts.Length() = 0) then
+    return false;
+  end if;
+
+  for Part: int64 in Signature.Parts do
+    if (Part < 0) or (Types.Read(State.TypeTable, Part).Name <> 'int32') then
+      return false;
+    end if;
+  end for;
+
+  return not (true in Signature.Borrows);
+end function;
+
+// Resolve the explicitly requested library roots after checking source and cached interfaces.
+public procedure Check(var State: Model.WorkspaceSemantics);
+begin
+  if (TargetInfo.ExportNames.Length() = 0) or ((State.RuntimeSource <> '')
+    and (State.TargetRoots.Length() = 1))
+  then
+    return;
+  end if;
+
+  if State.Units.Length() = 0 then
+    State.Problems := State.Problems + [Checks.Problem('', 'No exported units in this project')];
+    return;
+  end if;
+
+  State.SelectedExports := [];
+  for Name: string in TargetInfo.ExportNames do
+    var Matches: array of int64 := [];
+    for Item: Model.UnitSemantics in State.Units do
+      if Item.InternalOnly or not (Item.UnitId in State.TargetRoots) then
+        continue;
+      end if;
+
+      for Id: int64 in Item.Symbols do
+        const Entry: Model.Symbol := Model.SymbolAt(State, Id);
+        if (Entry.Kind = Model.SymbolKind.Routine) and (Item.Source.Heading.Name + '.' +
+          Entry.Name = Name)
+          and ((Entry.EnclosingSymbol < 0) or (Entry.EnclosingSymbol = Item.HeaderSymbol))
+        then
+          Matches := Matches + [Id];
+        end if;
+      end for;
+    end for;
+    var Reason: string := '';
+    var Entry: Model.Symbol := Model.SymbolAt(State, State.Units[0].HeaderSymbol);
+    if Name in State.SelectedExports then
+      Reason := 'duplicate export';
+    elsif Matches.Length() <> 1 then
+      Reason := 'expected one function from an exported unit';
+    else
+      Entry := Model.SymbolAt(State, Matches[0]);
+      if not Valid(State, Entry) then
+        Reason := 'expected a public non-generic function with int32 parameters by value and an int32 result';
+      end if;
+    end if;
+
+    if Reason <> '' then
+      Model.Problem(
+        var State.Units[Entry.OwnerUnit],
+        Entry.NameSpan,
+        Codes.TargetOperation,
+        'Cannot export ' + Name + ': ' + Reason
+      );
+    else
+      State.SelectedExports := State.SelectedExports + [Name];
+    end if;
+  end for;
+end procedure;
+
+end unit;
+

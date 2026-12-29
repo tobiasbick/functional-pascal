@@ -4,6 +4,11 @@ unit Std.Ui.Gui.Host.EventState;
 
 uses Std.Collections.ArrayList as ArrayList;
 uses Std.Interop.C as C;
+#if target.os = 'web'
+uses Std.Time as Time;
+uses Std.Ui.Gui.Desktop as Desktop;
+uses Std.Ui.Gui.Host.KeyMap as KeyMap;
+#endif
 uses Std.Ui.Gui.Events as Events;
 uses Std.Ui.Gui.Host.Core as Core;
 
@@ -300,6 +305,53 @@ begin
 
   return ArrayList.Finish(Paths);
 end function;
+
+#if target.os = 'web'
+// Read the subscriptions Selected for the active browser frame in Ui. Update Active and
+// request the next timer deadline. The caller commits the returned TMsg values after presentation.
+public function BrowserMessages of TMsg(
+  Ui: Core.Context;
+  var Active: State of TMsg;
+  Selected: Events.Subscriptions of TMsg
+): array of TMsg;
+begin
+  const Now: uint64 := Time.MonotonicMilliseconds().Unwrap();
+  discard Arm(var Active, Selected.Timers, Now).Unwrap();
+  const Size: Core.Vec2 := Core.ViewportSize(Ui);
+  const Signals: Input := Input(
+    Focused := Core.WindowFocused(Ui),
+    Viewport := Some(Events.Viewport(Width := Size.X, Height := Size.Y))
+  );
+  if Active.Viewport is None then
+    Active.Focused := Signals.Focused;
+  end if;
+  var Items: array of TMsg := Collect(var Active, Selected, Signals, Now);
+
+  if (Core.KeyMods(Ui) = Core.ModControl) and not Core.WantsKeyboard(Ui) then
+    for Shortcut: Events.PrimaryShortcut of TMsg in Selected.Shortcuts do
+      if Core.KeyPressed(Ui, KeyMap.ShortcutKey(Shortcut.Key).Unwrap()) then
+        Items := Items + [Shortcut.Activate];
+      end if;
+    end for;
+  end if;
+
+  case Selected.WindowCommand of
+    when Some(const Command: Desktop.Command of TMsg):
+      Items := Items + [Command.Complete(Desktop.Reply.Unavailable)];
+    when None:
+      null;
+  end case;
+
+  case WaitMs(Active, Now) of
+    when Some(const Delay: uint64):
+      Core.RequestWakeup(Ui, (cast Delay as float32) / 1000.0);
+    when None:
+      null;
+  end case;
+
+  return Items;
+end function;
+#endif
 
 end unit;
 

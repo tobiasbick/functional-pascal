@@ -14,7 +14,7 @@ list(APPEND native_files cmake/native.cmake cmake/native-target.cmake cmake/runt
 if(CMAKE_HOST_WIN32)
     list(APPEND native_files cmake/native-msvc.cmake cmake/msvc-crt-imports.txt)
 endif()
-fpas_sources(cui_files src/bootstrap/gui/* third-party/cui/*)
+fpas_sources(cui_files src/bootstrap/gui/* third-party/cui/* src/web/*)
 list(APPEND cui_files cmake/cui.cmake cmake/cui-core.cmake)
 fpas_sources(build_files cmake/*.cmake cmake/*.txt)
 list(APPEND build_files CMakeLists.txt)

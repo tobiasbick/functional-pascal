@@ -1,0 +1,81 @@
+// [Documentation](../../../../docs/pascal/program-structure/compiler/native-layout.md#c-layout)
+
+unit Tests.Fpas.Compiler.Unit.WasmLayout;
+
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+uses Compiler.Image.Foreign.Layout as Layout;
+uses Compiler.Image.TypeTable as Table;
+uses Compiler.Metadata.Encoding as Wire;
+uses Compiler.Source.Target as Target;
+uses Compiler.Ssa.Program as Image;
+
+function Descriptor(Kind: int64; Fields: array of uint64; First: int64): int64;
+begin
+  return Table.Add(
+    Table.Entry(
+      Kind := Kind, First := First,
+      Desc := Image.TypeDesc(
+        Kind := cast Kind as uint64,
+        First := cast First as uint64,
+        FieldTypes := Fields
+      )
+    )
+  );
+end function;
+
+function Structure(Fields: array of uint64): int64;
+begin
+  const Id: int64 := Descriptor(Wire.KindRecord, Fields, 0);
+  Layout.SetRecord(Id, Layout.RecordOptions());
+  return Id;
+end function;
+
+@Test.Fact
+procedure WasmLayoutAndCallingConvention();
+begin
+  Table.Reset();
+  Layout.Reset();
+  const Pointer: int64 := Descriptor(Wire.KindCPointer, [], Wire.UInt8Type);
+  const Nullable: int64 := Descriptor(Wire.KindOption, [], Pointer);
+  const Signature: int64 := Descriptor(Wire.KindCallable, [], Wire.VoidType);
+  const Callback: int64 := Descriptor(Wire.KindCPointer, [], Signature);
+  const Pair: int64 := Layout.FixedArray(Pointer, 2);
+  const Small: int64 := Structure([cast Pointer as uint64]);
+  const Nested: int64 := Structure([cast Small as uint64]);
+  const Mixed: int64 := Structure(
+    [
+      cast Wire.UInt8Type as uint64, cast Pointer as uint64, cast Wire.UInt64Type as uint64,
+      cast Nullable as uint64, cast Callback as uint64, cast Pair as uint64
+    ]
+  );
+  const Host: string := Target.HostTarget();
+
+  for Name: string in ['freestanding-wasm32', 'wasi-wasm32', 'web-wasm32'] do
+    Assert.IsTrue(Target.SelectTarget(Name));
+    Assert.Equal(Host, Target.HostTarget());
+    Assert.Equal(8, Target.Current().SlotBytes);
+    Assert.Equal(4, Layout.Of(Pointer).Size);
+    Assert.Equal(4, Layout.Of(Nullable).Align);
+    Assert.Equal(4, Layout.Of(Callback).Size);
+    Assert.Equal(8, Layout.Of(Pair).Size);
+    Assert.Equal(32, Layout.Of(Mixed).Size);
+    Assert.Equal(8, Layout.Of(Mixed).Align);
+    Assert.Equal([0, 4, 8, 16, 20, 24], Layout.Offsets(Mixed));
+    const Calls: dict of uint64 to Image.CAggregate := Layout.CallLayouts([]);
+    Assert.Equal(Pointer, Calls[cast Nested as uint64].DirectScalar);
+    Assert.Equal(0, Calls[cast Mixed as uint64].DirectScalar);
+    Assert.Equal(0, Calls[cast Mixed as uint64].Parts.Length());
+  end for;
+
+  Assert.IsTrue(Target.SelectTarget(Host));
+  Assert.Equal(8, Layout.Of(Pointer).Size);
+  Assert.Equal(8, Layout.Of(Callback).Size);
+  Assert.Equal([0, 8, 16, 24, 32, 40], Layout.Offsets(Mixed));
+  Layout.Reset();
+  Table.Reset();
+end procedure;
+
+end unit;
+

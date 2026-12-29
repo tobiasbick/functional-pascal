@@ -21,6 +21,13 @@ For layout and display, check geometry, clipping or visible output.
 [OverlayActions](../../../../tests/native/gui/workflows.fpas) opens a test dialog and sheet.
 The [dialog fixture](../../../../tests/native/gui/dialogs.fpas) checks dialog movement, resizing, shared preferences, filter actions and the four toast triggers.
 
+## Browser checks
+
+The [browser host tests](../../program-structure/compiler/web.md#test-the-browser-host) use the same FPAS update functions as the native CUI driver.
+Run `Trace` in [Controls](../../../../tests/fpas/compiler/wasm/interaction.fpas) for buttons, overlays, switches, checkboxes and sliders.
+Run `Trace` in [Collections](../../../../tests/fpas/compiler/wasm/collections.fpas) for select and number input, tree nodes and leaves, accordion, link, list item, tabs, table, grid, navigation, breadcrumb, radio cards, toggle group, range slider and status button.
+The browser runner checks those changes through [interactions](../../../../tests/native/wasm/interaction.mjs) and [navigation](../../../../tests/native/wasm/navigation.mjs).
+
 ## Terminal tests
 
 Decide separately for each task and option. **Support** uses a terminal constructor.

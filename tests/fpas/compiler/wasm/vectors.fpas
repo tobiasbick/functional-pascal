@@ -1,0 +1,65 @@
+// [Documentation](../../../../docs/pascal/program-structure/compiler/wasm.md)
+
+program Vectors;
+
+uses Std.Bytes.Scan as Scan;
+
+uses Lanes as Lanes;
+
+function ByteAt(Index: int64): uint8;
+begin
+  return if Index = 8 then
+    254
+  else
+    cast (Index + 3) as uint8
+  end if;
+end function;
+
+begin
+  for N: int64 := 0 to 33 do
+    var Data: array of uint8 := array.Generate(N, ByteAt);
+    const Saved: array of uint8 := Data;
+    const Hit: int64 := Scan.UntilEither(Data, 1, 4, 19);
+    if Hit <> (if N < 2 then
+      N
+    else
+      1
+    end if)
+    then
+      panic('first lane');
+    end if;
+    const Last: int64 := Scan.UntilEither(Data, 1, 19, 19);
+    if Last <> (if N < 17 then
+      N
+    else
+      16
+    end if)
+    then
+      panic('last lane');
+    end if;
+
+    if Scan.UntilEither(Data, 0, 100, 101) <> N then
+      panic('tail');
+    end if;
+
+    if N >= 17 then
+      if Lanes.Change(var Data, 1) <> 32769 then
+        panic('mask');
+      end if;
+
+      for I: int64 := 0 to N - 1 do
+        const Expected: int64 := if (I >= 1) and (I <= 16) then
+          ((cast ByteAt(I) as int64) + 5) mod 256
+        else
+          cast ByteAt(I) as int64
+        end if;
+        if ((cast Data[I] as int64) <> Expected) or (Saved[I] <> ByteAt(I)) then
+          panic('store');
+        end if;
+      end for;
+    end if;
+  end for;
+end;
+
+end program;
+

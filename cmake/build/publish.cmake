@@ -14,6 +14,27 @@ function(fpas_publish)
     configure_file("${RUNTIME_ARCHIVE}" "${sdk}/runtime/${archive}" COPYONLY)
     fpas_unit_identity("${sdk}/${exe}" "${unit_key}")
     list(APPEND files "${exe}.units")
+    foreach(source IN ITEMS third-party/cui/web/cui-wasm32.wasm src/web/index.html
+            src/web/avatar.mjs src/web/file-access.mjs src/web/file-save.mjs
+            src/web/transfer.mjs src/web/jobs.mjs src/web/worker.mjs
+            src/web/files.mjs src/web/core.mjs src/web/input.mjs src/web/numbers.mjs
+            src/web/host.mjs src/web/webgl.mjs src/web/shaders.mjs
+            src/web/widgets/accessibility.mjs src/web/widgets/actions.mjs src/web/widgets/announcements.mjs
+            src/web/widgets/boards.mjs src/web/widgets/calendar.mjs src/web/widgets/charts.mjs
+            src/web/widgets/choices.mjs src/web/widgets/collections.mjs src/web/widgets/controls.mjs
+            src/web/widgets/conversation.mjs src/web/widgets/dates.mjs src/web/widgets/desktop.mjs
+            src/web/widgets/developer.mjs src/web/widgets/diagnostics.mjs src/web/widgets/disclosure.mjs
+            src/web/widgets/documents.mjs src/web/widgets/drawing.mjs src/web/widgets/emoji.mjs
+            src/web/widgets/feedback.mjs src/web/widgets/fields.mjs src/web/widgets/formatting.mjs
+            src/web/widgets/gestures.mjs src/web/widgets/grid-navigation.mjs src/web/widgets/grid.mjs
+            src/web/widgets/keyframes.mjs src/web/widgets/media.mjs src/web/widgets/motion.mjs
+            src/web/widgets/palette.mjs src/web/widgets/parts.mjs src/web/widgets/pictures.mjs
+            src/web/widgets/planning.mjs src/web/widgets/properties.mjs src/web/widgets/slides.mjs
+            src/web/widgets/social.mjs src/web/widgets/storage.mjs src/web/widgets/studio.mjs)
+        string(REGEX REPLACE "^(src/web/|third-party/cui/web/)" "" name "${source}")
+        configure_file("${repository}/${source}" "${sdk}/web/${name}" COPYONLY)
+        list(APPEND files "web/${name}")
+    endforeach()
     foreach(license IN LISTS THIRD_PARTY_LICENSES)
         get_filename_component(name "${license}" NAME)
         configure_file("${license}" "${sdk}/LICENSE/${name}" COPYONLY)

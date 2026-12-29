@@ -3,6 +3,7 @@
 unit Std.Ui.Gui.Motion.Native;
 
 uses Std.Interop.C as C;
+uses Std.Ui.Gui.Host.Core as Core;
 uses Std.Ui.Gui.Host.Cui as Raw;
 uses Std.Ui.Gui.Motion as Mo;
 uses Std.Ui.Gui.Navigation as Nav;
@@ -171,7 +172,7 @@ public type Track = record
   // Artist field.
   public Artist: cpointer of C.Char;
   // Art field.
-  public Art: uint64 := 0;
+  public Art: Core.NativeWord := 0;
   // Color field.
   public Color: Raw.Color := Raw.Color();
   // Position field.

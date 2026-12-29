@@ -6,7 +6,11 @@
     "Compiler.Image",
     "Compiler.Lowering"
   ],
-  "exports": ["Compiler.Lowering.Lower"],
+  "exports": [
+    "Compiler.Image.Foreign.Layout",
+    "Compiler.Image.TypeTable",
+    "Compiler.Lowering.Lower"
+  ],
   "references": [
     "compiler-ssa.fpasproj",
     "compiler-numerics.fpasproj",

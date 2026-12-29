@@ -14,7 +14,7 @@ bin/fpas build --json fpas.workspace build
 bin/fpas check source.fpas
 ```
 
-A program build produces a native executable. A source build requires an output path.
+A native program build produces an executable. A native source build requires an output path.
 For an [FPASM unit](../compiler/fpasm.md), check the `.fpasm` file and build the program that imports it.
 Run `fpas doc Std.Execution.Atomics` for shared cells or `fpas doc Runtime.Memory.AtomicLoadU64` for [raw atomic access](../compiler/atomics.md#raw-memory).
 Run `fpas doc fpasm` for a caller and a checked search with [CPU variants](../compiler/fpasm.md#cpu-variants).
@@ -22,9 +22,9 @@ Use `fpas doc Std.Bytes.Scan.UntilEither --json` to list the supported sets for 
 By default, `build`, `run` and `test` use development mode and can reuse [unit objects](../build/unit-objects.md).
 Pass `--release` to enable whole-program optimization. Use this mode to measure program performance.
 For a single program source, `--exe` makes the default executable output explicit.
-Use `--target TARGET` to require the target shown by `fpas env`.
-The SDK accepts only its own target, `linux-x86_64` or `windows-x86_64`.
-Both options require a program source. Use at most one of them.
+Use `--target TARGET` with `check` or `build` for a source, project or workspace.
+The default is the native host shown by `fpas env`, either `linux-x86_64` or `windows-x86_64`.
+Only the native host accepts `--exe`.
 
 Project and workspace builds use their manifest output paths by default.
 To override them, pass a filename for a program project or a directory for a test project or workspace.
@@ -43,6 +43,42 @@ Choose a different output path if the existing file was modified or belongs to a
 
 `--json` adds a `targets` array to the successful diagnostic report.
 Each executable has a `path` and a `status` of `built` or `reused`. A failed build returns diagnostics and a nonzero exit status.
+
+## WebAssembly checks
+
+Use `fpas check --target wasi-wasm32 main.fpas` to check a program for WASI.
+The same selection applies to imported units, project references and the SDK runtime entry.
+Use `--project NAME` to select one workspace member.
+
+| Target | Operations accepted by the checker |
+| --- | --- |
+| `freestanding-wasm32` | Portable computations, platform identification and exit status |
+| `wasi-wasm32` | Also standard streams, arguments, environment, clocks, random bytes and basic file operations |
+| `web-wasm32` | Browser clock and CUI core bindings |
+
+All three wasm32 targets use scalar byte operations by default.
+Add `--simd128` to `check` or `build` to select the [SIMD128 profile](../compiler/wasm.md#simd128).
+The compiler rejects this option for a native target.
+
+The compiler checks [target directives](../../language/basics/target-directives.md), C types and host operations.
+An unavailable operation gives `FP3095` at the use, including a reference to a routine that needs the operation.
+Use a target directive to exclude the call or select a portable routine.
+
+Run `fpas build --target freestanding-wasm32 main.fpas` to write `main.wasm`.
+See [freestanding modules](../compiler/wasm.md) for entry points, error handling and engine requirements.
+
+For a library, select a single `units` project. Repeat `--export Unit.Function` on `check` or `build`.
+The unit must be in the project's exports. Select a public non-generic function with an `int32` result and only `int32` parameters passed by value.
+
+```sh
+fpas check --target freestanding-wasm32 --export Calc.Add --export Calc.Echo calc.fpasproj
+fpas build --target freestanding-wasm32 --export Calc.Add --export Calc.Echo calc.fpasproj calc.wasm
+```
+
+With no selected exports, a `units` build only checks the units.
+Use `fpas build --target wasi-wasm32 main.fpas` for a [WASI Preview 1 command](../compiler/wasi.md).
+Use `fpas build --target web-wasm32 main.fpas` for a [browser program](../compiler/web.md). Copy the SDK's `web/` files alongside `main.wasm`.
+The compiler leaves an existing output untouched on failure.
 
 ## Command help
 

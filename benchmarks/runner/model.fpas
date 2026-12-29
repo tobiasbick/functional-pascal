@@ -313,10 +313,13 @@ begin
   return $"{Value}";
 end function;
 
-// Row names for one compiled workload.
+// Return the row names for one compiled workload Name.
 public function Cases(Name: string): array of string;
+ensures (Rows: array of string): Rows.Length() > 0;
 begin
-  if Name = 'unicode' then
+  if Name = 'pure' then
+    return ['pure', 'pure-constants'];
+  elsif Name = 'unicode' then
     return ['unicode-ascii', 'unicode-mixed', 'utf8-ascii', 'utf8-mixed', 'unicode-category'];
   elsif Name = 'tui' then
     return ['tui', 'tui-clip', 'tui-encode', 'tui-layout', 'tui-diff', 'tui-editor'];

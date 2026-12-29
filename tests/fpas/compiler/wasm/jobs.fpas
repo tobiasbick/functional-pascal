@@ -1,0 +1,846 @@
+// [Documentation](../../../../docs/pascal/program-structure/compiler/web.md)
+
+program Jobs;
+
+uses Std.Ui.Gui as Gui;
+uses Std.Ui.Gui.Actions as A;
+uses Std.Ui.Gui.Ai as Ai;
+uses Std.Ui.Gui.Audio as Au;
+uses Std.Ui.Gui.Canvas as Canvas;
+uses Std.Ui.Gui.Capture as Cap;
+uses Std.Ui.Gui.Charts as Charts;
+uses Std.Ui.Gui.Code as Code;
+uses Std.Ui.Gui.Creative as Art;
+uses Std.Ui.Gui.Data as D;
+uses Std.Ui.Gui.Desktop as Desk;
+uses Std.Ui.Gui.Developer as Dev;
+uses Std.Ui.Gui.Disclosure as X;
+uses Std.Ui.Gui.Feedback as Feedback;
+uses Std.Ui.Gui.Files as Fs;
+uses Std.Ui.Gui.Grid as G;
+uses Std.Ui.Gui.Icons as Icons;
+uses Std.Ui.Gui.Inputs as Inputs;
+uses Std.Ui.Gui.Instruments as Ins;
+uses Std.Ui.Gui.Layout as Layout;
+uses Std.Ui.Gui.Motion as Mo;
+uses Std.Ui.Gui.Navigation as Nav;
+uses Std.Ui.Gui.Pickers as P;
+uses Std.Ui.Gui.Planning as Plan;
+uses Std.Ui.Gui.Selection as Selection;
+uses Std.Ui.Gui.Social as Social;
+uses Std.Ui.Gui.Views as Views;
+uses Std.Ui.Mvu as Mvu;
+uses Std.Ui.Window.Web as Web;
+
+type Change = Mvu.Transition of (int64, int64, boolean);
+
+type Screen = Views.View of int64;
+
+type Input = record
+  public LabelText: string;
+  public Scale: float64;
+  public Steps: array of int64;
+  public Weights: array of float32;
+  public Threshold: float16;
+end record;
+
+function Launch(Payload: Input): Mvu.Command of (int64, boolean);
+  function Work(Emit: procedure(Value: int64)): option of int64;
+  begin
+    if (Payload.LabelText <> 'scan') or (Payload.Scale <> 1.5) or (Payload.Weights[0] <> 2.25)
+      or (Payload.Weights[1] <> -3.5) or (Payload.Threshold <> 0.5)
+    then
+      panic('lost job input');
+    end if;
+
+    var Sum: int64 := 0;
+    for I: int64 := 1 to 30000000 do
+      Sum := Sum + I;
+    end for;
+
+    if Sum <> 450000015000000 then
+      panic('worker computation');
+    end if;
+
+    Emit(Payload.Steps[0]);
+    for I: int64 := Payload.Steps[1] to Payload.Steps[2] - 1 do
+      Emit(I);
+    end for;
+
+    return Some(Payload.Steps[2]);
+  end function;
+
+begin
+  return Mvu.Command.StartStream('scan', Work);
+end function;
+
+function Update(State: int64; Msg: int64): Change;
+  function Next(Index: int64): option of int64;
+  begin
+    if Index = 4 then
+      return None;
+    end if;
+
+    return Some(State + 2 + Index);
+  end function;
+
+  function Finish(): int64;
+  begin
+    return State + 2;
+  end function;
+
+begin
+  if Msg = -2 then
+    return Change(Model := State);
+  end if;
+
+  if Msg = 0 then
+    return Change(
+      Model := 0,
+      Commands := [
+        Launch(
+          Input(
+            LabelText := 'scan',
+            Steps := [1, 2, 97],
+            Scale := 1.5,
+            Weights := [2.25, -3.5],
+            Threshold := 0.5
+          )
+        )
+      ]
+    );
+  end if;
+
+  if Msg = -1 then
+    return Change(Model := State, Commands := [Mvu.Command.Cancel('scan')]);
+  end if;
+
+  if Msg <> State + 1 then
+    panic('duplicate or out of order reply');
+  end if;
+
+  if Msg = 97 then
+    return Change(Model := Msg, Commands := [Mvu.Command.Start('scan', Finish)]);
+  end if;
+
+  if Msg = 98 then
+    return Change(
+      Model := Msg,
+      Commands := [Mvu.Command.StartStream('pages', Mvu.Generate(Next))]
+    );
+  end if;
+
+  if Msg = 102 then
+    return Change(
+      Model := Msg,
+      Commands := [Mvu.Command.Host(Mvu.HostRequest.Control(Mvu.HostAction.Close))]
+    );
+  end if;
+
+  return Change(Model := Msg);
+end function;
+
+function Watch(Index: int64): option of int64;
+begin
+  if Index < 0 then
+    panic('invalid subscription index');
+  end if;
+
+  return Some(-2);
+end function;
+
+function Sources(State: int64): array of Mvu.Subscription of int64;
+begin
+  if State = 0 then
+    return [Mvu.Subscription(Id := 'scan', Work := Mvu.Generate(Watch))];
+  end if;
+
+  return [];
+end function;
+
+procedure Notify(State: int64; Request: Mvu.HostRequest of boolean);
+begin
+  discard Request;
+  if State <> 102 then
+    panic('invalid completion');
+  end if;
+end procedure;
+
+function Checked(Value: boolean): int64;
+begin
+  discard Value;
+  return -2;
+end function;
+
+function Adjust(Value: float64): int64;
+begin
+  discard Value;
+  return -2;
+end function;
+
+function Files(E: Cap.Event): int64;
+begin
+  case E of
+    when Cap.Event.Browse:
+      return -2;
+    when Cap.Event.Files(const Paths: array of string):
+      if (Paths.Length() = 2) and (Paths[0] = 'Grüße.txt') and (Paths[1] = 'two.txt') then
+        return -1;
+      end if;
+
+      if (Paths.Length() = 1) and (Paths[0] = 'start.txt') then
+        return 0;
+      end if;
+
+      panic('unexpected dropped file');
+  end case;
+end function;
+
+function Edit(Value: string): int64;
+begin
+  discard Value;
+  return -2;
+end function;
+
+function SelectItem(Value: int64): int64;
+begin
+  discard Value;
+  return -2;
+end function;
+
+function Item(Index: int64): Screen;
+begin
+  if (Index < 0) or (Index >= 10000) then
+    panic('invalid virtual row');
+  end if;
+
+  return Screen.Text('Item');
+end function;
+
+function Collaborators(): Screen;
+  function Position(Seconds: float64): Canvas.Camera;
+  begin
+    discard Seconds;
+    return Canvas.Camera(X := 42.0, Y := 18.0);
+  end function;
+
+  function Says(Seconds: float64): string;
+  begin
+    discard Seconds;
+    return 'Ready';
+  end function;
+
+  function ChangeView(Event: Art.Event): int64;
+  begin
+    discard Event;
+    return -2;
+  end function;
+
+begin
+  const People: array of Canvas.User := [
+    Canvas.User(Name := 'One', Tone := Feedback.Tone.Info, Position := Position, Says := Says),
+    Canvas.User(Name := 'Two', Tone := Feedback.Tone.Warning, Position := Position, Says := Says),
+    Canvas.User(Name := 'Three', Tone := Feedback.Tone.Info, Position := Position, Says := Says)
+  ];
+  const Node: Canvas.Node := Canvas.Node(
+    Id := 1,
+    Area := Canvas.Bounds(X := 12.0, Y := 12.0, Width := 140.0),
+    Title := 'Job',
+    Body := 'Active',
+    Pins := []
+  );
+  const Graph: Canvas.Item := Canvas.Item.Graph(
+    Canvas.Camera(),
+    180.0,
+    [Node],
+    [],
+    People,
+    true,
+    false
+  );
+  return Screen.Creative(
+    Art.Scene(
+      Id := 'graph',
+      Label := 'Graph',
+      Content := Art.Item.Canvas(Graph),
+      Changed := ChangeView
+    )
+  );
+end function;
+
+function Cases(): Screen;
+  function Small(Value: int32): int64;
+  begin
+    discard Value;
+    return -2;
+  end function;
+
+  function RangeChanged(Value: Selection.Interval): int64;
+  begin
+    discard Value;
+    return -2;
+  end function;
+
+  function SortChanged(Value: D.Sort): int64;
+  begin
+    discard Value;
+    return -2;
+  end function;
+
+  function Tile(): X.Pixels;
+  begin
+    return X.Pixels(Width := 2, Height := 1, Data := [255, 0, 0, 255, 0, 255, 0, 255]);
+  end function;
+
+begin
+  const Choices: array of Nav.Segment := [
+    Nav.Segment(Caption := 'Files'),
+    Nav.Segment(Caption := 'Details')
+  ];
+  const Series: array of Charts.Series := [
+    Charts.Series(Name := 'Files', Values := [2.0, 5.0, 4.0])
+  ];
+  return Screen.Column(
+    [
+      Screen.Container(
+        Layout.BoxOptions(), [
+          Screen.NavSection('Jobs'),
+          Screen.NavItem('nav', 'Inbox', '', '1', true, -2),
+          Screen.Responsive(
+            480.0,
+            Screen.Text('Small'),
+            Screen.StyledText('Wide', Nav.TextStyle())
+          ),
+          Screen.PillTabs('modes', Choices, 0, SelectItem),
+          Screen.Segmented('sections', Choices, 1, Nav.Size.Small, true, SelectItem)
+        ]
+      ),
+      Screen.CardSurface(
+        Layout.CardOptions(), [
+          Screen.Image('preview', Tile, X.Picture()),
+          Screen.AvatarUpload('photo', Cap.Photo(Name := 'Jobs'), Files),
+          Screen.AccentSwatch('blue', Nav.Accent.Blue, true, -2),
+          Screen.ThemeToggle('theme', -2),
+          Screen.ThemeSwitcher('mode', 0, Small)
+        ], None
+      ),
+      Screen.ButtonGroup(
+        [
+          Screen.StyledButton('save', 'Save', Nav.ButtonStyle(), -2),
+          Screen.StyledButton('stop', 'Stop', Nav.ButtonStyle(), -2)
+        ]
+      ),
+      Screen.CopyButton('copy', 'Jobs', -2),
+      Screen.ConfirmButton('confirm', 'Confirm', '', -2),
+      Screen.HoldButton('hold', 'Hold', Nav.HoldStyle(), -2),
+      Screen.Field('label', 'Files', Inputs.FieldStyle(), Edit),
+      Screen.Select('select', ['One', 'Two'], 0, Inputs.SelectStyle(), SelectItem),
+      Screen.TagInput('tags', '', 'Tags', 'Name', 100, Edit),
+      Screen.NumberInput('count', 2.0, 0.0, 5.0, 'Count', Adjust),
+      Screen.PasswordStrength(''),
+      Screen.CheckRow('checked', 'Done', true, Selection.CheckStyle(), Checked),
+      Screen.Radio('radio', 'Ready', 1, 1, '', Small),
+      Screen.Rating('rating', 3, 5, Small),
+      Screen.ValueSlider('value', 0.0, 1.0, 0.5, Selection.SliderStyle(Label := 'Value'), Adjust),
+      Screen.RangeSlider(
+        'range',
+        'Range',
+        0.0,
+        1.0,
+        Selection.Interval(Low := 0.1, High := 0.8),
+        RangeChanged
+      ),
+      Screen.Table(
+        'table',
+        [D.Column(Title := 'Name', Sortable := true)],
+        D.Sort(),
+        SortChanged,
+        [[Screen.Text('Row')]],
+        0,
+        Some(SelectItem)
+      ),
+      Screen.StyledListItem('item', 'Data', D.ItemStyle(), -2),
+      Screen.Accordion('summary', 'Summary', true, Checked, Screen.Text('Results')),
+      Screen.ExpandableText('intro', 'The job finished.', X.Excerpt(), -2),
+      Screen.CodeBlock('codeblock', 'return 1;', Code.Block()),
+      Screen.LineChart('line', Series, Charts.Style()),
+      Screen.BarChart('bar', Series, Charts.Style()),
+      Screen.PatternMeter(
+        'pattern',
+        [Charts.Part(Name := 'Done', Value := 2.0)],
+        Charts.MeterStyle()
+      ),
+      Screen.Gauge('Progress', 0.5, 48.0)
+    ]
+  );
+end function;
+
+function Editors(): Screen;
+  function Number(Value: float32): int64;
+  begin
+    discard Value;
+    return -2;
+  end function;
+
+  function RangeChanged(Value: Selection.Interval): int64;
+  begin
+    discard Value;
+    return -2;
+  end function;
+
+  function PickDay(Value: Inputs.Date): int64;
+  begin
+    discard Value;
+    return -2;
+  end function;
+
+  function PickDates(Value: Views.Dates): int64;
+  begin
+    discard Value;
+    return -2;
+  end function;
+
+  function PickTime(Value: P.Clock): int64;
+  begin
+    discard Value;
+    return -2;
+  end function;
+
+  function PickColor(Value: Inputs.Color): int64;
+  begin
+    discard Value;
+    return -2;
+  end function;
+
+  function PickKey(Value: Inputs.Combo): int64;
+  begin
+    discard Value;
+    return -2;
+  end function;
+
+  function Emoji(Value: Views.Pick): int64;
+  begin
+    discard Value;
+    return -2;
+  end function;
+
+  function Signed(Value: Cap.Ink): int64;
+  begin
+    discard Value;
+    return -2;
+  end function;
+
+begin
+  const Day: Inputs.Date := Inputs.Date(Year := 2026, Month := 2, Day := 10);
+  const Dates: Views.Dates := Views.Dates(First := Day, Last := Day);
+  const Time: P.Clock := P.Clock(Hour := 12, Minute := 30);
+  return Screen.Column(
+    [
+      Screen.DatePicker('day', Day, 'Day', PickDay),
+      Screen.DateRangePicker('dates', Dates, P.RangeStyle(), PickDates),
+      Screen.RangeCalendar('calendar', Dates, 1, PickDates),
+      Screen.TimePicker('time', Time, P.TimeStyle(), PickTime),
+      Screen.TimeDial('dial', Time, 160.0, PickTime),
+      Screen.WheelPicker('wheel', ['One', 'Two'], 0, P.WheelStyle(), SelectItem),
+      Screen.RulerSlider(
+        'ruler',
+        3.0,
+        P.RulerStyle(Label := 'Speed', Minimum := 0.0, Maximum := 10.0),
+        Number
+      ),
+      Screen.HistogramSlider(
+        'histogram', [1.0, 2.0], Selection.Interval(Low := 1.0, High := 4.0),
+        P.HistogramStyle(Label := 'Count', Minimum := 0.0, Maximum := 5.0), RangeChanged
+      ),
+      Screen.InlineEdit('inline', 'Text', Inputs.InlineStyle(), Edit),
+      Screen.Scrub('scrub', 1.0, Inputs.ScrubStyle(Label := 'Rate'), Number),
+      Screen.MoneyInput('money', 10.0, Inputs.MoneyStyle(), Adjust),
+      Screen.ColorPicker('color', Inputs.Color(Red := 0, Green := 100, Blue := 200), PickColor),
+      Screen.ShortcutRecorder('shortcut', Inputs.Combo(), 'Key', PickKey),
+      Screen.EmojiPicker('emoji', Inputs.EmojiState(), Inputs.EmojiStyle(), Emoji),
+      Screen.SignaturePad('signature', Cap.Pad(), Signed),
+      Screen.Button('editors', 'Editors', -2, true)
+    ]
+  );
+end function;
+
+function Actions(): Screen;
+  function Toggle(Value: array of boolean): int64;
+  begin
+    discard Value;
+    return -2;
+  end function;
+
+  function React(Value: array of A.Reaction): int64;
+  begin
+    discard Value;
+    return -2;
+  end function;
+
+  function Choose(Value: int32): int64;
+  begin
+    discard Value;
+    return -2;
+  end function;
+
+  function Reorder(Value: array of int32): int64;
+  begin
+    discard Value;
+    return -2;
+  end function;
+
+begin
+  const Menu: array of Nav.MenuEntry := [Nav.MenuEntry.Item('Open', Icons.Eye, '', false, false)];
+  const Items: array of A.Item := [
+    A.Item(Label := 'Open', Icon := Icons.Eye),
+    A.Item(Label := 'Undo', Icon := Icons.Undo)
+  ];
+  return Screen.Column(
+    [
+      Screen.TitleBar('title', [Screen.Text('Tools')], Nav.TitleBarStyle()),
+      Screen.Icon(Icons.Eye, 16.0, Layout.Color.Default),
+      Screen.IconButton('eye', Icons.Eye, 'View', -2),
+      Screen.Menu('menu', 'Menu', '', false, Menu, SelectItem),
+      Screen.ContextMenu('context', Menu, SelectItem),
+      Screen.UserMenu('user', 'User', 'Profile', 'Ready', Menu, SelectItem),
+      Screen.MultiSelect('multiple', ['One', 'Two'], [true, false], P.MultiStyle(), Toggle),
+      Screen.RadioCards(
+        'cards',
+        [Selection.Choice(Title := 'One'), Selection.Choice(Title := 'Two')],
+        0,
+        Choose
+      ),
+      Screen.SplitButton('split', 'Open', '', Nav.ButtonVariant.Default, Items, SelectItem),
+      Screen.ToggleGroup('toggles', Items, [true, false], true, false, Toggle),
+      Screen.StatusButton('status', 'Save', '', Feedback.Status.Success, 'Saved', -2),
+      Screen.Reactions('likes', [A.Reaction(Icon := Icons.Eye, Count := 1)], React),
+      Screen.SwipeItem(
+        'swipe',
+        [A.Swipe(Icon := Icons.Eye, Label := 'Open', Tone := Feedback.Tone.Info)],
+        [],
+        Screen.Text('Slide'),
+        SelectItem
+      ),
+      Screen.SpeedDial('speed', Items, 'Actions', SelectItem),
+      Screen.ReorderList(
+        'order',
+        [0, 1],
+        [Screen.Text('A'), Screen.Text('B')],
+        Reorder,
+        Nav.Notice()
+      ),
+      Screen.Button('actions', 'Actions', -2, true)
+    ]
+  );
+end function;
+
+function Details(): Screen;
+  function Inspect(Value: Code.Inspection): int64;
+  begin
+    discard Value;
+    return -2;
+  end function;
+
+  function Filter(Value: G.Filters): int64;
+  begin
+    discard Value;
+    return -2;
+  end function;
+
+  function Row(Index: int64): array of Screen;
+  begin
+    discard Index;
+    return [
+      Screen.TreeCell(G.Node(Label := 'A'), Checked),
+      Screen.GridEdit(G.Editor(Id := 'cell', Value := 'A'), Edit)
+    ];
+  end function;
+
+  function GridChanged(Value: G.State): int64;
+  begin
+    discard Value;
+    return -2;
+  end function;
+
+  function StepChanged(Value: X.StepEvent): int64;
+  begin
+    discard Value;
+    return -2;
+  end function;
+
+  function Resize(Value: float32): int64;
+  begin
+    discard Value;
+    return -2;
+  end function;
+
+begin
+  return Screen.Column(
+    [
+      Screen.JsonView(Code.Document(Id := 'json', Source := '{"key":1}'), Inspect),
+      Screen.FilterBar(
+        G.Bar(
+          Id := 'bar',
+          Fields := [G.Field(Name := 'Filter', Values := ['A'])],
+          Value := G.Filters(Masks := [0])
+        ),
+        Filter
+      ),
+      Screen.DataGrid(
+        G.Options(
+          Id := 'grid',
+          Columns := [G.Column(Title := 'Name'), G.Column(Title := 'Value')],
+          Count := 1
+        ),
+        Row,
+        GridChanged
+      ),
+      Screen.TocAnchor('overview'),
+      Screen.Toc('toc', [Nav.TocItem(Title := 'Overview', Anchor := 'overview')], 0, SelectItem),
+      Screen.Banner('Details', true, X.Banner(), -2, -2, Nav.Notice()),
+      Screen.ExpandableCard('Details', true, X.Card(), Checked, Screen.Text('A')),
+      Screen.Countdown('timer', 8.0, X.Clock()),
+      Screen.Checklist('list', [X.Step(Title := 'Start')], X.ListStyle(), StepChanged, false),
+      Screen.Veil('veil', true, X.Veil(), Checked, Screen.Text('A')),
+      Screen.DonutChart('donut', [1.0, 2.0], ['A', 'B'], 120.0, Charts.ValueFormat.Whole),
+      Screen.Spinner(16.0, Feedback.SpinnerStyle.Arc, Layout.Color.Default),
+      Screen.ScrollArea(
+        Layout.ScrollOptions(Id := Some('area'), Height := Layout.Extent.Fixed(60.0)),
+        [Screen.Text('Scroll')]
+      ),
+      Screen.Split(
+        'columns', Layout.SplitOptions(Height := Layout.Extent.Fixed(80.0)), 0.5, Resize,
+        [Screen.Text('A')], [Screen.Text('B')]
+      ),
+      Screen.Row([Screen.Text('Left'), Screen.Spacer, Screen.Text('Right')]),
+      Screen.Button('details-ready', 'Details', -2, true)
+    ]
+  );
+end function;
+
+function Overlays(): Screen;
+begin
+  return Screen.Group(
+    [
+      Screen.Button('anchor', 'Open', -2, true),
+      Screen.Popover('popup', 120.0, Screen.Text('Open')),
+      Screen.Button('info', 'Info', -2, true),
+      Screen.HoverCard('hover', X.Hover(), Screen.Text('Hint')),
+      Screen.Button('action', 'Remove', -2, true),
+      Screen.ConfirmPopover('ask', X.Question(Title := 'Remove?'), -2),
+      Screen.Sheet('sheet', 'Summary', Nav.SheetStyle(), false, Screen.Text('Items'), -2),
+      Screen.CommandPalette('commands', false, [Nav.Command(Title := 'Go')], SelectItem, -2),
+      Screen.StyledDialog('modal', 'Confirm', Nav.DialogStyle(), false, Screen.Text('Text'), -2),
+      Screen.Dialog(
+        'dialog', 'Review', true, Screen.Column(
+          [
+            Screen.Text('Jobs'), Screen.DialogFooter([Screen.Button('dismiss', 'Done', -2, true)])
+          ]
+        ), -2
+      ),
+      Screen.Button('overlays', 'Overlays', -2, true)
+    ]
+  );
+end function;
+
+function Panels(): Screen;
+  function DesktopEvent(Value: Desk.Event): int64;
+  begin
+    discard Value;
+    return -2;
+  end function;
+
+  function FileEvent(Value: Fs.Event): int64;
+  begin
+    discard Value;
+    return -2;
+  end function;
+
+  function InstrumentEvent(Value: Ins.Event): int64;
+  begin
+    discard Value;
+    return -2;
+  end function;
+
+  function DeveloperEvent(Value: Dev.Event): int64;
+  begin
+    discard Value;
+    return -2;
+  end function;
+
+  function CalendarEvent(Value: Plan.MonthChange): int64;
+  begin
+    discard Value;
+    return -2;
+  end function;
+
+begin
+  const Day: Inputs.Date := Inputs.Date(Year := 2026, Month := 2, Day := 10);
+  return Screen.Column(
+    [
+      Screen.Desktop(
+        Desk.Scene(
+          Id := 'desktop',
+          Content := Desk.Item.Log([Desk.Line(Level := 0, Time := 1.0, Text := 'Ready')]),
+          Changed := DesktopEvent
+        )
+      ),
+      Screen.Files(
+        Fs.Scene(Id := 'files', Content := Fs.Item.Terminal('Ready', '>'), Changed := FileEvent)
+      ),
+      Screen.Instrument(
+        'readout',
+        Ins.Item.Readout('Jobs', '1', '', 'Running', 1, true),
+        InstrumentEvent
+      ),
+      Screen.Developer(
+        Dev.Scene(
+          Id := 'tests',
+          Content := Dev.Item.Tests([Dev.TestCase(Name := 'Check', Depth := 0)]),
+          Changed := DeveloperEvent
+        )
+      ),
+      Screen.Audio(
+        Au.Scene(Id := 'audio', Content := Au.Item.LevelMeter(Au.Meter(Levels := [0.4, 0.7])))
+      ),
+      Screen.Ai(
+        Ai.Scene(Id := 'agent', Content := Ai.Item.AgentStatus('Ready', Ai.Status.Done, 1.0, ''))
+      ),
+      Screen.Motion(Mo.Scene(Id := 'motion', Content := Mo.Item.Shimmer('Working', Mo.Effect()))),
+      Screen.Visualization(
+        Charts.Figure(
+          Id := 'metric',
+          Plot := Charts.Plot.MetricCard(Charts.Metric(Label := 'Jobs', Value := '1'))
+        )
+      ),
+      Screen.Planning(
+        Plan.Item.MonthCalendar(
+          Plan.Month(Id := 'month', Events := [], Visible := Day, Selected := Day, Today := Day),
+          CalendarEvent
+        )
+      ),
+      Screen.Social(Social.Item.ChatDivider('Today')),
+      Screen.Button('panels', 'Panels', -2, true)
+    ]
+  );
+end function;
+
+function Describe(State: int64): Screen;
+begin
+  return Screen.Scroll(
+    'view', Screen.Column(
+      [
+        Screen.Heading('Jobs', 1),
+        Screen.Text(
+          if State = 0 then
+            'Pending'
+          else
+            'Working'
+          end if
+        ),
+        Screen.Button('again', 'Restart', 0, true),
+        Screen.Button('cancel', 'Cancel', -1, true),
+        Screen.Dropzone(
+          'files',
+          Cap.Drop(
+            Title := 'Choose files',
+            Accept := 'txt',
+            Compact := true,
+            Width := Layout.Extent.Fill
+          ),
+          Files
+        ),
+        if State = 1 then
+          Collaborators()
+        elsif State = 2 then
+          Cases()
+        elsif State = 3 then
+          Editors()
+        elsif State = 4 then
+          Actions()
+        elsif State = 5 then
+          Details()
+        elsif State = 6 then
+          Overlays()
+        elsif State = 7 then
+          Screen.Scope('panels', Panels())
+        else
+          Screen.Empty
+        end if,
+        Screen.Scope(
+          'options', Screen.Box(
+            Screen.Group(
+              [
+                Screen.Separator,
+                Screen.Checkbox('check', 'Notify', true, Checked),
+                Screen.Switch('enabled', 'Active', true, Checked),
+                Screen.Slider('level', 0.0, 100.0, 50.0, Adjust),
+                Screen.Gap(8.0)
+              ]
+            )
+          )
+        ),
+        Screen.Chip('filter', 'Active', true, Checked),
+        Screen.Tabs(
+          'tabs', ['First', 'Second'], 0, SelectItem,
+          Screen.TreeNode(
+            'tasks', 'Tasks', true, Checked, [
+              Screen.TreeLeaf('task', 'Scan', '', true, Some(-2))
+            ]
+          )
+        ),
+        Screen.Breadcrumb(['Home', 'Jobs'], false, SelectItem),
+        Screen.Pagination('page', 0, 3, SelectItem),
+        Screen.Stepper(['Start', 'Finish'], 0),
+        Screen.SearchInput('search', 'Text', Edit),
+        Screen.TextArea('notes', 'Notes', Edit),
+        Screen.CodeInput('code', '', 6, 'Completed', Edit),
+        Screen.Card(
+          'Progress', Screen.Column(
+            [
+              Screen.Progress(0.5, Feedback.ProgressStyle(ShowValue := true)),
+              Screen.Meter('Tasks', 1.0, 2.0, 'jobs'),
+              Screen.ProgressRing('Complete', 0.5, 48.0),
+              Screen.Badge('Started', Nav.Size.Small),
+              Screen.StyledBadge('Queued', Feedback.BadgeStyle(Dot := true)),
+              Screen.StatusSpinner('status', Feedback.Status.Success, 18.0),
+              Screen.TimelineItem('Created', Feedback.TimelineStyle(Last := true))
+            ]
+          )
+        ),
+        Screen.Alert('notice', 'Running', Feedback.AlertStyle(), None),
+        Screen.Avatar('Test', Feedback.AvatarStyle()),
+        Screen.AvatarGroup(['One', 'Two', 'Three'], 2, 24.0),
+        Screen.Link('details', 'Details', -2),
+        Screen.ListItem('task', 'Scan', 'Progress', 'S', -2),
+        Screen.EmptyState('empty', 'Results', Feedback.EmptyStyle(Action := 'Reload'), -2),
+        Screen.SkeletonGroup(false, 4.0, Screen.Skeleton(Layout.Extent.Fixed(80.0), 16.0)),
+        Screen.VirtualList('results', 10000, 24.0, Layout.Extent.Fixed(120.0), Item)
+      ]
+    )
+  );
+end function;
+
+var Session: Mvu.Session of (int64, int64, boolean, boolean) := Mvu.Start(0, Update, Notify, 1);
+var Pending: array of int64 := [];
+var Data: array of uint8 := [];
+
+begin
+  if Web.Phase() = 0 then
+    Mvu.SetSubscriptions(var Session, Sources);
+    discard Mvu.Post(var Session, -2);
+    Mvu.Dispatch(var Session, 0);
+  end if;
+
+  if (Web.Phase() = 2) and (Data.Length() = 0) then
+    Data := array.CreateFilled(2097152, cast 42 as uint8);
+  end if;
+
+  Gui.Step(var Session, Describe, var Pending);
+  if (Web.Phase() = 3) and (Data.Length() > 0) and (Data[2097151] <> 42) then
+    panic('lost heap contents');
+  end if;
+end;
+
+end program;
+

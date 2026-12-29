@@ -7,6 +7,8 @@ uses Std.Ui.Gui.Feedback as Feedback;
 uses Std.Ui.Gui.Layout as Layout;
 uses Std.Ui.Gui.Navigation as Nav;
 
+library Cui 'cui';
+
 // Native text editor type.
 public type Kind = enum
   // Single-line text.
@@ -69,6 +71,9 @@ public type Date = record
   // Day of the month.
   public Day: int32 := 0;
 end record;
+
+// Return the local calendar day from the CUI host.
+public function Today(): Date external Cui name 'cui_date_today';
 
 // Explicit color channels for a color picker.
 @C.Layout

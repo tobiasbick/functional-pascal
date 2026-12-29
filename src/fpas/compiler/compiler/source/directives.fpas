@@ -374,12 +374,11 @@ begin
   return ReadSelected(Path, Text, Selected, var Choices);
 end function;
 
-// Select the active source for the native target and return encoding and directive diagnostics.
+// Select source bytes from Path for the build target and return directive diagnostics.
 public function Read(Path: string; Text: array of uint8): Document;
 begin
-  return ReadTarget(
-    Path, Text, Conditions.Platform(Os := Target.OperatingSystem(), Arch := Target.Architecture)
-  );
+  const Build: Target.Description := Target.Current();
+  return ReadTarget(Path, Text, Conditions.Platform(Os := Build.Os, Arch := Build.Arch));
 end function;
 
 function Other(Names: array of string): string;

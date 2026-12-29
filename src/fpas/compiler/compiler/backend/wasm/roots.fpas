@@ -1,0 +1,223 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler/wasm.md)
+
+unit Compiler.Backend.Wasm.Roots;
+
+uses Compiler.Backend.Code.Buffer as Buffer;
+uses Compiler.Backend.Types as CTypes;
+uses Compiler.Backend.Wasm.Machine as M;
+uses Compiler.Source.RuntimeContracts as Contracts;
+uses Compiler.Ssa.Model as Ssa;
+uses Compiler.Ssa.Opcodes as Op;
+uses Compiler.Ssa.Program as Program;
+uses Runtime.Memory as Mem;
+
+// Return the runtime entry that recounts references in Prog.
+public function Entry(Prog: Program.Module): int64;
+begin
+  for I: int64 := 0 to Prog.Routines.Length() - 1 do
+    if Prog.Routines[I].Entry = cast Contracts.RuntimeEntryManagedRead as uint64 then
+      return I;
+    end if;
+  end for;
+
+  return -1;
+end function;
+
+// Determine whether Step can produce a new managed value in Graph.
+public function Allocates(Graph: Ssa.Graph; Step: Ssa.Instruction): boolean;
+begin
+  if Graph.Runtime or (Step.Destination < 0) then
+    return false;
+  end if;
+
+  if (Step.Kind in [Op.CallC, Op.CLoad]) and CTypes.COptionPointer(
+    M.Image,
+    Graph.ValueTypes[Step.Destination]
+  )
+  then
+    return true;
+  end if;
+
+  if (Step.Kind in [
+    Op.CTextRead,
+    Op.CTextSlice
+  ]) and (Graph.ValueTypes[Step.Destination] = Op.TypeString)
+  then
+    return true;
+  end if;
+
+  if (Step.Kind in [Op.HostCall, Op.Arguments]) and Program.IsManaged(
+    M.Image,
+    Graph.ValueTypes[Step.Destination]
+  )
+  then
+    return true;
+  end if;
+
+  return (Step.Kind in [
+    Op.StringFromUtf8, Op.StringChr, Op.ValueText, Op.StringUtf8Bytes, Op.ArraySlice, Op.BytesSlice,
+    Op.MakeAggregate,
+    Op.MakeVariant,
+    Op.MakeOwnedObject,
+    Op.MakeClosure,
+    Op.SpanWritable,
+    Op.AllocArray,
+    Op.ReplaceField,
+    Op.ReplaceIndex,
+    Op.Concat
+  ])
+    or (Program.IsBoxed(Graph.ValueTypes[Step.Destination]) and (Step.Kind in [
+    Op.Add,
+    Op.Sub,
+    Op.Mul,
+    Op.Neg,
+    Op.Divide,
+    Op.IntegerDivide,
+    Op.Modulo,
+    Op.BitAnd, Op.BitOr, Op.BitXor, Op.BitNot, Op.ShiftLeft, Op.ShiftRight,
+    Op.Convert
+  ]));
+end function;
+
+// Odd entries are managed references. The other bits describe how to compare
+// two different words of this field without treating raw pointers as objects.
+function FieldKind(Field: uint64): uint8;
+begin
+  const Id: uint64 := Program.TypeStorage(M.Image, Field);
+  if Id = Op.TypeFloat16 then
+    return 2;
+  elsif Id = Op.TypeFloat32 then
+    return 4;
+  elsif Id = Op.TypeFloat64 then
+    return 6;
+  elsif not Program.IsManaged(M.Image, Id) then
+    return 0;
+  elsif Program.IsBoxed(Id) then
+    return 5;
+  elsif Id = Op.TypeString then
+    return 7;
+  elsif Program.TypeKind(M.Image, Id) in [
+    Program.KindArray, Program.KindRecord, Program.KindOption, Program.KindResult, Program.KindEnum,
+    Program.KindDictionary
+  ]
+  then
+    return 1;
+  end if;
+
+  return 3;
+end function;
+
+function Children(Graph: Ssa.Graph; Step: Ssa.Instruction): int64;
+begin
+  const Id: uint64 := Program.TypeStorage(M.Image, Graph.ValueTypes[Step.Destination]);
+  const Kind: uint64 := Program.TypeKind(M.Image, Id);
+  var Types: array of uint64 := [];
+  if Kind = Program.KindArray then
+    Types := [M.Image.Types[cast (Id - Program.FirstDescriptor) as int64].First];
+  elsif Kind = Program.KindDictionary then
+    const Desc: Program.TypeDesc := M.Image.Types[cast (Id - Program.FirstDescriptor) as int64];
+    Types := [Desc.First, Desc.Second];
+  elsif Kind = Program.KindRecord then
+    Types := M.Image.Types[cast (Id - Program.FirstDescriptor) as int64].FieldTypes;
+  elsif Step.Kind in [Op.MakeVariant, Op.MakeClosure] then
+    for Input: int64 in Step.Inputs do
+      Types := Types + [Graph.ValueTypes[Input]];
+    end for;
+  end if;
+  var Flags: array of uint8 := [];
+  var Needed: boolean := false;
+  for Field: uint64 in Types do
+    const Flag: uint8 := FieldKind(Field);
+    Flags := Flags + [Flag];
+    Needed := Needed or (Flag <> 0);
+  end for;
+
+  if not Needed then
+    return 0;
+  end if;
+
+  Buffer.Align(M.Pool, 8);
+  const Map: int64 := M.StaticStart + cast Buffer.Length(M.Pool) as int64;
+  Buffer.U64(M.Pool, cast Flags.Length() as uint64);
+  discard M.Bytes(Flags);
+  return Map;
+end function;
+
+// Register the object produced by Step and its repeating child layout before the next safepoint.
+public procedure Track(Out: Mem.Address; Graph: Ssa.Graph; Step: Ssa.Instruction);
+begin
+  M.Get(Out, Graph, Step.Destination, true);
+  Buffer.Byte(Out, $A7);
+  M.Emit(Out, $22, M.Temp);
+  M.I32(Out, 4);
+  Buffer.Byte(Out, $6B);
+  M.I32(Out, -2147483648);
+  M.Access(Out, $36, 0);
+  if not (Step.Kind in [Op.HostCall, Op.Arguments, Op.StringFromUtf8]) then
+    M.Emit(Out, $20, M.Temp);
+    M.WordPointer(Out, Children(Graph, Step));
+    M.Access(Out, $37, 24);
+  end if;
+
+  M.Emit(Out, $23, 5);
+  M.Emit(Out, $20, M.Temp);
+  M.I32(Out, 8);
+  Buffer.Byte(Out, $6B);
+  M.Access(Out, $28, 0);
+  Buffer.Byte(Out, $6A);
+  M.Emit(Out, $24, 5);
+end procedure;
+
+// Recount roots before an allocation or at a public library boundary. Force bypasses the byte threshold.
+public procedure Collect(Out: Mem.Address; Force: boolean);
+begin
+  if M.Collector < 0 then
+    return;
+  end if;
+
+  if not Force then
+    M.Emit(Out, $23, 5);
+    M.I32(Out, 262144);
+    Buffer.Byte(Out, $4F);
+    M.Emit(Out, $04, $40);
+  end if;
+  var Offsets: array of int64 := [];
+  for I: int64 := 0 to M.Image.Globals.Length() - 1 do
+    if Program.IsManaged(M.Image, M.Image.Globals[I].TypeId) then
+      Offsets := Offsets + [32 + I * 8];
+    end if;
+  end for;
+
+  if M.Web then
+    for Index: int64 := 1 to 64 do
+      Offsets := Offsets + [M.StackStart - M.StackBase - Index * 8];
+    end for;
+  end if;
+
+  M.Pointer(Out, M.StackBase);
+  M.I64(Out, cast (M.StackStart - M.StackBase) as uint64);
+  M.Access(Out, $37, 0);
+  M.Pointer(Out, M.StackBase);
+  M.WordPointer(Out, M.RootMap(Offsets));
+  M.Access(Out, $37, 8);
+  M.Pointer(Out, M.StackBase);
+  M.Emit(Out, $23, 2);
+  Buffer.Byte(Out, $AD);
+  M.Access(Out, $37, 16);
+  M.Pointer(Out, M.StackBase);
+  M.Emit(Out, $23, 8);
+  Buffer.Byte(Out, $AD);
+  M.Emit(Out, $23, 6);
+  Buffer.Byte(Out, $AD);
+  M.WordPointer(Out, M.StackBase);
+  M.Emit(Out, $10, M.Collector);
+  M.Access(Out, $37, 24);
+  M.I32(Out, 0);
+  M.Emit(Out, $24, 5);
+  if not Force then
+    Buffer.Byte(Out, $0B);
+  end if;
+end procedure;
+
+end unit;
+

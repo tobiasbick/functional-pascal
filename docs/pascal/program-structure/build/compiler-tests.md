@@ -85,6 +85,8 @@ Diagnostics, syntax and semantic models, lint, and target directives.
 | Source | Coverage |
 | --- | --- |
 | [Target directives](../../../../tests/fpas/compiler/conformance/analysis/targetdirectives.fpas) | Target-specific C imports, nested source selection, diagnostics, and tooling |
+| [WebAssembly checks](../../../../tests/fpas/compiler/conformance/analysis/wasmtargets.fpas) | Target selection, restrictions, unit caches, project receipts and output protection |
+| [Scalar builds](../compiler/wasm.md) | Internal builds, module structure, reproducibility and output ownership |
 | [Lint](../../../../tests/fpas/compiler/conformance/analysis/lint.fpas) | Source structure, dependency cycles, JSON findings, and baselines |
 | [Diagnostics](../../../../tests/fpas/compiler/conformance/analysis/diagnostics.fpas) | Source positions and build diagnostics |
 | [Diagnostic codes](../../../../tests/fpas/compiler/conformance/query/diagnosticcodes.fpas) | Compare registered codes with source references, offline help and handbook tables. Negative tests verify the emitted codes. |

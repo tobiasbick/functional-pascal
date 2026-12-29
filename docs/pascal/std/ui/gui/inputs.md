@@ -26,6 +26,7 @@ The host rejects embedded NUL characters and values that exceed the limit.
 
 [Select](widgets/select.md) sends an index. Set Searchable in `Inputs.SelectStyle` to filter the list.
 [DatePicker](widgets/datepicker.md) sends a Gregorian `Inputs.Date`.
+Use `Inputs.Today()` to read the current local day from CUI on the desktop or in a browser.
 [NumberInput](widgets/numberinput.md) sends an accepted number in the specified range.
 [ColorPicker](widgets/colorpicker.md) sends an `Inputs.Color` with red, green, blue and alpha channels.
 

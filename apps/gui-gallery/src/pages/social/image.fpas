@@ -5,33 +5,44 @@ unit Pages.Social.Image;
 uses Std.Math as Math;
 uses Std.Ui.Gui.Disclosure as X;
 
-function Sine(Value: float32): float32;
-begin
-  return cast Math.Sin(cast Value as float64) as float32;
-end function;
+uses Shared.Curves as Curves;
+uses Shared.Pixels as Pixels;
 
-function Channel(Value: float32): uint8;
+function Channel(Value: float64): uint8;
 begin
-  return cast Math.Floor(cast (Value * 255.0) as float64) as uint8;
+  return cast Math.Floor(Value * 255.0) as uint8;
 end function;
 
 function Picture(Color: boolean): X.Pixels;
 begin
-  var Data: array of uint8 := array.CreateFilled(640 * 400 * 4, 0);
-  for Col: int64 := 0 to 639 do
-    const U: float32 := (cast Col as float32) / 640.0;
-    const A: float32 := 0.5 + 0.1 * Sine(U * 6.0 + 0.6) + 0.03 * Sine(U * 23.0);
-    const B: float32 := 0.68 + 0.06 * Sine(U * 4.0 + 2.1) + 0.02 * Sine(U * 31.0);
-    for Y: int64 := 0 to 399 do
-      const V: float32 := (cast Y as float32) / 400.0;
-      var Red: float32 := 0.56 + V * 0.34;
-      var Green: float32 := 0.72 + V * 0.2;
-      var Blue: float32 := 0.88 + V * 0.06;
-      if V > B then
-        Red := 0.3 - (V - B) * 0.2;
-        Green := 0.45 - (V - B) * 0.25;
+  const Far: array of float64 := array.Generate(
+    640, function(Col: int64): float64 begin
+      const U: float64 := (cast Col as float64) / 640.0;
+      return 0.5 + 0.1 * Curves.Sin(U * 6.0 + 0.6) + 0.03 * Curves.Sin(U * 23.0);
+    end function
+  );
+  const Near: array of float64 := array.Generate(
+    640, function(Col: int64): float64 begin
+      const U: float32 := (cast Col as float32) / 640.0;
+      const A: float32 := cast Curves.Sin(cast (U * 4.0 + 2.1) as float64) as float32;
+      const B: float32 := cast Curves.Sin(cast (U * 31.0) as float64) as float32;
+      const Height: float32 := 0.68 + 0.06 * A + 0.02 * B;
+      return cast Height as float64;
+    end function
+  );
+
+  return Pixels.Picture(
+    640, 400, function(Col: int64; Y: int64): uint32 begin
+      const U: float64 := (cast Col as float64) / 640.0;
+      const V: float64 := (cast Y as float64) / 400.0;
+      var Red: float64 := 0.56 + V * 0.34;
+      var Green: float64 := 0.72 + V * 0.2;
+      var Blue: float64 := 0.88 + V * 0.06;
+      if V > Near[Col] then
+        Red := 0.3 - (V - Near[Col]) * 0.2;
+        Green := 0.45 - (V - Near[Col]) * 0.25;
         Blue := 0.3;
-      elsif V > A then
+      elsif V > Far[Col] then
         Red := 0.5;
         Green := 0.6;
         Blue := 0.62 - V * 0.08;
@@ -42,19 +53,25 @@ begin
       end if;
 
       if not Color then
-        Red := (Red * 0.3 + Green * 0.59 + Blue * 0.11) * 0.85 + 0.05;
-        Green := Red;
-        Blue := Red;
-      end if;
-      const At: int64 := (Y * 640 + Col) * 4;
-      Data[At] := Channel(Red);
-      Data[At + 1] := Channel(Green);
-      Data[At + 2] := Channel(Blue);
-      Data[At + 3] := 255;
-    end for;
-  end for;
+        const Luma: float64 := (Red * 0.3 + Green * 0.59 + Blue * 0.11) * 0.85 + 0.05;
+        const Level: float64 := Luma * 255.0;
+        var ByteValue: uint8 := Channel(Luma);
+        // Keep the original float32 rounding on the foreground gradient near a byte boundary.
+        if (V > Near[Col]) and (Math.Abs(Level - Math.Round(Level)) < 0.001) then
+          const Offset: float32 := (cast V as float32) - (cast Near[Col] as float32);
+          const R: float32 := 0.3 - Offset * 0.2;
+          const G: float32 := 0.45 - Offset * 0.25;
+          const B: float32 := 0.3;
+          const Single: float32 := (R * 0.3 + G * 0.59 + B * 0.11) * 0.85 + 0.05;
+          ByteValue := cast Math.Floor(cast (Single * 255.0) as float64) as uint8;
+        end if;
 
-  return X.Pixels(Width := 640, Height := 400, Data := Data);
+        return Pixels.Rgb(ByteValue, ByteValue, ByteValue);
+      end if;
+
+      return Pixels.Rgb(Channel(Red), Channel(Green), Channel(Blue));
+    end function
+  );
 end function;
 
 // Return the grayscale CUI landscape.

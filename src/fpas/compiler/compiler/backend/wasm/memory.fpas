@@ -1,0 +1,382 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler/wasm.md)
+
+unit Compiler.Backend.Wasm.Memory;
+
+uses Compiler.Backend.Code.Buffer as Buffer;
+uses Compiler.Backend.Types as CTypes;
+uses Compiler.Backend.Wasm.Heap as Heap;
+uses Compiler.Backend.Wasm.Machine as M;
+uses Compiler.Backend.Wasm.Web.Foreign as Foreign;
+uses Compiler.Ssa.Model as Ssa;
+uses Compiler.Ssa.Opcodes as Op;
+uses Compiler.Ssa.Program as Program;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+// Reserve one static region per instruction and share the two runtime tables across calls.
+function ImageData(Step: Ssa.Instruction): int64;
+begin
+  if (Step.Aux0 = 1) and (M.Bindings > 0) then
+    return M.Bindings;
+  elsif (Step.Aux0 = 4) and (M.Cells > 0) then
+    return M.Cells;
+  end if;
+
+  Buffer.Align(M.Pool, 8);
+  const Base: int64 := M.StaticStart + cast Buffer.Length(M.Pool) as int64;
+  if Step.Aux0 = 0 then
+    discard Buffer.Reserve(M.Pool, Step.Aux1);
+  elsif Step.Aux0 = 1 then
+    M.Bindings := Base;
+    for I: int64 := 0 to cast Program.EntryMax as int64 do
+      var Override: uint64 := 0;
+      for Fn: Program.Routine in M.Image.Routines do
+        if Fn.Runtime and not Fn.RuntimeDefault and (Fn.Entry = cast I as uint64) then
+          Override := 1;
+        end if;
+      end for;
+
+      Buffer.U64(M.Pool, 0);
+      Buffer.U64(M.Pool, Override);
+    end for;
+  elsif Step.Aux0 = 4 then
+    M.Cells := Base;
+    discard Buffer.Reserve(M.Pool, Layout.TaskStateSize);
+  else
+    return -1;
+  end if;
+
+  return Base;
+end function;
+
+// Check the base, offset and byte count separately before narrowing the complete address.
+procedure Address(
+  Out: Mem.Address;
+  Graph: Ssa.Graph;
+  Base: int64;
+  Offset: int64;
+  Size: int64;
+  Count: int64
+);
+begin
+  M.Get(Out, Graph, Base, true);
+  Buffer.Byte(Out, $50);
+  M.Guard(Out, 'null address');
+  for Value: int64 in [Base, Offset, Count] do
+    if Value >= 0 then
+      M.Get(Out, Graph, Value, true);
+      M.I64(Out, $FFFFFFFF);
+      Buffer.Byte(Out, $56);
+      M.Guard(Out, 'address outside wasm32');
+    end if;
+  end for;
+
+  M.Get(Out, Graph, Base, true);
+  if Offset >= 0 then
+    M.Get(Out, Graph, Offset, true);
+    Buffer.Byte(Out, $7C);
+  end if;
+
+  if Count >= 0 then
+    M.Get(Out, Graph, Count, true);
+  else
+    M.I64(Out, cast Size as uint64);
+  end if;
+
+  Buffer.Byte(Out, $7C);
+  M.Emit(Out, $3F, 0);
+  Buffer.Byte(Out, $AD);
+  M.I64(Out, 16);
+  Buffer.Byte(Out, $86);
+  Buffer.Byte(Out, $56);
+  M.Guard(Out, 'access outside linear memory');
+  M.Get(Out, Graph, Base, true);
+  if Offset >= 0 then
+    M.Get(Out, Graph, Offset, true);
+    Buffer.Byte(Out, $7C);
+  end if;
+
+  Buffer.Byte(Out, $A7);
+end procedure;
+
+procedure TextOperation(Out: Mem.Address; Graph: Ssa.Graph; Step: Ssa.Instruction);
+begin
+  const Args: array of int64 := Step.Inputs;
+  M.Get(Out, Graph, Args[0], true);
+  Buffer.Byte(Out, $A7);
+  M.Emit(Out, $21, M.Temp + 1);
+  if Step.Kind = Op.CTextWrite then
+    M.Get(Out, Graph, Args[1], true);
+    Buffer.Byte(Out, $A7);
+    M.Emit(Out, $22, M.Temp);
+    M.Access(Out, $28, 16);
+    M.Emit(Out, $21, M.Temp + 2);
+    M.Emit(Out, $20, M.Temp + 1);
+    M.Emit(Out, $20, M.Temp);
+    M.I32(Out, 80);
+    Buffer.Byte(Out, $6A);
+    M.Emit(Out, $20, M.Temp + 2);
+    M.Emit(Out, $FC, 10);
+    Buffer.Byte(Out, 0);
+    Buffer.Byte(Out, 0);
+    M.Emit(Out, $20, M.Temp + 1);
+    M.Emit(Out, $20, M.Temp + 2);
+    Buffer.Byte(Out, $6A);
+    M.I32(Out, 0);
+    M.Access(Out, $3A, 0);
+    return;
+  end if;
+
+  if (Step.Kind = Op.CTextRead) and (Step.Aux0 = 2) then
+    M.Emit(Out, $20, M.Temp + 1);
+    M.Access(Out, $29, 16);
+    return;
+  end if;
+
+  if Step.Kind = Op.CTextSlice then
+    Address(Out, Graph, Args[0], -1, 0, Args[1]);
+    Buffer.Byte(Out, $1A);
+    M.Get(Out, Graph, Args[1], true);
+    Buffer.Byte(Out, $A7);
+    if Step.Aux0 = 1 then
+      // CopyBlockText requires a terminator within the given capacity.
+      M.Emit(Out, $21, M.Temp + 3);
+      M.I32(Out, 0);
+      M.Emit(Out, $21, M.Temp + 2);
+      M.Emit(Out, $02, $40);
+      M.Emit(Out, $03, $40);
+      M.Emit(Out, $20, M.Temp + 2);
+      M.Emit(Out, $20, M.Temp + 3);
+      Buffer.Byte(Out, $4F);
+      M.Guard(Out, 'unterminated C text');
+      M.Emit(Out, $20, M.Temp + 1);
+      M.Emit(Out, $20, M.Temp + 2);
+      Buffer.Byte(Out, $6A);
+      M.Access(Out, $2D, 0);
+      Buffer.Byte(Out, $45);
+      M.Emit(Out, $0D, 1);
+      M.Emit(Out, $20, M.Temp + 2);
+      M.I32(Out, 1);
+      Buffer.Byte(Out, $6A);
+      M.Emit(Out, $21, M.Temp + 2);
+      M.Emit(Out, $0C, 0);
+      Buffer.Byte(Out, $0B);
+      Buffer.Byte(Out, $0B);
+      M.Emit(Out, $20, M.Temp + 2);
+    end if;
+  else
+    M.Emit(Out, $20, M.Temp + 1);
+    M.Emit(Out, $10, 7);
+  end if;
+
+  M.Emit(Out, $22, M.Temp + 2);
+  M.I32(Out, 87);
+  Buffer.Byte(Out, $6A);
+  M.I32(Out, -8);
+  Buffer.Byte(Out, $71);
+  M.Emit(Out, $10, M.Allocate);
+  M.Emit(Out, $22, M.Temp);
+  M.I32(Out, 0);
+  M.I32(Out, 80);
+  M.Emit(Out, $FC, 11);
+  Buffer.Byte(Out, 0);
+  M.Emit(Out, $20, M.Temp);
+  M.Emit(Out, $20, M.Temp + 2);
+  M.I32(Out, 80);
+  Buffer.Byte(Out, $6A);
+  M.Access(Out, $36, 8);
+  M.Emit(Out, $20, M.Temp);
+  M.Emit(Out, $20, M.Temp + 2);
+  M.Access(Out, $36, 16);
+  M.Emit(Out, $20, M.Temp);
+  M.I32(Out, 80);
+  Buffer.Byte(Out, $6A);
+  M.Emit(Out, $20, M.Temp + 1);
+  M.Emit(Out, $20, M.Temp + 2);
+  M.Emit(Out, $FC, 10);
+  Buffer.Byte(Out, 0);
+  Buffer.Byte(Out, 0);
+  M.Emit(Out, $20, M.Temp);
+  Buffer.Byte(Out, $AD);
+end procedure;
+
+// Emit checked raw memory operations for Step. Return false for unsupported runtime services.
+public function Emit(Out: Mem.Address; Graph: Ssa.Graph; Step: Ssa.Instruction): boolean;
+begin
+  const Args: array of int64 := Step.Inputs;
+  case Step.Kind of
+    when Op.CFloatBits:
+      M.Get(Out, Graph, Args[0], true);
+    when Op.COffset:
+      Address(Out, Graph, Args[0], Args[1], 0, -1);
+      Buffer.Byte(Out, $AD);
+    when Op.CTextRead, Op.CTextSlice, Op.CTextWrite:
+      TextOperation(Out, Graph, Step);
+    when Op.CLoad, Op.CStore:
+      const Id: uint64 := Step.Aux0;
+      const Size: int64 := case Id of
+        when Op.TypeInt8, Op.TypeUInt8, Op.TypeBoolean: 1;
+        when Op.TypeInt16, Op.TypeUInt16: 2;
+        when Op.TypeUInt64, Op.TypeInt64, Op.TypeFloat64: 8;
+        else 4;
+      end case;
+      Address(Out, Graph, Args[0], Args[1], Size, -1);
+      if Step.Kind = Op.CStore then
+        if CTypes.COptionPointer(M.Image, Id) then
+          Foreign.Argument(Out, Graph, Args[2]);
+          M.Access(Out, $36, 0);
+        else
+          M.Get(Out, Graph, Args[2], true);
+          const Store: uint64 := case Size of
+            when 1: cast $3C as uint64;
+            when 2: cast $3D as uint64;
+            when 4: cast $3E as uint64;
+            else cast $37 as uint64;
+          end case;
+          M.Access(Out, Store, 0);
+        end if;
+      elsif CTypes.COptionPointer(M.Image, Id) then
+        M.Access(Out, $28, 0);
+        Foreign.Optional(Out);
+      else
+        const Load: uint64 := case Id of
+          when Op.TypeInt8: cast $30 as uint64;
+          when Op.TypeUInt8: cast $31 as uint64;
+          when Op.TypeBoolean: cast $2D as uint64;
+          when Op.TypeInt16: cast $32 as uint64;
+          when Op.TypeUInt16: cast $33 as uint64;
+          when Op.TypeInt32: cast $34 as uint64;
+          when Op.TypeUInt64, Op.TypeInt64, Op.TypeFloat64: cast $29 as uint64;
+          else cast $35 as uint64;
+        end case;
+        M.Access(Out, Load, 0);
+      end if;
+    when Op.RuntimeImage:
+      const Base: int64 := ImageData(Step);
+      if Base < 0 then
+        return false;
+      end if;
+
+      M.WordPointer(Out, Base);
+    when Op.RuntimeStack:
+      M.Address(Out, M.Frame - cast Step.Aux0 as int64);
+      Buffer.Byte(Out, $AD);
+    when Op.RuntimeService:
+      if Step.Aux0 = 1 then
+        M.I32(Out, 96);
+        M.Emit(Out, $10, M.Allocate);
+        Buffer.Byte(Out, $AD);
+      elsif Step.Aux0 = 29 then
+        for Code: int64 := 39 to 43 do
+          M.Get(Out, Graph, Args[1], true);
+          M.I64(Out, cast Code as uint64);
+          Buffer.Byte(Out, $51);
+          M.Guard(
+            Out, case Code of
+              when 39, 40: 'division by zero';
+              when 41: 'invalid numeric conversion';
+              when 42: 'integer overflow';
+              else 'non-finite floating point result';
+            end case
+          );
+        end for;
+
+        M.Fail(Out, 'numeric runtime failure');
+      else
+        return false;
+      end if;
+    when Op.Alloc:
+      M.Get(Out, Graph, Args[0], true);
+      M.I64(Out, 268435448);
+      Buffer.Byte(Out, $56);
+      M.Guard(Out, 'allocation too large');
+      M.Get(Out, Graph, Args[0], true);
+      Buffer.Byte(Out, $A7);
+      M.I32(Out, 7);
+      Buffer.Byte(Out, $6A);
+      M.I32(Out, -8);
+      Buffer.Byte(Out, $71);
+      M.Emit(Out, $10, M.Allocate);
+      Buffer.Byte(Out, $AD);
+    when Op.Free:
+      M.Get(Out, Graph, Args[0], true);
+      Buffer.Byte(Out, $50);
+      Buffer.Byte(Out, $45);
+      Buffer.Byte(Out, $04);
+      Buffer.Byte(Out, $40);
+      Address(Out, Graph, Args[0], -1, 0, -1);
+      M.Emit(Out, $22, M.Temp);
+      M.Emit(Out, $23, 8);
+      M.I32(Out, 8);
+      Buffer.Byte(Out, $6A);
+      Buffer.Byte(Out, $49);
+      M.Guard(Out, 'invalid free');
+      Heap.Release(Out, M.Temp);
+      Buffer.Byte(Out, $0B);
+    when Op.LoadU64, Op.LoadU8, Op.LoadAddress, Op.StoreU64, Op.StoreU8, Op.StoreAddress:
+      const Single: boolean := Step.Kind in [Op.LoadU8, Op.StoreU8];
+      Address(
+        Out, Graph, Args[0], Args[1], if Single then
+          1
+        else
+          8
+        end if, -1
+      );
+      if Args.Length() = 3 then
+        if Step.Kind = Op.StoreAddress then
+          M.Get(Out, Graph, Args[2], true);
+          M.I64(Out, $FFFFFFFF);
+          Buffer.Byte(Out, $56);
+          M.Guard(Out, 'address outside wasm32');
+        end if;
+
+        M.Get(Out, Graph, Args[2], true);
+        M.Access(
+          Out, if Single then
+            cast $3C as uint64
+          else
+            cast $37 as uint64
+          end if, 0
+        );
+      else
+        M.Access(
+          Out, if Single then
+            cast $31 as uint64
+          else
+            cast $29 as uint64
+          end if, 0
+        );
+      end if;
+    when Op.ZeroMemory, Op.CopyMemory:
+      const Count: int64 := Args[Args.Length() - 1];
+      Address(Out, Graph, Args[0], -1, 0, Count);
+      if Step.Kind = Op.CopyMemory then
+        Address(Out, Graph, Args[1], -1, 0, Count);
+      else
+        M.I32(Out, 0);
+      end if;
+
+      M.Get(Out, Graph, Count, true);
+      Buffer.Byte(Out, $A7);
+      Buffer.Byte(Out, $FC);
+      if Step.Kind = Op.CopyMemory then
+        Buffer.Byte(Out, 10);
+        Buffer.Byte(Out, 0);
+      else
+        Buffer.Byte(Out, 11);
+      end if;
+
+      Buffer.Byte(Out, 0);
+    else
+      return false;
+  end case;
+
+  if Step.Destination >= 0 then
+    M.Put(Out, Graph, Step.Destination);
+  end if;
+
+  return true;
+end function;
+
+end unit;
+

@@ -326,6 +326,12 @@ public type TitleBarHit = enum
   Maximize = 2;
 end enum;
 
+// Unsigned C uintptr_t or size_t for texture names and buffer sizes.
+#if target.arch = 'wasm32'
+public type NativeWord = uint32;
+#else
+public type NativeWord = uint64;
+#endif
 // Renderer callback that creates a texture handle for CUI.
 public type TextureCreateFn = cpointer of function(
   User: cpointer of C.Untyped;
@@ -333,12 +339,12 @@ public type TextureCreateFn = cpointer of function(
   Height: int32;
   Format: TextureFormat;
   Pixels: option of cpointer of C.Untyped
-): uint64;
+): NativeWord;
 
 // Renderer callback that uploads a texture sub-rectangle.
 public type TextureUpdateFn = cpointer of procedure(
   User: cpointer of C.Untyped;
-  Texture: uint64;
+  Texture: NativeWord;
   X: int32;
   Y: int32;
   Width: int32;
@@ -359,7 +365,10 @@ public type SetEditDocFn = cpointer of procedure(
 );
 
 // Renderer callback that releases a texture handle.
-public type TextureDestroyFn = cpointer of procedure(User: cpointer of C.Untyped; Texture: uint64);
+public type TextureDestroyFn = cpointer of procedure(
+  User: cpointer of C.Untyped;
+  Texture: NativeWord
+);
 
 // Platform callback that receives UTF-8 clipboard writes.
 public type SetClipboardFn = cpointer of procedure(
@@ -536,7 +545,7 @@ public type DrawCmd = record
   // Scissor clip rectangle in framebuffer pixels.
   public Clip: Rect := Rect();
   // Bound texture handle, or zero for the font atlas.
-  public Texture: uint64 := 0;
+  public Texture: NativeWord := 0;
   // Starting offset into the index buffer.
   public IndexOffset: uint32 := 0;
   // Number of indices to draw.
@@ -588,7 +597,7 @@ public type DrawData = record
   // Background clear color.
   public ClearColor: Color := Color();
   // Font atlas texture handle.
-  public FontAtlas: uint64 := 0;
+  public FontAtlas: NativeWord := 0;
   // Optional incremental scroll-blit hint array.
   public ScrollBlits: option of cpointer of ScrollBlit := None;
   // Number of scroll-blit hints in ScrollBlits.
@@ -1040,21 +1049,21 @@ public function ImageCreate(
   Width: int32;
   Height: int32;
   Pixels: cpointer of uint8
-): uint64 external Cui name 'cui_image_create';
+): NativeWord external Cui name 'cui_image_create';
 
 // Decode Size encoded image bytes from Data on Ui and report Width and Height.
 public function ImageLoadMemory(
   Ui: Context;
   Data: cpointer of uint8;
-  Size: uint64;
+  Size: NativeWord;
   var Width: int32;
   var Height: int32
-): uint64 external Cui name 'cui_image_load_memory';
+): NativeWord external Cui name 'cui_image_load_memory';
 
 // Update a sub-rectangle of user image Handle on Ui with row Stride in bytes.
 public procedure ImageUpdate(
   Ui: Context;
-  Handle: uint64;
+  Handle: NativeWord;
   X: int32;
   Y: int32;
   Width: int32;
@@ -1064,7 +1073,10 @@ public procedure ImageUpdate(
 ) external Cui name 'cui_image_update';
 
 // Destroy a user image texture Handle on Ui through its bound renderer callback.
-public procedure ImageDestroy(Ui: Context; Handle: uint64) external Cui name 'cui_image_destroy';
+public procedure ImageDestroy(
+  Ui: Context;
+  Handle: NativeWord
+) external Cui name 'cui_image_destroy';
 
 // Opaque CUI software rasterizer handle.
 public type SwRenderer = cpointer of C.Untyped;

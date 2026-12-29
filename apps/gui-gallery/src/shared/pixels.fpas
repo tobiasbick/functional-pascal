@@ -1,0 +1,44 @@
+// [Documentation](../../README.md#disclosure)
+
+unit Shared.Pixels;
+
+uses Std.Ui.Gui.Disclosure as Images;
+
+// Pack Red, Green and Blue into the low bytes of an opaque RGBA pixel.
+public function Rgb(Red: uint8; Green: uint8; Blue: uint8): uint32;
+ensures (Value: uint32): (Value shr 24) = 255;
+begin
+  return (cast Red as uint32) or ((cast Green as uint32) shl 8) or ((cast Blue as uint32) shl 16)
+    or $FF000000;
+end function;
+
+// Sample At once per column and row. Return Width by Height pixels in CUI byte order.
+public function Picture(
+  Width: int32;
+  Height: int32;
+  At: function(Column: int64; Row: int64): uint32
+): Images.Pixels;
+requires (Width > 0) and (Height > 0) and ((cast Width as int64) * (cast Height as int64) <=
+  536870911);
+ensures (Image: Images.Pixels): (Image.Width = Width) and (Image.Height = Height);
+begin
+  const Stride: int64 := cast Width as int64;
+  const Count: int64 := Stride * (cast Height as int64);
+  // Fill each array in one pass so an indexed write never copies a complete image.
+  const Pixels: array of uint32 := array.Generate(
+    Count, function(Index: int64): uint32 begin
+      return At(Index mod Stride, Index div Stride);
+    end function
+  );
+  const Data: array of uint8 := array.Generate(
+    Count * 4, function(Index: int64): uint8 begin
+      const Shift: uint32 := cast (8 * (Index mod 4)) as uint32;
+      return cast ((Pixels[Index div 4] shr Shift) and 255) as uint8;
+    end function
+  );
+
+  return Images.Pixels(Width := Width, Height := Height, Data := Data);
+end function;
+
+end unit;
+

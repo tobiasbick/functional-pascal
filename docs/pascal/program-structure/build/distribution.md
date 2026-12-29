@@ -29,6 +29,7 @@ The archive contains the following paths at its root. In a source build, these p
 | `std/` | Standard units and SDK manifests |
 | `runtime/` | Target runtime archive and its sources with entry `runtime.fpas` |
 | `docs/` | Offline language, project, testing and UI guides for [`fpas doc`](../cli/api-lookup.md#sdk-guides) |
+| `web/` | [Browser host](../compiler/web.md), HTML page and CUI software renderer for wasm32 |
 | `cui.dll` or `libcui.so` | CUI shared library |
 | `LICENSE.md` and `LICENSE/` | FPAS license and third-party notices |
 

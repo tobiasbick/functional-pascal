@@ -1,0 +1,326 @@
+// [Documentation](../../../../docs/pascal/program-structure/compiler/web-widgets.md)
+
+program Plots;
+
+uses Std.Math as Math;
+uses Std.Text.Format as Format;
+uses Std.Ui.Gui as Gui;
+uses Std.Ui.Gui.Charts as Charts;
+uses Std.Ui.Gui.Inputs as Input;
+uses Std.Ui.Gui.Instruments as Ins;
+uses Std.Ui.Gui.Views as Views;
+uses Std.Ui.Mvu as Mvu;
+#if target.os <> 'web'
+uses Std.Test.Gui as Driver;
+#endif
+type Model = record
+  public Page: int64 := 0;
+  public Hit: int64 := -1;
+  public Sample: int32 := -1;
+  public Time: float64 := 0.0;
+  public Total: float32 := 0.0;
+  public Track: Ins.Timeline := Ins.Timeline(Times := [2.0, 4.0, 6.0]);
+end record;
+
+type Message = enum
+  Page(Index: int64);
+  Mark(Index: int64);
+  Instrument(Value: Ins.Event);
+end enum;
+
+type Screen = Views.View of Message;
+
+type Change = Mvu.Transition of (Model, Message, boolean);
+
+function Number(Value: int64): string;
+begin
+  return Format.Int64(Value, Format.Radix.Decimal);
+end function;
+
+function Update(State: Model; Msg: Message): Change;
+begin
+  var Next: Model := State;
+  case Msg of
+    when Message.Page(const I: int64):
+      Next.Page := I;
+    when Message.Mark(const I: int64):
+      Next.Hit := I;
+    when Message.Instrument(const Event: Ins.Event):
+      case Event of
+        when Ins.Event.Activated(const I: int32, const X: float64, const V: float32):
+          Next.Sample := I;
+          Next.Time := X;
+          Next.Total := V;
+        when Ins.Event.Edited(const Value: Ins.Timeline):
+          Next.Track := Value;
+      end case;
+  end case;
+
+  return Change(Model := Next);
+end function;
+
+function Instruments(State: Model): Screen;
+  function Edit(V: Ins.Event): Message;
+  begin
+    return Message.Instrument(V);
+  end function;
+
+begin
+  const Axis: Ins.Axis := Ins.Axis(First := 0.0, Last := 10.0);
+  return Screen.Column(
+    [
+      Screen.Text(
+        'Sample ' + Number(
+          cast State.Sample as int64
+        ) + ' time ' + Number(cast Math.Round(State.Time) as int64) +
+        ' total ' + Number(cast Math.Round(cast State.Total as float64) as int64)
+      ),
+      Screen.Text('Event index ' + Number(cast State.Track.Selected as int64)),
+      Screen.Instrument('rate', Ins.Item.Readout('Rate', '12', 'Hz', 'Stable', 1, true), Edit),
+      Screen.Instrument(
+        'dots', Ins.Item.DotChart(
+          Axis, [
+            Ins.Series(Values := [1.0, 3.0, 7.0], Name := 'One'),
+            Ins.Series(Values := [4.0, 2.0, 3.0], Name := 'Two')
+          ], 3, 12.0, 200.0, 'Hz', []
+        ), Edit
+      ),
+      Screen.Instrument('markers', Ins.Item.EventTrack(Axis, State.Track, 8, 1.0), Edit),
+      Screen.Instrument('display', Ins.Item.DotDisplay('Ready', 4.0, false, false), Edit)
+    ]
+  );
+end function;
+
+function Describe(State: Model): Screen;
+  function Page(I: int64): Message;
+  begin
+    return Message.Page(I);
+  end function;
+
+  function Hit(I: int64): Message;
+  begin
+    return Message.Mark(I);
+  end function;
+
+  function Plot(Id: string; P: Charts.Plot): Screen;
+  begin
+    return Screen.Visualization(Charts.Figure(Id := Id, Plot := P, Hit := Some(Hit)));
+  end function;
+
+begin
+  const Marks: array of Charts.Mark := [
+    Charts.Mark(Label := 'East', Value := 6.0),
+    Charts.Mark(Label := 'West', Value := 4.0)
+  ];
+  const Data: array of Charts.Series := [Charts.Series(Name := 'Count', Values := [3.0, 5.0, 2.0])];
+  const Style: Charts.Style := Charts.Style(Labels := ['May', 'June', 'July'], Height := 160.0);
+  const Content: Screen := case State.Page of
+    when 0: Instruments(State);
+    when 1: Screen.Column(
+      [
+        Plot(
+          'matrix', Charts.Plot.Heatmap(
+            Charts.Matrix(
+              Rows := 2, Columns := 2, Values := [1.0, 2.0, 3.0, 4.0],
+              RowLabels := ['Red', 'Blue'], ColumnLabels := ['A', 'B']
+            )
+          )
+        ),
+        Plot(
+          'dates', Charts.Plot.CalendarHeatmap(
+            Charts.Calendar(
+              First := Input.Date(Year := 2024, Month := 2, Day := 28),
+              Values := array.CreateFilled(70, 2.0), Units := 'visits'
+            )
+          )
+        ),
+        Plot(
+          'areas',
+          Charts.Plot.Treemap(Charts.Tree(Items := Marks, Height := 150.0, Selected := Some(0)))
+        ),
+        Plot(
+          'radar',
+          Charts.Plot.Radar(Charts.Web(Series := Data, Axes := ['Speed', 'Size', 'Time']))
+        ),
+        Plot(
+          'path', Charts.Plot.Sankey(
+            Charts.Flow(
+              Nodes := ['Start', 'Finish'], Links := [
+                Charts.Link(Source := 0, Target := 1, Value := 2.0)
+              ], Height := 100.0
+            )
+          )
+        )
+      ]
+    );
+    when 2: Screen.Column(
+      [
+        Plot('stages', Charts.Plot.Funnel(Charts.Stages(Items := Marks, Height := 140.0))),
+        Plot('cells', Charts.Plot.Waffle(Charts.Squares(Items := Marks))),
+        Plot('share', Charts.Plot.SplitBar(Charts.Split(Items := Marks))),
+        Plot('scores', Charts.Plot.BarList(Charts.Ranking(Items := Marks))),
+        Plot(
+          'rings', Charts.Plot.ActivityRings(
+            Charts.Rings(
+              Items := [
+                Charts.Mark(Label := 'Steps', Value := 0.5),
+                Charts.Mark(Label := 'Rest', Value := 0.75)
+              ]
+            )
+          )
+        ),
+        Screen.Visualization(
+          Charts.Figure(
+            Id := 'read-only',
+            Plot := Charts.Plot.SplitBar(Charts.Split(Items := Marks))
+          )
+        )
+      ]
+    );
+    when 3: Screen.Column(
+      [
+        Plot(
+          'temperature',
+          Charts.Plot.MetricCard(Charts.Metric(Label := 'Temperature', Value := '18', Delta := 2.0))
+        ),
+        Plot(
+          'cloud', Charts.Plot.Scatter(
+            Charts.ScatterPlot(
+              Series := [
+                Charts.Cloud(Name := 'Blue', Points := [Charts.Point(X := 1.0, Y := 2.0)]),
+                Charts.Cloud(
+                  Name := 'Green',
+                  Points := [Charts.Point(X := 4.0, Y := 5.0), Charts.Point(X := 6.0, Y := 7.0)]
+                )
+              ], Height := 170.0
+            )
+          )
+        ),
+        Plot(
+          'speed',
+          Charts.Plot.RadialGauge(
+            Charts.Dial(
+              Label := 'Speed',
+              Value := 20.0,
+              Minimum := 0.0,
+              Maximum := 80.0,
+              Units := 'km/h'
+            )
+          )
+        ),
+        Plot(
+          'prices', Charts.Plot.Candlestick(
+            Charts.Prices(
+              Labels := ['May', 'June'], Height := 160.0, Candles := [
+                Charts.Candle(Open := 2.0, High := 4.0, Low := 1.0, Close := 3.0),
+                Charts.Candle(Open := 3.0, High := 5.0, Low := 2.0, Close := 4.0)
+              ]
+            )
+          )
+        )
+      ]
+    );
+    else Screen.Column(
+      [
+        Screen.LineChart('trend', Data, Style), Screen.BarChart('bars', Data, Style),
+        Screen.DonutChart('parts', [3.0, 4.0], ['North', 'South'], 120.0, Charts.ValueFormat.Whole),
+        Screen.PatternMeter(
+          'space',
+          [Charts.Part(Name := 'Used', Value := 6.0)],
+          Charts.MeterStyle(Total := 10.0)
+        ),
+        Screen.Gauge('Progress', 0.75, 100.0)
+      ]
+    );
+  end case;
+
+  return Screen.Column(
+    [
+      Screen.Text('Hit ' + Number(State.Hit)),
+      Screen.Tabs(
+        'pages',
+        ['Instruments', 'Heat', 'Regions', 'Series', 'Basic'],
+        State.Page,
+        Page,
+        Content
+      )
+    ]
+  );
+end function;
+
+procedure Notify(State: Model; Request: Mvu.HostRequest of boolean);
+begin
+  discard State;
+  discard Request;
+end procedure;
+
+#if target.os = 'web'
+var Session: Mvu.Session of (Model, Message, boolean, boolean) := Mvu.Start(
+  Model(),
+  Update,
+  Notify,
+  32
+);
+var Pending: array of Message := [];
+#else
+function Trace(var Host: Driver.Driver): Model;
+  procedure Frame(var Window: Driver.Driver; var State: Model; Inputs: array of Driver.Input);
+  begin
+    const Shot: Driver.Snapshot of Message := Driver.Step(
+      var Window,
+      Describe(State),
+      Inputs,
+      0.016
+    );
+    if Shot.Failure is Some(_) then
+      panic(Shot.Failure.Unwrap());
+    end if;
+
+    for Msg: Message in Shot.Messages do
+      State := Update(State, Msg).Model;
+    end for;
+  end procedure;
+
+  procedure Key(var Window: Driver.Driver; var State: Model; Name: string; Code: int32);
+  begin
+    Frame(var Window, var State, []);
+    if Name <> '' then
+      Frame(var Window, var State, [Driver.Input.Focus(Name, -1)]);
+    end if;
+
+    Frame(
+      var Window,
+      var State,
+      [Driver.Input.Keyboard(Code, true, 0), Driver.Input.Keyboard(Code, false, 0)]
+    );
+  end procedure;
+
+begin
+  var State: Model := Model();
+  Key(var Host, var State, 'dots', 12);
+  Key(var Host, var State, '', 2);
+  Key(var Host, var State, 'markers', 11);
+  Key(var Host, var State, '', 8);
+  for I: int64 := 1 to 4 do
+    State.Page := I;
+    Frame(var Host, var State, []);
+  end for;
+
+  return State;
+end function;
+#endif
+begin
+#if target.os = 'web'
+  Gui.Step(var Session, Describe, var Pending);
+#else
+  const State: Model := Driver.Run(720.0, 900.0, Trace);
+  if (State.Sample <> 2) or (State.Time <> 10.0) or (State.Total <> 10.0)
+    or (State.Track.Selected <> 0) or (State.Track.Times[0] <> 3.0)
+  then
+    panic('Instrument events');
+  end if;
+#endif
+end;
+
+end program;
+

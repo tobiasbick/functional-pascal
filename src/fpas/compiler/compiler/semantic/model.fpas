@@ -11,6 +11,7 @@ uses Compiler.Source.DiagnosticCodes as Codes;
 uses Compiler.Source.Diagnostics as Diagnostics;
 uses Compiler.Source.Directives as Directives;
 uses Compiler.Source.Scanner.Tokens as Tokens;
+uses Compiler.Source.Target as TargetInfo;
 uses Compiler.Syntax.Nodes as Nodes;
 uses Compiler.Syntax.Pool as Syntax;
 
@@ -232,7 +233,8 @@ public const EffectMutableGlobalWrite: int64 := 128;
 public const EffectNondeterministic: int64 := 256;
 public const EffectRawOrAtomic: int64 := 512;
 public const EffectForeignCall: int64 := 1024;
-public const EffectImpureConst: int64 := 2048;
+// Effects that prevent a proof, independent of the conservative contract call graph.
+public const EffectForbidden: int64 := 2048;
 public const EffectEscapeOrIdentity: int64 := 4096;
 
 // Cached transitive effect bits for one interface symbol in a unit.
@@ -243,6 +245,8 @@ public type SymbolEffect = record
   public Bits: int64 := 0;
   // Positions of writable parameters that the routine can change.
   public WrittenSlots: array of int64 := [];
+  // Non-escaping callback parameters that a verified generic body invokes.
+  public CallbackSlots: array of int64 := [];
   // Parallel restriction label when EffectRestricted is set, or empty.
   public Restriction: string := '';
 end record;
@@ -343,6 +347,8 @@ public type UnitSemantics = record
   public SymbolBuffer: ArrayList.Buffer of int64 := ArrayList.Empty();
   // Direct host effects, parameter writes, var-borrow call mappings, and contract calls.
   public HostEffects: array of EffectUse := [];
+  // Resolved intrinsic uses that require a service missing from this build target.
+  public TargetUses: array of EffectUse := [];
   public ContractCalls: array of EffectUse := [];
   public ParamWrites: array of int64 := [];
   public BorrowCalls: array of BorrowCall := [];
@@ -403,6 +409,14 @@ end record;
 
 // Complete source and semantic tables from one workspace analysis.
 public type WorkspaceSemantics = record
+  // Target that selected this workspace's source branches and ABI.
+  public BuildTarget: TargetInfo.Description;
+  // Explicit compilation roots, independent of discovery order and cached unit bodies.
+  public TargetRoots: dict of int64 to boolean := [:];
+  // Validated library function names in CLI order.
+  public SelectedExports: array of string := [];
+  // Routines that transitively depend on an unavailable target operation.
+  public Restricted: Maps.Table of (int64, boolean) := Maps.Empty(Maps.HashInt64);
   // Unit IDs that supply the test runner for annotation-based suites.
   public TestRunners: array of int64 := [];
   // Project identity of the runtime sources in a native build.
@@ -428,7 +442,7 @@ public const PageSize: int64 := 32;
 // Create an empty workspace model.
 public function Empty(): WorkspaceSemantics;
 begin
-  return WorkspaceSemantics(TypeTable := Types.Empty());
+  return WorkspaceSemantics(BuildTarget := TargetInfo.Current(), TypeTable := Types.Empty());
 end function;
 
 // Return the symbol for Id. Id must designate an allocated symbol.

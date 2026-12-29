@@ -6,7 +6,8 @@
 - Add [FreeBSD on x86-64](../pascal/program-structure/projects/native-targets.md#freebsd-on-x86-64).
 - Add macOS with Mach-O output and Darwin runtime bindings.
 - Add static ELF linking with a compatible C runtime, such as musl.
-- Add [wasm32 targets](wasm/README.md) for freestanding modules, WASI commands and browser applications with CUI.
+
+See [WebAssembly gaps](wasm-gaps.md) for wasm32.
 
 ## Deferred execution features
 

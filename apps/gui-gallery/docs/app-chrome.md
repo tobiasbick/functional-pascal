@@ -1,6 +1,9 @@
 # App chrome
 
 Run `desktop` or select **App chrome**. This additional page combines CUI editor and docking examples from `tests/component_shots.c`.
+In a browser, the editor, docking panes, split view and title bar tools work inside the tab.
+The browser disables native window commands, software thread selection and direct clipboard commands.
+Use the browser keyboard shortcuts to copy and paste text in input fields.
 The [editor](../src/pages/desktop/editor.fpas) includes menus, a toolbar, document tabs and a status bar.
 Toggle formatting, reorder or close tabs and change the indentation, encoding or language.
 The code is a static preview. File and edit commands do not change files.
@@ -11,7 +14,8 @@ Use the log toolbar to filter, search, copy or clear timestamped entries.
 Drag a [workspace](../src/pages/desktop/workspace.fpas) tab to dock a panel. Use the toolbar to reopen closed panels or reset the layout.
 Below 620 points of content width, the workspace stacks two tab groups. Below 440 points, the split view stacks its panes.
 Select an object, edit the sample material or clear the log. Drag the divider in the split view.
-The title bar example has no window buttons. The window controls below it operate on the gallery window.
+Both segments of the example title bar share the same top edge and height. The example has no window buttons.
+On the desktop, the window controls below it operate on the gallery window.
 Select **Fullscreen** and then **Read state**. On Linux, wait for the window manager to apply the change.
 **Read placement** shows the bounds and state for **Restore**.
 Select **1 thread** or **4 threads** to change software drawing. GPU renderers ignore the request.

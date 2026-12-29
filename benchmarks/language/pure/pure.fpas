@@ -14,6 +14,19 @@ begin
     Bits.CountOnes(A xor B);
 end function;
 
+// Count set bits in a constant mask. Each iteration depends on the previous word.
+pure function Population(Mask: uint64): uint64;
+begin
+  var Rest: uint64 := Mask;
+  var Count: uint64 := 0;
+  while Rest <> 0 do
+    Rest := Rest and (Rest - 1);
+    Count := Count + 1;
+  end while;
+
+  return Count;
+end function;
+
 begin
   const Quick: boolean := '--quick' in Process.Arguments();
   const Rounds: int64 := if Quick then
@@ -23,6 +36,15 @@ begin
   end if;
 
   var Acc: uint64 := 0;
+  if 'pure-constants' in Process.Arguments() then
+    for I: int64 := 1 to Rounds * 8 do
+      Acc := Acc + (cast I as uint64 xor Population($010305070F0F3333));
+    end for;
+
+    Console.WriteLn($"checksum={Acc}");
+    return;
+  end if;
+
   for I: int64 := 1 to Rounds do
     const X: uint64 := cast (I * 2654435761 + 17) as uint64;
     const Y: uint64 := cast (I * 40503 + 13) as uint64;

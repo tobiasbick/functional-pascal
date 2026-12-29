@@ -239,7 +239,7 @@ public procedure VeilEnd(Ui: Raw.Context) external Cui name 'cui_veil_end';
 // Release a replaced texture.
 public procedure DestroyImage(Ui: Raw.Context; Handle: uint64);
 begin
-  Core.ImageDestroy(Ui, Handle);
+  Core.ImageDestroy(Ui, cast Handle as Core.NativeWord);
 end procedure;
 
 // Decode Size bytes from Data on Ui. Return the texture or zero and report its Width and Height.
@@ -251,7 +251,13 @@ public function LoadImage(
   var Height: int32
 ): uint64;
 begin
-  return Core.ImageLoadMemory(Ui, Data, Size, var Width, var Height);
+  return cast Core.ImageLoadMemory(
+    Ui,
+    Data,
+    cast Size as Core.NativeWord,
+    var Width,
+    var Height
+  ) as uint64;
 end function;
 
 // Call cui_image_create on Ui with Width, Height, Pixels and return its result.
@@ -262,7 +268,7 @@ public function CreateImage(
   Pixels: cpointer of uint8
 ): uint64;
 begin
-  return Core.ImageCreate(Ui, Width, Height, Pixels);
+  return cast Core.ImageCreate(Ui, Width, Height, Pixels) as uint64;
 end function;
 
 // Call cui_image_ex on Ui with Texture, Style.
@@ -284,7 +290,7 @@ public procedure UpdateImage(
   Stride: int32
 );
 begin
-  Core.ImageUpdate(Ui, Handle, X, Y, Width, Height, Pixels, Stride);
+  Core.ImageUpdate(Ui, cast Handle as Core.NativeWord, X, Y, Width, Height, Pixels, Stride);
 end procedure;
 
 end unit;

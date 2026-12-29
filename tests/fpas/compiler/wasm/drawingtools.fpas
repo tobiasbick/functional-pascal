@@ -1,0 +1,338 @@
+// [Documentation](../../../../docs/pascal/program-structure/compiler/web-widgets.md)
+
+program Drawingtools;
+
+uses Std.Text.Format as Format;
+uses Std.Ui.Gui as Gui;
+uses Std.Ui.Gui.Canvas as B;
+uses Std.Ui.Gui.Creative as D;
+uses Std.Ui.Gui.Disclosure as Images;
+uses Std.Ui.Gui.Feedback as F;
+uses Std.Ui.Gui.Icons as Icons;
+uses Std.Ui.Gui.Navigation as Nav;
+uses Std.Ui.Gui.Views as Views;
+uses Std.Ui.Mvu as Mvu;
+#if target.os <> 'web'
+uses Std.Test.Gui as Driver;
+#endif
+type Model = record
+  public Page: int64 := 0;
+  public Status: string := 'Start';
+  public Toggle: boolean := false;
+  public Mode: int32 := 0;
+  public Style: int32 := 0;
+  public Text: B.Format := B.Format();
+  public Selected: array of boolean := [false, false];
+  public View: B.Camera := B.Camera();
+  public Grid: boolean := true;
+  public Layers: boolean := false;
+  public First: B.Bounds := B.Bounds(X := 20.0, Y := 40.0, Width := 210.0, Height := 150.0);
+  public Cards: array of B.Card := [
+    B.Card(
+      Id := 1,
+      Area := B.Bounds(X := 35.0, Y := 35.0, Width := 195.0, Height := 170.0),
+      Title := 'To do',
+      Note := 'Prepare',
+      Tasks := ['Review'],
+      Checked := [false]
+    ),
+    B.Card(
+      Id := 2,
+      Area := B.Bounds(X := 350.0, Y := 150.0, Width := 192.0, Height := 100.0),
+      Title := 'Done'
+    )
+  ];
+  public Lines: array of B.Line := [B.Line(Id := 3, Source := 1, Target := 2, Label := 'Next')];
+  public Last: int32 := 3;
+end record;
+
+type Message = enum
+  Page(Index: int64);
+  Color;
+  Edit(Value: D.Event);
+end enum;
+
+type Screen = Views.View of Message;
+
+type Change = Mvu.Transition of (Model, Message, boolean);
+
+function Number(Value: int64): string;
+begin
+  return Format.Int64(Value, Format.Radix.Decimal);
+end function;
+
+function Update(State: Model; Msg: Message): Change;
+begin
+  var Next: Model := State;
+  case Msg of
+    when Message.Page(const I: int64):
+      Next.Page := I;
+    when Message.Color:
+      Next.Status := 'Blue';
+    when Message.Edit(const E: D.Event):
+      case E of
+        when D.Event.Canvas(const Event: B.Event):
+          case Event of
+            when B.Event.Action(_, const I: int64, const V: int32):
+              if I = 0 then
+                Next.Toggle := V <> 0;
+              elsif I = 1 then
+                Next.Mode := V;
+              elsif I = 2 then
+                Next.Style := V;
+              end if;
+
+              Next.Status := 'Button ' + Number(I) + ' ' + Number(cast V as int64);
+            when B.Event.Formatted(const V: B.Format, _):
+              Next.Text := V;
+              Next.Status := if V.Bold then
+                'Bold'
+              else
+                'Formatted'
+              end if;
+            when B.Event.Moved(const V: B.Camera):
+              Next.View := V;
+              Next.Status := 'Moved';
+            when B.Event.Options(const Grid: boolean, const Layers: boolean):
+              Next.Grid := Grid;
+              Next.Layers := Layers;
+              Next.Status := 'Options';
+            when B.Event.Positioned(const Id: int32, const X: float32, const Y: float32):
+              if Id = 1 then
+                Next.First.X := X;
+                Next.First.Y := Y;
+              end if;
+
+              Next.Status := 'Positioned';
+            when B.Event.Edited(const Card: B.Card):
+              for K: int64 := 0 to Next.Cards.Length() - 1 do
+                if Next.Cards[K].Id = Card.Id then
+                  Next.Cards[K] := Card;
+                end if;
+              end for;
+
+              Next.Status := 'Edited ' + Card.Title;
+            when B.Event.Named(const Id: int32, const Title: string):
+              for K: int64 := 0 to Next.Lines.Length() - 1 do
+                if Next.Lines[K].Id = Id then
+                  Next.Lines[K].Label := Title;
+                end if;
+              end for;
+
+              Next.Status := 'Named ' + Title;
+            when B.Event.DeleteCard(const I: int32):
+              Next.Cards := [];
+              for Item: B.Card in State.Cards do
+                if Item.Id <> I then
+                  Next.Cards := Next.Cards + [Item];
+                end if;
+              end for;
+
+              Next.Status := 'Delete ' + Number(cast I as int64);
+            when B.Event.DeleteLine(const I: int32):
+              Next.Lines := [];
+              for Item: B.Line in State.Lines do
+                if Item.Id <> I then
+                  Next.Lines := Next.Lines + [Item];
+                end if;
+              end for;
+
+              Next.Status := 'Remove link';
+            when B.Event.Connect(const A: int32, const Z: int32):
+              Next.Last := Next.Last + 1;
+              Next.Lines := Next.Lines + [
+                B.Line(Id := Next.Last, Source := A, Target := Z, Label := 'Connected')
+              ];
+              Next.Status := 'Connect ' + Number(cast A as int64) + ' ' + Number(cast Z as int64);
+            when B.Event.Create(_, _, _):
+              Next.Status := 'Create';
+            when B.Event.Open:
+              Next.Status := 'Opened';
+            when B.Event.Selected(const Flags: array of boolean, const Command: int32):
+              Next.Selected := Flags;
+              Next.Status := 'Bulk ' + Number(cast Command as int64);
+          end case;
+        when D.Event.Removed, D.Event.Adjusted(_, _), D.Event.Chosen(_, _), D.Event.Recolored(_, _), D.Event.Seeded(_, _, _):
+          null;
+      end case;
+  end case;
+
+  return Change(Model := Next);
+end function;
+
+function Pixels(): Images.Pixels;
+begin
+  return Images.Pixels(Width := 2, Height := 1, Data := [255, 0, 0, 255, 0, 255, 0, 255]);
+end function;
+
+function Describe(State: Model): Screen;
+  function Page(I: int64): Message;
+  begin
+    return Message.Page(I);
+  end function;
+
+  function Edit(E: D.Event): Message;
+  begin
+    return Message.Edit(E);
+  end function;
+
+  function Tool(Id: string; Content: B.Item): Screen;
+  begin
+    return Screen.Creative(
+      D.Scene(Id := Id, Label := Id, Content := D.Item.Canvas(Content), Changed := Edit)
+    );
+  end function;
+
+begin
+  const Other: B.Bounds := B.Bounds(X := 350.0, Y := 150.0, Width := 192.0, Height := 100.0);
+  const Content: Screen := case State.Page of
+    when 0: Screen.Column(
+      [
+        Tool(
+          'Tools', B.Item.Toolbar(
+            [
+              [
+                B.Tool.Button('', 'Move', 'Move tools', '', Some(State.Toggle), F.Tone.Neutral),
+                B.Tool.Modes([Icons.Move, Icons.Copy], ['Pan', 'Clone'], State.Mode),
+                B.Tool.Cycle('Brush', ['Round', 'Square'], State.Style),
+                B.Tool.Divider, B.Tool.Primary(Icons.Image, 'Add image')
+              ]
+            ], false
+          )
+        ),
+        Tool('Formatting', B.Item.Formatting(State.Text)),
+        Screen.AccentSwatch('palette', Nav.Accent.Blue, true, Message.Color)
+      ]
+    );
+    when 1: Screen.Column(
+      [
+        Tool(
+          'Images',
+          B.Item.Files(
+            [
+              B.FileRow(Name := 'Lake.png', Size := '10 KB', Selected := State.Selected[0]),
+              B.FileRow(Name := 'Hill.png', Size := '5 KB', Selected := State.Selected[1])
+            ]
+          )
+        ),
+        Tool('Result', B.Item.Result(Pixels, 2, 1, 'Preview', 'Two pixels', 'Ready'))
+      ]
+    );
+    when 2: Tool(
+      'Graph', B.Item.Graph(
+        State.View, 500.0, [
+          B.Node(
+            Id := 1,
+            Area := State.First,
+            Title := 'Input',
+            Body := 'Source',
+            Pins := [B.Pin(Id := 11, Label := 'Output pin', Output := true)]
+          ),
+          B.Node(
+            Id := 2,
+            Area := Other,
+            Title := 'Output',
+            Body := 'Target',
+            Pins := [B.Pin(Id := 22, Label := 'Input pin')]
+          )
+        ], [B.Line(Id := 3, Source := 11, Target := 22)], [], State.Grid, State.Layers
+      )
+    );
+    else Tool(
+      'Board',
+      B.Item.Board(
+        State.View,
+        500.0,
+        State.Cards, State.Lines
+      )
+    );
+  end case;
+  return Screen.Column(
+    [
+      Screen.Text(State.Status),
+      Screen.Tabs(
+        'pages',
+        ['Toolbar', 'Files', 'Graph view', 'Board view'],
+        State.Page,
+        Page,
+        Content
+      )
+    ]
+  );
+end function;
+
+procedure Notify(State: Model; Request: Mvu.HostRequest of boolean);
+begin
+  discard State;
+  discard Request;
+end procedure;
+
+#if target.os = 'web'
+var Session: Mvu.Session of (Model, Message, boolean, boolean) := Mvu.Start(
+  Model(),
+  Update,
+  Notify,
+  32
+);
+var Pending: array of Message := [];
+#else
+function Trace(var Host: Driver.Driver): Model;
+  procedure Frame(var Window: Driver.Driver; var State: Model; Inputs: array of Driver.Input);
+  begin
+    const Shot: Driver.Snapshot of Message := Driver.Step(
+      var Window,
+      Describe(State),
+      Inputs,
+      0.016
+    );
+    if Shot.Failure is Some(_) then
+      panic(Shot.Failure.Unwrap());
+    end if;
+
+    for Msg: Message in Shot.Messages do
+      State := Update(State, Msg).Model;
+    end for;
+  end procedure;
+
+  procedure Key(var Window: Driver.Driver; var State: Model; Name: string; Code: int32);
+  begin
+    Frame(var Window, var State, []);
+    if Name <> '' then
+      Frame(var Window, var State, [Driver.Input.Focus(Name, -1)]);
+    end if;
+
+    Frame(
+      var Window,
+      var State,
+      [Driver.Input.Keyboard(Code, true, 0), Driver.Input.Keyboard(Code, false, 0)]
+    );
+  end procedure;
+
+begin
+  var State: Model := Model();
+  Frame(var Host, var State, []);
+  Frame(var Host, var State, [Driver.Input.Focus('pages', 3)]);
+  Key(var Host, var State, '', 1);
+  Key(var Host, var State, '', 2);
+  for I: int64 := 1 to 3 do
+    State.Page := I;
+    Frame(var Host, var State, []);
+    Frame(var Host, var State, []);
+  end for;
+
+  return State;
+end function;
+#endif
+begin
+#if target.os = 'web'
+  Gui.Step(var Session, Describe, var Pending);
+#else
+  const State: Model := Driver.Run(720.0, 900.0, Trace);
+  if not State.Toggle then
+    panic(State.Status);
+  end if;
+#endif
+end;
+
+end program;
+

@@ -1,0 +1,119 @@
+// [Documentation](../../README.md#browser)
+
+unit Preview.Build;
+
+uses Std.Console as Console;
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.Directory as Directory;
+uses Std.Io.Fs.File as File;
+uses Std.Io.Fs.Path as Paths;
+uses Std.Process.Child as Child;
+uses Std.Text.Json as Json;
+uses Std.Text.Strings as Strings;
+uses Std.Text.Utf8 as Utf8;
+
+// Site directory relative to the gallery project.
+public const Output: string := '.temp-data/site';
+
+function Compiler(): string;
+begin
+  const Info: result of (Child.RunOutput, Fs.IoError) := Child.Run(
+    'fpas',
+    ['env', '--json'],
+    Child.RunLimits()
+  );
+  if (Info is Error(_)) or not (Info.Unwrap().Status is Child.ExitStatus.Exited(0)) then
+    return '';
+  end if;
+
+  const Parsed: result of (Json.JsonDocument, Json.ParseError) := Json.Parse(Info.Unwrap().Stdout);
+  if Parsed is Error(_) then
+    return '';
+  end if;
+  const Doc: Json.JsonDocument := Parsed.Unwrap();
+  const Index: option of int64 := Json.Field(Doc, Doc.Root, 'compiler');
+  if Index is None then
+    return '';
+  end if;
+
+  return case Doc.Nodes[Index.Unwrap()].Value of
+    when Json.JsonValue.StringValue(const Path: string): Path;
+    when Json.JsonValue.NullValue, Json.JsonValue.BoolValue(_), Json.JsonValue.NumberValue(_), Json.JsonValue.ArrayValue(_), Json.JsonValue.ObjectValue(_, _): '';
+  end case;
+end function;
+
+function CopyFiles(Source: string; Target: string; Suffix: string): result of (boolean, Fs.IoError);
+begin
+  discard try Directory.CreateAll(Target);
+  for Name: string in try Directory.List(Source) do
+    if Strings.EndsWith(Name, Suffix) then
+      discard try File.CopyReplacing(Source + '/' + Name, Target + '/' + Name);
+    end if;
+  end for;
+
+  return Ok(true);
+end function;
+
+function Package(Tool: string): result of (boolean, Fs.IoError);
+begin
+  const Sdk: string := Paths.Parent(Tool, Paths.NativeStyle());
+  for Name: string in [
+    'web/cui-wasm32.wasm',
+    'web/host.mjs',
+    'web/widgets',
+    'LICENSE',
+    'LICENSE.md'
+  ] do
+    if not (try Fs.Exists(Sdk + '/' + Name)) then
+      Console.WriteErrorLn('The selected SDK is missing ' + Name + '.');
+      return Ok(false);
+    end if;
+  end for;
+
+  discard try Directory.CreateAll(Output);
+  Console.WriteLn('Building the browser gallery...');
+  const Run: Child.RunOutput := try Child.Run(
+    Tool,
+    ['build', '--release', '--target', 'web-wasm32', 'gui-gallery.fpasproj', Output + '/main.wasm'],
+    Child.RunLimits(TimeoutMs := 1800000)
+  );
+  Console.WriteError(Utf8.Decode(Run.Stderr).Unwrap());
+  if not (Run.Status is Child.ExitStatus.Exited(0)) then
+    return Ok(false);
+  end if;
+
+  discard try CopyFiles(Sdk + '/web', Output, '.mjs');
+  discard try CopyFiles(Sdk + '/web/widgets', Output + '/widgets', '.mjs');
+  discard try CopyFiles(Sdk + '/LICENSE', Output + '/LICENSE', '.txt');
+  discard try File.CopyReplacing(Sdk + '/LICENSE.md', Output + '/LICENSE/LICENSE-FPAS.txt');
+  discard try File.CopyReplacing(Sdk + '/web/cui-wasm32.wasm', Output + '/cui-wasm32.wasm');
+  for Name: string in ['index.html', 'gallery.mjs'] do
+    discard try File.CopyReplacing('web/' + Name, Output + '/' + Name);
+  end for;
+
+  Console.WriteLn('Built ' + Output + '/index.html');
+  return Ok(true);
+end function;
+
+// Build the gallery and copy the matching SDK browser host. Return true when the site is ready.
+public function Site(): boolean;
+begin
+  const Tool: string := Compiler();
+  if Tool = '' then
+    Console.WriteErrorLn('Add the FPAS SDK directory to PATH.');
+    return false;
+  end if;
+
+  case Package(Tool) of
+    when Error(const Problem: Fs.IoError):
+      Console.WriteErrorLn(
+        'Cannot build the browser gallery in ' + Output + '. ' + Fs.ErrorName(Problem)
+      );
+      return false;
+    when Ok(const Built: boolean):
+      return Built;
+  end case;
+end function;
+
+end unit;
+

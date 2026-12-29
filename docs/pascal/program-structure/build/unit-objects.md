@@ -5,6 +5,10 @@ FPAS can reuse native code for individual routines when it must rebuild an execu
 Use `--release` for whole-program optimization and inlining.
 Release and debugger builds bypass unit objects.
 
+The `PureScalar` flag identifies checked routines that can participate in scalar call reuse.
+A prebuilt header has no executable SSA graph for [constant evaluation](../compiler/native-backend.md#scalar-ssa).
+The optimizer keeps the call when it cannot inspect the body.
+
 ## Build and link flow
 
 1. The compiler checks the sources and records a fingerprint for each unit and its transitive imports.

@@ -331,7 +331,9 @@ See [heap settings](../program-structure/compiler/native-heap.md#heap-settings) 
 ## Rebuilding after a compiler change
 
 The [CLI declarations](../../../src/fpas/compiler/compiler/cli/commands/commandline.fpas) define commands and their help text.
-Follow the [bootstrap build](../program-structure/build/bootstrap.md) to rebuild the native compiler and run its tests.
+Run the [bootstrap script](../program-structure/build/bootstrap.md) once to create the Release host.
+From the checkout root, run [`fpas sdk build`](../program-structure/build/sdk-driver.md) after a compiler edit.
+Use `fpas sdk test` for affected tests and `fpas sdk test --all` for the full suite.
 <!-- /repository-only -->
 
 ## Check a local SDK

@@ -1,0 +1,88 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/build/sdk-driver.md)
+
+unit Compiler.Cli.Commands.Sdk.Leaf;
+
+uses Std.Text.Regex as Regex;
+uses Std.Text.Strings as S;
+
+uses Compiler.Cli.Commands.Sdk.Storage as Storage;
+uses Compiler.Cli.Commands.Sdk.Suites as Suites;
+
+function StandardUnit(Path: string): result of (string, string);
+begin
+  for Line: string in S.Split(try Storage.Read(Path), #10) do
+    const Code: string := S.Trim(Line);
+    if S.StartsWith(Code, 'unit Std.') and S.EndsWith(Code, ';') then
+      const Name: string := S.Slice(Code, 5, Code.Length() - 6);
+      if Path = 'src/fpas/' + S.Replace(S.LowerAscii(Name), '.', '/') + '.fpas' then
+        return Ok(Name);
+      end if;
+
+      break;
+    end if;
+  end for;
+
+  return Ok('');
+end function;
+
+// Find direct test and example users of standard unit Path in Files, including inline fixtures.
+// An unknown consumer, an uncovered fixture or a shared dependency requires the full suite.
+public function Select(
+  Path: string;
+  Files: dict of string to string
+): result of (array of Suites.Suite, string);
+requires Path <> '';
+begin
+  const Name: string := try StandardUnit(Path);
+  if Name = '' then
+    return Ok([]);
+  end if;
+  const Imported: Regex.Pattern := Regex.Compile(
+    'uses[ \r\n\t]+' + Regex.Quote(Name) + '[ \r\n\t;]'
+  ).Unwrap();
+  var Checks: array of Suites.Suite := [];
+  var Cases: array of Suites.Suite := [];
+  var Fixtures: array of string := [];
+  var Covered: string := '';
+  for FileName: string in Files do
+    if S.StartsWith(FileName, '@') or not S.EndsWith(FileName, '.fpas') then
+      continue;
+    end if;
+    const Source: string := try Storage.Read(FileName);
+    if not (Name in Source) or not Regex.IsMatch(Imported, Source) then
+      continue;
+    end if;
+
+    if S.StartsWith(FileName, 'examples/') and (#10'program ' in Source) then
+      Checks := Checks + [Suites.Suite(Project := FileName, CheckOnly := true)];
+    elsif S.StartsWith(FileName, 'tests/fpas/') and (#10'program ' in Source) then
+      Fixtures := Fixtures + [S.Slice(FileName, 11, FileName.Length() - 11)];
+    elsif S.StartsWith(FileName, 'tests/') then
+      const TestName: string := Suites.TestUnit(Source);
+      const Owner: string := try Suites.Owner(TestName);
+      if Owner = '' then
+        return Ok([]);
+      end if;
+
+      Cases := Cases + [Suites.Matching(Owner, TestName + '.')];
+      Covered := Covered + #10 + Source;
+    else
+      return Ok([]);
+    end if;
+  end for;
+
+  for Fixture: string in Fixtures do
+    if not (('Fixture(''' + Fixture + ''')') in Covered) then
+      return Ok([]);
+    end if;
+  end for;
+
+  if Cases.Length() = 0 then
+    return Ok([]);
+  end if;
+
+  return Ok(Checks + Cases);
+end function;
+
+end unit;
+

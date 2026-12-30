@@ -1,0 +1,178 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/build/sdk-driver.md)
+
+unit Compiler.Cli.Commands.Sdk.Storage;
+
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.Directory as Dir;
+uses Std.Io.Fs.File as File;
+uses Std.Io.Fs.Path as Paths;
+uses Std.Text.Strings as S;
+
+uses Compiler.Source.Files.Fingerprints as Prints;
+
+// Add the affected Path to an I/O failure. Return the successful value of type T unchanged.
+public function AtPath of T(
+  Attempt: result of (T, Fs.IoError);
+  Path: string
+): result of (T, string);
+requires Path <> '';
+begin
+  case Attempt of
+    when Ok(const Value: T):
+      return Ok(Value);
+    when Error(const Cause: Fs.IoError):
+      return Error(Path + ': ' + Fs.ErrorName(Cause));
+  end case;
+end function;
+
+// Return whether Path exists with the requested Kind. Reject links and other file kinds.
+public function Present(Path: string; Kind: Fs.EntryKind): result of (boolean, string);
+requires Path <> '';
+begin
+  case Fs.Stat(Path) of
+    when Ok(const Info: Fs.EntryInfo):
+      if Info.Kind <> Kind then
+        return Error('Unexpected or redirected path: ' + Path);
+      end if;
+
+      return Ok(true);
+    when Error(Fs.IoError.NotFound):
+      return Ok(false);
+    when Error(const Cause: Fs.IoError):
+      return Error(Path + ': ' + Fs.ErrorName(Cause));
+  end case;
+end function;
+
+// Check existing components of a checkout-relative Path. Return true for a safe file name.
+public function Local(Path: string): result of (boolean, string);
+begin
+  if (S.IndexOf(Path, '\') <> None) or (S.IndexOf(Path, ':') <> None)
+    or (S.IndexOf(Path, #10) <> None) or (S.IndexOf(Path, #13) <> None)
+  then
+    return Error('Invalid build path: ' + Path);
+  end if;
+  var Parent: string := '';
+  const Parts: array of string := S.Split(Path, '/');
+  for I: int64 := 0 to Parts.Length() - 1 do
+    if Parts[I] in ['', '.', '..'] then
+      return Error('Invalid build path: ' + Path);
+    end if;
+
+    Parent := Parent + Parts[I];
+    if I + 1 < Parts.Length() then
+      discard try Present(Parent, Fs.EntryKind.Directory);
+      Parent := Parent + '/';
+    end if;
+  end for;
+
+  discard try Present(Path, Fs.EntryKind.RegularFile);
+  return Ok(true);
+end function;
+
+// Read a small state file at Path. An absent file has no recorded value.
+public function Read(Path: string): result of (string, string);
+requires Path <> '';
+begin
+  if not try Present(Path, Fs.EntryKind.RegularFile) then
+    return Ok('');
+  end if;
+
+  return AtPath(File.ReadText(Path), Path);
+end function;
+
+// Return the SHA-256 text of Value for the SDK identity and local build receipts.
+public function Digest(Value: string): string;
+ensures (Hex: string): Hex.Length() = 64;
+begin
+  return S.Slice(Prints.Bytes(Value.ToUtf8Bytes()), 16, 64);
+end function;
+
+// Return the file digest at Path, or an empty string if the file is absent.
+public function Key(Path: string): result of (string, string);
+requires Path <> '';
+begin
+  case Prints.InventoryDigest(Path) of
+    when Ok(const Data: array of uint8):
+      return Ok(Prints.Text(Data[8..39]));
+    when Error(Fs.IoError.NotFound):
+      return Ok('');
+    when Error(const Cause: Fs.IoError):
+      return Error(Path + ': ' + Fs.ErrorName(Cause));
+  end case;
+end function;
+
+// Create the parent directories for a checked Destination. Return true on success.
+public function Prepare(Destination: string): result of (boolean, string);
+requires Destination <> '';
+begin
+  discard try Local(Destination);
+  const Parent: string := Paths.Parent(Destination, Paths.NativeStyle());
+  discard try AtPath(Dir.CreateAll(Parent), Parent);
+  return Ok(true);
+end function;
+
+// Save Value under Path by replacing a complete file. Return true when the file changed.
+public function Save(Path: string; Value: string): result of (boolean, string);
+requires Path <> '';
+begin
+  discard try Prepare(Path);
+  if try Present(Path, Fs.EntryKind.RegularFile) then
+    if try AtPath(File.ReadText(Path), Path) = Value then
+      return Ok(false);
+    end if;
+
+    discard try AtPath(File.ReplaceBytes(Path, Value.ToUtf8Bytes()), Path);
+  else
+    discard try AtPath(File.CreateBytes(Path, Value.ToUtf8Bytes()), Path);
+  end if;
+
+  return Ok(true);
+end function;
+
+// Copy a regular Source to Destination. Return true when the copy succeeds.
+public function Copy(Source: string; Destination: string): result of (boolean, string);
+requires (Source <> '') and (Destination <> '');
+begin
+  discard try Prepare(Destination);
+  const Info: Fs.EntryInfo := try AtPath(Fs.Stat(Source), Source);
+  if Info.Kind <> Fs.EntryKind.RegularFile then
+    return Error('Invalid copy source: ' + Source);
+  end if;
+
+  discard try AtPath(File.CopyReplacing(Source, Destination), Destination);
+  if Info.Attributes.Executable = Some(true) then
+    discard try AtPath(
+      Fs.SetAttribute(Destination, Fs.Attribute.Executable, true, false),
+      Destination
+    );
+  end if;
+
+  return Ok(true);
+end function;
+
+// Delete a regular file at Path if present. Return whether the file existed.
+public function Remove(Path: string): result of (boolean, string);
+requires Path <> '';
+begin
+  discard try Local(Path);
+  if not try Present(Path, Fs.EntryKind.RegularFile) then
+    return Ok(false);
+  end if;
+
+  return AtPath(File.Delete(Path), Path);
+end function;
+
+// Remove the private directory at Path without following a redirected parent.
+public function Clear(Path: string): result of (boolean, string);
+requires S.StartsWith(Path, '.bootstrap/');
+begin
+  discard try Local(Path + '/.check');
+  if not try Present(Path, Fs.EntryKind.Directory) then
+    return Ok(false);
+  end if;
+
+  return AtPath(Dir.DeleteTree(Path), Path);
+end function;
+
+end unit;
+

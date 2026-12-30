@@ -15,19 +15,20 @@ See the [native compiler guide](../compiler/native-compiler.md) for the target a
 
 ## Build driver
 
-- [Command selection](../../../../cmake/build.cmake) parses arguments from [PowerShell](../../../../build.ps1) and the [POSIX shell](../../../../build.sh).
+- The [SDK commands](sdk-driver.md) build and test the working SDK.
+  The [PowerShell](../../../../build.ps1) and [shell](../../../../build.sh) wrappers select the saved host.
+- The [native driver](../../../../cmake/build.cmake) runs the full bootstrap or the release build.
+  Use the [Windows](../../../../bootstrap.ps1) or [Linux](../../../../bootstrap.sh) bootstrap script to create the host.
 - [State](../../../../cmake/build/state.cmake) checks file contents and records completed steps.
 - [Inputs](../../../../cmake/build/inputs.cmake) identifies compiler, runtime, library and guide changes. [Imports](../../../../cmake/build/imports.cmake) finds the standard units each producer reads.
   The driver reads the [public and internal built-in names](../../../../src/fpas/compiler/compiler/source/units/builtins.fpas), including the [atomics unit name](../../../../src/fpas/compiler/compiler/source/units/atomics.fpas).
   It follows source imports recursively. If it cannot resolve an import, it tracks the entire standard library.
 - [Host](../../../../cmake/build/host.cmake) builds the native prerequisites and selects the compiler and runtime for this invocation.
-- [SDK assembly](../../../../cmake/build/publish.cmake) stages sources, notices, binaries and guides. [Standard library](../../../../cmake/build/standard.cmake) checks the archive and unit index.
+- [SDK assembly](../../../../cmake/build/publish.cmake) stages sources, notices, binaries and guides. [Standard library](../../../../cmake/build/standard.cmake) checks the archive.
 - [Installation](../../../../cmake/build/install.cmake) replaces changed files and restores the previous SDK after an interrupted update.
-- [Test selection](../../../../cmake/build/selection.cmake) compares inputs with the last successful run.
-  [Leaf unit checks](../../../../cmake/build/leaf.cmake) find examples, fixtures and tests that import the changed unit.
-  The [test driver](../../../../cmake/build/tests.cmake) runs the selected suites.
+- [Test selection](sdk-driver.md#test-selection) compares inputs with the last successful run.
 - [Release verification](../../../../cmake/build/release.cmake) checks the self-builds and the package.
-- [Driver tests](../../../../tests/native/toolchain/builddriver.fpas) check import tracking, argument handling and cleanup from another working directory.
+- [Driver tests](../../../../tests/native/toolchain/builddriver.fpas) check import tracking, argument handling, host validation, SDK repair, recovery of the running executable and cleanup.
 
 ## Third-party builds
 

@@ -9,34 +9,31 @@ Measure the change against the [full bootstrap](../pascal/program-structure/buil
 
 ## 1. Separate bootstrap and development builds
 
-The [PowerShell](../../build.ps1) and [shell](../../build.sh) scripts both run the [CMake driver](../../cmake/build.cmake).
-The [host selection](../../cmake/build/host.cmake) already reuses a compatible Release compiler for ordinary edits.
-Keep that host and move development builds to the FPAS CLI before changing Stage 1.
+Use the [SDK commands](../pascal/program-structure/build/sdk-driver.md) for ordinary compiler edits.
+Keep the existing Stage 1 program until the direct build in phase 4 passes on both platforms.
 
-Before splitting the commands, record the [edit and test times](build-performance.md#paired-edit-times) and the phase 6 bootstrap baseline.
+| Task | Entry point | Native tools |
+| --- | --- | --- |
+| Build the complete SDK from source | [`.\bootstrap.ps1`](../../bootstrap.ps1) or [`./bootstrap.sh`](../../bootstrap.sh) | CMake, C11 toolchain |
+| Update the working SDK | `fpas sdk build` | None |
+| Update and test affected code | `fpas sdk test` | For native checks and tests that call these tools |
+| Check all projects and tests | `fpas sdk test --all` | CMake, CTest, C11 toolchain |
+| Verify both self-builds and package the Release SDK | `fpas sdk dist` | CMake and native prerequisites |
+| Clear the development outputs and caches | `fpas sdk clean` | None |
 
-| Windows PowerShell | Linux or WSL | Proposed behavior | CMake |
-| --- | --- | --- | --- |
-| `.\bootstrap.ps1` | `./bootstrap.sh` | Build the C compiler, CUI, both FPAS stages, runtime and complete SDK from source. | Required |
-| `.\build.ps1` | `./build.sh` | Use the saved host to rebuild the FPAS compiler incrementally. | None |
-| `.\build.ps1 test` | `./build.sh test` | Run affected tests with the development compiler. | Only for native checks |
-| `.\build.ps1 test --all` | `./build.sh test --all` | Run the full suite, including native fixtures and C tests. | For native prerequisites and CTest |
-| `.\build.ps1 dist` | `./build.sh dist` | Verify both self-builds and package the Release SDK. | For native prerequisites as needed |
-| `.\build.ps1 clean` | `./build.sh clean` | Remove development outputs and caches. Preserve the stable host. | None |
+The [PowerShell](../../build.ps1) and [shell](../../build.sh) wrappers select the saved Release host.
+The CLI owns the development build. Keep the host and its runtime separate from `bin/`.
+If the host is missing or incompatible, report the platform's bootstrap command.
+Never start a bootstrap implicitly.
 
 ### Development build
 
-1. Replace the `bootstrap` subcommand with the dedicated scripts. Keep the existing Stage 1 program for this phase.
-   Save the Release host and its runtime under `.bootstrap/`, separate from `bin/`.
-2. Keep the platform scripts small. Use the Release host to compile a shared FPAS driver in `tools/build/`.
-   Reuse the driver until its inputs change.
-   If the host is missing or incompatible, report the platform's bootstrap command. Never start a bootstrap implicitly.
-3. Use the host's `build` command on [fpas.fpasproj](../../src/fpas/compiler/fpas.fpasproj) with `--std-root src/fpas/std` and a persistent `--cache-dir`.
-   Let the CLI resolve imports and reuse unit packages. Remove duplicate import scans from the development path.
-4. Build into a separate directory. Validate the executable and its runtime before updating `bin/`.
+1. Use the host to build [fpas.fpasproj](../../src/fpas/compiler/fpas.fpasproj) with `--std-root src/fpas/std` and a persistent `--cache-dir`.
+   Let the compiler resolve imports and reuse unit packages. Use the recorded bootstrap dependencies to identify incompatible inputs.
+2. Check the candidate executable and runtime before updating `bin/`.
    For a private CLI edit, reuse the runtime, standard library archive, CUI and guides.
-   Preserve [unit cache compatibility](../pascal/program-structure/build/unit-objects.md#prebuilt-standard-library-archive) and invalidate affected outputs when their inputs change.
-5. Keep the locks, recovery after interrupted publication and test selection from the [build driver](../pascal/program-structure/build/build-source.md#build-driver).
+   Preserve [unit cache compatibility](../pascal/program-structure/build/unit-objects.md#prebuilt-standard-library-archive).
+3. Keep the locks, recovery after interrupted publication and test selection from the [build driver](../pascal/program-structure/build/build-source.md#build-driver).
    Run the full suite when the affected tests are unknown. Keep release verification independent of development caches.
 
 ### Verify the split
@@ -44,7 +41,96 @@ Before splitting the commands, record the [edit and test times](build-performanc
 - On Windows and Linux, bootstrap from empty outputs. Then remove CMake and the C toolchain from the test process's search path.
 - Run an unchanged build, a private CLI edit and its focused tests. Check the edited help text and verify that the host stays byte-identical.
 - Test a missing host, a failed compilation and an interrupted update. Verify that the last working SDK remains usable.
-- Compare the first edit and a warm edit with the baseline. Restore the native tools for the full suite and distribution checks.
+- Compare the first edit and a warm edit with the [baseline](build-performance.md#paired-edit-times). Restore the native tools for the full suite and distribution checks.
+
+### Verification results
+
+The full runs used eight FPAS test workers on each host.
+The Windows runs used MSVC 19.52 and CMake 4.4.4. The Linux runs used GCC 15.2 and CMake 4.2.3 on the WSL file system.
+
+| Platform | Workspace tests at `385985a7a` | Workspace tests with the SDK commands | CTest checks on each version |
+| --- | ---: | ---: | ---: |
+| Windows x86-64 | 4,140 | 4,145 | 8 |
+| Linux x86-64 in WSL | 4,157 | 4,162 | 8 |
+
+All tests passed on the native hosts. On Windows, 14 tests failed in the restricted environment.
+The same tests passed outside that environment, both separately and as part of the full run.
+
+- A missing host stopped the command before configuration. A syntax error left the installed SDK usable.
+- The wrappers restored all 1,028 files in a missing `bin/`. Two concurrent repairs preserved local files.
+- The installer recovered the previous SDK after an interruption, including the executable that ran the command.
+- Both release builds reproduced the compiler and runtime byte for byte. A second invocation reused the verified package.
+  Each extracted SDK created, checked, built and ran a console project without access to the native build tools.
+
+After a private change to the `init` help text, `fpas sdk dist` took 125.2 s on Windows and 123.3 s in WSL when each ran alone.
+Both times include a new Release compiler, the two self-build comparisons, packaging and publication.
+A separate WSL run took 194.2 s while the Windows tests ran.
+The [180 s budget](build-performance.md#command-budgets) needs more samples before these single runs can establish a stable result.
+
+### Edit times with the SDK commands
+
+The comparison uses the [CLI and library edits](build-performance.md#workloads) at `385985a7a` and with the SDK commands.
+The baseline includes the startup of PowerShell 7.7 with `-NoProfile -NonInteractive` or the Linux shell script.
+The new commands ran directly from `bin/` with CMake and the C toolchain outside the search path.
+Each platform ran separately. Each row gives the median and range in seconds for three pairs with alternating order.
+The last column counts pairs in which the new command took less time.
+
+The first edit starts without a development compiler or development cache.
+Each warm edit starts with a copy of the cache from a different edit to the `init` help text.
+The test caches and operating system file caches stay in place.
+Timing includes publication and the selected checks. It excludes the help and file comparisons and the restoration of the original sources.
+Every compiler edit changed the installed help text. The saved host, runtime, standard library archive, CUI and language guide stayed byte-identical.
+
+| Platform | Workload | Previous command | SDK command | Median change | Faster pairs |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Windows | Unchanged SDK | 1.073 (1.019–1.091) | 0.327 (0.322–0.418) | −69.5% | 3/3 |
+| Windows | Unchanged test inputs | 1.712 (1.660–1.902) | 0.555 (0.488–0.561) | −67.6% | 3/3 |
+| Windows | First CLI edit and 8 tests | 63.114 (42.665–64.571) | 64.982 (36.696–65.593) | +3.0% | 1/3 |
+| Windows | Warm CLI edit and SDK publication | 9.688 (9.625–9.762) | 6.801 (6.754–6.802) | −29.8% | 3/3 |
+| Windows | Warm CLI edit and 8 tests | 13.130 (12.603–13.426) | 9.749 (9.361–9.990) | −25.8% | 3/3 |
+| Windows | Library edit, 1 example and 6 tests | 6.962 (6.732–9.206) | 4.374 (3.756–5.676) | −37.2% | 3/3 |
+| WSL | Unchanged SDK | 0.222 (0.219–0.267) | 0.205 (0.192–0.234) | −7.7% | 2/3 |
+| WSL | Unchanged test inputs | 0.770 (0.769–0.784) | 0.402 (0.388–0.410) | −47.8% | 3/3 |
+| WSL | First CLI edit and 8 tests | 72.515 (70.590–75.519) | 72.273 (68.645–73.599) | −0.3% | 1/3 |
+| WSL | Warm CLI edit and SDK publication | 8.321 (7.971–8.392) | 6.665 (6.585–6.866) | −19.9% | 3/3 |
+| WSL | Warm CLI edit and 8 tests | 13.764 (9.252–13.843) | 8.763 (8.333–12.256) | −36.3% | 3/3 |
+| WSL | Library edit, 1 example and 6 tests | 3.855 (3.792–3.929) | 3.190 (3.163–3.969) | −17.3% | 2/3 |
+
+Both platforms took less time in every pair with a warm compiler edit.
+The first edit showed no consistent improvement. The Windows times varied from 36.7 to 65.6 s across both versions.
+Keep the [first development build](build-performance.md#21-first-development-build-after-bootstrap) as a separate performance task.
+
+### Source size of the split
+
+The comparison with `385985a7a` counts physical source lines, including comments and blank lines.
+It excludes generated files and documentation.
+
+| Source | Added | Removed | Net change |
+| --- | ---: | ---: | ---: |
+| FPAS compiler, including the SDK commands | 1,880 | 25 | +1,855 |
+| CMake | 118 | 428 | −310 |
+| PowerShell and shell scripts | 40 | 4 | +36 |
+| FPAS tests | 246 | 29 | +217 |
+| C bootstrap | 0 | 0 | 0 |
+
+The SDK commands account for 1,818 lines in 15 units.
+The [FPAS driver](../pascal/program-structure/build/sdk-driver.md) and the [native installer](../../cmake/build/install.cmake) both need to recover an interrupted update.
+The first bootstrap must work without an installed CLI.
+
+| Release executable | `385985a7a` | With SDK commands | Change |
+| --- | ---: | ---: | ---: |
+| Windows x86-64 | 21,558,804 bytes | 22,037,012 bytes | +2.2% |
+| Linux x86-64 | 21,471,476 bytes | 21,947,068 bytes | +2.2% |
+
+### Clean bootstrap checks
+
+Each build started with empty outputs. These are single runs. Other builds and tests ran at the same time.
+Use these times to check the scale of the work. Use the [phase 6 procedure](#6-compare-time-memory-and-code-size) to measure a speed change.
+
+| Platform | `385985a7a` | With SDK commands |
+| --- | ---: | ---: |
+| Windows x86-64 | 264.6 s | 309.1 s |
+| Linux x86-64 in WSL | 253.7 s | 274.1 s |
 
 ## Build sequence
 

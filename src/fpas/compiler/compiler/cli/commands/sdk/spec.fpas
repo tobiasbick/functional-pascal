@@ -1,0 +1,44 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/build/sdk-driver.md)
+
+unit Compiler.Cli.Commands.Sdk.Spec;
+
+uses Std.Process.CommandLine as Cli;
+
+// Return the repository SDK commands and their usage examples.
+public function Commands(): array of Cli.Command;
+ensures (Items: array of Cli.Command): Items.Length() > 0;
+begin
+  return [
+    Cli.Command(
+      Name := 'sdk',
+      Description := 'Build, test and package the SDK from an FPAS checkout.',
+      Examples := ['fpas sdk build', 'fpas sdk test']
+    ),
+    Cli.Command(
+      Name := 'build', Parent := ['sdk'],
+      Description := 'Update the local SDK with the stable FPAS host. Run bootstrap.sh or bootstrap.ps1 first.',
+      Examples := ['fpas sdk build']
+    ),
+    Cli.Command(
+      Name := 'test', Parent := ['sdk'],
+      Description := 'Update the local SDK and check affected projects and tests.',
+      Options := [
+        Cli.OptionSpec(Name := '--all', Description := 'Run all native and workspace checks.')
+      ],
+      Examples := ['fpas sdk test', 'fpas sdk test --all']
+    ),
+    Cli.Command(
+      Name := 'dist', Parent := ['sdk'],
+      Description := 'Verify the Release compiler and runtime and package the SDK.',
+      Examples := ['fpas sdk dist']
+    ),
+    Cli.Command(
+      Name := 'clean', Parent := ['sdk'],
+      Description := 'Remove development outputs and caches. Keep the Release host and installed SDK.',
+      Examples := ['fpas sdk clean']
+    )
+  ];
+end function;
+
+end unit;
+

@@ -1,0 +1,86 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/build/sdk-driver.md)
+
+unit Compiler.Cli.Commands.Sdk.TestInputs;
+
+uses Std.Text.Regex as Regex;
+uses Std.Text.Strings as S;
+
+uses Compiler.Cli.Commands.Sdk.Inputs as Inputs;
+uses Compiler.Cli.Commands.Sdk.Inventory as Inventory;
+uses Compiler.Cli.Commands.Sdk.Layout as Layout;
+uses Compiler.Cli.Commands.Sdk.Storage as Storage;
+uses Compiler.Source.Files.Fingerprints as Prints;
+
+// Path prefix of command implementations with CLI help text.
+public const Commands: string := 'src/fpas/compiler/compiler/cli/commands/';
+
+// Return the verified input list from the last successful run. A missing or damaged receipt requires a full run.
+public function Baseline(): result of (dict of string to string, string);
+begin
+  const Data: string := try Storage.Read(Layout.Tests + 'tested.files');
+  if (Data = '') or (Storage.Digest(Data) <> (try Storage.Read(
+    Layout.Tests + 'tested.sha256'
+  )))
+  then
+    return Ok([:]);
+  end if;
+
+  return Inventory.Parse(Data);
+end function;
+
+// Include indirect CLI, fixture and documentation dependencies. Reuse help signatures only for identical source bytes in Prior.
+public function Capture(
+  Build: Inputs.Snapshot;
+  Prior: dict of string to string
+): result of (dict of string to string, string);
+begin
+  const Extra: array of string := [
+    'fpas.workspace',
+    'bootstrap.sh',
+    'bootstrap.ps1',
+    'build.sh',
+    'build.ps1'
+  ] +
+    (try Inventory.Files('tests', [])) + (try Inventory.Files('benchmarks', [])) +
+    (try Inventory.Files('examples', [])) + (try Inventory.Files('tools', [])) +
+    (try Inventory.Files('docs/pascal', ['.md']));
+  // Keep the test files from evicting compiler and SDK entries from the bounded stat cache.
+  Prints.LoadStatCache(Layout.Tests);
+  var Names: dict of string to string := try Inventory.Capture(Extra);
+  Prints.LoadStatCache(Layout.State);
+  const Description: Regex.Pattern := Regex.Compile(
+    '([,('#10'][ \t]*Description[ \t]*:=[ \t]*)''[^''\r\n]*'''
+  ).Unwrap();
+  for Name: string in Build.Sources do
+    Names[Name] := Build.Sources[Name];
+    if not S.StartsWith(Name, Commands) or not S.EndsWith(Name, '.fpas') then
+      continue;
+    end if;
+    const Logic: string := '@' + Name;
+    if (Name in Prior) and (Logic in Prior) and (Prior[Name] = Names[Name]) then
+      Names[Logic] := Prior[Logic];
+    else
+      const Source: string := try Storage.Read(Name);
+      Names[Logic] := if 'Description' in Source then
+        Storage.Digest(Regex.Replace(Description, Source, '$1''''', Source.Length()).Unwrap())
+      else
+        Names[Name]
+      end if;
+    end if;
+  end for;
+
+  return Ok(Names);
+end function;
+
+// Save the successful Snapshot only after the caller has rechecked all test inputs.
+public function RecordSuccess(Snapshot: dict of string to string): result of (boolean, string);
+begin
+  const Data: string := Inventory.Encode(Snapshot);
+  discard try Storage.Save(Layout.Tests + 'tested.files', Data);
+  discard try Storage.Save(Layout.Tests + 'tested.sha256', Storage.Digest(Data));
+  discard try Storage.Remove(Layout.Tests + 'full.pending');
+  return Ok(true);
+end function;
+
+end unit;
+

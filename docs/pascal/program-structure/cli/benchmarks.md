@@ -32,7 +32,7 @@ The CPU counter reads occur outside this interval.
 ### Stage 1 self-build
 
 The `self-build` group measures the published compiler. To measure the
-bootstrap step on Linux, run the following commands after `./build.sh bootstrap`.
+bootstrap step on Linux, run the following commands after `./bootstrap.sh`.
 GNU Time reports peak resident memory in KiB and elapsed time in seconds.
 The runtime reports managed heap bytes separately.
 

@@ -1,0 +1,147 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/build/sdk-driver.md)
+
+unit Compiler.Cli.Commands.Sdk.Tests;
+
+uses Std.Console as Console;
+uses Std.Io.Fs as Fs;
+uses Std.Process as Process;
+uses Std.Text.Strings as S;
+
+uses Compiler.Cli.Commands.Sdk.Inputs as Inputs;
+uses Compiler.Cli.Commands.Sdk.Inventory as Inventory;
+uses Compiler.Cli.Commands.Sdk.Layout as Layout;
+uses Compiler.Cli.Commands.Sdk.Processes as Steps;
+uses Compiler.Cli.Commands.Sdk.Selection as Selection;
+uses Compiler.Cli.Commands.Sdk.Storage as Storage;
+uses Compiler.Cli.Commands.Sdk.Suites as Suites;
+uses Compiler.Cli.Commands.Sdk.TestInputs as TestInputs;
+uses Compiler.Cli.Test.Jobs as Jobs;
+
+// SDK checks launch independent compilers and can use more workers than a single project.
+function Workers(): string;
+begin
+  const Cpus: int64 := Jobs.AvailableCpus();
+  return if Cpus >= 16 then
+    '8'
+  elsif Cpus >= 8 then
+    '6'
+  else
+    '4'
+  end if;
+end function;
+
+function RunSuite(Suite: Suites.Suite; UseHost: boolean): result of (boolean, string);
+begin
+  if Suite.CheckOnly then
+    return Steps.Run(
+      'Check ' + Suite.Project,
+      'bin/' + Layout.Exe,
+      ['--progress', 'off', 'check', Suite.Project]
+    );
+  end if;
+  const Runner: string := if UseHost then
+    Layout.Host
+  else
+    'bin/'
+  end if;
+  const Roots: array of string := if UseHost then
+    ['--std-root', 'bin/std', '--runtime-root', 'bin/runtime']
+  else
+    []
+  end if;
+  return Steps.Run(
+    'Test ' + Suite.Project + ' ' + S.Join(Suite.Arguments, ' '), Runner + Layout.Exe, Roots +
+      [
+      '--progress',
+      'off',
+      'test',
+      '--jobs',
+      Workers(),
+      '--timeout-ms',
+      '60000',
+      '--cache-dir',
+      Layout.Tests + 'cache'
+    ] +
+      Suite.Arguments + [Suite.Project]
+  );
+end function;
+
+function Full(UseHost: boolean): result of (boolean, string);
+begin
+  discard try Storage.Save(Layout.Tests + 'full.pending', '1');
+  discard try Steps.Run(
+    'Build native test tools', 'cmake',
+    ['--build', Layout.Tree, '--config', 'Release', '--target', 'fpas-test-tools']
+  );
+  var Options: array of string := [
+    '--test-dir', Layout.Tree, '-C', 'Release', '--output-on-failure', '--no-tests=error'
+  ];
+  if Process.Environment('CTEST_PARALLEL_LEVEL') is Error(_) then
+    Options := Options + ['--parallel', Workers()];
+  end if;
+
+  discard try Steps.Run('Bootstrap C tests', 'ctest', Options);
+  discard try RunSuite(Suites.Suite(Project := 'fpas.workspace', CheckOnly := true), UseHost);
+  return RunSuite(Suites.Suite(Project := 'fpas.workspace'), UseHost);
+end function;
+
+// The inputs and required suites selected before compiling the test runner.
+public type Request = record
+  // Input digests to record only after all selected tests pass.
+  public Snapshot: dict of string to string := [:];
+  // None selects the complete workspace, including the Release self-build.
+  public Plan: option of array of Suites.Suite := None;
+end record;
+
+// Select the checks for Build. AllTests ignores the last successful test run.
+public function Choose(Build: Inputs.Snapshot; AllTests: boolean): result of (Request, string);
+requires Build.Producer <> '';
+begin
+  discard try Storage.Local(Layout.Tests + 'cache/.check');
+  discard try Storage.Prepare(Layout.Tests + 'tested.files');
+  const Before: dict of string to string := try TestInputs.Baseline();
+  const Current: dict of string to string := try TestInputs.Capture(Build, Before);
+  var Plan: option of array of Suites.Suite := None;
+  if not AllTests and not (try Storage.Present(
+    Layout.Tests + 'full.pending',
+    Fs.EntryKind.RegularFile
+  ))
+  then
+    Plan := try Selection.Select(Before, Current);
+  end if;
+
+  return Ok(Request(Snapshot := Current, Plan := Plan));
+end function;
+
+// Run the selected checks in Work against the installed SDK for Build. Return true after all checks pass.
+public function Run(Build: Inputs.Snapshot; Work: Request): result of (boolean, string);
+requires Build.Producer <> '';
+begin
+  const Current: dict of string to string := Work.Snapshot;
+  const UseHost: boolean := Build.Producer = (try Storage.Read(Layout.Host + 'producer'));
+  case Work.Plan of
+    when None:
+      discard try Full(UseHost);
+    when Some(const Focused: array of Suites.Suite):
+      if Focused.Length() = 0 then
+        Console.WriteErrorLn('-- No changed test inputs since the last successful run');
+        return Ok(true);
+      end if;
+
+      for Suite: Suites.Suite in Focused do
+        discard try RunSuite(Suite, UseHost);
+      end for;
+  end case;
+
+  if ((try Inputs.HostKey()) <> Build.HostKey)
+    or (Inventory.Digest(try Inputs.Collect(Build.Guides)) <> Inventory.Digest(Build.Sources))
+    or (Inventory.Digest(try TestInputs.Capture(Build, Current)) <> Inventory.Digest(Current))
+  then
+    return Error('Test inputs changed during this run. Run fpas sdk test again.');
+  end if;
+
+  return TestInputs.RecordSuccess(Current);
+end function;
+
+end unit;
+

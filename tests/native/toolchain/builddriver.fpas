@@ -62,6 +62,49 @@ begin
 end procedure;
 
 @Test.Fact
+procedure IntrinsicImportsKeepTheCompilerDependencySetNarrow();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Home: string := Checkout(Work.Directory);
+  Harness.Write(
+    Home, 'cmake/known.fpas',
+    'uses Std.Process as Process;'#10
+    'uses Std.Execution.Atomics as Atomics;'#10
+    'uses Std.Console.Native as Console;'#10
+    'uses Std.Interop.C as C;'#10
+  );
+  Harness.Write(Home, 'cmake/unknown.fpas', 'uses Std.MissingUnit as Missing;'#10);
+  Harness.Write(
+    Home, 'cmake/build.cmake',
+    'cmake_minimum_required(VERSION 3.20)'#10
+    'set(repository "${CMAKE_CURRENT_SOURCE_DIR}")'#10
+    'include("${CMAKE_CURRENT_LIST_DIR}/build/state.cmake")'#10
+    'include("${CMAKE_CURRENT_LIST_DIR}/build/imports.cmake")'#10
+    'file(RELATIVE_PATH sample "${repository}" "${CMAKE_CURRENT_LIST_DIR}")'#10
+    'fpas_sources(std_files src/fpas/std/*.fpas src/fpas/std/*.fpasm)'#10
+    'foreach(name IN ITEMS known unknown)'#10
+    '  fpas_imports(inputs "${repository}" "${sample}/${name}.fpas")'#10
+    '  if(inputs STREQUAL std_files)'#10
+    '    message("${name}=all")'#10
+    '  else()'#10
+    '    message("${name}=[${inputs}]")'#10
+    '  endif()'#10
+    'endforeach()'#10
+  );
+
+  const Output: string := Run(Home, [], true);
+  Harness.ExpectText(
+    Output, [
+      'known=[',
+      'src/fpas/std/interop/c.fpas',
+      'src/fpas/std/interop/c/libraries.fpas',
+      'unknown=all'
+    ]
+  );
+  Assert.DoesNotContainText('src/fpas/std/math/complex.fpas', Output);
+end procedure;
+
+@Test.Fact
 procedure CleanPreservesUnmanagedFilesAndRejectsADamagedManifest();
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();

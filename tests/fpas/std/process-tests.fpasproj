@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "name": "std-process-tests",
+  "kind": "tests",
+  "outputDir": "../../../build/std-process-tests",
+  "root": "../../..",
+  "namespaces": ["Tests.Fpas.Std.Process"]
+}

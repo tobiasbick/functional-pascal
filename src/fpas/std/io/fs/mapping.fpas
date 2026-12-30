@@ -1,0 +1,472 @@
+// [Documentation](../../../../../docs/pascal/std/io/fs/mapping.md)
+
+unit Std.Io.Fs.Mapping;
+
+uses Std.Io.Fs.Mapping.Host as Host;
+
+// Error returned when opening, reading, writing, or flushing a file mapping.
+public type MappingError = Host.MappingError;
+
+function CheckRange(LogicalLength: int64; Start: int64; Count: int64): boolean;
+begin
+  return (Start >= 0) and (Count >= 0) and (Start <= LogicalLength)
+    and (Count <= LogicalLength - Start);
+end function;
+
+function U32ToI32(Value: uint32): int32;
+begin
+  if Value[31] then
+    return -1 - cast (not Value) as int32;
+  end if;
+
+  return cast Value as int32;
+end function;
+
+function U64ToI64(Value: uint64): int64;
+begin
+  if Value[63] then
+    return -1 - cast (not Value) as int64;
+  end if;
+
+  return cast Value as int64;
+end function;
+
+function ReadBytesChecked(
+  ViewBits: uint64;
+  Adjust: int64;
+  LogicalLength: int64;
+  Start: int64;
+  Count: int64
+): result of (array of uint8, MappingError);
+begin
+  if not CheckRange(LogicalLength, Start, Count) then
+    return Error(MappingError.InvalidRange);
+  end if;
+
+  if Count = 0 then
+    return Ok([]);
+  end if;
+
+  return Ok(Host.ReadBytes(ViewBits, Adjust, Start, Count));
+end function;
+
+function ReadByteChecked(
+  ViewBits: uint64;
+  Adjust: int64;
+  LogicalLength: int64;
+  Index: int64
+): result of (uint8, MappingError);
+begin
+  if not CheckRange(LogicalLength, Index, 1) then
+    return Error(MappingError.InvalidRange);
+  end if;
+
+  return Ok(Host.ReadByte(ViewBits, Adjust, Index));
+end function;
+
+function ReadU16LeChecked(
+  ViewBits: uint64;
+  Adjust: int64;
+  LogicalLength: int64;
+  Index: int64
+): result of (uint16, MappingError);
+begin
+  if not CheckRange(LogicalLength, Index, 2) then
+    return Error(MappingError.InvalidRange);
+  end if;
+
+  const B0: uint16 := cast Host.ReadByte(ViewBits, Adjust, Index) as uint16;
+  const B1: uint16 := cast Host.ReadByte(ViewBits, Adjust, Index + 1) as uint16;
+  return Ok(B0 or (B1 shl 8));
+end function;
+
+function ReadU32LeChecked(
+  ViewBits: uint64;
+  Adjust: int64;
+  LogicalLength: int64;
+  Index: int64
+): result of (uint32, MappingError);
+begin
+  if not CheckRange(LogicalLength, Index, 4) then
+    return Error(MappingError.InvalidRange);
+  end if;
+
+  const B0: uint32 := cast Host.ReadByte(ViewBits, Adjust, Index) as uint32;
+  const B1: uint32 := cast Host.ReadByte(ViewBits, Adjust, Index + 1) as uint32;
+  const B2: uint32 := cast Host.ReadByte(ViewBits, Adjust, Index + 2) as uint32;
+  const B3: uint32 := cast Host.ReadByte(ViewBits, Adjust, Index + 3) as uint32;
+  return Ok(B0 or (B1 shl 8) or (B2 shl 16) or (B3 shl 24));
+end function;
+
+function ReadU64LeChecked(
+  ViewBits: uint64;
+  Adjust: int64;
+  LogicalLength: int64;
+  Index: int64
+): result of (uint64, MappingError);
+begin
+  if not CheckRange(LogicalLength, Index, 8) then
+    return Error(MappingError.InvalidRange);
+  end if;
+
+  var Value: uint64 := 0;
+  for ByteIndex: int64 := 0 to 7 do
+    const Byte: uint64 := cast Host.ReadByte(ViewBits, Adjust, Index + ByteIndex) as uint64;
+    Value := Value or (Byte shl (cast ByteIndex as uint64 * 8));
+  end for;
+
+  return Ok(Value);
+end function;
+
+procedure WriteU32LeUnchecked(ViewBits: uint64; Adjust: int64; Index: int64; Value: uint32);
+begin
+  Host.WriteByte(ViewBits, Adjust, Index, cast (Value and 255) as uint8);
+  Host.WriteByte(ViewBits, Adjust, Index + 1, cast ((Value shr 8) and 255) as uint8);
+  Host.WriteByte(ViewBits, Adjust, Index + 2, cast ((Value shr 16) and 255) as uint8);
+  Host.WriteByte(ViewBits, Adjust, Index + 3, cast ((Value shr 24) and 255) as uint8);
+end procedure;
+
+procedure WriteU64LeUnchecked(ViewBits: uint64; Adjust: int64; Index: int64; Value: uint64);
+begin
+  for ByteIndex: int64 := 0 to 7 do
+    const Byte: uint8 := cast ((Value shr (cast ByteIndex as uint64 * 8)) and 255) as uint8;
+    Host.WriteByte(ViewBits, Adjust, Index + ByteIndex, Byte);
+  end for;
+end procedure;
+
+// Scoped read-only mapping of a regular file byte range.
+// Bind with `using const`. Scope exit unmaps the view before closing the mapping and file handles.
+public type ReadMapping = record
+  ViewBits: uint64 := 0;
+  Adjust: int64 := 0;
+  LogicalLength: int64 := 0;
+  LogicalOffset: int64 := 0;
+  MapHandle: uint64 := 0;
+  FileHandle: uint64 := 0;
+  MapLength: int64 := 0;
+
+  // Return the number of logical bytes exposed by Self.
+  public function Length(Self: ReadMapping): int64;
+  ensures (Size: int64): Size >= 0;
+  begin
+    return Self.LogicalLength;
+  end function;
+
+  // Return the starting byte offset of Self inside the backing file.
+  public function Offset(Self: ReadMapping): int64;
+  ensures (Pos: int64): Pos >= 0;
+  begin
+    return Self.LogicalOffset;
+  end function;
+
+  // Return whether Self owns a live native view. Empty ranges return false.
+  public function HasView(Self: ReadMapping): boolean;
+  ensures (Active: boolean): Active = (Self.LogicalLength > 0);
+  begin
+    return Self.ViewBits <> 0;
+  end function;
+
+  // Copy Count logical bytes starting at Start from Self into a new byte array.
+  public function ReadBytes(
+    Self: ReadMapping;
+    Start: int64;
+    Count: int64
+  ): result of (array of uint8, MappingError);
+  ensures (Outcome: result of (array of uint8, MappingError)): not Outcome.IsOk()
+    or (Outcome.Unwrap().Length() = Count);
+  begin
+    return ReadBytesChecked(Self.ViewBits, Self.Adjust, Self.LogicalLength, Start, Count);
+  end function;
+
+  // Copy all logical bytes exposed by Self into a new byte array.
+  public function ReadAll(Self: ReadMapping): result of (array of uint8, MappingError);
+  ensures (Outcome: result of (array of uint8, MappingError)): not Outcome.IsOk()
+    or (Outcome.Unwrap().Length() = Self.LogicalLength);
+  begin
+    return ReadBytesChecked(Self.ViewBits, Self.Adjust, Self.LogicalLength, 0, Self.LogicalLength);
+  end function;
+
+  // Read the byte at logical Index from Self.
+  public function ReadByte(Self: ReadMapping; Index: int64): result of (uint8, MappingError);
+  begin
+    return ReadByteChecked(Self.ViewBits, Self.Adjust, Self.LogicalLength, Index);
+  end function;
+
+  // Read a little-endian uint16 at logical Index from Self.
+  public function ReadU16Le(Self: ReadMapping; Index: int64): result of (uint16, MappingError);
+  begin
+    return ReadU16LeChecked(Self.ViewBits, Self.Adjust, Self.LogicalLength, Index);
+  end function;
+
+  // Read a little-endian uint32 at logical Index from Self.
+  public function ReadU32Le(Self: ReadMapping; Index: int64): result of (uint32, MappingError);
+  begin
+    return ReadU32LeChecked(Self.ViewBits, Self.Adjust, Self.LogicalLength, Index);
+  end function;
+
+  // Read a little-endian uint64 at logical Index from Self.
+  public function ReadU64Le(Self: ReadMapping; Index: int64): result of (uint64, MappingError);
+  begin
+    return ReadU64LeChecked(Self.ViewBits, Self.Adjust, Self.LogicalLength, Index);
+  end function;
+
+  // Read a little-endian two's complement int32 at logical Index from Self.
+  public function ReadI32Le(Self: ReadMapping; Index: int64): result of (int32, MappingError);
+  begin
+    return Ok(
+      U32ToI32(try ReadU32LeChecked(Self.ViewBits, Self.Adjust, Self.LogicalLength, Index))
+    );
+  end function;
+
+  // Read a little-endian two's complement int64 at logical Index from Self.
+  public function ReadI64Le(Self: ReadMapping; Index: int64): result of (int64, MappingError);
+  begin
+    return Ok(
+      U64ToI64(try ReadU64LeChecked(Self.ViewBits, Self.Adjust, Self.LogicalLength, Index))
+    );
+  end function;
+
+  release procedure Close(Self: ReadMapping);
+  begin
+    Host.Release(Self.ViewBits, Self.MapHandle, Self.FileHandle, Self.MapLength);
+  end procedure;
+end record;
+
+// Scoped writable mapping of a regular file byte range.
+// Bind with `using const`. Call Flush explicitly to synchronize changes; Close does not flush.
+public type WriteMapping = record
+  ViewBits: uint64 := 0;
+  Adjust: int64 := 0;
+  LogicalLength: int64 := 0;
+  LogicalOffset: int64 := 0;
+  MapHandle: uint64 := 0;
+  FileHandle: uint64 := 0;
+  MapLength: int64 := 0;
+
+  // Return the number of logical bytes exposed by Self.
+  public function Length(Self: WriteMapping): int64;
+  ensures (Size: int64): Size >= 0;
+  begin
+    return Self.LogicalLength;
+  end function;
+
+  // Return the starting byte offset of Self inside the backing file.
+  public function Offset(Self: WriteMapping): int64;
+  ensures (Pos: int64): Pos >= 0;
+  begin
+    return Self.LogicalOffset;
+  end function;
+
+  // Return whether Self owns a live native view. Empty ranges return false.
+  public function HasView(Self: WriteMapping): boolean;
+  ensures (Active: boolean): Active = (Self.LogicalLength > 0);
+  begin
+    return Self.ViewBits <> 0;
+  end function;
+
+  // Copy Count logical bytes starting at Start from Self into a new byte array.
+  public function ReadBytes(
+    Self: WriteMapping;
+    Start: int64;
+    Count: int64
+  ): result of (array of uint8, MappingError);
+  ensures (Outcome: result of (array of uint8, MappingError)): not Outcome.IsOk()
+    or (Outcome.Unwrap().Length() = Count);
+  begin
+    return ReadBytesChecked(Self.ViewBits, Self.Adjust, Self.LogicalLength, Start, Count);
+  end function;
+
+  // Copy all logical bytes exposed by Self into a new byte array.
+  public function ReadAll(Self: WriteMapping): result of (array of uint8, MappingError);
+  ensures (Outcome: result of (array of uint8, MappingError)): not Outcome.IsOk()
+    or (Outcome.Unwrap().Length() = Self.LogicalLength);
+  begin
+    return ReadBytesChecked(Self.ViewBits, Self.Adjust, Self.LogicalLength, 0, Self.LogicalLength);
+  end function;
+
+  // Read the byte at logical Index from Self.
+  public function ReadByte(Self: WriteMapping; Index: int64): result of (uint8, MappingError);
+  begin
+    return ReadByteChecked(Self.ViewBits, Self.Adjust, Self.LogicalLength, Index);
+  end function;
+
+  // Read a little-endian uint16 at logical Index from Self.
+  public function ReadU16Le(Self: WriteMapping; Index: int64): result of (uint16, MappingError);
+  begin
+    return ReadU16LeChecked(Self.ViewBits, Self.Adjust, Self.LogicalLength, Index);
+  end function;
+
+  // Read a little-endian uint32 at logical Index from Self.
+  public function ReadU32Le(Self: WriteMapping; Index: int64): result of (uint32, MappingError);
+  begin
+    return ReadU32LeChecked(Self.ViewBits, Self.Adjust, Self.LogicalLength, Index);
+  end function;
+
+  // Read a little-endian uint64 at logical Index from Self.
+  public function ReadU64Le(Self: WriteMapping; Index: int64): result of (uint64, MappingError);
+  begin
+    return ReadU64LeChecked(Self.ViewBits, Self.Adjust, Self.LogicalLength, Index);
+  end function;
+
+  // Read a little-endian two's complement int32 at logical Index from Self.
+  public function ReadI32Le(Self: WriteMapping; Index: int64): result of (int32, MappingError);
+  begin
+    return Ok(
+      U32ToI32(try ReadU32LeChecked(Self.ViewBits, Self.Adjust, Self.LogicalLength, Index))
+    );
+  end function;
+
+  // Read a little-endian two's complement int64 at logical Index from Self.
+  public function ReadI64Le(Self: WriteMapping; Index: int64): result of (int64, MappingError);
+  begin
+    return Ok(
+      U64ToI64(try ReadU64LeChecked(Self.ViewBits, Self.Adjust, Self.LogicalLength, Index))
+    );
+  end function;
+
+  // Copy Data into Self starting at logical offset Start.
+  public function WriteBytes(
+    Self: WriteMapping;
+    Start: int64;
+    Data: array of uint8
+  ): result of (boolean, MappingError);
+  begin
+    if not CheckRange(Self.LogicalLength, Start, Data.Length()) then
+      return Error(MappingError.InvalidRange);
+    end if;
+
+    if Data.Length() = 0 then
+      return Ok(true);
+    end if;
+
+    Host.WriteBytes(Self.ViewBits, Self.Adjust, Start, Data);
+    return Ok(true);
+  end function;
+
+  // Write Value to the byte at logical Index inside Self.
+  public function WriteByte(
+    Self: WriteMapping;
+    Index: int64;
+    Value: uint8
+  ): result of (boolean, MappingError);
+  begin
+    if not CheckRange(Self.LogicalLength, Index, 1) then
+      return Error(MappingError.InvalidRange);
+    end if;
+
+    Host.WriteByte(Self.ViewBits, Self.Adjust, Index, Value);
+    return Ok(true);
+  end function;
+
+  // Write Value as little-endian bytes starting at logical Index inside Self.
+  public function WriteU32Le(
+    Self: WriteMapping;
+    Index: int64;
+    Value: uint32
+  ): result of (boolean, MappingError);
+  begin
+    if not CheckRange(Self.LogicalLength, Index, 4) then
+      return Error(MappingError.InvalidRange);
+    end if;
+
+    WriteU32LeUnchecked(Self.ViewBits, Self.Adjust, Index, Value);
+    return Ok(true);
+  end function;
+
+  // Write Value as little-endian bytes starting at logical Index inside Self.
+  public function WriteU64Le(
+    Self: WriteMapping;
+    Index: int64;
+    Value: uint64
+  ): result of (boolean, MappingError);
+  begin
+    if not CheckRange(Self.LogicalLength, Index, 8) then
+      return Error(MappingError.InvalidRange);
+    end if;
+
+    WriteU64LeUnchecked(Self.ViewBits, Self.Adjust, Index, Value);
+    return Ok(true);
+  end function;
+
+  // Synchronize modified bytes in Self and flush the backing file to storage.
+  public function Flush(Self: WriteMapping): result of (boolean, MappingError);
+  begin
+    return Host.Flush(
+      Self.ViewBits,
+      Self.Adjust,
+      Self.LogicalLength,
+      Self.MapLength,
+      Self.FileHandle
+    );
+  end function;
+
+  release procedure Close(Self: WriteMapping);
+  begin
+    Host.Release(Self.ViewBits, Self.MapHandle, Self.FileHandle, Self.MapLength);
+  end procedure;
+end record;
+
+function WrapRead(Raw: Host.RawView): ReadMapping;
+begin
+  return ReadMapping(
+    ViewBits := Raw.ViewBits,
+    Adjust := Raw.Adjust,
+    LogicalLength := Raw.LogicalLength,
+    LogicalOffset := Raw.LogicalOffset,
+    MapHandle := Raw.MapHandle,
+    FileHandle := Raw.FileHandle,
+    MapLength := Raw.MapLength
+  );
+end function;
+
+function WrapWrite(Raw: Host.RawView): WriteMapping;
+begin
+  return WriteMapping(
+    ViewBits := Raw.ViewBits,
+    Adjust := Raw.Adjust,
+    LogicalLength := Raw.LogicalLength,
+    LogicalOffset := Raw.LogicalOffset,
+    MapHandle := Raw.MapHandle,
+    FileHandle := Raw.FileHandle,
+    MapLength := Raw.MapLength
+  );
+end function;
+
+// Open the entire regular file at Path for read-only mapping.
+// Bind the returned mapping with `using const`.
+public function OpenRead(Path: string): result of (ReadMapping, MappingError);
+begin
+  return Ok(WrapRead(try Host.Open(Path, false, 0, 0, true)));
+end function;
+
+// Open the logical range [Offset, Offset + Length) of the regular file at Path for read-only mapping.
+// An empty range (Length = 0) succeeds without creating a native view.
+public function OpenReadRange(
+  Path: string;
+  Offset: int64;
+  Length: int64
+): result of (ReadMapping, MappingError);
+begin
+  return Ok(WrapRead(try Host.Open(Path, false, Offset, Length, false)));
+end function;
+
+// Open the entire regular file at Path for exclusive writable mapping.
+// Bind the returned mapping with `using const`. Call Flush explicitly to persist writes.
+public function OpenWrite(Path: string): result of (WriteMapping, MappingError);
+begin
+  return Ok(WrapWrite(try Host.Open(Path, true, 0, 0, true)));
+end function;
+
+// Open the logical range [Offset, Offset + Length) of the regular file at Path for exclusive writable mapping.
+// An empty range (Length = 0) succeeds without creating a native view.
+public function OpenWriteRange(
+  Path: string;
+  Offset: int64;
+  Length: int64
+): result of (WriteMapping, MappingError);
+begin
+  return Ok(WrapWrite(try Host.Open(Path, true, Offset, Length, false)));
+end function;
+
+end unit;
+

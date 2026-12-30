@@ -83,8 +83,12 @@ Build and run the [standard library examples](../../../examples/std/README.md). 
 | [Std.Encoding.Yaml](encoding/yaml.md) | Parse and write a strict single-document YAML 1.2 subset |
 | [Std.Execution.Actors](execution/actors.md) | Isolate mutable state in scoped stackless actors |
 | [Std.Execution.Atomics](execution/atomics.md) | Share integer cells across workers and FPASM kernels |
+| [Std.Execution.Barrier](execution/barrier.md) | Coordinate tasks with one-shot latches and cyclic barriers |
 | [Std.Execution.Dispatchers](execution/dispatchers.md) | Run bound actors on an application-controlled thread |
 | [Std.Execution.Mailboxes](execution/mailboxes.md) | Pass values between tasks through bounded queues |
+| [Std.Execution.Mutex](execution/mutex.md) | Provide FIFO, non-reentrant mutual exclusion with scoped guards |
+| [Std.Execution.Semaphore](execution/semaphore.md) | Bound concurrent access with FIFO counting semaphores |
+| [Std.Execution.SingleFlight](execution/singleflight.md) | Deduplicate concurrent keyed calls across tasks |
 | [Std.Execution.Tasks](execution/tasks.md) | Start, cancel, and join tasks in a scope |
 | [Std.Execution.Threads](execution/threads.md) | Run scoped work on explicit OS threads |
 | [Std.Execution.Timers](execution/timers.md) | Wait for elapsed time or defer a cancellable timer |
@@ -109,6 +113,7 @@ Build and run the [standard library examples](../../../examples/std/README.md). 
 | [Std.Io.Fs](io/fs.md) | Filesystem metadata and the common I/O error type |
 | [Std.Io.Fs.File](io/fs/file.md) | Read, write, copy, move, and delete files |
 | [Std.Io.Fs.Link](io/fs/link.md) | Read symbolic links and create symbolic or hard links |
+| [Std.Io.Fs.Mapping](io/fs/mapping.md) | Map regular file byte ranges into scoped read-only or writable owners |
 | [Std.Io.Fs.Directory](io/fs/directory.md) | Traverse, filter, copy, rename, and delete directory trees |
 | [Std.Io.Fs.Path](io/fs/path.md) | Manipulate POSIX and Windows paths and resolve native paths |
 | [Std.Io.Fs.Resolve](io/fs/resolve.md) | Resolve destinations that do not yet exist |
@@ -133,6 +138,7 @@ Build and run the [standard library examples](../../../examples/std/README.md). 
 | [Std.Math.Statistics.Distributions](math/statistics/distributions.md) | Uniform, normal, and binomial distributions with direct tail evaluation and seeded sampling |
 | [Std.Math.Transforms](math/transforms.md) | Exact direct DFTs and radix-2 FFTs over split-component complex buffers |
 | [Std.Memory](memory.md) | Weak references that do not keep their targets alive |
+| [Std.Memory.Shared](memory/shared.md) | Share bounded, user-scoped memory regions across processes |
 | [Std.Net.Dns](net/dns.md) | Resolve host names to IP addresses with the system resolver |
 | [Std.Net.Http](net/http.md) | Send HTTP and HTTPS requests with bounded buffering or streaming |
 | [Std.Net.Http.Multipart](net/http/multipart.md) | Stream form fields and files |
@@ -155,6 +161,8 @@ Build and run the [standard library examples](../../../examples/std/README.md). 
 | [Std.Process](process.md) | Arguments, environment variables, platform, executable path, and exit status |
 | [Std.Process.Child](process/child.md) | Start, stop, observe, and collect child processes |
 | [Std.Process.CommandLine](process/commandline.md) | Command-line parsing and generated help |
+| [Std.Process.Directories](process/directories.md) | Look up standard user and temporary directory paths |
+| [Std.Process.EnvironmentVariables](process/environmentvariables.md) | Capture a sorted, read-only snapshot of process environment variables |
 | [Std.Process.Signals](process/signals.md) | Subscribe to the current process's termination requests |
 | [Std.Reflection](reflection.md) | Type and member descriptors, annotation policies and lookup |
 | [Std.Signal](signal.md) | Sample layouts, windows, spectral metrics, linear convolution, and streaming FIR and biquad filters |

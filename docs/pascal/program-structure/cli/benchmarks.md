@@ -174,6 +174,7 @@ See the [scientific computing benchmarks](benchmark-science.md) for paired relea
 | `net` | [net.fpasproj](../../../../benchmarks/std/net/net.fpasproj), [net.fpas](../../../../benchmarks/std/net/net.fpas) | Parse, resolve, format and percent-encode URIs. Parse short and long SSE events and multipart forms offline. |
 | `game` | [game.fpasproj](../../../../benchmarks/std/game/game.fpasproj), [game.fpas](../../../../benchmarks/std/game/game.fpas) | Split `game-nav` (128×128 multi-region), `game-physics` (32 bodies), `game-scene` (2,048 sprites), and `game-ui` (6 windows) |
 | `io` | [io.fpasproj](../../../../benchmarks/std/io/io.fpasproj), [io.fpas](../../../../benchmarks/std/io/io.fpas) | Exercise `Path` normalization, temp `File` writes, and `Streams.ReadLine` without named pipes |
+| `system` | [system.fpasproj](../../../../benchmarks/std/system/system.fpasproj), [system.fpas](../../../../benchmarks/std/system/system.fpas) | Compare `Std.Io.Fs.Mapping` and `FileChannel.ReadAt` on 4 KiB and 4 MiB files, measure contention and wakeups across `Mutex`, `Semaphore`, `Barrier`, and `WaitAny`, record idle timeout CPU use, and measure `Std.Memory.Shared` 4 KiB turn throughput |
 | `gui` | [gui.fpasproj](../../../../benchmarks/std/ui/gui/gui.fpasproj), [gui.fpas](../../../../benchmarks/std/ui/gui/gui.fpas) | Transform nested `Std.Ui.Gui.Views.View` trees with `Std.Ui.Gui.Mapping.MapView` |
 
 Standalone workloads print one `checksum=<N>` line. The runner verifies that warmup,
@@ -221,6 +222,15 @@ Pass `--summary` to run all ten cases in-process with `Std.Time.MonotonicNanosec
 Pass `--summary` to run all 18 cases in-process with `Std.Time.MonotonicNanoseconds` and print median, MAD, min, and max timings via `Std.Diagnostics.Benchmark.SummarizeTimings`.
 `game` runs pathfinding across two obstacles, steps a physics body, and prepares 128 sprites per round.
 `io` normalizes paths and reads 64-line temporary files through `Streams.ReadLine`.
+`system` splits host storage, synchronization, and shared-memory measurements across ten cases:
+`map-read-4k` and `pos-read-4k` (4 KiB file via `Std.Io.Fs.Mapping.OpenRead` vs `FileChannel.ReadAt`),
+`map-read-4m` and `pos-read-4m` (4 MiB file via `Std.Io.Fs.Mapping.OpenRead` vs `FileChannel.ReadAt`),
+`mutex-contend` and `sem-contend` (four workers under `Tasks.Run`),
+`barrier-cycle` (cyclic four-party barrier generations),
+`waitany-wake` (`Tasks.WaitAny` fast path, wakeup latency, and registration cleanup),
+`sync-idle-cpu` (`Mutex.LockWithin` and `Semaphore.AcquireWithin` timeouts with process CPU time from `Benchmarks.Shared.Metrics.ProcessTime`),
+and `shm-turn` (single-process `Std.Memory.Shared` 4 KiB turn throughput with explicit unlink and close).
+Pass `--summary` to run all ten cases in-process with `Std.Time.MonotonicNanoseconds` and print median, MAD, min, and max timings via `Std.Diagnostics.Benchmark.SummarizeTimings`, plus `cpu_ms` and `wall_ms` for `sync-idle-cpu`.
 `gui` maps messages across a nested view tree without opening a window.
 The pipe test includes writer startup in elapsed time. Only the reader process records memory use.
 It transfers 68 KiB in quick mode and 1 MiB in normal mode. Both sizes require multiple reads.

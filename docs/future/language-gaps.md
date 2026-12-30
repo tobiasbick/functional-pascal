@@ -88,4 +88,30 @@ Open work:
 - Mark `Std.Text.Utf8.Decode` as `pure` once its contract and implementation qualify.
 - Decide whether `pure` functions may accept `var` parameters that are exclusively mutated through caller-owned local copies.
 
+## Phase 6 concurrency and system API constraints
+
+Six compiler and standard-library constraints shaped the Phase 6 concurrency and system units:
+
+- **`escaping` callable placement**: FPAS rejects `escaping` inside `array of escaping function(...)` and on function return types.
+  This constrains `Tasks.Race` ([tasks.fpas](../../src/fpas/std/execution/tasks.fpas)) and prevents a leader timeout overload for `SingleFlight.CallWithin` ([singleflight.fpas](../../src/fpas/std/execution/singleflight.fpas)).
+- **Generic type aliases**: FPAS rejects parameterized type aliases (`FP3000`), such as `type RaceOutcome of (A, E) ... = Combinators.RaceOutcome of (A, E);`.
+  `Std.Execution.Tasks` redeclares `RaceOutcome` publicly and maps from `Combinators.RaceWinner`.
+- **Parameter shadowing of top-level routines**: FPAS rejects top-level parameter names that shadow same-unit top-level routine names (`FP3001`).
+  `Shared.Region` ([shared.fpas](../../src/fpas/std/memory/shared.fpas)) exposes `Capacity` and `Name` as instance methods instead of top-level functions.
+- **Generic `error` types**: FPAS does not support generic `error` declarations.
+  `Std.Execution.SingleFlight` returns the generic `Outcome of (T, E)` enum instead of a generic `error` type.
+- **No bulk native-to-array copy primitive**: `Std` and `Std.Interop.C` have no `array.FromPointer` or `C.CopyInto` operation for packed `array of uint8`.
+  `Std.Io.Fs.Mapping.Host.ReadBytes` ([host.fpas](../../src/fpas/std/io/fs/mapping/host.fpas)) uses `array.Generate` instead, which avoids zero-fill in `--release` (`map-read-4m` is `125.654 ms` vs `75.919 ms` for `pos-read-4m` on Windows, `104.033 ms` vs `26.815 ms` on Linux) but does not inline the callback in debug builds.
+- **Intrinsic `Std.Process.Environment` routine name collision**: `Std.Process` is a compiler intrinsic unit whose `Environment(Name)` routine occupies `fpas doc Std.Process.Environment`.
+  The Phase 6.1 read-only snapshot unit therefore uses the distinct name [`Std.Process.EnvironmentVariables`](../pascal/std/process/environmentvariables.md).
+
+Open work:
+
+- Allow `escaping` inside callable array element types and function return types.
+- Support generic type aliases, or document redeclaration as the canonical pattern.
+- Decide whether parameter names should be scoped separately from same-unit top-level routine names.
+- Decide whether `error` types should support type parameters.
+- Add a checked bulk native-memory copy into a newly allocated packed `array of uint8`.
+- Keep child unit names disjoint from intrinsic routine names inside `Std.Process`, or qualify doc lookup separately for units and routines.
+
 [Future work](README.md)

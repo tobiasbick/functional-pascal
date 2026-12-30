@@ -11,8 +11,34 @@ and waits for cleanup before it returns.
 | `Cancel(Task)` | Request cancellation and return before the task finishes its cleanup. |
 | `Poll(Task)` | Return the `Status` of the task without waiting. |
 | `Join(Task)` | Wait until the task stops. Return `Some` with its outcome, or `None` after cancellation. |
+| `WaitAny(Sources, TimeoutMs)` | Wait for the first ready `WaitSource` under one shared deadline. |
+| `Race(Scope, Work)` | Start all functions in `Work`, return the first finished outcome, and cancel and join siblings. |
 
 `Status` is `Pending`, `Running`, `Finished(Outcome)`, or `Cancelled`.
+`WaitOutcome` is `Ready(Index)`, `TimedOut`, or `Empty`.
+`RaceOutcome` is `Finished(Index, Outcome)`, `AllCancelled`, or `Empty`.
+
+## Combinators
+
+### `WaitAny`
+
+Pass an array of `WaitSource` records and a timeout in milliseconds on the monotonic clock.
+Each `WaitSource` provides `PollReady`, `Register(Notify, Token)`, and an idempotent `Unregister(Token)`.
+
+- `WaitAny` checks all sources in ascending index order before registering.
+- If multiple sources are ready together, the lowest index wins.
+- `WaitAny` removes every registration before returning, including on timeout or task cancellation.
+- An empty array returns `WaitOutcome.Empty`.
+
+### `Race`
+
+Pass a live `Tasks.Scope` and an array of zero-argument functions returning `result of (A, E)`.
+
+- `Race` starts every task in `Tasks` and waits for the first `Status.Finished` outcome (`Ok` or `Error`).
+- If multiple tasks finish together, the lowest index wins.
+- Before returning, `Race` requests cancellation of all siblings and joins every started task.
+- If every task cancels before returning an outcome, `Race` returns `RaceOutcome.AllCancelled`.
+- An empty array returns `RaceOutcome.Empty`.
 
 ## Independent scopes
 
@@ -168,6 +194,11 @@ checks that a child blocked in C leaves other children runnable. It checks
 thread identities for nested task scopes and batches when the CPU budget
 permits parallel execution.
 
-Source [Std.Execution.Tasks](../../../../src/fpas/std/execution/tasks.fpas).
+The [combinator tests](../../../../tests/fpas/std/execution/sync/combinators.fpas)
+cover `WaitAny` tie rules, shared deadlines, registration cleanup, and `Race`
+success, expected error, pending sibling cancellation, and simultaneous completion.
+
+Source [Std.Execution.Tasks](../../../../src/fpas/std/execution/tasks.fpas) and
+[Std.Execution.Tasks.Combinators](../../../../src/fpas/std/execution/tasks/combinators.fpas).
 [Native task scopes](../../program-structure/runtime/native-execution.md#native-task-scopes)
 describe the runtime.

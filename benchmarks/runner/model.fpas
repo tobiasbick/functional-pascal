@@ -68,6 +68,7 @@ public const Groups: array of string := [
   'io',
   'io-workers',
   'lines',
+  'system',
   'gui'
 ];
 
@@ -449,6 +450,19 @@ begin
     return ['binary-reader', 'encoding-hex', 'encoding-base32', 'uuid'];
   elsif Name = 'diagnostics' then
     return ['diagnostics-log-disabled', 'diagnostics-log-enabled', 'diagnostics-trace-spans'];
+  elsif Name = 'system' then
+    return [
+      'map-read-4k',
+      'pos-read-4k',
+      'map-read-4m',
+      'pos-read-4m',
+      'mutex-contend',
+      'sem-contend',
+      'barrier-cycle',
+      'waitany-wake',
+      'sync-idle-cpu',
+      'shm-turn'
+    ];
   elsif Name = 'formats' then
     return [
       'formats-csv-parse',

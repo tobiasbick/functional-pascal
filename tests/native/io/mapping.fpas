@@ -1,0 +1,259 @@
+// [Documentation](../../../docs/pascal/std/io/fs/mapping.md)
+
+unit Tests.Native.Io.Mapping;
+
+uses Std.Io.Fs.File as File;
+uses Std.Io.Fs.Mapping as Mapping;
+uses Std.Process.Child as Child;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+function PatternByte(Index: int64): uint8;
+begin
+  return cast ((Index * 37 + 13) mod 251) as uint8;
+end function;
+
+function MakePattern(Count: int64): array of uint8;
+begin
+  return array.Generate(Count, PatternByte);
+end function;
+
+@Test.Fact
+procedure EmptyRangeHasNoView();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const EmptyPath: string := Harness.Join(Work.Directory, 'empty.bin');
+  discard File.WriteBytes(EmptyPath, []).Unwrap();
+
+  using const Whole: Mapping.ReadMapping := Mapping.OpenRead(EmptyPath).Unwrap();
+  Assert.Equal(cast 0 as int64, Whole.Length());
+  Assert.Equal(cast 0 as int64, Whole.Offset());
+  Assert.IsFalse(Whole.HasView());
+  Assert.Equal(0, Whole.ReadAll().Unwrap().Length());
+  Assert.Equal(0, Whole.ReadBytes(0, 0).Unwrap().Length());
+  Assert.IsTrue(Whole.ReadByte(0) is Error(Mapping.MappingError.InvalidRange));
+  Assert.IsTrue(Whole.ReadBytes(0, 1) is Error(Mapping.MappingError.InvalidRange));
+
+  const DataPath: string := Harness.Join(Work.Directory, 'data.bin');
+  discard File.WriteBytes(DataPath, [1, 2, 3, 4]).Unwrap();
+  begin
+    using const Slice: Mapping.ReadMapping := Mapping.OpenReadRange(DataPath, 4, 0).Unwrap();
+    Assert.Equal(cast 0 as int64, Slice.Length());
+    Assert.Equal(cast 4 as int64, Slice.Offset());
+    Assert.IsFalse(Slice.HasView());
+    Assert.Equal(0, Slice.ReadAll().Unwrap().Length());
+    Assert.IsTrue(Slice.ReadByte(0) is Error(Mapping.MappingError.InvalidRange));
+#if target.os = 'windows'
+    Assert.IsTrue(Mapping.OpenWriteRange(DataPath, 2, 0) is Error(Mapping.MappingError.Busy));
+#endif
+  end;
+
+  using const WriteEmpty: Mapping.WriteMapping := Mapping.OpenWriteRange(DataPath, 2, 0).Unwrap();
+  Assert.IsFalse(WriteEmpty.HasView());
+  Assert.IsTrue(WriteEmpty.WriteBytes(0, []).Unwrap());
+  Assert.IsTrue(WriteEmpty.WriteByte(0, 9) is Error(Mapping.MappingError.InvalidRange));
+  Assert.IsTrue(WriteEmpty.Flush().Unwrap());
+end procedure;
+
+@Test.Fact
+procedure MisalignedRangeCrossingGranularityAndScalarReads();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Path: string := Harness.Join(Work.Directory, 'large.bin');
+  const TotalSize: int64 := 210000;
+  var Data: array of uint8 := MakePattern(TotalSize);
+
+  const Offset: int64 := 65539;
+  const Length: int64 := 130000;
+
+  // Stamp known little-endian scalars at the start of the logical slice.
+  // U16Le = $3412
+  Data[Offset] := cast $12 as uint8;
+  Data[Offset + 1] := cast $34 as uint8;
+  // U32Le = $89abcdef (negative when read as I32Le: -1985229329)
+  Data[Offset + 2] := cast $ef as uint8;
+  Data[Offset + 3] := cast $cd as uint8;
+  Data[Offset + 4] := cast $ab as uint8;
+  Data[Offset + 5] := cast $89 as uint8;
+  // U64Le = $8000000000000001 (negative when read as I64Le: -9223372036854775807)
+  Data[Offset + 6] := cast $01 as uint8;
+  Data[Offset + 7] := cast $00 as uint8;
+  Data[Offset + 8] := cast $00 as uint8;
+  Data[Offset + 9] := cast $00 as uint8;
+  Data[Offset + 10] := cast $00 as uint8;
+  Data[Offset + 11] := cast $00 as uint8;
+  Data[Offset + 12] := cast $00 as uint8;
+  Data[Offset + 13] := cast $80 as uint8;
+  // Sentinel just before and just after the logical slice.
+  Data[Offset - 1] := cast $aa as uint8;
+  Data[Offset + Length] := cast $bb as uint8;
+  discard File.WriteBytes(Path, Data).Unwrap();
+
+  using const View: Mapping.ReadMapping := Mapping.OpenReadRange(Path, Offset, Length).Unwrap();
+  Assert.IsTrue(View.HasView());
+  Assert.Equal(Offset, View.Offset());
+  Assert.Equal(Length, View.Length());
+
+  Assert.Equal(cast $3412 as uint16, View.ReadU16Le(0).Unwrap());
+  Assert.Equal(cast $89abcdef as uint32, View.ReadU32Le(2).Unwrap());
+  Assert.Equal(cast -1985229329 as int32, View.ReadI32Le(2).Unwrap());
+  Assert.Equal(cast $8000000000000001 as uint64, View.ReadU64Le(6).Unwrap());
+  Assert.Equal(cast -9223372036854775807 as int64, View.ReadI64Le(6).Unwrap());
+
+  const All: array of uint8 := View.ReadAll().Unwrap();
+  Assert.Equal(Length, All.Length());
+  Assert.Equal(Data[Offset], All[0]);
+  Assert.Equal(Data[Offset + 65535], All[65535]);
+  Assert.Equal(Data[Offset + Length - 1], All[Length - 1]);
+
+  // Verify the slice stops cleanly at the end and does not expose sentinel $bb.
+  Assert.Equal(Data[Offset + Length - 1], View.ReadByte(Length - 1).Unwrap());
+  Assert.IsTrue(View.ReadByte(Length) is Error(Mapping.MappingError.InvalidRange));
+  Assert.IsTrue(View.ReadU16Le(Length - 1) is Error(Mapping.MappingError.InvalidRange));
+  Assert.IsTrue(View.ReadU32Le(Length - 3) is Error(Mapping.MappingError.InvalidRange));
+  Assert.IsTrue(View.ReadU64Le(Length - 7) is Error(Mapping.MappingError.InvalidRange));
+  Assert.Equal(Data[Offset + 65530..Offset + 65545], View.ReadBytes(65530, 16).Unwrap());
+end procedure;
+
+@Test.Fact
+procedure RejectsInvalidPathsRangesAndNonRegularFiles();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Path: string := Harness.Join(Work.Directory, 'sample.bin');
+  discard File.WriteBytes(Path, [10, 20, 30, 40, 50]).Unwrap();
+
+  Assert.IsTrue(Mapping.OpenRead('') is Error(Mapping.MappingError.InvalidPath));
+  Assert.IsTrue(Mapping.OpenRead('bad' + #0 + 'path') is Error(Mapping.MappingError.InvalidPath));
+  Assert.IsTrue(
+    Mapping.OpenRead(
+      Harness.Join(Work.Directory, 'missing.bin')
+    ) is Error(Mapping.MappingError.NotFound)
+  );
+  Assert.IsTrue(Mapping.OpenRead(Work.Directory) is Error(Mapping.MappingError.NotRegularFile));
+  Assert.IsTrue(Mapping.OpenWrite(Work.Directory) is Error(Mapping.MappingError.NotRegularFile));
+
+  Assert.IsTrue(Mapping.OpenReadRange(Path, -1, 1) is Error(Mapping.MappingError.InvalidRange));
+  Assert.IsTrue(Mapping.OpenReadRange(Path, 0, -1) is Error(Mapping.MappingError.InvalidRange));
+  Assert.IsTrue(Mapping.OpenReadRange(Path, 6, 0) is Error(Mapping.MappingError.InvalidRange));
+  Assert.IsTrue(Mapping.OpenReadRange(Path, 3, 3) is Error(Mapping.MappingError.InvalidRange));
+  Assert.IsTrue(
+    Mapping.OpenReadRange(Path, 9223372036854775807, 1) is Error(Mapping.MappingError.InvalidRange)
+  );
+  Assert.IsTrue(
+    Mapping.OpenReadRange(Path, 1, 9223372036854775807) is Error(Mapping.MappingError.InvalidRange)
+  );
+
+  using const View: Mapping.ReadMapping := Mapping.OpenRead(Path).Unwrap();
+  Assert.IsTrue(View.ReadBytes(-1, 1) is Error(Mapping.MappingError.InvalidRange));
+  Assert.IsTrue(View.ReadBytes(0, -1) is Error(Mapping.MappingError.InvalidRange));
+  Assert.IsTrue(View.ReadBytes(3, 3) is Error(Mapping.MappingError.InvalidRange));
+  Assert.IsTrue(
+    View.ReadBytes(2, 9223372036854775807) is Error(Mapping.MappingError.InvalidRange)
+  );
+end procedure;
+
+@Test.Fact
+procedure WriteFlushAndExclusiveContention();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Path: string := Harness.Join(Work.Directory, 'writable.bin');
+  const Initial: array of uint8 := array.CreateFilled(70000, cast $11 as uint8);
+  discard File.WriteBytes(Path, Initial).Unwrap();
+
+  begin
+    using const Writer: Mapping.WriteMapping := Mapping.OpenWriteRange(Path, 65537, 64).Unwrap();
+    Assert.IsTrue(Writer.HasView());
+    Assert.IsTrue(Writer.WriteByte(0, cast $42 as uint8).Unwrap());
+    Assert.IsTrue(Writer.WriteBytes(1, [cast $de as uint8, $ad, $be, $ef]).Unwrap());
+    Assert.IsTrue(Writer.WriteU32Le(8, cast $12345678 as uint32).Unwrap());
+    Assert.IsTrue(Writer.WriteU64Le(16, cast $0102030405060708 as uint64).Unwrap());
+    Assert.IsTrue(
+      Writer.WriteBytes(60, [1, 2, 3, 4, 5]) is Error(Mapping.MappingError.InvalidRange)
+    );
+    Assert.IsTrue(Writer.WriteU32Le(61, 0) is Error(Mapping.MappingError.InvalidRange));
+    Assert.IsTrue(Writer.WriteU64Le(57, 0) is Error(Mapping.MappingError.InvalidRange));
+
+    Assert.Equal(cast $42 as uint8, Writer.ReadByte(0).Unwrap());
+    Assert.Equal(cast $12345678 as uint32, Writer.ReadU32Le(8).Unwrap());
+    Assert.Equal(cast $0102030405060708 as uint64, Writer.ReadU64Le(16).Unwrap());
+
+    // A second exclusive writer must fail with Busy on both Windows and Linux.
+    Assert.IsTrue(Mapping.OpenWrite(Path) is Error(Mapping.MappingError.Busy));
+    Assert.IsTrue(Mapping.OpenWriteRange(Path, 0, 16) is Error(Mapping.MappingError.Busy));
+#if target.os = 'windows'
+    // Windows dwShareMode = 0 also blocks concurrent readers.
+    Assert.IsTrue(Mapping.OpenRead(Path) is Error(Mapping.MappingError.Busy));
+#endif
+    Assert.IsTrue(Writer.Flush().Unwrap());
+  end;
+
+  const Updated: array of uint8 := File.ReadBytes(Path).Unwrap();
+  Assert.Equal(cast $11 as uint8, Updated[65536]);
+  Assert.Equal(cast $42 as uint8, Updated[65537]);
+  Assert.Equal(cast $de as uint8, Updated[65538]);
+  Assert.Equal(cast $ef as uint8, Updated[65541]);
+  Assert.Equal(cast $78 as uint8, Updated[65545]);
+  Assert.Equal(cast $12 as uint8, Updated[65548]);
+  Assert.Equal(cast $08 as uint8, Updated[65553]);
+  Assert.Equal(cast $01 as uint8, Updated[65560]);
+  Assert.Equal(cast $11 as uint8, Updated[65537 + 64]);
+end procedure;
+
+@Test.Fact
+procedure ReadMappingAndChildProcessBehavior();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Path: string := Harness.Join(Work.Directory, 'shared.bin');
+  discard File.WriteBytes(Path, MakePattern(128)).Unwrap();
+
+#if target.os = 'windows'
+  begin
+    using const Reader: Mapping.ReadMapping := Mapping.OpenRead(Path).Unwrap();
+    using const Reader2: Mapping.ReadMapping := Mapping.OpenRead(Path).Unwrap();
+    Assert.Equal(Reader.ReadAll().Unwrap(), Reader2.ReadAll().Unwrap());
+
+    // A child process must not be able to open the file for truncation/write while ReadMapping is live.
+    const Script: string := 'try { $s = [System.IO.File]::Open(''' + Path +
+      ''', [System.IO.FileMode]::Open, [System.IO.FileAccess]::Write); $s.Close(); exit 0 } ' +
+      'catch { exit 42 }';
+    const Completed: Child.RunOutput := Child.Run(
+      'powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-Command', Script],
+      Child.RunLimits()
+    ).Unwrap();
+    Assert.Equal(Child.ExitStatus.Exited(42), Completed.Status);
+  end;
+
+  // After ReadMapping closes, another process can open the file for writing again.
+  const AfterScript: string := 'try { $s = [System.IO.File]::Open(''' + Path +
+    ''', [System.IO.FileMode]::Open, [System.IO.FileAccess]::Write); $s.Close(); exit 0 } ' +
+    'catch { exit 42 }';
+  const After: Child.RunOutput := Child.Run(
+    'powershell.exe',
+    ['-NoProfile', '-NonInteractive', '-Command', AfterScript],
+    Child.RunLimits()
+  ).Unwrap();
+  Assert.Equal(Child.ExitStatus.Exited(0), After.Status);
+#else
+  begin
+    using const Writer: Mapping.WriteMapping := Mapping.OpenWrite(Path).Unwrap();
+    Assert.IsTrue(Writer.WriteBytes(0, [cast $ca as uint8, $fe, $ba, $be]).Unwrap());
+    Assert.IsTrue(Writer.Flush().Unwrap());
+
+    // A separate child process must observe the flushed bytes immediately.
+    const Script: string := 'od -An -tx1 -N4 -- "$1" | tr -d " \n"';
+    const Completed: Child.RunOutput := Child.Run(
+      '/bin/sh',
+      ['-c', Script, 'sh', Path],
+      Child.RunLimits()
+    ).Unwrap();
+    Assert.Equal(Child.ExitStatus.Exited(0), Completed.Status);
+    Assert.Equal('cafebabe'.ToUtf8Bytes(), Completed.Stdout);
+  end;
+#endif
+end procedure;
+
+end unit;
+

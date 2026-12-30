@@ -1,0 +1,393 @@
+// [Documentation](../../../docs/pascal/std/process/directories.md#sources-and-tests)
+
+unit Tests.Native.System.System;
+
+uses Std.Io.Fs.Directory as Dir;
+uses Std.Process.Child as Child;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Text.Strings as Strings;
+uses Std.Text.Utf8 as Utf8;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+uses Tests.Native.Toolchain.SdkFixture as Fixture;
+uses Tests.Native.Window.Contracts as Fixtures;
+
+function RunBinary(WorkDir: string; Exe: string): Harness.Execution;
+begin
+  const Result: Child.RunOutput := Child.RunWithOptions(
+    Harness.Join(WorkDir, Exe),
+    [],
+    Child.StartOptions(WorkingDirectory := WorkDir),
+    Child.RunLimits(TimeoutMs := 30000)
+  ).Unwrap();
+  const Out: string := Utf8.Decode(Result.Stdout).Unwrap();
+  const Err: string := Utf8.Decode(Result.Stderr).Unwrap();
+  if Result.Status <> Child.ExitStatus.Exited(0) then
+    Assert.Fail($"Unexpected exit status for {Exe}: stdout={Out} stderr={Err}");
+  end if;
+
+  Assert.Equal('', Err);
+  return Harness.Execution(Output := Out, Diagnostic := Err);
+end function;
+
+@Test.Fact
+@Test.TimeLimit(120000)
+procedure RejectsInternalPhase6UnitImports();
+begin
+  Harness.RejectSource(
+    'program BadDirectoriesHostImport;'#10
+    'uses Std.Process.Directories.Host as Host;'#10
+    'begin'#10
+    '  discard Host.Resolve(default);'#10
+    'end;'#10
+    'end program;'#10,
+    ['FP3002', 'internal to the FPAS standard library']
+  );
+
+  Harness.RejectSource(
+    'program BadDirectoriesSelectImport;'#10
+    'uses Std.Process.Directories.Select as Select;'#10
+    'begin'#10
+    '  discard Select.SelectLinux(Select.Purpose.Home, Select.LinuxInputs());'#10
+    'end;'#10
+    'end program;'#10,
+    ['FP3002', 'internal to the FPAS standard library']
+  );
+
+  Harness.RejectSource(
+    'program BadMappingHostImport;'#10
+    'uses Std.Io.Fs.Mapping.Host as Host;'#10
+    'begin'#10
+    '  discard Host.Open(''missing'', false, 0, 0, true);'#10
+    'end;'#10
+    'end program;'#10,
+    ['FP3002', 'internal to the FPAS standard library']
+  );
+
+  Harness.RejectSource(
+    'program BadSharedHostImport;'#10
+    'uses Std.Memory.Shared.Host as Host;'#10
+    'begin'#10
+    '  discard Host.CurrentPid();'#10
+    'end;'#10
+    'end program;'#10,
+    ['FP3002', 'internal to the FPAS standard library']
+  );
+
+  Harness.RejectSource(
+    'program BadSharedLayoutImport;'#10
+    'uses Std.Memory.Shared.Layout as Layout;'#10
+    'begin'#10
+    '  discard Layout.IsValidName(''demo'');'#10
+    'end;'#10
+    'end program;'#10,
+    ['FP3002', 'internal to the FPAS standard library']
+  );
+
+  Harness.RejectSource(
+    'program BadTasksCombinatorsImport;'#10
+    'uses Std.Execution.Tasks.Combinators as Combinators;'#10
+    'begin'#10
+    '  discard Combinators.WaitAny([], 0);'#10
+    'end;'#10
+    'end program;'#10,
+    ['FP3002', 'internal to the FPAS standard library']
+  );
+end procedure;
+
+@Test.Fact
+@Test.TimeLimit(120000)
+procedure RejectsPrivatePhase6FieldAccessAndConstruction();
+begin
+  Harness.RejectSource(
+    'program BadReadMappingReadViewBits;'#10
+    'uses Std.Io.Fs.Mapping as Mapping;'#10
+    'begin'#10
+    '  using const View: Mapping.ReadMapping := Mapping.OpenRead(''missing'').Unwrap();'#10
+    '  discard View.ViewBits;'#10
+    'end;'#10
+    'end program;'#10,
+    ['ViewBits']
+  );
+
+  Harness.RejectSource(
+    'program BadReadMappingReadFileHandle;'#10
+    'uses Std.Io.Fs.Mapping as Mapping;'#10
+    'begin'#10
+    '  using const View: Mapping.ReadMapping := Mapping.OpenRead(''missing'').Unwrap();'#10
+    '  discard View.FileHandle;'#10
+    'end;'#10
+    'end program;'#10,
+    ['FileHandle']
+  );
+
+  Harness.RejectSource(
+    'program BadReadMappingConstructViewBits;'#10
+    'uses Std.Io.Fs.Mapping as Mapping;'#10
+    'begin'#10
+    '  using const View: Mapping.ReadMapping := Mapping.ReadMapping(ViewBits := 1);'#10
+    '  discard View.Length();'#10
+    'end;'#10
+    'end program;'#10,
+    ['ViewBits']
+  );
+
+  Harness.RejectSource(
+    'program BadReadMappingConstructFileHandle;'#10
+    'uses Std.Io.Fs.Mapping as Mapping;'#10
+    'begin'#10
+    '  using const View: Mapping.ReadMapping := Mapping.ReadMapping(FileHandle := 1);'#10
+    '  discard View.Length();'#10
+    'end;'#10
+    'end program;'#10,
+    ['FileHandle']
+  );
+
+  Harness.RejectSource(
+    'program BadWriteMappingReadViewBits;'#10
+    'uses Std.Io.Fs.Mapping as Mapping;'#10
+    'begin'#10
+    '  using const View: Mapping.WriteMapping := Mapping.OpenWrite(''missing'').Unwrap();'#10
+    '  discard View.ViewBits;'#10
+    'end;'#10
+    'end program;'#10,
+    ['ViewBits']
+  );
+
+  Harness.RejectSource(
+    'program BadWriteMappingConstructViewBits;'#10
+    'uses Std.Io.Fs.Mapping as Mapping;'#10
+    'begin'#10
+    '  using const View: Mapping.WriteMapping := Mapping.WriteMapping(ViewBits := 1);'#10
+    '  discard View.Length();'#10
+    'end;'#10
+    'end program;'#10,
+    ['ViewBits']
+  );
+
+  Harness.RejectSource(
+    'program BadSharedRegionReadViewBits;'#10
+    'uses Std.Memory.Shared as Shared;'#10
+    'begin'#10
+    '  using const Reg: Shared.Region := Shared.OpenExisting(''missing'').Unwrap();'#10
+    '  discard Reg.ViewBits;'#10
+    'end;'#10
+    'end program;'#10,
+    ['ViewBits']
+  );
+
+  Harness.RejectSource(
+    'program BadSharedRegionReadHandle;'#10
+    'uses Std.Memory.Shared as Shared;'#10
+    'begin'#10
+    '  using const Reg: Shared.Region := Shared.OpenExisting(''missing'').Unwrap();'#10
+    '  discard Reg.Handle;'#10
+    'end;'#10
+    'end program;'#10,
+    ['Handle']
+  );
+
+  Harness.RejectSource(
+    'program BadSharedRegionConstructViewBits;'#10
+    'uses Std.Memory.Shared as Shared;'#10
+    'begin'#10
+    '  using const Reg: Shared.Region := Shared.Region(ViewBits := 1);'#10
+    '  discard Reg.Capacity();'#10
+    'end;'#10
+    'end program;'#10,
+    ['ViewBits']
+  );
+
+  Harness.RejectSource(
+    'program BadSharedRegionConstructHandle;'#10
+    'uses Std.Memory.Shared as Shared;'#10
+    'begin'#10
+    '  using const Reg: Shared.Region := Shared.Region(Handle := 1);'#10
+    '  discard Reg.Capacity();'#10
+    'end;'#10
+    'end program;'#10,
+    ['Handle']
+  );
+
+  Harness.RejectSource(
+    'program BadEnvSnapshotReadItems;'#10
+    'uses Std.Process.EnvironmentVariables as Env;'#10
+    'begin'#10
+    '  const Snap: Env.Snapshot := Env.Snapshot.FromRawEntries([], Env.PlatformRules.CaseSensitive);'#10
+    '  discard Snap.Items;'#10
+    'end;'#10
+    'end program;'#10,
+    ['Items']
+  );
+
+  Harness.RejectSource(
+    'program BadEnvSnapshotConstructItems;'#10
+    'uses Std.Process.EnvironmentVariables as Env;'#10
+    'begin'#10
+    '  discard Env.Snapshot(Items := []);'#10
+    'end;'#10
+    'end program;'#10,
+    ['Items']
+  );
+
+  Harness.RejectSource(
+    'program BadMutexGuardReadReleased;'#10
+    'uses Std.Execution.Mutex as Mutex;'#10
+    'begin'#10
+    '  const Lock: Mutex.Mutex := Mutex.Open();'#10
+    '  using const Guard: Mutex.Guard := Mutex.Lock(Lock).Unwrap();'#10
+    '  discard Guard.Released;'#10
+    'end;'#10
+    'end program;'#10,
+    ['Released']
+  );
+
+  Harness.RejectSource(
+    'program BadMutexGuardConstructReleased;'#10
+    'uses Std.Execution.Atomics as Atomics;'#10
+    'uses Std.Execution.Mutex as Mutex;'#10
+    'begin'#10
+    '  using const Guard: Mutex.Guard := Mutex.Guard(Released := Atomics.NewU64(0));'#10
+    '  discard Guard;'#10
+    'end;'#10
+    'end program;'#10,
+    ['Released']
+  );
+end procedure;
+
+@Test.Fact
+@Test.TimeLimit(240000)
+procedure DirectoriesSelectSyntheticContracts();
+begin
+  Fixtures.RunProbe(
+    'system/directories_select',
+    ['Std.Process.Directories.Select'],
+    'directories select checks passed'
+  );
+end procedure;
+
+@Test.Fact
+@Test.TimeLimit(240000)
+procedure InstalledSdkPhase6SystemMatchesDebugAndRelease();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Project: string := Harness.Join(Work.Directory, 'project');
+  discard Dir.Create(Project).Unwrap();
+  const Compiler: string := Fixture.Install(Work.Directory);
+
+  Harness.Write(Project, 'sample.bin', 'FPAS');
+  Harness.Write(
+    Project,
+    'phase6_system_check.fpas',
+    'program Phase6SystemCheck;'#10
+    'uses Std.Console as Console;'#10
+    'uses Std.Execution.Barrier as Barrier;'#10
+    'uses Std.Execution.Mutex as Mutex;'#10
+    'uses Std.Execution.Semaphore as Semaphore;'#10
+    'uses Std.Execution.SingleFlight as SingleFlight;'#10
+    'uses Std.Execution.Tasks as Tasks;'#10
+    'uses Std.Io.Fs.Mapping as Mapping;'#10
+    'uses Std.Process.Directories as Directories;'#10
+    'uses Std.Process.EnvironmentVariables as Env;'#10
+    ''#10
+    'type FlightError = error'#10
+    '  Failed;'#10
+    'end error;'#10
+    ''#10
+    'function ComputeFlight(): result of (int64, FlightError);'#10
+    'begin'#10
+    '  return Ok(42);'#10
+    'end function;'#10
+    ''#10
+    'begin'#10
+    '  const HomeDir: string := Directories.Home().Unwrap();'#10
+    '  if (HomeDir = '''') or (#0 in HomeDir) then'#10
+    '    panic(''Invalid home directory'');'#10
+    '  end if;'#10
+    ''#10
+    '  const Snap: Env.Snapshot := Env.Snapshot.Capture().Unwrap();'#10
+    '  if Snap.Count() <= 0 then'#10
+    '    panic(''Expected non-empty environment snapshot'');'#10
+    '  end if;'#10
+    ''#10
+    '  var MappedOk: boolean := false;'#10
+    '  begin'#10
+    '    using const View: Mapping.ReadMapping := Mapping.OpenRead(''sample.bin'').Unwrap();'#10
+    '    MappedOk := (View.Length() = 4) and (View.ReadByte(0).Unwrap() = cast 70 as uint8)'#10
+    '      and (View.ReadByte(3).Unwrap() = cast 83 as uint8);'#10
+    '  end;'#10
+    '  if not MappedOk then'#10
+    '    panic(''Unexpected mapped bytes'');'#10
+    '  end if;'#10
+    ''#10
+    '  const Lock: Mutex.Mutex := Mutex.Open();'#10
+    '  var MutexOk: boolean := false;'#10
+    '  begin'#10
+    '    using const Guard: Mutex.Guard := Mutex.Lock(Lock).Unwrap();'#10
+    '    MutexOk := Mutex.TryLock(Lock).Unwrap() is None;'#10
+    '  end;'#10
+    '  Mutex.Close(Lock);'#10
+    '  if not MutexOk then'#10
+    '    panic(''Unexpected mutex state'');'#10
+    '  end if;'#10
+    ''#10
+    '  const Sem: Semaphore.Semaphore := Semaphore.Open(2);'#10
+    '  var SemOk: boolean := false;'#10
+    '  begin'#10
+    '    using const Permit: Semaphore.Permit := Semaphore.Acquire(Sem, 1).Unwrap();'#10
+    '    SemOk := (Permit.Count = 1) and (Semaphore.Available(Sem) = 1);'#10
+    '  end;'#10
+    '  SemOk := SemOk and (Semaphore.Available(Sem) = 2);'#10
+    '  Semaphore.Close(Sem);'#10
+    '  if not SemOk then'#10
+    '    panic(''Unexpected semaphore state'');'#10
+    '  end if;'#10
+    ''#10
+    '  const Latch: Barrier.Latch := Barrier.OpenLatch(1);'#10
+    '  const Opened: boolean := Barrier.CountDown(Latch);'#10
+    '  const LatchOk: boolean := Opened and Barrier.IsOpen(Latch) and Barrier.Wait(Latch).Unwrap();'#10
+    '  if not LatchOk then'#10
+    '    panic(''Unexpected latch state'');'#10
+    '  end if;'#10
+    ''#10
+    '  const Group: SingleFlight.Group of (int64, FlightError) := SingleFlight.Open();'#10
+    '  const FlightOk: boolean := SingleFlight.Call(Group, ''key'', ComputeFlight) is SingleFlight.Outcome.Value(42);'#10
+    '  if not FlightOk then'#10
+    '    panic(''Unexpected singleflight result'');'#10
+    '  end if;'#10
+    ''#10
+    '  const WaitOk: boolean := Tasks.WaitAny([], 0) is Tasks.WaitOutcome.Empty;'#10
+    '  if not WaitOk then'#10
+    '    panic(''Unexpected WaitAny result'');'#10
+    '  end if;'#10
+    ''#10
+    '  Console.WriteLn(''ok map=4 mutex=1 sem=2 latch=1 flight=42 wait=empty'');'#10
+    'end;'#10
+    'end program;'#10
+  );
+
+  discard Fixture.Run(
+    Compiler,
+    Project,
+    ['build', 'phase6_system_check.fpas', 'phase6-system-debug.exe'],
+    0
+  );
+  discard Fixture.Run(
+    Compiler,
+    Project,
+    ['build', '--release', 'phase6_system_check.fpas', 'phase6-system-release.exe'],
+    0
+  );
+
+  const DebugOut: Harness.Execution := RunBinary(Project, 'phase6-system-debug.exe');
+  const ReleaseOut: Harness.Execution := RunBinary(Project, 'phase6-system-release.exe');
+  Assert.Equal(
+    'ok map=4 mutex=1 sem=2 latch=1 flight=42 wait=empty',
+    Strings.TrimEnd(DebugOut.Output)
+  );
+  Assert.Equal(DebugOut.Output, ReleaseOut.Output);
+end procedure;
+
+end unit;
+

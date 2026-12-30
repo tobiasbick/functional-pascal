@@ -1,0 +1,461 @@
+// [Documentation](../../../../docs/pascal/std/process/environmentvariables.md)
+
+unit Std.Process.EnvironmentVariables;
+
+uses Std.Collections.ArrayList as Lists;
+uses Std.Collections.Arrays as Arrays;
+uses Std.Interop.C as C;
+uses Std.Text.Utf8 as Utf8;
+
+// Platform rules for matching environment variable names.
+public type PlatformRules = enum
+  // Compare variable names byte-for-byte (Linux/POSIX convention).
+  CaseSensitive;
+  // Fold ASCII `'A'..'Z'` to `'a'..'z'` when matching variable names (Windows convention).
+  CaseInsensitiveAscii;
+end enum;
+
+// One environment variable name and its value.
+public type Entry = record
+  // Original variable name preserving the winning entry's casing.
+  public Name: string;
+  // Variable value (may be empty and may contain `'='`).
+  public Value: string;
+end record;
+
+// Failure while capturing the process environment block from the host.
+public type SnapshotError = error
+  // The host could not supply the environment block.
+  Unavailable(Code: int32);
+end error;
+
+type KeyedEntry = record
+  Key: string;
+  Order: int64;
+  Item: Entry;
+end record;
+
+function FoldAsciiByte(Byte: uint8): uint8;
+begin
+  return if (Byte >= cast 65 as uint8) and (Byte <= cast 90 as uint8) then
+    Byte + cast 32 as uint8
+  else
+    Byte
+  end if;
+end function;
+
+function NormalizeKey(Name: string; Rule: PlatformRules): string;
+begin
+  if Rule = PlatformRules.CaseSensitive then
+    return Name;
+  end if;
+
+  const Raw: array of uint8 := Name.ToUtf8Bytes();
+  var Folded: array of uint8 := Raw;
+  for Index: int64 := 0 to Folded.Length() - 1 do
+    Folded[Index] := FoldAsciiByte(Folded[Index]);
+  end for;
+
+  return Utf8.Decode(Folded).Unwrap();
+end function;
+
+function CompareBytes(Left: array of uint8; Right: array of uint8): int64;
+begin
+  const Limit: int64 := if Left.Length() < Right.Length() then
+    Left.Length()
+  else
+    Right.Length()
+  end if;
+  for Index: int64 := 0 to Limit - 1 do
+    if Left[Index] < Right[Index] then
+      return -1;
+    elsif Left[Index] > Right[Index] then
+      return 1;
+    end if;
+  end for;
+
+  if Left.Length() < Right.Length() then
+    return -1;
+  elsif Left.Length() > Right.Length() then
+    return 1;
+  end if;
+
+  return 0;
+end function;
+
+function KeyedBefore(Left: KeyedEntry; Right: KeyedEntry): boolean;
+begin
+  const OrderCmp: int64 := CompareBytes(Left.Key.ToUtf8Bytes(), Right.Key.ToUtf8Bytes());
+  if OrderCmp <> 0 then
+    return OrderCmp < 0;
+  end if;
+
+  return Left.Order < Right.Order;
+end function;
+
+function FindFirstEquals(Bytes: array of uint8): int64;
+begin
+  for Index: int64 := 0 to Bytes.Length() - 1 do
+    if Bytes[Index] = cast 61 as uint8 then
+      return Index;
+    end if;
+  end for;
+
+  return -1;
+end function;
+
+function FindIndex(Items: array of Entry; Key: string; Rule: PlatformRules): int64;
+begin
+  const KeyBytes: array of uint8 := Key.ToUtf8Bytes();
+  var Low: int64 := 0;
+  var High: int64 := Items.Length() - 1;
+  while Low <= High do
+    const Mid: int64 := Low + ((High - Low) div 2);
+    const MidKey: string := NormalizeKey(Items[Mid].Name, Rule);
+    const Cmp: int64 := CompareBytes(MidKey.ToUtf8Bytes(), KeyBytes);
+    if Cmp = 0 then
+      return Mid;
+    elsif Cmp < 0 then
+      Low := Mid + 1;
+    else
+      High := Mid - 1;
+    end if;
+  end while;
+
+  return -1;
+end function;
+
+#if target.os = 'windows'
+library Kernel32
+  windows 'kernel32.dll';
+end library;
+
+const MaxEnvUnits: int64 := 16777216;
+
+@C.SaveError
+function GetEnvironmentStringsW(): option of cpointer of C.WChar external Kernel32 name 'GetEnvironmentStringsW';
+
+function FreeEnvironmentStringsW(
+  Env: cpointer of C.WChar
+): int32 external Kernel32 name 'FreeEnvironmentStringsW';
+
+// Scoped guard that frees the wide environment block returned by `GetEnvironmentStringsW`.
+type EnvBlockGuard = record
+  Ptr: cpointer of C.WChar;
+
+  release procedure Release(Self: EnvBlockGuard);
+  begin
+    discard FreeEnvironmentStringsW(Self.Ptr);
+  end procedure;
+end record;
+
+function DecodeUtf16Units(Units: array of int64): option of string;
+begin
+  const Count: int64 := Units.Length();
+  if Count = 0 then
+    return Some('');
+  end if;
+
+  var Out: array of uint8 := array.CreateFilled(Count * 3, cast 0 as uint8);
+  var Pos: int64 := 0;
+  var Index: int64 := 0;
+  while Index < Count do
+    const CodeUnit: int64 := Units[Index];
+    if CodeUnit < $80 then
+      Out[Pos] := cast CodeUnit as uint8;
+      Pos := Pos + 1;
+      Index := Index + 1;
+    elsif CodeUnit < $800 then
+      Out[Pos] := cast ($C0 or (CodeUnit shr 6)) as uint8;
+      Out[Pos + 1] := cast ($80 or (CodeUnit and $3F)) as uint8;
+      Pos := Pos + 2;
+      Index := Index + 1;
+    elsif (CodeUnit >= $D800) and (CodeUnit <= $DBFF) then
+      if Index + 1 >= Count then
+        return None;
+      end if;
+      const Low: int64 := Units[Index + 1];
+      if (Low < $DC00) or (Low > $DFFF) then
+        return None;
+      end if;
+      const CodePoint: int64 := $10000 + ((CodeUnit - $D800) shl 10) + (Low - $DC00);
+      Out[Pos] := cast ($F0 or (CodePoint shr 18)) as uint8;
+      Out[Pos + 1] := cast ($80 or ((CodePoint shr 12) and $3F)) as uint8;
+      Out[Pos + 2] := cast ($80 or ((CodePoint shr 6) and $3F)) as uint8;
+      Out[Pos + 3] := cast ($80 or (CodePoint and $3F)) as uint8;
+      Pos := Pos + 4;
+      Index := Index + 2;
+    elsif (CodeUnit >= $DC00) and (CodeUnit <= $DFFF) then
+      return None;
+    else
+      Out[Pos] := cast ($E0 or (CodeUnit shr 12)) as uint8;
+      Out[Pos + 1] := cast ($80 or ((CodeUnit shr 6) and $3F)) as uint8;
+      Out[Pos + 2] := cast ($80 or (CodeUnit and $3F)) as uint8;
+      Pos := Pos + 3;
+      Index := Index + 1;
+    end if;
+  end while;
+
+  return case Utf8.DecodeSlice(Out, 0, Pos) of
+    when Ok(const Text: string): Some(Text);
+    when Error(_): None;
+  end case;
+end function;
+
+function CaptureHost(): result of (Snapshot, SnapshotError);
+begin
+  var BlockPtrOpt: option of cpointer of C.WChar := GetEnvironmentStringsW();
+  case BlockPtrOpt of
+    when Some(const BlockPtr: cpointer of C.WChar):
+      using const Guard: EnvBlockGuard := EnvBlockGuard(Ptr := BlockPtr);
+      var RawEntries: Lists.Buffer of string := Lists.Empty();
+      var InvalidCount: int64 := 0;
+      var Cursor: int64 := 0;
+      while Cursor < MaxEnvUnits do
+        var Units: Lists.Buffer of int64 := Lists.Empty();
+        while Cursor < MaxEnvUnits do
+          const CodeUnit: int64 := C.FromWChar(C.Load(C.Offset(BlockPtr, Cursor)));
+          Cursor := Cursor + 1;
+          if CodeUnit = 0 then
+            break;
+          end if;
+
+          Lists.Append(var Units, CodeUnit);
+        end while;
+
+        if Lists.Length(Units) = 0 then
+          break;
+        end if;
+
+        case DecodeUtf16Units(Lists.Finish(Units)) of
+          when Some(const Text: string):
+            Lists.Append(var RawEntries, Text);
+          when None:
+            InvalidCount := InvalidCount + 1;
+        end case;
+      end while;
+
+      const Built: Snapshot := Snapshot.FromRawEntries(
+        Lists.Finish(RawEntries),
+        PlatformRules.CaseInsensitiveAscii
+      );
+      return Ok(
+        Built with
+          Skipped := Built.Skipped + InvalidCount;
+        end with
+      );
+    when None:
+      return Error(SnapshotError.Unavailable(C.LastError()));
+  end case;
+end function;
+#elsif target.os = 'linux'
+const MaxEnvEntries: int64 := 131072;
+const MaxEntryBytes: int64 := 1048576;
+
+function ReadEnvCString(Ptr: cpointer of C.Char): option of string;
+begin
+  var Bytes: Lists.Buffer of uint8 := Lists.Empty();
+  var Index: int64 := 0;
+  while Index < MaxEntryBytes do
+    const Raw: int64 := C.FromChar(C.Load(C.Offset(Ptr, Index)));
+    if Raw = 0 then
+      break;
+    end if;
+
+    const ByteVal: uint8 := if Raw < 0 then
+      not (cast (not Raw) as uint8)
+    else
+      cast Raw as uint8
+    end if;
+    Lists.Append(var Bytes, ByteVal);
+    Index := Index + 1;
+  end while;
+
+  if Index = MaxEntryBytes then
+    return None;
+  end if;
+
+  return case Utf8.Decode(Lists.Finish(Bytes)) of
+    when Ok(const Text: string): Some(Text);
+    when Error(_): None;
+  end case;
+end function;
+
+function CaptureFromLibC(): result of (option of Snapshot, C.LoadError);
+begin
+  using const Handle: C.Library := try C.Open('libc.so.6');
+  case Handle.Find('environ') of
+    when None:
+      return Ok(None);
+    when Some(const SymPtr: cpointer of C.Untyped):
+      const EnvironVar: cpointer of option of cpointer of option of cpointer of C.Char := C.Assume(
+        SymPtr
+      );
+      case C.Load(EnvironVar) of
+        when None:
+          return Ok(Some(Snapshot.FromRawEntries([], PlatformRules.CaseSensitive)));
+        when Some(const Vector: cpointer of option of cpointer of C.Char):
+          var RawEntries: Lists.Buffer of string := Lists.Empty();
+          var InvalidCount: int64 := 0;
+          var Index: int64 := 0;
+          while Index < MaxEnvEntries do
+            case C.Load(C.Offset(Vector, Index)) of
+              when None:
+                break;
+              when Some(const EntryPtr: cpointer of C.Char):
+                case ReadEnvCString(EntryPtr) of
+                  when Some(const Text: string):
+                    Lists.Append(var RawEntries, Text);
+                  when None:
+                    InvalidCount := InvalidCount + 1;
+                end case;
+            end case;
+
+            Index := Index + 1;
+          end while;
+
+          const Built: Snapshot := Snapshot.FromRawEntries(
+            Lists.Finish(RawEntries),
+            PlatformRules.CaseSensitive
+          );
+          return Ok(
+            Some(
+              Built with
+                Skipped := Built.Skipped + InvalidCount;
+              end with
+            )
+          );
+      end case;
+  end case;
+end function;
+
+function CaptureHost(): result of (Snapshot, SnapshotError);
+begin
+  case CaptureFromLibC() of
+    when Ok(Some(const Value: Snapshot)):
+      return Ok(Value);
+    when Ok(None), Error(_):
+      return Error(SnapshotError.Unavailable(0));
+  end case;
+end function;
+#else
+function CaptureHost(): result of (Snapshot, SnapshotError);
+begin
+  return Error(SnapshotError.Unavailable(0));
+end function;
+#endif
+// Immutable, sorted snapshot of process environment variables.
+// Do not log this value; environment variables can contain secrets.
+public type Snapshot = record
+  Items: array of Entry := [];
+  Rule: PlatformRules := PlatformRules.CaseSensitive;
+  Skipped: int64 := 0;
+
+  // Parse raw `'NAME=VALUE'` entries into a sorted, deduplicated snapshot under `Rules`.
+  // Splits at the first `'='`. Skips entries without `'='` and entries with an empty name
+  // (including Windows hidden drive-cwd entries such as `'=C:=C:\'`).
+  // On duplicate keys under `Rules`, the last entry wins and preserves its original name casing.
+  public static function FromRawEntries(
+    RawEntries: array of string;
+    Rules: PlatformRules
+  ): Snapshot;
+  ensures (Result: Snapshot): (Result.Count() >= 0) and (Result.SkippedCount() >= 0)
+    and (Result.Count() + Result.SkippedCount() <= RawEntries.Length());
+  begin
+    var Keyed: Lists.Buffer of KeyedEntry := Lists.Empty();
+    var Skipped: int64 := 0;
+    for Index: int64 := 0 to RawEntries.Length() - 1 do
+      const Raw: string := RawEntries[Index];
+      const Bytes: array of uint8 := Raw.ToUtf8Bytes();
+      const Sep: int64 := FindFirstEquals(Bytes);
+      if Sep <= 0 then
+        Skipped := Skipped + 1;
+        continue;
+      end if;
+
+      const Name: string := Utf8.DecodeSlice(Bytes, 0, Sep).Unwrap();
+      const Value: string := Utf8.DecodeSlice(Bytes, Sep + 1, Bytes.Length() - Sep - 1).Unwrap();
+      const Key: string := NormalizeKey(Name, Rules);
+      Lists.Append(
+        var Keyed,
+        KeyedEntry(Key := Key, Order := Index, Item := Entry(Name := Name, Value := Value))
+      );
+    end for;
+
+    const Sorted: array of KeyedEntry := Arrays.SortBy(Lists.Finish(Keyed), KeyedBefore);
+    var Deduped: Lists.Buffer of Entry := Lists.Empty();
+    const Total: int64 := Sorted.Length();
+    var Index: int64 := 0;
+    while Index < Total do
+      const CurrentKey: string := Sorted[Index].Key;
+      var Winner: Entry := Sorted[Index].Item;
+      while (Index + 1 < Total) and (Sorted[Index + 1].Key = CurrentKey) do
+        Index := Index + 1;
+        Winner := Sorted[Index].Item;
+      end while;
+
+      Lists.Append(var Deduped, Winner);
+      Index := Index + 1;
+    end while;
+
+    return Snapshot(Items := Lists.Finish(Deduped), Rule := Rules, Skipped := Skipped);
+  end function;
+
+  // Capture a read-only snapshot of the current process environment.
+  // Entries that cannot be decoded as valid UTF-8 are skipped and counted in `SkippedCount()`.
+  public static function Capture(): result of (Snapshot, SnapshotError);
+  begin
+    return CaptureHost();
+  end function;
+
+  // Return the value associated with `Name` under `Self.Rules()`, or `None` if absent.
+  public function Get(Self: Snapshot; Name: string): option of string;
+  begin
+    if Name = '' then
+      return None;
+    end if;
+
+    const Index: int64 := FindIndex(Self.Items, NormalizeKey(Name, Self.Rule), Self.Rule);
+    if Index < 0 then
+      return None;
+    end if;
+
+    return Some(Self.Items[Index].Value);
+  end function;
+
+  // Return whether `Name` is present in `Self` under `Self.Rules()`.
+  public function Contains(Self: Snapshot; Name: string): boolean;
+  begin
+    return Self.Get(Name) is Some(_);
+  end function;
+
+  // Return the number of unique valid entries in `Self`.
+  public function Count(Self: Snapshot): int64;
+  ensures (Total: int64): Total >= 0;
+  begin
+    return Self.Items.Length();
+  end function;
+
+  // Return the number of malformed, hidden, or unrepresentable entries skipped during capture.
+  public function SkippedCount(Self: Snapshot): int64;
+  ensures (Total: int64): Total >= 0;
+  begin
+    return Self.Skipped;
+  end function;
+
+  // Return a copy of all entries in deterministic key-sorted order.
+  public function Entries(Self: Snapshot): array of Entry;
+  ensures (Copy: array of Entry): Copy.Length() = Self.Count();
+  begin
+    return Arrays.Slice(Self.Items, 0, Self.Items.Length());
+  end function;
+
+  // Return the name-matching rules used by `Self`.
+  public function Rules(Self: Snapshot): PlatformRules;
+  begin
+    return Self.Rule;
+  end function;
+end record;
+
+end unit;
+

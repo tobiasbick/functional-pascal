@@ -1,0 +1,441 @@
+// [Documentation](../../../../../docs/pascal/std/process/directories.md)
+
+unit Std.Process.Directories.Host;
+
+uses Std.Collections.ArrayList as Lists;
+uses Std.Interop.C as C;
+uses Std.Io.Fs as Fs;
+uses Std.Process as Process;
+uses Std.Process.Directories.Select as Select;
+uses Std.Text.Utf8 as Utf8;
+
+function ReadEnv(Name: string): Select.HostValue;
+begin
+  return case Process.Environment(Name) of
+    when Ok(const Value: string): Select.HostValue.Value(Value);
+    when Error(Fs.IoError.NotFound): Select.HostValue.Missing;
+    when Error(Fs.IoError.InvalidText): Select.HostValue.Invalid;
+    when Error(Fs.IoError.AccessDenied): Select.HostValue.Denied;
+    when Error(_): Select.HostValue.Failed(0);
+  end case;
+end function;
+
+#if target.os = 'windows'
+library Shell32
+  windows 'shell32.dll';
+end library;
+
+library Ole32
+  windows 'ole32.dll';
+end library;
+
+library Kernel32
+  windows 'kernel32.dll';
+end library;
+
+const KfFlagDontVerify: uint32 := $00004000;
+// HRESULT E_ACCESSDENIED (0x80070005) as signed int32.
+const HResultAccessDenied: int32 := -2147024891;
+// HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND) (0x80070002) as signed int32.
+const HResultFileNotFound: int32 := -2147024894;
+// HRESULT_FROM_WIN32(ERROR_PATH_NOT_FOUND) (0x80070003) as signed int32.
+const HResultPathNotFound: int32 := -2147024893;
+const MaxWideUnits: int64 := 65536;
+const InitialTempUnits: int64 := 261;
+
+@C.Layout
+type Guid = record
+  Data1: uint32;
+  Data2: uint16;
+  Data3: uint16;
+  Data4: array of uint8 length 8;
+end record;
+
+function ShGetKnownFolderPath(
+  FolderId: cpointer of Guid;
+  Flags: uint32;
+  Token: uint64;
+  var PathOut: option of cpointer of C.WChar
+): int32 external Shell32 name 'SHGetKnownFolderPath';
+
+procedure CoTaskMemFree(Ptr: cpointer of C.Untyped) external Ole32 name 'CoTaskMemFree';
+
+@C.SaveError
+function GetTempPathW(
+  Length: uint32;
+  Buffer: cpointer of C.WChar
+): uint32 external Kernel32 name 'GetTempPathW';
+
+// Scoped guard that releases a pointer allocated by `CoTaskMemAlloc`.
+type TaskMemGuard = record
+  Ptr: cpointer of C.WChar;
+
+  release procedure Release(Self: TaskMemGuard);
+  begin
+    CoTaskMemFree(C.Erase(Self.Ptr));
+  end procedure;
+end record;
+
+function DecodeUtf16Units(Units: array of int64): option of string;
+begin
+  const Count: int64 := Units.Length();
+  if Count = 0 then
+    return Some('');
+  end if;
+
+  // Each UTF-16 code unit encodes to at most 3 UTF-8 bytes (pairs encode 2 units to 4 bytes).
+  var Out: array of uint8 := array.CreateFilled(Count * 3, cast 0 as uint8);
+  var Pos: int64 := 0;
+  var Index: int64 := 0;
+  while Index < Count do
+    const CodeUnit: int64 := Units[Index];
+    if CodeUnit < $80 then
+      Out[Pos] := cast CodeUnit as uint8;
+      Pos := Pos + 1;
+      Index := Index + 1;
+    elsif CodeUnit < $800 then
+      Out[Pos] := cast ($C0 or (CodeUnit shr 6)) as uint8;
+      Out[Pos + 1] := cast ($80 or (CodeUnit and $3F)) as uint8;
+      Pos := Pos + 2;
+      Index := Index + 1;
+    elsif (CodeUnit >= $D800) and (CodeUnit <= $DBFF) then
+      if Index + 1 >= Count then
+        return None;
+      end if;
+      const Low: int64 := Units[Index + 1];
+      if (Low < $DC00) or (Low > $DFFF) then
+        return None;
+      end if;
+      const CodePoint: int64 := $10000 + ((CodeUnit - $D800) shl 10) + (Low - $DC00);
+      Out[Pos] := cast ($F0 or (CodePoint shr 18)) as uint8;
+      Out[Pos + 1] := cast ($80 or ((CodePoint shr 12) and $3F)) as uint8;
+      Out[Pos + 2] := cast ($80 or ((CodePoint shr 6) and $3F)) as uint8;
+      Out[Pos + 3] := cast ($80 or (CodePoint and $3F)) as uint8;
+      Pos := Pos + 4;
+      Index := Index + 2;
+    elsif (CodeUnit >= $DC00) and (CodeUnit <= $DFFF) then
+      return None;
+    else
+      Out[Pos] := cast ($E0 or (CodeUnit shr 12)) as uint8;
+      Out[Pos + 1] := cast ($80 or ((CodeUnit shr 6) and $3F)) as uint8;
+      Out[Pos + 2] := cast ($80 or (CodeUnit and $3F)) as uint8;
+      Pos := Pos + 3;
+      Index := Index + 1;
+    end if;
+  end while;
+
+  return case Utf8.DecodeSlice(Out, 0, Pos) of
+    when Ok(const Text: string): Some(Text);
+    when Error(_): None;
+  end case;
+end function;
+
+function ReadWidePointer(Ptr: cpointer of C.WChar; Limit: int64): Select.HostValue;
+begin
+  var Units: Lists.Buffer of int64 := Lists.Empty();
+  var Index: int64 := 0;
+  while Index < Limit do
+    const CodeUnit: int64 := C.FromWChar(C.Load(C.Offset(Ptr, Index)));
+    if CodeUnit = 0 then
+      break;
+    end if;
+
+    Lists.Append(var Units, CodeUnit);
+    Index := Index + 1;
+  end while;
+
+  if Index = Limit then
+    return Select.HostValue.Invalid;
+  end if;
+
+  return case DecodeUtf16Units(Lists.Finish(Units)) of
+    when Some(const Text: string): Select.HostValue.Value(Text);
+    when None: Select.HostValue.Invalid;
+  end case;
+end function;
+
+function ReadKnownFolder(Id: Guid): Select.HostValue;
+begin
+  using const IdBlock: C.Block of Guid := C.Allocate(1);
+  IdBlock.Store(0, Id);
+
+  var PathOut: option of cpointer of C.WChar := None;
+  const Status: int32 := ShGetKnownFolderPath(IdBlock.Address(), KfFlagDontVerify, 0, var PathOut);
+  case PathOut of
+    when Some(const RawPtr: cpointer of C.WChar):
+      using const Guard: TaskMemGuard := TaskMemGuard(Ptr := RawPtr);
+      if Status = 0 then
+        return ReadWidePointer(RawPtr, MaxWideUnits);
+      end if;
+    when None:
+      null;
+  end case;
+
+  if Status = 0 then
+    return Select.HostValue.Missing;
+  end if;
+
+  if Status = HResultAccessDenied then
+    return Select.HostValue.Denied;
+  end if;
+
+  if (Status = HResultFileNotFound) or (Status = HResultPathNotFound) then
+    return Select.HostValue.Missing;
+  end if;
+
+  return Select.HostValue.Failed(Status);
+end function;
+
+function ProfileFolderId(): Guid;
+begin
+  // {5E6C858F-0E22-4760-9AFE-EA3317B67173}
+  return Guid(
+    Data1 := $5E6C858F,
+    Data2 := $0E22,
+    Data3 := $4760,
+    Data4 := [$9A, $FE, $EA, $33, $17, $B6, $71, $73]
+  );
+end function;
+
+function RoamingAppDataFolderId(): Guid;
+begin
+  // {3EB685DB-65F9-4CF6-A03A-E3EF65729F3D}
+  return Guid(
+    Data1 := $3EB685DB,
+    Data2 := $65F9,
+    Data3 := $4CF6,
+    Data4 := [$A0, $3A, $E3, $EF, $65, $72, $9F, $3D]
+  );
+end function;
+
+function LocalAppDataFolderId(): Guid;
+begin
+  // {F1B32785-6FBA-4FCF-9D55-7B8E7F157091}
+  return Guid(
+    Data1 := $F1B32785,
+    Data2 := $6FBA,
+    Data3 := $4FCF,
+    Data4 := [$9D, $55, $7B, $8E, $7F, $15, $70, $91]
+  );
+end function;
+
+function ReadNativeTemp(): Select.HostValue;
+begin
+  var Capacity: int64 := InitialTempUnits;
+  while Capacity <= MaxWideUnits do
+    using const Buffer: C.Block of C.WChar := C.Allocate(Capacity);
+    const Needed: uint32 := GetTempPathW(cast Capacity as uint32, Buffer.Address());
+    if Needed = 0 then
+      const Code: int32 := C.LastError();
+      return if Code = 0 then
+        Select.HostValue.Missing
+      else
+        Select.HostValue.Failed(Code)
+      end if;
+    end if;
+
+    const NeededUnits: int64 := cast Needed as int64;
+    if NeededUnits < Capacity then
+      return ReadWidePointer(Buffer.Address(), NeededUnits + 1);
+    end if;
+
+    if NeededUnits + 1 > MaxWideUnits then
+      return Select.HostValue.Invalid;
+    end if;
+
+    Capacity := NeededUnits + 1;
+  end while;
+
+  return Select.HostValue.Invalid;
+end function;
+
+// Read host inputs for `Kind` and select a validated Windows directory path.
+public function Resolve(Kind: Select.Purpose): result of (string, Select.DirectoryError);
+begin
+  const Inputs: Select.WindowsInputs := case Kind of
+    when Select.Purpose.Home: Select.WindowsInputs(
+      KnownProfile := ReadKnownFolder(ProfileFolderId()),
+      EnvUserProfile := ReadEnv('USERPROFILE'),
+      EnvHomeDrive := ReadEnv('HOMEDRIVE'),
+      EnvHomePath := ReadEnv('HOMEPATH')
+    );
+    when Select.Purpose.Config: Select.WindowsInputs(
+      KnownRoamingAppData := ReadKnownFolder(RoamingAppDataFolderId()),
+      EnvAppData := ReadEnv('APPDATA')
+    );
+    when Select.Purpose.Cache: Select.WindowsInputs(
+      KnownLocalAppData := ReadKnownFolder(LocalAppDataFolderId()),
+      EnvLocalAppData := ReadEnv('LOCALAPPDATA')
+    );
+    when Select.Purpose.State: Select.WindowsInputs(
+      KnownLocalAppData := ReadKnownFolder(LocalAppDataFolderId()),
+      EnvLocalAppData := ReadEnv('LOCALAPPDATA')
+    );
+    when Select.Purpose.Temp: Select.WindowsInputs(
+      NativeTemp := ReadNativeTemp(),
+      EnvTmp := ReadEnv('TMP'),
+      EnvTemp := ReadEnv('TEMP')
+    );
+  end case;
+  return Select.SelectWindows(Kind, Inputs);
+end function;
+#elsif target.os = 'linux'
+library LibC
+  linux 'libc.so.6';
+end library;
+
+const ErrNoAccess: int32 := 13;
+const ErrNoPerm: int32 := 1;
+const ErrNoRange: int32 := 34;
+const InitialPasswdBytes: int64 := 1024;
+const MaxPasswdBytes: int64 := 65536;
+const MaxPosixPathBytes: int64 := 65536;
+
+@C.Layout
+type Passwd = record
+  Name: option of cpointer of C.Char;
+  Password: option of cpointer of C.Char;
+  Uid: uint32;
+  Gid: uint32;
+  Gecos: option of cpointer of C.Char;
+  Dir: option of cpointer of C.Char;
+  Shell: option of cpointer of C.Char;
+end record;
+
+function GetUid(): uint32 external LibC name 'getuid';
+
+function GetPwUidR(
+  Uid: uint32;
+  var Pwd: Passwd;
+  Buf: cpointer of C.Char;
+  BufLen: C.Size;
+  var ResultPtr: option of cpointer of Passwd
+): int32 external LibC name 'getpwuid_r';
+
+function ReadCString(Ptr: cpointer of C.Char; Limit: int64): Select.HostValue;
+begin
+  var Bytes: Lists.Buffer of uint8 := Lists.Empty();
+  var Index: int64 := 0;
+  while Index < Limit do
+    const Raw: int64 := C.FromChar(C.Load(C.Offset(Ptr, Index)));
+    if Raw = 0 then
+      break;
+    end if;
+
+    const ByteVal: uint8 := if Raw < 0 then
+      not (cast (not Raw) as uint8)
+    else
+      cast Raw as uint8
+    end if;
+    Lists.Append(var Bytes, ByteVal);
+    Index := Index + 1;
+  end while;
+
+  if Index = Limit then
+    return Select.HostValue.Invalid;
+  end if;
+
+  return case Utf8.Decode(Lists.Finish(Bytes)) of
+    when Ok(const Text: string): Select.HostValue.Value(Text);
+    when Error(_): Select.HostValue.Invalid;
+  end case;
+end function;
+
+function ReadPasswdHome(): Select.HostValue;
+begin
+  const Uid: uint32 := GetUid();
+  var Size: int64 := InitialPasswdBytes;
+  while Size <= MaxPasswdBytes do
+    var Pwd: Passwd := Passwd();
+    var ResultPtr: option of cpointer of Passwd := None;
+    using const Buffer: C.Block of C.Char := C.Allocate(Size);
+    const Status: int32 := GetPwUidR(Uid, var Pwd, Buffer.Address(), C.ToSize(Size), var ResultPtr);
+    if Status = ErrNoRange then
+      if Size >= MaxPasswdBytes then
+        return Select.HostValue.Failed(Status);
+      end if;
+
+      Size := if Size * 2 > MaxPasswdBytes then
+        MaxPasswdBytes
+      else
+        Size * 2
+      end if;
+      continue;
+    end if;
+
+    if Status <> 0 then
+      if (Status = ErrNoAccess) or (Status = ErrNoPerm) then
+        return Select.HostValue.Denied;
+      end if;
+
+      return Select.HostValue.Failed(Status);
+    end if;
+
+    if ResultPtr is None then
+      return Select.HostValue.Missing;
+    end if;
+
+    return case Pwd.Dir of
+      when Some(const DirPtr: cpointer of C.Char): ReadCString(DirPtr, MaxPosixPathBytes);
+      when None: Select.HostValue.Missing;
+    end case;
+  end while;
+
+  return Select.HostValue.Failed(ErrNoRange);
+end function;
+
+function ReadHomeIfNeeded(EnvHome: Select.HostValue): Select.HostValue;
+begin
+  return case EnvHome of
+    when Select.HostValue.Missing: ReadPasswdHome();
+    when Select.HostValue.Value(const Text: string): if Text = '' then
+        ReadPasswdHome()
+      else
+        Select.HostValue.Missing
+      end if;
+    when Select.HostValue.Denied, Select.HostValue.Failed(_): ReadPasswdHome();
+    when Select.HostValue.Invalid: Select.HostValue.Missing;
+  end case;
+end function;
+
+// Read host inputs for `Kind` and select a validated Linux directory path.
+public function Resolve(Kind: Select.Purpose): result of (string, Select.DirectoryError);
+begin
+  if Kind = Select.Purpose.Temp then
+    return Select.SelectLinux(Kind, Select.LinuxInputs(EnvTmpDir := ReadEnv('TMPDIR')));
+  end if;
+
+  const EnvHome: Select.HostValue := ReadEnv('HOME');
+  const PasswdHome: Select.HostValue := ReadHomeIfNeeded(EnvHome);
+  const Inputs: Select.LinuxInputs := case Kind of
+    when Select.Purpose.Home: Select.LinuxInputs(EnvHome := EnvHome, PasswdHome := PasswdHome);
+    when Select.Purpose.Config: Select.LinuxInputs(
+      EnvHome := EnvHome,
+      PasswdHome := PasswdHome,
+      EnvXdgConfigHome := ReadEnv('XDG_CONFIG_HOME')
+    );
+    when Select.Purpose.Cache: Select.LinuxInputs(
+      EnvHome := EnvHome,
+      PasswdHome := PasswdHome,
+      EnvXdgCacheHome := ReadEnv('XDG_CACHE_HOME')
+    );
+    when Select.Purpose.State: Select.LinuxInputs(
+      EnvHome := EnvHome,
+      PasswdHome := PasswdHome,
+      EnvXdgStateHome := ReadEnv('XDG_STATE_HOME')
+    );
+    when Select.Purpose.Temp: Select.LinuxInputs();
+  end case;
+  return Select.SelectLinux(Kind, Inputs);
+end function;
+#else
+// Report that the target operating system has no directory mapping.
+public function Resolve(Kind: Select.Purpose): result of (string, Select.DirectoryError);
+begin
+  discard Kind;
+  return Error(Select.DirectoryError.Unsupported);
+end function;
+#endif
+
+end unit;
+

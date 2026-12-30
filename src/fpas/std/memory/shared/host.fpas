@@ -1,0 +1,487 @@
+// [Documentation](../../../../../../docs/pascal/std/memory/shared.md)
+
+unit Std.Memory.Shared.Host;
+
+uses Std.Interop.C as C;
+uses Std.Memory.Shared.Layout as Layout;
+
+// Raw OS mapping view and handle for one shared memory region.
+// On Linux, Handle stores Fd + 1 so descriptor 0 stays non-zero.
+public type RawRegion = record
+  // Base address bits of the mapped region, or 0 when unmapped.
+  public ViewBits: uint64 := 0;
+  // Verified mapped region size in bytes.
+  public MappedBytes: int64 := 0;
+  // Native mapping handle on Windows or encoded descriptor on Linux, or 0 when closed.
+  public Handle: uint64 := 0;
+end record;
+
+@C.Layout
+type RawAddress = union
+  Bits: uint64;
+  Ptr: option of cpointer of C.Untyped;
+end union;
+
+function BitsToOptionalPtr(Bits: uint64): option of cpointer of C.Untyped;
+begin
+  return RawAddress(Bits := Bits).Ptr;
+end function;
+
+function OptionalPtrToBits(Ptr: option of cpointer of C.Untyped): uint64;
+begin
+  return RawAddress(Ptr := Ptr).Bits;
+end function;
+
+#if target.os = 'windows'
+library Kernel32
+  windows 'kernel32.dll';
+end library;
+
+const PageReadWrite: uint32 := 4;
+const FileMapAllAccess: uint32 := $000F001F;
+const InvalidHandleBits: uint64 := 18446744073709551615;
+const ErrorFileNotFound: int32 := 2;
+const ErrorAccessDenied: int32 := 5;
+const ErrorInvalidName: int32 := 123;
+const ErrorAlreadyExists: int32 := 183;
+
+@C.Layout
+type MemoryBasicInfo = record
+  BaseAddress: option of cpointer of C.Untyped;
+  AllocationBase: option of cpointer of C.Untyped;
+  AllocationProtect: uint32;
+  PartitionId: uint16;
+  Reserved0: uint16;
+  RegionSize: C.Size;
+  State: uint32;
+  Protect: uint32;
+  MemType: uint32;
+end record;
+
+@C.SaveError
+function WinCreateFileMappingW(
+  FileHandle: cpointer of C.Untyped;
+  SecurityAttrs: option of cpointer of C.Untyped;
+  Protect: uint32;
+  MaxSizeHigh: uint32;
+  MaxSizeLow: uint32;
+  Name: option of C.WString
+): option of cpointer of C.Untyped external Kernel32 name 'CreateFileMappingW';
+
+@C.SaveError
+function WinOpenFileMappingW(
+  DesiredAccess: uint32;
+  InheritHandle: int32;
+  Name: C.WString
+): option of cpointer of C.Untyped external Kernel32 name 'OpenFileMappingW';
+
+@C.SaveError
+function WinMapViewOfFile(
+  MappingHandle: cpointer of C.Untyped;
+  DesiredAccess: uint32;
+  OffsetHigh: uint32;
+  OffsetLow: uint32;
+  BytesToMap: C.Size
+): option of cpointer of C.Untyped external Kernel32 name 'MapViewOfFile';
+
+@C.SaveError
+function WinVirtualQuery(
+  Address: cpointer of C.Untyped;
+  var Info: MemoryBasicInfo;
+  Length: C.Size
+): C.Size external Kernel32 name 'VirtualQuery';
+
+function WinUnmapViewOfFile(
+  BaseAddress: cpointer of C.Untyped
+): int32 external Kernel32 name 'UnmapViewOfFile';
+
+function WinCloseHandle(Handle: cpointer of C.Untyped): int32 external Kernel32 name 'CloseHandle';
+
+function WinGetCurrentProcessId(): uint32 external Kernel32 name 'GetCurrentProcessId';
+
+function ObjectName(Name: string): string;
+begin
+  return 'Local\fpas-shm-' + Name;
+end function;
+
+function MapWindowsError(Code: int32): Layout.SharedError;
+begin
+  return case Code of
+    when ErrorFileNotFound: Layout.SharedError.NotFound;
+    when ErrorAccessDenied: Layout.SharedError.AccessDenied;
+    when ErrorInvalidName: Layout.SharedError.InvalidName;
+    when ErrorAlreadyExists: Layout.SharedError.AlreadyExists;
+    else Layout.SharedError.Other(Code);
+  end case;
+end function;
+
+function MapAndQuery(
+  MappingPtr: cpointer of C.Untyped;
+  HandleBits: uint64
+): result of (RawRegion, Layout.SharedError);
+begin
+  const MaybeView: option of cpointer of C.Untyped := WinMapViewOfFile(
+    MappingPtr,
+    FileMapAllAccess,
+    0,
+    0,
+    C.ToSize(0)
+  );
+  const ViewBits: uint64 := OptionalPtrToBits(MaybeView);
+  if ViewBits = 0 then
+    const Code: int32 := C.LastError();
+    discard WinCloseHandle(MappingPtr);
+    return Error(MapWindowsError(Code));
+  end if;
+
+  case MaybeView of
+    when Some(const ViewPtr: cpointer of C.Untyped):
+      var Info: MemoryBasicInfo := MemoryBasicInfo();
+      const Queried: C.Size := WinVirtualQuery(
+        ViewPtr,
+        var Info,
+        C.ToSize(C.SizeOf(MemoryBasicInfo))
+      );
+      if C.FromSize(Queried) = 0 then
+        const Code: int32 := C.LastError();
+        discard WinUnmapViewOfFile(ViewPtr);
+        discard WinCloseHandle(MappingPtr);
+        return Error(MapWindowsError(Code));
+      end if;
+
+      const RegionBytes: int64 := C.FromSize(Info.RegionSize);
+      if RegionBytes < Layout.HeaderBytes then
+        discard WinUnmapViewOfFile(ViewPtr);
+        discard WinCloseHandle(MappingPtr);
+        return Error(Layout.SharedError.SizeMismatch);
+      end if;
+
+      return Ok(
+        RawRegion(ViewBits := ViewBits, MappedBytes := RegionBytes, Handle := HandleBits)
+      );
+    when None:
+      discard WinCloseHandle(MappingPtr);
+      return Error(Layout.SharedError.Other(0));
+  end case;
+end function;
+
+// Return the current operating system process identifier.
+public function CurrentPid(): uint32;
+begin
+  return WinGetCurrentProcessId();
+end function;
+
+// Release the mapped view and mapping handle in strict reverse order.
+public procedure Release(ViewBits: uint64; MappedBytes: int64; Handle: uint64);
+begin
+  discard MappedBytes;
+  case BitsToOptionalPtr(ViewBits) of
+    when Some(const Base: cpointer of C.Untyped):
+      discard WinUnmapViewOfFile(Base);
+    when None:
+      null;
+  end case;
+
+  case BitsToOptionalPtr(Handle) of
+    when Some(const Mapping: cpointer of C.Untyped):
+      discard WinCloseHandle(Mapping);
+    when None:
+      null;
+  end case;
+end procedure;
+
+// Create a new user/session-scoped shared memory region exclusively and map it.
+public function CreateExclusive(
+  Name: string;
+  TotalBytes: int64
+): result of (RawRegion, Layout.SharedError);
+requires TotalBytes >= Layout.HeaderBytes;
+begin
+  const FullName: string := ObjectName(Name);
+  const TotalBits: uint64 := cast TotalBytes as uint64;
+  const HighSize: uint32 := cast (TotalBits shr 32) as uint32;
+  const LowSize: uint32 := cast (TotalBits and 4294967295) as uint32;
+
+  case BitsToOptionalPtr(InvalidHandleBits) of
+    when Some(const InvalidHandle: cpointer of C.Untyped):
+      const MaybeHandle: option of cpointer of C.Untyped := WinCreateFileMappingW(
+        InvalidHandle,
+        None,
+        PageReadWrite,
+        HighSize,
+        LowSize,
+        Some(cast FullName as C.WString)
+      );
+      const LastErr: int32 := C.LastError();
+      const HandleBits: uint64 := OptionalPtrToBits(MaybeHandle);
+      if HandleBits = 0 then
+        return Error(MapWindowsError(LastErr));
+      end if;
+
+      case MaybeHandle of
+        when Some(const MappingPtr: cpointer of C.Untyped):
+          if LastErr = ErrorAlreadyExists then
+            discard WinCloseHandle(MappingPtr);
+            return Error(Layout.SharedError.AlreadyExists);
+          end if;
+
+          return MapAndQuery(MappingPtr, HandleBits);
+        when None:
+          return Error(Layout.SharedError.Other(0));
+      end case;
+    when None:
+      return Error(Layout.SharedError.Other(0));
+  end case;
+end function;
+
+// Open an existing user/session-scoped shared memory region and map it.
+public function OpenExisting(Name: string): result of (RawRegion, Layout.SharedError);
+begin
+  const FullName: string := ObjectName(Name);
+  const MaybeHandle: option of cpointer of C.Untyped := WinOpenFileMappingW(
+    FileMapAllAccess,
+    0,
+    cast FullName as C.WString
+  );
+  const HandleBits: uint64 := OptionalPtrToBits(MaybeHandle);
+  if HandleBits = 0 then
+    return Error(MapWindowsError(C.LastError()));
+  end if;
+
+  case MaybeHandle of
+    when Some(const MappingPtr: cpointer of C.Untyped):
+      return MapAndQuery(MappingPtr, HandleBits);
+    when None:
+      return Error(Layout.SharedError.Other(0));
+  end case;
+end function;
+
+// Remove the shared memory object name. On Windows, kernel objects disappear automatically
+// when the last handle closes across all processes, so this is a no-op returning Ok(true).
+public function Unlink(Name: string): result of (boolean, Layout.SharedError);
+begin
+  discard Name;
+  return Ok(true);
+end function;
+
+#else
+library LibC
+  linux 'libc.so.6';
+end library;
+
+library LibRt
+  linux 'librt.so.1';
+end library;
+
+const OpenReadWrite: int32 := 2; // O_RDWR.
+const OpenCreate: int32 := 64; // O_CREAT.
+const OpenExclusive: int32 := 128; // O_EXCL.
+const ModeOwnerReadWrite: uint32 := 384; // 0600 owner-only.
+const StatSize: int64 := 144;
+const StatUidOffset: int64 := 28;
+const StatSizeOffset: int64 := 48;
+const ProtReadWrite: int32 := 3; // PROT_READ | PROT_WRITE.
+const MapShared: int32 := 1; // MAP_SHARED.
+const MapFailedBits: uint64 := 18446744073709551615;
+const ErrPerm: int32 := 1;
+const ErrNoEnt: int32 := 2;
+const ErrAcces: int32 := 13;
+const ErrExist: int32 := 17;
+const ErrInval: int32 := 22;
+const ErrNameTooLong: int32 := 36;
+
+@C.SaveError
+function PosixShmOpen(
+  Name: string;
+  OFlag: int32;
+  Mode: uint32
+): int32 external LibRt name 'shm_open';
+
+@C.SaveError
+function PosixShmUnlink(Name: string): int32 external LibRt name 'shm_unlink';
+
+@C.SaveError
+function PosixFtruncate(Fd: int32; Length: int64): int32 external LibC name 'ftruncate';
+
+@C.SaveError
+function PosixFstat(Fd: int32; StatBuf: cpointer of C.Untyped): int32 external LibC name 'fstat';
+
+@C.SaveError
+function PosixMmap(
+  Addr: option of cpointer of C.Untyped;
+  Length: C.Size;
+  Prot: int32;
+  Flags: int32;
+  Fd: int32;
+  Offset: int64
+): option of cpointer of C.Untyped external LibC name 'mmap';
+
+function PosixMunmap(
+  Addr: cpointer of C.Untyped;
+  Length: C.Size
+): int32 external LibC name 'munmap';
+
+function PosixClose(Fd: int32): int32 external LibC name 'close';
+
+function PosixGetUid(): uint32 external LibC name 'getuid';
+
+function PosixGetPid(): int32 external LibC name 'getpid';
+
+function EncodeFd(Fd: int32): uint64;
+begin
+  return cast (cast Fd as int64 + 1) as uint64;
+end function;
+
+function DecodeFd(Encoded: uint64): int32;
+begin
+  return cast (cast Encoded as int64 - 1) as int32;
+end function;
+
+function ObjectName(Name: string): string;
+begin
+  return $"/fpas-shm-{PosixGetUid()}-{Name}";
+end function;
+
+function MapPosixError(Code: int32): Layout.SharedError;
+begin
+  return case Code of
+    when ErrNoEnt: Layout.SharedError.NotFound;
+    when ErrPerm, ErrAcces: Layout.SharedError.AccessDenied;
+    when ErrExist: Layout.SharedError.AlreadyExists;
+    when ErrInval, ErrNameTooLong: Layout.SharedError.InvalidName;
+    else Layout.SharedError.Other(Code);
+  end case;
+end function;
+
+// Return the current operating system process identifier.
+public function CurrentPid(): uint32;
+begin
+  return cast PosixGetPid() as uint32;
+end function;
+
+// Release the mapped view and descriptor in strict reverse order.
+public procedure Release(ViewBits: uint64; MappedBytes: int64; Handle: uint64);
+begin
+  if (ViewBits <> 0) and (MappedBytes > 0) then
+    case BitsToOptionalPtr(ViewBits) of
+      when Some(const Base: cpointer of C.Untyped):
+        discard PosixMunmap(Base, C.ToSize(MappedBytes));
+      when None:
+        null;
+    end case;
+  end if;
+
+  if Handle <> 0 then
+    discard PosixClose(DecodeFd(Handle));
+  end if;
+end procedure;
+
+// Create a new user-scoped POSIX shared memory region exclusively (mode 0600) and map it.
+public function CreateExclusive(
+  Name: string;
+  TotalBytes: int64
+): result of (RawRegion, Layout.SharedError);
+requires TotalBytes >= Layout.HeaderBytes;
+begin
+  const FullName: string := ObjectName(Name);
+  const Fd: int32 := PosixShmOpen(
+    FullName,
+    OpenReadWrite or OpenCreate or OpenExclusive,
+    ModeOwnerReadWrite
+  );
+  if Fd < 0 then
+    return Error(MapPosixError(C.LastError()));
+  end if;
+
+  if PosixFtruncate(Fd, TotalBytes) <> 0 then
+    const Code: int32 := C.LastError();
+    discard PosixClose(Fd);
+    discard PosixShmUnlink(FullName);
+    return Error(MapPosixError(Code));
+  end if;
+
+  const MaybeView: option of cpointer of C.Untyped := PosixMmap(
+    None,
+    C.ToSize(TotalBytes),
+    ProtReadWrite,
+    MapShared,
+    Fd,
+    0
+  );
+  const ViewBits: uint64 := OptionalPtrToBits(MaybeView);
+  if (ViewBits = 0) or (ViewBits = MapFailedBits) then
+    const Code: int32 := C.LastError();
+    discard PosixClose(Fd);
+    discard PosixShmUnlink(FullName);
+    return Error(MapPosixError(Code));
+  end if;
+
+  return Ok(RawRegion(ViewBits := ViewBits, MappedBytes := TotalBytes, Handle := EncodeFd(Fd)));
+end function;
+
+// Open an existing user-scoped POSIX shared memory region, verify ownership and size, and map it.
+public function OpenExisting(Name: string): result of (RawRegion, Layout.SharedError);
+begin
+  const FullName: string := ObjectName(Name);
+  const Fd: int32 := PosixShmOpen(FullName, OpenReadWrite, 0);
+  if Fd < 0 then
+    return Error(MapPosixError(C.LastError()));
+  end if;
+
+  using const StatBlock: C.Block of uint8 := C.Allocate(StatSize);
+  if PosixFstat(Fd, C.Erase(StatBlock.Address())) <> 0 then
+    const Code: int32 := C.LastError();
+    discard PosixClose(Fd);
+    return Error(MapPosixError(Code));
+  end if;
+
+  const UidPtr: cpointer of uint32 := C.Assume(
+    C.Erase(C.Offset(StatBlock.Address(), StatUidOffset))
+  );
+  if C.Load(UidPtr) <> PosixGetUid() then
+    discard PosixClose(Fd);
+    return Error(Layout.SharedError.AccessDenied);
+  end if;
+
+  const SizePtr: cpointer of int64 := C.Assume(
+    C.Erase(C.Offset(StatBlock.Address(), StatSizeOffset))
+  );
+  const RegionBytes: int64 := C.Load(SizePtr);
+  if RegionBytes < Layout.HeaderBytes then
+    discard PosixClose(Fd);
+    return Error(Layout.SharedError.SizeMismatch);
+  end if;
+
+  const MaybeView: option of cpointer of C.Untyped := PosixMmap(
+    None,
+    C.ToSize(RegionBytes),
+    ProtReadWrite,
+    MapShared,
+    Fd,
+    0
+  );
+  const ViewBits: uint64 := OptionalPtrToBits(MaybeView);
+  if (ViewBits = 0) or (ViewBits = MapFailedBits) then
+    const Code: int32 := C.LastError();
+    discard PosixClose(Fd);
+    return Error(MapPosixError(Code));
+  end if;
+
+  return Ok(RawRegion(ViewBits := ViewBits, MappedBytes := RegionBytes, Handle := EncodeFd(Fd)));
+end function;
+
+// Remove the POSIX shared memory object name while open mappings remain valid.
+public function Unlink(Name: string): result of (boolean, Layout.SharedError);
+begin
+  const FullName: string := ObjectName(Name);
+  if PosixShmUnlink(FullName) <> 0 then
+    return Error(MapPosixError(C.LastError()));
+  end if;
+
+  return Ok(true);
+end function;
+
+#endif
+
+end unit;
+

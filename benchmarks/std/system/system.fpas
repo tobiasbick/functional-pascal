@@ -1,0 +1,758 @@
+// [Documentation](../../../docs/pascal/program-structure/cli/benchmarks.md#workloads)
+
+program BenchSystem;
+
+uses Std.Console as Console;
+uses Std.Diagnostics.Benchmark as DiagBench;
+uses Std.Execution.Atomics as Atomics;
+uses Std.Execution.Barrier as Barrier;
+uses Std.Execution.Mailboxes as Mailboxes;
+uses Std.Execution.Mutex as Mutex;
+uses Std.Execution.Semaphore as Semaphore;
+uses Std.Execution.Tasks as Tasks;
+uses Std.Io.Fs.File as File;
+uses Std.Io.Fs.Mapping as Mapping;
+uses Std.Io.Fs.Path as Path;
+uses Std.Io.Fs.Temp as Temp;
+uses Std.Memory.Shared as Shared;
+uses Std.Process as Process;
+uses Std.Text.Format as Format;
+uses Std.Time as Time;
+
+uses Benchmarks.Shared.Metrics as Metrics;
+
+const ChecksumMod: uint64 := 1000000007;
+const SmallFileBytes: int64 := 4096;
+const LargeFileBytes: int64 := 4194304;
+const PosChunkBytes: uint64 := 65536;
+const ShmPayloadBytes: int64 := 4096;
+const WorkerCount: int64 := 4;
+
+type BenchFault = error
+  Failed(Reason: string);
+end error;
+
+type CaseSpec = record
+  Name: string;
+end record;
+
+type ShmCleanup = record
+  RegionName: string;
+
+  release procedure UnlinkName(Self: ShmCleanup);
+  begin
+    if Self.RegionName <> '' then
+      discard Shared.Unlink(Self.RegionName);
+    end if;
+  end procedure;
+end record;
+
+type FakeSource = record
+  Ready: Atomics.I64;
+  Registrations: Atomics.I64;
+  Target: Mailboxes.Mailbox of Mailboxes.Mailbox of int64;
+  TokenSlot: Mailboxes.Mailbox of int64;
+end record;
+
+type IdleCpuStats = record
+  Checksum: uint64;
+  WallNs: uint64;
+  CpuNs: uint64;
+end record;
+
+type FileFixture = record
+  SmallPath: string;
+  LargePath: string;
+end record;
+
+function Mix(Current: uint64; Value: uint64): uint64;
+begin
+  return (Current * 131 + Value + 17) mod ChecksumMod;
+end function;
+
+function ElapsedNs(StartNs: uint64; FinishNs: uint64): uint64;
+begin
+  if FinishNs >= StartNs then
+    return FinishNs - StartNs;
+  end if;
+
+  return 0;
+end function;
+
+function FormatMs(Nanoseconds: uint64): string;
+begin
+  return Format.Float64(cast Nanoseconds as float64 / 1000000.0, Format.RealStyle.Fixed(3));
+end function;
+
+function AllCaseSpecs(): array of CaseSpec;
+begin
+  return [
+    CaseSpec(Name := 'map-read-4k'),
+    CaseSpec(Name := 'pos-read-4k'),
+    CaseSpec(Name := 'map-read-4m'),
+    CaseSpec(Name := 'pos-read-4m'),
+    CaseSpec(Name := 'mutex-contend'),
+    CaseSpec(Name := 'sem-contend'),
+    CaseSpec(Name := 'barrier-cycle'),
+    CaseSpec(Name := 'waitany-wake'),
+    CaseSpec(Name := 'sync-idle-cpu'),
+    CaseSpec(Name := 'shm-turn')
+  ];
+end function;
+
+function SelectedCase(Args: array of string): string;
+begin
+  for Arg: string in Args do
+    if (Arg <> '--quick') and (Arg <> '--summary') then
+      return Arg;
+    end if;
+  end for;
+
+  return 'all';
+end function;
+
+function BuildPattern(Length: int64; Seed: uint64): array of uint8;
+begin
+  var Data: array of uint8 := array.CreateFilled(Length, cast 0 as uint8);
+  var State: uint64 := Seed;
+  for I: int64 := 0 to Length - 1 do
+    State := (State * 1664525 + 1013904223) and $ffffffff;
+    Data[I] := cast ((State shr 24) and 255) as uint8;
+  end for;
+
+  return Data;
+end function;
+
+function DigestBytes(Data: array of uint8; Initial: uint64): uint64;
+begin
+  const Len: int64 := Data.Length();
+  var Sum: uint64 := Mix(Initial, cast Len as uint64);
+  if Len = 0 then
+    return Sum;
+  end if;
+
+  const Stride: int64 := if Len > 64 then
+    Len div 64
+  else
+    1
+  end if;
+  var I: int64 := 0;
+  while I < Len do
+    Sum := Mix(Sum, cast Data[I] as uint64);
+    I := I + Stride;
+  end while;
+
+  Sum := Mix(Sum, cast Data[Len - 1] as uint64);
+  return Sum;
+end function;
+
+function DigestChunk(Current: uint64; Data: array of uint8): uint64;
+begin
+  const Len: int64 := Data.Length();
+  var Sum: uint64 := Mix(Current, cast Len as uint64);
+  if Len = 0 then
+    return Sum;
+  end if;
+
+  Sum := Mix(Sum, cast Data[0] as uint64);
+  Sum := Mix(Sum, cast Data[Len div 2] as uint64);
+  Sum := Mix(Sum, cast Data[Len - 1] as uint64);
+  return Sum;
+end function;
+
+procedure WriteFixtureFile(FilePath: string; Size: int64; Seed: uint64);
+begin
+  const BlockSize: int64 := if Size < cast PosChunkBytes as int64 then
+    Size
+  else
+    cast PosChunkBytes as int64
+  end if;
+  using const Writer: File.Writer := File.OpenWrite(
+    FilePath,
+    File.WriteMode.Truncate,
+    File.LinkPolicy.Reject
+  ).Unwrap();
+  var Written: int64 := 0;
+  var BlockIndex: uint64 := 0;
+  while Written < Size do
+    const Remaining: int64 := Size - Written;
+    const Count: int64 := if Remaining < BlockSize then
+      Remaining
+    else
+      BlockSize
+    end if;
+    const Block: array of uint8 := BuildPattern(Count, Seed + BlockIndex * 97);
+    discard File.WriteAll(Writer, Block).Unwrap();
+    Written := Written + Count;
+    BlockIndex := BlockIndex + 1;
+  end while;
+end procedure;
+
+function PrepareFiles(DirPath: string): FileFixture;
+begin
+  const Rules: Path.Style := Path.NativeStyle();
+  const SmallPath: string := Path.Join(DirPath, 'data-4k.bin', Rules);
+  const LargePath: string := Path.Join(DirPath, 'data-4m.bin', Rules);
+  WriteFixtureFile(SmallPath, SmallFileBytes, 4096);
+  WriteFixtureFile(LargePath, LargeFileBytes, 4194304);
+  return FileFixture(SmallPath := SmallPath, LargePath := LargePath);
+end function;
+
+function RunMapRead(FilePath: string; Rounds: int64): uint64;
+begin
+  var Sum: uint64 := 0;
+  for Round: int64 := 0 to Rounds - 1 do
+    using const View: Mapping.ReadMapping := Mapping.OpenRead(FilePath).Unwrap();
+    const Bytes: array of uint8 := View.ReadAll().Unwrap();
+    Sum := Mix(Sum, DigestBytes(Bytes, cast Round as uint64));
+  end for;
+
+  return Sum;
+end function;
+
+function RunPosRead(FilePath: string; ExpectedSize: int64; Rounds: int64): uint64;
+begin
+  var Sum: uint64 := 0;
+  for Round: int64 := 0 to Rounds - 1 do
+    using const Reader: File.Reader := File.OpenRead(FilePath).Unwrap();
+    const Channel: File.FileChannel := File.Share(Reader).Unwrap();
+    var Offset: int64 := 0;
+    var FileSum: uint64 := cast Round as uint64;
+    while Offset < ExpectedSize do
+      const Remaining: int64 := ExpectedSize - Offset;
+      const Want: uint64 := if Remaining < cast PosChunkBytes as int64 then
+        cast Remaining as uint64
+      else
+        PosChunkBytes
+      end if;
+      const Chunk: array of uint8 := Channel.ReadAt(cast Offset as uint64, Want).Unwrap();
+      if Chunk.Length() = 0 then
+        panic('Unexpected EOF during positional read benchmark');
+      end if;
+
+      FileSum := DigestChunk(FileSum, Chunk);
+      Offset := Offset + Chunk.Length();
+    end while;
+
+    Sum := Mix(Sum, FileSum);
+  end for;
+
+  return Sum;
+end function;
+
+function RunMutexContend(PerWorker: int64): uint64;
+begin
+  const Lock: Mutex.Mutex := Mutex.Open();
+  const TotalCount: Atomics.I64 := Atomics.NewI64(0);
+  const Completed: int64 := Tasks.Run(
+    function(Within: Tasks.Scope): result of (int64, BenchFault) begin
+      var Handles: array of Tasks.Handle of (int64, BenchFault) := [];
+      for W: int64 := 0 to WorkerCount - 1 do
+        Handles := Handles + [
+          Tasks.Start(
+            Within,
+            function(): result of (int64, BenchFault) begin
+              var Local: int64 := 0;
+              for I: int64 := 0 to PerWorker - 1 do
+                using const ScopedHeld: Mutex.Guard := Mutex.Lock(Lock).Unwrap();
+                const Prev: int64 := Atomics.LoadI64(TotalCount);
+                Atomics.StoreI64(TotalCount, Prev + 1);
+                Local := Local + 1;
+              end for;
+
+              return Ok(Local);
+            end function
+          )
+        ];
+      end for;
+
+      var Sum: int64 := 0;
+      for H: Tasks.Handle of (int64, BenchFault) in Handles do
+        Sum := Sum + try Tasks.Join(H).Unwrap();
+      end for;
+
+      Mutex.Close(Lock);
+      return Ok(Sum);
+    end function,
+    WorkerCount
+  ).Unwrap();
+  const Observed: int64 := Atomics.LoadI64(TotalCount);
+  if (Completed <> WorkerCount * PerWorker) or (Observed <> Completed) then
+    panic('Mutex contention benchmark lost an update');
+  end if;
+
+  return Mix(cast Completed as uint64, cast Observed as uint64);
+end function;
+
+function RunSemContend(PerWorker: int64): uint64;
+begin
+  const Sem: Semaphore.Semaphore := Semaphore.Open(2);
+  const TotalCount: Atomics.I64 := Atomics.NewI64(0);
+  const Completed: int64 := Tasks.Run(
+    function(Within: Tasks.Scope): result of (int64, BenchFault) begin
+      var Handles: array of Tasks.Handle of (int64, BenchFault) := [];
+      for W: int64 := 0 to WorkerCount - 1 do
+        Handles := Handles + [
+          Tasks.Start(
+            Within,
+            function(): result of (int64, BenchFault) begin
+              var Local: int64 := 0;
+              for I: int64 := 0 to PerWorker - 1 do
+                using const ScopedHeld: Semaphore.Permit := Semaphore.Acquire(Sem, 1).Unwrap();
+                discard Atomics.FetchAddI64(TotalCount, 1);
+                Local := Local + 1;
+              end for;
+
+              return Ok(Local);
+            end function
+          )
+        ];
+      end for;
+
+      var Sum: int64 := 0;
+      for H: Tasks.Handle of (int64, BenchFault) in Handles do
+        Sum := Sum + try Tasks.Join(H).Unwrap();
+      end for;
+
+      Semaphore.Close(Sem);
+      return Ok(Sum);
+    end function,
+    WorkerCount
+  ).Unwrap();
+  const Observed: int64 := Atomics.LoadI64(TotalCount);
+  if (Completed <> WorkerCount * PerWorker) or (Observed <> Completed) then
+    panic('Semaphore contention benchmark lost a permit');
+  end if;
+
+  return Mix(cast Completed as uint64, cast Observed as uint64);
+end function;
+
+function RunBarrierCycle(Generations: int64): uint64;
+begin
+  const Gate: Barrier.Barrier := Barrier.OpenBarrier(WorkerCount);
+  const Leaders: int64 := Tasks.Run(
+    function(Within: Tasks.Scope): result of (int64, BenchFault) begin
+      var Handles: array of Tasks.Handle of (int64, BenchFault) := [];
+      for W: int64 := 0 to WorkerCount - 1 do
+        Handles := Handles + [
+          Tasks.Start(
+            Within,
+            function(): result of (int64, BenchFault) begin
+              var LeaderCount: int64 := 0;
+              for Gen: int64 := 0 to Generations - 1 do
+                case Barrier.ArriveAndWait(Gate) of
+                  when Ok(const Done: Barrier.Arrival):
+                    if Done.Generation <> cast Gen as uint64 then
+                      return Error(BenchFault.Failed('Barrier generation mismatch'));
+                    end if;
+
+                    if Done.IsLeader then
+                      LeaderCount := LeaderCount + 1;
+                    end if;
+                  when Error(_):
+                    return Error(BenchFault.Failed('Barrier arrival failed'));
+                end case;
+              end for;
+
+              return Ok(LeaderCount);
+            end function
+          )
+        ];
+      end for;
+
+      var TotalLeaders: int64 := 0;
+      for H: Tasks.Handle of (int64, BenchFault) in Handles do
+        TotalLeaders := TotalLeaders + try Tasks.Join(H).Unwrap();
+      end for;
+
+      Barrier.CloseBarrier(Gate);
+      return Ok(TotalLeaders);
+    end function,
+    WorkerCount
+  ).Unwrap();
+  if Leaders <> Generations then
+    panic('Barrier leader count mismatch');
+  end if;
+
+  return Mix(cast Generations as uint64, cast Leaders as uint64);
+end function;
+
+function MakeSource(): FakeSource;
+begin
+  return FakeSource(
+    Ready := Atomics.NewI64(0),
+    Registrations := Atomics.NewI64(0),
+    Target := Mailboxes.Open(1),
+    TokenSlot := Mailboxes.Open(1)
+  );
+end function;
+
+function AsWaitSource(Src: FakeSource): Tasks.WaitSource;
+begin
+  return Tasks.WaitSource(
+    PollReady := function(): boolean begin
+      return Atomics.LoadI64(Src.Ready) <> 0;
+    end function,
+    Register := function(Notify: Mailboxes.Mailbox of int64; Token: int64): boolean begin
+      discard Atomics.FetchAddI64(Src.Registrations, 1);
+      if Atomics.LoadI64(Src.Ready) <> 0 then
+        return true;
+      end if;
+
+      discard Mailboxes.Receive(Src.Target, 0);
+      discard Mailboxes.Receive(Src.TokenSlot, 0);
+      discard Mailboxes.Offer(Src.Target, Notify);
+      discard Mailboxes.Offer(Src.TokenSlot, Token);
+      return Atomics.LoadI64(Src.Ready) <> 0;
+    end function,
+    Unregister := procedure(Token: int64) begin
+      discard Mailboxes.Receive(Src.Target, 0);
+      discard Mailboxes.Receive(Src.TokenSlot, 0);
+      discard Atomics.FetchAddI64(Src.Registrations, -1);
+    end procedure
+  );
+end function;
+
+procedure TriggerSource(Src: FakeSource);
+begin
+  Atomics.StoreI64(Src.Ready, 1);
+  case Mailboxes.Receive(Src.Target, 0) of
+    when Mailboxes.Delivery.Received(const Notify: Mailboxes.Mailbox of int64):
+      case Mailboxes.Receive(Src.TokenSlot, 0) of
+        when Mailboxes.Delivery.Received(const Token: int64):
+          discard Mailboxes.Offer(Notify, Token);
+        when Mailboxes.Delivery.TimedOut, Mailboxes.Delivery.Closed:
+          null;
+      end case;
+    when Mailboxes.Delivery.TimedOut, Mailboxes.Delivery.Closed:
+      null;
+  end case;
+end procedure;
+
+function RunWaitAnyWake(Rounds: int64): uint64;
+begin
+  var Sum: uint64 := 0;
+  for Round: int64 := 0 to Rounds - 1 do
+    const S0: FakeSource := MakeSource();
+    const S1: FakeSource := MakeSource();
+    const S2: FakeSource := MakeSource();
+    const Sources: array of Tasks.WaitSource := [
+      AsWaitSource(S0),
+      AsWaitSource(S1),
+      AsWaitSource(S2)
+    ];
+
+    // Fast path: already-ready source returns immediately without lingering registrations.
+    Atomics.StoreI64(S0.Ready, 1);
+    case Tasks.WaitAny(Sources, 100) of
+      when Tasks.WaitOutcome.Ready(const Index: int64):
+        if Index <> 0 then
+          panic('WaitAny immediate ready index mismatch');
+        end if;
+
+        Sum := Mix(Sum, cast Index as uint64);
+      when Tasks.WaitOutcome.TimedOut, Tasks.WaitOutcome.Empty:
+        panic('WaitAny immediate ready source failed');
+    end case;
+
+    Atomics.StoreI64(S0.Ready, 0);
+    const Winner: int64 := Tasks.Run(
+      function(Within: Tasks.Scope): result of (int64, BenchFault) begin
+        const Signaler: Tasks.Handle of (int64, BenchFault) := Tasks.Start(
+          Within,
+          function(): result of (int64, BenchFault) begin
+            TriggerSource(S2);
+            return Ok(2);
+          end function
+        );
+        const Result: Tasks.WaitOutcome := Tasks.WaitAny(Sources, 5000);
+        discard Tasks.Join(Signaler);
+        return case Result of
+          when Tasks.WaitOutcome.Ready(const Index: int64): Ok(Index);
+          when Tasks.WaitOutcome.TimedOut: Error(BenchFault.Failed('WaitAny timed out'));
+          when Tasks.WaitOutcome.Empty: Error(BenchFault.Failed('WaitAny returned empty'));
+        end case;
+      end function,
+      2
+    ).Unwrap();
+    if Winner <> 2 then
+      panic('WaitAny wakeup index mismatch');
+    end if;
+
+    if (Atomics.LoadI64(S0.Registrations) <> 0) or (Atomics.LoadI64(S1.Registrations) <> 0)
+      or (Atomics.LoadI64(S2.Registrations) <> 0)
+    then
+      panic('WaitAny left a registration active');
+    end if;
+
+    Sum := Mix(Sum, cast Winner as uint64);
+  end for;
+
+  return Sum;
+end function;
+
+function RunSyncIdleCpu(WaitMs: uint64): IdleCpuStats;
+begin
+  const Lock: Mutex.Mutex := Mutex.Open();
+  const Sem: Semaphore.Semaphore := Semaphore.Open(1);
+  var Timeouts: uint64 := 0;
+
+  const WallStart: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  const CpuStart: uint64 := Metrics.ProcessTime();
+
+  using const HeldLock: Mutex.Guard := Mutex.Lock(Lock).Unwrap();
+  case Mutex.LockWithin(Lock, WaitMs) of
+    when Error(Mutex.MutexError.TimedOut):
+      Timeouts := Timeouts + 1;
+    when Ok(_), Error(Mutex.MutexError.Closed):
+      panic('Expected Mutex.LockWithin timeout');
+  end case;
+
+  using const HeldPermit: Semaphore.Permit := Semaphore.Acquire(Sem, 1).Unwrap();
+  case Semaphore.AcquireWithin(Sem, 1, WaitMs) of
+    when Error(Semaphore.SemaphoreError.TimedOut):
+      Timeouts := Timeouts + 1;
+    when Ok(_), Error(_):
+      panic('Expected Semaphore.AcquireWithin timeout');
+  end case;
+
+  const CpuFinish: uint64 := Metrics.ProcessTime();
+  const WallFinish: uint64 := Time.MonotonicNanoseconds().Unwrap();
+
+  Mutex.Close(Lock);
+  Semaphore.Close(Sem);
+
+  return IdleCpuStats(
+    Checksum := Mix(0, Timeouts),
+    WallNs := ElapsedNs(WallStart, WallFinish),
+    CpuNs := ElapsedNs(CpuStart, CpuFinish)
+  );
+end function;
+
+function UniqueRegionName(): string;
+begin
+  const Wall: uint64 := Time.MonotonicNanoseconds().Unwrap();
+  const Unix: uint64 := Time.UnixSeconds().Unwrap();
+  return $"fpas_bench_shm_{Unix}_{Wall}";
+end function;
+
+function RunShmTurn(Rounds: int64): uint64;
+begin
+  const Name: string := UniqueRegionName();
+  using const NameGuard: ShmCleanup := ShmCleanup(RegionName := Name);
+  using const Region: Shared.Region := Shared.CreateExclusive(Name, ShmPayloadBytes).Unwrap();
+  const Payload: array of uint8 := BuildPattern(ShmPayloadBytes, 777123);
+  const ExpectedDigest: uint64 := DigestBytes(Payload, 0);
+  var Sum: uint64 := 0;
+
+  for Round: int64 := 0 to Rounds - 1 do
+    const Seq: uint64 := Region.WriteMessage(Payload, 5000).Unwrap();
+    if Seq <> cast (Round + 1) as uint64 then
+      panic('Shared memory sequence mismatch');
+    end if;
+
+    const Received: array of uint8 := Region.ReadMessage(5000).Unwrap();
+    if Received.Length() <> ShmPayloadBytes then
+      panic('Shared memory payload length mismatch');
+    end if;
+
+    const ActualDigest: uint64 := DigestBytes(Received, 0);
+    if ActualDigest <> ExpectedDigest then
+      panic('Shared memory payload digest mismatch');
+    end if;
+
+    Sum := Mix(Sum, Mix(Seq, ActualDigest));
+  end for;
+
+  Region.CloseChannel();
+  return Sum;
+end function;
+
+function RunCase(Name: string; Files: FileFixture; Quick: boolean): uint64;
+begin
+  if Name = 'map-read-4k' then
+    return RunMapRead(
+      Files.SmallPath, if Quick then
+        32
+      else
+        512
+      end if
+    );
+  elsif Name = 'pos-read-4k' then
+    return RunPosRead(
+      Files.SmallPath,
+      SmallFileBytes,
+      if Quick then
+        32
+      else
+        512
+      end if
+    );
+  elsif Name = 'map-read-4m' then
+    return RunMapRead(
+      Files.LargePath, if Quick then
+        2
+      else
+        16
+      end if
+    );
+  elsif Name = 'pos-read-4m' then
+    return RunPosRead(
+      Files.LargePath,
+      LargeFileBytes,
+      if Quick then
+        2
+      else
+        16
+      end if
+    );
+  elsif Name = 'mutex-contend' then
+    return RunMutexContend(
+      if Quick then
+        250
+      else
+        4000
+      end if
+    );
+  elsif Name = 'sem-contend' then
+    return RunSemContend(
+      if Quick then
+        250
+      else
+        4000
+      end if
+    );
+  elsif Name = 'barrier-cycle' then
+    return RunBarrierCycle(
+      if Quick then
+        100
+      else
+        1500
+      end if
+    );
+  elsif Name = 'waitany-wake' then
+    return RunWaitAnyWake(
+      if Quick then
+        50
+      else
+        800
+      end if
+    );
+  elsif Name = 'sync-idle-cpu' then
+    return RunSyncIdleCpu(
+      if Quick then
+        25
+      else
+        50
+      end if
+    ).Checksum;
+  elsif Name = 'shm-turn' then
+    return RunShmTurn(
+      if Quick then
+        64
+      else
+        1024
+      end if
+    );
+  end if;
+
+  panic('Unknown system benchmark case: ' + Name);
+end function;
+
+procedure PrintSummaryRow(Label: string; SamplesNs: array of uint64; Checksum: uint64);
+begin
+  const Summary: DiagBench.TimingSummary := DiagBench.SummarizeTimings(SamplesNs);
+  Console.WriteLn(
+    $"{Label}: median={FormatMs(Summary.MedianNs)} ms mad={FormatMs(Summary.MadNs)} ms min={FormatMs(Summary.MinNs)} ms max={FormatMs(Summary.MaxNs)} ms checksum={Checksum}"
+  );
+end procedure;
+
+function RunSummary(Files: FileFixture; Quick: boolean): uint64;
+begin
+  const Rounds: int64 := if Quick then
+    3
+  else
+    5
+  end if;
+  var Samples: array of uint64 := array.CreateFilled(Rounds, cast 0 as uint64);
+  var Total: uint64 := 0;
+
+  for Spec: CaseSpec in AllCaseSpecs() do
+    if Spec.Name = 'sync-idle-cpu' then
+      const WaitMs: uint64 := if Quick then
+        25
+      else
+        50
+      end if;
+      discard RunSyncIdleCpu(WaitMs);
+      var LastIdle: IdleCpuStats := IdleCpuStats(Checksum := 0, WallNs := 0, CpuNs := 0);
+      var TotalCpuNs: uint64 := 0;
+      for I: int64 := 0 to Rounds - 1 do
+        LastIdle := RunSyncIdleCpu(WaitMs);
+        Samples[I] := LastIdle.WallNs;
+        TotalCpuNs := TotalCpuNs + LastIdle.CpuNs;
+      end for;
+
+      const AvgCpuNs: uint64 := TotalCpuNs div cast Rounds as uint64;
+      const Summary: DiagBench.TimingSummary := DiagBench.SummarizeTimings(Samples);
+      Console.WriteLn(
+        $"{Spec.Name}: median={FormatMs(Summary.MedianNs)} ms mad={FormatMs(Summary.MadNs)} ms min={FormatMs(Summary.MinNs)} ms max={FormatMs(Summary.MaxNs)} ms cpu_ms={FormatMs(AvgCpuNs)} wall_ms={FormatMs(LastIdle.WallNs)} checksum={LastIdle.Checksum}"
+      );
+      Total := Mix(Total, LastIdle.Checksum);
+    else
+      discard RunCase(Spec.Name, Files, Quick);
+      var LastSum: uint64 := 0;
+      for I: int64 := 0 to Rounds - 1 do
+        const T0: uint64 := Time.MonotonicNanoseconds().Unwrap();
+        LastSum := RunCase(Spec.Name, Files, Quick);
+        const T1: uint64 := Time.MonotonicNanoseconds().Unwrap();
+        Samples[I] := ElapsedNs(T0, T1);
+      end for;
+
+      PrintSummaryRow(Spec.Name, Samples, LastSum);
+      Total := Mix(Total, LastSum);
+    end if;
+  end for;
+
+  return Total;
+end function;
+
+function RunAllCases(Files: FileFixture; Quick: boolean): uint64;
+begin
+  var Total: uint64 := 0;
+  for Spec: CaseSpec in AllCaseSpecs() do
+    Total := Mix(Total, RunCase(Spec.Name, Files, Quick));
+  end for;
+
+  return Total;
+end function;
+
+begin
+  const Args: array of string := Process.Arguments();
+  const Quick: boolean := '--quick' in Args;
+  const SummaryMode: boolean := '--summary' in Args;
+  const Selected: string := SelectedCase(Args);
+
+  using const Scratch: Temp.Entry := Temp.CreateDirectory('', 'bench-system-').Unwrap();
+  const ScratchDir: string := Temp.Path(Scratch).Unwrap();
+  const NeedsFiles: boolean := SummaryMode or (Selected = 'all') or (Selected = 'map-read-4k')
+    or (Selected = 'pos-read-4k') or (Selected = 'map-read-4m') or (Selected = 'pos-read-4m');
+  const Files: FileFixture := if NeedsFiles then
+    PrepareFiles(ScratchDir)
+  else
+    FileFixture(SmallPath := '', LargePath := '')
+  end if;
+
+  const Sum: uint64 := if SummaryMode then
+    RunSummary(Files, Quick)
+  elsif Selected = 'all' then
+    RunAllCases(Files, Quick)
+  else
+    RunCase(Selected, Files, Quick)
+  end if;
+
+  Console.WriteLn($"checksum={Sum}");
+end;
+
+end program;
+

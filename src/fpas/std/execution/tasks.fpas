@@ -4,6 +4,7 @@ unit Std.Execution.Tasks;
 
 uses Std.Collections.ArrayList as ArrayList;
 uses Std.Execution.Native as Native;
+uses Std.Execution.Tasks.Combinators as Combinators;
 
 // Running task scope that accepts started tasks. It is valid only while its scope runs.
 public type Scope = record
@@ -146,6 +147,78 @@ begin
   end for;
 
   return RunBatch(ArrayList.Finish(Work), Limit);
+end function;
+
+// Result of waiting on multiple wait sources under one shared deadline.
+public type WaitOutcome = Combinators.WaitOutcome;
+
+// One event source that participates in WaitAny.
+public type WaitSource = Combinators.WaitSource;
+
+// Outcome of racing multiple tasks in a task scope.
+public type RaceOutcome of (A, E) where E: Error = enum
+  // Task at Index finished first with Outcome (either Ok or Error).
+  Finished(Index: int64; Outcome: result of (A, E));
+  // Every task was cancelled before returning an outcome.
+  AllCancelled;
+  // No tasks were provided.
+  Empty;
+end enum;
+
+// Wait until at least one source in Sources is ready or TimeoutMs elapses on the monotonic clock.
+// On simultaneous readiness, the lowest index wins. All losing registrations are removed before return,
+// including on timeout or task cancellation.
+public function WaitAny(Sources: array of WaitSource; TimeoutMs: uint64): WaitOutcome;
+begin
+  return Combinators.WaitAny(Sources, TimeoutMs);
+end function;
+
+// Start every function in Work inside Tasks, return the first completed outcome (Ok or Error),
+// cancel all siblings, and join every started task before returning.
+// On simultaneous completion, the lowest index wins.
+public function Race of (A, E)(
+  Tasks: Scope;
+  Work: array of function(): result of (A, E)
+): RaceOutcome of (A, E);
+where E: Error;
+  function StartInScope(TaskWork: escaping function(): result of (A, E)): Handle of (A, E);
+  begin
+    return Start(Tasks, TaskWork);
+  end function;
+
+  procedure CancelHandle(Item: Handle of (A, E));
+  begin
+    Cancel(Item);
+  end procedure;
+
+  function IsFinished(Item: Handle of (A, E)): boolean;
+  begin
+    return Poll(Item) is Status.Finished(_);
+  end function;
+
+  function IsCancelled(Item: Handle of (A, E)): boolean;
+  begin
+    return Poll(Item) is Status.Cancelled;
+  end function;
+
+  procedure JoinHandle(Item: Handle of (A, E));
+  begin
+    discard Join(Item);
+  end procedure;
+
+begin
+  if Work.Length() = 0 then
+    return RaceOutcome.Empty;
+  end if;
+
+  case Combinators.RaceIndex(
+    Work, StartInScope, CancelHandle, IsFinished, IsCancelled, JoinHandle
+  ) of
+    when Some(const Winner: Combinators.RaceWinner of Handle of (A, E)):
+      return RaceOutcome.Finished(Winner.Index, Outcome(Winner.Task));
+    when None:
+      return RaceOutcome.AllCancelled;
+  end case;
 end function;
 
 end unit;

@@ -1,0 +1,224 @@
+// [Documentation](../../../../../../docs/pascal/std/memory/shared.md)
+
+unit Std.Memory.Shared.Layout;
+
+uses Runtime.Memory as Mem;
+
+// Fixed header size in bytes (64-byte aligned).
+public const HeaderBytes: int64 := 64;
+
+// Magic tag identifying an FPAS shared memory region ('FSHM' in little-endian).
+public const MagicValue: uint32 := $53484D46;
+
+// Supported shared memory header layout version.
+public const CurrentVersion: uint32 := 1;
+
+// Maximum allowed region name length in bytes.
+public const MaxNameLength: int64 := 64;
+
+// Maximum allowed payload capacity in bytes (1 GiB).
+public const MaxCapacity: int64 := 1073741824;
+
+// Byte offsets of header fields and payload start.
+public const OffsetMagic: uint64 := 0;
+public const OffsetVersion: uint64 := 4;
+public const OffsetInitState: uint64 := 8;
+public const OffsetTurnState: uint64 := 12;
+public const OffsetCapacity: uint64 := 16;
+public const OffsetPayloadLength: uint64 := 24;
+public const OffsetSequence: uint64 := 32;
+public const OffsetWriterPid: uint64 := 40;
+public const OffsetFlags: uint64 := 44;
+public const OffsetPayload: uint64 := 64;
+
+// Initialization state values stored at OffsetInitState.
+public const InitPending: uint32 := 0;
+public const InitReady: uint32 := 1;
+
+// Turn state values stored at OffsetTurnState.
+public const TurnEmpty: uint32 := 0;
+public const TurnWriting: uint32 := 1;
+public const TurnReady: uint32 := 2;
+public const TurnReading: uint32 := 3;
+public const TurnClosed: uint32 := 4;
+
+const MaxUint64: uint64 := 18446744073709551615;
+
+// Error returned by shared memory region creation, opening, cleanup, and messaging.
+public type SharedError = error
+  // The region name is empty, too long, starts with '.', or contains disallowed characters.
+  InvalidName = 'The shared memory region name is invalid';
+  // The requested payload capacity is non-positive or exceeds MaxCapacity.
+  InvalidCapacity = 'The shared memory payload capacity is invalid';
+  // A region with the same name already exists.
+  AlreadyExists = 'The shared memory region already exists';
+  // No region with the given name exists.
+  NotFound = 'The shared memory region was not found';
+  // The host denied access or ownership check failed for the region.
+  AccessDenied = 'Access to the shared memory region was denied';
+  // The mapped region size does not match the header or declared capacity.
+  SizeMismatch = 'The shared memory region size does not match its header';
+  // The header magic, flags, initialization state, or payload length is invalid.
+  CorruptHeader = 'The shared memory header is corrupt';
+  // The header version is not supported by this implementation.
+  UnsupportedVersion(Version: uint32) = 'The shared memory header version is not supported';
+  // The creator has not completed header initialization yet.
+  Initializing = 'The shared memory region is still initializing';
+  // The message payload exceeds the region capacity.
+  MessageTooLarge = 'The shared memory message exceeds the region capacity';
+  // Waiting for the peer turn expired before the timeout elapsed.
+  TimedOut = 'Waiting for a shared memory turn timed out';
+  // The shared memory channel has been closed.
+  Closed = 'The shared memory channel is closed';
+  // The shared memory region is currently busy.
+  Busy = 'The shared memory region is busy';
+  // Another host error occurred with native error Code.
+  Other(Code: int32) = 'A shared memory host error occurred';
+end error;
+
+function IsAllowedNameByte(Value: uint8): boolean;
+begin
+  return ((Value >= 48) and (Value <= 57))
+    or ((Value >= 65) and (Value <= 90))
+    or ((Value >= 97) and (Value <= 122))
+    or (Value = 95)
+    or (Value = 45)
+    or (Value = 46);
+end function;
+
+// Check that Name is 1..64 ASCII letters, digits, '_', '-', or '.', without a leading '.'.
+public function IsValidName(Name: string): boolean;
+begin
+  const Bytes: array of uint8 := Name.ToUtf8Bytes();
+  if (Bytes.Length() < 1) or (Bytes.Length() > MaxNameLength) then
+    return false;
+  end if;
+
+  if Bytes[0] = 46 then
+    return false;
+  end if;
+
+  for Value: uint8 in Bytes do
+    if not IsAllowedNameByte(Value) then
+      return false;
+    end if;
+  end for;
+
+  return true;
+end function;
+
+// Compute HeaderBytes + Capacity with bounds checking.
+public function TotalMappingBytes(Capacity: int64): result of (int64, SharedError);
+begin
+  if (Capacity <= 0) or (Capacity > MaxCapacity) then
+    return Error(SharedError.InvalidCapacity);
+  end if;
+
+  return Ok(HeaderBytes + Capacity);
+end function;
+
+// Initialize the 64-byte header and publish InitReady with a fence and release store.
+public procedure WriteInitialHeader(Base: Mem.Address; Capacity: uint64; WriterPid: uint32);
+requires Base <> Mem.NullAddress;
+begin
+  Mem.Zero(Base, cast HeaderBytes as uint64);
+  Mem.AtomicStoreU32(Base, OffsetMagic, MagicValue);
+  Mem.AtomicStoreU32(Base, OffsetVersion, CurrentVersion);
+  Mem.AtomicStoreU32(Base, OffsetInitState, InitPending);
+  Mem.AtomicStoreU32(Base, OffsetTurnState, TurnEmpty);
+  Mem.AtomicStoreU64(Base, OffsetCapacity, Capacity);
+  Mem.AtomicStoreU64(Base, OffsetPayloadLength, 0);
+  Mem.AtomicStoreU64(Base, OffsetSequence, 0);
+  Mem.AtomicStoreU32(Base, OffsetWriterPid, WriterPid);
+  Mem.AtomicStoreU32(Base, OffsetFlags, 0);
+  Mem.AtomicFence();
+  Mem.AtomicStoreU32(Base, OffsetInitState, InitReady);
+end procedure;
+
+// Validate MappedBytes and the header at Base, returning the verified payload capacity.
+public function ValidateHeader(
+  Base: Mem.Address;
+  MappedBytes: int64
+): result of (int64, SharedError);
+requires Base <> Mem.NullAddress;
+begin
+  if MappedBytes < HeaderBytes then
+    return Error(SharedError.SizeMismatch);
+  end if;
+
+  const Magic: uint32 := Mem.AtomicLoadU32(Base, OffsetMagic);
+  if Magic <> MagicValue then
+    return Error(SharedError.CorruptHeader);
+  end if;
+
+  const Version: uint32 := Mem.AtomicLoadU32(Base, OffsetVersion);
+  if Version <> CurrentVersion then
+    return Error(SharedError.UnsupportedVersion(Version));
+  end if;
+
+  const InitState: uint32 := Mem.AtomicLoadU32(Base, OffsetInitState);
+  if InitState = InitPending then
+    return Error(SharedError.Initializing);
+  end if;
+
+  if InitState <> InitReady then
+    return Error(SharedError.CorruptHeader);
+  end if;
+
+  const Flags: uint32 := Mem.AtomicLoadU32(Base, OffsetFlags);
+  if Flags <> 0 then
+    return Error(SharedError.CorruptHeader);
+  end if;
+
+  const Capacity: uint64 := Mem.AtomicLoadU64(Base, OffsetCapacity);
+  if (Capacity = 0) or (Capacity > cast MaxCapacity as uint64) then
+    return Error(SharedError.SizeMismatch);
+  end if;
+
+  const MappedU64: uint64 := cast MappedBytes as uint64;
+  if MappedU64 < OffsetPayload + Capacity then
+    return Error(SharedError.SizeMismatch);
+  end if;
+
+  return Ok(cast Capacity as int64);
+end function;
+
+// Compute the next non-zero sequence number, wrapping past MaxUint64 to 1.
+public function NextSequence(Previous: uint64): uint64;
+begin
+  if Previous = MaxUint64 then
+    return 1;
+  end if;
+
+  return Previous + 1;
+end function;
+
+// Copy Payload bytes into the shared region payload area at Base + OffsetPayload.
+// Caller must own TurnWriting and verify Payload.Length() fits in capacity.
+public procedure WritePayload(Base: Mem.Address; Payload: array of uint8);
+requires Base <> Mem.NullAddress;
+begin
+  for Index: int64 := 0 to Payload.Length() - 1 do
+    Mem.StoreU8(Base, OffsetPayload + cast Index as uint64, Payload[Index]);
+  end for;
+end procedure;
+
+// Copy Length bytes from the shared region payload area at Base + OffsetPayload.
+// Caller must own TurnReading and verify Length fits in capacity.
+public function ReadPayload(Base: Mem.Address; Length: int64): array of uint8;
+requires (Base <> Mem.NullAddress) and (Length >= 0);
+begin
+  if Length = 0 then
+    return [];
+  end if;
+
+  var Output: array of uint8 := array.CreateFilled(Length, cast 0 as uint8);
+  for Index: int64 := 0 to Length - 1 do
+    Output[Index] := Mem.LoadU8(Base, OffsetPayload + cast Index as uint64);
+  end for;
+
+  return Output;
+end function;
+
+end unit;
+

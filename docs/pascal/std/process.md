@@ -32,6 +32,8 @@ Use [Std.Process.CommandLine](process/commandline.md) to parse the argument list
 generate command help.
 Use [Std.Process.Child](process/child.md) to start and observe other processes.
 Use [Std.Process.Signals](process/signals.md) to handle the current process's termination requests.
+Use [Std.Process.Directories](process/directories.md) to resolve standard user and temporary directory paths.
+Use [Std.Process.EnvironmentVariables](process/environmentvariables.md) to capture a read-only snapshot of the process environment.
 
 ## Example
 

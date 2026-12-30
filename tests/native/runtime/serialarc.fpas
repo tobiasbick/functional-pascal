@@ -148,6 +148,29 @@ begin
   end case;
 end procedure;
 
+// Atomic cells passed to non-adopting constructors must clear their direct proof before drop.
+@Test.Fact
+procedure ExposesAtomicCellsStoredInReleaseRecords();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  discard Harness.Compiler(
+    Work.Directory,
+    ['build', '--release', Repo('tests/native/arc/atomic_release.fpas'), 'atomic_release.exe'],
+    0
+  );
+  Harness.Run(
+    Work.Directory, 'atomic_release.exe', [], 0, 'atomic-release-ok'#10, []
+  );
+  const Run: Harness.Execution := Harness.RunWithEnv(
+    Work.Directory, 'atomic_release.exe', [], [
+      'FPAS_NATIVE_ARC_AUDIT': '1',
+      'FPAS_NATIVE_ARC_STATS': '1',
+      'FPAS_NATIVE_ARC_STRESS': '1'
+    ], [], 0, 'atomic-release-ok'#10
+  );
+  Assert.ContainsText(' live=0 ', Run.Diagnostic);
+end procedure;
+
 // Give each object a second construction hold in a private runtime. The first audit must reject it.
 @Test.Fact
 @Test.TimeLimit(300000)

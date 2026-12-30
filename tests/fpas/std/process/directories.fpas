@@ -1,0 +1,31 @@
+// [Documentation](../../../../docs/pascal/std/process/directories.md#sources-and-tests)
+
+unit Tests.Fpas.Std.Process.Directories;
+
+uses Std.Io.Fs.Path as Path;
+uses Std.Process.Directories as Directories;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+@Test.Fact
+procedure LiveHostDirectorySmoke();
+begin
+  const Style: Path.Style := Path.NativeStyle();
+  const HomeDir: string := Directories.Home().Unwrap();
+  const ConfigDir: string := Directories.Config().Unwrap();
+  const CacheDir: string := Directories.Cache().Unwrap();
+  const StateDir: string := Directories.State().Unwrap();
+  const TempDir: string := Directories.Temp().Unwrap();
+
+  for Found: string in [HomeDir, ConfigDir, CacheDir, StateDir, TempDir] do
+    Assert.IsTrue(Found <> '');
+    Assert.IsFalse(#0 in Found);
+    Assert.IsTrue(Path.IsAbsolute(Found, Style));
+  end for;
+
+  Assert.Equal(HomeDir, Directories.Get(Directories.Purpose.Home).Unwrap());
+  Assert.Equal(TempDir, Directories.Get(Directories.Purpose.Temp).Unwrap());
+end procedure;
+
+end unit;
+

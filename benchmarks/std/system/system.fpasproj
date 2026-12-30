@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "name": "bench-system",
+  "kind": "program",
+  "entry": "system.fpas",
+  "output": "../../../build/benchmarks/bench-system",
+  "root": "../../..",
+  "namespaces": ["Benchmarks.Shared"]
+}

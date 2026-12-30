@@ -1,0 +1,305 @@
+// [Documentation](../../../../../docs/pascal/std/execution/singleflight.md#verification)
+
+unit Tests.Fpas.Std.Execution.Sync.SingleFlight;
+
+uses Std.Execution.Atomics as Atomics;
+uses Std.Execution.Mailboxes as Mailboxes;
+uses Std.Execution.SingleFlight as SingleFlight;
+uses Std.Execution.Tasks as Tasks;
+uses Std.Execution.Timers as Timers;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Time as Time;
+
+type Fault = error
+  Boom;
+end error;
+
+procedure RunDeduplicationAndFollowerCancel(Limit: int64);
+begin
+  const Group: SingleFlight.Group of (int64, Fault) := SingleFlight.Open();
+  const Executions: Atomics.I64 := Atomics.NewI64(0);
+  const Started: Mailboxes.Mailbox of boolean := Mailboxes.Open(1);
+  const Release: Mailboxes.Mailbox of boolean := Mailboxes.Open(1);
+  const FollowerReady: Mailboxes.Mailbox of boolean := Mailboxes.Open(2);
+
+  const Outcome: result of (boolean, Fault) := Tasks.Run(
+    function(Scope: Tasks.Scope): result of (boolean, Fault) begin
+      const Leader: Tasks.Handle of (int64, Fault) := Tasks.Start(
+        Scope, function(): result of (int64, Fault) begin
+          const Res: SingleFlight.Outcome of (int64, Fault) := SingleFlight.Call(
+            Group,
+            'item-1',
+            function(): result of (int64, Fault) begin
+              const RunNum: int64 := Atomics.FetchAddI64(Executions, 1) + 1;
+              discard Mailboxes.Offer(Started, true);
+              discard Mailboxes.Receive(Release, 5000);
+              return Ok(RunNum * 10);
+            end function
+          );
+          return case Res of
+            when SingleFlight.Outcome.Value(const V: int64): Ok(V);
+            when SingleFlight.Outcome.Failed(const Cause: Fault): Error(Cause);
+            when SingleFlight.Outcome.LeaderCancelled, SingleFlight.Outcome.TimedOut, SingleFlight.Outcome.Closed: Error(
+              Fault.Boom
+            );
+          end case;
+        end function
+      );
+      Assert.IsTrue(Mailboxes.Receive(Started, 2000) is Mailboxes.Delivery.Received(true));
+      Assert.Equal(cast 1 as int64, SingleFlight.InFlightCount(Group));
+
+      const CancelledFollower: Tasks.Handle of (int64, Fault) := Tasks.Start(
+        Scope, function(): result of (int64, Fault) begin
+          discard Mailboxes.Offer(FollowerReady, true);
+          const Res: SingleFlight.Outcome of (int64, Fault) := SingleFlight.Call(
+            Group,
+            'item-1',
+            function(): result of (int64, Fault) begin
+              discard Atomics.FetchAddI64(Executions, 1);
+              return Ok(999);
+            end function
+          );
+          return case Res of
+            when SingleFlight.Outcome.Value(const V: int64): Ok(V);
+            when SingleFlight.Outcome.Failed(const Cause: Fault): Error(Cause);
+            when SingleFlight.Outcome.LeaderCancelled, SingleFlight.Outcome.TimedOut, SingleFlight.Outcome.Closed: Error(
+              Fault.Boom
+            );
+          end case;
+        end function
+      );
+      const KeepingFollower: Tasks.Handle of (int64, Fault) := Tasks.Start(
+        Scope, function(): result of (int64, Fault) begin
+          discard Mailboxes.Offer(FollowerReady, true);
+          const Res: SingleFlight.Outcome of (int64, Fault) := SingleFlight.Call(
+            Group,
+            'item-1',
+            function(): result of (int64, Fault) begin
+              discard Atomics.FetchAddI64(Executions, 1);
+              return Ok(888);
+            end function
+          );
+          return case Res of
+            when SingleFlight.Outcome.Value(const V: int64): Ok(V);
+            when SingleFlight.Outcome.Failed(const Cause: Fault): Error(Cause);
+            when SingleFlight.Outcome.LeaderCancelled, SingleFlight.Outcome.TimedOut, SingleFlight.Outcome.Closed: Error(
+              Fault.Boom
+            );
+          end case;
+        end function
+      );
+      Assert.IsTrue(Mailboxes.Receive(FollowerReady, 2000) is Mailboxes.Delivery.Received(true));
+      Assert.IsTrue(Mailboxes.Receive(FollowerReady, 2000) is Mailboxes.Delivery.Received(true));
+      discard Timers.Sleep(Time.FromMilliseconds(20));
+
+      // Cancel ONE follower; the leader and KeepingFollower must still receive Ok(10).
+      Tasks.Cancel(CancelledFollower);
+      Assert.IsTrue(Tasks.Join(CancelledFollower) is None);
+
+      // Release the leader.
+      discard Mailboxes.Offer(Release, true);
+      Assert.Equal(cast 10 as int64, Tasks.Join(Leader).Unwrap().Unwrap());
+      Assert.Equal(cast 10 as int64, Tasks.Join(KeepingFollower).Unwrap().Unwrap());
+      Assert.Equal(cast 1 as int64, Atomics.LoadI64(Executions));
+      Assert.Equal(cast 0 as int64, SingleFlight.InFlightCount(Group));
+
+      // Key must be removed after completion so the next call executes fresh.
+      const Fresh: SingleFlight.Outcome of (int64, Fault) := SingleFlight.Call(
+        Group,
+        'item-1',
+        function(): result of (int64, Fault) begin
+          const RunNum: int64 := Atomics.FetchAddI64(Executions, 1) + 1;
+          return Ok(RunNum * 10);
+        end function
+      );
+      Assert.IsTrue(Fresh is SingleFlight.Outcome.Value(20));
+      Assert.Equal(cast 2 as int64, Atomics.LoadI64(Executions));
+      return Ok(true);
+    end function, Limit
+  );
+  Assert.IsTrue(Outcome.Unwrap());
+  Mailboxes.Close(Started);
+  Mailboxes.Close(Release);
+  Mailboxes.Close(FollowerReady);
+  SingleFlight.Close(Group);
+end procedure;
+
+procedure RunLeaderFailureAndCancel(Limit: int64);
+begin
+  const Group: SingleFlight.Group of (int64, Fault) := SingleFlight.Open();
+  const Started: Mailboxes.Mailbox of boolean := Mailboxes.Open(1);
+  const Release: Mailboxes.Mailbox of boolean := Mailboxes.Open(1);
+  const FollowerReady: Mailboxes.Mailbox of boolean := Mailboxes.Open(1);
+
+  const Outcome: result of (boolean, Fault) := Tasks.Run(
+    function(Scope: Tasks.Scope): result of (boolean, Fault) begin
+      const FailingLeader: Tasks.Handle of (int64, Fault) := Tasks.Start(
+        Scope, function(): result of (int64, Fault) begin
+          const Res: SingleFlight.Outcome of (int64, Fault) := SingleFlight.Call(
+            Group,
+            'fail-key',
+            function(): result of (int64, Fault) begin
+              discard Mailboxes.Offer(Started, true);
+              discard Mailboxes.Receive(Release, 5000);
+              return Error(Fault.Boom);
+            end function
+          );
+          return case Res of
+            when SingleFlight.Outcome.Failed(const Cause: Fault): Error(Cause);
+            when SingleFlight.Outcome.Value(_), SingleFlight.Outcome.LeaderCancelled, SingleFlight.Outcome.TimedOut, SingleFlight.Outcome.Closed: Ok(
+              0
+            );
+          end case;
+        end function
+      );
+      Assert.IsTrue(Mailboxes.Receive(Started, 2000) is Mailboxes.Delivery.Received(true));
+      const FailFollower: Tasks.Handle of (int64, Fault) := Tasks.Start(
+        Scope, function(): result of (int64, Fault) begin
+          discard Mailboxes.Offer(FollowerReady, true);
+          const Res: SingleFlight.Outcome of (int64, Fault) := SingleFlight.Call(
+            Group,
+            'fail-key',
+            function(): result of (int64, Fault) begin
+              return Ok(1);
+            end function
+          );
+          return case Res of
+            when SingleFlight.Outcome.Failed(const Cause: Fault): Error(Cause);
+            when SingleFlight.Outcome.Value(_), SingleFlight.Outcome.LeaderCancelled, SingleFlight.Outcome.TimedOut, SingleFlight.Outcome.Closed: Ok(
+              0
+            );
+          end case;
+        end function
+      );
+      Assert.IsTrue(Mailboxes.Receive(FollowerReady, 2000) is Mailboxes.Delivery.Received(true));
+      discard Timers.Sleep(Time.FromMilliseconds(20));
+      discard Mailboxes.Offer(Release, true);
+      Assert.IsTrue(Tasks.Join(FailingLeader).Unwrap() is Error(Fault.Boom));
+      Assert.IsTrue(Tasks.Join(FailFollower).Unwrap() is Error(Fault.Boom));
+      Assert.Equal(cast 0 as int64, SingleFlight.InFlightCount(Group));
+
+      // Cancel leader: key is removed and follower sees LeaderCancelled.
+      const CancelLeader: Tasks.Handle of (boolean, Fault) := Tasks.Start(
+        Scope, function(): result of (boolean, Fault) begin
+          discard SingleFlight.Call(
+            Group,
+            'cancel-key',
+            function(): result of (int64, Fault) begin
+              discard Mailboxes.Offer(Started, true);
+              discard Timers.Sleep(Time.FromSeconds(30));
+              return Ok(1);
+            end function
+          );
+          return Ok(true);
+        end function
+      );
+      Assert.IsTrue(Mailboxes.Receive(Started, 2000) is Mailboxes.Delivery.Received(true));
+      const CancelFollower: Tasks.Handle of (boolean, Fault) := Tasks.Start(
+        Scope, function(): result of (boolean, Fault) begin
+          discard Mailboxes.Offer(FollowerReady, true);
+          const Res: SingleFlight.Outcome of (int64, Fault) := SingleFlight.Call(
+            Group,
+            'cancel-key',
+            function(): result of (int64, Fault) begin
+              return Ok(1);
+            end function
+          );
+          return Ok(Res is SingleFlight.Outcome.LeaderCancelled);
+        end function
+      );
+      Assert.IsTrue(Mailboxes.Receive(FollowerReady, 2000) is Mailboxes.Delivery.Received(true));
+      discard Timers.Sleep(Time.FromMilliseconds(20));
+      Tasks.Cancel(CancelLeader);
+      Assert.IsTrue(Tasks.Join(CancelLeader) is None);
+      Assert.IsTrue(Tasks.Join(CancelFollower).Unwrap().Unwrap());
+      Assert.Equal(cast 0 as int64, SingleFlight.InFlightCount(Group));
+      return Ok(true);
+    end function, Limit
+  );
+  Assert.IsTrue(Outcome.Unwrap());
+  Mailboxes.Close(Started);
+  Mailboxes.Close(Release);
+  Mailboxes.Close(FollowerReady);
+  SingleFlight.Close(Group);
+end procedure;
+
+@Test.Fact
+procedure DeduplicationAndFollowerCancelMultiWorker();
+begin
+  RunDeduplicationAndFollowerCancel(4);
+end procedure;
+
+@Test.Fact
+procedure LeaderFailureAndCancelMultiWorker();
+begin
+  RunLeaderFailureAndCancel(4);
+end procedure;
+
+@Test.Fact
+procedure SingleWorkerFreshCallsAndClose();
+begin
+  const Group: SingleFlight.Group of (int64, Fault) := SingleFlight.Open();
+  const First: SingleFlight.Outcome of (int64, Fault) := SingleFlight.Call(
+    Group, 'k', function(): result of (int64, Fault) begin
+      return Ok(7);
+    end function
+  );
+  Assert.IsTrue(First is SingleFlight.Outcome.Value(7));
+  Assert.Equal(cast 0 as int64, SingleFlight.InFlightCount(Group));
+  SingleFlight.Close(Group);
+  const Closed: SingleFlight.Outcome of (int64, Fault) := SingleFlight.Call(
+    Group, 'k', function(): result of (int64, Fault) begin
+      return Ok(8);
+    end function
+  );
+  Assert.IsTrue(Closed is SingleFlight.Outcome.Closed);
+end procedure;
+
+@Test.Fact
+procedure FollowerTimeoutLeavesLeaderRunning();
+begin
+  const Group: SingleFlight.Group of (int64, Fault) := SingleFlight.Open();
+  const Started: Mailboxes.Mailbox of boolean := Mailboxes.Open(1);
+  const Release: Mailboxes.Mailbox of boolean := Mailboxes.Open(1);
+  const Res: result of (boolean, Fault) := Tasks.Run(
+    function(Scope: Tasks.Scope): result of (boolean, Fault) begin
+      const Leader: Tasks.Handle of (int64, Fault) := Tasks.Start(
+        Scope, function(): result of (int64, Fault) begin
+          const Out: SingleFlight.Outcome of (int64, Fault) := SingleFlight.Call(
+            Group, 'slow', function(): result of (int64, Fault) begin
+              discard Mailboxes.Offer(Started, true);
+              discard Mailboxes.Receive(Release, 5000);
+              return Ok(55);
+            end function
+          );
+          return case Out of
+            when SingleFlight.Outcome.Value(const V: int64): Ok(V);
+            when SingleFlight.Outcome.Failed(const Cause: Fault): Error(Cause);
+            when SingleFlight.Outcome.LeaderCancelled, SingleFlight.Outcome.TimedOut, SingleFlight.Outcome.Closed: Error(
+              Fault.Boom
+            );
+          end case;
+        end function
+      );
+      Assert.IsTrue(Mailboxes.Receive(Started, 2000) is Mailboxes.Delivery.Received(true));
+      const TimedOut: SingleFlight.Outcome of (int64, Fault) := SingleFlight.CallWithin(
+        Group, 'slow', 20, function(): result of (int64, Fault) begin
+          return Ok(0);
+        end function
+      );
+      Assert.IsTrue(TimedOut is SingleFlight.Outcome.TimedOut);
+      discard Mailboxes.Offer(Release, true);
+      Assert.Equal(cast 55 as int64, Tasks.Join(Leader).Unwrap().Unwrap());
+      Assert.Equal(cast 0 as int64, SingleFlight.InFlightCount(Group));
+      return Ok(true);
+    end function, 2
+  );
+  Assert.IsTrue(Res.Unwrap());
+  Mailboxes.Close(Started);
+  Mailboxes.Close(Release);
+  SingleFlight.Close(Group);
+end procedure;
+
+end unit;
+

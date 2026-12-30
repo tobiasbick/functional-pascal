@@ -1,0 +1,366 @@
+// [Documentation](../../../../../docs/pascal/std/process/directories.md)
+
+unit Std.Process.Directories.Select;
+
+uses Std.Io.Fs.Path as Path;
+uses Std.Text.Utf8 as Utf8;
+
+// Standard user or temporary directory purpose.
+public type Purpose = enum
+  // User home directory.
+  Home;
+  // User configuration directory.
+  Config;
+  // User cache directory.
+  Cache;
+  // User persistent state directory.
+  State;
+  // Temporary directory path (never created by this API).
+  Temp;
+end enum;
+
+// Failure while selecting or validating a directory path.
+public type DirectoryError = error
+  // No host source supplied a usable path for the requested purpose.
+  NotFound;
+  // A selected path was not absolute under the target path rules.
+  RelativePath;
+  // A selected path contained invalid UTF-8, invalid UTF-16, or a NUL byte.
+  InvalidText;
+  // The host denied access to the source.
+  AccessDenied;
+  // The target operating system has no directory mapping.
+  Unsupported;
+  // The host returned another native failure code.
+  Other(Code: int32);
+end error;
+
+// Outcome of reading one host directory source before validation.
+public type HostValue = enum
+  // Source is absent or unset.
+  Missing;
+  // Source returned text (may be empty, relative, or contain NUL).
+  Value(Path: string);
+  // Source contained invalid text encoding that could not be converted to UTF-8.
+  Invalid;
+  // Host denied access to this source.
+  Denied;
+  // Host failed with a platform-specific status or error code.
+  Failed(Code: int32);
+end enum;
+
+// Synthetic or live Windows directory source values.
+public type WindowsInputs = record
+  // Result of `SHGetKnownFolderPath(FOLDERID_Profile, KF_FLAG_DONT_VERIFY)`.
+  public KnownProfile: HostValue := HostValue.Missing;
+  // Result of `SHGetKnownFolderPath(FOLDERID_RoamingAppData, KF_FLAG_DONT_VERIFY)`.
+  public KnownRoamingAppData: HostValue := HostValue.Missing;
+  // Result of `SHGetKnownFolderPath(FOLDERID_LocalAppData, KF_FLAG_DONT_VERIFY)`.
+  public KnownLocalAppData: HostValue := HostValue.Missing;
+  // Value of the `USERPROFILE` environment variable.
+  public EnvUserProfile: HostValue := HostValue.Missing;
+  // Value of the `HOMEDRIVE` environment variable.
+  public EnvHomeDrive: HostValue := HostValue.Missing;
+  // Value of the `HOMEPATH` environment variable.
+  public EnvHomePath: HostValue := HostValue.Missing;
+  // Value of the `APPDATA` environment variable.
+  public EnvAppData: HostValue := HostValue.Missing;
+  // Value of the `LOCALAPPDATA` environment variable.
+  public EnvLocalAppData: HostValue := HostValue.Missing;
+  // Value of the `TEMP` environment variable.
+  public EnvTemp: HostValue := HostValue.Missing;
+  // Value of the `TMP` environment variable.
+  public EnvTmp: HostValue := HostValue.Missing;
+  // Result of `GetTempPathW`.
+  public NativeTemp: HostValue := HostValue.Missing;
+end record;
+
+// Synthetic or live Linux directory source values.
+public type LinuxInputs = record
+  // Value of the `HOME` environment variable.
+  public EnvHome: HostValue := HostValue.Missing;
+  // Home directory from `getpwuid_r(getuid())`.
+  public PasswdHome: HostValue := HostValue.Missing;
+  // Value of the `XDG_CONFIG_HOME` environment variable.
+  public EnvXdgConfigHome: HostValue := HostValue.Missing;
+  // Value of the `XDG_CACHE_HOME` environment variable.
+  public EnvXdgCacheHome: HostValue := HostValue.Missing;
+  // Value of the `XDG_STATE_HOME` environment variable.
+  public EnvXdgStateHome: HostValue := HostValue.Missing;
+  // Value of the `TMPDIR` environment variable.
+  public EnvTmpDir: HostValue := HostValue.Missing;
+end record;
+
+function HasValidText(Raw: string): boolean;
+begin
+  if #0 in Raw then
+    return false;
+  end if;
+
+  return case Utf8.Decode(Raw.ToUtf8Bytes()) of
+    when Ok(_): true;
+    when Error(_): false;
+  end case;
+end function;
+
+function IsValidOutcome(Outcome: result of (string, DirectoryError); Rules: Path.Style): boolean;
+begin
+  return case Outcome of
+    when Ok(const Selected: string): (Selected <> '') and HasValidText(Selected)
+      and Path.IsAbsolute(Selected, Rules);
+    when Error(_): true;
+  end case;
+end function;
+
+function ValidateAbsolute(Raw: string; Rules: Path.Style): result of (string, DirectoryError);
+begin
+  if not HasValidText(Raw) then
+    return Error(DirectoryError.InvalidText);
+  end if;
+
+  if not Path.IsAbsolute(Raw, Rules) then
+    return Error(DirectoryError.RelativePath);
+  end if;
+
+  return Ok(Raw);
+end function;
+
+function RecordFailure(
+  Current: option of DirectoryError;
+  Next: DirectoryError
+): option of DirectoryError;
+begin
+  return case Current of
+    when Some(_): Current;
+    when None: Some(Next);
+  end case;
+end function;
+
+type StepResult = enum
+  // Continue checking fallback candidates with the updated first error.
+  Fallback(ErrorSoFar: option of DirectoryError);
+  // Stop selection and return this validated path or terminal error.
+  Stop(Outcome: result of (string, DirectoryError));
+end enum;
+
+function ConsiderCandidate(
+  Candidate: HostValue;
+  Rules: Path.Style;
+  FirstError: option of DirectoryError;
+  IgnoreRelative: boolean
+): StepResult;
+begin
+  return case Candidate of
+    when HostValue.Missing: StepResult.Fallback(FirstError);
+    when HostValue.Invalid: StepResult.Stop(Error(DirectoryError.InvalidText));
+    when HostValue.Denied: StepResult.Fallback(
+      RecordFailure(FirstError, DirectoryError.AccessDenied)
+    );
+    when HostValue.Failed(const Code: int32): StepResult.Fallback(
+      RecordFailure(FirstError, DirectoryError.Other(Code))
+    );
+    when HostValue.Value(const Text: string): if Text = '' then
+        StepResult.Fallback(FirstError)
+      else
+        case ValidateAbsolute(Text, Rules) of
+          when Ok(const Valid: string): StepResult.Stop(Ok(Valid));
+          when Error(DirectoryError.RelativePath): if IgnoreRelative then
+              StepResult.Fallback(FirstError)
+            else
+              StepResult.Stop(Error(DirectoryError.RelativePath))
+            end if;
+          when Error(const Cause: DirectoryError): StepResult.Stop(Error(Cause));
+        end case
+      end if;
+  end case;
+end function;
+
+function CombineHomeDriveAndPath(
+  Drive: HostValue;
+  HomePath: HostValue;
+  FirstError: option of DirectoryError
+): StepResult;
+begin
+  var Pending: option of DirectoryError := FirstError;
+  var DriveText: string := '';
+  case Drive of
+    when HostValue.Missing:
+      return StepResult.Fallback(Pending);
+    when HostValue.Invalid:
+      return StepResult.Stop(Error(DirectoryError.InvalidText));
+    when HostValue.Denied:
+      Pending := RecordFailure(Pending, DirectoryError.AccessDenied);
+      return StepResult.Fallback(Pending);
+    when HostValue.Failed(const Code: int32):
+      Pending := RecordFailure(Pending, DirectoryError.Other(Code));
+      return StepResult.Fallback(Pending);
+    when HostValue.Value(const Text: string):
+      DriveText := Text;
+  end case;
+  var PathText: string := '';
+  case HomePath of
+    when HostValue.Missing:
+      return StepResult.Fallback(Pending);
+    when HostValue.Invalid:
+      return StepResult.Stop(Error(DirectoryError.InvalidText));
+    when HostValue.Denied:
+      Pending := RecordFailure(Pending, DirectoryError.AccessDenied);
+      return StepResult.Fallback(Pending);
+    when HostValue.Failed(const Code: int32):
+      Pending := RecordFailure(Pending, DirectoryError.Other(Code));
+      return StepResult.Fallback(Pending);
+    when HostValue.Value(const Text: string):
+      PathText := Text;
+  end case;
+
+  if (DriveText = '') or (PathText = '') then
+    return StepResult.Fallback(Pending);
+  end if;
+
+  if not HasValidText(DriveText) or not HasValidText(PathText) then
+    return StepResult.Stop(Error(DirectoryError.InvalidText));
+  end if;
+
+  return ConsiderCandidate(
+    HostValue.Value(DriveText + PathText),
+    Path.Style.Windows,
+    Pending,
+    false
+  );
+end function;
+
+function FinishFallback(FirstError: option of DirectoryError): result of (string, DirectoryError);
+begin
+  return case FirstError of
+    when Some(const Cause: DirectoryError): Error(Cause);
+    when None: Error(DirectoryError.NotFound);
+  end case;
+end function;
+
+function SelectChain(
+  Candidates: array of HostValue;
+  Rules: Path.Style
+): result of (string, DirectoryError);
+begin
+  var FirstError: option of DirectoryError := None;
+  for Candidate: HostValue in Candidates do
+    case ConsiderCandidate(Candidate, Rules, FirstError, false) of
+      when StepResult.Stop(const Outcome: result of (string, DirectoryError)):
+        return Outcome;
+      when StepResult.Fallback(const Updated: option of DirectoryError):
+        FirstError := Updated;
+    end case;
+  end for;
+
+  return FinishFallback(FirstError);
+end function;
+
+function JoinPosixSubdir(Home: string; Subdir: string): result of (string, DirectoryError);
+begin
+  const Bytes: array of uint8 := Home.ToUtf8Bytes();
+  const Separator: string := if (Bytes.Length() > 0) and (Bytes[
+    Bytes.Length() - 1
+  ] = cast 47 as uint8)
+  then
+    ''
+  else
+    '/'
+  end if;
+  return ValidateAbsolute(Home + Separator + Subdir, Path.Style.Posix);
+end function;
+
+function SelectWindowsHome(Inputs: WindowsInputs): result of (string, DirectoryError);
+begin
+  var FirstError: option of DirectoryError := None;
+  case ConsiderCandidate(Inputs.KnownProfile, Path.Style.Windows, FirstError, false) of
+    when StepResult.Stop(const Outcome: result of (string, DirectoryError)):
+      return Outcome;
+    when StepResult.Fallback(const Updated: option of DirectoryError):
+      FirstError := Updated;
+  end case;
+
+  case ConsiderCandidate(Inputs.EnvUserProfile, Path.Style.Windows, FirstError, false) of
+    when StepResult.Stop(const Outcome: result of (string, DirectoryError)):
+      return Outcome;
+    when StepResult.Fallback(const Updated: option of DirectoryError):
+      FirstError := Updated;
+  end case;
+
+  case CombineHomeDriveAndPath(Inputs.EnvHomeDrive, Inputs.EnvHomePath, FirstError) of
+    when StepResult.Stop(const Outcome: result of (string, DirectoryError)):
+      return Outcome;
+    when StepResult.Fallback(const Updated: option of DirectoryError):
+      return FinishFallback(Updated);
+  end case;
+end function;
+
+// Select a Windows directory path for `Kind` using the documented fallback table.
+// Empty and missing candidates fall through. Invalid text and relative paths fail.
+// Access-denied and native errors are remembered and returned if no later fallback succeeds.
+public function SelectWindows(
+  Kind: Purpose;
+  Inputs: WindowsInputs
+): result of (string, DirectoryError);
+ensures (Outcome: result of (string, DirectoryError)): IsValidOutcome(Outcome, Path.Style.Windows);
+begin
+  return case Kind of
+    when Purpose.Home: SelectWindowsHome(Inputs);
+    when Purpose.Config: SelectChain(
+      [Inputs.KnownRoamingAppData, Inputs.EnvAppData],
+      Path.Style.Windows
+    );
+    when Purpose.Cache: SelectChain(
+      [Inputs.KnownLocalAppData, Inputs.EnvLocalAppData],
+      Path.Style.Windows
+    );
+    when Purpose.State: SelectChain(
+      [Inputs.KnownLocalAppData, Inputs.EnvLocalAppData],
+      Path.Style.Windows
+    );
+    when Purpose.Temp: SelectChain(
+      [Inputs.NativeTemp, Inputs.EnvTmp, Inputs.EnvTemp],
+      Path.Style.Windows
+    );
+  end case;
+end function;
+
+function SelectXdg(
+  Override: HostValue;
+  Subdir: string;
+  Inputs: LinuxInputs
+): result of (string, DirectoryError);
+begin
+  var FirstError: option of DirectoryError := None;
+  case ConsiderCandidate(Override, Path.Style.Posix, FirstError, true) of
+    when StepResult.Stop(const Outcome: result of (string, DirectoryError)):
+      return Outcome;
+    when StepResult.Fallback(const Updated: option of DirectoryError):
+      FirstError := Updated;
+  end case;
+
+  case SelectChain([Inputs.EnvHome, Inputs.PasswdHome], Path.Style.Posix) of
+    when Ok(const HomeDir: string):
+      return JoinPosixSubdir(HomeDir, Subdir);
+    when Error(const Cause: DirectoryError):
+      return FinishFallback(RecordFailure(FirstError, Cause));
+  end case;
+end function;
+
+// Select a Linux directory path for `Kind` using the documented fallback table.
+// Missing, empty, and relative XDG override values fall back to `<Home>/<subdir>`.
+// Other invalid text and relative paths fail. Access-denied and native errors are remembered
+// and returned if no later fallback succeeds.
+public function SelectLinux(Kind: Purpose; Inputs: LinuxInputs): result of (string, DirectoryError);
+ensures (Outcome: result of (string, DirectoryError)): IsValidOutcome(Outcome, Path.Style.Posix);
+begin
+  return case Kind of
+    when Purpose.Home: SelectChain([Inputs.EnvHome, Inputs.PasswdHome], Path.Style.Posix);
+    when Purpose.Config: SelectXdg(Inputs.EnvXdgConfigHome, '.config', Inputs);
+    when Purpose.Cache: SelectXdg(Inputs.EnvXdgCacheHome, '.cache', Inputs);
+    when Purpose.State: SelectXdg(Inputs.EnvXdgStateHome, '.local/state', Inputs);
+    when Purpose.Temp: SelectChain([Inputs.EnvTmpDir, HostValue.Value('/tmp')], Path.Style.Posix);
+  end case;
+end function;
+
+end unit;
+

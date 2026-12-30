@@ -1,0 +1,156 @@
+// [Documentation](../../../../../docs/pascal/std/execution/semaphore.md#verification)
+
+unit Tests.Fpas.Std.Execution.Sync.Semaphore;
+
+uses Std.Execution.Atomics as Atomics;
+uses Std.Execution.Mailboxes as Mailboxes;
+uses Std.Execution.Semaphore as Semaphore;
+uses Std.Execution.Tasks as Tasks;
+uses Std.Execution.Timers as Timers;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Time as Time;
+
+type Fault = error
+  Failed;
+end error;
+
+@Test.Fact
+procedure ValidatesBoundsAndTracksPermits();
+begin
+  const Sem: Semaphore.Semaphore := Semaphore.Open(3);
+  Assert.Equal(cast 3 as int64, Semaphore.Capacity(Sem));
+  Assert.Equal(cast 3 as int64, Semaphore.Available(Sem));
+  Assert.IsTrue(Semaphore.Acquire(Sem, 0) is Error(Semaphore.SemaphoreError.InvalidCount));
+  Assert.IsTrue(Semaphore.Acquire(Sem, -2) is Error(Semaphore.SemaphoreError.InvalidCount));
+  Assert.IsTrue(Semaphore.Acquire(Sem, 4) is Error(Semaphore.SemaphoreError.ExceedsCapacity));
+  Assert.IsTrue(Semaphore.TryAcquire(Sem, 0) is Error(Semaphore.SemaphoreError.InvalidCount));
+  Assert.IsTrue(Semaphore.TryAcquire(Sem, 4) is Error(Semaphore.SemaphoreError.ExceedsCapacity));
+
+  using const First: Semaphore.Permit := Semaphore.Acquire(Sem, 2).Unwrap();
+  Assert.Equal(cast 2 as int64, First.Count);
+  Assert.Equal(cast 1 as int64, Semaphore.Available(Sem));
+  Assert.IsTrue(Semaphore.TryAcquire(Sem, 2).Unwrap() is None);
+
+  using const Second: Semaphore.Permit := Semaphore.Acquire(Sem, 1).Unwrap();
+  Assert.Equal(cast 0 as int64, Semaphore.Available(Sem));
+  Assert.IsTrue(Semaphore.TryAcquire(Sem, 1).Unwrap() is None);
+  Semaphore.Close(Sem);
+end procedure;
+
+procedure RunCancelFirstQueuedAdvancesNext(Limit: int64);
+begin
+  const Sem: Semaphore.Semaphore := Semaphore.Open(3);
+  const FirstQueued: Mailboxes.Mailbox of boolean := Mailboxes.Open(1);
+  const SecondQueued: Mailboxes.Mailbox of boolean := Mailboxes.Open(1);
+  const SecondWon: Atomics.I64 := Atomics.NewI64(0);
+
+  const Outcome: result of (boolean, Fault) := Tasks.Run(
+    function(Scope: Tasks.Scope): result of (boolean, Fault) begin
+      // Hold 2 of 3 permits; 1 permit stays available.
+      using const Held: Semaphore.Permit := Semaphore.Acquire(Sem, 2).Unwrap();
+      Assert.Equal(cast 1 as int64, Semaphore.Available(Sem));
+
+      // First queued request wants 2 permits -> blocks at head of FIFO queue.
+      const HeadWaiter: Tasks.Handle of (boolean, Fault) := Tasks.Start(
+        Scope, function(): result of (boolean, Fault) begin
+          discard Mailboxes.Offer(FirstQueued, true);
+          using const P: Semaphore.Permit := Semaphore.Acquire(Sem, 2).Unwrap();
+          return Ok(true);
+        end function
+      );
+      Assert.IsTrue(Mailboxes.Receive(FirstQueued, 2000) is Mailboxes.Delivery.Received(true));
+      discard Timers.Sleep(Time.FromMilliseconds(20));
+
+      // Second queued request wants 1 permit -> must wait BEHIND the 2-permit head request (strict FIFO).
+      const NextWaiter: Tasks.Handle of (boolean, Fault) := Tasks.Start(
+        Scope, function(): result of (boolean, Fault) begin
+          discard Mailboxes.Offer(SecondQueued, true);
+          using const P: Semaphore.Permit := Semaphore.Acquire(Sem, 1).Unwrap();
+          Atomics.StoreI64(SecondWon, 1);
+          return Ok(true);
+        end function
+      );
+      if Limit > 1 then
+        Assert.IsTrue(Mailboxes.Receive(SecondQueued, 2000) is Mailboxes.Delivery.Received(true));
+        discard Timers.Sleep(Time.FromMilliseconds(20));
+        // Head-of-line FIFO must block the smaller second waiter.
+        Assert.Equal(cast 0 as int64, Atomics.LoadI64(SecondWon));
+      end if;
+
+      // Cancel the FIRST queued request; the eligible second waiter must advance IMMEDIATELY.
+      Tasks.Cancel(HeadWaiter);
+      Assert.IsTrue(Tasks.Join(HeadWaiter) is None);
+      Assert.IsTrue(Tasks.Join(NextWaiter).Unwrap().Unwrap());
+      Assert.Equal(cast 1 as int64, Atomics.LoadI64(SecondWon));
+      return Ok(true);
+    end function, Limit
+  );
+  Assert.IsTrue(Outcome.Unwrap());
+  Assert.Equal(cast 3 as int64, Semaphore.Available(Sem));
+  Mailboxes.Close(FirstQueued);
+  Mailboxes.Close(SecondQueued);
+  Semaphore.Close(Sem);
+end procedure;
+
+procedure RunTimeoutsAndClose(Limit: int64);
+begin
+  const Sem: Semaphore.Semaphore := Semaphore.Open(2);
+  const Outcome: result of (boolean, Fault) := Tasks.Run(
+    function(Scope: Tasks.Scope): result of (boolean, Fault) begin
+      using const Held: Semaphore.Permit := Semaphore.Acquire(Sem, 2).Unwrap();
+      for I: int64 := 0 to 9 do
+        Assert.IsTrue(
+          Semaphore.AcquireWithin(Sem, 1, 0) is Error(Semaphore.SemaphoreError.TimedOut)
+        );
+        Assert.IsTrue(
+          Semaphore.AcquireWithin(Sem, 1, 15) is Error(Semaphore.SemaphoreError.TimedOut)
+        );
+      end for;
+
+      const Ready: Mailboxes.Mailbox of boolean := Mailboxes.Open(1);
+      const Blocked: Tasks.Handle of (boolean, Fault) := Tasks.Start(
+        Scope, function(): result of (boolean, Fault) begin
+          discard Mailboxes.Offer(Ready, true);
+          return case Semaphore.Acquire(Sem, 1) of
+            when Ok(_): Ok(false);
+            when Error(Semaphore.SemaphoreError.Closed): Ok(true);
+            when Error(_): Error(Fault.Failed);
+          end case;
+        end function
+      );
+      Assert.IsTrue(Mailboxes.Receive(Ready, 2000) is Mailboxes.Delivery.Received(true));
+      discard Timers.Sleep(Time.FromMilliseconds(20));
+      Semaphore.Close(Sem);
+      Assert.IsTrue(Tasks.Join(Blocked).Unwrap().Unwrap());
+      Mailboxes.Close(Ready);
+      return Ok(true);
+    end function, Limit
+  );
+  Assert.IsTrue(Outcome.Unwrap());
+  // Held permit was returned when leaving the scope.
+  Assert.Equal(cast 2 as int64, Semaphore.Available(Sem));
+  Assert.IsTrue(Semaphore.Acquire(Sem, 1) is Error(Semaphore.SemaphoreError.Closed));
+end procedure;
+
+@Test.Fact
+procedure CancelFirstQueuedAdvancesNextSingleWorker();
+begin
+  RunCancelFirstQueuedAdvancesNext(1);
+end procedure;
+
+@Test.Fact
+procedure CancelFirstQueuedAdvancesNextMultiWorker();
+begin
+  RunCancelFirstQueuedAdvancesNext(4);
+end procedure;
+
+@Test.Fact
+procedure TimeoutsAndCloseSingleAndMultiWorker();
+begin
+  RunTimeoutsAndClose(1);
+  RunTimeoutsAndClose(4);
+end procedure;
+
+end unit;
+

@@ -86,8 +86,12 @@ The public catalogue is the `exports` list in
 | [`Std.Encoding.Yaml`](../pascal/std/encoding/yaml.md) | Parse and write a strict single-document YAML 1.2 configuration subset |
 | `Std.Execution.Actors` | Isolate mutable state in scoped stackless actors |
 | `Std.Execution.Atomics` | Share aligned integer cells across workers and FPASM kernels |
+| [`Std.Execution.Barrier`](../pascal/std/execution/barrier.md) | Coordinate tasks with one-shot latches and cyclic generation barriers |
 | `Std.Execution.Dispatchers` | Run bound actors on an application-controlled thread |
 | `Std.Execution.Mailboxes` | Pass values between tasks through bounded queues |
+| [`Std.Execution.Mutex`](../pascal/std/execution/mutex.md) | Provide FIFO, non-reentrant mutual exclusion with scoped guards |
+| [`Std.Execution.Semaphore`](../pascal/std/execution/semaphore.md) | Bound concurrent access with FIFO counting semaphores and scoped permits |
+| [`Std.Execution.SingleFlight`](../pascal/std/execution/singleflight.md) | Deduplicate concurrent keyed work across tasks |
 | `Std.Execution.Tasks` | Start, cancel, and join tasks in a task scope |
 | `Std.Execution.Threads` | Run scoped work on explicit OS threads |
 | `Std.Execution.Timers` | Wait for elapsed durations with task cancellation |
@@ -112,6 +116,7 @@ The public catalogue is the `exports` list in
 | `Std.Io.Fs` | Filesystem metadata and the shared `IoError` family |
 | `Std.Io.Fs.File` | Read, write, copy, move, and delete files |
 | `Std.Io.Fs.Link` | Read symbolic links and create symbolic or hard links |
+| [`Std.Io.Fs.Mapping`](../pascal/std/io/fs/mapping.md) | Map regular file byte ranges into scoped read-only or writable owners |
 | `Std.Io.Fs.Directory` | Create, list, and delete directories |
 | `Std.Io.Fs.Path` | POSIX and Windows path operations, including resolution against the working directory |
 | `Std.Io.Fs.Resolve` | Resolve planned filesystem paths |
@@ -136,6 +141,7 @@ The public catalogue is the `exports` list in
 | [`Std.Math.Statistics.Distributions`](../pascal/std/math/statistics/distributions.md) | Uniform, normal, and binomial probability distributions with direct tails and seeded sampling |
 | [`Std.Math.Transforms`](../pascal/std/math/transforms.md) | Exact direct DFTs and radix-2 FFTs over split-component complex buffers |
 | `Std.Memory` | Weak references to managed values |
+| [`Std.Memory.Shared`](../pascal/std/memory/shared.md) | Share bounded, user-scoped memory regions across processes |
 | `Std.Net.Dns` | System name resolution with optional time limits |
 | `Std.Net.Http` | Buffered and streaming HTTP and HTTPS clients with deadlines and task cancellation |
 | `Std.Net.Http.Multipart` | Produce and receive multipart form data |
@@ -158,6 +164,8 @@ The public catalogue is the `exports` list in
 | `Std.Process` | Arguments, environment variables, platform, executable path, and exit status |
 | `Std.Process.Child` | Start, stop, observe, and collect child processes |
 | `Std.Process.CommandLine` | Parse a command line and generate help |
+| [`Std.Process.Directories`](../pascal/std/process/directories.md) | Look up standard user and temporary directory paths without creating them |
+| [`Std.Process.EnvironmentVariables`](../pascal/std/process/environmentvariables.md) | Capture a sorted, read-only snapshot of process environment variables |
 | `Std.Process.Signals` | Subscribe to the current process's termination requests |
 | `Std.Reflection` | Type and member descriptors, annotation policies, and lookup |
 | [`Std.Signal`](../pascal/std/signal.md) | Sample layouts, windows, spectral metrics, linear convolution, and streaming FIR and biquad filters |
@@ -258,6 +266,7 @@ Only that project can import units that are missing from its `exports` list.
 | `Std.Compress.Crc32`, `Std.Compress.Deflate.*` | `Std.Compress.Deflate`, `Std.Compress.Gzip`, `Std.Archive.Zip`, and `Std.Graphics.Png` |
 | `Std.Compress.Deflate.Encode` | `Std.Compress.Deflate` |
 | `Std.Compress.Zstd.Decode`, `Std.Compress.Zstd.Encode`, `Std.Compress.Zstd.Fse`, `Std.Compress.Zstd.Huffman`, `Std.Compress.Zstd.Xxh64` | `Std.Compress.Zstd` |
+| `Std.Execution.Tasks.Combinators` | `Std.Execution.Tasks` |
 | `Std.Graphics.Jpeg.*` | `Std.Graphics.Jpeg` |
 | `Std.Graphics.Png.*` | `Std.Graphics.Png` |
 | `Std.Graphics.TrueType.*` | `Std.Graphics.TrueType` |
@@ -272,7 +281,9 @@ Only that project can import units that are missing from its `exports` list.
 | `Std.Graphics.Geometry`, `Std.Graphics.Model` | `Std.Graphics` |
 | `Std.Graphics.Vulkan.*` | `Std.Graphics.Vulkan` |
 | `Std.Interop.C.Libraries` | `Std.Interop.C` |
+| `Std.Io.Fs.Mapping.Host` | `Std.Io.Fs.Mapping` |
 | `Std.Io.Fs.Path.Roots` | `Std.Io.Fs.Path` |
+| `Std.Memory.Shared.Host`, `Std.Memory.Shared.Layout` | `Std.Memory.Shared` |
 | `Std.Math.Linear.Matrices`, `Std.Math.Linear.Quaternions`, `Std.Math.Linear.Vectors` | `Std.Math.Linear` |
 | `Std.Math.Linear.Dense.Cholesky`, `Std.Math.Linear.Dense.Eigen`, `Std.Math.Linear.Dense.Jacobi`, `Std.Math.Linear.Dense.Lu`, `Std.Math.Linear.Dense.Ops`, `Std.Math.Linear.Dense.Qr`, `Std.Math.Linear.Dense.Rotation`, `Std.Math.Linear.Dense.Storage`, `Std.Math.Linear.Dense.Svd` | `Std.Math.Linear.Dense` |
 | `Std.Math.Numerics.Calculus`, `Std.Math.Numerics.Model`, `Std.Math.Numerics.Optimize`, `Std.Math.Numerics.Summation` | `Std.Math.Numerics` |
@@ -286,6 +297,7 @@ Only that project can import units that are missing from its `exports` list.
 | `Std.Physics.Model` | `Std.Physics.*` |
 | `Std.Process.CommandLine.Help` | `Std.Process.CommandLine` |
 | `Std.Process.CommandLine.Model` | `Std.Process.CommandLine` |
+| `Std.Process.Directories.Host`, `Std.Process.Directories.Select` | `Std.Process.Directories` |
 | `Std.Signal.Model`, `Std.Signal.Analysis`, `Std.Signal.Fir`, `Std.Signal.Delay`, `Std.Signal.Biquad` | `Std.Signal` |
 | `Std.Test.Gui.Inspection` | `Std.Test.Gui` |
 | `Std.Test.Gui.Desktop`, `Std.Test.Gui.Platform` | `Std.Test.Gui.Window` |

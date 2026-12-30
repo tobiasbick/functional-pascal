@@ -1,0 +1,256 @@
+// [Documentation](../../../../../docs/pascal/std/memory/shared.md)
+
+unit Std.Memory.Shared;
+
+uses Std.Execution.Timers as Timers;
+uses Std.Memory.Shared.Host as Host;
+uses Std.Memory.Shared.Layout as Layout;
+uses Std.Time as Time;
+
+uses Runtime.Memory as Mem;
+
+// Error reported by shared memory creation, opening, cleanup, and message transfer.
+public type SharedError = Layout.SharedError;
+
+const SpinPauseLimit: int64 := 16;
+
+function MonotonicMs(): uint64;
+begin
+  return case Time.MonotonicMilliseconds() of
+    when Ok(const Now: uint64): Now;
+    when Error(_): 0;
+  end case;
+end function;
+
+function AcquireTurn(
+  Base: Mem.Address;
+  ExpectedState: uint32;
+  ActiveState: uint32;
+  TimeoutMs: uint64
+): result of (boolean, SharedError);
+begin
+  const StartMs: uint64 := if TimeoutMs > 0 then
+    MonotonicMs()
+  else
+    0
+  end if;
+  var Spins: int64 := 0;
+  while true do
+    const Observed: uint32 := Mem.AtomicCompareExchangeU32(
+      Base,
+      Layout.OffsetTurnState,
+      ExpectedState,
+      ActiveState
+    );
+    if Observed = ExpectedState then
+      return Ok(true);
+    end if;
+
+    if Observed = Layout.TurnClosed then
+      return Error(SharedError.Closed);
+    end if;
+
+    if TimeoutMs = 0 then
+      return Error(SharedError.TimedOut);
+    end if;
+
+    if MonotonicMs() - StartMs >= TimeoutMs then
+      return Error(SharedError.TimedOut);
+    end if;
+
+    if Spins < SpinPauseLimit then
+      Mem.CpuPause();
+      Spins := Spins + 1;
+    else
+      discard Timers.Sleep(Time.FromMilliseconds(1));
+    end if;
+  end while;
+
+  return Error(SharedError.TimedOut);
+end function;
+
+// Scoped owner of one mapped, user-scoped shared memory region.
+// Bind with `using const`. Unmaps the view and closes the host handle on scope exit.
+// Does not unlink the region name automatically; call Unlink explicitly on Linux when needed.
+public type Region = record
+  ViewBits: uint64 := 0;
+  MappedBytes: int64 := 0;
+  PayloadCap: int64 := 0;
+  Handle: uint64 := 0;
+  IsCreator: boolean := false;
+  RegionName: string := '';
+
+  // Return the verified payload capacity in bytes of Self.
+  public function Capacity(Self: Region): int64;
+  ensures (Value: int64): Value = Self.PayloadCap;
+  begin
+    return Self.PayloadCap;
+  end function;
+
+  // Return the logical region name passed when Self was created or opened.
+  public function Name(Self: Region): string;
+  ensures (Value: string): Value = Self.RegionName;
+  begin
+    return Self.RegionName;
+  end function;
+
+  // Publish one length-delimited message into Self, waiting up to TimeoutMs milliseconds for the turn.
+  // Returns the monotonically incremented sequence number of the published message.
+  public function WriteMessage(
+    Self: Region;
+    Payload: array of uint8;
+    TimeoutMs: uint64
+  ): result of (uint64, SharedError);
+  begin
+    if Payload.Length() > Self.PayloadCap then
+      return Error(SharedError.MessageTooLarge);
+    end if;
+
+    const Base: Mem.Address := Mem.AddressFromBits(Self.ViewBits);
+    if Base = Mem.NullAddress then
+      return Error(SharedError.Closed);
+    end if;
+
+    discard try AcquireTurn(Base, Layout.TurnEmpty, Layout.TurnWriting, TimeoutMs);
+    const NextSeq: uint64 := Layout.NextSequence(Mem.AtomicLoadU64(Base, Layout.OffsetSequence));
+    Layout.WritePayload(Base, Payload);
+    Mem.AtomicStoreU64(Base, Layout.OffsetPayloadLength, cast Payload.Length() as uint64);
+    Mem.AtomicStoreU64(Base, Layout.OffsetSequence, NextSeq);
+    Mem.AtomicStoreU32(Base, Layout.OffsetWriterPid, Host.CurrentPid());
+    const PrevTurn: uint32 := Mem.AtomicCompareExchangeU32(
+      Base,
+      Layout.OffsetTurnState,
+      Layout.TurnWriting,
+      Layout.TurnReady
+    );
+    if PrevTurn = Layout.TurnClosed then
+      return Error(SharedError.Closed);
+    end if;
+
+    return Ok(NextSeq);
+  end function;
+
+  // Receive one length-delimited message from Self, waiting up to TimeoutMs milliseconds for the turn.
+  public function ReadMessage(
+    Self: Region;
+    TimeoutMs: uint64
+  ): result of (array of uint8, SharedError);
+  begin
+    const Base: Mem.Address := Mem.AddressFromBits(Self.ViewBits);
+    if Base = Mem.NullAddress then
+      return Error(SharedError.Closed);
+    end if;
+
+    discard try AcquireTurn(Base, Layout.TurnReady, Layout.TurnReading, TimeoutMs);
+    const RawLen: uint64 := Mem.AtomicLoadU64(Base, Layout.OffsetPayloadLength);
+    if RawLen > cast Self.PayloadCap as uint64 then
+      Mem.AtomicStoreU32(Base, Layout.OffsetTurnState, Layout.TurnClosed);
+      return Error(SharedError.CorruptHeader);
+    end if;
+
+    const Payload: array of uint8 := Layout.ReadPayload(Base, cast RawLen as int64);
+    const PrevTurn: uint32 := Mem.AtomicCompareExchangeU32(
+      Base,
+      Layout.OffsetTurnState,
+      Layout.TurnReading,
+      Layout.TurnEmpty
+    );
+    if PrevTurn = Layout.TurnClosed then
+      return Error(SharedError.Closed);
+    end if;
+
+    return Ok(Payload);
+  end function;
+
+  // Mark the shared channel closed so any waiting peer observes SharedError.Closed.
+  public procedure CloseChannel(Self: Region);
+  begin
+    const Base: Mem.Address := Mem.AddressFromBits(Self.ViewBits);
+    if Base <> Mem.NullAddress then
+      Mem.AtomicStoreU32(Base, Layout.OffsetTurnState, Layout.TurnClosed);
+    end if;
+  end procedure;
+
+  release procedure Close(Self: Region);
+  begin
+    Host.Release(Self.ViewBits, Self.MappedBytes, Self.Handle);
+  end procedure;
+end record;
+
+// Create a new user-scoped shared memory region with the given Name and payload Capacity.
+// Fails with AlreadyExists if the name is already live.
+public function CreateExclusive(Name: string; Capacity: int64): result of (Region, SharedError);
+begin
+  if not Layout.IsValidName(Name) then
+    return Error(SharedError.InvalidName);
+  end if;
+
+  const TotalBytes: int64 := try Layout.TotalMappingBytes(Capacity);
+  const Raw: Host.RawRegion := try Host.CreateExclusive(Name, TotalBytes);
+  const Base: Mem.Address := Mem.AddressFromBits(Raw.ViewBits);
+  if Base = Mem.NullAddress then
+    Host.Release(Raw.ViewBits, Raw.MappedBytes, Raw.Handle);
+    return Error(SharedError.Other(0));
+  end if;
+
+  Layout.WriteInitialHeader(Base, cast Capacity as uint64, Host.CurrentPid());
+  return Ok(
+    Region(
+      ViewBits := Raw.ViewBits,
+      MappedBytes := Raw.MappedBytes,
+      PayloadCap := Capacity,
+      Handle := Raw.Handle,
+      IsCreator := true,
+      RegionName := Name
+    )
+  );
+end function;
+
+// Open an existing user-scoped shared memory region and validate its size and header.
+public function OpenExisting(Name: string): result of (Region, SharedError);
+begin
+  if not Layout.IsValidName(Name) then
+    return Error(SharedError.InvalidName);
+  end if;
+
+  const Raw: Host.RawRegion := try Host.OpenExisting(Name);
+  const Base: Mem.Address := Mem.AddressFromBits(Raw.ViewBits);
+  if Base = Mem.NullAddress then
+    Host.Release(Raw.ViewBits, Raw.MappedBytes, Raw.Handle);
+    return Error(SharedError.Other(0));
+  end if;
+
+  var CheckedCap: int64 := 0;
+  case Layout.ValidateHeader(Base, Raw.MappedBytes) of
+    when Ok(const Value: int64):
+      CheckedCap := Value;
+    when Error(const Cause: SharedError):
+      Host.Release(Raw.ViewBits, Raw.MappedBytes, Raw.Handle);
+      return Error(Cause);
+  end case;
+
+  return Ok(
+    Region(
+      ViewBits := Raw.ViewBits,
+      MappedBytes := Raw.MappedBytes,
+      PayloadCap := CheckedCap,
+      Handle := Raw.Handle,
+      IsCreator := false,
+      RegionName := Name
+    )
+  );
+end function;
+
+// Remove the shared memory region name.
+// On Linux, existing views stay live until unmapped. On Windows, this is a no-op returning true.
+public function Unlink(Name: string): result of (boolean, SharedError);
+begin
+  if not Layout.IsValidName(Name) then
+    return Error(SharedError.InvalidName);
+  end if;
+
+  return Host.Unlink(Name);
+end function;
+
+end unit;
+

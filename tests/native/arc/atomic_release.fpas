@@ -1,0 +1,46 @@
+// [Documentation](../../../docs/pascal/program-structure/compiler/native-ownership.md#direct-reference-operations)
+
+program AtomicReleaseOwnership;
+
+uses Std.Console as Console;
+uses Std.Execution.Atomics as Atomics;
+
+type Guard = record
+  Flag: Atomics.U64;
+
+  release procedure Unlock(Self: Guard);
+  begin
+    if Atomics.ExchangeU64(Self.Flag, cast 1 as uint64) <> cast 0 as uint64 then
+      panic('Guard flag already set on release');
+    end if;
+  end procedure;
+end record;
+
+procedure TestMovedAtomic();
+begin
+  using const G: Guard := Guard(Flag := Atomics.NewU64(cast 0 as uint64));
+  if Atomics.LoadU64(G.Flag) <> cast 0 as uint64 then
+    panic('Unexpected initial atomic value');
+  end if;
+end procedure;
+
+procedure TestSharedAtomic();
+begin
+  const Cell: Atomics.U64 := Atomics.NewU64(cast 0 as uint64);
+  using const G: Guard := Guard(Flag := Cell);
+  if Atomics.LoadU64(Cell) <> cast 0 as uint64 then
+    panic('Unexpected shared atomic value');
+  end if;
+end procedure;
+
+begin
+  for Round: int64 := 0 to 3 do
+    TestMovedAtomic();
+    TestSharedAtomic();
+  end for;
+
+  Console.WriteLn('atomic-release-ok');
+end;
+
+end program;
+

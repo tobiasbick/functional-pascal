@@ -1,0 +1,652 @@
+// [Documentation](../../../../docs/pascal/std/execution/barrier.md)
+
+unit Std.Execution.Barrier;
+
+uses Std.Execution.Atomics as Atomics;
+uses Std.Execution.Mailboxes as Mailboxes;
+uses Std.Time as Time;
+
+const MaxWaitMs: uint64 := $ffffffffffffffff;
+const OutcomePending: uint64 := 0;
+const OutcomeReady: uint64 := 1;
+const OutcomeClosed: uint64 := 2;
+const OutcomeBroken: uint64 := 3;
+
+// Failure returned when waiting on a latch or barrier cannot complete.
+public type BarrierError = error
+  // The latch or barrier was closed before opening or completing the generation.
+  Closed;
+  // The wait deadline elapsed before the condition became true.
+  TimedOut;
+  // A participant cancelled, timed out, or called BreakBarrier during the generation.
+  Broken;
+end error;
+
+// Result returned when all participants complete one barrier generation.
+public type Arrival = record
+  // Zero-based generation number that just completed.
+  public Generation: uint64;
+  // True for the single participant whose arrival completed the generation.
+  public IsLeader: boolean;
+end record;
+
+type WaitChannel = enum
+  Gate(Box: Mailboxes.Mailbox of boolean);
+  Signal(Box: Mailboxes.Mailbox of uint64);
+end enum;
+
+type Waiter = record
+  Id: uint64;
+  Channel: WaitChannel;
+  Outcome: Atomics.U64;
+end record;
+
+type LatchData = record
+  Remaining: int64;
+  Closed: boolean;
+  NextId: uint64;
+  Waiters: array of Waiter;
+end record;
+
+// One-shot countdown latch that opens permanently once Remaining reaches zero.
+// Copies of a Latch refer to the same state.
+public type Latch = record
+  StateSlot: Mailboxes.Mailbox of LatchData;
+end record;
+
+type LatchWaitReg = record
+  StateSlot: Mailboxes.Mailbox of LatchData;
+  Id: uint64;
+  Done: Atomics.U64;
+
+  release procedure Cleanup(Self: LatchWaitReg);
+  begin
+    if Atomics.ExchangeU64(Self.Done, 1) = 0 then
+      CancelLatchWaiter(Self.StateSlot, Self.Id);
+    end if;
+  end procedure;
+end record;
+
+type BarrierData = record
+  Parties: int64;
+  Generation: uint64;
+  Arrived: int64;
+  Broken: boolean;
+  Closed: boolean;
+  NextId: uint64;
+  Waiters: array of Waiter;
+end record;
+
+// Cyclic generation barrier for a fixed number of participating tasks.
+// Copies of a Barrier refer to the same state.
+public type Barrier = record
+  StateSlot: Mailboxes.Mailbox of BarrierData;
+end record;
+
+type BarrierWaitReg = record
+  StateSlot: Mailboxes.Mailbox of BarrierData;
+  Generation: uint64;
+  Id: uint64;
+  Done: Atomics.U64;
+
+  release procedure Cleanup(Self: BarrierWaitReg);
+  begin
+    if Atomics.ExchangeU64(Self.Done, 1) = 0 then
+      BreakOnCancel(Self.StateSlot, Self.Generation, Self.Id);
+    end if;
+  end procedure;
+end record;
+
+function TakeLatch(StateSlot: Mailboxes.Mailbox of LatchData): LatchData;
+begin
+  while true do
+    case Mailboxes.Receive(StateSlot, MaxWaitMs) of
+      when Mailboxes.Delivery.Received(const Data: LatchData):
+        return Data;
+      when Mailboxes.Delivery.TimedOut:
+        null;
+      when Mailboxes.Delivery.Closed:
+        panic('Latch state mailbox closed unexpectedly');
+    end case;
+  end while;
+end function;
+
+procedure PutLatch(StateSlot: Mailboxes.Mailbox of LatchData; Data: LatchData);
+begin
+  if Mailboxes.Offer(StateSlot, Data) <> Mailboxes.Admission.Accepted then
+    panic('Latch state mailbox refused state return');
+  end if;
+end procedure;
+
+function TakeBarrier(StateSlot: Mailboxes.Mailbox of BarrierData): BarrierData;
+begin
+  while true do
+    case Mailboxes.Receive(StateSlot, MaxWaitMs) of
+      when Mailboxes.Delivery.Received(const Data: BarrierData):
+        return Data;
+      when Mailboxes.Delivery.TimedOut:
+        null;
+      when Mailboxes.Delivery.Closed:
+        panic('Barrier state mailbox closed unexpectedly');
+    end case;
+  end while;
+end function;
+
+procedure PutBarrier(StateSlot: Mailboxes.Mailbox of BarrierData; Data: BarrierData);
+begin
+  if Mailboxes.Offer(StateSlot, Data) <> Mailboxes.Admission.Accepted then
+    panic('Barrier state mailbox refused state return');
+  end if;
+end procedure;
+
+function RemoveWaiterAt(Items: array of Waiter; Index: int64): array of Waiter;
+begin
+  const Length: int64 := Items.Length();
+  if Length <= 1 then
+    return [];
+  end if;
+
+  if Index = 0 then
+    return Items[1..Length - 1];
+  end if;
+
+  if Index = Length - 1 then
+    return Items[0..Length - 2];
+  end if;
+
+  return Items[0..Index - 1] + Items[Index + 1..Length - 1];
+end function;
+
+function FindWaiter(Items: array of Waiter; Id: uint64): int64;
+begin
+  for I: int64 := 0 to Items.Length() - 1 do
+    if Items[I].Id = Id then
+      return I;
+    end if;
+  end for;
+
+  return -1;
+end function;
+
+procedure NotifyWaiter(Target: Waiter; Code: uint64);
+begin
+  Atomics.StoreU64(Target.Outcome, Code);
+  case Target.Channel of
+    when WaitChannel.Gate(const Box: Mailboxes.Mailbox of boolean):
+      if Code = OutcomeReady then
+        discard Mailboxes.Receive(Box, 0);
+      else
+        Mailboxes.Close(Box);
+      end if;
+    when WaitChannel.Signal(const Box: Mailboxes.Mailbox of uint64):
+      discard Mailboxes.Offer(Box, Code);
+  end case;
+end procedure;
+
+procedure CloseWaiterChannel(Target: Waiter);
+begin
+  case Target.Channel of
+    when WaitChannel.Gate(const Box: Mailboxes.Mailbox of boolean):
+      Mailboxes.Close(Box);
+    when WaitChannel.Signal(const Box: Mailboxes.Mailbox of uint64):
+      Mailboxes.Close(Box);
+  end case;
+end procedure;
+
+procedure WakeAll(Items: array of Waiter; Code: uint64);
+begin
+  for Item: Waiter in Items do
+    NotifyWaiter(Item, Code);
+  end for;
+end procedure;
+
+procedure CancelLatchWaiter(StateSlot: Mailboxes.Mailbox of LatchData; Id: uint64);
+begin
+  var Data: LatchData := TakeLatch(StateSlot);
+  const Index: int64 := FindWaiter(Data.Waiters, Id);
+  if Index >= 0 then
+    const Removed: Waiter := Data.Waiters[Index];
+    Data.Waiters := RemoveWaiterAt(Data.Waiters, Index);
+    CloseWaiterChannel(Removed);
+  end if;
+
+  PutLatch(StateSlot, Data);
+end procedure;
+
+procedure BreakOnCancel(
+  StateSlot: Mailboxes.Mailbox of BarrierData;
+  Generation: uint64;
+  Id: uint64
+);
+begin
+  var Data: BarrierData := TakeBarrier(StateSlot);
+  const Index: int64 := FindWaiter(Data.Waiters, Id);
+  if Index >= 0 then
+    const Removed: Waiter := Data.Waiters[Index];
+    Data.Waiters := RemoveWaiterAt(Data.Waiters, Index);
+    CloseWaiterChannel(Removed);
+    if (Data.Generation = Generation) and (not Data.Broken) and (not Data.Closed) then
+      Data.Broken := true;
+      const Peers: array of Waiter := Data.Waiters;
+      Data.Waiters := [];
+      WakeAll(Peers, OutcomeBroken);
+    end if;
+  end if;
+
+  PutBarrier(StateSlot, Data);
+end procedure;
+
+function DeadlineAfter(TimeoutMs: uint64): uint64;
+begin
+  const NowMs: uint64 := case Time.MonotonicMilliseconds() of
+    when Ok(const Value: uint64): Value;
+    when Error(_): cast 0 as uint64;
+  end case;
+  if TimeoutMs > MaxWaitMs - NowMs then
+    return MaxWaitMs;
+  end if;
+
+  return NowMs + TimeoutMs;
+end function;
+
+function RemainingUntil(DeadlineMs: uint64): uint64;
+begin
+  const NowMs: uint64 := case Time.MonotonicMilliseconds() of
+    when Ok(const Value: uint64): Value;
+    when Error(_): cast 0 as uint64;
+  end case;
+  if NowMs >= DeadlineMs then
+    return cast 0 as uint64;
+  end if;
+
+  return DeadlineMs - NowMs;
+end function;
+
+function ErrorOfCode(Code: uint64): BarrierError;
+begin
+  if Code = OutcomeBroken then
+    return BarrierError.Broken;
+  end if;
+
+  return BarrierError.Closed;
+end function;
+
+// Return a new latch initialized with Count remaining signals. A count of zero opens immediately.
+public function OpenLatch(Count: int64): Latch;
+requires Count >= 0;
+begin
+  const Slot: Mailboxes.Mailbox of LatchData := Mailboxes.Open(1);
+  PutLatch(
+    Slot,
+    LatchData(Remaining := Count, Closed := false, NextId := cast 1 as uint64, Waiters := [])
+  );
+  return Latch(StateSlot := Slot);
+end function;
+
+// Decrement the remaining count of L if positive and not closed.
+// Return true if this call reduced the count from one to zero and opened L.
+public function CountDown(L: Latch): boolean;
+begin
+  var Data: LatchData := TakeLatch(L.StateSlot);
+  if Data.Closed or (Data.Remaining <= 0) then
+    PutLatch(L.StateSlot, Data);
+    return false;
+  end if;
+
+  Data.Remaining := Data.Remaining - 1;
+  if Data.Remaining = 0 then
+    const Pending: array of Waiter := Data.Waiters;
+    Data.Waiters := [];
+    WakeAll(Pending, OutcomeReady);
+    PutLatch(L.StateSlot, Data);
+    return true;
+  end if;
+
+  PutLatch(L.StateSlot, Data);
+  return false;
+end function;
+
+// Return true if L has reached zero and is permanently open.
+public function IsOpen(L: Latch): boolean;
+begin
+  const Data: LatchData := TakeLatch(L.StateSlot);
+  const Opened: boolean := Data.Remaining = 0;
+  PutLatch(L.StateSlot, Data);
+  return Opened;
+end function;
+
+// Return the remaining count required to open L.
+public function Remaining(L: Latch): int64;
+ensures (Result: int64): Result >= 0;
+begin
+  const Data: LatchData := TakeLatch(L.StateSlot);
+  const Value: int64 := Data.Remaining;
+  PutLatch(L.StateSlot, Data);
+  return Value;
+end function;
+
+// Wait until L opens or is closed before opening.
+// Uses scheduler wakeups and preserves task cancellation and deadlock diagnostics.
+public function Wait(L: Latch): result of (boolean, BarrierError);
+begin
+  var Data: LatchData := TakeLatch(L.StateSlot);
+  if Data.Remaining = 0 then
+    PutLatch(L.StateSlot, Data);
+    return Ok(true);
+  end if;
+
+  if Data.Closed then
+    PutLatch(L.StateSlot, Data);
+    return Error(BarrierError.Closed);
+  end if;
+
+  const Id: uint64 := Data.NextId;
+  Data.NextId := Data.NextId + cast 1 as uint64;
+  const Gate: Mailboxes.Mailbox of boolean := Mailboxes.Open(1);
+  discard Mailboxes.Offer(Gate, true);
+  const Outcome: Atomics.U64 := Atomics.NewU64(OutcomePending);
+  Data.Waiters := Data.Waiters + [
+    Waiter(Id := Id, Channel := WaitChannel.Gate(Gate), Outcome := Outcome)
+  ];
+  PutLatch(L.StateSlot, Data);
+
+  using const Reg: LatchWaitReg := LatchWaitReg(
+    StateSlot := L.StateSlot,
+    Id := Id,
+    Done := Atomics.NewU64(0)
+  );
+  discard Mailboxes.Send(Gate, true);
+  const FinalOutcome: uint64 := Atomics.LoadU64(Outcome);
+  if Atomics.ExchangeU64(Reg.Done, 1) = 0 then
+    Mailboxes.Close(Gate);
+    if FinalOutcome = OutcomeReady then
+      return Ok(true);
+    end if;
+  end if;
+
+  return Error(BarrierError.Closed);
+end function;
+
+// Wait until L opens, closes, or TimeoutMs elapses on the monotonic clock.
+// Zero checks once without waiting. Cancellation removes only this waiter.
+public function WaitWithin(L: Latch; TimeoutMs: uint64): result of (boolean, BarrierError);
+begin
+  const DeadlineMs: uint64 := if TimeoutMs = cast 0 as uint64 then
+    cast 0 as uint64
+  else
+    DeadlineAfter(TimeoutMs)
+  end if;
+  var Data: LatchData := TakeLatch(L.StateSlot);
+  if Data.Remaining = 0 then
+    PutLatch(L.StateSlot, Data);
+    return Ok(true);
+  end if;
+
+  if Data.Closed then
+    PutLatch(L.StateSlot, Data);
+    return Error(BarrierError.Closed);
+  end if;
+
+  if TimeoutMs = cast 0 as uint64 then
+    PutLatch(L.StateSlot, Data);
+    return Error(BarrierError.TimedOut);
+  end if;
+
+  const Id: uint64 := Data.NextId;
+  Data.NextId := Data.NextId + cast 1 as uint64;
+  const Signal: Mailboxes.Mailbox of uint64 := Mailboxes.Open(1);
+  const Outcome: Atomics.U64 := Atomics.NewU64(OutcomePending);
+  Data.Waiters := Data.Waiters + [
+    Waiter(Id := Id, Channel := WaitChannel.Signal(Signal), Outcome := Outcome)
+  ];
+  PutLatch(L.StateSlot, Data);
+
+  using const Reg: LatchWaitReg := LatchWaitReg(
+    StateSlot := L.StateSlot,
+    Id := Id,
+    Done := Atomics.NewU64(0)
+  );
+  while true do
+    const Left: uint64 := RemainingUntil(DeadlineMs);
+    case Mailboxes.Receive(Signal, Left) of
+      when Mailboxes.Delivery.Received(const Code: uint64):
+        if Atomics.ExchangeU64(Reg.Done, 1) = 0 then
+          Mailboxes.Close(Signal);
+          if Code = OutcomeReady then
+            return Ok(true);
+          end if;
+
+          return Error(BarrierError.Closed);
+        end if;
+      when Mailboxes.Delivery.TimedOut:
+        if Left = cast 0 as uint64 then
+          return Error(BarrierError.TimedOut);
+        end if;
+      when Mailboxes.Delivery.Closed:
+        if Atomics.ExchangeU64(Reg.Done, 1) = 0 then
+          if Atomics.LoadU64(Outcome) = OutcomeReady then
+            return Ok(true);
+          end if;
+
+          return Error(BarrierError.Closed);
+        end if;
+    end case;
+  end while;
+
+  return Error(BarrierError.TimedOut);
+end function;
+
+// Close L and wake any waiters that are still blocked before L opened.
+public procedure CloseLatch(L: Latch);
+begin
+  var Data: LatchData := TakeLatch(L.StateSlot);
+  if not Data.Closed then
+    Data.Closed := true;
+    if Data.Remaining > 0 then
+      const Pending: array of Waiter := Data.Waiters;
+      Data.Waiters := [];
+      WakeAll(Pending, OutcomeClosed);
+    end if;
+  end if;
+
+  PutLatch(L.StateSlot, Data);
+end procedure;
+
+// Return a new cyclic barrier for Parties participants.
+public function OpenBarrier(Parties: int64): Barrier;
+requires Parties > 0;
+begin
+  const Slot: Mailboxes.Mailbox of BarrierData := Mailboxes.Open(1);
+  PutBarrier(
+    Slot,
+    BarrierData(
+      Parties := Parties,
+      Generation := cast 0 as uint64,
+      Arrived := 0,
+      Broken := false,
+      Closed := false,
+      NextId := cast 1 as uint64,
+      Waiters := []
+    )
+  );
+  return Barrier(StateSlot := Slot);
+end function;
+
+// Arrive at B and wait until all participants arrive for the current generation.
+// The final arriving participant receives IsLeader = true and advances B to the next generation.
+// If any waiting participant is cancelled or times out, the generation breaks and peers wake with Broken.
+public function ArriveAndWait(B: Barrier): result of (Arrival, BarrierError);
+begin
+  var Data: BarrierData := TakeBarrier(B.StateSlot);
+  if Data.Closed then
+    PutBarrier(B.StateSlot, Data);
+    return Error(BarrierError.Closed);
+  end if;
+
+  if Data.Broken then
+    PutBarrier(B.StateSlot, Data);
+    return Error(BarrierError.Broken);
+  end if;
+
+  const CurrentGen: uint64 := Data.Generation;
+  Data.Arrived := Data.Arrived + 1;
+  if Data.Arrived = Data.Parties then
+    const Peers: array of Waiter := Data.Waiters;
+    Data.Waiters := [];
+    Data.Arrived := 0;
+    Data.Generation := Data.Generation + cast 1 as uint64;
+    WakeAll(Peers, OutcomeReady);
+    PutBarrier(B.StateSlot, Data);
+    return Ok(Arrival(Generation := CurrentGen, IsLeader := true));
+  end if;
+
+  const Id: uint64 := Data.NextId;
+  Data.NextId := Data.NextId + cast 1 as uint64;
+  const Gate: Mailboxes.Mailbox of boolean := Mailboxes.Open(1);
+  discard Mailboxes.Offer(Gate, true);
+  const Outcome: Atomics.U64 := Atomics.NewU64(OutcomePending);
+  Data.Waiters := Data.Waiters + [
+    Waiter(Id := Id, Channel := WaitChannel.Gate(Gate), Outcome := Outcome)
+  ];
+  PutBarrier(B.StateSlot, Data);
+
+  using const Reg: BarrierWaitReg := BarrierWaitReg(
+    StateSlot := B.StateSlot,
+    Generation := CurrentGen,
+    Id := Id,
+    Done := Atomics.NewU64(0)
+  );
+  discard Mailboxes.Send(Gate, true);
+  const FinalOutcome: uint64 := Atomics.LoadU64(Outcome);
+  if Atomics.ExchangeU64(Reg.Done, 1) = 0 then
+    Mailboxes.Close(Gate);
+    if FinalOutcome = OutcomeReady then
+      return Ok(Arrival(Generation := CurrentGen, IsLeader := false));
+    end if;
+
+    return Error(ErrorOfCode(FinalOutcome));
+  end if;
+
+  return Error(BarrierError.Broken);
+end function;
+
+// Arrive at B and wait at most TimeoutMs milliseconds for the current generation to complete.
+// Timing out breaks the current generation and wakes all waiting peers with BarrierError.Broken.
+public function ArriveAndWaitWithin(
+  B: Barrier;
+  TimeoutMs: uint64
+): result of (Arrival, BarrierError);
+begin
+  const DeadlineMs: uint64 := if TimeoutMs = cast 0 as uint64 then
+    cast 0 as uint64
+  else
+    DeadlineAfter(TimeoutMs)
+  end if;
+  var Data: BarrierData := TakeBarrier(B.StateSlot);
+  if Data.Closed then
+    PutBarrier(B.StateSlot, Data);
+    return Error(BarrierError.Closed);
+  end if;
+
+  if Data.Broken then
+    PutBarrier(B.StateSlot, Data);
+    return Error(BarrierError.Broken);
+  end if;
+
+  const CurrentGen: uint64 := Data.Generation;
+  Data.Arrived := Data.Arrived + 1;
+  if Data.Arrived = Data.Parties then
+    const Peers: array of Waiter := Data.Waiters;
+    Data.Waiters := [];
+    Data.Arrived := 0;
+    Data.Generation := Data.Generation + cast 1 as uint64;
+    WakeAll(Peers, OutcomeReady);
+    PutBarrier(B.StateSlot, Data);
+    return Ok(Arrival(Generation := CurrentGen, IsLeader := true));
+  end if;
+
+  if TimeoutMs = cast 0 as uint64 then
+    Data.Broken := true;
+    const Peers: array of Waiter := Data.Waiters;
+    Data.Waiters := [];
+    WakeAll(Peers, OutcomeBroken);
+    PutBarrier(B.StateSlot, Data);
+    return Error(BarrierError.TimedOut);
+  end if;
+
+  const Id: uint64 := Data.NextId;
+  Data.NextId := Data.NextId + cast 1 as uint64;
+  const Signal: Mailboxes.Mailbox of uint64 := Mailboxes.Open(1);
+  const Outcome: Atomics.U64 := Atomics.NewU64(OutcomePending);
+  Data.Waiters := Data.Waiters + [
+    Waiter(Id := Id, Channel := WaitChannel.Signal(Signal), Outcome := Outcome)
+  ];
+  PutBarrier(B.StateSlot, Data);
+
+  using const Reg: BarrierWaitReg := BarrierWaitReg(
+    StateSlot := B.StateSlot,
+    Generation := CurrentGen,
+    Id := Id,
+    Done := Atomics.NewU64(0)
+  );
+  while true do
+    const Left: uint64 := RemainingUntil(DeadlineMs);
+    case Mailboxes.Receive(Signal, Left) of
+      when Mailboxes.Delivery.Received(const Code: uint64):
+        if Atomics.ExchangeU64(Reg.Done, 1) = 0 then
+          Mailboxes.Close(Signal);
+          if Code = OutcomeReady then
+            return Ok(Arrival(Generation := CurrentGen, IsLeader := false));
+          end if;
+
+          return Error(ErrorOfCode(Code));
+        end if;
+      when Mailboxes.Delivery.TimedOut:
+        if Left = cast 0 as uint64 then
+          return Error(BarrierError.TimedOut);
+        end if;
+      when Mailboxes.Delivery.Closed:
+        if Atomics.ExchangeU64(Reg.Done, 1) = 0 then
+          const FinalOutcome: uint64 := Atomics.LoadU64(Outcome);
+          if FinalOutcome = OutcomeReady then
+            return Ok(Arrival(Generation := CurrentGen, IsLeader := false));
+          end if;
+
+          return Error(ErrorOfCode(FinalOutcome));
+        end if;
+    end case;
+  end while;
+
+  return Error(BarrierError.TimedOut);
+end function;
+
+// Permanently break B and wake every currently waiting participant with BarrierError.Broken.
+public procedure BreakBarrier(B: Barrier);
+begin
+  var Data: BarrierData := TakeBarrier(B.StateSlot);
+  if not Data.Broken then
+    Data.Broken := true;
+    const Peers: array of Waiter := Data.Waiters;
+    Data.Waiters := [];
+    WakeAll(Peers, OutcomeBroken);
+  end if;
+
+  PutBarrier(B.StateSlot, Data);
+end procedure;
+
+// Close B and wake every currently waiting participant with BarrierError.Closed.
+public procedure CloseBarrier(B: Barrier);
+begin
+  var Data: BarrierData := TakeBarrier(B.StateSlot);
+  if not Data.Closed then
+    Data.Closed := true;
+    const Peers: array of Waiter := Data.Waiters;
+    Data.Waiters := [];
+    WakeAll(Peers, OutcomeClosed);
+  end if;
+
+  PutBarrier(B.StateSlot, Data);
+end procedure;
+
+end unit;
+

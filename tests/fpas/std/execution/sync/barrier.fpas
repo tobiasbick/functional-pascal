@@ -1,0 +1,221 @@
+// [Documentation](../../../../../docs/pascal/std/execution/barrier.md#verification)
+
+unit Tests.Fpas.Std.Execution.Sync.Barrier;
+
+uses Std.Execution.Atomics as Atomics;
+uses Std.Execution.Barrier as Barrier;
+uses Std.Execution.Mailboxes as Mailboxes;
+uses Std.Execution.Tasks as Tasks;
+uses Std.Execution.Timers as Timers;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Time as Time;
+
+type Fault = error
+  Failed;
+end error;
+
+@Test.Fact
+procedure LatchZeroOpensImmediately();
+begin
+  const Gate: Barrier.Latch := Barrier.OpenLatch(0);
+  Assert.IsTrue(Barrier.IsOpen(Gate));
+  Assert.Equal(cast 0 as int64, Barrier.Remaining(Gate));
+  Assert.IsTrue(Barrier.Wait(Gate).Unwrap());
+  Assert.IsTrue(Barrier.WaitWithin(Gate, 0).Unwrap());
+  Assert.IsTrue(not Barrier.CountDown(Gate));
+end procedure;
+
+procedure RunLatchCountdown(Limit: int64);
+begin
+  const Gate: Barrier.Latch := Barrier.OpenLatch(2);
+  const Opened: Atomics.I64 := Atomics.NewI64(0);
+  const Outcome: result of (boolean, Fault) := Tasks.Run(
+    function(Scope: Tasks.Scope): result of (boolean, Fault) begin
+      const Ready: Mailboxes.Mailbox of boolean := Mailboxes.Open(1);
+      const Waiter: Tasks.Handle of (boolean, Fault) := Tasks.Start(
+        Scope, function(): result of (boolean, Fault) begin
+          discard Mailboxes.Offer(Ready, true);
+          return Ok(Barrier.Wait(Gate).Unwrap());
+        end function
+      );
+      Assert.IsTrue(Mailboxes.Receive(Ready, 2000) is Mailboxes.Delivery.Received(true));
+      discard Timers.Sleep(Time.FromMilliseconds(20));
+      Assert.IsTrue(not Barrier.IsOpen(Gate));
+      Assert.Equal(cast 1 as int64, Barrier.Remaining(Gate) - 1);
+      Assert.IsTrue(Barrier.WaitWithin(Gate, 15) is Error(Barrier.BarrierError.TimedOut));
+
+      if Barrier.CountDown(Gate) then
+        discard Atomics.FetchAddI64(Opened, 1);
+      end if;
+
+      Assert.IsTrue(not Barrier.IsOpen(Gate));
+      if Barrier.CountDown(Gate) then
+        discard Atomics.FetchAddI64(Opened, 1);
+      end if;
+
+      Assert.IsTrue(Barrier.IsOpen(Gate));
+      Assert.IsTrue(Tasks.Join(Waiter).Unwrap().Unwrap());
+      // Further countdowns stay false and Wait stays open.
+      Assert.IsTrue(not Barrier.CountDown(Gate));
+      Assert.IsTrue(Barrier.Wait(Gate).Unwrap());
+      Mailboxes.Close(Ready);
+      return Ok(true);
+    end function, Limit
+  );
+  Assert.IsTrue(Outcome.Unwrap());
+  Assert.Equal(cast 1 as int64, Atomics.LoadI64(Opened));
+end procedure;
+
+procedure RunBarrierMultiGeneration(Limit: int64);
+  function Party(
+    B: Barrier.Barrier;
+    LeadersGen0: Atomics.I64;
+    LeadersGen1: Atomics.I64
+  ): result of (boolean, Fault);
+  begin
+    const A0: Barrier.Arrival := Barrier.ArriveAndWait(B).Unwrap();
+    Assert.Equal(cast 0 as uint64, A0.Generation);
+    if A0.IsLeader then
+      discard Atomics.FetchAddI64(LeadersGen0, 1);
+    end if;
+
+    const A1: Barrier.Arrival := Barrier.ArriveAndWait(B).Unwrap();
+    Assert.Equal(cast 1 as uint64, A1.Generation);
+    if A1.IsLeader then
+      discard Atomics.FetchAddI64(LeadersGen1, 1);
+    end if;
+
+    return Ok(true);
+  end function;
+
+begin
+  const B: Barrier.Barrier := Barrier.OpenBarrier(3);
+  const LeadersGen0: Atomics.I64 := Atomics.NewI64(0);
+  const LeadersGen1: Atomics.I64 := Atomics.NewI64(0);
+  const Outcome: result of (boolean, Fault) := Tasks.Run(
+    function(Scope: Tasks.Scope): result of (boolean, Fault) begin
+      const T0: Tasks.Handle of (boolean, Fault) := Tasks.Start(
+        Scope, function(): result of (boolean, Fault) begin
+          return Party(B, LeadersGen0, LeadersGen1);
+        end function
+      );
+      const T1: Tasks.Handle of (boolean, Fault) := Tasks.Start(
+        Scope, function(): result of (boolean, Fault) begin
+          return Party(B, LeadersGen0, LeadersGen1);
+        end function
+      );
+      const T2: Tasks.Handle of (boolean, Fault) := Tasks.Start(
+        Scope, function(): result of (boolean, Fault) begin
+          return Party(B, LeadersGen0, LeadersGen1);
+        end function
+      );
+      Assert.IsTrue(Tasks.Join(T0).Unwrap().Unwrap());
+      Assert.IsTrue(Tasks.Join(T1).Unwrap().Unwrap());
+      Assert.IsTrue(Tasks.Join(T2).Unwrap().Unwrap());
+      return Ok(true);
+    end function, Limit
+  );
+  Assert.IsTrue(Outcome.Unwrap());
+  Assert.Equal(cast 1 as int64, Atomics.LoadI64(LeadersGen0));
+  Assert.Equal(cast 1 as int64, Atomics.LoadI64(LeadersGen1));
+  Barrier.CloseBarrier(B);
+end procedure;
+
+procedure RunBarrierCancelBreaksPeers(Limit: int64);
+begin
+  const B: Barrier.Barrier := Barrier.OpenBarrier(3);
+  const Ready: Mailboxes.Mailbox of boolean := Mailboxes.Open(2);
+  const Outcome: result of (boolean, Fault) := Tasks.Run(
+    function(Scope: Tasks.Scope): result of (boolean, Fault) begin
+      const Peer: Tasks.Handle of (boolean, Fault) := Tasks.Start(
+        Scope, function(): result of (boolean, Fault) begin
+          discard Mailboxes.Offer(Ready, true);
+          return case Barrier.ArriveAndWait(B) of
+            when Ok(_): Ok(false);
+            when Error(Barrier.BarrierError.Broken): Ok(true);
+            when Error(_): Error(Fault.Failed);
+          end case;
+        end function
+      );
+      const Cancelled: Tasks.Handle of (boolean, Fault) := Tasks.Start(
+        Scope, function(): result of (boolean, Fault) begin
+          discard Mailboxes.Offer(Ready, true);
+          return case Barrier.ArriveAndWait(B) of
+            when Ok(_): Ok(false);
+            when Error(_): Error(Fault.Failed);
+          end case;
+        end function
+      );
+      Assert.IsTrue(Mailboxes.Receive(Ready, 2000) is Mailboxes.Delivery.Received(true));
+      Assert.IsTrue(Mailboxes.Receive(Ready, 2000) is Mailboxes.Delivery.Received(true));
+      discard Timers.Sleep(Time.FromMilliseconds(20));
+
+      Tasks.Cancel(Cancelled);
+      Assert.IsTrue(Tasks.Join(Cancelled) is None);
+      // Peer must wake immediately with Broken.
+      Assert.IsTrue(Tasks.Join(Peer).Unwrap().Unwrap());
+      Assert.IsTrue(Barrier.ArriveAndWait(B) is Error(Barrier.BarrierError.Broken));
+      return Ok(true);
+    end function, Limit
+  );
+  Assert.IsTrue(Outcome.Unwrap());
+  Mailboxes.Close(Ready);
+end procedure;
+
+procedure RunBarrierTimeoutBreaksPeers(Limit: int64);
+begin
+  const B: Barrier.Barrier := Barrier.OpenBarrier(3);
+  const Ready: Mailboxes.Mailbox of boolean := Mailboxes.Open(1);
+  const Outcome: result of (boolean, Fault) := Tasks.Run(
+    function(Scope: Tasks.Scope): result of (boolean, Fault) begin
+      const Peer: Tasks.Handle of (boolean, Fault) := Tasks.Start(
+        Scope, function(): result of (boolean, Fault) begin
+          discard Mailboxes.Offer(Ready, true);
+          return case Barrier.ArriveAndWait(B) of
+            when Ok(_): Ok(false);
+            when Error(Barrier.BarrierError.Broken): Ok(true);
+            when Error(_): Error(Fault.Failed);
+          end case;
+        end function
+      );
+      Assert.IsTrue(Mailboxes.Receive(Ready, 2000) is Mailboxes.Delivery.Received(true));
+      discard Timers.Sleep(Time.FromMilliseconds(20));
+
+      Assert.IsTrue(Barrier.ArriveAndWaitWithin(B, 20) is Error(Barrier.BarrierError.TimedOut));
+      Assert.IsTrue(Tasks.Join(Peer).Unwrap().Unwrap());
+      return Ok(true);
+    end function, Limit
+  );
+  Assert.IsTrue(Outcome.Unwrap());
+  Mailboxes.Close(Ready);
+end procedure;
+
+@Test.Fact
+procedure LatchCountdownSingleAndMultiWorker();
+begin
+  RunLatchCountdown(1);
+  RunLatchCountdown(4);
+end procedure;
+
+@Test.Fact
+procedure BarrierCyclesMultiGeneration();
+begin
+  RunBarrierMultiGeneration(4);
+end procedure;
+
+@Test.Fact
+procedure BarrierCancelBreaksPeersMultiWorker();
+begin
+  RunBarrierCancelBreaksPeers(4);
+end procedure;
+
+@Test.Fact
+procedure BarrierTimeoutBreaksPeersSingleAndMultiWorker();
+begin
+  RunBarrierTimeoutBreaksPeers(1);
+  RunBarrierTimeoutBreaksPeers(4);
+end procedure;
+
+end unit;
+

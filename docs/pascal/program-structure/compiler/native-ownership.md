@@ -45,6 +45,8 @@ A return or raise must preserve its payload during cleanup.
 
 The [x64 ARC emitter](../../../../src/fpas/compiler/compiler/backend/x64/machine/arc.fpas) calls short [count routines](../../../../src/fpas/compiler/compiler/backend/x64/machine/counts.fpas) shared by the executable.
 It emits the atomic routines only for programs that can use workers.
+When a non-adopting instruction receives a direct value (including an atomic cell stored in a record with a `release` procedure), the emitter clears the direct proof before the source drop so the deferred edge acquisition cannot observe a freed object.
+The [atomic release test](../../../../tests/native/arc/atomic_release.fpas) covers moved and live atomic cells stored in `using const` release records.
 Global initialization precedes these routines and increments its counts inline.
 A null value or a frame object needs no heap count. A possible heap return still needs a check.
 The final drop jumps to a shared stub that preserves the live registers.

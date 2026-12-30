@@ -1,0 +1,147 @@
+// [Documentation](../../../../docs/pascal/std/process/environmentvariables.md)
+
+unit Tests.Fpas.Std.Process.EnvironmentVariables;
+
+uses Std.Process.EnvironmentVariables as Environment;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+@Test.Fact
+procedure CaseSensitiveParsingDuplicatesAndSorting();
+begin
+  const Snap: Environment.Snapshot := Environment.Snapshot.FromRawEntries(
+    [
+      'ZEBRA=last-letter',
+      'alpha=first',
+      'Alpha=upper-first',
+      'alpha=second',
+      'EMPTY=',
+      'EQUALS=a=b=c',
+      'NO_EQUALS',
+      '=EMPTY_NAME',
+      '=C:=C:\work'
+    ],
+    Environment.PlatformRules.CaseSensitive
+  );
+
+  Assert.Equal(Environment.PlatformRules.CaseSensitive, Snap.Rules());
+  Assert.Equal(5, Snap.Count());
+  Assert.Equal(3, Snap.SkippedCount());
+  Assert.Equal(Some('second'), Snap.Get('alpha'));
+  Assert.Equal(Some('upper-first'), Snap.Get('Alpha'));
+  Assert.IsNone(Snap.Get('ALPHA'));
+  Assert.Equal(Some(''), Snap.Get('EMPTY'));
+  Assert.Equal(Some('a=b=c'), Snap.Get('EQUALS'));
+  Assert.Equal(Some('last-letter'), Snap.Get('ZEBRA'));
+  Assert.IsTrue(Snap.Contains('alpha'));
+  Assert.IsFalse(Snap.Contains('NO_EQUALS'));
+  Assert.IsFalse(Snap.Contains(''));
+  Assert.IsFalse(Snap.Contains('=C:'));
+
+  // Byte-order sort places uppercase ASCII ('A'=65, 'E'=69, 'Z'=90) before lowercase ('a'=97).
+  const Items: array of Environment.Entry := Snap.Entries();
+  Assert.Equal(5, Items.Length());
+  Assert.Equal('Alpha', Items[0].Name);
+  Assert.Equal('EMPTY', Items[1].Name);
+  Assert.Equal('EQUALS', Items[2].Name);
+  Assert.Equal('ZEBRA', Items[3].Name);
+  Assert.Equal('alpha', Items[4].Name);
+end procedure;
+
+@Test.Fact
+procedure CaseInsensitiveAsciiDuplicatesPreserveWinningCase();
+begin
+  const Snap: Environment.Snapshot := Environment.Snapshot.FromRawEntries(
+    [
+      'Path=C:\first',
+      'b_var=2',
+      'PATH=C:\second',
+      'A_VAR=1',
+      'cafe=plain',
+      'CAFÉ=accent'
+    ],
+    Environment.PlatformRules.CaseInsensitiveAscii
+  );
+
+  Assert.Equal(Environment.PlatformRules.CaseInsensitiveAscii, Snap.Rules());
+  Assert.Equal(5, Snap.Count());
+  Assert.Equal(0, Snap.SkippedCount());
+  Assert.Equal(Some('C:\second'), Snap.Get('path'));
+  Assert.Equal(Some('C:\second'), Snap.Get('PATH'));
+  Assert.Equal(Some('C:\second'), Snap.Get('PaTh'));
+  Assert.Equal(Some('1'), Snap.Get('a_var'));
+  Assert.Equal(Some('2'), Snap.Get('B_VAR'));
+  // Non-ASCII bytes are not case-folded (only ASCII 'A'..'Z').
+  Assert.Equal(Some('plain'), Snap.Get('cafe'));
+  Assert.Equal(Some('accent'), Snap.Get('cafÉ'));
+  Assert.IsNone(Snap.Get('café'));
+
+  const Items: array of Environment.Entry := Snap.Entries();
+  Assert.Equal('A_VAR', Items[0].Name);
+  Assert.Equal('b_var', Items[1].Name);
+  Assert.Equal('cafe', Items[2].Name);
+  Assert.Equal('CAFÉ', Items[3].Name);
+  Assert.Equal('PATH', Items[4].Name);
+  Assert.Equal('C:\second', Items[4].Value);
+end procedure;
+
+@Test.Fact
+procedure EntriesReturnsIndependentCopy();
+begin
+  const Snap: Environment.Snapshot := Environment.Snapshot.FromRawEntries(
+    ['ONE=1', 'TWO=2'],
+    Environment.PlatformRules.CaseSensitive
+  );
+  var Copy: array of Environment.Entry := Snap.Entries();
+  Copy[0] := Environment.Entry(Name := 'MUTATED', Value := '999');
+
+  Assert.Equal(Some('1'), Snap.Get('ONE'));
+  Assert.IsNone(Snap.Get('MUTATED'));
+  Assert.Equal('ONE', Snap.Entries()[0].Name);
+end procedure;
+
+@Test.Fact
+procedure EmptyAndMalformedInputs();
+begin
+  const Empty: Environment.Snapshot := Environment.Snapshot.FromRawEntries(
+    [],
+    Environment.PlatformRules.CaseSensitive
+  );
+  Assert.Equal(0, Empty.Count());
+  Assert.Equal(0, Empty.SkippedCount());
+  Assert.Equal(0, Empty.Entries().Length());
+
+  const AllSkipped: Environment.Snapshot := Environment.Snapshot.FromRawEntries(
+    ['', 'missing_eq', '=value', '=C:=C:\hidden'],
+    Environment.PlatformRules.CaseInsensitiveAscii
+  );
+  Assert.Equal(0, AllSkipped.Count());
+  Assert.Equal(4, AllSkipped.SkippedCount());
+end procedure;
+
+@Test.Fact
+procedure LiveHostCaptureSmoke();
+begin
+  // Do not print environment variable names or values.
+  const Snap: Environment.Snapshot := Environment.Snapshot.Capture().Unwrap();
+  Assert.IsTrue(Snap.Count() > 0);
+  Assert.IsTrue(Snap.SkippedCount() >= 0);
+
+  const Items: array of Environment.Entry := Snap.Entries();
+  Assert.Equal(Snap.Count(), Items.Length());
+  for Item: Environment.Entry in Items do
+    Assert.IsTrue(Item.Name <> '');
+    Assert.IsFalse('=' in Item.Name);
+    Assert.IsFalse(#0 in Item.Name);
+    Assert.IsTrue(Snap.Contains(Item.Name));
+  end for;
+
+#if target.os = 'windows'
+  Assert.Equal(Environment.PlatformRules.CaseInsensitiveAscii, Snap.Rules());
+#else
+  Assert.Equal(Environment.PlatformRules.CaseSensitive, Snap.Rules());
+#endif
+end procedure;
+
+end unit;
+

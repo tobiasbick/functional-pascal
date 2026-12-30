@@ -1,0 +1,564 @@
+// [Documentation](../../../docs/pascal/std/memory/shared.md)
+
+unit Tests.Native.Memory.Shared;
+
+uses Std.Interop.C as C;
+uses Std.Memory.Shared as Shared;
+uses Std.Process as Process;
+uses Std.Process.Child as Child;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Time as Time;
+
+uses Runtime.Memory as Mem;
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+const HeaderBytes: int64 := 64;
+const MagicValue: uint32 := $53484D46;
+const OffsetMagic: uint64 := 0;
+const OffsetVersion: uint64 := 4;
+const OffsetInitState: uint64 := 8;
+const OffsetTurnState: uint64 := 12;
+const OffsetCapacity: uint64 := 16;
+const OffsetFlags: uint64 := 44;
+
+@C.Layout
+type RawAddress = union
+  Bits: uint64;
+  Ptr: option of cpointer of C.Untyped;
+end union;
+
+function BitsToOptionalPtr(Bits: uint64): option of cpointer of C.Untyped;
+begin
+  return RawAddress(Bits := Bits).Ptr;
+end function;
+
+function OptionalPtrToBits(Ptr: option of cpointer of C.Untyped): uint64;
+begin
+  return RawAddress(Ptr := Ptr).Bits;
+end function;
+
+function UniqueName(Tag: string): string;
+begin
+  const Nanos: uint64 := case Time.MonotonicNanoseconds() of
+    when Ok(const Value: uint64): Value;
+    when Error(_): 12345;
+  end case;
+  return $"t-{Tag}-{Nanos}";
+end function;
+
+function RepeatChar(Count: int64): string;
+begin
+  var Out: string := '';
+  for Index: int64 := 1 to Count do
+    Out := Out + 'a';
+  end for;
+
+  return Out;
+end function;
+
+#if target.os = 'windows'
+library TestKernel32
+  windows 'kernel32.dll';
+end library;
+
+const TestPageReadWrite: uint32 := 4;
+const TestFileMapAllAccess: uint32 := $000F001F;
+const TestInvalidHandleBits: uint64 := 18446744073709551615;
+
+@C.SaveError
+function WinCreateMap(
+  FileHandle: cpointer of C.Untyped;
+  SecurityAttrs: option of cpointer of C.Untyped;
+  Protect: uint32;
+  MaxSizeHigh: uint32;
+  MaxSizeLow: uint32;
+  Name: option of C.WString
+): option of cpointer of C.Untyped external TestKernel32 name 'CreateFileMappingW';
+
+@C.SaveError
+function WinMapView(
+  MappingHandle: cpointer of C.Untyped;
+  DesiredAccess: uint32;
+  OffsetHigh: uint32;
+  OffsetLow: uint32;
+  BytesToMap: C.Size
+): option of cpointer of C.Untyped external TestKernel32 name 'MapViewOfFile';
+
+function WinUnmap(
+  BaseAddress: cpointer of C.Untyped
+): int32 external TestKernel32 name 'UnmapViewOfFile';
+
+function WinClose(Handle: cpointer of C.Untyped): int32 external TestKernel32 name 'CloseHandle';
+
+type RawFixture = record
+  ViewBits: uint64 := 0;
+  MappedBytes: int64 := 0;
+  HandleBits: uint64 := 0;
+  RegionName: string := '';
+
+  release procedure Close(Self: RawFixture);
+  begin
+    case BitsToOptionalPtr(Self.ViewBits) of
+      when Some(const View: cpointer of C.Untyped):
+        discard WinUnmap(View);
+      when None:
+        null;
+    end case;
+
+    case BitsToOptionalPtr(Self.HandleBits) of
+      when Some(const Handle: cpointer of C.Untyped):
+        discard WinClose(Handle);
+      when None:
+        null;
+    end case;
+  end procedure;
+end record;
+
+function CreateRawFixture(Name: string; TotalBytes: int64): RawFixture;
+begin
+  const FullName: string := 'Local\fpas-shm-' + Name;
+  const TotalBits: uint64 := cast TotalBytes as uint64;
+  const HighSize: uint32 := cast (TotalBits shr 32) as uint32;
+  const LowSize: uint32 := cast (TotalBits and 4294967295) as uint32;
+  const Invalid: cpointer of C.Untyped := BitsToOptionalPtr(TestInvalidHandleBits).Unwrap();
+  const Handle: cpointer of C.Untyped := WinCreateMap(
+    Invalid,
+    None,
+    TestPageReadWrite,
+    HighSize,
+    LowSize,
+    Some(cast FullName as C.WString)
+  ).Unwrap();
+  const View: cpointer of C.Untyped := WinMapView(
+    Handle,
+    TestFileMapAllAccess,
+    0,
+    0,
+    C.ToSize(0)
+  ).Unwrap();
+  return RawFixture(
+    ViewBits := OptionalPtrToBits(Some(View)),
+    MappedBytes := TotalBytes,
+    HandleBits := OptionalPtrToBits(Some(Handle)),
+    RegionName := Name
+  );
+end function;
+
+#else
+library TestLibC
+  linux 'libc.so.6';
+end library;
+
+library TestLibRt
+  linux 'librt.so.1';
+end library;
+
+const TestOpenFlags: int32 := 2 or 64 or 128; // O_RDWR | O_CREAT | O_EXCL.
+const TestMode: uint32 := 384; // 0600.
+const TestProt: int32 := 3; // PROT_READ | PROT_WRITE.
+const TestMapShared: int32 := 1;
+
+function PosixShmOpen(
+  Name: string;
+  OFlag: int32;
+  Mode: uint32
+): int32 external TestLibRt name 'shm_open';
+
+function PosixShmUnlink(Name: string): int32 external TestLibRt name 'shm_unlink';
+
+function PosixFtruncate(Fd: int32; Length: int64): int32 external TestLibC name 'ftruncate';
+
+function PosixMmap(
+  Addr: option of cpointer of C.Untyped;
+  Length: C.Size;
+  Prot: int32;
+  Flags: int32;
+  Fd: int32;
+  Offset: int64
+): option of cpointer of C.Untyped external TestLibC name 'mmap';
+
+function PosixMunmap(
+  Addr: cpointer of C.Untyped;
+  Length: C.Size
+): int32 external TestLibC name 'munmap';
+
+function PosixClose(Fd: int32): int32 external TestLibC name 'close';
+
+function PosixGetUid(): uint32 external TestLibC name 'getuid';
+
+type RawFixture = record
+  ViewBits: uint64 := 0;
+  MappedBytes: int64 := 0;
+  Fd: int32 := -1;
+  FullName: string := '';
+
+  release procedure Close(Self: RawFixture);
+  begin
+    if (Self.ViewBits <> 0) and (Self.MappedBytes > 0) then
+      case BitsToOptionalPtr(Self.ViewBits) of
+        when Some(const Base: cpointer of C.Untyped):
+          discard PosixMunmap(Base, C.ToSize(Self.MappedBytes));
+        when None:
+          null;
+      end case;
+    end if;
+
+    if Self.Fd >= 0 then
+      discard PosixClose(Self.Fd);
+    end if;
+
+    if Self.FullName <> '' then
+      discard PosixShmUnlink(Self.FullName);
+    end if;
+  end procedure;
+end record;
+
+function CreateRawFixture(Name: string; TotalBytes: int64): RawFixture;
+begin
+  const FullName: string := $"/fpas-shm-{PosixGetUid()}-{Name}";
+  const Fd: int32 := PosixShmOpen(FullName, TestOpenFlags, TestMode);
+  Assert.IsTrue(Fd >= 0);
+  Assert.Equal(0, PosixFtruncate(Fd, TotalBytes));
+  const View: cpointer of C.Untyped := PosixMmap(
+    None,
+    C.ToSize(TotalBytes),
+    TestProt,
+    TestMapShared,
+    Fd,
+    0
+  ).Unwrap();
+  return RawFixture(
+    ViewBits := OptionalPtrToBits(Some(View)),
+    MappedBytes := TotalBytes,
+    Fd := Fd,
+    FullName := FullName
+  );
+end function;
+
+#endif
+procedure StampHeader(
+  Base: Mem.Address;
+  Magic: uint32;
+  Version: uint32;
+  InitState: uint32;
+  TurnState: uint32;
+  Capacity: uint64;
+  Flags: uint32
+);
+begin
+  Mem.Zero(Base, cast HeaderBytes as uint64);
+  Mem.AtomicStoreU32(Base, OffsetMagic, Magic);
+  Mem.AtomicStoreU32(Base, OffsetVersion, Version);
+  Mem.AtomicStoreU32(Base, OffsetInitState, InitState);
+  Mem.AtomicStoreU32(Base, OffsetTurnState, TurnState);
+  Mem.AtomicStoreU64(Base, OffsetCapacity, Capacity);
+  Mem.AtomicStoreU32(Base, OffsetFlags, Flags);
+  Mem.AtomicFence();
+end procedure;
+
+function PatternBytes(Count: int64; Seed: int64): array of uint8;
+begin
+  var Data: array of uint8 := array.CreateFilled(Count, cast 0 as uint8);
+  for Index: int64 := 0 to Count - 1 do
+    Data[Index] := cast ((Index * 31 + Seed) mod 251) as uint8;
+  end for;
+
+  return Data;
+end function;
+
+function CompileHelper(Work: Harness.Scratch; BaseName: string; Source: string): string;
+begin
+  const SourcePath: string := Harness.Join(Work.Directory, BaseName + '.fpas');
+  const OutputName: string := if Process.Platform() = 'windows' then
+    BaseName + '.exe'
+  else
+    BaseName
+  end if;
+  const OutputPath: string := Harness.Join(Work.Directory, OutputName);
+  Harness.Write(Work.Directory, BaseName + '.fpas', Source);
+
+  var Args: array of string := [];
+  case Process.Environment('FPAS_TEST_STD_ROOT') of
+    when Ok(const StdRoot: string) if StdRoot <> '':
+      Args := Args + ['--std-root', StdRoot];
+    when Ok(_):
+      null;
+    when Error(_):
+      null;
+  end case;
+
+  Args := Args + ['build', SourcePath, OutputPath];
+  const Built: Child.RunOutput := Child.Run(
+    Harness.CompilerPath(),
+    Args,
+    Child.RunLimits()
+  ).Unwrap();
+  Assert.Equal(Child.ExitStatus.Exited(0), Built.Status);
+  return OutputPath;
+end function;
+
+@Test.Fact
+procedure NameValidationRejectsInvalidNames();
+begin
+  Assert.IsTrue(Shared.CreateExclusive('', 64) is Error(Shared.SharedError.InvalidName));
+  Assert.IsTrue(Shared.CreateExclusive('a/b', 64) is Error(Shared.SharedError.InvalidName));
+  Assert.IsTrue(Shared.CreateExclusive('a\\b', 64) is Error(Shared.SharedError.InvalidName));
+  Assert.IsTrue(Shared.CreateExclusive('..x', 64) is Error(Shared.SharedError.InvalidName));
+  Assert.IsTrue(Shared.CreateExclusive('.hidden', 64) is Error(Shared.SharedError.InvalidName));
+  Assert.IsTrue(Shared.CreateExclusive('a:b', 64) is Error(Shared.SharedError.InvalidName));
+  Assert.IsTrue(Shared.CreateExclusive('bad name', 64) is Error(Shared.SharedError.InvalidName));
+  Assert.IsTrue(
+    Shared.CreateExclusive(RepeatChar(65), 64) is Error(Shared.SharedError.InvalidName)
+  );
+  Assert.IsTrue(Shared.OpenExisting('a/b') is Error(Shared.SharedError.InvalidName));
+  Assert.IsTrue(Shared.Unlink('..bad') is Error(Shared.SharedError.InvalidName));
+
+  const ValidName: string := UniqueName('A_b-c.1');
+  begin
+    using const Region: Shared.Region := Shared.CreateExclusive(ValidName, 64).Unwrap();
+    Assert.Equal(ValidName, Region.Name());
+    Assert.Equal(cast 64 as int64, Region.Capacity());
+  end;
+
+  Assert.IsTrue(Shared.Unlink(ValidName).IsOk());
+end procedure;
+
+@Test.Fact
+procedure InvalidCapacityRejected();
+begin
+  const RegionName: string := UniqueName('cap');
+  Assert.IsTrue(Shared.CreateExclusive(RegionName, 0) is Error(Shared.SharedError.InvalidCapacity));
+  Assert.IsTrue(
+    Shared.CreateExclusive(RegionName, -16) is Error(Shared.SharedError.InvalidCapacity)
+  );
+  Assert.IsTrue(
+    Shared.CreateExclusive(RegionName, 1073741825) is Error(Shared.SharedError.InvalidCapacity)
+  );
+end procedure;
+
+@Test.Fact
+procedure DuplicateCreationMissingOpenAndReopenAfterCleanup();
+begin
+  const MissingName: string := UniqueName('missing');
+  Assert.IsTrue(Shared.OpenExisting(MissingName) is Error(Shared.SharedError.NotFound));
+
+  const RegionName: string := UniqueName('dup');
+  begin
+    using const First: Shared.Region := Shared.CreateExclusive(RegionName, 128).Unwrap();
+    Assert.Equal(cast 128 as int64, First.Capacity());
+    Assert.IsTrue(
+      Shared.CreateExclusive(RegionName, 128) is Error(Shared.SharedError.AlreadyExists)
+    );
+    using const Second: Shared.Region := Shared.OpenExisting(RegionName).Unwrap();
+    Assert.Equal(cast 128 as int64, Second.Capacity());
+  end;
+
+  Assert.IsTrue(Shared.Unlink(RegionName).IsOk());
+  Assert.IsTrue(Shared.OpenExisting(RegionName) is Error(Shared.SharedError.NotFound));
+
+  begin
+    using const Reopened: Shared.Region := Shared.CreateExclusive(RegionName, 256).Unwrap();
+    Assert.Equal(cast 256 as int64, Reopened.Capacity());
+  end;
+
+  Assert.IsTrue(Shared.Unlink(RegionName).IsOk());
+end procedure;
+
+@Test.Fact
+procedure HeaderValidationRejectsBadLayouts();
+begin
+  const BadMagicName: string := UniqueName('badmagic');
+  begin
+    using const Raw: RawFixture := CreateRawFixture(BadMagicName, 128);
+    StampHeader(Mem.AddressFromBits(Raw.ViewBits), $DEADBEEF, 1, 1, 0, 64, 0);
+    Assert.IsTrue(Shared.OpenExisting(BadMagicName) is Error(Shared.SharedError.CorruptHeader));
+  end;
+
+  const BadVersionName: string := UniqueName('badver');
+  begin
+    using const Raw: RawFixture := CreateRawFixture(BadVersionName, 128);
+    StampHeader(Mem.AddressFromBits(Raw.ViewBits), MagicValue, 2, 1, 0, 64, 0);
+    Assert.IsTrue(
+      Shared.OpenExisting(BadVersionName) is Error(Shared.SharedError.UnsupportedVersion(2))
+    );
+  end;
+
+  const InitName: string := UniqueName('init');
+  begin
+    using const Raw: RawFixture := CreateRawFixture(InitName, 128);
+    StampHeader(Mem.AddressFromBits(Raw.ViewBits), MagicValue, 1, 0, 0, 64, 0);
+    Assert.IsTrue(Shared.OpenExisting(InitName) is Error(Shared.SharedError.Initializing));
+  end;
+
+  const BadFlagsName: string := UniqueName('flags');
+  begin
+    using const Raw: RawFixture := CreateRawFixture(BadFlagsName, 128);
+    StampHeader(Mem.AddressFromBits(Raw.ViewBits), MagicValue, 1, 1, 0, 64, 1);
+    Assert.IsTrue(Shared.OpenExisting(BadFlagsName) is Error(Shared.SharedError.CorruptHeader));
+  end;
+
+  const OversizeName: string := UniqueName('oversize');
+  begin
+    using const Raw: RawFixture := CreateRawFixture(OversizeName, 128);
+    StampHeader(Mem.AddressFromBits(Raw.ViewBits), MagicValue, 1, 1, 0, 1048576, 0);
+    Assert.IsTrue(Shared.OpenExisting(OversizeName) is Error(Shared.SharedError.SizeMismatch));
+  end;
+
+  const ZeroCapName: string := UniqueName('zerocap');
+  begin
+    using const Raw: RawFixture := CreateRawFixture(ZeroCapName, 128);
+    StampHeader(Mem.AddressFromBits(Raw.ViewBits), MagicValue, 1, 1, 0, 0, 0);
+    Assert.IsTrue(Shared.OpenExisting(ZeroCapName) is Error(Shared.SharedError.SizeMismatch));
+  end;
+end procedure;
+
+@Test.Fact
+procedure MessageRoundTripSequenceTimeoutsAndClose();
+begin
+  const RegionName: string := UniqueName('msg');
+  const Cap: int64 := 64;
+  begin
+    using const Writer: Shared.Region := Shared.CreateExclusive(RegionName, Cap).Unwrap();
+    using const Reader: Shared.Region := Shared.OpenExisting(RegionName).Unwrap();
+
+    // Empty read times out immediately when no message is published.
+    Assert.IsTrue(Reader.ReadMessage(0) is Error(Shared.SharedError.TimedOut));
+    Assert.IsTrue(Reader.ReadMessage(25) is Error(Shared.SharedError.TimedOut));
+
+    // Message larger than capacity fails without taking the turn.
+    Assert.IsTrue(
+      Writer.WriteMessage(PatternBytes(Cap + 1, 1), 50) is
+      Error(Shared.SharedError.MessageTooLarge)
+    );
+
+    // Empty message round-trip (sequence 1).
+    Assert.Equal(cast 1 as uint64, Writer.WriteMessage([], 100).Unwrap());
+    Assert.IsTrue(Writer.WriteMessage([1], 25) is Error(Shared.SharedError.TimedOut));
+    Assert.Equal(0, Reader.ReadMessage(100).Unwrap().Length());
+
+    // Exact capacity round-trip (sequence 2).
+    const Full: array of uint8 := PatternBytes(Cap, 7);
+    Assert.Equal(cast 2 as uint64, Writer.WriteMessage(Full, 100).Unwrap());
+    Assert.Equal(Full, Reader.ReadMessage(100).Unwrap());
+
+    // Small payload (sequence 3).
+    const Small: array of uint8 := [10, 20, 30, 40];
+    Assert.Equal(cast 3 as uint64, Writer.WriteMessage(Small, 100).Unwrap());
+    Assert.Equal(Small, Reader.ReadMessage(100).Unwrap());
+
+    // CloseChannel marks the channel closed for both writer and reader.
+    Writer.CloseChannel();
+    Assert.IsTrue(Writer.WriteMessage([1], 100) is Error(Shared.SharedError.Closed));
+    Assert.IsTrue(Reader.ReadMessage(100) is Error(Shared.SharedError.Closed));
+  end;
+
+  Assert.IsTrue(Shared.Unlink(RegionName).IsOk());
+end procedure;
+
+@Test.Fact
+procedure TwoProcessPingPongAndPeerExit();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const HelperSource: string := 'program ShmPeer; ' +
+    'uses Std.Memory.Shared as Shared; ' +
+    'uses Std.Process as Process; ' +
+    'function Transform(Data: array of uint8; Round: int64): array of uint8; ' +
+    'begin ' +
+    '  var Out: array of uint8 := array.CreateFilled(Data.Length(), cast 0 as uint8); ' +
+    '  for I: int64 := 0 to Data.Length() - 1 do ' +
+    '    Out[I] := cast ((cast Data[I] as int64 + Round + 3) mod 256) as uint8; ' +
+    '  end for; ' +
+    '  return Out; ' +
+    'end function; ' +
+    'begin ' +
+    '  const Args: array of string := Process.Arguments(); ' +
+    '  const Mode: string := Args[0]; ' +
+    '  if Mode = ''ping'' then ' +
+    '    using const ReqRegion: Shared.Region := Shared.OpenExisting(Args[1]).Unwrap(); ' +
+    '    using const ResRegion: Shared.Region := Shared.OpenExisting(Args[2]).Unwrap(); ' +
+    '    for Round: int64 := 1 to 4 do ' +
+    '      const Req: array of uint8 := ReqRegion.ReadMessage(5000).Unwrap(); ' +
+    '      discard ResRegion.WriteMessage(Transform(Req, Round), 5000).Unwrap(); ' +
+    '    end for; ' +
+    '  elsif Mode = ''write-exit'' then ' +
+    '    using const Peer: Shared.Region := Shared.OpenExisting(Args[1]).Unwrap(); ' +
+    '    discard Peer.WriteMessage([cast 7 as uint8, 14, 21, 28], 5000).Unwrap(); ' +
+    '  end if; ' +
+    'end; ' +
+    'end program;';
+  const HelperExe: string := CompileHelper(Work, 'shm_peer', HelperSource);
+
+  // 1. Multi-turn ping-pong across two OS processes using dedicated request/response regions.
+  const ReqName: string := UniqueName('req');
+  const ResName: string := UniqueName('res');
+  begin
+    using const ToChild: Shared.Region := Shared.CreateExclusive(ReqName, 256).Unwrap();
+    using const FromChild: Shared.Region := Shared.CreateExclusive(ResName, 256).Unwrap();
+    using const Proc: Child.Handle := Child.Start(HelperExe, ['ping', ReqName, ResName]).Unwrap();
+
+    var LastSeq: uint64 := 0;
+    for Round: int64 := 1 to 4 do
+      const Sent: array of uint8 := PatternBytes(Round * 17, Round);
+      const Seq: uint64 := ToChild.WriteMessage(Sent, 5000).Unwrap();
+      Assert.IsTrue(Seq > LastSeq);
+      LastSeq := Seq;
+
+      const Reply: array of uint8 := FromChild.ReadMessage(5000).Unwrap();
+      Assert.Equal(Sent.Length(), Reply.Length());
+      for Index: int64 := 0 to Sent.Length() - 1 do
+        const Expected: uint8 := cast ((cast Sent[Index] as int64 + Round + 3) mod 256) as uint8;
+        Assert.Equal(Expected, Reply[Index]);
+      end for;
+    end for;
+
+    var Exited: boolean := false;
+    while not Exited do
+      case Child.WaitNext(Proc, 5000).Unwrap() of
+        when Some(const Ev: Child.Event):
+          case Ev of
+            when Child.Event.Exited(const Status: Child.ExitStatus):
+              Assert.Equal(Child.ExitStatus.Exited(0), Status);
+              Exited := true;
+            when Child.Event.Stdout(_), Child.Event.Stderr(_), Child.Event.OutputClosed:
+              null;
+          end case;
+        when None:
+          Assert.IsTrue(false);
+          Exited := true;
+      end case;
+    end while;
+  end;
+
+  Assert.IsTrue(Shared.Unlink(ReqName).IsOk());
+  Assert.IsTrue(Shared.Unlink(ResName).IsOk());
+  Assert.IsTrue(Shared.OpenExisting(ReqName) is Error(Shared.SharedError.NotFound));
+  Assert.IsTrue(Shared.OpenExisting(ResName) is Error(Shared.SharedError.NotFound));
+
+  // 2. Peer writes one message and exits immediately; parent still reads it cleanly.
+  const ExitName: string := UniqueName('exit');
+  begin
+    using const Parent: Shared.Region := Shared.CreateExclusive(ExitName, 64).Unwrap();
+    const Done: Child.RunOutput := Child.Run(
+      HelperExe,
+      ['write-exit', ExitName],
+      Child.RunLimits()
+    ).Unwrap();
+    Assert.Equal(Child.ExitStatus.Exited(0), Done.Status);
+    Assert.Equal([cast 7 as uint8, 14, 21, 28], Parent.ReadMessage(5000).Unwrap());
+  end;
+
+  Assert.IsTrue(Shared.Unlink(ExitName).IsOk());
+
+  // 3. Peer crashes/leaves while TurnWriting is held; parent times out cleanly without hanging.
+  const StuckName: string := UniqueName('stuck');
+  begin
+    using const Raw: RawFixture := CreateRawFixture(StuckName, 128);
+    StampHeader(Mem.AddressFromBits(Raw.ViewBits), MagicValue, 1, 1, 1, 64, 0);
+    using const Reader: Shared.Region := Shared.OpenExisting(StuckName).Unwrap();
+    Assert.IsTrue(Reader.ReadMessage(50) is Error(Shared.SharedError.TimedOut));
+  end;
+end procedure;
+
+end unit;
+

@@ -1,0 +1,305 @@
+// [Documentation](../../../../../docs/pascal/std/execution/tasks.md#verification)
+
+unit Tests.Fpas.Std.Execution.Sync.Combinators;
+
+uses Std.Execution.Atomics as Atomics;
+uses Std.Execution.Mailboxes as Mailboxes;
+uses Std.Execution.Tasks as Tasks;
+uses Std.Execution.Timers as Timers;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Time as Time;
+
+type Fault = error
+  Boom;
+end error;
+
+type FakeSource = record
+  Ready: Atomics.I64;
+  Registrations: Atomics.I64;
+  Target: Mailboxes.Mailbox of Mailboxes.Mailbox of int64;
+  TokenSlot: Mailboxes.Mailbox of int64;
+end record;
+
+function MakeSource(): FakeSource;
+begin
+  return FakeSource(
+    Ready := Atomics.NewI64(0),
+    Registrations := Atomics.NewI64(0),
+    Target := Mailboxes.Open(1),
+    TokenSlot := Mailboxes.Open(1)
+  );
+end function;
+
+function AsWaitSource(Src: FakeSource): Tasks.WaitSource;
+begin
+  return Tasks.WaitSource(
+    PollReady := function(): boolean begin
+      return Atomics.LoadI64(Src.Ready) <> 0;
+    end function,
+    Register := function(Notify: Mailboxes.Mailbox of int64; Token: int64): boolean begin
+      discard Atomics.FetchAddI64(Src.Registrations, 1);
+      if Atomics.LoadI64(Src.Ready) <> 0 then
+        return true;
+      end if;
+
+      discard Mailboxes.Receive(Src.Target, 0);
+      discard Mailboxes.Receive(Src.TokenSlot, 0);
+      discard Mailboxes.Offer(Src.Target, Notify);
+      discard Mailboxes.Offer(Src.TokenSlot, Token);
+      return Atomics.LoadI64(Src.Ready) <> 0;
+    end function,
+    Unregister := procedure(Token: int64) begin
+      discard Mailboxes.Receive(Src.Target, 0);
+      discard Mailboxes.Receive(Src.TokenSlot, 0);
+      discard Atomics.FetchAddI64(Src.Registrations, -1);
+    end procedure
+  );
+end function;
+
+@Test.Fact
+procedure WaitAnyEmptyAndTimeoutRemoveAllRegistrations();
+begin
+  Assert.IsTrue(Tasks.WaitAny([], 50) is Tasks.WaitOutcome.Empty);
+  const S0: FakeSource := MakeSource();
+  const S1: FakeSource := MakeSource();
+  const S2: FakeSource := MakeSource();
+  const Sources: array of Tasks.WaitSource := [
+    AsWaitSource(S0),
+    AsWaitSource(S1),
+    AsWaitSource(S2)
+  ];
+  Assert.IsTrue(Tasks.WaitAny(Sources, 20) is Tasks.WaitOutcome.TimedOut);
+  Assert.Equal(cast 0 as int64, Atomics.LoadI64(S0.Registrations));
+  Assert.Equal(cast 0 as int64, Atomics.LoadI64(S1.Registrations));
+  Assert.Equal(cast 0 as int64, Atomics.LoadI64(S2.Registrations));
+end procedure;
+
+@Test.Fact
+procedure WaitAnySimultaneousTriggerLowestIndexWins();
+begin
+  const S0: FakeSource := MakeSource();
+  const S1: FakeSource := MakeSource();
+  const S2: FakeSource := MakeSource();
+  Atomics.StoreI64(S1.Ready, 1);
+  Atomics.StoreI64(S2.Ready, 1);
+  // Both index 1 and 2 are already ready; lowest index (1) must win.
+  Assert.IsTrue(
+    Tasks.WaitAny([AsWaitSource(S0), AsWaitSource(S1), AsWaitSource(S2)], 100) is
+    Tasks.WaitOutcome.Ready(1)
+  );
+  Assert.Equal(cast 0 as int64, Atomics.LoadI64(S0.Registrations));
+  Assert.Equal(cast 0 as int64, Atomics.LoadI64(S1.Registrations));
+  Assert.Equal(cast 0 as int64, Atomics.LoadI64(S2.Registrations));
+
+  // Now trigger index 2 and index 0 together while registering source 2; index 0 must win and all unreg.
+  const A: FakeSource := MakeSource();
+  const B: FakeSource := MakeSource();
+  const C: FakeSource := MakeSource();
+  const DualTriggerC: Tasks.WaitSource := Tasks.WaitSource(
+    PollReady := function(): boolean begin
+      return Atomics.LoadI64(C.Ready) <> 0;
+    end function,
+    Register := function(Notify: Mailboxes.Mailbox of int64; Token: int64): boolean begin
+      discard Atomics.FetchAddI64(C.Registrations, 1);
+      // Both C (2) and A (0) become ready simultaneously during registration.
+      Atomics.StoreI64(C.Ready, 1);
+      Atomics.StoreI64(A.Ready, 1);
+      discard Mailboxes.Offer(Notify, Token);
+      return true;
+    end function,
+    Unregister := procedure(Token: int64) begin
+      discard Atomics.FetchAddI64(C.Registrations, -1);
+    end procedure
+  );
+  Assert.IsTrue(
+    Tasks.WaitAny([AsWaitSource(A), AsWaitSource(B), DualTriggerC], 1000) is
+    Tasks.WaitOutcome.Ready(0)
+  );
+  Assert.Equal(cast 0 as int64, Atomics.LoadI64(A.Registrations));
+  Assert.Equal(cast 0 as int64, Atomics.LoadI64(B.Registrations));
+  Assert.Equal(cast 0 as int64, Atomics.LoadI64(C.Registrations));
+end procedure;
+
+procedure RunRaceCases(Limit: int64);
+begin
+  const SiblingRanAfterWin: Atomics.I64 := Atomics.NewI64(0);
+  const Res: result of (boolean, Fault) := Tasks.Run(
+    function(Scope: Tasks.Scope): result of (boolean, Fault) begin
+      // 1. Empty race
+      const Empty: Tasks.RaceOutcome of (int64, Fault) := Tasks.Race(Scope, []);
+      Assert.IsTrue(Empty is Tasks.RaceOutcome.Empty);
+
+      // 2. First success wins and slow/pending sibling is cancelled and joined before return.
+      const Win: Tasks.RaceOutcome of (int64, Fault) := Tasks.Race(
+        Scope,
+        [
+          function(): result of (int64, Fault) begin
+            return Ok(42);
+          end function,
+          function(): result of (int64, Fault) begin
+            discard Timers.Sleep(Time.FromSeconds(30));
+            Atomics.StoreI64(SiblingRanAfterWin, 1);
+            return Ok(99);
+          end function
+        ]
+      );
+      Assert.IsTrue(Win is Tasks.RaceOutcome.Finished(0, Ok(42)));
+      Assert.Equal(cast 0 as int64, Atomics.LoadI64(SiblingRanAfterWin));
+
+      // 3. Expected error returned first wins.
+      if Limit > 1 then
+        const FailWin: Tasks.RaceOutcome of (int64, Fault) := Tasks.Race(
+          Scope,
+          [
+            function(): result of (int64, Fault) begin
+              discard Timers.Sleep(Time.FromSeconds(30));
+              return Ok(1);
+            end function,
+            function(): result of (int64, Fault) begin
+              return Error(Fault.Boom);
+            end function
+          ]
+        );
+        Assert.IsTrue(FailWin is Tasks.RaceOutcome.Finished(1, Error(Fault.Boom)));
+      else
+        const FailFirst: Tasks.RaceOutcome of (int64, Fault) := Tasks.Race(
+          Scope,
+          [
+            function(): result of (int64, Fault) begin
+              return Error(Fault.Boom);
+            end function,
+            function(): result of (int64, Fault) begin
+              discard Timers.Sleep(Time.FromSeconds(30));
+              return Ok(1);
+            end function
+          ]
+        );
+        Assert.IsTrue(FailFirst is Tasks.RaceOutcome.Finished(0, Error(Fault.Boom)));
+      end if;
+
+      // 4. Simultaneous completion: verify valid winning outcome and all siblings joined.
+      const Tie: Tasks.RaceOutcome of (int64, Fault) := Tasks.Race(
+        Scope,
+        [
+          function(): result of (int64, Fault) begin
+            return Ok(10);
+          end function,
+          function(): result of (int64, Fault) begin
+            return Ok(20);
+          end function
+        ]
+      );
+      case Tie of
+        when Tasks.RaceOutcome.Finished(const Index: int64, const Value: result of (int64, Fault)):
+          if Limit = 1 then
+            Assert.Equal(cast 0 as int64, Index);
+          else
+            Assert.IsTrue((Index = 0) or (Index = 1));
+          end if;
+
+          Assert.IsTrue(Value.IsOk());
+        when Tasks.RaceOutcome.AllCancelled, Tasks.RaceOutcome.Empty:
+          Assert.IsTrue(false);
+      end case;
+
+      return Ok(true);
+    end function, Limit
+  );
+  Assert.IsTrue(Res.Unwrap());
+end procedure;
+
+@Test.Fact
+procedure RaceSuccessErrorPendingSiblingSingleAndMultiWorker();
+begin
+  RunRaceCases(1);
+  for Attempt: int64 := 1 to 20 do
+    RunRaceCases(4);
+  end for;
+end procedure;
+
+@Test.Fact
+procedure RaceCancelsAlreadySleepingSiblingPromptlyMultiWorker();
+begin
+  const Started: Mailboxes.Mailbox of int64 := Mailboxes.Open(1);
+  const SiblingRanAfterWin: Atomics.I64 := Atomics.NewI64(0);
+  const Res: result of (boolean, Fault) := Tasks.Run(
+    function(Scope: Tasks.Scope): result of (boolean, Fault) begin
+      const Win: Tasks.RaceOutcome of (int64, Fault) := Tasks.Race(
+        Scope,
+        [
+          function(): result of (int64, Fault) begin
+            Assert.IsTrue(Mailboxes.Receive(Started, 2000) is Mailboxes.Delivery.Received(_));
+            discard Timers.Sleep(Time.FromMilliseconds(20));
+            return Ok(42);
+          end function,
+          function(): result of (int64, Fault) begin
+            discard Mailboxes.Offer(Started, 1);
+            discard Timers.Sleep(Time.FromSeconds(30));
+            Atomics.StoreI64(SiblingRanAfterWin, 1);
+            return Ok(99);
+          end function
+        ]
+      );
+      Assert.IsTrue(Win is Tasks.RaceOutcome.Finished(0, Ok(42)));
+      Assert.Equal(cast 0 as int64, Atomics.LoadI64(SiblingRanAfterWin));
+      return Ok(true);
+    end function, 4
+  );
+  Assert.IsTrue(Res.Unwrap());
+  Mailboxes.Close(Started);
+end procedure;
+
+type FlagGuard = record
+  Flag: Atomics.I64;
+
+  release procedure Done(Self: FlagGuard);
+  begin
+    discard Atomics.FetchAddI64(Self.Flag, 1);
+  end procedure;
+end record;
+
+@Test.Fact
+procedure RaceCallerCancellationCancelsAndJoinsSiblings();
+begin
+  const Started: Mailboxes.Mailbox of int64 := Mailboxes.Open(2);
+  const Cleaned: Atomics.I64 := Atomics.NewI64(0);
+  const Res: result of (boolean, Fault) := Tasks.Run(
+    function(Scope: Tasks.Scope): result of (boolean, Fault) begin
+      const Racer: Tasks.Handle of (boolean, Fault) := Tasks.Start(
+        Scope, function(): result of (boolean, Fault) begin
+          discard Tasks.Race(
+            Scope,
+            [
+              function(): result of (int64, Fault) begin
+                using const G: FlagGuard := FlagGuard(Flag := Cleaned);
+                discard Mailboxes.Offer(Started, 0);
+                discard Timers.Sleep(Time.FromSeconds(30));
+                return Ok(0);
+              end function,
+              function(): result of (int64, Fault) begin
+                using const G: FlagGuard := FlagGuard(Flag := Cleaned);
+                discard Mailboxes.Offer(Started, 1);
+                discard Timers.Sleep(Time.FromSeconds(30));
+                return Ok(1);
+              end function
+            ]
+          );
+          return Ok(true);
+        end function
+      );
+      Assert.IsTrue(Mailboxes.Receive(Started, 2000) is Mailboxes.Delivery.Received(_));
+      Assert.IsTrue(Mailboxes.Receive(Started, 2000) is Mailboxes.Delivery.Received(_));
+      Tasks.Cancel(Racer);
+      Assert.IsTrue(Tasks.Join(Racer) is None);
+      // RaceCleanup must have cancelled and joined both siblings before Racer stopped.
+      Assert.Equal(cast 2 as int64, Atomics.LoadI64(Cleaned));
+      return Ok(true);
+    end function, 4
+  );
+  Assert.IsTrue(Res.Unwrap());
+  Mailboxes.Close(Started);
+end procedure;
+
+end unit;
+

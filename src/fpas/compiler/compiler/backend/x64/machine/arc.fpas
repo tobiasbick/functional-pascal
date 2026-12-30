@@ -246,7 +246,7 @@ begin
     );
     if Kind in [
       Types.KindRecord, Types.KindArray, Types.KindEnum, Types.KindOption,
-      Types.KindResult, Types.KindCallable
+      Types.KindResult, Types.KindCallable, Types.KindAtomic
     ]
     then
       Frame.LoadValue(F, Encoding.Rax, Id);

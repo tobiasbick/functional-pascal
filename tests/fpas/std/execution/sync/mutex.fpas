@@ -1,0 +1,252 @@
+// [Documentation](../../../../../docs/pascal/std/execution/mutex.md#verification)
+
+unit Tests.Fpas.Std.Execution.Sync.Mutex;
+
+uses Std.Execution.Atomics as Atomics;
+uses Std.Execution.Mailboxes as Mailboxes;
+uses Std.Execution.Mutex as Mutex;
+uses Std.Execution.Tasks as Tasks;
+uses Std.Execution.Timers as Timers;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Time as Time;
+
+type Fault = error
+  Failed;
+end error;
+
+type UnlockCounter = record
+  Releases: Atomics.I64;
+
+  release procedure Done(Self: UnlockCounter);
+  begin
+    discard Atomics.FetchAddI64(Self.Releases, 1);
+  end procedure;
+end record;
+
+function RunExclusion(Limit: int64): boolean;
+  function Worker(
+    Lock: Mutex.Mutex;
+    Active: Atomics.I64;
+    MaxActive: Atomics.I64;
+    Total: Atomics.I64;
+    Overlap: Atomics.I64;
+    Id: int64
+  ): result of (boolean, Fault);
+  begin
+    for Step: int64 := 0 to 19 do
+      using const Guard: Mutex.Guard := Mutex.Lock(Lock).Unwrap();
+      const NowActive: int64 := Atomics.FetchAddI64(Active, 1) + 1;
+      if NowActive > 1 then
+        Atomics.StoreI64(Overlap, 1);
+      end if;
+
+      if NowActive > Atomics.LoadI64(MaxActive) then
+        Atomics.StoreI64(MaxActive, NowActive);
+      end if;
+
+      discard Atomics.FetchAddI64(Total, 1);
+      if (Id + Step) mod 7 = 0 then
+        discard Timers.Sleep(Time.FromMilliseconds(1));
+      end if;
+
+      discard Atomics.FetchAddI64(Active, -1);
+    end for;
+
+    return Ok(true);
+  end function;
+
+begin
+  const Lock: Mutex.Mutex := Mutex.Open();
+  const Active: Atomics.I64 := Atomics.NewI64(0);
+  const MaxActive: Atomics.I64 := Atomics.NewI64(0);
+  const Total: Atomics.I64 := Atomics.NewI64(0);
+  const Overlap: Atomics.I64 := Atomics.NewI64(0);
+  const Outcome: result of (boolean, Fault) := Tasks.Run(
+    function(Scope: Tasks.Scope): result of (boolean, Fault) begin
+      const T0: Tasks.Handle of (boolean, Fault) := Tasks.Start(
+        Scope, function(): result of (boolean, Fault) begin
+          return Worker(Lock, Active, MaxActive, Total, Overlap, 0);
+        end function
+      );
+      const T1: Tasks.Handle of (boolean, Fault) := Tasks.Start(
+        Scope, function(): result of (boolean, Fault) begin
+          return Worker(Lock, Active, MaxActive, Total, Overlap, 1);
+        end function
+      );
+      const T2: Tasks.Handle of (boolean, Fault) := Tasks.Start(
+        Scope, function(): result of (boolean, Fault) begin
+          return Worker(Lock, Active, MaxActive, Total, Overlap, 2);
+        end function
+      );
+      const T3: Tasks.Handle of (boolean, Fault) := Tasks.Start(
+        Scope, function(): result of (boolean, Fault) begin
+          return Worker(Lock, Active, MaxActive, Total, Overlap, 3);
+        end function
+      );
+      Assert.IsTrue(Tasks.Join(T0).Unwrap().Unwrap());
+      Assert.IsTrue(Tasks.Join(T1).Unwrap().Unwrap());
+      Assert.IsTrue(Tasks.Join(T2).Unwrap().Unwrap());
+      Assert.IsTrue(Tasks.Join(T3).Unwrap().Unwrap());
+      return Ok(true);
+    end function, Limit
+  );
+  Assert.IsTrue(Outcome.Unwrap());
+  Assert.Equal(cast 0 as int64, Atomics.LoadI64(Overlap));
+  Assert.Equal(cast 1 as int64, Atomics.LoadI64(MaxActive));
+  Assert.Equal(cast 80 as int64, Atomics.LoadI64(Total));
+  Mutex.Close(Lock);
+  return true;
+end function;
+
+procedure RunCancelBeforeAndAfter(Limit: int64);
+begin
+  const Lock: Mutex.Mutex := Mutex.Open();
+  const Entered: Mailboxes.Mailbox of boolean := Mailboxes.Open(1);
+  const Acquired: Mailboxes.Mailbox of boolean := Mailboxes.Open(1);
+  const Unwound: Atomics.I64 := Atomics.NewI64(0);
+
+  const Outcome: result of (boolean, Fault) := Tasks.Run(
+    function(Scope: Tasks.Scope): result of (boolean, Fault) begin
+      // Phase 1: Cancel a waiter before it acquires the mutex.
+      using const Holder: Mutex.Guard := Mutex.Lock(Lock).Unwrap();
+      const Waiter: Tasks.Handle of (boolean, Fault) := Tasks.Start(
+        Scope, function(): result of (boolean, Fault) begin
+          discard Mailboxes.Offer(Entered, true);
+          using const Inner: Mutex.Guard := Mutex.Lock(Lock).Unwrap();
+          discard Mailboxes.Offer(Acquired, true);
+          return Ok(true);
+        end function
+      );
+      if Limit > 1 then
+        Assert.IsTrue(Mailboxes.Receive(Entered, 2000) is Mailboxes.Delivery.Received(true));
+        discard Timers.Sleep(Time.FromMilliseconds(20));
+      end if;
+
+      Tasks.Cancel(Waiter);
+      Assert.IsTrue(Tasks.Join(Waiter) is None);
+      // Verify the waiter never acquired the lock.
+      Assert.IsTrue(Mailboxes.Receive(Acquired, 0) is Mailboxes.Delivery.TimedOut);
+      return Ok(true);
+    end function, Limit
+  );
+  Assert.IsTrue(Outcome.Unwrap());
+
+  // Re-test using explicit nested scope for Holder so we verify acquisition after cancel AND cancel after acquisition.
+  const Lock2: Mutex.Mutex := Mutex.Open();
+  const WaiterReady: Mailboxes.Mailbox of boolean := Mailboxes.Open(1);
+  const HolderReady: Mailboxes.Mailbox of boolean := Mailboxes.Open(1);
+  const AfterResult: result of (boolean, Fault) := Tasks.Run(
+    function(Scope: Tasks.Scope): result of (boolean, Fault) begin
+      const HolderTask: Tasks.Handle of (boolean, Fault) := Tasks.Start(
+        Scope, function(): result of (boolean, Fault) begin
+          using const G: Mutex.Guard := Mutex.Lock(Lock2).Unwrap();
+          using const Track: UnlockCounter := UnlockCounter(Releases := Unwound);
+          discard Mailboxes.Offer(HolderReady, true);
+          discard Timers.Sleep(Time.FromSeconds(30));
+          return Ok(true);
+        end function
+      );
+      Assert.IsTrue(Mailboxes.Receive(HolderReady, 2000) is Mailboxes.Delivery.Received(true));
+      // Lock2 must currently be held.
+      Assert.IsTrue(Mutex.TryLock(Lock2).Unwrap() is None);
+
+      // Queue a waiter that should be cancelled BEFORE acquisition.
+      const CancelledWaiter: Tasks.Handle of (boolean, Fault) := Tasks.Start(
+        Scope, function(): result of (boolean, Fault) begin
+          discard Mailboxes.Offer(WaiterReady, true);
+          using const G: Mutex.Guard := Mutex.Lock(Lock2).Unwrap();
+          return Ok(true);
+        end function
+      );
+      if Limit > 1 then
+        Assert.IsTrue(Mailboxes.Receive(WaiterReady, 2000) is Mailboxes.Delivery.Received(true));
+        discard Timers.Sleep(Time.FromMilliseconds(20));
+      end if;
+
+      Tasks.Cancel(CancelledWaiter);
+      Assert.IsTrue(Tasks.Join(CancelledWaiter) is None);
+
+      // Now cancel the HOLDER task AFTER acquisition. Its guard must release exactly once.
+      Tasks.Cancel(HolderTask);
+      Assert.IsTrue(Tasks.Join(HolderTask) is None);
+      Assert.Equal(cast 1 as int64, Atomics.LoadI64(Unwound));
+
+      // Lock2 must now be free and acquirable.
+      using const NextGuard: Mutex.Guard := Mutex.Lock(Lock2).Unwrap();
+      return Ok(true);
+    end function, Limit
+  );
+  Assert.IsTrue(AfterResult.Unwrap());
+  Mailboxes.Close(Entered);
+  Mailboxes.Close(Acquired);
+  Mailboxes.Close(WaiterReady);
+  Mailboxes.Close(HolderReady);
+  Mutex.Close(Lock);
+  Mutex.Close(Lock2);
+end procedure;
+
+procedure RunTimeoutAndClose(Limit: int64);
+begin
+  const Lock: Mutex.Mutex := Mutex.Open();
+  const Outcome: result of (boolean, Fault) := Tasks.Run(
+    function(Scope: Tasks.Scope): result of (boolean, Fault) begin
+      using const Held: Mutex.Guard := Mutex.Lock(Lock).Unwrap();
+      // Repeated timeouts must leave zero leaked waiter registrations.
+      for I: int64 := 0 to 9 do
+        Assert.IsTrue(Mutex.LockWithin(Lock, 0) is Error(Mutex.MutexError.TimedOut));
+        Assert.IsTrue(Mutex.LockWithin(Lock, 15) is Error(Mutex.MutexError.TimedOut));
+      end for;
+
+      const Ready: Mailboxes.Mailbox of boolean := Mailboxes.Open(1);
+      const Blocked: Tasks.Handle of (boolean, Fault) := Tasks.Start(
+        Scope, function(): result of (boolean, Fault) begin
+          discard Mailboxes.Offer(Ready, true);
+          return case Mutex.Lock(Lock) of
+            when Ok(_): Ok(false);
+            when Error(Mutex.MutexError.Closed): Ok(true);
+            when Error(_): Error(Fault.Failed);
+          end case;
+        end function
+      );
+      Assert.IsTrue(Mailboxes.Receive(Ready, 2000) is Mailboxes.Delivery.Received(true));
+      discard Timers.Sleep(Time.FromMilliseconds(20));
+      Mutex.Close(Lock);
+      Assert.IsTrue(Tasks.Join(Blocked).Unwrap().Unwrap());
+      Mailboxes.Close(Ready);
+      return Ok(true);
+    end function, Limit
+  );
+  Assert.IsTrue(Outcome.Unwrap());
+  Assert.IsTrue(Mutex.TryLock(Lock) is Error(Mutex.MutexError.Closed));
+  Assert.IsTrue(Mutex.Lock(Lock) is Error(Mutex.MutexError.Closed));
+end procedure;
+
+@Test.Fact
+procedure MutualExclusionSingleAndMultiWorker();
+begin
+  Assert.IsTrue(RunExclusion(1));
+  Assert.IsTrue(RunExclusion(4));
+end procedure;
+
+@Test.Fact
+procedure CancelBeforeAndAfterAcquisitionSingleWorker();
+begin
+  RunCancelBeforeAndAfter(1);
+end procedure;
+
+@Test.Fact
+procedure CancelBeforeAndAfterAcquisitionMultiWorker();
+begin
+  RunCancelBeforeAndAfter(4);
+end procedure;
+
+@Test.Fact
+procedure TimeoutAndCloseSingleAndMultiWorker();
+begin
+  RunTimeoutAndClose(1);
+  RunTimeoutAndClose(4);
+end procedure;
+
+end unit;
+

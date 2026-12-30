@@ -1,0 +1,848 @@
+// [Documentation](../../../../../../docs/pascal/std/io/fs/mapping.md)
+
+unit Std.Io.Fs.Mapping.Host;
+
+uses Std.Interop.C as C;
+
+// Error reported when opening, reading, writing, or flushing a file mapping.
+public type MappingError = error
+  // The path is empty, contains a NUL byte, or is rejected by the host.
+  InvalidPath = 'The mapping path is invalid';
+  // An offset, length, or index is negative or outside the file or mapping bounds.
+  InvalidRange = 'The mapping range is out of bounds';
+  // The target file does not exist.
+  NotFound = 'The mapped file was not found';
+  // The host denied access to the file.
+  AccessDenied = 'Access to the mapped file was denied';
+  // The target entry is a directory, symbolic link, reparse point, or non-disk object.
+  NotRegularFile = 'The mapping path is not a regular file';
+  // Another handle or lock prevents the requested access mode.
+  Busy = 'The mapped file is busy or exclusively locked';
+  // The aligned view size exceeds the host address width or available memory.
+  TooLarge = 'The mapping range is too large';
+  // Flushing the mapped view or backing file failed with host error Code.
+  FlushFailed(Code: int32) = 'Flushing the mapped file failed';
+  // Another host error occurred with native error Code.
+  Io(Code: int32) = 'A file mapping host error occurred';
+end error;
+
+// Raw host handles and bounds for one open file mapping.
+// FileHandle is 0 when empty; on Linux it stores Fd + 1 so descriptor 0 stays non-zero.
+public type RawView = record
+  // Base address of the aligned native view, or 0 when no view is mapped.
+  public ViewBits: uint64 := 0;
+  // Byte offset from ViewBits to the first requested logical byte.
+  public Adjust: int64 := 0;
+  // Number of requested logical bytes exposed to callers.
+  public LogicalLength: int64 := 0;
+  // Starting byte offset inside the backing file.
+  public LogicalOffset: int64 := 0;
+  // Native mapping object handle on Windows, or 0 on Linux or when unmapped.
+  public MapHandle: uint64 := 0;
+  // Encoded native file handle, or 0 when closed.
+  public FileHandle: uint64 := 0;
+  // Total byte length of the aligned native view, or 0 when no view is mapped.
+  public MapLength: int64 := 0;
+end record;
+
+@C.Layout
+type RawAddress = union
+  Bits: uint64;
+  Ptr: option of cpointer of C.Untyped;
+end union;
+
+const MaxInt64: int64 := 9223372036854775807;
+
+function BitsToOptionalPtr(Bits: uint64): option of cpointer of C.Untyped;
+begin
+  return RawAddress(Bits := Bits).Ptr;
+end function;
+
+function OptionalPtrToBits(Ptr: option of cpointer of C.Untyped): uint64;
+begin
+  return RawAddress(Ptr := Ptr).Bits;
+end function;
+
+function BytePointerAt(ViewBits: uint64; Offset: int64): option of cpointer of uint8;
+begin
+  case BitsToOptionalPtr(ViewBits) of
+    when Some(const Base: cpointer of C.Untyped):
+      const Bytes: cpointer of uint8 := C.Assume(Base);
+      return Some(C.Offset(Bytes, Offset));
+    when None:
+      return None;
+  end case;
+end function;
+
+#if target.os = 'windows'
+library Kernel32
+  windows 'kernel32.dll';
+end library;
+
+const GenericRead: uint32 := 2147483648;
+const GenericReadWrite: uint32 := 3221225472;
+const FileShareRead: uint32 := 1;
+const OpenExisting: uint32 := 3;
+const FileFlagOpenReparseAndBackup: uint32 := 35651584; // FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT.
+const FileTypeDisk: uint32 := 1;
+const FileAttrDirectory: uint32 := 16;
+const FileAttrReparsePoint: uint32 := 1024;
+const FileAttributeTagInfo: int32 := 9;
+const PageReadOnly: uint32 := 2;
+const PageReadWrite: uint32 := 4;
+const FileMapRead: uint32 := 4;
+const FileMapReadWrite: uint32 := 6;
+const ErrorFileNotFound: int32 := 2;
+const ErrorPathNotFound: int32 := 3;
+const ErrorAccessDenied: int32 := 5;
+const ErrorSharingViolation: int32 := 32;
+const ErrorLockViolation: int32 := 33;
+const ErrorInvalidName: int32 := 123;
+const ErrorBadPathname: int32 := 161;
+const ErrorDirectory: int32 := 267;
+const ErrorNotEnoughMemory: int32 := 8;
+const ErrorOutOfMemory: int32 := 14;
+const InvalidHandleBits: uint64 := 18446744073709551615;
+
+@C.Layout
+type FileAttrTag = record
+  FileAttributes: uint32;
+  ReparseTag: uint32;
+end record;
+
+@C.Layout
+type SystemInfo = record
+  OemId: uint32;
+  PageSize: uint32;
+  MinAppAddress: option of cpointer of C.Untyped;
+  MaxAppAddress: option of cpointer of C.Untyped;
+  ActiveProcessorMask: uint64;
+  NumberOfProcessors: uint32;
+  ProcessorType: uint32;
+  AllocationGranularity: uint32;
+  ProcessorLevel: uint16;
+  ProcessorRevision: uint16;
+end record;
+
+@C.SaveError
+function WinCreateFileW(
+  Path: C.WString;
+  DesiredAccess: uint32;
+  ShareMode: uint32;
+  SecurityAttrs: option of cpointer of C.Untyped;
+  CreationDisposition: uint32;
+  FlagsAndAttributes: uint32;
+  TemplateFile: option of cpointer of C.Untyped
+): option of cpointer of C.Untyped external Kernel32 name 'CreateFileW';
+
+@C.SaveError
+function WinGetFileType(
+  FileHandle: cpointer of C.Untyped
+): uint32 external Kernel32 name 'GetFileType';
+
+@C.SaveError
+function WinGetFileInfoByHandleEx(
+  FileHandle: cpointer of C.Untyped;
+  InfoClass: int32;
+  var Info: FileAttrTag;
+  BufferSize: uint32
+): int32 external Kernel32 name 'GetFileInformationByHandleEx';
+
+@C.SaveError
+function WinGetFileSizeEx(
+  FileHandle: cpointer of C.Untyped;
+  var FileSize: int64
+): int32 external Kernel32 name 'GetFileSizeEx';
+
+procedure WinGetSystemInfo(var Info: SystemInfo) external Kernel32 name 'GetSystemInfo';
+
+@C.SaveError
+function WinCreateFileMappingW(
+  FileHandle: cpointer of C.Untyped;
+  SecurityAttrs: option of cpointer of C.Untyped;
+  Protect: uint32;
+  MaxSizeHigh: uint32;
+  MaxSizeLow: uint32;
+  Name: option of C.WString
+): option of cpointer of C.Untyped external Kernel32 name 'CreateFileMappingW';
+
+@C.SaveError
+function WinMapViewOfFile(
+  MappingHandle: cpointer of C.Untyped;
+  DesiredAccess: uint32;
+  OffsetHigh: uint32;
+  OffsetLow: uint32;
+  BytesToMap: C.Size
+): option of cpointer of C.Untyped external Kernel32 name 'MapViewOfFile';
+
+function WinUnmapViewOfFile(
+  BaseAddress: cpointer of C.Untyped
+): int32 external Kernel32 name 'UnmapViewOfFile';
+
+@C.SaveError
+function WinFlushViewOfFile(
+  BaseAddress: cpointer of C.Untyped;
+  BytesToFlush: C.Size
+): int32 external Kernel32 name 'FlushViewOfFile';
+
+@C.SaveError
+function WinFlushFileBuffers(
+  FileHandle: cpointer of C.Untyped
+): int32 external Kernel32 name 'FlushFileBuffers';
+
+function WinCloseHandle(Handle: cpointer of C.Untyped): int32 external Kernel32 name 'CloseHandle';
+
+function MapWindowsError(Code: int32): MappingError;
+begin
+  return case Code of
+    when ErrorFileNotFound, ErrorPathNotFound: MappingError.NotFound;
+    when ErrorAccessDenied: MappingError.AccessDenied;
+    when ErrorSharingViolation, ErrorLockViolation: MappingError.Busy;
+    when ErrorInvalidName, ErrorBadPathname: MappingError.InvalidPath;
+    when ErrorDirectory: MappingError.NotRegularFile;
+    when ErrorNotEnoughMemory, ErrorOutOfMemory: MappingError.TooLarge;
+    else MappingError.Io(Code);
+  end case;
+end function;
+
+function Granularity(): int64;
+begin
+  var Info: SystemInfo := SystemInfo();
+  WinGetSystemInfo(var Info);
+  if Info.AllocationGranularity = 0 then
+    return 65536;
+  end if;
+
+  return cast Info.AllocationGranularity as int64;
+end function;
+
+// Release native resources in strict reverse acquisition order: view, mapping, file handle.
+public procedure Release(ViewBits: uint64; MapHandle: uint64; FileHandle: uint64; MapLength: int64);
+begin
+  discard MapLength;
+  case BitsToOptionalPtr(ViewBits) of
+    when Some(const Base: cpointer of C.Untyped):
+      discard WinUnmapViewOfFile(Base);
+    when None:
+      null;
+  end case;
+
+  case BitsToOptionalPtr(MapHandle) of
+    when Some(const Mapping: cpointer of C.Untyped):
+      discard WinCloseHandle(Mapping);
+    when None:
+      null;
+  end case;
+
+  case BitsToOptionalPtr(FileHandle) of
+    when Some(const File: cpointer of C.Untyped):
+      discard WinCloseHandle(File);
+    when None:
+      null;
+  end case;
+end procedure;
+
+// Open a regular file and optionally map the requested logical byte range.
+public function Open(
+  Path: string;
+  Writable: boolean;
+  Offset: int64;
+  Length: int64;
+  WholeFile: boolean
+): result of (RawView, MappingError);
+begin
+  if (Path = '') or (#0 in Path) then
+    return Error(MappingError.InvalidPath);
+  end if;
+
+  if not WholeFile and ((Offset < 0) or (Length < 0)) then
+    return Error(MappingError.InvalidRange);
+  end if;
+
+  const Access: uint32 := if Writable then
+    GenericReadWrite
+  else
+    GenericRead
+  end if;
+  const Share: uint32 := if Writable then
+    0
+  else
+    FileShareRead
+  end if;
+  const MaybeFile: option of cpointer of C.Untyped := WinCreateFileW(
+    cast Path as C.WString,
+    Access,
+    Share,
+    None,
+    OpenExisting,
+    FileFlagOpenReparseAndBackup,
+    None
+  );
+  const FileBits: uint64 := OptionalPtrToBits(MaybeFile);
+  if (FileBits = 0) or (FileBits = InvalidHandleBits) then
+    return Error(MapWindowsError(C.LastError()));
+  end if;
+
+  case MaybeFile of
+    when Some(const FilePtr: cpointer of C.Untyped):
+      if WinGetFileType(FilePtr) <> FileTypeDisk then
+        Release(0, 0, FileBits, 0);
+        return Error(MappingError.NotRegularFile);
+      end if;
+
+      var Attrs: FileAttrTag := FileAttrTag();
+      if WinGetFileInfoByHandleEx(
+        FilePtr,
+        FileAttributeTagInfo,
+        var Attrs,
+        cast C.SizeOf(FileAttrTag) as uint32
+      ) = 0
+      then
+        const Code: int32 := C.LastError();
+        Release(0, 0, FileBits, 0);
+        return Error(MapWindowsError(Code));
+      end if;
+
+      if ((Attrs.FileAttributes and FileAttrDirectory) <> 0)
+        or ((Attrs.FileAttributes and FileAttrReparsePoint) <> 0)
+      then
+        Release(0, 0, FileBits, 0);
+        return Error(MappingError.NotRegularFile);
+      end if;
+
+      var FileSize: int64 := 0;
+      if WinGetFileSizeEx(FilePtr, var FileSize) = 0 then
+        const Code: int32 := C.LastError();
+        Release(0, 0, FileBits, 0);
+        return Error(MapWindowsError(Code));
+      end if;
+
+      if FileSize < 0 then
+        Release(0, 0, FileBits, 0);
+        return Error(MappingError.TooLarge);
+      end if;
+
+      const ActualOffset: int64 := if WholeFile then
+        0
+      else
+        Offset
+      end if;
+      const ActualLength: int64 := if WholeFile then
+        FileSize
+      else
+        Length
+      end if;
+
+      if (ActualOffset > FileSize) or (ActualLength > FileSize - ActualOffset) then
+        Release(0, 0, FileBits, 0);
+        return Error(MappingError.InvalidRange);
+      end if;
+
+      if ActualLength = 0 then
+        return Ok(
+          RawView(
+            ViewBits := 0,
+            Adjust := 0,
+            LogicalLength := 0,
+            LogicalOffset := ActualOffset,
+            MapHandle := 0,
+            FileHandle := FileBits,
+            MapLength := 0
+          )
+        );
+      end if;
+
+      const Align: int64 := Granularity();
+      const MapOffset: int64 := (ActualOffset div Align) * Align;
+      const Adjust: int64 := ActualOffset - MapOffset;
+      if ActualLength > MaxInt64 - Adjust then
+        Release(0, 0, FileBits, 0);
+        return Error(MappingError.TooLarge);
+      end if;
+
+      const MapLength: int64 := Adjust + ActualLength;
+      const Protect: uint32 := if Writable then
+        PageReadWrite
+      else
+        PageReadOnly
+      end if;
+      const MaybeMap: option of cpointer of C.Untyped := WinCreateFileMappingW(
+        FilePtr,
+        None,
+        Protect,
+        0,
+        0,
+        None
+      );
+      const MapBits: uint64 := OptionalPtrToBits(MaybeMap);
+      if MapBits = 0 then
+        const Code: int32 := C.LastError();
+        Release(0, 0, FileBits, 0);
+        return Error(MapWindowsError(Code));
+      end if;
+
+      case MaybeMap of
+        when Some(const MapPtr: cpointer of C.Untyped):
+          const MapOffsetBits: uint64 := cast MapOffset as uint64;
+          const OffsetHigh: uint32 := cast (MapOffsetBits shr 32) as uint32;
+          const OffsetLow: uint32 := cast (MapOffsetBits and 4294967295) as uint32;
+          const ViewAccess: uint32 := if Writable then
+            FileMapReadWrite
+          else
+            FileMapRead
+          end if;
+          const MaybeView: option of cpointer of C.Untyped := WinMapViewOfFile(
+            MapPtr,
+            ViewAccess,
+            OffsetHigh,
+            OffsetLow,
+            C.ToSize(MapLength)
+          );
+          const ViewBits: uint64 := OptionalPtrToBits(MaybeView);
+          if ViewBits = 0 then
+            const Code: int32 := C.LastError();
+            Release(0, MapBits, FileBits, 0);
+            return Error(MapWindowsError(Code));
+          end if;
+
+          return Ok(
+            RawView(
+              ViewBits := ViewBits,
+              Adjust := Adjust,
+              LogicalLength := ActualLength,
+              LogicalOffset := ActualOffset,
+              MapHandle := MapBits,
+              FileHandle := FileBits,
+              MapLength := MapLength
+            )
+          );
+        when None:
+          Release(0, 0, FileBits, 0);
+          return Error(MappingError.Io(0));
+      end case;
+    when None:
+      return Error(MappingError.Io(0));
+  end case;
+end function;
+
+// Flush the logical mapped byte range and backing file buffers to storage.
+public function Flush(
+  ViewBits: uint64;
+  Adjust: int64;
+  LogicalLength: int64;
+  MapLength: int64;
+  FileHandle: uint64
+): result of (boolean, MappingError);
+begin
+  discard MapLength;
+  if (LogicalLength = 0) or (ViewBits = 0) then
+    return Ok(true);
+  end if;
+
+  case BytePointerAt(ViewBits, Adjust) of
+    when Some(const LogicalPtr: cpointer of uint8):
+      if WinFlushViewOfFile(C.Erase(LogicalPtr), C.ToSize(LogicalLength)) = 0 then
+        return Error(MappingError.FlushFailed(C.LastError()));
+      end if;
+    when None:
+      return Error(MappingError.FlushFailed(0));
+  end case;
+
+  case BitsToOptionalPtr(FileHandle) of
+    when Some(const FilePtr: cpointer of C.Untyped):
+      if WinFlushFileBuffers(FilePtr) = 0 then
+        return Error(MappingError.FlushFailed(C.LastError()));
+      end if;
+    when None:
+      return Error(MappingError.FlushFailed(0));
+  end case;
+
+  return Ok(true);
+end function;
+
+#else
+library LibC
+  linux 'libc.so.6';
+end library;
+
+const OpenReadOnly: int32 := 655360; // O_RDONLY | O_NOFOLLOW | O_CLOEXEC.
+const OpenReadWrite: int32 := 655362; // O_RDWR | O_NOFOLLOW | O_CLOEXEC.
+const StatSize: int64 := 144;
+const StatModeOffset: int64 := 24;
+const StatSizeOffset: int64 := 48;
+const FileTypeMask: uint32 := 61440; // S_IFMT.
+const FileTypeRegular: uint32 := 32768; // S_IFREG.
+const ScPageSize: int32 := 30;
+const LockExclusiveNonBlocking: int32 := 6; // LOCK_EX | LOCK_NB.
+const ProtRead: int32 := 1;
+const ProtReadWrite: int32 := 3;
+const MapShared: int32 := 1;
+const MapFailedBits: uint64 := 18446744073709551615;
+const MsSync: int32 := 4;
+const ErrPerm: int32 := 1;
+const ErrNoEnt: int32 := 2;
+const ErrAgain: int32 := 11;
+const ErrNoMem: int32 := 12;
+const ErrAcces: int32 := 13;
+const ErrNotDir: int32 := 20;
+const ErrIsDir: int32 := 21;
+const ErrInval: int32 := 22;
+const ErrNameTooLong: int32 := 36;
+const ErrLoop: int32 := 40;
+
+@C.SaveError
+function PosixOpen(Path: string; Flags: int32; Mode: uint32): int32 external LibC name 'open';
+
+@C.SaveError
+function PosixFstat(Fd: int32; StatBuf: cpointer of C.Untyped): int32 external LibC name 'fstat';
+
+function PosixSysconf(Name: int32): C.Long external LibC name 'sysconf';
+
+@C.SaveError
+function PosixFlock(Fd: int32; Operation: int32): int32 external LibC name 'flock';
+
+@C.SaveError
+function PosixMmap(
+  Addr: option of cpointer of C.Untyped;
+  Length: C.Size;
+  Prot: int32;
+  Flags: int32;
+  Fd: int32;
+  Offset: int64
+): option of cpointer of C.Untyped external LibC name 'mmap';
+
+function PosixMunmap(
+  Addr: cpointer of C.Untyped;
+  Length: C.Size
+): int32 external LibC name 'munmap';
+
+@C.SaveError
+function PosixMsync(
+  Addr: cpointer of C.Untyped;
+  Length: C.Size;
+  Flags: int32
+): int32 external LibC name 'msync';
+
+@C.SaveError
+function PosixFsync(Fd: int32): int32 external LibC name 'fsync';
+
+function PosixClose(Fd: int32): int32 external LibC name 'close';
+
+function MapPosixError(Code: int32): MappingError;
+begin
+  return case Code of
+    when ErrNoEnt, ErrNotDir: MappingError.NotFound;
+    when ErrPerm, ErrAcces: MappingError.AccessDenied;
+    when ErrAgain: MappingError.Busy;
+    when ErrIsDir, ErrLoop: MappingError.NotRegularFile;
+    when ErrNameTooLong: MappingError.InvalidPath;
+    when ErrNoMem: MappingError.TooLarge;
+    when ErrInval: MappingError.InvalidRange;
+    else MappingError.Io(Code);
+  end case;
+end function;
+
+function EncodeFd(Fd: int32): uint64;
+begin
+  return cast (cast Fd as int64 + 1) as uint64;
+end function;
+
+function DecodeFd(Encoded: uint64): int32;
+begin
+  return cast (cast Encoded as int64 - 1) as int32;
+end function;
+
+function Granularity(): int64;
+begin
+  const Value: int64 := C.FromLong(PosixSysconf(ScPageSize));
+  if Value <= 0 then
+    return 4096;
+  end if;
+
+  return Value;
+end function;
+
+// Release native resources in strict reverse acquisition order: view, mapping, file descriptor.
+public procedure Release(ViewBits: uint64; MapHandle: uint64; FileHandle: uint64; MapLength: int64);
+begin
+  discard MapHandle;
+  if (ViewBits <> 0) and (MapLength > 0) then
+    case BitsToOptionalPtr(ViewBits) of
+      when Some(const Base: cpointer of C.Untyped):
+        discard PosixMunmap(Base, C.ToSize(MapLength));
+      when None:
+        null;
+    end case;
+  end if;
+
+  if FileHandle <> 0 then
+    discard PosixClose(DecodeFd(FileHandle));
+  end if;
+end procedure;
+
+// Open a regular file and optionally map the requested logical byte range.
+public function Open(
+  Path: string;
+  Writable: boolean;
+  Offset: int64;
+  Length: int64;
+  WholeFile: boolean
+): result of (RawView, MappingError);
+begin
+  if (Path = '') or (#0 in Path) then
+    return Error(MappingError.InvalidPath);
+  end if;
+
+  if not WholeFile and ((Offset < 0) or (Length < 0)) then
+    return Error(MappingError.InvalidRange);
+  end if;
+
+  const Flags: int32 := if Writable then
+    OpenReadWrite
+  else
+    OpenReadOnly
+  end if;
+  const Fd: int32 := PosixOpen(Path, Flags, 0);
+  if Fd < 0 then
+    return Error(MapPosixError(C.LastError()));
+  end if;
+
+  const FileBits: uint64 := EncodeFd(Fd);
+  using const StatBlock: C.Block of uint8 := C.Allocate(StatSize);
+  if PosixFstat(Fd, C.Erase(StatBlock.Address())) <> 0 then
+    const Code: int32 := C.LastError();
+    Release(0, 0, FileBits, 0);
+    return Error(MapPosixError(Code));
+  end if;
+
+  const ModePtr: cpointer of uint32 := C.Assume(
+    C.Erase(C.Offset(StatBlock.Address(), StatModeOffset))
+  );
+  const Mode: uint32 := C.Load(ModePtr);
+  if (Mode and FileTypeMask) <> FileTypeRegular then
+    Release(0, 0, FileBits, 0);
+    return Error(MappingError.NotRegularFile);
+  end if;
+
+  const SizePtr: cpointer of int64 := C.Assume(
+    C.Erase(C.Offset(StatBlock.Address(), StatSizeOffset))
+  );
+  const FileSize: int64 := C.Load(SizePtr);
+  if FileSize < 0 then
+    Release(0, 0, FileBits, 0);
+    return Error(MappingError.TooLarge);
+  end if;
+
+  if Writable then
+    if PosixFlock(Fd, LockExclusiveNonBlocking) <> 0 then
+      const Code: int32 := C.LastError();
+      Release(0, 0, FileBits, 0);
+      return Error(MapPosixError(Code));
+    end if;
+  end if;
+
+  const ActualOffset: int64 := if WholeFile then
+    0
+  else
+    Offset
+  end if;
+  const ActualLength: int64 := if WholeFile then
+    FileSize
+  else
+    Length
+  end if;
+
+  if (ActualOffset > FileSize) or (ActualLength > FileSize - ActualOffset) then
+    Release(0, 0, FileBits, 0);
+    return Error(MappingError.InvalidRange);
+  end if;
+
+  if ActualLength = 0 then
+    return Ok(
+      RawView(
+        ViewBits := 0,
+        Adjust := 0,
+        LogicalLength := 0,
+        LogicalOffset := ActualOffset,
+        MapHandle := 0,
+        FileHandle := FileBits,
+        MapLength := 0
+      )
+    );
+  end if;
+
+  const Align: int64 := Granularity();
+  const MapOffset: int64 := (ActualOffset div Align) * Align;
+  const Adjust: int64 := ActualOffset - MapOffset;
+  if ActualLength > MaxInt64 - Adjust then
+    Release(0, 0, FileBits, 0);
+    return Error(MappingError.TooLarge);
+  end if;
+
+  const MapLength: int64 := Adjust + ActualLength;
+  const Prot: int32 := if Writable then
+    ProtReadWrite
+  else
+    ProtRead
+  end if;
+  const MaybeView: option of cpointer of C.Untyped := PosixMmap(
+    None,
+    C.ToSize(MapLength),
+    Prot,
+    MapShared,
+    Fd,
+    MapOffset
+  );
+  const ViewBits: uint64 := OptionalPtrToBits(MaybeView);
+  if (ViewBits = 0) or (ViewBits = MapFailedBits) then
+    const Code: int32 := C.LastError();
+    Release(0, 0, FileBits, 0);
+    return Error(MapPosixError(Code));
+  end if;
+
+  return Ok(
+    RawView(
+      ViewBits := ViewBits,
+      Adjust := Adjust,
+      LogicalLength := ActualLength,
+      LogicalOffset := ActualOffset,
+      MapHandle := 0,
+      FileHandle := FileBits,
+      MapLength := MapLength
+    )
+  );
+end function;
+
+// Flush the aligned mapped view and backing file descriptor to storage.
+public function Flush(
+  ViewBits: uint64;
+  Adjust: int64;
+  LogicalLength: int64;
+  MapLength: int64;
+  FileHandle: uint64
+): result of (boolean, MappingError);
+begin
+  discard Adjust;
+  if (LogicalLength = 0) or (ViewBits = 0) or (MapLength <= 0) then
+    return Ok(true);
+  end if;
+
+  case BitsToOptionalPtr(ViewBits) of
+    when Some(const Base: cpointer of C.Untyped):
+      if PosixMsync(Base, C.ToSize(MapLength), MsSync) <> 0 then
+        return Error(MappingError.FlushFailed(C.LastError()));
+      end if;
+    when None:
+      return Error(MappingError.FlushFailed(0));
+  end case;
+
+  if PosixFsync(DecodeFd(FileHandle)) <> 0 then
+    return Error(MappingError.FlushFailed(C.LastError()));
+  end if;
+
+  return Ok(true);
+end function;
+
+#endif
+// Read Count bytes starting at LogicalStart within the mapped view.
+// Caller must verify bounds against LogicalLength before calling.
+public function ReadBytes(
+  ViewBits: uint64;
+  Adjust: int64;
+  LogicalStart: int64;
+  Count: int64
+): array of uint8;
+requires (Adjust >= 0) and (LogicalStart >= 0) and (Count >= 0);
+begin
+  if Count = 0 then
+    return [];
+  end if;
+
+  case BytePointerAt(ViewBits, Adjust + LogicalStart) of
+    when Some(const StartPtr: cpointer of uint8):
+      // array.Generate allocates without zero-filling and writes elements directly in --release.
+      return array.Generate(
+        Count,
+        function(Index: int64): uint8 begin
+          return C.Load(C.Offset(StartPtr, Index));
+        end function
+      );
+    when None:
+      panic('File mapping view is unexpectedly absent');
+  end case;
+end function;
+
+// Read one byte at LogicalIndex within the mapped view.
+// Caller must verify bounds against LogicalLength before calling.
+public function ReadByte(ViewBits: uint64; Adjust: int64; LogicalIndex: int64): uint8;
+requires (ViewBits <> 0) and (Adjust >= 0) and (LogicalIndex >= 0);
+begin
+  case BytePointerAt(ViewBits, Adjust + LogicalIndex) of
+    when Some(const Ptr: cpointer of uint8):
+      return C.Load(Ptr);
+    when None:
+      panic('File mapping view is unexpectedly absent');
+  end case;
+end function;
+
+// Write Data starting at LogicalStart within the writable mapped view.
+// Caller must verify bounds against LogicalLength before calling.
+public procedure WriteBytes(
+  ViewBits: uint64;
+  Adjust: int64;
+  LogicalStart: int64;
+  Data: array of uint8
+);
+requires (Adjust >= 0) and (LogicalStart >= 0);
+begin
+  const Count: int64 := Data.Length();
+  if Count = 0 then
+    return;
+  end if;
+
+  case BytePointerAt(ViewBits, Adjust + LogicalStart) of
+    when Some(const StartPtr: cpointer of uint8):
+#if target.arch = 'x86_64'
+      const WordCount: int64 := Count div 8;
+      const WordPtr: cpointer of uint64 := C.Assume(C.Erase(StartPtr));
+      for WordIndex: int64 := 0 to WordCount - 1 do
+        const Base: int64 := WordIndex * 8;
+        const Word: uint64 := (cast Data[Base] as uint64)
+          or ((cast Data[Base + 1] as uint64) shl 8)
+          or ((cast Data[Base + 2] as uint64) shl 16)
+          or ((cast Data[Base + 3] as uint64) shl 24)
+          or ((cast Data[Base + 4] as uint64) shl 32)
+          or ((cast Data[Base + 5] as uint64) shl 40)
+          or ((cast Data[Base + 6] as uint64) shl 48)
+          or ((cast Data[Base + 7] as uint64) shl 56);
+        C.Store(C.Offset(WordPtr, WordIndex), Word);
+      end for;
+
+      for Index: int64 := WordCount * 8 to Count - 1 do
+        C.Store(C.Offset(StartPtr, Index), Data[Index]);
+      end for;
+#else
+      for Index: int64 := 0 to Count - 1 do
+        C.Store(C.Offset(StartPtr, Index), Data[Index]);
+      end for;
+#endif
+    when None:
+      panic('File mapping view is unexpectedly absent');
+  end case;
+end procedure;
+
+// Write one byte at LogicalIndex within the writable mapped view.
+// Caller must verify bounds against LogicalLength before calling.
+public procedure WriteByte(ViewBits: uint64; Adjust: int64; LogicalIndex: int64; Value: uint8);
+requires (ViewBits <> 0) and (Adjust >= 0) and (LogicalIndex >= 0);
+begin
+  case BytePointerAt(ViewBits, Adjust + LogicalIndex) of
+    when Some(const Ptr: cpointer of uint8):
+      C.Store(Ptr, Value);
+    when None:
+      panic('File mapping view is unexpectedly absent');
+  end case;
+end procedure;
+
+end unit;
+

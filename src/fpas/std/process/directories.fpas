@@ -1,0 +1,66 @@
+// [Documentation](../../../../docs/pascal/std/process/directories.md)
+
+unit Std.Process.Directories;
+
+uses Std.Process.Directories.Host as Host;
+uses Std.Process.Directories.Select as Select;
+
+// Standard user or temporary directory purpose.
+public type Purpose = Select.Purpose;
+
+// Failure while selecting or validating a directory path.
+public type DirectoryError = Select.DirectoryError;
+
+function IsNonEmptyValid(Outcome: result of (string, DirectoryError)): boolean;
+begin
+  return case Outcome of
+    when Ok(const Selected: string): (Selected <> '') and not (#0 in Selected);
+    when Error(_): true;
+  end case;
+end function;
+
+// Return the absolute path for `Kind` without creating any directory.
+// Returns `DirectoryError` if no host source yields a valid absolute path.
+public function Get(Kind: Purpose): result of (string, DirectoryError);
+ensures (Outcome: result of (string, DirectoryError)): IsNonEmptyValid(Outcome);
+begin
+  return Host.Resolve(Kind);
+end function;
+
+// Return the user home directory path without creating it.
+public function Home(): result of (string, DirectoryError);
+ensures (Outcome: result of (string, DirectoryError)): IsNonEmptyValid(Outcome);
+begin
+  return Host.Resolve(Purpose.Home);
+end function;
+
+// Return the user configuration directory path without creating it.
+public function Config(): result of (string, DirectoryError);
+ensures (Outcome: result of (string, DirectoryError)): IsNonEmptyValid(Outcome);
+begin
+  return Host.Resolve(Purpose.Config);
+end function;
+
+// Return the user cache directory path without creating it.
+public function Cache(): result of (string, DirectoryError);
+ensures (Outcome: result of (string, DirectoryError)): IsNonEmptyValid(Outcome);
+begin
+  return Host.Resolve(Purpose.Cache);
+end function;
+
+// Return the user persistent state directory path without creating it.
+public function State(): result of (string, DirectoryError);
+ensures (Outcome: result of (string, DirectoryError)): IsNonEmptyValid(Outcome);
+begin
+  return Host.Resolve(Purpose.State);
+end function;
+
+// Return the temporary directory path without creating it or any entries inside it.
+public function Temp(): result of (string, DirectoryError);
+ensures (Outcome: result of (string, DirectoryError)): IsNonEmptyValid(Outcome);
+begin
+  return Host.Resolve(Purpose.Temp);
+end function;
+
+end unit;
+

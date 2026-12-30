@@ -29,12 +29,14 @@
     "tests/fpas/std/crypto-tests.fpasproj",
     "tests/fpas/std/diagnostics-tests.fpasproj",
     "tests/fpas/std/encoding-tests.fpasproj",
+    "tests/fpas/std/execution-tests.fpasproj",
     "tests/fpas/std/game-tests.fpasproj",
     "tests/fpas/std/geography-tests.fpasproj",
     "tests/fpas/std/graphics-tests.fpasproj",
     "tests/fpas/std/math-tests.fpasproj",
     "tests/fpas/std/net-tests.fpasproj",
     "tests/fpas/std/physics-tests.fpasproj",
+    "tests/fpas/std/process-tests.fpasproj",
     "tests/fpas/std/signal-tests.fpasproj",
     "tests/fpas/std/text-tests.fpasproj",
     "tests/fpas/std/time-tests.fpasproj",
@@ -110,6 +112,7 @@
     "benchmarks/std/game/game.fpasproj",
     "benchmarks/std/io/io.fpasproj",
     "benchmarks/std/io/lines.fpasproj",
+    "benchmarks/std/system/system.fpasproj",
     "benchmarks/std/ui/gui/gui.fpasproj",
     "benchmarks/runner/benchmarks.fpasproj"
   ]

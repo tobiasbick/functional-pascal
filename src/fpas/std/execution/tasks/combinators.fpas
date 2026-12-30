@@ -1,0 +1,326 @@
+// [Documentation](../../../../../docs/pascal/std/execution/tasks.md)
+
+unit Std.Execution.Tasks.Combinators;
+
+uses Std.Execution.Atomics as Atomics;
+uses Std.Execution.Mailboxes as Mailboxes;
+uses Std.Time as Time;
+
+const MaxWaitMs: uint64 := $ffffffffffffffff;
+
+// Result of waiting on multiple wait sources under one shared deadline.
+public type WaitOutcome = enum
+  // Source at Index became ready. On simultaneous readiness, the lowest index wins.
+  Ready(Index: int64);
+  // No source became ready before the shared deadline elapsed.
+  TimedOut;
+  // No sources were provided.
+  Empty;
+end enum;
+
+// One event source that participates in WaitAny.
+public type WaitSource = record
+  // Return true if this source is already ready without waiting.
+  public PollReady: function(): boolean;
+  // Register Notify so the source offers Token when it becomes ready.
+  // Return true if the source was already ready at registration time.
+  public Register: function(Notify: Mailboxes.Mailbox of int64; Token: int64): boolean;
+  // Remove a previous registration created for Token. Must be idempotent.
+  public Unregister: procedure(Token: int64);
+end record;
+
+type RegistrationGuard = record
+  Sources: array of WaitSource;
+  RegisteredCount: Atomics.I64;
+  Notify: Mailboxes.Mailbox of int64;
+
+  release procedure Cleanup(Self: RegistrationGuard);
+  begin
+    const Count: int64 := Atomics.LoadI64(Self.RegisteredCount);
+    for I: int64 := 0 to Count - 1 do
+      Self.Sources[I].Unregister(I);
+    end for;
+
+    Mailboxes.Close(Self.Notify);
+  end procedure;
+end record;
+
+type CompletionNotice = record
+  Done: Mailboxes.Mailbox of int64;
+  Index: int64;
+
+  release procedure Notify(Self: CompletionNotice);
+  begin
+    discard Mailboxes.Offer(Self.Done, Self.Index);
+  end procedure;
+end record;
+
+type RaceCleanup of H = record
+  Handles: array of H;
+  StartedCount: Atomics.I64;
+  CancelTask: procedure(Item: H);
+  JoinTask: procedure(Item: H);
+  Settled: Atomics.U64;
+
+  release procedure Cleanup(Self: RaceCleanup of H);
+  begin
+    if Atomics.ExchangeU64(Self.Settled, 1) = 0 then
+      const Count: int64 := Atomics.LoadI64(Self.StartedCount);
+      for I: int64 := 0 to Count - 1 do
+        Self.CancelTask(Self.Handles[I]);
+      end for;
+
+      for I: int64 := 0 to Count - 1 do
+        Self.JoinTask(Self.Handles[I]);
+      end for;
+    end if;
+  end procedure;
+end record;
+
+function DeadlineAfter(TimeoutMs: uint64): uint64;
+begin
+  const NowMs: uint64 := case Time.MonotonicMilliseconds() of
+    when Ok(const Value: uint64): Value;
+    when Error(_): cast 0 as uint64;
+  end case;
+  if TimeoutMs > MaxWaitMs - NowMs then
+    return MaxWaitMs;
+  end if;
+
+  return NowMs + TimeoutMs;
+end function;
+
+function RemainingUntil(DeadlineMs: uint64): uint64;
+begin
+  const NowMs: uint64 := case Time.MonotonicMilliseconds() of
+    when Ok(const Value: uint64): Value;
+    when Error(_): cast 0 as uint64;
+  end case;
+  if NowMs >= DeadlineMs then
+    return cast 0 as uint64;
+  end if;
+
+  return DeadlineMs - NowMs;
+end function;
+
+function FirstReady(Sources: array of WaitSource; Limit: int64): option of int64;
+begin
+  for I: int64 := 0 to Limit - 1 do
+    if Sources[I].PollReady() then
+      return Some(I);
+    end if;
+  end for;
+
+  return None;
+end function;
+
+function MinSignaled(Notify: Mailboxes.Mailbox of int64; First: int64; Count: int64): int64;
+begin
+  var Best: int64 := First;
+  while true do
+    case Mailboxes.Receive(Notify, 0) of
+      when Mailboxes.Delivery.Received(const Index: int64):
+        if (Index >= 0) and (Index < Count) and (Index < Best) then
+          Best := Index;
+        end if;
+      when Mailboxes.Delivery.TimedOut, Mailboxes.Delivery.Closed:
+        break;
+    end case;
+  end while;
+
+  return Best;
+end function;
+
+// Wait until at least one source in Sources is ready or TimeoutMs elapses on the monotonic clock.
+// On simultaneous readiness, the lowest index wins. All losing registrations are removed before return.
+public function WaitAny(Sources: array of WaitSource; TimeoutMs: uint64): WaitOutcome;
+begin
+  const Count: int64 := Sources.Length();
+  if Count = 0 then
+    return WaitOutcome.Empty;
+  end if;
+
+  case FirstReady(Sources, Count) of
+    when Some(const Index: int64):
+      return WaitOutcome.Ready(Index);
+    when None:
+      null;
+  end case;
+
+  if TimeoutMs = cast 0 as uint64 then
+    return WaitOutcome.TimedOut;
+  end if;
+
+  const DeadlineMs: uint64 := DeadlineAfter(TimeoutMs);
+  const Notify: Mailboxes.Mailbox of int64 := Mailboxes.Open(Count);
+  using const Guard: RegistrationGuard := RegistrationGuard(
+    Sources := Sources,
+    RegisteredCount := Atomics.NewI64(0),
+    Notify := Notify
+  );
+  for I: int64 := 0 to Count - 1 do
+    Atomics.StoreI64(Guard.RegisteredCount, I + 1);
+    if Sources[I].Register(Notify, I) then
+      // Re-scan lower indices so simultaneous readiness always favors the lowest index.
+      return case FirstReady(Sources, I + 1) of
+        when Some(const ReadyIdx: int64): WaitOutcome.Ready(ReadyIdx);
+        when None: WaitOutcome.Ready(I);
+      end case;
+    end if;
+  end for;
+
+  while true do
+    const Left: uint64 := RemainingUntil(DeadlineMs);
+    case Mailboxes.Receive(Notify, Left) of
+      when Mailboxes.Delivery.Received(const SignaledIdx: int64):
+        const LowestSignaled: int64 := MinSignaled(Notify, SignaledIdx, Count);
+        return case FirstReady(Sources, Count) of
+          when Some(const ReadyIdx: int64): WaitOutcome.Ready(ReadyIdx);
+          when None: WaitOutcome.Ready(LowestSignaled);
+        end case;
+      when Mailboxes.Delivery.TimedOut:
+        case FirstReady(Sources, Count) of
+          when Some(const ReadyIdx: int64):
+            return WaitOutcome.Ready(ReadyIdx);
+          when None:
+            if Left = cast 0 as uint64 then
+              return WaitOutcome.TimedOut;
+            end if;
+        end case;
+      when Mailboxes.Delivery.Closed:
+        return WaitOutcome.TimedOut;
+    end case;
+  end while;
+
+  return WaitOutcome.TimedOut;
+end function;
+
+function WrapWork of (A, E)(
+  Done: Mailboxes.Mailbox of int64;
+  Index: int64;
+  TaskWork: escaping function(): result of (A, E)
+): function(): result of (A, E);
+where E: Error;
+  function Execute(): result of (A, E);
+  begin
+    using const Notice: CompletionNotice := CompletionNotice(Done := Done, Index := Index);
+    return TaskWork();
+  end function;
+
+begin
+  return Execute;
+end function;
+
+// Winner of a race: its input index and the handle returned by StartTask.
+public type RaceWinner of H = record
+  public Index: int64;
+  public Task: H;
+end record;
+
+// Run all tasks in Work using the supplied scope operations, cancel and join all siblings, and
+// return the winning task (lowest index wins on ties), or None if every task was cancelled
+// or Work was empty.
+public function RaceIndex of (H, A, E)(
+  Work: array of function(): result of (A, E);
+  StartTask: function(TaskWork: escaping function(): result of (A, E)): H;
+  CancelTask: escaping procedure(Item: H);
+  PollFinished: function(Item: H): boolean;
+  PollCancelled: function(Item: H): boolean;
+  JoinTask: escaping procedure(Item: H)
+): option of RaceWinner of H;
+where E: Error;
+begin
+  const Count: int64 := Work.Length();
+  if Count = 0 then
+    return None;
+  end if;
+
+  const Done: Mailboxes.Mailbox of int64 := Mailboxes.Open(Count);
+  var Handles: array of H := [];
+  for I: int64 := 0 to Count - 1 do
+    Handles := Handles + [StartTask(WrapWork(Done, I, Work[I]))];
+  end for;
+
+  using const Guard: RaceCleanup of H := RaceCleanup(
+    Handles := Handles,
+    StartedCount := Atomics.NewI64(Count),
+    CancelTask := CancelTask,
+    JoinTask := JoinTask,
+    Settled := Atomics.NewU64(0)
+  );
+  var WinnerIdx: int64 := -1;
+  var SawCancelled: array of boolean := array.Generate(
+    Count, function(Index: int64): boolean begin
+      return false;
+    end function
+  );
+  var CancelledCount: int64 := 0;
+
+  while true do
+    for I: int64 := 0 to Count - 1 do
+      if PollFinished(Handles[I]) then
+        WinnerIdx := I;
+        break;
+      elsif (not SawCancelled[I]) and PollCancelled(Handles[I]) then
+        SawCancelled[I] := true;
+        CancelledCount := CancelledCount + 1;
+      end if;
+    end for;
+
+    if WinnerIdx >= 0 then
+      break;
+    end if;
+
+    if CancelledCount = Count then
+      break;
+    end if;
+
+    case Mailboxes.Receive(Done, MaxWaitMs) of
+      when Mailboxes.Delivery.Received(const SignaledIdx: int64):
+        // CompletionNotice runs as the outermost using guard after TaskWork returns, so joining
+        // the signaled task waits only for Complete to publish its final state without blocking on user code.
+        if (SignaledIdx >= 0) and (SignaledIdx < Count) then
+          JoinTask(Handles[SignaledIdx]);
+        end if;
+
+        // Drain any other immediately available completion notices so simultaneous completions
+        // publish before the lowest-index tie-breaking scan.
+        while true do
+          case Mailboxes.Receive(Done, 0) of
+            when Mailboxes.Delivery.Received(const NextIdx: int64):
+              if (NextIdx >= 0) and (NextIdx < Count) then
+                JoinTask(Handles[NextIdx]);
+              end if;
+            when Mailboxes.Delivery.TimedOut, Mailboxes.Delivery.Closed:
+              break;
+          end case;
+        end while;
+      when Mailboxes.Delivery.TimedOut:
+        null;
+      when Mailboxes.Delivery.Closed:
+        break;
+    end case;
+  end while;
+
+  if Atomics.ExchangeU64(Guard.Settled, 1) = 0 then
+    for I: int64 := 0 to Count - 1 do
+      if I <> WinnerIdx then
+        CancelTask(Handles[I]);
+      end if;
+    end for;
+
+    for I: int64 := 0 to Count - 1 do
+      JoinTask(Handles[I]);
+    end for;
+  end if;
+
+  Mailboxes.Close(Done);
+  if WinnerIdx >= 0 then
+    return Some(RaceWinner(Index := WinnerIdx, Task := Handles[WinnerIdx]));
+  end if;
+
+  return None;
+end function;
+
+end unit;
+

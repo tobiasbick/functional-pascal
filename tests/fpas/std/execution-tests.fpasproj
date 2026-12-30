@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "name": "std-execution-tests",
+  "kind": "tests",
+  "outputDir": "../../../build/std-execution-tests",
+  "root": "../../..",
+  "namespaces": ["Tests.Fpas.Std.Execution.Sync"]
+}

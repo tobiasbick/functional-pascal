@@ -1,0 +1,452 @@
+// [Documentation](../../../docs/pascal/std/process/directories.md#sources-and-tests)
+
+program DirectoriesSelectChecks;
+
+uses Std.Console as Console;
+uses Std.Process.Directories.Select as Select;
+
+procedure Require(Condition: boolean; Message: string);
+begin
+  if not Condition then
+    panic(Message);
+  end if;
+end procedure;
+
+procedure RequireEqual(Expected: string; Actual: string; Message: string);
+begin
+  if Expected <> Actual then
+    panic($"{Message}: expected='{Expected}' actual='{Actual}'");
+  end if;
+end procedure;
+
+procedure WindowsFallbackOrderAndKnownFolders();
+begin
+  const AllSet: Select.WindowsInputs := Select.WindowsInputs(
+    KnownProfile := Select.HostValue.Value('C:\Known\Profile'),
+    KnownRoamingAppData := Select.HostValue.Value('C:\Known\Roaming'),
+    KnownLocalAppData := Select.HostValue.Value('C:\Known\Local'),
+    EnvUserProfile := Select.HostValue.Value('C:\Env\Profile'),
+    EnvHomeDrive := Select.HostValue.Value('D:'),
+    EnvHomePath := Select.HostValue.Value('\Env\Home'),
+    EnvAppData := Select.HostValue.Value('C:\Env\Roaming'),
+    EnvLocalAppData := Select.HostValue.Value('C:\Env\Local'),
+    EnvTemp := Select.HostValue.Value('C:\Env\Temp'),
+    EnvTmp := Select.HostValue.Value('C:\Env\Tmp'),
+    NativeTemp := Select.HostValue.Value('C:\Native\Temp\')
+  );
+  RequireEqual(
+    'C:\Known\Profile',
+    Select.SelectWindows(Select.Purpose.Home, AllSet).Unwrap(),
+    'windows known home'
+  );
+  RequireEqual(
+    'C:\Known\Roaming',
+    Select.SelectWindows(Select.Purpose.Config, AllSet).Unwrap(),
+    'windows known config'
+  );
+  RequireEqual(
+    'C:\Known\Local',
+    Select.SelectWindows(Select.Purpose.Cache, AllSet).Unwrap(),
+    'windows known cache'
+  );
+  RequireEqual(
+    'C:\Known\Local',
+    Select.SelectWindows(Select.Purpose.State, AllSet).Unwrap(),
+    'windows known state'
+  );
+  RequireEqual(
+    'C:\Native\Temp\',
+    Select.SelectWindows(Select.Purpose.Temp, AllSet).Unwrap(),
+    'windows native temp'
+  );
+
+  const EnvFallback: Select.WindowsInputs := Select.WindowsInputs(
+    EnvUserProfile := Select.HostValue.Value('C:\Env\Profile'),
+    EnvHomeDrive := Select.HostValue.Value('D:'),
+    EnvHomePath := Select.HostValue.Value('\Env\Home'),
+    EnvAppData := Select.HostValue.Value('C:\Env\Roaming'),
+    EnvLocalAppData := Select.HostValue.Value('C:\Env\Local'),
+    EnvTemp := Select.HostValue.Value('C:\Env\Temp'),
+    EnvTmp := Select.HostValue.Value('C:\Env\Tmp')
+  );
+  RequireEqual(
+    'C:\Env\Profile',
+    Select.SelectWindows(Select.Purpose.Home, EnvFallback).Unwrap(),
+    'windows env home'
+  );
+  RequireEqual(
+    'C:\Env\Roaming',
+    Select.SelectWindows(Select.Purpose.Config, EnvFallback).Unwrap(),
+    'windows env config'
+  );
+  RequireEqual(
+    'C:\Env\Local',
+    Select.SelectWindows(Select.Purpose.Cache, EnvFallback).Unwrap(),
+    'windows env cache'
+  );
+  RequireEqual(
+    'C:\Env\Local',
+    Select.SelectWindows(Select.Purpose.State, EnvFallback).Unwrap(),
+    'windows env state'
+  );
+  RequireEqual(
+    'C:\Env\Tmp',
+    Select.SelectWindows(Select.Purpose.Temp, EnvFallback).Unwrap(),
+    'windows env tmp'
+  );
+
+  const DriveFallback: Select.WindowsInputs := Select.WindowsInputs(
+    KnownProfile := Select.HostValue.Missing,
+    EnvUserProfile := Select.HostValue.Value(''),
+    EnvHomeDrive := Select.HostValue.Value('E:'),
+    EnvHomePath := Select.HostValue.Value('\Users\Alice'),
+    EnvTemp := Select.HostValue.Value('C:\Env\Temp')
+  );
+  RequireEqual(
+    'E:\Users\Alice',
+    Select.SelectWindows(Select.Purpose.Home, DriveFallback).Unwrap(),
+    'windows drive fallback'
+  );
+  RequireEqual(
+    'C:\Env\Temp',
+    Select.SelectWindows(Select.Purpose.Temp, DriveFallback).Unwrap(),
+    'windows env temp fallback'
+  );
+end procedure;
+
+procedure WindowsSyntheticErrors();
+begin
+  const EmptyInputs: Select.WindowsInputs := Select.WindowsInputs();
+  Require(
+    Select.SelectWindows(Select.Purpose.Home, EmptyInputs) is Error(Select.DirectoryError.NotFound),
+    'windows empty home'
+  );
+  Require(
+    Select.SelectWindows(
+      Select.Purpose.Config,
+      EmptyInputs
+    ) is Error(Select.DirectoryError.NotFound),
+    'windows empty config'
+  );
+  Require(
+    Select.SelectWindows(Select.Purpose.Temp, EmptyInputs) is Error(Select.DirectoryError.NotFound),
+    'windows empty temp'
+  );
+
+  // Empty values fall through to NotFound when nothing else is supplied.
+  const OnlyEmpty: Select.WindowsInputs := Select.WindowsInputs(
+    KnownProfile := Select.HostValue.Value(''),
+    EnvUserProfile := Select.HostValue.Value(''),
+    EnvHomeDrive := Select.HostValue.Value('C:'),
+    EnvHomePath := Select.HostValue.Value('')
+  );
+  Require(
+    Select.SelectWindows(Select.Purpose.Home, OnlyEmpty) is Error(Select.DirectoryError.NotFound),
+    'windows only empty'
+  );
+
+  // Relative paths (including drive-relative and root-relative without volume) are rejected.
+  for Rel: string in ['relative\dir', 'C:relative', '\no-drive\dir'] do
+    const Inputs: Select.WindowsInputs := Select.WindowsInputs(
+      KnownProfile := Select.HostValue.Value(Rel)
+    );
+    Require(
+      Select.SelectWindows(
+        Select.Purpose.Home,
+        Inputs
+      ) is Error(Select.DirectoryError.RelativePath),
+      'windows relative path rejected'
+    );
+  end for;
+
+  // UNC paths are valid absolute Windows paths.
+  const Unc: Select.WindowsInputs := Select.WindowsInputs(
+    KnownProfile := Select.HostValue.Value('\\server\share\alice')
+  );
+  RequireEqual(
+    '\\server\share\alice',
+    Select.SelectWindows(Select.Purpose.Home, Unc).Unwrap(),
+    'windows unc path'
+  );
+
+  // Embedded NUL and Invalid host marker produce InvalidText.
+  const WithNul: Select.WindowsInputs := Select.WindowsInputs(
+    EnvAppData := Select.HostValue.Value('C:\bad'#0'path')
+  );
+  Require(
+    Select.SelectWindows(
+      Select.Purpose.Config,
+      WithNul
+    ) is Error(Select.DirectoryError.InvalidText),
+    'windows embedded nul'
+  );
+  const InvalidEncoding: Select.WindowsInputs := Select.WindowsInputs(
+    KnownLocalAppData := Select.HostValue.Invalid,
+    EnvLocalAppData := Select.HostValue.Value('C:\Fallback\Local')
+  );
+  Require(
+    Select.SelectWindows(
+      Select.Purpose.Cache,
+      InvalidEncoding
+    ) is Error(Select.DirectoryError.InvalidText),
+    'windows invalid encoding'
+  );
+
+  // AccessDenied and Failed are returned when no fallback succeeds, or bypassed by a valid fallback.
+  const DeniedOnly: Select.WindowsInputs := Select.WindowsInputs(
+    KnownProfile := Select.HostValue.Denied
+  );
+  Require(
+    Select.SelectWindows(
+      Select.Purpose.Home,
+      DeniedOnly
+    ) is Error(Select.DirectoryError.AccessDenied),
+    'windows denied only'
+  );
+  const DeniedWithFallback: Select.WindowsInputs := Select.WindowsInputs(
+    KnownProfile := Select.HostValue.Denied,
+    EnvUserProfile := Select.HostValue.Value('C:\Users\Fallback')
+  );
+  RequireEqual(
+    'C:\Users\Fallback',
+    Select.SelectWindows(Select.Purpose.Home, DeniedWithFallback).Unwrap(),
+    'windows denied fallback'
+  );
+  const FailedOnly: Select.WindowsInputs := Select.WindowsInputs(
+    NativeTemp := Select.HostValue.Failed(42)
+  );
+  Require(
+    Select.SelectWindows(Select.Purpose.Temp, FailedOnly) is Error(Select.DirectoryError.Other(42)),
+    'windows failed code'
+  );
+  const DriveDenied: Select.WindowsInputs := Select.WindowsInputs(
+    EnvHomeDrive := Select.HostValue.Denied,
+    EnvHomePath := Select.HostValue.Value('\Users\Alice')
+  );
+  Require(
+    Select.SelectWindows(
+      Select.Purpose.Home,
+      DriveDenied
+    ) is Error(Select.DirectoryError.AccessDenied),
+    'windows drive denied'
+  );
+  const DriveWithNul: Select.WindowsInputs := Select.WindowsInputs(
+    EnvHomeDrive := Select.HostValue.Value('C:'),
+    EnvHomePath := Select.HostValue.Value('\bad'#0'home')
+  );
+  Require(
+    Select.SelectWindows(
+      Select.Purpose.Home,
+      DriveWithNul
+    ) is Error(Select.DirectoryError.InvalidText),
+    'windows drive nul'
+  );
+end procedure;
+
+procedure LinuxFallbackOrderAndXdgRules();
+begin
+  const Defaults: Select.LinuxInputs := Select.LinuxInputs(
+    EnvHome := Select.HostValue.Value('/home/alice'),
+    PasswdHome := Select.HostValue.Value('/var/alice')
+  );
+  RequireEqual(
+    '/home/alice',
+    Select.SelectLinux(Select.Purpose.Home, Defaults).Unwrap(),
+    'linux default home'
+  );
+  RequireEqual(
+    '/home/alice/.config',
+    Select.SelectLinux(Select.Purpose.Config, Defaults).Unwrap(),
+    'linux default config'
+  );
+  RequireEqual(
+    '/home/alice/.cache',
+    Select.SelectLinux(Select.Purpose.Cache, Defaults).Unwrap(),
+    'linux default cache'
+  );
+  RequireEqual(
+    '/home/alice/.local/state',
+    Select.SelectLinux(Select.Purpose.State, Defaults).Unwrap(),
+    'linux default state'
+  );
+  RequireEqual(
+    '/tmp',
+    Select.SelectLinux(Select.Purpose.Temp, Defaults).Unwrap(),
+    'linux default temp'
+  );
+
+  // Root home avoids double slash.
+  const RootHome: Select.LinuxInputs := Select.LinuxInputs(
+    EnvHome := Select.HostValue.Value('/')
+  );
+  RequireEqual(
+    '/.config',
+    Select.SelectLinux(Select.Purpose.Config, RootHome).Unwrap(),
+    'linux root home config'
+  );
+
+  // Explicit XDG overrides and TMPDIR take precedence.
+  const Explicit: Select.LinuxInputs := Select.LinuxInputs(
+    EnvHome := Select.HostValue.Value('/home/alice'),
+    EnvXdgConfigHome := Select.HostValue.Value('/custom/config'),
+    EnvXdgCacheHome := Select.HostValue.Value('/custom/cache'),
+    EnvXdgStateHome := Select.HostValue.Value('/custom/state'),
+    EnvTmpDir := Select.HostValue.Value('/custom/tmp')
+  );
+  RequireEqual(
+    '/custom/config',
+    Select.SelectLinux(Select.Purpose.Config, Explicit).Unwrap(),
+    'linux xdg config'
+  );
+  RequireEqual(
+    '/custom/cache',
+    Select.SelectLinux(Select.Purpose.Cache, Explicit).Unwrap(),
+    'linux xdg cache'
+  );
+  RequireEqual(
+    '/custom/state',
+    Select.SelectLinux(Select.Purpose.State, Explicit).Unwrap(),
+    'linux xdg state'
+  );
+  RequireEqual(
+    '/custom/tmp',
+    Select.SelectLinux(Select.Purpose.Temp, Explicit).Unwrap(),
+    'linux tmpdir'
+  );
+
+  // Empty and relative XDG values are ignored and fall back to <Home>/<subdir> per XDG spec.
+  const RelativeXdg: Select.LinuxInputs := Select.LinuxInputs(
+    EnvHome := Select.HostValue.Value('/home/alice'),
+    EnvXdgConfigHome := Select.HostValue.Value('relative/config'),
+    EnvXdgCacheHome := Select.HostValue.Value(''),
+    EnvXdgStateHome := Select.HostValue.Value('./state')
+  );
+  RequireEqual(
+    '/home/alice/.config',
+    Select.SelectLinux(Select.Purpose.Config, RelativeXdg).Unwrap(),
+    'linux relative xdg config'
+  );
+  RequireEqual(
+    '/home/alice/.cache',
+    Select.SelectLinux(Select.Purpose.Cache, RelativeXdg).Unwrap(),
+    'linux empty xdg cache'
+  );
+  RequireEqual(
+    '/home/alice/.local/state',
+    Select.SelectLinux(Select.Purpose.State, RelativeXdg).Unwrap(),
+    'linux relative xdg state'
+  );
+
+  // Passwd fallback when HOME is missing or empty.
+  const FromPasswd: Select.LinuxInputs := Select.LinuxInputs(
+    EnvHome := Select.HostValue.Value(''),
+    PasswdHome := Select.HostValue.Value('/var/passwd-home')
+  );
+  RequireEqual(
+    '/var/passwd-home',
+    Select.SelectLinux(Select.Purpose.Home, FromPasswd).Unwrap(),
+    'linux passwd home'
+  );
+  RequireEqual(
+    '/var/passwd-home/.config',
+    Select.SelectLinux(Select.Purpose.Config, FromPasswd).Unwrap(),
+    'linux passwd config'
+  );
+end procedure;
+
+procedure LinuxSyntheticErrors();
+begin
+  const Missing: Select.LinuxInputs := Select.LinuxInputs();
+  Require(
+    Select.SelectLinux(Select.Purpose.Home, Missing) is Error(Select.DirectoryError.NotFound),
+    'linux missing home'
+  );
+  Require(
+    Select.SelectLinux(Select.Purpose.Config, Missing) is Error(Select.DirectoryError.NotFound),
+    'linux missing config'
+  );
+  RequireEqual(
+    '/tmp',
+    Select.SelectLinux(Select.Purpose.Temp, Missing).Unwrap(),
+    'linux missing temp default'
+  );
+
+  // Relative HOME or TMPDIR returns RelativePath.
+  const RelHome: Select.LinuxInputs := Select.LinuxInputs(
+    EnvHome := Select.HostValue.Value('home/alice')
+  );
+  Require(
+    Select.SelectLinux(Select.Purpose.Home, RelHome) is Error(Select.DirectoryError.RelativePath),
+    'linux relative home'
+  );
+  const RelTmp: Select.LinuxInputs := Select.LinuxInputs(
+    EnvTmpDir := Select.HostValue.Value('tmp/relative')
+  );
+  Require(
+    Select.SelectLinux(Select.Purpose.Temp, RelTmp) is Error(Select.DirectoryError.RelativePath),
+    'linux relative tmp'
+  );
+
+  // Invalid text or embedded NUL returns InvalidText.
+  const BadXdg: Select.LinuxInputs := Select.LinuxInputs(
+    EnvHome := Select.HostValue.Value('/home/alice'),
+    EnvXdgConfigHome := Select.HostValue.Value('/bad'#0'cfg')
+  );
+  Require(
+    Select.SelectLinux(Select.Purpose.Config, BadXdg) is Error(Select.DirectoryError.InvalidText),
+    'linux bad xdg nul'
+  );
+  const InvalidPasswd: Select.LinuxInputs := Select.LinuxInputs(
+    PasswdHome := Select.HostValue.Invalid
+  );
+  Require(
+    Select.SelectLinux(
+      Select.Purpose.Home,
+      InvalidPasswd
+    ) is Error(Select.DirectoryError.InvalidText),
+    'linux invalid passwd'
+  );
+
+  // Denied passwd with no HOME returns AccessDenied.
+  const DeniedPasswd: Select.LinuxInputs := Select.LinuxInputs(
+    PasswdHome := Select.HostValue.Denied
+  );
+  Require(
+    Select.SelectLinux(
+      Select.Purpose.Home,
+      DeniedPasswd
+    ) is Error(Select.DirectoryError.AccessDenied),
+    'linux denied passwd'
+  );
+
+  // Denied XDG with valid HOME falls back to <Home>/.config.
+  const DeniedXdg: Select.LinuxInputs := Select.LinuxInputs(
+    EnvHome := Select.HostValue.Value('/home/alice'),
+    EnvXdgConfigHome := Select.HostValue.Denied
+  );
+  RequireEqual(
+    '/home/alice/.config',
+    Select.SelectLinux(Select.Purpose.Config, DeniedXdg).Unwrap(),
+    'linux denied xdg fallback'
+  );
+
+  // Failed XDG with missing HOME preserves the first error.
+  const FailedXdg: Select.LinuxInputs := Select.LinuxInputs(
+    EnvXdgStateHome := Select.HostValue.Failed(17)
+  );
+  Require(
+    Select.SelectLinux(Select.Purpose.State, FailedXdg) is Error(Select.DirectoryError.Other(17)),
+    'linux failed xdg code'
+  );
+end procedure;
+
+begin
+  WindowsFallbackOrderAndKnownFolders();
+  WindowsSyntheticErrors();
+  LinuxFallbackOrderAndXdgRules();
+  LinuxSyntheticErrors();
+  Console.WriteLn('directories select checks passed');
+end;
+
+end program;
+

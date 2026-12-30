@@ -1,0 +1,381 @@
+// [Documentation](../../../../docs/pascal/std/execution/mutex.md)
+
+unit Std.Execution.Mutex;
+
+uses Std.Execution.Atomics as Atomics;
+uses Std.Execution.Mailboxes as Mailboxes;
+uses Std.Time as Time;
+
+const MaxWaitMs: uint64 := $ffffffffffffffff;
+const OutcomePending: uint64 := 0;
+const OutcomeGranted: uint64 := 1;
+const OutcomeClosed: uint64 := 2;
+
+// Failure returned when acquiring a mutex cannot succeed.
+public type MutexError = error
+  // The mutex was closed before ownership could be acquired.
+  Closed;
+  // The deadline elapsed before ownership could be acquired.
+  TimedOut;
+end error;
+
+type WaitChannel = enum
+  Gate(Box: Mailboxes.Mailbox of boolean);
+  Signal(Box: Mailboxes.Mailbox of uint64);
+end enum;
+
+type Waiter = record
+  Id: uint64;
+  Channel: WaitChannel;
+  Outcome: Atomics.U64;
+end record;
+
+type MutexData = record
+  Locked: boolean;
+  Closed: boolean;
+  NextId: uint64;
+  Waiters: array of Waiter;
+end record;
+
+// Mutual-exclusion lock with strict FIFO admission and non-reentrant ownership.
+// Copies of a Mutex refer to the same lock state.
+public type Mutex = record
+  StateSlot: Mailboxes.Mailbox of MutexData;
+end record;
+
+// Scoped ownership token returned by a successful lock acquisition.
+// Bind with `using const` so normal exit, errors, and cancellation unlock exactly once.
+public type Guard = record
+  StateSlot: Mailboxes.Mailbox of MutexData;
+  Released: Atomics.U64;
+
+  // Release ownership once if this guard has not already been released.
+  release procedure Unlock(Self: Guard);
+  begin
+    if Atomics.ExchangeU64(Self.Released, 1) = 0 then
+      ReleaseMutex(Self.StateSlot);
+    end if;
+  end procedure;
+end record;
+
+type WaitRegistration = record
+  StateSlot: Mailboxes.Mailbox of MutexData;
+  Id: uint64;
+  Outcome: Atomics.U64;
+  Done: Atomics.U64;
+
+  release procedure Cleanup(Self: WaitRegistration);
+  begin
+    if Atomics.ExchangeU64(Self.Done, 1) = 0 then
+      CancelWaiter(Self.StateSlot, Self.Id, Self.Outcome);
+    end if;
+  end procedure;
+end record;
+
+function TakeState(StateSlot: Mailboxes.Mailbox of MutexData): MutexData;
+begin
+  while true do
+    case Mailboxes.Receive(StateSlot, MaxWaitMs) of
+      when Mailboxes.Delivery.Received(const Data: MutexData):
+        return Data;
+      when Mailboxes.Delivery.TimedOut:
+        null;
+      when Mailboxes.Delivery.Closed:
+        panic('Mutex state mailbox closed unexpectedly');
+    end case;
+  end while;
+end function;
+
+procedure PutState(StateSlot: Mailboxes.Mailbox of MutexData; Data: MutexData);
+begin
+  if Mailboxes.Offer(StateSlot, Data) <> Mailboxes.Admission.Accepted then
+    panic('Mutex state mailbox refused state return');
+  end if;
+end procedure;
+
+function RemoveWaiterAt(Items: array of Waiter; Index: int64): array of Waiter;
+begin
+  const Length: int64 := Items.Length();
+  if Length <= 1 then
+    return [];
+  end if;
+
+  if Index = 0 then
+    return Items[1..Length - 1];
+  end if;
+
+  if Index = Length - 1 then
+    return Items[0..Length - 2];
+  end if;
+
+  return Items[0..Index - 1] + Items[Index + 1..Length - 1];
+end function;
+
+function FindWaiter(Items: array of Waiter; Id: uint64): int64;
+begin
+  for I: int64 := 0 to Items.Length() - 1 do
+    if Items[I].Id = Id then
+      return I;
+    end if;
+  end for;
+
+  return -1;
+end function;
+
+procedure NotifyWaiter(Target: Waiter; Code: uint64);
+begin
+  Atomics.StoreU64(Target.Outcome, Code);
+  case Target.Channel of
+    when WaitChannel.Gate(const Box: Mailboxes.Mailbox of boolean):
+      if Code = OutcomeGranted then
+        discard Mailboxes.Receive(Box, 0);
+      else
+        Mailboxes.Close(Box);
+      end if;
+    when WaitChannel.Signal(const Box: Mailboxes.Mailbox of uint64):
+      discard Mailboxes.Offer(Box, Code);
+  end case;
+end procedure;
+
+procedure ReleaseLocked(var Data: MutexData);
+begin
+  if Data.Waiters.Length() > 0 then
+    const Next: Waiter := Data.Waiters[0];
+    Data.Waiters := RemoveWaiterAt(Data.Waiters, 0);
+    // Wake while holding StateSlot so a racing cleanup observes the granted outcome.
+    NotifyWaiter(Next, OutcomeGranted);
+  else
+    Data.Locked := false;
+  end if;
+end procedure;
+
+procedure ReleaseMutex(StateSlot: Mailboxes.Mailbox of MutexData);
+begin
+  var Data: MutexData := TakeState(StateSlot);
+  ReleaseLocked(var Data);
+  PutState(StateSlot, Data);
+end procedure;
+
+procedure CancelWaiter(StateSlot: Mailboxes.Mailbox of MutexData; Id: uint64; Outcome: Atomics.U64);
+begin
+  var Data: MutexData := TakeState(StateSlot);
+  const Index: int64 := FindWaiter(Data.Waiters, Id);
+  if Index >= 0 then
+    const Removed: Waiter := Data.Waiters[Index];
+    Data.Waiters := RemoveWaiterAt(Data.Waiters, Index);
+    case Removed.Channel of
+      when WaitChannel.Gate(const Box: Mailboxes.Mailbox of boolean):
+        Mailboxes.Close(Box);
+      when WaitChannel.Signal(const Box: Mailboxes.Mailbox of uint64):
+        Mailboxes.Close(Box);
+    end case;
+  elsif Atomics.LoadU64(Outcome) = OutcomeGranted then
+    // Ownership was already transferred to this waiter before cleanup ran; forward it.
+    ReleaseLocked(var Data);
+  end if;
+
+  PutState(StateSlot, Data);
+end procedure;
+
+function MakeGuard(StateSlot: Mailboxes.Mailbox of MutexData): Guard;
+begin
+  return Guard(StateSlot := StateSlot, Released := Atomics.NewU64(0));
+end function;
+
+function DeadlineAfter(TimeoutMs: uint64): uint64;
+begin
+  const NowMs: uint64 := case Time.MonotonicMilliseconds() of
+    when Ok(const Value: uint64): Value;
+    when Error(_): cast 0 as uint64;
+  end case;
+  if TimeoutMs > MaxWaitMs - NowMs then
+    return MaxWaitMs;
+  end if;
+
+  return NowMs + TimeoutMs;
+end function;
+
+function RemainingUntil(DeadlineMs: uint64): uint64;
+begin
+  const NowMs: uint64 := case Time.MonotonicMilliseconds() of
+    when Ok(const Value: uint64): Value;
+    when Error(_): cast 0 as uint64;
+  end case;
+  if NowMs >= DeadlineMs then
+    return cast 0 as uint64;
+  end if;
+
+  return DeadlineMs - NowMs;
+end function;
+
+// Return a new unlocked mutex.
+public function Open(): Mutex;
+begin
+  const Slot: Mailboxes.Mailbox of MutexData := Mailboxes.Open(1);
+  PutState(
+    Slot,
+    MutexData(Locked := false, Closed := false, NextId := cast 1 as uint64, Waiters := [])
+  );
+  return Mutex(StateSlot := Slot);
+end function;
+
+// Attempt to acquire M without waiting.
+// Return Ok(Some(Guard)) on acquisition, Ok(None) if held or queued waiters exist, or Error(Closed).
+public function TryLock(M: Mutex): result of (option of Guard, MutexError);
+begin
+  var Data: MutexData := TakeState(M.StateSlot);
+  if Data.Closed then
+    PutState(M.StateSlot, Data);
+    return Error(MutexError.Closed);
+  end if;
+
+  if (not Data.Locked) and (Data.Waiters.Length() = 0) then
+    Data.Locked := true;
+    PutState(M.StateSlot, Data);
+    return Ok(Some(MakeGuard(M.StateSlot)));
+  end if;
+
+  PutState(M.StateSlot, Data);
+  return Ok(None);
+end function;
+
+// Acquire M in FIFO order, waiting until ownership is granted or M is closed.
+// Non-reentrant: calling Lock while already holding a Guard on M deadlocks.
+// Uses scheduler wakeups and preserves task cancellation and deadlock diagnostics.
+public function Lock(M: Mutex): result of (Guard, MutexError);
+begin
+  var Data: MutexData := TakeState(M.StateSlot);
+  if Data.Closed then
+    PutState(M.StateSlot, Data);
+    return Error(MutexError.Closed);
+  end if;
+
+  if (not Data.Locked) and (Data.Waiters.Length() = 0) then
+    Data.Locked := true;
+    PutState(M.StateSlot, Data);
+    return Ok(MakeGuard(M.StateSlot));
+  end if;
+
+  const Id: uint64 := Data.NextId;
+  Data.NextId := Data.NextId + cast 1 as uint64;
+  const Gate: Mailboxes.Mailbox of boolean := Mailboxes.Open(1);
+  discard Mailboxes.Offer(Gate, true);
+  const Outcome: Atomics.U64 := Atomics.NewU64(OutcomePending);
+  Data.Waiters := Data.Waiters + [
+    Waiter(Id := Id, Channel := WaitChannel.Gate(Gate), Outcome := Outcome)
+  ];
+  PutState(M.StateSlot, Data);
+
+  using const Reg: WaitRegistration := WaitRegistration(
+    StateSlot := M.StateSlot,
+    Id := Id,
+    Outcome := Outcome,
+    Done := Atomics.NewU64(0)
+  );
+  // Blocking Send triggers native deadlock diagnostics when every task waits on a lock.
+  const Admission: Mailboxes.Admission := Mailboxes.Send(Gate, true);
+  const FinalOutcome: uint64 := Atomics.LoadU64(Outcome);
+  if Atomics.ExchangeU64(Reg.Done, 1) = 0 then
+    Mailboxes.Close(Gate);
+    if FinalOutcome = OutcomeGranted then
+      return Ok(MakeGuard(M.StateSlot));
+    end if;
+
+    if (FinalOutcome = OutcomeClosed) or (Admission = Mailboxes.Admission.Closed) then
+      return Error(MutexError.Closed);
+    end if;
+  end if;
+
+  return Error(MutexError.Closed);
+end function;
+
+// Acquire M in FIFO order, waiting at most TimeoutMs milliseconds on the monotonic clock.
+// Zero checks once without queueing. Cancellation before acquisition removes the waiter.
+public function LockWithin(M: Mutex; TimeoutMs: uint64): result of (Guard, MutexError);
+begin
+  const DeadlineMs: uint64 := if TimeoutMs = cast 0 as uint64 then
+    cast 0 as uint64
+  else
+    DeadlineAfter(TimeoutMs)
+  end if;
+  var Data: MutexData := TakeState(M.StateSlot);
+  if Data.Closed then
+    PutState(M.StateSlot, Data);
+    return Error(MutexError.Closed);
+  end if;
+
+  if (not Data.Locked) and (Data.Waiters.Length() = 0) then
+    Data.Locked := true;
+    PutState(M.StateSlot, Data);
+    return Ok(MakeGuard(M.StateSlot));
+  end if;
+
+  if TimeoutMs = cast 0 as uint64 then
+    PutState(M.StateSlot, Data);
+    return Error(MutexError.TimedOut);
+  end if;
+
+  const Id: uint64 := Data.NextId;
+  Data.NextId := Data.NextId + cast 1 as uint64;
+  const Signal: Mailboxes.Mailbox of uint64 := Mailboxes.Open(1);
+  const Outcome: Atomics.U64 := Atomics.NewU64(OutcomePending);
+  Data.Waiters := Data.Waiters + [
+    Waiter(Id := Id, Channel := WaitChannel.Signal(Signal), Outcome := Outcome)
+  ];
+  PutState(M.StateSlot, Data);
+
+  using const Reg: WaitRegistration := WaitRegistration(
+    StateSlot := M.StateSlot,
+    Id := Id,
+    Outcome := Outcome,
+    Done := Atomics.NewU64(0)
+  );
+  while true do
+    const Remaining: uint64 := RemainingUntil(DeadlineMs);
+    case Mailboxes.Receive(Signal, Remaining) of
+      when Mailboxes.Delivery.Received(const Code: uint64):
+        if Atomics.ExchangeU64(Reg.Done, 1) = 0 then
+          Mailboxes.Close(Signal);
+          if Code = OutcomeGranted then
+            return Ok(MakeGuard(M.StateSlot));
+          end if;
+
+          return Error(MutexError.Closed);
+        end if;
+      when Mailboxes.Delivery.TimedOut:
+        if Remaining = cast 0 as uint64 then
+          return Error(MutexError.TimedOut);
+        end if;
+      when Mailboxes.Delivery.Closed:
+        if Atomics.ExchangeU64(Reg.Done, 1) = 0 then
+          if Atomics.LoadU64(Outcome) = OutcomeGranted then
+            return Ok(MakeGuard(M.StateSlot));
+          end if;
+
+          return Error(MutexError.Closed);
+        end if;
+    end case;
+  end while;
+
+  return Error(MutexError.TimedOut);
+end function;
+
+// Close M and wake every queued waiter with MutexError.Closed.
+// A task that already holds a Guard keeps it until its Guard releases.
+public procedure Close(M: Mutex);
+begin
+  var Data: MutexData := TakeState(M.StateSlot);
+  if not Data.Closed then
+    Data.Closed := true;
+    const Pending: array of Waiter := Data.Waiters;
+    Data.Waiters := [];
+    for Item: Waiter in Pending do
+      NotifyWaiter(Item, OutcomeClosed);
+    end for;
+  end if;
+
+  PutState(M.StateSlot, Data);
+end procedure;
+
+end unit;
+

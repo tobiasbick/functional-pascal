@@ -36,6 +36,7 @@ uses Compiler.Ssa.Program as SsaProgram;
 uses Compiler.Ssa.UnitObject as UnitObject;
 uses Compiler.Workspace.Cache as Locations;
 uses Compiler.Workspace.Cache.Policy as CachePolicy;
+uses Compiler.Workspace.Capture as Capture;
 uses Compiler.Workspace.ProjectModel as Model;
 uses Compiler.Workspace.Store as Store;
 
@@ -207,8 +208,7 @@ begin
 
     if not Reused then
       const Graph: Store.Snapshot := Store.SelectProject(Loaded, Project);
-      Inputs.BeginBuildCapture();
-      Store.ObserveManifests(Graph);
+      Capture.BeginProject(Graph);
       if (CachePolicy.Current().MaxMb > 0) and (Settings.Debug = None)
         and (not Settings.ListOnly or (Graph.Projects[0].Entries.Length() = 0))
       then
@@ -288,7 +288,7 @@ begin
 
   if Settings.ListOnly or (Settings.Debug <> None) then
     const Revision: string := if Settings.Limit > 0 then
-      Fingerprints.SnapshotId(Snapshot.Files, [Exe])
+      Fingerprints.DigestId(Fingerprints.SelectedDigests(Snapshot.Files, Snapshot.Digests, [Exe]))
     else
       ''
     end if;

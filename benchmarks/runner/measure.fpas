@@ -10,6 +10,7 @@ uses Std.Io.Fs.Path as Paths;
 uses Std.Io.Fs.Temp as Temp;
 uses Std.Process as Process;
 
+uses Benchmarks.Runner.BuildInputs as BuildInputs;
 uses Benchmarks.Runner.Commands as Commands;
 uses Benchmarks.Runner.Cpu as Cpu;
 uses Benchmarks.Runner.Model as Model;
@@ -133,7 +134,7 @@ type Samples = record
   public Wall: array of uint64 := [];
   // Timed CPU samples in pair order.
   public Cpu: array of uint64 := [];
-  // Output length checked across self-build iterations.
+  // Executable size for the measured case.
   public Size: uint64 := 0;
 end record;
 
@@ -151,7 +152,7 @@ function Prepare(
   Directory: string
 ): result of (Target, Model.BenchError);
 begin
-  if Name = 'self-build' then
+  if (Name = 'self-build') or (Name = BuildInputs.Group) then
     return Ok(Target(Compiler := Compiler, Directory := Directory));
   end if;
 
@@ -203,6 +204,11 @@ begin
     end if;
 
     Data.Size := Size;
+  elsif Name in BuildInputs.Names then
+    Sample := try BuildInputs.Run(
+      Settings, Tool.Compiler, Tool.Directory, Name, Step, var Data.Size
+    );
+    Checksum := BuildInputs.Checksum;
   else
     const Env: dict of string to string := if Profile then
       ['FPAS_PROFILE_OUTPUT': Path]
@@ -234,12 +240,12 @@ begin
   const CpuTime: Model.TimingSummary := Model.SummarizeTimings(Data.Cpu);
   return Model.BenchmarkResult(
     Name := Name,
-    BuildNs := if Name = 'self-build' then
+    BuildNs := if Tool.Binary = '' then
       Wall.MedianNs
     else
       Tool.Build.ElapsedNs
     end if,
-    BuildCpuNs := if Name = 'self-build' then
+    BuildCpuNs := if Tool.Binary = '' then
       CpuTime.MedianNs
     else
       Tool.Build.CpuNs
@@ -261,6 +267,12 @@ function MeasureCase(
 ): result of (boolean, Model.BenchError);
 begin
   const SelfBuild: boolean := Name = 'self-build';
+  const CompareInputs: boolean := Name = BuildInputs.Group;
+  const Labels: array of string := if CompareInputs then
+    BuildInputs.Names
+  else
+    [Name]
+  end if;
   const Warmup: int64 := if SelfBuild then
     0
   else
@@ -272,39 +284,51 @@ begin
     Settings.Iterations
   end if;
   var Checksum: string := '';
-  var Data: array of Samples := [];
-  for Tool: Target in Tools do
-    var Info: Samples := Samples();
-    if not SelfBuild then
-      Info.Size := try Commands.ReadExecutableSize(Tool.Binary);
+  // Each row has one sample series per compiler. Workloads have a single prebuilt image.
+  var Data: array of Samples := array.CreateFilled(Labels.Length() * Tools.Length(), Samples());
+  for Side: int64 := 0 to Tools.Length() - 1 do
+    if Tools[Side].Binary <> '' then
+      Data[Side].Size := try Commands.ReadExecutableSize(Tools[Side].Binary);
     end if;
-
-    Data := Data + [Info];
   end for;
 
   // Index 0 is the candidate. A warmup never changes which side starts the first timed pair.
-  const Last: int64 := if Settings.SkipProfile then
+  const Last: int64 := if Settings.SkipProfile or CompareInputs then
     Count
   else
     Count + 1
   end if;
   for Step: int64 := 1 - Warmup to Last do
-    for Position: int64 := 0 to Tools.Length() - 1 do
-      const Side: int64 := if (Step mod 2) <> 0 then
-        Tools.Length() - 1 - Position
+    for Index: int64 := 0 to Labels.Length() - 1 do
+      // Reverse each project/source pair on even rounds. Keep empty builds before warm hits.
+      const CaseIndex: int64 := if CompareInputs and ((Step mod 2) = 0) then
+        Index xor 1
       else
-        Position
+        Index
       end if;
-      discard try MeasureOne(
-        Settings, Tools[Side], Name, Args, Step, Step > Count, var Data[Side], var Checksum
-      );
+      for Position: int64 := 0 to Tools.Length() - 1 do
+        const Side: int64 := if (Step mod 2) <> 0 then
+          Tools.Length() - 1 - Position
+        else
+          Position
+        end if;
+        discard try MeasureOne(
+          Settings, Tools[Side], Labels[CaseIndex], Args, Step, Step > Count,
+          var Data[CaseIndex * Tools.Length() + Side], var Checksum
+        );
+      end for;
     end for;
   end for;
 
-  Results.Current := Results.Current + [Row(Name, Tools[0], Data[0], Checksum)];
-  if Tools.Length() = 2 then
-    Results.Baseline := Results.Baseline + [Row(Name, Tools[1], Data[1], Checksum)];
-  end if;
+  for Index: int64 := 0 to Labels.Length() - 1 do
+    const Start: int64 := Index * Tools.Length();
+    Results.Current := Results.Current + [Row(Labels[Index], Tools[0], Data[Start], Checksum)];
+    if Tools.Length() = 2 then
+      Results.Baseline := Results.Baseline + [
+        Row(Labels[Index], Tools[1], Data[Start + 1], Checksum)
+      ];
+    end if;
+  end for;
 
   return Ok(true);
 end function;
@@ -317,7 +341,7 @@ function MeasureSelected(
   var Results: Rows
 ): result of (boolean, Model.BenchError);
 begin
-  if not (Name in Model.Groups) then
+  if (Name <> BuildInputs.Group) and not (Name in Model.Groups) then
     return Error(Model.BenchError.Usage('Unknown benchmark "' + Name + '"'));
   end if;
 
@@ -381,6 +405,9 @@ function LoadProfiles(
 ): result of (boolean, Model.BenchError);
 begin
   for I: int64 := 0 to Items.Length() - 1 do
+    if Items[I].Name in BuildInputs.Names then
+      continue;
+    end if;
     const Path: string := ProfileFile(Directory, Items[I].Name);
     if SaveDir <> '' then
       discard try SaveProfileCopy(Path, SaveDir, Prefix, Items[I].Name);

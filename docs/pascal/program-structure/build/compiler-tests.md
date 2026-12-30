@@ -29,7 +29,7 @@ The conformance tests live in topic folders beside the shared
 | [Edit plans](../../../../tests/fpas/compiler/unit/editplan.fpas) | Ordering, UTF-8 byte ranges, overlap checks, and expected-text validation |
 | [Exclusive updates](../../../../tests/fpas/compiler/unit/ssaexclusive.fpas) | Exclusive-load states, aliasing guards, nested updates, append folding, and exposed returns |
 | [Numerics](../../../../tests/fpas/compiler/unit/numerics.fpas) | IEEE-754 binary floats, integer bounds and flags, and decimal rounding |
-| [Input capture](../../../../tests/fpas/compiler/unit/inputcapture.fpas) | Executable input digests, changed files and raw source snapshots |
+| [Input capture](../../../../tests/fpas/compiler/unit/inputcapture.fpas) | Raw source bytes, shared archive fingerprints and conflicting observations across targets |
 | [Harness](../../../../tests/fpas/compiler/conformance/harness.fpas) | Temporary directories, child process results, and fixture assertions |
 
 ### Language
@@ -117,7 +117,7 @@ Projects, workspaces, units, caches, runtime entries, and compiled programs.
 | [Programs](../../../../tests/fpas/compiler/conformance/build/programs.fpas) | Compiled language fixtures, including [array factories](../../../../tests/fpas/compiler/array_factories.fpas), [syntax edge cases](../../../../tests/fpas/compiler/syntax_edge_cases.fpas), and [domain types](../../../../tests/fpas/compiler/types_extra.fpas) |
 | [Runtime routines](../../../../tests/fpas/compiler/conformance/build/runtime/routines.fpas) | Raw memory, runtime routines, layout constants, and frame holds |
 | [Runtime entries](../../../../tests/fpas/compiler/conformance/build/entries.fpas) | Runtime import bindings and rejected entry declarations |
-| [SDK cache](../../../../tests/fpas/compiler/conformance/build/sdkcache.fpas) | Prebuilt unit checksums, changed sources and exports, and SDK discovery without an index |
+| [SDK cache](../../../../tests/fpas/compiler/conformance/build/sdkcache.fpas) | Unit checksums, changed exports, source fallback, same-size archive replacements and changes before publication |
 | [Unit cache](../../../../tests/fpas/compiler/conformance/build/unitcache.fpas) | Reuse across check and build, body and interface edits, cached diagnostics, symbol relocation, call substitutions, captures, corruption recovery, cache policy and package replacement before lowering |
 | [Units](../../../../tests/fpas/compiler/conformance/build/units.fpas) | Unit resolution, unit paths, visibility, and import cycles |
 

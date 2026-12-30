@@ -75,7 +75,7 @@ begin
     Child.StartOptions(
       WorkingDirectory := WorkingDirectory,
       Environment := Environment,
-      UnsetEnvironment := ['FPAS_PROFILE_OUTPUT']
+      UnsetEnvironment := ['FPAS_PROFILE_OUTPUT', 'FPAS_PROFILE_PHASES']
     ),
     Child.RunLimits(TimeoutMs := TimeoutMs, MaxOutputBytes := MaxCapturedBytes)
   ) of

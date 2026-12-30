@@ -41,6 +41,8 @@ public type Plan = record
   public OwnerId: array of uint8;
   // Compilation context to use when validating a cache hit.
   public Context: string;
+  // Inputs already fingerprinted when the project graph was opened.
+  public CapturedDigests: dict of string to array of uint8 := [:];
   // Captured input metadata for a newly compiled target, absent on a cache hit.
   public Built: option of Cache.Entry := None;
   // Lowered typed SSA program for a newly compiled target, absent on a cache hit.
@@ -65,6 +67,18 @@ type OutputState = record
   public Files: dict of string to array of uint8 := [:];
 end record;
 
+// A receipt from source fallback can omit an archive that is now in use.
+function IncludesCaptured(Target: Plan; Saved: Cache.Entry): boolean;
+begin
+  for Path: string in Target.CapturedDigests do
+    if not (Path in Saved.Files) or (Saved.Files[Path] <> Target.CapturedDigests[Path]) then
+      return false;
+    end if;
+  end for;
+
+  return true;
+end function;
+
 function Inspect(Target: Plan; Exe: string): OutputState;
 begin
   case Fs.Stat(Target.Path) of
@@ -83,7 +97,8 @@ begin
               end if;
               return OutputState(
                 Available := true,
-                Fresh := CorrectMode and Cache.Fresh(Saved, Target.Context, Exe),
+                Fresh := CorrectMode and IncludesCaptured(Target, Saved)
+                  and Cache.Fresh(Saved, Target.Context, Exe),
                 Exists := true, Digest := LiveDigest, Files := Saved.Files
               );
             when Some(_), None:
@@ -182,7 +197,8 @@ begin
     Location := Location,
     Owner := Key,
     OwnerId := Identity.PathId(Owner),
-    Context := Context
+    Context := Context,
+    CapturedDigests := Seed.Digests
   );
   if Seed.Consistent and Inputs.MatchesAll(Seed.Files) then
     if Policy.Current().MaxMb > 0 then

@@ -418,8 +418,8 @@ resolved references, and diagnostics.
 - [hints.fpas](../../../../src/fpas/compiler/compiler/source/diagnostics/hints.fpas) Adds expected tokens, syntax hints, and local fixes.
 - [directives.fpas](../../../../src/fpas/compiler/compiler/source/directives.fpas) Selects target-specific source without changing source offsets.
 - [conditions.fpas](../../../../src/fpas/compiler/compiler/source/directives/conditions.fpas) Parses target conditions and directive arguments.
-- [fingerprints.fpas](../../../../src/fpas/compiler/compiler/source/files/fingerprints.fpas) Computes fingerprints for content and input snapshots.
-- [inputs.fpas](../../../../src/fpas/compiler/compiler/source/files/inputs.fpas) Reads, overlays, and snapshots compiler inputs. Executable builds retain content digests for cache validation. Source edits retain the original bytes.
+- [fingerprints.fpas](../../../../src/fpas/compiler/compiler/source/files/fingerprints.fpas) Computes content fingerprints and checks whether file metadata permits reuse.
+- [inputs.fpas](../../../../src/fpas/compiler/compiler/source/files/inputs.fpas) Records original source bytes and precomputed digests separately. Executable builds keep only digests.
 - [listings.fpas](../../../../src/fpas/compiler/compiler/source/files/listings.fpas) Records the source names in a directory tree as a compiler input.
 - [jsonfields.fpas](../../../../src/fpas/compiler/compiler/source/diagnostics/jsonfields.fpas) Reads and renders fields in compiler JSON documents.
 - [layout.fpas](../../../../src/fpas/compiler/compiler/source/target/layout.fpas) Publishes shared layout and native service constants.
@@ -491,6 +491,7 @@ The file cache stores source bytes, prepared directives, headings and syntax by 
 
 - [files.fpas](../../../../src/fpas/compiler/compiler/workspace/files.fpas) Caches each file and its parsed syntax within an invocation.
 - [store.fpas](../../../../src/fpas/compiler/compiler/workspace/store.fpas) Loads manifests and selects project graphs from the shared snapshot.
+- [capture.fpas](../../../../src/fpas/compiler/compiler/workspace/capture.fpas) Records project manifests, source listings and the fingerprint of the archive that supplied the SDK index.
 - [cachedirectory.fpas](../../../../src/fpas/compiler/compiler/workspace/cachedirectory.fpas) Resolves the configured cache directory for manifests and build artifacts.
 - [members.fpas](../../../../src/fpas/compiler/compiler/workspace/members.fpas) Finds the source files in the namespaces of a project.
 - [projectmodel.fpas](../../../../src/fpas/compiler/compiler/workspace/projectmodel.fpas) Defines project and workspace specifications.

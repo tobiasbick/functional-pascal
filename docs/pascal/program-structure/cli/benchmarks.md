@@ -19,9 +19,9 @@ bin/fpas build benchmarks/runner/benchmarks.fpasproj .temp-data/benchmarks
 On Windows, build `.temp-data/benchmarks.exe` and start `.\.temp-data\benchmarks.exe`.
 
 The runner creates a temporary directory under `.temp-data/benchmark-runs/` and removes it on exit.
-The runner builds each workload with `--release --cache-max-mb 0` and an isolated cache directory.
-Build times measure uncached compilation with whole-program optimization.
-The runner removes `FPAS_PROFILE_OUTPUT` from timed child processes.
+The runner builds the default workloads with `--release --cache-max-mb 0` and an isolated cache directory.
+The optional [project and source comparison](#project-and-source-builds) also measures builds with a persistent cache.
+The runner removes `FPAS_PROFILE_OUTPUT` and `FPAS_PROFILE_PHASES` from timed child processes.
 A separate profiled run collects allocation and ARC counters.
 The runner reads the profile files after the last child exits.
 This keeps the memory used to parse earlier reports out of later launch measurements.
@@ -58,8 +58,8 @@ build, run `MALLOC_MMAP_THRESHOLD_=65536 ./build.sh dist`.
 | `--output FILE` | none | Write the UTF-8 JSON report atomically to `FILE`. |
 | `--save-profiles DIR` | none | Save full `FPAS_PROFILE_OUTPUT` JSON reports to `DIR`. |
 | `--group CATEGORY` | all groups | Select all groups in `compiler`, `runtime`, or `std`. Repeat to select more categories. |
-| `--only NAME` | all groups | Select one group from [Workloads](#workloads). Repeat the option to select more groups. |
-| `--iterations N` | `3` | Timed unprofiled runs per workload benchmark (`1` through `50`). |
+| `--only NAME` | default groups | Select a [workload](#workloads) or [`build-inputs`](#project-and-source-builds). Repeat the option to select more groups. |
+| `--iterations N` | `3` | Time `1` through `50` runs per case. The `build-inputs` comparison requires at least `3`. |
 | `--warmup N` | `1` | Unprofiled warmup runs before timing each workload (`0` through `10`). |
 | `--self-build-iterations N` | `1` | Timed uncached builds for `self-build` (`1` through `10`). |
 | `--quick` | off | Pass `--quick` to all selected standalone workloads for fast smoke runs. |
@@ -94,7 +94,7 @@ Both return nanoseconds. `PeakBytes` returns the peak resident size of the proce
 
 Set `--baseline` to the reference executable and `--compiler` to the candidate executable.
 Use the same checkout for both. Each compiler uses its own SDK and a separate scratch directory.
-For each workload group, each compiler builds one executable.
+For each runtime workload group, each compiler builds one executable.
 Each workload case uses the same arguments and checksums for both executables.
 
 The baseline runs first in odd timed pairs. The candidate runs first in even pairs.
@@ -240,6 +240,35 @@ The program computes the results at run time. The number of evaluated calls grow
 Elapsed time includes process startup and does not measure the cost of traversing the full recursion tree.
 Profiling counts the original calls, so its elapsed time does not measure the optimized path.
 
+### Project and source builds
+
+Build the [runner](#running-benchmarks) first.
+Run `.temp-data/benchmarks --only build-inputs --iterations 6 --warmup 1 --no-profile --output .temp-data/build-inputs.json`.
+On Windows, start `.\.temp-data\benchmarks.exe`.
+
+The [comparison](../../../../benchmarks/runner/buildinputs.fpas) builds `fib.fpasproj` and its entry file `fib.fpas` with the same SDK and release options.
+The runner clears `FPAS_STD_ROOT` and `FPAS_RUNTIME_ROOT` for the compiler process.
+Each compiler uses its installed `std.fplib` and [runtime archive](../build/runtime-archive.md).
+An explicit `--runtime-root` would build a custom runtime on first use and include that work in the measurement.
+Each round uses separate output paths and cache directories for the two inputs.
+Odd rounds start each pair with the project. Even rounds start with the source file.
+
+| Row suffix | Cache setting | Expected compiler result |
+| --- | --- | --- |
+| `-disabled` | `--cache-max-mb 0` with a separate output path | `built` |
+| `-empty` | `--cache-max-mb 512` with a fresh cache and output path | `built` |
+| `-warm` | Repeat the empty-cache command with its output and cache intact | `reused` |
+
+The runner rejects an unexpected build status or checksum.
+Only the compiler invocation contributes to the elapsed time.
+The runner checks each executable with `--quick` after timing and expects `checksum=832040`.
+It excludes warmup rounds and skips profiling for all six rows.
+Use `runMs.median`, `runMs.min` and `runMs.max` in the JSON report to compare build times.
+
+Run `bin/fpas test --filter BuildInputs tests/native/native-tests.fpasproj` to check the comparison.
+The [isolation test](../../../../tests/native/benchmarks/buildinputs.fpas) checks for one build receipt in each cache.
+The [report test](../../../../tests/native/benchmarks/benchmarks.fpas) checks the median and range against the individual samples.
+
 ## Collection values
 
 Run `.temp-data/benchmarks --only values --iterations 5` to reproduce the comparison.
@@ -289,7 +318,7 @@ The ARC counters separate shared commits, recovered write permissions, [construc
 `arcSettleMs` is the part of `arcMs` spent on local transfers.
 Both `runMs` and `cpuMs` contain `median`, `mad`, `min`, `max` and `samples` in execution order.
 Build and run durations use milliseconds with six fractional digits in JSON and three in text.
-For a self-build, the two build times are the corresponding run medians.
+For `self-build` and `build-inputs`, the two build times are the corresponding run medians.
 
 Each comparison row adds the matching `baseline` result, `fasterPairs` and `changePercent`.
 Sample indices match across both results. Equal times do not count as wins.

@@ -1,0 +1,56 @@
+// [Documentation](../../../docs/pascal/program-structure/cli/benchmarks.md#project-and-source-builds)
+
+unit Tests.Native.Benchmarks.BuildInputs;
+
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.Directory as Dir;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Text.Strings as Strings;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+procedure BuildAndRun(Directory: string; Input: string);
+begin
+  const Source: string := Harness.Join(Harness.Repository(), 'benchmarks/runtime/' + Input);
+  const Image: string := Input + '.exe';
+  const Cache: string := Harness.Join(Directory, Input + '.cache');
+  Assert.IsFalse(Fs.Exists(Cache).Unwrap());
+
+  const Build: Harness.Execution := Harness.CompilerWithEnv(
+    Directory,
+    [
+      'build', '--release', '--json', '--progress', 'off',
+      '--cache-dir', Cache, '--cache-max-mb', '512', Source, Harness.Join(Directory, Image)
+    ],
+    [:],
+    ['FPAS_STD_ROOT', 'FPAS_RUNTIME_ROOT'],
+    0
+  );
+  Harness.ExpectText(
+    Build.Output, ['"path":' + Harness.JsonPath(Directory, Image), '"status":"built"']
+  );
+
+  var Receipts: int64 := 0;
+  for Name: string in Dir.List(Cache).Unwrap() do
+    if Strings.EndsWith(Name, '.build') then
+      Receipts := Receipts + 1;
+    end if;
+  end for;
+
+  Assert.Equal(1, Receipts);
+  Harness.Run(Directory, Image, ['--quick'], 0, 'checksum=832040'#10, []);
+end procedure;
+
+@Test.Fact
+procedure BuildsFibonacciAsProjectAndSourceWithSeparateCaches();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Assert.IsTrue(Fs.Exists(Harness.Join(Harness.Repository(), 'bin/std/std.fplib')).Unwrap());
+
+  BuildAndRun(Work.Directory, 'fib.fpasproj');
+  BuildAndRun(Work.Directory, 'fib.fpas');
+end procedure;
+
+end unit;
+

@@ -9,12 +9,14 @@ uses Std.Process as Process;
 uses Std.Process.CommandLine as Cli;
 uses Std.Text.Strings as Strings;
 
+uses Benchmarks.Runner.BuildInputs as BuildInputs;
 uses Benchmarks.Runner.Measure as Measure;
 uses Benchmarks.Runner.Model as Model;
 uses Benchmarks.Runner.Report as Report;
 
 function BuildApp(): Cli.Application;
 begin
+  const Choices: array of string := Model.Groups + [BuildInputs.Group];
   return Cli.Application(
     Root := Cli.Command(
       Name := 'benchmarks',
@@ -53,15 +55,15 @@ begin
         ),
         Cli.OptionSpec(
           Name := '--only',
-          Description := 'Select a group from ' + Strings.Join(Model.Groups, ', ') + '.',
+          Description := 'Select a group from ' + Strings.Join(Choices, ', ') + '.',
           Kind := Cli.OptionKind.Text,
           ValueName := 'NAME',
           Repeatable := true,
-          Choices := Model.Groups
+          Choices := Choices
         ),
         Cli.OptionSpec(
           Name := '--iterations',
-          Description := 'Timed runs per workload benchmark (1 through 50).',
+          Description := 'Timed runs per workload (1 through 50, at least 3 for build-inputs).',
           Kind := Cli.OptionKind.Integer,
           ValueName := 'N',
           DefaultValue := Some('3')
@@ -221,6 +223,10 @@ begin
   if (Iterations < 1) or (Iterations > 50) then
     return Error(Model.BenchError.Usage('--iterations must be between 1 and 50'));
   end if;
+  const Selected: array of string := SelectedBenchmarks(Call);
+  if (BuildInputs.Group in Selected) and (Iterations < 3) then
+    return Error(Model.BenchError.Usage('build-inputs requires at least 3 iterations'));
+  end if;
 
   const Warmup: int64 := IntOption(Call, '--warmup');
   if (Warmup < 0) or (Warmup > 10) then
@@ -264,7 +270,7 @@ begin
       Compiler := Compiler,
       Baseline := Baseline,
       Cpu := Cpu,
-      Benchmarks := SelectedBenchmarks(Call),
+      Benchmarks := Selected,
       Format := TextOption(Call, '--report'),
       OutputPath := TextOption(Call, '--output'),
       SaveProfilesDir := TextOption(Call, '--save-profiles'),
@@ -272,7 +278,7 @@ begin
       Warmup := Warmup,
       SelfBuildIterations := SelfBuildIterations,
       Quick := FlagOption(Call, '--quick'),
-      SkipProfile := FlagOption(Call, '--no-profile'),
+      SkipProfile := FlagOption(Call, '--no-profile') or (Selected = [BuildInputs.Group]),
       TimeoutMs := cast Timeout as uint64
     )
   );

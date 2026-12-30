@@ -181,11 +181,9 @@ public function BuildDigests(
   Tool: array of uint8
 ): dict of string to array of uint8;
 begin
-  var Digests: dict of string to array of uint8 := if Snapshot.DigestsOnly then
-    Snapshot.Files
-  else
-    Fingerprints.DigestMap(Snapshot.Files)
-  end if;
+  var Digests: dict of string to array of uint8 := Fingerprints.SelectedDigests(
+    Snapshot.Files, Snapshot.Digests, []
+  );
   if (Exe in Snapshot.Missing) or ((Exe in Digests) and (Digests[Exe] <> Tool)) then
     Digests[Exe] := [];
   else

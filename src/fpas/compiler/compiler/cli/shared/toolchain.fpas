@@ -29,7 +29,9 @@ uses Compiler.Source.Files.Fingerprints as Fingerprints;
 uses Compiler.Source.Files.PathIdentity as Identity;
 uses Compiler.Source.Target as Target;
 uses Compiler.Workspace.Cache as Cache;
+uses Compiler.Workspace.Capture as Capture;
 uses Compiler.Workspace.Files as SourceFiles;
+uses Compiler.Workspace.FpLib as FpLib;
 uses Compiler.Workspace.SdkIndex as SdkIndex;
 uses Compiler.Workspace.Store as Workspace;
 
@@ -243,6 +245,7 @@ end function;
 public procedure UseSources(Sources: SdkSources);
 begin
   Analysis.UseSources(Sources.StandardRoot, Sources.RuntimeSource);
+  FpLib.BeforeStdRead := Some(Capture.BeforeStdRead);
   Native.PrepareDevObjects := ObjectCache.PrepareDev;
   Native.SaveDevObjects := ObjectCache.SaveDev;
   const Directory: string := Sources.RuntimeCacheDirectory;

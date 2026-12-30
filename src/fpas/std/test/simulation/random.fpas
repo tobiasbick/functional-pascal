@@ -1,0 +1,142 @@
+// [Documentation](../../../../../docs/pascal/std/test/simulation.md)
+
+unit Std.Test.Simulation.Random;
+
+uses Std.Crypto.Random as CryptoRandom;
+
+// Error returned by simulated or live random adapters.
+public type RandomError = error
+  // No recorded choices or bytes remain, or a negative count was requested.
+  Exhausted = 'Random source is exhausted';
+  // The random source is unavailable.
+  Unavailable = 'Random source is unavailable';
+end error;
+
+// Deterministic replayable random source backed by fixed choice and byte sequences.
+public type SimRandom = record
+  Choices: array of uint64;
+  ChoicePos: int64;
+  Bytes: array of uint8;
+  BytePos: int64;
+  UnavailableFlag: boolean;
+end record;
+
+// Callback interface shared by live and simulated random adapters.
+public type RandomOps = record
+  // Return the next uint64 value or an error.
+  public NextUInt64: function(): result of (uint64, RandomError);
+  // Return Count random bytes or an error.
+  public NextBytes: function(Count: int64): result of (array of uint8, RandomError);
+end record;
+
+// Create a simulated random source that replays RecordedChoices and FixedBytes.
+public function NewRandom(RecordedChoices: array of uint64; FixedBytes: array of uint8): SimRandom;
+ensures (Rng: SimRandom): (RemainingChoices(Rng) = RecordedChoices.Length())
+  and (RemainingBytes(Rng) = FixedBytes.Length());
+begin
+  return SimRandom(
+    Choices := RecordedChoices,
+    ChoicePos := 0,
+    Bytes := FixedBytes,
+    BytePos := 0,
+    UnavailableFlag := false
+  );
+end function;
+
+// Control whether Rng returns RandomError.Unavailable on subsequent calls.
+public procedure SetUnavailable(var Rng: SimRandom; Flag: boolean);
+begin
+  Rng.UnavailableFlag := Flag;
+end procedure;
+
+// Return the number of unconsumed uint64 choices in Rng.
+public function RemainingChoices(Rng: SimRandom): int64;
+ensures (Count: int64): Count >= 0;
+begin
+  return Rng.Choices.Length() - Rng.ChoicePos;
+end function;
+
+// Return the number of unconsumed bytes in Rng.
+public function RemainingBytes(Rng: SimRandom): int64;
+ensures (Count: int64): Count >= 0;
+begin
+  return Rng.Bytes.Length() - Rng.BytePos;
+end function;
+
+// Return the next recorded uint64 value from Rng, or Unavailable or Exhausted.
+public function NextUInt64(var Rng: SimRandom): result of (uint64, RandomError);
+begin
+  if Rng.UnavailableFlag then
+    return Error(RandomError.Unavailable);
+  end if;
+
+  if Rng.ChoicePos >= Rng.Choices.Length() then
+    return Error(RandomError.Exhausted);
+  end if;
+
+  const Value: uint64 := Rng.Choices[Rng.ChoicePos];
+  Rng.ChoicePos := Rng.ChoicePos + 1;
+  return Ok(Value);
+end function;
+
+// Return the next Count bytes from Rng, or Unavailable or Exhausted when unavailable or insufficient.
+public function NextBytes(
+  var Rng: SimRandom;
+  Count: int64
+): result of (array of uint8, RandomError);
+begin
+  if Rng.UnavailableFlag then
+    return Error(RandomError.Unavailable);
+  end if;
+
+  if (Count < 0) or (Count > Rng.Bytes.Length() - Rng.BytePos) then
+    return Error(RandomError.Exhausted);
+  end if;
+
+  var Out: array of uint8 := [];
+  for I: int64 := 0 to Count - 1 do
+    Out := Out + [Rng.Bytes[Rng.BytePos + I]];
+  end for;
+
+  Rng.BytePos := Rng.BytePos + Count;
+  return Ok(Out);
+end function;
+
+// Build a RandomOps adapter backed by Std.Crypto.Random.RandomBytes.
+public function LiveRandomOps(): RandomOps;
+begin
+  return RandomOps(
+    NextUInt64 := function(): result of (uint64, RandomError) begin
+      case CryptoRandom.RandomBytes(8) of
+        when Ok(const Raw: array of uint8):
+          var Value: uint64 := 0;
+          for I: int64 := 0 to 7 do
+            Value := Value or ((cast Raw[I] as uint64) shl cast (I * 8) as uint64);
+          end for;
+
+          return Ok(Value);
+        when Error(_):
+          return Error(RandomError.Unavailable);
+      end case;
+    end function,
+    NextBytes := function(Count: int64): result of (array of uint8, RandomError) begin
+      if Count < 0 then
+        return Error(RandomError.Exhausted);
+      end if;
+
+      case CryptoRandom.RandomBytes(Count) of
+        when Ok(const Raw: array of uint8):
+          return Ok(Raw);
+        when Error(const Cause: CryptoRandom.RandomError):
+          if Cause = CryptoRandom.RandomError.InvalidCount then
+            return Error(RandomError.Exhausted);
+          end if;
+
+          return Error(RandomError.Unavailable);
+      end case;
+    end function
+  );
+end function;
+
+end unit;
+

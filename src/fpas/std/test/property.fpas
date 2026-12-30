@@ -1,0 +1,710 @@
+// [Documentation](../../../../docs/pascal/std/test/property.md)
+
+unit Std.Test.Property;
+
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Test.Property.Choices as Choices;
+uses Std.Test.Property.Process as PropProcess;
+uses Std.Test.Property.Record as PropRecord;
+uses Std.Test.Property.Shrink as Shrink;
+uses Std.Text.Format as Format;
+
+// One bounded random choice recorded for replay and shrinking.
+public type Choice = Choices.Choice;
+
+// Execution, generation, and shrinking limits for a property test run.
+public type Config = Choices.Config;
+
+// Failure produced while reading from or validating a choice source.
+public type ChoiceError = Choices.ChoiceError;
+
+// Live or replay choice stream for one property evaluation.
+public type Source = Choices.Source;
+
+// One deterministic scheduler decision stored alongside a failure recording.
+public type ScheduleDecision = PropRecord.ScheduleDecision;
+
+// Complete replayable snapshot of one failing property case.
+public type Recording = PropRecord.Recording;
+
+// Failure returned while encoding, decoding, or validating a recording JSON document.
+public type RecordError = PropRecord.RecordError;
+
+// Result of replaying one failure recording in a fresh child process.
+public type Confirmation = PropProcess.Confirmation;
+
+// Default maximum UTF-8 byte length for recording JSON documents (256 KiB).
+public const DefaultMaxJsonBytes: int64 := PropRecord.DefaultMaxJsonBytes;
+
+// Outcome returned by a single property test execution.
+public type Verdict = enum
+  // The property held for this generated case.
+  Pass;
+  // A precondition failed; retry without counting toward passed cases.
+  Reject(Reason: string);
+  // The property failed with a stable Label and diagnostic Detail.
+  Fail(Label: string; Detail: string);
+end enum;
+
+// Final status of a property run or replay.
+public type RunStatus = enum
+  // All required cases passed.
+  Passed;
+  // A failing case was found (and shrunk during Run).
+  Failed;
+  // Rejected attempts exceeded MaxRejects or replay could not produce a Pass or Fail.
+  Inconclusive;
+end enum;
+
+// Structured summary returned by Run, Replay, and ReplayWithConfig.
+public type RunReport = record
+  // Overall outcome of the run or replay.
+  public Status: RunStatus;
+  // Name of the property test.
+  public TestName: string;
+  // Root seed used for case seed derivation.
+  public RootSeed: uint64;
+  // Number of passing cases observed.
+  public PassedCases: int64;
+  // Number of rejected attempts observed.
+  public RejectedAttempts: int64;
+  // Zero-based attempt index of the failing case, or -1 if none.
+  public FailingCaseIndex: int64 := -1;
+  // Derived seed of the failing case, or 0 if none.
+  public FailingCaseSeed: uint64 := 0;
+  // Label of the confirmed failure, or empty if none.
+  public FailureLabel: string := '';
+  // Diagnostic detail for the failure or inconclusive outcome.
+  public Detail: string := '';
+  // Original unshrunk failure recording, if a failure occurred.
+  public Original: option of Recording := None;
+  // Reduced failure recording after shrinking, if a failure occurred.
+  public Reduced: option of Recording := None;
+  // Number of shrink candidate evaluations performed.
+  public ShrinkSteps: int64 := 0;
+  // Number of accepted smaller candidates during shrinking.
+  public ShrinkImprovements: int64 := 0;
+  // True when shrinking stopped because MaxShrinkSteps was reached.
+  public ShrinkExhausted: boolean := false;
+  // Choice replay error observed during Replay or ReplayWithConfig.
+  public ReplayFailure: option of ChoiceError := None;
+end record;
+
+// Return the default property configuration.
+public function DefaultConfig(): Config;
+begin
+  return Config();
+end function;
+
+// Derive a stable per-case seed from GeneratorVersion, RootSeed, TestName, and CaseIndex.
+public function DeriveCaseSeed(
+  GeneratorVersion: uint32;
+  RootSeed: uint64;
+  TestName: string;
+  CaseIndex: int64
+): uint64;
+requires CaseIndex >= 0;
+begin
+  return Choices.DeriveCaseSeed(GeneratorVersion, RootSeed, TestName, CaseIndex);
+end function;
+
+// Create a live choice source seeded with SeedValue and constrained by Settings.
+public function NewLiveSource(SeedValue: uint64; Settings: Config): Source;
+requires (Settings.MaxChoices >= 0) and (Settings.MaxDepth >= 0) and (Settings.MaxLength >= 0);
+begin
+  return Choices.NewLive(SeedValue, Settings);
+end function;
+
+// Create a replay choice source backed strictly by SavedChoices and constrained by Settings.
+public function NewReplaySource(SavedChoices: array of Choice; Settings: Config): Source;
+requires (Settings.MaxChoices >= 0) and (Settings.MaxDepth >= 0) and (Settings.MaxLength >= 0);
+begin
+  return Choices.NewReplay(SavedChoices, Settings);
+end function;
+
+// Return a snapshot of choices recorded through Src.
+public function RecordedChoices(Src: Source): array of Choice;
+begin
+  return Choices.RecordedChoices(Src);
+end function;
+
+// Return the number of choices recorded through Src.
+public function ChoiceCount(Src: Source): int64;
+begin
+  return Choices.ChoiceCount(Src);
+end function;
+
+// Draw or replay a uint64 in the inclusive interval [Low, High].
+public function NextUInt64(
+  var Src: Source;
+  Low: uint64;
+  High: uint64
+): result of (uint64, ChoiceError);
+begin
+  return Choices.NextUInt64(var Src, Low, High);
+end function;
+
+// Draw or replay an int64 in the inclusive interval [Low, High].
+public function NextInt64(var Src: Source; Low: int64; High: int64): result of (int64, ChoiceError);
+begin
+  return Choices.NextInt64(var Src, Low, High);
+end function;
+
+// Draw or replay a Boolean choice.
+public function NextBool(var Src: Source): result of (boolean, ChoiceError);
+begin
+  return Choices.NextBool(var Src);
+end function;
+
+// Draw or replay an index in [0, Count - 1].
+public function NextChoiceIndex(var Src: Source; Count: int64): result of (int64, ChoiceError);
+begin
+  return Choices.NextChoiceIndex(var Src, Count);
+end function;
+
+// Draw or replay a byte array with length in [MinLen, MaxLen].
+public function NextBytes(
+  var Src: Source;
+  MinLen: int64;
+  MaxLen: int64
+): result of (array of uint8, ChoiceError);
+begin
+  return Choices.NextBytes(var Src, MinLen, MaxLen);
+end function;
+
+// Draw or replay a valid Unicode scalar value.
+public function NextScalar(var Src: Source): result of (uint32, ChoiceError);
+begin
+  return Choices.NextScalar(var Src);
+end function;
+
+// Draw or replay a valid UTF-8 string with scalar count in [MinScalars, MaxScalars].
+public function NextString(
+  var Src: Source;
+  MinScalars: int64;
+  MaxScalars: int64
+): result of (string, ChoiceError);
+begin
+  return Choices.NextString(var Src, MinScalars, MaxScalars);
+end function;
+
+// Draw or replay a printable ASCII string with length in [MinLen, MaxLen].
+public function NextAsciiString(
+  var Src: Source;
+  MinLen: int64;
+  MaxLen: int64
+): result of (string, ChoiceError);
+begin
+  return Choices.NextAsciiString(var Src, MinLen, MaxLen);
+end function;
+
+// Start a new shrinkable group and return its identifier.
+public function BeginGroup(var Src: Source): int64;
+begin
+  return Choices.BeginGroup(var Src);
+end function;
+
+// Close GroupId if it matches the innermost open group.
+public procedure EndGroup(var Src: Source; GroupId: int64);
+begin
+  Choices.EndGroup(var Src, GroupId);
+end procedure;
+
+// Enter one level of recursive generation depth.
+public function EnterDepth(var Src: Source): result of (boolean, ChoiceError);
+begin
+  return Choices.EnterDepth(var Src);
+end function;
+
+// Leave one level of recursive generation depth.
+public procedure LeaveDepth(var Src: Source);
+begin
+  Choices.LeaveDepth(var Src);
+end procedure;
+
+// Verify that a replay source consumed every saved choice.
+public function FinishReplay(Src: Source): result of (boolean, ChoiceError);
+begin
+  return Choices.FinishReplay(Src);
+end function;
+
+// Generate None or Some(Value) using Gen inside a shrinkable group.
+public function NextOption of T(
+  var Src: Source;
+  Gen: function(var ItemSrc: Source): result of (T, ChoiceError)
+): result of (option of T, ChoiceError);
+begin
+  const Group: int64 := Choices.BeginGroup(var Src);
+  var Outcome: result of (option of T, ChoiceError) := Ok(None);
+
+  case Choices.NextBool(var Src) of
+    when Error(const Err: ChoiceError):
+      Outcome := Error(Err);
+    when Ok(false):
+      Outcome := Ok(None);
+    when Ok(true):
+      case Choices.EnterDepth(var Src) of
+        when Error(const Err: ChoiceError):
+          Outcome := Error(Err);
+        when Ok(_):
+          case Gen(var Src) of
+            when Ok(const Item: T):
+              Outcome := Ok(Some(Item));
+            when Error(const Err: ChoiceError):
+              Outcome := Error(Err);
+          end case;
+
+          Choices.LeaveDepth(var Src);
+      end case;
+  end case;
+
+  Choices.EndGroup(var Src, Group);
+  return Outcome;
+end function;
+
+// Generate an array of T values with length in [MinLen, MaxLen] using Gen.
+// Each element is wrapped in its own shrinkable group.
+public function NextArray of T(
+  var Src: Source;
+  MinLen: int64;
+  MaxLen: int64;
+  Gen: function(var ItemSrc: Source): result of (T, ChoiceError)
+): result of (array of T, ChoiceError);
+begin
+  const Limit: int64 := Choices.MaxLengthLimit(Src);
+  if (MinLen < 0) or (MaxLen < MinLen) then
+    const LowBits: uint64 := if MinLen < 0 then
+      not (cast (not MinLen) as uint64)
+    else
+      cast MinLen as uint64
+    end if;
+    const HighBits: uint64 := if MaxLen < 0 then
+      not (cast (not MaxLen) as uint64)
+    else
+      cast MaxLen as uint64
+    end if;
+    return Error(ChoiceError.InvalidRange(LowBits, HighBits));
+  end if;
+
+  if MinLen > Limit then
+    return Error(ChoiceError.BudgetExceeded(Limit));
+  end if;
+
+  const ClampedMax: int64 := if MaxLen > Limit then
+    Limit
+  else
+    MaxLen
+  end if;
+  const OuterGroup: int64 := Choices.BeginGroup(var Src);
+  var Items: array of T := [];
+  var Failure: option of ChoiceError := None;
+
+  case Choices.EnterDepth(var Src) of
+    when Error(const Err: ChoiceError):
+      Failure := Some(Err);
+    when Ok(_):
+      case Choices.NextUInt64(var Src, cast MinLen as uint64, cast ClampedMax as uint64) of
+        when Error(const Err: ChoiceError):
+          Failure := Some(Err);
+        when Ok(const LenValue: uint64):
+          const Len: int64 := cast LenValue as int64;
+          for Index: int64 := 0 to Len - 1 do
+            const ItemGroup: int64 := Choices.BeginGroup(var Src);
+            case Gen(var Src) of
+              when Ok(const Item: T):
+                if Index = 0 then
+                  Items := array.CreateFilled(Len, Item);
+                else
+                  Items[Index] := Item;
+                end if;
+              when Error(const Err: ChoiceError):
+                Failure := Some(Err);
+            end case;
+
+            Choices.EndGroup(var Src, ItemGroup);
+            if Failure is Some(_) then
+              break;
+            end if;
+          end for;
+      end case;
+
+      Choices.LeaveDepth(var Src);
+  end case;
+
+  Choices.EndGroup(var Src, OuterGroup);
+  case Failure of
+    when Some(const Err: ChoiceError):
+      return Error(Err);
+    when None:
+      return Ok(Items);
+  end case;
+end function;
+
+// Evaluate one shrink candidate with a fresh replay source and verify full consumption.
+function EvaluateCandidate(
+  Candidate: array of Choice;
+  Settings: Config;
+  Check: function(var Src: Source): Verdict
+): Shrink.EvalOutcome;
+begin
+  var ReplaySrc: Source := Choices.NewReplay(Candidate, Settings);
+  const Outcome: Verdict := Check(var ReplaySrc);
+  const FinishRes: result of (boolean, ChoiceError) := Choices.FinishReplay(ReplaySrc);
+  if FinishRes is Error(_) then
+    return Shrink.EvalOutcome.InvalidInput;
+  end if;
+
+  return case Outcome of
+    when Verdict.Pass: Shrink.EvalOutcome.Passed;
+    when Verdict.Reject(_): Shrink.EvalOutcome.Rejected;
+    when Verdict.Fail(const Label: string, const Detail: string): Shrink.EvalOutcome.Failed(
+      Label,
+      Detail
+    );
+  end case;
+end function;
+
+// Execute a property test with deterministic per-case seed derivation and shrinking on failure.
+public function Run(
+  TestName: string;
+  Settings: Config;
+  Check: function(var Src: Source): Verdict
+): RunReport;
+requires (Settings.Cases >= 0) and (Settings.MaxRejects >= 0) and (Settings.MaxChoices >= 0)
+  and (Settings.MaxDepth >= 0) and (Settings.MaxLength >= 0) and (Settings.MaxShrinkSteps >= 0);
+begin
+  var PassedCount: int64 := 0;
+  var RejectedCount: int64 := 0;
+  var AttemptIndex: int64 := 0;
+
+  while PassedCount < Settings.Cases do
+    const CaseSeed: uint64 := Choices.DeriveCaseSeed(
+      Settings.GeneratorVersion,
+      Settings.RootSeed,
+      TestName,
+      AttemptIndex
+    );
+    var CaseSource: Source := Choices.NewLive(CaseSeed, Settings);
+    case Check(var CaseSource) of
+      when Verdict.Pass:
+        PassedCount := PassedCount + 1;
+      when Verdict.Reject(_):
+        RejectedCount := RejectedCount + 1;
+        if RejectedCount > Settings.MaxRejects then
+          return RunReport(
+            Status := RunStatus.Inconclusive,
+            TestName := TestName,
+            RootSeed := Settings.RootSeed,
+            PassedCases := PassedCount,
+            RejectedAttempts := RejectedCount,
+            Detail := 'Exceeded MaxRejects limit of ' +
+              Format.Int64(Settings.MaxRejects, Format.Radix.Decimal)
+          );
+        end if;
+      when Verdict.Fail(const Label: string, const Detail: string):
+        const OriginalChoices: array of Choice := Choices.RecordedChoices(CaseSource);
+        const OriginalRec: Recording := Recording(
+          FormatVersion := PropRecord.FormatVersion,
+          GeneratorId := Settings.GeneratorId,
+          GeneratorVersion := Settings.GeneratorVersion,
+          TestName := TestName,
+          RootSeed := Settings.RootSeed,
+          CaseIndex := AttemptIndex,
+          CaseSeed := CaseSeed,
+          FailureLabel := Label,
+          Choices := OriginalChoices,
+          Schedule := []
+        );
+        const Shrunk: Shrink.ShrinkResult := Shrink.Reduce(
+          OriginalChoices,
+          Label,
+          Detail,
+          Settings.MaxShrinkSteps,
+          function(Candidate: array of Choice): Shrink.EvalOutcome begin
+            return EvaluateCandidate(Candidate, Settings, Check);
+          end function
+        );
+        const ReducedRec: Recording := OriginalRec with
+          Choices := Shrunk.Reduced;
+        end with;
+        return RunReport(
+          Status := RunStatus.Failed,
+          TestName := TestName,
+          RootSeed := Settings.RootSeed,
+          PassedCases := PassedCount,
+          RejectedAttempts := RejectedCount,
+          FailingCaseIndex := AttemptIndex,
+          FailingCaseSeed := CaseSeed,
+          FailureLabel := Label,
+          Detail := Shrunk.Detail,
+          Original := Some(OriginalRec),
+          Reduced := Some(ReducedRec),
+          ShrinkSteps := Shrunk.Steps,
+          ShrinkImprovements := Shrunk.Improvements,
+          ShrinkExhausted := Shrunk.ExhaustedBudget
+        );
+    end case;
+
+    AttemptIndex := AttemptIndex + 1;
+  end while;
+
+  return RunReport(
+    Status := RunStatus.Passed,
+    TestName := TestName,
+    RootSeed := Settings.RootSeed,
+    PassedCases := PassedCount,
+    RejectedAttempts := RejectedCount
+  );
+end function;
+
+// Replay Rec under explicit Settings and report whether it passes, fails, or is inconclusive.
+public function ReplayWithConfig(
+  Rec: Recording;
+  Settings: Config;
+  Check: function(var Src: Source): Verdict
+): RunReport;
+requires (Settings.MaxChoices >= 0) and (Settings.MaxDepth >= 0) and (Settings.MaxLength >= 0);
+begin
+  var ReplaySrc: Source := Choices.NewReplay(Rec.Choices, Settings);
+  const Outcome: Verdict := Check(var ReplaySrc);
+  const FinishFailure: option of ChoiceError := case Choices.FinishReplay(ReplaySrc) of
+    when Ok(_): None;
+    when Error(const Err: ChoiceError): Some(Err);
+  end case;
+
+  case Outcome of
+    when Verdict.Pass:
+      case FinishFailure of
+        when Some(const Err: ChoiceError):
+          return RunReport(
+            Status := RunStatus.Inconclusive,
+            TestName := Rec.TestName,
+            RootSeed := Rec.RootSeed,
+            PassedCases := 0,
+            RejectedAttempts := 0,
+            FailingCaseIndex := Rec.CaseIndex,
+            FailingCaseSeed := Rec.CaseSeed,
+            Detail := 'Replay ended with unconsumed choices',
+            Original := Some(Rec),
+            ReplayFailure := Some(Err)
+          );
+        when None:
+          return RunReport(
+            Status := RunStatus.Passed,
+            TestName := Rec.TestName,
+            RootSeed := Rec.RootSeed,
+            PassedCases := 1,
+            RejectedAttempts := 0
+          );
+      end case;
+    when Verdict.Reject(const Reason: string):
+      return RunReport(
+        Status := RunStatus.Inconclusive,
+        TestName := Rec.TestName,
+        RootSeed := Rec.RootSeed,
+        PassedCases := 0,
+        RejectedAttempts := 1,
+        FailingCaseIndex := Rec.CaseIndex,
+        FailingCaseSeed := Rec.CaseSeed,
+        Detail := Reason,
+        Original := Some(Rec),
+        ReplayFailure := FinishFailure
+      );
+    when Verdict.Fail(const Label: string, const Detail: string):
+      return RunReport(
+        Status := RunStatus.Failed,
+        TestName := Rec.TestName,
+        RootSeed := Rec.RootSeed,
+        PassedCases := 0,
+        RejectedAttempts := 0,
+        FailingCaseIndex := Rec.CaseIndex,
+        FailingCaseSeed := Rec.CaseSeed,
+        FailureLabel := Label,
+        Detail := Detail,
+        Original := Some(Rec),
+        Reduced := Some(Rec),
+        ReplayFailure := FinishFailure
+      );
+  end case;
+end function;
+
+// Replay Rec using default limits enlarged to fit Rec.Choices.
+public function Replay(Rec: Recording; Check: function(var Src: Source): Verdict): RunReport;
+begin
+  const Defaults: Config := DefaultConfig();
+  const MinBudget: int64 := if Rec.Choices.Length() > Defaults.MaxChoices then
+    Rec.Choices.Length()
+  else
+    Defaults.MaxChoices
+  end if;
+  const Settings: Config := Defaults with
+    RootSeed := Rec.RootSeed;
+    GeneratorId := Rec.GeneratorId;
+    GeneratorVersion := Rec.GeneratorVersion;
+    MaxChoices := MinBudget;
+  end with;
+  return ReplayWithConfig(Rec, Settings, Check);
+end function;
+
+// Serialize Rec to compact version-1 JSON with size bound MaxBytes.
+public function ToJson(Rec: Recording; MaxBytes: int64): result of (string, RecordError);
+requires MaxBytes >= 0;
+begin
+  return PropRecord.ToJson(Rec, MaxBytes);
+end function;
+
+// Parse and validate a version-1 JSON recording with size bound MaxBytes.
+public function FromJson(Text: string; MaxBytes: int64): result of (Recording, RecordError);
+requires MaxBytes >= 0;
+begin
+  return PropRecord.FromJson(Text, MaxBytes);
+end function;
+
+// Format a machine-readable result marker line for fresh-process confirmation.
+public function FormatResultMarker(Status: string; Label: string; Detail: string): string;
+begin
+  return PropProcess.FormatResultMarker(Status, Label, Detail);
+end function;
+
+// Replay Rec in a fresh child process with EnvVarName pointing at a scoped temporary JSON file.
+public function ConfirmInFreshProcess(
+  Executable: string;
+  Args: array of string;
+  EnvVarName: string;
+  Rec: Recording;
+  TimeoutMs: uint64
+): Confirmation;
+begin
+  return PropProcess.ConfirmInFreshProcess(Executable, Args, EnvVarName, Rec, TimeoutMs);
+end function;
+
+// Build Std.Test theory cases that replay each saved recording and assert that it passes.
+public function ReplayCases(
+  Prefix: string;
+  Records: array of Recording;
+  Check: escaping function(var Src: Source): Verdict
+): array of Test.TestCase;
+begin
+  var Cases: array of Test.TestCase := [];
+  for Index: int64 := 0 to Records.Length() - 1 do
+    const Saved: Recording := Records[Index];
+    const Title: string := if Prefix = '' then
+      '#' + Format.Int64(Index, Format.Radix.Decimal) + ' ' + Saved.TestName
+    else
+      Prefix + ' #' + Format.Int64(Index, Format.Radix.Decimal) + ' ' + Saved.TestName
+    end if;
+    Cases := Cases + [
+      Test.MakeCase(
+        Title, procedure() begin
+          AssertPassed(Replay(Saved, Check));
+        end procedure
+      )
+    ];
+  end for;
+
+  return Cases;
+end function;
+
+// Format a ChoiceError value for assertion diagnostics.
+function DescribeChoiceError(Err: ChoiceError): string;
+begin
+  return case Err of
+    when ChoiceError.BudgetExceeded(const Limit: int64): 'BudgetExceeded(' + Format.Int64(
+      Limit,
+      Format.Radix.Decimal
+    ) + ')';
+    when ChoiceError.DepthExceeded(const Limit: int64): 'DepthExceeded(' + Format.Int64(
+      Limit,
+      Format.Radix.Decimal
+    ) + ')';
+    when ChoiceError.InvalidRange(const Low: uint64, const High: uint64): 'InvalidRange(' +
+      Format.UInt64(
+      Low,
+      Format.Radix.Decimal
+    ) + ', ' +
+      Format.UInt64(High, Format.Radix.Decimal) + ')';
+    when ChoiceError.Truncated(const Index: int64): 'Truncated(' + Format.Int64(
+      Index,
+      Format.Radix.Decimal
+    ) + ')';
+    when ChoiceError.ExtraChoices(const Consumed: int64, const Total: int64): 'ExtraChoices(' +
+      Format.Int64(
+      Consumed,
+      Format.Radix.Decimal
+    ) + '/' +
+      Format.Int64(Total, Format.Radix.Decimal) + ')';
+    when ChoiceError.IncompatibleChoice(const Index: int64, _, _, _, _, _): 'IncompatibleChoice(' +
+      Format.Int64(
+      Index,
+      Format.Radix.Decimal
+    ) + ')';
+  end case;
+end function;
+
+// Assert that Report finished with RunStatus.Passed, formatting seed, counts, and shrink metadata on failure.
+public procedure AssertPassed(Report: RunReport);
+begin
+  if Report.Status = RunStatus.Passed then
+    return;
+  end if;
+
+  const StatusText: string := case Report.Status of
+    when RunStatus.Passed: 'Passed';
+    when RunStatus.Failed: 'Failed';
+    when RunStatus.Inconclusive: 'Inconclusive';
+  end case;
+
+  var Message: string := 'Property ' + Report.TestName + ' ' + StatusText +
+    ' (rootSeed=' + Format.UInt64(Report.RootSeed, Format.Radix.Decimal) +
+    ', caseIndex=' + Format.Int64(Report.FailingCaseIndex, Format.Radix.Decimal) +
+    ', caseSeed=' + Format.UInt64(Report.FailingCaseSeed, Format.Radix.Decimal) +
+    ', passed=' + Format.Int64(Report.PassedCases, Format.Radix.Decimal) +
+    ', rejected=' + Format.Int64(Report.RejectedAttempts, Format.Radix.Decimal);
+
+  if Report.FailureLabel <> '' then
+    Message := Message + ', label=' + Report.FailureLabel;
+  end if;
+
+  case Report.Original of
+    when Some(const Orig: Recording):
+      Message := Message + ', originalChoices=' +
+        Format.Int64(Orig.Choices.Length(), Format.Radix.Decimal);
+    when None:
+      null;
+  end case;
+
+  case Report.Reduced of
+    when Some(const Red: Recording):
+      Message := Message + ', reducedChoices=' +
+        Format.Int64(Red.Choices.Length(), Format.Radix.Decimal);
+    when None:
+      null;
+  end case;
+
+  if Report.ShrinkSteps > 0 then
+    Message := Message + ', shrinkSteps=' +
+      Format.Int64(Report.ShrinkSteps, Format.Radix.Decimal) +
+      ', shrinkImprovements=' + Format.Int64(Report.ShrinkImprovements, Format.Radix.Decimal);
+    if Report.ShrinkExhausted then
+      Message := Message + ', shrinkExhausted=true';
+    end if;
+  end if;
+
+  case Report.ReplayFailure of
+    when Some(const Err: ChoiceError):
+      Message := Message + ', replayFailure=' + DescribeChoiceError(Err);
+    when None:
+      null;
+  end case;
+
+  Message := Message + ')';
+  if Report.Detail <> '' then
+    Message := Message + ': ' + Report.Detail;
+  end if;
+
+  Assert.Fail(Message);
+end procedure;
+
+end unit;
+

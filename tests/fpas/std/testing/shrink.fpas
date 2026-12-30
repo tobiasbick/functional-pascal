@@ -1,0 +1,302 @@
+// [Documentation](../../../../docs/pascal/std/test/property.md)
+
+unit Tests.Fpas.Std.Testing.Shrink;
+
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Test.Property as Property;
+
+function ChoiceSeqEqual(Left: array of Property.Choice; Right: array of Property.Choice): boolean;
+begin
+  if Left.Length() <> Right.Length() then
+    return false;
+  end if;
+
+  for I: int64 := 0 to Left.Length() - 1 do
+    if (Left[I].Low <> Right[I].Low) or (Left[I].High <> Right[I].High)
+      or (Left[I].Value <> Right[I].Value) or (Left[I].GroupId <> Right[I].GroupId)
+    then
+      return false;
+    end if;
+  end for;
+
+  return true;
+end function;
+
+function SumValues(Items: array of uint64): uint64;
+begin
+  var Total: uint64 := 0;
+  for Item: uint64 in Items do
+    Total := Total + Item;
+  end for;
+
+  return Total;
+end function;
+
+function PairGen(var Src: Property.Source): result of (uint64, Property.ChoiceError);
+begin
+  return Property.NextUInt64(var Src, 0, 50);
+end function;
+
+@Test.Fact
+procedure ShrinkPreservesOriginalAndReducesGroupsAndScalars();
+begin
+  var Settings: Property.Config := Property.DefaultConfig();
+  Settings.RootSeed := 12345;
+  Settings.Cases := 40;
+  Settings.MaxLength := 12;
+  Settings.MaxShrinkSteps := 400;
+
+  const Report: Property.RunReport := Property.Run(
+    'shrink-array-sum',
+    Settings,
+    function(var Src: Property.Source): Property.Verdict begin
+      case Property.NextArray(var Src, 0, 10, PairGen) of
+        when Error(_):
+          return Property.Verdict.Reject('gen-error');
+        when Ok(const Items: array of uint64):
+          if SumValues(Items) >= 40 then
+            return Property.Verdict.Fail('sum-too-large', 'Array sum reached 40');
+          end if;
+
+          return Property.Verdict.Pass;
+      end case;
+    end function
+  );
+
+  Assert.Equal(Property.RunStatus.Failed, Report.Status);
+  Assert.Equal('sum-too-large', Report.FailureLabel);
+  Assert.IsTrue(Report.ShrinkSteps > 0);
+  Assert.IsTrue(Report.ShrinkImprovements >= 0);
+
+  const Orig: Property.Recording := Report.Original.Unwrap();
+  const Reduced: Property.Recording := Report.Reduced.Unwrap();
+  Assert.IsTrue(Reduced.Choices.Length() <= Orig.Choices.Length());
+
+  // Original recording must remain unchanged and still replay to the same failure.
+  const OrigReplay: Property.RunReport := Property.Replay(
+    Orig,
+    function(var Src: Property.Source): Property.Verdict begin
+      case Property.NextArray(var Src, 0, 10, PairGen) of
+        when Error(_):
+          return Property.Verdict.Reject('gen-error');
+        when Ok(const Items: array of uint64):
+          if SumValues(Items) >= 40 then
+            return Property.Verdict.Fail('sum-too-large', 'Array sum reached 40');
+          end if;
+
+          return Property.Verdict.Pass;
+      end case;
+    end function
+  );
+  Assert.Equal(Property.RunStatus.Failed, OrigReplay.Status);
+  Assert.Equal('sum-too-large', OrigReplay.FailureLabel);
+
+  // Reduced recording replays to a smaller array whose sum is exactly 40 (independent
+  // scalar shrinking can stop at a local minimum such as [20, 20] or [40]).
+  var RedSrc: Property.Source := Property.NewReplaySource(Reduced.Choices, Settings);
+  const MinItems: array of uint64 := Property.NextArray(var RedSrc, 0, 10, PairGen).Unwrap();
+  Assert.IsTrue(Property.FinishReplay(RedSrc).IsOk());
+  Assert.Equal(cast 40 as uint64, SumValues(MinItems));
+  Assert.IsTrue((MinItems.Length() >= 1) and (MinItems.Length() <= 2));
+end procedure;
+
+@Test.Fact
+procedure ShrinkTargetsZeroWhenInRangeAndLowOtherwise();
+begin
+  var Settings: Property.Config := Property.DefaultConfig();
+  Settings.RootSeed := 77;
+  Settings.Cases := 30;
+  Settings.MaxShrinkSteps := 200;
+
+  const Report: Property.RunReport := Property.Run(
+    'scalar-target',
+    Settings,
+    function(var Src: Property.Source): Property.Verdict begin
+      case Property.NextUInt64(var Src, 0, 200) of
+        when Error(_):
+          return Property.Verdict.Reject('err');
+        when Ok(const A: uint64):
+          case Property.NextUInt64(var Src, 10, 200) of
+            when Error(_):
+              return Property.Verdict.Reject('err');
+            when Ok(const B: uint64):
+              if B >= 50 then
+                return Property.Verdict.Fail('b-large', 'B >= 50');
+              end if;
+
+              if A > 150 then
+                return Property.Verdict.Fail('a-large', 'A > 150');
+              end if;
+
+              return Property.Verdict.Pass;
+          end case;
+      end case;
+    end function
+  );
+
+  Assert.Equal(Property.RunStatus.Failed, Report.Status);
+  const Reduced: Property.Recording := Report.Reduced.Unwrap();
+  var RedSrc: Property.Source := Property.NewReplaySource(Reduced.Choices, Settings);
+  const MinA: uint64 := Property.NextUInt64(var RedSrc, 0, 200).Unwrap();
+  const MinB: uint64 := Property.NextUInt64(var RedSrc, 10, 200).Unwrap();
+  Assert.IsTrue(Property.FinishReplay(RedSrc).IsOk());
+
+  if Report.FailureLabel = 'b-large' then
+    Assert.Equal(cast 0 as uint64, MinA);
+    Assert.Equal(cast 50 as uint64, MinB);
+  else
+    Assert.Equal('a-large', Report.FailureLabel);
+    Assert.Equal(cast 151 as uint64, MinA);
+    Assert.Equal(cast 10 as uint64, MinB);
+  end if;
+end procedure;
+
+@Test.Fact
+procedure ShrinkRechecksPreconditionsAndNeverDriftsFailureLabel();
+begin
+  var Settings: Property.Config := Property.DefaultConfig();
+  Settings.RootSeed := 9;
+  Settings.Cases := 50;
+  Settings.MaxShrinkSteps := 200;
+
+  // Property rejects X < 20, fails with 'other-label' when X is in [20, 40],
+  // and fails with 'target-label' when X >= 80.
+  const Report: Property.RunReport := Property.Run(
+    'label-lock',
+    Settings,
+    function(var Src: Property.Source): Property.Verdict begin
+      case Property.NextUInt64(var Src, 0, 120) of
+        when Error(_):
+          return Property.Verdict.Reject('gen');
+        when Ok(const X: uint64):
+          if X < 20 then
+            return Property.Verdict.Reject('too-small');
+          end if;
+
+          if (X >= 20) and (X <= 40) then
+            return Property.Verdict.Fail('other-label', 'Different failure');
+          end if;
+
+          if X >= 80 then
+            return Property.Verdict.Fail('target-label', 'Expected failure');
+          end if;
+
+          return Property.Verdict.Pass;
+      end case;
+    end function
+  );
+
+  Assert.Equal(Property.RunStatus.Failed, Report.Status);
+  const Reduced: Property.Recording := Report.Reduced.Unwrap();
+  var RedSrc: Property.Source := Property.NewReplaySource(Reduced.Choices, Settings);
+  const Val: uint64 := Property.NextUInt64(var RedSrc, 0, 120).Unwrap();
+  Assert.IsTrue(Property.FinishReplay(RedSrc).IsOk());
+
+  if Report.FailureLabel = 'target-label' then
+    Assert.Equal(cast 80 as uint64, Val);
+  else
+    Assert.Equal('other-label', Report.FailureLabel);
+    Assert.Equal(cast 20 as uint64, Val);
+  end if;
+end procedure;
+
+@Test.Fact
+procedure ShrinkStopsAtMaxShrinkStepsBudgetAndKeepsBestConfirmed();
+begin
+  var Settings: Property.Config := Property.DefaultConfig();
+  Settings.RootSeed := 4242;
+  Settings.Cases := 30;
+  Settings.MaxLength := 16;
+  Settings.MaxShrinkSteps := 2;
+
+  const Report: Property.RunReport := Property.Run(
+    'budget-stop',
+    Settings,
+    function(var Src: Property.Source): Property.Verdict begin
+      case Property.NextArray(var Src, 4, 16, PairGen) of
+        when Error(_):
+          return Property.Verdict.Reject('gen');
+        when Ok(const Items: array of uint64):
+          if SumValues(Items) >= 30 then
+            return Property.Verdict.Fail('sum-ge-30', 'Sum too large');
+          end if;
+
+          return Property.Verdict.Pass;
+      end case;
+    end function
+  );
+
+  Assert.Equal(Property.RunStatus.Failed, Report.Status);
+  Assert.IsTrue(Report.ShrinkSteps <= 2);
+  Assert.IsTrue(Report.ShrinkExhausted);
+
+  const Orig: Property.Recording := Report.Original.Unwrap();
+  const Reduced: Property.Recording := Report.Reduced.Unwrap();
+  Assert.IsTrue(Reduced.Choices.Length() <= Orig.Choices.Length());
+
+  // The retained recording must still confirm the exact same failure label.
+  const ReplayReport: Property.RunReport := Property.ReplayWithConfig(
+    Reduced,
+    Settings,
+    function(var Src: Property.Source): Property.Verdict begin
+      case Property.NextArray(var Src, 4, 16, PairGen) of
+        when Error(_):
+          return Property.Verdict.Reject('gen');
+        when Ok(const Items: array of uint64):
+          if SumValues(Items) >= 30 then
+            return Property.Verdict.Fail('sum-ge-30', 'Sum too large');
+          end if;
+
+          return Property.Verdict.Pass;
+      end case;
+    end function
+  );
+  Assert.Equal(Property.RunStatus.Failed, ReplayReport.Status);
+  Assert.Equal('sum-ge-30', ReplayReport.FailureLabel);
+end procedure;
+
+@Test.Fact
+procedure ShrinkDoesNotMutateSuppliedRecordingSnapshot();
+begin
+  const OriginalChoices: array of Property.Choice := [
+    Property.Choice(Low := 0, High := 100, Value := 95, GroupId := 0),
+    Property.Choice(Low := 0, High := 100, Value := 80, GroupId := 1)
+  ];
+  const Snapshot: array of Property.Choice := OriginalChoices;
+
+  var Settings: Property.Config := Property.DefaultConfig();
+  Settings.MaxShrinkSteps := 50;
+  const OrigRec: Property.Recording := Property.Recording(
+    FormatVersion := 1,
+    GeneratorId := 'fpas.property',
+    GeneratorVersion := 1,
+    TestName := 'snapshot-check',
+    RootSeed := 1,
+    CaseIndex := 0,
+    CaseSeed := 2,
+    FailureLabel := 'too-high',
+    Choices := OriginalChoices,
+    Schedule := []
+  );
+
+  // Confirm running Replay leaves choices untouched.
+  const Rep: Property.RunReport := Property.ReplayWithConfig(
+    OrigRec,
+    Settings,
+    function(var Src: Property.Source): Property.Verdict begin
+      const A: uint64 := Property.NextUInt64(var Src, 0, 100).Unwrap();
+      const B: uint64 := Property.NextUInt64(var Src, 0, 100).Unwrap();
+      if A + B >= 100 then
+        return Property.Verdict.Fail('too-high', 'A + B >= 100');
+      end if;
+
+      return Property.Verdict.Pass;
+    end function
+  );
+  Assert.Equal(Property.RunStatus.Failed, Rep.Status);
+  Assert.IsTrue(ChoiceSeqEqual(Snapshot, OrigRec.Choices));
+end procedure;
+
+end unit;
+

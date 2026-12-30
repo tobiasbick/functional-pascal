@@ -170,6 +170,8 @@ Build and run the [standard library examples](../../../examples/std/README.md). 
 | [Std.Test.Assert](test/assert.md) | Typed assertions and structured failures |
 | [Std.Test.Gui](ui/gui/testing.md) | Step through a view with or without a window and inspect messages and layout |
 | [Std.Test.Gui.Window](ui/gui/testing.md#os-window-tests) | Check OS input, focus and window events |
+| [Std.Test.Property](test/property.md) | Run deterministic property-based tests with shrinking, JSON replay, and child confirmation |
+| [Std.Test.Simulation](test/simulation.md) | Model virtual clocks, randomness, files, paired networks, and cooperative scheduling |
 | [Std.Test.Terminal](../program-structure/cli/terminal-testing.md) | Drive a child in a pseudoterminal and assert its screen |
 | [Std.Text.Builder](text/builder.md) | Incremental string assembly |
 | [Std.Text.Format](text/format.md) | Format indexed messages, integers, binary floats, and decimal values |

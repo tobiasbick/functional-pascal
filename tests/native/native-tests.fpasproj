@@ -23,6 +23,7 @@
     "Tests.Native.Profile",
     "Tests.Native.Runtime",
     "Tests.Native.System",
+    "Tests.Native.Testing",
     "Tests.Native.Text",
     "Tests.Native.Toolchain",
     "Tests.Native.Units",

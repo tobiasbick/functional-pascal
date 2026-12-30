@@ -38,6 +38,7 @@
     "tests/fpas/std/physics-tests.fpasproj",
     "tests/fpas/std/process-tests.fpasproj",
     "tests/fpas/std/signal-tests.fpasproj",
+    "tests/fpas/std/testing-tests.fpasproj",
     "tests/fpas/std/text-tests.fpasproj",
     "tests/fpas/std/time-tests.fpasproj",
     "tests/fpas/std/units-tests.fpasproj",
@@ -113,6 +114,7 @@
     "benchmarks/std/io/io.fpasproj",
     "benchmarks/std/io/lines.fpasproj",
     "benchmarks/std/system/system.fpasproj",
+    "benchmarks/std/testing/testing.fpasproj",
     "benchmarks/std/ui/gui/gui.fpasproj",
     "benchmarks/runner/benchmarks.fpasproj"
   ]

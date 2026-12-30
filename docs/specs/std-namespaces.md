@@ -173,6 +173,8 @@ The public catalogue is the `exports` list in
 | `Std.Test.Assert` | Typed assertions and structured failures |
 | `Std.Test.Gui` | Step through a view with direct CUI input and capture each layout, with or without a window |
 | `Std.Test.Gui.Window` | Check OS input and window events in a separate process |
+| [`Std.Test.Property`](../pascal/std/test/property.md) | Deterministic property-based testing, shrinking, versioned JSON replay, and fresh-process confirmation |
+| [`Std.Test.Simulation`](../pascal/std/test/simulation.md) | Deterministic virtual clocks, randomness, files, paired network links, and cooperative scheduling |
 | `Std.Test.Terminal` | Pseudoterminal input and screen assertions |
 | `Std.Text.Builder` | Assemble a string in parts |
 | `Std.Text.Format` | Format indexed messages, integers, binary floats, and decimal values |
@@ -301,6 +303,8 @@ Only that project can import units that are missing from its `exports` list.
 | `Std.Signal.Model`, `Std.Signal.Analysis`, `Std.Signal.Fir`, `Std.Signal.Delay`, `Std.Signal.Biquad` | `Std.Signal` |
 | `Std.Test.Gui.Inspection` | `Std.Test.Gui` |
 | `Std.Test.Gui.Desktop`, `Std.Test.Gui.Platform` | `Std.Test.Gui.Window` |
+| `Std.Test.Property.Choices`, `Std.Test.Property.Process`, `Std.Test.Property.Record`, `Std.Test.Property.Shrink` | `Std.Test.Property` |
+| `Std.Test.Simulation.Clock`, `Std.Test.Simulation.Files`, `Std.Test.Simulation.Network`, `Std.Test.Simulation.Random`, `Std.Test.Simulation.Scheduler` | `Std.Test.Simulation` |
 | `Std.Test.Terminal.Ansi`, `Std.Test.Terminal.Input`, `Std.Test.Terminal.Screen`, `Std.Test.Terminal.Style` | `Std.Test.Terminal` |
 | `Std.Text.Format.Integers`, `Std.Text.Format.Real`, `Std.Text.Format.Scale` | `Std.Text.Format` |
 | `Std.Text.Json.Model`, `Std.Text.Json.Reader`, `Std.Text.Json.Tokens` | `Std.Text.Json` |

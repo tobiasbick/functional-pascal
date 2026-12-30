@@ -1,0 +1,187 @@
+// [Documentation](../../../../docs/pascal/std/test/property.md)
+
+unit Tests.Fpas.Std.Testing.Replay;
+
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Test.Property as Property;
+
+const MaxU64: uint64 := $FFFFFFFFFFFFFFFF;
+
+function MakeSampleRecording(): Property.Recording;
+begin
+  return Property.Recording(
+    FormatVersion := 1,
+    GeneratorId := 'fpas.property',
+    GeneratorVersion := 2,
+    TestName := 'round-trip-sample',
+    RootSeed := $DEADBEEFCAFEBABE,
+    CaseIndex := 7,
+    CaseSeed := MaxU64,
+    FailureLabel := 'invariant-broken',
+    Choices := [
+      Property.Choice(Low := 0, High := MaxU64, Value := MaxU64 - 1, GroupId := 0),
+      Property.Choice(Low := 10, High := 20, Value := 15, GroupId := -1)
+    ],
+    Schedule := [
+      Property.ScheduleDecision(
+        Step := 0,
+        MonotonicNs := 12345678901234567890,
+        CandidateIds := [0, 1, 2],
+        ChosenId := 2,
+        Reason := 'chooser'
+      )
+    ]
+  );
+end function;
+
+@Test.Fact
+procedure RecordingJsonRoundTripsFull64BitValuesAndSchedule();
+begin
+  const Original: Property.Recording := MakeSampleRecording();
+  const Encoded: string := Property.ToJson(Original, Property.DefaultMaxJsonBytes).Unwrap();
+  const Decoded: Property.Recording := Property.FromJson(
+    Encoded,
+    Property.DefaultMaxJsonBytes
+  ).Unwrap();
+
+  Assert.Equal(Original.FormatVersion, Decoded.FormatVersion);
+  Assert.Equal(Original.GeneratorId, Decoded.GeneratorId);
+  Assert.Equal(Original.GeneratorVersion, Decoded.GeneratorVersion);
+  Assert.Equal(Original.TestName, Decoded.TestName);
+  Assert.Equal(Original.RootSeed, Decoded.RootSeed);
+  Assert.Equal(Original.CaseIndex, Decoded.CaseIndex);
+  Assert.Equal(Original.CaseSeed, Decoded.CaseSeed);
+  Assert.Equal(Original.FailureLabel, Decoded.FailureLabel);
+  Assert.Equal(Original.Choices.Length(), Decoded.Choices.Length());
+  Assert.Equal(Original.Choices[0].Low, Decoded.Choices[0].Low);
+  Assert.Equal(Original.Choices[0].High, Decoded.Choices[0].High);
+  Assert.Equal(Original.Choices[0].Value, Decoded.Choices[0].Value);
+  Assert.Equal(Original.Choices[0].GroupId, Decoded.Choices[0].GroupId);
+  Assert.Equal(Original.Choices[1].Value, Decoded.Choices[1].Value);
+  Assert.Equal(1, Decoded.Schedule.Length());
+  Assert.Equal(Original.Schedule[0].Step, Decoded.Schedule[0].Step);
+  Assert.Equal(Original.Schedule[0].MonotonicNs, Decoded.Schedule[0].MonotonicNs);
+  Assert.Equal(Original.Schedule[0].CandidateIds, Decoded.Schedule[0].CandidateIds);
+  Assert.Equal(Original.Schedule[0].ChosenId, Decoded.Schedule[0].ChosenId);
+  Assert.Equal(Original.Schedule[0].Reason, Decoded.Schedule[0].Reason);
+end procedure;
+
+@Test.Fact
+procedure RecordingJsonRejectsVersionSizeMalformedMissingAndOutOfRange();
+begin
+  const Sample: Property.Recording := MakeSampleRecording();
+
+  // Size limit enforcement on encode and decode.
+  case Property.ToJson(Sample, 16) of
+    when Error(Property.RecordError.TooLarge(_, const Limit: int64)):
+      Assert.Equal(16, Limit);
+    when Error(_), Ok(_):
+      Assert.Fail('Expected TooLarge from ToJson');
+  end case;
+
+  const ValidJson: string := Property.ToJson(Sample, Property.DefaultMaxJsonBytes).Unwrap();
+  case Property.FromJson(ValidJson, 16) of
+    when Error(Property.RecordError.TooLarge(_, const Limit: int64)):
+      Assert.Equal(16, Limit);
+    when Error(_), Ok(_):
+      Assert.Fail('Expected TooLarge from FromJson');
+  end case;
+
+  // Malformed JSON.
+  case Property.FromJson('{not json', Property.DefaultMaxJsonBytes) of
+    when Error(Property.RecordError.InvalidJson(_)):
+      null;
+    when Error(_), Ok(_):
+      Assert.Fail('Expected InvalidJson');
+  end case;
+
+  // Incompatible formatVersion.
+  const BadVersion: string := '{"formatVersion":99,"generatorId":"fpas.property","generatorVersion":1,"testName":"t","rootSeed":"1","caseIndex":0,"caseSeed":"2","failureLabel":"l","choices":[],"schedule":[]}';
+  case Property.FromJson(BadVersion, Property.DefaultMaxJsonBytes) of
+    when Error(Property.RecordError.UnsupportedVersion(const Found: uint32, const Expected: uint32)):
+      Assert.Equal(cast 99 as uint32, Found);
+      Assert.Equal(cast 1 as uint32, Expected);
+    when Error(_), Ok(_):
+      Assert.Fail('Expected UnsupportedVersion');
+  end case;
+
+  // Missing required field.
+  const MissingField: string := '{"formatVersion":1,"generatorId":"fpas.property","generatorVersion":1,"rootSeed":"1","caseIndex":0,"caseSeed":"2","failureLabel":"l","choices":[]}';
+  case Property.FromJson(MissingField, Property.DefaultMaxJsonBytes) of
+    when Error(Property.RecordError.MissingField(const Name: string)):
+      Assert.Equal('testName', Name);
+    when Error(_), Ok(_):
+      Assert.Fail('Expected MissingField(testName)');
+  end case;
+
+  // Out-of-range choice value (Value > High).
+  const HighValue: string := '{"formatVersion":1,"generatorId":"fpas.property","generatorVersion":1,"testName":"t","rootSeed":"1","caseIndex":0,"caseSeed":"2","failureLabel":"l","choices":[{"low":"5","high":"10","value":"11","groupId":-1}],"schedule":[]}';
+  case Property.FromJson(HighValue, Property.DefaultMaxJsonBytes) of
+    when Error(Property.RecordError.InvalidChoice(const Index: int64, _)):
+      Assert.Equal(0, Index);
+    when Error(_), Ok(_):
+      Assert.Fail('Expected InvalidChoice for Value > High');
+  end case;
+
+  // Out-of-range choice value (Value < Low).
+  const LowValue: string := '{"formatVersion":1,"generatorId":"fpas.property","generatorVersion":1,"testName":"t","rootSeed":"1","caseIndex":0,"caseSeed":"2","failureLabel":"l","choices":[{"low":"5","high":"10","value":"4","groupId":-1}],"schedule":[]}';
+  case Property.FromJson(LowValue, Property.DefaultMaxJsonBytes) of
+    when Error(Property.RecordError.InvalidChoice(const Index: int64, _)):
+      Assert.Equal(0, Index);
+    when Error(_), Ok(_):
+      Assert.Fail('Expected InvalidChoice for Value < Low');
+  end case;
+end procedure;
+
+function CheckPositiveSum(var Src: Property.Source): Property.Verdict;
+begin
+  case Property.NextUInt64(var Src, 0, 100) of
+    when Error(_):
+      return Property.Verdict.Fail('gen-a', 'Failed reading A');
+    when Ok(const A: uint64):
+      case Property.NextUInt64(var Src, 0, 100) of
+        when Error(_):
+          return Property.Verdict.Fail('gen-b', 'Failed reading B');
+        when Ok(const B: uint64):
+          if A + B <= 200 then
+            return Property.Verdict.Pass;
+          end if;
+
+          return Property.Verdict.Fail('overflow', 'Sum exceeded bound');
+      end case;
+  end case;
+end function;
+
+@Test.Theory
+function ReplayCasesExecuteThroughTheory(): array of Test.TestCase;
+begin
+  const Recs: array of Property.Recording := [
+    Property.Recording(
+      TestName := 'case-zero',
+      Choices := [
+        Property.Choice(Low := 0, High := 100, Value := 0, GroupId := -1),
+        Property.Choice(Low := 0, High := 100, Value := 0, GroupId := -1)
+      ]
+    ),
+    Property.Recording(
+      TestName := 'case-max',
+      Choices := [
+        Property.Choice(Low := 0, High := 100, Value := 100, GroupId := -1),
+        Property.Choice(Low := 0, High := 100, Value := 100, GroupId := -1)
+      ]
+    )
+  ];
+  return Property.ReplayCases('saved', Recs, CheckPositiveSum);
+end function;
+
+@Test.Fact
+procedure FormatResultMarkerEscapesBackslashPipeLfAndCr();
+begin
+  const Detail: string := 'a\b|c' + #10 + 'd' + #13 + 'e';
+  const Line: string := Property.FormatResultMarker('fail', 'lbl|1\2', Detail);
+  Assert.Equal('FPAS_PROPERTY_RESULT=fail|lbl\|1\\2|a\\b\|c\nd\re', Line);
+end procedure;
+
+end unit;
+

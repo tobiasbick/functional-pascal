@@ -1,0 +1,301 @@
+// [Documentation](../../../../../docs/pascal/std/test/property.md)
+
+unit Std.Test.Property.Process;
+
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.File as File;
+uses Std.Io.Fs.Path as Path;
+uses Std.Io.Fs.Temp as Temp;
+uses Std.Process.Child as Child;
+uses Std.Test.Property.Record as Record;
+uses Std.Text.Builder as Builder;
+uses Std.Text.Strings as Strings;
+uses Std.Text.Utf8 as Utf8;
+
+const MarkerPrefix: string := 'FPAS_PROPERTY_RESULT=';
+
+// Result of replaying one failure recording in a fresh child process.
+public type Confirmation = enum
+  // The child emitted a fail marker with the exact expected FailureLabel.
+  Confirmed(FailureLabel: string; Detail: string);
+  // The child emitted a valid marker that did not match the expected failure label.
+  Inconsistent(ObservedStatus: string; ObservedLabel: string; Original: Record.Recording);
+  // The child failed to run, timed out, or exited without a valid result marker.
+  RuntimeFault(ExitCode: int64; Diagnostic: string; Original: Record.Recording);
+end enum;
+
+type ParsedMarker = record
+  public Status: string;
+  public Label: string;
+  public Detail: string;
+end record;
+
+// Escape backslashes, pipes, CR, and LF so result markers stay single-line and unambiguous.
+function EscapeField(Text: string): string;
+begin
+  const Bytes: array of uint8 := Text.ToUtf8Bytes();
+  var Output: Builder.Buffer := Builder.Empty();
+  var Start: int64 := 0;
+
+  for Index: int64 := 0 to Bytes.Length() - 1 do
+    const Code: uint8 := Bytes[Index];
+    if (Code <> 92) and (Code <> 124) and (Code <> 10) and (Code <> 13) then
+      continue;
+    end if;
+
+    if Index > Start then
+      Builder.Append(var Output, Utf8.DecodeSlice(Bytes, Start, Index - Start).Unwrap());
+    end if;
+
+    if Code = 92 then
+      Builder.Append(var Output, '\\');
+    elsif Code = 124 then
+      Builder.Append(var Output, '\|');
+    elsif Code = 10 then
+      Builder.Append(var Output, '\n');
+    else
+      Builder.Append(var Output, '\r');
+    end if;
+
+    Start := Index + 1;
+  end for;
+
+  if Start = 0 then
+    return Text;
+  end if;
+
+  if Start < Bytes.Length() then
+    Builder.Append(var Output, Utf8.DecodeSlice(Bytes, Start, Bytes.Length() - Start).Unwrap());
+  end if;
+
+  return Builder.Finish(Output);
+end function;
+
+// Format a machine-readable result marker line for fresh-process confirmation.
+public function FormatResultMarker(Status: string; Label: string; Detail: string): string;
+ensures (Line: string): Strings.StartsWith(Line, 'FPAS_PROPERTY_RESULT=');
+begin
+  return MarkerPrefix + EscapeField(Status) + '|' + EscapeField(Label) + '|' +
+    EscapeField(Detail);
+end function;
+
+// Split and unescape one result marker line after its prefix.
+function ParseMarkerLine(Line: string): option of ParsedMarker;
+begin
+  if not Strings.StartsWith(Line, MarkerPrefix) then
+    return None;
+  end if;
+
+  const Raw: array of uint8 := Strings.Slice(
+    Line,
+    MarkerPrefix.Length(),
+    Line.Length() - MarkerPrefix.Length()
+  ).ToUtf8Bytes();
+  var Parts: array of string := [];
+  var Current: Builder.Buffer := Builder.Empty();
+  var Index: int64 := 0;
+
+  while Index < Raw.Length() do
+    const Code: uint8 := Raw[Index];
+    if Code = 92 then
+      if Index + 1 >= Raw.Length() then
+        return None;
+      end if;
+
+      const Escaped: uint8 := Raw[Index + 1];
+      if Escaped = 92 then
+        Builder.Append(var Current, '\');
+      elsif Escaped = 124 then
+        Builder.Append(var Current, '|');
+      elsif Escaped = 110 then
+        Builder.Append(var Current, #10);
+      elsif Escaped = 114 then
+        Builder.Append(var Current, #13);
+      else
+        return None;
+      end if;
+
+      Index := Index + 2;
+    elsif Code = 124 then
+      Parts := Parts + [Builder.Finish(Current)];
+      Current := Builder.Empty();
+      Index := Index + 1;
+    else
+      var RunEnd: int64 := Index + 1;
+      while (RunEnd < Raw.Length()) and (Raw[RunEnd] <> 92) and (Raw[RunEnd] <> 124) do
+        RunEnd := RunEnd + 1;
+      end while;
+
+      case Utf8.DecodeSlice(Raw, Index, RunEnd - Index) of
+        when Ok(const Chunk: string):
+          Builder.Append(var Current, Chunk);
+        when Error(_):
+          return None;
+      end case;
+
+      Index := RunEnd;
+    end if;
+  end while;
+
+  Parts := Parts + [Builder.Finish(Current)];
+  if Parts.Length() <> 3 then
+    return None;
+  end if;
+
+  return Some(ParsedMarker(Status := Parts[0], Label := Parts[1], Detail := Parts[2]));
+end function;
+
+// Return the last valid result marker line found in Text, stripping trailing CR characters.
+function FindLastMarker(Text: string): option of ParsedMarker;
+begin
+  var Found: option of ParsedMarker := None;
+  var Remaining: string := Text;
+  while true do
+    var Line: string := Remaining;
+    var HasMore: boolean := false;
+    case Strings.SplitOnce(Remaining, #10) of
+      when Some(const Parts: Strings.SplitResult):
+        Line := Parts.Before;
+        Remaining := Parts.After;
+        HasMore := true;
+      when None:
+        null;
+    end case;
+
+    if Strings.EndsWith(Line, #13) then
+      Line := Strings.Slice(Line, 0, Line.Length() - 1);
+    end if;
+
+    case ParseMarkerLine(Line) of
+      when Some(const Marker: ParsedMarker):
+        Found := Some(Marker);
+      when None:
+        null;
+    end case;
+
+    if not HasMore then
+      break;
+    end if;
+  end while;
+
+  return Found;
+end function;
+
+// Decode UTF-8 bytes into text, returning an empty string on invalid sequences.
+function DecodeTextOrEmpty(Data: array of uint8): string;
+begin
+  case Utf8.Decode(Data) of
+    when Ok(const Text: string):
+      return Text;
+    when Error(_):
+      return '';
+  end case;
+end function;
+
+// Format a RecordError for RuntimeFault diagnostics.
+function DescribeRecordError(Err: Record.RecordError): string;
+begin
+  return case Err of
+    when Record.RecordError.TooLarge(_, _): 'Recording JSON exceeds maximum allowed size';
+    when Record.RecordError.InvalidJson(const Message: string): 'Invalid recording JSON: ' +
+      Message;
+    when Record.RecordError.UnsupportedVersion(_, _): 'Unsupported recording format version';
+    when Record.RecordError.MissingField(const Name: string): 'Missing recording field: ' + Name;
+    when Record.RecordError.InvalidField(const Name: string, const Message: string): 'Invalid recording field ' +
+      Name + ': ' + Message;
+    when Record.RecordError.InvalidChoice(_, const Message: string): 'Invalid recording choice: ' +
+      Message;
+    when Record.RecordError.WriteFailed(const Message: string): 'Failed to serialize recording: ' +
+      Message;
+  end case;
+end function;
+
+// Write JsonText into a scoped temporary directory and execute the child process with EnvVarName set.
+function ExecuteInTempDir(
+  Executable: string;
+  Args: array of string;
+  EnvVarName: string;
+  JsonText: string;
+  TimeoutMs: uint64
+): result of (Child.RunOutput, Fs.IoError);
+begin
+  using const ScopedDir: Temp.Entry := try Temp.CreateDirectory('', 'fpas-prop-');
+  const DirPath: string := try Temp.Path(ScopedDir);
+  const FilePath: string := Path.Join(DirPath, 'recording.json', Path.NativeStyle());
+  discard try File.WriteText(FilePath, JsonText);
+
+  var Env: dict of string to string := [:];
+  Env[EnvVarName] := FilePath;
+  const Options: Child.StartOptions := Child.StartOptions(Environment := Env);
+  const Limits: Child.RunLimits := Child.RunLimits(TimeoutMs := TimeoutMs);
+  return Child.RunWithOptions(Executable, Args, Options, Limits);
+end function;
+
+// Serialize Rec to a scoped temporary file, spawn Executable with Args and EnvVarName pointing at
+// that file, and check whether the child emits a matching FPAS_PROPERTY_RESULT marker.
+public function ConfirmInFreshProcess(
+  Executable: string;
+  Args: array of string;
+  EnvVarName: string;
+  Rec: Record.Recording;
+  TimeoutMs: uint64
+): Confirmation;
+begin
+  if Executable = '' then
+    return Confirmation.RuntimeFault(-1, 'Executable path must not be empty', Rec);
+  end if;
+
+  if EnvVarName = '' then
+    return Confirmation.RuntimeFault(-1, 'Environment variable name must not be empty', Rec);
+  end if;
+
+  var JsonText: string := '';
+  case Record.ToJson(Rec, Record.DefaultMaxJsonBytes) of
+    when Ok(const Encoded: string):
+      JsonText := Encoded;
+    when Error(const Err: Record.RecordError):
+      return Confirmation.RuntimeFault(-1, DescribeRecordError(Err), Rec);
+  end case;
+
+  var Output: Child.RunOutput := Child.RunOutput(
+    Status := Child.ExitStatus.Exited(-1),
+    Stdout := [],
+    Stderr := []
+  );
+  case ExecuteInTempDir(Executable, Args, EnvVarName, JsonText, TimeoutMs) of
+    when Ok(const Completed: Child.RunOutput):
+      Output := Completed;
+    when Error(const Err: Fs.IoError):
+      return Confirmation.RuntimeFault(-1, 'Child process failed: ' + Fs.ErrorName(Err), Rec);
+  end case;
+
+  const StdoutText: string := DecodeTextOrEmpty(Output.Stdout);
+  const StderrText: string := DecodeTextOrEmpty(Output.Stderr);
+  const Marker: option of ParsedMarker := case FindLastMarker(StdoutText) of
+    when Some(const Found: ParsedMarker): Some(Found);
+    when None: FindLastMarker(StderrText);
+  end case;
+
+  case Marker of
+    when Some(const Parsed: ParsedMarker):
+      if (Parsed.Status = 'fail') and (Parsed.Label = Rec.FailureLabel) then
+        return Confirmation.Confirmed(Rec.FailureLabel, Parsed.Detail);
+      end if;
+
+      return Confirmation.Inconsistent(Parsed.Status, Parsed.Label, Rec);
+    when None:
+      const ExitCode: int64 := case Output.Status of
+        when Child.ExitStatus.Exited(const Code: int64): Code;
+        when Child.ExitStatus.Signaled(const Number: uint64): - (cast Number as int64);
+      end case;
+      const Diagnostic: string := if StderrText <> '' then
+        StderrText
+      else
+        'Child exited without a valid FPAS_PROPERTY_RESULT marker'
+      end if;
+      return Confirmation.RuntimeFault(ExitCode, Diagnostic, Rec);
+  end case;
+end function;
+
+end unit;
+

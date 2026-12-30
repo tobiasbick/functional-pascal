@@ -1,0 +1,447 @@
+// [Documentation](../../../../docs/pascal/std/test/property.md)
+
+unit Tests.Fpas.Std.Testing.Property;
+
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Test.Property as Property;
+uses Std.Text.Utf8 as Utf8;
+
+const MaxU64: uint64 := $FFFFFFFFFFFFFFFF;
+const MinI64: int64 := -9223372036854775807 - 1;
+const MaxI64: int64 := 9223372036854775807;
+
+type SampleRecord = record
+  public Id: uint64;
+  public Flag: boolean;
+  public Tag: string;
+end record;
+
+type SampleOp = enum
+  Push(Value: int64);
+  Pop;
+  Clear;
+end enum;
+
+function SmallIntGen(var Src: Property.Source): result of (int64, Property.ChoiceError);
+begin
+  return Property.NextInt64(var Src, -50, 50);
+end function;
+
+function NextSampleRecord(var Src: Property.Source): result of (SampleRecord, Property.ChoiceError);
+begin
+  const Group: int64 := Property.BeginGroup(var Src);
+  var Outcome: result of (SampleRecord, Property.ChoiceError) := Ok(
+    SampleRecord(Id := 0, Flag := false, Tag := '')
+  );
+
+  case Property.NextUInt64(var Src, 0, 1000) of
+    when Error(const Err: Property.ChoiceError):
+      Outcome := Error(Err);
+    when Ok(const IdVal: uint64):
+      case Property.NextBool(var Src) of
+        when Error(const Err: Property.ChoiceError):
+          Outcome := Error(Err);
+        when Ok(const FlagVal: boolean):
+          case Property.NextAsciiString(var Src, 0, 8) of
+            when Error(const Err: Property.ChoiceError):
+              Outcome := Error(Err);
+            when Ok(const TagVal: string):
+              Outcome := Ok(SampleRecord(Id := IdVal, Flag := FlagVal, Tag := TagVal));
+          end case;
+      end case;
+  end case;
+
+  Property.EndGroup(var Src, Group);
+  return Outcome;
+end function;
+
+function NextSampleOp(var Src: Property.Source): result of (SampleOp, Property.ChoiceError);
+begin
+  const Kind: int64 := try Property.NextChoiceIndex(var Src, 3);
+  if Kind = 0 then
+    const Val: int64 := try Property.NextInt64(var Src, -10, 10);
+    return Ok(SampleOp.Push(Val));
+  elsif Kind = 1 then
+    return Ok(SampleOp.Pop);
+  else
+    return Ok(SampleOp.Clear);
+  end if;
+end function;
+
+function IsValidUnicodeScalar(CodePoint: uint32): boolean;
+begin
+  const Wide: uint64 := cast CodePoint as uint64;
+  return (Wide <= $10FFFF) and ((Wide < $D800) or (Wide > $DFFF));
+end function;
+
+@Test.Fact
+procedure BoundedIntegersCoverFullRangesAndSingletons();
+begin
+  var Settings: Property.Config := Property.DefaultConfig();
+  Settings.RootSeed := 42;
+  Settings.Cases := 30;
+  Settings.MaxLength := 16;
+
+  const Report: Property.RunReport := Property.Run(
+    'bounded-ints',
+    Settings,
+    function(var Src: Property.Source): Property.Verdict begin
+      case Property.NextUInt64(var Src, 0, MaxU64) of
+        when Error(_):
+          return Property.Verdict.Fail('u64-full', 'Failed to generate full-range uint64');
+        when Ok(_):
+          null;
+      end case;
+
+      case Property.NextUInt64(var Src, 7, 7) of
+        when Error(_):
+          return Property.Verdict.Fail('u64-single', 'Failed to generate singleton uint64');
+        when Ok(const Single: uint64):
+          if Single <> 7 then
+            return Property.Verdict.Fail('u64-single-val', 'Expected singleton value 7');
+          end if;
+      end case;
+
+      case Property.NextInt64(var Src, MinI64, MaxI64) of
+        when Error(_):
+          return Property.Verdict.Fail('i64-full', 'Failed to generate full-range int64');
+        when Ok(_):
+          null;
+      end case;
+
+      case Property.NextInt64(var Src, -25, 25) of
+        when Error(_):
+          return Property.Verdict.Fail('i64-mixed', 'Failed to generate mixed-sign int64');
+        when Ok(const Mixed: int64):
+          if (Mixed < -25) or (Mixed > 25) then
+            return Property.Verdict.Fail('i64-mixed-range', 'Mixed-sign value out of bounds');
+          end if;
+      end case;
+
+      case Property.NextInt64(var Src, -100, -10) of
+        when Error(_):
+          return Property.Verdict.Fail('i64-neg', 'Failed to generate negative int64');
+        when Ok(const Neg: int64):
+          if (Neg < -100) or (Neg > -10) then
+            return Property.Verdict.Fail('i64-neg-range', 'Negative value out of bounds');
+          end if;
+      end case;
+
+      case Property.NextBool(var Src) of
+        when Error(_):
+          return Property.Verdict.Fail('bool', 'Failed to generate bool');
+        when Ok(_):
+          return Property.Verdict.Pass;
+      end case;
+    end function
+  );
+
+  Property.AssertPassed(Report);
+  Assert.Equal(30, Report.PassedCases);
+  Assert.Equal(0, Report.RejectedAttempts);
+end procedure;
+
+@Test.Fact
+procedure InvalidIntegerRangesAreRejected();
+begin
+  var Src: Property.Source := Property.NewLiveSource(11, Property.DefaultConfig());
+  case Property.NextUInt64(var Src, 10, 5) of
+    when Error(Property.ChoiceError.InvalidRange(const Low: uint64, const High: uint64)):
+      Assert.Equal(cast 10 as uint64, Low);
+      Assert.Equal(cast 5 as uint64, High);
+    when Error(_), Ok(_):
+      Assert.Fail('Expected InvalidRange for inverted uint64 bounds');
+  end case;
+
+  case Property.NextInt64(var Src, 20, -20) of
+    when Error(Property.ChoiceError.InvalidRange(_, _)):
+      null;
+    when Error(_), Ok(_):
+      Assert.Fail('Expected InvalidRange for inverted int64 bounds');
+  end case;
+
+  case Property.NextChoiceIndex(var Src, 0) of
+    when Error(Property.ChoiceError.InvalidRange(_, _)):
+      null;
+    when Error(_), Ok(_):
+      Assert.Fail('Expected InvalidRange for zero choice count');
+  end case;
+end procedure;
+
+@Test.Fact
+procedure BytesUnicodeAsciiOptionsArraysRecordsAndOpsGenerateCleanly();
+begin
+  var Settings: Property.Config := Property.DefaultConfig();
+  Settings.RootSeed := 99;
+  Settings.Cases := 25;
+  Settings.MaxLength := 12;
+
+  const Report: Property.RunReport := Property.Run(
+    'composite-generators',
+    Settings,
+    function(var Src: Property.Source): Property.Verdict begin
+      case Property.NextBytes(var Src, 0, 12) of
+        when Error(_):
+          return Property.Verdict.Fail('bytes', 'NextBytes failed');
+        when Ok(const Raw: array of uint8):
+          if Raw.Length() > 12 then
+            return Property.Verdict.Fail('bytes-len', 'Byte length exceeded max');
+          end if;
+      end case;
+
+      case Property.NextScalar(var Src) of
+        when Error(_):
+          return Property.Verdict.Fail('scalar', 'NextScalar failed');
+        when Ok(const Cp: uint32):
+          if not IsValidUnicodeScalar(Cp) then
+            return Property.Verdict.Fail('scalar-surrogate', 'Generated surrogate scalar');
+          end if;
+      end case;
+
+      case Property.NextString(var Src, 0, 10) of
+        when Error(_):
+          return Property.Verdict.Fail('string', 'NextString failed');
+        when Ok(const Text: string):
+          if Utf8.Decode(Text.ToUtf8Bytes()) is Error(_) then
+            return Property.Verdict.Fail('string-utf8', 'Generated invalid UTF-8');
+          end if;
+      end case;
+
+      case Property.NextAsciiString(var Src, 1, 10) of
+        when Error(_):
+          return Property.Verdict.Fail('ascii', 'NextAsciiString failed');
+        when Ok(const Ascii: string):
+          const AsciiBytes: array of uint8 := Ascii.ToUtf8Bytes();
+          if (AsciiBytes.Length() < 1) or (AsciiBytes.Length() > 10) then
+            return Property.Verdict.Fail('ascii-len', 'ASCII length out of bounds');
+          end if;
+
+          for B: uint8 in AsciiBytes do
+            if (B < 32) or (B > 126) then
+              return Property.Verdict.Fail('ascii-range', 'ASCII byte out of printable range');
+            end if;
+          end for;
+      end case;
+
+      case Property.NextOption(var Src, SmallIntGen) of
+        when Error(_):
+          return Property.Verdict.Fail('option', 'NextOption failed');
+        when Ok(const MaybeVal: option of int64):
+          case MaybeVal of
+            when Some(const V: int64):
+              if (V < -50) or (V > 50) then
+                return Property.Verdict.Fail('option-range', 'Option value out of range');
+              end if;
+            when None:
+              null;
+          end case;
+      end case;
+
+      case Property.NextArray(var Src, 0, 8, SmallIntGen) of
+        when Error(_):
+          return Property.Verdict.Fail('array', 'NextArray failed');
+        when Ok(const Items: array of int64):
+          if Items.Length() > 8 then
+            return Property.Verdict.Fail('array-len', 'Array length exceeded max');
+          end if;
+      end case;
+
+      case NextSampleRecord(var Src) of
+        when Error(_):
+          return Property.Verdict.Fail('record', 'Record generator failed');
+        when Ok(const RecVal: SampleRecord):
+          if RecVal.Id > 1000 then
+            return Property.Verdict.Fail('record-id', 'Record Id out of range');
+          end if;
+      end case;
+
+      case Property.NextArray(var Src, 0, 6, NextSampleOp) of
+        when Error(_):
+          return Property.Verdict.Fail('ops', 'Operation sequence generator failed');
+        when Ok(const Ops: array of SampleOp):
+          if Ops.Length() > 6 then
+            return Property.Verdict.Fail('ops-len', 'Op count exceeded max');
+          end if;
+      end case;
+
+      return Property.Verdict.Pass;
+    end function
+  );
+
+  Property.AssertPassed(Report);
+  Assert.Equal(25, Report.PassedCases);
+end procedure;
+
+@Test.Fact
+procedure BudgetsEnforceMaxDepthMaxLengthAndMaxChoices();
+begin
+  var DepthCfg: Property.Config := Property.DefaultConfig();
+  DepthCfg.MaxDepth := 2;
+  var DepthSrc: Property.Source := Property.NewLiveSource(1, DepthCfg);
+  Assert.IsTrue(Property.EnterDepth(var DepthSrc).IsOk());
+  Assert.IsTrue(Property.EnterDepth(var DepthSrc).IsOk());
+  case Property.EnterDepth(var DepthSrc) of
+    when Error(Property.ChoiceError.DepthExceeded(const Limit: int64)):
+      Assert.Equal(2, Limit);
+    when Error(_), Ok(_):
+      Assert.Fail('Expected DepthExceeded when surpassing MaxDepth');
+  end case;
+
+  Property.LeaveDepth(var DepthSrc);
+  Assert.IsTrue(Property.EnterDepth(var DepthSrc).IsOk());
+
+  var LenCfg: Property.Config := Property.DefaultConfig();
+  LenCfg.MaxLength := 4;
+  var LenSrc: Property.Source := Property.NewLiveSource(2, LenCfg);
+  case Property.NextBytes(var LenSrc, 5, 10) of
+    when Error(Property.ChoiceError.BudgetExceeded(const Limit: int64)):
+      Assert.Equal(4, Limit);
+    when Error(_), Ok(_):
+      Assert.Fail('Expected BudgetExceeded when MinLen exceeds MaxLength');
+  end case;
+
+  case Property.NextArray(var LenSrc, 5, 8, SmallIntGen) of
+    when Error(Property.ChoiceError.BudgetExceeded(const Limit: int64)):
+      Assert.Equal(4, Limit);
+    when Error(_), Ok(_):
+      Assert.Fail('Expected BudgetExceeded when array MinLen exceeds MaxLength');
+  end case;
+
+  const Clamped: array of uint8 := Property.NextBytes(var LenSrc, 0, 20).Unwrap();
+  Assert.IsTrue(Clamped.Length() <= 4);
+
+  var ChoiceCfg: Property.Config := Property.DefaultConfig();
+  ChoiceCfg.MaxChoices := 2;
+  var ChoiceSrc: Property.Source := Property.NewLiveSource(3, ChoiceCfg);
+  Assert.IsTrue(Property.NextUInt64(var ChoiceSrc, 0, 10).IsOk());
+  Assert.IsTrue(Property.NextUInt64(var ChoiceSrc, 0, 10).IsOk());
+  Assert.Equal(2, Property.ChoiceCount(ChoiceSrc));
+  case Property.NextUInt64(var ChoiceSrc, 0, 10) of
+    when Error(Property.ChoiceError.BudgetExceeded(const Limit: int64)):
+      Assert.Equal(2, Limit);
+    when Error(_), Ok(_):
+      Assert.Fail('Expected BudgetExceeded when surpassing MaxChoices');
+  end case;
+end procedure;
+
+@Test.Fact
+procedure DeriveCaseSeedIsDeterministicAndDomainSeparated();
+begin
+  const S1: uint64 := Property.DeriveCaseSeed(1, 100, 'alpha', 0);
+  const S2: uint64 := Property.DeriveCaseSeed(1, 100, 'alpha', 0);
+  Assert.Equal(S1, S2);
+
+  // Different order of calls produces identical seeds.
+  const Other: uint64 := Property.DeriveCaseSeed(1, 100, 'beta', 5);
+  const S3: uint64 := Property.DeriveCaseSeed(1, 100, 'alpha', 0);
+  Assert.Equal(S1, S3);
+  Assert.NotEqual(S1, Other);
+
+  // Changing TestName, CaseIndex, RootSeed, or GeneratorVersion changes the derived seed.
+  Assert.NotEqual(S1, Property.DeriveCaseSeed(1, 100, 'gamma', 0));
+  Assert.NotEqual(S1, Property.DeriveCaseSeed(1, 100, 'alpha', 1));
+  Assert.NotEqual(S1, Property.DeriveCaseSeed(1, 101, 'alpha', 0));
+  Assert.NotEqual(S1, Property.DeriveCaseSeed(2, 100, 'alpha', 0));
+end procedure;
+
+@Test.Fact
+procedure SeparateCasesAndMaxRejectsBudgetsReturnInconclusive();
+begin
+  var Settings: Property.Config := Property.DefaultConfig();
+  Settings.Cases := 5;
+  Settings.MaxRejects := 3;
+  Settings.RootSeed := 17;
+
+  // Always reject: exhausts MaxRejects (3), so 4th reject triggers Inconclusive.
+  const Exhausted: Property.RunReport := Property.Run(
+    'always-reject',
+    Settings,
+    function(var Src: Property.Source): Property.Verdict begin
+      discard Property.NextUInt64(var Src, 0, 10);
+      return Property.Verdict.Reject('precondition-failed');
+    end function
+  );
+  Assert.Equal(Property.RunStatus.Inconclusive, Exhausted.Status);
+  Assert.Equal(0, Exhausted.PassedCases);
+  Assert.Equal(4, Exhausted.RejectedAttempts);
+
+  // Reject odd numbers; passing count reaches Cases=5 independently of rejects.
+  Settings.MaxRejects := 50;
+  const Filtered: Property.RunReport := Property.Run(
+    'even-only',
+    Settings,
+    function(var Src: Property.Source): Property.Verdict begin
+      case Property.NextUInt64(var Src, 0, 100) of
+        when Error(_):
+          return Property.Verdict.Fail('gen', 'Generation error');
+        when Ok(const V: uint64):
+          if (V mod 2) <> 0 then
+            return Property.Verdict.Reject('odd');
+          end if;
+
+          return Property.Verdict.Pass;
+      end case;
+    end function
+  );
+  Assert.Equal(Property.RunStatus.Passed, Filtered.Status);
+  Assert.Equal(5, Filtered.PassedCases);
+  Assert.IsTrue(Filtered.RejectedAttempts >= 0);
+end procedure;
+
+@Test.Fact
+procedure ReplayConsumesSavedChoicesWithoutRngAndReportsExactErrors();
+begin
+  const Saved: array of Property.Choice := [
+    Property.Choice(Low := 0, High := 10, Value := 3, GroupId := -1),
+    Property.Choice(Low := 5, High := 15, Value := 9, GroupId := -1)
+  ];
+  const Settings: Property.Config := Property.DefaultConfig();
+
+  // Exact replay matches on repeated runs using only Saved choices.
+  for Attempt: int64 := 0 to 1 do
+    var ReplaySrc: Property.Source := Property.NewReplaySource(Saved, Settings);
+    Assert.Equal(cast 3 as uint64, Property.NextUInt64(var ReplaySrc, 0, 10).Unwrap());
+    Assert.Equal(cast 9 as uint64, Property.NextUInt64(var ReplaySrc, 5, 15).Unwrap());
+    Assert.IsTrue(Property.FinishReplay(ReplaySrc).IsOk());
+  end for;
+
+  // Missing choice reports Truncated at exact index 1.
+  var ShortSrc: Property.Source := Property.NewReplaySource([Saved[0]], Settings);
+  Assert.Equal(cast 3 as uint64, Property.NextUInt64(var ShortSrc, 0, 10).Unwrap());
+  case Property.NextUInt64(var ShortSrc, 5, 15) of
+    when Error(Property.ChoiceError.Truncated(const Index: int64)):
+      Assert.Equal(1, Index);
+    when Error(_), Ok(_):
+      Assert.Fail('Expected Truncated(1)');
+  end case;
+
+  // Extra unconsumed choice reports ExtraChoices(1, 2).
+  var ExtraSrc: Property.Source := Property.NewReplaySource(Saved, Settings);
+  Assert.Equal(cast 3 as uint64, Property.NextUInt64(var ExtraSrc, 0, 10).Unwrap());
+  case Property.FinishReplay(ExtraSrc) of
+    when Error(Property.ChoiceError.ExtraChoices(const Consumed: int64, const Total: int64)):
+      Assert.Equal(1, Consumed);
+      Assert.Equal(2, Total);
+    when Error(_), Ok(_):
+      Assert.Fail('Expected ExtraChoices(1, 2)');
+  end case;
+
+  // Incompatible bounds report IncompatibleChoice at exact index 1.
+  var BadSrc: Property.Source := Property.NewReplaySource(Saved, Settings);
+  Assert.Equal(cast 3 as uint64, Property.NextUInt64(var BadSrc, 0, 10).Unwrap());
+  case Property.NextUInt64(var BadSrc, 5, 20) of
+    when Error(Property.ChoiceError.IncompatibleChoice(const Index: int64, const ExpectedLow: uint64, const ExpectedHigh: uint64, const ActualLow: uint64, const ActualHigh: uint64, const ActualValue: uint64)):
+      Assert.Equal(1, Index);
+      Assert.Equal(cast 5 as uint64, ExpectedLow);
+      Assert.Equal(cast 20 as uint64, ExpectedHigh);
+      Assert.Equal(cast 5 as uint64, ActualLow);
+      Assert.Equal(cast 15 as uint64, ActualHigh);
+      Assert.Equal(cast 9 as uint64, ActualValue);
+    when Error(_), Ok(_):
+      Assert.Fail('Expected IncompatibleChoice at index 1');
+  end case;
+end procedure;
+
+end unit;
+

@@ -114,4 +114,18 @@ Open work:
 - Add a checked bulk native-memory copy into a newly allocated packed `array of uint8`.
 - Keep child unit names disjoint from intrinsic routine names inside `Std.Process`, or qualify doc lookup separately for units and routines.
 
+## Phase 7 property and simulation ergonomics
+
+Two ergonomics constraints surfaced during Phase 7 ([property.md](../pascal/std/test/property.md), [simulation.md](../pascal/std/test/simulation.md)):
+
+- **No mutable closure capture of `var` records (`FP3061`)**: Closures cannot mutate an enclosing `var` record directly, so `SimFiles` cannot be wrapped straight into a closure-based `FileOps` record without an atomic/reference cell (unlike `SimClock`'s `ClockCell`).
+  Tests comparing `LiveFileOps` against `SimFiles` drive `SimFiles` directly via `var` calls ([testing.fpas](../../tests/native/testing/testing.fpas)).
+- **Explicit error handling inside shrunk properties**: Because `Shrink.Reduce` tests deleting choices from the recorded stream, calling `.Unwrap()` on `Property.Next*` raises `FP5103` (`Error(Truncated(Index))`).
+  Properties must handle `Error(_)` explicitly and return `Verdict.Reject(...)`.
+
+Open work:
+
+- Consider a safe mutable reference box or cell wrapper for stateful test-double adapters without requiring atomic primitives.
+- Keep `Verdict.Reject(...)` documented as the contract for `Next*` errors inside shrunk properties.
+
 [Future work](README.md)

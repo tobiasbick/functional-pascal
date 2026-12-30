@@ -1,0 +1,457 @@
+// [Documentation](../../../../../docs/pascal/std/test/property.md)
+
+unit Std.Test.Property.Shrink;
+
+uses Std.Test.Property.Choices as Choices;
+
+// Outcome returned by the shrink evaluator for one candidate choice stream.
+public type EvalOutcome = enum
+  // Candidate passed the property.
+  Passed;
+  // Candidate failed a precondition and was rejected.
+  Rejected;
+  // Candidate reproduced a failure with Label and Detail.
+  Failed(Label: string; Detail: string);
+  // Candidate did not replay cleanly against the generator.
+  InvalidInput;
+end enum;
+
+// Summary of one deterministic shrinking run.
+public type ShrinkResult = record
+  // Smallest choice stream confirmed to reproduce the expected failure label.
+  public Reduced: array of Choices.Choice;
+  // Failure detail reported for Reduced.
+  public Detail: string;
+  // Total number of candidate evaluations performed.
+  public Steps: int64;
+  // Number of accepted smaller candidates.
+  public Improvements: int64;
+  // True when shrinking stopped because the step budget ran out.
+  public ExhaustedBudget: boolean;
+end record;
+
+type Span = record
+  public Start: int64;
+  public Count: int64;
+end record;
+
+type ShrinkState = record
+  public Best: array of Choices.Choice;
+  public BestDetail: string;
+  public BestComplexity: uint128;
+  public Steps: int64;
+  public Improvements: int64;
+  public Exhausted: boolean;
+  public ExpectedLabel: string;
+  public MaxSteps: int64;
+end record;
+
+// Return the simplest valid value for Item (0 when 0 is in [Low, High], else Low).
+function SimplestTarget(Item: Choices.Choice): uint64;
+begin
+  return if Item.Low = 0 then
+    0
+  else
+    Item.Low
+  end if;
+end function;
+
+// Compute the sum of distances from each choice's simplest valid value.
+function ValueComplexity(Items: array of Choices.Choice): uint128;
+begin
+  var Total: uint128 := 0;
+  for Item: Choices.Choice in Items do
+    const Target: uint64 := SimplestTarget(Item);
+    if Item.Value > Target then
+      Total := Total + cast (Item.Value - Target) as uint128;
+    end if;
+  end for;
+
+  return Total;
+end function;
+
+// Check strict progress ordering: shorter length first, then smaller ValueComplexity.
+function IsStrictlySmaller(
+  Candidate: array of Choices.Choice;
+  BestLen: int64;
+  BestComplexity: uint128
+): boolean;
+begin
+  const Len: int64 := Candidate.Length();
+  if Len < BestLen then
+    return true;
+  end if;
+
+  if Len > BestLen then
+    return false;
+  end if;
+
+  return ValueComplexity(Candidate) < BestComplexity;
+end function;
+
+// Copy Items with the half-open slice [Start, Start + Count) removed.
+function RemoveSlice(
+  Items: array of Choices.Choice;
+  Start: int64;
+  Count: int64
+): array of Choices.Choice;
+begin
+  const Len: int64 := Items.Length();
+  const TailStart: int64 := Start + Count;
+  const Prefix: array of Choices.Choice := if Start = 0 then
+    []
+  else
+    Items[0..Start - 1]
+  end if;
+  const Suffix: array of Choices.Choice := if TailStart >= Len then
+    []
+  else
+    Items[TailStart..Len - 1]
+  end if;
+  return Prefix + Suffix;
+end function;
+
+// Copy Items without mutating the source array.
+function CloneChoices(Items: array of Choices.Choice): array of Choices.Choice;
+begin
+  if Items.Length() = 0 then
+    return [];
+  end if;
+
+  return Items[0..Items.Length() - 1];
+end function;
+
+// Evaluate Candidate if budget allows and accept it only on strict progress and matching label.
+function TryCandidate(
+  var State: ShrinkState;
+  Candidate: array of Choices.Choice;
+  Eval: function(Stream: array of Choices.Choice): EvalOutcome
+): boolean;
+begin
+  if not IsStrictlySmaller(Candidate, State.Best.Length(), State.BestComplexity) then
+    return false;
+  end if;
+
+  if State.Steps >= State.MaxSteps then
+    State.Exhausted := true;
+    return false;
+  end if;
+
+  State.Steps := State.Steps + 1;
+  case Eval(Candidate) of
+    when EvalOutcome.Failed(const Label: string, const Detail: string) if Label =
+      State.ExpectedLabel:
+      State.Best := Candidate;
+      State.BestDetail := Detail;
+      State.BestComplexity := ValueComplexity(Candidate);
+      State.Improvements := State.Improvements + 1;
+      return true;
+    when EvalOutcome.Failed(_, _), EvalOutcome.Passed, EvalOutcome.Rejected, EvalOutcome.InvalidInput:
+      return false;
+  end case;
+end function;
+
+// Append Span if it covers a strict subset of Items and is not already listed.
+procedure AddSpan(var Spans: array of Span; TotalLen: int64; Start: int64; Count: int64);
+begin
+  if (Count <= 0) or (Start < 0) or (Start + Count > TotalLen) then
+    return;
+  end if;
+
+  for Existing: Span in Spans do
+    if (Existing.Start = Start) and (Existing.Count = Count) then
+      return;
+    end if;
+  end for;
+
+  Spans := Spans + [Span(Start := Start, Count := Count)];
+end procedure;
+
+// Collect contiguous group runs and enclosing outer group ranges sorted largest first.
+function CollectGroupSpans(Items: array of Choices.Choice): array of Span;
+begin
+  const Len: int64 := Items.Length();
+  var Spans: array of Span := [];
+  var Index: int64 := 0;
+
+  while Index < Len do
+    const Group: int64 := Items[Index].GroupId;
+    var Next: int64 := Index + 1;
+    while (Next < Len) and (Items[Next].GroupId = Group) do
+      Next := Next + 1;
+    end while;
+
+    if Group >= 0 then
+      AddSpan(var Spans, Len, Index, Next - Index);
+      var Last: int64 := Next - 1;
+      for Scan: int64 := Next to Len - 1 do
+        if Items[Scan].GroupId = Group then
+          Last := Scan;
+        end if;
+      end for;
+
+      if Last >= Next then
+        AddSpan(var Spans, Len, Index, Last - Index + 1);
+      end if;
+    end if;
+
+    Index := Next;
+  end while;
+
+  // Insertion sort spans by descending Count so largest groups are attempted first.
+  for I: int64 := 1 to Spans.Length() - 1 do
+    const Key: Span := Spans[I];
+    var J: int64 := I - 1;
+    while (J >= 0) and (Spans[J].Count < Key.Count) do
+      Spans[J + 1] := Spans[J];
+      J := J - 1;
+    end while;
+
+    Spans[J + 1] := Key;
+  end for;
+
+  return Spans;
+end function;
+
+// Strategy 1: remove spans sharing a non-negative GroupId, largest spans first.
+function ShrinkByGroups(
+  var State: ShrinkState;
+  Eval: function(Stream: array of Choices.Choice): EvalOutcome
+): boolean;
+begin
+  const Spans: array of Span := CollectGroupSpans(State.Best);
+  for Item: Span in Spans do
+    if State.Exhausted then
+      return false;
+    end if;
+
+    const Candidate: array of Choices.Choice := RemoveSlice(State.Best, Item.Start, Item.Count);
+    if TryCandidate(var State, Candidate, Eval) then
+      return true;
+    end if;
+  end for;
+
+  return false;
+end function;
+
+// Strategy 2: remove binary-chunk slices from Best.Length() div 2 down to 1.
+function ShrinkByChunks(
+  var State: ShrinkState;
+  Eval: function(Stream: array of Choices.Choice): EvalOutcome
+): boolean;
+begin
+  const Len: int64 := State.Best.Length();
+  if Len = 0 then
+    return false;
+  end if;
+
+  var Chunk: int64 := Len div 2;
+  if Chunk = 0 then
+    Chunk := 1;
+  end if;
+
+  while Chunk >= 1 do
+    var Start: int64 := 0;
+    while Start < Len do
+      if State.Exhausted then
+        return false;
+      end if;
+
+      const Count: int64 := if Start + Chunk > Len then
+        Len - Start
+      else
+        Chunk
+      end if;
+      const Candidate: array of Choices.Choice := RemoveSlice(State.Best, Start, Count);
+      if TryCandidate(var State, Candidate, Eval) then
+        return true;
+      end if;
+
+      Start := Start + Chunk;
+    end while;
+
+    Chunk := Chunk div 2;
+  end while;
+
+  return false;
+end function;
+
+// Build a candidate with length prefix at Index lowered to NewLen and Drop trailing elements removed.
+function ShortenPrefixCandidate(
+  Items: array of Choices.Choice;
+  Index: int64;
+  NewLen: uint64;
+  Drop: int64
+): array of Choices.Choice;
+begin
+  var Updated: array of Choices.Choice := CloneChoices(Items);
+  Updated[Index] := Updated[Index] with
+    Value := NewLen;
+  end with;
+  return RemoveSlice(Updated, Index + 1 + cast NewLen as int64, Drop);
+end function;
+
+// Strategy 3a: shorten length prefixes paired with removing their trailing element choices.
+function ShrinkLengthPrefixes(
+  var State: ShrinkState;
+  Eval: function(Stream: array of Choices.Choice): EvalOutcome
+): boolean;
+begin
+  var Improved: boolean := false;
+  var Index: int64 := 0;
+  while Index < State.Best.Length() do
+    if State.Exhausted then
+      return Improved;
+    end if;
+
+    const Current: Choices.Choice := State.Best[Index];
+    const Remaining: int64 := State.Best.Length() - Index - 1;
+    if (Current.Value > Current.Low) and (Current.Value <= cast Remaining as uint64) then
+      var LowBound: uint64 := Current.Low;
+      var HighBound: uint64 := Current.Value;
+      const FirstCandidate: array of Choices.Choice := ShortenPrefixCandidate(
+        State.Best,
+        Index,
+        LowBound,
+        cast (HighBound - LowBound) as int64
+      );
+      if TryCandidate(var State, FirstCandidate, Eval) then
+        Improved := true;
+      else
+        while (LowBound + 1 < HighBound) and not State.Exhausted do
+          const Mid: uint64 := LowBound + (HighBound - LowBound) div 2;
+          const Drop: int64 := cast (State.Best[Index].Value - Mid) as int64;
+          const MidCandidate: array of Choices.Choice := ShortenPrefixCandidate(
+            State.Best,
+            Index,
+            Mid,
+            Drop
+          );
+          if TryCandidate(var State, MidCandidate, Eval) then
+            HighBound := Mid;
+            Improved := true;
+          else
+            LowBound := Mid;
+          end if;
+        end while;
+      end if;
+    end if;
+
+    Index := Index + 1;
+  end while;
+
+  return Improved;
+end function;
+
+// Build a candidate with one choice value replaced.
+function ReplaceValue(
+  Items: array of Choices.Choice;
+  Index: int64;
+  NewValue: uint64
+): array of Choices.Choice;
+begin
+  var Updated: array of Choices.Choice := CloneChoices(Items);
+  Updated[Index] := Updated[Index] with
+    Value := NewValue;
+  end with;
+  return Updated;
+end function;
+
+// Strategy 3b: binary-search each scalar choice value toward its simplest value.
+function ShrinkValues(
+  var State: ShrinkState;
+  Eval: function(Stream: array of Choices.Choice): EvalOutcome
+): boolean;
+begin
+  var Improved: boolean := false;
+  for Index: int64 := 0 to State.Best.Length() - 1 do
+    if State.Exhausted then
+      return Improved;
+    end if;
+
+    const Current: Choices.Choice := State.Best[Index];
+    const Target: uint64 := SimplestTarget(Current);
+    if Current.Value <= Target then
+      continue;
+    end if;
+
+    const TargetCandidate: array of Choices.Choice := ReplaceValue(State.Best, Index, Target);
+    if TryCandidate(var State, TargetCandidate, Eval) then
+      Improved := true;
+      continue;
+    end if;
+
+    var LowBound: uint64 := Target;
+    var HighBound: uint64 := Current.Value;
+    while (LowBound + 1 < HighBound) and not State.Exhausted do
+      const Mid: uint64 := LowBound + (HighBound - LowBound) div 2;
+      const MidCandidate: array of Choices.Choice := ReplaceValue(State.Best, Index, Mid);
+      if TryCandidate(var State, MidCandidate, Eval) then
+        HighBound := Mid;
+        Improved := true;
+      else
+        LowBound := Mid;
+      end if;
+    end while;
+  end for;
+
+  return Improved;
+end function;
+
+// Deterministically reduce Original without mutating it.
+// Accepts a candidate only when Eval reports Failed with ExpectedLabel and strict size progress.
+public function Reduce(
+  Original: array of Choices.Choice;
+  ExpectedLabel: string;
+  InitialDetail: string;
+  MaxSteps: int64;
+  Eval: function(Stream: array of Choices.Choice): EvalOutcome
+): ShrinkResult;
+requires MaxSteps >= 0;
+ensures (Outcome: ShrinkResult): (Outcome.Steps >= 0) and (Outcome.Steps <= MaxSteps);
+begin
+  const Initial: array of Choices.Choice := CloneChoices(Original);
+  var State: ShrinkState := ShrinkState(
+    Best := Initial,
+    BestDetail := InitialDetail,
+    BestComplexity := ValueComplexity(Initial),
+    Steps := 0,
+    Improvements := 0,
+    Exhausted := false,
+    ExpectedLabel := ExpectedLabel,
+    MaxSteps := MaxSteps
+  );
+
+  var Progress: boolean := true;
+  while Progress and not State.Exhausted do
+    Progress := false;
+    if ShrinkByGroups(var State, Eval) then
+      Progress := true;
+      continue;
+    end if;
+
+    if ShrinkByChunks(var State, Eval) then
+      Progress := true;
+      continue;
+    end if;
+
+    if ShrinkLengthPrefixes(var State, Eval) then
+      Progress := true;
+    end if;
+
+    if ShrinkValues(var State, Eval) then
+      Progress := true;
+    end if;
+  end while;
+
+  return ShrinkResult(
+    Reduced := State.Best,
+    Detail := State.BestDetail,
+    Steps := State.Steps,
+    Improvements := State.Improvements,
+    ExhaustedBudget := State.Exhausted
+  );
+end function;
+
+end unit;
+

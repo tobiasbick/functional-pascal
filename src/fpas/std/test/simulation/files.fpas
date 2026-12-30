@@ -1,0 +1,870 @@
+// [Documentation](../../../../../docs/pascal/std/test/simulation.md)
+
+unit Std.Test.Simulation.Files;
+
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.Directory as Directory;
+uses Std.Io.Fs.File as File;
+uses Std.Io.Fs.Path as FsPath;
+uses Std.Text.Utf8 as Utf8;
+
+// Fault-injection settings for simulated file operations.
+public type FileFaults = record
+  // Maximum bytes written per Write call when greater than zero.
+  public PartialWriteLimit: int64 := 0;
+  // When true, Write calls fail with SimFileError.DiskFull.
+  public DiskFull: boolean := false;
+  // One-shot failure for the next Rename call; cleared when triggered.
+  public FailNextRename: boolean := false;
+  // One-shot failure for the next Sync or SyncAll call; cleared when triggered.
+  public FailNextSync: boolean := false;
+end record;
+
+// Errors reported by simulated and root-scoped live file operations.
+public type SimFileError = error
+  // The requested file or parent directory does not exist.
+  NotFound(Path: string);
+  // The target path already exists.
+  AlreadyExists(Path: string);
+  // The handle identifier is unknown, closed, or lacks the required access.
+  InvalidHandle(Handle: int64);
+  // A path component expected to be a directory refers to a regular file.
+  NotDirectory(Path: string);
+  // The path refers to a directory where a regular file is required, or is non-empty on delete.
+  IsDirectory(Path: string);
+  // The simulated disk is full.
+  DiskFull;
+  // The rename operation failed.
+  RenameFailed(FromPath: string; ToPath: string);
+  // The sync operation failed.
+  SyncFailed(Path: string);
+  // The supplied path is empty, absolute, contains NUL, or attempts parent traversal.
+  PathEscape(Path: string);
+  // The model rejected an unsupported host operation.
+  UnsupportedHostCall(Operation: string);
+  // A live host filesystem call failed.
+  HostIo(Detail: string);
+end error;
+
+type StoredFile = record
+  Path: string;
+  Data: array of uint8;
+end record;
+
+type OpenHandle = record
+  HandleId: int64;
+  Path: string;
+  Writable: boolean;
+  Position: int64;
+  Closed: boolean;
+end record;
+
+// In-memory filesystem model with separate visible and durable states.
+public type SimFiles = record
+  VisibleDirs: array of string;
+  VisibleFiles: array of StoredFile;
+  DurableDirs: array of string;
+  DurableFiles: array of StoredFile;
+  OpenHandles: array of OpenHandle;
+  Faults: FileFaults;
+  NextHandle: int64;
+  Trace: array of string;
+end record;
+
+// Callback interface shared by live root-scoped and simulated file adapters.
+public type FileOps = record
+  // Create a directory inside the configured root.
+  public CreateDir: function(Path: string): result of (boolean, SimFileError);
+  // Write Data to Path, replacing any existing file.
+  public WriteFile: function(Path: string; Data: array of uint8): result of (int64, SimFileError);
+  // Read the contents of Path.
+  public ReadFile: function(Path: string): result of (array of uint8, SimFileError);
+  // Rename OldPath to NewPath within the configured root.
+  public Rename: function(OldPath: string; NewPath: string): result of (boolean, SimFileError);
+  // Delete the file or empty directory at Path.
+  public Delete: function(Path: string): result of (boolean, SimFileError);
+  // Return true when Path exists.
+  public Exists: function(Path: string): boolean;
+end record;
+
+function CopyBytes(Source: array of uint8): array of uint8;
+begin
+  var ResultBytes: array of uint8 := [];
+  for Item: uint8 in Source do
+    ResultBytes := ResultBytes + [Item];
+  end for;
+
+  return ResultBytes;
+end function;
+
+function CopyStrings(Source: array of string): array of string;
+begin
+  var ResultItems: array of string := [];
+  for Item: string in Source do
+    ResultItems := ResultItems + [Item];
+  end for;
+
+  return ResultItems;
+end function;
+
+function CopyStoredFiles(Source: array of StoredFile): array of StoredFile;
+begin
+  var ResultFiles: array of StoredFile := [];
+  for Item: StoredFile in Source do
+    ResultFiles := ResultFiles + [StoredFile(Path := Item.Path, Data := CopyBytes(Item.Data))];
+  end for;
+
+  return ResultFiles;
+end function;
+
+function IsAsciiLetter(Byte: uint8): boolean;
+begin
+  return ((Byte >= 65) and (Byte <= 90)) or ((Byte >= 97) and (Byte <= 122));
+end function;
+
+function JoinParts(Parts: array of string): string;
+begin
+  var Out: string := '';
+  for I: int64 := 0 to Parts.Length() - 1 do
+    if I > 0 then
+      Out := Out + '/';
+    end if;
+
+    Out := Out + Parts[I];
+  end for;
+
+  return Out;
+end function;
+
+function NormalizePath(Raw: string): result of (string, SimFileError);
+begin
+  const Bytes: array of uint8 := Raw.ToUtf8Bytes();
+  if Bytes.Length() = 0 then
+    return Error(SimFileError.PathEscape(Raw));
+  end if;
+
+  if (Bytes[0] = 47) or (Bytes[0] = 92) then
+    return Error(SimFileError.PathEscape(Raw));
+  end if;
+
+  if (Bytes.Length() >= 2) and IsAsciiLetter(Bytes[0]) and (Bytes[1] = 58) then
+    return Error(SimFileError.PathEscape(Raw));
+  end if;
+
+  var Parts: array of string := [];
+  var Current: array of uint8 := [];
+  for I: int64 := 0 to Bytes.Length() - 1 do
+    const Byte: uint8 := Bytes[I];
+    if Byte = 0 then
+      return Error(SimFileError.PathEscape(Raw));
+    end if;
+
+    if (Byte = 47) or (Byte = 92) then
+      if Current.Length() > 0 then
+        var Part: string := '';
+        case Utf8.Decode(Current) of
+          when Ok(const Text: string):
+            Part := Text;
+          when Error(_):
+            return Error(SimFileError.PathEscape(Raw));
+        end case;
+
+        if Part = '..' then
+          return Error(SimFileError.PathEscape(Raw));
+        elsif Part <> '.' then
+          Parts := Parts + [Part];
+        end if;
+
+        Current := [];
+      end if;
+    else
+      Current := Current + [Byte];
+    end if;
+  end for;
+
+  if Current.Length() > 0 then
+    var Part: string := '';
+    case Utf8.Decode(Current) of
+      when Ok(const Text: string):
+        Part := Text;
+      when Error(_):
+        return Error(SimFileError.PathEscape(Raw));
+    end case;
+
+    if Part = '..' then
+      return Error(SimFileError.PathEscape(Raw));
+    elsif Part <> '.' then
+      Parts := Parts + [Part];
+    end if;
+  end if;
+
+  if Parts.Length() = 0 then
+    return Error(SimFileError.PathEscape(Raw));
+  end if;
+
+  return Ok(JoinParts(Parts));
+end function;
+
+function ParentDir(Norm: string): string;
+begin
+  const Bytes: array of uint8 := Norm.ToUtf8Bytes();
+  var LastSlash: int64 := -1;
+  for I: int64 := 0 to Bytes.Length() - 1 do
+    if Bytes[I] = 47 then
+      LastSlash := I;
+    end if;
+  end for;
+
+  if LastSlash < 0 then
+    return '';
+  end if;
+
+  var Prefix: array of uint8 := [];
+  for I: int64 := 0 to LastSlash - 1 do
+    Prefix := Prefix + [Bytes[I]];
+  end for;
+
+  return case Utf8.Decode(Prefix) of
+    when Ok(const Text: string): Text;
+    when Error(_): '';
+  end case;
+end function;
+
+function ContainsString(Items: array of string; Target: string): boolean;
+begin
+  for Item: string in Items do
+    if Item = Target then
+      return true;
+    end if;
+  end for;
+
+  return false;
+end function;
+
+function FindFileIndex(Items: array of StoredFile; Path: string): int64;
+begin
+  for I: int64 := 0 to Items.Length() - 1 do
+    if Items[I].Path = Path then
+      return I;
+    end if;
+  end for;
+
+  return -1;
+end function;
+
+function FindHandleIndex(Items: array of OpenHandle; HandleId: int64): int64;
+begin
+  for I: int64 := 0 to Items.Length() - 1 do
+    if Items[I].HandleId = HandleId then
+      return I;
+    end if;
+  end for;
+
+  return -1;
+end function;
+
+function RemoveFileAt(Items: array of StoredFile; Index: int64): array of StoredFile;
+begin
+  var Out: array of StoredFile := [];
+  for I: int64 := 0 to Items.Length() - 1 do
+    if I <> Index then
+      Out := Out + [Items[I]];
+    end if;
+  end for;
+
+  return Out;
+end function;
+
+function RemoveStringAt(Items: array of string; Target: string): array of string;
+begin
+  var Out: array of string := [];
+  for Item: string in Items do
+    if Item <> Target then
+      Out := Out + [Item];
+    end if;
+  end for;
+
+  return Out;
+end function;
+
+function HasChildEntry(Dirs: array of string; Files: array of StoredFile; DirPath: string): boolean;
+begin
+  const Prefix: string := DirPath + '/';
+  const PrefixLen: int64 := Prefix.ToUtf8Bytes().Length();
+  for Dir: string in Dirs do
+    if Dir <> DirPath then
+      const Bytes: array of uint8 := Dir.ToUtf8Bytes();
+      if Bytes.Length() > PrefixLen then
+        var Match: boolean := true;
+        const PBytes: array of uint8 := Prefix.ToUtf8Bytes();
+        for I: int64 := 0 to PrefixLen - 1 do
+          if Bytes[I] <> PBytes[I] then
+            Match := false;
+            break;
+          end if;
+        end for;
+
+        if Match then
+          return true;
+        end if;
+      end if;
+    end if;
+  end for;
+
+  for Entry: StoredFile in Files do
+    const Bytes: array of uint8 := Entry.Path.ToUtf8Bytes();
+    if Bytes.Length() > PrefixLen then
+      var Match: boolean := true;
+      const PBytes: array of uint8 := Prefix.ToUtf8Bytes();
+      for I: int64 := 0 to PrefixLen - 1 do
+        if Bytes[I] <> PBytes[I] then
+          Match := false;
+          break;
+        end if;
+      end for;
+
+      if Match then
+        return true;
+      end if;
+    end if;
+  end for;
+
+  return false;
+end function;
+
+procedure EnsureAncestorsInList(
+  var Dirs: array of string;
+  Files: array of StoredFile;
+  Path: string
+);
+begin
+  const Parent: string := ParentDir(Path);
+  if Parent = '' then
+    return;
+  end if;
+
+  EnsureAncestorsInList(var Dirs, Files, Parent);
+  if (not ContainsString(Dirs, Parent)) and (FindFileIndex(Files, Parent) < 0) then
+    Dirs := Dirs + [Parent];
+  end if;
+end procedure;
+
+function CheckAncestorsNotFiles(
+  Files: array of StoredFile;
+  Path: string
+): result of (boolean, SimFileError);
+begin
+  const Parent: string := ParentDir(Path);
+  if Parent = '' then
+    return Ok(true);
+  end if;
+
+  if FindFileIndex(Files, Parent) >= 0 then
+    return Error(SimFileError.NotDirectory(Parent));
+  end if;
+
+  return CheckAncestorsNotFiles(Files, Parent);
+end function;
+
+function PutFileData(
+  Items: array of StoredFile;
+  Path: string;
+  Data: array of uint8
+): array of StoredFile;
+begin
+  const Idx: int64 := FindFileIndex(Items, Path);
+  if Idx >= 0 then
+    var Updated: array of StoredFile := Items;
+    Updated[Idx].Data := CopyBytes(Data);
+    return Updated;
+  end if;
+
+  return Items + [StoredFile(Path := Path, Data := CopyBytes(Data))];
+end function;
+
+function ApplyWriteBytes(
+  Existing: array of uint8;
+  Position: int64;
+  Data: array of uint8;
+  Count: int64
+): array of uint8;
+begin
+  var Out: array of uint8 := CopyBytes(Existing);
+  const EndPos: int64 := Position + Count;
+  while Out.Length() < EndPos do
+    Out := Out + [cast 0 as uint8];
+  end while;
+
+  for I: int64 := 0 to Count - 1 do
+    Out[Position + I] := Data[I];
+  end for;
+
+  return Out;
+end function;
+
+// Create an empty simulated filesystem with no directories, files, handles, or faults.
+public function NewFiles(): SimFiles;
+ensures (Store: SimFiles): GetTrace(Store).Length() = 0;
+begin
+  return SimFiles(
+    VisibleDirs := [],
+    VisibleFiles := [],
+    DurableDirs := [],
+    DurableFiles := [],
+    OpenHandles := [],
+    Faults := FileFaults(),
+    NextHandle := 1,
+    Trace := []
+  );
+end function;
+
+// Replace the fault-injection configuration for Files.
+public procedure SetFaults(var Files: SimFiles; Faults: FileFaults);
+begin
+  Files.Faults := Faults;
+end procedure;
+
+// Create a directory in the visible state, creating missing parent directories as needed.
+public function CreateDir(var Files: SimFiles; Path: string): result of (boolean, SimFileError);
+begin
+  const Norm: string := try NormalizePath(Path);
+  if FindFileIndex(Files.VisibleFiles, Norm) >= 0 then
+    return Error(SimFileError.AlreadyExists(Norm));
+  end if;
+
+  if ContainsString(Files.VisibleDirs, Norm) then
+    return Error(SimFileError.AlreadyExists(Norm));
+  end if;
+
+  discard try CheckAncestorsNotFiles(Files.VisibleFiles, Norm);
+  const SnapshotFiles: array of StoredFile := Files.VisibleFiles;
+  EnsureAncestorsInList(var Files.VisibleDirs, SnapshotFiles, Norm);
+  Files.VisibleDirs := Files.VisibleDirs + [Norm];
+  Files.Trace := Files.Trace + ['mkdir:' + Norm];
+  return Ok(true);
+end function;
+
+// Open a regular file for writing in the visible state. Creates the file when missing.
+public function OpenWrite(
+  var Files: SimFiles;
+  Path: string;
+  Truncate: boolean
+): result of (int64, SimFileError);
+begin
+  const Norm: string := try NormalizePath(Path);
+  if ContainsString(Files.VisibleDirs, Norm) then
+    return Error(SimFileError.IsDirectory(Norm));
+  end if;
+
+  const Parent: string := ParentDir(Norm);
+  if Parent <> '' then
+    if FindFileIndex(Files.VisibleFiles, Parent) >= 0 then
+      return Error(SimFileError.NotDirectory(Parent));
+    end if;
+
+    if not ContainsString(Files.VisibleDirs, Parent) then
+      return Error(SimFileError.NotFound(Parent));
+    end if;
+  end if;
+
+  const Idx: int64 := FindFileIndex(Files.VisibleFiles, Norm);
+  if Idx < 0 then
+    Files.VisibleFiles := Files.VisibleFiles + [StoredFile(Path := Norm, Data := [])];
+  elsif Truncate then
+    Files.VisibleFiles[Idx].Data := [];
+  end if;
+
+  const HandleId: int64 := Files.NextHandle;
+  Files.NextHandle := HandleId + 1;
+  Files.OpenHandles := Files.OpenHandles + [
+    OpenHandle(HandleId := HandleId, Path := Norm, Writable := true, Position := 0, Closed := false)
+  ];
+  Files.Trace := Files.Trace + ['open-write:' + Norm];
+  return Ok(HandleId);
+end function;
+
+// Open an existing regular file for reading in the visible state.
+public function OpenRead(var Files: SimFiles; Path: string): result of (int64, SimFileError);
+begin
+  const Norm: string := try NormalizePath(Path);
+  if ContainsString(Files.VisibleDirs, Norm) then
+    return Error(SimFileError.IsDirectory(Norm));
+  end if;
+
+  if FindFileIndex(Files.VisibleFiles, Norm) < 0 then
+    return Error(SimFileError.NotFound(Norm));
+  end if;
+
+  const HandleId: int64 := Files.NextHandle;
+  Files.NextHandle := HandleId + 1;
+  Files.OpenHandles := Files.OpenHandles + [
+    OpenHandle(
+      HandleId := HandleId,
+      Path := Norm,
+      Writable := false,
+      Position := 0,
+      Closed := false
+    )
+  ];
+  Files.Trace := Files.Trace + ['open-read:' + Norm];
+  return Ok(HandleId);
+end function;
+
+// Write Data through Handle. Honors DiskFull and PartialWriteLimit faults.
+// Returns the number of bytes actually written.
+public function Write(
+  var Files: SimFiles;
+  Handle: int64;
+  Data: array of uint8
+): result of (int64, SimFileError);
+begin
+  const HIdx: int64 := FindHandleIndex(Files.OpenHandles, Handle);
+  if (HIdx < 0) or Files.OpenHandles[HIdx].Closed or (not Files.OpenHandles[HIdx].Writable) then
+    return Error(SimFileError.InvalidHandle(Handle));
+  end if;
+
+  if Files.Faults.DiskFull then
+    return Error(SimFileError.DiskFull);
+  end if;
+
+  const TargetPath: string := Files.OpenHandles[HIdx].Path;
+  const Pos: int64 := Files.OpenHandles[HIdx].Position;
+  const FIdx: int64 := FindFileIndex(Files.VisibleFiles, TargetPath);
+  if FIdx < 0 then
+    return Error(SimFileError.NotFound(TargetPath));
+  end if;
+
+  var Count: int64 := Data.Length();
+  if (Files.Faults.PartialWriteLimit > 0) and (Count > Files.Faults.PartialWriteLimit) then
+    Count := Files.Faults.PartialWriteLimit;
+  end if;
+
+  Files.VisibleFiles[FIdx].Data := ApplyWriteBytes(Files.VisibleFiles[FIdx].Data, Pos, Data, Count);
+  Files.OpenHandles[HIdx].Position := Pos + Count;
+  Files.Trace := Files.Trace + ['write:' + TargetPath];
+  return Ok(Count);
+end function;
+
+// Read up to MaxBytes from Handle starting at its current position.
+public function Read(
+  var Files: SimFiles;
+  Handle: int64;
+  MaxBytes: int64
+): result of (array of uint8, SimFileError);
+begin
+  const HIdx: int64 := FindHandleIndex(Files.OpenHandles, Handle);
+  if (HIdx < 0) or Files.OpenHandles[HIdx].Closed then
+    return Error(SimFileError.InvalidHandle(Handle));
+  end if;
+
+  if MaxBytes <= 0 then
+    return Ok([]);
+  end if;
+
+  const TargetPath: string := Files.OpenHandles[HIdx].Path;
+  const Pos: int64 := Files.OpenHandles[HIdx].Position;
+  const FIdx: int64 := FindFileIndex(Files.VisibleFiles, TargetPath);
+  if FIdx < 0 then
+    return Error(SimFileError.NotFound(TargetPath));
+  end if;
+
+  const Content: array of uint8 := Files.VisibleFiles[FIdx].Data;
+  if Pos >= Content.Length() then
+    return Ok([]);
+  end if;
+
+  const Available: int64 := Content.Length() - Pos;
+  const Count: int64 := if MaxBytes < Available then
+    MaxBytes
+  else
+    Available
+  end if;
+  var Out: array of uint8 := [];
+  for I: int64 := 0 to Count - 1 do
+    Out := Out + [Content[Pos + I]];
+  end for;
+
+  Files.OpenHandles[HIdx].Position := Pos + Count;
+  return Ok(Out);
+end function;
+
+// Persist the visible contents of the file opened by Handle and its parent directories to durable state.
+// Honors and clears the one-shot FailNextSync fault.
+public function Sync(var Files: SimFiles; Handle: int64): result of (boolean, SimFileError);
+begin
+  const HIdx: int64 := FindHandleIndex(Files.OpenHandles, Handle);
+  if (HIdx < 0) or Files.OpenHandles[HIdx].Closed then
+    return Error(SimFileError.InvalidHandle(Handle));
+  end if;
+
+  const TargetPath: string := Files.OpenHandles[HIdx].Path;
+  if Files.Faults.FailNextSync then
+    Files.Faults.FailNextSync := false;
+    return Error(SimFileError.SyncFailed(TargetPath));
+  end if;
+
+  const FIdx: int64 := FindFileIndex(Files.VisibleFiles, TargetPath);
+  if FIdx < 0 then
+    return Error(SimFileError.NotFound(TargetPath));
+  end if;
+
+  const VisibleData: array of uint8 := Files.VisibleFiles[FIdx].Data;
+  const DurableSnapshot: array of StoredFile := Files.DurableFiles;
+  EnsureAncestorsInList(var Files.DurableDirs, DurableSnapshot, TargetPath);
+  Files.DurableFiles := PutFileData(Files.DurableFiles, TargetPath, VisibleData);
+  Files.Trace := Files.Trace + ['sync:' + TargetPath];
+  return Ok(true);
+end function;
+
+// Persist all visible directories and files into the durable state.
+// Honors and clears the one-shot FailNextSync fault.
+public function SyncAll(var Files: SimFiles): result of (boolean, SimFileError);
+begin
+  if Files.Faults.FailNextSync then
+    Files.Faults.FailNextSync := false;
+    return Error(SimFileError.SyncFailed(''));
+  end if;
+
+  Files.DurableDirs := CopyStrings(Files.VisibleDirs);
+  Files.DurableFiles := CopyStoredFiles(Files.VisibleFiles);
+  Files.Trace := Files.Trace + ['sync-all'];
+  return Ok(true);
+end function;
+
+// Close an open file handle.
+public function Close(var Files: SimFiles; Handle: int64): result of (boolean, SimFileError);
+begin
+  const HIdx: int64 := FindHandleIndex(Files.OpenHandles, Handle);
+  if (HIdx < 0) or Files.OpenHandles[HIdx].Closed then
+    return Error(SimFileError.InvalidHandle(Handle));
+  end if;
+
+  Files.OpenHandles[HIdx].Closed := true;
+  return Ok(true);
+end function;
+
+// Rename OldPath to NewPath in the visible state only.
+// Honors and clears the one-shot FailNextRename fault.
+public function Rename(
+  var Files: SimFiles;
+  OldPath: string;
+  NewPath: string
+): result of (boolean, SimFileError);
+begin
+  const OldNorm: string := try NormalizePath(OldPath);
+  const NewNorm: string := try NormalizePath(NewPath);
+  if Files.Faults.FailNextRename then
+    Files.Faults.FailNextRename := false;
+    return Error(SimFileError.RenameFailed(OldNorm, NewNorm));
+  end if;
+
+  const OldIdx: int64 := FindFileIndex(Files.VisibleFiles, OldNorm);
+  if OldIdx < 0 then
+    return Error(SimFileError.NotFound(OldNorm));
+  end if;
+
+  if ContainsString(Files.VisibleDirs, NewNorm) then
+    return Error(SimFileError.IsDirectory(NewNorm));
+  end if;
+
+  const NewParent: string := ParentDir(NewNorm);
+  if NewParent <> '' then
+    if FindFileIndex(Files.VisibleFiles, NewParent) >= 0 then
+      return Error(SimFileError.NotDirectory(NewParent));
+    end if;
+
+    if not ContainsString(Files.VisibleDirs, NewParent) then
+      return Error(SimFileError.NotFound(NewParent));
+    end if;
+  end if;
+
+  const Payload: array of uint8 := CopyBytes(Files.VisibleFiles[OldIdx].Data);
+  Files.VisibleFiles := RemoveFileAt(Files.VisibleFiles, OldIdx);
+  Files.VisibleFiles := PutFileData(Files.VisibleFiles, NewNorm, Payload);
+  Files.Trace := Files.Trace + ['rename:' + OldNorm + '->' + NewNorm];
+  return Ok(true);
+end function;
+
+// Delete a file or empty directory from the visible state only.
+public function Delete(var Files: SimFiles; Path: string): result of (boolean, SimFileError);
+begin
+  const Norm: string := try NormalizePath(Path);
+  const FIdx: int64 := FindFileIndex(Files.VisibleFiles, Norm);
+  if FIdx >= 0 then
+    Files.VisibleFiles := RemoveFileAt(Files.VisibleFiles, FIdx);
+    Files.Trace := Files.Trace + ['delete:' + Norm];
+    return Ok(true);
+  end if;
+
+  if ContainsString(Files.VisibleDirs, Norm) then
+    if HasChildEntry(Files.VisibleDirs, Files.VisibleFiles, Norm) then
+      return Error(SimFileError.IsDirectory(Norm));
+    end if;
+
+    Files.VisibleDirs := RemoveStringAt(Files.VisibleDirs, Norm);
+    Files.Trace := Files.Trace + ['delete:' + Norm];
+    return Ok(true);
+  end if;
+
+  return Error(SimFileError.NotFound(Norm));
+end function;
+
+// Return true when Path names an existing file or directory in the visible state.
+public function Exists(Files: SimFiles; Path: string): boolean;
+begin
+  case NormalizePath(Path) of
+    when Error(_):
+      return false;
+    when Ok(const Norm: string):
+      return (FindFileIndex(Files.VisibleFiles, Norm) >= 0)
+        or ContainsString(Files.VisibleDirs, Norm);
+  end case;
+end function;
+
+// Return the visible bytes stored at Path without modifying any handle position.
+public function ReadVisible(
+  Files: SimFiles;
+  Path: string
+): result of (array of uint8, SimFileError);
+begin
+  const Norm: string := try NormalizePath(Path);
+  if ContainsString(Files.VisibleDirs, Norm) then
+    return Error(SimFileError.IsDirectory(Norm));
+  end if;
+
+  const Idx: int64 := FindFileIndex(Files.VisibleFiles, Norm);
+  if Idx < 0 then
+    return Error(SimFileError.NotFound(Norm));
+  end if;
+
+  return Ok(CopyBytes(Files.VisibleFiles[Idx].Data));
+end function;
+
+// Return the durable bytes stored at Path as persisted by Sync or SyncAll.
+public function ReadDurable(
+  Files: SimFiles;
+  Path: string
+): result of (array of uint8, SimFileError);
+begin
+  const Norm: string := try NormalizePath(Path);
+  if ContainsString(Files.DurableDirs, Norm) then
+    return Error(SimFileError.IsDirectory(Norm));
+  end if;
+
+  const Idx: int64 := FindFileIndex(Files.DurableFiles, Norm);
+  if Idx < 0 then
+    return Error(SimFileError.NotFound(Norm));
+  end if;
+
+  return Ok(CopyBytes(Files.DurableFiles[Idx].Data));
+end function;
+
+// Simulate a crash and restart by closing all handles and restoring visible state from durable state.
+public procedure Restart(var Files: SimFiles);
+begin
+  Files.OpenHandles := [];
+  Files.VisibleDirs := CopyStrings(Files.DurableDirs);
+  Files.VisibleFiles := CopyStoredFiles(Files.DurableFiles);
+  Files.Trace := Files.Trace + ['restart'];
+end procedure;
+
+// Return a copy of the recorded high-level operation trace.
+public function GetTrace(Files: SimFiles): array of string;
+begin
+  return CopyStrings(Files.Trace);
+end function;
+
+// Return an explicit UnsupportedHostCall error for operations outside the simulation model.
+public function RejectHostCall(Operation: string): result of (boolean, SimFileError);
+ensures (Outcome: result of (boolean, SimFileError)): not Outcome.IsOk();
+begin
+  return Error(SimFileError.UnsupportedHostCall(Operation));
+end function;
+
+function ResolveScoped(RootDir: string; Raw: string): result of (string, SimFileError);
+begin
+  const Norm: string := try NormalizePath(Raw);
+  return Ok(FsPath.Join(RootDir, Norm, FsPath.NativeStyle()));
+end function;
+
+function MapIoError(Path: string; Cause: Fs.IoError): SimFileError;
+begin
+  return case Cause of
+    when Fs.IoError.NotFound: SimFileError.NotFound(Path);
+    when Fs.IoError.AlreadyExists: SimFileError.AlreadyExists(Path);
+    when Fs.IoError.DiskFull: SimFileError.DiskFull;
+    when Fs.IoError.InvalidPath: SimFileError.PathEscape(Path);
+    when Fs.IoError.AccessDenied, Fs.IoError.Limit, Fs.IoError.Timeout, Fs.IoError.Other, Fs.IoError.NotEmpty, Fs.IoError.WrongType, Fs.IoError.CrossDevice, Fs.IoError.InvalidText, Fs.IoError.Busy, Fs.IoError.TerminalInputRequired, Fs.IoError.TerminalOutputRequired, Fs.IoError.TerminalInputAndOutputRequired: SimFileError.HostIo(
+      Fs.ErrorName(Cause)
+    );
+  end case;
+end function;
+
+// Build a FileOps adapter scoped strictly inside RootDir on the host filesystem.
+public function LiveFileOps(RootDir: string): FileOps;
+begin
+  return FileOps(
+    CreateDir := function(Path: string): result of (boolean, SimFileError) begin
+      const Full: string := try ResolveScoped(RootDir, Path);
+      case Directory.CreateAll(Full) of
+        when Ok(const Created: boolean):
+          return Ok(Created);
+        when Error(const Cause: Fs.IoError):
+          return Error(MapIoError(Path, Cause));
+      end case;
+    end function,
+    WriteFile := function(Path: string; Data: array of uint8): result of (int64, SimFileError) begin
+      const Full: string := try ResolveScoped(RootDir, Path);
+      case File.WriteBytes(Full, Data) of
+        when Ok(const Written: uint64):
+          return Ok(cast Written as int64);
+        when Error(const Cause: Fs.IoError):
+          return Error(MapIoError(Path, Cause));
+      end case;
+    end function,
+    ReadFile := function(Path: string): result of (array of uint8, SimFileError) begin
+      const Full: string := try ResolveScoped(RootDir, Path);
+      case File.ReadBytes(Full) of
+        when Ok(const Data: array of uint8):
+          return Ok(Data);
+        when Error(const Cause: Fs.IoError):
+          return Error(MapIoError(Path, Cause));
+      end case;
+    end function,
+    Rename := function(OldPath: string; NewPath: string): result of (boolean, SimFileError) begin
+      const FullOld: string := try ResolveScoped(RootDir, OldPath);
+      const FullNew: string := try ResolveScoped(RootDir, NewPath);
+      case File.MoveReplacing(FullOld, FullNew) of
+        when Ok(const Moved: boolean):
+          return Ok(Moved);
+        when Error(const Cause: Fs.IoError):
+          return Error(MapIoError(OldPath, Cause));
+      end case;
+    end function,
+    Delete := function(Path: string): result of (boolean, SimFileError) begin
+      const Full: string := try ResolveScoped(RootDir, Path);
+      case File.Delete(Full) of
+        when Ok(const Deleted: boolean):
+          return Ok(Deleted);
+        when Error(const Cause: Fs.IoError):
+          return Error(MapIoError(Path, Cause));
+      end case;
+    end function,
+    Exists := function(Path: string): boolean begin
+      case ResolveScoped(RootDir, Path) of
+        when Error(_):
+          return false;
+        when Ok(const Full: string):
+          case Fs.Exists(Full) of
+            when Ok(const Present: boolean):
+              return Present;
+            when Error(_):
+              return false;
+          end case;
+      end case;
+    end function
+  );
+end function;
+
+end unit;
+

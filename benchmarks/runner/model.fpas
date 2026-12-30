@@ -69,6 +69,7 @@ public const Groups: array of string := [
   'io-workers',
   'lines',
   'system',
+  'testing',
   'gui'
 ];
 
@@ -462,6 +463,15 @@ begin
       'waitany-wake',
       'sync-idle-cpu',
       'shm-turn'
+    ];
+  elsif Name = 'testing' then
+    return [
+      'prop-gen-int',
+      'prop-gen-text',
+      'prop-shrink',
+      'prop-replay-json',
+      'sim-clock-sched',
+      'sim-files-net'
     ];
   elsif Name = 'formats' then
     return [

@@ -1,0 +1,431 @@
+// [Documentation](../../../../docs/pascal/std/test/simulation.md)
+
+unit Std.Test.Simulation;
+
+uses Std.Test.Simulation.Clock as ClockMod;
+uses Std.Test.Simulation.Files as FilesMod;
+uses Std.Test.Simulation.Network as NetworkMod;
+uses Std.Test.Simulation.Random as RandomMod;
+uses Std.Test.Simulation.Scheduler as SchedulerMod;
+
+// Clock types.
+public type ClockError = ClockMod.ClockError;
+
+public type TimerEntry = ClockMod.TimerEntry;
+
+public type SimClock = ClockMod.SimClock;
+
+public type ClockCell = ClockMod.ClockCell;
+
+public type ClockOps = ClockMod.ClockOps;
+
+// Random types.
+public type RandomError = RandomMod.RandomError;
+
+public type SimRandom = RandomMod.SimRandom;
+
+public type RandomOps = RandomMod.RandomOps;
+
+// Filesystem types.
+public type FileFaults = FilesMod.FileFaults;
+
+public type SimFileError = FilesMod.SimFileError;
+
+public type SimFiles = FilesMod.SimFiles;
+
+public type FileOps = FilesMod.FileOps;
+
+// Network types.
+public type NetError = NetworkMod.NetError;
+
+public type LinkPolicy = NetworkMod.LinkPolicy;
+
+public type SimNetwork = NetworkMod.SimNetwork;
+
+// Scheduler types.
+public type SimOutcome = SchedulerMod.SimOutcome;
+
+public type ActionResult = SchedulerMod.ActionResult;
+
+public type ScheduleDecision = SchedulerMod.ScheduleDecision;
+
+public type SimConfig = SchedulerMod.SimConfig;
+
+public type SimResult = SchedulerMod.SimResult;
+
+public type SimScheduler = SchedulerMod.SimScheduler;
+
+// Create a virtual clock initialized to InitialWallNs and InitialMonotonicNs.
+public function NewClock(InitialWallNs: int64; InitialMonotonicNs: uint64): SimClock;
+begin
+  return ClockMod.NewClock(InitialWallNs, InitialMonotonicNs);
+end function;
+
+// Return the current simulated wall-clock timestamp in Unix nanoseconds.
+public function NowWallNs(Clock: SimClock): int64;
+begin
+  return ClockMod.NowWallNs(Clock);
+end function;
+
+// Return the current simulated monotonic timestamp in nanoseconds.
+public function NowMonotonicNs(Clock: SimClock): uint64;
+begin
+  return ClockMod.NowMonotonicNs(Clock);
+end function;
+
+// Set the simulated wall clock to WallNs without changing the monotonic clock.
+public procedure SetWallNs(var Clock: SimClock; WallNs: int64);
+begin
+  ClockMod.SetWallNs(var Clock, WallNs);
+end procedure;
+
+// Schedule a virtual timer DelayNs nanoseconds from the current monotonic clock.
+public function ScheduleTimer(var Clock: SimClock; DelayNs: uint64): int64;
+begin
+  return ClockMod.ScheduleTimer(var Clock, DelayNs);
+end function;
+
+// Cancel the pending timer identified by TimerId.
+public function CancelTimer(var Clock: SimClock; TimerId: int64): boolean;
+begin
+  return ClockMod.CancelTimer(var Clock, TimerId);
+end function;
+
+// Return the earliest pending timer deadline, or None when no timer is pending.
+public function NextDeadlineNs(Clock: SimClock): option of uint64;
+begin
+  return ClockMod.NextDeadlineNs(Clock);
+end function;
+
+// Return the number of uncancelled, unfired timers.
+public function PendingTimerCount(Clock: SimClock): int64;
+begin
+  return ClockMod.PendingTimerCount(Clock);
+end function;
+
+// Advance both monotonic and wall clocks by DeltaNs with saturation and no sleeping.
+public function AdvanceBy(var Clock: SimClock; DeltaNs: uint64): array of int64;
+begin
+  return ClockMod.AdvanceBy(var Clock, DeltaNs);
+end function;
+
+// Advance directly to the earliest pending deadline and fire all timers at that exact deadline.
+public function AdvanceToNextTimer(var Clock: SimClock): array of int64;
+begin
+  return ClockMod.AdvanceToNextTimer(var Clock);
+end function;
+
+// Create shared atomic clock cells initialized to InitialWallNs and InitialMonotonicNs.
+public function NewClockCell(InitialWallNs: int64; InitialMonotonicNs: uint64): ClockCell;
+begin
+  return ClockMod.NewClockCell(InitialWallNs, InitialMonotonicNs);
+end function;
+
+// Build a ClockOps adapter that reads and advances Cell without sleeping.
+public function CellClockOps(Cell: ClockCell): ClockOps;
+begin
+  return ClockMod.CellClockOps(Cell);
+end function;
+
+// Build a ClockOps adapter backed by Std.Time and Std.Execution.Timers.Sleep.
+public function LiveClockOps(): ClockOps;
+begin
+  return ClockMod.LiveClockOps();
+end function;
+
+// Create a simulated random source that replays RecordedChoices and FixedBytes.
+public function NewRandom(RecordedChoices: array of uint64; FixedBytes: array of uint8): SimRandom;
+begin
+  return RandomMod.NewRandom(RecordedChoices, FixedBytes);
+end function;
+
+// Control whether Rng returns RandomError.Unavailable on subsequent calls.
+public procedure SetUnavailable(var Rng: SimRandom; Flag: boolean);
+begin
+  RandomMod.SetUnavailable(var Rng, Flag);
+end procedure;
+
+// Return the next recorded uint64 value from Rng, or an error.
+public function NextUInt64(var Rng: SimRandom): result of (uint64, RandomError);
+begin
+  return RandomMod.NextUInt64(var Rng);
+end function;
+
+// Return the next Count bytes from Rng, or an error.
+public function NextBytes(
+  var Rng: SimRandom;
+  Count: int64
+): result of (array of uint8, RandomError);
+begin
+  return RandomMod.NextBytes(var Rng, Count);
+end function;
+
+// Return the number of unconsumed uint64 choices in Rng.
+public function RemainingChoices(Rng: SimRandom): int64;
+begin
+  return RandomMod.RemainingChoices(Rng);
+end function;
+
+// Return the number of unconsumed bytes in Rng.
+public function RemainingBytes(Rng: SimRandom): int64;
+begin
+  return RandomMod.RemainingBytes(Rng);
+end function;
+
+// Build a RandomOps adapter backed by Std.Crypto.Random.RandomBytes.
+public function LiveRandomOps(): RandomOps;
+begin
+  return RandomMod.LiveRandomOps();
+end function;
+
+// Create an empty simulated filesystem.
+public function NewFiles(): SimFiles;
+begin
+  return FilesMod.NewFiles();
+end function;
+
+// Replace the fault-injection configuration for Files.
+public procedure SetFaults(var Files: SimFiles; Faults: FileFaults);
+begin
+  FilesMod.SetFaults(var Files, Faults);
+end procedure;
+
+// Create a directory in the visible state.
+public function CreateDir(var Files: SimFiles; Path: string): result of (boolean, SimFileError);
+begin
+  return FilesMod.CreateDir(var Files, Path);
+end function;
+
+// Open a regular file for writing in the visible state.
+public function OpenWrite(
+  var Files: SimFiles;
+  Path: string;
+  Truncate: boolean
+): result of (int64, SimFileError);
+begin
+  return FilesMod.OpenWrite(var Files, Path, Truncate);
+end function;
+
+// Open an existing regular file for reading in the visible state.
+public function OpenRead(var Files: SimFiles; Path: string): result of (int64, SimFileError);
+begin
+  return FilesMod.OpenRead(var Files, Path);
+end function;
+
+// Write Data through Handle, honoring DiskFull and PartialWriteLimit faults.
+public function Write(
+  var Files: SimFiles;
+  Handle: int64;
+  Data: array of uint8
+): result of (int64, SimFileError);
+begin
+  return FilesMod.Write(var Files, Handle, Data);
+end function;
+
+// Read up to MaxBytes from Handle.
+public function Read(
+  var Files: SimFiles;
+  Handle: int64;
+  MaxBytes: int64
+): result of (array of uint8, SimFileError);
+begin
+  return FilesMod.Read(var Files, Handle, MaxBytes);
+end function;
+
+// Persist the file opened by Handle and its parent directories to durable state.
+public function Sync(var Files: SimFiles; Handle: int64): result of (boolean, SimFileError);
+begin
+  return FilesMod.Sync(var Files, Handle);
+end function;
+
+// Persist all visible directories and files into durable state.
+public function SyncAll(var Files: SimFiles): result of (boolean, SimFileError);
+begin
+  return FilesMod.SyncAll(var Files);
+end function;
+
+// Close an open file handle.
+public function Close(var Files: SimFiles; Handle: int64): result of (boolean, SimFileError);
+begin
+  return FilesMod.Close(var Files, Handle);
+end function;
+
+// Rename OldPath to NewPath in the visible state only.
+public function Rename(
+  var Files: SimFiles;
+  OldPath: string;
+  NewPath: string
+): result of (boolean, SimFileError);
+begin
+  return FilesMod.Rename(var Files, OldPath, NewPath);
+end function;
+
+// Delete a file or empty directory from the visible state only.
+public function Delete(var Files: SimFiles; Path: string): result of (boolean, SimFileError);
+begin
+  return FilesMod.Delete(var Files, Path);
+end function;
+
+// Return true when Path names an existing entry in the visible state.
+public function Exists(Files: SimFiles; Path: string): boolean;
+begin
+  return FilesMod.Exists(Files, Path);
+end function;
+
+// Return the visible bytes stored at Path.
+public function ReadVisible(
+  Files: SimFiles;
+  Path: string
+): result of (array of uint8, SimFileError);
+begin
+  return FilesMod.ReadVisible(Files, Path);
+end function;
+
+// Return the durable bytes stored at Path.
+public function ReadDurable(
+  Files: SimFiles;
+  Path: string
+): result of (array of uint8, SimFileError);
+begin
+  return FilesMod.ReadDurable(Files, Path);
+end function;
+
+// Simulate a crash and restart by closing handles and restoring visible state from durable state.
+public procedure Restart(var Files: SimFiles);
+begin
+  FilesMod.Restart(var Files);
+end procedure;
+
+// Return a copy of the recorded high-level operation trace.
+public function GetTrace(Files: SimFiles): array of string;
+begin
+  return FilesMod.GetTrace(Files);
+end function;
+
+// Return an explicit UnsupportedHostCall error for operations outside the simulation model.
+public function RejectHostCall(Operation: string): result of (boolean, SimFileError);
+begin
+  return FilesMod.RejectHostCall(Operation);
+end function;
+
+// Build a FileOps adapter scoped strictly inside RootDir on the host filesystem.
+public function LiveFileOps(RootDir: string): FileOps;
+begin
+  return FilesMod.LiveFileOps(RootDir);
+end function;
+
+// Create a connected pair of simulated network endpoints governed by Policy.
+public function NewPair(Policy: LinkPolicy): SimNetwork;
+begin
+  return NetworkMod.NewPair(Policy);
+end function;
+
+// Queue Data from FromEndpoint to its peer at virtual time NowNs.
+public function Send(
+  var Net: SimNetwork;
+  FromEndpoint: int64;
+  Data: array of uint8;
+  NowNs: uint64
+): result of (int64, NetError);
+begin
+  return NetworkMod.Send(var Net, FromEndpoint, Data, NowNs);
+end function;
+
+// Deliver all in-flight packets due at or before NowNs.
+public function DeliverDue(var Net: SimNetwork; NowNs: uint64): int64;
+begin
+  return NetworkMod.DeliverDue(var Net, NowNs);
+end function;
+
+// Return the earliest scheduled delivery timestamp, or None when no packets are in flight.
+public function NextDeliveryNs(Net: SimNetwork): option of uint64;
+begin
+  return NetworkMod.NextDeliveryNs(Net);
+end function;
+
+// Schedule a connection reset packet from FromEndpoint after DelayNs nanoseconds.
+public function ScheduleReset(
+  var Net: SimNetwork;
+  FromEndpoint: int64;
+  DelayNs: uint64;
+  NowNs: uint64
+): result of (boolean, NetError);
+begin
+  return NetworkMod.ScheduleReset(var Net, FromEndpoint, DelayNs, NowNs);
+end function;
+
+// Receive up to MaxBytes on Endpoint at virtual time NowNs with timeout DeadlineNs.
+public function Receive(
+  var Net: SimNetwork;
+  Endpoint: int64;
+  MaxBytes: int64;
+  NowNs: uint64;
+  DeadlineNs: uint64
+): result of (array of uint8, NetError);
+begin
+  return NetworkMod.Receive(var Net, Endpoint, MaxBytes, NowNs, DeadlineNs);
+end function;
+
+// Half-close the write side of FromEndpoint.
+public function ShutdownWrite(
+  var Net: SimNetwork;
+  FromEndpoint: int64
+): result of (boolean, NetError);
+begin
+  return NetworkMod.ShutdownWrite(var Net, FromEndpoint);
+end function;
+
+// Immediately reset the connection on both endpoints.
+public function ResetConnection(
+  var Net: SimNetwork;
+  FromEndpoint: int64
+): result of (boolean, NetError);
+begin
+  return NetworkMod.ResetConnection(var Net, FromEndpoint);
+end function;
+
+// Create a new deterministic scheduler configured by Config.
+public function NewScheduler(Config: SimConfig): SimScheduler;
+begin
+  return SchedulerMod.NewScheduler(Config);
+end function;
+
+// Register a named action in the Ready state and return its stable 0-based identifier.
+public function AddAction(
+  var Sched: SimScheduler;
+  Name: string;
+  StepFn: escaping function(StepCount: int64; MonotonicNs: uint64; WallNs: int64): ActionResult
+): int64;
+begin
+  return SchedulerMod.AddAction(var Sched, Name, StepFn);
+end function;
+
+// Cancel ActionId if it has not finished or already been cancelled.
+public function CancelAction(var Sched: SimScheduler; ActionId: int64): boolean;
+begin
+  return SchedulerMod.CancelAction(var Sched, ActionId);
+end function;
+
+// Move every action waiting on Tag back to the Ready state and return the count woken.
+public function WakeEvent(var Sched: SimScheduler; Tag: string): int64;
+begin
+  return SchedulerMod.WakeEvent(var Sched, Tag);
+end function;
+
+// Set the scheduler wall clock to WallNs without changing its monotonic clock.
+public procedure AdvanceWallNs(var Sched: SimScheduler; WallNs: int64);
+begin
+  SchedulerMod.AdvanceWallNs(var Sched, WallNs);
+end procedure;
+
+// Run registered actions one step at a time using Choose whenever multiple actions are ready.
+public function Run(
+  var Sched: SimScheduler;
+  Choose: function(Candidates: array of int64; Step: int64): int64
+): SimResult;
+begin
+  return SchedulerMod.Run(var Sched, Choose);
+end function;
+
+end unit;
+

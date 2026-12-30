@@ -1,0 +1,520 @@
+// [Documentation](../../../../../docs/pascal/std/test/property.md)
+
+unit Std.Test.Property.Record;
+
+uses Std.Test.Property.Choices as Choices;
+uses Std.Text.Format as Format;
+uses Std.Text.Json as Json;
+uses Std.Text.Json.Writer as Writer;
+uses Std.Text.Parse as Parse;
+
+// Current JSON schema version for saved property recordings.
+public const FormatVersion: uint32 := 1;
+
+// Default maximum UTF-8 byte length for serialized or parsed recordings (256 KiB).
+public const DefaultMaxJsonBytes: int64 := 262144;
+
+// One deterministic scheduler decision stored alongside a failure recording.
+public type ScheduleDecision = record
+  // Zero-based decision step counter.
+  public Step: int64 := 0;
+  // Monotonic timestamp in nanoseconds when the decision occurred.
+  public MonotonicNs: uint64 := 0;
+  // Identifiers of the runnable candidates at this step.
+  public CandidateIds: array of int64 := [];
+  // Identifier of the selected candidate.
+  public ChosenId: int64 := 0;
+  // Short explanation of why the scheduler chose ChosenId.
+  public Reason: string := '';
+end record;
+
+// Complete replayable snapshot of one failing property case.
+public type Recording = record
+  // Recording format version; must equal FormatVersion.
+  public FormatVersion: uint32 := 1;
+  // Identifier of the choice generator implementation.
+  public GeneratorId: string := 'fpas.property';
+  // Version of the choice generator seed derivation.
+  public GeneratorVersion: uint32 := 1;
+  // Name of the property test that produced this recording.
+  public TestName: string := '';
+  // Root seed supplied to the test run.
+  public RootSeed: uint64 := 0;
+  // Zero-based attempt index of the failing case.
+  public CaseIndex: int64 := 0;
+  // Derived seed for the failing case.
+  public CaseSeed: uint64 := 0;
+  // Failure label matched during shrinking and fresh-process confirmation.
+  public FailureLabel: string := '';
+  // Recorded bounded choices for the case.
+  public Choices: array of Choices.Choice := [];
+  // Optional deterministic scheduler decisions recorded during the case.
+  public Schedule: array of ScheduleDecision := [];
+end record;
+
+// Failure returned while encoding, decoding, or validating a recording JSON document.
+public type RecordError = error
+  // UTF-8 byte count exceeded the configured Limit.
+  TooLarge(Bytes: int64; Limit: int64);
+  // Input text was not valid JSON or had an unexpected root type.
+  InvalidJson(Message: string);
+  // formatVersion did not match FormatVersion.
+  UnsupportedVersion(Found: uint32; Expected: uint32);
+  // A required object field was missing.
+  MissingField(Name: string);
+  // A field had the wrong JSON type or an invalid value.
+  InvalidField(Name: string; Message: string);
+  // Choice entry at Index had invalid bounds or value.
+  InvalidChoice(Index: int64; Message: string);
+  // JSON writer failed to build the output document.
+  WriteFailed(Message: string);
+end error;
+
+// Return true when Text contains only ASCII digits and is non-empty.
+function IsAsciiDigits(Text: string): boolean;
+begin
+  const Bytes: array of uint8 := Text.ToUtf8Bytes();
+  if Bytes.Length() = 0 then
+    return false;
+  end if;
+
+  for Byte: uint8 in Bytes do
+    if (Byte < 48) or (Byte > 57) then
+      return false;
+    end if;
+  end for;
+
+  return true;
+end function;
+
+// Encode a uint64 as a JSON base-10 decimal string so full 64-bit unsigned precision is preserved.
+function UInt64Field(Name: string; Value: uint64): Writer.Field;
+begin
+  return Writer.Field(
+    Name := Name,
+    Item := Writer.String(Format.UInt64(Value, Format.Radix.Decimal))
+  );
+end function;
+
+// Encode one choice record as a JSON object value.
+function EncodeChoice(Item: Choices.Choice): result of (Writer.Value, RecordError);
+begin
+  case Writer.Object(
+    [
+      UInt64Field('low', Item.Low),
+      UInt64Field('high', Item.High),
+      UInt64Field('value', Item.Value),
+      Writer.Field(Name := 'groupId', Item := Writer.Integer(cast Item.GroupId as int128))
+    ]
+  ) of
+    when Ok(const Encoded: Writer.Value):
+      return Ok(Encoded);
+    when Error(_):
+      return Error(RecordError.WriteFailed('Failed to encode choice object'));
+  end case;
+end function;
+
+// Encode one schedule decision record as a JSON object value.
+function EncodeDecision(Item: ScheduleDecision): result of (Writer.Value, RecordError);
+begin
+  var CandidateNodes: array of Writer.Value := array.CreateFilled(
+    Item.CandidateIds.Length(),
+    Writer.Null()
+  );
+  for Index: int64 := 0 to Item.CandidateIds.Length() - 1 do
+    CandidateNodes[Index] := Writer.Integer(cast Item.CandidateIds[Index] as int128);
+  end for;
+
+  var CandidatesJson: Writer.Value := Writer.Null();
+  case Writer.Array(CandidateNodes) of
+    when Ok(const Encoded: Writer.Value):
+      CandidatesJson := Encoded;
+    when Error(_):
+      return Error(RecordError.WriteFailed('Failed to encode candidateIds'));
+  end case;
+
+  case Writer.Object(
+    [
+      Writer.Field(Name := 'step', Item := Writer.Integer(cast Item.Step as int128)),
+      UInt64Field('monotonicNs', Item.MonotonicNs),
+      Writer.Field(Name := 'candidateIds', Item := CandidatesJson),
+      Writer.Field(Name := 'chosenId', Item := Writer.Integer(cast Item.ChosenId as int128)),
+      Writer.Field(Name := 'reason', Item := Writer.String(Item.Reason))
+    ]
+  ) of
+    when Ok(const Encoded: Writer.Value):
+      return Ok(Encoded);
+    when Error(_):
+      return Error(RecordError.WriteFailed('Failed to encode schedule decision'));
+  end case;
+end function;
+
+// Validate all recording fields before serialization.
+function ValidateRecording(Rec: Recording): result of (boolean, RecordError);
+begin
+  if Rec.FormatVersion <> FormatVersion then
+    return Error(RecordError.UnsupportedVersion(Rec.FormatVersion, FormatVersion));
+  end if;
+
+  if Rec.CaseIndex < 0 then
+    return Error(RecordError.InvalidField('caseIndex', 'must be non-negative'));
+  end if;
+
+  for Index: int64 := 0 to Rec.Choices.Length() - 1 do
+    const Item: Choices.Choice := Rec.Choices[Index];
+    if Item.Low > Item.High then
+      return Error(RecordError.InvalidChoice(Index, 'low exceeds high'));
+    end if;
+
+    if (Item.Value < Item.Low) or (Item.Value > Item.High) then
+      return Error(RecordError.InvalidChoice(Index, 'value lies outside [low, high]'));
+    end if;
+  end for;
+
+  for Index: int64 := 0 to Rec.Schedule.Length() - 1 do
+    if Rec.Schedule[Index].Step < 0 then
+      return Error(RecordError.InvalidField('schedule.step', 'must be non-negative'));
+    end if;
+  end for;
+
+  return Ok(true);
+end function;
+
+// Serialize Rec as compact version-1 JSON. Encodes uint64 values as decimal strings.
+// Rejects documents whose UTF-8 byte length exceeds MaxBytes.
+public function ToJson(Rec: Recording; MaxBytes: int64): result of (string, RecordError);
+requires MaxBytes >= 0;
+begin
+  discard try ValidateRecording(Rec);
+
+  var ChoiceNodes: array of Writer.Value := array.CreateFilled(
+    Rec.Choices.Length(),
+    Writer.Null()
+  );
+  for Index: int64 := 0 to Rec.Choices.Length() - 1 do
+    ChoiceNodes[Index] := try EncodeChoice(Rec.Choices[Index]);
+  end for;
+
+  var ChoicesArray: Writer.Value := Writer.Null();
+  case Writer.Array(ChoiceNodes) of
+    when Ok(const Encoded: Writer.Value):
+      ChoicesArray := Encoded;
+    when Error(_):
+      return Error(RecordError.WriteFailed('Failed to encode choices array'));
+  end case;
+
+  var ScheduleNodes: array of Writer.Value := array.CreateFilled(
+    Rec.Schedule.Length(),
+    Writer.Null()
+  );
+  for Index: int64 := 0 to Rec.Schedule.Length() - 1 do
+    ScheduleNodes[Index] := try EncodeDecision(Rec.Schedule[Index]);
+  end for;
+
+  var ScheduleArray: Writer.Value := Writer.Null();
+  case Writer.Array(ScheduleNodes) of
+    when Ok(const Encoded: Writer.Value):
+      ScheduleArray := Encoded;
+    when Error(_):
+      return Error(RecordError.WriteFailed('Failed to encode schedule array'));
+  end case;
+
+  var RootValue: Writer.Value := Writer.Null();
+  case Writer.Object(
+    [
+      Writer.Field(
+        Name := 'formatVersion',
+        Item := Writer.Unsigned(cast Rec.FormatVersion as uint128)
+      ),
+      Writer.Field(Name := 'generatorId', Item := Writer.String(Rec.GeneratorId)),
+      Writer.Field(
+        Name := 'generatorVersion',
+        Item := Writer.Unsigned(cast Rec.GeneratorVersion as uint128)
+      ),
+      Writer.Field(Name := 'testName', Item := Writer.String(Rec.TestName)),
+      UInt64Field('rootSeed', Rec.RootSeed),
+      Writer.Field(Name := 'caseIndex', Item := Writer.Integer(cast Rec.CaseIndex as int128)),
+      UInt64Field('caseSeed', Rec.CaseSeed),
+      Writer.Field(Name := 'failureLabel', Item := Writer.String(Rec.FailureLabel)),
+      Writer.Field(Name := 'choices', Item := ChoicesArray),
+      Writer.Field(Name := 'schedule', Item := ScheduleArray)
+    ]
+  ) of
+    when Ok(const Encoded: Writer.Value):
+      RootValue := Encoded;
+    when Error(_):
+      return Error(RecordError.WriteFailed('Failed to encode recording object'));
+  end case;
+
+  const Text: string := Writer.Finish(RootValue);
+  const ByteCount: int64 := Text.ToUtf8Bytes().Length();
+  if ByteCount > MaxBytes then
+    return Error(RecordError.TooLarge(ByteCount, MaxBytes));
+  end if;
+
+  return Ok(Text);
+end function;
+
+// Look up a required object field node index.
+function RequireField(
+  Doc: Json.JsonDocument;
+  ObjIndex: int64;
+  Name: string
+): result of (int64, RecordError);
+begin
+  case Json.Field(Doc, ObjIndex, Name) of
+    when Some(const NodeIndex: int64):
+      return Ok(NodeIndex);
+    when None:
+      return Error(RecordError.MissingField(Name));
+  end case;
+end function;
+
+// Read a string field from ObjIndex.
+function ReadStringField(
+  Doc: Json.JsonDocument;
+  ObjIndex: int64;
+  Name: string
+): result of (string, RecordError);
+begin
+  const NodeIndex: int64 := try RequireField(Doc, ObjIndex, Name);
+  case Doc.GetNode(NodeIndex).Value of
+    when Json.JsonValue.StringValue(const Value: string):
+      return Ok(Value);
+    when Json.JsonValue.NullValue, Json.JsonValue.BoolValue(_), Json.JsonValue.NumberValue(_), Json.JsonValue.ArrayValue(_), Json.JsonValue.ObjectValue(_, _):
+      return Error(RecordError.InvalidField(Name, 'expected string'));
+  end case;
+end function;
+
+// Read a signed int64 JSON integer field from ObjIndex.
+function ReadInt64Field(
+  Doc: Json.JsonDocument;
+  ObjIndex: int64;
+  Name: string
+): result of (int64, RecordError);
+begin
+  const NodeIndex: int64 := try RequireField(Doc, ObjIndex, Name);
+  case Json.TryToInt64(Doc.GetNode(NodeIndex).Value) of
+    when Some(const Value: int64):
+      return Ok(Value);
+    when None:
+      return Error(RecordError.InvalidField(Name, 'expected int64 integer'));
+  end case;
+end function;
+
+// Read a uint32 JSON integer field from ObjIndex.
+function ReadUInt32Field(
+  Doc: Json.JsonDocument;
+  ObjIndex: int64;
+  Name: string
+): result of (uint32, RecordError);
+begin
+  const NodeIndex: int64 := try RequireField(Doc, ObjIndex, Name);
+  case Json.TryToUInt64(Doc.GetNode(NodeIndex).Value) of
+    when Some(const Value: uint64) if Value <= $FFFFFFFF:
+      return Ok(cast Value as uint32);
+    when Some(_), None:
+      return Error(RecordError.InvalidField(Name, 'expected uint32 integer'));
+  end case;
+end function;
+
+// Read a uint64 encoded as a canonical base-10 decimal string field.
+function ReadUInt64StringField(
+  Doc: Json.JsonDocument;
+  ObjIndex: int64;
+  Name: string
+): result of (uint64, RecordError);
+begin
+  const Text: string := try ReadStringField(Doc, ObjIndex, Name);
+  if not IsAsciiDigits(Text) then
+    return Error(RecordError.InvalidField(Name, 'expected base-10 decimal uint64 string'));
+  end if;
+
+  case Parse.UInt64(Text, Format.Radix.Decimal) of
+    when Ok(const Value: uint64):
+      return Ok(Value);
+    when Error(_):
+      return Error(RecordError.InvalidField(Name, 'uint64 decimal string out of range'));
+  end case;
+end function;
+
+// Decode the choices array node into an array of validated Choice records.
+function ReadChoices(
+  Doc: Json.JsonDocument;
+  ArrayIndex: int64
+): result of (array of Choices.Choice, RecordError);
+begin
+  var Items: array of int64 := [];
+  case Doc.GetNode(ArrayIndex).Value of
+    when Json.JsonValue.ArrayValue(const Nodes: array of int64):
+      Items := Nodes;
+    when Json.JsonValue.NullValue, Json.JsonValue.BoolValue(_), Json.JsonValue.NumberValue(_), Json.JsonValue.StringValue(_), Json.JsonValue.ObjectValue(_, _):
+      return Error(RecordError.InvalidField('choices', 'expected array'));
+  end case;
+
+  var Output: array of Choices.Choice := array.CreateFilled(Items.Length(), Choices.Choice());
+  for Index: int64 := 0 to Items.Length() - 1 do
+    const EntryIndex: int64 := Items[Index];
+    case Doc.GetNode(EntryIndex).Value of
+      when Json.JsonValue.ObjectValue(_, _):
+        null;
+      when Json.JsonValue.NullValue, Json.JsonValue.BoolValue(_), Json.JsonValue.NumberValue(_), Json.JsonValue.StringValue(_), Json.JsonValue.ArrayValue(_):
+        return Error(RecordError.InvalidChoice(Index, 'expected object'));
+    end case;
+
+    const Low: uint64 := try ReadUInt64StringField(Doc, EntryIndex, 'low');
+    const High: uint64 := try ReadUInt64StringField(Doc, EntryIndex, 'high');
+    const Value: uint64 := try ReadUInt64StringField(Doc, EntryIndex, 'value');
+    const GroupId: int64 := try ReadInt64Field(Doc, EntryIndex, 'groupId');
+    if Low > High then
+      return Error(RecordError.InvalidChoice(Index, 'low exceeds high'));
+    end if;
+
+    if (Value < Low) or (Value > High) then
+      return Error(RecordError.InvalidChoice(Index, 'value lies outside [low, high]'));
+    end if;
+
+    Output[Index] := Choices.Choice(Low := Low, High := High, Value := Value, GroupId := GroupId);
+  end for;
+
+  return Ok(Output);
+end function;
+
+// Decode the optional schedule array node into an array of validated ScheduleDecision records.
+function ReadSchedule(
+  Doc: Json.JsonDocument;
+  ArrayIndex: int64
+): result of (array of ScheduleDecision, RecordError);
+begin
+  var Items: array of int64 := [];
+  case Doc.GetNode(ArrayIndex).Value of
+    when Json.JsonValue.ArrayValue(const Nodes: array of int64):
+      Items := Nodes;
+    when Json.JsonValue.NullValue, Json.JsonValue.BoolValue(_), Json.JsonValue.NumberValue(_), Json.JsonValue.StringValue(_), Json.JsonValue.ObjectValue(_, _):
+      return Error(RecordError.InvalidField('schedule', 'expected array'));
+  end case;
+
+  var Output: array of ScheduleDecision := array.CreateFilled(Items.Length(), ScheduleDecision());
+  for Index: int64 := 0 to Items.Length() - 1 do
+    const EntryIndex: int64 := Items[Index];
+    case Doc.GetNode(EntryIndex).Value of
+      when Json.JsonValue.ObjectValue(_, _):
+        null;
+      when Json.JsonValue.NullValue, Json.JsonValue.BoolValue(_), Json.JsonValue.NumberValue(_), Json.JsonValue.StringValue(_), Json.JsonValue.ArrayValue(_):
+        return Error(RecordError.InvalidField('schedule', 'expected decision object'));
+    end case;
+
+    const Step: int64 := try ReadInt64Field(Doc, EntryIndex, 'step');
+    if Step < 0 then
+      return Error(RecordError.InvalidField('schedule.step', 'must be non-negative'));
+    end if;
+
+    const MonotonicNs: uint64 := try ReadUInt64StringField(Doc, EntryIndex, 'monotonicNs');
+    const CandidatesNode: int64 := try RequireField(Doc, EntryIndex, 'candidateIds');
+    var CandidateNodes: array of int64 := [];
+    case Doc.GetNode(CandidatesNode).Value of
+      when Json.JsonValue.ArrayValue(const Nodes: array of int64):
+        CandidateNodes := Nodes;
+      when Json.JsonValue.NullValue, Json.JsonValue.BoolValue(_), Json.JsonValue.NumberValue(_), Json.JsonValue.StringValue(_), Json.JsonValue.ObjectValue(_, _):
+        return Error(RecordError.InvalidField('schedule.candidateIds', 'expected array'));
+    end case;
+
+    var CandidateIds: array of int64 := array.CreateFilled(CandidateNodes.Length(), 0);
+    for Pos: int64 := 0 to CandidateNodes.Length() - 1 do
+      case Json.TryToInt64(Doc.GetNode(CandidateNodes[Pos]).Value) of
+        when Some(const Id: int64):
+          CandidateIds[Pos] := Id;
+        when None:
+          return Error(
+            RecordError.InvalidField('schedule.candidateIds', 'expected int64 element')
+          );
+      end case;
+    end for;
+
+    const ChosenId: int64 := try ReadInt64Field(Doc, EntryIndex, 'chosenId');
+    const Reason: string := try ReadStringField(Doc, EntryIndex, 'reason');
+    Output[Index] := ScheduleDecision(
+      Step := Step,
+      MonotonicNs := MonotonicNs,
+      CandidateIds := CandidateIds,
+      ChosenId := ChosenId,
+      Reason := Reason
+    );
+  end for;
+
+  return Ok(Output);
+end function;
+
+// Parse and validate a version-1 JSON recording. Rejects inputs exceeding MaxBytes UTF-8 bytes.
+public function FromJson(Text: string; MaxBytes: int64): result of (Recording, RecordError);
+requires MaxBytes >= 0;
+begin
+  const RawBytes: array of uint8 := Text.ToUtf8Bytes();
+  if RawBytes.Length() > MaxBytes then
+    return Error(RecordError.TooLarge(RawBytes.Length(), MaxBytes));
+  end if;
+
+  var Doc: Json.JsonDocument := Json.JsonDocument(Root := 0, Nodes := []);
+  case Json.Parse(RawBytes) of
+    when Ok(const Parsed: Json.JsonDocument):
+      Doc := Parsed;
+    when Error(const Err: Json.ParseError):
+      case Err of
+        when Json.ParseError.Invalid(_, const Message: string):
+          return Error(RecordError.InvalidJson(Message));
+      end case;
+  end case;
+
+  const RootIndex: int64 := Doc.Root;
+  case Doc.GetNode(RootIndex).Value of
+    when Json.JsonValue.ObjectValue(_, _):
+      null;
+    when Json.JsonValue.NullValue, Json.JsonValue.BoolValue(_), Json.JsonValue.NumberValue(_), Json.JsonValue.StringValue(_), Json.JsonValue.ArrayValue(_):
+      return Error(RecordError.InvalidJson('expected root JSON object'));
+  end case;
+
+  const Version: uint32 := try ReadUInt32Field(Doc, RootIndex, 'formatVersion');
+  if Version <> FormatVersion then
+    return Error(RecordError.UnsupportedVersion(Version, FormatVersion));
+  end if;
+
+  const GeneratorId: string := try ReadStringField(Doc, RootIndex, 'generatorId');
+  const GeneratorVersion: uint32 := try ReadUInt32Field(Doc, RootIndex, 'generatorVersion');
+  const TestName: string := try ReadStringField(Doc, RootIndex, 'testName');
+  const RootSeed: uint64 := try ReadUInt64StringField(Doc, RootIndex, 'rootSeed');
+  const CaseIndex: int64 := try ReadInt64Field(Doc, RootIndex, 'caseIndex');
+  if CaseIndex < 0 then
+    return Error(RecordError.InvalidField('caseIndex', 'must be non-negative'));
+  end if;
+
+  const CaseSeed: uint64 := try ReadUInt64StringField(Doc, RootIndex, 'caseSeed');
+  const FailureLabel: string := try ReadStringField(Doc, RootIndex, 'failureLabel');
+  const ChoicesNode: int64 := try RequireField(Doc, RootIndex, 'choices');
+  const DecodedChoices: array of Choices.Choice := try ReadChoices(Doc, ChoicesNode);
+
+  var DecodedSchedule: array of ScheduleDecision := [];
+  case Json.Field(Doc, RootIndex, 'schedule') of
+    when Some(const ScheduleNode: int64):
+      DecodedSchedule := try ReadSchedule(Doc, ScheduleNode);
+    when None:
+      null;
+  end case;
+
+  return Ok(
+    Recording(
+      FormatVersion := Version,
+      GeneratorId := GeneratorId,
+      GeneratorVersion := GeneratorVersion,
+      TestName := TestName,
+      RootSeed := RootSeed,
+      CaseIndex := CaseIndex,
+      CaseSeed := CaseSeed,
+      FailureLabel := FailureLabel,
+      Choices := DecodedChoices,
+      Schedule := DecodedSchedule
+    )
+  );
+end function;
+
+end unit;
+

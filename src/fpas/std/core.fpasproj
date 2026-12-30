@@ -145,6 +145,8 @@
     "Std.Test.Assert",
     "Std.Test.Gui",
     "Std.Test.Gui.Window",
+    "Std.Test.Property",
+    "Std.Test.Simulation",
     "Std.Test.Terminal",
     "Std.Text.Builder",
     "Std.Text.Format",

@@ -7,6 +7,10 @@ test project's own units. `Std.Test` discovers private and public tests through
 [`Std.Test.Assert`](test/assert.md). Drive interactive executables with
 [`Std.Test.Terminal`](../program-structure/cli/terminal-testing.md). Use
 [`Std.Test.Gui`](ui/gui/host.md#verification) to draw views inside an active CUI test frame.
+Use [`Std.Test.Property`](test/property.md) for deterministic property-based testing,
+shrinking, JSON replay, and fresh-process confirmation. Use
+[`Std.Test.Simulation`](test/simulation.md) for deterministic in-memory clocks,
+randomness, files, paired network links, and cooperative scheduling.
 
 ```pascal test
 unit Tests.Math;

@@ -1,0 +1,787 @@
+// [Documentation](../../../docs/pascal/std/test/property.md)
+
+unit Tests.Native.Testing.Testing;
+
+uses Std.Execution.Tasks as Tasks;
+uses Std.Io.Fs.Directory as Dir;
+uses Std.Process as Process;
+uses Std.Process.Child as Child;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Test.Property as Property;
+uses Std.Test.Simulation as Simulation;
+uses Std.Text.Strings as Strings;
+uses Std.Text.Utf8 as Utf8;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+uses Tests.Native.Toolchain.SdkFixture as Fixture;
+
+const PinnedFailureJson: string := '{"formatVersion":1,"generatorId":"fpas.property","generatorVersion":1,' +
+  '"testName":"pinned-replay","rootSeed":"42","caseIndex":0,"caseSeed":"123456",' +
+  '"failureLabel":"sum-over-50","choices":[' +
+  '{"low":"0","high":"24","value":"3","groupId":0},' +
+  '{"low":"0","high":"100","value":"20","groupId":1},' +
+  '{"low":"0","high":"100","value":"20","groupId":2},' +
+  '{"low":"0","high":"100","value":"15","groupId":3}' +
+  '],"schedule":[]}';
+
+type ReplayFault = error
+  Failed(Detail: string);
+end error;
+
+type ReplaySnapshot = record
+  Label: string;
+  Choices: array of Property.Choice;
+end record;
+
+function FailOnSumOver50(var Src: Property.Source): Property.Verdict;
+begin
+  case Property.NextArray(
+    var Src,
+    0,
+    24,
+    function(var ItemSrc: Property.Source): result of (int64, Property.ChoiceError) begin
+      return Property.NextInt64(var ItemSrc, 0, 100);
+    end function
+  ) of
+    when Error(_):
+      return Property.Verdict.Reject('choice error');
+    when Ok(const Items: array of int64):
+      var Sum: int64 := 0;
+      for Item: int64 in Items do
+        Sum := Sum + Item;
+      end for;
+
+      if Sum > 50 then
+        return Property.Verdict.Fail('sum-over-50', 'Sum exceeded 50');
+      end if;
+
+      return Property.Verdict.Pass;
+  end case;
+end function;
+
+function RunBinary(WorkDir: string; Exe: string): Harness.Execution;
+begin
+  const Result: Child.RunOutput := Child.RunWithOptions(
+    Harness.Join(WorkDir, Exe),
+    [],
+    Child.StartOptions(WorkingDirectory := WorkDir),
+    Child.RunLimits(TimeoutMs := 30000)
+  ).Unwrap();
+  const Out: string := Utf8.Decode(Result.Stdout).Unwrap();
+  const Err: string := Utf8.Decode(Result.Stderr).Unwrap();
+  if Result.Status <> Child.ExitStatus.Exited(0) then
+    Assert.Fail($"Unexpected exit status for {Exe}: stdout={Out} stderr={Err}");
+  end if;
+
+  Assert.Equal('', Err);
+  return Harness.Execution(Output := Out, Diagnostic := Err);
+end function;
+
+function ChildProbeSource(): string;
+begin
+  return 'program PropertyChildProbe;'#10
+  'uses Std.Console as Console;'#10
+  'uses Std.Io.Fs.File as File;'#10
+  'uses Std.Process as Process;'#10
+  'uses Std.Test.Property as Property;'#10
+  ''#10
+  'function FailOnSumOver50(var Src: Property.Source): Property.Verdict;'#10
+  'begin'#10
+  '  case Property.NextArray('#10
+  '    var Src,'#10
+  '    0,'#10
+  '    24,'#10
+  '    function(var ItemSrc: Property.Source): result of (int64, Property.ChoiceError) begin'#10
+  '      return Property.NextInt64(var ItemSrc, 0, 100);'#10
+  '    end function'#10
+  '  ) of'#10
+  '    when Error(_):'#10
+  '      return Property.Verdict.Reject(''choice error'');'#10
+  '    when Ok(const Items: array of int64):'#10
+  '      var Sum: int64 := 0;'#10
+  '      for Item: int64 in Items do'#10
+  '        Sum := Sum + Item;'#10
+  '      end for;'#10
+  '      if Sum > 50 then'#10
+  '        return Property.Verdict.Fail(''sum-over-50'', ''Sum exceeded 50'');'#10
+  '      end if;'#10
+  '      return Property.Verdict.Pass;'#10
+  '  end case;'#10
+  'end function;'#10
+  ''#10
+  'begin'#10
+  '  const Args: array of string := Process.Arguments();'#10
+  '  const Mode: string := if Args.Length() > 0 then Args[0] else ''replay'' end if;'#10
+  '  if Mode = ''inconsistent-pass'' then'#10
+  '    Console.WriteLn(Property.FormatResultMarker(''pass'', '''', ''forced pass''));'#10
+  '    return;'#10
+  '  elsif Mode = ''inconsistent-label'' then'#10
+  '    Console.WriteLn(Property.FormatResultMarker(''fail'', ''other-label'', ''wrong label''));'#10
+  '    return;'#10
+  '  elsif Mode = ''crash'' then'#10
+  '    Process.SetExitCode(7);'#10
+  '    return;'#10
+  '  end if;'#10
+  ''#10
+  '  const Path: string := Process.Environment(''FPAS_PROP_REC'').Unwrap();'#10
+  '  const Text: string := File.ReadText(Path).Unwrap();'#10
+  '  const Rec: Property.Recording := Property.FromJson(Text, Property.DefaultMaxJsonBytes).Unwrap();'#10
+  '  const Report: Property.RunReport := Property.Replay(Rec, FailOnSumOver50);'#10
+  '  case Report.Status of'#10
+  '    when Property.RunStatus.Failed:'#10
+  '      Console.WriteLn(Property.FormatResultMarker(''fail'', Report.FailureLabel, Report.Detail));'#10
+  '    when Property.RunStatus.Passed:'#10
+  '      Console.WriteLn(Property.FormatResultMarker(''pass'', '''', ''unexpected pass''));'#10
+  '    when Property.RunStatus.Inconclusive:'#10
+  '      Console.WriteLn(Property.FormatResultMarker(''inconclusive'', '''', Report.Detail));'#10
+  '  end case;'#10
+  'end;'#10
+  'end program;'#10;
+end function;
+
+procedure AssertSameRecording(Expected: Property.Recording; Actual: Property.Recording);
+begin
+  Assert.Equal(Expected.FormatVersion, Actual.FormatVersion);
+  Assert.Equal(Expected.TestName, Actual.TestName);
+  Assert.Equal(Expected.RootSeed, Actual.RootSeed);
+  Assert.Equal(Expected.CaseIndex, Actual.CaseIndex);
+  Assert.Equal(Expected.CaseSeed, Actual.CaseSeed);
+  Assert.Equal(Expected.FailureLabel, Actual.FailureLabel);
+  Assert.Equal(Expected.Choices.Length(), Actual.Choices.Length());
+  for I: int64 := 0 to Expected.Choices.Length() - 1 do
+    Assert.Equal(Expected.Choices[I].Low, Actual.Choices[I].Low);
+    Assert.Equal(Expected.Choices[I].High, Actual.Choices[I].High);
+    Assert.Equal(Expected.Choices[I].Value, Actual.Choices[I].Value);
+    Assert.Equal(Expected.Choices[I].GroupId, Actual.Choices[I].GroupId);
+  end for;
+end procedure;
+
+procedure AssertSameChoices(Expected: array of Property.Choice; Actual: array of Property.Choice);
+begin
+  Assert.Equal(Expected.Length(), Actual.Length());
+  for I: int64 := 0 to Expected.Length() - 1 do
+    Assert.Equal(Expected[I].Low, Actual[I].Low);
+    Assert.Equal(Expected[I].High, Actual[I].High);
+    Assert.Equal(Expected[I].Value, Actual[I].Value);
+    Assert.Equal(Expected[I].GroupId, Actual[I].GroupId);
+  end for;
+end procedure;
+
+function RunSimFileSequence(var Model: Simulation.SimFiles): array of string;
+begin
+  const Payload: array of uint8 := [70, 80, 65, 83, 45, 55];
+  var Log: array of string := [];
+
+  const Created: boolean := Simulation.CreateDir(var Model, 'sub').Unwrap();
+  Log := Log + [
+    if Created then
+      'mkdir=true'
+    else
+      'mkdir=false'
+    end if
+  ];
+
+  const WriteHandle: int64 := Simulation.OpenWrite(var Model, 'sub/a.bin', true).Unwrap();
+  const Written: int64 := Simulation.Write(var Model, WriteHandle, Payload).Unwrap();
+  discard Simulation.Close(var Model, WriteHandle).Unwrap();
+  Log := Log + [$"write={Written}"];
+
+  const ReadHandle: int64 := Simulation.OpenRead(var Model, 'sub/a.bin').Unwrap();
+  const ReadBack: array of uint8 := Simulation.Read(var Model, ReadHandle, 1048576).Unwrap();
+  discard Simulation.Close(var Model, ReadHandle).Unwrap();
+  Assert.Equal(Payload.Length(), ReadBack.Length());
+  for I: int64 := 0 to Payload.Length() - 1 do
+    Assert.Equal(Payload[I], ReadBack[I]);
+  end for;
+
+  Log := Log + [$"read={ReadBack.Length()}"];
+
+  const Renamed: boolean := Simulation.Rename(var Model, 'sub/a.bin', 'sub/b.bin').Unwrap();
+  Log := Log + [
+    if Renamed then
+      'rename=true'
+    else
+      'rename=false'
+    end if
+  ];
+  Log := Log + [
+    if Simulation.Exists(Model, 'sub/a.bin') then
+      'exists-a=true'
+    else
+      'exists-a=false'
+    end if
+  ];
+  Log := Log + [
+    if Simulation.Exists(Model, 'sub/b.bin') then
+      'exists-b=true'
+    else
+      'exists-b=false'
+    end if
+  ];
+
+  const Deleted: boolean := Simulation.Delete(var Model, 'sub/b.bin').Unwrap();
+  Log := Log + [
+    if Deleted then
+      'delete=true'
+    else
+      'delete=false'
+    end if
+  ];
+  Log := Log + [
+    if Simulation.Exists(Model, 'sub/b.bin') then
+      'exists-b-after=true'
+    else
+      'exists-b-after=false'
+    end if
+  ];
+
+  return Log;
+end function;
+
+function RunFileSequence(Ops: Simulation.FileOps): array of string;
+begin
+  const Payload: array of uint8 := [70, 80, 65, 83, 45, 55];
+  var Log: array of string := [];
+
+  const Created: boolean := Ops.CreateDir('sub').Unwrap();
+  Log := Log + [
+    if Created then
+      'mkdir=true'
+    else
+      'mkdir=false'
+    end if
+  ];
+
+  const Written: int64 := Ops.WriteFile('sub/a.bin', Payload).Unwrap();
+  Log := Log + [$"write={Written}"];
+
+  const ReadBack: array of uint8 := Ops.ReadFile('sub/a.bin').Unwrap();
+  Assert.Equal(Payload.Length(), ReadBack.Length());
+  for I: int64 := 0 to Payload.Length() - 1 do
+    Assert.Equal(Payload[I], ReadBack[I]);
+  end for;
+
+  Log := Log + [$"read={ReadBack.Length()}"];
+
+  const Renamed: boolean := Ops.Rename('sub/a.bin', 'sub/b.bin').Unwrap();
+  Log := Log + [
+    if Renamed then
+      'rename=true'
+    else
+      'rename=false'
+    end if
+  ];
+  Log := Log + [
+    if Ops.Exists('sub/a.bin') then
+      'exists-a=true'
+    else
+      'exists-a=false'
+    end if
+  ];
+  Log := Log + [
+    if Ops.Exists('sub/b.bin') then
+      'exists-b=true'
+    else
+      'exists-b=false'
+    end if
+  ];
+
+  const Deleted: boolean := Ops.Delete('sub/b.bin').Unwrap();
+  Log := Log + [
+    if Deleted then
+      'delete=true'
+    else
+      'delete=false'
+    end if
+  ];
+  Log := Log + [
+    if Ops.Exists('sub/b.bin') then
+      'exists-b-after=true'
+    else
+      'exists-b-after=false'
+    end if
+  ];
+
+  return Log;
+end function;
+
+function ReplayOnWorkers(Rec: Property.Recording; WorkerCount: int64): ReplaySnapshot;
+begin
+  return Tasks.Run(
+    function(Within: Tasks.Scope): result of (ReplaySnapshot, ReplayFault) begin
+      const Job: Tasks.Handle of (ReplaySnapshot, ReplayFault) := Tasks.Start(
+        Within,
+        function(): result of (ReplaySnapshot, ReplayFault) begin
+          const Report: Property.RunReport := Property.Replay(Rec, FailOnSumOver50);
+          if Report.Status <> Property.RunStatus.Failed then
+            return Error(ReplayFault.Failed('Expected replay to fail'));
+          end if;
+
+          case Report.Reduced of
+            when Some(const Reduced: Property.Recording):
+              return Ok(ReplaySnapshot(Label := Report.FailureLabel, Choices := Reduced.Choices));
+            when None:
+              return Error(ReplayFault.Failed('Missing reduced recording'));
+          end case;
+        end function
+      );
+      return Ok(try Tasks.Join(Job).Unwrap());
+    end function,
+    WorkerCount
+  ).Unwrap();
+end function;
+
+@Test.Fact
+@Test.TimeLimit(240000)
+procedure FreshProcessConfirmationCases();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Project: string := Harness.Join(Work.Directory, 'probe');
+  discard Dir.Create(Project).Unwrap();
+  const Compiler: string := Fixture.Install(Work.Directory);
+
+  Harness.Write(Project, 'child_probe.fpas', ChildProbeSource());
+  const ProbeName: string := if Process.Platform() = 'windows' then
+    'child-probe.exe'
+  else
+    'child-probe'
+  end if;
+  discard Fixture.Run(Compiler, Project, ['build', 'child_probe.fpas', ProbeName], 0);
+  const ProbeExe: string := Harness.Join(Project, ProbeName);
+
+  const Settings: Property.Config := Property.DefaultConfig() with
+    RootSeed := 42;
+    Cases := 50;
+    MaxLength := 24;
+    MaxShrinkSteps := 500;
+  end with;
+  const Report: Property.RunReport := Property.Run('fresh-confirm', Settings, FailOnSumOver50);
+  Assert.Equal(Property.RunStatus.Failed, Report.Status);
+  const Original: Property.Recording := Report.Original.Unwrap();
+  const Reduced: Property.Recording := Report.Reduced.Unwrap();
+  Assert.IsTrue(Reduced.Choices.Length() < Original.Choices.Length());
+
+  const SavedJson: string := Property.ToJson(Reduced, Property.DefaultMaxJsonBytes).Unwrap();
+  const RoundTripped: Property.Recording := Property.FromJson(
+    SavedJson,
+    Property.DefaultMaxJsonBytes
+  ).Unwrap();
+
+  case Property.ConfirmInFreshProcess(ProbeExe, ['replay'], 'FPAS_PROP_REC', RoundTripped, 30000) of
+    when Property.Confirmation.Confirmed(const Label: string, _):
+      Assert.Equal(Reduced.FailureLabel, Label);
+    when Property.Confirmation.Inconsistent(_, _, _):
+      Assert.Fail('Expected Confirmed from replay probe, got Inconsistent');
+    when Property.Confirmation.RuntimeFault(_, const Diag: string, _):
+      Assert.Fail('Expected Confirmed from replay probe, got RuntimeFault: ' + Diag);
+  end case;
+
+  case Property.ConfirmInFreshProcess(
+    ProbeExe,
+    ['inconsistent-pass'],
+    'FPAS_PROP_REC',
+    Original,
+    30000
+  ) of
+    when Property.Confirmation.Inconsistent(const Status: string, const ObservedLabel: string, const Retained: Property.Recording):
+      Assert.Equal('pass', Status);
+      Assert.Equal('', ObservedLabel);
+      AssertSameRecording(Original, Retained);
+    when Property.Confirmation.Confirmed(_, _):
+      Assert.Fail('Expected Inconsistent from pass probe, got Confirmed');
+    when Property.Confirmation.RuntimeFault(_, const Diag: string, _):
+      Assert.Fail('Expected Inconsistent from pass probe, got RuntimeFault: ' + Diag);
+  end case;
+
+  case Property.ConfirmInFreshProcess(
+    ProbeExe,
+    ['inconsistent-label'],
+    'FPAS_PROP_REC',
+    Original,
+    30000
+  ) of
+    when Property.Confirmation.Inconsistent(const Status: string, const ObservedLabel: string, const Retained: Property.Recording):
+      Assert.Equal('fail', Status);
+      Assert.Equal('other-label', ObservedLabel);
+      AssertSameRecording(Original, Retained);
+    when Property.Confirmation.Confirmed(_, _):
+      Assert.Fail('Expected Inconsistent from label probe, got Confirmed');
+    when Property.Confirmation.RuntimeFault(_, const Diag: string, _):
+      Assert.Fail('Expected Inconsistent from label probe, got RuntimeFault: ' + Diag);
+  end case;
+
+  case Property.ConfirmInFreshProcess(ProbeExe, ['crash'], 'FPAS_PROP_REC', Original, 30000) of
+    when Property.Confirmation.RuntimeFault(const ExitCode: int64, _, const Retained: Property.Recording):
+      Assert.IsTrue(ExitCode <> 0);
+      AssertSameRecording(Original, Retained);
+    when Property.Confirmation.Confirmed(_, _):
+      Assert.Fail('Expected RuntimeFault from crash probe, got Confirmed');
+    when Property.Confirmation.Inconsistent(_, _, _):
+      Assert.Fail('Expected RuntimeFault from crash probe, got Inconsistent');
+  end case;
+end procedure;
+
+@Test.Fact
+@Test.TimeLimit(120000)
+procedure CrossWorkerPinnedJsonReplay();
+begin
+  const Rec: Property.Recording := Property.FromJson(
+    PinnedFailureJson,
+    Property.DefaultMaxJsonBytes
+  ).Unwrap();
+  const Single: ReplaySnapshot := ReplayOnWorkers(Rec, 1);
+  const Four: ReplaySnapshot := ReplayOnWorkers(Rec, 4);
+
+  Assert.Equal('sum-over-50', Single.Label);
+  Assert.Equal(Single.Label, Four.Label);
+  AssertSameChoices(Rec.Choices, Single.Choices);
+  AssertSameChoices(Single.Choices, Four.Choices);
+end procedure;
+
+@Test.Fact
+@Test.TimeLimit(120000)
+procedure LiveVsSimulatedFileOpsAndClockOps();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const LiveRoot: string := Harness.Join(Work.Directory, 'live-files');
+  discard Dir.Create(LiveRoot).Unwrap();
+
+  const LiveLog: array of string := RunFileSequence(Simulation.LiveFileOps(LiveRoot));
+  var SimModel: Simulation.SimFiles := Simulation.NewFiles();
+  const SimLog: array of string := RunSimFileSequence(var SimModel);
+  Assert.Equal(LiveLog.Length(), SimLog.Length());
+  for I: int64 := 0 to LiveLog.Length() - 1 do
+    Assert.Equal(LiveLog[I], SimLog[I]);
+  end for;
+
+  const LiveClock: Simulation.ClockOps := Simulation.LiveClockOps();
+  const LiveBefore: uint64 := LiveClock.NowMonotonicNs().Unwrap();
+  discard LiveClock.WaitDelayNs(1000000).Unwrap();
+  const LiveAfter: uint64 := LiveClock.NowMonotonicNs().Unwrap();
+  Assert.IsTrue(LiveAfter >= LiveBefore);
+
+  const Cell: Simulation.ClockCell := Simulation.NewClockCell(1700000000000000000, 100);
+  const SimClockOps: Simulation.ClockOps := Simulation.CellClockOps(Cell);
+  const SimBefore: uint64 := SimClockOps.NowMonotonicNs().Unwrap();
+  discard SimClockOps.WaitDelayNs(5000000).Unwrap();
+  const SimAfter: uint64 := SimClockOps.NowMonotonicNs().Unwrap();
+  Assert.Equal(cast 100 as uint64, SimBefore);
+  Assert.Equal(cast 5000100 as uint64, SimAfter);
+end procedure;
+
+@Test.Fact
+@Test.TimeLimit(240000)
+procedure FpasTestFilterAndJsonReplayProbe();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Project: string := Harness.Join(Work.Directory, 'replay-suite');
+  discard Dir.Create(Project).Unwrap();
+  const Compiler: string := Fixture.Install(Work.Directory);
+
+  Harness.Write(
+    Project,
+    'replay-suite.fpasproj',
+    '{'#10
+    '  "version": 1,'#10
+    '  "name": "replay-suite",'#10
+    '  "kind": "tests",'#10
+    '  "outputDir": "out",'#10
+    '  "namespaces": ["ReplaySuite"]'#10
+    '}'#10
+  );
+  discard Dir.Create(Harness.Join(Project, 'replaysuite')).Unwrap();
+  Harness.Write(
+    Harness.Join(Project, 'replaysuite'),
+    'suite.fpas',
+    'unit ReplaySuite.Suite;'#10
+    'uses Std.Test as Test;'#10
+    'uses Std.Test.Property as Property;'#10
+    ''#10
+    'function CheckSum(var Src: Property.Source): Property.Verdict;'#10
+    'begin'#10
+    '  const Value: int64 := Property.NextInt64(var Src, 0, 100).Unwrap();'#10
+    '  if Value <= 50 then'#10
+    '    return Property.Verdict.Pass;'#10
+    '  end if;'#10
+    '  return Property.Verdict.Fail(''too-large'', ''value exceeded 50'');'#10
+    'end function;'#10
+    ''#10
+    '@Test.Theory(''ReplaySaved'')'#10
+    'function ReplaySaved(): array of Test.TestCase;'#10
+    'begin'#10
+    '  const Rec: Property.Recording := Property.Recording('#10
+    '    FormatVersion := 1,'#10
+    '    TestName := ''alpha-case'','#10
+    '    Choices := [Property.Choice(Low := 0, High := 100, Value := 25, GroupId := -1)]'#10
+    '  );'#10
+    '  return Property.ReplayCases(''case'', [Rec], CheckSum);'#10
+    'end function;'#10
+    'end unit;'#10
+  );
+
+  const Output: string := Fixture.Run(
+    Compiler,
+    Project,
+    ['test', '--filter', 'alpha-case', '--json', 'replay-suite.fpasproj'],
+    0
+  );
+  Assert.ContainsText('alpha-case', Output);
+  Assert.ContainsText('"passed"', Output);
+end procedure;
+
+@Test.Fact
+@Test.TimeLimit(180000)
+procedure RejectsInternalPhase7UnitImports();
+begin
+  Harness.RejectSource(
+    'program BadPropChoicesImport;'#10
+    'uses Std.Test.Property.Choices as Choices;'#10
+    'begin'#10
+    '  discard Choices.ChoiceCount(default);'#10
+    'end;'#10
+    'end program;'#10,
+    ['FP3002', 'internal to the FPAS standard library']
+  );
+
+  Harness.RejectSource(
+    'program BadPropShrinkImport;'#10
+    'uses Std.Test.Property.Shrink as Shrink;'#10
+    'begin'#10
+    '  discard Shrink.EvalOutcome.Passed;'#10
+    'end;'#10
+    'end program;'#10,
+    ['FP3002', 'internal to the FPAS standard library']
+  );
+
+  Harness.RejectSource(
+    'program BadPropRecordImport;'#10
+    'uses Std.Test.Property.Record as PropRecord;'#10
+    'begin'#10
+    '  discard PropRecord.FormatVersion;'#10
+    'end;'#10
+    'end program;'#10,
+    ['FP3002', 'internal to the FPAS standard library']
+  );
+
+  Harness.RejectSource(
+    'program BadPropProcessImport;'#10
+    'uses Std.Test.Property.Process as PropProcess;'#10
+    'begin'#10
+    '  discard PropProcess.FormatResultMarker(''pass'', '''', '''');'#10
+    'end;'#10
+    'end program;'#10,
+    ['FP3002', 'internal to the FPAS standard library']
+  );
+
+  Harness.RejectSource(
+    'program BadSimClockImport;'#10
+    'uses Std.Test.Simulation.Clock as ClockMod;'#10
+    'begin'#10
+    '  discard ClockMod.NewClock(0, 0);'#10
+    'end;'#10
+    'end program;'#10,
+    ['FP3002', 'internal to the FPAS standard library']
+  );
+
+  Harness.RejectSource(
+    'program BadSimRandomImport;'#10
+    'uses Std.Test.Simulation.Random as RandomMod;'#10
+    'begin'#10
+    '  discard RandomMod.NewRandom([], []);'#10
+    'end;'#10
+    'end program;'#10,
+    ['FP3002', 'internal to the FPAS standard library']
+  );
+
+  Harness.RejectSource(
+    'program BadSimFilesImport;'#10
+    'uses Std.Test.Simulation.Files as FilesMod;'#10
+    'begin'#10
+    '  discard FilesMod.NewFiles();'#10
+    'end;'#10
+    'end program;'#10,
+    ['FP3002', 'internal to the FPAS standard library']
+  );
+
+  Harness.RejectSource(
+    'program BadSimNetworkImport;'#10
+    'uses Std.Test.Simulation.Network as NetworkMod;'#10
+    'begin'#10
+    '  discard NetworkMod.NewPair(NetworkMod.LinkPolicy());'#10
+    'end;'#10
+    'end program;'#10,
+    ['FP3002', 'internal to the FPAS standard library']
+  );
+
+  Harness.RejectSource(
+    'program BadSimSchedulerImport;'#10
+    'uses Std.Test.Simulation.Scheduler as SchedMod;'#10
+    'begin'#10
+    '  discard SchedMod.NewScheduler(SchedMod.SimConfig());'#10
+    'end;'#10
+    'end program;'#10,
+    ['FP3002', 'internal to the FPAS standard library']
+  );
+end procedure;
+
+@Test.Fact
+@Test.TimeLimit(180000)
+procedure RejectsPrivatePhase7FieldAccessAndConstruction();
+begin
+  Harness.RejectSource(
+    'program BadPropSourceReadCursor;'#10
+    'uses Std.Test.Property as Property;'#10
+    'begin'#10
+    '  const Src: Property.Source := Property.NewLiveSource(1, Property.DefaultConfig());'#10
+    '  discard Src.Cursor;'#10
+    'end;'#10
+    'end program;'#10,
+    ['Cursor']
+  );
+
+  Harness.RejectSource(
+    'program BadPropSourceConstruct;'#10
+    'uses Std.Test.Property as Property;'#10
+    'begin'#10
+    '  discard Property.Source(ReplayMode := true);'#10
+    'end;'#10
+    'end program;'#10,
+    ['ReplayMode']
+  );
+
+  Harness.RejectSource(
+    'program BadSimClockReadWall;'#10
+    'uses Std.Test.Simulation as Simulation;'#10
+    'begin'#10
+    '  const Clock: Simulation.SimClock := Simulation.NewClock(0, 0);'#10
+    '  discard Clock.WallNs;'#10
+    'end;'#10
+    'end program;'#10,
+    ['WallNs']
+  );
+
+  Harness.RejectSource(
+    'program BadSimClockConstruct;'#10
+    'uses Std.Test.Simulation as Simulation;'#10
+    'begin'#10
+    '  discard Simulation.SimClock(MonotonicNs := 1);'#10
+    'end;'#10
+    'end program;'#10,
+    ['MonotonicNs']
+  );
+
+  Harness.RejectSource(
+    'program BadSimFilesReadHandle;'#10
+    'uses Std.Test.Simulation as Simulation;'#10
+    'begin'#10
+    '  const Files: Simulation.SimFiles := Simulation.NewFiles();'#10
+    '  discard Files.NextHandle;'#10
+    'end;'#10
+    'end program;'#10,
+    ['NextHandle']
+  );
+
+  Harness.RejectSource(
+    'program BadSimNetworkReadSeq;'#10
+    'uses Std.Test.Simulation as Simulation;'#10
+    'begin'#10
+    '  const Net: Simulation.SimNetwork := Simulation.NewPair(Simulation.LinkPolicy());'#10
+    '  discard Net.NextSeq;'#10
+    'end;'#10
+    'end program;'#10,
+    ['NextSeq']
+  );
+
+  Harness.RejectSource(
+    'program BadSimSchedulerReadClock;'#10
+    'uses Std.Test.Simulation as Simulation;'#10
+    'begin'#10
+    '  const Sched: Simulation.SimScheduler := Simulation.NewScheduler(Simulation.SimConfig());'#10
+    '  discard Sched.Clock;'#10
+    'end;'#10
+    'end program;'#10,
+    ['Clock']
+  );
+end procedure;
+
+@Test.Fact
+@Test.TimeLimit(240000)
+procedure InstalledSdkPhase7TestingMatchesDebugAndRelease();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Project: string := Harness.Join(Work.Directory, 'project');
+  discard Dir.Create(Project).Unwrap();
+  const Compiler: string := Fixture.Install(Work.Directory);
+
+  Harness.Write(
+    Project,
+    'phase7_testing_check.fpas',
+    'program Phase7TestingCheck;'#10
+    'uses Std.Console as Console;'#10
+    'uses Std.Test.Property as Property;'#10
+    'uses Std.Test.Simulation as Simulation;'#10
+    ''#10
+    'function FailOver10(var Src: Property.Source): Property.Verdict;'#10
+    'begin'#10
+    '  case Property.NextInt64(var Src, 0, 50) of'#10
+    '    when Error(_):'#10
+    '      return Property.Verdict.Reject(''gen'');'#10
+    '    when Ok(const Value: int64):'#10
+    '      if Value > 10 then'#10
+    '        return Property.Verdict.Fail(''over-10'', ''exceeded 10'');'#10
+    '      end if;'#10
+    '      return Property.Verdict.Pass;'#10
+    '  end case;'#10
+    'end function;'#10
+    ''#10
+    'begin'#10
+    '  const Settings: Property.Config := Property.DefaultConfig() with'#10
+    '    RootSeed := 99;'#10
+    '    Cases := 50;'#10
+    '    MaxShrinkSteps := 200;'#10
+    '  end with;'#10
+    '  const Report: Property.RunReport := Property.Run(''parity'', Settings, FailOver10);'#10
+    '  const Reduced: Property.Recording := Report.Reduced.Unwrap();'#10
+    '  const JsonText: string := Property.ToJson(Reduced, Property.DefaultMaxJsonBytes).Unwrap();'#10
+    '  const Parsed: Property.Recording := Property.FromJson(JsonText, Property.DefaultMaxJsonBytes).Unwrap();'#10
+    '  const Replayed: Property.RunReport := Property.Replay(Parsed, FailOver10);'#10
+    '  if (Replayed.Status <> Property.RunStatus.Failed) or (Replayed.FailureLabel <> ''over-10'') then'#10
+    '    panic(''Unexpected replay result'');'#10
+    '  end if;'#10
+    ''#10
+    '  var Clock: Simulation.SimClock := Simulation.NewClock(1700000000000000000, 0);'#10
+    '  discard Simulation.ScheduleTimer(var Clock, 250);'#10
+    '  const Fired: array of int64 := Simulation.AdvanceToNextTimer(var Clock);'#10
+    '  Console.WriteLn($"ok label={Replayed.FailureLabel} choices={Parsed.Choices.Length()} fired={Fired.Length()} now={Simulation.NowMonotonicNs(Clock)}");'#10
+    'end;'#10
+    'end program;'#10
+  );
+
+  const DebugExe: string := if Process.Platform() = 'windows' then
+    'phase7-testing-debug.exe'
+  else
+    'phase7-testing-debug'
+  end if;
+  const ReleaseExe: string := if Process.Platform() = 'windows' then
+    'phase7-testing-release.exe'
+  else
+    'phase7-testing-release'
+  end if;
+
+  discard Fixture.Run(Compiler, Project, ['build', 'phase7_testing_check.fpas', DebugExe], 0);
+  discard Fixture.Run(
+    Compiler,
+    Project,
+    ['build', '--release', 'phase7_testing_check.fpas', ReleaseExe],
+    0
+  );
+
+  const DebugOut: Harness.Execution := RunBinary(Project, DebugExe);
+  const ReleaseOut: Harness.Execution := RunBinary(Project, ReleaseExe);
+  Assert.Equal(DebugOut.Output, ReleaseOut.Output);
+  Assert.IsTrue(Strings.StartsWith(DebugOut.Output, 'ok label=over-10 '));
+end procedure;
+
+end unit;
+

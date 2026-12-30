@@ -175,6 +175,7 @@ See the [scientific computing benchmarks](benchmark-science.md) for paired relea
 | `game` | [game.fpasproj](../../../../benchmarks/std/game/game.fpasproj), [game.fpas](../../../../benchmarks/std/game/game.fpas) | Split `game-nav` (128×128 multi-region), `game-physics` (32 bodies), `game-scene` (2,048 sprites), and `game-ui` (6 windows) |
 | `io` | [io.fpasproj](../../../../benchmarks/std/io/io.fpasproj), [io.fpas](../../../../benchmarks/std/io/io.fpas) | Exercise `Path` normalization, temp `File` writes, and `Streams.ReadLine` without named pipes |
 | `system` | [system.fpasproj](../../../../benchmarks/std/system/system.fpasproj), [system.fpas](../../../../benchmarks/std/system/system.fpas) | Compare `Std.Io.Fs.Mapping` and `FileChannel.ReadAt` on 4 KiB and 4 MiB files, measure contention and wakeups across `Mutex`, `Semaphore`, `Barrier`, and `WaitAny`, record idle timeout CPU use, and measure `Std.Memory.Shared` 4 KiB turn throughput |
+| `testing` | [testing.fpasproj](../../../../benchmarks/std/testing/testing.fpasproj), [testing.fpas](../../../../benchmarks/std/testing/testing.fpas) | Measure `Std.Test.Property` generation, shrinking, and JSON replay, plus `Std.Test.Simulation` clock, scheduler, files, and paired network paths |
 | `gui` | [gui.fpasproj](../../../../benchmarks/std/ui/gui/gui.fpasproj), [gui.fpas](../../../../benchmarks/std/ui/gui/gui.fpas) | Transform nested `Std.Ui.Gui.Views.View` trees with `Std.Ui.Gui.Mapping.MapView` |
 
 Standalone workloads print one `checksum=<N>` line. The runner verifies that warmup,
@@ -231,6 +232,14 @@ Pass `--summary` to run all 18 cases in-process with `Std.Time.MonotonicNanoseco
 `sync-idle-cpu` (`Mutex.LockWithin` and `Semaphore.AcquireWithin` timeouts with process CPU time from `Benchmarks.Shared.Metrics.ProcessTime`),
 and `shm-turn` (single-process `Std.Memory.Shared` 4 KiB turn throughput with explicit unlink and close).
 Pass `--summary` to run all ten cases in-process with `Std.Time.MonotonicNanoseconds` and print median, MAD, min, and max timings via `Std.Diagnostics.Benchmark.SummarizeTimings`, plus `cpu_ms` and `wall_ms` for `sync-idle-cpu`.
+`testing` splits property-based testing and simulation measurements across six cases:
+`prop-gen-int` (signed, unsigned, and boolean draws),
+`prop-gen-text` (ASCII and full Unicode string draws),
+`prop-shrink` (failure discovery and shrinking on an array-sum property),
+`prop-replay-json` (version-1 JSON encode, decode, and replay),
+`sim-clock-sched` (virtual timers and deterministic two-action scheduling),
+and `sim-files-net` (in-memory file durability, crash restart, and framed paired network delivery).
+Pass `--summary` to run all six cases in-process with `Std.Time.MonotonicNanoseconds` and print median, MAD, min, and max timings via `Std.Diagnostics.Benchmark.SummarizeTimings`.
 `gui` maps messages across a nested view tree without opening a window.
 The pipe test includes writer startup in elapsed time. Only the reader process records memory use.
 It transfers 68 KiB in quick mode and 1 MiB in normal mode. Both sizes require multiple reads.

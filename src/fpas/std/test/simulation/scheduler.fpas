@@ -1,0 +1,350 @@
+// [Documentation](../../../../../docs/pascal/std/test/simulation.md)
+
+unit Std.Test.Simulation.Scheduler;
+
+uses Std.Test.Simulation.Clock as SimClock;
+
+const MaxUInt64: uint64 := $ffffffffffffffff;
+
+// Final outcome returned by a simulation run.
+public type SimOutcome = enum
+  // All scheduled actions completed or were cancelled.
+  Completed;
+  // No action is ready and no pending timer can wake any waiting action.
+  Stalled(Reason: string);
+  // The step budget was reached while runnable work remained.
+  StepBudgetExhausted(Steps: int64);
+  // The next pending timer deadline exceeded the virtual time budget.
+  TimeBudgetExhausted(VirtualNs: uint64);
+  // An action reported an assertion failure.
+  AssertionFailed(Label: string; Detail: string);
+  // An action attempted an unsupported host operation.
+  UnsupportedHostCall(Operation: string);
+end enum;
+
+// Decision returned by one execution step of a simulated action.
+public type ActionResult = enum
+  // The action finished and must not be scheduled again.
+  Done;
+  // The action remains ready for another scheduling decision.
+  Yield;
+  // Wait for a virtual timer DelayNs nanoseconds from the current monotonic clock.
+  WaitTimer(DelayNs: uint64);
+  // Wait until WakeEvent is called with Tag.
+  WaitEvent(Tag: string);
+  // Abort the simulation with an assertion failure.
+  Fail(Label: string; Detail: string);
+  // Abort the simulation because an unsupported host operation was requested.
+  Unsupported(Operation: string);
+end enum;
+
+// Trace record emitted for each scheduling decision.
+public type ScheduleDecision = record
+  // Zero-based step index.
+  public Step: int64;
+  // Simulated monotonic time in nanoseconds when the decision was made.
+  public MonotonicNs: uint64;
+  // Ready action identifiers offered to the chooser in ascending order.
+  public CandidateIds: array of int64;
+  // Action identifier selected to execute this step.
+  public ChosenId: int64;
+  // Reason for selecting ChosenId (single-ready, chooser, or chooser-fallback).
+  public Reason: string;
+end record;
+
+// Budget and initial clock settings for a simulated run.
+public type SimConfig = record
+  // Maximum number of action steps executed before returning StepBudgetExhausted.
+  public MaxSteps: int64 := 10000;
+  // Maximum virtual elapsed nanoseconds relative to InitialMonotonicNs.
+  public MaxVirtualTimeNs: uint64 := 60000000000;
+  // Initial wall-clock time in Unix nanoseconds.
+  public InitialWallNs: int64 := 1700000000000000000;
+  // Initial monotonic time in nanoseconds.
+  public InitialMonotonicNs: uint64 := 0;
+end record;
+
+// Summary and full decision trace returned when a simulation run ends.
+public type SimResult = record
+  // Terminal simulation outcome.
+  public Outcome: SimOutcome;
+  // Total number of action steps executed.
+  public Steps: int64;
+  // Final simulated monotonic time in nanoseconds.
+  public MonotonicNs: uint64;
+  // Final simulated wall-clock time in Unix nanoseconds.
+  public WallNs: int64;
+  // Ordered trace of all scheduling decisions made during the run.
+  public Trace: array of ScheduleDecision;
+end record;
+
+type ActionState = enum
+  Ready;
+  WaitingTimer;
+  WaitingEvent;
+  Finished;
+  Cancelled;
+end enum;
+
+type ActionEntry = record
+  Id: int64;
+  Name: string;
+  State: ActionState;
+  WaitTimerId: int64;
+  WaitTag: string;
+  StepCount: int64;
+  StepFn: function(StepCount: int64; MonotonicNs: uint64; WallNs: int64): ActionResult;
+end record;
+
+// Single-threaded deterministic scheduler backed by a virtual SimClock.
+public type SimScheduler = record
+  Config: SimConfig;
+  Clock: SimClock.SimClock;
+  Actions: array of ActionEntry;
+  NextActionId: int64;
+  Steps: int64;
+  Trace: array of ScheduleDecision;
+end record;
+
+function TimeLimitNs(Config: SimConfig): uint64;
+begin
+  if Config.MaxVirtualTimeNs > MaxUInt64 - Config.InitialMonotonicNs then
+    return MaxUInt64;
+  end if;
+
+  return Config.InitialMonotonicNs + Config.MaxVirtualTimeNs;
+end function;
+
+function ContainsId(Ids: array of int64; Target: int64): boolean;
+begin
+  for Item: int64 in Ids do
+    if Item = Target then
+      return true;
+    end if;
+  end for;
+
+  return false;
+end function;
+
+function FindActionIndex(Actions: array of ActionEntry; ActionId: int64): int64;
+begin
+  for I: int64 := 0 to Actions.Length() - 1 do
+    if Actions[I].Id = ActionId then
+      return I;
+    end if;
+  end for;
+
+  return -1;
+end function;
+
+function MakeResult(Sched: SimScheduler; Outcome: SimOutcome): SimResult;
+begin
+  return SimResult(
+    Outcome := Outcome,
+    Steps := Sched.Steps,
+    MonotonicNs := SimClock.NowMonotonicNs(Sched.Clock),
+    WallNs := SimClock.NowWallNs(Sched.Clock),
+    Trace := Sched.Trace
+  );
+end function;
+
+// Create a new deterministic scheduler configured by Config.
+public function NewScheduler(Config: SimConfig): SimScheduler;
+ensures (Sched: SimScheduler): (Sched.Steps = 0) and (Sched.NextActionId = 0);
+begin
+  return SimScheduler(
+    Config := Config,
+    Clock := SimClock.NewClock(Config.InitialWallNs, Config.InitialMonotonicNs),
+    Actions := [],
+    NextActionId := 0,
+    Steps := 0,
+    Trace := []
+  );
+end function;
+
+// Register a named action in the Ready state and return its stable 0-based identifier.
+public function AddAction(
+  var Sched: SimScheduler;
+  Name: string;
+  StepFn: escaping function(StepCount: int64; MonotonicNs: uint64; WallNs: int64): ActionResult
+): int64;
+ensures (ActionId: int64): ActionId >= 0;
+begin
+  const ActionId: int64 := Sched.NextActionId;
+  Sched.NextActionId := ActionId + 1;
+  Sched.Actions := Sched.Actions + [
+    ActionEntry(
+      Id := ActionId,
+      Name := Name,
+      State := ActionState.Ready,
+      WaitTimerId := -1,
+      WaitTag := '',
+      StepCount := 0,
+      StepFn := StepFn
+    )
+  ];
+  return ActionId;
+end function;
+
+// Cancel ActionId if it has not finished or already been cancelled.
+// Also cancels any timer armed by that action.
+public function CancelAction(var Sched: SimScheduler; ActionId: int64): boolean;
+begin
+  const Idx: int64 := FindActionIndex(Sched.Actions, ActionId);
+  if Idx < 0 then
+    return false;
+  end if;
+
+  case Sched.Actions[Idx].State of
+    when ActionState.Finished, ActionState.Cancelled:
+      return false;
+    when ActionState.WaitingTimer:
+      const TimerId: int64 := Sched.Actions[Idx].WaitTimerId;
+      if TimerId >= 0 then
+        discard SimClock.CancelTimer(var Sched.Clock, TimerId);
+      end if;
+
+      Sched.Actions[Idx].WaitTimerId := -1;
+      Sched.Actions[Idx].State := ActionState.Cancelled;
+      return true;
+    when ActionState.Ready, ActionState.WaitingEvent:
+      Sched.Actions[Idx].WaitTag := '';
+      Sched.Actions[Idx].State := ActionState.Cancelled;
+      return true;
+  end case;
+end function;
+
+// Move every action waiting on Tag back to the Ready state and return the count woken.
+public function WakeEvent(var Sched: SimScheduler; Tag: string): int64;
+ensures (Woken: int64): Woken >= 0;
+begin
+  var Woken: int64 := 0;
+  for I: int64 := 0 to Sched.Actions.Length() - 1 do
+    if (Sched.Actions[I].State = ActionState.WaitingEvent) and (Sched.Actions[I].WaitTag = Tag) then
+      Sched.Actions[I].State := ActionState.Ready;
+      Sched.Actions[I].WaitTag := '';
+      Woken := Woken + 1;
+    end if;
+  end for;
+
+  return Woken;
+end function;
+
+// Set the scheduler wall clock to WallNs without changing its monotonic clock.
+public procedure AdvanceWallNs(var Sched: SimScheduler; WallNs: int64);
+begin
+  SimClock.SetWallNs(var Sched.Clock, WallNs);
+end procedure;
+
+// Run registered actions one step at a time using Choose whenever multiple actions are ready.
+public function Run(
+  var Sched: SimScheduler;
+  Choose: function(Candidates: array of int64; Step: int64): int64
+): SimResult;
+begin
+  const LimitNs: uint64 := TimeLimitNs(Sched.Config);
+  while true do
+    var ActiveCount: int64 := 0;
+    var Ready: array of int64 := [];
+    for Entry: ActionEntry in Sched.Actions do
+      case Entry.State of
+        when ActionState.Ready:
+          ActiveCount := ActiveCount + 1;
+          Ready := Ready + [Entry.Id];
+        when ActionState.WaitingTimer, ActionState.WaitingEvent:
+          ActiveCount := ActiveCount + 1;
+        when ActionState.Finished, ActionState.Cancelled:
+          null;
+      end case;
+    end for;
+
+    if ActiveCount = 0 then
+      return MakeResult(Sched, SimOutcome.Completed);
+    end if;
+
+    if Ready.Length() = 0 then
+      case SimClock.NextDeadlineNs(Sched.Clock) of
+        when None:
+          return MakeResult(Sched, SimOutcome.Stalled('no ready action and no pending timer'));
+        when Some(const NextDl: uint64):
+          if NextDl > LimitNs then
+            return MakeResult(Sched, SimOutcome.TimeBudgetExhausted(NextDl));
+          end if;
+
+          const Fired: array of int64 := SimClock.AdvanceToNextTimer(var Sched.Clock);
+          for I: int64 := 0 to Sched.Actions.Length() - 1 do
+            if (Sched.Actions[I].State = ActionState.WaitingTimer)
+              and ContainsId(Fired, Sched.Actions[I].WaitTimerId)
+            then
+              Sched.Actions[I].State := ActionState.Ready;
+              Sched.Actions[I].WaitTimerId := -1;
+            end if;
+          end for;
+
+          continue;
+      end case;
+    end if;
+
+    if Sched.Steps >= Sched.Config.MaxSteps then
+      return MakeResult(Sched, SimOutcome.StepBudgetExhausted(Sched.Steps));
+    end if;
+
+    var ChosenId: int64 := Ready[0];
+    var Reason: string := 'single-ready';
+    if Ready.Length() > 1 then
+      const Selected: int64 := Choose(Ready, Sched.Steps);
+      if ContainsId(Ready, Selected) then
+        ChosenId := Selected;
+        Reason := 'chooser';
+      else
+        ChosenId := Ready[0];
+        Reason := 'chooser-fallback';
+      end if;
+    end if;
+
+    const NowMono: uint64 := SimClock.NowMonotonicNs(Sched.Clock);
+    const NowWall: int64 := SimClock.NowWallNs(Sched.Clock);
+    const CurrentStep: int64 := Sched.Steps;
+    Sched.Trace := Sched.Trace + [
+      ScheduleDecision(
+        Step := CurrentStep,
+        MonotonicNs := NowMono,
+        CandidateIds := Ready,
+        ChosenId := ChosenId,
+        Reason := Reason
+      )
+    ];
+    Sched.Steps := CurrentStep + 1;
+
+    const Idx: int64 := FindActionIndex(Sched.Actions, ChosenId);
+    const ActionStep: int64 := Sched.Actions[Idx].StepCount;
+    const Fn: function(
+      StepCount: int64;
+      MonotonicNs: uint64;
+      WallNs: int64
+    ): ActionResult := Sched.Actions[Idx].StepFn;
+    Sched.Actions[Idx].StepCount := ActionStep + 1;
+
+    const Outcome: ActionResult := Fn(ActionStep, NowMono, NowWall);
+    case Outcome of
+      when ActionResult.Done:
+        Sched.Actions[Idx].State := ActionState.Finished;
+      when ActionResult.Yield:
+        Sched.Actions[Idx].State := ActionState.Ready;
+      when ActionResult.WaitTimer(const DelayNs: uint64):
+        const TimerId: int64 := SimClock.ScheduleTimer(var Sched.Clock, DelayNs);
+        Sched.Actions[Idx].State := ActionState.WaitingTimer;
+        Sched.Actions[Idx].WaitTimerId := TimerId;
+      when ActionResult.WaitEvent(const Tag: string):
+        Sched.Actions[Idx].State := ActionState.WaitingEvent;
+        Sched.Actions[Idx].WaitTag := Tag;
+      when ActionResult.Fail(const Label: string, const Detail: string):
+        return MakeResult(Sched, SimOutcome.AssertionFailed(Label := Label, Detail := Detail));
+      when ActionResult.Unsupported(const Operation: string):
+        return MakeResult(Sched, SimOutcome.UnsupportedHostCall(Operation := Operation));
+    end case;
+  end while;
+end function;
+
+end unit;
+

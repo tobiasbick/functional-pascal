@@ -1,0 +1,367 @@
+// [Documentation](../../../../../docs/pascal/std/test/simulation.md)
+
+unit Std.Test.Simulation.Network;
+
+const MaxUInt64: uint64 := $ffffffffffffffff;
+
+// Errors reported by the simulated paired network link.
+public type NetError = error
+  // No data is ready yet, or the peer queue is full.
+  WouldBlock = 'Operation would block';
+  // The endpoint write side is already closed.
+  Closed = 'Endpoint is closed';
+  // The connection was reset.
+  Reset = 'Connection was reset';
+  // The receive deadline expired before data arrived.
+  TimedOut = 'Receive timed out';
+  // The endpoint identifier is not 0 or 1.
+  InvalidEndpoint = 'Endpoint must be 0 or 1';
+end error;
+
+// Delivery policy for a simulated paired network link.
+public type LinkPolicy = record
+  // Maximum pending bytes (queued plus in-flight) allowed for each target endpoint.
+  public QueueCapacity: int64 := 64;
+  // Maximum bytes per in-flight chunk when greater than zero.
+  public MaxChunkBytes: int64 := 0;
+  // Virtual latency in nanoseconds added to each sent packet.
+  public BaseDelayNs: uint64 := 0;
+end record;
+
+type EndpointState = record
+  RecvQueue: array of uint8;
+  WriteClosed: boolean;
+  ResetFlag: boolean;
+end record;
+
+type InFlightPacket = record
+  TargetEndpoint: int64;
+  DeliverAtNs: uint64;
+  SeqId: int64;
+  Payload: array of uint8;
+  IsReset: boolean;
+end record;
+
+// Simulated bidirectional stream pair connecting endpoint 0 and endpoint 1.
+public type SimNetwork = record
+  Endpoints: array of EndpointState;
+  InFlight: array of InFlightPacket;
+  Policy: LinkPolicy;
+  NextSeq: int64;
+end record;
+
+function ValidEndpoint(Endpoint: int64): boolean;
+begin
+  return (Endpoint = 0) or (Endpoint = 1);
+end function;
+
+function SaturatingAddU64(Base: uint64; Delta: uint64): uint64;
+begin
+  if Delta > MaxUInt64 - Base then
+    return MaxUInt64;
+  end if;
+
+  return Base + Delta;
+end function;
+
+function PendingBytesFor(Net: SimNetwork; Target: int64): int64;
+begin
+  var Total: int64 := Net.Endpoints[Target].RecvQueue.Length();
+  for Packet: InFlightPacket in Net.InFlight do
+    if (Packet.TargetEndpoint = Target) and (not Packet.IsReset) then
+      Total := Total + Packet.Payload.Length();
+    end if;
+  end for;
+
+  return Total;
+end function;
+
+function HasInFlightFor(Net: SimNetwork; Target: int64): boolean;
+begin
+  for Packet: InFlightPacket in Net.InFlight do
+    if (Packet.TargetEndpoint = Target) and (not Packet.IsReset) then
+      return true;
+    end if;
+  end for;
+
+  return false;
+end function;
+
+function SortPackets(Items: array of InFlightPacket): array of InFlightPacket;
+begin
+  var Ordered: array of InFlightPacket := Items;
+  var I: int64 := 1;
+  while I < Ordered.Length() do
+    const Key: InFlightPacket := Ordered[I];
+    var J: int64 := I - 1;
+    while (J >= 0) and ((Ordered[J].DeliverAtNs > Key.DeliverAtNs)
+      or ((Ordered[J].DeliverAtNs = Key.DeliverAtNs) and (Ordered[J].SeqId > Key.SeqId))) do
+      Ordered[J + 1] := Ordered[J];
+      J := J - 1;
+    end while;
+
+    Ordered[J + 1] := Key;
+    I := I + 1;
+  end while;
+
+  return Ordered;
+end function;
+
+function SliceBytes(Data: array of uint8; Start: int64; Count: int64): array of uint8;
+begin
+  var Out: array of uint8 := [];
+  for I: int64 := 0 to Count - 1 do
+    Out := Out + [Data[Start + I]];
+  end for;
+
+  return Out;
+end function;
+
+// Create a connected pair of simulated endpoints (0 and 1) governed by Policy.
+public function NewPair(Policy: LinkPolicy): SimNetwork;
+ensures (Net: SimNetwork): Net.NextSeq = 0;
+begin
+  return SimNetwork(
+    Endpoints := [
+      EndpointState(RecvQueue := [], WriteClosed := false, ResetFlag := false),
+      EndpointState(RecvQueue := [], WriteClosed := false, ResetFlag := false)
+    ],
+    InFlight := [],
+    Policy := Policy,
+    NextSeq := 0
+  );
+end function;
+
+// Queue Data from FromEndpoint to its peer at virtual time NowNs.
+// Fragments Data into MaxChunkBytes packets and enforces QueueCapacity backpressure.
+public function Send(
+  var Net: SimNetwork;
+  FromEndpoint: int64;
+  Data: array of uint8;
+  NowNs: uint64
+): result of (int64, NetError);
+begin
+  if not ValidEndpoint(FromEndpoint) then
+    return Error(NetError.InvalidEndpoint);
+  end if;
+
+  const Target: int64 := 1 - FromEndpoint;
+  if Net.Endpoints[FromEndpoint].ResetFlag or Net.Endpoints[Target].ResetFlag then
+    return Error(NetError.Reset);
+  end if;
+
+  if Net.Endpoints[FromEndpoint].WriteClosed then
+    return Error(NetError.Closed);
+  end if;
+
+  if Data.Length() = 0 then
+    return Ok(0);
+  end if;
+
+  const Pending: int64 := PendingBytesFor(Net, Target);
+  if (Net.Policy.QueueCapacity >= 0) and (Pending + Data.Length() > Net.Policy.QueueCapacity) then
+    return Error(NetError.WouldBlock);
+  end if;
+
+  const DeliverAt: uint64 := SaturatingAddU64(NowNs, Net.Policy.BaseDelayNs);
+  const ChunkLimit: int64 := if Net.Policy.MaxChunkBytes > 0 then
+    Net.Policy.MaxChunkBytes
+  else
+    Data.Length()
+  end if;
+
+  var Offset: int64 := 0;
+  while Offset < Data.Length() do
+    const Remaining: int64 := Data.Length() - Offset;
+    const Count: int64 := if ChunkLimit < Remaining then
+      ChunkLimit
+    else
+      Remaining
+    end if;
+    Net.InFlight := Net.InFlight + [
+      InFlightPacket(
+        TargetEndpoint := Target,
+        DeliverAtNs := DeliverAt,
+        SeqId := Net.NextSeq,
+        Payload := SliceBytes(Data, Offset, Count),
+        IsReset := false
+      )
+    ];
+    Net.NextSeq := Net.NextSeq + 1;
+    Offset := Offset + Count;
+  end while;
+
+  return Ok(Data.Length());
+end function;
+
+// Deliver all in-flight packets whose DeliverAtNs is at or before NowNs in (DeliverAtNs, SeqId) order.
+// Return the number of delivered packets.
+public function DeliverDue(var Net: SimNetwork; NowNs: uint64): int64;
+ensures (Delivered: int64): Delivered >= 0;
+begin
+  var Due: array of InFlightPacket := [];
+  var Future: array of InFlightPacket := [];
+  for Packet: InFlightPacket in Net.InFlight do
+    if Packet.DeliverAtNs <= NowNs then
+      Due := Due + [Packet];
+    else
+      Future := Future + [Packet];
+    end if;
+  end for;
+
+  Net.InFlight := Future;
+  const Ordered: array of InFlightPacket := SortPackets(Due);
+  var Count: int64 := 0;
+  for Packet: InFlightPacket in Ordered do
+    Count := Count + 1;
+    if Packet.IsReset then
+      Net.Endpoints[0].ResetFlag := true;
+      Net.Endpoints[1].ResetFlag := true;
+      Net.Endpoints[0].RecvQueue := [];
+      Net.Endpoints[1].RecvQueue := [];
+      Net.InFlight := [];
+      return Count;
+    elsif not Net.Endpoints[Packet.TargetEndpoint].ResetFlag then
+      for Byte: uint8 in Packet.Payload do
+        Net.Endpoints[Packet.TargetEndpoint].RecvQueue := Net.Endpoints[
+          Packet.TargetEndpoint
+        ].RecvQueue + [Byte];
+      end for;
+    end if;
+  end for;
+
+  return Count;
+end function;
+
+// Return the earliest scheduled delivery timestamp, or None when no packets are in flight.
+public function NextDeliveryNs(Net: SimNetwork): option of uint64;
+begin
+  var Found: boolean := false;
+  var Earliest: uint64 := MaxUInt64;
+  for Packet: InFlightPacket in Net.InFlight do
+    if (not Found) or (Packet.DeliverAtNs < Earliest) then
+      Found := true;
+      Earliest := Packet.DeliverAtNs;
+    end if;
+  end for;
+
+  return if Found then
+    Some(Earliest)
+  else
+    None
+  end if;
+end function;
+
+// Schedule a connection reset packet from FromEndpoint after DelayNs nanoseconds.
+public function ScheduleReset(
+  var Net: SimNetwork;
+  FromEndpoint: int64;
+  DelayNs: uint64;
+  NowNs: uint64
+): result of (boolean, NetError);
+begin
+  if not ValidEndpoint(FromEndpoint) then
+    return Error(NetError.InvalidEndpoint);
+  end if;
+
+  const Target: int64 := 1 - FromEndpoint;
+  const DeliverAt: uint64 := SaturatingAddU64(NowNs, DelayNs);
+  Net.InFlight := Net.InFlight + [
+    InFlightPacket(
+      TargetEndpoint := Target,
+      DeliverAtNs := DeliverAt,
+      SeqId := Net.NextSeq,
+      Payload := [],
+      IsReset := true
+    )
+  ];
+  Net.NextSeq := Net.NextSeq + 1;
+  return Ok(true);
+end function;
+
+// Receive up to MaxBytes on Endpoint at virtual time NowNs with timeout DeadlineNs.
+// Delivers due packets first. Returns Ok([]) on EOF after peer half-close once drained.
+public function Receive(
+  var Net: SimNetwork;
+  Endpoint: int64;
+  MaxBytes: int64;
+  NowNs: uint64;
+  DeadlineNs: uint64
+): result of (array of uint8, NetError);
+begin
+  if not ValidEndpoint(Endpoint) then
+    return Error(NetError.InvalidEndpoint);
+  end if;
+
+  discard DeliverDue(var Net, NowNs);
+  if Net.Endpoints[Endpoint].ResetFlag then
+    return Error(NetError.Reset);
+  end if;
+
+  if MaxBytes <= 0 then
+    return Ok([]);
+  end if;
+
+  const QueueLen: int64 := Net.Endpoints[Endpoint].RecvQueue.Length();
+  if QueueLen > 0 then
+    const Count: int64 := if MaxBytes < QueueLen then
+      MaxBytes
+    else
+      QueueLen
+    end if;
+    const Chunk: array of uint8 := SliceBytes(Net.Endpoints[Endpoint].RecvQueue, 0, Count);
+    const Rest: array of uint8 := SliceBytes(
+      Net.Endpoints[Endpoint].RecvQueue,
+      Count,
+      QueueLen - Count
+    );
+    Net.Endpoints[Endpoint].RecvQueue := Rest;
+    return Ok(Chunk);
+  end if;
+
+  const Peer: int64 := 1 - Endpoint;
+  if Net.Endpoints[Peer].WriteClosed and (not HasInFlightFor(Net, Endpoint)) then
+    return Ok([]);
+  end if;
+
+  if NowNs >= DeadlineNs then
+    return Error(NetError.TimedOut);
+  end if;
+
+  return Error(NetError.WouldBlock);
+end function;
+
+// Half-close the write side of FromEndpoint. The peer drains queued data and then observes EOF.
+public function ShutdownWrite(
+  var Net: SimNetwork;
+  FromEndpoint: int64
+): result of (boolean, NetError);
+begin
+  if not ValidEndpoint(FromEndpoint) then
+    return Error(NetError.InvalidEndpoint);
+  end if;
+
+  Net.Endpoints[FromEndpoint].WriteClosed := true;
+  return Ok(true);
+end function;
+
+// Immediately reset the connection, dropping all queued and in-flight packets on both endpoints.
+public function ResetConnection(
+  var Net: SimNetwork;
+  FromEndpoint: int64
+): result of (boolean, NetError);
+begin
+  if not ValidEndpoint(FromEndpoint) then
+    return Error(NetError.InvalidEndpoint);
+  end if;
+
+  Net.InFlight := [];
+  Net.Endpoints[0].RecvQueue := [];
+  Net.Endpoints[1].RecvQueue := [];
+  Net.Endpoints[0].ResetFlag := true;
+  Net.Endpoints[1].ResetFlag := true;
+  return Ok(true);
+end function;
+
+end unit;
+

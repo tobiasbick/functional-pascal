@@ -1,0 +1,448 @@
+// [Documentation](../../../docs/pascal/program-structure/cli/benchmarks.md#workloads)
+
+program TestingBenchmarks;
+
+uses Std.Console as Console;
+uses Std.Diagnostics.Benchmark as DiagBench;
+uses Std.Process as Process;
+uses Std.Test.Property as Property;
+uses Std.Test.Simulation as Simulation;
+uses Std.Text.Format as Format;
+uses Std.Time as Time;
+
+const ChecksumMod: uint64 := 1000000007;
+
+type CaseSpec = record
+  Name: string;
+end record;
+
+function Mix(Current: uint64; Value: uint64): uint64;
+begin
+  return (Current * 131 + (Value mod ChecksumMod) + 17) mod ChecksumMod;
+end function;
+
+function Int64Bits(Value: int64): uint64;
+begin
+  if Value < 0 then
+    return not (cast (not Value) as uint64);
+  end if;
+
+  return cast Value as uint64;
+end function;
+
+function ElapsedNs(StartNs: uint64; FinishNs: uint64): uint64;
+begin
+  if FinishNs >= StartNs then
+    return FinishNs - StartNs;
+  end if;
+
+  return 0;
+end function;
+
+function FormatMs(Nanoseconds: uint64): string;
+begin
+  return Format.Float64(cast Nanoseconds as float64 / 1000000.0, Format.RealStyle.Fixed(3));
+end function;
+
+function AllCaseSpecs(): array of CaseSpec;
+begin
+  return [
+    CaseSpec(Name := 'prop-gen-int'),
+    CaseSpec(Name := 'prop-gen-text'),
+    CaseSpec(Name := 'prop-shrink'),
+    CaseSpec(Name := 'prop-replay-json'),
+    CaseSpec(Name := 'sim-clock-sched'),
+    CaseSpec(Name := 'sim-files-net')
+  ];
+end function;
+
+function SelectedCase(Args: array of string): string;
+begin
+  for Arg: string in Args do
+    if (Arg <> '--quick') and (Arg <> '--summary') then
+      return Arg;
+    end if;
+  end for;
+
+  return 'all';
+end function;
+
+function FailOnSumOver50(var Src: Property.Source): Property.Verdict;
+begin
+  case Property.NextArray(
+    var Src,
+    0,
+    24,
+    function(var ItemSrc: Property.Source): result of (int64, Property.ChoiceError) begin
+      return Property.NextInt64(var ItemSrc, 0, 100);
+    end function
+  ) of
+    when Error(_):
+      return Property.Verdict.Reject('choice error');
+    when Ok(const Items: array of int64):
+      var Sum: int64 := 0;
+      for Item: int64 in Items do
+        Sum := Sum + Item;
+      end for;
+
+      if Sum > 50 then
+        return Property.Verdict.Fail('sum-over-50', 'Sum exceeded 50');
+      end if;
+
+      return Property.Verdict.Pass;
+  end case;
+end function;
+
+function RunPropGenInt(Rounds: int64): uint64;
+begin
+  const Settings: Property.Config := Property.DefaultConfig() with
+    MaxChoices := 8192;
+  end with;
+  var Sum: uint64 := 0;
+
+  for Round: int64 := 0 to Rounds - 1 do
+    var Src: Property.Source := Property.NewLiveSource(cast (Round + 1) as uint64, Settings);
+    for Draw: int64 := 0 to 15 do
+      const SignedVal: int64 := Property.NextInt64(var Src, -100000, 100000).Unwrap();
+      const UnsignedVal: uint64 := Property.NextUInt64(var Src, 0, 1000000).Unwrap();
+      const Flag: boolean := Property.NextBool(var Src).Unwrap();
+      Sum := Mix(Sum, Int64Bits(SignedVal));
+      Sum := Mix(Sum, UnsignedVal);
+      Sum := Mix(
+        Sum, if Flag then
+          1
+        else
+          0
+        end if
+      );
+      discard Draw;
+    end for;
+
+    Sum := Mix(Sum, cast Property.ChoiceCount(Src) as uint64);
+  end for;
+
+  return Sum;
+end function;
+
+function RunPropGenText(Rounds: int64): uint64;
+begin
+  const Settings: Property.Config := Property.DefaultConfig() with
+    MaxChoices := 8192;
+    MaxLength := 64;
+  end with;
+  var Sum: uint64 := 0;
+
+  for Round: int64 := 0 to Rounds - 1 do
+    var Src: Property.Source := Property.NewLiveSource(cast (1000 + Round) as uint64, Settings);
+    const Ascii: string := Property.NextAsciiString(var Src, 4, 24).Unwrap();
+    const Text: string := Property.NextString(var Src, 2, 16).Unwrap();
+    const AsciiBytes: array of uint8 := Ascii.ToUtf8Bytes();
+    const TextBytes: array of uint8 := Text.ToUtf8Bytes();
+    Sum := Mix(Sum, cast AsciiBytes.Length() as uint64);
+    Sum := Mix(Sum, cast TextBytes.Length() as uint64);
+    if AsciiBytes.Length() > 0 then
+      Sum := Mix(Sum, cast AsciiBytes[0] as uint64);
+    end if;
+
+    if TextBytes.Length() > 0 then
+      Sum := Mix(Sum, cast TextBytes[TextBytes.Length() - 1] as uint64);
+    end if;
+  end for;
+
+  return Sum;
+end function;
+
+function RunPropShrink(Rounds: int64): uint64;
+begin
+  var Sum: uint64 := 0;
+
+  for Round: int64 := 0 to Rounds - 1 do
+    const Settings: Property.Config := Property.DefaultConfig() with
+      RootSeed := cast (42 + Round) as uint64;
+      Cases := 50;
+      MaxLength := 24;
+      MaxShrinkSteps := 200;
+    end with;
+    const Report: Property.RunReport := Property.Run('bench-shrink', Settings, FailOnSumOver50);
+    if Report.Status <> Property.RunStatus.Failed then
+      panic('Expected shrinking benchmark property to fail');
+    end if;
+
+    case Report.Reduced of
+      when Some(const Reduced: Property.Recording):
+        Sum := Mix(Sum, cast Reduced.Choices.Length() as uint64);
+        for Item: Property.Choice in Reduced.Choices do
+          Sum := Mix(Sum, Item.Value);
+        end for;
+      when None:
+        panic('Expected reduced recording');
+    end case;
+  end for;
+
+  return Sum;
+end function;
+
+function RunPropReplayJson(Rounds: int64): uint64;
+begin
+  const Settings: Property.Config := Property.DefaultConfig() with
+    RootSeed := 42;
+    Cases := 50;
+    MaxLength := 24;
+    MaxShrinkSteps := 200;
+  end with;
+  const Initial: Property.RunReport := Property.Run('bench-replay', Settings, FailOnSumOver50);
+  const Sample: Property.Recording := Initial.Reduced.Unwrap();
+  var Sum: uint64 := 0;
+
+  for Round: int64 := 0 to Rounds - 1 do
+    const JsonText: string := Property.ToJson(Sample, Property.DefaultMaxJsonBytes).Unwrap();
+    const Parsed: Property.Recording := Property.FromJson(
+      JsonText,
+      Property.DefaultMaxJsonBytes
+    ).Unwrap();
+    const Replayed: Property.RunReport := Property.Replay(Parsed, FailOnSumOver50);
+    if Replayed.Status <> Property.RunStatus.Failed then
+      panic('Expected JSON replay to reproduce failure');
+    end if;
+
+    Sum := Mix(Sum, cast JsonText.ToUtf8Bytes().Length() as uint64);
+    Sum := Mix(Sum, cast Replayed.FailureLabel.Length() as uint64);
+    Sum := Mix(Sum, cast Parsed.Choices.Length() as uint64);
+    discard Round;
+  end for;
+
+  return Sum;
+end function;
+
+function RunSimClockSched(Rounds: int64): uint64;
+begin
+  var Sum: uint64 := 0;
+
+  for Round: int64 := 0 to Rounds - 1 do
+    var Clock: Simulation.SimClock := Simulation.NewClock(1700000000000000000, 0);
+    discard Simulation.ScheduleTimer(var Clock, 5000);
+    discard Simulation.ScheduleTimer(var Clock, 2000);
+    discard Simulation.ScheduleTimer(var Clock, 2000);
+    const FiredFirst: array of int64 := Simulation.AdvanceToNextTimer(var Clock);
+    const FiredRest: array of int64 := Simulation.AdvanceBy(var Clock, 10000);
+    Sum := Mix(Sum, cast FiredFirst.Length() as uint64);
+    Sum := Mix(Sum, cast FiredRest.Length() as uint64);
+    Sum := Mix(Sum, Simulation.NowMonotonicNs(Clock));
+
+    const Config: Simulation.SimConfig := Simulation.SimConfig(
+      MaxSteps := 200,
+      MaxVirtualTimeNs := 10000000,
+      InitialWallNs := 1700000000000000000,
+      InitialMonotonicNs := 0
+    );
+    var Sched: Simulation.SimScheduler := Simulation.NewScheduler(Config);
+    discard Simulation.AddAction(
+      var Sched,
+      'worker-a',
+      function(StepCount: int64; MonotonicNs: uint64; WallNs: int64): Simulation.ActionResult begin
+        discard MonotonicNs;
+        discard WallNs;
+        if StepCount = 0 then
+          return Simulation.ActionResult.Yield;
+        elsif StepCount = 1 then
+          return Simulation.ActionResult.WaitTimer(1000);
+        end if;
+
+        return Simulation.ActionResult.Done;
+      end function
+    );
+    discard Simulation.AddAction(
+      var Sched,
+      'worker-b',
+      function(StepCount: int64; MonotonicNs: uint64; WallNs: int64): Simulation.ActionResult begin
+        discard MonotonicNs;
+        discard WallNs;
+        if StepCount = 0 then
+          return Simulation.ActionResult.WaitTimer(500);
+        elsif StepCount = 1 then
+          return Simulation.ActionResult.Yield;
+        end if;
+
+        return Simulation.ActionResult.Done;
+      end function
+    );
+    const Result: Simulation.SimResult := Simulation.Run(
+      var Sched,
+      function(Candidates: array of int64; Step: int64): int64 begin
+        const Index: int64 := Step mod Candidates.Length();
+        return Candidates[Index];
+      end function
+    );
+    if Result.Outcome <> Simulation.SimOutcome.Completed then
+      panic('Expected simulated scheduler run to complete');
+    end if;
+
+    Sum := Mix(Sum, cast Result.Steps as uint64);
+    Sum := Mix(Sum, Result.MonotonicNs);
+    Sum := Mix(Sum, cast Result.Trace.Length() as uint64);
+    discard Round;
+  end for;
+
+  return Sum;
+end function;
+
+function RunSimFilesNet(Rounds: int64): uint64;
+begin
+  const Payload: array of uint8 := [70, 80, 65, 83, 45, 83, 73, 77];
+  const Policy: Simulation.LinkPolicy := Simulation.LinkPolicy(
+    QueueCapacity := 64,
+    MaxChunkBytes := 4,
+    BaseDelayNs := 100
+  );
+  var Sum: uint64 := 0;
+
+  for Round: int64 := 0 to Rounds - 1 do
+    var Files: Simulation.SimFiles := Simulation.NewFiles();
+    discard Simulation.CreateDir(var Files, 'data').Unwrap();
+    const Handle: int64 := Simulation.OpenWrite(var Files, 'data/log.bin', true).Unwrap();
+    discard Simulation.Write(var Files, Handle, Payload).Unwrap();
+    discard Simulation.Sync(var Files, Handle).Unwrap();
+    discard Simulation.Close(var Files, Handle).Unwrap();
+    discard Simulation.Rename(var Files, 'data/log.bin', 'data/durable.bin').Unwrap();
+    discard Simulation.SyncAll(var Files).Unwrap();
+    Simulation.Restart(var Files);
+    const Durable: array of uint8 := Simulation.ReadDurable(Files, 'data/durable.bin').Unwrap();
+    const Trace: array of string := Simulation.GetTrace(Files);
+    Sum := Mix(Sum, cast Durable.Length() as uint64);
+    Sum := Mix(Sum, cast Trace.Length() as uint64);
+
+    var Net: Simulation.SimNetwork := Simulation.NewPair(Policy);
+    discard Simulation.Send(var Net, 0, Payload, 0).Unwrap();
+    const Delivered: int64 := Simulation.DeliverDue(var Net, 100);
+    const Received: array of uint8 := Simulation.Receive(var Net, 1, 64, 100, 200).Unwrap();
+    Sum := Mix(Sum, cast Delivered as uint64);
+    Sum := Mix(Sum, cast Received.Length() as uint64);
+    for ByteVal: uint8 in Received do
+      Sum := Mix(Sum, cast ByteVal as uint64);
+    end for;
+
+    discard Round;
+  end for;
+
+  return Sum;
+end function;
+
+function RunCase(Name: string; Quick: boolean): uint64;
+begin
+  if Name = 'prop-gen-int' then
+    return RunPropGenInt(
+      if Quick then
+        50
+      else
+        500
+      end if
+    );
+  elsif Name = 'prop-gen-text' then
+    return RunPropGenText(
+      if Quick then
+        50
+      else
+        500
+      end if
+    );
+  elsif Name = 'prop-shrink' then
+    return RunPropShrink(
+      if Quick then
+        4
+      else
+        30
+      end if
+    );
+  elsif Name = 'prop-replay-json' then
+    return RunPropReplayJson(
+      if Quick then
+        25
+      else
+        250
+      end if
+    );
+  elsif Name = 'sim-clock-sched' then
+    return RunSimClockSched(
+      if Quick then
+        50
+      else
+        500
+      end if
+    );
+  elsif Name = 'sim-files-net' then
+    return RunSimFilesNet(
+      if Quick then
+        50
+      else
+        500
+      end if
+    );
+  end if;
+
+  panic('Unknown testing benchmark case: ' + Name);
+end function;
+
+procedure PrintSummaryRow(Label: string; SamplesNs: array of uint64; Checksum: uint64);
+begin
+  const Summary: DiagBench.TimingSummary := DiagBench.SummarizeTimings(SamplesNs);
+  Console.WriteLn(
+    $"{Label}: median={FormatMs(Summary.MedianNs)} ms mad={FormatMs(Summary.MadNs)} ms min={FormatMs(Summary.MinNs)} ms max={FormatMs(Summary.MaxNs)} ms checksum={Checksum}"
+  );
+end procedure;
+
+function RunSummary(Quick: boolean): uint64;
+begin
+  const Rounds: int64 := if Quick then
+    3
+  else
+    5
+  end if;
+  var Samples: array of uint64 := array.CreateFilled(Rounds, cast 0 as uint64);
+  var Total: uint64 := 0;
+
+  for Spec: CaseSpec in AllCaseSpecs() do
+    discard RunCase(Spec.Name, Quick);
+    var LastSum: uint64 := 0;
+    for I: int64 := 0 to Rounds - 1 do
+      const T0: uint64 := Time.MonotonicNanoseconds().Unwrap();
+      LastSum := RunCase(Spec.Name, Quick);
+      const T1: uint64 := Time.MonotonicNanoseconds().Unwrap();
+      Samples[I] := ElapsedNs(T0, T1);
+    end for;
+
+    PrintSummaryRow(Spec.Name, Samples, LastSum);
+    Total := Mix(Total, LastSum);
+  end for;
+
+  return Total;
+end function;
+
+function RunAllCases(Quick: boolean): uint64;
+begin
+  var Total: uint64 := 0;
+  for Spec: CaseSpec in AllCaseSpecs() do
+    Total := Mix(Total, RunCase(Spec.Name, Quick));
+  end for;
+
+  return Total;
+end function;
+
+begin
+  const Args: array of string := Process.Arguments();
+  const Quick: boolean := '--quick' in Args;
+  const SummaryMode: boolean := '--summary' in Args;
+  const Selected: string := SelectedCase(Args);
+
+  const Sum: uint64 := if SummaryMode then
+    RunSummary(Quick)
+  elsif Selected = 'all' then
+    RunAllCases(Quick)
+  else
+    RunCase(Selected, Quick)
+  end if;
+
+  Console.WriteLn($"checksum={Sum}");
+end;
+
+end program;
+

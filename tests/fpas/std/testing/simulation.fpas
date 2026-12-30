@@ -1,0 +1,427 @@
+// [Documentation](../../../../docs/pascal/std/test/simulation.md)
+
+unit Tests.Fpas.Std.Testing.Simulation;
+
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Test.Simulation as Sim;
+
+@Test.Fact
+procedure VirtualClockHandlesWallRollbackFifoCancelAndCellOps();
+begin
+  var Clock: Sim.SimClock := Sim.NewClock(1000, 50);
+  Assert.Equal(1000, Sim.NowWallNs(Clock));
+  Assert.Equal(cast 50 as uint64, Sim.NowMonotonicNs(Clock));
+  Assert.Equal(0, Sim.PendingTimerCount(Clock));
+  Assert.IsTrue(Sim.NextDeadlineNs(Clock) is None);
+
+  // Wall rollback does not decrease the monotonic clock.
+  Sim.SetWallNs(var Clock, 200);
+  Assert.Equal(200, Sim.NowWallNs(Clock));
+  Assert.Equal(cast 50 as uint64, Sim.NowMonotonicNs(Clock));
+
+  // Equal deadlines fire in FIFO (TimerId) order; cancelled timers never fire.
+  const T0: int64 := Sim.ScheduleTimer(var Clock, 100);
+  const T1: int64 := Sim.ScheduleTimer(var Clock, 100);
+  const T2: int64 := Sim.ScheduleTimer(var Clock, 100);
+  const T3: int64 := Sim.ScheduleTimer(var Clock, 250);
+  Assert.Equal(4, Sim.PendingTimerCount(Clock));
+  Assert.IsTrue(Sim.CancelTimer(var Clock, T1));
+  Assert.IsFalse(Sim.CancelTimer(var Clock, T1));
+  Assert.Equal(3, Sim.PendingTimerCount(Clock));
+
+  // AdvanceToNextTimer jumps directly to deadline 150 without sleeping.
+  const FirstWave: array of int64 := Sim.AdvanceToNextTimer(var Clock);
+  Assert.Equal([T0, T2], FirstWave);
+  Assert.Equal(cast 150 as uint64, Sim.NowMonotonicNs(Clock));
+  Assert.Equal(300, Sim.NowWallNs(Clock));
+  Assert.Equal(1, Sim.PendingTimerCount(Clock));
+
+  // AdvanceBy fires remaining due timer and advances both clocks.
+  const SecondWave: array of int64 := Sim.AdvanceBy(var Clock, 200);
+  Assert.Equal([T3], SecondWave);
+  Assert.Equal(cast 350 as uint64, Sim.NowMonotonicNs(Clock));
+  Assert.Equal(500, Sim.NowWallNs(Clock));
+  Assert.Equal(0, Sim.PendingTimerCount(Clock));
+  Assert.Equal([], Sim.AdvanceToNextTimer(var Clock));
+
+  // ClockCell / CellClockOps reads and advances without sleeping.
+  const Cell: Sim.ClockCell := Sim.NewClockCell(5000, 100);
+  const Ops: Sim.ClockOps := Sim.CellClockOps(Cell);
+  Assert.Equal(cast 100 as uint64, Ops.NowMonotonicNs().Unwrap());
+  Assert.Equal(5000, Ops.NowWallNs().Unwrap());
+  Assert.IsTrue(Ops.WaitDelayNs(250).Unwrap());
+  Assert.Equal(cast 350 as uint64, Ops.NowMonotonicNs().Unwrap());
+  Assert.Equal(5250, Ops.NowWallNs().Unwrap());
+end procedure;
+
+@Test.Fact
+procedure VirtualRandomReplaysChoicesBytesAndFaults();
+begin
+  var Rng: Sim.SimRandom := Sim.NewRandom([11, 22], [1, 2, 3, 4]);
+  Assert.Equal(2, Sim.RemainingChoices(Rng));
+  Assert.Equal(4, Sim.RemainingBytes(Rng));
+
+  Assert.Equal(cast 11 as uint64, Sim.NextUInt64(var Rng).Unwrap());
+  Assert.Equal(cast 22 as uint64, Sim.NextUInt64(var Rng).Unwrap());
+  Assert.Equal(0, Sim.RemainingChoices(Rng));
+  case Sim.NextUInt64(var Rng) of
+    when Error(Sim.RandomError.Exhausted):
+      null;
+    when Error(_), Ok(_):
+      Assert.Fail('Expected Exhausted for empty uint64 choice stream');
+  end case;
+
+  const FirstBytes: array of uint8 := Sim.NextBytes(var Rng, 3).Unwrap();
+  Assert.Equal([cast 1 as uint8, cast 2 as uint8, cast 3 as uint8], FirstBytes);
+  Assert.Equal(1, Sim.RemainingBytes(Rng));
+  case Sim.NextBytes(var Rng, 2) of
+    when Error(Sim.RandomError.Exhausted):
+      null;
+    when Error(_), Ok(_):
+      Assert.Fail('Expected Exhausted when requesting more bytes than remain');
+  end case;
+
+  Sim.SetUnavailable(var Rng, true);
+  case Sim.NextUInt64(var Rng) of
+    when Error(Sim.RandomError.Unavailable):
+      null;
+    when Error(_), Ok(_):
+      Assert.Fail('Expected Unavailable when flag is set');
+  end case;
+
+  case Sim.NextBytes(var Rng, 1) of
+    when Error(Sim.RandomError.Unavailable):
+      null;
+    when Error(_), Ok(_):
+      Assert.Fail('Expected Unavailable from NextBytes when flag is set');
+  end case;
+end procedure;
+
+@Test.Fact
+procedure VirtualFilesModelFaultsDurabilityRestartAndPathEscape();
+begin
+  var Files: Sim.SimFiles := Sim.NewFiles();
+  Assert.IsTrue(Sim.CreateDir(var Files, 'data/sub').Unwrap());
+  Assert.IsTrue(Sim.Exists(Files, 'data'));
+  Assert.IsTrue(Sim.Exists(Files, 'data/sub'));
+
+  // Path escape rejection.
+  case Sim.OpenWrite(var Files, '../escape.txt', true) of
+    when Error(Sim.SimFileError.PathEscape(_)):
+      null;
+    when Error(_), Ok(_):
+      Assert.Fail('Expected PathEscape for parent traversal');
+  end case;
+
+  // UnsupportedHostCall helper.
+  case Sim.RejectHostCall('host.fsync.raw') of
+    when Error(Sim.SimFileError.UnsupportedHostCall(const Op: string)):
+      Assert.Equal('host.fsync.raw', Op);
+    when Error(_), Ok(_):
+      Assert.Fail('Expected UnsupportedHostCall');
+  end case;
+
+  // Partial write limit.
+  Sim.SetFaults(var Files, Sim.FileFaults(PartialWriteLimit := 3));
+  const H1: int64 := Sim.OpenWrite(var Files, 'data/a.bin', true).Unwrap();
+  Assert.Equal(3, Sim.Write(var Files, H1, [10, 20, 30, 40, 50]).Unwrap());
+  Assert.Equal(
+    [cast 10 as uint8, cast 20 as uint8, cast 30 as uint8],
+    Sim.ReadVisible(Files, 'data/a.bin').Unwrap()
+  );
+
+  // DiskFull fault.
+  Sim.SetFaults(var Files, Sim.FileFaults(DiskFull := true));
+  case Sim.Write(var Files, H1, [99]) of
+    when Error(Sim.SimFileError.DiskFull):
+      null;
+    when Error(_), Ok(_):
+      Assert.Fail('Expected DiskFull fault');
+  end case;
+
+  // One-shot FailNextSync and FailNextRename.
+  Sim.SetFaults(var Files, Sim.FileFaults(FailNextSync := true, FailNextRename := true));
+  case Sim.Sync(var Files, H1) of
+    when Error(Sim.SimFileError.SyncFailed(_)):
+      null;
+    when Error(_), Ok(_):
+      Assert.Fail('Expected one-shot SyncFailed');
+  end case;
+
+  // Second Sync succeeds and makes data/a.bin durable.
+  Assert.IsTrue(Sim.Sync(var Files, H1).Unwrap());
+  Assert.Equal(
+    [cast 10 as uint8, cast 20 as uint8, cast 30 as uint8],
+    Sim.ReadDurable(Files, 'data/a.bin').Unwrap()
+  );
+  Assert.IsTrue(Sim.Close(var Files, H1).Unwrap());
+
+  case Sim.Rename(var Files, 'data/a.bin', 'data/b.bin') of
+    when Error(Sim.SimFileError.RenameFailed(_, _)):
+      null;
+    when Error(_), Ok(_):
+      Assert.Fail('Expected one-shot RenameFailed');
+  end case;
+
+  // Unsynced write and rename are lost on Restart.
+  Assert.IsTrue(Sim.Rename(var Files, 'data/a.bin', 'data/b.bin').Unwrap());
+  const H2: int64 := Sim.OpenWrite(var Files, 'data/temp.bin', true).Unwrap();
+  Assert.Equal(2, Sim.Write(var Files, H2, [7, 8]).Unwrap());
+  Sim.Restart(var Files);
+  Assert.IsTrue(Sim.Exists(Files, 'data/a.bin'));
+  Assert.IsFalse(Sim.Exists(Files, 'data/b.bin'));
+  Assert.IsFalse(Sim.Exists(Files, 'data/temp.bin'));
+
+  // SyncAll persists rename and new file across Restart.
+  Assert.IsTrue(Sim.Rename(var Files, 'data/a.bin', 'data/b.bin').Unwrap());
+  const H3: int64 := Sim.OpenWrite(var Files, 'data/c.bin', true).Unwrap();
+  Assert.Equal(2, Sim.Write(var Files, H3, [1, 2]).Unwrap());
+  Assert.IsTrue(Sim.SyncAll(var Files).Unwrap());
+  Sim.Restart(var Files);
+  Assert.IsFalse(Sim.Exists(Files, 'data/a.bin'));
+  Assert.IsTrue(Sim.Exists(Files, 'data/b.bin'));
+  Assert.Equal([cast 1 as uint8, cast 2 as uint8], Sim.ReadDurable(Files, 'data/c.bin').Unwrap());
+  Assert.IsTrue(Sim.GetTrace(Files).Length() > 0);
+end procedure;
+
+@Test.Fact
+procedure VirtualNetworkModelsFragmentationDelayBackpressureEofTimeoutAndReset();
+begin
+  var Net: Sim.SimNetwork := Sim.NewPair(
+    Sim.LinkPolicy(QueueCapacity := 6, MaxChunkBytes := 2, BaseDelayNs := 100)
+  );
+  Assert.Equal(5, Sim.Send(var Net, 0, [1, 2, 3, 4, 5], 0).Unwrap());
+  Assert.Equal(Some(cast 100 as uint64), Sim.NextDeliveryNs(Net));
+
+  // Queue capacity backpressure (5 pending + 2 > 6).
+  case Sim.Send(var Net, 0, [6, 7], 0) of
+    when Error(Sim.NetError.WouldBlock):
+      null;
+    when Error(_), Ok(_):
+      Assert.Fail('Expected WouldBlock when exceeding QueueCapacity');
+  end case;
+
+  // Receive before delivery deadline times out.
+  case Sim.Receive(var Net, 1, 8, 50, 50) of
+    when Error(Sim.NetError.TimedOut):
+      null;
+    when Error(_), Ok(_):
+      Assert.Fail('Expected TimedOut before BaseDelayNs elapsed');
+  end case;
+
+  // Packets deliver in (DeliverAtNs, SeqId) order once due (3 fragmented chunks).
+  Assert.Equal(3, Sim.DeliverDue(var Net, 100));
+  Assert.Equal(
+    [cast 1 as uint8, cast 2 as uint8, cast 3 as uint8, cast 4 as uint8, cast 5 as uint8],
+    Sim.Receive(var Net, 1, 10, 100, 200).Unwrap()
+  );
+
+  // Half-close yields EOF (Ok([])) after queue drains.
+  Assert.IsTrue(Sim.ShutdownWrite(var Net, 0).Unwrap());
+  Assert.Equal([], Sim.Receive(var Net, 1, 4, 120, 200).Unwrap());
+
+  // Delayed reset fires at scheduled time.
+  var Delayed: Sim.SimNetwork := Sim.NewPair(
+    Sim.LinkPolicy(QueueCapacity := 16, BaseDelayNs := 10)
+  );
+  Assert.Equal(2, Sim.Send(var Delayed, 0, [9, 8], 0).Unwrap());
+  Assert.IsTrue(Sim.ScheduleReset(var Delayed, 0, 50, 0).Unwrap());
+  Assert.Equal(
+    [cast 9 as uint8, cast 8 as uint8],
+    Sim.Receive(var Delayed, 1, 4, 20, 100).Unwrap()
+  );
+  case Sim.Receive(var Delayed, 1, 4, 60, 100) of
+    when Error(Sim.NetError.Reset):
+      null;
+    when Error(_), Ok(_):
+      Assert.Fail('Expected Reset after delayed reset arrived');
+  end case;
+
+  // Immediate reset drops queued and in-flight data.
+  var Immediate: Sim.SimNetwork := Sim.NewPair(Sim.LinkPolicy(QueueCapacity := 16));
+  Assert.Equal(2, Sim.Send(var Immediate, 0, [5, 6], 0).Unwrap());
+  Assert.IsTrue(Sim.ResetConnection(var Immediate, 1).Unwrap());
+  case Sim.Receive(var Immediate, 1, 4, 10, 100) of
+    when Error(Sim.NetError.Reset):
+      null;
+    when Error(_), Ok(_):
+      Assert.Fail('Expected Reset after immediate ResetConnection');
+  end case;
+end procedure;
+
+@Test.Fact
+procedure SchedulerRecordsTieChoicesCancellationAndWakeEvent();
+begin
+  var Sched: Sim.SimScheduler := Sim.NewScheduler(
+    Sim.SimConfig(MaxSteps := 20, MaxVirtualTimeNs := 5000)
+  );
+  const A0: int64 := Sim.AddAction(
+    var Sched,
+    'waiter',
+    function(StepCount: int64; MonotonicNs: uint64; WallNs: int64): Sim.ActionResult begin
+      if StepCount = 0 then
+        return Sim.ActionResult.WaitEvent('go');
+      end if;
+
+      return Sim.ActionResult.Done;
+    end function
+  );
+  const A1: int64 := Sim.AddAction(
+    var Sched,
+    'timer-cancel',
+    function(StepCount: int64; MonotonicNs: uint64; WallNs: int64): Sim.ActionResult begin
+      if StepCount = 0 then
+        return Sim.ActionResult.WaitTimer(1000);
+      end if;
+
+      return Sim.ActionResult.WaitEvent('other');
+    end function
+  );
+  const A2: int64 := Sim.AddAction(
+    var Sched,
+    'pre-cancelled',
+    function(StepCount: int64; MonotonicNs: uint64; WallNs: int64): Sim.ActionResult begin
+      return Sim.ActionResult.Done;
+    end function
+  );
+  Assert.Equal(0, A0);
+  Assert.Equal(1, A1);
+  Assert.Equal(2, A2);
+
+  // Cancel A2 before admission.
+  Assert.IsTrue(Sim.CancelAction(var Sched, A2));
+  Assert.IsFalse(Sim.CancelAction(var Sched, A2));
+
+  // Wall clock advance does not shift monotonic clock.
+  Sim.AdvanceWallNs(var Sched, 12345);
+  const Res: Sim.SimResult := Sim.Run(
+    var Sched,
+    function(Candidates: array of int64; Step: int64): int64 begin
+      // Prefer the highest ready action ID to exercise explicit tie selection.
+      return Candidates[Candidates.Length() - 1];
+    end function
+  );
+
+  // A1 waits on timer, fires at 1000, A0 waits on 'go' -> Stalled.
+  case Res.Outcome of
+    when Sim.SimOutcome.Stalled(_):
+      null;
+    when Sim.SimOutcome.Completed, Sim.SimOutcome.StepBudgetExhausted(_), Sim.SimOutcome.TimeBudgetExhausted(_), Sim.SimOutcome.AssertionFailed(_, _), Sim.SimOutcome.UnsupportedHostCall(_):
+      Assert.Fail('Expected Stalled while waiter awaits event');
+  end case;
+
+  // Verify explicit tie choice was recorded in Trace.
+  Assert.IsTrue(Res.Trace.Length() >= 2);
+  Assert.Equal('chooser', Res.Trace[0].Reason);
+  Assert.Equal([A0, A1], Res.Trace[0].CandidateIds);
+  Assert.Equal(A1, Res.Trace[0].ChosenId);
+
+  // Cancel waiting timer action and wake event waiter -> Completed.
+  Assert.IsTrue(Sim.CancelAction(var Sched, A1));
+  Assert.Equal(1, Sim.WakeEvent(var Sched, 'go'));
+  const Res2: Sim.SimResult := Sim.Run(
+    var Sched,
+    function(Candidates: array of int64; Step: int64): int64 begin
+      return Candidates[0];
+    end function
+  );
+  Assert.Equal(Sim.SimOutcome.Completed, Res2.Outcome);
+  Assert.Equal(13345, Res2.WallNs);
+end procedure;
+
+@Test.Fact
+procedure SchedulerReportsStepTimeAssertionAndUnsupportedHostOutcomes();
+begin
+  // Step budget exhausted.
+  var StepSched: Sim.SimScheduler := Sim.NewScheduler(
+    Sim.SimConfig(MaxSteps := 3, MaxVirtualTimeNs := 1000)
+  );
+  discard Sim.AddAction(
+    var StepSched,
+    'spinner',
+    function(StepCount: int64; MonotonicNs: uint64; WallNs: int64): Sim.ActionResult begin
+      return Sim.ActionResult.Yield;
+    end function
+  );
+  case Sim.Run(
+    var StepSched,
+    function(Candidates: array of int64; Step: int64): int64 begin
+      return Candidates[0];
+    end function
+  ).Outcome of
+    when Sim.SimOutcome.StepBudgetExhausted(const Steps: int64):
+      Assert.Equal(3, Steps);
+    when Sim.SimOutcome.Completed, Sim.SimOutcome.Stalled(_), Sim.SimOutcome.TimeBudgetExhausted(_), Sim.SimOutcome.AssertionFailed(_, _), Sim.SimOutcome.UnsupportedHostCall(_):
+      Assert.Fail('Expected StepBudgetExhausted');
+  end case;
+
+  // Time budget exhausted.
+  var TimeSched: Sim.SimScheduler := Sim.NewScheduler(
+    Sim.SimConfig(MaxSteps := 10, MaxVirtualTimeNs := 50)
+  );
+  discard Sim.AddAction(
+    var TimeSched,
+    'sleeper',
+    function(StepCount: int64; MonotonicNs: uint64; WallNs: int64): Sim.ActionResult begin
+      return Sim.ActionResult.WaitTimer(200);
+    end function
+  );
+  case Sim.Run(
+    var TimeSched,
+    function(Candidates: array of int64; Step: int64): int64 begin
+      return Candidates[0];
+    end function
+  ).Outcome of
+    when Sim.SimOutcome.TimeBudgetExhausted(const VirtualNs: uint64):
+      Assert.Equal(cast 200 as uint64, VirtualNs);
+    when Sim.SimOutcome.Completed, Sim.SimOutcome.Stalled(_), Sim.SimOutcome.StepBudgetExhausted(_), Sim.SimOutcome.AssertionFailed(_, _), Sim.SimOutcome.UnsupportedHostCall(_):
+      Assert.Fail('Expected TimeBudgetExhausted');
+  end case;
+
+  // AssertionFailed.
+  var FailSched: Sim.SimScheduler := Sim.NewScheduler(Sim.SimConfig());
+  discard Sim.AddAction(
+    var FailSched,
+    'assert-fail',
+    function(StepCount: int64; MonotonicNs: uint64; WallNs: int64): Sim.ActionResult begin
+      return Sim.ActionResult.Fail('boom', 'invariant violated');
+    end function
+  );
+  case Sim.Run(
+    var FailSched,
+    function(Candidates: array of int64; Step: int64): int64 begin
+      return Candidates[0];
+    end function
+  ).Outcome of
+    when Sim.SimOutcome.AssertionFailed(const Label: string, const Detail: string):
+      Assert.Equal('boom', Label);
+      Assert.Equal('invariant violated', Detail);
+    when Sim.SimOutcome.Completed, Sim.SimOutcome.Stalled(_), Sim.SimOutcome.StepBudgetExhausted(_), Sim.SimOutcome.TimeBudgetExhausted(_), Sim.SimOutcome.UnsupportedHostCall(_):
+      Assert.Fail('Expected AssertionFailed');
+  end case;
+
+  // UnsupportedHostCall.
+  var HostSched: Sim.SimScheduler := Sim.NewScheduler(Sim.SimConfig());
+  discard Sim.AddAction(
+    var HostSched,
+    'host-call',
+    function(StepCount: int64; MonotonicNs: uint64; WallNs: int64): Sim.ActionResult begin
+      return Sim.ActionResult.Unsupported('socket.raw');
+    end function
+  );
+  case Sim.Run(
+    var HostSched,
+    function(Candidates: array of int64; Step: int64): int64 begin
+      return Candidates[0];
+    end function
+  ).Outcome of
+    when Sim.SimOutcome.UnsupportedHostCall(const Operation: string):
+      Assert.Equal('socket.raw', Operation);
+    when Sim.SimOutcome.Completed, Sim.SimOutcome.Stalled(_), Sim.SimOutcome.StepBudgetExhausted(_), Sim.SimOutcome.TimeBudgetExhausted(_), Sim.SimOutcome.AssertionFailed(_, _):
+      Assert.Fail('Expected UnsupportedHostCall');
+  end case;
+end procedure;
+
+end unit;
+

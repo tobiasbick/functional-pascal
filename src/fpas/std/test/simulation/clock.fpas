@@ -1,0 +1,361 @@
+// [Documentation](../../../../../docs/pascal/std/test/simulation.md)
+
+unit Std.Test.Simulation.Clock;
+
+uses Std.Execution.Atomics as Atomics;
+uses Std.Execution.Timers as Timers;
+uses Std.Time as Time;
+
+const MaxUInt64: uint64 := $ffffffffffffffff;
+const MaxInt64: int64 := 9223372036854775807;
+const MinInt64: int64 := -9223372036854775807 - 1;
+const NanosPerSecond: int128 := 1000000000;
+
+// Error returned when a clock adapter cannot read time or wait for a delay.
+public type ClockError = error
+  // The underlying clock or sleep operation failed.
+  Unavailable = 'Clock service is unavailable';
+end error;
+
+// One scheduled virtual timer entry.
+public type TimerEntry = record
+  // Stable monotonically increasing timer identifier.
+  public Id: int64;
+  // Virtual monotonic deadline in nanoseconds.
+  public DeadlineNs: uint64;
+  // True when the timer was cancelled before it fired.
+  public Cancelled: boolean;
+  // True when the timer has already fired.
+  public Fired: boolean;
+end record;
+
+// Pure value virtual clock with independent wall and monotonic timelines.
+public type SimClock = record
+  WallNs: int64;
+  MonotonicNs: uint64;
+  NextId: int64;
+  Timers: array of TimerEntry;
+end record;
+
+// Shared atomic time cells for closure-based ClockOps backed by simulated time.
+public type ClockCell = record
+  WallNs: Atomics.I64;
+  MonotonicNs: Atomics.U64;
+end record;
+
+// Callback interface shared by live and simulated clock adapters.
+public type ClockOps = record
+  // Read the current monotonic timestamp in nanoseconds.
+  public NowMonotonicNs: function(): result of (uint64, ClockError);
+  // Read the current wall-clock timestamp in Unix nanoseconds.
+  public NowWallNs: function(): result of (int64, ClockError);
+  // Wait for DelayNs nanoseconds.
+  public WaitDelayNs: function(DelayNs: uint64): result of (boolean, ClockError);
+end record;
+
+function SaturatingAddU64(Base: uint64; Delta: uint64): uint64;
+begin
+  if Delta > MaxUInt64 - Base then
+    return MaxUInt64;
+  end if;
+
+  return Base + Delta;
+end function;
+
+function SaturatingAddWallNs(Base: int64; Delta: uint64): int64;
+begin
+  const MaxInt64U: uint64 := cast MaxInt64 as uint64;
+  if Base >= 0 then
+    const Room: uint64 := MaxInt64U - cast Base as uint64;
+    if Delta >= Room then
+      return MaxInt64;
+    end if;
+
+    return Base + cast Delta as int64;
+  end if;
+
+  const NegDist: uint64 := (cast (- (Base + 1)) as uint64) + 1;
+  if Delta < NegDist then
+    return Base + cast Delta as int64;
+  end if;
+
+  const Remaining: uint64 := Delta - NegDist;
+  if Remaining >= MaxInt64U then
+    return MaxInt64;
+  end if;
+
+  return cast Remaining as int64;
+end function;
+
+function SortFiredByDeadlineAndId(Items: array of TimerEntry): array of int64;
+begin
+  var Ordered: array of TimerEntry := Items;
+  var I: int64 := 1;
+  while I < Ordered.Length() do
+    const Key: TimerEntry := Ordered[I];
+    var J: int64 := I - 1;
+    while (J >= 0) and ((Ordered[J].DeadlineNs > Key.DeadlineNs)
+      or ((Ordered[J].DeadlineNs = Key.DeadlineNs) and (Ordered[J].Id > Key.Id))) do
+      Ordered[J + 1] := Ordered[J];
+      J := J - 1;
+    end while;
+
+    Ordered[J + 1] := Key;
+    I := I + 1;
+  end while;
+
+  var Ids: array of int64 := [];
+  for Entry: TimerEntry in Ordered do
+    Ids := Ids + [Entry.Id];
+  end for;
+
+  return Ids;
+end function;
+
+// Create a virtual clock initialized to InitialWallNs and InitialMonotonicNs.
+public function NewClock(InitialWallNs: int64; InitialMonotonicNs: uint64): SimClock;
+ensures (ResultClock: SimClock): (NowWallNs(ResultClock) = InitialWallNs)
+  and (NowMonotonicNs(ResultClock) = InitialMonotonicNs)
+  and (PendingTimerCount(ResultClock) = 0);
+begin
+  return SimClock(
+    WallNs := InitialWallNs,
+    MonotonicNs := InitialMonotonicNs,
+    NextId := 0,
+    Timers := []
+  );
+end function;
+
+// Return the current simulated wall-clock timestamp in Unix nanoseconds.
+public function NowWallNs(Clock: SimClock): int64;
+begin
+  return Clock.WallNs;
+end function;
+
+// Return the current simulated monotonic timestamp in nanoseconds.
+public function NowMonotonicNs(Clock: SimClock): uint64;
+begin
+  return Clock.MonotonicNs;
+end function;
+
+// Set the simulated wall clock to WallNs without changing the monotonic clock.
+public procedure SetWallNs(var Clock: SimClock; WallNs: int64);
+ensures NowWallNs(Clock) = WallNs;
+begin
+  Clock.WallNs := WallNs;
+end procedure;
+
+// Schedule a virtual timer DelayNs nanoseconds from the current monotonic clock.
+// Additions saturate at the maximum uint64 value. Returns a stable timer identifier.
+public function ScheduleTimer(var Clock: SimClock; DelayNs: uint64): int64;
+ensures (TimerId: int64): TimerId >= 0;
+begin
+  const TimerId: int64 := Clock.NextId;
+  const Deadline: uint64 := SaturatingAddU64(Clock.MonotonicNs, DelayNs);
+  Clock.NextId := TimerId + 1;
+  Clock.Timers := Clock.Timers + [
+    TimerEntry(Id := TimerId, DeadlineNs := Deadline, Cancelled := false, Fired := false)
+  ];
+  return TimerId;
+end function;
+
+// Cancel the pending timer identified by TimerId. Returns true when a pending timer was cancelled.
+public function CancelTimer(var Clock: SimClock; TimerId: int64): boolean;
+begin
+  for I: int64 := 0 to Clock.Timers.Length() - 1 do
+    if Clock.Timers[I].Id = TimerId then
+      if Clock.Timers[I].Cancelled or Clock.Timers[I].Fired then
+        return false;
+      end if;
+
+      Clock.Timers[I].Cancelled := true;
+      return true;
+    end if;
+  end for;
+
+  return false;
+end function;
+
+// Return the earliest deadline among uncancelled, unfired timers, or None when no timer is pending.
+public function NextDeadlineNs(Clock: SimClock): option of uint64;
+begin
+  var Found: boolean := false;
+  var Earliest: uint64 := MaxUInt64;
+  for Entry: TimerEntry in Clock.Timers do
+    if (not Entry.Cancelled) and (not Entry.Fired) then
+      if (not Found) or (Entry.DeadlineNs < Earliest) then
+        Found := true;
+        Earliest := Entry.DeadlineNs;
+      end if;
+    end if;
+  end for;
+
+  return if Found then
+    Some(Earliest)
+  else
+    None
+  end if;
+end function;
+
+// Return the number of uncancelled, unfired timers.
+public function PendingTimerCount(Clock: SimClock): int64;
+ensures (Count: int64): Count >= 0;
+begin
+  var Count: int64 := 0;
+  for Entry: TimerEntry in Clock.Timers do
+    if (not Entry.Cancelled) and (not Entry.Fired) then
+      Count := Count + 1;
+    end if;
+  end for;
+
+  return Count;
+end function;
+
+// Advance both monotonic and wall clocks by DeltaNs with saturation and no sleeping.
+// Return identifiers of fired timers ordered by (DeadlineNs, Id).
+public function AdvanceBy(var Clock: SimClock; DeltaNs: uint64): array of int64;
+ensures (Fired: array of int64): Fired.Length() >= 0;
+begin
+  Clock.MonotonicNs := SaturatingAddU64(Clock.MonotonicNs, DeltaNs);
+  Clock.WallNs := SaturatingAddWallNs(Clock.WallNs, DeltaNs);
+  const NowMono: uint64 := Clock.MonotonicNs;
+
+  var Due: array of TimerEntry := [];
+  for I: int64 := 0 to Clock.Timers.Length() - 1 do
+    if (not Clock.Timers[I].Cancelled) and (not Clock.Timers[I].Fired)
+      and (Clock.Timers[I].DeadlineNs <= NowMono)
+    then
+      Clock.Timers[I].Fired := true;
+      Due := Due + [Clock.Timers[I]];
+    end if;
+  end for;
+
+  return SortFiredByDeadlineAndId(Due);
+end function;
+
+// Advance directly to the earliest pending deadline and fire all timers at that exact deadline.
+// Return fired timer identifiers in Id order, or an empty array when no timer is pending.
+public function AdvanceToNextTimer(var Clock: SimClock): array of int64;
+ensures (Fired: array of int64): Fired.Length() >= 0;
+begin
+  const MaybeNext: option of uint64 := NextDeadlineNs(Clock);
+  case MaybeNext of
+    when None:
+      return [];
+    when Some(const Target: uint64):
+      const Delta: uint64 := if Target > Clock.MonotonicNs then
+        Target - Clock.MonotonicNs
+      else
+        0
+      end if;
+      Clock.MonotonicNs := Target;
+      Clock.WallNs := SaturatingAddWallNs(Clock.WallNs, Delta);
+
+      var Due: array of TimerEntry := [];
+      for I: int64 := 0 to Clock.Timers.Length() - 1 do
+        if (not Clock.Timers[I].Cancelled) and (not Clock.Timers[I].Fired)
+          and (Clock.Timers[I].DeadlineNs <= Target)
+        then
+          Clock.Timers[I].Fired := true;
+          Due := Due + [Clock.Timers[I]];
+        end if;
+      end for;
+
+      return SortFiredByDeadlineAndId(Due);
+  end case;
+end function;
+
+// Create shared atomic clock cells initialized to InitialWallNs and InitialMonotonicNs.
+public function NewClockCell(InitialWallNs: int64; InitialMonotonicNs: uint64): ClockCell;
+begin
+  return ClockCell(
+    WallNs := Atomics.NewI64(InitialWallNs),
+    MonotonicNs := Atomics.NewU64(InitialMonotonicNs)
+  );
+end function;
+
+procedure AddToAtomicU64(Target: Atomics.U64; DeltaNs: uint64);
+begin
+  while true do
+    const Current: uint64 := Atomics.LoadU64(Target);
+    const Updated: uint64 := SaturatingAddU64(Current, DeltaNs);
+    if Atomics.CompareExchangeU64(Target, Current, Updated) = Current then
+      return;
+    end if;
+  end while;
+end procedure;
+
+procedure AddToAtomicI64(Target: Atomics.I64; DeltaNs: uint64);
+begin
+  while true do
+    const Current: int64 := Atomics.LoadI64(Target);
+    const Updated: int64 := SaturatingAddWallNs(Current, DeltaNs);
+    if Atomics.CompareExchangeI64(Target, Current, Updated) = Current then
+      return;
+    end if;
+  end while;
+end procedure;
+
+// Build a ClockOps adapter that reads and advances Cell without sleeping.
+public function CellClockOps(Cell: ClockCell): ClockOps;
+begin
+  return ClockOps(
+    NowMonotonicNs := function(): result of (uint64, ClockError) begin
+      return Ok(Atomics.LoadU64(Cell.MonotonicNs));
+    end function,
+    NowWallNs := function(): result of (int64, ClockError) begin
+      return Ok(Atomics.LoadI64(Cell.WallNs));
+    end function,
+    WaitDelayNs := function(DelayNs: uint64): result of (boolean, ClockError) begin
+      AddToAtomicU64(Cell.MonotonicNs, DelayNs);
+      AddToAtomicI64(Cell.WallNs, DelayNs);
+      return Ok(true);
+    end function
+  );
+end function;
+
+// Build a ClockOps adapter backed by Std.Time and Std.Execution.Timers.Sleep.
+public function LiveClockOps(): ClockOps;
+begin
+  return ClockOps(
+    NowMonotonicNs := function(): result of (uint64, ClockError) begin
+      case Time.MonotonicNanoseconds() of
+        when Ok(const Nanos: uint64):
+          return Ok(Nanos);
+        when Error(_):
+          return Error(ClockError.Unavailable);
+      end case;
+    end function,
+    NowWallNs := function(): result of (int64, ClockError) begin
+      case Time.Now() of
+        when Ok(const Instant: Time.Instant):
+          const Parts: Time.UnixParts := Time.ToUnix(Instant);
+          const Total: int128 := (cast Parts.Seconds as int128) * NanosPerSecond +
+            cast Parts.Nanosecond as int128;
+          if (Total < cast MinInt64 as int128) or (Total > cast MaxInt64 as int128) then
+            return Error(ClockError.Unavailable);
+          end if;
+
+          return Ok(cast Total as int64);
+        when Error(_):
+          return Error(ClockError.Unavailable);
+      end case;
+    end function,
+    WaitDelayNs := function(DelayNs: uint64): result of (boolean, ClockError) begin
+      case Time.FromNanoseconds(cast DelayNs as int128) of
+        when Ok(const Span: Time.Duration):
+          case Timers.Sleep(Span) of
+            when Ok(const Done: boolean):
+              return Ok(Done);
+            when Error(_):
+              return Error(ClockError.Unavailable);
+          end case;
+        when Error(_):
+          return Error(ClockError.Unavailable);
+      end case;
+    end function
+  );
+end function;
+
+end unit;
+

@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "name": "testing-benchmarks",
+  "kind": "program",
+  "entry": "testing.fpas",
+  "output": "../../../build/benchmarks/testing-benchmarks",
+  "root": "../../.."
+}

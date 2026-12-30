@@ -37,8 +37,8 @@ The CLI never starts a bootstrap automatically.
 
 `fpas sdk test` compares the inputs with the last successful test run.
 A build alone never marks an edit as tested.
-The first run, an unknown change or a change to the input inventory requires the full suite.
-Use `fpas sdk test --all` to run the full suite even when all inputs match.
+If the [selector](sdk-driver.md#test-selection) has no baseline or cannot resolve a change, the command stops.
+Use `fpas sdk test --all` to run the full suite and set a new baseline.
 
 The full suite builds the native fixtures. CTest checks C11 scalar and vector operations,
 [release packaging and mismatch handling](distribution.md#verification), and a bootstrap program.

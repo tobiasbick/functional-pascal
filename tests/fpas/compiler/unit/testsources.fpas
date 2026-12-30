@@ -1,0 +1,79 @@
+// [Documentation](../../../../docs/pascal/program-structure/build/sdk-driver.md#test-selection)
+
+unit Tests.Fpas.Compiler.Unit.TestSources;
+
+uses Std.Io.Fs as Fs;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Text.Strings as S;
+
+uses Compiler.Cli.Shared.TestSources as Sources;
+
+function Select(Changed: array of string; Files: dict of string to string): Sources.Selection;
+begin
+  return Sources.Select(
+    Changed, Files, function(Path: string): result of (array of uint8, Fs.IoError) begin
+      return Ok(Files[Path].ToUtf8Bytes());
+    end function
+  ).Unwrap();
+end function;
+
+const Kernel: string := 'src/fpas/std/probe/raw.fpasm';
+const Wrapper: string := 'src/fpas/std/probe.fpas';
+const Fact: string := 'uses Std.Test as T;'#10'@T.Fact procedure Run(); begin null; end procedure; end unit;';
+
+@Test.Fact
+procedure SharedKernelReachesOnlyActiveConsumersOnce();
+begin
+  const Files: dict of string to string := [
+    Kernel: 'unit Std.Probe.Raw; end unit;',
+    Wrapper: 'unit Std.Probe; uses Std.Probe.Raw as Raw; end unit;',
+    'tests/helper.fpas': 'unit Tests.Helper; uses Std.Probe as P; end unit;',
+    'tests/hit.fpas': 'unit Tests.Hit; uses Tests.Helper as Helper; uses Std.Probe as P; ' + Fact,
+    'tests/miss.fpas': 'unit Tests.Miss;'#10'#if target.arch = ''wasm32'''#10'uses Std.Probe as P;'#10'#endif'#10 +
+      Fact,
+    'benchmarks/measure.fpas': 'program Measure; uses Std.Probe as P; begin null; end; end program;',
+    'examples/unrelated.fpas': 'program Other; begin null; end; end program;'
+  ];
+  const Found: Sources.Selection := Select([Kernel], Files);
+  Assert.Equal(['tests/hit.fpas': 'Tests.Hit'], Found.Tests);
+  Assert.Equal(['benchmarks/measure.fpas'], Found.Programs);
+  Assert.Equal(Found, Select([Wrapper, Kernel], Files));
+  Assert.Equal(Found.Tests, Select(['tests/helper.fpas'], Files).Tests);
+end procedure;
+
+@Test.Fact
+procedure TestHarnessUsesEmbeddedAndExternalPrograms();
+begin
+  const Files: dict of string to string := [
+    Wrapper: 'unit Std.Probe; end unit;',
+    'tests/fpas/demo.fpas': 'program Demo; uses Std.Probe as P; begin null; end; end program;',
+    'tests/external.fpas': 'unit Tests.External; ' + S.Replace(
+      Fact,
+      'null;',
+      'discard Fixture(''demo.fpas'');'
+    ),
+    'tests/inline.fpas': 'unit Tests.Inline; ' + S.Replace(
+      Fact,
+      'null;',
+      'discard ''program Foo; uses Std.Probe as P;'';'
+    ),
+    'tests/other.fpas': 'unit Tests.Other; ' + S.Replace(
+      Fact,
+      'null;',
+      'discard ''uses Std.Probe.Other as P;'';'
+    )
+  ];
+  const Found: Sources.Selection := Select([Wrapper], Files);
+  Assert.Equal(
+    ['tests/external.fpas': 'Tests.External', 'tests/inline.fpas': 'Tests.Inline'],
+    Found.Tests
+  );
+  Assert.Equal(
+    ['tests/external.fpas': 'Tests.External'],
+    Select(['tests/fpas/demo.fpas'], Files).Tests
+  );
+end procedure;
+
+end unit;
+

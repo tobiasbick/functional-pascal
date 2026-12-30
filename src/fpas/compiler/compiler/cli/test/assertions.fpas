@@ -7,6 +7,7 @@ uses Std.Io.Fs as Fs;
 uses Std.Io.Fs.Path as Paths;
 uses Std.Test.Native as Bytes;
 uses Std.Text.Json as Json;
+uses Std.Text.Strings as Strings;
 uses Std.Text.Utf8 as Utf8;
 
 uses Compiler.Cli.Shared.Diagnostics as Reports;
@@ -21,7 +22,7 @@ uses Compiler.Source.Text as SourceText;
 public type Failure = record
   // Runtime diagnostic text.
   public Message: string;
-  // Mapped file containing the assertion call.
+  // Absolute file path of the assertion call, or empty for an unmapped call.
   public FilePath: string;
   // One-based line, or zero when no call site was mapped.
   public Line: int64;
@@ -33,73 +34,55 @@ public type Failure = record
   public Actual: string := '';
 end record;
 
-var Sources: dict of string to array of uint8 := [:];
-var Digests: dict of string to array of uint8 := [:];
-var CompileBase: string := '';
-var SdkRoot: string := '';
+// Immutable inputs for mapping runtime assertions to the source used by a suite.
+public type Context = record
+  // Input bytes captured while compiling the test.
+  public Files: dict of string to array of uint8;
+  // Content digests saved with a cached test image.
+  public Digests: dict of string to array of uint8;
+  // Directory for relative paths in the image.
+  public Base: string;
+  // Standard library directory for SDK paths.
+  public StandardRoot: string;
+end record;
 
-// Retain Files from this build or Verified digests from a saved suite.
-// Base resolves cached paths and StandardRoot resolves SDK paths.
-public procedure SetSources(
-  Files: dict of string to array of uint8;
-  Verified: dict of string to array of uint8;
-  Base: string;
-  StandardRoot: string
-);
-begin
-  CompileBase := Base;
-  SdkRoot := StandardRoot;
-  Sources := [:];
-  Digests := Verified;
-  for Path: string in Files do
-    if Paths.Extension(Path, Paths.NativeStyle()) in ['.fpas', '.fpasm'] then
-      Sources[Path] := Files[Path];
-    end if;
-  end for;
-end procedure;
-
-function SourceKey(Path: string): string;
+function SourceKey(Path: string; Data: Context): string;
 begin
   const Prefix: string := '<sdk>/std/';
-  if (Path.Length() > Prefix.Length()) and (Bytes.SliceBytes(
-    Path.ToUtf8Bytes(),
-    0,
-    Prefix.Length()
-  ) = Prefix.ToUtf8Bytes())
-  then
-    const Data: array of uint8 := Path.ToUtf8Bytes();
+  if (Path.Length() > Prefix.Length()) and Strings.StartsWith(Path, Prefix) then
     return Paths.Join(
-      SdkRoot,
-      SourceText.Decode(Data, Prefix.Length(), Data.Length()),
+      Data.StandardRoot, Strings.Slice(Path, Prefix.Length(), Path.Length() - Prefix.Length()),
       Paths.NativeStyle()
     );
-  elsif (Path <> '') and (CompileBase <> '') then
-    return Paths.Join(CompileBase, Path, Paths.NativeStyle());
+  elsif (Path <> '') and (Data.Base <> '') then
+    return Paths.Join(Data.Base, Path, Paths.NativeStyle());
   end if;
 
   return Path;
 end function;
 
-function SourceLine(Key: string; Number: int64): option of string;
+function SourceLine(Key: string; Number: int64; Data: Context): option of string;
 begin
-  if not (Key in Sources) then
-    if not (Key in Digests) or not (Paths.Extension(
-      Key,
-      Paths.NativeStyle()
-    ) in ['.fpas', '.fpasm'])
-    then
-      return None;
-    end if;
-
-    case Fs.ReadBytes(Key) of
-      when Ok(const Data: array of uint8) if Fingerprints.ContentDigest(Data) = Digests[Key]:
-        Sources[Key] := Data;
-      when Ok(_), Error(_):
-        return None;
-    end case;
+  if not (Paths.Extension(Key, Paths.NativeStyle()) in ['.fpas', '.fpasm']) then
+    return None;
   end if;
 
-  return SourceText.LineByNumber(Sources[Key], Number);
+  if Key in Data.Files then
+    return SourceText.LineByNumber(Data.Files[Key], Number);
+  end if;
+
+  if not (Key in Data.Digests) then
+    return None;
+  end if;
+
+  case Fs.ReadBytes(Key) of
+    when Ok(const Content: array of uint8) if Fingerprints.ContentDigest(
+      Content
+    ) = Data.Digests[Key]:
+      return SourceText.LineByNumber(Content, Number);
+    when Ok(_), Error(_):
+      return None;
+  end case;
 end function;
 
 function StringField(Doc: Json.JsonDocument; Key: string): option of string;
@@ -132,14 +115,14 @@ begin
   return 0;
 end function;
 
-function ReadFailure(Doc: Json.JsonDocument): option of Failure;
+function ReadFailure(Doc: Json.JsonDocument; Data: Context): option of Failure;
 begin
   if NumberField(Doc, 'fpasAssertion') <> 1 then
     return None;
   end if;
   const Message: string := try StringField(Doc, 'message');
   const Path: string := case StringField(Doc, 'file') of
-    when Some(const Text: string): SourceKey(Text);
+    when Some(const Text: string): SourceKey(Text, Data);
     when None: '';
   end case;
   const Line: int64 := NumberField(Doc, 'line');
@@ -150,33 +133,38 @@ begin
   end case;
   return Some(
     Failure(
-      Message := Message, FilePath := Path, Line := Line, Source := SourceLine(Path, Line),
-      Expected := Expected, Actual := Actual
+      Message := Message,
+      FilePath := OutputPaths.Absolute(Path),
+      Line := Line,
+      Source := SourceLine(Path, Line, Data),
+      Expected := Expected,
+      Actual := Actual
     )
   );
 end function;
 
 // Remove the runtime's framed JSON record from Stream and preserve all guest stderr around it.
-public function Extract(var Stream: string): option of Failure;
+// Return the failure with its call site and source resolved from Data, or None if absent.
+public function Extract(var Stream: string; Data: Context): option of Failure;
 begin
   if not (#30 in Stream) then
     return None;
   end if;
-  const Data: array of uint8 := Stream.ToUtf8Bytes();
+  const Encoded: array of uint8 := Stream.ToUtf8Bytes();
   var Start: int64 := -1;
-  for I: int64 := 0 to Data.Length() - 1 do
-    if Data[I] = 30 then
+  for I: int64 := 0 to Encoded.Length() - 1 do
+    if Encoded[I] = 30 then
       Start := I;
-    elsif (Start >= 0) and (Data[I] = 10) then
-      case Json.Parse(Bytes.SliceBytes(Data, Start + 1, I - Start - 1)) of
+    elsif (Start >= 0) and (Encoded[I] = 10) then
+      case Json.Parse(Bytes.SliceBytes(Encoded, Start + 1, I - Start - 1)) of
         when Ok(const Doc: Json.JsonDocument):
-          case ReadFailure(Doc) of
+          case ReadFailure(Doc, Data) of
             when Some(const Detail: Failure):
               Stream := Utf8.Decode(
-                Bytes.SliceBytes(Data, 0, Start) + Bytes.SliceBytes(
-                  Data,
+                Bytes.SliceBytes(Encoded, 0, Start) + Bytes.SliceBytes(
+                  Encoded,
                   I + 1,
-                  Data.Length() - I - 1
+                  Encoded.Length() - I - 1
                 )
               ).Unwrap();
               return Some(Detail);
@@ -204,7 +192,7 @@ begin
       var Text: string := ',"assertion":{"message":' + Json.Quote(Item.Message);
       if Item.Line > 0 then
         Text := Text + ',"file":' + Json.Quote(
-          OutputPaths.Absolute(Item.FilePath)
+          Item.FilePath
         ) + ',"line":' + Diagnostics.FormatDecimal(Item.Line);
       end if;
 

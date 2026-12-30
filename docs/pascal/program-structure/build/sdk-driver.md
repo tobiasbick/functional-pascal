@@ -36,18 +36,25 @@ Pass `--json` to get one result on standard output.
 
 ## Test selection
 
-Run `fpas sdk test` to update the SDK and run the affected tests.
+Run `fpas sdk test --all` to establish a test baseline.
+After an edit, run `fpas sdk test` to update the SDK and run the affected tests.
 The [test inventory](../../../../src/fpas/compiler/compiler/cli/commands/sdk/testinputs.fpas) includes compiler sources, test fixtures, examples, benchmarks, tools and handbook pages.
 The [selector](../../../../src/fpas/compiler/compiler/cli/commands/sdk/selection.fpas) compares these inputs with the last successful run.
 A change to a command description selects the CLI help tests.
+The [source selector](../../../../src/fpas/compiler/compiler/cli/shared/testsources.fpas) follows active imports from changed FPAS and FPASM files to direct and indirect consumers.
+It also recognizes standard unit imports in inline programs and literal fixture paths.
+It cannot infer file names that a test constructs at run time.
 The [project lookup](../../../../src/fpas/compiler/compiler/cli/commands/sdk/suites.fpas) resolves annotated test units to their workspace projects.
-The [standard unit check](../../../../src/fpas/compiler/compiler/cli/commands/sdk/leaf.fpas) follows direct imports in examples, tests and fixture text.
-A shared or unknown dependency requires the full suite.
+The runner groups affected test files by project and checks affected example, benchmark and tool programs.
+See the [selection tests](../../../../tests/fpas/compiler/unit/testsources.fpas).
+
+If the baseline is missing or the selector cannot map a change, the command stops before it runs tests.
+Use [`fpas test --filter` or `--affected`](../cli/affected-tests.md#list-and-run-tests) for a focused run without a baseline.
+Only `fpas sdk test --all` starts the full SDK suite.
 
 The [test runner](../../../../src/fpas/compiler/compiler/cli/commands/sdk/tests.fpas) uses CMake and CTest for native checks in a full run.
 It selects four FPAS test workers on hosts with fewer than eight logical CPUs, six on hosts with 8 to 15 and eight on larger hosts.
 Set `CTEST_PARALLEL_LEVEL` to change the number of concurrent CTest checks.
-Use `fpas sdk test --all` to force a full run.
 A failed or interrupted full run requires another full run before selection can resume.
 
 ## Release and cleanup

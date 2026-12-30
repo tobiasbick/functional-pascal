@@ -35,6 +35,9 @@ fpas test suite.workspace --affected --changed shared.fpas --json
 
 Repeat `--changed` for each changed path. The selection includes tests in these files and in their direct and indirect consumers.
 All cases from an affected test file qualify. Each test appears once.
+For a standard library edit, pass the changed file under the active standard library root.
+Use `--std-root src/fpas/std` to select the checkout sources.
+The graph includes implicit imports such as `Std.Text.Format` for string interpolation.
 Text reports show the reason in brackets. JSON catalog rows and test results include `selectionReason`.
 The runner still builds and discovers tests for the selected projects.
 The selection limits which cases run. A valid selection can have zero cases.
@@ -60,13 +63,14 @@ Apply the plan before you test the proposed code.
 ## When to run all tests
 
 The runner includes all tests in the selected scope when it cannot verify the dependency data.
-Examples include a changed manifest, an unknown path, a stale plan, and a standard library unit with possible implicit calls.
+Examples include a changed manifest, an unknown path, a stale plan and an incomplete import graph.
 With `--no-build`, the runner uses the complete verified test build.
 A missing test source in the graph selects every case in that project.
 The reason starts with `full suite`. Project, name, and failure filters still apply.
 Compilation errors can still prevent a run.
 
-The graph covers source imports. If a test reads files at run time or starts another program, run the full suite to check those dependencies.
+The graph covers source imports. Select tests that read external files or start other programs separately.
+In an FPAS checkout, the [SDK selector](../build/sdk-driver.md#test-selection) also checks literal fixture references.
 
 ## Source
 

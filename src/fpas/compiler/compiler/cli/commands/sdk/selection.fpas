@@ -2,29 +2,79 @@
 
 unit Compiler.Cli.Commands.Sdk.Selection;
 
+uses Std.Collections.Dictionaries as Dict;
+uses Std.Io.Fs as Fs;
 uses Std.Text.Strings as S;
 
 uses Compiler.Cli.Commands.Sdk.Inventory as Inventory;
-uses Compiler.Cli.Commands.Sdk.Leaf as Leaf;
-uses Compiler.Cli.Commands.Sdk.Storage as Storage;
 uses Compiler.Cli.Commands.Sdk.Suites as Suites;
 uses Compiler.Cli.Commands.Sdk.TestInputs as TestInputs;
+uses Compiler.Cli.Shared.TestSources as Consumers;
+uses Compiler.Source.Units.Names as Names;
+uses Compiler.Workspace.ProjectModel as Model;
 
-// Select tests for the differences between Before and After. None requests a full run.
-// An empty selection means the last successful run covered every input.
+const Full: string := ' Run fpas sdk test --all for a full check.';
+
+function Targets(
+  Selection: Consumers.Selection;
+  Files: dict of string to string
+): result of (array of Suites.Suite, string);
+begin
+  const Projects: array of Model.ProjectSpec := try Suites.Projects(Files);
+  var Selected: array of Suites.Suite := [];
+  var Groups: dict of string to array of string := [:];
+  for Path: string in Selection.Programs do
+    var Target: string := Path;
+    for Project: Model.ProjectSpec in Projects do
+      if S.Replace(Project.Entry, '\', '/') = Path then
+        Target := Project.Path;
+        break;
+      end if;
+    end for;
+
+    Selected := Selected + [Suites.Suite(Project := Target, CheckOnly := true)];
+  end for;
+
+  for Path: string in Selection.Tests do
+    const Owner: string := Suites.Owner(Projects, Selection.Tests[Path]);
+    if Owner = '' then
+      return Error('Cannot identify the test project for ' + Path + '.' + Full);
+    end if;
+
+    if not (Owner in Groups) then
+      Groups[Owner] := [];
+    end if;
+
+    Groups[Owner] := Groups[Owner] + [Path];
+  end for;
+
+  for Owner: string in Groups do
+    const Paths: array of string := Groups[Owner];
+    if Paths.Length() = 1 then
+      Selected := Selected + [Suites.Matching(Owner, Selection.Tests[Paths[0]] + '.')];
+    else
+      var Args: array of string := ['--affected'];
+      for Path: string in Paths do
+        Args := Args + ['--changed', Path];
+      end for;
+
+      Selected := Selected + [Suites.Suite(Project := Owner, Arguments := Args)];
+    end if;
+  end for;
+
+  return Ok(Selected);
+end function;
+
+// Select the affected checks since Before. Reject unknown inputs without recording success.
 public function Select(
   Before: dict of string to string;
   After: dict of string to string
-): result of (option of array of Suites.Suite, string);
+): result of (array of Suites.Suite, string);
 begin
   var Selected: array of Suites.Suite := [];
-  var Changed: dict of string to array of string := [:];
+  var Sources: dict of string to boolean := [:];
   const Commands: string := TestInputs.Commands;
   for Name: string in Inventory.Changes(Before, After) do
-    if not (Name in Before) or not (Name in After) then
-      return Ok(None);
-    end if;
-
     if S.StartsWith(Name, '@') then
       continue;
     end if;
@@ -44,37 +94,64 @@ begin
         Suites.Matching(Suites.Conformance, 'Conformance.Cli'),
         Suites.Matching(Suites.Native, 'Native.Toolchain')
       ];
+    elsif S.StartsWith(Name, Commands + 'sdk/') then
+      Sources['tests/native/toolchain/builddriver.fpas'] := true;
+      if Name = Commands + 'sdk/selection.fpas' then
+        Sources['tests/fpas/compiler/unit/testsources.fpas'] := true;
+      end if;
+    elsif S.EndsWith(
+      Name,
+      '/cli/test/affected.fpas'
+    ) or S.EndsWith(Name, '/cli/shared/dependencies.fpas')
+    then
+      Sources['tests/fpas/compiler/conformance/cli/affected.fpas'] := true;
+    elsif S.EndsWith(Name, '/cli/shared/testsources.fpas') then
+      Sources['tests/fpas/compiler/unit/testsources.fpas'] := true;
+    elsif S.EndsWith(
+      Name,
+      '/cli/test/workers.fpas'
+    ) or S.EndsWith(Name, '/cli/test/progress.fpas')
+    then
+      Sources['tests/fpas/compiler/conformance/testing/runner.fpas'] := true;
+      Sources['tests/fpas/compiler/conformance/testing/workflow.fpas'] := true;
+      Selected := Selected + [
+        Suites.Matching(
+          Suites.Native,
+          'CliProgress.ParallelTestEventsArriveBeforeTheSlowTestCanFinish'
+        )
+      ];
     elsif S.StartsWith(Name, 'docs/pascal/') and S.EndsWith(Name, '.md') then
       Selected := Selected + [
         Suites.Matching(Suites.Conformance, 'Documentation'),
         Suites.Matching(Suites.Native, 'OfflineGuides')
       ];
-    elsif S.StartsWith(Name, 'src/fpas/std/') and S.EndsWith(Name, '.fpas') then
-      const Impact: array of Suites.Suite := try Leaf.Select(Name, After);
-      if Impact.Length() = 0 then
-        return Ok(None);
-      end if;
-
-      Selected := Selected + Impact;
-    elsif S.StartsWith(Name, 'tests/') and S.EndsWith(Name, '.fpas') then
-      const Project: string := try Suites.Owner(Suites.TestUnit(try Storage.Read(Name)));
-      if Project = '' then
-        return Ok(None);
-      end if;
-
-      if not (Project in Changed) then
-        Changed[Project] := ['--affected'];
-      end if;
-
-      Changed[Project] := Changed[Project] + ['--changed', Name];
+    elsif (Name in After) and (S.EndsWith(Name, '.fpas') or Names.IsKernel(Name))
+      and (S.StartsWith(Name, 'src/fpas/std/') or S.StartsWith(Name, 'tests/')
+      or S.StartsWith(
+      Name,
+      'benchmarks/'
+    ) or S.StartsWith(Name, 'examples/') or S.StartsWith(Name, 'tools/'))
+    then
+      Sources[Name] := true;
     else
-      return Ok(None);
+      return Error('Cannot select tests for ' + Name + '.' + Full);
     end if;
   end for;
 
-  for Owner: string in Changed do
-    Selected := Selected + [Suites.Suite(Project := Owner, Arguments := Changed[Owner])];
-  end for;
+  if Sources.Length() > 0 then
+    const Impact: Consumers.Selection := try Consumers.Select(
+      Dict.Keys(Sources),
+      After,
+      Fs.ReadBytes
+    );
+    if (Impact.Tests.Length() = 0) and (Impact.Programs.Length() = 0) then
+      return Error(
+        'No matching tests or programs for ' + S.Join(Dict.Keys(Sources), ', ') + '.' + Full
+      );
+    end if;
+
+    Selected := Selected + (try Targets(Impact, After));
+  end if;
   var Unique: array of Suites.Suite := [];
   for Item: Suites.Suite in Selected do
     if not (Item in Unique) then
@@ -82,7 +159,7 @@ begin
     end if;
   end for;
 
-  return Ok(Some(Unique));
+  return Ok(Unique);
 end function;
 
 end unit;

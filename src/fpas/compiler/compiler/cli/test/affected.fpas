@@ -66,10 +66,6 @@ begin
     if not (Key in Data.Paths) then
       return Full('unknown source ' + Key);
     end if;
-
-    if Key in Data.Standard then
-      return Full('implicit standard library dependencies on ' + Data.Names[Key]);
-    end if;
   end for;
 
   if not Inputs.MatchesAll(Analysis.Observed(Checked).Files) then

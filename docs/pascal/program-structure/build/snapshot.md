@@ -78,7 +78,7 @@ The CLI exposes this backend only for the compiler snapshot.
 | [frame.fpas](../../../../src/fpas/compiler/compiler/backend/c11/frame.fpas) | Map input parameters, local storage and managed roots |
 | [instructions.fpas](../../../../src/fpas/compiler/compiler/backend/c11/instructions.fpas) | Dispatch operations and lower the byte scan kernels |
 | [scalar.fpas](../../../../src/fpas/compiler/compiler/backend/c11/scalar.fpas) | Emit scalar arithmetic, comparisons and conversions |
-| [managed.fpas](../../../../src/fpas/compiler/compiler/backend/c11/managed.fpas) | Call runtime operations for managed values and host requests |
+| [managed.fpas](../../../../src/fpas/compiler/compiler/backend/c11/managed.fpas) | Call runtime operations for managed values, cooperative task scopes, mailboxes and host requests |
 | [objects.fpas](../../../../src/fpas/compiler/compiler/backend/c11/objects.fpas) | Build aggregate field masks and allocation calls |
 | [raw.fpas](../../../../src/fpas/compiler/compiler/backend/c11/raw.fpas) | Emit runtime word operations and native import declarations |
 

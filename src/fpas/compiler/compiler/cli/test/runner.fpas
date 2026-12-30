@@ -299,10 +299,15 @@ begin
     return Selection();
   end if;
 
-  Assertions.SetSources(Snapshot.Files, Built.Digests, Built.SourceBase, StandardRoot);
+  const Sources: Assertions.Context := Assertions.Context(
+    Files := Snapshot.Files,
+    Digests := Built.Digests,
+    Base := Built.SourceBase,
+    StandardRoot := StandardRoot
+  );
   return Selection(
     Results := TestCases.Run(
-      Selected, Project, Exe, Work, Scratch,
+      Selected, Sources, Project, Work, Scratch,
       Settings.TimeoutMs, Settings.Jobs, Settings.Verbose, Settings.FailFast
     )
   );

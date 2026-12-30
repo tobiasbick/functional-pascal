@@ -15,6 +15,7 @@
     "Compiler.Cli.Shared.Progress",
     "Compiler.Cli.Shared.Publish",
     "Compiler.Cli.Shared.QueryReport",
+    "Compiler.Cli.Shared.TestSources",
     "Compiler.Cli.Shared.Toolchain",
     "Compiler.Cli.Shared.Usage"
   ],
@@ -23,6 +24,7 @@
     "compiler-output.fpasproj",
     "compiler-semantic.fpasproj",
     "compiler-source.fpasproj",
+    "compiler-syntax.fpasproj",
     "compiler-workspace.fpasproj"
   ]
 }

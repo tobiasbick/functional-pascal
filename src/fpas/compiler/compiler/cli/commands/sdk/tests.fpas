@@ -102,12 +102,16 @@ begin
   const Before: dict of string to string := try TestInputs.Baseline();
   const Current: dict of string to string := try TestInputs.Capture(Build, Before);
   var Plan: option of array of Suites.Suite := None;
-  if not AllTests and not (try Storage.Present(
-    Layout.Tests + 'full.pending',
-    Fs.EntryKind.RegularFile
-  ))
-  then
-    Plan := try Selection.Select(Before, Current);
+  if not AllTests then
+    if (Before.Length() = 0) or (try Storage.Present(
+      Layout.Tests + 'full.pending',
+      Fs.EntryKind.RegularFile
+    ))
+    then
+      return Error('No complete test baseline. Run fpas sdk test --all to establish one.');
+    end if;
+
+    Plan := Some(try Selection.Select(Before, Current));
   end if;
 
   return Ok(Request(Snapshot := Current, Plan := Plan));
@@ -124,7 +128,7 @@ begin
       discard try Full(UseHost);
     when Some(const Focused: array of Suites.Suite):
       if Focused.Length() = 0 then
-        Console.WriteErrorLn('-- No changed test inputs since the last successful run');
+        Console.WriteErrorLn('-- No affected tests');
         return Ok(true);
       end if;
 

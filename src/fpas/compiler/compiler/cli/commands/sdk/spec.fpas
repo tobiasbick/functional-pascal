@@ -21,7 +21,7 @@ begin
     ),
     Cli.Command(
       Name := 'test', Parent := ['sdk'],
-      Description := 'Update the local SDK and check affected projects and tests.',
+      Description := 'Check affected SDK inputs since the last successful run. Use --all to set the first baseline.',
       Options := [
         Cli.OptionSpec(Name := '--all', Description := 'Run all native and workspace checks.')
       ],

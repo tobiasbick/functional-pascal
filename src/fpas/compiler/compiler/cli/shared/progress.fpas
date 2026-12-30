@@ -146,10 +146,28 @@ begin
   return '  ' + Pad(LabelText, 10) + Lines(Strings.Slice(Content, 0, Count), '            ') + #10;
 end function;
 
-// Color a short status word when stderr supports terminal styling.
-public function Status(LabelText: string): string;
+// Immutable command settings for use by a task or the main program.
+public type Renderer = record
+  // Selected output mode.
+  public Mode: string;
+  // Command name in JSON Lines events.
+  Command: string;
+  // Terminal width, or zero for an append-only stream.
+  public Columns: int64;
+  // Monotonic time when the command started.
+  Began: uint64;
+end record;
+
+// Capture the current event renderer before entering a task scope.
+public function Current(): Renderer;
 begin
-  if Columns = 0 then
+  return Renderer(Mode := Mode, Command := Command, Columns := Columns, Began := Began);
+end function;
+
+// Color LabelText when the target stream of Output supports terminal styling.
+public function Status(Output: Renderer; LabelText: string): string;
+begin
+  if Output.Columns = 0 then
     return LabelText;
   end if;
   const Color: string := case LabelText of
@@ -234,19 +252,25 @@ begin
   return Detail;
 end function;
 
-// Emit one complete progress record or aligned text line immediately on stderr.
+// Send Kind and Fields to Output. Use LabelText and Detail for text output.
 // JSON Lines records end with `atMs`, the milliseconds since the command started.
-public procedure Event(Kind: string; LabelText: string; Detail: string; Fields: string);
+public procedure Emit(
+  Output: Renderer;
+  Kind: string;
+  LabelText: string;
+  Detail: string;
+  Fields: string
+);
 begin
-  if Mode = 'jsonl' then
-    const At: int64 := cast (Native.Clock().Unwrap() - Began) as int64;
+  if Output.Mode = 'jsonl' then
+    const At: int64 := cast (Native.Clock().Unwrap() - Output.Began) as int64;
     Console.WriteErrorLn(
       '{"version":1,"event":' + Json.Quote(
         Kind
-      ) + ',"command":' + Json.Quote(Command) + Fields + ',"atMs":' +
+      ) + ',"command":' + Json.Quote(Output.Command) + Fields + ',"atMs":' +
       Diagnostics.FormatDecimal(At) + '}'
     );
-  elsif (Mode = 'text') or ((Mode = 'summary') and (Kind in [
+  elsif (Output.Mode = 'text') or ((Output.Mode = 'summary') and (Kind in [
     'workspace.started',
     'project.started',
     'check.project.blocked',
@@ -254,8 +278,16 @@ begin
     'command.finished'
   ]))
   then
-    Console.WriteErrorLn('  ' + Status(LabelText) + Pad('', 10 - LabelText.Length()) + Detail);
+    Console.WriteErrorLn(
+      '  ' + Status(Output, LabelText) + Pad('', 10 - LabelText.Length()) + Detail
+    );
   end if;
+end procedure;
+
+// Send Kind and Fields to the current renderer. Use LabelText and Detail for text output.
+public procedure Event(Kind: string; LabelText: string; Detail: string; Fields: string);
+begin
+  Emit(Current(), Kind, LabelText, Detail, Fields);
 end procedure;
 
 procedure NativeSymbol(Kind: string; Name: string);
@@ -480,16 +512,6 @@ begin
     ',"file":' + Json.Quote(Full) + ',"durationMs":' + Elapsed
   );
 end procedure;
-
-// Width available to the live worker display. Zero selects an append-only log.
-public function LiveColumns(): int64;
-begin
-  return if Mode = 'text' then
-    Columns
-  else
-    0
-  end if;
-end function;
 
 end unit;
 

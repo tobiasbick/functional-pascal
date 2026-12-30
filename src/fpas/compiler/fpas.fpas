@@ -38,7 +38,6 @@ uses Compiler.Cli.Shared.OutputPaths as OutputPaths;
 uses Compiler.Cli.Shared.Progress as Progress;
 uses Compiler.Cli.Shared.Toolchain as Toolchain;
 uses Compiler.Cli.Shared.Usage as Usage;
-uses Compiler.Cli.Test.Workers as TestWorkers;
 uses Compiler.Source.Diagnostics as SourceDiagnostics;
 uses Compiler.Source.Files.Fingerprints as Fingerprints;
 uses Compiler.Source.Files.Inputs as Inputs;
@@ -623,10 +622,6 @@ end procedure;
 procedure Dispatch();
 begin
   const Words: array of string := Process.Arguments();
-  if (Words.Length() = 2) and (Words[0] = TestWorkers.WorkerFlag) then
-    TestWorkers.ExecuteWorker(Words[1]);
-    return;
-  end if;
   const DefaultJson: boolean := Process.Environment('FPAS_OUTPUT') = Ok('json');
   const Structured: boolean := CliDiagnostics.ErrorMode(Words, DefaultJson);
   const ToParse: array of string := if Words.Length() = 0 then

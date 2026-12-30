@@ -118,8 +118,7 @@ CLI projects live under `compiler/cli/` and use the shared CLI project. The test
 - [report.fpas](../../../../src/fpas/compiler/compiler/cli/test/report.fpas) Decodes catalogs and emits case and suite reports.
 - [restore.fpas](../../../../src/fpas/compiler/compiler/cli/test/restore.fpas) Restores saved test executables and reports invalid inputs.
 - [runner.fpas](../../../../src/fpas/compiler/compiler/cli/test/runner.fpas) Builds or restores test projects, lists cases, and reports results.
-- [workerfiles.fpas](../../../../src/fpas/compiler/compiler/cli/test/workerfiles.fpas) Encodes test worker requests and results and shares fail-fast state.
-- [workers.fpas](../../../../src/fpas/compiler/compiler/cli/test/workers.fpas) Runs cases in worker processes and collects their results.
+- [workers.fpas](../../../../src/fpas/compiler/compiler/cli/test/workers.fpas) Schedules isolated test processes with bounded tasks and collects their results in memory.
 
 ### SDK documentation
 

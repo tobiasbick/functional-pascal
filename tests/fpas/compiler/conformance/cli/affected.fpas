@@ -90,6 +90,26 @@ begin
 end procedure;
 
 @Test.Fact
+procedure StandardUnitReachesItsTransitiveConsumers();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Root: string := Work.Directory;
+  Setup(Root);
+  Harness.Write(
+    Root, 'bridge.fpas',
+    'unit Bridge;'#10'uses Shared as S;'#10'uses Std.Collections.Tree as T;'#10'public function Read(): int64; begin return S.Value; end function;'#10'end unit;'
+  );
+  const Path: string := Harness.Join(Harness.Repository(), 'bin/std/collections/tree.fpas');
+  const Selected: string := Run(Root, Changed + [Path, '--list']);
+  Harness.ExpectText(
+    Selected,
+    ['Indirect.Second', 'changed: Indirect -> Bridge -> Std.Collections.Tree']
+  );
+  Assert.DoesNotContainText('Other.Third', Selected);
+  Assert.DoesNotContainText('Direct.First', Selected);
+end procedure;
+
+@Test.Fact
 procedure UnknownInputsAndManifestsIncludeEveryTest();
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();

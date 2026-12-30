@@ -95,6 +95,8 @@ See [workspace project selection](../projects/projects.md#selecting-one-workspac
 Each test runs in its own project's directory. Filtering and listing cover the
 whole workspace. Workspace JSON rows include the project path in `project`.
 Parallel jobs run within one project at a time.
+The runner uses [bounded tasks](../../std/execution/tasks.md) to start and wait for native test processes.
+Each case runs in a separate process. The runner keeps its queue and results in memory.
 
 The default `--jobs auto` uses one fewer worker than the logical CPU count,
 with a minimum of one and a maximum of four. FPAS reads the allowed CPU list

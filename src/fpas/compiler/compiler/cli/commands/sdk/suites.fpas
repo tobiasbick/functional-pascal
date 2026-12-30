@@ -6,7 +6,7 @@ uses Std.Text.Strings as S;
 
 uses Compiler.Cli.Commands.Sdk.Storage as Storage;
 uses Compiler.Project.Manifest as Manifest;
-uses Compiler.Source.Files.PathIdentity as Paths;
+uses Compiler.Source.Units.Names as Names;
 uses Compiler.Workspace.ProjectModel as Model;
 
 // Project for CLI conformance tests.
@@ -31,60 +31,55 @@ begin
   return Suite(Project := Project, Arguments := ['--filter', Filter]);
 end function;
 
-// Return the test unit declared in Source, or an empty name for shared and unrecognized fixtures.
-public function TestUnit(Source: string): string;
+// Read the test namespaces and program entries from the workspace and tool manifests in Files.
+public function Projects(
+  Files: dict of string to string
+): result of (array of Model.ProjectSpec, string);
 begin
-  if not (('@Test.Fact' in Source) or ('@Test.Theory' in Source)) then
-    return '';
-  end if;
-
-  for Line: string in S.Split(Source, #10) do
-    const Code: string := S.Trim(Line);
-    if S.StartsWith(Code, 'unit Tests.') and S.EndsWith(Code, ';') then
-      return S.Slice(Code, 5, Code.Length() - 6);
+  const Workspace: Model.WorkspaceSpec := Manifest.ReadWorkspaceMetadata(
+    'fpas.workspace', (try Storage.Read('fpas.workspace')).ToUtf8Bytes()
+  );
+  var Paths: array of string := Workspace.Projects;
+  for Path: string in Files do
+    if S.StartsWith(Path, 'tools/') and S.EndsWith(Path, '.fpasproj') then
+      Paths := Paths + [Path];
+    end if;
+  end for;
+  var Items: array of Model.ProjectSpec := [];
+  for Path: string in Paths do
+    const Name: string := S.Replace(Path, '\', '/');
+    if S.StartsWith(
+      Name,
+      'tests/'
+    ) or S.StartsWith(Name, 'benchmarks/') or S.StartsWith(Name, 'tools/')
+    then
+      Items := Items + [Manifest.ReadProjectMetadata(Name, (try Storage.Read(Name)).ToUtf8Bytes())];
     end if;
   end for;
 
-  return '';
+  return Ok(Items);
 end function;
 
-// Resolve the unique workspace test project for UnitName. An empty result requires a full run.
-public function Owner(UnitName: string): result of (string, string);
+// Return the test project that owns UnitName, or an empty name if ownership is ambiguous.
+public function Owner(Catalog: array of Model.ProjectSpec; UnitName: string): string;
 begin
-  if UnitName = '' then
-    return Ok('');
-  end if;
-  const Workspace: Model.WorkspaceSpec := Manifest.ReadWorkspaceMetadata(
-    Paths.Absolute('fpas.workspace'), (try Storage.Read('fpas.workspace')).ToUtf8Bytes()
-  );
   var Found: string := '';
-  for Name: string in Workspace.Projects do
-    if not S.StartsWith(
-      S.Replace(Paths.Key(Name), '\', '/'),
-      S.Replace(Paths.Key('tests'), '\', '/') + '/'
-    )
-    then
-      continue;
-    end if;
-    const Project: Model.ProjectSpec := Manifest.ReadProjectMetadata(
-      Name,
-      (try Storage.Read(Name)).ToUtf8Bytes()
-    );
+  for Project: Model.ProjectSpec in Catalog do
     if Project.Kind = Model.ProjectKind.Tests then
       for Root: string in Project.Namespaces do
-        if S.StartsWith(UnitName + '.', Root + '.') then
+        if Names.Within(UnitName, Root) then
           if Found <> '' then
-            return Ok('');
+            return '';
           end if;
 
-          Found := Name;
+          Found := Project.Path;
           break;
         end if;
       end for;
     end if;
   end for;
 
-  return Ok(Found);
+  return Found;
 end function;
 
 end unit;

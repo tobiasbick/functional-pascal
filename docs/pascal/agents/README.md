@@ -25,6 +25,7 @@ See `fpas doc Std.Execution.Atomics` for shared cells and `fpas doc fpasm` for t
 <!-- repository-only -->
 In a checkout, [bootstrap the SDK](../program-structure/build/bootstrap.md#verify-a-change) and add `bin/` to your `PATH`.
 Run `fpas sdk build` from the checkout root to update the compiler.
+Use [`fpas sdk test`](../program-structure/build/sdk-driver.md#test-selection) for affected checks when a test baseline exists.
 Use [the snapshot guide](../program-structure/build/snapshot.md) to regenerate Stage 1.
 The [handbook](../README.md) describes language behavior. The [grammar](../../specs/grammar.ebnf) defines the syntax.
 <!-- /repository-only -->

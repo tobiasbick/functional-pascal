@@ -10,7 +10,6 @@ uses Std.Text.Utf8 as Utf8;
 uses Compiler.Analysis as Analysis;
 uses Compiler.Source.Diagnostics as Diagnostics;
 uses Compiler.Source.Diagnostics.Json as DiagnosticJson;
-uses Compiler.Source.Files.PathIdentity as Identity;
 
 // The virtual source path for input received on the standard input stream.
 public const Stdin: string := '<stdin>';
@@ -23,7 +22,7 @@ begin
   end if;
   const Style: Paths.Style := Paths.NativeStyle();
   if Paths.IsAbsolute(Path, Style) then
-    return Identity.Absolute(Path);
+    return Paths.Normalize(Path, Style);
   end if;
 
   const Prefix: string := '<sdk>/std/';
@@ -42,7 +41,10 @@ begin
     return Path;
   end if;
 
-  return Identity.Absolute(Path);
+  return case Paths.Absolute(Path) of
+    when Ok(const Full: string): Paths.Normalize(Full, Style);
+    when Error(_): Path;
+  end case;
 end function;
 
 // Render Place as an absolute source position for human output.

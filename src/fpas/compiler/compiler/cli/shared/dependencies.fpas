@@ -17,8 +17,6 @@ public type Graph = record
   public Consumers: dict of string to array of string := [:];
   // Built-in imports without a source path.
   public Builtins: dict of string to array of string := [:];
-  // Standard units can also enter a program through compiler-generated calls.
-  public Standard: dict of string to boolean := [:];
   // False if a source or import has no unique resolution.
   public Complete: boolean := true;
 end record;
@@ -41,9 +39,6 @@ begin
     Data.Imports[Key] := [];
     Data.Consumers[Key] := [];
     Data.Builtins[Key] := [];
-    if Item.Standard then
-      Data.Standard[Key] := true;
-    end if;
   end for;
 
   for Index: int64 := 0 to Keys.Length() - 1 do
@@ -88,6 +83,10 @@ begin
   while Index < Queue.Length() do
     const Key: string := Queue[Index];
     Index := Index + 1;
+    if not (Key in Data.Consumers) then
+      continue;
+    end if;
+
     for Consumer: string in Data.Consumers[Key] do
       if not (Consumer in Found) then
         Found[Consumer] := Data.Names[Consumer] + ' -> ' + Found[Key];

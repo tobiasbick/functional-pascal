@@ -12,8 +12,7 @@ uses Std.Text.Strings as Strings;
 
 uses Compiler.Cli.Run.DebugOptions as DebugOptions;
 uses Compiler.Cli.Run.Debugger as Debugger;
-uses Compiler.Cli.Shared.Progress as Progress;
-uses Compiler.Cli.Test.Progress as Live;
+uses Compiler.Cli.Test.Assertions as Assertions;
 uses Compiler.Cli.Test.Report as Report;
 uses Compiler.Cli.Test.Workers as Workers;
 uses Compiler.Output.Cache.TestBuild as Cache;
@@ -174,11 +173,6 @@ begin
     or Contains(Invocation.Symbol, Needle);
 end function;
 
-function CaseArguments(Invocation: TestInvocation; Scratch: string): array of string;
-begin
-  return [ImagePath(Scratch, Invocation.ImageIndex)] + Invocation.Arguments;
-end function;
-
 // Return the effective execution limit from TimeoutMs and the case annotation.
 public function CaseLimit(Invocation: TestInvocation; TimeoutMs: uint64): uint64;
 begin
@@ -255,14 +249,13 @@ begin
   return Identified;
 end function;
 
-// Run `Selected` from `Work` with the images in `Scratch`. Return executed cases in discovery order.
-// Each case gets the larger of `TimeoutMs` and its own time limit. `Jobs` bounds concurrent
-// processes, `Exe` starts the workers, and `Verbose` requests runtime stack traces.
-// `FailFast` stops admitting cases after a failure.
+// Run Selected from Work with the images in Scratch. Sources provides assertion text. Return cases for Project in discovery order.
+// Each case gets the larger of TimeoutMs and its own time limit. Jobs bounds concurrency.
+// Verbose includes runtime stack traces. FailFast stops admission on the first failure.
 public function Run(
   Selected: array of TestInvocation;
+  Sources: Assertions.Context;
   Project: string;
-  Exe: string;
   Work: string;
   Scratch: string;
   TimeoutMs: uint64;
@@ -270,89 +263,28 @@ public function Run(
   Verbose: boolean;
   FailFast: boolean
 ): array of Report.TestResult;
+requires (Selected.Length() > 0) and (Jobs >= 1) and (Jobs <= Workers.MaxJobs);
 begin
-  const Count: int64 := if Jobs < Selected.Length() then
-    Jobs
-  else
-    Selected.Length()
-  end if;
-  var Rows: array of Report.TestResult := [];
+  var Commands: array of Workers.Command := [];
   for Invocation: TestInvocation in Selected do
-    Rows := Rows + [
-      Report.TestResult(
-        Name := Invocation.Name,
-        Project := Invocation.Project,
-        SelectionReason := Invocation.SelectionReason,
-        Identity := Invocation.Identity,
-        Comment := Invocation.Comment,
-        Source := Invocation.Source
+    Commands := Commands + [
+      Workers.Command(
+        Image := ImagePath(Scratch, Invocation.ImageIndex),
+        Arguments := Invocation.Arguments,
+        TimeoutMs := CaseLimit(Invocation, TimeoutMs),
+        Row := Report.TestResult(
+          Name := Invocation.Name,
+          Project := Invocation.Project,
+          SelectionReason := Invocation.SelectionReason,
+          Identity := Invocation.Identity,
+          Comment := Invocation.Comment,
+          Source := Invocation.Source
+        )
       )
     ];
   end for;
 
-  Live.Prepare(Rows, Project, Count);
-  const UseWorkers: boolean := (Count > 1) or ((Count = 1)
-    and ((Progress.LiveColumns() > 0) or (Progress.Mode = 'summary')));
-  if UseWorkers then
-    var Commands: array of array of string := [];
-    var Timeouts: array of uint64 := [];
-    for Invocation: TestInvocation in Selected do
-      Commands := Commands + [CaseArguments(Invocation, Scratch)];
-      Timeouts := Timeouts + [CaseLimit(Invocation, TimeoutMs)];
-    end for;
-
-    Workers.RunAll(
-      Exe,
-      Work,
-      Scratch,
-      Commands,
-      Timeouts,
-      Count,
-      Verbose,
-      FailFast,
-      Rows
-    );
-  end if;
-
-  var Results: array of Report.TestResult := [];
-  for Index: int64 := 0 to Selected.Length() - 1 do
-    const Invocation: TestInvocation := Selected[Index];
-    var Row: Report.TestResult := Rows[Index];
-    if not UseWorkers then
-      Live.Start(Index, 0);
-      Row := Workers.CompletedCase(
-        Row,
-        Workers.RunCommand(
-          CaseArguments(Invocation, Scratch),
-          Work,
-          CaseLimit(Invocation, TimeoutMs),
-          Verbose
-        )
-      );
-      Live.Finish(Index, 0, Row);
-    else
-      case Workers.LoadResult(Scratch, Index) of
-        when Some(const Captured: Workers.Execution):
-          Row := Workers.CompletedCase(Row, Captured);
-        when None:
-          if FailFast and Workers.Stopped(Scratch) then
-            continue;
-          end if;
-
-          Row := Row with
-            Status := 'runner-error';
-            Message := 'Missing or invalid result from test worker';
-          end with;
-      end case;
-    end if;
-
-    Results := Results + [Row];
-    if not UseWorkers and FailFast and (Row.Status <> 'passed') then
-      break;
-    end if;
-  end for;
-
-  return Results;
+  return Workers.RunAll(Commands, Sources, Project, Work, Jobs, Verbose, FailFast);
 end function;
 
 end unit;

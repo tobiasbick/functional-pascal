@@ -1,0 +1,173 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/build/sdk-driver.md#test-selection)
+
+unit Compiler.Cli.Shared.TestSources;
+
+uses Std.Io.Fs as Fs;
+uses Std.Text.Regex as Regex;
+uses Std.Text.Strings as S;
+uses Std.Text.Utf8 as Utf8;
+
+uses Compiler.Cli.Shared.Dependencies as Links;
+uses Compiler.Source.Directives as Directives;
+uses Compiler.Source.Units.Names as Names;
+uses Compiler.Syntax.Nodes as Nodes;
+uses Compiler.Syntax.Parser as Parser;
+uses Compiler.Syntax.Pool as Pool;
+
+// Active test units and entry points reached from changed checkout sources.
+public type Selection = record
+  // Test unit names indexed by checkout-relative source path.
+  public Tests: dict of string to string := [:];
+  // Standalone examples and program entries to check.
+  public Programs: array of string := [];
+end record;
+
+procedure Import(var Graph: Links.Graph; Source: string; Used: string);
+begin
+  if not (Used in Graph.Consumers) then
+    Graph.Consumers[Used] := [];
+  end if;
+
+  if not (Source in Graph.Consumers[Used]) then
+    Graph.Consumers[Used] := Graph.Consumers[Used] + [Source];
+  end if;
+end procedure;
+
+// Harnesses compile inline programs and read fixtures relative to the checkout or a test root.
+procedure Fixtures(
+  var Graph: Links.Graph;
+  Name: string;
+  Text: string;
+  ImportPattern: Regex.Pattern
+);
+begin
+  if not ('.fpas' in Text) and not ('uses' in Text) then
+    return;
+  end if;
+  const Parts: array of string := S.Split(Text, '''');
+  for Index: int64 := 1 to Parts.Length() - 1 do
+    const Literal: string := Parts[Index];
+    if ('uses' in Literal) and ('Std.' in Literal) then
+      for Item: Regex.Match in Regex.FindAll(ImportPattern, Literal, Literal.Length()) do
+        const UnitName: Regex.Span := Item.Groups[1].Unwrap();
+        Import(var Graph, Name, S.Slice(Literal, UnitName.Start, UnitName.Count));
+      end for;
+    elsif S.EndsWith(Literal, '.fpas') or Names.IsKernel(Literal) then
+      Import(var Graph, Name, Literal);
+      Import(var Graph, Name, 'tests/fpas/' + Literal);
+      Import(var Graph, Name, 'tests/native/' + Literal);
+    end if;
+  end for;
+end procedure;
+
+// Use Read to load the current checkout Files. Return the tests and programs that consume
+// the changed Paths. Resolve target directives, interpolation and FPASM with the compiler parser.
+public function Select(
+  Paths: array of string;
+  Files: dict of string to string;
+  Read: function(Path: string): result of (array of uint8, Fs.IoError)
+): result of (Selection, string);
+requires Paths.Length() > 0;
+begin
+  var TestsOnly: boolean := true;
+  for Path: string in Paths do
+    TestsOnly := TestsOnly and S.StartsWith(Path, 'tests/');
+  end for;
+
+  const ImportPattern: Regex.Pattern := Regex.Compile(
+    '\buses[ \r\n\t]+(Std[.][A-Za-z0-9_.]+)[ \r\n\t;]'
+  ).Unwrap();
+  var Graph: Links.Graph := Links.Graph();
+  var Seeds: array of string := [];
+  var Cases: dict of string to string := [:];
+  var Programs: array of string := [];
+  for Path: string in Files do
+    if S.StartsWith(Path, '@') or not (S.EndsWith(Path, '.fpas') or Names.IsKernel(Path)) then
+      continue;
+    end if;
+    const Test: boolean := S.StartsWith(Path, 'tests/');
+    if TestsOnly and not Test then
+      continue;
+    end if;
+    const Standard: boolean := S.StartsWith(Path, 'src/fpas/std/');
+    const ProgramInput: boolean := S.StartsWith(
+      Path,
+      'examples/'
+    ) or S.StartsWith(Path, 'benchmarks/') or S.StartsWith(Path, 'tools/');
+    if not (Test or Standard or ProgramInput or S.StartsWith(Path, 'src/fpas/compiler/')) then
+      continue;
+    end if;
+
+    const Data: result of (array of uint8, Fs.IoError) := Read(Path);
+    if Data is Error(_) then
+      return Error('Cannot read ' + Path);
+    end if;
+    const Doc: Directives.Document := Directives.Read(Path, Data.Unwrap());
+    const Header: Pool.Header := Parser.ParseHeader(Doc, true);
+    const UnitFile: boolean := Header.Kind = Nodes.FileKind.UnitFile;
+    const Key: string := if UnitFile and (Standard or not Names.IsStandardUnit(Header.Name)) then
+      Header.Name
+    else
+      Path
+    end if;
+    if Path in Paths then
+      if (Doc.Failure is Some(_)) or (Header.Problems.Length() <> 0) or (Standard
+        and (not UnitFile or not Names.MatchesPath(Key, Path, true)))
+      then
+        return Error('Cannot resolve changed source ' + Path);
+      end if;
+
+      Seeds := Seeds + [Key];
+    end if;
+
+    Graph.Names[Key] := Key;
+    for Use: Nodes.UsesItem in Header.UsesItems do
+      Import(var Graph, Key, Use.UnitName);
+    end for;
+
+    if UnitFile and (Key <> Path) then
+      Import(var Graph, Path, Key);
+      Graph.Names[Path] := Path;
+    end if;
+
+    if Test and UnitFile and S.StartsWith(Key, 'Tests.') then
+      case Utf8.Decode(Doc.Tokens) of
+        when Ok(const Source: string):
+          Fixtures(var Graph, Key, Source, ImportPattern);
+          for Use: Nodes.UsesItem in Header.UsesItems do
+            if (Use.UnitName = 'Std.Test') and ((('@' + Use.Alias + '.Fact') in Source)
+              or (('@' + Use.Alias + '.Theory') in Source))
+            then
+              Cases[Key] := Path;
+            end if;
+          end for;
+        when Error(_):
+          null;
+      end case;
+    elsif ProgramInput and (Header.Kind = Nodes.FileKind.ProgramFile) then
+      Programs := Programs + [Path];
+    end if;
+  end for;
+
+  if Seeds.Length() <> Paths.Length() then
+    return Error('Cannot resolve all changed source files.');
+  end if;
+  const Reached: dict of string to string := Links.Chains(Graph, Seeds);
+  var Found: Selection := Selection();
+  for Name: string in Cases do
+    if Name in Reached then
+      Found.Tests[Cases[Name]] := Name;
+    end if;
+  end for;
+
+  for Path: string in Programs do
+    if Path in Reached then
+      Found.Programs := Found.Programs + [Path];
+    end if;
+  end for;
+
+  return Ok(Found);
+end function;
+
+end unit;
+

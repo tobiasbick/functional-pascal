@@ -2,38 +2,46 @@
 
 unit Compiler.Cli.Test.Workers;
 
+uses Std.Execution.Mailboxes as Mailboxes;
+uses Std.Execution.Tasks as Tasks;
 uses Std.Io.Fs as Fs;
-uses Std.Io.Fs.File as Files;
-uses Std.Io.Fs.Path as Paths;
 uses Std.Process.Child as Child;
 uses Std.Process.Native as Clock;
-uses Std.Text.Json as Json;
 
-uses Compiler.Cli.Shared.Progress as Progress;
 uses Compiler.Cli.Test.Assertions as Assertions;
 uses Compiler.Cli.Test.Progress as Live;
 uses Compiler.Cli.Test.Report as Report;
-uses Compiler.Cli.Test.WorkerFiles as Data;
 uses Compiler.Source.Diagnostics as Diagnostics;
 
-// Private CLI option that selects the test worker entry point.
-public const WorkerFlag: string := '--internal-test-worker';
-// Maximum number of concurrent worker processes.
+// Maximum number of native tests that can run at once.
 public const MaxJobs: int64 := 256;
 
-// Test execution exchanged with a worker.
-public type Execution = Data.Execution;
+// One selected test and the command that runs it.
+public type Command = record
+  // Discovery metadata for the report.
+  public Row: Report.TestResult;
+  // Native test image.
+  public Image: string;
+  // Routine and theory row selectors.
+  public Arguments: array of string;
+  // Effective time limit for the case.
+  public TimeoutMs: uint64;
+end record;
 
-// Apply the captured worker outcome to a test report row.
-public function CompletedCase(
-  InitialRow: Report.TestResult;
-  Captured: Execution
+type Completed = record
+  Index: int64;
+  Slot: int64;
+  Elapsed: int64;
+  Output: result of (Child.RunOutput, Fs.IoError);
+end record;
+
+function CompletedCase(
+  Row: Report.TestResult;
+  Data: Assertions.Context;
+  Captured: result of (Child.RunOutput, Fs.IoError)
 ): Report.TestResult;
 begin
-  const Row: Report.TestResult := InitialRow with
-    DurationMs := Captured.DurationMs;
-  end with;
-  case Captured.Output of
+  case Captured of
     when Ok(const Output: Child.RunOutput):
       case Output.Status of
         when Child.ExitStatus.Exited(const ExitCode: int64):
@@ -49,7 +57,7 @@ begin
           var ErrorText: string := Report.Decode(Output.Stderr);
           if ExitCode = 1 then
             Initial := Initial with
-              Assertion := Assertions.Extract(var ErrorText);
+              Assertion := Assertions.Extract(var ErrorText, Data);
             end with;
           end if;
 
@@ -83,348 +91,118 @@ begin
   end case;
 end function;
 
-function Failed(Completed: Execution): boolean;
+// The scheduler alone writes report rows, reads assertion sources and publishes progress.
+procedure Launch(
+  var Display: Live.State;
+  Scope: Tasks.Scope;
+  Done: Mailboxes.Mailbox of Completed;
+  Item: Command;
+  Options: Child.StartOptions;
+  Index: int64;
+  Slot: int64
+);
 begin
-  return case Completed.Output of
-    when Ok(const Captured: Child.RunOutput): Captured.Status <> Child.ExitStatus.Exited(0);
-    when Error(_): true;
-  end case;
-end function;
+  Live.Start(var Display, Index, Slot);
+  discard Tasks.Start(
+    Scope, function(): result of (boolean, Fs.IoError) begin
+      const Started: uint64 := Clock.Clock().Unwrap();
+      const Output: result of (Child.RunOutput, Child.IoError) := Child.RunWithOptions(
+        Item.Image, Item.Arguments, Options,
+        Child.RunLimits(TimeoutMs := Item.TimeoutMs, MaxOutputBytes := 65536)
+      );
+      const Elapsed: int64 := cast (Clock.Clock().Unwrap() - Started) as int64;
+      // Each admitted case publishes once. The mailbox has room for all active cases.
+      const Reply: Completed := Completed(
+        Index := Index,
+        Slot := Slot,
+        Elapsed := Elapsed,
+        Output := Output
+      );
+      return Ok(Mailboxes.Send(Done, Reply) = Mailboxes.Admission.Accepted);
+    end function
+  );
+end procedure;
 
-// Execute Command in Work within TimeoutMs. Verbose requests the runtime stack trace.
-// Return the output or process error with elapsed time.
-public function RunCommand(
-  Command: array of string;
+// Run Commands for Project in Work with up to Jobs concurrent child processes.
+// Verbose requests runtime stack traces. FailFast stops admission on the first failure.
+// Use Sources for assertion details. Return the started cases in discovery order.
+public function RunAll(
+  Commands: array of Command;
+  Sources: Assertions.Context;
+  Project: string;
   Work: string;
-  TimeoutMs: uint64;
-  Verbose: boolean
-): Execution;
+  Jobs: int64;
+  Verbose: boolean;
+  FailFast: boolean
+): array of Report.TestResult;
+requires (Commands.Length() > 0) and (Jobs >= 1) and (Jobs <= MaxJobs);
+ensures (Results: array of Report.TestResult): (Results.Length() > 0) and (Results.Length() <=
+  Commands.Length()) and (FailFast or (Results.Length() = Commands.Length()));
 begin
-  var Args: array of string := [];
-  for Index: int64 := 1 to Command.Length() - 1 do
-    Args := Args + [Command[Index]];
-  end for;
-
+  const Count: int64 := if Jobs < Commands.Length() then
+    Jobs
+  else
+    Commands.Length()
+  end if;
   const Format: string := if Verbose then
     'jsonl-v1-verbose'
   else
     'jsonl-v1'
   end if;
-  const Started: uint64 := Clock.Clock().Unwrap();
-  const Captured: result of (Child.RunOutput, Child.IoError) := Child.RunWithOptions(
-    Command[0], Args, Child.StartOptions(
-      WorkingDirectory := Work,
-      Environment := ['FPAS_TEST_DIAGNOSTICS': Format]
-    ), Child.RunLimits(TimeoutMs := TimeoutMs, MaxOutputBytes := 65536)
+  const Options: Child.StartOptions := Child.StartOptions(
+    WorkingDirectory := Work, Environment := ['FPAS_TEST_DIAGNOSTICS': Format]
   );
-  return Execution(
-    DurationMs := cast (Clock.Clock().Unwrap() - Started) as int64,
-    Output := Captured
+
+  const Initial: array of Report.TestResult := array.Generate(
+    Commands.Length(), function(I: int64): Report.TestResult begin
+      return Commands[I].Row;
+    end function
   );
-end function;
+  const Prepared: Live.State := Live.Prepare(Initial, Project, Count);
+  return Tasks.Run(
+    function(Scope: Tasks.Scope): result of (array of Report.TestResult, Fs.IoError) begin
+      var Rows: array of Report.TestResult := Initial;
+      var Display: Live.State := Prepared;
+      const Done: Mailboxes.Mailbox of Completed := Mailboxes.Open(Count);
+      for Slot: int64 := 0 to Count - 1 do
+        Launch(var Display, Scope, Done, Commands[Slot], Options, Slot, Slot);
+      end for;
 
-function ParseIndex(Text: string): option of int64;
-begin
-  case Json.TryToInt64(Json.JsonValue.NumberValue(Text)) of
-    when Some(const Value: int64) if Value >= 0:
-      return Some(Value);
-    when Some(_), None:
-      return None;
-  end case;
-end function;
-
-function ReadIndex(Path: string): option of int64;
-begin
-  case Files.ReadText(Path) of
-    when Ok(const Text: string):
-      return ParseIndex(Text);
-    when Error(_):
-      return None;
-  end case;
-end function;
-
-// Return whether a fail-fast worker recorded a failure marker in Scratch.
-public function Stopped(Scratch: string): boolean;
-begin
-  return Fs.Exists(Paths.Join(Scratch, 'stop-tests', Paths.NativeStyle())) = Ok(true);
-end function;
-
-function ClaimNext(QueuePath: string; Total: int64): option of int64;
-begin
-  const LockPath: string := QueuePath + '.lock';
-  const CursorPath: string := QueuePath + '.cursor';
-  using const Held: Files.Lock := Files.LockWithin(LockPath, 60000).Unwrap();
-  discard Held;
-  var Current: int64 := 0;
-  case Files.ReadText(CursorPath) of
-    when Ok(const Text: string):
-      case ParseIndex(Text) of
-        when Some(const Value: int64):
-          Current := Value;
-        when None:
-          panic('Invalid test queue cursor');
-      end case;
-    when Error(Fs.IoError.NotFound):
-      null;
-    when Error(_):
-      panic('Cannot read test queue cursor');
-  end case;
-
-  if Current >= Total then
-    return None;
-  end if;
-
-  using const Writer: Files.Writer := Files.OpenWrite(
-    CursorPath, Files.WriteMode.Truncate, Files.LinkPolicy.Reject
-  ).Unwrap();
-  discard Files.WriteAll(Writer, Diagnostics.FormatDecimal(Current + 1).ToUtf8Bytes()).Unwrap();
-  return Some(Current);
-end function;
-
-function ParseSlot(RequestPath: string): int64;
-begin
-  case ReadIndex(RequestPath) of
-    when Some(const Value: int64):
-      return Value;
-    when None:
-      panic('Invalid test worker slot');
-  end case;
-end function;
-
-// Read the shared queue beside RequestPath, claim cases dynamically, and publish their individual
-// result files.
-public procedure ExecuteWorker(RequestPath: string);
-begin
-  const Style: Paths.Style := Paths.NativeStyle();
-  const Scratch: string := Paths.Parent(RequestPath, Style);
-  const QueuePath: string := Paths.Join(Scratch, Data.QueueName(), Style);
-  const Slot: int64 := ParseSlot(RequestPath);
-  const Document: Json.JsonDocument := Json.Parse(Fs.ReadBytes(QueuePath).Unwrap()).Unwrap();
-  case Data.ReadRequest(Document) of
-    when Some(const Work: Data.Request):
-      const Stop: string := Paths.Join(Scratch, 'stop-tests', Style);
-      while true do
-        if Work.FailFast and Stopped(Scratch) then
-          return;
-        end if;
-        var Index: int64 := 0;
-        case ClaimNext(QueuePath, Work.Commands.Length()) of
-          when Some(const NextIndex: int64):
-            Index := NextIndex;
-          when None:
-            return;
-        end case;
-
-        if Work.FailFast and Stopped(Scratch) then
-          return;
-        end if;
-        const Path: string := Data.ResultPath(Scratch, Index);
-        if Work.Trace then
-          Data.Write(Path + '.start', Diagnostics.FormatDecimal(Slot));
-        end if;
-        const Completed: Execution := RunCommand(
-          Work.Commands[Index],
-          '',
-          Work.Timeouts[Index],
-          Work.Verbose
-        );
-        if Work.FailFast and Failed(Completed) then
-          discard Files.CreateBytes(Stop, []);
-        end if;
-
-        Data.WriteResult(Path + '.part', Completed);
-        discard Files.Move(Path + '.part', Path).Unwrap();
-      end while;
-    when None:
-      panic('Invalid test worker request');
-  end case;
-end procedure;
-
-type Observer = record
-  public Rows: array of Report.TestResult;
-  public Active: array of int64;
-  public NextPending: int64;
-  public Finished: array of boolean;
-end record;
-
-procedure FinishIfReady(Scratch: string; Slot: int64; Index: int64; var State: Observer);
-begin
-  case LoadResult(Scratch, Index) of
-    when Some(const ResultRow: Execution):
-      Live.Finish(Index, Slot, CompletedCase(State.Rows[Index], ResultRow));
-      State.Finished[Index] := true;
-      State.Active[Slot] := -1;
-    when None:
-      null;
-  end case;
-end procedure;
-
-procedure Observe(Scratch: string; Jobs: int64; var State: Observer);
-begin
-  if Progress.Mode = 'off' then
-    return;
-  end if;
-
-  for Slot: int64 := 0 to Jobs - 1 do
-    const Index: int64 := State.Active[Slot];
-    if Index >= 0 then
-      FinishIfReady(Scratch, Slot, Index, var State);
-    end if;
-  end for;
-
-  while State.NextPending < State.Rows.Length() do
-    const Index: int64 := State.NextPending;
-    const StartPath: string := Data.ResultPath(Scratch, Index) + '.start';
-    case ReadIndex(StartPath) of
-      when Some(const RawSlot: int64):
-        const Slot: int64 := if RawSlot < Jobs then
-          RawSlot
-        else
-          0
-        end if;
-        if State.Active[Slot] >= 0 then
-          // Wait until the previous case in this slot publishes its result.
-          break;
-        end if;
-
-        Live.Start(Index, Slot);
-        State.Active[Slot] := Index;
-        State.NextPending := Index + 1;
-        FinishIfReady(Scratch, Slot, Index, var State);
-      when None:
-        break;
-    end case;
-  end while;
-
-  Live.Refresh(false);
-end procedure;
-
-function JoinWorkers(
-  Exe: string;
-  Work: string;
-  Scratch: string;
-  Jobs: int64;
-  Next: int64;
-  var State: Observer
-): result of (boolean, Fs.IoError);
-begin
-  if Next = Jobs then
-    return Ok(true);
-  end if;
-  const RequestPath: string := Paths.Join(Scratch, Data.RequestName(Next), Paths.NativeStyle());
-  using const Worker: Clock.Handle := try Child.StartWithOptions(
-    Exe,
-    [WorkerFlag, RequestPath],
-    Child.StartOptions(WorkingDirectory := Work)
-  );
-  discard try JoinWorkers(Exe, Work, Scratch, Jobs, Next + 1, var State);
-
-  // Each worker publishes its results before exiting. Its handle keeps the parent
-  // responsible for cleanup if launching or observing the workers fails.
-  while true do
-    const Delay: uint64 := if Progress.Mode = 'off' then
-      60000
-    elsif Progress.Mode = 'summary' then
-      500
-    else
-      32
-    end if;
-    const Seen: option of Child.Event := try Child.WaitNext(Worker, Delay);
-    Observe(Scratch, Jobs, var State);
-    if Seen is Some(Child.Event.Exited(_)) then
-      return Ok(true);
-    end if;
-  end while;
-end function;
-
-// Run Commands using up to Jobs CLI workers pulling dynamically from a shared queue.
-// FailFast stops admission when an execution fails. Verbose includes runtime stack traces.
-public procedure RunAll(
-  Exe: string;
-  Work: string;
-  Scratch: string;
-  Commands: array of array of string;
-  Timeouts: array of uint64;
-  Jobs: int64;
-  Verbose: boolean;
-  FailFast: boolean;
-  Rows: array of Report.TestResult
-);
-begin
-  const QueuePath: string := Paths.Join(Scratch, Data.QueueName(), Paths.NativeStyle());
-  Data.WriteQueue(QueuePath, Commands, Timeouts, Verbose, FailFast);
-  Data.Write(QueuePath + '.cursor', '0');
-
-  var State: Observer := Observer(
-    Rows := Rows,
-    Active := array.CreateFilled(Jobs, -1),
-    NextPending := 0,
-    Finished := array.CreateFilled(Rows.Length(), false)
-  );
-  for Slot: int64 := 0 to Jobs - 1 do
-    Data.Write(
-      Paths.Join(Scratch, Data.RequestName(Slot), Paths.NativeStyle()),
-      Diagnostics.FormatDecimal(Slot)
-    );
-  end for;
-
-  case JoinWorkers(Exe, Work, Scratch, Jobs, 0, var State) of
-    when Ok(_):
-      null;
-    when Error(_):
-      panic(Diagnostics.ReportFile(Work, 'Could not run test workers'));
-  end case;
-
-  if Progress.Mode <> 'off' then
-    Observe(Scratch, Jobs, var State);
-    for Slot: int64 := 0 to Jobs - 1 do
-      const Index: int64 := State.Active[Slot];
-      if (Index >= 0) and not State.Finished[Index] then
-        Live.Finish(
-          Index, Slot, Rows[Index] with
-            Status := 'runner-error';
-            Message := 'Missing worker result';
-          end with
-        );
-        State.Finished[Index] := true;
-      end if;
-    end for;
-
-    const Halted: boolean := FailFast and Stopped(Scratch);
-    for Index: int64 := 0 to Rows.Length() - 1 do
-      if not State.Finished[Index] then
-        case LoadResult(Scratch, Index) of
-          when Some(const ResultRow: Execution):
-            Live.Finish(Index, 0, CompletedCase(Rows[Index], ResultRow));
-          when None:
-            if not Halted then
-              Live.Finish(
-                Index, 0, Rows[Index] with
-                  Status := 'runner-error';
-                  Message := 'Missing worker result';
-                end with
-              );
+      var Next: int64 := Count;
+      var Finished: int64 := 0;
+      var Stopped: boolean := false;
+      while Finished < Next do
+        case Mailboxes.Receive(Done, Live.WaitTime(var Display)) of
+          when Mailboxes.Delivery.Received(const Item: Completed):
+            const Row: Report.TestResult := CompletedCase(
+              Rows[Item.Index] with
+                DurationMs := Item.Elapsed;
+              end with, Sources, Item.Output
+            );
+            Rows[Item.Index] := Row;
+            Live.Finish(var Display, Item.Index, Item.Slot, Row);
+            Finished := Finished + 1;
+            Stopped := Stopped or (FailFast and (Row.Status <> 'passed'));
+            if not Stopped and (Next < Commands.Length()) then
+              Launch(var Display, Scope, Done, Commands[Next], Options, Next, Item.Slot);
+              Next := Next + 1;
             end if;
+          when Mailboxes.Delivery.TimedOut:
+            null;
+          when Mailboxes.Delivery.Closed:
+            panic('Test result mailbox closed');
         end case;
-      end if;
-    end for;
-  end if;
-end procedure;
+      end while;
 
-// Load the saved execution for test Index from Scratch, or return None when unavailable.
-public function LoadResult(Scratch: string; Index: int64): option of Execution;
-begin
-  case Fs.ReadBytes(Data.ResultPath(Scratch, Index)) of
-    when Ok(const Bytes: array of uint8):
-      case Json.Parse(Bytes) of
-        when Ok(const Document: Json.JsonDocument):
-          return Data.ReadResult(Document);
-        when Error(_):
-          return None;
-      end case;
-    when Error(_):
-      return None;
-  end case;
+      return Ok(
+        if Next = Rows.Length() then
+          Rows
+        else
+          Rows[0..Next - 1]
+        end if
+      );
+    end function, Count
+  ).Unwrap();
 end function;
 
 end unit;

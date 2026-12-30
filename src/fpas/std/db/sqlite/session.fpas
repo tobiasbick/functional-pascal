@@ -839,7 +839,13 @@ public type Transaction = record
           DbPtr,
           'COMMIT'
         );
-        Atomics.StoreU64(Self.ActiveTx, 0);
+        // A deferred constraint or a busy reader can leave the transaction open.
+        if Native.sqlite3_get_autocommit(DbPtr) = 0 then
+          Atomics.StoreU64(Self.Finished, 0);
+        else
+          Atomics.StoreU64(Self.ActiveTx, 0);
+        end if;
+
         case CommitRes of
           when Ok(_):
             return Ok(true);
@@ -900,7 +906,12 @@ public type Transaction = record
           end case;
         end if;
 
-        Atomics.StoreU64(Self.ActiveTx, 0);
+        if Native.sqlite3_get_autocommit(DbPtr) = 0 then
+          Atomics.StoreU64(Self.Finished, 0);
+        else
+          Atomics.StoreU64(Self.ActiveTx, 0);
+        end if;
+
         return Outcome;
       when Error(const Err: Errors.SqliteError):
         Atomics.StoreU64(Self.ActiveTx, 0);

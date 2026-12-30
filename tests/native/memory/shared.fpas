@@ -62,6 +62,26 @@ library TestKernel32
   windows 'kernel32.dll';
 end library;
 
+library TestSecurity
+  windows 'advapi32.dll';
+end library;
+
+function InitializeAcl(
+  Acl: cpointer of C.Untyped;
+  Size: uint32;
+  Revision: uint32
+): int32 external TestSecurity name 'InitializeAcl';
+
+function SetSecurityInfo(
+  Handle: cpointer of C.Untyped;
+  ObjectType: int32;
+  SecurityInfo: uint32;
+  Owner: option of cpointer of C.Untyped;
+  GroupSid: option of cpointer of C.Untyped;
+  Dacl: cpointer of C.Untyped;
+  Sacl: option of cpointer of C.Untyped
+): uint32 external TestSecurity name 'SetSecurityInfo';
+
 const TestPageReadWrite: uint32 := 4;
 const TestFileMapAllAccess: uint32 := $000F001F;
 const TestInvalidHandleBits: uint64 := 18446744073709551615;
@@ -186,6 +206,14 @@ function PosixMunmap(
 function PosixClose(Fd: int32): int32 external TestLibC name 'close';
 
 function PosixGetUid(): uint32 external TestLibC name 'getuid';
+
+function PosixFchmod(Fd: int32; Mode: uint32): int32 external TestLibC name 'fchmod';
+
+function PosixFchown(
+  Fd: int32;
+  Owner: uint32;
+  GroupId: uint32
+): int32 external TestLibC name 'fchown';
 
 type RawFixture = record
   ViewBits: uint64 := 0;
@@ -363,6 +391,45 @@ begin
   end;
 
   Assert.IsTrue(Shared.Unlink(RegionName).IsOk());
+end procedure;
+
+@Test.Fact
+procedure OpeningARestrictedRegionReportsAccessDenied();
+begin
+  const Name: string := UniqueName('denied');
+  begin
+    using const Fixture: RawFixture := CreateRawFixture(Name, 4096);
+#if target.os = 'windows'
+    // Install an empty DACL only on the newly created mapping. Keep its original handle alive.
+    const KernelObject: int32 := 6;
+    const DaclInformation: uint32 := 4;
+    const Handle: cpointer of C.Untyped := BitsToOptionalPtr(Fixture.HandleBits).Unwrap();
+    using const Acl: C.Block of uint8 := C.Allocate(8);
+    Assert.IsTrue(InitializeAcl(C.Erase(Acl.Address()), 8, 2) <> 0);
+    Assert.Equal(
+      cast 0 as uint32,
+      SetSecurityInfo(
+        Handle,
+        KernelObject,
+        DaclInformation,
+        None,
+        None,
+        C.Erase(Acl.Address()),
+        None
+      )
+    );
+#else
+    if PosixGetUid() = 0 then
+      // Root can bypass mode bits. Exercise the owner check on this disposable object.
+      Assert.Equal(0, PosixFchown(Fixture.Fd, 1, 1));
+    else
+      Assert.Equal(0, PosixFchmod(Fixture.Fd, 0));
+    end if;
+#endif
+    Assert.IsTrue(Shared.OpenExisting(Name) is Error(Shared.SharedError.AccessDenied));
+  end;
+
+  Assert.IsTrue(Shared.OpenExisting(Name) is Error(Shared.SharedError.NotFound));
 end procedure;
 
 @Test.Fact

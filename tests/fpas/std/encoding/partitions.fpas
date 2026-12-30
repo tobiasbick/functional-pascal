@@ -1,0 +1,94 @@
+// [Documentation](../../../../docs/pascal/std/encoding/base32.md)
+
+unit Tests.Fpas.Std.Encoding.Partitions;
+
+uses Std.Collections.Arrays as Arrays;
+uses Std.Encoding.Base32 as Base32;
+uses Std.Encoding.Hex as Hex;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+// Each interior boundary independently ends a chunk or extends it.
+procedure CheckSplits(
+  Input: array of uint8;
+  Expected: array of uint8;
+  Stream: function(Chunks: array of array of uint8): array of uint8
+);
+begin
+  const Count: int64 := if Input.Length() = 0 then
+    1
+  else
+    1 shl (Input.Length() - 1)
+  end if;
+  for Mask: int64 := 0 to Count - 1 do
+    var Chunks: array of array of uint8 := [];
+    var Start: int64 := 0;
+    for I: int64 := 0 to Input.Length() - 1 do
+      if (I = Input.Length() - 1) or ((Mask and (1 shl I)) <> 0) then
+        Chunks := Chunks + [Arrays.Slice(Input, Start, I + 1 - Start)];
+        Start := I + 1;
+      end if;
+    end for;
+
+    Assert.Equal(Expected, Stream(Chunks));
+  end for;
+end procedure;
+
+@Test.Fact
+procedure EveryShortHexAndBase32PartitionMatchesOneShot();
+begin
+  for Plain: string in ['', 'f', 'fo', 'foo', 'foob', 'fooba', 'foobar'] do
+    const Data: array of uint8 := Plain.ToUtf8Bytes();
+    const Digits: array of uint8 := Hex.Encode(Data).Unwrap();
+    for Decode: boolean in [false, true] do
+      CheckSplits(
+        if Decode then
+          Digits
+        else
+          Data
+        end if,
+        if Decode then
+          Data
+        else
+          Digits
+        end if,
+        function(Chunks: array of array of uint8): array of uint8 begin
+          var State: Hex.State := Hex.Start(Decode);
+          var Output: array of uint8 := [];
+          for Chunk: array of uint8 in Chunks do
+            Output := Output + Hex.Feed(var State, Chunk).Unwrap();
+          end for;
+
+          return Output + Hex.Finish(var State).Unwrap();
+        end function
+      );
+      for Policy: Base32.Padding in [Base32.Padding.Required, Base32.Padding.Omitted] do
+        const Wire: array of uint8 := Base32.Encode(Data, Policy).Unwrap();
+        CheckSplits(
+          if Decode then
+            Wire
+          else
+            Data
+          end if,
+          if Decode then
+            Data
+          else
+            Wire
+          end if,
+          function(Chunks: array of array of uint8): array of uint8 begin
+            var State: Base32.State := Base32.Start(Decode, Policy);
+            var Output: array of uint8 := [];
+            for Chunk: array of uint8 in Chunks do
+              Output := Output + Base32.Feed(var State, Chunk).Unwrap();
+            end for;
+
+            return Output + Base32.Finish(var State).Unwrap();
+          end function
+        );
+      end for;
+    end for;
+  end for;
+end procedure;
+
+end unit;
+

@@ -6,7 +6,7 @@ uses Std.Process as Process;
 uses Std.Test as Test;
 
 uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
-uses Tests.Native.Window.Contracts as Fixtures;
+uses Tests.Native.Fixtures.StdUnits as Fixtures;
 
 @Test.Fact
 @Test.TimeLimit(240000)

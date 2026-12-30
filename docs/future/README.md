@@ -15,7 +15,7 @@ Use this index for open work and deferred decisions. The [handbook](../pascal/RE
 | [Language and compiler gaps](language-gaps.md) | Owned-resource error mapping, reserved enum variant names and scalar `result` allocations |
 | [Pure function gaps](pure-functions-gaps.md) | Generic callbacks, simulation state, call substitution, check times and compiler lint findings |
 | [Runtime gaps](runtime-gaps.md) | Native targets, static ELF linking, deferred execution features and unchecked FPASM pointers |
-| [Standard library](std/README.md) | Eight phases for binary data, diagnostics, formats, compression, exact arithmetic, system services, testing and databases |
+| [Standard library gaps](std-gap.md) | Resource recovery, allocation costs, property shrinking and deferred API decisions |
 | [TrueType gaps](truetype-gaps.md) | Reconsider multi-channel signed distance fields only if an application shows excessive corner rounding |
 | [WebAssembly gaps](wasm-gaps.md) | Browser widgets, accessibility, file access, gallery tests, hardware measurements and portable math |
 

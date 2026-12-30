@@ -13,6 +13,7 @@ uses Std.Test.Assert as Assert;
 uses Std.Text.Strings as Strings;
 
 uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+uses Tests.Native.Fixtures.StdUnits as Fixtures;
 
 const SentinelContent: string := 'outside-sentinel-untouched-v1';
 
@@ -221,6 +222,17 @@ function TarEndBlocks(): array of uint8;
 begin
   return array.CreateFilled(Tar.BlockSize * 2, cast 0 as uint8);
 end function;
+
+@Test.Fact
+@Test.TimeLimit(240000)
+procedure IncompleteCleanupReachesZipAndTarCallers();
+begin
+  Fixtures.RunProbe(
+    'io/archivecleanup',
+    ['Std.Archive.Extract', 'Std.Archive.Tar.Format', 'Std.Archive.Zip.Format'],
+    'archive cleanup passed'
+  );
+end procedure;
 
 @Test.Fact
 procedure ZipExtractFileToDirectoryPreservesBytesAndSentinel();

@@ -12,6 +12,7 @@
     "Tests.Native.Db",
     "Tests.Native.Debugger",
     "Tests.Native.Ffi",
+    "Tests.Native.Fixtures.StdUnits",
     "Tests.Native.Fpasm",
     "Tests.Native.Game",
     "Tests.Native.Graphics",

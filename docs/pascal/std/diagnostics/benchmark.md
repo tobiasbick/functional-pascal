@@ -34,9 +34,11 @@ It does not depend on the compiler profiler or on `Std.Diagnostics.Log`.
 - `Recompute(Report)` returns a copy of `Report` with `Summary` recomputed from `Report.Observations`.
 - `CalibrateWithClock(Prepare, Work, Config, Clock)` doubles iterations from `1` until sample time reaches `MinSampleNs`, total calibration time reaches `TimeBudgetNs`, or count reaches `MaxIterations`.
 - `Calibrate(Prepare, Work, Config)` calls `CalibrateWithClock` with `Std.Time.MonotonicNanoseconds`.
-- `CompareWithClock(Name, Prepare, Baseline, Candidate, Config, Clock)` calibrates once with `Baseline`, runs `WarmupPairs`, and measures up to `Samples` alternating pairs.
-  It calls `Prepare()` freshly for each member outside the timed interval and verifies checksums outside the timed interval.
-  It stops early after at least one sample when elapsed time reaches `TimeBudgetNs`.
+- `CompareWithClock(Name, Prepare, Baseline, Candidate, Config, Clock)` calibrates with `Baseline` and measures up to `Samples` alternating pairs.
+  Calibration, setup, warmup and measurement share one `TimeBudgetNs` budget.
+  The runner calls `Prepare()` for each member and checks its checksum outside the timed interval.
+  It checks the budget before each warmup or measured pair. It finishes a started pair even if the budget expires.
+  The report gives the completed warmup count in `WarmupPairs`. If no time remains for measurement, `Observations` is empty.
 - `Compare(Name, Prepare, Baseline, Candidate, Config)` calls `CompareWithClock` with `Std.Time.MonotonicNanoseconds`.
 - `ToJson(Report)` encodes a versioned JSON object with `ratioDefinition: "candidate_divided_by_baseline"` and raw observations.
   It returns `BenchmarkError.InvalidReport` when a float is non-finite or JSON encoding fails.

@@ -74,7 +74,7 @@ A peer that crashes while holding state `1` or `3` leaves the turn occupied; the
 | --- | --- | --- |
 | Native object name | `Local\fpas-shm-<Name>` | `/fpas-shm-<uid>-<Name>` |
 | Scope and permissions | Current session/user via `Local\` | Current UID via `getuid()` and mode `0600` |
-| Who can open | Processes in the same user session | Processes with the same effective/real UID |
+| Who can open | Processes in the session with access to the mapping | Processes with read and write access whose real UID matches the owner |
 | Exclusive create | `CreateFileMappingW` with `ERROR_ALREADY_EXISTS` closed and rejected | `shm_open(O_RDWR \| O_CREAT \| O_EXCL, 0600)` |
 | Mapped size check | `VirtualQuery` (`MEMORY_BASIC_INFORMATION.RegionSize`) | `fstat` (`st_uid == getuid()`, `st_size >= 64`) |
 | Who removes the name | Kernel deletes the object automatically when the last handle closes | Caller calls `Unlink(Name)` (`shm_unlink`) |
@@ -82,6 +82,7 @@ A peer that crashes while holding state `1` or `3` leaves the turn occupied; the
 | `release procedure Close` | `UnmapViewOfFile`, then `CloseHandle` | `munmap`, then `close(fd)` |
 
 `Close` unmaps the view and closes the host handle. It does not call `Unlink`.
+`OpenExisting` returns `SharedError.AccessDenied` if the host denies access or the Linux owner check fails.
 
 ## Example
 

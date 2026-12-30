@@ -127,6 +127,11 @@ begin
   '  const Path: string := Process.Environment(''FPAS_PROP_REC'').Unwrap();'#10
   '  const Text: string := File.ReadText(Path).Unwrap();'#10
   '  const Rec: Property.Recording := Property.FromJson(Text, Property.DefaultMaxJsonBytes).Unwrap();'#10
+  '  if Mode = ''marker-then-fault'' then'#10
+  '    Console.WriteLn(Property.FormatResultMarker(''fail'', Rec.FailureLabel, ''before fault''));'#10
+  '    Process.SetExitCode(7);'#10
+  '    return;'#10
+  '  end if;'#10
   '  const Report: Property.RunReport := Property.Replay(Rec, FailOnSumOver50);'#10
   '  case Report.Status of'#10
   '    when Property.RunStatus.Failed:'#10
@@ -411,15 +416,17 @@ begin
       Assert.Fail('Expected Inconsistent from label probe, got RuntimeFault: ' + Diag);
   end case;
 
-  case Property.ConfirmInFreshProcess(ProbeExe, ['crash'], 'FPAS_PROP_REC', Original, 30000) of
-    when Property.Confirmation.RuntimeFault(const ExitCode: int64, _, const Retained: Property.Recording):
-      Assert.IsTrue(ExitCode <> 0);
-      AssertSameRecording(Original, Retained);
-    when Property.Confirmation.Confirmed(_, _):
-      Assert.Fail('Expected RuntimeFault from crash probe, got Confirmed');
-    when Property.Confirmation.Inconsistent(_, _, _):
-      Assert.Fail('Expected RuntimeFault from crash probe, got Inconsistent');
-  end case;
+  for Mode: string in ['crash', 'marker-then-fault'] do
+    case Property.ConfirmInFreshProcess(ProbeExe, [Mode], 'FPAS_PROP_REC', Original, 30000) of
+      when Property.Confirmation.RuntimeFault(const ExitCode: int64, _, const Retained: Property.Recording):
+        Assert.Equal(7, ExitCode);
+        AssertSameRecording(Original, Retained);
+      when Property.Confirmation.Confirmed(_, _):
+        Assert.Fail('Expected RuntimeFault from crash probe, got Confirmed');
+      when Property.Confirmation.Inconsistent(_, _, _):
+        Assert.Fail('Expected RuntimeFault from crash probe, got Inconsistent');
+    end case;
+  end for;
 end procedure;
 
 @Test.Fact

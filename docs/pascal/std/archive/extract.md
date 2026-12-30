@@ -67,9 +67,12 @@ and uses directory-relative operations (`CreateAt`, `OpenWriteAt`, `MoveAt`, `De
 - `Commit` re-checks that the destination does not exist and moves the staging directory to `Destination` with `Directory.Move`.
 - `Rollback` deletes only the active part file, recorded files, and recorded directories in reverse order,
   then removes the empty staging directory. It returns `IncompleteCleanup` if any removal fails and leaves `Destination` absent.
+  ZIP and TAR report this failure through `ExtractFailed`. The path identifies the first failed removal.
+  A file created by another owner can keep the staging directory nonempty.
 
 ## Sources
 
 - [Std.Archive.Paths](../../../../src/fpas/std/archive/paths.fpas)
 - [Std.Archive.Extract](../../../../src/fpas/std/archive/extract.fpas)
 - [Native extraction tests](../../../../tests/native/io/archiveextract.fpas)
+- [Rollback with an unrelated file in the staging directory](../../../../tests/native/io/archivecleanup.fpas)

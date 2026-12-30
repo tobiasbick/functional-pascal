@@ -472,6 +472,57 @@ begin
 end procedure;
 
 @Test.Fact
+procedure WriteEventsRejectsMismatchedExpandedNames();
+begin
+  const Name: Xml.ExpandedName := Xml.ExpandedName(
+    Prefix := 'p',
+    LocalName := 'a',
+    NamespaceUri := 'urn:a'
+  );
+  const Decls: array of Xml.NamespaceDecl := [
+    Xml.NamespaceDecl(Prefix := 'p', Uri := 'urn:a'),
+    Xml.NamespaceDecl(Prefix := 'q', Uri := 'urn:a')
+  ];
+  const Start: Xml.Event := Xml.Event.StartElement(Name, [], Decls);
+  const Options: Xml.WriteOptions := Xml.DefaultWriteOptions();
+
+  for Wrong: Xml.ExpandedName in [
+    Name with
+      LocalName := 'b';
+    end with,
+    Name with
+      Prefix := 'q';
+    end with,
+    Name with
+      NamespaceUri := 'urn:other';
+    end with
+  ] do
+    Assert.IsTrue(
+      Xml.WriteEvents(
+        [Start, Xml.Event.EndElement(Wrong)],
+        Options
+      ) is Error(Xml.XmlError.Malformed(_, _, _, _))
+    );
+  end for;
+
+  const WrongUri: Xml.ExpandedName := Name with
+    NamespaceUri := 'urn:other';
+  end with;
+  Assert.IsError(
+    Xml.WriteEvents(
+      [Xml.Event.StartElement(WrongUri, [], Decls), Xml.Event.EndElement(Name)],
+      Options
+    )
+  );
+  Assert.IsError(Xml.WriteEvents([Xml.Event.EndElement(Name)], Options));
+  const Nested: array of Xml.Event := ReadAllOneShot(
+    '<p:a xmlns:p="urn:a"><p:a xmlns:p="urn:b"/></p:a>'
+  ).Unwrap();
+  const Encoded: array of uint8 := Xml.WriteEvents(Nested, Options).Unwrap();
+  AssertEventsMatch(Nested, Xml.ReadEvents(Encoded, Xml.DefaultReadOptions()).Unwrap());
+end procedure;
+
+@Test.Fact
 procedure RoundTripsEventsThroughWriterAndValidatesErrors();
 begin
   const Source: string := '<?pi hello world?>' +

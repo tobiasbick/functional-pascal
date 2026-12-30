@@ -58,9 +58,9 @@ public type BenchConfig = record
   public MinSampleNs: uint64 := 5000000;
   // Maximum iteration count allowed during calibration.
   public MaxIterations: int64 := 10000000;
-  // Total time budget in nanoseconds for calibration and sampling.
+  // Total nanoseconds for calibration, warmup and sampling, checked between complete pairs.
   public TimeBudgetNs: uint64 := 2000000000;
-  // Number of unrecorded warmup pairs executed before measured samples.
+  // Maximum number of unrecorded warmup pairs before measured samples.
   public WarmupPairs: int64 := 2;
   // Maximum number of measured pairs to record.
   public Samples: int64 := 7;
@@ -345,7 +345,17 @@ begin
       null;
   end case;
 
-  const CalibrationStart: uint64 := try ReadClock(Clock);
+  return CalibrateFrom(Prepare, Work, Config, Clock, try ReadClock(Clock));
+end function;
+
+function CalibrateFrom of F(
+  Prepare: function(): F;
+  Work: function(Input: F; Iterations: int64): uint64;
+  Config: BenchConfig;
+  Clock: function(): result of (uint64, Time.IoError);
+  CalibrationStart: uint64
+): result of (int64, BenchmarkError);
+begin
   var Iterations: int64 := 1;
   while true do
     const Sample: MeasuredMember := try MeasureMember(Prepare, Work, Iterations, Clock);
@@ -377,8 +387,8 @@ begin
 end function;
 
 // Run a paired benchmark using the supplied monotonic `Clock`.
-// Calibrate once with `Baseline`, run `Config.WarmupPairs`, and record alternating pairs with
-// fresh `Prepare()` inputs outside the timed intervals. Return a report with raw observations.
+// Calibrate with `Baseline` and use fresh `Prepare()` inputs outside the timed intervals.
+// Finish each started pair. Return the actual warmup count and all measured pairs.
 public function CompareWithClock of F(
   Name: string;
   Prepare: function(): F;
@@ -400,17 +410,25 @@ begin
   end case;
 
   const RunStartNs: uint64 := try ReadClock(Clock);
-  const Iterations: int64 := try CalibrateWithClock(Prepare, Baseline, Config, Clock);
+  const Iterations: int64 := try CalibrateFrom(Prepare, Baseline, Config, Clock, RunStartNs);
 
-  for WarmupIndex: int64 := 0 to Config.WarmupPairs - 1 do
+  var Warmups: int64 := 0;
+  while Warmups < Config.WarmupPairs do
+    if ElapsedNs(RunStartNs, try ReadClock(Clock)) >= Config.TimeBudgetNs then
+      break;
+    end if;
     const BaselineInput: F := Prepare();
     discard Baseline(BaselineInput, Iterations);
     const CandidateInput: F := Prepare();
     discard Candidate(CandidateInput, Iterations);
-  end for;
+    Warmups := Warmups + 1;
+  end while;
 
   var Observations: array of Observation := [];
   for SampleIndex: int64 := 0 to Config.Samples - 1 do
+    if ElapsedNs(RunStartNs, try ReadClock(Clock)) >= Config.TimeBudgetNs then
+      break;
+    end if;
     const Order: PairOrder := if (SampleIndex mod 2) = 0 then
       PairOrder.BaselineFirst
     else
@@ -421,7 +439,6 @@ begin
     var CandidateNs: uint64 := 0;
     var BaselineChecksum: uint64 := 0;
     var CandidateChecksum: uint64 := 0;
-    var PairFinishNs: uint64 := RunStartNs;
     case Order of
       when PairOrder.BaselineFirst:
         const First: MeasuredMember := try MeasureMember(Prepare, Baseline, Iterations, Clock);
@@ -430,7 +447,6 @@ begin
         BaselineChecksum := First.Checksum;
         CandidateNs := Second.ElapsedNs;
         CandidateChecksum := Second.Checksum;
-        PairFinishNs := Second.FinishNs;
       when PairOrder.CandidateFirst:
         const First: MeasuredMember := try MeasureMember(Prepare, Candidate, Iterations, Clock);
         const Second: MeasuredMember := try MeasureMember(Prepare, Baseline, Iterations, Clock);
@@ -438,7 +454,6 @@ begin
         CandidateChecksum := First.Checksum;
         BaselineNs := Second.ElapsedNs;
         BaselineChecksum := Second.Checksum;
-        PairFinishNs := Second.FinishNs;
     end case;
 
     var Valid: boolean := true;
@@ -474,10 +489,6 @@ begin
         InvalidReason := InvalidReason
       )
     ];
-
-    if ElapsedNs(RunStartNs, PairFinishNs) >= Config.TimeBudgetNs then
-      break;
-    end if;
   end for;
 
   return Ok(
@@ -486,7 +497,7 @@ begin
       Format := ReportFormat,
       Name := Name,
       Iterations := Iterations,
-      WarmupPairs := Config.WarmupPairs,
+      WarmupPairs := Warmups,
       MemoryPeak := MemoryCounter.Unavailable,
       Observations := Observations,
       Summary := SummarizeObservations(Observations)

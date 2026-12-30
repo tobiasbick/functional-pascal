@@ -276,4 +276,8 @@ incompatible project kind or missing failure history.
 <!-- repository-only -->
 See the [CLI workflow tests](../../../../tests/fpas/compiler/conformance/testing/workflow.fpas)
 for fail-fast, reruns, default workers and debugging.
+
+The [native test project](../../../../tests/native/native-tests.fpasproj) uses a [fixture for private standard units](../../../../tests/native/fixtures/stdunits.fpas).
+The fixture checks that the installed SDK rejects private imports with `FP3002`.
+It then exports the selected units in a temporary copy of the library and builds the test program against that copy.
 <!-- /repository-only -->

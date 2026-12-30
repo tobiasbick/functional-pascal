@@ -7,7 +7,7 @@ uses Std.Test.Assert as Assert;
 uses Std.Text.Strings as Strings;
 
 uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
-uses Tests.Native.Window.Contracts as Fixtures;
+uses Tests.Native.Fixtures.StdUnits as Fixtures;
 
 @Test.Fact
 @Test.TimeLimit(240000)

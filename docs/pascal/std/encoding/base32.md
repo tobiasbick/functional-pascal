@@ -36,3 +36,4 @@ Calls to `Feed` or `Finish` after `Finish` return `ClosedAt`.
 
 - [Codec](../../../../src/fpas/std/encoding/base32.fpas)
 - [RFC 4648 and fragmentation tests](../../../../tests/fpas/std/encoding/base32.fpas)
+- [Every partition of the short vectors](../../../../tests/fpas/std/encoding/partitions.fpas)

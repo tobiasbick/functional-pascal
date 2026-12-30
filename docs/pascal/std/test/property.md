@@ -146,7 +146,8 @@ FPAS_PROPERTY_RESULT=<status>|<label>|<detail>
 Use `FormatResultMarker(Status, Label, Detail)` to produce the line. It
 escapes `\`, `|`, LF, and CR so fields remain single-line and unambiguous.
 
-- If the last valid marker has status `fail` and matches `Rec.FailureLabel`,
+- If the child exits with a nonzero code or a signal, confirmation returns `RuntimeFault` even after a valid marker.
+- If the child exits successfully and the last valid marker has status `fail` and matches `Rec.FailureLabel`,
   confirmation returns `Confirmed(FailureLabel, Detail)`.
 - If a valid marker reports a different status or label, confirmation returns
   `Inconsistent`.
@@ -225,3 +226,4 @@ passed=25
 - [Property tests](../../../../tests/fpas/std/testing/property.fpas)
 - [Shrink tests](../../../../tests/fpas/std/testing/shrink.fpas)
 - [Replay tests](../../../../tests/fpas/std/testing/replay.fpas)
+- [Child process and cross-worker replay tests](../../../../tests/native/testing/testing.fpas)

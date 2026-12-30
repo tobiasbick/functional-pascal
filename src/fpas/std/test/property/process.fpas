@@ -269,8 +269,21 @@ begin
       return Confirmation.RuntimeFault(-1, 'Child process failed: ' + Fs.ErrorName(Err), Rec);
   end case;
 
-  const StdoutText: string := DecodeTextOrEmpty(Output.Stdout);
+  const ExitCode: int64 := case Output.Status of
+    when Child.ExitStatus.Exited(const Code: int64): Code;
+    when Child.ExitStatus.Signaled(const Number: uint64): - (cast Number as int64);
+  end case;
   const StderrText: string := DecodeTextOrEmpty(Output.Stderr);
+  if Output.Status <> Child.ExitStatus.Exited(0) then
+    const Reason: string := if StderrText <> '' then
+      StderrText
+    else
+      'Child process failed'
+    end if;
+    return Confirmation.RuntimeFault(ExitCode, Reason, Rec);
+  end if;
+
+  const StdoutText: string := DecodeTextOrEmpty(Output.Stdout);
   const Marker: option of ParsedMarker := case FindLastMarker(StdoutText) of
     when Some(const Found: ParsedMarker): Some(Found);
     when None: FindLastMarker(StderrText);
@@ -284,10 +297,6 @@ begin
 
       return Confirmation.Inconsistent(Parsed.Status, Parsed.Label, Rec);
     when None:
-      const ExitCode: int64 := case Output.Status of
-        when Child.ExitStatus.Exited(const Code: int64): Code;
-        when Child.ExitStatus.Signaled(const Number: uint64): - (cast Number as int64);
-      end case;
       const Diagnostic: string := if StderrText <> '' then
         StderrText
       else

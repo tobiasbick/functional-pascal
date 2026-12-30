@@ -9,7 +9,7 @@ bin/fpas test tests/fpas/std/ui/window-tests.fpasproj
 bin/fpas test --filter Tests.Native.Window tests/native/native-tests.fpasproj
 ```
 
-The native fixture checks that the installed SDK rejects an import of a private unit.
+The [shared fixture](../../../../../tests/native/fixtures/stdunits.fpas) checks that the installed SDK rejects an import of a private unit.
 It copies the standard library to a scratch directory and exposes test units only in the copy.
 The [2D drawing checks](../../graphics/testing.md) use the same fixture for single source files and a test project.
 The queue probe checks native layouts, event order, text filtering, [file URI decoding](events.md#owned-payloads-and-scale), payload ownership and receipt scale.
@@ -44,4 +44,4 @@ It checks the system default for standard windows and rounded corners for custom
 - [Desktop service probe](../../../../../tests/native/window/desktop.fpas)
 - [Portable contracts](../../../../../tests/fpas/std/ui/window/contracts.fpas)
 - [Event, clipboard, hook and transition probe](../../../../../tests/native/window/queue.fpas)
-- [Native fixture and desktop program builds](../../../../../tests/native/window/contracts.fpas)
+- [Window tests and desktop program builds](../../../../../tests/native/window/contracts.fpas)

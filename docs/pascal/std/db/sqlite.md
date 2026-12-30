@@ -99,6 +99,8 @@ Overlapping calls—such as querying `Conn` inside a `QueryEach` callback or whi
 - `WithTransaction` commits automatically when the callback returns `Ok` and leaves the transaction unfinished.
 - `WithTransaction` rolls back automatically when the callback returns `Error`.
 - `Transaction` rolls back automatically on scope exit if neither `Commit` nor `Rollback` succeeded.
+- If SQLite keeps a transaction open after a failed commit, `IsFinished()` returns false.
+  Call `Rollback()` or leave the scope to release the transaction. This also applies to a deferred foreign key violation.
 - Ambiguous commit failures (busy, locked, interrupt, abort, I/O, full, corrupt, protocol) return `SqliteError.CommitOutcomeUnknown`.
 - Never retry a transaction automatically after `CommitOutcomeUnknown`.
 - Call `Conn.GetInterruptHandle()` to obtain a thread-safe `InterruptHandle`.
@@ -174,4 +176,5 @@ count=2 first_null=false second=ready
 - [Std.Db.Sqlite.Values](../../../../src/fpas/std/db/sqlite/values.fpas)
 - [Std.Db.Sqlite.Session](../../../../src/fpas/std/db/sqlite/session.fpas)
 - [Unit tests](../../../../tests/fpas/std/db/sqlite.fpas)
+- [Simulated journal and commit failures](../../../../tests/fpas/std/db/simulation.fpas)
 - [Native tests](../../../../tests/native/db/sqlite.fpas)

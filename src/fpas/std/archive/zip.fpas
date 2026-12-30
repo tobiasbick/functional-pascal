@@ -2,6 +2,7 @@
 
 unit Std.Archive.Zip;
 
+uses Std.Archive.Extract as Extract;
 uses Std.Archive.Paths as Paths;
 uses Std.Archive.Zip.Format as Format;
 uses Std.Archive.Zip.Reader as Reader;
@@ -31,6 +32,9 @@ public type WriteEntry = Format.WriteEntry;
 
 // Failure reported by ZIP32 inspection, reading, writing, or extraction.
 public type ZipError = Format.ZipError;
+
+// Cause of a controlled extraction failure, including incomplete cleanup.
+public type ExtractError = Extract.ExtractError;
 
 // Stateful single-volume ZIP32 archive writer.
 public type Writer = WriterImpl.Writer;

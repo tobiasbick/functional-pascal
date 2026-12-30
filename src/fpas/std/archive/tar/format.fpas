@@ -169,6 +169,21 @@ public type TarError = error
   InvalidState;
 end error;
 
+// Roll back Stage after Cause. Report an incomplete cleanup before the original TAR failure.
+public function RollbackAndFail(
+  var Stage: Extract.Session;
+  Cause: TarError
+): result of (uint64, TarError);
+ensures (Outcome: result of (uint64, TarError)): Outcome is Error(_);
+begin
+  case Extract.Rollback(var Stage) of
+    when Ok(_):
+      return Error(Cause);
+    when Error(const Failure: Extract.ExtractError):
+      return Error(TarError.ExtractFailed(Failure));
+  end case;
+end function;
+
 // Per-entry metadata overrides parsed from a preceding PAX 'x' header.
 public type PaxOverrides = record
   // True when a PAX `path` record was present.

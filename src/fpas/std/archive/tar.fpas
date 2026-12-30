@@ -172,16 +172,6 @@ begin
   end case;
 end function;
 
-// Roll back Session and return Error(Cause).
-function RollbackAndFail of T(
-  var Session: Extract.Session;
-  Cause: TarError
-): result of (T, TarError);
-begin
-  discard Extract.Rollback(var Session);
-  return Error(Cause);
-end function;
-
 // Build Extract.ExtractLimits matching a TAR Limits budget.
 function ToExtractLimits(Budget: Limits): Extract.ExtractLimits;
 begin
@@ -217,7 +207,7 @@ begin
       when Ok(const Opt: option of EntryInfo):
         NextOpt := Opt;
       when Error(const Cause: TarError):
-        return RollbackAndFail(var Session, Cause);
+        return Format.RollbackAndFail(var Session, Cause);
     end case;
 
     var Info: EntryInfo := EntryInfo();
@@ -233,14 +223,14 @@ begin
         when Ok(_):
           null;
         when Error(const Cause: TarError):
-          return RollbackAndFail(var Session, Cause);
+          return Format.RollbackAndFail(var Session, Cause);
       end case;
     else
       case MapExtract(Extract.BeginFile(var Session, Info.Name)) of
         when Ok(_):
           null;
         when Error(const Cause: TarError):
-          return RollbackAndFail(var Session, Cause);
+          return Format.RollbackAndFail(var Session, Cause);
       end case;
 
       while true do
@@ -249,7 +239,7 @@ begin
           when Ok(const Bytes: array of uint8):
             Chunk := Bytes;
           when Error(const Cause: TarError):
-            return RollbackAndFail(var Session, Cause);
+            return Format.RollbackAndFail(var Session, Cause);
         end case;
 
         if Chunk.Length() = 0 then
@@ -260,7 +250,7 @@ begin
           when Ok(_):
             null;
           when Error(const Cause: TarError):
-            return RollbackAndFail(var Session, Cause);
+            return Format.RollbackAndFail(var Session, Cause);
         end case;
       end while;
 
@@ -268,7 +258,7 @@ begin
         when Ok(_):
           null;
         when Error(const Cause: TarError):
-          return RollbackAndFail(var Session, Cause);
+          return Format.RollbackAndFail(var Session, Cause);
       end case;
     end if;
 
@@ -279,14 +269,14 @@ begin
     when Ok(_):
       null;
     when Error(const Cause: TarError):
-      return RollbackAndFail(var Session, Cause);
+      return Format.RollbackAndFail(var Session, Cause);
   end case;
 
   case MapExtract(Extract.Commit(var Session)) of
     when Ok(_):
       return Ok(Count);
     when Error(const Cause: TarError):
-      return RollbackAndFail(var Session, Cause);
+      return Format.RollbackAndFail(var Session, Cause);
   end case;
 end function;
 
@@ -309,7 +299,7 @@ begin
       when Ok(const Opt: option of EntryInfo):
         NextOpt := Opt;
       when Error(const Cause: TarError):
-        return RollbackAndFail(var Session, Cause);
+        return Format.RollbackAndFail(var Session, Cause);
     end case;
 
     var Info: EntryInfo := EntryInfo();
@@ -325,14 +315,14 @@ begin
         when Ok(_):
           null;
         when Error(const Cause: TarError):
-          return RollbackAndFail(var Session, Cause);
+          return Format.RollbackAndFail(var Session, Cause);
       end case;
     else
       case MapExtract(Extract.BeginFile(var Session, Info.Name)) of
         when Ok(_):
           null;
         when Error(const Cause: TarError):
-          return RollbackAndFail(var Session, Cause);
+          return Format.RollbackAndFail(var Session, Cause);
       end case;
 
       while true do
@@ -341,7 +331,7 @@ begin
           when Ok(const Bytes: array of uint8):
             Chunk := Bytes;
           when Error(const Cause: TarError):
-            return RollbackAndFail(var Session, Cause);
+            return Format.RollbackAndFail(var Session, Cause);
         end case;
 
         if Chunk.Length() = 0 then
@@ -352,7 +342,7 @@ begin
           when Ok(_):
             null;
           when Error(const Cause: TarError):
-            return RollbackAndFail(var Session, Cause);
+            return Format.RollbackAndFail(var Session, Cause);
         end case;
       end while;
 
@@ -360,7 +350,7 @@ begin
         when Ok(_):
           null;
         when Error(const Cause: TarError):
-          return RollbackAndFail(var Session, Cause);
+          return Format.RollbackAndFail(var Session, Cause);
       end case;
     end if;
 
@@ -371,14 +361,14 @@ begin
     when Ok(_):
       null;
     when Error(const Cause: TarError):
-      return RollbackAndFail(var Session, Cause);
+      return Format.RollbackAndFail(var Session, Cause);
   end case;
 
   case MapExtract(Extract.Commit(var Session)) of
     when Ok(_):
       return Ok(Count);
     when Error(const Cause: TarError):
-      return RollbackAndFail(var Session, Cause);
+      return Format.RollbackAndFail(var Session, Cause);
   end case;
 end function;
 

@@ -538,6 +538,36 @@ begin
 end procedure;
 
 @Test.Fact
+procedure InterruptDuringRowDeliveryReleasesTheStatement();
+begin
+  using const Conn: Sqlite.Connection := Sqlite.OpenMemory().Unwrap();
+  const Handle: Sqlite.InterruptHandle := Conn.GetInterruptHandle();
+  const Seen: Atomics.I64 := Atomics.NewI64(0);
+  const Outcome: result of (int64, Sqlite.SqliteError) := Conn.QueryEach(
+    'WITH RECURSIVE seq(v) AS (VALUES(1) UNION ALL SELECT v+1 FROM seq WHERE v < 1000) SELECT v FROM seq',
+    [],
+    function(Item: Sqlite.Row): boolean begin
+      if Atomics.FetchAddI64(Seen, 1) = 0 then
+        Assert.Equal(1, Item.GetInt64(0).Unwrap());
+        Assert.IsTrue(Handle.Interrupt());
+      end if;
+
+      return true;
+    end function
+  );
+
+  case Outcome of
+    when Error(const Err: Sqlite.SqliteError):
+      AssertFailedKind(Err, Sqlite.ErrorKind.Cancelled, 'interrupted row delivery');
+    when Ok(_):
+      Assert.Fail('Expected the remaining rows to be cancelled');
+  end case;
+
+  Assert.Equal(1, Atomics.LoadI64(Seen));
+  Assert.Equal(42, Conn.QueryOne('SELECT 42', []).Unwrap().Unwrap().GetInt64(0).Unwrap());
+end procedure;
+
+@Test.Fact
 procedure SqlValidationRejectsMultipleEmptyAndUnterminatedStatements();
 begin
   using const Conn: Sqlite.Connection := Sqlite.OpenMemory().Unwrap();
@@ -841,6 +871,53 @@ begin
   Assert.Equal(2, FinalRows.Rows.Length());
   Assert.Equal(1, FinalRows.Rows[0].GetInt64(0).Unwrap());
   Assert.Equal(5, FinalRows.Rows[1].GetInt64(0).Unwrap());
+end procedure;
+
+@Test.Fact
+procedure FailedDeferredCommitKeepsRollbackAvailable();
+begin
+  using const Conn: Sqlite.Connection := Sqlite.OpenMemory().Unwrap();
+  discard Conn.Execute('CREATE TABLE parent (id INTEGER PRIMARY KEY)', []).Unwrap();
+  discard Conn.Execute(
+    'CREATE TABLE child (pid INTEGER REFERENCES parent(id) DEFERRABLE INITIALLY DEFERRED)',
+    []
+  ).Unwrap();
+
+  for ExplicitRollback: boolean in [true, false] do
+    begin
+      using const Tx: Sqlite.Transaction := Sqlite.BeginTransaction(Conn).Unwrap();
+      discard Conn.Execute('INSERT INTO child VALUES (7)', []).Unwrap();
+      case Tx.Commit() of
+        when Error(const Err: Sqlite.SqliteError):
+          AssertFailedKind(Err, Sqlite.ErrorKind.Constraint, 'deferred foreign key');
+        when Ok(_):
+          Assert.Fail('Expected COMMIT to check the foreign key');
+      end case;
+
+      Assert.IsTrue(Conn.InTransaction());
+      Assert.IsFalse(Tx.IsFinished());
+      if ExplicitRollback then
+        Assert.IsTrue(Tx.Rollback().Unwrap());
+      end if;
+    end;
+
+    Assert.IsFalse(Conn.InTransaction());
+    Assert.Equal(0, Conn.QueryAll('SELECT pid FROM child', []).Unwrap().Rows.Length());
+  end for;
+
+  const AutoCommit: result of (int64, Sqlite.SqliteError) := Sqlite.WithTransaction(
+    Conn,
+    function(Tx: Sqlite.Transaction): result of (int64, Sqlite.SqliteError) begin
+      discard Tx;
+      discard try Conn.Execute('INSERT INTO child VALUES (9)', []);
+      return Ok(1);
+    end function
+  );
+  Assert.IsError(AutoCommit);
+  Assert.IsFalse(Conn.InTransaction());
+  discard Conn.Execute('INSERT INTO parent VALUES (7)', []).Unwrap();
+  discard Conn.Execute('INSERT INTO child VALUES (7)', []).Unwrap();
+  Assert.Equal(1, Conn.QueryAll('SELECT pid FROM child', []).Unwrap().Rows.Length());
 end procedure;
 
 @Test.Fact

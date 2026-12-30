@@ -2,51 +2,11 @@
 
 unit Tests.Native.Window.Contracts;
 
-uses Std.Io.Fs.Directory as Dir;
-uses Std.Io.Fs.File as File;
 uses Std.Process as Process;
 uses Std.Test as Test;
-uses Std.Test.Assert as Assert;
-uses Std.Text.Strings as Strings;
 
 uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
-
-// Check that the SDK rejects private imports in the native SourceFile.
-// Build probe.exe in Directory with extra Units in a scratch copy of the library.
-public procedure BuildProbe(Directory: string; SourceFile: string; Units: array of string);
-requires (Directory <> '') and (SourceFile <> '') and (Units.Length() > 0);
-begin
-  const Root: string := Harness.Join(Directory, 'std');
-  const Source: string := Harness.Join(Harness.Repository(), 'tests/native/' + SourceFile);
-  const Denied: Harness.Execution := Harness.Compiler(Directory, ['check', Source], 1);
-  Assert.ContainsText('FP3002', Denied.Diagnostic);
-  Assert.ContainsText('internal to the FPAS standard library', Denied.Diagnostic);
-
-  discard Dir.CopyTree(Harness.Join(Harness.Repository(), 'bin/std'), Root).Unwrap();
-  const Path: string := Harness.Join(Root, 'core.fpasproj');
-  const Manifest: string := File.ReadText(Path).Unwrap();
-  const Start: string := '"exports": [';
-  Assert.ContainsText(Start, Manifest);
-  var Entries: string := Start;
-  for Name: string in Units do
-    Entries := Entries + '"' + Name + '",';
-  end for;
-
-  discard File.WriteText(Path, Strings.Replace(Manifest, Start, Entries)).Unwrap();
-  const Built: Harness.Execution := Harness.CompilerWithTimeout(
-    Directory, ['build', '--std-root=std', Source, 'probe.exe'], 0, 180000
-  );
-  Harness.ExpectText(Built.Diagnostic, []);
-end procedure;
-
-// Build a private Probe with extra Units and verify the exact Output.
-public procedure RunProbe(Probe: string; Units: array of string; Output: string);
-requires (Probe <> '') and (Units.Length() > 0);
-begin
-  using const Work: Harness.Scratch := Harness.NewScratch();
-  BuildProbe(Work.Directory, Probe + '.fpas', Units);
-  Harness.Run(Work.Directory, 'probe.exe', [], 0, Output + #10, []);
-end procedure;
+uses Tests.Native.Fixtures.StdUnits as Fixtures;
 
 @Test.Fact
 @Test.TimeLimit(240000)
@@ -74,7 +34,7 @@ begin
     ];
   end if;
 
-  RunProbe('window/queue', Names, 'window contracts passed');
+  Fixtures.RunProbe('window/queue', Names, 'window contracts passed');
 end procedure;
 
 @Test.Fact

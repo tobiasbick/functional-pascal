@@ -1,0 +1,77 @@
+// [Documentation](../../../docs/pascal/std/archive/extract.md)
+
+program ArchiveCleanup;
+
+uses Std.Archive.Extract as Extract;
+uses Std.Archive.Tar as Tar;
+uses Std.Archive.Tar.Format as TarFormat;
+uses Std.Archive.Zip as Zip;
+uses Std.Archive.Zip.Format as ZipFormat;
+uses Std.Console as Console;
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.Directory as Dir;
+uses Std.Io.Fs.File as File;
+uses Std.Io.Fs.Path as Path;
+uses Std.Test.Assert as Assert;
+
+// An unrelated file prevents removal of the staging directory without a race or a permission change.
+procedure CheckCleanup(IsZip: boolean; BlockRemoval: boolean);
+begin
+  const Destination: string := 'unpublished';
+  var Stage: Extract.Session := Extract.CreateStage(Destination, Extract.ExtractLimits()).Unwrap();
+  const Folder: string := Extract.StageDirectory(Stage);
+  const Sentinel: string := Path.Join(Folder, 'foreign.txt', Path.NativeStyle());
+  discard Extract.BeginFile(var Stage, 'nested/pending').Unwrap();
+  discard Extract.WriteFileChunk(var Stage, [cast 1 as uint8, 2]).Unwrap();
+  if BlockRemoval then
+    discard File.WriteText(Sentinel, 'keep').Unwrap();
+  end if;
+
+  if IsZip then
+    const Outcome: result of (uint64, Zip.ZipError) := ZipFormat.RollbackAndFail(
+      var Stage,
+      Zip.ZipError.InvalidChecksum
+    );
+    if BlockRemoval then
+      Assert.IsTrue(
+        Outcome is Error(Zip.ZipError.ExtractFailed(Zip.ExtractError.IncompleteCleanup(_, _)))
+      );
+    else
+      Assert.IsTrue(Outcome is Error(Zip.ZipError.InvalidChecksum));
+    end if;
+  else
+    const Outcome: result of (uint64, Tar.TarError) := TarFormat.RollbackAndFail(
+      var Stage,
+      Tar.TarError.Truncated
+    );
+    if BlockRemoval then
+      Assert.IsTrue(
+        Outcome is Error(Tar.TarError.ExtractFailed(Tar.ExtractError.IncompleteCleanup(_, _)))
+      );
+    else
+      Assert.IsTrue(Outcome is Error(Tar.TarError.Truncated));
+    end if;
+  end if;
+
+  Assert.IsFalse(Fs.Exists(Destination).Unwrap());
+  if BlockRemoval then
+    Assert.Equal(['foreign.txt'], Dir.List(Folder).Unwrap());
+    Assert.Equal('keep', File.ReadText(Sentinel).Unwrap());
+    discard File.Delete(Sentinel).Unwrap();
+    discard Dir.Delete(Folder).Unwrap();
+  end if;
+
+  Assert.IsFalse(Fs.Exists(Folder).Unwrap());
+end procedure;
+
+begin
+  for IsZip: boolean in [true, false] do
+    CheckCleanup(IsZip, false);
+    CheckCleanup(IsZip, true);
+  end for;
+
+  Console.WriteLn('archive cleanup passed');
+end;
+
+end program;
+

@@ -13,7 +13,7 @@ type NsUndo = record
 end record;
 
 type OpenElement = record
-  RawName: string;
+  Name: Names.ExpandedName;
   Undo: array of NsUndo;
 end record;
 
@@ -273,9 +273,14 @@ begin
     discard try AppendByte(var Stage, 34, Remaining, OutOffset);
   end for;
 
-  if (Prefix <> '') and (not LinkedHashMap.Contains(NextNs, Prefix)) then
+  const Binding: option of string := LinkedHashMap.TryGet(NextNs, Prefix);
+  if (Prefix <> '') and (Binding = None) then
     return Error(WriteErrorAt(W, $"Undeclared element namespace prefix: {Prefix}"));
   end if;
+  const ElementUri: string := case Binding of
+    when Some(const Uri: string): Uri;
+    when None: '';
+  end case;
 
   var SeenRaw: LinkedHashMap.Table of (string, boolean) := LinkedHashMap.Empty(
     LinkedHashMap.HashText
@@ -355,7 +360,14 @@ begin
   W.NsMap := NextNs;
   ArrayList.Append(
     var W.Stack,
-    OpenElement(RawName := RawName, Undo := ArrayList.Finish(UndoBuf))
+    OpenElement(
+      Name := Names.ExpandedName(
+        Prefix := Prefix,
+        LocalName := LocalName,
+        NamespaceUri := ElementUri
+      ),
+      Undo := ArrayList.Finish(UndoBuf)
+    )
   );
   W.SawRoot := true;
   W.EventCount := W.EventCount + 1;
@@ -379,7 +391,8 @@ begin
   const Remaining: int64 := W.Budget.MaxOutputBytes - OutOffset;
   var Stage: Bytes.Buffer := Bytes.Empty();
   discard try AppendRaw(var Stage, '</'.ToUtf8Bytes(), Remaining, OutOffset);
-  discard try AppendRaw(var Stage, Top.RawName.ToUtf8Bytes(), Remaining, OutOffset);
+  const RawName: string := FormatQName(Top.Name.Prefix, Top.Name.LocalName);
+  discard try AppendRaw(var Stage, RawName.ToUtf8Bytes(), Remaining, OutOffset);
   discard try AppendByte(var Stage, 62, Remaining, OutOffset);
 
   const Popped: OpenElement := ArrayList.Pop(var W.Stack).Unwrap();
@@ -527,7 +540,15 @@ begin
     case Item of
       when Names.Event.StartElement(const Name: Names.ExpandedName, const Attributes: array of Names.Attribute, const Namespaces: array of Names.NamespaceDecl):
         discard try StartElement(var W, Name.Prefix, Name.LocalName, Attributes, Namespaces);
-      when Names.Event.EndElement(_):
+        if ArrayList.Get(W.Stack, ArrayList.Length(W.Stack) - 1).Name <> Name then
+          return Error(WriteErrorAt(W, 'Element name does not match the namespace binding'));
+        end if;
+      when Names.Event.EndElement(const Closing: Names.ExpandedName):
+        const Depth: int64 := ArrayList.Length(W.Stack);
+        if (Depth = 0) or (ArrayList.Get(W.Stack, Depth - 1).Name <> Closing) then
+          return Error(WriteErrorAt(W, 'Closing name does not match the open element'));
+        end if;
+
         discard try EndElement(var W);
       when Names.Event.Text(const Content: string):
         discard try Text(var W, Content);

@@ -248,6 +248,21 @@ public type ZipError = error
   InvalidState;
 end error;
 
+// Roll back Stage after Cause. Report an incomplete cleanup before the original ZIP failure.
+public function RollbackAndFail(
+  var Stage: Extract.Session;
+  Cause: ZipError
+): result of (uint64, ZipError);
+ensures (Outcome: result of (uint64, ZipError)): Outcome is Error(_);
+begin
+  case Extract.Rollback(var Stage) of
+    when Ok(_):
+      return Error(Cause);
+    when Error(const Failure: Extract.ExtractError):
+      return Error(ZipError.ExtractFailed(Failure));
+  end case;
+end function;
+
 // Add A and B without overflow, returning None if the sum exceeds uint64.
 public function CheckedAddU64(A: uint64; B: uint64): option of uint64;
 begin

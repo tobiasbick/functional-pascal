@@ -1047,24 +1047,21 @@ begin
         when Ok(_):
           null;
         when Error(const Err: Format.ZipError):
-          discard Extract.Rollback(var Stage);
-          return Error(Err);
+          return Format.RollbackAndFail(var Stage, Err);
       end case;
 
       case Extract.EnsureDirectory(var Stage, Entry.Name) of
         when Ok(_):
           null;
         when Error(const Cause: Extract.ExtractError):
-          discard Extract.Rollback(var Stage);
-          return Error(Format.ZipError.ExtractFailed(Cause));
+          return Format.RollbackAndFail(var Stage, Format.ZipError.ExtractFailed(Cause));
       end case;
     else
       case Extract.BeginFile(var Stage, Entry.Name) of
         when Ok(_):
           null;
         when Error(const Cause: Extract.ExtractError):
-          discard Extract.Rollback(var Stage);
-          return Error(Format.ZipError.ExtractFailed(Cause));
+          return Format.RollbackAndFail(var Stage, Format.ZipError.ExtractFailed(Cause));
       end case;
       const StreamOutcome: result of (boolean, Format.ZipError) := case Entry.Method of
         when Format.Method.Stored: StreamStoredToStage(Src, Entry, var Stage);
@@ -1074,17 +1071,14 @@ begin
         when Ok(_):
           null;
         when Error(const Err: Format.ZipError):
-          discard Extract.AbortFile(var Stage);
-          discard Extract.Rollback(var Stage);
-          return Error(Err);
+          return Format.RollbackAndFail(var Stage, Err);
       end case;
 
       case Extract.CommitFile(var Stage) of
         when Ok(_):
           null;
         when Error(const Cause: Extract.ExtractError):
-          discard Extract.Rollback(var Stage);
-          return Error(Format.ZipError.ExtractFailed(Cause));
+          return Format.RollbackAndFail(var Stage, Format.ZipError.ExtractFailed(Cause));
       end case;
     end if;
   end for;
@@ -1093,8 +1087,7 @@ begin
     when Ok(_):
       return Ok(cast Arch.Entries.Length() as uint64);
     when Error(const Cause: Extract.ExtractError):
-      discard Extract.Rollback(var Stage);
-      return Error(Format.ZipError.ExtractFailed(Cause));
+      return Format.RollbackAndFail(var Stage, Format.ZipError.ExtractFailed(Cause));
   end case;
 end function;
 

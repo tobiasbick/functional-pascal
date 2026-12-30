@@ -42,6 +42,10 @@ The reader enforces these rules before expanding or allocating content:
 3. Call `StartElement`, `EndElement`, `Text`, `Comment`, and `ProcessingInstruction` in document order.
 4. Call `FinishWriter(W)` to retrieve the serialized UTF-8 byte array.
 
+`WriteEvents` checks each opening name against the namespace bindings on that element.
+The closing prefix, local name and namespace URI must match the innermost open element.
+A mismatch returns `XmlError.Malformed`. The streaming call `EndElement` uses the stored name.
+
 The writer escapes `&`, `<`, `>`, and `\r` in element text.
 It escapes `&`, `<`, `>`, `"`, `\t`, `\n`, and `\r` in attribute and namespace values.
 If a writer call fails, the writer state remains unchanged.

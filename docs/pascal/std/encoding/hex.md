@@ -35,3 +35,4 @@ After `Finish` returns, any subsequent `Feed` or `Finish` returns `ClosedAt(Posi
 
 - [Codec](../../../../src/fpas/std/encoding/hex.fpas)
 - [RFC 4648 and fragmentation tests](../../../../tests/fpas/std/encoding/hex.fpas)
+- [Every partition of the short vectors](../../../../tests/fpas/std/encoding/partitions.fpas)

@@ -79,6 +79,9 @@ end function;
 5. Roll back the staging directory on any failure and leave `Destination` absent.
 6. Publish `Destination` with `Extract.Commit` only after every entry succeeds.
 
+If rollback succeeds, the caller receives the original error.
+If rollback fails, the caller receives `ZipError.ExtractFailed(ExtractError.IncompleteCleanup(Path, Cause))`.
+
 ## Sources and tests
 
 - [Std.Archive.Zip](../../../../src/fpas/std/archive/zip.fpas)

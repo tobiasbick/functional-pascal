@@ -176,6 +176,57 @@ begin
 end procedure;
 
 @Test.Fact
+procedure CompareStopsAtTheSharedBudgetBetweenPairs();
+begin
+  for Budget: uint64 in [cast 10 as uint64, 11, 30, 31, 50, 51, 70] do
+    const ClockBox: Mailboxes.Mailbox of uint64 := Mailboxes.Open(1);
+    Assert.Equal(Mailboxes.Admission.Accepted, Mailboxes.Offer(ClockBox, 0));
+    const Work: function(
+      Input: uint64;
+      Iterations: int64
+    ): uint64 := function(Input: uint64; Iterations: int64): uint64 begin
+      AdvanceCell(ClockBox, 10);
+      return Input + cast Iterations as uint64;
+    end function;
+
+    const Report: Bench.PairReport := Bench.CompareWithClock(
+      'shared-budget',
+      function(): uint64 begin
+        return 1;
+      end function,
+      Work, Work,
+      Bench.BenchConfig(MinSampleNs := 10, TimeBudgetNs := Budget, WarmupPairs := 2, Samples := 3),
+      function(): result of (uint64, Time.IoError) begin
+        return Ok(ReadCell(ClockBox));
+      end function
+    ).Unwrap();
+
+    // One spare nanosecond admits the next pair. Both members must finish.
+    const Elapsed: uint64 := ReadCell(ClockBox);
+    Mailboxes.Close(ClockBox);
+    const Warmups: int64 := if Budget <= 10 then
+      0
+    elsif Budget <= 30 then
+      1
+    else
+      2
+    end if;
+    const Samples: int64 := if Budget > 50 then
+      1
+    else
+      0
+    end if;
+
+    Assert.Equal(cast (10 + 20 * (Warmups + Samples)) as uint64, Elapsed);
+    Assert.Equal(Warmups, Report.WarmupPairs);
+    Assert.Equal(Samples, Report.Observations.Length());
+    Assert.Equal(Report.Observations.Length(), Report.Summary.Baseline.ValidCount);
+    const Encoded: string := Bench.ToJson(Report).Unwrap();
+    Assert.Equal(Report, Bench.FromJson(Encoded.ToUtf8Bytes()).Unwrap());
+  end for;
+end procedure;
+
+@Test.Fact
 procedure CompareAlternatesOrderAndPreparesEachMember();
 begin
   const ClockBox: Mailboxes.Mailbox of uint64 := Mailboxes.Open(1);

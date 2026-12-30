@@ -84,6 +84,14 @@ See [examples by task](../examples/README.md) and [language limits](../../limits
 | Task | Read |
 | --- | --- |
 | Set up a library, program, workspace, or test suite | [Projects](../program-structure/projects/projects.md) and [testing](../program-structure/cli/testing.md) |
+| Read bounded binary fields or encode identifiers | [`Std.Bytes.Binary`](../std/bytes/binary.md), [Hex](../std/encoding/hex.md), [Base32](../std/encoding/base32.md) and [UUIDs](../std/uuid.md) |
+| Record events, time spans or compare workloads | [Log](../std/diagnostics/log.md), [Trace](../std/diagnostics/trace.md) and [Benchmark](../std/diagnostics/benchmark.md) |
+| Read structured data or generate record codecs | [CSV](../std/encoding/csv.md), [XML](../std/encoding/xml.md), [YAML](../std/encoding/yaml.md), [TOML](../std/encoding/toml.md) and [JSON codecs](../std/text/json/codec.md) |
+| Extract ZIP or TAR files into a new directory | [ZIP](../std/archive/zip.md) and [TAR](../std/archive/tar.md). Check for incomplete cleanup on failure. |
+| Calculate exact values beyond 128 bits | [Big integers](../std/math/biginteger.md) and [fractions](../std/math/rational.md) |
+| Map a file or exchange bytes between processes | [File mappings](../std/io/fs/mapping.md) and [shared memory](../std/memory/shared.md) |
+| Generate cases, shrink failures or control event order | [Property tests](../std/test/property.md) and [simulation](../std/test/simulation.md) |
+| Bind parameters or scope a database transaction | [`Std.Db.Sqlite`](../std/db/sqlite.md) |
 | Build and test a desktop application | [First window](../std/ui/gui/first-app.md) and [GUI tests](../std/ui/gui/testing.md) |
 | Mix PCM, stream WAV, MP3 or FLAC files, or simulate audio output | [`Std.Audio`](../std/audio.md), [sessions](../std/audio/session.md) and [examples](../std/audio/examples.md) |
 | Advance a simulation or replay a turn | [`Std.Game`](../std/game.md) and the [headless replay](../std/game.md#run-the-replay-example) |

@@ -1,6 +1,6 @@
 # Language and compiler gaps
 
-This page records language and compiler gaps found while implementing the [standard library plan](std/README.md).
+This page records language and compiler constraints that affect the [standard library](std-gap.md).
 The [handbook](../pascal/README.md) describes current behavior.
 
 ## Owned-resource error mapping
@@ -33,7 +33,7 @@ Open decision:
 ## Managed allocations on scalar `result` returns
 
 Returning a `result` with a payload-bearing error type currently allocates one managed `Ok` wrapper per call on the success path.
-Phase 1 and Phase 2 release benchmarks measured this cost directly:
+The Release benchmarks show the cost for two workloads.
 
 - `binary-reader` performs `4,194,878` managed allocations for `4,194,304` `ReadU32` reads ([binary.fpas](../../src/fpas/std/bytes/binary.fpas)).
 - `diagnostics-log-disabled` performs `65,904` managed allocations for `65,536` filtered `EmitLazy` calls ([log.fpas](../../src/fpas/std/diagnostics/log.fpas)).
@@ -66,7 +66,7 @@ Open decision:
 
 ## Formatter alignment and build-hook ergonomics for `fpas codec json`
 
-Two small tooling gaps surfaced during Phase 3 deliverable 3.5 ([codec.md](../pascal/std/text/json/codec.md)):
+The [JSON codec generator](../pascal/std/text/json/codec.md) has two tooling gaps.
 
 - The emitter in [emit.fpas](../../src/fpas/compiler/compiler/cli/commands/codec/emit.fpas) produces valid FPAS, but `EncodeObject([...])` literals can trigger minor `FP3501` formatting hints under `fpas fmt --check`.
 - Generated codecs are invoked explicitly via `fpas codec json` rather than declared as a `.fpasproj` build step.
@@ -78,7 +78,7 @@ Open work:
 
 ## Pure-function gaps for `BigInt` and `BigFraction`
 
-Two `pure` restrictions surfaced during Phase 5 ([biginteger.md](../pascal/std/math/biginteger.md), [rational.md](../pascal/std/math/rational.md)):
+Two restrictions affect pure functions for [large integers](../pascal/std/math/biginteger.md) and [fractions](../pascal/std/math/rational.md).
 
 - `Std.Text.Utf8.Decode` is not marked `pure`, which blocks `pure function` on `BigInt.ToDecimal`, `BigInt.ToDecimalWithLimits`, `BigFraction.ToCanonicalString`, and `BigFraction.ToCanonicalStringWithLimits` (`FP3076`).
 - `FP3077` rejects `var` parameters on `pure function` even when callers pass only local copies, blocking `pure` on in-place helpers such as `DivRemWordPrefixInPlace` in [magnitude.fpas](../../src/fpas/std/math/biginteger/magnitude.fpas).
@@ -88,9 +88,9 @@ Open work:
 - Mark `Std.Text.Utf8.Decode` as `pure` once its contract and implementation qualify.
 - Decide whether `pure` functions may accept `var` parameters that are exclusively mutated through caller-owned local copies.
 
-## Phase 6 concurrency and system API constraints
+## Concurrency and system API constraints
 
-Six compiler and standard-library constraints shaped the Phase 6 concurrency and system units:
+Six constraints affect the concurrency and system units.
 
 - **`escaping` callable placement**: FPAS rejects `escaping` inside `array of escaping function(...)` and on function return types.
   This constrains `Tasks.Race` ([tasks.fpas](../../src/fpas/std/execution/tasks.fpas)) and prevents a leader timeout overload for `SingleFlight.CallWithin` ([singleflight.fpas](../../src/fpas/std/execution/singleflight.fpas)).
@@ -103,7 +103,7 @@ Six compiler and standard-library constraints shaped the Phase 6 concurrency and
 - **No bulk native-to-array copy primitive**: `Std` and `Std.Interop.C` have no `array.FromPointer` or `C.CopyInto` operation for packed `array of uint8`.
   `Std.Io.Fs.Mapping.Host.ReadBytes` ([host.fpas](../../src/fpas/std/io/fs/mapping/host.fpas)) uses `array.Generate` instead, which avoids zero-fill in `--release` (`map-read-4m` is `125.654 ms` vs `75.919 ms` for `pos-read-4m` on Windows, `104.033 ms` vs `26.815 ms` on Linux) but does not inline the callback in debug builds.
 - **Intrinsic `Std.Process.Environment` routine name collision**: `Std.Process` is a compiler intrinsic unit whose `Environment(Name)` routine occupies `fpas doc Std.Process.Environment`.
-  The Phase 6.1 read-only snapshot unit therefore uses the distinct name [`Std.Process.EnvironmentVariables`](../pascal/std/process/environmentvariables.md).
+  The read-only snapshot unit uses the distinct name [`Std.Process.EnvironmentVariables`](../pascal/std/process/environmentvariables.md).
 
 Open work:
 
@@ -114,9 +114,9 @@ Open work:
 - Add a checked bulk native-memory copy into a newly allocated packed `array of uint8`.
 - Keep child unit names disjoint from intrinsic routine names inside `Std.Process`, or qualify doc lookup separately for units and routines.
 
-## Phase 7 property and simulation ergonomics
+## Property tests and simulation
 
-Two ergonomics constraints surfaced during Phase 7 ([property.md](../pascal/std/test/property.md), [simulation.md](../pascal/std/test/simulation.md)):
+These restrictions affect [property tests](../pascal/std/test/property.md) and [simulation](../pascal/std/test/simulation.md).
 
 - **No mutable closure capture of `var` records (`FP3061`)**: Closures cannot mutate an enclosing `var` record directly, so `SimFiles` cannot be wrapped straight into a closure-based `FileOps` record without an atomic/reference cell (unlike `SimClock`'s `ClockCell`).
   Tests comparing `LiveFileOps` against `SimFiles` drive `SimFiles` directly via `var` calls ([testing.fpas](../../tests/native/testing/testing.fpas)).
@@ -128,9 +128,9 @@ Open work:
 - Consider a safe mutable reference box or cell wrapper for stateful test-double adapters without requiring atomic primitives.
 - Keep `Verdict.Reject(...)` documented as the contract for `Next*` errors inside shrunk properties.
 
-## Phase 8 blocking C FFI interruption constraint
+## Interrupting blocking C calls
 
-One concurrency constraint surfaced during Phase 8 ([sqlite.md](../pascal/std/db/sqlite.md)):
+The [SQLite client](../pascal/std/db/sqlite.md) needs an independent thread to interrupt a blocking query.
 
 - **Cooperative starvation during blocking C calls**: Inside `Tasks.Run`, a blocking C call such as `sqlite3_step` occupies its worker and can delay sibling `Timers.Sleep` tasks until the C call finishes.
   Interrupting a running SQLite query requires `Std.Execution.Threads.Run` so the interrupter runs on an independent OS thread.

@@ -10,8 +10,8 @@ uses Std.Text.Strings as Strings;
 uses Std.Text.Utf8 as Utf8;
 
 uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+uses Tests.Native.Fixtures.StdUnits as Fixtures;
 uses Tests.Native.Toolchain.SdkFixture as Fixture;
-uses Tests.Native.Window.Contracts as Fixtures;
 
 function RunBinary(WorkDir: string; Exe: string): Harness.Execution;
 begin

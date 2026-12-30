@@ -86,6 +86,8 @@ end program;
 `ExtractBytesToDirectory(Data, Destination, Options)` and `ExtractFileToDirectory(Path, Destination, Options)` stage entries in a private sibling directory through `Std.Archive.Extract`.
 PAX `path` and `size` overrides are applied before path validation.
 On any parse, validation, limit, trailing-data, or I/O failure, extraction rolls back the staging directory and leaves `Destination` absent.
+If rollback succeeds, the caller receives the original error.
+If rollback fails, the caller receives `TarError.ExtractFailed(ExtractError.IncompleteCleanup(Path, Cause))`.
 
 ## Sources
 

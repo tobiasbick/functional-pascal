@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "name": "db-sqlite-benchmarks",
+  "kind": "program",
+  "entry": "sqlite.fpas",
+  "output": "../../../build/benchmarks/db-sqlite-benchmarks",
+  "root": "../../.."
+}

@@ -128,4 +128,16 @@ Open work:
 - Consider a safe mutable reference box or cell wrapper for stateful test-double adapters without requiring atomic primitives.
 - Keep `Verdict.Reject(...)` documented as the contract for `Next*` errors inside shrunk properties.
 
+## Phase 8 blocking C FFI interruption constraint
+
+One concurrency constraint surfaced during Phase 8 ([sqlite.md](../pascal/std/db/sqlite.md)):
+
+- **Cooperative starvation during blocking C calls**: Inside `Tasks.Run`, a blocking C call such as `sqlite3_step` occupies its worker and can delay sibling `Timers.Sleep` tasks until the C call finishes.
+  Interrupting a running SQLite query requires `Std.Execution.Threads.Run` so the interrupter runs on an independent OS thread.
+  Because `FP3064` forbids capturing scoped `Connection` resources in closures, the query thread opens the connection and sends `InterruptHandle` over a mailbox ([sqlite.fpas](../../tests/native/db/sqlite.fpas)).
+
+Open work:
+
+- Consider a blocking-call annotation or automatic handoff helper for C calls that must run off cooperative task workers.
+
 [Future work](README.md)

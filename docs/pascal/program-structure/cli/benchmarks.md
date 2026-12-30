@@ -145,6 +145,7 @@ See the [scientific computing benchmarks](benchmark-science.md) for paired relea
 | `lifetimes-serial` | [Serial control](benchmark-lifetimes.md#serial-control) | Run the same graph and MVU operations in a program without workers |
 | `execution` | [execution.fpasproj](../../../../benchmarks/std/execution/execution.fpasproj), [execution.fpas](../../../../benchmarks/std/execution/execution.fpas) | Measure `Std.Execution.Tasks` dispatch and `Std.Execution.Actors` tell/ask throughput across concurrent workers |
 | `crypto` | [crypto.fpasproj](../../../../benchmarks/std/crypto/crypto.fpasproj), [crypto.fpas](../../../../benchmarks/std/crypto/crypto.fpas) | Compute SHA-256 and HMAC-SHA-256 digests over a 4 KiB payload |
+| `db-sqlite` | [sqlite.fpasproj](../../../../benchmarks/std/db/sqlite.fpasproj), [sqlite.fpas](../../../../benchmarks/std/db/sqlite.fpas) | Measure `Std.Db.Sqlite` file open/close, prepared-statement inserts, WAL transaction batches, and streamed row reads |
 | `encoding` | [encoding.fpasproj](../../../../benchmarks/std/encoding/encoding.fpasproj), [encoding.fpas](../../../../benchmarks/std/encoding/encoding.fpas) | Encode and decode a 4 KiB payload with RFC 4648 Base64 |
 | `formats` | [formats.fpasproj](../../../../benchmarks/std/encoding/formats.fpasproj), [formats.fpas](../../../../benchmarks/std/encoding/formats.fpas) | Measure separate parsing and writing for CSV, XML, YAML, TOML, and typed `Std.Text.Json.Codec` records |
 | `bytes-binary` | [binary.fpasproj](../../../../benchmarks/std/bytes/binary.fpasproj), [binary.fpas](../../../../benchmarks/std/bytes/binary.fpas) | Read 64 KiB of little-endian `uint32` fields with `Std.Bytes.Binary`, round-trip 4 KiB payloads with `Std.Encoding.Hex` and `Std.Encoding.Base32`, and parse, build, and format RFC 9562 v4 and v7 UUIDs |
@@ -240,6 +241,12 @@ Pass `--summary` to run all ten cases in-process with `Std.Time.MonotonicNanosec
 `sim-clock-sched` (virtual timers and deterministic two-action scheduling),
 and `sim-files-net` (in-memory file durability, crash restart, and framed paired network delivery).
 Pass `--summary` to run all six cases in-process with `Std.Time.MonotonicNanoseconds` and print median, MAD, min, and max timings via `Std.Diagnostics.Benchmark.SummarizeTimings`.
+`db-sqlite` splits SQLite measurements across four cases:
+`sqlite-open-close` (file-backed open and close in a scoped temporary directory),
+`sqlite-prepared-exec` (reused prepared-statement inserts in an in-memory transaction),
+`sqlite-tx-batch` (50-row WAL transaction batches on a file-backed database),
+and `sqlite-stream-read` (`QueryEach` streaming reads across seeded rows).
+Pass `--summary` to run all four cases in-process with `Std.Time.MonotonicNanoseconds` and print median, MAD, min, and max timings via `Std.Diagnostics.Benchmark.SummarizeTimings`.
 `gui` maps messages across a nested view tree without opening a window.
 The pipe test includes writer startup in elapsed time. Only the reader process records memory use.
 It transfers 68 KiB in quick mode and 1 MiB in normal mode. Both sizes require multiple reads.

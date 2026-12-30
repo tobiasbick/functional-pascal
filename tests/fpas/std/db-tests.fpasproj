@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "name": "std-db-tests",
+  "kind": "tests",
+  "outputDir": "../../../build/std-db-tests",
+  "root": "../../..",
+  "namespaces": ["Tests.Fpas.Std.Db"]
+}

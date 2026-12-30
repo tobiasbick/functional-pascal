@@ -1,0 +1,1572 @@
+// [Documentation](../../../../../docs/pascal/std/db/sqlite.md)
+
+unit Std.Db.Sqlite.Session;
+
+uses Std.Db.Sqlite.Errors as Errors;
+uses Std.Db.Sqlite.Native as Native;
+uses Std.Db.Sqlite.Values as Values;
+uses Std.Execution.Atomics as Atomics;
+uses Std.Interop.C as C;
+
+// File and access mode used when opening a SQLite database connection.
+public type OpenMode = enum
+  // Private in-memory database (`:memory:`).
+  Memory;
+  // Existing database file opened read-only.
+  ReadOnly;
+  // Existing database file opened read-write.
+  ReadWrite;
+  // Database file opened read-write, creating it when absent.
+  CreateOrOpen;
+end enum;
+
+// SQLite transaction locking mode used for `BEGIN`.
+public type TransactionMode = enum
+  // Acquire locks lazily on first read or write (`BEGIN DEFERRED`).
+  Deferred;
+  // Acquire a write reservation immediately (`BEGIN IMMEDIATE`).
+  Immediate;
+  // Acquire an exclusive lock immediately (`BEGIN EXCLUSIVE`).
+  Exclusive;
+end enum;
+
+// Optional SQLite journal mode applied on writable file connections.
+public type JournalMode = enum
+  // Keep the database or SQLite default journal mode.
+  Default;
+  // Enable write-ahead logging (`PRAGMA journal_mode = WAL`).
+  Wal;
+  // Use rollback journal deletion mode (`PRAGMA journal_mode = DELETE`).
+  Delete;
+  // Keep rollback journal in memory (`PRAGMA journal_mode = MEMORY`).
+  Memory;
+end enum;
+
+// Configuration options applied when opening a SQLite connection.
+public type OpenOptions = record
+  // Busy wait timeout in milliseconds before returning `ErrorKind.Timeout`.
+  public BusyTimeoutMs: int32 := 5000;
+  // Enforce foreign key constraints when true.
+  public ForeignKeys: boolean := true;
+  // Default transaction mode for `BeginTransaction` and `WithTransaction`.
+  public DefaultTransactionMode: TransactionMode := TransactionMode.Immediate;
+  // Journal mode applied to writable file-backed connections.
+  public Journal: JournalMode := JournalMode.Default;
+  // Default row and payload byte limits enforced on queries.
+  public DefaultLimits: Values.QueryLimits := Values.QueryLimits();
+end record;
+
+// Thread-safe handle allowing another task or thread to interrupt an active SQLite call.
+// Safe to call concurrently with `Connection.Close`; never dereferences a closed connection.
+public type InterruptHandle = record
+  DbBits: Atomics.U64;
+  Closing: Atomics.U64;
+  InFlight: Atomics.U64;
+
+  // Request interruption of the active operation on the owning connection.
+  // Return true if `sqlite3_interrupt` was issued, or false if the connection is closing or closed.
+  public function Interrupt(Self: InterruptHandle): boolean;
+  begin
+    if Atomics.LoadU64(Self.Closing) <> 0 then
+      return false;
+    end if;
+
+    discard Atomics.FetchAddU64(Self.InFlight, 1);
+    Atomics.Fence();
+    if Atomics.LoadU64(Self.Closing) <> 0 then
+      discard Atomics.FetchAddU64(Self.InFlight, $FFFFFFFFFFFFFFFF);
+      return false;
+    end if;
+
+    const Bits: uint64 := Atomics.LoadU64(Self.DbBits);
+    var Issued: boolean := false;
+    case Native.BitsToDb(Bits) of
+      when Some(const DbPtr: cpointer of Native.DbHandle):
+#if (target.os = 'windows') or (target.os = 'linux')
+        Native.sqlite3_interrupt(DbPtr);
+        Issued := true;
+#else
+        discard DbPtr;
+        Issued := false;
+#endif
+      when None:
+        Issued := false;
+    end case;
+
+    discard Atomics.FetchAddU64(Self.InFlight, $FFFFFFFFFFFFFFFF);
+    return Issued;
+  end function;
+end record;
+
+type OpGuard = record
+  ActiveOp: Atomics.I64;
+  Released: Atomics.U64;
+
+  release procedure Release(Self: OpGuard);
+  begin
+    if Atomics.ExchangeU64(Self.Released, 1) = 0 then
+      Atomics.StoreI64(Self.ActiveOp, 0);
+    end if;
+  end procedure;
+end record;
+
+function AcquireOp(ActiveOp: Atomics.I64): result of (OpGuard, Errors.SqliteError);
+begin
+  if Atomics.CompareExchangeI64(ActiveOp, 0, 1) <> 0 then
+    return Error(Errors.MisuseError('Another operation is active on this connection'));
+  end if;
+
+  return Ok(OpGuard(ActiveOp := ActiveOp, Released := Atomics.NewU64(0)));
+end function;
+
+function RequireDb(
+  Closed: Atomics.U64;
+  DbBits: uint64
+): result of (cpointer of Native.DbHandle, Errors.SqliteError);
+begin
+  if Atomics.LoadU64(Closed) <> 0 then
+    return Error(Errors.MisuseError('Connection is closed'));
+  end if;
+
+  case Native.BitsToDb(DbBits) of
+    when Some(const DbPtr: cpointer of Native.DbHandle):
+      return Ok(DbPtr);
+    when None:
+      return Error(Errors.MisuseError('Connection is closed'));
+  end case;
+end function;
+
+function RequireStmt(
+  StmtBits: Atomics.U64
+): result of (cpointer of Native.StmtHandle, Errors.SqliteError);
+begin
+  case Native.BitsToStmt(Atomics.LoadU64(StmtBits)) of
+    when Some(const StmtPtr: cpointer of Native.StmtHandle):
+      return Ok(StmtPtr);
+    when None:
+      return Error(Errors.MisuseError('Statement is finalized'));
+  end case;
+end function;
+
+#if (target.os = 'windows') or (target.os = 'linux')
+function ResetAndClear(StmtPtr: cpointer of Native.StmtHandle): int32;
+begin
+  const ResetRc: int32 := Native.sqlite3_reset(StmtPtr);
+  const ClearRc: int32 := Native.sqlite3_clear_bindings(StmtPtr);
+  if ResetRc <> Native.SQLITE_OK then
+    return ResetRc;
+  end if;
+
+  return ClearRc;
+end function;
+
+function BindOne(
+  DbPtr: cpointer of Native.DbHandle;
+  StmtPtr: cpointer of Native.StmtHandle;
+  Index: int32;
+  Item: Values.Value
+): result of (boolean, Errors.SqliteError);
+begin
+  const Rc: int32 := case Item of
+    when Values.Value.Null: Native.sqlite3_bind_null(StmtPtr, Index);
+    when Values.Value.Bool(const Flag: boolean): Native.sqlite3_bind_int64(
+      StmtPtr,
+      Index,
+      if Flag then
+        1
+      else
+        0
+      end if
+    );
+    when Values.Value.Integer(const Number: int64): Native.sqlite3_bind_int64(
+      StmtPtr,
+      Index,
+      Number
+    );
+    when Values.Value.Real(const Number: float64): Native.sqlite3_bind_double(
+      StmtPtr,
+      Index,
+      C.FromFloat64(Number)
+    );
+    when Values.Value.Text(const Content: string): Native.BindTextBytes(StmtPtr, Index, Content);
+    when Values.Value.Bytes(const Data: array of uint8): Native.BindBlobBytes(StmtPtr, Index, Data);
+  end case;
+  if Rc <> Native.SQLITE_OK then
+    return Error(Native.CaptureDbError(DbPtr, Rc));
+  end if;
+
+  return Ok(true);
+end function;
+
+function BindPositionalInternal(
+  DbPtr: cpointer of Native.DbHandle;
+  StmtPtr: cpointer of Native.StmtHandle;
+  Params: array of Values.Value
+): result of (boolean, Errors.SqliteError);
+begin
+  const Expected: int32 := Native.sqlite3_bind_parameter_count(StmtPtr);
+  if Params.Length() <> cast Expected as int64 then
+    return Error(Errors.StatementError('Positional parameter count does not match statement'));
+  end if;
+
+  discard ResetAndClear(StmtPtr);
+  for I: int32 := 0 to Expected - 1 do
+    case BindOne(DbPtr, StmtPtr, I + 1, Params[cast I as int64]) of
+      when Ok(_):
+        null;
+      when Error(const Err: Errors.SqliteError):
+        discard ResetAndClear(StmtPtr);
+        return Error(Err);
+    end case;
+  end for;
+
+  return Ok(true);
+end function;
+
+function BindNamedInternal(
+  DbPtr: cpointer of Native.DbHandle;
+  StmtPtr: cpointer of Native.StmtHandle;
+  Params: array of Values.NamedParam
+): result of (boolean, Errors.SqliteError);
+begin
+  const Expected: int32 := Native.sqlite3_bind_parameter_count(StmtPtr);
+  var Bound: array of boolean := array.Generate(
+    cast Expected as int64,
+    function(Index: int64): boolean begin
+      discard Index;
+      return false;
+    end function
+  );
+
+  discard ResetAndClear(StmtPtr);
+  for Item: Values.NamedParam in Params do
+    if (Item.Name = '') or (#0 in Item.Name) then
+      discard ResetAndClear(StmtPtr);
+      return Error(Errors.StatementError('Named parameter name is invalid'));
+    end if;
+
+    const ParamIndex: int32 := Native.sqlite3_bind_parameter_index(StmtPtr, Item.Name);
+    if ParamIndex <= 0 then
+      discard ResetAndClear(StmtPtr);
+      return Error(Errors.StatementError('Unknown named SQL parameter'));
+    end if;
+
+    const Slot: int64 := cast (ParamIndex - 1) as int64;
+    if Bound[Slot] then
+      discard ResetAndClear(StmtPtr);
+      return Error(Errors.StatementError('Duplicate named SQL parameter'));
+    end if;
+
+    Bound[Slot] := true;
+    case BindOne(DbPtr, StmtPtr, ParamIndex, Item.Item) of
+      when Ok(_):
+        null;
+      when Error(const Err: Errors.SqliteError):
+        discard ResetAndClear(StmtPtr);
+        return Error(Err);
+    end case;
+  end for;
+
+  for Flag: boolean in Bound do
+    if not Flag then
+      discard ResetAndClear(StmtPtr);
+      return Error(Errors.StatementError('Missing required named SQL parameter'));
+    end if;
+  end for;
+
+  return Ok(true);
+end function;
+
+function ReadColumnNames(StmtPtr: cpointer of Native.StmtHandle): array of string;
+begin
+  const Count: int32 := Native.sqlite3_column_count(StmtPtr);
+  if Count <= 0 then
+    return [];
+  end if;
+
+  return array.Generate(
+    cast Count as int64,
+    function(Index: int64): string begin
+      case Native.CopyOptionalText(Native.sqlite3_column_name(StmtPtr, cast Index as int32)) of
+        when Some(const Name: string):
+          return Name;
+        when None:
+          return '';
+      end case;
+    end function
+  );
+end function;
+
+function ReadCurrentRow(
+  StmtPtr: cpointer of Native.StmtHandle;
+  Names: array of string;
+  Limits: Values.QueryLimits;
+  var TotalBytes: int64
+): result of (Values.Row, Errors.SqliteError);
+begin
+  const Count: int64 := Names.Length();
+  var Cells: array of Values.Value := [];
+
+  for I: int64 := 0 to Count - 1 do
+    const Col: int32 := cast I as int32;
+    const Tag: int32 := Native.sqlite3_column_type(StmtPtr, Col);
+    var Cell: Values.Value := Values.Value.Null;
+    case Tag of
+      when Native.SQLITE_NULL:
+        Cell := Values.Value.Null;
+      when Native.SQLITE_INTEGER:
+        Cell := Values.Value.Integer(Native.sqlite3_column_int64(StmtPtr, Col));
+      when Native.SQLITE_FLOAT:
+        case Native.ReadReal(Native.sqlite3_column_double(StmtPtr, Col)) of
+          when Ok(const Number: float64):
+            Cell := Values.Value.Real(Number);
+          when Error(const Err: Errors.SqliteError):
+            return Error(Err);
+        end case;
+      when Native.SQLITE_TEXT:
+        const Ptr: option of cpointer of uint8 := Native.sqlite3_column_text(StmtPtr, Col);
+        const ByteCount: int32 := Native.sqlite3_column_bytes(StmtPtr, Col);
+        if (ByteCount < 0) or (cast ByteCount as int64 > Limits.MaxFieldBytes) then
+          return Error(Errors.LimitError('Text column value exceeds MaxFieldBytes'));
+        end if;
+
+        if cast ByteCount as int64 > Limits.MaxTotalBytes - TotalBytes then
+          return Error(Errors.LimitError('Query result exceeds MaxTotalBytes'));
+        end if;
+
+        TotalBytes := TotalBytes + cast ByteCount as int64;
+        case Native.ReadText(Ptr, ByteCount) of
+          when Ok(const Content: string):
+            Cell := Values.Value.Text(Content);
+          when Error(const Err: Errors.SqliteError):
+            return Error(Err);
+        end case;
+      when Native.SQLITE_BLOB:
+        const Ptr: option of cpointer of uint8 := Native.sqlite3_column_blob(StmtPtr, Col);
+        const ByteCount: int32 := Native.sqlite3_column_bytes(StmtPtr, Col);
+        if (ByteCount < 0) or (cast ByteCount as int64 > Limits.MaxFieldBytes) then
+          return Error(Errors.LimitError('Blob column value exceeds MaxFieldBytes'));
+        end if;
+
+        if cast ByteCount as int64 > Limits.MaxTotalBytes - TotalBytes then
+          return Error(Errors.LimitError('Query result exceeds MaxTotalBytes'));
+        end if;
+
+        TotalBytes := TotalBytes + cast ByteCount as int64;
+        Cell := Values.Value.Bytes(Native.ReadBytes(Ptr, ByteCount));
+      else
+        return Error(Errors.StatementError('SQLite returned an unsupported column type'));
+    end case;
+
+    Cells := Cells + [Cell];
+  end for;
+
+  return Ok(Values.NewRow(Names, Cells));
+end function;
+
+function ExecPrepared(
+  DbPtr: cpointer of Native.DbHandle;
+  StmtPtr: cpointer of Native.StmtHandle
+): result of (Values.ExecResult, Errors.SqliteError);
+begin
+  while true do
+    const Rc: int32 := Native.sqlite3_step(StmtPtr);
+    if Rc = Native.SQLITE_ROW then
+      continue;
+    end if;
+
+    if Rc = Native.SQLITE_DONE then
+      const Changes: int64 := cast Native.sqlite3_changes(DbPtr) as int64;
+      const LastRowId: int64 := Native.sqlite3_last_insert_rowid(DbPtr);
+      discard ResetAndClear(StmtPtr);
+      return Ok(Values.ExecResult(Changes := Changes, LastInsertRowId := LastRowId));
+    end if;
+
+    const Err: Errors.SqliteError := Native.CaptureDbError(DbPtr, Rc);
+    discard ResetAndClear(StmtPtr);
+    return Error(Err);
+  end while;
+end function;
+
+function QueryAllPrepared(
+  DbPtr: cpointer of Native.DbHandle;
+  StmtPtr: cpointer of Native.StmtHandle;
+  Names: array of string;
+  Limits: Values.QueryLimits
+): result of (Values.RowSet, Errors.SqliteError);
+begin
+  var Rows: array of Values.Row := [];
+  var TotalBytes: int64 := 0;
+
+  while true do
+    const Rc: int32 := Native.sqlite3_step(StmtPtr);
+    if Rc = Native.SQLITE_DONE then
+      discard ResetAndClear(StmtPtr);
+      return Ok(Values.RowSet(ColumnNames := Names, Rows := Rows));
+    end if;
+
+    if Rc <> Native.SQLITE_ROW then
+      const Err: Errors.SqliteError := Native.CaptureDbError(DbPtr, Rc);
+      discard ResetAndClear(StmtPtr);
+      return Error(Err);
+    end if;
+
+    if Rows.Length() >= Limits.MaxRows then
+      discard ResetAndClear(StmtPtr);
+      return Error(Errors.LimitError('Query result exceeds MaxRows'));
+    end if;
+
+    case ReadCurrentRow(StmtPtr, Names, Limits, var TotalBytes) of
+      when Ok(const Item: Values.Row):
+        Rows := Rows + [Item];
+      when Error(const Err: Errors.SqliteError):
+        discard ResetAndClear(StmtPtr);
+        return Error(Err);
+    end case;
+  end while;
+end function;
+
+function QueryOnePrepared(
+  DbPtr: cpointer of Native.DbHandle;
+  StmtPtr: cpointer of Native.StmtHandle;
+  Names: array of string;
+  Limits: Values.QueryLimits
+): result of (option of Values.Row, Errors.SqliteError);
+begin
+  var TotalBytes: int64 := 0;
+  const FirstRc: int32 := Native.sqlite3_step(StmtPtr);
+  if FirstRc = Native.SQLITE_DONE then
+    discard ResetAndClear(StmtPtr);
+    return Ok(None);
+  end if;
+
+  if FirstRc <> Native.SQLITE_ROW then
+    const Err: Errors.SqliteError := Native.CaptureDbError(DbPtr, FirstRc);
+    discard ResetAndClear(StmtPtr);
+    return Error(Err);
+  end if;
+
+  if Limits.MaxRows < 1 then
+    discard ResetAndClear(StmtPtr);
+    return Error(Errors.LimitError('Query result exceeds MaxRows'));
+  end if;
+
+  var RowValue: Values.Row := Values.NewRow([], []);
+  case ReadCurrentRow(StmtPtr, Names, Limits, var TotalBytes) of
+    when Ok(const Item: Values.Row):
+      RowValue := Item;
+    when Error(const Err: Errors.SqliteError):
+      discard ResetAndClear(StmtPtr);
+      return Error(Err);
+  end case;
+
+  const SecondRc: int32 := Native.sqlite3_step(StmtPtr);
+  discard ResetAndClear(StmtPtr);
+  if SecondRc = Native.SQLITE_DONE then
+    return Ok(Some(RowValue));
+  end if;
+
+  if SecondRc = Native.SQLITE_ROW then
+    return Error(Errors.StatementError('Query returned more than one row'));
+  end if;
+
+  return Error(Native.CaptureDbError(DbPtr, SecondRc));
+end function;
+
+function QueryEachPrepared(
+  DbPtr: cpointer of Native.DbHandle;
+  StmtPtr: cpointer of Native.StmtHandle;
+  Names: array of string;
+  Limits: Values.QueryLimits;
+  Callback: function(Item: Values.Row): boolean
+): result of (int64, Errors.SqliteError);
+begin
+  var Count: int64 := 0;
+  var TotalBytes: int64 := 0;
+
+  while true do
+    const Rc: int32 := Native.sqlite3_step(StmtPtr);
+    if Rc = Native.SQLITE_DONE then
+      discard ResetAndClear(StmtPtr);
+      return Ok(Count);
+    end if;
+
+    if Rc <> Native.SQLITE_ROW then
+      const Err: Errors.SqliteError := Native.CaptureDbError(DbPtr, Rc);
+      discard ResetAndClear(StmtPtr);
+      return Error(Err);
+    end if;
+
+    if Count >= Limits.MaxRows then
+      discard ResetAndClear(StmtPtr);
+      return Error(Errors.LimitError('Query result exceeds MaxRows'));
+    end if;
+
+    var Item: Values.Row := Values.NewRow([], []);
+    case ReadCurrentRow(StmtPtr, Names, Limits, var TotalBytes) of
+      when Ok(const Value: Values.Row):
+        Item := Value;
+      when Error(const Err: Errors.SqliteError):
+        discard ResetAndClear(StmtPtr);
+        return Error(Err);
+    end case;
+
+    Count := Count + 1;
+    if not Callback(Item) then
+      discard ResetAndClear(StmtPtr);
+      return Ok(Count);
+    end if;
+  end while;
+end function;
+
+function ExecSimpleSql(
+  DbPtr: cpointer of Native.DbHandle;
+  Sql: string
+): result of (Values.ExecResult, Errors.SqliteError);
+begin
+  const StmtPtr: cpointer of Native.StmtHandle := try Native.PrepareOne(DbPtr, Sql);
+  const Outcome: result of (Values.ExecResult, Errors.SqliteError) := ExecPrepared(DbPtr, StmtPtr);
+  discard Native.sqlite3_finalize(StmtPtr);
+  return Outcome;
+end function;
+
+function BeginSql(Mode: TransactionMode): string;
+begin
+  return case Mode of
+    when TransactionMode.Deferred: 'BEGIN DEFERRED';
+    when TransactionMode.Immediate: 'BEGIN IMMEDIATE';
+    when TransactionMode.Exclusive: 'BEGIN EXCLUSIVE';
+  end case;
+end function;
+
+function JournalSql(Mode: JournalMode): option of string;
+begin
+  return case Mode of
+    when JournalMode.Default: None;
+    when JournalMode.Wal: Some('PRAGMA journal_mode = WAL');
+    when JournalMode.Delete: Some('PRAGMA journal_mode = DELETE');
+    when JournalMode.Memory: Some('PRAGMA journal_mode = MEMORY');
+  end case;
+end function;
+
+function OpenFlags(Mode: OpenMode): int32;
+begin
+  return case Mode of
+    when OpenMode.Memory: Native.SQLITE_OPEN_READWRITE or Native.SQLITE_OPEN_CREATE
+      or Native.SQLITE_OPEN_MEMORY or Native.SQLITE_OPEN_FULLMUTEX;
+    when OpenMode.ReadOnly: Native.SQLITE_OPEN_READONLY or Native.SQLITE_OPEN_FULLMUTEX;
+    when OpenMode.ReadWrite: Native.SQLITE_OPEN_READWRITE or Native.SQLITE_OPEN_FULLMUTEX;
+    when OpenMode.CreateOrOpen: Native.SQLITE_OPEN_READWRITE or Native.SQLITE_OPEN_CREATE
+      or Native.SQLITE_OPEN_FULLMUTEX;
+  end case;
+end function;
+
+#endif
+// Scoped prepared statement resource bound to its parent `Connection`.
+// Bind with `using const` inside the lifetime of the parent `Connection`.
+public type Statement = record
+  DbBits: uint64;
+  StmtBits: Atomics.U64;
+  Closed: Atomics.U64;
+  ActiveOp: Atomics.I64;
+  OpHeld: Atomics.U64;
+  Names: array of string;
+  ParamCount: int64;
+  Limits: Values.QueryLimits;
+
+  // Return the number of bind parameters in this statement.
+  public function ParameterCount(Self: Statement): int64;
+  begin
+    return Self.ParamCount;
+  end function;
+
+  // Return the number of result columns in this statement.
+  public function ColumnCount(Self: Statement): int64;
+  begin
+    return Self.Names.Length();
+  end function;
+
+  // Return the copied result column names in 0-based column order.
+  public function ColumnNames(Self: Statement): array of string;
+  begin
+    return Self.Names;
+  end function;
+
+  // Reset this statement back to its initial execution state.
+  public function Reset(Self: Statement): result of (boolean, Errors.SqliteError);
+  begin
+#if (target.os = 'windows') or (target.os = 'linux')
+    const DbPtr: cpointer of Native.DbHandle := try RequireDb(Self.Closed, Self.DbBits);
+    const StmtPtr: cpointer of Native.StmtHandle := try RequireStmt(Self.StmtBits);
+    const Rc: int32 := Native.sqlite3_reset(StmtPtr);
+    if Rc <> Native.SQLITE_OK then
+      return Error(Native.CaptureDbError(DbPtr, Rc));
+    end if;
+
+    return Ok(true);
+#else
+    discard Self;
+    return Error(Errors.SqliteError.LibraryUnavailable);
+#endif
+  end function;
+
+  // Reset this statement and clear all bound parameters to SQL NULL.
+  public function ClearBindings(Self: Statement): result of (boolean, Errors.SqliteError);
+  begin
+#if (target.os = 'windows') or (target.os = 'linux')
+    const DbPtr: cpointer of Native.DbHandle := try RequireDb(Self.Closed, Self.DbBits);
+    const StmtPtr: cpointer of Native.StmtHandle := try RequireStmt(Self.StmtBits);
+    const Rc: int32 := ResetAndClear(StmtPtr);
+    if Rc <> Native.SQLITE_OK then
+      return Error(Native.CaptureDbError(DbPtr, Rc));
+    end if;
+
+    return Ok(true);
+#else
+    discard Self;
+    return Error(Errors.SqliteError.LibraryUnavailable);
+#endif
+  end function;
+
+  // Execute this statement with positional parameters and return DML metadata.
+  public function Execute(
+    Self: Statement;
+    Params: array of Values.Value
+  ): result of (Values.ExecResult, Errors.SqliteError);
+  begin
+#if (target.os = 'windows') or (target.os = 'linux')
+    const DbPtr: cpointer of Native.DbHandle := try RequireDb(Self.Closed, Self.DbBits);
+    const StmtPtr: cpointer of Native.StmtHandle := try RequireStmt(Self.StmtBits);
+    discard try BindPositionalInternal(DbPtr, StmtPtr, Params);
+    return ExecPrepared(DbPtr, StmtPtr);
+#else
+    discard Self;
+    discard Params;
+    return Error(Errors.SqliteError.LibraryUnavailable);
+#endif
+  end function;
+
+  // Execute this statement with named parameters and return DML metadata.
+  public function ExecuteNamed(
+    Self: Statement;
+    Params: array of Values.NamedParam
+  ): result of (Values.ExecResult, Errors.SqliteError);
+  begin
+#if (target.os = 'windows') or (target.os = 'linux')
+    const DbPtr: cpointer of Native.DbHandle := try RequireDb(Self.Closed, Self.DbBits);
+    const StmtPtr: cpointer of Native.StmtHandle := try RequireStmt(Self.StmtBits);
+    discard try BindNamedInternal(DbPtr, StmtPtr, Params);
+    return ExecPrepared(DbPtr, StmtPtr);
+#else
+    discard Self;
+    discard Params;
+    return Error(Errors.SqliteError.LibraryUnavailable);
+#endif
+  end function;
+
+  // Execute this statement with positional parameters and collect all rows within `Limits`.
+  public function QueryAll(
+    Self: Statement;
+    Params: array of Values.Value
+  ): result of (Values.RowSet, Errors.SqliteError);
+  begin
+#if (target.os = 'windows') or (target.os = 'linux')
+    const DbPtr: cpointer of Native.DbHandle := try RequireDb(Self.Closed, Self.DbBits);
+    const StmtPtr: cpointer of Native.StmtHandle := try RequireStmt(Self.StmtBits);
+    discard try BindPositionalInternal(DbPtr, StmtPtr, Params);
+    return QueryAllPrepared(DbPtr, StmtPtr, Self.Names, Self.Limits);
+#else
+    discard Self;
+    discard Params;
+    return Error(Errors.SqliteError.LibraryUnavailable);
+#endif
+  end function;
+
+  // Execute this statement with named parameters and collect all rows within `Limits`.
+  public function QueryAllNamed(
+    Self: Statement;
+    Params: array of Values.NamedParam
+  ): result of (Values.RowSet, Errors.SqliteError);
+  begin
+#if (target.os = 'windows') or (target.os = 'linux')
+    const DbPtr: cpointer of Native.DbHandle := try RequireDb(Self.Closed, Self.DbBits);
+    const StmtPtr: cpointer of Native.StmtHandle := try RequireStmt(Self.StmtBits);
+    discard try BindNamedInternal(DbPtr, StmtPtr, Params);
+    return QueryAllPrepared(DbPtr, StmtPtr, Self.Names, Self.Limits);
+#else
+    discard Self;
+    discard Params;
+    return Error(Errors.SqliteError.LibraryUnavailable);
+#endif
+  end function;
+
+  // Execute this statement with positional parameters and require at most one row.
+  public function QueryOne(
+    Self: Statement;
+    Params: array of Values.Value
+  ): result of (option of Values.Row, Errors.SqliteError);
+  begin
+#if (target.os = 'windows') or (target.os = 'linux')
+    const DbPtr: cpointer of Native.DbHandle := try RequireDb(Self.Closed, Self.DbBits);
+    const StmtPtr: cpointer of Native.StmtHandle := try RequireStmt(Self.StmtBits);
+    discard try BindPositionalInternal(DbPtr, StmtPtr, Params);
+    return QueryOnePrepared(DbPtr, StmtPtr, Self.Names, Self.Limits);
+#else
+    discard Self;
+    discard Params;
+    return Error(Errors.SqliteError.LibraryUnavailable);
+#endif
+  end function;
+
+  // Execute this statement with named parameters and require at most one row.
+  public function QueryOneNamed(
+    Self: Statement;
+    Params: array of Values.NamedParam
+  ): result of (option of Values.Row, Errors.SqliteError);
+  begin
+#if (target.os = 'windows') or (target.os = 'linux')
+    const DbPtr: cpointer of Native.DbHandle := try RequireDb(Self.Closed, Self.DbBits);
+    const StmtPtr: cpointer of Native.StmtHandle := try RequireStmt(Self.StmtBits);
+    discard try BindNamedInternal(DbPtr, StmtPtr, Params);
+    return QueryOnePrepared(DbPtr, StmtPtr, Self.Names, Self.Limits);
+#else
+    discard Self;
+    discard Params;
+    return Error(Errors.SqliteError.LibraryUnavailable);
+#endif
+  end function;
+
+  // Stream rows with positional parameters to `Callback`. Stops early when `Callback` returns false.
+  public function QueryEach(
+    Self: Statement;
+    Params: array of Values.Value;
+    Callback: function(Item: Values.Row): boolean
+  ): result of (int64, Errors.SqliteError);
+  begin
+#if (target.os = 'windows') or (target.os = 'linux')
+    const DbPtr: cpointer of Native.DbHandle := try RequireDb(Self.Closed, Self.DbBits);
+    const StmtPtr: cpointer of Native.StmtHandle := try RequireStmt(Self.StmtBits);
+    discard try BindPositionalInternal(DbPtr, StmtPtr, Params);
+    return QueryEachPrepared(DbPtr, StmtPtr, Self.Names, Self.Limits, Callback);
+#else
+    discard Self;
+    discard Params;
+    discard Callback;
+    return Error(Errors.SqliteError.LibraryUnavailable);
+#endif
+  end function;
+
+  // Stream rows with named parameters to `Callback`. Stops early when `Callback` returns false.
+  public function QueryEachNamed(
+    Self: Statement;
+    Params: array of Values.NamedParam;
+    Callback: function(Item: Values.Row): boolean
+  ): result of (int64, Errors.SqliteError);
+  begin
+#if (target.os = 'windows') or (target.os = 'linux')
+    const DbPtr: cpointer of Native.DbHandle := try RequireDb(Self.Closed, Self.DbBits);
+    const StmtPtr: cpointer of Native.StmtHandle := try RequireStmt(Self.StmtBits);
+    discard try BindNamedInternal(DbPtr, StmtPtr, Params);
+    return QueryEachPrepared(DbPtr, StmtPtr, Self.Names, Self.Limits, Callback);
+#else
+    discard Self;
+    discard Params;
+    discard Callback;
+    return Error(Errors.SqliteError.LibraryUnavailable);
+#endif
+  end function;
+
+  // Finalize the underlying SQLite statement and release the active operation guard.
+  release procedure Finalize(Self: Statement);
+  begin
+    const Bits: uint64 := Atomics.ExchangeU64(Self.StmtBits, 0);
+    case Native.BitsToStmt(Bits) of
+      when Some(const StmtPtr: cpointer of Native.StmtHandle):
+#if (target.os = 'windows') or (target.os = 'linux')
+        discard Native.sqlite3_finalize(StmtPtr);
+#else
+        discard StmtPtr;
+#endif
+      when None:
+        null;
+    end case;
+
+    if Atomics.ExchangeU64(Self.OpHeld, 0) <> 0 then
+      Atomics.StoreI64(Self.ActiveOp, 0);
+    end if;
+  end procedure;
+end record;
+
+// Scoped transaction guard bound to its parent `Connection`.
+// Automatically rolls back on scope exit if neither `Commit` nor `Rollback` succeeded.
+public type Transaction = record
+  DbBits: uint64;
+  Closed: Atomics.U64;
+  ActiveOp: Atomics.I64;
+  ActiveTx: Atomics.U64;
+  Finished: Atomics.U64;
+
+  // Return true when `Commit` or `Rollback` has already completed for this transaction.
+  public function IsFinished(Self: Transaction): boolean;
+  begin
+    return Atomics.LoadU64(Self.Finished) <> 0;
+  end function;
+
+  // Commit the active transaction. Returns `CommitOutcomeUnknown` on ambiguous commit failures.
+  public function Commit(Self: Transaction): result of (boolean, Errors.SqliteError);
+  begin
+#if (target.os = 'windows') or (target.os = 'linux')
+    if Atomics.ExchangeU64(Self.Finished, 1) <> 0 then
+      return Error(Errors.MisuseError('Transaction is already finished'));
+    end if;
+
+    const MaybeDb: result of (cpointer of Native.DbHandle, Errors.SqliteError) := RequireDb(
+      Self.Closed,
+      Self.DbBits
+    );
+    case MaybeDb of
+      when Ok(const DbPtr: cpointer of Native.DbHandle):
+        if Atomics.CompareExchangeI64(Self.ActiveOp, 0, 1) <> 0 then
+          Atomics.StoreU64(Self.Finished, 0);
+          return Error(Errors.MisuseError('Another operation is active on this connection'));
+        end if;
+
+        using const Guard: OpGuard := OpGuard(
+          ActiveOp := Self.ActiveOp,
+          Released := Atomics.NewU64(0)
+        );
+        const CommitRes: result of (Values.ExecResult, Errors.SqliteError) := ExecSimpleSql(
+          DbPtr,
+          'COMMIT'
+        );
+        Atomics.StoreU64(Self.ActiveTx, 0);
+        case CommitRes of
+          when Ok(_):
+            return Ok(true);
+          when Error(const Err: Errors.SqliteError):
+            case Err of
+              when Errors.SqliteError.Failed(_, const Primary: int32, const Extended: int32, const Message: string):
+                if Errors.IsAmbiguousCommitCode(Primary) then
+                  return Error(
+                    Errors.SqliteError.CommitOutcomeUnknown(Primary, Extended, Message)
+                  );
+                end if;
+
+                return Error(Err);
+              when Errors.SqliteError.LibraryUnavailable, Errors.SqliteError.CommitOutcomeUnknown(_, _, _):
+                return Error(Err);
+            end case;
+        end case;
+      when Error(const Err: Errors.SqliteError):
+        Atomics.StoreU64(Self.ActiveTx, 0);
+        return Error(Err);
+    end case;
+#else
+    discard Self;
+    return Error(Errors.SqliteError.LibraryUnavailable);
+#endif
+  end function;
+
+  // Roll back the active transaction if SQLite is still inside a transaction.
+  public function Rollback(Self: Transaction): result of (boolean, Errors.SqliteError);
+  begin
+#if (target.os = 'windows') or (target.os = 'linux')
+    if Atomics.ExchangeU64(Self.Finished, 1) <> 0 then
+      return Error(Errors.MisuseError('Transaction is already finished'));
+    end if;
+
+    const MaybeDb: result of (cpointer of Native.DbHandle, Errors.SqliteError) := RequireDb(
+      Self.Closed,
+      Self.DbBits
+    );
+    case MaybeDb of
+      when Ok(const DbPtr: cpointer of Native.DbHandle):
+        if Atomics.CompareExchangeI64(Self.ActiveOp, 0, 1) <> 0 then
+          Atomics.StoreU64(Self.Finished, 0);
+          return Error(Errors.MisuseError('Another operation is active on this connection'));
+        end if;
+
+        using const Guard: OpGuard := OpGuard(
+          ActiveOp := Self.ActiveOp,
+          Released := Atomics.NewU64(0)
+        );
+        var Outcome: result of (boolean, Errors.SqliteError) := Ok(true);
+        if Native.sqlite3_get_autocommit(DbPtr) = 0 then
+          case ExecSimpleSql(DbPtr, 'ROLLBACK') of
+            when Ok(_):
+              Outcome := Ok(true);
+            when Error(const Err: Errors.SqliteError):
+              Outcome := Error(Err);
+          end case;
+        end if;
+
+        Atomics.StoreU64(Self.ActiveTx, 0);
+        return Outcome;
+      when Error(const Err: Errors.SqliteError):
+        Atomics.StoreU64(Self.ActiveTx, 0);
+        return Error(Err);
+    end case;
+#else
+    discard Self;
+    return Error(Errors.SqliteError.LibraryUnavailable);
+#endif
+  end function;
+
+  // Automatically roll back an unfinished transaction on scope exit.
+  release procedure Cleanup(Self: Transaction);
+  begin
+    if Atomics.ExchangeU64(Self.Finished, 1) = 0 then
+#if (target.os = 'windows') or (target.os = 'linux')
+      if Atomics.LoadU64(Self.Closed) = 0 then
+        case Native.BitsToDb(Self.DbBits) of
+          when Some(const DbPtr: cpointer of Native.DbHandle):
+            if Native.sqlite3_get_autocommit(DbPtr) = 0 then
+              discard ExecSimpleSql(DbPtr, 'ROLLBACK');
+            end if;
+          when None:
+            null;
+        end case;
+      end if;
+#endif
+      Atomics.StoreU64(Self.ActiveTx, 0);
+    end if;
+  end procedure;
+end record;
+
+// Owned SQLite database connection resource. Bind with `using const`.
+// Overlapping operations on the same connection return `ErrorKind.Misuse`.
+public type Connection = record
+  DbBits: uint64;
+  InterruptRef: InterruptHandle;
+  Closed: Atomics.U64;
+  ActiveOp: Atomics.I64;
+  ActiveTx: Atomics.U64;
+  Limits: Values.QueryLimits;
+  TxMode: TransactionMode;
+
+  // Return true when this connection has been closed.
+  public function IsClosed(Self: Connection): boolean;
+  begin
+    return Atomics.LoadU64(Self.Closed) <> 0;
+  end function;
+
+  // Return true when this connection is open and inside an explicit SQLite transaction.
+  public function InTransaction(Self: Connection): boolean;
+  begin
+#if (target.os = 'windows') or (target.os = 'linux')
+    if Atomics.LoadU64(Self.Closed) <> 0 then
+      return false;
+    end if;
+
+    case Native.BitsToDb(Self.DbBits) of
+      when Some(const DbPtr: cpointer of Native.DbHandle):
+        return Native.sqlite3_get_autocommit(DbPtr) = 0;
+      when None:
+        return false;
+    end case;
+#else
+    discard Self;
+    return false;
+#endif
+  end function;
+
+  // Return a thread-safe handle that can interrupt active operations on this connection.
+  public function GetInterruptHandle(Self: Connection): InterruptHandle;
+  begin
+    return Self.InterruptRef;
+  end function;
+
+  // Update the busy timeout in milliseconds on this connection.
+  public function SetBusyTimeoutMs(
+    Self: Connection;
+    TimeoutMs: int32
+  ): result of (boolean, Errors.SqliteError);
+  begin
+#if (target.os = 'windows') or (target.os = 'linux')
+    if TimeoutMs < 0 then
+      return Error(Errors.MisuseError('BusyTimeoutMs must be non-negative'));
+    end if;
+
+    const DbPtr: cpointer of Native.DbHandle := try RequireDb(Self.Closed, Self.DbBits);
+    const Rc: int32 := Native.sqlite3_busy_timeout(DbPtr, TimeoutMs);
+    if Rc <> Native.SQLITE_OK then
+      return Error(Native.CaptureDbError(DbPtr, Rc));
+    end if;
+
+    return Ok(true);
+#else
+    discard Self;
+    discard TimeoutMs;
+    return Error(Errors.SqliteError.LibraryUnavailable);
+#endif
+  end function;
+
+  // Execute one SQL statement with positional parameters and return DML metadata.
+  public function Execute(
+    Self: Connection;
+    Sql: string;
+    Params: array of Values.Value
+  ): result of (Values.ExecResult, Errors.SqliteError);
+  begin
+#if (target.os = 'windows') or (target.os = 'linux')
+    const DbPtr: cpointer of Native.DbHandle := try RequireDb(Self.Closed, Self.DbBits);
+    using const Guard: OpGuard := try AcquireOp(Self.ActiveOp);
+    const StmtPtr: cpointer of Native.StmtHandle := try Native.PrepareOne(DbPtr, Sql);
+    case BindPositionalInternal(DbPtr, StmtPtr, Params) of
+      when Ok(_):
+        null;
+      when Error(const Err: Errors.SqliteError):
+        discard Native.sqlite3_finalize(StmtPtr);
+        return Error(Err);
+    end case;
+
+    const Outcome: result of (Values.ExecResult, Errors.SqliteError) := ExecPrepared(
+      DbPtr,
+      StmtPtr
+    );
+    discard Native.sqlite3_finalize(StmtPtr);
+    return Outcome;
+#else
+    discard Self;
+    discard Sql;
+    discard Params;
+    return Error(Errors.SqliteError.LibraryUnavailable);
+#endif
+  end function;
+
+  // Execute one SQL statement with named parameters and return DML metadata.
+  public function ExecuteNamed(
+    Self: Connection;
+    Sql: string;
+    Params: array of Values.NamedParam
+  ): result of (Values.ExecResult, Errors.SqliteError);
+  begin
+#if (target.os = 'windows') or (target.os = 'linux')
+    const DbPtr: cpointer of Native.DbHandle := try RequireDb(Self.Closed, Self.DbBits);
+    using const Guard: OpGuard := try AcquireOp(Self.ActiveOp);
+    const StmtPtr: cpointer of Native.StmtHandle := try Native.PrepareOne(DbPtr, Sql);
+    case BindNamedInternal(DbPtr, StmtPtr, Params) of
+      when Ok(_):
+        null;
+      when Error(const Err: Errors.SqliteError):
+        discard Native.sqlite3_finalize(StmtPtr);
+        return Error(Err);
+    end case;
+
+    const Outcome: result of (Values.ExecResult, Errors.SqliteError) := ExecPrepared(
+      DbPtr,
+      StmtPtr
+    );
+    discard Native.sqlite3_finalize(StmtPtr);
+    return Outcome;
+#else
+    discard Self;
+    discard Sql;
+    discard Params;
+    return Error(Errors.SqliteError.LibraryUnavailable);
+#endif
+  end function;
+
+  // Execute one SQL query with positional parameters and collect all rows within `DefaultLimits`.
+  public function QueryAll(
+    Self: Connection;
+    Sql: string;
+    Params: array of Values.Value
+  ): result of (Values.RowSet, Errors.SqliteError);
+  begin
+#if (target.os = 'windows') or (target.os = 'linux')
+    const DbPtr: cpointer of Native.DbHandle := try RequireDb(Self.Closed, Self.DbBits);
+    using const Guard: OpGuard := try AcquireOp(Self.ActiveOp);
+    const StmtPtr: cpointer of Native.StmtHandle := try Native.PrepareOne(DbPtr, Sql);
+    const Names: array of string := ReadColumnNames(StmtPtr);
+    case BindPositionalInternal(DbPtr, StmtPtr, Params) of
+      when Ok(_):
+        null;
+      when Error(const Err: Errors.SqliteError):
+        discard Native.sqlite3_finalize(StmtPtr);
+        return Error(Err);
+    end case;
+
+    const Outcome: result of (Values.RowSet, Errors.SqliteError) := QueryAllPrepared(
+      DbPtr,
+      StmtPtr,
+      Names,
+      Self.Limits
+    );
+    discard Native.sqlite3_finalize(StmtPtr);
+    return Outcome;
+#else
+    discard Self;
+    discard Sql;
+    discard Params;
+    return Error(Errors.SqliteError.LibraryUnavailable);
+#endif
+  end function;
+
+  // Execute one SQL query with named parameters and collect all rows within `DefaultLimits`.
+  public function QueryAllNamed(
+    Self: Connection;
+    Sql: string;
+    Params: array of Values.NamedParam
+  ): result of (Values.RowSet, Errors.SqliteError);
+  begin
+#if (target.os = 'windows') or (target.os = 'linux')
+    const DbPtr: cpointer of Native.DbHandle := try RequireDb(Self.Closed, Self.DbBits);
+    using const Guard: OpGuard := try AcquireOp(Self.ActiveOp);
+    const StmtPtr: cpointer of Native.StmtHandle := try Native.PrepareOne(DbPtr, Sql);
+    const Names: array of string := ReadColumnNames(StmtPtr);
+    case BindNamedInternal(DbPtr, StmtPtr, Params) of
+      when Ok(_):
+        null;
+      when Error(const Err: Errors.SqliteError):
+        discard Native.sqlite3_finalize(StmtPtr);
+        return Error(Err);
+    end case;
+
+    const Outcome: result of (Values.RowSet, Errors.SqliteError) := QueryAllPrepared(
+      DbPtr,
+      StmtPtr,
+      Names,
+      Self.Limits
+    );
+    discard Native.sqlite3_finalize(StmtPtr);
+    return Outcome;
+#else
+    discard Self;
+    discard Sql;
+    discard Params;
+    return Error(Errors.SqliteError.LibraryUnavailable);
+#endif
+  end function;
+
+  // Execute one SQL query with positional parameters and return at most one row.
+  public function QueryOne(
+    Self: Connection;
+    Sql: string;
+    Params: array of Values.Value
+  ): result of (option of Values.Row, Errors.SqliteError);
+  begin
+#if (target.os = 'windows') or (target.os = 'linux')
+    const DbPtr: cpointer of Native.DbHandle := try RequireDb(Self.Closed, Self.DbBits);
+    using const Guard: OpGuard := try AcquireOp(Self.ActiveOp);
+    const StmtPtr: cpointer of Native.StmtHandle := try Native.PrepareOne(DbPtr, Sql);
+    const Names: array of string := ReadColumnNames(StmtPtr);
+    case BindPositionalInternal(DbPtr, StmtPtr, Params) of
+      when Ok(_):
+        null;
+      when Error(const Err: Errors.SqliteError):
+        discard Native.sqlite3_finalize(StmtPtr);
+        return Error(Err);
+    end case;
+
+    const Outcome: result of (option of Values.Row, Errors.SqliteError) := QueryOnePrepared(
+      DbPtr,
+      StmtPtr,
+      Names,
+      Self.Limits
+    );
+    discard Native.sqlite3_finalize(StmtPtr);
+    return Outcome;
+#else
+    discard Self;
+    discard Sql;
+    discard Params;
+    return Error(Errors.SqliteError.LibraryUnavailable);
+#endif
+  end function;
+
+  // Execute one SQL query with named parameters and return at most one row.
+  public function QueryOneNamed(
+    Self: Connection;
+    Sql: string;
+    Params: array of Values.NamedParam
+  ): result of (option of Values.Row, Errors.SqliteError);
+  begin
+#if (target.os = 'windows') or (target.os = 'linux')
+    const DbPtr: cpointer of Native.DbHandle := try RequireDb(Self.Closed, Self.DbBits);
+    using const Guard: OpGuard := try AcquireOp(Self.ActiveOp);
+    const StmtPtr: cpointer of Native.StmtHandle := try Native.PrepareOne(DbPtr, Sql);
+    const Names: array of string := ReadColumnNames(StmtPtr);
+    case BindNamedInternal(DbPtr, StmtPtr, Params) of
+      when Ok(_):
+        null;
+      when Error(const Err: Errors.SqliteError):
+        discard Native.sqlite3_finalize(StmtPtr);
+        return Error(Err);
+    end case;
+
+    const Outcome: result of (option of Values.Row, Errors.SqliteError) := QueryOnePrepared(
+      DbPtr,
+      StmtPtr,
+      Names,
+      Self.Limits
+    );
+    discard Native.sqlite3_finalize(StmtPtr);
+    return Outcome;
+#else
+    discard Self;
+    discard Sql;
+    discard Params;
+    return Error(Errors.SqliteError.LibraryUnavailable);
+#endif
+  end function;
+
+  // Stream rows from one SQL query with positional parameters to `Callback`.
+  // Stops early when `Callback` returns false and returns the number of delivered rows.
+  public function QueryEach(
+    Self: Connection;
+    Sql: string;
+    Params: array of Values.Value;
+    Callback: function(Item: Values.Row): boolean
+  ): result of (int64, Errors.SqliteError);
+  begin
+#if (target.os = 'windows') or (target.os = 'linux')
+    const DbPtr: cpointer of Native.DbHandle := try RequireDb(Self.Closed, Self.DbBits);
+    using const Guard: OpGuard := try AcquireOp(Self.ActiveOp);
+    const StmtPtr: cpointer of Native.StmtHandle := try Native.PrepareOne(DbPtr, Sql);
+    const Names: array of string := ReadColumnNames(StmtPtr);
+    case BindPositionalInternal(DbPtr, StmtPtr, Params) of
+      when Ok(_):
+        null;
+      when Error(const Err: Errors.SqliteError):
+        discard Native.sqlite3_finalize(StmtPtr);
+        return Error(Err);
+    end case;
+
+    const Outcome: result of (int64, Errors.SqliteError) := QueryEachPrepared(
+      DbPtr,
+      StmtPtr,
+      Names,
+      Self.Limits,
+      Callback
+    );
+    discard Native.sqlite3_finalize(StmtPtr);
+    return Outcome;
+#else
+    discard Self;
+    discard Sql;
+    discard Params;
+    discard Callback;
+    return Error(Errors.SqliteError.LibraryUnavailable);
+#endif
+  end function;
+
+  // Stream rows from one SQL query with named parameters to `Callback`.
+  // Stops early when `Callback` returns false and returns the number of delivered rows.
+  public function QueryEachNamed(
+    Self: Connection;
+    Sql: string;
+    Params: array of Values.NamedParam;
+    Callback: function(Item: Values.Row): boolean
+  ): result of (int64, Errors.SqliteError);
+  begin
+#if (target.os = 'windows') or (target.os = 'linux')
+    const DbPtr: cpointer of Native.DbHandle := try RequireDb(Self.Closed, Self.DbBits);
+    using const Guard: OpGuard := try AcquireOp(Self.ActiveOp);
+    const StmtPtr: cpointer of Native.StmtHandle := try Native.PrepareOne(DbPtr, Sql);
+    const Names: array of string := ReadColumnNames(StmtPtr);
+    case BindNamedInternal(DbPtr, StmtPtr, Params) of
+      when Ok(_):
+        null;
+      when Error(const Err: Errors.SqliteError):
+        discard Native.sqlite3_finalize(StmtPtr);
+        return Error(Err);
+    end case;
+
+    const Outcome: result of (int64, Errors.SqliteError) := QueryEachPrepared(
+      DbPtr,
+      StmtPtr,
+      Names,
+      Self.Limits,
+      Callback
+    );
+    discard Native.sqlite3_finalize(StmtPtr);
+    return Outcome;
+#else
+    discard Self;
+    discard Sql;
+    discard Params;
+    discard Callback;
+    return Error(Errors.SqliteError.LibraryUnavailable);
+#endif
+  end function;
+
+  // Close the SQLite connection after waiting for any in-flight `Interrupt` call to exit.
+  release procedure Close(Self: Connection);
+  begin
+    if Atomics.ExchangeU64(Self.Closed, 1) <> 0 then
+      return;
+    end if;
+
+    Atomics.StoreU64(Self.InterruptRef.Closing, 1);
+    Atomics.Fence();
+    while Atomics.LoadU64(Self.InterruptRef.InFlight) <> 0 do
+      Atomics.Pause();
+    end while;
+
+    const Bits: uint64 := Atomics.ExchangeU64(Self.InterruptRef.DbBits, 0);
+    case Native.BitsToDb(Bits) of
+      when Some(const DbPtr: cpointer of Native.DbHandle):
+#if (target.os = 'windows') or (target.os = 'linux')
+        discard Native.sqlite3_close_v2(DbPtr);
+#else
+        discard DbPtr;
+#endif
+      when None:
+        null;
+    end case;
+  end procedure;
+end record;
+
+// Open a SQLite connection with explicit mode and options.
+public function OpenWithOptions(
+  Path: string;
+  Mode: OpenMode;
+  Options: OpenOptions
+): result of (Connection, Errors.SqliteError);
+begin
+#if (target.os = 'windows') or (target.os = 'linux')
+  discard try Values.ValidateLimits(Options.DefaultLimits);
+  if Options.BusyTimeoutMs < 0 then
+    return Error(Errors.MisuseError('BusyTimeoutMs must be non-negative'));
+  end if;
+
+  if not Native.IsAvailable() then
+    return Error(Errors.SqliteError.LibraryUnavailable);
+  end if;
+
+  if #0 in Path then
+    return Error(Errors.MisuseError('Database path contains a NUL byte'));
+  end if;
+
+  var TargetPath: string := ':memory:';
+  case Mode of
+    when OpenMode.Memory:
+      TargetPath := ':memory:';
+    when OpenMode.ReadOnly, OpenMode.ReadWrite, OpenMode.CreateOrOpen:
+      if Path = '' then
+        return Error(Errors.MisuseError('Database path must not be empty'));
+      end if;
+
+      TargetPath := Path;
+  end case;
+
+  using const OutDb: C.Block of option of cpointer of Native.DbHandle := C.Allocate(1);
+  const OpenRc: int32 := Native.sqlite3_open_v2(TargetPath, OutDb.Address(), OpenFlags(Mode), None);
+  const MaybeDb: option of cpointer of Native.DbHandle := OutDb.Load(0);
+  if OpenRc <> Native.SQLITE_OK then
+    case MaybeDb of
+      when Some(const PartialDb: cpointer of Native.DbHandle):
+        const Captured: Errors.SqliteError := Native.CaptureDbError(PartialDb, OpenRc);
+        discard Native.sqlite3_close_v2(PartialDb);
+        return Error(Captured);
+      when None:
+        return Error(Errors.FromCode(OpenRc, OpenRc, 'Failed to open SQLite database'));
+    end case;
+  end if;
+
+  var DbPtrOpt: option of cpointer of Native.DbHandle := MaybeDb;
+  case DbPtrOpt of
+    when Some(const DbPtr: cpointer of Native.DbHandle):
+      discard Native.sqlite3_extended_result_codes(DbPtr, 1);
+      discard Native.sqlite3_busy_timeout(DbPtr, Options.BusyTimeoutMs);
+
+      const ForeignKeySql: string := if Options.ForeignKeys then
+        'PRAGMA foreign_keys = ON'
+      else
+        'PRAGMA foreign_keys = OFF'
+      end if;
+      case ExecSimpleSql(DbPtr, ForeignKeySql) of
+        when Ok(_):
+          null;
+        when Error(const Err: Errors.SqliteError):
+          discard Native.sqlite3_close_v2(DbPtr);
+          return Error(Err);
+      end case;
+
+      if Mode <> OpenMode.ReadOnly then
+        case JournalSql(Options.Journal) of
+          when Some(const PragmaSql: string):
+            case ExecSimpleSql(DbPtr, PragmaSql) of
+              when Ok(_):
+                null;
+              when Error(const Err: Errors.SqliteError):
+                discard Native.sqlite3_close_v2(DbPtr);
+                return Error(Err);
+            end case;
+          when None:
+            null;
+        end case;
+      end if;
+
+      const Bits: uint64 := Native.DbToBits(Some(DbPtr));
+      return Ok(
+        Connection(
+          DbBits := Bits,
+          InterruptRef := InterruptHandle(
+            DbBits := Atomics.NewU64(Bits),
+            Closing := Atomics.NewU64(0),
+            InFlight := Atomics.NewU64(0)
+          ),
+          Closed := Atomics.NewU64(0),
+          ActiveOp := Atomics.NewI64(0),
+          ActiveTx := Atomics.NewU64(0),
+          Limits := Options.DefaultLimits,
+          TxMode := Options.DefaultTransactionMode
+        )
+      );
+    when None:
+      return Error(Errors.FromCode(OpenRc, OpenRc, 'SQLite returned a null connection handle'));
+  end case;
+#else
+  discard Path;
+  discard Mode;
+  discard Options;
+  return Error(Errors.SqliteError.LibraryUnavailable);
+#endif
+end function;
+
+// Open a SQLite connection using default `OpenOptions`.
+public function Open(Path: string; Mode: OpenMode): result of (Connection, Errors.SqliteError);
+begin
+  return OpenWithOptions(Path, Mode, OpenOptions());
+end function;
+
+// Open a private in-memory SQLite connection using default `OpenOptions`.
+public function OpenMemory(): result of (Connection, Errors.SqliteError);
+begin
+  return OpenWithOptions(':memory:', OpenMode.Memory, OpenOptions());
+end function;
+
+// Prepare one reusable statement bound to `Conn`.
+// Bind the result with `using const` inside the lifetime of `Conn`.
+public function Prepare(Conn: Connection; Sql: string): result of (Statement, Errors.SqliteError);
+begin
+#if (target.os = 'windows') or (target.os = 'linux')
+  const DbPtr: cpointer of Native.DbHandle := try RequireDb(Conn.Closed, Conn.DbBits);
+  if Atomics.CompareExchangeI64(Conn.ActiveOp, 0, 1) <> 0 then
+    return Error(Errors.MisuseError('Another operation is active on this connection'));
+  end if;
+
+  case Native.PrepareOne(DbPtr, Sql) of
+    when Ok(const StmtPtr: cpointer of Native.StmtHandle):
+      return Ok(
+        Statement(
+          DbBits := Conn.DbBits,
+          StmtBits := Atomics.NewU64(Native.StmtToBits(Some(StmtPtr))),
+          Closed := Conn.Closed,
+          ActiveOp := Conn.ActiveOp,
+          OpHeld := Atomics.NewU64(1),
+          Names := ReadColumnNames(StmtPtr),
+          ParamCount := cast Native.sqlite3_bind_parameter_count(StmtPtr) as int64,
+          Limits := Conn.Limits
+        )
+      );
+    when Error(const Err: Errors.SqliteError):
+      Atomics.StoreI64(Conn.ActiveOp, 0);
+      return Error(Err);
+  end case;
+#else
+  discard Conn;
+  discard Sql;
+  return Error(Errors.SqliteError.LibraryUnavailable);
+#endif
+end function;
+
+// Begin an explicit transaction with `Mode`.
+// Bind the result with `using const` inside the lifetime of `Conn`.
+public function BeginTransactionMode(
+  Conn: Connection;
+  Mode: TransactionMode
+): result of (Transaction, Errors.SqliteError);
+begin
+#if (target.os = 'windows') or (target.os = 'linux')
+  const DbPtr: cpointer of Native.DbHandle := try RequireDb(Conn.Closed, Conn.DbBits);
+  if Atomics.CompareExchangeU64(Conn.ActiveTx, 0, 1) <> 0 then
+    return Error(Errors.MisuseError('A transaction is already active on this connection'));
+  end if;
+
+  if Atomics.CompareExchangeI64(Conn.ActiveOp, 0, 1) <> 0 then
+    Atomics.StoreU64(Conn.ActiveTx, 0);
+    return Error(Errors.MisuseError('Another operation is active on this connection'));
+  end if;
+
+  using const Guard: OpGuard := OpGuard(ActiveOp := Conn.ActiveOp, Released := Atomics.NewU64(0));
+  if Native.sqlite3_get_autocommit(DbPtr) = 0 then
+    Atomics.StoreU64(Conn.ActiveTx, 0);
+    return Error(Errors.MisuseError('A SQLite transaction is already active on this connection'));
+  end if;
+
+  case ExecSimpleSql(DbPtr, BeginSql(Mode)) of
+    when Ok(_):
+      return Ok(
+        Transaction(
+          DbBits := Conn.DbBits,
+          Closed := Conn.Closed,
+          ActiveOp := Conn.ActiveOp,
+          ActiveTx := Conn.ActiveTx,
+          Finished := Atomics.NewU64(0)
+        )
+      );
+    when Error(const Err: Errors.SqliteError):
+      Atomics.StoreU64(Conn.ActiveTx, 0);
+      return Error(Err);
+  end case;
+#else
+  discard Conn;
+  discard Mode;
+  return Error(Errors.SqliteError.LibraryUnavailable);
+#endif
+end function;
+
+// Begin an explicit transaction using the connection's `DefaultTransactionMode`.
+public function BeginTransaction(Conn: Connection): result of (Transaction, Errors.SqliteError);
+begin
+  return BeginTransactionMode(Conn, Conn.TxMode);
+end function;
+
+// Prepare one statement, pass it to `Body`, and finalize it automatically on exit.
+public function WithStatement of T(
+  Conn: Connection;
+  Sql: string;
+  Body: function(Stmt: Statement): result of (T, Errors.SqliteError)
+): result of (T, Errors.SqliteError);
+begin
+  using const Stmt: Statement := try Prepare(Conn, Sql);
+  return Body(Stmt);
+end function;
+
+// Run `Body` inside a transaction with `Mode`.
+// Auto-commits on `Ok` if `Body` did not finish `Tx`, and auto-rolls back on `Error`.
+public function WithTransactionMode of T(
+  Conn: Connection;
+  Mode: TransactionMode;
+  Body: function(Tx: Transaction): result of (T, Errors.SqliteError)
+): result of (T, Errors.SqliteError);
+begin
+  using const Tx: Transaction := try BeginTransactionMode(Conn, Mode);
+  const BodyRes: result of (T, Errors.SqliteError) := Body(Tx);
+  case BodyRes of
+    when Ok(const Value: T):
+      if not Tx.IsFinished() then
+        discard try Tx.Commit();
+      end if;
+
+      return Ok(Value);
+    when Error(const Err: Errors.SqliteError):
+      return Error(Err);
+  end case;
+end function;
+
+// Run `Body` inside a transaction using the connection's `DefaultTransactionMode`.
+// Auto-commits on `Ok` if `Body` did not finish `Tx`, and auto-rolls back on `Error`.
+public function WithTransaction of T(
+  Conn: Connection;
+  Body: function(Tx: Transaction): result of (T, Errors.SqliteError)
+): result of (T, Errors.SqliteError);
+begin
+  return WithTransactionMode(Conn, Conn.TxMode, Body);
+end function;
+
+end unit;
+

@@ -1,0 +1,317 @@
+// [Documentation](../../../../../docs/pascal/std/db/sqlite.md)
+
+unit Std.Db.Sqlite.Values;
+
+uses Std.Db.Sqlite.Errors as Errors;
+
+const MinInt32Value: int64 := -2147483648;
+const MaxInt32Value: int64 := 2147483647;
+
+// Typed SQLite parameter or result cell value.
+public type Value = enum
+  // SQL NULL value.
+  Null;
+  // Boolean parameter value (stored as SQLite integer `0` or `1`).
+  Bool(Flag: boolean);
+  // 64-bit signed integer value.
+  Integer(Number: int64);
+  // Finite IEEE 754 binary64 floating-point value.
+  Real(Number: float64);
+  // Owned UTF-8 text value (distinct from `Null` and `Bytes`).
+  Text(Content: string);
+  // Owned byte array value (distinct from `Null` and `Text`).
+  Bytes(Data: array of uint8);
+end enum;
+
+// Named SQL parameter binding. Include the SQLite prefix (`:name`, `@name`, or `$name`).
+public type NamedParam = record
+  // Parameter name including its SQLite prefix.
+  public Name: string;
+  // Value to bind for the parameter.
+  public Item: Value;
+end record;
+
+// Logical column storage class for a fetched SQLite value.
+public type ColumnType = enum
+  // SQL NULL.
+  Null;
+  // 64-bit integer (including stored booleans).
+  Integer;
+  // Finite binary64 float.
+  Real;
+  // UTF-8 text.
+  Text;
+  // Raw byte blob.
+  Bytes;
+end enum;
+
+// Defensive bounds enforced when reading rows and column payloads.
+public type QueryLimits = record
+  // Maximum number of rows returned or streamed by one query.
+  public MaxRows: int64 := 100000;
+  // Maximum byte size of a single text or blob column value.
+  public MaxFieldBytes: int64 := 16777216;
+  // Maximum total byte size of all text and blob column values read by one query.
+  public MaxTotalBytes: int64 := 67108864;
+end record;
+
+// Metadata returned by executing a statement without collecting result rows.
+public type ExecResult = record
+  // Number of rows inserted, updated, or deleted by the most recent DML statement.
+  public Changes: int64;
+  // Rowid assigned by the most recent successful `INSERT` on the connection.
+  public LastInsertRowId: int64;
+end record;
+
+// Validate that all limits in `Limits` are non-negative.
+public function ValidateLimits(Limits: QueryLimits): result of (boolean, Errors.SqliteError);
+begin
+  if Limits.MaxRows < 0 then
+    return Error(Errors.MisuseError('MaxRows must be non-negative'));
+  end if;
+
+  if Limits.MaxFieldBytes < 0 then
+    return Error(Errors.MisuseError('MaxFieldBytes must be non-negative'));
+  end if;
+
+  if Limits.MaxTotalBytes < 0 then
+    return Error(Errors.MisuseError('MaxTotalBytes must be non-negative'));
+  end if;
+
+  return Ok(true);
+end function;
+
+// Owned snapshot of one SQLite result row containing no borrowed C pointers.
+public type Row = record
+  ColumnNames: array of string;
+  Cells: array of Value;
+
+  // Return the number of columns in `Self`.
+  public function ColumnCount(Self: Row): int64;
+  begin
+    return Self.Cells.Length();
+  end function;
+
+  // Return the column name at 0-based `Index`.
+  public function ColumnName(Self: Row; Index: int64): result of (string, Errors.SqliteError);
+  begin
+    if (Index < 0) or (Index >= Self.ColumnNames.Length()) then
+      return Error(Errors.LimitError('Column index out of range'));
+    end if;
+
+    return Ok(Self.ColumnNames[Index]);
+  end function;
+
+  // Return the unique 0-based index matching `Name`. Rejects missing and duplicate names.
+  public function ColumnIndex(Self: Row; Name: string): result of (int64, Errors.SqliteError);
+  begin
+    var Found: int64 := -1;
+    for I: int64 := 0 to Self.ColumnNames.Length() - 1 do
+      if Self.ColumnNames[I] = Name then
+        if Found >= 0 then
+          return Error(Errors.StatementError('Ambiguous duplicate column name'));
+        end if;
+
+        Found := I;
+      end if;
+    end for;
+
+    if Found < 0 then
+      return Error(Errors.StatementError('Column name not found'));
+    end if;
+
+    return Ok(Found);
+  end function;
+
+  // Return the raw `Value` at 0-based `Index`.
+  public function Get(Self: Row; Index: int64): result of (Value, Errors.SqliteError);
+  begin
+    if (Index < 0) or (Index >= Self.Cells.Length()) then
+      return Error(Errors.LimitError('Column index out of range'));
+    end if;
+
+    return Ok(Self.Cells[Index]);
+  end function;
+
+  // Return the raw `Value` for unique column `Name`.
+  public function GetByName(Self: Row; Name: string): result of (Value, Errors.SqliteError);
+  begin
+    const Index: int64 := try Self.ColumnIndex(Name);
+    return Self.Get(Index);
+  end function;
+
+  // Return the storage class of the value at 0-based `Index`.
+  public function ColumnTypeAt(Self: Row; Index: int64): result of (ColumnType, Errors.SqliteError);
+  begin
+    const Cell: Value := try Self.Get(Index);
+    return Ok(
+      case Cell of
+        when Value.Null: ColumnType.Null;
+        when Value.Bool(_): ColumnType.Integer;
+        when Value.Integer(_): ColumnType.Integer;
+        when Value.Real(_): ColumnType.Real;
+        when Value.Text(_): ColumnType.Text;
+        when Value.Bytes(_): ColumnType.Bytes;
+      end case
+    );
+  end function;
+
+  // Return true when the cell at 0-based `Index` is SQL NULL.
+  public function IsNull(Self: Row; Index: int64): result of (boolean, Errors.SqliteError);
+  begin
+    const Cell: Value := try Self.Get(Index);
+    return Ok(Cell is Value.Null);
+  end function;
+
+  // Return true when the unique named column is SQL NULL.
+  public function IsNullByName(Self: Row; Name: string): result of (boolean, Errors.SqliteError);
+  begin
+    const Index: int64 := try Self.ColumnIndex(Name);
+    return Self.IsNull(Index);
+  end function;
+
+  // Return the `int64` value at 0-based `Index`. Rejects non-integer cells.
+  public function GetInt64(Self: Row; Index: int64): result of (int64, Errors.SqliteError);
+  begin
+    const Cell: Value := try Self.Get(Index);
+    return case Cell of
+      when Value.Integer(const Number: int64): Ok(Number);
+      when Value.Null, Value.Bool(_), Value.Real(_), Value.Text(_), Value.Bytes(_): Error(
+        Errors.StatementError('Column value is not an integer')
+      );
+    end case;
+  end function;
+
+  // Return the `int64` value of unique named column `Name`. Rejects non-integer cells.
+  public function GetInt64ByName(Self: Row; Name: string): result of (int64, Errors.SqliteError);
+  begin
+    const Index: int64 := try Self.ColumnIndex(Name);
+    return Self.GetInt64(Index);
+  end function;
+
+  // Return the range-checked `int32` value at 0-based `Index`.
+  public function GetInt32(Self: Row; Index: int64): result of (int32, Errors.SqliteError);
+  begin
+    const Number: int64 := try Self.GetInt64(Index);
+    if (Number < MinInt32Value) or (Number > MaxInt32Value) then
+      return Error(Errors.LimitError('Column integer value is outside int32 range'));
+    end if;
+
+    return Ok(cast Number as int32);
+  end function;
+
+  // Return the range-checked `int32` value of unique named column `Name`.
+  public function GetInt32ByName(Self: Row; Name: string): result of (int32, Errors.SqliteError);
+  begin
+    const Index: int64 := try Self.ColumnIndex(Name);
+    return Self.GetInt32(Index);
+  end function;
+
+  // Return the boolean value at 0-based `Index`. Accepts `Bool` or integer `0` / `1` only.
+  public function GetBool(Self: Row; Index: int64): result of (boolean, Errors.SqliteError);
+  begin
+    const Cell: Value := try Self.Get(Index);
+    return case Cell of
+      when Value.Bool(const Flag: boolean): Ok(Flag);
+      when Value.Integer(const Number: int64): if Number = 0 then
+          Ok(false)
+        elsif Number = 1 then
+          Ok(true)
+        else
+          Error(Errors.StatementError('Column integer value is not a boolean (0 or 1)'))
+        end if;
+      when Value.Null, Value.Real(_), Value.Text(_), Value.Bytes(_): Error(
+        Errors.StatementError('Column value is not a boolean')
+      );
+    end case;
+  end function;
+
+  // Return the boolean value of unique named column `Name`. Accepts `Bool` or integer `0` / `1` only.
+  public function GetBoolByName(Self: Row; Name: string): result of (boolean, Errors.SqliteError);
+  begin
+    const Index: int64 := try Self.ColumnIndex(Name);
+    return Self.GetBool(Index);
+  end function;
+
+  // Return the `float64` value at 0-based `Index`. Accepts `Real` or `Integer`.
+  public function GetFloat64(Self: Row; Index: int64): result of (float64, Errors.SqliteError);
+  begin
+    const Cell: Value := try Self.Get(Index);
+    return case Cell of
+      when Value.Real(const Number: float64): Ok(Number);
+      when Value.Integer(const Number: int64): Ok(cast Number as float64);
+      when Value.Null, Value.Bool(_), Value.Text(_), Value.Bytes(_): Error(
+        Errors.StatementError('Column value is not a floating-point number')
+      );
+    end case;
+  end function;
+
+  // Return the `float64` value of unique named column `Name`. Accepts `Real` or `Integer`.
+  public function GetFloat64ByName(
+    Self: Row;
+    Name: string
+  ): result of (float64, Errors.SqliteError);
+  begin
+    const Index: int64 := try Self.ColumnIndex(Name);
+    return Self.GetFloat64(Index);
+  end function;
+
+  // Return the UTF-8 text value at 0-based `Index`. Rejects `Null`, numbers, and `Bytes`.
+  public function GetText(Self: Row; Index: int64): result of (string, Errors.SqliteError);
+  begin
+    const Cell: Value := try Self.Get(Index);
+    return case Cell of
+      when Value.Text(const Content: string): Ok(Content);
+      when Value.Null, Value.Bool(_), Value.Integer(_), Value.Real(_), Value.Bytes(_): Error(
+        Errors.StatementError('Column value is not text')
+      );
+    end case;
+  end function;
+
+  // Return the UTF-8 text value of unique named column `Name`. Rejects `Null`, numbers, and `Bytes`.
+  public function GetTextByName(Self: Row; Name: string): result of (string, Errors.SqliteError);
+  begin
+    const Index: int64 := try Self.ColumnIndex(Name);
+    return Self.GetText(Index);
+  end function;
+
+  // Return the raw byte array at 0-based `Index`. Rejects `Null`, numbers, and `Text`.
+  public function GetBytes(Self: Row; Index: int64): result of (array of uint8, Errors.SqliteError);
+  begin
+    const Cell: Value := try Self.Get(Index);
+    return case Cell of
+      when Value.Bytes(const Data: array of uint8): Ok(Data);
+      when Value.Null, Value.Bool(_), Value.Integer(_), Value.Real(_), Value.Text(_): Error(
+        Errors.StatementError('Column value is not bytes')
+      );
+    end case;
+  end function;
+
+  // Return the raw byte array of unique named column `Name`. Rejects `Null`, numbers, and `Text`.
+  public function GetBytesByName(
+    Self: Row;
+    Name: string
+  ): result of (array of uint8, Errors.SqliteError);
+  begin
+    const Index: int64 := try Self.ColumnIndex(Name);
+    return Self.GetBytes(Index);
+  end function;
+end record;
+
+// Construct an owned `Row` from copied column names and cell values.
+public function NewRow(ColumnNames: array of string; Cells: array of Value): Row;
+requires ColumnNames.Length() = Cells.Length();
+begin
+  return Row(ColumnNames := ColumnNames, Cells := Cells);
+end function;
+
+// Materialized set of owned SQLite rows and their column names.
+public type RowSet = record
+  // Result column names in 0-based column order.
+  public ColumnNames: array of string;
+  // Owned result rows in query order.
+  public Rows: array of Row;
+end record;
+
+end unit;
+

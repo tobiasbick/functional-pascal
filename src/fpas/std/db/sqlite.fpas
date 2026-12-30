@@ -1,0 +1,152 @@
+// [Documentation](../../../../docs/pascal/std/db/sqlite.md)
+
+unit Std.Db.Sqlite;
+
+uses Std.Db.Sqlite.Errors as Errors;
+uses Std.Db.Sqlite.Native as Native;
+uses Std.Db.Sqlite.Session as Session;
+uses Std.Db.Sqlite.Values as Values;
+
+// Broad failure category mapped from SQLite result codes.
+public type ErrorKind = Errors.ErrorKind;
+
+// Typed error returned by `Std.Db.Sqlite` operations.
+public type SqliteError = Errors.SqliteError;
+
+// Typed SQLite parameter or result cell value.
+public type Value = Values.Value;
+
+// Named SQL parameter binding (`:name`, `@name`, or `$name`).
+public type NamedParam = Values.NamedParam;
+
+// Logical column storage class for a fetched SQLite value.
+public type ColumnType = Values.ColumnType;
+
+// Defensive bounds enforced when reading rows and column payloads.
+public type QueryLimits = Values.QueryLimits;
+
+// Metadata returned by executing a statement without collecting result rows.
+public type ExecResult = Values.ExecResult;
+
+// Owned snapshot of one SQLite result row containing no borrowed C pointers.
+public type Row = Values.Row;
+
+// Materialized set of owned SQLite rows and their column names.
+public type RowSet = Values.RowSet;
+
+// File and access mode used when opening a SQLite database connection.
+public type OpenMode = Session.OpenMode;
+
+// SQLite transaction locking mode used for `BEGIN`.
+public type TransactionMode = Session.TransactionMode;
+
+// Optional SQLite journal mode applied on writable file connections.
+public type JournalMode = Session.JournalMode;
+
+// Configuration options applied when opening a SQLite connection.
+public type OpenOptions = Session.OpenOptions;
+
+// Thread-safe handle allowing another task or thread to interrupt an active SQLite call.
+public type InterruptHandle = Session.InterruptHandle;
+
+// Owned SQLite database connection resource.
+public type Connection = Session.Connection;
+
+// Scoped prepared statement resource bound to its parent `Connection`.
+public type Statement = Session.Statement;
+
+// Scoped transaction guard bound to its parent `Connection`.
+public type Transaction = Session.Transaction;
+
+// Return true when the host SQLite library and all required symbols are available.
+public function IsAvailable(): boolean;
+begin
+  return Native.IsAvailable();
+end function;
+
+// Return the host SQLite version string, or `None` if unavailable.
+public function LibraryVersion(): option of string;
+begin
+  return Native.VersionText();
+end function;
+
+// Return the numeric host SQLite version, or `None` if unavailable.
+public function LibraryVersionNumber(): option of int32;
+begin
+  return Native.VersionNumber();
+end function;
+
+// Open a SQLite connection using default `OpenOptions`.
+public function Open(Path: string; Mode: OpenMode): result of (Connection, SqliteError);
+begin
+  return Session.Open(Path, Mode);
+end function;
+
+// Open a private in-memory SQLite connection using default `OpenOptions`.
+public function OpenMemory(): result of (Connection, SqliteError);
+begin
+  return Session.OpenMemory();
+end function;
+
+// Open a SQLite connection with explicit mode and options.
+public function OpenWithOptions(
+  Path: string;
+  Mode: OpenMode;
+  Options: OpenOptions
+): result of (Connection, SqliteError);
+begin
+  return Session.OpenWithOptions(Path, Mode, Options);
+end function;
+
+// Prepare one reusable statement bound to `Conn`.
+public function Prepare(Conn: Connection; Sql: string): result of (Statement, SqliteError);
+begin
+  return Session.Prepare(Conn, Sql);
+end function;
+
+// Begin an explicit transaction using the connection's `DefaultTransactionMode`.
+public function BeginTransaction(Conn: Connection): result of (Transaction, SqliteError);
+begin
+  return Session.BeginTransaction(Conn);
+end function;
+
+// Begin an explicit transaction with explicit `Mode`.
+public function BeginTransactionMode(
+  Conn: Connection;
+  Mode: TransactionMode
+): result of (Transaction, SqliteError);
+begin
+  return Session.BeginTransactionMode(Conn, Mode);
+end function;
+
+// Prepare one statement, pass it to `Body`, and finalize it automatically on exit.
+public function WithStatement of T(
+  Conn: Connection;
+  Sql: string;
+  Body: function(Stmt: Statement): result of (T, SqliteError)
+): result of (T, SqliteError);
+begin
+  return Session.WithStatement(Conn, Sql, Body);
+end function;
+
+// Run `Body` inside a transaction using the connection's `DefaultTransactionMode`.
+public function WithTransaction of T(
+  Conn: Connection;
+  Body: function(Tx: Transaction): result of (T, SqliteError)
+): result of (T, SqliteError);
+begin
+  return Session.WithTransaction(Conn, Body);
+end function;
+
+// Run `Body` inside a transaction with explicit `Mode`.
+public function WithTransactionMode of T(
+  Conn: Connection;
+  Mode: TransactionMode;
+  Body: function(Tx: Transaction): result of (T, SqliteError)
+): result of (T, SqliteError);
+begin
+  return Session.WithTransactionMode(Conn, Mode, Body);
+end function;
+
+end unit;
+

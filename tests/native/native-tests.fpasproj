@@ -9,6 +9,7 @@
     "Tests.Fpas.Compiler.Conformance.Harness",
     "Tests.Native.Audio",
     "Tests.Native.Benchmarks",
+    "Tests.Native.Db",
     "Tests.Native.Debugger",
     "Tests.Native.Ffi",
     "Tests.Native.Fpasm",

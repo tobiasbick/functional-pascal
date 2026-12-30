@@ -71,6 +71,7 @@ Build and run the [standard library examples](../../../examples/std/README.md). 
 | [Std.Crypto.Hash](crypto/hash.md) | Compute SHA-256 of bytes or a file |
 | [Std.Crypto.Hmac](crypto/hmac.md) | Authenticate bytes with HMAC-SHA-256 |
 | [Std.Crypto.Random](crypto/random.md) | Read cryptographically secure random bytes |
+| [Std.Db.Sqlite](db/sqlite.md) | Open SQLite 3 databases and run typed queries and transactions |
 | [Std.Diagnostics.Benchmark](diagnostics/benchmark.md) | Calibrate paired benchmarks, compute ratios and serialize versioned JSON reports |
 | [Std.Diagnostics.Log](diagnostics/log.md) | Emit structured text or JSON Lines log events with filtering and redaction |
 | [Std.Diagnostics.Trace](diagnostics/trace.md) | Track monotonic trace spans with nonzero IDs and explicit task context |

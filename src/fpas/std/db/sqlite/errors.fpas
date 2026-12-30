@@ -1,0 +1,112 @@
+// [Documentation](../../../../../docs/pascal/std/db/sqlite.md)
+
+unit Std.Db.Sqlite.Errors;
+
+// Broad failure category mapped from SQLite result codes.
+public type ErrorKind = enum
+  // Connection, open, file, I/O, corruption, or read-only database failure.
+  Connection;
+  // Permission or authorization failure.
+  Authentication;
+  // SQL syntax, schema, type conversion, or statement lifecycle failure.
+  Statement;
+  // Constraint or datatype mismatch failure.
+  Constraint;
+  // Busy or locked database timeout.
+  Timeout;
+  // Operation interrupted by an interrupt handle.
+  Cancelled;
+  // Transport-level failure.
+  Transport;
+  // Size, row, field, or index range limit exceeded.
+  Limit;
+  // Invalid handle state, overlapping command, or invalid option.
+  Misuse;
+end enum;
+
+// Typed error returned by `Std.Db.Sqlite` operations.
+// Error messages never include credentials, bound parameter values, or row values.
+public type SqliteError = error
+  // The host SQLite shared library or a required symbol is unavailable.
+  LibraryUnavailable = 'The system SQLite library is unavailable';
+  // A SQLite operation or validation step failed.
+  Failed(
+    Kind: ErrorKind;
+    PrimaryCode: int32;
+    ExtendedCode: int32;
+    Message: string
+  ) = 'A SQLite operation failed';
+  // A transaction commit failed with an ambiguous outcome. Do not retry automatically.
+  CommitOutcomeUnknown(
+    PrimaryCode: int32;
+    ExtendedCode: int32;
+    Message: string
+  ) = 'The SQLite transaction commit outcome is unknown';
+end error;
+
+// Map a SQLite primary and extended result code to an `ErrorKind`.
+public function ClassifyCode(PrimaryCode: int32; ExtendedCode: int32): ErrorKind;
+begin
+  const Code: int32 := if PrimaryCode <> 0 then
+    PrimaryCode and 255
+  else
+    ExtendedCode and 255
+  end if;
+  return case Code of
+    when 5, 6: ErrorKind.Timeout;
+    when 9: ErrorKind.Cancelled;
+    when 19, 20: ErrorKind.Constraint;
+    when 8, 10, 11, 13, 14, 26: ErrorKind.Connection;
+    when 3, 23: ErrorKind.Authentication;
+    when 21: ErrorKind.Misuse;
+    when 18, 25: ErrorKind.Limit;
+    else ErrorKind.Statement;
+  end case;
+end function;
+
+// Return a `SqliteError.Failed` classified from `PrimaryCode` and `ExtendedCode`.
+public function FromCode(PrimaryCode: int32; ExtendedCode: int32; Message: string): SqliteError;
+begin
+  const BaseCode: int32 := PrimaryCode and 255;
+  const FullCode: int32 := if ExtendedCode <> 0 then
+    ExtendedCode
+  else
+    PrimaryCode
+  end if;
+  return SqliteError.Failed(
+    ClassifyCode(BaseCode, FullCode),
+    BaseCode,
+    FullCode,
+    Message
+  );
+end function;
+
+// Return a `SqliteError.Failed` with `ErrorKind.Statement`.
+public function StatementError(Message: string): SqliteError;
+begin
+  return SqliteError.Failed(ErrorKind.Statement, 0, 0, Message);
+end function;
+
+// Return a `SqliteError.Failed` with `ErrorKind.Limit`.
+public function LimitError(Message: string): SqliteError;
+begin
+  return SqliteError.Failed(ErrorKind.Limit, 0, 0, Message);
+end function;
+
+// Return a `SqliteError.Failed` with `ErrorKind.Misuse`.
+public function MisuseError(Message: string): SqliteError;
+begin
+  return SqliteError.Failed(ErrorKind.Misuse, 0, 0, Message);
+end function;
+
+// Return whether `PrimaryCode` makes a failed `COMMIT` outcome ambiguous.
+public function IsAmbiguousCommitCode(PrimaryCode: int32): boolean;
+begin
+  return case PrimaryCode and 255 of
+    when 4, 5, 6, 9, 10, 11, 13, 15: true;
+    else false;
+  end case;
+end function;
+
+end unit;
+

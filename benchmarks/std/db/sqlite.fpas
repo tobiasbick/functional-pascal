@@ -1,0 +1,360 @@
+// [Documentation](../../../docs/pascal/program-structure/cli/benchmarks.md#workloads)
+
+program DbSqliteBenchmarks;
+
+uses Std.Console as Console;
+uses Std.Db.Sqlite as Sqlite;
+uses Std.Diagnostics.Benchmark as DiagBench;
+uses Std.Execution.Atomics as Atomics;
+uses Std.Io.Fs.Path as Path;
+uses Std.Io.Fs.Temp as Temp;
+uses Std.Process as Process;
+uses Std.Text.Format as Format;
+uses Std.Time as Time;
+
+const ChecksumMod: uint64 := 1000000007;
+
+type CaseSpec = record
+  Name: string;
+end record;
+
+function Mix(Current: uint64; Value: uint64): uint64;
+begin
+  return (Current * 131 + (Value mod ChecksumMod) + 17) mod ChecksumMod;
+end function;
+
+function Int64Bits(Value: int64): uint64;
+begin
+  if Value < 0 then
+    return not (cast (not Value) as uint64);
+  end if;
+
+  return cast Value as uint64;
+end function;
+
+function ElapsedNs(StartNs: uint64; FinishNs: uint64): uint64;
+begin
+  if FinishNs >= StartNs then
+    return FinishNs - StartNs;
+  end if;
+
+  return 0;
+end function;
+
+function FormatMs(Nanoseconds: uint64): string;
+begin
+  return Format.Float64(cast Nanoseconds as float64 / 1000000.0, Format.RealStyle.Fixed(3));
+end function;
+
+function AllCaseSpecs(): array of CaseSpec;
+begin
+  return [
+    CaseSpec(Name := 'sqlite-open-close'),
+    CaseSpec(Name := 'sqlite-prepared-exec'),
+    CaseSpec(Name := 'sqlite-tx-batch'),
+    CaseSpec(Name := 'sqlite-stream-read')
+  ];
+end function;
+
+function SelectedCase(Args: array of string): string;
+begin
+  for Arg: string in Args do
+    if (Arg <> '--quick') and (Arg <> '--summary') then
+      return Arg;
+    end if;
+  end for;
+
+  return 'all';
+end function;
+
+function RunOpenClose(Rounds: int64): uint64;
+begin
+  using const Dir: Temp.Entry := Temp.CreateDirectory('', 'fpas-db-bench-open').Unwrap();
+  const DbPath: string := Path.Join(Temp.Path(Dir).Unwrap(), 'open.db', Path.NativeStyle());
+  const Options: Sqlite.OpenOptions := Sqlite.OpenOptions() with
+    Journal := Sqlite.JournalMode.Wal;
+    BusyTimeoutMs := 5000;
+  end with;
+
+  begin
+    using const InitConn: Sqlite.Connection := Sqlite.OpenWithOptions(
+      DbPath,
+      Sqlite.OpenMode.CreateOrOpen,
+      Options
+    ).Unwrap();
+    discard InitConn.Execute(
+      'CREATE TABLE IF NOT EXISTS items (id INTEGER PRIMARY KEY, label TEXT NOT NULL);',
+      []
+    ).Unwrap();
+  end;
+
+  var Sum: uint64 := 0;
+  for Round: int64 := 0 to Rounds - 1 do
+    using const Conn: Sqlite.Connection := Sqlite.OpenWithOptions(
+      DbPath,
+      Sqlite.OpenMode.ReadWrite,
+      Options
+    ).Unwrap();
+    const Flag: uint64 := if Conn.IsClosed() then
+      0
+    else
+      1
+    end if;
+    Sum := Mix(Sum, Flag + cast Round as uint64);
+  end for;
+
+  return Sum;
+end function;
+
+function RunPreparedExec(RowCount: int64): uint64;
+begin
+  using const Conn: Sqlite.Connection := Sqlite.OpenMemory().Unwrap();
+  discard Conn.Execute(
+    'CREATE TABLE items (id INTEGER PRIMARY KEY, label TEXT NOT NULL, score INTEGER NOT NULL);',
+    []
+  ).Unwrap();
+
+  return Sqlite.WithTransaction(
+    Conn,
+    function(Tx: Sqlite.Transaction): result of (uint64, Sqlite.SqliteError) begin
+      discard Tx;
+      return Sqlite.WithStatement(
+        Conn,
+        'INSERT INTO items (id, label, score) VALUES (?, ?, ?);',
+        function(Stmt: Sqlite.Statement): result of (uint64, Sqlite.SqliteError) begin
+          var Sum: uint64 := 0;
+          for I: int64 := 1 to RowCount do
+            const Meta: Sqlite.ExecResult := try Stmt.Execute(
+              [
+                Sqlite.Value.Integer(I),
+                Sqlite.Value.Text('row'),
+                Sqlite.Value.Integer((I * 37) mod 1000)
+              ]
+            );
+            Sum := Mix(Sum, Int64Bits(Meta.LastInsertRowId));
+            Sum := Mix(Sum, Int64Bits(Meta.Changes));
+          end for;
+
+          return Ok(Sum);
+        end function
+      );
+    end function
+  ).Unwrap();
+end function;
+
+function RunTxBatch(Batches: int64): uint64;
+begin
+  const RowsPerBatch: int64 := 50;
+  using const Dir: Temp.Entry := Temp.CreateDirectory('', 'fpas-db-bench-tx').Unwrap();
+  const DbPath: string := Path.Join(Temp.Path(Dir).Unwrap(), 'tx.db', Path.NativeStyle());
+  const Options: Sqlite.OpenOptions := Sqlite.OpenOptions() with
+    Journal := Sqlite.JournalMode.Wal;
+    BusyTimeoutMs := 5000;
+  end with;
+
+  using const Conn: Sqlite.Connection := Sqlite.OpenWithOptions(
+    DbPath,
+    Sqlite.OpenMode.CreateOrOpen,
+    Options
+  ).Unwrap();
+  discard Conn.Execute(
+    'CREATE TABLE batch_items (id INTEGER PRIMARY KEY, batch_id INTEGER NOT NULL, val INTEGER NOT NULL);',
+    []
+  ).Unwrap();
+
+  var Sum: uint64 := 0;
+  for Batch: int64 := 0 to Batches - 1 do
+    const BatchSum: uint64 := Sqlite.WithTransaction(
+      Conn,
+      function(Tx: Sqlite.Transaction): result of (uint64, Sqlite.SqliteError) begin
+        discard Tx;
+        return Sqlite.WithStatement(
+          Conn,
+          'INSERT INTO batch_items (id, batch_id, val) VALUES (?, ?, ?);',
+          function(Stmt: Sqlite.Statement): result of (uint64, Sqlite.SqliteError) begin
+            var Local: uint64 := 0;
+            for Offset: int64 := 1 to RowsPerBatch do
+              const RowId: int64 := Batch * RowsPerBatch + Offset;
+              const Meta: Sqlite.ExecResult := try Stmt.Execute(
+                [
+                  Sqlite.Value.Integer(RowId),
+                  Sqlite.Value.Integer(Batch),
+                  Sqlite.Value.Integer((RowId * 19) mod 997)
+                ]
+              );
+              Local := Mix(Local, Int64Bits(Meta.LastInsertRowId));
+            end for;
+
+            return Ok(Local);
+          end function
+        );
+      end function
+    ).Unwrap();
+    Sum := Mix(Sum, BatchSum);
+  end for;
+
+  return Sum;
+end function;
+
+function RunStreamRead(RowCount: int64; Passes: int64): uint64;
+begin
+  using const Conn: Sqlite.Connection := Sqlite.OpenMemory().Unwrap();
+  discard Conn.Execute(
+    'CREATE TABLE stream_items (id INTEGER PRIMARY KEY, label TEXT NOT NULL, score INTEGER NOT NULL);',
+    []
+  ).Unwrap();
+
+  discard Sqlite.WithTransaction(
+    Conn,
+    function(Tx: Sqlite.Transaction): result of (int64, Sqlite.SqliteError) begin
+      discard Tx;
+      return Sqlite.WithStatement(
+        Conn,
+        'INSERT INTO stream_items (id, label, score) VALUES (?, ?, ?);',
+        function(Stmt: Sqlite.Statement): result of (int64, Sqlite.SqliteError) begin
+          for I: int64 := 1 to RowCount do
+            discard try Stmt.Execute(
+              [
+                Sqlite.Value.Integer(I),
+                Sqlite.Value.Text('sample'),
+                Sqlite.Value.Integer((I * 29) mod 1009)
+              ]
+            );
+          end for;
+
+          return Ok(RowCount);
+        end function
+      );
+    end function
+  ).Unwrap();
+
+  const Acc: Atomics.U64 := Atomics.NewU64(0);
+  var TotalRows: uint64 := 0;
+  for Pass: int64 := 0 to Passes - 1 do
+    const Seen: int64 := Conn.QueryEach(
+      'SELECT id, label, score FROM stream_items ORDER BY id;',
+      [],
+      function(Item: Sqlite.Row): boolean begin
+        const IdVal: int64 := Item.GetInt64(0).Unwrap();
+        const ScoreVal: int64 := Item.GetInt64(2).Unwrap();
+        var Current: uint64 := Atomics.LoadU64(Acc);
+        Current := Mix(Current, Int64Bits(IdVal));
+        Current := Mix(Current, Int64Bits(ScoreVal));
+        Atomics.StoreU64(Acc, Current);
+        return true;
+      end function
+    ).Unwrap();
+    TotalRows := Mix(TotalRows, Int64Bits(Seen + Pass));
+  end for;
+
+  return Mix(Atomics.LoadU64(Acc), TotalRows);
+end function;
+
+function RunCase(Name: string; Quick: boolean): uint64;
+begin
+  if Name = 'sqlite-open-close' then
+    return RunOpenClose(
+      if Quick then
+        10
+      else
+        50
+      end if
+    );
+  elsif Name = 'sqlite-prepared-exec' then
+    return RunPreparedExec(
+      if Quick then
+        200
+      else
+        2000
+      end if
+    );
+  elsif Name = 'sqlite-tx-batch' then
+    return RunTxBatch(
+      if Quick then
+        10
+      else
+        50
+      end if
+    );
+  elsif Name = 'sqlite-stream-read' then
+    return RunStreamRead(
+      if Quick then
+        500
+      else
+        5000
+      end if,
+      if Quick then
+        5
+      else
+        20
+      end if
+    );
+  end if;
+
+  panic('Unknown db-sqlite benchmark case: ' + Name);
+end function;
+
+procedure PrintSummaryRow(Label: string; SamplesNs: array of uint64; Checksum: uint64);
+begin
+  const Summary: DiagBench.TimingSummary := DiagBench.SummarizeTimings(SamplesNs);
+  Console.WriteLn(
+    $"{Label}: median={FormatMs(Summary.MedianNs)} ms mad={FormatMs(Summary.MadNs)} ms min={FormatMs(Summary.MinNs)} ms max={FormatMs(Summary.MaxNs)} ms checksum={Checksum}"
+  );
+end procedure;
+
+function RunSummary(Quick: boolean): uint64;
+begin
+  const Rounds: int64 := if Quick then
+    3
+  else
+    5
+  end if;
+  var Samples: array of uint64 := array.CreateFilled(Rounds, cast 0 as uint64);
+  var Total: uint64 := 0;
+
+  for Spec: CaseSpec in AllCaseSpecs() do
+    discard RunCase(Spec.Name, Quick);
+    var LastSum: uint64 := 0;
+    for I: int64 := 0 to Rounds - 1 do
+      const T0: uint64 := Time.MonotonicNanoseconds().Unwrap();
+      LastSum := RunCase(Spec.Name, Quick);
+      const T1: uint64 := Time.MonotonicNanoseconds().Unwrap();
+      Samples[I] := ElapsedNs(T0, T1);
+    end for;
+
+    PrintSummaryRow(Spec.Name, Samples, LastSum);
+    Total := Mix(Total, LastSum);
+  end for;
+
+  return Total;
+end function;
+
+function RunAllCases(Quick: boolean): uint64;
+begin
+  var Total: uint64 := 0;
+  for Spec: CaseSpec in AllCaseSpecs() do
+    Total := Mix(Total, RunCase(Spec.Name, Quick));
+  end for;
+
+  return Total;
+end function;
+
+begin
+  const Args: array of string := Process.Arguments();
+  const Quick: boolean := '--quick' in Args;
+  const SummaryMode: boolean := '--summary' in Args;
+  const Selected: string := SelectedCase(Args);
+
+  const Sum: uint64 := if SummaryMode then
+    RunSummary(Quick)
+  elsif Selected = 'all' then
+    RunAllCases(Quick)
+  else
+    RunCase(Selected, Quick)
+  end if;
+
+  Console.WriteLn($"checksum={Sum}");
+end;
+
+end program;
+

@@ -45,6 +45,7 @@
     "Std.Crypto.Hash",
     "Std.Crypto.Hmac",
     "Std.Crypto.Random",
+    "Std.Db.Sqlite",
     "Std.Diagnostics.Benchmark",
     "Std.Diagnostics.Log",
     "Std.Diagnostics.Trace",

@@ -74,6 +74,7 @@ The public catalogue is the `exports` list in
 | `Std.Crypto.Hash` | Compute cryptographic digests of bytes and files |
 | `Std.Crypto.Hmac` | Authenticate messages with HMAC-SHA-256 |
 | `Std.Crypto.Random` | Get cryptographically secure random bytes from the operating system |
+| [`Std.Db.Sqlite`](../pascal/std/db/sqlite.md) | Open SQLite 3 databases and execute typed statements, streaming queries, and transactions |
 | [`Std.Diagnostics.Benchmark`](../pascal/std/diagnostics/benchmark.md) | Calibrate, run alternating paired benchmarks, compute ratios and serialize versioned reports |
 | [`Std.Diagnostics.Log`](../pascal/std/diagnostics/log.md) | Emit structured text or JSON Lines log events with severity filtering, redaction and serialized destinations |
 | [`Std.Diagnostics.Trace`](../pascal/std/diagnostics/trace.md) | Track monotonic trace spans with nonzero IDs, explicit task context and log attachment |
@@ -255,6 +256,7 @@ Only that project can import units that are missing from its `exports` list.
 | `Std.Astronomy.Model`, `Std.Astronomy.TimeScales`, `Std.Astronomy.Frames`, `Std.Astronomy.Orbit` | `Std.Astronomy` |
 | `Std.Audio.Device.*`, `Std.Audio.Model`, `Std.Audio.Pcm`, `Std.Audio.Mixer.*`, `Std.Audio.Session.*`, `Std.Audio.Sources`, `Std.Audio.Wav.*` | `Std.Audio` |
 | `Std.Bytes.Binary.Codec` | `Std.Bytes.Binary` |
+| `Std.Db.Sqlite.Errors`, `Std.Db.Sqlite.Native`, `Std.Db.Sqlite.Session`, `Std.Db.Sqlite.Values` | `Std.Db.Sqlite` |
 | `Std.Diagnostics.Benchmark.Stats` | `Std.Diagnostics.Benchmark` |
 | `Std.Diagnostics.Log.Format`, `Std.Diagnostics.Log.Sink` | `Std.Diagnostics.Log` |
 | `Std.Diagnostics.Trace.Id` | `Std.Diagnostics.Trace` |

@@ -1,0 +1,706 @@
+// [Documentation](../../../../../docs/pascal/std/db/sqlite.md)
+
+unit Std.Db.Sqlite.Native;
+
+uses Std.Db.Sqlite.Errors as Errors;
+uses Std.Interop.C as C;
+uses Std.Text.Utf8 as Utf8;
+
+// Opaque SQLite database connection handle (`sqlite3`).
+public type DbHandle = opaque;
+
+// Opaque SQLite prepared statement handle (`sqlite3_stmt`).
+public type StmtHandle = opaque;
+
+// SQLite result code indicating success.
+public const SQLITE_OK: int32 := 0;
+
+// SQLite result code indicating another result row is ready.
+public const SQLITE_ROW: int32 := 100;
+
+// SQLite result code indicating statement execution finished.
+public const SQLITE_DONE: int32 := 101;
+
+// Open flag for read-only access.
+public const SQLITE_OPEN_READONLY: int32 := 1;
+
+// Open flag for read-write access without creating a file.
+public const SQLITE_OPEN_READWRITE: int32 := 2;
+
+// Open flag allowing creation of a new database file.
+public const SQLITE_OPEN_CREATE: int32 := 4;
+
+// Open flag enabling URI filename interpretation.
+public const SQLITE_OPEN_URI: int32 := 64;
+
+// Open flag for an in-memory database.
+public const SQLITE_OPEN_MEMORY: int32 := 128;
+
+// Open flag disabling connection-level mutex serialization.
+public const SQLITE_OPEN_NOMUTEX: int32 := 32768;
+
+// Open flag enabling serialized connection-level mutex safety.
+public const SQLITE_OPEN_FULLMUTEX: int32 := 65536;
+
+// SQLite fundamental type tag for 64-bit signed integers.
+public const SQLITE_INTEGER: int32 := 1;
+
+// SQLite fundamental type tag for IEEE 754 binary64 values.
+public const SQLITE_FLOAT: int32 := 2;
+
+// SQLite fundamental type tag for UTF-8 text.
+public const SQLITE_TEXT: int32 := 3;
+
+// SQLite fundamental type tag for raw byte blobs.
+public const SQLITE_BLOB: int32 := 4;
+
+// SQLite fundamental type tag for SQL NULL.
+public const SQLITE_NULL: int32 := 5;
+
+// SQLite destructor sentinel instructing SQLite to copy bound buffers immediately.
+public const SQLITE_TRANSIENT: uint64 := $FFFFFFFFFFFFFFFF;
+
+const MaxInt32Bytes: int64 := 2147483647;
+
+@C.Layout
+type RawAddress = union
+  Bits: uint64;
+  Ptr: option of cpointer of C.Untyped;
+end union;
+
+// Convert an optional database handle pointer to raw address bits (`0` for `None`).
+public function DbToBits(Ptr: option of cpointer of DbHandle): uint64;
+begin
+  case Ptr of
+    when Some(const Base: cpointer of DbHandle):
+      return RawAddress(Ptr := Some(C.Erase(Base))).Bits;
+    when None:
+      return 0;
+  end case;
+end function;
+
+// Convert raw address bits back to an optional database handle pointer (`0` yields `None`).
+public function BitsToDb(Bits: uint64): option of cpointer of DbHandle;
+begin
+  if Bits = 0 then
+    return None;
+  end if;
+
+  case RawAddress(Bits := Bits).Ptr of
+    when Some(const Base: cpointer of C.Untyped):
+      return Some(C.Assume(Base));
+    when None:
+      return None;
+  end case;
+end function;
+
+// Convert an optional statement handle pointer to raw address bits (`0` for `None`).
+public function StmtToBits(Ptr: option of cpointer of StmtHandle): uint64;
+begin
+  case Ptr of
+    when Some(const Base: cpointer of StmtHandle):
+      return RawAddress(Ptr := Some(C.Erase(Base))).Bits;
+    when None:
+      return 0;
+  end case;
+end function;
+
+// Convert raw address bits back to an optional statement handle pointer (`0` yields `None`).
+public function BitsToStmt(Bits: uint64): option of cpointer of StmtHandle;
+begin
+  if Bits = 0 then
+    return None;
+  end if;
+
+  case RawAddress(Bits := Bits).Ptr of
+    when Some(const Base: cpointer of C.Untyped):
+      return Some(C.Assume(Base));
+    when None:
+      return None;
+  end case;
+end function;
+
+#if (target.os = 'windows') or (target.os = 'linux')
+library SqliteLib
+  windows 'winsqlite3.dll', 'sqlite3.dll';
+  linux 'libsqlite3.so.0', 'libsqlite3.so';
+end library;
+
+// Return the SQLite library version string.
+public function sqlite3_libversion(): option of cpointer of C.Char external SqliteLib name 'sqlite3_libversion';
+
+// Return the numeric SQLite library version (`M*1000000 + m*1000 + p`).
+public function sqlite3_libversion_number(): int32 external SqliteLib name 'sqlite3_libversion_number';
+
+// Open a SQLite database connection with explicit flags and optional VFS name.
+public function sqlite3_open_v2(
+  Filename: string;
+  OutDb: cpointer of option of cpointer of DbHandle;
+  Flags: int32;
+  Vfs: option of string
+): int32 external SqliteLib name 'sqlite3_open_v2';
+
+// Close a SQLite database connection, deferring deallocation if busy statements remain.
+public function sqlite3_close_v2(
+  Db: cpointer of DbHandle
+): int32 external SqliteLib name 'sqlite3_close_v2';
+
+// Set the busy timeout in milliseconds on `Db`.
+public function sqlite3_busy_timeout(
+  Db: cpointer of DbHandle;
+  Ms: int32
+): int32 external SqliteLib name 'sqlite3_busy_timeout';
+
+// Enable or disable extended result codes on `Db`.
+public function sqlite3_extended_result_codes(
+  Db: cpointer of DbHandle;
+  OnOff: int32
+): int32 external SqliteLib name 'sqlite3_extended_result_codes';
+
+// Return the extended error code for the most recent failed call on `Db`.
+public function sqlite3_extended_errcode(
+  Db: cpointer of DbHandle
+): int32 external SqliteLib name 'sqlite3_extended_errcode';
+
+// Return a borrowed UTF-8 error message for the most recent failed call on `Db`.
+public function sqlite3_errmsg(
+  Db: cpointer of DbHandle
+): option of cpointer of C.Char external SqliteLib name 'sqlite3_errmsg';
+
+// Return a borrowed UTF-8 description for SQLite result code `Code`.
+public function sqlite3_errstr(
+  Code: int32
+): option of cpointer of C.Char external SqliteLib name 'sqlite3_errstr';
+
+// Interrupt any pending database operation on `Db`.
+public procedure sqlite3_interrupt(
+  Db: cpointer of DbHandle
+) external SqliteLib name 'sqlite3_interrupt';
+
+// Return non-zero when `Db` is in autocommit mode, or zero inside an explicit transaction.
+public function sqlite3_get_autocommit(
+  Db: cpointer of DbHandle
+): int32 external SqliteLib name 'sqlite3_get_autocommit';
+
+// Return the row count modified by the most recent DML statement on `Db`.
+public function sqlite3_changes(
+  Db: cpointer of DbHandle
+): int32 external SqliteLib name 'sqlite3_changes';
+
+// Return the rowid of the most recent successful `INSERT` on `Db`.
+public function sqlite3_last_insert_rowid(
+  Db: cpointer of DbHandle
+): int64 external SqliteLib name 'sqlite3_last_insert_rowid';
+
+// Compile one UTF-8 SQL statement and optionally report the trailing byte pointer.
+public function sqlite3_prepare_v2(
+  Db: cpointer of DbHandle;
+  Sql: cpointer of C.Char;
+  NByte: int32;
+  OutStmt: cpointer of option of cpointer of StmtHandle;
+  OutTail: cpointer of option of cpointer of C.Char
+): int32 external SqliteLib name 'sqlite3_prepare_v2';
+
+// Destroy a prepared statement handle.
+public function sqlite3_finalize(
+  Stmt: cpointer of StmtHandle
+): int32 external SqliteLib name 'sqlite3_finalize';
+
+// Reset a prepared statement back to its initial execution state.
+public function sqlite3_reset(
+  Stmt: cpointer of StmtHandle
+): int32 external SqliteLib name 'sqlite3_reset';
+
+// Clear all bound parameters on `Stmt` to SQL NULL.
+public function sqlite3_clear_bindings(
+  Stmt: cpointer of StmtHandle
+): int32 external SqliteLib name 'sqlite3_clear_bindings';
+
+// Return the highest parameter index referenced by `Stmt`.
+public function sqlite3_bind_parameter_count(
+  Stmt: cpointer of StmtHandle
+): int32 external SqliteLib name 'sqlite3_bind_parameter_count';
+
+// Return the 1-based index of named parameter `Name`, or `0` if not found.
+public function sqlite3_bind_parameter_index(
+  Stmt: cpointer of StmtHandle;
+  Name: string
+): int32 external SqliteLib name 'sqlite3_bind_parameter_index';
+
+// Return the borrowed name of 1-based parameter `Index`, or `None` for anonymous parameters.
+public function sqlite3_bind_parameter_name(
+  Stmt: cpointer of StmtHandle;
+  Index: int32
+): option of cpointer of C.Char external SqliteLib name 'sqlite3_bind_parameter_name';
+
+// Bind SQL NULL to 1-based parameter `Index`.
+public function sqlite3_bind_null(
+  Stmt: cpointer of StmtHandle;
+  Index: int32
+): int32 external SqliteLib name 'sqlite3_bind_null';
+
+// Bind a 64-bit signed integer to 1-based parameter `Index`.
+public function sqlite3_bind_int64(
+  Stmt: cpointer of StmtHandle;
+  Index: int32;
+  Value: int64
+): int32 external SqliteLib name 'sqlite3_bind_int64';
+
+// Bind raw IEEE 754 binary64 bits to 1-based parameter `Index`.
+public function sqlite3_bind_double(
+  Stmt: cpointer of StmtHandle;
+  Index: int32;
+  Value: C.Float64Bits
+): int32 external SqliteLib name 'sqlite3_bind_double';
+
+// Bind `NBytes` of UTF-8 text to 1-based parameter `Index`.
+public function sqlite3_bind_text(
+  Stmt: cpointer of StmtHandle;
+  Index: int32;
+  Text: cpointer of C.Char;
+  NBytes: int32;
+  Destructor: uint64
+): int32 external SqliteLib name 'sqlite3_bind_text';
+
+// Bind `NBytes` of raw blob data to 1-based parameter `Index`.
+public function sqlite3_bind_blob(
+  Stmt: cpointer of StmtHandle;
+  Index: int32;
+  Data: cpointer of C.Untyped;
+  NBytes: int32;
+  Destructor: uint64
+): int32 external SqliteLib name 'sqlite3_bind_blob';
+
+// Advance execution of `Stmt` to the next row or completion.
+public function sqlite3_step(
+  Stmt: cpointer of StmtHandle
+): int32 external SqliteLib name 'sqlite3_step';
+
+// Return the number of columns in the result set of `Stmt`.
+public function sqlite3_column_count(
+  Stmt: cpointer of StmtHandle
+): int32 external SqliteLib name 'sqlite3_column_count';
+
+// Return the borrowed UTF-8 name of 0-based result column `Col`.
+public function sqlite3_column_name(
+  Stmt: cpointer of StmtHandle;
+  Col: int32
+): option of cpointer of C.Char external SqliteLib name 'sqlite3_column_name';
+
+// Return the SQLite storage class tag of 0-based result column `Col`.
+public function sqlite3_column_type(
+  Stmt: cpointer of StmtHandle;
+  Col: int32
+): int32 external SqliteLib name 'sqlite3_column_type';
+
+// Return the value of 0-based result column `Col` as a 64-bit signed integer.
+public function sqlite3_column_int64(
+  Stmt: cpointer of StmtHandle;
+  Col: int32
+): int64 external SqliteLib name 'sqlite3_column_int64';
+
+// Return the value of 0-based result column `Col` as raw IEEE 754 binary64 bits.
+public function sqlite3_column_double(
+  Stmt: cpointer of StmtHandle;
+  Col: int32
+): C.Float64Bits external SqliteLib name 'sqlite3_column_double';
+
+// Return a borrowed pointer to the UTF-8 bytes of 0-based result column `Col`.
+public function sqlite3_column_text(
+  Stmt: cpointer of StmtHandle;
+  Col: int32
+): option of cpointer of uint8 external SqliteLib name 'sqlite3_column_text';
+
+// Return a borrowed pointer to the raw blob bytes of 0-based result column `Col`.
+public function sqlite3_column_blob(
+  Stmt: cpointer of StmtHandle;
+  Col: int32
+): option of cpointer of uint8 external SqliteLib name 'sqlite3_column_blob';
+
+// Return the byte length of the text or blob value in 0-based result column `Col`.
+public function sqlite3_column_bytes(
+  Stmt: cpointer of StmtHandle;
+  Col: int32
+): int32 external SqliteLib name 'sqlite3_column_bytes';
+
+// Return true when the host SQLite library and every required symbol can be loaded.
+public function IsAvailable(): boolean;
+begin
+  return C.Available(sqlite3_libversion)
+    and C.Available(sqlite3_libversion_number)
+    and C.Available(sqlite3_open_v2)
+    and C.Available(sqlite3_close_v2)
+    and C.Available(sqlite3_busy_timeout)
+    and C.Available(sqlite3_extended_result_codes)
+    and C.Available(sqlite3_extended_errcode)
+    and C.Available(sqlite3_errmsg)
+    and C.Available(sqlite3_errstr)
+    and C.Available(sqlite3_interrupt)
+    and C.Available(sqlite3_get_autocommit)
+    and C.Available(sqlite3_changes)
+    and C.Available(sqlite3_last_insert_rowid)
+    and C.Available(sqlite3_prepare_v2)
+    and C.Available(sqlite3_finalize)
+    and C.Available(sqlite3_reset)
+    and C.Available(sqlite3_clear_bindings)
+    and C.Available(sqlite3_bind_parameter_count)
+    and C.Available(sqlite3_bind_parameter_index)
+    and C.Available(sqlite3_bind_parameter_name)
+    and C.Available(sqlite3_bind_null)
+    and C.Available(sqlite3_bind_int64)
+    and C.Available(sqlite3_bind_double)
+    and C.Available(sqlite3_bind_text)
+    and C.Available(sqlite3_bind_blob)
+    and C.Available(sqlite3_step)
+    and C.Available(sqlite3_column_count)
+    and C.Available(sqlite3_column_name)
+    and C.Available(sqlite3_column_type)
+    and C.Available(sqlite3_column_int64)
+    and C.Available(sqlite3_column_double)
+    and C.Available(sqlite3_column_text)
+    and C.Available(sqlite3_column_blob)
+    and C.Available(sqlite3_column_bytes);
+end function;
+
+// Copy an optional borrowed NUL-terminated UTF-8 C string into an FPAS string.
+public function CopyOptionalText(Ptr: option of cpointer of C.Char): option of string;
+begin
+  case Ptr of
+    when Some(const Base: cpointer of C.Char):
+      return Some(C.CopyText(Base));
+    when None:
+      return None;
+  end case;
+end function;
+
+// Return the host SQLite version string, or `None` if unavailable.
+public function VersionText(): option of string;
+begin
+  if not IsAvailable() then
+    return None;
+  end if;
+
+  return CopyOptionalText(sqlite3_libversion());
+end function;
+
+// Return the numeric host SQLite version, or `None` if unavailable.
+public function VersionNumber(): option of int32;
+begin
+  if not IsAvailable() then
+    return None;
+  end if;
+
+  return Some(sqlite3_libversion_number());
+end function;
+
+// Return a descriptive message for the most recent error on `Db`, falling back to `sqlite3_errstr`.
+public function DbErrorMessage(Db: cpointer of DbHandle; Code: int32): string;
+begin
+  case CopyOptionalText(sqlite3_errmsg(Db)) of
+    when Some(const Message: string):
+      if Message <> '' then
+        return Message;
+      end if;
+    when None:
+      null;
+  end case;
+
+  case CopyOptionalText(sqlite3_errstr(Code)) of
+    when Some(const Fallback: string):
+      return Fallback;
+    when None:
+      return 'SQLite error';
+  end case;
+end function;
+
+// Return a `SqliteError` built from the current error state of `Db`.
+public function CaptureDbError(Db: cpointer of DbHandle; PrimaryCode: int32): Errors.SqliteError;
+begin
+  const Extended: int32 := sqlite3_extended_errcode(Db);
+  return Errors.FromCode(PrimaryCode, Extended, DbErrorMessage(Db, PrimaryCode));
+end function;
+
+// Bind UTF-8 text to 1-based parameter `Index`, preserving empty strings and embedded NUL bytes.
+// Always supplies a non-null pointer so SQLite never stores SQL NULL for empty text.
+public function BindTextBytes(Stmt: cpointer of StmtHandle; Index: int32; Text: string): int32;
+begin
+  const Bytes: array of uint8 := Text.ToUtf8Bytes();
+  const ByteLen: int64 := Bytes.Length();
+  if ByteLen > MaxInt32Bytes then
+    return 18;
+  end if;
+
+  const AllocLen: int64 := if ByteLen = 0 then
+    1
+  else
+    ByteLen
+  end if;
+  using const Buf: C.Block of uint8 := C.Allocate(AllocLen);
+  for I: int64 := 0 to ByteLen - 1 do
+    Buf.Store(I, Bytes[I]);
+  end for;
+
+  const TextPtr: cpointer of C.Char := C.Assume(C.Erase(Buf.Address()));
+  return sqlite3_bind_text(Stmt, Index, TextPtr, cast ByteLen as int32, SQLITE_TRANSIENT);
+end function;
+
+// Bind raw bytes to 1-based parameter `Index`, preserving zero-length blobs as empty blobs.
+// Always supplies a non-null pointer so SQLite never stores SQL NULL for empty blobs.
+public function BindBlobBytes(
+  Stmt: cpointer of StmtHandle;
+  Index: int32;
+  Data: array of uint8
+): int32;
+begin
+  const ByteLen: int64 := Data.Length();
+  if ByteLen > MaxInt32Bytes then
+    return 18;
+  end if;
+
+  const AllocLen: int64 := if ByteLen = 0 then
+    1
+  else
+    ByteLen
+  end if;
+  using const Buf: C.Block of uint8 := C.Allocate(AllocLen);
+  for I: int64 := 0 to ByteLen - 1 do
+    Buf.Store(I, Data[I]);
+  end for;
+
+  return sqlite3_bind_blob(
+    Stmt,
+    Index,
+    C.Erase(Buf.Address()),
+    cast ByteLen as int32,
+    SQLITE_TRANSIENT
+  );
+end function;
+
+// Copy `ByteCount` bytes from borrowed SQLite memory into an owned FPAS byte array.
+// Returns `[]` without dereferencing `Ptr` when `ByteCount <= 0`.
+public function ReadBytes(Ptr: option of cpointer of uint8; ByteCount: int32): array of uint8;
+begin
+  if ByteCount <= 0 then
+    return [];
+  end if;
+
+  case Ptr of
+    when Some(const Base: cpointer of uint8):
+      const Count: int64 := cast ByteCount as int64;
+      return array.Generate(
+        Count,
+        function(Index: int64): uint8 begin
+          return C.Load(C.Offset(Base, Index));
+        end function
+      );
+    when None:
+      return [];
+  end case;
+end function;
+
+// Copy and UTF-8 decode `ByteCount` bytes from borrowed SQLite text memory.
+// Returns `Ok('')` without dereferencing `Ptr` when `ByteCount <= 0`.
+public function ReadText(
+  Ptr: option of cpointer of uint8;
+  ByteCount: int32
+): result of (string, Errors.SqliteError);
+begin
+  if ByteCount <= 0 then
+    return Ok('');
+  end if;
+
+  const Raw: array of uint8 := ReadBytes(Ptr, ByteCount);
+  case Utf8.Decode(Raw) of
+    when Ok(const Text: string):
+      return Ok(Text);
+    when Error(_):
+      return Error(Errors.StatementError('SQLite returned invalid UTF-8 text'));
+  end case;
+end function;
+
+// Convert raw IEEE 754 binary64 bits from SQLite to a finite `float64`.
+public function ReadReal(Bits: C.Float64Bits): result of (float64, Errors.SqliteError);
+begin
+  case C.ToFloat64(Bits) of
+    when Some(const Number: float64):
+      return Ok(Number);
+    when None:
+      return Error(Errors.StatementError('SQLite returned a non-finite floating-point value'));
+  end case;
+end function;
+
+function IsAsciiWhitespace(Byte: uint8): boolean;
+begin
+  return (Byte = 32) or (Byte = 9) or (Byte = 10) or (Byte = 13) or (Byte = 12) or (Byte = 11);
+end function;
+
+// Reject any trailing SQL token or unterminated block comment after the first prepared statement.
+function ValidateTrailingSql(Tail: cpointer of C.Char): result of (boolean, Errors.SqliteError);
+begin
+  const Bytes: cpointer of uint8 := C.Assume(C.Erase(Tail));
+  var Offset: int64 := 0;
+
+  while true do
+    const Current: uint8 := C.Load(C.Offset(Bytes, Offset));
+    if Current = 0 then
+      return Ok(true);
+    end if;
+
+    if IsAsciiWhitespace(Current) then
+      Offset := Offset + 1;
+      continue;
+    end if;
+
+    // Skip `--` line comments through newline or NUL terminator.
+    if (Current = 45) and (C.Load(C.Offset(Bytes, Offset + 1)) = 45) then
+      Offset := Offset + 2;
+      while true do
+        const Ch: uint8 := C.Load(C.Offset(Bytes, Offset));
+        if Ch = 0 then
+          return Ok(true);
+        end if;
+
+        Offset := Offset + 1;
+        if Ch = 10 then
+          break;
+        end if;
+      end while;
+
+      continue;
+    end if;
+
+    // Skip `/* ... */` block comments and reject unterminated comments.
+    if (Current = 47) and (C.Load(C.Offset(Bytes, Offset + 1)) = 42) then
+      Offset := Offset + 2;
+      var Closed: boolean := false;
+      while true do
+        const Ch: uint8 := C.Load(C.Offset(Bytes, Offset));
+        if Ch = 0 then
+          break;
+        end if;
+
+        if (Ch = 42) and (C.Load(C.Offset(Bytes, Offset + 1)) = 47) then
+          Offset := Offset + 2;
+          Closed := true;
+          break;
+        end if;
+
+        Offset := Offset + 1;
+      end while;
+
+      if not Closed then
+        return Error(Errors.StatementError('Unterminated block comment in SQL statement'));
+      end if;
+
+      continue;
+    end if;
+
+    return Error(Errors.StatementError('Multiple statements are not allowed'));
+  end while;
+end function;
+
+// Prepare exactly one SQL statement on `Db`, rejecting embedded NUL, empty SQL, and trailing statements.
+public function PrepareOne(
+  Db: cpointer of DbHandle;
+  Sql: string
+): result of (cpointer of StmtHandle, Errors.SqliteError);
+begin
+  if #0 in Sql then
+    return Error(Errors.StatementError('SQL statement contains a NUL byte'));
+  end if;
+
+  const SqlBytes: array of uint8 := Sql.ToUtf8Bytes();
+  const ByteLen: int64 := SqlBytes.Length();
+  if ByteLen > MaxInt32Bytes then
+    return Error(Errors.LimitError('SQL statement exceeds maximum byte length'));
+  end if;
+
+  // Allocate one extra zeroed byte so sqlite3_prepare_v2 sees a NUL-terminated buffer.
+  using const SqlBuf: C.Block of uint8 := C.Allocate(ByteLen + 1);
+  for I: int64 := 0 to ByteLen - 1 do
+    SqlBuf.Store(I, SqlBytes[I]);
+  end for;
+
+  using const OutStmt: C.Block of option of cpointer of StmtHandle := C.Allocate(1);
+  using const OutTail: C.Block of option of cpointer of C.Char := C.Allocate(1);
+  const SqlPtr: cpointer of C.Char := C.Assume(C.Erase(SqlBuf.Address()));
+  const Rc: int32 := sqlite3_prepare_v2(
+    Db,
+    SqlPtr,
+    cast (ByteLen + 1) as int32,
+    OutStmt.Address(),
+    OutTail.Address()
+  );
+  if Rc <> SQLITE_OK then
+    const Err: Errors.SqliteError := CaptureDbError(Db, Rc);
+    case OutStmt.Load(0) of
+      when Some(const Partial: cpointer of StmtHandle):
+        discard sqlite3_finalize(Partial);
+      when None:
+        null;
+    end case;
+
+    return Error(Err);
+  end if;
+
+  case OutTail.Load(0) of
+    when Some(const Tail: cpointer of C.Char):
+      case ValidateTrailingSql(Tail) of
+        when Ok(_):
+          null;
+        when Error(const Err: Errors.SqliteError):
+          case OutStmt.Load(0) of
+            when Some(const Prepared: cpointer of StmtHandle):
+              discard sqlite3_finalize(Prepared);
+            when None:
+              null;
+          end case;
+
+          return Error(Err);
+      end case;
+    when None:
+      null;
+  end case;
+
+  case OutStmt.Load(0) of
+    when Some(const StmtPtr: cpointer of StmtHandle):
+      return Ok(StmtPtr);
+    when None:
+      return Error(Errors.StatementError('SQL statement is empty'));
+  end case;
+end function;
+
+#else
+// Return false on targets without native OS SQLite bindings.
+public function IsAvailable(): boolean;
+begin
+  return false;
+end function;
+
+// Return `None` on targets without native OS SQLite bindings.
+public function VersionText(): option of string;
+begin
+  return None;
+end function;
+
+// Return `None` on targets without native OS SQLite bindings.
+public function VersionNumber(): option of int32;
+begin
+  return None;
+end function;
+
+// Stub returning `LibraryUnavailable` on targets without native OS SQLite bindings.
+public function PrepareOne(
+  Db: cpointer of DbHandle;
+  Sql: string
+): result of (cpointer of StmtHandle, Errors.SqliteError);
+begin
+  discard Db;
+  discard Sql;
+  return Error(Errors.SqliteError.LibraryUnavailable);
+end function;
+
+#endif
+
+end unit;
+

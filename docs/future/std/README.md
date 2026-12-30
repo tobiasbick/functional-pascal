@@ -18,7 +18,7 @@ Apply the [verification checklist](verification.md) to each delivery.
 | 5. [Exact arithmetic](05-arithmetic.md) | Arbitrary-precision integers and fractions | Values beyond 128 bits pass independent checks. Conversion to bounded types reports overflow. |
 | 6. [System services](06-system.md) | Mapped files, shared memory, user directories and synchronization | Two processes exchange data. Cancellation and shutdown release every waiter and handle. |
 | 7. [Testing](07-testing.md) | Generated cases, shrinking, replay and deterministic simulation | A reduced failure reproduces from a saved recording on both targets. |
-| 8. [Databases](08-databases.md) | SQLite and PostgreSQL clients | Each driver passes its transaction, binding, interruption and recovery tests against a real database. |
+| 8. [Databases](08-databases.md) | SQLite database client | The SQLite driver passes its transaction, binding, interruption and recovery tests against real temporary databases. |
 
 ## Dependencies
 

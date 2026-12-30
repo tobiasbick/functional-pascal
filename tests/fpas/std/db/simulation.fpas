@@ -1,0 +1,342 @@
+// [Documentation](../../../../docs/pascal/std/db/sqlite.md)
+
+unit Tests.Fpas.Std.Db.Simulation;
+
+uses Std.Execution.Atomics as Atomics;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Test.Simulation as Sim;
+
+type JournalOutcome = enum
+  Committed;
+  Aborted(Reason: string);
+end enum;
+
+type CommitOutcome = enum
+  ConfirmedCommitted;
+  ConfirmedRolledBack;
+  CommitOutcomeUnknown;
+end enum;
+
+const DbPath: string := 'db/main.db';
+const TempPath: string := 'db/main.db.tmp';
+const JournalPath: string := 'db/main.db.journal';
+
+const ClientEnd: int64 := 0;
+const ServerEnd: int64 := 1;
+
+const OutcomeNone: int64 := 0;
+const OutcomeCommitted: int64 := 1;
+const OutcomeRolledBack: int64 := 2;
+const OutcomeUnknown: int64 := 3;
+
+function AttemptJournaledCommit(
+  var Files: Sim.SimFiles;
+  Payload: array of uint8;
+  SyncBeforeRestart: boolean
+): JournalOutcome;
+begin
+  var JournalHandle: int64 := -1;
+  case Sim.OpenWrite(var Files, JournalPath, true) of
+    when Ok(const Handle: int64):
+      JournalHandle := Handle;
+    when Error(_):
+      return JournalOutcome.Aborted('open-journal');
+  end case;
+
+  case Sim.Write(var Files, JournalHandle, Payload) of
+    when Error(Sim.SimFileError.DiskFull):
+      discard Sim.Close(var Files, JournalHandle);
+      discard Sim.Delete(var Files, JournalPath);
+      return JournalOutcome.Aborted('disk-full');
+    when Error(_):
+      discard Sim.Close(var Files, JournalHandle);
+      return JournalOutcome.Aborted('journal-write');
+    when Ok(const Written: int64):
+      if Written <> Payload.Length() then
+        discard Sim.Close(var Files, JournalHandle);
+        discard Sim.Delete(var Files, JournalPath);
+        return JournalOutcome.Aborted('partial-journal-write');
+      end if;
+  end case;
+
+  if SyncBeforeRestart then
+    case Sim.Sync(var Files, JournalHandle) of
+      when Error(Sim.SimFileError.SyncFailed(_)):
+        discard Sim.Close(var Files, JournalHandle);
+        return JournalOutcome.Aborted('sync-journal');
+      when Error(_):
+        discard Sim.Close(var Files, JournalHandle);
+        return JournalOutcome.Aborted('sync-journal-other');
+      when Ok(_):
+        null;
+    end case;
+  end if;
+
+  discard Sim.Close(var Files, JournalHandle);
+
+  var TempHandle: int64 := -1;
+  case Sim.OpenWrite(var Files, TempPath, true) of
+    when Ok(const Handle: int64):
+      TempHandle := Handle;
+    when Error(_):
+      return JournalOutcome.Aborted('open-temp');
+  end case;
+
+  case Sim.Write(var Files, TempHandle, Payload) of
+    when Error(Sim.SimFileError.DiskFull):
+      discard Sim.Close(var Files, TempHandle);
+      discard Sim.Delete(var Files, TempPath);
+      return JournalOutcome.Aborted('temp-disk-full');
+    when Error(_):
+      discard Sim.Close(var Files, TempHandle);
+      return JournalOutcome.Aborted('temp-write');
+    when Ok(const Written: int64):
+      if Written <> Payload.Length() then
+        discard Sim.Close(var Files, TempHandle);
+        discard Sim.Delete(var Files, TempPath);
+        return JournalOutcome.Aborted('partial-temp-write');
+      end if;
+  end case;
+
+  if SyncBeforeRestart then
+    case Sim.Sync(var Files, TempHandle) of
+      when Error(Sim.SimFileError.SyncFailed(_)):
+        discard Sim.Close(var Files, TempHandle);
+        return JournalOutcome.Aborted('sync-temp');
+      when Error(_):
+        discard Sim.Close(var Files, TempHandle);
+        return JournalOutcome.Aborted('sync-temp-other');
+      when Ok(_):
+        null;
+    end case;
+  end if;
+
+  discard Sim.Close(var Files, TempHandle);
+
+  case Sim.Rename(var Files, TempPath, DbPath) of
+    when Error(Sim.SimFileError.RenameFailed(_, _)):
+      return JournalOutcome.Aborted('rename-failed');
+    when Error(_):
+      return JournalOutcome.Aborted('rename-other');
+    when Ok(_):
+      null;
+  end case;
+
+  discard Sim.Delete(var Files, JournalPath);
+  if SyncBeforeRestart then
+    case Sim.SyncAll(var Files) of
+      when Error(Sim.SimFileError.SyncFailed(_)):
+        return JournalOutcome.Aborted('sync-all');
+      when Error(_):
+        return JournalOutcome.Aborted('sync-all-other');
+      when Ok(_):
+        null;
+    end case;
+  end if;
+
+  return JournalOutcome.Committed;
+end function;
+
+function DecodeCommitOutcome(Code: int64): CommitOutcome;
+begin
+  return case Code of
+    when OutcomeCommitted: CommitOutcome.ConfirmedCommitted;
+    when OutcomeRolledBack: CommitOutcome.ConfirmedRolledBack;
+    else CommitOutcome.CommitOutcomeUnknown;
+  end case;
+end function;
+
+function RunCommitNetworkScenario(DisconnectBeforeSend: boolean): CommitOutcome;
+begin
+  var Net: Sim.SimNetwork := Sim.NewPair(
+    Sim.LinkPolicy(QueueCapacity := 64, BaseDelayNs := 50)
+  );
+  var Sched: Sim.SimScheduler := Sim.NewScheduler(
+    Sim.SimConfig(MaxSteps := 20, MaxVirtualTimeNs := 500)
+  );
+
+  const ClientOutcome: Atomics.I64 := Atomics.NewI64(OutcomeNone);
+  const ClientRetries: Atomics.I64 := Atomics.NewI64(0);
+  const CommitSent: Atomics.I64 := Atomics.NewI64(0);
+  const ServerCommits: Atomics.I64 := Atomics.NewI64(0);
+
+  // Schedule deterministic timeline markers in SimScheduler.
+  discard Sim.AddAction(
+    var Sched,
+    'client',
+    function(StepCount: int64; MonotonicNs: uint64; WallNs: int64): Sim.ActionResult begin
+      discard MonotonicNs;
+      discard WallNs;
+      if StepCount = 0 then
+        if DisconnectBeforeSend then
+          Atomics.StoreI64(ClientOutcome, OutcomeRolledBack);
+          return Sim.ActionResult.Done;
+        end if;
+
+        Atomics.StoreI64(CommitSent, 1);
+        return Sim.ActionResult.WaitTimer(80);
+      end if;
+
+      // Client wakes after disconnect; never retries automatically after commit sent.
+      return Sim.ActionResult.Done;
+    end function
+  );
+  discard Sim.AddAction(
+    var Sched,
+    'server',
+    function(StepCount: int64; MonotonicNs: uint64; WallNs: int64): Sim.ActionResult begin
+      discard MonotonicNs;
+      discard WallNs;
+      if StepCount = 0 then
+        return Sim.ActionResult.WaitTimer(50);
+      end if;
+
+      if (not DisconnectBeforeSend) and (Atomics.LoadI64(CommitSent) = 1) then
+        discard Atomics.FetchAddI64(ServerCommits, 1);
+      end if;
+
+      return Sim.ActionResult.Done;
+    end function
+  );
+
+  const SimRes: Sim.SimResult := Sim.Run(
+    var Sched,
+    function(Candidates: array of int64; Step: int64): int64 begin
+      discard Step;
+      return Candidates[0];
+    end function
+  );
+  Assert.Equal(Sim.SimOutcome.Completed, SimRes.Outcome);
+  Assert.IsTrue(SimRes.Trace.Length() >= 2);
+
+  // Drive the matching SimNetwork byte-level transport timeline.
+  if DisconnectBeforeSend then
+    Assert.IsTrue(Sim.ResetConnection(var Net, ServerEnd).Unwrap());
+    case Sim.Send(var Net, ClientEnd, [67, 79, 77, 77, 73, 84], 0) of
+      when Error(Sim.NetError.Reset):
+        Assert.Equal(OutcomeRolledBack, Atomics.LoadI64(ClientOutcome));
+        Assert.Equal(0, Atomics.LoadI64(ServerCommits));
+        Assert.Equal(0, Atomics.LoadI64(ClientRetries));
+        return CommitOutcome.ConfirmedRolledBack;
+      when Error(_), Ok(_):
+        Assert.Fail('Expected Reset before commit request was sent');
+        return CommitOutcome.CommitOutcomeUnknown;
+    end case;
+  end if;
+
+  // Send commit request at t=0, server receives and replies at t=50, reset arrives at t=70.
+  Assert.Equal(6, Sim.Send(var Net, ClientEnd, [67, 79, 77, 77, 73, 84], 0).Unwrap());
+  const ReqBytes: array of uint8 := Sim.Receive(var Net, ServerEnd, 16, 50, 100).Unwrap();
+  Assert.Equal(6, ReqBytes.Length());
+  Assert.Equal(1, Atomics.LoadI64(ServerCommits));
+
+  // Server sends delayed ACK while connection resets before client receives reply.
+  Assert.Equal(2, Sim.Send(var Net, ServerEnd, [79, 75], 50).Unwrap());
+  Assert.IsTrue(Sim.ScheduleReset(var Net, ServerEnd, 20, 50).Unwrap());
+  case Sim.Receive(var Net, ClientEnd, 16, 80, 200) of
+    when Error(Sim.NetError.Reset):
+      Atomics.StoreI64(ClientOutcome, OutcomeUnknown);
+      Assert.Equal(0, Atomics.LoadI64(ClientRetries));
+      return DecodeCommitOutcome(Atomics.LoadI64(ClientOutcome));
+    when Error(_), Ok(_):
+      Assert.Fail('Expected Reset before commit reply reached client');
+      return CommitOutcome.ConfirmedCommitted;
+  end case;
+end function;
+
+@Test.Fact
+procedure SimFilesJournalCommitHandlesPartialWriteDiskFullSyncRenameAndRestart();
+begin
+  var Files: Sim.SimFiles := Sim.NewFiles();
+  Assert.IsTrue(Sim.CreateDir(var Files, 'db').Unwrap());
+
+  const Baseline: array of uint8 := [1, 0, 0, 1];
+  const NextVersion: array of uint8 := [2, 0, 0, 9];
+
+  // Establish durable baseline database.
+  const InitHandle: int64 := Sim.OpenWrite(var Files, DbPath, true).Unwrap();
+  Assert.Equal(4, Sim.Write(var Files, InitHandle, Baseline).Unwrap());
+  Assert.IsTrue(Sim.Sync(var Files, InitHandle).Unwrap());
+  Assert.IsTrue(Sim.Close(var Files, InitHandle).Unwrap());
+  Assert.Equal(Baseline, Sim.ReadDurable(Files, DbPath).Unwrap());
+
+  // Partial write aborts safely and preserves durable baseline across restart.
+  Sim.SetFaults(var Files, Sim.FileFaults(PartialWriteLimit := 2));
+  case AttemptJournaledCommit(var Files, NextVersion, true) of
+    when JournalOutcome.Aborted(const Reason: string):
+      Assert.Equal('partial-journal-write', Reason);
+    when JournalOutcome.Committed:
+      Assert.Fail('Expected partial write to abort commit');
+  end case;
+
+  Sim.Restart(var Files);
+  Assert.Equal(Baseline, Sim.ReadVisible(Files, DbPath).Unwrap());
+  Assert.Equal(Baseline, Sim.ReadDurable(Files, DbPath).Unwrap());
+
+  // DiskFull aborts safely and preserves durable baseline across restart.
+  Sim.SetFaults(var Files, Sim.FileFaults(DiskFull := true));
+  case AttemptJournaledCommit(var Files, NextVersion, true) of
+    when JournalOutcome.Aborted(const Reason: string):
+      Assert.Equal('disk-full', Reason);
+    when JournalOutcome.Committed:
+      Assert.Fail('Expected DiskFull to abort commit');
+  end case;
+
+  Sim.Restart(var Files);
+  Assert.Equal(Baseline, Sim.ReadVisible(Files, DbPath).Unwrap());
+
+  // FailNextSync aborts before commit point; restart rolls back pre-sync writes.
+  Sim.SetFaults(var Files, Sim.FileFaults(FailNextSync := true));
+  case AttemptJournaledCommit(var Files, NextVersion, true) of
+    when JournalOutcome.Aborted(const Reason: string):
+      Assert.Equal('sync-journal', Reason);
+    when JournalOutcome.Committed:
+      Assert.Fail('Expected FailNextSync to abort commit');
+  end case;
+
+  Sim.Restart(var Files);
+  Assert.Equal(Baseline, Sim.ReadVisible(Files, DbPath).Unwrap());
+  Assert.IsFalse(Sim.Exists(Files, JournalPath));
+
+  // FailNextRename aborts publish; restart preserves durable baseline.
+  Sim.SetFaults(var Files, Sim.FileFaults(FailNextRename := true));
+  case AttemptJournaledCommit(var Files, NextVersion, true) of
+    when JournalOutcome.Aborted(const Reason: string):
+      Assert.Equal('rename-failed', Reason);
+    when JournalOutcome.Committed:
+      Assert.Fail('Expected FailNextRename to abort commit');
+  end case;
+
+  Sim.Restart(var Files);
+  Assert.Equal(Baseline, Sim.ReadVisible(Files, DbPath).Unwrap());
+
+  // Unsynced commit is visible before restart, then rolled back on restart.
+  Sim.SetFaults(var Files, Sim.FileFaults());
+  Assert.Equal(JournalOutcome.Committed, AttemptJournaledCommit(var Files, NextVersion, false));
+  Assert.Equal(NextVersion, Sim.ReadVisible(Files, DbPath).Unwrap());
+  Assert.Equal(Baseline, Sim.ReadDurable(Files, DbPath).Unwrap());
+  Sim.Restart(var Files);
+  Assert.Equal(Baseline, Sim.ReadVisible(Files, DbPath).Unwrap());
+
+  // Synced commit survives restart.
+  Assert.Equal(JournalOutcome.Committed, AttemptJournaledCommit(var Files, NextVersion, true));
+  Sim.Restart(var Files);
+  Assert.Equal(NextVersion, Sim.ReadVisible(Files, DbPath).Unwrap());
+  Assert.Equal(NextVersion, Sim.ReadDurable(Files, DbPath).Unwrap());
+  Assert.IsFalse(Sim.Exists(Files, JournalPath));
+  Assert.IsFalse(Sim.Exists(Files, TempPath));
+end procedure;
+
+@Test.Fact
+procedure SimNetworkDistinguishesRollbackFromUnknownCommitWithoutRetry();
+begin
+  const PreCommitOutcome: CommitOutcome := RunCommitNetworkScenario(true);
+  Assert.Equal(CommitOutcome.ConfirmedRolledBack, PreCommitOutcome);
+
+  const PostSendOutcome: CommitOutcome := RunCommitNetworkScenario(false);
+  Assert.Equal(CommitOutcome.CommitOutcomeUnknown, PostSendOutcome);
+end procedure;
+
+end unit;
+

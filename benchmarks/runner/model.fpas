@@ -42,6 +42,7 @@ public const Groups: array of string := [
   'lifetimes-serial',
   'execution',
   'crypto',
+  'db-sqlite',
   'encoding',
   'formats',
   'bytes-binary',
@@ -473,6 +474,8 @@ begin
       'sim-clock-sched',
       'sim-files-net'
     ];
+  elsif Name = 'db-sqlite' then
+    return ['sqlite-open-close', 'sqlite-prepared-exec', 'sqlite-tx-batch', 'sqlite-stream-read'];
   elsif Name = 'formats' then
     return [
       'formats-csv-parse',

@@ -1,0 +1,978 @@
+// [Documentation](../../../../docs/pascal/std/db/sqlite.md)
+
+unit Tests.Fpas.Std.Db.Sqlite;
+
+uses Std.Db.Sqlite as Sqlite;
+uses Std.Execution.Atomics as Atomics;
+uses Std.Interop.C as C;
+uses Std.Io.Fs.Path as FsPath;
+uses Std.Io.Fs.Temp as Temp;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Test.Property as Property;
+
+const MinInt64: int64 := -9223372036854775807 - 1;
+const MaxInt64: int64 := 9223372036854775807;
+
+procedure AssertFailedKind(
+  Outcome: Sqlite.SqliteError;
+  ExpectedKind: Sqlite.ErrorKind;
+  Context: string
+);
+begin
+  case Outcome of
+    when Sqlite.SqliteError.Failed(const Kind: Sqlite.ErrorKind, _, _, _):
+      if Kind <> ExpectedKind then
+        Assert.Fail(Context + ': unexpected ErrorKind');
+      end if;
+    when Sqlite.SqliteError.LibraryUnavailable:
+      Assert.Fail(Context + ': unexpected LibraryUnavailable');
+    when Sqlite.SqliteError.CommitOutcomeUnknown(_, _, _):
+      Assert.Fail(Context + ': unexpected CommitOutcomeUnknown');
+  end case;
+end procedure;
+
+function ErrorMessageText(Err: Sqlite.SqliteError): string;
+begin
+  return case Err of
+    when Sqlite.SqliteError.LibraryUnavailable: 'LibraryUnavailable';
+    when Sqlite.SqliteError.Failed(_, _, _, const Message: string): Message;
+    when Sqlite.SqliteError.CommitOutcomeUnknown(_, _, const Message: string): Message;
+  end case;
+end function;
+
+procedure AssertUnscopedRollback(Conn: Sqlite.Connection);
+begin
+  using const Tx: Sqlite.Transaction := Sqlite.BeginTransaction(Conn).Unwrap();
+  Assert.IsTrue(Conn.InTransaction());
+  discard Conn.Execute(
+    'INSERT INTO items(id, name) VALUES (?, ?)', [
+      Sqlite.Value.Integer(2),
+      Sqlite.Value.Text('uncommitted')
+    ]
+  ).Unwrap();
+  // Scope exit rolls back automatically without calling Commit or Rollback.
+end procedure;
+
+function ExpectSameRoundTrip(Conn: Sqlite.Connection; Input: Sqlite.Value): Property.Verdict;
+begin
+  const MaybeRow: result of (option of Sqlite.Row, Sqlite.SqliteError) := Conn.QueryOne(
+    'SELECT ? AS val',
+    [Input]
+  );
+  case MaybeRow of
+    when Error(const Err: Sqlite.SqliteError):
+      return Property.Verdict.Fail('query-failed', ErrorMessageText(Err));
+    when Ok(None):
+      return Property.Verdict.Fail('missing-row', 'SELECT ? returned no rows');
+    when Ok(Some(const Item: Sqlite.Row)):
+      case Input of
+        when Sqlite.Value.Null:
+          case Item.ColumnTypeAt(0) of
+            when Ok(Sqlite.ColumnType.Null):
+              return Property.Verdict.Pass;
+            when Ok(_), Error(_):
+              return Property.Verdict.Fail('null-type', 'Null did not round-trip as NULL');
+          end case;
+        when Sqlite.Value.Bool(const Flag: boolean):
+          case Item.GetBool(0) of
+            when Ok(const Got: boolean):
+              return if Got = Flag then
+                Property.Verdict.Pass
+              else
+                Property.Verdict.Fail('bool-value', 'Boolean mismatch after round-trip')
+              end if;
+            when Error(const Err: Sqlite.SqliteError):
+              return Property.Verdict.Fail('bool-type', ErrorMessageText(Err));
+          end case;
+        when Sqlite.Value.Integer(const Number: int64):
+          case Item.GetInt64(0) of
+            when Ok(const Got: int64):
+              return if Got = Number then
+                Property.Verdict.Pass
+              else
+                Property.Verdict.Fail('int-value', 'Integer mismatch after round-trip')
+              end if;
+            when Error(const Err: Sqlite.SqliteError):
+              return Property.Verdict.Fail('int-type', ErrorMessageText(Err));
+          end case;
+        when Sqlite.Value.Real(const Number: float64):
+          case Item.GetFloat64(0) of
+            when Ok(const Got: float64):
+              const InBits: C.Float64Bits := C.FromFloat64(Number);
+              const OutBits: C.Float64Bits := C.FromFloat64(Got);
+              return if (Got = Number) and (InBits = OutBits) then
+                Property.Verdict.Pass
+              else
+                Property.Verdict.Fail('real-value', 'Real mismatch after round-trip')
+              end if;
+            when Error(const Err: Sqlite.SqliteError):
+              return Property.Verdict.Fail('real-type', ErrorMessageText(Err));
+          end case;
+        when Sqlite.Value.Text(const Content: string):
+          case Item.ColumnTypeAt(0) of
+            when Ok(Sqlite.ColumnType.Text):
+              case Item.GetText(0) of
+                when Ok(const Got: string):
+                  return if Got.ToUtf8Bytes() = Content.ToUtf8Bytes() then
+                    Property.Verdict.Pass
+                  else
+                    Property.Verdict.Fail('text-value', 'Text bytes mismatch after round-trip')
+                  end if;
+                when Error(const Err: Sqlite.SqliteError):
+                  return Property.Verdict.Fail('text-get', ErrorMessageText(Err));
+              end case;
+            when Ok(_), Error(_):
+              return Property.Verdict.Fail('text-type', 'Text did not round-trip as TEXT');
+          end case;
+        when Sqlite.Value.Bytes(const Data: array of uint8):
+          case Item.ColumnTypeAt(0) of
+            when Ok(Sqlite.ColumnType.Bytes):
+              case Item.GetBytes(0) of
+                when Ok(const Got: array of uint8):
+                  return if Got = Data then
+                    Property.Verdict.Pass
+                  else
+                    Property.Verdict.Fail('blob-value', 'Blob bytes mismatch after round-trip')
+                  end if;
+                when Error(const Err: Sqlite.SqliteError):
+                  return Property.Verdict.Fail('blob-get', ErrorMessageText(Err));
+              end case;
+            when Ok(_), Error(_):
+              return Property.Verdict.Fail('blob-type', 'Bytes did not round-trip as BLOB');
+          end case;
+      end case;
+  end case;
+end function;
+
+@Test.Fact
+procedure AvailabilityAndVersionReportSystemSqlite();
+begin
+  Assert.IsTrue(Sqlite.IsAvailable());
+  case Sqlite.LibraryVersion() of
+    when Some(const Version: string):
+      Assert.NotEmptyText(Version);
+    when None:
+      Assert.Fail('Expected SQLite library version text');
+  end case;
+
+  case Sqlite.LibraryVersionNumber() of
+    when Some(const VersionNum: int32):
+      Assert.IsTrue(VersionNum >= 3030000);
+    when None:
+      Assert.Fail('Expected SQLite numeric library version');
+  end case;
+end procedure;
+
+@Test.Fact
+procedure OpenModesValidatePathsAndPersistAcrossFileHandles();
+begin
+  // Empty paths rejected for file-backed modes.
+  case Sqlite.Open('', Sqlite.OpenMode.ReadOnly) of
+    when Error(const Err: Sqlite.SqliteError):
+      AssertFailedKind(Err, Sqlite.ErrorKind.Misuse, 'empty ReadOnly path');
+    when Ok(_):
+      Assert.Fail('Expected empty ReadOnly path to fail');
+  end case;
+
+  case Sqlite.Open('', Sqlite.OpenMode.ReadWrite) of
+    when Error(const Err: Sqlite.SqliteError):
+      AssertFailedKind(Err, Sqlite.ErrorKind.Misuse, 'empty ReadWrite path');
+    when Ok(_):
+      Assert.Fail('Expected empty ReadWrite path to fail');
+  end case;
+
+  case Sqlite.Open('', Sqlite.OpenMode.CreateOrOpen) of
+    when Error(const Err: Sqlite.SqliteError):
+      AssertFailedKind(Err, Sqlite.ErrorKind.Misuse, 'empty CreateOrOpen path');
+    when Ok(_):
+      Assert.Fail('Expected empty CreateOrOpen path to fail');
+  end case;
+
+  // Embedded NUL path rejected in every mode.
+  case Sqlite.Open('bad'#0'path.db', Sqlite.OpenMode.CreateOrOpen) of
+    when Error(const Err: Sqlite.SqliteError):
+      AssertFailedKind(Err, Sqlite.ErrorKind.Misuse, 'NUL path');
+    when Ok(_):
+      Assert.Fail('Expected embedded NUL path to fail');
+  end case;
+
+  // Memory mode accepts empty path or ':memory:'.
+  using const MemConn: Sqlite.Connection := Sqlite.Open('', Sqlite.OpenMode.Memory).Unwrap();
+  const MemRow: Sqlite.Row := MemConn.QueryOne('SELECT 7 AS n', []).Unwrap().Unwrap();
+  Assert.Equal(7, MemRow.GetInt64ByName('n').Unwrap());
+
+  // File-backed checks inside a scoped temporary directory.
+  using const Dir: Temp.Entry := Temp.CreateDirectory('', 'fpas-sqlite-').Unwrap();
+  const DirPath: string := Temp.Path(Dir).Unwrap();
+  const MissingPath: string := FsPath.Join(DirPath, 'missing.db', FsPath.NativeStyle());
+  const DbPath: string := FsPath.Join(DirPath, 'store.db', FsPath.NativeStyle());
+
+  case Sqlite.Open(MissingPath, Sqlite.OpenMode.ReadOnly) of
+    when Error(const Err: Sqlite.SqliteError):
+      AssertFailedKind(Err, Sqlite.ErrorKind.Connection, 'missing ReadOnly file');
+    when Ok(_):
+      Assert.Fail('Expected ReadOnly on missing file to fail');
+  end case;
+
+  case Sqlite.Open(MissingPath, Sqlite.OpenMode.ReadWrite) of
+    when Error(const Err: Sqlite.SqliteError):
+      AssertFailedKind(Err, Sqlite.ErrorKind.Connection, 'missing ReadWrite file');
+    when Ok(_):
+      Assert.Fail('Expected ReadWrite on missing file to fail');
+  end case;
+
+  // CreateOrOpen creates the database and writes initial data.
+  begin
+    using const Writer: Sqlite.Connection := Sqlite.Open(
+      DbPath,
+      Sqlite.OpenMode.CreateOrOpen
+    ).Unwrap();
+    discard Writer.Execute(
+      'CREATE TABLE notes(id INTEGER PRIMARY KEY, body TEXT NOT NULL)',
+      []
+    ).Unwrap();
+    const Inserted: Sqlite.ExecResult := Writer.Execute(
+      'INSERT INTO notes(id, body) VALUES (?, ?)',
+      [Sqlite.Value.Integer(1), Sqlite.Value.Text('hello')]
+    ).Unwrap();
+    Assert.Equal(1, Inserted.Changes);
+    Assert.Equal(1, Inserted.LastInsertRowId);
+  end;
+
+  // ReadOnly reads persisted data and rejects writes.
+  begin
+    using const Reader: Sqlite.Connection := Sqlite.Open(DbPath, Sqlite.OpenMode.ReadOnly).Unwrap();
+    const Found: Sqlite.Row := Reader.QueryOne(
+      'SELECT body FROM notes WHERE id = 1',
+      []
+    ).Unwrap().Unwrap();
+    Assert.Equal('hello', Found.GetText(0).Unwrap());
+    case Reader.Execute('INSERT INTO notes(id, body) VALUES (2, ''nope'')', []) of
+      when Error(const Err: Sqlite.SqliteError):
+        AssertFailedKind(Err, Sqlite.ErrorKind.Connection, 'write on ReadOnly connection');
+      when Ok(_):
+        Assert.Fail('Expected write on ReadOnly connection to fail');
+    end case;
+  end;
+
+  // ReadWrite updates the existing database file.
+  begin
+    using const Updater: Sqlite.Connection := Sqlite.Open(
+      DbPath,
+      Sqlite.OpenMode.ReadWrite
+    ).Unwrap();
+    const Updated: Sqlite.ExecResult := Updater.Execute(
+      'UPDATE notes SET body = ? WHERE id = 1',
+      [Sqlite.Value.Text('updated')]
+    ).Unwrap();
+    Assert.Equal(1, Updated.Changes);
+    const After: Sqlite.Row := Updater.QueryOne(
+      'SELECT body FROM notes WHERE id = 1',
+      []
+    ).Unwrap().Unwrap();
+    Assert.Equal('updated', After.GetText(0).Unwrap());
+  end;
+end procedure;
+
+@Test.Fact
+procedure TypedValuesRoundTripAndStayDistinct();
+begin
+  using const Conn: Sqlite.Connection := Sqlite.OpenMemory().Unwrap();
+  const TextWithNul: string := 'a'#0'b';
+  const NonEmptyBlob: array of uint8 := [0, 1, 0, 255];
+  const EmptyBlob: array of uint8 := [];
+
+  const Item: Sqlite.Row := Conn.QueryOne(
+    'SELECT ? AS c_null, ? AS c_true, ? AS c_false, ? AS c_min, ? AS c_zero, ? AS c_max, ' +
+    '? AS c_pzero, ? AS c_nzero, ? AS c_frac, ? AS c_tiny, ' +
+    '? AS c_empty_txt, ? AS c_quote, ? AS c_unicode, ? AS c_nul_txt, ' +
+    '? AS c_empty_blob, ? AS c_blob, ? AS c_two',
+    [
+      Sqlite.Value.Null,
+      Sqlite.Value.Bool(true),
+      Sqlite.Value.Bool(false),
+      Sqlite.Value.Integer(MinInt64),
+      Sqlite.Value.Integer(0),
+      Sqlite.Value.Integer(MaxInt64),
+      Sqlite.Value.Real(0.0),
+      Sqlite.Value.Real(-0.0),
+      Sqlite.Value.Real(1.25),
+      Sqlite.Value.Real(1.0e-12),
+      Sqlite.Value.Text(''),
+      Sqlite.Value.Text('a''b'),
+      Sqlite.Value.Text('café 🚀'),
+      Sqlite.Value.Text(TextWithNul),
+      Sqlite.Value.Bytes(EmptyBlob),
+      Sqlite.Value.Bytes(NonEmptyBlob),
+      Sqlite.Value.Integer(2)
+    ]
+  ).Unwrap().Unwrap();
+
+  // Null, empty text, and empty blob remain strictly distinct.
+  Assert.Equal(Sqlite.ColumnType.Null, Item.ColumnTypeAt(0).Unwrap());
+  Assert.IsTrue(Item.IsNull(0).Unwrap());
+  Assert.Equal(Sqlite.ColumnType.Text, Item.ColumnTypeAt(10).Unwrap());
+  Assert.IsFalse(Item.IsNull(10).Unwrap());
+  Assert.Equal(Sqlite.ColumnType.Bytes, Item.ColumnTypeAt(14).Unwrap());
+  Assert.IsFalse(Item.IsNull(14).Unwrap());
+
+  // Booleans.
+  Assert.Equal(Sqlite.ColumnType.Integer, Item.ColumnTypeAt(1).Unwrap());
+  Assert.IsTrue(Item.GetBool(1).Unwrap());
+  Assert.IsFalse(Item.GetBool(2).Unwrap());
+
+  // Integers at 64-bit boundaries.
+  Assert.Equal(MinInt64, Item.GetInt64(3).Unwrap());
+  Assert.Equal(0, Item.GetInt64(4).Unwrap());
+  Assert.Equal(MaxInt64, Item.GetInt64(5).Unwrap());
+
+  // Finite doubles.
+  Assert.Equal(0.0, Item.GetFloat64(6).Unwrap());
+  Assert.Equal(-0.0, Item.GetFloat64(7).Unwrap());
+  Assert.Equal(1.25, Item.GetFloat64(8).Unwrap());
+  Assert.Equal(1.0e-12, Item.GetFloat64(9).Unwrap());
+
+  // Text including empty, quoted, Unicode, and embedded NUL.
+  Assert.Equal('', Item.GetText(10).Unwrap());
+  Assert.Equal('a''b', Item.GetText(11).Unwrap());
+  Assert.Equal('café 🚀', Item.GetText(12).Unwrap());
+  Assert.Equal(TextWithNul.ToUtf8Bytes(), Item.GetText(13).Unwrap().ToUtf8Bytes());
+
+  // Blobs including empty and NUL-containing bytes.
+  Assert.Equal(EmptyBlob, Item.GetBytes(14).Unwrap());
+  Assert.Equal(NonEmptyBlob, Item.GetBytes(15).Unwrap());
+
+  // Strict getter rejections.
+  case Item.GetText(0) of
+    when Error(const Err: Sqlite.SqliteError):
+      AssertFailedKind(Err, Sqlite.ErrorKind.Statement, 'GetText on Null');
+    when Ok(_):
+      Assert.Fail('Expected GetText on Null to fail');
+  end case;
+
+  case Item.GetText(14) of
+    when Error(const Err: Sqlite.SqliteError):
+      AssertFailedKind(Err, Sqlite.ErrorKind.Statement, 'GetText on Bytes');
+    when Ok(_):
+      Assert.Fail('Expected GetText on Bytes to fail');
+  end case;
+
+  case Item.GetBytes(0) of
+    when Error(const Err: Sqlite.SqliteError):
+      AssertFailedKind(Err, Sqlite.ErrorKind.Statement, 'GetBytes on Null');
+    when Ok(_):
+      Assert.Fail('Expected GetBytes on Null to fail');
+  end case;
+
+  case Item.GetBytes(10) of
+    when Error(const Err: Sqlite.SqliteError):
+      AssertFailedKind(Err, Sqlite.ErrorKind.Statement, 'GetBytes on Text');
+    when Ok(_):
+      Assert.Fail('Expected GetBytes on Text to fail');
+  end case;
+
+  case Item.GetInt32(3) of
+    when Error(const Err: Sqlite.SqliteError):
+      AssertFailedKind(Err, Sqlite.ErrorKind.Limit, 'GetInt32 on MinInt64');
+    when Ok(_):
+      Assert.Fail('Expected GetInt32 on MinInt64 to fail');
+  end case;
+
+  case Item.GetInt32(5) of
+    when Error(const Err: Sqlite.SqliteError):
+      AssertFailedKind(Err, Sqlite.ErrorKind.Limit, 'GetInt32 on MaxInt64');
+    when Ok(_):
+      Assert.Fail('Expected GetInt32 on MaxInt64 to fail');
+  end case;
+
+  case Item.GetBool(16) of
+    when Error(const Err: Sqlite.SqliteError):
+      AssertFailedKind(Err, Sqlite.ErrorKind.Statement, 'GetBool on 2');
+    when Ok(_):
+      Assert.Fail('Expected GetBool on integer 2 to fail');
+  end case;
+end procedure;
+
+@Test.Fact
+procedure ColumnMetadataAndLookupsEnforceBoundsAndUniqueness();
+begin
+  using const Conn: Sqlite.Connection := Sqlite.OpenMemory().Unwrap();
+  const RowVal: Sqlite.Row := Conn.QueryOne(
+    'SELECT 10 AS id, ''ok'' AS label, NULL AS extra',
+    []
+  ).Unwrap().Unwrap();
+  Assert.Equal(3, RowVal.ColumnCount());
+  Assert.Equal('id', RowVal.ColumnName(0).Unwrap());
+  Assert.Equal('label', RowVal.ColumnName(1).Unwrap());
+  Assert.Equal('extra', RowVal.ColumnName(2).Unwrap());
+  Assert.Equal(0, RowVal.ColumnIndex('id').Unwrap());
+  Assert.Equal(1, RowVal.ColumnIndex('label').Unwrap());
+  Assert.Equal(10, RowVal.GetInt64ByName('id').Unwrap());
+  Assert.Equal(10, RowVal.GetInt32ByName('id').Unwrap());
+  Assert.Equal('ok', RowVal.GetTextByName('label').Unwrap());
+  Assert.IsTrue(RowVal.IsNullByName('extra').Unwrap());
+
+  case RowVal.ColumnIndex('missing') of
+    when Error(const Err: Sqlite.SqliteError):
+      AssertFailedKind(Err, Sqlite.ErrorKind.Statement, 'missing column name');
+    when Ok(_):
+      Assert.Fail('Expected missing column lookup to fail');
+  end case;
+
+  case RowVal.ColumnName(-1) of
+    when Error(const Err: Sqlite.SqliteError):
+      AssertFailedKind(Err, Sqlite.ErrorKind.Limit, 'negative column index');
+    when Ok(_):
+      Assert.Fail('Expected negative column index to fail');
+  end case;
+
+  case RowVal.Get(3) of
+    when Error(const Err: Sqlite.SqliteError):
+      AssertFailedKind(Err, Sqlite.ErrorKind.Limit, 'past-end column index');
+    when Ok(_):
+      Assert.Fail('Expected past-end column index to fail');
+  end case;
+
+  // Duplicate column names fail on lookup by name.
+  const DupRow: Sqlite.Row := Conn.QueryOne('SELECT 1 AS x, 2 AS x', []).Unwrap().Unwrap();
+  Assert.Equal(2, DupRow.ColumnCount());
+  case DupRow.ColumnIndex('x') of
+    when Error(const Err: Sqlite.SqliteError):
+      AssertFailedKind(Err, Sqlite.ErrorKind.Statement, 'duplicate column name');
+    when Ok(_):
+      Assert.Fail('Expected duplicate column name lookup to fail');
+  end case;
+end procedure;
+
+@Test.Fact
+procedure QueryLimitsRejectExcessRowsFieldsAndTotalBytes();
+begin
+  // MaxRows limit.
+  begin
+    const RowOpts: Sqlite.OpenOptions := Sqlite.OpenOptions() with
+      DefaultLimits := Sqlite.QueryLimits(MaxRows := 2, MaxFieldBytes := 64, MaxTotalBytes := 256);
+    end with;
+    using const Conn: Sqlite.Connection := Sqlite.OpenWithOptions(
+      ':memory:',
+      Sqlite.OpenMode.Memory,
+      RowOpts
+    ).Unwrap();
+    case Conn.QueryAll('VALUES (1), (2), (3)', []) of
+      when Error(const Err: Sqlite.SqliteError):
+        AssertFailedKind(Err, Sqlite.ErrorKind.Limit, 'MaxRows exceeded');
+      when Ok(_):
+        Assert.Fail('Expected MaxRows limit error');
+    end case;
+  end;
+
+  // MaxFieldBytes limit (text and blob).
+  begin
+    const FieldOpts: Sqlite.OpenOptions := Sqlite.OpenOptions() with
+      DefaultLimits := Sqlite.QueryLimits(MaxRows := 10, MaxFieldBytes := 4, MaxTotalBytes := 256);
+    end with;
+    using const Conn: Sqlite.Connection := Sqlite.OpenWithOptions(
+      ':memory:',
+      Sqlite.OpenMode.Memory,
+      FieldOpts
+    ).Unwrap();
+    case Conn.QueryOne('SELECT ''hello''', []) of
+      when Error(const Err: Sqlite.SqliteError):
+        AssertFailedKind(Err, Sqlite.ErrorKind.Limit, 'MaxFieldBytes text exceeded');
+      when Ok(_):
+        Assert.Fail('Expected MaxFieldBytes limit error for text');
+    end case;
+
+    case Conn.QueryOne('SELECT ?', [Sqlite.Value.Bytes([1, 2, 3, 4, 5])]) of
+      when Error(const Err: Sqlite.SqliteError):
+        AssertFailedKind(Err, Sqlite.ErrorKind.Limit, 'MaxFieldBytes blob exceeded');
+      when Ok(_):
+        Assert.Fail('Expected MaxFieldBytes limit error for blob');
+    end case;
+  end;
+
+  // MaxTotalBytes limit across multiple rows.
+  begin
+    const TotalOpts: Sqlite.OpenOptions := Sqlite.OpenOptions() with
+      DefaultLimits := Sqlite.QueryLimits(MaxRows := 10, MaxFieldBytes := 8, MaxTotalBytes := 7);
+    end with;
+    using const Conn: Sqlite.Connection := Sqlite.OpenWithOptions(
+      ':memory:',
+      Sqlite.OpenMode.Memory,
+      TotalOpts
+    ).Unwrap();
+    case Conn.QueryAll('VALUES (''abcd''), (''efgh'')', []) of
+      when Error(const Err: Sqlite.SqliteError):
+        AssertFailedKind(Err, Sqlite.ErrorKind.Limit, 'MaxTotalBytes exceeded');
+      when Ok(_):
+        Assert.Fail('Expected MaxTotalBytes limit error');
+    end case;
+  end;
+end procedure;
+
+@Test.Fact
+procedure QueryEachEarlyReturnCleansUpAndLeavesConnectionUsable();
+begin
+  using const Conn: Sqlite.Connection := Sqlite.OpenMemory().Unwrap();
+  discard Conn.Execute('CREATE TABLE seq(v INTEGER PRIMARY KEY)', []).Unwrap();
+  discard Conn.Execute('INSERT INTO seq(v) VALUES (1), (2), (3)', []).Unwrap();
+
+  const Seen: Atomics.I64 := Atomics.NewI64(0);
+  const FirstValue: Atomics.I64 := Atomics.NewI64(-1);
+  const Delivered: int64 := Conn.QueryEach(
+    'SELECT v FROM seq ORDER BY v',
+    [],
+    function(Item: Sqlite.Row): boolean begin
+      discard Atomics.FetchAddI64(Seen, 1);
+      Atomics.StoreI64(FirstValue, Item.GetInt64(0).Unwrap());
+      return false;
+    end function
+  ).Unwrap();
+  Assert.Equal(1, Delivered);
+  Assert.Equal(1, Atomics.LoadI64(Seen));
+  Assert.Equal(1, Atomics.LoadI64(FirstValue));
+
+  // Connection remains immediately usable for subsequent commands.
+  const CountRow: Sqlite.Row := Conn.QueryOne('SELECT COUNT(*) FROM seq', []).Unwrap().Unwrap();
+  Assert.Equal(3, CountRow.GetInt64(0).Unwrap());
+end procedure;
+
+@Test.Fact
+procedure SqlValidationRejectsMultipleEmptyAndUnterminatedStatements();
+begin
+  using const Conn: Sqlite.Connection := Sqlite.OpenMemory().Unwrap();
+
+  // Multiple statements rejected.
+  case Conn.QueryAll('SELECT 1; SELECT 2', []) of
+    when Error(const Err: Sqlite.SqliteError):
+      AssertFailedKind(Err, Sqlite.ErrorKind.Statement, 'multiple statements');
+    when Ok(_):
+      Assert.Fail('Expected trailing statement to be rejected');
+  end case;
+
+  // Empty and comment-only SQL rejected.
+  for BadSql: string in ['', '   ', '-- just a comment', '/* just a block */'] do
+    case Conn.QueryAll(BadSql, []) of
+      when Error(const Err: Sqlite.SqliteError):
+        AssertFailedKind(Err, Sqlite.ErrorKind.Statement, 'empty SQL');
+      when Ok(_):
+        Assert.Fail('Expected empty or comment-only SQL to be rejected');
+    end case;
+  end for;
+
+  // Unterminated block comment rejected.
+  case Conn.QueryAll('SELECT 42; /* unterminated', []) of
+    when Error(const Err: Sqlite.SqliteError):
+      AssertFailedKind(Err, Sqlite.ErrorKind.Statement, 'unterminated block comment');
+    when Ok(_):
+      Assert.Fail('Expected unterminated block comment to be rejected');
+  end case;
+
+  // Single trailing semicolon and closed comments accepted.
+  const R1: Sqlite.Row := Conn.QueryOne(
+    'SELECT 42; -- trailing line comment',
+    []
+  ).Unwrap().Unwrap();
+  Assert.Equal(42, R1.GetInt64(0).Unwrap());
+  const R2: Sqlite.Row := Conn.QueryOne('SELECT 99 /* mid */ ; /* end */', []).Unwrap().Unwrap();
+  Assert.Equal(99, R2.GetInt64(0).Unwrap());
+end procedure;
+
+@Test.Fact
+procedure PreparedStatementReuseClearsBindingsAndValidatesNamedParams();
+begin
+  using const Conn: Sqlite.Connection := Sqlite.OpenMemory().Unwrap();
+  discard Conn.Execute('CREATE TABLE entries(id INTEGER PRIMARY KEY, note TEXT)', []).Unwrap();
+
+  // Prepare and reuse with explicit ClearBindings.
+  begin
+    using const InsertStmt: Sqlite.Statement := Sqlite.Prepare(
+      Conn,
+      'INSERT INTO entries(id, note) VALUES (?, ?)'
+    ).Unwrap();
+    Assert.Equal(2, InsertStmt.ParameterCount());
+    discard InsertStmt.Execute([Sqlite.Value.Integer(1), Sqlite.Value.Text('stale')]).Unwrap();
+    Assert.IsTrue(InsertStmt.ClearBindings().Unwrap());
+    Assert.IsTrue(InsertStmt.Reset().Unwrap());
+    discard InsertStmt.Execute([Sqlite.Value.Integer(2), Sqlite.Value.Null]).Unwrap();
+    case InsertStmt.Execute([Sqlite.Value.Integer(3)]) of
+      when Error(const Err: Sqlite.SqliteError):
+        AssertFailedKind(Err, Sqlite.ErrorKind.Statement, 'wrong positional param count');
+      when Ok(_):
+        Assert.Fail('Expected wrong positional parameter count to fail');
+    end case;
+  end;
+
+  const Row1: Sqlite.Row := Conn.QueryOne(
+    'SELECT note FROM entries WHERE id = 1',
+    []
+  ).Unwrap().Unwrap();
+  const Row2: Sqlite.Row := Conn.QueryOne(
+    'SELECT note FROM entries WHERE id = 2',
+    []
+  ).Unwrap().Unwrap();
+  Assert.Equal('stale', Row1.GetText(0).Unwrap());
+  Assert.IsTrue(Row2.IsNull(0).Unwrap());
+
+  // WithStatement reuse and named parameter validation.
+  const NamedOk: int64 := Sqlite.WithStatement(
+    Conn,
+    'SELECT :a AS a, @b AS b, $c AS c',
+    function(Stmt: Sqlite.Statement): result of (int64, Sqlite.SqliteError) begin
+      Assert.Equal(3, Stmt.ColumnCount());
+      const First: Sqlite.Row := Stmt.QueryOneNamed(
+        [
+          Sqlite.NamedParam(Name := ':a', Item := Sqlite.Value.Integer(10)),
+          Sqlite.NamedParam(Name := '@b', Item := Sqlite.Value.Text('x')),
+          Sqlite.NamedParam(Name := '$c', Item := Sqlite.Value.Integer(30))
+        ]
+      ).Unwrap().Unwrap();
+      Assert.Equal(10, First.GetInt64ByName('a').Unwrap());
+      Assert.Equal('x', First.GetTextByName('b').Unwrap());
+      Assert.Equal(30, First.GetInt64ByName('c').Unwrap());
+
+      // Second execution with NULL replaces previous bound values.
+      const Second: Sqlite.Row := Stmt.QueryOneNamed(
+        [
+          Sqlite.NamedParam(Name := ':a', Item := Sqlite.Value.Integer(11)),
+          Sqlite.NamedParam(Name := '@b', Item := Sqlite.Value.Null),
+          Sqlite.NamedParam(Name := '$c', Item := Sqlite.Value.Null)
+        ]
+      ).Unwrap().Unwrap();
+      Assert.Equal(11, Second.GetInt64ByName('a').Unwrap());
+      Assert.IsTrue(Second.IsNullByName('b').Unwrap());
+      Assert.IsTrue(Second.IsNullByName('c').Unwrap());
+
+      // Unknown named parameter rejected.
+      case Stmt.QueryOneNamed(
+        [
+          Sqlite.NamedParam(Name := ':unknown', Item := Sqlite.Value.Integer(1)),
+          Sqlite.NamedParam(Name := '@b', Item := Sqlite.Value.Integer(2)),
+          Sqlite.NamedParam(Name := '$c', Item := Sqlite.Value.Integer(3))
+        ]
+      ) of
+        when Error(const Err: Sqlite.SqliteError):
+          AssertFailedKind(Err, Sqlite.ErrorKind.Statement, 'unknown named param');
+        when Ok(_):
+          Assert.Fail('Expected unknown named parameter to fail');
+      end case;
+
+      // Duplicate named parameter rejected.
+      case Stmt.QueryOneNamed(
+        [
+          Sqlite.NamedParam(Name := ':a', Item := Sqlite.Value.Integer(1)),
+          Sqlite.NamedParam(Name := ':a', Item := Sqlite.Value.Integer(2)),
+          Sqlite.NamedParam(Name := '$c', Item := Sqlite.Value.Integer(3))
+        ]
+      ) of
+        when Error(const Err: Sqlite.SqliteError):
+          AssertFailedKind(Err, Sqlite.ErrorKind.Statement, 'duplicate named param');
+        when Ok(_):
+          Assert.Fail('Expected duplicate named parameter to fail');
+      end case;
+
+      // Missing named parameter rejected.
+      case Stmt.QueryOneNamed(
+        [
+          Sqlite.NamedParam(Name := ':a', Item := Sqlite.Value.Integer(1)),
+          Sqlite.NamedParam(Name := '@b', Item := Sqlite.Value.Integer(2))
+        ]
+      ) of
+        when Error(const Err: Sqlite.SqliteError):
+          AssertFailedKind(Err, Sqlite.ErrorKind.Statement, 'missing named param');
+        when Ok(_):
+          Assert.Fail('Expected missing named parameter to fail');
+      end case;
+
+      return Ok(Second.GetInt64ByName('a').Unwrap());
+    end function
+  ).Unwrap();
+  Assert.Equal(11, NamedOk);
+end procedure;
+
+@Test.Fact
+procedure OverlappingActiveOperationsReturnMisuse();
+begin
+  using const Conn: Sqlite.Connection := Sqlite.OpenMemory().Unwrap();
+  discard Conn.Execute('CREATE TABLE nums(n INTEGER)', []).Unwrap();
+  discard Conn.Execute('INSERT INTO nums(n) VALUES (1), (2)', []).Unwrap();
+
+  // Overlapping query on same connection inside QueryEach callback returns Misuse.
+  const OverlapRejected: Atomics.I64 := Atomics.NewI64(0);
+  discard Conn.QueryEach(
+    'SELECT n FROM nums ORDER BY n',
+    [],
+    function(Item: Sqlite.Row): boolean begin
+      discard Item;
+      case Conn.QueryOne('SELECT 1', []) of
+        when Error(const Err: Sqlite.SqliteError):
+          AssertFailedKind(Err, Sqlite.ErrorKind.Misuse, 'overlap inside QueryEach');
+          Atomics.StoreI64(OverlapRejected, 1);
+        when Ok(_):
+          Assert.Fail('Expected overlapping QueryOne inside QueryEach to fail');
+      end case;
+
+      return false;
+    end function
+  ).Unwrap();
+  Assert.Equal(1, Atomics.LoadI64(OverlapRejected));
+
+  // Overlapping query while a prepared Statement is active returns Misuse.
+  begin
+    using const Stmt: Sqlite.Statement := Sqlite.Prepare(Conn, 'SELECT n FROM nums').Unwrap();
+    case Conn.QueryOne('SELECT 1', []) of
+      when Error(const Err: Sqlite.SqliteError):
+        AssertFailedKind(Err, Sqlite.ErrorKind.Misuse, 'overlap with active Statement');
+      when Ok(_):
+        Assert.Fail('Expected query while Statement is active to fail');
+    end case;
+
+    Assert.Equal(1, Stmt.ColumnCount());
+  end;
+
+  // Connection is usable again after Statement finalizes.
+  Assert.Equal(1, Conn.QueryOne('SELECT 1', []).Unwrap().Unwrap().GetInt64(0).Unwrap());
+end procedure;
+
+@Test.Fact
+procedure TransactionsCommitRollbackAutoRollbackAndRejectMisuse();
+begin
+  using const Conn: Sqlite.Connection := Sqlite.OpenMemory().Unwrap();
+  discard Conn.Execute('CREATE TABLE items(id INTEGER PRIMARY KEY, name TEXT)', []).Unwrap();
+
+  // Explicit Commit.
+  begin
+    using const Tx: Sqlite.Transaction := Sqlite.BeginTransaction(Conn).Unwrap();
+    Assert.IsTrue(Conn.InTransaction());
+    Assert.IsFalse(Tx.IsFinished());
+    discard Conn.Execute(
+      'INSERT INTO items(id, name) VALUES (?, ?)', [
+        Sqlite.Value.Integer(1),
+        Sqlite.Value.Text('committed')
+      ]
+    ).Unwrap();
+
+    // Nested transaction rejected.
+    case Sqlite.BeginTransaction(Conn) of
+      when Error(const Err: Sqlite.SqliteError):
+        AssertFailedKind(Err, Sqlite.ErrorKind.Misuse, 'nested transaction');
+      when Ok(_):
+        Assert.Fail('Expected nested transaction to fail');
+    end case;
+
+    Assert.IsTrue(Tx.Commit().Unwrap());
+    Assert.IsTrue(Tx.IsFinished());
+    Assert.IsFalse(Conn.InTransaction());
+
+    // Post-commit reuse rejected.
+    case Tx.Commit() of
+      when Error(const Err: Sqlite.SqliteError):
+        AssertFailedKind(Err, Sqlite.ErrorKind.Misuse, 'double commit');
+      when Ok(_):
+        Assert.Fail('Expected second Commit to fail');
+    end case;
+
+    case Tx.Rollback() of
+      when Error(const Err: Sqlite.SqliteError):
+        AssertFailedKind(Err, Sqlite.ErrorKind.Misuse, 'rollback after commit');
+      when Ok(_):
+        Assert.Fail('Expected Rollback after Commit to fail');
+    end case;
+  end;
+
+  // Automatic rollback on scope exit.
+  AssertUnscopedRollback(Conn);
+  Assert.IsFalse(Conn.InTransaction());
+
+  // Explicit Rollback and post-rollback reuse rejection.
+  begin
+    using const Tx: Sqlite.Transaction := Sqlite.BeginTransaction(Conn).Unwrap();
+    discard Conn.Execute(
+      'INSERT INTO items(id, name) VALUES (?, ?)', [
+        Sqlite.Value.Integer(3),
+        Sqlite.Value.Text('rolled-back')
+      ]
+    ).Unwrap();
+    Assert.IsTrue(Tx.Rollback().Unwrap());
+    Assert.IsTrue(Tx.IsFinished());
+    Assert.IsFalse(Conn.InTransaction());
+    case Tx.Commit() of
+      when Error(const Err: Sqlite.SqliteError):
+        AssertFailedKind(Err, Sqlite.ErrorKind.Misuse, 'commit after rollback');
+      when Ok(_):
+        Assert.Fail('Expected Commit after Rollback to fail');
+    end case;
+  end;
+
+  // WithTransaction returning Error rolls back automatically.
+  const RollbackRes: result of (int64, Sqlite.SqliteError) := Sqlite.WithTransaction(
+    Conn,
+    function(Tx: Sqlite.Transaction): result of (int64, Sqlite.SqliteError) begin
+      discard Tx;
+      discard Conn.Execute(
+        'INSERT INTO items(id, name) VALUES (?, ?)', [
+          Sqlite.Value.Integer(4),
+          Sqlite.Value.Text('with-tx-error')
+        ]
+      ).Unwrap();
+      return Error(Sqlite.SqliteError.Failed(Sqlite.ErrorKind.Statement, 0, 0, 'abort'));
+    end function
+  );
+  Assert.IsError(RollbackRes);
+  Assert.IsFalse(Conn.InTransaction());
+
+  // WithTransaction returning Ok commits automatically.
+  const CommitVal: int64 := Sqlite.WithTransaction(
+    Conn,
+    function(Tx: Sqlite.Transaction): result of (int64, Sqlite.SqliteError) begin
+      discard Tx;
+      const Res: Sqlite.ExecResult := Conn.Execute(
+        'INSERT INTO items(id, name) VALUES (?, ?)', [
+          Sqlite.Value.Integer(5),
+          Sqlite.Value.Text('with-tx-ok')
+        ]
+      ).Unwrap();
+      return Ok(Res.LastInsertRowId);
+    end function
+  ).Unwrap();
+  Assert.Equal(5, CommitVal);
+
+  const FinalRows: Sqlite.RowSet := Conn.QueryAll('SELECT id FROM items ORDER BY id', []).Unwrap();
+  Assert.Equal(2, FinalRows.Rows.Length());
+  Assert.Equal(1, FinalRows.Rows[0].GetInt64(0).Unwrap());
+  Assert.Equal(5, FinalRows.Rows[1].GetInt64(0).Unwrap());
+end procedure;
+
+@Test.Fact
+procedure ConstraintFailuresRecoverCleanlyWithoutLeakingSecrets();
+begin
+  using const Conn: Sqlite.Connection := Sqlite.OpenMemory().Unwrap();
+  const Secret: string := 'TOP-SECRET-VALUE-99421';
+  discard Conn.Execute(
+    'CREATE TABLE users(id INTEGER PRIMARY KEY, email TEXT UNIQUE NOT NULL)',
+    []
+  ).Unwrap();
+  discard Conn.Execute(
+    'CREATE TABLE tokens(id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id), secret TEXT NOT NULL)',
+    []
+  ).Unwrap();
+  discard Conn.Execute(
+    'INSERT INTO users(id, email) VALUES (1, ?)',
+    [Sqlite.Value.Text(Secret)]
+  ).Unwrap();
+
+  // Unique constraint failure inside transaction rolls back cleanly.
+  begin
+    using const Tx: Sqlite.Transaction := Sqlite.BeginTransaction(Conn).Unwrap();
+    discard Conn.Execute(
+      'INSERT INTO users(id, email) VALUES (2, ''temp@example.invalid'')',
+      []
+    ).Unwrap();
+    case Conn.Execute('INSERT INTO users(id, email) VALUES (3, ?)', [Sqlite.Value.Text(Secret)]) of
+      when Error(const Err: Sqlite.SqliteError):
+        AssertFailedKind(Err, Sqlite.ErrorKind.Constraint, 'unique constraint');
+        Assert.DoesNotContainText(Secret, ErrorMessageText(Err));
+      when Ok(_):
+        Assert.Fail('Expected unique constraint failure');
+    end case;
+
+    Assert.IsTrue(Tx.Rollback().Unwrap());
+  end;
+
+  // Foreign key constraint failure does not leak bound secret value.
+  case Conn.Execute(
+    'INSERT INTO tokens(id, user_id, secret) VALUES (1, 999, ?)', [
+      Sqlite.Value.Text(Secret)
+    ]
+  ) of
+    when Error(const Err: Sqlite.SqliteError):
+      AssertFailedKind(Err, Sqlite.ErrorKind.Constraint, 'foreign key constraint');
+      Assert.DoesNotContainText(Secret, ErrorMessageText(Err));
+    when Ok(_):
+      Assert.Fail('Expected foreign key constraint failure');
+  end case;
+
+  // Verify exact rows remain intact and the next valid command succeeds.
+  const CountRow: Sqlite.Row := Conn.QueryOne('SELECT COUNT(*) FROM users', []).Unwrap().Unwrap();
+  Assert.Equal(1, CountRow.GetInt64(0).Unwrap());
+  const ValidToken: Sqlite.ExecResult := Conn.Execute(
+    'INSERT INTO tokens(id, user_id, secret) VALUES (1, 1, ''ok'')',
+    []
+  ).Unwrap();
+  Assert.Equal(1, ValidToken.Changes);
+end procedure;
+
+@Test.Fact
+procedure PropertyRoundTripsRandomTypedValues();
+begin
+  using const Conn: Sqlite.Connection := Sqlite.OpenMemory().Unwrap();
+  var Settings: Property.Config := Property.DefaultConfig();
+  Settings.RootSeed := 202608;
+  Settings.Cases := 60;
+  Settings.MaxLength := 24;
+
+  const Report: Property.RunReport := Property.Run(
+    'sqlite-typed-value-roundtrip',
+    Settings,
+    function(var Src: Property.Source): Property.Verdict begin
+      case Property.NextChoiceIndex(var Src, 6) of
+        when Error(_):
+          return Property.Verdict.Reject('choice index exhausted');
+        when Ok(0):
+          return ExpectSameRoundTrip(Conn, Sqlite.Value.Null);
+        when Ok(1):
+          case Property.NextBool(var Src) of
+            when Error(_):
+              return Property.Verdict.Reject('bool generation failed');
+            when Ok(const Flag: boolean):
+              return ExpectSameRoundTrip(Conn, Sqlite.Value.Bool(Flag));
+          end case;
+        when Ok(2):
+          case Property.NextInt64(var Src, MinInt64, MaxInt64) of
+            when Error(_):
+              return Property.Verdict.Reject('int64 generation failed');
+            when Ok(const Number: int64):
+              return ExpectSameRoundTrip(Conn, Sqlite.Value.Integer(Number));
+          end case;
+        when Ok(3):
+          case Property.NextInt64(var Src, -1000000, 1000000) of
+            when Error(_):
+              return Property.Verdict.Reject('real mantissa generation failed');
+            when Ok(const Mantissa: int64):
+              const RealVal: float64 := (cast Mantissa as float64) / 1024.0;
+              return ExpectSameRoundTrip(Conn, Sqlite.Value.Real(RealVal));
+          end case;
+        when Ok(4):
+          case Property.NextString(var Src, 0, 16) of
+            when Error(_):
+              return Property.Verdict.Reject('string generation failed');
+            when Ok(const BaseText: string):
+              case Property.NextBool(var Src) of
+                when Error(_):
+                  return Property.Verdict.Reject('quote flag generation failed');
+                when Ok(const AddQuoteAndNul: boolean):
+                  const FullText: string := if AddQuoteAndNul then
+                    BaseText + ''''#0 + BaseText
+                  else
+                    BaseText
+                  end if;
+                  return ExpectSameRoundTrip(Conn, Sqlite.Value.Text(FullText));
+              end case;
+          end case;
+        when Ok(_):
+          case Property.NextBytes(var Src, 0, 24) of
+            when Error(_):
+              return Property.Verdict.Reject('bytes generation failed');
+            when Ok(const Raw: array of uint8):
+              return ExpectSameRoundTrip(Conn, Sqlite.Value.Bytes(Raw));
+          end case;
+      end case;
+    end function
+  );
+
+  Property.AssertPassed(Report);
+  Assert.Equal(60, Report.PassedCases);
+end procedure;
+
+end unit;
+

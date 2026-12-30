@@ -61,8 +61,15 @@ FPAS propagates effects across the current program.
 
 FPAS reads the standard-library project graph, checked interfaces, deferred bodies, and development-mode native code from `std/std.fplib` when the target, compiler, SDK, and source fingerprints match.
 Missing or corrupt entries trigger a fresh check.
-The `.stat-cache` file stores fingerprints for stable files.
-FPAS checks the file identity, size and timestamps before it reuses a fingerprint.
+
+When a project uses the [embedded SDK index](../build/unit-format.md#validation-and-loading), the build record includes the length and SHA-256 of the entire archive.
+FPAS uses the bytes it read for the index to compute this fingerprint.
+All targets in the project share the fingerprint.
+Before FPAS publishes an executable, it verifies the inputs again. A change to the archive stops publication.
+
+The `.stat-cache` file stores fingerprints for stable files. FPAS checks the file identity, size, modification time and change time before reuse.
+It checks these fields before and after the archive read.
+If the timestamps are too recent or a field is missing, FPAS verifies the file contents again.
 
 If parsing, unit resolution or declaration registration reports an error, FPAS skips body reuse and cache writes for that unit.
 This keeps the diagnostics for the current imports and source text.

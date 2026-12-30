@@ -39,6 +39,9 @@ public type UnitEntry = record
   public Payload: array of uint8 := [];
 end record;
 
+// Compute the fingerprint of the archive bytes in Data when a build needs it.
+public type ArchiveDigest = function(Data: array of uint8): array of uint8;
+
 // Indexed location of one embedded unit inside ArchiveIndex.Raw.
 public type UnitLocation = record
   // Qualified unit name.
@@ -76,6 +79,8 @@ public type ArchiveIndex = record
   public Base: int64 := 0;
   // Backing archive bytes for zero-copy slicing.
   public Raw: array of uint8 := [];
+  // Digest function bound to the file identity observed before the SDK read.
+  public Fingerprint: option of ArchiveDigest := None;
 end record;
 
 // Encode ManifestBytes and embedded .fpunit Units into a checksummed .fplib archive.
@@ -280,6 +285,9 @@ var CachedStdPath: string := '';
 var CachedStdLoaded: boolean := false;
 var CachedStdIndex: option of ArchiveIndex := None;
 
+// Let the host compiler capture file metadata for Path before reading the SDK.
+public var BeforeStdRead: option of function(Path: string): ArchiveDigest := None;
+
 // Open and validate StandardRoot/std.fplib once per process.
 public function OpenStd(StandardRoot: string): option of ArchiveIndex;
 begin
@@ -300,9 +308,22 @@ begin
   CachedStdPath := ArchivePath;
   CachedStdLoaded := true;
   CachedStdIndex := None;
+  const Fingerprint: option of ArchiveDigest := case BeforeStdRead of
+    when Some(const Start: function(Path: string): ArchiveDigest): Some(Start(ArchivePath));
+    when None: None;
+  end case;
   case Fs.ReadBytes(ArchivePath) of
     when Ok(const Data: array of uint8):
-      CachedStdIndex := Open(Data);
+      case Open(Data) of
+        when Some(const Index: ArchiveIndex):
+          CachedStdIndex := Some(
+            Index with
+              Fingerprint := Fingerprint;
+            end with
+          );
+        when None:
+          null;
+      end case;
     when Error(_):
       null;
   end case;

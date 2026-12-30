@@ -14,6 +14,7 @@
     "Compiler.Workspace.Cache.Gc",
     "Compiler.Workspace.Cache.Inventory",
     "Compiler.Workspace.Cache.Policy",
+    "Compiler.Workspace.Capture",
     "Compiler.Workspace.Files",
     "Compiler.Workspace.FpLib",
     "Compiler.Workspace.FpUnit",

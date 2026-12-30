@@ -54,11 +54,13 @@ public type Snapshot = record
   public StandardProjects: array of Projects.ProjectSpec := [];
   // Projects that export units directly from the SDK workspace.
   public StandardRoots: array of string := [];
-  // SDK workspace manifest, when an SDK root was requested.
+  // Path of the SDK archive, standalone index or workspace manifest in use.
   public StandardManifest: string := '';
-  // Prebuilt canonical index loaded from std.index, when available.
+  // Validated archive backing the selected SDK index, shared across project targets.
+  public StandardArchive: option of FpLib.ArchiveIndex := None;
+  // Prebuilt canonical index loaded from the SDK, when available.
   public StandardIndexCache: option of Units.Index := None;
-  // Content digest recorded in std.index, when available.
+  // Source and manifest digest recorded in the SDK index, when available.
   public StandardDigest: array of uint8 := [];
   // Configured cache directory of the invoked manifest, or empty for a standalone source.
   public CacheDir: string := '';
@@ -241,6 +243,7 @@ begin
   var StandardRoots: array of string := [];
   var StandardProjects: array of Projects.ProjectSpec := [];
   var StandardManifest: string := '';
+  var StandardArchive: option of FpLib.ArchiveIndex := None;
   var StandardIndexCache: option of Units.Index := None;
   var StandardDigest: array of uint8 := [];
   if (StandardRoot <> '') and FollowReferences and ((Mode = Selection.AllProjects)
@@ -267,6 +270,9 @@ begin
               var StandardIndexCache,
               var StandardDigest
             );
+            if LoadedFromIndex then
+              StandardArchive := Some(Lib);
+            end if;
           when None:
             null;
         end case;
@@ -321,6 +327,7 @@ begin
   return Snapshot(
     Roots := LocalRoots, Projects := Local, StandardRoots := StandardRoots,
     StandardProjects := StandardProjects, StandardManifest := StandardManifest,
+    StandardArchive := StandardArchive,
     StandardIndexCache := StandardIndexCache, StandardDigest := StandardDigest, Sources := Sources
   );
 end function;
@@ -530,37 +537,6 @@ begin
     Projects := Selected;
   end with;
 end function;
-
-// Add the selected project and SDK manifests and their source listings to an active build capture using the loaded bytes.
-public procedure ObserveManifests(State: Snapshot);
-begin
-  var Sources: Files.Cache := State.Sources;
-  if State.StandardManifest <> '' then
-    discard Files.Bytes(var Sources, State.StandardManifest, true);
-  end if;
-
-  var Specs: array of Projects.ProjectSpec := State.Projects;
-  if State.StandardIndexCache is Some(_) then
-    const Folder: string := Paths.Parent(State.StandardManifest, Paths.NativeStyle());
-    discard Files.Bytes(
-      var Sources,
-      Paths.Join(Folder, 'std.workspace', Paths.NativeStyle()),
-      true
-    );
-    for Spec: Projects.ProjectSpec in State.StandardProjects do
-      discard Files.Bytes(var Sources, Spec.Path, true);
-    end for;
-  else
-    Specs := Specs + State.StandardProjects;
-  end if;
-
-  for Spec: Projects.ProjectSpec in Specs do
-    discard Files.Bytes(var Sources, Spec.Path, true);
-    for Listing: string in Membership.ListingPaths(Spec) do
-      discard Files.Bytes(var Sources, Listing, true);
-    end for;
-  end for;
-end procedure;
 
 // Report whether the source at Path declares a program.
 public function IsProgram(var State: Snapshot; Path: string): boolean;

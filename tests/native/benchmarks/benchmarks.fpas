@@ -2,7 +2,9 @@
 
 unit Tests.Native.Benchmarks.Benchmarks;
 
+uses Std.Collections.Arrays as Arrays;
 uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.File as File;
 uses Std.Process as Process;
 uses Std.Process.Child as Child;
 uses Std.Test as Test;
@@ -12,6 +14,7 @@ uses Std.Text.Strings as Strings;
 uses Std.Text.Utf8 as Utf8;
 
 uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+uses Tests.Native.Toolchain.SdkFixture as Fixture;
 
 function FindField(Doc: Json.JsonDocument; NodeIndex: int64; Key: string): int64;
 begin
@@ -264,6 +267,7 @@ begin
       'encoding',
       'math',
       'time',
+      'build-inputs',
       '--cpu',
       '--baseline'
     ]
@@ -294,6 +298,11 @@ begin
   Assert.Equal('', BadIter.Output);
   Assert.ContainsText('--iterations must be between 1 and 50', BadIter.Diagnostic);
 
+  const TooFew: Harness.Execution := RunBench(
+    Runner, Harness.Repository(), ['--only', 'build-inputs', '--iterations', '2'], 2
+  );
+  Assert.ContainsText('build-inputs requires at least 3 iterations', TooFew.Diagnostic);
+
   const BadName: Harness.Execution := RunBench(
     Runner,
     Harness.Repository(),
@@ -302,6 +311,55 @@ begin
   );
   Assert.Equal('', BadName.Output);
   Assert.ContainsText('benchmarks:', BadName.Diagnostic);
+end procedure;
+
+@Test.Fact
+@Test.TimeLimit(120000)
+procedure BuildInputsReportsThreeUnprofiledSamplesForEachCacheAndInput();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Runner: string := BuildRunner(Work.Directory);
+  const Compiler: string := Fixture.Install(Work.Directory);
+  // The installed archive must suffice even when the SDK has no runtime entry source.
+  discard File.Delete(Harness.Join(Work.Directory, 'sdk/runtime/runtime.fpas')).Unwrap();
+  const Report: Harness.Execution := RunBench(
+    Runner, Harness.Repository(),
+    [
+      '--compiler', Compiler, '--only', 'build-inputs', '--iterations', '3',
+      '--warmup', '0', '--report', 'json'
+    ], 0
+  );
+  Assert.Equal('', Report.Diagnostic);
+  Assert.IsFalse(Fs.Exists(Harness.Join(Work.Directory, 'sdk/cache/runtime')).Unwrap());
+  const Doc: Json.JsonDocument := Json.Parse(Report.Output.ToUtf8Bytes()).Unwrap();
+  Assert.IsFalse(BoolField(Doc, Doc.Root, 'profiled'));
+  const Names: array of string := [
+    'project-disabled', 'source-disabled', 'project-empty', 'source-empty',
+    'project-warm', 'source-warm'
+  ];
+  const Rows: array of int64 := ArrayField(Doc, Doc.Root, 'benchmarks');
+  Assert.Equal(Names.Length(), Rows.Length());
+  for Index: int64 := 0 to Rows.Length() - 1 do
+    const Row: int64 := Rows[Index];
+    Assert.Equal(Names[Index], StringField(Doc, Row, 'name'));
+    Assert.IsFalse(BoolField(Doc, Row, 'profiled'));
+    Assert.Equal('832040', StringField(Doc, Row, 'checksum'));
+    Assert.IsTrue(IntField(Doc, Row, 'executableBytes') > 0);
+
+    const Wall: int64 := FindField(Doc, Row, 'runMs');
+    var Times: array of int64 := [];
+    for Item: int64 in ArrayField(Doc, Wall, 'samples') do
+      Times := Times + [DurationNs(Doc, Item)];
+    end for;
+
+    Assert.Equal(3, Times.Length());
+    const Sorted: array of int64 := Arrays.Sort(Times);
+    Assert.IsTrue(Sorted[0] > 0);
+    Assert.Equal(Sorted[0], DurationNs(Doc, FindField(Doc, Wall, 'min')));
+    Assert.Equal(Sorted[1], DurationNs(Doc, FindField(Doc, Wall, 'median')));
+    Assert.Equal(Sorted[2], DurationNs(Doc, FindField(Doc, Wall, 'max')));
+    Assert.Equal(Sorted[1], DurationNs(Doc, FindField(Doc, Row, 'buildMs')));
+  end for;
 end procedure;
 
 @Test.Fact

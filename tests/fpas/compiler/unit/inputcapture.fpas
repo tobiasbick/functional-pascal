@@ -21,8 +21,9 @@ begin
   Inputs.Observe('unit', Data);
   const Saved: Inputs.Snapshot := Inputs.EndCapture();
   Assert.IsTrue(Saved.Consistent);
-  Assert.Equal(Fingerprints.ContentDigest(Data), Saved.Files['manifest']);
-  Assert.Equal(Saved.Files['manifest'], Saved.Files['unit']);
+  Assert.Equal(0, Saved.Files.Length());
+  Assert.Equal(Fingerprints.ContentDigest(Data), Saved.Digests['manifest']);
+  Assert.Equal(Saved.Digests['manifest'], Saved.Digests['unit']);
 
   Inputs.BeginDigestCapture(Seed, Fingerprints.ContentDigest);
   Inputs.Observe('manifest', [cast 0 as uint8]);
@@ -31,6 +32,63 @@ begin
   Inputs.BeginCapture();
   Inputs.Observe('unit', Data);
   Assert.Equal(Data, Inputs.EndCapture().Files['unit']);
+end procedure;
+
+@Test.Fact
+procedure ProjectCaptureKeepsTheArchiveSeparateAcrossTargets();
+begin
+  const Data: array of uint8 := 'original archive'.ToUtf8Bytes();
+  const Digest: array of uint8 := Fingerprints.ContentDigest(Data);
+  const Manifest: array of uint8 := 'manifest'.ToUtf8Bytes();
+  Inputs.BeginBuildCapture();
+  Inputs.Observe('app.fpasproj', Manifest);
+  Inputs.ObserveDigest('std.fplib', Digest);
+  Inputs.ObserveDigest('std.fplib', Digest);
+  const Seed: Inputs.Snapshot := Inputs.EndCapture();
+  Assert.IsTrue(Seed.Consistent);
+  Assert.Equal(1, Seed.Files.Length());
+  Assert.IsFalse('std.fplib' in Seed.Files);
+  Assert.Equal(Digest, Seed.Digests['std.fplib']);
+
+  for Name: string in ['one.fpas', 'two.fpas'] do
+    Inputs.BeginDigestCapture(Seed, Fingerprints.ContentDigest);
+    Inputs.Observe(Name, Name.ToUtf8Bytes());
+    const Saved: Inputs.Snapshot := Inputs.EndCapture();
+    Assert.IsTrue(Saved.Consistent);
+    Assert.Equal(3, Saved.Digests.Length());
+    Assert.Equal(Digest, Saved.Digests['std.fplib']);
+    Assert.Equal(Fingerprints.ContentDigest(Manifest), Saved.Digests['app.fpasproj']);
+  end for;
+
+  const Selected: dict of string to array of uint8 := Fingerprints.SelectedDigests(
+    Seed.Files, Seed.Digests, ['app.fpasproj']
+  );
+  Assert.Equal(1, Selected.Length());
+  Assert.Equal(Digest, Selected['std.fplib']);
+end procedure;
+
+@Test.Fact
+procedure ConflictingArchiveObservationsInvalidateTheCapture();
+begin
+  const First: array of uint8 := Fingerprints.ContentDigest('one'.ToUtf8Bytes());
+  const Next: array of uint8 := Fingerprints.ContentDigest('two'.ToUtf8Bytes());
+  Inputs.BeginBuildCapture();
+  Inputs.ObserveDigest('std.fplib', First);
+  Inputs.ObserveDigest('std.fplib', Next);
+  const Seed: Inputs.Snapshot := Inputs.EndCapture();
+  Assert.IsFalse(Seed.Consistent);
+  Assert.Equal(First, Seed.Digests['std.fplib']);
+  Inputs.BeginDigestCapture(Seed, Fingerprints.ContentDigest);
+  Assert.IsFalse(Inputs.EndCapture().Consistent);
+
+  Inputs.BeginBuildCapture();
+  Inputs.ObserveMissing('std.fplib');
+  Inputs.ObserveDigest('std.fplib', First);
+  Assert.IsFalse(Inputs.EndCapture().Consistent);
+  Inputs.BeginBuildCapture();
+  Inputs.ObserveDigest('std.fplib', First);
+  Inputs.ObserveMissing('std.fplib');
+  Assert.IsFalse(Inputs.EndCapture().Consistent);
 end procedure;
 
 end unit;

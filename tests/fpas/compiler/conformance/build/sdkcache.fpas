@@ -2,21 +2,27 @@
 
 unit Tests.Fpas.Compiler.Conformance.Build.SdkCache;
 
+uses Std.Collections.Arrays as Arrays;
 uses Std.Io.Fs as Fs;
 uses Std.Io.Fs.Directory as Dir;
 uses Std.Io.Fs.File as File;
+uses Std.Process.Child as Child;
 uses Std.Test as Test;
 uses Std.Test.Assert as Assert;
 uses Std.Text.Strings as Strings;
+uses Std.Text.Utf8 as Utf8;
 
 uses Compiler.Analysis.CheckCache as UnitCache;
 uses Compiler.Source.Files.Fingerprints as Fingerprints;
+uses Compiler.Source.Files.Inputs as Inputs;
 uses Compiler.Ssa.UnitObject as UnitObject;
 uses Compiler.Workspace.Cache as Artifacts;
+uses Compiler.Workspace.Capture as Capture;
 uses Compiler.Workspace.FpLib as FpLib;
 uses Compiler.Workspace.FpUnit as FpUnit;
 uses Compiler.Workspace.SdkIndex as SdkIndex;
 uses Compiler.Workspace.StdUnits as StdUnits;
+uses Compiler.Workspace.Store as Store;
 uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
 
 @Test.Fact
@@ -143,28 +149,200 @@ begin
   Assert.Equal(Checked.Diagnostic, Built.Diagnostic);
 end procedure;
 
+const StandardSpec: string := '{"version":1,"kind":"units","name":"standard","standard":true,' +
+  '"namespaces":["Std"],"exports":["Std.Demo"]}';
+
+function BuildSdk(Home: string): FpLib.ArchiveIndex;
+begin
+  const Sdk: string := Harness.Join(Home, 'sdk');
+  discard Dir.Create(Sdk).Unwrap();
+  Harness.Write(Sdk, 'std.workspace', '{"version":1,"projects":["core.fpasproj"]}');
+  Harness.Write(Sdk, 'core.fpasproj', StandardSpec);
+  Harness.Write(
+    Sdk, 'demo.fpas',
+    'unit Std.Demo; public function Value(): int64; begin return 17; end function; end unit;'
+  );
+  Harness.Write(Sdk, 'unused.fpas', 'unit Std.Unused; end unit;');
+  discard Harness.Compiler(Home, ['--std-root', Sdk, 'runtime', 'std-lib', 'sdk/std.fplib'], 0);
+  return FpLib.Open(File.ReadBytes(Harness.Join(Sdk, FpLib.FileName)).Unwrap()).Unwrap();
+end function;
+
+// Change only the physical order of the embedded units. The SDK inputs stay identical.
+function Reordered(First: FpLib.ArchiveIndex): array of uint8;
+begin
+  var Units: array of FpLib.UnitEntry := [];
+  for Name: string in First.ByName do
+    const Loc: FpLib.UnitLocation := First.ByName[Name];
+    Units := [
+      FpLib.UnitEntry(
+        UnitName := Name,
+        RelPath := Loc.RelPath,
+        InterfaceDigest := Loc.InterfaceDigest,
+        BodyDigest := Loc.BodyDigest,
+        Payload := Arrays.Slice(First.Raw, First.Base + Loc.Offset, Loc.Length)
+      )
+    ] + Units;
+  end for;
+
+  const Data: array of uint8 := FpLib.Encode(
+    First.TargetName, First.CompilerDigest, First.LibraryDigest,
+    FpLib.SliceManifest(First).Unwrap(), Units
+  );
+  Assert.Equal(First.Raw.Length(), Data.Length());
+  Assert.IsTrue(Data <> First.Raw);
+  Assert.Equal(First.LibraryDigest, FpLib.Open(Data).Unwrap().LibraryDigest);
+  return Data;
+end function;
+
+function ProjectBuild(Home: string): array of string;
+begin
+  discard Dir.Create(Harness.Join(Home, 'cache')).Unwrap();
+  Harness.Write(
+    Home, 'app.fpasproj', '{"version":1,"kind":"program","name":"app","entry":"app.fpas"}'
+  );
+  Harness.Write(
+    Home, 'app.fpas', 'program App; uses Std.Demo as Demo; ' +
+      'begin if Demo.Value() <> 17 then panic(''wrong value''); end if; end; end program;'
+  );
+  return [
+    'build', '--json', '--release', '--std-root', Harness.Join(Home, 'sdk'),
+    '--cache-dir', Harness.Join(Home, 'cache'), '--cache-max-mb', '512',
+    'app.fpasproj', 'app.exe'
+  ];
+end function;
+
+function Receipt(Home: string): string;
+begin
+  return Artifacts.LocationFor(
+    Harness.Join(Home, 'cache'),
+    Harness.Join(Home, 'app.exe'),
+    '.build'
+  );
+end function;
+
+@Test.Fact
+procedure ProjectCaptureKeepsTheArchiveThatSuppliedTheIndex();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Home: string := Work.Directory;
+  const Sdk: string := Harness.Join(Home, 'sdk');
+  const Path: string := Harness.Join(Sdk, FpLib.FileName);
+  const First: FpLib.ArchiveIndex := BuildSdk(Home);
+  FpLib.BeforeStdRead := Some(Capture.BeforeStdRead);
+  const Loaded: FpLib.ArchiveIndex := FpLib.OpenStd(Sdk).Unwrap();
+  Assert.IsTrue(Loaded.Fingerprint is Some(_));
+
+  // A fresh read here would bind the compilation to the wrong archive.
+  discard File.ReplaceBytesDurable(Path, Reordered(First)).Unwrap();
+  Capture.BeginProject(Store.Snapshot(StandardManifest := Path, StandardArchive := Some(Loaded)));
+  const Seed: Inputs.Snapshot := Inputs.EndCapture();
+  const Original: array of uint8 := Fingerprints.ContentDigest(First.Raw);
+  Assert.IsTrue(Seed.Consistent);
+  Assert.IsFalse(Path in Seed.Files);
+  Assert.Equal(Original, Seed.Digests[Path]);
+  Assert.Equal(Original, Fingerprints.LoadedDigest(Path, First.Raw, None));
+  Assert.IsFalse(Fingerprints.MatchesDigests(Seed.Digests));
+end procedure;
+
+@Test.Fact
+procedure ProjectHitsRequireTheExactArchiveAndAllowSourceFallback();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Home: string := Work.Directory;
+  const Path: string := Harness.Join(Home, 'sdk/std.fplib');
+  const First: FpLib.ArchiveIndex := BuildSdk(Home);
+  const Next: array of uint8 := Reordered(First);
+  const Args: array of string := ProjectBuild(Home);
+  Assert.ContainsText('"status":"built"', Harness.Compiler(Home, Args, 0).Output);
+  Assert.ContainsText('"status":"reused"', Harness.Compiler(Home, Args, 0).Output);
+
+  discard File.ReplaceBytesDurable(Path, Next).Unwrap();
+  Assert.ContainsText('"status":"built"', Harness.Compiler(Home, Args, 0).Output);
+  const Saved: Artifacts.Entry := Artifacts.Load(Receipt(Home)).Unwrap();
+  Assert.Equal(Fingerprints.ContentDigest(Next), Saved.Files[Path]);
+  Assert.ContainsText('"status":"reused"', Harness.Compiler(Home, Args, 0).Output);
+
+  var Broken: array of uint8 := Next;
+  Broken[Broken.Length() - 1] := Broken[Broken.Length() - 1] xor cast 1 as uint8;
+  discard File.ReplaceBytesDurable(Path, Broken).Unwrap();
+  Assert.ContainsText('"status":"built"', Harness.Compiler(Home, Args, 0).Output);
+  Assert.IsFalse(Path in Artifacts.Load(Receipt(Home)).Unwrap().Files);
+  Harness.Run(Home, 'app.exe', [], 0, '', []);
+  discard File.Delete(Path).Unwrap();
+  discard Harness.Compiler(Home, Args, 0);
+  Harness.Run(Home, 'app.exe', [], 0, '', []);
+
+  discard File.CreateBytes(Path, First.Raw).Unwrap();
+  Assert.ContainsText('"status":"built"', Harness.Compiler(Home, Args, 0).Output);
+  Assert.ContainsText('"status":"reused"', Harness.Compiler(Home, Args, 0).Output);
+end procedure;
+
+@Test.Fact
+procedure ReplacingTheArchiveAfterCapturePreventsPublication();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Home: string := Work.Directory;
+  const Next: array of uint8 := Reordered(BuildSdk(Home));
+  const Args: array of string := ProjectBuild(Home) + ['--progress=jsonl'];
+  const Entry: string := Receipt(Home);
+  using const Running: Child.Handle := Child.StartWithOptions(
+    Harness.CompilerPath(), Args, Child.StartOptions(WorkingDirectory := Home)
+  ).Unwrap();
+
+  // Hold publication until the compiler has captured the project inputs.
+  begin
+    using const Gate: File.Lock := File.TryLock(Entry + '.lock').Unwrap();
+    var Log: array of uint8 := [];
+    while true do
+      case Child.WaitNext(Running, 30000).Unwrap() of
+        when Some(Child.Event.Stderr(const Part: array of uint8)):
+          Log := Log + Part;
+          case Utf8.Decode(Log) of
+            when Ok(const Text: string) if '"event":"target.started"' in Text:
+              break;
+            when Ok(_), Error(_):
+              null;
+          end case;
+        when Some(_), None:
+          Assert.Fail('Expected the target start event before publication.');
+      end case;
+    end while;
+
+    discard File.ReplaceBytesDurable(Harness.Join(Home, 'sdk/std.fplib'), Next).Unwrap();
+  end;
+
+  var Output: array of uint8 := [];
+  var Status: option of Child.ExitStatus := None;
+  var Closed: boolean := false;
+  while (Status is None) or not Closed do
+    case Child.WaitNext(Running, 30000).Unwrap() of
+      when Some(Child.Event.Stdout(const Part: array of uint8)), Some(Child.Event.Stderr(const Part: array of uint8)):
+        Output := Output + Part;
+      when Some(Child.Event.Exited(const Code: Child.ExitStatus)):
+        Status := Some(Code);
+      when Some(Child.Event.OutputClosed):
+        Closed := true;
+      when None:
+        Assert.Fail('Timed out waiting for the build to stop.');
+    end case;
+  end while;
+
+  Assert.Equal(Some(Child.ExitStatus.Exited(1)), Status);
+  Assert.ContainsText('A build input changed during compilation.', Utf8.Decode(Output).Unwrap());
+  Assert.IsFalse(Fs.Exists(Entry).Unwrap());
+  Assert.IsFalse(Fs.Exists(Harness.Join(Home, 'app.exe')).Unwrap());
+end procedure;
+
 @Test.Fact
 procedure BuildsOneArchiveFromAllCurrentStandardUnits();
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   const Home: string := Work.Directory;
   const Sdk: string := Harness.Join(Home, 'sdk');
-  discard Dir.Create(Sdk).Unwrap();
-  Harness.Write(Sdk, 'std.workspace', '{"version":1,"projects":["core.fpasproj"]}');
-  const Spec: string := '{"version":1,"kind":"units","name":"standard","standard":true,' +
-    '"namespaces":["Std"],"exports":["Std.Demo"]}';
-  Harness.Write(Sdk, 'core.fpasproj', Spec);
-  Harness.Write(
-    Sdk, 'demo.fpas',
-    'unit Std.Demo; public function Value(): int64; begin return 17; end function; end unit;'
-  );
-  Harness.Write(Sdk, 'unused.fpas', 'unit Std.Unused; end unit;');
-
   const Commands: array of string := ['--std-root', Sdk, 'runtime'];
   const Build: array of string := Commands + ['std-lib', 'sdk/std.fplib'];
   const Path: string := Harness.Join(Sdk, FpLib.FileName);
-  discard Harness.Compiler(Home, Build, 0);
-  const First: FpLib.ArchiveIndex := FpLib.Open(File.ReadBytes(Path).Unwrap()).Unwrap();
+  const First: FpLib.ArchiveIndex := BuildSdk(Home);
   Assert.Equal(2, First.ByName.Length());
   Assert.IsTrue(FpLib.OpenUnit(First, 'Std.Unused') is Some(_));
   Assert.IsTrue(FpLib.SliceUnitSection(First, 'Std.Demo', FpUnit.SectionCode) is Some(_));
@@ -179,7 +357,7 @@ begin
     Sdk, 'unused.fpas',
     'unit Std.Unused; public function Value(): int64; begin return 23; end function; end unit;'
   );
-  Harness.Write(Sdk, 'core.fpasproj', Strings.Replace(Spec, 'Std.Demo', 'Std.Unused'));
+  Harness.Write(Sdk, 'core.fpasproj', Strings.Replace(StandardSpec, 'Std.Demo', 'Std.Unused'));
   discard Harness.Compiler(Home, Build, 0);
   const Next: FpLib.ArchiveIndex := FpLib.Open(File.ReadBytes(Path).Unwrap()).Unwrap();
   Assert.IsTrue(Next.LibraryDigest <> First.LibraryDigest);

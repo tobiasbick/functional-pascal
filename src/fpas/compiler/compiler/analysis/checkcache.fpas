@@ -959,7 +959,7 @@ begin
     StandardRoot,
     Snapshot.StandardDigest
   );
-  const HasStdBundle: boolean := (StdBundle <> None) or (CachedStdLib <> None);
+  const HasStdBundle: boolean := (StdBundle is Some(_)) or (CachedStdLib is Some(_));
   if not RequireStamps and (ProjectCache.Directory = '') and (RuntimeCache.Directory = '')
     and not HasStdBundle
   then

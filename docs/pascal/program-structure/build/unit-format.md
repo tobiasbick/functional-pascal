@@ -72,6 +72,10 @@ Each encoded offset and length must fit in a nonnegative signed 32-bit field.
 An embedded `.fpunit` inside a `.fplib` omits its inner checksum (zero trailer length) because the outer archive checksum covers every byte.
 For a standalone package in a larger buffer, compute the checksum from the start of its slice to the start of its trailer.
 
+Two archives can have the same library digest and different payload bytes.
+For example, the builder can change the order of the embedded units while the sources stay the same.
+The [project build cache](../cli/cache.md#incremental-builds) uses a separate fingerprint of the complete archive, including the trailer.
+
 ## Standard library build
 
 The [builder](../../../../src/fpas/compiler/compiler/output/stdlib.fpas) reads the manifests and unit sources into one file cache.

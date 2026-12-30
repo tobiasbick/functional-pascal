@@ -4,12 +4,12 @@ unit Compiler.Source.Files.Inputs;
 
 uses Compiler.Source.Files.Listings as Listings;
 
-// Captured input bytes and the set of editable source paths.
+// Captured input bytes, content digests and editable source paths.
 public type Snapshot = record
-  // First observed bytes, or their content digests when DigestsOnly is set.
+  // First observed bytes for inputs that need their original text.
   public Files: dict of string to array of uint8 := [:];
-  // Executable builds only need fingerprints after reading each input.
-  public DigestsOnly: boolean := false;
+  // Precomputed binary fingerprints and executable inputs captured by digest.
+  public Digests: dict of string to array of uint8 := [:];
   // Paths that the compilation could not read.
   public Missing: dict of string to boolean := [:];
   // Paths designated as eligible for source corrections.
@@ -98,37 +98,56 @@ public var OnPulse: procedure() := IgnorePulse;
 // Observe routine names and loader imports as the native backend emits them.
 public var OnNativeSymbol: option of procedure(Kind: string; Name: string) := None;
 
+function Remember(
+  var Entries: dict of string to array of uint8;
+  Path: string;
+  Data: array of uint8
+): boolean;
+begin
+  if Path in Entries then
+    return Entries[Path] = Data;
+  end if;
+
+  Entries[Path] := Data;
+  return true;
+end function;
+
+// Record the length and SHA-256 in Value for Path without hashing the digest again.
+public procedure ObserveDigest(Path: string; Value: array of uint8);
+requires Value.Length() = 40;
+begin
+  if Capturing and ((Path in Observed.Missing) or (Path in Observed.Files)
+    or not Remember(var Observed.Digests, Path, Value))
+  then
+    Observed.Consistent := false;
+  end if;
+end procedure;
+
 // Record the first captured Data for Path and flag later mismatches.
 public procedure Observe(Path: string; Data: array of uint8);
 begin
-  if Capturing then
-    if Path in Observed.Missing then
-      Observed := Observed with
-        Consistent := false;
-      end with;
-    end if;
-
-    const Entry: array of uint8 := case Fingerprint of
-      when Some(const Compute: Digest): Compute(Data);
-      when None: Data;
-    end case;
-    if Path in Observed.Files then
-      if Observed.Files[Path] <> Entry then
-        Observed := Observed with
-          Consistent := false;
-        end with;
-      end if;
-    else
-      Observed.Files[Path] := Entry;
-    end if;
+  if not Capturing then
+    return;
   end if;
+
+  case Fingerprint of
+    when Some(const Compute: Digest):
+      ObserveDigest(Path, Compute(Data));
+    when None:
+      if (Path in Observed.Missing) or (Path in Observed.Digests)
+        or not Remember(var Observed.Files, Path, Data)
+      then
+        Observed.Consistent := false;
+      end if;
+  end case;
 end procedure;
 
 // Capture executable inputs using Compute, including the raw files in Seed.
 public procedure BeginDigestCapture(Seed: Snapshot; Compute: escaping Digest);
 begin
   BeginBuildCapture();
-  Observed.DigestsOnly := true;
+  Observed.Digests := Seed.Digests;
+  Observed.Consistent := Seed.Consistent;
   Fingerprint := Some(Compute);
   for Path: string in Seed.Files do
     Observe(Path, Seed.Files[Path]);
@@ -142,7 +161,7 @@ begin
     return;
   end if;
 
-  if Path in Observed.Files then
+  if (Path in Observed.Files) or (Path in Observed.Digests) then
     Observed := Observed with
       Consistent := false;
     end with;

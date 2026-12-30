@@ -1,0 +1,108 @@
+// [Documentation](../../docs/pascal/program-structure/cli/benchmarks.md#project-and-source-builds)
+
+unit Benchmarks.Runner.BuildInputs;
+
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.Path as Paths;
+uses Std.Text.Strings as Strings;
+
+uses Benchmarks.Runner.Commands as Commands;
+uses Benchmarks.Runner.Model as Model;
+
+// Select this comparison explicitly to keep the default workloads unchanged.
+public const Group: string := 'build-inputs';
+
+// Each adjacent pair shares a cache policy. The empty builds seed the warm hits.
+public const Names: array of string := [
+  'project-disabled', 'source-disabled',
+  'project-empty', 'source-empty',
+  'project-warm', 'source-warm'
+];
+
+// Expected output value for the quick Fibonacci calculation.
+public const Checksum: string := '832040';
+
+function Join(Directory: string; Name: string): string;
+begin
+  return Paths.Join(Directory, Name, Paths.NativeStyle());
+end function;
+
+// Time one build for Name in round Step with Compiler and its installed SDK.
+// Use Directory for this compiler's outputs and Settings for the repository and timeout.
+// Store the verified executable length in Size and return only the compiler measurement.
+public function Run(
+  Settings: Model.Config;
+  Compiler: string;
+  Directory: string;
+  Name: string;
+  Step: int64;
+  var Size: uint64
+): result of (Commands.CommandResult, Model.BenchError);
+requires (Compiler <> '') and (Directory <> '') and (Name in Names);
+requires (Settings.Repository <> '') and (Settings.TimeoutMs > 0);
+begin
+  const Project: boolean := Strings.StartsWith(Name, 'project-');
+  const Disabled: boolean := Strings.EndsWith(Name, '-disabled');
+  const Warm: boolean := Strings.EndsWith(Name, '-warm');
+  const Input: string := if Project then
+    'fib.fpasproj'
+  else
+    'fib.fpas'
+  end if;
+  const Label: string := Name + ' #' + Model.FormatI64(Step);
+  const Sdk: string := Paths.Parent(Compiler, Paths.NativeStyle());
+  const StdRoot: string := Join(Sdk, 'std');
+  if not (Fs.Stat(Join(StdRoot, 'std.fplib')) is Ok(_)) then
+    return Error(Model.BenchError.Failed('Missing std.fplib in ' + StdRoot));
+  end if;
+
+  // Only the warm build shares its output and cache with the empty build in this round.
+  const Stem: string := Join(
+    Directory,
+    (if Project then
+      'proj-'
+    else
+      'file-'
+    end if) +
+    (if Disabled then
+      'off-'
+    else
+      'on-'
+    end if) + Model.FormatI64(Step)
+  );
+  const Image: string := Stem + '.exe';
+  const Args: array of string := [
+    'build', '--release', '--json', '--progress', 'off',
+    '--cache-dir', Stem + '.cache', '--cache-max-mb', if Disabled then
+      '0'
+    else
+      '512'
+    end if,
+    Join(Settings.Repository, 'benchmarks/runtime/' + Input), Image
+  ];
+  // An explicit runtime root builds a custom runtime, even for the installed directory.
+  const Build: Commands.CommandResult := try Commands.RunCommand(
+    Compiler, Args, Directory, ['FPAS_STD_ROOT': '', 'FPAS_RUNTIME_ROOT': ''],
+    Settings.TimeoutMs, Label
+  );
+  const Expected: string := if Warm then
+    'reused'
+  else
+    'built'
+  end if;
+  if not ('"status":"' + Expected + '"' in Build.Stdout) then
+    return Error(
+      Model.BenchError.Failed(Label + ' expected ' + Expected + ', got ' + Build.Stdout)
+    );
+  end if;
+
+  Size := try Commands.ReadExecutableSize(Image);
+  const Check: Commands.CommandResult := try Commands.RunCommand(
+    Image, ['--quick'], Directory, [:], Settings.TimeoutMs, 'verify ' + Label
+  );
+  discard try Commands.VerifyChecksum(Checksum, Check.Stdout, Label);
+  return Ok(Build);
+end function;
+
+end unit;
+

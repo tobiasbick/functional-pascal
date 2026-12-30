@@ -9,6 +9,7 @@ uses Compiler.Project.Build as Build;
 uses Compiler.Semantic.Model as Model;
 uses Compiler.Source.Diagnostics as Diagnostics;
 uses Compiler.Source.Files.Inputs as Inputs;
+uses Compiler.Workspace.Capture as Capture;
 uses Compiler.Workspace.Store as Workspace;
 
 function PrepareProject(
@@ -25,8 +26,7 @@ begin
     return [];
   end if;
 
-  Inputs.BeginBuildCapture();
-  Workspace.ObserveManifests(Graph);
+  Capture.BeginProject(Graph);
   const Seed: Inputs.Snapshot := Inputs.EndCapture();
   var Artifacts: array of Incremental.Plan := [];
   for Item: Build.Executable in Plan.Targets do

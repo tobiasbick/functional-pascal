@@ -163,27 +163,19 @@ begin
   end if;
 
   const All: array of Maps.Entry of (string, CachedFile) := Maps.Entries(FileCache);
-  // Keep the newest entries. A file without a change time can only be reused
-  // in this process because a later edit can preserve its size and modification time.
-  var Count: int64 := 0;
-  var First: int64 := All.Length();
-  while (First > 0) and (Count < StatCacheMaxEntries) do
-    First := First - 1;
-    if All[First].Value.ChangedAt <> None then
-      Count := Count + 1;
-    end if;
-  end while;
+  // Only stable files enter the cache. Persist the newest entries.
+  const Count: int64 := if All.Length() > StatCacheMaxEntries then
+    StatCacheMaxEntries
+  else
+    All.Length()
+  end if;
 
   var Output: Stream.Writer := Stream.Writer();
   Stream.Append(var Output, StatCacheMagic);
   Stream.Number(var Output, Count);
-  for Index: int64 := First to All.Length() - 1 do
+  for Index: int64 := All.Length() - Count to All.Length() - 1 do
     const Row: Maps.Entry of (string, CachedFile) := All[Index];
     const Item: CachedFile := Row.Value;
-    if Item.ChangedAt = None then
-      continue;
-    end if;
-
     Stream.Text(var Output, Row.Key);
     Stream.U64(var Output, Item.Size);
     case Item.Identity of
@@ -258,7 +250,7 @@ begin
     when Some(const Changed: Fs.FileTime):
       return Changed.Seconds < Cutoff;
     when None:
-      return true;
+      return false;
   end case;
 end function;
 
@@ -289,17 +281,24 @@ begin
   end case;
 end function;
 
-function DigestForStat(Path: string; Info: Fs.EntryInfo): result of (array of uint8, Fs.IoError);
+function DigestForStat(
+  Path: string;
+  Info: Fs.EntryInfo;
+  Loaded: option of array of uint8
+): result of (array of uint8, Fs.IoError);
 begin
   const Key: string := PathIdentity.Key(Path);
   case Maps.TryGet(FileCache, Key) of
-    when Some(const Cached: CachedFile) if SameMetadata(Cached, Info):
+    when Some(const Cached: CachedFile) if SameMetadata(Cached, Info) and IsStable(Info):
       return Ok(Cached.Digest);
     when Some(_), None:
       null;
   end case;
 
-  const Digest: array of uint8 := try Native.Digest(Path);
+  const Digest: array of uint8 := case Loaded of
+    when Some(const Data: array of uint8): ContentDigest(Data);
+    when None: try Native.Digest(Path);
+  end case;
   if IsStable(Info) then
     Maps.Set(
       var FileCache,
@@ -312,19 +311,46 @@ begin
         Digest := Digest
       )
     );
-    StatCacheDirty := StatCacheDirty or (Info.ChangedAt <> None);
+    StatCacheDirty := true;
   end if;
 
   return Ok(Digest);
 end function;
 
-// Return the eight-byte length and SHA-256 of the regular file at Path, reusing a metadata-verified
-// digest for stable files. Persistent reuse also requires a change time.
+// Fingerprint the Data read from Path. Before is the metadata taken before the read.
+// Only associate the bytes with a file identity when stable metadata brackets the read.
+public function LoadedDigest(
+  Path: string;
+  Data: array of uint8;
+  Before: option of Fs.EntryInfo
+): array of uint8;
+requires Path <> '';
+ensures (Digest: array of uint8): Digest.Length() = 40;
+begin
+  case Before of
+    when Some(const First: Fs.EntryInfo) if (First.Kind = Fs.EntryKind.RegularFile)
+      and (First.Size = cast Data.Length() as uint64) and IsStable(First):
+      case Fs.Stat(Path) of
+        when Ok(const Last: Fs.EntryInfo) if (First.Kind = Last.Kind)
+          and (First.Identity = Last.Identity) and (First.Size = Last.Size)
+          and (First.ModifiedAt = Last.ModifiedAt) and (First.ChangedAt = Last.ChangedAt):
+          return DigestForStat(Path, Last, Some(Data)).Unwrap();
+        when Ok(_), Error(_):
+          null;
+      end case;
+    when Some(_), None:
+      null;
+  end case;
+
+  return ContentDigest(Data);
+end function;
+
+// Return the length and SHA-256 of the file at Path, reusing only stable file digests.
 public function FileDigest(Path: string): result of (array of uint8, Fs.IoError);
 begin
   case Fs.Stat(Path) of
     when Ok(const Info: Fs.EntryInfo) if Info.Kind = Fs.EntryKind.RegularFile:
-      return DigestForStat(Path, Info);
+      return DigestForStat(Path, Info, None);
     when Ok(_), Error(_):
       return Native.Digest(Path);
   end case;
@@ -359,7 +385,7 @@ begin
           return false;
         end if;
 
-        return DigestForStat(Path, Info) = Ok(Saved);
+        return DigestForStat(Path, Info, None) = Ok(Saved);
       when Ok(_), Error(_):
         return Native.Digest(Path) = Ok(Saved);
     end case;
@@ -385,11 +411,17 @@ begin
   return true;
 end function;
 
-function SelectedDigests(
+// Hash raw Files and append the already computed Known digests, excluding paths in Skip.
+public function SelectedDigests(
   Files: dict of string to array of uint8;
+  Known: dict of string to array of uint8;
   Skip: array of string
 ): dict of string to array of uint8;
 begin
+  if (Files.Length() = 0) and (Skip.Length() = 0) then
+    return Known;
+  end if;
+
   var Skipped: dict of string to boolean := [:];
   for Path: string in Skip do
     Skipped[Path] := true;
@@ -401,6 +433,12 @@ begin
     end if;
   end for;
 
+  for Path: string in Known do
+    if not (Path in Skipped) then
+      Digests[Path] := Known[Path];
+    end if;
+  end for;
+
   return Digests;
 end function;
 
@@ -409,7 +447,7 @@ public function DigestMap(
   Files: dict of string to array of uint8
 ): dict of string to array of uint8;
 begin
-  return SelectedDigests(Files, []);
+  return SelectedDigests(Files, [:], []);
 end function;
 
 // Fingerprint captured paths and their Digests in order.
@@ -426,7 +464,7 @@ end function;
 // Fingerprint the captured Files in their existing order, excluding the paths in Skip.
 public function SnapshotId(Files: dict of string to array of uint8; Skip: array of string): string;
 begin
-  return DigestId(SelectedDigests(Files, Skip));
+  return DigestId(SelectedDigests(Files, [:], Skip));
 end function;
 
 end unit;

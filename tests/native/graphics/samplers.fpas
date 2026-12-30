@@ -52,9 +52,15 @@ var FormatCode: uint32 := 0;
 
 function Make(Device: uint64; var Description: Info; Allocator: uint64; var Handle: uint64): int32;
 begin
+  // Nearest uses the base level. Linear can sample all levels of a 16384-pixel texture.
+  const MaxLod: float32 := if Calls = 0 then
+    0.0
+  else
+    14.0
+  end if;
   if (Description.Tag <> 31) or (Description.Mag <> Calls) or (Description.Min <> Calls)
-    or (Description.Mipmap <> 0) or (Description.U <> 2) or (Description.V <> 2)
-    or (Description.W <> 2) or (Description.MinLod <> 0.0) or (Description.MaxLod <> 0.0)
+    or (Description.Mipmap <> Calls) or (Description.U <> 2) or (Description.V <> 2)
+    or (Description.W <> 2) or (Description.MinLod <> 0.0) or (Description.MaxLod <> MaxLod)
     or (Description.Unnormalized <> 0) or (Description.Anisotropy <> 0) or (Description.Compare <>
     0)
   then

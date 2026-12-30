@@ -1,0 +1,78 @@
+// [Documentation](../../../../../docs/pascal/program-structure/build/compiler-source.md#workspace)
+
+unit Compiler.Workspace.Capture;
+
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.Path as Paths;
+
+uses Compiler.Source.Files.Fingerprints as Fingerprints;
+uses Compiler.Source.Files.Inputs as Inputs;
+uses Compiler.Workspace.Cache.Policy as Policy;
+uses Compiler.Workspace.Files as Files;
+uses Compiler.Workspace.FpLib as FpLib;
+uses Compiler.Workspace.Members as Membership;
+uses Compiler.Workspace.ProjectModel as Projects;
+uses Compiler.Workspace.Store as Store;
+
+// Record the identity of Path and return a function that fingerprints the bytes read next.
+public function BeforeStdRead(Path: string): FpLib.ArchiveDigest;
+requires Path <> '';
+begin
+  const Before: option of Fs.EntryInfo := case Fs.Stat(Path) of
+    when Ok(const Info: Fs.EntryInfo): Some(Info);
+    when Error(_): None;
+  end case;
+
+  return function(Data: array of uint8): array of uint8 begin
+    return Fingerprints.LoadedDigest(Path, Data, Before);
+  end function;
+end function;
+
+// Start a build capture with the selected manifests and source listings from State.
+// Keep the fingerprint of the SDK archive that supplied the project index.
+public procedure BeginProject(State: Store.Snapshot);
+begin
+  if Policy.Current().MaxMb > 0 then
+    Fingerprints.LoadStatCache(State.CacheDir);
+  end if;
+
+  Inputs.BeginBuildCapture();
+  var Sources: Files.Cache := State.Sources;
+  case State.StandardArchive of
+    when Some(const Lib: FpLib.ArchiveIndex):
+      const Digest: array of uint8 := case Lib.Fingerprint of
+        when Some(const Compute: FpLib.ArchiveDigest): Compute(Lib.Raw);
+        when None: Fingerprints.ContentDigest(Lib.Raw);
+      end case;
+      Inputs.ObserveDigest(State.StandardManifest, Digest);
+    when None:
+      if State.StandardManifest <> '' then
+        discard Files.Bytes(var Sources, State.StandardManifest, true);
+      end if;
+  end case;
+
+  var Specs: array of Projects.ProjectSpec := State.Projects;
+  if State.StandardIndexCache is Some(_) then
+    const Folder: string := Paths.Parent(State.StandardManifest, Paths.NativeStyle());
+    discard Files.Bytes(
+      var Sources,
+      Paths.Join(Folder, 'std.workspace', Paths.NativeStyle()),
+      true
+    );
+    for Spec: Projects.ProjectSpec in State.StandardProjects do
+      discard Files.Bytes(var Sources, Spec.Path, true);
+    end for;
+  else
+    Specs := Specs + State.StandardProjects;
+  end if;
+
+  for Spec: Projects.ProjectSpec in Specs do
+    discard Files.Bytes(var Sources, Spec.Path, true);
+    for Listing: string in Membership.ListingPaths(Spec) do
+      discard Files.Bytes(var Sources, Listing, true);
+    end for;
+  end for;
+end procedure;
+
+end unit;
+

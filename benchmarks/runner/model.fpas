@@ -244,9 +244,9 @@ end record;
 public type BenchmarkResult = record
   // Benchmark row identifier.
   public Name: string;
-  // Uncached build time in nanoseconds.
+  // Build time in nanoseconds, or the median for a repeated build.
   public BuildNs: uint64;
-  // CPU time of the build, or the median for a self-build.
+  // CPU time of the build, or the median for a repeated build.
   public BuildCpuNs: uint64;
   // Compiled native executable size in bytes.
   public ExecutableBytes: uint64;

@@ -8,6 +8,7 @@ uses Std.Io.Fs.Native as Native;
 uses Std.Io.Fs.Path as Paths;
 uses Std.Text.Builder as Builder;
 uses Std.Text.Json as Json;
+uses Std.Text.Utf8 as Utf8;
 uses Std.Time as Time;
 
 uses Compiler.Source.Files.Listings as Listings;
@@ -17,9 +18,7 @@ uses Compiler.Source.Wire.Stream as Stream;
 // Number of lowercase hexadecimal characters in an encoded content fingerprint.
 public const TextWidth: int64 := 80;
 
-const HexDigits: array of string := [
-  '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c', 'd', 'e', 'f'
-];
+const HexDigits: array of uint8 := '0123456789abcdef'.ToUtf8Bytes();
 
 type CachedFile = record
   public Size: uint64;
@@ -283,11 +282,11 @@ end function;
 
 function DigestForStat(
   Path: string;
+  Key: string;
   Info: Fs.EntryInfo;
   Loaded: option of array of uint8
 ): result of (array of uint8, Fs.IoError);
 begin
-  const Key: string := PathIdentity.Key(Path);
   case Maps.TryGet(FileCache, Key) of
     when Some(const Cached: CachedFile) if SameMetadata(Cached, Info) and IsStable(Info):
       return Ok(Cached.Digest);
@@ -334,7 +333,7 @@ begin
         when Ok(const Last: Fs.EntryInfo) if (First.Kind = Last.Kind)
           and (First.Identity = Last.Identity) and (First.Size = Last.Size)
           and (First.ModifiedAt = Last.ModifiedAt) and (First.ChangedAt = Last.ChangedAt):
-          return DigestForStat(Path, Last, Some(Data)).Unwrap();
+          return DigestForStat(Path, PathIdentity.Key(Path), Last, Some(Data)).Unwrap();
         when Ok(_), Error(_):
           null;
       end case;
@@ -350,23 +349,41 @@ public function FileDigest(Path: string): result of (array of uint8, Fs.IoError)
 begin
   case Fs.Stat(Path) of
     when Ok(const Info: Fs.EntryInfo) if Info.Kind = Fs.EntryKind.RegularFile:
-      return DigestForStat(Path, Info, None);
+      return DigestForStat(Path, PathIdentity.Key(Path), Info, None);
     when Ok(_), Error(_):
       return Native.Digest(Path);
   end case;
 end function;
 
-// Encode a length and SHA-256 digest as lowercase hexadecimal.
-public function Text(Digest: array of uint8): string;
+// Return the fingerprint of a regular file at checkout-relative Path. The SDK inventory
+// uses one spelling per path and its own cache, so it can use Path as the lookup key.
+public function InventoryDigest(Path: string): result of (array of uint8, Fs.IoError);
+requires Path <> '';
+ensures (Reading: result of (array of uint8, Fs.IoError)): case Reading of
+  when Ok(const Data: array of uint8): Data.Length() = 40;
+  when Error(_): true;
+end case;
 begin
-  var Output: Builder.Buffer := Builder.Empty();
-  for Byte: uint8 in Digest do
-    const Value: int64 := cast Byte as int64;
-    Builder.Append(var Output, HexDigits[Value shr 4]);
-    Builder.Append(var Output, HexDigits[Value and 15]);
+  const Info: Fs.EntryInfo := try Fs.Stat(Path);
+  if Info.Kind <> Fs.EntryKind.RegularFile then
+    return Error(Fs.IoError.WrongType);
+  end if;
+
+  return DigestForStat(Path, Path, Info, None);
+end function;
+
+// Encode Digest as two lowercase hexadecimal digits per byte.
+public function Text(Digest: array of uint8): string;
+ensures (Encoded: string): Encoded.Length() = 2 * Digest.Length();
+begin
+  var Output: array of uint8 := array.CreateFilled(Digest.Length() * 2, cast 0 as uint8);
+  for Index: int64 := 0 to Digest.Length() - 1 do
+    const Value: int64 := cast Digest[Index] as int64;
+    Output[Index * 2] := HexDigits[Value shr 4];
+    Output[Index * 2 + 1] := HexDigits[Value and 15];
   end for;
 
-  return Builder.Finish(Output);
+  return Utf8.Decode(Output).Unwrap();
 end function;
 
 // Return the hexadecimal content fingerprint of Content.
@@ -385,7 +402,7 @@ begin
           return false;
         end if;
 
-        return DigestForStat(Path, Info, None) = Ok(Saved);
+        return DigestForStat(Path, PathIdentity.Key(Path), Info, None) = Ok(Saved);
       when Ok(_), Error(_):
         return Native.Digest(Path) = Ok(Saved);
     end case;

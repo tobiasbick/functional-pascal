@@ -27,10 +27,11 @@ Run the command for your platform from the repository root.
 
 | Platform | Build the SDK | Read the language guide |
 | --- | --- | --- |
-| Linux or WSL | `./build.sh` | `bin/fpas doc language` |
-| Windows PowerShell | `.\build.ps1` | `.\bin\fpas.exe doc language` |
+| Linux or WSL | `./bootstrap.sh` | `bin/fpas doc language` |
+| Windows PowerShell | `.\bootstrap.ps1` | `.\bin\fpas.exe doc language` |
 
 After the build, add the repository's `bin/` directory to your `PATH`.
+Run [`fpas sdk build`](docs/pascal/program-structure/build/sdk-driver.md) from the checkout root to update the SDK after an edit.
 
 See [Contributing](CONTRIBUTING.md) to work on FPAS or [Distribution](docs/pascal/program-structure/build/distribution.md) to build a release archive.
 

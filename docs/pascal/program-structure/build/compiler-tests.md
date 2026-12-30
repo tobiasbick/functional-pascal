@@ -29,7 +29,7 @@ The conformance tests live in topic folders beside the shared
 | [Edit plans](../../../../tests/fpas/compiler/unit/editplan.fpas) | Ordering, UTF-8 byte ranges, overlap checks, and expected-text validation |
 | [Exclusive updates](../../../../tests/fpas/compiler/unit/ssaexclusive.fpas) | Exclusive-load states, aliasing guards, nested updates, append folding, and exposed returns |
 | [Numerics](../../../../tests/fpas/compiler/unit/numerics.fpas) | IEEE-754 binary floats, integer bounds and flags, and decimal rounding |
-| [Input capture](../../../../tests/fpas/compiler/unit/inputcapture.fpas) | Raw source bytes, shared archive fingerprints and conflicting observations across targets |
+| [Input capture](../../../../tests/fpas/compiler/unit/inputcapture.fpas) | Hexadecimal fingerprint encoding, raw source bytes, shared archive fingerprints and conflicting observations across targets |
 | [Harness](../../../../tests/fpas/compiler/conformance/harness.fpas) | Temporary directories, child process results, and fixture assertions |
 
 ### Language

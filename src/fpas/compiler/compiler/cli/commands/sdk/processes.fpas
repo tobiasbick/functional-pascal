@@ -1,0 +1,72 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/build/sdk-driver.md)
+
+unit Compiler.Cli.Commands.Sdk.Processes;
+
+uses Std.Console as Console;
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.File as File;
+uses Std.Io.Streams as Streams;
+uses Std.Process.Child as Child;
+
+uses Compiler.Cli.Commands.Sdk.Layout as Layout;
+uses Compiler.Source.Files.PathIdentity as Paths;
+
+function Wait(
+  ProgramPath: string;
+  Arguments: array of string
+): result of (Child.ExitStatus, Fs.IoError);
+begin
+  const Native: string := Paths.Absolute(Layout.Tree + 'runtime/Release/');
+  const Settings: Child.StartOptions := Child.StartOptions(
+    UnsetEnvironment := ['FPAS_STD_ROOT', 'FPAS_RUNTIME_ROOT', 'FPAS_CACHE_DIR', 'FPAS_OUTPUT'],
+    Environment := [
+      'FPAS_TEST_BOOTSTRAP': Native + '/fpas-bootstrap' + if Layout.Exe = 'fpas' then
+        ''
+      else
+        '.exe'
+      end if,
+      'FPAS_TEST_FOREIGN_FIXTURE': Native + '/' + Layout.Fixture
+    ]
+  );
+  using const OutStream: File.Writer := try Streams.OpenStderr();
+  using const Errors: File.Writer := try Streams.OpenStderr();
+  using const Running: Child.Handle := try Child.StartWithOutputs(
+    ProgramPath,
+    Arguments,
+    Settings,
+    OutStream,
+    Errors
+  );
+  while true do
+    case try Child.WaitNext(Running, 1000) of
+      when Some(Child.Event.Exited(const Status: Child.ExitStatus)):
+        return Ok(Status);
+      when Some(_), None:
+        null;
+    end case;
+  end while;
+end function;
+
+// Run ProgramPath with Arguments and stream its output to stderr. Return true on exit code zero or a Step diagnostic.
+public function Run(
+  Step: string;
+  ProgramPath: string;
+  Arguments: array of string
+): result of (boolean, string);
+requires (Step <> '') and (ProgramPath <> '');
+begin
+  Console.WriteErrorLn('-- ' + Step);
+  case Wait(ProgramPath, Arguments) of
+    when Ok(Child.ExitStatus.Exited(0)):
+      return Ok(true);
+    when Ok(Child.ExitStatus.Exited(const Code: int64)):
+      return Error(Step + $" failed with exit code {Code}.");
+    when Ok(Child.ExitStatus.Signaled(const Number: uint64)):
+      return Error(Step + $" stopped by signal {Number}.");
+    when Error(const Cause: Fs.IoError):
+      return Error(Step + ': ' + ProgramPath + ': ' + Fs.ErrorName(Cause));
+  end case;
+end function;
+
+end unit;
+

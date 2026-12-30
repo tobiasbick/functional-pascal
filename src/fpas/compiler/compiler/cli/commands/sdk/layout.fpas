@@ -1,0 +1,57 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/build/sdk-driver.md)
+
+unit Compiler.Cli.Commands.Sdk.Layout;
+
+// Paths are relative to the checkout. The development build never writes to the host.
+#if target.os = 'windows'
+// Native build output for this host.
+public const Tree: string := '.bootstrap/build/windows/';
+// Name of the native compiler.
+public const Exe: string := 'fpas.exe';
+// Runtime archive relative to an SDK root.
+public const Runtime: string := 'runtime/windows-x86_64.fpar';
+// Native window library.
+public const Cui: string := 'cui.dll';
+// First command to run when the host is missing.
+public const Bootstrap: string := '.\bootstrap.ps1';
+// Native library used by the foreign call tests.
+public const Fixture: string := 'fpas-native-fixture.dll';
+#else
+// Native build output for this host.
+public const Tree: string := '.bootstrap/build/linux/';
+// Name of the native compiler.
+public const Exe: string := 'fpas';
+// Runtime archive relative to an SDK root.
+public const Runtime: string := 'runtime/linux-x86_64.fpar';
+// Native window library.
+public const Cui: string := 'libcui.so';
+// First command to run when the host is missing.
+public const Bootstrap: string := './bootstrap.sh';
+// Native library used by the foreign call tests.
+public const Fixture: string := 'libfpas-native-fixture.so';
+#endif
+// Stable compiler and bootstrap metadata.
+public const Host: string := Tree + 'host/';
+// Private development outputs. The published executable can be in use.
+public const Dev: string := Tree + 'dev-compiler/';
+// Generated guides and archives for the current checkout.
+public const Assets: string := Tree + 'dev-assets/';
+// Successful test input receipts and private test cache.
+public const Tests: string := Tree + 'dev-tests/';
+// Standard library archive within an SDK.
+public const Library: string := 'std/std.fplib';
+// Missing or stale host diagnostics name the explicit setup command.
+public const Setup: string := 'No compatible FPAS host. Run ' + Bootstrap + ' first.';
+// Compiler input in the checkout.
+public const Project: string := 'src/fpas/compiler/fpas.fpasproj';
+// Output receipts, separate from the compiler cache.
+public const State: string := Tree + 'state/';
+// Prepared files for SDK publication.
+public const Sdk: string := Tree + 'sdk/';
+// Files that must be present in a compiler build before publication.
+public const Binaries: array of string := [Exe, Exe + '.units', Runtime];
+// Command-line flags shared by compiler invocations on the checkout.
+public const Options: array of string := ['--std-root', 'src/fpas/std', '--progress', 'off'];
+
+end unit;
+

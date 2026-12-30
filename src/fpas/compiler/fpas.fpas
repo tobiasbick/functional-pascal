@@ -20,6 +20,7 @@ uses Compiler.Cli.Commands.Editing.Command as Editing;
 uses Compiler.Cli.Commands.InitProject as InitProject;
 uses Compiler.Cli.Commands.Lint as Lint;
 uses Compiler.Cli.Commands.ProjectCheck as ProjectCheck;
+uses Compiler.Cli.Commands.Sdk.Command as Sdk;
 uses Compiler.Cli.Commands.Transform.Command as Transform;
 uses Compiler.Cli.Docs.Command as ApiDocs;
 uses Compiler.Cli.Format.Command as FormatCommand;
@@ -161,6 +162,9 @@ begin
       CliDiagnostics.SchemaText(Usage.Commands, Summary, Call.Arguments);
     end if;
 
+    return;
+  elsif Strings.StartsWith(Call.CommandPath, 'fpas sdk ') then
+    Sdk.Execute(Call, JsonMode);
     return;
   elsif Strings.StartsWith(Call.CommandPath, 'fpas init ') then
     InitProject.Create(Call.CommandName, Call.Arguments[0], JsonMode, Call.IsSupplied('--dry-run'));
@@ -660,6 +664,7 @@ begin
         'refactor',
         'init',
         'runtime',
+        'sdk',
         'new',
         'profile'
       ]

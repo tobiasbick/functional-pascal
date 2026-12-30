@@ -8,6 +8,7 @@ uses Compiler.Cli.Commands.Browse.Spec as Browse;
 uses Compiler.Cli.Commands.Codec.Spec as Codec;
 uses Compiler.Cli.Commands.Editing.Spec as Editing;
 uses Compiler.Cli.Commands.InitProject as InitProject;
+uses Compiler.Cli.Commands.Sdk.Spec as Sdk;
 uses Compiler.Cli.Commands.SourceCommands as SourceCommands;
 uses Compiler.Cli.Docs.Requests as Requests;
 uses Compiler.Cli.Format.Command as FormatCommand;
@@ -505,7 +506,7 @@ begin
       SchemaCmd,
       FormatCommand.Spec(),
       Requests.Spec(PageLimit, PageCursor)
-    ] + InitProject.Commands() + Toolchain.RuntimeCommands() + Codec.Commands() +
+    ] + InitProject.Commands() + Sdk.Commands() + Toolchain.RuntimeCommands() + Codec.Commands() +
       Editing.Commands() + Browse.Commands(
       PageLimit,
       PageCursor

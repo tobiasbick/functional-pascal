@@ -9,6 +9,20 @@ uses Compiler.Source.Files.Fingerprints as Fingerprints;
 uses Compiler.Source.Files.Inputs as Inputs;
 
 @Test.Fact
+procedure FingerprintsUseTwoLowercaseDigitsPerByte();
+begin
+  Assert.Equal('', Fingerprints.Text([]));
+  Assert.Equal(
+    '000a7f80abff', Fingerprints.Text(
+      [
+        cast 0 as uint8, 10, 127, 128, 171, 255
+      ]
+    )
+  );
+  Assert.Equal(Fingerprints.TextWidth, Fingerprints.Bytes('sdk'.ToUtf8Bytes()).Length());
+end procedure;
+
+@Test.Fact
 procedure ExecutableCaptureKeepsDigestsAndDetectsChanges();
 begin
   const Data: array of uint8 := array.CreateFilled(4096, cast 42 as uint8);

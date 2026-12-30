@@ -1,0 +1,168 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/build/sdk-driver.md)
+
+unit Compiler.Cli.Commands.Sdk.Inventory;
+
+uses Std.Collections.ArrayList as List;
+uses Std.Collections.Arrays as Arrays;
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.Directory as Dir;
+uses Std.Text.Builder as Text;
+uses Std.Text.Strings as S;
+
+uses Compiler.Cli.Commands.Sdk.Storage as Storage;
+
+function Walk(Root: string; Suffixes: array of string): result of (array of string, Fs.IoError);
+begin
+  var Names: List.Buffer of string := List.Empty();
+  using const Cursor: Dir.Cursor := try Dir.OpenTree(Root);
+  while true do
+    case try Dir.Next(Cursor) of
+      when None:
+        break;
+      when Some(const Item: Dir.Entry):
+        if S.StartsWith(Item.Name, '.') then
+          if Item.Kind = Fs.EntryKind.Directory then
+            discard try Dir.SkipDescendants(Cursor);
+          end if;
+
+          continue;
+        end if;
+
+        if Item.Kind = Fs.EntryKind.Directory then
+          continue;
+        end if;
+        const Name: string := Root + '/' + S.Replace(Item.RelativePath, '\', '/');
+        if Item.Kind <> Fs.EntryKind.RegularFile then
+          return Error(Fs.IoError.WrongType);
+        end if;
+        var Include: boolean := Suffixes.Length() = 0;
+        for Ending: string in Suffixes do
+          if S.EndsWith(Name, Ending) then
+            Include := true;
+            break;
+          end if;
+        end for;
+
+        if Include then
+          List.Append(var Names, Name);
+        end if;
+    end case;
+  end while;
+
+  return Ok(Arrays.Sort(List.Finish(Names)));
+end function;
+
+// Return sorted regular files below Root with one of Suffixes. An empty list selects all files.
+// Skip generated dot directories and reject redirected sources.
+public function Files(Root: string; Suffixes: array of string): result of (array of string, string);
+requires Root <> '';
+begin
+  return Storage.AtPath(Walk(Root, Suffixes), Root);
+end function;
+
+// Read a list of SHA-256 values and paths from Data. Reject malformed or duplicate entries.
+public function Parse(Data: string): result of (dict of string to string, string);
+begin
+  var Keys: dict of string to string := [:];
+  const Ending: string := if #13#10 in Data then
+    #13#10
+  else
+    #10
+  end if;
+  for Line: string in S.Split(Data, Ending) do
+    if Line = '' then
+      continue;
+    end if;
+
+    case S.SplitOnce(Line, ' ') of
+      when Some(const Row: S.SplitResult) if (Row.Before.Length() = 64) and (Row.After <> '')
+        and not (Row.After in Keys):
+        Keys[Row.After] := Row.Before;
+      when Some(_), None:
+        return Error('Invalid SDK source inventory.');
+    end case;
+  end for;
+
+  return Ok(Keys);
+end function;
+
+// Encode the ordered file Keys in the same format as the host inventory.
+public function Encode(Keys: dict of string to string): string;
+begin
+  var Rows: Text.Buffer := Text.Empty();
+  for Name: string in Keys do
+    Text.Append(var Rows, Keys[Name] + ' ' + Name + #10);
+  end for;
+
+  return Text.Finish(Rows);
+end function;
+
+// Return the checksum of the relative Names under Folder in their recorded order.
+public function Receipt(Folder: string; Names: array of string): result of (string, string);
+requires Folder <> '';
+begin
+  var Keys: dict of string to string := [:];
+  for Name: string in Names do
+    const Key: string := try Storage.Key(Folder + Name);
+    if Key = '' then
+      return Ok('');
+    end if;
+
+    Keys[Name] := Key;
+  end for;
+
+  return Ok(Digest(Keys));
+end function;
+
+// Hash each required path in Names and return the ordered file identities.
+public function Capture(Names: array of string): result of (dict of string to string, string);
+begin
+  var Keys: dict of string to string := [:];
+  for Name: string in Names do
+    const Key: string := try Storage.Key(Name);
+    if Key = '' then
+      return Error('Missing build input: ' + Name);
+    end if;
+
+    Keys[Name] := Key;
+  end for;
+
+  return Ok(Keys);
+end function;
+
+// Return a stable digest over the ordered paths in Keys and their content identities.
+public function Digest(Keys: dict of string to string): string;
+ensures (Stamp: string): Stamp.Length() = 64;
+begin
+  var Data: Text.Buffer := Text.Empty();
+  for Name: string in Keys do
+    Text.Append(var Data, Name + '=' + Keys[Name] + #10);
+  end for;
+
+  return Storage.Digest(Text.Finish(Data));
+end function;
+
+// Return every changed, added or removed path between Before and After.
+public function Changes(
+  Before: dict of string to string;
+  After: dict of string to string
+): array of string;
+begin
+  var Paths: List.Buffer of string := List.Empty();
+  for Name: string in Before do
+    if not (Name in After) or (Before[Name] <> After[Name]) then
+      List.Append(var Paths, Name);
+    end if;
+  end for;
+
+  for Name: string in After do
+    if not (Name in Before) then
+      List.Append(var Paths, Name);
+    end if;
+  end for;
+
+  return List.Finish(Paths);
+end function;
+
+end unit;
+

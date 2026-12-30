@@ -1,0 +1,193 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/build/sdk-driver.md)
+
+unit Compiler.Cli.Commands.Sdk.Inputs;
+
+uses Std.Text.Strings as S;
+
+uses Compiler.Cli.Commands.Sdk.Inventory as Inventory;
+uses Compiler.Cli.Commands.Sdk.Layout as Layout;
+uses Compiler.Cli.Commands.Sdk.Storage as Storage;
+
+// The immutable bootstrap receipts and the current checkout inputs for one build.
+public type Snapshot = record
+  // Identity of the checked host and all its metadata.
+  public HostKey: string;
+  // Content identities of all build inputs, including the web host and license.
+  public Sources: dict of string to string;
+  // Expected identities of the assets produced by the bootstrap.
+  public Assets: dict of string to string;
+  // Arguments for the offline guide generator.
+  public Guides: array of string;
+  // True if a source for the generated guides differs from the bootstrap.
+  public GuidesChanged: boolean;
+  // Empty selects the Release host. Other values identify a development compiler.
+  public ProgramKey: string;
+  // Compatibility identity for the runtime and compiled unit packages.
+  public Producer: string;
+  // True if all changed standard units can use the existing archive index.
+  public ReuseIndex: boolean;
+end record;
+
+// Check the executable, runtime and metadata against the receipt written last by bootstrap.
+public function HostKey(): result of (string, string);
+begin
+  const Key: string := try Storage.Read(Layout.Host + 'ready');
+  if (Key.Length() <> 64) or (Key <> (try Inventory.Receipt(
+    Layout.Host, Layout.Binaries +
+      ['program', 'producer', 'sources', 'imports', 'guides', 'assets']
+  )))
+  then
+    return Error(Layout.Setup);
+  end if;
+
+  return Ok(Key);
+end function;
+
+function Native(Path: string): boolean;
+begin
+  return S.StartsWith(Path, 'src/bootstrap/') or S.StartsWith(Path, 'third-party/cui/')
+    or S.StartsWith(Path, 'cmake/') or S.StartsWith(Path, 'src/fpas/runtime/')
+    or (Path in [
+    'CMakeLists.txt', 'src/fpas/compiler/bootstrap.fpas',
+    'src/fpas/compiler/compiler/source/runtimecontracts.fpas',
+    'src/fpas/compiler/compiler/source/target/layout.fpas',
+    'src/fpas/compiler/compiler/source/target/layout/host.fpas'
+  ]);
+end function;
+
+function PrivateCommand(Path: string): boolean;
+begin
+  const Cli: string := 'src/fpas/compiler/compiler/cli/';
+  for Prefix: string in [
+    'docs/',
+    'refactor/',
+    'commands/browse/',
+    'commands/editing/',
+    'commands/sdk/',
+    'commands/transform/'
+  ] do
+    if S.StartsWith(Path, Cli + Prefix) then
+      return true;
+    end if;
+  end for;
+
+  return Path in [
+    Cli + 'commands/cacheoutput.fpas', Cli + 'commands/initproject.fpas',
+    Cli + 'commands/lint.fpas', Cli + 'commands/lintbaseline.fpas'
+  ];
+end function;
+
+function SameUnit(Path: string): result of (boolean, string);
+begin
+  if not S.EndsWith(Path, '.fpas') then
+    return Ok(false);
+  end if;
+  const Source: string := try Storage.Read(Path);
+  for Line: string in S.Split(Source, #10) do
+    const Code: string := S.Trim(Line);
+    if (Code = '') or S.StartsWith(Code, '//') then
+      continue;
+    end if;
+
+    if not S.StartsWith(Code, 'unit Std.') or not S.EndsWith(Code, ';') then
+      return Ok(false);
+    end if;
+    const Name: string := S.Slice(Code, 5, Code.Length() - 6);
+    return Ok('src/fpas/' + S.Replace(S.LowerAscii(Name), '.', '/') + '.fpas' = Path);
+  end for;
+
+  return Ok(false);
+end function;
+
+// Return the build inputs for Guides, using checkout-relative paths as keys.
+public function Collect(Guides: array of string): result of (dict of string to string, string);
+begin
+  var Names: array of string := ['CMakeLists.txt', 'LICENSE.md'] +
+    (try Inventory.Files('src/web', [])) +
+    (try Inventory.Files('src/fpas/compiler', ['.fpas', '.fpasm', '.fpasproj'])) +
+    (try Inventory.Files('src/fpas/std', ['.fpas', '.fpasm', '.workspace', '.fpasproj'])) +
+    (try Inventory.Files('src/fpas/runtime', ['.fpas'])) +
+    (try Inventory.Files('src/bootstrap', [])) +
+    (try Inventory.Files('third-party/cui', [])) +
+    (try Inventory.Files('cmake', ['.cmake', '.txt'])) +
+    (try Inventory.Files('tools/sdk-docs', ['.fpas', '.fpasproj'])) +
+    (try Inventory.Files('docs/pascal/agents', ['.md']));
+  for Guide: string in Guides do
+    case S.SplitOnce(Guide, '=') of
+      when Some(const Row: S.SplitResult):
+        Names := Names + ['docs/pascal/' + Row.After];
+      when None:
+        return Error(Layout.Setup);
+    end case;
+  end for;
+
+  return Inventory.Capture(Names);
+end function;
+
+// Compare the checkout with the validated Host. Only compiler-pipeline changes invalidate unit packages.
+public function Inspect(Host: string): result of (Snapshot, string);
+requires Host <> '';
+begin
+  const Base: dict of string to string := try Inventory.Parse(
+    try Storage.Read(Layout.Host + 'sources')
+  );
+  const Assets: dict of string to string := try Inventory.Parse(
+    try Storage.Read(Layout.Host + 'assets')
+  );
+  const Guides: array of string := S.Split(try Storage.Read(Layout.Host + 'guides'), ';');
+  const Imports: array of string := S.Split(try Storage.Read(Layout.Host + 'imports'), ';');
+  const Current: dict of string to string := try Collect(Guides);
+  var Recompile: boolean := false;
+  var Compatible: boolean := true;
+  var ReuseIndex: boolean := true;
+  var GuidesChanged: boolean := false;
+  for Name: string in Inventory.Changes(Base, Current) do
+    if Native(Name) then
+      return Error(Name + ' changed. Run ' + Layout.Bootstrap + ' first.');
+    elsif S.StartsWith(Name, 'src/fpas/compiler/') then
+      Recompile := true;
+      Compatible := Compatible and PrivateCommand(Name);
+    elsif S.StartsWith(Name, 'src/fpas/std/') then
+      const Leaf: boolean := (Name in Base) and (Name in Current) and (try SameUnit(Name));
+      ReuseIndex := ReuseIndex and Leaf;
+      if (Name in Imports) or not Leaf then
+        Recompile := true;
+        Compatible := false;
+      end if;
+    elsif S.StartsWith(Name, 'docs/') or S.StartsWith(Name, 'tools/') then
+      GuidesChanged := true;
+    end if;
+  end for;
+
+  var Producer: string := try Storage.Read(Layout.Host + 'producer');
+  var ProgramKey: string := '';
+  if Recompile then
+    var ProgramInputs: dict of string to string := [:];
+    for Path: string in Current do
+      if S.StartsWith(Path, 'src/fpas/') then
+        ProgramInputs[Path] := Current[Path];
+      end if;
+    end for;
+
+    ProgramKey := Storage.Digest(Host + Inventory.Digest(ProgramInputs));
+    if not Compatible then
+      Producer := Storage.Digest('dev:' + ProgramKey);
+    end if;
+  end if;
+
+  return Ok(
+    Snapshot(
+      HostKey := Host,
+      Sources := Current,
+      Assets := Assets,
+      Guides := Guides,
+      GuidesChanged := GuidesChanged,
+      ProgramKey := ProgramKey,
+      Producer := Producer,
+      ReuseIndex := Compatible and ReuseIndex
+    )
+  );
+end function;
+
+end unit;
+

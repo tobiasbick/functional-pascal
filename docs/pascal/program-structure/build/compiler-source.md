@@ -41,6 +41,8 @@ same source store.
 
 ## CLI
 
+The [SDK driver](sdk-driver.md) owns the checkout commands under `fpas sdk`.
+
 CLI projects live under `compiler/cli/` and use the shared CLI project. The test runner also uses the debugger.
 
 ### Shared CLI support
@@ -110,7 +112,7 @@ CLI projects live under `compiler/cli/` and use the shared CLI project. The test
 - [assertions.fpas](../../../../src/fpas/compiler/compiler/cli/test/assertions.fpas) Reads native assertion details and displays the call and operands.
 - [cases.fpas](../../../../src/fpas/compiler/compiler/cli/test/cases.fpas) Discovers, filters, runs, and debugs test cases.
 - [history.fpas](../../../../src/fpas/compiler/compiler/cli/test/history.fpas) Saves and loads the failing case identities for a project or workspace.
-- [jobs.fpas](../../../../src/fpas/compiler/compiler/cli/test/jobs.fpas) Resolves automatic or explicit test worker counts.
+- [jobs.fpas](../../../../src/fpas/compiler/compiler/cli/test/jobs.fpas) Reads the logical CPU count and resolves automatic or explicit test worker counts.
 - [output.fpas](../../../../src/fpas/compiler/compiler/cli/test/output.fpas) Writes test catalogs and run summaries.
 - [progress.fpas](../../../../src/fpas/compiler/compiler/cli/test/progress.fpas) Displays active workers and reports completed tests.
 - [report.fpas](../../../../src/fpas/compiler/compiler/cli/test/report.fpas) Decodes catalogs and emits case and suite reports.

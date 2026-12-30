@@ -16,14 +16,16 @@ Install CMake 3.20 or later and a C11 toolchain. Use MSVC on Windows.
 Check the [bootstrap prerequisites](docs/pascal/program-structure/build/bootstrap.md) for Linux and WSL.
 On WSL, choose any checkout directory on the distribution's Linux filesystem.
 
-Choose a command and run it from the repository root.
+Run `./bootstrap.sh` on Linux or WSL, or `.\bootstrap.ps1` on Windows, from the checkout root.
+Add `bin/` to your `PATH`. Use the [SDK commands](docs/pascal/program-structure/build/sdk-driver.md) for subsequent edits.
 
-| Platform | Build and test affected code | Build, check and run all tests |
+| Task | Command | Native tools |
 | --- | --- | --- |
-| Linux or WSL | `./build.sh test` | `./build.sh test --all` |
-| Windows PowerShell | `.\build.ps1 test` | `.\build.ps1 test --all` |
+| Update the SDK | `fpas sdk build` | None |
+| Test affected code | `fpas sdk test` | For native checks and tests that call these tools |
+| Check the workspace and run all tests | `fpas sdk test --all` | CMake, CTest and a C11 toolchain |
 
-Omit `test` to update only the SDK. The first test run establishes a baseline with the full suite.
+The first test run establishes a baseline with the full suite.
 The build writes to `.bootstrap/` and publishes the SDK to `bin/`.
 Edit the sources under `src/`. See the [compiler source map](docs/pascal/program-structure/build/compiler-source.md).
 

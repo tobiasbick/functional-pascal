@@ -1,0 +1,89 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/build/sdk-driver.md)
+
+unit Compiler.Cli.Commands.Sdk.Selection;
+
+uses Std.Text.Strings as S;
+
+uses Compiler.Cli.Commands.Sdk.Inventory as Inventory;
+uses Compiler.Cli.Commands.Sdk.Leaf as Leaf;
+uses Compiler.Cli.Commands.Sdk.Storage as Storage;
+uses Compiler.Cli.Commands.Sdk.Suites as Suites;
+uses Compiler.Cli.Commands.Sdk.TestInputs as TestInputs;
+
+// Select tests for the differences between Before and After. None requests a full run.
+// An empty selection means the last successful run covered every input.
+public function Select(
+  Before: dict of string to string;
+  After: dict of string to string
+): result of (option of array of Suites.Suite, string);
+begin
+  var Selected: array of Suites.Suite := [];
+  var Changed: dict of string to array of string := [:];
+  const Commands: string := TestInputs.Commands;
+  for Name: string in Inventory.Changes(Before, After) do
+    if not (Name in Before) or not (Name in After) then
+      return Ok(None);
+    end if;
+
+    if S.StartsWith(Name, '@') then
+      continue;
+    end if;
+    const Logic: string := '@' + Name;
+    if (Logic in Before) and (Logic in After) and (Before[Logic] = After[Logic]) then
+      Selected := Selected + [Suites.Matching(Suites.Conformance, 'Conformance.Cli.Help')];
+    elsif Name = Commands + 'initproject.fpas' then
+      Selected := Selected + [
+        Suites.Matching(Suites.Conformance, 'InitProject'),
+        Suites.Matching(Suites.Conformance, 'StarterProjects'),
+        Suites.Matching(Suites.Native, 'Starters')
+      ];
+    elsif S.StartsWith(Name, Commands + 'browse/') or S.StartsWith(Name, Commands + 'editing/')
+      or S.StartsWith(Name, Commands + 'transform/') or S.StartsWith(Name, Commands + 'lint')
+    then
+      Selected := Selected + [
+        Suites.Matching(Suites.Conformance, 'Conformance.Cli'),
+        Suites.Matching(Suites.Native, 'Native.Toolchain')
+      ];
+    elsif S.StartsWith(Name, 'docs/pascal/') and S.EndsWith(Name, '.md') then
+      Selected := Selected + [
+        Suites.Matching(Suites.Conformance, 'Documentation'),
+        Suites.Matching(Suites.Native, 'OfflineGuides')
+      ];
+    elsif S.StartsWith(Name, 'src/fpas/std/') and S.EndsWith(Name, '.fpas') then
+      const Impact: array of Suites.Suite := try Leaf.Select(Name, After);
+      if Impact.Length() = 0 then
+        return Ok(None);
+      end if;
+
+      Selected := Selected + Impact;
+    elsif S.StartsWith(Name, 'tests/') and S.EndsWith(Name, '.fpas') then
+      const Project: string := try Suites.Owner(Suites.TestUnit(try Storage.Read(Name)));
+      if Project = '' then
+        return Ok(None);
+      end if;
+
+      if not (Project in Changed) then
+        Changed[Project] := ['--affected'];
+      end if;
+
+      Changed[Project] := Changed[Project] + ['--changed', Name];
+    else
+      return Ok(None);
+    end if;
+  end for;
+
+  for Owner: string in Changed do
+    Selected := Selected + [Suites.Suite(Project := Owner, Arguments := Changed[Owner])];
+  end for;
+  var Unique: array of Suites.Suite := [];
+  for Item: Suites.Suite in Selected do
+    if not (Item in Unique) then
+      Unique := Unique + [Item];
+    end if;
+  end for;
+
+  return Ok(Some(Unique));
+end function;
+
+end unit;
+

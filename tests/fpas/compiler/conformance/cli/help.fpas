@@ -56,7 +56,7 @@ begin
   Assert.ContainsText('  --progress MODE            Progress on stderr', Output);
   Harness.ExpectText(
     Output, [
-      'Usage: fpas', 'fpas COMMAND', 'Commands:', 'build', 'check', 'test', 'debug', 'cache',
+      'Usage: fpas', 'fpas COMMAND', 'Commands:', 'build', 'check', 'test', 'debug', 'sdk', 'cache',
       'fpas build hello.fpas ./hello'
     ]
   );
@@ -99,6 +99,8 @@ end procedure;
 procedure NestedHelpUsesTheSameGlobalReference();
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();
+  ExpectCompactHelp(Work.Directory, ['sdk'], ['Usage: fpas sdk', 'build', 'test', 'dist', 'clean']);
+  ExpectCompactHelp(Work.Directory, ['sdk', 'test', '--help'], ['Usage: fpas sdk test', '--all']);
   ExpectCompactHelp(
     Work.Directory,
     ['init', '--help'],

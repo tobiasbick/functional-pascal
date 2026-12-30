@@ -2,7 +2,8 @@
 
 Build a Release distribution on x86-64 Windows or Linux. Use the
 [bootstrap prerequisites](bootstrap.md) for the target. For WSL, build in a
-checkout on the Linux file system.
+checkout on the Linux file system. Run the [bootstrap script](bootstrap.md#verify-a-change) first.
+With `bin/` on your `PATH`, run `fpas sdk dist` from the checkout root. The wrappers below use the saved host.
 
 | Target | Command | Release archive |
 | --- | --- | --- |
@@ -11,7 +12,7 @@ checkout on the Linux file system.
 
 The driver publishes the verified SDK to `bin/`. It shares the native build tree with
 [local builds](bootstrap.md#verify-a-change). Set `CMAKE_BUILD_PARALLEL_LEVEL` to control native build parallelism.
-Use the default build during development. Request `dist` when you need a release archive.
+Use [`fpas sdk build`](sdk-driver.md) during development.
 
 ## Release archives
 
@@ -50,7 +51,8 @@ It reuses the result of a successful comparison only if the inputs and both copi
 A forced bootstrap invalidates that result. A change to a guide can update the package independently.
 If the package and its inputs still match, `dist` leaves the archive unchanged.
 
-1. Select the compatible Release host or bootstrap a new one. Build changed compiler sources with Release optimization and the build cache disabled.
+1. Check the saved Release host. If it is incompatible, run the bootstrap script again.
+   Build changed compiler sources with Release optimization and the build cache disabled.
 2. Copy the candidate and runtime sources into a fresh `self-host/` directory.
 3. Run `fpas runtime build --force` there and compare the archive byte for byte with the candidate's archive.
 4. Use this archive and the candidate compiler to build `src/fpas/compiler/fpas.fpasproj` in Release mode with the build cache disabled. Compare both executables byte for byte.

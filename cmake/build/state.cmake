@@ -1,5 +1,27 @@
 # [Documentation](../../docs/pascal/program-structure/build/build-source.md#build-driver)
 
+# The FPAS file lock uses flock on Linux. CMake file(LOCK) uses a separate
+# fcntl lock there. Keep the same lock for bootstrap, dist and SDK updates.
+macro(fpas_lock_build)
+    set(lock "${repository}/.bootstrap/build.lock")
+    fpas_local("${lock}")
+    if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux")
+        if(NOT "$ENV{FPAS_NATIVE_BUILD_LOCK}" STREQUAL "${lock}")
+            set(command)
+            math(EXPR last "${CMAKE_ARGC} - 1")
+            foreach(index RANGE 1 ${last})
+                list(APPEND command "${CMAKE_ARGV${index}}")
+            endforeach()
+            execute_process(COMMAND flock --close --wait 900 "${lock}" "${CMAKE_COMMAND}" -E env
+                "FPAS_NATIVE_BUILD_LOCK=${lock}" "${CMAKE_COMMAND}" ${command} COMMAND_ERROR_IS_FATAL ANY)
+            return()
+        endif()
+        unset(ENV{FPAS_NATIVE_BUILD_LOCK})
+    else()
+        file(LOCK "${lock}" GUARD PROCESS TIMEOUT 900)
+    endif()
+endmacro()
+
 # Hash paths as well as contents so moves and deletions invalidate the record.
 function(fpas_digest out root)
     set(rows "")

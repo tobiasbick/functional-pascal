@@ -63,12 +63,10 @@ begin
   return None;
 end function;
 
-// Resolve an explicit worker count or choose a bounded automatic count from the platform CPU hint.
-public function Resolve(Choice: string): option of int64;
+// Return the number of logical CPUs available to the process or one if the host gives no count.
+public function AvailableCpus(): int64;
+ensures (Count: int64): Count >= 1;
 begin
-  if Choice <> 'auto' then
-    return Decimal(Choice);
-  end if;
   const Available: option of int64 := if Process.Platform() = 'windows' then
     case Process.Environment('NUMBER_OF_PROCESSORS') of
       when Ok(const Value: string): Decimal(Value);
@@ -77,12 +75,28 @@ begin
   else
     LinuxCpus()
   end if;
+  return case Available of
+    when Some(const Value: int64) if Value > 1: Value;
+    when Some(_), None: 1;
+  end case;
+end function;
+
+// Resolve an explicit worker count or choose a bounded automatic count from the platform CPU hint.
+public function Resolve(Choice: string): option of int64;
+begin
+  if Choice <> 'auto' then
+    return Decimal(Choice);
+  end if;
+
+  const Cpus: int64 := AvailableCpus();
   return Some(
-    case Available of
-      when Some(const Count: int64) if Count > 4: 4;
-      when Some(const Count: int64) if Count > 1: Count - 1;
-      when Some(_), None: 1;
-    end case
+    if Cpus > 4 then
+      4
+    elsif Cpus > 1 then
+      Cpus - 1
+    else
+      1
+    end if
   );
 end function;
 

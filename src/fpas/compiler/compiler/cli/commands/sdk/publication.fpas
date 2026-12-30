@@ -1,0 +1,211 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/build/sdk-driver.md)
+
+unit Compiler.Cli.Commands.Sdk.Publication;
+
+uses Std.Collections.Arrays as Arrays;
+uses Std.Collections.Dictionaries as Dict;
+uses Std.Console as Console;
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.File as File;
+uses Std.Process as Process;
+uses Std.Text.Strings as S;
+
+uses Compiler.Cli.Commands.Sdk.Inputs as Inputs;
+uses Compiler.Cli.Commands.Sdk.Inventory as Inventory;
+uses Compiler.Cli.Commands.Sdk.Layout as Layout;
+uses Compiler.Cli.Commands.Sdk.Storage as Storage;
+uses Compiler.Source.Files.PathIdentity as Paths;
+
+const Work: string := '.bootstrap/install/';
+const Manifest: string := '.bootstrap/sdk-files.txt';
+
+function Check(Path: string): result of (boolean, string);
+begin
+  if (Path = '') or S.StartsWith(
+    Path,
+    '.'
+  ) or ('/.' in Path) or (';' in Path) or S.StartsWith(Path, '/')
+  then
+    return Error('Invalid SDK path: ' + Path);
+  end if;
+
+  return Storage.Local('bin/' + Path);
+end function;
+
+function RecordManifest(Data: string): result of (boolean, string);
+begin
+  discard try Storage.Save(Manifest, Data);
+  return Storage.Save(Manifest + '.sha256', Storage.Digest(Data));
+end function;
+
+// Use the same replacement for installation and recovery. Keep the saved copy until
+// the journal is complete, even when the process stops in the middle of recovery.
+function Change(Name: string; InstallFile: boolean): result of (boolean, string);
+begin
+  const Target: string := 'bin/' + Name;
+  const Source: string := Work + 'new/' + Name;
+  const Updated: result of (boolean, string) := if InstallFile then
+    Storage.AtPath(File.MoveReplacing(Source, Target), Target)
+  else
+    Storage.Remove(Target)
+  end if;
+#if target.os = 'windows'
+  // Windows can rename a running image but cannot replace or delete it.
+  if (Updated is Error(_)) and (Name = Layout.Exe)
+    and (Paths.Key(Process.ExecutablePath()) = Paths.Key(Target))
+  then
+    const Retired: string := Layout.Tree + 'previous-fpas.exe';
+    discard try Storage.Local(Retired);
+    discard try Storage.AtPath(File.MoveReplacing(Target, Retired), Target);
+    if not InstallFile then
+      return Ok(true);
+    end if;
+
+    return Storage.AtPath(File.MoveReplacing(Source, Target), Target);
+  end if;
+#endif
+  return Updated;
+end function;
+
+// Restore an unfinished publication from the journal shared with the bootstrap. Return true after recovery.
+public function Recover(): result of (boolean, string);
+begin
+  discard try Storage.Local(Work + 'pending');
+  if not try Storage.Present(Work + 'pending', Fs.EntryKind.RegularFile) then
+    return Ok(false);
+  end if;
+
+  Console.WriteErrorLn('-- Restore the previous SDK after an interrupted publication');
+  const Pending: string := try Storage.Read(Work + 'pending');
+  const Previous: string := try Storage.Read(Work + 'previous');
+  if Pending <> '' then
+    for Name: string in S.Split(Pending, ';') do
+      discard try Check(Name);
+      discard try Storage.Local(Work + 'old/' + Name);
+      discard try Storage.Local(Work + 'new/' + Name);
+      if try Storage.Present(Work + 'old/' + Name, Fs.EntryKind.RegularFile) then
+        if (try Storage.Key(Work + 'old/' + Name)) <> (try Storage.Key('bin/' + Name)) then
+          discard try Storage.Copy(Work + 'old/' + Name, Work + 'new/' + Name);
+          discard try Storage.Prepare('bin/' + Name);
+          discard try Change(Name, true);
+        end if;
+      elsif not try Storage.Present(Work + 'new/' + Name, Fs.EntryKind.RegularFile) then
+        discard try Change(Name, false);
+      end if;
+    end for;
+  end if;
+
+  discard try RecordManifest(Previous);
+  discard try Storage.Remove(Work + 'pending');
+  return Storage.Clear('.bootstrap/install');
+end function;
+
+function Apply(
+  Changes: array of string;
+  Files: dict of string to string;
+  Next: string
+): result of (boolean, string);
+begin
+  for Name: string in Changes do
+    discard try Change(Name, Name in Files);
+  end for;
+
+  discard try RecordManifest(Next);
+  discard try Storage.Remove(Work + 'pending');
+  return Ok(true);
+end function;
+
+function Install(
+  Build: Inputs.Snapshot;
+  Files: dict of string to string
+): result of (boolean, string);
+begin
+  const Next: string := S.Join(Arrays.Sort(Dict.Keys(Files)), ';');
+  var Previous: string := try Storage.Read(Manifest);
+  if Storage.Digest(Previous) <> (try Storage.Read(Manifest + '.sha256')) then
+    Previous := '';
+  end if;
+  var Candidates: array of string := Dict.Keys(Files);
+  if Previous <> '' then
+    for Old: string in S.Split(Previous, ';') do
+      if not (Old in Files) then
+        Candidates := Candidates + [Old];
+      end if;
+    end for;
+  end if;
+
+  discard try Storage.Clear('.bootstrap/install');
+  var Changes: array of string := [];
+  for Name: string in Candidates do
+    discard try Check(Name);
+    const Target: string := 'bin/' + Name;
+    const Original: string := try Storage.Key(Target);
+    if Name in Files then
+      const Source: string := Files[Name];
+      const Desired: string := if Source in Build.Sources then
+        Build.Sources[Source]
+      else
+        try Storage.Key(Source)
+      end if;
+      if Desired = '' then
+        return Error('Missing SDK input: ' + Files[Name]);
+      end if;
+
+      if Original = Desired then
+        continue;
+      end if;
+
+      discard try Storage.Copy(Files[Name], Work + 'new/' + Name);
+      discard try Storage.Prepare(Target);
+    elsif Original = '' then
+      continue;
+    end if;
+
+    if Original <> '' then
+      discard try Storage.Copy(Target, Work + 'old/' + Name);
+    end if;
+
+    if Name = Layout.Exe then
+      Changes := [Name] + Changes;
+    else
+      Changes := Changes + [Name];
+    end if;
+  end for;
+
+  if (Changes.Length() = 0) and (Next = Previous) then
+    Console.WriteErrorLn('-- SDK is up to date');
+    return Ok(false);
+  end if;
+
+  if (try Inputs.HostKey()) <> Build.HostKey
+    or (Inventory.Digest(try Inputs.Collect(Build.Guides)) <> Inventory.Digest(Build.Sources))
+  then
+    return Error('Build inputs changed during this run. Run fpas sdk build again.');
+  end if;
+
+  discard try Storage.Save(Work + 'previous', Previous);
+  discard try Storage.Save(Work + 'pending', S.Join(Changes, ';'));
+  case Apply(Changes, Files, Next) of
+    when Ok(_):
+      Console.WriteErrorLn($"-- Published {Changes.Length()} SDK files to bin");
+      discard try Storage.Clear('.bootstrap/install');
+      return Ok(true);
+    when Error(const Message: string):
+      discard try Recover();
+      return Error('Cannot update the SDK. Close programs using it and retry. ' + Message);
+  end case;
+end function;
+
+// Publish the prepared Files for Build under the same exclusive lock as the native installer.
+public function Publish(
+  Build: Inputs.Snapshot;
+  Files: dict of string to string
+): result of (result of (boolean, string), Fs.IoError);
+requires (Layout.Exe in Files) and (Layout.Runtime in Files) and (Layout.Library in Files);
+begin
+  using const Lock: File.Lock := try File.LockWithin('.bootstrap/publish.lock', 180000);
+  return Ok(Install(Build, Files));
+end function;
+
+end unit;
+

@@ -30,7 +30,7 @@ Desktop applications load window-system and Vulkan libraries at runtime only whe
 ## Build and verify
 
 Use the [bootstrap prerequisites](bootstrap.md) for your host.
-Build the SDK with `./build.sh` on Linux or `.\build.ps1` on Windows.
+Build CUI and the SDK with `./bootstrap.sh` on Linux or `.\bootstrap.ps1` on Windows.
 For a direct CMake build, run the following commands.
 
 ```sh

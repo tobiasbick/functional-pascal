@@ -6,7 +6,7 @@ Configure CMake in the ignored `.bootstrap/` directory.
 CUI builds without window-system headers or GPU development libraries.
 Desktop applications select Wayland or X11 at runtime through [`Std.Ui.Window`](../../std/ui/window.md).
 See [CUI build](cui-build.md) for the core-only library configuration.
-The Linux bootstrap runtime requires OpenSSL 3 shared libraries.
+The Linux bootstrap requires the `flock` command from util-linux and OpenSSL 3 shared libraries.
 The Linux TLS integration tests also require the OpenSSL command-line tool.
 On Windows, the [TLS provider](../runtime/native-tls.md#windows) uses the system libraries.
 See [native targets](../projects/native-targets.md) for the target configuration and
@@ -14,40 +14,43 @@ porting steps.
 
 ## Verify a change
 
-Use CMake 3.20 or later and a C11 toolchain. Run the wrapper for the current host.
-Use `--help` to list the commands. Both wrappers accept the same arguments and return a nonzero status on failure.
+Use CMake 3.20 or later and a C11 toolchain for the first build.
+Run `.\bootstrap.ps1` on Windows or `./bootstrap.sh` on Linux or WSL.
+The script builds the Release host from source and publishes the SDK to `bin/`.
 
-| Task | Windows PowerShell | Linux or WSL |
-| --- | --- | --- |
-| Update the local SDK | `.\build.ps1` | `./build.sh` |
-| Check and test affected code | `.\build.ps1 test` | `./build.sh test` |
-| Check the workspace and run all tests | `.\build.ps1 test --all` | `./build.sh test --all` |
-| Verify and package a [release](distribution.md) | `.\build.ps1 dist` | `./build.sh dist` |
-| Rebuild the compiler from C | `.\build.ps1 bootstrap` | `./build.sh bootstrap` |
-| Remove generated toolchain files | `.\build.ps1 clean` | `./build.sh clean` |
+Add `bin/` to your `PATH`. Run the [SDK commands](sdk-driver.md) from the checkout root.
+Use `fpas sdk --help` to list the commands.
+The wrappers select the saved Release host even if you remove `bin/` from `PATH`.
 
-The [driver](build-source.md#build-driver) uses `.bootstrap/build/windows/` or `.bootstrap/build/linux/`.
-It keeps a Release host and its runtime separate from the SDK in `bin/`.
-The first build creates the host from source. Later builds use it to compile edited compiler sources with a persistent development cache.
-The driver checks the resulting executable before publication. A compilation failure stops the build.
-Use `bootstrap` to force the complete chain. The default command skips workspace checks, tests and packaging.
+| Task | FPAS CLI | Windows PowerShell | Linux or WSL |
+| --- | --- | --- | --- |
+| Update the local SDK | `fpas sdk build` | `.\build.ps1` | `./build.sh` |
+| Check and test affected code | `fpas sdk test` | `.\build.ps1 test` | `./build.sh test` |
+| Check the workspace and run all tests | `fpas sdk test --all` | `.\build.ps1 test --all` | `./build.sh test --all` |
+| Verify and package a [release](distribution.md) | `fpas sdk dist` | `.\build.ps1 dist` | `./build.sh dist` |
+| Remove development outputs and caches | `fpas sdk clean` | `.\build.ps1 clean` | `./build.sh clean` |
 
-`test` compares the current inputs with the last successful test run. A build alone never marks an edit as tested.
+The [driver](build-source.md#build-driver) keeps the Release host and runtime in `.bootstrap/build/windows/host/` or `.bootstrap/build/linux/host/`.
+An ordinary compiler edit needs only this host and the checkout sources.
+If the host is missing or incompatible, run the bootstrap script again.
+The CLI never starts a bootstrap automatically.
+
+`fpas sdk test` compares the inputs with the last successful test run.
+A build alone never marks an edit as tested.
 The first run, an unknown change or a change to the input inventory requires the full suite.
-The driver reports the selected work. It skips tests when no input changed.
-Use `test --all` to run the full suite even when all inputs match.
+Use `fpas sdk test --all` to run the full suite even when all inputs match.
 
 The full suite builds the native fixtures. CTest checks metadata, division, runtime reachability,
 [release packaging and mismatch handling](distribution.md#verification), and a bootstrap program.
 FPAS then checks [fpas.workspace](../../../../fpas.workspace) and runs the workspace tests.
 The native and CLI cases use the installed compiler in `bin/`.
 
-`clean` removes the current target's build tree, published SDK files and generated release package.
-It leaves other files in `bin/` and `build/` in place.
+`fpas sdk clean` keeps the stable host, the installed SDK, native test tools and release packages.
 
 ## Build and test commands
 
 Use these commands for a direct CMake build with its own build tree.
+A direct CMake build does not prepare the host for `fpas sdk`.
 
 ```sh
 cmake -S . -B .bootstrap -DCMAKE_BUILD_TYPE=Release
@@ -105,8 +108,9 @@ the newest build artifact in the standard build directories.
 
 ## Verification entry points
 
+- [Linux and WSL bootstrap](../../../../bootstrap.sh) and [Windows bootstrap](../../../../bootstrap.ps1)
 - [Linux and WSL wrapper](../../../../build.sh)
 - [Windows wrapper](../../../../build.ps1)
-- [Bootstrap configuration, build, and C tests](../../../../cmake/build.cmake)
+- [Bootstrap configuration and release build](../../../../cmake/build.cmake)
 - [Smoke test driver](../../../../tests/bootstrap/smoke.cmake) and [bootstrap input program](../../../../tests/bootstrap/smoke.fpas)
 - [Duplicate import test](../../../../tests/bootstrap/duplicate_import.fpas) checks that a second alias cannot import the same unit twice.

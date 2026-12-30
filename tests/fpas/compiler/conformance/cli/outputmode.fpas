@@ -158,7 +158,7 @@ end procedure;
 procedure ReportsParentErrorsAndDiscoveryAsJson();
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();
-  for Parent: string in ['cache', 'query', 'runtime', 'new', 'refactor', 'init'] do
+  for Parent: string in ['cache', 'query', 'runtime', 'sdk', 'new', 'refactor', 'init'] do
     ExpectReport(Harness.Compiler(Work.Directory, ['--json', Parent], 2), ['FP0001']);
   end for;
 

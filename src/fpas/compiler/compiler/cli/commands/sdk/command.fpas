@@ -1,0 +1,141 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/build/sdk-driver.md)
+
+unit Compiler.Cli.Commands.Sdk.Command;
+
+uses Std.Console as Console;
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.File as File;
+uses Std.Process as Process;
+uses Std.Process.CommandLine as Cli;
+
+uses Compiler.Cli.Commands.Sdk.Assets as Assets;
+uses Compiler.Cli.Commands.Sdk.Compiler as Compiler;
+uses Compiler.Cli.Commands.Sdk.Inputs as Inputs;
+uses Compiler.Cli.Commands.Sdk.Layout as Layout;
+uses Compiler.Cli.Commands.Sdk.Processes as Steps;
+uses Compiler.Cli.Commands.Sdk.Publication as Publication;
+uses Compiler.Cli.Commands.Sdk.Storage as Storage;
+uses Compiler.Cli.Commands.Sdk.Tests as Tests;
+uses Compiler.Cli.Shared.Diagnostics as Diagnostics;
+uses Compiler.Source.Files.Fingerprints as Prints;
+
+function Clean(): result of (boolean, string);
+begin
+  for Folder: string in ['dev-compiler', 'dev-cache', 'dev-assets', 'dev-tests'] do
+    discard try Storage.Clear(Layout.Tree + Folder);
+  end for;
+
+  discard try Storage.Remove(Layout.State + '.stat-cache');
+  Console.WriteErrorLn('-- Removed development outputs and caches');
+  return Ok(true);
+end function;
+
+function Development(Action: string; AllTests: boolean): result of (boolean, string);
+begin
+  const Key: string := try Inputs.HostKey();
+  if Action = 'clean' then
+    // Recovery can retire this running executable until the next process starts.
+    discard try Storage.Remove(Layout.Tree + 'previous-fpas.exe');
+  end if;
+
+  discard try Publication.Recover();
+  if Action = 'clean' then
+    return Clean();
+  end if;
+  const Snapshot: Inputs.Snapshot := try Inputs.Inspect(Key);
+  const Testing: boolean := Action = 'test';
+  const Work: Tests.Request := if Testing then
+    try Tests.Choose(Snapshot, AllTests)
+  else
+    Tests.Request()
+  end if;
+  const Folder: string := try Compiler.Prepare(Snapshot, Testing and (Work.Plan = None));
+  const Files: dict of string to string := try Assets.Prepare(Snapshot, Folder);
+  discard try Storage.Local('.bootstrap/publish.lock');
+  discard try (try Storage.AtPath(Publication.Publish(Snapshot, Files), '.bootstrap/publish.lock'));
+  if Testing then
+    return Tests.Run(Snapshot, Work);
+  end if;
+
+  return Ok(true);
+end function;
+
+function Locked(
+  Action: string;
+  AllTests: boolean
+): result of (result of (boolean, string), Fs.IoError);
+begin
+  using const Lock: File.Lock := try File.LockWithin('.bootstrap/build.lock', 900000);
+  if Action <> 'clean' then
+    Prints.LoadStatCache(Layout.State);
+  end if;
+  const Outcome: result of (boolean, string) := Development(Action, AllTests);
+  if Action <> 'clean' then
+    Prints.SaveStatCache(Layout.State);
+  end if;
+
+  return Ok(Outcome);
+end function;
+
+function Build(Action: string; AllTests: boolean): result of (boolean, string);
+begin
+  if not (try Storage.Present('fpas.workspace', Fs.EntryKind.RegularFile))
+    or not (try Storage.Present(Layout.Project, Fs.EntryKind.RegularFile))
+  then
+    return Error('Run fpas sdk from the root of the FPAS compiler checkout.');
+  end if;
+
+  discard try Storage.Local(Layout.State + 'managed');
+  discard try Storage.Local(Layout.Host + 'ready');
+  if ((try Storage.Read(Layout.State + 'managed')) <> Process.Platform() + '-x86_64')
+    or ((try Storage.Read(Layout.Host + 'ready')) = '')
+  then
+    return Error(Layout.Setup);
+  end if;
+
+  discard try Storage.Local('.bootstrap/build.lock');
+  if Action = 'dist' then
+    discard try Inputs.HostKey();
+    return Steps.Run(
+      'Verify and package Release SDK',
+      'cmake',
+      ['-P', 'cmake/build.cmake', '--', 'dist']
+    );
+  end if;
+
+  return try Storage.AtPath(Locked(Action, AllTests), '.bootstrap/build.lock');
+end function;
+
+// Dispatch the SDK action selected by Call. JsonMode requests a machine-readable result on stdout.
+public procedure Execute(Call: Cli.Invocation; JsonMode: boolean);
+requires Call.CommandName in ['build', 'test', 'dist', 'clean'];
+begin
+  Diagnostics.SelectedCommand := 'sdk';
+  const Action: string := Call.CommandName;
+  const Outcome: result of (boolean, string) := Build(Action, Call.IsSupplied('--all'));
+  case Outcome of
+    when Ok(_):
+      if JsonMode then
+        Console.WriteLn(
+          Diagnostics.Header('ok') + ',"action":' + Diagnostics.JsonString(Action) + '}'
+        );
+      end if;
+    when Error(const Message: string):
+      if JsonMode then
+        Console.WriteLn(
+          Diagnostics.Header(
+            'error'
+          ) + ',"action":' + Diagnostics.JsonString(
+            Action
+          ) + ',"message":' + Diagnostics.JsonString(Message) + '}'
+        );
+      else
+        Console.WriteErrorLn(Message);
+      end if;
+
+      Process.SetExitCode(1);
+  end case;
+end procedure;
+
+end unit;
+

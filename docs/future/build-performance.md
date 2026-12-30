@@ -110,7 +110,7 @@ The full runs, cache preparation and help checks after each build contribute no 
   Check [the data example](../../examples/std/astronomy/check_data.fpas) and all six [astronomy data tests](../../tests/fpas/std/astronomy/data.fpas) together.
 - **Shared library unit.** In [`MagnitudeSquared`](../../src/fpas/std/math/complex.fpas), bind `Z.Real * Z.Real` to a local constant before the addition.
   [`Std.Math.Transforms`](../../src/fpas/std/math/transforms.fpas) also imports this unit.
-  The [selection rules for library units](../../cmake/build/leaf.cmake) require a full test run for this edit.
+  The [selection rules for library units](../../src/fpas/compiler/compiler/cli/commands/sdk/leaf.fpas) require a full test run for this edit.
 - **Fixed subset.** Make the same `MagnitudeSquared` edit and run the SDK update without arguments.
   Check [coordinates](../../examples/std/math/complex/coordinates.fpas) and [Mandelbrot](../../examples/std/math/complex/mandelbrot.fpas).
   Run the five [bootstrap tests](../../tests/bootstrap/complex.fpas) and seven [standard library tests](../../tests/fpas/std/math/complex.fpas).
@@ -158,7 +158,7 @@ Both revisions reused the standard library index for every library edit in the t
 - Separate source discovery, hashing, compiler startup, unit reads and SDK publication. Keep the executable identity exact for build receipts.
 - Measure library checking, native code generation and archive assembly separately. Compare the total cost with compiling changed units on demand.
 - Compare cached and clean diagnostics after an exported signature change, a deleted unit or an incompatible archive format.
-- Extend [test selection](../../cmake/build/selection.cmake) only when the dependency data identifies all affected suites.
+- Extend [test selection](../../src/fpas/compiler/compiler/cli/commands/sdk/selection.fpas) only when the dependency data identifies all affected suites.
   Compare each selection with `test --all` after introducing a known failure. Use the full suite for unknown changes.
 - The [build configuration](../../CMakeLists.txt) still uses [bootstrap.fpas](../../src/fpas/compiler/bootstrap.fpas) for Stage 1.
   Follow the [bootstrap performance plan](bootstrap-performance.md) to compare this program with a direct build of the full CLI.

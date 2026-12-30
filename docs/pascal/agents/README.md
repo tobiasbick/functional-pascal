@@ -23,7 +23,8 @@ Search with `fpas doc --search Button --scope Std.Ui.Gui` or `fpas doc --search 
 See `fpas doc Std.Execution.Atomics` for shared cells and `fpas doc fpasm` for typed kernels and CPU variants.
 
 <!-- repository-only -->
-In a checkout, the build publishes the SDK to `bin/`. Add that directory to your `PATH`.
+In a checkout, [bootstrap the SDK](../program-structure/build/bootstrap.md#verify-a-change) and add `bin/` to your `PATH`.
+Run `fpas sdk build` from the checkout root to update the compiler.
 The [handbook](../README.md) describes language behavior. The [grammar](../../specs/grammar.ebnf) defines the syntax.
 <!-- /repository-only -->
 

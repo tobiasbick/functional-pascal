@@ -1,0 +1,96 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/build/sdk-driver.md)
+
+unit Compiler.Cli.Commands.Sdk.Compiler;
+
+uses Std.Text.Strings as S;
+
+uses Compiler.Cli.Commands.Sdk.Inputs as Inputs;
+uses Compiler.Cli.Commands.Sdk.Inventory as Inventory;
+uses Compiler.Cli.Commands.Sdk.Layout as Layout;
+uses Compiler.Cli.Commands.Sdk.Processes as Steps;
+uses Compiler.Cli.Commands.Sdk.Storage as Storage;
+
+function Runtime(Build: Inputs.Snapshot): result of (boolean, string);
+begin
+  if Build.Producer = (try Storage.Read(Layout.Host + 'producer')) then
+    return Storage.Copy(Layout.Host + Layout.Runtime, Layout.Dev + Layout.Runtime);
+  end if;
+
+  for Name: string in Build.Sources do
+    if S.StartsWith(Name, 'src/fpas/runtime/') then
+      discard try Storage.Copy(Name, Layout.Dev + S.Slice(Name, 9, Name.Length() - 9));
+    end if;
+  end for;
+
+  return Steps.Run(
+    'Build runtime',
+    Layout.Dev + Layout.Exe,
+    Layout.Options + ['runtime', 'build', '--force']
+  );
+end function;
+
+// Return a validated compiler and runtime for Build. Optimize the compiler for FullTests
+// and for changes that require a new runtime or standard library archive.
+public function Prepare(Build: Inputs.Snapshot; FullTests: boolean): result of (string, string);
+requires Build.HostKey <> '';
+begin
+  if Build.ProgramKey = '' then
+    return Ok(Layout.Host);
+  end if;
+
+  // Full tests compare the published executable with a fresh Release build.
+  const Optimize: boolean := FullTests or not Build.ReuseIndex;
+  const Stamp: string := Layout.Dev + 'program';
+  const Prior: string := try Storage.Read(Stamp);
+  const Key: string := Build.ProgramKey + if Optimize then
+    ':release:'
+  else
+    ':dev:'
+  end if;
+  if S.StartsWith(Prior, Build.ProgramKey + ':') then
+    const Actual: string := try Inventory.Receipt(Layout.Dev, Layout.Binaries);
+    if (Actual <> '') and ((Prior = Key + Actual) or (Prior = Build.ProgramKey + ':release:' +
+      Actual))
+    then
+      return Ok(Layout.Dev);
+    end if;
+  end if;
+
+  // Delete only the private candidate. The compiler cache and last installed SDK stay intact.
+  discard try Storage.Clear(Layout.Tree + 'dev-compiler');
+  const Output: string := Layout.Dev + Layout.Exe;
+  discard try Storage.Prepare(Output);
+  discard try Storage.Local(Layout.Tree + 'dev-cache/.check');
+  const Options: array of string := if Optimize then
+    ['build', '--release']
+  else
+    ['build']
+  end if;
+  const Label: string := if Optimize then
+    'Compile optimized compiler'
+  else
+    'Compile development compiler'
+  end if;
+  discard try Steps.Run(
+    Label, Layout.Host + Layout.Exe, Layout.Options + Options +
+      ['--cache-dir', Layout.Tree + 'dev-cache', Layout.Project, Output]
+  );
+  const Binary: string := try Storage.Key(Output);
+  if Binary = '' then
+    return Error('Missing compiler output: ' + Output);
+  end if;
+  const Identity: string := Binary + Build.Producer;
+  discard try Storage.Save(Output + '.units', Identity + Storage.Digest(Identity));
+  discard try Runtime(Build);
+  discard try Steps.Run('Validate development compiler', Output, ['--version']);
+  const Receipt: string := try Inventory.Receipt(Layout.Dev, Layout.Binaries);
+  if Receipt = '' then
+    return Error('Incomplete development compiler or runtime.');
+  end if;
+
+  discard try Storage.Save(Stamp, Key + Receipt);
+  return Ok(Layout.Dev);
+end function;
+
+end unit;
+

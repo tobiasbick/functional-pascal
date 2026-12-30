@@ -1,0 +1,157 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/build/sdk-driver.md)
+
+unit Compiler.Cli.Commands.Sdk.Assets;
+
+uses Std.Text.Strings as S;
+
+uses Compiler.Cli.Commands.Sdk.Inputs as Inputs;
+uses Compiler.Cli.Commands.Sdk.Inventory as Inventory;
+uses Compiler.Cli.Commands.Sdk.Layout as Layout;
+uses Compiler.Cli.Commands.Sdk.Processes as Steps;
+uses Compiler.Cli.Commands.Sdk.Storage as Storage;
+
+function Reusable(Build: Inputs.Snapshot; Names: array of string): result of (boolean, string);
+begin
+  for Name: string in Names do
+    if not (Name in Build.Assets) or (Build.Assets[Name] <> (try Storage.Key(
+      Layout.Sdk + Name
+    )))
+    then
+      return Ok(false);
+    end if;
+  end for;
+
+  return Ok(true);
+end function;
+
+function Generate(
+  Build: Inputs.Snapshot;
+  Compiler: string;
+  Docs: boolean;
+  Names: array of string
+): result of (string, string);
+begin
+  var Sources: dict of string to string := [:];
+  for Path: string in Build.Sources do
+    if (Docs and (S.StartsWith(Path, 'docs/') or S.StartsWith(Path, 'tools/sdk-docs/')))
+      or S.StartsWith(Path, 'src/fpas/std/')
+    then
+      Sources[Path] := Build.Sources[Path];
+    end if;
+  end for;
+  const Key: string := Storage.Digest(
+    Build.Producer + Inventory.Digest(Sources) + S.Join(Names, ';')
+  );
+  const Stamp: string := Layout.Assets + if Docs then
+    'guides'
+  else
+    'standard'
+  end if;
+  const Previous: string := try Storage.Read(Stamp);
+  if S.StartsWith(Previous, Key + ':') then
+    const Current: string := try Inventory.Receipt(Layout.Assets, Names);
+    if (Current <> '') and (Previous = Key + ':' + Current) then
+      return Ok(Layout.Assets);
+    end if;
+  end if;
+
+  discard try Storage.Prepare(Layout.Assets + Names[0]);
+  if Docs then
+    const Generator: string := Layout.Assets + 'generate-' + Layout.Exe;
+    discard try Storage.Local(Generator);
+    discard try Storage.Local(Layout.Tree + 'dev-cache/.check');
+    discard try Steps.Run(
+      'Compile guide generator', Compiler + Layout.Exe, Layout.Options +
+        [
+        'build',
+        '--cache-dir',
+        Layout.Tree + 'dev-cache',
+        'tools/sdk-docs/generate.fpasproj',
+        Generator
+      ]
+    );
+    discard try Steps.Run(
+      'Generate offline guides',
+      Generator,
+      ['.', Layout.Assets + 'docs'] + Build.Guides
+    );
+  else
+    discard try Steps.Run(
+      'Build standard library', Compiler + Layout.Exe, Layout.Options +
+        ['runtime', 'std-lib', Layout.Assets + Layout.Library]
+    );
+  end if;
+  const Receipt: string := try Inventory.Receipt(Layout.Assets, Names);
+  if Receipt = '' then
+    return Error('Missing generated SDK assets.');
+  end if;
+
+  discard try Storage.Save(Stamp, Key + ':' + Receipt);
+  return Ok(Layout.Assets);
+end function;
+
+// Map each SDK path to a validated input, generated asset or binary from Compiler for Build.
+public function Prepare(
+  Build: Inputs.Snapshot;
+  Compiler: string
+): result of (dict of string to string, string);
+requires Compiler <> '';
+begin
+  var Files: dict of string to string := [
+    'LICENSE.md': 'LICENSE.md',
+    'web/cui-wasm32.wasm': 'third-party/cui/web/cui-wasm32.wasm'
+  ];
+  for Path: string in Layout.Binaries do
+    Files[Path] := Compiler + Path;
+  end for;
+
+  for Name: string in Build.Sources do
+    if S.StartsWith(Name, 'src/fpas/std/') or S.StartsWith(Name, 'src/fpas/runtime/') then
+      Files[S.Slice(Name, 9, Name.Length() - 9)] := Name;
+    elsif S.StartsWith(
+      Name,
+      'src/web/'
+    ) and (S.EndsWith(Name, '.mjs') or S.EndsWith(Name, '.html'))
+    then
+      Files[S.Slice(Name, 4, Name.Length() - 4)] := Name;
+    end if;
+  end for;
+
+  var Guides: array of string := [];
+  for Asset: string in Build.Assets do
+    if S.StartsWith(Asset, 'docs/') then
+      Guides := Guides + [Asset];
+    elsif Asset <> Layout.Library then
+      if not try Reusable(Build, [Asset]) then
+        return Error(
+          'Missing or damaged SDK asset ' + Asset + '. Run ' + Layout.Bootstrap + ' first.'
+        );
+      end if;
+
+      Files[Asset] := Layout.Sdk + Asset;
+    end if;
+  end for;
+
+  if (Guides.Length() = 0) or not (Layout.Cui in Files) then
+    return Error(Layout.Setup);
+  end if;
+  var GuideRoot: string := Layout.Sdk;
+  if Build.GuidesChanged or not (try Reusable(Build, Guides)) then
+    GuideRoot := try Generate(Build, Compiler, true, Guides);
+  end if;
+
+  for Guide: string in Guides do
+    Files[Guide] := GuideRoot + Guide;
+  end for;
+
+  var StandardRoot: string := Layout.Sdk;
+  if not Build.ReuseIndex or not (try Reusable(Build, [Layout.Library])) then
+    StandardRoot := try Generate(Build, Compiler, false, [Layout.Library]);
+  end if;
+
+  Files[Layout.Library] := StandardRoot + Layout.Library;
+  return Ok(Files);
+end function;
+
+end unit;
+

@@ -1,0 +1,91 @@
+// [Documentation](../../../../../docs/pascal/program-structure/build/compiler-tests.md#conformance-units)
+
+unit Tests.Fpas.Compiler.Conformance.Analysis.LineIndex;
+
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Test.Property as Property;
+uses Std.Text.Strings as Strings;
+
+uses Compiler.Source.Diagnostics as Diagnostics;
+uses Compiler.Source.Scanner.LineIndex as Lines;
+uses Compiler.Source.Text as SourceText;
+
+@Test.Fact
+procedure IndexMatchesScalarLocationsAtVectorBoundaries();
+begin
+  Lines.Reset();
+  for Width: int64 := 0 to 65 do
+    const Prefix: string := 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcd';
+    const Source: array of uint8 := (Strings.Slice(
+      Prefix,
+      0,
+      Width
+    ) + #13#10#10#13'é'#13#10).ToUtf8Bytes();
+    for Offset: int64 := 0 to Source.Length() do
+      Assert.Equal(
+        Diagnostics.Locate('edge.fpas', Source, Offset),
+        Lines.PositionAt('edge.fpas', Source, Offset)
+      );
+    end for;
+  end for;
+end procedure;
+
+@Test.Fact
+procedure ExcerptsRecognizeCrLfEmptyLinesAndUnterminatedText();
+begin
+  const Data: array of uint8 := ('a'#13#10#10#13'é'#13#10).ToUtf8Bytes();
+  Assert.Equal(1, SourceText.LinePast(Data, 0));
+  Assert.Equal(3, SourceText.AfterLine(Data, 1));
+  Assert.Equal('a', SourceText.LineByNumber(Data, 1).Unwrap());
+  Assert.Equal('', SourceText.LineByNumber(Data, 2).Unwrap());
+  Assert.Equal('', SourceText.LineByNumber(Data, 3).Unwrap());
+  Assert.Equal('é', SourceText.LineByNumber(Data, 4).Unwrap());
+  Assert.Equal('', SourceText.LineByNumber(Data, 5).Unwrap());
+  Assert.IsTrue(SourceText.LineByNumber(Data, 6) = None);
+  Assert.Equal(Data.Length(), SourceText.AfterLine(Data, Data.Length()));
+  Assert.IsTrue(SourceText.LineByNumber([65], 2) = None);
+  Assert.IsTrue(SourceText.LineByNumber([], 2) = None);
+end procedure;
+
+// An empty token lets the shrinker drop text on either side of the failing position.
+function LineToken(var Src: Property.Source): result of (string, Property.ChoiceError);
+begin
+  const Tokens: array of string := ['', #10, #13, #13#10, 'a', 'é', '😀', '0123456789abcdef'];
+  return Ok(Tokens[try Property.NextChoiceIndex(var Src, Tokens.Length())]);
+end function;
+
+function CheckLineIndex(var Src: Property.Source): Property.Verdict;
+begin
+  var Data: array of uint8 := [];
+  case Property.NextArray(var Src, 0, 40, LineToken) of
+    when Ok(const Pieces: array of string):
+      Data := Strings.Join(Pieces, '').ToUtf8Bytes();
+    when Error(_):
+      return Property.Verdict.Fail('input', 'Could not generate source text');
+  end case;
+
+  Lines.Reset();
+  for Offset: int64 := Data.Length() + 1 downto 0 do
+    const Expected: Diagnostics.Location := Diagnostics.Locate('generated.fpas', Data, Offset);
+    const Actual: Diagnostics.Location := Lines.PositionAt('generated.fpas', Data, Offset);
+    if Expected <> Actual then
+      return Property.Verdict.Fail(
+        'byte-position',
+        $"Offset {Offset} of {Data.Length()} bytes, expected {Expected.Line}:{Expected.Column}, got {Actual.Line}:{Actual.Column}"
+      );
+    end if;
+  end for;
+
+  return Property.Verdict.Pass;
+end function;
+
+@Test.Fact
+procedure LineIndexMatchesScalarLocationsForGeneratedSources();
+begin
+  const Settings: Property.Config := Property.Config(RootSeed := 271828, Cases := 64);
+  Property.AssertPassed(Property.Run('line-index', Settings, CheckLineIndex));
+end procedure;
+
+end unit;
+

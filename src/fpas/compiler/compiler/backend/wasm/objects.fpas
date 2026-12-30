@@ -76,6 +76,43 @@ begin
   Buffer.Byte(Out, $0B);
 end procedure;
 
+// Emit a zeroed wasm32 array for SSA value Count in Graph. Leave the address in M.Temp.
+// ByteArray permits extra capacity for reusable byte arrays on the web target.
+public procedure AllocateArray(
+  Out: Mem.Address;
+  Graph: Ssa.Graph;
+  Count: int64;
+  ByteArray: boolean
+);
+begin
+  M.Get(Out, Graph, Count, true);
+  M.I64(Out, 33554421);
+  Buffer.Byte(Out, $56);
+  M.Guard(Out, 'array too large');
+  Read(Out, Graph, Count);
+  M.I32(Out, 3);
+  Buffer.Byte(Out, $74);
+  M.I32(Out, 80);
+  Buffer.Byte(Out, $6A);
+  M.Emit(Out, $22, M.Temp + 1);
+  if M.Web and ByteArray then
+    ByteCapacity(Out);
+  end if;
+
+  M.Emit(Out, $10, M.Allocate);
+  M.Emit(Out, $22, M.Temp);
+  M.I32(Out, 0);
+  M.Emit(Out, $20, M.Temp + 1);
+  M.Emit(Out, $FC, 11);
+  Buffer.Byte(Out, 0);
+  M.Emit(Out, $20, M.Temp);
+  M.Emit(Out, $20, M.Temp + 1);
+  M.Access(Out, $36, 8);
+  M.Emit(Out, $20, M.Temp);
+  M.Get(Out, Graph, Count, true);
+  M.Access(Out, $37, 16);
+end procedure;
+
 procedure NewObject(
   Out: Mem.Address;
   Graph: Ssa.Graph;
@@ -258,32 +295,12 @@ begin
     when Op.MakeAggregate, Op.MakeClosure, Op.MakeVariant, Op.MakeOwnedObject:
       NewObject(Out, Graph, Step, Functions);
     when Op.AllocArray:
-      M.Get(Out, Graph, Step.Inputs[0], true);
-      M.I64(Out, 33554421);
-      Buffer.Byte(Out, $56);
-      M.Guard(Out, 'array too large');
-      Read(Out, Graph, Step.Inputs[0]);
-      M.I32(Out, 3);
-      Buffer.Byte(Out, $74);
-      M.I32(Out, 80);
-      Buffer.Byte(Out, $6A);
-      M.Emit(Out, $22, M.Temp + 1);
-      if M.Web and M.BytesType(M.Image, Graph.ValueTypes[Step.Destination]) then
-        ByteCapacity(Out);
-      end if;
-
-      M.Emit(Out, $10, M.Allocate);
-      M.Emit(Out, $22, M.Temp);
-      M.I32(Out, 0);
-      M.Emit(Out, $20, M.Temp + 1);
-      M.Emit(Out, $FC, 11);
-      Buffer.Byte(Out, 0);
-      M.Emit(Out, $20, M.Temp);
-      M.Emit(Out, $20, M.Temp + 1);
-      M.Access(Out, $36, 8);
-      M.Emit(Out, $20, M.Temp);
-      M.Get(Out, Graph, Step.Inputs[0], true);
-      M.Access(Out, $37, 16);
+      AllocateArray(
+        Out,
+        Graph,
+        Step.Inputs[0],
+        M.BytesType(M.Image, Graph.ValueTypes[Step.Destination])
+      );
       M.Emit(Out, $20, M.Temp);
       Buffer.Byte(Out, $AD);
     when Op.InitElement:

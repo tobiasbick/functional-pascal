@@ -383,7 +383,7 @@ begin
     if Node.Tag = Nodes.Kind.Access then
       Add(Codes.UnusedResult, var Found, Values.CheckIgnored(State, UnitData, Node));
     elsif Node.Tag = Nodes.Kind.Assign then
-      Add(Codes.Compile, var Found, Literals.CheckBits(State.TypeTable, UnitData, Node));
+      Add(Codes.Compile, var Found, Literals.CheckBits(State, UnitData, Node));
     end if;
   end if;
 

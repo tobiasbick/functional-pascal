@@ -17,6 +17,8 @@ uses Compiler.Cli.Commands.Sdk.Publication as Publication;
 uses Compiler.Cli.Commands.Sdk.Storage as Storage;
 uses Compiler.Cli.Commands.Sdk.Tests as Tests;
 uses Compiler.Cli.Shared.Diagnostics as Diagnostics;
+uses Compiler.Output.Snapshot as Seed;
+uses Compiler.Source.Diagnostics as SourceDiagnostics;
 uses Compiler.Source.Files.Fingerprints as Prints;
 
 function Clean(): result of (boolean, string);
@@ -77,12 +79,22 @@ begin
   return Ok(Outcome);
 end function;
 
-function Build(Action: string; AllTests: boolean): result of (boolean, string);
+function Build(Call: Cli.Invocation): result of (boolean, string);
 begin
+  const Action: string := Call.CommandName;
   if not (try Storage.Present('fpas.workspace', Fs.EntryKind.RegularFile))
     or not (try Storage.Present(Layout.Project, Fs.EntryKind.RegularFile))
   then
     return Error('Run fpas sdk from the root of the FPAS compiler checkout.');
+  end if;
+
+  if Action = 'snapshot' then
+    const Directory: string := Call.Arguments[0];
+    if (Directory = '') or (try Storage.Present(Directory, Fs.EntryKind.Directory)) then
+      return Error('Choose a new directory for the C11 snapshot.');
+    end if;
+
+    return Seed.Generate(Layout.Project, Directory);
   end if;
 
   discard try Storage.Local(Layout.State + 'managed');
@@ -103,16 +115,21 @@ begin
     );
   end if;
 
-  return try Storage.AtPath(Locked(Action, AllTests), '.bootstrap/build.lock');
+  return try Storage.AtPath(Locked(Action, Call.IsSupplied('--all')), '.bootstrap/build.lock');
 end function;
 
 // Dispatch the SDK action selected by Call. JsonMode requests a machine-readable result on stdout.
 public procedure Execute(Call: Cli.Invocation; JsonMode: boolean);
-requires Call.CommandName in ['build', 'test', 'dist', 'clean'];
+requires Call.CommandName in ['build', 'test', 'dist', 'clean', 'snapshot'];
 begin
   Diagnostics.SelectedCommand := 'sdk';
   const Action: string := Call.CommandName;
-  const Outcome: result of (boolean, string) := Build(Action, Call.IsSupplied('--all'));
+  if JsonMode then
+    SourceDiagnostics.OnError := Diagnostics.ReportFailure;
+  else
+    SourceDiagnostics.OnError := Diagnostics.ReportTextFailure;
+  end if;
+  const Outcome: result of (boolean, string) := Build(Call);
   case Outcome of
     when Ok(_):
       if JsonMode then

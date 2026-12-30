@@ -20,7 +20,7 @@ begin
   const Settings: Child.StartOptions := Child.StartOptions(
     UnsetEnvironment := ['FPAS_STD_ROOT', 'FPAS_RUNTIME_ROOT', 'FPAS_CACHE_DIR', 'FPAS_OUTPUT'],
     Environment := [
-      'FPAS_TEST_BOOTSTRAP': Native + '/fpas-bootstrap' + if Layout.Exe = 'fpas' then
+      'FPAS_TEST_BOOTSTRAP': Native + '/stage1' + if Layout.Exe = 'fpas' then
         ''
       else
         '.exe'

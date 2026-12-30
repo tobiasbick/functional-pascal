@@ -31,7 +31,7 @@ end procedure;
   'const Items: List.Buffer of int64 := List.Empty();'#10
   'for Item: string in Items do null; end for;',
   'The loop variable has a different type',
-  'Iteration item type mismatch'
+  'FP3100: The loop variable has a different type'
 )
 @Test.InlineData(
   'uses Std.Collections.Iterators as Iterators;'#10,

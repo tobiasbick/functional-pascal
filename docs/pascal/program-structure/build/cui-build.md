@@ -11,7 +11,7 @@ Each window draws with FPAS Vulkan or the CUI software rasterizer. See [window r
 
 At build time, [cmake/cui.cmake](../../../../cmake/cui.cmake) runs [cmake/cui-core.cmake](../../../../cmake/cui-core.cmake).
 The script reads the unchanged [upstream amalgamation](../../../../third-party/cui/upstream/cui.c) and writes `cui_core.c` into the build directory without `cui_render_gl.c`.
-CMake compiles [src/bootstrap/gui/library.c](../../../../src/bootstrap/gui/library.c), which includes `cui_core.c` and [src/bootstrap/gui/inspection.c](../../../../src/bootstrap/gui/inspection.c).
+CMake compiles [src/cui/library.c](../../../../src/cui/library.c), which includes `cui_core.c` and [src/cui/inspection.c](../../../../src/cui/inspection.c).
 
 The build defines `CUI_NO_APP`, `CUI_SHARED`, `CUI_BUILDING`, and `CUI_TEXT_SHAPING`.
 The CUI build has no window backend or GPU CMake options.

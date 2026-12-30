@@ -105,7 +105,12 @@ begin
     'const V: A.View of int64 := A.View.Slice([1, 2], 0, 2); ' +
     'for N: int64 in V[0..1] do null; end for; end; end program;'
   );
-  Bootstrap.Compile(Work.Directory, 'bad.fpas', 1, 'Only arrays and integers support slices');
+  Bootstrap.Compile(
+    Work.Directory,
+    'bad.fpas',
+    1,
+    'FP3100: Only strings, arrays and dictionaries can be indexed'
+  );
   Harness.Reject(
     Work.Directory,
     'bad.fpas',

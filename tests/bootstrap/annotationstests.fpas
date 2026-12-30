@@ -53,7 +53,7 @@ begin
       'procedure Go();'#10'begin null; end procedure;'#10 +
       'begin Go(); end; end program;'#10
   );
-  Bootstrap.Compile(Work.Directory, 'fixture.fpas', 1, 'Type Hidden is not public');
+  Bootstrap.Compile(Work.Directory, 'fixture.fpas', 1, 'FP3085: Unknown annotation Marks.Hidden');
 end procedure;
 
 @Test.Theory
@@ -130,7 +130,7 @@ end procedure;
 )
 @Test.InlineData(
   'type Tag = annotation'#10'  Value: string;'#10'end annotation;'#10 +
-  'const Bad: int64 := Tag(Value := ''x'');', 'An annotation type cannot be constructed'
+  'const Bad: int64 := Tag(Value := ''x'');', 'FP3100: Initializer has a different type'
 )
 @Test.InlineData(
   '@Missing'#10'function Id of T(Value: T): T;'#10'begin return Value; end function;',
@@ -166,7 +166,7 @@ end procedure;
 )
 @Test.InlineData(
   'uses Std.Reflection as Reflect;'#10'@Reflect.Frozen'#10 +
-  'type Tag = annotation'#10'end annotation;', 'Unknown annotation Std.Reflection.Frozen'
+  'type Tag = annotation'#10'end annotation;', 'FP3088: Unknown or duplicate annotation policy'
 )
 @Test.InlineData(
   'uses Std.Reflection as Reflect;'#10 +
@@ -223,14 +223,15 @@ end procedure;
   '@Reflect.Retention(Reflect.RetentionPolicy.Runtime)'#10 +
   '@Reflect.Target([Reflect.ElementType.Routine])'#10'@Reflect.BindArguments'#10 +
   'type Case = annotation'#10'end annotation;'#10'@Case(''no'')'#10 +
-  'procedure Add(Value: int64);'#10'begin null; end procedure;', 'Expression type mismatch'
+  'procedure Add(Value: int64);'#10'begin null; end procedure;',
+  'FP3101: Argument has a different type for parameter Value (value int64), found string.'
 )
 @Test.InlineData(
   'uses Std.Reflection as Reflect;'#10 +
   '@Reflect.Retention(Reflect.RetentionPolicy.Runtime)'#10 +
   '@Reflect.Target([Reflect.ElementType.Routine])'#10'@Reflect.BindArguments'#10 +
   'type Case = annotation'#10'end annotation;'#10'@Case'#10 +
-  'procedure Add(Value: int64);'#10'begin null; end procedure;', 'Missing argument 1'
+  'procedure Add(Value: int64);'#10'begin null; end procedure;', 'FP3102: Too few arguments'
 )
 procedure RejectsAnnotationErrors(Source: string; Diagnostic: string);
 begin

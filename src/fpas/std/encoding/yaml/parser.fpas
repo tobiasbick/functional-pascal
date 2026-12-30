@@ -6,6 +6,7 @@ uses Std.Collections.ArrayList as ArrayList;
 uses Std.Collections.LinkedHashMap as LinkedHashMap;
 uses Std.Encoding.Yaml.Scanner as Scanner;
 uses Std.Text.Format as Format;
+uses Std.Text.Utf8 as Utf8;
 
 type YamlValue = Scanner.YamlValue;
 
@@ -838,10 +839,7 @@ begin
     Budget := Options.Budget
   );
 
-  // Skip an optional leading UTF-8 BOM.
-  if (Bytes.Length() >= 3) and (Bytes[0] = 239) and (Bytes[1] = 187) and (Bytes[2] = 191) then
-    State.Input.Offset := 3;
-  end if;
+  State.Input.Offset := Utf8.BomLength(Bytes);
 
   if not (try SkipBlankAndComments(var State, '')) then
     const EmptyRoot: int64 := try AddNode(var State, Position(), YamlValue.NullValue, '');

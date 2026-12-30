@@ -733,6 +733,7 @@ begin
   Assert.Equal(2, IntField(MultiDoc, RunsNode, 'count'));
   Assert.Equal(1, IntField(MultiDoc, RunsNode, 'warmup'));
   Assert.Equal(2, ArrayField(MultiDoc, RunsNode, 'wallNs').Length());
+  Assert.IsTrue(IntField(MultiDoc, RunsNode, 'medianNs') >= IntField(MultiDoc, RunsNode, 'madNs'));
 
   const Failed: Harness.Execution := Harness.Compiler(
     Work.Directory,

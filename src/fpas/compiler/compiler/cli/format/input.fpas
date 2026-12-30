@@ -5,6 +5,7 @@ unit Compiler.Cli.Format.Input;
 uses Std.Io.Fs as Fs;
 uses Std.Text.Builder as Builder;
 uses Std.Text.Strings as Strings;
+uses Std.Text.Utf8 as Utf8;
 
 uses Compiler.Cli.Format.Text as Source;
 uses Compiler.Cli.Format.Variants as Variants;
@@ -134,13 +135,7 @@ begin
     when Some(_), None:
       null;
   end case;
-  const HasBom: boolean := (Bytes.Length() >= 3) and (Bytes[0] = 239)
-    and (Bytes[1] = 187) and (Bytes[2] = 191);
-  const Start: int64 := if HasBom then
-    3
-  else
-    0
-  end if;
+  const Start: int64 := Utf8.BomLength(Bytes);
   const Head: string := Tokens.Read(Document, Start).Word;
   if Head in ['program', 'unit'] then
     return case Variants.Plan(OutputPaths.Stdin, Bytes) of

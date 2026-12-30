@@ -135,7 +135,7 @@ This hash cannot verify textures, clipping or final pixels. Use image comparison
 File input uses CUI's limit of 64 nonempty paths per frame. A path cannot contain NUL.
 The driver injects path names. The receiving widget can open the file, so use test fixtures for image uploads.
 
-Use the SDK build of CUI. The [inspection adapter](../../../../../src/bootstrap/gui/inspection.c) reads the completed layout.
+Use the SDK build of CUI. The [inspection adapter](../../../../../src/cui/inspection.c) reads the completed layout.
 The [snapshot copier](../../../../../src/fpas/std/test/gui/inspection.fpas) copies evidence before the next frame.
 Neither driver exposes CUI pointers in the snapshot.
 

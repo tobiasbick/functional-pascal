@@ -226,5 +226,47 @@ begin
     return %result
 end function;
 
+// Return the first index at or after Start in Data whose byte has the high bit set.
+// Return Data.Length() if there is no such byte or Start is past the end.
+public function UntilNonAscii(Data: array of uint8; Start: uint64): int64;
+begin
+  block entry:
+    %n: uint64 := span.len Data
+    %valid: boolean := u64.ult Start, %n
+    branch %valid, group(Start), finish(%n)
+
+  block group(%i: uint64):
+    %remaining: uint64 := u64.sub %n, %i
+    %full: boolean := u64.uge %remaining, 16
+    branch %full, read, tail(%i)
+
+  block read:
+    %bytes: v16u8 := span.load<v16u8> Data, %i
+    %bits: uint32 := v16u8.movemask %bytes
+    %hit: boolean := u32.ne %bits, 0
+    %next: uint64 := u64.add %i, 16
+    branch %hit, found, group(%next)
+
+  block found:
+    %lane: uint32 := u32.tzcnt %bits
+    %delta: uint64 := u64.zext_u32 %lane
+    %index: uint64 := u64.add %i, %delta
+    jump finish(%index)
+
+  block tail(%j: uint64):
+    %more: boolean := u64.ult %j, %n
+    branch %more, scalar, finish(%n)
+
+  block scalar:
+    %byte: uint8 := span.load<uint8> Data, %j
+    %high: boolean := u8.uge %byte, 128
+    %after: uint64 := u64.add %j, 1
+    branch %high, finish(%j), tail(%after)
+
+  block finish(%endIndex: uint64):
+    %result: int64 := i64.from_u64 %endIndex
+    return %result
+end function;
+
 end unit;
 

@@ -71,6 +71,8 @@ A zero divisor fails with `DivisionByZero` before any scratch allocation.
 | Arithmetic | `Negate`, `Abs`, `Add`, `AddWithLimits`, `Subtract`, `SubtractWithLimits`, `Multiply`, `MultiplyWithLimits` |
 | Division and GCD | `DivRem`, `DivRemWithLimits`, `Divide`, `DivideWithLimits`, `Remainder`, `RemainderWithLimits`, `Gcd`, `GcdWithLimits` |
 
+`ToDecimal` and `ToDecimalWithLimits` are pure. They format a local copy of the magnitude and preserve the input integer.
+
 Signed constructors invert bits before adding `1` in the unsigned target width, so minimum signed values never overflow.
 `Parse` accepts an optional leading `-` followed by one or more ASCII digits `'0'..'9'`. It rejects `+`, whitespace, and separators.
 Leading zeros and `-0` normalize to canonical zero.

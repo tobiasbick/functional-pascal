@@ -96,7 +96,7 @@ begin
     if not (Item.Tag in [Nodes.Kind.Field, Nodes.Kind.Method, Nodes.Kind.CImport]) then
       continue;
     end if;
-    const Marks: Annotations.Markers := Annotations.Read(Tree, Item);
+    const Marks: Annotations.Markers := Annotations.Read(Tree, Item, false);
     const Exported: boolean := Modifiers.MemberVisibility(Item);
     if Item.Tag <> Nodes.Kind.Field then
       const IsRelease: boolean := Modifiers.IsReleaseModifier(Item);

@@ -3,6 +3,7 @@
 unit Compiler.Cli.Run.Profiler;
 
 uses Std.Console as Console;
+uses Std.Diagnostics.Benchmark as Benchmark;
 uses Std.Io.Fs as Fs;
 uses Std.Io.Fs.File as Files;
 uses Std.Io.Fs.Native as Native;
@@ -361,25 +362,6 @@ begin
   return StepResult(Outcome := Outcome, ReportData := Final);
 end function;
 
-function MedianIndex(Values: array of int64): int64;
-begin
-  const Middle: int64 := Values.Length() div 2;
-  for I: int64 := 0 to Values.Length() - 1 do
-    var Smaller: int64 := 0;
-    for J: int64 := 0 to Values.Length() - 1 do
-      if (Values[J] < Values[I]) or ((Values[J] = Values[I]) and (J < I)) then
-        Smaller := Smaller + 1;
-      end if;
-    end for;
-
-    if Smaller = Middle then
-      return I;
-    end if;
-  end for;
-
-  return 0;
-end function;
-
 function WriteTextOutput(OutputPath: string; Content: string; JsonMode: boolean): boolean;
 begin
   case ProfileFiles.WriteFileAtomic(OutputPath, Content) of
@@ -580,7 +562,7 @@ begin
 
   Progress.FileEvent('profile.launching', 'Profile', Input);
   var Steps: array of StepResult := [];
-  var WallTimes: array of int64 := [];
+  var WallTimes: array of uint64 := [];
   var Failed: boolean := false;
   for Index: int64 := 1 to Req.Runs do
     const RunRaw: string := if Req.Runs > 1 then
@@ -607,23 +589,24 @@ begin
       Digest
     );
     Steps := Steps + [Step];
-    WallTimes := WallTimes + [Step.ReportData.WallNs];
+    WallTimes := WallTimes + [cast Step.ReportData.WallNs as uint64];
     Failed := (Step.Outcome.ProcessExit <> 0) or (Step.ReportData.Status <> 'ok');
     if Failed then
       break;
     end if;
   end for;
 
+  const Stats: Benchmark.TimingSummary := Benchmark.SummarizeTimings(WallTimes);
   const Selected: StepResult := if Failed then
     Steps[Steps.Length() - 1]
   else
-    Steps[MedianIndex(WallTimes)]
+    Steps[Stats.RepresentativeIndex]
   end if;
   const Outcome: RunOutcome := Selected.Outcome;
   var Final: Report.Report := Selected.ReportData with
     Runs := Steps.Length();
     Warmup := Req.Warmup;
-    RunWallNs := WallTimes;
+    RunTimings := Stats;
   end with;
   Progress.ClearActivity();
   if Progress.Mode <> 'off' then

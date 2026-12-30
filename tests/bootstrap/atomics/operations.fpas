@@ -35,19 +35,25 @@ end procedure;
 @Test.Theory
 @Test.InlineData(
   'discard Mem.AtomicLoadU16(Mem.NullAddress, 0);',
-  'Unknown runtime memory function'
+  'FP3005: Unknown routine AtomicLoadU16'
 )
-@Test.InlineData('Mem.AtomicFence(0);', 'Wrong number of runtime memory arguments')
+@Test.InlineData('Mem.AtomicFence(0);', 'FP3103: Too many arguments')
 @Test.InlineData(
   'discard Mem.AtomicLoadU32(Mem.NullAddress);',
-  'Wrong number of runtime memory arguments'
+  'FP3102: Too few arguments'
 )
-@Test.InlineData('Mem.AtomicStoreI32(Mem.NullAddress, 0, true);', 'Expression type mismatch')
+@Test.InlineData(
+  'Mem.AtomicStoreI32(Mem.NullAddress, 0, true);',
+  'FP3101: Argument has a different type for parameter Value (value int32), found boolean.'
+)
 @Test.InlineData(
   'discard Mem.AtomicCompareExchangeU32(Mem.NullAddress, 0, Expected := 1, Expected := 2);',
-  'Duplicate runtime memory argument'
+  'FP3104: Duplicate argument Expected'
 )
-@Test.InlineData('Mem.AtomicStoreU32(Mem.NullAddress, 0, Delta := 3);', 'Invalid argument name')
+@Test.InlineData(
+  'Mem.AtomicStoreU32(Mem.NullAddress, 0, Delta := 3);',
+  'FP3108: Unknown parameter Delta'
+)
 procedure RejectsInvalidCalls(Statement: string; Diagnostic: string);
 begin
   Bootstrap.RejectSource(
@@ -59,22 +65,22 @@ end procedure;
 @Test.Theory
 @Test.InlineData(
   'procedure Check(Base: Mem.Address); requires Mem.AtomicLoadU32(Base, 0) = 0; begin null; end procedure;',
-  'Check(Mem.NullAddress);', 'Host I/O is not allowed in a contract clause'
+  'Check(Mem.NullAddress);', 'FP3073: A contract clause cannot use the atomic operation'
 )
 @Test.InlineData(
   'function Signal(): boolean; begin Mem.AtomicFence(); return true; end function;'#10 +
   'procedure Check(); requires Signal(); begin null; end procedure;',
-  'Check();', 'Host I/O is not allowed in a contract clause'
+  'Check();', 'FP3073: A contract clause cannot use the atomic operation'
 )
 @Test.InlineData(
   'function Item(I: int64): int64; begin Mem.CpuPause(); return I; end function;',
   'discard array.GenerateParallel(1, Item);',
-  'array.GenerateParallel Item cannot call raw runtime operations'
+  'FP3070: array.GenerateParallel Item has a forbidden effect: Runtime.Memory.CpuPause'
 )
 @Test.InlineData(
   '',
   'parallel const X: uint64 := Mem.AtomicLoadU64(Mem.NullAddress, 0); end parallel;',
-  'forbidden host operation'
+  'FP3070: Parallel initializer X has a forbidden effect: Runtime.Memory.AtomicLoadU64'
 )
 procedure RejectsImpureUses(Declarations: string; Statement: string; Diagnostic: string);
 begin

@@ -32,7 +32,7 @@ See [raw memory](../compiler/compiler-ir.md#raw-memory), [C calls](../compiler/c
 
 The program can bind each entry once. The emitter selects the application
 override or the SDK default before resolving calls and callback addresses.
-The C bootstrap installs overrides in its [binding table](../../../../src/bootstrap/runtime/bindings.h). The [entry catalog](../../../../src/bootstrap/ir/runtime_entries.h) defines the IDs and validates their flags.
+The [entry catalog](../../../../src/fpas/compiler/compiler/source/runtimecontracts.fpas) defines the IDs and flags for both stages.
 
 | Entry ID | Operation |
 | --- | --- |

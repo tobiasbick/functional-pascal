@@ -22,6 +22,25 @@ begin
 end function;
 
 @Test.Fact
+procedure HandlesUtf8MarkAndCrOnlyInactiveLines();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const ProgramText: string := '// [Documentation](README.md)'#13'program Demo;'#13
+    'uses Std.Console as Output;'#13'begin'#13
+    '#if target.arch = ''wasm32'''#13'  // A line inside the inactive branch.'#13
+    '  Output.WriteLn(''wasm'');'#13'#endif'#13'  null;'#13'end; end program;';
+  const Mark: array of uint8 := [$EF, $BB, $BF];
+  Harness.WriteBytes(Work.Directory, 'main.fpas', Mark + ProgramText.ToUtf8Bytes());
+  Harness.Write(
+    Work.Directory,
+    'app.fpasproj',
+    '{"version":1,"name":"app","kind":"program","entry":"main.fpas"}'
+  );
+  const Report: string := Lint(Work.Directory, 'app.fpasproj', ['--max-lines', '8'], 0);
+  Harness.ExpectText(Report, ['"totalCount":0']);
+end procedure;
+
+@Test.Fact
 procedure ReportsLayoutAndNestingAndIgnoresAliasTextInStrings();
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();

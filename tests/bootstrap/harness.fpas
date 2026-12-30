@@ -67,16 +67,16 @@ begin
 
   const Platform: string := Process.Platform();
   const Name: string := if Platform = 'windows' then
-    'fpas-bootstrap.exe'
+    'stage1.exe'
   else
-    'fpas-bootstrap'
+    'stage1'
   end if;
   const Selected: string := LatestBuild(Harness.Repository(), Platform, Name);
   if Selected <> '' then
     return Selected;
   end if;
 
-  panic('Build fpas-bootstrap in .bootstrap before running the bootstrap tests');
+  panic('Build stage1 in .bootstrap before running the bootstrap tests');
 end function;
 
 @Test.Fact
@@ -121,8 +121,23 @@ requires Output <> '';
 begin
   const Sdk: string := Harness.Join(Harness.Repository(), 'src/fpas/std');
   const Report: Child.RunOutput := Child.RunWithOptions(
-    Bootstrap(), ['--std-root', Sdk, Source, Output],
-    Child.StartOptions(WorkingDirectory := Directory), Child.RunLimits(TimeoutMs := 30000)
+    Bootstrap(),
+    [
+      '--std-root',
+      Sdk,
+      '--progress',
+      'off',
+      'build',
+      '--release',
+      '--cache-dir',
+      '.cache',
+      Source,
+      Output
+    ],
+    Child.StartOptions(
+      WorkingDirectory := Directory,
+      UnsetEnvironment := ['FPAS_STD_ROOT', 'FPAS_RUNTIME_ROOT', 'FPAS_CACHE_DIR', 'FPAS_OUTPUT']
+    ), Child.RunLimits(TimeoutMs := 60000)
   ).Unwrap();
   const ErrorText: string := Utf8.Decode(Report.Stderr).Unwrap();
   if Report.Status <> Child.ExitStatus.Exited(ExitCode) then
@@ -136,7 +151,7 @@ begin
   end if;
 end procedure;
 
-// Run the C bootstrap in Directory, write program.exe, and check its exit code and diagnostic.
+// Run Stage 1 in Directory, write program.exe, and check its exit code and diagnostic.
 public procedure Compile(Directory: string; Source: string; ExitCode: int64; Diagnostic: string);
 begin
   CompileTo(Directory, Source, 'program.exe', ExitCode, Diagnostic);

@@ -481,6 +481,11 @@ begin
     '  const Back: cpointer of uint8 := C.Assume(Raw);'#10 +
     '  C.Store(Back, cast 7 as uint8);'#10 +
     '  if C.Load(PairPtr.Value) <> cast 7 as uint8 then panic(''wrong field''); end if;'#10 +
+    '  using const Buffer: C.Block of uint8 := C.Allocate(4);'#10 +
+    '  Buffer.Store(2, 255); Buffer.Store(3, 128);'#10 +
+    '  const Snapshot: array of uint8 := C.CopyBytes(C.Offset(Buffer.Address(), 1), 3);'#10 +
+    '  Buffer.Store(2, 9);'#10 +
+    '  if (Snapshot <> [cast 0 as uint8, 255, 128]) or (C.CopyBytes(Buffer.Address(), 0).Length() <> 0) then panic(''wrong copy''); end if;'#10 +
     '  C.Store(C.Offset(C.Element(PairPtr.Items, 0), 1), cast 9 as uint8);'#10 +
     '  if C.Load(C.Element(PairPtr.Items, 1)) <> cast 9 as uint8 then panic(''wrong element''); end if;'#10 +
     '  using const TextBuf: C.Block of C.Char := C.TextBlock(''ok'');'#10 +

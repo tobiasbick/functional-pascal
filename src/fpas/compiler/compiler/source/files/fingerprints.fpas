@@ -4,6 +4,7 @@ unit Compiler.Source.Files.Fingerprints;
 
 uses Std.Collections.LinkedHashMap as Maps;
 uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.File as File;
 uses Std.Io.Fs.Native as Native;
 uses Std.Io.Fs.Path as Paths;
 uses Std.Text.Builder as Builder;
@@ -198,21 +199,7 @@ begin
     return;
   end if;
   const Path: string := Paths.Join(Directory, StatCacheName, Paths.NativeStyle());
-  case Fs.Stat(Path) of
-    when Ok(const Info: Fs.EntryInfo) if Info.Kind = Fs.EntryKind.RegularFile:
-      discard Native.ReplaceBytes(Path, Payload);
-    when Error(Fs.IoError.NotFound):
-      case Native.CreateBytes(Path, Payload) of
-        when Ok(_):
-          null;
-        when Error(Fs.IoError.AlreadyExists):
-          discard Native.ReplaceBytes(Path, Payload);
-        when Error(_):
-          null;
-      end case;
-    when Ok(_), Error(_):
-      null;
-  end case;
+  discard File.PublishBytes(Path, Payload);
 end procedure;
 
 function ProcessStartUnix(): int64;

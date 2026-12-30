@@ -528,5 +528,18 @@ begin
   Assert.Empty(Run.Stderr);
 end procedure;
 
+@Test.Fact
+procedure RuntimeRoutineCannotCreateAManagedCopy();
+begin
+  Harness.RejectSource(
+    'program NoTrace;'#10
+    'uses Runtime as Rt; uses Runtime.Memory as Mem;'#10
+    '@Rt.Routine procedure Read(Ptr: Mem.Address);'#10
+    'begin discard Mem.CopyBytes(Ptr, cast 8 as uint64); end procedure;'#10
+    'begin null; end; end program;'#10,
+    ['FP3000: A runtime routine requires an untraced integer, boolean or address']
+  );
+end procedure;
+
 end unit;
 

@@ -6,12 +6,8 @@ See the [native compiler guide](../compiler/native-compiler.md) for the target a
 ## Build configuration
 
 - [CMakeLists.txt](../../../../CMakeLists.txt) Checks the C toolchain, builds the bootstrap chain, and registers the C tests.
-- [cmake/embed-binary.cmake](../../../../cmake/embed-binary.cmake) packs runtime objects and their import map into an 8-byte-aligned C array initializer.
-- [cmake/native.cmake](../../../../cmake/native.cmake) generates the bootstrap runtime C source and selects target codegen and object-writer sources.
-- [cmake/native-msvc.cmake](../../../../cmake/native-msvc.cmake) extracts the MSVC x64 CRT support objects from `libcmt.lib` for generated native code.
+- [cmake/native.cmake](../../../../cmake/native.cmake) builds the [C11 snapshot](snapshot.md), the target runtime archive and the native compiler.
 - [cmake/native-target.cmake](../../../../cmake/native-target.cmake) selects the supported native target (`linux-x86_64` or `windows-x86_64`).
-- [cmake/runtime-contracts.cmake](../../../../cmake/runtime-contracts.cmake) generates `runtime_contracts.inc` from `runtimecontracts.fpas` for the bootstrap compiler.
-- [src/bootstrap/CMakeLists.txt](../../../../src/bootstrap/CMakeLists.txt) Builds the C bootstrap compiler into the parent build’s runtime directory.
 
 ## Build driver
 
@@ -34,8 +30,8 @@ See the [native compiler guide](../compiler/native-compiler.md) for the target a
 
 - [cmake/cui.cmake](../../../../cmake/cui.cmake) builds the [core-only CUI shared library](cui-build.md).
   [cmake/cui-core.cmake](../../../../cmake/cui-core.cmake) generates `cui_core.c` without `cui_render_gl.c` at build time.
-  The [library source](../../../../src/bootstrap/gui/library.c) includes `cui_core.c` and
-  [layout inspection](../../../../src/bootstrap/gui/inspection.c).
+  The [library source](../../../../src/cui/library.c) includes `cui_core.c` and
+  [layout inspection](../../../../src/cui/inspection.c).
 
 ## Compiler and SDK publication
 

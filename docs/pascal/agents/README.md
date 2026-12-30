@@ -25,6 +25,7 @@ See `fpas doc Std.Execution.Atomics` for shared cells and `fpas doc fpasm` for t
 <!-- repository-only -->
 In a checkout, [bootstrap the SDK](../program-structure/build/bootstrap.md#verify-a-change) and add `bin/` to your `PATH`.
 Run `fpas sdk build` from the checkout root to update the compiler.
+Use [the snapshot guide](../program-structure/build/snapshot.md) to regenerate Stage 1.
 The [handbook](../README.md) describes language behavior. The [grammar](../../specs/grammar.ebnf) defines the syntax.
 <!-- /repository-only -->
 
@@ -85,12 +86,12 @@ See [examples by task](../examples/README.md) and [language limits](../../limits
 | --- | --- |
 | Set up a library, program, workspace, or test suite | [Projects](../program-structure/projects/projects.md) and [testing](../program-structure/cli/testing.md) |
 | Read bounded binary fields or encode identifiers | [`Std.Bytes.Binary`](../std/bytes/binary.md), [Hex](../std/encoding/hex.md), [Base32](../std/encoding/base32.md) and [UUIDs](../std/uuid.md) |
-| Record events, time spans or compare workloads | [Log](../std/diagnostics/log.md), [Trace](../std/diagnostics/trace.md) and [Benchmark](../std/diagnostics/benchmark.md) |
-| Read structured data or generate record codecs | [CSV](../std/encoding/csv.md), [XML](../std/encoding/xml.md), [YAML](../std/encoding/yaml.md), [TOML](../std/encoding/toml.md) and [JSON codecs](../std/text/json/codec.md) |
-| Extract ZIP or TAR files into a new directory | [ZIP](../std/archive/zip.md) and [TAR](../std/archive/tar.md). Check for incomplete cleanup on failure. |
-| Calculate exact values beyond 128 bits | [Big integers](../std/math/biginteger.md) and [fractions](../std/math/rational.md) |
-| Map a file or exchange bytes between processes | [File mappings](../std/io/fs/mapping.md) and [shared memory](../std/memory/shared.md) |
-| Generate cases, shrink failures or control event order | [Property tests](../std/test/property.md) and [simulation](../std/test/simulation.md) |
+| Record events, time spans or compare workloads | [`Std.Diagnostics.Log`](../std/diagnostics/log.md), [`Std.Diagnostics.Trace`](../std/diagnostics/trace.md) and [`Std.Diagnostics.Benchmark`](../std/diagnostics/benchmark.md) |
+| Read structured data or generate record codecs | [`Std.Encoding.Csv`](../std/encoding/csv.md), [`Std.Encoding.Xml`](../std/encoding/xml.md), [`Std.Encoding.Yaml`](../std/encoding/yaml.md), [`Std.Encoding.Toml`](../std/encoding/toml.md) and [`Std.Text.Json.Codec`](../std/text/json/codec.md) |
+| Extract ZIP or TAR files into a new directory | [`Std.Archive.Zip`](../std/archive/zip.md) and [`Std.Archive.Tar`](../std/archive/tar.md). Check for incomplete cleanup on failure. |
+| Calculate exact values beyond 128 bits | [`Std.Math.BigInteger`](../std/math/biginteger.md) and [`Std.Math.Rational`](../std/math/rational.md) |
+| Map a file or exchange bytes between processes | [`Std.Io.Fs.Mapping`](../std/io/fs/mapping.md) and [`Std.Memory.Shared`](../std/memory/shared.md) |
+| Generate cases, shrink failures or control event order | [`Std.Test.Property`](../std/test/property.md) and [`Std.Test.Simulation`](../std/test/simulation.md) |
 | Bind parameters or scope a database transaction | [`Std.Db.Sqlite`](../std/db/sqlite.md) |
 | Build and test a desktop application | [First window](../std/ui/gui/first-app.md) and [GUI tests](../std/ui/gui/testing.md) |
 | Mix PCM, stream WAV, MP3 or FLAC files, or simulate audio output | [`Std.Audio`](../std/audio.md), [sessions](../std/audio/session.md) and [examples](../std/audio/examples.md) |

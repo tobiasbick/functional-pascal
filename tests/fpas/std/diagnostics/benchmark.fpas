@@ -68,6 +68,11 @@ begin
   Assert.Equal(cast 10 as uint64, Even.MinNs);
   Assert.Equal(cast 100 as uint64, Even.MaxNs);
 
+  Assert.Equal(2, Odd.RepresentativeIndex);
+  Assert.Equal(2, Even.RepresentativeIndex);
+  const Tie: Bench.TimingSummary := Bench.SummarizeTimings([40, 10, 40, 40, 50, 20]);
+  Assert.Equal(2, Tie.RepresentativeIndex);
+  Assert.Equal(1, Bench.SummarizeTimings([8, 8]).RepresentativeIndex);
   const Single: Bench.TimingSummary := Bench.SummarizeTimings([77]);
   Assert.Equal(cast 77 as uint64, Single.MedianNs);
   Assert.Equal(cast 0 as uint64, Single.MadNs);

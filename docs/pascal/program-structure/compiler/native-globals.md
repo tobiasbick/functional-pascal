@@ -41,9 +41,6 @@ operating system releases the value slots with the executable mapping.
 ## Source
 
 - [FPAS global layout and x64 instructions](../../../../src/fpas/compiler/compiler/backend/x64/globals.fpas)
-- [Global layout and x64 instructions](../../../../src/bootstrap/codegen/x64/globals.c)
-- [ELF writer](../../../../src/bootstrap/codegen/elf/writer.c)
-- [PE32+ writer](../../../../src/bootstrap/codegen/pe/writer.c)
 - [Frame operations](../../../../src/fpas/runtime/native/runtime/frames.fpas)
 - [Shared process cells](../../../../src/fpas/runtime/native/runtime/state.fpas)
 - [Shutdown](../../../../src/fpas/runtime/native/runtime/process.fpas)

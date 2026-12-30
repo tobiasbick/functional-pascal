@@ -1,0 +1,165 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/build/snapshot.md)
+
+unit Compiler.Backend.C11.Frame;
+
+uses Std.Text.Builder as Text;
+uses Std.Text.Strings as Strings;
+
+uses Compiler.Backend.C11.Names as N;
+uses Compiler.Ssa.Model as Ssa;
+uses Compiler.Ssa.Opcodes as Op;
+uses Runtime.Layout as Layout;
+
+// Return the shared managed ABI or the raw word parameters for routine Id with graph G.
+public function Heading(Id: int64; G: Ssa.Graph): string;
+requires Id >= 0;
+begin
+  const Name: string := 'u f' + N.IndexOf(Id);
+  if not G.Runtime then
+    return Name + '(u args,u closure)';
+  end if;
+
+  if G.EntryTypes.Length() = 0 then
+    return Name + '(void)';
+  end if;
+  var Params: array of string := [];
+  for J: int64 := 0 to G.EntryTypes.Length() - 1 do
+    Params := Params + ['u a' + N.IndexOf(J)];
+  end for;
+
+  return Name + '(' + Strings.Join(Params, ',') + ')';
+end function;
+
+function Flags(G: Ssa.Graph; References: int64): string;
+begin
+  var Out: Text.Buffer := Text.Empty();
+  for I: int64 := 0 to G.EntryTypes.Length() - 1 do
+    Text.Append(var Out, '0,');
+  end for;
+
+  for Slot: Ssa.Slot in G.Slots do
+    Text.Append(var Out, N.Bit(Slot.Traced) + ',');
+  end for;
+
+  for J: int64 := 1 to References do
+    Text.Append(var Out, '1,');
+  end for;
+
+  Text.Append(var Out, '0');
+  return Text.Finish(Out);
+end function;
+
+// Emit the root frame and ABI input mapping for graph G. Return the C expression for each value.
+public function Enter(var Out: Text.Buffer; G: Ssa.Graph): array of string;
+requires G.Blocks.Length() > 0;
+ensures (Names: array of string): Names.Length() = G.ValueTypes.Length();
+begin
+  const Entry: int64 := G.EntryTypes.Length();
+  const Slots: int64 := G.Slots.Length();
+  var References: int64 := 0;
+  var Scalars: int64 := 0;
+  var Names: array of string := array.CreateFilled(G.ValueTypes.Length(), '');
+  var Vectors: int64 := 0;
+  for J: int64 := 0 to Names.Length() - 1 do
+    if Op.IsVector(G.ValueRoles[J]) then
+      Names[J] := 'q[' + N.IndexOf(Vectors) + ']';
+      Vectors := Vectors + 1;
+    elsif not G.Runtime and G.ValueTraced[J] then
+      Names[J] := 'r[' + N.IndexOf(References) + ']';
+      References := References + 1;
+    else
+      Names[J] := 'v[' + N.IndexOf(Scalars) + ']';
+      Scalars := Scalars + 1;
+    end if;
+  end for;
+
+  // Keep untraced values in ordinary C locals. Only references belong in the ARC frame.
+  if Scalars > 0 then
+    Text.Append(var Out, 'u v[' + N.IndexOf(Scalars) + '];(void)v;'#10);
+  end if;
+
+  if Vectors > 0 then
+    Text.Append(var Out, 'lanes q[' + N.IndexOf(Vectors) + '];'#10);
+  end if;
+
+  if G.RuntimeStackBytes > 0 then
+    Text.Append(var Out, '_Alignas(8) uint8_t stack[' + N.Num(G.RuntimeStackBytes) + '];'#10);
+  end if;
+  var Window: int64 := 0;
+  for B: Ssa.Block in G.Blocks do
+    if B.Parameters.Length() > Window then
+      Window := B.Parameters.Length();
+    end if;
+
+    for I: Ssa.Instruction in B.Operations do
+      if (I.Kind in [
+        Op.Call,
+        Op.CallValue,
+        Op.HostCall,
+        Op.MakeAggregate,
+        Op.MakeVariant,
+        Op.MakeClosure
+      ])
+        and (I.Inputs.Length() > Window)
+      then
+        Window := I.Inputs.Length();
+      end if;
+    end for;
+  end for;
+
+  if Window > 0 then
+    Text.Append(var Out, 'u w[' + N.IndexOf(Window) + '];(void)w;'#10);
+  end if;
+
+  if G.Runtime then
+    if Slots > 0 then
+      Text.Append(var Out, 'u s[' + N.IndexOf(Slots) + ']={0};'#10);
+    end if;
+  else
+    const Count: int64 := Entry + Slots + References;
+    const Size: string := N.IndexOf(Count + 1);
+    Text.Append(
+      var Out,
+      'static const struct {u head[' + N.Num(
+        Layout.FrameLayoutSize div 8
+      ) + ']; uint8_t refs[' + Size + '];} shape={{'
+    );
+    Text.Append(
+      var Out,
+      N.Word(
+        (cast G.CaptureCount as uint64 shl cast 32 as uint64) or cast Count as uint64
+      ) + ',' + N.IndexOf(G.ParameterCount) + '},{' + Flags(G, References) + '}};'#10
+    );
+    Text.Append(var Out, 'u frame[' + N.Num(Layout.FrameSize div 8) + '], roots[' + Size + '];'#10);
+    if Slots > 0 then
+      Text.Append(var Out, 'u *s=roots+' + N.IndexOf(Entry) + ';'#10);
+    end if;
+
+    if References > 0 then
+      Text.Append(var Out, 'u *r=roots+' + N.IndexOf(Entry + Slots) + ';'#10);
+    end if;
+
+    Text.Append(var Out, 'fpn_enter((u)frame,(u)roots,(u)&shape,args,closure);'#10);
+  end if;
+
+  var Param: int64 := 0;
+  for J: int64 := 0 to Entry - 1 do
+    const Value: string := if G.Runtime then
+      'a' + N.IndexOf(J)
+    else
+      'roots[' + N.IndexOf(J) + ']'
+    end if;
+    if G.EntrySlots[J] >= 0 then
+      Text.Append(var Out, 's[' + N.IndexOf(G.EntrySlots[J]) + ']=' + Value + ';');
+    else
+      Text.Append(var Out, Names[G.Blocks[0].Parameters[Param]] + '=' + Value + ';');
+      Param := Param + 1;
+    end if;
+  end for;
+
+  Text.Append(var Out, #10);
+  return Names;
+end function;
+
+end unit;
+

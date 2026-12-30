@@ -217,10 +217,10 @@ begin
   end case;
 end function;
 
-// Return the literal value of the assignment Node in UnitData when it does not fit the bit slice
-// that the assignment writes.
+// Report whether the known value of assignment Node in UnitData exceeds the slice width.
+// State supplies the resolved bindings used by the bounds and the assigned expression.
 public function CheckBits(
-  Table: Types.Table;
+  State: Model.WorkspaceSemantics;
   UnitData: Model.UnitSemantics;
   Node: Nodes.Node
 ): option of Rules.Finding;
@@ -230,15 +230,26 @@ begin
     return None;
   end if;
   const LowId: int64 := Model.NodeAt(UnitData, Target.FirstChild).NextSibling;
-  const Low: option of int64 := Constants.Ordinal(UnitData, LowId);
-  const High: option of int64 := Constants.Ordinal(UnitData, Target.LastChild);
-  const Value: option of Constants.IntegerValue := Constants.LiteralValue(UnitData, Node.LastChild);
+  const Low: option of int64 := Constants.KnownOrdinal(State, UnitData, LowId);
+  const High: option of int64 := Constants.KnownOrdinal(State, UnitData, Target.LastChild);
+  const Value: option of Constants.IntegerValue := Constants.KnownInteger(
+    State,
+    UnitData,
+    Node.LastChild
+  );
   if (Low = None) or (High = None) or (Value = None) then
+    return None;
+  end if;
+
+  if (Low.Unwrap() < 0) or (High.Unwrap() < Low.Unwrap()) or (High.Unwrap() >= 128) then
     return None;
   end if;
   const Width: int64 := High.Unwrap() - Low.Unwrap() + 1;
   if (Width <= 0)
-    or (Width >= Constants.TypeWidth(Table, Model.ExpressionAt(UnitData, Node.FirstChild).TypeId))
+    or (Width >= Constants.TypeWidth(
+    State.TypeTable,
+    Model.ExpressionAt(UnitData, Node.FirstChild).TypeId
+  ))
   then
     return None;
   end if;

@@ -146,9 +146,13 @@ begin
       if Step.Inputs.Length() <> 1 then
         return 'has the wrong operand count';
       end if;
-    when Op.Add, Op.Sub, Op.Mul, Op.Divide, Op.IntegerDivide, Op.Modulo, Op.Compare, Op.BitAnd, Op.BitOr, Op.BitXor, Op.ShiftLeft, Op.ShiftRight, Op.GetIndex, Op.ProvenElementRead, Op.ReplaceField, Op.DictKeyAt, Op.Contains, Op.Concat, Op.IndexPlace, Op.DictTryGet, Op.DictRemove, Op.LoadU64, Op.LoadU8, Op.LoadAddress, Op.Sse32, Op.TaskCall, Op.RunBatch, Op.GenerateParallel, Op.CLoad, Op.COffset, Op.CAllocate, Op.CTextSlice:
+    when Op.Add, Op.Sub, Op.Mul, Op.Divide, Op.IntegerDivide, Op.Modulo, Op.Compare, Op.BitAnd, Op.BitOr, Op.BitXor, Op.ShiftLeft, Op.ShiftRight, Op.GetIndex, Op.ProvenElementRead, Op.ReplaceField, Op.DictKeyAt, Op.Contains, Op.Concat, Op.IndexPlace, Op.DictTryGet, Op.DictRemove, Op.LoadU64, Op.LoadU8, Op.LoadAddress, Op.Sse32, Op.TaskCall, Op.RunBatch, Op.GenerateParallel, Op.CLoad, Op.COffset, Op.CAllocate, Op.CCopySlice:
       if Step.Inputs.Length() <> 2 then
         return ValueError(Step.Destination, 'has the wrong operand count');
+      end if;
+
+      if (Step.Kind = Op.CCopySlice) and (Step.Aux0 > 2) then
+        return ValueError(Step.Destination, 'has an unknown C slice operation');
       end if;
 
       if (Step.Kind = Op.TaskCall) and (Step.Aux0 > cast 13 as uint64) then

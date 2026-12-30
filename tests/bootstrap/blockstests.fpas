@@ -21,8 +21,8 @@ begin
 end procedure;
 
 @Test.Theory
-@Test.InlineData('begin const Local: int64 := 1; end; discard Local;', 'Unknown value Local')
-@Test.InlineData('begin null; end', 'Expected '';''')
+@Test.InlineData('begin const Local: int64 := 1; end; discard Local;', 'FP3003: Unknown name Local')
+@Test.InlineData('begin null; end', 'FP1300: Expected ;.')
 procedure RejectsInvalidBlocks(Body: string; Diagnostic: string);
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();

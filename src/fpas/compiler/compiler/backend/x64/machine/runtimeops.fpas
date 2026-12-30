@@ -488,7 +488,7 @@ begin
       Encoding.Immediate(F.State, Encoding.Arg2, Mode);
       Encoding.CallImport(F.State, Imports.FpnRunBatch);
       Frame.SaveValue(F, Step.Destination);
-    when Op.CLoad, Op.CStore, Op.COffset, Op.CAllocate, Op.CFree, Op.CLastError, Op.CTextRead, Op.CTextSlice, Op.CTextWrite, Op.CFloatBits, Op.CPin, Op.CRecall, Op.CUnpin, Op.CLibraryHandle:
+    when Op.CLoad, Op.CStore, Op.COffset, Op.CAllocate, Op.CFree, Op.CLastError, Op.CTextRead, Op.CCopySlice, Op.CTextWrite, Op.CFloatBits, Op.CPin, Op.CRecall, Op.CUnpin, Op.CLibraryHandle:
       return CMemory.Emit(F, Graph, Step);
     else
       return EmitRawMemory(F, Step);

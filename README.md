@@ -1,13 +1,13 @@
 # Functional Pascal
 
 FPAS compiles Pascal programs to native executables for x86-64 Linux and Windows.
-The compiler and standard library are written in FPAS. A C11 compiler builds the first stage.
+The compiler and standard library are written in FPAS. A C11 compiler builds Stage 1 from a [generated snapshot](docs/pascal/program-structure/build/snapshot.md).
 
 > **⚠️ Disclaimer** — This is a small hobby project, entirely vibe-coded. I have no idea where it will end up.
 >
 > I started with a Rust bytecode VM. Builds took too long and used too much disk space.
 > I switched to the CLR for the tooling and the NuGet ecosystem.
-> In this third version, a C bootstrap compiler builds the first FPAS compiler, which then compiles itself.
+> In this third version, the same FPAS compiler generates its C11 snapshot and compiles itself to native code.
 >
 > I kept the Rust and CLR versions in backup branches. I like this version.
 

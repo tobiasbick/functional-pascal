@@ -1,0 +1,51 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/build/snapshot.md)
+
+unit Compiler.Backend.C11.Names;
+
+uses Std.Text.Format as Format;
+uses Std.Text.Utf8 as Utf8;
+
+uses Compiler.Ssa.Program as Image;
+
+// Return the base-ten C token for an SSA index or unsigned constant Value.
+public function Num(Value: uint64): string;
+begin
+  return Format.UInt64(Value, Format.Radix.Decimal);
+end function;
+
+// Return the C expression for a nonnegative local Id.
+public function IndexOf(Id: int64): string;
+requires Id >= 0;
+begin
+  return Format.Int64(Id, Format.Radix.Decimal);
+end function;
+
+// Decode the name at Id from Prog for a native binding.
+public function Text(Prog: Image.Module; Id: uint64): string;
+requires Id < cast Prog.Strings.Length() as uint64;
+begin
+  return Utf8.Decode(Prog.Strings[cast Id as int64]).Unwrap();
+end function;
+
+// Return the C token for a word that can exceed the signed integer range.
+public function Word(Value: uint64): string;
+begin
+  return if Value < 2147483648 then
+    Num(Value)
+  else
+    Num(Value) + 'ULL'
+  end if;
+end function;
+
+// Return a C integer literal for Flag.
+public function Bit(Flag: boolean): string;
+begin
+  return if Flag then
+    '1'
+  else
+    '0'
+  end if;
+end function;
+
+end unit;
+

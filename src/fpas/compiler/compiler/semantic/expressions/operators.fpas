@@ -174,7 +174,7 @@ begin
     return;
   end if;
 
-  if (Node.Name in ['shl', 'shr']) and Binding.IsNumericArgument(UnitData, RightId) then
+  if Node.Name in ['shl', 'shr'] then
     const Shape: Types.TypeInfo := Types.Read(State.TypeTable, Left);
     const Storage: Types.TypeInfo := if Shape.Tag = Types.Kind.DistinctValue then
       Types.Read(State.TypeTable, Shape.Parts[0])
@@ -182,9 +182,9 @@ begin
       Shape
     end if;
     const Width: int64 := Constants.BitWidth(Storage.Name);
-    const Fits: boolean := case Constants.Ordinal(UnitData, RightId) of
+    const Fits: boolean := case Constants.KnownOrdinal(State, UnitData, RightId) of
       when Some(const Count: int64): (Count >= 0) and (Count < Width);
-      when None: false;
+      when None: not Binding.IsNumericArgument(UnitData, RightId);
     end case;
     if not Fits then
       Model.TokenProblem(

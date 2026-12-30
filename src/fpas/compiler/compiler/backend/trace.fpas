@@ -14,12 +14,7 @@ public procedure Symbol(Kind: string; Name: Mem.Address; Bytes: uint64);
 begin
   case Inputs.OnNativeSymbol of
     when Some(const Report: procedure(Kind: string; Name: string)):
-      var Text: array of uint8 := array.CreateFilled(cast Bytes as int64, cast 0 as uint8);
-      for Index: int64 := 0 to cast Bytes as int64 - 1 do
-        Text[Index] := Mem.LoadU8(Name, cast Index as uint64);
-      end for;
-
-      Report(Kind, Utf8.Decode(Text).Unwrap());
+      Report(Kind, Utf8.Decode(Mem.CopyBytes(Name, Bytes)).Unwrap());
     when None:
       null;
   end case;

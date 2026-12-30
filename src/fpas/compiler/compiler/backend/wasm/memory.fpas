@@ -6,6 +6,7 @@ uses Compiler.Backend.Code.Buffer as Buffer;
 uses Compiler.Backend.Types as CTypes;
 uses Compiler.Backend.Wasm.Heap as Heap;
 uses Compiler.Backend.Wasm.Machine as M;
+uses Compiler.Backend.Wasm.Objects as Objects;
 uses Compiler.Backend.Wasm.Web.Foreign as Foreign;
 uses Compiler.Ssa.Model as Ssa;
 uses Compiler.Ssa.Opcodes as Op;
@@ -99,7 +100,49 @@ begin
   Buffer.Byte(Out, $A7);
 end procedure;
 
-procedure TextOperation(Out: Mem.Address; Graph: Ssa.Graph; Step: Ssa.Instruction);
+// Raw bytes use contiguous storage. Every wasm32 array element occupies an eight-byte slot.
+procedure CopyBytes(Out: Mem.Address; Graph: Ssa.Graph; Source: int64; Count: int64);
+begin
+  Address(Out, Graph, Source, -1, 0, Count);
+  Buffer.Byte(Out, $1A);
+  Objects.AllocateArray(Out, Graph, Count, true);
+  M.Get(Out, Graph, Source, true);
+  Buffer.Byte(Out, $A7);
+  M.Emit(Out, $21, M.Temp + 1);
+  M.I32(Out, 0);
+  M.Emit(Out, $21, M.Temp + 2);
+
+  M.Emit(Out, $02, $40);
+  M.Emit(Out, $03, $40);
+  M.Emit(Out, $20, M.Temp + 2);
+  M.Get(Out, Graph, Count, true);
+  Buffer.Byte(Out, $A7);
+  Buffer.Byte(Out, $4F);
+  M.Emit(Out, $0D, 1);
+
+  M.Emit(Out, $20, M.Temp);
+  M.Emit(Out, $20, M.Temp + 2);
+  M.I32(Out, 3);
+  Buffer.Byte(Out, $74);
+  Buffer.Byte(Out, $6A);
+  M.Emit(Out, $20, M.Temp + 1);
+  M.Emit(Out, $20, M.Temp + 2);
+  Buffer.Byte(Out, $6A);
+  M.Access(Out, $2D, 0);
+  M.Access(Out, $3A, 80);
+
+  M.Emit(Out, $20, M.Temp + 2);
+  M.I32(Out, 1);
+  Buffer.Byte(Out, $6A);
+  M.Emit(Out, $21, M.Temp + 2);
+  M.Emit(Out, $0C, 0);
+  Buffer.Byte(Out, $0B);
+  Buffer.Byte(Out, $0B);
+  M.Emit(Out, $20, M.Temp);
+  Buffer.Byte(Out, $AD);
+end procedure;
+
+procedure CopyOperation(Out: Mem.Address; Graph: Ssa.Graph; Step: Ssa.Instruction);
 begin
   const Args: array of int64 := Step.Inputs;
   M.Get(Out, Graph, Args[0], true);
@@ -133,7 +176,7 @@ begin
     return;
   end if;
 
-  if Step.Kind = Op.CTextSlice then
+  if Step.Kind = Op.CCopySlice then
     Address(Out, Graph, Args[0], -1, 0, Args[1]);
     Buffer.Byte(Out, $1A);
     M.Get(Out, Graph, Args[1], true);
@@ -170,6 +213,10 @@ begin
   end if;
 
   M.Emit(Out, $22, M.Temp + 2);
+  M.I32(Out, -88);
+  Buffer.Byte(Out, $4B);
+  M.Guard(Out, 'C slice size exceeds wasm32');
+  M.Emit(Out, $20, M.Temp + 2);
   M.I32(Out, 87);
   Buffer.Byte(Out, $6A);
   M.I32(Out, -8);
@@ -210,8 +257,14 @@ begin
     when Op.COffset:
       Address(Out, Graph, Args[0], Args[1], 0, -1);
       Buffer.Byte(Out, $AD);
-    when Op.CTextRead, Op.CTextSlice, Op.CTextWrite:
-      TextOperation(Out, Graph, Step);
+    when Op.CTextRead, Op.CCopySlice, Op.CTextWrite:
+      if (Step.Kind = Op.CCopySlice) and (Step.Aux0 = 2) then
+        CopyBytes(Out, Graph, Args[0], Args[1]);
+      elsif M.Web then
+        CopyOperation(Out, Graph, Step);
+      else
+        return false;
+      end if;
     when Op.CLoad, Op.CStore:
       const Id: uint64 := Step.Aux0;
       const Size: int64 := case Id of
@@ -285,7 +338,15 @@ begin
       else
         return false;
       end if;
-    when Op.Alloc:
+    when Op.Alloc, Op.CAllocate:
+      if Step.Kind = Op.CAllocate then
+        // The freestanding and WASI page supplier aligns payloads to eight bytes.
+        M.Get(Out, Graph, Args[1], true);
+        M.I64(Out, 8);
+        Buffer.Byte(Out, $56);
+        M.Guard(Out, 'unsupported C alignment');
+      end if;
+
       M.Get(Out, Graph, Args[0], true);
       M.I64(Out, 268435448);
       Buffer.Byte(Out, $56);
@@ -297,8 +358,19 @@ begin
       M.I32(Out, -8);
       Buffer.Byte(Out, $71);
       M.Emit(Out, $10, M.Allocate);
+      if Step.Kind = Op.CAllocate then
+        // A reused C block must also start with zeroed elements.
+        M.Emit(Out, $22, M.Temp);
+        M.I32(Out, 0);
+        M.Get(Out, Graph, Args[0], true);
+        Buffer.Byte(Out, $A7);
+        M.Emit(Out, $FC, 11);
+        Buffer.Byte(Out, 0);
+        M.Emit(Out, $20, M.Temp);
+      end if;
+
       Buffer.Byte(Out, $AD);
-    when Op.Free:
+    when Op.Free, Op.CFree:
       M.Get(Out, Graph, Args[0], true);
       Buffer.Byte(Out, $50);
       Buffer.Byte(Out, $45);

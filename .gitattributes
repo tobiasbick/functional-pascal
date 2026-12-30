@@ -4,3 +4,6 @@
 /bootstrap.sh text eol=lf
 *.fpas text eol=lf whitespace=-blank-at-eof
 *.fpasm text eol=lf whitespace=-blank-at-eof
+/src/snapshot/** text eol=lf
+/src/snapshot/linux/* linguist-generated=true
+/src/snapshot/windows/* linguist-generated=true

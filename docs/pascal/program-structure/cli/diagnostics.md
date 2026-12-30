@@ -121,7 +121,7 @@ The [code registry](../../../../src/fpas/compiler/compiler/source/diagnosticcode
 Import it as `Codes` and use the named constant at the diagnostic site.
 Add an FP code to this table and the offline help catalog. Add a CLI usage code to the [CLI guide](cli.md).
 The standalone runtime keeps [static messages](../../../../src/fpas/runtime/native/runtime/diagnostics/messages.fpas) separate from the compiler.
-The [bootstrap header](../../../../src/bootstrap/diagnostic_codes.h) contains the text codes that the C bootstrap emits.
+Stage 1 uses the same diagnostic registry as the native compiler.
 
 Compiler and CLI diagnostic codes are listed here. See the
 [Native compiler guide](../compiler/native-compiler.md) for code generation.

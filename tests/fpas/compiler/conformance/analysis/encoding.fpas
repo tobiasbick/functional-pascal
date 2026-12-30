@@ -4,13 +4,53 @@ unit Tests.Fpas.Compiler.Conformance.Analysis.Encoding;
 
 uses Std.Io.Fs.File as File;
 uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
 
+uses Compiler.Source.DiagnosticCodes as Codes;
+uses Compiler.Source.Diagnostics as Diagnostics;
+uses Compiler.Source.Scanner.Lexeme as Lexeme;
 uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
 
 const Bom: array of uint8 := [239, 187, 191];
 const InvalidByte: array of uint8 := [255];
 const Surrogate: array of uint8 := [237, 160, 128];
 const Importer: string := 'program Importer; uses Example as Ex; begin end; end program;';
+
+procedure CheckRange(Prefix: array of uint8; Tail: array of uint8; Width: int64);
+begin
+  case Lexeme.Validate(Prefix + Tail, 'sample.fpas') of
+    when Ok(_):
+      Assert.Fail('Malformed UTF-8 passed validation');
+    when Error(const Problem: Diagnostics.Diagnostic):
+      Assert.Equal(Codes.InvalidUtf8, Problem.Code);
+      Assert.Equal(Prefix.Length(), Problem.StartByte);
+      Assert.Equal(Prefix.Length() + Width, Problem.EndByte);
+  end case;
+end procedure;
+
+@Test.Fact
+procedure RecognizesMarkersAndReportsFullInvalidByteRanges();
+begin
+  for Size: int64 := 0 to 65 do
+    const Pad: array of uint8 := array.CreateFilled(Size, cast 65 as uint8);
+    const Start: array of uint8 := Bom + Pad + '#13#10'.ToUtf8Bytes();
+    for Suffix: string in ['', '#', '$', '#0', '$42', '😀'] do
+      Assert.IsFalse(Lexeme.Validate(Start + Suffix.ToUtf8Bytes(), 'sample.fpas').Unwrap());
+    end for;
+
+    for Suffix: string in ['#if', '#_name', '$"', '##if', '$#if', 'é$"'] do
+      Assert.IsTrue(Lexeme.Validate(Start + Suffix.ToUtf8Bytes(), 'sample.fpas').Unwrap());
+    end for;
+
+    const Prefix: array of uint8 := Pad + '#if é'.ToUtf8Bytes();
+    CheckRange(Prefix, [255], 1);
+    CheckRange(Prefix, [$C2, 65], 2);
+    CheckRange(Prefix, Surrogate, 3);
+    CheckRange(Prefix, [$F4, $90, $80, $80], 4);
+    CheckRange(Prefix, [$F0, $90, $80], 1);
+    Assert.Equal(Size + 2, Lexeme.SkipBlanks('//'.ToUtf8Bytes() + Pad, 0));
+  end for;
+end procedure;
 
 @Test.Fact
 procedure AcceptsBomAndUnicodeScalarsInSource();

@@ -1,0 +1,43 @@
+// [Documentation](../../../../../docs/pascal/program-structure/build/snapshot.md)
+
+unit Compiler.Output.Snapshot;
+
+uses Compiler.Analysis as Analysis;
+uses Compiler.Backend.C11.Writer as Writer;
+uses Compiler.Lowering.Lower as Lower;
+uses Compiler.Semantic.Driver as Driver;
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Source.Diagnostics as Diagnostics;
+uses Compiler.Ssa.Program as Image;
+uses Compiler.Workspace.Store as Workspace;
+
+// Build Project with its own standard library and runtime source. Write a new C source tree
+// at Destination. Return true on success or the failed output operation.
+public function Generate(Project: string; Destination: string): result of (boolean, string);
+requires (Project <> '') and (Destination <> '');
+begin
+  Analysis.UseSources('src/fpas/std', 'src/fpas/runtime/runtime.fpas');
+  const Sources: Workspace.Snapshot := Analysis.Open(Project, [:]);
+  if (Sources.Projects.Length() = 0) or (Sources.Projects[0].Entry = '') then
+    return Error('Expected the FPAS compiler project.');
+  end if;
+
+  const Entry: string := Sources.Projects[0].Entry;
+  var World: Model.WorkspaceSemantics := Analysis.CheckTargetWithRuntime(
+    Entry, Some(Sources), Analysis.RuntimeSource()
+  );
+  var Target: Driver.CheckedTarget := Driver.CheckedTarget.Accept(var World);
+  const Prog: Image.Module := Lower.Program(
+    var Target,
+    Analysis.StandardLibraryRoot(),
+    Entry,
+    false,
+    true
+  );
+  Diagnostics.FinishCompilation();
+
+  return Writer.Write(Prog, Destination);
+end function;
+
+end unit;
+

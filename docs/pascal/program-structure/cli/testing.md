@@ -3,7 +3,7 @@
 <!-- repository-only -->
 Run the repository suite from the root with `bin/fpas test fpas.workspace`.
 Register each new test project in that workspace. The [bootstrap guide](../build/bootstrap.md)
-describes the metadata and compile-and-start tests for the C bootstrap compiler.
+describes the C11 support tests and the [Stage 1 conformance suite](../build/bootstrap-source.md#tests).
 <!-- /repository-only -->
 
 Use `fpas init tests Checks` to create a test project and one annotated unit.

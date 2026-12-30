@@ -139,6 +139,7 @@ neg_min=9223372036854775808/1 out_of_range=true
 - `Negate` and `Abs` preserve canonical form and cannot overflow.
 - `ToFraction` narrows only after reduction. It returns `BigRationalError.OutOfRange` when either term exceeds `int64`.
 - `ParseWithLimits` accepts canonical `<num>/<den>` text separated by one ASCII `/`. It rejects missing or extra slashes, empty terms, `+`, whitespace, and separators, and reports the zero-based UTF-8 `ByteOffset` of the first invalid byte. It checks `MaxDecimalDigits` against the combined numerator and denominator digit counts.
+- `BigFraction.ToCanonicalString` and `BigFraction.ToCanonicalStringWithLimits` are pure.
 - `ToCanonicalStringWithLimits` always writes `<num>/<den>` (for example `0/1`, `-2/3`, `5/1`). It checks `MaxDecimalDigits` against the numerator digits plus `/` plus the denominator digits before allocating the output string.
 - Resource limits use `Std.Math.BigInteger.Limits`. Failed operations leave both operands unchanged.
 

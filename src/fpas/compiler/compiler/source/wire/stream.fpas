@@ -11,8 +11,8 @@ uses Compiler.Source.Scanner.Characters as Characters;
 uses Compiler.Source.Wire as RawWire;
 
 // Byte buffer for one cache payload.
-// Small writes accumulate in Pending; full chunks flush to Chunks so writes stay O(n) even
-// without whole-program exclusive-load optimization (for example in the bootstrap compiler).
+// Small writes accumulate in Pending. Full chunks move to Chunks to keep total work linear
+// even without whole-program exclusive-load optimization.
 public type Writer = record
   // Small trailing bytes waiting to flush.
   Pending: array of uint8 := [];

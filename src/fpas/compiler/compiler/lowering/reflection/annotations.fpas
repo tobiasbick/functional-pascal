@@ -178,8 +178,9 @@ begin
   ];
 end procedure;
 
-// Read annotation applications and declaration policy markers attached to Declaration in Tree.
-public function Read(Tree: Syntax.Pool; Declaration: Nodes.Node): Markers;
+// Read the annotations on Declaration in Tree. During reservation, only runtime markers
+// affect routine slots. Resolve the other applications after all type declarations are available.
+public function Read(Tree: Syntax.Pool; Declaration: Nodes.Node; ReserveRoutine: boolean): Markers;
 begin
   var Marks: Markers := Markers(Position := Declaration.StartByte);
   var Seen: array of int64 := [];
@@ -235,6 +236,8 @@ begin
       else
         Origin.FailAt(Start, 'Unknown runtime annotation');
       end if;
+    elsif ReserveRoutine then
+      continue;
     elsif Units.IsReflectionAlias(Head) then
       if Parts.Rest = '' then
         Origin.FailAt(Start, 'Unknown or duplicate annotation policy');

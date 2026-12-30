@@ -250,11 +250,14 @@ begin
 end procedure;
 
 @Test.Fact
-procedure BootstrapExplainsMissingCompilerSupport();
+procedure StageOneCompilesAndRunsFpasmImports();
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   Files(Work.Directory);
-  Bootstrap.Compile(Work.Directory, 'demo.fpas', 1, 'requires the self-hosted compiler');
+  Bootstrap.Compile(Work.Directory, 'demo.fpas', 0, '');
+  Harness.Run(Work.Directory, 'program.exe', [], 0, '', []);
+  Bootstrap.CompileTo(Work.Directory, 'demo.fpasproj', 'project.exe', 0, '');
+  Harness.Run(Work.Directory, 'project.exe', [], 0, '', []);
 end procedure;
 
 end unit;

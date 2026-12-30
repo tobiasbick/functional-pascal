@@ -1,0 +1,137 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/build/snapshot.md)
+
+unit Compiler.Backend.C11.Instructions;
+
+uses Std.Text.Builder as Text;
+
+uses Compiler.Backend.C11.Managed as Managed;
+uses Compiler.Backend.C11.Names as N;
+uses Compiler.Backend.C11.Raw as Raw;
+uses Compiler.Backend.C11.Scalar as Scalar;
+uses Compiler.Backend.Types as Types;
+uses Compiler.Source.Diagnostics.Origin as Origin;
+uses Compiler.Ssa.Model as Ssa;
+uses Compiler.Ssa.Opcodes as Op;
+uses Compiler.Ssa.Passes.Exclusive as Exclusive;
+uses Compiler.Ssa.Program as Image;
+uses Runtime.Layout as Layout;
+
+function Kernel(G: Ssa.Graph; I: Ssa.Instruction; A: string; B: string; C: string): string;
+begin
+  case I.Kind of
+    // The portable snapshot always selects the baseline FPASM implementation.
+    when Op.FeatureTest:
+      return '0';
+    when Op.KernelSelect:
+      return A + '?' + B + ':' + C;
+    when Op.SpanAddress:
+      return A + '+' + N.Num(Layout.ObjectFields);
+    when Op.SpanLength:
+      return 'source_load(' + A + ',' + N.Num(Layout.ObjectLength) + ',8)';
+    when Op.SpanLoad:
+      const Width: int64 := Op.Lanes(G.ValueRoles[I.Destination]);
+      if Width = 1 then
+        if G.ValueTypes[I.Destination] <> Op.TypeUInt8 then
+          Origin.Fail('Expected byte span');
+        end if;
+
+        return '*(uint8_t*)span_at(' + A + ',' + B + ',' + C + ',1)';
+      end if;
+
+      return 'span_read(' + A + ',' + B + ',' + C + ',' + N.IndexOf(Width) + ')';
+    when Op.ByteSplat:
+      return 'splat(' + A + ')';
+    when Op.ByteBinary:
+      if I.Aux0 = Op.Compare then
+        return 'equal_bytes(' + A + ',' + B + ')';
+      end if;
+
+      if I.Aux0 = Op.BitOr then
+        return 'or_bytes(' + A + ',' + B + ')';
+      end if;
+
+      return '';
+    when Op.ByteMask:
+      return 'byte_mask(' + A + ',' + N.IndexOf(Op.Lanes(G.ValueRoles[I.Inputs[0]])) + ')';
+    else
+      return '';
+  end case;
+end function;
+
+// Emit instruction I from graph G of Prog into Out. Args maps SSA values to C names.
+public procedure Emit(
+  var Out: Text.Buffer;
+  Prog: Image.Module;
+  G: Ssa.Graph;
+  I: Ssa.Instruction;
+  Args: array of string
+);
+requires Args.Length() = G.ValueTypes.Length();
+begin
+  const K: uint64 := I.Kind;
+  if K = Op.SpanKeep then
+    return;
+  end if;
+  const Count: int64 := I.Inputs.Length();
+  const A: string := if Count > 0 then
+    Args[I.Inputs[0]]
+  else
+    '0'
+  end if;
+  const B: string := if Count > 1 then
+    Args[I.Inputs[1]]
+  else
+    '0'
+  end if;
+  const C: string := if Count > 2 then
+    Args[I.Inputs[2]]
+  else
+    '0'
+  end if;
+  var Expr: string := '';
+  case K of
+    when Op.LoadConst, Op.ConstBits, Op.CopyValue, Op.BoolNot, Op.Compare, Op.Convert, Op.WordIntrinsic, Op.KernelCast, Op.Sse32, Op.InMask, Op.Add, Op.Sub, Op.Mul, Op.Divide, Op.IntegerDivide, Op.Modulo, Op.Neg, Op.ShiftLeft, Op.ShiftRight, Op.BitNot, Op.BitAnd, Op.BitOr, Op.BitXor:
+      const T: uint64 := Types.Storage(Prog, G.ValueTypes[I.Destination]);
+      const Source: uint64 := if Count = 0 then
+        Op.TypeVoid
+      else
+        Types.Storage(Prog, G.ValueTypes[I.Inputs[0]])
+      end if;
+      Expr := Scalar.Expression(Prog, I, T, Source, A, B);
+    when Op.Alloc, Op.Free, Op.LoadU8, Op.LoadU64, Op.LoadAddress, Op.StoreU8, Op.StoreU64, Op.StoreAddress, Op.CopyMemory, Op.ZeroMemory, Op.StaticText, Op.RuntimeStack, Op.RuntimeImage, Op.RuntimeService, Op.CallC, Op.RuntimeCallback, Op.InvokeNative, Op.AtomicFence, Op.CpuPause, Op.AtomicLoad, Op.AtomicStore, Op.AtomicExchange, Op.AtomicFetchAdd, Op.AtomicCompareExchange:
+      Expr := Raw.Expression(var Out, Prog, G, I, Args, A, B, C);
+    when Op.FeatureTest, Op.KernelSelect, Op.SpanAddress, Op.SpanLength, Op.SpanLoad, Op.ByteSplat, Op.ByteBinary, Op.ByteMask:
+      Expr := Kernel(G, I, A, B, C);
+    else
+      Expr := Managed.Expression(var Out, Prog, G, I, Args, A, B, C);
+  end case;
+
+  if Expr = '' then
+    Origin.Fail('Unsupported C11 operation ' + N.Num(K));
+  end if;
+
+  if I.Destination >= 0 then
+    Text.Append(var Out, Args[I.Destination] + '=');
+  end if;
+
+  if ((K = Op.MakeAggregate) and (I.Aux1 = Exclusive.Consumes)
+    and ((Count > 0) or (Types.Kind(
+    Prog,
+    G.ValueTypes[I.Destination]
+  ) in [Image.KindRecord, Image.KindDictionary])))
+    or ((K in [
+    Op.ReplaceField,
+    Op.ReplaceIndex,
+    Op.DictRemove,
+    Op.Concat
+  ]) and (I.Aux1 = Exclusive.Copies)
+    and not ((K = Op.Concat) and (I.Aux0 = 1)))
+  then
+    Expr := 'claim(' + Expr + ')';
+  end if;
+
+  Text.Append(var Out, Expr + ';'#10);
+end procedure;
+
+end unit;
+

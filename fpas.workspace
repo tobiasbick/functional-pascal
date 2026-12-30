@@ -11,7 +11,6 @@
     "src/fpas/compiler/compiler-backend.fpasproj",
     "src/fpas/compiler/compiler-lowering.fpasproj",
     "src/fpas/compiler/compiler-output.fpasproj",
-    "src/fpas/compiler/bootstrap.fpasproj",
     "src/fpas/compiler/compiler-cli.fpasproj",
     "src/fpas/compiler/compiler-docs.fpasproj",
     "src/fpas/compiler/compiler-format.fpasproj",

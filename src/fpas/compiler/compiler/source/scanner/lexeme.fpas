@@ -2,8 +2,10 @@
 
 unit Compiler.Source.Scanner.Lexeme;
 
+uses Std.Bytes.Scan as Scan;
 uses Std.Collections.ArrayList as ArrayList;
 uses Std.Collections.Arrays as Arrays;
+uses Std.Text.Utf8 as Utf8;
 
 uses Compiler.Source.DiagnosticCodes as Codes;
 uses Compiler.Source.Diagnostics as Diagnostics;
@@ -90,21 +92,26 @@ begin
   return -1;
 end function;
 
-function InvalidEncoding(
-  Path: string;
-  Source: array of uint8;
-  At: int64;
-  Width: int64
-): Diagnostics.Diagnostic;
+function InvalidEncoding(Path: string; Source: array of uint8; At: int64): Diagnostics.Diagnostic;
 begin
+  // Highlight the full malformed sequence, or just its lead byte for a truncated sequence.
+  const Lead: uint8 := Source[At];
+  const Width: int64 := if (Lead < $C2) or (Lead > $F4) then
+    1
+  elsif Lead < $E0 then
+    2
+  elsif Lead < $F0 then
+    3
+  else
+    4
+  end if;
+  const Count: int64 := if Width <= Source.Length() - At then
+    Width
+  else
+    1
+  end if;
   return Diagnostics.AtRange(
-    Path,
-    Source,
-    At,
-    At + Width,
-    'Invalid UTF-8 source encoding',
-    Codes.InvalidUtf8,
-    'lex'
+    Path, Source, At, At + Count, 'Invalid UTF-8 source encoding', Codes.InvalidUtf8, 'lex'
   );
 end function;
 
@@ -116,66 +123,37 @@ public function Validate(
 ): result of (boolean, Diagnostics.Diagnostic);
 begin
   const Size: int64 := Source.Length();
-  var At: int64 := 0;
-  var NeedsLineScan: boolean := false;
-  while At < Size do
-    const Lead: int64 := cast Source[At] as int64;
-    if Lead < 128 then
-      if (Lead = 36) and (At + 1 < Size) and (Source[At + 1] = 34) then
-        NeedsLineScan := true;
-      end if;
+  const First: int64 := Scan.UntilNonAscii(Source, cast Utf8.BomLength(Source) as uint64);
+  if First < Size then
+    const Bad: int64 := First + Utf8.ValidPrefixLength(Source, First, Size - First);
+    if Bad < Size then
+      return Error(InvalidEncoding(Path, Source, Bad));
+    end if;
+  end if;
 
-      if (Lead = 35) and (At + 1 < Size) then
-        const Next: int64 := cast Source[At + 1] as int64;
-        if ((Next >= 65) and (Next <= 90)) or ((Next >= 97) and (Next <= 122)) or (Next = 95) then
-          NeedsLineScan := true;
+  var At: int64 := 0;
+  while At + 1 < Size do
+    At := Scan.UntilEither(Source, cast At as uint64, 35, 36);
+    // Keep consecutive numeric escapes on the scalar path.
+    while At + 1 < Size do
+      const Code: uint8 := Source[At];
+      if Code = 35 then
+        if IsNameStart(cast Source[At + 1] as int64) then
+          return Ok(true);
         end if;
+      elsif Code = 36 then
+        if Source[At + 1] = 34 then
+          return Ok(true);
+        end if;
+      elsif not IsDigit(cast Code as int64) then
+        break;
       end if;
 
       At := At + 1;
-      continue;
-    end if;
-
-    var Width: int64 := 0;
-    var Minimum: int64 := 128;
-    var Maximum: int64 := 191;
-    if (Lead >= 194) and (Lead <= 223) then
-      Width := 2;
-    elsif (Lead >= 224) and (Lead <= 239) then
-      Width := 3;
-      if Lead = 224 then
-        Minimum := 160;
-      elsif Lead = 237 then
-        Maximum := 159;
-      end if;
-    elsif (Lead >= 240) and (Lead <= 244) then
-      Width := 4;
-      if Lead = 240 then
-        Minimum := 144;
-      elsif Lead = 244 then
-        Maximum := 143;
-      end if;
-    end if;
-
-    if (Width = 0) or (Width > Size - At) then
-      return Error(InvalidEncoding(Path, Source, At, 1));
-    end if;
-    const Second: int64 := cast Source[At + 1] as int64;
-    if (Second < Minimum) or (Second > Maximum) then
-      return Error(InvalidEncoding(Path, Source, At, Width));
-    end if;
-
-    for Offset: int64 := 2 to Width - 1 do
-      const Trail: int64 := cast Source[At + Offset] as int64;
-      if (Trail < 128) or (Trail > 191) then
-        return Error(InvalidEncoding(Path, Source, At, Width));
-      end if;
-    end for;
-
-    At := At + Width;
+    end while;
   end while;
 
-  return Ok(NeedsLineScan);
+  return Ok(false);
 end function;
 
 // Skip blanks and line comments in Source from Start and return the next token offset.
@@ -183,8 +161,8 @@ public function SkipBlanks(Source: array of uint8; Start: int64): int64;
 begin
   const Size: int64 := Source.Length();
   var At: int64 := Start;
-  if (At = 0) and (Size >= 3) and (Source[0] = 239) and (Source[1] = 187) and (Source[2] = 191) then
-    At := 3;
+  if At = 0 then
+    At := Utf8.BomLength(Source);
   end if;
 
   while At < Size do
@@ -194,10 +172,7 @@ begin
     elsif (Code = 32) or (Code = 9) or (Code = 10) or (Code = 13) then
       At := At + 1;
     elsif (Code = 47) and (At + 1 < Size) and (Source[At + 1] = 47) then
-      At := At + 2;
-      while (At < Size) and (Source[At] <> 10) and (Source[At] <> 13) do
-        At := At + 1;
-      end while;
+      At := Scan.UntilEither(Source, cast (At + 2) as uint64, 13, 10);
     else
       return At;
     end if;
@@ -398,9 +373,7 @@ begin
       var Open: boolean := true;
       while Open do
         const RunStart: int64 := At;
-        while (At < Size) and (Source[At] <> 39) do
-          At := At + 1;
-        end while;
+        At := Scan.UntilEither(Source, cast At as uint64, 39, 39);
 
         if At >= Size then
           return TextScan(

@@ -287,11 +287,15 @@ begin
   Cursor.Expect(var Input, ';');
 end procedure;
 
-procedure RecordMembers(var Input: Cursor.State; Id: int64);
+procedure RecordMembers(var Input: Cursor.State; Id: int64; Annotation: boolean);
 begin
   while not Cursor.Ended(Input) and not Cursor.At(Input, 'end') do
     const Before: int64 := Cursor.First(Input);
     const Child: int64 := Links.Open(Input.Edges, Nodes.Kind.Field, Before);
+    if Annotation and Cursor.At(Input, 'public') then
+      Cursor.Problem(var Input, 'An annotation contains only fields without visibility modifiers');
+    end if;
+
     Prefix(var Input, Child, true);
     var Suffix: string := '';
     if Cursor.At(
@@ -455,7 +459,7 @@ begin
       end if;
 
       if Form in ['record', 'union', 'annotation'] then
-        RecordMembers(var Input, Id);
+        RecordMembers(var Input, Id, Form = 'annotation');
       else
         Variants(var Input, Id);
       end if;

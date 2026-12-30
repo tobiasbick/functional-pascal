@@ -40,7 +40,7 @@ end procedure;
 @Test.InlineData(
   '',
   'case Some(1) of when Some(const X): null; when None: null; end case;',
-  'Expected '':'''
+  'FP1300: Expected :.'
 )
 @Test.InlineData(
   '',
@@ -85,18 +85,22 @@ end procedure;
   '', 'discard case true of when false: 0; end case;',
   'Boolean case must cover true and false'
 )
-@Test.InlineData('', 'discard case true of when true: 0 when false: 1; end case;', 'Expected '';''')
+@Test.InlineData(
+  '',
+  'discard case true of when true: 0 when false: 1; end case;',
+  'FP1300: Expected ;.'
+)
 @Test.InlineData(
   '',
   'case true of when true: when false: null; end case;',
-  'A case arm needs a statement'
+  'FP1300: A body needs a statement; write null; for none'
 )
 @Test.InlineData(
   'type Span = int64 range -2..3;',
   'const X: Span := 1; case X of when -2..0, 2..3: null; end case;',
   'Subrange case must cover every value in the range'
 )
-@Test.InlineData('', 'case 1 of when 1: null; end case;', 'An integer or string case requires else')
+@Test.InlineData('', 'case 1 of when 1: null; end case;', 'FP3053: Expected else')
 @Test.InlineData('', 'case 1 of when 3..1: null; else null; end case;', 'Inverted case range')
 @Test.InlineData(
   '', 'case 2 of when 1..3: null; when (1 + 1): null; else null; end case;',
@@ -136,12 +140,12 @@ end procedure;
 )
 @Test.InlineData(
   '', 'var X: int64 := 1; case 1 of when X: null; else null; end case;',
-  'Expected a compile-time pattern constant'
+  'FP3054: Expected a compile-time constant of the case type'
 )
 @Test.InlineData(
   'function GetNumber(): int64; begin return 1; end function;',
   'const X: int64 := GetNumber(); case 1 of when X: null; else null; end case;',
-  'Expected a compile-time pattern constant'
+  'FP3054: Expected a compile-time constant of the case type'
 )
 @Test.InlineData(
   '', 'if Some(1) is Some(const X: int64) then null; end if;',
@@ -150,7 +154,7 @@ end procedure;
 @Test.InlineData(
   'type Tracked = record release procedure Close(Self: Tracked); begin null; end procedure; end record;',
   'discard Some(Tracked()) is Some(const X: Tracked);',
-  'An owned payload can only be ignored with _'
+  'FP3050: Pattern bindings are not allowed in is expressions'
 )
 procedure RejectsInvalidPatterns(Declarations: string; Body: string; Diagnostic: string);
 begin

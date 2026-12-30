@@ -40,7 +40,7 @@ A build alone never marks an edit as tested.
 The first run, an unknown change or a change to the input inventory requires the full suite.
 Use `fpas sdk test --all` to run the full suite even when all inputs match.
 
-The full suite builds the native fixtures. CTest checks metadata, division, runtime reachability,
+The full suite builds the native fixtures. CTest checks C11 scalar and vector operations,
 [release packaging and mismatch handling](distribution.md#verification), and a bootstrap program.
 FPAS then checks [fpas.workspace](../../../../fpas.workspace) and runs the workspace tests.
 The native and CLI cases use the installed compiler in `bin/`.
@@ -61,15 +61,13 @@ bin/fpas test --timeout-ms 60000 fpas.workspace
 ```
 
 The [native bootstrap](../compiler/native-compiler.md#native-bootstrap) starts from source.
-The C bootstrap frontend lowers the FPAS runtime to C functions. CMake
-compiles those functions into relocatable runtime objects.
-`fpas-bootstrap` compiles `src/fpas/compiler/bootstrap.fpas` to a native
-Stage 1 executable. Stage 1 builds the [target runtime archive](runtime-archive.md) from source.
-It checks the compiler project and links the native compiler against that archive.
+The C toolchain builds the [C11 snapshot](snapshot.md) as `stage1`.
+Stage 1 runs `runtime build --force` to build the [target runtime archive](runtime-archive.md) from source.
+It then runs `build --release` on [the compiler project](../../../../src/fpas/compiler/fpas.fpasproj) to create the native Stage 2 compiler.
 The [release command](distribution.md#verification) verifies both outputs before publication.
 It writes ELF on Linux or PE32+ on Windows. Compiler IR stays in memory.
 
-The C compiler, Stage 1, and native build objects stay in `.bootstrap/`.
+Stage 1 and native build objects stay in `.bootstrap/`.
 The published `bin/` contains `fpas` (`fpas.exe` on Windows), `std/`, `runtime/`, `docs/`,
 a [unit cache identity](unit-objects.md#prebuilt-standard-library-archive) next to the executable, the CUI shared library (`cui.dll` or `libcui.so`), the [FPAS license](../../../../LICENSE.md), and `LICENSE/` with the
 [third-party license notices](../../../../third-party/README.md).
@@ -80,11 +78,8 @@ The compiler emits native executables directly.
 Configure with `-DBUILD_TESTING=OFF` to omit the CTest tests. The FPAS
 test projects run directly from the published compiler in either configuration.
 
-Use `bin/fpas` to compile programs and projects. Use the C compiler to
-bootstrap `src/fpas/compiler/` and to exercise the [bootstrap language support](bootstrap-source.md).
-Use `fpas-bootstrap` with a new output
-path for the stage-one executable. The bootstrap compiler reads source files up
-to 16 MiB each.
+Use `bin/fpas` to compile programs and projects.
+Use [the Stage 1 tests](bootstrap-source.md#tests) to check a regenerated snapshot.
 
 After changing compiler sources, build the compiler target and its dependencies.
 

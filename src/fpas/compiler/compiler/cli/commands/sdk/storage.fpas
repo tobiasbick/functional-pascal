@@ -120,12 +120,9 @@ begin
     if try AtPath(File.ReadText(Path), Path) = Value then
       return Ok(false);
     end if;
-
-    discard try AtPath(File.ReplaceBytes(Path, Value.ToUtf8Bytes()), Path);
-  else
-    discard try AtPath(File.CreateBytes(Path, Value.ToUtf8Bytes()), Path);
   end if;
 
+  discard try AtPath(File.PublishBytes(Path, Value.ToUtf8Bytes()), Path);
   return Ok(true);
 end function;
 

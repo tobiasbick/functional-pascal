@@ -94,19 +94,6 @@ begin
     end if;
   end if;
 
-  if M.Web and (Step.Kind in [
-    Op.CLoad,
-    Op.CStore,
-    Op.COffset,
-    Op.CFloatBits,
-    Op.CTextRead,
-    Op.CTextSlice,
-    Op.CTextWrite
-  ])
-  then
-    return Memory.Emit(Out, Graph, Step);
-  end if;
-
   if Step.Kind = Op.KernelConvert then
     return Emit(
       Out, Graph, Step with
@@ -167,6 +154,8 @@ begin
   end if;
 
   if Step.Kind in [
+    Op.CAllocate, Op.CFree, Op.CLoad, Op.CStore, Op.COffset, Op.CFloatBits,
+    Op.CTextRead, Op.CCopySlice, Op.CTextWrite,
     Op.Alloc,
     Op.Free,
     Op.LoadU64,

@@ -424,6 +424,9 @@ begin
       return Callable(var State, [Address, Count], VoidType);
     when 'Copy':
       return Callable(var State, [Address, Address, Count], VoidType);
+    when 'CopyBytes':
+      const Bytes: int64 := ArrayType(var State, ByteType);
+      return Callable(var State, [Address, Count], Bytes);
     when 'LoadU64':
       return Callable(var State, [Address, Count], Count);
     when 'StoreU64':

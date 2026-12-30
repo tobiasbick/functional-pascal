@@ -15,6 +15,19 @@ begin
   return Rational.BigFraction.Parse(Text).Unwrap();
 end function;
 
+pure function Canonical(Value: Rational.BigFraction): string;
+begin
+  return Value.ToCanonicalString().Unwrap();
+end function;
+
+@Test.Fact
+procedure FormatsBothPartsWithoutSideEffects();
+begin
+  const Value: Rational.BigFraction := ParseOk('-1000000000000000000/3');
+  Assert.Equal('-1000000000000000000/3', Canonical(Value));
+  Assert.Equal(Canonical(Value), Value.ToCanonicalStringWithLimits(Big.Limits()).Unwrap());
+end procedure;
+
 function BigIntOk(Text: string): Big.BigInt;
 begin
   return Big.BigInt.Parse(Text).Unwrap();

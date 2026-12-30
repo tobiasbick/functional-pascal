@@ -1,7 +1,7 @@
 # Native backend
 
 Stage 1 and the published compiler use the FPAS backend to turn verified IR into x86-64 executables.
-The C bootstrap emits Stage 1. See [native targets](../projects/native-targets.md) for supported platforms and porting steps.
+The [C11 snapshot](../build/snapshot.md) supplies Stage 1. See [native targets](../projects/native-targets.md) for supported platforms and porting steps.
 
 [Compiler.Output.Native](../../../../src/fpas/compiler/compiler/output/native.fpas)
 passes the program IR to the executable writer. The writer links reachable members from the selected [runtime archive](../build/runtime-archive.md).
@@ -15,6 +15,8 @@ passes the program IR to the executable writer. The writer links reachable membe
 
 A buffer holds up to 256 MiB. Eight spare bytes allow a full word read at the last byte.
 If an append fails, the buffer records the failure and keeps its contents.
+`Buffer.Snapshot` uses [`Runtime.Memory.CopyBytes`](compiler-ir.md#raw-memory) to copy the written bytes into a managed array for the runtime archive or a unit object.
+An empty buffer returns an empty array without reading its data address.
 If output or fixups reach the limit, the diagnostic gives the buffer name, size, and limit.
 
 - [Growable byte buffers](../../../../src/fpas/compiler/compiler/backend/code/buffer.fpas)
@@ -377,7 +379,7 @@ exact trapping source line.
 To map a release frame to a source line, the runtime walks the native frame
 pointer chain from `Runtime.Memory.FramePointer()` to the target frame,
 reads the saved return address, and binary-searches the PC table. Debug
-builds and the C bootstrap continue to store IR instruction indices in
+builds store IR instruction indices in
 `FrameInstruction`.
 
 - [Code-offset PC tables and cold trap stubs](../../../../src/fpas/compiler/compiler/backend/x64/pctable.fpas)

@@ -202,12 +202,14 @@ begin
       end if;
 
       Frame.SaveValue(F, Step.Destination);
-    when Op.CTextSlice:
+    when Op.CCopySlice:
       Frame.LoadValue(F, Encoding.Arg0, Step.Inputs[0]);
       Frame.LoadValue(F, Encoding.Arg1, Step.Inputs[1]);
       Encoding.CallImport(
         F.State, if Step.Aux0 = cast 0 as uint64 then
           Imports.FpnCCopyTextBytes
+        elsif Step.Aux0 = 2 then
+          Imports.FpnCCopyBytes
         else
           Imports.FpnCBlockText
         end if

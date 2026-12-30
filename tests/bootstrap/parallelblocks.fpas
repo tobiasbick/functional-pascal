@@ -82,7 +82,11 @@ end procedure;
 )
 @Test.InlineData('', 'parallel end parallel;', 'Expected const')
 @Test.InlineData('', 'parallel var X: int64 := 0; end parallel;', 'Expected const')
-@Test.InlineData('', 'parallel const X := 0; end parallel;', 'Expected '':''')
+@Test.InlineData(
+  '',
+  'parallel const X := 0; end parallel;',
+  'FP1300: Expected : before the binding type.'
+)
 @Test.InlineData(
   '',
   'parallel const X: int64 := 0; const X: int64 := 1; end parallel;',
@@ -111,7 +115,7 @@ end procedure;
 @Test.InlineData(
   '',
   'parallel const X: int64 := ''text''; end parallel;',
-  'Expression type mismatch'
+  'FP3100: Initializer has a different type.'
 )
 @Test.InlineData(
   '',
@@ -121,7 +125,7 @@ end procedure;
 @Test.InlineData(
   '',
   'begin parallel const X: int64 := 1; end parallel; end; discard X;',
-  'Unknown value X'
+  'FP3003: Unknown name X'
 )
 @Test.InlineData(
   'procedure Bad(var Source: int64); begin parallel const X: int64 := Source; end parallel; end procedure;',
@@ -139,28 +143,30 @@ end procedure;
 )
 @Test.InlineData(
   'library PlatformMath windows ''ucrtbase.dll''; linux ''libm.so.6''; end library; function Sin(X: float64): float64 external PlatformMath name ''sin'';',
-  'parallel const X: float64 := Sin(0.5); end parallel;', 'forbidden host operation'
+  'parallel const X: float64 := Sin(0.5); end parallel;',
+  'FP3070: Parallel initializer X has a forbidden effect: native C call'
 )
 @Test.InlineData(
   'var Shared: int64 := 0;',
   'parallel const X: int64 := Shared; end parallel;',
-  'shared mutable state'
+  'FP3070: Parallel initializer X has a forbidden effect: read of a mutable global'
 )
 @Test.InlineData(
   'var Shared: int64 := 0; function Touch(): int64; begin Shared := 1; return 1; end function;',
-  'parallel const X: int64 := Touch(); end parallel;', 'shared mutable state'
+  'parallel const X: int64 := Touch(); end parallel;',
+  'FP3070: Parallel initializer X has a forbidden effect: write to a mutable global'
 )
 @Test.InlineData(
   'uses Std.Io.Fs as Fs;',
   'parallel const X: result of (uint64, Fs.IoError) := Fs.WriteBytes(''out'', []); end parallel;',
-  'forbidden host operation'
+  'FP3070: Parallel initializer X has a forbidden effect: fs.write'
 )
 @Test.InlineData(
   'var Shared: int64 := 0; type Handle = record public Id: int64 := 1; release procedure Drop(Self: Handle);'#10 +
   'begin Shared := Self.Id; end procedure; end record; function Use(): int64; begin using const Owned: Handle := Handle();'#10 +
   'return Owned.Id; end function;',
   'parallel const X: int64 := Use(); end parallel;',
-  'shared mutable state'
+  'FP3070: Parallel initializer X has a forbidden effect: write to a mutable global'
 )
 @Test.InlineData(
   'function Pure(): int64; begin return 1; end function; const Known: function(): int64 := Pure;'#10 +

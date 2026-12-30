@@ -12,6 +12,7 @@
     "Compiler.Output.Incremental",
     "Compiler.Output.Native",
     "Compiler.Output.RuntimeArchive",
+    "Compiler.Output.Snapshot",
     "Compiler.Output.StdArchive",
     "Compiler.Output.StdLib"
   ],

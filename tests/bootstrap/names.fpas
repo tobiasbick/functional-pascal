@@ -20,7 +20,7 @@ procedure RejectsTrailingDotInProgramName();
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   Harness.Write(Work.Directory, 'fixture.fpas', 'program App.; begin null; end; end program;');
-  Bootstrap.Compile(Work.Directory, 'fixture.fpas', 1, '1:13: Expected a name');
+  Bootstrap.Compile(Work.Directory, 'fixture.fpas', 1, '1:13: error FP1300: Expected identifier');
   Harness.Reject(Work.Directory, 'fixture.fpas', ['FP1300', 'Expected identifier']);
 end procedure;
 
@@ -35,14 +35,17 @@ begin
 end procedure;
 
 @Test.Theory
-@Test.InlineData('Program CaseNames; begin null; end; end program;', 'Expected program')
+@Test.InlineData(
+  'Program CaseNames; begin null; end; end program;',
+  'FP1300: Expected unit or program.'
+)
 @Test.InlineData(
   'program CaseNames; begin const Item: int64 := 1; discard item; end; end program;',
-  'Unknown value item'
+  'FP3003: Unknown name item'
 )
 @Test.InlineData(
   'program ImportList; uses Std.Process as Process, Std.Io.Fs as Fs; begin null; end; end program;',
-  'Expected '';'''
+  'FP1300: Expected ;.'
 )
 @Test.InlineData(
   'program Fixture; type Reply = enum Quit; end enum; begin var Reply: Reply := Reply.Quit; end; end program;',
@@ -54,7 +57,7 @@ end procedure;
 )
 @Test.InlineData(
   'program Fixture; uses Std.Process as Reply; type Reply = enum Quit; end enum; begin null; end; end program;',
-  'type Reply conflicts with a unit alias'
+  'FP3001: The unit alias Reply conflicts with a top-level declaration.'
 )
 @Test.InlineData(
   'program Fixture; begin const int64: int64 := 1; end; end program;',
@@ -66,7 +69,7 @@ end procedure;
 )
 @Test.InlineData(
   'program Fixture; begin var _: int64 := 3; end; end program;',
-  'The pattern wildcard _ cannot be used as an identifier'
+  'FP1300: Expected identifier.'
 )
 @Test.InlineData(
   'program Fixture; type Entry = record public Value: int64; public Value: int64; end record; begin null; end; end program;',
@@ -74,11 +77,11 @@ end procedure;
 )
 @Test.InlineData(
   'program Fixture; type Entry = record public Value: int64; public static procedure Value(); begin null; end procedure; end record; begin null; end; end program;',
-  'Duplicate name Value'
+  'FP3001: Duplicate method Value'
 )
 @Test.InlineData(
   'program Fixture; type Entry = record public static procedure Show(); begin null; end procedure; public static procedure Show(); begin null; end procedure; end record; begin null; end; end program;',
-  'Duplicate name Show'
+  'FP3001: Duplicate method Show'
 )
 @Test.InlineData(
   'program Fixture; type Flag = enum Ready; Ready; end enum; begin null; end; end program;',

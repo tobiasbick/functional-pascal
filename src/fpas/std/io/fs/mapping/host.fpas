@@ -760,13 +760,7 @@ begin
 
   case BytePointerAt(ViewBits, Adjust + LogicalStart) of
     when Some(const StartPtr: cpointer of uint8):
-      // array.Generate allocates without zero-filling and writes elements directly in --release.
-      return array.Generate(
-        Count,
-        function(Index: int64): uint8 begin
-          return C.Load(C.Offset(StartPtr, Index));
-        end function
-      );
+      return C.CopyBytes(StartPtr, Count);
     when None:
       panic('File mapping view is unexpectedly absent');
   end case;

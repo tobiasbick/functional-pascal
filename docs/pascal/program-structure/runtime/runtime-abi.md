@@ -47,6 +47,9 @@ They change an [exclusive object](../compiler/native-heap.md#exclusive-values) i
 `fpn_dict_remove` keeps the source available and calls operation 9 of `managed_dictionary`.
 The compiler uses this entry when the application overrides the runtime.
 Shared arrays, records and non-owning dictionaries can retain their identity on a bit-identical store.
+`fpn_c_copy_bytes` checks address arithmetic, allocates a packed byte array and copies the requested range.
+The caller keeps the source memory readable until the copy completes.
+
 `fpn_dict_update` can return a shared [dictionary snapshot](../compiler/native-compiler.md#runtime-collections).
 Dictionary reads use logical slots. A mutable borrow of a snapshot first copies the entries to flat storage.
 
@@ -68,17 +71,14 @@ and [dictionary key hashing](../../../../src/fpas/runtime/native/runtime/compari
 
 ## Bootstrap and native builds
 
-For Stage 1, the C bootstrap translates raw FPAS runtime routines to C.
-The Windows Stage 1 archive includes the MSVC support that C code needs.
+The [C11 snapshot](../build/snapshot.md) includes the runtime for Stage 1.
 
 Stage 1 and the published compiler link the program with the selected members of the [runtime archive](../build/runtime-archive.md).
 The executable loader resolves its system imports. The native Windows startup calls FPAS directly.
 
 ## Source
 
-- [Runtime import order](../../../../src/bootstrap/runtime/runtime.h)
-- [FPAS export signatures](../../../../src/bootstrap/runtime/exports.h)
-- [Bootstrap source exporter](../../../../src/bootstrap/output/runtime_source.c)
+- [Runtime import order](../../../../src/fpas/compiler/compiler/backend/bindings/imports.fpas)
 - [Values, strings, arrays, and dictionaries](../../../../src/fpas/runtime/native/runtime/abi/values.fpas)
 - [Ownership and scopes](../../../../src/fpas/runtime/native/runtime/abi/ownership.fpas)
 - [Places and borrows](../../../../src/fpas/runtime/native/runtime/abi/places.fpas)

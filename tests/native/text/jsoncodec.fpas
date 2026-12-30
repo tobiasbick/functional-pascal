@@ -238,6 +238,7 @@ begin
   const CodecText: string := File.ReadText(CodecPath).Unwrap();
   Assert.ContainsText('// [Documentation](../docs/model.md)', CodecText);
   Assert.ContainsText('// fpas-json-codec-key: ', CodecText);
+  discard Harness.Compiler(Work.Directory, ['fmt', '--check', 'src/app/jsoncodecs.fpas'], 0);
 
   discard Harness.Compiler(
     Work.Directory,

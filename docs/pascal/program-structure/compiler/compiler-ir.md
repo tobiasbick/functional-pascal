@@ -2,19 +2,9 @@
 
 The FPAS compiler lowers checked units into an in-memory
 [typed SSA module](native-compiler.md#compiler-ir) (`Compiler.Ssa.Program.Module`).
-The C bootstrap verifies types, register flow, ownership, host calls, and graph
-dependencies once before it passes the program to the native or C emitter.
-
-The bootstrap uses `APPEND_ITEM` to build non-owning arrays in
-`array.Generate` and `array.CreateFilled`. The destination and the input
-array use the same private register. The callback receives only the index.
-For owned elements, `array.Generate` moves each callback result into the array
-with `APPEND_OWNED`. A synchronous call can borrow an element with `GET_INDEX`.
-
-When the C bootstrap passes a program with graphs, it also supplies one flag
-per function with an unresolved indirect call. The verifier propagates these
-flags through the graph effect checks. They are frontend analysis results and
-are not serialized into the IR image.
+The [module verifier](../../../../src/fpas/compiler/compiler/ssa/moduleverify.fpas) checks the module before emission.
+The [instruction verifier](../../../../src/fpas/compiler/compiler/ssa/verify.fpas) checks SSA inputs, result types and control flow.
+Stage 1 and the published compiler share these passes.
 
 `RUN_GRAPH` takes the graph index, capture base, result base, and CPU percentage.
 Zero selects the default budget. The native backend passes the percentage and
@@ -30,8 +20,6 @@ layouts. A record needs finite values for all fields. A sum needs one finite var
 When a comparison needs field types, the emitter writes
 descriptor indices so the runtime can follow the type of each stored value.
 
-[Finite layout verification](../../../../src/bootstrap/ir/verify/layout/types.c) ·
-[Verifier tests](../../../../tests/bootstrap/verifier_metadata.c) ·
 [Recursive types in FPAS](../../language/types/recursive.md)
 
 ## Collection operations
@@ -59,9 +47,7 @@ sources, and its runtime entry binding when nonzero.
 
 [Compiler.Output.Native](../../../../src/fpas/compiler/compiler/output/native.fpas)
 passes the SSA module and the output path to the FPAS
-[native backend](native-backend.md). The C bootstrap uses its own
-[code generator](native-compiler.md#code-generator-srcbootstrapcodegen) only to
-build Stage 1.
+[native backend](native-backend.md). The [C11 backend](../build/snapshot.md#generator) uses the same module to generate Stage 1 sources.
 
 After verification, the FPAS backend optimizes and lowers each reachable
 routine's [in-memory SSA graph](native-backend.md#scalar-ssa) to x64 machine
@@ -71,13 +57,7 @@ The FPAS backend keeps the original indices in the global table and the
 `GLOBAL_GET`, `GLOBAL_SET`, and `GLOBAL_PLACE` operands. Its
 [slot map](native-globals.md#root-frame) assigns writable storage after verification.
 
-- [Bootstrap work structures](../../../../src/bootstrap/codegen/work.h) and [reachable routines](../../../../src/bootstrap/codegen/bootstrap_reachability.c)
-- [PE import and relocation structures](../../../../src/bootstrap/codegen/pe/work.h)
-- [Section offsets](../../../../src/bootstrap/codegen/placement.c) and [bootstrap image placement](../../../../src/bootstrap/codegen/bootstrap_placement.c)
-- [x86-64 fixups](../../../../src/bootstrap/codegen/x64/bootstrap_fixups.c)
-- [PE import tables](../../../../src/bootstrap/codegen/pe/bootstrap_imports.c) and [COFF relocations](../../../../src/bootstrap/codegen/pe/bootstrap_relocations.c)
-- [x86-64 ELF relocations](../../../../src/bootstrap/codegen/x64/elf_relocations.c)
-- [glibc loader metadata](../../../../src/bootstrap/codegen/elf/glibc_loader.c)
+See the [native backend](native-backend.md) for executable layout and relocations.
 
 ## Escape analysis
 
@@ -126,6 +106,7 @@ operations. `address` is not a source-language primitive name.
 | `StoreAddress(Base: Address; Offset: uint64; Value: Address)` | Write `Value` as one address at `Base + Offset` in native byte order |
 | `Zero(Base: Address; Bytes: uint64)` | Clear the specified writable byte span |
 | `Copy(Destination: Address; Source: Address; Bytes: uint64)` | Copy bytes between two live, non-overlapping spans |
+| `CopyBytes(Source: Address; Bytes: uint64): array of uint8` | Copy a live, readable range into an independent array. The managed result requires an ordinary routine. |
 | `AddressBits(Value: Address): uint64` | Read the bits of an address as a word |
 | `AddressFromBits(Bits: uint64): Address` | Interpret a word as an untraced address. The caller validates the address before use |
 | `Text(Literal: string): Address` | Return the address of the read-only UTF-8 bytes of a nonempty string literal without NUL. A NUL byte follows the text |
@@ -161,8 +142,7 @@ the address of the text in the string table of the image. Address bit conversion
 access in a contract and in a parallel graph.
 
 The [raw memory fixture](../../../../tests/fpas/runtime/raw-memory.fpas) allocates
-a block, reads and writes words, bytes, and addresses, and keeps a string live
-across that work.
+a block and reads and writes words, bytes and addresses. It checks that a managed byte copy remains valid after the source block is released.
 
 ## Runtime routines
 
@@ -197,11 +177,7 @@ as `uint8`. The System V emitter clears `AL` because raw calls pass no vector ar
 The library must list a file for the target system. Select the declarations
 for each system with [target directives](../../language/basics/target-directives.md).
 
-- [Load-time symbol bindings](../../../../src/bootstrap/codegen/platform_symbols.c)
-- [PE32+ import directory](../../../../src/bootstrap/codegen/pe/imports.c)
-- [PE32+ import interface](../../../../src/bootstrap/codegen/pe/imports.h)
-- [COFF import resolution](../../../../src/bootstrap/codegen/pe/coff_imports.c)
-- [x86-64 C calls from runtime routines](../../../../src/bootstrap/codegen/x64/raw_call.c)
+See [x86-64 C calls from runtime routines](../../../../src/fpas/compiler/compiler/backend/x64/machine/foreignraw.fpas).
 
 The [runtime C call fixture](../../../../tests/fpas/runtime/raw-system.fpas) writes to
 standard output with `write` or `WriteFile` from a runtime routine.
@@ -242,7 +218,7 @@ multiplication, and division. The destination contains the zero-extended bits.
 The caller checks the control word, the operands, and the result.
 
 Use `Runtime.Memory.Sse32` from a runtime routine. Pass the operation as a
-decimal literal. The [x86-64 emitter](../../../../src/bootstrap/codegen/x64/floats.c) writes
+decimal literal. The [x86-64 emitter](../../../../src/fpas/compiler/compiler/backend/x64/machine/floats.fpas) writes
 the machine instructions into the executable.
 
 ### Runtime stack storage
@@ -268,7 +244,7 @@ platform calls, page-sized storage, loop reuse, and recursive calls.
 | Kind | Runtime.Memory member | Address |
 | --- | --- | --- |
 | 0 | `StaticStorage(Bytes)` | Zero-initialized storage at the call site |
-| 1 | `Bindings()` | Read-only override flags with the bootstrap binding stride |
+| 1 | `Bindings()` | Read-only override flags with the runtime binding stride |
 | 2 | `InheritedEnvironment()` | Current Linux environment vector or `NullAddress` on Windows |
 | 3 | `CurrentFiber()` | Current Windows fiber on a thread that runs as a fiber |
 | 4 | `ExecutionCells()` | [Task state](native-layout.md#heap-and-task-state) with the current execution, active task, and hook flag |
@@ -334,6 +310,7 @@ pointer-width argument or result.
 
 | ID | Operation | Contract |
 | --- | --- | --- |
+| 116 | `CCopySlice` | Read a pointer and a byte count. Mode 0 decodes UTF-8. Mode 1 reads a terminated text block. Mode 2 copies a packed byte array, including embedded zeros. |
 | 119 | `CALL_C_POINTER destination pointer argumentBase signature` | Call a pointer with the C ABI. The site signature describes the marshalled arguments, including any variadic arguments. |
 | 120 | `C_PIN destination value` | Register a non-owning value with its type and return its context handle. |
 | 121 | `C_RECALL destination handle` | Recover a live pinned value of the destination type. |
@@ -469,31 +446,8 @@ or an out-of-range timestamp returns `IoError.Other`.
 
 ## Source
 
-- [ir/program.c](../../../../src/bootstrap/ir/program.c)
-- [ir/program.h](../../../../src/bootstrap/ir/program.h)
-- [ir/type_names.c](../../../../src/bootstrap/ir/type_names.c)
-- [ir/runtime_entries.h](../../../../src/bootstrap/ir/runtime_entries.h)
-- [ir/verify/flow.c](../../../../src/bootstrap/ir/verify/flow.c)
-- [ir/verify/flow.h](../../../../src/bootstrap/ir/verify/flow.h)
-- [ir/verify/graph/effects.c](../../../../src/bootstrap/ir/verify/graph/effects.c)
-- [ir/verify/graph/graphs.c](../../../../src/bootstrap/ir/verify/graph/graphs.c)
-- [ir/verify/graph/graphs.h](../../../../src/bootstrap/ir/verify/graph/graphs.h)
-- [ir/verify/instructions/collections.c](../../../../src/bootstrap/ir/verify/instructions/collections.c)
-- [ir/verify/instructions/collections.h](../../../../src/bootstrap/ir/verify/instructions/collections.h)
-- [ir/verify/instructions/instruction.c](../../../../src/bootstrap/ir/verify/instructions/instruction.c)
-- [ir/verify/instructions/instruction.h](../../../../src/bootstrap/ir/verify/instructions/instruction.h)
-- [ir/verify/instructions/links.c](../../../../src/bootstrap/ir/verify/instructions/links.c)
-- [ir/verify/instructions/links.h](../../../../src/bootstrap/ir/verify/instructions/links.h)
-- [ir/verify/instructions/runtime.c](../../../../src/bootstrap/ir/verify/instructions/runtime.c)
-- [ir/verify/instructions/scalars.c](../../../../src/bootstrap/ir/verify/instructions/scalars.c)
-- [ir/verify/instructions/scalars.h](../../../../src/bootstrap/ir/verify/instructions/scalars.h)
-- [ir/verify/descriptors.c](../../../../src/bootstrap/ir/verify/descriptors.c)
-- [ir/verify/layout/types.c](../../../../src/bootstrap/ir/verify/layout/types.c)
-- [ir/verify/layout/types.h](../../../../src/bootstrap/ir/verify/layout/types.h)
-- [ir/verify/ownership.c](../../../../src/bootstrap/ir/verify/ownership.c)
-- [ir/verify/ownership.h](../../../../src/bootstrap/ir/verify/ownership.h)
-- [ir/verify/places.c](../../../../src/bootstrap/ir/verify/places.c)
-- [ir/verify/places.h](../../../../src/bootstrap/ir/verify/places.h)
-- [ir/verify/verify.c](../../../../src/bootstrap/ir/verify/verify.c)
-- [ir/verify/verify.h](../../../../src/bootstrap/ir/verify/verify.h)
-- [Metadata verifier test](../../../../tests/bootstrap/verifier_metadata.c)
+- [SSA module](../../../../src/fpas/compiler/compiler/ssa/program.fpas)
+- [Operation codes and effects](../../../../src/fpas/compiler/compiler/ssa/opcodes.fpas)
+- [SSA verifier](../../../../src/fpas/compiler/compiler/ssa/verify.fpas)
+- [Runtime entry contracts](../../../../src/fpas/compiler/compiler/source/runtimecontracts.fpas)
+- [Compiler source map](../build/compiler-source.md)

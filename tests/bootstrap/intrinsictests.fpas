@@ -111,16 +111,22 @@ begin
 end procedure;
 
 @Test.Theory
-@Test.InlineData('discard #8__364;', 'Character code separators must be between digits')
-@Test.InlineData('discard #8364_;', 'Character code separators must be between digits')
+@Test.InlineData('discard #8__364;', 'FP2101: Expected ;, found __364')
+@Test.InlineData('discard #8364_;', 'FP2101: Expected ;, found _')
 @Test.InlineData(
   'discard string.FromCodePoint(Other := 65);',
-  'Unknown intrinsic argument label or mode'
+  'FP3108: Unknown parameter Other'
 )
 @Test.InlineData('discard Some(1).IsOk();', 'IsOk needs a result')
-@Test.InlineData('discard true or false and false;', 'Use parentheses to mix and, or, and xor')
-@Test.InlineData('discard true = false = false;', 'Use parentheses around chained comparisons')
-@Test.InlineData('parallel cpu % const A: int64 := 1; end parallel;', 'Expected an integer literal')
+@Test.InlineData(
+  'discard true or false and false;',
+  'FP3035: Mixed logical operators require parentheses'
+)
+@Test.InlineData('discard true = false = false;', 'FP2101: Expected ;, found =')
+@Test.InlineData(
+  'parallel cpu % const A: int64 := 1; end parallel;',
+  'FP1300: Expected a CPU percentage from 1 to 100'
+)
 @Test.InlineData('discard (cast 1 as uint8) shl 8;', 'Shift count is outside the integer width')
 @Test.InlineData(
   'const Shift: int64 := -1; discard (cast 1 as int64) shr Shift;',
@@ -128,7 +134,7 @@ end procedure;
 )
 @Test.InlineData(
   'discard int64.typeinfo.GetAnnotation(string.typeinfo);',
-  'Annotation lookup requires an annotation type literal'
+  'FP3087: GetAnnotation requires an annotation type literal'
 )
 procedure RejectsInvalidSyntaxAndIntrinsicCalls(Body: string; Diagnostic: string);
 begin

@@ -149,15 +149,15 @@ end procedure;
 )
 @Test.InlineData(
   'type First = Second; type Second = First;',
-  'null;', 'Recursive alias or generic type instantiation depth limit exceeded'
+  'null;', 'FP3024: Cyclic type definition for First'
 )
 @Test.InlineData(
   'type Box of _ = record Value: int64; end record;',
-  'null;', 'The pattern wildcard _ cannot be used as an identifier'
+  'null;', 'FP1300: Expected identifier.'
 )
 @Test.InlineData(
   'function Copy<T>(Value: T): T; begin return Value; end function;',
-  'null;', 'Expected ''('''
+  'null;', 'FP1300: Expected (.'
 )
 @Test.InlineData(
   'function Copy of (T)(Value: T): T; begin return Value; end function;',
@@ -197,7 +197,7 @@ end procedure;
 )
 @Test.InlineData(
   'type Grow of T = record Next: array of Grow of array of T; end record;',
-  'null;', 'generic type instantiation depth limit exceeded'
+  'null;', 'FP3023: Generic type instantiation depth limit exceeded'
 )
 @Test.InlineData(
   'type Chain of T = enum EndOfChain; More(Next: Chain of T; Item: T); end enum;'#10
@@ -222,7 +222,7 @@ end procedure;
 )
 @Test.InlineData(
   'function Pair of T(X: T; Y: T): T; begin return X; end function;',
-  'discard Pair(true, ''bad'');', 'Argument type does not match the inferred generic type'
+  'discard Pair(true, ''bad'');', 'FP3021: Type argument does not satisfy the constraint on T'
 )
 @Test.InlineData(
   'function Grow of T(X: T): int64; begin return Grow([X]); end function;',
@@ -240,18 +240,31 @@ begin
 end procedure;
 
 @Test.Theory
-@Test.InlineData('type Bad = result of ();', 'null;', 'Expected a name', 'Use result of (T, E)')
-@Test.InlineData('type Bad = result of (int64);', 'null;', 'Expected '',''', 'Use result of (T, E)')
+@Test.InlineData(
+  'type Bad = result of ();',
+  'null;',
+  'FP1300: A result needs exactly two type arguments',
+  'Use result of (T, E)'
+)
+@Test.InlineData(
+  'type Bad = result of (int64);',
+  'null;',
+  'FP1300: A result needs exactly two type arguments',
+  'Use result of (T, E)'
+)
 @Test.InlineData(
   'function Read(): result of (int64, string, boolean); begin return Ok(1); end function;',
-  'discard Read();', 'Expected '')''', 'Use result of (T, E)'
+  'discard Read();', 'FP1300: A result needs exactly two type arguments', 'Use result of (T, E)'
 )
 @Test.InlineData(
   'type Box of T = record public Value: T; end record; type Bad = Box of (int64);',
-  'null;', 'Parenthesized type applications require at least two arguments', 'Use Box of T'
+  'null;', 'FP1300: Remove the parentheses around the single type argument', 'Use Box of T'
 )
 @Test.InlineData(
-  '', 'const Items: dict of int64 to int64 := [:1: 2];', 'Expected '']''', 'as in [1: 2]'
+  '',
+  'const Items: dict of int64 to int64 := [:1: 2];',
+  'FP1300: Use [:] for an empty dictionary',
+  'as in [1: 2]'
 )
 procedure RejectsMalformedTypesAndLiterals(
   Declarations: string;

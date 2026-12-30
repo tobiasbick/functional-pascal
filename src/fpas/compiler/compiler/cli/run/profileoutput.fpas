@@ -2,6 +2,7 @@
 
 unit Compiler.Cli.Run.ProfileOutput;
 
+uses Std.Diagnostics.Benchmark as Benchmark;
 uses Std.Text.Builder as Builder;
 uses Std.Text.Json as Json;
 
@@ -310,24 +311,13 @@ begin
   return ResultText;
 end function;
 
-function RunsStats(Values: array of int64): string;
+function RunsStats(Stats: Benchmark.TimingSummary): string;
 begin
-  if Values.Length() = 0 then
-    return '';
-  end if;
-  var Low: int64 := Values[0];
-  var High: int64 := Values[0];
-  for V: int64 in Values do
-    if V < Low then
-      Low := V;
-    end if;
-
-    if V > High then
-      High := V;
-    end if;
-  end for;
-
-  return Model.FormatMs(Low) + '..' + Model.FormatMs(High) + ' ms';
+  return Model.FormatMs(
+    cast Stats.MinNs as int64
+  ) + '..' + Model.FormatMs(cast Stats.MaxNs as int64) +
+    ' ms  |  median ' + Model.FormatMs(cast Stats.MedianNs as int64) + ' ms  |  MAD ' +
+    Model.FormatMs(cast Stats.MadNs as int64) + ' ms';
 end function;
 
 function LocationText(FilePath: string; Line: int64): string;
@@ -564,18 +554,21 @@ begin
     ',"taskYields":' + Diagnostics.FormatDecimal(Data.TaskYields) + '}'
   );
   if Data.Runs > 1 then
+    const Stats: Benchmark.TimingSummary := Data.RunTimings;
     Builder.Append(
       var Out,
       ',"runs":{"count":' + Diagnostics.FormatDecimal(Data.Runs) +
       ',"warmup":' + Diagnostics.FormatDecimal(Data.Warmup) +
+      ',"medianNs":' + Diagnostics.FormatDecimal(cast Stats.MedianNs as int64) +
+      ',"madNs":' + Diagnostics.FormatDecimal(cast Stats.MadNs as int64) +
       ',"wallNs":['
     );
-    for I: int64 := 0 to Data.RunWallNs.Length() - 1 do
+    for I: int64 := 0 to Stats.SamplesNs.Length() - 1 do
       if I > 0 then
         Builder.Append(var Out, ',');
       end if;
 
-      Builder.Append(var Out, Diagnostics.FormatDecimal(Data.RunWallNs[I]));
+      Builder.Append(var Out, Diagnostics.FormatDecimal(cast Stats.SamplesNs[I] as int64));
     end for;
 
     Builder.Append(var Out, ']}');
@@ -688,7 +681,7 @@ begin
       var Out,
       '  Runs              ' + Diagnostics.FormatDecimal(Data.Runs) + ' measured, ' +
       Diagnostics.FormatDecimal(Data.Warmup) + ' warmup  |  range ' +
-      RunsStats(Data.RunWallNs) + #10
+      RunsStats(Data.RunTimings) + #10
     );
   end if;
 

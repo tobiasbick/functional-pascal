@@ -107,7 +107,7 @@ Use `StepWithShortcuts` for primary keys and `Geometry` for comparisons within a
 The [synthetic tests](../../tests/native/gui/driverchecks.fpas) cover both successful and rejected requests, credential exclusion,
 popup dismissal, tooltip delay, toast expiry, passive controls, progress fractions, shortcut validation,
 scroll clipping and filtered Unicode paths.
-Use the [SDK adapter](../../src/bootstrap/gui/inspection.c) with the pinned CUI source.
+Use the [SDK adapter](../../src/cui/inspection.c) with the pinned CUI source.
 Recheck the node, tooltip and toast contracts on each CUI update. Build isolated candidates with the adapter too.
 
 ## Remaining checks

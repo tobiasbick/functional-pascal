@@ -8,6 +8,10 @@ uses Tests.Fpas.Compiler.Conformance.Rules.Sample as Sample;
 
 @Test.Theory
 @Test.InlineData(
+  'type Tag = annotation public Value: string; end annotation;',
+  'FP1300: An annotation contains only fields without visibility modifiers'
+)
+@Test.InlineData(
   'type An = annotation Z: int64; end annotation; @An(1) const A: int64 := 1;',
   'Annotations require a type declaration, record member or routine'
 )

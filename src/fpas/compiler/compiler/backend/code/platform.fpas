@@ -4,26 +4,13 @@ unit Compiler.Backend.Code.Platform;
 
 uses Compiler.Backend.Code as Code;
 uses Compiler.Backend.Code.Buffer as Buffer;
+uses Compiler.Backend.Code.Bytes as Bytes;
 uses Compiler.Source.Target as Target;
 uses Compiler.Ssa.Program as Program;
 uses Runtime.Memory as Mem;
 
 // Bytes per platform symbol: file address and length, symbol address and length, loader slot.
 public const RecordSize: uint64 := 40;
-
-function Same(Left: Mem.Address; Right: Mem.Address; Length: uint64): boolean;
-begin
-  var Index: uint64 := cast 0 as uint64;
-  while Index < Length do
-    if Mem.LoadU8(Left, Index) <> Mem.LoadU8(Right, Index) then
-      return false;
-    end if;
-
-    Index := Index + cast 1 as uint64;
-  end while;
-
-  return true;
-end function;
 
 function SameBytes(Left: Mem.Address; Right: array of uint8): boolean;
 begin
@@ -80,8 +67,8 @@ begin
       Row,
       At + cast 8 as uint64
     ) = FileLength) and (Mem.LoadU64(Row, At + cast 24 as uint64) = SymbolLength)
-      and Same(Mem.LoadAddress(Row, At), File, FileLength)
-      and Same(Mem.LoadAddress(Row, At + cast 16 as uint64), Symbol, SymbolLength)
+      and Bytes.Equal(Mem.LoadAddress(Row, At), File, FileLength)
+      and Bytes.Equal(Mem.LoadAddress(Row, At + cast 16 as uint64), Symbol, SymbolLength)
     then
       return Index;
     end if;

@@ -56,7 +56,7 @@ begin
   Harness.Write(
     Work.Directory,
     'bad_var.fpas',
-    'program Bad; type Op = pure function(var X: int64): int64; begin null; end program;'#10
+    'program Bad; type Op = pure function(var X: int64): int64; begin null; end; end program;'#10
   );
   Bootstrap.CompileTo(Work.Directory, 'bad_var.fpas', 'bad.exe', 1, 'var parameter');
 

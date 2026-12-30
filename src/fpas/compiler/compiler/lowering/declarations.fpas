@@ -173,7 +173,7 @@ begin
     if Bodies.Marked(SourceFile, Item) then
       continue;
     end if;
-    const Marks: Annotations.Markers := Annotations.Read(Tree, Item);
+    const Marks: Annotations.Markers := Annotations.Read(Tree, Item, Item.Tag = Nodes.Kind.Routine);
     if Item.Exported and (UnitSymbols.ActiveUnit() <> '') and (Item.Tag = Nodes.Kind.CLibrary) then
       SourceOrigin.FailAt(
         Item.StartByte,
@@ -565,7 +565,7 @@ begin
     if Bodies.Marked(SourceFile, Item) then
       continue;
     end if;
-    const Markers: Annotations.Markers := Annotations.Read(Tree, Item);
+    const Markers: Annotations.Markers := Annotations.Read(Tree, Item, false);
     if Item.Exported and (UnitSymbols.ActiveUnit() <> '') then
       UnitSymbols.ExportName(Item.Name);
     end if;

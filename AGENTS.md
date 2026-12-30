@@ -1,7 +1,7 @@
 # AGENTS
 
 FPAS is a functional-first Pascal language with selected Ada conventions.
-The production compiler and standard library are written in FPAS; the bootstrap compiler uses ISO C11.
+The compiler, runtime and standard library use FPAS. A generated C11 snapshot builds Stage 1.
 Start with the [agent reference](docs/pascal/agents/README.md) and load the topics needed for the task.
 
 FPAS is under active development.
@@ -16,11 +16,11 @@ Report problems in the language, syntax, semantics, compiler, standard library o
 
 ## Project layout
 
-- `src/bootstrap/` holds the C11 bootstrap compiler and its C sources and headers. Keep C test code in `tests/bootstrap/` and vendored C in `third-party/`.
+- `src/snapshot/` holds the generated Windows and Linux compiler snapshots and shared C11 support headers. `src/cui/` holds the CUI adapters. Keep C tests in `tests/bootstrap/` and vendored C in `third-party/`.
 - `src/fpas/compiler/` holds the production compiler.
 - `src/fpas/runtime/` holds the runtime that Stage 1 compiles for the published compiler (copied to `bin/runtime/`).
 - `src/fpas/std/` holds the standard library (copied to `bin/std/`). Follow the [namespace policy](docs/specs/std-namespaces.md) for `Std.*` names and paths.
-- `tests/bootstrap/` holds first-party C bootstrap tests and C test libraries, `tests/fpas/` holds FPAS compiler, language, and standard-library tests, and `tests/native/` holds native runtime, FFI, CLI, and end-to-end tests.
+- `tests/bootstrap/` holds Stage 1 conformance tests, C support tests and C test libraries, `tests/fpas/` holds FPAS compiler, language, and standard-library tests, and `tests/native/` holds native runtime, FFI, CLI, and end-to-end tests.
 - Keep sample applications in `apps/`, runnable examples in `examples/`, benchmarks in `benchmarks/`, helper tools in `tools/`, CMake modules in `cmake/`, and documentation in `docs/`.
 - Keep each application portable. Its workspace, tests, assets and documentation must work with an installed SDK outside this checkout. Keep application paths out of compiler code, SDK builds, tests and handbook pages.
 - Use `Std.Ui.Mvu` for interactive applications. Group each feature's model, update, view and tests by feature. Keep navigation and shared state in the application shell. Use `Std.Ui.Gui` or `Std.Ui.Tui` for widgets.
@@ -30,11 +30,11 @@ Report problems in the language, syntax, semantics, compiler, standard library o
 
 - Put all language checks in the shared parser and semantic driver. Record resolved types, calls, argument slots and other decisions there. Pass only a checked target to lowering. Lowering, image generation, SSA and backends must never issue language diagnostics. Report broken lowering invariants as `FP9001`. Test each rule with matching `check` and `build` failures and a successful build. Include cached checks.
 - Build the compiler and runtime from source, keep compiler IR in memory, and build and run native executables.
-- The C compiler serves only to bootstrap FPAS. Its parser must accept the full FPAS syntax, while code generation for non-bootstrap features lives in the FPAS compiler; the FPAS compiler can optimize independently and emit different bytes. See [bootstrap language support](docs/pascal/program-structure/build/bootstrap-source.md).
+- Maintain one compiler in FPAS. Generate the [C11 snapshot](docs/pascal/program-structure/build/snapshot.md) with `fpas sdk snapshot NEW_DIRECTORY` on each host. Change the emitter or support headers instead of editing generated C. Check that Stage 1 builds the native runtime and compiler after a change to the bootstrap inputs.
 - Run `./bootstrap.sh` on x86-64 Linux or WSL, or `.\bootstrap.ps1` on x86-64 Windows with MSVC. Use `fpas sdk build` and `fpas sdk test` for later edits. The build publishes the SDK to `bin/` (`fpas` or `fpas.exe`, `std/`, `runtime/`, `docs/`, `cui.dll` or `libcui.so`, and `LICENSE/`). Treat `.bootstrap/` and `bin/` as build outputs. See [Bootstrap](docs/pascal/program-structure/build/bootstrap.md) for the wrappers, full tests, distribution and direct CMake commands.
 - On WSL, choose any checkout directory on the distribution's Linux filesystem. Keep `.bootstrap/` on that filesystem and use Linux tools. On Windows, use Windows tools on the Windows filesystem.
 - The published compiler loads its sibling `std/` directory. Override roots with `--std-root DIR` and `--runtime-root DIR`, and inspect both with `fpas env`.
-- Keep frame layout, object layout, and raw memory aligned across the FPAS compiler, IR verifier, emitter, and `src/bootstrap/runtime/` in the same change. Read [Frame and object layout](docs/pascal/program-structure/compiler/native-compiler.md#frame-and-object-layout) and [Runtime routines](docs/pascal/program-structure/compiler/compiler-ir.md#runtime-routines).
+- Keep frame layout, object layout, and raw memory aligned across the FPAS compiler, IR verifier, native and C11 emitters, and `src/fpas/runtime/` in the same change. Read [Frame and object layout](docs/pascal/program-structure/compiler/native-compiler.md#frame-and-object-layout) and [Runtime routines](docs/pascal/program-structure/compiler/compiler-ir.md#runtime-routines).
 
 ## Third-party DLLs
 

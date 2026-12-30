@@ -136,6 +136,24 @@ begin
   end if;
 end procedure;
 
+procedure CheckPointerCopy();
+begin
+  using const Block: C.Block of uint8 := C.Allocate(5);
+  Block.Store(0, 7);
+  Block.Store(1, 0);
+  Block.Store(2, 255);
+  Block.Store(3, 128);
+  Block.Store(4, 8);
+
+  const Data: array of uint8 := C.CopyBytes(C.Offset(Block.Address(), 1), 3);
+  Block.Store(2, 0);
+  if (Data.Length() <> 3) or (Data[0] <> 0) or (Data[1] <> 255) or (Data[2] <> 128)
+    or (C.CopyBytes(Block.Address(), 0).Length() <> 0)
+  then
+    panic('packed byte copy');
+  end if;
+end procedure;
+
 procedure CheckReal(Value: float64);
 begin
   const Same: float64 := cast Value as float64;
@@ -149,6 +167,7 @@ begin
   CheckReal(-0.0);
   CheckRows();
   CheckByteWrites();
+  CheckPointerCopy();
   CheckWide(37);
   if (Math.Round(2.5) <> 2.0) or (Math.Round(3.5) <> 4.0) or (Math.Round(-1.5) <> -2.0)
     or (Math.Round(2.5000000000000004) <> 3.0) or (Math.Round(2.4999999999999996) <> 2.0)

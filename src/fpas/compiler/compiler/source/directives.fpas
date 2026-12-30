@@ -3,12 +3,14 @@
 unit Compiler.Source.Directives;
 
 uses Std.Collections.Arrays as Arrays;
+uses Std.Text.Utf8 as Utf8;
 
 uses Compiler.Source.DiagnosticCodes as Codes;
 uses Compiler.Source.Diagnostics as Diagnostics;
 uses Compiler.Source.Directives.Conditions as Conditions;
 uses Compiler.Source.Scanner.Lexeme as Lexeme;
 uses Compiler.Source.Target as Target;
+uses Compiler.Source.Text as SourceText;
 
 // Half-open byte range of a directive line or inactive source.
 public type HiddenRange = record
@@ -185,29 +187,6 @@ begin
   return Quoted;
 end function;
 
-function LinePast(Text: array of uint8; First: int64): int64;
-begin
-  var At: int64 := First;
-  while (At < Text.Length()) and (Text[At] <> 10) and (Text[At] <> 13) do
-    At := At + 1;
-  end while;
-
-  return At;
-end function;
-
-function AfterLine(Text: array of uint8; Past: int64): int64;
-begin
-  if Past = Text.Length() then
-    return Past;
-  end if;
-
-  if (Text[Past] = 13) and (Past + 1 < Text.Length()) and (Text[Past + 1] = 10) then
-    return Past + 2;
-  end if;
-
-  return Past + 1;
-end function;
-
 procedure Hide(var Hidden: array of HiddenRange; First: int64; Past: int64);
 begin
   const Last: int64 := Hidden.Length() - 1;
@@ -302,21 +281,11 @@ begin
   var Hidden: array of HiddenRange := [];
   var Quoted: boolean := false;
   var Interpolation: int64 := -1;
-  var LineStart: int64 := if (Text.Length() >= 3) and (Text[
-    0
-  ] = 239) and (Text[1] = 187) and (Text[2] = 191)
-  then
-    3
-  else
-    0
-  end if;
+  var LineStart: int64 := Utf8.BomLength(Text);
   while LineStart < Text.Length() do
-    const Past: int64 := LinePast(Text, LineStart);
-    const Next: int64 := AfterLine(Text, Past);
-    var At: int64 := LineStart;
-    while (At < Past) and ((Text[At] = 9) or (Text[At] = 32)) do
-      At := At + 1;
-    end while;
+    const Past: int64 := SourceText.LinePast(Text, LineStart);
+    const Next: int64 := SourceText.AfterLine(Text, Past);
+    const At: int64 := SourceText.SkipIndent(Text, LineStart, Past);
 
     if not Quoted and (At + 1 < Past) and (Text[At] = 35) and Lexeme.IsNameStart(
       cast Text[At + 1] as int64
@@ -351,7 +320,7 @@ begin
       Text := Text,
       Path := Path,
       At := At,
-      Past := LinePast(Text, At)
+      Past := SourceText.LinePast(Text, At)
     );
     Conditions.SetFailure(var Input, At, 'Missing #endif for compiler directive');
     return Document(Path := Path, Text := Text, Tokens := Text, Failure := Input.Failure);

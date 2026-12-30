@@ -186,14 +186,23 @@ begin
       end if;
       var Bound: Generics.Arguments := Generics.Receiver(State, Receiver);
       Generics.Infer(State, ReturnType, OutputType, var Bound);
+      // A generic function value needs a concrete signature before the enclosing call can
+      // infer its result. An earlier literal can supply a still unbound input type.
+      const Callable: boolean := Types.Read(
+        State.TypeTable,
+        Shape.Parts[Index]
+      ).Tag = Types.Kind.Callable;
       for Position: int64 := 0 to Previous.Length() - 1 do
         const Item: Argument := Previous[Position];
-        if Item.NumericLiteral then
+        if Item.NumericLiteral and not Callable then
           continue;
         end if;
         const Earlier: int64 := Item.Slot;
         if (Earlier >= 0) and (Earlier < Shape.Parts.Length() - 1) then
-          Generics.Infer(State, Shape.Parts[Earlier], Item.Value.TypeId, var Bound);
+          const Parameter: int64 := Shape.Parts[Earlier];
+          if not Item.NumericLiteral or not (Parameter in Bound.TypesByParameter) then
+            Generics.Infer(State, Parameter, Item.Value.TypeId, var Bound);
+          end if;
         end if;
       end for;
 

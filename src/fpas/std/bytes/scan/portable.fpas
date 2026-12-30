@@ -24,5 +24,21 @@ begin
   return Data.Length();
 end function;
 
+// Return the first index at or after Start in Data whose byte has the high bit set.
+// Return Data.Length() if there is no such byte or Start is past the end.
+public function UntilNonAscii(Data: array of uint8; Start: uint64): int64;
+ensures (Index: int64): (Index >= 0) and (Index <= Data.Length());
+begin
+  if Start < cast Data.Length() as uint64 then
+    for I: int64 := cast Start as int64 to Data.Length() - 1 do
+      if Data[I] >= 128 then
+        return I;
+      end if;
+    end for;
+  end if;
+
+  return Data.Length();
+end function;
+
 end unit;
 

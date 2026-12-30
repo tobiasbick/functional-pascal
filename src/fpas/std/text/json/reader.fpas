@@ -6,6 +6,7 @@ uses Std.Collections.ArrayList as ArrayList;
 uses Std.Collections.LinkedHashMap as LinkedHashMap;
 uses Std.Text.Json.Model as Model;
 uses Std.Text.Json.Tokens as Tokens;
+uses Std.Text.Utf8 as Utf8;
 
 type JsonValue = Model.JsonValue;
 
@@ -167,9 +168,7 @@ end function;
 public function Parse(Bytes: array of uint8): result of (JsonDocument, ParseError);
 begin
   var State: Parser := Parser(Input := Tokens.Cursor(Source := Bytes));
-  if (Bytes.Length() >= 3) and (Bytes[0] = 239) and (Bytes[1] = 187) and (Bytes[2] = 191) then
-    State.Input.Position := 3;
-  end if;
+  State.Input.Position := Utf8.BomLength(Bytes);
 
   const Root: int64 := try ParseValue(var State, 0);
   Tokens.SkipWhitespace(var State.Input);

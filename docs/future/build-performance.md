@@ -35,9 +35,7 @@ Only the repeat `dist` measurement meets its target on both platforms.
 The first four rows use [candidate medians](#paired-edit-times) from three runs per platform.
 The two `dist` rows use earlier measurements. Single values are medians of three warm runs. Ranges cover two runs.
 A dash means no comparable measurement is available.
-A forced bootstrap in a configured tree took 499 s on Windows and 353 s on Linux under load.
-The [clean bootstrap measurements](../pascal/program-structure/build/bootstrap-arrays.md#full-bootstrap-times) used a different source revision.
-Even the fastest runs exceeded 120 s on both platforms.
+Use the [snapshot benchmark procedure](bootstrap-performance.md) to measure a clean build.
 
 ## 1. Measure the edit and test cycle
 
@@ -160,15 +158,14 @@ Both revisions reused the standard library index for every library edit in the t
 - Compare cached and clean diagnostics after an exported signature change, a deleted unit or an incompatible archive format.
 - Extend [test selection](../../src/fpas/compiler/compiler/cli/commands/sdk/selection.fpas) only when the dependency data identifies all affected suites.
   Compare each selection with `test --all` after introducing a known failure. Use the full suite for unknown changes.
-- The [build configuration](../../CMakeLists.txt) still uses [bootstrap.fpas](../../src/fpas/compiler/bootstrap.fpas) for Stage 1.
-  Follow the [bootstrap performance plan](bootstrap-performance.md) to compare this program with a direct build of the full CLI.
+- Measure the [C11 build and self-builds](bootstrap-performance.md) separately from development edits.
 
 ### 2.1. First development build after bootstrap
 
 **Complete.** With an empty development cache, a private CLI edit triggered checks for 606 files.
 The next edit to the same file triggered one check.
 The [build driver](../../cmake/build/host.cmake) reused the Release host and its runtime for both edits.
-[Stage 1](../../src/fpas/compiler/bootstrap.fpas) builds an optimized compiler from the [compiler project](../../src/fpas/compiler/fpas.fpasproj).
+[Stage 1](../pascal/program-structure/build/snapshot.md) builds an optimized compiler from the [compiler project](../../src/fpas/compiler/fpas.fpasproj).
 This step creates no development [unit packages](../pascal/program-structure/build/unit-objects.md) in `dev-cache`.
 
 The [SDK step](../../cmake/build/standard.cmake) keeps the existing `sdk/std/std.fplib` when the library and unit producer match.

@@ -25,8 +25,12 @@ end procedure;
   'with cannot copy a resource record'
 )
 @Test.InlineData(
-  'program Fixture; type Guard = record public Id: int64; release procedure Release(Self: Guard); begin null; end procedure; end record; function Pass(): result of (Guard, string); begin using const Value: result of (Guard, string) := Ok(Guard(Id := 1)); return try Value; end function; begin discard Pass(); end; end program;',
+  'program Fixture; type Guard = record public Id: int64; release procedure Release(Self: Guard); begin null; end procedure; end record; function Pass(): result of (Guard, string); begin using const Value: result of (Guard, string) := Ok(Guard(Id := 1)); return Value; end function; begin discard Pass(); end; end program;',
   'Cannot return a scoped or borrowed resource'
+)
+@Test.InlineData(
+  'program Fixture; type Guard = record public Id: int64; release procedure Release(Self: Guard); begin null; end procedure; end record; function Pass(): result of (Guard, string); begin using const Value: result of (Guard, string) := Ok(Guard(Id := 1)); return Ok(try Value); end function; begin discard Pass(); end; end program;',
+  'FP3064: Cannot move a scoped or borrowed resource'
 )
 procedure RejectsResourceCopies(Source: string; Diagnostic: string);
 begin
@@ -149,7 +153,7 @@ begin
     Work.Directory,
     'fixture.fpas',
     1,
-    'An instance method requires a receiver parameter'
+    'FP3000: An instance method needs Self as its first parameter'
   );
   Harness.Reject(
     Work.Directory,

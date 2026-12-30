@@ -13,7 +13,7 @@ add_custom_command(
     COMMENT "Generating core-only CUI source"
     VERBATIM)
 
-add_library(cui SHARED "src/bootstrap/gui/library.c" "${cui_core_c}")
+add_library(cui SHARED "src/cui/library.c" "${cui_core_c}")
 set_source_files_properties("${cui_core_c}" PROPERTIES HEADER_FILE_ONLY ON)
 target_include_directories(cui PUBLIC "${cui_upstream}" PRIVATE "${cui_core_dir}")
 target_compile_definitions(cui PUBLIC CUI_SHARED PRIVATE CUI_BUILDING CUI_NO_APP CUI_TEXT_SHAPING)

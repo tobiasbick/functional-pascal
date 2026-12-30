@@ -74,12 +74,10 @@ function Line(S: Reader; Tail: array of uint8): result of (string, StreamError);
 begin
   const Data: array of uint8 := Chunks.Finish(S.Pending, Tail);
 
-  var Skip: int64 := 0;
-  if (S.Start = 0) and (Data.Length() >= 3) and (Data[
+  const Skip: int64 := if S.Start = 0 then
+    Utf8.BomLength(Data)
+  else
     0
-  ] = 239) and (Data[1] = 187) and (Data[2] = 191)
-  then
-    Skip := 3;
   end if;
 
   case Utf8.DecodeSlice(Data, Skip, Data.Length() - Skip) of

@@ -47,8 +47,7 @@ stops reading at the last item it processed.
   traversal stack. `ReadNext(var State)` advances a local copy. The native
   compiler keeps the reader and [state](../../program-structure/compiler/native-layout.md#cursor-state)
   separate. Each successful step stores a new snapshot without creating another
-  reader closure. The bootstrap compiler uses a closure to retain the snapshot.
-  Both preserve the same copy semantics.
+  reader closure. Both compiler stages preserve these copy semantics.
 
 Return `Some(Item)` from `Advance` or `ReadNext` for each item and `None` at
 the end. Keep the position in the supplied state so copies advance independently.
@@ -65,7 +64,7 @@ See [Sequences](sequences.md) for operations that combine and limit cursors.
 
 ## Tests
 
-Both compilers [build and run the same collection program](../../../../tests/bootstrap/collection_iteration.fpas).
+Both stages [build and run the same collection program](../../../../tests/bootstrap/collection_iteration.fpas).
 It checks that a nested update through a borrowed record leaves an earlier snapshot unchanged.
 The [constraint program](../../../../tests/bootstrap/constraints.fpas) iterates over a user record.
 The [test unit](../../../../tests/bootstrap/collectioniteration.fpas)

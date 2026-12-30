@@ -20,9 +20,22 @@ public type DecodeError = error
   InvalidScalar(Offset: int64);
 end error;
 
-// Decode a non-ASCII scalar for DecodeAt. After a failed native decode, scan
-// the slice until its first invalid byte without allocating per scalar.
-function Scan(
+// Return the length of the leading UTF-8 byte order mark in Bytes, or zero when absent.
+public pure function BomLength(Bytes: array of uint8): int64;
+ensures (Size: int64): (Size = 0) or ((Size = 3) and (Size <= Bytes.Length()));
+begin
+  return if (Bytes.Length() >= 3) and (Bytes[
+    0
+  ] = $EF) and (Bytes[1] = $BB) and (Bytes[2] = $BF)
+  then
+    3
+  else
+    0
+  end if;
+end function;
+
+// Decode the non-ASCII scalar at Start or validate the complete slice without allocating per scalar.
+pure function Scan(
   Bytes: array of uint8;
   Start: int64;
   Stop: int64;
@@ -49,51 +62,79 @@ begin
 
     var Width: int64 := 2;
     var Minimum: int64 := $80;
-    var CodePoint: int64 := First and $1F;
+    var Maximum: int64 := $BF;
     if First >= $F0 then
       Width := 4;
-      Minimum := $10000;
-      CodePoint := First and 7;
+      if First = $F0 then
+        Minimum := $90;
+      elsif First = $F4 then
+        Maximum := $8F;
+      end if;
     elsif First >= $E0 then
       Width := 3;
-      Minimum := $800;
-      CodePoint := First and $0F;
+      if First = $E0 then
+        Minimum := $A0;
+      elsif First = $ED then
+        Maximum := $9F;
+      end if;
     end if;
 
     if Width > Stop - Offset then
       return Error(DecodeError.InvalidSequence(Offset - Base));
     end if;
 
-    const Next: int64 := Offset + Width;
-    var Index: int64 := Offset + 1;
-    repeat
-      const Byte: int64 := cast Bytes[Index] as int64;
-      if (Byte and $C0) <> $80 then
+    const Second: int64 := cast Bytes[Offset + 1] as int64;
+    if ((Width > 2) and ((Bytes[Offset + 2] and $C0) <> $80))
+      or ((Width > 3) and ((Bytes[Offset + 3] and $C0) <> $80))
+    then
+      return Error(DecodeError.InvalidSequence(Offset - Base));
+    end if;
+
+    if (Second < Minimum) or (Second > Maximum) then
+      if (Second and $C0) <> $80 then
         return Error(DecodeError.InvalidSequence(Offset - Base));
       end if;
 
-      CodePoint := (CodePoint shl 6) or (Byte and $3F);
-      Index := Index + 1;
-    until Index = Next;
-
-    if (CodePoint < Minimum) or (CodePoint > $10FFFF)
-      or ((CodePoint >= $D800) and (CodePoint <= $DFFF))
-    then
       return Error(DecodeError.InvalidScalar(Offset - Base));
     end if;
 
-    Offset := Next;
     if Single then
-      return Ok(Scalar(CodePoint := CodePoint, NextOffset := Offset));
+      var CodePoint: int64 := First and ($7F shr Width);
+      for Index: int64 := Offset + 1 to Offset + Width - 1 do
+        CodePoint := (CodePoint shl 6) or (cast Bytes[Index] as int64 and $3F);
+      end for;
+
+      return Ok(Scalar(CodePoint := CodePoint, NextOffset := Offset + Width));
     end if;
+
+    Offset := Offset + Width;
   end while;
 
-  // Native decoding failed even though every sequence passed the scalar checks.
-  return Error(DecodeError.InvalidSequence(0));
+  return Ok(Scalar(CodePoint := 0, NextOffset := Stop));
+end function;
+
+// Count complete UTF-8 bytes from Start in the Count-byte slice of Bytes. Stop before the
+// first invalid or incomplete scalar. Return Count when the entire slice is valid.
+public pure function ValidPrefixLength(Bytes: array of uint8; Start: int64; Count: int64): int64;
+requires (Start >= 0) and (Count >= 0) and (Start <= Bytes.Length())
+  and (Count <= Bytes.Length() - Start);
+ensures (Length: int64): (Length >= 0) and (Length <= Count);
+begin
+  case Scan(Bytes, Start, Start + Count, false) of
+    when Ok(_):
+      return Count;
+    when Error(DecodeError.InvalidSequence(const At: int64)):
+      return At;
+    when Error(DecodeError.InvalidScalar(const At: int64)):
+      return At;
+  end case;
 end function;
 
 // Decode one scalar from Bytes at Offset. Return its absolute end offset or an error.
-public function DecodeAt(Bytes: array of uint8; Offset: int64): result of (Scalar, DecodeError);
+public pure function DecodeAt(
+  Bytes: array of uint8;
+  Offset: int64
+): result of (Scalar, DecodeError);
 begin
   if (Offset < 0) or (Offset >= Bytes.Length()) then
     return Error(DecodeError.InvalidSequence(Offset));
@@ -109,7 +150,7 @@ end function;
 
 // Decode `Count` bytes of `Bytes` starting at `Start`. Return the string or the first UTF-8 error
 // with a slice-relative byte offset.
-public function DecodeSlice(
+public pure function DecodeSlice(
   Bytes: array of uint8;
   Start: int64;
   Count: int64
@@ -131,7 +172,7 @@ begin
 end function;
 
 // Decode the complete array `Bytes`. Return its string or the first UTF-8 decode error.
-public function Decode(Bytes: array of uint8): result of (string, DecodeError);
+public pure function Decode(Bytes: array of uint8): result of (string, DecodeError);
 begin
   return DecodeSlice(Bytes, 0, Bytes.Length());
 end function;

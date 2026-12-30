@@ -22,7 +22,7 @@ The [installed guide test](../../../../tests/native/toolchain/offlineguides.fpas
 | [Calls](../../../../tests/native/fpasm/calls.fpas) | Overlapping arguments, helper calls, recursive wrapping products, contracts and changes to a cached callee |
 | [Cached import chain](../../../../tests/fpas/compiler/conformance/build/fpasmcache.fpas) | A change to the AVX2 body alone invalidates a contract three imports away. The checker processes the chain in two passes and leaves unrelated bodies unloaded. |
 | [CPU variants](../../../../tests/native/fpasm/variants.fpas) | Missing baseline, feature lists, signature and visibility mismatches, declaration order, instruction requirements, caches and one symbol per routine |
-| [Tools](../../../../tests/native/fpasm/tooling.fpas) | Source selection, warm caches, semantic lint, duplicate units, source queries, API documentation, formatting and the C bootstrap diagnostic |
+| [Tools](../../../../tests/native/fpasm/tooling.fpas) | Source selection, warm caches, semantic lint, duplicate units, source queries, API documentation, formatting and Stage 1 builds of FPASM imports in a source file and a project |
 
 The [conformance harness](../../../../tests/fpas/compiler/conformance/harness.fpas) checks diagnostics on the same input for `check` and `build`.
 The tests also check the source after caching or editing one of the files.
@@ -139,7 +139,7 @@ The [native CPU tests](../../../../tests/native/fpasm/cpu.fpas) check these erro
 - The [byte search checks](../../../../benchmarks/fpasm/bytescan/checks.fpas) compare portable FPAS, scalar FPASM, SSE2 and the SDK search with identical bytes.
   They cover every position for lengths 0 to 65, repeated matches, a large miss and 512 random inputs with seed `1592594996`.
 - The [delimiter test](../../../../tests/native/fpasm/scan.fpas) runs the [same caller](../../../../tests/native/fixtures/fpasm/delimiters.fpas) against the portable unit and [Std.Bytes.Scan](../../std/bytes/scan.md).
-  The inputs include repeated delimiters, identical search bytes and starts outside the buffer. Each mode must agree.
+  The inputs include repeated delimiters, identical search bytes, the first non-ASCII byte in each lane and starts outside the buffer. Each mode must agree.
 - The [library tests](../../../../tests/native/fpasm/library.fpas) compile internal units with local names.
   The [reservation test](../../../../tests/native/fixtures/fpasm/reservations.fpas) checks zero capacity, the signed limit and four workers competing for 257 positions.
   The [PNG caller](../../../../tests/native/fixtures/fpasm/filters.fpas) compares all five filters and checks that bytes outside the row stay unchanged.

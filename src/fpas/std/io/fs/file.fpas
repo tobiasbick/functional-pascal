@@ -306,6 +306,59 @@ begin
   return Native.ReplaceBytesDurable(Path, Data);
 end function;
 
+function Publish(
+  Path: string;
+  Data: array of uint8;
+  Durable: boolean
+): result of (uint64, Fs.IoError);
+begin
+  case Fs.Stat(Path) of
+    when Ok(const Info: Fs.EntryInfo):
+      if Info.Kind <> Fs.EntryKind.RegularFile then
+        return Error(Fs.IoError.Other);
+      end if;
+    when Error(Fs.IoError.NotFound):
+      const Created: result of (uint64, Fs.IoError) := if Durable then
+        CreateBytesDurable(Path, Data)
+      else
+        CreateBytes(Path, Data)
+      end if;
+      // Another publisher may have created the file after the metadata check.
+      if not (Created is Error(Fs.IoError.AlreadyExists)) then
+        return Created;
+      end if;
+    when Error(const Failure: Fs.IoError):
+      return Error(Failure);
+  end case;
+
+  return if Durable then
+    ReplaceBytesDurable(Path, Data)
+  else
+    ReplaceBytes(Path, Data)
+  end if;
+end function;
+
+// Publish Data at Path as a complete regular file. Preserve permissions on replacement.
+// Return the byte count or the underlying file error. The parent directory must exist.
+public function PublishBytes(Path: string; Data: array of uint8): result of (uint64, Fs.IoError);
+ensures (Outcome: result of (uint64, Fs.IoError)): not Outcome.IsOk()
+  or (Outcome.Unwrap() = cast Data.Length() as uint64);
+begin
+  return Publish(Path, Data, false);
+end function;
+
+// Synchronize Data and publish a complete file at Path. Preserve permissions on replacement.
+// Return the byte count or the underlying file error. The parent directory must exist.
+public function PublishBytesDurable(
+  Path: string;
+  Data: array of uint8
+): result of (uint64, Fs.IoError);
+ensures (Outcome: result of (uint64, Fs.IoError)): not Outcome.IsOk()
+  or (Outcome.Unwrap() = cast Data.Length() as uint64);
+begin
+  return Publish(Path, Data, true);
+end function;
+
 // Create a new empty file at `Path`. Return `Ok(0)` on success or an I/O error.
 public function Create(Path: string): result of (uint64, Fs.IoError);
 begin

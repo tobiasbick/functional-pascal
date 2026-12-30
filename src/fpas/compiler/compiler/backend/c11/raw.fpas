@@ -1,0 +1,219 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/build/snapshot.md)
+
+unit Compiler.Backend.C11.Raw;
+
+uses Std.Text.Builder as Text;
+uses Std.Text.Strings as Strings;
+
+uses Compiler.Backend.C11.Names as N;
+uses Compiler.Backend.Types as Types;
+uses Compiler.Source.Diagnostics.Origin as Origin;
+uses Compiler.Ssa.Model as Ssa;
+uses Compiler.Ssa.Opcodes as Op;
+uses Compiler.Ssa.Program as Image;
+
+function CType(Id: uint64): string;
+begin
+  return case Id of
+    when Op.TypeVoid: 'void';
+    when Op.TypeBoolean: 'bool';
+    when Op.TypeInt8: 'int8_t';
+    when Op.TypeInt16: 'int16_t';
+    when Op.TypeInt32: 'int32_t';
+    when Op.TypeInt64: 'int64_t';
+    when Op.TypeUInt8: 'uint8_t';
+    when Op.TypeUInt16: 'uint16_t';
+    when Op.TypeUInt32: 'uint32_t';
+    when Op.TypeUInt64: 'uint64_t';
+    when Op.TypeAddress: 'uintptr_t';
+    when Op.TypeFloat64: 'double';
+    else '';
+  end case;
+end function;
+
+// Declare the scalar ABI of Import in Prog under its link Name. A runtime binding to a
+// variadic system routine uses a fixed FPAS signature for each call site.
+public function Prototype(Prog: Image.Module; Import: Image.CImport; Name: string): string;
+requires Name <> '';
+begin
+  const Sig: Image.TypeDesc := Types.Desc(Prog, Import.Signature);
+  const Returned: string := CType(Sig.First);
+  if (Returned = '') or Import.SaveError then
+    Origin.Fail('Unsupported snapshot binding for ' + Name);
+  end if;
+  const Fixed: int64 := case Name of
+    when 'syscall': 1;
+    when 'open', 'fcntl', 'ioctl': 2;
+    when 'openat', 'makecontext': 3;
+    else -1;
+  end case;
+  var Args: array of string := [];
+  for Id: uint64 in Sig.FieldTypes do
+    if Args.Length() = Fixed then
+      break;
+    end if;
+    const T: string := CType(Id);
+    if T = '' then
+      Origin.Fail('Unsupported snapshot parameter for ' + Name);
+    end if;
+
+    Args := Args + [T];
+  end for;
+
+  if Fixed >= 0 then
+    if Fixed <> Args.Length() then
+      Origin.Fail('Incomplete parameter list for ' + Name);
+    end if;
+
+    Args := Args + ['...'];
+  elsif Args.Length() = 0 then
+    Args := ['void'];
+  end if;
+
+  return 'extern ' + Returned + ' ' + Name + '(' + Strings.Join(Args, ',') + ');'#10;
+end function;
+
+function External(Prog: Image.Module; I: Ssa.Instruction; Args: array of string): string;
+begin
+  const C: Image.CImport := Prog.CImports[cast I.Aux0 as int64];
+  const Sig: Image.TypeDesc := Types.Desc(Prog, C.Signature);
+  const Name: string := N.Text(Prog, C.Name);
+  var Call: string := Name + '(';
+  for J: int64 := 0 to I.Inputs.Length() - 1 do
+    if J > 0 then
+      Call := Call + ',';
+    end if;
+    const Id: uint64 := Sig.FieldTypes[J];
+    const V: string := Args[I.Inputs[J]];
+    if Id = Op.TypeFloat64 then
+      Call := Call + 'real_value(' + V + ')';
+    else
+      Call := Call + '(' + CType(Id) + ')' + V;
+    end if;
+  end for;
+
+  Call := Call + ')';
+  return if Sig.First = Op.TypeFloat64 then
+    'real_bits(' + Call + ')'
+  else
+    Call
+  end if;
+end function;
+
+function Atomic(
+  G: Ssa.Graph;
+  I: Ssa.Instruction;
+  Args: array of string;
+  A: string;
+  B: string
+): string;
+begin
+  const T: uint64 := G.ValueTypes[
+    if I.Destination < 0 then
+      I.Inputs[2]
+    else
+      I.Destination
+    end if
+  ];
+  const Width: string := N.Num(Types.ElementWidth(T) * 8);
+  const Verb: string := case I.Kind of
+    when Op.AtomicLoad: 'load';
+    when Op.AtomicStore: 'store';
+    when Op.AtomicExchange: 'exchange';
+    when Op.AtomicCompareExchange: 'cas';
+    else 'add';
+  end case;
+  var Call: string := 'source_' + Verb + Width + '(source_atomic_address(' + A + ',' + B + ',' +
+    N.Num(
+    Types.ElementWidth(T)
+  ) + ')';
+  for J: int64 := 2 to I.Inputs.Length() - 1 do
+    Call := Call + ',(uint' + Width + '_t)' + Args[I.Inputs[J]];
+  end for;
+
+  Call := Call + ')';
+  return if I.Destination < 0 then
+    Call
+  else
+    'source_normalize((u)' + Call + ',' + Width + ',' + N.Bit(Types.SignedInteger(T)) + ')'
+  end if;
+end function;
+
+// Emit the expression for a raw runtime operation I in graph G of Prog.
+// Args maps values to C names. A, B and C are the first three operands. Out receives local storage.
+public function Expression(
+  var Out: Text.Buffer;
+  Prog: Image.Module;
+  G: Ssa.Graph;
+  I: Ssa.Instruction;
+  Args: array of string;
+  A: string;
+  B: string;
+  C: string
+): string;
+begin
+  const X: string := N.Num(I.Aux0);
+  const Pair: string := A + ',' + B;
+  const Triple: string := Pair + ',' + C;
+  case I.Kind of
+    when Op.Alloc:
+      return 'fpn_raw_allocate(' + A + ')';
+    when Op.Free:
+      return 'fpn_raw_free(' + A + ')';
+    when Op.LoadU64, Op.LoadAddress:
+      return 'source_load(' + Pair + ',8)';
+    when Op.LoadU8:
+      return 'source_load(' + Pair + ',1)';
+    when Op.StoreU64, Op.StoreAddress:
+      return 'source_store(' + Triple + ',8)';
+    when Op.StoreU8:
+      return 'source_store(' + Triple + ',1)';
+    when Op.CopyMemory:
+      return 'source_copy(' + Triple + ')';
+    when Op.ZeroMemory:
+      return 'source_zero(' + Pair + ')';
+    when Op.StaticText:
+      return '(u)t' + X;
+    when Op.RuntimeStack:
+      return '(u)(stack+' + N.Num(G.RuntimeStackBytes - I.Aux0) + ')';
+    when Op.RuntimeCallback:
+      return '(u)f' + X;
+    when Op.InvokeNative:
+      return '((fn)' + A + ')(' + B + ',' + C + ')';
+    when Op.RuntimeService:
+      return 'fpn_runtime_service(' + Triple + ',' + Args[I.Inputs[3]] + ')';
+    when Op.CallC:
+      return External(Prog, I, Args);
+    when Op.AtomicLoad, Op.AtomicStore, Op.AtomicExchange, Op.AtomicFetchAdd, Op.AtomicCompareExchange:
+      return Atomic(G, I, Args, A, B);
+    when Op.AtomicFence:
+      return 'source_fence()';
+    when Op.CpuPause:
+      return 'source_pause()';
+    when Op.RuntimeImage:
+      case I.Aux0 of
+        when 0:
+          const Name: string := 'cell' + N.IndexOf(I.Destination);
+          Text.Append(var Out, 'static u ' + Name + '[' + N.Num((I.Aux1 + 7) div 8) + '];'#10);
+          return '(u)' + Name;
+        when 1:
+          return '(u)bindings';
+        when 2:
+          return 'SOURCE_ENVIRONMENT';
+        when 3:
+          return 'SOURCE_CURRENT_FIBER';
+        when 4:
+          return '(u)execution';
+          // There is no native FPAS frame-pointer chain in a C host.
+        when 5:
+          return '0';
+        else
+          Origin.Fail('Unsupported runtime image');
+      end case;
+    else
+      return '';
+  end case;
+end function;
+
+end unit;
+

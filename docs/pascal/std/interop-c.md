@@ -135,6 +135,16 @@ byte other than 0 or 1 fails with `FP5206`. An enum value without a variant
 fails with `FP5206`. A null plain `cpointer` field fails with `FP5206`.
 `C.Allocate` panics when the system cannot reserve the memory.
 
+## Copy a byte range
+
+`C.CopyBytes(Pointer, Bytes)` copies exactly `Bytes` bytes from a `cpointer of uint8` into a new packed `array of uint8`.
+The copy preserves embedded zeros and arbitrary binary data. A zero count returns an empty array.
+The source owner can release or change the original bytes after the call.
+
+Pass a nonnegative `int64` count. Keep the pointer valid and the entire range readable during the call.
+The runtime rejects null addresses and address overflow. It cannot determine the size or lifetime of an external allocation.
+Use the [mapping API](io/fs/mapping.md) to check offsets and lengths within a file view.
+
 ## C string fields
 
 Use `cpointer of C.Char` for a `const char *` field in a `@C.Layout` record.
@@ -158,8 +168,8 @@ retained pointers before the text blocks go out of scope. See the
 
 ## Raw operations
 
-The raw operations work on any address. They do no bounds, lifetime, or
-alignment checks. They do not require a `library` declaration.
+Raw operations require a live address and a range that fits the allocation. The caller checks the lifetime and alignment.
+Only `external` bindings require a `library` declaration.
 
 | Routine | Behavior |
 | --- | --- |
@@ -171,6 +181,7 @@ alignment checks. They do not require a `library` declaration.
 | `C.Erase(Pointer: cpointer of T): cpointer of C.Untyped` | Convert to the `void *` form |
 | `C.Assume(Pointer: cpointer of C.Untyped): cpointer of T` | Convert from the `void *` form to the expected pointer type |
 | `C.CopyText(Text: cpointer of C.Char): string` | Copy NUL-terminated UTF-8 text. Invalid UTF-8 fails with `FP5206` |
+| [`C.CopyBytes(Pointer, Bytes)`](#copy-a-byte-range) | Copy binary data into an independent byte array |
 | `C.CopyTextBytes(Text: cpointer of C.Char; Bytes: int64): string` | Copy `Bytes` bytes of UTF-8 text, including embedded NUL. Invalid UTF-8 fails with `FP5206` |
 | `C.CopyWideText(Text: cpointer of C.WChar): string` | Copy NUL-terminated wide text and convert it to UTF-8. Invalid encoding fails with `FP5206` |
 

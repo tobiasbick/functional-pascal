@@ -130,7 +130,11 @@ end procedure;
 
 @Test.Theory
 @Test.InlineData('type Part = int32 range 0..2;', 'null;', 'Subrange base must be int64')
-@Test.InlineData('', 'for I := 0 to 1 do null; end for;', 'Expected '':''')
+@Test.InlineData(
+  '',
+  'for I := 0 to 1 do null; end for;',
+  'FP1300: Expected : before the binding type.'
+)
 @Test.InlineData(
   '',
   'for I: float64 := 0 to 1 do null; end for;',
@@ -143,14 +147,18 @@ end procedure;
 @Test.InlineData(
   'type Part = int64 range 0..2;',
   'for I: Part := -1 to 2 do null; end for;',
-  'outside the subrange'
+  'FP3000: Integer literal outside subrange bounds'
 )
 @Test.InlineData(
   'type Part = int64 range 0..2;',
   'for I: Part := 0 to 3 do null; end for;',
-  'outside the subrange'
+  'FP3000: Integer literal outside subrange bounds'
 )
-@Test.InlineData('', 'for I: uint8 := 0 to 256 do null; end for;', 'out of range for uint8')
+@Test.InlineData(
+  '',
+  'for I: uint8 := 0 to 256 do null; end for;',
+  'FP3000: Integer literal out of range'
+)
 @Test.InlineData(
   '',
   'for I: uint8 := 0 to 1 do I := 0; end for;',

@@ -7,8 +7,10 @@ Use the [shell](../../../../build.sh) or [PowerShell](../../../../build.ps1) wra
 
 ## Development build
 
-The [command definitions](../../../../src/fpas/compiler/compiler/cli/commands/sdk/spec.fpas) describe the four operations and the `test --all` option.
-The [dispatcher](../../../../src/fpas/compiler/compiler/cli/commands/sdk/command.fpas) checks the checkout and locks the build tree.
+The [command definitions](../../../../src/fpas/compiler/compiler/cli/commands/sdk/spec.fpas) describe the SDK operations and the `test --all` option.
+The [dispatcher](../../../../src/fpas/compiler/compiler/cli/commands/sdk/command.fpas) checks the checkout and locks the build tree for development commands.
+[`fpas sdk snapshot NEW_DIRECTORY`](snapshot.md) reads checkout sources without a saved host or build lock.
+It generates the current host's Stage 1 sources in a new directory.
 The [target paths](../../../../src/fpas/compiler/compiler/cli/commands/sdk/layout.fpas) keep the Release host, development compiler, cache and staged assets separate.
 
 1. The [input check](../../../../src/fpas/compiler/compiler/cli/commands/sdk/inputs.fpas) verifies the Release compiler, runtime and records from the [native driver](build-source.md#build-driver).

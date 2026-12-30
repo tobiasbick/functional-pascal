@@ -102,6 +102,11 @@ begin
       Documentation := 'Copies Bytes between two live byte spans. The destination must be writable and the spans must not overlap.'#10
     ),
     BuiltinMember(
+      Name := 'CopyBytes',
+      Signature := 'function CopyBytes(Source: Address; Bytes: uint64): array of uint8;',
+      Documentation := 'Copies Bytes from a live readable Source to a new packed array. The managed result requires an ordinary routine.'#10
+    ),
+    BuiltinMember(
       Name := 'LoadU64', Signature := 'function LoadU64(Base: Address; Offset: uint64): uint64;',
       Documentation := 'Reads eight bytes at Base + Offset in native byte order.'#10
     ),
@@ -317,6 +322,7 @@ begin
       when 'Float32Bits', 'Float32FromBits', 'Float64Bits', 'Float64FromBits': ['Value'];
       when 'Load', 'Offset': ['Pointer', 'Index'];
       when 'Store': ['Pointer', 'Index', 'Value'];
+      when 'CopyBytes': ['Pointer', 'Bytes'];
       when 'CopyTextBytes', 'CopyBlockText': ['Text', 'Bytes'];
       when 'WriteText': ['Pointer', 'Text'];
       when 'LibraryOpen': ['Path'];
@@ -496,6 +502,7 @@ begin
       when 'Free': ['Base'];
       when 'Zero': ['Base', 'Bytes'];
       when 'Copy': ['Destination', 'Source', 'Bytes'];
+      when 'CopyBytes': ['Source', 'Bytes'];
       when 'LoadU64', 'LoadU8', 'LoadAddress': ['Base', 'Offset'];
       when 'StoreU64', 'StoreU8', 'StoreAddress': ['Base', 'Offset', 'Value'];
       when 'AddressBits': ['Value'];

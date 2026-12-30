@@ -45,6 +45,35 @@ begin
   end for;
 end procedure;
 
+procedure NonAsciiAtAllOffsets();
+begin
+  for Size: int64 in [0, 1, 15, 16, 17, 31, 32, 33, 63, 64, 65] do
+    var Data: array of uint8 := array.CreateFilled(Size, cast 127 as uint8);
+    for Position: int64 := Size downto 0 do
+      if Position < Size then
+        Data[Position] := if Position mod 2 = 0 then
+          128
+        else
+          255
+        end if;
+      end if;
+
+      for Start: int64 := 0 to Size + 1 do
+        const Offset: uint64 := cast Start as uint64;
+        if Scan.UntilNonAscii(Data, Offset) <> Portable.UntilNonAscii(Data, Offset) then
+          panic($"Unexpected non-ASCII index at offset {Start} in {Size} bytes");
+        end if;
+      end for;
+    end for;
+
+    if (Size <> Scan.UntilNonAscii(Data, $FFFFFFFFFFFFFFFF))
+      or (Size <> Portable.UntilNonAscii(Data, $FFFFFFFFFFFFFFFF))
+    then
+      panic('Start outside the buffer');
+    end if;
+  end for;
+end procedure;
+
 procedure FirstMatchingLaneWinsAcrossChunks();
 begin
   var Data: array of uint8 := array.CreateFilled(65536, cast 17 as uint8);
@@ -63,6 +92,7 @@ end procedure;
 
 begin
   DelimitersAtAllOffsets();
+  NonAsciiAtAllOffsets();
   FirstMatchingLaneWinsAcrossChunks();
   Console.WriteLn('delimiters ok');
 end;

@@ -7,7 +7,7 @@ Use the [source map](../pascal/program-structure/build/compiler-source.md) to fi
 
 | Question | Reference |
 | --- | --- |
-| What does the bootstrap compiler implement? | [C11 compiler](../pascal/program-structure/build/bootstrap-source.md) |
+| How does Stage 1 build from C11? | [Compiler snapshot](../pascal/program-structure/build/snapshot.md) |
 | What can the compiler emit? | [Intermediate representation](../pascal/program-structure/compiler/compiler-ir.md) |
 | How does the backend write machine code? | [Backend](../pascal/program-structure/compiler/native-backend.md), [target formats](../pascal/program-structure/projects/native-targets.md) |
 | Where do values live? | [Frames and objects](../pascal/program-structure/compiler/native-layout.md), [globals](../pascal/program-structure/compiler/native-globals.md), [heap](../pascal/program-structure/compiler/native-heap.md) |

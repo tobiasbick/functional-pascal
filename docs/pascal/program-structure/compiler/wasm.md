@@ -51,6 +51,10 @@ Independent graph nodes run serially in dependency order. Array generators visit
 [Numeric operations](../../../../src/fpas/compiler/compiler/backend/wasm/numbers.fpas) use core instructions and the FPAS software number runtime with a [linear memory adapter](../../../../src/fpas/runtime/native/runtime/wasm/objects.fpas).
 [FPASM kernels](../../../../src/fpas/compiler/compiler/backend/wasm/kernels.fpas) use scalar lanes by default. Each vector store checks its complete range before the first write.
 The freestanding target supports a subset of the standard library.
+[Raw memory operations](../../../../src/fpas/compiler/compiler/backend/wasm/memory.fpas) check byte ranges before narrowing addresses to wasm32.
+On the freestanding and WASI targets, `C.Allocate` uses zeroed linear memory with up to eight-byte alignment.
+[`C.CopyBytes`](../../std/interop-c.md#copy-a-byte-range) converts a contiguous range to the eight-byte element slots of a wasm32 array.
+The runtime fixture checks a nonzero offset, embedded zeros, byte values above 127 and an empty copy.
 The [target checks](../cli/cli.md#webassembly-checks) report `FP3095` at a use of an unavailable operation.
 
 ## SIMD128

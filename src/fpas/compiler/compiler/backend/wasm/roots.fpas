@@ -40,8 +40,8 @@ begin
 
   if (Step.Kind in [
     Op.CTextRead,
-    Op.CTextSlice
-  ]) and (Graph.ValueTypes[Step.Destination] = Op.TypeString)
+    Op.CCopySlice
+  ]) and Program.IsManaged(M.Image, Graph.ValueTypes[Step.Destination])
   then
     return true;
   end if;

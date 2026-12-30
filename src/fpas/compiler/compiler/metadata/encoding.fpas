@@ -258,7 +258,7 @@ public const OpCLastError: int64 := 114;
 // Read C text or string byte length using sub-operation C on input B into A.
 public const OpCTextRead: int64 := 115;
 // Read C text from pointer B and byte count or capacity C using sub-operation D into A.
-public const OpCTextSlice: int64 := 116;
+public const OpCCopySlice: int64 := 116;
 // Copy the UTF-8 bytes of string B and a terminating NUL to C pointer A.
 public const OpCTextWrite: int64 := 117;
 // Convert between finite float32/float64 values and IEEE 754 bits using sub-operation C on B into A.

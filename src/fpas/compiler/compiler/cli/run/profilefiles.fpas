@@ -5,9 +5,7 @@ unit Compiler.Cli.Run.ProfileFiles;
 uses Std.Io.Fs as Fs;
 uses Std.Io.Fs.Directory as Directory;
 uses Std.Io.Fs.File as Files;
-uses Std.Io.Fs.Native as Native;
 uses Std.Io.Fs.Path as Paths;
-uses Std.Io.Fs.Temp as Temp;
 
 uses Compiler.Source.Files.PathIdentity as Identity;
 
@@ -19,27 +17,11 @@ public function WriteFileAtomic(
 begin
   const Style: Paths.Style := Paths.NativeStyle();
   const Parent: string := Paths.Parent(Destination, Style);
-  const OutputDir: string := if Parent = '' then
-    '.'
-  else
-    Parent
+  if Parent <> '' then
+    discard try Directory.CreateAll(Parent);
   end if;
-  discard try Directory.CreateAll(OutputDir);
-  using const Staging: Native.Temporary := try Temp.CreateDirectory(
-    OutputDir,
-    '.fpas-profile-out-'
-  );
-  const Staged: string := Paths.Join(try Temp.Path(Staging), Paths.Name(Destination, Style), Style);
-  discard try Files.CreateBytes(Staged, (Content + #10).ToUtf8Bytes());
-  case Fs.Stat(Destination) of
-    when Error(Fs.IoError.NotFound):
-      discard try Files.Move(Staged, Destination);
-    when Ok(_):
-      discard try Files.MoveReplacing(Staged, Destination);
-    when Error(const Reason: Fs.IoError):
-      return Error(Reason);
-  end case;
 
+  discard try Files.PublishBytes(Destination, (Content + #10).ToUtf8Bytes());
   return Ok(true);
 end function;
 

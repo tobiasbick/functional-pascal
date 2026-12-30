@@ -25,7 +25,7 @@ public type BigRationalError = error
   LimitExceeded;
 end error;
 
-function MapBigError(Cause: Big.BigIntError): BigRationalError;
+pure function MapBigError(Cause: Big.BigIntError): BigRationalError;
 begin
   case Cause of
     when Big.BigIntError.InvalidLimit:
@@ -41,7 +41,7 @@ begin
   end case;
 end function;
 
-function ValidateBudget(Budget: Big.Limits): result of (boolean, BigRationalError);
+pure function ValidateBudget(Budget: Big.Limits): result of (boolean, BigRationalError);
 begin
   if (Budget.MaxWords < 0) or (Budget.MaxDecimalDigits < 0) or (Budget.MaxScratchWords < 0) then
     return Error(BigRationalError.InvalidLimit);
@@ -126,7 +126,10 @@ begin
   end case;
 end function;
 
-function BigToDecimal(Value: Big.BigInt; Budget: Big.Limits): result of (string, BigRationalError);
+pure function BigToDecimal(
+  Value: Big.BigInt;
+  Budget: Big.Limits
+): result of (string, BigRationalError);
 begin
   case Value.ToDecimalWithLimits(Budget) of
     when Ok(const Text: string):
@@ -356,14 +359,14 @@ public type BigFraction = record
   end function;
 
   // Format `Self` as canonical `<num>/<den>` text using the default resource limits.
-  public function ToCanonicalString(Self: BigFraction): result of (string, BigRationalError);
+  public pure function ToCanonicalString(Self: BigFraction): result of (string, BigRationalError);
   begin
     return Self.ToCanonicalStringWithLimits(Big.Limits());
   end function;
 
   // Format `Self` as canonical `<num>/<den>` text within `Budget`.
   // Enforces `Budget.MaxDecimalDigits` across the numerator digits, `/`, and denominator digits.
-  public function ToCanonicalStringWithLimits(
+  public pure function ToCanonicalStringWithLimits(
     Self: BigFraction;
     Budget: Big.Limits
   ): result of (string, BigRationalError);

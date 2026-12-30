@@ -76,7 +76,7 @@ begin
     Work.Directory,
     'mixed.fpas',
     1,
-    'Numeric literal needs a concrete numeric type'
+    'FP3100: Arithmetic requires operands of one type'
   );
   Harness.Reject(Work.Directory, 'mixed.fpas', ['Arithmetic requires operands of one type']);
 end procedure;

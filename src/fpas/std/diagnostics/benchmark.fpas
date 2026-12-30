@@ -40,6 +40,8 @@ end error;
 
 // Min, median, MAD, max, and raw elapsed samples in nanoseconds.
 public type TimingSummary = record
+  // Original index of the upper middle sample. Equal samples retain their input order.
+  public RepresentativeIndex: int64 := 0;
   // Median elapsed nanoseconds across the samples.
   public MedianNs: uint64 := 0;
   // Median absolute deviation from the median in nanoseconds.
@@ -163,11 +165,14 @@ end record;
 // Compute median, MAD, min, and max of nonempty unsigned nanosecond `Samples`.
 public function SummarizeTimings(Samples: array of uint64): TimingSummary;
 requires Samples.Length() > 0;
-ensures (Summary: TimingSummary): (Summary.MinNs <= Summary.MedianNs) and (Summary.MedianNs <=
+ensures (Summary: TimingSummary): (Summary.RepresentativeIndex >= 0)
+  and (Summary.RepresentativeIndex < Samples.Length()) and (Summary.MinNs <= Summary.MedianNs)
+  and (Summary.MedianNs <=
   Summary.MaxNs);
 begin
   const Computed: Stats.TimingStats := Stats.ComputeTimings(Samples);
   return TimingSummary(
+    RepresentativeIndex := Computed.RepresentativeIndex,
     MedianNs := Computed.MedianNs,
     MadNs := Computed.MadNs,
     MinNs := Computed.MinNs,

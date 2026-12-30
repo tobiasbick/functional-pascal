@@ -25,16 +25,6 @@ type Symbols = record
   public Ids: array of int64 := [];
 end record;
 
-function CopyBytes(Source: Mem.Address; Length: uint64): array of uint8;
-begin
-  var Data: array of uint8 := array.CreateFilled(cast Length as int64, cast 0 as uint8);
-  for At: int64 := 0 to Data.Length() - 1 do
-    Data[At] := Mem.LoadU8(Source, cast At as uint64);
-  end for;
-
-  return Data;
-end function;
-
 function InternBytes(var Table: Symbols; Data: array of uint8): int64;
 begin
   const Key: string := Utf8.Decode(Data).Unwrap();
@@ -49,7 +39,7 @@ end function;
 
 function Intern(var Table: Symbols; Ptr: Mem.Address; Length: uint64): int64;
 begin
-  return InternBytes(var Table, CopyBytes(Ptr, Length));
+  return InternBytes(var Table, Mem.CopyBytes(Ptr, Length));
 end function;
 
 function Capture(
@@ -128,7 +118,7 @@ begin
       Entry := cast Routines.Entry(Prog, Index) as int64,
       Returned := cast Types.ResultType(Prog, Signature) as int64,
       Parameters := Params,
-      Code := CopyBytes(Buffer.Data(Body), Buffer.Length(Body)),
+      Code := Buffer.Snapshot(Body),
       Storage := cast Code.Get(State, Code.RuntimeBytes) as int64,
       Links := ArrayList.Finish(Links)
     )

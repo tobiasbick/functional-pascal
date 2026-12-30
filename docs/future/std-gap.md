@@ -18,7 +18,6 @@ The [language and compiler gaps](language-gaps.md) cover the compiler changes th
 | --- | --- | --- |
 | [Binary reads](../pascal/std/bytes/binary.md) and [logging](../pascal/std/diagnostics/log.md) | Avoid the managed wrapper for each successful [scalar result](language-gaps.md#managed-allocations-on-scalar-result-returns). | Compare allocation counts for `binary-reader` and `diagnostics-log-disabled`. |
 | [Large integers](../pascal/std/math/biginteger.md) | Evaluate a faster algorithm for large products. The current implementation uses schoolbook multiplication. | Compare different operand sizes and scratch limits. Keep the existing overflow and budget checks. |
-| [Mapped files](../pascal/std/io/fs/mapping.md) | Replace the per-byte callback with a checked bulk copy when the runtime supports it. | Compare `map-read-4m` with `pos-read-4m` on Windows and Linux. Check short and out-of-range reads. |
 | [SQLite row streaming](../pascal/std/db/sqlite.md) | Reduce allocations for owned rows and typed getters. Evaluate a cursor that limits the lifetime of borrowed values. | Compare `sqlite-stream-read` allocations. Check retained rows, early return and cancellation. |
 | Math units | The `src/fpas/std/math` directory exceeds the [directory size warning threshold](../pascal/program-structure/cli/lint.md). | Review the grouping of public units and private helpers against the [namespace policy](../specs/std-namespaces.md). |
 

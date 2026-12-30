@@ -144,7 +144,8 @@ public const CAllocate: uint64 := 112;
 public const CFree: uint64 := 113;
 public const CLastError: uint64 := 114;
 public const CTextRead: uint64 := 115;
-public const CTextSlice: uint64 := 116;
+// Copy a pointer and a byte count. Aux0 selects UTF-8 (0), a terminated text block (1) or raw bytes (2).
+public const CCopySlice: uint64 := 116;
 public const CTextWrite: uint64 := 117;
 public const CFloatBits: uint64 := 118;
 public const CallCPointer: uint64 := 119;
@@ -353,7 +354,7 @@ begin
       return FlagMayTrap or FlagReadsMemory or FlagSafepoint;
     when GlobalSet, StoreBorrow, EndBorrow, MoveOwned, CleanupPush, CleanupPop, DropOwner, RunGraph, SetExitCode, Free, StoreU64, StoreU8, StoreAddress, ZeroMemory, CopyMemory, SlotStore, SlotClear, CStore, CFree, CTextWrite, CUnpin:
       return FlagMayTrap or FlagReadsMemory or FlagWritesMemory or FlagSafepoint or FlagNoDest;
-    when LocalPlace, GlobalPlace, FieldPlace, IndexPlace, Borrow, LoadBorrow, AppendOwned, RunBatch, GenerateParallel, TaskCall, Alloc, RuntimeService, InvokeNative, RuntimeImage, CLoad, CAllocate, CLastError, CTextRead, CTextSlice, CPin, CRecall:
+    when LocalPlace, GlobalPlace, FieldPlace, IndexPlace, Borrow, LoadBorrow, AppendOwned, RunBatch, GenerateParallel, TaskCall, Alloc, RuntimeService, InvokeNative, RuntimeImage, CLoad, CAllocate, CLastError, CTextRead, CCopySlice, CPin, CRecall:
       return FlagMayTrap or FlagReadsMemory or FlagWritesMemory or FlagSafepoint;
     when LoadU64, LoadU8, LoadAddress, SlotLoad:
       return FlagMayTrap or FlagReadsMemory or FlagSafepoint;

@@ -17,7 +17,6 @@ uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
 
 const Registry: string := 'src/fpas/compiler/compiler/source/diagnosticcodes.fpas';
 const Messages: string := 'src/fpas/runtime/native/runtime/diagnostics/messages.fpas';
-const Header: string := 'src/bootstrap/diagnostic_codes.h';
 
 type Catalog = record
   public Names: dict of string to string := [:];
@@ -129,7 +128,7 @@ begin
 
     if Path = Messages then
       Data.Used[Code] := true;
-    elsif Path <> Header then
+    else
       Assert.Fail(Path + ': replace ' + Code + ' with Codes.' + Data.Codes[Code]);
     end if;
   end for;
@@ -387,12 +386,6 @@ begin
           else
             Inspect(var Data, Path, File.ReadText(Entry.Path).Unwrap());
           end if;
-        elsif S.EndsWith(Path, '.c') or S.EndsWith(Path, '.h') then
-          for Line: string in S.Split(File.ReadText(Entry.Path).Unwrap(), #10) do
-            if '"' in Line then
-              CheckLiteral(var Data, Path, Line);
-            end if;
-          end for;
         end if;
     end case;
   end while;
@@ -412,21 +405,9 @@ begin
   Assert.IsTrue(not (Codes.Panic in Data.Used));
 end procedure;
 
-procedure CheckNumber(Code: string; Name: string);
-begin
-  Assert.ContainsText(Name + ' = ' + S.Slice(Code, 2, 4), Read('src/bootstrap/ir/program.h'));
-end procedure;
-
 @Test.Fact
 procedure NativeNumbersMatch();
 begin
-  CheckNumber(Codes.InvalidValue, 'FPAS_NUMERIC_FAILURE');
-  CheckNumber(Codes.NativeBorrow, 'FPAS_BORROW_CONFLICT');
-  CheckNumber(Codes.Panic, 'FPAS_PANIC');
-  CheckNumber(Codes.ContractFailure, 'FPAS_CONTRACT_FAILURE');
-  CheckNumber(Codes.AssertionFailure, 'FPAS_ASSERTION_FAILURE');
-  CheckNumber(Codes.LoadLibrary, 'FPAS_UNAVAILABLE_HOST');
-  CheckNumber(Codes.NativeValue, 'FPAS_INVALID_VALUE');
   const Data: Catalog := Definitions();
   const Source: string := S.Replace(Read(Messages), #13, '');
   for Code: string in [Codes.Panic, Codes.AssertionFailure, Codes.StackOverflow] do
@@ -449,7 +430,6 @@ begin
   CheckTable(var Data, 'cli.md', 'CLI');
   Scan(var Data, 'src/fpas/compiler');
   Scan(var Data, 'src/fpas/runtime');
-  Scan(var Data, 'src/bootstrap');
   for Code: string in Data.Codes do
     if not (Code in Data.Used) then
       Assert.Fail('Unused diagnostic: ' + Code);

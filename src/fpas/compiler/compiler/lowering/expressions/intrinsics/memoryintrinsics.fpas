@@ -28,9 +28,15 @@ end function;
 
 function Access(Member: string): boolean;
 begin
-  return (Member = 'LoadU64') or (Member = 'StoreU64') or (Member = 'LoadU8') or (Member =
-    'StoreU8')
-    or (Member = 'LoadAddress') or (Member = 'StoreAddress');
+  return Member in [
+    'LoadU64',
+    'LoadU8',
+    'LoadAddress',
+    'StoreU64',
+    'StoreU8',
+    'StoreAddress',
+    'CopyBytes'
+  ];
 end function;
 
 function StoredType(Member: string): int64;
@@ -402,6 +408,13 @@ begin
     Messages
   );
   const First: int64 := Values[0];
+  if Member = 'CopyBytes' then
+    const Data: int64 := ImageRoutines.AddRegister(ImageWire.BytesType);
+    discard ImageRoutines.Emit(ImageWire.OpCCopySlice, Data, First, Values[1], 2);
+    Val.SetResult(Data, ImageWire.BytesType);
+    return;
+  end if;
+
   if Member = 'Copy' then
     discard ImageRoutines.Emit(ImageWire.OpCopyMemory, First, Values[1], Values[2], 0);
     Val.SetResult(ImageWire.NoTarget, ImageWire.VoidType);

@@ -21,7 +21,7 @@ public type ParsedMagnitude = record
   public Words: array of uint32 := [];
 end record;
 
-function CountDigitsUInt32(Value: uint32): int64;
+pure function CountDigitsUInt32(Value: uint32): int64;
 begin
   var Rest: uint32 := Value;
   var Count: int64 := 1;
@@ -153,7 +153,7 @@ end function;
 
 // Format a normalized signed magnitude as canonical decimal text within Budget.
 // Checks digit and scratch limits before allocating output buffers.
-public function ToDecimal(
+public pure function ToDecimal(
   Negative: boolean;
   Words: array of uint32;
   Budget: Lim.Limits
@@ -179,46 +179,20 @@ begin
     return Error(Lim.BigIntError.LimitExceeded);
   end if;
 
-  // Each 32-bit word is less than 10^10, so ceil(words * 10 / 9) bounds 9-digit chunks.
-  if not Lim.CanMulNonNeg(Norm.Length(), 10) then
+  const Capacity: int64 := ((Budget.MaxDecimalDigits - 1) div ChunkDigits) + 1;
+  const Parts: option of array of uint32 := Mag.RadixDigits(Norm, ChunkBase, Capacity);
+  if Parts = None then
     return Error(Lim.BigIntError.LimitExceeded);
   end if;
-
-  const WordsTen: int64 := Norm.Length() * 10;
-  const MaxWordChunks: int64 := ((WordsTen - 1) div ChunkDigits) + 1;
-  const MaxBudgetChunks: int64 := ((Budget.MaxDecimalDigits - 1) div ChunkDigits) + 1;
-  const ChunkCap: int64 := if MaxWordChunks < MaxBudgetChunks then
-    MaxWordChunks
-  else
-    MaxBudgetChunks
+  const Chunks: array of uint32 := Parts.Unwrap();
+  const Last: int64 := Chunks.Length() - 1;
+  const Leading: int64 := CountDigitsUInt32(Chunks[Last]);
+  // Last is below Capacity, so the lower chunks fit within MaxDecimalDigits.
+  const Lower: int64 := Last * ChunkDigits;
+  if not Lim.FitsAdd(Lower, Leading, Budget.MaxDecimalDigits) then
+    return Error(Lim.BigIntError.LimitExceeded);
   end if;
-
-  var Work: array of uint32 := Norm[0..Norm.Length() - 1];
-  var ActiveLen: int64 := Work.Length();
-  var Chunks: array of uint32 := array.CreateFilled(ChunkCap, cast 0 as uint32);
-  var ChunkCount: int64 := 0;
-  var TotalDigits: int64 := 0;
-
-  while ActiveLen > 0 do
-    const Rem: uint32 := Mag.DivRemWordPrefixInPlace(var Work, ActiveLen, ChunkBase);
-    while (ActiveLen > 0) and (Work[ActiveLen - 1] = 0) do
-      ActiveLen := ActiveLen - 1;
-    end while;
-
-    const AddedDigits: int64 := if ActiveLen > 0 then
-      ChunkDigits
-    else
-      CountDigitsUInt32(Rem)
-    end if;
-    if not Lim.FitsAdd(TotalDigits, AddedDigits, Budget.MaxDecimalDigits) then
-      return Error(Lim.BigIntError.LimitExceeded);
-    end if;
-
-    TotalDigits := TotalDigits + AddedDigits;
-    Chunks[ChunkCount] := Rem;
-    ChunkCount := ChunkCount + 1;
-  end while;
-
+  const TotalDigits: int64 := Lower + Leading;
   const SignBytes: int64 := if Negative then
     1
   else
@@ -230,39 +204,25 @@ begin
 
   const OutLen: int64 := SignBytes + TotalDigits;
   var Out: array of uint8 := array.CreateFilled(OutLen, cast 0 as uint8);
-  var WritePos: int64 := 0;
   if Negative then
     Out[0] := ByteMinus;
-    WritePos := 1;
   end if;
 
-  // Emit the highest chunk without leading zeros.
-  const HighChunk: uint32 := Chunks[ChunkCount - 1];
-  const HighDigits: int64 := CountDigitsUInt32(HighChunk);
-  var HighVal: uint32 := HighChunk;
-  var J: int64 := HighDigits - 1;
-  while J >= 0 do
-    Out[WritePos + J] := ByteZero + (cast (HighVal mod 10) as uint8);
-    HighVal := HighVal div 10;
-    J := J - 1;
-  end while;
-
-  WritePos := WritePos + HighDigits;
-
-  // Emit remaining chunks zero-padded to exactly 9 digits.
-  var C: int64 := ChunkCount - 2;
-  while C >= 0 do
-    var ChunkVal: uint32 := Chunks[C];
-    var D: int64 := ChunkDigits - 1;
-    while D >= 0 do
-      Out[WritePos + D] := ByteZero + (cast (ChunkVal mod 10) as uint8);
-      ChunkVal := ChunkVal div 10;
-      D := D - 1;
-    end while;
-
-    WritePos := WritePos + ChunkDigits;
-    C := C - 1;
-  end while;
+  // Write from the right. Only the most significant chunk omits padding.
+  var Past: int64 := OutLen;
+  for I: int64 := 0 to Last do
+    var Value: uint32 := Chunks[I];
+    const Width: int64 := if I = Last then
+      Leading
+    else
+      ChunkDigits
+    end if;
+    for J: int64 := 1 to Width do
+      Past := Past - 1;
+      Out[Past] := ByteZero + (cast (Value mod 10) as uint8);
+      Value := Value div 10;
+    end for;
+  end for;
 
   return Ok(Utf8.Decode(Out).Unwrap());
 end function;

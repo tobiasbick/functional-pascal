@@ -28,6 +28,12 @@ begin
       Examples := ['fpas sdk test', 'fpas sdk test --all']
     ),
     Cli.Command(
+      Name := 'snapshot', Parent := ['sdk'],
+      Description := 'Generate C11 bootstrap sources for the current host from this checkout.',
+      Arguments := [Cli.ArgumentSpec(Name := 'DIRECTORY', Description := 'New output directory.')],
+      Examples := ['fpas sdk snapshot .temp-data/snapshot']
+    ),
+    Cli.Command(
       Name := 'dist', Parent := ['sdk'],
       Description := 'Verify the Release compiler and runtime and package the SDK.',
       Examples := ['fpas sdk dist']

@@ -5,23 +5,10 @@ unit Compiler.Analysis.Lint.Inactive;
 uses Compiler.Analysis.Lint.Model as Lint;
 uses Compiler.Source.Directives as Directives;
 uses Compiler.Source.Query as Query;
+uses Compiler.Source.Scanner.Characters as Characters;
+uses Compiler.Source.Scanner.Lexeme as Lexeme;
 uses Compiler.Source.Text as Text;
 uses Compiler.Syntax.Pool as Pool;
-
-function IsIdentStart(Byte: uint8): boolean;
-begin
-  return ((Byte >= 65) and (Byte <= 90)) or ((Byte >= 97) and (Byte <= 122)) or (Byte = 95);
-end function;
-
-function IsIdentPart(Byte: uint8): boolean;
-begin
-  return IsIdentStart(Byte) or ((Byte >= 48) and (Byte <= 57));
-end function;
-
-function IsSpace(Byte: uint8): boolean;
-begin
-  return (Byte = 32) or (Byte = 9) or (Byte = 13);
-end function;
 
 function SpanAt(Parsed: Pool.SyntaxFile; At: int64; Past: int64): Query.Span;
 begin
@@ -43,21 +30,16 @@ begin
   var InUses: boolean := false;
   while Index < Past do
     const Byte: uint8 := TextBytes[Index];
-    if Byte = 10 then
+    if (Byte = 10) or (Byte = 13) then
       LineStart := true;
       Index := Index + 1;
-    elsif IsSpace(Byte) then
+    elsif (Byte = 32) or (Byte = 9) then
       Index := Index + 1;
-    elsif LineStart and (Byte = 35) then
-      // Skip preprocessor directive lines such as #if, #else, and #endif.
-      while (Index < Past) and (TextBytes[Index] <> 10) do
-        Index := Index + 1;
-      end while;
-    elsif (Byte = 47) and (Index + 1 < Past) and (TextBytes[Index + 1] = 47) then
-      // Skip line comments.
-      while (Index < Past) and (TextBytes[Index] <> 10) do
-        Index := Index + 1;
-      end while;
+    elsif (LineStart and (Byte = 35))
+      or ((Byte = 47) and (Index + 1 < Past) and (TextBytes[Index + 1] = 47))
+    then
+      // Hidden ranges end at a line boundary. Skip directive and comment text.
+      Index := Text.LinePast(TextBytes, Index);
     elsif Byte = 39 then
       LineStart := false;
       // Skip single-quoted string literals with doubled-quote escapes.
@@ -83,13 +65,10 @@ begin
       PreviousWord := '';
       ExternalLib := '';
       Index := Index + 1;
-    elsif IsIdentStart(Byte) then
+    elsif Lexeme.IsNameStart(cast Byte as int64) then
       LineStart := false;
       const Start: int64 := Index;
-      Index := Index + 1;
-      while (Index < Past) and IsIdentPart(TextBytes[Index]) do
-        Index := Index + 1;
-      end while;
+      Index := Characters.IdentifierEnd(TextBytes, Start);
       const Word: string := Text.Decode(TextBytes, Start, Index);
       if Word = 'uses' then
         InUses := true;

@@ -206,22 +206,7 @@ public function Publish(
   Contents: array of uint8
 ): result of (boolean, Fs.IoError);
 begin
-  case Fs.Stat(Location) of
-    when Ok(const Info: Fs.EntryInfo) if Info.Kind = Fs.EntryKind.RegularFile:
-      discard try File.ReplaceBytesDurable(Location, Contents);
-    when Error(Fs.IoError.NotFound):
-      case File.CreateBytesDurable(Location, Contents) of
-        when Ok(_):
-          null;
-        when Error(Fs.IoError.AlreadyExists):
-          discard try File.ReplaceBytesDurable(Location, Contents);
-        when Error(const Failure: Fs.IoError):
-          return Error(Failure);
-      end case;
-    when Ok(_), Error(_):
-      return Error(Fs.IoError.Other);
-  end case;
-
+  discard try File.PublishBytesDurable(Location, Contents);
   return Ok(true);
 end function;
 

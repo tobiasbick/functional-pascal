@@ -648,7 +648,7 @@ end function;
 function ComputeCacheKey(Data: Plan): string;
 begin
   var Out: Builder.Buffer := Builder.Empty();
-  Builder.Append(var Out, 'json-codec-v1'#10);
+  Builder.Append(var Out, 'json-codec-v2'#10);
   Builder.Append(var Out, 'unit=' + Json.Quote(Data.UnitName) + #10);
   Builder.Append(var Out, 'doc-link=' + Json.Quote(Data.DocLink) + #10);
   Builder.Append(

@@ -54,10 +54,11 @@ begin
   Assert.ContainsText('Usage:', Run(Home, ['test'], false));
   Harness.ExpectText(
     Harness.Compiler(Home, ['sdk', '--help'], 0).Output,
-    ['fpas sdk', 'build', 'test', 'dist', 'clean']
+    ['fpas sdk', 'build', 'test', 'snapshot', 'dist', 'clean']
   );
   for Arguments: array of string in [
-    ['bootstrap'], ['test', 'full'], ['dist', '--all'], ['test', '--all', 'extra']
+    ['bootstrap'], ['test', 'full'], ['dist', '--all'], ['test', '--all', 'extra'],
+    ['snapshot'], ['snapshot', 'one', 'two']
   ] do
     discard Harness.Compiler(Home, ['sdk'] + Arguments, 2);
   end for;
@@ -118,6 +119,21 @@ begin
   discard Dir.CreateAll(Harness.Join(Home, 'src/fpas/compiler')).Unwrap();
   Harness.Write(Home, 'fpas.workspace', '{}');
   Harness.Write(Home, 'src/fpas/compiler/fpas.fpasproj', '{}');
+end procedure;
+
+@Test.Fact
+procedure SnapshotRequiresAnUnusedDestinationBeforeCheckingSources();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Home: string := Checkout(Work.Directory);
+  Project(Home);
+  Harness.Write(Home, 'cmake/bootstrap.c', 'keep');
+  Harness.ExpectText(
+    Harness.Compiler(Home, ['sdk', 'snapshot', 'cmake', '--json'], 1).Output,
+    ['"status":"error"', '"action":"snapshot"', 'Choose a new directory']
+  );
+  Assert.IsTrue(File.ReadText(Harness.Join(Home, 'cmake/bootstrap.c')).Unwrap() = 'keep');
+  Assert.IsFalse(Fs.Exists(Harness.Join(Home, '.bootstrap')).Unwrap());
 end procedure;
 
 function Digest(Data: string): string;
@@ -206,8 +222,17 @@ begin
   end if;
   Project(Home);
   for Folder: string in [
-    'cmake', 'src/bootstrap', 'src/web', 'src/fpas/runtime',
-    'src/fpas/std', 'third-party/cui/web', 'docs/pascal/agents', 'tools/sdk-docs', 'bin'
+    'cmake',
+    'src/snapshot/support',
+    'src/snapshot/' + Process.Platform(),
+    'src/cui',
+    'src/web',
+    'src/fpas/runtime',
+    'src/fpas/std',
+    'third-party/cui/web',
+    'docs/pascal/agents',
+    'tools/sdk-docs',
+    'bin'
   ] do
     discard Dir.CreateAll(Harness.Join(Home, Folder)).Unwrap();
   end for;

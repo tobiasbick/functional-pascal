@@ -2,6 +2,7 @@
 
 unit Compiler.Source.Scanner.LineIndex;
 
+uses Std.Bytes.Scan as Scan;
 uses Std.Collections.ArrayList as ArrayList;
 
 uses Compiler.Source.Diagnostics as Diagnostics;
@@ -36,15 +37,20 @@ begin
   else
     var Lines: ArrayList.Buffer of int64 := ArrayList.Empty();
     ArrayList.Append(var Lines, 0);
-    var PreviousCr: boolean := false;
-    for Offset: int64 := 0 to Text.Length() - 1 do
-      const Byte: uint8 := Text[Offset];
-      if (Byte = 13) or ((Byte = 10) and not PreviousCr) then
-        ArrayList.Append(var Lines, Offset + 1);
+    var Offset: int64 := 0;
+    while Offset < Text.Length() do
+      Offset := Scan.UntilEither(Text, cast Offset as uint64, 13, 10);
+      if Offset = Text.Length() then
+        break;
       end if;
 
-      PreviousCr := Byte = 13;
-    end for;
+      Offset := Offset + 1;
+      ArrayList.Append(var Lines, Offset);
+      // The LF of a CRLF already belongs to the new line at column one.
+      if (Text[Offset - 1] = 13) and (Offset < Text.Length()) and (Text[Offset] = 10) then
+        Offset := Offset + 1;
+      end if;
+    end while;
     const Built: array of int64 := ArrayList.Finish(Lines);
     Indexed[Path] := CachedSource(Text := Text, Starts := Built);
     Starts := Built;

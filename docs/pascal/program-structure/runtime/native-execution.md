@@ -47,8 +47,6 @@ See the [platform adapter](runtime-support.md) for native I/O operations.
 | [output.fpas](../../../../src/fpas/runtime/native/runtime/output.fpas) | Standard stream text, binary, and diagnostic output |
 | [FPAS runtime entry points](runtime-abi.md) | Host calls, resource release, and task call storage |
 | [host/diagnostics.fpas](../../../../src/fpas/runtime/native/runtime/host/diagnostics.fpas) | Failure messages with host import names |
-| [host.h](../../../../src/bootstrap/runtime/host.h) | Request, reply, and root storage |
-| [host_layout.h](../../../../src/bootstrap/runtime/host_layout.h) | Host protocol checks |
 
 ## I/O lifetime
 
@@ -383,10 +381,6 @@ executions until FPAS reports their failures. Borrowed dispatcher fibers stay ac
 | [tasks/cpu.fpas](../../../../src/fpas/runtime/native/runtime/tasks/cpu.fpas) | CPU worker lifetime, stack affinity, and dispatch |
 | [tasks/threads.fpas](../../../../src/fpas/runtime/native/runtime/tasks/threads.fpas) | CPU budget, thread-local state, and heap safepoints |
 | [tasks/threads/platform.fpas](../../../../src/fpas/runtime/native/runtime/tasks/threads/platform.fpas) | CPU affinity and platform thread-local keys |
-| [tasks.h](../../../../src/bootstrap/runtime/tasks.h) | Native execution and graph interface |
-| [task_state.h](../../../../src/bootstrap/runtime/task_state.h) | Task and group storage |
-| [task_layout.h](../../../../src/bootstrap/runtime/task_layout.h) | Scheduler protocol checks |
-| [context_bridge.c](../../../../src/bootstrap/runtime/context_bridge.c) | Context layout and runtime ABI checks |
 
 | Test | What it checks |
 | --- | --- |

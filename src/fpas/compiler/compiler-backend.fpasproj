@@ -4,6 +4,7 @@
   "kind": "units",
   "namespaces": ["Compiler.Backend"],
   "exports": [
+    "Compiler.Backend.C11.Writer",
     "Compiler.Backend.Executable",
     "Compiler.Backend.Wasm.Writer",
     "Compiler.Backend.X64.Object.Builder",

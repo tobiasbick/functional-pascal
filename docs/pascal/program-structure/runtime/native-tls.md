@@ -35,7 +35,7 @@ drains it before suspending on a socket write so the reader can use the
 same context while the peer drains its receive buffer.
 
 The production ELF writer includes `libssl.so.3` and `libcrypto.so.3` when
-the linked runtime uses those symbols. The C bootstrap links those
+the linked runtime uses those symbols. The [C11 build](../build/snapshot.md) links those
 libraries for its embedded runtime.
 
 The [server bindings](../../../../src/fpas/runtime/native/runtime/host/tls/server.fpas) load a PEM chain and check the private key.

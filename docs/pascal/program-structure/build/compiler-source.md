@@ -6,7 +6,8 @@ See [Compiler bootstrap](bootstrap.md) for build stages and verification command
 
 ## Entry points
 
-- [bootstrap.fpas](../../../../src/fpas/compiler/bootstrap.fpas) Compiles the runtime and builds [fpas.fpasproj](../../../../src/fpas/compiler/fpas.fpasproj) from Stage 1.
+Both stages use [the compiler project](../../../../src/fpas/compiler/fpas.fpasproj).
+
 - [fpas.fpas](../../../../src/fpas/compiler/fpas.fpas) Declares public CLI commands and dispatches invocations.
 
 ## Compiler projects
@@ -28,7 +29,6 @@ See [Compiler bootstrap](bootstrap.md) for build stages and verification command
 - [compiler-docs.fpasproj](../../../../src/fpas/compiler/compiler-docs.fpasproj) SDK declarations, guides, and diagnostic help behind `fpas doc`.
 - [compiler-refactor.fpasproj](../../../../src/fpas/compiler/compiler-refactor.fpasproj) Source queries, completion, and rename refactoring.
 - [fpas.fpasproj](../../../../src/fpas/compiler/fpas.fpasproj) Published compiler program and command driver.
-- [bootstrap.fpasproj](../../../../src/fpas/compiler/bootstrap.fpasproj) Stage 1 bootstrap program.
 
 ## Analysis
 
@@ -317,6 +317,10 @@ The build caches store their entries in the [artifact cache](#artifact-cache).
 
 The [WebAssembly backend](../compiler/wasm.md) emits freestanding modules, [WASI commands](../compiler/wasi.md) and [browser programs](../compiler/web.md) directly from verified SSA.
 
+### C11 backend
+
+The [snapshot generator](snapshot.md#generator) emits the compiler and its runtime as C11 from typed SSA.
+
 ### Native backend
 
 The [native backend](../compiler/native-backend.md) in `compiler/backend/` lowers the
@@ -430,12 +434,12 @@ resolved references, and diagnostics.
 - [pathidentity.fpas](../../../../src/fpas/compiler/compiler/source/files/pathidentity.fpas) Computes path identities for cache records and executable ownership.
 - [query.fpas](../../../../src/fpas/compiler/compiler/source/query.fpas) Defines source ranges and translates query positions to byte offsets.
 - [scanner.fpas](../../../../src/fpas/compiler/compiler/source/scanner.fpas) Tokenizes FPAS and tracks token positions.
-- [lexeme.fpas](../../../../src/fpas/compiler/compiler/source/scanner/lexeme.fpas) Scans numbers, text, and trivia and checks UTF-8.
+- [lexeme.fpas](../../../../src/fpas/compiler/compiler/source/scanner/lexeme.fpas) Scans numbers, text and trivia. It uses [`Std.Bytes.Scan`](../../std/bytes/scan.md) to skip ASCII runs, comments and quoted text. [`Std.Text.Utf8`](../../std/text/utf8.md) checks the remainder after the first non-ASCII byte.
 - [characters.fpas](../../../../src/fpas/compiler/compiler/source/scanner/characters.fpas) Reads ASCII identifiers and digit runs. It skips separators when it assembles grouped digits.
-- [lineindex.fpas](../../../../src/fpas/compiler/compiler/source/scanner/lineindex.fpas) Indexes line starts for source locations and stack traces.
+- [lineindex.fpas](../../../../src/fpas/compiler/compiler/source/scanner/lineindex.fpas) Indexes line starts with `Std.Bytes.Scan.UntilEither` for source locations and stack traces. A CRLF pair starts one new line.
 - [suggestions.fpas](../../../../src/fpas/compiler/compiler/source/diagnostics/suggestions.fpas) Ranks close names and reports unknown members with suggestions and fixes.
 - [target.fpas](../../../../src/fpas/compiler/compiler/source/target.fpas) Provides the target OS, CPU architecture, executable suffix, C library candidate tags, and runtime stack limit.
-- [text.fpas](../../../../src/fpas/compiler/compiler/source/text.fpas) Extracts UTF-8 source excerpts and attached comments.
+- [text.fpas](../../../../src/fpas/compiler/compiler/source/text.fpas) Extracts UTF-8 source excerpts and attached comments. Directives, the formatter and the linter share its line boundaries. It finds CR or LF with `Std.Bytes.Scan.UntilEither` and advances across CRLF as a single break.
 - [tokens.fpas](../../../../src/fpas/compiler/compiler/source/scanner/tokens.fpas) Reads tokens with the shared lexical routines.
 - [names.fpas](../../../../src/fpas/compiler/compiler/source/units/names.fpas) Reads qualified unit names and recognizes the reserved SDK prefix.
 - [wire.fpas](../../../../src/fpas/compiler/compiler/source/wire.fpas) Encodes little-endian words and length-prefixed payloads and computes checksums for byte ranges.
@@ -473,7 +477,7 @@ The cache verifies the flow summary version, exported facts and parameter positi
 If a callback requirement changes, the export fingerprint changes.
 Only matching transitive fingerprints permit reuse of return facts and generic validation results.
 If the public facts and generic dependencies stay the same, callers can keep their bodies undecoded.
-Explicit runtime builds use the [shared runtime cache](../cli/cache.md#runtime-unit-cache). Stage 1 checks runtime sources directly.
+Explicit runtime builds use the [shared runtime cache](../cli/cache.md#runtime-unit-cache). Stage 1 uses `runtime build --force` to rebuild from the checkout.
 
 - [checkcache.fpas](../../../../src/fpas/compiler/compiler/analysis/checkcache.fpas) Loads and publishes `.fpunit` entries and reads `std.fplib`.
 - [stdunits.fpas](../../../../src/fpas/compiler/compiler/analysis/stdunits.fpas) Builds the standard-library semantic bundle from `std.workspace`.

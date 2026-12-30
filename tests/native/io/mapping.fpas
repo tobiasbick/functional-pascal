@@ -21,6 +21,27 @@ begin
 end function;
 
 @Test.Fact
+procedure CopiedBytesSurviveWritesAndUnmapping();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Path: string := Harness.Join(Work.Directory, 'raw.bin');
+  const Bytes: array of uint8 := [1, 2, 0, 255, 128, 13, 10, 0, 254, 5];
+  discard File.WriteBytes(Path, Bytes).Unwrap();
+  var Copy: array of uint8 := [];
+  begin
+    using const View: Mapping.WriteMapping := Mapping.OpenWriteRange(Path, 1, 8).Unwrap();
+    Copy := View.ReadBytes(1, 7).Unwrap();
+    discard View.WriteBytes(1, [9, 8, 7]).Unwrap();
+    Assert.Equal([cast 9 as uint8, 8, 7], View.ReadBytes(1, 3).Unwrap());
+    Assert.IsTrue(View.ReadBytes(1, 8) is Error(Mapping.MappingError.InvalidRange));
+  end;
+
+  Assert.Equal(Bytes[2..8], Copy);
+  Copy[0] := 42;
+  Assert.Equal(cast 9 as uint8, File.ReadBytes(Path).Unwrap()[2]);
+end procedure;
+
+@Test.Fact
 procedure EmptyRangeHasNoView();
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();

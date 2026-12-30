@@ -17,7 +17,7 @@ It does not depend on the compiler profiler or on `Std.Diagnostics.Log`.
 | `PairOrder` | Execution order for one pair: `BaselineFirst` or `CandidateFirst`. |
 | `MemoryCounter` | Peak memory reading: `Unavailable` or `Measured(Bytes)`. |
 | `BenchmarkError` | Failure from invalid config, clock errors, or invalid reports. |
-| `TimingSummary` | Median, MAD, min, max, and raw `uint64` nanosecond samples. |
+| `TimingSummary` | Median, MAD, min, max, representative index and raw `uint64` nanosecond samples. |
 | `BenchConfig` | Calibration thresholds, time budget, warmup count, sample count, and optional checksum. |
 | `Observation` | Raw record for one measured pair, including order, timings, checksums, and validity. |
 | `Distribution` | Per-operation timing distribution in nanoseconds per iteration. |
@@ -28,6 +28,8 @@ It does not depend on the compiler profiler or on `Std.Diagnostics.Log`.
 ## Operations
 
 - `SummarizeTimings(Samples)` computes median, MAD, minimum, and maximum from a nonempty `uint64` sample array.
+  `RepresentativeIndex` identifies the upper middle sample in the original array. Equal values retain their input order.
+  For an even count, `MedianNs` is the integer midpoint of the two middle values. The representative sample can differ from this midpoint.
 - `SummarizeObservations(Observations)` computes per-operation distributions and paired ratios from raw observations.
   It excludes invalid pairs and pairs with `Iterations <= 0`.
   It excludes valid pairs with `BaselineNs = 0` from ratio statistics and sets `ExcludedReason`.

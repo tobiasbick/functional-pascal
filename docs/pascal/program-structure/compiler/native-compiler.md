@@ -27,9 +27,8 @@ The [FPAS library loader](native-libraries.md) resolves dynamic C imports.
 
 ## Native bootstrap
 
-The C bootstrap translates the [FPAS runtime sources](../../../../src/fpas/runtime/runtime.fpas)
-to C for Stage 1. `fpas-bootstrap` builds Stage 1 from
-`src/fpas/compiler/bootstrap.fpas`.
+The C toolchain builds Stage 1 from the [generated compiler and runtime](../build/snapshot.md).
+Stage 1 reads the compiler project and the standard library from the checkout.
 
 Stage 1 builds the [runtime archive](../build/runtime-archive.md) and the native compiler with the [FPAS backend](native-backend.md).
 For [distribution](../build/distribution.md#verification), that compiler rebuilds the runtime and then itself.
@@ -144,13 +143,12 @@ A bound runtime entry adds a platform stub to the same image. The stub
 saves the platform arguments in address order. It passes their address as
 the argument block and passes a zero closure. It calls the runtime routine.
 The FPAS emitter uses relative calls to the selected stub and resolves
-callback addresses in the same image. The C bootstrap registers its callback
-stubs at startup with `fpn_use_runtime_hook`.
+callback addresses in the same image.
 Windows passes the arguments in `RCX`, `RDX`, `R8`, and `R9`. System V
 passes the first four arguments in `RDI`, `RSI`, `RDX`, and `RCX`.
 
 The [frame fixture](../../../../tests/fpas/runtime/frame-holds.fpas) checks live values across calls under ARC stress.
-The C bootstrap publishes the reference flags of initialized slots.
+The C11 backend publishes the reference flags of initialized slots.
 The FPAS compiler also supplies a precise stack map for each call in an optimized routine.
 
 ```sh
@@ -314,47 +312,8 @@ bin/fpas build tests/native/numerics/mandelbrot.fpas .bootstrap/mandelbrot-nativ
 ### Build integration
 
 - [Native build configuration](../../../../cmake/native.cmake)
-- [Native object bundle generator](../../../../cmake/embed-binary.cmake)
-- [MSVC support objects](../../../../cmake/native-msvc.cmake)
-
-### Code generator (`src/bootstrap/codegen/`)
-
-- [Bootstrap object bundle provider](../../../../src/bootstrap/codegen/bootstrap_runtime.c)
-- [Native emission of a verified program](../../../../src/bootstrap/codegen/compile.c)
-- [Emitter buffer interface](../../../../src/bootstrap/codegen/buffer.h) and [byte storage](../../../../src/bootstrap/codegen/buffer.c)
-- [Executable publication](../../../../src/bootstrap/codegen/publication.c)
-- [ELF bootstrap header writer](../../../../src/bootstrap/codegen/elf/bootstrap_header.c)
-- [PE bootstrap header writer](../../../../src/bootstrap/codegen/pe/bootstrap_header.c)
-- [Compilation interface](../../../../src/bootstrap/codegen/compile.h)
-- [Native operations for C runtime generation](../../../../src/bootstrap/runtime/source_ops.h)
-- [Target configuration](../../../../src/bootstrap/codegen/target.h)
-- [Architecture-neutral codegen image interface](../../../../src/bootstrap/codegen/image.h)
-- [Reachable routines](../../../../src/bootstrap/codegen/reachability.c)
-- [Load-time C symbols of runtime routines](../../../../src/bootstrap/codegen/platform_symbols.c)
-- [x86-64 lowering interface](../../../../src/bootstrap/codegen/x64/x64.h)
-- [x86-64 encoder](../../../../src/bootstrap/codegen/x64/encode.c)
-- [Assertion value layouts](../../../../src/bootstrap/codegen/x64/assertions.c)
-- [x86-64 instruction lowering](../../../../src/bootstrap/codegen/x64/generate.c)
-- [Integer instruction lowering](../../../../src/bootstrap/codegen/x64/integer.c)
-- [Raw memory instruction lowering](../../../../src/bootstrap/codegen/x64/memory.c)
-- [Runtime routine prologue](../../../../src/bootstrap/codegen/x64/runtime.c)
-- [Binary floating-point instruction lowering](../../../../src/bootstrap/codegen/x64/floats.c)
-- [Borrow and value place lowering](../../../../src/bootstrap/codegen/x64/places.c)
-- [x86-64 C call lowering](../../../../src/bootstrap/codegen/x64/foreign.c)
-- [C call and library lowering](native-libraries.md#source)
-- [Process and stream instruction lowering](../../../../src/bootstrap/codegen/x64/system.c)
-- [Structural comparison classification](../../../../src/bootstrap/codegen/x64/comparison.c)
-- [Graph and parallel array lowering](../../../../src/bootstrap/codegen/x64/tasks.c)
-- [ELF image layout](../../../../src/bootstrap/codegen/elf/writer.c)
-- [ELF object reader](../../../../src/bootstrap/codegen/elf/object_input.c)
-- [Runtime object linker](../../../../src/bootstrap/codegen/elf/runtime_object.c)
-- [Runtime object linker interface](../../../../src/bootstrap/codegen/elf/runtime_object.h)
-- [PE32+ image layout](../../../../src/bootstrap/codegen/pe/writer.c)
-- [COFF object reader](../../../../src/bootstrap/codegen/pe/coff.c)
-- [COFF linker interface](../../../../src/bootstrap/codegen/pe/coff.h)
-- [COFF section placement and relocation](../../../../src/bootstrap/codegen/pe/coff_link.c)
-- [PE32+ import directory for runtime routine C calls](../../../../src/bootstrap/codegen/pe/imports.c)
-- [PE32+ import directory interface](../../../../src/bootstrap/codegen/pe/imports.h)
+- [C11 snapshot and generator](../build/snapshot.md)
+- [Native backend and code generation](native-backend.md)
 
 ### FPAS runtime sources
 
@@ -368,18 +327,16 @@ bin/fpas build tests/native/numerics/mandelbrot.fpas .bootstrap/mandelbrot-nativ
 - [Frames](../../../../src/fpas/runtime/native/runtime/frames.fpas), [temporary roots](../../../../src/fpas/runtime/native/runtime/frames/roots.fpas), [owner links](../../../../src/fpas/runtime/native/runtime/owners.fpas), and [scope cleanup](../../../../src/fpas/runtime/native/runtime/scopes.fpas)
 - [Assertion reports](../../../../src/fpas/runtime/native/runtime/assertions.fpas), [value previews](../../../../src/fpas/runtime/native/runtime/assertions/values.fpas), [text buffers](../../../../src/fpas/runtime/native/runtime/text.fpas), and [standard error output](../../../../src/fpas/runtime/native/runtime/output.fpas)
 
-### Embedded runtime (`src/bootstrap/runtime/`)
+### Runtime interfaces
 
-- [Runtime interface](../../../../src/bootstrap/runtime/runtime.h) and [shared frame and object layout](../../../../src/bootstrap/runtime/layout.h)
+- [Shared frame and object layout](native-layout.md)
 - [FPAS runtime entry points](../runtime/runtime-abi.md)
 - [Process startup and shutdown](../runtime/native-process.md)
 - [Untraced block allocation and raw failure](../../../../src/fpas/runtime/native/runtime/abi/raw.fpas)
-- [Managed value interface](../../../../src/bootstrap/runtime/heap.h), [heap state layout](../../../../src/bootstrap/runtime/arc.h), and [heap root integration](native-heap.md#frame-holds)
+- [Heap root integration](native-heap.md#frame-holds)
 - [Global storage and roots](native-globals.md)
 - [Native numbers and C values](native-numerics.md)
-- [Managed number representation](../../../../src/bootstrap/runtime/numbers.h)
 - [Host imports and task scheduler](../runtime/native-execution.md)
-- [Task execution state and graph layouts](../../../../src/bootstrap/runtime/tasks.h)
 
 ### Native tests
 

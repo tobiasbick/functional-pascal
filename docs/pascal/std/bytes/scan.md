@@ -8,7 +8,12 @@ Supply two `uint8` values. Pass the same value twice to look for one byte.
 The `int64` result is the first matching index in the original array.
 If neither byte occurs, the result is `Data.Length()`.
 An empty array gives 0. A start position at or past the end also gives the length.
-The function reads the input without changing it or copying a slice.
+Both searches read the input without changing it or copying a slice.
+
+Use `Scan.UntilNonAscii(Data, Start)` to find the first byte with a value of 128 or more.
+It returns the length for an ASCII remainder or a start at or past the end.
+The x86-64 kernel reads the high bits of 16 bytes at once. It checks the last 0 to 15 bytes separately.
+Use [`Utf8.ValidPrefixLength`](../text/utf8.md) to check the remaining UTF-8 bytes from that position.
 
 ```pascal run
 program FindLine;
@@ -32,7 +37,7 @@ end program;
 1 2 4
 ```
 
-The [x86-64 kernel](../../../../src/fpas/std/bytes/scan.fpasm) tests 32 bytes at a time with AVX2 and 16 bytes with SSE2.
+The [x86-64 delimiter kernel](../../../../src/fpas/std/bytes/scan.fpasm) tests 32 bytes at a time with AVX2 and 16 bytes with SSE2.
 The [CPU check](../../program-structure/compiler/fpasm.md#cpu-variants) selects the implementation at run time.
 The kernel compares the two search bytes once before the loop.
 For equal bytes it makes one comparison per group or scalar byte.

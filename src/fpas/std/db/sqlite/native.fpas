@@ -486,13 +486,7 @@ begin
 
   case Ptr of
     when Some(const Base: cpointer of uint8):
-      const Count: int64 := cast ByteCount as int64;
-      return array.Generate(
-        Count,
-        function(Index: int64): uint8 begin
-          return C.Load(C.Offset(Base, Index));
-        end function
-      );
+      return C.CopyBytes(Base, cast ByteCount as int64);
     when None:
       return [];
   end case;

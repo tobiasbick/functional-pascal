@@ -347,16 +347,6 @@ begin
   );
 end procedure;
 
-function CopyBytes(Source: Mem.Address; Length: uint64): array of uint8;
-begin
-  var Data: array of uint8 := array.CreateFilled(cast Length as int64, cast 0 as uint8);
-  for At: int64 := 0 to Data.Length() - 1 do
-    Data[At] := Mem.LoadU8(Source, cast At as uint64);
-  end for;
-
-  return Data;
-end function;
-
 function InternString(Data: array of uint8): result of (int64, string);
 begin
   case Utf8.Decode(Data) of
@@ -801,7 +791,7 @@ begin
         Flags := RoutineFlags,
         TailWords := MaxTailWords,
         EntryOffset := cast EntryOffset as int64,
-        Code := CopyBytes(Buffer.Data(Body), Buffer.Length(Body)),
+        Code := Buffer.Snapshot(Body),
         Links := ArrayList.Finish(Links)
       )
     )

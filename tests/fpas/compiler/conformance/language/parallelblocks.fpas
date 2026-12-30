@@ -233,5 +233,16 @@ begin
   );
 end procedure;
 
+@Test.Fact
+procedure RejectsParallelCycleThroughACapturedBinding();
+begin
+  Harness.RejectStatements(
+    'parallel const X: int64 := ReadX();'#10
+    'const ReadX: function(): int64 := function(): int64 begin return X; end function;'#10
+    'end parallel;',
+    ['FP3072: Parallel dependency cycle', '-> ReadX', '-> X']
+  );
+end procedure;
+
 end unit;
 

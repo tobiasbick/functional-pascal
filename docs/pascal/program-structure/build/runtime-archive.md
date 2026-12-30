@@ -8,7 +8,7 @@ The SDK stores [standard-library unit objects](unit-objects.md) separately in `s
 
 ## Build and rebuild
 
-[Stage 1](../../../../src/fpas/compiler/bootstrap.fpas) checks and lowers the runtime sources once.
+[Stage 1](snapshot.md) checks and lowers the runtime sources once.
 It generates the archive, then uses it to link the published compiler.
 The development build installs that archive beside the runtime sources.
 The [distribution build](distribution.md#verification) installs the byte-identical archive rebuilt by the native compiler.

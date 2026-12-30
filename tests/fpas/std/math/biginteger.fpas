@@ -16,10 +16,24 @@ begin
   return BigInt.BigInt.Parse(Text).Unwrap();
 end function;
 
-function FormatOk(Value: BigInt.BigInt): string;
+pure function FormatOk(Value: BigInt.BigInt): string;
 begin
   return Value.ToDecimal().Unwrap();
 end function;
+
+@Test.Fact
+procedure WritesPaddedDecimalChunksWithExactLimits();
+begin
+  const Text: string := '-1000000000000000001';
+  const Value: BigInt.BigInt := ParseOk(Text);
+  const Exact: BigInt.Limits := BigInt.Limits(MaxDecimalDigits := 19);
+  Assert.Equal(Text, Value.ToDecimalWithLimits(Exact).Unwrap());
+  Assert.IsTrue(
+    Value.ToDecimalWithLimits(BigInt.Limits(MaxDecimalDigits := 18)) is
+    Error(BigInt.BigIntError.LimitExceeded)
+  );
+  Assert.Equal(Text, FormatOk(Value));
+end procedure;
 
 // Reference Euclidean GCD built directly on DivRem to cross-check Lehmer GCD.
 function EuclideanGcd(Left: BigInt.BigInt; Right: BigInt.BigInt): BigInt.BigInt;

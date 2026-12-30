@@ -334,6 +334,7 @@ The [CLI declarations](../../../src/fpas/compiler/compiler/cli/commands/commandl
 Run the [bootstrap script](../program-structure/build/bootstrap.md) once to create the Release host.
 From the checkout root, run [`fpas sdk build`](../program-structure/build/sdk-driver.md) after a compiler edit.
 Use `fpas sdk test` for affected tests and `fpas sdk test --all` for the full suite.
+Use [`fpas sdk snapshot NEW_DIRECTORY`](../program-structure/build/snapshot.md) to generate the C11 sources for the current host.
 <!-- /repository-only -->
 
 ## Check a local SDK

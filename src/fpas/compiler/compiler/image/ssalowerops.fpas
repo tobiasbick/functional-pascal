@@ -246,7 +246,7 @@ begin
         [B]
       end if;
       Step.Aux0 := cast D as uint64;
-    when ImageWire.OpCompare, ImageWire.OpSse32, ImageWire.OpTaskCall, ImageWire.OpRunBatch, ImageWire.OpCLoad, ImageWire.OpCOffset, ImageWire.OpCAllocate, ImageWire.OpCTextSlice:
+    when ImageWire.OpCompare, ImageWire.OpSse32, ImageWire.OpTaskCall, ImageWire.OpRunBatch, ImageWire.OpCLoad, ImageWire.OpCOffset, ImageWire.OpCAllocate, ImageWire.OpCCopySlice:
       Step.Inputs := [B, C];
       Step.Aux0 := cast D as uint64;
     when ImageWire.OpReplaceIndex, ImageWire.OpBytesSlice, ImageWire.OpArraySlice, ImageWire.OpStringFromUtf8, ImageWire.OpInvokeNative:

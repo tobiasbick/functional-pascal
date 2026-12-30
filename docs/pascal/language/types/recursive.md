@@ -64,4 +64,4 @@ owned values and callables still apply.
 
 [Record and enum execution fixture](../../../../tests/fpas/compiler/recursive_types.fpas) ·
 [Native compiler tests](../../../../tests/fpas/compiler/conformance/language/generics.fpas) ·
-[C bootstrap tests](../../../../tests/bootstrap/genericstests.fpas)
+[Stage 1 tests](../../../../tests/bootstrap/genericstests.fpas)

@@ -1,0 +1,174 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/build/snapshot.md)
+
+unit Compiler.Backend.C11.Scalar;
+
+uses Compiler.Backend.C11.Names as N;
+uses Compiler.Backend.Types as Types;
+uses Compiler.Source.Diagnostics.Origin as Origin;
+uses Compiler.Ssa.Model as Ssa;
+uses Compiler.Ssa.Opcodes as Op;
+uses Compiler.Ssa.Program as Image;
+uses Compiler.Ssa.Word as Word;
+
+function Binary(Kind: uint64): string;
+begin
+  return case Kind of
+    when Op.Add: '+';
+    when Op.Sub: '-';
+    when Op.Mul: '*';
+    when Op.Divide: '/';
+    when Op.BitAnd: '&';
+    when Op.BitOr: '|';
+    when Op.BitXor: '^';
+    else '';
+  end case;
+end function;
+
+function Comparison(Prog: Image.Module; T: uint64; Mode: uint64; A: string; B: string): string;
+begin
+  const Signs: array of string := ['==', '!=', '<', '<=', '>', '>='];
+  const Sign: string := Signs[cast Mode as int64];
+  if Types.RuntimeNumber(T) then
+    return 'fpn_number_compare(' + N.Num(T) + ',' + N.Num(Mode) + ',' + A + ',' + B + ')';
+  elsif T = Op.TypeFloat64 then
+    return 'real_value(' + A + ')' + Sign + 'real_value(' + B + ')';
+  elsif Types.Managed(Prog, T) then
+    const Ordered: boolean := (T = Op.TypeString) or ((Types.Kind(
+      Prog,
+      T
+    ) = Image.KindEnum) and (Types.Desc(Prog, T).First = 0));
+    return 'fpn_compare_values(' + A + ',' + B + ',' + N.Num(Mode) + ',' + N.Bit(Ordered) + ')';
+  elsif Types.SignedInteger(T) then
+    return '(int64_t)' + A + Sign + '(int64_t)' + B;
+  end if;
+
+  return A + Sign + B;
+end function;
+
+function ConstantValue(Prog: Image.Module; Id: uint64): string;
+begin
+  const C: Image.Constant := Prog.Constants[cast Id as int64];
+  if C.TypeId = Op.TypeString then
+    return 'fpn_string((u)t' + N.Num(C.Low) + ',' + N.IndexOf(
+      Prog.Strings[cast C.Low as int64].Length()
+    ) + ')';
+  end if;
+  const T: uint64 := Types.Storage(Prog, C.TypeId);
+  if Types.Boxed(T) then
+    return 'fpn_box_number(' + N.Num(T) + ',' + N.Word(C.Low) + ',' + N.Word(C.High) + ')';
+  end if;
+
+  if Types.SignedInteger(T) and (T <> Op.TypeInt64) then
+    return 'source_normalize(' + N.Word(C.Low) + ',' + N.Num(Types.ElementWidth(T) * 8) + ',1)';
+  end if;
+
+  return N.Word(C.Low);
+end function;
+
+// Emit the scalar expression for instruction I and operands A and B in Prog.
+// T is the result storage type and Source is the first operand storage type.
+public function Expression(
+  Prog: Image.Module;
+  I: Ssa.Instruction;
+  T: uint64;
+  Source: uint64;
+  A: string;
+  B: string
+): string;
+begin
+  const K: uint64 := I.Kind;
+  case K of
+    when Op.CopyValue, Op.KernelCast:
+      return A;
+    when Op.BoolNot:
+      return '!' + A;
+    when Op.ConstBits:
+      return N.Word(I.Bits);
+    when Op.LoadConst:
+      return ConstantValue(Prog, I.Aux0);
+    when Op.InMask:
+      return 'in_mask(' + A + ',' + N.Word(I.Aux0) + ',' + N.Word(I.Aux1) + ')';
+    when Op.Compare:
+      return Comparison(Prog, Source, I.Aux0, A, B);
+    when Op.Sse32:
+      if I.Aux0 = 0 then
+        return 'SOURCE_MXCSR';
+      end if;
+
+      return 'source_binary32(source_float32(' + A + ')' + Binary(
+        I.Aux0
+      ) + 'source_float32(' + B + '))';
+    else
+      null;
+  end case;
+
+  const Width: string := N.Num(Types.ElementWidth(T) * 8);
+  const Shape: string := Width + ',' + N.Bit(Types.SignedInteger(T));
+  if K = Op.Convert then
+    if Types.RuntimeNumber(T) or Types.RuntimeNumber(Source) or (T in [
+      Op.TypeFloat64,
+      Op.TypeChar
+    ]) or (Source = Op.TypeFloat64)
+    then
+      return 'fpn_number_convert(' + N.Num(Source) + ',' + N.Num(T) + ',' + A + ')';
+    end if;
+
+    return 'source_convert(' + A + ',' + Width + ',' + N.Bit(
+      Types.SignedInteger(Source)
+    ) + ',' + N.Bit(Types.SignedInteger(T)) + ')';
+  elsif K = Op.WordIntrinsic then
+    const Bits: string := N.Num(Word.Width(Source));
+    const Pair: string := A + ',' + B + ',' + Shape;
+    case I.Aux0 of
+      when Word.Add:
+        return 'source_normalize(' + A + '+' + B + ',' + Shape + ')';
+      when Word.Subtract:
+        return 'source_normalize(' + A + '-' + B + ',' + Shape + ')';
+      when Word.Multiply:
+        return 'source_normalize(' + A + '*' + B + ',' + Shape + ')';
+      when Word.MultiplyHigh:
+        return 'mul_high(' + Pair + ')';
+      when Word.RotateLeft, Word.RotateRight:
+        return 'rotate(' + Pair + ',' + N.Bit(I.Aux0 = Word.RotateRight) + ')';
+      when Word.SwapBytes, Word.Reverse:
+        return 'permute(' + A + ',' + Shape + ',' + N.Bit(I.Aux0 = Word.Reverse) + ')';
+      when Word.CountOnes:
+        return 'ones(' + A + '&source_mask(' + Bits + '))';
+      when Word.BitLength:
+        return 'bit_length(' + A + ',' + Bits + ')';
+      when Word.LeadingZeros:
+        return Bits + '-bit_length(' + A + ',' + Bits + ')';
+      when Word.TrailingZeros:
+        return 'trailing(' + A + ',' + Bits + ')';
+      when Word.ShiftLeft, Word.ShiftRight, Word.ArithmeticRight:
+        return 'word_shift(' + Pair + ',' + N.Bit(I.Aux0 <> Word.ShiftLeft) + ',' +
+          N.Bit(I.Aux0 = Word.ArithmeticRight) + ')';
+      else
+        Origin.Fail('Unsupported snapshot word operation ' + N.Num(I.Aux0));
+    end case;
+  elsif T = Op.TypeFloat64 then
+    if K = Op.Neg then
+      return 'real_bits(-real_value(' + A + '))';
+    end if;
+
+    return 'real_bits(real_value(' + A + ')' + Binary(K) + 'real_value(' + B + '))';
+  elsif Types.RuntimeNumber(T) then
+    return 'fpn_number_op(' + N.Num(K) + ',' + N.Num(T) + ',' + A + ',' + B + ')';
+  end if;
+
+  const Pair: string := A + ',' + B + ',' + Shape;
+  return case K of
+    when Op.Add: 'source_add(' + Pair + ')';
+    when Op.Sub: 'source_sub(' + Pair + ')';
+    when Op.Mul: 'source_mul(' + Pair + ')';
+    when Op.Neg: 'source_sub(0,' + A + ',' + Shape + ')';
+    when Op.IntegerDivide, Op.Modulo: 'source_division(' + Pair + ',' + N.Bit(K = Op.Modulo) + ')';
+    when Op.ShiftLeft, Op.ShiftRight: 'source_shift(' + Pair + ',' + N.Bit(K = Op.ShiftRight) + ')';
+    when Op.BitNot: 'source_normalize(~' + A + ',' + Shape + ')';
+    when Op.BitOr, Op.BitAnd, Op.BitXor: A + Binary(K) + B;
+    else '';
+  end case;
+end function;
+
+end unit;
+

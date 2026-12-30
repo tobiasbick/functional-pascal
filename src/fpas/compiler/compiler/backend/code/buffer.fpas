@@ -46,6 +46,18 @@ begin
   return Mem.LoadU64(Buffer, cast 8 as uint64);
 end function;
 
+// Copy the written bytes of Buffer into an independent array. Empty buffers have no data address.
+public function Snapshot(Buffer: Mem.Address): array of uint8;
+ensures (Bytes: array of uint8): cast Bytes.Length() as uint64 <= Limit;
+begin
+  const Count: uint64 := Length(Buffer);
+  if Count = cast 0 as uint64 then
+    return [];
+  end if;
+
+  return Mem.CopyBytes(Data(Buffer), Count);
+end function;
+
 // Report whether an append exceeded the limit or could not allocate.
 @Rt.Routine
 public function Failed(Buffer: Mem.Address): boolean;

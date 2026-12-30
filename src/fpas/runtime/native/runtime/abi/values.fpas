@@ -89,15 +89,24 @@ begin
 end function;
 
 @Rt.Routine
+function fpn_c_copy_bytes(Source: Mem.Address; Count: uint64): uint64;
+begin
+  if (Source = Mem.NullAddress) or (Count > (not Mem.AddressBits(Source))) then
+    Objects.Fail(cast 50 as uint64);
+  end if;
+  const Target: Mem.Address := Aggregates.Compact(Count, Layout.TypeUInt8);
+  Mem.Copy(Objects.Fields(Target), Source, Count);
+  return Mem.AddressBits(Target);
+end function;
+
+@Rt.Routine
 function Utf8BytesDirect(Source: Mem.Address): uint64;
 begin
   if Objects.Kind(Source) <> Layout.KindString then
     Objects.Fail(cast 14 as uint64);
   end if;
   const Count: uint64 := Mem.LoadU64(Source, Layout.ObjectLength);
-  const ResultObject: Mem.Address := Aggregates.Compact(Count, Layout.TypeUInt8);
-  Mem.Copy(Objects.Fields(ResultObject), Objects.Fields(Source), Count);
-  return Mem.AddressBits(ResultObject);
+  return fpn_c_copy_bytes(Objects.Fields(Source), Count);
 end function;
 
 @Rt.Routine

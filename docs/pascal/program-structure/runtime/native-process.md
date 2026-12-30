@@ -93,7 +93,7 @@ writes, so it can run after the overflow.
 - [UTF-8 validation](../../../../src/fpas/runtime/native/runtime/utf8.fpas)
 - [Environment settings](../../../../src/fpas/runtime/native/runtime/environment.fpas)
 - [Process entry points](runtime-abi.md) and [shared process cells](../../../../src/fpas/runtime/native/runtime/state.fpas)
-- [Generated program entry](../../../../src/bootstrap/codegen/x64/generate.c)
+- [Generated program entry](../../../../src/fpas/compiler/compiler/backend/x64/generate.fpas)
 - [Lifecycle fixture](../../../../tests/fpas/runtime/process-lifecycle.fpas)
 - [Native process tests](../../../../tests/native/process/streams.fpas)
 - [Host signal subscription](../../../../src/fpas/runtime/native/runtime/host/children/signals.fpas)

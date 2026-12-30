@@ -4,6 +4,7 @@ unit Compiler.Cli.Format.Text;
 
 uses Std.Collections.ArrayList as ArrayList;
 uses Std.Collections.Arrays as Arrays;
+uses Std.Text.Utf8 as Utf8;
 
 uses Compiler.Source.Directives as Directives;
 uses Compiler.Source.Scanner.Tokens as Tokens;
@@ -39,15 +40,6 @@ public type Source = record
   public Prefix: int64;
   public Ending: string;
 end record;
-
-function BomSize(Data: array of uint8): int64;
-begin
-  return if (Data.Length() >= 3) and (Data[0] = 239) and (Data[1] = 187) and (Data[2] = 191) then
-    3
-  else
-    0
-  end if;
-end function;
 
 // Return the first existing line ending, or LF when the file has none.
 public function Newline(Data: array of uint8): string;
@@ -96,7 +88,7 @@ end function;
 // Read the active tokens and exact comment and directive spans in Document.
 public function Read(Document: Directives.Document): Source;
 begin
-  const Prefix: int64 := BomSize(Document.Text);
+  const Prefix: int64 := Utf8.BomLength(Document.Text);
   var At: int64 := Prefix;
   var Words: ArrayList.Buffer of Tokens.Token := ArrayList.Empty();
   var Gaps: ArrayList.Buffer of Gap := ArrayList.Empty();

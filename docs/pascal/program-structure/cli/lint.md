@@ -2,6 +2,8 @@
 
 Run `fpas lint` to check source structure and dependencies in a `.fpasproj`
 or `.workspace` file. Lint uses the [semantic model](../build/compiler-source.md#semantic-model) for resolved dependencies.
+Source checks skip a leading [UTF-8 byte order mark](../../std/text/utf8.md).
+They recognize CR, LF and CRLF even in inactive branches.
 
 Use `--write-baseline FILE --dry-run` to validate a baseline without saving it.
 Choose a local path outside Git metadata without links or parent traversal.

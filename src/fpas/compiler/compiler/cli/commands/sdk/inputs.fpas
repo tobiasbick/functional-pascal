@@ -2,6 +2,7 @@
 
 unit Compiler.Cli.Commands.Sdk.Inputs;
 
+uses Std.Process as Process;
 uses Std.Text.Strings as S;
 
 uses Compiler.Cli.Commands.Sdk.Inventory as Inventory;
@@ -45,10 +46,13 @@ end function;
 
 function Native(Path: string): boolean;
 begin
-  return S.StartsWith(Path, 'src/bootstrap/') or S.StartsWith(Path, 'third-party/cui/')
+  return S.StartsWith(
+    Path,
+    'src/snapshot/'
+  ) or S.StartsWith(Path, 'src/cui/') or S.StartsWith(Path, 'third-party/cui/')
     or S.StartsWith(Path, 'cmake/') or S.StartsWith(Path, 'src/fpas/runtime/')
     or (Path in [
-    'CMakeLists.txt', 'src/fpas/compiler/bootstrap.fpas',
+    'CMakeLists.txt',
     'src/fpas/compiler/compiler/source/runtimecontracts.fpas',
     'src/fpas/compiler/compiler/source/target/layout.fpas',
     'src/fpas/compiler/compiler/source/target/layout/host.fpas'
@@ -107,7 +111,9 @@ begin
     (try Inventory.Files('src/fpas/compiler', ['.fpas', '.fpasm', '.fpasproj'])) +
     (try Inventory.Files('src/fpas/std', ['.fpas', '.fpasm', '.workspace', '.fpasproj'])) +
     (try Inventory.Files('src/fpas/runtime', ['.fpas'])) +
-    (try Inventory.Files('src/bootstrap', [])) +
+    (try Inventory.Files('src/snapshot/support', [])) +
+    (try Inventory.Files('src/snapshot/' + Process.Platform(), [])) +
+    (try Inventory.Files('src/cui', [])) +
     (try Inventory.Files('third-party/cui', [])) +
     (try Inventory.Files('cmake', ['.cmake', '.txt'])) +
     (try Inventory.Files('tools/sdk-docs', ['.fpas', '.fpasproj'])) +

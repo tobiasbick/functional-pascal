@@ -67,7 +67,7 @@ begin
     'program Fixture; type Point = record X: int64 := 0; end record;'#10 +
     'begin ' + Body + ' end; end program;'
   );
-  Bootstrap.Compile(Work.Directory, 'fixture.fpas', 1, 'Expected '';''');
+  Bootstrap.Compile(Work.Directory, 'fixture.fpas', 1, 'FP2101: Expected ;, found ' + Token);
   Harness.Reject(Work.Directory, 'fixture.fpas', ['Expected ;, found ' + Token]);
 end procedure;
 

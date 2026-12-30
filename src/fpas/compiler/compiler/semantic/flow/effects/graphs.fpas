@@ -504,6 +504,16 @@ begin
     end for;
   end for;
 
+  // Creating a closure reads each captured binding before the initializer can finish.
+  for Closure: int64 in UnitData.Closures do
+    const Routine: Model.Symbol := Model.SymbolAt(State, Closure);
+    if Routine.EnclosingSymbol in Members then
+      for Capture: Model.CapturedBinding in Routine.Captures do
+        AddEdge(var Dependencies, Routine.EnclosingSymbol, Capture.Binding);
+      end for;
+    end if;
+  end for;
+
   for Page: array of Model.RefRecord in UnitData.References do
     for Use: Model.RefRecord in Page do
       const Id: int64 := Use.EnclosingSymbol;

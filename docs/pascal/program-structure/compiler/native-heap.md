@@ -1,10 +1,10 @@
 # Native heap
 
 FPAS uses Perceus-style automatic reference counting (ARC) on a nonmoving heap.
-The C bootstrap and the published compiler use the same FPAS runtime.
+Stage 1 and the published compiler use the same FPAS runtime.
 The [ownership plan](native-ownership.md) determines which values a compiled routine must keep alive.
 The published compiler emits [direct count operations](native-ownership.md#direct-reference-operations) for ordinary strong SSA values.
-The runtime also tracks references in native storage and in the bootstrap compiler's frames.
+The runtime also tracks references in native storage and in Stage 1 frames.
 
 ## Reference counts
 
@@ -45,7 +45,7 @@ The [chain test](../../../../tests/native/arc/chain.fpas) drops 100,000 links wi
 
 The [frame visitor](../../../../src/fpas/runtime/native/runtime/arc.fpas) reads the active [stack maps](native-backend.md#stack-maps) and the reference flags of pinned slots.
 It skips direct slots during transfers. The independent audit includes them.
-The bootstrap uses the reference flags for its initialized slots.
+The C11 backend uses the reference flags for its initialized slots.
 Frame objects hold references through their fields. Their addresses are valid only on the owning frame chain.
 
 Each active or suspended execution publishes its frames, borrows, owner lists and failure value.

@@ -404,5 +404,18 @@ begin
   discard Harness.Compiler(Work.Directory, ['fmt', '--check', 'fixture.fpas'], 0);
 end procedure;
 
+@Test.Fact
+procedure InfersGenericFunctionFromEarlierLiteral();
+begin
+  Harness.RunSource(
+    'program ApplyValue;'#10
+    'function Copy of T(Value: T): T; begin return Value; end function;'#10
+    'function Apply of (T, U)(Value: T; Transform: function(Input: T): U): U;'#10
+    'begin return Transform(Value); end function;'#10
+    'begin if Apply(42, Copy) <> 42 then panic(''callable inference''); end if; end; end program;',
+    0, '', []
+  );
+end procedure;
+
 end unit;
 

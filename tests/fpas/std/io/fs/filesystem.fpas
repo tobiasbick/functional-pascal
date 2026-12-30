@@ -588,6 +588,16 @@ begin
     'copy preserves existing target'
   );
   Check(File.ReplaceBytes(Target, []).Unwrap() = 0, 'replace with empty contents');
+  const Published: string := Path.Join(Root, 'published.bin', Style);
+  Check(File.PublishBytes(Published, [0, 255]).Unwrap() = 2, 'publish a new file');
+  Check(File.PublishBytes(Published, [9]).Unwrap() = 1, 'publish a replacement');
+  Check(File.ReadBytes(Published).Unwrap() = [cast 9 as uint8], 'read complete replacement');
+  Check(File.PublishBytes(Root, []) is Error(_), 'cannot replace directory');
+  discard File.Delete(Published).Unwrap();
+  Check(File.PublishBytesDurable(Published, [7]).Unwrap() = 1, 'publish a synced file');
+  Check(File.PublishBytesDurable(Published, []).Unwrap() = 0, 'replace with a synced empty file');
+  Check(File.ReadBytes(Published).Unwrap().Length() = 0, 'read empty synced replacement');
+  discard File.Delete(Published).Unwrap();
   Check(File.ReadBytes(Target).Unwrap().Length() = 0, 'replacement removes the old contents');
   Check(File.WriteBytes(Target, [192, 128]).Unwrap() = 2, 'write binary bytes');
   Check(

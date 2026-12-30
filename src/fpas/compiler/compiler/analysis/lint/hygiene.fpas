@@ -3,6 +3,7 @@
 unit Compiler.Analysis.Lint.Hygiene;
 
 uses Std.Collections.ArrayList as ArrayList;
+uses Std.Text.Utf8 as Utf8;
 
 uses Compiler.Analysis.Lint.Model as Lint;
 uses Compiler.Source.Diagnostics as Diagnostics;
@@ -30,60 +31,45 @@ end function;
 
 function HasDocLink(Bytes: array of uint8): boolean;
 begin
-  var Index: int64 := 0;
-  if (Bytes.Length() >= 3) and (Bytes[0] = 239) and (Bytes[1] = 187) and (Bytes[2] = 191) then
-    Index := 3;
-  end if;
+  var Index: int64 := Utf8.BomLength(Bytes);
 
   // Skip an optional shebang line.
   if (Index + 1 < Bytes.Length()) and (Bytes[Index] = 35) and (Bytes[Index + 1] = 33) then
-    while (Index < Bytes.Length()) and (Bytes[Index] <> 10) do
-      Index := Index + 1;
-    end while;
+    Index := Text.LinePast(Bytes, Index);
   end if;
 
   while (Index < Bytes.Length()) and IsSpace(Bytes[Index]) do
     Index := Index + 1;
   end while;
 
-  var Comment: string := '';
   while (Index + 1 < Bytes.Length()) and (Bytes[Index] = 47) and (Bytes[Index + 1] = 47) do
     const Start: int64 := Index;
-    while (Index < Bytes.Length()) and (Bytes[Index] <> 10) do
-      Index := Index + 1;
-    end while;
+    Index := Text.LinePast(Bytes, Index);
 
-    Comment := Comment + Text.Decode(Bytes, Start, Index);
+    if '[Documentation](' in Text.Decode(Bytes, Start, Index) then
+      return true;
+    end if;
+
     while (Index < Bytes.Length()) and IsSpace(Bytes[Index]) do
       Index := Index + 1;
     end while;
   end while;
 
-  return '[Documentation](' in Comment;
+  return false;
 end function;
 
 function HasPrecedingComment(Bytes: array of uint8; StartByte: int64): boolean;
 begin
-  var Cursor: int64 := StartByte;
-  while (Cursor > 0) and (Bytes[Cursor - 1] <> 10) do
-    Cursor := Cursor - 1;
-  end while;
+  var Cursor: int64 := Text.LineStart(Bytes, StartByte);
 
   while Cursor > 0 do
     var LineEnd: int64 := Cursor - 1;
-    if (LineEnd > 0) and (Bytes[LineEnd - 1] = 13) then
+    if (Bytes[LineEnd] = 10) and (LineEnd > 0) and (Bytes[LineEnd - 1] = 13) then
       LineEnd := LineEnd - 1;
     end if;
 
-    var LineStart: int64 := LineEnd;
-    while (LineStart > 0) and (Bytes[LineStart - 1] <> 10) do
-      LineStart := LineStart - 1;
-    end while;
-
-    var First: int64 := LineStart;
-    while (First < LineEnd) and ((Bytes[First] = 32) or (Bytes[First] = 9)) do
-      First := First + 1;
-    end while;
+    const LineStart: int64 := Text.LineStart(Bytes, LineEnd);
+    const First: int64 := Text.SkipIndent(Bytes, LineStart, LineEnd);
 
     if (First + 1 < LineEnd) and (Bytes[First] = 47) and (Bytes[First + 1] = 47) then
       return true;

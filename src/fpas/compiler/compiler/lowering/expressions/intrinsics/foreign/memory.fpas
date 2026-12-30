@@ -25,7 +25,7 @@ begin
   return case Member of
     when 'LastError': 0;
     when 'Retype', 'Size', 'Allocate', 'AllocateTrailing', 'Free', 'Pin', 'Recall', 'Unpin', 'CopyText', 'CopyWideText', 'TextLength', 'Float32Bits', 'Float32FromBits', 'Float64Bits', 'Float64FromBits', 'LibraryOpen', 'LibraryClose': 1;
-    when 'Load', 'Offset', 'CopyTextBytes', 'CopyBlockText', 'WriteText', 'LibraryFind': 2;
+    when 'Load', 'Offset', 'CopyBytes', 'CopyTextBytes', 'CopyBlockText', 'WriteText', 'LibraryFind': 2;
     when 'Store': 3;
     else -1;
   end case;
@@ -319,17 +319,22 @@ begin
     discard Routines.Emit(Wire.OpCTextRead, Out, Base, 1, 0);
     Val.SetResult(Out, Wire.StringType);
     return;
-  elsif Member in ['CopyTextBytes', 'CopyBlockText'] then
+  elsif Member in ['CopyBytes', 'CopyTextBytes', 'CopyBlockText'] then
     const Unsigned: int64 := Routines.AddRegister(Wire.UInt64Type);
     discard Routines.Emit(Wire.OpConvert, Unsigned, Other, 0, 0);
-    const Out: int64 := Routines.AddRegister(Wire.StringType);
-    const SubOp: int64 := if Member = 'CopyTextBytes' then
-      0
+    const Output: int64 := if Member = 'CopyBytes' then
+      Wire.BytesType
     else
-      1
+      Wire.StringType
     end if;
-    discard Routines.Emit(Wire.OpCTextSlice, Out, Base, Unsigned, SubOp);
-    Val.SetResult(Out, Wire.StringType);
+    const Out: int64 := Routines.AddRegister(Output);
+    const SubOp: int64 := case Member of
+      when 'CopyTextBytes': 0;
+      when 'CopyBlockText': 1;
+      else 2;
+    end case;
+    discard Routines.Emit(Wire.OpCCopySlice, Out, Base, Unsigned, SubOp);
+    Val.SetResult(Out, Output);
     return;
   elsif Member = 'WriteText' then
     discard Routines.Emit(Wire.OpCTextWrite, Base, Other, 0, 0);

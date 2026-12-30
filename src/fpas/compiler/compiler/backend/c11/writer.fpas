@@ -1,0 +1,237 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/build/snapshot.md)
+
+unit Compiler.Backend.C11.Writer;
+
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.Directory as Dir;
+uses Std.Io.Fs.File as File;
+uses Std.Text.Builder as Text;
+uses Std.Text.Strings as Strings;
+
+uses Compiler.Backend.C11.Control as Control;
+uses Compiler.Backend.C11.Frame as Frame;
+uses Compiler.Backend.C11.Names as N;
+uses Compiler.Backend.C11.Raw as Raw;
+uses Compiler.Backend.Types as Types;
+uses Compiler.Source.Diagnostics.Origin as Origin;
+uses Compiler.Source.RuntimeContracts as Contracts;
+uses Compiler.Ssa.Model as Ssa;
+uses Compiler.Ssa.ModuleVerify as Verify;
+uses Compiler.Ssa.Opcodes as Op;
+uses Compiler.Ssa.Program as Image;
+uses Runtime.Layout as Layout;
+
+const Banner: string := '/* [Documentation](../../../docs/pascal/program-structure/build/snapshot.md) */'#10;
+const Preamble: string := '#include "snapshot.h"'#10;
+const PartCount: int64 := 24;
+
+procedure Literal(var Out: Text.Buffer; Prog: Image.Module; Id: uint64; Tokens: array of string);
+begin
+  Text.Append(var Out, 'const uint8_t t' + N.Num(Id) + '[]={');
+  const Bytes: array of uint8 := Prog.Strings[cast Id as int64];
+  for J: int64 := 0 to Bytes.Length() - 1 do
+    if (J mod 80 = 79) then
+      Text.Append(var Out, #10);
+    end if;
+
+    Text.Append(var Out, Tokens[cast Bytes[J] as int64]);
+  end for;
+
+  Text.Append(var Out, '0};'#10);
+end procedure;
+
+procedure Literals(var Out: Text.Buffer; var Data: Text.Buffer; Prog: Image.Module);
+begin
+  var Tokens: array of string := [];
+  for J: int64 := 0 to 255 do
+    Tokens := Tokens + [N.IndexOf(J) + ','];
+  end for;
+  var Used: array of boolean := array.CreateFilled(Prog.Strings.Length(), false);
+  for C: Image.Constant in Prog.Constants do
+    if C.TypeId = Op.TypeString then
+      Used[cast C.Low as int64] := true;
+    end if;
+  end for;
+
+  for R: Image.Routine in Prog.Routines do
+    for B: Ssa.Block in R.Graph.Blocks do
+      for I: Ssa.Instruction in B.Operations do
+        if I.Kind = Op.StaticText then
+          Used[cast I.Aux0 as int64] := true;
+        end if;
+      end for;
+    end for;
+  end for;
+
+  for J: int64 := 0 to Used.Length() - 1 do
+    if Used[J] then
+      Text.Append(var Out, 'extern const uint8_t t' + N.IndexOf(J) + '[];'#10);
+      Literal(var Data, Prog, cast J as uint64, Tokens);
+    end if;
+  end for;
+end procedure;
+
+procedure Imports(var Out: Text.Buffer; Prog: Image.Module);
+begin
+  var Known: dict of string to string := [:];
+  for C: Image.CImport in Prog.CImports do
+    const Name: string := N.Text(Prog, C.Name);
+    const Prototype: string := Raw.Prototype(Prog, C, Name);
+    if Name in Known then
+      if Known[Name] <> Prototype then
+        Origin.Fail('Conflicting snapshot imports for ' + Name);
+      end if;
+
+      continue;
+    end if;
+
+    Known[Name] := Prototype;
+    Text.Append(var Out, Prototype);
+  end for;
+end procedure;
+
+procedure Header(var Out: Text.Buffer; Prog: Image.Module);
+begin
+  Text.Append(
+    var Out, Banner +
+      '#ifndef FPAS_SNAPSHOT_H'#10'#define FPAS_SNAPSHOT_H'#10
+    '#include <stdint.h>'#10'#include <stdbool.h>'#10'typedef uint64_t u;'#10'typedef u (*fn)(u,u);'#10
+  );
+  for J: int64 := 0 to Prog.Routines.Length() - 1 do
+    const R: Image.Routine := Prog.Routines[J];
+    if R.Graph.Blocks.Length() = 0 then
+      continue;
+    end if;
+
+    Text.Append(var Out, Frame.Heading(J, R.Graph) + ';'#10);
+    if R.Runtime then
+      const Parts: array of string := Strings.Split(N.Text(Prog, R.Name), '.');
+      const Name: string := Parts[Parts.Length() - 1];
+      if Strings.StartsWith(Name, 'fpn_') then
+        Text.Append(var Out, '#define ' + Name + ' f' + N.IndexOf(J) + #10);
+      elsif R.Entry = cast Contracts.RuntimeEntryBoxNumber as uint64 then
+        Text.Append(var Out, '#define fpn_box_number f' + N.IndexOf(J) + #10);
+      end if;
+    end if;
+  end for;
+
+  Text.Append(var Out, '#include "atomics.h"'#10'#include "lanes.h"'#10'#include "real.h"'#10);
+  Text.Append(
+    var Out,
+    'extern u bindings[' + N.Num(
+      (Image.EntryMax + 1) * 2
+    ) + '],execution[' + N.Num(Layout.TaskStateSize div 8) + '];'#10
+  );
+  Text.Append(var Out, 'extern u g[' + N.IndexOf(Prog.Globals.Length() + 1) + '];'#10);
+  Text.Append(
+    var Out, '#define FLAG ' + N.Num(Layout.ObjectExclusive) + #10
+    'static inline int unique(u p){return p && (*(uint8_t*)(p+FLAG)&1);}'#10
+    'static inline void share(u p){if(unique(p))*(uint8_t*)(p+FLAG)&=2;}'#10
+    'static inline u claim(u p){*(uint8_t*)(p+FLAG)|=1;return p;}'#10
+  );
+  Imports(var Out, Prog);
+end procedure;
+
+procedure Main(var Out: Text.Buffer; Prog: Image.Module);
+begin
+  Text.Append(
+    var Out,
+    'u bindings[' + N.Num(
+      (Image.EntryMax + 1) * 2
+    ) + '],execution[' + N.Num(Layout.TaskStateSize div 8) + '],g[' + N.IndexOf(
+      Prog.Globals.Length() + 1
+    ) + '];'#10
+  );
+  Text.Append(var Out, 'int main(int argc,char **argv){'#10'fpn_start((u)argc,(u)argv);'#10);
+  if Prog.Globals.Length() > 0 then
+    Text.Append(
+      var Out,
+      'static u frame[' + N.Num(Layout.FrameSize div 8) + '];static const uint8_t refs[]={'#10
+    );
+    for Item: Image.Global in Prog.Globals do
+      Text.Append(
+        var Out,
+        N.Bit(Types.Managed(Prog, Item.TypeId)) + '+' + N.Bit(Item.Mutable) + '*2,'
+      );
+    end for;
+
+    Text.Append(var Out, '};'#10'fpn_global_start((u)frame,(u)g,(u)refs);'#10);
+    for J: int64 := 0 to Prog.Globals.Length() - 1 do
+      const Slot: uint64 := Prog.Globals[J].Initializer;
+      if Prog.Routines[cast Slot as int64].Graph.Blocks.Length() = 0 then
+        continue;
+      end if;
+
+      Text.Append(
+        var Out,
+        'g[' + N.IndexOf(J) + ']=f' + N.Num(Slot) + '(0,0);frame[' + N.Num(
+          Layout.FrameCount div 8
+        ) + ']=' + N.IndexOf(J + 1) + ';'#10
+      );
+    end for;
+  end if;
+
+  Text.Append(var Out, 'fpn_finish(f' + N.Num(Prog.Entry) + '(0,0));return 0;'#10'}'#10);
+end procedure;
+
+function Save(Path: string; Content: Text.Buffer): result of (boolean, string);
+begin
+  case File.CreateBytes(Path, Text.Finish(Content).ToUtf8Bytes()) of
+    when Ok(_):
+      return Ok(true);
+    when Error(const Cause: Fs.IoError):
+      return Error(Path + ': ' + Fs.ErrorName(Cause));
+  end case;
+end function;
+
+// Write verified program Prog including its runtime to Path. Return true or the failed operation.
+public function Write(Prog: Image.Module; Path: string): result of (boolean, string);
+requires (Path <> '') and (Prog.Routines.Length() > 0);
+begin
+  const Failure: string := Verify.Check(Prog);
+  if Failure <> '' then
+    Origin.Fail(Failure);
+  end if;
+
+  case Dir.CreateAll(Path) of
+    when Ok(_):
+      null;
+    when Error(const Cause: Fs.IoError):
+      return Error(Path + ': ' + Fs.ErrorName(Cause));
+  end case;
+  var Out: Text.Buffer := Text.Empty();
+  var Data: Text.Buffer := Text.Empty();
+  Header(var Out, Prog);
+  Text.Append(var Data, Banner + Preamble);
+  Literals(var Out, var Data, Prog);
+  Text.Append(var Out, '#endif'#10);
+  Main(var Data, Prog);
+  Text.Append(var Data, '#ifndef FPAS_SPLIT'#10);
+  for Part: int64 := 0 to PartCount - 1 do
+    Text.Append(var Data, '#include "part' + N.IndexOf(Part) + '.c"'#10);
+  end for;
+
+  Text.Append(var Data, '#endif'#10);
+  discard try Save(Path + '/snapshot.h', Out);
+  discard try Save(Path + '/bootstrap.c', Data);
+
+  for Part: int64 := 0 to PartCount - 1 do
+    Out := Text.Empty();
+    Text.Append(var Out, Banner + Preamble);
+    var J: int64 := Part;
+    while J < Prog.Routines.Length() do
+      if Prog.Routines[J].Graph.Blocks.Length() > 0 then
+        Text.Append(var Out, Control.Routine(Prog, J));
+      end if;
+
+      J := J + PartCount;
+    end while;
+
+    discard try Save(Path + '/part' + N.IndexOf(Part) + '.c', Out);
+  end for;
+
+  return Ok(true);
+end function;
+
+end unit;
+

@@ -7,14 +7,14 @@ set(manifests ${std_files})
 list(FILTER manifests EXCLUDE REGEX "[.]fpasm?$")
 fpas_sources(runtime_files src/fpas/runtime/*.fpas)
 fpas_sources(compiler_files src/fpas/compiler/*.fpas src/fpas/compiler/*.fpasm src/fpas/compiler/*.fpasproj)
-fpas_sources(native_files src/bootstrap/*.c src/bootstrap/*.h src/bootstrap/CMakeLists.txt)
-list(FILTER native_files EXCLUDE REGEX "^src/bootstrap/gui/")
-list(APPEND native_files cmake/native.cmake cmake/native-target.cmake cmake/runtime-contracts.cmake
-    cmake/embed-binary.cmake)
 if(CMAKE_HOST_WIN32)
-    list(APPEND native_files cmake/native-msvc.cmake cmake/msvc-crt-imports.txt)
+    set(snapshot_os windows)
+else()
+    set(snapshot_os linux)
 endif()
-fpas_sources(cui_files src/bootstrap/gui/* third-party/cui/* src/web/*)
+fpas_sources(snapshot_files src/snapshot/support/* src/snapshot/${snapshot_os}/*)
+set(native_files ${snapshot_files} cmake/native.cmake cmake/native-target.cmake)
+fpas_sources(cui_files src/cui/* third-party/cui/* src/web/*)
 list(APPEND cui_files cmake/cui.cmake cmake/cui-core.cmake)
 fpas_sources(build_files cmake/*.cmake cmake/*.txt)
 list(APPEND build_files CMakeLists.txt)
@@ -31,7 +31,6 @@ fpas_digest(build_key "${repository}" ${build_files})
 fpas_digest(cui_key "${repository}" ${cui_files})
 fpas_digest(guide_key "${repository}" ${guide_files})
 fpas_digest(native_key "${repository}" ${native_files}
-    src/fpas/compiler/bootstrap.fpas
     src/fpas/compiler/compiler/source/runtimecontracts.fpas
     src/fpas/compiler/compiler/source/target/layout.fpas
     src/fpas/compiler/compiler/source/target/layout/host.fpas)

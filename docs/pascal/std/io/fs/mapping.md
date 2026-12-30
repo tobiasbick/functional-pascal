@@ -23,6 +23,8 @@ This unit maps byte ranges of regular files into scoped owners without exposing 
 
 Bind each `ReadMapping` and `WriteMapping` with `using const`.
 All internal addresses and handles stay private.
+`ReadBytes` checks the logical range before calling [the bulk byte copy](../../interop-c.md#copy-a-byte-range).
+The result remains valid after writes to the mapping and after the view closes.
 
 ## Empty ranges and granularity
 

@@ -1,0 +1,147 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/build/snapshot.md)
+
+unit Compiler.Backend.C11.Objects;
+
+uses Std.Text.Builder as Text;
+
+uses Compiler.Backend.C11.Names as N;
+uses Compiler.Backend.Types as Types;
+uses Compiler.Ssa.Model as Ssa;
+uses Compiler.Ssa.Opcodes as Op;
+uses Compiler.Ssa.Program as Image;
+uses Runtime.Layout as Layout;
+
+function Mask(var Out: Text.Buffer; Bits: array of uint64; Count: int64; Name: string): string;
+begin
+  if Count <= 64 then
+    return N.Word(Bits[0]);
+  end if;
+
+  Text.Append(var Out, 'static const u ' + Name + '[]={');
+  for Value: uint64 in Bits do
+    Text.Append(var Out, N.Word(Value) + ',');
+  end for;
+
+  Text.Append(var Out, '};'#10);
+  return '(u)' + Name;
+end function;
+
+// Emit the constructor I for G in Prog. Out receives any wide field masks.
+// Window holds the input fields for ordinary constructors.
+public function Make(
+  var Out: Text.Buffer;
+  Prog: Image.Module;
+  G: Ssa.Graph;
+  I: Ssa.Instruction;
+  Window: string
+): string;
+requires I.Destination >= 0;
+begin
+  const Owned: boolean := I.Kind = Op.MakeOwnedObject;
+  const K: uint64 := if Owned then
+    I.Aux0
+  else
+    I.Kind
+  end if;
+  const Index: uint64 := if Owned then
+    I.Aux1
+  else
+    I.Aux0
+  end if;
+  const First: int64 := cast (I.Bits and cast $ffffffff as uint64) as int64;
+  const Count: int64 := if Owned then
+    cast (I.Bits shr cast 32 as uint64) as int64
+  else
+    I.Inputs.Length()
+  end if;
+  const Id: uint64 := G.ValueTypes[I.Destination];
+  const D: Image.TypeDesc := Types.Desc(Prog, Id);
+  var Shape: uint64 := Layout.KindVariant;
+  var Tag: uint64 := 0;
+  var Code: string := '0';
+  var Roots: string := '0';
+  var Owners: string := '0';
+  if K = Op.MakeClosure then
+    Shape := Layout.KindClosure;
+    Code := '(u)f' + N.Num(Index);
+  elsif K = Op.MakeVariant then
+    if (D.Kind = Image.KindEnum) and (D.First = 0) then
+      return 'fpn_enum_value(' + N.Num(Index) + ',' + N.Word(
+        D.Variants[cast Index as int64].Ordinal
+      ) + ')';
+    end if;
+
+    Tag := Index;
+  elsif D.Kind = Image.KindArray then
+    Shape := if Types.Managed(Prog, D.First) then
+      Layout.KindReferenceArray
+    else
+      Layout.KindArray
+    end if;
+    const Elem: uint64 := Types.Storage(Prog, D.First);
+    if Types.ElementWidth(Elem) <> Layout.WordSize then
+      Roots := N.Num(Elem);
+    end if;
+  elsif D.Kind = Image.KindDictionary then
+    Shape := Layout.KindDict;
+    if Types.Managed(Prog, D.First) then
+      Tag := 1;
+    end if;
+
+    if Types.Managed(Prog, D.Second) then
+      Tag := Tag + 2;
+    end if;
+    const Key: uint64 := Types.Storage(Prog, D.First);
+    if Key in [Op.TypeFloat16, Op.TypeFloat32, Op.TypeFloat64] then
+      Tag := Tag or (Key shl Layout.DictKeyShift);
+    end if;
+  else
+    Shape := Layout.KindRecord;
+    const ReleaseId: uint64 := Types.ReleaseIndex(Prog, Id);
+    if ReleaseId > 0 then
+      Code := '(u)f' + N.Num(ReleaseId - 1);
+    end if;
+  end if;
+
+  if (Count > 0) and (Shape in [Layout.KindRecord, Layout.KindClosure, Layout.KindVariant]) then
+    var Fields: array of uint64 := array.CreateFilled((Count + 63) div 64, cast 0 as uint64);
+    var Moves: array of uint64 := array.CreateFilled((Count + 63) div 64, cast 0 as uint64);
+    for J: int64 := 0 to Count - 1 do
+      const T: uint64 := if Owned then
+        G.Slots[First + J].TypeId
+      else
+        G.ValueTypes[I.Inputs[J]]
+      end if;
+      const Flag: uint64 := cast 1 as uint64 shl cast (J mod 64) as uint64;
+      if Types.Managed(Prog, T) then
+        Fields[J div 64] := Fields[J div 64] or Flag;
+      end if;
+
+      if Owned and (G.Slots[First + J].Role = Op.RoleOwner) then
+        Moves[J div 64] := Moves[J div 64] or Flag;
+      end if;
+    end for;
+
+    Roots := Mask(var Out, Fields, Count, 'refs' + N.IndexOf(I.Destination));
+    if Owned then
+      Owners := Mask(var Out, Moves, Count, 'owns' + N.IndexOf(I.Destination));
+    end if;
+  end if;
+
+  if Owned then
+    Tag := Tag or cast $100000000 as uint64;
+  end if;
+  const Data: string := if Owned then
+    '(u)(s+' + N.IndexOf(First) + ')'
+  else
+    Window
+  end if;
+  return 'fpn_make(' + N.Num(
+    Shape
+  ) + ',' + N.IndexOf(
+    Count
+  ) + ',' + Data + ',' + Roots + ',' + Code + ',' + N.Word(Tag) + ',' + Owners + ')';
+end function;
+
+end unit;
+

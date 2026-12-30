@@ -417,13 +417,13 @@ public type BigInt = record
   end function;
 
   // Format Self as canonical signed decimal text using the default limits.
-  public function ToDecimal(Self: BigInt): result of (string, BigIntError);
+  public pure function ToDecimal(Self: BigInt): result of (string, BigIntError);
   begin
     return Self.ToDecimalWithLimits(Lim.DefaultLimits());
   end function;
 
   // Format Self as canonical signed decimal text within Budget.
-  public function ToDecimalWithLimits(
+  public pure function ToDecimalWithLimits(
     Self: BigInt;
     Budget: Limits
   ): result of (string, BigIntError);

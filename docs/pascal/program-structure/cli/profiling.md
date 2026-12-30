@@ -84,7 +84,7 @@ The call graph is empty in sample mode.
 | `--sort KEY` | Sort routine rows by `self`, `inclusive`, `allocations`, `bytes`, `native-bytes`, `calls`, or `host`. |
 | `--filter TEXT` | Keep only routines and lines matching `TEXT` (ASCII case-insensitive). |
 | `--min-percent N` | Exclude rows below `N` percent of active time (`0` through `100`). |
-| `--runs N` | Execute up to `N` measured runs (`1` through `20`). Report the first failure or the median run by wall time. |
+| `--runs N` | Execute up to `N` measured runs (`1` through `20`). Report the first failure or the upper middle run by wall time. |
 | `--warmup N` | Execute `N` unmeasured warmup runs (`0` through `5`) before measurement. |
 | `--dev` | On `fpas profile run`, build without whole-program optimizations. |
 | `--release` | On `fpas profile self`, pass `--release` to the child build. |
@@ -93,6 +93,10 @@ The call graph is empty in sample mode.
 | `--limit N` | Bound `routines.rows`, `lines.rows`, `stacks`, and comparison delta rows to `N` entries (`1` through `200`, default `20`). |
 | `--summary` | In JSON mode, omit `callGraph` and `stacks`, and return empty `routines.rows` and `lines.rows` with `limit: 0`. |
 | `--timeout-ms MS` | Limit execution time per run in milliseconds (`120000` for programs and `600000` for compiler builds by default). Use `0` to disable. |
+
+The [timing summary](../../std/diagnostics/benchmark.md) includes the median and median absolute deviation (MAD) of measured wall times.
+The profiler excludes warm-up runs. For an even count, it selects the upper middle run for the detailed report.
+Runs with equal wall times retain their execution order.
 
 Choose `--json` or `--output FILE`. If you supply both, `fpas profile run` returns a usage error before running the program.
 Do not combine `--json` with `--format text` or `--format folded`.
@@ -119,7 +123,7 @@ The report omits program arguments, environment variables, and program values.
 | `target` | `kind` (`"source"`, `"project"`, or `"compiler"`), display `name`, and executable `digest` |
 | `summary` | Wall, active, ARC, and host times (ms and ns), call and allocation counts, peak heap, RSS, native totals, ARC counters, sampling counters, and dropped counts |
 | `counters` | Detailed runtime totals, including `liveHeapBytes`, `liveNativeBytes`, `peakNativeBytes`, `nativeFrees`, `arcPublished`, `arcReleased`, `hostCalls`, `taskSpawns`, and `taskYields` |
-| `runs` | Present when `--runs > 1`: `{ "count", "warmup", "wallNs": [...] }` |
+| `runs` | Present when `--runs > 1`: `{ "count", "warmup", "medianNs", "madNs", "wallNs": [...] }` |
 | `phasesNs` | Present on `profile self`: `{ "parsing", "semantics", "loweringSsa", "optimization", "codegen", "linking" }` |
 | `delta` | Present with `--compare`: signed differences for `wallNs`, `allocatedBytes`, `peakHeapBytes`, `peakResidentBytes`, `nativeAllocatedBytes`, and `arcNs` |
 | `comparison` | Present with `--compare`: `beforeDigest`, `afterDigest`, `summary`, optional `phasesNs`, `routines`, and `lines` deltas with percentage strings |

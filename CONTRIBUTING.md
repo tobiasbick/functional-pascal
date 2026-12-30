@@ -1,7 +1,7 @@
 # Contributing to Functional Pascal
 
 FPAS compiles itself and produces native executables for x86-64 Linux and Windows.
-The production compiler, runtime and standard library use FPAS. The bootstrap compiler uses C11.
+The production compiler, runtime and standard library use FPAS. A C11 toolchain compiles the [generated Stage 1 snapshot](docs/pascal/program-structure/build/snapshot.md).
 
 ## Choose a change
 
@@ -32,7 +32,7 @@ Edit the sources under `src/`. See the [compiler source map](docs/pascal/program
 ## Prepare a pull request
 
 - Keep each change focused. Use English for code, comments, documentation and commit messages.
-- Add a regression test for each fix. Put C bootstrap tests in `tests/bootstrap/`,
+- Add a regression test for each fix. Put Stage 1 and C support tests in `tests/bootstrap/`,
   compiler and library tests in `tests/fpas/`, and native integration tests in `tests/native/`.
 - Format changed FPAS files with `fpas fmt`. Verify them with `fpas fmt --check`.
 - Update the handbook when behavior changes. Run the [documentation tests](docs/pascal/program-structure/build/documentation-examples.md)

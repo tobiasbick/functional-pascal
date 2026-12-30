@@ -141,10 +141,7 @@ Raw runtime bodies have no implicit transfers.
 The [FPAS signature check](../../../../src/fpas/compiler/compiler/metadata/runtimeentries.fpas) and
 [module verifier](../../../../src/fpas/compiler/compiler/ssa/moduleverify.fpas) use the same catalog.
 The check covers SDK defaults, archived signatures and application overrides.
-The [build rule](../../../../cmake/runtime-contracts.cmake) converts the numbered rows to a C initializer.
-Keep the rows in entry ID order.
-The [bootstrap verifier](../../../../src/bootstrap/ir/verify/instructions/runtime.c) and
-[stub emitter](../../../../src/bootstrap/codegen/x64/runtime.c) check the same signatures before use.
+Keep the rows in entry ID order. Both stages use the same checks.
 
 ## Verification
 

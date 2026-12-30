@@ -13,6 +13,8 @@ Import as `uses Std.Io.Fs.File as File;`. Operations return a `result` with
 | `WriteBytes(Path, Data)`, `WriteText(Path, Text)` | Write a new file or replace its contents |
 | `ReplaceBytes(Path, Data)` | Atomically replace an existing writable regular file and preserve its permissions |
 | `Create(Path)`, `CreateBytes(Path, Data)` | Create a new empty or populated file and return `AlreadyExists` on collision |
+| `PublishBytes(Path, Data)` | Create or atomically replace a regular file and return the byte count |
+| `PublishBytesDurable(Path, Data)` | Synchronize and publish a new file or a complete replacement |
 | `CreateBytesDurable(Path, Data)` | Synchronize and publish a new file at an unused path |
 | `ReplaceBytesDurable(Path, Data)` | Synchronize and atomically replace a writable regular file, preserving its permissions |
 | `TryLock(Path)` | Acquire a scoped exclusive `Lock` on a dedicated file, or return `Busy` |
@@ -30,6 +32,10 @@ filesystems return `CrossDevice`.
 them in one rename. On Linux, it preserves the owner, group, read, write and
 execute bits, and access ACLs. On Windows, it preserves the discretionary ACL.
 A missing destination returns `NotFound`. A symbolic link is rejected.
+
+Use `PublishBytes` when either creation or replacement is acceptable.
+The parent directory must exist. If another writer creates the file before publication, the routine retries once as a replacement.
+The same rule applies to `PublishBytesDurable`. A directory or symbolic link cannot serve as the destination.
 
 On POSIX filesystems without exclusive rename support, `Move` creates a
 destination link before unlinking the source. If unlinking fails, both

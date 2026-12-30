@@ -2,6 +2,7 @@
 
 unit Compiler.Source.Text;
 
+uses Std.Bytes.Scan as Scan;
 uses Std.Text.Builder as Builder;
 uses Std.Text.Utf8 as Utf8;
 
@@ -63,13 +64,26 @@ end function;
 
 // Return the exclusive text end of the line containing Position in Source.
 public function LinePast(Source: array of uint8; Position: int64): int64;
+requires (Position >= 0) and (Position <= Source.Length());
+ensures (Past: int64): (Past >= Position) and (Past <= Source.Length());
 begin
-  var Past: int64 := Position;
-  while (Past < Source.Length()) and not IsLineBreak(Source[Past]) do
-    Past := Past + 1;
-  end while;
+  return Scan.UntilEither(Source, cast Position as uint64, 13, 10);
+end function;
 
-  return Past;
+// Return the first byte after the line break at Past in Source, or EOF if the line has no break.
+public function AfterLine(Source: array of uint8; Past: int64): int64;
+requires (Past >= 0) and (Past <= Source.Length());
+ensures (Next: int64): (Next >= Past) and (Next <= Source.Length());
+begin
+  if Past = Source.Length() then
+    return Past;
+  end if;
+
+  if (Source[Past] = 13) and (Past + 1 < Source.Length()) and (Source[Past + 1] = 10) then
+    return Past + 2;
+  end if;
+
+  return Past + 1;
 end function;
 
 // Return one-based Number from Source, without its CR, LF, or CRLF terminator.
@@ -88,18 +102,21 @@ begin
       end case;
     end if;
 
-    First := Past + 1;
-    if (First < Source.Length()) and (Source[Past] = 13) and (Source[First] = 10) then
-      First := First + 1;
+    if Past = Source.Length() then
+      return None;
     end if;
 
+    First := AfterLine(Source, Past);
     Current := Current + 1;
   end while;
 
   return None;
 end function;
 
-function SkipIndent(Source: array of uint8; First: int64; Past: int64): int64;
+// Skip spaces and tabs from First up to Past in Source. Return the next byte offset.
+public function SkipIndent(Source: array of uint8; First: int64; Past: int64): int64;
+requires (First >= 0) and (First <= Past) and (Past <= Source.Length());
+ensures (Next: int64): (Next >= First) and (Next <= Past);
 begin
   var At: int64 := First;
   while (At < Past) and ((Source[At] = 32) or (Source[At] = 9)) do
@@ -160,10 +177,7 @@ begin
 
     Builder.Append(var Body, #10);
     Remaining := Remaining - (Past - First + 1);
-    Start := Past + 1;
-    if (Start < Source.Length()) and (Source[Past] = 13) and (Source[Start] = 10) then
-      Start := Start + 1;
-    end if;
+    Start := AfterLine(Source, Past);
   end while;
 
   return Comment(Value := Builder.Finish(Body), Truncated := false);

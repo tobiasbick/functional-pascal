@@ -6,6 +6,8 @@ uses Std.Collections.Arrays as Arrays;
 
 // Median, spread, and bounds computed from integer nanosecond samples.
 public type TimingStats = record
+  // Original index of the upper middle sample. Equal samples retain their input order.
+  public RepresentativeIndex: int64 := 0;
   // Median elapsed nanoseconds.
   public MedianNs: uint64 := 0;
   // Median absolute deviation from the median in nanoseconds.
@@ -69,6 +71,23 @@ begin
   const Ordered: array of uint64 := Arrays.Sort(Samples);
   const Count: int64 := Ordered.Length();
   const Center: uint64 := MedianU64(Ordered);
+  const Middle: int64 := Count div 2;
+  const Pivot: uint64 := Ordered[Middle];
+  var First: int64 := Middle;
+  while (First > 0) and (Ordered[First - 1] = Pivot) do
+    First := First - 1;
+  end while;
+  var Representative: int64 := 0;
+  for I: int64 := 0 to Count - 1 do
+    if Samples[I] = Pivot then
+      if First = Middle then
+        Representative := I;
+        break;
+      end if;
+
+      First := First + 1;
+    end if;
+  end for;
   const Deviations: array of uint64 := Arrays.Map(
     Samples, function(Value: uint64): uint64 begin
       return if Value >= Center then
@@ -80,6 +99,7 @@ begin
   );
 
   return TimingStats(
+    RepresentativeIndex := Representative,
     MedianNs := Center,
     MadNs := MedianU64(Arrays.Sort(Deviations)),
     MinNs := Ordered[0],

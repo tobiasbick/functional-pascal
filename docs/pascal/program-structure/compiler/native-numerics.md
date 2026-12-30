@@ -42,7 +42,7 @@ If the processor uses other settings, FPAS performs the operation with integer a
 FPAS formats numeric values for assertion reports and debugger previews.
 See [numeric support](../runtime/runtime-support.md#numeric-support) for display precision and notation.
 The native runtime reports numeric failures through the managed unwind path.
-The C numeric library serves the bootstrap compiler and the IR backend.
+Stage 1 also uses these FPAS numeric routines.
 
 | Source | Responsibility |
 | --- | --- |
@@ -58,7 +58,6 @@ The C numeric library serves the bootstrap compiler and the IR backend.
 | [wideinteger.fpas](../../../../src/fpas/runtime/native/runtime/wideinteger.fpas) | 128-bit arithmetic and bit operations |
 | [widebits.fpas](../../../../src/fpas/runtime/native/runtime/widebits.fpas) | Arithmetic and shifts on two words |
 | [Runtime numeric entry points](../runtime/runtime-abi.md) | Numeric dispatch arguments and scratch storage |
-| [numbers.h](../../../../src/bootstrap/runtime/numbers.h) | Storage formats and numeric dispatch for the emitter |
 
 ## C value conversion
 
@@ -79,7 +78,7 @@ See [C imports](../../language/functions/c-imports.md) for the value and ABI con
 | --- | --- |
 | [foreign.fpas](../../../../src/fpas/runtime/native/runtime/foreign.fpas) | FPAS validation, C value conversion, and saved error codes |
 | [foreign/text.fpas](../../../../src/fpas/runtime/native/runtime/foreign/text.fpas) | UTF-16 and wide-string conversion for C text boundaries |
-| [x64/foreign.c](../../../../src/bootstrap/codegen/x64/foreign.c) | System V and Microsoft x64 argument and result placement |
+| [machine/foreign.fpas](../../../../src/fpas/compiler/compiler/backend/x64/machine/foreign.fpas) | System V and Microsoft x64 argument and result placement |
 
 The [floating-format fixture](../../../../tests/native/numerics/floating_formats.fpas) checks rounding,
 subnormal values, signed zeros, decimal ordering, and range failures.

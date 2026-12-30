@@ -544,5 +544,38 @@ begin
   );
 end procedure;
 
+@Test.Theory
+@Test.InlineData(
+  'const Half: int8 := 4; const Count: int8 := Half + Half; discard cast 1 as int8 shl Count;',
+  'FP3036: Shift count is outside the integer width'
+)
+@Test.InlineData(
+  'const Index: uint8 := 4 + 4; discard (cast 1 as uint8)[Index];',
+  'Bit index is outside the integer width'
+)
+@Test.InlineData(
+  'const Part: uint8 := 4; var Value: uint8 := 0; Value[0..1] := Part;',
+  'Value does not fit the selected bits'
+)
+procedure RejectsOutOfRangeNamedIntegers(Body: string; Message: string);
+begin
+  Harness.RejectStatements(Body, [Message]);
+end procedure;
+
+@Test.Fact
+procedure BitChecksDistinguishConstantsAndMutableLocals();
+begin
+  Harness.RunSource(
+    'program Test;'#10'begin'#10
+    '  const Index: uint8 := 7; const One: uint8 := 1; const High: uint8 := One shl 7;'#10
+    '  if not High[Index] then panic(''bad bit''); end if;'#10
+    '  var Mutable: uint8 := 8; Mutable := 2;'#10
+    '  var Word: uint8 := 0; Word[0..1] := Mutable;'#10
+    '  if Word <> 2 then panic(''bad write''); end if;'#10
+    'end; end program;'#10,
+    0, '', []
+  );
+end procedure;
+
 end unit;
 

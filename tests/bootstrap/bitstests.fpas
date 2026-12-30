@@ -58,7 +58,8 @@ end procedure;
 @Test.InlineData('', 'discard (cast 1 as uint8)[0][0];', 'A bit value cannot be indexed')
 @Test.InlineData(
   'procedure Update(var Flag: boolean); begin Flag := true; end procedure;',
-  'var Word: uint8 := 0; Update(var Word[0]);', 'Bit selections cannot be passed as var arguments'
+  'var Word: uint8 := 0; Update(var Word[0]);',
+  'FP3039: Only var bindings can be passed as var arguments'
 )
 procedure RejectsInvalidBitAccess(Declarations: string; Body: string; Diagnostic: string);
 begin

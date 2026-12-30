@@ -38,7 +38,7 @@ begin
       BoundType,
       Body
     );
-    const Ordinal: option of int64 := Constants.Ordinal(UnitData, Slot);
+    const Ordinal: option of int64 := Constants.KnownOrdinal(State, UnitData, Slot);
     if not Types.Compatible(State.TypeTable, BoundType, Actual.TypeId) then
       Model.TypeProblem(var UnitData, BoundNode.EndByte, 'Bit index has a different type');
     else

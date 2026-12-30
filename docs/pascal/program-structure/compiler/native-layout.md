@@ -116,8 +116,7 @@ They verify return values, side effects, overflow traces and call counts.
 The [collection intrinsics](../../../../src/fpas/compiler/compiler/lowering/expressions/intrinsics/collectionintrinsics.fpas)
 specialize the private store and load routines in
 [Std.Collections.Iterators](../../std/collections/iterators.md#choosing-a-reader).
-The managed record starts with the concrete state layout ID plus one. Zero
-selects the bootstrap fallback. The second word holds the state, with its strong
+The managed record starts with the concrete state layout ID plus one. The second word holds the state, with its strong
 reference bit derived from the typed input register. The reader checks the key
 before loading that word. Keys are local to the compiled program.
 
@@ -217,11 +216,11 @@ For up to 64 fields, bit `i` of the mask selects field `i`.
 For more fields, a nonzero mask points to an immutable bitmap in the executable.
 Bit `i mod 8` of byte `i div 8` selects field `i`.
 
-The [FPAS emitter](../../../../src/fpas/compiler/compiler/backend/x64/fieldmasks.fpas) and
-[C bootstrap emitter](../../../../src/bootstrap/codegen/x64/system.c) put a jump before each bitmap.
+The [native emitter](../../../../src/fpas/compiler/compiler/backend/x64/fieldmasks.fpas) puts a jump before each bitmap.
+The [C11 emitter](../../../../src/fpas/compiler/compiler/backend/c11/objects.fpas) writes wide masks as static arrays.
 The [runtime reader](../../../../src/fpas/runtime/native/runtime/fieldmasks.fpas) uses the object length to select the representation.
 Each copy shares the bitmap for the lifetime of the program.
-The [field tests](../../../../tests/bootstrap/fieldmasks.fpas) check both emitters, resource cleanup, captured references and cached unit relocations.
+The [field tests](../../../../tests/bootstrap/fieldmasks.fpas) check both stages, resource cleanup, captured references and cached unit relocations.
 
 For `KindDict`, `ObjectLength` counts logical words in insertion order, two per entry.
 Tag bits 0 and 1 mark reference keys and values. The remaining bits store the type ID for `float16`, `float32` or `float64` keys.
@@ -363,7 +362,7 @@ See [Std.Interop.C](../../std/interop-c.md) for the public interface.
 
 ## Source and tests
 
-The [C layout checks](../../../../src/bootstrap/runtime/layout.h) compare sizes and offsets with the C structures.
-The [ARC heap state](../../../../src/bootstrap/runtime/arc.h) defines the roots and allocation state.
+The [shared layout constants](../../../../src/fpas/compiler/compiler/source/target/layout.fpas) define sizes and offsets for the compiler and runtime.
+The [ARC implementation](../../../../src/fpas/runtime/native/runtime/arc.fpas) tracks roots and allocation state.
 The [layout fixture](../../../../tests/fpas/runtime/layout.fpas) checks the published constants.
 The [frame fixture](../../../../tests/fpas/runtime/frame-holds.fpas) checks reference lifetimes at calls.

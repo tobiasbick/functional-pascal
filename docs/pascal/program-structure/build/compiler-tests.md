@@ -89,6 +89,7 @@ Diagnostics, syntax and semantic models, lint, and target directives.
 | [Scalar builds](../compiler/wasm.md) | Internal builds, module structure, reproducibility and output ownership |
 | [Lint](../../../../tests/fpas/compiler/conformance/analysis/lint.fpas) | Source structure, dependency cycles, JSON findings, and baselines |
 | [Diagnostics](../../../../tests/fpas/compiler/conformance/analysis/diagnostics.fpas) | Source positions and build diagnostics |
+| [Line index](../../../../tests/fpas/compiler/conformance/analysis/lineindex.fpas) | Fixed vector boundaries, excerpts and 64 deterministic [property cases](../../std/test/property.md) per run. Each case compares indexed UTF-8 byte positions with a scalar scan. |
 | [Diagnostic codes](../../../../tests/fpas/compiler/conformance/query/diagnosticcodes.fpas) | Compare registered codes with source references, offline help and handbook tables. Negative tests verify the emitted codes. |
 | [Diagnostic locations](../../../../tests/fpas/compiler/conformance/analysis/locations.fpas) | Source locations and recovery when a loop variable lacks its type |
 | [Encoding](../../../../tests/fpas/compiler/conformance/analysis/encoding.fpas) | Input encoding and invalid UTF-8 |

@@ -310,11 +310,7 @@ begin
 end function;
 
 // Divide the first ActiveLen words of Words in place by nonzero Divisor and return the remainder.
-public function DivRemWordPrefixInPlace(
-  var Words: array of uint32;
-  ActiveLen: int64;
-  Divisor: uint32
-): uint32;
+function DividePrefix(var Words: array of uint32; ActiveLen: int64; Divisor: uint32): uint32;
 requires (Divisor > 0) and (ActiveLen >= 0) and (ActiveLen <= Words.Length());
 begin
   const Div64: uint64 := cast Divisor as uint64;
@@ -330,12 +326,33 @@ begin
   return cast Rem as uint32;
 end function;
 
-// Divide Words in place by nonzero Divisor and return the remainder.
-public function DivRemWordInPlace(var Words: array of uint32; Divisor: uint32): uint32;
-requires Divisor > 0;
+// Convert normalized Words to little-endian digits in Base. Return None if the result
+// would exceed Capacity digits. Only the local copy of Words changes during division.
+public pure function RadixDigits(
+  Words: array of uint32;
+  Base: uint32;
+  Capacity: int64
+): option of array of uint32;
+requires (Base > 1) and (Capacity >= 0);
 begin
-  const Len: int64 := Words.Length();
-  return DivRemWordPrefixInPlace(var Words, Len, Divisor);
+  var Active: int64 := Words.Length();
+  if Active = 0 then
+    return Some([]);
+  end if;
+  var Work: array of uint32 := Words[0..Active - 1];
+  var Digits: array of uint32 := [];
+  while Active > 0 do
+    if Digits.Length() = Capacity then
+      return None;
+    end if;
+    const Digit: uint32 := DividePrefix(var Work, Active, Base);
+    Digits := Digits + [Digit];
+    while (Active > 0) and (Work[Active - 1] = 0) do
+      Active := Active - 1;
+    end while;
+  end while;
+
+  return Some(Digits);
 end function;
 
 // Divide normalized magnitude A by single word Divisor within Budget.
@@ -363,7 +380,7 @@ begin
   end if;
 
   var Q: array of uint32 := A[0..A.Length() - 1];
-  const Rem: uint32 := DivRemWordInPlace(var Q, Divisor);
+  const Rem: uint32 := DividePrefix(var Q, A.Length(), Divisor);
   const TrimmedQ: array of uint32 := Trim(Q);
   if TrimmedQ.Length() > Budget.MaxWords then
     return Error(Lim.BigIntError.LimitExceeded);

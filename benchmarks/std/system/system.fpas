@@ -667,7 +667,7 @@ begin
   );
 end procedure;
 
-function RunSummary(Files: FileFixture; Quick: boolean): uint64;
+function RunSummary(Files: FileFixture; Quick: boolean; Selected: string): uint64;
 begin
   const Rounds: int64 := if Quick then
     3
@@ -677,7 +677,13 @@ begin
   var Samples: array of uint64 := array.CreateFilled(Rounds, cast 0 as uint64);
   var Total: uint64 := 0;
 
+  var Matched: boolean := false;
   for Spec: CaseSpec in AllCaseSpecs() do
+    if (Selected <> 'all') and (Selected <> Spec.Name) then
+      continue;
+    end if;
+
+    Matched := true;
     if Spec.Name = 'sync-idle-cpu' then
       const WaitMs: uint64 := if Quick then
         25
@@ -714,6 +720,10 @@ begin
     end if;
   end for;
 
+  if not Matched then
+    panic('Unknown system benchmark ' + Selected);
+  end if;
+
   return Total;
 end function;
 
@@ -735,7 +745,7 @@ begin
 
   using const Scratch: Temp.Entry := Temp.CreateDirectory('', 'bench-system-').Unwrap();
   const ScratchDir: string := Temp.Path(Scratch).Unwrap();
-  const NeedsFiles: boolean := SummaryMode or (Selected = 'all') or (Selected = 'map-read-4k')
+  const NeedsFiles: boolean := (Selected = 'all') or (Selected = 'map-read-4k')
     or (Selected = 'pos-read-4k') or (Selected = 'map-read-4m') or (Selected = 'pos-read-4m');
   const Files: FileFixture := if NeedsFiles then
     PrepareFiles(ScratchDir)
@@ -744,7 +754,7 @@ begin
   end if;
 
   const Sum: uint64 := if SummaryMode then
-    RunSummary(Files, Quick)
+    RunSummary(Files, Quick, Selected)
   elsif Selected = 'all' then
     RunAllCases(Files, Quick)
   else

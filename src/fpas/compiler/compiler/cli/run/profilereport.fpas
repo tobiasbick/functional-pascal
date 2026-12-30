@@ -5,6 +5,7 @@ unit Compiler.Cli.Run.ProfileReport;
 uses Std.Collections.ArrayList as ArrayList;
 uses Std.Collections.Arrays as Arrays;
 uses Std.Collections.LinkedHashMap as Maps;
+uses Std.Diagnostics.Benchmark as Benchmark;
 uses Std.Io.Fs as Fs;
 uses Std.Text.Json as Json;
 uses Std.Text.Strings as Strings;
@@ -284,8 +285,8 @@ public type Report = record
   public Runs: int64 := 1;
   // Number of warmup runs discarded before measurement.
   public Warmup: int64 := 0;
-  // Wall durations across all measured runs in nanoseconds.
-  public RunWallNs: array of int64 := [];
+  // Wall times and statistics for the measured runs. Warmups are excluded.
+  public RunTimings: Benchmark.TimingSummary := Benchmark.TimingSummary();
   // Ranked routine rows.
   public Routines: array of RoutineRow := [];
   // Ranked source line rows.

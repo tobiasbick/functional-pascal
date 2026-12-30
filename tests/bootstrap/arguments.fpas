@@ -95,7 +95,7 @@ begin
     '  static release procedure Drop(Self: Item); begin null; end procedure;'#10
     'end record; begin null; end; end program;'
   );
-  Bootstrap.Compile(Work.Directory, 'fixture.fpas', 1, 'A release procedure cannot be static');
+  Bootstrap.Compile(Work.Directory, 'fixture.fpas', 1, 'FP1300: Expected :');
   Harness.Reject(Work.Directory, 'fixture.fpas', ['FP1300']);
 end procedure;
 

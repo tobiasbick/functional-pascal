@@ -500,6 +500,88 @@ begin
   return Evaluate(State, UnitData, Scope, Id, []);
 end function;
 
+// A resolved reference cannot pick up a shadowing declaration at the use site.
+// Follow only immutable integer bindings. Preserve the operand width for shifts.
+function Resolved(
+  State: Model.WorkspaceSemantics;
+  Source: Model.UnitSemantics;
+  Id: int64;
+  Seen: array of int64;
+  var Budget: int64
+): option of IntegerValue;
+begin
+  if (Id < 0) or (Budget = 0) then
+    return None;
+  end if;
+
+  Budget := Budget - 1;
+  const Node: Nodes.Node := Model.NodeAt(Source, Id);
+  if Node.Tag = Nodes.Kind.Group then
+    return Resolved(State, Source, Node.FirstChild, Seen, var Budget);
+  elsif Node.Tag = Nodes.Kind.Binary then
+    const TypeId: int64 := Model.ExpressionAt(Source, Id).TypeId;
+    if not IsInteger(State.TypeTable, TypeId) then
+      return None;
+    end if;
+    const Left: IntegerValue := try Resolved(State, Source, Node.FirstChild, Seen, var Budget);
+    const Right: IntegerValue := try Resolved(State, Source, Node.LastChild, Seen, var Budget);
+    const Name: string := Types.Read(State.TypeTable, TypeId).Name;
+    const Value: IntegerValue := try Arithmetic(Left, Right, Node.Name, Name);
+    if not Fits(Value, Name) then
+      return None;
+    end if;
+
+    return Some(Value);
+  elsif not (Node.Tag in [Nodes.Kind.Name, Nodes.Kind.Member]) then
+    return LiteralValue(Source, Id);
+  end if;
+  const Target: int64 := Model.ExpressionAt(Source, Id).SymbolId;
+  if (Target < 0) or (Target in Seen) then
+    return None;
+  end if;
+  const Entry: Model.Symbol := Model.SymbolAt(State, Target);
+  if Entry.IsMutable or (Entry.NodeId < 0) or not (Entry.Kind in [
+    Model.SymbolKind.Constant, Model.SymbolKind.LocalBinding
+  ]) or not IsInteger(State.TypeTable, Entry.TypeId)
+  then
+    return None;
+  end if;
+
+  const Owner: Model.UnitSemantics := if Entry.OwnerUnit = Source.UnitId then
+    Source
+  else
+    State.Units[Entry.OwnerUnit]
+  end if;
+  const Declaration: Nodes.Node := Model.NodeAt(Owner, Entry.NodeId);
+  if not (Declaration.Tag in [Nodes.Kind.ConstStmt, Nodes.Kind.ConstDecl]) then
+    return None;
+  end if;
+
+  return Resolved(State, Owner, Declaration.LastChild, Seen + [Target], var Budget);
+end function;
+
+// Return the known integer at Id in Source using the resolved symbols in State.
+// Bound the work on repeated references in a constant initializer.
+public function KnownInteger(
+  State: Model.WorkspaceSemantics;
+  Source: Model.UnitSemantics;
+  Id: int64
+): option of IntegerValue;
+begin
+  var Budget: int64 := 128;
+  return Resolved(State, Source, Id, [], var Budget);
+end function;
+
+// Return the integer at Id in Source as an ordinal if State proves it constant.
+public function KnownOrdinal(
+  State: Model.WorkspaceSemantics;
+  Source: Model.UnitSemantics;
+  Id: int64
+): option of int64;
+begin
+  return ToInt64(try KnownInteger(State, Source, Id));
+end function;
+
 // Return whether Prior's inclusive intervals cover every ordinal in Needed.
 public function Covered(Needed: Interval; Prior: array of Interval): boolean;
 begin

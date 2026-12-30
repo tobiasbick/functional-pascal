@@ -23,7 +23,7 @@ end procedure;
 @Test.Theory
 @Test.InlineData(
   'var Number: int64 := 1; var Word: string := ''no''; const Bad: int64 := if true then Number elsif false then Word else Number end if;',
-  'Expression type mismatch'
+  'FP3100: if branch has a different type'
 )
 @Test.InlineData('const Bad: int64 := if true then 1 elsif false then 2 end if;', 'Expected else')
 @Test.InlineData(
@@ -32,7 +32,7 @@ end procedure;
 )
 @Test.InlineData(
   'var Number: int64 := 1; const Bad: int64 := if Number then 2 elsif false then 3 else 4 end if;',
-  'Expression type mismatch'
+  'FP3100: if needs a boolean condition'
 )
 procedure RejectsInvalidIfExpressions(Body: string; Diagnostic: string);
 begin

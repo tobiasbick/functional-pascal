@@ -84,4 +84,4 @@ An invalid one-bit code must fail even if the trailer has not arrived.
 
 - [Public gzip unit](../../../../src/fpas/std/compress/gzip.fpas)
 - [Shared CRC-32, history, Huffman tables and DEFLATE decoder](deflate.md)
-- [Incremental DEFLATE encoder](../../../../src/fpas/std/compress/gzip/deflate.fpas)
+- [Incremental DEFLATE encoder](../../../../src/fpas/std/compress/deflate/encode.fpas)

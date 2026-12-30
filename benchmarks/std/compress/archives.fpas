@@ -1,0 +1,691 @@
+// [Documentation](../../../docs/pascal/program-structure/cli/benchmarks.md#workloads)
+
+program BenchArchives;
+
+uses Std.Archive.Tar as Tar;
+uses Std.Archive.Zip as Zip;
+uses Std.Compress.Deflate as Deflate;
+uses Std.Compress.Zlib as Zlib;
+uses Std.Compress.Zstd as Zstd;
+uses Std.Console as Console;
+uses Std.Diagnostics.Benchmark as DiagBench;
+uses Std.Math.Random as Random;
+uses Std.Process as Process;
+uses Std.Text.Builder as Builder;
+uses Std.Text.Format as Format;
+uses Std.Time as Time;
+
+type ArchiveEntrySpec = record
+  Name: string;
+  IsDir: boolean;
+  Deflated: boolean;
+  Data: array of uint8;
+end record;
+
+type CaseScale = record
+  CompressBytes: int64;
+  JsonLines: int64;
+  CodecRounds: int64;
+  ZstdRounds: int64;
+  ArchiveRounds: int64;
+  ZipFileCount: int64;
+  TarFileCount: int64;
+  ArchiveFileBytes: int64;
+  SummarySamples: int64;
+end record;
+
+type Fixtures = record
+  Repetitive: array of uint8;
+  Mixed: array of uint8;
+  Incompressible: array of uint8;
+  DeflateEncoded: array of uint8;
+  ZlibEncoded: array of uint8;
+  ZstdRepEncoded: array of uint8;
+  ZstdMixedEncoded: array of uint8;
+  ZstdIncompEncoded: array of uint8;
+  ZipSpecs: array of ArchiveEntrySpec;
+  ZipArchive: array of uint8;
+  TarSpecs: array of ArchiveEntrySpec;
+  TarArchive: array of uint8;
+end record;
+
+function ScaleFor(Quick: boolean): CaseScale;
+begin
+  if Quick then
+    return CaseScale(
+      CompressBytes := 8192,
+      JsonLines := 96,
+      CodecRounds := 2,
+      ZstdRounds := 2,
+      ArchiveRounds := 2,
+      ZipFileCount := 6,
+      TarFileCount := 6,
+      ArchiveFileBytes := 2048,
+      SummarySamples := 3
+    );
+  end if;
+
+  return CaseScale(
+    CompressBytes := 32768,
+    JsonLines := 384,
+    CodecRounds := 12,
+    ZstdRounds := 8,
+    ArchiveRounds := 10,
+    ZipFileCount := 12,
+    TarFileCount := 12,
+    ArchiveFileBytes := 4096,
+    SummarySamples := 5
+  );
+end function;
+
+function SelectedCase(Args: array of string): string;
+begin
+  for Arg: string in Args do
+    if (Arg <> '--quick') and (Arg <> '--summary') then
+      return Arg;
+    end if;
+  end for;
+
+  return 'archives-deflate-encode';
+end function;
+
+function Mix(Current: uint64; Value: uint64): uint64;
+begin
+  return (Current * 131 + Value + 17) mod 1000000007;
+end function;
+
+function DigestBytes(Data: array of uint8): uint64;
+begin
+  const Len: int64 := Data.Length();
+  var Sum: uint64 := Mix(0, cast Len as uint64);
+  if Len = 0 then
+    return Sum;
+  end if;
+
+  Sum := Mix(Sum, cast Data[0] as uint64);
+  Sum := Mix(Sum, cast Data[Len div 2] as uint64);
+  Sum := Mix(Sum, cast Data[Len - 1] as uint64);
+  const Step: int64 := if Len > 64 then
+    Len div 16
+  else
+    1
+  end if;
+  var I: int64 := 0;
+  while I < Len do
+    Sum := Mix(Sum, cast Data[I] as uint64);
+    I := I + Step;
+  end while;
+
+  return Sum;
+end function;
+
+function BuildRepetitivePayload(Size: int64): array of uint8;
+begin
+  const Pattern: array of uint8 := ('FPAS-ARCHIVE-BENCH-BLOCK-0123456789-abcdef0123456789-alpha-beta-gamma-'#10).ToUtf8Bytes();
+  const PatLen: int64 := Pattern.Length();
+  var Buf: array of uint8 := array.CreateFilled(Size, cast 0 as uint8);
+  for I: int64 := 0 to Size - 1 do
+    Buf[I] := Pattern[I mod PatLen];
+  end for;
+
+  return Buf;
+end function;
+
+function BuildMixedJsonPayload(Lines: int64): array of uint8;
+begin
+  const Kinds: array of string := ['evt', 'log', 'met', 'err'];
+  const Hex: string := '0123456789abcdef';
+  var Out: Builder.Buffer := Builder.Empty();
+  var Rng: Random.Generator := Random.Seed(20260420);
+  for I: int64 := 0 to Lines - 1 do
+    const Bits: uint64 := Random.NextUInt64(var Rng);
+    const Frac: int64 := (I * 13) mod 100;
+    Builder.Append(var Out, '{"id":');
+    Builder.Append(var Out, Format.Int64(1000 + I, Format.Radix.Decimal));
+    Builder.Append(var Out, ',"kind":"');
+    Builder.Append(var Out, Kinds[I mod 4]);
+    Builder.Append(var Out, '","ok":');
+    Builder.Append(
+      var Out, if (I mod 2) = 0 then
+        'true'
+      else
+        'false'
+      end if
+    );
+    Builder.Append(var Out, ',"val":');
+    Builder.Append(var Out, Format.Int64((I * 37) mod 997, Format.Radix.Decimal));
+    Builder.Append(var Out, '.');
+    if Frac < 10 then
+      Builder.Append(var Out, '0');
+    end if;
+
+    Builder.Append(var Out, Format.Int64(Frac, Format.Radix.Decimal));
+    Builder.Append(var Out, ',"tag":"');
+    for J: int64 := 0 to 7 do
+      const Nibble: int64 := cast ((Bits shr cast (28 - J * 4) as uint64) and 15) as int64;
+      Builder.Append(var Out, cast Hex[Nibble] as string);
+    end for;
+
+    Builder.Append(var Out, '-αβγ"}'#10);
+  end for;
+
+  return Builder.Finish(Out).ToUtf8Bytes();
+end function;
+
+function BuildRandomPayload(Size: int64; SeedValue: uint64): array of uint8;
+begin
+  var Buf: array of uint8 := array.CreateFilled(Size, cast 0 as uint8);
+  var Rng: Random.Generator := Random.Seed(SeedValue);
+  var I: int64 := 0;
+  while I < Size do
+    const Word: uint64 := Random.NextUInt64(var Rng);
+    var Lane: int64 := 0;
+    while (Lane < 8) and (I < Size) do
+      Buf[I] := cast ((Word shr cast (Lane * 8) as uint64) and $FF) as uint8;
+      I := I + 1;
+      Lane := Lane + 1;
+    end while;
+  end while;
+
+  return Buf;
+end function;
+
+function BuildZipSpecs(FileCount: int64; FileBytes: int64): array of ArchiveEntrySpec;
+begin
+  const Total: int64 := 2 + FileCount;
+  var Specs: array of ArchiveEntrySpec := array.CreateFilled(
+    Total,
+    ArchiveEntrySpec(Name := '', IsDir := false, Deflated := false, Data := [])
+  );
+  Specs[0] := ArchiveEntrySpec(Name := 'assets/', IsDir := true, Deflated := false, Data := []);
+  Specs[1] := ArchiveEntrySpec(
+    Name := 'assets/data/',
+    IsDir := true,
+    Deflated := false,
+    Data := []
+  );
+
+  for I: int64 := 0 to FileCount - 1 do
+    const UseDeflate: boolean := (I mod 2) = 1;
+    const IndexText: string := Format.Int64(I, Format.Radix.Decimal);
+    const Name: string := if UseDeflate then
+      'assets/data/log-' + IndexText + '.jsonl'
+    else
+      'assets/blob-' + IndexText + '.bin'
+    end if;
+    const Data: array of uint8 := if UseDeflate then
+      BuildRepetitivePayload(FileBytes)
+    else
+      BuildRandomPayload(FileBytes, cast (1000 + I) as uint64)
+    end if;
+    Specs[2 + I] := ArchiveEntrySpec(
+      Name := Name,
+      IsDir := false,
+      Deflated := UseDeflate,
+      Data := Data
+    );
+  end for;
+
+  return Specs;
+end function;
+
+function BuildLongPaxPath(Index: int64): string;
+begin
+  const IndexText: string := Format.Int64(Index, Format.Radix.Decimal);
+  return 'pkg/archive/deeply/nested/directory/hierarchy/' +
+    'segment-alpha-beta-gamma-delta-epsilon/' +
+    'sub-component-payload-records-entry-' +
+    IndexText + '-manifest-snapshot-data.bin';
+end function;
+
+function BuildTarSpecs(FileCount: int64; FileBytes: int64): array of ArchiveEntrySpec;
+begin
+  const Total: int64 := 2 + FileCount;
+  var Specs: array of ArchiveEntrySpec := array.CreateFilled(
+    Total,
+    ArchiveEntrySpec(Name := '', IsDir := false, Deflated := false, Data := [])
+  );
+  Specs[0] := ArchiveEntrySpec(Name := 'pkg/', IsDir := true, Deflated := false, Data := []);
+  Specs[1] := ArchiveEntrySpec(
+    Name := 'pkg/archive/',
+    IsDir := true,
+    Deflated := false,
+    Data := []
+  );
+
+  for I: int64 := 0 to FileCount - 1 do
+    const UsePax: boolean := (I mod 2) = 1;
+    const Name: string := if UsePax then
+      BuildLongPaxPath(I)
+    else
+      'pkg/archive/file-' + Format.Int64(I, Format.Radix.Decimal) + '.txt'
+    end if;
+    const Data: array of uint8 := if UsePax then
+      BuildRepetitivePayload(FileBytes)
+    else
+      BuildRandomPayload(FileBytes, cast (2000 + I) as uint64)
+    end if;
+    Specs[2 + I] := ArchiveEntrySpec(
+      Name := Name,
+      IsDir := false,
+      Deflated := false,
+      Data := Data
+    );
+  end for;
+
+  return Specs;
+end function;
+
+function EncodeZipOnce(Specs: array of ArchiveEntrySpec): array of uint8;
+begin
+  var Writer: Zip.Writer := Zip.StartWriter();
+  for Spec: ArchiveEntrySpec in Specs do
+    if Spec.IsDir then
+      discard Zip.AddDirectory(var Writer, Spec.Name).Unwrap();
+    else
+      const Method: Zip.Method := if Spec.Deflated then
+        Zip.Method.Deflated
+      else
+        Zip.Method.Stored
+      end if;
+      discard Zip.AddFile(var Writer, Spec.Name, Spec.Data, Method).Unwrap();
+    end if;
+  end for;
+
+  return Zip.Finish(var Writer).Unwrap();
+end function;
+
+function EncodeTarOnce(Specs: array of ArchiveEntrySpec): array of uint8;
+begin
+  var Writer: Tar.Writer := Tar.StartWriter();
+  for Spec: ArchiveEntrySpec in Specs do
+    if Spec.IsDir then
+      discard Tar.AddDirectory(var Writer, Spec.Name, $1ED).Unwrap();
+    else
+      discard Tar.AddFile(var Writer, Spec.Name, Spec.Data, $1A4).Unwrap();
+    end if;
+  end for;
+
+  return Tar.FinishWriter(var Writer).Unwrap();
+end function;
+
+function BuildFixtures(Scale: CaseScale): Fixtures;
+begin
+  const Rep: array of uint8 := BuildRepetitivePayload(Scale.CompressBytes);
+  const Mixed: array of uint8 := BuildMixedJsonPayload(Scale.JsonLines);
+  const Incomp: array of uint8 := BuildRandomPayload(Scale.CompressBytes, 987654321);
+  const DeflateEnc: array of uint8 := Deflate.Compress(Rep).Unwrap();
+  const ZlibEnc: array of uint8 := Zlib.Compress(Mixed).Unwrap();
+  const ZstdRepEnc: array of uint8 := Zstd.Compress(Rep).Unwrap();
+  const ZstdMixedEnc: array of uint8 := Zstd.Compress(Mixed).Unwrap();
+  const ZstdIncompEnc: array of uint8 := Zstd.Compress(Incomp).Unwrap();
+  const ZipSpecs: array of ArchiveEntrySpec := BuildZipSpecs(
+    Scale.ZipFileCount,
+    Scale.ArchiveFileBytes
+  );
+  const ZipArchive: array of uint8 := EncodeZipOnce(ZipSpecs);
+  const TarSpecs: array of ArchiveEntrySpec := BuildTarSpecs(
+    Scale.TarFileCount,
+    Scale.ArchiveFileBytes
+  );
+  const TarArchive: array of uint8 := EncodeTarOnce(TarSpecs);
+  return Fixtures(
+    Repetitive := Rep,
+    Mixed := Mixed,
+    Incompressible := Incomp,
+    DeflateEncoded := DeflateEnc,
+    ZlibEncoded := ZlibEnc,
+    ZstdRepEncoded := ZstdRepEnc,
+    ZstdMixedEncoded := ZstdMixedEnc,
+    ZstdIncompEncoded := ZstdIncompEnc,
+    ZipSpecs := ZipSpecs,
+    ZipArchive := ZipArchive,
+    TarSpecs := TarSpecs,
+    TarArchive := TarArchive
+  );
+end function;
+
+function RunDeflateEncode(Data: array of uint8; Rounds: int64): uint64;
+begin
+  var Sum: uint64 := 0;
+  for I: int64 := 0 to Rounds - 1 do
+    const Encoded: array of uint8 := Deflate.Compress(Data).Unwrap();
+    Sum := Mix(Sum, DigestBytes(Encoded));
+  end for;
+
+  return Sum;
+end function;
+
+function RunDeflateDecode(Encoded: array of uint8; MaxOut: uint64; Rounds: int64): uint64;
+begin
+  var Sum: uint64 := 0;
+  for I: int64 := 0 to Rounds - 1 do
+    const Plain: array of uint8 := Deflate.Decompress(Encoded, MaxOut).Unwrap();
+    Sum := Mix(Sum, DigestBytes(Plain));
+  end for;
+
+  return Sum;
+end function;
+
+function RunZlibEncode(Data: array of uint8; Rounds: int64): uint64;
+begin
+  var Sum: uint64 := 0;
+  for I: int64 := 0 to Rounds - 1 do
+    const Encoded: array of uint8 := Zlib.Compress(Data).Unwrap();
+    Sum := Mix(Sum, DigestBytes(Encoded));
+  end for;
+
+  return Sum;
+end function;
+
+function RunZlibDecode(Encoded: array of uint8; MaxOut: uint64; Rounds: int64): uint64;
+begin
+  var Sum: uint64 := 0;
+  for I: int64 := 0 to Rounds - 1 do
+    const Plain: array of uint8 := Zlib.Decompress(Encoded, MaxOut).Unwrap();
+    Sum := Mix(Sum, DigestBytes(Plain));
+  end for;
+
+  return Sum;
+end function;
+
+function RunZstdEncode(Data: array of uint8; Rounds: int64): uint64;
+begin
+  var Sum: uint64 := 0;
+  for I: int64 := 0 to Rounds - 1 do
+    const Encoded: array of uint8 := Zstd.Compress(Data).Unwrap();
+    Sum := Mix(Sum, DigestBytes(Encoded));
+  end for;
+
+  return Sum;
+end function;
+
+function RunZstdDecode(Data: Fixtures; Rounds: int64): uint64;
+begin
+  const RepLimit: uint64 := cast Data.Repetitive.Length() as uint64;
+  const MixedLimit: uint64 := cast Data.Mixed.Length() as uint64;
+  const IncompLimit: uint64 := cast Data.Incompressible.Length() as uint64;
+  var Sum: uint64 := 0;
+  for I: int64 := 0 to Rounds - 1 do
+    const RepOut: array of uint8 := Zstd.Decompress(Data.ZstdRepEncoded, RepLimit).Unwrap();
+    const MixedOut: array of uint8 := Zstd.Decompress(Data.ZstdMixedEncoded, MixedLimit).Unwrap();
+    const IncompOut: array of uint8 := Zstd.Decompress(
+      Data.ZstdIncompEncoded,
+      IncompLimit
+    ).Unwrap();
+    Sum := Mix(Sum, DigestBytes(RepOut));
+    Sum := Mix(Sum, DigestBytes(MixedOut));
+    Sum := Mix(Sum, DigestBytes(IncompOut));
+  end for;
+
+  return Sum;
+end function;
+
+function RunZipWrite(Specs: array of ArchiveEntrySpec; Rounds: int64): uint64;
+begin
+  var Sum: uint64 := 0;
+  for I: int64 := 0 to Rounds - 1 do
+    const Archive: array of uint8 := EncodeZipOnce(Specs);
+    Sum := Mix(Sum, DigestBytes(Archive));
+  end for;
+
+  return Sum;
+end function;
+
+function RunZipRead(ArchiveBytes: array of uint8; Rounds: int64): uint64;
+begin
+  const Opts: Zip.ReadOptions := Zip.ReadOptions();
+  var Sum: uint64 := 0;
+  for I: int64 := 0 to Rounds - 1 do
+    const Parsed: Zip.Archive := Zip.InspectBytes(ArchiveBytes, Opts).Unwrap();
+    Sum := Mix(Sum, cast Parsed.Entries.Length() as uint64);
+    for Entry: Zip.EntryInfo in Parsed.Entries do
+      if not Entry.IsDirectory then
+        const Content: array of uint8 := Zip.ReadEntryBytes(ArchiveBytes, Entry, Opts).Unwrap();
+        Sum := Mix(Sum, DigestBytes(Content));
+      else
+        Sum := Mix(Sum, cast Entry.Name.Length() as uint64);
+      end if;
+    end for;
+  end for;
+
+  return Sum;
+end function;
+
+function RunTarWrite(Specs: array of ArchiveEntrySpec; Rounds: int64): uint64;
+begin
+  var Sum: uint64 := 0;
+  for I: int64 := 0 to Rounds - 1 do
+    const Archive: array of uint8 := EncodeTarOnce(Specs);
+    Sum := Mix(Sum, DigestBytes(Archive));
+  end for;
+
+  return Sum;
+end function;
+
+function RunTarRead(ArchiveBytes: array of uint8; Rounds: int64): uint64;
+begin
+  const Opts: Tar.ReadOptions := Tar.ReadOptions();
+  var Sum: uint64 := 0;
+  for I: int64 := 0 to Rounds - 1 do
+    const Entries: array of Tar.Entry := Tar.ReadEntriesBytes(ArchiveBytes, Opts).Unwrap();
+    Sum := Mix(Sum, cast Entries.Length() as uint64);
+    for Item: Tar.Entry in Entries do
+      Sum := Mix(Sum, cast Item.Info.Name.Length() as uint64);
+      Sum := Mix(Sum, DigestBytes(Item.Data));
+    end for;
+  end for;
+
+  return Sum;
+end function;
+
+function FormatMs(Nanos: uint64): string;
+begin
+  return Format.Float64(cast Nanos as float64 / 1000000.0, Format.RealStyle.Fixed(3));
+end function;
+
+function FormatRatio(EncodedLen: int64; RawLen: int64): string;
+begin
+  if RawLen <= 0 then
+    return '0.000';
+  end if;
+
+  return Format.Float64(
+    cast EncodedLen as float64 / cast RawLen as float64,
+    Format.RealStyle.Fixed(3)
+  );
+end function;
+
+procedure PrintSummaryRow(Label: string; SamplesNs: array of uint64; Checksum: uint64);
+begin
+  const Summary: DiagBench.TimingSummary := DiagBench.SummarizeTimings(SamplesNs);
+  Console.WriteLn(
+    $"{Label}: median={FormatMs(Summary.MedianNs)} ms mad={FormatMs(Summary.MadNs)} ms min={FormatMs(Summary.MinNs)} ms max={FormatMs(Summary.MaxNs)} ms checksum={Checksum}"
+  );
+end procedure;
+
+procedure PrintZstdSizeRow(Label: string; RawLen: int64; EncodedLen: int64);
+begin
+  Console.WriteLn(
+    $"{Label}: raw={RawLen}B encoded={EncodedLen}B ratio={FormatRatio(EncodedLen, RawLen)}"
+  );
+end procedure;
+
+function RunCase(Name: string; Data: Fixtures; Scale: CaseScale): uint64;
+begin
+  if Name = 'archives-deflate-encode' then
+    return RunDeflateEncode(Data.Repetitive, Scale.CodecRounds);
+  elsif Name = 'archives-deflate-decode' then
+    return RunDeflateDecode(
+      Data.DeflateEncoded,
+      cast Data.Repetitive.Length() as uint64,
+      Scale.CodecRounds
+    );
+  elsif Name = 'archives-zlib-encode' then
+    return RunZlibEncode(Data.Mixed, Scale.CodecRounds);
+  elsif Name = 'archives-zlib-decode' then
+    return RunZlibDecode(
+      Data.ZlibEncoded,
+      cast Data.Mixed.Length() as uint64,
+      Scale.CodecRounds
+    );
+  elsif Name = 'archives-zstd-encode-rep' then
+    return RunZstdEncode(Data.Repetitive, Scale.ZstdRounds);
+  elsif Name = 'archives-zstd-encode-mixed' then
+    return RunZstdEncode(Data.Mixed, Scale.ZstdRounds);
+  elsif Name = 'archives-zstd-encode-incomp' then
+    return RunZstdEncode(Data.Incompressible, Scale.ZstdRounds);
+  elsif Name = 'archives-zstd-decode' then
+    return RunZstdDecode(Data, Scale.ZstdRounds);
+  elsif Name = 'archives-zip-write' then
+    return RunZipWrite(Data.ZipSpecs, Scale.ArchiveRounds);
+  elsif Name = 'archives-zip-read' then
+    return RunZipRead(Data.ZipArchive, Scale.ArchiveRounds);
+  elsif Name = 'archives-tar-write' then
+    return RunTarWrite(Data.TarSpecs, Scale.ArchiveRounds);
+  elsif Name = 'archives-tar-read' then
+    return RunTarRead(Data.TarArchive, Scale.ArchiveRounds);
+  else
+    panic('Unknown archives benchmark case: ' + Name);
+  end if;
+end function;
+
+function RunSummary(Data: Fixtures; Scale: CaseScale): uint64;
+begin
+  const CaseNames: array of string := [
+    'archives-deflate-encode',
+    'archives-deflate-decode',
+    'archives-zlib-encode',
+    'archives-zlib-decode',
+    'archives-zstd-encode-rep',
+    'archives-zstd-encode-mixed',
+    'archives-zstd-encode-incomp',
+    'archives-zstd-decode',
+    'archives-zip-write',
+    'archives-zip-read',
+    'archives-tar-write',
+    'archives-tar-read'
+  ];
+  const Rounds: int64 := Scale.SummarySamples;
+  var Samples: array of uint64 := array.CreateFilled(Rounds, cast 0 as uint64);
+  var Total: uint64 := 0;
+
+  for Name: string in CaseNames do
+    discard RunCase(Name, Data, Scale);
+    var LastSum: uint64 := 0;
+    for I: int64 := 0 to Rounds - 1 do
+      const T0: uint64 := Time.MonotonicNanoseconds().Unwrap();
+      LastSum := RunCase(Name, Data, Scale);
+      const T1: uint64 := Time.MonotonicNanoseconds().Unwrap();
+      Samples[I] := if T1 >= T0 then
+        T1 - T0
+      else
+        0
+      end if;
+    end for;
+
+    PrintSummaryRow(Name, Samples, LastSum);
+    Total := Mix(Total, LastSum);
+  end for;
+
+  PrintZstdSizeRow('zstd-size-rep', Data.Repetitive.Length(), Data.ZstdRepEncoded.Length());
+  PrintZstdSizeRow('zstd-size-mixed', Data.Mixed.Length(), Data.ZstdMixedEncoded.Length());
+  PrintZstdSizeRow(
+    'zstd-size-incomp',
+    Data.Incompressible.Length(),
+    Data.ZstdIncompEncoded.Length()
+  );
+  return Total;
+end function;
+
+function RunSingleCase(Name: string; Scale: CaseScale): uint64;
+begin
+  if Name = 'archives-deflate-encode' then
+    const Rep: array of uint8 := BuildRepetitivePayload(Scale.CompressBytes);
+    return RunDeflateEncode(Rep, Scale.CodecRounds);
+  elsif Name = 'archives-deflate-decode' then
+    const Rep: array of uint8 := BuildRepetitivePayload(Scale.CompressBytes);
+    const Enc: array of uint8 := Deflate.Compress(Rep).Unwrap();
+    return RunDeflateDecode(Enc, cast Rep.Length() as uint64, Scale.CodecRounds);
+  elsif Name = 'archives-zlib-encode' then
+    const Mixed: array of uint8 := BuildMixedJsonPayload(Scale.JsonLines);
+    return RunZlibEncode(Mixed, Scale.CodecRounds);
+  elsif Name = 'archives-zlib-decode' then
+    const Mixed: array of uint8 := BuildMixedJsonPayload(Scale.JsonLines);
+    const Enc: array of uint8 := Zlib.Compress(Mixed).Unwrap();
+    return RunZlibDecode(Enc, cast Mixed.Length() as uint64, Scale.CodecRounds);
+  elsif Name = 'archives-zstd-encode-rep' then
+    const Rep: array of uint8 := BuildRepetitivePayload(Scale.CompressBytes);
+    return RunZstdEncode(Rep, Scale.ZstdRounds);
+  elsif Name = 'archives-zstd-encode-mixed' then
+    const Mixed: array of uint8 := BuildMixedJsonPayload(Scale.JsonLines);
+    return RunZstdEncode(Mixed, Scale.ZstdRounds);
+  elsif Name = 'archives-zstd-encode-incomp' then
+    const Incomp: array of uint8 := BuildRandomPayload(Scale.CompressBytes, 987654321);
+    return RunZstdEncode(Incomp, Scale.ZstdRounds);
+  elsif Name = 'archives-zstd-decode' then
+    const Rep: array of uint8 := BuildRepetitivePayload(Scale.CompressBytes);
+    const Mixed: array of uint8 := BuildMixedJsonPayload(Scale.JsonLines);
+    const Incomp: array of uint8 := BuildRandomPayload(Scale.CompressBytes, 987654321);
+    const Data: Fixtures := Fixtures(
+      Repetitive := Rep,
+      Mixed := Mixed,
+      Incompressible := Incomp,
+      DeflateEncoded := [],
+      ZlibEncoded := [],
+      ZstdRepEncoded := Zstd.Compress(Rep).Unwrap(),
+      ZstdMixedEncoded := Zstd.Compress(Mixed).Unwrap(),
+      ZstdIncompEncoded := Zstd.Compress(Incomp).Unwrap(),
+      ZipSpecs := [],
+      ZipArchive := [],
+      TarSpecs := [],
+      TarArchive := []
+    );
+    return RunZstdDecode(Data, Scale.ZstdRounds);
+  elsif Name = 'archives-zip-write' then
+    const ZipSpecs: array of ArchiveEntrySpec := BuildZipSpecs(
+      Scale.ZipFileCount,
+      Scale.ArchiveFileBytes
+    );
+    return RunZipWrite(ZipSpecs, Scale.ArchiveRounds);
+  elsif Name = 'archives-zip-read' then
+    const ZipSpecs: array of ArchiveEntrySpec := BuildZipSpecs(
+      Scale.ZipFileCount,
+      Scale.ArchiveFileBytes
+    );
+    const ZipArchive: array of uint8 := EncodeZipOnce(ZipSpecs);
+    return RunZipRead(ZipArchive, Scale.ArchiveRounds);
+  elsif Name = 'archives-tar-write' then
+    const TarSpecs: array of ArchiveEntrySpec := BuildTarSpecs(
+      Scale.TarFileCount,
+      Scale.ArchiveFileBytes
+    );
+    return RunTarWrite(TarSpecs, Scale.ArchiveRounds);
+  elsif Name = 'archives-tar-read' then
+    const TarSpecs: array of ArchiveEntrySpec := BuildTarSpecs(
+      Scale.TarFileCount,
+      Scale.ArchiveFileBytes
+    );
+    const TarArchive: array of uint8 := EncodeTarOnce(TarSpecs);
+    return RunTarRead(TarArchive, Scale.ArchiveRounds);
+  else
+    panic('Unknown archives benchmark case: ' + Name);
+  end if;
+end function;
+
+begin
+  const Args: array of string := Process.Arguments();
+  const Quick: boolean := '--quick' in Args;
+  const SummaryMode: boolean := '--summary' in Args;
+  const Scale: CaseScale := ScaleFor(Quick);
+  const Sum: uint64 := if SummaryMode then
+    RunSummary(BuildFixtures(Scale), Scale)
+  else
+    RunSingleCase(SelectedCase(Args), Scale)
+  end if;
+
+  Console.WriteLn($"checksum={Sum}");
+end;
+
+end program;
+

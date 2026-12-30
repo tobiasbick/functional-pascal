@@ -1,0 +1,691 @@
+// [Documentation](../../../../docs/pascal/std/archive/extract.md)
+
+unit Std.Archive.Extract;
+
+uses Std.Archive.Paths as ArchivePaths;
+uses Std.Collections.ArrayList as ArrayList;
+uses Std.Collections.LinkedHashMap as HashMap;
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.Directory as Dir;
+uses Std.Io.Fs.File as File;
+uses Std.Io.Fs.Path as FsPath;
+uses Std.Io.Fs.Temp as Temp;
+uses Std.Text.Format as Format;
+
+// Resource limits enforced during extraction into a private staging directory.
+public type ExtractLimits = record
+  // Maximum number of extracted entries (files and explicit directories).
+  public MaxEntries: uint64 := 10000;
+  // Maximum expanded byte length of any single file entry.
+  public MaxEntryBytes: uint64 := 67108864;
+  // Maximum cumulative expanded byte length across all file entries.
+  public MaxTotalBytes: uint64 := 268435456;
+  // Path validation bounds applied to every entry path.
+  public Paths: ArchivePaths.PathLimits := ArchivePaths.PathLimits();
+end record;
+
+// Error reported by controlled-directory extraction operations.
+public type ExtractError = error
+  // Destination path is empty, a filesystem root, or its parent is not a real directory.
+  InvalidDestination;
+  // Destination path already exists.
+  DestinationExists;
+  // Entry path failed validation or collided with another entry.
+  InvalidPath(Path: string; Cause: ArchivePaths.PathError);
+  // Entry count would exceed MaxEntries.
+  EntryLimit;
+  // Single file size would exceed MaxEntryBytes.
+  EntrySizeLimit;
+  // Total expanded size would exceed MaxTotalBytes.
+  TotalSizeLimit;
+  // Operation is invalid in the current state or encountered an unsupported entry kind.
+  UnsupportedEntry;
+  // Filesystem operation failed during staging, writing, or publication.
+  Io(Cause: Fs.IoError);
+  // Rollback could not remove a created entry or the staging directory.
+  IncompleteCleanup(Path: string; Cause: Fs.IoError);
+end error;
+
+// Tracks an active streaming file entry staged in a temporary part file.
+type ActiveFile = record
+  // Canonical destination path relative to the staging root.
+  TargetPath: string;
+  // Temporary part filename inside the staging root.
+  PartName: string;
+  // Expanded bytes written to this entry so far.
+  BytesWritten: uint64;
+end record;
+
+// Copyable state for an extraction staged in a private sibling directory.
+// Owned filesystem handles are opened locally per operation with `using const`.
+public type Session = record
+  // Normalized final destination path to publish on Commit.
+  Destination: string;
+  // Absolute path of the private sibling staging directory.
+  StagePath: string;
+  // Limits enforced across entries and bytes.
+  Limits: ExtractLimits;
+  // Naming policy used for validation and collision keys.
+  Policy: ArchivePaths.PathPolicy;
+  // Collision tracker across extracted entries and parent directories.
+  Registry: ArchivePaths.Registry;
+  // Created relative file paths in creation order for targeted rollback.
+  CreatedFiles: ArrayList.Buffer of string;
+  // Created relative directory paths in creation order for reverse rollback.
+  CreatedDirs: ArrayList.Buffer of string;
+  // Relative directory paths already created or verified in the staging root.
+  KnownDirs: HashMap.Table of (string, boolean);
+  // Number of extracted entries counted against Limits.MaxEntries.
+  EntryCount: uint64;
+  // Cumulative expanded bytes written across committed and active files.
+  TotalBytes: uint64;
+  // Monotonic counter used to allocate unique part filenames.
+  NextPartId: uint64;
+  // Currently open streaming file entry, if any.
+  Active: option of ActiveFile;
+  // True once Commit or Rollback has finalized the session.
+  Closed: boolean;
+end record;
+
+// Return the default path validation policy used by CreateStage.
+public function DefaultPolicy(): ArchivePaths.PathPolicy;
+begin
+  return ArchivePaths.PathPolicy.Portable;
+end function;
+
+// Return the normalized destination path owned by S.
+public function DestinationPath(S: Session): string;
+begin
+  return S.Destination;
+end function;
+
+// Return the absolute path of the private staging directory owned by S.
+public function StageDirectory(S: Session): string;
+begin
+  return S.StagePath;
+end function;
+
+// Convert an Fs.IoError result into an ExtractError result.
+function MapIo of T(Outcome: result of (T, Fs.IoError)): result of (T, ExtractError);
+begin
+  case Outcome of
+    when Ok(const Value: T):
+      return Ok(Value);
+    when Error(const Cause: Fs.IoError):
+      return Error(ExtractError.Io(Cause));
+  end case;
+end function;
+
+// Create a private sibling staging directory, verify containment with OpenRoot, and keep it
+// so the Session owns explicit targeted cleanup.
+function CreateAndKeepStage(StageParent: string): result of (string, Fs.IoError);
+begin
+  using const Staging: Temp.Entry := try Temp.CreateDirectory(StageParent, '.fpas-extract-');
+  const StagePath: string := try Temp.Path(Staging);
+  begin
+    using const Root: File.Root := try File.OpenRoot(StagePath);
+    discard try Dir.ListAt(Root, '');
+  end;
+
+  return Temp.Keep(Staging);
+end function;
+
+// Create a private sibling staging directory for Destination using Policy and Limits.
+public function CreateStageWithPolicy(
+  Destination: string;
+  Limits: ExtractLimits;
+  Policy: ArchivePaths.PathPolicy
+): result of (Session, ExtractError);
+requires (Limits.Paths.MaxPathBytes > 0) and (Limits.Paths.MaxPathDepth > 0)
+  and (Limits.Paths.MaxSegmentBytes > 0);
+begin
+  if Destination = '' then
+    return Error(ExtractError.InvalidDestination);
+  end if;
+
+  const Style: FsPath.Style := FsPath.NativeStyle();
+  const NormalizedDest: string := FsPath.Normalize(Destination, Style);
+  if FsPath.Name(NormalizedDest, Style) = '' then
+    return Error(ExtractError.InvalidDestination);
+  end if;
+
+  if try MapIo(Fs.Exists(NormalizedDest)) then
+    return Error(ExtractError.DestinationExists);
+  end if;
+
+  const RawParent: string := FsPath.Parent(NormalizedDest, Style);
+  const Parent: string := if RawParent = '' then
+    '.'
+  else
+    RawParent
+  end if;
+  const ParentInfo: Fs.EntryInfo := try MapIo(Fs.Stat(Parent));
+  if ParentInfo.Kind <> Fs.EntryKind.Directory then
+    return Error(ExtractError.InvalidDestination);
+  end if;
+
+  const StageParent: string := if Style = FsPath.Style.Windows then
+    (try MapIo(FsPath.Canonical(Parent)))
+  else
+    Parent
+  end if;
+  const StagePath: string := try MapIo(CreateAndKeepStage(StageParent));
+  return Ok(
+    Session(
+      Destination := NormalizedDest,
+      StagePath := StagePath,
+      Limits := Limits,
+      Policy := Policy,
+      Registry := ArchivePaths.EmptyRegistry(),
+      CreatedFiles := ArrayList.Empty(),
+      CreatedDirs := ArrayList.Empty(),
+      KnownDirs := HashMap.Empty(HashMap.HashText),
+      EntryCount := 0,
+      TotalBytes := 0,
+      NextPartId := 0,
+      Active := None,
+      Closed := false
+    )
+  );
+end function;
+
+// Create a private sibling staging directory for Destination using the default Portable policy.
+public function CreateStage(
+  Destination: string;
+  Limits: ExtractLimits
+): result of (Session, ExtractError);
+requires (Limits.Paths.MaxPathBytes > 0) and (Limits.Paths.MaxPathDepth > 0)
+  and (Limits.Paths.MaxSegmentBytes > 0);
+begin
+  return CreateStageWithPolicy(Destination, Limits, DefaultPolicy());
+end function;
+
+// Validate RawPath and register it in S.Registry, returning InvalidPath on failure.
+function ValidateAndRegister(
+  var S: Session;
+  RawPath: string;
+  IsDirectory: boolean
+): result of (ArchivePaths.ValidatedPath, ExtractError);
+begin
+  var Valid: ArchivePaths.ValidatedPath := ArchivePaths.ValidatedPath(
+    Canonical := '',
+    Segments := [],
+    CollisionKey := '',
+    IsDirectory := IsDirectory
+  );
+  case ArchivePaths.Validate(RawPath, IsDirectory, S.Policy, S.Limits.Paths) of
+    when Ok(const Parsed: ArchivePaths.ValidatedPath):
+      Valid := Parsed;
+    when Error(const Cause: ArchivePaths.PathError):
+      return Error(ExtractError.InvalidPath(RawPath, Cause));
+  end case;
+
+  case ArchivePaths.Register(var S.Registry, Valid) of
+    when Ok(_):
+      return Ok(Valid);
+    when Error(const Cause: ArchivePaths.PathError):
+      return Error(ExtractError.InvalidPath(RawPath, Cause));
+  end case;
+end function;
+
+// Return a part filename at the root of StagePath that does not collide with registered paths.
+function AllocatePartName(var S: Session): string;
+begin
+  while true do
+    const Candidate: string := '.fpas-extract-part-' + Format.UInt64(
+      S.NextPartId,
+      Format.Radix.Decimal
+    );
+    S.NextPartId := S.NextPartId + 1;
+    if not ArchivePaths.ContainsKey(S.Registry, Candidate) then
+      return Candidate;
+    end if;
+  end while;
+end function;
+
+// Ensure the first DirCount segments exist as real directories under a fresh Root handle.
+// Records only directories actually created by this session in S.CreatedDirs.
+// Returns Ok(false) if an existing entry at a segment is not a real directory.
+function EnsureDirectoriesInRoot(
+  var S: Session;
+  Segments: array of string;
+  DirCount: int64
+): result of (boolean, Fs.IoError);
+begin
+  using const Root: File.Root := try File.OpenRoot(S.StagePath);
+  var Prefix: string := '';
+  for Index: int64 := 0 to DirCount - 1 do
+    Prefix := if Index = 0 then
+      Segments[Index]
+    else
+      Prefix + '/' + Segments[Index]
+    end if;
+    if HashMap.Contains(S.KnownDirs, Prefix) then
+      continue;
+    end if;
+
+    case Dir.CreateAt(Root, Prefix) of
+      when Ok(_):
+        ArrayList.Append(var S.CreatedDirs, Prefix);
+        HashMap.Set(var S.KnownDirs, Prefix, true);
+      when Error(Fs.IoError.AlreadyExists):
+        const Info: Fs.EntryInfo := try Fs.StatAt(Root, Prefix);
+        if Info.Kind <> Fs.EntryKind.Directory then
+          return Ok(false);
+        end if;
+
+        HashMap.Set(var S.KnownDirs, Prefix, true);
+      when Error(const Cause: Fs.IoError):
+        return Error(Cause);
+    end case;
+  end for;
+
+  return Ok(true);
+end function;
+
+// Ensure directory segments exist under a fresh Root handle on S.StagePath.
+function EnsureDirectoriesAtStage(
+  var S: Session;
+  Segments: array of string;
+  DirCount: int64
+): result of (boolean, ExtractError);
+begin
+  case EnsureDirectoriesInRoot(var S, Segments, DirCount) of
+    when Ok(true):
+      return Ok(true);
+    when Ok(false):
+      return Error(ExtractError.UnsupportedEntry);
+    when Error(const Cause: Fs.IoError):
+      return Error(ExtractError.Io(Cause));
+  end case;
+end function;
+
+// Write Data to a new part file, synchronize it, and move it to TargetPath under StagePath.
+function StageWriteAndMove(
+  StagePath: string;
+  PartName: string;
+  TargetPath: string;
+  Data: array of uint8
+): result of (uint64, Fs.IoError);
+begin
+  using const Root: File.Root := try File.OpenRoot(StagePath);
+  var Written: uint64 := 0;
+  begin
+    using const Writer: File.Writer := try File.OpenWriteAt(
+      Root,
+      PartName,
+      File.WriteMode.CreateNew
+    );
+    case File.WriteAll(Writer, Data) of
+      when Ok(const Count: uint64):
+        Written := Count;
+      when Error(const Cause: Fs.IoError):
+        discard File.DeleteAt(Root, PartName);
+        return Error(Cause);
+    end case;
+
+    case File.Sync(Writer) of
+      when Ok(_):
+        null;
+      when Error(const Cause: Fs.IoError):
+        discard File.DeleteAt(Root, PartName);
+        return Error(Cause);
+    end case;
+  end;
+
+  case File.MoveAt(Root, PartName, TargetPath) of
+    when Ok(_):
+      return Ok(Written);
+    when Error(const Cause: Fs.IoError):
+      discard File.DeleteAt(Root, PartName);
+      return Error(Cause);
+  end case;
+end function;
+
+// Create a new empty part file inside StagePath and close its handle immediately.
+function CreateEmptyPartAtStage(
+  StagePath: string;
+  PartName: string
+): result of (boolean, Fs.IoError);
+begin
+  using const Root: File.Root := try File.OpenRoot(StagePath);
+  using const Writer: File.Writer := try File.OpenWriteAt(Root, PartName, File.WriteMode.CreateNew);
+  return Ok(true);
+end function;
+
+// Append Data to an existing staging part file inside StagePath.
+function AppendPartAtStage(
+  StagePath: string;
+  PartName: string;
+  Data: array of uint8
+): result of (uint64, Fs.IoError);
+begin
+  using const Root: File.Root := try File.OpenRoot(StagePath);
+  using const Writer: File.Writer := try File.OpenWriteAt(Root, PartName, File.WriteMode.Append);
+  return File.WriteAll(Writer, Data);
+end function;
+
+// Synchronize an existing part file and atomically move it to TargetPath inside StagePath.
+function SyncAndMovePartAtStage(
+  StagePath: string;
+  PartName: string;
+  TargetPath: string
+): result of (boolean, Fs.IoError);
+begin
+  using const Root: File.Root := try File.OpenRoot(StagePath);
+  begin
+    using const Writer: File.Writer := try File.OpenWriteAt(Root, PartName, File.WriteMode.Update);
+    discard try File.Sync(Writer);
+  end;
+
+  return File.MoveAt(Root, PartName, TargetPath);
+end function;
+
+// Delete a staging part file inside StagePath, treating NotFound as already removed.
+function DeletePartAtStage(StagePath: string; PartName: string): result of (boolean, Fs.IoError);
+begin
+  using const Root: File.Root := try File.OpenRoot(StagePath);
+  case File.DeleteAt(Root, PartName) of
+    when Ok(_):
+      return Ok(true);
+    when Error(Fs.IoError.NotFound):
+      return Ok(true);
+    when Error(const Cause: Fs.IoError):
+      return Error(Cause);
+  end case;
+end function;
+
+// Validate, register, and create a directory entry inside the session's staging directory.
+public function EnsureDirectory(var S: Session; RawPath: string): result of (boolean, ExtractError);
+begin
+  if S.Closed or (S.Active is Some(_)) then
+    return Error(ExtractError.UnsupportedEntry);
+  end if;
+
+  if S.EntryCount >= S.Limits.MaxEntries then
+    return Error(ExtractError.EntryLimit);
+  end if;
+
+  const Valid: ArchivePaths.ValidatedPath := try ValidateAndRegister(var S, RawPath, true);
+  discard try EnsureDirectoriesAtStage(var S, Valid.Segments, Valid.Segments.Length());
+  S.EntryCount := S.EntryCount + 1;
+  return Ok(true);
+end function;
+
+// Validate, register, stage, synchronize, and publish a regular file inside the staging root.
+public function WriteFileBytes(
+  var S: Session;
+  RawPath: string;
+  Data: array of uint8
+): result of (boolean, ExtractError);
+begin
+  if S.Closed or (S.Active is Some(_)) then
+    return Error(ExtractError.UnsupportedEntry);
+  end if;
+
+  if S.EntryCount >= S.Limits.MaxEntries then
+    return Error(ExtractError.EntryLimit);
+  end if;
+
+  const Size: uint64 := cast Data.Length() as uint64;
+  if Size > S.Limits.MaxEntryBytes then
+    return Error(ExtractError.EntrySizeLimit);
+  end if;
+
+  if Size > S.Limits.MaxTotalBytes - S.TotalBytes then
+    return Error(ExtractError.TotalSizeLimit);
+  end if;
+
+  const Valid: ArchivePaths.ValidatedPath := try ValidateAndRegister(var S, RawPath, false);
+  const PartName: string := AllocatePartName(var S);
+  const ParentCount: int64 := Valid.Segments.Length() - 1;
+  discard try EnsureDirectoriesAtStage(var S, Valid.Segments, ParentCount);
+  discard try MapIo(StageWriteAndMove(S.StagePath, PartName, Valid.Canonical, Data));
+  ArrayList.Append(var S.CreatedFiles, Valid.Canonical);
+  S.EntryCount := S.EntryCount + 1;
+  S.TotalBytes := S.TotalBytes + Size;
+  return Ok(true);
+end function;
+
+// Begin streaming a regular file entry into a new temporary part file inside the staging root.
+public function BeginFile(var S: Session; RawPath: string): result of (boolean, ExtractError);
+begin
+  if S.Closed or (S.Active is Some(_)) then
+    return Error(ExtractError.UnsupportedEntry);
+  end if;
+
+  if S.EntryCount >= S.Limits.MaxEntries then
+    return Error(ExtractError.EntryLimit);
+  end if;
+
+  const Valid: ArchivePaths.ValidatedPath := try ValidateAndRegister(var S, RawPath, false);
+  const PartName: string := AllocatePartName(var S);
+  const ParentCount: int64 := Valid.Segments.Length() - 1;
+  discard try EnsureDirectoriesAtStage(var S, Valid.Segments, ParentCount);
+  discard try MapIo(CreateEmptyPartAtStage(S.StagePath, PartName));
+  S.Active := Some(
+    ActiveFile(TargetPath := Valid.Canonical, PartName := PartName, BytesWritten := 0)
+  );
+  return Ok(true);
+end function;
+
+// Append Data to the currently active streaming file entry, enforcing size limits.
+public function WriteFileChunk(
+  var S: Session;
+  Data: array of uint8
+): result of (uint64, ExtractError);
+begin
+  if S.Closed then
+    return Error(ExtractError.UnsupportedEntry);
+  end if;
+
+  var Active: ActiveFile := ActiveFile(TargetPath := '', PartName := '', BytesWritten := 0);
+  case S.Active of
+    when Some(const Current: ActiveFile):
+      Active := Current;
+    when None:
+      return Error(ExtractError.UnsupportedEntry);
+  end case;
+
+  const Size: uint64 := cast Data.Length() as uint64;
+  if Size > S.Limits.MaxEntryBytes - Active.BytesWritten then
+    return Error(ExtractError.EntrySizeLimit);
+  end if;
+
+  if Size > S.Limits.MaxTotalBytes - S.TotalBytes then
+    return Error(ExtractError.TotalSizeLimit);
+  end if;
+
+  if Size = 0 then
+    return Ok(0);
+  end if;
+
+  const Written: uint64 := try MapIo(AppendPartAtStage(S.StagePath, Active.PartName, Data));
+  S.Active := Some(
+    Active with
+      BytesWritten := Active.BytesWritten + Written;
+    end with
+  );
+  S.TotalBytes := S.TotalBytes + Written;
+  return Ok(Written);
+end function;
+
+// Synchronize and atomically move the active streaming part file into its target path.
+public function CommitFile(var S: Session): result of (uint64, ExtractError);
+begin
+  if S.Closed then
+    return Error(ExtractError.UnsupportedEntry);
+  end if;
+
+  var Active: ActiveFile := ActiveFile(TargetPath := '', PartName := '', BytesWritten := 0);
+  case S.Active of
+    when Some(const Current: ActiveFile):
+      Active := Current;
+    when None:
+      return Error(ExtractError.UnsupportedEntry);
+  end case;
+
+  discard try MapIo(SyncAndMovePartAtStage(S.StagePath, Active.PartName, Active.TargetPath));
+  ArrayList.Append(var S.CreatedFiles, Active.TargetPath);
+  S.EntryCount := S.EntryCount + 1;
+  S.Active := None;
+  return Ok(Active.BytesWritten);
+end function;
+
+// Delete the active streaming part file without publishing it and subtract its bytes.
+public function AbortFile(var S: Session): result of (boolean, ExtractError);
+begin
+  if S.Closed then
+    return Error(ExtractError.UnsupportedEntry);
+  end if;
+
+  var Active: ActiveFile := ActiveFile(TargetPath := '', PartName := '', BytesWritten := 0);
+  case S.Active of
+    when Some(const Current: ActiveFile):
+      Active := Current;
+    when None:
+      return Ok(true);
+  end case;
+
+  var Failure: option of ExtractError := None;
+  case DeletePartAtStage(S.StagePath, Active.PartName) of
+    when Ok(_):
+      null;
+    when Error(const Cause: Fs.IoError):
+      Failure := Some(ExtractError.IncompleteCleanup(Active.PartName, Cause));
+  end case;
+
+  S.TotalBytes := S.TotalBytes - Active.BytesWritten;
+  S.Active := None;
+  case Failure of
+    when Some(const Err: ExtractError):
+      return Error(Err);
+    when None:
+      return Ok(true);
+  end case;
+end function;
+
+// Atomically publish the verified staging directory to S.Destination.
+public function Commit(var S: Session): result of (string, ExtractError);
+begin
+  if S.Closed or (S.Active is Some(_)) then
+    return Error(ExtractError.UnsupportedEntry);
+  end if;
+
+  if try MapIo(Fs.Exists(S.Destination)) then
+    return Error(ExtractError.DestinationExists);
+  end if;
+
+  case Dir.Move(S.StagePath, S.Destination) of
+    when Ok(_):
+      S.Closed := true;
+      return Ok(S.Destination);
+    when Error(Fs.IoError.AlreadyExists):
+      return Error(ExtractError.DestinationExists);
+    when Error(const Cause: Fs.IoError):
+      return Error(ExtractError.Io(Cause));
+  end case;
+end function;
+
+// Delete created entries under Root in reverse order and return the first cleanup error.
+function CleanupUnderRoot(var S: Session; Root: File.Root): option of ExtractError;
+begin
+  var FirstFailure: option of ExtractError := None;
+  case S.Active of
+    when Some(const Active: ActiveFile):
+      case File.DeleteAt(Root, Active.PartName) of
+        when Ok(_):
+          null;
+        when Error(Fs.IoError.NotFound):
+          null;
+        when Error(const Cause: Fs.IoError):
+          FirstFailure := Some(ExtractError.IncompleteCleanup(Active.PartName, Cause));
+      end case;
+
+      S.Active := None;
+    when None:
+      null;
+  end case;
+
+  var FileIdx: int64 := ArrayList.Length(S.CreatedFiles) - 1;
+  while FileIdx >= 0 do
+    const RelFile: string := ArrayList.Get(S.CreatedFiles, FileIdx);
+    case File.DeleteAt(Root, RelFile) of
+      when Ok(_):
+        null;
+      when Error(Fs.IoError.NotFound):
+        null;
+      when Error(const Cause: Fs.IoError):
+        if FirstFailure = None then
+          FirstFailure := Some(ExtractError.IncompleteCleanup(RelFile, Cause));
+        end if;
+    end case;
+
+    FileIdx := FileIdx - 1;
+  end while;
+
+  var DirIdx: int64 := ArrayList.Length(S.CreatedDirs) - 1;
+  while DirIdx >= 0 do
+    const RelDir: string := ArrayList.Get(S.CreatedDirs, DirIdx);
+    case Dir.DeleteAt(Root, RelDir) of
+      when Ok(_):
+        null;
+      when Error(Fs.IoError.NotFound):
+        null;
+      when Error(const Cause: Fs.IoError):
+        if FirstFailure = None then
+          FirstFailure := Some(ExtractError.IncompleteCleanup(RelDir, Cause));
+        end if;
+    end case;
+
+    DirIdx := DirIdx - 1;
+  end while;
+
+  return FirstFailure;
+end function;
+
+// Open S.StagePath and remove all created entries under it.
+function CleanupStageContents(var S: Session): result of (option of ExtractError, Fs.IoError);
+begin
+  using const Root: File.Root := try File.OpenRoot(S.StagePath);
+  return Ok(CleanupUnderRoot(var S, Root));
+end function;
+
+// Remove only entries created by this extraction session in reverse order, then remove the empty
+// staging directory. Reports IncompleteCleanup if any removal fails and leaves Destination absent.
+public function Rollback(var S: Session): result of (boolean, ExtractError);
+begin
+  if S.Closed then
+    return Ok(true);
+  end if;
+
+  var FirstFailure: option of ExtractError := None;
+  case CleanupStageContents(var S) of
+    when Ok(const CleanupErr: option of ExtractError):
+      FirstFailure := CleanupErr;
+    when Error(const Cause: Fs.IoError):
+      FirstFailure := Some(ExtractError.IncompleteCleanup(S.StagePath, Cause));
+  end case;
+
+  case Dir.Delete(S.StagePath) of
+    when Ok(_):
+      null;
+    when Error(Fs.IoError.NotFound):
+      null;
+    when Error(const Cause: Fs.IoError):
+      if FirstFailure = None then
+        FirstFailure := Some(ExtractError.IncompleteCleanup(S.StagePath, Cause));
+      end if;
+  end case;
+
+  S.Closed := true;
+  case FirstFailure of
+    when Some(const Err: ExtractError):
+      return Error(Err);
+    when None:
+      return Ok(true);
+  end case;
+end function;
+
+end unit;
+

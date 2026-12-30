@@ -1,0 +1,415 @@
+// [Documentation](../../../../docs/pascal/std/archive/tar.md)
+
+unit Std.Archive.Tar;
+
+uses Std.Archive.Extract as Extract;
+uses Std.Archive.Paths as Paths;
+uses Std.Archive.Tar.Format as Format;
+uses Std.Archive.Tar.Reader as TarReader;
+uses Std.Archive.Tar.Writer as TarWriter;
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.File as File;
+
+// Size of one TAR header or data block in bytes.
+public const BlockSize: int64 := Format.BlockSize;
+
+// Kind of TAR entry supported by Std.Archive.Tar.
+public type EntryKind = Format.EntryKind;
+
+// Metadata for one TAR entry after applying any preceding PAX extended header.
+public type EntryInfo = Format.EntryInfo;
+
+// Complete in-memory TAR entry returned by ReadEntriesBytes.
+public type Entry = Format.Entry;
+
+// Resource limits enforced while reading or extracting a TAR archive.
+public type Limits = Format.Limits;
+
+// Options controlling TAR reading.
+public type ReadOptions = Format.ReadOptions;
+
+// Options controlling TAR extraction into a new directory.
+public type ExtractOptions = Format.ExtractOptions;
+
+// Path validation policy re-exported from Std.Archive.Paths.
+public type PathPolicy = Paths.PathPolicy;
+
+// Path validation error re-exported from Std.Archive.Paths.
+public type PathError = Paths.PathError;
+
+// Controlled extraction error re-exported from Std.Archive.Extract.
+public type ExtractError = Extract.ExtractError;
+
+// Failure reported by TAR parsing, writing, or extraction operations.
+public type TarError = Format.TarError;
+
+// Sequential USTAR + bounded PAX TAR reader state.
+public type Reader = TarReader.Reader;
+
+// Sequential USTAR + PAX TAR archive builder.
+public type Writer = TarWriter.Writer;
+
+// Create a sequential TAR reader configured with Options for streaming from a File.Reader.
+public function OpenReader(Options: ReadOptions): result of (Reader, TarError);
+begin
+  return TarReader.OpenReader(Options);
+end function;
+
+// Create a sequential TAR reader over an in-memory byte array Data.
+public function OpenBytes(Data: array of uint8; Options: ReadOptions): result of (Reader, TarError);
+begin
+  return TarReader.OpenBytes(Data, Options);
+end function;
+
+// Advance an in-memory Reader to the next TAR entry, returning None at the validated end marker.
+public function NextEntry(var R: Reader): result of (option of EntryInfo, TarError);
+begin
+  return TarReader.NextEntry(var R);
+end function;
+
+// Read up to MaxBytes from the current entry in an in-memory Reader.
+public function ReadChunk(var R: Reader; MaxBytes: int64): result of (array of uint8, TarError);
+begin
+  return TarReader.ReadChunk(var R, MaxBytes);
+end function;
+
+// Read all remaining payload bytes of the current entry in an in-memory Reader.
+public function ReadEntryBytes(var R: Reader): result of (array of uint8, TarError);
+begin
+  return TarReader.ReadEntryBytes(var R);
+end function;
+
+// Verify that an in-memory Reader reached a valid end-of-archive marker.
+public function FinishReader(var R: Reader): result of (boolean, TarError);
+begin
+  return TarReader.Finish(var R);
+end function;
+
+// Advance a streaming Reader using Input to the next TAR entry.
+public function NextEntryFile(
+  var R: Reader;
+  Input: File.Reader
+): result of (option of EntryInfo, TarError);
+begin
+  return TarReader.NextEntryFile(var R, Input);
+end function;
+
+// Read up to MaxBytes from the current entry in a streaming Reader using Input.
+public function ReadChunkFile(
+  var R: Reader;
+  Input: File.Reader;
+  MaxBytes: int64
+): result of (array of uint8, TarError);
+begin
+  return TarReader.ReadChunkFile(var R, Input, MaxBytes);
+end function;
+
+// Read all remaining payload bytes of the current entry in a streaming Reader using Input.
+public function ReadEntryBytesFile(
+  var R: Reader;
+  Input: File.Reader
+): result of (array of uint8, TarError);
+begin
+  return TarReader.ReadEntryBytesFile(var R, Input);
+end function;
+
+// Verify that a streaming Reader using Input reached a valid end-of-archive marker.
+public function FinishReaderFile(var R: Reader; Input: File.Reader): result of (boolean, TarError);
+begin
+  return TarReader.FinishFile(var R, Input);
+end function;
+
+// Parse every entry in an in-memory TAR archive into an array of Entry values.
+public function ReadEntriesBytes(
+  Data: array of uint8;
+  Options: ReadOptions
+): result of (array of Entry, TarError);
+begin
+  return TarReader.ReadEntriesBytes(Data, Options);
+end function;
+
+// Create a fresh TAR writer ready to accept directory and file entries.
+public function StartWriter(): Writer;
+begin
+  return TarWriter.StartWriter();
+end function;
+
+// Add a directory entry with Unix permission bits Mode to W.
+public function AddDirectory(
+  var W: Writer;
+  Name: string;
+  Mode: uint32
+): result of (boolean, TarError);
+begin
+  return TarWriter.AddDirectory(var W, Name, Mode);
+end function;
+
+// Add a regular file entry with payload Data and Unix permission bits Mode to W.
+public function AddFile(
+  var W: Writer;
+  Name: string;
+  Data: array of uint8;
+  Mode: uint32
+): result of (boolean, TarError);
+begin
+  return TarWriter.AddFile(var W, Name, Data, Mode);
+end function;
+
+// Finalize W by appending two 512-byte zero blocks and returning the encoded TAR bytes.
+public function FinishWriter(var W: Writer): result of (array of uint8, TarError);
+begin
+  return TarWriter.Finish(var W);
+end function;
+
+// Convert an Extract.ExtractError result into a TarError result.
+function MapExtract of T(Outcome: result of (T, Extract.ExtractError)): result of (T, TarError);
+begin
+  case Outcome of
+    when Ok(const Value: T):
+      return Ok(Value);
+    when Error(const Cause: Extract.ExtractError):
+      return Error(TarError.ExtractFailed(Cause));
+  end case;
+end function;
+
+// Roll back Session and return Error(Cause).
+function RollbackAndFail of T(
+  var Session: Extract.Session;
+  Cause: TarError
+): result of (T, TarError);
+begin
+  discard Extract.Rollback(var Session);
+  return Error(Cause);
+end function;
+
+// Build Extract.ExtractLimits matching a TAR Limits budget.
+function ToExtractLimits(Budget: Limits): Extract.ExtractLimits;
+begin
+  return Extract.ExtractLimits(
+    MaxEntries := Budget.MaxEntries,
+    MaxEntryBytes := Budget.MaxEntryBytes,
+    MaxTotalBytes := Budget.MaxTotalBytes,
+    Paths := Paths.PathLimits(
+      MaxPathBytes := Budget.MaxNameBytes,
+      MaxPathDepth := Budget.MaxPathDepth,
+      MaxSegmentBytes := 255
+    )
+  );
+end function;
+
+// Extract an in-memory TAR archive into a new Destination directory.
+// Returns the number of extracted entries or rolls back Destination completely on error.
+public function ExtractBytesToDirectory(
+  Data: array of uint8;
+  Destination: string;
+  Options: ExtractOptions
+): result of (uint64, TarError);
+begin
+  var R: Reader := try OpenBytes(Data, ReadOptions(Budget := Options.Budget));
+  var Session: Extract.Session := try MapExtract(
+    Extract.CreateStageWithPolicy(Destination, ToExtractLimits(Options.Budget), Options.Policy)
+  );
+  var Count: uint64 := 0;
+
+  while true do
+    var NextOpt: option of EntryInfo := None;
+    case NextEntry(var R) of
+      when Ok(const Opt: option of EntryInfo):
+        NextOpt := Opt;
+      when Error(const Cause: TarError):
+        return RollbackAndFail(var Session, Cause);
+    end case;
+
+    var Info: EntryInfo := EntryInfo();
+    case NextOpt of
+      when Some(const Current: EntryInfo):
+        Info := Current;
+      when None:
+        break;
+    end case;
+
+    if Info.Kind = EntryKind.Directory then
+      case MapExtract(Extract.EnsureDirectory(var Session, Info.Name)) of
+        when Ok(_):
+          null;
+        when Error(const Cause: TarError):
+          return RollbackAndFail(var Session, Cause);
+      end case;
+    else
+      case MapExtract(Extract.BeginFile(var Session, Info.Name)) of
+        when Ok(_):
+          null;
+        when Error(const Cause: TarError):
+          return RollbackAndFail(var Session, Cause);
+      end case;
+
+      while true do
+        var Chunk: array of uint8 := [];
+        case ReadChunk(var R, 65536) of
+          when Ok(const Bytes: array of uint8):
+            Chunk := Bytes;
+          when Error(const Cause: TarError):
+            return RollbackAndFail(var Session, Cause);
+        end case;
+
+        if Chunk.Length() = 0 then
+          break;
+        end if;
+
+        case MapExtract(Extract.WriteFileChunk(var Session, Chunk)) of
+          when Ok(_):
+            null;
+          when Error(const Cause: TarError):
+            return RollbackAndFail(var Session, Cause);
+        end case;
+      end while;
+
+      case MapExtract(Extract.CommitFile(var Session)) of
+        when Ok(_):
+          null;
+        when Error(const Cause: TarError):
+          return RollbackAndFail(var Session, Cause);
+      end case;
+    end if;
+
+    Count := Count + 1;
+  end while;
+
+  case FinishReader(var R) of
+    when Ok(_):
+      null;
+    when Error(const Cause: TarError):
+      return RollbackAndFail(var Session, Cause);
+  end case;
+
+  case MapExtract(Extract.Commit(var Session)) of
+    when Ok(_):
+      return Ok(Count);
+    when Error(const Cause: TarError):
+      return RollbackAndFail(var Session, Cause);
+  end case;
+end function;
+
+// Extract all entries from an open File.Reader into a new Destination directory.
+function ExtractFileStream(
+  var R: Reader;
+  Input: File.Reader;
+  Destination: string;
+  Options: ExtractOptions
+): result of (uint64, TarError);
+begin
+  var Session: Extract.Session := try MapExtract(
+    Extract.CreateStageWithPolicy(Destination, ToExtractLimits(Options.Budget), Options.Policy)
+  );
+  var Count: uint64 := 0;
+
+  while true do
+    var NextOpt: option of EntryInfo := None;
+    case NextEntryFile(var R, Input) of
+      when Ok(const Opt: option of EntryInfo):
+        NextOpt := Opt;
+      when Error(const Cause: TarError):
+        return RollbackAndFail(var Session, Cause);
+    end case;
+
+    var Info: EntryInfo := EntryInfo();
+    case NextOpt of
+      when Some(const Current: EntryInfo):
+        Info := Current;
+      when None:
+        break;
+    end case;
+
+    if Info.Kind = EntryKind.Directory then
+      case MapExtract(Extract.EnsureDirectory(var Session, Info.Name)) of
+        when Ok(_):
+          null;
+        when Error(const Cause: TarError):
+          return RollbackAndFail(var Session, Cause);
+      end case;
+    else
+      case MapExtract(Extract.BeginFile(var Session, Info.Name)) of
+        when Ok(_):
+          null;
+        when Error(const Cause: TarError):
+          return RollbackAndFail(var Session, Cause);
+      end case;
+
+      while true do
+        var Chunk: array of uint8 := [];
+        case ReadChunkFile(var R, Input, 65536) of
+          when Ok(const Bytes: array of uint8):
+            Chunk := Bytes;
+          when Error(const Cause: TarError):
+            return RollbackAndFail(var Session, Cause);
+        end case;
+
+        if Chunk.Length() = 0 then
+          break;
+        end if;
+
+        case MapExtract(Extract.WriteFileChunk(var Session, Chunk)) of
+          when Ok(_):
+            null;
+          when Error(const Cause: TarError):
+            return RollbackAndFail(var Session, Cause);
+        end case;
+      end while;
+
+      case MapExtract(Extract.CommitFile(var Session)) of
+        when Ok(_):
+          null;
+        when Error(const Cause: TarError):
+          return RollbackAndFail(var Session, Cause);
+      end case;
+    end if;
+
+    Count := Count + 1;
+  end while;
+
+  case FinishReaderFile(var R, Input) of
+    when Ok(_):
+      null;
+    when Error(const Cause: TarError):
+      return RollbackAndFail(var Session, Cause);
+  end case;
+
+  case MapExtract(Extract.Commit(var Session)) of
+    when Ok(_):
+      return Ok(Count);
+    when Error(const Cause: TarError):
+      return RollbackAndFail(var Session, Cause);
+  end case;
+end function;
+
+// Open Path with scoped ownership and extract its TAR stream into Destination.
+function OpenAndExtract(
+  var R: Reader;
+  Path: string;
+  Destination: string;
+  Options: ExtractOptions
+): result of (result of (uint64, TarError), Fs.IoError);
+begin
+  using const Input: File.Reader := try File.OpenRead(Path);
+  return Ok(ExtractFileStream(var R, Input, Destination, Options));
+end function;
+
+// Extract a TAR archive file at Path into a new Destination directory.
+// Returns the number of extracted entries or rolls back Destination completely on error.
+public function ExtractFileToDirectory(
+  Path: string;
+  Destination: string;
+  Options: ExtractOptions
+): result of (uint64, TarError);
+begin
+  var R: Reader := try OpenReader(ReadOptions(Budget := Options.Budget));
+  case OpenAndExtract(var R, Path, Destination, Options) of
+    when Ok(const Inner: result of (uint64, TarError)):
+      return Inner;
+    when Error(const Cause: Fs.IoError):
+      return Error(TarError.Io(Cause));
+  end case;
+end function;
+
+end unit;
+

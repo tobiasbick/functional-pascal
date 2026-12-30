@@ -37,6 +37,8 @@ The public catalogue is the `exports` list in
 | Canonical unit | Responsibility |
 | --- | --- |
 | `Std.Ai.OpenAi` | List models, request text and tool calls, stream assistant turns, check structured answers and embed text |
+| [`Std.Archive.Tar`](../pascal/std/archive/tar.md) | Read, write, and safely extract USTAR and bounded PAX TAR archives |
+| [`Std.Archive.Zip`](../pascal/std/archive/zip.md) | Inspect, read, write, and safely extract single-volume ZIP32 archives |
 | [`Std.Astronomy`](../pascal/std/astronomy.md) | Two-part Julian Dates, time scales (`UTC`/`TAI`/`TT`/`UT1`), celestial frames, spherical directions, and two-body orbit propagation |
 | [`Std.Astronomy.Ephemeris`](../pascal/std/astronomy/data.md), [`Std.Astronomy.Orientation`](../pascal/std/astronomy/data.md), [`Std.Astronomy.Tables`](../pascal/std/astronomy/data.md) | Offline ephemerides, Earth orientation, and reference tables |
 | [`Std.Audio`](../pascal/std/audio.md) | Mix PCM, decode WAV, MP3 and FLAC files and control native or simulated output |
@@ -64,7 +66,10 @@ The public catalogue is the `exports` list in
 | `Std.Collections.Tree` | Build and traverse binary tree nodes |
 | `Std.Collections.TreeMap` | Update key-value pairs in key order |
 | `Std.Collections.TreeSet` | Store distinct values in ascending order |
+| [`Std.Compress.Deflate`](../pascal/std/compress/deflate.md) | Compress and decompress raw RFC 1951 DEFLATE streams in one call or in chunks |
 | `Std.Compress.Gzip` | Compress and decompress gzip data in one call or in chunks |
+| [`Std.Compress.Zlib`](../pascal/std/compress/zlib.md) | Compress and decompress RFC 1950 zlib streams with Adler-32 verification |
+| [`Std.Compress.Zstd`](../pascal/std/compress/zstd.md) | Compress and decompress RFC 8878 Zstandard frames in one call or in chunks |
 | `Std.Console` | Write printable values and work with terminal sessions, cells, and input |
 | `Std.Crypto.Hash` | Compute cryptographic digests of bytes and files |
 | `Std.Crypto.Hmac` | Authenticate messages with HMAC-SHA-256 |
@@ -233,6 +238,9 @@ Only that project can import units that are missing from its `exports` list.
 | Internal unit | Owner |
 | --- | --- |
 | `Std.Ai.OpenAi.Answers`, `Std.Ai.OpenAi.Choices`, `Std.Ai.OpenAi.Model`, `Std.Ai.OpenAi.Requests`, `Std.Ai.OpenAi.Responses`, `Std.Ai.OpenAi.Stream`, `Std.Ai.OpenAi.Transport` | `Std.Ai.OpenAi` |
+| `Std.Archive.Extract`, `Std.Archive.Paths` | `Std.Archive.Tar` and `Std.Archive.Zip` |
+| `Std.Archive.Tar.Format`, `Std.Archive.Tar.Reader`, `Std.Archive.Tar.Writer` | `Std.Archive.Tar` |
+| `Std.Archive.Zip.Format`, `Std.Archive.Zip.Reader`, `Std.Archive.Zip.Writer` | `Std.Archive.Zip` |
 | `Std.Astronomy.Model`, `Std.Astronomy.TimeScales`, `Std.Astronomy.Frames`, `Std.Astronomy.Orbit` | `Std.Astronomy` |
 | `Std.Audio.Device.*`, `Std.Audio.Model`, `Std.Audio.Pcm`, `Std.Audio.Mixer.*`, `Std.Audio.Session.*`, `Std.Audio.Sources`, `Std.Audio.Wav.*` | `Std.Audio` |
 | `Std.Bytes.Binary.Codec` | `Std.Bytes.Binary` |
@@ -246,10 +254,11 @@ Only that project can import units that are missing from its `exports` list.
 | `Std.Chemistry.Model` | `Std.Chemistry.*` |
 | `Std.Collections.LinkedHashMap.Hashing`, `Std.Collections.LinkedHashMap.Order` | `Std.Collections.LinkedHashMap` |
 | `Std.Collections.TreeMap.Order` | `Std.Collections.TreeMap` |
-| `Std.Compress.Gzip.Deflate` | `Std.Compress.Gzip` |
-| `Std.Compress.Crc32`, `Std.Compress.Deflate.*` | `Std.Compress.Gzip` and `Std.Graphics.Png` |
+| `Std.Compress.Crc32`, `Std.Compress.Deflate.*` | `Std.Compress.Deflate`, `Std.Compress.Gzip`, `Std.Archive.Zip`, and `Std.Graphics.Png` |
+| `Std.Compress.Deflate.Encode` | `Std.Compress.Deflate` |
+| `Std.Compress.Zstd.Decode`, `Std.Compress.Zstd.Encode`, `Std.Compress.Zstd.Fse`, `Std.Compress.Zstd.Huffman`, `Std.Compress.Zstd.Xxh64` | `Std.Compress.Zstd` |
 | `Std.Graphics.Jpeg.*` | `Std.Graphics.Jpeg` |
-| `Std.Compress.Zlib`, `Std.Graphics.Png.*` | `Std.Graphics.Png` |
+| `Std.Graphics.Png.*` | `Std.Graphics.Png` |
 | `Std.Graphics.TrueType.*` | `Std.Graphics.TrueType` |
 | `Std.Game.Loop.Input`, `Std.Game.Loop.Timing` | `Std.Game` |
 | `Std.Game.Loop.Desktop.Platform`, `Std.Game.Loop.Desktop.Presentation`, `Std.Game.Loop.Desktop.Sound` | `Std.Game.Desktop` |
@@ -423,7 +432,6 @@ available APIs. Deliver only the units that a concrete interface needs.
 | Concurrency | `Std.Execution` and a justified child | Mailboxes and other task tools |
 | Cryptography | `Std.Crypto` and a justified child | Cryptographic capabilities with a distinct interface |
 | Databases | `Std.Db` and one child per database | Connections and statements for that database |
-| Archives | `Std.Archive.Zip`, `Std.Archive.Tar` | Named archive entries |
 
 An optional child must have one home. It must not repeat its parent's
 operations.

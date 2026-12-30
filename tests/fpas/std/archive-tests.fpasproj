@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "name": "std-archive-tests",
+  "kind": "tests",
+  "outputDir": "../../../build/std-archive-tests",
+  "root": "../../..",
+  "namespaces": ["Tests.Fpas.Std.Archive"]
+}

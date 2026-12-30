@@ -1,0 +1,587 @@
+// [Documentation](../../../docs/pascal/std/archive/extract.md)
+
+unit Tests.Native.Io.ArchiveExtract;
+
+uses Std.Archive.Tar as Tar;
+uses Std.Archive.Zip as Zip;
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.Directory as Dir;
+uses Std.Io.Fs.File as File;
+uses Std.Io.Fs.Link as Link;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Text.Strings as Strings;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+const SentinelContent: string := 'outside-sentinel-untouched-v1';
+
+// Copy Bytes[Start..Start+Length-1] into a new array.
+function SliceBytes(Bytes: array of uint8; Start: int64; Length: int64): array of uint8;
+begin
+  if Length = 0 then
+    return [];
+  end if;
+
+  return Bytes[Start..Start + Length - 1];
+end function;
+
+// Find the first index >= Start where Pattern occurs in Data, or -1 if absent.
+function FindBytes(Data: array of uint8; Pattern: array of uint8; Start: int64): int64;
+begin
+  if (Pattern.Length() = 0) or (Start < 0) then
+    return -1;
+  end if;
+
+  const Last: int64 := Data.Length() - Pattern.Length();
+  for Offset: int64 := Start to Last do
+    var Matched: boolean := true;
+    for Index: int64 := 0 to Pattern.Length() - 1 do
+      if Data[Offset + Index] <> Pattern[Index] then
+        Matched := false;
+        break;
+      end if;
+    end for;
+
+    if Matched then
+      return Offset;
+    end if;
+  end for;
+
+  return -1;
+end function;
+
+// Read a little-endian uint16 from Data at Offset.
+function ReadU16LE(Data: array of uint8; Offset: int64): uint16;
+begin
+  return (cast Data[Offset] as uint16) or ((cast Data[Offset + 1] as uint16) shl 8);
+end function;
+
+// Write a little-endian uint32 into Data at Offset.
+procedure WriteU32LE(var Data: array of uint8; Offset: int64; Value: uint32);
+begin
+  Data[Offset] := cast (Value and $FF) as uint8;
+  Data[Offset + 1] := cast ((Value shr 8) and $FF) as uint8;
+  Data[Offset + 2] := cast ((Value shr 16) and $FF) as uint8;
+  Data[Offset + 3] := cast ((Value shr 24) and $FF) as uint8;
+end procedure;
+
+// Open ArchivePath as a scoped File.Reader and extract it via Zip.ExtractFileToDirectory.
+function ExtractZipFile(ArchivePath: string; Destination: string): result of (uint64, Zip.ZipError);
+begin
+  using const Input: File.Reader := File.OpenRead(ArchivePath).Unwrap();
+  const Channel: File.FileChannel := File.Share(Input).Unwrap();
+  const FileSize: uint64 := File.Size(Input).Unwrap();
+  return Zip.ExtractFileToDirectory(Channel, FileSize, Destination, Zip.ExtractOptions());
+end function;
+
+// Verify that Parent contains no leftover `.fpas-extract-*` staging directory.
+procedure AssertNoStagingDir(Parent: string);
+begin
+  const Names: array of string := Dir.List(Parent).Unwrap();
+  for Name: string in Names do
+    Assert.IsFalse(Strings.StartsWith(Name, '.fpas-extract-'));
+  end for;
+end procedure;
+
+// Verify that Destination is absent, no staging directory remains, and the sentinel is unchanged.
+procedure AssertRollbackClean(
+  Parent: string;
+  Destination: string;
+  SentinelPath: string;
+  SentinelBytes: array of uint8
+);
+begin
+  Assert.IsFalse(Fs.Exists(Destination).Unwrap());
+  AssertNoStagingDir(Parent);
+  Assert.Equal(SentinelBytes, Fs.ReadBytes(SentinelPath).Unwrap());
+end procedure;
+
+// Create a sibling outside directory containing the sentinel file and return its path.
+function SetupSentinel(WorkDir: string): string;
+begin
+  const OutsideDir: string := Harness.Join(WorkDir, 'outside');
+  discard Dir.Create(OutsideDir).Unwrap();
+  const SentinelPath: string := Harness.Join(OutsideDir, 'sentinel.txt');
+  discard File.WriteBytes(SentinelPath, SentinelContent.ToUtf8Bytes()).Unwrap();
+  return SentinelPath;
+end function;
+
+// Build a valid ZIP archive byte array with a stored file and second stored file, then patch the
+// central directory external attributes for EntryName to simulate a Unix entry mode.
+procedure PatchZipCentralExternalAttrs(
+  var Archive: array of uint8;
+  EntryName: string;
+  ExternalAttrs: uint32
+);
+begin
+  const Sig: array of uint8 := [$50, $4B, $01, $02];
+  const TargetName: array of uint8 := EntryName.ToUtf8Bytes();
+  var Pos: int64 := 0;
+  while Pos <= Archive.Length() - 46 do
+    const Found: int64 := FindBytes(Archive, Sig, Pos);
+    if Found < 0 then
+      break;
+    end if;
+
+    const NameLen: int64 := cast ReadU16LE(Archive, Found + 28) as int64;
+    if (NameLen = TargetName.Length()) and (Found + 46 + NameLen <= Archive.Length()) then
+      var Same: boolean := true;
+      for Index: int64 := 0 to NameLen - 1 do
+        if Archive[Found + 46 + Index] <> TargetName[Index] then
+          Same := false;
+          break;
+        end if;
+      end for;
+
+      if Same then
+        WriteU32LE(var Archive, Found + 38, ExternalAttrs);
+        return;
+      end if;
+    end if;
+
+    Pos := Found + 4;
+  end while;
+
+  Assert.Fail('Central directory entry not found for patching: ' + EntryName);
+end procedure;
+
+// Write an ASCII octal field followed by NUL inside a 512-byte TAR header block.
+procedure WriteOctal(var Block: array of uint8; Offset: int64; Width: int64; Value: uint64);
+begin
+  var Remaining: uint64 := Value;
+  var Index: int64 := Width - 2;
+  Block[Offset + Width - 1] := 0;
+  while Index >= 0 do
+    Block[Offset + Index] := 48 + cast (Remaining mod 8) as uint8;
+    Remaining := Remaining div 8;
+    Index := Index - 1;
+  end while;
+end procedure;
+
+// Build a 512-byte POSIX USTAR header block, optionally corrupting its checksum.
+function BuildUstarHeader(
+  Name: string;
+  TypeFlag: uint8;
+  Size: uint64;
+  Mode: uint32;
+  CorruptChecksum: boolean
+): array of uint8;
+begin
+  var Block: array of uint8 := array.CreateFilled(Tar.BlockSize, cast 0 as uint8);
+  const NameBytes: array of uint8 := Name.ToUtf8Bytes();
+  for Index: int64 := 0 to NameBytes.Length() - 1 do
+    Block[Index] := NameBytes[Index];
+  end for;
+
+  WriteOctal(var Block, 100, 8, cast Mode as uint64);
+  WriteOctal(var Block, 108, 8, 0);
+  WriteOctal(var Block, 116, 8, 0);
+  WriteOctal(var Block, 124, 12, Size);
+  WriteOctal(var Block, 136, 12, 0);
+  for Index: int64 := 148 to 155 do
+    Block[Index] := 32;
+  end for;
+
+  Block[156] := TypeFlag;
+  const Magic: array of uint8 := 'ustar'.ToUtf8Bytes();
+  for Index: int64 := 0 to Magic.Length() - 1 do
+    Block[257 + Index] := Magic[Index];
+  end for;
+
+  Block[262] := 0;
+  Block[263] := 48;
+  Block[264] := 48;
+
+  var Sum: uint64 := 0;
+  for Index: int64 := 0 to Tar.BlockSize - 1 do
+    Sum := Sum + cast Block[Index] as uint64;
+  end for;
+
+  if CorruptChecksum then
+    Sum := Sum + 17;
+  end if;
+
+  WriteOctal(var Block, 148, 7, Sum);
+  Block[155] := 32;
+  return Block;
+end function;
+
+// Build a TAR prefix containing one valid regular file without end-of-archive zero blocks.
+function BuildTarWithFirstFile(Name: string; Payload: array of uint8): array of uint8;
+begin
+  var W: Tar.Writer := Tar.StartWriter();
+  Assert.IsTrue(Tar.AddFile(var W, Name, Payload, 420).Unwrap());
+  const Complete: array of uint8 := Tar.FinishWriter(var W).Unwrap();
+  return SliceBytes(Complete, 0, Complete.Length() - Tar.BlockSize * 2);
+end function;
+
+// Return two 512-byte zero blocks marking the end of a TAR archive.
+function TarEndBlocks(): array of uint8;
+begin
+  return array.CreateFilled(Tar.BlockSize * 2, cast 0 as uint8);
+end function;
+
+@Test.Fact
+procedure ZipExtractFileToDirectoryPreservesBytesAndSentinel();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const SentinelBytes: array of uint8 := SentinelContent.ToUtf8Bytes();
+  const SentinelPath: string := SetupSentinel(Work.Directory);
+  const ExtractParent: string := Harness.Join(Work.Directory, 'stage-parent');
+  discard Dir.Create(ExtractParent).Unwrap();
+  const Destination: string := Harness.Join(ExtractParent, 'zip-out');
+
+  const StoredPayload: array of uint8 := 'stored-bytes-0123456789'.ToUtf8Bytes();
+  const DeflatedPayload: array of uint8 := ('deflated-line-alpha-beta-gamma-delta-' +
+    'deflated-line-alpha-beta-gamma-delta-' +
+    'deflated-line-alpha-beta-gamma-delta').ToUtf8Bytes();
+
+  var W: Zip.Writer := Zip.StartWriter();
+  Assert.IsTrue(Zip.AddDirectory(var W, 'sub').Unwrap());
+  Assert.IsTrue(Zip.AddFile(var W, 'sub/stored.txt', StoredPayload, Zip.Method.Stored).Unwrap());
+  Assert.IsTrue(Zip.AddFile(var W, 'hello.txt', DeflatedPayload, Zip.Method.Deflated).Unwrap());
+  const Archive: array of uint8 := Zip.Finish(var W).Unwrap();
+
+  const ZipPath: string := Harness.Join(Work.Directory, 'valid.zip');
+  discard File.WriteBytes(ZipPath, Archive).Unwrap();
+
+  const Count: uint64 := ExtractZipFile(ZipPath, Destination).Unwrap();
+  Assert.Equal(cast 3 as uint64, Count);
+  Assert.Equal(Fs.EntryKind.Directory, Fs.Stat(Harness.Join(Destination, 'sub')).Unwrap().Kind);
+  Assert.Equal(StoredPayload, Fs.ReadBytes(Harness.Join(Destination, 'sub/stored.txt')).Unwrap());
+  Assert.Equal(DeflatedPayload, Fs.ReadBytes(Harness.Join(Destination, 'hello.txt')).Unwrap());
+  AssertNoStagingDir(ExtractParent);
+  Assert.Equal(SentinelBytes, Fs.ReadBytes(SentinelPath).Unwrap());
+end procedure;
+
+@Test.Fact
+procedure TarExtractFileToDirectoryPreservesBytesAndSentinel();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const SentinelBytes: array of uint8 := SentinelContent.ToUtf8Bytes();
+  const SentinelPath: string := SetupSentinel(Work.Directory);
+  const ExtractParent: string := Harness.Join(Work.Directory, 'stage-parent');
+  discard Dir.Create(ExtractParent).Unwrap();
+  const Destination: string := Harness.Join(ExtractParent, 'tar-out');
+
+  const FirstPayload: array of uint8 := 'tar-note-content-line-1'.ToUtf8Bytes();
+  const SecondPayload: array of uint8 := 'tar-readme-content-line-2'.ToUtf8Bytes();
+
+  var W: Tar.Writer := Tar.StartWriter();
+  Assert.IsTrue(Tar.AddDirectory(var W, 'sub', 493).Unwrap());
+  Assert.IsTrue(Tar.AddFile(var W, 'sub/note.txt', FirstPayload, 420).Unwrap());
+  Assert.IsTrue(Tar.AddFile(var W, 'README.txt', SecondPayload, 420).Unwrap());
+  const Archive: array of uint8 := Tar.FinishWriter(var W).Unwrap();
+
+  const TarPath: string := Harness.Join(Work.Directory, 'valid.tar');
+  discard File.WriteBytes(TarPath, Archive).Unwrap();
+
+  const Count: uint64 := Tar.ExtractFileToDirectory(
+    TarPath,
+    Destination,
+    Tar.ExtractOptions()
+  ).Unwrap();
+  Assert.Equal(cast 3 as uint64, Count);
+  Assert.Equal(Fs.EntryKind.Directory, Fs.Stat(Harness.Join(Destination, 'sub')).Unwrap().Kind);
+  Assert.Equal(FirstPayload, Fs.ReadBytes(Harness.Join(Destination, 'sub/note.txt')).Unwrap());
+  Assert.Equal(SecondPayload, Fs.ReadBytes(Harness.Join(Destination, 'README.txt')).Unwrap());
+  AssertNoStagingDir(ExtractParent);
+  Assert.Equal(SentinelBytes, Fs.ReadBytes(SentinelPath).Unwrap());
+end procedure;
+
+@Test.Fact
+procedure ZipRejectsSymlinkEntryAndLeavesDestinationUnpublished();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const SentinelBytes: array of uint8 := SentinelContent.ToUtf8Bytes();
+  const SentinelPath: string := SetupSentinel(Work.Directory);
+  const ExtractParent: string := Harness.Join(Work.Directory, 'stage-parent');
+  discard Dir.Create(ExtractParent).Unwrap();
+  const Destination: string := Harness.Join(ExtractParent, 'zip-symlink-out');
+
+  var W: Zip.Writer := Zip.StartWriter();
+  Assert.IsTrue(Zip.AddFile(var W, 'ok.txt', 'ok'.ToUtf8Bytes(), Zip.Method.Stored).Unwrap());
+  Assert.IsTrue(
+    Zip.AddFile(
+      var W,
+      'link.txt',
+      '../outside/sentinel.txt'.ToUtf8Bytes(),
+      Zip.Method.Stored
+    ).Unwrap()
+  );
+  var Archive: array of uint8 := Zip.Finish(var W).Unwrap();
+  PatchZipCentralExternalAttrs(var Archive, 'link.txt', $A1FF0000);
+
+  const ZipPath: string := Harness.Join(Work.Directory, 'symlink.zip');
+  discard File.WriteBytes(ZipPath, Archive).Unwrap();
+
+  case ExtractZipFile(ZipPath, Destination) of
+    when Ok(_):
+      Assert.Fail('Expected ZIP symlink entry to be rejected');
+    when Error(Zip.ZipError.UnsupportedEntry):
+      null;
+    when Error(_):
+      Assert.Fail('Expected ZipError.UnsupportedEntry for symlink entry');
+  end case;
+
+  AssertRollbackClean(ExtractParent, Destination, SentinelPath, SentinelBytes);
+end procedure;
+
+@Test.Fact
+procedure TarRejectsSymlinkEntryAndRollsBackFirstFile();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const SentinelBytes: array of uint8 := SentinelContent.ToUtf8Bytes();
+  const SentinelPath: string := SetupSentinel(Work.Directory);
+  const ExtractParent: string := Harness.Join(Work.Directory, 'stage-parent');
+  discard Dir.Create(ExtractParent).Unwrap();
+  const Destination: string := Harness.Join(ExtractParent, 'tar-symlink-out');
+
+  const Prefix: array of uint8 := BuildTarWithFirstFile('first.txt', 'staged'.ToUtf8Bytes());
+  const SymlinkHeader: array of uint8 := BuildUstarHeader('link.txt', 50, 0, 511, false);
+  const Archive: array of uint8 := Prefix + SymlinkHeader + TarEndBlocks();
+
+  const TarPath: string := Harness.Join(Work.Directory, 'symlink.tar');
+  discard File.WriteBytes(TarPath, Archive).Unwrap();
+
+  case Tar.ExtractFileToDirectory(TarPath, Destination, Tar.ExtractOptions()) of
+    when Ok(_):
+      Assert.Fail('Expected TAR symlink entry to be rejected');
+    when Error(Tar.TarError.UnsupportedEntryType(const Flag: uint8)):
+      Assert.Equal(cast 50 as uint8, Flag);
+    when Error(_):
+      Assert.Fail('Expected TarError.UnsupportedEntryType(50) for symlink entry');
+  end case;
+
+  AssertRollbackClean(ExtractParent, Destination, SentinelPath, SentinelBytes);
+end procedure;
+
+@Test.Fact
+procedure ZipMidArchiveCorruptCrcRollsBackAndCleansStage();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const SentinelBytes: array of uint8 := SentinelContent.ToUtf8Bytes();
+  const SentinelPath: string := SetupSentinel(Work.Directory);
+  const ExtractParent: string := Harness.Join(Work.Directory, 'stage-parent');
+  discard Dir.Create(ExtractParent).Unwrap();
+  const Destination: string := Harness.Join(ExtractParent, 'zip-crc-out');
+
+  const BadMarker: array of uint8 := 'UNIQUE_BAD_PAYLOAD_MARKER'.ToUtf8Bytes();
+  var W: Zip.Writer := Zip.StartWriter();
+  Assert.IsTrue(
+    Zip.AddFile(var W, 'good.txt', 'valid-first-file'.ToUtf8Bytes(), Zip.Method.Stored).Unwrap()
+  );
+  Assert.IsTrue(Zip.AddFile(var W, 'bad.txt', BadMarker, Zip.Method.Stored).Unwrap());
+  var Archive: array of uint8 := Zip.Finish(var W).Unwrap();
+
+  const PayloadOffset: int64 := FindBytes(Archive, BadMarker, 0);
+  Assert.IsTrue(PayloadOffset >= 0);
+  Archive[PayloadOffset] := Archive[PayloadOffset] xor $FF;
+
+  const ZipPath: string := Harness.Join(Work.Directory, 'corrupt-crc.zip');
+  discard File.WriteBytes(ZipPath, Archive).Unwrap();
+
+  case ExtractZipFile(ZipPath, Destination) of
+    when Ok(_):
+      Assert.Fail('Expected corrupt ZIP CRC to fail extraction');
+    when Error(Zip.ZipError.InvalidChecksum):
+      null;
+    when Error(_):
+      Assert.Fail('Expected ZipError.InvalidChecksum');
+  end case;
+
+  AssertRollbackClean(ExtractParent, Destination, SentinelPath, SentinelBytes);
+end procedure;
+
+@Test.Fact
+procedure ZipTraversalEntryRejectsAndLeavesNoStage();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const SentinelBytes: array of uint8 := SentinelContent.ToUtf8Bytes();
+  const SentinelPath: string := SetupSentinel(Work.Directory);
+  const ExtractParent: string := Harness.Join(Work.Directory, 'stage-parent');
+  discard Dir.Create(ExtractParent).Unwrap();
+  const Destination: string := Harness.Join(ExtractParent, 'zip-traversal-out');
+
+  var W: Zip.Writer := Zip.StartWriter();
+  Assert.IsTrue(Zip.AddFile(var W, 'good.txt', 'ok'.ToUtf8Bytes(), Zip.Method.Stored).Unwrap());
+  Assert.IsTrue(
+    Zip.AddFile(var W, '../escape.txt', 'escaped'.ToUtf8Bytes(), Zip.Method.Stored).Unwrap()
+  );
+  const Archive: array of uint8 := Zip.Finish(var W).Unwrap();
+
+  const ZipPath: string := Harness.Join(Work.Directory, 'traversal.zip');
+  discard File.WriteBytes(ZipPath, Archive).Unwrap();
+
+  case ExtractZipFile(ZipPath, Destination) of
+    when Ok(_):
+      Assert.Fail('Expected ZIP traversal entry to be rejected');
+    when Error(Zip.ZipError.ExtractFailed(_)):
+      null;
+    when Error(_):
+      Assert.Fail('Expected ZipError.ExtractFailed for traversal entry');
+  end case;
+
+  AssertRollbackClean(ExtractParent, Destination, SentinelPath, SentinelBytes);
+end procedure;
+
+@Test.Fact
+procedure TarMidArchiveBadChecksumRollsBackAndCleansStage();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const SentinelBytes: array of uint8 := SentinelContent.ToUtf8Bytes();
+  const SentinelPath: string := SetupSentinel(Work.Directory);
+  const ExtractParent: string := Harness.Join(Work.Directory, 'stage-parent');
+  discard Dir.Create(ExtractParent).Unwrap();
+  const Destination: string := Harness.Join(ExtractParent, 'tar-bad-sum-out');
+
+  const Prefix: array of uint8 := BuildTarWithFirstFile('first.txt', 'staged'.ToUtf8Bytes());
+  const BadHeader: array of uint8 := BuildUstarHeader('second.txt', 48, 0, 420, true);
+  const Archive: array of uint8 := Prefix + BadHeader + TarEndBlocks();
+
+  const TarPath: string := Harness.Join(Work.Directory, 'bad-checksum.tar');
+  discard File.WriteBytes(TarPath, Archive).Unwrap();
+
+  case Tar.ExtractFileToDirectory(TarPath, Destination, Tar.ExtractOptions()) of
+    when Ok(_):
+      Assert.Fail('Expected bad TAR checksum to fail extraction');
+    when Error(Tar.TarError.InvalidChecksum):
+      null;
+    when Error(_):
+      Assert.Fail('Expected TarError.InvalidChecksum');
+  end case;
+
+  AssertRollbackClean(ExtractParent, Destination, SentinelPath, SentinelBytes);
+end procedure;
+
+@Test.Fact
+procedure TarMidArchiveTruncatedEntryRollsBackAndCleansStage();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const SentinelBytes: array of uint8 := SentinelContent.ToUtf8Bytes();
+  const SentinelPath: string := SetupSentinel(Work.Directory);
+  const ExtractParent: string := Harness.Join(Work.Directory, 'stage-parent');
+  discard Dir.Create(ExtractParent).Unwrap();
+  const Destination: string := Harness.Join(ExtractParent, 'tar-truncated-out');
+
+  const Prefix: array of uint8 := BuildTarWithFirstFile('first.txt', 'staged'.ToUtf8Bytes());
+  const Header: array of uint8 := BuildUstarHeader('second.txt', 48, 256, 420, false);
+  const PartialData: array of uint8 := array.CreateFilled(32, cast 65 as uint8);
+  const Archive: array of uint8 := Prefix + Header + PartialData;
+
+  const TarPath: string := Harness.Join(Work.Directory, 'truncated.tar');
+  discard File.WriteBytes(TarPath, Archive).Unwrap();
+
+  case Tar.ExtractFileToDirectory(TarPath, Destination, Tar.ExtractOptions()) of
+    when Ok(_):
+      Assert.Fail('Expected truncated TAR entry to fail extraction');
+    when Error(Tar.TarError.Truncated):
+      null;
+    when Error(_):
+      Assert.Fail('Expected TarError.Truncated');
+  end case;
+
+  AssertRollbackClean(ExtractParent, Destination, SentinelPath, SentinelBytes);
+end procedure;
+
+@Test.Fact
+procedure TarMidArchiveTraversalEntryRollsBackAndCleansStage();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const SentinelBytes: array of uint8 := SentinelContent.ToUtf8Bytes();
+  const SentinelPath: string := SetupSentinel(Work.Directory);
+  const ExtractParent: string := Harness.Join(Work.Directory, 'stage-parent');
+  discard Dir.Create(ExtractParent).Unwrap();
+  const Destination: string := Harness.Join(ExtractParent, 'tar-traversal-out');
+
+  var W: Tar.Writer := Tar.StartWriter();
+  Assert.IsTrue(Tar.AddFile(var W, 'first.txt', 'staged'.ToUtf8Bytes(), 420).Unwrap());
+  Assert.IsTrue(Tar.AddFile(var W, '../escape.txt', 'escaped'.ToUtf8Bytes(), 420).Unwrap());
+  const Archive: array of uint8 := Tar.FinishWriter(var W).Unwrap();
+
+  const TarPath: string := Harness.Join(Work.Directory, 'traversal.tar');
+  discard File.WriteBytes(TarPath, Archive).Unwrap();
+
+  case Tar.ExtractFileToDirectory(TarPath, Destination, Tar.ExtractOptions()) of
+    when Ok(_):
+      Assert.Fail('Expected TAR traversal entry to be rejected');
+    when Error(Tar.TarError.ExtractFailed(_)):
+      null;
+    when Error(_):
+      Assert.Fail('Expected TarError.ExtractFailed for traversal entry');
+  end case;
+
+  AssertRollbackClean(ExtractParent, Destination, SentinelPath, SentinelBytes);
+end procedure;
+
+@Test.Fact
+procedure ArchiveExtractRejectsOsSymlinkDestinationAndParent();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const SentinelBytes: array of uint8 := SentinelContent.ToUtf8Bytes();
+  const SentinelPath: string := SetupSentinel(Work.Directory);
+  const OutsideDir: string := Harness.Join(Work.Directory, 'outside');
+  const ExtractParent: string := Harness.Join(Work.Directory, 'stage-parent');
+  discard Dir.Create(ExtractParent).Unwrap();
+
+  const FileLink: string := Harness.Join(ExtractParent, 'dest-file-link');
+  const DirLink: string := Harness.Join(ExtractParent, 'dest-dir-link');
+  var FileLinkCreated: boolean := false;
+  case Link.CreateSymbolic(FileLink, SentinelPath, Link.TargetKind.File) of
+    when Ok(true):
+      FileLinkCreated := true;
+    when Ok(false):
+      Assert.Fail('Unexpected false result from Link.CreateSymbolic');
+    when Error(Fs.IoError.AccessDenied):
+      return;
+    when Error(_):
+      Assert.Fail('Unexpected error creating file symbolic link');
+  end case;
+
+  var DirLinkCreated: boolean := false;
+  case Link.CreateSymbolic(DirLink, OutsideDir, Link.TargetKind.Directory) of
+    when Ok(true):
+      DirLinkCreated := true;
+    when Ok(false):
+      Assert.Fail('Unexpected false result from Link.CreateSymbolic');
+    when Error(Fs.IoError.AccessDenied):
+      null;
+    when Error(_):
+      Assert.Fail('Unexpected error creating directory symbolic link');
+  end case;
+
+  var Zw: Zip.Writer := Zip.StartWriter();
+  Assert.IsTrue(
+    Zip.AddFile(var Zw, 'sentinel.txt', 'overwritten'.ToUtf8Bytes(), Zip.Method.Stored).Unwrap()
+  );
+  const ZipPath: string := Harness.Join(Work.Directory, 'link-check.zip');
+  discard File.WriteBytes(ZipPath, Zip.Finish(var Zw).Unwrap()).Unwrap();
+
+  var Tw: Tar.Writer := Tar.StartWriter();
+  Assert.IsTrue(Tar.AddFile(var Tw, 'sentinel.txt', 'overwritten'.ToUtf8Bytes(), 420).Unwrap());
+  const TarPath: string := Harness.Join(Work.Directory, 'link-check.tar');
+  discard File.WriteBytes(TarPath, Tar.FinishWriter(var Tw).Unwrap()).Unwrap();
+
+  if FileLinkCreated then
+    Assert.IsFalse(ExtractZipFile(ZipPath, FileLink).IsOk());
+    Assert.IsFalse(Tar.ExtractFileToDirectory(TarPath, FileLink, Tar.ExtractOptions()).IsOk());
+  end if;
+
+  if DirLinkCreated then
+    const NestedUnderLink: string := Harness.Join(DirLink, 'nested');
+    Assert.IsFalse(ExtractZipFile(ZipPath, DirLink).IsOk());
+    Assert.IsFalse(Tar.ExtractFileToDirectory(TarPath, DirLink, Tar.ExtractOptions()).IsOk());
+    Assert.IsFalse(ExtractZipFile(ZipPath, NestedUnderLink).IsOk());
+    Assert.IsFalse(
+      Tar.ExtractFileToDirectory(TarPath, NestedUnderLink, Tar.ExtractOptions()).IsOk()
+    );
+    Assert.IsFalse(Fs.Exists(Harness.Join(OutsideDir, 'nested')).Unwrap());
+  end if;
+
+  AssertNoStagingDir(ExtractParent);
+  Assert.Equal(SentinelBytes, Fs.ReadBytes(SentinelPath).Unwrap());
+end procedure;
+
+end unit;
+

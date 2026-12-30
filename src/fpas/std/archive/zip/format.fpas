@@ -1,0 +1,542 @@
+// [Documentation](../../../../../docs/pascal/std/archive/zip.md)
+
+unit Std.Archive.Zip.Format;
+
+uses Std.Archive.Extract as Extract;
+uses Std.Archive.Paths as Paths;
+uses Std.Bytes as Bytes;
+uses Std.Bytes.Binary as Binary;
+uses Std.Compress.Deflate as Deflate;
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.File as File;
+
+// Local file header signature (`PK\x03\x04`).
+public const LocalHeaderSig: uint32 := $04034B50;
+
+// Optional data descriptor signature (`PK\x07\x08`).
+public const DataDescriptorSig: uint32 := $08074B50;
+
+// Central directory file header signature (`PK\x01\x02`).
+public const CentralHeaderSig: uint32 := $02014B50;
+
+// End of central directory record signature (`PK\x05\x06`).
+public const EocdSig: uint32 := $06054B50;
+
+// ZIP64 end of central directory locator signature (`PK\x06\x07`).
+public const Zip64EocdLocatorSig: uint32 := $07064B50;
+
+// ZIP64 extra field header identifier.
+public const Zip64ExtraId: uint16 := $0001;
+
+// Fixed byte size of an EOCD record without comment.
+public const EocdMinSize: uint64 := 22;
+
+// Fixed byte size of a ZIP64 EOCD locator record.
+public const Zip64LocatorSize: uint64 := 20;
+
+// Fixed byte size of a local file header before name and extra fields.
+public const LocalHeaderFixedSize: uint64 := 30;
+
+// Fixed byte size of a central directory header before name, extra, and comment fields.
+public const CentralHeaderFixedSize: uint64 := 46;
+
+// Byte size of a data descriptor without its optional 4-byte signature.
+public const DataDescriptorSize: uint64 := 12;
+
+// Byte size of a data descriptor with its 4-byte signature.
+public const DataDescriptorSigSize: uint64 := 16;
+
+// Protocol maximum byte length for an archive comment.
+public const MaxCommentHardLimit: uint64 := 65535;
+
+// Maximum 32-bit unsigned value representable in ZIP32 fields.
+public const MaxZip32U32: uint64 := $FFFFFFFF;
+
+// Maximum 16-bit unsigned value representable in ZIP32 entry counts.
+public const MaxZip32U16: uint64 := $FFFF;
+
+// Maximum signed 64-bit integer supported by positional file reads.
+public const MaxSignedI64: uint64 := 9223372036854775807;
+
+// Maximum single transfer size allowed by FileChannel.ReadAt.
+public const MaxReadChunk: uint64 := 65536;
+
+// General purpose bit 0: traditional encryption flag.
+public const FlagEncrypted: uint16 := $0001;
+
+// General purpose bit 3: CRC-32 and sizes follow entry data in a data descriptor.
+public const FlagDataDescriptor: uint16 := $0008;
+
+// General purpose bit 6: strong encryption flag.
+public const FlagStrongEncrypted: uint16 := $0040;
+
+// General purpose bit 11: filename and comment are encoded as UTF-8.
+public const FlagUtf8: uint16 := $0800;
+
+// General purpose bit 13: central directory header values are masked (encrypted).
+public const FlagMaskedHeader: uint16 := $2000;
+
+// Compression method code for stored (uncompressed) entries.
+public const MethodStored: uint16 := 0;
+
+// Compression method code for RFC 1951 DEFLATE entries.
+public const MethodDeflated: uint16 := 8;
+
+// Version needed to extract stored or deflated ZIP32 entries (2.0).
+public const VersionNeededZip20: uint16 := 20;
+
+// Version made by value indicating Unix creator (3) and specification 2.0 (20).
+public const VersionMadeByUnix: uint16 := $0314;
+
+// Unix host OS identifier in upper byte of version made by.
+public const HostOsUnix: uint16 := 3;
+
+// Darwin/macOS host OS identifier in upper byte of version made by.
+public const HostOsDarwin: uint16 := 19;
+
+// Unix file-type bit mask in the upper 16 bits of external attributes.
+public const UnixModeMask: uint32 := $F000;
+
+// Unix symlink file type (`S_IFLNK`).
+public const UnixModeSymlink: uint32 := $A000;
+
+// Unix regular file type (`S_IFREG`).
+public const UnixModeRegular: uint32 := $8000;
+
+// Unix directory file type (`S_IFDIR`).
+public const UnixModeDir: uint32 := $4000;
+
+// Default external attributes for regular files (`0100644 << 16`).
+public const DefaultFileExternalAttrs: uint32 := $81A40000;
+
+// Default external attributes for directories (`(0040755 << 16) | DOS_DIR`).
+public const DefaultDirExternalAttrs: uint32 := $41ED0010;
+
+// Compression method supported by single-volume ZIP32 archives.
+public type Method = enum
+  // Entry payload is stored uncompressed (method 0).
+  Stored;
+  // Entry payload is compressed with raw RFC 1951 DEFLATE (method 8).
+  Deflated;
+end enum;
+
+// Metadata and verified byte offsets for one ZIP32 central directory entry.
+public type EntryInfo = record
+  // Validated UTF-8 entry name as stored in the archive.
+  public Name: string;
+  // Compression method used for the entry payload.
+  public Method: Method;
+  // True when the entry represents a directory.
+  public IsDirectory: boolean;
+  // Compressed payload length in bytes.
+  public CompressedSize: uint64;
+  // Expected uncompressed payload length in bytes.
+  public UncompressedSize: uint64;
+  // Expected IEEE CRC-32 checksum of the uncompressed payload.
+  public Crc32: uint32;
+  // Byte offset of the local file header within the archive.
+  public LocalHeaderOffset: uint64;
+  // Byte offset where the compressed payload begins.
+  public DataOffset: uint64;
+  // Exclusive byte offset where the compressed payload ends.
+  public DataEnd: uint64;
+  // True when general purpose bit 3 indicates a trailing data descriptor.
+  public HasDataDescriptor: boolean;
+  // True when general purpose bit 11 marks the entry name as UTF-8.
+  public Utf8Flag: boolean;
+  // Raw external file attributes from the central directory.
+  public ExternalAttrs: uint32;
+  // Raw version made by value from the central directory.
+  public VersionMadeBy: uint16 := 0;
+  // True when Unix external attributes identify the entry as a symbolic link.
+  public IsSymlink: boolean := false;
+end record;
+
+// Resource limits applied when inspecting, reading, or extracting a ZIP32 archive.
+public type Limits = record
+  // Maximum number of central directory entries allowed.
+  public MaxEntries: uint64 := 10000;
+  // Maximum byte size of the central directory section.
+  public MaxCentralDirBytes: uint64 := 16777216;
+  // Maximum byte size of the EOCD archive comment (at most 65535).
+  public MaxCommentBytes: uint64 := 65535;
+  // Maximum UTF-8 byte length of an entry name.
+  public MaxNameBytes: int64 := 4096;
+  // Maximum uncompressed byte size of a single entry.
+  public MaxEntryBytes: uint64 := 67108864;
+  // Maximum cumulative uncompressed byte size extracted from an archive.
+  public MaxTotalBytes: uint64 := 268435456;
+  // Maximum working memory in bytes allowed for DEFLATE decoding.
+  public MaxWorkingBytes: int64 := 262144;
+  // Maximum path segment depth allowed during extraction.
+  public MaxPathDepth: int64 := 64;
+end record;
+
+// Options controlling ZIP32 inspection and entry reads.
+public type ReadOptions = record
+  // Resource bounds enforced during inspection and decoding.
+  public Budget: Limits := Limits();
+  // When true, reject archives whose local entry spans overlap.
+  public RejectOverlaps: boolean := true;
+end record;
+
+// Options controlling safe extraction into a new destination directory.
+public type ExtractOptions = record
+  // Resource bounds enforced during inspection, decoding, and extraction.
+  public Budget: Limits := Limits();
+  // Path safety and collision policy applied to entry names.
+  public Policy: Paths.PathPolicy := Paths.PathPolicy.Portable;
+end record;
+
+// Parsed single-volume ZIP32 archive directory.
+public type Archive = record
+  // Entries in central directory order.
+  public Entries: array of EntryInfo := [];
+end record;
+
+// Entry specification for one-shot archive construction.
+public type WriteEntry = record
+  // Slash-separated archive entry name.
+  public Name: string;
+  // True to write a directory entry instead of a regular file.
+  public IsDirectory: boolean := false;
+  // Compression method used for file entries.
+  public Compression: Method := Method.Deflated;
+  // Uncompressed file bytes (ignored for directories).
+  public Data: array of uint8 := [];
+end record;
+
+// Failure reported by ZIP32 inspection, reading, writing, or extraction.
+public type ZipError = error
+  // A caller-supplied option, budget, or entry name is invalid.
+  InvalidOption;
+  // Archive structure, signatures, offsets, or field values are invalid.
+  InvalidArchive;
+  // Archive requires ZIP64 structures, markers, or 64-bit offsets/sizes.
+  UnsupportedZip64;
+  // Archive spans multiple disks or reports mismatched disk entry counts.
+  UnsupportedMultiDisk;
+  // Entry or central directory uses encryption or masked headers.
+  UnsupportedEncryption;
+  // Entry uses a compression method other than Stored (0) or Deflated (8).
+  UnsupportedMethod(MethodCode: uint16);
+  // Entry is a symbolic link or other unsupported special entry kind.
+  UnsupportedEntry;
+  // Local header, data descriptor, and central directory metadata disagree.
+  MetadataMismatch;
+  // Entry byte spans overlap one another or the central directory.
+  OverlappingData;
+  // Decoded payload CRC-32 does not match the recorded checksum.
+  InvalidChecksum;
+  // Compressed or uncompressed payload length does not match metadata.
+  SizeMismatch;
+  // Raw DEFLATE stream is malformed or has trailing bytes.
+  InvalidStream;
+  // Archive or entry ended before all expected bytes were available.
+  Truncated;
+  // Entry name bytes are not valid UTF-8.
+  InvalidUtf8;
+  // Operation exceeded a configured limit or working-memory budget.
+  LimitExceeded;
+  // Requested entry index is outside the archive's entry range.
+  InvalidEntryIndex;
+  // Controlled staging, validation, or publication failed during extraction.
+  ExtractFailed(Cause: Extract.ExtractError);
+  // Positional file read failed.
+  Io(Cause: Fs.IoError);
+  // Writer was used after Finish or entered an invalid state.
+  InvalidState;
+end error;
+
+// Add A and B without overflow, returning None if the sum exceeds uint64.
+public function CheckedAddU64(A: uint64; B: uint64): option of uint64;
+begin
+  if A > (18446744073709551615 - B) then
+    return None;
+  end if;
+
+  return Some(A + B);
+end function;
+
+// Convert Value to int64 if it fits in the non-negative signed 64-bit range.
+public function U64ToI64(Value: uint64): option of int64;
+begin
+  if Value > MaxSignedI64 then
+    return None;
+  end if;
+
+  return Some(cast Value as int64);
+end function;
+
+// Return the smaller of A and B.
+public function MinU64(A: uint64; B: uint64): uint64;
+ensures (Result: uint64): (Result <= A) and (Result <= B);
+begin
+  return if A < B then
+    A
+  else
+    B
+  end if;
+end function;
+
+// Validate caller-supplied archive Limits.
+public function ValidateBudget(Budget: Limits): result of (boolean, ZipError);
+begin
+  if (Budget.MaxCommentBytes > MaxCommentHardLimit) or (Budget.MaxNameBytes < 1)
+    or (Budget.MaxPathDepth < 1) or (Budget.MaxWorkingBytes < 0)
+  then
+    return Error(ZipError.InvalidOption);
+  end if;
+
+  return Ok(true);
+end function;
+
+// Build archive path validation limits matching Budget.
+public function MakePathLimits(Budget: Limits): Paths.PathLimits;
+requires (Budget.MaxNameBytes >= 1) and (Budget.MaxPathDepth >= 1);
+begin
+  const SegmentLimit: int64 := if Budget.MaxNameBytes < 255 then
+    Budget.MaxNameBytes
+  else
+    255
+  end if;
+  return Paths.PathLimits(
+    MaxPathBytes := Budget.MaxNameBytes,
+    MaxPathDepth := Budget.MaxPathDepth,
+    MaxSegmentBytes := SegmentLimit
+  );
+end function;
+
+// Return true when VersionMadeBy indicates a Unix or Darwin/macOS creator.
+public function IsUnixHost(VersionMadeBy: uint16): boolean;
+begin
+  const HostOs: uint16 := VersionMadeBy shr 8;
+  return (HostOs = HostOsUnix) or (HostOs = HostOsDarwin);
+end function;
+
+// Return true when Info represents a symlink or non-regular, non-directory Unix entry.
+public function IsSpecialEntry(Info: EntryInfo): boolean;
+begin
+  if Info.IsSymlink then
+    return true;
+  end if;
+
+  if IsUnixHost(Info.VersionMadeBy) then
+    const FileType: uint32 := (Info.ExternalAttrs shr 16) and UnixModeMask;
+    if (FileType <> 0) and (FileType <> UnixModeRegular) and (FileType <> UnixModeDir) then
+      return true;
+    end if;
+  end if;
+
+  return false;
+end function;
+
+// Read a little-endian uint16 from Data at Offset.
+public function GetU16LE(Data: array of uint8; Offset: int64): result of (uint16, ZipError);
+begin
+  case Binary.GetU16(Data, Offset, Binary.ByteOrder.LittleEndian) of
+    when Ok(const Value: uint16):
+      return Ok(Value);
+    when Error(_):
+      return Error(ZipError.Truncated);
+  end case;
+end function;
+
+// Read a little-endian uint32 from Data at Offset.
+public function GetU32LE(Data: array of uint8; Offset: int64): result of (uint32, ZipError);
+begin
+  case Binary.GetU32(Data, Offset, Binary.ByteOrder.LittleEndian) of
+    when Ok(const Value: uint32):
+      return Ok(Value);
+    when Error(_):
+      return Error(ZipError.Truncated);
+  end case;
+end function;
+
+// Append a little-endian uint16 to W.
+public function WriteU16LE(var W: Binary.Writer; Value: uint16): result of (boolean, ZipError);
+begin
+  case Binary.WriteU16(var W, Value, Binary.ByteOrder.LittleEndian) of
+    when Ok(_):
+      return Ok(true);
+    when Error(_):
+      return Error(ZipError.LimitExceeded);
+  end case;
+end function;
+
+// Append a little-endian uint32 to W.
+public function WriteU32LE(var W: Binary.Writer; Value: uint32): result of (boolean, ZipError);
+begin
+  case Binary.WriteU32(var W, Value, Binary.ByteOrder.LittleEndian) of
+    when Ok(_):
+      return Ok(true);
+    when Error(_):
+      return Error(ZipError.LimitExceeded);
+  end case;
+end function;
+
+// Append raw bytes to W.
+public function WriteRawBytes(
+  var W: Binary.Writer;
+  Items: array of uint8
+): result of (boolean, ZipError);
+begin
+  case Binary.WriteBytes(var W, Items) of
+    when Ok(_):
+      return Ok(true);
+    when Error(_):
+      return Error(ZipError.LimitExceeded);
+  end case;
+end function;
+
+// Return a copy of Count bytes from Data starting at Offset.
+public function ReadSliceBytes(
+  Data: array of uint8;
+  Offset: uint64;
+  Count: uint64
+): result of (array of uint8, ZipError);
+begin
+  var Stop: uint64 := 0;
+  case CheckedAddU64(Offset, Count) of
+    when Some(const Value: uint64):
+      Stop := Value;
+    when None:
+      return Error(ZipError.Truncated);
+  end case;
+  const Total: uint64 := cast Data.Length() as uint64;
+  if Stop > Total then
+    return Error(ZipError.Truncated);
+  end if;
+
+  if Count = 0 then
+    return Ok([]);
+  end if;
+
+  const StartIdx: int64 := cast Offset as int64;
+  const StopIdx: int64 := cast Stop as int64;
+  return Ok(Data[StartIdx..StopIdx - 1]);
+end function;
+
+// Read exactly Count bytes from Channel at Offset using bounded positional transfers.
+public function ReadExactAt(
+  Channel: File.FileChannel;
+  FileSize: uint64;
+  Offset: uint64;
+  Count: uint64
+): result of (array of uint8, ZipError);
+begin
+  var Stop: uint64 := 0;
+  case CheckedAddU64(Offset, Count) of
+    when Some(const Value: uint64):
+      Stop := Value;
+    when None:
+      return Error(ZipError.InvalidArchive);
+  end case;
+
+  if Stop > FileSize then
+    return Error(ZipError.Truncated);
+  end if;
+
+  if Stop > MaxSignedI64 then
+    return Error(ZipError.UnsupportedZip64);
+  end if;
+
+  if Count = 0 then
+    return Ok([]);
+  end if;
+
+  var Out: Bytes.Buffer := Bytes.Empty();
+  var Cursor: uint64 := Offset;
+  var Remaining: uint64 := Count;
+  while Remaining > 0 do
+    const Want: uint64 := MinU64(Remaining, MaxReadChunk);
+    var Chunk: array of uint8 := [];
+    case Channel.ReadAt(Cursor, Want) of
+      when Ok(const Data: array of uint8):
+        Chunk := Data;
+      when Error(const Cause: Fs.IoError):
+        return Error(ZipError.Io(Cause));
+    end case;
+
+    if Chunk.Length() = 0 then
+      return Error(ZipError.Truncated);
+    end if;
+
+    const Got: uint64 := cast Chunk.Length() as uint64;
+    if Got > Want then
+      return Error(ZipError.InvalidArchive);
+    end if;
+
+    Bytes.AppendBytes(var Out, Chunk);
+    Cursor := Cursor + Got;
+    Remaining := Remaining - Got;
+  end while;
+
+  return Ok(Bytes.Finish(Out));
+end function;
+
+// Return true when Left and Right have identical length and byte values.
+public function BytesEqual(Left: array of uint8; Right: array of uint8): boolean;
+begin
+  if Left.Length() <> Right.Length() then
+    return false;
+  end if;
+
+  for Index: int64 := 0 to Left.Length() - 1 do
+    if Left[Index] <> Right[Index] then
+      return false;
+    end if;
+  end for;
+
+  return true;
+end function;
+
+// Scan ExtraLen bytes starting at Start in Data for a ZIP64 extra field (header ID 0x0001).
+public function HasZip64Extra(
+  Data: array of uint8;
+  Start: int64;
+  ExtraLen: int64
+): result of (boolean, ZipError);
+requires (Start >= 0) and (ExtraLen >= 0) and (Start <= Data.Length())
+  and (ExtraLen <= Data.Length() - Start);
+begin
+  const Stop: int64 := Start + ExtraLen;
+  var Pos: int64 := Start;
+  while Pos < Stop do
+    if Stop - Pos < 4 then
+      return Error(ZipError.InvalidArchive);
+    end if;
+
+    const HeaderId: uint16 := try GetU16LE(Data, Pos);
+    const FieldSize: uint16 := try GetU16LE(Data, Pos + 2);
+    const FieldLen: int64 := cast FieldSize as int64;
+    if FieldLen > Stop - (Pos + 4) then
+      return Error(ZipError.InvalidArchive);
+    end if;
+
+    if HeaderId = Zip64ExtraId then
+      return Ok(true);
+    end if;
+
+    Pos := Pos + 4 + FieldLen;
+  end while;
+
+  return Ok(false);
+end function;
+
+// Convert a Std.Compress.Deflate error into its corresponding ZipError.
+public function MapDeflateError(Cause: Deflate.DeflateError): ZipError;
+begin
+  return case Cause of
+    when Deflate.DeflateError.InvalidOption: ZipError.InvalidOption;
+    when Deflate.DeflateError.InvalidStream: ZipError.InvalidStream;
+    when Deflate.DeflateError.Truncated: ZipError.Truncated;
+    when Deflate.DeflateError.TrailingBytes: ZipError.InvalidStream;
+    when Deflate.DeflateError.OutputLimit: ZipError.SizeMismatch;
+    when Deflate.DeflateError.MemoryLimit: ZipError.LimitExceeded;
+    when Deflate.DeflateError.InvalidState: ZipError.InvalidState;
+  end case;
+end function;
+
+end unit;
+

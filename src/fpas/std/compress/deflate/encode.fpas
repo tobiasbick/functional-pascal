@@ -1,19 +1,24 @@
-// [Documentation](../../../../../docs/pascal/std/compress/gzip.md#source)
+// [Documentation](../../../../../docs/pascal/std/compress/deflate.md)
 
-unit Std.Compress.Gzip.Deflate;
+unit Std.Compress.Deflate.Encode;
 
 uses Std.Bytes as Bytes;
-uses Std.Compress.Crc32 as Crc32;
 uses Std.Compress.Deflate.History as History;
 uses Std.Compress.Deflate.Huffman as Huffman;
 
-// Incremental gzip/DEFLATE encoder state with a bounded 32 KiB sliding window.
+// Block encoding mode for the raw RFC 1951 DEFLATE encoder.
+public type Mode = enum
+  // Compress chunks with Fixed Huffman LZ77 blocks (BTYPE=1).
+  Default;
+  // Emit uncompressed stored blocks (BTYPE=0).
+  Stored;
+end enum;
+
+// Incremental raw DEFLATE encoder state with a bounded 32 KiB sliding window.
 public type State = record
-  HeaderSent: boolean := false;
+  SelectedMode: Mode := Mode.Default;
   BitBuf: uint64 := 0;
   BitCount: int64 := 0;
-  Crc: uint32 := cast $FFFFFFFF as uint32;
-  InputSize: uint32 := 0;
   Window: History.Window := History.Window();
   Head: array of int64 := [];
   // Backward distances fit in 16 bits. Zero ends the chain.
@@ -21,10 +26,23 @@ public type State = record
   StreamPos: int64 := 0;
 end record;
 
-// Create a fresh incremental gzip encoder.
-public function Start(): State;
+// Create a fresh incremental raw DEFLATE encoder using SelectedMode.
+public function Start(SelectedMode: Mode): State;
+ensures (Result: State): Result.SelectedMode = SelectedMode;
 begin
-  return State();
+  return State(SelectedMode := SelectedMode);
+end function;
+
+// Return the exact byte count produced by stored blocks for InputLength payload bytes.
+public function StoredBlockBytes(InputLength: int64): uint64;
+requires InputLength >= 0;
+begin
+  if InputLength = 0 then
+    return 0;
+  end if;
+
+  const Blocks: uint64 := (cast InputLength as uint64 + 65534) div 65535;
+  return cast InputLength as uint64 + Blocks * 5;
 end function;
 
 procedure PutBits(var S: State; var Output: Bytes.Buffer; Bits: uint64; Count: int64);
@@ -104,37 +122,56 @@ begin
   return cast (Mixed and 4095) as int64;
 end function;
 
-procedure EmitHeaderIfNeeded(var S: State; var Output: Bytes.Buffer);
+function WriteStored(Input: array of uint8): array of uint8;
 begin
-  if S.HeaderSent then
-    return;
-  end if;
+  const TotalBytes: uint64 := StoredBlockBytes(Input.Length());
+  var Out: array of uint8 := array.CreateFilled(cast TotalBytes as int64, cast 0 as uint8);
+  var ReadAt: int64 := 0;
+  var WriteAt: int64 := 0;
+  while ReadAt < Input.Length() do
+    const Remaining: int64 := Input.Length() - ReadAt;
+    const BlockLen: int64 := if Remaining < 65535 then
+      Remaining
+    else
+      65535
+    end if;
+    const Len: uint64 := cast BlockLen as uint64;
+    const NLen: uint64 := Len xor $FFFF;
+    Out[WriteAt] := 0;
+    Out[WriteAt + 1] := cast (Len and $FF) as uint8;
+    Out[WriteAt + 2] := cast ((Len shr 8) and $FF) as uint8;
+    Out[WriteAt + 3] := cast (NLen and $FF) as uint8;
+    Out[WriteAt + 4] := cast ((NLen shr 8) and $FF) as uint8;
+    WriteAt := WriteAt + 5;
+    for I: int64 := 0 to BlockLen - 1 do
+      Out[WriteAt + I] := Input[ReadAt + I];
+    end for;
 
-  Bytes.AppendBytes(var Output, [$1F, $8B, $08, $00, $00, $00, $00, $00, $00, $FF]);
-  S.HeaderSent := true;
-end procedure;
+    ReadAt := ReadAt + BlockLen;
+    WriteAt := WriteAt + BlockLen;
+  end while;
 
-// Compress one chunk into a non-final Fixed Huffman DEFLATE block.
+  return Out;
+end function;
+
+// Compress one chunk into non-final RFC 1951 DEFLATE block bytes.
 public function Write(var S: State; Input: array of uint8): array of uint8;
 begin
-  var Output: Bytes.Buffer := Bytes.Empty();
-  if Input.Length() > 0 then
-    const Estimate: int64 := if Input.Length() < Bytes.MaxLength - 64 then
-      Input.Length() + 64
-    else
-      Bytes.MaxLength
-    end if;
-    Bytes.Reserve(var Output, Estimate);
-  end if;
-
-  EmitHeaderIfNeeded(var S, var Output);
   if Input.Length() = 0 then
-    return Bytes.Finish(Output);
+    return [];
   end if;
 
-  S.Crc := Crc32.Update(S.Crc, Input);
-  S.InputSize := cast ((cast S.InputSize as uint64 + cast Input.Length() as uint64)
-    and $FFFFFFFF) as uint32;
+  if S.SelectedMode = Mode.Stored then
+    return WriteStored(Input);
+  end if;
+
+  var Output: Bytes.Buffer := Bytes.Empty();
+  const Estimate: int64 := if Input.Length() < Bytes.MaxLength - 64 then
+    Input.Length() + 64
+  else
+    Bytes.MaxLength
+  end if;
+  Bytes.Reserve(var Output, Estimate);
 
   // Non-final Fixed Huffman block (BFINAL=0, BTYPE=01 -> 0b010 = 2).
   PutBits(var S, var Output, 2, 3);
@@ -236,20 +273,15 @@ begin
   return Bytes.Finish(Output);
 end function;
 
-procedure AppendLe32(var Output: Bytes.Buffer; Value: uint32);
-begin
-  Bytes.Append(var Output, cast (Value and $FF) as uint8);
-  Bytes.Append(var Output, cast ((Value shr 8) and $FF) as uint8);
-  Bytes.Append(var Output, cast ((Value shr 16) and $FF) as uint8);
-  Bytes.Append(var Output, cast ((Value shr 24) and $FF) as uint8);
-end procedure;
-
-// Emit the final DEFLATE block, flush bits, and append the gzip CRC-32 and ISIZE trailer.
+// Emit the final empty DEFLATE block and flush any remaining partial byte.
 public function Finish(var S: State): array of uint8;
 begin
-  var Output: Bytes.Buffer := Bytes.Empty();
-  EmitHeaderIfNeeded(var S, var Output);
+  if S.SelectedMode = Mode.Stored then
+    // Final empty stored block (BFINAL=1, BTYPE=00, LEN=0, NLEN=$FFFF).
+    return [$01, $00, $00, $FF, $FF];
+  end if;
 
+  var Output: Bytes.Buffer := Bytes.Empty();
   // Final empty Fixed Huffman block (BFINAL=1, BTYPE=01 -> 0b011 = 3), followed by EOB (256).
   PutBits(var S, var Output, 3, 3);
   EmitFixedLitLen(var S, var Output, 256);
@@ -259,8 +291,6 @@ begin
     S.BitCount := 0;
   end if;
 
-  AppendLe32(var Output, S.Crc xor (cast $FFFFFFFF as uint32));
-  AppendLe32(var Output, S.InputSize);
   return Bytes.Finish(Output);
 end function;
 

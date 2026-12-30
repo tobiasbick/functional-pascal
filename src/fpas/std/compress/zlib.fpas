@@ -1,22 +1,110 @@
-// [Documentation](../../../../docs/pascal/std/compress/deflate.md)
+// [Documentation](../../../../docs/pascal/std/compress/zlib.md)
 
 unit Std.Compress.Zlib;
 
+uses Std.Bytes as ByteBuf;
+uses Std.Compress.Deflate as Deflate;
 uses Std.Compress.Deflate.Inflate as Inflate;
 
-function Checksum(Plain: array of uint8; Input: array of uint8; At: int64): boolean;
+// Failure to configure, encode, or decode an RFC 1950 zlib stream.
+public type ZlibError = error
+  // A decoder option is outside its valid range.
+  InvalidOption = 'The zlib option is invalid';
+  // Header compression method, window size, or FCHECK is invalid.
+  InvalidHeader = 'The zlib header is invalid';
+  // The header requests a preset dictionary (FDICT=1), which is not supported.
+  PresetDictionaryUnsupported = 'Zlib preset dictionaries are not supported';
+  // The embedded DEFLATE stream is invalid.
+  InvalidStream = 'The DEFLATE stream inside zlib is invalid';
+  // The decoded payload Adler-32 checksum does not match the trailer.
+  InvalidChecksum = 'The zlib Adler-32 checksum does not match';
+  // Input ended before the header, payload, and Adler-32 trailer were complete.
+  Truncated = 'The zlib stream ended unexpectedly';
+  // Extra bytes followed the completed zlib stream in strict single-stream mode.
+  TrailingBytes = 'Unexpected bytes follow the zlib stream';
+  // Output exceeded the configured cumulative byte limit.
+  OutputLimit = 'The zlib output exceeded the configured limit';
+  // Decoder window and Huffman tables exceeded MaxWorkingBytes.
+  MemoryLimit = 'The zlib decoder exceeded the working memory limit';
+  // The decoded payload length did not match ExpectedSize.
+  SizeMismatch = 'The decoded zlib length did not match the expected size';
+  // The encoder or decoder was already closed or previously failed.
+  InvalidState = 'The zlib stream is closed or failed';
+end error;
+
+// Limits for incremental and one-shot RFC 1950 zlib decoding.
+public type DecoderOptions = record
+  // Maximum cumulative decoded output bytes. None disables the limit.
+  public MaxOutputBytes: option of uint64 := Some(16777216);
+  // Maximum plaintext bytes returned by a single DecodeStep call (>= 1).
+  public MaxStepOutputBytes: int64 := 65536;
+  // Maximum working memory in bytes for the DEFLATE window and Huffman tables (>= 0).
+  public MaxWorkingBytes: int64 := 262144;
+end record;
+
+// Settings for incremental and one-shot RFC 1950 zlib encoding.
+public type EncoderOptions = record
+  // Block encoding mode for the inner DEFLATE payload.
+  public Mode: Deflate.CompressionMode := Deflate.CompressionMode.Default;
+  // Maximum cumulative compressed output bytes including header and trailer. None disables the limit.
+  public MaxOutputBytes: option of uint64 := None;
+end record;
+
+type ZlibPhase = enum
+  Header;
+  Payload;
+  Trailer;
+  Completed;
+  Closed;
+  Failed;
+end enum;
+
+// Incremental RFC 1950 zlib decoder state. Keep fields unchanged between calls.
+public type Decoder = record
+  Options: DecoderOptions := DecoderOptions();
+  Phase: ZlibPhase := ZlibPhase.Header;
+  HeaderBuf: array of uint8 := [];
+  TrailerBuf: array of uint8 := [];
+  Adler: uint32 := 1;
+  Inner: Deflate.Decoder := Deflate.Decoder();
+end record;
+
+// Incremental RFC 1950 zlib encoder state. Keep fields unchanged between calls.
+public type Encoder = record
+  Options: EncoderOptions := EncoderOptions();
+  Inner: Deflate.Encoder := Deflate.Encoder();
+  HeaderSent: boolean := false;
+  Adler: uint32 := 1;
+  TotalOutput: uint64 := 0;
+  Closed: boolean := false;
+end record;
+
+// Return the initial Adler-32 checksum value (s1 = 1, s2 = 0).
+public function Adler32Init(): uint32;
 begin
-  var A: int64 := 1;
-  var B: int64 := 0;
-  var I: int64 := 0;
-  while I < Plain.Length() do
-    const Past: int64 := if Plain.Length() - I > 5552 then
+  return 1;
+end function;
+
+// Update a running Adler-32 checksum with bytes in Data[Start..Past - 1].
+public function Adler32UpdateRange(
+  Current: uint32;
+  Data: array of uint8;
+  Start: int64;
+  Past: int64
+): uint32;
+requires (Start >= 0) and (Start <= Past) and (Past <= Data.Length());
+begin
+  var A: uint64 := cast (Current and $FFFF) as uint64;
+  var B: uint64 := cast ((Current shr 16) and $FFFF) as uint64;
+  var I: int64 := Start;
+  while I < Past do
+    const ChunkLimit: int64 := if Past - I > 5552 then
       I + 5552
     else
-      Plain.Length()
+      Past
     end if;
-    while I < Past do
-      A := A + cast Plain[I] as int64;
+    while I < ChunkLimit do
+      A := A + cast Data[I] as uint64;
       B := B + A;
       I := I + 1;
     end while;
@@ -25,42 +113,525 @@ begin
     B := B mod 65521;
   end while;
 
-  return (B = (cast Input[At] as int64) * 256 + cast Input[At + 1] as int64)
-    and (A = (cast Input[At + 2] as int64) * 256 + cast Input[At + 3] as int64);
+  return cast ((B shl 16) or A) as uint32;
 end function;
 
-// Decode one dictionary-free zlib stream in Input. Return exactly Size bytes or None.
-// Reject output beyond Size before the decoder appends the next literal or match.
-public function Decode(Input: array of uint8; Size: int64): option of array of uint8;
-requires Size >= 0;
-ensures (Result: option of array of uint8): (Result is None) or (Result.Unwrap().Length() = Size);
+// Update a running Adler-32 checksum with all bytes in Data.
+public function Adler32Update(Current: uint32; Data: array of uint8): uint32;
 begin
-  if Input.Length() < 8 then
-    return None;
-  end if;
-  const Method: int64 := cast Input[0] as int64;
-  const Flags: int64 := cast Input[1] as int64;
-  if ((Method and 15) <> 8) or (Method > 127) or ((Flags and 32) <> 0)
-    or (((Method * 256 + Flags) mod 31) <> 0)
-  then
-    return None;
-  end if;
+  return Adler32UpdateRange(Current, Data, 0, Data.Length());
+end function;
 
-  var Decoder: Inflate.State := Inflate.Start(1 shl (8 + (Method shr 4)));
-  var Output: array of uint8 := [];
-  var Pos: int64 := 2;
-  case Inflate.Feed(var Decoder, Input, var Pos, var Output, cast Size as uint64) of
-    when Ok(const Complete: boolean):
-      if Complete and (Output.Length() = Size) and (Pos = Input.Length() - 4)
-        and Checksum(Output, Input, Pos)
-      then
-        return Some(Output);
+function MapDeflateError(Cause: Deflate.DeflateError): ZlibError;
+begin
+  case Cause of
+    when Deflate.DeflateError.InvalidOption:
+      return ZlibError.InvalidOption;
+    when Deflate.DeflateError.InvalidStream:
+      return ZlibError.InvalidStream;
+    when Deflate.DeflateError.Truncated:
+      return ZlibError.Truncated;
+    when Deflate.DeflateError.TrailingBytes:
+      return ZlibError.TrailingBytes;
+    when Deflate.DeflateError.OutputLimit:
+      return ZlibError.OutputLimit;
+    when Deflate.DeflateError.MemoryLimit:
+      return ZlibError.MemoryLimit;
+    when Deflate.DeflateError.InvalidState:
+      return ZlibError.InvalidState;
+  end case;
+end function;
+
+function FailDecoder(
+  var State: Decoder;
+  Cause: ZlibError
+): result of (Deflate.StepResult, ZlibError);
+begin
+  State.Phase := ZlibPhase.Failed;
+  return Error(Cause);
+end function;
+
+function CheckEncoderLimit(var State: Encoder; Added: uint64): boolean;
+begin
+  case State.Options.MaxOutputBytes of
+    when Some(const Limit: uint64):
+      if (State.TotalOutput > Limit) or (Added > Limit - State.TotalOutput) then
+        return false;
       end if;
-    when Error(_):
-      return None;
+    when None:
+      null;
   end case;
 
-  return None;
+  State.TotalOutput := State.TotalOutput + Added;
+  return true;
+end function;
+
+// Create a fresh incremental zlib decoder validated against Options.
+public function StartDecoder(Options: DecoderOptions): result of (Decoder, ZlibError);
+begin
+  if (Options.MaxStepOutputBytes < 1) or (Options.MaxWorkingBytes < 0) then
+    return Error(ZlibError.InvalidOption);
+  end if;
+
+  return Ok(Decoder(Options := Options, Phase := ZlibPhase.Header, Adler := Adler32Init()));
+end function;
+
+// Return the cumulative number of decoded plaintext bytes produced by State so far.
+public function TotalOutput(State: Decoder): uint64;
+begin
+  return Deflate.TotalOutput(State.Inner);
+end function;
+
+// Return the current working memory footprint in bytes held by State.
+public function WorkingBytes(State: Decoder): int64;
+begin
+  return Deflate.WorkingBytes(State.Inner);
+end function;
+
+// Advance State using Input and return decoded bytes, consumed count, and next status.
+public function DecodeStep(
+  var State: Decoder;
+  Input: array of uint8
+): result of (Deflate.StepResult, ZlibError);
+begin
+  if (State.Phase = ZlibPhase.Completed) or (State.Phase = ZlibPhase.Closed)
+    or (State.Phase = ZlibPhase.Failed)
+  then
+    return Error(ZlibError.InvalidState);
+  end if;
+
+  var Output: ByteBuf.Buffer := ByteBuf.Empty();
+  var HasOutput: boolean := false;
+  var DirectOutput: array of uint8 := [];
+  var Pos: int64 := 0;
+  while true do
+    case State.Phase of
+      when ZlibPhase.Header:
+        if Pos >= Input.Length() then
+          return Ok(
+            Deflate.StepResult(
+              Status := Deflate.StepStatus.NeedInput,
+              Consumed := Pos,
+              Output := []
+            )
+          );
+        end if;
+
+        const Byte: uint8 := Input[Pos];
+        Pos := Pos + 1;
+        State.HeaderBuf := State.HeaderBuf + [Byte];
+        if State.HeaderBuf.Length() = 2 then
+          const Cmf: int64 := cast State.HeaderBuf[0] as int64;
+          const Flg: int64 := cast State.HeaderBuf[1] as int64;
+          if ((Cmf and 15) <> 8) or (Cmf > 127) or (((Cmf * 256 + Flg) mod 31) <> 0) then
+            return FailDecoder(var State, ZlibError.InvalidHeader);
+          end if;
+
+          if (Flg and 32) <> 0 then
+            return FailDecoder(var State, ZlibError.PresetDictionaryUnsupported);
+          end if;
+
+          const WindowBytes: int64 := 1 shl (8 + (Cmf shr 4));
+          const InnerOptions: Deflate.DecoderOptions := Deflate.DecoderOptions(
+            WindowBytes := WindowBytes,
+            MaxOutputBytes := State.Options.MaxOutputBytes,
+            MaxStepOutputBytes := State.Options.MaxStepOutputBytes,
+            MaxWorkingBytes := State.Options.MaxWorkingBytes
+          );
+          case Deflate.StartDecoder(InnerOptions) of
+            when Ok(const Inner: Deflate.Decoder):
+              State.Inner := Inner;
+            when Error(const Cause: Deflate.DeflateError):
+              return FailDecoder(var State, MapDeflateError(Cause));
+          end case;
+
+          State.HeaderBuf := [];
+          State.Phase := ZlibPhase.Payload;
+        end if;
+      when ZlibPhase.Payload:
+        const Slice: array of uint8 := if Pos = 0 then
+          Input
+        elsif Pos < Input.Length() then
+          Input[Pos..Input.Length() - 1]
+        else
+          []
+        end if;
+        case Deflate.DecodeStep(var State.Inner, Slice) of
+          when Ok(const Step: Deflate.StepResult):
+            Pos := Pos + Step.Consumed;
+            if Step.Output.Length() > 0 then
+              State.Adler := Adler32Update(State.Adler, Step.Output);
+              if not HasOutput then
+                DirectOutput := Step.Output;
+                HasOutput := true;
+              else
+                if DirectOutput.Length() > 0 then
+                  ByteBuf.AppendBytes(var Output, DirectOutput);
+                  DirectOutput := [];
+                end if;
+
+                ByteBuf.AppendBytes(var Output, Step.Output);
+              end if;
+            end if;
+
+            case Step.Status of
+              when Deflate.StepStatus.NeedOutput:
+                const Emit: array of uint8 := if DirectOutput.Length() > 0 then
+                  DirectOutput
+                else
+                  ByteBuf.Finish(Output)
+                end if;
+                return Ok(
+                  Deflate.StepResult(
+                    Status := Deflate.StepStatus.NeedOutput,
+                    Consumed := Pos,
+                    Output := Emit
+                  )
+                );
+              when Deflate.StepStatus.NeedInput:
+                const Emit: array of uint8 := if DirectOutput.Length() > 0 then
+                  DirectOutput
+                else
+                  ByteBuf.Finish(Output)
+                end if;
+                return Ok(
+                  Deflate.StepResult(
+                    Status := Deflate.StepStatus.NeedInput,
+                    Consumed := Pos,
+                    Output := Emit
+                  )
+                );
+              when Deflate.StepStatus.Completed:
+                State.TrailerBuf := [];
+                State.Phase := ZlibPhase.Trailer;
+            end case;
+          when Error(const Cause: Deflate.DeflateError):
+            return FailDecoder(var State, MapDeflateError(Cause));
+        end case;
+      when ZlibPhase.Trailer:
+        if Pos >= Input.Length() then
+          const Emit: array of uint8 := if DirectOutput.Length() > 0 then
+            DirectOutput
+          else
+            ByteBuf.Finish(Output)
+          end if;
+          return Ok(
+            Deflate.StepResult(
+              Status := Deflate.StepStatus.NeedInput,
+              Consumed := Pos,
+              Output := Emit
+            )
+          );
+        end if;
+
+        const Byte: uint8 := Input[Pos];
+        Pos := Pos + 1;
+        State.TrailerBuf := State.TrailerBuf + [Byte];
+        if State.TrailerBuf.Length() = 4 then
+          const Expected: uint32 := ((cast State.TrailerBuf[0] as uint32) shl 24)
+            or ((cast State.TrailerBuf[1] as uint32) shl 16)
+            or ((cast State.TrailerBuf[2] as uint32) shl 8)
+            or (cast State.TrailerBuf[3] as uint32);
+          if Expected <> State.Adler then
+            return FailDecoder(var State, ZlibError.InvalidChecksum);
+          end if;
+
+          State.Phase := ZlibPhase.Completed;
+          const Emit: array of uint8 := if DirectOutput.Length() > 0 then
+            DirectOutput
+          else
+            ByteBuf.Finish(Output)
+          end if;
+          return Ok(
+            Deflate.StepResult(
+              Status := Deflate.StepStatus.Completed,
+              Consumed := Pos,
+              Output := Emit
+            )
+          );
+        end if;
+      when ZlibPhase.Completed, ZlibPhase.Closed, ZlibPhase.Failed:
+        return Error(ZlibError.InvalidState);
+    end case;
+  end while;
+end function;
+
+// Confirm that the zlib stream and Adler-32 trailer completed, then close the decoder.
+public function FinishDecoder(var State: Decoder): result of (array of uint8, ZlibError);
+begin
+  case State.Phase of
+    when ZlibPhase.Completed:
+      State.Phase := ZlibPhase.Closed;
+      return Ok([]);
+    when ZlibPhase.Header, ZlibPhase.Payload, ZlibPhase.Trailer:
+      State.Phase := ZlibPhase.Failed;
+      return Error(ZlibError.Truncated);
+    when ZlibPhase.Closed, ZlibPhase.Failed:
+      return Error(ZlibError.InvalidState);
+  end case;
+end function;
+
+// Create a fresh incremental zlib encoder configured by Options.
+public function StartEncoder(Options: EncoderOptions): Encoder;
+begin
+  return Encoder(
+    Options := Options,
+    Inner := Deflate.StartEncoder(Deflate.EncoderOptions(Mode := Options.Mode)),
+    Adler := Adler32Init()
+  );
+end function;
+
+function HeaderBytes(Mode: Deflate.CompressionMode): array of uint8;
+begin
+  case Mode of
+    when Deflate.CompressionMode.Stored:
+      // CM=8, CINFO=7 (32 KiB window), FLEVEL=0, FCHECK makes $7801 divisible by 31.
+      return [$78, $01];
+    when Deflate.CompressionMode.Default:
+      // CM=8, CINFO=7 (32 KiB window), FLEVEL=2, FCHECK makes $789C divisible by 31.
+      return [$78, $9C];
+  end case;
+end function;
+
+procedure AppendBe32(var Output: ByteBuf.Buffer; Value: uint32);
+begin
+  ByteBuf.Append(var Output, cast ((Value shr 24) and $FF) as uint8);
+  ByteBuf.Append(var Output, cast ((Value shr 16) and $FF) as uint8);
+  ByteBuf.Append(var Output, cast ((Value shr 8) and $FF) as uint8);
+  ByteBuf.Append(var Output, cast (Value and $FF) as uint8);
+end procedure;
+
+// Encode one plaintext chunk and return the zlib bytes produced so far.
+public function EncodeChunk(
+  var State: Encoder;
+  Input: array of uint8
+): result of (array of uint8, ZlibError);
+begin
+  if State.Closed then
+    return Error(ZlibError.InvalidState);
+  end if;
+
+  var Output: ByteBuf.Buffer := ByteBuf.Empty();
+  if not State.HeaderSent then
+    const Header: array of uint8 := HeaderBytes(State.Options.Mode);
+    if not CheckEncoderLimit(var State, cast Header.Length() as uint64) then
+      State.Closed := true;
+      return Error(ZlibError.OutputLimit);
+    end if;
+
+    ByteBuf.AppendBytes(var Output, Header);
+    State.HeaderSent := true;
+  end if;
+
+  if Input.Length() > 0 then
+    State.Adler := Adler32Update(State.Adler, Input);
+  end if;
+
+  case Deflate.EncodeChunk(var State.Inner, Input) of
+    when Ok(const Body: array of uint8):
+      if not CheckEncoderLimit(var State, cast Body.Length() as uint64) then
+        State.Closed := true;
+        return Error(ZlibError.OutputLimit);
+      end if;
+
+      ByteBuf.AppendBytes(var Output, Body);
+    when Error(const Cause: Deflate.DeflateError):
+      State.Closed := true;
+      return Error(MapDeflateError(Cause));
+  end case;
+
+  return Ok(ByteBuf.Finish(Output));
+end function;
+
+// Finish the zlib stream, emit the final DEFLATE block and Adler-32 trailer, and close State.
+public function FinishEncoder(var State: Encoder): result of (array of uint8, ZlibError);
+begin
+  if State.Closed then
+    return Error(ZlibError.InvalidState);
+  end if;
+
+  State.Closed := true;
+  var Output: ByteBuf.Buffer := ByteBuf.Empty();
+  if not State.HeaderSent then
+    const Header: array of uint8 := HeaderBytes(State.Options.Mode);
+    if not CheckEncoderLimit(var State, cast Header.Length() as uint64) then
+      return Error(ZlibError.OutputLimit);
+    end if;
+
+    ByteBuf.AppendBytes(var Output, Header);
+    State.HeaderSent := true;
+  end if;
+
+  case Deflate.FinishEncoder(var State.Inner) of
+    when Ok(const Tail: array of uint8):
+      if not CheckEncoderLimit(var State, cast Tail.Length() as uint64 + 4) then
+        return Error(ZlibError.OutputLimit);
+      end if;
+
+      ByteBuf.AppendBytes(var Output, Tail);
+      AppendBe32(var Output, State.Adler);
+    when Error(const Cause: Deflate.DeflateError):
+      return Error(MapDeflateError(Cause));
+  end case;
+
+  return Ok(ByteBuf.Finish(Output));
+end function;
+
+// Compress Data into a single RFC 1950 zlib stream using Options.
+public function CompressWith(
+  Data: array of uint8;
+  Options: EncoderOptions
+): result of (array of uint8, ZlibError);
+begin
+  var Enc: Encoder := StartEncoder(Options);
+  const Head: array of uint8 := try EncodeChunk(var Enc, Data);
+  const Tail: array of uint8 := try FinishEncoder(var Enc);
+  return Ok(Head + Tail);
+end function;
+
+// Compress Data into a single RFC 1950 zlib stream using default settings.
+public function Compress(Data: array of uint8): result of (array of uint8, ZlibError);
+begin
+  return CompressWith(Data, EncoderOptions());
+end function;
+
+// Decompress one strict RFC 1950 zlib stream under Options.
+// Reject preset dictionaries, truncation, trailing bytes, and Adler-32 mismatches.
+public function DecompressWith(
+  Data: array of uint8;
+  Options: DecoderOptions
+): result of (array of uint8, ZlibError);
+begin
+  var Dec: Decoder := try StartDecoder(Options);
+  var Out: ByteBuf.Buffer := ByteBuf.Empty();
+  var HasOutput: boolean := false;
+  var Remaining: array of uint8 := Data;
+  var Pos: int64 := 0;
+  while true do
+    const Step: Deflate.StepResult := try DecodeStep(var Dec, Remaining);
+    if Step.Consumed > 0 then
+      Pos := Pos + Step.Consumed;
+      if Pos < Data.Length() then
+        Remaining := Data[Pos..Data.Length() - 1];
+      else
+        Remaining := [];
+      end if;
+    end if;
+
+    case Step.Status of
+      when Deflate.StepStatus.Completed:
+        if Pos < Data.Length() then
+          return Error(ZlibError.TrailingBytes);
+        end if;
+
+        discard try FinishDecoder(var Dec);
+        if not HasOutput then
+          return Ok(Step.Output);
+        end if;
+
+        ByteBuf.AppendBytes(var Out, Step.Output);
+        return Ok(ByteBuf.Finish(Out));
+      when Deflate.StepStatus.NeedOutput:
+        if Step.Output.Length() > 0 then
+          ByteBuf.AppendBytes(var Out, Step.Output);
+          HasOutput := true;
+        end if;
+      when Deflate.StepStatus.NeedInput:
+        if Step.Output.Length() > 0 then
+          ByteBuf.AppendBytes(var Out, Step.Output);
+          HasOutput := true;
+        end if;
+
+        if Pos >= Data.Length() then
+          discard try FinishDecoder(var Dec);
+          return Error(ZlibError.Truncated);
+        end if;
+    end case;
+  end while;
+end function;
+
+// Decompress one strict RFC 1950 zlib stream with a decoded limit of MaxOutputBytes.
+public function Decompress(
+  Data: array of uint8;
+  MaxOutputBytes: uint64
+): result of (array of uint8, ZlibError);
+ensures (Result: result of (array of uint8, ZlibError)): not Result.IsOk()
+  or (cast Result.Unwrap().Length() as uint64 <= MaxOutputBytes);
+begin
+  return DecompressWith(Data, DecoderOptions(MaxOutputBytes := Some(MaxOutputBytes)));
+end function;
+
+// Decompress one dictionary-free RFC 1950 zlib stream and require exactly ExpectedSize bytes.
+public function DecompressExact(
+  Data: array of uint8;
+  ExpectedSize: int64
+): result of (array of uint8, ZlibError);
+requires ExpectedSize >= 0;
+ensures (Result: result of (array of uint8, ZlibError)): not Result.IsOk()
+  or (Result.Unwrap().Length() = ExpectedSize);
+begin
+  if Data.Length() < 6 then
+    if Data.Length() >= 2 then
+      const Cmf0: int64 := cast Data[0] as int64;
+      const Flg0: int64 := cast Data[1] as int64;
+      if ((Cmf0 and 15) <> 8) or (Cmf0 > 127) or (((Cmf0 * 256 + Flg0) mod 31) <> 0) then
+        return Error(ZlibError.InvalidHeader);
+      end if;
+
+      if (Flg0 and 32) <> 0 then
+        return Error(ZlibError.PresetDictionaryUnsupported);
+      end if;
+    end if;
+
+    return Error(ZlibError.Truncated);
+  end if;
+  const Cmf: int64 := cast Data[0] as int64;
+  const Flg: int64 := cast Data[1] as int64;
+  if ((Cmf and 15) <> 8) or (Cmf > 127) or (((Cmf * 256 + Flg) mod 31) <> 0) then
+    return Error(ZlibError.InvalidHeader);
+  end if;
+
+  if (Flg and 32) <> 0 then
+    return Error(ZlibError.PresetDictionaryUnsupported);
+  end if;
+
+  // Run the shared inflate state machine directly from offset 2 to avoid copying the IDAT buffer.
+  var Inner: Inflate.State := Inflate.StartWithLimits(1 shl (8 + (Cmf shr 4)), 262144);
+  var Plain: array of uint8 := [];
+  var Pos: int64 := 2;
+  case Inflate.Feed(var Inner, Data, var Pos, var Plain, cast ExpectedSize as uint64) of
+    when Ok(const Complete: boolean):
+      if not Complete then
+        return Error(ZlibError.Truncated);
+      end if;
+
+      if Plain.Length() <> ExpectedSize then
+        return Error(ZlibError.SizeMismatch);
+      end if;
+
+      if Pos > Data.Length() - 4 then
+        return Error(ZlibError.Truncated);
+      end if;
+
+      if Pos < Data.Length() - 4 then
+        return Error(ZlibError.TrailingBytes);
+      end if;
+      const Expected: uint32 := ((cast Data[Pos] as uint32) shl 24)
+        or ((cast Data[Pos + 1] as uint32) shl 16)
+        or ((cast Data[Pos + 2] as uint32) shl 8)
+        or (cast Data[Pos + 3] as uint32);
+      if Adler32Update(Adler32Init(), Plain) <> Expected then
+        return Error(ZlibError.InvalidChecksum);
+      end if;
+
+      return Ok(Plain);
+    when Error(Inflate.StepError.InvalidStream):
+      return Error(ZlibError.InvalidStream);
+    when Error(Inflate.StepError.OutputLimit):
+      return Error(ZlibError.OutputLimit);
+    when Error(Inflate.StepError.MemoryLimit):
+      return Error(ZlibError.MemoryLimit);
+  end case;
 end function;
 
 end unit;

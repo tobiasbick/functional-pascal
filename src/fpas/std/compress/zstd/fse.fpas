@@ -1,0 +1,669 @@
+// [Documentation](../../../../../docs/pascal/std/compress/zstd.md)
+
+unit Std.Compress.Zstd.Fse;
+
+uses Std.Math.Bits as Bits;
+
+// Error reported while parsing or building FSE tables and bitstreams.
+public type FseError = enum
+  Corrupt;
+  TableLimit;
+end enum;
+
+// Prebuilt FSE decoding table.
+public type DTable = record
+  public AccuracyLog: int64 := 0;
+  public Symbol: array of uint8 := [];
+  public NumBits: array of uint8 := [];
+  public NextStateBase: array of uint32 := [];
+end record;
+
+// Prebuilt FSE encoding table paired with a matching DTable.
+public type CTable = record
+  public AccuracyLog: int64 := 0;
+  public TableSize: int64 := 0;
+  public Weights: array of int64 := [];
+  public Cumul: array of int64 := [];
+  public StateTable: array of int64 := [];
+end record;
+
+// Result of parsing an FSE normalized-count header.
+public type NCountHeader = record
+  public Norm: array of int32 := [];
+  public NumSymbols: int64 := 0;
+  public AccuracyLog: int64 := 0;
+  public BytesConsumed: int64 := 0;
+end record;
+
+// Backward bit reader operating from the end of a byte slice toward Start.
+public type BitReader = record
+  Data: array of uint8 := [];
+  Start: int64 := 0;
+  BitPos: int64 := 0;
+end record;
+
+// Forward LSB-first bit writer producing a backward-readable Zstd bitstream.
+public type BitWriter = record
+  Bytes: array of uint8 := [];
+  Count: int64 := 0;
+  Acc: uint64 := 0;
+  Bits: int64 := 0;
+end record;
+
+// Result of reading bits from a BitReader.
+public type BitRead = record
+  public Value: uint64 := 0;
+  public Valid: boolean := false;
+end record;
+
+// Return floor(log2(Value)) for positive Value.
+public pure function HighBit(Value: uint64): int64;
+requires Value > 0;
+begin
+  return (cast Bits.Length(Value) as int64) - 1;
+end function;
+
+// Initialize a backward bit reader over Data[Start..EndPos - 1] and skip its sentinel 1-bit.
+public function OpenBitReader(
+  Data: array of uint8;
+  Start: int64;
+  EndPos: int64
+): result of (BitReader, FseError);
+requires (Start >= 0) and (EndPos <= Data.Length());
+begin
+  if EndPos <= Start then
+    return Error(FseError.Corrupt);
+  end if;
+
+  const LastByte: uint8 := Data[EndPos - 1];
+  if LastByte = 0 then
+    return Error(FseError.Corrupt);
+  end if;
+
+  const SentinelBit: int64 := HighBit(cast LastByte as uint64);
+  const TotalBits: int64 := ((EndPos - Start - 1) * 8) + SentinelBit;
+  return Ok(BitReader(Data := Data, Start := Start, BitPos := TotalBits));
+end function;
+
+// Return the number of unread payload bits left in Reader.
+public pure function RemainingBits(Reader: BitReader): int64;
+begin
+  return Reader.BitPos;
+end function;
+
+// Read Count bits MSB-first from the backward bitstream. Count must be in 0..32.
+public function ReadBits(var Reader: BitReader; Count: int64): result of (uint64, FseError);
+requires (Count >= 0) and (Count <= 32);
+begin
+  if Count = 0 then
+    return Ok(cast 0 as uint64);
+  end if;
+
+  if Reader.BitPos < Count then
+    return Error(FseError.Corrupt);
+  end if;
+
+  const NewPos: int64 := Reader.BitPos - Count;
+  var Value: uint64 := 0;
+  var Left: int64 := Count;
+  var Pos: int64 := Reader.BitPos;
+  while Left > 0 do
+    const TopBit: int64 := Pos - 1;
+    const ByteIdx: int64 := Reader.Start + (TopBit div 8);
+    const BitInByte: int64 := TopBit mod 8;
+    const Avail: int64 := BitInByte + 1;
+    const Take: int64 := if Left < Avail then
+      Left
+    else
+      Avail
+    end if;
+    const Shift: int64 := Avail - Take;
+    const Mask: uint64 := (cast 1 as uint64 shl cast Take as uint64) - 1;
+    const Chunk: uint64 := ((cast Reader.Data[
+      ByteIdx
+    ] as uint64) shr cast Shift as uint64) and Mask;
+    Value := (Value shl cast Take as uint64) or Chunk;
+    Pos := Pos - Take;
+    Left := Left - Take;
+  end while;
+
+  Reader.BitPos := NewPos;
+  return Ok(Value);
+end function;
+
+// Peek up to Count bits MSB-first from Reader, zero-padding past the start of the stream.
+public function PeekBitsPadded(Reader: BitReader; Count: int64): uint64;
+requires (Count >= 0) and (Count <= 32);
+begin
+  if Count = 0 then
+    return 0;
+  end if;
+
+  const AvailTotal: int64 := Reader.BitPos;
+  const ReadCount: int64 := if AvailTotal < Count then
+    AvailTotal
+  else
+    Count
+  end if;
+  var Value: uint64 := 0;
+  var Left: int64 := ReadCount;
+  var Pos: int64 := AvailTotal;
+  while Left > 0 do
+    const TopBit: int64 := Pos - 1;
+    const ByteIdx: int64 := Reader.Start + (TopBit div 8);
+    const BitInByte: int64 := TopBit mod 8;
+    const Avail: int64 := BitInByte + 1;
+    const Take: int64 := if Left < Avail then
+      Left
+    else
+      Avail
+    end if;
+    const Shift: int64 := Avail - Take;
+    const Mask: uint64 := (cast 1 as uint64 shl cast Take as uint64) - 1;
+    const Chunk: uint64 := ((cast Reader.Data[
+      ByteIdx
+    ] as uint64) shr cast Shift as uint64) and Mask;
+    Value := (Value shl cast Take as uint64) or Chunk;
+    Pos := Pos - Take;
+    Left := Left - Take;
+  end while;
+
+  if ReadCount < Count then
+    Value := Value shl cast (Count - ReadCount) as uint64;
+  end if;
+
+  return Value;
+end function;
+
+// Create an empty backward-compatible forward bit writer.
+public function NewBitWriter(): BitWriter;
+begin
+  return BitWriter(
+    Bytes := array.CreateFilled(64, cast 0 as uint8),
+    Count := 0,
+    Acc := 0,
+    Bits := 0
+  );
+end function;
+
+procedure PushByte(var Writer: BitWriter; Item: uint8);
+begin
+  if Writer.Count >= Writer.Bytes.Length() then
+    const NewCap: int64 := if Writer.Bytes.Length() < 64 then
+      64
+    else
+      Writer.Bytes.Length() * 2
+    end if;
+    var Grown: array of uint8 := array.CreateFilled(NewCap, cast 0 as uint8);
+    for I: int64 := 0 to Writer.Count - 1 do
+      Grown[I] := Writer.Bytes[I];
+    end for;
+
+    Writer.Bytes := Grown;
+  end if;
+
+  Writer.Bytes[Writer.Count] := Item;
+  Writer.Count := Writer.Count + 1;
+end procedure;
+
+// Append the low Count bits of Value into Writer (Count in 0..31).
+public procedure WriteBits(var Writer: BitWriter; Value: uint64; Count: int64);
+requires (Count >= 0) and (Count <= 31);
+begin
+  if Count = 0 then
+    return;
+  end if;
+
+  const Mask: uint64 := (cast 1 as uint64 shl cast Count as uint64) - 1;
+  Writer.Acc := Writer.Acc or ((Value and Mask) shl cast Writer.Bits as uint64);
+  Writer.Bits := Writer.Bits + Count;
+  while Writer.Bits >= 8 do
+    const OutByte: uint8 := cast (Writer.Acc and $FF) as uint8;
+    PushByte(var Writer, OutByte);
+    Writer.Acc := Writer.Acc shr 8;
+    Writer.Bits := Writer.Bits - 8;
+  end while;
+end procedure;
+
+// Close Writer by appending the sentinel 1-bit and flushing the final byte.
+public function CloseBitWriter(var Writer: BitWriter): array of uint8;
+begin
+  WriteBits(var Writer, 1, 1);
+  if Writer.Bits > 0 then
+    const OutByte: uint8 := cast (Writer.Acc and $FF) as uint8;
+    PushByte(var Writer, OutByte);
+    Writer.Acc := 0;
+    Writer.Bits := 0;
+  end if;
+
+  if Writer.Count = Writer.Bytes.Length() then
+    return Writer.Bytes;
+  end if;
+
+  return Writer.Bytes[0..Writer.Count - 1];
+end function;
+
+// Read forward LSB-first bits from Data[Start..EndPos - 1], returning 0 past EndPos.
+function PeekForwardBits(Data: array of uint8; Start: int64; EndPos: int64; BitPos: int64): uint32;
+begin
+  var Out: uint32 := 0;
+  const ByteStart: int64 := Start + (BitPos div 8);
+  const BitShift: int64 := BitPos mod 8;
+  for I: int64 := 0 to 4 do
+    const Idx: int64 := ByteStart + I;
+    if Idx < EndPos then
+      const B: uint64 := cast Data[Idx] as uint64;
+      const Sh: int64 := I * 8 - BitShift;
+      if Sh >= 0 then
+        if Sh < 32 then
+          Out := Out or cast ((B shl cast Sh as uint64) and $FFFFFFFF) as uint32;
+        end if;
+      else
+        Out := Out or cast (B shr cast (-Sh) as uint64) as uint32;
+      end if;
+    end if;
+  end for;
+
+  return Out;
+end function;
+
+// Parse an RFC 8878 section 4.1.1 FSE normalized frequency table header.
+public function ReadNCount(
+  Data: array of uint8;
+  Start: int64;
+  EndPos: int64;
+  MaxSymbol: int64;
+  MaxAccuracyLog: int64
+): result of (NCountHeader, FseError);
+requires (Start >= 0) and (EndPos <= Data.Length()) and (MaxSymbol >= 0) and (MaxAccuracyLog >= 5);
+begin
+  if EndPos <= Start then
+    return Error(FseError.Corrupt);
+  end if;
+
+  const MaxBits: int64 := (EndPos - Start) * 8;
+  var BitPos: int64 := 0;
+  var Word: uint32 := PeekForwardBits(Data, Start, EndPos, BitPos);
+  const AccuracyLog: int64 := cast (Word and $F) as int64 + 5;
+  if AccuracyLog > MaxAccuracyLog then
+    return Error(FseError.Corrupt);
+  end if;
+
+  BitPos := BitPos + 4;
+  var Remaining: int64 := (1 shl cast AccuracyLog as int64) + 1;
+  var Threshold: int64 := 1 shl cast AccuracyLog as int64;
+  var NbBits: int64 := AccuracyLog + 1;
+  var Norm: array of int32 := array.CreateFilled(MaxSymbol + 1, cast 0 as int32);
+  var CharNum: int64 := 0;
+  var PrevZero: boolean := false;
+
+  while (Remaining > 1) and (CharNum <= MaxSymbol) do
+    if PrevZero then
+      var N0: int64 := CharNum;
+      Word := PeekForwardBits(Data, Start, EndPos, BitPos);
+      while (Word and $FFFF) = $FFFF do
+        N0 := N0 + 24;
+        BitPos := BitPos + 16;
+        if (BitPos > MaxBits) or (N0 > MaxSymbol + 1) then
+          return Error(FseError.Corrupt);
+        end if;
+
+        Word := PeekForwardBits(Data, Start, EndPos, BitPos);
+      end while;
+
+      while (Word and 3) = 3 do
+        N0 := N0 + 3;
+        BitPos := BitPos + 2;
+        if (BitPos > MaxBits) or (N0 > MaxSymbol + 1) then
+          return Error(FseError.Corrupt);
+        end if;
+
+        Word := PeekForwardBits(Data, Start, EndPos, BitPos);
+      end while;
+
+      N0 := N0 + cast (Word and 3) as int64;
+      BitPos := BitPos + 2;
+      if (N0 > MaxSymbol) or (BitPos > MaxBits + 7) then
+        return Error(FseError.Corrupt);
+      end if;
+
+      while CharNum < N0 do
+        Norm[CharNum] := 0;
+        CharNum := CharNum + 1;
+      end while;
+    end if;
+
+    Word := PeekForwardBits(Data, Start, EndPos, BitPos);
+    const MaxVal: int64 := (2 * Threshold - 1) - Remaining;
+    var Count: int64 := 0;
+    const LowMask: uint32 := cast (Threshold - 1) as uint32;
+    const HighMask: uint32 := cast (2 * Threshold - 1) as uint32;
+    if cast (Word and LowMask) as int64 < MaxVal then
+      Count := cast (Word and LowMask) as int64;
+      BitPos := BitPos + NbBits - 1;
+    else
+      Count := cast (Word and HighMask) as int64;
+      if Count >= Threshold then
+        Count := Count - MaxVal;
+      end if;
+
+      BitPos := BitPos + NbBits;
+    end if;
+
+    Count := Count - 1;
+    if Count >= 0 then
+      Remaining := Remaining - Count;
+    else
+      Remaining := Remaining - 1;
+    end if;
+
+    Norm[CharNum] := cast Count as int32;
+    CharNum := CharNum + 1;
+    PrevZero := Count = 0;
+
+    if Remaining < Threshold then
+      if Remaining <= 1 then
+        break;
+      end if;
+
+      NbBits := HighBit(cast Remaining as uint64) + 1;
+      Threshold := 1 shl cast (NbBits - 1) as int64;
+    end if;
+  end while;
+
+  if (Remaining <> 1) or (BitPos > MaxBits) then
+    return Error(FseError.Corrupt);
+  end if;
+
+  const Consumed: int64 := (BitPos + 7) div 8;
+  return Ok(
+    NCountHeader(
+      Norm := Norm[0..CharNum - 1],
+      NumSymbols := CharNum,
+      AccuracyLog := AccuracyLog,
+      BytesConsumed := Consumed
+    )
+  );
+end function;
+
+// Build an FSE decoding table from a validated normalized distribution.
+public function BuildDTable(
+  Norm: array of int32;
+  AccuracyLog: int64;
+  MaxTableBytes: uint64
+): result of (DTable, FseError);
+requires (AccuracyLog >= 5) and (AccuracyLog <= 12);
+begin
+  const TableSize: int64 := 1 shl cast AccuracyLog as int64;
+  const EstBytes: uint64 := cast TableSize as uint64 * 8;
+  if EstBytes > MaxTableBytes then
+    return Error(FseError.TableLimit);
+  end if;
+
+  const NumSymbols: int64 := Norm.Length();
+  if NumSymbols = 0 then
+    return Error(FseError.Corrupt);
+  end if;
+
+  const TableMask: int64 := TableSize - 1;
+  const Step: int64 := (TableSize shr 1) + (TableSize shr 3) + 3;
+  var HighThreshold: int64 := TableSize - 1;
+  var Symbols: array of uint8 := array.CreateFilled(TableSize, cast 0 as uint8);
+  var NumBits: array of uint8 := array.CreateFilled(TableSize, cast 0 as uint8);
+  var NextStateBase: array of uint32 := array.CreateFilled(TableSize, cast 0 as uint32);
+  var SymbolNext: array of uint32 := array.CreateFilled(NumSymbols, cast 0 as uint32);
+  var Sum: int64 := 0;
+
+  for S: int64 := 0 to NumSymbols - 1 do
+    const Count: int64 := cast Norm[S] as int64;
+    if Count = -1 then
+      if HighThreshold < 0 then
+        return Error(FseError.Corrupt);
+      end if;
+
+      Symbols[HighThreshold] := cast S as uint8;
+      HighThreshold := HighThreshold - 1;
+      SymbolNext[S] := 1;
+      Sum := Sum + 1;
+    elsif Count > 0 then
+      SymbolNext[S] := cast Count as uint32;
+      Sum := Sum + Count;
+    elsif Count < -1 then
+      return Error(FseError.Corrupt);
+    end if;
+  end for;
+
+  if Sum <> TableSize then
+    return Error(FseError.Corrupt);
+  end if;
+
+  var Position: int64 := 0;
+  for S: int64 := 0 to NumSymbols - 1 do
+    const Count: int64 := cast Norm[S] as int64;
+    if Count > 0 then
+      for I: int64 := 0 to Count - 1 do
+        Symbols[Position] := cast S as uint8;
+        Position := (Position + Step) and TableMask;
+        while Position > HighThreshold do
+          Position := (Position + Step) and TableMask;
+        end while;
+      end for;
+    end if;
+  end for;
+
+  if Position <> 0 then
+    return Error(FseError.Corrupt);
+  end if;
+
+  for U: int64 := 0 to TableSize - 1 do
+    const S: int64 := cast Symbols[U] as int64;
+    const NextState: uint32 := SymbolNext[S];
+    if NextState = 0 then
+      return Error(FseError.Corrupt);
+    end if;
+
+    SymbolNext[S] := NextState + 1;
+    const Nb: int64 := AccuracyLog - HighBit(cast NextState as uint64);
+    NumBits[U] := cast Nb as uint8;
+    NextStateBase[U] := cast ((cast NextState as int64 shl cast Nb as int64) - TableSize) as uint32;
+  end for;
+
+  return Ok(
+    DTable(
+      AccuracyLog := AccuracyLog,
+      Symbol := Symbols,
+      NumBits := NumBits,
+      NextStateBase := NextStateBase
+    )
+  );
+end function;
+
+// Build a single-symbol RLE FSE decoding table.
+public function BuildRleDTable(SymbolValue: uint8): DTable;
+begin
+  return DTable(
+    AccuracyLog := 0,
+    Symbol := [SymbolValue],
+    NumBits := [0],
+    NextStateBase := [0]
+  );
+end function;
+
+// Build an FSE encoding table matching BuildDTable(Norm, AccuracyLog).
+public function BuildCTable(Norm: array of int32; AccuracyLog: int64): result of (CTable, FseError);
+requires (AccuracyLog >= 5) and (AccuracyLog <= 12);
+begin
+  const Dec: DTable := try BuildDTable(Norm, AccuracyLog, 1048576);
+  const TableSize: int64 := 1 shl cast AccuracyLog as int64;
+  const NumSymbols: int64 := Norm.Length();
+  var Weights: array of int64 := array.CreateFilled(NumSymbols, cast 0 as int64);
+  var Cumul: array of int64 := array.CreateFilled(NumSymbols + 1, cast 0 as int64);
+  var Total: int64 := 0;
+
+  for S: int64 := 0 to NumSymbols - 1 do
+    Cumul[S] := Total;
+    const C: int64 := cast Norm[S] as int64;
+    if C = -1 then
+      Weights[S] := 1;
+      Total := Total + 1;
+    elsif C > 0 then
+      Weights[S] := C;
+      Total := Total + C;
+    end if;
+  end for;
+
+  Cumul[NumSymbols] := Total;
+  var StateTable: array of int64 := array.CreateFilled(TableSize, cast 0 as int64);
+  var Cursor: array of int64 := Cumul;
+  for U: int64 := 0 to TableSize - 1 do
+    const S: int64 := cast Dec.Symbol[U] as int64;
+    StateTable[Cursor[S]] := U;
+    Cursor[S] := Cursor[S] + 1;
+  end for;
+
+  return Ok(
+    CTable(
+      AccuracyLog := AccuracyLog,
+      TableSize := TableSize,
+      Weights := Weights,
+      Cumul := Cumul,
+      StateTable := StateTable
+    )
+  );
+end function;
+
+// Initialize an FSE encoder state for the last sequence symbol.
+public pure function InitCState(Table: CTable; Sym: int64): int64;
+requires (Sym >= 0) and (Sym < Table.Weights.Length()) and (Table.Weights[Sym] > 0);
+begin
+  return Table.StateTable[Table.Cumul[Sym]];
+end function;
+
+// Encode Sym targeting the decoder state State, updating State to the predecessor state.
+public procedure EncodeSymbol(Table: CTable; var State: int64; Sym: int64; var Writer: BitWriter);
+requires (Sym >= 0) and (Sym < Table.Weights.Length()) and (Table.Weights[Sym] > 0);
+begin
+  const W: int64 := Table.Weights[Sym];
+  const NbLo: int64 := Table.AccuracyLog - HighBit(cast W as uint64);
+  var Nb: int64 := NbLo;
+  var NextState: int64 := (State + Table.TableSize) shr cast Nb as int64;
+  if NextState >= 2 * W then
+    Nb := NbLo + 1;
+    NextState := (State + Table.TableSize) shr cast Nb as int64;
+  elsif NextState < W then
+    Nb := NbLo - 1;
+    NextState := (State + Table.TableSize) shr cast Nb as int64;
+  end if;
+
+  const Mask: uint64 := (cast 1 as uint64 shl cast Nb as uint64) - 1;
+  WriteBits(var Writer, cast (State + Table.TableSize) as uint64 and Mask, Nb);
+  State := Table.StateTable[Table.Cumul[Sym] + (NextState - W)];
+end procedure;
+
+// RFC 8878 predefined normalized distribution for Literals_Length (accuracy 6, 36 symbols).
+public function PredefinedLiteralsLengthNorm(): array of int32;
+begin
+  return [
+    4, 3, 2, 2, 2, 2, 2, 2,
+    2, 2, 2, 2, 2, 1, 1, 1,
+    2, 2, 2, 2, 2, 2, 2, 2,
+    2, 3, 2, 1, 1, 1, 1, 1,
+    -1, -1, -1, -1
+  ];
+end function;
+
+// RFC 8878 predefined normalized distribution for Match_Length (accuracy 6, 53 symbols).
+public function PredefinedMatchLengthNorm(): array of int32;
+begin
+  return [
+    1, 4, 3, 2, 2, 2, 2, 2,
+    2, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, -1, -1,
+    -1, -1, -1, -1, -1
+  ];
+end function;
+
+// RFC 8878 predefined normalized distribution for Offset (accuracy 5, 29 symbols).
+public function PredefinedOffsetNorm(): array of int32;
+begin
+  return [
+    1, 1, 1, 1, 1, 1, 2, 2,
+    2, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1,
+    -1, -1, -1, -1, -1
+  ];
+end function;
+
+// Decode an interleaved two-state FSE byte stream (used for Huffman weights).
+public function DecompressTwoState(
+  Table: DTable;
+  Data: array of uint8;
+  Start: int64;
+  EndPos: int64;
+  MaxOutput: int64
+): result of (array of uint8, FseError);
+requires (Start >= 0) and (EndPos <= Data.Length()) and (MaxOutput >= 0);
+begin
+  var Reader: BitReader := try OpenBitReader(Data, Start, EndPos);
+  var State1: int64 := cast (try ReadBits(var Reader, Table.AccuracyLog)) as int64;
+  var State2: int64 := cast (try ReadBits(var Reader, Table.AccuracyLog)) as int64;
+  var Out: array of uint8 := [];
+  var Buf: array of uint8 := array.CreateFilled(MaxOutput, cast 0 as uint8);
+  var OutLen: int64 := 0;
+
+  while true do
+    if OutLen >= MaxOutput then
+      return Error(FseError.Corrupt);
+    end if;
+
+    Buf[OutLen] := Table.Symbol[State1];
+    OutLen := OutLen + 1;
+    const Nb1: int64 := cast Table.NumBits[State1] as int64;
+    if RemainingBits(Reader) < Nb1 then
+      if OutLen >= MaxOutput then
+        return Error(FseError.Corrupt);
+      end if;
+
+      Buf[OutLen] := Table.Symbol[State2];
+      OutLen := OutLen + 1;
+      break;
+    end if;
+
+    const Bits1: uint64 := try ReadBits(var Reader, Nb1);
+    State1 := (cast Table.NextStateBase[State1] as int64) + (cast Bits1 as int64);
+
+    if OutLen >= MaxOutput then
+      return Error(FseError.Corrupt);
+    end if;
+
+    Buf[OutLen] := Table.Symbol[State2];
+    OutLen := OutLen + 1;
+    const Nb2: int64 := cast Table.NumBits[State2] as int64;
+    if RemainingBits(Reader) < Nb2 then
+      if OutLen >= MaxOutput then
+        return Error(FseError.Corrupt);
+      end if;
+
+      Buf[OutLen] := Table.Symbol[State1];
+      OutLen := OutLen + 1;
+      break;
+    end if;
+
+    const Bits2: uint64 := try ReadBits(var Reader, Nb2);
+    State2 := (cast Table.NextStateBase[State2] as int64) + (cast Bits2 as int64);
+  end while;
+
+  if OutLen = 0 then
+    Out := [];
+  else
+    Out := Buf[0..OutLen - 1];
+  end if;
+
+  return Ok(Out);
+end function;
+
+end unit;
+

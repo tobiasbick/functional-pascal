@@ -6,15 +6,28 @@ uses Std.Compress.Deflate.History as History;
 uses Std.Compress.Deflate.Huffman as Huffman;
 
 // Outcome of advancing the incremental DEFLATE decoder.
+public type StepOutcome = enum
+  // The decoder consumed available input and needs more bytes to finish.
+  NeedInput;
+  // The step output cap was reached before the final block completed.
+  NeedOutput;
+  // The final DEFLATE block has completed.
+  Complete;
+end enum;
+
+// Failure reported by the incremental DEFLATE decoder.
 public type StepError = enum
   // The compressed bits do not describe a valid DEFLATE block.
   InvalidStream;
-  // Decoding another byte would exceed the caller's output limit.
+  // Decoding another byte would exceed the caller's cumulative output limit.
   OutputLimit;
+  // Sliding window and Huffman tables exceeded the caller's working memory limit.
+  MemoryLimit;
 end enum;
 
 const FixedLit: Huffman.Table := Huffman.FixedLitLen();
 const FixedDist: Huffman.Table := Huffman.FixedDist();
+const DefaultMaxWorkingBytes: int64 := 262144;
 
 type Phase = enum
   BlockHeader;
@@ -25,9 +38,11 @@ type Phase = enum
   DynTreeSym;
   DynTreeExtra;
   HuffSym;
+  EmitLit;
   HuffLenExtra;
   HuffDist;
   HuffDistExtra;
+  MatchCopy;
   Done;
 end enum;
 
@@ -39,6 +54,9 @@ public type State = record
   BitCount: int64 := 0;
   Window: History.Window := History.Window();
   MaxDistance: int64 := 32768;
+  MaxWorkingBytes: int64 := DefaultMaxWorkingBytes;
+  // Cumulative decoded bytes emitted across all completed calls on this state.
+  public TotalOutput: uint64 := 0;
   StoredLeft: int64 := 0;
   HLit: int64 := 0;
   HDist: int64 := 0;
@@ -50,15 +68,38 @@ public type State = record
   LitTable: Huffman.Table := Huffman.Table();
   DistTable: Huffman.Table := Huffman.Table();
   MatchLen: int64 := 0;
+  MatchDist: int64 := 0;
+  PendingLit: int64 := -1;
   PendingCode: int64 := 0;
 end record;
 
-// Return a fresh decoder with matches limited to WindowBytes of prior output.
+function TableBytes(Table: Huffman.Table): int64;
+begin
+  return (Table.Counts.Length() + Table.Symbols.Length()) * 8 + Table.Prefix.Length() * 2;
+end function;
+
+// Return the current working memory footprint in bytes for window and tables.
+public function WorkingBytes(S: State): int64;
+begin
+  return S.Window.Data.Length() + S.DynLengths.Length() * 8 + TableBytes(S.CodeLenTable) +
+    TableBytes(S.LitTable) + TableBytes(S.DistTable);
+end function;
+
+// Return a fresh decoder with matches limited to WindowBytes and the default working memory cap.
 public function Start(WindowBytes: int64): State;
 requires (WindowBytes >= 256) and (WindowBytes <= 32768);
 ensures (Result: State): Result.MaxDistance = WindowBytes;
 begin
-  return State(MaxDistance := WindowBytes);
+  return State(MaxDistance := WindowBytes, MaxWorkingBytes := DefaultMaxWorkingBytes);
+end function;
+
+// Return a fresh decoder with explicit WindowBytes and MaxWorkingBytes limits.
+public function StartWithLimits(WindowBytes: int64; MaxWorkingBytes: int64): State;
+requires (WindowBytes >= 256) and (WindowBytes <= 32768) and (MaxWorkingBytes >= 0);
+ensures (Result: State): (Result.MaxDistance = WindowBytes)
+  and (Result.MaxWorkingBytes = MaxWorkingBytes);
+begin
+  return State(MaxDistance := WindowBytes, MaxWorkingBytes := MaxWorkingBytes);
 end function;
 
 // Return true once the final DEFLATE block has completed.
@@ -134,29 +175,39 @@ begin
   return -2;
 end function;
 
-function FinishDynTrees(var S: State): boolean;
+function FinishDynTrees(var S: State): option of StepError;
 begin
   if S.DynLengths[256] = 0 then
-    return false;
+    return Some(StepError.InvalidStream);
   end if;
 
   // A block with no payload can use one one-bit end-of-block code.
+  var Lit: Huffman.Table := Huffman.Table();
   case Huffman.Build(S.DynLengths, S.HLit, true) of
-    when Some(const Lit: Huffman.Table):
-      S.LitTable := Lit;
+    when Some(const BuiltLit: Huffman.Table):
+      Lit := BuiltLit;
     when None:
-      return false;
+      return Some(StepError.InvalidStream);
   end case;
   const DistLens: array of int64 := S.DynLengths[S.HLit..S.HLit + S.HDist - 1];
+  var Dist: Huffman.Table := Huffman.Table();
   case Huffman.Build(DistLens, S.HDist, true) of
-    when Some(const Dist: Huffman.Table):
-      S.DistTable := Dist;
+    when Some(const BuiltDist: Huffman.Table):
+      Dist := BuiltDist;
     when None:
-      return false;
+      return Some(StepError.InvalidStream);
   end case;
 
+  if S.Window.Data.Length() + TableBytes(Lit) + TableBytes(Dist) > S.MaxWorkingBytes then
+    return Some(StepError.MemoryLimit);
+  end if;
+
+  S.LitTable := Lit;
+  S.DistTable := Dist;
+  S.DynLengths := [];
+  S.CodeLenTable := Huffman.Table();
   S.Step := Phase.HuffSym;
-  return true;
+  return None;
 end function;
 
 procedure GrowOutput(var OutBuf: array of uint8; Need: int64; Limit: uint64);
@@ -214,13 +265,19 @@ function Decode(
   Input: array of uint8;
   var Pos: int64;
   var Output: array of uint8;
-  Limit: uint64
-): result of (boolean, StepError);
+  TotalLimit: uint64;
+  StepCap: int64
+): result of (StepOutcome, StepError);
 begin
-  const MaxAlloc: uint64 := if Limit > 9223372036854775807 then
+  const AllocCap: uint64 := if TotalLimit < cast StepCap as uint64 then
+    TotalLimit
+  else
+    cast StepCap as uint64
+  end if;
+  const MaxAlloc: uint64 := if AllocCap > 9223372036854775807 then
     9223372036854775807
   else
-    Limit
+    AllocCap
   end if;
   const InputCap: uint64 := cast Input.Length() as uint64;
   const InitEstimate: uint64 := if InputCap > 1073741824 then
@@ -248,20 +305,35 @@ begin
       when Phase.BlockHeader:
         if not PullBits(var S, Input, var Pos, 3) then
           Output := FinishOutput(OutBuf, OutLen);
-          return Ok(false);
+          return Ok(StepOutcome.NeedInput);
         end if;
 
         S.FinalBlock := TakeBits(var S, 1) = 1;
         const BType: uint64 := TakeBits(var S, 2);
         if BType = 0 then
+          S.DynLengths := [];
+          S.CodeLenTable := Huffman.Table();
+          S.LitTable := Huffman.Table();
+          S.DistTable := Huffman.Table();
           S.BitBuf := 0;
           S.BitCount := 0;
           S.Step := Phase.StoredLen;
         elsif BType = 1 then
+          S.DynLengths := [];
+          S.CodeLenTable := Huffman.Table();
+          if S.Window.Data.Length() + TableBytes(FixedLit) + TableBytes(FixedDist) >
+            S.MaxWorkingBytes
+          then
+            Output := FinishOutput(OutBuf, OutLen);
+            return Error(StepError.MemoryLimit);
+          end if;
+
           S.LitTable := FixedLit;
           S.DistTable := FixedDist;
           S.Step := Phase.HuffSym;
         elsif BType = 2 then
+          S.DynLengths := [];
+          S.CodeLenTable := Huffman.Table();
           S.Step := Phase.DynCounts;
         else
           Output := FinishOutput(OutBuf, OutLen);
@@ -270,7 +342,7 @@ begin
       when Phase.StoredLen:
         if not PullBits(var S, Input, var Pos, 32) then
           Output := FinishOutput(OutBuf, OutLen);
-          return Ok(false);
+          return Ok(StepOutcome.NeedInput);
         end if;
         const Len: uint64 := TakeBits(var S, 16);
         const NLen: uint64 := TakeBits(var S, 16);
@@ -290,23 +362,39 @@ begin
           S.Step := Phase.StoredData;
         end if;
       when Phase.StoredData:
-        if Pos >= Input.Length() then
-          Output := FinishOutput(OutBuf, OutLen);
-          return Ok(false);
-        end if;
-
-        const Available: int64 := Input.Length() - Pos;
-        const Count: int64 := if S.StoredLeft < Available then
-          S.StoredLeft
-        else
-          Available
-        end if;
-        if cast Count as uint64 > Limit - cast OutLen as uint64 then
+        if (S.StoredLeft > 0) and (cast OutLen as uint64 >= TotalLimit) then
           Output := FinishOutput(OutBuf, OutLen);
           return Error(StepError.OutputLimit);
         end if;
 
-        GrowOutput(var OutBuf, OutLen + Count, Limit);
+        if OutLen >= StepCap then
+          Output := FinishOutput(OutBuf, OutLen);
+          return Ok(StepOutcome.NeedOutput);
+        end if;
+
+        if Pos >= Input.Length() then
+          Output := FinishOutput(OutBuf, OutLen);
+          return Ok(StepOutcome.NeedInput);
+        end if;
+
+        const Available: int64 := Input.Length() - Pos;
+        const RawCount: int64 := if S.StoredLeft < Available then
+          S.StoredLeft
+        else
+          Available
+        end if;
+        const StepLeft: int64 := StepCap - OutLen;
+        const Count: int64 := if RawCount < StepLeft then
+          RawCount
+        else
+          StepLeft
+        end if;
+        if cast Count as uint64 > TotalLimit - cast OutLen as uint64 then
+          Output := FinishOutput(OutBuf, OutLen);
+          return Error(StepError.OutputLimit);
+        end if;
+
+        GrowOutput(var OutBuf, OutLen + Count, AllocCap);
         for I: int64 := 0 to Count - 1 do
           OutBuf[OutLen + I] := Input[Pos + I];
         end for;
@@ -321,11 +409,14 @@ begin
           else
             Phase.BlockHeader
           end if;
+        elsif OutLen >= StepCap then
+          Output := FinishOutput(OutBuf, OutLen);
+          return Ok(StepOutcome.NeedOutput);
         end if;
       when Phase.DynCounts:
         if not PullBits(var S, Input, var Pos, 14) then
           Output := FinishOutput(OutBuf, OutLen);
-          return Ok(false);
+          return Ok(StepOutcome.NeedInput);
         end if;
 
         S.HLit := cast TakeBits(var S, 5) as int64 + 257;
@@ -336,6 +427,13 @@ begin
           return Error(StepError.InvalidStream);
         end if;
 
+        if S.Window.Data.Length() + TableBytes(S.LitTable) + TableBytes(S.DistTable) + 19 * 8 >
+          S.MaxWorkingBytes
+        then
+          Output := FinishOutput(OutBuf, OutLen);
+          return Error(StepError.MemoryLimit);
+        end if;
+
         S.DynLengths := array.CreateFilled(19, 0);
         S.DynIndex := 0;
         S.Step := Phase.DynCodeLens;
@@ -343,7 +441,7 @@ begin
         while S.DynIndex < S.HCLen do
           if not PullBits(var S, Input, var Pos, 3) then
             Output := FinishOutput(OutBuf, OutLen);
-            return Ok(false);
+            return Ok(StepOutcome.NeedInput);
           end if;
 
           S.DynLengths[Huffman.CodeLenOrder(S.DynIndex)] := cast TakeBits(var S, 3) as int64;
@@ -352,6 +450,13 @@ begin
 
         case Huffman.Build(S.DynLengths, 19, false) of
           when Some(const Table: Huffman.Table):
+            if S.Window.Data.Length() + TableBytes(S.LitTable) + TableBytes(S.DistTable) +
+              TableBytes(Table) + (S.HLit + S.HDist) * 8 > S.MaxWorkingBytes
+            then
+              Output := FinishOutput(OutBuf, OutLen);
+              return Error(StepError.MemoryLimit);
+            end if;
+
             S.CodeLenTable := Table;
           when None:
             Output := FinishOutput(OutBuf, OutLen);
@@ -366,7 +471,7 @@ begin
         const Sym: int64 := DecodeHuff(var S, Input, var Pos, CodeTbl);
         if Sym = -1 then
           Output := FinishOutput(OutBuf, OutLen);
-          return Ok(false);
+          return Ok(StepOutcome.NeedInput);
         elsif Sym < 0 then
           Output := FinishOutput(OutBuf, OutLen);
           return Error(StepError.InvalidStream);
@@ -376,10 +481,13 @@ begin
           S.DynLengths[S.DynIndex] := Sym;
           S.DynIndex := S.DynIndex + 1;
           if S.DynIndex = S.HLit + S.HDist then
-            if not FinishDynTrees(var S) then
-              Output := FinishOutput(OutBuf, OutLen);
-              return Error(StepError.InvalidStream);
-            end if;
+            case FinishDynTrees(var S) of
+              when Some(const Cause: StepError):
+                Output := FinishOutput(OutBuf, OutLen);
+                return Error(Cause);
+              when None:
+                null;
+            end case;
           end if;
         else
           S.DynRepeatSym := Sym;
@@ -395,7 +503,7 @@ begin
         end if;
         if not PullBits(var S, Input, var Pos, ExtraBits) then
           Output := FinishOutput(OutBuf, OutLen);
-          return Ok(false);
+          return Ok(StepOutcome.NeedInput);
         end if;
         const Raw: int64 := cast TakeBits(var S, ExtraBits) as int64;
         var Repeat: int64 := 0;
@@ -427,10 +535,13 @@ begin
         end for;
 
         if S.DynIndex = S.HLit + S.HDist then
-          if not FinishDynTrees(var S) then
-            Output := FinishOutput(OutBuf, OutLen);
-            return Error(StepError.InvalidStream);
-          end if;
+          case FinishDynTrees(var S) of
+            when Some(const Cause: StepError):
+              Output := FinishOutput(OutBuf, OutLen);
+              return Error(Cause);
+            when None:
+              null;
+          end case;
         else
           S.Step := Phase.DynTreeSym;
         end if;
@@ -455,7 +566,7 @@ begin
               S.BitBuf := Bits;
               S.BitCount := Available;
               Output := FinishOutput(OutBuf, OutLen);
-              return Ok(false);
+              return Ok(StepOutcome.NeedInput);
             end if;
 
             Bits := Bits or ((cast Input[Pos] as uint64) shl cast Available as uint64);
@@ -471,7 +582,7 @@ begin
             Available := S.BitCount;
             if Sym = -1 then
               Output := FinishOutput(OutBuf, OutLen);
-              return Ok(false);
+              return Ok(StepOutcome.NeedInput);
             end if;
           end if;
 
@@ -483,15 +594,24 @@ begin
           end if;
 
           if Sym < 256 then
-            if cast OutLen as uint64 >= Limit then
+            if cast OutLen as uint64 >= TotalLimit then
               S.BitBuf := Bits;
               S.BitCount := Available;
               Output := FinishOutput(OutBuf, OutLen);
               return Error(StepError.OutputLimit);
             end if;
 
+            if OutLen >= StepCap then
+              S.BitBuf := Bits;
+              S.BitCount := Available;
+              S.PendingLit := Sym;
+              S.Step := Phase.EmitLit;
+              Output := FinishOutput(OutBuf, OutLen);
+              return Ok(StepOutcome.NeedOutput);
+            end if;
+
             if OutLen = OutBuf.Length() then
-              GrowOutput(var OutBuf, OutLen + 1, Limit);
+              GrowOutput(var OutBuf, OutLen + 1, AllocCap);
             end if;
 
             OutBuf[OutLen] := cast Sym as uint8;
@@ -516,11 +636,30 @@ begin
             break;
           end if;
         end while;
+      when Phase.EmitLit:
+        if cast OutLen as uint64 >= TotalLimit then
+          Output := FinishOutput(OutBuf, OutLen);
+          return Error(StepError.OutputLimit);
+        end if;
+
+        if OutLen >= StepCap then
+          Output := FinishOutput(OutBuf, OutLen);
+          return Ok(StepOutcome.NeedOutput);
+        end if;
+
+        if OutLen = OutBuf.Length() then
+          GrowOutput(var OutBuf, OutLen + 1, AllocCap);
+        end if;
+
+        OutBuf[OutLen] := cast S.PendingLit as uint8;
+        OutLen := OutLen + 1;
+        S.PendingLit := -1;
+        S.Step := Phase.HuffSym;
       when Phase.HuffLenExtra:
         const Extra: int64 := Huffman.LengthExtra(S.PendingCode);
         if (Extra > 0) and not PullBits(var S, Input, var Pos, Extra) then
           Output := FinishOutput(OutBuf, OutLen);
-          return Ok(false);
+          return Ok(StepOutcome.NeedInput);
         end if;
         const Add: int64 := if Extra > 0 then
           cast TakeBits(var S, Extra) as int64
@@ -534,7 +673,7 @@ begin
         const DistSym: int64 := DecodeHuff(var S, Input, var Pos, DistTbl);
         if DistSym = -1 then
           Output := FinishOutput(OutBuf, OutLen);
-          return Ok(false);
+          return Ok(StepOutcome.NeedInput);
         elsif (DistSym < 0) or (DistSym > 29) then
           Output := FinishOutput(OutBuf, OutLen);
           return Error(StepError.InvalidStream);
@@ -546,7 +685,7 @@ begin
         const Extra: int64 := Huffman.DistExtra(S.PendingCode);
         if (Extra > 0) and not PullBits(var S, Input, var Pos, Extra) then
           Output := FinishOutput(OutBuf, OutLen);
-          return Ok(false);
+          return Ok(StepOutcome.NeedInput);
         end if;
         const Add: int64 := if Extra > 0 then
           cast TakeBits(var S, Extra) as int64
@@ -560,19 +699,34 @@ begin
         end if;
 
         const Length: int64 := S.MatchLen;
-        if cast Length as uint64 > Limit - cast OutLen as uint64 then
+        if (cast OutLen as uint64 >= TotalLimit)
+          or (cast Length as uint64 > TotalLimit - cast OutLen as uint64)
+        then
           Output := FinishOutput(OutBuf, OutLen);
           return Error(StepError.OutputLimit);
         end if;
 
-        if OutLen + Length > OutBuf.Length() then
-          GrowOutput(var OutBuf, OutLen + Length, Limit);
+        S.MatchDist := Distance;
+        const StepLeft: int64 := StepCap - OutLen;
+        const CopyCount: int64 := if Length < StepLeft then
+          Length
+        else
+          StepLeft
+        end if;
+        if CopyCount = 0 then
+          S.Step := Phase.MatchCopy;
+          Output := FinishOutput(OutBuf, OutLen);
+          return Ok(StepOutcome.NeedOutput);
+        end if;
+
+        if OutLen + CopyCount > OutBuf.Length() then
+          GrowOutput(var OutBuf, OutLen + CopyCount, AllocCap);
         end if;
 
         // Negative positions refer to the previous chunk. Reading the growing
         // output also handles overlaps, including a distance of one byte.
         var Source: int64 := OutLen - Distance;
-        const Past: int64 := Source + Length;
+        const Past: int64 := Source + CopyCount;
         while (Source < 0) and (Source < Past) do
           OutBuf[OutLen] := S.Window.Data[(S.Window.Pos + Source + 32768) and 32767];
           OutLen := OutLen + 1;
@@ -585,6 +739,59 @@ begin
           Source := Source + 1;
         end while;
 
+        S.MatchLen := Length - CopyCount;
+        if S.MatchLen > 0 then
+          S.Step := Phase.MatchCopy;
+          Output := FinishOutput(OutBuf, OutLen);
+          return Ok(StepOutcome.NeedOutput);
+        end if;
+
+        S.Step := Phase.HuffSym;
+      when Phase.MatchCopy:
+        const Length: int64 := S.MatchLen;
+        const Distance: int64 := S.MatchDist;
+        if (cast OutLen as uint64 >= TotalLimit)
+          or (cast Length as uint64 > TotalLimit - cast OutLen as uint64)
+        then
+          Output := FinishOutput(OutBuf, OutLen);
+          return Error(StepError.OutputLimit);
+        end if;
+
+        const StepLeft: int64 := StepCap - OutLen;
+        if StepLeft <= 0 then
+          Output := FinishOutput(OutBuf, OutLen);
+          return Ok(StepOutcome.NeedOutput);
+        end if;
+
+        const CopyCount: int64 := if Length < StepLeft then
+          Length
+        else
+          StepLeft
+        end if;
+        if OutLen + CopyCount > OutBuf.Length() then
+          GrowOutput(var OutBuf, OutLen + CopyCount, AllocCap);
+        end if;
+
+        var Source: int64 := OutLen - Distance;
+        const Past: int64 := Source + CopyCount;
+        while (Source < 0) and (Source < Past) do
+          OutBuf[OutLen] := S.Window.Data[(S.Window.Pos + Source + 32768) and 32767];
+          OutLen := OutLen + 1;
+          Source := Source + 1;
+        end while;
+
+        while Source < Past do
+          OutBuf[OutLen] := OutBuf[Source];
+          OutLen := OutLen + 1;
+          Source := Source + 1;
+        end while;
+
+        S.MatchLen := Length - CopyCount;
+        if S.MatchLen > 0 then
+          Output := FinishOutput(OutBuf, OutLen);
+          return Ok(StepOutcome.NeedOutput);
+        end if;
+
         S.Step := Phase.HuffSym;
       when Phase.Done:
         null;
@@ -592,7 +799,54 @@ begin
   end while;
 
   Output := FinishOutput(OutBuf, OutLen);
-  return Ok(true);
+  return Ok(StepOutcome.Complete);
+end function;
+
+// Decode Input from Pos into an empty Output with independent cumulative and per-step limits.
+// Advance Pos to the first unconsumed byte and return the step outcome.
+public function FeedStep(
+  var S: State;
+  Input: array of uint8;
+  var Pos: int64;
+  var Output: array of uint8;
+  TotalLimit: uint64;
+  StepLimit: int64
+): result of (StepOutcome, StepError);
+requires (Pos >= 0) and (Pos <= Input.Length()) and (Output.Length() = 0) and (StepLimit >= 1);
+ensures (Pos <= Input.Length()) and (cast Output.Length() as uint64 <= TotalLimit)
+  and (Output.Length() <= StepLimit);
+begin
+  const Outcome: StepOutcome := try Decode(
+    var S,
+    Input,
+    var Pos,
+    var Output,
+    TotalLimit,
+    StepLimit
+  );
+  S.TotalOutput := S.TotalOutput + cast Output.Length() as uint64;
+  if Outcome <> StepOutcome.Complete then
+    if Output.Length() > 0 then
+      const CurrentWin: int64 := S.Window.Data.Length();
+      const Added: int64 := Output.Length();
+      const NextWin: int64 := if Added >= 32768 then
+        32768
+      elsif CurrentWin + Added > 32768 then
+        32768
+      else
+        CurrentWin + Added
+      end if;
+      const NextWorking: int64 := NextWin + S.DynLengths.Length() * 8 +
+        TableBytes(S.CodeLenTable) + TableBytes(S.LitTable) + TableBytes(S.DistTable);
+      if NextWorking > S.MaxWorkingBytes then
+        return Error(StepError.MemoryLimit);
+      end if;
+
+      History.Remember(var S.Window, Output);
+    end if;
+  end if;
+
+  return Ok(Outcome);
 end function;
 
 // Decode Input from Pos into an empty Output. Limit caps the bytes for this call.
@@ -607,12 +861,15 @@ public function Feed(
 requires (Pos >= 0) and (Pos <= Input.Length()) and (Output.Length() = 0);
 ensures (Pos <= Input.Length()) and (cast Output.Length() as uint64 <= Limit);
 begin
-  const Complete: boolean := try Decode(var S, Input, var Pos, var Output, Limit);
-  if not Complete then
-    History.Remember(var S.Window, Output);
+  const StepLimit: int64 := if Limit > 9223372036854775807 then
+    9223372036854775807
+  elsif Limit = 0 then
+    1
+  else
+    cast Limit as int64
   end if;
-
-  return Ok(Complete);
+  const Outcome: StepOutcome := try FeedStep(var S, Input, var Pos, var Output, Limit, StepLimit);
+  return Ok(Outcome = StepOutcome.Complete);
 end function;
 
 end unit;

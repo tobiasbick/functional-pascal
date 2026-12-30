@@ -1,0 +1,346 @@
+// [Documentation](../../../../../docs/pascal/std/archive/zip.md)
+
+unit Std.Archive.Zip.Writer;
+
+uses Std.Archive.Zip.Format as Format;
+uses Std.Bytes as Bytes;
+uses Std.Bytes.Binary as Binary;
+uses Std.Collections.ArrayList as ArrayList;
+uses Std.Compress.Crc32 as Crc32;
+uses Std.Compress.Deflate as Deflate;
+
+// Metadata retained for emitting the central directory once during Finish.
+type PendingEntry = record
+  NameBytes: array of uint8;
+  MethodCode: uint16;
+  Flags: uint16;
+  Crc32: uint32;
+  CompressedSize: uint32;
+  UncompressedSize: uint32;
+  ExternalAttrs: uint32;
+  LocalHeaderOffset: uint32;
+end record;
+
+// Validated entry name bytes and whether UTF-8 flag bit 11 must be set.
+type CheckedName = record
+  Raw: array of uint8;
+  IsUtf8: boolean;
+end record;
+
+// Stateful single-volume ZIP32 archive writer.
+public type Writer = record
+  Data: Binary.Writer := Binary.NewWriter();
+  Entries: ArrayList.Buffer of PendingEntry := ArrayList.Empty();
+  Finished: boolean := false;
+end record;
+
+// Return a fresh single-volume ZIP32 archive writer.
+public function StartWriter(): Writer;
+ensures (W: Writer): not W.Finished;
+begin
+  return Writer();
+end function;
+
+function ValidateWriteName(
+  Name: string;
+  IsDirectory: boolean
+): result of (CheckedName, Format.ZipError);
+begin
+  var Raw: array of uint8 := Name.ToUtf8Bytes();
+  if Raw.Length() = 0 then
+    return Error(Format.ZipError.InvalidOption);
+  end if;
+
+  if Raw[0] = 47 then
+    return Error(Format.ZipError.InvalidOption);
+  end if;
+
+  var IsUtf8: boolean := false;
+  for Index: int64 := 0 to Raw.Length() - 1 do
+    const Byte: uint8 := Raw[Index];
+    if (Byte = 0) or (Byte = 92) then
+      return Error(Format.ZipError.InvalidOption);
+    end if;
+
+    if Byte >= 128 then
+      IsUtf8 := true;
+    end if;
+  end for;
+
+  if IsDirectory then
+    if Raw[Raw.Length() - 1] <> 47 then
+      Raw := Raw + [cast 47 as uint8];
+    end if;
+  elsif Raw[Raw.Length() - 1] = 47 then
+    return Error(Format.ZipError.InvalidOption);
+  end if;
+
+  if cast Raw.Length() as uint64 > Format.MaxZip32U16 then
+    return Error(Format.ZipError.LimitExceeded);
+  end if;
+
+  return Ok(CheckedName(Raw := Raw, IsUtf8 := IsUtf8));
+end function;
+
+function EnsureZip32Room(CurrentOffset: uint64; Added: uint64): result of (uint32, Format.ZipError);
+begin
+  if CurrentOffset > Format.MaxZip32U32 then
+    return Error(Format.ZipError.UnsupportedZip64);
+  end if;
+
+  var NextOffset: uint64 := 0;
+  case Format.CheckedAddU64(CurrentOffset, Added) of
+    when Some(const Value: uint64):
+      NextOffset := Value;
+    when None:
+      return Error(Format.ZipError.UnsupportedZip64);
+  end case;
+
+  if NextOffset > Format.MaxZip32U32 then
+    return Error(Format.ZipError.UnsupportedZip64);
+  end if;
+
+  return Ok(cast CurrentOffset as uint32);
+end function;
+
+function WriteLocalHeader(
+  var Out: Binary.Writer;
+  NameBytes: array of uint8;
+  Flags: uint16;
+  MethodCode: uint16;
+  Crc: uint32;
+  CompSize: uint32;
+  UncompSize: uint32
+): result of (boolean, Format.ZipError);
+begin
+  discard try Format.WriteU32LE(var Out, Format.LocalHeaderSig);
+  discard try Format.WriteU16LE(var Out, Format.VersionNeededZip20);
+  discard try Format.WriteU16LE(var Out, Flags);
+  discard try Format.WriteU16LE(var Out, MethodCode);
+  discard try Format.WriteU16LE(var Out, 0);
+  discard try Format.WriteU16LE(var Out, 0);
+  discard try Format.WriteU32LE(var Out, Crc);
+  discard try Format.WriteU32LE(var Out, CompSize);
+  discard try Format.WriteU32LE(var Out, UncompSize);
+  discard try Format.WriteU16LE(var Out, cast NameBytes.Length() as uint16);
+  discard try Format.WriteU16LE(var Out, 0);
+  return Format.WriteRawBytes(var Out, NameBytes);
+end function;
+
+function WriteCentralHeader(
+  var Out: Binary.Writer;
+  Entry: PendingEntry
+): result of (boolean, Format.ZipError);
+begin
+  discard try Format.WriteU32LE(var Out, Format.CentralHeaderSig);
+  discard try Format.WriteU16LE(var Out, Format.VersionMadeByUnix);
+  discard try Format.WriteU16LE(var Out, Format.VersionNeededZip20);
+  discard try Format.WriteU16LE(var Out, Entry.Flags);
+  discard try Format.WriteU16LE(var Out, Entry.MethodCode);
+  discard try Format.WriteU16LE(var Out, 0);
+  discard try Format.WriteU16LE(var Out, 0);
+  discard try Format.WriteU32LE(var Out, Entry.Crc32);
+  discard try Format.WriteU32LE(var Out, Entry.CompressedSize);
+  discard try Format.WriteU32LE(var Out, Entry.UncompressedSize);
+  discard try Format.WriteU16LE(var Out, cast Entry.NameBytes.Length() as uint16);
+  discard try Format.WriteU16LE(var Out, 0);
+  discard try Format.WriteU16LE(var Out, 0);
+  discard try Format.WriteU16LE(var Out, 0);
+  discard try Format.WriteU16LE(var Out, 0);
+  discard try Format.WriteU32LE(var Out, Entry.ExternalAttrs);
+  discard try Format.WriteU32LE(var Out, Entry.LocalHeaderOffset);
+  return Format.WriteRawBytes(var Out, Entry.NameBytes);
+end function;
+
+// Append a stored directory entry to W. A missing trailing `/` is added automatically.
+public function AddDirectory(var W: Writer; Name: string): result of (boolean, Format.ZipError);
+begin
+  if W.Finished then
+    return Error(Format.ZipError.InvalidState);
+  end if;
+
+  if cast ArrayList.Length(W.Entries) as uint64 >= Format.MaxZip32U16 then
+    return Error(Format.ZipError.UnsupportedZip64);
+  end if;
+
+  const Checked: CheckedName := try ValidateWriteName(Name, true);
+  const NameLenU64: uint64 := cast Checked.Raw.Length() as uint64;
+  const CurrentOffset: uint64 := cast Binary.Written(W.Data) as uint64;
+  const LocalOffset: uint32 := try EnsureZip32Room(
+    CurrentOffset,
+    Format.LocalHeaderFixedSize + NameLenU64
+  );
+  const Flags: uint16 := if Checked.IsUtf8 then
+    Format.FlagUtf8
+  else
+    0
+  end if;
+  discard try WriteLocalHeader(
+    var W.Data,
+    Checked.Raw,
+    Flags,
+    Format.MethodStored,
+    0,
+    0,
+    0
+  );
+  ArrayList.Append(
+    var W.Entries,
+    PendingEntry(
+      NameBytes := Checked.Raw,
+      MethodCode := Format.MethodStored,
+      Flags := Flags,
+      Crc32 := 0,
+      CompressedSize := 0,
+      UncompressedSize := 0,
+      ExternalAttrs := Format.DefaultDirExternalAttrs,
+      LocalHeaderOffset := LocalOffset
+    )
+  );
+  return Ok(true);
+end function;
+
+// Append a regular file entry to W using Stored (0) or Deflated (8) compression.
+public function AddFile(
+  var W: Writer;
+  Name: string;
+  Data: array of uint8;
+  Compression: Format.Method
+): result of (boolean, Format.ZipError);
+begin
+  if W.Finished then
+    return Error(Format.ZipError.InvalidState);
+  end if;
+
+  if cast ArrayList.Length(W.Entries) as uint64 >= Format.MaxZip32U16 then
+    return Error(Format.ZipError.UnsupportedZip64);
+  end if;
+
+  const Checked: CheckedName := try ValidateWriteName(Name, false);
+  const UncompLenU64: uint64 := cast Data.Length() as uint64;
+  if UncompLenU64 > Format.MaxZip32U32 then
+    return Error(Format.ZipError.UnsupportedZip64);
+  end if;
+
+  const Crc: uint32 := Crc32.Update($FFFFFFFF, Data) xor $FFFFFFFF;
+  var MethodCode: uint16 := Format.MethodStored;
+  var Payload: array of uint8 := Data;
+  if Compression = Format.Method.Deflated then
+    MethodCode := Format.MethodDeflated;
+    case Deflate.Compress(Data) of
+      when Ok(const Compressed: array of uint8):
+        Payload := Compressed;
+      when Error(const Cause: Deflate.DeflateError):
+        return Error(Format.MapDeflateError(Cause));
+    end case;
+  end if;
+
+  const CompLenU64: uint64 := cast Payload.Length() as uint64;
+  if CompLenU64 > Format.MaxZip32U32 then
+    return Error(Format.ZipError.UnsupportedZip64);
+  end if;
+
+  const NameLenU64: uint64 := cast Checked.Raw.Length() as uint64;
+  const EntryBytes: uint64 := Format.LocalHeaderFixedSize + NameLenU64 + CompLenU64;
+  const CurrentOffset: uint64 := cast Binary.Written(W.Data) as uint64;
+  const LocalOffset: uint32 := try EnsureZip32Room(CurrentOffset, EntryBytes);
+  const Flags: uint16 := if Checked.IsUtf8 then
+    Format.FlagUtf8
+  else
+    0
+  end if;
+  const CompSize32: uint32 := cast CompLenU64 as uint32;
+  const UncompSize32: uint32 := cast UncompLenU64 as uint32;
+  discard try WriteLocalHeader(
+    var W.Data,
+    Checked.Raw,
+    Flags,
+    MethodCode,
+    Crc,
+    CompSize32,
+    UncompSize32
+  );
+  if Payload.Length() > 0 then
+    discard try Format.WriteRawBytes(var W.Data, Payload);
+  end if;
+
+  ArrayList.Append(
+    var W.Entries,
+    PendingEntry(
+      NameBytes := Checked.Raw,
+      MethodCode := MethodCode,
+      Flags := Flags,
+      Crc32 := Crc,
+      CompressedSize := CompSize32,
+      UncompressedSize := UncompSize32,
+      ExternalAttrs := Format.DefaultFileExternalAttrs,
+      LocalHeaderOffset := LocalOffset
+    )
+  );
+  return Ok(true);
+end function;
+
+// Finalize W by emitting a single central directory and EOCD record.
+public function Finish(var W: Writer): result of (array of uint8, Format.ZipError);
+begin
+  if W.Finished then
+    return Error(Format.ZipError.InvalidState);
+  end if;
+
+  W.Finished := true;
+  const CdOffsetU64: uint64 := cast Binary.Written(W.Data) as uint64;
+  if CdOffsetU64 > Format.MaxZip32U32 then
+    return Error(Format.ZipError.UnsupportedZip64);
+  end if;
+
+  const EntryCount: int64 := ArrayList.Length(W.Entries);
+  if cast EntryCount as uint64 > Format.MaxZip32U16 then
+    return Error(Format.ZipError.UnsupportedZip64);
+  end if;
+
+  for Index: int64 := 0 to EntryCount - 1 do
+    const Entry: PendingEntry := ArrayList.Get(W.Entries, Index);
+    discard try WriteCentralHeader(var W.Data, Entry);
+  end for;
+
+  const EndOffsetU64: uint64 := cast Binary.Written(W.Data) as uint64;
+  if EndOffsetU64 > Format.MaxZip32U32 then
+    return Error(Format.ZipError.UnsupportedZip64);
+  end if;
+
+  const CdSizeU64: uint64 := EndOffsetU64 - CdOffsetU64;
+  if CdSizeU64 > Format.MaxZip32U32 then
+    return Error(Format.ZipError.UnsupportedZip64);
+  end if;
+
+  const EntryCount16: uint16 := cast EntryCount as uint16;
+  discard try Format.WriteU32LE(var W.Data, Format.EocdSig);
+  discard try Format.WriteU16LE(var W.Data, 0);
+  discard try Format.WriteU16LE(var W.Data, 0);
+  discard try Format.WriteU16LE(var W.Data, EntryCount16);
+  discard try Format.WriteU16LE(var W.Data, EntryCount16);
+  discard try Format.WriteU32LE(var W.Data, cast CdSizeU64 as uint32);
+  discard try Format.WriteU32LE(var W.Data, cast CdOffsetU64 as uint32);
+  discard try Format.WriteU16LE(var W.Data, 0);
+  return Ok(Binary.Finish(W.Data));
+end function;
+
+// Build a single-volume ZIP32 archive from Entries in one call.
+public function BuildArchive(
+  Entries: array of Format.WriteEntry
+): result of (array of uint8, Format.ZipError);
+begin
+  var W: Writer := StartWriter();
+  for Entry: Format.WriteEntry in Entries do
+    if Entry.IsDirectory then
+      discard try AddDirectory(var W, Entry.Name);
+    else
+      discard try AddFile(var W, Entry.Name, Entry.Data, Entry.Compression);
+    end if;
+  end for;
+
+  return Finish(var W);
+end function;
+
+end unit;
+

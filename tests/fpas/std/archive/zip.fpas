@@ -1,0 +1,619 @@
+// [Documentation](../../../../docs/pascal/std/archive/zip.md)
+
+unit Tests.Fpas.Std.Archive.Zip;
+
+uses Std.Archive.Zip as Zip;
+uses Std.Bytes as Bytes;
+uses Std.Bytes.Binary as Binary;
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.File as File;
+uses Std.Io.Fs.Temp as Temp;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+// Python zipfile fixture: dir/, dir/hello.txt (stored), repeat.txt (deflated), café.txt (UTF-8).
+function PyZipMixedFixture(): array of uint8;
+begin
+  return [
+    $50, $4B, $03, $04, $14, $00, $00, $00, $00, $00, $00, $00,
+    $21, $00, $00, $00, $00, $00, $00, $00, $00, $00, $00, $00,
+    $00, $00, $04, $00, $00, $00, $64, $69, $72, $2F, $50, $4B,
+    $03, $04, $14, $00, $00, $00, $00, $00, $00, $00, $21, $00,
+    $74, $E7, $20, $A1, $12, $00, $00, $00, $12, $00, $00, $00,
+    $0D, $00, $00, $00, $64, $69, $72, $2F, $68, $65, $6C, $6C,
+    $6F, $2E, $74, $78, $74, $48, $65, $6C, $6C, $6F, $20, $66,
+    $72, $6F, $6D, $20, $50, $79, $74, $68, $6F, $6E, $21, $50,
+    $4B, $03, $04, $14, $00, $00, $00, $08, $00, $00, $00, $21,
+    $00, $7C, $98, $8E, $D3, $16, $00, $00, $00, $88, $00, $00,
+    $00, $0A, $00, $00, $00, $72, $65, $70, $65, $61, $74, $2E,
+    $74, $78, $74, $8B, $F2, $0C, $D0, $75, $71, $75, $F3, $71,
+    $0C, $71, $D5, $0D, $71, $0D, $0E, $51, $8C, $1A, $18, $01,
+    $00, $50, $4B, $03, $04, $14, $00, $00, $08, $00, $00, $00,
+    $00, $21, $00, $8D, $27, $F2, $98, $07, $00, $00, $00, $07,
+    $00, $00, $00, $09, $00, $00, $00, $63, $61, $66, $C3, $A9,
+    $2E, $74, $78, $74, $75, $74, $66, $38, $2D, $6F, $6B, $50,
+    $4B, $01, $02, $14, $00, $14, $00, $00, $00, $00, $00, $00,
+    $00, $21, $00, $00, $00, $00, $00, $00, $00, $00, $00, $00,
+    $00, $00, $00, $04, $00, $00, $00, $00, $00, $00, $00, $00,
+    $00, $00, $00, $80, $01, $00, $00, $00, $00, $64, $69, $72,
+    $2F, $50, $4B, $01, $02, $14, $00, $14, $00, $00, $00, $00,
+    $00, $00, $00, $21, $00, $74, $E7, $20, $A1, $12, $00, $00,
+    $00, $12, $00, $00, $00, $0D, $00, $00, $00, $00, $00, $00,
+    $00, $00, $00, $00, $00, $80, $01, $22, $00, $00, $00, $64,
+    $69, $72, $2F, $68, $65, $6C, $6C, $6F, $2E, $74, $78, $74,
+    $50, $4B, $01, $02, $14, $00, $14, $00, $00, $00, $08, $00,
+    $00, $00, $21, $00, $7C, $98, $8E, $D3, $16, $00, $00, $00,
+    $88, $00, $00, $00, $0A, $00, $00, $00, $00, $00, $00, $00,
+    $00, $00, $00, $00, $80, $01, $5F, $00, $00, $00, $72, $65,
+    $70, $65, $61, $74, $2E, $74, $78, $74, $50, $4B, $01, $02,
+    $14, $00, $14, $00, $00, $08, $00, $00, $00, $00, $21, $00,
+    $8D, $27, $F2, $98, $07, $00, $00, $00, $07, $00, $00, $00,
+    $09, $00, $00, $00, $00, $00, $00, $00, $00, $00, $00, $00,
+    $80, $01, $9D, $00, $00, $00, $63, $61, $66, $C3, $A9, $2E,
+    $74, $78, $74, $50, $4B, $05, $06, $00, $00, $00, $00, $04,
+    $00, $04, $00, $DC, $00, $00, $00, $CB, $00, $00, $00, $00,
+    $00
+  ];
+end function;
+
+// Independent Python fixture: deflated entry with signed 16-byte data descriptor (PK\x07\x08).
+function PyDataDescSignedFixture(): array of uint8;
+begin
+  return [
+    $50, $4B, $03, $04, $14, $00, $08, $00, $08, $00, $00, $00,
+    $00, $00, $00, $00, $00, $00, $00, $00, $00, $00, $00, $00,
+    $00, $00, $08, $00, $00, $00, $64, $65, $73, $63, $2E, $74,
+    $78, $74, $4B, $49, $2D, $4E, $2E, $CA, $2C, $28, $C9, $2F,
+    $52, $28, $48, $AC, $CC, $C9, $4F, $4C, $51, $48, $49, $2C,
+    $49, $04, $00, $50, $4B, $07, $08, $21, $C0, $6F, $82, $19,
+    $00, $00, $00, $17, $00, $00, $00, $50, $4B, $01, $02, $14,
+    $03, $14, $00, $08, $00, $08, $00, $00, $00, $00, $00, $21,
+    $C0, $6F, $82, $19, $00, $00, $00, $17, $00, $00, $00, $08,
+    $00, $00, $00, $00, $00, $00, $00, $00, $00, $00, $00, $A4,
+    $81, $00, $00, $00, $00, $64, $65, $73, $63, $2E, $74, $78,
+    $74, $50, $4B, $05, $06, $00, $00, $00, $00, $01, $00, $01,
+    $00, $36, $00, $00, $00, $4F, $00, $00, $00, $00, $00
+  ];
+end function;
+
+// Independent Python fixture: deflated entry with bare 12-byte data descriptor.
+function PyDataDescBareFixture(): array of uint8;
+begin
+  return [
+    $50, $4B, $03, $04, $14, $00, $08, $00, $08, $00, $00, $00,
+    $00, $00, $00, $00, $00, $00, $00, $00, $00, $00, $00, $00,
+    $00, $00, $08, $00, $00, $00, $64, $65, $73, $63, $2E, $74,
+    $78, $74, $4B, $49, $2D, $4E, $2E, $CA, $2C, $28, $C9, $2F,
+    $52, $28, $48, $AC, $CC, $C9, $4F, $4C, $51, $48, $49, $2C,
+    $49, $04, $00, $21, $C0, $6F, $82, $19, $00, $00, $00, $17,
+    $00, $00, $00, $50, $4B, $01, $02, $14, $03, $14, $00, $08,
+    $00, $08, $00, $00, $00, $00, $00, $21, $C0, $6F, $82, $19,
+    $00, $00, $00, $17, $00, $00, $00, $08, $00, $00, $00, $00,
+    $00, $00, $00, $00, $00, $00, $00, $A4, $81, $00, $00, $00,
+    $00, $64, $65, $73, $63, $2E, $74, $78, $74, $50, $4B, $05,
+    $06, $00, $00, $00, $00, $01, $00, $01, $00, $36, $00, $00,
+    $00, $4B, $00, $00, $00, $00, $00
+  ];
+end function;
+
+// Independent Python zipfile fixture: Unix symlink entry (S_IFLNK = 0o120777 << 16).
+function PySymlinkFixture(): array of uint8;
+begin
+  return [
+    $50, $4B, $03, $04, $14, $00, $00, $00, $00, $00, $00, $00,
+    $21, $00, $49, $BA, $A4, $00, $0A, $00, $00, $00, $0A, $00,
+    $00, $00, $08, $00, $00, $00, $6C, $69, $6E, $6B, $2E, $74,
+    $78, $74, $74, $61, $72, $67, $65, $74, $2E, $74, $78, $74,
+    $50, $4B, $01, $02, $14, $03, $14, $00, $00, $00, $00, $00,
+    $00, $00, $21, $00, $49, $BA, $A4, $00, $0A, $00, $00, $00,
+    $0A, $00, $00, $00, $08, $00, $00, $00, $00, $00, $00, $00,
+    $00, $00, $00, $00, $FF, $A1, $00, $00, $00, $00, $6C, $69,
+    $6E, $6B, $2E, $74, $78, $74, $50, $4B, $05, $06, $00, $00,
+    $00, $00, $01, $00, $01, $00, $36, $00, $00, $00, $30, $00,
+    $00, $00, $00, $00
+  ];
+end function;
+
+function RepeatBytes(Text: string; Count: int64): array of uint8;
+begin
+  const Unit: array of uint8 := Text.ToUtf8Bytes();
+  var Buf: Bytes.Buffer := Bytes.Empty();
+  for I: int64 := 0 to Count - 1 do
+    Bytes.AppendBytes(var Buf, Unit);
+  end for;
+
+  return Bytes.Finish(Buf);
+end function;
+
+function PatchU16LE(Data: array of uint8; Offset: int64; Value: uint16): array of uint8;
+begin
+  var Out: array of uint8 := Data;
+  Out[Offset] := cast (Value and $FF) as uint8;
+  Out[Offset + 1] := cast ((Value shr 8) and $FF) as uint8;
+  return Out;
+end function;
+
+function PatchU32LE(Data: array of uint8; Offset: int64; Value: uint32): array of uint8;
+begin
+  var Out: array of uint8 := Data;
+  Out[Offset] := cast (Value and $FF) as uint8;
+  Out[Offset + 1] := cast ((Value shr 8) and $FF) as uint8;
+  Out[Offset + 2] := cast ((Value shr 16) and $FF) as uint8;
+  Out[Offset + 3] := cast ((Value shr 24) and $FF) as uint8;
+  return Out;
+end function;
+
+// Build a single stored-entry archive with customizable local and central metadata.
+function BuildSingleRaw(
+  Name: string;
+  Payload: array of uint8;
+  LocalFlags: uint16;
+  CdFlags: uint16;
+  LocalMethod: uint16;
+  CdMethod: uint16;
+  LocalCrc: uint32;
+  CdCrc: uint32;
+  Extra: array of uint8
+): array of uint8;
+begin
+  const NameBytes: array of uint8 := Name.ToUtf8Bytes();
+  const Size: uint32 := cast Payload.Length() as uint32;
+  var W: Binary.Writer := Binary.NewWriter();
+  discard Binary.WriteU32(var W, $04034B50, Binary.ByteOrder.LittleEndian).Unwrap();
+  discard Binary.WriteU16(var W, 20, Binary.ByteOrder.LittleEndian).Unwrap();
+  discard Binary.WriteU16(var W, LocalFlags, Binary.ByteOrder.LittleEndian).Unwrap();
+  discard Binary.WriteU16(var W, LocalMethod, Binary.ByteOrder.LittleEndian).Unwrap();
+  discard Binary.WriteU16(var W, 0, Binary.ByteOrder.LittleEndian).Unwrap();
+  discard Binary.WriteU16(var W, 0, Binary.ByteOrder.LittleEndian).Unwrap();
+  discard Binary.WriteU32(var W, LocalCrc, Binary.ByteOrder.LittleEndian).Unwrap();
+  discard Binary.WriteU32(var W, Size, Binary.ByteOrder.LittleEndian).Unwrap();
+  discard Binary.WriteU32(var W, Size, Binary.ByteOrder.LittleEndian).Unwrap();
+  discard Binary.WriteU16(
+    var W,
+    cast NameBytes.Length() as uint16,
+    Binary.ByteOrder.LittleEndian
+  ).Unwrap();
+  discard Binary.WriteU16(
+    var W,
+    cast Extra.Length() as uint16,
+    Binary.ByteOrder.LittleEndian
+  ).Unwrap();
+  discard Binary.WriteBytes(var W, NameBytes).Unwrap();
+  discard Binary.WriteBytes(var W, Extra).Unwrap();
+  discard Binary.WriteBytes(var W, Payload).Unwrap();
+  const CdOffset: uint32 := cast Binary.Written(W) as uint32;
+  discard Binary.WriteU32(var W, $02014B50, Binary.ByteOrder.LittleEndian).Unwrap();
+  discard Binary.WriteU16(var W, $0314, Binary.ByteOrder.LittleEndian).Unwrap();
+  discard Binary.WriteU16(var W, 20, Binary.ByteOrder.LittleEndian).Unwrap();
+  discard Binary.WriteU16(var W, CdFlags, Binary.ByteOrder.LittleEndian).Unwrap();
+  discard Binary.WriteU16(var W, CdMethod, Binary.ByteOrder.LittleEndian).Unwrap();
+  discard Binary.WriteU16(var W, 0, Binary.ByteOrder.LittleEndian).Unwrap();
+  discard Binary.WriteU16(var W, 0, Binary.ByteOrder.LittleEndian).Unwrap();
+  discard Binary.WriteU32(var W, CdCrc, Binary.ByteOrder.LittleEndian).Unwrap();
+  discard Binary.WriteU32(var W, Size, Binary.ByteOrder.LittleEndian).Unwrap();
+  discard Binary.WriteU32(var W, Size, Binary.ByteOrder.LittleEndian).Unwrap();
+  discard Binary.WriteU16(
+    var W,
+    cast NameBytes.Length() as uint16,
+    Binary.ByteOrder.LittleEndian
+  ).Unwrap();
+  discard Binary.WriteU16(
+    var W,
+    cast Extra.Length() as uint16,
+    Binary.ByteOrder.LittleEndian
+  ).Unwrap();
+  discard Binary.WriteU16(var W, 0, Binary.ByteOrder.LittleEndian).Unwrap();
+  discard Binary.WriteU16(var W, 0, Binary.ByteOrder.LittleEndian).Unwrap();
+  discard Binary.WriteU16(var W, 0, Binary.ByteOrder.LittleEndian).Unwrap();
+  discard Binary.WriteU32(var W, $81A40000, Binary.ByteOrder.LittleEndian).Unwrap();
+  discard Binary.WriteU32(var W, 0, Binary.ByteOrder.LittleEndian).Unwrap();
+  discard Binary.WriteBytes(var W, NameBytes).Unwrap();
+  discard Binary.WriteBytes(var W, Extra).Unwrap();
+  const CdSize: uint32 := (cast Binary.Written(W) as uint32) - CdOffset;
+  discard Binary.WriteU32(var W, $06054B50, Binary.ByteOrder.LittleEndian).Unwrap();
+  discard Binary.WriteU16(var W, 0, Binary.ByteOrder.LittleEndian).Unwrap();
+  discard Binary.WriteU16(var W, 0, Binary.ByteOrder.LittleEndian).Unwrap();
+  discard Binary.WriteU16(var W, 1, Binary.ByteOrder.LittleEndian).Unwrap();
+  discard Binary.WriteU16(var W, 1, Binary.ByteOrder.LittleEndian).Unwrap();
+  discard Binary.WriteU32(var W, CdSize, Binary.ByteOrder.LittleEndian).Unwrap();
+  discard Binary.WriteU32(var W, CdOffset, Binary.ByteOrder.LittleEndian).Unwrap();
+  discard Binary.WriteU16(var W, 0, Binary.ByteOrder.LittleEndian).Unwrap();
+  return Binary.Finish(W);
+end function;
+
+@Test.Fact
+procedure RoundTripsStoredDeflatedDirsAndUtf8();
+begin
+  var W: Zip.Writer := Zip.StartWriter();
+  Assert.IsTrue(Zip.AddDirectory(var W, 'assets').Unwrap());
+  const StoredData: array of uint8 := 'plain stored content'.ToUtf8Bytes();
+  const DeflatedData: array of uint8 := RepeatBytes('FPAS-ZIP-ROUNDTRIP!', 64);
+  const EmptyData: array of uint8 := [];
+  const Utf8Data: array of uint8 := 'bonjour'.ToUtf8Bytes();
+  Assert.IsTrue(Zip.AddFile(var W, 'assets/plain.txt', StoredData, Zip.Method.Stored).Unwrap());
+  Assert.IsTrue(
+    Zip.AddFile(var W, 'assets/repeat.txt', DeflatedData, Zip.Method.Deflated).Unwrap()
+  );
+  Assert.IsTrue(Zip.AddFile(var W, 'assets/empty.bin', EmptyData, Zip.Method.Deflated).Unwrap());
+  Assert.IsTrue(Zip.AddFile(var W, 'café/notes.txt', Utf8Data, Zip.Method.Deflated).Unwrap());
+  const ArchiveBytes: array of uint8 := Zip.Finish(var W).Unwrap();
+
+  // Reject any further writes or Finish after Finish.
+  Assert.IsTrue(Zip.AddDirectory(var W, 'late') is Error(Zip.ZipError.InvalidState));
+  Assert.IsTrue(
+    Zip.AddFile(var W, 'late.txt', [1], Zip.Method.Stored) is Error(Zip.ZipError.InvalidState)
+  );
+  Assert.IsTrue(Zip.Finish(var W) is Error(Zip.ZipError.InvalidState));
+
+  const Opts: Zip.ReadOptions := Zip.ReadOptions();
+  const Arch: Zip.Archive := Zip.InspectBytes(ArchiveBytes, Opts).Unwrap();
+  Assert.Equal(5, Arch.Entries.Length());
+  Assert.Equal('assets/', Arch.Entries[0].Name);
+  Assert.IsTrue(Arch.Entries[0].IsDirectory);
+  Assert.Equal('assets/plain.txt', Arch.Entries[1].Name);
+  Assert.IsFalse(Arch.Entries[1].Utf8Flag);
+  Assert.Equal(StoredData, Zip.ReadEntryBytes(ArchiveBytes, Arch.Entries[1], Opts).Unwrap());
+  Assert.Equal('assets/repeat.txt', Arch.Entries[2].Name);
+  Assert.IsTrue(Arch.Entries[2].CompressedSize < Arch.Entries[2].UncompressedSize);
+  Assert.Equal(DeflatedData, Zip.ReadEntryBytes(ArchiveBytes, Arch.Entries[2], Opts).Unwrap());
+  Assert.Equal(EmptyData, Zip.ReadEntryBytes(ArchiveBytes, Arch.Entries[3], Opts).Unwrap());
+  Assert.Equal('café/notes.txt', Arch.Entries[4].Name);
+  Assert.IsTrue(Arch.Entries[4].Utf8Flag);
+  Assert.Equal(Utf8Data, Zip.ReadEntryBytes(ArchiveBytes, Arch.Entries[4], Opts).Unwrap());
+end procedure;
+
+@Test.Fact
+procedure DecodesIndependentPythonFixturesAndDataDescriptors();
+begin
+  const Opts: Zip.ReadOptions := Zip.ReadOptions();
+  const Mixed: array of uint8 := PyZipMixedFixture();
+  const Arch: Zip.Archive := Zip.InspectBytes(Mixed, Opts).Unwrap();
+  Assert.Equal(4, Arch.Entries.Length());
+  Assert.Equal('dir/', Arch.Entries[0].Name);
+  Assert.IsTrue(Arch.Entries[0].IsDirectory);
+  Assert.Equal(
+    'Hello from Python!'.ToUtf8Bytes(),
+    Zip.ReadEntryBytes(Mixed, Arch.Entries[1], Opts).Unwrap()
+  );
+  Assert.Equal(
+    RepeatBytes('ZIP-DEFLATE-TEST!', 8),
+    Zip.ReadEntryBytes(Mixed, Arch.Entries[2], Opts).Unwrap()
+  );
+  Assert.Equal('café.txt', Arch.Entries[3].Name);
+  Assert.IsTrue(Arch.Entries[3].Utf8Flag);
+  Assert.Equal('utf8-ok'.ToUtf8Bytes(), Zip.ReadEntryBytes(Mixed, Arch.Entries[3], Opts).Unwrap());
+
+  const SignedDesc: array of uint8 := PyDataDescSignedFixture();
+  const SignedArch: Zip.Archive := Zip.InspectBytes(SignedDesc, Opts).Unwrap();
+  Assert.Equal(1, SignedArch.Entries.Length());
+  Assert.IsTrue(SignedArch.Entries[0].HasDataDescriptor);
+  Assert.Equal(
+    'descriptor payload data'.ToUtf8Bytes(),
+    Zip.ReadEntryBytes(SignedDesc, SignedArch.Entries[0], Opts).Unwrap()
+  );
+
+  const BareDesc: array of uint8 := PyDataDescBareFixture();
+  const BareArch: Zip.Archive := Zip.InspectBytes(BareDesc, Opts).Unwrap();
+  Assert.Equal(1, BareArch.Entries.Length());
+  Assert.IsTrue(BareArch.Entries[0].HasDataDescriptor);
+  Assert.Equal(
+    'descriptor payload data'.ToUtf8Bytes(),
+    Zip.ReadEntryBytes(BareDesc, BareArch.Entries[0], Opts).Unwrap()
+  );
+end procedure;
+
+@Test.Fact
+procedure StreamsMultiChunkPositionalFileReads();
+begin
+  // Exceed the 65536-byte positional ReadAt limit for both stored and deflated entries.
+  const BigStored: array of uint8 := RepeatBytes('0123456789ABCDEF', 5000);
+  const BigDeflated: array of uint8 := RepeatBytes('STREAMING-ZIP-CHUNK-TEST!', 4000);
+  const ArchiveBytes: array of uint8 := Zip.BuildArchive(
+    [
+      Zip.WriteEntry(
+        Name := 'big-stored.bin',
+        Compression := Zip.Method.Stored,
+        Data := BigStored
+      ),
+      Zip.WriteEntry(
+        Name := 'big-deflated.bin',
+        Compression := Zip.Method.Deflated,
+        Data := BigDeflated
+      )
+    ]
+  ).Unwrap();
+  using const Dir: Temp.Entry := Temp.CreateDirectory('', 'fpas-zip-pos-').Unwrap();
+  const ZipPath: string := Temp.Path(Dir).Unwrap() + '/sample.zip';
+  discard File.WriteBytes(ZipPath, ArchiveBytes).Unwrap();
+  using const Handle: File.Reader := File.OpenRead(ZipPath).Unwrap();
+  const FileSize: uint64 := File.Size(Handle).Unwrap();
+  const Channel: File.FileChannel := File.Share(Handle).Unwrap();
+  const Opts: Zip.ReadOptions := Zip.ReadOptions();
+  const Arch: Zip.Archive := Zip.InspectFile(Channel, FileSize, Opts).Unwrap();
+  Assert.Equal(2, Arch.Entries.Length());
+  Assert.Equal(BigStored, Zip.ReadEntryFile(Channel, FileSize, Arch.Entries[0], Opts).Unwrap());
+  Assert.Equal(BigDeflated, Zip.ReadEntryFile(Channel, FileSize, Arch.Entries[1], Opts).Unwrap());
+end procedure;
+
+@Test.Fact
+procedure RejectsMalformedZip64MultiDiskEncryptedAndUnsupported();
+begin
+  const Opts: Zip.ReadOptions := Zip.ReadOptions();
+  const Base: array of uint8 := BuildSingleRaw('a.txt', [65], 0, 0, 0, 0, $D3D99E8B, $D3D99E8B, []);
+  const EocdAt: int64 := Base.Length() - 22;
+
+  // Truncated and bad EOCD signature.
+  Assert.IsTrue(Zip.InspectBytes([1, 2, 3], Opts) is Error(Zip.ZipError.Truncated));
+  Assert.IsTrue(
+    Zip.InspectBytes(
+      PatchU32LE(Base, EocdAt, $11223344),
+      Opts
+    ) is Error(Zip.ZipError.InvalidArchive)
+  );
+
+  // Multi-disk EOCD.
+  Assert.IsTrue(
+    Zip.InspectBytes(PatchU16LE(Base, EocdAt + 4, 1), Opts) is
+    Error(Zip.ZipError.UnsupportedMultiDisk)
+  );
+  Assert.IsTrue(
+    Zip.InspectBytes(PatchU16LE(Base, EocdAt + 8, 2), Opts) is
+    Error(Zip.ZipError.UnsupportedMultiDisk)
+  );
+
+  // ZIP64 marker in EOCD and ZIP64 extra field.
+  Assert.IsTrue(
+    Zip.InspectBytes(PatchU16LE(Base, EocdAt + 10, $FFFF), Opts) is
+    Error(Zip.ZipError.UnsupportedZip64)
+  );
+  Assert.IsTrue(
+    Zip.InspectBytes(PatchU32LE(Base, EocdAt + 16, $FFFFFFFF), Opts) is
+    Error(Zip.ZipError.UnsupportedZip64)
+  );
+  const Zip64Extra: array of uint8 := BuildSingleRaw(
+    'a.txt',
+    [65],
+    0,
+    0,
+    0,
+    0,
+    $D3D99E8B,
+    $D3D99E8B,
+    [$01, $00, $00, $00]
+  );
+  Assert.IsTrue(Zip.InspectBytes(Zip64Extra, Opts) is Error(Zip.ZipError.UnsupportedZip64));
+
+  // ZIP64 EOCD locator immediately before EOCD.
+  const Locator: array of uint8 := [
+    $50, $4B, $06, $07, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0
+  ];
+  const WithLocator: array of uint8 := Base[0..EocdAt - 1] + Locator + Base[
+    EocdAt..Base.Length() - 1
+  ];
+  Assert.IsTrue(Zip.InspectBytes(WithLocator, Opts) is Error(Zip.ZipError.UnsupportedZip64));
+
+  // Encrypted flag and unsupported compression method.
+  const Enc: array of uint8 := BuildSingleRaw('a.txt', [65], 1, 1, 0, 0, $D3D99E8B, $D3D99E8B, []);
+  Assert.IsTrue(Zip.InspectBytes(Enc, Opts) is Error(Zip.ZipError.UnsupportedEncryption));
+  const Bzip2: array of uint8 := BuildSingleRaw(
+    'a.txt',
+    [65],
+    0,
+    0,
+    12,
+    12,
+    $D3D99E8B,
+    $D3D99E8B,
+    []
+  );
+  Assert.IsTrue(Zip.InspectBytes(Bzip2, Opts) is Error(Zip.ZipError.UnsupportedMethod(12)));
+end procedure;
+
+@Test.Fact
+procedure RejectsMetadataMismatchOverlapChecksumSizeAndLimits();
+begin
+  const Opts: Zip.ReadOptions := Zip.ReadOptions();
+  // Local vs central method and CRC mismatches.
+  const BadMethod: array of uint8 := BuildSingleRaw(
+    'a.txt',
+    [65],
+    0,
+    0,
+    8,
+    0,
+    $D3D99E8B,
+    $D3D99E8B,
+    []
+  );
+  Assert.IsTrue(Zip.InspectBytes(BadMethod, Opts) is Error(Zip.ZipError.MetadataMismatch));
+  const BadMetaCrc: array of uint8 := BuildSingleRaw(
+    'a.txt',
+    [65],
+    0,
+    0,
+    0,
+    0,
+    $11111111,
+    $22222222,
+    []
+  );
+  Assert.IsTrue(Zip.InspectBytes(BadMetaCrc, Opts) is Error(Zip.ZipError.MetadataMismatch));
+
+  // Local vs central name mismatch.
+  var W: Zip.Writer := Zip.StartWriter();
+  Assert.IsTrue(Zip.AddFile(var W, 'one.txt', 'hello'.ToUtf8Bytes(), Zip.Method.Stored).Unwrap());
+  Assert.IsTrue(Zip.AddFile(var W, 'two.txt', 'world'.ToUtf8Bytes(), Zip.Method.Stored).Unwrap());
+  const Good: array of uint8 := Zip.Finish(var W).Unwrap();
+  const Arch: Zip.Archive := Zip.InspectBytes(Good, Opts).Unwrap();
+  var BadName: array of uint8 := Good;
+  BadName[30] := 120;
+  Assert.IsTrue(Zip.InspectBytes(BadName, Opts) is Error(Zip.ZipError.MetadataMismatch));
+
+  // Overlapping entry spans: two entries with matching metadata share offset 0.
+  var OverlapW: Zip.Writer := Zip.StartWriter();
+  Assert.IsTrue(
+    Zip.AddFile(var OverlapW, 'same.txt', 'hello'.ToUtf8Bytes(), Zip.Method.Stored).Unwrap()
+  );
+  Assert.IsTrue(
+    Zip.AddFile(var OverlapW, 'same.txt', 'hello'.ToUtf8Bytes(), Zip.Method.Stored).Unwrap()
+  );
+  const OverlapBase: array of uint8 := Zip.Finish(var OverlapW).Unwrap();
+  const OverlapArch: Zip.Archive := Zip.InspectBytes(OverlapBase, Opts).Unwrap();
+  const OverlapCdOffset: int64 := cast OverlapArch.Entries[1].DataEnd as int64;
+  const OverlapFirstCdLen: int64 := 46 + 8;
+  const Overlap: array of uint8 := PatchU32LE(
+    OverlapBase,
+    OverlapCdOffset + OverlapFirstCdLen + 42,
+    0
+  );
+  Assert.IsTrue(Zip.InspectBytes(Overlap, Opts) is Error(Zip.ZipError.OverlappingData));
+
+  // CRC-32 mismatch when reading payload (corrupt payload byte without updating header).
+  var BadPayload: array of uint8 := Good;
+  const DataIdx: int64 := cast Arch.Entries[0].DataOffset as int64;
+  BadPayload[DataIdx] := BadPayload[DataIdx] xor 1;
+  Assert.IsTrue(
+    Zip.ReadEntryBytes(BadPayload, Arch.Entries[0], Opts) is Error(Zip.ZipError.InvalidChecksum)
+  );
+
+  // Size mismatch & truncated EntryInfo.
+  const BadSizeInfo: Zip.EntryInfo := Arch.Entries[0] with
+    UncompressedSize := Arch.Entries[0].UncompressedSize + 1;
+  end with;
+  Assert.IsTrue(
+    Zip.ReadEntryBytes(Good, BadSizeInfo, Opts) is Error(Zip.ZipError.SizeMismatch)
+  );
+  Assert.IsTrue(
+    Zip.ReadEntryBytes(Good[0..DataIdx + 1], Arch.Entries[0], Opts) is Error(Zip.ZipError.Truncated)
+  );
+
+  // Exact MaxEntries and MaxEntryBytes limits.
+  const TightEntries: Zip.ReadOptions := Zip.ReadOptions(Budget := Zip.Limits(MaxEntries := 1));
+  Assert.IsTrue(Zip.InspectBytes(Good, TightEntries) is Error(Zip.ZipError.LimitExceeded));
+  const TightEntryBytes: Zip.ReadOptions := Zip.ReadOptions(
+    Budget := Zip.Limits(MaxEntryBytes := 4)
+  );
+  Assert.IsTrue(
+    Zip.ReadEntryBytes(Good, Arch.Entries[0], TightEntryBytes) is Error(Zip.ZipError.LimitExceeded)
+  );
+end procedure;
+
+@Test.Fact
+procedure ExtractsValidArchiveAndRejectsTraversalCollisionsConflictsAndSymlinks();
+begin
+  using const Sandbox: Temp.Entry := Temp.CreateDirectory('', 'fpas-zip-ext-').Unwrap();
+  const RootDir: string := Temp.Path(Sandbox).Unwrap();
+  const SentinelPath: string := RootDir + '/evil';
+  discard File.WriteText(SentinelPath, 'keep').Unwrap();
+
+  // Valid extraction.
+  const ValidZip: array of uint8 := Zip.BuildArchive(
+    [
+      Zip.WriteEntry(Name := 'sub', IsDirectory := true),
+      Zip.WriteEntry(
+        Name := 'sub/readme.txt',
+        Compression := Zip.Method.Deflated,
+        Data := 'extracted ok'.ToUtf8Bytes()
+      )
+    ]
+  ).Unwrap();
+  const ValidDest: string := RootDir + '/out-valid';
+  Assert.Equal(
+    cast 2 as uint64,
+    Zip.ExtractBytesToDirectory(ValidZip, ValidDest, Zip.ExtractOptions()).Unwrap()
+  );
+  Assert.Equal('extracted ok', File.ReadText(ValidDest + '/sub/readme.txt').Unwrap());
+
+  // Valid streaming extraction from FileChannel.
+  const ZipFilePath: string := RootDir + '/valid.zip';
+  discard File.WriteBytes(ZipFilePath, ValidZip).Unwrap();
+  const FileDest: string := RootDir + '/out-file';
+  begin
+    using const ZipReader: File.Reader := File.OpenRead(ZipFilePath).Unwrap();
+    const ZipSize: uint64 := File.Size(ZipReader).Unwrap();
+    const ZipChannel: File.FileChannel := File.Share(ZipReader).Unwrap();
+    Assert.Equal(
+      cast 2 as uint64,
+      Zip.ExtractFileToDirectory(ZipChannel, ZipSize, FileDest, Zip.ExtractOptions()).Unwrap()
+    );
+  end;
+
+  Assert.Equal('extracted ok', File.ReadText(FileDest + '/sub/readme.txt').Unwrap());
+
+  // Path traversal leaves outside sentinel untouched and destination absent.
+  const TraversalZip: array of uint8 := Zip.BuildArchive(
+    [
+      Zip.WriteEntry(
+        Name := '../evil',
+        Compression := Zip.Method.Stored,
+        Data := 'pwn'.ToUtf8Bytes()
+      )
+    ]
+  ).Unwrap();
+  const TraversalDest: string := RootDir + '/out-trav';
+  Assert.IsTrue(
+    Zip.ExtractBytesToDirectory(TraversalZip, TraversalDest, Zip.ExtractOptions()) is
+    Error(Zip.ZipError.ExtractFailed(_))
+  );
+  Assert.Equal('keep', File.ReadText(SentinelPath).Unwrap());
+  Assert.IsFalse(Fs.Exists(TraversalDest).Unwrap());
+
+  // Case-folded duplicate collision under default Portable policy.
+  const CollideZip: array of uint8 := Zip.BuildArchive(
+    [
+      Zip.WriteEntry(
+        Name := 'Readme.txt',
+        Compression := Zip.Method.Stored,
+        Data := 'a'.ToUtf8Bytes()
+      ),
+      Zip.WriteEntry(
+        Name := 'readme.txt',
+        Compression := Zip.Method.Stored,
+        Data := 'b'.ToUtf8Bytes()
+      )
+    ]
+  ).Unwrap();
+  const CollideDest: string := RootDir + '/out-collide';
+  Assert.IsTrue(
+    Zip.ExtractBytesToDirectory(CollideZip, CollideDest, Zip.ExtractOptions()) is
+    Error(Zip.ZipError.ExtractFailed(_))
+  );
+  Assert.IsFalse(Fs.Exists(CollideDest).Unwrap());
+
+  // File-versus-directory conflict.
+  const ConflictZip: array of uint8 := Zip.BuildArchive(
+    [
+      Zip.WriteEntry(Name := 'node', Compression := Zip.Method.Stored, Data := 'x'.ToUtf8Bytes()),
+      Zip.WriteEntry(
+        Name := 'node/child.txt',
+        Compression := Zip.Method.Stored,
+        Data := 'y'.ToUtf8Bytes()
+      )
+    ]
+  ).Unwrap();
+  const ConflictDest: string := RootDir + '/out-conflict';
+  Assert.IsTrue(
+    Zip.ExtractBytesToDirectory(ConflictZip, ConflictDest, Zip.ExtractOptions()) is
+    Error(Zip.ZipError.ExtractFailed(_))
+  );
+  Assert.IsFalse(Fs.Exists(ConflictDest).Unwrap());
+
+  // Unix symlink entry is inspected clearly and rejected during read and extraction.
+  const SymZip: array of uint8 := PySymlinkFixture();
+  const SymArch: Zip.Archive := Zip.InspectBytes(SymZip, Zip.ReadOptions()).Unwrap();
+  Assert.Equal(1, SymArch.Entries.Length());
+  Assert.IsTrue(SymArch.Entries[0].IsSymlink);
+  Assert.IsTrue(
+    Zip.ReadEntryBytes(SymZip, SymArch.Entries[0], Zip.ReadOptions()) is
+    Error(Zip.ZipError.UnsupportedEntry)
+  );
+  const SymDest: string := RootDir + '/out-sym';
+  Assert.IsTrue(
+    Zip.ExtractBytesToDirectory(SymZip, SymDest, Zip.ExtractOptions()) is
+    Error(Zip.ZipError.UnsupportedEntry)
+  );
+  Assert.IsFalse(Fs.Exists(SymDest).Unwrap());
+end procedure;
+
+end unit;
+

@@ -1,0 +1,807 @@
+// [Documentation](../../../../../docs/pascal/std/archive/tar.md)
+
+unit Std.Archive.Tar.Format;
+
+uses Std.Archive.Extract as Extract;
+uses Std.Archive.Paths as Paths;
+uses Std.Bytes as ByteBuf;
+uses Std.Collections.Arrays as Arrays;
+uses Std.Io.Fs as Fs;
+uses Std.Text.Format as TextFormat;
+uses Std.Text.Utf8 as Utf8;
+
+// Size of one TAR header or data block in bytes.
+public const BlockSize: int64 := 512;
+
+// Maximum file size representable directly in a 12-byte USTAR octal size field (8 GiB - 1).
+public const MaxOctalSize: uint64 := 8589934591;
+
+// Maximum permission/mode value representable in an 8-byte USTAR octal field (0o7777777).
+public const MaxOctalMode: uint32 := 2097151;
+
+// TAR header typeflag byte for a standard regular file ('0').
+public const TypeFlagRegular: uint8 := 48;
+
+// TAR header typeflag byte for a legacy V7 regular file (NUL).
+public const TypeFlagLegacyRegular: uint8 := 0;
+
+// TAR header typeflag byte for a directory ('5').
+public const TypeFlagDirectory: uint8 := 53;
+
+// TAR header typeflag byte for a PAX per-entry extended header ('x').
+public const TypeFlagPax: uint8 := 120;
+
+// TAR header typeflag byte for a GNU sparse file ('S').
+public const TypeFlagGnuSparse: uint8 := 83;
+
+// ASCII byte constants used by USTAR and PAX framing.
+const ByteNul: uint8 := 0;
+const ByteLf: uint8 := 10;
+const ByteSpace: uint8 := 32;
+const ByteSlash: uint8 := 47;
+const ByteZero: uint8 := 48;
+const ByteSeven: uint8 := 55;
+const ByteNine: uint8 := 57;
+const ByteEquals: uint8 := 61;
+
+// Header field offsets and lengths in a 512-byte USTAR block.
+const NameOffset: int64 := 0;
+const NameLen: int64 := 100;
+const ModeOffset: int64 := 100;
+const ModeLen: int64 := 8;
+const UidOffset: int64 := 108;
+const UidLen: int64 := 8;
+const GidOffset: int64 := 116;
+const GidLen: int64 := 8;
+const SizeOffset: int64 := 124;
+const SizeLen: int64 := 12;
+const MtimeOffset: int64 := 136;
+const MtimeLen: int64 := 12;
+const ChecksumOffset: int64 := 148;
+const ChecksumLen: int64 := 8;
+const TypeFlagOffset: int64 := 156;
+const MagicOffset: int64 := 257;
+const VersionOffset: int64 := 263;
+const UnameOffset: int64 := 265;
+const UnameLen: int64 := 32;
+const GnameOffset: int64 := 297;
+const GnameLen: int64 := 32;
+const PrefixOffset: int64 := 345;
+const PrefixLen: int64 := 155;
+
+// Kind of TAR entry supported by Std.Archive.Tar.
+public type EntryKind = enum
+  // Regular file payload.
+  RegularFile;
+  // Directory entry with zero payload bytes.
+  Directory;
+end enum;
+
+// Metadata for one TAR entry after applying any preceding PAX extended header.
+public type EntryInfo = record
+  // Entry path name (USTAR prefix/name joined or PAX path override).
+  public Name: string := '';
+  // Entry kind.
+  public Kind: EntryKind := EntryKind.RegularFile;
+  // Payload size in bytes (always zero for directories).
+  public Size: uint64 := 0;
+  // Unix permission/mode bits.
+  public Mode: uint32 := 0;
+  // Modification time as seconds since the Unix epoch.
+  public ModifiedUnix: int64 := 0;
+  // Numeric owner user identifier.
+  public Uid: uint64 := 0;
+  // Numeric owner group identifier.
+  public Gid: uint64 := 0;
+  // Owner user name.
+  public UserName: string := '';
+  // Owner group name.
+  public GroupName: string := '';
+end record;
+
+// Complete in-memory TAR entry returned by ReadEntriesBytes.
+public type Entry = record
+  // Entry metadata.
+  public Info: EntryInfo := EntryInfo();
+  // Entry payload bytes (empty for directories and empty files).
+  public Data: array of uint8 := [];
+end record;
+
+// Resource limits enforced while reading or extracting a TAR archive.
+public type Limits = record
+  // Maximum number of regular file and directory entries.
+  public MaxEntries: uint64 := 10000;
+  // Maximum payload byte length of any single entry.
+  public MaxEntryBytes: uint64 := 67108864;
+  // Maximum cumulative payload byte length across all entries.
+  public MaxTotalBytes: uint64 := 268435456;
+  // Maximum byte length of a single PAX extended header payload.
+  public MaxPaxBytes: int64 := 65536;
+  // Maximum number of records allowed in a single PAX extended header.
+  public MaxPaxRecords: int64 := 128;
+  // Maximum UTF-8 byte length of an entry path name.
+  public MaxNameBytes: int64 := 4096;
+  // Maximum path segment depth enforced during controlled extraction.
+  public MaxPathDepth: int64 := 64;
+end record;
+
+// Options controlling TAR reading.
+public type ReadOptions = record
+  // Resource limits enforced during parsing.
+  public Budget: Limits := Limits();
+end record;
+
+// Options controlling TAR extraction into a new directory.
+public type ExtractOptions = record
+  // Resource limits enforced during parsing and extraction.
+  public Budget: Limits := Limits();
+  // Path validation policy applied to every extracted entry name.
+  public Policy: Paths.PathPolicy := Paths.PathPolicy.Portable;
+end record;
+
+// Failure reported by TAR parsing, writing, or extraction operations.
+public type TarError = error
+  // A supplied option or limit value is out of range.
+  InvalidOption;
+  // A 512-byte TAR header or padding block is malformed.
+  InvalidHeader;
+  // The TAR header checksum field is malformed or does not match the block sum.
+  InvalidChecksum;
+  // The input ended before an entry, padding block, or end-of-archive marker completed.
+  Truncated;
+  // A PAX extended header violated framing, record syntax, or ordering rules.
+  InvalidPax;
+  // The archive uses GNU sparse files, which are not supported.
+  UnsupportedSparse;
+  // The archive contains an entry with an unsupported TAR typeflag byte.
+  UnsupportedEntryType(TypeFlag: uint8);
+  // A header field or PAX record contains invalid UTF-8 bytes.
+  InvalidUtf8;
+  // Reading, parsing, or extraction exceeded a configured resource limit.
+  LimitExceeded;
+  // Unexpected non-zero data appeared after an end-of-archive zero block.
+  TrailingData;
+  // Controlled extraction failed while validating, staging, or publishing entries.
+  ExtractFailed(Cause: Extract.ExtractError);
+  // A filesystem operation failed while reading the TAR archive.
+  Io(Cause: Fs.IoError);
+  // The reader or writer was used after finishing or entering a failed state.
+  InvalidState;
+end error;
+
+// Per-entry metadata overrides parsed from a preceding PAX 'x' header.
+public type PaxOverrides = record
+  // True when a PAX `path` record was present.
+  public HasPath: boolean := false;
+  // Replacement UTF-8 entry path from the PAX `path` record.
+  public Path: string := '';
+  // True when a PAX `size` record was present.
+  public HasSize: boolean := false;
+  // Replacement byte size from the PAX `size` record.
+  public Size: uint64 := 0;
+end record;
+
+// Result of parsing one 512-byte TAR header block.
+public type ParsedHeader = record
+  // Parsed entry metadata (with PAX overrides applied for non-PAX headers).
+  public Info: EntryInfo := EntryInfo();
+  // True when this header introduces a PAX 'x' extended header payload.
+  public IsPax: boolean := false;
+  // Raw typeflag byte from header offset 156.
+  public TypeFlag: uint8 := 0;
+end record;
+
+// Result of splitting an ASCII entry path into USTAR prefix and name fields.
+public type UstarSplit = record
+  // Bytes placed in the USTAR prefix field (0..155 bytes).
+  public Prefix: array of uint8 := [];
+  // Bytes placed in the USTAR name field (0..100 bytes).
+  public ShortName: array of uint8 := [];
+end record;
+
+// Return the largest uint64 value without relying on platform literal width.
+function MaxUInt64(): uint64;
+begin
+  return not (cast 0 as uint64);
+end function;
+
+// Validate Budget fields before reading or extracting a TAR archive.
+public function ValidateLimits(Budget: Limits): result of (boolean, TarError);
+begin
+  if (Budget.MaxPaxBytes < 0) or (Budget.MaxPaxRecords < 0) or (Budget.MaxNameBytes <= 0)
+    or (Budget.MaxPathDepth <= 0)
+  then
+    return Error(TarError.InvalidOption);
+  end if;
+
+  return Ok(true);
+end function;
+
+// Return whether Count bytes starting at Offset in Data are all zero.
+public function IsAllZero(Data: array of uint8; Offset: int64; Count: int64): boolean;
+requires (Offset >= 0) and (Count >= 0) and (Offset <= Data.Length())
+  and (Count <= Data.Length() - Offset);
+begin
+  for Index: int64 := 0 to Count - 1 do
+    if Data[Offset + Index] <> ByteNul then
+      return false;
+    end if;
+  end for;
+
+  return true;
+end function;
+
+// Return whether the 512-byte block starting at Offset in Block is completely zero.
+public function IsZeroBlock(Block: array of uint8; Offset: int64): boolean;
+requires (Offset >= 0) and (Offset <= Block.Length() - BlockSize);
+begin
+  return IsAllZero(Block, Offset, BlockSize);
+end function;
+
+// Return the number of zero padding bytes needed after a payload of Size bytes.
+public function PaddingSize(Size: uint64): uint64;
+ensures (Pad: uint64): Pad < 512;
+begin
+  const Remainder: uint64 := Size mod 512;
+  return if Remainder = 0 then
+    0
+  else
+    512 - Remainder
+  end if;
+end function;
+
+// Return whether Bytes contains a NUL byte (0).
+public function HasNulByte(Bytes: array of uint8): boolean;
+begin
+  for B: uint8 in Bytes do
+    if B = ByteNul then
+      return true;
+    end if;
+  end for;
+
+  return false;
+end function;
+
+// Return whether every byte in Bytes is 7-bit ASCII (below 128).
+public function IsAscii(Bytes: array of uint8): boolean;
+begin
+  for B: uint8 in Bytes do
+    if B >= 128 then
+      return false;
+    end if;
+  end for;
+
+  return true;
+end function;
+
+// Compute the unsigned USTAR header checksum, treating bytes 148..155 as ASCII spaces.
+public function ComputeChecksum(Block: array of uint8; Offset: int64): uint64;
+requires (Offset >= 0) and (Offset <= Block.Length() - BlockSize);
+begin
+  var Sum: uint64 := 0;
+  for Index: int64 := 0 to BlockSize - 1 do
+    const ByteVal: uint8 := if (Index >= ChecksumOffset) and (Index < ChecksumOffset +
+      ChecksumLen)
+    then
+      ByteSpace
+    else
+      Block[Offset + Index]
+    end if;
+    Sum := Sum + cast ByteVal as uint64;
+  end for;
+
+  return Sum;
+end function;
+
+// Parse an unsigned ASCII octal integer from Block[Start..Start+Length-1].
+// Leading spaces and trailing spaces or NUL bytes are allowed. Any garbage after a terminator
+// or any non-octal byte returns InvalidHeader.
+public function ParseOctal(
+  Block: array of uint8;
+  Start: int64;
+  Length: int64;
+  AllowEmpty: boolean
+): result of (uint64, TarError);
+requires (Start >= 0) and (Length >= 0) and (Start <= Block.Length())
+  and (Length <= Block.Length() - Start);
+begin
+  var Index: int64 := 0;
+  while (Index < Length) and (Block[Start + Index] = ByteSpace) do
+    Index := Index + 1;
+  end while;
+
+  var Value: uint64 := 0;
+  var Digits: int64 := 0;
+  const Limit: uint64 := MaxUInt64();
+  while Index < Length do
+    const B: uint8 := Block[Start + Index];
+    if (B = ByteNul) or (B = ByteSpace) then
+      break;
+    end if;
+
+    if (B < ByteZero) or (B > ByteSeven) then
+      return Error(TarError.InvalidHeader);
+    end if;
+
+    const Digit: uint64 := cast (B - ByteZero) as uint64;
+    if Value > (Limit - Digit) div 8 then
+      return Error(TarError.InvalidHeader);
+    end if;
+
+    Value := Value * 8 + Digit;
+    Digits := Digits + 1;
+    Index := Index + 1;
+  end while;
+
+  while Index < Length do
+    const Tail: uint8 := Block[Start + Index];
+    if (Tail <> ByteNul) and (Tail <> ByteSpace) then
+      return Error(TarError.InvalidHeader);
+    end if;
+
+    Index := Index + 1;
+  end while;
+
+  if Digits = 0 then
+    if AllowEmpty then
+      return Ok(0);
+    end if;
+
+    return Error(TarError.InvalidHeader);
+  end if;
+
+  return Ok(Value);
+end function;
+
+// Decode a NUL-terminated UTF-8 string field from Block[Start..Start+Length-1].
+function DecodeHeaderString(
+  Block: array of uint8;
+  Start: int64;
+  Length: int64
+): result of (string, TarError);
+begin
+  var EndPos: int64 := 0;
+  while (EndPos < Length) and (Block[Start + EndPos] <> ByteNul) do
+    EndPos := EndPos + 1;
+  end while;
+
+  case Utf8.DecodeSlice(Block, Start, EndPos) of
+    when Ok(const Text: string):
+      return Ok(Text);
+    when Error(_):
+      return Error(TarError.InvalidUtf8);
+  end case;
+end function;
+
+// Return whether Block[Offset..Offset+511] has the POSIX USTAR magic "ustar\0" and version "00".
+function IsUstarMagic(Block: array of uint8; Offset: int64): boolean;
+begin
+  const M: int64 := Offset + MagicOffset;
+  const V: int64 := Offset + VersionOffset;
+  return (Block[M] = 117) and (Block[M + 1] = 115) and (Block[M + 2] = 116)
+    and (Block[M + 3] = 97) and (Block[M + 4] = 114) and (Block[M + 5] = ByteNul)
+    and (Block[V] = ByteZero) and (Block[V + 1] = ByteZero);
+end function;
+
+// Return whether Block[Offset..Offset+511] has an empty V7 magic and version field.
+function IsV7Magic(Block: array of uint8; Offset: int64): boolean;
+begin
+  const M: int64 := Offset + MagicOffset;
+  const V: int64 := Offset + VersionOffset;
+  for Index: int64 := 0 to 5 do
+    if Block[M + Index] <> ByteNul then
+      return false;
+    end if;
+  end for;
+
+  const V0: uint8 := Block[V];
+  const V1: uint8 := Block[V + 1];
+  return ((V0 = ByteNul) and (V1 = ByteNul))
+    or ((V0 = ByteSpace) and (V1 = ByteSpace))
+    or ((V0 = ByteZero) and (V1 = ByteZero));
+end function;
+
+// Parse a non-zero 512-byte TAR header block at Offset, validating magic, checksum, fields,
+// typeflag, and UTF-8 strings. Applies Pax overrides for non-PAX entries.
+public function ParseHeader(
+  Block: array of uint8;
+  Offset: int64;
+  Pax: PaxOverrides;
+  MaxNameBytes: int64
+): result of (ParsedHeader, TarError);
+requires (Offset >= 0) and (Offset <= Block.Length() - BlockSize) and (MaxNameBytes > 0);
+begin
+  const HasUstar: boolean := IsUstarMagic(Block, Offset);
+  const HasV7: boolean := not HasUstar and IsV7Magic(Block, Offset);
+  if not HasUstar and not HasV7 then
+    return Error(TarError.InvalidHeader);
+  end if;
+
+  var StoredChecksum: uint64 := 0;
+  case ParseOctal(Block, Offset + ChecksumOffset, ChecksumLen, false) of
+    when Ok(const Parsed: uint64):
+      StoredChecksum := Parsed;
+    when Error(_):
+      return Error(TarError.InvalidChecksum);
+  end case;
+
+  if StoredChecksum <> ComputeChecksum(Block, Offset) then
+    return Error(TarError.InvalidChecksum);
+  end if;
+
+  const TypeFlag: uint8 := Block[Offset + TypeFlagOffset];
+  var IsPax: boolean := false;
+  var Kind: EntryKind := EntryKind.RegularFile;
+  if (TypeFlag = TypeFlagRegular) or (TypeFlag = TypeFlagLegacyRegular) then
+    Kind := EntryKind.RegularFile;
+  elsif TypeFlag = TypeFlagDirectory then
+    Kind := EntryKind.Directory;
+  elsif TypeFlag = TypeFlagPax then
+    IsPax := true;
+  elsif TypeFlag = TypeFlagGnuSparse then
+    return Error(TarError.UnsupportedSparse);
+  else
+    return Error(TarError.UnsupportedEntryType(TypeFlag));
+  end if;
+
+  if IsPax and (Pax.HasPath or Pax.HasSize) then
+    return Error(TarError.InvalidPax);
+  end if;
+
+  const RawMode: uint64 := try ParseOctal(Block, Offset + ModeOffset, ModeLen, true);
+  if RawMode > cast MaxOctalMode as uint64 then
+    return Error(TarError.InvalidHeader);
+  end if;
+
+  const Uid: uint64 := try ParseOctal(Block, Offset + UidOffset, UidLen, true);
+  const Gid: uint64 := try ParseOctal(Block, Offset + GidOffset, GidLen, true);
+  const HeaderSize: uint64 := try ParseOctal(Block, Offset + SizeOffset, SizeLen, true);
+  const RawMtime: uint64 := try ParseOctal(Block, Offset + MtimeOffset, MtimeLen, true);
+  const MaxSigned64: uint64 := cast 9223372036854775807 as uint64;
+  if RawMtime > MaxSigned64 then
+    return Error(TarError.InvalidHeader);
+  end if;
+
+  const ShortName: string := try DecodeHeaderString(Block, Offset + NameOffset, NameLen);
+  const UserName: string := try DecodeHeaderString(Block, Offset + UnameOffset, UnameLen);
+  const GroupName: string := try DecodeHeaderString(Block, Offset + GnameOffset, GnameLen);
+  const Prefix: string := if HasUstar then
+    (try DecodeHeaderString(Block, Offset + PrefixOffset, PrefixLen))
+  else
+    ''
+  end if;
+
+  var FinalName: string := if Prefix <> '' then
+    Prefix + '/' + ShortName
+  else
+    ShortName
+  end if;
+  var FinalSize: uint64 := HeaderSize;
+  if not IsPax then
+    if Pax.HasPath then
+      FinalName := Pax.Path;
+    end if;
+
+    if Pax.HasSize then
+      FinalSize := Pax.Size;
+    end if;
+
+    if FinalName.ToUtf8Bytes().Length() > MaxNameBytes then
+      return Error(TarError.LimitExceeded);
+    end if;
+
+    if (Kind = EntryKind.Directory) and (FinalSize <> 0) then
+      return Error(TarError.InvalidHeader);
+    end if;
+  end if;
+
+  return Ok(
+    ParsedHeader(
+      Info := EntryInfo(
+        Name := FinalName,
+        Kind := Kind,
+        Size := FinalSize,
+        Mode := cast RawMode as uint32,
+        ModifiedUnix := cast RawMtime as int64,
+        Uid := Uid,
+        Gid := Gid,
+        UserName := UserName,
+        GroupName := GroupName
+      ),
+      IsPax := IsPax,
+      TypeFlag := TypeFlag
+    )
+  );
+end function;
+
+// Parse an unsigned ASCII decimal integer from Bytes[Start..Start+Length-1].
+function ParseDecimalU64(
+  Bytes: array of uint8;
+  Start: int64;
+  Length: int64
+): result of (uint64, TarError);
+begin
+  if Length <= 0 then
+    return Error(TarError.InvalidPax);
+  end if;
+
+  var Value: uint64 := 0;
+  const Limit: uint64 := MaxUInt64();
+  for Index: int64 := 0 to Length - 1 do
+    const B: uint8 := Bytes[Start + Index];
+    if (B < ByteZero) or (B > ByteNine) then
+      return Error(TarError.InvalidPax);
+    end if;
+
+    const Digit: uint64 := cast (B - ByteZero) as uint64;
+    if Value > (Limit - Digit) div 10 then
+      return Error(TarError.InvalidPax);
+    end if;
+
+    Value := Value * 10 + Digit;
+  end for;
+
+  return Ok(Value);
+end function;
+
+// Return whether Key starts with "GNU.sparse.".
+function IsGnuSparseKey(Key: string): boolean;
+begin
+  const Prefix: array of uint8 := 'GNU.sparse.'.ToUtf8Bytes();
+  const Bytes: array of uint8 := Key.ToUtf8Bytes();
+  if Bytes.Length() < Prefix.Length() then
+    return false;
+  end if;
+
+  for Index: int64 := 0 to Prefix.Length() - 1 do
+    if Bytes[Index] <> Prefix[Index] then
+      return false;
+    end if;
+  end for;
+
+  return true;
+end function;
+
+// Parse a bounded PAX extended header payload using strict "<len> <key>=<value>\n" framing.
+// Supports `path` and `size` overrides, rejects `GNU.sparse.*` keys with UnsupportedSparse,
+// and validates UTF-8 in all record keys and values.
+public function ParsePaxRecords(
+  Data: array of uint8;
+  MaxRecords: int64;
+  MaxNameBytes: int64
+): result of (PaxOverrides, TarError);
+requires (MaxRecords >= 0) and (MaxNameBytes > 0);
+begin
+  var Overrides: PaxOverrides := PaxOverrides();
+  var Pos: int64 := 0;
+  var Records: int64 := 0;
+  const TotalLen: int64 := Data.Length();
+
+  while Pos < TotalLen do
+    if Records >= MaxRecords then
+      return Error(TarError.LimitExceeded);
+    end if;
+
+    Records := Records + 1;
+    var SpacePos: int64 := Pos;
+    while (SpacePos < TotalLen) and (Data[SpacePos] <> ByteSpace) do
+      SpacePos := SpacePos + 1;
+    end while;
+
+    if (SpacePos = Pos) or (SpacePos >= TotalLen) then
+      return Error(TarError.InvalidPax);
+    end if;
+
+    if Data[Pos] = ByteZero then
+      return Error(TarError.InvalidPax);
+    end if;
+
+    const RecLenU64: uint64 := try ParseDecimalU64(Data, Pos, SpacePos - Pos);
+    const Remaining: uint64 := cast (TotalLen - Pos) as uint64;
+    if (RecLenU64 < 5) or (RecLenU64 > Remaining) then
+      return Error(TarError.InvalidPax);
+    end if;
+
+    const RecLen: int64 := cast RecLenU64 as int64;
+    const RecEnd: int64 := Pos + RecLen;
+    if Data[RecEnd - 1] <> ByteLf then
+      return Error(TarError.InvalidPax);
+    end if;
+
+    const BodyStart: int64 := SpacePos + 1;
+    const BodyEnd: int64 := RecEnd - 1;
+    var EqPos: int64 := BodyStart;
+    while (EqPos < BodyEnd) and (Data[EqPos] <> ByteEquals) do
+      EqPos := EqPos + 1;
+    end while;
+
+    if (EqPos = BodyStart) or (EqPos >= BodyEnd) then
+      return Error(TarError.InvalidPax);
+    end if;
+
+    var Key: string := '';
+    case Utf8.DecodeSlice(Data, BodyStart, EqPos - BodyStart) of
+      when Ok(const DecodedKey: string):
+        Key := DecodedKey;
+      when Error(_):
+        return Error(TarError.InvalidUtf8);
+    end case;
+
+    const ValStart: int64 := EqPos + 1;
+    const ValLen: int64 := BodyEnd - ValStart;
+    var Value: string := '';
+    case Utf8.DecodeSlice(Data, ValStart, ValLen) of
+      when Ok(const DecodedVal: string):
+        Value := DecodedVal;
+      when Error(_):
+        return Error(TarError.InvalidUtf8);
+    end case;
+
+    if IsGnuSparseKey(Key) then
+      return Error(TarError.UnsupportedSparse);
+    end if;
+
+    if Key = 'path' then
+      const ValBytes: array of uint8 := Value.ToUtf8Bytes();
+      if (ValLen = 0) or HasNulByte(ValBytes) then
+        return Error(TarError.InvalidPax);
+      end if;
+
+      if ValBytes.Length() > MaxNameBytes then
+        return Error(TarError.LimitExceeded);
+      end if;
+
+      Overrides.HasPath := true;
+      Overrides.Path := Value;
+    elsif Key = 'size' then
+      const ParsedSize: uint64 := try ParseDecimalU64(Data, ValStart, ValLen);
+      Overrides.HasSize := true;
+      Overrides.Size := ParsedSize;
+    end if;
+
+    Pos := RecEnd;
+  end while;
+
+  return Ok(Overrides);
+end function;
+
+// Try splitting an ASCII path into USTAR prefix (1..155 bytes) and name (1..100 bytes).
+// Returns None when the bytes are non-ASCII or cannot fit cleanly in USTAR fields.
+public function SplitUstarName(NameBytes: array of uint8): option of UstarSplit;
+begin
+  const TotalLen: int64 := NameBytes.Length();
+  if (TotalLen = 0) or (TotalLen > PrefixLen + 1 + NameLen) or not IsAscii(NameBytes) then
+    return None;
+  end if;
+
+  if TotalLen <= NameLen then
+    return Some(UstarSplit(Prefix := [], ShortName := NameBytes));
+  end if;
+
+  var SplitAt: int64 := -1;
+  for Index: int64 := 1 to TotalLen - 2 do
+    if NameBytes[Index] = ByteSlash then
+      const RightLen: int64 := TotalLen - Index - 1;
+      if (Index <= PrefixLen) and (RightLen >= 1) and (RightLen <= NameLen) then
+        SplitAt := Index;
+      end if;
+    end if;
+  end for;
+
+  if SplitAt < 0 then
+    return None;
+  end if;
+
+  return Some(
+    UstarSplit(
+      Prefix := Arrays.Slice(NameBytes, 0, SplitAt),
+      ShortName := Arrays.Slice(NameBytes, SplitAt + 1, TotalLen - SplitAt - 1)
+    )
+  );
+end function;
+
+// Truncate UTF-8 bytes to at most MaxLen bytes without splitting a multi-byte sequence.
+public function TruncateUtf8Bytes(Bytes: array of uint8; MaxLen: int64): array of uint8;
+requires MaxLen >= 0;
+begin
+  if Bytes.Length() <= MaxLen then
+    return Bytes;
+  end if;
+
+  var Limit: int64 := MaxLen;
+  while (Limit > 0) and ((Bytes[Limit] and $C0) = $80) do
+    Limit := Limit - 1;
+  end while;
+
+  return Arrays.Slice(Bytes, 0, Limit);
+end function;
+
+// Encode one PAX extended header record using "<len> <key>=<value>\n" framing.
+public function BuildPaxRecord(Key: string; Value: string): array of uint8;
+begin
+  const KeyBytes: array of uint8 := Key.ToUtf8Bytes();
+  const ValBytes: array of uint8 := Value.ToUtf8Bytes();
+  const FixedLen: int64 := 1 + KeyBytes.Length() + 1 + ValBytes.Length() + 1;
+  var DigitsText: string := '';
+  var TotalLen: int64 := FixedLen + 1;
+  while true do
+    DigitsText := TextFormat.Int64(TotalLen, TextFormat.Radix.Decimal);
+    const NextLen: int64 := FixedLen + DigitsText.ToUtf8Bytes().Length();
+    if NextLen = TotalLen then
+      break;
+    end if;
+
+    TotalLen := NextLen;
+  end while;
+
+  var Out: ByteBuf.Buffer := ByteBuf.Empty();
+  ByteBuf.AppendBytes(var Out, DigitsText.ToUtf8Bytes());
+  ByteBuf.Append(var Out, ByteSpace);
+  ByteBuf.AppendBytes(var Out, KeyBytes);
+  ByteBuf.Append(var Out, ByteEquals);
+  ByteBuf.AppendBytes(var Out, ValBytes);
+  ByteBuf.Append(var Out, ByteLf);
+  return ByteBuf.Finish(Out);
+end function;
+
+// Copy up to MaxLen bytes from Src into Dst starting at Offset.
+procedure CopyField(var Dst: array of uint8; Offset: int64; Src: array of uint8; MaxLen: int64);
+begin
+  const Count: int64 := if Src.Length() < MaxLen then
+    Src.Length()
+  else
+    MaxLen
+  end if;
+  for Index: int64 := 0 to Count - 1 do
+    Dst[Offset + Index] := Src[Index];
+  end for;
+end procedure;
+
+// Write Value as zero-padded ASCII octal digits followed by a trailing NUL byte.
+procedure WriteOctalField(var Dst: array of uint8; Offset: int64; Width: int64; Value: uint64);
+begin
+  var Remaining: uint64 := Value;
+  var Index: int64 := Width - 2;
+  Dst[Offset + Width - 1] := ByteNul;
+  while Index >= 0 do
+    Dst[Offset + Index] := ByteZero + cast (Remaining mod 8) as uint8;
+    Remaining := Remaining div 8;
+    Index := Index - 1;
+  end while;
+end procedure;
+
+// Build a 512-byte POSIX USTAR header block with magic "ustar\0", version "00", and checksum.
+public function BuildHeaderBlock(
+  ShortName: array of uint8;
+  Prefix: array of uint8;
+  TypeFlag: uint8;
+  Size: uint64;
+  Mode: uint32
+): array of uint8;
+begin
+  var Block: array of uint8 := array.CreateFilled(BlockSize, ByteNul);
+  CopyField(var Block, NameOffset, ShortName, NameLen);
+  WriteOctalField(var Block, ModeOffset, ModeLen, cast Mode as uint64);
+  WriteOctalField(var Block, UidOffset, UidLen, 0);
+  WriteOctalField(var Block, GidOffset, GidLen, 0);
+  WriteOctalField(var Block, SizeOffset, SizeLen, Size);
+  WriteOctalField(var Block, MtimeOffset, MtimeLen, 0);
+  for Index: int64 := 0 to ChecksumLen - 1 do
+    Block[ChecksumOffset + Index] := ByteSpace;
+  end for;
+
+  Block[TypeFlagOffset] := TypeFlag;
+  CopyField(var Block, MagicOffset, 'ustar'.ToUtf8Bytes(), 5);
+  Block[MagicOffset + 5] := ByteNul;
+  Block[VersionOffset] := ByteZero;
+  Block[VersionOffset + 1] := ByteZero;
+  CopyField(var Block, PrefixOffset, Prefix, PrefixLen);
+
+  const Sum: uint64 := ComputeChecksum(Block, 0);
+  WriteOctalField(var Block, ChecksumOffset, ChecksumLen - 1, Sum);
+  Block[ChecksumOffset + ChecksumLen - 1] := ByteSpace;
+  return Block;
+end function;
+
+end unit;
+

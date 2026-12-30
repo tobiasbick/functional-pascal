@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "name": "bench-archives",
+  "kind": "program",
+  "entry": "archives.fpas",
+  "output": "../../../build/benchmarks/bench-archives"
+}

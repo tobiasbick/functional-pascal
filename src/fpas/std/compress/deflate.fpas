@@ -1,0 +1,353 @@
+// [Documentation](../../../../docs/pascal/std/compress/deflate.md)
+
+unit Std.Compress.Deflate;
+
+uses Std.Bytes as ByteBuf;
+uses Std.Compress.Deflate.Encode as Encode;
+uses Std.Compress.Deflate.Inflate as Inflate;
+
+// Progress outcome of one incremental DEFLATE step.
+public type StepStatus = enum
+  // More input bytes are required to continue decoding.
+  NeedInput;
+  // The per-step output cap was reached before decoding completed.
+  NeedOutput;
+  // The final DEFLATE block completed and Consumed marks the first trailer byte.
+  Completed;
+end enum;
+
+// Output produced and input consumed by one incremental DEFLATE decoding step.
+public type StepResult = record
+  // Progress state after advancing the decoder.
+  public Status: StepStatus := StepStatus.NeedInput;
+  // Number of bytes consumed from the supplied input slice (first unconsumed index).
+  public Consumed: int64 := 0;
+  // Plaintext bytes emitted during this step.
+  public Output: array of uint8 := [];
+end record;
+
+// Block encoding mode for raw RFC 1951 DEFLATE compression.
+public type CompressionMode = enum
+  // Compress chunks using Fixed Huffman LZ77 blocks (BTYPE=1).
+  Default;
+  // Emit uncompressed stored blocks (BTYPE=0).
+  Stored;
+end enum;
+
+// Limits for incremental and one-shot raw DEFLATE decoding.
+public type DecoderOptions = record
+  // Maximum back-reference distance in bytes (256..32768).
+  public WindowBytes: int64 := 32768;
+  // Maximum cumulative decoded output bytes. None disables the cumulative limit.
+  public MaxOutputBytes: option of uint64 := Some(16777216);
+  // Maximum plaintext bytes returned by a single DecodeStep call (>= 1).
+  public MaxStepOutputBytes: int64 := 65536;
+  // Maximum working memory in bytes for the sliding window and Huffman tables (>= 0).
+  public MaxWorkingBytes: int64 := 262144;
+end record;
+
+// Settings for incremental and one-shot raw DEFLATE encoding.
+public type EncoderOptions = record
+  // Block encoding mode (Default or Stored).
+  public Mode: CompressionMode := CompressionMode.Default;
+  // Maximum cumulative compressed output bytes. None disables the limit.
+  public MaxOutputBytes: option of uint64 := None;
+end record;
+
+// Failure to configure, encode, or decode a raw RFC 1951 DEFLATE stream.
+public type DeflateError = error
+  // A decoder option is outside its valid range.
+  InvalidOption = 'The DEFLATE option is invalid';
+  // Block framing, Huffman codes, or back-reference distances are invalid.
+  InvalidStream = 'The DEFLATE stream is invalid';
+  // Input ended before the final DEFLATE block completed.
+  Truncated = 'The DEFLATE stream ended unexpectedly';
+  // Extra bytes followed the completed DEFLATE stream in strict single-stream mode.
+  TrailingBytes = 'Unexpected bytes follow the DEFLATE stream';
+  // Output exceeded the configured cumulative byte limit.
+  OutputLimit = 'The DEFLATE output exceeded the configured limit';
+  // Decoder window and Huffman tables exceeded MaxWorkingBytes.
+  MemoryLimit = 'The DEFLATE decoder exceeded the working memory limit';
+  // The encoder or decoder was already closed or previously failed.
+  InvalidState = 'The DEFLATE stream is closed or failed';
+end error;
+
+type DecoderPhase = enum
+  Active;
+  Completed;
+  Closed;
+  Failed;
+end enum;
+
+// Incremental raw DEFLATE decoder state. Keep fields unchanged between calls.
+public type Decoder = record
+  Options: DecoderOptions := DecoderOptions();
+  Phase: DecoderPhase := DecoderPhase.Active;
+  Inner: Inflate.State := Inflate.State();
+end record;
+
+// Incremental raw DEFLATE encoder state. Keep fields unchanged between calls.
+public type Encoder = record
+  Options: EncoderOptions := EncoderOptions();
+  Inner: Encode.State := Encode.State();
+  TotalOutput: uint64 := 0;
+  Closed: boolean := false;
+end record;
+
+function ToEncodeMode(Mode: CompressionMode): Encode.Mode;
+begin
+  case Mode of
+    when CompressionMode.Default:
+      return Encode.Mode.Default;
+    when CompressionMode.Stored:
+      return Encode.Mode.Stored;
+  end case;
+end function;
+
+function CheckEncoderLimit(var State: Encoder; Added: uint64): boolean;
+begin
+  case State.Options.MaxOutputBytes of
+    when Some(const Limit: uint64):
+      if (State.TotalOutput > Limit) or (Added > Limit - State.TotalOutput) then
+        return false;
+      end if;
+    when None:
+      null;
+  end case;
+
+  State.TotalOutput := State.TotalOutput + Added;
+  return true;
+end function;
+
+// Create a fresh incremental raw DEFLATE decoder validated against Options.
+public function StartDecoder(Options: DecoderOptions): result of (Decoder, DeflateError);
+begin
+  if (Options.WindowBytes < 256) or (Options.WindowBytes > 32768)
+    or (Options.MaxStepOutputBytes < 1) or (Options.MaxWorkingBytes < 0)
+  then
+    return Error(DeflateError.InvalidOption);
+  end if;
+
+  return Ok(
+    Decoder(
+      Options := Options,
+      Phase := DecoderPhase.Active,
+      Inner := Inflate.StartWithLimits(Options.WindowBytes, Options.MaxWorkingBytes)
+    )
+  );
+end function;
+
+// Return the cumulative number of decoded plaintext bytes produced by State so far.
+public function TotalOutput(State: Decoder): uint64;
+begin
+  return State.Inner.TotalOutput;
+end function;
+
+// Return the current working memory footprint in bytes held by State.
+public function WorkingBytes(State: Decoder): int64;
+begin
+  return Inflate.WorkingBytes(State.Inner);
+end function;
+
+// Advance State using Input and return output emitted, bytes consumed, and next status.
+public function DecodeStep(
+  var State: Decoder;
+  Input: array of uint8
+): result of (StepResult, DeflateError);
+begin
+  if State.Phase <> DecoderPhase.Active then
+    return Error(DeflateError.InvalidState);
+  end if;
+
+  const RemainingTotal: uint64 := case State.Options.MaxOutputBytes of
+    when Some(const MaxOut: uint64): MaxOut - State.Inner.TotalOutput;
+    when None: 18446744073709551615;
+  end case;
+  const MaxStep: int64 := State.Options.MaxStepOutputBytes;
+  var Pos: int64 := 0;
+  var Output: array of uint8 := [];
+  case Inflate.FeedStep(
+    var State.Inner,
+    Input,
+    var Pos,
+    var Output,
+    RemainingTotal,
+    MaxStep
+  ) of
+    when Ok(Inflate.StepOutcome.NeedInput):
+      return Ok(StepResult(Status := StepStatus.NeedInput, Consumed := Pos, Output := Output));
+    when Ok(Inflate.StepOutcome.NeedOutput):
+      return Ok(StepResult(Status := StepStatus.NeedOutput, Consumed := Pos, Output := Output));
+    when Ok(Inflate.StepOutcome.Complete):
+      State.Phase := DecoderPhase.Completed;
+      return Ok(StepResult(Status := StepStatus.Completed, Consumed := Pos, Output := Output));
+    when Error(Inflate.StepError.InvalidStream):
+      State.Phase := DecoderPhase.Failed;
+      return Error(DeflateError.InvalidStream);
+    when Error(Inflate.StepError.OutputLimit):
+      State.Phase := DecoderPhase.Failed;
+      return Error(DeflateError.OutputLimit);
+    when Error(Inflate.StepError.MemoryLimit):
+      State.Phase := DecoderPhase.Failed;
+      return Error(DeflateError.MemoryLimit);
+  end case;
+end function;
+
+// Confirm that the final DEFLATE block completed and close the decoder.
+public function FinishDecoder(var State: Decoder): result of (array of uint8, DeflateError);
+begin
+  case State.Phase of
+    when DecoderPhase.Completed:
+      State.Phase := DecoderPhase.Closed;
+      return Ok([]);
+    when DecoderPhase.Active:
+      State.Phase := DecoderPhase.Failed;
+      return Error(DeflateError.Truncated);
+    when DecoderPhase.Closed, DecoderPhase.Failed:
+      return Error(DeflateError.InvalidState);
+  end case;
+end function;
+
+// Create a fresh incremental raw DEFLATE encoder configured by Options.
+public function StartEncoder(Options: EncoderOptions): Encoder;
+begin
+  return Encoder(
+    Options := Options,
+    Inner := Encode.Start(ToEncodeMode(Options.Mode))
+  );
+end function;
+
+// Compress one plaintext chunk and return the raw DEFLATE bytes produced so far.
+public function EncodeChunk(
+  var State: Encoder;
+  Input: array of uint8
+): result of (array of uint8, DeflateError);
+begin
+  if State.Closed then
+    return Error(DeflateError.InvalidState);
+  end if;
+
+  if State.Options.Mode = CompressionMode.Stored then
+    const Planned: uint64 := Encode.StoredBlockBytes(Input.Length());
+    case State.Options.MaxOutputBytes of
+      when Some(const Limit: uint64):
+        if (State.TotalOutput > Limit) or (Planned > Limit - State.TotalOutput) then
+          State.Closed := true;
+          return Error(DeflateError.OutputLimit);
+        end if;
+      when None:
+        null;
+    end case;
+  end if;
+
+  const Chunk: array of uint8 := Encode.Write(var State.Inner, Input);
+  if not CheckEncoderLimit(var State, cast Chunk.Length() as uint64) then
+    State.Closed := true;
+    return Error(DeflateError.OutputLimit);
+  end if;
+
+  return Ok(Chunk);
+end function;
+
+// Emit the final raw DEFLATE block, flush remaining bits, and close the encoder.
+public function FinishEncoder(var State: Encoder): result of (array of uint8, DeflateError);
+begin
+  if State.Closed then
+    return Error(DeflateError.InvalidState);
+  end if;
+
+  State.Closed := true;
+  const Tail: array of uint8 := Encode.Finish(var State.Inner);
+  if not CheckEncoderLimit(var State, cast Tail.Length() as uint64) then
+    return Error(DeflateError.OutputLimit);
+  end if;
+
+  return Ok(Tail);
+end function;
+
+// Compress Data into a raw RFC 1951 DEFLATE stream using Options.
+public function CompressWith(
+  Data: array of uint8;
+  Options: EncoderOptions
+): result of (array of uint8, DeflateError);
+begin
+  var Enc: Encoder := StartEncoder(Options);
+  const Head: array of uint8 := try EncodeChunk(var Enc, Data);
+  const Tail: array of uint8 := try FinishEncoder(var Enc);
+  return Ok(Head + Tail);
+end function;
+
+// Compress Data into a raw RFC 1951 DEFLATE stream using default settings.
+public function Compress(Data: array of uint8): result of (array of uint8, DeflateError);
+begin
+  return CompressWith(Data, EncoderOptions());
+end function;
+
+// Decompress one strict raw RFC 1951 DEFLATE stream under Options.
+// Reject truncation and any bytes following the final block.
+public function DecompressWith(
+  Data: array of uint8;
+  Options: DecoderOptions
+): result of (array of uint8, DeflateError);
+begin
+  var Dec: Decoder := try StartDecoder(Options);
+  var Out: ByteBuf.Buffer := ByteBuf.Empty();
+  var HasOutput: boolean := false;
+  var Remaining: array of uint8 := Data;
+  var Pos: int64 := 0;
+  while true do
+    const Step: StepResult := try DecodeStep(var Dec, Remaining);
+    if Step.Consumed > 0 then
+      Pos := Pos + Step.Consumed;
+      if Pos < Data.Length() then
+        Remaining := Data[Pos..Data.Length() - 1];
+      else
+        Remaining := [];
+      end if;
+    end if;
+
+    case Step.Status of
+      when StepStatus.Completed:
+        if Pos < Data.Length() then
+          return Error(DeflateError.TrailingBytes);
+        end if;
+
+        discard try FinishDecoder(var Dec);
+        if not HasOutput then
+          return Ok(Step.Output);
+        end if;
+
+        ByteBuf.AppendBytes(var Out, Step.Output);
+        return Ok(ByteBuf.Finish(Out));
+      when StepStatus.NeedOutput:
+        if Step.Output.Length() > 0 then
+          ByteBuf.AppendBytes(var Out, Step.Output);
+          HasOutput := true;
+        end if;
+      when StepStatus.NeedInput:
+        if Step.Output.Length() > 0 then
+          ByteBuf.AppendBytes(var Out, Step.Output);
+          HasOutput := true;
+        end if;
+
+        if Pos >= Data.Length() then
+          discard try FinishDecoder(var Dec);
+          return Error(DeflateError.Truncated);
+        end if;
+    end case;
+  end while;
+end function;
+
+// Decompress one strict raw RFC 1951 DEFLATE stream with a decoded limit of MaxOutputBytes.
+public function Decompress(
+  Data: array of uint8;
+  MaxOutputBytes: uint64
+): result of (array of uint8, DeflateError);
+ensures (Result: result of (array of uint8, DeflateError)): not Result.IsOk()
+  or (cast Result.Unwrap().Length() as uint64 <= MaxOutputBytes);
+begin
+  return DecompressWith(Data, DecoderOptions(MaxOutputBytes := Some(MaxOutputBytes)));
+end function;
+
+end unit;
+

@@ -1,0 +1,879 @@
+// [Documentation](../../../../../docs/pascal/std/compress/zstd.md)
+
+unit Std.Compress.Zstd.Encode;
+
+uses Std.Bytes as ByteBuf;
+uses Std.Collections.ArrayList as ArrayList;
+uses Std.Compress.Zstd.Decode as Decode;
+uses Std.Compress.Zstd.Fse as Fse;
+uses Std.Compress.Zstd.Huffman as Huffman;
+uses Std.Compress.Zstd.Xxh64 as Xxh64;
+
+const ZstdMagic: uint32 := $FD2FB528;
+const MaxAllowedBlockBytes: int64 := 131072;
+const EncoderWindowSize: int64 := 131072;
+const HashBits: int64 := 14;
+const HashSize: int64 := 1 shl HashBits;
+const HashMask: int64 := HashSize - 1;
+const MinMatch: int64 := 4;
+const MaxChainSteps: int64 := 16;
+
+type Sequence = record
+  LitLen: int64 := 0;
+  MatchLen: int64 := 0;
+  OffsetValue: uint64 := 0;
+end record;
+
+// Incremental RFC 8878 Zstandard encoder state. Keep fields unchanged between calls.
+public type Encoder = record
+  Options: Decode.EncoderOptions := Decode.EncoderOptions();
+  HeaderWritten: boolean := false;
+  Closed: boolean := false;
+  Failed: boolean := false;
+  HasKnownSize: boolean := false;
+  KnownSize: uint64 := 0;
+  TotalOut: uint64 := 0;
+  Hash: Xxh64.State := Xxh64.State();
+  History: array of uint8 := [];
+  Rep0: uint64 := 1;
+  Rep1: uint64 := 4;
+  Rep2: uint64 := 8;
+end record;
+
+procedure AppendU32Le(var Out: ByteBuf.Buffer; Value: uint32);
+begin
+  ByteBuf.Append(var Out, cast (Value and $FF) as uint8);
+  ByteBuf.Append(var Out, cast ((Value shr 8) and $FF) as uint8);
+  ByteBuf.Append(var Out, cast ((Value shr 16) and $FF) as uint8);
+  ByteBuf.Append(var Out, cast ((Value shr 24) and $FF) as uint8);
+end procedure;
+
+procedure AppendU64Le(var Out: ByteBuf.Buffer; Value: uint64);
+begin
+  AppendU32Le(var Out, cast (Value and $FFFFFFFF) as uint32);
+  AppendU32Le(var Out, cast ((Value shr 32) and $FFFFFFFF) as uint32);
+end procedure;
+
+procedure AppendBlockHeader(var Out: ByteBuf.Buffer; Last: boolean; BlockType: int64; Size: int64);
+begin
+  const Hdr: int64 := (if Last then
+    1
+  else
+    0
+  end if) or (BlockType shl 1) or (Size shl 3);
+  ByteBuf.Append(var Out, cast (Hdr and $FF) as uint8);
+  ByteBuf.Append(var Out, cast ((Hdr shr 8) and $FF) as uint8);
+  ByteBuf.Append(var Out, cast ((Hdr shr 16) and $FF) as uint8);
+end procedure;
+
+function ValidOptions(Options: Decode.EncoderOptions): boolean;
+begin
+  return (Options.MaxBlockBytes > 0) and (Options.MaxBlockBytes <= MaxAllowedBlockBytes);
+end function;
+
+function CheckOutputLimit(Options: Decode.EncoderOptions; Current: uint64; Added: uint64): boolean;
+begin
+  return case Options.MaxOutputBytes of
+    when Some(const Limit: uint64): (Added <= Limit) and (Current <= Limit - Added);
+    when None: true;
+  end case;
+end function;
+
+// Create a fresh incremental Zstandard encoder configured with Options.
+public function StartEncoder(Options: Decode.EncoderOptions): Encoder;
+begin
+  return Encoder(
+    Options := Options,
+    Failed := not ValidOptions(Options),
+    Hash := Xxh64.Start(0)
+  );
+end function;
+
+// Create an incremental encoder that writes Frame_Content_Size in the frame header.
+public function StartEncoderWithSize(Options: Decode.EncoderOptions; TotalSize: uint64): Encoder;
+begin
+  return Encoder(
+    Options := Options,
+    Failed := not ValidOptions(Options),
+    HasKnownSize := Options.IncludeContentSize,
+    KnownSize := TotalSize,
+    Hash := Xxh64.Start(0)
+  );
+end function;
+
+procedure WriteFrameHeader(var State: Encoder; var Out: ByteBuf.Buffer);
+begin
+  AppendU32Le(var Out, ZstdMagic);
+  const CheckBit: uint8 := if State.Options.IncludeChecksum then
+    4
+  else
+    0
+  end if;
+  if State.HasKnownSize then
+    const Size: uint64 := State.KnownSize;
+    if Size <= 255 then
+      // Single_Segment=1, FCS_Flag=0 (1-byte FCS).
+      ByteBuf.Append(var Out, cast ($20 or CheckBit) as uint8);
+      ByteBuf.Append(var Out, cast Size as uint8);
+    elsif Size <= 65791 then
+      // Single_Segment=1, FCS_Flag=1 (2-byte FCS storing Size - 256).
+      ByteBuf.Append(var Out, cast ($60 or CheckBit) as uint8);
+      const Adj: uint64 := Size - 256;
+      ByteBuf.Append(var Out, cast (Adj and $FF) as uint8);
+      ByteBuf.Append(var Out, cast ((Adj shr 8) and $FF) as uint8);
+    elsif Size <= 131072 then
+      // Single_Segment=1, FCS_Flag=2 (4-byte FCS).
+      ByteBuf.Append(var Out, cast ($A0 or CheckBit) as uint8);
+      AppendU32Le(var Out, cast Size as uint32);
+    elsif Size <= 4294967295 then
+      // Single_Segment=0, Window_Size=128 KiB (WD=$38), FCS_Flag=2 (4-byte FCS).
+      ByteBuf.Append(var Out, cast ($80 or CheckBit) as uint8);
+      ByteBuf.Append(var Out, $38);
+      AppendU32Le(var Out, cast Size as uint32);
+    else
+      // Single_Segment=0, Window_Size=128 KiB (WD=$38), FCS_Flag=3 (8-byte FCS).
+      ByteBuf.Append(var Out, cast ($C0 or CheckBit) as uint8);
+      ByteBuf.Append(var Out, $38);
+      AppendU64Le(var Out, Size);
+    end if;
+  else
+    // Streaming mode: Single_Segment=0, Window_Size=128 KiB (WD=$38).
+    ByteBuf.Append(var Out, CheckBit);
+    ByteBuf.Append(var Out, $38);
+  end if;
+
+  State.HeaderWritten := true;
+end procedure;
+
+function IsAllSameByte(Data: array of uint8): boolean;
+begin
+  if Data.Length() = 0 then
+    return false;
+  end if;
+
+  const First: uint8 := Data[0];
+  for I: int64 := 1 to Data.Length() - 1 do
+    if Data[I] <> First then
+      return false;
+    end if;
+  end for;
+
+  return true;
+end function;
+
+pure function LlCodeFor(LitLen: int64): int64;
+begin
+  if LitLen <= 15 then
+    return LitLen;
+  end if;
+
+  var Code: int64 := 35;
+  while Code >= 16 do
+    if LitLen >= Decode.LlBaseline(Code) then
+      return Code;
+    end if;
+
+    Code := Code - 1;
+  end while;
+
+  return 16;
+end function;
+
+pure function MlCodeFor(MatchLen: int64): int64;
+begin
+  if MatchLen <= 34 then
+    return MatchLen - 3;
+  end if;
+
+  var Code: int64 := 52;
+  while Code >= 32 do
+    if MatchLen >= Decode.MlBaseline(Code) then
+      return Code;
+    end if;
+
+    Code := Code - 1;
+  end while;
+
+  return 32;
+end function;
+
+pure function Hash4(Data: array of uint8; Pos: int64): int64;
+begin
+  const V: uint64 := (cast Data[Pos] as uint64) or ((cast Data[Pos + 1] as uint64) shl 8)
+    or ((cast Data[Pos + 2] as uint64) shl 16) or ((cast Data[Pos + 3] as uint64) shl 24);
+  const Mixed: uint64 := Xxh64.WrappingMul(V, $9E3779B1);
+  return cast ((Mixed shr cast (32 - HashBits) as uint64) and cast HashMask as uint64) as int64;
+end function;
+
+function EncodeOffsetValue(
+  Dist: uint64;
+  LitLen: int64;
+  var Rep0: uint64;
+  var Rep1: uint64;
+  var Rep2: uint64
+): uint64;
+begin
+  if LitLen > 0 then
+    if Dist = Rep0 then
+      return 1;
+    elsif Dist = Rep1 then
+      Rep1 := Rep0;
+      Rep0 := Dist;
+      return 2;
+    elsif Dist = Rep2 then
+      Rep2 := Rep1;
+      Rep1 := Rep0;
+      Rep0 := Dist;
+      return 3;
+    end if;
+  else
+    if Dist = Rep1 then
+      Rep1 := Rep0;
+      Rep0 := Dist;
+      return 1;
+    elsif Dist = Rep2 then
+      Rep2 := Rep1;
+      Rep1 := Rep0;
+      Rep0 := Dist;
+      return 2;
+    elsif (Rep0 > 1) and (Dist = Rep0 - 1) then
+      Rep2 := Rep1;
+      Rep1 := Rep0;
+      Rep0 := Dist;
+      return 3;
+    end if;
+  end if;
+
+  Rep2 := Rep1;
+  Rep1 := Rep0;
+  Rep0 := Dist;
+  return Dist + 3;
+end function;
+
+procedure AppendRawLiteralsHeader(var Out: ByteBuf.Buffer; BlockType: int64; Len: int64);
+begin
+  if Len <= 31 then
+    ByteBuf.Append(var Out, cast (BlockType or (Len shl 3)) as uint8);
+  elsif Len <= 4095 then
+    ByteBuf.Append(var Out, cast (BlockType or (1 shl 2) or ((Len and $0F) shl 4)) as uint8);
+    ByteBuf.Append(var Out, cast ((Len shr 4) and $FF) as uint8);
+  else
+    ByteBuf.Append(var Out, cast (BlockType or (3 shl 2) or ((Len and $0F) shl 4)) as uint8);
+    ByteBuf.Append(var Out, cast ((Len shr 4) and $FF) as uint8);
+    ByteBuf.Append(var Out, cast ((Len shr 12) and $FF) as uint8);
+  end if;
+end procedure;
+
+procedure AppendCompressedLiteralsHeader(
+  var Out: ByteBuf.Buffer;
+  SizeFmt: int64;
+  RegenLen: int64;
+  CompLen: int64
+);
+begin
+  if (SizeFmt = 0) or (SizeFmt = 1) then
+    const Val: int64 := 2 or (SizeFmt shl 2) or (RegenLen shl 4) or (CompLen shl 14);
+    ByteBuf.Append(var Out, cast (Val and $FF) as uint8);
+    ByteBuf.Append(var Out, cast ((Val shr 8) and $FF) as uint8);
+    ByteBuf.Append(var Out, cast ((Val shr 16) and $FF) as uint8);
+  elsif SizeFmt = 2 then
+    const Val: uint32 := cast (2 or (2 shl 2)) as uint32 or (cast RegenLen as uint32 shl 4)
+      or (cast CompLen as uint32 shl 18);
+    AppendU32Le(var Out, Val);
+  else
+    const Val: uint64 := cast (2 or (3 shl 2)) as uint64 or (cast RegenLen as uint64 shl 4)
+      or (cast CompLen as uint64 shl 22);
+    AppendU32Le(var Out, cast (Val and $FFFFFFFF) as uint32);
+    ByteBuf.Append(var Out, cast ((Val shr 32) and $FF) as uint8);
+  end if;
+end procedure;
+
+procedure AppendLiteralsSection(var Out: ByteBuf.Buffer; Literals: array of uint8);
+begin
+  const Len: int64 := Literals.Length();
+  if Len = 0 then
+    AppendRawLiteralsHeader(var Out, 0, 0);
+    return;
+  end if;
+
+  if (Len >= 2) and IsAllSameByte(Literals) then
+    AppendRawLiteralsHeader(var Out, 1, Len);
+    ByteBuf.Append(var Out, Literals[0]);
+    return;
+  end if;
+
+  if Len >= 32 then
+    case Huffman.BuildCTable(Literals) of
+      when Some(const Table: Huffman.CTable):
+        var BestComp: option of array of uint8 := None;
+        var BestFmt: int64 := 0;
+        if Len <= 1023 then
+          case Huffman.EncodeCompressedLiterals(Literals, Table, false) of
+            when Some(const One: array of uint8):
+              if One.Length() <= 1023 then
+                BestComp := Some(One);
+                BestFmt := 0;
+              end if;
+            when None:
+              null;
+          end case;
+        end if;
+
+        if Len >= 6 then
+          case Huffman.EncodeCompressedLiterals(Literals, Table, true) of
+            when Some(const Four: array of uint8):
+              const TakeFour: boolean := case BestComp of
+                when Some(const Prev: array of uint8): Four.Length() < Prev.Length();
+                when None: true;
+              end case;
+              if TakeFour then
+                if (Len <= 1023) and (Four.Length() <= 1023) then
+                  BestComp := Some(Four);
+                  BestFmt := 1;
+                elsif (Len <= 16383) and (Four.Length() <= 16383) then
+                  BestComp := Some(Four);
+                  BestFmt := 2;
+                elsif (Len <= 262143) and (Four.Length() <= 262143) then
+                  BestComp := Some(Four);
+                  BestFmt := 3;
+                end if;
+              end if;
+            when None:
+              null;
+          end case;
+        end if;
+
+        case BestComp of
+          when Some(const Comp: array of uint8):
+            AppendCompressedLiteralsHeader(var Out, BestFmt, Len, Comp.Length());
+            ByteBuf.AppendBytes(var Out, Comp);
+            return;
+          when None:
+            null;
+        end case;
+      when None:
+        null;
+    end case;
+  end if;
+
+  AppendRawLiteralsHeader(var Out, 0, Len);
+  ByteBuf.AppendBytes(var Out, Literals);
+end procedure;
+
+function AllSameCode(Codes: array of int64): boolean;
+begin
+  if Codes.Length() = 0 then
+    return false;
+  end if;
+
+  const First: int64 := Codes[0];
+  for I: int64 := 1 to Codes.Length() - 1 do
+    if Codes[I] <> First then
+      return false;
+    end if;
+  end for;
+
+  return true;
+end function;
+
+function TryCompressBlock(var State: Encoder; Block: array of uint8): option of array of uint8;
+begin
+  const BlockLen: int64 := Block.Length();
+  if BlockLen < 16 then
+    return None;
+  end if;
+
+  const HistLen: int64 := State.History.Length();
+  const CombinedLen: int64 := HistLen + BlockLen;
+  var Buf: array of uint8 := array.CreateFilled(CombinedLen, cast 0 as uint8);
+  for I: int64 := 0 to HistLen - 1 do
+    Buf[I] := State.History[I];
+  end for;
+
+  for I: int64 := 0 to BlockLen - 1 do
+    Buf[HistLen + I] := Block[I];
+  end for;
+
+  var Head: array of int64 := array.CreateFilled(HashSize, cast -1 as int64);
+  var Prev: array of int64 := array.CreateFilled(CombinedLen, cast -1 as int64);
+
+  // Seed hash table with recent history positions.
+  const HistSeedEnd: int64 := HistLen - MinMatch;
+  for I: int64 := 0 to HistSeedEnd do
+    const H: int64 := Hash4(Buf, I);
+    Prev[I] := Head[H];
+    Head[H] := I;
+  end for;
+
+  const SavedRep0: uint64 := State.Rep0;
+  const SavedRep1: uint64 := State.Rep1;
+  const SavedRep2: uint64 := State.Rep2;
+  var Rep0: uint64 := State.Rep0;
+  var Rep1: uint64 := State.Rep1;
+  var Rep2: uint64 := State.Rep2;
+
+  var Literals: ByteBuf.Buffer := ByteBuf.Empty();
+  var Seqs: ArrayList.Buffer of Sequence := ArrayList.Empty();
+  var Anchor: int64 := HistLen;
+  var Pos: int64 := HistLen;
+  const MatchLimit: int64 := CombinedLen - MinMatch;
+
+  while Pos <= MatchLimit do
+    const H: int64 := Hash4(Buf, Pos);
+    var Cand: int64 := Head[H];
+    Prev[Pos] := Cand;
+    Head[H] := Pos;
+
+    var BestLen: int64 := 0;
+    var BestDist: int64 := 0;
+    var Steps: int64 := 0;
+    const MaxDist: int64 := if Pos < EncoderWindowSize then
+      Pos
+    else
+      EncoderWindowSize
+    end if;
+
+    while (Cand >= 0) and (Steps < MaxChainSteps) do
+      const Dist: int64 := Pos - Cand;
+      if Dist > MaxDist then
+        break;
+      end if;
+
+      if (Buf[Cand + BestLen] = Buf[Pos + BestLen]) and (Buf[Cand] = Buf[Pos]) then
+        var Len: int64 := 0;
+        while (Pos + Len < CombinedLen) and (Buf[Cand + Len] = Buf[Pos + Len]) do
+          Len := Len + 1;
+        end while;
+
+        if Len > BestLen then
+          BestLen := Len;
+          BestDist := Dist;
+          if Pos + BestLen = CombinedLen then
+            break;
+          end if;
+        end if;
+      end if;
+
+      Cand := Prev[Cand];
+      Steps := Steps + 1;
+    end while;
+
+    if BestLen >= MinMatch then
+      const LitLen: int64 := Pos - Anchor;
+      if LitLen > 0 then
+        ByteBuf.AppendBytes(var Literals, Buf[Anchor..Pos - 1]);
+      end if;
+
+      const OfVal: uint64 := EncodeOffsetValue(
+        cast BestDist as uint64,
+        LitLen,
+        var Rep0,
+        var Rep1,
+        var Rep2
+      );
+      ArrayList.Append(
+        var Seqs,
+        Sequence(LitLen := LitLen, MatchLen := BestLen, OffsetValue := OfVal)
+      );
+
+      const MatchEnd: int64 := Pos + BestLen;
+      var Upd: int64 := Pos + 1;
+      while (Upd < MatchEnd) and (Upd <= MatchLimit) do
+        const Hu: int64 := Hash4(Buf, Upd);
+        Prev[Upd] := Head[Hu];
+        Head[Hu] := Upd;
+        Upd := Upd + 1;
+      end while;
+
+      Pos := MatchEnd;
+      Anchor := MatchEnd;
+    else
+      Pos := Pos + 1;
+    end if;
+  end while;
+
+  const SeqCount: int64 := ArrayList.Length(Seqs);
+  if SeqCount = 0 then
+    return None;
+  end if;
+
+  if Anchor < CombinedLen then
+    ByteBuf.AppendBytes(var Literals, Buf[Anchor..CombinedLen - 1]);
+  end if;
+
+  const LitBytes: array of uint8 := ByteBuf.Finish(Literals);
+  var BlockOut: ByteBuf.Buffer := ByteBuf.Empty();
+  AppendLiteralsSection(var BlockOut, LitBytes);
+
+  // Write Number_Of_Sequences header.
+  if SeqCount < 128 then
+    ByteBuf.Append(var BlockOut, cast SeqCount as uint8);
+  elsif SeqCount < 32512 then
+    ByteBuf.Append(var BlockOut, cast ((SeqCount shr 8) + 128) as uint8);
+    ByteBuf.Append(var BlockOut, cast (SeqCount and $FF) as uint8);
+  else
+    const Adj: int64 := SeqCount - $7F00;
+    ByteBuf.Append(var BlockOut, $FF);
+    ByteBuf.Append(var BlockOut, cast (Adj and $FF) as uint8);
+    ByteBuf.Append(var BlockOut, cast ((Adj shr 8) and $FF) as uint8);
+  end if;
+
+  // Precompute sequence codes and extras.
+  var LlCodes: array of int64 := array.CreateFilled(SeqCount, cast 0 as int64);
+  var OfCodes: array of int64 := array.CreateFilled(SeqCount, cast 0 as int64);
+  var MlCodes: array of int64 := array.CreateFilled(SeqCount, cast 0 as int64);
+  var LlExtras: array of uint64 := array.CreateFilled(SeqCount, cast 0 as uint64);
+  var OfExtras: array of uint64 := array.CreateFilled(SeqCount, cast 0 as uint64);
+  var MlExtras: array of uint64 := array.CreateFilled(SeqCount, cast 0 as uint64);
+
+  for I: int64 := 0 to SeqCount - 1 do
+    const Seq: Sequence := ArrayList.Get(Seqs, I);
+    const LlC: int64 := LlCodeFor(Seq.LitLen);
+    const MlC: int64 := MlCodeFor(Seq.MatchLen);
+    const OfC: int64 := Fse.HighBit(Seq.OffsetValue);
+    LlCodes[I] := LlC;
+    MlCodes[I] := MlC;
+    OfCodes[I] := OfC;
+    LlExtras[I] := cast (Seq.LitLen - Decode.LlBaseline(LlC)) as uint64;
+    MlExtras[I] := cast (Seq.MatchLen - Decode.MlBaseline(MlC)) as uint64;
+    OfExtras[I] := Seq.OffsetValue - (cast 1 as uint64 shl cast OfC as uint64);
+  end for;
+
+  const LlRle: boolean := (SeqCount >= 2) and AllSameCode(LlCodes);
+  const OfRle: boolean := (SeqCount >= 2) and AllSameCode(OfCodes);
+  const MlRle: boolean := (SeqCount >= 2) and AllSameCode(MlCodes);
+
+  const LlMode: int64 := if LlRle then
+    1
+  else
+    0
+  end if;
+  const OfMode: int64 := if OfRle then
+    1
+  else
+    0
+  end if;
+  const MlMode: int64 := if MlRle then
+    1
+  else
+    0
+  end if;
+
+  // Reject offset codes >= 29 when using predefined offset table.
+  if not OfRle then
+    for I: int64 := 0 to SeqCount - 1 do
+      if OfCodes[I] > 28 then
+        return None;
+      end if;
+    end for;
+  end if;
+
+  const ModesByte: uint8 := cast ((LlMode shl 6) or (OfMode shl 4) or (MlMode shl 2)) as uint8;
+  ByteBuf.Append(var BlockOut, ModesByte);
+  if LlRle then
+    ByteBuf.Append(var BlockOut, cast LlCodes[0] as uint8);
+  end if;
+
+  if OfRle then
+    ByteBuf.Append(var BlockOut, cast OfCodes[0] as uint8);
+  end if;
+
+  if MlRle then
+    ByteBuf.Append(var BlockOut, cast MlCodes[0] as uint8);
+  end if;
+
+  var LlCTable: Fse.CTable := Fse.CTable();
+  case Fse.BuildCTable(Fse.PredefinedLiteralsLengthNorm(), 6) of
+    when Ok(const T: Fse.CTable):
+      LlCTable := T;
+    when Error(_):
+      return None;
+  end case;
+
+  var OfCTable: Fse.CTable := Fse.CTable();
+  case Fse.BuildCTable(Fse.PredefinedOffsetNorm(), 5) of
+    when Ok(const T: Fse.CTable):
+      OfCTable := T;
+    when Error(_):
+      return None;
+  end case;
+
+  var MlCTable: Fse.CTable := Fse.CTable();
+  case Fse.BuildCTable(Fse.PredefinedMatchLengthNorm(), 6) of
+    when Ok(const T: Fse.CTable):
+      MlCTable := T;
+    when Error(_):
+      return None;
+  end case;
+
+  var Writer: Fse.BitWriter := Fse.NewBitWriter();
+  const LastIdx: int64 := SeqCount - 1;
+  var LlState: int64 := if LlRle then
+    0
+  else
+    Fse.InitCState(LlCTable, LlCodes[LastIdx])
+  end if;
+  var OfState: int64 := if OfRle then
+    0
+  else
+    Fse.InitCState(OfCTable, OfCodes[LastIdx])
+  end if;
+  var MlState: int64 := if MlRle then
+    0
+  else
+    Fse.InitCState(MlCTable, MlCodes[LastIdx])
+  end if;
+
+  Fse.WriteBits(var Writer, LlExtras[LastIdx], Decode.LlExtraBits(LlCodes[LastIdx]));
+  Fse.WriteBits(var Writer, MlExtras[LastIdx], Decode.MlExtraBits(MlCodes[LastIdx]));
+  Fse.WriteBits(var Writer, OfExtras[LastIdx], OfCodes[LastIdx]);
+
+  var Idx: int64 := LastIdx - 1;
+  while Idx >= 0 do
+    if not OfRle then
+      Fse.EncodeSymbol(OfCTable, var OfState, OfCodes[Idx], var Writer);
+    end if;
+
+    if not MlRle then
+      Fse.EncodeSymbol(MlCTable, var MlState, MlCodes[Idx], var Writer);
+    end if;
+
+    if not LlRle then
+      Fse.EncodeSymbol(LlCTable, var LlState, LlCodes[Idx], var Writer);
+    end if;
+
+    Fse.WriteBits(var Writer, LlExtras[Idx], Decode.LlExtraBits(LlCodes[Idx]));
+    Fse.WriteBits(var Writer, MlExtras[Idx], Decode.MlExtraBits(MlCodes[Idx]));
+    Fse.WriteBits(var Writer, OfExtras[Idx], OfCodes[Idx]);
+    Idx := Idx - 1;
+  end while;
+
+  if not MlRle then
+    Fse.WriteBits(var Writer, cast MlState as uint64, MlCTable.AccuracyLog);
+  end if;
+
+  if not OfRle then
+    Fse.WriteBits(var Writer, cast OfState as uint64, OfCTable.AccuracyLog);
+  end if;
+
+  if not LlRle then
+    Fse.WriteBits(var Writer, cast LlState as uint64, LlCTable.AccuracyLog);
+  end if;
+
+  const SeqStream: array of uint8 := Fse.CloseBitWriter(var Writer);
+  ByteBuf.AppendBytes(var BlockOut, SeqStream);
+
+  const Packed: array of uint8 := ByteBuf.Finish(BlockOut);
+  if Packed.Length() >= BlockLen then
+    State.Rep0 := SavedRep0;
+    State.Rep1 := SavedRep1;
+    State.Rep2 := SavedRep2;
+    return None;
+  end if;
+
+  State.Rep0 := Rep0;
+  State.Rep1 := Rep1;
+  State.Rep2 := Rep2;
+  return Some(Packed);
+end function;
+
+procedure UpdateHistory(var State: Encoder; Block: array of uint8);
+begin
+  const BlockLen: int64 := Block.Length();
+  if BlockLen = 0 then
+    return;
+  end if;
+
+  if BlockLen >= EncoderWindowSize then
+    State.History := Block[BlockLen - EncoderWindowSize..BlockLen - 1];
+    return;
+  end if;
+
+  const Keep: int64 := EncoderWindowSize - BlockLen;
+  const HistLen: int64 := State.History.Length();
+  if HistLen <= Keep then
+    State.History := State.History + Block;
+    return;
+  end if;
+
+  const StartIdx: int64 := HistLen - Keep;
+  State.History := State.History[StartIdx..HistLen - 1] + Block;
+end procedure;
+
+procedure EmitBlock(
+  var State: Encoder;
+  Block: array of uint8;
+  Last: boolean;
+  var Out: ByteBuf.Buffer
+);
+begin
+  const BlockLen: int64 := Block.Length();
+  if BlockLen = 0 then
+    AppendBlockHeader(var Out, Last, 0, 0);
+    return;
+  end if;
+
+  if (State.Options.Mode = Decode.CompressionMode.Default) and IsAllSameByte(Block) then
+    AppendBlockHeader(var Out, Last, 1, BlockLen);
+    ByteBuf.Append(var Out, Block[0]);
+    UpdateHistory(var State, Block);
+    return;
+  end if;
+
+  if State.Options.Mode = Decode.CompressionMode.Default then
+    case TryCompressBlock(var State, Block) of
+      when Some(const Packed: array of uint8):
+        AppendBlockHeader(var Out, Last, 2, Packed.Length());
+        ByteBuf.AppendBytes(var Out, Packed);
+        UpdateHistory(var State, Block);
+        return;
+      when None:
+        null;
+    end case;
+  end if;
+
+  AppendBlockHeader(var Out, Last, 0, BlockLen);
+  ByteBuf.AppendBytes(var Out, Block);
+  UpdateHistory(var State, Block);
+end procedure;
+
+// Encode one chunk of plaintext bytes and return the emitted Zstandard bytes.
+public function EncodeChunk(
+  var State: Encoder;
+  Input: array of uint8
+): result of (array of uint8, Decode.ZstdError);
+begin
+  if State.Closed or State.Failed then
+    return Error(
+      if State.Closed then
+        Decode.ZstdError.InvalidState
+      else
+        Decode.ZstdError.InvalidOption
+      end if
+    );
+  end if;
+
+  if Input.Length() = 0 then
+    return Ok([]);
+  end if;
+
+  var Out: ByteBuf.Buffer := ByteBuf.Empty();
+  if not State.HeaderWritten then
+    WriteFrameHeader(var State, var Out);
+  end if;
+
+  if State.Options.IncludeChecksum then
+    Xxh64.Update(var State.Hash, Input);
+  end if;
+
+  const MaxBlk: int64 := State.Options.MaxBlockBytes;
+  var Pos: int64 := 0;
+  while Pos < Input.Length() do
+    const Avail: int64 := Input.Length() - Pos;
+    const Take: int64 := if Avail < MaxBlk then
+      Avail
+    else
+      MaxBlk
+    end if;
+    const Slice: array of uint8 := Input[Pos..Pos + Take - 1];
+    EmitBlock(var State, Slice, false, var Out);
+    Pos := Pos + Take;
+  end while;
+
+  const Emitted: array of uint8 := ByteBuf.Finish(Out);
+  const AddLen: uint64 := cast Emitted.Length() as uint64;
+  if not CheckOutputLimit(State.Options, State.TotalOut, AddLen) then
+    State.Failed := true;
+    return Error(Decode.ZstdError.OutputLimit);
+  end if;
+
+  State.TotalOut := State.TotalOut + AddLen;
+  return Ok(Emitted);
+end function;
+
+// Finish the Zstandard frame by emitting the final block and optional XXH64 checksum trailer.
+public function FinishEncoder(var State: Encoder): result of (array of uint8, Decode.ZstdError);
+begin
+  if State.Closed or State.Failed then
+    return Error(
+      if State.Closed then
+        Decode.ZstdError.InvalidState
+      else
+        Decode.ZstdError.InvalidOption
+      end if
+    );
+  end if;
+
+  var Out: ByteBuf.Buffer := ByteBuf.Empty();
+  if not State.HeaderWritten then
+    WriteFrameHeader(var State, var Out);
+  end if;
+
+  EmitBlock(var State, [], true, var Out);
+  if State.Options.IncludeChecksum then
+    const Sum: uint32 := cast (Xxh64.Digest(State.Hash) and $FFFFFFFF) as uint32;
+    AppendU32Le(var Out, Sum);
+  end if;
+
+  const Emitted: array of uint8 := ByteBuf.Finish(Out);
+  const AddLen: uint64 := cast Emitted.Length() as uint64;
+  if not CheckOutputLimit(State.Options, State.TotalOut, AddLen) then
+    State.Failed := true;
+    return Error(Decode.ZstdError.OutputLimit);
+  end if;
+
+  State.TotalOut := State.TotalOut + AddLen;
+  State.Closed := true;
+  return Ok(Emitted);
+end function;
+
+// Encode a complete known-size payload, marking the last block directly as final.
+public function EncodeAll(
+  Data: array of uint8;
+  Options: Decode.EncoderOptions
+): result of (array of uint8, Decode.ZstdError);
+begin
+  if not ValidOptions(Options) then
+    return Error(Decode.ZstdError.InvalidOption);
+  end if;
+
+  var State: Encoder := StartEncoderWithSize(Options, cast Data.Length() as uint64);
+  var Out: ByteBuf.Buffer := ByteBuf.Empty();
+  WriteFrameHeader(var State, var Out);
+  if Options.IncludeChecksum and (Data.Length() > 0) then
+    Xxh64.Update(var State.Hash, Data);
+  end if;
+
+  if Data.Length() = 0 then
+    EmitBlock(var State, [], true, var Out);
+  else
+    const MaxBlk: int64 := Options.MaxBlockBytes;
+    var Pos: int64 := 0;
+    while Pos < Data.Length() do
+      const Avail: int64 := Data.Length() - Pos;
+      const Take: int64 := if Avail < MaxBlk then
+        Avail
+      else
+        MaxBlk
+      end if;
+      const IsLast: boolean := Pos + Take = Data.Length();
+      EmitBlock(var State, Data[Pos..Pos + Take - 1], IsLast, var Out);
+      Pos := Pos + Take;
+    end while;
+  end if;
+
+  if Options.IncludeChecksum then
+    const Sum: uint32 := cast (Xxh64.Digest(State.Hash) and $FFFFFFFF) as uint32;
+    AppendU32Le(var Out, Sum);
+  end if;
+
+  const Emitted: array of uint8 := ByteBuf.Finish(Out);
+  if not CheckOutputLimit(Options, 0, cast Emitted.Length() as uint64) then
+    return Error(Decode.ZstdError.OutputLimit);
+  end if;
+
+  return Ok(Emitted);
+end function;
+
+end unit;
+

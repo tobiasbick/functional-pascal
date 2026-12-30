@@ -1,0 +1,402 @@
+// [Documentation](../../../../docs/pascal/std/compress/deflate.md)
+
+unit Tests.Fpas.Std.Compress.Deflate;
+
+uses Std.Bytes as Bytes;
+uses Std.Collections.Arrays as Arrays;
+uses Std.Compress.Deflate as Deflate;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+// Independent Python zlib raw DEFLATE fixture: empty stream.
+function EmptyFixture(): array of uint8;
+begin
+  return [$03, $00];
+end function;
+
+// Independent Python zlib raw DEFLATE fixture: stored block for 'Hello, stored!'.
+function StoredFixture(): array of uint8;
+begin
+  return [
+    $01, $0E, $00, $F1, $FF, $48, $65, $6C, $6C, $6F,
+    $2C, $20, $73, $74, $6F, $72, $65, $64, $21
+  ];
+end function;
+
+// Independent Python zlib raw DEFLATE fixture: fixed Huffman for 'Hello fixed!' * 3.
+function FixedFixture(): array of uint8;
+begin
+  return [
+    $F3, $48, $CD, $C9, $C9, $57, $48, $CB, $AC, $48,
+    $4D, $51, $F4, $C0, $C1, $06, $00
+  ];
+end function;
+
+// Independent zlib raw DEFLATE fixture: dynamic Huffman (BTYPE=2) for skewed literals (120 bytes).
+function DynamicLiteralsFixture(): array of uint8;
+begin
+  return [
+    $05, $C1, $01, $01, $03, $41, $0C, $04, $21, $6D,
+    $CC, $E6, $BE, $FE, $1D, $15, $00, $00, $00, $00,
+    $00, $00, $00, $A0, $AA, $AA, $AA, $AA, $AA, $AA,
+    $AA, $B6, $6D, $DB, $B6, $6D, $DB, $DD, $DD, $DD,
+    $DD, $7B, $EF, $7D, $DF, $EF, $0F
+  ];
+end function;
+
+// Independent Python zlib raw DEFLATE fixture: dynamic Huffman (BTYPE=2) with backrefs (360 bytes).
+function DynamicBackrefFixture(): array of uint8;
+begin
+  return [
+    $C5, $CF, $37, $56, $02, $50, $00, $05, $D1, $AD,
+    $BC, $25, $FC, $1C, $4A, $10, $94, $20, $82, $11,
+    $B5, $43, $50, $82, $80, $80, $D9, $D5, $3B, $BB,
+    $A0, $9E, $E2, $9E, $69, $4C, $8C, $9A, $33, $AB,
+    $93, $B9, $53, $6B, $E5, $D5, $DE, $04, $9D, $EE,
+    $A2, $CE, $DE, $93, $3A, $5F, $59, $DD, $DF, $A2,
+    $DE, $53, $55, $FF, $D9, $E8, $7C, $61, $35, $78,
+    $75, $BA, $D8, $7A, $0D, $F7, $41, $A3, $8F, $A8,
+    $CB, $EF, $A4, $AB, $BF, $AC, $EB, $69, $D1, $CD,
+    $4B, $D5, $ED, $D2, $E8, $6E, $6D, $35, $7E, $73,
+    $BA, $3F, $78, $3D, $7C, $06, $3D, $FE, $44, $35,
+    $26, $09, $27, $E3, $14, $9C, $8A, $63, $70, $2C,
+    $8E, $C3, $F1, $38, $01, $27, $E2, $24, $9C, $8C,
+    $53, $70, $2A, $8E, $C1, $B1, $38, $0E, $C7, $E3,
+    $04, $9C, $88, $93, $70, $32, $4E, $C1, $A9, $38,
+    $06, $C7, $E2, $38, $1C, $8F, $13, $70, $22, $4E,
+    $C2, $C9, $38, $05, $A7, $D2, $8F, $F3, $FB, $0F
+  ];
+end function;
+
+function ExpectedBackrefPlain(): array of uint8;
+begin
+  var Buf: Bytes.Buffer := Bytes.Empty();
+  for I: int64 := 0 to 59 do
+    Bytes.Append(var Buf, cast (65 + (I mod 26)) as uint8);
+    Bytes.Append(var Buf, cast (97 + ((I * 3) mod 26)) as uint8);
+    Bytes.Append(var Buf, cast (48 + (I mod 10)) as uint8);
+    Bytes.Append(var Buf, 32);
+  end for;
+  const First240: array of uint8 := Bytes.Finish(Buf);
+  return First240 + Arrays.Slice(First240, 0, 120);
+end function;
+
+function DecodeStepped(
+  Wire: array of uint8;
+  InputStep: int64;
+  OutputStep: int64;
+  MaxOut: option of uint64
+): result of (array of uint8, Deflate.DeflateError);
+begin
+  var Dec: Deflate.Decoder := try Deflate.StartDecoder(
+    Deflate.DecoderOptions(MaxOutputBytes := MaxOut, MaxStepOutputBytes := OutputStep)
+  );
+  var Out: Bytes.Buffer := Bytes.Empty();
+  var Pos: int64 := 0;
+  var NeedOutputCount: int64 := 0;
+  while true do
+    const Size: int64 := if Wire.Length() - Pos < InputStep then
+      Wire.Length() - Pos
+    else
+      InputStep
+    end if;
+    const Chunk: array of uint8 := if Size > 0 then
+      Arrays.Slice(Wire, Pos, Size)
+    else
+      []
+    end if;
+    const Step: Deflate.StepResult := try Deflate.DecodeStep(var Dec, Chunk);
+    Assert.IsTrue(Step.Output.Length() <= OutputStep);
+    Pos := Pos + Step.Consumed;
+    Bytes.AppendBytes(var Out, Step.Output);
+    case Step.Status of
+      when Deflate.StepStatus.NeedOutput:
+        NeedOutputCount := NeedOutputCount + 1;
+        // Drain pending output on empty input when already at the end of Wire.
+        if Pos = Wire.Length() then
+          const Drain: Deflate.StepResult := try Deflate.DecodeStep(var Dec, []);
+          Assert.IsTrue(Drain.Output.Length() <= OutputStep);
+          Assert.Equal(0, Drain.Consumed);
+          Bytes.AppendBytes(var Out, Drain.Output);
+          if Drain.Status = Deflate.StepStatus.Completed then
+            discard try Deflate.FinishDecoder(var Dec);
+            return Ok(Bytes.Finish(Out));
+          elsif Drain.Status = Deflate.StepStatus.NeedInput then
+            discard try Deflate.FinishDecoder(var Dec);
+            return Error(Deflate.DeflateError.Truncated);
+          end if;
+        end if;
+      when Deflate.StepStatus.NeedInput:
+        if Pos >= Wire.Length() then
+          discard try Deflate.FinishDecoder(var Dec);
+          return Error(Deflate.DeflateError.Truncated);
+        end if;
+      when Deflate.StepStatus.Completed:
+        if Pos < Wire.Length() then
+          return Error(Deflate.DeflateError.TrailingBytes);
+        end if;
+
+        discard try Deflate.FinishDecoder(var Dec);
+        const FinalBytes: array of uint8 := Bytes.Finish(Out);
+        Assert.Equal(cast FinalBytes.Length() as uint64, Deflate.TotalOutput(Dec));
+        return Ok(FinalBytes);
+    end case;
+  end while;
+end function;
+
+@Test.Fact
+procedure DecodesStoredFixedAndDynamicRawFixtures();
+begin
+  Assert.Equal([], Deflate.Decompress(EmptyFixture(), 0).Unwrap());
+  Assert.Equal('Hello, stored!'.ToUtf8Bytes(), Deflate.Decompress(StoredFixture(), 14).Unwrap());
+  Assert.Equal(
+    'Hello fixed!Hello fixed!Hello fixed!'.ToUtf8Bytes(),
+    Deflate.Decompress(FixedFixture(), 36).Unwrap()
+  );
+
+  const DynLit: array of uint8 := Deflate.Decompress(DynamicLiteralsFixture(), 120).Unwrap();
+  Assert.Equal(120, DynLit.Length());
+  Assert.Equal(cast 65 as uint8, DynLit[0]);
+  Assert.Equal(cast 66 as uint8, DynLit[60]);
+  Assert.Equal(cast 71 as uint8, DynLit[119]);
+
+  Assert.Equal(ExpectedBackrefPlain(), Deflate.Decompress(DynamicBackrefFixture(), 360).Unwrap());
+end procedure;
+
+@Test.Fact
+procedure StreamsByteByByteAndHonorsNeedOutputCap();
+begin
+  const ExpectedRef: array of uint8 := ExpectedBackrefPlain();
+  const OutputCaps: array of int64 := [1, 4, 7, 64];
+  for Cap: int64 in OutputCaps do
+    Assert.Equal(
+      'Hello, stored!'.ToUtf8Bytes(),
+      DecodeStepped(StoredFixture(), 1, Cap, Some(1024)).Unwrap()
+    );
+    Assert.Equal(
+      'Hello fixed!Hello fixed!Hello fixed!'.ToUtf8Bytes(),
+      DecodeStepped(FixedFixture(), 1, Cap, Some(1024)).Unwrap()
+    );
+    Assert.Equal(
+      ExpectedRef,
+      DecodeStepped(DynamicBackrefFixture(), 1, Cap, Some(1024)).Unwrap()
+    );
+  end for;
+
+  // Verify NeedOutput fires and resumes without losing bytes or re-reading input.
+  const Run: array of uint8 := array.CreateFilled(100, cast 90 as uint8);
+  const Packed: array of uint8 := Deflate.Compress(Run).Unwrap();
+  var Dec: Deflate.Decoder := Deflate.StartDecoder(
+    Deflate.DecoderOptions(MaxOutputBytes := Some(100), MaxStepOutputBytes := 16)
+  ).Unwrap();
+  var Rebuilt: Bytes.Buffer := Bytes.Empty();
+  var SawNeedOutput: boolean := false;
+  var Pos: int64 := 0;
+  var Remaining: array of uint8 := Packed;
+  while true do
+    const Step: Deflate.StepResult := Deflate.DecodeStep(var Dec, Remaining).Unwrap();
+    Assert.IsTrue(Step.Output.Length() <= 16);
+    Bytes.AppendBytes(var Rebuilt, Step.Output);
+    Pos := Pos + Step.Consumed;
+    Remaining := if Pos < Packed.Length() then
+      Arrays.Slice(Packed, Pos, Packed.Length() - Pos)
+    else
+      []
+    end if;
+    if Step.Status = Deflate.StepStatus.NeedOutput then
+      SawNeedOutput := true;
+    elsif Step.Status = Deflate.StepStatus.Completed then
+      break;
+    else
+      Assert.IsTrue(false);
+    end if;
+  end while;
+
+  Assert.IsTrue(SawNeedOutput);
+  Assert.Equal(Packed.Length(), Pos);
+  Assert.Equal(Run, Bytes.Finish(Rebuilt));
+end procedure;
+
+@Test.Fact
+procedure AllowsZeroOutputBudgetForEmptyStreamsAndStopsBeforeTrailer();
+begin
+  const EmptyStored: array of uint8 := [$01, $00, $00, $FF, $FF];
+  Assert.Equal([], Deflate.Decompress(EmptyFixture(), 0).Unwrap());
+  Assert.Equal([], Deflate.Decompress(EmptyStored, 0).Unwrap());
+  Assert.IsTrue(Deflate.Decompress(StoredFixture(), 0) is Error(Deflate.DeflateError.OutputLimit));
+  Assert.IsTrue(Deflate.Decompress(FixedFixture(), 0) is Error(Deflate.DeflateError.OutputLimit));
+
+  // Verify Consumed returns the exact index of the first trailer byte.
+  const Trailer: array of uint8 := [$DE, $AD, $BE, $EF];
+  const WithTrailer: array of uint8 := DynamicBackrefFixture() + Trailer;
+  var Dec: Deflate.Decoder := Deflate.StartDecoder(Deflate.DecoderOptions()).Unwrap();
+  const Step: Deflate.StepResult := Deflate.DecodeStep(var Dec, WithTrailer).Unwrap();
+  Assert.IsTrue(Step.Status = Deflate.StepStatus.Completed);
+  Assert.Equal(DynamicBackrefFixture().Length(), Step.Consumed);
+  Assert.Equal(
+    Trailer,
+    Arrays.Slice(WithTrailer, Step.Consumed, WithTrailer.Length() - Step.Consumed)
+  );
+  Assert.Equal(ExpectedBackrefPlain(), Step.Output);
+
+  const EmptyWithTrailer: array of uint8 := EmptyFixture() + Trailer;
+  var EmptyDec: Deflate.Decoder := Deflate.StartDecoder(
+    Deflate.DecoderOptions(MaxOutputBytes := Some(0))
+  ).Unwrap();
+  const EmptyStep: Deflate.StepResult := Deflate.DecodeStep(
+    var EmptyDec,
+    EmptyWithTrailer
+  ).Unwrap();
+  Assert.IsTrue(EmptyStep.Status = Deflate.StepStatus.Completed);
+  Assert.Equal(2, EmptyStep.Consumed);
+  Assert.Equal([], EmptyStep.Output);
+end procedure;
+
+@Test.Fact
+procedure RejectsTruncationTrailingBytesInvalidStreamsAndOptions();
+begin
+  const Valid: array of uint8 := StoredFixture();
+  for Cut: int64 := 0 to Valid.Length() - 1 do
+    Assert.IsTrue(
+      Deflate.Decompress(Arrays.Slice(Valid, 0, Cut), 1024) is Error(Deflate.DeflateError.Truncated)
+    );
+  end for;
+
+  Assert.IsTrue(
+    Deflate.Decompress(Valid + [$00], 1024) is Error(Deflate.DeflateError.TrailingBytes)
+  );
+  Assert.IsTrue(
+    Deflate.Decompress(EmptyFixture() + [$FF], 0) is Error(Deflate.DeflateError.TrailingBytes)
+  );
+
+  // Invalid BTYPE=3 and bad stored NLEN.
+  Assert.IsTrue(Deflate.Decompress([$07], 1024) is Error(Deflate.DeflateError.InvalidStream));
+  Assert.IsTrue(
+    Deflate.Decompress(
+      [$01, $01, $00, $00, $00, $41],
+      1024
+    ) is Error(Deflate.DeflateError.InvalidStream)
+  );
+
+  // Invalid back-reference distance before any output.
+  Assert.IsTrue(
+    Deflate.Decompress([$03, $02, $00], 1024) is Error(Deflate.DeflateError.InvalidStream)
+  );
+
+  // Invalid decoder options.
+  Assert.IsTrue(
+    Deflate.StartDecoder(
+      Deflate.DecoderOptions(WindowBytes := 128)
+    ) is Error(Deflate.DeflateError.InvalidOption)
+  );
+  Assert.IsTrue(
+    Deflate.StartDecoder(
+      Deflate.DecoderOptions(WindowBytes := 65536)
+    ) is Error(Deflate.DeflateError.InvalidOption)
+  );
+  Assert.IsTrue(
+    Deflate.StartDecoder(
+      Deflate.DecoderOptions(MaxStepOutputBytes := 0)
+    ) is Error(Deflate.DeflateError.InvalidOption)
+  );
+  Assert.IsTrue(
+    Deflate.StartDecoder(
+      Deflate.DecoderOptions(MaxWorkingBytes := -1)
+    ) is Error(Deflate.DeflateError.InvalidOption)
+  );
+end procedure;
+
+@Test.Fact
+procedure EnforcesWorkingMemoryLimitAndReportsInvalidState();
+begin
+  // Empty stored block uses zero window and zero Huffman tables.
+  Assert.Equal(
+    [],
+    Deflate.DecompressWith(
+      [$01, $00, $00, $FF, $FF],
+      Deflate.DecoderOptions(MaxOutputBytes := Some(0), MaxWorkingBytes := 0)
+    ).Unwrap()
+  );
+
+  // Fixed and dynamic Huffman tables exceed a tiny working memory budget.
+  Assert.IsTrue(
+    Deflate.DecompressWith(
+      FixedFixture(),
+      Deflate.DecoderOptions(MaxWorkingBytes := 512)
+    ) is Error(Deflate.DeflateError.MemoryLimit)
+  );
+  Assert.IsTrue(
+    Deflate.DecompressWith(
+      DynamicBackrefFixture(),
+      Deflate.DecoderOptions(MaxWorkingBytes := 512)
+    ) is Error(Deflate.DeflateError.MemoryLimit)
+  );
+
+  var Dec: Deflate.Decoder := Deflate.StartDecoder(Deflate.DecoderOptions()).Unwrap();
+  Assert.Equal(0, Deflate.WorkingBytes(Dec));
+  Assert.Equal(cast 0 as uint64, Deflate.TotalOutput(Dec));
+  const Done: Deflate.StepResult := Deflate.DecodeStep(var Dec, StoredFixture()).Unwrap();
+  Assert.IsTrue(Done.Status = Deflate.StepStatus.Completed);
+  Assert.Equal(cast 14 as uint64, Deflate.TotalOutput(Dec));
+  Assert.IsTrue(Deflate.DecodeStep(var Dec, []) is Error(Deflate.DeflateError.InvalidState));
+  discard Deflate.FinishDecoder(var Dec).Unwrap();
+  Assert.IsTrue(Deflate.FinishDecoder(var Dec) is Error(Deflate.DeflateError.InvalidState));
+
+  var Enc: Deflate.Encoder := Deflate.StartEncoder(Deflate.EncoderOptions());
+  discard Deflate.EncodeChunk(var Enc, [1, 2, 3]).Unwrap();
+  discard Deflate.FinishEncoder(var Enc).Unwrap();
+  Assert.IsTrue(Deflate.EncodeChunk(var Enc, [4]) is Error(Deflate.DeflateError.InvalidState));
+  Assert.IsTrue(Deflate.FinishEncoder(var Enc) is Error(Deflate.DeflateError.InvalidState));
+end procedure;
+
+@Test.Fact
+procedure RoundTripsDefaultAndStoredModesIncludingLargeStoredAndLimits();
+begin
+  const Plain: array of uint8 := 'Repeated deflate payload! '.ToUtf8Bytes();
+  var BigBuf: Bytes.Buffer := Bytes.Empty();
+  for I: int64 := 0 to 2999 do
+    Bytes.AppendBytes(var BigBuf, Plain);
+  end for;
+  const Big: array of uint8 := Bytes.Finish(BigBuf);
+  Assert.IsTrue(Big.Length() > 65535);
+
+  const DefPacked: array of uint8 := Deflate.Compress(Big).Unwrap();
+  Assert.IsTrue(DefPacked.Length() < Big.Length() div 2);
+  Assert.Equal(Big, Deflate.Decompress(DefPacked, cast Big.Length() as uint64).Unwrap());
+
+  const StoredPacked: array of uint8 := Deflate.CompressWith(
+    Big,
+    Deflate.EncoderOptions(Mode := Deflate.CompressionMode.Stored)
+  ).Unwrap();
+  Assert.IsTrue(StoredPacked.Length() > Big.Length());
+  Assert.Equal(Big, Deflate.Decompress(StoredPacked, cast Big.Length() as uint64).Unwrap());
+
+  // Encoder output limits for empty Default (2 bytes) and empty Stored (5 bytes).
+  Assert.Equal(
+    EmptyFixture(),
+    Deflate.CompressWith([], Deflate.EncoderOptions(MaxOutputBytes := Some(2))).Unwrap()
+  );
+  Assert.IsTrue(
+    Deflate.CompressWith(
+      [],
+      Deflate.EncoderOptions(MaxOutputBytes := Some(1))
+    ) is Error(Deflate.DeflateError.OutputLimit)
+  );
+  const EmptyStored: array of uint8 := [$01, $00, $00, $FF, $FF];
+  Assert.Equal(
+    EmptyStored,
+    Deflate.CompressWith(
+      [],
+      Deflate.EncoderOptions(Mode := Deflate.CompressionMode.Stored, MaxOutputBytes := Some(5))
+    ).Unwrap()
+  );
+  Assert.IsTrue(
+    Deflate.CompressWith(
+      [],
+      Deflate.EncoderOptions(Mode := Deflate.CompressionMode.Stored, MaxOutputBytes := Some(4))
+    ) is Error(Deflate.DeflateError.OutputLimit)
+  );
+end procedure;
+
+end unit;
+

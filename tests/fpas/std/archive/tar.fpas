@@ -1,0 +1,885 @@
+// [Documentation](../../../../docs/pascal/std/archive/tar.md)
+
+unit Tests.Fpas.Std.Archive.Tar;
+
+uses Std.Archive.Tar as Tar;
+uses Std.Bytes as ByteBuf;
+uses Std.Compress.Gzip as Gzip;
+uses Std.Compress.Zstd as Zstd;
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.File as File;
+uses Std.Io.Fs.Temp as Temp;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+// Compute the unsigned USTAR checksum of a 512-byte header block.
+function RawChecksum(Block: array of uint8): uint64;
+begin
+  var Sum: uint64 := 0;
+  for Index: int64 := 0 to 511 do
+    const Val: uint8 := if (Index >= 148) and (Index < 156) then
+      32
+    else
+      Block[Index]
+    end if;
+    Sum := Sum + cast Val as uint64;
+  end for;
+
+  return Sum;
+end function;
+
+// Return zero padding bytes needed after Size bytes.
+function RawPaddingSize(Size: uint64): uint64;
+begin
+  const Rem: uint64 := Size mod 512;
+  return if Rem = 0 then
+    0
+  else
+    512 - Rem
+  end if;
+end function;
+
+// Encode one PAX record in "<len> <key>=<value>\n" framing.
+function RawPaxRecord(Key: string; Value: string): array of uint8;
+begin
+  const KeyBytes: array of uint8 := Key.ToUtf8Bytes();
+  const ValBytes: array of uint8 := Value.ToUtf8Bytes();
+  const FixedLen: int64 := 1 + KeyBytes.Length() + 1 + ValBytes.Length() + 1;
+  var TotalLen: int64 := FixedLen + 1;
+  var Digits: string := '';
+  while true do
+    var N: int64 := TotalLen;
+    var Rev: array of uint8 := [];
+    while N > 0 do
+      Rev := Rev + [cast (48 + (N mod 10)) as uint8];
+      N := N div 10;
+    end while;
+
+    var LenBytes: array of uint8 := array.CreateFilled(Rev.Length(), cast 0 as uint8);
+    for I: int64 := 0 to Rev.Length() - 1 do
+      LenBytes[I] := Rev[Rev.Length() - 1 - I];
+    end for;
+
+    const NextLen: int64 := FixedLen + LenBytes.Length();
+    if NextLen = TotalLen then
+      var Out: ByteBuf.Buffer := ByteBuf.Empty();
+      ByteBuf.AppendBytes(var Out, LenBytes);
+      ByteBuf.Append(var Out, 32);
+      ByteBuf.AppendBytes(var Out, KeyBytes);
+      ByteBuf.Append(var Out, 61);
+      ByteBuf.AppendBytes(var Out, ValBytes);
+      ByteBuf.Append(var Out, 10);
+      return ByteBuf.Finish(Out);
+    end if;
+
+    TotalLen := NextLen;
+  end while;
+end function;
+
+// Build a single 512-byte raw TAR header block with valid checksum for negative and fixture tests.
+function MakeRawHeader(
+  Name: string;
+  TypeFlag: uint8;
+  Size: uint64;
+  Mode: uint32;
+  UseUstar: boolean
+): array of uint8;
+begin
+  var Block: array of uint8 := array.CreateFilled(512, cast 0 as uint8);
+  const NameBytes: array of uint8 := Name.ToUtf8Bytes();
+  const NameCount: int64 := if NameBytes.Length() < 100 then
+    NameBytes.Length()
+  else
+    100
+  end if;
+  for I: int64 := 0 to NameCount - 1 do
+    Block[I] := NameBytes[I];
+  end for;
+
+  var ModeVal: uint64 := cast Mode as uint64;
+  for I: int64 := 6 downto 0 do
+    Block[100 + I] := 48 + cast (ModeVal mod 8) as uint8;
+    ModeVal := ModeVal div 8;
+  end for;
+
+  for I: int64 := 6 downto 0 do
+    Block[108 + I] := 48;
+    Block[116 + I] := 48;
+  end for;
+
+  var SizeVal: uint64 := Size;
+  for I: int64 := 10 downto 0 do
+    Block[124 + I] := 48 + cast (SizeVal mod 8) as uint8;
+    SizeVal := SizeVal div 8;
+  end for;
+
+  for I: int64 := 10 downto 0 do
+    Block[136 + I] := 48;
+  end for;
+
+  for I: int64 := 0 to 7 do
+    Block[148 + I] := 32;
+  end for;
+
+  Block[156] := TypeFlag;
+  if UseUstar then
+    const Magic: array of uint8 := 'ustar'.ToUtf8Bytes();
+    for I: int64 := 0 to 4 do
+      Block[257 + I] := Magic[I];
+    end for;
+
+    Block[262] := 0;
+    Block[263] := 48;
+    Block[264] := 48;
+  end if;
+
+  const Sum: uint64 := RawChecksum(Block);
+  var CheckVal: uint64 := Sum;
+  for I: int64 := 5 downto 0 do
+    Block[148 + I] := 48 + cast (CheckVal mod 8) as uint8;
+    CheckVal := CheckVal div 8;
+  end for;
+
+  Block[154] := 0;
+  Block[155] := 32;
+  return Block;
+end function;
+
+// Append Data and zero padding to a 512-byte boundary.
+procedure AppendPadded(var Out: ByteBuf.Buffer; Data: array of uint8);
+begin
+  if Data.Length() = 0 then
+    return;
+  end if;
+
+  ByteBuf.AppendBytes(var Out, Data);
+  const Pad: uint64 := RawPaddingSize(cast Data.Length() as uint64);
+  if Pad > 0 then
+    ByteBuf.AppendBytes(var Out, array.CreateFilled(cast Pad as int64, cast 0 as uint8));
+  end if;
+end procedure;
+
+// Wrap raw entry blocks with two 512-byte zero end-of-archive blocks.
+function WrapArchive(Body: array of uint8): array of uint8;
+begin
+  return Body + array.CreateFilled(1024, cast 0 as uint8);
+end function;
+
+// Build an archive containing one raw entry header and payload.
+function SingleRawArchive(
+  Name: string;
+  TypeFlag: uint8;
+  Payload: array of uint8;
+  DeclaredSize: uint64
+): array of uint8;
+begin
+  var Out: ByteBuf.Buffer := ByteBuf.Empty();
+  ByteBuf.AppendBytes(var Out, MakeRawHeader(Name, TypeFlag, DeclaredSize, 420, true));
+  AppendPadded(var Out, Payload);
+  ByteBuf.AppendBytes(var Out, array.CreateFilled(1024, cast 0 as uint8));
+  return ByteBuf.Finish(Out);
+end function;
+
+// Build a deterministic repeating ASCII string of exactly Count characters.
+function RepeatChar(Ch: string; Count: int64): string;
+begin
+  const ByteVal: uint8 := Ch.ToUtf8Bytes()[0];
+  const Bytes: array of uint8 := array.CreateFilled(Count, ByteVal);
+  var Out: string := '';
+  var Part: string := Ch;
+  var Remaining: int64 := Bytes.Length();
+  while Remaining > 0 do
+    if (Remaining and 1) <> 0 then
+      Out := Out + Part;
+    end if;
+
+    Remaining := Remaining div 2;
+    if Remaining > 0 then
+      Part := Part + Part;
+    end if;
+  end while;
+
+  return Out;
+end function;
+
+// Build a deterministic byte pattern of Count bytes.
+function PatternBytes(Count: int64): array of uint8;
+begin
+  var Out: array of uint8 := array.CreateFilled(Count, cast 0 as uint8);
+  for I: int64 := 0 to Count - 1 do
+    Out[I] := cast ((I * 37 + 13) mod 256) as uint8;
+  end for;
+
+  return Out;
+end function;
+
+@Test.Fact
+procedure RoundTripsFilesDirectoriesAndLongOrUtf8PaxPaths();
+begin
+  const EmptyData: array of uint8 := [];
+  const SmallData: array of uint8 := 'hello tar world'.ToUtf8Bytes();
+  const ExactBlockData: array of uint8 := PatternBytes(512);
+  const MultiBlockData: array of uint8 := PatternBytes(1200);
+  const SplitAsciiPath: string := RepeatChar('a', 90) + '/' + RepeatChar('b', 80) + '.txt';
+  const LongPaxPath: string := RepeatChar('p', 180) + '.bin';
+  const Utf8PaxPath: string := 'docs/café/日本語.txt';
+
+  const SmallA: array of uint8 := [1, 2, 3];
+  const SmallB: array of uint8 := [9, 8, 7, 6];
+
+  var W: Tar.Writer := Tar.StartWriter();
+  Assert.IsTrue(Tar.AddDirectory(var W, 'docs/', 493).Unwrap());
+  Assert.IsTrue(Tar.AddFile(var W, 'empty.txt', EmptyData, 420).Unwrap());
+  Assert.IsTrue(Tar.AddFile(var W, 'hello.txt', SmallData, 420).Unwrap());
+  Assert.IsTrue(Tar.AddFile(var W, 'block.bin', ExactBlockData, 420).Unwrap());
+  Assert.IsTrue(Tar.AddFile(var W, 'multi.bin', MultiBlockData, 420).Unwrap());
+  Assert.IsTrue(Tar.AddFile(var W, SplitAsciiPath, SmallA, 420).Unwrap());
+  Assert.IsTrue(Tar.AddFile(var W, LongPaxPath, SmallB, 420).Unwrap());
+  Assert.IsTrue(Tar.AddFile(var W, Utf8PaxPath, 'utf8-ok'.ToUtf8Bytes(), 420).Unwrap());
+  const Archive: array of uint8 := Tar.FinishWriter(var W).Unwrap();
+
+  const Entries: array of Tar.Entry := Tar.ReadEntriesBytes(Archive, Tar.ReadOptions()).Unwrap();
+  Assert.Equal(8, Entries.Length());
+
+  Assert.Equal('docs/', Entries[0].Info.Name);
+  Assert.IsTrue(Entries[0].Info.Kind = Tar.EntryKind.Directory);
+  Assert.Equal(cast 0 as uint64, Entries[0].Info.Size);
+  Assert.Equal(cast 493 as uint32, Entries[0].Info.Mode);
+  Assert.Equal(EmptyData, Entries[0].Data);
+
+  Assert.Equal('empty.txt', Entries[1].Info.Name);
+  Assert.IsTrue(Entries[1].Info.Kind = Tar.EntryKind.RegularFile);
+  Assert.Equal(cast 0 as uint64, Entries[1].Info.Size);
+  Assert.Equal(EmptyData, Entries[1].Data);
+
+  Assert.Equal('hello.txt', Entries[2].Info.Name);
+  Assert.Equal(SmallData, Entries[2].Data);
+
+  Assert.Equal('block.bin', Entries[3].Info.Name);
+  Assert.Equal(ExactBlockData, Entries[3].Data);
+
+  Assert.Equal('multi.bin', Entries[4].Info.Name);
+  Assert.Equal(MultiBlockData, Entries[4].Data);
+
+  Assert.Equal(SplitAsciiPath, Entries[5].Info.Name);
+  Assert.Equal(SmallA, Entries[5].Data);
+
+  Assert.Equal(LongPaxPath, Entries[6].Info.Name);
+  Assert.Equal(SmallB, Entries[6].Data);
+
+  Assert.Equal(Utf8PaxPath, Entries[7].Info.Name);
+  Assert.Equal('utf8-ok'.ToUtf8Bytes(), Entries[7].Data);
+end procedure;
+
+@Test.Fact
+procedure ReadsSequentiallyInSmallChunksAndFromFile();
+begin
+  const Payload: array of uint8 := PatternBytes(1300);
+  var W: Tar.Writer := Tar.StartWriter();
+  Assert.IsTrue(Tar.AddFile(var W, 'first.bin', Payload, 420).Unwrap());
+  Assert.IsTrue(Tar.AddFile(var W, 'second.txt', 'ok'.ToUtf8Bytes(), 420).Unwrap());
+  const Archive: array of uint8 := Tar.FinishWriter(var W).Unwrap();
+
+  // In-memory streaming with tiny chunk size.
+  var MemR: Tar.Reader := Tar.OpenBytes(Archive, Tar.ReadOptions()).Unwrap();
+  const Info1: Tar.EntryInfo := Tar.NextEntry(var MemR).Unwrap().Unwrap();
+  Assert.Equal('first.bin', Info1.Name);
+  var Collected: ByteBuf.Buffer := ByteBuf.Empty();
+  while true do
+    const Part: array of uint8 := Tar.ReadChunk(var MemR, 7).Unwrap();
+    if Part.Length() = 0 then
+      break;
+    end if;
+
+    ByteBuf.AppendBytes(var Collected, Part);
+  end while;
+
+  Assert.Equal(Payload, ByteBuf.Finish(Collected));
+  const Info2: Tar.EntryInfo := Tar.NextEntry(var MemR).Unwrap().Unwrap();
+  Assert.Equal('second.txt', Info2.Name);
+  Assert.Equal('ok'.ToUtf8Bytes(), Tar.ReadEntryBytes(var MemR).Unwrap());
+  Assert.IsTrue(Tar.NextEntry(var MemR).Unwrap() is None);
+  Assert.IsTrue(Tar.FinishReader(var MemR).Unwrap());
+
+  // File-backed streaming via File.Reader.
+  using const TempDir: Temp.Entry := Temp.CreateDirectory('', 'fpas-tar-read-').Unwrap();
+  const TarPath: string := Temp.Path(TempDir).Unwrap() + '/sample.tar';
+  discard File.WriteBytes(TarPath, Archive).Unwrap();
+  begin
+    using const Input: File.Reader := File.OpenRead(TarPath).Unwrap();
+    var FileR: Tar.Reader := Tar.OpenReader(Tar.ReadOptions()).Unwrap();
+    const FInfo1: Tar.EntryInfo := Tar.NextEntryFile(var FileR, Input).Unwrap().Unwrap();
+    Assert.Equal('first.bin', FInfo1.Name);
+    var FileCollected: ByteBuf.Buffer := ByteBuf.Empty();
+    while true do
+      const Part: array of uint8 := Tar.ReadChunkFile(var FileR, Input, 11).Unwrap();
+      if Part.Length() = 0 then
+        break;
+      end if;
+
+      ByteBuf.AppendBytes(var FileCollected, Part);
+    end while;
+
+    Assert.Equal(Payload, ByteBuf.Finish(FileCollected));
+    const FInfo2: Tar.EntryInfo := Tar.NextEntryFile(var FileR, Input).Unwrap().Unwrap();
+    Assert.Equal('second.txt', FInfo2.Name);
+    Assert.Equal('ok'.ToUtf8Bytes(), Tar.ReadEntryBytesFile(var FileR, Input).Unwrap());
+    Assert.IsTrue(Tar.NextEntryFile(var FileR, Input).Unwrap() is None);
+    Assert.IsTrue(Tar.FinishReaderFile(var FileR, Input).Unwrap());
+  end;
+end procedure;
+
+@Test.Fact
+procedure ComposesIndependentlyWithGzipAndZstd();
+begin
+  var W: Tar.Writer := Tar.StartWriter();
+  Assert.IsTrue(Tar.AddDirectory(var W, 'pkg/', 493).Unwrap());
+  Assert.IsTrue(
+    Tar.AddFile(var W, 'pkg/readme.txt', 'hello compressed tar'.ToUtf8Bytes(), 420).Unwrap()
+  );
+  const TarBytes: array of uint8 := Tar.FinishWriter(var W).Unwrap();
+
+  const GzBytes: array of uint8 := Gzip.Compress(TarBytes).Unwrap();
+  const FromGz: array of uint8 := Gzip.Decompress(GzBytes, 1048576).Unwrap();
+  const GzEntries: array of Tar.Entry := Tar.ReadEntriesBytes(FromGz, Tar.ReadOptions()).Unwrap();
+  Assert.Equal(2, GzEntries.Length());
+  Assert.Equal('pkg/readme.txt', GzEntries[1].Info.Name);
+  Assert.Equal('hello compressed tar'.ToUtf8Bytes(), GzEntries[1].Data);
+
+  const ZstBytes: array of uint8 := Zstd.Compress(TarBytes).Unwrap();
+  const FromZst: array of uint8 := Zstd.Decompress(ZstBytes, 1048576).Unwrap();
+  const ZstEntries: array of Tar.Entry := Tar.ReadEntriesBytes(FromZst, Tar.ReadOptions()).Unwrap();
+  Assert.Equal(2, ZstEntries.Length());
+  Assert.Equal('pkg/readme.txt', ZstEntries[1].Info.Name);
+  Assert.Equal('hello compressed tar'.ToUtf8Bytes(), ZstEntries[1].Data);
+end procedure;
+
+@Test.Fact
+procedure ParsesUstarV7AndPaxFixturesWithRecordPadding();
+begin
+  // Python tarfile emits 10240-byte record-padded zero trailers and PAX fractional mtime records.
+  var Body: ByteBuf.Buffer := ByteBuf.Empty();
+
+  // V7 regular file with empty magic and legacy NUL typeflag.
+  ByteBuf.AppendBytes(var Body, MakeRawHeader('v7.txt', 0, 2, 420, false));
+  AppendPadded(var Body, 'hi'.ToUtf8Bytes());
+
+  // PAX extended header with fractional mtime (ignored cleanly), path, and size overrides.
+  var PaxBuf: ByteBuf.Buffer := ByteBuf.Empty();
+  ByteBuf.AppendBytes(var PaxBuf, RawPaxRecord('mtime', '1700000000.123456'));
+  ByteBuf.AppendBytes(var PaxBuf, RawPaxRecord('path', 'pax/café.txt'));
+  ByteBuf.AppendBytes(var PaxBuf, RawPaxRecord('size', '5'));
+  const PaxPayload: array of uint8 := ByteBuf.Finish(PaxBuf);
+  ByteBuf.AppendBytes(
+    var Body,
+    MakeRawHeader('PaxHeaders/file', 120, cast PaxPayload.Length() as uint64, 420, true)
+  );
+  AppendPadded(var Body, PaxPayload);
+
+  // Underlying USTAR header has size 0; PAX size=5 must override it.
+  ByteBuf.AppendBytes(var Body, MakeRawHeader('fallback.txt', 48, 0, 420, true));
+  AppendPadded(var Body, '12345'.ToUtf8Bytes());
+
+  // Pad entire archive to 10240 bytes with zero blocks (matching POSIX/Python tarfile default).
+  const BodyBytes: array of uint8 := ByteBuf.Finish(Body);
+  const MinWithEof: int64 := BodyBytes.Length() + 1024;
+  const TotalTarget: int64 := ((MinWithEof + 10239) div 10240) * 10240;
+  const Archive: array of uint8 := BodyBytes + array.CreateFilled(
+    TotalTarget - BodyBytes.Length(),
+    cast 0 as uint8
+  );
+
+  const Entries: array of Tar.Entry := Tar.ReadEntriesBytes(Archive, Tar.ReadOptions()).Unwrap();
+  Assert.Equal(2, Entries.Length());
+  Assert.Equal('v7.txt', Entries[0].Info.Name);
+  Assert.Equal('hi'.ToUtf8Bytes(), Entries[0].Data);
+  Assert.Equal('pax/café.txt', Entries[1].Info.Name);
+  Assert.Equal(cast 5 as uint64, Entries[1].Info.Size);
+  Assert.Equal('12345'.ToUtf8Bytes(), Entries[1].Data);
+end procedure;
+
+// Write Bytes at Offset inside Buf.
+procedure PatchBytes(var Buf: array of uint8; Offset: int64; Bytes: array of uint8);
+begin
+  for I: int64 := 0 to Bytes.Length() - 1 do
+    Buf[Offset + I] := Bytes[I];
+  end for;
+end procedure;
+
+@Test.Fact
+procedure ParsesIndependentPythonTarfileFixtures();
+begin
+  // Exact 10240-byte output of Python tarfile.open(..., mode='w', format=USTAR_FORMAT)
+  // for entry 'hello.txt' (mode=0o644, mtime=1700000000, payload=b'hello').
+  var PyUstar: array of uint8 := array.CreateFilled(10240, cast 0 as uint8);
+  PatchBytes(var PyUstar, 0, 'hello.txt'.ToUtf8Bytes());
+  PatchBytes(var PyUstar, 100, '0000644'.ToUtf8Bytes());
+  PatchBytes(var PyUstar, 108, '0000000'.ToUtf8Bytes());
+  PatchBytes(var PyUstar, 116, '0000000'.ToUtf8Bytes());
+  PatchBytes(var PyUstar, 124, '00000000005'.ToUtf8Bytes());
+  PatchBytes(var PyUstar, 136, '14524770400'.ToUtf8Bytes());
+  PatchBytes(var PyUstar, 148, '007646'.ToUtf8Bytes());
+  PatchBytes(var PyUstar, 155, ' 0'.ToUtf8Bytes());
+  PatchBytes(var PyUstar, 257, 'ustar'.ToUtf8Bytes());
+  PatchBytes(var PyUstar, 263, '00'.ToUtf8Bytes());
+  PatchBytes(var PyUstar, 512, 'hello'.ToUtf8Bytes());
+
+  const UstarEntries: array of Tar.Entry := Tar.ReadEntriesBytes(
+    PyUstar,
+    Tar.ReadOptions()
+  ).Unwrap();
+  Assert.Equal(1, UstarEntries.Length());
+  Assert.Equal('hello.txt', UstarEntries[0].Info.Name);
+  Assert.Equal(cast 420 as uint32, UstarEntries[0].Info.Mode);
+  Assert.Equal(cast 1700000000 as int64, UstarEntries[0].Info.ModifiedUnix);
+  Assert.Equal('hello'.ToUtf8Bytes(), UstarEntries[0].Data);
+
+  // Exact 10240-byte output of Python tarfile.open(..., mode='w', format=PAX_FORMAT)
+  // for entry 'docs/café/日本語.txt' (mode=0o644, mtime=1700000000, payload=b'pax!').
+  var PyPax: array of uint8 := array.CreateFilled(10240, cast 0 as uint8);
+  PatchBytes(var PyPax, 0, '././@PaxHeader'.ToUtf8Bytes());
+  PatchBytes(var PyPax, 100, '0000000'.ToUtf8Bytes());
+  PatchBytes(var PyPax, 108, '0000000'.ToUtf8Bytes());
+  PatchBytes(var PyPax, 116, '0000000'.ToUtf8Bytes());
+  PatchBytes(var PyPax, 124, '00000000041'.ToUtf8Bytes());
+  PatchBytes(var PyPax, 136, '00000000000'.ToUtf8Bytes());
+  PatchBytes(var PyPax, 148, '010210'.ToUtf8Bytes());
+  PatchBytes(var PyPax, 155, ' x'.ToUtf8Bytes());
+  PatchBytes(var PyPax, 257, 'ustar'.ToUtf8Bytes());
+  PatchBytes(var PyPax, 263, '00'.ToUtf8Bytes());
+  PatchBytes(var PyPax, 512, '33 path=docs/café/日本語.txt'.ToUtf8Bytes() + [cast 10 as uint8]);
+  PatchBytes(var PyPax, 1024, 'docs/caf?/???.txt'.ToUtf8Bytes());
+  PatchBytes(var PyPax, 1124, '0000644'.ToUtf8Bytes());
+  PatchBytes(var PyPax, 1132, '0000000'.ToUtf8Bytes());
+  PatchBytes(var PyPax, 1140, '0000000'.ToUtf8Bytes());
+  PatchBytes(var PyPax, 1148, '00000000004'.ToUtf8Bytes());
+  PatchBytes(var PyPax, 1160, '14524770400'.ToUtf8Bytes());
+  PatchBytes(var PyPax, 1172, '010676'.ToUtf8Bytes());
+  PatchBytes(var PyPax, 1179, ' 0'.ToUtf8Bytes());
+  PatchBytes(var PyPax, 1281, 'ustar'.ToUtf8Bytes());
+  PatchBytes(var PyPax, 1287, '00'.ToUtf8Bytes());
+  PatchBytes(var PyPax, 1536, 'pax!'.ToUtf8Bytes());
+
+  const PaxEntries: array of Tar.Entry := Tar.ReadEntriesBytes(PyPax, Tar.ReadOptions()).Unwrap();
+  Assert.Equal(1, PaxEntries.Length());
+  Assert.Equal('docs/café/日本語.txt', PaxEntries[0].Info.Name);
+  Assert.Equal(cast 420 as uint32, PaxEntries[0].Info.Mode);
+  Assert.Equal(cast 1700000000 as int64, PaxEntries[0].Info.ModifiedUnix);
+  Assert.Equal('pax!'.ToUtf8Bytes(), PaxEntries[0].Data);
+end procedure;
+
+@Test.Fact
+procedure RejectsCorruptHeadersPaddingTrailersAndUnsupportedTypes();
+begin
+  // Bad checksum.
+  var BadSum: array of uint8 := SingleRawArchive('a.txt', 48, 'x'.ToUtf8Bytes(), 1);
+  BadSum[10] := 98;
+  Assert.IsTrue(
+    Tar.ReadEntriesBytes(BadSum, Tar.ReadOptions()) is Error(Tar.TarError.InvalidChecksum)
+  );
+
+  // Bad magic.
+  var BadMagic: array of uint8 := MakeRawHeader('a.txt', 48, 0, 420, true);
+  BadMagic[257] := 88;
+  const BadMagicArchive: array of uint8 := WrapArchive(BadMagic);
+  Assert.IsTrue(
+    Tar.ReadEntriesBytes(BadMagicArchive, Tar.ReadOptions()) is Error(Tar.TarError.InvalidHeader)
+  );
+
+  // Non-zero payload padding byte.
+  var BadPad: array of uint8 := SingleRawArchive('a.txt', 48, 'x'.ToUtf8Bytes(), 1);
+  BadPad[513] := 1;
+  Assert.IsTrue(
+    Tar.ReadEntriesBytes(BadPad, Tar.ReadOptions()) is Error(Tar.TarError.InvalidHeader)
+  );
+
+  // Directory with non-zero size.
+  const BadDir: array of uint8 := SingleRawArchive('dir/', 53, 'x'.ToUtf8Bytes(), 1);
+  Assert.IsTrue(
+    Tar.ReadEntriesBytes(BadDir, Tar.ReadOptions()) is Error(Tar.TarError.InvalidHeader)
+  );
+
+  // Partial header (100 bytes).
+  Assert.IsTrue(
+    Tar.ReadEntriesBytes(array.CreateFilled(100, cast 0 as uint8), Tar.ReadOptions()) is
+    Error(Tar.TarError.Truncated)
+  );
+
+  // Single zero block at EOF.
+  var OneZero: ByteBuf.Buffer := ByteBuf.Empty();
+  ByteBuf.AppendBytes(var OneZero, MakeRawHeader('a.txt', 48, 0, 420, true));
+  ByteBuf.AppendBytes(var OneZero, array.CreateFilled(512, cast 0 as uint8));
+  Assert.IsTrue(
+    Tar.ReadEntriesBytes(ByteBuf.Finish(OneZero), Tar.ReadOptions()) is
+    Error(Tar.TarError.Truncated)
+  );
+
+  // Trailing non-zero byte after two zero blocks.
+  var Trailing: array of uint8 := SingleRawArchive('a.txt', 48, [], 0);
+  var GarbageBlock: array of uint8 := array.CreateFilled(512, cast 0 as uint8);
+  GarbageBlock[0] := 42;
+  Trailing := Trailing + GarbageBlock;
+  Assert.IsTrue(
+    Tar.ReadEntriesBytes(Trailing, Tar.ReadOptions()) is
+    Error(Tar.TarError.TrailingData)
+  );
+
+  // Unsupported entry types: symlink ('2'), hardlink ('1'), FIFO ('6'), global PAX ('g'), GNU 'L'.
+  const UnsupportedFlags: array of uint8 := [50, 49, 54, 103, 76];
+  for Flag: uint8 in UnsupportedFlags do
+    const BadArchive: array of uint8 := SingleRawArchive('item', Flag, [], 0);
+    case Tar.ReadEntriesBytes(BadArchive, Tar.ReadOptions()) of
+      when Error(Tar.TarError.UnsupportedEntryType(const Actual: uint8)):
+        Assert.Equal(Flag, Actual);
+      when Error(_):
+        Assert.IsTrue(false);
+      when Ok(_):
+        Assert.IsTrue(false);
+    end case;
+  end for;
+
+  // GNU sparse typeflag 'S'.
+  const SparseFlag: array of uint8 := SingleRawArchive('sparse', 83, [], 0);
+  Assert.IsTrue(
+    Tar.ReadEntriesBytes(SparseFlag, Tar.ReadOptions()) is
+    Error(Tar.TarError.UnsupportedSparse)
+  );
+
+  // Invalid UTF-8 in header name.
+  var BadUtf8Header: array of uint8 := array.CreateFilled(512, cast 0 as uint8);
+  BadUtf8Header[0] := $FF;
+  BadUtf8Header[1] := $FE;
+  BadUtf8Header[156] := 48;
+  for I: int64 := 0 to 7 do
+    BadUtf8Header[148 + I] := 32;
+  end for;
+  const MagicBytes: array of uint8 := 'ustar'.ToUtf8Bytes();
+  for I: int64 := 0 to 4 do
+    BadUtf8Header[257 + I] := MagicBytes[I];
+  end for;
+
+  BadUtf8Header[263] := 48;
+  BadUtf8Header[264] := 48;
+  var Sum: uint64 := RawChecksum(BadUtf8Header);
+  for I: int64 := 5 downto 0 do
+    BadUtf8Header[148 + I] := 48 + cast (Sum mod 8) as uint8;
+    Sum := Sum div 8;
+  end for;
+
+  BadUtf8Header[154] := 0;
+  BadUtf8Header[155] := 32;
+  Assert.IsTrue(
+    Tar.ReadEntriesBytes(WrapArchive(BadUtf8Header), Tar.ReadOptions()) is
+    Error(Tar.TarError.InvalidUtf8)
+  );
+end procedure;
+
+@Test.Fact
+procedure ValidatesPaxFramingSparseDanglingAndDoubleHeaders();
+begin
+  // Malformed PAX records.
+  const Lf: array of uint8 := [10];
+  const BadFraming: array of array of uint8 := [
+    '99 a=b'.ToUtf8Bytes() + Lf,
+    '6 a=bX'.ToUtf8Bytes(),
+    '06 a=b'.ToUtf8Bytes() + Lf,
+    '5 =v'.ToUtf8Bytes() + Lf,
+    '6 ab'.ToUtf8Bytes() + Lf
+  ];
+  for Bad: array of uint8 in BadFraming do
+    var Out: ByteBuf.Buffer := ByteBuf.Empty();
+    ByteBuf.AppendBytes(
+      var Out,
+      MakeRawHeader('PaxHeaders/x', 120, cast Bad.Length() as uint64, 420, true)
+    );
+    AppendPadded(var Out, Bad);
+    ByteBuf.AppendBytes(var Out, MakeRawHeader('f.txt', 48, 0, 420, true));
+    const Archive: array of uint8 := WrapArchive(ByteBuf.Finish(Out));
+    Assert.IsTrue(
+      Tar.ReadEntriesBytes(Archive, Tar.ReadOptions()) is Error(Tar.TarError.InvalidPax)
+    );
+  end for;
+
+  // GNU.sparse.* PAX key rejected as UnsupportedSparse.
+  const SparseRec: array of uint8 := RawPaxRecord('GNU.sparse.major', '1');
+  var SparseBuf: ByteBuf.Buffer := ByteBuf.Empty();
+  ByteBuf.AppendBytes(
+    var SparseBuf,
+    MakeRawHeader('PaxHeaders/s', 120, cast SparseRec.Length() as uint64, 420, true)
+  );
+  AppendPadded(var SparseBuf, SparseRec);
+  ByteBuf.AppendBytes(var SparseBuf, MakeRawHeader('f.txt', 48, 0, 420, true));
+  Assert.IsTrue(
+    Tar.ReadEntriesBytes(WrapArchive(ByteBuf.Finish(SparseBuf)), Tar.ReadOptions()) is
+    Error(Tar.TarError.UnsupportedSparse)
+  );
+
+  // Dangling PAX header before zero block.
+  const PathRec: array of uint8 := RawPaxRecord('path', 'orphan.txt');
+  var Dangling: ByteBuf.Buffer := ByteBuf.Empty();
+  ByteBuf.AppendBytes(
+    var Dangling,
+    MakeRawHeader('PaxHeaders/d', 120, cast PathRec.Length() as uint64, 420, true)
+  );
+  AppendPadded(var Dangling, PathRec);
+  Assert.IsTrue(
+    Tar.ReadEntriesBytes(WrapArchive(ByteBuf.Finish(Dangling)), Tar.ReadOptions()) is
+    Error(Tar.TarError.InvalidPax)
+  );
+
+  // Double consecutive PAX 'x' header.
+  var DoublePax: ByteBuf.Buffer := ByteBuf.Empty();
+  ByteBuf.AppendBytes(
+    var DoublePax,
+    MakeRawHeader('PaxHeaders/1', 120, cast PathRec.Length() as uint64, 420, true)
+  );
+  AppendPadded(var DoublePax, PathRec);
+  ByteBuf.AppendBytes(
+    var DoublePax,
+    MakeRawHeader('PaxHeaders/2', 120, cast PathRec.Length() as uint64, 420, true)
+  );
+  AppendPadded(var DoublePax, PathRec);
+  ByteBuf.AppendBytes(var DoublePax, MakeRawHeader('f.txt', 48, 0, 420, true));
+  Assert.IsTrue(
+    Tar.ReadEntriesBytes(WrapArchive(ByteBuf.Finish(DoublePax)), Tar.ReadOptions()) is
+    Error(Tar.TarError.InvalidPax)
+  );
+
+  // Invalid UTF-8 inside PAX record ("9 path=\xFF\n").
+  const InvalidUtf8Rec: array of uint8 := [57, 32, 112, 97, 116, 104, 61, $FF, 10];
+  var BadUtf8Pax: ByteBuf.Buffer := ByteBuf.Empty();
+  ByteBuf.AppendBytes(
+    var BadUtf8Pax,
+    MakeRawHeader('PaxHeaders/u', 120, cast InvalidUtf8Rec.Length() as uint64, 420, true)
+  );
+  AppendPadded(var BadUtf8Pax, InvalidUtf8Rec);
+  ByteBuf.AppendBytes(var BadUtf8Pax, MakeRawHeader('f.txt', 48, 0, 420, true));
+  Assert.IsTrue(
+    Tar.ReadEntriesBytes(WrapArchive(ByteBuf.Finish(BadUtf8Pax)), Tar.ReadOptions()) is
+    Error(Tar.TarError.InvalidUtf8)
+  );
+end procedure;
+
+@Test.Fact
+procedure EnforcesExactLimitsAndRejectsInvalidStates();
+begin
+  var W: Tar.Writer := Tar.StartWriter();
+  Assert.IsTrue(Tar.AddFile(var W, 'a.txt', '1234'.ToUtf8Bytes(), 420).Unwrap());
+  Assert.IsTrue(Tar.AddFile(var W, 'b.txt', '56789'.ToUtf8Bytes(), 420).Unwrap());
+  const Archive: array of uint8 := Tar.FinishWriter(var W).Unwrap();
+
+  // Writer rejects calls after FinishWriter.
+  Assert.IsTrue(Tar.AddFile(var W, 'c.txt', [], 420) is Error(Tar.TarError.InvalidState));
+  Assert.IsTrue(Tar.AddDirectory(var W, 'd/', 493) is Error(Tar.TarError.InvalidState));
+  Assert.IsTrue(Tar.FinishWriter(var W) is Error(Tar.TarError.InvalidState));
+
+  // Invalid reader options.
+  const BadOpts: Tar.ReadOptions := Tar.ReadOptions(
+    Budget := Tar.Limits(MaxNameBytes := 0)
+  );
+  Assert.IsTrue(Tar.ReadEntriesBytes(Archive, BadOpts) is Error(Tar.TarError.InvalidOption));
+
+  // Exact limits pass.
+  const ExactOpts: Tar.ReadOptions := Tar.ReadOptions(
+    Budget := Tar.Limits(MaxEntries := 2, MaxEntryBytes := 5, MaxTotalBytes := 9, MaxNameBytes := 5)
+  );
+  Assert.Equal(2, Tar.ReadEntriesBytes(Archive, ExactOpts).Unwrap().Length());
+
+  // One under MaxEntries, MaxEntryBytes, MaxTotalBytes, MaxNameBytes fail.
+  Assert.IsTrue(
+    Tar.ReadEntriesBytes(Archive, Tar.ReadOptions(Budget := Tar.Limits(MaxEntries := 1))) is
+    Error(Tar.TarError.LimitExceeded)
+  );
+  Assert.IsTrue(
+    Tar.ReadEntriesBytes(Archive, Tar.ReadOptions(Budget := Tar.Limits(MaxEntryBytes := 4))) is
+    Error(Tar.TarError.LimitExceeded)
+  );
+  Assert.IsTrue(
+    Tar.ReadEntriesBytes(Archive, Tar.ReadOptions(Budget := Tar.Limits(MaxTotalBytes := 8))) is
+    Error(Tar.TarError.LimitExceeded)
+  );
+  Assert.IsTrue(
+    Tar.ReadEntriesBytes(Archive, Tar.ReadOptions(Budget := Tar.Limits(MaxNameBytes := 4))) is
+    Error(Tar.TarError.LimitExceeded)
+  );
+
+  // PAX byte and record limits.
+  const PaxRec: array of uint8 := RawPaxRecord('path', 'longname.txt');
+  var PaxBuf: ByteBuf.Buffer := ByteBuf.Empty();
+  ByteBuf.AppendBytes(
+    var PaxBuf,
+    MakeRawHeader('PaxHeaders/l', 120, cast PaxRec.Length() as uint64, 420, true)
+  );
+  AppendPadded(var PaxBuf, PaxRec);
+  ByteBuf.AppendBytes(var PaxBuf, MakeRawHeader('fallback', 48, 0, 420, true));
+  const PaxArchive: array of uint8 := WrapArchive(ByteBuf.Finish(PaxBuf));
+
+  Assert.Equal(
+    1,
+    Tar.ReadEntriesBytes(
+      PaxArchive,
+      Tar.ReadOptions(Budget := Tar.Limits(MaxPaxBytes := PaxRec.Length(), MaxPaxRecords := 1))
+    ).Unwrap().Length()
+  );
+  Assert.IsTrue(
+    Tar.ReadEntriesBytes(
+      PaxArchive,
+      Tar.ReadOptions(Budget := Tar.Limits(MaxPaxBytes := PaxRec.Length() - 1))
+    ) is
+    Error(Tar.TarError.LimitExceeded)
+  );
+  Assert.IsTrue(
+    Tar.ReadEntriesBytes(
+      PaxArchive,
+      Tar.ReadOptions(Budget := Tar.Limits(MaxPaxRecords := 0))
+    ) is
+    Error(Tar.TarError.LimitExceeded)
+  );
+
+  // Reader returns InvalidState after failure.
+  var FailR: Tar.Reader := Tar.OpenBytes(
+    array.CreateFilled(10, cast 0 as uint8),
+    Tar.ReadOptions()
+  ).Unwrap();
+  Assert.IsTrue(Tar.NextEntry(var FailR) is Error(Tar.TarError.Truncated));
+  Assert.IsTrue(Tar.NextEntry(var FailR) is Error(Tar.TarError.InvalidState));
+  Assert.IsTrue(Tar.ReadChunk(var FailR, 16) is Error(Tar.TarError.InvalidState));
+  Assert.IsTrue(Tar.FinishReader(var FailR) is Error(Tar.TarError.InvalidState));
+end procedure;
+
+@Test.Fact
+procedure ExtractsValidArchiveAndRollsBackOnUnsafeEntries();
+begin
+  using const TempDir: Temp.Entry := Temp.CreateDirectory('', 'fpas-tar-ext-').Unwrap();
+  const RootPath: string := Temp.Path(TempDir).Unwrap();
+  const SentinelPath: string := RootPath + '/evil';
+  discard File.WriteText(SentinelPath, 'SAFE').Unwrap();
+
+  // Valid extraction via ExtractBytesToDirectory and ExtractFileToDirectory.
+  var W: Tar.Writer := Tar.StartWriter();
+  Assert.IsTrue(Tar.AddDirectory(var W, 'sub/', 493).Unwrap());
+  Assert.IsTrue(Tar.AddFile(var W, 'sub/hello.txt', 'greetings'.ToUtf8Bytes(), 420).Unwrap());
+  Assert.IsTrue(Tar.AddFile(var W, 'empty.txt', [], 420).Unwrap());
+  Assert.IsTrue(Tar.AddFile(var W, 'sub/café.txt', 'utf8'.ToUtf8Bytes(), 420).Unwrap());
+  const ValidArchive: array of uint8 := Tar.FinishWriter(var W).Unwrap();
+
+  const EmptyData: array of uint8 := [];
+  const OutDir: string := RootPath + '/out-bytes';
+  Assert.Equal(
+    cast 4 as uint64,
+    Tar.ExtractBytesToDirectory(ValidArchive, OutDir, Tar.ExtractOptions()).Unwrap()
+  );
+  Assert.Equal('greetings'.ToUtf8Bytes(), File.ReadBytes(OutDir + '/sub/hello.txt').Unwrap());
+  Assert.Equal(EmptyData, File.ReadBytes(OutDir + '/empty.txt').Unwrap());
+  Assert.Equal('utf8'.ToUtf8Bytes(), File.ReadBytes(OutDir + '/sub/café.txt').Unwrap());
+
+  const TarFilePath: string := RootPath + '/valid.tar';
+  discard File.WriteBytes(TarFilePath, ValidArchive).Unwrap();
+  const OutFileDir: string := RootPath + '/out-file';
+  Assert.Equal(
+    cast 4 as uint64,
+    Tar.ExtractFileToDirectory(TarFilePath, OutFileDir, Tar.ExtractOptions()).Unwrap()
+  );
+  Assert.Equal('greetings'.ToUtf8Bytes(), File.ReadBytes(OutFileDir + '/sub/hello.txt').Unwrap());
+
+  // Traversal attack via PAX path leaves destination absent and sentinel untouched.
+  var TravW: Tar.Writer := Tar.StartWriter();
+  Assert.IsTrue(Tar.AddFile(var TravW, 'good.txt', 'ok'.ToUtf8Bytes(), 420).Unwrap());
+  Assert.IsTrue(Tar.AddFile(var TravW, '../evil', 'PWNED'.ToUtf8Bytes(), 420).Unwrap());
+  const TravArchive: array of uint8 := Tar.FinishWriter(var TravW).Unwrap();
+  const TravDest: string := RootPath + '/out-trav';
+  case Tar.ExtractBytesToDirectory(TravArchive, TravDest, Tar.ExtractOptions()) of
+    when Error(Tar.TarError.ExtractFailed(Tar.ExtractError.InvalidPath(_, Tar.PathError.InvalidSegment))):
+      null;
+    when Error(_):
+      Assert.IsTrue(false);
+    when Ok(_):
+      Assert.IsTrue(false);
+  end case;
+
+  Assert.IsFalse(Fs.Exists(TravDest).Unwrap());
+  Assert.Equal('SAFE', File.ReadText(SentinelPath).Unwrap());
+
+  // Case-folded duplicate collision under default Portable policy.
+  var DupW: Tar.Writer := Tar.StartWriter();
+  Assert.IsTrue(Tar.AddFile(var DupW, 'README.md', 'a'.ToUtf8Bytes(), 420).Unwrap());
+  Assert.IsTrue(Tar.AddFile(var DupW, 'readme.md', 'b'.ToUtf8Bytes(), 420).Unwrap());
+  const DupDest: string := RootPath + '/out-dup';
+  case Tar.ExtractBytesToDirectory(
+    Tar.FinishWriter(var DupW).Unwrap(),
+    DupDest,
+    Tar.ExtractOptions()
+  ) of
+    when Error(Tar.TarError.ExtractFailed(Tar.ExtractError.InvalidPath(_, Tar.PathError.Collision))):
+      null;
+    when Error(_):
+      Assert.IsTrue(false);
+    when Ok(_):
+      Assert.IsTrue(false);
+  end case;
+
+  Assert.IsFalse(Fs.Exists(DupDest).Unwrap());
+
+  // File-versus-directory conflict.
+  var ConflictW: Tar.Writer := Tar.StartWriter();
+  Assert.IsTrue(Tar.AddFile(var ConflictW, 'item', 'file'.ToUtf8Bytes(), 420).Unwrap());
+  Assert.IsTrue(Tar.AddFile(var ConflictW, 'item/child.txt', 'child'.ToUtf8Bytes(), 420).Unwrap());
+  const ConflictDest: string := RootPath + '/out-conflict';
+  case Tar.ExtractBytesToDirectory(
+    Tar.FinishWriter(var ConflictW).Unwrap(),
+    ConflictDest,
+    Tar.ExtractOptions()
+  ) of
+    when Error(Tar.TarError.ExtractFailed(Tar.ExtractError.InvalidPath(_, Tar.PathError.FileDirectoryConflict))):
+      null;
+    when Error(_):
+      Assert.IsTrue(false);
+    when Ok(_):
+      Assert.IsTrue(false);
+  end case;
+
+  Assert.IsFalse(Fs.Exists(ConflictDest).Unwrap());
+
+  // Symlink entry ('2') rejected during extraction and destination stays absent.
+  const SymArchive: array of uint8 := SingleRawArchive('link', 50, [], 0);
+  const SymDest: string := RootPath + '/out-sym';
+  Assert.IsTrue(
+    Tar.ExtractBytesToDirectory(SymArchive, SymDest, Tar.ExtractOptions()) is
+    Error(Tar.TarError.UnsupportedEntryType(50))
+  );
+  Assert.IsFalse(Fs.Exists(SymDest).Unwrap());
+
+  // Windows reserved device name rejected under Portable policy.
+  var DevW: Tar.Writer := Tar.StartWriter();
+  Assert.IsTrue(Tar.AddFile(var DevW, 'CON.txt', 'nope'.ToUtf8Bytes(), 420).Unwrap());
+  const DevDest: string := RootPath + '/out-dev';
+  case Tar.ExtractBytesToDirectory(
+    Tar.FinishWriter(var DevW).Unwrap(),
+    DevDest,
+    Tar.ExtractOptions()
+  ) of
+    when Error(Tar.TarError.ExtractFailed(Tar.ExtractError.InvalidPath(_, Tar.PathError.ReservedDeviceName))):
+      null;
+    when Error(_):
+      Assert.IsTrue(false);
+    when Ok(_):
+      Assert.IsTrue(false);
+  end case;
+
+  Assert.IsFalse(Fs.Exists(DevDest).Unwrap());
+
+  // Trailing garbage after valid entries rolls back destination.
+  var BadEndArchive: array of uint8 := ValidArchive;
+  var GarbageBlock: array of uint8 := array.CreateFilled(512, cast 0 as uint8);
+  GarbageBlock[0] := 99;
+  BadEndArchive := BadEndArchive + GarbageBlock;
+  const BadEndDest: string := RootPath + '/out-badend';
+  Assert.IsTrue(
+    Tar.ExtractBytesToDirectory(BadEndArchive, BadEndDest, Tar.ExtractOptions()) is
+    Error(Tar.TarError.TrailingData)
+  );
+  Assert.IsFalse(Fs.Exists(BadEndDest).Unwrap());
+end procedure;
+
+end unit;
+

@@ -1,0 +1,587 @@
+// [Documentation](../../../../../docs/pascal/std/compress/zstd.md)
+
+unit Std.Compress.Zstd.Huffman;
+
+uses Std.Compress.Zstd.Fse as Fse;
+
+const MaxHuffmanBits: int64 := 11;
+const MaxWeightSymbols: int64 := 12;
+const MaxWeightAccuracyLog: int64 := 6;
+
+// Error reported while reading or building Zstd Huffman tables and streams.
+public type HuffError = enum
+  Corrupt;
+  TableLimit;
+end enum;
+
+// Prefix-free canonical Huffman decoding table for literal bytes.
+public type DTable = record
+  public MaxBits: int64 := 0;
+  public Symbol: array of uint8 := [];
+  public NumBits: array of uint8 := [];
+end record;
+
+// Canonical Huffman encoding table for literal bytes.
+public type CTable = record
+  public MaxBits: int64 := 0;
+  public Weights: array of uint8 := [];
+  public Code: array of uint32 := [];
+  public NumBits: array of uint8 := [];
+  public MaxSym: int64 := 0;
+end record;
+
+// Result of parsing a Huffman tree description header.
+public type ParsedTable = record
+  public Table: DTable := DTable();
+  public BytesConsumed: int64 := 0;
+end record;
+
+function BuildDTableFromWeights(
+  Weights: array of uint8;
+  MaxTableBytes: uint64
+): result of (DTable, HuffError);
+begin
+  const N: int64 := Weights.Length();
+  if (N = 0) or (N > 255) then
+    return Error(HuffError.Corrupt);
+  end if;
+
+  var WeightSum: uint64 := 0;
+  for I: int64 := 0 to N - 1 do
+    const W: int64 := cast Weights[I] as int64;
+    if W > MaxHuffmanBits then
+      return Error(HuffError.Corrupt);
+    end if;
+
+    if W > 0 then
+      WeightSum := WeightSum + (cast 1 as uint64 shl cast (W - 1) as uint64);
+    end if;
+  end for;
+
+  if WeightSum = 0 then
+    return Error(HuffError.Corrupt);
+  end if;
+
+  const MaxBits: int64 := Fse.HighBit(WeightSum) + 1;
+  if MaxBits > MaxHuffmanBits then
+    return Error(HuffError.Corrupt);
+  end if;
+
+  const TotalSlots: uint64 := cast 1 as uint64 shl cast MaxBits as uint64;
+  const Left: uint64 := TotalSlots - WeightSum;
+  if (Left = 0) or ((Left and (Left - 1)) <> 0) then
+    return Error(HuffError.Corrupt);
+  end if;
+
+  const LastWeight: int64 := Fse.HighBit(Left) + 1;
+  const TableSize: int64 := cast TotalSlots as int64;
+  const EstBytes: uint64 := cast TableSize as uint64 * 4;
+  if EstBytes > MaxTableBytes then
+    return Error(HuffError.TableLimit);
+  end if;
+
+  var AllWeights: array of uint8 := array.CreateFilled(N + 1, cast 0 as uint8);
+  for I: int64 := 0 to N - 1 do
+    AllWeights[I] := Weights[I];
+  end for;
+
+  AllWeights[N] := cast LastWeight as uint8;
+
+  var RankCount: array of int64 := array.CreateFilled(MaxBits + 1, cast 0 as int64);
+  for S: int64 := 0 to N do
+    const W: int64 := cast AllWeights[S] as int64;
+    if W > 0 then
+      RankCount[W] := RankCount[W] + 1;
+    end if;
+  end for;
+
+  var RankStart: array of int64 := array.CreateFilled(MaxBits + 1, cast 0 as int64);
+  var Cur: int64 := 0;
+  for W: int64 := 1 to MaxBits do
+    RankStart[W] := Cur;
+    Cur := Cur + (RankCount[W] shl cast (W - 1) as int64);
+  end for;
+
+  if Cur <> TableSize then
+    return Error(HuffError.Corrupt);
+  end if;
+
+  var Symbols: array of uint8 := array.CreateFilled(TableSize, cast 0 as uint8);
+  var NumBits: array of uint8 := array.CreateFilled(TableSize, cast 0 as uint8);
+  for S: int64 := 0 to N do
+    const W: int64 := cast AllWeights[S] as int64;
+    if W > 0 then
+      const Nb: int64 := MaxBits + 1 - W;
+      const Span: int64 := 1 shl cast (W - 1) as int64;
+      const StartIdx: int64 := RankStart[W];
+      for J: int64 := 0 to Span - 1 do
+        Symbols[StartIdx + J] := cast S as uint8;
+        NumBits[StartIdx + J] := cast Nb as uint8;
+      end for;
+
+      RankStart[W] := StartIdx + Span;
+    end if;
+  end for;
+
+  return Ok(DTable(MaxBits := MaxBits, Symbol := Symbols, NumBits := NumBits));
+end function;
+
+// Parse an RFC 8878 section 4.2.1 Huffman tree description at Data[Start..EndPos - 1].
+public function ReadTable(
+  Data: array of uint8;
+  Start: int64;
+  EndPos: int64;
+  MaxTableBytes: uint64
+): result of (ParsedTable, HuffError);
+requires (Start >= 0) and (EndPos <= Data.Length());
+begin
+  if EndPos <= Start then
+    return Error(HuffError.Corrupt);
+  end if;
+
+  const HeaderByte: int64 := cast Data[Start] as int64;
+  var Weights: array of uint8 := [];
+  var Consumed: int64 := 0;
+
+  if HeaderByte >= 128 then
+    const NumWeights: int64 := HeaderByte - 127;
+    const NumBytes: int64 := (NumWeights + 1) div 2;
+    if Start + 1 + NumBytes > EndPos then
+      return Error(HuffError.Corrupt);
+    end if;
+
+    Weights := array.CreateFilled(NumWeights, cast 0 as uint8);
+    for I: int64 := 0 to NumWeights - 1 do
+      const B: uint8 := Data[Start + 1 + (I div 2)];
+      if (I mod 2) = 0 then
+        Weights[I] := B shr 4;
+      else
+        Weights[I] := B and $0F;
+      end if;
+    end for;
+
+    Consumed := 1 + NumBytes;
+  else
+    const CompSize: int64 := HeaderByte;
+    if (CompSize = 0) or (Start + 1 + CompSize > EndPos) then
+      return Error(HuffError.Corrupt);
+    end if;
+
+    const FseStart: int64 := Start + 1;
+    const FseEnd: int64 := FseStart + CompSize;
+    var Header: Fse.NCountHeader := Fse.NCountHeader();
+    case Fse.ReadNCount(Data, FseStart, FseEnd, MaxWeightSymbols, MaxWeightAccuracyLog) of
+      when Ok(const Parsed: Fse.NCountHeader):
+        Header := Parsed;
+      when Error(_):
+        return Error(HuffError.Corrupt);
+    end case;
+
+    const BitsStart: int64 := FseStart + Header.BytesConsumed;
+    if BitsStart >= FseEnd then
+      return Error(HuffError.Corrupt);
+    end if;
+
+    var WeightTable: Fse.DTable := Fse.DTable();
+    case Fse.BuildDTable(Header.Norm, Header.AccuracyLog, MaxTableBytes) of
+      when Ok(const Built: Fse.DTable):
+        WeightTable := Built;
+      when Error(Fse.FseError.TableLimit):
+        return Error(HuffError.TableLimit);
+      when Error(Fse.FseError.Corrupt):
+        return Error(HuffError.Corrupt);
+    end case;
+
+    case Fse.DecompressTwoState(WeightTable, Data, BitsStart, FseEnd, 255) of
+      when Ok(const Decoded: array of uint8):
+        Weights := Decoded;
+      when Error(_):
+        return Error(HuffError.Corrupt);
+    end case;
+
+    Consumed := 1 + CompSize;
+  end if;
+
+  const Table: DTable := try BuildDTableFromWeights(Weights, MaxTableBytes);
+  return Ok(ParsedTable(Table := Table, BytesConsumed := Consumed));
+end function;
+
+// Decode a single backward Huffman stream into exactly ExpectedLen bytes.
+public function DecodeOneStream(
+  Table: DTable;
+  Data: array of uint8;
+  Start: int64;
+  EndPos: int64;
+  ExpectedLen: int64
+): result of (array of uint8, HuffError);
+requires (Start >= 0) and (EndPos <= Data.Length()) and (ExpectedLen >= 0);
+begin
+  if Table.MaxBits <= 0 then
+    return Error(HuffError.Corrupt);
+  end if;
+
+  var Reader: Fse.BitReader := Fse.BitReader();
+  case Fse.OpenBitReader(Data, Start, EndPos) of
+    when Ok(const Opened: Fse.BitReader):
+      Reader := Opened;
+    when Error(_):
+      return Error(HuffError.Corrupt);
+  end case;
+
+  var Out: array of uint8 := array.CreateFilled(ExpectedLen, cast 0 as uint8);
+  var OutPos: int64 := 0;
+  const MaxBits: int64 := Table.MaxBits;
+
+  while OutPos < ExpectedLen do
+    if Fse.RemainingBits(Reader) <= 0 then
+      return Error(HuffError.Corrupt);
+    end if;
+
+    const Peeked: int64 := cast Fse.PeekBitsPadded(Reader, MaxBits) as int64;
+    const Sym: uint8 := Table.Symbol[Peeked];
+    const Nb: int64 := cast Table.NumBits[Peeked] as int64;
+    if (Nb <= 0) or (Fse.RemainingBits(Reader) < Nb) then
+      return Error(HuffError.Corrupt);
+    end if;
+
+    discard Fse.ReadBits(var Reader, Nb);
+    Out[OutPos] := Sym;
+    OutPos := OutPos + 1;
+  end while;
+
+  if Fse.RemainingBits(Reader) <> 0 then
+    return Error(HuffError.Corrupt);
+  end if;
+
+  return Ok(Out);
+end function;
+
+// Decode a four-stream Huffman payload prefixed by its 6-byte jump table.
+public function DecodeFourStreams(
+  Table: DTable;
+  Data: array of uint8;
+  Start: int64;
+  EndPos: int64;
+  ExpectedLen: int64
+): result of (array of uint8, HuffError);
+requires (Start >= 0) and (EndPos <= Data.Length()) and (ExpectedLen >= 0);
+begin
+  if (ExpectedLen < 6) or (EndPos - Start < 10) then
+    return Error(HuffError.Corrupt);
+  end if;
+
+  const S1: int64 := (cast Data[Start] as int64) or ((cast Data[Start + 1] as int64) shl 8);
+  const S2: int64 := (cast Data[Start + 2] as int64) or ((cast Data[Start + 3] as int64) shl 8);
+  const S3: int64 := (cast Data[Start + 4] as int64) or ((cast Data[Start + 5] as int64) shl 8);
+  const BodyLen: int64 := EndPos - Start - 6;
+  if (S1 <= 0) or (S2 <= 0) or (S3 <= 0) or (S1 + S2 + S3 >= BodyLen) then
+    return Error(HuffError.Corrupt);
+  end if;
+
+  const O1: int64 := Start + 6;
+  const O2: int64 := O1 + S1;
+  const O3: int64 := O2 + S2;
+  const O4: int64 := O3 + S3;
+
+  const R1: int64 := (ExpectedLen + 3) div 4;
+  const R2: int64 := R1;
+  const R3: int64 := R1;
+  const R4: int64 := ExpectedLen - (R1 * 3);
+  if R4 < 0 then
+    return Error(HuffError.Corrupt);
+  end if;
+
+  const P1: array of uint8 := try DecodeOneStream(Table, Data, O1, O2, R1);
+  const P2: array of uint8 := try DecodeOneStream(Table, Data, O2, O3, R2);
+  const P3: array of uint8 := try DecodeOneStream(Table, Data, O3, O4, R3);
+  const P4: array of uint8 := try DecodeOneStream(Table, Data, O4, EndPos, R4);
+
+  var Out: array of uint8 := array.CreateFilled(ExpectedLen, cast 0 as uint8);
+  var Dst: int64 := 0;
+  for I: int64 := 0 to P1.Length() - 1 do
+    Out[Dst + I] := P1[I];
+  end for;
+
+  Dst := Dst + P1.Length();
+  for I: int64 := 0 to P2.Length() - 1 do
+    Out[Dst + I] := P2[I];
+  end for;
+
+  Dst := Dst + P2.Length();
+  for I: int64 := 0 to P3.Length() - 1 do
+    Out[Dst + I] := P3[I];
+  end for;
+
+  Dst := Dst + P3.Length();
+  for I: int64 := 0 to P4.Length() - 1 do
+    Out[Dst + I] := P4[I];
+  end for;
+
+  return Ok(Out);
+end function;
+
+// Build a canonical Zstd Huffman encoding table from byte frequencies.
+// Returns None when fewer than two distinct symbols appear or direct weights cannot represent them.
+public function BuildCTable(Data: array of uint8): option of CTable;
+begin
+  if Data.Length() < 32 then
+    return None;
+  end if;
+
+  var Freq: array of int64 := array.CreateFilled(256, cast 0 as int64);
+  for I: int64 := 0 to Data.Length() - 1 do
+    const B: int64 := cast Data[I] as int64;
+    Freq[B] := Freq[B] + 1;
+  end for;
+
+  var Distinct: int64 := 0;
+  var MaxSym: int64 := 0;
+  for S: int64 := 0 to 255 do
+    if Freq[S] > 0 then
+      Distinct := Distinct + 1;
+      MaxSym := S;
+    end if;
+  end for;
+
+  // Direct 4-bit weight header encodes at most 128 explicit weights (symbols 0..128).
+  if (Distinct < 2) or (MaxSym > 128) then
+    return None;
+  end if;
+
+  // Build Huffman tree using simple O(n^2) node array (n <= 129).
+  var NodeFreq: array of int64 := array.CreateFilled(512, cast 0 as int64);
+  var NodeParent: array of int64 := array.CreateFilled(512, cast -1 as int64);
+  var NodeActive: array of boolean := array.CreateFilled(512, false);
+  var NodeCount: int64 := 0;
+  var SymNode: array of int64 := array.CreateFilled(256, cast -1 as int64);
+
+  for S: int64 := 0 to MaxSym do
+    if Freq[S] > 0 then
+      NodeFreq[NodeCount] := Freq[S];
+      NodeActive[NodeCount] := true;
+      SymNode[S] := NodeCount;
+      NodeCount := NodeCount + 1;
+    end if;
+  end for;
+
+  var ActiveCount: int64 := Distinct;
+  while ActiveCount > 1 do
+    var Best1: int64 := -1;
+    var Best2: int64 := -1;
+    for I: int64 := 0 to NodeCount - 1 do
+      if NodeActive[I] then
+        if (Best1 = -1) or (NodeFreq[I] < NodeFreq[Best1]) then
+          Best2 := Best1;
+          Best1 := I;
+        elsif (Best2 = -1) or (NodeFreq[I] < NodeFreq[Best2]) then
+          Best2 := I;
+        end if;
+      end if;
+    end for;
+
+    NodeActive[Best1] := false;
+    NodeActive[Best2] := false;
+    NodeParent[Best1] := NodeCount;
+    NodeParent[Best2] := NodeCount;
+    NodeFreq[NodeCount] := NodeFreq[Best1] + NodeFreq[Best2];
+    NodeActive[NodeCount] := true;
+    NodeCount := NodeCount + 1;
+    ActiveCount := ActiveCount - 1;
+  end while;
+
+  var Lengths: array of int64 := array.CreateFilled(MaxSym + 1, cast 0 as int64);
+  var MaxBits: int64 := 0;
+  for S: int64 := 0 to MaxSym do
+    if SymNode[S] >= 0 then
+      var Depth: int64 := 0;
+      var Cur: int64 := SymNode[S];
+      while NodeParent[Cur] >= 0 do
+        Depth := Depth + 1;
+        Cur := NodeParent[Cur];
+      end while;
+
+      if Depth > MaxHuffmanBits then
+        Depth := MaxHuffmanBits;
+      end if;
+
+      Lengths[S] := Depth;
+      if Depth > MaxBits then
+        MaxBits := Depth;
+      end if;
+    end if;
+  end for;
+
+  // Enforce exact Kraft sum == 2^MaxBits after depth clamping.
+  const Target: int64 := 1 shl cast MaxBits as int64;
+  var Kraft: int64 := 0;
+  for S: int64 := 0 to MaxSym do
+    if Lengths[S] > 0 then
+      Kraft := Kraft + (1 shl cast (MaxBits - Lengths[S]) as int64);
+    end if;
+  end for;
+
+  while Kraft > Target do
+    var Pick: int64 := -1;
+    for S: int64 := 0 to MaxSym do
+      if (Lengths[S] > 0) and (Lengths[S] < MaxBits) then
+        if (Pick = -1) or (Freq[S] < Freq[Pick]) then
+          Pick := S;
+        end if;
+      end if;
+    end for;
+
+    if Pick < 0 then
+      return None;
+    end if;
+
+    const Delta: int64 := 1 shl cast (MaxBits - Lengths[Pick] - 1) as int64;
+    Lengths[Pick] := Lengths[Pick] + 1;
+    Kraft := Kraft - Delta;
+  end while;
+
+  while Kraft < Target do
+    var Pick: int64 := -1;
+    for S: int64 := 0 to MaxSym do
+      if Lengths[S] > 1 then
+        const Gain: int64 := 1 shl cast (MaxBits - Lengths[S]) as int64;
+        if Kraft + Gain <= Target then
+          if (Pick = -1) or (Freq[S] > Freq[Pick]) then
+            Pick := S;
+          end if;
+        end if;
+      end if;
+    end for;
+
+    if Pick < 0 then
+      return None;
+    end if;
+
+    const Gain: int64 := 1 shl cast (MaxBits - Lengths[Pick]) as int64;
+    Lengths[Pick] := Lengths[Pick] - 1;
+    Kraft := Kraft + Gain;
+  end while;
+
+  var Weights: array of uint8 := array.CreateFilled(MaxSym + 1, cast 0 as uint8);
+  var RankCount: array of int64 := array.CreateFilled(MaxBits + 1, cast 0 as int64);
+  for S: int64 := 0 to MaxSym do
+    if Lengths[S] > 0 then
+      const W: int64 := MaxBits + 1 - Lengths[S];
+      Weights[S] := cast W as uint8;
+      RankCount[W] := RankCount[W] + 1;
+    end if;
+  end for;
+
+  // Assign canonical prefix codes matching BuildDTableFromWeights (longest length first).
+  var RankCode: array of int64 := array.CreateFilled(MaxBits + 1, cast 0 as int64);
+  var NextVal: int64 := 0;
+  for W: int64 := 1 to MaxBits do
+    RankCode[W] := NextVal;
+    NextVal := (NextVal + RankCount[W]) shr 1;
+  end for;
+
+  var Codes: array of uint32 := array.CreateFilled(MaxSym + 1, cast 0 as uint32);
+  var NumBits: array of uint8 := array.CreateFilled(MaxSym + 1, cast 0 as uint8);
+  for S: int64 := 0 to MaxSym do
+    const W: int64 := cast Weights[S] as int64;
+    if W > 0 then
+      Codes[S] := cast RankCode[W] as uint32;
+      NumBits[S] := cast (MaxBits + 1 - W) as uint8;
+      RankCode[W] := RankCode[W] + 1;
+    end if;
+  end for;
+
+  return Some(
+    CTable(
+      MaxBits := MaxBits,
+      Weights := Weights,
+      Code := Codes,
+      NumBits := NumBits,
+      MaxSym := MaxSym
+    )
+  );
+end function;
+
+// Encode a slice of bytes using Table as a single backward Huffman stream.
+// Write symbols in reverse order so the backward decoder reads Data[Start..EndPos-1] in order.
+function EncodeOneStream(
+  Table: CTable;
+  Data: array of uint8;
+  Start: int64;
+  EndPos: int64
+): array of uint8;
+begin
+  var Writer: Fse.BitWriter := Fse.NewBitWriter();
+  var I: int64 := EndPos - 1;
+  while I >= Start do
+    const S: int64 := cast Data[I] as int64;
+    Fse.WriteBits(var Writer, cast Table.Code[S] as uint64, cast Table.NumBits[S] as int64);
+    I := I - 1;
+  end while;
+
+  return Fse.CloseBitWriter(var Writer);
+end function;
+
+// Encode Data using Table with a direct 4-bit weight header.
+// Returns the complete tree description plus stream payload bytes, or None if not smaller.
+public function EncodeCompressedLiterals(
+  Data: array of uint8;
+  Table: CTable;
+  UseFourStreams: boolean
+): option of array of uint8;
+begin
+  const NumExplicit: int64 := Table.MaxSym;
+  if (NumExplicit < 1) or (NumExplicit > 128) then
+    return None;
+  end if;
+
+  const WeightBytesLen: int64 := (NumExplicit + 1) div 2;
+  var Header: array of uint8 := array.CreateFilled(1 + WeightBytesLen, cast 0 as uint8);
+  Header[0] := cast (127 + NumExplicit) as uint8;
+  for I: int64 := 0 to NumExplicit - 1 do
+    const W: uint8 := Table.Weights[I];
+    const ByteIdx: int64 := 1 + (I div 2);
+    if (I mod 2) = 0 then
+      Header[ByteIdx] := W shl 4;
+    else
+      Header[ByteIdx] := Header[ByteIdx] or (W and $0F);
+    end if;
+  end for;
+
+  var Payload: array of uint8 := [];
+  if UseFourStreams then
+    if Data.Length() < 6 then
+      return None;
+    end if;
+
+    const R1: int64 := (Data.Length() + 3) div 4;
+    const S1: array of uint8 := EncodeOneStream(Table, Data, 0, R1);
+    const S2: array of uint8 := EncodeOneStream(Table, Data, R1, R1 * 2);
+    const S3: array of uint8 := EncodeOneStream(Table, Data, R1 * 2, R1 * 3);
+    const S4: array of uint8 := EncodeOneStream(Table, Data, R1 * 3, Data.Length());
+    if (S1.Length() > 65535) or (S2.Length() > 65535) or (S3.Length() > 65535) then
+      return None;
+    end if;
+
+    const Jump: array of uint8 := [
+      cast (S1.Length() and $FF) as uint8,
+      cast ((S1.Length() shr 8) and $FF) as uint8,
+      cast (S2.Length() and $FF) as uint8,
+      cast ((S2.Length() shr 8) and $FF) as uint8,
+      cast (S3.Length() and $FF) as uint8,
+      cast ((S3.Length() shr 8) and $FF) as uint8
+    ];
+    Payload := Jump + S1 + S2 + S3 + S4;
+  else
+    Payload := EncodeOneStream(Table, Data, 0, Data.Length());
+  end if;
+
+  const Combined: array of uint8 := Header + Payload;
+  if Combined.Length() >= Data.Length() then
+    return None;
+  end if;
+
+  return Some(Combined);
+end function;
+
+end unit;
+

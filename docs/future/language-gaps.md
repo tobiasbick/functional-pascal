@@ -47,6 +47,8 @@ Open work:
 Reading a nested buffer field by value before passing the same field by `var` drops uniqueness and triggers copy-on-write cloning on every append.
 In [writer.fpas](../../src/fpas/std/encoding/toml/writer.fpas), reading `ByteBuf.Length(State.Output)` before `ByteBuf.AppendBytes(var State.Output, Raw)` turned `formats-toml-write` into an O(n²) loop (`2,232.41 MiB` managed, `2,127.98 MiB` native, `53,828` native allocations for 200 services).
 Moving `Output` out of `WriterState` and tracking `OutputBytes` separately dropped full allocations to `89.34 MiB` managed, `0.86 MiB` native, and `31` native allocations.
+The same pattern hit [decode.fpas](../../src/fpas/std/compress/zstd/decode.fpas) (`PushHistoryByte` allocated `144.9 MiB` across `27,924` clones on the quick Zstd fixture).
+Hoisting `HistData` out of `State` during block decoding reduced `archives-zstd-decode` from `150.32 MiB` to `3.16 MiB` managed (`47.6×` less).
 
 Open work:
 

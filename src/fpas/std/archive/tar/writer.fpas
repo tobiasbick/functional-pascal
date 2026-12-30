@@ -1,0 +1,171 @@
+// [Documentation](../../../../../docs/pascal/std/archive/tar.md)
+
+unit Std.Archive.Tar.Writer;
+
+uses Std.Archive.Tar.Format as Format;
+uses Std.Bytes as ByteBuf;
+uses Std.Text.Format as TextFormat;
+
+// Sequential USTAR + PAX TAR archive builder.
+public type Writer = record
+  Output: ByteBuf.Buffer := ByteBuf.Empty();
+  Closed: boolean := false;
+end record;
+
+// Create a fresh TAR writer ready to accept directory and file entries.
+public function StartWriter(): Writer;
+begin
+  return Writer(Output := ByteBuf.Empty(), Closed := false);
+end function;
+
+// Append Count zero bytes to W.Output.
+procedure AppendZeros(var W: Writer; Count: uint64);
+begin
+  if Count = 0 then
+    return;
+  end if;
+
+  const Zeros: array of uint8 := array.CreateFilled(cast Count as int64, cast 0 as uint8);
+  ByteBuf.AppendBytes(var W.Output, Zeros);
+end procedure;
+
+// Validate common entry name and mode constraints before writing headers.
+function ValidateEntry(Name: string; Mode: uint32): result of (array of uint8, Format.TarError);
+begin
+  const NameBytes: array of uint8 := Name.ToUtf8Bytes();
+  if (NameBytes.Length() = 0) or Format.HasNulByte(NameBytes) then
+    return Error(Format.TarError.InvalidHeader);
+  end if;
+
+  if Mode > Format.MaxOctalMode then
+    return Error(Format.TarError.InvalidOption);
+  end if;
+
+  return Ok(NameBytes);
+end function;
+
+// Emit an optional PAX 'x' extended header followed by the entry's 512-byte USTAR header.
+procedure WriteEntryHeaders(
+  var W: Writer;
+  Name: string;
+  NameBytes: array of uint8;
+  TypeFlag: uint8;
+  Size: uint64;
+  Mode: uint32
+);
+begin
+  var Prefix: array of uint8 := [];
+  var ShortName: array of uint8 := [];
+  var NeedsPaxPath: boolean := false;
+  case Format.SplitUstarName(NameBytes) of
+    when Some(const Split: Format.UstarSplit):
+      Prefix := Split.Prefix;
+      ShortName := Split.ShortName;
+    when None:
+      NeedsPaxPath := true;
+      const Fallback: array of uint8 := Format.TruncateUtf8Bytes(NameBytes, 100);
+      ShortName := if Fallback.Length() > 0 then
+        Fallback
+      else
+        'PaxEntry'.ToUtf8Bytes()
+      end if;
+  end case;
+
+  const NeedsPaxSize: boolean := Size > Format.MaxOctalSize;
+  if NeedsPaxPath or NeedsPaxSize then
+    var PaxBuf: ByteBuf.Buffer := ByteBuf.Empty();
+    if NeedsPaxPath then
+      ByteBuf.AppendBytes(var PaxBuf, Format.BuildPaxRecord('path', Name));
+    end if;
+
+    if NeedsPaxSize then
+      ByteBuf.AppendBytes(
+        var PaxBuf,
+        Format.BuildPaxRecord('size', TextFormat.UInt64(Size, TextFormat.Radix.Decimal))
+      );
+    end if;
+
+    const PaxData: array of uint8 := ByteBuf.Finish(PaxBuf);
+    const PaxLen: uint64 := cast PaxData.Length() as uint64;
+    const PaxHeader: array of uint8 := Format.BuildHeaderBlock(
+      'PaxHeaders/entry'.ToUtf8Bytes(),
+      [],
+      Format.TypeFlagPax,
+      PaxLen,
+      420
+    );
+    ByteBuf.AppendBytes(var W.Output, PaxHeader);
+    ByteBuf.AppendBytes(var W.Output, PaxData);
+    AppendZeros(var W, Format.PaddingSize(PaxLen));
+  end if;
+
+  const HeaderSize: uint64 := if NeedsPaxSize then
+    0
+  else
+    Size
+  end if;
+  const Header: array of uint8 := Format.BuildHeaderBlock(
+    ShortName,
+    Prefix,
+    TypeFlag,
+    HeaderSize,
+    Mode
+  );
+  ByteBuf.AppendBytes(var W.Output, Header);
+end procedure;
+
+// Add a directory entry with Unix permission bits Mode to W.
+// Rejects empty names, names with NUL bytes, modes above 0o7777777, and writes after Finish.
+public function AddDirectory(
+  var W: Writer;
+  Name: string;
+  Mode: uint32
+): result of (boolean, Format.TarError);
+begin
+  if W.Closed then
+    return Error(Format.TarError.InvalidState);
+  end if;
+
+  const NameBytes: array of uint8 := try ValidateEntry(Name, Mode);
+  WriteEntryHeaders(var W, Name, NameBytes, Format.TypeFlagDirectory, 0, Mode);
+  return Ok(true);
+end function;
+
+// Add a regular file entry with payload Data and Unix permission bits Mode to W.
+// Emits a preceding PAX 'x' header automatically for non-ASCII or long unsplit paths.
+public function AddFile(
+  var W: Writer;
+  Name: string;
+  Data: array of uint8;
+  Mode: uint32
+): result of (boolean, Format.TarError);
+begin
+  if W.Closed then
+    return Error(Format.TarError.InvalidState);
+  end if;
+
+  const NameBytes: array of uint8 := try ValidateEntry(Name, Mode);
+  const DataLen: uint64 := cast Data.Length() as uint64;
+  WriteEntryHeaders(var W, Name, NameBytes, Format.TypeFlagRegular, DataLen, Mode);
+  if DataLen > 0 then
+    ByteBuf.AppendBytes(var W.Output, Data);
+    AppendZeros(var W, Format.PaddingSize(DataLen));
+  end if;
+
+  return Ok(true);
+end function;
+
+// Finalize W by appending two 512-byte zero end-of-archive blocks and returning the archive bytes.
+public function Finish(var W: Writer): result of (array of uint8, Format.TarError);
+begin
+  if W.Closed then
+    return Error(Format.TarError.InvalidState);
+  end if;
+
+  W.Closed := true;
+  AppendZeros(var W, cast (Format.BlockSize * 2) as uint64);
+  return Ok(ByteBuf.Finish(W.Output));
+end function;
+
+end unit;
+

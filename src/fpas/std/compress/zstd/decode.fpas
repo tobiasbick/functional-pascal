@@ -1,0 +1,1437 @@
+// [Documentation](../../../../../docs/pascal/std/compress/zstd.md)
+
+unit Std.Compress.Zstd.Decode;
+
+uses Std.Bytes as ByteBuf;
+uses Std.Compress.Zstd.Fse as Fse;
+uses Std.Compress.Zstd.Huffman as Huffman;
+uses Std.Compress.Zstd.Xxh64 as Xxh64;
+
+const ZstdMagic: uint32 := $FD2FB528;
+const SkipMagicMask: uint32 := $FFFFFFF0;
+const SkipMagicBase: uint32 := $184D2A50;
+const MaxBlockBytes: int64 := 131072;
+const UnlimitedOut: uint64 := $FFFFFFFFFFFFFFFF;
+
+// Failure reported while encoding or decoding a Zstandard stream.
+public type ZstdError = error
+  // A decoder or encoder option value is outside its valid range.
+  InvalidOption = 'The Zstandard option value is invalid';
+  // A frame did not begin with a valid Zstandard or skippable magic number.
+  InvalidMagic = 'The Zstandard frame magic number is invalid';
+  // The frame header descriptor or header fields are malformed.
+  InvalidHeader = 'The Zstandard frame header is invalid';
+  // A reserved bit in a frame header or sequence header was non-zero.
+  ReservedBit = 'A reserved bit in the Zstandard stream is non-zero';
+  // The frame requires a dictionary that is not available.
+  DictionaryUnsupported(Id: uint32) = 'The Zstandard frame requires an unsupported dictionary';
+  // A block header, block type, or regenerated block size is invalid.
+  InvalidBlock = 'The Zstandard block is invalid';
+  // The literals section header, Huffman tree, or literal stream is invalid.
+  InvalidLiterals = 'The Zstandard literals section is invalid';
+  // The sequences section header, FSE table, or bitstream is invalid.
+  InvalidSequences = 'The Zstandard sequences section is invalid';
+  // A match offset exceeded the available frame history or window, or became zero.
+  InvalidDistance = 'The Zstandard match offset is invalid';
+  // The computed XXH64 content checksum did not match the frame trailer.
+  InvalidChecksum = 'The Zstandard content checksum does not match';
+  // The decoded frame size did not match the advertised Frame_Content_Size.
+  ContentSizeMismatch = 'The decoded Zstandard frame size does not match the header';
+  // The input ended before the current frame was complete.
+  Truncated = 'The Zstandard stream ended unexpectedly';
+  // Additional bytes appeared after a frame when concatenation is disabled.
+  TrailingBytes = 'Unexpected trailing bytes followed the Zstandard frame';
+  // The frame window size exceeded DecoderOptions.MaxWindowBytes.
+  WindowLimit = 'The Zstandard frame window exceeded the configured limit';
+  // The stream exceeded DecoderOptions.MaxFrames.
+  FrameLimit = 'The Zstandard frame count exceeded the configured limit';
+  // The produced output exceeded the configured MaxOutputBytes limit.
+  OutputLimit = 'The Zstandard output exceeded the configured limit';
+  // A temporary FSE, Huffman, or literal buffer exceeded DecoderOptions.MaxTableBytes.
+  TableLimit = 'The Zstandard table exceeded the configured limit';
+  // A skippable frame payload exceeded DecoderOptions.MaxSkippableBytes.
+  SkippableLimit = 'The Zstandard skippable frame exceeded the configured limit';
+  // The encoder or decoder was already finished or previously failed.
+  InvalidState = 'The Zstandard stream is closed or failed';
+end error;
+
+// Encoder block compression strategy.
+public type CompressionMode = enum
+  Default;
+  Raw;
+end enum;
+
+// Limits and compatibility settings for Zstandard decoding.
+public type DecoderOptions = record
+  // Maximum frame window size in bytes (default 8 MiB).
+  public MaxWindowBytes: uint64 := 8388608;
+  // Maximum number of Zstandard frames decoded in one stream.
+  public MaxFrames: uint64 := 1024;
+  // Maximum cumulative output bytes across all frames. None disables the limit.
+  public MaxOutputBytes: option of uint64 := Some(16777216);
+  // Maximum bytes allocated for temporary FSE, Huffman, or literal buffers.
+  public MaxTableBytes: uint64 := 262144;
+  // Maximum payload bytes allowed in one skippable frame.
+  public MaxSkippableBytes: uint64 := 1048576;
+  // Allow concatenated frames after the first completed frame.
+  public AllowConcatenated: boolean := true;
+  // Allow RFC 8878 skippable frames ($184D2A50..$184D2A5F).
+  public AllowSkippable: boolean := true;
+end record;
+
+// Options controlling Zstandard encoding.
+public type EncoderOptions = record
+  // Block compression strategy.
+  public Mode: CompressionMode := CompressionMode.Default;
+  // Emit a 32-bit XXH64 content checksum trailer at frame end.
+  public IncludeChecksum: boolean := true;
+  // Emit Frame_Content_Size in the header for one-shot Compress and CompressWith calls.
+  public IncludeContentSize: boolean := true;
+  // Maximum uncompressed bytes per block (1..131072).
+  public MaxBlockBytes: int64 := 131072;
+  // Maximum encoded output bytes allowed. None disables the limit.
+  public MaxOutputBytes: option of uint64 := None;
+end record;
+
+// Progress status returned by incremental decoding steps.
+public type StepStatus = enum
+  NeedInput;
+  NeedOutput;
+  Completed;
+end enum;
+
+// Result of one incremental decode step.
+public type StepResult = record
+  // Current stream progress state.
+  public Status: StepStatus := StepStatus.NeedInput;
+  // Number of bytes consumed from the provided input slice.
+  public Consumed: int64 := 0;
+  // Decoded plaintext bytes emitted by this step.
+  public Output: array of uint8 := [];
+end record;
+
+type Phase = enum
+  BetweenFrames;
+  Magic;
+  SkippableSize;
+  SkippableBody;
+  Fhd;
+  WindowDesc;
+  DictId;
+  Fcs;
+  BlockHeader;
+  RawBlock;
+  RleBlock;
+  CompressedBlock;
+  Checksum;
+  Finished;
+  Failed;
+end enum;
+
+// Incremental RFC 8878 Zstandard decoder state. Keep fields unchanged between calls.
+public type Decoder = record
+  Options: DecoderOptions := DecoderOptions();
+  Phase: Phase := Phase.BetweenFrames;
+  FramesDone: uint64 := 0;
+  SkippableDone: uint64 := 0;
+  TotalOut: uint64 := 0;
+  Scratch: array of uint8 := [];
+  BlockBuf: ByteBuf.Buffer := ByteBuf.Empty();
+  BlockSize: int64 := 0;
+  BlockRemaining: int64 := 0;
+  BlockLast: boolean := false;
+  BlockType: int64 := 0;
+  SkipRemaining: uint64 := 0;
+  FrameWindowSize: uint64 := 0;
+  EffectiveWindow: int64 := 0;
+  SingleSegment: boolean := false;
+  HasChecksum: boolean := false;
+  HasFcs: boolean := false;
+  ExpectedFcs: uint64 := 0;
+  FrameProduced: uint64 := 0;
+  DidBytes: int64 := 0;
+  FcsBytes: int64 := 0;
+  Hash: Xxh64.State := Xxh64.State();
+  Rep0: uint64 := 1;
+  Rep1: uint64 := 4;
+  Rep2: uint64 := 8;
+  HasHuff: boolean := false;
+  PrevHuff: Huffman.DTable := Huffman.DTable();
+  HasLl: boolean := false;
+  PrevLl: Fse.DTable := Fse.DTable();
+  HasOf: boolean := false;
+  PrevOf: Fse.DTable := Fse.DTable();
+  HasMl: boolean := false;
+  PrevMl: Fse.DTable := Fse.DTable();
+  HistData: array of uint8 := [];
+  HistHead: int64 := 0;
+  HistLen: int64 := 0;
+end record;
+
+const LlBaselineTable: array of int64 := [
+  0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+  16, 18, 20, 22, 24, 28, 32, 40, 48, 64, 128, 256,
+  512, 1024, 2048, 4096, 8192, 16384, 32768, 65536
+];
+
+const LlExtraBitsTable: array of int64 := [
+  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  1, 1, 1, 1, 2, 2, 3, 3, 4, 6, 7, 8,
+  9, 10, 11, 12, 13, 14, 15, 16
+];
+
+const MlBaselineTable: array of int64 := [
+  3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18,
+  19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34,
+  35, 37, 39, 41, 43, 47, 51, 59, 67, 83, 99, 131,
+  259, 515, 1027, 2051, 4099, 8195, 16387, 32771, 65539
+];
+
+const MlExtraBitsTable: array of int64 := [
+  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  1, 1, 1, 1, 2, 2, 3, 3, 4, 4, 5, 7,
+  8, 9, 10, 11, 12, 13, 14, 15, 16
+];
+
+// Return the baseline value for an RFC 8878 Literals_Length code (0..35).
+public pure function LlBaseline(Code: int64): int64;
+requires (Code >= 0) and (Code <= 35);
+begin
+  return LlBaselineTable[Code];
+end function;
+
+// Return the extra bit count for an RFC 8878 Literals_Length code (0..35).
+public pure function LlExtraBits(Code: int64): int64;
+requires (Code >= 0) and (Code <= 35);
+begin
+  return LlExtraBitsTable[Code];
+end function;
+
+// Return the baseline value for an RFC 8878 Match_Length code (0..52).
+public pure function MlBaseline(Code: int64): int64;
+requires (Code >= 0) and (Code <= 52);
+begin
+  return MlBaselineTable[Code];
+end function;
+
+// Return the extra bit count for an RFC 8878 Match_Length code (0..52).
+public pure function MlExtraBits(Code: int64): int64;
+requires (Code >= 0) and (Code <= 52);
+begin
+  return MlExtraBitsTable[Code];
+end function;
+
+pure function ReadU32Le(Data: array of uint8; Offset: int64): uint32;
+begin
+  return (cast Data[Offset] as uint32) or ((cast Data[Offset + 1] as uint32) shl 8)
+    or ((cast Data[Offset + 2] as uint32) shl 16) or ((cast Data[Offset + 3] as uint32) shl 24);
+end function;
+
+pure function ReadU64Le(Data: array of uint8; Offset: int64): uint64;
+begin
+  return (cast ReadU32Le(Data, Offset) as uint64)
+    or ((cast ReadU32Le(Data, Offset + 4) as uint64) shl 32);
+end function;
+
+// Create a fresh incremental Zstandard decoder configured with Options.
+public function StartDecoder(Options: DecoderOptions): Decoder;
+begin
+  return Decoder(Options := Options, Phase := Phase.BetweenFrames, Hash := Xxh64.Start(0));
+end function;
+
+// Return the total decoded plaintext bytes emitted by State so far.
+public pure function TotalOutput(State: Decoder): uint64;
+begin
+  return State.TotalOut;
+end function;
+
+// Return the number of complete Zstandard frames decoded by State so far.
+public pure function FramesCompleted(State: Decoder): uint64;
+begin
+  return State.FramesDone;
+end function;
+
+function Fail(var State: Decoder; Cause: ZstdError): result of (StepResult, ZstdError);
+begin
+  State.Phase := Phase.Failed;
+  return Error(Cause);
+end function;
+
+function MaxOutLimit(Options: DecoderOptions): uint64;
+begin
+  return case Options.MaxOutputBytes of
+    when Some(const Limit: uint64): Limit;
+    when None: UnlimitedOut;
+  end case;
+end function;
+
+function CheckOutputQuota(State: Decoder; Added: uint64): boolean;
+begin
+  const Limit: uint64 := MaxOutLimit(State.Options);
+  return (Added <= Limit) and (State.TotalOut <= Limit - Added);
+end function;
+
+// Grow Hist lazily up to CapLimit without pre-allocating unused bytes.
+procedure EnsureHistCapacity(
+  var Hist: array of uint8;
+  var HistCap: int64;
+  var HistHead: int64;
+  HistLen: int64;
+  CapLimit: int64;
+  Additional: int64
+);
+begin
+  if (CapLimit <= 0) or (Additional <= 0) or (HistCap >= CapLimit) then
+    return;
+  end if;
+
+  const Needed: int64 := HistLen + Additional;
+  if Needed <= HistCap then
+    return;
+  end if;
+
+  var NewCap: int64 := if HistCap < 64 then
+    64
+  else
+    HistCap
+  end if;
+  while NewCap < Needed do
+    if NewCap >= CapLimit div 2 then
+      NewCap := CapLimit;
+      break;
+    end if;
+
+    NewCap := NewCap * 2;
+  end while;
+
+  if NewCap > CapLimit then
+    NewCap := CapLimit;
+  end if;
+
+  var Grown: array of uint8 := array.CreateFilled(NewCap, cast 0 as uint8);
+  for I: int64 := 0 to HistLen - 1 do
+    Grown[I] := Hist[I];
+  end for;
+
+  Hist := Grown;
+  HistCap := NewCap;
+  HistHead := HistLen;
+end procedure;
+
+procedure PushHistorySlice(
+  var Hist: array of uint8;
+  var HistCap: int64;
+  var HistHead: int64;
+  var HistLen: int64;
+  CapLimit: int64;
+  Data: array of uint8
+);
+begin
+  const Len: int64 := Data.Length();
+  if (CapLimit <= 0) or (Len = 0) then
+    return;
+  end if;
+
+  EnsureHistCapacity(var Hist, var HistCap, var HistHead, HistLen, CapLimit, Len);
+  if Len >= HistCap then
+    const StartIdx: int64 := Len - HistCap;
+    HistHead := 0;
+    HistLen := HistCap;
+    for I: int64 := 0 to HistCap - 1 do
+      Hist[I] := Data[StartIdx + I];
+    end for;
+
+    return;
+  end if;
+
+  for I: int64 := 0 to Len - 1 do
+    Hist[HistHead] := Data[I];
+    HistHead := HistHead + 1;
+    if HistHead >= HistCap then
+      HistHead := 0;
+    end if;
+
+    if HistLen < HistCap then
+      HistLen := HistLen + 1;
+    end if;
+  end for;
+end procedure;
+
+procedure PushStateHistorySlice(var State: Decoder; Data: array of uint8);
+begin
+  const CapLimit: int64 := State.EffectiveWindow;
+  if (CapLimit <= 0) or (Data.Length() = 0) then
+    return;
+  end if;
+
+  var Hist: array of uint8 := State.HistData;
+  State.HistData := [];
+  var HistCap: int64 := Hist.Length();
+  var HistHead: int64 := State.HistHead;
+  var HistLen: int64 := State.HistLen;
+  PushHistorySlice(var Hist, var HistCap, var HistHead, var HistLen, CapLimit, Data);
+  State.HistData := Hist;
+  State.HistHead := HistHead;
+  State.HistLen := HistLen;
+end procedure;
+
+procedure ResetFrameState(var State: Decoder);
+begin
+  State.FrameWindowSize := 0;
+  State.EffectiveWindow := 0;
+  State.SingleSegment := false;
+  State.HasChecksum := false;
+  State.HasFcs := false;
+  State.ExpectedFcs := 0;
+  State.FrameProduced := 0;
+  State.DidBytes := 0;
+  State.FcsBytes := 0;
+  State.Hash := Xxh64.Start(0);
+  State.Rep0 := 1;
+  State.Rep1 := 4;
+  State.Rep2 := 8;
+  State.HasHuff := false;
+  State.PrevHuff := Huffman.DTable();
+  State.HasLl := false;
+  State.PrevLl := Fse.DTable();
+  State.HasOf := false;
+  State.PrevOf := Fse.DTable();
+  State.HasMl := false;
+  State.PrevMl := Fse.DTable();
+  State.HistData := [];
+  State.HistHead := 0;
+  State.HistLen := 0;
+  State.BlockLast := false;
+  State.BlockSize := 0;
+  State.BlockRemaining := 0;
+  State.BlockType := 0;
+  State.BlockBuf := ByteBuf.Empty();
+end procedure;
+
+function EnterAfterHeader(var State: Decoder): result of (boolean, ZstdError);
+begin
+  if State.FrameWindowSize > State.Options.MaxWindowBytes then
+    return Error(ZstdError.WindowLimit);
+  end if;
+
+  const MaxWin: uint64 := State.FrameWindowSize;
+  State.EffectiveWindow := if MaxWin > 134217728 then
+    134217728
+  else
+    cast MaxWin as int64
+  end if;
+  State.Scratch := [];
+  State.Phase := Phase.BlockHeader;
+  return Ok(true);
+end function;
+
+procedure AdvanceAfterWindow(var State: Decoder);
+begin
+  State.Scratch := [];
+  if State.DidBytes > 0 then
+    State.Phase := Phase.DictId;
+  elsif State.FcsBytes > 0 then
+    State.Phase := Phase.Fcs;
+  else
+    const MaxWin: uint64 := State.FrameWindowSize;
+    State.EffectiveWindow := if MaxWin > 134217728 then
+      134217728
+    else
+      cast MaxWin as int64
+    end if;
+    State.Phase := Phase.BlockHeader;
+  end if;
+end procedure;
+
+function FinishFrameOrChecksum(var State: Decoder): result of (boolean, ZstdError);
+begin
+  if State.HasFcs and (State.FrameProduced <> State.ExpectedFcs) then
+    return Error(ZstdError.ContentSizeMismatch);
+  end if;
+
+  State.FramesDone := State.FramesDone + 1;
+  State.Scratch := [];
+  State.Phase := Phase.BetweenFrames;
+  return Ok(true);
+end function;
+
+function CompleteBlock(var State: Decoder): result of (boolean, ZstdError);
+begin
+  if State.BlockLast then
+    if State.HasChecksum then
+      State.Scratch := [];
+      State.Phase := Phase.Checksum;
+    else
+      discard try FinishFrameOrChecksum(var State);
+    end if;
+  else
+    State.Scratch := [];
+    State.Phase := Phase.BlockHeader;
+  end if;
+
+  return Ok(true);
+end function;
+
+function DecodeLiterals(
+  var State: Decoder;
+  Block: array of uint8;
+  var Pos: int64
+): result of (array of uint8, ZstdError);
+begin
+  const BlockLen: int64 := Block.Length();
+  if Pos >= BlockLen then
+    return Error(ZstdError.InvalidLiterals);
+  end if;
+
+  const B0: int64 := cast Block[Pos] as int64;
+  const LitType: int64 := B0 and 3;
+  const SizeFmt: int64 := (B0 shr 2) and 3;
+
+  if (LitType = 0) or (LitType = 1) then
+    var RegenSize: int64 := 0;
+    var HdrLen: int64 := 0;
+    if (SizeFmt = 0) or (SizeFmt = 2) then
+      RegenSize := B0 shr 3;
+      HdrLen := 1;
+    elsif SizeFmt = 1 then
+      if Pos + 2 > BlockLen then
+        return Error(ZstdError.InvalidLiterals);
+      end if;
+
+      RegenSize := (B0 shr 4) + ((cast Block[Pos + 1] as int64) shl 4);
+      HdrLen := 2;
+    else
+      if Pos + 3 > BlockLen then
+        return Error(ZstdError.InvalidLiterals);
+      end if;
+
+      RegenSize := (B0 shr 4) + ((cast Block[Pos + 1] as int64) shl 4) +
+        ((cast Block[Pos + 2] as int64) shl 12);
+      HdrLen := 3;
+    end if;
+
+    if (RegenSize > MaxBlockBytes) or (cast RegenSize as uint64 > State.Options.MaxTableBytes) then
+      return Error(
+        if RegenSize > MaxBlockBytes then
+          ZstdError.InvalidLiterals
+        else
+          ZstdError.TableLimit
+        end if
+      );
+    end if;
+
+    Pos := Pos + HdrLen;
+    if LitType = 0 then
+      if Pos + RegenSize > BlockLen then
+        return Error(ZstdError.InvalidLiterals);
+      end if;
+
+      if RegenSize = 0 then
+        return Ok([]);
+      end if;
+
+      const Slice: array of uint8 := Block[Pos..Pos + RegenSize - 1];
+      Pos := Pos + RegenSize;
+      return Ok(Slice);
+    end if;
+
+    if Pos + 1 > BlockLen then
+      return Error(ZstdError.InvalidLiterals);
+    end if;
+
+    const Fill: uint8 := Block[Pos];
+    Pos := Pos + 1;
+    return Ok(array.CreateFilled(RegenSize, Fill));
+  end if;
+
+  // Compressed (2) or Treeless (3) literals.
+  var RegenSize: int64 := 0;
+  var CompSize: int64 := 0;
+  var HdrLen: int64 := 0;
+  var FourStreams: boolean := false;
+  if (SizeFmt = 0) or (SizeFmt = 1) then
+    if Pos + 3 > BlockLen then
+      return Error(ZstdError.InvalidLiterals);
+    end if;
+
+    const Val: int64 := B0 + ((cast Block[Pos + 1] as int64) shl 8) +
+      ((cast Block[Pos + 2] as int64) shl 16);
+    RegenSize := (Val shr 4) and $3FF;
+    CompSize := (Val shr 14) and $3FF;
+    HdrLen := 3;
+    FourStreams := SizeFmt = 1;
+  elsif SizeFmt = 2 then
+    if Pos + 4 > BlockLen then
+      return Error(ZstdError.InvalidLiterals);
+    end if;
+
+    const Val: uint64 := cast ReadU32Le(Block, Pos) as uint64;
+    RegenSize := cast ((Val shr 4) and $3FFF) as int64;
+    CompSize := cast ((Val shr 18) and $3FFF) as int64;
+    HdrLen := 4;
+    FourStreams := true;
+  else
+    if Pos + 5 > BlockLen then
+      return Error(ZstdError.InvalidLiterals);
+    end if;
+
+    const Val: uint64 := (cast ReadU32Le(Block, Pos) as uint64)
+      or ((cast Block[Pos + 4] as uint64) shl 32);
+    RegenSize := cast ((Val shr 4) and $3FFFF) as int64;
+    CompSize := cast ((Val shr 22) and $3FFFF) as int64;
+    HdrLen := 5;
+    FourStreams := true;
+  end if;
+
+  if RegenSize > MaxBlockBytes then
+    return Error(ZstdError.InvalidLiterals);
+  end if;
+
+  if cast RegenSize as uint64 > State.Options.MaxTableBytes then
+    return Error(ZstdError.TableLimit);
+  end if;
+
+  Pos := Pos + HdrLen;
+  if (CompSize <= 0) or (Pos + CompSize > BlockLen) then
+    return Error(ZstdError.InvalidLiterals);
+  end if;
+
+  const SecStart: int64 := Pos;
+  const SecEnd: int64 := Pos + CompSize;
+  var StreamStart: int64 := SecStart;
+  var Table: Huffman.DTable := Huffman.DTable();
+  if LitType = 2 then
+    case Huffman.ReadTable(Block, SecStart, SecEnd, State.Options.MaxTableBytes) of
+      when Ok(const Parsed: Huffman.ParsedTable):
+        Table := Parsed.Table;
+        State.PrevHuff := Parsed.Table;
+        State.HasHuff := true;
+        StreamStart := SecStart + Parsed.BytesConsumed;
+      when Error(Huffman.HuffError.TableLimit):
+        return Error(ZstdError.TableLimit);
+      when Error(Huffman.HuffError.Corrupt):
+        return Error(ZstdError.InvalidLiterals);
+    end case;
+  else
+    if not State.HasHuff then
+      return Error(ZstdError.InvalidLiterals);
+    end if;
+
+    Table := State.PrevHuff;
+  end if;
+
+  if StreamStart >= SecEnd then
+    return Error(ZstdError.InvalidLiterals);
+  end if;
+
+  var Decoded: array of uint8 := [];
+  if FourStreams then
+    case Huffman.DecodeFourStreams(Table, Block, StreamStart, SecEnd, RegenSize) of
+      when Ok(const Out: array of uint8):
+        Decoded := Out;
+      when Error(_):
+        return Error(ZstdError.InvalidLiterals);
+    end case;
+  else
+    case Huffman.DecodeOneStream(Table, Block, StreamStart, SecEnd, RegenSize) of
+      when Ok(const Out: array of uint8):
+        Decoded := Out;
+      when Error(_):
+        return Error(ZstdError.InvalidLiterals);
+    end case;
+  end if;
+
+  Pos := SecEnd;
+  return Ok(Decoded);
+end function;
+
+function SelectSequenceTable(
+  Mode: int64;
+  Block: array of uint8;
+  var Pos: int64;
+  BlockLen: int64;
+  PredefNorm: array of int32;
+  PredefAcc: int64;
+  MaxSym: int64;
+  MaxAcc: int64;
+  HasPrev: boolean;
+  PrevTable: Fse.DTable;
+  MaxTableBytes: uint64
+): result of (Fse.DTable, ZstdError);
+begin
+  if Mode = 0 then
+    case Fse.BuildDTable(PredefNorm, PredefAcc, MaxTableBytes) of
+      when Ok(const Built: Fse.DTable):
+        return Ok(Built);
+      when Error(Fse.FseError.TableLimit):
+        return Error(ZstdError.TableLimit);
+      when Error(Fse.FseError.Corrupt):
+        return Error(ZstdError.InvalidSequences);
+    end case;
+  elsif Mode = 1 then
+    if Pos >= BlockLen then
+      return Error(ZstdError.InvalidSequences);
+    end if;
+
+    const Sym: uint8 := Block[Pos];
+    Pos := Pos + 1;
+    if cast Sym as int64 > MaxSym then
+      return Error(ZstdError.InvalidSequences);
+    end if;
+
+    return Ok(Fse.BuildRleDTable(Sym));
+  elsif Mode = 2 then
+    var Header: Fse.NCountHeader := Fse.NCountHeader();
+    case Fse.ReadNCount(Block, Pos, BlockLen, MaxSym, MaxAcc) of
+      when Ok(const Parsed: Fse.NCountHeader):
+        Header := Parsed;
+      when Error(_):
+        return Error(ZstdError.InvalidSequences);
+    end case;
+
+    Pos := Pos + Header.BytesConsumed;
+    case Fse.BuildDTable(Header.Norm, Header.AccuracyLog, MaxTableBytes) of
+      when Ok(const Built: Fse.DTable):
+        return Ok(Built);
+      when Error(Fse.FseError.TableLimit):
+        return Error(ZstdError.TableLimit);
+      when Error(Fse.FseError.Corrupt):
+        return Error(ZstdError.InvalidSequences);
+    end case;
+  else
+    if not HasPrev then
+      return Error(ZstdError.InvalidSequences);
+    end if;
+
+    return Ok(PrevTable);
+  end if;
+end function;
+
+function DecodeCompressedBlockBody(
+  var State: Decoder;
+  Block: array of uint8;
+  var Output: ByteBuf.Buffer;
+  var Hist: array of uint8;
+  var HistCap: int64;
+  var HistHead: int64;
+  var HistLen: int64
+): result of (boolean, ZstdError);
+begin
+  const CapLimit: int64 := State.EffectiveWindow;
+  const BlockLen: int64 := Block.Length();
+  var Pos: int64 := 0;
+  const Literals: array of uint8 := try DecodeLiterals(var State, Block, var Pos);
+
+  if Pos >= BlockLen then
+    return Error(ZstdError.InvalidSequences);
+  end if;
+
+  const S0: int64 := cast Block[Pos] as int64;
+  Pos := Pos + 1;
+  var NumSeq: int64 := 0;
+  if S0 = 0 then
+    NumSeq := 0;
+  elsif S0 < 128 then
+    NumSeq := S0;
+  elsif S0 < 255 then
+    if Pos >= BlockLen then
+      return Error(ZstdError.InvalidSequences);
+    end if;
+
+    NumSeq := ((S0 - 128) shl 8) + cast Block[Pos] as int64;
+    Pos := Pos + 1;
+  else
+    if Pos + 2 > BlockLen then
+      return Error(ZstdError.InvalidSequences);
+    end if;
+
+    NumSeq := (cast Block[Pos] as int64) + ((cast Block[Pos + 1] as int64) shl 8) + $7F00;
+    Pos := Pos + 2;
+  end if;
+
+  if NumSeq = 0 then
+    if Pos <> BlockLen then
+      return Error(ZstdError.InvalidSequences);
+    end if;
+
+    const LitLen: uint64 := cast Literals.Length() as uint64;
+    if not CheckOutputQuota(State, LitLen) then
+      return Error(ZstdError.OutputLimit);
+    end if;
+
+    ByteBuf.AppendBytes(var Output, Literals);
+    PushHistorySlice(var Hist, var HistCap, var HistHead, var HistLen, CapLimit, Literals);
+    if State.HasChecksum then
+      Xxh64.Update(var State.Hash, Literals);
+    end if;
+
+    State.TotalOut := State.TotalOut + LitLen;
+    State.FrameProduced := State.FrameProduced + LitLen;
+    return Ok(true);
+  end if;
+
+  if Pos >= BlockLen then
+    return Error(ZstdError.InvalidSequences);
+  end if;
+
+  const Modes: int64 := cast Block[Pos] as int64;
+  Pos := Pos + 1;
+  if (Modes and 3) <> 0 then
+    return Error(ZstdError.ReservedBit);
+  end if;
+
+  const LlMode: int64 := (Modes shr 6) and 3;
+  const OfMode: int64 := (Modes shr 4) and 3;
+  const MlMode: int64 := (Modes shr 2) and 3;
+
+  const LlTable: Fse.DTable := try SelectSequenceTable(
+    LlMode,
+    Block,
+    var Pos,
+    BlockLen,
+    Fse.PredefinedLiteralsLengthNorm(),
+    6,
+    35,
+    9,
+    State.HasLl,
+    State.PrevLl,
+    State.Options.MaxTableBytes
+  );
+  const OfTable: Fse.DTable := try SelectSequenceTable(
+    OfMode,
+    Block,
+    var Pos,
+    BlockLen,
+    Fse.PredefinedOffsetNorm(),
+    5,
+    31,
+    8,
+    State.HasOf,
+    State.PrevOf,
+    State.Options.MaxTableBytes
+  );
+  const MlTable: Fse.DTable := try SelectSequenceTable(
+    MlMode,
+    Block,
+    var Pos,
+    BlockLen,
+    Fse.PredefinedMatchLengthNorm(),
+    6,
+    52,
+    9,
+    State.HasMl,
+    State.PrevMl,
+    State.Options.MaxTableBytes
+  );
+
+  State.PrevLl := LlTable;
+  State.HasLl := true;
+  State.PrevOf := OfTable;
+  State.HasOf := true;
+  State.PrevMl := MlTable;
+  State.HasMl := true;
+
+  var Reader: Fse.BitReader := Fse.BitReader();
+  case Fse.OpenBitReader(Block, Pos, BlockLen) of
+    when Ok(const Opened: Fse.BitReader):
+      Reader := Opened;
+    when Error(_):
+      return Error(ZstdError.InvalidSequences);
+  end case;
+
+  var LlState: int64 := 0;
+  var OfState: int64 := 0;
+  var MlState: int64 := 0;
+  case Fse.ReadBits(var Reader, LlTable.AccuracyLog) of
+    when Ok(const V: uint64):
+      LlState := cast V as int64;
+    when Error(_):
+      return Error(ZstdError.InvalidSequences);
+  end case;
+
+  case Fse.ReadBits(var Reader, OfTable.AccuracyLog) of
+    when Ok(const V: uint64):
+      OfState := cast V as int64;
+    when Error(_):
+      return Error(ZstdError.InvalidSequences);
+  end case;
+
+  case Fse.ReadBits(var Reader, MlTable.AccuracyLog) of
+    when Ok(const V: uint64):
+      MlState := cast V as int64;
+    when Error(_):
+      return Error(ZstdError.InvalidSequences);
+  end case;
+
+  var LitPos: int64 := 0;
+  var Regen: ByteBuf.Buffer := ByteBuf.Empty();
+  for I: int64 := 0 to NumSeq - 1 do
+    const OfCode: int64 := cast OfTable.Symbol[OfState] as int64;
+    const MlCode: int64 := cast MlTable.Symbol[MlState] as int64;
+    const LlCode: int64 := cast LlTable.Symbol[LlState] as int64;
+    if (OfCode > 31) or (MlCode > 52) or (LlCode > 35) then
+      return Error(ZstdError.InvalidSequences);
+    end if;
+
+    var OfExtra: uint64 := 0;
+    var MlExtra: uint64 := 0;
+    var LlExtra: uint64 := 0;
+    case Fse.ReadBits(var Reader, OfCode) of
+      when Ok(const V: uint64):
+        OfExtra := V;
+      when Error(_):
+        return Error(ZstdError.InvalidSequences);
+    end case;
+
+    case Fse.ReadBits(var Reader, MlExtraBits(MlCode)) of
+      when Ok(const V: uint64):
+        MlExtra := V;
+      when Error(_):
+        return Error(ZstdError.InvalidSequences);
+    end case;
+
+    case Fse.ReadBits(var Reader, LlExtraBits(LlCode)) of
+      when Ok(const V: uint64):
+        LlExtra := V;
+      when Error(_):
+        return Error(ZstdError.InvalidSequences);
+    end case;
+
+    const OfValue: uint64 := (cast 1 as uint64 shl cast OfCode as uint64) + OfExtra;
+    const MatchLen: int64 := MlBaseline(MlCode) + cast MlExtra as int64;
+    const LitLen: int64 := LlBaseline(LlCode) + cast LlExtra as int64;
+
+    if I < NumSeq - 1 then
+      case Fse.ReadBits(var Reader, cast LlTable.NumBits[LlState] as int64) of
+        when Ok(const V: uint64):
+          LlState := (cast LlTable.NextStateBase[LlState] as int64) + cast V as int64;
+        when Error(_):
+          return Error(ZstdError.InvalidSequences);
+      end case;
+
+      case Fse.ReadBits(var Reader, cast MlTable.NumBits[MlState] as int64) of
+        when Ok(const V: uint64):
+          MlState := (cast MlTable.NextStateBase[MlState] as int64) + cast V as int64;
+        when Error(_):
+          return Error(ZstdError.InvalidSequences);
+      end case;
+
+      case Fse.ReadBits(var Reader, cast OfTable.NumBits[OfState] as int64) of
+        when Ok(const V: uint64):
+          OfState := (cast OfTable.NextStateBase[OfState] as int64) + cast V as int64;
+        when Error(_):
+          return Error(ZstdError.InvalidSequences);
+      end case;
+    end if;
+
+    var Offset: uint64 := 0;
+    if OfValue > 3 then
+      Offset := OfValue - 3;
+      State.Rep2 := State.Rep1;
+      State.Rep1 := State.Rep0;
+      State.Rep0 := Offset;
+    else
+      const Idx: uint64 := if LitLen > 0 then
+        OfValue - 1
+      else
+        OfValue
+      end if;
+      if Idx = 0 then
+        Offset := State.Rep0;
+      elsif Idx = 1 then
+        Offset := State.Rep1;
+        State.Rep1 := State.Rep0;
+        State.Rep0 := Offset;
+      elsif Idx = 2 then
+        Offset := State.Rep2;
+        State.Rep2 := State.Rep1;
+        State.Rep1 := State.Rep0;
+        State.Rep0 := Offset;
+      else
+        if State.Rep0 <= 1 then
+          return Error(ZstdError.InvalidDistance);
+        end if;
+
+        Offset := State.Rep0 - 1;
+        State.Rep2 := State.Rep1;
+        State.Rep1 := State.Rep0;
+        State.Rep0 := Offset;
+      end if;
+    end if;
+
+    if LitLen > Literals.Length() - LitPos then
+      return Error(ZstdError.InvalidSequences);
+    end if;
+
+    const CurRegen: int64 := ByteBuf.Length(Regen);
+    if (LitLen > MaxBlockBytes - CurRegen) or (MatchLen > MaxBlockBytes - CurRegen - LitLen) then
+      return Error(ZstdError.InvalidBlock);
+    end if;
+
+    const AddTotal: uint64 := cast (LitLen + MatchLen) as uint64;
+    if not CheckOutputQuota(State, AddTotal) then
+      return Error(ZstdError.OutputLimit);
+    end if;
+
+    if LitLen > 0 then
+      const LitSlice: array of uint8 := Literals[LitPos..LitPos + LitLen - 1];
+      ByteBuf.AppendBytes(var Regen, LitSlice);
+      PushHistorySlice(var Hist, var HistCap, var HistHead, var HistLen, CapLimit, LitSlice);
+      LitPos := LitPos + LitLen;
+    end if;
+
+    if (Offset = 0) or (Offset > State.FrameWindowSize) or (Offset > cast HistLen as uint64) then
+      return Error(ZstdError.InvalidDistance);
+    end if;
+
+    const OffInt: int64 := cast Offset as int64;
+    if (HistLen < CapLimit) and (HistLen + MatchLen > HistCap) then
+      EnsureHistCapacity(var Hist, var HistCap, var HistHead, HistLen, CapLimit, MatchLen);
+    end if;
+
+    for M: int64 := 0 to MatchLen - 1 do
+      var Idx: int64 := HistHead - OffInt;
+      if Idx < 0 then
+        Idx := Idx + HistCap;
+      end if;
+
+      const B: uint8 := Hist[Idx];
+      ByteBuf.Append(var Regen, B);
+      Hist[HistHead] := B;
+      HistHead := HistHead + 1;
+      if HistHead >= HistCap then
+        HistHead := 0;
+      end if;
+
+      if HistLen < HistCap then
+        HistLen := HistLen + 1;
+      end if;
+    end for;
+
+    State.TotalOut := State.TotalOut + AddTotal;
+    State.FrameProduced := State.FrameProduced + AddTotal;
+  end for;
+
+  if Fse.RemainingBits(Reader) <> 0 then
+    return Error(ZstdError.InvalidSequences);
+  end if;
+
+  const TailLitLen: int64 := Literals.Length() - LitPos;
+  if TailLitLen > 0 then
+    if TailLitLen > MaxBlockBytes - ByteBuf.Length(Regen) then
+      return Error(ZstdError.InvalidBlock);
+    end if;
+
+    const TailU64: uint64 := cast TailLitLen as uint64;
+    if not CheckOutputQuota(State, TailU64) then
+      return Error(ZstdError.OutputLimit);
+    end if;
+
+    const TailSlice: array of uint8 := Literals[LitPos..Literals.Length() - 1];
+    ByteBuf.AppendBytes(var Regen, TailSlice);
+    PushHistorySlice(var Hist, var HistCap, var HistHead, var HistLen, CapLimit, TailSlice);
+    State.TotalOut := State.TotalOut + TailU64;
+    State.FrameProduced := State.FrameProduced + TailU64;
+  end if;
+
+  const Plain: array of uint8 := ByteBuf.Finish(Regen);
+  if State.HasChecksum and (Plain.Length() > 0) then
+    Xxh64.Update(var State.Hash, Plain);
+  end if;
+
+  ByteBuf.AppendBytes(var Output, Plain);
+  return Ok(true);
+end function;
+
+function DecodeCompressedBlock(
+  var State: Decoder;
+  Block: array of uint8;
+  var Output: ByteBuf.Buffer
+): result of (boolean, ZstdError);
+begin
+  var Hist: array of uint8 := State.HistData;
+  State.HistData := [];
+  var HistCap: int64 := Hist.Length();
+  var HistHead: int64 := State.HistHead;
+  var HistLen: int64 := State.HistLen;
+  const Outcome: result of (boolean, ZstdError) := DecodeCompressedBlockBody(
+    var State,
+    Block,
+    var Output,
+    var Hist,
+    var HistCap,
+    var HistHead,
+    var HistLen
+  );
+  State.HistData := Hist;
+  State.HistHead := HistHead;
+  State.HistLen := HistLen;
+  return Outcome;
+end function;
+
+// Feed one chunk of Zstandard input bytes into State and return decoded output produced so far.
+public function DecodeStep(
+  var State: Decoder;
+  Input: array of uint8
+): result of (StepResult, ZstdError);
+begin
+  if (State.Phase = Phase.Finished) or (State.Phase = Phase.Failed) then
+    return Error(ZstdError.InvalidState);
+  end if;
+
+  if (State.Options.MaxFrames = 0) or (State.Options.MaxTableBytes = 0) then
+    return Fail(var State, ZstdError.InvalidOption);
+  end if;
+
+  var Output: ByteBuf.Buffer := ByteBuf.Empty();
+  var Pos: int64 := 0;
+  const Len: int64 := Input.Length();
+
+  while Pos < Len do
+    case State.Phase of
+      when Phase.BetweenFrames:
+        if (State.FramesDone > 0) and (not State.Options.AllowConcatenated) then
+          return Fail(var State, ZstdError.TrailingBytes);
+        end if;
+
+        State.Scratch := [];
+        State.Phase := Phase.Magic;
+      when Phase.Magic:
+        State.Scratch := State.Scratch + [Input[Pos]];
+        Pos := Pos + 1;
+        if State.Scratch.Length() = 4 then
+          const Magic: uint32 := ReadU32Le(State.Scratch, 0);
+          State.Scratch := [];
+          if Magic = ZstdMagic then
+            if State.FramesDone >= State.Options.MaxFrames then
+              return Fail(var State, ZstdError.FrameLimit);
+            end if;
+
+            ResetFrameState(var State);
+            State.Phase := Phase.Fhd;
+          elsif (Magic and SkipMagicMask) = SkipMagicBase then
+            if not State.Options.AllowSkippable then
+              return Fail(var State, ZstdError.InvalidMagic);
+            end if;
+
+            State.Phase := Phase.SkippableSize;
+          else
+            return Fail(var State, ZstdError.InvalidMagic);
+          end if;
+        end if;
+      when Phase.SkippableSize:
+        State.Scratch := State.Scratch + [Input[Pos]];
+        Pos := Pos + 1;
+        if State.Scratch.Length() = 4 then
+          const SkipLen: uint64 := cast ReadU32Le(State.Scratch, 0) as uint64;
+          State.Scratch := [];
+          if SkipLen > State.Options.MaxSkippableBytes then
+            return Fail(var State, ZstdError.SkippableLimit);
+          end if;
+
+          State.SkipRemaining := SkipLen;
+          if SkipLen = 0 then
+            State.SkippableDone := State.SkippableDone + 1;
+            State.Phase := Phase.BetweenFrames;
+          else
+            State.Phase := Phase.SkippableBody;
+          end if;
+        end if;
+      when Phase.SkippableBody:
+        const Avail: uint64 := cast (Len - Pos) as uint64;
+        const Take: uint64 := if Avail < State.SkipRemaining then
+          Avail
+        else
+          State.SkipRemaining
+        end if;
+        Pos := Pos + cast Take as int64;
+        State.SkipRemaining := State.SkipRemaining - Take;
+        if State.SkipRemaining = 0 then
+          State.SkippableDone := State.SkippableDone + 1;
+          State.Phase := Phase.BetweenFrames;
+        end if;
+      when Phase.Fhd:
+        const Fhd: uint8 := Input[Pos];
+        Pos := Pos + 1;
+        if (Fhd and $18) <> 0 then
+          return Fail(var State, ZstdError.ReservedBit);
+        end if;
+
+        const FcsFlag: int64 := cast ((Fhd shr 6) and 3) as int64;
+        const SingleSeg: boolean := ((Fhd shr 5) and 1) = 1;
+        const ChecksumFlag: boolean := ((Fhd shr 2) and 1) = 1;
+        const DidFlag: int64 := cast (Fhd and 3) as int64;
+
+        State.SingleSegment := SingleSeg;
+        State.HasChecksum := ChecksumFlag;
+        State.DidBytes := if DidFlag = 0 then
+          0
+        elsif DidFlag = 1 then
+          1
+        elsif DidFlag = 2 then
+          2
+        else
+          4
+        end if;
+        State.FcsBytes := if FcsFlag = 0 then
+          if SingleSeg then
+            1
+          else
+            0
+          end if
+        elsif FcsFlag = 1 then
+          2
+        elsif FcsFlag = 2 then
+          4
+        else
+          8
+        end if;
+        State.HasFcs := State.FcsBytes > 0;
+        State.Scratch := [];
+        if not SingleSeg then
+          State.Phase := Phase.WindowDesc;
+        else
+          AdvanceAfterWindow(var State);
+        end if;
+      when Phase.WindowDesc:
+        const Wd: uint64 := cast Input[Pos] as uint64;
+        Pos := Pos + 1;
+        const Exp: uint64 := Wd shr 3;
+        const Mant: uint64 := Wd and 7;
+        const WinBase: uint64 := cast 1 as uint64 shl (10 + Exp);
+        State.FrameWindowSize := WinBase + ((WinBase div 8) * Mant);
+        if State.FrameWindowSize > State.Options.MaxWindowBytes then
+          return Fail(var State, ZstdError.WindowLimit);
+        end if;
+
+        AdvanceAfterWindow(var State);
+      when Phase.DictId:
+        State.Scratch := State.Scratch + [Input[Pos]];
+        Pos := Pos + 1;
+        if State.Scratch.Length() = State.DidBytes then
+          var Did: uint32 := 0;
+          if State.DidBytes = 1 then
+            Did := cast State.Scratch[0] as uint32;
+          elsif State.DidBytes = 2 then
+            Did := (cast State.Scratch[0] as uint32) or ((cast State.Scratch[1] as uint32) shl 8);
+          else
+            Did := ReadU32Le(State.Scratch, 0);
+          end if;
+
+          State.Scratch := [];
+          if Did <> 0 then
+            return Fail(var State, ZstdError.DictionaryUnsupported(Did));
+          end if;
+
+          if State.FcsBytes > 0 then
+            State.Phase := Phase.Fcs;
+          else
+            case EnterAfterHeader(var State) of
+              when Ok(_):
+                null;
+              when Error(const Cause: ZstdError):
+                return Fail(var State, Cause);
+            end case;
+          end if;
+        end if;
+      when Phase.Fcs:
+        State.Scratch := State.Scratch + [Input[Pos]];
+        Pos := Pos + 1;
+        if State.Scratch.Length() = State.FcsBytes then
+          var Fcs: uint64 := 0;
+          if State.FcsBytes = 1 then
+            Fcs := cast State.Scratch[0] as uint64;
+          elsif State.FcsBytes = 2 then
+            Fcs := ((cast State.Scratch[0] as uint64)
+              or ((cast State.Scratch[1] as uint64) shl 8)) + 256;
+          elsif State.FcsBytes = 4 then
+            Fcs := cast ReadU32Le(State.Scratch, 0) as uint64;
+          else
+            Fcs := ReadU64Le(State.Scratch, 0);
+          end if;
+
+          State.ExpectedFcs := Fcs;
+          State.Scratch := [];
+          if State.SingleSegment then
+            State.FrameWindowSize := Fcs;
+          end if;
+
+          case EnterAfterHeader(var State) of
+            when Ok(_):
+              null;
+            when Error(const Cause: ZstdError):
+              return Fail(var State, Cause);
+          end case;
+        end if;
+      when Phase.BlockHeader:
+        State.Scratch := State.Scratch + [Input[Pos]];
+        Pos := Pos + 1;
+        if State.Scratch.Length() = 3 then
+          const Hdr: int64 := (cast State.Scratch[0] as int64)
+            or ((cast State.Scratch[1] as int64) shl 8)
+            or ((cast State.Scratch[2] as int64) shl 16);
+          State.Scratch := [];
+          State.BlockLast := (Hdr and 1) = 1;
+          State.BlockType := (Hdr shr 1) and 3;
+          State.BlockSize := Hdr shr 3;
+          if (State.BlockType = 3) or (State.BlockSize > MaxBlockBytes) then
+            return Fail(var State, ZstdError.InvalidBlock);
+          end if;
+
+          State.BlockRemaining := State.BlockSize;
+          if State.BlockType = 0 then
+            if State.BlockSize = 0 then
+              case CompleteBlock(var State) of
+                when Ok(_):
+                  null;
+                when Error(const Cause: ZstdError):
+                  return Fail(var State, Cause);
+              end case;
+            else
+              State.Phase := Phase.RawBlock;
+            end if;
+          elsif State.BlockType = 1 then
+            State.Phase := Phase.RleBlock;
+          else
+            State.BlockBuf := ByteBuf.Empty();
+            if State.BlockSize = 0 then
+              return Fail(var State, ZstdError.InvalidBlock);
+            end if;
+
+            State.Phase := Phase.CompressedBlock;
+          end if;
+        end if;
+      when Phase.RawBlock:
+        const Avail: int64 := Len - Pos;
+        const Take: int64 := if Avail < State.BlockRemaining then
+          Avail
+        else
+          State.BlockRemaining
+        end if;
+        const TakeU64: uint64 := cast Take as uint64;
+        if not CheckOutputQuota(State, TakeU64) then
+          return Fail(var State, ZstdError.OutputLimit);
+        end if;
+
+        const Chunk: array of uint8 := Input[Pos..Pos + Take - 1];
+        Pos := Pos + Take;
+        State.BlockRemaining := State.BlockRemaining - Take;
+        ByteBuf.AppendBytes(var Output, Chunk);
+        PushStateHistorySlice(var State, Chunk);
+        if State.HasChecksum then
+          Xxh64.Update(var State.Hash, Chunk);
+        end if;
+
+        State.TotalOut := State.TotalOut + TakeU64;
+        State.FrameProduced := State.FrameProduced + TakeU64;
+        if State.BlockRemaining = 0 then
+          case CompleteBlock(var State) of
+            when Ok(_):
+              null;
+            when Error(const Cause: ZstdError):
+              return Fail(var State, Cause);
+          end case;
+        end if;
+      when Phase.RleBlock:
+        const ByteVal: uint8 := Input[Pos];
+        Pos := Pos + 1;
+        const SizeU64: uint64 := cast State.BlockSize as uint64;
+        if not CheckOutputQuota(State, SizeU64) then
+          return Fail(var State, ZstdError.OutputLimit);
+        end if;
+
+        const Filled: array of uint8 := array.CreateFilled(State.BlockSize, ByteVal);
+        ByteBuf.AppendBytes(var Output, Filled);
+        PushStateHistorySlice(var State, Filled);
+        if State.HasChecksum then
+          Xxh64.Update(var State.Hash, Filled);
+        end if;
+
+        State.TotalOut := State.TotalOut + SizeU64;
+        State.FrameProduced := State.FrameProduced + SizeU64;
+        case CompleteBlock(var State) of
+          when Ok(_):
+            null;
+          when Error(const Cause: ZstdError):
+            return Fail(var State, Cause);
+        end case;
+      when Phase.CompressedBlock:
+        const Avail: int64 := Len - Pos;
+        const Take: int64 := if Avail < State.BlockRemaining then
+          Avail
+        else
+          State.BlockRemaining
+        end if;
+        const Chunk: array of uint8 := Input[Pos..Pos + Take - 1];
+        Pos := Pos + Take;
+        State.BlockRemaining := State.BlockRemaining - Take;
+        ByteBuf.AppendBytes(var State.BlockBuf, Chunk);
+        if State.BlockRemaining = 0 then
+          const BlockBytes: array of uint8 := ByteBuf.Finish(State.BlockBuf);
+          State.BlockBuf := ByteBuf.Empty();
+          case DecodeCompressedBlock(var State, BlockBytes, var Output) of
+            when Ok(_):
+              null;
+            when Error(const Cause: ZstdError):
+              return Fail(var State, Cause);
+          end case;
+
+          case CompleteBlock(var State) of
+            when Ok(_):
+              null;
+            when Error(const Cause: ZstdError):
+              return Fail(var State, Cause);
+          end case;
+        end if;
+      when Phase.Checksum:
+        State.Scratch := State.Scratch + [Input[Pos]];
+        Pos := Pos + 1;
+        if State.Scratch.Length() = 4 then
+          const Actual: uint32 := ReadU32Le(State.Scratch, 0);
+          const Expected: uint32 := cast (Xxh64.Digest(State.Hash) and $FFFFFFFF) as uint32;
+          State.Scratch := [];
+          if Actual <> Expected then
+            return Fail(var State, ZstdError.InvalidChecksum);
+          end if;
+
+          case FinishFrameOrChecksum(var State) of
+            when Ok(_):
+              null;
+            when Error(const Cause: ZstdError):
+              return Fail(var State, Cause);
+          end case;
+        end if;
+      when Phase.Finished, Phase.Failed:
+        return Error(ZstdError.InvalidState);
+    end case;
+  end while;
+
+  return Ok(
+    StepResult(
+      Status := StepStatus.NeedInput,
+      Consumed := Pos,
+      Output := ByteBuf.Finish(Output)
+    )
+  );
+end function;
+
+// Finish incremental decoding, verifying that a complete frame ended cleanly.
+public function FinishDecoder(var State: Decoder): result of (StepResult, ZstdError);
+begin
+  if (State.Phase = Phase.Finished) or (State.Phase = Phase.Failed) then
+    return Error(ZstdError.InvalidState);
+  end if;
+
+  if (State.Phase <> Phase.BetweenFrames) or ((State.FramesDone = 0) and (State.SkippableDone =
+    0))
+  then
+    return Fail(var State, ZstdError.Truncated);
+  end if;
+
+  State.Phase := Phase.Finished;
+  return Ok(StepResult(Status := StepStatus.Completed, Consumed := 0, Output := []));
+end function;
+
+end unit;
+

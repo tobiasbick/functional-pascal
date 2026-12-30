@@ -22,6 +22,7 @@ public const Groups: array of string := [
   'dict-remove',
   'owned-append',
   'gzip',
+  'archives',
   'pipes',
   'search',
   'fpasm',
@@ -130,6 +131,8 @@ begin
     'ui/' + Name + '/' + Name
   elsif Name = 'gzip' then
     'compress/gzip'
+  elsif Name = 'archives' then
+    'compress/archives'
   elsif Name = 'formats' then
     'encoding/formats'
   else
@@ -342,6 +345,21 @@ begin
     return ['regex', 'regex-miss'];
   elsif Name = 'gzip' then
     return ['gzip-encode', 'gzip-decode', 'gzip-stream'];
+  elsif Name = 'archives' then
+    return [
+      'archives-deflate-encode',
+      'archives-deflate-decode',
+      'archives-zlib-encode',
+      'archives-zlib-decode',
+      'archives-zstd-encode-rep',
+      'archives-zstd-encode-mixed',
+      'archives-zstd-encode-incomp',
+      'archives-zstd-decode',
+      'archives-zip-write',
+      'archives-zip-read',
+      'archives-tar-write',
+      'archives-tar-read'
+    ];
   elsif Name = 'lines' then
     return ['lines-short', 'lines-long', 'lines-fragmented'];
   elsif Name = 'fpasm' then

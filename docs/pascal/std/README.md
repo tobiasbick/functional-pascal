@@ -48,6 +48,8 @@ Build and run the [standard library examples](../../../examples/std/README.md). 
 | Unit | Purpose |
 | --- | --- |
 | [Std.Ai.OpenAi](ai/openai.md) | List models, stream chat, request tool calls and structured answers, and embed text |
+| [Std.Archive.Tar](archive/tar.md) | Read, write, and safely extract USTAR and bounded PAX TAR archives |
+| [Std.Archive.Zip](archive/zip.md) | Inspect, read, write, and safely extract single-volume ZIP32 archives |
 | [Std.Astronomy](astronomy.md) | Astronomical time scales, Julian Dates, celestial frames, spherical directions, and two-body orbit propagation |
 | [Std.Astronomy.Ephemeris, Orientation and Tables](astronomy/data.md) | Offline SPK states, IAU rotations and IERS time data |
 | [Std.Audio](audio.md) | Mix clips offline or use a [session](audio/session.md) for native or simulated output |
@@ -61,7 +63,10 @@ Build and run the [standard library examples](../../../examples/std/README.md). 
 | [Std.Chemistry.Solutions](chemistry.md#stdchemistrysolutions) | Typed amount and mass concentrations, conversions, and ideal dilutions |
 | [Std.Chemistry.Stoichiometry](chemistry/stoichiometry.md) | Exact rational Gauss-Jordan balancing of neutral and ionic equations with conservation checks |
 | [Std.Collections units](collections/README.md) | Select arrays, views, dictionaries, lists, maps, queues, sets, or trees |
+| [Std.Compress.Deflate](compress/deflate.md) | Compress and decompress raw RFC 1951 DEFLATE streams in chunks |
 | [Std.Compress.Gzip](compress/gzip.md) | Compress and decompress RFC 1952 gzip streams in chunks |
+| [Std.Compress.Zlib](compress/zlib.md) | Compress and decompress RFC 1950 zlib streams with Adler-32 checks |
+| [Std.Compress.Zstd](compress/zstd.md) | Compress and decompress RFC 8878 Zstandard frames in chunks |
 | [Std.Console](console.md) | Standard text output and interactive terminal sessions |
 | [Std.Crypto.Hash](crypto/hash.md) | Compute SHA-256 of bytes or a file |
 | [Std.Crypto.Hmac](crypto/hmac.md) | Authenticate bytes with HMAC-SHA-256 |

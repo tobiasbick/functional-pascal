@@ -1,0 +1,1123 @@
+// [Documentation](../../../../../docs/pascal/std/archive/zip.md)
+
+unit Std.Archive.Zip.Reader;
+
+uses Std.Archive.Extract as Extract;
+uses Std.Archive.Paths as Paths;
+uses Std.Archive.Zip.Format as Format;
+uses Std.Bytes as Bytes;
+uses Std.Collections.ArrayList as ArrayList;
+uses Std.Collections.Arrays as Arrays;
+uses Std.Compress.Crc32 as Crc32;
+uses Std.Compress.Deflate as Deflate;
+uses Std.Io.Fs.File as File;
+uses Std.Text.Utf8 as Utf8;
+
+type SourceKind = enum
+  Memory;
+  Channel;
+end enum;
+
+type Source = record
+  Kind: SourceKind;
+  Data: array of uint8;
+  Channel: option of File.FileChannel;
+  FileSize: uint64;
+end record;
+
+type EocdInfo = record
+  Offset: uint64;
+  TotalEntries: uint64;
+  CdSize: uint64;
+  CdOffset: uint64;
+end record;
+
+type EntrySpan = record
+  Start: uint64;
+  Stop: uint64;
+end record;
+
+type PendingLocal = record
+  Info: Format.EntryInfo;
+  NameBytes: array of uint8;
+  Flags: uint16;
+  MethodCode: uint16;
+end record;
+
+type VerifiedLocal = record
+  Span: EntrySpan;
+  Info: Format.EntryInfo;
+end record;
+
+function MemorySource(Data: array of uint8): Source;
+begin
+  return Source(
+    Kind := SourceKind.Memory,
+    Data := Data,
+    Channel := None,
+    FileSize := cast Data.Length() as uint64
+  );
+end function;
+
+function FileSource(Channel: File.FileChannel; FileSize: uint64): Source;
+begin
+  return Source(
+    Kind := SourceKind.Channel,
+    Data := [],
+    Channel := Some(Channel),
+    FileSize := FileSize
+  );
+end function;
+
+function ReadRange(
+  Src: Source;
+  Offset: uint64;
+  Count: uint64
+): result of (array of uint8, Format.ZipError);
+begin
+  if Src.Kind = SourceKind.Memory then
+    return Format.ReadSliceBytes(Src.Data, Offset, Count);
+  end if;
+
+  case Src.Channel of
+    when Some(const Handle: File.FileChannel):
+      return Format.ReadExactAt(Handle, Src.FileSize, Offset, Count);
+    when None:
+      return Error(Format.ZipError.InvalidState);
+  end case;
+end function;
+
+// Locate and validate the single-volume ZIP32 end of central directory record.
+function FindEocd(Src: Source; Budget: Format.Limits): result of (EocdInfo, Format.ZipError);
+begin
+  if Src.FileSize < Format.EocdMinSize then
+    return Error(Format.ZipError.Truncated);
+  end if;
+
+  const MaxTail: uint64 := Format.EocdMinSize + Format.MaxCommentHardLimit;
+  const TailLen: uint64 := Format.MinU64(Src.FileSize, MaxTail);
+  const TailStart: uint64 := Src.FileSize - TailLen;
+  const Tail: array of uint8 := try ReadRange(Src, TailStart, TailLen);
+  const TailLenI64: int64 := cast TailLen as int64;
+  var FoundPos: int64 := -1;
+  var Pos: int64 := TailLenI64 - cast Format.EocdMinSize as int64;
+  while Pos >= 0 do
+    const Sig: uint32 := try Format.GetU32LE(Tail, Pos);
+    if Sig = Format.EocdSig then
+      const CommentLen: uint16 := try Format.GetU16LE(Tail, Pos + 20);
+      const ExpectedEnd: int64 := Pos + cast Format.EocdMinSize as int64 + cast CommentLen as int64;
+      if ExpectedEnd = TailLenI64 then
+        FoundPos := Pos;
+        break;
+      end if;
+    end if;
+
+    Pos := Pos - 1;
+  end while;
+
+  if FoundPos < 0 then
+    return Error(Format.ZipError.InvalidArchive);
+  end if;
+
+  const CommentLen: uint64 := cast (try Format.GetU16LE(Tail, FoundPos + 20)) as uint64;
+  if CommentLen > Budget.MaxCommentBytes then
+    return Error(Format.ZipError.LimitExceeded);
+  end if;
+
+  const EocdOffset: uint64 := TailStart + cast FoundPos as uint64;
+  if EocdOffset >= Format.Zip64LocatorSize then
+    const LocatorBytes: array of uint8 := try ReadRange(
+      Src,
+      EocdOffset - Format.Zip64LocatorSize,
+      4
+    );
+    const LocatorSig: uint32 := try Format.GetU32LE(LocatorBytes, 0);
+    if LocatorSig = Format.Zip64EocdLocatorSig then
+      return Error(Format.ZipError.UnsupportedZip64);
+    end if;
+  end if;
+
+  const DiskNum: uint16 := try Format.GetU16LE(Tail, FoundPos + 4);
+  const CdDiskNum: uint16 := try Format.GetU16LE(Tail, FoundPos + 6);
+  const DiskEntries: uint16 := try Format.GetU16LE(Tail, FoundPos + 8);
+  const TotalEntries: uint16 := try Format.GetU16LE(Tail, FoundPos + 10);
+  const CdSize: uint32 := try Format.GetU32LE(Tail, FoundPos + 12);
+  const CdOffset: uint32 := try Format.GetU32LE(Tail, FoundPos + 16);
+  if (DiskEntries = cast Format.MaxZip32U16 as uint16)
+    or (TotalEntries = cast Format.MaxZip32U16 as uint16)
+    or (CdSize = cast Format.MaxZip32U32 as uint32)
+    or (CdOffset = cast Format.MaxZip32U32 as uint32)
+  then
+    return Error(Format.ZipError.UnsupportedZip64);
+  end if;
+
+  if (DiskNum <> 0) or (CdDiskNum <> 0) or (DiskEntries <> TotalEntries) then
+    return Error(Format.ZipError.UnsupportedMultiDisk);
+  end if;
+
+  const TotalEntriesU64: uint64 := cast TotalEntries as uint64;
+  const CdSizeU64: uint64 := cast CdSize as uint64;
+  const CdOffsetU64: uint64 := cast CdOffset as uint64;
+  if TotalEntriesU64 > Budget.MaxEntries then
+    return Error(Format.ZipError.LimitExceeded);
+  end if;
+
+  if CdSizeU64 > Budget.MaxCentralDirBytes then
+    return Error(Format.ZipError.LimitExceeded);
+  end if;
+
+  var CdEnd: uint64 := 0;
+  case Format.CheckedAddU64(CdOffsetU64, CdSizeU64) of
+    when Some(const Value: uint64):
+      CdEnd := Value;
+    when None:
+      return Error(Format.ZipError.InvalidArchive);
+  end case;
+
+  if CdEnd > EocdOffset then
+    return Error(Format.ZipError.InvalidArchive);
+  end if;
+
+  return Ok(
+    EocdInfo(
+      Offset := EocdOffset,
+      TotalEntries := TotalEntriesU64,
+      CdSize := CdSizeU64,
+      CdOffset := CdOffsetU64
+    )
+  );
+end function;
+
+function CheckUnsupportedFlags(Flags: uint16): result of (boolean, Format.ZipError);
+begin
+  const Forbidden: uint16 := Format.FlagEncrypted or Format.FlagStrongEncrypted
+    or Format.FlagMaskedHeader;
+  if (Flags and Forbidden) <> 0 then
+    return Error(Format.ZipError.UnsupportedEncryption);
+  end if;
+
+  return Ok(true);
+end function;
+
+function DecodeMethod(MethodCode: uint16): result of (Format.Method, Format.ZipError);
+begin
+  if MethodCode = Format.MethodStored then
+    return Ok(Format.Method.Stored);
+  end if;
+
+  if MethodCode = Format.MethodDeflated then
+    return Ok(Format.Method.Deflated);
+  end if;
+
+  return Error(Format.ZipError.UnsupportedMethod(MethodCode));
+end function;
+
+// Parse every central directory record within the EOCD bounds.
+function ParseCentralDirectory(
+  Src: Source;
+  Eocd: EocdInfo;
+  Budget: Format.Limits
+): result of (array of PendingLocal, Format.ZipError);
+begin
+  const CdBytes: array of uint8 := try ReadRange(Src, Eocd.CdOffset, Eocd.CdSize);
+  const CdLen: int64 := CdBytes.Length();
+  var Cursor: int64 := 0;
+  var Entries: ArrayList.Buffer of PendingLocal := ArrayList.Empty();
+  var EntryIdx: uint64 := 0;
+  while EntryIdx < Eocd.TotalEntries do
+    if CdLen - Cursor < cast Format.CentralHeaderFixedSize as int64 then
+      return Error(Format.ZipError.Truncated);
+    end if;
+
+    const Sig: uint32 := try Format.GetU32LE(CdBytes, Cursor);
+    if Sig <> Format.CentralHeaderSig then
+      return Error(Format.ZipError.InvalidArchive);
+    end if;
+
+    const VersionMadeBy: uint16 := try Format.GetU16LE(CdBytes, Cursor + 4);
+    const Flags: uint16 := try Format.GetU16LE(CdBytes, Cursor + 8);
+    const MethodCode: uint16 := try Format.GetU16LE(CdBytes, Cursor + 10);
+    const EntryCrc32: uint32 := try Format.GetU32LE(CdBytes, Cursor + 16);
+    const CompSize32: uint32 := try Format.GetU32LE(CdBytes, Cursor + 20);
+    const UncompSize32: uint32 := try Format.GetU32LE(CdBytes, Cursor + 24);
+    const NameLen: uint16 := try Format.GetU16LE(CdBytes, Cursor + 28);
+    const ExtraLen: uint16 := try Format.GetU16LE(CdBytes, Cursor + 30);
+    const CommentLen: uint16 := try Format.GetU16LE(CdBytes, Cursor + 32);
+    const DiskStart: uint16 := try Format.GetU16LE(CdBytes, Cursor + 34);
+    const ExternalAttrs: uint32 := try Format.GetU32LE(CdBytes, Cursor + 38);
+    const LocalOffset32: uint32 := try Format.GetU32LE(CdBytes, Cursor + 42);
+    if DiskStart <> 0 then
+      return Error(Format.ZipError.UnsupportedMultiDisk);
+    end if;
+
+    if (CompSize32 = cast Format.MaxZip32U32 as uint32)
+      or (UncompSize32 = cast Format.MaxZip32U32 as uint32)
+      or (LocalOffset32 = cast Format.MaxZip32U32 as uint32)
+    then
+      return Error(Format.ZipError.UnsupportedZip64);
+    end if;
+
+    discard try CheckUnsupportedFlags(Flags);
+    const ParsedMethod: Format.Method := try DecodeMethod(MethodCode);
+    const NameLenI64: int64 := cast NameLen as int64;
+    const ExtraLenI64: int64 := cast ExtraLen as int64;
+    const CommentLenI64: int64 := cast CommentLen as int64;
+    if NameLenI64 = 0 then
+      return Error(Format.ZipError.InvalidArchive);
+    end if;
+
+    if NameLenI64 > Budget.MaxNameBytes then
+      return Error(Format.ZipError.LimitExceeded);
+    end if;
+
+    const VarStart: int64 := Cursor + cast Format.CentralHeaderFixedSize as int64;
+    const VarTotal: int64 := NameLenI64 + ExtraLenI64 + CommentLenI64;
+    if VarTotal > CdLen - VarStart then
+      return Error(Format.ZipError.Truncated);
+    end if;
+
+    const NameBytes: array of uint8 := CdBytes[VarStart..VarStart + NameLenI64 - 1];
+    var Name: string := '';
+    case Utf8.Decode(NameBytes) of
+      when Ok(const Decoded: string):
+        Name := Decoded;
+      when Error(_):
+        return Error(Format.ZipError.InvalidUtf8);
+    end case;
+
+    if try Format.HasZip64Extra(CdBytes, VarStart + NameLenI64, ExtraLenI64) then
+      return Error(Format.ZipError.UnsupportedZip64);
+    end if;
+
+    const LocalOffset: uint64 := cast LocalOffset32 as uint64;
+    if LocalOffset >= Eocd.CdOffset then
+      return Error(Format.ZipError.InvalidArchive);
+    end if;
+
+    var IsDirectory: boolean := NameBytes[NameLenI64 - 1] = 47;
+    var IsSymlink: boolean := false;
+    if Format.IsUnixHost(VersionMadeBy) then
+      const UnixType: uint32 := (ExternalAttrs shr 16) and Format.UnixModeMask;
+      if UnixType = Format.UnixModeSymlink then
+        IsSymlink := true;
+      elsif UnixType = Format.UnixModeDir then
+        IsDirectory := true;
+      end if;
+    end if;
+
+    const UncompSize: uint64 := cast UncompSize32 as uint64;
+    if IsDirectory and (UncompSize <> 0) then
+      return Error(Format.ZipError.InvalidArchive);
+    end if;
+
+    ArrayList.Append(
+      var Entries,
+      PendingLocal(
+        Info := Format.EntryInfo(
+          Name := Name,
+          Method := ParsedMethod,
+          IsDirectory := IsDirectory,
+          CompressedSize := cast CompSize32 as uint64,
+          UncompressedSize := UncompSize,
+          Crc32 := EntryCrc32,
+          LocalHeaderOffset := LocalOffset,
+          DataOffset := 0,
+          DataEnd := 0,
+          HasDataDescriptor := (Flags and Format.FlagDataDescriptor) <> 0,
+          Utf8Flag := (Flags and Format.FlagUtf8) <> 0,
+          ExternalAttrs := ExternalAttrs,
+          VersionMadeBy := VersionMadeBy,
+          IsSymlink := IsSymlink
+        ),
+        NameBytes := NameBytes,
+        Flags := Flags,
+        MethodCode := MethodCode
+      )
+    );
+    Cursor := VarStart + VarTotal;
+    EntryIdx := EntryIdx + 1;
+  end while;
+
+  if Cursor <> CdLen then
+    return Error(Format.ZipError.InvalidArchive);
+  end if;
+
+  return Ok(ArrayList.Finish(Entries));
+end function;
+
+// Validate a local file header and optional trailing data descriptor against central metadata.
+function ValidateLocalEntry(
+  Src: Source;
+  Item: PendingLocal;
+  CdOffset: uint64
+): result of (VerifiedLocal, Format.ZipError);
+begin
+  var HeaderEnd: uint64 := 0;
+  case Format.CheckedAddU64(Item.Info.LocalHeaderOffset, Format.LocalHeaderFixedSize) of
+    when Some(const Value: uint64):
+      HeaderEnd := Value;
+    when None:
+      return Error(Format.ZipError.InvalidArchive);
+  end case;
+
+  if HeaderEnd > CdOffset then
+    return Error(Format.ZipError.Truncated);
+  end if;
+
+  const Header: array of uint8 := try ReadRange(
+    Src,
+    Item.Info.LocalHeaderOffset,
+    Format.LocalHeaderFixedSize
+  );
+  const Sig: uint32 := try Format.GetU32LE(Header, 0);
+  if Sig <> Format.LocalHeaderSig then
+    return Error(Format.ZipError.InvalidArchive);
+  end if;
+
+  const LocalFlags: uint16 := try Format.GetU16LE(Header, 6);
+  const LocalMethod: uint16 := try Format.GetU16LE(Header, 8);
+  const LocalCrc32: uint32 := try Format.GetU32LE(Header, 14);
+  const LocalComp32: uint32 := try Format.GetU32LE(Header, 18);
+  const LocalUncomp32: uint32 := try Format.GetU32LE(Header, 22);
+  const LocalNameLen: uint16 := try Format.GetU16LE(Header, 26);
+  const LocalExtraLen: uint16 := try Format.GetU16LE(Header, 28);
+  discard try CheckUnsupportedFlags(LocalFlags);
+  if (LocalComp32 = cast Format.MaxZip32U32 as uint32)
+    or (LocalUncomp32 = cast Format.MaxZip32U32 as uint32)
+  then
+    return Error(Format.ZipError.UnsupportedZip64);
+  end if;
+
+  if LocalMethod <> Item.MethodCode then
+    return Error(Format.ZipError.MetadataMismatch);
+  end if;
+
+  const SyncedFlags: uint16 := Format.FlagDataDescriptor or Format.FlagUtf8;
+  if (LocalFlags and SyncedFlags) <> (Item.Flags and SyncedFlags) then
+    return Error(Format.ZipError.MetadataMismatch);
+  end if;
+
+  if (cast LocalNameLen as int64) <> Item.NameBytes.Length() then
+    return Error(Format.ZipError.MetadataMismatch);
+  end if;
+
+  const LocalNameLenU64: uint64 := cast LocalNameLen as uint64;
+  const LocalExtraLenU64: uint64 := cast LocalExtraLen as uint64;
+  var ExtraOffset: uint64 := 0;
+  case Format.CheckedAddU64(HeaderEnd, LocalNameLenU64) of
+    when Some(const Value: uint64):
+      ExtraOffset := Value;
+    when None:
+      return Error(Format.ZipError.InvalidArchive);
+  end case;
+  var DataOffset: uint64 := 0;
+  case Format.CheckedAddU64(ExtraOffset, LocalExtraLenU64) of
+    when Some(const Value: uint64):
+      DataOffset := Value;
+    when None:
+      return Error(Format.ZipError.InvalidArchive);
+  end case;
+
+  if DataOffset > CdOffset then
+    return Error(Format.ZipError.Truncated);
+  end if;
+
+  const LocalNameBytes: array of uint8 := try ReadRange(Src, HeaderEnd, LocalNameLenU64);
+  if not Format.BytesEqual(LocalNameBytes, Item.NameBytes) then
+    return Error(Format.ZipError.MetadataMismatch);
+  end if;
+
+  if LocalExtraLenU64 > 0 then
+    const LocalExtraBytes: array of uint8 := try ReadRange(Src, ExtraOffset, LocalExtraLenU64);
+    if try Format.HasZip64Extra(LocalExtraBytes, 0, LocalExtraBytes.Length()) then
+      return Error(Format.ZipError.UnsupportedZip64);
+    end if;
+  end if;
+
+  var DataEnd: uint64 := 0;
+  case Format.CheckedAddU64(DataOffset, Item.Info.CompressedSize) of
+    when Some(const Value: uint64):
+      DataEnd := Value;
+    when None:
+      return Error(Format.ZipError.InvalidArchive);
+  end case;
+
+  if DataEnd > Src.FileSize then
+    return Error(Format.ZipError.Truncated);
+  end if;
+
+  if DataEnd > CdOffset then
+    return Error(Format.ZipError.OverlappingData);
+  end if;
+
+  var SpanEnd: uint64 := DataEnd;
+  if not Item.Info.HasDataDescriptor then
+    if (LocalCrc32 <> Item.Info.Crc32)
+      or (cast LocalComp32 as uint64 <> Item.Info.CompressedSize)
+      or (cast LocalUncomp32 as uint64 <> Item.Info.UncompressedSize)
+    then
+      return Error(Format.ZipError.MetadataMismatch);
+    end if;
+  else
+    if ((LocalCrc32 <> 0) and (LocalCrc32 <> Item.Info.Crc32))
+      or ((LocalComp32 <> 0) and (cast LocalComp32 as uint64 <> Item.Info.CompressedSize))
+      or ((LocalUncomp32 <> 0) and (cast LocalUncomp32 as uint64 <> Item.Info.UncompressedSize))
+    then
+      return Error(Format.ZipError.MetadataMismatch);
+    end if;
+
+    const Avail: uint64 := CdOffset - DataEnd;
+    if Avail < Format.DataDescriptorSize then
+      return Error(Format.ZipError.Truncated);
+    end if;
+
+    const ProbeLen: uint64 := Format.MinU64(Avail, Format.DataDescriptorSigSize);
+    const DescBytes: array of uint8 := try ReadRange(Src, DataEnd, ProbeLen);
+    const FirstWord: uint32 := try Format.GetU32LE(DescBytes, 0);
+    var DescCrc: uint32 := 0;
+    var DescComp: uint32 := 0;
+    var DescUncomp: uint32 := 0;
+    if FirstWord = Format.DataDescriptorSig then
+      if ProbeLen < Format.DataDescriptorSigSize then
+        return Error(Format.ZipError.Truncated);
+      end if;
+
+      DescCrc := try Format.GetU32LE(DescBytes, 4);
+      DescComp := try Format.GetU32LE(DescBytes, 8);
+      DescUncomp := try Format.GetU32LE(DescBytes, 12);
+      SpanEnd := DataEnd + Format.DataDescriptorSigSize;
+    else
+      DescCrc := FirstWord;
+      DescComp := try Format.GetU32LE(DescBytes, 4);
+      DescUncomp := try Format.GetU32LE(DescBytes, 8);
+      SpanEnd := DataEnd + Format.DataDescriptorSize;
+    end if;
+
+    if (DescCrc <> Item.Info.Crc32)
+      or (cast DescComp as uint64 <> Item.Info.CompressedSize)
+      or (cast DescUncomp as uint64 <> Item.Info.UncompressedSize)
+    then
+      return Error(Format.ZipError.MetadataMismatch);
+    end if;
+  end if;
+
+  const Verified: Format.EntryInfo := Item.Info with
+    DataOffset := DataOffset;
+    DataEnd := DataEnd;
+  end with;
+  return Ok(
+    VerifiedLocal(
+      Span := EntrySpan(Start := Item.Info.LocalHeaderOffset, Stop := SpanEnd),
+      Info := Verified
+    )
+  );
+end function;
+
+function SpanBefore(Left: EntrySpan; Right: EntrySpan): boolean;
+begin
+  if Left.Start <> Right.Start then
+    return Left.Start < Right.Start;
+  end if;
+
+  return Left.Stop < Right.Stop;
+end function;
+
+function CheckOverlaps(Spans: array of EntrySpan): result of (boolean, Format.ZipError);
+begin
+  if Spans.Length() <= 1 then
+    return Ok(true);
+  end if;
+
+  const Sorted: array of EntrySpan := Arrays.SortBy(Spans, SpanBefore);
+  for Index: int64 := 1 to Sorted.Length() - 1 do
+    if Sorted[Index].Start < Sorted[Index - 1].Stop then
+      return Error(Format.ZipError.OverlappingData);
+    end if;
+  end for;
+
+  return Ok(true);
+end function;
+
+function InspectSource(
+  Src: Source;
+  Options: Format.ReadOptions
+): result of (Format.Archive, Format.ZipError);
+begin
+  discard try Format.ValidateBudget(Options.Budget);
+  const Eocd: EocdInfo := try FindEocd(Src, Options.Budget);
+  const Pending: array of PendingLocal := try ParseCentralDirectory(Src, Eocd, Options.Budget);
+  var Entries: ArrayList.Buffer of Format.EntryInfo := ArrayList.Empty();
+  var Spans: ArrayList.Buffer of EntrySpan := ArrayList.Empty();
+  for Item: PendingLocal in Pending do
+    const Checked: VerifiedLocal := try ValidateLocalEntry(Src, Item, Eocd.CdOffset);
+    ArrayList.Append(var Spans, Checked.Span);
+    ArrayList.Append(var Entries, Checked.Info);
+  end for;
+
+  if Options.RejectOverlaps then
+    discard try CheckOverlaps(ArrayList.Finish(Spans));
+  end if;
+
+  return Ok(Format.Archive(Entries := ArrayList.Finish(Entries)));
+end function;
+
+// Parse and validate a single-volume ZIP32 archive from an in-memory byte array.
+public function InspectBytes(
+  Data: array of uint8;
+  Options: Format.ReadOptions
+): result of (Format.Archive, Format.ZipError);
+begin
+  return InspectSource(MemorySource(Data), Options);
+end function;
+
+// Parse and validate a single-volume ZIP32 archive using bounded positional reads on Channel.
+public function InspectFile(
+  Channel: File.FileChannel;
+  FileSize: uint64;
+  Options: Format.ReadOptions
+): result of (Format.Archive, Format.ZipError);
+begin
+  return InspectSource(FileSource(Channel, FileSize), Options);
+end function;
+
+function ValidateEntryBounds(
+  Src: Source;
+  Info: Format.EntryInfo;
+  Options: Format.ReadOptions
+): result of (boolean, Format.ZipError);
+begin
+  discard try Format.ValidateBudget(Options.Budget);
+  if Format.IsSpecialEntry(Info) then
+    return Error(Format.ZipError.UnsupportedEntry);
+  end if;
+
+  if Info.DataOffset > Info.DataEnd then
+    return Error(Format.ZipError.InvalidArchive);
+  end if;
+
+  if Info.DataEnd > Src.FileSize then
+    return Error(Format.ZipError.Truncated);
+  end if;
+
+  if (Info.DataEnd - Info.DataOffset) <> Info.CompressedSize then
+    return Error(Format.ZipError.InvalidArchive);
+  end if;
+
+  if Info.UncompressedSize > Options.Budget.MaxEntryBytes then
+    return Error(Format.ZipError.LimitExceeded);
+  end if;
+
+  return Ok(true);
+end function;
+
+function ReadStoredToBuffer(
+  Src: Source;
+  Info: Format.EntryInfo
+): result of (array of uint8, Format.ZipError);
+begin
+  if Info.CompressedSize <> Info.UncompressedSize then
+    return Error(Format.ZipError.SizeMismatch);
+  end if;
+
+  var Out: Bytes.Buffer := Bytes.Empty();
+  var Crc: uint32 := $FFFFFFFF;
+  var Cursor: uint64 := Info.DataOffset;
+  var Remaining: uint64 := Info.CompressedSize;
+  while Remaining > 0 do
+    const Want: uint64 := Format.MinU64(Remaining, Format.MaxReadChunk);
+    const Chunk: array of uint8 := try ReadRange(Src, Cursor, Want);
+    Crc := Crc32.Update(Crc, Chunk);
+    Bytes.AppendBytes(var Out, Chunk);
+    Cursor := Cursor + Want;
+    Remaining := Remaining - Want;
+  end while;
+
+  if (Crc xor $FFFFFFFF) <> Info.Crc32 then
+    return Error(Format.ZipError.InvalidChecksum);
+  end if;
+
+  return Ok(Bytes.Finish(Out));
+end function;
+
+function ReadDeflatedToBuffer(
+  Src: Source;
+  Info: Format.EntryInfo;
+  Options: Format.ReadOptions
+): result of (array of uint8, Format.ZipError);
+begin
+  const DecOpts: Deflate.DecoderOptions := Deflate.DecoderOptions(
+    MaxOutputBytes := Some(Info.UncompressedSize),
+    MaxWorkingBytes := Options.Budget.MaxWorkingBytes
+  );
+  var Dec: Deflate.Decoder := Deflate.Decoder();
+  case Deflate.StartDecoder(DecOpts) of
+    when Ok(const Started: Deflate.Decoder):
+      Dec := Started;
+    when Error(const Cause: Deflate.DeflateError):
+      return Error(Format.MapDeflateError(Cause));
+  end case;
+  var Out: Bytes.Buffer := Bytes.Empty();
+  var Crc: uint32 := $FFFFFFFF;
+  var OutputCount: uint64 := 0;
+  var Cursor: uint64 := Info.DataOffset;
+  var Remaining: uint64 := Info.CompressedSize;
+  var Completed: boolean := false;
+  if Remaining = 0 then
+    return Error(Format.ZipError.Truncated);
+  end if;
+
+  while (Remaining > 0) and not Completed do
+    const Want: uint64 := Format.MinU64(Remaining, Format.MaxReadChunk);
+    const Chunk: array of uint8 := try ReadRange(Src, Cursor, Want);
+    Cursor := Cursor + Want;
+    Remaining := Remaining - Want;
+    var ChunkPos: int64 := 0;
+    var ChunkDone: boolean := false;
+    while not ChunkDone do
+      const Slice: array of uint8 := if ChunkPos < Chunk.Length() then
+        Chunk[ChunkPos..Chunk.Length() - 1]
+      else
+        []
+      end if;
+      var Step: Deflate.StepResult := Deflate.StepResult();
+      case Deflate.DecodeStep(var Dec, Slice) of
+        when Ok(const Res: Deflate.StepResult):
+          Step := Res;
+        when Error(const Cause: Deflate.DeflateError):
+          return Error(Format.MapDeflateError(Cause));
+      end case;
+
+      ChunkPos := ChunkPos + Step.Consumed;
+      if Step.Output.Length() > 0 then
+        const Added: uint64 := cast Step.Output.Length() as uint64;
+        if Added > Info.UncompressedSize - OutputCount then
+          return Error(Format.ZipError.SizeMismatch);
+        end if;
+
+        OutputCount := OutputCount + Added;
+        Crc := Crc32.Update(Crc, Step.Output);
+        Bytes.AppendBytes(var Out, Step.Output);
+      end if;
+
+      case Step.Status of
+        when Deflate.StepStatus.NeedOutput:
+          null;
+        when Deflate.StepStatus.NeedInput:
+          if ChunkPos >= Chunk.Length() then
+            ChunkDone := true;
+          end if;
+        when Deflate.StepStatus.Completed:
+          if (ChunkPos < Chunk.Length()) or (Remaining > 0) then
+            return Error(Format.ZipError.InvalidStream);
+          end if;
+
+          case Deflate.FinishDecoder(var Dec) of
+            when Ok(_):
+              null;
+            when Error(const Cause: Deflate.DeflateError):
+              return Error(Format.MapDeflateError(Cause));
+          end case;
+
+          Completed := true;
+          ChunkDone := true;
+      end case;
+    end while;
+  end while;
+
+  if not Completed then
+    return Error(Format.ZipError.Truncated);
+  end if;
+
+  if OutputCount <> Info.UncompressedSize then
+    return Error(Format.ZipError.SizeMismatch);
+  end if;
+
+  if (Crc xor $FFFFFFFF) <> Info.Crc32 then
+    return Error(Format.ZipError.InvalidChecksum);
+  end if;
+
+  return Ok(Bytes.Finish(Out));
+end function;
+
+function ReadEntryFromSource(
+  Src: Source;
+  Info: Format.EntryInfo;
+  Options: Format.ReadOptions
+): result of (array of uint8, Format.ZipError);
+begin
+  discard try ValidateEntryBounds(Src, Info, Options);
+  return case Info.Method of
+    when Format.Method.Stored: ReadStoredToBuffer(Src, Info);
+    when Format.Method.Deflated: ReadDeflatedToBuffer(Src, Info, Options);
+  end case;
+end function;
+
+function VerifyDirectoryPayload(
+  Src: Source;
+  Info: Format.EntryInfo;
+  Options: Format.ReadOptions
+): result of (boolean, Format.ZipError);
+begin
+  if Info.UncompressedSize <> 0 then
+    return Error(Format.ZipError.SizeMismatch);
+  end if;
+
+  if Info.Crc32 <> 0 then
+    return Error(Format.ZipError.InvalidChecksum);
+  end if;
+
+  if Info.CompressedSize = 0 then
+    if Info.Method = Format.Method.Deflated then
+      return Error(Format.ZipError.Truncated);
+    end if;
+
+    return Ok(true);
+  end if;
+
+  if Info.Method = Format.Method.Stored then
+    return Error(Format.ZipError.SizeMismatch);
+  end if;
+
+  const EmptyPayload: array of uint8 := try ReadEntryFromSource(Src, Info, Options);
+  if EmptyPayload.Length() <> 0 then
+    return Error(Format.ZipError.SizeMismatch);
+  end if;
+
+  return Ok(true);
+end function;
+
+// Decode and verify one entry payload from an in-memory ZIP32 byte array.
+public function ReadEntryBytes(
+  Data: array of uint8;
+  Info: Format.EntryInfo;
+  Options: Format.ReadOptions
+): result of (array of uint8, Format.ZipError);
+begin
+  return ReadEntryFromSource(MemorySource(Data), Info, Options);
+end function;
+
+// Stream, decode, and verify one entry payload using bounded positional reads on Channel.
+public function ReadEntryFile(
+  Channel: File.FileChannel;
+  FileSize: uint64;
+  Info: Format.EntryInfo;
+  Options: Format.ReadOptions
+): result of (array of uint8, Format.ZipError);
+begin
+  return ReadEntryFromSource(FileSource(Channel, FileSize), Info, Options);
+end function;
+
+function WriteStageChunk(
+  var Stage: Extract.Session;
+  Chunk: array of uint8
+): result of (boolean, Format.ZipError);
+begin
+  if Chunk.Length() = 0 then
+    return Ok(true);
+  end if;
+
+  case Extract.WriteFileChunk(var Stage, Chunk) of
+    when Ok(_):
+      return Ok(true);
+    when Error(const Cause: Extract.ExtractError):
+      return Error(Format.ZipError.ExtractFailed(Cause));
+  end case;
+end function;
+
+function StreamStoredToStage(
+  Src: Source;
+  Info: Format.EntryInfo;
+  var Stage: Extract.Session
+): result of (boolean, Format.ZipError);
+begin
+  if Info.CompressedSize <> Info.UncompressedSize then
+    return Error(Format.ZipError.SizeMismatch);
+  end if;
+
+  var Crc: uint32 := $FFFFFFFF;
+  var Cursor: uint64 := Info.DataOffset;
+  var Remaining: uint64 := Info.CompressedSize;
+  while Remaining > 0 do
+    const Want: uint64 := Format.MinU64(Remaining, Format.MaxReadChunk);
+    const Chunk: array of uint8 := try ReadRange(Src, Cursor, Want);
+    Crc := Crc32.Update(Crc, Chunk);
+    discard try WriteStageChunk(var Stage, Chunk);
+    Cursor := Cursor + Want;
+    Remaining := Remaining - Want;
+  end while;
+
+  if (Crc xor $FFFFFFFF) <> Info.Crc32 then
+    return Error(Format.ZipError.InvalidChecksum);
+  end if;
+
+  return Ok(true);
+end function;
+
+function StreamDeflatedToStage(
+  Src: Source;
+  Info: Format.EntryInfo;
+  Budget: Format.Limits;
+  var Stage: Extract.Session
+): result of (boolean, Format.ZipError);
+begin
+  const DecOpts: Deflate.DecoderOptions := Deflate.DecoderOptions(
+    MaxOutputBytes := Some(Info.UncompressedSize),
+    MaxWorkingBytes := Budget.MaxWorkingBytes
+  );
+  var Dec: Deflate.Decoder := Deflate.Decoder();
+  case Deflate.StartDecoder(DecOpts) of
+    when Ok(const Started: Deflate.Decoder):
+      Dec := Started;
+    when Error(const Cause: Deflate.DeflateError):
+      return Error(Format.MapDeflateError(Cause));
+  end case;
+  var Crc: uint32 := $FFFFFFFF;
+  var OutputCount: uint64 := 0;
+  var Cursor: uint64 := Info.DataOffset;
+  var Remaining: uint64 := Info.CompressedSize;
+  var Completed: boolean := false;
+  if Remaining = 0 then
+    return Error(Format.ZipError.Truncated);
+  end if;
+
+  while (Remaining > 0) and not Completed do
+    const Want: uint64 := Format.MinU64(Remaining, Format.MaxReadChunk);
+    const Chunk: array of uint8 := try ReadRange(Src, Cursor, Want);
+    Cursor := Cursor + Want;
+    Remaining := Remaining - Want;
+    var ChunkPos: int64 := 0;
+    var ChunkDone: boolean := false;
+    while not ChunkDone do
+      const Slice: array of uint8 := if ChunkPos < Chunk.Length() then
+        Chunk[ChunkPos..Chunk.Length() - 1]
+      else
+        []
+      end if;
+      var Step: Deflate.StepResult := Deflate.StepResult();
+      case Deflate.DecodeStep(var Dec, Slice) of
+        when Ok(const Res: Deflate.StepResult):
+          Step := Res;
+        when Error(const Cause: Deflate.DeflateError):
+          return Error(Format.MapDeflateError(Cause));
+      end case;
+
+      ChunkPos := ChunkPos + Step.Consumed;
+      if Step.Output.Length() > 0 then
+        const Added: uint64 := cast Step.Output.Length() as uint64;
+        if Added > Info.UncompressedSize - OutputCount then
+          return Error(Format.ZipError.SizeMismatch);
+        end if;
+
+        OutputCount := OutputCount + Added;
+        Crc := Crc32.Update(Crc, Step.Output);
+        discard try WriteStageChunk(var Stage, Step.Output);
+      end if;
+
+      case Step.Status of
+        when Deflate.StepStatus.NeedOutput:
+          null;
+        when Deflate.StepStatus.NeedInput:
+          if ChunkPos >= Chunk.Length() then
+            ChunkDone := true;
+          end if;
+        when Deflate.StepStatus.Completed:
+          if (ChunkPos < Chunk.Length()) or (Remaining > 0) then
+            return Error(Format.ZipError.InvalidStream);
+          end if;
+
+          case Deflate.FinishDecoder(var Dec) of
+            when Ok(_):
+              null;
+            when Error(const Cause: Deflate.DeflateError):
+              return Error(Format.MapDeflateError(Cause));
+          end case;
+
+          Completed := true;
+          ChunkDone := true;
+      end case;
+    end while;
+  end while;
+
+  if not Completed then
+    return Error(Format.ZipError.Truncated);
+  end if;
+
+  if OutputCount <> Info.UncompressedSize then
+    return Error(Format.ZipError.SizeMismatch);
+  end if;
+
+  if (Crc xor $FFFFFFFF) <> Info.Crc32 then
+    return Error(Format.ZipError.InvalidChecksum);
+  end if;
+
+  return Ok(true);
+end function;
+
+function PrevalidateForExtract(
+  Arch: Format.Archive;
+  Options: Format.ExtractOptions;
+  PathLim: Paths.PathLimits
+): result of (boolean, Format.ZipError);
+begin
+  if cast Arch.Entries.Length() as uint64 > Options.Budget.MaxEntries then
+    return Error(Format.ZipError.LimitExceeded);
+  end if;
+
+  var Reg: Paths.Registry := Paths.EmptyRegistry();
+  var TotalExpected: uint64 := 0;
+  for Entry: Format.EntryInfo in Arch.Entries do
+    if Format.IsSpecialEntry(Entry) then
+      return Error(Format.ZipError.UnsupportedEntry);
+    end if;
+
+    if Entry.UncompressedSize > Options.Budget.MaxEntryBytes then
+      return Error(Format.ZipError.LimitExceeded);
+    end if;
+
+    if Entry.UncompressedSize > Options.Budget.MaxTotalBytes - TotalExpected then
+      return Error(Format.ZipError.LimitExceeded);
+    end if;
+
+    TotalExpected := TotalExpected + Entry.UncompressedSize;
+    var Valid: Paths.ValidatedPath := Paths.ValidatedPath(
+      Canonical := '',
+      Segments := [],
+      CollisionKey := '',
+      IsDirectory := Entry.IsDirectory
+    );
+    case Paths.Validate(Entry.Name, Entry.IsDirectory, Options.Policy, PathLim) of
+      when Ok(const Parsed: Paths.ValidatedPath):
+        Valid := Parsed;
+      when Error(const Cause: Paths.PathError):
+        return Error(
+          Format.ZipError.ExtractFailed(Extract.ExtractError.InvalidPath(Entry.Name, Cause))
+        );
+    end case;
+
+    case Paths.Register(var Reg, Valid) of
+      when Ok(_):
+        null;
+      when Error(const Cause: Paths.PathError):
+        return Error(
+          Format.ZipError.ExtractFailed(Extract.ExtractError.InvalidPath(Entry.Name, Cause))
+        );
+    end case;
+  end for;
+
+  return Ok(true);
+end function;
+
+function CreateStageOrZipError(
+  Destination: string;
+  Limits: Extract.ExtractLimits;
+  Policy: Paths.PathPolicy
+): result of (Extract.Session, Format.ZipError);
+begin
+  case Extract.CreateStageWithPolicy(Destination, Limits, Policy) of
+    when Ok(const Created: Extract.Session):
+      return Ok(Created);
+    when Error(const Cause: Extract.ExtractError):
+      return Error(Format.ZipError.ExtractFailed(Cause));
+  end case;
+end function;
+
+function ExtractSourceToDirectory(
+  Src: Source;
+  Destination: string;
+  Options: Format.ExtractOptions
+): result of (uint64, Format.ZipError);
+begin
+  const ReadOpts: Format.ReadOptions := Format.ReadOptions(
+    Budget := Options.Budget,
+    RejectOverlaps := true
+  );
+  const Arch: Format.Archive := try InspectSource(Src, ReadOpts);
+  const PathLim: Paths.PathLimits := Format.MakePathLimits(Options.Budget);
+  discard try PrevalidateForExtract(Arch, Options, PathLim);
+  const ExtLimits: Extract.ExtractLimits := Extract.ExtractLimits(
+    MaxEntries := Options.Budget.MaxEntries,
+    MaxEntryBytes := Options.Budget.MaxEntryBytes,
+    MaxTotalBytes := Options.Budget.MaxTotalBytes,
+    Paths := PathLim
+  );
+  var Stage: Extract.Session := try CreateStageOrZipError(Destination, ExtLimits, Options.Policy);
+  for Entry: Format.EntryInfo in Arch.Entries do
+    if Entry.IsDirectory then
+      case VerifyDirectoryPayload(Src, Entry, ReadOpts) of
+        when Ok(_):
+          null;
+        when Error(const Err: Format.ZipError):
+          discard Extract.Rollback(var Stage);
+          return Error(Err);
+      end case;
+
+      case Extract.EnsureDirectory(var Stage, Entry.Name) of
+        when Ok(_):
+          null;
+        when Error(const Cause: Extract.ExtractError):
+          discard Extract.Rollback(var Stage);
+          return Error(Format.ZipError.ExtractFailed(Cause));
+      end case;
+    else
+      case Extract.BeginFile(var Stage, Entry.Name) of
+        when Ok(_):
+          null;
+        when Error(const Cause: Extract.ExtractError):
+          discard Extract.Rollback(var Stage);
+          return Error(Format.ZipError.ExtractFailed(Cause));
+      end case;
+      const StreamOutcome: result of (boolean, Format.ZipError) := case Entry.Method of
+        when Format.Method.Stored: StreamStoredToStage(Src, Entry, var Stage);
+        when Format.Method.Deflated: StreamDeflatedToStage(Src, Entry, Options.Budget, var Stage);
+      end case;
+      case StreamOutcome of
+        when Ok(_):
+          null;
+        when Error(const Err: Format.ZipError):
+          discard Extract.AbortFile(var Stage);
+          discard Extract.Rollback(var Stage);
+          return Error(Err);
+      end case;
+
+      case Extract.CommitFile(var Stage) of
+        when Ok(_):
+          null;
+        when Error(const Cause: Extract.ExtractError):
+          discard Extract.Rollback(var Stage);
+          return Error(Format.ZipError.ExtractFailed(Cause));
+      end case;
+    end if;
+  end for;
+
+  case Extract.Commit(var Stage) of
+    when Ok(_):
+      return Ok(cast Arch.Entries.Length() as uint64);
+    when Error(const Cause: Extract.ExtractError):
+      discard Extract.Rollback(var Stage);
+      return Error(Format.ZipError.ExtractFailed(Cause));
+  end case;
+end function;
+
+// Validate and safely extract an in-memory ZIP32 archive into a new Destination directory.
+public function ExtractBytesToDirectory(
+  Data: array of uint8;
+  Destination: string;
+  Options: Format.ExtractOptions
+): result of (uint64, Format.ZipError);
+begin
+  return ExtractSourceToDirectory(MemorySource(Data), Destination, Options);
+end function;
+
+// Validate and safely extract a ZIP32 archive from Channel using bounded positional reads.
+public function ExtractFileToDirectory(
+  Channel: File.FileChannel;
+  FileSize: uint64;
+  Destination: string;
+  Options: Format.ExtractOptions
+): result of (uint64, Format.ZipError);
+begin
+  return ExtractSourceToDirectory(FileSource(Channel, FileSize), Destination, Options);
+end function;
+
+end unit;
+

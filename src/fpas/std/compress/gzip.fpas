@@ -5,8 +5,8 @@ unit Std.Compress.Gzip;
 uses Std.Bytes as ByteBuf;
 uses Std.Bytes.Binary as Binary;
 uses Std.Compress.Crc32 as Crc32;
+uses Std.Compress.Deflate.Encode as DeflateEncode;
 uses Std.Compress.Deflate.Inflate as Inflate;
-uses Std.Compress.Gzip.Deflate as Deflate;
 
 // Failure to encode or decode a gzip byte stream.
 public type GzipError = error
@@ -64,7 +64,10 @@ end record;
 
 // Incremental gzip encoder state. Keep fields unchanged between calls.
 public type Encoder = record
-  Inner: Deflate.State := Deflate.State();
+  Inner: DeflateEncode.State := DeflateEncode.State();
+  HeaderSent: boolean := false;
+  Crc: uint32 := cast $FFFFFFFF as uint32;
+  InputSize: uint32 := 0;
   Closed: boolean := false;
 end record;
 
@@ -77,7 +80,7 @@ end function;
 // Create a fresh incremental gzip encoder.
 public function StartEncoder(): Encoder;
 begin
-  return Encoder(Inner := Deflate.Start());
+  return Encoder(Inner := DeflateEncode.Start(DeflateEncode.Mode.Default));
 end function;
 
 function Fail(var State: Decoder; Cause: GzipError): result of (array of uint8, GzipError);
@@ -217,7 +220,7 @@ begin
               State.TrailerBuf := [];
               State.Phase := MemberPhase.Trailer;
             end if;
-          when Error(Inflate.StepError.InvalidStream):
+          when Error(Inflate.StepError.InvalidStream), Error(Inflate.StepError.MemoryLimit):
             return Fail(var State, GzipError.InvalidStream);
           when Error(Inflate.StepError.OutputLimit):
             return Fail(var State, GzipError.OutputLimit);
@@ -283,8 +286,35 @@ begin
     return Error(GzipError.InvalidState);
   end if;
 
-  return Ok(Deflate.Write(var State.Inner, Input));
+  const Header: array of uint8 := [$1F, $8B, $08, $00, $00, $00, $00, $00, $00, $FF];
+  const EmitHeader: boolean := not State.HeaderSent;
+  State.HeaderSent := true;
+  if Input.Length() = 0 then
+    if EmitHeader then
+      return Ok(Header);
+    end if;
+
+    return Ok([]);
+  end if;
+
+  State.Crc := Crc32.Update(State.Crc, Input);
+  State.InputSize := cast ((cast State.InputSize as uint64 + cast Input.Length() as uint64)
+    and $FFFFFFFF) as uint32;
+  const Body: array of uint8 := DeflateEncode.Write(var State.Inner, Input);
+  if EmitHeader then
+    return Ok(Header + Body);
+  end if;
+
+  return Ok(Body);
 end function;
+
+procedure AppendLe32(var Output: ByteBuf.Buffer; Value: uint32);
+begin
+  ByteBuf.Append(var Output, cast (Value and $FF) as uint8);
+  ByteBuf.Append(var Output, cast ((Value shr 8) and $FF) as uint8);
+  ByteBuf.Append(var Output, cast ((Value shr 16) and $FF) as uint8);
+  ByteBuf.Append(var Output, cast ((Value shr 24) and $FF) as uint8);
+end procedure;
 
 // Finish the gzip member and return the final DEFLATE block and trailer bytes.
 public function FinishEncoder(var State: Encoder): result of (array of uint8, GzipError);
@@ -294,7 +324,16 @@ begin
   end if;
 
   State.Closed := true;
-  return Ok(Deflate.Finish(var State.Inner));
+  var Output: ByteBuf.Buffer := ByteBuf.Empty();
+  if not State.HeaderSent then
+    ByteBuf.AppendBytes(var Output, [$1F, $8B, $08, $00, $00, $00, $00, $00, $00, $FF]);
+    State.HeaderSent := true;
+  end if;
+
+  ByteBuf.AppendBytes(var Output, DeflateEncode.Finish(var State.Inner));
+  AppendLe32(var Output, State.Crc xor (cast $FFFFFFFF as uint32));
+  AppendLe32(var Output, State.InputSize);
+  return Ok(ByteBuf.Finish(Output));
 end function;
 
 // Compress Data into a single RFC 1952 gzip member.

@@ -128,6 +128,7 @@ See the [scientific computing benchmarks](benchmark-science.md) for paired relea
 | `dict-remove` | [dict-remove.fpasproj](../../../../benchmarks/runtime/dict-remove.fpasproj), [dict-remove.fpas](../../../../benchmarks/runtime/dict-remove.fpas) | Remove dictionary keys in a permutation until the dictionary is empty |
 | `owned-append` | [owned-append.fpasproj](../../../../benchmarks/runtime/owned-append.fpasproj), [owned-append.fpas](../../../../benchmarks/runtime/owned-append.fpas) | Generate an array of resources and check reverse release order |
 | `gzip` | [gzip.fpasproj](../../../../benchmarks/std/compress/gzip.fpasproj), [gzip.fpas](../../../../benchmarks/std/compress/gzip.fpas) | Measure compression and decompression on repeated and mixed-entropy JSON inputs, plus streaming chunks |
+| `archives` | [archives.fpasproj](../../../../benchmarks/std/compress/archives.fpasproj), [archives.fpas](../../../../benchmarks/std/compress/archives.fpas) | Measure separate encode, decode, write, and read paths for DEFLATE, zlib, Zstandard, ZIP, and TAR |
 | `pipes` | [pipes.fpasproj](../../../../benchmarks/std/io/pipes.fpasproj), [pipes.fpas](../../../../benchmarks/std/io/pipes.fpas) | Read 4 KiB writes with one `Pipes.ReadExactly` call and verify each byte |
 | `search` | [search.fpasproj](../../../../benchmarks/std/text/search.fpasproj), [search.fpas](../../../../benchmarks/std/text/search.fpas) | Byte and substring membership, `Strings.IndexOf` with absent and trailing ASCII separators, replacement and trimming |
 | `returns` | [returns.fpasproj](../../../../benchmarks/runtime/returns.fpasproj), [returns.fpas](../../../../benchmarks/runtime/returns.fpas) | Return a new record for three inputs out of four. Return an existing record for the fourth input. |
@@ -182,6 +183,13 @@ The gzip encoder checks its first output by decoding it.
 `gzip-decode` uses the same dynamic Huffman block from GNU gzip for each run.
 It checks all 7,424 decoded bytes against the original input.
 `gzip-encode` sums compressed sizes. `gzip-stream` verifies every decoded byte in 17 repeated 4 KiB chunks per stream.
+`archives` splits compression and archive workloads across twelve cases:
+`archives-deflate-encode` and `archives-deflate-decode` (32 KiB repetitive payload; 8 KiB with `--quick`);
+`archives-zlib-encode` and `archives-zlib-decode` (384 mixed UTF-8 JSON lines; 96 lines with `--quick`);
+`archives-zstd-encode-rep`, `archives-zstd-encode-mixed`, `archives-zstd-encode-incomp` (32 KiB pseudorandom payload from `Std.Math.Random`; 8 KiB with `--quick`), and `archives-zstd-decode` (all three pre-encoded frames);
+`archives-zip-write` and `archives-zip-read` (two directories and 12 mixed `Stored` and `Deflated` files; 6 files with `--quick`);
+`archives-tar-write` and `archives-tar-read` (two directories and 12 mixed short USTAR and long PAX-path files; 6 files with `--quick`).
+Pass `--summary` to run all twelve cases in-process with `Std.Time.MonotonicNanoseconds`, print median, MAD, min, and max timings via `Std.Diagnostics.Benchmark.SummarizeTimings`, and print encoded byte sizes and ratios for the three Zstandard payloads.
 `regex-miss` checks that `(a+)+b` fails on 1,024 copies of `a`.
 `string-periodic` searches 32 KiB of repeated `ab` for an 8 KiB pattern that ends in `cb`.
 It checks a miss and a match at the last possible start.

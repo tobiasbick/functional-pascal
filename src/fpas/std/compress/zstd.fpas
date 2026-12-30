@@ -1,0 +1,125 @@
+// [Documentation](../../../../docs/pascal/std/compress/zstd.md)
+
+unit Std.Compress.Zstd;
+
+uses Std.Compress.Zstd.Decode as Decode;
+uses Std.Compress.Zstd.Encode as Encode;
+
+// Failure reported while encoding or decoding a Zstandard stream.
+public type ZstdError = Decode.ZstdError;
+
+// Encoder block compression strategy.
+public type CompressionMode = Decode.CompressionMode;
+
+// Limits and compatibility settings for Zstandard decoding.
+public type DecoderOptions = Decode.DecoderOptions;
+
+// Options controlling Zstandard encoding.
+public type EncoderOptions = Decode.EncoderOptions;
+
+// Progress status returned by incremental decoding steps.
+public type StepStatus = Decode.StepStatus;
+
+// Result of one incremental decode step.
+public type StepResult = Decode.StepResult;
+
+// Incremental RFC 8878 Zstandard decoder state. Keep fields unchanged between calls.
+public type Decoder = Decode.Decoder;
+
+// Incremental RFC 8878 Zstandard encoder state. Keep fields unchanged between calls.
+public type Encoder = Encode.Encoder;
+
+// Create a fresh incremental Zstandard decoder configured with Options.
+public function StartDecoder(Options: DecoderOptions): Decoder;
+begin
+  return Decode.StartDecoder(Options);
+end function;
+
+// Feed one chunk of Zstandard input bytes into State and return decoded output produced so far.
+public function DecodeStep(
+  var State: Decoder;
+  Input: array of uint8
+): result of (StepResult, ZstdError);
+begin
+  return Decode.DecodeStep(var State, Input);
+end function;
+
+// Finish incremental decoding, verifying that a complete frame ended cleanly.
+public function FinishDecoder(var State: Decoder): result of (StepResult, ZstdError);
+begin
+  return Decode.FinishDecoder(var State);
+end function;
+
+// Return the total decoded plaintext bytes emitted by State so far.
+public pure function TotalOutput(State: Decoder): uint64;
+begin
+  return Decode.TotalOutput(State);
+end function;
+
+// Return the number of complete Zstandard frames decoded by State so far.
+public pure function FramesCompleted(State: Decoder): uint64;
+begin
+  return Decode.FramesCompleted(State);
+end function;
+
+// Create a fresh incremental Zstandard encoder configured with Options.
+public function StartEncoder(Options: EncoderOptions): Encoder;
+begin
+  return Encode.StartEncoder(Options);
+end function;
+
+// Encode one chunk of plaintext bytes and return the emitted Zstandard bytes.
+public function EncodeChunk(
+  var State: Encoder;
+  Input: array of uint8
+): result of (array of uint8, ZstdError);
+begin
+  return Encode.EncodeChunk(var State, Input);
+end function;
+
+// Finish the Zstandard frame by emitting the final block and optional XXH64 checksum trailer.
+public function FinishEncoder(var State: Encoder): result of (array of uint8, ZstdError);
+begin
+  return Encode.FinishEncoder(var State);
+end function;
+
+// Compress Data into a single RFC 8878 Zstandard frame using default options.
+public function Compress(Data: array of uint8): result of (array of uint8, ZstdError);
+begin
+  return Encode.EncodeAll(Data, EncoderOptions());
+end function;
+
+// Compress Data into a single RFC 8878 Zstandard frame using Options.
+public function CompressWith(
+  Data: array of uint8;
+  Options: EncoderOptions
+): result of (array of uint8, ZstdError);
+begin
+  return Encode.EncodeAll(Data, Options);
+end function;
+
+// Decompress Data using Options.
+public function DecompressWith(
+  Data: array of uint8;
+  Options: DecoderOptions
+): result of (array of uint8, ZstdError);
+begin
+  var Dec: Decoder := StartDecoder(Options);
+  const Step: StepResult := try DecodeStep(var Dec, Data);
+  discard try FinishDecoder(var Dec);
+  return Ok(Step.Output);
+end function;
+
+// Decompress Data while enforcing a cumulative decoded output limit of MaxOutputBytes.
+public function Decompress(
+  Data: array of uint8;
+  MaxOutputBytes: uint64
+): result of (array of uint8, ZstdError);
+ensures (Outcome: result of (array of uint8, ZstdError)): not Outcome.IsOk()
+  or (cast Outcome.Unwrap().Length() as uint64 <= MaxOutputBytes);
+begin
+  return DecompressWith(Data, DecoderOptions(MaxOutputBytes := Some(MaxOutputBytes)));
+end function;
+
+end unit;
+

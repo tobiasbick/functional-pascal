@@ -1,0 +1,358 @@
+// [Documentation](../../../../docs/pascal/std/archive/extract.md)
+
+unit Std.Archive.Paths;
+
+uses Std.Collections.ArrayList as ArrayList;
+uses Std.Collections.LinkedHashMap as HashMap;
+uses Std.Text.Utf8 as Utf8;
+
+// Naming rules used to validate archive entry paths and build collision keys.
+public type PathPolicy = enum
+  // Enforce the strict union of POSIX and Windows safety rules.
+  Portable;
+  // Enforce POSIX rules without Windows device-name or trailing-character checks.
+  Posix;
+  // Enforce Windows rules, including reserved device names and ASCII case folding.
+  Windows;
+end enum;
+
+// Bounds applied when validating a single archive entry path.
+public type PathLimits = record
+  // Maximum UTF-8 byte length of the canonical relative path.
+  public MaxPathBytes: int64 := 4096;
+  // Maximum number of path segments in the relative path.
+  public MaxPathDepth: int64 := 64;
+  // Maximum UTF-8 byte length of one path segment.
+  public MaxSegmentBytes: int64 := 255;
+end record;
+
+// Reason an archive entry path was rejected or conflicted with another entry.
+public type PathError = error
+  // Path is empty or becomes empty after stripping a trailing slash on a directory.
+  EmptyPath;
+  // Path contains a NUL byte, C0 control byte (below 32), or DEL (127).
+  InvalidControlChar;
+  // Path starts with a forward slash.
+  AbsolutePath;
+  // Path starts with a drive prefix or contains a colon (alternate data stream).
+  DriveOrStream;
+  // Path contains a backslash separator.
+  BackslashSeparator;
+  // Path has an empty segment, a `.` or `..` segment, or a trailing `/` on a file.
+  InvalidSegment;
+  // Segment matches a Windows reserved device name under Portable or Windows policy.
+  ReservedDeviceName;
+  // Segment ends with `.` or space under Portable or Windows policy.
+  TrailingDotOrSpace;
+  // Canonical path exceeds MaxPathBytes.
+  PathTooLong;
+  // A single segment exceeds MaxSegmentBytes.
+  SegmentTooLong;
+  // Number of segments exceeds MaxPathDepth.
+  PathTooDeep;
+  // Entry collides with an existing entry under the collision key.
+  Collision;
+  // Entry conflicts with an existing file or directory at the same path or ancestor.
+  FileDirectoryConflict;
+end error;
+
+// Validated relative archive path ready for collision tracking and extraction.
+public type ValidatedPath = record
+  // Slash-separated relative path without leading or trailing slash.
+  public Canonical: string;
+  // Individual validated path segments in order.
+  public Segments: array of string;
+  // Collision key (ASCII lowercased for Portable and Windows policies).
+  public CollisionKey: string;
+  // Whether this entry represents a directory.
+  public IsDirectory: boolean;
+end record;
+
+// Classification of a path already recorded inside a Registry.
+type EntryState = enum
+  // Directory created implicitly as a parent of a descendant entry.
+  ImplicitDirectory;
+  // Directory registered explicitly as its own archive entry.
+  ExplicitDirectory;
+  // Regular file entry.
+  RegularFile;
+end enum;
+
+// Tracks registered archive entry paths and implicit parent directories.
+public type Registry = record
+  // Map from collision key to entry classification.
+  Entries: HashMap.Table of (string, EntryState);
+end record;
+
+// Return the ASCII lowercase equivalent of Byte.
+function LowerAsciiByte(Byte: uint8): uint8;
+begin
+  return if (Byte >= 65) and (Byte <= 90) then
+    Byte + 32
+  else
+    Byte
+  end if;
+end function;
+
+// Return Text with ASCII uppercase letters converted to lowercase.
+function LowerAsciiText(Text: string): string;
+begin
+  const Source: array of uint8 := Text.ToUtf8Bytes();
+  var NeedsCopy: boolean := false;
+  for Index: int64 := 0 to Source.Length() - 1 do
+    const B: uint8 := Source[Index];
+    if (B >= 65) and (B <= 90) then
+      NeedsCopy := true;
+      break;
+    end if;
+  end for;
+
+  if not NeedsCopy then
+    return Text;
+  end if;
+
+  var Output: array of uint8 := array.CreateFilled(Source.Length(), cast 0 as uint8);
+  for Index: int64 := 0 to Source.Length() - 1 do
+    Output[Index] := LowerAsciiByte(Source[Index]);
+  end for;
+
+  return Utf8.Decode(Output).Unwrap();
+end function;
+
+// Return whether segment Bytes[Start..Stop-1] matches a Windows reserved device name.
+// Checks both exact names and the prefix before the first dot (for example `nul.txt`).
+function IsReservedDeviceName(Bytes: array of uint8; Start: int64; Stop: int64): boolean;
+begin
+  var BaseEnd: int64 := Start;
+  while (BaseEnd < Stop) and (Bytes[BaseEnd] <> 46) do
+    BaseEnd := BaseEnd + 1;
+  end while;
+
+  const BaseLen: int64 := BaseEnd - Start;
+  if BaseLen = 3 then
+    const B0: uint8 := LowerAsciiByte(Bytes[Start]);
+    const B1: uint8 := LowerAsciiByte(Bytes[Start + 1]);
+    const B2: uint8 := LowerAsciiByte(Bytes[Start + 2]);
+    return ((B0 = 99) and (B1 = 111) and (B2 = 110))
+      or ((B0 = 112) and (B1 = 114) and (B2 = 110))
+      or ((B0 = 97) and (B1 = 117) and (B2 = 120))
+      or ((B0 = 110) and (B1 = 117) and (B2 = 108));
+  end if;
+
+  if BaseLen = 4 then
+    const B0: uint8 := LowerAsciiByte(Bytes[Start]);
+    const B1: uint8 := LowerAsciiByte(Bytes[Start + 1]);
+    const B2: uint8 := LowerAsciiByte(Bytes[Start + 2]);
+    const B3: uint8 := Bytes[Start + 3];
+    if (B3 < 49) or (B3 > 57) then
+      return false;
+    end if;
+
+    return ((B0 = 99) and (B1 = 111) and (B2 = 109))
+      or ((B0 = 108) and (B1 = 112) and (B2 = 116));
+  end if;
+
+  return false;
+end function;
+
+// Validate a raw archive entry path under Policy and Limits.
+// Allows a single trailing `/` when IsDirectory is true and strips it from Canonical.
+public function Validate(
+  Raw: string;
+  IsDirectory: boolean;
+  Policy: PathPolicy;
+  Limits: PathLimits
+): result of (ValidatedPath, PathError);
+requires (Limits.MaxPathBytes > 0) and (Limits.MaxPathDepth > 0)
+  and (Limits.MaxSegmentBytes > 0);
+begin
+  const Bytes: array of uint8 := Raw.ToUtf8Bytes();
+  const TotalLen: int64 := Bytes.Length();
+  if TotalLen = 0 then
+    return Error(PathError.EmptyPath);
+  end if;
+
+  for Index: int64 := 0 to TotalLen - 1 do
+    const B: uint8 := Bytes[Index];
+    if (B < 32) or (B = 127) then
+      return Error(PathError.InvalidControlChar);
+    end if;
+
+    if B = 92 then
+      return Error(PathError.BackslashSeparator);
+    end if;
+
+    if B = 58 then
+      return Error(PathError.DriveOrStream);
+    end if;
+  end for;
+
+  if Bytes[0] = 47 then
+    return Error(PathError.AbsolutePath);
+  end if;
+
+  var EffectiveLen: int64 := TotalLen;
+  if Bytes[TotalLen - 1] = 47 then
+    if not IsDirectory then
+      return Error(PathError.InvalidSegment);
+    end if;
+
+    EffectiveLen := TotalLen - 1;
+    if EffectiveLen = 0 then
+      return Error(PathError.EmptyPath);
+    end if;
+  end if;
+
+  if EffectiveLen > Limits.MaxPathBytes then
+    return Error(PathError.PathTooLong);
+  end if;
+
+  const CheckWindows: boolean := Policy <> PathPolicy.Posix;
+  var Segments: ArrayList.Buffer of string := ArrayList.Empty();
+  var Start: int64 := 0;
+  while Start <= EffectiveLen do
+    var Stop: int64 := Start;
+    while (Stop < EffectiveLen) and (Bytes[Stop] <> 47) do
+      Stop := Stop + 1;
+    end while;
+
+    const SegLen: int64 := Stop - Start;
+    if SegLen = 0 then
+      return Error(PathError.InvalidSegment);
+    end if;
+
+    if SegLen > Limits.MaxSegmentBytes then
+      return Error(PathError.SegmentTooLong);
+    end if;
+
+    if (SegLen = 1) and (Bytes[Start] = 46) then
+      return Error(PathError.InvalidSegment);
+    end if;
+
+    if (SegLen = 2) and (Bytes[Start] = 46) and (Bytes[Start + 1] = 46) then
+      return Error(PathError.InvalidSegment);
+    end if;
+
+    if CheckWindows then
+      const LastByte: uint8 := Bytes[Stop - 1];
+      if (LastByte = 46) or (LastByte = 32) then
+        return Error(PathError.TrailingDotOrSpace);
+      end if;
+
+      if IsReservedDeviceName(Bytes, Start, Stop) then
+        return Error(PathError.ReservedDeviceName);
+      end if;
+    end if;
+
+    if ArrayList.Length(Segments) >= Limits.MaxPathDepth then
+      return Error(PathError.PathTooDeep);
+    end if;
+
+    ArrayList.Append(var Segments, Utf8.DecodeSlice(Bytes, Start, SegLen).Unwrap());
+    if Stop = EffectiveLen then
+      break;
+    end if;
+
+    Start := Stop + 1;
+  end while;
+
+  const Canonical: string := Utf8.DecodeSlice(Bytes, 0, EffectiveLen).Unwrap();
+  const CollisionKey: string := if CheckWindows then
+    LowerAsciiText(Canonical)
+  else
+    Canonical
+  end if;
+  return Ok(
+    ValidatedPath(
+      Canonical := Canonical,
+      Segments := ArrayList.Finish(Segments),
+      CollisionKey := CollisionKey,
+      IsDirectory := IsDirectory
+    )
+  );
+end function;
+
+// Return an empty collision Registry.
+public function EmptyRegistry(): Registry;
+ensures (Reg: Registry): HashMap.Length(Reg.Entries) = 0;
+begin
+  return Registry(Entries := HashMap.Empty(HashMap.HashText));
+end function;
+
+// Return whether Key is already recorded in Reg as a file, explicit directory, or implicit parent.
+public function ContainsKey(Reg: Registry; Key: string): boolean;
+begin
+  return HashMap.Contains(Reg.Entries, Key);
+end function;
+
+// Collect all strict ancestor directory prefixes of a canonical slash-separated key.
+function AncestorKeys(CollisionKey: string): array of string;
+begin
+  const Bytes: array of uint8 := CollisionKey.ToUtf8Bytes();
+  var Prefixes: ArrayList.Buffer of string := ArrayList.Empty();
+  for Index: int64 := 0 to Bytes.Length() - 1 do
+    if Bytes[Index] = 47 then
+      ArrayList.Append(var Prefixes, Utf8.DecodeSlice(Bytes, 0, Index).Unwrap());
+    end if;
+  end for;
+
+  return ArrayList.Finish(Prefixes);
+end function;
+
+// Register Path in Reg, rejecting duplicate entries and file-versus-directory conflicts.
+// Implicit parent directories are upgraded without error when registered explicitly later.
+// Leaves Reg unchanged if registration returns an error.
+public function Register(var Reg: Registry; Path: ValidatedPath): result of (boolean, PathError);
+begin
+  const Ancestors: array of string := AncestorKeys(Path.CollisionKey);
+  for Ancestor: string in Ancestors do
+    case HashMap.TryGet(Reg.Entries, Ancestor) of
+      when Some(EntryState.RegularFile):
+        return Error(PathError.FileDirectoryConflict);
+      when Some(EntryState.ImplicitDirectory):
+        null;
+      when Some(EntryState.ExplicitDirectory):
+        null;
+      when None:
+        null;
+    end case;
+  end for;
+
+  case HashMap.TryGet(Reg.Entries, Path.CollisionKey) of
+    when Some(EntryState.RegularFile):
+      return if Path.IsDirectory then
+        Error(PathError.FileDirectoryConflict)
+      else
+        Error(PathError.Collision)
+      end if;
+    when Some(EntryState.ExplicitDirectory):
+      return if Path.IsDirectory then
+        Error(PathError.Collision)
+      else
+        Error(PathError.FileDirectoryConflict)
+      end if;
+    when Some(EntryState.ImplicitDirectory):
+      if not Path.IsDirectory then
+        return Error(PathError.FileDirectoryConflict);
+      end if;
+    when None:
+      null;
+  end case;
+
+  for Ancestor: string in Ancestors do
+    if not HashMap.Contains(Reg.Entries, Ancestor) then
+      HashMap.Set(var Reg.Entries, Ancestor, EntryState.ImplicitDirectory);
+    end if;
+  end for;
+
+  const NextState: EntryState := if Path.IsDirectory then
+    EntryState.ExplicitDirectory
+  else
+    EntryState.RegularFile
+  end if;
+  HashMap.Set(var Reg.Entries, Path.CollisionKey, NextState);
+  return Ok(true);
+end function;
+
+end unit;
+

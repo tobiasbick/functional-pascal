@@ -1,52 +1,95 @@
-# Shared DEFLATE decoder
+# Std.Compress.Deflate
 
-[`Std.Compress.Gzip`](gzip.md) and [`Std.Graphics.Png`](../graphics/png.md) use the same private
-[DEFLATE](https://www.rfc-editor.org/rfc/rfc1951.html) decoder. Each format checks its own header and trailer.
+`Std.Compress.Deflate` encodes and decodes raw [RFC 1951](https://www.rfc-editor.org/rfc/rfc1951.html) DEFLATE streams.
+[`Std.Compress.Gzip`](gzip.md), [`Std.Compress.Zlib`](zlib.md), and [`Std.Graphics.Png`](../graphics/png.md) share the same encoder and decoder units.
 
 | Caller | History limit | End of input |
 | --- | --- | --- |
-| gzip | 32768 bytes per member | Read the little-endian CRC-32 and size. Another member can follow. |
-| [zlib](https://www.rfc-editor.org/rfc/rfc1950.html) in PNG | 256 to 32768 bytes from the header | Read one big-endian Adler-32 checksum. Reject trailing bytes. |
+| Raw `Std.Compress.Deflate` | 256 to 32768 bytes from `DecoderOptions` | Stop at the final block. Strict one-shot calls reject trailing bytes. |
+| [`Std.Compress.Gzip`](gzip.md) | 32768 bytes per member | Read the little-endian CRC-32 and size. Another member can follow. |
+| [`Std.Compress.Zlib`](zlib.md) | 256 to 32768 bytes from the header | Read one big-endian Adler-32 checksum. Reject trailing bytes. |
 
-## Block boundaries
+## One-shot compression
 
-`Start(WindowBytes)` sets the maximum distance for one stream.
-`Feed` reads from the supplied byte position and writes into an empty output array.
-It handles stored blocks, fixed Huffman tables and dynamic Huffman tables.
-A partial code preserves its pending bits and the current decode step for the next chunk.
+Use `Compress(Data)` or `CompressWith(Data, Options)` to encode one byte array.
+Use `Decompress(Data, MaxOutputBytes)` or `DecompressWith(Data, Options)` to decode one strict raw DEFLATE stream.
+One-shot decoders require the final block and reject both truncation and trailing bytes.
 
-The decoder checks the remaining output limit before it appends a literal, a stored range or a match.
-Stop at the end of the last block and leave the byte position at the wrapper trailer.
-The gzip caller subtracts all previous output from the stream budget.
-The PNG caller requires the exact number of filtered bytes for the image.
+```pascal
+program RoundTripDeflate;
 
-## Huffman symbols and matches
+uses Std.Compress.Deflate as Deflate;
+uses Std.Console as Console;
+uses Std.Text.Utf8 as Utf8;
 
-The decoder builds a lookup table for literal and length codes of up to nine bits.
-It uses at most 512 entries of 16 bits each (1 KiB).
-The low four bits give the code width. The remaining bits give the symbol.
-An entry can match only when the buffer contains all bits of the code.
-The decoder reads another byte only when necessary. This keeps the trailer available to the caller.
-For longer codes and unused prefixes, the decoder checks the full canonical code, up to 15 bits.
+begin
+  const Packed: array of uint8 := Deflate.Compress('Hello, deflate!'.ToUtf8Bytes()).Unwrap();
+  const Plain: array of uint8 := Deflate.Decompress(Packed, 1024).Unwrap();
+  Console.WriteLn(Utf8.Decode(Plain).Unwrap());
+end;
 
-After it reads a distance, the decoder checks the available history and the window limit.
-It grows the output buffer only if the entire match does not fit.
-It copies forward from the previous chunk and then from the current output.
-This permits a match to read bytes that it wrote earlier in the same call.
+end program;
 
-See the [gzip tests](gzip.md#tests) and the [complete PNG and gzip measurements](../../program-structure/compiler/fpasm-ranges.md#complete-sdk-workloads).
+```
 
-## PNG wrapper
+## Streaming decoding
 
-Accept method 8 with a valid window code. The two header bytes as a big-endian integer must be divisible by 31.
-Reject preset dictionaries. Start Adler-32 with 1 and 0, and reduce both sums modulo 65521.
-Check the checksum over the uncompressed rows, including their filter bytes.
-The [PNG chunk checks](../graphics/png.md#validation) use the same CRC-32 polynomial as gzip, with a separate state per chunk.
+Start a decoder with `StartDecoder(Options)`.
+`StartDecoder` checks that `WindowBytes` is in `256..32768`, `MaxStepOutputBytes >= 1`, and `MaxWorkingBytes >= 0`.
+Call `DecodeStep(var State, Input)` to advance decoding.
+Each call returns a `StepResult` with `Status`, `Consumed`, and `Output`.
+
+| `StepStatus` | Meaning |
+| --- | --- |
+| `NeedInput` | Supply more input bytes starting after `Consumed`. |
+| `NeedOutput` | Consume `Output` and call `DecodeStep` again with the unconsumed input. |
+| `Completed` | The final block completed. `Consumed` gives the first unconsumed trailer byte index. |
+
+Use `TotalOutput(State)` to read cumulative emitted bytes.
+Use `WorkingBytes(State)` to read the current window and table footprint in bytes.
+Call `FinishDecoder(var State)` after `Completed` to close the decoder.
+A zero `MaxOutputBytes` budget (`Some(0)`) succeeds on empty streams.
+
+## Streaming encoding
+
+Start an encoder with `StartEncoder(Options)`.
+Select `CompressionMode.Default` for Fixed Huffman LZ77 blocks or `CompressionMode.Stored` for uncompressed stored blocks.
+Call `EncodeChunk(var State, Input)` for each plaintext chunk.
+Call `FinishEncoder(var State)` to emit the final block and flush remaining bits.
+Set `EncoderOptions.MaxOutputBytes` to cap compressed output bytes.
+
+## Block boundaries and memory
+
+The decoder handles stored, fixed Huffman, and dynamic Huffman blocks.
+It builds a 9-bit prefix lookup table of at most 512 entries (1 KiB) for literal and length codes.
+The decoder reads another input byte only when buffered bits cannot resolve the current symbol.
+When a step hits `MaxStepOutputBytes`, pending literal bytes and match state stay in `State` until the next call.
+Before retaining tables or history bytes, the decoder checks `MaxWorkingBytes` independently of `MaxOutputBytes`.
+
+## Errors
+
+| `DeflateError` | Cause |
+| --- | --- |
+| `InvalidOption` | `WindowBytes`, `MaxStepOutputBytes`, or `MaxWorkingBytes` is out of range |
+| `InvalidStream` | A block header, stored length, Huffman code, or back-reference distance is invalid |
+| `Truncated` | Input ended before the final block completed |
+| `TrailingBytes` | Extra bytes followed the final block in strict one-shot mode |
+| `OutputLimit` | Encoded or decoded output exceeded `MaxOutputBytes` |
+| `MemoryLimit` | Sliding window and Huffman tables exceeded `MaxWorkingBytes` |
+| `InvalidState` | The encoder or decoder is already closed or failed |
+
+## Tests
+
+The [DEFLATE unit tests](../../../../tests/fpas/std/compress/deflate.fpas) test stored, fixed, and dynamic fixtures, 1-byte splits, and `NeedOutput` resumption.
+They also check zero output budgets, exact unconsumed trailer indices, truncation, trailing bytes, working memory limits, and both encoder modes.
 
 ## Source
 
+- [Public DEFLATE unit](../../../../src/fpas/std/compress/deflate.fpas)
 - [CRC-32 byte table](../../../../src/fpas/std/compress/crc32.fpas)
 - [Sliding history](../../../../src/fpas/std/compress/deflate/history.fpas)
 - [Canonical codes](../../../../src/fpas/std/compress/deflate/huffman.fpas)
+- [Incremental encoder](../../../../src/fpas/std/compress/deflate/encode.fpas)
 - [Incremental decoder](../../../../src/fpas/std/compress/deflate/inflate.fpas)
-- [Bounded zlib wrapper](../../../../src/fpas/std/compress/zlib.fpas)
+- [DEFLATE unit tests](../../../../tests/fpas/std/compress/deflate.fpas)
+- [Public zlib wrapper](zlib.md)

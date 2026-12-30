@@ -1,0 +1,543 @@
+// [Documentation](../../../../docs/pascal/std/compress/zstd.md)
+
+unit Tests.Fpas.Std.Compress.Zstd;
+
+uses Std.Bytes as Bytes;
+uses Std.Collections.Arrays as Arrays;
+uses Std.Compress.Zstd as Zstd;
+uses Std.Math.Bits as Bits;
+uses Std.Math.Integer as Integer;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+const XxhP1: uint64 := $9E3779B185EBCA87;
+const XxhP2: uint64 := $C2B2AE3D27D4EB4F;
+const XxhP3: uint64 := $165667B19E3779F9;
+const XxhP4: uint64 := $85EBCA77C2B2AE63;
+const XxhP5: uint64 := $27D4EB2F165667C5;
+
+function XxhMul(Left: uint64; Right: uint64): uint64;
+begin
+  const Mask: uint64 := $FFFFFFFF;
+  const ALo: uint64 := Left and Mask;
+  const AHi: uint64 := Left shr 32;
+  const BLo: uint64 := Right and Mask;
+  const BHi: uint64 := Right shr 32;
+  const Low: uint64 := ALo * BLo;
+  const Mid: uint64 := (((ALo * BHi) and Mask) + ((AHi * BLo) and Mask)) shl 32;
+  return Integer.WrappingAdd(Low, Mid);
+end function;
+
+function RefU32Le(Data: array of uint8; Offset: int64): uint32;
+begin
+  return (cast Data[Offset] as uint32) or ((cast Data[Offset + 1] as uint32) shl 8)
+    or ((cast Data[Offset + 2] as uint32) shl 16) or ((cast Data[Offset + 3] as uint32) shl 24);
+end function;
+
+function RefU64Le(Data: array of uint8; Offset: int64): uint64;
+begin
+  return (cast RefU32Le(Data, Offset) as uint64)
+    or ((cast RefU32Le(Data, Offset + 4) as uint64) shl 32);
+end function;
+
+function RefRound(Acc: uint64; Lane: uint64): uint64;
+begin
+  const Mixed: uint64 := Integer.WrappingAdd(Acc, XxhMul(Lane, XxhP2));
+  return XxhMul(Bits.RotateLeft(Mixed, 31), XxhP1);
+end function;
+
+function RefMerge(Acc: uint64; Val: uint64): uint64;
+begin
+  return Integer.WrappingAdd(XxhMul(Acc xor RefRound(0, Val), XxhP1), XxhP4);
+end function;
+
+function RefXxh64Low32(Data: array of uint8): uint32;
+begin
+  const Len: int64 := Data.Length();
+  var Pos: int64 := 0;
+  var H: uint64 := 0;
+  if Len >= 32 then
+    var V1: uint64 := Integer.WrappingAdd(XxhP1, XxhP2);
+    var V2: uint64 := XxhP2;
+    var V3: uint64 := 0;
+    var V4: uint64 := Integer.WrappingSubtract(0, XxhP1);
+    while Pos + 32 <= Len do
+      V1 := RefRound(V1, RefU64Le(Data, Pos));
+      V2 := RefRound(V2, RefU64Le(Data, Pos + 8));
+      V3 := RefRound(V3, RefU64Le(Data, Pos + 16));
+      V4 := RefRound(V4, RefU64Le(Data, Pos + 24));
+      Pos := Pos + 32;
+    end while;
+
+    H := Integer.WrappingAdd(
+      Integer.WrappingAdd(Bits.RotateLeft(V1, 1), Bits.RotateLeft(V2, 7)),
+      Integer.WrappingAdd(Bits.RotateLeft(V3, 12), Bits.RotateLeft(V4, 18))
+    );
+    H := RefMerge(H, V1);
+    H := RefMerge(H, V2);
+    H := RefMerge(H, V3);
+    H := RefMerge(H, V4);
+  else
+    H := XxhP5;
+  end if;
+
+  H := Integer.WrappingAdd(H, cast Len as uint64);
+  while Pos + 8 <= Len do
+    H := H xor RefRound(0, RefU64Le(Data, Pos));
+    H := Integer.WrappingAdd(XxhMul(Bits.RotateLeft(H, 27), XxhP1), XxhP4);
+    Pos := Pos + 8;
+  end while;
+
+  if Pos + 4 <= Len then
+    H := H xor XxhMul(cast RefU32Le(Data, Pos) as uint64, XxhP1);
+    H := Integer.WrappingAdd(XxhMul(Bits.RotateLeft(H, 23), XxhP2), XxhP3);
+    Pos := Pos + 4;
+  end if;
+
+  while Pos < Len do
+    H := H xor XxhMul(cast Data[Pos] as uint64, XxhP5);
+    H := XxhMul(Bits.RotateLeft(H, 11), XxhP1);
+    Pos := Pos + 1;
+  end while;
+
+  H := H xor (H shr 33);
+  H := XxhMul(H, XxhP2);
+  H := H xor (H shr 29);
+  H := XxhMul(H, XxhP3);
+  H := H xor (H shr 32);
+  return cast (H and $FFFFFFFF) as uint32;
+end function;
+
+function AppendU32Le(Data: array of uint8; Value: uint32): array of uint8;
+begin
+  return Data + [
+    cast (Value and $FF) as uint8,
+    cast ((Value shr 8) and $FF) as uint8,
+    cast ((Value shr 16) and $FF) as uint8,
+    cast ((Value shr 24) and $FF) as uint8
+  ];
+end function;
+
+function MakeRawFrame(Payload: array of uint8; WithChecksum: boolean): array of uint8;
+begin
+  var Out: array of uint8 := [$28, $B5, $2F, $FD];
+  const Fhd: uint8 := if WithChecksum then
+    $24
+  else
+    $20
+  end if;
+  Out := Out + [Fhd, cast Payload.Length() as uint8];
+  const Hdr: int64 := (Payload.Length() shl 3) or 1;
+  Out := Out + [
+    cast (Hdr and $FF) as uint8,
+    cast ((Hdr shr 8) and $FF) as uint8,
+    cast ((Hdr shr 16) and $FF) as uint8
+  ] + Payload;
+  if WithChecksum then
+    Out := AppendU32Le(Out, RefXxh64Low32(Payload));
+  end if;
+
+  return Out;
+end function;
+
+function MakeSkippableFrame(MagicLow: uint8; Payload: array of uint8): array of uint8;
+begin
+  var Out: array of uint8 := [$50 or MagicLow, $2A, $4D, $18];
+  Out := AppendU32Le(Out, cast Payload.Length() as uint32);
+  return Out + Payload;
+end function;
+
+function MakeBlockWithHeader(Last: boolean; BlockType: int64; Body: array of uint8): array of uint8;
+begin
+  const Hdr: int64 := (if Last then
+    1
+  else
+    0
+  end if) or (BlockType shl 1) or (Body.Length() shl 3);
+  return [
+    cast (Hdr and $FF) as uint8,
+    cast ((Hdr shr 8) and $FF) as uint8,
+    cast ((Hdr shr 16) and $FF) as uint8
+  ] + Body;
+end function;
+
+function DecodeInChunks(
+  Wire: array of uint8;
+  Step: int64;
+  Options: Zstd.DecoderOptions
+): result of (array of uint8, Zstd.ZstdError);
+begin
+  var Dec: Zstd.Decoder := Zstd.StartDecoder(Options);
+  var Out: Bytes.Buffer := Bytes.Empty();
+  var Pos: int64 := 0;
+  while Pos < Wire.Length() do
+    const Take: int64 := if Wire.Length() - Pos < Step then
+      Wire.Length() - Pos
+    else
+      Step
+    end if;
+    const Res: Zstd.StepResult := try Zstd.DecodeStep(var Dec, Arrays.Slice(Wire, Pos, Take));
+    Bytes.AppendBytes(var Out, Res.Output);
+    Pos := Pos + Take;
+  end while;
+
+  const Final: Zstd.StepResult := try Zstd.FinishDecoder(var Dec);
+  Bytes.AppendBytes(var Out, Final.Output);
+  return Ok(Bytes.Finish(Out));
+end function;
+
+function MakePseudoRandomBytes(Count: int64): array of uint8;
+begin
+  var Out: Bytes.Buffer := Bytes.Empty();
+  var State: uint64 := $8817264546332525;
+  for I: int64 := 0 to Count - 1 do
+    State := State xor (State shl 13);
+    State := State xor (State shr 7);
+    State := State xor (State shl 17);
+    Bytes.Append(var Out, cast (State and $FF) as uint8);
+  end for;
+
+  return Bytes.Finish(Out);
+end function;
+
+function MakeMixedPayload(Lines: int64): array of uint8;
+begin
+  var Out: Bytes.Buffer := Bytes.Empty();
+  for I: int64 := 0 to Lines - 1 do
+    Bytes.AppendBytes(
+      var Out,
+      ('{"event":"metric","service":"worker-alpha","region":"eu-central-1","ok":true,"n":' +
+        (if (I mod 3) = 0 then
+        '100'
+      elsif (I mod 3) = 1 then
+        '200'
+      else
+        '300'
+      end if) + '}'#10).ToUtf8Bytes()
+    );
+  end for;
+
+  return Bytes.Finish(Out);
+end function;
+
+@Test.Fact
+procedure EmitsStandardEmptyFrameChecksumAndDecodesWithZeroLimit();
+begin
+  // RFC 8878 empty frame with single-segment FCS=0 and XXH64("") low 32 bits = $51D8E999.
+  const EmptyWire: array of uint8 := Zstd.Compress([]).Unwrap();
+  const ExpectedEmpty: array of uint8 := [
+    $28, $B5, $2F, $FD, $24, $00, $01, $00, $00, $99, $E9, $D8, $51
+  ];
+  Assert.Equal(ExpectedEmpty, EmptyWire);
+  Assert.Equal([], Zstd.Decompress(EmptyWire, 0).Unwrap());
+  Assert.Equal(
+    [],
+    DecodeInChunks(EmptyWire, 1, Zstd.DecoderOptions(MaxOutputBytes := Some(0))).Unwrap()
+  );
+end procedure;
+
+@Test.Fact
+procedure DecodesRawRleSkippableAndConcatenatedFrames();
+begin
+  const RawPlain: array of uint8 := 'Hello, zstd!'.ToUtf8Bytes();
+  const RawFrame: array of uint8 := MakeRawFrame(RawPlain, true);
+  Assert.Equal(RawPlain, Zstd.Decompress(RawFrame, 64).Unwrap());
+  Assert.Equal(RawPlain, DecodeInChunks(RawFrame, 1, Zstd.DecoderOptions()).Unwrap());
+
+  // RLE block of 1000 'A' bytes with 2-byte FCS (1000 - 256 = 744 = 0x02E8).
+  const ExpectedRle: array of uint8 := array.CreateFilled(1000, cast 65 as uint8);
+  var RleFrame: array of uint8 := [$28, $B5, $2F, $FD, $64, $E8, $02, $43, $1F, $00, $41];
+  RleFrame := AppendU32Le(RleFrame, RefXxh64Low32(ExpectedRle));
+  Assert.Equal(ExpectedRle, DecodeInChunks(RleFrame, 1, Zstd.DecoderOptions()).Unwrap());
+
+  // Concatenated frames with skippable frames before and between them.
+  const Skip1: array of uint8 := MakeSkippableFrame(0, 'meta'.ToUtf8Bytes());
+  const Skip2: array of uint8 := MakeSkippableFrame(15, [1, 2, 3, 4, 5]);
+  const Combined: array of uint8 := Skip1 + RawFrame + Skip2 + RleFrame;
+  var Dec: Zstd.Decoder := Zstd.StartDecoder(Zstd.DecoderOptions());
+  const Step: Zstd.StepResult := Zstd.DecodeStep(var Dec, Combined).Unwrap();
+  discard Zstd.FinishDecoder(var Dec).Unwrap();
+  Assert.Equal(RawPlain + ExpectedRle, Step.Output);
+  Assert.Equal(cast 2 as uint64, Zstd.FramesCompleted(Dec));
+  Assert.Equal(cast 1012 as uint64, Zstd.TotalOutput(Dec));
+end procedure;
+
+@Test.Fact
+procedure DecodesCompressedTreelessAndFourStreamHuffmanLiterals();
+begin
+  // Direct weights for symbols 0..2: sym0=1 (code 00, len 2), sym1=1 (code 01, len 2), sym2=2 (inferred, code 1, len 1).
+  // Header byte: 127 + 2 = 129 ($81), 1 byte weights: (1<<4)|1 = $11.
+  // Encode [2, 2, 1, 0, 2, 1] reversed: [1, 2, 0, 1, 2, 2] -> bits 01 1 00 01 1 1 + sentinel 1
+  // LSB-first bits: 1,0 (1), 1 (2), 0,0 (0), 1,0 (1), 1 (2), 1 (2), 1 (sentinel) = 10 bits: 1110100101 -> $E5, $03?
+  // Trace exact: bits 0..1=01(1), bit 2=1(2), bits 3..4=00(0), bits 5..6=01(1), bit 7=1(2), bit 8=1(2), bit 9=1(sentinel).
+  // Byte 0 (bits 0..7): 1_01_00_1_01 = 0b10100101 = $A5. Byte 1 (bits 8..9): 0b11 = $03.
+  // Wait: verify backward decode: sentinel at bit 9. Remaining bits 8..0 = 1, 1, 01, 00, 1, 01 -> 2, 2, 1, 0, 2, 1!
+  const LitStream: array of uint8 := [$A5, $03];
+  const TreeDesc: array of uint8 := [$81, $11];
+  const CompLit: array of uint8 := TreeDesc + LitStream;
+  // Compressed literals (type=2), sizeFmt=0 (1-stream), regen=6, comp=4 -> (4<<14)|(6<<4)|2 = $10062.
+  const LitHdr1: array of uint8 := [$62, $00, $01];
+  const Block1: array of uint8 := MakeBlockWithHeader(false, 2, LitHdr1 + CompLit + [0]);
+
+  // Block 2: Treeless literals (type=3), sizeFmt=0, regen=6, comp=2 -> (2<<14)|(6<<4)|3 = $08063.
+  const LitHdr2: array of uint8 := [$63, $80, $00];
+  const Block2: array of uint8 := MakeBlockWithHeader(false, 2, LitHdr2 + LitStream + [0]);
+
+  // Block 3: 4-stream treeless literals reusing same tree for 6 bytes: R1=2,R2=2,R3=2,R4=0.
+  // Each stream of [2, 2] = bits 1,1,1(sentinel) = $07. Stream 4 empty = $01.
+  const Jump: array of uint8 := [$01, $00, $01, $00, $01, $00];
+  const FourBody: array of uint8 := Jump + [$07, $07, $07, $01];
+  // sizeFmt=1 (4-stream), type=3, regen=6, comp=10 -> (10<<14)|(6<<4)|7 = $28067.
+  const LitHdr3: array of uint8 := [$67, $80, $02];
+  const Block3: array of uint8 := MakeBlockWithHeader(true, 2, LitHdr3 + FourBody + [0]);
+
+  const Frame: array of uint8 := [$28, $B5, $2F, $FD, $20, 18] + Block1 + Block2 + Block3;
+  const Expected: array of uint8 := [2, 2, 1, 0, 2, 1, 2, 2, 1, 0, 2, 1, 2, 2, 2, 2, 2, 2];
+  Assert.Equal(Expected, DecodeInChunks(Frame, 1, Zstd.DecoderOptions()).Unwrap());
+
+  // Treeless literals in the very first block must fail with InvalidLiterals.
+  const BadFirst: array of uint8 := [$28, $B5, $2F, $FD, $20, 6] +
+    MakeBlockWithHeader(true, 2, LitHdr2 + LitStream + [0]);
+  Assert.IsTrue(Zstd.Decompress(BadFirst, 64) is Error(Zstd.ZstdError.InvalidLiterals));
+end procedure;
+
+@Test.Fact
+procedure DecodesRleAndRepeatSequenceTablesWithRepeatOffsets();
+begin
+  // Block 1: 4 raw literals 'abcd' + 2 sequences using RLE tables:
+  // LL=0 (len 0), OF=0 (OfValue=1, LL=0 -> Rep1=4!), ML=1 (len 4).
+  // Wait: start with Raw block of 4 bytes 'abcd', then compressed block repeating it twice!
+  const RawBlock: array of uint8 := MakeBlockWithHeader(false, 0, 'abcd'.ToUtf8Bytes());
+  // Compressed block: 0 raw literals ($00), 1 sequence ($01), modes RLE/RLE/RLE ($54),
+  // LL=0 ($00), OF=0 ($00 -> OfValue=1, since LL=0 uses Rep1=4!), ML=1 ($01 -> len 4),
+  // bitstream: 0 payload bits + sentinel 1 = $01.
+  const SeqBody1: array of uint8 := [$00, $01, $54, $00, $00, $01, $01];
+  const CompBlock1: array of uint8 := MakeBlockWithHeader(false, 2, SeqBody1);
+
+  // Block 2: Repeat modes (3/3/3 -> $FC) repeating 'abcd' again (now Rep0=4, Rep1=1 -> OfValue=1 gives Rep1=1 -> 'dddd'!).
+  const SeqBody2: array of uint8 := [$00, $01, $FC, $01];
+  const CompBlock2: array of uint8 := MakeBlockWithHeader(true, 2, SeqBody2);
+
+  const Frame: array of uint8 := [$28, $B5, $2F, $FD, $20, 12] + RawBlock + CompBlock1 + CompBlock2;
+  Assert.Equal(
+    'abcdabcddddd'.ToUtf8Bytes(),
+    DecodeInChunks(Frame, 1, Zstd.DecoderOptions()).Unwrap()
+  );
+
+  // Repeat mode in the first sequence block without prior table must fail.
+  const BadRepeat: array of uint8 := [$28, $B5, $2F, $FD, $20, 12] + RawBlock +
+    MakeBlockWithHeader(true, 2, SeqBody2);
+  Assert.IsTrue(Zstd.Decompress(BadRepeat, 64) is Error(Zstd.ZstdError.InvalidSequences));
+end procedure;
+
+@Test.Fact
+procedure RejectsSecurityViolationsAndMalformedStreams();
+begin
+  // Unknown Dictionary ID (1-byte, 4-byte) rejected immediately before emitting output.
+  const Did1: array of uint8 := [$28, $B5, $2F, $FD, $21, $2A, $00, $01, $00, $00];
+  Assert.IsTrue(Zstd.Decompress(Did1, 64) is Error(Zstd.ZstdError.DictionaryUnsupported(42)));
+
+  const Did4: array of uint8 := [$28, $B5, $2F, $FD, $23, $EF, $BE, $AD, $DE, $00, $01, $00, $00];
+  Assert.IsTrue(
+    Zstd.Decompress(Did4, 64) is Error(Zstd.ZstdError.DictionaryUnsupported($DEADBEEF))
+  );
+
+  // Reserved FHD bits ($08 and $10) rejected.
+  const ResBit1: array of uint8 := [$28, $B5, $2F, $FD, $08, $00, $01, $00, $00];
+  const ResBit2: array of uint8 := [$28, $B5, $2F, $FD, $10, $00, $01, $00, $00];
+  Assert.IsTrue(Zstd.Decompress(ResBit1, 64) is Error(Zstd.ZstdError.ReservedBit));
+  Assert.IsTrue(Zstd.Decompress(ResBit2, 64) is Error(Zstd.ZstdError.ReservedBit));
+
+  // Reserved sequence mode bits (low 2 bits non-zero) rejected.
+  const BadSeqModes: array of uint8 := [$28, $B5, $2F, $FD, $20, $03] +
+    MakeBlockWithHeader(true, 2, [$00, $01, $01, $01]);
+  Assert.IsTrue(Zstd.Decompress(BadSeqModes, 64) is Error(Zstd.ZstdError.ReservedBit));
+
+  // Large advertised FCS without pre-allocation fails with ContentSizeMismatch.
+  const LieFcs: array of uint8 := [
+    $28, $B5, $2F, $FD, $80, $00, $00, $CA, $9A, $3B, $21, $00, $00, $74, $65, $73, $74
+  ];
+  Assert.IsTrue(Zstd.Decompress(LieFcs, 16) is Error(Zstd.ZstdError.ContentSizeMismatch));
+
+  // WindowLimit enforced before decoding blocks.
+  const BigWin: array of uint8 := [$28, $B5, $2F, $FD, $00, $F8, $01, $00, $00];
+  Assert.IsTrue(
+    Zstd.DecompressWith(BigWin, Zstd.DecoderOptions(MaxWindowBytes := 1024)) is
+    Error(Zstd.ZstdError.WindowLimit)
+  );
+
+  // FrameLimit enforced.
+  const OneFrame: array of uint8 := MakeRawFrame('hi'.ToUtf8Bytes(), true);
+  Assert.IsTrue(
+    Zstd.DecompressWith(OneFrame + OneFrame, Zstd.DecoderOptions(MaxFrames := 1)) is
+    Error(Zstd.ZstdError.FrameLimit)
+  );
+
+  // TrailingBytes rejected when AllowConcatenated is false.
+  Assert.IsTrue(
+    Zstd.DecompressWith(OneFrame + OneFrame, Zstd.DecoderOptions(AllowConcatenated := false)) is
+    Error(Zstd.ZstdError.TrailingBytes)
+  );
+
+  // Skippable frame rejected when disabled or exceeding MaxSkippableBytes.
+  const Skip: array of uint8 := MakeSkippableFrame(0, 'abcdef'.ToUtf8Bytes());
+  Assert.IsTrue(
+    Zstd.DecompressWith(Skip, Zstd.DecoderOptions(AllowSkippable := false)) is
+    Error(Zstd.ZstdError.InvalidMagic)
+  );
+  Assert.IsTrue(
+    Zstd.DecompressWith(Skip, Zstd.DecoderOptions(MaxSkippableBytes := 5)) is
+    Error(Zstd.ZstdError.SkippableLimit)
+  );
+
+  // Reserved block type 3 rejected.
+  const BadBlock: array of uint8 := [$28, $B5, $2F, $FD, $20, $00, $07, $00, $00];
+  Assert.IsTrue(Zstd.Decompress(BadBlock, 64) is Error(Zstd.ZstdError.InvalidBlock));
+
+  // Corrupt checksum rejected.
+  var BadSum: array of uint8 := OneFrame;
+  BadSum[BadSum.Length() - 1] := BadSum[BadSum.Length() - 1] xor $01;
+  Assert.IsTrue(Zstd.Decompress(BadSum, 64) is Error(Zstd.ZstdError.InvalidChecksum));
+
+  // Invalid magic rejected.
+  Assert.IsTrue(Zstd.Decompress([1, 2, 3, 4], 64) is Error(Zstd.ZstdError.InvalidMagic));
+
+  // Invalid option rejected.
+  Assert.IsTrue(
+    Zstd.CompressWith('a'.ToUtf8Bytes(), Zstd.EncoderOptions(MaxBlockBytes := 0)) is
+    Error(Zstd.ZstdError.InvalidOption)
+  );
+  Assert.IsTrue(
+    Zstd.CompressWith('a'.ToUtf8Bytes(), Zstd.EncoderOptions(MaxBlockBytes := 131073)) is
+    Error(Zstd.ZstdError.InvalidOption)
+  );
+
+  // Repeat offset LL=0, OffsetValue=3 with Rep0=1 -> Rep0-1 = 0 -> InvalidDistance.
+  const ZeroDistBody: array of uint8 := [$00, $01, $54, $00, $01, $00, $03];
+  const ZeroDistFrame: array of uint8 := [$28, $B5, $2F, $FD, $20, $03] +
+    MakeBlockWithHeader(true, 2, ZeroDistBody);
+  Assert.IsTrue(Zstd.Decompress(ZeroDistFrame, 64) is Error(Zstd.ZstdError.InvalidDistance));
+
+  // Truncation at every prefix fails cleanly.
+  for Cut: int64 := 0 to OneFrame.Length() - 1 do
+    Assert.IsTrue(
+      Zstd.Decompress(Arrays.Slice(OneFrame, 0, Cut), 64) is Error(Zstd.ZstdError.Truncated)
+    );
+  end for;
+end procedure;
+
+@Test.Fact
+procedure RoundTripsRepetitiveMixedAndIncompressiblePayloads();
+begin
+  // Repetitive payload produces an RLE block (type=1).
+  const Rep: array of uint8 := array.CreateFilled(50000, cast 88 as uint8);
+  const RepWire: array of uint8 := Zstd.Compress(Rep).Unwrap();
+  Assert.IsTrue(RepWire.Length() < 32);
+  Assert.Equal(cast 1 as uint8, (RepWire[7] shr 1) and 3);
+  Assert.Equal(Rep, Zstd.Decompress(RepWire, 50000).Unwrap());
+
+  // Mixed structured JSON payload (> 131072 bytes across multiple blocks + history).
+  const Mixed: array of uint8 := MakeMixedPayload(2000);
+  Assert.IsTrue(Mixed.Length() > 131072);
+  const MixedWire: array of uint8 := Zstd.Compress(Mixed).Unwrap();
+  Assert.IsTrue(MixedWire.Length() < Mixed.Length() div 4);
+  Assert.Equal(Mixed, DecodeInChunks(MixedWire, 17, Zstd.DecoderOptions()).Unwrap());
+
+  // Skewed ASCII text exercises 4-stream Huffman-compressed literals.
+  var SkewBuf: Bytes.Buffer := Bytes.Empty();
+  var SkewState: uint64 := 1234567;
+  const Alphabet: array of uint8 := 'eeeeeeeetttttttaaaaaaaooooooinnnnnshrdlu '.ToUtf8Bytes();
+  for I: int64 := 0 to 16383 do
+    SkewState := SkewState xor (SkewState shl 13);
+    SkewState := SkewState xor (SkewState shr 7);
+    SkewState := SkewState xor (SkewState shl 17);
+    Bytes.Append(
+      var SkewBuf,
+      Alphabet[cast (SkewState mod cast Alphabet.Length() as uint64) as int64]
+    );
+  end for;
+
+  const Skew: array of uint8 := Bytes.Finish(SkewBuf);
+  const SkewWire: array of uint8 := Zstd.Compress(Skew).Unwrap();
+  Assert.IsTrue(SkewWire.Length() < 12000);
+  Assert.Equal(Skew, Zstd.Decompress(SkewWire, 16384).Unwrap());
+
+  // Incompressible pseudo-random payload falls back to Raw blocks without bloating.
+  const Rand: array of uint8 := MakePseudoRandomBytes(16384);
+  const RandWire: array of uint8 := Zstd.Compress(Rand).Unwrap();
+  Assert.IsTrue(RandWire.Length() <= Rand.Length() + 32);
+  Assert.Equal(Rand, Zstd.Decompress(RandWire, 16384).Unwrap());
+
+  // Raw compression mode round-trips cleanly.
+  const RawModeWire: array of uint8 := Zstd.CompressWith(
+    Mixed[0..4095],
+    Zstd.EncoderOptions(Mode := Zstd.CompressionMode.Raw, IncludeChecksum := false)
+  ).Unwrap();
+  Assert.IsTrue(RawModeWire.Length() >= 4096);
+  Assert.Equal(Mixed[0..4095], Zstd.Decompress(RawModeWire, 4096).Unwrap());
+
+  // Streaming encoder + streaming decoder with small block size and no content size header.
+  const Opts: Zstd.EncoderOptions := Zstd.EncoderOptions(
+    IncludeChecksum := true,
+    IncludeContentSize := false,
+    MaxBlockBytes := 1024
+  );
+  var Enc: Zstd.Encoder := Zstd.StartEncoder(Opts);
+  var Dec: Zstd.Decoder := Zstd.StartDecoder(Zstd.DecoderOptions());
+  var Out: Bytes.Buffer := Bytes.Empty();
+  var Pos: int64 := 0;
+  const StreamSrc: array of uint8 := MakeMixedPayload(80);
+  while Pos < StreamSrc.Length() do
+    const Take: int64 := if StreamSrc.Length() - Pos < 333 then
+      StreamSrc.Length() - Pos
+    else
+      333
+    end if;
+    const PackedChunk: array of uint8 := Zstd.EncodeChunk(
+      var Enc,
+      Arrays.Slice(StreamSrc, Pos, Take)
+    ).Unwrap();
+    const DecodedStep: Zstd.StepResult := Zstd.DecodeStep(var Dec, PackedChunk).Unwrap();
+    Bytes.AppendBytes(var Out, DecodedStep.Output);
+    Pos := Pos + Take;
+  end while;
+
+  const TailWire: array of uint8 := Zstd.FinishEncoder(var Enc).Unwrap();
+  const TailDec: Zstd.StepResult := Zstd.DecodeStep(var Dec, TailWire).Unwrap();
+  Bytes.AppendBytes(var Out, TailDec.Output);
+  discard Zstd.FinishDecoder(var Dec).Unwrap();
+  Assert.Equal(StreamSrc, Bytes.Finish(Out));
+end procedure;
+
+@Test.Fact
+procedure ReportsInvalidStateAndRespectsTableAndOutputLimits();
+begin
+  const Wire: array of uint8 := Zstd.Compress('hello world!'.ToUtf8Bytes()).Unwrap();
+  var Dec: Zstd.Decoder := Zstd.StartDecoder(Zstd.DecoderOptions());
+  discard Zstd.DecodeStep(var Dec, Wire).Unwrap();
+  discard Zstd.FinishDecoder(var Dec).Unwrap();
+  Assert.IsTrue(Zstd.DecodeStep(var Dec, []) is Error(Zstd.ZstdError.InvalidState));
+  Assert.IsTrue(Zstd.FinishDecoder(var Dec) is Error(Zstd.ZstdError.InvalidState));
+
+  var Enc: Zstd.Encoder := Zstd.StartEncoder(Zstd.EncoderOptions());
+  discard Zstd.EncodeChunk(var Enc, 'abc'.ToUtf8Bytes()).Unwrap();
+  discard Zstd.FinishEncoder(var Enc).Unwrap();
+  Assert.IsTrue(Zstd.EncodeChunk(var Enc, [1]) is Error(Zstd.ZstdError.InvalidState));
+  Assert.IsTrue(Zstd.FinishEncoder(var Enc) is Error(Zstd.ZstdError.InvalidState));
+
+  Assert.IsTrue(
+    Zstd.Decompress(Wire, 11) is Error(Zstd.ZstdError.OutputLimit)
+  );
+  const MixedWire: array of uint8 := Zstd.Compress(MakeMixedPayload(20)).Unwrap();
+  Assert.IsTrue(
+    Zstd.DecompressWith(MixedWire, Zstd.DecoderOptions(MaxTableBytes := 64)) is
+    Error(Zstd.ZstdError.TableLimit)
+  );
+  Assert.IsTrue(
+    Zstd.CompressWith('abcdef'.ToUtf8Bytes(), Zstd.EncoderOptions(MaxOutputBytes := Some(4))) is
+    Error(Zstd.ZstdError.OutputLimit)
+  );
+end procedure;
+
+end unit;
+

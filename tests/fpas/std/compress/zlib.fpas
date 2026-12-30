@@ -1,0 +1,325 @@
+// [Documentation](../../../../docs/pascal/std/compress/zlib.md)
+
+unit Tests.Fpas.Std.Compress.Zlib;
+
+uses Std.Bytes as Bytes;
+uses Std.Collections.Arrays as Arrays;
+uses Std.Compress.Deflate as Deflate;
+uses Std.Compress.Zlib as Zlib;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+// Independent Python zlib fixture: empty stream.
+function EmptyFixture(): array of uint8;
+begin
+  return [$78, $9C, $03, $00, $00, $00, $00, $01];
+end function;
+
+// Independent Python zlib fixture: stored block (level 0) for 'Hello, stored!'.
+function StoredFixture(): array of uint8;
+begin
+  return [
+    $78, $01, $01, $0E, $00, $F1, $FF, $48, $65, $6C,
+    $6C, $6F, $2C, $20, $73, $74, $6F, $72, $65, $64,
+    $21, $25, $9D, $04, $F3
+  ];
+end function;
+
+// Independent Python zlib fixture: default level for 'Hello, zlib!' * 4.
+function DefaultFixture(): array of uint8;
+begin
+  return [
+    $78, $9C, $F3, $48, $CD, $C9, $C9, $D7, $51, $A8,
+    $CA, $C9, $4C, $52, $F4, $20, $82, $0D, $00, $92,
+    $B3, $10, $49
+  ];
+end function;
+
+// Independent Python zlib fixture: wbits=9 (512-byte window) for 'window512-' * 10.
+function Window512Fixture(): array of uint8;
+begin
+  return [
+    $18, $95, $2B, $CF, $CC, $4B, $C9, $2F, $37, $35,
+    $34, $D2, $2D, $A7, $19, $0B, $00, $C0, $48, $21,
+    $A3
+  ];
+end function;
+
+// Independent Python zlib fixture: wbits=8 (256-byte window) stored for 'w256'.
+function Window256Fixture(): array of uint8;
+begin
+  return [
+    $18, $19, $01, $04, $00, $FB, $FF, $77, $32, $35,
+    $36, $03, $16, $01, $15
+  ];
+end function;
+
+// Independent Python zlib fixture: preset dictionary (FDICT=1).
+function PresetDictFixture(): array of uint8;
+begin
+  return [
+    $78, $BB, $3E, $0C, $06, $F7, $2B, $40, $17, $D0,
+    $2D, $48, $AC, $CC, $C9, $4F, $4C, $01, $00, $83,
+    $02, $0A, $0E
+  ];
+end function;
+
+function DecodeStepped(
+  Wire: array of uint8;
+  InputStep: int64;
+  OutputStep: int64;
+  MaxOut: option of uint64
+): result of (array of uint8, Zlib.ZlibError);
+begin
+  var Dec: Zlib.Decoder := try Zlib.StartDecoder(
+    Zlib.DecoderOptions(MaxOutputBytes := MaxOut, MaxStepOutputBytes := OutputStep)
+  );
+  var Out: Bytes.Buffer := Bytes.Empty();
+  var Pos: int64 := 0;
+  while true do
+    const Size: int64 := if Wire.Length() - Pos < InputStep then
+      Wire.Length() - Pos
+    else
+      InputStep
+    end if;
+    const Chunk: array of uint8 := if Size > 0 then
+      Arrays.Slice(Wire, Pos, Size)
+    else
+      []
+    end if;
+    const Step: Deflate.StepResult := try Zlib.DecodeStep(var Dec, Chunk);
+    Assert.IsTrue(Step.Output.Length() <= OutputStep);
+    Pos := Pos + Step.Consumed;
+    Bytes.AppendBytes(var Out, Step.Output);
+    case Step.Status of
+      when Deflate.StepStatus.NeedOutput:
+        if Pos = Wire.Length() then
+          const Drain: Deflate.StepResult := try Zlib.DecodeStep(var Dec, []);
+          Assert.IsTrue(Drain.Output.Length() <= OutputStep);
+          Assert.Equal(0, Drain.Consumed);
+          Bytes.AppendBytes(var Out, Drain.Output);
+          if Drain.Status = Deflate.StepStatus.Completed then
+            discard try Zlib.FinishDecoder(var Dec);
+            return Ok(Bytes.Finish(Out));
+          elsif Drain.Status = Deflate.StepStatus.NeedInput then
+            discard try Zlib.FinishDecoder(var Dec);
+            return Error(Zlib.ZlibError.Truncated);
+          end if;
+        end if;
+      when Deflate.StepStatus.NeedInput:
+        if Pos >= Wire.Length() then
+          discard try Zlib.FinishDecoder(var Dec);
+          return Error(Zlib.ZlibError.Truncated);
+        end if;
+      when Deflate.StepStatus.Completed:
+        if Pos < Wire.Length() then
+          return Error(Zlib.ZlibError.TrailingBytes);
+        end if;
+
+        discard try Zlib.FinishDecoder(var Dec);
+        return Ok(Bytes.Finish(Out));
+    end case;
+  end while;
+end function;
+
+@Test.Fact
+procedure ValidatesAdler32VectorsAndIncrementalUpdates();
+begin
+  Assert.Equal(cast $00000001 as uint32, Zlib.Adler32Init());
+  Assert.Equal(
+    cast $11E60398 as uint32,
+    Zlib.Adler32Update(Zlib.Adler32Init(), 'Wikipedia'.ToUtf8Bytes())
+  );
+  Assert.Equal(
+    cast $92B31049 as uint32,
+    Zlib.Adler32Update(
+      Zlib.Adler32Init(),
+      'Hello, zlib!Hello, zlib!Hello, zlib!Hello, zlib!'.ToUtf8Bytes()
+    )
+  );
+
+  // Verify NMAX=5552 modulo boundary matches Python zlib.adler32.
+  const Boundary: array of uint8 := array.Generate(
+    6000, function(I: int64): uint8 begin
+      return cast ((I * 7 + 3) and 255) as uint8;
+    end function
+  );
+  Assert.Equal(cast $26A8AC6E as uint32, Zlib.Adler32Update(Zlib.Adler32Init(), Boundary));
+
+  var Running: uint32 := Zlib.Adler32Init();
+  Running := Zlib.Adler32UpdateRange(Running, Boundary, 0, 1234);
+  Running := Zlib.Adler32UpdateRange(Running, Boundary, 1234, 5553);
+  Running := Zlib.Adler32UpdateRange(Running, Boundary, 5553, 6000);
+  Assert.Equal(cast $26A8AC6E as uint32, Running);
+end procedure;
+
+@Test.Fact
+procedure DecodesPythonZlibFixturesAcrossWindowSizesAndSplits();
+begin
+  Assert.Equal([], Zlib.Decompress(EmptyFixture(), 0).Unwrap());
+  Assert.Equal([], Zlib.DecompressExact(EmptyFixture(), 0).Unwrap());
+  Assert.Equal('Hello, stored!'.ToUtf8Bytes(), Zlib.Decompress(StoredFixture(), 14).Unwrap());
+  Assert.Equal(
+    'Hello, zlib!Hello, zlib!Hello, zlib!Hello, zlib!'.ToUtf8Bytes(),
+    Zlib.DecompressExact(DefaultFixture(), 48).Unwrap()
+  );
+  Assert.Equal('w256'.ToUtf8Bytes(), Zlib.Decompress(Window256Fixture(), 4).Unwrap());
+
+  var Expected512: Bytes.Buffer := Bytes.Empty();
+  for I: int64 := 0 to 9 do
+    Bytes.AppendBytes(var Expected512, 'window512-'.ToUtf8Bytes());
+  end for;
+  const W512: array of uint8 := Bytes.Finish(Expected512);
+  Assert.Equal(W512, Zlib.Decompress(Window512Fixture(), 100).Unwrap());
+
+  const OutputCaps: array of int64 := [1, 3, 16];
+  for Cap: int64 in OutputCaps do
+    Assert.Equal([], DecodeStepped(EmptyFixture(), 1, Cap, Some(0)).Unwrap());
+    Assert.Equal(
+      'Hello, stored!'.ToUtf8Bytes(),
+      DecodeStepped(StoredFixture(), 1, Cap, Some(64)).Unwrap()
+    );
+    Assert.Equal(
+      'Hello, zlib!Hello, zlib!Hello, zlib!Hello, zlib!'.ToUtf8Bytes(),
+      DecodeStepped(DefaultFixture(), 1, Cap, Some(64)).Unwrap()
+    );
+    Assert.Equal(W512, DecodeStepped(Window512Fixture(), 1, Cap, Some(128)).Unwrap());
+  end for;
+end procedure;
+
+@Test.Fact
+procedure RejectsPresetDictionaryBadHeadersChecksumTruncationAndTrailingBytes();
+begin
+  Assert.IsTrue(
+    Zlib.Decompress(PresetDictFixture(), 1024) is Error(Zlib.ZlibError.PresetDictionaryUnsupported)
+  );
+  Assert.IsTrue(
+    DecodeStepped(
+      PresetDictFixture(),
+      1,
+      16,
+      Some(1024)
+    ) is Error(Zlib.ZlibError.PresetDictionaryUnsupported)
+  );
+
+  // Bad compression method (CM=9 with valid FCHECK: 0x79 * 256 + 0x99 = 31129 mod 31 = 0).
+  Assert.IsTrue(
+    Zlib.Decompress(
+      [$79, $99, $03, $00, $00, $00, $00, $01],
+      1024
+    ) is Error(Zlib.ZlibError.InvalidHeader)
+  );
+  // Bad window size CINFO=8 (0x88 * 256 + 0x98 = 34968 mod 31 = 0).
+  Assert.IsTrue(
+    Zlib.Decompress(
+      [$88, $98, $03, $00, $00, $00, $00, $01],
+      1024
+    ) is Error(Zlib.ZlibError.InvalidHeader)
+  );
+  // Bad FCHECK checksum.
+  Assert.IsTrue(
+    Zlib.Decompress(
+      [$78, $9D, $03, $00, $00, $00, $00, $01],
+      1024
+    ) is Error(Zlib.ZlibError.InvalidHeader)
+  );
+
+  // Corrupt Adler-32 trailer.
+  const Valid: array of uint8 := DefaultFixture();
+  var BadCrc: array of uint8 := Valid;
+  BadCrc[Valid.Length() - 1] := BadCrc[Valid.Length() - 1] xor $01;
+  Assert.IsTrue(Zlib.Decompress(BadCrc, 1024) is Error(Zlib.ZlibError.InvalidChecksum));
+  Assert.IsTrue(
+    DecodeStepped(BadCrc, 1, 16, Some(1024)) is Error(Zlib.ZlibError.InvalidChecksum)
+  );
+
+  // Truncation at every prefix.
+  for Cut: int64 := 0 to Valid.Length() - 1 do
+    Assert.IsTrue(
+      Zlib.Decompress(Arrays.Slice(Valid, 0, Cut), 1024) is Error(Zlib.ZlibError.Truncated)
+    );
+  end for;
+
+  // Trailing bytes rejected by one-shot calls and left unconsumed by DecodeStep.
+  Assert.IsTrue(Zlib.Decompress(Valid + [$AA], 1024) is Error(Zlib.ZlibError.TrailingBytes));
+  Assert.IsTrue(Zlib.DecompressExact(Valid + [$AA], 48) is Error(Zlib.ZlibError.TrailingBytes));
+
+  var Dec: Zlib.Decoder := Zlib.StartDecoder(Zlib.DecoderOptions()).Unwrap();
+  const Step: Deflate.StepResult := Zlib.DecodeStep(var Dec, Valid + [$DE, $AD]).Unwrap();
+  Assert.IsTrue(Step.Status = Deflate.StepStatus.Completed);
+  Assert.Equal(Valid.Length(), Step.Consumed);
+  Assert.Equal(48, Step.Output.Length());
+end procedure;
+
+@Test.Fact
+procedure EnforcesExactSizeMemoryLimitOptionsAndInvalidState();
+begin
+  const Valid: array of uint8 := DefaultFixture();
+  Assert.IsTrue(Zlib.DecompressExact(Valid, 49) is Error(Zlib.ZlibError.SizeMismatch));
+  Assert.IsTrue(Zlib.DecompressExact(Valid, 47) is Error(Zlib.ZlibError.OutputLimit));
+
+  Assert.IsTrue(
+    Zlib.DecompressWith(
+      Valid,
+      Zlib.DecoderOptions(MaxWorkingBytes := 512)
+    ) is Error(Zlib.ZlibError.MemoryLimit)
+  );
+  Assert.IsTrue(
+    Zlib.StartDecoder(
+      Zlib.DecoderOptions(MaxStepOutputBytes := 0)
+    ) is Error(Zlib.ZlibError.InvalidOption)
+  );
+  Assert.IsTrue(
+    Zlib.StartDecoder(
+      Zlib.DecoderOptions(MaxWorkingBytes := -1)
+    ) is Error(Zlib.ZlibError.InvalidOption)
+  );
+
+  var Dec: Zlib.Decoder := Zlib.StartDecoder(Zlib.DecoderOptions()).Unwrap();
+  discard Zlib.DecodeStep(var Dec, EmptyFixture()).Unwrap();
+  Assert.IsTrue(Zlib.DecodeStep(var Dec, []) is Error(Zlib.ZlibError.InvalidState));
+  discard Zlib.FinishDecoder(var Dec).Unwrap();
+  Assert.IsTrue(Zlib.FinishDecoder(var Dec) is Error(Zlib.ZlibError.InvalidState));
+
+  var Enc: Zlib.Encoder := Zlib.StartEncoder(Zlib.EncoderOptions());
+  discard Zlib.EncodeChunk(var Enc, [1, 2, 3]).Unwrap();
+  discard Zlib.FinishEncoder(var Enc).Unwrap();
+  Assert.IsTrue(Zlib.EncodeChunk(var Enc, [4]) is Error(Zlib.ZlibError.InvalidState));
+  Assert.IsTrue(Zlib.FinishEncoder(var Enc) is Error(Zlib.ZlibError.InvalidState));
+end procedure;
+
+@Test.Fact
+procedure RoundTripsZlibDefaultAndStoredModesAndEnforcesOutputLimits();
+begin
+  var Buf: Bytes.Buffer := Bytes.Empty();
+  for I: int64 := 0 to 1499 do
+    Bytes.AppendBytes(var Buf, 'zlib-stream-block-0123456789!'.ToUtf8Bytes());
+  end for;
+  const Big: array of uint8 := Bytes.Finish(Buf);
+  Assert.IsTrue(Big.Length() > 32768);
+
+  const Packed: array of uint8 := Zlib.Compress(Big).Unwrap();
+  Assert.IsTrue(Packed.Length() < Big.Length() div 2);
+  Assert.Equal(Big, Zlib.DecompressExact(Packed, Big.Length()).Unwrap());
+
+  const Stored: array of uint8 := Zlib.CompressWith(
+    Big,
+    Zlib.EncoderOptions(Mode := Deflate.CompressionMode.Stored)
+  ).Unwrap();
+  Assert.Equal(Big, Zlib.DecompressExact(Stored, Big.Length()).Unwrap());
+
+  // Empty stream size: 2-byte header + 2-byte default EOB + 4-byte Adler-32 = 8 bytes.
+  Assert.Equal(
+    EmptyFixture(),
+    Zlib.CompressWith([], Zlib.EncoderOptions(MaxOutputBytes := Some(8))).Unwrap()
+  );
+  Assert.IsTrue(
+    Zlib.CompressWith(
+      [],
+      Zlib.EncoderOptions(MaxOutputBytes := Some(7))
+    ) is Error(Zlib.ZlibError.OutputLimit)
+  );
+end procedure;
+
+end unit;
+

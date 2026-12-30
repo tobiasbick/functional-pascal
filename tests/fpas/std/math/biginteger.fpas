@@ -1,0 +1,592 @@
+// [Documentation](../../../../docs/pascal/std/math/biginteger.md)
+
+unit Tests.Fpas.Std.Math.BigInteger;
+
+uses Std.Math.BigInteger as BigInt;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+function Big(Value: int64): BigInt.BigInt;
+begin
+  return BigInt.BigInt.FromInt64(Value);
+end function;
+
+function ParseOk(Text: string): BigInt.BigInt;
+begin
+  return BigInt.BigInt.Parse(Text).Unwrap();
+end function;
+
+function FormatOk(Value: BigInt.BigInt): string;
+begin
+  return Value.ToDecimal().Unwrap();
+end function;
+
+// Reference Euclidean GCD built directly on DivRem to cross-check Lehmer GCD.
+function EuclideanGcd(Left: BigInt.BigInt; Right: BigInt.BigInt): BigInt.BigInt;
+begin
+  var A: BigInt.BigInt := Left.Abs();
+  var B: BigInt.BigInt := Right.Abs();
+  while not B.IsZero() do
+    const Rem: BigInt.BigInt := A.Remainder(B).Unwrap();
+    A := B;
+    B := Rem;
+  end while;
+
+  return A;
+end function;
+
+function ReferenceGcdInt64(Left: int64; Right: int64): int64;
+begin
+  var A: int64 := if Left < 0 then
+    -Left
+  else
+    Left
+  end if;
+  var B: int64 := if Right < 0 then
+    -Right
+  else
+    Right
+  end if;
+  while B <> 0 do
+    const Rem: int64 := A mod B;
+    A := B;
+    B := Rem;
+  end while;
+
+  return A;
+end function;
+
+function PowerOfTwo(Bits: int64): BigInt.BigInt;
+begin
+  const Chunk: BigInt.BigInt := BigInt.BigInt.FromUInt64(cast $100000000 as uint64);
+  var Result: BigInt.BigInt := BigInt.BigInt.One();
+  var Remaining: int64 := Bits;
+  while Remaining >= 32 do
+    Result := Result.Multiply(Chunk).Unwrap();
+    Remaining := Remaining - 32;
+  end while;
+
+  if Remaining > 0 then
+    const Tail: uint64 := (cast 1 as uint64) shl (cast Remaining as uint64);
+    Result := Result.Multiply(BigInt.BigInt.FromUInt64(Tail)).Unwrap();
+  end if;
+
+  return Result;
+end function;
+
+procedure AssertInvalidSyntaxAt(Text: string; ExpectedOffset: int64);
+begin
+  case BigInt.BigInt.Parse(Text) of
+    when Ok(_):
+      Assert.Fail($"expected InvalidSyntax for '{Text}'");
+    when Error(const Cause: BigInt.BigIntError):
+      case Cause of
+        when BigInt.BigIntError.InvalidSyntax(const Offset: int64):
+          Assert.Equal(ExpectedOffset, Offset);
+        when BigInt.BigIntError.InvalidLimit:
+          Assert.Fail($"expected InvalidSyntax for '{Text}'");
+        when BigInt.BigIntError.DivisionByZero:
+          Assert.Fail($"expected InvalidSyntax for '{Text}'");
+        when BigInt.BigIntError.OutOfRange:
+          Assert.Fail($"expected InvalidSyntax for '{Text}'");
+        when BigInt.BigIntError.LimitExceeded:
+          Assert.Fail($"expected InvalidSyntax for '{Text}'");
+      end case;
+  end case;
+end procedure;
+
+procedure AssertOutOfRange of T(Outcome: result of (T, BigInt.BigIntError));
+begin
+  case Outcome of
+    when Ok(_):
+      Assert.Fail('expected OutOfRange');
+    when Error(const Cause: BigInt.BigIntError):
+      Assert.IsTrue(Cause is BigInt.BigIntError.OutOfRange);
+  end case;
+end procedure;
+
+procedure AssertLimitExceeded of T(Outcome: result of (T, BigInt.BigIntError));
+begin
+  case Outcome of
+    when Ok(_):
+      Assert.Fail('expected LimitExceeded');
+    when Error(const Cause: BigInt.BigIntError):
+      Assert.IsTrue(Cause is BigInt.BigIntError.LimitExceeded);
+  end case;
+end procedure;
+
+procedure AssertInvalidLimit of T(Outcome: result of (T, BigInt.BigIntError));
+begin
+  case Outcome of
+    when Ok(_):
+      Assert.Fail('expected InvalidLimit');
+    when Error(const Cause: BigInt.BigIntError):
+      Assert.IsTrue(Cause is BigInt.BigIntError.InvalidLimit);
+  end case;
+end procedure;
+
+procedure AssertDivisionByZero of T(Outcome: result of (T, BigInt.BigIntError));
+begin
+  case Outcome of
+    when Ok(_):
+      Assert.Fail('expected DivisionByZero');
+    when Error(const Cause: BigInt.BigIntError):
+      Assert.IsTrue(Cause is BigInt.BigIntError.DivisionByZero);
+  end case;
+end procedure;
+
+@Test.Fact('Default zero, canonical signs, and equality')
+procedure ZeroAndCanonicalSigns();
+begin
+  const DefaultZero: BigInt.BigInt := BigInt.BigInt();
+  const Zero: BigInt.BigInt := BigInt.BigInt.Zero();
+  const NegZero: BigInt.BigInt := Zero.Negate();
+  const ParsedNegZero: BigInt.BigInt := ParseOk('-0');
+  const ParsedNegZeros: BigInt.BigInt := ParseOk('-00000');
+  const ParsedZeros: BigInt.BigInt := ParseOk('000000');
+
+  Assert.IsTrue(DefaultZero.IsZero());
+  Assert.IsFalse(DefaultZero.IsNegative());
+  Assert.IsFalse(DefaultZero.IsPositive());
+  Assert.Equal(0, DefaultZero.Sign());
+  Assert.Equal(0, DefaultZero.WordLength());
+  Assert.Equal(0, DefaultZero.BitLength());
+  Assert.IsTrue(DefaultZero.Equals(Zero));
+  Assert.IsTrue(NegZero.Equals(Zero));
+  Assert.IsFalse(NegZero.IsNegative());
+  Assert.IsTrue(ParsedNegZero.Equals(Zero));
+  Assert.IsFalse(ParsedNegZero.IsNegative());
+  Assert.IsTrue(ParsedNegZeros.Equals(Zero));
+  Assert.IsTrue(ParsedZeros.Equals(Zero));
+  Assert.Equal('0', FormatOk(NegZero));
+  Assert.Equal('0', FormatOk(ParsedNegZero));
+  Assert.Equal(1, BigInt.BigInt.One().Sign());
+  Assert.Equal(-1, BigInt.BigInt.MinusOne().Sign());
+end procedure;
+
+@Test.Fact('Exhaustive -128..127 pairs against int64 reference operations')
+procedure ExhaustiveSmallPairs();
+begin
+  for A: int64 := -128 to 127 do
+    const BA: BigInt.BigInt := Big(A);
+    Assert.Equal(A, BA.ToInt64().Unwrap());
+    Assert.IsTrue(BA.Negate().Equals(Big(-A)));
+    Assert.IsTrue(
+      BA.Abs().Equals(
+        Big(
+          if A < 0 then
+            -A
+          else
+            A
+          end if
+        )
+      )
+    );
+
+    for B: int64 := -128 to 127 do
+      const BB: BigInt.BigInt := Big(B);
+      const ExpectedCmp: int64 := if A < B then
+        -1
+      elsif A > B then
+        1
+      else
+        0
+      end if;
+      Assert.Equal(ExpectedCmp, BA.Compare(BB));
+      Assert.Equal(A = B, BA.Equals(BB));
+      Assert.Equal(A + B, BA.Add(BB).Unwrap().ToInt64().Unwrap());
+      Assert.Equal(A - B, BA.Subtract(BB).Unwrap().ToInt64().Unwrap());
+      Assert.Equal(A * B, BA.Multiply(BB).Unwrap().ToInt64().Unwrap());
+      Assert.Equal(ReferenceGcdInt64(A, B), BA.Gcd(BB).Unwrap().ToInt64().Unwrap());
+
+      if B <> 0 then
+        const Parts: BigInt.DivRemResult := BA.DivRem(BB).Unwrap();
+        const ExpectedQ: int64 := A div B;
+        const ExpectedR: int64 := A mod B;
+        Assert.Equal(ExpectedQ, Parts.Quotient.ToInt64().Unwrap());
+        Assert.Equal(ExpectedR, Parts.Remainder.ToInt64().Unwrap());
+
+        // Invariant: a = q * b + r, |r| < |b|, nonzero r has sign of a.
+        const Rebuilt: BigInt.BigInt := Parts.Quotient.Multiply(BB).Unwrap().Add(
+          Parts.Remainder
+        ).Unwrap();
+        Assert.IsTrue(Rebuilt.Equals(BA));
+        Assert.IsTrue(Parts.Remainder.Abs().Compare(BB.Abs()) < 0);
+        if not Parts.Remainder.IsZero() then
+          Assert.Equal(BA.Sign(), Parts.Remainder.Sign());
+        end if;
+      end if;
+    end for;
+  end for;
+end procedure;
+
+@Test.Fact('All ten machine integer types at exact min, max, and out-of-range bounds')
+procedure MachineIntegerBounds();
+begin
+  // int8
+  const MinI8: int8 := not (cast 127 as int8);
+  const MaxI8: int8 := 127;
+  Assert.Equal(MinI8, BigInt.BigInt.FromInt8(MinI8).ToInt8().Unwrap());
+  Assert.Equal(MaxI8, BigInt.BigInt.FromInt8(MaxI8).ToInt8().Unwrap());
+  Assert.Equal(cast 0 as int8, BigInt.BigInt.FromInt8(0).ToInt8().Unwrap());
+  Assert.Equal(cast -1 as int8, BigInt.BigInt.FromInt8(-1).ToInt8().Unwrap());
+  AssertOutOfRange(ParseOk('-129').ToInt8());
+  AssertOutOfRange(ParseOk('128').ToInt8());
+
+  // int16
+  const MinI16: int16 := not (cast 32767 as int16);
+  const MaxI16: int16 := 32767;
+  Assert.Equal(MinI16, BigInt.BigInt.FromInt16(MinI16).ToInt16().Unwrap());
+  Assert.Equal(MaxI16, BigInt.BigInt.FromInt16(MaxI16).ToInt16().Unwrap());
+  AssertOutOfRange(ParseOk('-32769').ToInt16());
+  AssertOutOfRange(ParseOk('32768').ToInt16());
+
+  // int32
+  const MinI32: int32 := not (cast 2147483647 as int32);
+  const MaxI32: int32 := 2147483647;
+  Assert.Equal(MinI32, BigInt.BigInt.FromInt32(MinI32).ToInt32().Unwrap());
+  Assert.Equal(MaxI32, BigInt.BigInt.FromInt32(MaxI32).ToInt32().Unwrap());
+  AssertOutOfRange(ParseOk('-2147483649').ToInt32());
+  AssertOutOfRange(ParseOk('2147483648').ToInt32());
+
+  // int64
+  const MinI64: int64 := not (cast 9223372036854775807 as int64);
+  const MaxI64: int64 := 9223372036854775807;
+  Assert.Equal(MinI64, BigInt.BigInt.FromInt64(MinI64).ToInt64().Unwrap());
+  Assert.Equal(MaxI64, BigInt.BigInt.FromInt64(MaxI64).ToInt64().Unwrap());
+  Assert.Equal('-9223372036854775808', FormatOk(BigInt.BigInt.FromInt64(MinI64)));
+  AssertOutOfRange(ParseOk('-9223372036854775809').ToInt64());
+  AssertOutOfRange(ParseOk('9223372036854775808').ToInt64());
+
+  // int128
+  const MaxI128: int128 := cast (((cast 1 as uint128) shl 127) - 1) as int128;
+  const MinI128: int128 := not MaxI128;
+  Assert.Equal(MinI128, BigInt.BigInt.FromInt128(MinI128).ToInt128().Unwrap());
+  Assert.Equal(MaxI128, BigInt.BigInt.FromInt128(MaxI128).ToInt128().Unwrap());
+  Assert.Equal(
+    '-170141183460469231731687303715884105728',
+    FormatOk(BigInt.BigInt.FromInt128(MinI128))
+  );
+  Assert.Equal(
+    '170141183460469231731687303715884105727',
+    FormatOk(BigInt.BigInt.FromInt128(MaxI128))
+  );
+  AssertOutOfRange(ParseOk('-170141183460469231731687303715884105729').ToInt128());
+  AssertOutOfRange(ParseOk('170141183460469231731687303715884105728').ToInt128());
+
+  // uint8
+  Assert.Equal(cast 0 as uint8, BigInt.BigInt.FromUInt8(0).ToUInt8().Unwrap());
+  Assert.Equal(cast 255 as uint8, BigInt.BigInt.FromUInt8(255).ToUInt8().Unwrap());
+  AssertOutOfRange(ParseOk('-1').ToUInt8());
+  AssertOutOfRange(ParseOk('256').ToUInt8());
+
+  // uint16
+  Assert.Equal(cast 0 as uint16, BigInt.BigInt.FromUInt16(0).ToUInt16().Unwrap());
+  Assert.Equal(cast 65535 as uint16, BigInt.BigInt.FromUInt16(65535).ToUInt16().Unwrap());
+  AssertOutOfRange(ParseOk('-1').ToUInt16());
+  AssertOutOfRange(ParseOk('65536').ToUInt16());
+
+  // uint32
+  Assert.Equal(cast 0 as uint32, BigInt.BigInt.FromUInt32(0).ToUInt32().Unwrap());
+  Assert.Equal(cast 4294967295 as uint32, BigInt.BigInt.FromUInt32(4294967295).ToUInt32().Unwrap());
+  AssertOutOfRange(ParseOk('-1').ToUInt32());
+  AssertOutOfRange(ParseOk('4294967296').ToUInt32());
+
+  // uint64
+  const MaxU64: uint64 := $FFFFFFFFFFFFFFFF;
+  Assert.Equal(cast 0 as uint64, BigInt.BigInt.FromUInt64(0).ToUInt64().Unwrap());
+  Assert.Equal(MaxU64, BigInt.BigInt.FromUInt64(MaxU64).ToUInt64().Unwrap());
+  Assert.Equal('18446744073709551615', FormatOk(BigInt.BigInt.FromUInt64(MaxU64)));
+  AssertOutOfRange(ParseOk('-1').ToUInt64());
+  AssertOutOfRange(ParseOk('18446744073709551616').ToUInt64());
+
+  // uint128
+  const MaxU128: uint128 := not (cast 0 as uint128);
+  Assert.Equal(cast 0 as uint128, BigInt.BigInt.FromUInt128(0).ToUInt128().Unwrap());
+  Assert.Equal(MaxU128, BigInt.BigInt.FromUInt128(MaxU128).ToUInt128().Unwrap());
+  Assert.Equal(
+    '340282366920938463463374607431768211455',
+    FormatOk(BigInt.BigInt.FromUInt128(MaxU128))
+  );
+  AssertOutOfRange(ParseOk('-1').ToUInt128());
+  AssertOutOfRange(ParseOk('340282366920938463463374607431768211456').ToUInt128());
+end procedure;
+
+@Test.Fact('Long carry and borrow chains across multiple 32-bit words')
+procedure CarryAndBorrowChains();
+begin
+  const P256: BigInt.BigInt := PowerOfTwo(256);
+  const AllOnes256: BigInt.BigInt := P256.Subtract(BigInt.BigInt.One()).Unwrap();
+  const Expected256: string := '115792089237316195423570985008687907853269984665640564039457584007913129639935';
+  Assert.Equal(8, AllOnes256.WordLength());
+  Assert.Equal(256, AllOnes256.BitLength());
+  Assert.Equal(Expected256, FormatOk(AllOnes256));
+
+  const Rolled: BigInt.BigInt := AllOnes256.Add(BigInt.BigInt.One()).Unwrap();
+  Assert.Equal(9, Rolled.WordLength());
+  Assert.Equal(257, Rolled.BitLength());
+  Assert.IsTrue(Rolled.Equals(P256));
+
+  const Back: BigInt.BigInt := Rolled.Subtract(BigInt.BigInt.One()).Unwrap();
+  Assert.Equal(8, Back.WordLength());
+  Assert.IsTrue(Back.Equals(AllOnes256));
+
+  // Subtracting identical large values produces canonical zero.
+  const DiffZero: BigInt.BigInt := AllOnes256.Subtract(AllOnes256).Unwrap();
+  Assert.IsTrue(DiffZero.IsZero());
+  Assert.Equal(0, DiffZero.WordLength());
+  Assert.IsFalse(DiffZero.IsNegative());
+end procedure;
+
+@Test.Fact('Knuth Algorithm D multi-word division including add-back vector and all signs')
+procedure MultiWordDivisionAndAddBack();
+begin
+  // Classic base-b (b = 2^32) Knuth step D6 add-back vector:
+  // v = [0xFFFFFFFF, 0xFFFFFFFF, 0x80000000] = 2^95 + 2^64 - 1
+  // u = (b - 2) * v - 1  =>  q = b - 3 = 4294967293, r = v - 1.
+  const B: BigInt.BigInt := PowerOfTwo(32);
+  const V: BigInt.BigInt := PowerOfTwo(95).Add(PowerOfTwo(64)).Unwrap().Subtract(
+    BigInt.BigInt.One()
+  ).Unwrap();
+  const U: BigInt.BigInt := B.Subtract(Big(2)).Unwrap().Multiply(V).Unwrap().Subtract(
+    BigInt.BigInt.One()
+  ).Unwrap();
+  const ExpectedQ: BigInt.BigInt := B.Subtract(Big(3)).Unwrap();
+  const ExpectedR: BigInt.BigInt := V.Subtract(BigInt.BigInt.One()).Unwrap();
+
+  const Parts: BigInt.DivRemResult := U.DivRem(V).Unwrap();
+  Assert.IsTrue(Parts.Quotient.Equals(ExpectedQ));
+  Assert.IsTrue(Parts.Remainder.Equals(ExpectedR));
+
+  // Check normalization shift > 0 path with the same relationship scaled by 17.
+  const Seventeen: BigInt.BigInt := Big(17);
+  const UShifted: BigInt.BigInt := U.Multiply(Seventeen).Unwrap();
+  const VShifted: BigInt.BigInt := V.Multiply(Seventeen).Unwrap();
+  const ShiftedParts: BigInt.DivRemResult := UShifted.DivRem(VShifted).Unwrap();
+  Assert.IsTrue(ShiftedParts.Quotient.Equals(ExpectedQ));
+  Assert.IsTrue(ShiftedParts.Remainder.Equals(ExpectedR.Multiply(Seventeen).Unwrap()));
+
+  // Check all four sign combinations beyond 128 bits.
+  const PosA: BigInt.BigInt := ParseOk('98765432109876543210987654321098765432109876543210');
+  const PosB: BigInt.BigInt := ParseOk('1234567890123456789012345678901234567');
+  const BaseParts: BigInt.DivRemResult := PosA.DivRem(PosB).Unwrap();
+
+  const NegANegB: BigInt.DivRemResult := PosA.Negate().DivRem(PosB.Negate()).Unwrap();
+  Assert.IsTrue(NegANegB.Quotient.Equals(BaseParts.Quotient));
+  Assert.IsTrue(NegANegB.Remainder.Equals(BaseParts.Remainder.Negate()));
+
+  const NegAPosB: BigInt.DivRemResult := PosA.Negate().DivRem(PosB).Unwrap();
+  Assert.IsTrue(NegAPosB.Quotient.Equals(BaseParts.Quotient.Negate()));
+  Assert.IsTrue(NegAPosB.Remainder.Equals(BaseParts.Remainder.Negate()));
+
+  const PosANegB: BigInt.DivRemResult := PosA.DivRem(PosB.Negate()).Unwrap();
+  Assert.IsTrue(PosANegB.Quotient.Equals(BaseParts.Quotient.Negate()));
+  Assert.IsTrue(PosANegB.Remainder.Equals(BaseParts.Remainder));
+
+  // Verify dividend = q * divisor + r for every sign pair.
+  const Check1: BigInt.BigInt := NegAPosB.Quotient.Multiply(PosB).Unwrap().Add(
+    NegAPosB.Remainder
+  ).Unwrap();
+  Assert.IsTrue(Check1.Equals(PosA.Negate()));
+  Assert.IsTrue(NegAPosB.Remainder.IsNegative());
+  Assert.IsTrue(PosANegB.Remainder.IsPositive());
+
+  // Zero divisor rejected even when scratch budget is 0.
+  const TightLimits: BigInt.Limits := BigInt.Limits(
+    MaxWords := 0,
+    MaxDecimalDigits := 0,
+    MaxScratchWords := 0
+  );
+  AssertDivisionByZero(PosA.DivRemWithLimits(BigInt.BigInt.Zero(), TightLimits));
+end procedure;
+
+@Test.Fact('Independent decimal fixtures beyond 128 bits and chunk padding')
+procedure LargeDecimalFixtures();
+begin
+  const Ten80Text: string := '100000000000000000000000000000000000000000000000000000000000000000000000000000000';
+  const Ten80: BigInt.BigInt := ParseOk(Ten80Text);
+  Assert.Equal(Ten80Text, FormatOk(Ten80));
+
+  const Nines80Text: string := '99999999999999999999999999999999999999999999999999999999999999999999999999999999';
+  Assert.Equal(Nines80Text, FormatOk(Ten80.Subtract(BigInt.BigInt.One()).Unwrap()));
+
+  const PaddedText: string := '-10000000000000000007000000001000000009';
+  Assert.Equal(PaddedText, FormatOk(ParseOk(PaddedText)));
+
+  const F1: BigInt.BigInt := ParseOk('1234567890123456789012345678901234567890');
+  const F2: BigInt.BigInt := ParseOk('987654321098765432109876543210987654321');
+  const Prod: BigInt.BigInt := F1.Multiply(F2).Unwrap();
+  Assert.Equal(
+    '1219326311370217952261850327338667885944871208653362292333223746380111126352690',
+    FormatOk(Prod)
+  );
+  Assert.IsTrue(Prod.Divide(F1).Unwrap().Equals(F2));
+  Assert.IsTrue(Prod.Remainder(F2).Unwrap().IsZero());
+end procedure;
+
+@Test.Fact('Lehmer GCD matches Euclidean DivRem GCD up to 1024 bits')
+procedure LehmerMatchesEuclideanGcd();
+begin
+  Assert.IsTrue(BigInt.BigInt.Zero().Gcd(BigInt.BigInt.Zero()).Unwrap().IsZero());
+  Assert.IsTrue(Big(42).Gcd(BigInt.BigInt.Zero()).Unwrap().Equals(Big(42)));
+  Assert.IsTrue(BigInt.BigInt.Zero().Gcd(Big(-42)).Unwrap().Equals(Big(42)));
+
+  // 128-bit and 512-bit coprime / common-factor pairs.
+  const Factor: BigInt.BigInt := PowerOfTwo(128).Subtract(Big(159)).Unwrap();
+  const A128: BigInt.BigInt := Factor.Multiply(ParseOk('100000000000000000039')).Unwrap();
+  const B128: BigInt.BigInt := Factor.Multiply(ParseOk('100000000000000000061')).Unwrap();
+  Assert.IsTrue(A128.Gcd(B128).Unwrap().Equals(EuclideanGcd(A128, B128)));
+  Assert.IsTrue(A128.Negate().Gcd(B128).Unwrap().Equals(Factor));
+
+  const P512A: BigInt.BigInt := PowerOfTwo(512).Subtract(Big(1)).Unwrap();
+  const P512B: BigInt.BigInt := PowerOfTwo(256).Subtract(Big(1)).Unwrap();
+  const G512: BigInt.BigInt := P512A.Gcd(P512B).Unwrap();
+  Assert.IsTrue(G512.Equals(P512B));
+  Assert.IsTrue(G512.Equals(EuclideanGcd(P512A, P512B)));
+
+  // Consecutive large Fibonacci numbers (worst case for Euclidean steps) past 1024 bits.
+  var Prev: BigInt.BigInt := BigInt.BigInt.One();
+  var Curr: BigInt.BigInt := BigInt.BigInt.One();
+  while Curr.BitLength() < 1024 do
+    const Next: BigInt.BigInt := Prev.Add(Curr).Unwrap();
+    Prev := Curr;
+    Curr := Next;
+  end while;
+
+  const FibGcd: BigInt.BigInt := Curr.Gcd(Prev).Unwrap();
+  Assert.IsTrue(FibGcd.Equals(BigInt.BigInt.One()));
+  Assert.IsTrue(FibGcd.Equals(EuclideanGcd(Curr, Prev)));
+
+  // Scaled 1024-bit GCD sharing a large factor.
+  const BigScale: BigInt.BigInt := PowerOfTwo(300).Add(Big(123456789)).Unwrap();
+  const ScaledA: BigInt.BigInt := Curr.Multiply(BigScale).Unwrap();
+  const ScaledB: BigInt.BigInt := Prev.Multiply(BigScale).Unwrap();
+  Assert.IsTrue(ScaledA.Gcd(ScaledB).Unwrap().Equals(BigScale));
+  Assert.IsTrue(ScaledA.Gcd(ScaledB).Unwrap().Equals(EuclideanGcd(ScaledA, ScaledB)));
+
+  // Large 1024-bit/2048-bit mixed Lehmer + DivRem steps with differing magnitudes.
+  const HugeA: BigInt.BigInt := PowerOfTwo(2048).Subtract(Big(97)).Unwrap();
+  const HugeB: BigInt.BigInt := PowerOfTwo(1024).Add(Big(55)).Unwrap();
+  Assert.IsTrue(HugeA.Gcd(HugeB).Unwrap().Equals(EuclideanGcd(HugeA, HugeB)));
+  Assert.IsTrue(HugeB.Gcd(HugeA).Unwrap().Equals(EuclideanGcd(HugeB, HugeA)));
+
+  // 8192-bit GCD check: 2^8192 == 4 (mod 6), so both operands are divisible by 6.
+  const W8192A: BigInt.BigInt := PowerOfTwo(8192).Subtract(Big(4)).Unwrap();
+  const W8192B: BigInt.BigInt := PowerOfTwo(8192).Subtract(Big(10)).Unwrap();
+  const W8192Gcd: BigInt.BigInt := W8192A.Gcd(W8192B).Unwrap();
+  Assert.IsTrue(W8192Gcd.Equals(Big(6)));
+  Assert.IsTrue(W8192Gcd.Equals(EuclideanGcd(W8192A, W8192B)));
+end procedure;
+
+@Test.Fact('Strict decimal syntax errors report exact zero-based byte offsets')
+procedure DecimalSyntaxErrors();
+begin
+  AssertInvalidSyntaxAt('', 0);
+  AssertInvalidSyntaxAt('-', 1);
+  AssertInvalidSyntaxAt('+1', 0);
+  AssertInvalidSyntaxAt(' 1', 0);
+  AssertInvalidSyntaxAt('1 ', 1);
+  AssertInvalidSyntaxAt('1_000', 1);
+  AssertInvalidSyntaxAt('-12a', 3);
+  AssertInvalidSyntaxAt('12.3', 2);
+  AssertInvalidSyntaxAt('--1', 1);
+  AssertInvalidSyntaxAt('12é', 2);
+end procedure;
+
+@Test.Fact('Exact resource limits, InvalidLimit, and operand immutability on failure')
+procedure ResourceLimitsAndImmutability();
+begin
+  const BadWords: BigInt.Limits := BigInt.Limits(
+    MaxWords := -1,
+    MaxDecimalDigits := 10,
+    MaxScratchWords := 10
+  );
+  const BadDigits: BigInt.Limits := BigInt.Limits(
+    MaxWords := 10,
+    MaxDecimalDigits := -1,
+    MaxScratchWords := 10
+  );
+  const BadScratch: BigInt.Limits := BigInt.Limits(
+    MaxWords := 10,
+    MaxDecimalDigits := 10,
+    MaxScratchWords := -1
+  );
+  AssertInvalidLimit(BigInt.BigInt.ParseWithLimits('1', BadWords));
+  AssertInvalidLimit(BigInt.BigInt.ParseWithLimits('1', BadDigits));
+  AssertInvalidLimit(BigInt.BigInt.ParseWithLimits('1', BadScratch));
+
+  // Digit limits for parsing and formatting zero and nonzero values.
+  const ZeroDigits: BigInt.Limits := BigInt.Limits(
+    MaxWords := 2,
+    MaxDecimalDigits := 0,
+    MaxScratchWords := 4
+  );
+  AssertLimitExceeded(BigInt.BigInt.ParseWithLimits('0', ZeroDigits));
+  AssertLimitExceeded(BigInt.BigInt.Zero().ToDecimalWithLimits(ZeroDigits));
+
+  const ThreeDigits: BigInt.Limits := BigInt.Limits(
+    MaxWords := 4,
+    MaxDecimalDigits := 3,
+    MaxScratchWords := 8
+  );
+  Assert.Equal(
+    '999',
+    BigInt.BigInt.ParseWithLimits(
+      '999',
+      ThreeDigits
+    ).Unwrap().ToDecimalWithLimits(ThreeDigits).Unwrap()
+  );
+  Assert.Equal(
+    '-999',
+    BigInt.BigInt.ParseWithLimits(
+      '-999',
+      ThreeDigits
+    ).Unwrap().ToDecimalWithLimits(ThreeDigits).Unwrap()
+  );
+  AssertLimitExceeded(BigInt.BigInt.ParseWithLimits('1000', ThreeDigits));
+  AssertLimitExceeded(Big(1000).ToDecimalWithLimits(ThreeDigits));
+  AssertLimitExceeded(BigInt.BigInt.ParseWithLimits('0001', ThreeDigits));
+
+  // Exact word and scratch limits on arithmetic while keeping operands intact.
+  const MaxTwoWords: BigInt.BigInt := PowerOfTwo(64).Subtract(BigInt.BigInt.One()).Unwrap();
+  const One: BigInt.BigInt := BigInt.BigInt.One();
+  const TightWordLimit: BigInt.Limits := BigInt.Limits(
+    MaxWords := 2,
+    MaxDecimalDigits := 100,
+    MaxScratchWords := 4
+  );
+  Assert.IsTrue(
+    MaxTwoWords.Equals(
+      BigInt.BigInt.ParseWithLimits(
+        '18446744073709551615',
+        TightWordLimit
+      ).Unwrap()
+    )
+  );
+  AssertLimitExceeded(BigInt.BigInt.ParseWithLimits('18446744073709551616', TightWordLimit));
+  AssertLimitExceeded(MaxTwoWords.AddWithLimits(One, TightWordLimit));
+  AssertLimitExceeded(MaxTwoWords.MultiplyWithLimits(Big(2), TightWordLimit));
+
+  // Tight scratch limit rejects exact overflow before allocation.
+  const TightScratch: BigInt.Limits := BigInt.Limits(
+    MaxWords := 4,
+    MaxDecimalDigits := 100,
+    MaxScratchWords := 2
+  );
+  AssertLimitExceeded(MaxTwoWords.AddWithLimits(One, TightScratch));
+
+  // Operands remain completely unchanged after failed operations.
+  Assert.Equal('18446744073709551615', FormatOk(MaxTwoWords));
+  Assert.Equal('1', FormatOk(One));
+
+  // Value equality is independent of construction history or dropped high words.
+  const BigBase: BigInt.BigInt := PowerOfTwo(256);
+  const RebuiltOne: BigInt.BigInt := BigBase.Add(One).Unwrap().Subtract(BigBase).Unwrap();
+  Assert.IsTrue(RebuiltOne.Equals(One));
+  Assert.Equal(1, RebuiltOne.WordLength());
+  Assert.IsTrue(MaxTwoWords.Min(One).Equals(One));
+  Assert.IsTrue(MaxTwoWords.Max(One).Equals(MaxTwoWords));
+end procedure;
+
+end unit;
+

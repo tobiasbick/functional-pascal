@@ -51,6 +51,7 @@ public const Groups: array of string := [
   'math-dense',
   'math-numerics',
   'math-statistics',
+  'math-arithmetic',
   'physics',
   'signal',
   'chemistry',
@@ -359,6 +360,27 @@ begin
       'archives-zip-read',
       'archives-tar-write',
       'archives-tar-read'
+    ];
+  elsif Name = 'math-arithmetic' then
+    return [
+      'parse-128',
+      'parse-1024',
+      'parse-8192',
+      'format-128',
+      'format-1024',
+      'format-8192',
+      'mul-128',
+      'mul-1024',
+      'mul-8192',
+      'divrem-128',
+      'divrem-1024',
+      'divrem-8192',
+      'gcd-128',
+      'gcd-1024',
+      'gcd-8192',
+      'frac-128',
+      'frac-1024',
+      'frac-8192'
     ];
   elsif Name = 'lines' then
     return ['lines-short', 'lines-long', 'lines-fragmented'];

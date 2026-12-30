@@ -76,4 +76,16 @@ Open work:
 - Run the emitted source through the compiler formatter or match its exact indentation rules.
 - Evaluate an optional declarative code-generation step in `.fpasproj` manifests once more generators exist.
 
+## Pure-function gaps for `BigInt` and `BigFraction`
+
+Two `pure` restrictions surfaced during Phase 5 ([biginteger.md](../pascal/std/math/biginteger.md), [rational.md](../pascal/std/math/rational.md)):
+
+- `Std.Text.Utf8.Decode` is not marked `pure`, which blocks `pure function` on `BigInt.ToDecimal`, `BigInt.ToDecimalWithLimits`, `BigFraction.ToCanonicalString`, and `BigFraction.ToCanonicalStringWithLimits` (`FP3076`).
+- `FP3077` rejects `var` parameters on `pure function` even when callers pass only local copies, blocking `pure` on in-place helpers such as `DivRemWordPrefixInPlace` in [magnitude.fpas](../../src/fpas/std/math/biginteger/magnitude.fpas).
+
+Open work:
+
+- Mark `Std.Text.Utf8.Decode` as `pure` once its contract and implementation qualify.
+- Decide whether `pure` functions may accept `var` parameters that are exclusively mutated through caller-owned local copies.
+
 [Future work](README.md)

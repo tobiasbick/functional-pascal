@@ -1,0 +1,733 @@
+// [Documentation](../../../../../docs/pascal/std/math/rational.md#arbitrary-precision-fractions)
+
+unit Std.Math.Rational.BigFraction;
+
+uses Std.Math.BigInteger as Big;
+uses Std.Math.Rational.Bounded as Bounded;
+uses Std.Text.Strings as Strings;
+
+const ByteMinus: uint8 := 45;
+const ByteSlash: uint8 := 47;
+const ByteZero: uint8 := 48;
+const ByteNine: uint8 := 57;
+
+// Recoverable errors for arbitrary-precision rational construction, conversion, and arithmetic.
+public type BigRationalError = error
+  // Denominator or divisor was zero.
+  ZeroDenominator;
+  // Reduced numerator or denominator fell outside the destination range.
+  OutOfRange;
+  // Canonical fraction text violated syntax rules at the zero-based UTF-8 ByteOffset.
+  InvalidSyntax(ByteOffset: int64);
+  // One or more resource limit fields were negative.
+  InvalidLimit;
+  // Operation exceeded the configured word, digit, or scratch limit.
+  LimitExceeded;
+end error;
+
+function MapBigError(Cause: Big.BigIntError): BigRationalError;
+begin
+  case Cause of
+    when Big.BigIntError.InvalidLimit:
+      return BigRationalError.InvalidLimit;
+    when Big.BigIntError.DivisionByZero:
+      return BigRationalError.ZeroDenominator;
+    when Big.BigIntError.InvalidSyntax(const Offset: int64):
+      return BigRationalError.InvalidSyntax(Offset);
+    when Big.BigIntError.OutOfRange:
+      return BigRationalError.OutOfRange;
+    when Big.BigIntError.LimitExceeded:
+      return BigRationalError.LimitExceeded;
+  end case;
+end function;
+
+function ValidateBudget(Budget: Big.Limits): result of (boolean, BigRationalError);
+begin
+  if (Budget.MaxWords < 0) or (Budget.MaxDecimalDigits < 0) or (Budget.MaxScratchWords < 0) then
+    return Error(BigRationalError.InvalidLimit);
+  end if;
+
+  return Ok(true);
+end function;
+
+function BigAdd(
+  Left: Big.BigInt;
+  Right: Big.BigInt;
+  Budget: Big.Limits
+): result of (Big.BigInt, BigRationalError);
+begin
+  case Left.AddWithLimits(Right, Budget) of
+    when Ok(const Value: Big.BigInt):
+      return Ok(Value);
+    when Error(const Cause: Big.BigIntError):
+      return Error(MapBigError(Cause));
+  end case;
+end function;
+
+function BigMultiply(
+  Left: Big.BigInt;
+  Right: Big.BigInt;
+  Budget: Big.Limits
+): result of (Big.BigInt, BigRationalError);
+begin
+  case Left.MultiplyWithLimits(Right, Budget) of
+    when Ok(const Value: Big.BigInt):
+      return Ok(Value);
+    when Error(const Cause: Big.BigIntError):
+      return Error(MapBigError(Cause));
+  end case;
+end function;
+
+function BigDivide(
+  Left: Big.BigInt;
+  Right: Big.BigInt;
+  Budget: Big.Limits
+): result of (Big.BigInt, BigRationalError);
+begin
+  case Left.DivideWithLimits(Right, Budget) of
+    when Ok(const Value: Big.BigInt):
+      return Ok(Value);
+    when Error(const Cause: Big.BigIntError):
+      return Error(MapBigError(Cause));
+  end case;
+end function;
+
+function BigGcd(
+  Left: Big.BigInt;
+  Right: Big.BigInt;
+  Budget: Big.Limits
+): result of (Big.BigInt, BigRationalError);
+begin
+  case Left.GcdWithLimits(Right, Budget) of
+    when Ok(const Value: Big.BigInt):
+      return Ok(Value);
+    when Error(const Cause: Big.BigIntError):
+      return Error(MapBigError(Cause));
+  end case;
+end function;
+
+function BigParse(Text: string; Budget: Big.Limits): result of (Big.BigInt, BigRationalError);
+begin
+  case Big.BigInt.ParseWithLimits(Text, Budget) of
+    when Ok(const Value: Big.BigInt):
+      return Ok(Value);
+    when Error(const Cause: Big.BigIntError):
+      return Error(MapBigError(Cause));
+  end case;
+end function;
+
+function BigToInt64(Value: Big.BigInt): result of (int64, BigRationalError);
+begin
+  case Value.ToInt64() of
+    when Ok(const Narrowed: int64):
+      return Ok(Narrowed);
+    when Error(const Cause: Big.BigIntError):
+      return Error(MapBigError(Cause));
+  end case;
+end function;
+
+function BigToDecimal(Value: Big.BigInt; Budget: Big.Limits): result of (string, BigRationalError);
+begin
+  case Value.ToDecimalWithLimits(Budget) of
+    when Ok(const Text: string):
+      return Ok(Text);
+    when Error(const Cause: Big.BigIntError):
+      return Error(MapBigError(Cause));
+  end case;
+end function;
+
+type ScanPartResult = record
+  NextPos: int64;
+  DigitCount: int64;
+end record;
+
+function ScanSignedDigits(
+  Bytes: array of uint8;
+  Start: int64
+): result of (ScanPartResult, BigRationalError);
+begin
+  const Len: int64 := Bytes.Length();
+  var Pos: int64 := Start;
+  if (Pos < Len) and (Bytes[Pos] = ByteMinus) then
+    Pos := Pos + 1;
+  end if;
+
+  const FirstDigit: int64 := Pos;
+  while (Pos < Len) and (Bytes[Pos] >= ByteZero) and (Bytes[Pos] <= ByteNine) do
+    Pos := Pos + 1;
+  end while;
+
+  if Pos = FirstDigit then
+    return Error(BigRationalError.InvalidSyntax(Pos));
+  end if;
+
+  return Ok(ScanPartResult(NextPos := Pos, DigitCount := Pos - FirstDigit));
+end function;
+
+// Exact arbitrary-precision signed rational number stored in canonical reduced form
+// with a positive denominator. The default value represents canonical zero (`0/1`).
+public type BigFraction = record
+  Num: Big.BigInt := Big.BigInt.Zero();
+  Den: Big.BigInt := Big.BigInt.One();
+
+  // Return the exact rational zero (`0/1`).
+  public static function Zero(): BigFraction;
+  ensures (Result: BigFraction): Result.IsZero()
+    and Result.Denominator().Equals(Big.BigInt.One());
+  begin
+    return BigFraction();
+  end function;
+
+  // Return the exact rational one (`1/1`).
+  public static function One(): BigFraction;
+  ensures (Result: BigFraction): Result.Numerator().Equals(Big.BigInt.One())
+    and Result.Denominator().Equals(Big.BigInt.One());
+  begin
+    return BigFraction(Num := Big.BigInt.One(), Den := Big.BigInt.One());
+  end function;
+
+  // Convert `Value` to the exact fraction `Value/1`.
+  public static function FromBigInt(Value: Big.BigInt): BigFraction;
+  ensures (Result: BigFraction): Result.Numerator().Equals(Value)
+    and Result.Denominator().Equals(Big.BigInt.One());
+  begin
+    return BigFraction(Num := Value, Den := Big.BigInt.One());
+  end function;
+
+  // Convert signed 64-bit integer `Value` to the exact fraction `Value/1`.
+  public static function FromInt64(Value: int64): BigFraction;
+  ensures (Result: BigFraction): Result.Denominator().Equals(Big.BigInt.One());
+  begin
+    return BigFraction(Num := Big.BigInt.FromInt64(Value), Den := Big.BigInt.One());
+  end function;
+
+  // Widen a bounded `Fraction` to an exact `BigFraction`.
+  public static function FromFraction(Value: Bounded.Fraction): BigFraction;
+  ensures (Result: BigFraction): Result.Denominator().IsPositive();
+  begin
+    return BigFraction(
+      Num := Big.BigInt.FromInt64(Value.Numerator()),
+      Den := Big.BigInt.FromInt64(Value.Denominator())
+    );
+  end function;
+
+  // Construct a canonical reduced fraction from `Numerator` and `Denominator`
+  // using the default resource limits.
+  public static function Create(
+    Numerator: Big.BigInt;
+    Denominator: Big.BigInt
+  ): result of (BigFraction, BigRationalError);
+  ensures (Outcome: result of (BigFraction, BigRationalError)): not Outcome.IsOk()
+    or Outcome.Unwrap().Denominator().IsPositive();
+  begin
+    return BigFraction.CreateWithLimits(Numerator, Denominator, Big.Limits());
+  end function;
+
+  // Construct a canonical reduced fraction from `Numerator` and `Denominator` within `Budget`.
+  // Rejects negative limits and zero denominators before reduction or allocation.
+  public static function CreateWithLimits(
+    Numerator: Big.BigInt;
+    Denominator: Big.BigInt;
+    Budget: Big.Limits
+  ): result of (BigFraction, BigRationalError);
+  ensures (Outcome: result of (BigFraction, BigRationalError)): not Outcome.IsOk()
+    or Outcome.Unwrap().Denominator().IsPositive();
+  begin
+    discard try ValidateBudget(Budget);
+    if Denominator.IsZero() then
+      return Error(BigRationalError.ZeroDenominator);
+    end if;
+
+    if Numerator.IsZero() then
+      return Ok(BigFraction.Zero());
+    end if;
+
+    const NumNorm: Big.BigInt := if Denominator.IsNegative() then
+      Numerator.Negate()
+    else
+      Numerator
+    end if;
+    const DenPos: Big.BigInt := Denominator.Abs();
+    const G: Big.BigInt := try BigGcd(NumNorm, DenPos, Budget);
+    if G.Equals(Big.BigInt.One()) then
+      return Ok(BigFraction(Num := NumNorm, Den := DenPos));
+    end if;
+
+    const ReducedNum: Big.BigInt := try BigDivide(NumNorm, G, Budget);
+    const ReducedDen: Big.BigInt := try BigDivide(DenPos, G, Budget);
+    return Ok(BigFraction(Num := ReducedNum, Den := ReducedDen));
+  end function;
+
+  // Parse canonical `<num>/<den>` text using the default resource limits.
+  public static function Parse(Text: string): result of (BigFraction, BigRationalError);
+  ensures (Outcome: result of (BigFraction, BigRationalError)): not Outcome.IsOk()
+    or Outcome.Unwrap().Denominator().IsPositive();
+  begin
+    return BigFraction.ParseWithLimits(Text, Big.Limits());
+  end function;
+
+  // Parse canonical `<num>/<den>` text within `Budget`.
+  // Requires exactly one ASCII `/` separating two strict signed decimal integers.
+  // Reports `InvalidSyntax` with the zero-based UTF-8 byte offset of the first invalid byte.
+  // Enforces `Budget.MaxDecimalDigits` across the combined numerator and denominator digits.
+  public static function ParseWithLimits(
+    Text: string;
+    Budget: Big.Limits
+  ): result of (BigFraction, BigRationalError);
+  ensures (Outcome: result of (BigFraction, BigRationalError)): not Outcome.IsOk()
+    or Outcome.Unwrap().Denominator().IsPositive();
+  begin
+    discard try ValidateBudget(Budget);
+    const Bytes: array of uint8 := Text.ToUtf8Bytes();
+    const Len: int64 := Bytes.Length();
+    if Len = 0 then
+      return Error(BigRationalError.InvalidSyntax(0));
+    end if;
+
+    const NumScan: ScanPartResult := try ScanSignedDigits(Bytes, 0);
+    if (NumScan.NextPos >= Len) or (Bytes[NumScan.NextPos] <> ByteSlash) then
+      return Error(BigRationalError.InvalidSyntax(NumScan.NextPos));
+    end if;
+
+    const DenStart: int64 := NumScan.NextPos + 1;
+    const DenScan: ScanPartResult := try ScanSignedDigits(Bytes, DenStart);
+    if DenScan.NextPos <> Len then
+      return Error(BigRationalError.InvalidSyntax(DenScan.NextPos));
+    end if;
+
+    if (NumScan.DigitCount > Budget.MaxDecimalDigits)
+      or (DenScan.DigitCount > Budget.MaxDecimalDigits - NumScan.DigitCount)
+    then
+      return Error(BigRationalError.LimitExceeded);
+    end if;
+
+    const Parts: Strings.SplitResult := Strings.SplitOnce(Text, '/').Unwrap();
+    const Num: Big.BigInt := try BigParse(Parts.Before, Budget);
+    const Den: Big.BigInt := try BigParse(Parts.After, Budget);
+    return BigFraction.CreateWithLimits(Num, Den, Budget);
+  end function;
+
+  // Return the signed numerator of `Self` in canonical reduced form.
+  public function Numerator(Self: BigFraction): Big.BigInt;
+  begin
+    return Self.Num;
+  end function;
+
+  // Return the positive denominator of `Self` in canonical reduced form.
+  public function Denominator(Self: BigFraction): Big.BigInt;
+  ensures (Result: Big.BigInt): Result.IsPositive();
+  begin
+    return Self.Den;
+  end function;
+
+  // Return `true` when `Self` equals zero.
+  public function IsZero(Self: BigFraction): boolean;
+  begin
+    return Self.Num.IsZero();
+  end function;
+
+  // Return `true` when `Self` represents an exact integer (`Denominator() = 1`).
+  public function IsInteger(Self: BigFraction): boolean;
+  begin
+    return Self.Den.Equals(Big.BigInt.One());
+  end function;
+
+  // Return `-1` when `Self` is negative, `0` when zero, and `1` when positive.
+  public function Sign(Self: BigFraction): int64;
+  ensures (Order: int64): (Order >= -1) and (Order <= 1);
+  begin
+    return Self.Num.Sign();
+  end function;
+
+  // Narrow an already reduced `BigFraction` to a bounded `int64` `Fraction`.
+  // Returns `OutOfRange` when either reduced component falls outside `int64`.
+  public function ToFraction(Self: BigFraction): result of (Bounded.Fraction, BigRationalError);
+  begin
+    const N: int64 := try BigToInt64(Self.Num);
+    const D: int64 := try BigToInt64(Self.Den);
+    case Bounded.Fraction.Create(N, D) of
+      when Ok(const Value: Bounded.Fraction):
+        return Ok(Value);
+      when Error(Bounded.RationalError.ZeroDenominator):
+        return Error(BigRationalError.ZeroDenominator);
+      when Error(Bounded.RationalError.Overflow):
+        return Error(BigRationalError.OutOfRange);
+    end case;
+  end function;
+
+  // Format `Self` as canonical `<num>/<den>` text using the default resource limits.
+  public function ToCanonicalString(Self: BigFraction): result of (string, BigRationalError);
+  begin
+    return Self.ToCanonicalStringWithLimits(Big.Limits());
+  end function;
+
+  // Format `Self` as canonical `<num>/<den>` text within `Budget`.
+  // Enforces `Budget.MaxDecimalDigits` across the numerator digits, `/`, and denominator digits.
+  public function ToCanonicalStringWithLimits(
+    Self: BigFraction;
+    Budget: Big.Limits
+  ): result of (string, BigRationalError);
+  begin
+    discard try ValidateBudget(Budget);
+    const NumText: string := try BigToDecimal(Self.Num, Budget);
+    const NumDigits: int64 := if Self.Num.IsNegative() then
+      NumText.Length() - 1
+    else
+      NumText.Length()
+    end if;
+    if NumDigits >= Budget.MaxDecimalDigits then
+      return Error(BigRationalError.LimitExceeded);
+    end if;
+
+    const DenBudget: Big.Limits := Big.Limits(
+      MaxWords := Budget.MaxWords,
+      MaxDecimalDigits := Budget.MaxDecimalDigits - NumDigits - 1,
+      MaxScratchWords := Budget.MaxScratchWords
+    );
+    const DenText: string := try BigToDecimal(Self.Den, DenBudget);
+    return Ok(NumText + '/' + DenText);
+  end function;
+
+  // Return `-Self`. Preserves canonical reduced form and cannot overflow.
+  public function Negate(Self: BigFraction): BigFraction;
+  ensures (Result: BigFraction): Result.Denominator().Equals(Self.Denominator());
+  begin
+    return BigFraction(Num := Self.Num.Negate(), Den := Self.Den);
+  end function;
+
+  // Return the absolute value `|Self|`. Preserves canonical reduced form and cannot overflow.
+  public function Abs(Self: BigFraction): BigFraction;
+  ensures (Result: BigFraction): Result.Sign() >= 0;
+  begin
+    return BigFraction(Num := Self.Num.Abs(), Den := Self.Den);
+  end function;
+
+  // Return `1 / Self`, or `ZeroDenominator` when `Self` is zero.
+  public function Reciprocal(Self: BigFraction): result of (BigFraction, BigRationalError);
+  ensures (Outcome: result of (BigFraction, BigRationalError)): not Outcome.IsOk()
+    or Outcome.Unwrap().Denominator().IsPositive();
+  begin
+    if Self.Num.IsZero() then
+      return Error(BigRationalError.ZeroDenominator);
+    end if;
+
+    if Self.Num.IsNegative() then
+      return Ok(BigFraction(Num := Self.Den.Negate(), Den := Self.Num.Abs()));
+    end if;
+
+    return Ok(BigFraction(Num := Self.Den, Den := Self.Num));
+  end function;
+
+  // Return the exact sum `Self + Other` using the default resource limits.
+  public function Add(
+    Self: BigFraction;
+    Other: BigFraction
+  ): result of (BigFraction, BigRationalError);
+  ensures (Outcome: result of (BigFraction, BigRationalError)): not Outcome.IsOk()
+    or Outcome.Unwrap().Denominator().IsPositive();
+  begin
+    return Self.AddWithLimits(Other, Big.Limits());
+  end function;
+
+  // Return the exact sum `Self + Other` within `Budget` using Knuth's reduced-growth formula.
+  public function AddWithLimits(
+    Self: BigFraction;
+    Other: BigFraction;
+    Budget: Big.Limits
+  ): result of (BigFraction, BigRationalError);
+  ensures (Outcome: result of (BigFraction, BigRationalError)): not Outcome.IsOk()
+    or Outcome.Unwrap().Denominator().IsPositive();
+  begin
+    discard try ValidateBudget(Budget);
+    if Self.Num.IsZero() then
+      return Ok(Other);
+    end if;
+
+    if Other.Num.IsZero() then
+      return Ok(Self);
+    end if;
+
+    const G: Big.BigInt := try BigGcd(Self.Den, Other.Den, Budget);
+    if G.Equals(Big.BigInt.One()) then
+      const Left: Big.BigInt := try BigMultiply(Self.Num, Other.Den, Budget);
+      const Right: Big.BigInt := try BigMultiply(Other.Num, Self.Den, Budget);
+      const SumNum: Big.BigInt := try BigAdd(Left, Right, Budget);
+      if SumNum.IsZero() then
+        return Ok(BigFraction.Zero());
+      end if;
+
+      const CommonDen: Big.BigInt := try BigMultiply(Self.Den, Other.Den, Budget);
+      return Ok(BigFraction(Num := SumNum, Den := CommonDen));
+    end if;
+
+    const D1DivG: Big.BigInt := try BigDivide(Self.Den, G, Budget);
+    const D2DivG: Big.BigInt := try BigDivide(Other.Den, G, Budget);
+    const Left: Big.BigInt := try BigMultiply(Self.Num, D2DivG, Budget);
+    const Right: Big.BigInt := try BigMultiply(Other.Num, D1DivG, Budget);
+    const T: Big.BigInt := try BigAdd(Left, Right, Budget);
+    if T.IsZero() then
+      return Ok(BigFraction.Zero());
+    end if;
+
+    const G2: Big.BigInt := try BigGcd(T, G, Budget);
+    const OutNum: Big.BigInt := if G2.Equals(Big.BigInt.One()) then
+      T
+    else
+      try BigDivide(T, G2, Budget)
+    end if;
+    const D2DivG2: Big.BigInt := if G2.Equals(Big.BigInt.One()) then
+      Other.Den
+    else
+      try BigDivide(Other.Den, G2, Budget)
+    end if;
+    const OutDen: Big.BigInt := try BigMultiply(D1DivG, D2DivG2, Budget);
+    return Ok(BigFraction(Num := OutNum, Den := OutDen));
+  end function;
+
+  // Return the exact difference `Self - Other` using the default resource limits.
+  public function Subtract(
+    Self: BigFraction;
+    Other: BigFraction
+  ): result of (BigFraction, BigRationalError);
+  ensures (Outcome: result of (BigFraction, BigRationalError)): not Outcome.IsOk()
+    or Outcome.Unwrap().Denominator().IsPositive();
+  begin
+    return Self.SubtractWithLimits(Other, Big.Limits());
+  end function;
+
+  // Return the exact difference `Self - Other` within `Budget`.
+  public function SubtractWithLimits(
+    Self: BigFraction;
+    Other: BigFraction;
+    Budget: Big.Limits
+  ): result of (BigFraction, BigRationalError);
+  ensures (Outcome: result of (BigFraction, BigRationalError)): not Outcome.IsOk()
+    or Outcome.Unwrap().Denominator().IsPositive();
+  begin
+    return Self.AddWithLimits(Other.Negate(), Budget);
+  end function;
+
+  // Return the exact product `Self * Other` using the default resource limits.
+  public function Multiply(
+    Self: BigFraction;
+    Other: BigFraction
+  ): result of (BigFraction, BigRationalError);
+  ensures (Outcome: result of (BigFraction, BigRationalError)): not Outcome.IsOk()
+    or Outcome.Unwrap().Denominator().IsPositive();
+  begin
+    return Self.MultiplyWithLimits(Other, Big.Limits());
+  end function;
+
+  // Return the exact product `Self * Other` within `Budget`, canceling common factors first.
+  public function MultiplyWithLimits(
+    Self: BigFraction;
+    Other: BigFraction;
+    Budget: Big.Limits
+  ): result of (BigFraction, BigRationalError);
+  ensures (Outcome: result of (BigFraction, BigRationalError)): not Outcome.IsOk()
+    or Outcome.Unwrap().Denominator().IsPositive();
+  begin
+    discard try ValidateBudget(Budget);
+    if Self.Num.IsZero() or Other.Num.IsZero() then
+      return Ok(BigFraction.Zero());
+    end if;
+
+    const G1: Big.BigInt := try BigGcd(Self.Num, Other.Den, Budget);
+    const G2: Big.BigInt := try BigGcd(Other.Num, Self.Den, Budget);
+    const N1: Big.BigInt := if G1.Equals(Big.BigInt.One()) then
+      Self.Num
+    else
+      try BigDivide(Self.Num, G1, Budget)
+    end if;
+    const D2: Big.BigInt := if G1.Equals(Big.BigInt.One()) then
+      Other.Den
+    else
+      try BigDivide(Other.Den, G1, Budget)
+    end if;
+    const N2: Big.BigInt := if G2.Equals(Big.BigInt.One()) then
+      Other.Num
+    else
+      try BigDivide(Other.Num, G2, Budget)
+    end if;
+    const D1: Big.BigInt := if G2.Equals(Big.BigInt.One()) then
+      Self.Den
+    else
+      try BigDivide(Self.Den, G2, Budget)
+    end if;
+    const OutNum: Big.BigInt := try BigMultiply(N1, N2, Budget);
+    const OutDen: Big.BigInt := try BigMultiply(D1, D2, Budget);
+    return Ok(BigFraction(Num := OutNum, Den := OutDen));
+  end function;
+
+  // Return the exact quotient `Self / Other` using the default resource limits.
+  public function Divide(
+    Self: BigFraction;
+    Other: BigFraction
+  ): result of (BigFraction, BigRationalError);
+  ensures (Outcome: result of (BigFraction, BigRationalError)): not Outcome.IsOk()
+    or Outcome.Unwrap().Denominator().IsPositive();
+  begin
+    return Self.DivideWithLimits(Other, Big.Limits());
+  end function;
+
+  // Return the exact quotient `Self / Other` within `Budget`, canceling common factors first.
+  public function DivideWithLimits(
+    Self: BigFraction;
+    Other: BigFraction;
+    Budget: Big.Limits
+  ): result of (BigFraction, BigRationalError);
+  ensures (Outcome: result of (BigFraction, BigRationalError)): not Outcome.IsOk()
+    or Outcome.Unwrap().Denominator().IsPositive();
+  begin
+    discard try ValidateBudget(Budget);
+    if Other.Num.IsZero() then
+      return Error(BigRationalError.ZeroDenominator);
+    end if;
+
+    if Self.Num.IsZero() then
+      return Ok(BigFraction.Zero());
+    end if;
+
+    const G1: Big.BigInt := try BigGcd(Self.Num, Other.Num, Budget);
+    const G2: Big.BigInt := try BigGcd(Self.Den, Other.Den, Budget);
+    const N1: Big.BigInt := if G1.Equals(Big.BigInt.One()) then
+      Self.Num
+    else
+      try BigDivide(Self.Num, G1, Budget)
+    end if;
+    const N2: Big.BigInt := if G1.Equals(Big.BigInt.One()) then
+      Other.Num
+    else
+      try BigDivide(Other.Num, G1, Budget)
+    end if;
+    const D1: Big.BigInt := if G2.Equals(Big.BigInt.One()) then
+      Self.Den
+    else
+      try BigDivide(Self.Den, G2, Budget)
+    end if;
+    const D2: Big.BigInt := if G2.Equals(Big.BigInt.One()) then
+      Other.Den
+    else
+      try BigDivide(Other.Den, G2, Budget)
+    end if;
+    var OutNum: Big.BigInt := try BigMultiply(N1, D2, Budget);
+    var OutDen: Big.BigInt := try BigMultiply(D1, N2, Budget);
+    if OutDen.IsNegative() then
+      OutNum := OutNum.Negate();
+      OutDen := OutDen.Abs();
+    end if;
+
+    return Ok(BigFraction(Num := OutNum, Den := OutDen));
+  end function;
+
+  // Compare `Self` and `Other` exactly using the default resource limits.
+  // Returns `-1` if `Self < Other`, `0` if equal, or `1` if `Self > Other`.
+  public function Compare(
+    Self: BigFraction;
+    Other: BigFraction
+  ): result of (int64, BigRationalError);
+  ensures (Outcome: result of (int64, BigRationalError)): not Outcome.IsOk()
+    or ((Outcome.Unwrap() >= -1) and (Outcome.Unwrap() <= 1));
+  begin
+    return Self.CompareWithLimits(Other, Big.Limits());
+  end function;
+
+  // Compare `Self` and `Other` exactly within `Budget`.
+  // Returns `-1` if `Self < Other`, `0` if equal, or `1` if `Self > Other`.
+  public function CompareWithLimits(
+    Self: BigFraction;
+    Other: BigFraction;
+    Budget: Big.Limits
+  ): result of (int64, BigRationalError);
+  ensures (Outcome: result of (int64, BigRationalError)): not Outcome.IsOk()
+    or ((Outcome.Unwrap() >= -1) and (Outcome.Unwrap() <= 1));
+  begin
+    discard try ValidateBudget(Budget);
+    const LeftSign: int64 := Self.Sign();
+    const RightSign: int64 := Other.Sign();
+    if LeftSign < RightSign then
+      return Ok(-1);
+    end if;
+
+    if LeftSign > RightSign then
+      return Ok(1);
+    end if;
+
+    if LeftSign = 0 then
+      return Ok(0);
+    end if;
+
+    if Self.Equals(Other) then
+      return Ok(0);
+    end if;
+
+    if Self.Den.Equals(Other.Den) then
+      return Ok(Self.Num.Compare(Other.Num));
+    end if;
+
+    const Left: Big.BigInt := try BigMultiply(Self.Num, Other.Den, Budget);
+    const Right: Big.BigInt := try BigMultiply(Other.Num, Self.Den, Budget);
+    return Ok(Left.Compare(Right));
+  end function;
+
+  // Return `true` when `Self` and `Other` represent the same rational number.
+  public function Equals(Self: BigFraction; Other: BigFraction): boolean;
+  begin
+    return Self.Num.Equals(Other.Num) and Self.Den.Equals(Other.Den);
+  end function;
+
+  // Return the smaller of `Self` and `Other` using the default resource limits.
+  public function Min(
+    Self: BigFraction;
+    Other: BigFraction
+  ): result of (BigFraction, BigRationalError);
+  begin
+    return Self.MinWithLimits(Other, Big.Limits());
+  end function;
+
+  // Return the smaller of `Self` and `Other` within `Budget`.
+  public function MinWithLimits(
+    Self: BigFraction;
+    Other: BigFraction;
+    Budget: Big.Limits
+  ): result of (BigFraction, BigRationalError);
+  begin
+    const Order: int64 := try Self.CompareWithLimits(Other, Budget);
+    return Ok(
+      if Order <= 0 then
+        Self
+      else
+        Other
+      end if
+    );
+  end function;
+
+  // Return the greater of `Self` and `Other` using the default resource limits.
+  public function Max(
+    Self: BigFraction;
+    Other: BigFraction
+  ): result of (BigFraction, BigRationalError);
+  begin
+    return Self.MaxWithLimits(Other, Big.Limits());
+  end function;
+
+  // Return the greater of `Self` and `Other` within `Budget`.
+  public function MaxWithLimits(
+    Self: BigFraction;
+    Other: BigFraction;
+    Budget: Big.Limits
+  ): result of (BigFraction, BigRationalError);
+  begin
+    const Order: int64 := try Self.CompareWithLimits(Other, Budget);
+    return Ok(
+      if Order >= 0 then
+        Self
+      else
+        Other
+      end if
+    );
+  end function;
+end record;
+
+end unit;
+

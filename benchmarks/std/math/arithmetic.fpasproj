@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "name": "bench-math-arithmetic",
+  "kind": "program",
+  "entry": "arithmetic.fpas",
+  "output": "../../../build/benchmarks/bench-math-arithmetic"
+}

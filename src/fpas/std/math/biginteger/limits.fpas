@@ -1,0 +1,170 @@
+// [Documentation](../../../../../docs/pascal/std/math/biginteger.md)
+
+unit Std.Math.BigInteger.Limits;
+
+// Largest signed 64-bit integer value used in checked budget arithmetic.
+public const MaxInt64Value: int64 := 9223372036854775807;
+
+// Default maximum result word count for BigInt operations.
+public const DefaultMaxWords: int64 := 65536;
+
+// Default maximum decimal digit count for parsing and formatting.
+public const DefaultMaxDecimalDigits: int64 := 1000000;
+
+// Default maximum temporary word count for intermediate buffers.
+public const DefaultMaxScratchWords: int64 := 131072;
+
+const DefaultBudget: Limits := Limits();
+
+// Resource limits that bound BigInt allocations, text conversions, and scratch storage.
+public type Limits = record
+  // Maximum number of 32-bit magnitude words allowed in a result value.
+  public MaxWords: int64 := DefaultMaxWords;
+  // Maximum number of ASCII decimal digits accepted when parsing or emitted when formatting.
+  public MaxDecimalDigits: int64 := DefaultMaxDecimalDigits;
+  // Maximum number of 32-bit words allowed in intermediate working buffers.
+  public MaxScratchWords: int64 := DefaultMaxScratchWords;
+end record;
+
+// Recoverable errors reported by BigInt construction, conversion, and arithmetic routines.
+public type BigIntError = error
+  // One or more limit fields were negative.
+  InvalidLimit;
+  // Division or remainder received a zero divisor.
+  DivisionByZero;
+  // Decimal text violated syntax rules at the zero-based UTF-8 ByteOffset.
+  InvalidSyntax(ByteOffset: int64);
+  // Exact value fell outside the destination machine integer type.
+  OutOfRange;
+  // Operation exceeded the configured word, digit, or scratch limit.
+  LimitExceeded;
+end error;
+
+// Return the default resource limits for BigInt operations.
+public pure function DefaultLimits(): Limits;
+ensures (Budget: Limits): (Budget.MaxWords >= 0) and (Budget.MaxDecimalDigits >= 0)
+  and (Budget.MaxScratchWords >= 0);
+begin
+  return DefaultBudget;
+end function;
+
+// Return true when all fields of Budget are non-negative.
+public pure function IsValid(Budget: Limits): boolean;
+begin
+  return (Budget.MaxWords >= 0) and (Budget.MaxDecimalDigits >= 0)
+    and (Budget.MaxScratchWords >= 0);
+end function;
+
+// Return true when Left + Right fits in signed 64-bit integers.
+public pure function CanAddNonNeg(Left: int64; Right: int64): boolean;
+requires (Left >= 0) and (Right >= 0);
+begin
+  return Left <= MaxInt64Value - Right;
+end function;
+
+// Return true when Left * Right fits in signed 64-bit integers.
+public pure function CanMulNonNeg(Left: int64; Right: int64): boolean;
+requires (Left >= 0) and (Right >= 0);
+begin
+  return (Left = 0) or (Right = 0) or (Left <= MaxInt64Value div Right);
+end function;
+
+// Return true when Left + Right fits in Limit without signed 64-bit overflow.
+public pure function FitsAdd(Left: int64; Right: int64; Limit: int64): boolean;
+requires (Left >= 0) and (Right >= 0);
+begin
+  return (Limit >= 0) and (Left <= Limit - Right);
+end function;
+
+// Validate that all fields of Budget are non-negative.
+public pure function Validate(Budget: Limits): result of (boolean, BigIntError);
+ensures (Outcome: result of (boolean, BigIntError)): not Outcome.IsOk()
+  or ((Budget.MaxWords >= 0) and (Budget.MaxDecimalDigits >= 0)
+  and (Budget.MaxScratchWords >= 0));
+begin
+  if not IsValid(Budget) then
+    return Error(BigIntError.InvalidLimit);
+  end if;
+
+  return Ok(true);
+end function;
+
+// Add two non-negative counts without signed 64-bit overflow.
+public pure function CheckedAddNonNeg(Left: int64; Right: int64): result of (int64, BigIntError);
+requires (Left >= 0) and (Right >= 0);
+ensures (Outcome: result of (int64, BigIntError)): not Outcome.IsOk()
+  or (Outcome.Unwrap() >= Left);
+begin
+  if not CanAddNonNeg(Left, Right) then
+    return Error(BigIntError.LimitExceeded);
+  end if;
+
+  return Ok(Left + Right);
+end function;
+
+// Multiply two non-negative counts without signed 64-bit overflow.
+public pure function CheckedMulNonNeg(Left: int64; Right: int64): result of (int64, BigIntError);
+requires (Left >= 0) and (Right >= 0);
+ensures (Outcome: result of (int64, BigIntError)): not Outcome.IsOk()
+  or (Outcome.Unwrap() >= 0);
+begin
+  if not CanMulNonNeg(Left, Right) then
+    return Error(BigIntError.LimitExceeded);
+  end if;
+
+  return Ok(Left * Right);
+end function;
+
+// Check that a result word count fits within Budget after validating Budget.
+public pure function CheckWords(Count: int64; Budget: Limits): result of (boolean, BigIntError);
+requires Count >= 0;
+ensures (Outcome: result of (boolean, BigIntError)): not Outcome.IsOk()
+  or (Count <= Budget.MaxWords);
+begin
+  if not IsValid(Budget) then
+    return Error(BigIntError.InvalidLimit);
+  end if;
+
+  if Count > Budget.MaxWords then
+    return Error(BigIntError.LimitExceeded);
+  end if;
+
+  return Ok(true);
+end function;
+
+// Check that an intermediate buffer word count fits within Budget after validating Budget.
+public pure function CheckScratch(Count: int64; Budget: Limits): result of (boolean, BigIntError);
+requires Count >= 0;
+ensures (Outcome: result of (boolean, BigIntError)): not Outcome.IsOk()
+  or (Count <= Budget.MaxScratchWords);
+begin
+  if not IsValid(Budget) then
+    return Error(BigIntError.InvalidLimit);
+  end if;
+
+  if Count > Budget.MaxScratchWords then
+    return Error(BigIntError.LimitExceeded);
+  end if;
+
+  return Ok(true);
+end function;
+
+// Check that a decimal digit count fits within Budget after validating Budget.
+public pure function CheckDigits(Count: int64; Budget: Limits): result of (boolean, BigIntError);
+requires Count >= 0;
+ensures (Outcome: result of (boolean, BigIntError)): not Outcome.IsOk()
+  or (Count <= Budget.MaxDecimalDigits);
+begin
+  if not IsValid(Budget) then
+    return Error(BigIntError.InvalidLimit);
+  end if;
+
+  if Count > Budget.MaxDecimalDigits then
+    return Error(BigIntError.LimitExceeded);
+  end if;
+
+  return Ok(true);
+end function;
+
+end unit;
+

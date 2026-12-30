@@ -1,0 +1,817 @@
+// [Documentation](../../../../../docs/pascal/std/math/biginteger.md)
+
+unit Std.Math.BigInteger.Magnitude;
+
+uses Std.Math.BigInteger.Limits as Lim;
+uses Std.Math.Bits as Bits;
+
+// Little-endian base is 2^32.
+// Overflow invariant: (2^32 - 1)^2 + 2*(2^32 - 1) = 2^64 - 1.
+// Therefore a * b + carry + acc always fits exactly in uint64.
+const WordBase: uint64 := 4294967296;
+const WordMask: uint64 := 4294967295;
+const WordBits: int64 := 32;
+
+// Quotient and remainder magnitude pair returned by unsigned division routines.
+public type DivRemWords = record
+  // Normalized quotient magnitude words.
+  public Quotient: array of uint32 := [];
+  // Normalized remainder magnitude words.
+  public Remainder: array of uint32 := [];
+end record;
+
+// Remove high zero words from Words. All-zero inputs normalize to an empty array.
+public pure function Trim(Words: array of uint32): array of uint32;
+ensures (Out: array of uint32): (Out.Length() = 0) or (Out[Out.Length() - 1] <> 0);
+begin
+  const Len: int64 := Words.Length();
+  if Len = 0 then
+    return [];
+  end if;
+
+  if Words[Len - 1] <> 0 then
+    return Words;
+  end if;
+
+  var Last: int64 := Len - 2;
+  while (Last >= 0) and (Words[Last] = 0) do
+    Last := Last - 1;
+  end while;
+
+  if Last < 0 then
+    return [];
+  end if;
+
+  return Words[0..Last];
+end function;
+
+// Compare two normalized little-endian magnitudes, returning -1, 0, or 1.
+public pure function Compare(A: array of uint32; B: array of uint32): int64;
+ensures (Order: int64): (Order >= -1) and (Order <= 1);
+begin
+  if A.Length() < B.Length() then
+    return -1;
+  end if;
+
+  if A.Length() > B.Length() then
+    return 1;
+  end if;
+
+  var I: int64 := A.Length() - 1;
+  while I >= 0 do
+    if A[I] < B[I] then
+      return -1;
+    end if;
+
+    if A[I] > B[I] then
+      return 1;
+    end if;
+
+    I := I - 1;
+  end while;
+
+  return 0;
+end function;
+
+// Return the number of significant bits in normalized Words, or 0 for zero.
+public pure function BitLength(Words: array of uint32): int64;
+ensures (Count: int64): Count >= 0;
+begin
+  const Len: int64 := Words.Length();
+  if Len = 0 then
+    return 0;
+  end if;
+
+  const TopBits: int64 := cast Bits.Length(Words[Len - 1]) as int64;
+  return (Len - 1) * WordBits + TopBits;
+end function;
+
+// Add two normalized magnitudes within Budget.
+public pure function Add(
+  A: array of uint32;
+  B: array of uint32;
+  Budget: Lim.Limits
+): result of (array of uint32, Lim.BigIntError);
+begin
+  if not Lim.IsValid(Budget) then
+    return Error(Lim.BigIntError.InvalidLimit);
+  end if;
+
+  if A.Length() = 0 then
+    if B.Length() > Budget.MaxWords then
+      return Error(Lim.BigIntError.LimitExceeded);
+    end if;
+
+    return Ok(B);
+  end if;
+
+  if B.Length() = 0 then
+    if A.Length() > Budget.MaxWords then
+      return Error(Lim.BigIntError.LimitExceeded);
+    end if;
+
+    return Ok(A);
+  end if;
+
+  const MaxLen: int64 := if A.Length() >= B.Length() then
+    A.Length()
+  else
+    B.Length()
+  end if;
+  if not Lim.FitsAdd(MaxLen, 1, Budget.MaxScratchWords) then
+    return Error(Lim.BigIntError.LimitExceeded);
+  end if;
+
+  if MaxLen > Budget.MaxWords then
+    return Error(Lim.BigIntError.LimitExceeded);
+  end if;
+
+  const ScratchLen: int64 := MaxLen + 1;
+
+  var Out: array of uint32 := array.CreateFilled(ScratchLen, cast 0 as uint32);
+  var Carry: uint64 := 0;
+  for I: int64 := 0 to MaxLen - 1 do
+    const Av: uint64 := if I < A.Length() then
+      cast A[I] as uint64
+    else
+      0
+    end if;
+    const Bv: uint64 := if I < B.Length() then
+      cast B[I] as uint64
+    else
+      0
+    end if;
+    const Sum: uint64 := Av + Bv + Carry;
+    Out[I] := cast (Sum and WordMask) as uint32;
+    Carry := Sum shr 32;
+  end for;
+
+  if Carry > 0 then
+    if ScratchLen > Budget.MaxWords then
+      return Error(Lim.BigIntError.LimitExceeded);
+    end if;
+
+    Out[MaxLen] := cast Carry as uint32;
+    return Ok(Out);
+  end if;
+
+  return Ok(Out[0..MaxLen - 1]);
+end function;
+
+// Subtract normalized magnitude B from A within Budget. Requires Compare(A, B) >= 0.
+public pure function Subtract(
+  A: array of uint32;
+  B: array of uint32;
+  Budget: Lim.Limits
+): result of (array of uint32, Lim.BigIntError);
+requires Compare(A, B) >= 0;
+begin
+  if not Lim.IsValid(Budget) then
+    return Error(Lim.BigIntError.InvalidLimit);
+  end if;
+
+  if B.Length() = 0 then
+    if A.Length() > Budget.MaxWords then
+      return Error(Lim.BigIntError.LimitExceeded);
+    end if;
+
+    return Ok(A);
+  end if;
+
+  if A.Length() > Budget.MaxScratchWords then
+    return Error(Lim.BigIntError.LimitExceeded);
+  end if;
+
+  var Out: array of uint32 := array.CreateFilled(A.Length(), cast 0 as uint32);
+  var Borrow: uint64 := 0;
+  for I: int64 := 0 to A.Length() - 1 do
+    const Av: uint64 := cast A[I] as uint64;
+    const Bv: uint64 := if I < B.Length() then
+      cast B[I] as uint64
+    else
+      0
+    end if;
+    const Sub: uint64 := Bv + Borrow;
+    if Av >= Sub then
+      Out[I] := cast (Av - Sub) as uint32;
+      Borrow := 0;
+    else
+      Out[I] := cast (WordBase + Av - Sub) as uint32;
+      Borrow := 1;
+    end if;
+  end for;
+
+  const Trimmed: array of uint32 := Trim(Out);
+  if Trimmed.Length() > Budget.MaxWords then
+    return Error(Lim.BigIntError.LimitExceeded);
+  end if;
+
+  return Ok(Trimmed);
+end function;
+
+// Multiply normalized magnitude A by a single 32-bit word Factor within Budget.
+public pure function MultiplyWord(
+  A: array of uint32;
+  Factor: uint32;
+  Budget: Lim.Limits
+): result of (array of uint32, Lim.BigIntError);
+begin
+  if not Lim.IsValid(Budget) then
+    return Error(Lim.BigIntError.InvalidLimit);
+  end if;
+
+  if (A.Length() = 0) or (Factor = 0) then
+    return Ok([]);
+  end if;
+
+  if Factor = 1 then
+    if A.Length() > Budget.MaxWords then
+      return Error(Lim.BigIntError.LimitExceeded);
+    end if;
+
+    return Ok(A);
+  end if;
+
+  if not Lim.FitsAdd(A.Length(), 1, Budget.MaxScratchWords) then
+    return Error(Lim.BigIntError.LimitExceeded);
+  end if;
+
+  const ScratchLen: int64 := A.Length() + 1;
+
+  var Out: array of uint32 := array.CreateFilled(ScratchLen, cast 0 as uint32);
+  const Factor64: uint64 := cast Factor as uint64;
+  var Carry: uint64 := 0;
+  for I: int64 := 0 to A.Length() - 1 do
+    const Prod: uint64 := (cast A[I] as uint64) * Factor64 + Carry;
+    Out[I] := cast (Prod and WordMask) as uint32;
+    Carry := Prod shr 32;
+  end for;
+
+  Out[A.Length()] := cast Carry as uint32;
+  const Trimmed: array of uint32 := Trim(Out);
+  if Trimmed.Length() > Budget.MaxWords then
+    return Error(Lim.BigIntError.LimitExceeded);
+  end if;
+
+  return Ok(Trimmed);
+end function;
+
+// Multiply two normalized magnitudes using schoolbook base-2^32 multiplication within Budget.
+public pure function Multiply(
+  A: array of uint32;
+  B: array of uint32;
+  Budget: Lim.Limits
+): result of (array of uint32, Lim.BigIntError);
+begin
+  if not Lim.IsValid(Budget) then
+    return Error(Lim.BigIntError.InvalidLimit);
+  end if;
+
+  if (A.Length() = 0) or (B.Length() = 0) then
+    return Ok([]);
+  end if;
+
+  if B.Length() = 1 then
+    return MultiplyWord(A, B[0], Budget);
+  end if;
+
+  if A.Length() = 1 then
+    return MultiplyWord(B, A[0], Budget);
+  end if;
+
+  if not Lim.FitsAdd(A.Length(), B.Length(), Budget.MaxScratchWords) then
+    return Error(Lim.BigIntError.LimitExceeded);
+  end if;
+
+  const ScratchLen: int64 := A.Length() + B.Length();
+
+  var Out: array of uint32 := array.CreateFilled(ScratchLen, cast 0 as uint32);
+  for I: int64 := 0 to A.Length() - 1 do
+    const Av: uint64 := cast A[I] as uint64;
+    if Av <> 0 then
+      var Carry: uint64 := 0;
+      for J: int64 := 0 to B.Length() - 1 do
+        const Sum: uint64 := Av * (cast B[J] as uint64) + (cast Out[I + J] as uint64) + Carry;
+        Out[I + J] := cast (Sum and WordMask) as uint32;
+        Carry := Sum shr 32;
+      end for;
+
+      // Index I + B.Length() has not been written by earlier outer iterations.
+      Out[I + B.Length()] := cast Carry as uint32;
+    end if;
+  end for;
+
+  const Trimmed: array of uint32 := Trim(Out);
+  if Trimmed.Length() > Budget.MaxWords then
+    return Error(Lim.BigIntError.LimitExceeded);
+  end if;
+
+  return Ok(Trimmed);
+end function;
+
+// Divide the first ActiveLen words of Words in place by nonzero Divisor and return the remainder.
+public function DivRemWordPrefixInPlace(
+  var Words: array of uint32;
+  ActiveLen: int64;
+  Divisor: uint32
+): uint32;
+requires (Divisor > 0) and (ActiveLen >= 0) and (ActiveLen <= Words.Length());
+begin
+  const Div64: uint64 := cast Divisor as uint64;
+  var Rem: uint64 := 0;
+  var I: int64 := ActiveLen - 1;
+  while I >= 0 do
+    const Cur: uint64 := (Rem shl 32) or (cast Words[I] as uint64);
+    Words[I] := cast (Cur div Div64) as uint32;
+    Rem := Cur mod Div64;
+    I := I - 1;
+  end while;
+
+  return cast Rem as uint32;
+end function;
+
+// Divide Words in place by nonzero Divisor and return the remainder.
+public function DivRemWordInPlace(var Words: array of uint32; Divisor: uint32): uint32;
+requires Divisor > 0;
+begin
+  const Len: int64 := Words.Length();
+  return DivRemWordPrefixInPlace(var Words, Len, Divisor);
+end function;
+
+// Divide normalized magnitude A by single word Divisor within Budget.
+// Rejects Divisor = 0 before checking or allocating scratch storage.
+public pure function DivRemWord(
+  A: array of uint32;
+  Divisor: uint32;
+  Budget: Lim.Limits
+): result of (DivRemWords, Lim.BigIntError);
+begin
+  if not Lim.IsValid(Budget) then
+    return Error(Lim.BigIntError.InvalidLimit);
+  end if;
+
+  if Divisor = 0 then
+    return Error(Lim.BigIntError.DivisionByZero);
+  end if;
+
+  if A.Length() = 0 then
+    return Ok(DivRemWords(Quotient := [], Remainder := []));
+  end if;
+
+  if A.Length() > Budget.MaxScratchWords then
+    return Error(Lim.BigIntError.LimitExceeded);
+  end if;
+
+  var Q: array of uint32 := A[0..A.Length() - 1];
+  const Rem: uint32 := DivRemWordInPlace(var Q, Divisor);
+  const TrimmedQ: array of uint32 := Trim(Q);
+  if TrimmedQ.Length() > Budget.MaxWords then
+    return Error(Lim.BigIntError.LimitExceeded);
+  end if;
+
+  const TrimmedR: array of uint32 := if Rem = 0 then
+    []
+  else
+    [Rem]
+  end if;
+  if TrimmedR.Length() > Budget.MaxWords then
+    return Error(Lim.BigIntError.LimitExceeded);
+  end if;
+
+  return Ok(DivRemWords(Quotient := TrimmedQ, Remainder := TrimmedR));
+end function;
+
+// Divide normalized magnitude A by normalized magnitude B using Knuth Algorithm D within Budget.
+// Rejects empty B before checking or allocating scratch storage.
+public pure function DivRem(
+  A: array of uint32;
+  B: array of uint32;
+  Budget: Lim.Limits
+): result of (DivRemWords, Lim.BigIntError);
+begin
+  if not Lim.IsValid(Budget) then
+    return Error(Lim.BigIntError.InvalidLimit);
+  end if;
+
+  const N: int64 := B.Length();
+  if N = 0 then
+    return Error(Lim.BigIntError.DivisionByZero);
+  end if;
+
+  const ALen: int64 := A.Length();
+  if ALen = 0 then
+    return Ok(DivRemWords(Quotient := [], Remainder := []));
+  end if;
+
+  if Compare(A, B) < 0 then
+    if ALen > Budget.MaxWords then
+      return Error(Lim.BigIntError.LimitExceeded);
+    end if;
+
+    return Ok(DivRemWords(Quotient := [], Remainder := A));
+  end if;
+
+  if N = 1 then
+    return DivRemWord(A, B[0], Budget);
+  end if;
+
+  if not Lim.FitsAdd(ALen, 1, Budget.MaxScratchWords) then
+    return Error(Lim.BigIntError.LimitExceeded);
+  end if;
+
+  const ULen: int64 := ALen + 1;
+  if not Lim.FitsAdd(ULen, N, Budget.MaxScratchWords) then
+    return Error(Lim.BigIntError.LimitExceeded);
+  end if;
+
+  const M: int64 := ALen - N;
+  const Shift: uint64 := Bits.LeadingZeros(B[N - 1]);
+  var U: array of uint32 := array.CreateFilled(ULen, cast 0 as uint32);
+  var V: array of uint32 := array.CreateFilled(N, cast 0 as uint32);
+  var Q: array of uint32 := array.CreateFilled(M + 1, cast 0 as uint32);
+
+  // Normalize so that V[N - 1] >= 2^31.
+  if Shift = 0 then
+    for I: int64 := 0 to N - 1 do
+      V[I] := B[I];
+    end for;
+
+    for I: int64 := 0 to ALen - 1 do
+      U[I] := A[I];
+    end for;
+  else
+    const RShift: uint32 := cast (32 - Shift) as uint32;
+    const LShift: uint32 := cast Shift as uint32;
+    V[0] := B[0] shl LShift;
+    for I: int64 := 1 to N - 1 do
+      V[I] := (B[I] shl LShift) or (B[I - 1] shr RShift);
+    end for;
+
+    U[0] := A[0] shl LShift;
+    for I: int64 := 1 to ALen - 1 do
+      U[I] := (A[I] shl LShift) or (A[I - 1] shr RShift);
+    end for;
+
+    U[ALen] := A[ALen - 1] shr RShift;
+  end if;
+
+  const Vn1: uint64 := cast V[N - 1] as uint64;
+  const Vn2: uint64 := cast V[N - 2] as uint64;
+
+  var J: int64 := M;
+  while J >= 0 do
+    const TopPair: uint64 := ((cast U[J + N] as uint64) shl 32) or (cast U[J + N - 1] as uint64);
+    var Qhat: uint64 := TopPair div Vn1;
+    var Rhat: uint64 := TopPair mod Vn1;
+    const Un2: uint64 := cast U[J + N - 2] as uint64;
+
+    while (Qhat >= WordBase) or (Qhat * Vn2 > ((Rhat shl 32) or Un2)) do
+      Qhat := Qhat - 1;
+      Rhat := Rhat + Vn1;
+      if Rhat >= WordBase then
+        break;
+      end if;
+    end while;
+
+    // Multiply and subtract Qhat * V from U[J .. J + N].
+    var Carry: uint64 := 0;
+    var Borrow: uint64 := 0;
+    for I: int64 := 0 to N - 1 do
+      const Prod: uint64 := Qhat * (cast V[I] as uint64) + Carry;
+      Carry := Prod shr 32;
+      const ProdLow: uint64 := Prod and WordMask;
+      const Uv: uint64 := cast U[J + I] as uint64;
+      const Sub: uint64 := ProdLow + Borrow;
+      if Uv >= Sub then
+        U[J + I] := cast (Uv - Sub) as uint32;
+        Borrow := 0;
+      else
+        U[J + I] := cast (WordBase + Uv - Sub) as uint32;
+        Borrow := 1;
+      end if;
+    end for;
+
+    const UTop: uint64 := cast U[J + N] as uint64;
+    const SubTop: uint64 := Carry + Borrow;
+    const Negative: boolean := UTop < SubTop;
+    if Negative then
+      U[J + N] := cast (WordBase + UTop - SubTop) as uint32;
+    else
+      U[J + N] := cast (UTop - SubTop) as uint32;
+    end if;
+
+    // Knuth step D6: add V back when Qhat was one too large.
+    if Negative then
+      Qhat := Qhat - 1;
+      var AddCarry: uint64 := 0;
+      for I: int64 := 0 to N - 1 do
+        const Sum: uint64 := (cast U[J + I] as uint64) + (cast V[I] as uint64) + AddCarry;
+        U[J + I] := cast (Sum and WordMask) as uint32;
+        AddCarry := Sum shr 32;
+      end for;
+
+      U[J + N] := cast (((cast U[J + N] as uint64) + AddCarry) and WordMask) as uint32;
+    end if;
+
+    Q[J] := cast Qhat as uint32;
+    J := J - 1;
+  end while;
+
+  // Unnormalize the remainder from U[0 .. N - 1].
+  var R: array of uint32 := array.CreateFilled(N, cast 0 as uint32);
+  if Shift = 0 then
+    for I: int64 := 0 to N - 1 do
+      R[I] := U[I];
+    end for;
+  else
+    const RShift: uint32 := cast (32 - Shift) as uint32;
+    const LShift: uint32 := cast Shift as uint32;
+    for I: int64 := 0 to N - 2 do
+      R[I] := (U[I] shr LShift) or (U[I + 1] shl RShift);
+    end for;
+
+    R[N - 1] := U[N - 1] shr LShift;
+  end if;
+
+  const TrimmedQ: array of uint32 := Trim(Q);
+  const TrimmedR: array of uint32 := Trim(R);
+  if (TrimmedQ.Length() > Budget.MaxWords) or (TrimmedR.Length() > Budget.MaxWords) then
+    return Error(Lim.BigIntError.LimitExceeded);
+  end if;
+
+  return Ok(DivRemWords(Quotient := TrimmedQ, Remainder := TrimmedR));
+end function;
+
+// Compute Pa * P - Pb * Q where Pa, Pb < 2^32 and Pa * P >= Pb * Q.
+function LinearCombineSub(
+  P: array of uint32;
+  Q: array of uint32;
+  Pa: uint64;
+  Pb: uint64
+): array of uint32;
+begin
+  const Len: int64 := if P.Length() >= Q.Length() then
+    P.Length()
+  else
+    Q.Length()
+  end if;
+  var Out: array of uint32 := array.CreateFilled(Len, cast 0 as uint32);
+  var CarryP: uint64 := 0;
+  var CarryN: uint64 := 0;
+  var Borrow: uint64 := 0;
+  for I: int64 := 0 to Len - 1 do
+    const Pw: uint64 := if I < P.Length() then
+      cast P[I] as uint64
+    else
+      0
+    end if;
+    const Qw: uint64 := if I < Q.Length() then
+      cast Q[I] as uint64
+    else
+      0
+    end if;
+    const Pos: uint64 := Pa * Pw + CarryP;
+    const Neg: uint64 := Pb * Qw + CarryN;
+    CarryP := Pos shr 32;
+    CarryN := Neg shr 32;
+    const PosLow: uint64 := Pos and WordMask;
+    const Sub: uint64 := (Neg and WordMask) + Borrow;
+    if PosLow >= Sub then
+      Out[I] := cast (PosLow - Sub) as uint32;
+      Borrow := 0;
+    else
+      Out[I] := cast (WordBase + PosLow - Sub) as uint32;
+      Borrow := 1;
+    end if;
+  end for;
+
+  return Trim(Out);
+end function;
+
+// Extract the top 63-bit window aligned to X's highest set bit.
+function ExtractTopWord(Words: array of uint32; HighIndex: int64; Lead: uint64): uint64;
+begin
+  const W0: uint64 := if HighIndex < Words.Length() then
+    cast Words[HighIndex] as uint64
+  else
+    0
+  end if;
+  const W1: uint64 := if (HighIndex - 1 >= 0) and (HighIndex - 1 < Words.Length()) then
+    cast Words[HighIndex - 1] as uint64
+  else
+    0
+  end if;
+  if Lead = 0 then
+    return ((W0 shl 32) or W1) shr 1;
+  end if;
+
+  const W2: uint64 := if (HighIndex - 2 >= 0) and (HighIndex - 2 < Words.Length()) then
+    cast Words[HighIndex - 2] as uint64
+  else
+    0
+  end if;
+  const LShift: uint64 := Lead - 1;
+  if LShift = 0 then
+    return (W0 shl 32) or W1;
+  end if;
+
+  const PairHigh: uint64 := (W0 shl 32) or W1;
+  return (PairHigh shl LShift) or (W2 shr (32 - LShift));
+end function;
+
+function GcdUInt64Words(X: array of uint32; Y: array of uint32): array of uint32;
+begin
+  var A: uint64 := cast X[0] as uint64;
+  if X.Length() = 2 then
+    A := A or ((cast X[1] as uint64) shl 32);
+  end if;
+
+  var B: uint64 := if Y.Length() = 0 then
+    0
+  else
+    cast Y[0] as uint64
+  end if;
+  if Y.Length() = 2 then
+    B := B or ((cast Y[1] as uint64) shl 32);
+  end if;
+
+  while B <> 0 do
+    const T: uint64 := A mod B;
+    A := B;
+    B := T;
+  end while;
+
+  if A = 0 then
+    return [];
+  end if;
+
+  const Low: uint32 := cast (A and WordMask) as uint32;
+  const High: uint32 := cast (A shr 32) as uint32;
+  if High = 0 then
+    return [Low];
+  end if;
+
+  return [Low, High];
+end function;
+
+type LehmerStep = record
+  Ca: uint64 := 1;
+  Cb: uint64 := 0;
+  Cc: uint64 := 0;
+  Cd: uint64 := 1;
+  Odd: boolean := false;
+end record;
+
+function ComputeLehmerStep(X: array of uint32; Y: array of uint32): LehmerStep;
+begin
+  const XLen: int64 := X.Length();
+  const Lead: uint64 := Bits.LeadingZeros(X[XLen - 1]);
+  var U: uint64 := ExtractTopWord(X, XLen - 1, Lead);
+  var V: uint64 := ExtractTopWord(Y, XLen - 1, Lead);
+  var Ca: uint64 := 1;
+  var Cb: uint64 := 0;
+  var Cc: uint64 := 0;
+  var Cd: uint64 := 1;
+  var Odd: boolean := false;
+
+  while true do
+    var Q1: uint64 := 0;
+    var Q2: uint64 := 0;
+    if not Odd then
+      if (V <= Cc) or (U < Cb) then
+        break;
+      end if;
+
+      Q1 := (U + Ca) div (V - Cc);
+      Q2 := (U - Cb) div (V + Cd);
+    else
+      if (V <= Cd) or (U < Ca) then
+        break;
+      end if;
+
+      Q1 := (U - Ca) div (V + Cc);
+      Q2 := (U + Cb) div (V - Cd);
+    end if;
+
+    if Q1 <> Q2 then
+      break;
+    end if;
+
+    // Keep all matrix entries strictly below 2^32 for overflow-free LinearCombineSub.
+    if (Cc > 0) and (Q1 > (WordMask - Ca) div Cc) then
+      break;
+    end if;
+
+    if (Cd > 0) and (Q1 > (WordMask - Cb) div Cd) then
+      break;
+    end if;
+
+    const NextU: uint64 := V;
+    const NextV: uint64 := U - Q1 * V;
+    const NextCa: uint64 := Cc;
+    const NextCb: uint64 := Cd;
+    const NextCc: uint64 := Ca + Q1 * Cc;
+    const NextCd: uint64 := Cb + Q1 * Cd;
+    U := NextU;
+    V := NextV;
+    Ca := NextCa;
+    Cb := NextCb;
+    Cc := NextCc;
+    Cd := NextCd;
+    Odd := not Odd;
+  end while;
+
+  return LehmerStep(Ca := Ca, Cb := Cb, Cc := Cc, Cd := Cd, Odd := Odd);
+end function;
+
+// Compute the greatest common divisor of two normalized magnitudes using Lehmer's GCD
+// with DivRem fallback, bounded by Budget. Gcd([], []) returns [].
+public pure function Gcd(
+  A: array of uint32;
+  B: array of uint32;
+  Budget: Lim.Limits
+): result of (array of uint32, Lim.BigIntError);
+begin
+  if not Lim.IsValid(Budget) then
+    return Error(Lim.BigIntError.InvalidLimit);
+  end if;
+
+  if A.Length() = 0 then
+    if B.Length() > Budget.MaxWords then
+      return Error(Lim.BigIntError.LimitExceeded);
+    end if;
+
+    return Ok(B);
+  end if;
+
+  if B.Length() = 0 then
+    if A.Length() > Budget.MaxWords then
+      return Error(Lim.BigIntError.LimitExceeded);
+    end if;
+
+    return Ok(A);
+  end if;
+
+  var X: array of uint32 := A;
+  var Y: array of uint32 := B;
+  if Compare(X, Y) < 0 then
+    X := B;
+    Y := A;
+  end if;
+
+  if X.Length() > Budget.MaxWords then
+    return Error(Lim.BigIntError.LimitExceeded);
+  end if;
+
+  while Y.Length() > 0 do
+    if X.Length() <= 2 then
+      const Small: array of uint32 := GcdUInt64Words(X, Y);
+      if Small.Length() > Budget.MaxWords then
+        return Error(Lim.BigIntError.LimitExceeded);
+      end if;
+
+      return Ok(Small);
+    end if;
+
+    const XLen: int64 := X.Length();
+    const YLen: int64 := Y.Length();
+    if (XLen - YLen) <= 1 then
+      const Mat: LehmerStep := ComputeLehmerStep(X, Y);
+      if Mat.Cb > 0 then
+        if not Lim.FitsAdd(XLen, XLen, Budget.MaxScratchWords) then
+          return Error(Lim.BigIntError.LimitExceeded);
+        end if;
+
+        const NextX: array of uint32 := if not Mat.Odd then
+          LinearCombineSub(X, Y, Mat.Ca, Mat.Cb)
+        else
+          LinearCombineSub(Y, X, Mat.Cb, Mat.Ca)
+        end if;
+        const NextY: array of uint32 := if not Mat.Odd then
+          LinearCombineSub(Y, X, Mat.Cd, Mat.Cc)
+        else
+          LinearCombineSub(X, Y, Mat.Cc, Mat.Cd)
+        end if;
+        X := NextX;
+        Y := NextY;
+      else
+        const Step: DivRemWords := try DivRem(X, Y, Budget);
+        X := Y;
+        Y := Step.Remainder;
+      end if;
+    else
+      const Step: DivRemWords := try DivRem(X, Y, Budget);
+      X := Y;
+      Y := Step.Remainder;
+    end if;
+  end while;
+
+  if X.Length() > Budget.MaxWords then
+    return Error(Lim.BigIntError.LimitExceeded);
+  end if;
+
+  return Ok(X);
+end function;
+
+end unit;
+

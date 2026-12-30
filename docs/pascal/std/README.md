@@ -117,6 +117,7 @@ Build and run the [standard library examples](../../../examples/std/README.md). 
 | [Std.Io.Streams](io/streams.md) | Open standard streams and read UTF-8 lines from files or pipes |
 | [Std.Io.Pipes](io/pipes.md) | Transfer bytes between local processes |
 | [Std.Math](math.md) | Calculate with real numbers |
+| [Std.Math.BigInteger](math/biginteger.md) | Arbitrary-precision signed integers with bounded resource limits |
 | [Std.Math.Bits](math/bits.md) | Count, rotate and reverse bits in a 64-bit word |
 | [Std.Math.Complex](math/complex.md) | Complex arithmetic, polar coordinates, powers and trigonometry |
 | [Std.Math.DifferentialEquations](math/differentialequations.md) | Explicit Euler, RK4, and adaptive Dormand–Prince RK45 initial-value ODE solvers |
@@ -127,7 +128,7 @@ Build and run the [standard library examples](../../../examples/std/README.md). 
 | [Std.Math.Linear.Sparse](math/linear/sparse.md) | Compressed sparse rows and matrix-vector products |
 | [Std.Math.Numerics](math/numerics.md) | Compensated summation, checked `LogGamma`, calculus, minimization, and damped Newton solvers |
 | [Std.Math.Random](math/random.md) | Generate reproducible samples from a seed |
-| [Std.Math.Rational](math/rational.md) | Exact canonical signed `int64` rational numbers with `int128` intermediates |
+| [Std.Math.Rational](math/rational.md) | Exact canonical bounded `int64` `Fraction` and arbitrary-precision `BigFraction` rational numbers |
 | [Std.Math.Statistics](math/statistics.md) | Descriptive statistics, streaming variance, quantiles, correlation, linear regression, and uncertainty propagation |
 | [Std.Math.Statistics.Distributions](math/statistics/distributions.md) | Uniform, normal, and binomial distributions with direct tail evaluation and seeded sampling |
 | [Std.Math.Transforms](math/transforms.md) | Exact direct DFTs and radix-2 FFTs over split-component complex buffers |

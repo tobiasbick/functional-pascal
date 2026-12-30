@@ -102,6 +102,7 @@
     "benchmarks/std/math/dense.fpasproj",
     "benchmarks/std/math/numerics.fpasproj",
     "benchmarks/std/math/statistics.fpasproj",
+    "benchmarks/std/math/arithmetic.fpasproj",
     "benchmarks/std/physics/physics.fpasproj",
     "benchmarks/std/signal/signal.fpasproj",
     "benchmarks/std/units/units.fpasproj",

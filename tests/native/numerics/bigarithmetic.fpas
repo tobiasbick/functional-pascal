@@ -1,0 +1,263 @@
+// [Documentation](../../../docs/pascal/std/math/biginteger.md#source)
+
+unit Tests.Native.Numerics.BigArithmetic;
+
+uses Std.Io.Fs.Directory as Dir;
+uses Std.Process.Child as Child;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Text.Strings as Strings;
+uses Std.Text.Utf8 as Utf8;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+uses Tests.Native.Toolchain.SdkFixture as Fixture;
+
+function RunBinary(WorkDir: string; Exe: string): Harness.Execution;
+begin
+  const Result: Child.RunOutput := Child.RunWithOptions(
+    Harness.Join(WorkDir, Exe),
+    [],
+    Child.StartOptions(WorkingDirectory := WorkDir),
+    Child.RunLimits(TimeoutMs := 30000)
+  ).Unwrap();
+  const Out: string := Utf8.Decode(Result.Stdout).Unwrap();
+  const Err: string := Utf8.Decode(Result.Stderr).Unwrap();
+  if Result.Status <> Child.ExitStatus.Exited(0) then
+    Assert.Fail($"Unexpected exit status for {Exe}: stdout={Out} stderr={Err}");
+  end if;
+
+  Assert.Equal('', Err);
+  return Harness.Execution(Output := Out, Diagnostic := Err);
+end function;
+
+@Test.Fact
+procedure RejectsInternalBigArithmeticUnitImports();
+begin
+  Harness.RejectSource(
+    'program BadBigIntLimitsImport;'#10
+    'uses Std.Math.BigInteger.Limits as Limits;'#10
+    'begin'#10
+    '  discard Limits.DefaultLimits();'#10
+    'end;'#10
+    'end program;'#10,
+    ['FP3002', 'internal to the FPAS standard library']
+  );
+
+  Harness.RejectSource(
+    'program BadBigIntMagnitudeImport;'#10
+    'uses Std.Math.BigInteger.Magnitude as Mag;'#10
+    'begin'#10
+    '  discard Mag.Trim([]);'#10
+    'end;'#10
+    'end program;'#10,
+    ['FP3002', 'internal to the FPAS standard library']
+  );
+
+  Harness.RejectSource(
+    'program BadBigIntDecimalImport;'#10
+    'uses Std.Math.BigInteger.Decimal as Dec;'#10
+    'begin'#10
+    '  discard Dec.Parse(''1'', default);'#10
+    'end;'#10
+    'end program;'#10,
+    ['FP3002', 'internal to the FPAS standard library']
+  );
+
+  Harness.RejectSource(
+    'program BadRationalBoundedImport;'#10
+    'uses Std.Math.Rational.Bounded as Bounded;'#10
+    'begin'#10
+    '  discard Bounded.Fraction.One();'#10
+    'end;'#10
+    'end program;'#10,
+    ['FP3002', 'internal to the FPAS standard library']
+  );
+
+  Harness.RejectSource(
+    'program BadRationalBigFractionImport;'#10
+    'uses Std.Math.Rational.BigFraction as BigFrac;'#10
+    'begin'#10
+    '  discard BigFrac.BigFraction.One();'#10
+    'end;'#10
+    'end program;'#10,
+    ['FP3002', 'internal to the FPAS standard library']
+  );
+end procedure;
+
+@Test.Fact
+@Test.TimeLimit(120000)
+procedure RejectsPrivateBigArithmeticFieldAccessAndConstruction();
+begin
+  Harness.RejectSource(
+    'program BadBigIntReadNegative;'#10
+    'uses Std.Math.BigInteger as Big;'#10
+    'begin'#10
+    '  const Value: Big.BigInt := Big.BigInt.One();'#10
+    '  discard Value.Negative;'#10
+    'end;'#10
+    'end program;'#10,
+    ['Negative']
+  );
+
+  Harness.RejectSource(
+    'program BadBigIntReadWords;'#10
+    'uses Std.Math.BigInteger as Big;'#10
+    'begin'#10
+    '  const Value: Big.BigInt := Big.BigInt.One();'#10
+    '  discard Value.Words;'#10
+    'end;'#10
+    'end program;'#10,
+    ['Words']
+  );
+
+  Harness.RejectSource(
+    'program BadBigIntConstructNegative;'#10
+    'uses Std.Math.BigInteger as Big;'#10
+    'begin'#10
+    '  discard Big.BigInt(Negative := false);'#10
+    'end;'#10
+    'end program;'#10,
+    ['Negative']
+  );
+
+  Harness.RejectSource(
+    'program BadBigIntConstructWords;'#10
+    'uses Std.Math.BigInteger as Big;'#10
+    'begin'#10
+    '  discard Big.BigInt(Words := []);'#10
+    'end;'#10
+    'end program;'#10,
+    ['Words']
+  );
+
+  Harness.RejectSource(
+    'program BadBigFractionReadNum;'#10
+    'uses Std.Math.Rational as Rational;'#10
+    'begin'#10
+    '  const Ratio: Rational.BigFraction := Rational.BigFraction.One();'#10
+    '  discard Ratio.Num;'#10
+    'end;'#10
+    'end program;'#10,
+    ['Num']
+  );
+
+  Harness.RejectSource(
+    'program BadBigFractionReadDen;'#10
+    'uses Std.Math.Rational as Rational;'#10
+    'begin'#10
+    '  const Ratio: Rational.BigFraction := Rational.BigFraction.One();'#10
+    '  discard Ratio.Den;'#10
+    'end;'#10
+    'end program;'#10,
+    ['Den']
+  );
+
+  Harness.RejectSource(
+    'program BadBigFractionConstructNum;'#10
+    'uses Std.Math.BigInteger as Big;'#10
+    'uses Std.Math.Rational as Rational;'#10
+    'begin'#10
+    '  discard Rational.BigFraction(Num := Big.BigInt.One());'#10
+    'end;'#10
+    'end program;'#10,
+    ['Num']
+  );
+
+  Harness.RejectSource(
+    'program BadBigFractionConstructDen;'#10
+    'uses Std.Math.BigInteger as Big;'#10
+    'uses Std.Math.Rational as Rational;'#10
+    'begin'#10
+    '  discard Rational.BigFraction(Den := Big.BigInt.One());'#10
+    'end;'#10
+    'end program;'#10,
+    ['Den']
+  );
+end procedure;
+
+@Test.Fact
+procedure InstalledSdkBigArithmeticMatchesDebugAndRelease();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Project: string := Harness.Join(Work.Directory, 'project');
+  discard Dir.Create(Project).Unwrap();
+  const Compiler: string := Fixture.Install(Work.Directory);
+
+  Harness.Write(
+    Project,
+    'bigarithmetic_check.fpas',
+    'program BigArithmeticCheck;'#10
+    'uses Std.Console as Console;'#10
+    'uses Std.Math.BigInteger as Big;'#10
+    'uses Std.Math.Rational as Rational;'#10
+    'begin'#10
+    '  const A: Big.BigInt := Big.BigInt.Parse(''123456789012345678901234567890'').Unwrap();'#10
+    '  const B: Big.BigInt := Big.BigInt.Parse(''-98765432109876543210'').Unwrap();'#10
+    '  const Prod: Big.BigInt := A.Multiply(B).Unwrap();'#10
+    '  const Parts: Big.DivRemResult := A.DivRem(B).Unwrap();'#10
+    '  const G: Big.BigInt := A.Gcd(B).Unwrap();'#10
+    '  const MinI64: int64 := -9223372036854775807 - 1;'#10
+    '  const RoundI64: int64 := Big.BigInt.FromInt64(MinI64).ToInt64().Unwrap();'#10
+    '  const MinI128: int128 := Big.BigInt.Parse(''-170141183460469231731687303715884105728'').Unwrap().ToInt128().Unwrap();'#10
+    '  const RoundI128: string := Big.BigInt.FromInt128(MinI128).ToDecimal().Unwrap();'#10
+    '  const MaxU64: uint64 := 18446744073709551615;'#10
+    '  const RoundU64: uint64 := Big.BigInt.FromUInt64(MaxU64).ToUInt64().Unwrap();'#10
+    '  const NegMinBig: Big.BigInt := Big.BigInt.FromInt64(MinI64).Negate();'#10
+    '  const NegMinOverflow: boolean := case NegMinBig.ToInt64() of'#10
+    '    when Ok(_): false;'#10
+    '    when Error(const Cause: Big.BigIntError): Cause is Big.BigIntError.OutOfRange;'#10
+    '  end case;'#10
+    '  const Scale: Big.BigInt := Big.BigInt.Parse(''1000000000000000000000000000000'').Unwrap();'#10
+    '  const F1: Rational.BigFraction := Rational.BigFraction.Create('#10
+    '    Scale.Multiply(Big.BigInt.FromInt64(3)).Unwrap(),'#10
+    '    Scale.Multiply(Big.BigInt.FromInt64(-7)).Unwrap()'#10
+    '  ).Unwrap();'#10
+    '  const F2: Rational.BigFraction := Rational.BigFraction.Create('#10
+    '    Big.BigInt.FromInt64(5),'#10
+    '    Big.BigInt.FromInt64(14)'#10
+    '  ).Unwrap();'#10
+    '  const Sum: Rational.BigFraction := F1.Add(F2).Unwrap();'#10
+    '  const Mul: Rational.BigFraction := F1.Multiply(F2).Unwrap();'#10
+    '  const Quot: Rational.BigFraction := Mul.Divide(F2).Unwrap();'#10
+    '  const Narrow: Rational.Fraction := F1.ToFraction().Unwrap();'#10
+    '  const WideOverflow: boolean := case Rational.BigFraction.FromBigInt(NegMinBig).ToFraction() of'#10
+    '    when Ok(_): false;'#10
+    '    when Error(const Cause: Rational.BigRationalError): Cause is Rational.BigRationalError.OutOfRange;'#10
+    '  end case;'#10
+    '  if (RoundI64 <> MinI64) or (RoundU64 <> MaxU64) or (not NegMinOverflow) or (not WideOverflow) then'#10
+    '    panic(''Unexpected boundary conversion result'');'#10
+    '  end if;'#10
+    '  if (Narrow.Numerator() <> -3) or (Narrow.Denominator() <> 7) or (not Quot.Equals(F1)) then'#10
+    '    panic(''Unexpected rational result'');'#10
+    '  end if;'#10
+    '  Console.WriteLn('#10
+    '    $"ok prod={Prod.ToDecimal().Unwrap()} q={Parts.Quotient.ToDecimal().Unwrap()} r={Parts.Remainder.ToDecimal().Unwrap()} gcd={G.ToDecimal().Unwrap()} i128={RoundI128} sum={Sum.ToCanonicalString().Unwrap()} mul={Mul.ToCanonicalString().Unwrap()} quot={Quot.ToCanonicalString().Unwrap()} narrow={Narrow.Numerator()}/{Narrow.Denominator()}"'#10
+    '  );'#10
+    'end;'#10
+    'end program;'#10
+  );
+
+  discard Fixture.Run(
+    Compiler,
+    Project,
+    ['build', 'bigarithmetic_check.fpas', 'bigarithmetic-debug.exe'],
+    0
+  );
+  discard Fixture.Run(
+    Compiler,
+    Project,
+    ['build', '--release', 'bigarithmetic_check.fpas', 'bigarithmetic-release.exe'],
+    0
+  );
+
+  const DebugOut: Harness.Execution := RunBinary(Project, 'bigarithmetic-debug.exe');
+  const ReleaseOut: Harness.Execution := RunBinary(Project, 'bigarithmetic-release.exe');
+  Assert.Equal(
+    'ok prod=-12193263113702179522496570642237463801111263526900 q=-1249999988 r=60185185207253086410 gcd=90 i128=-170141183460469231731687303715884105728 sum=-1/14 mul=-15/98 quot=-3/7 narrow=-3/7',
+    Strings.TrimEnd(DebugOut.Output)
+  );
+  Assert.Equal(DebugOut.Output, ReleaseOut.Output);
+end procedure;
+
+end unit;
+

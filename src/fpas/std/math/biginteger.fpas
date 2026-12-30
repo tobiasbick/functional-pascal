@@ -1,0 +1,723 @@
+// [Documentation](../../../../docs/pascal/std/math/biginteger.md)
+
+unit Std.Math.BigInteger;
+
+uses Std.Math.BigInteger.Decimal as Dec;
+uses Std.Math.BigInteger.Limits as Lim;
+uses Std.Math.BigInteger.Magnitude as Mag;
+
+// Resource limits that bound BigInt allocations, text conversions, and scratch storage.
+public type Limits = Lim.Limits;
+
+// Recoverable errors reported by BigInt construction, conversion, and arithmetic routines.
+public type BigIntError = Lim.BigIntError;
+
+// Quotient and remainder pair returned by truncating BigInt division.
+public type DivRemResult = record
+  // Quotient truncated toward zero.
+  public Quotient: BigInt;
+  // Remainder with the same sign as the dividend when nonzero.
+  public Remainder: BigInt;
+end record;
+
+// Exact arbitrary-precision signed integer stored in canonical little-endian base-2^32 form.
+// The default value represents canonical zero with no magnitude words and cleared sign.
+public type BigInt = record
+  Negative: boolean := false;
+  Words: array of uint32 := [];
+
+  static pure function FromNormalized(Negative: boolean; Words: array of uint32): BigInt;
+  begin
+    const Norm: array of uint32 := Mag.Trim(Words);
+    if Norm.Length() = 0 then
+      return BigInt(Negative := false, Words := []);
+    end if;
+
+    return BigInt(Negative := Negative, Words := Norm);
+  end function;
+
+  static pure function FromUInt64Value(Negative: boolean; Value: uint64): BigInt;
+  begin
+    if Value = 0 then
+      return BigInt(Negative := false, Words := []);
+    end if;
+
+    const Low: uint32 := cast (Value and 4294967295) as uint32;
+    const High: uint32 := cast (Value shr 32) as uint32;
+    if High = 0 then
+      return BigInt(Negative := Negative, Words := [Low]);
+    end if;
+
+    return BigInt(Negative := Negative, Words := [Low, High]);
+  end function;
+
+  static pure function FromUInt128Value(Negative: boolean; Value: uint128): BigInt;
+  begin
+    if Value = 0 then
+      return BigInt(Negative := false, Words := []);
+    end if;
+
+    const Mask32: uint128 := cast 4294967295 as uint128;
+    const W0: uint32 := cast (Value and Mask32) as uint32;
+    const W1: uint32 := cast ((Value shr 32) and Mask32) as uint32;
+    const W2: uint32 := cast ((Value shr 64) and Mask32) as uint32;
+    const W3: uint32 := cast ((Value shr 96) and Mask32) as uint32;
+    if W3 <> 0 then
+      return BigInt(Negative := Negative, Words := [W0, W1, W2, W3]);
+    end if;
+
+    if W2 <> 0 then
+      return BigInt(Negative := Negative, Words := [W0, W1, W2]);
+    end if;
+
+    if W1 <> 0 then
+      return BigInt(Negative := Negative, Words := [W0, W1]);
+    end if;
+
+    return BigInt(Negative := Negative, Words := [W0]);
+  end function;
+
+  pure function MagnitudeToUInt128(Self: BigInt): result of (uint128, BigIntError);
+  begin
+    const Len: int64 := Self.Words.Length();
+    if Len > 4 then
+      return Error(BigIntError.OutOfRange);
+    end if;
+
+    var Value: uint128 := 0;
+    var I: int64 := Len - 1;
+    while I >= 0 do
+      Value := (Value shl 32) or (cast Self.Words[I] as uint128);
+      I := I - 1;
+    end while;
+
+    return Ok(Value);
+  end function;
+
+  // Return canonical zero.
+  public static pure function Zero(): BigInt;
+  ensures (Value: BigInt): Value.IsZero() and (not Value.IsNegative());
+  begin
+    return BigInt();
+  end function;
+
+  // Return positive one.
+  public static pure function One(): BigInt;
+  ensures (Value: BigInt): Value.IsPositive() and (Value.WordLength() = 1);
+  begin
+    return BigInt(Negative := false, Words := [1]);
+  end function;
+
+  // Return negative one.
+  public static pure function MinusOne(): BigInt;
+  ensures (Value: BigInt): Value.IsNegative() and (Value.WordLength() = 1);
+  begin
+    return BigInt(Negative := true, Words := [1]);
+  end function;
+
+  // Convert signed 8-bit integer Value to BigInt without negating in int8.
+  public static pure function FromInt8(Value: int8): BigInt;
+  begin
+    if Value < 0 then
+      const MagVal: uint8 := (cast (not Value) as uint8) + 1;
+      return BigInt.FromUInt64Value(true, cast MagVal as uint64);
+    end if;
+
+    return BigInt.FromUInt64Value(false, cast Value as uint64);
+  end function;
+
+  // Convert signed 16-bit integer Value to BigInt without negating in int16.
+  public static pure function FromInt16(Value: int16): BigInt;
+  begin
+    if Value < 0 then
+      const MagVal: uint16 := (cast (not Value) as uint16) + 1;
+      return BigInt.FromUInt64Value(true, cast MagVal as uint64);
+    end if;
+
+    return BigInt.FromUInt64Value(false, cast Value as uint64);
+  end function;
+
+  // Convert signed 32-bit integer Value to BigInt without negating in int32.
+  public static pure function FromInt32(Value: int32): BigInt;
+  begin
+    if Value < 0 then
+      const MagVal: uint32 := (cast (not Value) as uint32) + 1;
+      return BigInt.FromUInt64Value(true, cast MagVal as uint64);
+    end if;
+
+    return BigInt.FromUInt64Value(false, cast Value as uint64);
+  end function;
+
+  // Convert signed 64-bit integer Value to BigInt without negating in int64.
+  public static pure function FromInt64(Value: int64): BigInt;
+  begin
+    if Value < 0 then
+      const MagVal: uint64 := (cast (not Value) as uint64) + 1;
+      return BigInt.FromUInt64Value(true, MagVal);
+    end if;
+
+    return BigInt.FromUInt64Value(false, cast Value as uint64);
+  end function;
+
+  // Convert signed 128-bit integer Value to BigInt without negating in int128.
+  public static pure function FromInt128(Value: int128): BigInt;
+  begin
+    if Value < 0 then
+      const MagVal: uint128 := (cast (not Value) as uint128) + 1;
+      return BigInt.FromUInt128Value(true, MagVal);
+    end if;
+
+    return BigInt.FromUInt128Value(false, cast Value as uint128);
+  end function;
+
+  // Convert unsigned 8-bit integer Value to BigInt.
+  public static pure function FromUInt8(Value: uint8): BigInt;
+  ensures (Result: BigInt): not Result.IsNegative();
+  begin
+    return BigInt.FromUInt64Value(false, cast Value as uint64);
+  end function;
+
+  // Convert unsigned 16-bit integer Value to BigInt.
+  public static pure function FromUInt16(Value: uint16): BigInt;
+  ensures (Result: BigInt): not Result.IsNegative();
+  begin
+    return BigInt.FromUInt64Value(false, cast Value as uint64);
+  end function;
+
+  // Convert unsigned 32-bit integer Value to BigInt.
+  public static pure function FromUInt32(Value: uint32): BigInt;
+  ensures (Result: BigInt): not Result.IsNegative();
+  begin
+    return BigInt.FromUInt64Value(false, cast Value as uint64);
+  end function;
+
+  // Convert unsigned 64-bit integer Value to BigInt.
+  public static pure function FromUInt64(Value: uint64): BigInt;
+  ensures (Result: BigInt): not Result.IsNegative();
+  begin
+    return BigInt.FromUInt64Value(false, Value);
+  end function;
+
+  // Convert unsigned 128-bit integer Value to BigInt.
+  public static pure function FromUInt128(Value: uint128): BigInt;
+  ensures (Result: BigInt): not Result.IsNegative();
+  begin
+    return BigInt.FromUInt128Value(false, Value);
+  end function;
+
+  // Parse strict signed decimal text using the default limits.
+  public static pure function Parse(Text: string): result of (BigInt, BigIntError);
+  begin
+    return BigInt.ParseWithLimits(Text, Lim.DefaultLimits());
+  end function;
+
+  // Parse strict signed decimal text within Budget.
+  public static pure function ParseWithLimits(
+    Text: string;
+    Budget: Limits
+  ): result of (BigInt, BigIntError);
+  begin
+    const Parsed: Dec.ParsedMagnitude := try Dec.Parse(Text, Budget);
+    return Ok(BigInt.FromNormalized(Parsed.Negative, Parsed.Words));
+  end function;
+
+  // Convert Self to int8, returning OutOfRange outside [-128, 127].
+  public pure function ToInt8(Self: BigInt): result of (int8, BigIntError);
+  begin
+    const MagVal: uint128 := try Self.MagnitudeToUInt128();
+    const MaxPos: uint128 := 127;
+    if not Self.Negative then
+      if MagVal > MaxPos then
+        return Error(BigIntError.OutOfRange);
+      end if;
+
+      return Ok(cast MagVal as int8);
+    end if;
+
+    const MaxNeg: uint128 := 128;
+    if MagVal > MaxNeg then
+      return Error(BigIntError.OutOfRange);
+    end if;
+
+    if MagVal = MaxNeg then
+      return Ok(not (cast 127 as int8));
+    end if;
+
+    return Ok(- (cast MagVal as int8));
+  end function;
+
+  // Convert Self to int16, returning OutOfRange outside [-32768, 32767].
+  public pure function ToInt16(Self: BigInt): result of (int16, BigIntError);
+  begin
+    const MagVal: uint128 := try Self.MagnitudeToUInt128();
+    const MaxPos: uint128 := 32767;
+    if not Self.Negative then
+      if MagVal > MaxPos then
+        return Error(BigIntError.OutOfRange);
+      end if;
+
+      return Ok(cast MagVal as int16);
+    end if;
+
+    const MaxNeg: uint128 := 32768;
+    if MagVal > MaxNeg then
+      return Error(BigIntError.OutOfRange);
+    end if;
+
+    if MagVal = MaxNeg then
+      return Ok(not (cast 32767 as int16));
+    end if;
+
+    return Ok(- (cast MagVal as int16));
+  end function;
+
+  // Convert Self to int32, returning OutOfRange outside [-2147483648, 2147483647].
+  public pure function ToInt32(Self: BigInt): result of (int32, BigIntError);
+  begin
+    const MagVal: uint128 := try Self.MagnitudeToUInt128();
+    const MaxPos: uint128 := 2147483647;
+    if not Self.Negative then
+      if MagVal > MaxPos then
+        return Error(BigIntError.OutOfRange);
+      end if;
+
+      return Ok(cast MagVal as int32);
+    end if;
+
+    const MaxNeg: uint128 := 2147483648;
+    if MagVal > MaxNeg then
+      return Error(BigIntError.OutOfRange);
+    end if;
+
+    if MagVal = MaxNeg then
+      return Ok(not (cast 2147483647 as int32));
+    end if;
+
+    return Ok(- (cast MagVal as int32));
+  end function;
+
+  // Convert Self to int64, returning OutOfRange outside [-2^63, 2^63 - 1].
+  public pure function ToInt64(Self: BigInt): result of (int64, BigIntError);
+  begin
+    const MagVal: uint128 := try Self.MagnitudeToUInt128();
+    const MaxPos: uint128 := 9223372036854775807;
+    if not Self.Negative then
+      if MagVal > MaxPos then
+        return Error(BigIntError.OutOfRange);
+      end if;
+
+      return Ok(cast MagVal as int64);
+    end if;
+
+    const MaxNeg: uint128 := MaxPos + 1;
+    if MagVal > MaxNeg then
+      return Error(BigIntError.OutOfRange);
+    end if;
+
+    if MagVal = MaxNeg then
+      return Ok(not (cast 9223372036854775807 as int64));
+    end if;
+
+    return Ok(- (cast MagVal as int64));
+  end function;
+
+  // Convert Self to int128, returning OutOfRange outside [-2^127, 2^127 - 1].
+  public pure function ToInt128(Self: BigInt): result of (int128, BigIntError);
+  begin
+    const MagVal: uint128 := try Self.MagnitudeToUInt128();
+    const MaxPos: uint128 := ((cast 1 as uint128) shl 127) - 1;
+    if not Self.Negative then
+      if MagVal > MaxPos then
+        return Error(BigIntError.OutOfRange);
+      end if;
+
+      return Ok(cast MagVal as int128);
+    end if;
+
+    const MaxNeg: uint128 := MaxPos + 1;
+    if MagVal > MaxNeg then
+      return Error(BigIntError.OutOfRange);
+    end if;
+
+    if MagVal = MaxNeg then
+      return Ok(not (cast MaxPos as int128));
+    end if;
+
+    return Ok(- (cast MagVal as int128));
+  end function;
+
+  // Convert Self to uint8, returning OutOfRange outside [0, 255].
+  public pure function ToUInt8(Self: BigInt): result of (uint8, BigIntError);
+  begin
+    if Self.Negative then
+      return Error(BigIntError.OutOfRange);
+    end if;
+
+    const MagVal: uint128 := try Self.MagnitudeToUInt128();
+    if MagVal > 255 then
+      return Error(BigIntError.OutOfRange);
+    end if;
+
+    return Ok(cast MagVal as uint8);
+  end function;
+
+  // Convert Self to uint16, returning OutOfRange outside [0, 65535].
+  public pure function ToUInt16(Self: BigInt): result of (uint16, BigIntError);
+  begin
+    if Self.Negative then
+      return Error(BigIntError.OutOfRange);
+    end if;
+
+    const MagVal: uint128 := try Self.MagnitudeToUInt128();
+    if MagVal > 65535 then
+      return Error(BigIntError.OutOfRange);
+    end if;
+
+    return Ok(cast MagVal as uint16);
+  end function;
+
+  // Convert Self to uint32, returning OutOfRange outside [0, 2^32 - 1].
+  public pure function ToUInt32(Self: BigInt): result of (uint32, BigIntError);
+  begin
+    if Self.Negative then
+      return Error(BigIntError.OutOfRange);
+    end if;
+
+    const MagVal: uint128 := try Self.MagnitudeToUInt128();
+    if MagVal > 4294967295 then
+      return Error(BigIntError.OutOfRange);
+    end if;
+
+    return Ok(cast MagVal as uint32);
+  end function;
+
+  // Convert Self to uint64, returning OutOfRange outside [0, 2^64 - 1].
+  public pure function ToUInt64(Self: BigInt): result of (uint64, BigIntError);
+  begin
+    if Self.Negative then
+      return Error(BigIntError.OutOfRange);
+    end if;
+
+    const MagVal: uint128 := try Self.MagnitudeToUInt128();
+    if MagVal > (cast $FFFFFFFFFFFFFFFF as uint128) then
+      return Error(BigIntError.OutOfRange);
+    end if;
+
+    return Ok(cast MagVal as uint64);
+  end function;
+
+  // Convert Self to uint128, returning OutOfRange outside [0, 2^128 - 1].
+  public pure function ToUInt128(Self: BigInt): result of (uint128, BigIntError);
+  begin
+    if Self.Negative then
+      return Error(BigIntError.OutOfRange);
+    end if;
+
+    return Self.MagnitudeToUInt128();
+  end function;
+
+  // Format Self as canonical signed decimal text using the default limits.
+  public function ToDecimal(Self: BigInt): result of (string, BigIntError);
+  begin
+    return Self.ToDecimalWithLimits(Lim.DefaultLimits());
+  end function;
+
+  // Format Self as canonical signed decimal text within Budget.
+  public function ToDecimalWithLimits(
+    Self: BigInt;
+    Budget: Limits
+  ): result of (string, BigIntError);
+  begin
+    return Dec.ToDecimal(Self.Negative, Self.Words, Budget);
+  end function;
+
+  // Return true when Self equals zero.
+  public pure function IsZero(Self: BigInt): boolean;
+  begin
+    return Self.Words.Length() = 0;
+  end function;
+
+  // Return true when Self is strictly less than zero.
+  public pure function IsNegative(Self: BigInt): boolean;
+  begin
+    return Self.Negative and (Self.Words.Length() > 0);
+  end function;
+
+  // Return true when Self is strictly greater than zero.
+  public pure function IsPositive(Self: BigInt): boolean;
+  begin
+    return (not Self.Negative) and (Self.Words.Length() > 0);
+  end function;
+
+  // Return -1 for negative values, 0 for zero, and 1 for positive values.
+  public pure function Sign(Self: BigInt): int64;
+  ensures (Order: int64): (Order >= -1) and (Order <= 1);
+  begin
+    if Self.Words.Length() = 0 then
+      return 0;
+    end if;
+
+    return if Self.Negative then
+      -1
+    else
+      1
+    end if;
+  end function;
+
+  // Return the number of normalized 32-bit magnitude words in Self.
+  public pure function WordLength(Self: BigInt): int64;
+  ensures (Count: int64): Count >= 0;
+  begin
+    return Self.Words.Length();
+  end function;
+
+  // Return the number of significant bits in the magnitude of Self, or 0 for zero.
+  public pure function BitLength(Self: BigInt): int64;
+  ensures (Count: int64): Count >= 0;
+  begin
+    return Mag.BitLength(Self.Words);
+  end function;
+
+  // Compare Self and Other, returning -1 if Self < Other, 0 if equal, or 1 if Self > Other.
+  public pure function Compare(Self: BigInt; Other: BigInt): int64;
+  ensures (Order: int64): (Order >= -1) and (Order <= 1);
+  begin
+    const LeftZero: boolean := Self.Words.Length() = 0;
+    const RightZero: boolean := Other.Words.Length() = 0;
+    if LeftZero and RightZero then
+      return 0;
+    end if;
+
+    const LeftNeg: boolean := Self.Negative and (not LeftZero);
+    const RightNeg: boolean := Other.Negative and (not RightZero);
+    if LeftNeg and (not RightNeg) then
+      return -1;
+    end if;
+
+    if (not LeftNeg) and RightNeg then
+      return 1;
+    end if;
+
+    const MagCmp: int64 := Mag.Compare(Self.Words, Other.Words);
+    return if LeftNeg then
+      -MagCmp
+    else
+      MagCmp
+    end if;
+  end function;
+
+  // Return true when Self and Other represent the same integer value.
+  public pure function Equals(Self: BigInt; Other: BigInt): boolean;
+  begin
+    return Self.Compare(Other) = 0;
+  end function;
+
+  // Return the smaller of Self and Other.
+  public pure function Min(Self: BigInt; Other: BigInt): BigInt;
+  begin
+    return if Self.Compare(Other) <= 0 then
+      Self
+    else
+      Other
+    end if;
+  end function;
+
+  // Return the greater of Self and Other.
+  public pure function Max(Self: BigInt; Other: BigInt): BigInt;
+  begin
+    return if Self.Compare(Other) >= 0 then
+      Self
+    else
+      Other
+    end if;
+  end function;
+
+  // Return -Self while preserving canonical zero with cleared sign.
+  public pure function Negate(Self: BigInt): BigInt;
+  ensures (Result: BigInt): (not Result.IsZero()) or (not Result.IsNegative());
+  begin
+    if Self.Words.Length() = 0 then
+      return BigInt();
+    end if;
+
+    return BigInt(Negative := not Self.Negative, Words := Self.Words);
+  end function;
+
+  // Return the non-negative magnitude |Self|.
+  public pure function Abs(Self: BigInt): BigInt;
+  ensures (Result: BigInt): not Result.IsNegative();
+  begin
+    if Self.Words.Length() = 0 then
+      return BigInt();
+    end if;
+
+    return BigInt(Negative := false, Words := Self.Words);
+  end function;
+
+  // Return Self + Other using the default limits.
+  public pure function Add(Self: BigInt; Other: BigInt): result of (BigInt, BigIntError);
+  begin
+    return Self.AddWithLimits(Other, Lim.DefaultLimits());
+  end function;
+
+  // Return Self + Other within Budget.
+  public pure function AddWithLimits(
+    Self: BigInt;
+    Other: BigInt;
+    Budget: Limits
+  ): result of (BigInt, BigIntError);
+  begin
+    if not Lim.IsValid(Budget) then
+      return Error(BigIntError.InvalidLimit);
+    end if;
+    const LeftNeg: boolean := Self.IsNegative();
+    const RightNeg: boolean := Other.IsNegative();
+    if LeftNeg = RightNeg then
+      const Sum: array of uint32 := try Mag.Add(Self.Words, Other.Words, Budget);
+      return Ok(BigInt.FromNormalized(LeftNeg, Sum));
+    end if;
+
+    const MagCmp: int64 := Mag.Compare(Self.Words, Other.Words);
+    if MagCmp = 0 then
+      return Ok(BigInt());
+    end if;
+
+    if MagCmp > 0 then
+      const Diff: array of uint32 := try Mag.Subtract(Self.Words, Other.Words, Budget);
+      return Ok(BigInt.FromNormalized(LeftNeg, Diff));
+    end if;
+
+    const Diff: array of uint32 := try Mag.Subtract(Other.Words, Self.Words, Budget);
+    return Ok(BigInt.FromNormalized(RightNeg, Diff));
+  end function;
+
+  // Return Self - Other using the default limits.
+  public pure function Subtract(Self: BigInt; Other: BigInt): result of (BigInt, BigIntError);
+  begin
+    return Self.SubtractWithLimits(Other, Lim.DefaultLimits());
+  end function;
+
+  // Return Self - Other within Budget.
+  public pure function SubtractWithLimits(
+    Self: BigInt;
+    Other: BigInt;
+    Budget: Limits
+  ): result of (BigInt, BigIntError);
+  begin
+    return Self.AddWithLimits(Other.Negate(), Budget);
+  end function;
+
+  // Return Self * Other using the default limits.
+  public pure function Multiply(Self: BigInt; Other: BigInt): result of (BigInt, BigIntError);
+  begin
+    return Self.MultiplyWithLimits(Other, Lim.DefaultLimits());
+  end function;
+
+  // Return Self * Other within Budget.
+  public pure function MultiplyWithLimits(
+    Self: BigInt;
+    Other: BigInt;
+    Budget: Limits
+  ): result of (BigInt, BigIntError);
+  begin
+    if not Lim.IsValid(Budget) then
+      return Error(BigIntError.InvalidLimit);
+    end if;
+    const Prod: array of uint32 := try Mag.Multiply(Self.Words, Other.Words, Budget);
+    return Ok(BigInt.FromNormalized(Self.Negative xor Other.Negative, Prod));
+  end function;
+
+  // Return quotient and remainder of Self divided by Other, truncated toward zero,
+  // using the default limits.
+  public pure function DivRem(Self: BigInt; Other: BigInt): result of (DivRemResult, BigIntError);
+  begin
+    return Self.DivRemWithLimits(Other, Lim.DefaultLimits());
+  end function;
+
+  // Return quotient and remainder of Self divided by Other, truncated toward zero,
+  // within Budget. Rejects a zero divisor before allocating scratch storage.
+  public pure function DivRemWithLimits(
+    Self: BigInt;
+    Other: BigInt;
+    Budget: Limits
+  ): result of (DivRemResult, BigIntError);
+  begin
+    if not Lim.IsValid(Budget) then
+      return Error(BigIntError.InvalidLimit);
+    end if;
+
+    if Other.IsZero() then
+      return Error(BigIntError.DivisionByZero);
+    end if;
+
+    const Parts: Mag.DivRemWords := try Mag.DivRem(Self.Words, Other.Words, Budget);
+    const QNeg: boolean := Self.Negative xor Other.Negative;
+    const RNeg: boolean := Self.Negative;
+    return Ok(
+      DivRemResult(
+        Quotient := BigInt.FromNormalized(QNeg, Parts.Quotient),
+        Remainder := BigInt.FromNormalized(RNeg, Parts.Remainder)
+      )
+    );
+  end function;
+
+  // Return quotient of Self divided by Other, truncated toward zero, using the default limits.
+  public pure function Divide(Self: BigInt; Other: BigInt): result of (BigInt, BigIntError);
+  begin
+    return Self.DivideWithLimits(Other, Lim.DefaultLimits());
+  end function;
+
+  // Return quotient of Self divided by Other, truncated toward zero, within Budget.
+  public pure function DivideWithLimits(
+    Self: BigInt;
+    Other: BigInt;
+    Budget: Limits
+  ): result of (BigInt, BigIntError);
+  begin
+    const Parts: DivRemResult := try Self.DivRemWithLimits(Other, Budget);
+    return Ok(Parts.Quotient);
+  end function;
+
+  // Return remainder of Self divided by Other, truncated toward zero, using the default limits.
+  public pure function Remainder(Self: BigInt; Other: BigInt): result of (BigInt, BigIntError);
+  begin
+    return Self.RemainderWithLimits(Other, Lim.DefaultLimits());
+  end function;
+
+  // Return remainder of Self divided by Other, truncated toward zero, within Budget.
+  public pure function RemainderWithLimits(
+    Self: BigInt;
+    Other: BigInt;
+    Budget: Limits
+  ): result of (BigInt, BigIntError);
+  begin
+    const Parts: DivRemResult := try Self.DivRemWithLimits(Other, Budget);
+    return Ok(Parts.Remainder);
+  end function;
+
+  // Return the non-negative greatest common divisor of Self and Other using the default limits.
+  // Gcd(0, 0) returns 0.
+  public pure function Gcd(Self: BigInt; Other: BigInt): result of (BigInt, BigIntError);
+  ensures (Result: result of (BigInt, BigIntError)): not Result.IsOk()
+    or (not Result.Unwrap().IsNegative());
+  begin
+    return Self.GcdWithLimits(Other, Lim.DefaultLimits());
+  end function;
+
+  // Return the non-negative greatest common divisor of Self and Other within Budget.
+  // Gcd(0, 0) returns 0.
+  public pure function GcdWithLimits(
+    Self: BigInt;
+    Other: BigInt;
+    Budget: Limits
+  ): result of (BigInt, BigIntError);
+  ensures (Result: result of (BigInt, BigIntError)): not Result.IsOk()
+    or (not Result.Unwrap().IsNegative());
+  begin
+    const ResultWords: array of uint32 := try Mag.Gcd(Self.Words, Other.Words, Budget);
+    return Ok(BigInt.FromNormalized(false, ResultWords));
+  end function;
+end record;
+
+end unit;
+

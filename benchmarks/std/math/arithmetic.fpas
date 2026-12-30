@@ -1,0 +1,562 @@
+// [Documentation](../../../docs/pascal/program-structure/cli/benchmarks.md#workloads)
+
+program BenchMathArithmetic;
+
+uses Std.Console as Console;
+uses Std.Diagnostics.Benchmark as DiagBench;
+uses Std.Math.BigInteger as Big;
+uses Std.Math.Random as Random;
+uses Std.Math.Rational as Rational;
+uses Std.Process as Process;
+uses Std.Text.Format as Format;
+uses Std.Time as Time;
+
+const FixtureCount: int64 := 4;
+const ChecksumMod: uint64 := 1000000007;
+const WordBase: uint64 := 4294967296;
+
+type WidthCounts = record
+  ParseRounds: int64;
+  FormatRounds: int64;
+  MulRounds: int64;
+  DivRemRounds: int64;
+  GcdRounds: int64;
+  FracRounds: int64;
+end record;
+
+type WidthFixtures = record
+  Width: int64;
+  Values: array of Big.BigInt;
+  DecimalTexts: array of string;
+  MulOther: array of Big.BigInt;
+  Dividends: array of Big.BigInt;
+  Divisors: array of Big.BigInt;
+  GcdA: array of Big.BigInt;
+  GcdB: array of Big.BigInt;
+  FracNum1: array of Big.BigInt;
+  FracDen1: array of Big.BigInt;
+  FracNum2: array of Big.BigInt;
+  FracDen2: array of Big.BigInt;
+end record;
+
+type CaseSpec = record
+  Name: string;
+  Width: int64;
+  Op: string;
+end record;
+
+function Mix(Current: uint64; Value: uint64): uint64;
+begin
+  return (Current * 131 + Value + 17) mod ChecksumMod;
+end function;
+
+function MixSigned(Current: uint64; Value: int64): uint64;
+begin
+  const Term: int64 := ((Value mod cast ChecksumMod as int64) + cast ChecksumMod as int64) mod
+    cast ChecksumMod as int64;
+  return Mix(Current, cast Term as uint64);
+end function;
+
+function DigestString(Text: string): uint64;
+begin
+  const Bytes: array of uint8 := Text.ToUtf8Bytes();
+  const Len: int64 := Bytes.Length();
+  var Sum: uint64 := Mix(0, cast Len as uint64);
+  if Len = 0 then
+    return Sum;
+  end if;
+
+  Sum := Mix(Sum, cast Bytes[0] as uint64);
+  Sum := Mix(Sum, cast Bytes[Len div 2] as uint64);
+  Sum := Mix(Sum, cast Bytes[Len - 1] as uint64);
+  const Step: int64 := if Len > 64 then
+    Len div 16
+  else
+    1
+  end if;
+  var I: int64 := 0;
+  while I < Len do
+    Sum := Mix(Sum, cast Bytes[I] as uint64);
+    I := I + Step;
+  end while;
+
+  return Sum;
+end function;
+
+function DigestBigMeta(Value: Big.BigInt): uint64;
+begin
+  var Sum: uint64 := MixSigned(0, Value.Sign());
+  Sum := MixSigned(Sum, Value.WordLength());
+  Sum := MixSigned(Sum, Value.BitLength());
+  return Sum;
+end function;
+
+function DigestBigFinal(Value: Big.BigInt): uint64;
+begin
+  return Mix(DigestBigMeta(Value), DigestString(Value.ToDecimal().Unwrap()));
+end function;
+
+function DigestFractionFinal(Value: Rational.BigFraction): uint64;
+begin
+  var Sum: uint64 := DigestBigFinal(Value.Numerator());
+  Sum := Mix(Sum, DigestBigFinal(Value.Denominator()));
+  return Sum;
+end function;
+
+function BuildExactBitInt(Bits: int64; SeedValue: uint64; Negative: boolean): Big.BigInt;
+requires (Bits >= 32) and ((Bits mod 32) = 0);
+ensures (Value: Big.BigInt): Value.BitLength() = Bits;
+begin
+  const WordCount: int64 := Bits div 32;
+  var Rng: Random.Generator := Random.Seed(SeedValue);
+  var Parts: array of Big.BigInt := array.CreateFilled(WordCount, Big.BigInt.Zero());
+
+  for I: int64 := 0 to WordCount - 1 do
+    var Word: uint32 := cast (Random.NextUInt64(var Rng) and $FFFFFFFF) as uint32;
+    if I = 0 then
+      Word := Word or $80000000;
+    end if;
+
+    if I = WordCount - 1 then
+      Word := Word or 1;
+    end if;
+
+    // Store little-endian so Parts[0] holds the least significant word.
+    Parts[WordCount - 1 - I] := Big.BigInt.FromUInt32(Word);
+  end for;
+
+  // Bottom-up merge keeps Scale sparse (one nonzero word), so Scale.Multiply is linear in operand size.
+  var Count: int64 := WordCount;
+  var Scale: Big.BigInt := Big.BigInt.FromUInt64(WordBase);
+  while Count > 1 do
+    var NextCount: int64 := 0;
+    var Pos: int64 := 0;
+    while Pos < Count do
+      if Pos + 1 < Count then
+        const High: Big.BigInt := Scale.Multiply(Parts[Pos + 1]).Unwrap();
+        Parts[NextCount] := High.Add(Parts[Pos]).Unwrap();
+      else
+        Parts[NextCount] := Parts[Pos];
+      end if;
+
+      NextCount := NextCount + 1;
+      Pos := Pos + 2;
+    end while;
+
+    Count := NextCount;
+    if Count > 1 then
+      Scale := Scale.Multiply(Scale).Unwrap();
+    end if;
+  end while;
+
+  const Value: Big.BigInt := Parts[0];
+  return if Negative then
+    Value.Negate()
+  else
+    Value
+  end if;
+end function;
+
+function BuildFixtures(Width: int64): WidthFixtures;
+requires (Width = 128) or (Width = 1024) or (Width = 8192);
+begin
+  const Half: int64 := Width div 2;
+  const Quarter: int64 := Width div 4;
+  const BaseSeed: uint64 := cast Width as uint64 * 1000003;
+
+  var Values: array of Big.BigInt := [];
+  var DecimalTexts: array of string := [];
+  var MulOther: array of Big.BigInt := [];
+  var Dividends: array of Big.BigInt := [];
+  var Divisors: array of Big.BigInt := [];
+  var GcdA: array of Big.BigInt := [];
+  var GcdB: array of Big.BigInt := [];
+  var FracNum1: array of Big.BigInt := [];
+  var FracDen1: array of Big.BigInt := [];
+  var FracNum2: array of Big.BigInt := [];
+  var FracDen2: array of Big.BigInt := [];
+
+  for I: int64 := 0 to FixtureCount - 1 do
+    const S: uint64 := BaseSeed + cast I as uint64 * 97;
+    const Neg: boolean := (I mod 2) = 1;
+    const Val: Big.BigInt := BuildExactBitInt(Width, S + 1, Neg);
+    Values := Values + [Val];
+    DecimalTexts := DecimalTexts + [Val.ToDecimal().Unwrap()];
+    MulOther := MulOther + [BuildExactBitInt(Width, S + 2, (I mod 3) = 0)];
+
+    // 2 * width dividend divided by width divisor exercises multi-word Knuth Algorithm D.
+    Dividends := Dividends + [BuildExactBitInt(Width * 2, S + 3, Neg)];
+    Divisors := Divisors + [BuildExactBitInt(Width, S + 4, (I >= 2))];
+
+    if (I mod 2) = 0 then
+      GcdA := GcdA + [BuildExactBitInt(Width, S + 5, false)];
+      GcdB := GcdB + [BuildExactBitInt(Width, S + 6, true)];
+    else
+      const Common: Big.BigInt := BuildExactBitInt(Half, S + 7, false);
+      const P: Big.BigInt := BuildExactBitInt(Half, S + 8, false);
+      const Q: Big.BigInt := BuildExactBitInt(Half, S + 9, false);
+      GcdA := GcdA + [Common.Multiply(P).Unwrap()];
+      GcdB := GcdB + [Common.Multiply(Q).Unwrap()];
+    end if;
+
+    const Factor: Big.BigInt := BuildExactBitInt(Half, S + 10, false);
+    const SharedDen: Big.BigInt := BuildExactBitInt(Quarter, S + 11, false);
+    const R1: Big.BigInt := BuildExactBitInt(Quarter, S + 12, false);
+    const R2: Big.BigInt := BuildExactBitInt(Quarter, S + 13, false);
+    const P1: Big.BigInt := BuildExactBitInt(Half, S + 14, not Neg);
+    const P2: Big.BigInt := BuildExactBitInt(Half, S + 15, Neg);
+    const Q1: Big.BigInt := SharedDen.Multiply(R1).Unwrap();
+    const Q2: Big.BigInt := SharedDen.Multiply(R2).Unwrap();
+    FracNum1 := FracNum1 + [Factor.Multiply(P1).Unwrap()];
+    FracDen1 := FracDen1 + [Factor.Multiply(Q1).Unwrap()];
+    FracNum2 := FracNum2 + [Factor.Multiply(P2).Unwrap()];
+    FracDen2 := FracDen2 + [Factor.Multiply(Q2).Unwrap()];
+  end for;
+
+  return WidthFixtures(
+    Width := Width,
+    Values := Values,
+    DecimalTexts := DecimalTexts,
+    MulOther := MulOther,
+    Dividends := Dividends,
+    Divisors := Divisors,
+    GcdA := GcdA,
+    GcdB := GcdB,
+    FracNum1 := FracNum1,
+    FracDen1 := FracDen1,
+    FracNum2 := FracNum2,
+    FracDen2 := FracDen2
+  );
+end function;
+
+function CountsFor(Width: int64; Quick: boolean): WidthCounts;
+begin
+  if Quick then
+    if Width = 128 then
+      return WidthCounts(
+        ParseRounds := 40,
+        FormatRounds := 40,
+        MulRounds := 200,
+        DivRemRounds := 100,
+        GcdRounds := 40,
+        FracRounds := 20
+      );
+    elsif Width = 1024 then
+      return WidthCounts(
+        ParseRounds := 8,
+        FormatRounds := 8,
+        MulRounds := 20,
+        DivRemRounds := 10,
+        GcdRounds := 4,
+        FracRounds := 2
+      );
+    else
+      return WidthCounts(
+        ParseRounds := 2,
+        FormatRounds := 2,
+        MulRounds := 4,
+        DivRemRounds := 2,
+        GcdRounds := 1,
+        FracRounds := 1
+      );
+    end if;
+  end if;
+
+  if Width = 128 then
+    return WidthCounts(
+      ParseRounds := 400,
+      FormatRounds := 400,
+      MulRounds := 2000,
+      DivRemRounds := 1000,
+      GcdRounds := 200,
+      FracRounds := 100
+    );
+  elsif Width = 1024 then
+    return WidthCounts(
+      ParseRounds := 60,
+      FormatRounds := 60,
+      MulRounds := 200,
+      DivRemRounds := 80,
+      GcdRounds := 20,
+      FracRounds := 10
+    );
+  else
+    return WidthCounts(
+      ParseRounds := 4,
+      FormatRounds := 4,
+      MulRounds := 12,
+      DivRemRounds := 6,
+      GcdRounds := 2,
+      FracRounds := 1
+    );
+  end if;
+end function;
+
+function AllCaseSpecs(): array of CaseSpec;
+begin
+  return [
+    CaseSpec(Name := 'parse-128', Width := 128, Op := 'parse'),
+    CaseSpec(Name := 'parse-1024', Width := 1024, Op := 'parse'),
+    CaseSpec(Name := 'parse-8192', Width := 8192, Op := 'parse'),
+    CaseSpec(Name := 'format-128', Width := 128, Op := 'format'),
+    CaseSpec(Name := 'format-1024', Width := 1024, Op := 'format'),
+    CaseSpec(Name := 'format-8192', Width := 8192, Op := 'format'),
+    CaseSpec(Name := 'mul-128', Width := 128, Op := 'mul'),
+    CaseSpec(Name := 'mul-1024', Width := 1024, Op := 'mul'),
+    CaseSpec(Name := 'mul-8192', Width := 8192, Op := 'mul'),
+    CaseSpec(Name := 'divrem-128', Width := 128, Op := 'divrem'),
+    CaseSpec(Name := 'divrem-1024', Width := 1024, Op := 'divrem'),
+    CaseSpec(Name := 'divrem-8192', Width := 8192, Op := 'divrem'),
+    CaseSpec(Name := 'gcd-128', Width := 128, Op := 'gcd'),
+    CaseSpec(Name := 'gcd-1024', Width := 1024, Op := 'gcd'),
+    CaseSpec(Name := 'gcd-8192', Width := 8192, Op := 'gcd'),
+    CaseSpec(Name := 'frac-128', Width := 128, Op := 'frac'),
+    CaseSpec(Name := 'frac-1024', Width := 1024, Op := 'frac'),
+    CaseSpec(Name := 'frac-8192', Width := 8192, Op := 'frac')
+  ];
+end function;
+
+function SelectedCase(Args: array of string): string;
+begin
+  for Arg: string in Args do
+    if (Arg <> '--quick') and (Arg <> '--summary') then
+      return Arg;
+    end if;
+  end for;
+
+  return 'all';
+end function;
+
+function RunParse(Data: WidthFixtures; Rounds: int64): uint64;
+begin
+  var Sum: uint64 := 0;
+  var Last: Big.BigInt := Big.BigInt.Zero();
+  for I: int64 := 0 to Rounds - 1 do
+    const Idx: int64 := I mod FixtureCount;
+    const Parsed: Big.BigInt := Big.BigInt.Parse(Data.DecimalTexts[Idx]).Unwrap();
+    Sum := Mix(Sum, DigestBigMeta(Parsed));
+    Last := Parsed;
+  end for;
+
+  return Mix(Sum, DigestBigFinal(Last));
+end function;
+
+function RunFormat(Data: WidthFixtures; Rounds: int64): uint64;
+begin
+  var Sum: uint64 := 0;
+  for I: int64 := 0 to Rounds - 1 do
+    const Idx: int64 := I mod FixtureCount;
+    const Text: string := Data.Values[Idx].ToDecimal().Unwrap();
+    Sum := Mix(Sum, DigestString(Text));
+  end for;
+
+  return Sum;
+end function;
+
+function RunMul(Data: WidthFixtures; Rounds: int64): uint64;
+begin
+  var Sum: uint64 := 0;
+  var Last: Big.BigInt := Big.BigInt.Zero();
+  for I: int64 := 0 to Rounds - 1 do
+    const Idx: int64 := I mod FixtureCount;
+    const Prod: Big.BigInt := Data.Values[Idx].Multiply(Data.MulOther[Idx]).Unwrap();
+    Sum := Mix(Sum, DigestBigMeta(Prod));
+    Last := Prod;
+  end for;
+
+  return Mix(Sum, DigestBigFinal(Last));
+end function;
+
+function RunDivRem(Data: WidthFixtures; Rounds: int64): uint64;
+begin
+  var Sum: uint64 := 0;
+  var LastQ: Big.BigInt := Big.BigInt.Zero();
+  var LastR: Big.BigInt := Big.BigInt.Zero();
+  for I: int64 := 0 to Rounds - 1 do
+    const Idx: int64 := I mod FixtureCount;
+    const Parts: Big.DivRemResult := Data.Dividends[Idx].DivRem(Data.Divisors[Idx]).Unwrap();
+    Sum := Mix(Sum, DigestBigMeta(Parts.Quotient));
+    Sum := Mix(Sum, DigestBigMeta(Parts.Remainder));
+    LastQ := Parts.Quotient;
+    LastR := Parts.Remainder;
+  end for;
+
+  Sum := Mix(Sum, DigestBigFinal(LastQ));
+  return Mix(Sum, DigestBigFinal(LastR));
+end function;
+
+function RunGcd(Data: WidthFixtures; Rounds: int64): uint64;
+begin
+  var Sum: uint64 := 0;
+  var Last: Big.BigInt := Big.BigInt.Zero();
+  for I: int64 := 0 to Rounds - 1 do
+    const Idx: int64 := I mod FixtureCount;
+    const G: Big.BigInt := Data.GcdA[Idx].Gcd(Data.GcdB[Idx]).Unwrap();
+    Sum := Mix(Sum, DigestBigMeta(G));
+    Last := G;
+  end for;
+
+  return Mix(Sum, DigestBigFinal(Last));
+end function;
+
+function RunFrac(Data: WidthFixtures; Rounds: int64): uint64;
+begin
+  var Sum: uint64 := 0;
+  var LastSum: Rational.BigFraction := Rational.BigFraction.Zero();
+  var LastProd: Rational.BigFraction := Rational.BigFraction.Zero();
+  for I: int64 := 0 to Rounds - 1 do
+    const Idx: int64 := I mod FixtureCount;
+    const F1: Rational.BigFraction := Rational.BigFraction.Create(
+      Data.FracNum1[Idx],
+      Data.FracDen1[Idx]
+    ).Unwrap();
+    const F2: Rational.BigFraction := Rational.BigFraction.Create(
+      Data.FracNum2[Idx],
+      Data.FracDen2[Idx]
+    ).Unwrap();
+    const Added: Rational.BigFraction := F1.Add(F2).Unwrap();
+    const Multiplied: Rational.BigFraction := F1.Multiply(F2).Unwrap();
+    Sum := Mix(Sum, DigestBigMeta(Added.Numerator()));
+    Sum := Mix(Sum, DigestBigMeta(Added.Denominator()));
+    Sum := Mix(Sum, DigestBigMeta(Multiplied.Numerator()));
+    Sum := Mix(Sum, DigestBigMeta(Multiplied.Denominator()));
+    LastSum := Added;
+    LastProd := Multiplied;
+  end for;
+
+  Sum := Mix(Sum, DigestFractionFinal(LastSum));
+  return Mix(Sum, DigestFractionFinal(LastProd));
+end function;
+
+function RunOp(Op: string; Data: WidthFixtures; Counts: WidthCounts): uint64;
+begin
+  if Op = 'parse' then
+    return RunParse(Data, Counts.ParseRounds);
+  elsif Op = 'format' then
+    return RunFormat(Data, Counts.FormatRounds);
+  elsif Op = 'mul' then
+    return RunMul(Data, Counts.MulRounds);
+  elsif Op = 'divrem' then
+    return RunDivRem(Data, Counts.DivRemRounds);
+  elsif Op = 'gcd' then
+    return RunGcd(Data, Counts.GcdRounds);
+  elsif Op = 'frac' then
+    return RunFrac(Data, Counts.FracRounds);
+  else
+    panic('Unknown math-arithmetic operation: ' + Op);
+  end if;
+end function;
+
+function FixturesForWidth(
+  Width: int64;
+  F128: WidthFixtures;
+  F1024: WidthFixtures;
+  F8192: WidthFixtures
+): WidthFixtures;
+begin
+  if Width = 128 then
+    return F128;
+  elsif Width = 1024 then
+    return F1024;
+  else
+    return F8192;
+  end if;
+end function;
+
+function FormatMs(Nanos: uint64): string;
+begin
+  return Format.Float64(cast Nanos as float64 / 1000000.0, Format.RealStyle.Fixed(3));
+end function;
+
+procedure PrintSummaryRow(Label: string; SamplesNs: array of uint64; Checksum: uint64);
+begin
+  const Summary: DiagBench.TimingSummary := DiagBench.SummarizeTimings(SamplesNs);
+  Console.WriteLn(
+    $"{Label}: median={FormatMs(Summary.MedianNs)} ms mad={FormatMs(Summary.MadNs)} ms min={FormatMs(Summary.MinNs)} ms max={FormatMs(Summary.MaxNs)} ms checksum={Checksum}"
+  );
+end procedure;
+
+function RunSummary(Quick: boolean): uint64;
+begin
+  const F128: WidthFixtures := BuildFixtures(128);
+  const F1024: WidthFixtures := BuildFixtures(1024);
+  const F8192: WidthFixtures := BuildFixtures(8192);
+  const Rounds: int64 := if Quick then
+    3
+  else
+    5
+  end if;
+  var Samples: array of uint64 := array.CreateFilled(Rounds, cast 0 as uint64);
+  var Total: uint64 := 0;
+
+  for Spec: CaseSpec in AllCaseSpecs() do
+    const Data: WidthFixtures := FixturesForWidth(Spec.Width, F128, F1024, F8192);
+    const Counts: WidthCounts := CountsFor(Spec.Width, Quick);
+    discard RunOp(Spec.Op, Data, Counts);
+    var LastSum: uint64 := 0;
+    for I: int64 := 0 to Rounds - 1 do
+      const T0: uint64 := Time.MonotonicNanoseconds().Unwrap();
+      LastSum := RunOp(Spec.Op, Data, Counts);
+      const T1: uint64 := Time.MonotonicNanoseconds().Unwrap();
+      Samples[I] := if T1 >= T0 then
+        T1 - T0
+      else
+        0
+      end if;
+    end for;
+
+    PrintSummaryRow(Spec.Name, Samples, LastSum);
+    Total := Mix(Total, LastSum);
+  end for;
+
+  return Total;
+end function;
+
+function RunAllCases(Quick: boolean): uint64;
+begin
+  const F128: WidthFixtures := BuildFixtures(128);
+  const F1024: WidthFixtures := BuildFixtures(1024);
+  const F8192: WidthFixtures := BuildFixtures(8192);
+  var Total: uint64 := 0;
+
+  for Spec: CaseSpec in AllCaseSpecs() do
+    const Data: WidthFixtures := FixturesForWidth(Spec.Width, F128, F1024, F8192);
+    const Counts: WidthCounts := CountsFor(Spec.Width, Quick);
+    Total := Mix(Total, RunOp(Spec.Op, Data, Counts));
+  end for;
+
+  return Total;
+end function;
+
+function RunSingleCase(Name: string; Quick: boolean): uint64;
+begin
+  if Name = 'all' then
+    return RunAllCases(Quick);
+  end if;
+
+  for Spec: CaseSpec in AllCaseSpecs() do
+    if Spec.Name = Name then
+      const Data: WidthFixtures := BuildFixtures(Spec.Width);
+      const Counts: WidthCounts := CountsFor(Spec.Width, Quick);
+      return RunOp(Spec.Op, Data, Counts);
+    end if;
+  end for;
+
+  panic('Unknown math-arithmetic benchmark case: ' + Name);
+end function;
+
+begin
+  const Args: array of string := Process.Arguments();
+  const Quick: boolean := '--quick' in Args;
+  const SummaryMode: boolean := '--summary' in Args;
+  const Sum: uint64 := if SummaryMode then
+    RunSummary(Quick)
+  else
+    RunSingleCase(SelectedCase(Args), Quick)
+  end if;
+
+  Console.WriteLn($"checksum={Sum}");
+end;
+
+end program;
+

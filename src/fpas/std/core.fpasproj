@@ -93,6 +93,7 @@
     "Std.Io.Pipes",
     "Std.Io.Streams",
     "Std.Math",
+    "Std.Math.BigInteger",
     "Std.Math.Bits",
     "Std.Math.Complex",
     "Std.Math.DifferentialEquations",

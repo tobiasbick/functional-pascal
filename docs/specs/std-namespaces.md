@@ -120,6 +120,7 @@ The public catalogue is the `exports` list in
 | `Std.Io.Streams` | Open standard streams and read UTF-8 lines |
 | `Std.Io.Pipes` | Local connections with byte reads and writes |
 | `Std.Math` | Trigonometry, logarithms, powers, and other floating-point functions |
+| [`Std.Math.BigInteger`](../pascal/std/math/biginteger.md) | Arbitrary-precision signed integers with bounded resource limits |
 | `Std.Math.Bits` | Bit counts, rotations, and reversal on unsigned words |
 | `Std.Math.Complex` | Complex arithmetic, polar coordinates and elementary functions |
 | [`Std.Math.DifferentialEquations`](../pascal/std/math/differentialequations.md) | Explicit Euler, classical RK4, and adaptive Dormand–Prince RK45 initial-value ODE solvers |
@@ -130,7 +131,7 @@ The public catalogue is the `exports` list in
 | [`Std.Math.Linear.Sparse`](../pascal/std/math/linear/sparse.md) | Compressed sparse rows and matrix-vector products |
 | [`Std.Math.Numerics`](../pascal/std/math/numerics.md) | Compensated summation, checked `LogGamma`, root finding, differentiation, adaptive quadrature, minimization, and damped Newton solvers |
 | `Std.Math.Random` | Reproducible pseudorandom numbers with explicit state |
-| [`Std.Math.Rational`](../pascal/std/math/rational.md) | Exact canonical signed `int64` rational numbers with `int128` intermediate arithmetic |
+| [`Std.Math.Rational`](../pascal/std/math/rational.md) | Exact canonical bounded `int64` `Fraction` and arbitrary-precision `BigFraction` rational numbers |
 | [`Std.Math.Statistics`](../pascal/std/math/statistics.md) | Compensated descriptive statistics, streaming variance, quantiles, correlation, linear regression, and uncertainty propagation |
 | [`Std.Math.Statistics.Distributions`](../pascal/std/math/statistics/distributions.md) | Uniform, normal, and binomial probability distributions with direct tails and seeded sampling |
 | [`Std.Math.Transforms`](../pascal/std/math/transforms.md) | Exact direct DFTs and radix-2 FFTs over split-component complex buffers |

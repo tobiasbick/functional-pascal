@@ -1,0 +1,446 @@
+// [Documentation](../../../../docs/pascal/std/math/rational.md#source)
+
+unit Tests.Fpas.Std.Math.BigFraction;
+
+uses Std.Math.BigInteger as Big;
+uses Std.Math.Rational as Rational;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+const MaxI64: int64 := 9223372036854775807;
+const MinI64: int64 := -9223372036854775807 - 1;
+
+function ParseOk(Text: string): Rational.BigFraction;
+begin
+  return Rational.BigFraction.Parse(Text).Unwrap();
+end function;
+
+function BigIntOk(Text: string): Big.BigInt;
+begin
+  return Big.BigInt.Parse(Text).Unwrap();
+end function;
+
+function PowerOfTen(Exponent: int64): Big.BigInt;
+begin
+  const Ten: Big.BigInt := Big.BigInt.FromInt64(10);
+  var Result: Big.BigInt := Big.BigInt.One();
+  for I: int64 := 1 to Exponent do
+    Result := Result.Multiply(Ten).Unwrap();
+  end for;
+
+  return Result;
+end function;
+
+function PowerOfTwo(Bits: int64): Big.BigInt;
+begin
+  const Two: Big.BigInt := Big.BigInt.FromInt64(2);
+  var Result: Big.BigInt := Big.BigInt.One();
+  for I: int64 := 1 to Bits do
+    Result := Result.Multiply(Two).Unwrap();
+  end for;
+
+  return Result;
+end function;
+
+procedure AssertBigFraction(Expected: string; Actual: Rational.BigFraction);
+begin
+  Assert.Equal(Expected, Actual.ToCanonicalString().Unwrap());
+  Assert.IsTrue(Actual.Denominator().IsPositive());
+end procedure;
+
+procedure AssertZeroDenominator of T(Outcome: result of (T, Rational.BigRationalError));
+begin
+  case Outcome of
+    when Ok(_):
+      Assert.Fail('expected ZeroDenominator');
+    when Error(const Cause: Rational.BigRationalError):
+      Assert.IsTrue(Cause is Rational.BigRationalError.ZeroDenominator);
+  end case;
+end procedure;
+
+procedure AssertOutOfRange of T(Outcome: result of (T, Rational.BigRationalError));
+begin
+  case Outcome of
+    when Ok(_):
+      Assert.Fail('expected OutOfRange');
+    when Error(const Cause: Rational.BigRationalError):
+      Assert.IsTrue(Cause is Rational.BigRationalError.OutOfRange);
+  end case;
+end procedure;
+
+procedure AssertInvalidLimit of T(Outcome: result of (T, Rational.BigRationalError));
+begin
+  case Outcome of
+    when Ok(_):
+      Assert.Fail('expected InvalidLimit');
+    when Error(const Cause: Rational.BigRationalError):
+      Assert.IsTrue(Cause is Rational.BigRationalError.InvalidLimit);
+  end case;
+end procedure;
+
+procedure AssertLimitExceeded of T(Outcome: result of (T, Rational.BigRationalError));
+begin
+  case Outcome of
+    when Ok(_):
+      Assert.Fail('expected LimitExceeded');
+    when Error(const Cause: Rational.BigRationalError):
+      Assert.IsTrue(Cause is Rational.BigRationalError.LimitExceeded);
+  end case;
+end procedure;
+
+procedure AssertInvalidSyntaxAt(Text: string; ExpectedOffset: int64);
+begin
+  case Rational.BigFraction.Parse(Text) of
+    when Ok(_):
+      Assert.Fail($"expected InvalidSyntax for '{Text}'");
+    when Error(const Cause: Rational.BigRationalError):
+      case Cause of
+        when Rational.BigRationalError.InvalidSyntax(const Offset: int64):
+          Assert.Equal(ExpectedOffset, Offset);
+        when Rational.BigRationalError.ZeroDenominator:
+          Assert.Fail($"expected InvalidSyntax for '{Text}', got ZeroDenominator");
+        when Rational.BigRationalError.OutOfRange:
+          Assert.Fail($"expected InvalidSyntax for '{Text}', got OutOfRange");
+        when Rational.BigRationalError.InvalidLimit:
+          Assert.Fail($"expected InvalidSyntax for '{Text}', got InvalidLimit");
+        when Rational.BigRationalError.LimitExceeded:
+          Assert.Fail($"expected InvalidSyntax for '{Text}', got LimitExceeded");
+      end case;
+  end case;
+end procedure;
+
+@Test.Fact('Default zero, canonical reduction, sign normalization, and predicates')
+procedure DefaultZeroAndPredicates();
+begin
+  const DefaultZero: Rational.BigFraction := Rational.BigFraction();
+  const Zero: Rational.BigFraction := Rational.BigFraction.Zero();
+  const One: Rational.BigFraction := Rational.BigFraction.One();
+  const NegInt: Rational.BigFraction := Rational.BigFraction.FromInt64(-42);
+  const FromBig: Rational.BigFraction := Rational.BigFraction.FromBigInt(
+    BigIntOk('123456789012345678901234567890')
+  );
+
+  AssertBigFraction('0/1', DefaultZero);
+  Assert.IsTrue(DefaultZero.IsZero());
+  Assert.IsTrue(DefaultZero.IsInteger());
+  Assert.Equal(0, DefaultZero.Sign());
+  Assert.IsTrue(DefaultZero.Equals(Zero));
+
+  AssertBigFraction('1/1', One);
+  Assert.IsFalse(One.IsZero());
+  Assert.IsTrue(One.IsInteger());
+  Assert.Equal(1, One.Sign());
+
+  AssertBigFraction('-42/1', NegInt);
+  Assert.IsFalse(NegInt.IsZero());
+  Assert.IsTrue(NegInt.IsInteger());
+  Assert.Equal(-1, NegInt.Sign());
+
+  AssertBigFraction('123456789012345678901234567890/1', FromBig);
+  Assert.IsTrue(FromBig.IsInteger());
+
+  AssertBigFraction(
+    '0/1',
+    Rational.BigFraction.Create(Big.BigInt.Zero(), Big.BigInt.FromInt64(-9)).Unwrap()
+  );
+  AssertBigFraction(
+    '3/4',
+    Rational.BigFraction.Create(Big.BigInt.FromInt64(-6), Big.BigInt.FromInt64(-8)).Unwrap()
+  );
+  AssertBigFraction(
+    '-3/4',
+    Rational.BigFraction.Create(Big.BigInt.FromInt64(6), Big.BigInt.FromInt64(-8)).Unwrap()
+  );
+  AssertBigFraction(
+    '-3/4',
+    Rational.BigFraction.Create(Big.BigInt.FromInt64(-6), Big.BigInt.FromInt64(8)).Unwrap()
+  );
+  AssertBigFraction(
+    '6/1',
+    Rational.BigFraction.Create(Big.BigInt.FromInt64(42), Big.BigInt.FromInt64(7)).Unwrap()
+  );
+
+  const NegThreeFourths: Rational.BigFraction := ParseOk('-3/4');
+  Assert.IsFalse(NegThreeFourths.IsInteger());
+  Assert.Equal(-1, NegThreeFourths.Sign());
+  AssertBigFraction('3/4', NegThreeFourths.Negate());
+  AssertBigFraction('3/4', NegThreeFourths.Abs());
+  AssertBigFraction('-4/3', NegThreeFourths.Reciprocal().Unwrap());
+  AssertBigFraction('0/1', Zero.Negate());
+  AssertBigFraction('0/1', Zero.Abs());
+  AssertBigFraction('3/4', ParseOk('3/4').Abs());
+end procedure;
+
+@Test.Fact('Agreement with bounded Fraction on representable pairs')
+procedure AgreementWithBoundedFraction();
+begin
+  const Pairs: array of Rational.Fraction := [
+    Rational.Fraction.Zero(),
+    Rational.Fraction.One(),
+    Rational.Fraction.FromInt(-1),
+    Rational.Fraction.Create(3, 4).Unwrap(),
+    Rational.Fraction.Create(-5, 6).Unwrap(),
+    Rational.Fraction.Create(7, 12).Unwrap(),
+    Rational.Fraction.Create(-11, 18).Unwrap(),
+    Rational.Fraction.Create(13, 2).Unwrap()
+  ];
+
+  for I: int64 := 0 to Pairs.Length() - 1 do
+    const FA: Rational.Fraction := Pairs[I];
+    const BA: Rational.BigFraction := Rational.BigFraction.FromFraction(FA);
+    const RoundTrip: Rational.Fraction := BA.ToFraction().Unwrap();
+    Assert.IsTrue(FA.Equals(RoundTrip));
+    Assert.Equal(FA.Sign(), BA.Sign());
+    Assert.Equal(FA.IsZero(), BA.IsZero());
+    Assert.Equal(FA.IsInteger(), BA.IsInteger());
+    Assert.IsTrue(BA.Negate().ToFraction().Unwrap().Equals(FA.Negate().Unwrap()));
+    Assert.IsTrue(BA.Abs().ToFraction().Unwrap().Equals(FA.Abs().Unwrap()));
+
+    if not FA.IsZero() then
+      Assert.IsTrue(
+        BA.Reciprocal().Unwrap().ToFraction().Unwrap().Equals(FA.Reciprocal().Unwrap())
+      );
+    end if;
+
+    for J: int64 := 0 to Pairs.Length() - 1 do
+      const FB: Rational.Fraction := Pairs[J];
+      const BB: Rational.BigFraction := Rational.BigFraction.FromFraction(FB);
+
+      Assert.Equal(FA.Compare(FB), BA.Compare(BB).Unwrap());
+      Assert.Equal(FA.Equals(FB), BA.Equals(BB));
+      Assert.IsTrue(BA.Min(BB).Unwrap().ToFraction().Unwrap().Equals(FA.Min(FB)));
+      Assert.IsTrue(BA.Max(BB).Unwrap().ToFraction().Unwrap().Equals(FA.Max(FB)));
+      Assert.IsTrue(BA.Add(BB).Unwrap().ToFraction().Unwrap().Equals(FA.Add(FB).Unwrap()));
+      Assert.IsTrue(
+        BA.Subtract(BB).Unwrap().ToFraction().Unwrap().Equals(FA.Subtract(FB).Unwrap())
+      );
+      Assert.IsTrue(
+        BA.Multiply(BB).Unwrap().ToFraction().Unwrap().Equals(FA.Multiply(FB).Unwrap())
+      );
+      if not FB.IsZero() then
+        Assert.IsTrue(BA.Divide(BB).Unwrap().ToFraction().Unwrap().Equals(FA.Divide(FB).Unwrap()));
+      end if;
+    end for;
+  end for;
+end procedure;
+
+@Test.Fact('Widening, narrowing, MinInt64 handling, and huge reducible values')
+procedure WideningNarrowingAndHugeReduction();
+begin
+  const MinFrac: Rational.Fraction := Rational.Fraction.FromInt(MinI64);
+  const MinBig: Rational.BigFraction := Rational.BigFraction.FromFraction(MinFrac);
+
+  // Negate, Abs, and Reciprocal never overflow in BigFraction.
+  const NegMin: Rational.BigFraction := MinBig.Negate();
+  AssertBigFraction('9223372036854775808/1', NegMin);
+  AssertOutOfRange(NegMin.ToFraction());
+  AssertBigFraction('9223372036854775808/1', MinBig.Abs());
+  AssertOutOfRange(MinBig.Abs().ToFraction());
+
+  const RecipMin: Rational.BigFraction := MinBig.Reciprocal().Unwrap();
+  AssertBigFraction('-1/9223372036854775808', RecipMin);
+  AssertOutOfRange(RecipMin.ToFraction());
+
+  // Exact int64 bounds succeed; one beyond fails with OutOfRange.
+  Assert.Equal(MaxI64, Rational.BigFraction.FromInt64(MaxI64).ToFraction().Unwrap().Numerator());
+  Assert.Equal(MinI64, Rational.BigFraction.FromInt64(MinI64).ToFraction().Unwrap().Numerator());
+  AssertOutOfRange(ParseOk('1/9223372036854775808').ToFraction());
+  AssertOutOfRange(ParseOk('-9223372036854775809/1').ToFraction());
+
+  // Huge reducible fraction narrows cleanly after reduction.
+  const Scale: Big.BigInt := PowerOfTen(80);
+  const HugeNum: Big.BigInt := Scale.Multiply(Big.BigInt.FromInt64(3)).Unwrap();
+  const HugeDen: Big.BigInt := Scale.Multiply(Big.BigInt.FromInt64(-7)).Unwrap();
+  const Reduced: Rational.BigFraction := Rational.BigFraction.Create(HugeNum, HugeDen).Unwrap();
+  AssertBigFraction('-3/7', Reduced);
+  const Narrowed: Rational.Fraction := Reduced.ToFraction().Unwrap();
+  Assert.Equal(-3, Narrowed.Numerator());
+  Assert.Equal(7, Narrowed.Denominator());
+
+  // Irreducible fraction beyond int64 fails to narrow.
+  const Irreducible: Rational.BigFraction := Rational.BigFraction.Create(
+    Scale.Add(Big.BigInt.One()).Unwrap(),
+    Scale
+  ).Unwrap();
+  AssertOutOfRange(Irreducible.ToFraction());
+end procedure;
+
+@Test.Fact('Zero denominator and division by zero errors')
+procedure ZeroDenominatorErrors();
+begin
+  AssertZeroDenominator(Rational.BigFraction.Create(Big.BigInt.FromInt64(5), Big.BigInt.Zero()));
+  AssertZeroDenominator(Rational.BigFraction.Create(Big.BigInt.Zero(), Big.BigInt.Zero()));
+  AssertZeroDenominator(Rational.BigFraction.Zero().Reciprocal());
+  AssertZeroDenominator(Rational.BigFraction.One().Divide(Rational.BigFraction.Zero()));
+  AssertZeroDenominator(Rational.BigFraction.Parse('1/0'));
+  AssertZeroDenominator(Rational.BigFraction.Parse('-5/-000'));
+  AssertZeroDenominator(Rational.BigFraction.Parse('0/0'));
+end procedure;
+
+@Test.Fact('Knuth 4.5.1 cancellation and arithmetic beyond 128 bits')
+procedure KnuthCancellationAndLargeArithmetic();
+begin
+  AssertBigFraction('5/36', ParseOk('1/12').Add(ParseOk('1/18')).Unwrap());
+  AssertBigFraction('1/3', ParseOk('1/6').Add(ParseOk('1/6')).Unwrap());
+  AssertBigFraction('1/1', ParseOk('5/12').Add(ParseOk('7/12')).Unwrap());
+  AssertBigFraction('0/1', ParseOk('5/12').Subtract(ParseOk('5/12')).Unwrap());
+  AssertBigFraction('11/15', ParseOk('1/3').Add(ParseOk('2/5')).Unwrap());
+  AssertBigFraction('-1/15', ParseOk('1/3').Subtract(ParseOk('2/5')).Unwrap());
+
+  const Two200: Big.BigInt := PowerOfTwo(200);
+  const Two199: Big.BigInt := PowerOfTwo(199);
+  const InvTwo200: Rational.BigFraction := Rational.BigFraction.Create(
+    Big.BigInt.One(),
+    Two200
+  ).Unwrap();
+  const ExpectedHalf: Rational.BigFraction := Rational.BigFraction.Create(
+    Big.BigInt.One(),
+    Two199
+  ).Unwrap();
+  Assert.IsTrue(InvTwo200.Add(InvTwo200).Unwrap().Equals(ExpectedHalf));
+  Assert.IsTrue(InvTwo200.Subtract(InvTwo200).Unwrap().IsZero());
+
+  // Beyond 128-bit sign combinations for multiply and divide with large common factors.
+  const FactorA: Big.BigInt := PowerOfTwo(140).Add(Big.BigInt.FromInt64(15)).Unwrap();
+  const FactorB: Big.BigInt := PowerOfTwo(140).Add(Big.BigInt.FromInt64(21)).Unwrap();
+  const BigLeft: Rational.BigFraction := Rational.BigFraction.Create(
+    FactorA.Multiply(Big.BigInt.FromInt64(-3)).Unwrap(),
+    FactorB.Multiply(Big.BigInt.FromInt64(5)).Unwrap()
+  ).Unwrap();
+  const BigRight: Rational.BigFraction := Rational.BigFraction.Create(
+    FactorB.Multiply(Big.BigInt.FromInt64(7)).Unwrap(),
+    FactorA.Multiply(Big.BigInt.FromInt64(11)).Unwrap()
+  ).Unwrap();
+  AssertBigFraction('-21/55', BigLeft.Multiply(BigRight).Unwrap());
+  AssertBigFraction('-21/55', BigLeft.Divide(BigRight.Reciprocal().Unwrap()).Unwrap());
+
+  const NegBigRight: Rational.BigFraction := BigRight.Negate();
+  AssertBigFraction('21/55', BigLeft.Multiply(NegBigRight).Unwrap());
+  AssertBigFraction('21/55', BigLeft.Divide(NegBigRight.Reciprocal().Unwrap()).Unwrap());
+
+  // Large comparison where denominator differs and cross-product exceeds 256 bits.
+  const P: Rational.BigFraction := Rational.BigFraction.Create(
+    Two200.Subtract(Big.BigInt.One()).Unwrap(),
+    Two200
+  ).Unwrap();
+  const Q: Rational.BigFraction := Rational.BigFraction.Create(
+    Two200.Subtract(Big.BigInt.FromInt64(2)).Unwrap(),
+    Two200.Subtract(Big.BigInt.One()).Unwrap()
+  ).Unwrap();
+  Assert.Equal(1, P.Compare(Q).Unwrap());
+  Assert.Equal(-1, Q.Compare(P).Unwrap());
+  Assert.Equal(0, P.Compare(P).Unwrap());
+  Assert.IsTrue(P.Max(Q).Unwrap().Equals(P));
+  Assert.IsTrue(P.Min(Q).Unwrap().Equals(Q));
+  Assert.Equal(-1, P.Negate().Compare(P).Unwrap());
+end procedure;
+
+@Test.Fact('Canonical slash parsing, formatting, and exact UTF-8 byte offsets')
+procedure ParsingFormattingAndOffsets();
+begin
+  AssertBigFraction('0/1', ParseOk('0/1'));
+  AssertBigFraction('0/1', ParseOk('-0/5'));
+  AssertBigFraction('0/1', ParseOk('000/-007'));
+  AssertBigFraction('-2/3', ParseOk('006/-009'));
+  AssertBigFraction('5/1', ParseOk('5/1'));
+  AssertBigFraction('5/1', ParseOk('-10/-2'));
+
+  AssertInvalidSyntaxAt('', 0);
+  AssertInvalidSyntaxAt('123', 3);
+  AssertInvalidSyntaxAt('1/2/3', 3);
+  AssertInvalidSyntaxAt('/5', 0);
+  AssertInvalidSyntaxAt('5/', 2);
+  AssertInvalidSyntaxAt('-/5', 1);
+  AssertInvalidSyntaxAt('5/-', 3);
+  AssertInvalidSyntaxAt('+1/2', 0);
+  AssertInvalidSyntaxAt('1/+2', 2);
+  AssertInvalidSyntaxAt(' 1/2', 0);
+  AssertInvalidSyntaxAt('1/ 2', 2);
+  AssertInvalidSyntaxAt('1/2 ', 3);
+  AssertInvalidSyntaxAt('1_0/2', 1);
+  AssertInvalidSyntaxAt('1/2_0', 3);
+  AssertInvalidSyntaxAt('12a/3', 2);
+  AssertInvalidSyntaxAt('1/2a', 3);
+  AssertInvalidSyntaxAt('12a3', 2);
+  AssertInvalidSyntaxAt('1/0a', 3);
+
+  // Multi-byte UTF-8 offsets are zero-based byte positions (é is 2 UTF-8 bytes).
+  AssertInvalidSyntaxAt('é/2', 0);
+  AssertInvalidSyntaxAt('1é/2', 1);
+  AssertInvalidSyntaxAt('1/é2', 2);
+  AssertInvalidSyntaxAt('1/2é3', 3);
+end procedure;
+
+@Test.Fact('Resource limits reject invalid or exceeded budgets and preserve operands')
+procedure ResourceLimitsAndOperandPreservation();
+begin
+  const BadWords: Big.Limits := Big.Limits(MaxWords := -1);
+  const BadDigits: Big.Limits := Big.Limits(MaxDecimalDigits := -1);
+  const BadScratch: Big.Limits := Big.Limits(MaxScratchWords := -1);
+
+  const Half: Rational.BigFraction := ParseOk('1/2');
+  const Third: Rational.BigFraction := ParseOk('1/3');
+
+  AssertInvalidLimit(
+    Rational.BigFraction.CreateWithLimits(Big.BigInt.One(), Big.BigInt.FromInt64(2), BadWords)
+  );
+  AssertInvalidLimit(Rational.BigFraction.ParseWithLimits('1/2', BadDigits));
+  AssertInvalidLimit(Half.ToCanonicalStringWithLimits(BadScratch));
+  AssertInvalidLimit(Half.AddWithLimits(Third, BadWords));
+  AssertInvalidLimit(Half.SubtractWithLimits(Third, BadDigits));
+  AssertInvalidLimit(Half.MultiplyWithLimits(Third, BadScratch));
+  AssertInvalidLimit(Half.DivideWithLimits(Third, BadWords));
+  AssertInvalidLimit(Half.CompareWithLimits(Third, BadWords));
+  AssertInvalidLimit(Half.MinWithLimits(Third, BadWords));
+  AssertInvalidLimit(Half.MaxWithLimits(Third, BadWords));
+
+  // Parse digit budget covers numerator + denominator digits.
+  const FiveDigits: Big.Limits := Big.Limits(MaxDecimalDigits := 5);
+  AssertBigFraction('13/245', Rational.BigFraction.ParseWithLimits('13/245', FiveDigits).Unwrap());
+  AssertLimitExceeded(Rational.BigFraction.ParseWithLimits('123/456', FiveDigits));
+
+  // Formatting digit budget covers numerator digits + '/' + denominator digits.
+  const ThreeChars: Big.Limits := Big.Limits(MaxDecimalDigits := 3);
+  const TwoChars: Big.Limits := Big.Limits(MaxDecimalDigits := 2);
+  Assert.Equal('0/1', Rational.BigFraction.Zero().ToCanonicalStringWithLimits(ThreeChars).Unwrap());
+  AssertLimitExceeded(Rational.BigFraction.Zero().ToCanonicalStringWithLimits(TwoChars));
+  Assert.Equal('-2/3', ParseOk('-2/3').ToCanonicalStringWithLimits(ThreeChars).Unwrap());
+  AssertLimitExceeded(ParseOk('-2/3').ToCanonicalStringWithLimits(TwoChars));
+  Assert.Equal(
+    '13/245',
+    ParseOk('13/245').ToCanonicalStringWithLimits(Big.Limits(MaxDecimalDigits := 6)).Unwrap()
+  );
+  AssertLimitExceeded(ParseOk('13/245').ToCanonicalStringWithLimits(FiveDigits));
+
+  // Word limit boundary: 4294967291 and 4294967279 fit in 1 word; cross products and denominator products need 2 words.
+  const OneWord: Big.Limits := Big.Limits(MaxWords := 1);
+  const TwoWords: Big.Limits := Big.Limits(MaxWords := 2);
+  const A: Rational.BigFraction := ParseOk('2/4294967291');
+  const B: Rational.BigFraction := ParseOk('3/4294967279');
+
+  AssertLimitExceeded(A.AddWithLimits(B, OneWord));
+  AssertLimitExceeded(A.SubtractWithLimits(B, OneWord));
+  AssertLimitExceeded(A.MultiplyWithLimits(B, OneWord));
+  AssertLimitExceeded(A.DivideWithLimits(ParseOk('4294967279/1'), OneWord));
+  AssertLimitExceeded(A.CompareWithLimits(B, OneWord));
+
+  // Operands remain unchanged after failed operations.
+  AssertBigFraction('2/4294967291', A);
+  AssertBigFraction('3/4294967279', B);
+
+  Assert.IsTrue(A.MultiplyWithLimits(B, TwoWords).IsOk());
+  Assert.IsTrue(A.CompareWithLimits(B, TwoWords).IsOk());
+
+  // Tight scratch limit rejects reduction before growing buffers.
+  const TightScratch: Big.Limits := Big.Limits(MaxScratchWords := 1);
+  AssertLimitExceeded(
+    Rational.BigFraction.CreateWithLimits(
+      PowerOfTwo(96),
+      PowerOfTwo(96).Add(Big.BigInt.One()).Unwrap(),
+      TightScratch
+    )
+  );
+end procedure;
+
+end unit;
+

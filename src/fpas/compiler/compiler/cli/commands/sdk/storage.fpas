@@ -43,8 +43,12 @@ begin
   end case;
 end function;
 
-// Check existing components of a checkout-relative Path. Return true for a safe file name.
-public function Local(Path: string): result of (boolean, string);
+// Validate a checkout-relative file Path. Record each checked parent in Seen for one read pass.
+// The caller must still check the file kind and use a fresh Local check before writing.
+public function Parents(
+  Path: string;
+  var Seen: dict of string to boolean
+): result of (boolean, string);
 begin
   if (S.IndexOf(Path, '\') <> None) or (S.IndexOf(Path, ':') <> None)
     or (S.IndexOf(Path, #10) <> None) or (S.IndexOf(Path, #13) <> None)
@@ -58,13 +62,25 @@ begin
       return Error('Invalid build path: ' + Path);
     end if;
 
-    Parent := Parent + Parts[I];
     if I + 1 < Parts.Length() then
-      discard try Present(Parent, Fs.EntryKind.Directory);
+      Parent := Parent + Parts[I];
+      if not (Parent in Seen) then
+        discard try Present(Parent, Fs.EntryKind.Directory);
+        Seen[Parent] := true;
+      end if;
+
       Parent := Parent + '/';
     end if;
   end for;
 
+  return Ok(true);
+end function;
+
+// Check all components of a checkout-relative file Path. Return true for a safe file name.
+public function Local(Path: string): result of (boolean, string);
+begin
+  var Seen: dict of string to boolean := [:];
+  discard try Parents(Path, var Seen);
   discard try Present(Path, Fs.EntryKind.RegularFile);
   return Ok(true);
 end function;

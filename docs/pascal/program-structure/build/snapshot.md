@@ -34,7 +34,7 @@ Ordinary edits use [`fpas sdk build`](sdk-driver.md) and can reuse the existing 
 
 ## Build Stage 1 directly
 
-The [CMake target](../../../../cmake/native.cmake) defines `FPAS_SPLIT` and compiles the numbered files in parallel.
+The [bootstrap scripts](bootstrap.md#verification-entry-points) define `FPAS_SPLIT` and compile the numbered files in parallel.
 Without this definition, `bootstrap.c` includes them in one translation unit.
 For example, on Linux with the [bootstrap prerequisites](bootstrap.md), run these commands from the checkout root.
 
@@ -55,7 +55,7 @@ stage1.exe --std-root src/fpas/std --progress off check tests/bootstrap/smoke.fp
 ```
 
 To build executables, provide the runtime sources next to Stage 1 in `runtime/`, then run `stage1 --std-root src/fpas/std runtime build --force`.
-The CMake target prepares this directory and runs the native compiler build with `--release`.
+The [bootstrap command](sdk-driver.md#bootstrap) prepares this directory and runs the native compiler build with `--release`.
 The C compiler and generated C files stay outside the published SDK.
 
 ## Generator
@@ -63,6 +63,9 @@ The C compiler and generated C files stay outside the published SDK.
 [Snapshot generation](../../../../src/fpas/compiler/compiler/output/snapshot.fpas) checks one target with its runtime.
 It passes the accepted semantic model to the normal lowering pipeline.
 The backend verifies the typed SSA module before writing any file.
+The [reachability pass](../../../../src/fpas/compiler/compiler/backend/reachability.fpas) starts at the program entry, global initializers and runtime routines.
+It follows calls, callbacks, closures and record finalizers. The generator emits code, string constants and import declarations only for these routines.
+The [selection test](../../../../tests/fpas/compiler/unit/snapshot.fpas) checks each entry type, cycles and unused finalizers.
 Each generated function keeps scalar temporaries and vectors in C locals.
 The runtime frame holds incoming arguments, captures, addressable slots and references that ARC must trace.
 This keeps temporary integers out of the root scan and lets the C compiler optimize them.
@@ -76,7 +79,7 @@ The CLI exposes this backend only for the compiler snapshot.
 | [names.fpas](../../../../src/fpas/compiler/compiler/backend/c11/names.fpas) | Format identifiers, operands and literal words |
 | [control.fpas](../../../../src/fpas/compiler/compiler/backend/c11/control.fpas) | Simplify graphs, propagate exclusive ownership and lower parallel edge copies |
 | [frame.fpas](../../../../src/fpas/compiler/compiler/backend/c11/frame.fpas) | Map input parameters, local storage and managed roots |
-| [instructions.fpas](../../../../src/fpas/compiler/compiler/backend/c11/instructions.fpas) | Dispatch operations and lower the byte scan kernels |
+| [instructions.fpas](../../../../src/fpas/compiler/compiler/backend/c11/instructions.fpas) | Translate operations, including checked FPASM byte loads and stores |
 | [scalar.fpas](../../../../src/fpas/compiler/compiler/backend/c11/scalar.fpas) | Emit scalar arithmetic, comparisons and conversions |
 | [managed.fpas](../../../../src/fpas/compiler/compiler/backend/c11/managed.fpas) | Call runtime operations for managed values, cooperative task scopes, mailboxes and host requests |
 | [objects.fpas](../../../../src/fpas/compiler/compiler/backend/c11/objects.fpas) | Build aggregate field masks and allocation calls |
@@ -87,8 +90,8 @@ The CLI exposes this backend only for the compiler snapshot.
 - [Word operations](../../../../src/snapshot/support/words.h) implement checked arithmetic, raw memory access and host primitives.
 - [Atomic operations](../../../../src/snapshot/support/atomics.h) support the runtime on the host C toolchain. See the [atomic tests](bootstrap-atomics.md).
 - [Real operations](../../../../src/snapshot/support/real.h) convert floating-point values to and from runtime words.
-- [Byte lanes](../../../../src/snapshot/support/lanes.h) implement the baseline byte vector operations for the FPASM scanner.
-- [C support tests](../../../../tests/bootstrap/snapshot.c) check address arithmetic, unaligned memory, overlapping copies, integer operations and byte masks. The [Stage 1 suites](bootstrap-source.md#tests) compile FPAS programs with the resulting executable.
+- [Span access](../../../../src/snapshot/support/lanes.h) checks scalar indices in elements and packed offsets in bytes. Scalar loads and stores support unaligned addresses. Vector operations check the full byte range.
+- [C support tests](../../../../tests/bootstrap/snapshot.c) check address arithmetic, unaligned memory, overlapping copies, integer operations, byte masks and unaligned vector stores. The [Stage 1 suites](bootstrap-source.md#tests) compile FPAS programs with the resulting executable.
 
 ## Generated sources
 

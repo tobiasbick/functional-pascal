@@ -1,0 +1,268 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/build/unit-objects.md)
+
+unit Compiler.Backend.X64.Object.Keys;
+
+uses Std.Text.Builder as TextBuilder;
+uses Std.Text.Format as Format;
+
+uses Compiler.Source.Scanner.Characters as Characters;
+uses Compiler.Source.Target as Target;
+uses Compiler.Ssa.Program as Program;
+
+function NumberText(Value: int64): string;
+begin
+  return Format.Int64(Value, Format.Radix.Decimal);
+end function;
+
+function TypeKeyInner(
+  Prog: Program.Module;
+  Id: uint64;
+  var Seen: dict of uint64 to boolean;
+  var Cache: dict of uint64 to string
+): string;
+begin
+  if Id in Cache then
+    return Cache[Id];
+  end if;
+
+  if Id < Program.FirstDescriptor then
+    const Result: string := 'p' + NumberText(cast Id as int64);
+    Cache[Id] := Result;
+    return Result;
+  end if;
+
+  if Id - Program.FirstDescriptor >= cast Prog.Types.Length() as uint64 then
+    const Result: string := 'x' + NumberText(cast Id as int64);
+    Cache[Id] := Result;
+    return Result;
+  end if;
+
+  const Desc: Program.TypeDesc := Prog.Types[cast (Id - Program.FirstDescriptor) as int64];
+  const Named: boolean := Desc.Kind in [
+    Program.KindRecord, Program.KindEnum, Program.KindDistinct, Program.KindSubrange,
+    Program.KindOpaque, Program.KindHostResource
+  ];
+  if Named and (cast Id as int64 in Prog.GenericOrigins) then
+    // Display names embed build-local type IDs. Resolve each argument independently.
+    const Origin: Program.GenericOrigin := Prog.GenericOrigins[cast Id as int64];
+    var Key: string := 'g' + Origin.Key + '(';
+    for Arg: int64 in Origin.Arguments do
+      Key := Key + TypeKeyInner(Prog, cast Arg as uint64, var Seen, var Cache) + ',';
+    end for;
+
+    Key := Key + ')';
+    Cache[Id] := Key;
+    return Key;
+  end if;
+
+  if Named then
+    const NameText: string := DecodeStringAt(Prog, Desc.Name);
+    if NameText <> '' then
+      const Result: string := 'n' + NumberText(cast Desc.Kind as int64) + ':' + NameText;
+      Cache[Id] := Result;
+      return Result;
+    end if;
+  end if;
+
+  if Id in Seen then
+    return 'c' + NumberText(cast Id as int64);
+  end if;
+
+  Seen[Id] := true;
+  var Result: string := '';
+  if Desc.Kind = Program.KindArray then
+    Result := 'a(' + TypeKeyInner(Prog, Desc.First, var Seen, var Cache) + ')';
+  elsif Desc.Kind = Program.KindDictionary then
+    Result := 'd(' + TypeKeyInner(Prog, Desc.First, var Seen, var Cache) + ',' + TypeKeyInner(
+      Prog, Desc.Second, var Seen, var Cache
+    ) + ')';
+  elsif Desc.Kind = Program.KindOption then
+    Result := 'o(' + TypeKeyInner(Prog, Desc.First, var Seen, var Cache) + ')';
+  elsif Desc.Kind = Program.KindResult then
+    Result := 'r(' + TypeKeyInner(Prog, Desc.First, var Seen, var Cache) + ',' + TypeKeyInner(
+      Prog, Desc.Second, var Seen, var Cache
+    ) + ')';
+  elsif Desc.Kind = Program.KindAtomic then
+    Result := 't(' + TypeKeyInner(Prog, Desc.First, var Seen, var Cache) + ')';
+  elsif Desc.Kind = Program.KindCPointer then
+    Result := 'k(' + TypeKeyInner(Prog, Desc.First, var Seen, var Cache) + ')';
+  elsif Desc.Kind = Program.KindCallable then
+    var Key: string := 'f(' + TypeKeyInner(Prog, Desc.First, var Seen, var Cache) + ':' +
+      NumberText(cast Desc.Second as int64) + ':';
+    for I: int64 := 0 to Desc.FieldTypes.Length() - 1 do
+      if I > 0 then
+        Key := Key + ',';
+      end if;
+
+      const Mode: int64 := if I < Desc.ParamModes.Length() then
+        cast Desc.ParamModes[I] as int64
+      else
+        0
+      end if;
+      Key := Key + NumberText(Mode) + ':' + TypeKeyInner(
+        Prog, Desc.FieldTypes[I], var Seen, var Cache
+      );
+    end for;
+
+    Result := Key + ')';
+  else
+    Result := 'u' + NumberText(cast Desc.Kind as int64) + ':' + NumberText(cast Id as int64);
+  end if;
+
+  Cache[Id] := Result;
+  return Result;
+end function;
+
+// Compute a canonical key for type Id in Prog using a caller-owned memoization Cache.
+public function TypeKeyCached(
+  Prog: Program.Module;
+  Id: uint64;
+  var Cache: dict of uint64 to string
+): string;
+begin
+  if Id in Cache then
+    return Cache[Id];
+  end if;
+
+  var Seen: dict of uint64 to boolean := [:];
+  return TypeKeyInner(Prog, Id, var Seen, var Cache);
+end function;
+
+// Return the declaring unit, capture count and signature of Prog's routine Index using Cache.
+public function SignatureKeyCached(
+  Prog: Program.Module;
+  Index: uint64;
+  var Cache: dict of uint64 to string
+): string;
+begin
+  const Routine: Program.Routine := Prog.Routines[cast Index as int64];
+  const OwnerTag: string := if cast Index as int64 in Prog.RoutineGenericOrigins then
+    'g'
+  else
+    Routine.ObjectUnit
+  end if;
+  return OwnerTag + ':' + NumberText(
+    cast Routine.Captures as int64
+  ) + ':' + TypeKeyCached(
+    Prog, Routine.Signature, var Cache
+  );
+end function;
+
+function DecodeStringAt(Prog: Program.Module; Index: uint64): string;
+begin
+  if Index >= cast Prog.Strings.Length() as uint64 then
+    return '';
+  end if;
+
+  const Raw: array of uint8 := Prog.Strings[cast Index as int64];
+  case Characters.TryRead(Raw, 0, Raw.Length()) of
+    when Some(const Text: string):
+      return Text;
+    when None:
+      return '';
+  end case;
+end function;
+
+// Return the canonical link key of routine Index in Prog, or empty if unidentifiable across builds.
+public function RoutineKeyCached(
+  Prog: Program.Module;
+  Index: uint64;
+  var Cache: dict of uint64 to string
+): string;
+begin
+  const I: int64 := cast Index as int64;
+  if (I < 0) or (I >= Prog.Routines.Length()) or Prog.Routines[I].Omitted then
+    return '';
+  end if;
+
+  if I in Prog.RoutineGenericOrigins then
+    const Origin: Program.GenericOrigin := Prog.RoutineGenericOrigins[I];
+    var Out: TextBuilder.Buffer := TextBuilder.Empty();
+    TextBuilder.Append(var Out, 'g:' + Origin.Key + '(');
+    for Arg: int64 in Origin.Arguments do
+      TextBuilder.Append(var Out, TypeKeyCached(Prog, cast Arg as uint64, var Cache) + ',');
+    end for;
+
+    TextBuilder.Append(var Out, ')');
+    return TextBuilder.Finish(Out);
+  end if;
+
+  const Routine: Program.Routine := Prog.Routines[I];
+  if (Routine.ObjectUnit = '') and not Routine.RuntimeDefault then
+    return '';
+  end if;
+
+  return DecodeStringAt(Prog, Routine.Name);
+end function;
+
+// Return the canonical link key of global Index in Prog, or empty if unnamed.
+public function GlobalKeyCached(
+  Prog: Program.Module;
+  Index: uint64;
+  var Cache: dict of uint64 to string
+): string;
+begin
+  const I: int64 := cast Index as int64;
+  if (I < 0) or (I >= Prog.Globals.Length()) then
+    return '';
+  end if;
+
+  const Item: Program.Global := Prog.Globals[I];
+  const Name: string := DecodeStringAt(Prog, Item.Name);
+  if Name = '' then
+    return '';
+  end if;
+
+  return Name + ':' + (if Item.Mutable then
+    '1'
+  else
+    '0'
+  end if) + ':' + TypeKeyCached(Prog, Item.TypeId, var Cache);
+end function;
+
+// Return the canonical target-OS file list key of C library Index in Prog.
+public function CLibraryKey(Prog: Program.Module; Index: uint64): string;
+begin
+  const I: int64 := cast Index as int64;
+  if (I < 0) or (I >= Prog.CLibraries.Length()) then
+    return '';
+  end if;
+
+  const Lib: Program.CLibrary := Prog.CLibraries[I];
+  var Out: TextBuilder.Buffer := TextBuilder.Empty();
+  for Pos: int64 := 0 to Lib.OsTags.Length() - 1 do
+    if Lib.OsTags[Pos] = Target.LibraryOs then
+      TextBuilder.Append(var Out, DecodeStringAt(Prog, Lib.Files[Pos]) + #0);
+    end if;
+  end for;
+
+  return TextBuilder.Finish(Out);
+end function;
+
+// Return the canonical link key of C import Index in Prog, or empty if unnamed.
+public function CImportKeyCached(
+  Prog: Program.Module;
+  Index: uint64;
+  var Cache: dict of uint64 to string
+): string;
+begin
+  const I: int64 := cast Index as int64;
+  if (I < 0) or (I >= Prog.CImports.Length()) then
+    return '';
+  end if;
+
+  const Row: Program.CImport := Prog.CImports[I];
+  const Symbol: string := DecodeStringAt(Prog, Row.Name);
+  if Symbol = '' then
+    return '';
+  end if;
+
+  return CLibraryKey(Prog, Row.Library) + '|' + Symbol + '|' + (if Row.SaveError then
+    '1'
+  else
+    '0'
+  end if) + '|' + TypeKeyCached(Prog, Row.Signature, var Cache);
+end function;
+
+end unit;
+

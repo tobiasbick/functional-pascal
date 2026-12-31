@@ -8,38 +8,109 @@ uses Compiler.Cli.Commands.Sdk.Inputs as Inputs;
 uses Compiler.Cli.Commands.Sdk.Inventory as Inventory;
 uses Compiler.Cli.Commands.Sdk.Layout as Layout;
 uses Compiler.Cli.Commands.Sdk.Processes as Steps;
+uses Compiler.Cli.Commands.Sdk.Publication as Publication;
 uses Compiler.Cli.Commands.Sdk.Storage as Storage;
 
-function Runtime(Build: Inputs.Snapshot): result of (boolean, string);
+// Prepare an independent runtime source tree in Folder from Sources.
+// Return the arguments to build the runtime with the compiler in that folder.
+public function RuntimeArguments(
+  Sources: dict of string to string;
+  Folder: string
+): result of (array of string, string);
+requires S.StartsWith(Folder, '.bootstrap/');
 begin
-  if Build.Producer = (try Storage.Read(Layout.Host + 'producer')) then
-    return Storage.Copy(Layout.Host + Layout.Runtime, Layout.Dev + Layout.Runtime);
-  end if;
-
-  for Name: string in Build.Sources do
+  discard try Storage.Clear(Folder + 'runtime');
+  for Name: string in Sources do
     if S.StartsWith(Name, 'src/fpas/runtime/') then
-      discard try Storage.Copy(Name, Layout.Dev + S.Slice(Name, 9, Name.Length() - 9));
+      discard try Storage.Copy(Name, Folder + S.Slice(Name, 9, Name.Length() - 9));
     end if;
   end for;
 
-  return Steps.Run(
-    'Build runtime',
-    Layout.Dev + Layout.Exe,
-    Layout.Options + ['runtime', 'build', '--force']
+  return Ok(Layout.Options + ['runtime', 'build', '--force']);
+end function;
+
+// Bind the unit Producer to the exact executable at Output. Return true when the record changes.
+public function Identify(Output: string; Producer: string): result of (boolean, string);
+requires (Output <> '') and (Producer.Length() = 64);
+begin
+  const Binary: string := try Storage.Key(Output);
+  if Binary = '' then
+    return Error('Missing compiler output: ' + Output);
+  end if;
+  const Identity: string := Binary + Producer;
+  return Storage.Save(Output + '.units', Identity + Storage.Digest(Identity));
+end function;
+
+// Label for the independent Release compilation.
+public const RebuildStep: string := 'Build Release compiler from source';
+
+// Prepare the private output in Folder. Return arguments for a Release build from source.
+public function RebuildArguments(Folder: string): result of (array of string, string);
+requires S.StartsWith(Folder, '.bootstrap/');
+begin
+  const Output: string := Folder + 'rebuilt-' + Layout.Exe;
+  discard try Storage.Remove(Output);
+  discard try Storage.Local(Folder + 'cache/.check');
+  return Ok(
+    Layout.Options + [
+      'build',
+      '--release',
+      '--cache-max-mb',
+      '0',
+      '--cache-dir',
+      Folder + 'cache',
+      Layout.Project,
+      Output
+    ]
   );
 end function;
 
-// Return a validated compiler and runtime for Build. Optimize the compiler for FullTests
-// and for changes that require a new runtime or standard library archive.
-public function Prepare(Build: Inputs.Snapshot; FullTests: boolean): result of (string, string);
+// Select the installed archive only when its files match this checkout exactly.
+// An edited, missing or additional source selects the checkout for this build.
+function CurrentStandard(Build: Inputs.Snapshot): result of (boolean, string);
+begin
+  var Seen: dict of string to boolean := [:];
+  if not (Layout.Library in Build.Assets)
+    or ((try Publication.Installed(Layout.Library, var Seen)) <> Build.Assets[Layout.Library])
+  then
+    return Ok(false);
+  end if;
+
+  const Files: array of string := try Inventory.Files('bin/std', Layout.StandardFiles);
+  var Expected: int64 := 0;
+  for Name: string in Build.Sources do
+    if S.StartsWith(Name, 'src/fpas/std/') then
+      Expected := Expected + 1;
+    end if;
+  end for;
+
+  if Files.Length() <> Expected then
+    return Ok(false);
+  end if;
+
+  for Path: string in Files do
+    const Source: string := 'src/fpas/' + S.Slice(Path, 4, Path.Length() - 4);
+    if not (Source in Build.Sources) or ((try Storage.Key(Path)) <> Build.Sources[Source]) then
+      return Ok(false);
+    end if;
+  end for;
+
+  return Ok(true);
+end function;
+
+// Return a validated compiler and runtime for Build. RequireRelease selects optimized code.
+public function Prepare(
+  Build: Inputs.Snapshot;
+  RequireRelease: boolean
+): result of (string, string);
 requires Build.HostKey <> '';
 begin
   if Build.ProgramKey = '' then
     return Ok(Layout.Host);
   end if;
 
-  // Full tests compare the published executable with a fresh Release build.
-  const Optimize: boolean := FullTests or not Build.ReuseIndex;
+  // Full tests and distribution compare the installed executable with a fresh Release build.
+  const Optimize: boolean := RequireRelease or not Build.ReuseIndex;
   const Stamp: string := Layout.Dev + 'program';
   const Prior: string := try Storage.Read(Stamp);
   const Key: string := Build.ProgramKey + if Optimize then
@@ -60,11 +131,13 @@ begin
   discard try Storage.Clear(Layout.Tree + 'dev-compiler');
   const Output: string := Layout.Dev + Layout.Exe;
   discard try Storage.Prepare(Output);
-  discard try Storage.Local(Layout.Tree + 'dev-cache/.check');
+  discard try Storage.Local(Layout.Cache + '/.check');
   const Options: array of string := if Optimize then
-    ['build', '--release']
+    Layout.Options + ['build', '--release']
+  elsif try CurrentStandard(Build) then
+    ['--std-root', 'bin/std', '--progress', 'off', 'build']
   else
-    ['build']
+    Layout.Options + ['build']
   end if;
   const Label: string := if Optimize then
     'Compile optimized compiler'
@@ -72,16 +145,15 @@ begin
     'Compile development compiler'
   end if;
   discard try Steps.Run(
-    Label, Layout.Host + Layout.Exe, Layout.Options + Options +
-      ['--cache-dir', Layout.Tree + 'dev-cache', Layout.Project, Output]
+    Label, Layout.Host + Layout.Exe, Options + Layout.CacheOptions + [Layout.Project, Output]
   );
-  const Binary: string := try Storage.Key(Output);
-  if Binary = '' then
-    return Error('Missing compiler output: ' + Output);
+  discard try Identify(Output, Build.Producer);
+  if Build.Producer = (try Storage.Read(Layout.Host + 'producer')) then
+    discard try Storage.Copy(Layout.Host + Layout.Runtime, Layout.Dev + Layout.Runtime);
+  else
+    discard try Steps.Run('Build runtime', Output, try RuntimeArguments(Build.Sources, Layout.Dev));
   end if;
-  const Identity: string := Binary + Build.Producer;
-  discard try Storage.Save(Output + '.units', Identity + Storage.Digest(Identity));
-  discard try Runtime(Build);
+
   discard try Steps.Run('Validate development compiler', Output, ['--version']);
   const Receipt: string := try Inventory.Receipt(Layout.Dev, Layout.Binaries);
   if Receipt = '' then

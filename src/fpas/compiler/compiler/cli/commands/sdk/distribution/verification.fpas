@@ -1,0 +1,91 @@
+// [Documentation](../../../../../../../../docs/pascal/program-structure/build/distribution.md#verification)
+
+unit Compiler.Cli.Commands.Sdk.Distribution.Verification;
+
+uses Std.Console as Console;
+uses Std.Io.Fs.File as File;
+
+uses Compiler.Cli.Commands.Sdk.Assets as Assets;
+uses Compiler.Cli.Commands.Sdk.Compiler as Compiler;
+uses Compiler.Cli.Commands.Sdk.Inputs as Inputs;
+uses Compiler.Cli.Commands.Sdk.Inventory as Inventory;
+uses Compiler.Cli.Commands.Sdk.Layout as Layout;
+uses Compiler.Cli.Commands.Sdk.Processes as Steps;
+uses Compiler.Cli.Commands.Sdk.Storage as Storage;
+uses Compiler.Cli.Test.Jobs as Jobs;
+
+const Stage: string := Layout.Tree + 'self-host/';
+
+function Compare(Name: string; Original: string; Rebuilt: string): result of (boolean, string);
+begin
+  const Expected: array of uint8 := try Storage.AtPath(File.ReadBytes(Original), Original);
+  const Actual: array of uint8 := try Storage.AtPath(File.ReadBytes(Rebuilt), Rebuilt);
+  if Expected <> Actual then
+    return Error('Self-build mismatch for ' + Name + '. SDK publication stopped.');
+  end if;
+
+  return Ok(true);
+end function;
+
+// Verify the Release compiler in Folder and its runtime for Build. Reuse a previous verification
+// only while both rebuilt files still match. Return the prepared SDK files or a build error.
+public function Verify(
+  Build: Inputs.Snapshot;
+  Folder: string
+): result of (dict of string to string, string);
+requires (Folder <> '') and (Build.HostKey <> '');
+begin
+  const Stamp: string := Layout.State + 'verified';
+  const Files: array of string := [Layout.Runtime, 'rebuilt-' + Layout.Exe];
+  const Key: string := Storage.Digest(
+    Build.HostKey + Build.ProgramKey +
+    (try Inventory.Receipt(Folder, Layout.Binaries))
+  );
+  discard try Storage.Local(Stage + Layout.Runtime);
+  discard try Storage.Local(Stage + Files[1]);
+  const Previous: string := try Storage.Read(Stamp);
+  if (Previous.Length() = 129) and (Previous = Key + ':' + (try Inventory.Receipt(
+    Stage,
+    Files
+  )))
+  then
+    Console.WriteErrorLn('-- Reusing verified self-builds');
+    return Assets.Prepare(Build, Folder);
+  end if;
+
+  discard try Storage.Clear(Layout.Tree + 'self-host');
+  const Driver: string := Stage + Layout.Exe;
+  discard try Storage.Copy(Folder + Layout.Exe, Driver);
+  discard try Steps.Run(
+    'Build runtime',
+    Driver,
+    try Compiler.RuntimeArguments(Build.Sources, Stage)
+  );
+  discard try Compare('runtime', Folder + Layout.Runtime, Stage + Layout.Runtime);
+
+  const Arguments: array of string := try Compiler.RebuildArguments(Stage);
+  const Prepare: function(): result of (dict of string to string, string) := function(): result of (dict of string to string, string) begin
+    return Assets.Prepare(Build, Folder);
+  end function;
+  const Serial: boolean := Jobs.AvailableCpus() < 2;
+  if Serial then
+    discard try Steps.Run(Compiler.RebuildStep, Driver, Arguments);
+  end if;
+  const Prepared: dict of string to string := if Serial then
+    try Prepare()
+  else
+    try Steps.RunWith(Compiler.RebuildStep, Driver, Arguments, Prepare)
+  end if;
+  discard try Compare('compiler', Folder + Layout.Exe, Stage + Files[1]);
+  const Verified: string := try Inventory.Receipt(Stage, Files);
+  if Verified = '' then
+    return Error('Incomplete Release verification.');
+  end if;
+
+  discard try Storage.Save(Stamp, Key + ':' + Verified);
+  Console.WriteErrorLn('-- Runtime and compiler reproduced byte for byte');
+  return Ok(Prepared);
+end function;
+
+end unit;
+

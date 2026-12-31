@@ -3,6 +3,7 @@
 unit Native.Runtime.Borrows;
 
 uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Objects as Objects;
 uses Native.Runtime.Tasks.Execution as ExecutionState;
 uses Runtime as Rt;
 uses Runtime.Layout as Layout;
@@ -182,11 +183,42 @@ begin
   return false;
 end function;
 
+// Limit a private root copy to the outermost nested path that protects it.
+// A direct borrow of the whole variable can assign an unrelated value after this path ends.
+@Rt.Routine
+public procedure IsolateRoot(Borrow: Mem.Address);
+begin
+  var Owner: Mem.Address := Borrow;
+  while true do
+    const Parent: Mem.Address := Mem.LoadAddress(
+      Owner, Layout.ObjectFields + Layout.BorrowAuthority * Layout.WordSize
+    );
+    if (Parent = Mem.NullAddress) or (Mem.LoadU64(
+      Parent,
+      Layout.ObjectLength
+    ) = Layout.BorrowSlots)
+    then
+      break;
+    end if;
+
+    Owner := Parent;
+  end while;
+
+  Mem.StoreU8(Owner, Layout.ObjectTag, cast Layout.BorrowIsolatedTag as uint8);
+end procedure;
+
 // Update the link that leads to the borrow and invalidate the detached node.
 @Rt.Routine
 procedure Unlink(Link: Mem.Address; Borrow: Mem.Address);
 begin
   const Previous: uint64 := Layout.ObjectFields + Layout.BorrowPrevious * Layout.WordSize;
+  if Mem.LoadU8(Borrow, Layout.ObjectTag) = cast Layout.BorrowIsolatedTag as uint8 then
+    const Root: Mem.Address := Mem.LoadAddress(
+      Borrow, Layout.ObjectFields + Layout.BorrowRoot * Layout.WordSize
+    );
+    Objects.ClearExclusive(Mem.LoadU64(Root, cast 0 as uint64));
+  end if;
+
   Mem.StoreAddress(Link, cast 0 as uint64, Mem.LoadAddress(Borrow, Previous));
   Mem.StoreAddress(Borrow, Previous, Mem.NullAddress);
   Mem.StoreU8(Borrow, Layout.ObjectTag, cast 0 as uint8);

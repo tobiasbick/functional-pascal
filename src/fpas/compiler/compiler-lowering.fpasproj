@@ -8,6 +8,7 @@
   ],
   "exports": [
     "Compiler.Image.Foreign.Layout",
+    "Compiler.Image.Types",
     "Compiler.Image.TypeTable",
     "Compiler.Lowering.Lower"
   ],

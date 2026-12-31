@@ -12,12 +12,25 @@ static inline u span_at(u base, u count, u index, u width)
     return base + index;
 }
 
+static inline u span_element(u base, u count, u index, u size)
+{
+    if (!size || count > UINT64_MAX / size || index >= count)
+        source_fail();
+    return span_at(base, count * size, index * size, size);
+}
+
 static inline lanes span_read(u base, u count, u index, unsigned width)
 {
     lanes result = {{0}};
     if (width > sizeof result.word) source_fail();
     source_memcpy(result.word, (const void *)span_at(base, count, index, width), width);
     return result;
+}
+
+static inline void span_write(u base, u count, u index, unsigned width, lanes value)
+{
+    if (width > sizeof value.word) source_fail();
+    source_memcpy((void *)span_at(base, count, index, width), value.word, width);
 }
 
 static inline lanes splat(u value)

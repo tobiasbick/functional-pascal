@@ -184,6 +184,32 @@ begin
 end procedure;
 
 @Test.Fact
+procedure SeparateTypesShareAFieldNumberOnlyInDisjointArms();
+begin
+  var Graph: Ssa.Graph := OptionGraph();
+  Graph.Blocks[2].Operations[0].Inputs := [0];
+  Graph.ValueTypes := Graph.ValueTypes + [Op.TypeBoolean];
+  Graph.ValueRoles := Graph.ValueRoles + [Op.RoleValue];
+  Graph.ValueTraced := Graph.ValueTraced + [false];
+  Graph.Blocks[5] := Ssa.Block(
+    Operations := [Ssa.Instruction(Kind := Op.GetField, Destination := 10, Inputs := [5])],
+    Terminator := Op.TermBranch, Operand := 10,
+    Edges := [Ssa.Edge(Target := 6), Ssa.Edge(Target := 7)]
+  );
+  Graph.Blocks := Graph.Blocks + [
+    Ssa.Block(Terminator := Op.TermReturn, Operand := 1),
+    Ssa.Block(Terminator := Op.TermReturn, Operand := 2)
+  ];
+
+  discard Replaced(Graph);
+  Graph.Blocks[3].Operations[1].Bits := 0;
+  Preserved(Graph);
+  Graph.Blocks[3].Operations[1].Bits := 1;
+  Graph.Blocks[7] := Ssa.Block(Terminator := Op.TermJump, Edges := [Ssa.Edge(Target := 4)]);
+  Preserved(Graph);
+end procedure;
+
+@Test.Fact
 procedure OptionOfRecordThreadsTagAndEliminatesInnerRecord();
 begin
   const W: uint64 := Op.TypeInt64;

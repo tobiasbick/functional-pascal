@@ -126,6 +126,57 @@ begin
 end procedure;
 
 @Test.Fact
+procedure InlinesOnlyAnUnaliasedLocalBorrowAcrossOneDirectCall();
+begin
+  var Caller: Ssa.Graph := Countdown(Op.CopyValue);
+  Caller.Slots := [Ssa.Slot(TypeId := Word, Role := Op.RoleValue, Addressed := true)];
+  Caller.ValueTypes := Caller.ValueTypes + [Word, Word];
+  Caller.ValueRoles := Caller.ValueRoles + [Op.RolePlace, Op.RoleBorrow];
+  Caller.ValueTraced := Caller.ValueTraced + [true, true];
+  Caller.Blocks[3].Operations := [
+    Ssa.Instruction(Kind := Op.SlotStore, Inputs := [2], Aux1 := 1),
+    Ssa.Instruction(Kind := Op.LocalPlace, Destination := 9),
+    Ssa.Instruction(Kind := Op.Borrow, Destination := 10, Inputs := [9], Aux0 := 1),
+    Ssa.Instruction(Kind := Op.Call, Destination := 5, Inputs := [10], Aux0 := Helper),
+    Ssa.Instruction(Kind := Op.EndBorrow, Inputs := [10]),
+    Ssa.Instruction(Kind := Op.SlotLoad, Destination := 6, Aux1 := 1)
+  ];
+
+  var Callee: Ssa.Graph := Graph(
+    [Word, Word, Word], [
+      Ssa.Block(
+        Parameters := [0],
+        Operations := [
+          Ssa.Instruction(Kind := Op.LoadBorrow, Destination := 1, Inputs := [0]),
+          Ssa.Instruction(Kind := Op.Call, Destination := 2, Inputs := [1], Aux0 := Inner),
+          Ssa.Instruction(Kind := Op.StoreBorrow, Inputs := [0, 2])
+        ],
+        Terminator := Op.TermReturn, Operand := 2
+      )
+    ]
+  );
+  Callee.EntryRoles := [Op.RoleBorrow];
+  Callee.ValueRoles[0] := Op.RoleBorrow;
+  Callee.ValueTraced[0] := true;
+
+  var Changed: boolean := false;
+  const Out: Ssa.Graph := Expand(Caller, Callee, var Changed);
+  Assert.IsTrue(Changed);
+  Assert.Equal(0, Calls(Out, Helper));
+  Assert.Equal(1, Calls(Out, Inner));
+
+  Changed := false;
+  Callee.Blocks[0].Operations[1].Inputs := [0];
+  Assert.Equal(1, Calls(Expand(Caller, Callee, var Changed), Helper));
+  Assert.IsFalse(Changed);
+
+  Callee.Blocks[0].Operations[1].Inputs := [1];
+  Caller.Blocks[3].Operations[1].Kind := Op.GlobalPlace;
+  Assert.Equal(1, Calls(Expand(Caller, Callee, var Changed), Helper));
+  Assert.IsFalse(Changed);
+end procedure;
+
+@Test.Fact
 procedure KeepsMaterializedTextAndTracedFieldsInTheirOwnFrames();
 begin
   var TextLength: Ssa.Graph := Graph(

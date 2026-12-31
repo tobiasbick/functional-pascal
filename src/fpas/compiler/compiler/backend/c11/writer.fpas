@@ -12,6 +12,7 @@ uses Compiler.Backend.C11.Control as Control;
 uses Compiler.Backend.C11.Frame as Frame;
 uses Compiler.Backend.C11.Names as N;
 uses Compiler.Backend.C11.Raw as Raw;
+uses Compiler.Backend.Reachability as Reachability;
 uses Compiler.Backend.Types as Types;
 uses Compiler.Source.Diagnostics.Origin as Origin;
 uses Compiler.Source.RuntimeContracts as Contracts;
@@ -40,27 +41,16 @@ begin
   Text.Append(var Out, '0};'#10);
 end procedure;
 
-procedure Literals(var Out: Text.Buffer; var Data: Text.Buffer; Prog: Image.Module);
+procedure Literals(
+  var Out: Text.Buffer;
+  var Data: Text.Buffer;
+  Prog: Image.Module;
+  Used: array of boolean
+);
 begin
   var Tokens: array of string := [];
   for J: int64 := 0 to 255 do
     Tokens := Tokens + [N.IndexOf(J) + ','];
-  end for;
-  var Used: array of boolean := array.CreateFilled(Prog.Strings.Length(), false);
-  for C: Image.Constant in Prog.Constants do
-    if C.TypeId = Op.TypeString then
-      Used[cast C.Low as int64] := true;
-    end if;
-  end for;
-
-  for R: Image.Routine in Prog.Routines do
-    for B: Ssa.Block in R.Graph.Blocks do
-      for I: Ssa.Instruction in B.Operations do
-        if I.Kind = Op.StaticText then
-          Used[cast I.Aux0 as int64] := true;
-        end if;
-      end for;
-    end for;
   end for;
 
   for J: int64 := 0 to Used.Length() - 1 do
@@ -71,10 +61,14 @@ begin
   end for;
 end procedure;
 
-procedure Imports(var Out: Text.Buffer; Prog: Image.Module);
+procedure Imports(var Out: Text.Buffer; Prog: Image.Module; Used: array of boolean);
 begin
   var Known: dict of string to string := [:];
-  for C: Image.CImport in Prog.CImports do
+  for Id: int64 := 0 to Prog.CImports.Length() - 1 do
+    if not Used[Id] then
+      continue;
+    end if;
+    const C: Image.CImport := Prog.CImports[Id];
     const Name: string := N.Text(Prog, C.Name);
     const Prototype: string := Raw.Prototype(Prog, C, Name);
     if Name in Known then
@@ -90,8 +84,15 @@ begin
   end for;
 end procedure;
 
-procedure Header(var Out: Text.Buffer; Prog: Image.Module);
+procedure Header(
+  var Out: Text.Buffer;
+  var Data: Text.Buffer;
+  Prog: Image.Module;
+  Live: array of boolean
+);
 begin
+  var Symbols: array of boolean := array.CreateFilled(Prog.CImports.Length(), false);
+  var Used: array of boolean := array.CreateFilled(Prog.Strings.Length(), false);
   Text.Append(
     var Out, Banner +
       '#ifndef FPAS_SNAPSHOT_H'#10'#define FPAS_SNAPSHOT_H'#10
@@ -99,9 +100,24 @@ begin
   );
   for J: int64 := 0 to Prog.Routines.Length() - 1 do
     const R: Image.Routine := Prog.Routines[J];
-    if R.Graph.Blocks.Length() = 0 then
+    if not Live[J] or (R.Graph.Blocks.Length() = 0) then
       continue;
     end if;
+
+    for B: Ssa.Block in R.Graph.Blocks do
+      for I: Ssa.Instruction in B.Operations do
+        if I.Kind = Op.StaticText then
+          Used[cast I.Aux0 as int64] := true;
+        elsif I.Kind = Op.LoadConst then
+          const C: Image.Constant := Prog.Constants[cast I.Aux0 as int64];
+          if C.TypeId = Op.TypeString then
+            Used[cast C.Low as int64] := true;
+          end if;
+        elsif I.Kind = Op.CallC then
+          Symbols[cast I.Aux0 as int64] := true;
+        end if;
+      end for;
+    end for;
 
     Text.Append(var Out, Frame.Heading(J, R.Graph) + ';'#10);
     if R.Runtime then
@@ -128,8 +144,11 @@ begin
     'static inline int unique(u p){return p && (*(uint8_t*)(p+FLAG)&1);}'#10
     'static inline void share(u p){if(unique(p))*(uint8_t*)(p+FLAG)&=2;}'#10
     'static inline u claim(u p){*(uint8_t*)(p+FLAG)|=1;return p;}'#10
+    'static inline u claim_array(u p){return source_load(p,' + N.Num(Layout.ObjectLength) +
+      ',8)?claim(p):p;}'#10
   );
-  Imports(var Out, Prog);
+  Imports(var Out, Prog, Symbols);
+  Literals(var Out, var Data, Prog, Used);
 end procedure;
 
 procedure Main(var Out: Text.Buffer; Prog: Image.Module);
@@ -201,9 +220,9 @@ begin
   end case;
   var Out: Text.Buffer := Text.Empty();
   var Data: Text.Buffer := Text.Empty();
-  Header(var Out, Prog);
+  const Live: array of boolean := Reachability.Snapshot(Prog);
   Text.Append(var Data, Banner + Preamble);
-  Literals(var Out, var Data, Prog);
+  Header(var Out, var Data, Prog, Live);
   Text.Append(var Out, '#endif'#10);
   Main(var Data, Prog);
   Text.Append(var Data, '#ifndef FPAS_SPLIT'#10);
@@ -220,7 +239,7 @@ begin
     Text.Append(var Out, Banner + Preamble);
     var J: int64 := Part;
     while J < Prog.Routines.Length() do
-      if Prog.Routines[J].Graph.Blocks.Length() > 0 then
+      if Live[J] and (Prog.Routines[J].Graph.Blocks.Length() > 0) then
         Text.Append(var Out, Control.Routine(Prog, J));
       end if;
 

@@ -2,8 +2,6 @@
 
 unit Compiler.Image.SsaBlocks;
 
-uses Std.Collections.ArrayList as ArrayList;
-
 uses Compiler.Image.Constants as Constants;
 uses Compiler.Metadata.Encoding as Wire;
 uses Compiler.Source.Diagnostics.Origin as Origin;
@@ -15,15 +13,15 @@ uses Runtime.Memory as Mem;
 // Open basic block and completed blocks in source order.
 public type Builder = record
   // Operations after the last terminator.
-  public Operations: ArrayList.Buffer of Ssa.Instruction := ArrayList.Empty();
+  public Operations: array of Ssa.Instruction := [];
   // Blocks with an inclusive last site in Pc until final numbering.
-  public Closed: ArrayList.Buffer of Ssa.Block := ArrayList.Empty();
+  public Closed: array of Ssa.Block := [];
 end record;
 
 // Operations in the open block of the active routine.
-public var Operations: ArrayList.Buffer of Ssa.Instruction := ArrayList.Empty();
+public var Operations: array of Ssa.Instruction := [];
 
-var Closed: ArrayList.Buffer of Ssa.Block := ArrayList.Empty();
+var Closed: array of Ssa.Block := [];
 
 // Return the open and closed blocks for suspension or final numbering.
 public function Snapshot(): Builder;
@@ -41,15 +39,15 @@ end procedure;
 procedure Close(Body: Ssa.Block);
 begin
   var Out: Ssa.Block := Body;
-  Out.Operations := ArrayList.Finish(Operations);
-  ArrayList.Append(var Closed, Out);
-  Operations := ArrayList.Empty();
+  Out.Operations := Operations;
+  Closed := Closed + [Out];
+  Operations := [];
 end procedure;
 
 // End a nonempty block before the label at Site. Its implicit edge goes to the next block.
 public procedure Label(Site: int64);
 begin
-  if ArrayList.Length(Operations) > 0 then
+  if Operations.Length() > 0 then
     Close(Ssa.Block(Pc := Site - 1));
   end if;
 end procedure;
@@ -61,10 +59,10 @@ begin
     return 0;
   end if;
   var First: int64 := 0;
-  var Past: int64 := ArrayList.Length(Closed);
+  var Past: int64 := Closed.Length();
   while First < Past do
     const Mid: int64 := First + ((Past - First) shr 1);
-    if ArrayList.Get(Closed, Mid).Pc < Site then
+    if Closed[Mid].Pc < Site then
       First := Mid + 1;
     else
       Past := Mid;
@@ -87,7 +85,7 @@ begin
     return 0;
   end if;
 
-  if ArrayList.Get(Closed, Id - 1).Pc + 1 <> Target then
+  if Closed[Id - 1].Pc + 1 <> Target then
     Origin.Fail('Control-flow edge targets the interior of an SSA block');
   end if;
 
@@ -133,14 +131,14 @@ end function;
 public procedure Patch(Site: int64; Field: int64; Target: int64; Next: int64);
 begin
   const Id: int64 := Locate(Site);
-  if Id = ArrayList.Length(Closed) then
-    const Offset: int64 := ArrayList.Length(Operations) - (Next - Site);
-    const Old: Ssa.Instruction := ArrayList.Get(Operations, Offset);
-    ArrayList.Set(var Operations, Offset, Literal(Old, Target));
+  if Id = Closed.Length() then
+    const Offset: int64 := Operations.Length() - (Next - Site);
+    const Old: Ssa.Instruction := Operations[Offset];
+    Operations[Offset] := Literal(Old, Target);
     return;
   end if;
 
-  var Body: Ssa.Block := ArrayList.Get(Closed, Id);
+  var Body: Ssa.Block := Closed[Id];
   if (Body.Pc = Site) and (Body.Edges.Length() > 0) then
     if Target = Next then
       Label(Next);
@@ -156,7 +154,7 @@ begin
     Body.Operations[Offset] := Literal(Body.Operations[Offset], Target);
   end if;
 
-  ArrayList.Set(var Closed, Id, Body);
+  Closed[Id] := Body;
 end procedure;
 
 procedure Visit(Ids: Mem.Address; Work: Mem.Address; Count: int64; Target: int64);
@@ -174,7 +172,7 @@ end procedure;
 // Keep reachable blocks in emission order, reserving block zero for the ABI entry.
 public function Finish(State: Builder): array of Ssa.Block;
 begin
-  const Blocks: array of Ssa.Block := ArrayList.Finish(State.Closed);
+  const Blocks: array of Ssa.Block := State.Closed;
   const Count: int64 := Blocks.Length();
   const Ids: Mem.Address := Scratch.NewIdx(Count);
   const Work: Mem.Address := Scratch.NewList(Count);
@@ -203,8 +201,10 @@ begin
     end if;
   end for;
 
-  var ResultBlocks: ArrayList.Buffer of Ssa.Block := ArrayList.Empty();
-  ArrayList.Append(var ResultBlocks, Ssa.Block(Edges := [Ssa.Edge(Target := 1)]));
+  var ResultBlocks: array of Ssa.Block := array.CreateFilled(
+    Number + 1,
+    Ssa.Block(Edges := [Ssa.Edge(Target := 1)])
+  );
   for I: int64 := 0 to Count - 1 do
     if Scratch.GetIdx(Ids, I) < 0 then
       continue;
@@ -221,11 +221,11 @@ begin
       end for;
     end if;
 
-    ArrayList.Append(var ResultBlocks, Body);
+    ResultBlocks[Scratch.GetIdx(Ids, I)] := Body;
   end for;
 
   Scratch.Free(Ids);
-  return ArrayList.Finish(ResultBlocks);
+  return ResultBlocks;
 end function;
 
 end unit;

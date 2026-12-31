@@ -8,22 +8,6 @@ uses Std.Text.Builder as Builder;
 uses Std.Text.Format.Integers as Integers;
 uses Std.Text.Format.Real as Real;
 
-library Math
-  windows 'ucrtbase.dll';
-  linux 'libm.so.6';
-end library;
-
-#if target.os = 'windows'
-function CopySign(Value: float64; Sign: float64): float64 external Math name '_copysign';
-#else
-function CopySign(Value: float64; Sign: float64): float64 external Math name 'copysign';
-#endif
-// Inspect the sign of a value already known to be zero.
-function Zero(Value: float64): Real.Number;
-begin
-  return Real.Number(Digits := '0', Scale := 0, Negative := CopySign(1.0, Value) < 0.0);
-end function;
-
 const LimbBase: uint64 := 1000000000;
 
 function Limbs(Value: uint128): array of uint64;
@@ -139,7 +123,7 @@ public function Binary(Value: float128; Precision: int64; MinimumExponent: int64
 begin
   if Value = 0.0 then
     return BinaryNumber(
-      Significand := 0, Exponent := 0, Negative := Zero(cast Value as float64).Negative,
+      Significand := 0, Exponent := 0, Negative := Numbers.SignBit(cast Value as float64),
       NarrowLower := false
     );
   end if;
@@ -245,7 +229,11 @@ end function;
 public function Decimal(Value: decimal): Real.Number;
 begin
   if Value = 0.0 then
-    return Zero(cast Value as float64);
+    return Real.Number(
+      Digits := '0',
+      Scale := 0,
+      Negative := Numbers.SignBit(cast Value as float64)
+    );
   end if;
 
   if not ((Value - Value) = 0.0) then

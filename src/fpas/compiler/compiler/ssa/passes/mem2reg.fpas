@@ -53,221 +53,150 @@ begin
   return Escaped;
 end function;
 
-// Promote non-escaping value slots (accessed only by SlotLoad/SlotStore/SlotClear within one block
-// or without LocalPlace/owner escapes) to direct SSA values and strip redundant CheckRoot flags.
+// Promote each unexposed slot defined and used within one block. For a slot
+// shared by blocks, forward reads until the next store and retain the write
+// for successors. Clear root checks only when the address cannot escape.
 public function Optimize(Graph: Ssa.Graph; var Changed: boolean): Ssa.Graph;
 requires Graph.Blocks.Length() > 0;
 begin
   Changed := false;
-  const SlotCount: int64 := Graph.Slots.Length();
-  if Graph.Debugging or (SlotCount = 0) then
+  const Count: int64 := Graph.Slots.Length();
+  if Graph.Debugging or (Count = 0) then
     return Graph;
   end if;
 
   const Escaped: array of boolean := ExposedSlots(Graph, true);
-  // Check if any non-escaped slot has SlotLoad/SlotStore/SlotClear.
-  var HasCandidate: boolean := false;
-  for S: int64 := 0 to SlotCount - 1 do
-    if not Escaped[S] then
-      HasCandidate := true;
-      break;
-    end if;
-  end for;
-
-  if not HasCandidate then
+  if not (false in Escaped) then
     return Graph;
   end if;
 
-  // Track single-block slots that are always defined before read (safe even inside outer loops).
-  var WriteBlock: array of int64 := array.CreateFilled(SlotCount, -1);
-  var MultiBlock: array of boolean := array.CreateFilled(SlotCount, false);
-  var LoadBeforeDef: array of boolean := array.CreateFilled(SlotCount, false);
-  var SeenDef: array of boolean := array.CreateFilled(SlotCount, false);
-  var Touched: ArrayList.Buffer of int64 := ArrayList.Empty();
+  // -1 marks an unused slot. A read before the first definition or an
+  // access in another block permanently disqualifies it from removal.
+  var Home: array of int64 := array.CreateFilled(Count, -1);
   for B: int64 := 0 to Graph.Blocks.Length() - 1 do
-    for K: int64 := 0 to ArrayList.Length(Touched) - 1 do
-      SeenDef[ArrayList.Get(Touched, K)] := false;
-    end for;
-
-    Touched := ArrayList.Empty();
     for Step: Ssa.Instruction in Graph.Blocks[B].Operations do
       if Step.Kind in [Op.SlotLoad, Op.SlotStore, Op.SlotClear] then
         const S: int64 := cast Step.Aux0 as int64;
-        if not Escaped[S] then
-          if WriteBlock[S] < 0 then
-            WriteBlock[S] := B;
-          elsif WriteBlock[S] <> B then
-            MultiBlock[S] := true;
-          end if;
-
-          if (Step.Kind = Op.SlotLoad) and not SeenDef[S] then
-            LoadBeforeDef[S] := true;
-          elsif (Step.Kind = Op.SlotStore) or (Step.Kind = Op.SlotClear) then
-            if not SeenDef[S] then
-              SeenDef[S] := true;
-              ArrayList.Append(var Touched, S);
-            end if;
-          end if;
+        if (Home[S] = -1) and (Step.Kind <> Op.SlotLoad) then
+          Home[S] := B;
+        elsif Home[S] <> B then
+          Home[S] := -2;
         end if;
       end if;
     end for;
   end for;
 
   var Output: Ssa.Graph := Graph;
-  for S: int64 := 0 to SlotCount - 1 do
+  for S: int64 := 0 to Count - 1 do
     if not Escaped[S] and Output.Slots[S].Addressed then
       Output.Slots[S].Addressed := false;
       Changed := true;
     end if;
   end for;
 
-  var Current: array of int64 := array.CreateFilled(SlotCount, -1);
-  var ResetSlots: ArrayList.Buffer of int64 := ArrayList.Empty();
-  for B: int64 := 0 to Output.Blocks.Length() - 1 do
-    const Body: Ssa.Block := Output.Blocks[B];
-    for K: int64 := 0 to ArrayList.Length(ResetSlots) - 1 do
-      Current[ArrayList.Get(ResetSlots, K)] := -1;
-    end for;
-
-    ResetSlots := ArrayList.Empty();
-    var NewOps: ArrayList.Buffer of Ssa.Instruction := ArrayList.Empty();
-    var BlockChanged: boolean := false;
-    for OpIdx: int64 := 0 to Body.Operations.Length() - 1 do
-      const Step: Ssa.Instruction := Body.Operations[OpIdx];
-      if (Step.Kind = Op.SlotStore) and not Escaped[cast Step.Aux0 as int64] then
+  var SeenIn: array of int64 := array.CreateFilled(Count, -1);
+  var Current: array of int64 := array.CreateFilled(Count, -1);
+  for B: int64 := 0 to Graph.Blocks.Length() - 1 do
+    const Ops: array of Ssa.Instruction := Graph.Blocks[B].Operations;
+    var Kept: ArrayList.Buffer of Ssa.Instruction := ArrayList.Empty();
+    var Rewriting: boolean := false;
+    for I: int64 := 0 to Ops.Length() - 1 do
+      var Step: Ssa.Instruction := Ops[I];
+      var Replace: boolean := false;
+      var Keep: boolean := true;
+      if (Step.Kind in [Op.SlotLoad, Op.SlotStore, Op.SlotClear])
+        and not Escaped[cast Step.Aux0 as int64]
+      then
         const S: int64 := cast Step.Aux0 as int64;
-        if not MultiBlock[S] and not LoadBeforeDef[S] then
-          if Current[S] = -1 then
-            ArrayList.Append(var ResetSlots, S);
-          end if;
-
-          Current[S] := Step.Inputs[0];
-          if not BlockChanged then
-            for Prev: int64 := 0 to OpIdx - 1 do
-              ArrayList.Append(var NewOps, Body.Operations[Prev]);
-            end for;
-
-            BlockChanged := true;
-          end if;
-
-          continue;
-        end if;
-        var Clean: Ssa.Instruction := Step;
-        if Clean.Aux1 <> cast 0 as uint64 then
-          Clean.Aux1 := cast 0 as uint64;
-          if not BlockChanged then
-            for Prev: int64 := 0 to OpIdx - 1 do
-              ArrayList.Append(var NewOps, Body.Operations[Prev]);
-            end for;
-
-            BlockChanged := true;
-          end if;
+        Replace := Step.Aux1 <> 0;
+        if Replace then
+          Step.Aux1 := 0;
         end if;
 
-        if BlockChanged then
-          ArrayList.Append(var NewOps, Clean);
-        end if;
-      elsif (Step.Kind = Op.SlotClear) and not Escaped[cast Step.Aux0 as int64] then
-        const S: int64 := cast Step.Aux0 as int64;
-        if not MultiBlock[S] and not LoadBeforeDef[S] then
-          if Current[S] = -1 then
-            ArrayList.Append(var ResetSlots, S);
+        if Step.Kind <> Op.SlotLoad then
+          Current[S] := if Step.Kind = Op.SlotStore then
+            Step.Inputs[0]
+          else
+            -1
           end if;
-
-          Current[S] := -2;
-          if not BlockChanged then
-            for Prev: int64 := 0 to OpIdx - 1 do
-              ArrayList.Append(var NewOps, Body.Operations[Prev]);
-            end for;
-
-            BlockChanged := true;
-          end if;
-
-          continue;
-        end if;
-        var Clean: Ssa.Instruction := Step;
-        if Clean.Aux1 <> cast 0 as uint64 then
-          Clean.Aux1 := cast 0 as uint64;
-          if not BlockChanged then
-            for Prev: int64 := 0 to OpIdx - 1 do
-              ArrayList.Append(var NewOps, Body.Operations[Prev]);
-            end for;
-
-            BlockChanged := true;
-          end if;
-        end if;
-
-        if BlockChanged then
-          ArrayList.Append(var NewOps, Clean);
-        end if;
-      elsif (Step.Kind = Op.SlotLoad) and not Escaped[cast Step.Aux0 as int64] then
-        const S: int64 := cast Step.Aux0 as int64;
-        if not MultiBlock[S] and not LoadBeforeDef[S] and (Current[S] >= 0) then
-          if not BlockChanged then
-            for Prev: int64 := 0 to OpIdx - 1 do
-              ArrayList.Append(var NewOps, Body.Operations[Prev]);
-            end for;
-
-            BlockChanged := true;
-          end if;
-
-          ArrayList.Append(
-            var NewOps,
-            Ssa.Instruction(
-              Kind := Op.CopyValue,
-              Destination := Step.Destination,
-              Inputs := [Current[S]],
-              Pc := Step.Pc
-            )
+          Keep := Home[S] <> B;
+        elsif SeenIn[S] <> B then
+          Current[S] := Step.Destination;
+        elsif Current[S] < 0 then
+          Step := Ssa.Instruction(
+            Kind := Op.ConstBits, Destination := Step.Destination, HasBits := true, Pc := Step.Pc
           );
-          continue;
-        elsif not MultiBlock[S] and not LoadBeforeDef[S] and (Current[S] = -2) then
-          if not BlockChanged then
-            for Prev: int64 := 0 to OpIdx - 1 do
-              ArrayList.Append(var NewOps, Body.Operations[Prev]);
-            end for;
-
-            BlockChanged := true;
-          end if;
-
-          ArrayList.Append(
-            var NewOps,
-            Ssa.Instruction(
-              Kind := Op.ConstBits,
-              Destination := Step.Destination,
-              Bits := 0,
-              HasBits := true,
-              Pc := Step.Pc
-            )
+          Replace := true;
+        else
+          Step := Ssa.Instruction(
+            Kind := Op.CopyValue,
+            Destination := Step.Destination,
+            Inputs := [Current[S]],
+            Pc := Step.Pc
           );
-          continue;
-        end if;
-        var Clean: Ssa.Instruction := Step;
-        if Clean.Aux1 <> cast 0 as uint64 then
-          Clean.Aux1 := cast 0 as uint64;
-          if not BlockChanged then
-            for Prev: int64 := 0 to OpIdx - 1 do
-              ArrayList.Append(var NewOps, Body.Operations[Prev]);
-            end for;
-
-            BlockChanged := true;
-          end if;
+          Replace := true;
         end if;
 
-        if BlockChanged then
-          ArrayList.Append(var NewOps, Clean);
-        end if;
-      else
-        if BlockChanged then
-          ArrayList.Append(var NewOps, Step);
-        end if;
+        SeenIn[S] := B;
+      end if;
+
+      if not Rewriting and (Replace or not Keep) then
+        ArrayList.Reserve(var Kept, Ops.Length());
+        for P: int64 := 0 to I - 1 do
+          ArrayList.Append(var Kept, Ops[P]);
+        end for;
+
+        Rewriting := true;
+      end if;
+
+      if Rewriting and Keep then
+        ArrayList.Append(var Kept, Step);
       end if;
     end for;
 
-    if BlockChanged then
-      Output.Blocks[B].Operations := ArrayList.Finish(NewOps);
+    if Rewriting then
+      Output.Blocks[B].Operations := ArrayList.Finish(Kept);
       Changed := true;
     end if;
+  end for;
+
+  return Output;
+end function;
+
+// Reuse a checked read of the same handle within one block of Graph.
+// Only use this for the built-in runtime. A call, write or change to the
+// active borrow chain ends the proof. Preserve an earlier Changed flag.
+public function ForwardBorrows(Graph: Ssa.Graph; var Changed: boolean): Ssa.Graph;
+requires Graph.Blocks.Length() > 0;
+begin
+  if Graph.Debugging or Graph.Runtime or not (Op.RoleBorrow in Graph.ValueRoles) then
+    return Graph;
+  end if;
+
+  var Output: Ssa.Graph := Graph;
+  for B: int64 := 0 to Graph.Blocks.Length() - 1 do
+    const Ops: array of Ssa.Instruction := Graph.Blocks[B].Operations;
+    var Handle: int64 := -1;
+    var Value: int64 := -1;
+    for I: int64 := 0 to Ops.Length() - 1 do
+      const Step: Ssa.Instruction := Ops[I];
+      if (Step.Kind = Op.LoadBorrow) and (Graph.ValueRoles[Step.Destination] = Op.RoleValue) then
+        if Step.Inputs[0] = Handle then
+          Output.Blocks[B].Operations[I] := Ssa.Instruction(
+            Kind := Op.CopyValue, Destination := Step.Destination, Inputs := [Value], Pc := Step.Pc
+          );
+          Changed := true;
+        else
+          Handle := Step.Inputs[0];
+          Value := Step.Destination;
+        end if;
+      elsif (Handle >= 0) and ((Step.Kind = Op.TakeField)
+        or (((Op.Flags(Step.Kind) and Op.FlagWritesMemory) <> 0)
+        and not (Step.Kind in [Op.MakeAggregate, Op.MakeVariant, Op.MakeClosure, Op.AllocArray])))
+      then
+        Handle := -1;
+      end if;
+    end for;
   end for;
 
   return Output;

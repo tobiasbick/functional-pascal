@@ -7,6 +7,7 @@ Import as `uses Std.Io.Fs.File as File;`. Operations return a `result` with
 | --- | --- |
 | `OpenRead(Path)` | Open a regular file for reads and return a `Reader` |
 | `ReadChunk(Input, MaxBytes)` | Read and advance by up to `MaxBytes` bytes from a reader |
+| `ReadExactly(Input, Count)` | Read exactly `Count` bytes from the current position, across multiple chunks if needed |
 | `Size(Input)` | Return the current size in bytes of the open file |
 | `ReadBytes(Path)` | Read the entire regular file into `array of uint8` |
 | `ReadText(Path)` | Read UTF-8 into a `string`, returning `InvalidText` on invalid encoding |
@@ -22,6 +23,10 @@ Import as `uses Std.Io.Fs.File as File;`. Operations return a `result` with
 | `Copy(Source, Destination)`, `CopyReplacing(Source, Destination)` | Copy regular-file data in blocks. Use `CopyReplacing` to replace the destination |
 | `Move(Source, Destination)`, `MoveReplacing(Source, Destination)` | Rename a file within a filesystem. Use `MoveReplacing` to replace the destination |
 | `Delete(Path)` | Remove a file or a symlink entry |
+
+`ReadExactly` accepts a byte count from zero through [`Std.Bytes.MaxLength`](../../bytes.md).
+It returns `Limit` for other counts and `Other` if the input ends early.
+A short read advances the position by the number of bytes received.
 
 The write, replace, create and append functions return the byte count as `uint64`.
 Successful copies, moves and deletes return `Ok(true)`. Copy and move

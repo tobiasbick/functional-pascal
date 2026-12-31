@@ -46,14 +46,16 @@ begin
   end if;
 end procedure;
 
-// Load scalar type Id into Reg from Base plus the scaled Index and Offset in State.
+// Load scalar type Id into Reg from Base plus Index and Offset in State.
+// ByteIndex selects a byte offset. Other indices count elements of type Id.
 public procedure Load(
   State: Mem.Address;
   Base: uint64;
   Index: uint64;
   Reg: uint64;
   Id: uint64;
-  Offset: uint64
+  Offset: uint64;
+  ByteIndex: boolean
 );
 requires (Offset <= 127) and (Reg < 16) and (Base < 16) and (Index < 16) and (Index <> 4);
 begin
@@ -80,7 +82,13 @@ begin
       Code.Emit(State, $8b);
   end case;
 
-  Address(State, Base, Index, Reg, Bytes, Offset);
+  Address(
+    State, Base, Index, Reg, if ByteIndex then
+      cast 1 as uint64
+    else
+      Bytes
+    end if, Offset
+  );
 end procedure;
 
 // Store Bytes from Reg at Base plus the scaled Index and Offset in State.

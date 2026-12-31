@@ -19,6 +19,7 @@ uses Compiler.Backend.X64.Frames.Returns as Returns;
 uses Compiler.Backend.X64.Frames.Reuse as Reuse;
 uses Compiler.Backend.X64.Machine.Arc as Arc;
 uses Compiler.Backend.X64.Machine.Foreign as ForeignCalls;
+uses Compiler.Backend.X64.Machine.Objects as Objects;
 uses Compiler.Backend.X64.Stubs as Stubs;
 uses Compiler.Ssa.Opcodes as Op;
 uses Compiler.Ssa.Passes.Exclusive as Exclusive;
@@ -434,6 +435,8 @@ begin
       return EmitHostCall(F, Graph, Step);
     when Op.CallC, Op.CallCPointer, Op.CSymbol:
       return ForeignCalls.EmitCallC(F, Graph, Step);
+    when Op.AllocArray, Op.InitElement:
+      return Objects.EmitArray(F, Graph, Step);
     when Op.MakeAggregate, Op.MakeVariant, Op.MakeClosure, Op.MakeOwnedObject:
       return EmitMakeObject(F, Graph, Step, B, OpIndex);
     when Op.SetExitCode:

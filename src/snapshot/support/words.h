@@ -6,9 +6,13 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <limits.h>
+
+_Static_assert(CHAR_BIT == 8 && sizeof(uint32_t) == 4 && sizeof(uint64_t) == 8 && sizeof(void *) == 8,
+               "The FPAS bootstrap requires eight-bit bytes and 64-bit pointers.");
 #ifdef _WIN32
 #define SOURCE_ENVIRONMENT ((uintptr_t)0)
-#if defined(_MSC_VER)
+#if defined(_MSC_VER) && defined(_M_X64)
 unsigned __int64 __readgsqword(unsigned long offset);
 #pragma intrinsic(__readgsqword)
 #define SOURCE_CURRENT_FIBER ((uintptr_t)__readgsqword(0x20))
@@ -19,7 +23,7 @@ unsigned int _mm_getcsr(void);
 #else
 #error The bundled Windows runtime requires the MSVC x64 intrinsics.
 #endif
-#elif defined(__linux__)
+#elif defined(__linux__) && defined(__x86_64__) && defined(__GLIBC__)
 extern char **environ;
 #define SOURCE_ENVIRONMENT ((uintptr_t)environ)
 #define SOURCE_MXCSR __builtin_ia32_stmxcsr()

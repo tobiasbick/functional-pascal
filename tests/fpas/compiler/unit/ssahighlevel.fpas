@@ -194,6 +194,89 @@ begin
 end procedure;
 
 @Test.Fact
+procedure ReusesCheckedBorrowReadsOnlyUntilAWriteOrCall();
+begin
+  const W: uint64 := Op.TypeInt64;
+  const Input: Ssa.Graph := Ssa.Graph(
+    ParameterCount := 1, EntryTypes := [W], EntryRoles := [Op.RoleBorrow], EntrySlots := [-1],
+    ResultType := W, ValueTypes := array.CreateFilled(5, W),
+    ValueRoles := [Op.RoleBorrow, Op.RoleValue, Op.RoleValue, Op.RoleValue, Op.RoleValue],
+    ValueTraced := [true, false, false, false, false],
+    Blocks := [
+      Ssa.Block(
+        Parameters := [0],
+        Operations := [
+          Ssa.Instruction(Kind := Op.LoadBorrow, Destination := 1, Inputs := [0]),
+          Ssa.Instruction(Kind := Op.LoadBorrow, Destination := 2, Inputs := [0]),
+          Ssa.Instruction(Kind := Op.StoreBorrow, Inputs := [0, 2]),
+          Ssa.Instruction(Kind := Op.LoadBorrow, Destination := 3, Inputs := [0]),
+          Ssa.Instruction(Kind := Op.Call, Inputs := [0], Aux0 := 1),
+          Ssa.Instruction(Kind := Op.LoadBorrow, Destination := 4, Inputs := [0])
+        ],
+        Terminator := Op.TermReturn, Operand := 4
+      )
+    ]
+  );
+  Assert.Equal('', Verify.Check(Input));
+
+  var Changed: boolean := false;
+  const Out: Ssa.Graph := Mem2Reg.ForwardBorrows(Input, var Changed);
+  Assert.IsTrue(Changed);
+  Assert.Equal('', Verify.Check(Out));
+  const Ops: array of Ssa.Instruction := Out.Blocks[0].Operations;
+  Assert.Equal(Op.CopyValue, Ops[1].Kind);
+  Assert.Equal([1], Ops[1].Inputs);
+  Assert.Equal(Op.LoadBorrow, Ops[3].Kind);
+  Assert.Equal(Op.LoadBorrow, Ops[5].Kind);
+end procedure;
+
+@Test.Fact
+procedure ReusesOnlyLocalLoadsUntilAStoreOrClear();
+begin
+  const W: uint64 := Op.TypeInt64;
+  const Input: Ssa.Graph := Ssa.Graph(
+    ParameterCount := 1, EntryTypes := [W], EntryRoles := [Op.RoleValue], EntrySlots := [-1],
+    ResultType := W, ValueTypes := array.CreateFilled(5, W),
+    ValueRoles := array.CreateFilled(5, Op.RoleValue), ValueTraced := array.CreateFilled(5, false),
+    Slots := [Ssa.Slot(TypeId := W, Addressed := true)],
+    Blocks := [
+      Ssa.Block(
+        Parameters := [0], Operations := [Ssa.Instruction(Kind := Op.SlotStore, Inputs := [0])],
+        Terminator := Op.TermJump, Edges := [Ssa.Edge(Target := 1)]
+      ),
+      Ssa.Block(
+        Operations := [
+          Ssa.Instruction(Kind := Op.SlotLoad, Destination := 1, Aux1 := 1),
+          Ssa.Instruction(Kind := Op.SlotLoad, Destination := 2),
+          Ssa.Instruction(Kind := Op.SlotStore, Inputs := [2]),
+          Ssa.Instruction(Kind := Op.SlotLoad, Destination := 3),
+          Ssa.Instruction(Kind := Op.SlotClear),
+          Ssa.Instruction(Kind := Op.SlotLoad, Destination := 4)
+        ],
+        Terminator := Op.TermReturn, Operand := 4
+      )
+    ]
+  );
+  Assert.Equal('', Verify.Check(Input));
+
+  var Changed: boolean := false;
+  const Out: Ssa.Graph := Mem2Reg.Optimize(Input, var Changed);
+  Assert.IsTrue(Changed);
+  Assert.Equal('', Verify.Check(Out));
+  const Ops: array of Ssa.Instruction := Out.Blocks[1].Operations;
+  Assert.Equal(Op.SlotStore, Out.Blocks[0].Operations[0].Kind);
+  Assert.Equal(Op.SlotLoad, Ops[0].Kind);
+  Assert.Equal(cast 0 as uint64, Ops[0].Aux1);
+  Assert.Equal(Op.CopyValue, Ops[1].Kind);
+  Assert.Equal([1], Ops[1].Inputs);
+  Assert.Equal(Op.SlotStore, Ops[2].Kind);
+  Assert.Equal([2], Ops[3].Inputs);
+  Assert.Equal(Op.SlotClear, Ops[4].Kind);
+  Assert.Equal(Op.ConstBits, Ops[5].Kind);
+  Assert.Equal(cast 0 as uint64, Ops[5].Bits);
+end procedure;
+
+@Test.Fact
 procedure SroaEliminatesNonEscapingAggregateAndVariantAllocations();
 begin
   const W: uint64 := Op.TypeInt64;

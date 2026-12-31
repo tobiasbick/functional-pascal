@@ -16,8 +16,8 @@ All fields of `Reader` and `Writer` are private.
 ## Bounds and positions
 
 Every operation reports positions relative to the original input array.
-Range checks validate `Start`, `EndPos`, `Pos`, and `Count` before computing `EndPos - Pos`.
-The checker compares `Count` with `EndPos - Pos` instead of adding `Pos + Count`.
+Constructors establish `0 <= Start <= Pos <= EndPos <= Data.Length()`. Navigation preserves these bounds.
+Each read checks that the requested byte count is nonnegative and fits in `EndPos - Pos`.
 This prevents integer overflow on large requested counts.
 
 A failed read, peek, skip, subreader, reserve, append, or replacement leaves the reader position and writer contents unchanged.
@@ -42,6 +42,9 @@ A field that extends past `Data.Length()` returns `UnexpectedEof(Offset, Width)`
 Create a reader with `FromBytes(Data)` or `FromRange(Data, Start, Count)`.
 Both constructors keep a zero-copy snapshot of `Data`.
 Query bounds with `Position`, `StartOffset`, `EndOffset`, `Remaining`, and `IsEmpty`.
+The advancing integer readers check the width before updating the position.
+They decode from the saved input array so that the reader can advance without a copy per field.
+The [allocation test](../../../../tests/native/benchmarks/benchmarks.fpas) checks repeated 32-bit reads.
 
 - Advancing reads: `ReadU8`, `ReadI8`, `ReadU16`, `ReadI16`, `ReadU32`, `ReadI32`, `ReadU64`, `ReadI64`, `ReadU128`, `ReadI128`, `ReadFloat32Bits`, and `ReadFloat64Bits`.
 - Non-advancing peeks: `PeekU8`, `PeekI8`, `PeekU16`, `PeekI16`, `PeekU32`, `PeekI32`, `PeekU64`, `PeekI64`, `PeekU128`, `PeekI128`, and `PeekBytes`.
@@ -65,6 +68,7 @@ Replacement operations reject negative offsets and ranges that extend past `Writ
 ## Source and tests
 
 - [Public API](../../../../src/fpas/std/bytes/binary.fpas)
+- [FPASM word reads and two's complement conversions](../../../../src/fpas/std/bytes/binary/words.fpasm)
 - [Private codec helpers](../../../../src/fpas/std/bytes/binary/codec.fpas)
 - [Tests](../../../../tests/fpas/std/bytes/binary.fpas)
 - [Test project manifest](../../../../tests/fpas/std/bytes-tests.fpasproj)

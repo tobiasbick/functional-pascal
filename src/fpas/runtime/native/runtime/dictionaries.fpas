@@ -8,6 +8,7 @@ uses Native.Runtime.Comparison.Equality as Equality;
 uses Native.Runtime.Comparison.Hashing as Hashing;
 uses Native.Runtime.Dictionaries.Snapshots as Snapshots;
 uses Native.Runtime.Dictionaries.Storage as Storage;
+uses Native.Runtime.Heap.Uniqueness as Uniqueness;
 uses Native.Runtime.Objects as Objects;
 uses Native.Runtime.Owners as Owners;
 uses Runtime as Rt;
@@ -299,7 +300,7 @@ begin
   const Probe: uint64 := Locate(Heap, Source, Key);
   const Offset: uint64 := Probe and cast 4294967295 as uint64;
   const Length: uint64 := Mem.LoadU64(Source, Layout.ObjectLength);
-  if not Objects.Exclusive(Source) then
+  if not Uniqueness.Acquire(Heap, Source) then
     if (Offset < Length) and not Objects.Owned(Source) then
       const Position: uint64 := Offset + cast 1 as uint64;
       if Snapshots.Read(Source, Position) = Value then
@@ -406,7 +407,7 @@ begin
     return Mem.AddressBits(Source);
   end if;
 
-  if Consumes and Objects.Exclusive(Source) then
+  if Consumes and Uniqueness.Acquire(Heap, Source) then
     const Width: uint64 := Storage.IndexWidth(Source);
     const StartBytes: uint64 := Storage.IndexBytes(Source);
     if Width <> cast 0 as uint64 then

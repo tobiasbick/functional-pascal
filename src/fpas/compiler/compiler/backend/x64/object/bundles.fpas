@@ -1,0 +1,154 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/build/unit-format.md)
+
+unit Compiler.Backend.X64.Object.Bundles;
+
+uses Std.Text.Strings as Strings;
+
+uses Compiler.Backend.X64.Object.Model as UnitObject;
+
+// A group of routines that use the same local link tables.
+public type Part = record
+  // Empty for concrete code. Each specialization has one stamp in routine order.
+  public RoutineStamps: array of string := [];
+  // The digest identifies the unit or the context that validated the specializations.
+  public Bundle: UnitObject.Bundle := UnitObject.Bundle();
+end record;
+
+// Report whether Name identifies a specialization with type arguments.
+public function IsGenericSpecName(Name: string): boolean;
+begin
+  return Strings.StartsWith(Name, 'g:') and not Strings.EndsWith(Name, '()');
+end function;
+
+// Report whether Name denotes a cursor-state operation that needs the active type layout.
+public function CursorState(Name: string): boolean;
+begin
+  return Strings.StartsWith(Name, 'g:Std.Collections.Iterators.StoreCursorState(')
+    or Strings.StartsWith(Name, 'g:Std.Collections.Iterators.LoadCursorState(');
+end function;
+
+// Keep the routines selected by Keep and their matching stamps from Item.
+// Each retained routine still refers to the original tables by index.
+public function Select(Item: Part; Keep: array of boolean): Part;
+requires Keep.Length() = Item.Bundle.Routines.Length();
+requires (Item.RoutineStamps.Length() = 0) or (Item.RoutineStamps.Length() = Keep.Length());
+ensures (Selected: Part): Selected.Bundle.Routines.Length() <= Keep.Length();
+begin
+  var Routines: array of UnitObject.RoutineObject := [];
+  var Stamps: array of string := [];
+  for I: int64 := 0 to Keep.Length() - 1 do
+    if Keep[I] then
+      Routines := Routines + [Item.Bundle.Routines[I]];
+      if Item.RoutineStamps.Length() > 0 then
+        Stamps := Stamps + [Item.RoutineStamps[I]];
+      end if;
+    end if;
+  end for;
+
+  return Part(
+    RoutineStamps := Stamps,
+    Bundle := Item.Bundle with
+      Routines := Routines;
+    end with
+  );
+end function;
+
+// Return the subset of Bundle that can run in the mode selected by Reject.
+public function Compatible(Bundle: UnitObject.Bundle; Reject: int64): UnitObject.Bundle;
+ensures (Selected: UnitObject.Bundle): Selected.Routines.Length() <= Bundle.Routines.Length();
+begin
+  var Keep: array of boolean := [];
+  for I: int64 := 0 to Bundle.Routines.Length() - 1 do
+    if (Bundle.Routines[I].Flags and Reject) <> 0 then
+      if Keep.Length() = 0 then
+        Keep := array.CreateFilled(Bundle.Routines.Length(), true);
+      end if;
+
+      Keep[I] := false;
+    end if;
+  end for;
+
+  if Keep.Length() = 0 then
+    return Bundle;
+  end if;
+
+  return Select(Part(Bundle := Bundle), Keep).Bundle;
+end function;
+
+function Modes(Flags: int64): int64;
+begin
+  const Specific: int64 := Flags and (UnitObject.FlagSerialOnly or UnitObject.FlagNoTailCalls);
+  if Specific = 0 then
+    return UnitObject.FlagSerialOnly or UnitObject.FlagNoTailCalls;
+  end if;
+
+  return Specific;
+end function;
+
+// Replace only routines supplied by Fresh in the same execution mode.
+// Preserve the other parts of Previous with the same digest, including their link tables.
+// An empty specialization stamp excludes that routine from the cache.
+public function Merge(Previous: array of Part; Fresh: Part): array of Part;
+requires (Fresh.RoutineStamps.Length() = 0)
+  or (Fresh.RoutineStamps.Length() = Fresh.Bundle.Routines.Length());
+ensures (Merged: array of Part): Merged.Length() <= Previous.Length() + 1;
+begin
+  var Replaced: dict of string to int64 := [:];
+  var KeepNew: array of boolean := [];
+  for I: int64 := 0 to Fresh.Bundle.Routines.Length() - 1 do
+    const Obj: UnitObject.RoutineObject := Fresh.Bundle.Routines[I];
+    if Previous.Length() > 0 then
+      Replaced[Obj.Name] := Modes(Obj.Flags);
+    end if;
+
+    if (Fresh.RoutineStamps.Length() > 0) and (Fresh.RoutineStamps[I] = '') then
+      if KeepNew.Length() = 0 then
+        KeepNew := array.CreateFilled(Fresh.Bundle.Routines.Length(), true);
+      end if;
+
+      KeepNew[I] := false;
+    end if;
+  end for;
+
+  var Merged: array of Part := [];
+  for Item: Part in Previous do
+    if Item.Bundle.Digest <> Fresh.Bundle.Digest then
+      continue;
+    end if;
+    var Keep: array of boolean := [];
+    for I: int64 := 0 to Item.Bundle.Routines.Length() - 1 do
+      const Obj: UnitObject.RoutineObject := Item.Bundle.Routines[I];
+      if (Obj.Name in Replaced) and ((Replaced[Obj.Name] and Modes(Obj.Flags)) <> 0) then
+        if Keep.Length() = 0 then
+          Keep := array.CreateFilled(Item.Bundle.Routines.Length(), true);
+        end if;
+
+        Keep[I] := false;
+      end if;
+    end for;
+    const Kept: Part := if Keep.Length() = 0 then
+      Item
+    else
+      Select(Item, Keep)
+    end if;
+    if Kept.Bundle.Routines.Length() > 0 then
+      Merged := Merged + [Kept];
+    end if;
+  end for;
+
+  const Latest: Part := if KeepNew.Length() = 0 then
+    Fresh
+  else
+    Select(Fresh, KeepNew)
+  end if;
+  if (Latest.Bundle.Routines.Length() > 0)
+    or ((Merged.Length() = 0) and (Fresh.RoutineStamps.Length() = 0))
+  then
+    Merged := Merged + [Latest];
+  end if;
+
+  return Merged;
+end function;
+
+end unit;
+

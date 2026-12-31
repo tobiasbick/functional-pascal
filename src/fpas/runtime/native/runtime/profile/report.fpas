@@ -45,6 +45,11 @@ procedure Usage(Out: Mem.Address; Entry: Mem.Address);
 begin
   Number(Out, Mem.Text(',"allocations":'), Mem.LoadU64(Entry, Layout.ProfileRowAllocations));
   Number(Out, Mem.Text(',"allocatedBytes":'), Mem.LoadU64(Entry, Layout.ProfileRowBytes));
+  const Settles: uint64 := Mem.LoadU64(Entry, Layout.ProfileRowSettles);
+  if Settles <> cast 0 as uint64 then
+    Number(Out, Mem.Text(',"arcSettles":'), Settles);
+    Number(Out, Mem.Text(',"arcSettleNs":'), Mem.LoadU64(Entry, Layout.ProfileRowSettleNs));
+  end if;
 end procedure;
 
 @Rt.Routine
@@ -143,7 +148,7 @@ begin
   var First: boolean := true;
   const Count: uint64 := Table.Capacity(Edges);
   while (Index < Count) and not Text.Failed(Out) do
-    const Edge: Mem.Address := Table.Row(Edges, Index, Layout.ProfileRowLineSize);
+    const Edge: Mem.Address := Table.Row(Edges, Index, Layout.ProfileRowEdgeSize);
     const Callee: Mem.Address := Mem.LoadAddress(Edge, Layout.ProfileRowMetadata);
     if Callee <> Mem.NullAddress then
       if not First then

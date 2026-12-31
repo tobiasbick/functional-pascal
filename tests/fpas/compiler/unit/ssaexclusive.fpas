@@ -53,6 +53,67 @@ begin
 end function;
 
 @Test.Fact
+procedure ReadsAcrossBranchesKeepTheRootExclusiveUntilAWritingPathIntervenes();
+begin
+  const Arr: uint64 := Program.FirstDescriptor;
+  const Prog: Program.Module := ArrayProg();
+  const Read: Ssa.Instruction := Ssa.Instruction(
+    Kind := Op.Length,
+    Inputs := [1],
+    Destination := 2
+  );
+  var Graph: Ssa.Graph := Ssa.Graph(
+    ParameterCount := 1,
+    EntryTypes := [Op.TypeBoolean],
+    EntryRoles := [Op.RoleValue],
+    EntrySlots := [-1],
+    ResultType := Op.TypeVoid,
+    Slots := [Ssa.Slot(TypeId := Arr, Traced := true)],
+    ValueTypes := [Op.TypeBoolean, Arr, Op.TypeInt64],
+    ValueRoles := [Op.RoleValue, Op.RoleValue, Op.RoleValue],
+    ValueTraced := [false, true, false],
+    Blocks := [
+      Ssa.Block(
+        Parameters := [0],
+        Operations := [Ssa.Instruction(Kind := Op.SlotLoad, Destination := 1)],
+        Terminator := Op.TermBranch, Operand := 0,
+        Edges := [Ssa.Edge(Target := 1), Ssa.Edge(Target := 2)]
+      ),
+      Ssa.Block(
+        Operations := [Read],
+        Terminator := Op.TermBranch, Operand := 0,
+        Edges := [Ssa.Edge(Target := 1), Ssa.Edge(Target := 2)]
+      ),
+      Ssa.Block(Terminator := Op.TermReturnVoid)
+    ]
+  );
+  Assert.Equal('', Verify.Check(Graph));
+  const Peeks: Ssa.Graph := Exclusive.OptimizeModule(Prog, [Graph])[0];
+  Assert.Equal('', Verify.Check(Peeks));
+  Assert.Equal(0, CountOp(Peeks.Blocks[0].Operations, Op.Share));
+
+  // The next loop iteration still needs the old array after the slot changes.
+  Graph.Blocks[1].Operations := [Read, Ssa.Instruction(Kind := Op.SlotClear)];
+  Assert.Equal('', Verify.Check(Graph));
+  const Writes: Ssa.Graph := Exclusive.OptimizeModule(Prog, [Graph])[0];
+  Assert.Equal('', Verify.Check(Writes));
+  Assert.Equal(1, CountOp(Writes.Blocks[0].Operations, Op.Share));
+
+  // An edge argument gives the reference another name, even in a read-only block.
+  Graph.Blocks[1].Operations := [Read];
+  Graph.Blocks[0].Edges[1].Arguments := [1];
+  Graph.Blocks[1].Edges[1].Arguments := [1];
+  Graph.Blocks[2].Parameters := [3];
+  Graph.ValueTypes := Graph.ValueTypes + [Arr];
+  Graph.ValueRoles := Graph.ValueRoles + [Op.RoleValue];
+  Graph.ValueTraced := Graph.ValueTraced + [true];
+  Assert.Equal('', Verify.Check(Graph));
+  const Passed: Ssa.Graph := Exclusive.OptimizeModule(Prog, [Graph])[0];
+  Assert.Equal('', Verify.Check(Passed));
+  Assert.Equal(1, CountOp(Passed.Blocks[0].Operations, Op.Share));
+end procedure;
+
+@Test.Fact
 procedure SlotLoadReplaceStoreConsumesWhenDeadAndCopiesWhenLive();
 begin
   const Arr: uint64 := Program.FirstDescriptor;
@@ -377,6 +438,8 @@ begin
   end for;
 
   Assert.IsTrue(FoundTwoOpShare);
+  Assert.Equal(Exclusive.WriteBack, Ops[FindOp(Ops, Op.SlotLoad)].Aux2);
+  Assert.Equal(Exclusive.WriteBack, Ops[FindOp(Ops, Op.GetField)].Aux2);
   Assert.Equal(Exclusive.Consumes, Ops[FindOp(Ops, Op.ReplaceIndex)].Aux1);
   Assert.Equal(Exclusive.Consumes, Ops[FindOp(Ops, Op.ReplaceField)].Aux1);
 
@@ -422,6 +485,7 @@ begin
   end for;
 
   Assert.IsFalse(ReloadTwoOpShare);
+  Assert.Equal(cast 0 as uint64, ReloadOps[FindOp(ReloadOps, Op.GetField)].Aux2);
   Assert.Equal(Exclusive.Copies, ReloadOps[FindOp(ReloadOps, Op.ReplaceIndex)].Aux1);
 end procedure;
 
@@ -453,6 +517,8 @@ begin
     ]
   );
   const Folded: Ssa.Graph := Exclusive.OptimizeModule(Prog, [SingleUse])[0];
+  Assert.Equal('', Verify.Check(Folded));
+  Assert.Equal(3, Folded.ValueTypes.Length());
   const FoldedOps: array of Ssa.Instruction := Folded.Blocks[0].Operations;
   Assert.Equal(0, CountOp(FoldedOps, Op.MakeAggregate));
   const CatIdx: int64 := FindOp(FoldedOps, Op.Concat);

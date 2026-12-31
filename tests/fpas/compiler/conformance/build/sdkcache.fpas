@@ -12,16 +12,14 @@ uses Std.Test.Assert as Assert;
 uses Std.Text.Strings as Strings;
 uses Std.Text.Utf8 as Utf8;
 
-uses Compiler.Analysis.CheckCache as UnitCache;
+uses Compiler.Backend.X64.Object.Codec as ObjectCodec;
 uses Compiler.Source.Files.Fingerprints as Fingerprints;
 uses Compiler.Source.Files.Inputs as Inputs;
-uses Compiler.Ssa.UnitObject as UnitObject;
 uses Compiler.Workspace.Cache as Artifacts;
 uses Compiler.Workspace.Capture as Capture;
 uses Compiler.Workspace.FpLib as FpLib;
 uses Compiler.Workspace.FpUnit as FpUnit;
 uses Compiler.Workspace.SdkIndex as SdkIndex;
-uses Compiler.Workspace.StdUnits as StdUnits;
 uses Compiler.Workspace.Store as Store;
 uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
 
@@ -45,27 +43,26 @@ end procedure;
 procedure RejectsACorruptStdUnitPayloadOnLookup();
 begin
   const Digest: array of uint8 := Fingerprints.ContentDigest('source'.ToUtf8Bytes());
-  const Entry: StdUnits.UnitEntry := StdUnits.UnitEntry(
-    RelPath := 'demo.fpas',
-    SourceDigest := Digest,
-    InterfacePayload := 'iface'.ToUtf8Bytes(),
-    BodyPayload := 'body'.ToUtf8Bytes()
+  const Iface: array of uint8 := 'iface'.ToUtf8Bytes();
+  const Body: array of uint8 := 'body'.ToUtf8Bytes();
+  const UnitData: FpUnit.UnitPackage := FpUnit.UnitPackage(
+    TargetName := 'test', CompilerDigest := Digest, UnitName := 'Std.Demo',
+    InterfaceDigest := Digest, BodyDigest := Digest, Imports := [],
+    Sections := [Iface, [], Body, []]
   );
-  var Data: array of uint8 := StdUnits.Encode(
-    UnitCache.PayloadVersion, 'test', Digest, Digest, [Entry]
+  const Entry: FpLib.UnitEntry := FpLib.UnitEntry(
+    UnitName := UnitData.UnitName, RelPath := 'demo.fpas',
+    InterfaceDigest := Digest, BodyDigest := Digest, Payload := FpUnit.Encode(UnitData, true)
   );
-  const Original: StdUnits.BundleIndex := StdUnits.Open(Data).Unwrap();
-  const Hit: StdUnits.InterfaceHit := StdUnits.LookupInterface(
-    Original, Entry.RelPath, Digest
-  ).Unwrap();
-  Assert.Equal(Entry.InterfacePayload, Hit.InterfaceBytes);
-  Assert.Equal(
-    Some(Entry.BodyPayload),
-    StdUnits.SliceRange(Original, Hit.BodyOffset, Hit.BodySize)
-  );
+  var Data: array of uint8 := FpLib.Encode('test', Digest, Digest, [], [Entry]);
+  const Original: FpLib.ArchiveIndex := FpLib.Open(Data).Unwrap();
+  const Hit: FpUnit.PackageHeader := FpLib.OpenUnitByPath(Original, Entry.RelPath).Unwrap();
+  Assert.Equal(Digest, Hit.BodyDigest);
+  Assert.Equal(Iface, FpUnit.SliceSection(Hit, FpUnit.SectionInterface).Unwrap());
+  Assert.Equal(Body, FpUnit.SliceSection(Hit, FpUnit.SectionBody).Unwrap());
 
   Data[Data.Length() - 5] := Data[Data.Length() - 5] xor cast 1 as uint8;
-  Assert.IsTrue(StdUnits.Open(Data) = None);
+  Assert.IsTrue(FpLib.Open(Data) is None);
 end procedure;
 
 @Test.Fact
@@ -87,12 +84,12 @@ begin
   // Only the program needs a local cache entry. The SDK supplies the standard units.
   const DemoCache: string := Artifacts.LocationFor(
     Harness.Join(Home, 'fresh-cache'),
-    Harness.Join(Home, 'demo.fpas'), UnitCache.Suffix
+    Harness.Join(Home, 'demo.fpas'), FpUnit.Extension
   );
   const ConsolePath: string := Harness.Join(Harness.Repository(), 'bin/std/console.fpas');
   const ConsoleCache: string := Artifacts.LocationFor(
     Harness.Join(Home, 'fresh-cache'),
-    ConsolePath, UnitCache.Suffix
+    ConsolePath, FpUnit.Extension
   );
   Assert.IsTrue(Fs.Exists(DemoCache).Unwrap());
   Assert.IsFalse(Fs.Exists(ConsoleCache).Unwrap());
@@ -116,7 +113,7 @@ begin
   const CustomStringsCache: string := Artifacts.LocationFor(
     Harness.Join(Home, 'custom-cache'),
     CustomStrings,
-    UnitCache.Suffix
+    FpUnit.Extension
   );
   Assert.IsTrue(Fs.Exists(CustomStringsCache).Unwrap());
 end procedure;
@@ -345,7 +342,7 @@ begin
   const First: FpLib.ArchiveIndex := BuildSdk(Home);
   Assert.Equal(2, First.ByName.Length());
   Assert.IsTrue(FpLib.OpenUnit(First, 'Std.Unused') is Some(_));
-  Assert.IsTrue(FpLib.SliceUnitSection(First, 'Std.Demo', FpUnit.SectionCode) is Some(_));
+  Assert.IsTrue(FpLib.OpenUnit(First, 'Std.Demo').Unwrap().Sections[FpUnit.SectionCode].Length > 0);
 
   // An unreferenced private unit must still pass validation before publication.
   Harness.Write(Sdk, 'unused.fpas', 'unit Std.Unused; const X: int64 := false; end unit;');
@@ -361,7 +358,9 @@ begin
   discard Harness.Compiler(Home, Build, 0);
   const Next: FpLib.ArchiveIndex := FpLib.Open(File.ReadBytes(Path).Unwrap()).Unwrap();
   Assert.IsTrue(Next.LibraryDigest <> First.LibraryDigest);
-  Assert.IsTrue(FpLib.SliceUnitSection(Next, 'Std.Unused', FpUnit.SectionCode) is Some(_));
+  Assert.IsTrue(
+    FpLib.OpenUnit(Next, 'Std.Unused').Unwrap().Sections[FpUnit.SectionCode].Length > 0
+  );
   Harness.Write(
     Home, 'demo.fpas', 'program Demo; uses Std.Unused as U; ' +
       'begin if U.Value() <> 23 then panic(''wrong value''); end if; end; end program;'
@@ -369,26 +368,29 @@ begin
   discard Harness.Compiler(Home, ['--std-root', Sdk, 'build', 'demo.fpas', 'demo.exe'], 0);
   Harness.Run(Home, 'demo.exe', [], 0, '', []);
 
-  // The standalone commands must work without the preferred combined archive.
-  discard File.Delete(Path).Unwrap();
-  discard Harness.Compiler(Home, Commands + ['index', 'sdk/std.index'], 0);
-  discard Harness.Compiler(Home, Commands + ['std-units', 'sdk/std.units'], 0);
-  const Bundle: StdUnits.BundleIndex := StdUnits.Open(
-    File.ReadBytes(Harness.Join(Sdk, 'std.units')).Unwrap()
-  ).Unwrap();
-  Assert.Equal(Next.LibraryDigest, Bundle.SdkDigest);
   for Name: string in ['demo.fpas', 'unused.fpas'] do
     const Digest: array of uint8 := Fingerprints.ContentDigest(
       File.ReadBytes(Harness.Join(Sdk, Name)).Unwrap()
     );
-    Assert.IsTrue(StdUnits.LookupInterface(Bundle, Name, Digest) is Some(_));
+    const Package: FpUnit.PackageHeader := FpLib.OpenUnitByPath(Next, Name).Unwrap();
+    Assert.Equal(Digest, Package.BodyDigest);
+    Assert.IsTrue(Package.Sections[FpUnit.SectionInterface].Length > 0);
   end for;
 
-  discard Harness.Compiler(Home, Commands + ['std-archive', 'standalone.fpstd'], 0);
-  const Objects: UnitObject.ArchiveIndex := UnitObject.OpenArchive(
-    File.ReadBytes(Harness.Join(Home, 'standalone.fpstd')).Unwrap()
-  ).Unwrap();
-  Assert.IsTrue(UnitObject.ReadArchiveUnit(Objects, 'Std.Unused') is Ok(Some(_)));
+  const Header: FpUnit.PackageHeader := FpLib.OpenUnit(Next, 'Std.Unused').Unwrap();
+  const Code: FpUnit.SectionRange := Header.Sections[FpUnit.SectionCode];
+  const Start: int64 := Header.Base + Code.Offset;
+  Assert.IsTrue(ObjectCodec.DecodeEmbedded(Next.Raw, Start, Code.Length, false) is Some(_));
+  Assert.IsTrue(ObjectCodec.DecodeEmbedded(Next.Raw, Start, Code.Length - 1, false) is None);
+
+  // With the archive absent, resolve the same exports from source.
+  discard File.Delete(Path).Unwrap();
+  discard Harness.Compiler(
+    Home,
+    ['--std-root', Sdk, '--cache-max-mb', '0', 'build', 'demo.fpas', 'clean.exe'],
+    0
+  );
+  Harness.Run(Home, 'clean.exe', [], 0, '', []);
 end procedure;
 
 @Test.Fact
@@ -448,7 +450,7 @@ begin
     'main.fpas',
     'program Main; uses Std.Demo as Demo; begin null; end; end program;'
   );
-  discard Harness.Compiler(Home, ['--std-root', Sdk, 'runtime', 'index', 'sdk/std.index'], 0);
+  discard Harness.Compiler(Home, ['--std-root', Sdk, 'runtime', 'std-lib', 'sdk/std.fplib'], 0);
 
   const Args: array of string := ['--std-root', Sdk, '--cache-dir', 'cache', 'main.fpas'];
   discard Harness.Compiler(Home, ['build'] + Args + ['main.exe'], 0);

@@ -3,11 +3,12 @@
 unit Std.Compress.Zstd.Encode;
 
 uses Std.Bytes as ByteBuf;
+uses Std.Bytes.Xxh64 as Xxh64;
 uses Std.Collections.ArrayList as ArrayList;
 uses Std.Compress.Zstd.Decode as Decode;
 uses Std.Compress.Zstd.Fse as Fse;
 uses Std.Compress.Zstd.Huffman as Huffman;
-uses Std.Compress.Zstd.Xxh64 as Xxh64;
+uses Std.Math.Integer as Integer;
 
 const ZstdMagic: uint32 := $FD2FB528;
 const MaxAllowedBlockBytes: int64 := 131072;
@@ -201,7 +202,7 @@ pure function Hash4(Data: array of uint8; Pos: int64): int64;
 begin
   const V: uint64 := (cast Data[Pos] as uint64) or ((cast Data[Pos + 1] as uint64) shl 8)
     or ((cast Data[Pos + 2] as uint64) shl 16) or ((cast Data[Pos + 3] as uint64) shl 24);
-  const Mixed: uint64 := Xxh64.WrappingMul(V, $9E3779B1);
+  const Mixed: uint64 := Integer.WrappingMultiply(V, $9E3779B1);
   return cast ((Mixed shr cast (32 - HashBits) as uint64) and cast HashMask as uint64) as int64;
 end function;
 

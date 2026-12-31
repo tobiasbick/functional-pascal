@@ -109,6 +109,61 @@ begin
   Require((Left.Length() = 10) and (Left[9] = 5), 'self append');
 end procedure;
 
+// All slots start with the same value. Updates must detach only the edited copy.
+procedure CheckRepeatedValues();
+begin
+  var Seed: array of int64 := [12, 34];
+  var Rows: array of array of int64 := array.CreateFilled(93, Seed);
+  const Saved: array of array of int64 := Rows;
+  Rows[46][0] := -1;
+  Seed[1] := -2;
+  Rows[92] := Rows[92] + [56];
+
+  Require(Rows[0] = [12, 34], 'first filled row');
+  Require(Rows[46] = [-1, 34], 'middle filled row');
+  Require(Rows[92] = [12, 34, 56], 'last filled row');
+  Require((Saved[46] = [12, 34]) and (Saved[92] = [12, 34]), 'filled snapshot');
+  Require(Seed = [12, -2], 'filled source');
+  const Empty: array of array of int64 := array.CreateFilled(0, Seed);
+  Require(Empty.Length() = 0, 'empty reference fill');
+end procedure;
+
+// Grow through multiple capacity boundaries, retaining an alias at an unaligned length.
+procedure CheckScalarAppends();
+begin
+  var Bytes: array of uint8 := [];
+  var Shorts: array of int16 := [];
+  var Words: array of uint32 := [];
+  var Longs: array of int64 := [];
+  var Flags: array of boolean := [];
+  var Saved: array of uint8 := [];
+
+  for I: int64 := 0 to 4096 do
+    Bytes := Bytes + [cast (I and 255) as uint8];
+    Shorts := Shorts + [cast (I - 2048) as int16];
+    Words := Words + [cast (I + 2147483648) as uint32];
+    Longs := Longs + [I * 4294967297];
+    Flags := Flags + [(I and 1) = 1];
+    if I = 92 then
+      Saved := Bytes;
+    end if;
+  end for;
+
+  Bytes[7] := 0;
+  Require((Saved.Length() = 93) and (Saved[7] = 7) and (Saved[92] = 92), 'byte alias');
+  Require((Bytes.Length() = 4097) and (Bytes[7] = 0), 'byte growth');
+  for I: int64 := 0 to 4096 do
+    if I <> 7 then
+      Require(Bytes[I] = cast (I and 255) as uint8, 'byte append');
+    end if;
+
+    Require(Shorts[I] = cast (I - 2048) as int16, 'short append');
+    Require(Words[I] = cast (I + 2147483648) as uint32, 'word append');
+    Require(Longs[I] = I * 4294967297, 'long append');
+    Require(Flags[I] = ((I and 1) = 1), 'boolean append');
+  end for;
+end procedure;
+
 // The old prefix must keep its children alive until the new storage owns them.
 function GrowRows(Seed: int64; Many: boolean): array of array of int64;
 begin
@@ -258,6 +313,38 @@ begin
   Require(Selected(Items, false) = 65534, 'merged local array');
   const Slice: array of uint16 := Items[2..6];
   Require((Slice[0] = 50002) and (Slice[4] = 50006), 'array slice');
+end procedure;
+
+// Reborrow an array through a record and keep both the record and a child snapshot.
+procedure AppendShape(var Target: Shape; First: int64; Last: int64);
+begin
+  for I: int64 := First to Last do
+    Target.Values := Target.Values + [I];
+    Target.Corner.X := Target.Corner.X + 1;
+  end for;
+end procedure;
+
+procedure CheckBorrowedFields();
+begin
+  var Item: Shape := Shape(Name := 'shape', Corner := Point(X := 0, Y := 3), Values := []);
+  AppendShape(var Item, 0, 62);
+  const Earlier: Shape := Item;
+  AppendShape(var Item, 63, 128);
+  const Child: array of int64 := Item.Values;
+  AppendShape(var Item, 129, 260);
+
+  Require((Earlier.Values.Length() = 63) and (Earlier.Corner.X = 63), 'borrowed record snapshot');
+  Require((Child.Length() = 129) and (Child[128] = 128), 'borrowed array snapshot');
+  Require((Item.Values.Length() = 261) and (Item.Corner.X = 261), 'borrowed record append');
+  for I: int64 := 0 to 260 do
+    Require(Item.Values[I] = I, 'borrowed field order');
+  end for;
+
+  var Items: array of Shape := [Item, Earlier];
+  const Prefix: array of Shape := Items;
+  AppendShape(var Items[1], 63, 64);
+  Require((Items[1].Values.Length() = 65) and (Items[1].Corner.X = 65), 'nested reborrow');
+  Require((Prefix[1].Values.Length() = 63) and (Prefix[1].Corner.X = 63), 'array of records');
 end procedure;
 
 // Reusing an unchanged path must not make any shared component writable.
@@ -417,6 +504,9 @@ begin
   CheckFloats();
   CheckLayoutBoundary();
   CheckCompactUpdates();
+  CheckScalarAppends();
+  CheckRepeatedValues();
+  CheckBorrowedFields();
   CheckExpired();
   CheckGrowingRows();
   for Round: int64 := 1 to 20 do

@@ -12,7 +12,7 @@ Use this index for open work and deferred decisions. The [handbook](../pascal/RE
 | [Dogfooding gaps](dogfooding-gaps.md) | Gaps found in FPAS applications and tests |
 | [Agent-friendly tooling review](agent-reviews.md) | Deferred language, CLI, documentation, standard library and dependency proposals |
 | [GUI behavior tests](gui-behavior-tests.md) | Test the public GUI driver and isolated widget behavior |
-| [Language and compiler gaps](language-gaps.md) | Owned-resource error mapping, reserved enum variant names and scalar `result` allocations |
+| [Language and compiler gaps](language-gaps.md) | Owned-resource error mapping, reserved enum variant names and copies across calls |
 | [Pure function gaps](pure-functions-gaps.md) | Generic callbacks, simulation state, call substitution, check times and compiler lint findings |
 | [Runtime gaps](runtime-gaps.md) | Native targets, static ELF linking, deferred execution features and unchecked FPASM pointers |
 | [Standard library gaps](std-gap.md) | Resource recovery, allocation costs, property shrinking and deferred API decisions |

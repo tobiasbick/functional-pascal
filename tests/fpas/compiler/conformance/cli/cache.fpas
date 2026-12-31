@@ -14,22 +14,6 @@ uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
 const HelloProgram: string := 'program Hello; uses Std.Console as Console; begin Console.WriteLn(''hi''); end; end program;';
 const HelloProgramV2: string := 'program Hello; uses Std.Console as Console; begin Console.WriteLn(''hi2''); end; end program;';
 
-function PaddingBytes(Size: int64): array of uint8;
-begin
-  var Chunk: array of uint8 := [];
-  for I: int64 := 1 to 1024 do
-    Chunk := Chunk + [cast 65 as uint8];
-  end for;
-  var Out: array of uint8 := [];
-  var Remaining: int64 := Size;
-  while Remaining >= 1024 do
-    Out := Out + Chunk;
-    Remaining := Remaining - 1024;
-  end while;
-
-  return Out;
-end function;
-
 @Test.Fact
 procedure CacheHelpListsSubcommandsAndExamples();
 begin
@@ -395,7 +379,7 @@ begin
   const CacheDir: string := Harness.Join(Work.Directory, '.build');
   discard Dir.CreateAll(CacheDir).Unwrap();
 
-  const Blob: array of uint8 := PaddingBytes(700000);
+  const Blob: array of uint8 := array.CreateFilled(700000, cast 65 as uint8);
   const FirstOld: string := Harness.Join(CacheDir, '1000000000000001.debug');
   const SecondOld: string := Harness.Join(CacheDir, '1000000000000002.debug');
   const OrphanLock: string := Harness.Join(CacheDir, '2000000000000002.build.lock');

@@ -802,11 +802,13 @@ begin
   // LinkedHashMap.HashText and HashInt64 determinism and distinctness.
   Assert.Equal(LinkedHashMap.HashText('alpha'), LinkedHashMap.HashText('alpha'));
   Assert.IsTrue(LinkedHashMap.HashText('alpha') <> LinkedHashMap.HashText('beta'));
-  Assert.Equal(LinkedHashMap.HashInt64(0), LinkedHashMap.HashInt64(0));
-  Assert.IsTrue(
-    LinkedHashMap.HashInt64(-9223372036854775807 - 1) <>
-    LinkedHashMap.HashInt64(9223372036854775807)
-  );
+  Assert.Equal(cast 0 as uint64, LinkedHashMap.HashInt64(0));
+  Assert.Equal(cast 1364076727 as uint64, LinkedHashMap.HashInt64(1));
+  Assert.Equal(cast 2180083513 as uint64, LinkedHashMap.HashInt64(4294967295));
+  Assert.Equal(cast 804215951 as uint64, LinkedHashMap.HashInt64(4294967296));
+  Assert.Equal(cast 3459073689 as uint64, LinkedHashMap.HashInt64(-1));
+  Assert.Equal(cast 596704805 as uint64, LinkedHashMap.HashInt64(-9223372036854775807 - 1));
+  Assert.Equal(cast 3246019908 as uint64, LinkedHashMap.HashInt64(9223372036854775807));
 end procedure;
 
 end unit;

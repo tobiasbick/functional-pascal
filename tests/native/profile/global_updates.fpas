@@ -1,0 +1,44 @@
+// [Documentation](../../../docs/pascal/program-structure/compiler/native-ownership.md#borrowed-reads)
+
+program GlobalUpdates;
+
+uses Std.Console as Console;
+
+var Values: dict of int64 to int64 := [:];
+var Items: array of int64 := [];
+
+// Each container needs storage only when it grows or first diverges from a snapshot.
+procedure Grow(First: int64; Past: int64);
+begin
+  for I: int64 := First to Past - 1 do
+    const Before: int64 := if I in Values then
+      Values[I]
+    else
+      0
+    end if;
+    Values[I] := Before + I;
+    Items := Items + [I];
+  end for;
+end procedure;
+
+begin
+  Grow(0, 256);
+  const MapCopy: dict of int64 to int64 := Values;
+  const ArrayCopy: array of int64 := Items;
+  Grow(256, 2048);
+  Values[3] := 19;
+  Items[3] := 23;
+
+  if (Items.Length() <> 2048) or (Items[2047] <> 2047) or (Values[2047] <> 2047)
+    or (Items[3] <> 23) or (Values[3] <> 19)
+    or (ArrayCopy.Length() <> 256) or (ArrayCopy[3] <> 3)
+    or (256 in MapCopy) or (MapCopy[3] <> 3)
+  then
+    panic('Global updates damaged a snapshot');
+  end if;
+
+  Console.WriteLn('ok');
+end;
+
+end program;
+

@@ -3,9 +3,10 @@
 unit Std.Compress.Zstd.Decode;
 
 uses Std.Bytes as ByteBuf;
+uses Std.Bytes.Binary.Codec as Codec;
+uses Std.Bytes.Xxh64 as Xxh64;
 uses Std.Compress.Zstd.Fse as Fse;
 uses Std.Compress.Zstd.Huffman as Huffman;
-uses Std.Compress.Zstd.Xxh64 as Xxh64;
 
 const ZstdMagic: uint32 := $FD2FB528;
 const SkipMagicMask: uint32 := $FFFFFFF0;
@@ -220,18 +221,6 @@ public pure function MlExtraBits(Code: int64): int64;
 requires (Code >= 0) and (Code <= 52);
 begin
   return MlExtraBitsTable[Code];
-end function;
-
-pure function ReadU32Le(Data: array of uint8; Offset: int64): uint32;
-begin
-  return (cast Data[Offset] as uint32) or ((cast Data[Offset + 1] as uint32) shl 8)
-    or ((cast Data[Offset + 2] as uint32) shl 16) or ((cast Data[Offset + 3] as uint32) shl 24);
-end function;
-
-pure function ReadU64Le(Data: array of uint8; Offset: int64): uint64;
-begin
-  return (cast ReadU32Le(Data, Offset) as uint64)
-    or ((cast ReadU32Le(Data, Offset + 4) as uint64) shl 32);
 end function;
 
 // Create a fresh incremental Zstandard decoder configured with Options.
@@ -566,7 +555,7 @@ begin
       return Error(ZstdError.InvalidLiterals);
     end if;
 
-    const Val: uint64 := cast ReadU32Le(Block, Pos) as uint64;
+    const Val: uint64 := cast Codec.DecodeU32(Block, Pos, Codec.ByteOrder.LittleEndian) as uint64;
     RegenSize := cast ((Val shr 4) and $3FFF) as int64;
     CompSize := cast ((Val shr 18) and $3FFF) as int64;
     HdrLen := 4;
@@ -576,7 +565,7 @@ begin
       return Error(ZstdError.InvalidLiterals);
     end if;
 
-    const Val: uint64 := (cast ReadU32Le(Block, Pos) as uint64)
+    const Val: uint64 := (cast Codec.DecodeU32(Block, Pos, Codec.ByteOrder.LittleEndian) as uint64)
       or ((cast Block[Pos + 4] as uint64) shl 32);
     RegenSize := cast ((Val shr 4) and $3FFFF) as int64;
     CompSize := cast ((Val shr 22) and $3FFFF) as int64;
@@ -1101,7 +1090,7 @@ begin
         State.Scratch := State.Scratch + [Input[Pos]];
         Pos := Pos + 1;
         if State.Scratch.Length() = 4 then
-          const Magic: uint32 := ReadU32Le(State.Scratch, 0);
+          const Magic: uint32 := Codec.DecodeU32(State.Scratch, 0, Codec.ByteOrder.LittleEndian);
           State.Scratch := [];
           if Magic = ZstdMagic then
             if State.FramesDone >= State.Options.MaxFrames then
@@ -1124,7 +1113,11 @@ begin
         State.Scratch := State.Scratch + [Input[Pos]];
         Pos := Pos + 1;
         if State.Scratch.Length() = 4 then
-          const SkipLen: uint64 := cast ReadU32Le(State.Scratch, 0) as uint64;
+          const SkipLen: uint64 := cast Codec.DecodeU32(
+            State.Scratch,
+            0,
+            Codec.ByteOrder.LittleEndian
+          ) as uint64;
           State.Scratch := [];
           if SkipLen > State.Options.MaxSkippableBytes then
             return Fail(var State, ZstdError.SkippableLimit);
@@ -1216,7 +1209,7 @@ begin
           elsif State.DidBytes = 2 then
             Did := (cast State.Scratch[0] as uint32) or ((cast State.Scratch[1] as uint32) shl 8);
           else
-            Did := ReadU32Le(State.Scratch, 0);
+            Did := Codec.DecodeU32(State.Scratch, 0, Codec.ByteOrder.LittleEndian);
           end if;
 
           State.Scratch := [];
@@ -1246,9 +1239,9 @@ begin
             Fcs := ((cast State.Scratch[0] as uint64)
               or ((cast State.Scratch[1] as uint64) shl 8)) + 256;
           elsif State.FcsBytes = 4 then
-            Fcs := cast ReadU32Le(State.Scratch, 0) as uint64;
+            Fcs := cast Codec.DecodeU32(State.Scratch, 0, Codec.ByteOrder.LittleEndian) as uint64;
           else
-            Fcs := ReadU64Le(State.Scratch, 0);
+            Fcs := Codec.DecodeU64(State.Scratch, 0, Codec.ByteOrder.LittleEndian);
           end if;
 
           State.ExpectedFcs := Fcs;
@@ -1388,7 +1381,7 @@ begin
         State.Scratch := State.Scratch + [Input[Pos]];
         Pos := Pos + 1;
         if State.Scratch.Length() = 4 then
-          const Actual: uint32 := ReadU32Le(State.Scratch, 0);
+          const Actual: uint32 := Codec.DecodeU32(State.Scratch, 0, Codec.ByteOrder.LittleEndian);
           const Expected: uint32 := cast (Xxh64.Digest(State.Hash) and $FFFFFFFF) as uint32;
           State.Scratch := [];
           if Actual <> Expected then

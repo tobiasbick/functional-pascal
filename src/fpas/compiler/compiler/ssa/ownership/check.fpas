@@ -105,18 +105,11 @@ begin
   const Entries: int64 := Origins.Entries(
     Graph,
     array.CreateFilled(Graph.ParameterCount, cast 1 as uint64),
-    Ids
+    Ids,
+    [],
+    Mem.NullAddress
   );
-  var Count: int64 := Entries;
-  for Body: Ssa.Block in Graph.Blocks do
-    for Step: Ssa.Instruction in Body.Operations do
-      if (Step.Kind = Op.Borrow) and (Step.Aux0 <> cast 2 as uint64) then
-        Count := Count + 1;
-      end if;
-    end for;
-  end for;
-
-  Origins.Resolve(Graph, Ids, Entries, Count);
+  Origins.Resolve(Graph, Ids, Entries);
   return Ids;
 end function;
 

@@ -1,0 +1,251 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/build/compiler-source.md#semantic-model)
+
+unit Compiler.Semantic.Driver.Execution;
+
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Syntax.Nodes as Nodes;
+uses Compiler.Syntax.Pool as Pool;
+
+// Report whether Item's checked body or imports can emit parallel SSA operations.
+function NeedsWorkers(Item: Model.UnitSemantics): boolean;
+begin
+  if Item.ParallelGroups.Length() > 0 then
+    return true;
+  end if;
+
+  for Call: Model.IndirectCall in Item.IndirectCalls do
+    if Call.CpuOnly then
+      return true;
+    end if;
+  end for;
+
+  for Use: Nodes.UsesItem in Item.Source.Heading.UsesItems do
+    if (Use.UnitName = 'Std.Execution.Native') or (Use.UnitName = 'Std.Memory.Native') then
+      return true;
+    end if;
+  end for;
+
+  return false;
+end function;
+
+function FirstFieldTypeNode(Tree: Pool.Pool; Field: Nodes.Node): int64;
+begin
+  var Child: int64 := Field.FirstChild;
+  while Child >= 0 do
+    const Node: Nodes.Node := Pool.Read(Tree, Child);
+    if Node.Tag <> Nodes.Kind.Annotation then
+      return Child;
+    end if;
+
+    Child := Node.NextSibling;
+  end while;
+
+  return -1;
+end function;
+
+function Trivial(
+  State: Model.WorkspaceSemantics;
+  Item: Model.UnitSemantics;
+  NodeId: int64;
+  Depth: int64
+): boolean;
+begin
+  const File: Pool.SyntaxFile := Item.Source;
+  if (Depth > 16) or (NodeId < 0) or (NodeId >= File.Tree.Count) then
+    return false;
+  end if;
+
+  const Init: Nodes.Node := Pool.Read(File.Tree, NodeId);
+  if Init.Tag in [Nodes.Kind.Literal, Nodes.Kind.Name, Nodes.Kind.Closure] then
+    return true;
+  end if;
+
+  if Init.Tag in [Nodes.Kind.Group, Nodes.Kind.Member, Nodes.Kind.CastValue] then
+    return Trivial(State, Item, Init.FirstChild, Depth + 1);
+  end if;
+
+  if Init.Tag = Nodes.Kind.NamedArg then
+    return Trivial(State, Item, Init.LastChild, Depth + 1);
+  end if;
+
+  if Init.Tag = Nodes.Kind.Unary then
+    return (Init.Name in ['-', '+', 'not'])
+      and Trivial(State, Item, Init.FirstChild, Depth + 1);
+  end if;
+
+  if Init.Tag = Nodes.Kind.Binary then
+    return not (Init.Name in ['/', 'div', 'mod'])
+      and Trivial(State, Item, Init.FirstChild, Depth + 1)
+      and Trivial(State, Item, Init.LastChild, Depth + 1);
+  end if;
+
+  if Init.Tag = Nodes.Kind.ArrayValue then
+    var Child: int64 := Init.FirstChild;
+    while Child >= 0 do
+      if not Trivial(State, Item, Child, Depth + 1) then
+        return false;
+      end if;
+
+      Child := Pool.Read(File.Tree, Child).NextSibling;
+    end while;
+
+    return true;
+  end if;
+
+  if Init.Tag = Nodes.Kind.DictValue then
+    var Child: int64 := Init.FirstChild;
+    while Child >= 0 do
+      const Pair: Nodes.Node := Pool.Read(File.Tree, Child);
+      if (Pair.Tag <> Nodes.Kind.Pair)
+        or not Trivial(State, Item, Pair.FirstChild, Depth + 1)
+        or not Trivial(State, Item, Pair.LastChild, Depth + 1)
+      then
+        return false;
+      end if;
+
+      Child := Pair.NextSibling;
+    end while;
+
+    return true;
+  end if;
+
+  if (Init.Tag = Nodes.Kind.Call) and (Init.FirstChild >= 0) then
+    const Callee: Nodes.Node := Pool.Read(File.Tree, Init.FirstChild);
+    var ProvidedFields: dict of string to boolean := [:];
+    var Arg: int64 := Callee.NextSibling;
+    while Arg >= 0 do
+      const ArgNode: Nodes.Node := Pool.Read(File.Tree, Arg);
+      if (ArgNode.Tag = Nodes.Kind.NamedArg) and (ArgNode.Name <> '') then
+        ProvidedFields[ArgNode.Name] := true;
+      end if;
+
+      if not Trivial(State, Item, Arg, Depth + 1) then
+        return false;
+      end if;
+
+      Arg := ArgNode.NextSibling;
+    end while;
+
+    const Target: Model.Expression := Model.ExpressionAt(Item, Init.FirstChild);
+    if (Target.BuiltinUnit = 'value') and (Target.BuiltinName = 'ToUtf8Bytes') then
+      return Trivial(State, Item, Callee.FirstChild, Depth + 1);
+    end if;
+
+    if (Target.BuiltinUnit = '') and (Target.BuiltinName in ['Some', 'Ok', 'Error']) then
+      return true;
+    end if;
+
+    const Call: Model.Expression := Model.ExpressionAt(Item, NodeId);
+    const Id: int64 := if Call.SymbolId >= 0 then
+      Call.SymbolId
+    else
+      Target.SymbolId
+    end if;
+    if Id < 0 then
+      return false;
+    end if;
+    const Symbol: Model.Symbol := Model.SymbolAt(State, Id);
+    if Symbol.Kind = Model.SymbolKind.EnumVariant then
+      return true;
+    end if;
+
+    if (Symbol.OwnerUnit < 0) or (Symbol.OwnerUnit >= State.Units.Length()) then
+      return false;
+    end if;
+
+    const Owner: Model.UnitSemantics := State.Units[Symbol.OwnerUnit];
+    if (Symbol.Kind = Model.SymbolKind.Routine) and (Symbol.Name = 'Empty') then
+      const UnitName: string := Owner.Source.Heading.Name;
+      return ((UnitName = 'Std.Collections.ArrayList') and (Callee.NextSibling < 0))
+        or (UnitName = 'Std.Collections.LinkedHashMap');
+    end if;
+    const Tree: Pool.Pool := Owner.Source.Tree;
+    if (Symbol.Kind <> Model.SymbolKind.TypeName) or (Symbol.TypeParameters.Length() <> 0)
+      or (Symbol.NodeId < 0) or (Symbol.NodeId >= Tree.Count)
+    then
+      return false;
+    end if;
+    const Decl: Nodes.Node := Pool.Read(Tree, Symbol.NodeId);
+    if Decl.Tag <> Nodes.Kind.RecordType then
+      return Decl.Tag in [Nodes.Kind.DistinctType, Nodes.Kind.TypeAlias];
+    end if;
+
+    // The constructor evaluates defaults only for the fields the caller omitted.
+    var Member: int64 := Decl.FirstChild;
+    while Member >= 0 do
+      const Field: Nodes.Node := Pool.Read(Tree, Member);
+      if (Field.Tag = Nodes.Kind.Field) and not (Field.Name in ProvidedFields) then
+        const TypeNode: int64 := FirstFieldTypeNode(Tree, Field);
+        if TypeNode < 0 then
+          return false;
+        elsif TypeNode <> Field.LastChild then
+          if Symbol.OwnerUnit = Item.UnitId then
+            if not Trivial(State, Item, Field.LastChild, Depth + 1) then
+              return false;
+            end if;
+          else
+            // Imported declarations can be available without their full bodies.
+            const Value: Nodes.Node := Pool.Read(Tree, Field.LastChild);
+            if not (Value.Tag in [Nodes.Kind.Literal, Nodes.Kind.Name, Nodes.Kind.Closure])
+              and not ((Value.Tag in [
+              Nodes.Kind.ArrayValue,
+              Nodes.Kind.DictValue
+            ]) and (Value.FirstChild < 0))
+            then
+              return false;
+            end if;
+          end if;
+        end if;
+      end if;
+
+      Member := Field.NextSibling;
+    end while;
+
+    return true;
+  end if;
+
+  return false;
+end function;
+
+// Report whether any top-level global initializer in Item may have observable startup effects.
+function Startup(State: Model.WorkspaceSemantics; Item: Model.UnitSemantics): boolean;
+begin
+  const File: Pool.SyntaxFile := Item.Source;
+  if (File.Heading.Kind <> Nodes.FileKind.UnitFile)
+    or (File.Root < 0)
+    or (File.Root >= File.Tree.Count)
+  then
+    return false;
+  end if;
+
+  var Child: int64 := Pool.Read(File.Tree, File.Root).FirstChild;
+  while (Child >= 0) and (Child <> File.ProgramBody) do
+    const Decl: Nodes.Node := Pool.Read(File.Tree, Child);
+    Child := Decl.NextSibling;
+    if (Decl.Tag in [Nodes.Kind.VarDecl, Nodes.Kind.ConstDecl])
+      and (Decl.Modifier <> 'external')
+      and not Trivial(State, Item, Decl.LastChild, 0)
+    then
+      return true;
+    end if;
+  end while;
+
+  return false;
+end function;
+
+// Record startup and parallel execution requirements in State for each checked unit.
+// Restored units already carry the flags from their validated summaries.
+public procedure RecordFlags(var State: Model.WorkspaceSemantics);
+begin
+  for Id: int64 := 0 to State.Units.Length() - 1 do
+    var Item: Model.UnitSemantics := State.Units[Id];
+    if not Item.FlowValidated and Item.Checked and (Item.Problems.Length() = 0) then
+      Item.HasParallel := NeedsWorkers(Item);
+      Item.HasStartupGlobal := Startup(State, Item);
+      State.Units[Id] := Item;
+    end if;
+  end for;
+end procedure;
+
+end unit;
+

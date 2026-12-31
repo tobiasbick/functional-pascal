@@ -2,8 +2,6 @@
 
 unit Compiler.Lowering.Lower;
 
-uses Std.Collections.ArrayList as ArrayList;
-
 uses Compiler.Image.Assembler as Bc;
 uses Compiler.Image.DebugBindings as Debug;
 uses Compiler.Image.Routines as ImageRoutines;
@@ -77,58 +75,20 @@ begin
   Origin.Use(Directives.Document(Path := '', Text := [], Tokens := []));
 end procedure;
 
-procedure FinishEmission();
+procedure Drain();
 begin
-  Inputs.OnActivity('phase.started', 'Finish', '', 0, 0);
   while true do
     Specs.CompileAll();
     if not Deferred.HasWork() then
-      break;
+      return;
     end if;
 
     Deferred.Drain();
   end while;
-
-  Reflection.Finish();
-  while true do
-    Specs.CompileAll();
-    if not Deferred.HasWork() then
-      break;
-    end if;
-
-    Deferred.Drain();
-  end while;
-
-  Context.Reset();
 end procedure;
-
-procedure BeginProgram(var Target: Driver.CheckedTarget);
-begin
-  var World: Model.WorkspaceSemantics := Driver.CheckedTarget.Take(var Target);
-  ResetCompiler();
-  UnitSymbols.UseRootProject(World.Units[0].Project);
-  Context.Take(var World);
-end procedure;
-
-function UnitOrderKeys(): array of string;
-begin
-  const World: Model.WorkspaceSemantics := Context.Workspace();
-  var Keys: ArrayList.Buffer of string := ArrayList.Empty();
-  for Id: int64 in World.UnitOrder do
-    const Item: Model.UnitSemantics := World.Units[Id];
-    if Item.Source.Heading.Kind = Nodes.FileKind.UnitFile then
-      ArrayList.Append(var Keys, Context.UnitKey(World, Item));
-    end if;
-  end for;
-
-  return ArrayList.Finish(Keys);
-end function;
 
 function LowerProgramEntry(): int64;
 begin
-  Bc.Prelude();
-  SourceUnits.Emit();
-
   const MainSource: Model.UnitSemantics := Context.Workspace().Units[0];
   Context.UseUnit(MainSource.UnitId);
   Origin.Use(MainSource.Source.Document);
@@ -151,7 +111,32 @@ begin
   const Entry: int64 := ImageRoutines.ReserveFunction();
   ImageRoutines.FinishFunctionAt(Entry, ImageRoutines.MainName, Signature, 0);
   Deferred.Enqueue(Entry);
-  FinishEmission();
+  return Entry;
+end function;
+
+function RootRoutine(Name: string): int64;
+begin
+  case Sym.SymbolAt(Name) of
+    when Sym.Symbol.Routine(const Slot: int64):
+      if Slot >= 0 then
+        return Slot;
+      end if;
+    when Sym.Symbol.Hidden, Sym.Symbol.Binding(_, _, _, _), Sym.Symbol.Borrow(_, _), Sym.Symbol.Owner(_, _), Sym.Symbol.ResourceBorrow(_, _):
+      null;
+  end case;
+
+  Origin.Fail('Missing checked entry ' + Name);
+end function;
+
+function LowerTests(): int64;
+begin
+  const Entry: int64 := RootRoutine('Std.Test.Run');
+  const Info: RoutineSymbols.RoutineInfo := RoutineSymbols.RoutineOf(Entry);
+  if (Info.ResultType <> ImageWire.VoidType) or (Info.ParameterTypes.Length() <> 0) then
+    Origin.Fail('Missing checked test runner entry');
+  end if;
+
+  Deferred.Enqueue(Entry);
   return Entry;
 end function;
 
@@ -178,126 +163,88 @@ begin
   Prebuilt.Clear();
 end procedure;
 
-// Toggle eager lowering of all non-generic declarations (used when building std-archive).
-public procedure SetEagerAll(Enabled: boolean);
-begin
-  Deferred.EagerAll := Enabled;
-end procedure;
+// Select which routines and source information to emit.
+public type Mode = enum
+  // Use checked prebuilt objects for unchanged routines.
+  Development;
+  // Optimize the entire program.
+  Release;
+  // Retain named slots and debugger hooks.
+  Debugging;
+  // Emit every non-generic declaration for the SDK.
+  StandardLibrary;
+end enum;
 
-// Consume checked Target directly into an in-memory typed SSA program.
-// StandardRoot identifies SDK paths, Owner selects the build identity, and DebugInfo enables
-// named debug slots and hooks. Optimize enables whole-program passes.
+// Consume the checked Target for Owner. StandardRoot supplies SDK paths. Build selects
+// the emission mode. Tests selects the annotation runner as the entry point.
 public function Program(
   var Target: Driver.CheckedTarget;
   StandardRoot: string;
   Owner: string;
-  DebugInfo: boolean;
-  Optimize: boolean
-): SsaProgram.Module;
-requires Owner <> '';
-ensures (Out: SsaProgram.Module): Out.Routines.Length() > 0;
-begin
-  Debug.Enabled := DebugInfo;
-  if Optimize or DebugInfo then
-    Prebuilt.Clear();
-  end if;
-
-  BeginProgram(var Target);
-  const OrderKeys: array of string := UnitOrderKeys();
-  const Names: array of string := Context.Workspace().SelectedExports;
-  var Slots: array of uint64 := [];
-  var Entry: int64 := 0;
-  if Names.Length() = 0 then
-    Entry := LowerProgramEntry();
-  else
-    Bc.Prelude();
-    SourceUnits.Emit();
-    for Name: string in Names do
-      SourceUnits.EnsureUnitByScopedName(Name);
-      case Sym.SymbolAt(Name) of
-        when Sym.Symbol.Routine(const Slot: int64):
-          Slots := Slots + [cast Slot as uint64];
-          Deferred.Enqueue(Slot);
-        when Sym.Symbol.Hidden, Sym.Symbol.Binding(_, _, _, _), Sym.Symbol.Borrow(_, _), Sym.Symbol.Owner(_, _), Sym.Symbol.ResourceBorrow(_, _):
-          Origin.Fail('Missing checked WebAssembly library root');
-      end case;
-    end for;
-
-    Entry := cast Slots[0] as int64;
-    FinishEmission();
-  end if;
-  const OwnerId: array of uint8 := Identity.PathId(Owner);
-  const Built: SsaProgram.Module := Bc.NativeProgram(
-    Entry,
-    StandardRoot,
-    OwnerId,
-    true,
-    Optimize,
-    Generics.GenericOrigins,
-    Generics.RoutineGenericOrigins,
-    OrderKeys
-  );
-  ResetCompiler();
-  Debug.Enabled := false;
-  return Built with
-    ExportNames := Names;
-    ExportSlots := Slots;
-  end with;
-end function;
-
-// Consume checked Target directly into an in-memory typed SSA test suite.
-// StandardRoot identifies SDK paths and Owner is the root project manifest path.
-// DebugInfo retains named slots and debugger hooks. Optimize enables whole-program passes.
-public function TestSuite(
-  var Target: Driver.CheckedTarget;
-  StandardRoot: string;
-  Owner: string;
-  DebugInfo: boolean;
-  Optimize: boolean
+  Build: Mode;
+  Tests: boolean
 ): SsaProgram.Module;
 requires Owner <> '';
 ensures (Out: SsaProgram.Module): Out.Routines.Length() > 0;
 begin
   var World: Model.WorkspaceSemantics := Driver.CheckedTarget.Take(var Target);
-  if Optimize or DebugInfo then
+  if Build <> Mode.Development then
     Prebuilt.Clear();
   end if;
 
-  Debug.Enabled := DebugInfo;
+  Debug.Enabled := Build = Mode.Debugging;
+  Deferred.EagerAll := Build = Mode.StandardLibrary;
   ResetCompiler();
-  UnitSymbols.UseRootProject(Owner);
+  UnitSymbols.UseRootProject(
+    if Tests then
+      Owner
+    else
+      World.Units[0].Project
+    end if
+  );
+  const Names: array of string := World.SelectedExports;
   Context.Take(var World);
+
   Bc.Prelude();
-  SourceUnits.Emit();
-  const Entry: int64 := case Sym.SymbolAt('Std.Test.Run') of
-    when Sym.Symbol.Routine(const Slot: int64): Slot;
-    when Sym.Symbol.Hidden, Sym.Symbol.Binding(_, _, _, _), Sym.Symbol.Borrow(_, _), Sym.Symbol.Owner(_, _), Sym.Symbol.ResourceBorrow(_, _): -1;
-  end case;
-  if Entry < 0 then
-    Origin.Fail('Missing checked test runner entry');
-  end if;
-  const EntryInfo: RoutineSymbols.RoutineInfo := RoutineSymbols.RoutineOf(Entry);
-  if (EntryInfo.ResultType <> ImageWire.VoidType) or (EntryInfo.ParameterTypes.Length() <> 0) then
-    Origin.Fail('Missing checked test runner entry');
+  const OrderKeys: array of string := SourceUnits.Emit();
+  var Slots: array of uint64 := [];
+  var Entry: int64 := 0;
+  if Tests then
+    Entry := LowerTests();
+  elsif Names.Length() = 0 then
+    Entry := LowerProgramEntry();
+  else
+    for Name: string in Names do
+      SourceUnits.EnsureUnitByScopedName(Name);
+      const Slot: int64 := RootRoutine(Name);
+      Slots := Slots + [cast Slot as uint64];
+      Deferred.Enqueue(Slot);
+    end for;
+
+    Entry := cast Slots[0] as int64;
   end if;
 
-  Deferred.Enqueue(Entry);
-  const OrderKeys: array of string := UnitOrderKeys();
-  FinishEmission();
-  const OwnerId: array of uint8 := Identity.PathId(Owner);
+  Inputs.OnActivity('phase.started', 'Finish', '', 0, 0);
+  Drain();
+  Reflection.Finish();
+  Drain();
+  Context.Reset();
   const Built: SsaProgram.Module := Bc.NativeProgram(
     Entry,
     StandardRoot,
-    OwnerId,
-    true,
-    Optimize,
+    Identity.PathId(Owner),
+    Build = Mode.Release,
     Generics.GenericOrigins,
     Generics.RoutineGenericOrigins,
     OrderKeys
   );
   ResetCompiler();
+  Deferred.EagerAll := false;
   Debug.Enabled := false;
-  return Built;
+  return Built with
+    ExportNames := Names;
+    ExportSlots := Slots;
+  end with;
 end function;
 
 end unit;

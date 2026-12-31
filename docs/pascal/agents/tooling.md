@@ -336,6 +336,7 @@ From the checkout root, run [`fpas sdk build`](../program-structure/build/sdk-dr
 Use [`fpas sdk test`](../program-structure/build/sdk-driver.md#test-selection) for affected tests. Only `--all` starts the full SDK suite.
 Without a baseline, use `fpas test --filter` or [`--affected`](../program-structure/cli/affected-tests.md) on the relevant test project.
 Use [`fpas sdk snapshot NEW_DIRECTORY`](../program-structure/build/snapshot.md) to generate the C11 sources for the current host.
+Use [`fpas sdk web`](../program-structure/compiler/web.md#test-the-browser-host) to check the CUI web module.
 <!-- /repository-only -->
 
 ## Check a local SDK

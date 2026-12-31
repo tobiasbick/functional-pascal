@@ -1,0 +1,84 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/build/unit-format.md#validation-and-loading)
+
+unit Compiler.Workspace.Cache.Units;
+
+uses Std.Io.Fs.File as File;
+
+uses Compiler.Workspace.FpUnit as FpUnit;
+
+// Keep checked packages during native analysis so lowering can use the same bytes.
+public var Retain: boolean := false;
+
+// Embedded SDK packages that supplied a matching interface in this analysis.
+public var LibraryUnits: dict of string to FpUnit.PackageHeader := [:];
+// Units that advertise each specialization in the checked SDK archive.
+public var LibraryOwners: dict of string to array of string := [:];
+
+var Packages: dict of string to FpUnit.PackageHeader := [:];
+
+// Release all packages from the current analysis.
+public procedure Clear();
+begin
+  Packages := [:];
+  LibraryUnits := [:];
+  LibraryOwners := [:];
+end procedure;
+
+// Read the current package at Path. Require its checksum, TargetName and CompilerDigest to match.
+// Writers always read the latest publication before they replace individual sections.
+public function Read(
+  Path: string;
+  TargetName: string;
+  CompilerDigest: array of uint8
+): option of FpUnit.PackageHeader;
+ensures (Found: option of FpUnit.PackageHeader): (Found is None)
+  or ((TargetName <> '') and (CompilerDigest.Length() = FpUnit.DigestLength));
+begin
+  case File.ReadBytes(Path) of
+    when Ok(const Data: array of uint8):
+      case FpUnit.Open(Data, false) of
+        when Some(const Header: FpUnit.PackageHeader) if (Header.TargetName = TargetName)
+          and (Header.CompilerDigest = CompilerDigest):
+          return Some(Header);
+        when Some(_), None:
+          null;
+      end case;
+    when Error(_):
+      null;
+  end case;
+
+  return None;
+end function;
+
+// Return the verified package for Path, TargetName and CompilerDigest, including absent sections.
+// During native analysis retain its raw data until lowering finishes.
+public function Snapshot(
+  Path: string;
+  TargetName: string;
+  CompilerDigest: array of uint8
+): option of FpUnit.PackageHeader;
+ensures (Found: option of FpUnit.PackageHeader): (Found is None)
+  or ((TargetName <> '') and (CompilerDigest.Length() = FpUnit.DigestLength));
+begin
+  if Path in Packages then
+    const Saved: FpUnit.PackageHeader := Packages[Path];
+    if (Saved.CompilerDigest = CompilerDigest) and (Saved.TargetName = TargetName) then
+      return Some(Saved);
+    end if;
+  end if;
+
+  const Current: option of FpUnit.PackageHeader := Read(Path, TargetName, CompilerDigest);
+  if Retain then
+    case Current of
+      when Some(const Header: FpUnit.PackageHeader):
+        Packages[Path] := Header;
+      when None:
+        null;
+    end case;
+  end if;
+
+  return Current;
+end function;
+
+end unit;
+

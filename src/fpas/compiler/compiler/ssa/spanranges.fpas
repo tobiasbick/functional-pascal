@@ -27,10 +27,8 @@ type Analysis = record
   public Defs: Flow.DefTable;
   // Dominators of the verified control flow graph.
   public Tree: Flow.Dominators;
-  // First incoming edge for each block.
-  public Heads: Mem.Address;
-  // Next edge with the same destination.
-  public Links: Mem.Address;
+  // Incoming edges used for the dominator tree and loop guards.
+  public Incoming: Flow.IncomingTable;
   // Inequality established on the sole incoming edge of a block, if any.
   public Guards: array of Guard;
 end record;
@@ -173,13 +171,9 @@ begin
   if Flow.HasDef(A.Defs, Index) then
     return false;
   end if;
-  var Header: int64 := B;
-  while (Header > 0) and not (Index in G.Blocks[Header].Parameters) do
-    Header := A.Tree.Parent[Header];
-  end while;
-
-  if (Header <= 0) or not ((Count in G.Blocks[0].Parameters)
-    or Flow.Dominates(A.Tree, Scratch.GetIdx(A.Defs.Block, Count), A.Tree.Parent[Header]))
+  const Header: int64 := Flow.DefiningBlock(A.Defs, Index);
+  if (Header <= 0) or not Flow.Dominates(A.Tree, Header, B)
+    or not Flow.Dominates(A.Tree, Flow.DefiningBlock(A.Defs, Count), A.Tree.Parent[Header])
   then
     return false;
   end if;
@@ -189,7 +183,7 @@ begin
     Slot := Slot + 1;
   end while;
   var Initial: boolean := false;
-  var Link: int64 := Scratch.GetIdx(A.Heads, Header);
+  var Link: int64 := Scratch.GetIdx(A.Incoming.Heads, Header);
   while Link >= 0 do
     const FromBlock: int64 := Link div 2;
     const Id: int64 := G.Blocks[FromBlock].Edges[Link mod 2].Arguments[Slot];
@@ -210,7 +204,7 @@ begin
       return false;
     end if;
 
-    Link := Scratch.GetIdx(A.Links, Link);
+    Link := Scratch.GetIdx(A.Incoming.Links, Link);
   end while;
 
   return Initial;
@@ -305,15 +299,14 @@ begin
   end if;
 
   using const Storage: Scratch.Region := Scratch.Reserve(3 * N);
+  const Inc: Flow.IncomingTable := Flow.Incoming(G, Storage);
   var A: Analysis := Analysis(
-    Defs := Flow.BuildDefs(G), Tree := Flow.ComputeDominators(G.Blocks),
-    Heads := Storage.Base, Links := Scratch.Slice(Storage, N, 2 * N),
-    Guards := array.CreateFilled(N, Guard())
+    Defs := Flow.BuildDefs(G), Tree := Flow.IndexedDominators(G.Blocks, Inc),
+    Incoming := Inc, Guards := array.CreateFilled(N, Guard())
   );
-  Flow.IndexPredecessors(G.Blocks, A.Heads, A.Links);
   for B: int64 := 1 to N - 1 do
-    const Link: int64 := Scratch.GetIdx(A.Heads, B);
-    if (Link >= 0) and (Scratch.GetIdx(A.Links, Link) < 0) then
+    const Link: int64 := Scratch.GetIdx(A.Incoming.Heads, B);
+    if (Link >= 0) and (Scratch.GetIdx(A.Incoming.Links, Link) < 0) then
       A.Guards[B] := Condition(G, A, Link);
     end if;
   end for;
@@ -337,7 +330,7 @@ begin
       else
         Step.Inputs[3]
       end if;
-      const Width: uint64 := cast Op.Lanes(G.ValueRoles[Data]) as uint64;
+      const Width: uint64 := Op.SpanWidth(G.ValueRoles[Data], Step.Aux0);
       Safe[B][I] := Prove(G, A, Seen, B, Count, Index, Width);
       const Prior: Access := Seen[Index];
       if (Prior.Count <> Count) or (Prior.Width < Width) or not Flow.Dominates(

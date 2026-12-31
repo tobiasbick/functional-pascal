@@ -46,7 +46,12 @@ end procedure;
 function Retain(Environment: Input): result of (string, Failure);
 begin
   var Values: array of array of string := [['retained-' + string.FromCodePoint(Environment.Code)]];
+  const Earlier: array of array of string := Values;
   Forward(var Values[0], Environment);
+  if Earlier[0][0] <> 'retained-' + string.FromCodePoint(Environment.Code) then
+    panic('The suspended update changed an earlier snapshot');
+  end if;
+
   return Ok(Values[0][0]);
 end function;
 

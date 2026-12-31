@@ -340,10 +340,6 @@ begin
       end if;
 
       Frame.SaveValue(F, Step.Destination);
-    when Op.LoadBorrow:
-      Frame.LoadValue(F, Encoding.Arg0, Step.Inputs[0]);
-      Encoding.CallImport(F.State, Imports.FpnBorrowLoad);
-      Frame.SaveValue(F, Step.Destination);
     when Op.EndBorrow:
       Frame.LoadValue(F, Encoding.Arg0, Step.Inputs[0]);
       Encoding.CallImport(F.State, Imports.FpnBorrowEnd);

@@ -2,7 +2,6 @@
 
 unit Std.Graphics.TrueType.Loading.Files;
 
-uses Std.Bytes as Bytes;
 uses Std.Graphics.TrueType.Limits as B;
 uses Std.Graphics.TrueType.Loading.Names as Names;
 uses Std.Graphics.TrueType.Sfnt.Directory as D;
@@ -10,28 +9,6 @@ uses Std.Io.Fs as Fs;
 uses Std.Io.Fs.File as File;
 
 type Octets = array of uint8;
-
-function Exact(Input: File.Reader; Size: int64): result of (Octets, Fs.IoError);
-begin
-  var Data: Bytes.Buffer := Bytes.Empty();
-  Bytes.Reserve(var Data, Size);
-  while Data.Count < Size do
-    const Remaining: int64 := Size - Data.Count;
-    const N: int64 := if Remaining > 65536 then
-      65536
-    else
-      Remaining
-    end if;
-    const Chunk: Octets := try File.ReadChunk(Input, cast N as uint64);
-    if Chunk.Length() = 0 then
-      return Error(Fs.IoError.Other);
-    end if;
-
-    Bytes.AppendBytes(var Data, Chunk);
-  end while;
-
-  return Ok(Bytes.Finish(Data));
-end function;
 
 // Read one regular file at Path up to Limit bytes. Reject changes in length during the read.
 public function Read(Path: string; Limit: int64): result of (Octets, Fs.IoError);
@@ -44,7 +21,7 @@ begin
   if Size > cast Limit as uint64 then
     return Error(Fs.IoError.Limit);
   end if;
-  const Data: Octets := try Exact(Input, cast Size as int64);
+  const Data: Octets := try File.ReadExactly(Input, cast Size as int64);
   const Extra: Octets := try File.ReadChunk(Input, 1);
   if Extra.Length() <> 0 then
     return Error(
@@ -72,7 +49,7 @@ begin
 
   Remaining := Remaining - Size;
   discard try File.Seek(Input, cast Start as uint64);
-  return Exact(Input, Size);
+  return File.ReadExactly(Input, Size);
 end function;
 
 // Inspect only the directory, names and style of Path. Charge Remaining and compare Family under Bounds.

@@ -1,0 +1,57 @@
+// [Documentation](../../../../docs/pascal/program-structure/build/snapshot.md#generator)
+
+unit Tests.Fpas.Compiler.Unit.Snapshot;
+
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+uses Compiler.Backend.Reachability as Reachability;
+uses Compiler.Ssa.Model as Ssa;
+uses Compiler.Ssa.Opcodes as Op;
+uses Compiler.Ssa.Program as Program;
+
+function Routine(Operations: array of Ssa.Instruction): Program.Routine;
+begin
+  return Program.Routine(
+    Graph := Ssa.Graph(
+      ValueTypes := [Program.FirstDescriptor],
+      Blocks := [Ssa.Block(Operations := Operations)]
+    )
+  );
+end function;
+
+@Test.Fact
+procedure SelectsOnlyReferencedClosuresAndFinalizers();
+begin
+  const Prog: Program.Module := Program.Module(
+    Entry := 0,
+    Globals := [Program.Global(Initializer := 1)],
+    Types := [
+      Program.TypeDesc(Kind := Program.KindRecord, Second := 7),
+      Program.TypeDesc(Kind := Program.KindRecord, Second := 8)
+    ],
+    Routines := [
+      Routine(
+        [
+          Ssa.Instruction(Kind := Op.Call, Aux0 := 3),
+          Ssa.Instruction(Kind := Op.MakeClosure, Aux0 := 4),
+          Ssa.Instruction(Kind := Op.MakeOwnedObject, Aux0 := Op.MakeClosure, Aux1 := 5)
+        ]
+      ),
+      Routine([Ssa.Instruction(Kind := Op.MakeAggregate, Destination := 0)]),
+      Program.Routine(Runtime := true),
+      Routine([Ssa.Instruction(Kind := Op.Call, Aux0 := 0)]),
+      Routine([]), Routine([]), Routine([]),
+      Routine([Ssa.Instruction(Kind := Op.RuntimeCallback, Aux0 := 6)]),
+      Routine([Ssa.Instruction(Kind := Op.Call, Aux0 := 9)]),
+      Routine([])
+    ]
+  );
+  Assert.Equal(
+    [true, true, true, true, true, true, true, true, false, false],
+    Reachability.Snapshot(Prog)
+  );
+end procedure;
+
+end unit;
+

@@ -3,56 +3,25 @@
 unit Compiler.Output.StdArchive;
 
 uses Std.Collections.ArrayList as ArrayList;
-uses Std.Io.Fs as Fs;
 uses Std.Io.Fs.Path as Paths;
-uses Std.Process as Process;
 uses Std.Text.Builder as Builder;
 uses Std.Text.Format as Format;
 uses Std.Text.Strings as Strings;
 
-uses Compiler.Analysis as Analysis;
-uses Compiler.Analysis.CheckCache as CheckCache;
 uses Compiler.Backend.X64.Object.Builder as ObjectBuilder;
-uses Compiler.Backend.X64.Object.Link as ObjectLink;
+uses Compiler.Backend.X64.Object.Bundles as Parts;
+uses Compiler.Backend.X64.Object.Codec as ObjectCodec;
+uses Compiler.Backend.X64.Object.Model as UnitObject;
 uses Compiler.Lowering.Lower as Lower;
 uses Compiler.Output.Native as Native;
 uses Compiler.Semantic.Driver as Driver;
 uses Compiler.Semantic.Model as Model;
 uses Compiler.Source.Files.Fingerprints as Fingerprints;
-uses Compiler.Source.Target as Target;
 uses Compiler.Ssa.Program as SsaProgram;
-uses Compiler.Ssa.UnitObject as UnitObject;
 uses Compiler.Syntax.Nodes as Nodes;
-uses Compiler.Workspace.Cache as Cache;
 uses Compiler.Workspace.Files as Files;
-uses Compiler.Workspace.FpLib as FpLib;
-uses Compiler.Workspace.FpUnit as FpUnit;
 uses Compiler.Workspace.ProjectModel as ProjectModel;
 uses Compiler.Workspace.Store as Workspace;
-
-var CachedPath: string := '';
-var CachedDigest: string := '';
-var CachedLib: option of FpLib.ArchiveIndex := None;
-var CachedIndex: UnitObject.ArchiveIndex := UnitObject.ArchiveIndex();
-var CachedUnits: dict of string to UnitObject.Bundle := [:];
-var CachedChecked: boolean := false;
-var CachedValid: boolean := false;
-
-// File name of the prebuilt standard-library object archive for the host target.
-public function Name(): string;
-begin
-  return Target.HostTarget() + '.fpstd';
-end function;
-
-// Bind the archive to the SDK and compiler that produced its machine code.
-public function Key(SdkDigest: array of uint8; CompilerDigest: array of uint8): string;
-begin
-  if (SdkDigest.Length() <> 40) or (CompilerDigest.Length() <> 40) then
-    return '';
-  end if;
-
-  return Fingerprints.Bytes(SdkDigest + CompilerDigest);
-end function;
 
 function BuildDriverSource(Sdk: Workspace.Snapshot): result of (string, string);
 begin
@@ -106,37 +75,20 @@ begin
   );
 end function;
 
-// Compile all exported units under StandardRoot into an indexed .fpstd archive.
-public function Build(StandardRoot: string): result of (array of uint8, string);
-requires StandardRoot <> '';
-begin
-  var Snapshot: Workspace.Snapshot := try WithDriver(StandardRoot, Analysis.OpenSdk());
-  const Tool: array of uint8 := case Cache.UnitDigest(Process.ExecutablePath()) of
-    when Ok(const Digest: array of uint8): Digest;
-    when Error(_): [];
-  end case;
-  const SdkDigest: string := Key(Snapshot.StandardDigest, Tool);
-  if SdkDigest = '' then
-    return Error(
-      'Cannot identify the compiler or the standard-library index. Run fpas runtime index.'
-    );
-  end if;
+// Code and specialization index produced together for one standard unit.
+public type Compiled = record
+  // Encoded relocatable bundle.
+  public Data: array of uint8 := [];
+  // Generic routine names supplied by the bundle.
+  public Keys: array of string := [];
+end record;
 
-  var World: Model.WorkspaceSemantics := CheckCache.CheckForArchive(var Snapshot);
-  const Units: array of UnitObject.ArchiveUnit := try Compile(
-    StandardRoot,
-    Snapshot.Context,
-    var World
-  );
-  return Ok(UnitObject.EncodeArchive(SdkDigest, Units));
-end function;
-
-// Consume World checked for DriverPath and return the encoded native units under StandardRoot.
+// Consume World checked for DriverPath and return the code under StandardRoot by unit name.
 public function Compile(
   StandardRoot: string;
   DriverPath: string;
   var World: Model.WorkspaceSemantics
-): result of (array of UnitObject.ArchiveUnit, string);
+): result of (dict of string to Compiled, string);
 requires (StandardRoot <> '') and (DriverPath <> '');
 begin
   var Prefixes: ArrayList.Buffer of string := ArrayList.Empty();
@@ -151,153 +103,41 @@ begin
     if Strings.StartsWith(UnitName, 'Std.') and not (UnitName in Seen) then
       Seen[UnitName] := true;
       ArrayList.Append(var Prefixes, UnitName);
-      if UnitData.ValidationStamp.Length() = 0 then
+      if UnitData.CodeStamp.Length() = 0 then
         return Error('Cannot determine the source fingerprint for ' + UnitName);
       end if;
 
-      ArrayList.Append(var Digests, Fingerprints.Text(UnitData.ValidationStamp));
+      ArrayList.Append(var Digests, Fingerprints.Text(UnitData.CodeStamp));
     end if;
   end for;
 
   var Checked: Driver.CheckedTarget := Driver.CheckedTarget.Accept(var World);
-  Lower.SetEagerAll(true);
   const Prog: SsaProgram.Module := Lower.Program(
-    var Checked, StandardRoot, DriverPath, false, false
+    var Checked, StandardRoot, DriverPath, Lower.Mode.StandardLibrary, false
   );
-  Lower.SetEagerAll(false);
   const AllPrefixes: array of string := ArrayList.Finish(Prefixes);
-  const Built: array of UnitObject.Bundle := try ObjectBuilder.BuildMany(
-    Prog, AllPrefixes, ArrayList.Finish(Digests), true
+  const Built: array of ObjectBuilder.UnitBundles := try ObjectBuilder.Build(
+    Prog, AllPrefixes, ArrayList.Finish(Digests), false, true
   );
-  var UnitsOut: ArrayList.Buffer of UnitObject.ArchiveUnit := ArrayList.Empty();
+  var Code: dict of string to Compiled := [:];
   for I: int64 := 0 to Built.Length() - 1 do
-    if Built[I].Routines.Length() > 0 then
-      ArrayList.Append(
-        var UnitsOut,
-        UnitObject.ArchiveUnit(
-          Prefix := AllPrefixes[I],
-          Data := UnitObject.Encode(Built[I])
-        )
+    if Built[I].Concrete.Routines.Length() > 0 then
+      var Keys: ArrayList.Buffer of string := ArrayList.Empty();
+      for Routine: UnitObject.RoutineObject in Built[I].Concrete.Routines do
+        if Strings.StartsWith(Routine.Name, 'g:') then
+          ArrayList.Append(var Keys, Routine.Name);
+        end if;
+      end for;
+
+      Code[AllPrefixes[I]] := Compiled(
+        Data := ObjectCodec.Encode([Parts.Part(Bundle := Built[I].Concrete)]),
+        Keys := ArrayList.Finish(Keys)
       );
     end if;
   end for;
 
-  return Ok(ArrayList.Finish(UnitsOut));
+  return Ok(Code);
 end function;
-
-function EnsureArchive(StandardRoot: string; Digest: string): boolean;
-begin
-  if (StandardRoot = '') or (Digest = '') then
-    return false;
-  end if;
-
-  const Style: Paths.Style := Paths.NativeStyle();
-  const ArchivePath: string := Paths.Join(StandardRoot, Name(), Style);
-  if CachedChecked and (CachedPath = ArchivePath) and (CachedDigest = Digest) then
-    return CachedValid;
-  end if;
-
-  CachedPath := ArchivePath;
-  CachedDigest := Digest;
-  CachedLib := None;
-  CachedIndex := UnitObject.ArchiveIndex();
-  CachedUnits := [:];
-  CachedChecked := true;
-  CachedValid := false;
-  case FpLib.OpenStd(StandardRoot) of
-    when Some(const Lib: FpLib.ArchiveIndex):
-      if (Lib.TargetName = Target.HostTarget())
-        and (Key(Lib.LibraryDigest, Lib.CompilerDigest) = Digest)
-      then
-        CachedLib := Some(Lib);
-        CachedValid := true;
-        return true;
-      end if;
-    when None:
-      null;
-  end case;
-
-  case Fs.ReadBytes(ArchivePath) of
-    when Ok(const Data: array of uint8):
-      case UnitObject.OpenArchive(Data) of
-        when Ok(const Opened: UnitObject.ArchiveIndex) if Opened.Digest = Digest:
-          CachedIndex := Opened;
-          CachedValid := true;
-          return true;
-        when Ok(_), Error(_):
-          return false;
-      end case;
-    when Error(_):
-      return false;
-  end case;
-end function;
-
-// Lazily load one standard unit bundle whose checked sources and imports match Stamp.
-// Return None when the archive is unavailable or the unit digest differs.
-public function LoadUnitForDev(
-  StandardRoot: string;
-  ArchiveKey: string;
-  Prefix: string;
-  Stamp: array of uint8
-): option of UnitObject.Bundle;
-begin
-  if not EnsureArchive(StandardRoot, ArchiveKey) then
-    return None;
-  end if;
-
-  if not (Prefix in CachedUnits) then
-    case CachedLib of
-      when Some(const Lib: FpLib.ArchiveIndex):
-        case FpLib.SliceUnitSection(Lib, Prefix, FpUnit.SectionCode) of
-          when Some(const CodeBytes: array of uint8):
-            case UnitObject.DecodeTrusted(CodeBytes) of
-              when Ok(const Loaded: UnitObject.Bundle):
-                CachedUnits[Prefix] := Loaded;
-              when Error(_):
-                return None;
-            end case;
-          when None:
-            return None;
-        end case;
-      when None:
-        case UnitObject.ReadArchiveUnit(CachedIndex, Prefix) of
-          when Ok(Some(const Loaded: UnitObject.Bundle)):
-            CachedUnits[Prefix] := Loaded;
-          when Ok(None), Error(_):
-            return None;
-        end case;
-    end case;
-  end if;
-
-  const Bundle: UnitObject.Bundle := CachedUnits[Prefix];
-  if Bundle.Digest <> Fingerprints.Text(Stamp) then
-    return None;
-  end if;
-
-  return Some(Bundle);
-end function;
-
-// Load only live standard units whose checked sources and imports match Needed.
-// StandardRoot selects the archive. ArchiveKey identifies its SDK and compiler.
-public procedure LoadForDev(
-  StandardRoot: string;
-  ArchiveKey: string;
-  Needed: dict of string to array of uint8
-);
-begin
-  if (Needed.Length() = 0) or not EnsureArchive(StandardRoot, ArchiveKey) then
-    return;
-  end if;
-
-  for Prefix: string in Needed do
-    case LoadUnitForDev(StandardRoot, ArchiveKey, Prefix, Needed[Prefix]) of
-      when Some(const Bundle: UnitObject.Bundle):
-        ObjectLink.AddBundle(Bundle);
-      when None:
-        null;
-    end case;
-  end for;
-end procedure;
 
 end unit;
 

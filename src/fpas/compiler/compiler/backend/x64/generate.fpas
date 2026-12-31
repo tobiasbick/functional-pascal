@@ -38,10 +38,8 @@ uses Compiler.Ssa.Model as Ssa;
 uses Compiler.Ssa.Opcodes as Op;
 uses Compiler.Ssa.Ownership.Model as Arc;
 uses Compiler.Ssa.Ownership.Planner as Ownership;
-uses Compiler.Ssa.Passes.ArrayInit as ArrayInit;
 uses Compiler.Ssa.Passes.BorrowCheckElimination as BorrowChecks;
 uses Compiler.Ssa.Passes.BorrowPaths as BorrowPaths;
-uses Compiler.Ssa.Passes.DeadCodeElimination as Dce;
 uses Compiler.Ssa.Passes.Escape as Escape;
 uses Compiler.Ssa.Passes.Exclusive as Exclusive;
 uses Compiler.Ssa.Passes.Inline as SsaInline;
@@ -330,7 +328,6 @@ begin
   const Functions: uint64 := cast Prog.Routines.Length() as uint64;
   const FnCount: int64 := cast Functions as int64;
   if DevReuse then
-    ObjectLink.IndexProgram(Prog);
     Reused := array.CreateFilled(FnCount, false);
   end if;
 
@@ -513,7 +510,7 @@ begin
       var Graph: Ssa.Graph := Mod.Graphs[I];
       if Graph.Blocks.Length() = 0 then
         if TailEnabled and (Reused.Length() > 0) and Reused[I] then
-          const ReusedTail: int64 := ObjectLink.TailWords(Prog, Index);
+          const ReusedTail: int64 := ObjectLink.TailWords(Index);
           if ReusedTail > TailWords then
             TailWords := ReusedTail;
           end if;
@@ -539,13 +536,7 @@ begin
               or ((Concurrent.Length() > 0) and not Concurrent[I]))
           );
         elsif AllowProven then
-          var ArrChanged: boolean := false;
-          Graph := ArrayInit.Optimize(Graph, var ArrChanged, false);
-          if ArrChanged then
-            Graph := Dce.Optimize(Graph);
-          end if;
-
-          Graph := Exclusive.OptimizeSingle(Prog, Graph);
+          Graph := Pipeline.RunSingle(Prog, Graph, false);
         end if;
 
         if TailEnabled then
@@ -619,12 +610,19 @@ begin
   const Functions: uint64 := cast Prog.Routines.Length() as uint64;
   const TotalFunctions: uint64 := cast FinalGraphs.Length() as uint64;
   const TailEnabled: boolean := Frame.AllowsTailCalls(State) and not Prog.Debugging;
-  if not FastDev and AllowProvenBounds(State) and not Prog.Debugging then
+  const WholeProgram: boolean := not FastDev and not Prog.Debugging
+    and (Code.Get(State, Code.ApplicationEntries) = cast 0 as uint64);
+  const Prefixes: array of array of int64 := if WholeProgram then
+    BorrowPaths.Analyze(Prog, FinalGraphs)
+  else
+    []
+  end if;
+  if WholeProgram and AllowProvenBounds(State) then
     FinalGraphs := BorrowChecks.OptimizeModule(
       Prog,
       FinalGraphs,
       Mod.OriginalRoutine,
-      Code.Get(State, Code.GlobalPlaces) <> cast 0 as uint64
+      Code.Get(State, Code.GlobalPlaces) <> cast 0 as uint64, Prefixes
     );
     FinalGraphs := Exclusive.OptimizeModule(Prog, FinalGraphs);
   end if;
@@ -636,19 +634,13 @@ begin
   else
     []
   end if;
-  const Escapes: array of array of boolean := if FastDev or Prog.Debugging
-    or (Code.Get(State, Code.ApplicationEntries) <> cast 0 as uint64)
-  then
+  const Escapes: array of array of boolean := if not WholeProgram then
     []
   else
     Escape.Summarize(Prog, FinalGraphs, FrameObjects.CanNest)
   end if;
-  const Prefixes: array of array of int64 := if Escapes.Length() > 0 then
-    BorrowPaths.Analyze(Prog, FinalGraphs)
-  else
-    []
-  end if;
-  const Shapes: array of Returns.Shape := if TailEnabled and (Escapes.Length() > 0) then
+  // The result buffer belongs to this caller, including on a worker stack.
+  const Shapes: array of Returns.Shape := if Escapes.Length() > 0 then
     Returns.Analyze(Prog, FinalGraphs)
   else
     []

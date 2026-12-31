@@ -131,35 +131,16 @@ end procedure;
 
 const TargetPeekLimit: int64 := 1048576;
 
-function ReadBuildTarget(Path: string; Size: int64): option of string;
-begin
-  if Size > TargetPeekLimit then
-    return None;
-  end if;
-
-  case Fs.ReadBytes(Path) of
-    when Ok(const Data: array of uint8):
-      case Entries.Decode(Data) of
-        when Ok(const Saved: Entries.Entry) if Saved.Target <> '':
-          return Some(Saved.Target);
-        when Ok(_), Error(_):
-          return None;
-      end case;
-    when Error(_):
-      return None;
-  end case;
-end function;
-
 function IsDeadBuildTarget(Item: Inventory.EntryRecord): boolean;
 begin
   if Item.Kind <> Policy.ArtifactKind.Build then
     return false;
   end if;
 
-  case ReadBuildTarget(Item.Path, Item.Bytes) of
-    when Some(const TargetPath: string):
-      return Fs.Stat(TargetPath) is Error(Fs.IoError.NotFound);
-    when None:
+  case Entries.Read(Item.Path, Item.Bytes, TargetPeekLimit) of
+    when Some(const Saved: Entries.Entry) if Saved.Target <> '':
+      return Fs.Stat(Saved.Target) is Error(Fs.IoError.NotFound);
+    when Some(_), None:
       return false;
   end case;
 end function;

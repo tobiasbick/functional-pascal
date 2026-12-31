@@ -2,9 +2,6 @@
 
 unit Compiler.Lowering.Symbols.Scope;
 
-uses Std.Collections.ArrayList as ArrayList;
-uses Std.Collections.LinkedHashMap as Maps;
-
 uses Compiler.Source.Diagnostics.Origin as Origin;
 
 // A scoped declaration classified by storage, ownership, or routine identity.
@@ -23,132 +20,110 @@ public type Symbol = enum
   Routine(Index: int64);
 end enum;
 
-// Lexical symbols and query state saved before switching frames.
+// A binding active between its declaration and the end of its lexical block.
+public type Declaration = record
+  // Qualified name of the binding.
+  public Key: string;
+  // Value visible under Key.
+  public Entry: Symbol;
+  // Slot to restore when a nested frame closes, or -1 for no earlier declaration.
+  Previous: int64;
+end record;
+
+// Frame-local lookup state saved across nested routines and re-entrant unit loading.
 public type ScopeSnapshot = record
-  // Active nested routine symbols visible in enclosing and child frames.
-  public SavedLocalRoutines: dict of string to Symbol;
-  // Active frame local symbol table at the point of suspension.
-  public SavedLocalSymbols: dict of string to Symbol;
-  // Ordered name list used to close scopes.
-  public SavedDeclared: ArrayList.Buffer of string;
-  // Active local keys in the suspended frame.
-  public SavedLocals: ArrayList.Buffer of string;
-  // Binding keys that need lazy resolution.
-  public SavedDeferredNames: dict of string to boolean;
+  // Nested routine names visible inside child frames.
+  public Routines: dict of string to Symbol;
+  // First declaration in the suspended frame.
+  public Base: int64;
+  // Keys that need lazy resolution.
+  public Deferred: dict of string to boolean;
 end record;
 
-// Frame-local lexical state saved across re-entrant unit declaration loading.
-public type LocalScopeSnapshot = record
-  // Active nested routine symbols at the point of suspension.
-  public SavedLocalRoutines: dict of string to Symbol;
-  // Active frame local symbol table at the point of suspension.
-  public SavedLocalSymbols: dict of string to Symbol;
-  // Active local keys in the suspended frame.
-  public SavedLocals: ArrayList.Buffer of string;
-  // Binding keys that need lazy resolution.
-  public SavedDeferredNames: dict of string to boolean;
-end record;
-
-// Active global and routine bindings keyed by scoped name.
-var Symbols: Maps.Table of (string, Symbol) := Maps.Empty(Maps.HashText);
-
-// Nested local routines visible within the current routine and its children.
+var Symbols: dict of string to Symbol := [:];
 var LocalRoutines: dict of string to Symbol := [:];
+var Slots: dict of string to int64 := [:];
+var Declarations: array of Declaration := [];
+// All active frames share the stack. Only the current frame can write from Base to Top.
+var Base: int64 := 0;
+var Top: int64 := 0;
 
-// Active non-global local bindings in the current routine frame keyed by scoped name.
-var LocalSymbols: dict of string to Symbol := [:];
-
-// Scoped names in declaration order. Later scope marks stay valid because closed names remain.
-public var Declared: ArrayList.Buffer of string := ArrayList.Empty();
-
-// Non-global local binding keys declared in the active routine frame.
-var ActiveLocals: ArrayList.Buffer of string := ArrayList.Empty();
-
-// Scoped keys that are materialized when the compiler first resolves them.
+// Scoped keys materialized when the compiler first resolves them.
 public var DeferredNames: dict of string to boolean := [:];
 
-// Look up the scoped Key, returning None when no entry exists.
-public function FindSymbol(Key: string): option of Symbol;
-begin
-  if (LocalSymbols.Length() > 0) and (Key in LocalSymbols) then
-    const Local: Symbol := LocalSymbols[Key];
-    if Local <> Symbol.Hidden then
-      return Some(Local);
-    end if;
-  end if;
-
-  if (LocalRoutines.Length() > 0) and (Key in LocalRoutines) then
-    const LocalFn: Symbol := LocalRoutines[Key];
-    if LocalFn <> Symbol.Hidden then
-      return Some(LocalFn);
-    end if;
-  end if;
-
-  case Maps.TryGet(Symbols, Key) of
-    when Some(const Global: Symbol):
-      return Some(Global);
-    when None:
-      null;
-  end case;
-
-  if ((LocalSymbols.Length() > 0) and (Key in LocalSymbols))
-    or ((LocalRoutines.Length() > 0) and (Key in LocalRoutines))
-  then
-    return Some(Symbol.Hidden);
-  end if;
-
-  return None;
-end function;
-
-// Return the entry for Key, using Hidden for an absent name.
+// Return the entry for scoped Key, or Hidden for an absent name.
 public function SymbolAt(Key: string): Symbol;
 begin
-  if (LocalSymbols.Length() > 0) and (Key in LocalSymbols) then
-    const Local: Symbol := LocalSymbols[Key];
-    if Local <> Symbol.Hidden then
-      return Local;
+  if Key in Slots then
+    const Index: int64 := Slots[Key];
+    if Index >= Base then
+      return Declarations[Index].Entry;
     end if;
   end if;
 
-  if (LocalRoutines.Length() > 0) and (Key in LocalRoutines) then
-    const LocalFn: Symbol := LocalRoutines[Key];
-    if LocalFn <> Symbol.Hidden then
-      return LocalFn;
-    end if;
+  if Key in LocalRoutines then
+    return LocalRoutines[Key];
   end if;
 
-  case Maps.TryGet(Symbols, Key) of
-    when Some(const Global: Symbol):
-      return Global;
-    when None:
-      return Symbol.Hidden;
-  end case;
+  return if Key in Symbols then
+    Symbols[Key]
+  else
+    Symbol.Hidden
+  end if;
 end function;
 
-// Install or replace Entry at the scoped Key.
-public procedure StoreSymbol(Key: string; Entry: Symbol);
+// Install a global binding or routine Entry under its scoped Key.
+public procedure StoreGlobal(Key: string; Entry: Symbol);
 begin
-  case Entry of
-    when Symbol.Binding(_, _, false, _), Symbol.Borrow(_, _), Symbol.Owner(_, _), Symbol.ResourceBorrow(_, _):
-      if not (Key in LocalSymbols) then
-        ArrayList.Append(var ActiveLocals, Key);
-      end if;
-
-      LocalSymbols[Key] := Entry;
-    when Symbol.Hidden:
-      if (LocalSymbols.Length() > 0) and (Key in LocalSymbols) then
-        LocalSymbols[Key] := Symbol.Hidden;
-      end if;
-
-      if (LocalRoutines.Length() > 0) and (Key in LocalRoutines) then
-        LocalRoutines[Key] := Symbol.Hidden;
-      end if;
-    when Symbol.Binding(_, _, true, _), Symbol.Routine(_):
-      Maps.Set(var Symbols, Key, Entry);
-  end case;
+  Symbols[Key] := Entry;
 end procedure;
 
-// Install nested routine Entry at Key in LocalRoutines without modifying global Symbols.
+// Make Entry visible under Key until its declaring block ends.
+public procedure Push(Key: string; Entry: Symbol);
+begin
+  const Earlier: int64 := if Key in Slots then
+    Slots[Key]
+  else
+    -1
+  end if;
+  const Item: Declaration := Declaration(Key := Key, Entry := Entry, Previous := Earlier);
+  if Top = Declarations.Length() then
+    Declarations := Declarations + [Item];
+  else
+    Declarations[Top] := Item;
+  end if;
+
+  Slots[Key] := Top;
+  Top := Top + 1;
+end procedure;
+
+// Return the number of declarations visible in the current frame.
+public function Mark(): int64;
+ensures (Count: int64): Count >= 0;
+begin
+  return Top - Base;
+end function;
+
+// Return the active declaration at zero-based Index.
+public function LocalAt(Index: int64): Declaration;
+requires Index >= 0;
+begin
+  return Declarations[Base + Index];
+end function;
+
+// End the lexical block at First. Nested routines live until the frame is restored.
+public procedure Close(First: int64);
+requires First >= 0;
+begin
+  const Limit: int64 := Base + First;
+  while Top > Limit do
+    Top := Top - 1;
+    const Item: Declaration := Declarations[Top];
+    Slots[Item.Key] := Item.Previous;
+  end while;
+end procedure;
+
+// Keep nested routine Entry visible under Key in this frame and its children.
 public procedure StoreLocalRoutine(Key: string; Entry: Symbol);
 begin
   LocalRoutines[Key] := Entry;
@@ -168,89 +143,59 @@ end function;
 // Callback resolving deferred Key at source byte Position into a compiler symbol.
 public var DeferredBinding: function(Key: string; Position: int64): Symbol := UnsetDeferredBinding;
 
-// Return all registered global and routine symbol entries keyed by scoped name.
-public function AllSymbols(): array of Maps.Entry of (string, Symbol);
-begin
-  return Maps.Entries(Symbols);
-end function;
-
-// Return the local binding keys declared in the current routine frame.
-public function ActiveLocalKeys(): array of string;
-begin
-  return ArrayList.Finish(ActiveLocals);
-end function;
-
-// Return the symbol for already qualified Key.
+// Return the symbol for an already qualified Key.
 public function ImportedSymbol(Key: string): Symbol;
 begin
-  case FindSymbol(Key) of
-    when Some(const Entry: Symbol):
-      return Entry;
-    when None:
-      Origin.FailAt(Origin.CurrentPosition, 'Expected a value or routine');
-  end case;
+  const Entry: Symbol := SymbolAt(Key);
+  if Entry = Symbol.Hidden then
+    Origin.FailAt(Origin.CurrentPosition, 'Expected a value or routine');
+  end if;
+
+  return Entry;
 end function;
 
-// Return the enclosing scope and hide its local bindings while compiling a nested frame.
+procedure StartFrame();
+begin
+  Base := Top;
+  DeferredNames := [:];
+end procedure;
+
+// Save the enclosing scope and hide local bindings while compiling a nested routine.
 public function SuspendFrameScope(): ScopeSnapshot;
 begin
   const Saved: ScopeSnapshot := ScopeSnapshot(
-    SavedLocalRoutines := LocalRoutines,
-    SavedLocalSymbols := LocalSymbols,
-    SavedDeclared := Declared,
-    SavedLocals := ActiveLocals,
-    SavedDeferredNames := DeferredNames
+    Routines := LocalRoutines, Base := Base, Deferred := DeferredNames
   );
-  LocalSymbols := [:];
-  DeferredNames := [:];
-  ActiveLocals := ArrayList.Empty();
+  StartFrame();
   return Saved;
 end function;
 
-// Restore the state in Saved when leaving a nested frame.
+// Save the enclosing scope and hide its nested routines while loading another unit.
+public function SuspendLocalFrame(): ScopeSnapshot;
+begin
+  const Saved: ScopeSnapshot := SuspendFrameScope();
+  LocalRoutines := [:];
+  return Saved;
+end function;
+
+// Restore the enclosing frame in Saved. Keep newly registered global symbols.
 public procedure ResumeFrameScope(Saved: ScopeSnapshot);
 begin
-  LocalRoutines := Saved.SavedLocalRoutines;
-  LocalSymbols := Saved.SavedLocalSymbols;
-  Declared := Saved.SavedDeclared;
-  ActiveLocals := Saved.SavedLocals;
-  DeferredNames := Saved.SavedDeferredNames;
-end procedure;
-
-// Save only frame-local bindings and nested routines so global symbols stay visible.
-public function SuspendLocalFrame(): LocalScopeSnapshot;
-begin
-  const Saved: LocalScopeSnapshot := LocalScopeSnapshot(
-    SavedLocalRoutines := LocalRoutines,
-    SavedLocalSymbols := LocalSymbols,
-    SavedLocals := ActiveLocals,
-    SavedDeferredNames := DeferredNames
-  );
-  LocalRoutines := [:];
-  LocalSymbols := [:];
-  DeferredNames := [:];
-  ActiveLocals := ArrayList.Empty();
-  return Saved;
-end function;
-
-// Restore the frame-local state in Saved without discarding newly added global symbols.
-public procedure ResumeLocalFrame(Saved: LocalScopeSnapshot);
-begin
-  LocalRoutines := Saved.SavedLocalRoutines;
-  LocalSymbols := Saved.SavedLocalSymbols;
-  ActiveLocals := Saved.SavedLocals;
-  DeferredNames := Saved.SavedDeferredNames;
+  LocalRoutines := Saved.Routines;
+  Close(0);
+  Base := Saved.Base;
+  DeferredNames := Saved.Deferred;
 end procedure;
 
 // Clear lexical bindings and their recorded declaration sites.
 public procedure Reset();
 begin
-  Symbols := Maps.Empty(Maps.HashText);
+  Symbols := [:];
   LocalRoutines := [:];
-  LocalSymbols := [:];
-  Declared := ArrayList.Empty();
-  ActiveLocals := ArrayList.Empty();
-  DeferredNames := [:];
+  Declarations := [];
+  Slots := [:];
+  Top := 0;
+  StartFrame();
 end procedure;
 
 end unit;

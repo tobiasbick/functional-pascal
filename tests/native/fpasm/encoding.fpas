@@ -323,7 +323,7 @@ begin
   return Matches;
 end function;
 
-// Inspect the span benchmark at Path. Each width needs just one check for the argument
+// Inspect the isolated span kernels at Path. Each width needs just one check for the argument
 // loop and none for the length loop. The prior load covers the corresponding store.
 public procedure SpanChecks(Path: string);
 requires Path <> '';

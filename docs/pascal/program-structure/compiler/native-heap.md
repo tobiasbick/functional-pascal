@@ -74,13 +74,17 @@ The [collection fixture](../../../../tests/native/runtime/collection_arc.fpas) c
 
 A consuming update can change a uniquely held object in place.
 The compiler invalidates the reuse flag when a value can acquire another alias.
-The [update entry points](../../../../src/fpas/runtime/native/runtime/abi/values.fpas) can restore this permission when one direct owner remains.
+The [update entry points](../../../../src/fpas/runtime/native/runtime/abi/values.fpas) pass the object to the operation.
+The [uniqueness check](../../../../src/fpas/runtime/native/runtime/heap/uniqueness.fpas) can restore the permission when one direct owner remains.
 A field in a shared parent does not establish exclusive access.
 Weak observations, scoped ownership and dictionary snapshots restrict reuse.
 
 When a reference can still be implicit, the only active execution can settle pending transfers locally.
 This check skips worker handoff and cycle detection. It cannot pause another execution.
 If it cannot prove uniqueness, it copies the changed path.
+An array append checks capacity before it requests this transfer. A full array needs a copy even if it has one owner.
+The [chunked writer test](../../../../tests/native/arc/full_array.fpas) checks that the first append to each empty buffer needs no transfer.
+An unchanged field or array element can keep the original object.
 The [constructor reuse rules](native-ownership.md#constructor-reuse) also allow a new value to occupy a compatible block after its last read.
 The [update routines](../../../../src/fpas/runtime/native/runtime/updates.fpas) and
 [dictionary operations](../../../../src/fpas/runtime/native/runtime/dictionaries.fpas) keep earlier versions valid.

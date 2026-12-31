@@ -1,0 +1,50 @@
+// [Documentation](../../../../docs/pascal/program-structure/build/sdk-driver.md#bootstrap)
+
+unit Tests.Fpas.Compiler.Unit.SdkImports;
+
+uses Std.Io.Fs as Fs;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+uses Compiler.Cli.Shared.SdkImports as Imports;
+
+function Collect(Files: dict of string to string): array of string;
+begin
+  return Imports.Collect(
+    Files, function(Path: string): result of (array of uint8, Fs.IoError) begin
+      return Ok(Files[Path].ToUtf8Bytes());
+    end function
+  );
+end function;
+
+@Test.Fact
+procedure UsesActiveTransitiveImportsAndRetainsUnknownDependencies();
+begin
+  const Entry: string := 'src/fpas/compiler/probe.fpas';
+  const Manifest: string := 'src/fpas/std/std.workspace';
+  const Outer: string := 'src/fpas/std/interop/c.fpas';
+  const Inner: string := 'src/fpas/std/interop/c/libraries.fpas';
+  const Kernel: string := 'src/fpas/std/kernels/copy.fpasm';
+  const Other: string := 'src/fpas/std/math/complex.fpas';
+  var Files: dict of string to string := [
+    Entry: 'unit Probe;'#10
+      'uses Std.Process as Process;'#10
+      'uses Std.Execution.Atomics as Atomics;'#10
+      'uses Std.Console.Native as Console;'#10
+      'uses Std.Interop.C as C;'#10
+      '// uses Std.Math.Complex as Unused;'#10
+      'end unit;',
+    Outer: 'unit Std.Interop.C; uses Std.Interop.C.Libraries as Lib; end unit;',
+    Inner: 'unit Std.Interop.C.Libraries; uses Std.Kernels.Copy as Copy; end unit;',
+    Kernel: 'unit Std.Kernels.Copy; end unit;',
+    Other: 'unit Std.Math.Complex; end unit;',
+    Manifest: '{}'
+  ];
+  Assert.Equal([Outer, Inner, Kernel, Manifest], Collect(Files));
+
+  Files[Entry] := 'unit Probe; uses Std.MissingUnit as Missing; end unit;';
+  Assert.Equal([Outer, Inner, Kernel, Other, Manifest], Collect(Files));
+end procedure;
+
+end unit;
+

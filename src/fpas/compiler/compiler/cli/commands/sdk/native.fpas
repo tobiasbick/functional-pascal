@@ -1,0 +1,127 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/build/build-source.md#build-driver)
+
+unit Compiler.Cli.Commands.Sdk.Native;
+
+uses Std.Process as Process;
+
+uses Compiler.Cli.Commands.Sdk.Cui.Core as Core;
+uses Compiler.Cli.Commands.Sdk.Layout as Layout;
+uses Compiler.Cli.Commands.Sdk.Processes as Steps;
+uses Compiler.Cli.Commands.Sdk.Storage as Storage;
+uses Compiler.Source.Files.PathIdentity as Paths;
+
+const Work: string := Layout.Tree + 'c-work';
+
+function Compile(
+  Source: string;
+  Name: string;
+  Library: boolean;
+  Options: array of string
+): result of (boolean, string);
+begin
+  const Step: string := 'Compile ' + Name;
+#if target.os = 'windows'
+  const Flags: array of string := [
+    '/nologo', '/std:c11', '/O2', '/MT', '/W4', '/utf-8', '/DNDEBUG',
+    '/I' + Paths.Absolute('src/snapshot/support'), '/Fe:' + Name
+  ] +
+    (if Library then
+    ['/LD']
+  else
+    []
+  end if) + Options + [Paths.Absolute(Source), '/link', '/Brepro'];
+  if Process.Environment('VSCMD_ARG_TGT_ARCH') = Ok('x64') then
+    discard try Steps.RunIn(Step, 'cl.exe', Flags, Work);
+  else
+    discard try Steps.RunIn(
+      Step, 'powershell.exe',
+      ['-NoProfile', '-File', Paths.Absolute('tools/bootstrap/msvc.ps1')] + Flags, Work
+    );
+  end if;
+#else
+  const Cc: string := case Process.Environment('CC') of
+    when Ok(const Tool: string) if Tool <> '': Tool;
+    when Ok(_), Error(_): 'cc';
+  end case;
+  const Flags: array of string := [
+    '-std=c11', '-O2', '-Wall', '-Wextra', '-DNDEBUG',
+    '-I' + Paths.Absolute('src/snapshot/support'), '-o', Name
+  ] +
+    (if Library then
+    ['-fPIC', '-shared']
+  else
+    []
+  end if) + Options +
+    [Paths.Absolute(Source), '-pthread', '-lm'];
+  discard try Steps.RunIn(Step, Cc, Flags, Work);
+#endif
+  return Storage.Copy(Work + '/' + Name, Layout.Native + Name);
+end function;
+
+// Build the native CUI library. Return true after installing the finished shared library.
+public function BuildCui(): result of (boolean, string);
+begin
+  discard try Storage.Clear(Work);
+  discard try Core.Generate(Work + '/cui_core.c', false);
+#if target.os = 'windows'
+  const Flags: array of string := [
+    '/I.', '/I' + Paths.Absolute(Core.Upstream), '/DCUI_SHARED',
+    '/DCUI_BUILDING', '/DCUI_NO_APP', '/DCUI_TEXT_SHAPING', '/DWIN32_LEAN_AND_MEAN',
+    '/DSTBIW_WINDOWS_UTF8', '/D_CRT_SECURE_NO_WARNINGS', '/wd4100', '/wd4201', '/wd4204',
+    '/wd4221', '/wd4244', '/wd4267', '/wd4305', '/wd4456', '/wd4459', '/wd4996'
+  ];
+#else
+  const Flags: array of string := [
+    '-I.', '-I' + Paths.Absolute(Core.Upstream), '-DCUI_SHARED',
+    '-DCUI_BUILDING', '-DCUI_NO_APP', '-DCUI_TEXT_SHAPING', '-fvisibility=hidden',
+    '-Wno-unused-parameter', '-Wno-missing-field-initializers'
+  ];
+#endif
+  return Compile('src/cui/library.c', Layout.Cui, true, Flags);
+end function;
+
+// Build the C test executable and foreign libraries. Run the scalar, vector and version checks.
+// Return true if all tools are ready for the workspace tests.
+public function TestTools(): result of (boolean, string);
+begin
+  discard try Storage.Clear(Work);
+  discard try Storage.Prepare(Work + '/.check');
+#if target.os = 'windows'
+  const Snapshot: string := 'fpas-snapshot-test.exe';
+  const Warnings: array of string := [];
+#else
+  const Snapshot: string := 'fpas-snapshot-test';
+  const Warnings: array of string := ['-Wpedantic'];
+#endif
+  discard try Compile('tests/bootstrap/snapshot.c', Snapshot, false, Warnings);
+  discard try Steps.Run('Check scalar and vector operations', Layout.Native + Snapshot, []);
+  discard try Steps.Run('Check Stage 1', Layout.Native + Layout.Stage1, ['--version']);
+  for Base: string in [
+    'fixture',
+    'fpas-ffi-layout',
+    'fpas-ffi-stream',
+    'fpas-ffi-values',
+    'fpas-ffi-callbacks',
+    'fpas-ffi-aggregates',
+    'fpas-ffi-variadic',
+    'fpas-ffi-plugin',
+    'fpas-ffi-features'
+  ] do
+    const Library: string := if Base = 'fixture' then
+      'fpas-native-fixture'
+    else
+      Base
+    end if;
+#if target.os = 'windows'
+    const Name: string := Library + '.dll';
+#else
+    const Name: string := 'lib' + Library + '.so';
+#endif
+    discard try Compile('tests/bootstrap/foreign/' + Base + '.c', Name, true, Warnings);
+  end for;
+
+  return Ok(true);
+end function;
+
+end unit;
+

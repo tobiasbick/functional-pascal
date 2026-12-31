@@ -10,8 +10,7 @@ uses Compiler.Backend.C11.Names as N;
 uses Compiler.Source.Diagnostics.Origin as Origin;
 uses Compiler.Ssa.Model as Ssa;
 uses Compiler.Ssa.Opcodes as Op;
-uses Compiler.Ssa.Passes.Exclusive as Exclusive;
-uses Compiler.Ssa.Passes.Simplify as Simplify;
+uses Compiler.Ssa.Pipeline as Pipeline;
 uses Compiler.Ssa.Program as Image;
 
 procedure Jump(var Out: Text.Buffer; G: Ssa.Graph; E: Ssa.Edge; Names: array of string);
@@ -67,11 +66,11 @@ begin
   end case;
 end procedure;
 
-// Render the body at Id in Prog as a C function. Simplify removes redundant copies before emission.
+// Return the optimized body at Id in Prog as a C function.
 public function Routine(Prog: Image.Module; Id: int64): string;
 requires (Id >= 0) and (Id < Prog.Routines.Length());
 begin
-  const G: Ssa.Graph := Exclusive.OptimizeSingle(Prog, Simplify.Optimize(Prog.Routines[Id].Graph));
+  const G: Ssa.Graph := Pipeline.RunSingle(Prog, Prog.Routines[Id].Graph, true);
   var Out: Text.Buffer := Text.Empty();
   Text.Append(var Out, Frame.Heading(Id, G) + '{'#10);
   const Names: array of string := Frame.Enter(var Out, G);
@@ -81,7 +80,7 @@ begin
     end if;
     const B: Ssa.Block := G.Blocks[J];
     for I: Ssa.Instruction in B.Operations do
-      Instructions.Emit(var Out, Prog, G, I, Names);
+      Instructions.Emit(var Out, Prog, Id, G, I, Names);
     end for;
 
     Transfer(var Out, G, B, Names);

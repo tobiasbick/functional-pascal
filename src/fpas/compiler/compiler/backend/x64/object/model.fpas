@@ -1,0 +1,189 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/build/unit-objects.md)
+
+unit Compiler.Backend.X64.Object.Model;
+
+// The routine uses the global-place calling convention.
+public const FlagGlobalPlacesOn: int64 := 2;
+// The routine takes the address of a global.
+public const FlagHasGlobalPlace: int64 := 4;
+// The routine calls a foreign function.
+public const FlagHasForeignCall: int64 := 8;
+// The routine uses tail calls that require serial execution.
+public const FlagSerialOnly: int64 := 16;
+// The routine polls workers instead of making cross-routine tail calls.
+public const FlagNoTailCalls: int64 := 32;
+// The linker can omit an unused literal initializer.
+public const FlagDroppableInit: int64 := 64;
+// Scalar call reuse is safe for the checked routine.
+public const FlagPureScalar: int64 := 128;
+
+// One relocatable routine's machine code and symbolic fixups.
+public type RoutineObject = record
+  // Canonical routine key (scoped name or generic origin key).
+  public Name: string;
+  // Canonical structural signature key verified before linking.
+  public SigKey: string;
+  // Declaring unit name (exact Program.Routine.ObjectUnit) for stub materialization.
+  public UnitName: string := '';
+  // Number of leading closure capture inputs on the routine.
+  public Captures: uint64 := 0;
+  // Canonical type key of the routine callable signature.
+  public SignatureKey: string := '';
+  // Generic routine template key when instantiated from a generic declaration.
+  public GenericTemplate: string := '';
+  // Canonical type keys of generic type arguments in parameter order.
+  public GenericArgs: array of string := [];
+  // Compilation mode and effect flags (Flag*).
+  public Flags: int64 := 0;
+  // Maximum outgoing cross-routine tail-call argument count in this routine.
+  public TailWords: int64 := 0;
+  // Byte offset of the routine entry point inside Code (after frame metadata and stack maps).
+  public EntryOffset: int64;
+  // Encoded metadata and x64 machine code bytes.
+  public Code: array of uint8;
+  // Flat symbolic fixup triples (Site, Kind, Ref) referencing Bundle tables, runtime ABI, or traps.
+  public Links: array of int64;
+end record;
+
+// One variant descriptor stored in a link manifest enum type.
+public type ManifestVariant = record
+  // Variant name.
+  public Name: string := '';
+  // Signed 64-bit backing ordinal bits for fieldless enums.
+  public Ordinal: uint64 := 0;
+  // Payload field names in declaration order.
+  public FieldNames: array of string := [];
+  // Canonical type keys of payload fields paired with FieldNames.
+  public FieldTypes: array of string := [];
+end record;
+
+// Self-contained type descriptor stored in a bundle link manifest.
+public type ManifestType = record
+  // Canonical type key identifying this descriptor across builds.
+  public Key: string := '';
+  // Descriptor kind (Program.KindArray..Program.KindAtomic).
+  public Kind: uint64 := 0;
+  // Declared type name, or empty when unnamed.
+  public Name: string := '';
+  // Canonical type key of the primary component type when applicable.
+  public FirstKey: string := '';
+  // Canonical type key of the secondary component type (dictionary value or result error).
+  public SecondKey: string := '';
+  // Enum flavor (KindEnum), fixed C variadic arity (KindCallable), or release import (KindHostResource).
+  public FlavorOrArity: uint64 := 0;
+  // Canonical routine key of a record release destructor, or empty when absent.
+  public ReleaseName: string := '';
+  // Inclusive signed lower bound bits for KindSubrange.
+  public Low: uint64 := 0;
+  // Inclusive signed upper bound bits for KindSubrange.
+  public High: uint64 := 0;
+  // Field names for KindRecord.
+  public FieldNames: array of string := [];
+  // Canonical type keys for KindRecord fields or KindCallable parameters.
+  public FieldTypes: array of string := [];
+  // Parameter passing modes for KindCallable.
+  public ParamModes: array of uint64 := [];
+  // Ordered variant descriptors for KindEnum.
+  public Variants: array of ManifestVariant := [];
+  // True when the type owns a resource directly or through its fields.
+  public Owns: boolean := false;
+  // Generic type template key from Program.GenericOrigins, or empty when non-generic.
+  public GenericTemplate: string := '';
+  // Canonical type keys of generic arguments in type-parameter order.
+  public GenericArgs: array of string := [];
+  // True when a C aggregate calling layout accompanies this type.
+  public HasCAggregate: boolean := false;
+  // Size of the C aggregate in bytes.
+  public CAggSize: int64 := 0;
+  // Alignment of the C aggregate in bytes.
+  public CAggAlign: int64 := 1;
+  // Eightbyte classifications (0 = Padding, 1 = Vector, 2 = Integer).
+  public CAggParts: array of uint8 := [];
+end record;
+
+// Self-contained global variable descriptor stored in a bundle link manifest.
+public type ManifestGlobal = record
+  // Canonical global key.
+  public Key: string := '';
+  // Qualified global name.
+  public Name: string := '';
+  // Canonical type key of the global value.
+  public TypeKey: string := '';
+  // Canonical routine key of the global initializer routine.
+  public InitializerName: string := '';
+  // True when the global can be updated or mutably borrowed.
+  public Mutable: boolean := false;
+  // True when the owning unit of the global initializer recorded this entry.
+  public Owned: boolean := false;
+end record;
+
+// Self-contained foreign C library descriptor stored in a bundle link manifest.
+public type ManifestCLibrary = record
+  // Canonical target-OS library key.
+  public Key: string := '';
+  // Logical C library name.
+  public Name: string := '';
+  // Target OS identifiers paired with Files.
+  public OsTags: array of uint64 := [];
+  // Library file names paired with OsTags.
+  public Files: array of string := [];
+end record;
+
+// Self-contained foreign C symbol import descriptor stored in a bundle link manifest.
+public type ManifestCImport = record
+  // Canonical C import key.
+  public Key: string := '';
+  // Canonical key of the owning C library.
+  public LibraryKey: string := '';
+  // Foreign C symbol name.
+  public Name: string := '';
+  // Canonical callable type key of the C function signature.
+  public SignatureKey: string := '';
+  // True when the call stub saves errno or GetLastError immediately after the call.
+  public SaveError: boolean := false;
+end record;
+
+// Self-contained metadata tables allowing the linker to materialize missing Program entries.
+public type LinkManifest = record
+  // Type descriptors referenced by this bundle's routines, globals, and C imports.
+  public Types: array of ManifestType := [];
+  // Global descriptors owned or referenced by this bundle.
+  public Globals: array of ManifestGlobal := [];
+  // Foreign C libraries referenced by this bundle.
+  public CLibraries: array of ManifestCLibrary := [];
+  // Foreign C symbol imports referenced by this bundle.
+  public CImports: array of ManifestCImport := [];
+end record;
+
+// Target-specific collection of relocatable routine objects and their local tables.
+public type Bundle = record
+  // Cache key for a local unit or transitive source digest for a standard unit.
+  public Digest: string := '';
+  // UTF-8 strings referenced by TargetString links.
+  public Strings: array of array of uint8 := [];
+  // Routine keys referenced by TargetFunction and TargetCallback links.
+  public Names: array of string := [];
+  // Canonical type keys referenced by TargetTypeSelector and TargetTypeId32 links.
+  public TypeKeys: array of string := [];
+  // Canonical global keys referenced by TargetGlobalData links.
+  public Globals: array of string := [];
+  // Initializer routine keys paired 1:1 with Globals (empty when absent).
+  public GlobalInits: array of string := [];
+  // Initializer routine keys for globals owned by this unit.
+  public OwnedGlobalInits: array of string := [];
+  // Deduplicated record release routine keys referenced by this bundle's manifest types.
+  public ReleaseRoutines: array of string := [];
+  // Canonical C import keys referenced by TargetSymbolCache links.
+  public CImports: array of string := [];
+  // Canonical C library keys referenced by TargetCLibrary links.
+  public CLibraries: array of string := [];
+  // Relocatable routines in deterministic order.
+  public Routines: array of RoutineObject := [];
+  // Key-based link manifest describing types, globals, C libraries, and C imports (in-memory).
+  public Manifest: LinkManifest := LinkManifest();
+  // Framed, local-string-table-indexed binary manifest payload for lazy decoding.
+  public ManifestBytes: array of uint8 := [];
+end record;
+
+end unit;
+

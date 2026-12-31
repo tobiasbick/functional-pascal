@@ -10,6 +10,7 @@ uses Compiler.Image.Types as ImageTypes;
 uses Compiler.Lowering.Symbols.Generics as Generics;
 uses Compiler.Lowering.Symbols.Units as UnitSymbols;
 uses Compiler.Metadata.Encoding as ImageWire;
+uses Compiler.Source.Target as TargetInfo;
 
 // Reject a negative factory count using the checked conversion to uint64.
 public procedure ValidateCount(Quantity: int64);
@@ -25,55 +26,6 @@ begin
   return Output;
 end function;
 
-// Append repeated values in powers of two to keep the total copy work linear.
-function FillItems(Quantity: int64; ValueReg: int64; Layout: int64): int64;
-begin
-  ValidateCount(Quantity);
-  const Output: int64 := EmptyArray(Layout);
-  const Chunk: int64 := ImageRoutines.AddRegister(Layout);
-  discard ImageRoutines.Emit(ImageWire.OpMakeAggregate, Chunk, ValueReg, 1, 0);
-  const Remaining: int64 := Compound.CopyRegister(Quantity, ImageWire.Int64Type);
-  const Zero: int64 := Compound.IntegerRegister(0, ImageWire.Int64Type);
-  const Two: int64 := Compound.IntegerRegister(2, ImageWire.Int64Type);
-
-  const LoopStart: int64 := ImageRoutines.Label();
-  const LoopBranch: int64 := ImageRoutines.Emit(
-    ImageWire.OpBranch,
-    Compound.CompareRegisters(Remaining, Zero, 4),
-    0,
-    0,
-    0
-  );
-  ImageRoutines.Patch(LoopBranch, 1, ImageRoutines.CurrentCodeCount);
-  const Remainder: int64 := ImageRoutines.AddRegister(ImageWire.Int64Type);
-  discard ImageRoutines.Emit(ImageWire.OpMod, Remainder, Remaining, Two, 0);
-  const OddBranch: int64 := ImageRoutines.Emit(
-    ImageWire.OpBranch,
-    Compound.CompareRegisters(Remainder, Zero, 1),
-    0,
-    0,
-    0
-  );
-  ImageRoutines.Patch(OddBranch, 1, ImageRoutines.CurrentCodeCount);
-  discard ImageRoutines.Emit(ImageWire.OpConcat, Output, Output, Chunk, 0);
-  ImageRoutines.Patch(OddBranch, 2, ImageRoutines.CurrentCodeCount);
-
-  discard ImageRoutines.Emit(ImageWire.OpIdiv, Remaining, Remaining, Two, 0);
-  const DoubleBranch: int64 := ImageRoutines.Emit(
-    ImageWire.OpBranch,
-    Compound.CompareRegisters(Remaining, Zero, 4),
-    0,
-    0,
-    0
-  );
-  ImageRoutines.Patch(DoubleBranch, 1, ImageRoutines.CurrentCodeCount);
-  discard ImageRoutines.Emit(ImageWire.OpConcat, Chunk, Chunk, Chunk, 0);
-  ImageRoutines.Patch(DoubleBranch, 2, ImageRoutines.CurrentCodeCount);
-  discard ImageRoutines.Emit(ImageWire.OpJump, LoopStart, 0, 0, 0);
-  ImageRoutines.Patch(LoopBranch, 2, ImageRoutines.CurrentCodeCount);
-  return Output;
-end function;
-
 // Emit a fixed-length loop for Quantity elements of Layout. Generate calls Source for
 // each index. A fill repeats the already evaluated Source. Return the array register.
 public function GenerateItems(
@@ -84,6 +36,12 @@ public function GenerateItems(
 ): int64;
 begin
   ValidateCount(Quantity);
+  if not Generate and not TargetInfo.Wasm() then
+    const Filled: int64 := ImageRoutines.AddRegister(Layout);
+    discard ImageRoutines.Emit(ImageWire.OpAllocArray, Filled, Quantity, Source, 0);
+    return Filled;
+  end if;
+
   const Output: int64 := EmptyArray(Layout);
   const Index: int64 := Compound.IntegerRegister(0, ImageWire.Int64Type);
   const One: int64 := Compound.IntegerRegister(1, ImageWire.Int64Type);
@@ -153,13 +111,7 @@ begin
   const Spec: ImageTypes.CallableSignature := ImageTypes.CallableOf(Signature);
   const Quantity: int64 := ImageRoutines.AddRegister(ImageWire.Int64Type);
   const Second: int64 := ImageRoutines.AddRegister(Spec.ParamTypes[1]);
-  var Output: int64 := 0;
-  if Generate then
-    Output := GenerateItems(Quantity, Second, Spec.ResultType, true);
-  else
-    Output := FillItems(Quantity, Second, Spec.ResultType);
-  end if;
-
+  const Output: int64 := GenerateItems(Quantity, Second, Spec.ResultType, Generate);
   discard ImageRoutines.Emit(ImageWire.OpReturn, Output, 0, 0, 0);
   ImageRoutines.FinishFunctionAt(Slot, Name.ToUtf8Bytes(), Signature, 0);
   ImageRoutines.ResumeFunction(Saved);

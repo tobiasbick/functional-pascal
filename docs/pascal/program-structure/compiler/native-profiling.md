@@ -19,7 +19,7 @@ The publication and release counters include direct constructors and direct fina
 Host timing covers each synchronous slice of a logical host operation and excludes that duration from `activeNs`.
 Host calls and elapsed nanoseconds are also recorded per category (`fs`, `console`, `process`, `network`, `pipe`, `other`) and per routine.
 Raw and C allocations track live pointers in a tombstone hash table so `nativeFrees`, `liveNativeBytes`, and `peakNativeBytes` report exact tracked counts.
-In exact mode, raw and C allocations are also attributed to the active routine.
+The runtime updates the live pointer table and the active routine counters under one lock in both modes.
 
 In independent task scopes, one thread at a time runs FPAS code under the profiler.
 Thread-local allocation fast paths (`LocalPages`) stay enabled while profiling is active, and each fast-path allocation reports directly to `Profile.Allocate` under the serial gate.
@@ -33,16 +33,21 @@ The native live-pointer table grows from 256 to 1,048,576 slots.
 The call-stack table captures up to 24 frames per stack and grows from 64 to 65,536 slots.
 Failed insertions increment `droppedRoutines`, `droppedLines`, `droppedEdges`, or `droppedStacks`.
 
-When `FPAS_PROFILE_SAMPLE` has a nonempty value, the runtime skips 32 to 98 runtime events between cooperative stack samples and also starts a 10 ms background OS timer sampler.
+When `FPAS_PROFILE_SAMPLE` has a nonempty value, the runtime skips 1,024 to 2,044 runtime events between cooperative stack samples and also starts a 10 ms background OS timer sampler.
 On Windows, the timer thread briefly suspends the main thread, reads `RIP` and the shadow frame chain when no profiler update is active, and immediately resumes before recording the sample.
 On Linux, the timer thread sends `SIGPROF` to the main thread only after the runtime installs its signal action.
 The signal handler records `RIP` and the shadow frame chain in a mailbox for the timer thread.
 If the operating system cannot prepare timer sampling, cooperative sampling and the timeout watcher can still run.
 Because the timer sampler inspects the running thread even without calls or allocations, tight CPU loops record both routine and line samples.
 Host calls and task switches also settle timing.
+A skipped allocation event still updates the routine and line counters. It does not read the clock or walk the stack.
 Each sample charges the elapsed interval to the active frame and increments per-routine and per-line `samples`.
 It adds inclusive time once per distinct routine on the stack.
 The profiler excludes ARC commits and host slices from sampled active time.
+Both modes count each local ARC transfer and measure its duration.
+When a source frame is available, the runtime records the transfer in its routine and on the source line that triggered it.
+Raw rows omit `arcSettles` and `arcSettleNs` when the count is zero.
+The command reports zero for these rows.
 
 When `FPAS_PROFILE_STOP` is set (used by `fpas profile run --timeout-ms`), the background watcher polls for that marker file every 10 ms.
 When the marker appears, the watcher takes a final sample in sample mode, writes an atomic snapshot with `.tmp` replacement under the profiler mutex, and creates a `.snap` completion file.
@@ -59,7 +64,7 @@ On process exit, the runtime guards against duplicate shutdown calls, writes a U
 If serialization runs out of memory or opening, writing, or closing the report file fails, the runtime writes a diagnostic to standard error.
 Windows opens the report path as UTF-16. Linux writes the full buffer with a loop and checks `fclose`.
 The [profile command](../cli/profiling.md) reads the report and ranks its counters.
-The [report reader](../../../../src/fpas/compiler/compiler/cli/run/profilereport.fpas) resolves each distinct source path once per report and uses a stable merge sort.
+The [report reader](../../../../src/fpas/compiler/compiler/cli/run/profile/reader.fpas) resolves each distinct source path once per report and uses a stable merge sort.
 
 ## Source
 

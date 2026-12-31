@@ -65,6 +65,7 @@ subnormal value. `MaxFinite` is the largest finite value.
   `Min` and `Max` return the left operand on ties, including signed
   zeroes. `Sign` returns `int64` and both zeroes map to 0.
   `SignBit` distinguishes negative zero from positive zero.
+  The [FPASM sign operations](../../../src/fpas/std/math/signs.fpasm) read and copy the sign without converting the magnitude.
 - For nonzero `Value`, `BinaryExponent` returns the floor of
   `log2(abs(Value))` as `int32`. `Decompose` returns a `BinaryParts`
   record with `Fraction` and `Exponent`. Scale that fraction by

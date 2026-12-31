@@ -1,0 +1,28 @@
+// [Documentation](../../../../docs/pascal/std/math.md)
+
+unit Std.Math.Signs;
+
+// Return the binary64 sign of Value, including the sign of zero.
+public function Negative(Value: float64): boolean;
+begin
+  block entry:
+    %bits: uint64 := f64.bits_to_u64 Value
+    %negative: boolean := u64.uge %bits, $8000000000000000
+    return %negative
+end function;
+
+// Return the magnitude of Value with the sign bit of Source.
+public function Copy(Value: float64; Source: float64): float64;
+begin
+  block entry:
+    %a: uint64 := f64.bits_to_u64 Value
+    %b: uint64 := f64.bits_to_u64 Source
+    %mag: uint64 := u64.and %a, $7fffffffffffffff
+    %sign: uint64 := u64.and %b, $8000000000000000
+    %both: uint64 := u64.or %mag, %sign
+    %result: float64 := u64.bits_to_f64 %both
+    return %result
+end function;
+
+end unit;
+

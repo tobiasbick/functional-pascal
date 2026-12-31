@@ -1,0 +1,391 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/build/compiler-source.md#cli)
+
+unit Compiler.Cli.Run.Profile.Findings;
+
+uses Compiler.Cli.Run.Profile.Model as Model;
+uses Compiler.Source.Diagnostics as Diagnostics;
+
+// Collect the largest direct costs in one pass through the routine table.
+type Leaders = record
+  Allocator: Model.RoutineRow := Model.RoutineRow();
+  NativeAllocator: Model.RoutineRow := Model.RoutineRow();
+  Host: Model.RoutineRow := Model.RoutineRow();
+  Settle: Model.RoutineRow := Model.RoutineRow();
+end record;
+
+function TopCosts(Rows: array of Model.RoutineRow): Leaders;
+begin
+  var Best: Leaders := Leaders();
+  for Row: Model.RoutineRow in Rows do
+    if Row.AllocatedBytes > Best.Allocator.AllocatedBytes then
+      Best.Allocator := Row;
+    end if;
+
+    if Row.NativeAllocatedBytes > Best.NativeAllocator.NativeAllocatedBytes then
+      Best.NativeAllocator := Row;
+    end if;
+
+    if Row.HostNs > Best.Host.HostNs then
+      Best.Host := Row;
+    end if;
+
+    if Row.ArcSettleNs > Best.Settle.ArcSettleNs then
+      Best.Settle := Row;
+    end if;
+  end for;
+
+  return Best;
+end function;
+
+function Measured(Row: Model.RoutineRow): option of Model.RoutineRow;
+begin
+  return if Row.Name <> '' then
+    Some(Row)
+  else
+    None
+  end if;
+end function;
+
+function RoutinePlace(Row: Model.RoutineRow): option of Model.FindingLocation;
+begin
+  return Some(
+    Model.FindingLocation(Routine := Row.Name, FilePath := Row.FilePath, Line := Row.Line)
+  );
+end function;
+
+function CountItem(Name: string; Value: int64; UnitName: string): Model.EvidenceItem;
+begin
+  return Model.EvidenceItem(
+    Name := Name,
+    ValueText := Diagnostics.FormatDecimal(Value),
+    UnitName := UnitName
+  );
+end function;
+
+function MsItem(Name: string; Nanos: int64): Model.EvidenceItem;
+begin
+  return Model.EvidenceItem(
+    Name := Name,
+    ValueText := Model.FormatMs(Nanos),
+    UnitName := 'ms'
+  );
+end function;
+
+function PercentItem(
+  Name: string;
+  Part: int64;
+  Total: int64;
+  Denominator: string
+): Model.EvidenceItem;
+begin
+  return Model.EvidenceItem(
+    Name := Name,
+    ValueText := Model.FormatPercent(Part, Total),
+    UnitName := 'percent',
+    Denominator := Denominator
+  );
+end function;
+
+// Derive ordered, evidence-backed findings from a parsed profile report.
+public function Derive(Data: Model.Report): array of Model.Finding;
+begin
+  var Items: array of Model.Finding := [];
+  const IsSample: boolean := Data.Sampling <> 0;
+  const Best: Leaders := TopCosts(Data.Routines);
+  const AllocLeader: option of Model.RoutineRow := Measured(Best.Allocator);
+  if ((Data.ArcCommits > 0) or (Data.ArcSettles > 0))
+    and (Data.WallNs > 0)
+    and (Data.ArcNs * 10 >= Data.WallNs)
+  then
+    const Share: string := Model.FormatPercent(Data.ArcNs, Data.WallNs);
+    const Place: option of Model.FindingLocation := case AllocLeader of
+      when Some(const Row: Model.RoutineRow): RoutinePlace(Row);
+      when None: None;
+    end case;
+    Items := Items + [
+      Model.Finding(
+        Code := 'high_arc_time',
+        Message := 'Reference counting took ' + Share + '% of wall time across ' +
+          Diagnostics.FormatDecimal(Data.ArcCommits) + ' commits and ' +
+          Diagnostics.FormatDecimal(Data.ArcSettles) + ' local transfers.',
+        Evidence := [
+          MsItem('arcMs', Data.ArcNs),
+          PercentItem('arcPercent', Data.ArcNs, Data.WallNs, 'wallMs'),
+          CountItem('arcCommits', Data.ArcCommits, 'count'),
+          CountItem('arcSettles', Data.ArcSettles, 'count'),
+          MsItem('arcSettleMs', Data.ArcSettleNs)
+        ],
+        Location := Place,
+        NextSteps := [
+          'Reduce short-lived heap allocations in the top allocating routine.',
+          'Reuse buffers or builders inside hot loops instead of concatenating strings or arrays repeatedly.'
+        ]
+      )
+    ];
+  end if;
+
+  if (Data.ArcSettles >= 10) and (Data.ArcNs > 0) and (Data.ArcSettleNs * 2 >= Data.ArcNs) then
+    const Share: string := Model.FormatPercent(Data.ArcSettleNs, Data.ArcNs);
+    Items := Items + [
+      Model.Finding(
+        Code := 'high_arc_settle_time',
+        Message := 'Local ARC transfers took ' + Share + '% of ARC time across ' +
+          Diagnostics.FormatDecimal(Data.ArcSettles) + ' settles.',
+        Evidence := [
+          MsItem('arcSettleMs', Data.ArcSettleNs),
+          PercentItem('arcSettlePercent', Data.ArcSettleNs, Data.ArcNs, 'arcMs'),
+          CountItem('arcSettles', Data.ArcSettles, 'count')
+        ],
+        Location := if Best.Settle.ArcSettleNs > 0 then
+          RoutinePlace(Best.Settle)
+        else
+          None
+        end if,
+        NextSteps := [
+          'Use --sort settles to find updates that trigger repeated local transfers.'
+        ]
+      )
+    ];
+  end if;
+
+  case AllocLeader of
+    when Some(const Row: Model.RoutineRow) if (Data.Allocations >= 100)
+      and (Data.AllocatedBytes >= 65536)
+      and (Row.AllocatedBytes * 2 >= Data.AllocatedBytes):
+      const Share: string := Model.FormatPercent(Row.AllocatedBytes, Data.AllocatedBytes);
+      Items := Items + [
+        Model.Finding(
+          Code := 'allocation_hotspot',
+          Message := Row.Name + ' allocated ' + Share + '% of total heap bytes (' +
+            Diagnostics.FormatDecimal(Row.AllocatedBytes) + ' bytes).',
+          Evidence := [
+            CountItem('allocatedBytes', Row.AllocatedBytes, 'bytes'),
+            PercentItem(
+              'allocationPercent',
+              Row.AllocatedBytes,
+              Data.AllocatedBytes,
+              'allocatedBytes'
+            ),
+            CountItem('allocations', Row.Allocations, 'count')
+          ],
+          Location := RoutinePlace(Row),
+          NextSteps := [
+            'Inspect the lines with highest allocatedBytes inside ' + Row.Name + '.',
+            'Batch or reuse aggregates to lower allocation churn.'
+          ]
+        )
+      ];
+    when Some(_), None:
+      null;
+  end case;
+
+  case Measured(Best.NativeAllocator) of
+    when Some(const Row: Model.RoutineRow) if (Data.NativeAllocatedBytes >= 65536)
+      and (Row.NativeAllocatedBytes * 2 >= Data.NativeAllocatedBytes):
+      const Share: string := Model.FormatPercent(
+        Row.NativeAllocatedBytes,
+        Data.NativeAllocatedBytes
+      );
+      Items := Items + [
+        Model.Finding(
+          Code := 'native_allocation_hotspot',
+          Message := Row.Name + ' allocated ' + Share + '% of raw/C bytes (' +
+            Diagnostics.FormatDecimal(Row.NativeAllocatedBytes) + ' bytes).',
+          Evidence := [
+            CountItem('nativeAllocatedBytes', Row.NativeAllocatedBytes, 'bytes'),
+            PercentItem(
+              'nativeAllocationPercent',
+              Row.NativeAllocatedBytes,
+              Data.NativeAllocatedBytes,
+              'nativeAllocatedBytes'
+            ),
+            CountItem('nativeAllocations', Row.NativeAllocations, 'count')
+          ],
+          Location := RoutinePlace(Row),
+          NextSteps := [
+            'Reuse raw or C buffers inside ' + Row.Name + ' to reduce allocator churn.'
+          ]
+        )
+      ];
+    when Some(_), None:
+      null;
+  end case;
+
+  if (Data.HostCalls > 0) and (Data.WallNs > 0) and (Data.HostNs * 10 >= Data.WallNs * 3) then
+    const Share: string := Model.FormatPercent(Data.HostNs, Data.WallNs);
+    const Place: option of Model.FindingLocation := case Measured(Best.Host) of
+      when Some(const Row: Model.RoutineRow): RoutinePlace(Row);
+      when None: None;
+    end case;
+    Items := Items + [
+      Model.Finding(
+        Code := 'high_host_time',
+        Message := 'Host I/O and process operations took ' + Share + '% of wall time across ' +
+          Diagnostics.FormatDecimal(Data.HostCalls) + ' calls.',
+        Evidence := [
+          MsItem('hostMs', Data.HostNs),
+          PercentItem('hostPercent', Data.HostNs, Data.WallNs, 'wallMs'),
+          CountItem('hostCalls', Data.HostCalls, 'count')
+        ],
+        Location := Place,
+        NextSteps := [
+          'Buffer small reads or writes to reduce host call count.',
+          'Overlap independent I/O with Std.Execution.Tasks where appropriate.'
+        ]
+      )
+    ];
+  end if;
+
+  if (Data.TaskSpawns > 0) and (Data.TaskYields > Data.TaskSpawns * 100) then
+    Items := Items + [
+      Model.Finding(
+        Code := 'excessive_yields',
+        Message := 'Cooperative tasks yielded ' + Diagnostics.FormatDecimal(Data.TaskYields) +
+          ' times for ' + Diagnostics.FormatDecimal(Data.TaskSpawns) + ' spawned tasks.',
+        Evidence := [
+          CountItem('taskYields', Data.TaskYields, 'count'),
+          CountItem('taskSpawns', Data.TaskSpawns, 'count')
+        ],
+        NextSteps := [
+          'Check for busy-waiting loops or unbalanced task granularity inside parallel blocks.'
+        ]
+      )
+    ];
+  end if;
+
+  if (Data.Routines.Length() > 0) and (Data.ActiveNs > 0) then
+    const Dominant: Model.RoutineRow := Data.Routines[0];
+    if Dominant.SelfNs * 2 >= Data.ActiveNs then
+      const Share: string := Model.FormatPercent(Dominant.SelfNs, Data.ActiveNs);
+      const CallerHint: string := if Dominant.TopCaller <> '' then
+        'Check whether call count from ' + Dominant.TopCaller + ' or work per call can be reduced.'
+      else
+        'Inspect whether work inside ' + Dominant.Name + ' can be reduced or cached.'
+      end if;
+      Items := Items + [
+        Model.Finding(
+          Code := 'dominant_routine',
+          Message := Dominant.Name + ' accounts for ' + Share + '% of active execution time.',
+          Evidence := if IsSample then
+            [
+              MsItem('selfMs', Dominant.SelfNs),
+              PercentItem('selfPercent', Dominant.SelfNs, Data.ActiveNs, 'activeMs'),
+              CountItem('samples', Dominant.Samples, 'count')
+            ]
+          else
+            [
+              MsItem('selfMs', Dominant.SelfNs),
+              PercentItem('selfPercent', Dominant.SelfNs, Data.ActiveNs, 'activeMs'),
+              CountItem('calls', Dominant.Calls, 'count')
+            ]
+          end if,
+          Location := RoutinePlace(Dominant),
+          NextSteps := ['Inspect the hottest lines in ' + Dominant.Name + '.', CallerHint]
+        )
+      ];
+    end if;
+  end if;
+
+  if not IsSample and (Data.ActiveNs > 0) then
+    for Row: Model.RoutineRow in Data.Routines do
+      if (Row.Calls >= 10000) and (Row.SelfNs * 5 >= Data.ActiveNs) then
+        const Share: string := Model.FormatPercent(Row.SelfNs, Data.ActiveNs);
+        Items := Items + [
+          Model.Finding(
+            Code := 'call_hotspot',
+            Message := Row.Name + ' was called ' + Diagnostics.FormatDecimal(Row.Calls) +
+              ' times (' + Share + '% of active time).',
+            Evidence := [
+              CountItem('calls', Row.Calls, 'count'),
+              MsItem('selfMs', Row.SelfNs),
+              PercentItem('selfPercent', Row.SelfNs, Data.ActiveNs, 'activeMs')
+            ],
+            Location := RoutinePlace(Row),
+            NextSteps := ['Batch work or hoist repeated calls out of the enclosing loop.']
+          )
+        ];
+        break;
+      end if;
+    end for;
+  end if;
+
+  if (Data.Lines.Length() > 1) and (Data.ActiveNs > 0)
+    and (Data.Lines[0].SelfNs * 5 >= Data.ActiveNs * 2)
+  then
+    const Hot: Model.LineRow := Data.Lines[0];
+    const Share: string := Model.FormatPercent(Hot.SelfNs, Data.ActiveNs);
+    Items := Items + [
+      Model.Finding(
+        Code := 'hot_line',
+        Message := Hot.FilePath + ':' + Diagnostics.FormatDecimal(Hot.Line) + ' (' + Hot.Routine +
+          ') accounts for ' + Share + '% of active time.',
+        Evidence := [
+          MsItem('selfMs', Hot.SelfNs),
+          PercentItem('selfPercent', Hot.SelfNs, Data.ActiveNs, 'activeMs')
+        ],
+        Location := Some(
+          Model.FindingLocation(Routine := Hot.Routine, FilePath := Hot.FilePath, Line := Hot.Line)
+        ),
+        NextSteps := [
+          'Inspect the operation on ' + Hot.FilePath + ':' + Diagnostics.FormatDecimal(Hot.Line) +
+          ' for avoidable allocations or repeated work.'
+        ]
+      )
+    ];
+  end if;
+
+  if (Data.DroppedEdges > 0) or (Data.DroppedRoutines > 0)
+    or (Data.DroppedLines > 0) or (Data.DroppedStacks > 0)
+  then
+    Items := Items + [
+      Model.Finding(
+        Code := 'dropped_profile_data',
+        Message := 'Profile tables dropped entries while recording this run.',
+        Evidence := [
+          CountItem('droppedEdges', Data.DroppedEdges, 'count'),
+          CountItem('droppedRoutines', Data.DroppedRoutines, 'count'),
+          CountItem('droppedLines', Data.DroppedLines, 'count'),
+          CountItem('droppedStacks', Data.DroppedStacks, 'count')
+        ],
+        NextSteps := [
+          'Run with --sample to reduce table pressure or narrow the profiled workload.'
+        ]
+      )
+    ];
+  end if;
+
+  if Data.LiveHeapBytes > 0 then
+    Items := Items + [
+      Model.Finding(
+        Code := 'live_heap_at_exit',
+        Message := Diagnostics.FormatDecimal(Data.LiveHeapBytes) +
+          ' managed heap bytes remained live after cleanup.',
+        Evidence := [CountItem('liveHeapBytes', Data.LiveHeapBytes, 'bytes')],
+        NextSteps := [
+          'Inspect reference cycles, globals, or unreleased owners retaining heap objects.'
+        ]
+      )
+    ];
+  end if;
+
+  if Data.LiveNativeBytes > 0 then
+    Items := Items + [
+      Model.Finding(
+        Code := 'live_native_at_exit',
+        Message := Diagnostics.FormatDecimal(Data.LiveNativeBytes) +
+          ' tracked raw/C bytes remained live at exit.',
+        Evidence := [
+          CountItem('liveNativeBytes', Data.LiveNativeBytes, 'bytes'),
+          CountItem('nativeAllocations', Data.NativeAllocations, 'count'),
+          CountItem('nativeFrees', Data.NativeFrees, 'count')
+        ],
+        NextSteps := ['Check raw/C allocations for missing matching free calls.']
+      )
+    ];
+  end if;
+
+  return Items;
+end function;
+
+end unit;
+

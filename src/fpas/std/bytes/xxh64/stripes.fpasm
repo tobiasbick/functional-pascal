@@ -1,0 +1,81 @@
+// [Documentation](../../../../../docs/pascal/std/bytes/xxh64.md)
+
+unit Std.Bytes.Xxh64.Stripes;
+
+// Mix complete 32-byte stripes from Data[First..Past) into four Lanes.
+// Prime1 and Prime2 are the XXH64 multipliers. Each word rotates the lanes once.
+public procedure Accumulate(
+  Data: array of uint8;
+  First: uint64;
+  Past: uint64;
+  Prime1: uint64;
+  Prime2: uint64;
+  var Lanes: array of uint64
+);
+begin
+  block entry:
+    %a: uint64 := span.load<uint64> Lanes, 0
+    %b: uint64 := span.load<uint64> Lanes, 1
+    %c: uint64 := span.load<uint64> Lanes, 2
+    %d: uint64 := span.load<uint64> Lanes, 3
+    jump word(First, %a, %b, %c, %d)
+
+  block word(%at: uint64, %v1: uint64, %v2: uint64, %v3: uint64, %v4: uint64):
+    %more: boolean := u64.ult %at, Past
+    branch %more, mix, finish
+
+  block mix:
+    %p1: uint64 := u64.add %at, 1
+    %p2: uint64 := u64.add %at, 2
+    %p3: uint64 := u64.add %at, 3
+    %p4: uint64 := u64.add %at, 4
+    %p5: uint64 := u64.add %at, 5
+    %p6: uint64 := u64.add %at, 6
+    %p7: uint64 := u64.add %at, 7
+    %b7: uint8 := span.load<uint8> Data, %p7
+    %b6: uint8 := span.load<uint8> Data, %p6
+    %b5: uint8 := span.load<uint8> Data, %p5
+    %b4: uint8 := span.load<uint8> Data, %p4
+    %b3: uint8 := span.load<uint8> Data, %p3
+    %b2: uint8 := span.load<uint8> Data, %p2
+    %b1: uint8 := span.load<uint8> Data, %p1
+    %b0: uint8 := span.load<uint8> Data, %at
+    %w0: uint64 := u64.zext_u8 %b0
+    %w1: uint64 := u64.zext_u8 %b1
+    %w2: uint64 := u64.zext_u8 %b2
+    %w3: uint64 := u64.zext_u8 %b3
+    %w4: uint64 := u64.zext_u8 %b4
+    %w5: uint64 := u64.zext_u8 %b5
+    %w6: uint64 := u64.zext_u8 %b6
+    %w7: uint64 := u64.zext_u8 %b7
+    %s1: uint64 := u64.shl %w1, 8
+    %s2: uint64 := u64.shl %w2, 16
+    %s3: uint64 := u64.shl %w3, 24
+    %s4: uint64 := u64.shl %w4, 32
+    %s5: uint64 := u64.shl %w5, 40
+    %s6: uint64 := u64.shl %w6, 48
+    %s7: uint64 := u64.shl %w7, 56
+    %p01: uint64 := u64.or %w0, %s1
+    %p23: uint64 := u64.or %s2, %s3
+    %p45: uint64 := u64.or %s4, %s5
+    %p67: uint64 := u64.or %s6, %s7
+    %lo: uint64 := u64.or %p01, %p23
+    %hi: uint64 := u64.or %p45, %p67
+    %value: uint64 := u64.or %lo, %hi
+    %add: uint64 := u64.mul %value, Prime2
+    %sum: uint64 := u64.add %v1, %add
+    %rot: uint64 := u64.rotl %sum, 31
+    %acc: uint64 := u64.mul %rot, Prime1
+    %next: uint64 := u64.add %at, 8
+    jump word(%next, %v2, %v3, %v4, %acc)
+
+  block finish:
+    span.store<uint64> Lanes, 0, %v1
+    span.store<uint64> Lanes, 1, %v2
+    span.store<uint64> Lanes, 2, %v3
+    span.store<uint64> Lanes, 3, %v4
+    return
+end procedure;
+
+end unit;
+

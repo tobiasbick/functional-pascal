@@ -142,13 +142,12 @@ begin
   end if;
 
   using const Storage: Scratch.Region := Scratch.Reserve(3 * Count);
-  const Links: Mem.Address := Scratch.Slice(Storage, Count, 2 * Count);
-  Flow.IndexPredecessors(Graph.Blocks, Storage.Base, Links);
+  const Inc: Flow.IncomingTable := Flow.Incoming(Graph, Storage);
   var Defs: Flow.DefTable := Flow.DefTable(Block := Mem.NullAddress, Pos := Mem.NullAddress);
   var Output: Ssa.Graph := Graph;
   for B: int64 := 1 to Count - 1 do
-    const Link: int64 := Scratch.GetIdx(Storage.Base, B);
-    if (Link < 0) or (Scratch.GetIdx(Links, Link) >= 0) then
+    const Link: int64 := Scratch.GetIdx(Inc.Heads, B);
+    if (Link < 0) or (Scratch.GetIdx(Inc.Links, Link) >= 0) then
       continue;
     end if;
     const Parent: Ssa.Block := Graph.Blocks[Link div 2];

@@ -1,0 +1,230 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/build/compiler-source.md#semantic-model)
+
+unit Compiler.Semantic.Flow.Effects.Callables;
+
+uses Std.Text.Builder as Builder;
+uses Std.Text.Format as Format;
+
+uses Compiler.Semantic.Driver.Cache.Identities as Ids;
+uses Compiler.Semantic.Flow.Effects as Effects;
+uses Compiler.Semantic.Flow.Effects.Graphs as Graphs;
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Semantic.Types as Types;
+uses Compiler.Syntax.Nodes as Nodes;
+
+// Structural type keys by local type ID for one analysis.
+public type KeyCache = dict of int64 to string;
+
+// Candidate call targets grouped by structural key.
+public type ByKey = dict of string to dict of int64 to boolean;
+
+// Record a target or caller Id under Key in Groups.
+public procedure Add(var Groups: ByKey; Key: string; Id: int64);
+begin
+  if Key in Groups then
+    Groups[Key][Id] := true;
+  else
+    Groups[Key] := [Id: true];
+  end if;
+end procedure;
+
+// Build a deterministic structural key matching Types.Same semantics across unit caches.
+procedure AppendCanonicalTypeKey(
+  var Out: Builder.Buffer;
+  State: Model.WorkspaceSemantics;
+  Id: int64
+);
+begin
+  if Id = Types.Pending then
+    Builder.Append(var Out, '?');
+    return;
+  end if;
+
+  const Shape: Types.TypeInfo := Types.Read(State.TypeTable, Id);
+  Builder.Append(var Out, Format.Int64(Types.TagCode(Shape.Tag), Format.Radix.Decimal));
+  Builder.Append(var Out, ':');
+  Builder.Append(var Out, Format.Int64(Shape.Name.Length(), Format.Radix.Decimal));
+  Builder.Append(var Out, ':');
+  Builder.Append(var Out, Shape.Name);
+  Builder.Append(var Out, ':');
+  if Shape.Declaration >= 0 then
+    const DeclKey: string := Ids.Key(State, Model.SymbolAt(State, Shape.Declaration));
+    Builder.Append(var Out, Format.Int64(DeclKey.Length(), Format.Radix.Decimal));
+    Builder.Append(var Out, ':');
+    Builder.Append(var Out, DeclKey);
+  else
+    Builder.Append(var Out, '-');
+  end if;
+
+  Builder.Append(var Out, '(');
+  for Slot: int64 := 0 to Shape.Parts.Length() - 1 do
+    if Slot > 0 then
+      Builder.Append(var Out, ',');
+    end if;
+
+    AppendCanonicalTypeKey(var Out, State, Shape.Parts[Slot]);
+  end for;
+
+  Builder.Append(var Out, ')');
+  if Shape.Borrows.Length() > 0 then
+    Builder.Append(var Out, 'b');
+    for Mutable: boolean in Shape.Borrows do
+      Builder.Append(
+        var Out, if Mutable then
+          'v'
+        else
+          'c'
+        end if
+      );
+    end for;
+  end if;
+
+  if Shape.Escaping.Length() > 0 then
+    Builder.Append(var Out, 'e');
+    for Slot: int64 in Shape.Escaping do
+      Builder.Append(var Out, Format.Int64(Slot, Format.Radix.Decimal));
+      Builder.Append(var Out, ';');
+    end for;
+  end if;
+
+  if Shape.IsPure then
+    Builder.Append(var Out, 'p');
+  end if;
+end procedure;
+
+// Return the key of type Id in State and keep its first spelling in Cache.
+public function SignatureKey(
+  var Cache: KeyCache;
+  State: Model.WorkspaceSemantics;
+  Id: int64
+): string;
+begin
+  if Id in Cache then
+    return Cache[Id];
+  end if;
+  var Out: Builder.Buffer := Builder.Empty();
+  AppendCanonicalTypeKey(var Out, State, Id);
+  const Text: string := Builder.Finish(Out);
+  Cache[Id] := Text;
+  return Text;
+end function;
+
+// Return true if Item needs analysis or Expanded records a new instance in it.
+public function ActiveUnit(Item: Model.UnitSemantics; Expanded: dict of int64 to boolean): boolean;
+begin
+  return not Item.FlowValidated or (Item.UnitId in Expanded);
+end function;
+
+// Group targets from State and Instances by callable type. Expanded selects cached
+// units whose new instances also contribute ordinary targets.
+public function CallTargets(
+  State: Model.WorkspaceSemantics;
+  Instances: Graphs.EdgeMap;
+  Expanded: dict of int64 to boolean
+): Graphs.EdgeMap;
+begin
+  var Targets: Graphs.EdgeMap := Instances;
+  for Item: Model.UnitSemantics in State.Units do
+    if not ActiveUnit(Item, Expanded) then
+      continue;
+    end if;
+
+    for Id: int64 in Item.Closures do
+      Graphs.AddEdge(var Targets, Model.SymbolAt(State, Id).TypeId, Id);
+    end for;
+
+    for Page: array of Model.RefRecord in Item.References do
+      for Use: Model.RefRecord in Page do
+        if Use.IsCall then
+          continue;
+        end if;
+        const Target: Model.Symbol := Model.SymbolAt(State, Use.TargetSymbol);
+        if Effects.IsRoutine(Target) then
+          Graphs.AddEdge(var Targets, Target.TypeId, Target.Id);
+        end if;
+      end for;
+    end for;
+  end for;
+
+  return Targets;
+end function;
+
+// Return all active and cached Targets that match Signature in State.
+// Cache stores the structural identity without callable argument labels.
+public function Matching(
+  State: Model.WorkspaceSemantics;
+  var Cache: KeyCache;
+  Targets: ByKey;
+  Signature: int64
+): Graphs.FlagSet;
+begin
+  const Sig: string := SignatureKey(var Cache, State, Signature);
+  return if Sig in Targets then
+    Targets[Sig]
+  else
+    [:]
+  end if;
+end function;
+
+// What the checker can prove about a callable expression.
+public type Origin = record
+  // True for a named routine, closure or recognized pure intrinsic.
+  public Known: boolean := false;
+  // True for a built-in value constructor with no user body.
+  public Intrinsic: boolean := false;
+  // Direct target of a parallel generator, or -1 without such a target.
+  public Target: int64 := -1;
+end record;
+
+// Resolve NodeId in unit UnitId of State through groups and immutable aliases.
+// Stop at a mutable binding or a cycle. Load any deferred declaration before reading it.
+public function Resolve(var State: Model.WorkspaceSemantics; UnitId: int64; NodeId: int64): Origin;
+begin
+  var Owner: int64 := UnitId;
+  var Current: int64 := NodeId;
+  var Seen: array of int64 := [];
+  var Named: boolean := true;
+  while Current >= 0 do
+    Model.EnsureUnitBody(var State, Owner);
+    const Item: Model.UnitSemantics := State.Units[Owner];
+    const Node: Nodes.Node := Model.NodeAt(Item, Current);
+    if Node.Tag in [Nodes.Kind.Group, Nodes.Kind.NamedArg] then
+      Current := Node.FirstChild;
+      continue;
+    end if;
+
+    const Info: Model.Expression := Model.ExpressionAt(Item, Current);
+    const Closure: boolean := Named and (Node.Tag = Nodes.Kind.Closure);
+    Named := Named and (Node.Tag in [Nodes.Kind.Name, Nodes.Kind.Member]);
+    if Named and (((Info.BuiltinUnit = 'value') and (Info.BuiltinName = 'FromCodePoint'))
+      or ((Info.BuiltinUnit = '') and (Info.BuiltinName in ['Some', 'Ok', 'Error'])))
+    then
+      return Origin(Known := true, Intrinsic := true);
+    end if;
+    const Id: int64 := Info.SymbolId;
+    if (Id < 0) or (Id in Seen) then
+      return Origin(Known := Closure);
+    end if;
+    const Entry: Model.Symbol := Model.SymbolAt(State, Id);
+    if Effects.IsRoutine(Entry) then
+      return Origin(Known := Named or Closure, Target := Id);
+    end if;
+
+    if Entry.IsMutable or (Entry.NodeId < 0) or not (Entry.Kind in [
+      Model.SymbolKind.Constant, Model.SymbolKind.LocalBinding
+    ])
+    then
+      return Origin(Known := Closure);
+    end if;
+
+    Seen := Seen + [Id];
+    Owner := Entry.OwnerUnit;
+    Model.EnsureUnitBody(var State, Owner);
+    Current := Model.NodeAt(State.Units[Owner], Entry.NodeId).LastChild;
+  end while;
+
+  return Origin();
+end function;
+
+end unit;
+

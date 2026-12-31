@@ -651,8 +651,7 @@ end function;
 
 function IsInternalCommand(Spec: Cli.Command): boolean;
 begin
-  return (Spec.Parent = ['runtime'])
-    and (Spec.Name in ['index', 'std-units', 'std-archive', 'std-lib']);
+  return (Spec.Parent = ['runtime']) and (Spec.Name = 'std-lib');
 end function;
 
 function DefaultFormat(Spec: Cli.Command): string;

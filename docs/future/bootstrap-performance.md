@@ -15,5 +15,5 @@ Measure the build from empty outputs separately from an [ordinary SDK edit](../p
 ## Open work
 
 - Compare the number of translation units and the C optimization level against total build time and peak memory. Include the time Stage 1 spends compiling FPAS.
-- Measure how much time [Stage 1](../../cmake/native.cmake) spends on checks, SSA optimization and code generation. Use a separate diagnostic run for allocation counts.
+- Measure how much time [Stage 1](../pascal/program-structure/build/sdk-driver.md#bootstrap) spends on checks, SSA optimization and code generation. Use a separate diagnostic run for allocation counts.
 - Compare generated size and compile time before changing the [C11 generator](../pascal/program-structure/build/snapshot.md#generator). Preserve the single-translation-unit build and source-level diagnostics.

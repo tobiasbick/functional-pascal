@@ -9,45 +9,87 @@ uses Std.Io.Streams as Streams;
 uses Std.Process.Child as Child;
 
 uses Compiler.Cli.Commands.Sdk.Layout as Layout;
+uses Compiler.Cli.Commands.Sdk.Storage as Storage;
 uses Compiler.Source.Files.PathIdentity as Paths;
 
-function Wait(
+function Execute of T(
+  Step: string;
   ProgramPath: string;
-  Arguments: array of string
-): result of (Child.ExitStatus, Fs.IoError);
+  Arguments: array of string;
+  Directory: string;
+  Prepare: function(): result of (T, string)
+): result of (result of (T, string), Fs.IoError);
 begin
-  const Native: string := Paths.Absolute(Layout.Tree + 'runtime/Release/');
+  Console.WriteErrorLn('-- ' + Step);
+  const Native: string := Paths.Absolute(Layout.Native);
   const Settings: Child.StartOptions := Child.StartOptions(
+    WorkingDirectory := Directory,
     UnsetEnvironment := ['FPAS_STD_ROOT', 'FPAS_RUNTIME_ROOT', 'FPAS_CACHE_DIR', 'FPAS_OUTPUT'],
     Environment := [
-      'FPAS_TEST_BOOTSTRAP': Native + '/stage1' + if Layout.Exe = 'fpas' then
-        ''
-      else
-        '.exe'
-      end if,
+      'FPAS_TEST_BOOTSTRAP': Native + '/' + Layout.Stage1,
       'FPAS_TEST_FOREIGN_FIXTURE': Native + '/' + Layout.Fixture
     ]
   );
   using const OutStream: File.Writer := try Streams.OpenStderr();
   using const Errors: File.Writer := try Streams.OpenStderr();
   using const Running: Child.Handle := try Child.StartWithOutputs(
-    ProgramPath,
-    Arguments,
-    Settings,
-    OutStream,
-    Errors
+    ProgramPath, Arguments, Settings, OutStream, Errors
   );
+
+  // Keep the child scoped here. Join even when Prepare returns an error.
+  const Prepared: result of (T, string) := Prepare();
   while true do
-    case try Child.WaitNext(Running, 1000) of
-      when Some(Child.Event.Exited(const Status: Child.ExitStatus)):
-        return Ok(Status);
+    case try Child.WaitNext(Running, 60000) of
+      when Some(Child.Event.Exited(Child.ExitStatus.Exited(0))):
+        return Ok(Prepared);
+      when Some(Child.Event.Exited(Child.ExitStatus.Exited(const Code: int64))):
+        return Ok(Error(Step + $" failed with exit code {Code}."));
+      when Some(Child.Event.Exited(Child.ExitStatus.Signaled(const Number: uint64))):
+        return Ok(Error(Step + $" stopped by signal {Number}."));
       when Some(_), None:
         null;
     end case;
   end while;
 end function;
 
-// Run ProgramPath with Arguments and stream its output to stderr. Return true on exit code zero or a Step diagnostic.
+// Start Step with ProgramPath and Arguments. Run Prepare during the child process.
+// Return its value of type T when both steps succeed. Return a diagnostic otherwise.
+public function RunWith of T(
+  Step: string;
+  ProgramPath: string;
+  Arguments: array of string;
+  Prepare: function(): result of (T, string)
+): result of (T, string);
+requires (Step <> '') and (ProgramPath <> '');
+begin
+  return try Storage.AtPath(
+    Execute(Step, ProgramPath, Arguments, '.', Prepare),
+    Step + ': ' + ProgramPath
+  );
+end function;
+
+function Ready(): result of (boolean, string);
+begin
+  return Ok(true);
+end function;
+
+// Run ProgramPath with Arguments from Directory. Forward output to stderr.
+// Return true on exit code zero or a diagnostic for Step.
+public function RunIn(
+  Step: string;
+  ProgramPath: string;
+  Arguments: array of string;
+  Directory: string
+): result of (boolean, string);
+requires (Step <> '') and (ProgramPath <> '') and (Directory <> '');
+begin
+  return try Storage.AtPath(
+    Execute(Step, ProgramPath, Arguments, Directory, Ready),
+    Step + ': ' + ProgramPath
+  );
+end function;
+
+// Run ProgramPath with Arguments from the checkout. Return true or a diagnostic for Step.
 public function Run(
   Step: string;
   ProgramPath: string;
@@ -55,17 +97,7 @@ public function Run(
 ): result of (boolean, string);
 requires (Step <> '') and (ProgramPath <> '');
 begin
-  Console.WriteErrorLn('-- ' + Step);
-  case Wait(ProgramPath, Arguments) of
-    when Ok(Child.ExitStatus.Exited(0)):
-      return Ok(true);
-    when Ok(Child.ExitStatus.Exited(const Code: int64)):
-      return Error(Step + $" failed with exit code {Code}.");
-    when Ok(Child.ExitStatus.Signaled(const Number: uint64)):
-      return Error(Step + $" stopped by signal {Number}.");
-    when Error(const Cause: Fs.IoError):
-      return Error(Step + ': ' + ProgramPath + ': ' + Fs.ErrorName(Cause));
-  end case;
+  return RunIn(Step, ProgramPath, Arguments, '.');
 end function;
 
 end unit;

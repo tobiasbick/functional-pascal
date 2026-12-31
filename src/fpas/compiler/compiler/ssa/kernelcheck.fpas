@@ -153,9 +153,15 @@ begin
       ) and Value(G, A[1], Op.TypeUInt64)
         and Value(G, A[2], Op.TypeUInt64)
         and (if Step.Kind = Op.SpanLoad then
-        (N = 3) and ScalarOrVector(G, D)
+        (N = 3) and (case Step.Aux0 of
+          when 0: ScalarOrVector(G, D);
+          when 2: Value(G, D, Op.TypeUInt16);
+          when 4: Value(G, D, Op.TypeUInt32);
+          when 8: Value(G, D, Op.TypeUInt64);
+          else false;
+        end case)
       else
-        (N = 4) and ScalarOrVector(G, A[3])
+        (N = 4) and (Step.Aux0 = 0) and ScalarOrVector(G, A[3])
       end if);
     when Op.SpanKeep:
       for Id: int64 in A do

@@ -2,38 +2,48 @@
 
 unit Compiler.Ssa.Allocation.Liveness;
 
+uses Std.Math.Bits as WordBits;
+
 uses Compiler.Ssa.ControlFlow as Flow;
 uses Compiler.Ssa.Model as Ssa;
 uses Compiler.Ssa.Opcodes as Op;
-uses Compiler.Ssa.Program as Program;
 uses Compiler.Ssa.Scratch as Scratch;
 uses Runtime.Memory as Mem;
 
 // The first point holds input reads. The second permits a result to reuse a dead input.
 public const InstructionStride: int64 := 2;
 
-// Closed live intervals and sorted call program points for linear-scan register allocation.
+// Closed live intervals and call counts for linear-scan register allocation.
 public type Intervals = record
-  // First program point where each SSA value is live.
-  public Starts: array of int64 := [];
-  // Last program point where each SSA value is live (-1 if unused).
-  public Ends: array of int64 := [];
-  // Sorted program points of instructions or terminators that clobber caller-saved registers.
-  public Calls: array of int64 := [];
-  // Flat bitset of the values live at the end of each block (BCount * LiveOutWords words).
-  public LiveOut: array of uint64 := [];
-  // Number of 64-bit words per block in LiveOut.
+  // Number of values in the graph.
+  public Values: int64;
+  // Number of blocks in the graph.
+  public Blocks: int64;
+  // Number of program points in the closed intervals. Zero for stack-only allocation.
+  public Positions: int64 := 0;
+  // Include worker polls at backward branches.
+  public Poll: boolean;
+  // First program point per value. This pointer owns the complete allocation.
+  public Starts: Mem.Address := Mem.NullAddress;
+  // Last program point per value, or -1 for an unused value.
+  public Ends: Mem.Address := Mem.NullAddress;
+  // Prefix counts, one slot before and after each instruction and terminator.
+  public Calls: Mem.Address := Mem.NullAddress;
+  // One bit per value live at the end of each block.
+  public LiveOut: Mem.Address := Mem.NullAddress;
+  // Number of words per block in LiveOut. Zero selects stack-only allocation.
   public LiveOutWords: int64 := 0;
+
+  // Release the single buffer for all intervals, calls and live-out rows of Self.
+  release procedure Drop(Self: Intervals);
+  begin
+    Scratch.Free(Self.Starts);
+  end procedure;
 end record;
 
 // Report whether Step runs without a call, so the runtime cannot inspect the frame during it.
 // When InlineReads is true, inline object reads (whose cold trap aborts) count as call-free.
-public function CallFree(
-  Prog: Program.Module;
-  Graph: Ssa.Graph;
-  Step: Ssa.Instruction;
-  InlineReads: boolean
-): boolean;
+function CallFree(Graph: Ssa.Graph; Step: Ssa.Instruction; InlineReads: boolean): boolean;
 begin
   const K: uint64 := Step.Kind;
   if (K = Op.ConstBits) or (K = Op.CopyValue) or (K = Op.BoolNot) or (K = Op.InMask) or (K =
@@ -44,6 +54,8 @@ begin
     or ((K >= Op.KernelCast) and (K <= Op.CpuPause) and (K <> Op.SpanWritable))
   then
     return true;
+  elsif K in [Op.LoadBorrow, Op.StoreBorrow] then
+    return Step.Bits = Op.DirectBorrow;
   elsif InlineReads and ((K = Op.GetField) or (K = Op.GetTag) or (K = Op.EnumOrdinal)
     or (K = Op.ProvenElementRead)
     or (((K = Op.Length) or (K = Op.GetIndex)) and (Step.Aux0 = cast 1 as uint64)))
@@ -251,76 +263,66 @@ begin
   return Live;
 end function;
 
-// Compute 64-bit bitset liveness, closed live intervals, and call points for Graph.
+// Compute the intervals and live-out sets for Graph. Poll adds worker
+// calls and InlineReads allows direct object reads. Fast and debug builds can
+// omit intervals. Keep the result in a using binding through frame construction.
 public function Compute(
-  Prog: Program.Module;
   Graph: Ssa.Graph;
   Poll: boolean;
-  InlineReads: boolean
+  InlineReads: boolean;
+  Fast: boolean
 ): Intervals;
 requires Graph.Blocks.Length() > 0;
+ensures (Live: Intervals): (Live.Values = Graph.ValueTypes.Length())
+  and (Live.Blocks = Graph.Blocks.Length());
 begin
   const N: int64 := Graph.ValueTypes.Length();
   const BCount: int64 := Graph.Blocks.Length();
-  const BlockStart: Mem.Address := Scratch.NewIdx(BCount);
-  const BlockEnd: Mem.Address := Scratch.NewIdx(BCount);
-  const CallsList: Mem.Address := Scratch.NewList(BCount * 2 + 8);
-  var Pos: int64 := 0;
-  for B: int64 := 0 to BCount - 1 do
-    const Body: Ssa.Block := Graph.Blocks[B];
-    Scratch.SetIdx(BlockStart, B, Pos);
-    Pos := Pos + 1;
-    for I: int64 := 0 to Body.Operations.Length() - 1 do
-      if not CallFree(Prog, Graph, Body.Operations[I], InlineReads) then
-        Scratch.Push(CallsList, Pos);
-      end if;
+  if (N = 0) or Graph.Debugging or Fast then
+    return Intervals(Values := N, Blocks := BCount, Poll := Poll);
+  end if;
 
-      Pos := Pos + InstructionStride;
-    end for;
-
-    Scratch.SetIdx(BlockEnd, B, Pos);
-    if (Poll and Body.Backward) or (Body.Terminator = Op.TermReturn)
-      or (Body.Terminator = Op.TermReturnVoid) or (Body.Terminator = Op.TermRaise)
-      or (Body.Terminator = Op.TermRawAbort)
-    then
-      Scratch.Push(CallsList, Pos);
-    end if;
-
-    Pos := Pos + 1;
+  // Count each operation and each terminator once. The leading prefix count is zero.
+  var Capacity: int64 := BCount;
+  for Body: Ssa.Block in Graph.Blocks do
+    Capacity := Capacity + Body.Operations.Length();
   end for;
-
   const Words: int64 := (N + 63) div 64;
-  const LiveIn: Mem.Address := Scratch.NewU64(BCount * Words);
-  const LiveOut: Mem.Address := Scratch.NewU64(BCount * Words);
-  Solve(Graph, LiveIn, LiveOut, Words);
-  const Starts: Mem.Address := Scratch.NewIdx(N);
-  const Ends: Mem.Address := Scratch.NewIdx(N);
+  using const LiveIn: Scratch.Region := Scratch.Reserve(BCount * Words);
+  const Starts: Mem.Address := Scratch.NewU64(2 * N + Capacity + 1 + BCount * Words);
+  const Ends: Mem.Address := Mem.AddressFromBits(Mem.AddressBits(Starts) + cast (N * 8) as uint64);
+  const Calls: Mem.Address := Mem.AddressFromBits(Mem.AddressBits(Ends) + cast (N * 8) as uint64);
+  const LiveOut: Mem.Address := Mem.AddressFromBits(
+    Mem.AddressBits(Calls) + cast ((Capacity + 1) * 8) as uint64
+  );
+  Solve(Graph, LiveIn.Base, LiveOut, Words);
   for V: int64 := 0 to N - 1 do
-    Scratch.SetIdx(Starts, V, Pos + 1);
+    Scratch.SetIdx(Starts, V, Capacity * InstructionStride + 1);
   end for;
 
+  var CallCount: uint64 := 0;
+  var S: int64 := 0;
   for B: int64 := 0 to BCount - 1 do
     const Body: Ssa.Block := Graph.Blocks[B];
-    const S: int64 := Scratch.GetIdx(BlockStart, B);
-    const E: int64 := Scratch.GetIdx(BlockEnd, B);
+    const E: int64 := S + 1 + Body.Operations.Length() * InstructionStride;
     const Base: int64 := B * Words;
     for W: int64 := 0 to Words - 1 do
-      var InWord: uint64 := Scratch.GetU64(LiveIn, Base + W);
-      var OutWord: uint64 := Scratch.GetU64(LiveOut, Base + W);
-      const WordBase: int64 := W * 64;
-      var Bit: int64 := 0;
-      while (InWord <> cast 0 as uint64) or (OutWord <> cast 0 as uint64) do
-        if (InWord and cast 1 as uint64) <> cast 0 as uint64 then
-          Extend(Starts, Ends, WordBase + Bit, S);
+      const InWord: uint64 := Scratch.GetU64(LiveIn.Base, Base + W);
+      const OutWord: uint64 := Scratch.GetU64(LiveOut, Base + W);
+      var Both: uint64 := InWord or OutWord;
+      while Both <> 0 do
+        const Bit: uint64 := WordBits.TrailingZeros(Both);
+        const Id: int64 := W * 64 + cast Bit as int64;
+        const Mask: uint64 := cast 1 as uint64 shl Bit;
+        if (InWord and Mask) <> 0 then
+          Extend(Starts, Ends, Id, S);
         end if;
 
-        if (OutWord and cast 1 as uint64) <> cast 0 as uint64 then
-          Extend(Starts, Ends, WordBase + Bit, E);
+        if (OutWord and Mask) <> 0 then
+          Extend(Starts, Ends, Id, E);
         end if;
 
-        InWord := InWord shr cast 1 as uint64;
-        OutWord := OutWord shr cast 1 as uint64;
-        Bit := Bit + 1;
+        Both := Both and (Both - 1);
       end while;
     end for;
 
@@ -331,6 +333,12 @@ begin
     for I: int64 := 0 to Body.Operations.Length() - 1 do
       const P: int64 := S + 1 + InstructionStride * I;
       const Step: Ssa.Instruction := Body.Operations[I];
+      if not CallFree(Graph, Step, InlineReads) then
+        CallCount := CallCount + 1;
+      end if;
+
+      Scratch.SetU64(Calls, (P + 1) div InstructionStride, CallCount);
+
       if Step.Destination >= 0 then
         // Packed binary operations can overwrite either source after both have been read.
         const Write: int64 := if Step.Kind = Op.ByteBinary then
@@ -355,23 +363,22 @@ begin
         Extend(Starts, Ends, Arg, E);
       end for;
     end for;
+
+    if (Poll and Body.Backward) or (Body.Terminator in [
+      Op.TermReturn, Op.TermReturnVoid, Op.TermRaise, Op.TermRawAbort
+    ])
+    then
+      CallCount := CallCount + 1;
+    end if;
+
+    Scratch.SetU64(Calls, (E + 1) div InstructionStride, CallCount);
+    S := E + 1;
   end for;
 
-  const Result: Intervals := Intervals(
-    Starts := Scratch.IdxToArray(Starts, N),
-    Ends := Scratch.IdxToArray(Ends, N),
-    Calls := Scratch.IdxToArray(Scratch.ListBase(CallsList), Scratch.ListCount(CallsList)),
-    LiveOut := Scratch.U64SliceToArray(LiveOut, 0, BCount * Words),
-    LiveOutWords := Words
+  return Intervals(
+    Values := N, Blocks := BCount, Positions := S, Poll := Poll, Starts := Starts, Ends := Ends,
+    Calls := Calls, LiveOut := LiveOut, LiveOutWords := Words
   );
-  Scratch.Free(BlockStart);
-  Scratch.Free(BlockEnd);
-  Scratch.FreeList(CallsList);
-  Scratch.Free(LiveIn);
-  Scratch.Free(LiveOut);
-  Scratch.Free(Starts);
-  Scratch.Free(Ends);
-  return Result;
 end function;
 
 end unit;

@@ -1,0 +1,51 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/cli/profiling.md)
+
+unit Compiler.Cli.Run.Profile.Files;
+
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.Directory as Directory;
+uses Std.Io.Fs.File as Files;
+uses Std.Io.Fs.Path as Paths;
+
+uses Compiler.Source.Files.PathIdentity as Identity;
+
+// Publish Content at Destination and return success or the file error.
+public function WriteFileAtomic(
+  Destination: string;
+  Content: string
+): result of (boolean, Fs.IoError);
+begin
+  const Style: Paths.Style := Paths.NativeStyle();
+  const Parent: string := Paths.Parent(Destination, Style);
+  if Parent <> '' then
+    discard try Directory.CreateAll(Parent);
+  end if;
+
+  discard try Files.PublishBytes(Destination, (Content + #10).ToUtf8Bytes());
+  return Ok(true);
+end function;
+
+function CanonicalKey(Path: string): string;
+begin
+  return case Paths.Canonical(Path) of
+    when Ok(const Resolved: string): Identity.Key(Resolved);
+    when Error(_): '';
+  end case;
+end function;
+
+// Return true if Destination resolves to a path in BuildInputs.
+public function ReplacesInput(Destination: string; BuildInputs: array of string): boolean;
+begin
+  const Key: string := Identity.Key(Destination);
+  const Canonical: string := CanonicalKey(Destination);
+  for Path: string in BuildInputs do
+    if (Identity.Key(Path) = Key) or ((Canonical <> '') and (CanonicalKey(Path) = Canonical)) then
+      return true;
+    end if;
+  end for;
+
+  return false;
+end function;
+
+end unit;
+

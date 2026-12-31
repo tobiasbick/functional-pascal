@@ -34,8 +34,7 @@ public function HostKey(): result of (string, string);
 begin
   const Key: string := try Storage.Read(Layout.Host + 'ready');
   if (Key.Length() <> 64) or (Key <> (try Inventory.Receipt(
-    Layout.Host, Layout.Binaries +
-      ['program', 'producer', 'sources', 'imports', 'guides', 'assets']
+    Layout.Host, Layout.HostFiles
   )))
   then
     return Error(Layout.Setup);
@@ -50,9 +49,9 @@ begin
     Path,
     'src/snapshot/'
   ) or S.StartsWith(Path, 'src/cui/') or S.StartsWith(Path, 'third-party/cui/')
-    or S.StartsWith(Path, 'cmake/') or S.StartsWith(Path, 'src/fpas/runtime/')
+    or S.StartsWith(Path, 'tools/bootstrap/') or S.StartsWith(Path, 'src/fpas/runtime/')
     or (Path in [
-    'CMakeLists.txt',
+    'bootstrap.sh', 'bootstrap.ps1',
     'src/fpas/compiler/compiler/source/runtimecontracts.fpas',
     'src/fpas/compiler/compiler/source/target/layout.fpas',
     'src/fpas/compiler/compiler/source/target/layout/host.fpas'
@@ -106,16 +105,16 @@ end function;
 // Return the build inputs for Guides, using checkout-relative paths as keys.
 public function Collect(Guides: array of string): result of (dict of string to string, string);
 begin
-  var Names: array of string := ['CMakeLists.txt', 'LICENSE.md'] +
+  var Names: array of string := ['bootstrap.sh', 'bootstrap.ps1', 'LICENSE.md'] +
     (try Inventory.Files('src/web', [])) +
     (try Inventory.Files('src/fpas/compiler', ['.fpas', '.fpasm', '.fpasproj'])) +
-    (try Inventory.Files('src/fpas/std', ['.fpas', '.fpasm', '.workspace', '.fpasproj'])) +
+    (try Inventory.Files('src/fpas/std', Layout.StandardFiles)) +
     (try Inventory.Files('src/fpas/runtime', ['.fpas'])) +
     (try Inventory.Files('src/snapshot/support', [])) +
     (try Inventory.Files('src/snapshot/' + Process.Platform(), [])) +
     (try Inventory.Files('src/cui', [])) +
     (try Inventory.Files('third-party/cui', [])) +
-    (try Inventory.Files('cmake', ['.cmake', '.txt'])) +
+    (try Inventory.Files('tools/bootstrap', [])) +
     (try Inventory.Files('tools/sdk-docs', ['.fpas', '.fpasproj'])) +
     (try Inventory.Files('docs/pascal/agents', ['.md']));
   for Guide: string in Guides do
@@ -130,8 +129,8 @@ begin
   return Inventory.Capture(Names);
 end function;
 
-// Compare the checkout with the validated Host. Only compiler-pipeline changes invalidate unit packages.
-public function Inspect(Host: string): result of (Snapshot, string);
+// Compare the checkout with the validated Host. For Distribution, rebuild any changed library.
+public function Inspect(Host: string; Distribution: boolean): result of (Snapshot, string);
 requires Host <> '';
 begin
   const Base: dict of string to string := try Inventory.Parse(
@@ -155,7 +154,7 @@ begin
       Compatible := Compatible and PrivateCommand(Name);
     elsif S.StartsWith(Name, 'src/fpas/std/') then
       const Leaf: boolean := (Name in Base) and (Name in Current) and (try SameUnit(Name));
-      ReuseIndex := ReuseIndex and Leaf;
+      ReuseIndex := ReuseIndex and Leaf and not Distribution;
       if (Name in Imports) or not Leaf then
         Recompile := true;
         Compatible := false;

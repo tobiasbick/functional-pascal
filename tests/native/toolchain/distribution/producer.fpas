@@ -1,0 +1,55 @@
+// [Documentation](../../../../docs/pascal/program-structure/build/distribution.md#verification)
+
+program ReleaseProducer;
+
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.Directory as Dir;
+uses Std.Io.Fs.File as File;
+uses Std.Io.Fs.Path as Paths;
+uses Std.Process as Process;
+
+begin
+  const Driver: string := Process.ExecutablePath();
+  const Home: string := Paths.Parent(Driver, Paths.NativeStyle());
+  const Args: array of string := Process.Arguments();
+  const Mismatch: string := case Process.Environment('FPAS_TEST_MISMATCH') of
+    when Ok(const Name: string): Name;
+    when Error(_): '';
+  end case;
+
+  if '--version' in Args then
+    return;
+  end if;
+
+  if ('build' in Args) and not ('runtime' in Args) and not ('--release' in Args) then
+    const Cache: string := '.bootstrap/build/' + Process.Platform() + '/dev-cache';
+    if not (Cache in Args) or (Args[0] <> '--std-root') then
+      panic('Missing SDK development options');
+    end if;
+
+    discard File.WriteText('selected-root', Args[1]).Unwrap();
+  end if;
+
+  if 'runtime' in Args then
+    discard Dir.CreateAll(Home + '/runtime').Unwrap();
+    const Archive: string := Home + '/runtime/' + Process.Platform() + '-x86_64.fpar';
+    discard File.WriteText(
+      Archive, if Mismatch = 'runtime' then
+        'damaged'
+      else
+        'stable'
+      end if
+    ).Unwrap();
+  elsif Mismatch = 'compiler' then
+    discard File.WriteText(Args[Args.Length() - 1], 'damaged').Unwrap();
+  else
+    const Target: string := Args[Args.Length() - 1];
+    discard File.Copy(Driver, Target).Unwrap();
+    if Process.Platform() = 'linux' then
+      discard Fs.SetAttribute(Target, Fs.Attribute.Executable, true, false).Unwrap();
+    end if;
+  end if;
+end;
+
+end program;
+

@@ -174,7 +174,7 @@ begin
     end case;
   end if;
 
-  const World: Semantics.WorkspaceSemantics := UnitCache.Check(var Sources, Cache);
+  const World: Semantics.WorkspaceSemantics := UnitCache.CheckForReport(var Sources, Cache);
   const Checked: Analysis.Snapshot := Analysis.Snapshot(Sources := Sources, World := World);
   const Summary: Report.Summary := Report.Build(Checked, MaxErrors);
   if Location <> '' then

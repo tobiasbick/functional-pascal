@@ -99,10 +99,10 @@ begin
   CheckCleanup(Work.Directory, 'panic', 1);
 end procedure;
 
-procedure CheckNoAllocations(SourceName: string; Routines: array of string);
+procedure CheckAllocations(Limit: int64; SourceName: string; Routines: array of string);
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();
-  const Source: string := Harness.Join(Harness.Repository(), 'tests/native/numerics/' + SourceName);
+  const Source: string := Harness.Join(Harness.Repository(), 'tests/native/' + SourceName);
   discard Harness.Compiler(
     Work.Directory, ['build', '--release', Source, 'objects.exe'], 0
   );
@@ -119,7 +119,7 @@ begin
     var Found: boolean := false;
     for Row: int64 in Rows do
       if StringField(Report, Row, 'name') = Name then
-        Assert.Equal(0, IntField(Report, Row, 'allocations'));
+        Assert.IsTrue(IntField(Report, Row, 'allocations') <= Limit);
         Found := true;
       end if;
     end for;
@@ -131,10 +131,23 @@ begin
 end procedure;
 
 @Test.Fact
+procedure GlobalUpdatesAllocateOnlyOnGrowthAndSharing();
+begin
+  CheckAllocations(40, 'profile/global_updates.fpas', ['Grow']);
+end procedure;
+
+@Test.Fact
+procedure NestedUpdatesCopySharedAncestorsOncePerBorrow();
+begin
+  CheckAllocations(48, 'profile/nested_updates.fpas', ['Insert']);
+end procedure;
+
+@Test.Fact
 procedure ConstantMembershipUsesNoHeapStorage();
 begin
-  CheckNoAllocations(
-    'ssa_membership.fpas',
+  CheckAllocations(
+    0,
+    'numerics/ssa_membership.fpas',
     ['EnumHits', 'SignedHits', 'UnsignedHits', 'NarrowMatches']
   );
 end procedure;
@@ -170,14 +183,15 @@ end procedure;
 @Test.Fact
 procedure LocalArraysAndNarrowFloatsUseNoHeapStorage();
 begin
-  CheckNoAllocations('ssa_small.fpas', ['Packed', 'Floats', 'References']);
+  CheckAllocations(0, 'numerics/ssa_small.fpas', ['Packed', 'Floats', 'References']);
 end procedure;
 
 @Test.Fact
 procedure NonEscapingObjectsSaveHeapAllocationsUnderArcStress();
 begin
-  CheckNoAllocations(
-    'ssa_frame_objects.fpas',
+  CheckAllocations(
+    0,
+    'numerics/ssa_frame_objects.fpas',
     ['UseFrames', 'UseNested', 'UseFlowFrames', 'LoopSlot', 'ForwardPair', 'ForwardRow']
   );
 end procedure;
@@ -185,8 +199,9 @@ end procedure;
 @Test.Fact
 procedure BranchesForwardFieldsAndTagsWithoutAllocations();
 begin
-  CheckNoAllocations(
-    'ssa_joins.fpas',
+  CheckAllocations(
+    0,
+    'numerics/ssa_joins.fpas',
     ['PickRecord', 'PickResult', 'PickOption', 'PickOptionRecord', 'LinearLoop']
   );
 end procedure;
@@ -194,7 +209,11 @@ end procedure;
 @Test.Fact
 procedure DirectCallsReturnLocalRecordsAndVariantsWithoutAllocations();
 begin
-  CheckNoAllocations('ssa_returns.fpas', ['Pack', 'Pick', 'TryRead', 'SelectParcel']);
+  CheckAllocations(
+    0,
+    'numerics/ssa_returns.fpas',
+    ['Pack', 'Pick', 'TryRead', 'SelectParcel', 'ForwardResult', 'ForwardOption']
+  );
 end procedure;
 
 @Test.Fact
@@ -407,6 +426,30 @@ begin
   Assert.IsTrue(IntField(AllocDoc, AllocCounters, 'arcCommits') >= 1);
   Harness.ExpectText(AllocRun.Output, ['"code":"allocation_hotspot"', '"routine":"Churn"']);
 
+  const Sample: Harness.Execution := Harness.Compiler(
+    Work.Directory, [
+      'profile', 'run', '--sample', '--sort', 'bytes', '--json',
+      'profile_fixture.fpasproj', '--', 'alloc'
+    ], 0
+  );
+  const SampleDoc: Json.JsonDocument := Json.Parse(Sample.Output.ToUtf8Bytes()).Unwrap();
+  const Leading: int64 := ArrayField(
+    SampleDoc,
+    FindField(SampleDoc, SampleDoc.Root, 'routines'),
+    'rows'
+  )[0];
+  Assert.Equal('Churn', StringField(SampleDoc, Leading, 'name'));
+  Assert.IsTrue(IntField(SampleDoc, Leading, 'allocatedBytes') >= 65536);
+  Assert.IsTrue(IntField(SampleDoc, Leading, 'allocations') >= 180);
+  const Line: int64 := ArrayField(
+    SampleDoc,
+    FindField(SampleDoc, SampleDoc.Root, 'lines'),
+    'rows'
+  )[0];
+  Assert.IsTrue(IntField(SampleDoc, Line, 'allocatedBytes') > 0);
+  Assert.ContainsText('"code":"allocation_hotspot"', Sample.Output);
+  Assert.ContainsText('"calls":null', Sample.Output);
+
   const ParallelRun: Harness.Execution := Harness.Compiler(
     Work.Directory, [
       'profile', 'run', '--json',
@@ -573,6 +616,30 @@ begin
 end procedure;
 
 @Test.Fact
+procedure ProfilesWithTheSelectedStandardLibrary();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Home: string := Work.Directory;
+  Harness.Write(Home, 'std.workspace', '{"version":1,"projects":["std.fpasproj"]}');
+  Harness.Write(
+    Home, 'std.fpasproj',
+    '{"version":1,"kind":"units","name":"standard","standard":true,' +
+    '"namespaces":["Std.ProfileFixture"],"exports":["Std.ProfileFixture"]}'
+  );
+  Harness.Write(Home, 'profilefixture.fpas', 'unit Std.ProfileFixture; end unit;');
+  Harness.Write(
+    Home, 'app.fpas',
+    'program App; uses Std.ProfileFixture as Fixture; begin null; end; end program;'
+  );
+
+  const Run: Harness.Execution := Harness.Compiler(
+    Home, ['profile', 'self', '--sample', '--summary', '--json', '--std-root', '.', 'app.fpas'], 0
+  );
+  Assert.Equal('', Run.Diagnostic);
+  Assert.ContainsText('"status":"ok"', Run.Output);
+end procedure;
+
+@Test.Fact
 procedure ProfilesCompilerAndComparesSampledBuilds();
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();
@@ -619,6 +686,76 @@ begin
   discard Harness.Compiler(
     Work.Directory, ['profile', 'self', '--compare', 'base.json', Source], 2
   );
+end procedure;
+
+// One nanosecond is the sixth decimal place of a millisecond.
+// An exact counter takes precedence over its rounded display value.
+function TimedProfile(Duration: string): string;
+begin
+  return '{"version":1,"format":"fpas-profile","status":"ok",' +
+    '"target":{"kind":"program","name":"measured"},' +
+    '"summary":{"wallNs":2000000,"activeNs":2000000,"arcNs":0,' +
+    '"allocatedBytes":0,"peakHeapBytes":0,"peakResidentBytes":0,' +
+    '"nativeAllocatedBytes":0,"sampling":0},' +
+    '"routines":{"rows":[{"name":"Compute",' + Duration + '}]},' +
+    '"lines":{"rows":[{"file":"task.fpas","routine":"Compute","line":3,' + Duration + '}]}}';
+end function;
+
+@Test.Fact
+procedure ComparesFractionalMillisecondsWithExactNanoseconds();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(Work.Directory, 'before.json', TimedProfile('"selfMs":0.123456'));
+  Harness.Write(Work.Directory, 'after.json', TimedProfile('"selfMs":0.124,"selfNs":123999'));
+
+  const Run: Harness.Execution := Harness.Compiler(
+    Work.Directory, ['profile', 'compare', '--json', 'before.json', 'after.json'], 0
+  );
+  const Doc: Json.JsonDocument := Json.Parse(Run.Output.ToUtf8Bytes()).Unwrap();
+  const Change: int64 := FindField(Doc, Doc.Root, 'comparison');
+  for Name: string in ['routines', 'lines'] do
+    const Rows: array of int64 := ArrayField(Doc, Change, Name);
+    Assert.Equal(1, Rows.Length());
+    Assert.Equal(123456, IntField(Doc, Rows[0], 'beforeSelfNs'));
+    Assert.Equal(123999, IntField(Doc, Rows[0], 'afterSelfNs'));
+    Assert.Equal(543, IntField(Doc, Rows[0], 'deltaSelfNs'));
+  end for;
+end procedure;
+
+@Test.Theory
+@Test.InlineData(false)
+@Test.InlineData(true)
+procedure AttributesLocalArcTransfersToTheTriggeringRows(Sample: boolean);
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Source: string := Harness.Join(Harness.Repository(), 'tests/native/runtime/weak_arc.fpas');
+  var Args: array of string := ['profile', 'run', '--json', '--sort', 'settles', '--limit', '200'];
+  if Sample then
+    Args := Args + ['--sample'];
+  end if;
+  const Run: Harness.Execution := Harness.Compiler(Work.Directory, Args + [Source], 0);
+  const Doc: Json.JsonDocument := Json.Parse(Run.Output.ToUtf8Bytes()).Unwrap();
+  const Summary: int64 := FindField(Doc, Doc.Root, 'summary');
+  const Total: int64 := IntField(Doc, Summary, 'arcSettles');
+  Assert.IsTrue(Total > 0);
+
+  for Name: string in ['routines', 'lines'] do
+    const Group: int64 := FindField(Doc, Doc.Root, Name);
+    var Count: int64 := 0;
+    var Nanos: int64 := 0;
+    var Previous: int64 := IntField(Doc, Summary, 'arcSettleNs');
+    for Row: int64 in ArrayField(Doc, Group, 'rows') do
+      const Pause: int64 := IntField(Doc, Row, 'arcSettleNs');
+      Assert.IsTrue((Pause >= 0) and (Pause <= Previous));
+      Assert.IsTrue(IntField(Doc, Row, 'selfNs') >= 0);
+      Previous := Pause;
+      Count := Count + IntField(Doc, Row, 'arcSettles');
+      Nanos := Nanos + Pause;
+    end for;
+
+    Assert.Equal(Total, Count);
+    Assert.Equal(IntField(Doc, Summary, 'arcSettleNs'), Nanos);
+  end for;
 end procedure;
 
 @Test.Fact

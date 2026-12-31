@@ -78,7 +78,7 @@ public function Expression(
 begin
   const K: uint64 := I.Kind;
   case K of
-    when Op.CopyValue, Op.KernelCast:
+    when Op.CopyValue:
       return A;
     when Op.BoolNot:
       return '!' + A;
@@ -104,7 +104,9 @@ begin
 
   const Width: string := N.Num(Types.ElementWidth(T) * 8);
   const Shape: string := Width + ',' + N.Bit(Types.SignedInteger(T));
-  if K = Op.Convert then
+  if K = Op.KernelCast then
+    return 'source_normalize(' + A + ',' + Shape + ')';
+  elsif K = Op.Convert then
     if Types.RuntimeNumber(T) or Types.RuntimeNumber(Source) or (T in [
       Op.TypeFloat64,
       Op.TypeChar

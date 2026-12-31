@@ -8,6 +8,10 @@ unit Compiler.Cli.Commands.Sdk.Layout;
 public const Tree: string := '.bootstrap/build/windows/';
 // Name of the native compiler.
 public const Exe: string := 'fpas.exe';
+// Executable built from the C11 snapshot.
+public const Stage1: string := 'stage1.exe';
+// Name of the release archive.
+public const Package: string := 'fpas-win-x64.zip';
 // Runtime archive relative to an SDK root.
 public const Runtime: string := 'runtime/windows-x86_64.fpar';
 // Native window library.
@@ -21,6 +25,10 @@ public const Fixture: string := 'fpas-native-fixture.dll';
 public const Tree: string := '.bootstrap/build/linux/';
 // Name of the native compiler.
 public const Exe: string := 'fpas';
+// Executable built from the C11 snapshot.
+public const Stage1: string := 'stage1';
+// Name of the release archive.
+public const Package: string := 'fpas-linux-x64.tar.gz';
 // Runtime archive relative to an SDK root.
 public const Runtime: string := 'runtime/linux-x86_64.fpar';
 // Native window library.
@@ -30,13 +38,21 @@ public const Bootstrap: string := './bootstrap.sh';
 // Native library used by the foreign call tests.
 public const Fixture: string := 'libfpas-native-fixture.so';
 #endif
+// Stage 1, the native CUI library, the test tools and the bootstrap runtime.
+public const Native: string := Tree + 'native/';
 // Stable compiler and bootstrap metadata.
 public const Host: string := Tree + 'host/';
 // Private development outputs. The published executable can be in use.
 public const Dev: string := Tree + 'dev-compiler/';
 // Generated guides and archives for the current checkout.
 public const Assets: string := Tree + 'dev-assets/';
-// Successful test input receipts and private test cache.
+// Shared project cache for development, SDK checks and guide generation.
+public const Cache: string := Tree + 'dev-cache';
+// Arguments for commands that can reuse project and unit entries.
+public const CacheOptions: array of string := ['--cache-dir', Cache];
+// Source and project files that define an installed standard library.
+public const StandardFiles: array of string := ['.fpas', '.fpasm', '.workspace', '.fpasproj'];
+// Successful test input receipts and pending full test marker.
 public const Tests: string := Tree + 'dev-tests/';
 // Standard library archive within an SDK.
 public const Library: string := 'std/std.fplib';
@@ -50,6 +66,15 @@ public const State: string := Tree + 'state/';
 public const Sdk: string := Tree + 'sdk/';
 // Files that must be present in a compiler build before publication.
 public const Binaries: array of string := [Exe, Exe + '.units', Runtime];
+// The last bootstrap step records a digest of these files in this order.
+public const HostFiles: array of string := Binaries + [
+  'seed',
+  'producer',
+  'sources',
+  'imports',
+  'guides',
+  'assets'
+];
 // Command-line flags shared by compiler invocations on the checkout.
 public const Options: array of string := ['--std-root', 'src/fpas/std', '--progress', 'off'];
 

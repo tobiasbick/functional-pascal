@@ -2,9 +2,6 @@
 
 unit Compiler.Image.TypeTable;
 
-uses Std.Collections.ArrayList as ArrayList;
-uses Std.Collections.LinkedHashMap as Maps;
-
 uses Compiler.Metadata.Encoding as Wire;
 uses Compiler.Ssa.Program as Program;
 
@@ -28,29 +25,19 @@ public type Entry = record
   public Unfinished: boolean := false;
 end record;
 
-const PageSize: int64 := 64;
-
-var Pages: array of array of Entry := [];
-var Tail: array of Entry := [];
-var Count: int64 := 0;
-var EnumFields: Maps.Table of (int64, array of array of int64) := Maps.Empty(Maps.HashInt64);
+var Entries: array of Entry := [];
+var EnumFields: dict of int64 to array of array of int64 := [:];
 
 // Read the entry at a descriptor index.
 public function Read(Id: int64): Entry;
 begin
-  const Index: int64 := Id - Wire.FirstDescriptor;
-  const Full: int64 := Pages.Length() * PageSize;
-  return if Index >= Full then
-    Tail[Index - Full]
-  else
-    Pages[Index div PageSize][Index mod PageSize]
-  end if;
+  return Entries[Id - Wire.FirstDescriptor];
 end function;
 
 // Return the number of registered descriptors currently in the table.
 public function DescriptorCount(): int64;
 begin
-  return Count;
+  return Entries.Length();
 end function;
 
 // Return the type that stores values of Id, resolving distinct types and subranges.
@@ -71,38 +58,32 @@ end function;
 // Set the entry at a previously allocated descriptor index.
 public procedure Save(Id: int64; Value: Entry);
 begin
-  const Index: int64 := Id - Wire.FirstDescriptor;
-  const Full: int64 := Pages.Length() * PageSize;
-  if Index >= Full then
-    Tail[Index - Full] := Value;
-  else
-    Pages[Index div PageSize][Index mod PageSize] := Value;
-  end if;
+  Entries[Id - Wire.FirstDescriptor] := Value;
 end procedure;
 
 // Append Value and return its stable descriptor index.
 public function Add(Value: Entry): int64;
+ensures (Out: int64): Out >= Wire.FirstDescriptor;
 begin
-  if Tail.Length() = PageSize then
-    Pages := Pages + [Tail];
-    Tail := [Value];
-  else
-    Tail := Tail + [Value];
-  end if;
-
-  Count := Count + 1;
-  return Count - 1 + Wire.FirstDescriptor;
+  const Id: int64 := Wire.FirstDescriptor + Entries.Length();
+  Entries := Entries + [Value];
+  return Id;
 end function;
 
-// Append a non-interned callable descriptor used by a prelude host import.
-public function AddPreludeCallable(
+// Append a callable descriptor and return its stable index. Returned and Parameters are type
+// IDs. Modes describe how to pass them. VariadicPrefix is the number of fixed C arguments.
+public function AddCallable(
   Returned: uint64;
   Parameters: array of uint64;
-  Modes: array of uint64
+  Modes: array of uint64;
+  VariadicPrefix: uint64
 ): int64;
+requires Modes.Length() = Parameters.Length();
+ensures (Out: int64): Out >= Wire.FirstDescriptor;
 begin
   const Desc: Program.TypeDesc := Program.TypeDesc(
-    Kind := Program.KindCallable, First := Returned, FieldTypes := Parameters, ParamModes := Modes
+    Kind := Program.KindCallable, First := Returned, Second := VariadicPrefix,
+    FieldTypes := Parameters, ParamModes := Modes
   );
   return Add(
     Entry(
@@ -226,21 +207,22 @@ begin
     end for;
   end for;
 
-  Maps.Set(var EnumFields, Id, Fields);
+  EnumFields[Id] := Fields;
   Save(Id, Item);
 end procedure;
 
 // Return the type indices of the fields for one enum variant.
 public function EnumFieldTypes(Id: int64; Tag: int64): array of int64;
 begin
-  return case Maps.TryGet(EnumFields, Id) of
-    when Some(const Fields: array of array of int64): Fields[Tag];
-    when None: [];
-  end case;
+  return if Id in EnumFields then
+    EnumFields[Id][Tag]
+  else
+    []
+  end if;
 end function;
 
 procedure PushPending(
-  var Pending: ArrayList.Buffer of uint64;
+  var Pending: array of uint64;
   Seen: dict of int64 to boolean;
   Ids: array of uint64
 );
@@ -248,7 +230,7 @@ begin
   for Value: uint64 in Ids do
     const Target: int64 := cast Value as int64;
     if (Target >= Wire.FirstDescriptor) and not (Target in Seen) then
-      ArrayList.Append(var Pending, Value);
+      Pending := Pending + [Value];
     end if;
   end for;
 end procedure;
@@ -271,15 +253,14 @@ begin
 
   // A shared or recursive member needs only one visit per search. When every reached nominal
   // descriptor is finished, cache both properties so later queries stay O(1).
-  var Pending: ArrayList.Buffer of uint64 := ArrayList.Empty();
-  ArrayList.Append(var Pending, cast Id as uint64);
+  var Pending: array of uint64 := [cast Id as uint64];
   var Seen: dict of int64 to boolean := [:];
   var SawUnfinished: boolean := false;
   var FoundOwns: boolean := Root.Owns;
   var FoundBlocker: boolean := Root.BlocksEquality;
   var Next: int64 := 0;
-  while Next < ArrayList.Length(Pending) do
-    const Current: int64 := cast ArrayList.Get(Pending, Next) as int64;
+  while Next < Pending.Length() do
+    const Current: int64 := cast Pending[Next] as int64;
     Next := Next + 1;
     if (Current < Wire.FirstDescriptor) or (Current in Seen) then
       continue;
@@ -342,30 +323,19 @@ end function;
 // Return all registered descriptors in type-ID order.
 public function All(): array of Program.TypeDesc;
 begin
-  var Out: ArrayList.Buffer of Program.TypeDesc := ArrayList.Empty();
-  ArrayList.Reserve(var Out, Count);
-  for Page: array of Entry in Pages do
-    for Item: Entry in Page do
-      const Value: Program.TypeDesc := Descriptor(Item, Out.Count);
-      ArrayList.Append(var Out, Value);
-    end for;
+  var Out: array of Program.TypeDesc := array.CreateFilled(Entries.Length(), Program.TypeDesc());
+  for I: int64 := 0 to Entries.Length() - 1 do
+    Out[I] := Descriptor(Entries[I], I);
   end for;
 
-  for Item: Entry in Tail do
-    const Value: Program.TypeDesc := Descriptor(Item, Out.Count);
-    ArrayList.Append(var Out, Value);
-  end for;
-
-  return ArrayList.Finish(Out);
+  return Out;
 end function;
 
 // Discard all descriptors before building a fresh image.
 public procedure Reset();
 begin
-  Pages := [];
-  Tail := [];
-  Count := 0;
-  EnumFields := Maps.Empty(Maps.HashInt64);
+  Entries := [];
+  EnumFields := [:];
 end procedure;
 
 end unit;

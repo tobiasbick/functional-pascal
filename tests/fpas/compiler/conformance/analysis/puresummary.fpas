@@ -6,8 +6,10 @@ uses Std.Test as Test;
 uses Std.Test.Assert as Assert;
 
 uses Compiler.Semantic.Driver.Cache as Cache;
+uses Compiler.Semantic.Driver.Cache.Summary as Summary;
 uses Compiler.Semantic.Model as Model;
 uses Compiler.Source.Directives as Directives;
+uses Compiler.Source.Wire.Stream as Wire;
 uses Compiler.Syntax.Parser as Parser;
 
 function Sample(Slots: array of int64): Model.UnitSemantics;
@@ -21,20 +23,17 @@ begin
   );
 end function;
 
-function EncodeWithDigest(Item: Model.UnitSemantics; Digest: array of uint8): array of uint8;
+function Encode(Source: Model.UnitSemantics): array of uint8;
 begin
+  var Item: Model.UnitSemantics := Source;
+  const Bytes: array of uint8 := Summary.Prepare(var Item, true);
+  const Digest: array of uint8 := Item.ExportFlowDigest;
   const Payload: array of uint8 := Cache.EncodeInterfacePayload(
-    Model.Empty(), Item with
-      ExportFlowDigest := Digest;
-    end with,
-    Model.RecordData(InterfaceBytes := [1]), Digest, Digest, 'body', false
+    Model.Empty(), Item,
+    Model.RecordData(InterfaceBytes := [1], SummaryBytes := Bytes),
+    Digest, Digest, 'body'
   );
   return Cache.DecodeInterfacePayload(Payload, Digest).SummaryBytes;
-end function;
-
-function Encode(Item: Model.UnitSemantics): array of uint8;
-begin
-  return EncodeWithDigest(Item, Cache.ExportFlowDigest(Item));
 end function;
 
 @Test.Fact
@@ -42,21 +41,58 @@ procedure FingerprintsCallbackPositionsAndRejectsBadProofs();
 begin
   const Item: Model.UnitSemantics := Sample([1, 3]);
   const Bytes: array of uint8 := Encode(Item);
-  const Summary: Model.FlowSummary := Cache.DecodeSummary(Bytes, 6).Unwrap();
-  Assert.Equal(Item.ExportEffects, Summary.ExportEffects);
-  Assert.IsTrue(Summary.ExportFlowDigest <> Cache.ExportFlowDigest(Sample([1, 2])));
-  const Altered: array of uint8 := EncodeWithDigest(Sample([1, 2]), Summary.ExportFlowDigest);
-  Assert.IsTrue(Cache.DecodeSummary(Altered, 6) is None);
-  Assert.IsTrue(Cache.DecodeSummary([], 6) is None);
-  Assert.IsTrue(Cache.DecodeSummary(Bytes[0..Bytes.Length() - 2], 6) is None);
-  Assert.IsTrue(Cache.DecodeSummary(Encode(Sample([3, 3])), 6) is None);
-  Assert.IsTrue(Cache.DecodeSummary(Encode(Sample([3, 1])), 6) is None);
-  Assert.IsTrue(Cache.DecodeSummary(Encode(Sample([6])), 6) is None);
+  const Original: Model.FlowSummary := Summary.Decode(Bytes, 6).Unwrap();
+  Assert.Equal(Item.ExportEffects, Original.ExportEffects);
+
+  var Altered: array of uint8 := Encode(Sample([1, 2]));
+  var Header: Wire.Reader := Wire.Reader(Data := Altered);
+  Assert.Equal(2, Wire.ReadNumber(var Header));
+  Assert.Equal(Item.FlowStamp, Wire.ReadFrame(var Header));
+  Assert.IsTrue(Wire.ReadFrame(var Header) <> Original.ExportFlowDigest);
+  const Start: int64 := Header.Offset - Original.ExportFlowDigest.Length();
+  for I: int64 := 0 to Original.ExportFlowDigest.Length() - 1 do
+    Altered[Start + I] := Original.ExportFlowDigest[I];
+  end for;
+
+  Assert.IsTrue(Summary.Decode(Altered, 6) is None);
+  Assert.IsTrue(Summary.Decode([], 6) is None);
+  Assert.IsTrue(Summary.Decode(Bytes[0..Bytes.Length() - 2], 6) is None);
+  Assert.IsTrue(Summary.Decode(Encode(Sample([3, 3])), 6) is None);
+  Assert.IsTrue(Summary.Decode(Encode(Sample([3, 1])), 6) is None);
+  Assert.IsTrue(Summary.Decode(Encode(Sample([6])), 6) is None);
 
   var Incompatible: array of uint8 := Bytes;
   Incompatible[0] := 0;
-  Assert.IsFalse(Cache.SummaryWasValidated(Incompatible));
-  Assert.IsTrue(Cache.DecodeSummary(Incompatible, 6) is None);
+  Assert.IsTrue(Summary.Decode(Incompatible, 6) is None);
+end procedure;
+
+@Test.Fact
+procedure SeparatesPublicFactsFromPrivateChecks();
+begin
+  var Item: Model.UnitSemantics := Sample([1, 3]);
+  Item.ExportIndirects := [Model.SymbolIndirect(Slot := 1, SigKey := 'callback')];
+  const Original: Model.FlowSummary := Summary.Decode(Encode(Item), 6).Unwrap();
+  Item.HasStartupGlobal := true;
+  Item.IndirectCheckSigs := ['callback'];
+  Item.CallableTargets := [Model.CallableEffect(SigKey := 'callback')];
+  const Local: Model.FlowSummary := Summary.Decode(Encode(Item), 6).Unwrap();
+  Assert.IsTrue(Local.HasStartupGlobal);
+  Assert.Equal(Item.IndirectCheckSigs, Local.IndirectCheckSigs);
+  Assert.Equal(Item.ExportIndirects, Local.ExportIndirects);
+  Assert.Equal(Item.CallableTargets, Local.CallableTargets);
+  Assert.Equal(Original.ExportFlowDigest, Local.ExportFlowDigest);
+
+  Item.HasParallel := true;
+  Assert.Equal(0, Summary.Prepare(var Item, false).Length());
+  Assert.IsTrue(Item.ExportFlowDigest <> Original.ExportFlowDigest);
+  const Worker: Model.FlowSummary := Summary.Decode(Encode(Item), 6).Unwrap();
+  Assert.IsTrue(Worker.HasParallel);
+  Assert.Equal(Item.ExportFlowDigest, Worker.ExportFlowDigest);
+
+  Item.FlowValidated := false;
+  Item.FlowStamp := [];
+  Assert.Equal(0, Summary.Prepare(var Item, true).Length());
+  Assert.Equal(Worker.ExportFlowDigest, Item.ExportFlowDigest);
 end procedure;
 
 end unit;

@@ -8,6 +8,7 @@ The examples below use Linux paths in a source checkout.
 To update the compiler itself, [bootstrap the checkout](../build/bootstrap.md#verify-a-change) once.
 Then run [`fpas sdk build`](../build/sdk-driver.md) from the repository root.
 Use [`fpas sdk test`](../build/sdk-driver.md#test-selection) to run affected checks after a successful `fpas sdk test --all`.
+Run [`fpas sdk web`](../compiler/web.md#test-the-browser-host) to verify the CUI browser module. Use `--update` to replace the bundled module.
 Use `fpas sdk dist` to package the SDK and `fpas sdk clean` to remove development outputs.
 Run [`fpas sdk snapshot NEW_DIRECTORY`](../build/snapshot.md) to generate Stage 1 sources for this host.
 

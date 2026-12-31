@@ -16,7 +16,14 @@ uses Compiler.Ssa.Passes.Exclusive as Exclusive;
 uses Compiler.Ssa.Program as Image;
 uses Runtime.Layout as Layout;
 
-function Kernel(G: Ssa.Graph; I: Ssa.Instruction; A: string; B: string; C: string): string;
+function Kernel(
+  G: Ssa.Graph;
+  I: Ssa.Instruction;
+  Args: array of string;
+  A: string;
+  B: string;
+  C: string
+): string;
 begin
   case I.Kind of
     // The portable snapshot always selects the baseline FPASM implementation.
@@ -24,21 +31,47 @@ begin
       return '0';
     when Op.KernelSelect:
       return A + '?' + B + ':' + C;
+    when Op.SpanWritable:
+      return 'fpn_span_writable(' + A + ')';
     when Op.SpanAddress:
       return A + '+' + N.Num(Layout.ObjectFields);
     when Op.SpanLength:
       return 'source_load(' + A + ',' + N.Num(Layout.ObjectLength) + ',8)';
-    when Op.SpanLoad:
-      const Width: int64 := Op.Lanes(G.ValueRoles[I.Destination]);
+    when Op.SpanLoad, Op.SpanStore:
+      const Store: boolean := I.Kind = Op.SpanStore;
+      const Id: int64 := if Store then
+        I.Inputs[3]
+      else
+        I.Destination
+      end if;
+      const Width: int64 := Op.Lanes(G.ValueRoles[Id]);
+      const Span: string := A + ',' + B + ',' + C + ',';
       if Width = 1 then
-        if G.ValueTypes[I.Destination] <> Op.TypeUInt8 then
-          Origin.Fail('Expected byte span');
+        const T: uint64 := G.ValueTypes[Id];
+        const Size: uint64 := Types.ElementWidth(T);
+        const Bytes: string := N.Num(Size);
+        const Address: string := if I.Aux0 <> 0 then
+          'span_at(' + Span + Bytes + ')'
+        else
+          'span_element(' + Span + Bytes + ')'
+        end if;
+        if Store then
+          return 'source_store(' + Address + ',0,' + Args[Id] + ',' + Bytes + ')';
         end if;
 
-        return '*(uint8_t*)span_at(' + A + ',' + B + ',' + C + ',1)';
+        const Value: string := 'source_load(' + Address + ',0,' + Bytes + ')';
+        return if Types.SignedInteger(T) and (Size < 8) then
+          'source_normalize(' + Value + ',' + N.Num(Size * 8) + ',1)'
+        else
+          Value
+        end if;
       end if;
 
-      return 'span_read(' + A + ',' + B + ',' + C + ',' + N.IndexOf(Width) + ')';
+      if Store then
+        return 'span_write(' + Span + N.IndexOf(Width) + ',' + Args[Id] + ')';
+      end if;
+
+      return 'span_read(' + Span + N.IndexOf(Width) + ')';
     when Op.ByteSplat:
       return 'splat(' + A + ')';
     when Op.ByteBinary:
@@ -58,15 +91,16 @@ begin
   end case;
 end function;
 
-// Emit instruction I from graph G of Prog into Out. Args maps SSA values to C names.
+// Emit instruction I from graph G of routine Id in Prog into Out. Args maps SSA values to C names.
 public procedure Emit(
   var Out: Text.Buffer;
   Prog: Image.Module;
+  Id: int64;
   G: Ssa.Graph;
   I: Ssa.Instruction;
   Args: array of string
 );
-requires Args.Length() = G.ValueTypes.Length();
+requires (Id >= 0) and (Id < Prog.Routines.Length()) and (Args.Length() = G.ValueTypes.Length());
 begin
   const K: uint64 := I.Kind;
   if K = Op.SpanKeep then
@@ -100,21 +134,25 @@ begin
       Expr := Scalar.Expression(Prog, I, T, Source, A, B);
     when Op.Alloc, Op.Free, Op.LoadU8, Op.LoadU64, Op.LoadAddress, Op.StoreU8, Op.StoreU64, Op.StoreAddress, Op.CopyMemory, Op.ZeroMemory, Op.StaticText, Op.RuntimeStack, Op.RuntimeImage, Op.RuntimeService, Op.CallC, Op.RuntimeCallback, Op.InvokeNative, Op.AtomicFence, Op.CpuPause, Op.AtomicLoad, Op.AtomicStore, Op.AtomicExchange, Op.AtomicFetchAdd, Op.AtomicCompareExchange:
       Expr := Raw.Expression(var Out, Prog, G, I, Args, A, B, C);
-    when Op.FeatureTest, Op.KernelSelect, Op.SpanAddress, Op.SpanLength, Op.SpanLoad, Op.ByteSplat, Op.ByteBinary, Op.ByteMask:
-      Expr := Kernel(G, I, A, B, C);
+    when Op.FeatureTest, Op.KernelSelect, Op.SpanWritable, Op.SpanAddress, Op.SpanLength, Op.SpanLoad, Op.SpanStore, Op.ByteSplat, Op.ByteBinary, Op.ByteMask:
+      Expr := Kernel(G, I, Args, A, B, C);
     else
       Expr := Managed.Expression(var Out, Prog, G, I, Args, A, B, C);
   end case;
 
   if Expr = '' then
-    Origin.Fail('Unsupported C11 operation ' + N.Num(K));
+    Origin.Fail(
+      'Unsupported C11 operation ' + N.Num(K) + ' in ' + N.Text(Prog, Prog.Routines[Id].Name)
+    );
   end if;
 
   if I.Destination >= 0 then
     Text.Append(var Out, Args[I.Destination] + '=');
   end if;
 
-  if ((K = Op.MakeAggregate) and (I.Aux1 = Exclusive.Consumes)
+  if (K in [Op.AllocArray, Op.SpanWritable]) and (I.Aux1 = Exclusive.Consumes) then
+    Expr := 'claim_array(' + Expr + ')';
+  elsif ((K = Op.MakeAggregate) and (I.Aux1 = Exclusive.Consumes)
     and ((Count > 0) or (Types.Kind(
     Prog,
     G.ValueTypes[I.Destination]

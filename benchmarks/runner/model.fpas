@@ -417,7 +417,14 @@ begin
       'integer-phase', 'integer-distance'
     ];
   elsif Name = 'arrays' then
-    return ['array-sort', 'array-sorted', 'array-filter', 'array-same', 'array-parallel'];
+    return [
+      'array-sort',
+      'array-sorted',
+      'array-filter',
+      'array-same',
+      'array-fill',
+      'array-parallel'
+    ];
   elsif Name = 'dictionary' then
     return ['dict-keys', 'dict-values', 'dict-paired', 'dict-same', 'dict-versions'];
   elsif Name = 'lifetimes' then

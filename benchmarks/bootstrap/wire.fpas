@@ -53,7 +53,8 @@ begin
     panic('Invalid wire stream');
   end if;
 
-  Console.WriteLn($"checksum={Wire.Checksum(Data, 0, Data.Length())}");
+  // Keep the workload checksum independent of the cache trailer format.
+  Console.WriteLn($"checksum={Wire.ImageChecksum(Data, 0, Data.Length())}");
 end;
 
 end program;

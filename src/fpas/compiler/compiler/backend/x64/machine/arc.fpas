@@ -106,7 +106,10 @@ public function Constructor(
 begin
   if Step.Kind = Op.AllocArray then
     const Module: Program.Module := Code.Program();
-    return Types.Managed(Module, Types.Desc(Module, Graph.RegisterTypes[Step.Destination]).First);
+    // Only the uninitialized reference slots use fpn_arc_make.
+    return (Step.Inputs.Length() = 1) and Types.Managed(
+      Module, Types.Desc(Module, Graph.RegisterTypes[Step.Destination]).First
+    );
   end if;
 
   if not (Step.Kind in [Op.MakeAggregate, Op.MakeVariant, Op.MakeClosure])

@@ -85,8 +85,7 @@ end function;
 procedure Fallback(F: Frame.Layout; Test: uint8; Target: int64; var Jumps: array of Transfers.Jump);
 begin
   Code.EmitBytes(F.State, [$0f, Test]);
-  Jumps := Jumps + [Transfers.Jump(Site := Code.Here(F.State), Target := Target)];
-  Code.Emit32(F.State, 0);
+  Transfers.JumpTo(F, -1, Target, var Jumps);
 end procedure;
 
 // Test a counted vector loop in block B of Graph once in frame F. If a guard fails,

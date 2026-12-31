@@ -189,6 +189,86 @@ begin
 end procedure;
 
 @Test.Fact
+procedure ReachesALoopHeaderThroughReverseOrderedBlocks();
+begin
+  const Word: uint64 := Op.TypeInt64;
+  const Flag: uint64 := Op.TypeBoolean;
+  // The new definition travels through blocks 4, 3 and 2 before it reaches block 1.
+  const Source: Ssa.Graph := NewGraph(
+    [Word, Word, Flag], Word, [Word, Word, Flag],
+    [
+      Ssa.Block(Terminator := Op.TermJump, Edges := [Ssa.Edge(Target := 1)]),
+      Ssa.Block(
+        Terminator := Op.TermBranch, Operand := 2,
+        Edges := [Ssa.Edge(Target := 5), Ssa.Edge(Target := 6)]
+      ),
+      Ssa.Block(Terminator := Op.TermJump, Edges := [Ssa.Edge(Target := 1)]),
+      Ssa.Block(Terminator := Op.TermJump, Edges := [Ssa.Edge(Target := 2)]),
+      Ssa.Block(Terminator := Op.TermJump, Edges := [Ssa.Edge(Target := 3)]),
+      Ssa.Block(
+        Operations := [Ssa.Instruction(Kind := Op.Add, Destination := 0, Inputs := [0, 1])],
+        Terminator := Op.TermJump, Edges := [Ssa.Edge(Target := 4)]
+      ),
+      Ssa.Block(Terminator := Op.TermReturn, Operand := 0)
+    ]
+  );
+  const Graph: Ssa.Graph := Build.Construct(Source);
+  Assert.Equal('', Verify.Check(Graph));
+  Assert.Equal(1, Graph.Blocks[1].Parameters.Length());
+  Assert.Equal(Graph.Blocks[1].Parameters[0], Graph.Blocks[6].Operand);
+  Assert.Equal(Graph.Blocks[1].Parameters[0], Graph.Blocks[5].Operations[0].Inputs[0]);
+  Assert.Equal(Graph.Blocks[5].Operations[0].Destination, Graph.Blocks[2].Edges[0].Arguments[0]);
+end procedure;
+
+@Test.Fact
+procedure RenamesRepeatedWritesAfterReadingEveryOperand();
+begin
+  const Text: uint64 := Op.TypeString;
+  const Word: uint64 := Op.TypeInt64;
+  var Steps: array of Ssa.Instruction := [];
+  for I: int64 := 0 to 63 do
+    Steps := Steps + [
+      Ssa.Instruction(Kind := Op.CopyValue, Destination := 1, Inputs := [1]),
+      Ssa.Instruction(Kind := Op.GlobalSet, Inputs := [1]),
+      Ssa.Instruction(Kind := Op.Add, Destination := 0, Inputs := [0, 0])
+    ];
+  end for;
+  const Source: Ssa.Graph := NewGraph(
+    [Word, Text], Word, [Word, Text],
+    [
+      Ssa.Block(Terminator := Op.TermJump, Edges := [Ssa.Edge(Target := 1)]),
+      Ssa.Block(Operations := Steps, Terminator := Op.TermReturn, Operand := 0)
+    ]
+  ) with
+    ValueTraced := [false, true];
+  end with;
+
+  const Graph: Ssa.Graph := Build.Construct(Source);
+  Assert.Equal('', Verify.Check(Graph));
+  Assert.Equal(130, Graph.ValueTypes.Length());
+  var LastWord: int64 := 0;
+  var LastText: int64 := 1;
+  for I: int64 := 0 to 63 do
+    const Copy: Ssa.Instruction := Graph.Blocks[1].Operations[3 * I];
+    const Store: Ssa.Instruction := Graph.Blocks[1].Operations[3 * I + 1];
+    const Sum: Ssa.Instruction := Graph.Blocks[1].Operations[3 * I + 2];
+    Assert.Equal([LastText], Copy.Inputs);
+    Assert.Equal([Copy.Destination], Store.Inputs);
+    Assert.Equal(-1, Store.Destination);
+    Assert.Equal([LastWord, LastWord], Sum.Inputs);
+    LastText := Copy.Destination;
+    LastWord := Sum.Destination;
+    Assert.Equal(Text, Graph.ValueTypes[LastText]);
+    Assert.IsTrue(Graph.ValueTraced[LastText]);
+    Assert.Equal(Word, Graph.ValueTypes[LastWord]);
+    Assert.IsFalse(Graph.ValueTraced[LastWord]);
+  end for;
+
+  Assert.Equal(LastWord, Graph.Blocks[1].Operand);
+  Assert.Equal(0, Source.Blocks[1].Operations[2].Destination);
+end procedure;
+
+@Test.Fact
 procedure MergesSparseRegistersAcrossWordBoundaries();
 begin
   const Word: uint64 := Op.TypeInt64;
@@ -351,6 +431,27 @@ begin
   Graph.Slots := [Ssa.Slot(TypeId := Op.TypeString, Traced := true)];
   Assert.Equal('', Verify.Check(Graph));
   Graph.Blocks[0].Operations[0].Inputs := [0, 0, 0];
+  Assert.ContainsText('wrong operand count', Verify.Check(Graph));
+end procedure;
+
+@Test.Fact
+procedure VerifiesTheCountAndOperandsOfArrayFills();
+begin
+  var Graph: Ssa.Graph := NewGraph(
+    [Op.TypeInt64, Op.TypeUInt8], 512, [Op.TypeInt64, Op.TypeUInt8, 512],
+    [
+      Ssa.Block(
+        Parameters := [0, 1],
+        Operations := [Ssa.Instruction(Kind := Op.AllocArray, Destination := 2, Inputs := [0, 1])],
+        Terminator := Op.TermReturn, Operand := 2
+      )
+    ]
+  );
+  Graph.ValueTraced[2] := true;
+  Assert.Equal('', Verify.Check(Graph));
+  Graph.Blocks[0].Operations[0].Inputs := [1, 0];
+  Assert.ContainsText('expected a count', Verify.Check(Graph));
+  Graph.Blocks[0].Operations[0].Inputs := [0, 1, 1];
   Assert.ContainsText('wrong operand count', Verify.Check(Graph));
 end procedure;
 

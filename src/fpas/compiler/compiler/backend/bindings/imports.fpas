@@ -184,8 +184,11 @@ public const FpnSpanWritable: uint64 := 149;
 // Copy a caller-owned byte range into a compact array.
 public const FpnCCopyBytes: uint64 := 150;
 
+// Allocate an array and fill it with a single evaluated value.
+public const FpnArrayFill: uint64 := 151;
+
 // Number of runtime ABI adapters.
-public const Count: uint64 := 151;
+public const Count: uint64 := 152;
 
 // Return the native handler for a built-in host operation or the general host dispatcher.
 public function HostHandler(Id: uint64): uint64;
@@ -415,7 +418,8 @@ begin
     Entry(Name := 'fpn_arc_split', Shape := 'aa'),
     Entry(Name := 'fpn_dict_erase', Shape := 'uuu'),
     Entry(Name := 'fpn_span_writable', Shape := 'uu'),
-    Entry(Name := 'fpn_c_copy_bytes', Shape := 'uau')
+    Entry(Name := 'fpn_c_copy_bytes', Shape := 'uau'),
+    Entry(Name := 'fpn_array_fill', Shape := 'uduuu')
   ];
 end function;
 

@@ -539,9 +539,49 @@ begin
   end if;
 end procedure;
 
-// Count a successful native allocation of Bytes at Block while Profile is active.
+// Return the first mapped frame of Execution, or NullAddress without a managed caller.
 @Rt.Routine
-public procedure NativeAlloc(Profile: Mem.Address; Block: Mem.Address; Bytes: uint64);
+public function ActiveFrame(Execution: Mem.Address): Mem.Address;
+begin
+  if Execution = Mem.NullAddress then
+    return Mem.NullAddress;
+  end if;
+
+  return FrameStacks.Mapped(Mem.LoadAddress(Execution, Layout.ExecutionFrames));
+end function;
+
+// Return the routine counters for Frame while Profile is locked. The address
+// expires when the routine table grows. A missing row returns NullAddress.
+@Rt.Routine
+public function RoutineFor(Profile: Mem.Address; Frame: Mem.Address): Mem.Address;
+begin
+  if Frame = Mem.NullAddress then
+    return Frame;
+  end if;
+  const Meta: Mem.Address := Mem.LoadAddress(Frame, Layout.FrameLayout);
+  if Meta = Mem.NullAddress then
+    return Mem.NullAddress;
+  end if;
+  const Found: Mem.Address := Table.Find(
+    Addressing.At(Profile, Layout.ProfileRoutines), Layout.ProfileRowRoutineSize,
+    Meta, Mem.NullAddress, cast 0 as uint64
+  );
+  if Found = Mem.NullAddress then
+    IncDroppedRoutines(Profile);
+  end if;
+
+  return Found;
+end function;
+
+// Count a successful native allocation of Bytes at Block in Profile and
+// attribute it to the current routine of Execution under the same lock.
+@Rt.Routine
+public procedure NativeAlloc(
+  Profile: Mem.Address;
+  Execution: Mem.Address;
+  Block: Mem.Address;
+  Bytes: uint64
+);
 begin
   if (Profile = Mem.NullAddress) or Table.IsSamplerThread() then
     return;
@@ -559,41 +599,10 @@ begin
     end if;
 
     TrackNativeAlloc(NativeTable(Profile), Mem.AddressBits(Block), Bytes);
-    LeaveUpdate(Profile);
-  end if;
-
-  Table.Unlock();
-end procedure;
-
-// Charge a Bytes-sized native allocation to the active routine in Execution and to Profile.
-@Rt.Routine
-public procedure ChargeNative(Profile: Mem.Address; Execution: Mem.Address; Bytes: uint64);
-begin
-  if (Profile = Mem.NullAddress) or (Execution = Mem.NullAddress)
-    or (Sampling(Profile) <> cast 0 as uint64)
-    or Table.IsSamplerThread()
-  then
-    return;
-  end if;
-
-  Table.Lock();
-  if Finished(Profile) = cast 0 as uint64 then
-    EnterUpdate(Profile);
-    const Frame: Mem.Address := FrameStacks.Mapped(
-      Mem.LoadAddress(Execution, Layout.ExecutionFrames)
-    );
-    if Frame <> Mem.NullAddress then
-      const Meta: Mem.Address := Mem.LoadAddress(Frame, Layout.FrameLayout);
-      const Routine: Mem.Address := Table.Find(
-        Addressing.At(Profile, Layout.ProfileRoutines), Layout.ProfileRowRoutineSize,
-        Meta, Mem.NullAddress, cast 0 as uint64
-      );
-      if Routine = Mem.NullAddress then
-        IncDroppedRoutines(Profile);
-      else
-        Table.SaturatingAdd(Routine, Layout.ProfileRowNativeAllocations, cast 1 as uint64);
-        Table.SaturatingAdd(Routine, Layout.ProfileRowNativeBytes, Bytes);
-      end if;
+    const Routine: Mem.Address := RoutineFor(Profile, ActiveFrame(Execution));
+    if Routine <> Mem.NullAddress then
+      Table.SaturatingAdd(Routine, Layout.ProfileRowNativeAllocations, cast 1 as uint64);
+      Table.SaturatingAdd(Routine, Layout.ProfileRowNativeBytes, Bytes);
     end if;
 
     LeaveUpdate(Profile);

@@ -5,9 +5,16 @@
   "namespaces": ["Compiler.Backend"],
   "exports": [
     "Compiler.Backend.C11.Writer",
+    "Compiler.Backend.Code",
     "Compiler.Backend.Executable",
+    "Compiler.Backend.Reachability",
     "Compiler.Backend.Wasm.Writer",
     "Compiler.Backend.X64.Object.Builder",
+    "Compiler.Backend.X64.Object.Bundles",
+    "Compiler.Backend.X64.Object.Codec",
+    "Compiler.Backend.X64.Object.Descriptors",
+    "Compiler.Backend.X64.Object.Keys",
+    "Compiler.Backend.X64.Object.Model",
     "Compiler.Backend.X64.Object.Link",
     "Compiler.Backend.X64.Object.Manifest"
   ],

@@ -1,0 +1,39 @@
+// [Documentation](../../../../../docs/pascal/std/collections/linkedhashmap.md#source)
+
+unit Std.Collections.LinkedHashMap.Hashing;
+
+// Hash all bits of signed Key. Mix the upper word only when it is nonzero,
+// then apply the same 32-bit finalizer to the combined words.
+public function HashInt64(Key: int64): uint64;
+begin
+  block entry:
+    %bits: uint64 := u64.from_i64 Key
+    %lo: uint32 := u32.trunc_u64 %bits
+    %top: uint64 := u64.shr %bits, 32
+    %hi: uint32 := u32.trunc_u64 %top
+    %wide: boolean := u32.ne %hi, 0
+    %first: uint32 := select<uint32> %wide, %hi, %lo
+    jump mix(%first, %wide)
+
+  block mix(%word: uint32, %upper: boolean):
+    %a: uint32 := u32.shr %word, 16
+    %b: uint32 := u32.xor %word, %a
+    %c: uint32 := u32.mul %b, 2246822507
+    %d: uint32 := u32.shr %c, 13
+    %e: uint32 := u32.xor %c, %d
+    %f: uint32 := u32.mul %e, 3266489909
+    %g: uint32 := u32.shr %f, 16
+    %code: uint32 := u32.xor %f, %g
+    branch %upper, combine, done
+
+  block combine:
+    %both: uint32 := u32.xor %lo, %code
+    jump mix(%both, false)
+
+  block done:
+    %hash: uint64 := u64.zext_u32 %code
+    return %hash
+end function;
+
+end unit;
+

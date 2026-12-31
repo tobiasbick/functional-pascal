@@ -9,7 +9,6 @@ uses Std.Text.Strings as Strings;
 uses Compiler.Source.Diagnostics as Diagnostics;
 uses Compiler.Source.Files.Inputs as Inputs;
 uses Compiler.Source.Files.PathIdentity as Identity;
-uses Compiler.Source.Target as TargetInfo;
 uses Compiler.Syntax.Pool as Syntax;
 uses Compiler.Workspace.Files as Files;
 uses Compiler.Workspace.FpLib as FpLib;
@@ -252,7 +251,6 @@ begin
     const Capture: boolean := Inputs.CapturesBuild();
     const Style: Paths.Style := Paths.NativeStyle();
     const LibPath: string := Paths.Join(StandardRoot, FpLib.FileName, Style);
-    const IndexPath: string := Paths.Join(StandardRoot, SdkIndex.FileName, Style);
     var LoadedFromIndex: boolean := false;
     case FpLib.OpenStd(StandardRoot) of
       when Some(const Lib: FpLib.ArchiveIndex):
@@ -279,26 +277,6 @@ begin
       when None:
         null;
     end case;
-
-    if not LoadedFromIndex and not TargetInfo.Wasm() then
-      case Files.Bytes(var Sources, IndexPath, Capture) of
-        when Some(const IndexBytes: array of uint8):
-          LoadedFromIndex := TryLoadSdkIndex(
-            StandardRoot,
-            IndexBytes,
-            var Sources,
-            Capture,
-            IndexPath,
-            var StandardManifest,
-            var StandardRoots,
-            var StandardProjects,
-            var StandardIndexCache,
-            var StandardDigest
-          );
-        when None:
-          null;
-      end case;
-    end if;
 
     if not LoadedFromIndex then
       StandardManifest := Paths.Join(StandardRoot, 'std.workspace', Paths.NativeStyle());
@@ -541,19 +519,13 @@ end function;
 // Report whether the source at Path declares a program.
 public function IsProgram(var State: Snapshot; Path: string): boolean;
 begin
-  var Sources: Files.Cache := State.Sources;
-  const Found: option of Files.Entry := Files.Header(var Sources, Path, true);
-  State.Sources := Sources;
-  return Files.IsProgram(Found);
+  return Files.IsProgram(Files.Header(var State.Sources, Path, true));
 end function;
 
 // Return the syntax at Path. The result is shared among all project owners in State.
 public function Parse(var State: Snapshot; Path: string): option of Syntax.SyntaxFile;
 begin
-  var Sources: Files.Cache := State.Sources;
-  const Parsed: option of Syntax.SyntaxFile := Files.Syntax(var Sources, Path, true);
-  State.Sources := Sources;
-  return Parsed;
+  return Files.Syntax(var State.Sources, Path, true);
 end function;
 
 // Resolve SDK unit headings and validate their manifests within State.
@@ -566,14 +538,9 @@ begin
       null;
   end case;
 
-  var Sources: Files.Cache := State.Sources;
   const Capture: boolean := Inputs.CapturesBuild();
-  var Catalog: Units.Index := Units.Read(
-    var Sources,
-    State.StandardProjects,
-    Capture
-  );
-  State.Sources := Sources;
+  const ProjectsToRead: array of Projects.ProjectSpec := State.StandardProjects;
+  var Catalog: Units.Index := Units.Read(var State.Sources, ProjectsToRead, Capture);
   Catalog.Problems := Checks.Validate(State.StandardRoots, State.StandardProjects, Catalog, true);
   if not Capture then
     State.StandardIndexCache := Some(Catalog);

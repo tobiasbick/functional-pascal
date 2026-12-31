@@ -3,470 +3,55 @@
 unit Compiler.Semantic.Flow.Effects.Propagation;
 
 uses Std.Collections.ArrayList as ArrayList;
-uses Std.Collections.Arrays as Arrays;
 uses Std.Collections.LinkedHashMap as Maps;
-uses Std.Text.Format as Format;
 
 uses Compiler.Semantic.Flow.Effects as Effects;
+uses Compiler.Semantic.Flow.Effects.Callables as Callables;
+uses Compiler.Semantic.Flow.Effects.Checks as Checks;
 uses Compiler.Semantic.Flow.Effects.Conditional as Conditional;
 uses Compiler.Semantic.Flow.Effects.Graphs as Graphs;
 uses Compiler.Semantic.Flow.Effects.Implied as Calls;
 uses Compiler.Semantic.Flow.Effects.Initialization as Initialization;
 uses Compiler.Semantic.Flow.Effects.Purity as Purity;
+uses Compiler.Semantic.Flow.Effects.Summaries as Summaries;
 uses Compiler.Semantic.Model as Model;
 uses Compiler.Semantic.Types as Types;
-uses Compiler.Source.DiagnosticCodes as Codes;
-uses Compiler.Source.Diagnostics as Diagnostics;
-uses Compiler.Source.Directives as Directives;
 uses Compiler.Source.Files.Inputs as Inputs;
-uses Compiler.Syntax.Nodes as Nodes;
 
-procedure AddFlag(var Set: Graphs.FlagSet; Id: int64);
-begin
-  if not Maps.Contains(Set, Id) then
-    Maps.Set(var Set, Id, true);
-  end if;
-end procedure;
+// Effects that cross a call edge. No-return and purity depend on the caller's context.
+const HostFacts: int64 := Model.EffectNondeterministic or Model.EffectRawOrAtomic
+  or Model.EffectForeignCall or Model.EffectEscapeOrIdentity;
+const Inherited: int64 := HostFacts or Model.EffectMayPerformIo or Model.EffectMayReadMutableGlobal
+  or Model.EffectCpuRestricted or Model.EffectRestricted or Model.EffectUnresolved
+  or Model.EffectUnprovable or Model.EffectMutableGlobalWrite;
 
-// Type IDs preserve argument labels, even on nested callables. Hash only the outer
-// component shapes and let Types.Same compare the complete signature.
-function SignatureHash(Store: Types.Table; Id: int64): uint64;
-begin
-  const Shape: Types.TypeInfo := Types.Read(Store, Id);
-  var Hash: uint64 := Maps.HashInt64(Shape.Parts.Length());
-  for Part: int64 in Shape.Parts do
-    const Component: Types.TypeInfo := Types.Read(Store, Part);
-    Hash := (Hash shl 5) xor Maps.HashInt64(
-      Types.TagCode(Component.Tag)
-    ) xor Maps.HashInt64(
-      Component.Parts.Length()
-    ) xor Maps.HashInt64(
-      Component.Borrows.Length()
-    ) xor Maps.HashInt64(
-      if Component.IsPure then
-        1
-      else
-        0
-      end if
-    ) xor Maps.HashInt64(
-      Component.Declaration
-    ) xor Maps.HashText(Component.Name);
-  end for;
-
-  if Shape.IsPure then
-    Hash := (Hash shl 5) xor Maps.HashInt64(1);
-  end if;
-
-  return Hash;
-end function;
-
-function ActiveUnit(Item: Model.UnitSemantics; Expanded: dict of int64 to boolean): boolean;
-begin
-  return not Item.FlowValidated or (Item.UnitId in Expanded);
-end function;
-
-function TargetOwnerUnit(
-  State: Model.WorkspaceSemantics;
-  Implied: Calls.Findings;
-  TargetId: int64
-): int64;
-begin
-  if TargetId < State.SymbolCount then
-    return Model.SymbolAt(State, TargetId).OwnerUnit;
-  end if;
-
-  return case Maps.TryGet(Implied.NodeOwners, TargetId) of
-    when Some(const Owner: int64): Owner;
-    when None: -1;
-  end case;
-end function;
-
-// Group ordinary and instantiated targets from active units by callable type.
-function CallTargets(
-  State: Model.WorkspaceSemantics;
-  Instances: Graphs.EdgeMap;
-  Expanded: dict of int64 to boolean
-): Graphs.EdgeMap;
-begin
-  const Store: Types.Table := State.TypeTable;
-  var Targets: Graphs.EdgeMap := Maps.EmptyWithEquality(
-    function(Key: int64): uint64 begin
-      return SignatureHash(Store, Key);
-    end function,
-    function(Left: int64; Right: int64): boolean begin
-      return Types.Same(Store, Left, Right);
-    end function
-  );
-  for Group: Maps.Entry of (int64, dict of int64 to boolean) in Maps.Entries(Instances) do
-    for TargetId: int64 in Group.Value do
-      Graphs.AddEdge(var Targets, Group.Key, TargetId);
-    end for;
-  end for;
-
-  for Item: Model.UnitSemantics in State.Units do
-    if not ActiveUnit(Item, Expanded) then
-      continue;
-    end if;
-
-    for Id: int64 in Item.Closures do
-      Graphs.AddEdge(var Targets, Model.SymbolAt(State, Id).TypeId, Id);
-    end for;
-
-    for Page: array of Model.RefRecord in Item.References do
-      for Use: Model.RefRecord in Page do
-        if Use.IsCall then
-          continue;
-        end if;
-        const Target: Model.Symbol := Model.SymbolAt(State, Use.TargetSymbol);
-        if Effects.IsRoutine(Target) then
-          Graphs.AddEdge(var Targets, Target.TypeId, Target.Id);
-        end if;
-      end for;
-    end for;
-  end for;
-
-  return Targets;
-end function;
-
-procedure AddSigNode(
-  var Map: Maps.Table of (string, dict of int64 to boolean);
-  SigKey: string;
-  NodeId: int64
-);
-begin
-  var Items: dict of int64 to boolean := case Maps.TryGet(Map, SigKey) of
-    when Some(const Existing: dict of int64 to boolean): Existing;
-    when None: [:];
-  end case;
-  if not (NodeId in Items) then
-    Items[NodeId] := true;
-    Maps.Set(var Map, SigKey, Items);
-  end if;
-end procedure;
-
-procedure SeedBits(
-  NodeId: int64;
-  Bits: int64;
-  Restriction: string;
-  var Direct: Graphs.FlagSet;
-  var Mutable: Graphs.FlagSet;
-  var CpuHost: Graphs.FlagSet;
-  var Writes: Graphs.FlagSet;
+procedure Seed(
+  var Known: Graphs.Facts;
   var Restrictions: Graphs.LabelMap;
-  var UnknownOrigin: Graphs.FlagSet;
-  var MissingTarget: Graphs.FlagSet;
-  var GlobalWriteSeeds: Graphs.FlagSet;
-  var NondetSeeds: Graphs.FlagSet;
-  var RawSeeds: Graphs.FlagSet;
-  var ForeignSeeds: Graphs.FlagSet;
-  var EscapeSeeds: Graphs.FlagSet
-);
-begin
-  if (Bits and Model.EffectMayPerformIo) <> 0 then
-    AddFlag(var Direct, NodeId);
-  end if;
-
-  if (Bits and Model.EffectMayReadMutableGlobal) <> 0 then
-    AddFlag(var Mutable, NodeId);
-  end if;
-
-  if (Bits and Model.EffectCpuRestricted) <> 0 then
-    AddFlag(var CpuHost, NodeId);
-  end if;
-
-  if (Bits and Model.EffectRestricted) <> 0 then
-    AddFlag(var Writes, NodeId);
-    if (Restriction <> '') and not Maps.Contains(Restrictions, NodeId) then
-      Maps.Set(var Restrictions, NodeId, Restriction);
-    end if;
-  end if;
-
-  if (Bits and Model.EffectUnresolved) <> 0 then
-    AddFlag(var UnknownOrigin, NodeId);
-  end if;
-
-  if (Bits and Model.EffectUnprovable) <> 0 then
-    AddFlag(var MissingTarget, NodeId);
-  end if;
-
-  if (Bits and Model.EffectMutableGlobalWrite) <> 0 then
-    AddFlag(var GlobalWriteSeeds, NodeId);
-  end if;
-
-  if (Bits and Model.EffectNondeterministic) <> 0 then
-    AddFlag(var NondetSeeds, NodeId);
-  end if;
-
-  if (Bits and Model.EffectRawOrAtomic) <> 0 then
-    AddFlag(var RawSeeds, NodeId);
-  end if;
-
-  if (Bits and Model.EffectForeignCall) <> 0 then
-    AddFlag(var ForeignSeeds, NodeId);
-  end if;
-
-  if (Bits and Model.EffectEscapeOrIdentity) <> 0 then
-    AddFlag(var EscapeSeeds, NodeId);
-  end if;
-end procedure;
-
-function EffectBitsOf(
-  NodeId: int64;
-  Host: Graphs.FlagSet;
-  MutableReads: Graphs.FlagSet;
-  CpuRestricted: Graphs.FlagSet;
-  Restricted: Graphs.FlagSet;
-  Unresolved: Graphs.FlagSet;
-  Unprovable: Graphs.FlagSet;
-  GlobalWrites: Graphs.FlagSet;
-  Nondet: Graphs.FlagSet;
-  RawOps: Graphs.FlagSet;
-  ForeignOps: Graphs.FlagSet;
-  EscapeOps: Graphs.FlagSet
-): int64;
-begin
-  var Bits: int64 := 0;
-  if Maps.Contains(Host, NodeId) then
-    Bits := Bits or Model.EffectMayPerformIo;
-  end if;
-
-  if Maps.Contains(MutableReads, NodeId) then
-    Bits := Bits or Model.EffectMayReadMutableGlobal;
-  end if;
-
-  if Maps.Contains(CpuRestricted, NodeId) then
-    Bits := Bits or Model.EffectCpuRestricted;
-  end if;
-
-  if Maps.Contains(Restricted, NodeId) then
-    Bits := Bits or Model.EffectRestricted;
-  end if;
-
-  if Maps.Contains(Unresolved, NodeId) then
-    Bits := Bits or Model.EffectUnresolved;
-  end if;
-
-  if Maps.Contains(Unprovable, NodeId) then
-    Bits := Bits or Model.EffectUnprovable;
-  end if;
-
-  if Maps.Contains(GlobalWrites, NodeId) then
-    Bits := Bits or Model.EffectMutableGlobalWrite;
-  end if;
-
-  if Maps.Contains(Nondet, NodeId) then
-    Bits := Bits or Model.EffectNondeterministic;
-  end if;
-
-  if Maps.Contains(RawOps, NodeId) then
-    Bits := Bits or Model.EffectRawOrAtomic;
-  end if;
-
-  if Maps.Contains(ForeignOps, NodeId) then
-    Bits := Bits or Model.EffectForeignCall;
-  end if;
-
-  if Maps.Contains(EscapeOps, NodeId) then
-    Bits := Bits or Model.EffectEscapeOrIdentity;
-  end if;
-
-  return Bits;
-end function;
-
-// Export the actual slots, including those beyond the width of a machine word.
-function WrittenSlots(Sym: Model.Symbol; Written: Graphs.FlagSet): array of int64;
-begin
-  var Slots: array of int64 := [];
-  for Slot: int64 := 0 to Sym.Parameters.Length() - 1 do
-    if Maps.Contains(Written, Sym.Parameters[Slot]) then
-      Slots := Slots + [Slot];
-    end if;
-  end for;
-
-  return Slots;
-end function;
-
-function IndirectBefore(Left: Model.SymbolIndirect; Right: Model.SymbolIndirect): boolean;
-begin
-  return (Left.Slot < Right.Slot) or ((Left.Slot = Right.Slot) and (Left.SigKey < Right.SigKey));
-end function;
-
-function CallableEffectBefore(Left: Model.CallableEffect; Right: Model.CallableEffect): boolean;
-begin
-  return Left.SigKey < Right.SigKey;
-end function;
-
-function StringBefore(Left: string; Right: string): boolean;
-begin
-  return Left < Right;
-end function;
-
-function AddMatchingEdges(
-  State: Model.WorkspaceSemantics;
-  var KeyCache: Maps.Table of (int64, string);
-  Targets: Graphs.EdgeMap;
-  CleanTargetsBySig: Maps.Table of (string, dict of int64 to boolean);
-  Signature: int64;
-  CallerId: int64;
-  var Callers: Graphs.EdgeMap;
-  var Dependencies: Graphs.EdgeMap
-): boolean;
-begin
-  var MatchedAny: boolean := false;
-  case Maps.TryGet(Targets, Signature) of
-    when Some(const Matches: dict of int64 to boolean):
-      MatchedAny := true;
-      for TargetId: int64 in Matches do
-        Graphs.AddEdge(var Callers, TargetId, CallerId);
-        Graphs.AddEdge(var Dependencies, CallerId, TargetId);
-      end for;
-    when None:
-      null;
-  end case;
-
-  if Maps.Length(CleanTargetsBySig) > 0 then
-    const SigKey: string := Graphs.CanonicalTypeKeyCached(var KeyCache, State, Signature);
-    case Maps.TryGet(CleanTargetsBySig, SigKey) of
-      when Some(const Matches: dict of int64 to boolean):
-        MatchedAny := true;
-        for TargetId: int64 in Matches do
-          Graphs.AddEdge(var Callers, TargetId, CallerId);
-          Graphs.AddEdge(var Dependencies, CallerId, TargetId);
-        end for;
-      when None:
-        null;
-    end case;
-  end if;
-
-  return MatchedAny;
-end function;
-
-function FindHostTarget(
-  State: Model.WorkspaceSemantics;
-  var KeyCache: Maps.Table of (int64, string);
-  Targets: Graphs.EdgeMap;
-  CleanTargetsBySig: Maps.Table of (string, dict of int64 to boolean);
-  Host: Graphs.FlagSet;
-  Signature: int64
-): int64;
-begin
-  case Maps.TryGet(Targets, Signature) of
-    when Some(const Matches: dict of int64 to boolean):
-      for TargetId: int64 in Matches do
-        if Maps.Contains(Host, TargetId) then
-          return TargetId;
-        end if;
-      end for;
-    when None:
-      null;
-  end case;
-
-  if Maps.Length(CleanTargetsBySig) > 0 then
-    const SigKey: string := Graphs.CanonicalTypeKeyCached(var KeyCache, State, Signature);
-    case Maps.TryGet(CleanTargetsBySig, SigKey) of
-      when Some(const Matches: dict of int64 to boolean):
-        for TargetId: int64 in Matches do
-          if Maps.Contains(Host, TargetId) then
-            return TargetId;
-          end if;
-        end for;
-      when None:
-        null;
-    end case;
-  end if;
-
-  return -1;
-end function;
-
-type CallableOrigin = enum
-  Unknown;
-  Known;
-  PureIntrinsic;
-end enum;
-
-function OriginOf(
-  var State: Model.WorkspaceSemantics;
-  UnitId: int64;
-  NodeId: int64;
-  Seen: array of int64
-): CallableOrigin;
-begin
-  if NodeId < 0 then
-    return CallableOrigin.Unknown;
-  end if;
-
-  Model.EnsureUnitBody(var State, UnitId);
-  const Item: Model.UnitSemantics := State.Units[UnitId];
-  const At: Nodes.Node := Model.NodeAt(Item, NodeId);
-  if At.Tag = Nodes.Kind.Closure then
-    return CallableOrigin.Known;
-  end if;
-
-  if At.Tag in [Nodes.Kind.Group, Nodes.Kind.NamedArg] then
-    return OriginOf(var State, UnitId, At.FirstChild, Seen);
-  end if;
-
-  if not (At.Tag in [Nodes.Kind.Name, Nodes.Kind.Member]) then
-    return CallableOrigin.Unknown;
-  end if;
-  const Info: Model.Expression := Model.ExpressionAt(Item, NodeId);
-  if (Info.BuiltinUnit = 'value') and (Info.BuiltinName = 'FromCodePoint') then
-    return CallableOrigin.PureIntrinsic;
-  end if;
-
-  if (Info.BuiltinUnit = '') and (Info.BuiltinName in ['Some', 'Ok', 'Error']) then
-    return CallableOrigin.PureIntrinsic;
-  end if;
-
-  if (Info.SymbolId < 0) or (Info.SymbolId in Seen) then
-    return CallableOrigin.Unknown;
-  end if;
-  const Entry: Model.Symbol := Model.SymbolAt(State, Info.SymbolId);
-  if Effects.IsRoutine(Entry) then
-    return CallableOrigin.Known;
-  end if;
-
-  if Entry.IsMutable or (Entry.NodeId < 0) or not (Entry.Kind in [
-    Model.SymbolKind.Constant,
-    Model.SymbolKind.LocalBinding
-  ])
-  then
-    return CallableOrigin.Unknown;
-  end if;
-
-  Model.EnsureUnitBody(var State, Entry.OwnerUnit);
-  const Defined: Nodes.Node := Model.NodeAt(State.Units[Entry.OwnerUnit], Entry.NodeId);
-  return OriginOf(var State, Entry.OwnerUnit, Defined.LastChild, Seen + [Entry.Id]);
-end function;
-
-procedure CheckContract(var UnitData: Model.UnitSemantics; Position: int64; Restriction: string);
-begin
-  const Document: Directives.Document := UnitData.Source.Document;
-  const Site: Diagnostics.Location := Diagnostics.Locate(Document.Path, Document.Text, Position);
-  const Message: string := Effects.ContractMessage(Restriction);
-  for Issue: Diagnostics.Diagnostic in UnitData.Problems do
-    if (Issue.Source.Line = Site.Line) and (Issue.Source.Column = Site.Column) and (Issue.Message =
-      Message)
-    then
-      return;
-    end if;
-  end for;
-
-  UnitData.Problems := UnitData.Problems + [
-    Diagnostics.Diagnostic(Source := Site, Code := Codes.ContractIo, Message := Message)
-  ];
-end procedure;
-
-procedure RejectContract(
-  var State: Model.WorkspaceSemantics;
-  UnitId: int64;
-  Position: int64;
+  Id: int64;
+  Mask: int64;
   Restriction: string
 );
 begin
-  var Item: Model.UnitSemantics := State.Units[UnitId];
-  CheckContract(var Item, Position, Restriction);
-  State.Units[UnitId] := Item;
+  discard Graphs.Include(var Known, Id, Mask and Inherited);
+  if ((Mask and Model.EffectRestricted) <> 0) and (Restriction <> '')
+    and not (Id in Restrictions)
+  then
+    Restrictions[Id] := Restriction;
+  end if;
+end procedure;
+
+procedure Connect(
+  var Callers: Graphs.EdgeMap;
+  var Dependencies: Graphs.EdgeMap;
+  Caller: int64;
+  Matches: dict of int64 to boolean
+);
+begin
+  for Target: int64 in Matches do
+    Graphs.AddEdge(var Callers, Target, Caller);
+    Graphs.AddEdge(var Dependencies, Caller, Target);
+  end for;
 end procedure;
 
 function HasProblems(State: Model.WorkspaceSemantics): boolean;
@@ -488,53 +73,33 @@ begin
   else
     Calls.Collect(var State)
   end if;
-  const Targets: Graphs.EdgeMap := CallTargets(State, Implied.Targets, Implied.ExpandedUnits);
-  var KeyCache: Maps.Table of (int64, string) := Maps.Empty(Maps.HashInt64);
-  var HasCleanUnits: boolean := false;
-  for Item: Model.UnitSemantics in State.Units do
-    if not ActiveUnit(Item, Implied.ExpandedUnits) then
-      HasCleanUnits := true;
-      break;
-    end if;
+  const Targets: Graphs.EdgeMap := Callables.CallTargets(
+    State,
+    Implied.Targets,
+    Implied.ExpandedUnits
+  );
+  var KeyCache: Callables.KeyCache := [:];
+  // Match signatures by the same structural key before and after a cache hit.
+  var BySignature: Callables.ByKey := [:];
+  for Signature: int64 in Targets do
+    const SigKey: string := Callables.SignatureKey(var KeyCache, State, Signature);
+    for Id: int64 in Targets[Signature] do
+      Callables.Add(var BySignature, SigKey, Id);
+    end for;
   end for;
 
-  var ActiveTargetsBySig: Maps.Table of (string, dict of int64 to boolean) := Maps.Empty(
-    Maps.HashText
-  );
-  if HasCleanUnits then
-    for Group: Maps.Entry of (int64, dict of int64 to boolean) in Maps.Entries(Targets) do
-      const SigKey: string := Graphs.CanonicalTypeKeyCached(var KeyCache, State, Group.Key);
-      for TargetId: int64 in Group.Value do
-        AddSigNode(var ActiveTargetsBySig, SigKey, TargetId);
-      end for;
-    end for;
-  end if;
-
-  var CleanTargetsBySig: Maps.Table of (string, dict of int64 to boolean) := Maps.Empty(
-    Maps.HashText
-  );
-  var Callers: Graphs.EdgeMap := Maps.Empty(Maps.HashInt64);
+  var Callers: Graphs.EdgeMap := [:];
   // Contracts and worker checks conservatively join targets of a signature.
   // Purity uses the checked callback at each call instead.
-  var PureCallers: Graphs.EdgeMap := Maps.Empty(Maps.HashInt64);
+  var PureCallers: Graphs.EdgeMap := [:];
   const Required: Conditional.Requirements := Conditional.Collect(
     State, Implied.ExpandedUnits, Implied.Applications
   );
-  var Direct: Graphs.FlagSet := Maps.Empty(Maps.HashInt64);
-  var CpuHost: Graphs.FlagSet := Maps.Empty(Maps.HashInt64);
-  var Writes: Graphs.FlagSet := Maps.Empty(Maps.HashInt64);
-  var Restrictions: Graphs.LabelMap := Maps.Empty(Maps.HashInt64);
-  var Mutable: Graphs.FlagSet := Maps.Empty(Maps.HashInt64);
-  var UnknownOrigin: Graphs.FlagSet := Maps.Empty(Maps.HashInt64);
-  var MissingTarget: Graphs.FlagSet := Maps.Empty(Maps.HashInt64);
-  var GlobalWriteSeeds: Graphs.FlagSet := Maps.Empty(Maps.HashInt64);
-  var NondetSeeds: Graphs.FlagSet := Maps.Empty(Maps.HashInt64);
-  var RawSeeds: Graphs.FlagSet := Maps.Empty(Maps.HashInt64);
-  var ForeignSeeds: Graphs.FlagSet := Maps.Empty(Maps.HashInt64);
-  var EscapeSeeds: Graphs.FlagSet := Maps.Empty(Maps.HashInt64);
-  var Dependencies: Graphs.EdgeMap := Maps.Empty(Maps.HashInt64);
-  var ParameterSeeds: Graphs.FlagSet := Maps.Empty(Maps.HashInt64);
-  var Forwarded: Graphs.EdgeMap := Maps.Empty(Maps.HashInt64);
+  var Known: Graphs.Facts := [:];
+  var Restrictions: Graphs.LabelMap := [:];
+  var Dependencies: Graphs.EdgeMap := [:];
+  var ParameterSeeds: Graphs.FlagSet := [:];
+  var Forwarded: Graphs.EdgeMap := [:];
   var Reasons: Graphs.LabelMap := Implied.Exclusions;
   var GlobalReads: Maps.Table of (int64, int64) := Maps.Empty(Maps.HashInt64);
   var NextCleanNode: int64 := if Implied.NextNode > State.SymbolCount then
@@ -545,46 +110,28 @@ begin
 
   // Seed exported effect summaries and callable targets from clean lazy units.
   for Item: Model.UnitSemantics in State.Units do
-    if ActiveUnit(Item, Implied.ExpandedUnits) then
+    if Callables.ActiveUnit(Item, Implied.ExpandedUnits) then
       continue;
     end if;
 
     for Eff: Model.SymbolEffect in Item.ExportEffects do
       if (Eff.Slot >= 0) and (Eff.Slot < Item.Symbols.Length()) then
         const SymId: int64 := Item.Symbols[Eff.Slot];
-        SeedBits(
-          SymId,
-          Eff.Bits,
-          Eff.Restriction,
-          var Direct,
-          var Mutable,
-          var CpuHost,
-          var Writes,
-          var Restrictions,
-          var UnknownOrigin,
-          var MissingTarget,
-          var GlobalWriteSeeds,
-          var NondetSeeds,
-          var RawSeeds,
-          var ForeignSeeds,
-          var EscapeSeeds
-        );
+        Seed(var Known, var Restrictions, SymId, Eff.Bits, Eff.Restriction);
         if (Eff.Bits and Model.EffectForbidden) <> 0 then
           const Target: Model.Symbol := Model.SymbolAt(State, SymId);
-          Maps.Set(
-            var Reasons, SymId, if Target.Kind = Model.SymbolKind.Constant then
-              'impure constant initializer'
-            else
-              'unverified operation in ' + Target.QualifiedName
-            end if
-          );
+          Reasons[SymId] := if Target.Kind = Model.SymbolKind.Constant then
+            'impure constant initializer'
+          else
+            'unverified operation in ' + Target.QualifiedName
+          end if;
         end if;
 
         if Eff.WrittenSlots.Length() > 0 then
           const Params: array of int64 := Model.SymbolAt(State, SymId).Parameters;
           for Slot: int64 in Eff.WrittenSlots do
             if (Slot >= 0) and (Slot < Params.Length()) then
-              AddFlag(var ParameterSeeds, Params[Slot]);
+              ParameterSeeds[Params[Slot]] := true;
             end if;
           end for;
         end if;
@@ -594,30 +141,14 @@ begin
     for Cal: Model.CallableEffect in Item.CallableTargets do
       const SynthId: int64 := NextCleanNode;
       NextCleanNode := NextCleanNode + 1;
-      SeedBits(
-        SynthId,
-        Cal.Bits,
-        Cal.Restriction,
-        var Direct,
-        var Mutable,
-        var CpuHost,
-        var Writes,
-        var Restrictions,
-        var UnknownOrigin,
-        var MissingTarget,
-        var GlobalWriteSeeds,
-        var NondetSeeds,
-        var RawSeeds,
-        var ForeignSeeds,
-        var EscapeSeeds
-      );
-      AddSigNode(var CleanTargetsBySig, Cal.SigKey, SynthId);
+      Seed(var Known, var Restrictions, SynthId, Cal.Bits, Cal.Restriction);
+      Callables.Add(var BySignature, Cal.SigKey, SynthId);
     end for;
   end for;
 
   // Wire clean units' exported indirect calls to matching active and clean callable targets.
   for Item: Model.UnitSemantics in State.Units do
-    if ActiveUnit(Item, Implied.ExpandedUnits) then
+    if Callables.ActiveUnit(Item, Implied.ExpandedUnits) then
       continue;
     end if;
 
@@ -627,31 +158,15 @@ begin
       end if;
 
       const SymId: int64 := Item.Symbols[Ind.Slot];
-      case Maps.TryGet(ActiveTargetsBySig, Ind.SigKey) of
-        when Some(const Matches: dict of int64 to boolean):
-          for TargetId: int64 in Matches do
-            Graphs.AddEdge(var Callers, TargetId, SymId);
-            Graphs.AddEdge(var Dependencies, SymId, TargetId);
-          end for;
-        when None:
-          null;
-      end case;
-
-      case Maps.TryGet(CleanTargetsBySig, Ind.SigKey) of
-        when Some(const Matches: dict of int64 to boolean):
-          for TargetId: int64 in Matches do
-            Graphs.AddEdge(var Callers, TargetId, SymId);
-            Graphs.AddEdge(var Dependencies, SymId, TargetId);
-          end for;
-        when None:
-          null;
-      end case;
+      if Ind.SigKey in BySignature then
+        Connect(var Callers, var Dependencies, SymId, BySignature[Ind.SigKey]);
+      end if;
     end for;
   end for;
 
   for UnitId: int64 := 0 to State.Units.Length() - 1 do
     Inputs.OnPulse();
-    if not ActiveUnit(State.Units[UnitId], Implied.ExpandedUnits) then
+    if not Callables.ActiveUnit(State.Units[UnitId], Implied.ExpandedUnits) then
       continue;
     end if;
 
@@ -661,60 +176,36 @@ begin
         continue;
       end if;
 
-      if (Use.Fact and Model.EffectNondeterministic) <> 0 then
-        AddFlag(var NondetSeeds, Use.Owner);
-      end if;
-
-      if (Use.Fact and Model.EffectRawOrAtomic) <> 0 then
-        AddFlag(var RawSeeds, Use.Owner);
-      end if;
-
-      if (Use.Fact and Model.EffectForeignCall) <> 0 then
-        AddFlag(var ForeignSeeds, Use.Owner);
-      end if;
-
-      if (Use.Fact and Model.EffectEscapeOrIdentity) <> 0 then
-        AddFlag(var EscapeSeeds, Use.Owner);
-      end if;
-
-      if not Maps.Contains(Reasons, Use.Owner) then
-        Maps.Set(
-          var Reasons, Use.Owner, if Use.Restriction = '' then
-            'host input'
-          else
-            Use.Restriction
-          end if
-        );
+      var Mask: int64 := Use.Fact and HostFacts;
+      if not (Use.Owner in Reasons) then
+        Reasons[Use.Owner] := if Use.Restriction = '' then
+          'host input'
+        else
+          Use.Restriction
+        end if;
       end if;
 
       if Use.Restriction = 'write to a mutable global' then
-        AddFlag(var GlobalWriteSeeds, Use.Owner);
-        AddFlag(var Writes, Use.Owner);
-        if not Maps.Contains(Restrictions, Use.Owner) then
-          Maps.Set(var Restrictions, Use.Owner, Use.Restriction);
+        Mask := Mask or Model.EffectMutableGlobalWrite or Model.EffectRestricted;
+      else
+        Mask := Mask or Model.EffectMayPerformIo;
+        if Use.Restriction = 'span store' then
+          Mask := Mask or Model.EffectRawOrAtomic;
         end if;
 
-        continue;
+        if Use.Restriction <> 'worker math' then
+          Mask := Mask or Model.EffectCpuRestricted;
+          if Use.Restriction <> '' then
+            Mask := Mask or Model.EffectRestricted;
+          end if;
+        end if;
       end if;
 
-      if Use.Restriction = 'span store' then
-        AddFlag(var RawSeeds, Use.Owner);
-      end if;
-
-      AddFlag(var Direct, Use.Owner);
-      if Use.Restriction = 'worker math' then
-        continue;
-      end if;
-
-      AddFlag(var CpuHost, Use.Owner);
-      if (Use.Restriction <> '') and not Maps.Contains(Restrictions, Use.Owner) then
-        AddFlag(var Writes, Use.Owner);
-        Maps.Set(var Restrictions, Use.Owner, Use.Restriction);
-      end if;
+      Seed(var Known, var Restrictions, Use.Owner, Mask, Use.Restriction);
     end for;
 
     for Param: int64 in State.Units[UnitId].ParamWrites do
-      AddFlag(var ParameterSeeds, Param);
+      ParameterSeeds[Param] := true;
     end for;
 
     for Call: Model.BorrowCall in State.Units[UnitId].BorrowCalls do
@@ -751,7 +242,7 @@ begin
 
         Graphs.AddEdge(var Dependencies, Owner, Target.Id);
         if Target.Kind = Model.SymbolKind.GlobalVar then
-          AddFlag(var Mutable, Owner);
+          discard Graphs.Include(var Known, Owner, Model.EffectMayReadMutableGlobal);
         else
           // A constant depends on its initializer without running it again at each read.
           Graphs.AddEdge(var PureCallers, Target.Id, Owner);
@@ -761,13 +252,13 @@ begin
           Graphs.AddEdge(var Callers, Target.Id, Owner);
         end if;
 
-        if (Target.Kind = Model.SymbolKind.GlobalVar) and not Maps.Contains(Reasons, Owner) then
-          Maps.Set(var Reasons, Owner, 'read of a mutable global ' + Target.Name);
+        if (Target.Kind = Model.SymbolKind.GlobalVar) and not (Owner in Reasons) then
+          Reasons[Owner] := 'read of a mutable global ' + Target.Name;
           Maps.Set(var GlobalReads, Owner, Target.Id);
         elsif DirectCall and (Target.OwnerUnit <> UnitId) and not Target.IsPure
-          and not Maps.Contains(Required, Target.Id) and not Maps.Contains(Reasons, Owner)
+          and not Maps.Contains(Required, Target.Id) and not (Owner in Reasons)
         then
-          Maps.Set(var Reasons, Owner, 'non-pure imported routine ' + Target.QualifiedName);
+          Reasons[Owner] := 'non-pure imported routine ' + Target.QualifiedName;
         end if;
       end for;
     end for;
@@ -778,11 +269,11 @@ begin
         continue;
       end if;
 
-      if Use.CpuOnly and not Maps.Contains(Reasons, Use.Owner) then
-        Maps.Set(var Reasons, Use.Owner, 'parallel generator with observable scheduling');
+      if Use.CpuOnly and not (Use.Owner in Reasons) then
+        Reasons[Use.Owner] := 'parallel generator with observable scheduling';
       end if;
-      const Origin: CallableOrigin := OriginOf(var State, UnitId, Use.CalleeNode, []);
-      if Origin = CallableOrigin.PureIntrinsic then
+      const Origin: Callables.Origin := Callables.Resolve(var State, UnitId, Use.CalleeNode);
+      if Origin.Intrinsic then
         continue;
       end if;
 
@@ -790,12 +281,12 @@ begin
         State, Required, State.Units[UnitId], Use,
         var PureCallers, var Dependencies
       );
-      if (Bad <> '') and not Maps.Contains(Reasons, Use.Owner) then
-        Maps.Set(var Reasons, Use.Owner, Bad);
+      if (Bad <> '') and not (Use.Owner in Reasons) then
+        Reasons[Use.Owner] := Bad;
       end if;
 
       if Use.CpuOnly then
-        const Actual: int64 := Graphs.ItemTarget(var State, UnitId, Use.CalleeNode);
+        const Actual: int64 := Origin.Target;
         if Actual >= 0 then
           Graphs.AddEdge(var Callers, Actual, Use.Owner);
           Graphs.AddEdge(var Dependencies, Use.Owner, Actual);
@@ -803,25 +294,22 @@ begin
         end if;
       end if;
 
-      if Origin = CallableOrigin.Unknown then
-        AddFlag(var UnknownOrigin, Use.Owner);
+      if not Origin.Known then
+        discard Graphs.Include(var Known, Use.Owner, Model.EffectUnresolved);
       end if;
 
-      const MatchedAny: boolean := AddMatchingEdges(
-        State,
-        var KeyCache,
-        Targets,
-        CleanTargetsBySig,
-        Use.Signature,
-        Use.Owner,
-        var Callers,
-        var Dependencies
+      const Matches: dict of int64 to boolean := Callables.Matching(
+        State, var KeyCache, BySignature, Use.Signature
       );
-      if not MatchedAny and not Types.Generic(State.TypeTable, Use.Signature)
+      Connect(var Callers, var Dependencies, Use.Owner, Matches);
+      if (Matches.Length() = 0) and not Types.Generic(State.TypeTable, Use.Signature)
         and not Types.Read(State.TypeTable, Use.Signature).IsPure
       then
-        AddFlag(var MissingTarget, Use.Owner);
-        AddFlag(var UnknownOrigin, Use.Owner);
+        discard Graphs.Include(
+          var Known,
+          Use.Owner,
+          Model.EffectUnprovable or Model.EffectUnresolved
+        );
       end if;
     end for;
   end for;
@@ -839,203 +327,50 @@ begin
 
   for Slot: int64 := 0 to ArrayList.Length(Implied.Dispatches) - 1 do
     const Use: Calls.Dispatch := ArrayList.Get(Implied.Dispatches, Slot);
-    const MatchedAny: boolean := AddMatchingEdges(
-      State,
-      var KeyCache,
-      Targets,
-      CleanTargetsBySig,
-      Use.Signature,
-      Use.Caller,
-      var Callers,
-      var Dependencies
+    const Matches: dict of int64 to boolean := Callables.Matching(
+      State, var KeyCache, BySignature, Use.Signature
     );
-    if not MatchedAny and not Types.Read(State.TypeTable, Use.Signature).IsPure then
-      AddFlag(var MissingTarget, Use.Caller);
-      AddFlag(var UnknownOrigin, Use.Caller);
+    Connect(var Callers, var Dependencies, Use.Caller, Matches);
+    if (Matches.Length() = 0) and not Types.Read(State.TypeTable, Use.Signature).IsPure then
+      discard Graphs.Include(
+        var Known,
+        Use.Caller,
+        Model.EffectUnprovable or Model.EffectUnresolved
+      );
     end if;
   end for;
+
   // A parameter symbol identifies one slot. Each forwarding edge is visited at most once.
   const Written: Graphs.FlagSet := Graphs.Propagate(ParameterSeeds, Forwarded);
   for UnitId: int64 := 0 to State.Units.Length() - 1 do
-    if not ActiveUnit(State.Units[UnitId], Implied.ExpandedUnits) then
+    if not Callables.ActiveUnit(State.Units[UnitId], Implied.ExpandedUnits) then
       continue;
     end if;
 
     for Call: Model.BorrowCall in State.Units[UnitId].BorrowCalls do
-      if Maps.Contains(Written, Call.Parameter)
+      if (Call.Parameter in Written)
         and (Model.SymbolAt(State, Call.Root).Kind = Model.SymbolKind.GlobalVar)
       then
-        AddFlag(var GlobalWriteSeeds, Call.Caller);
-        Maps.Set(
-          var Reasons, Call.Caller, 'write to a mutable global ' +
-            Model.SymbolAt(State, Call.Root).Name
+        discard Graphs.Include(
+          var Known,
+          Call.Caller,
+          Model.EffectMutableGlobalWrite or Model.EffectRestricted
         );
-        AddFlag(var Writes, Call.Caller);
-        Maps.Set(var Restrictions, Call.Caller, 'write to a mutable global');
+        Reasons[Call.Caller] := 'write to a mutable global ' +
+          Model.SymbolAt(State, Call.Root).Name;
+        Restrictions[Call.Caller] := 'write to a mutable global';
       end if;
     end for;
   end for;
 
-  const CpuRestricted: Graphs.FlagSet := Graphs.Propagate(CpuHost, Callers);
-  const Host: Maps.Table of (int64, boolean) := Graphs.Propagate(Direct, Callers);
-  const Restricted: Maps.Table of (int64, boolean) := Graphs.Propagate(Writes, Callers);
-  const MutableReads: Maps.Table of (int64, boolean) := Graphs.Propagate(Mutable, Callers);
-  const Unresolved: Maps.Table of (int64, boolean) := Graphs.Propagate(UnknownOrigin, Callers);
-  const Unprovable: Maps.Table of (int64, boolean) := Graphs.Propagate(MissingTarget, Callers);
-  const GlobalWrites: Graphs.FlagSet := Graphs.Propagate(GlobalWriteSeeds, Callers);
-  const Nondet: Graphs.FlagSet := Graphs.Propagate(NondetSeeds, Callers);
-  const RawOps: Graphs.FlagSet := Graphs.Propagate(RawSeeds, Callers);
-  const ForeignOps: Graphs.FlagSet := Graphs.Propagate(ForeignSeeds, Callers);
-  const EscapeOps: Graphs.FlagSet := Graphs.Propagate(EscapeSeeds, Callers);
-  var ContractForbidden: Graphs.FlagSet := Host;
-  for Row: Maps.Entry of (int64, boolean) in Maps.Entries(GlobalWrites) do
-    AddFlag(var ContractForbidden, Row.Key);
-  end for;
+  Graphs.PropagateEffects(var Known, Callers);
+  Checks.Validate(
+    var State, Implied, var KeyCache, BySignature, Known, Dependencies, Restrictions
+  );
 
-  for Id: int64 := 0 to State.SymbolCount - 1 do
-    var Entry: Model.Symbol := Model.SymbolAt(State, Id);
-    if State.Units[Entry.OwnerUnit].FlowValidated then
-      continue;
-    end if;
-
-    const PerformsIo: boolean := Maps.Contains(Host, Id);
-    const ReadsGlobal: boolean := Maps.Contains(MutableReads, Id);
-    if (Entry.MayPerformIo <> PerformsIo) or (Entry.MayReadMutableGlobal <> ReadsGlobal) then
-      Entry.MayPerformIo := PerformsIo;
-      Entry.MayReadMutableGlobal := ReadsGlobal;
-      Model.SaveSymbol(var State, Entry);
-    end if;
-  end for;
-
-  for Slot: int64 := 0 to ArrayList.Length(Implied.Contracts) - 1 do
-    const Found: Calls.ContractLink := ArrayList.Get(Implied.Contracts, Slot);
-    if not State.Units[Found.UnitId].FlowValidated
-      and Maps.Contains(ContractForbidden, Found.Callee)
-    then
-      RejectContract(
-        var State,
-        Found.UnitId,
-        Found.ContractAt,
-        Graphs.FindRestriction(Found.Callee, Dependencies, Restrictions)
-      );
-    end if;
-  end for;
-
-  for Slot: int64 := 0 to ArrayList.Length(Implied.Dispatches) - 1 do
-    const Use: Calls.Dispatch := ArrayList.Get(Implied.Dispatches, Slot);
-    if State.Units[Use.UnitId].FlowValidated or (Use.ContractAt < 0) then
-      continue;
-    end if;
-
-    const HostTarget: int64 := FindHostTarget(
-      State,
-      var KeyCache,
-      Targets,
-      CleanTargetsBySig,
-      ContractForbidden,
-      Use.Signature
-    );
-    if HostTarget >= 0 then
-      RejectContract(
-        var State,
-        Use.UnitId,
-        Use.ContractAt,
-        Graphs.FindRestriction(HostTarget, Dependencies, Restrictions)
-      );
-    end if;
-  end for;
-
-  for Slot: int64 := 0 to State.Units.Length() - 1 do
-    if State.Units[Slot].FlowValidated then
-      continue;
-    end if;
-
-    const ContractCalls: array of Model.EffectUse := State.Units[Slot].ContractCalls;
-    for Use: Model.EffectUse in ContractCalls do
-      if Maps.Contains(ContractForbidden, Use.Owner) then
-        var Item: Model.UnitSemantics := State.Units[Slot];
-        CheckContract(
-          var Item,
-          Use.Site.StartByte,
-          Graphs.FindRestriction(Use.Owner, Dependencies, Restrictions)
-        );
-        State.Units[Slot] := Item;
-      end if;
-    end for;
-
-    const IndirectCalls: array of Model.IndirectCall := State.Units[Slot].IndirectCalls;
-    for Use: Model.IndirectCall in IndirectCalls do
-      if Use.CpuOnly then
-        const Actual: int64 := Graphs.ItemTarget(var State, Slot, Use.CalleeNode);
-        var Reason: string := '';
-        if Actual < 0 then
-          if OriginOf(var State, Slot, Use.CalleeNode, []) <> CallableOrigin.PureIntrinsic then
-            Reason := 'unresolved indirect call';
-          end if;
-        elsif Maps.Contains(Unresolved, Actual) then
-          Reason := 'unresolved indirect call';
-        elsif Maps.Contains(MutableReads, Actual) then
-          Reason := 'mutable global';
-        elsif Model.SymbolAt(State, Actual).Kind = Model.SymbolKind.CImport then
-          Reason := 'native C call';
-        elsif Maps.Contains(CpuRestricted, Actual) then
-          Reason := Graphs.FindRestriction(Actual, Dependencies, Restrictions);
-        end if;
-
-        if Reason <> '' then
-          var Item: Model.UnitSemantics := State.Units[Slot];
-          const Site: Nodes.Span := Model.NameRange(Model.NodeAt(Item, Use.CalleeNode));
-          Model.Problem(
-            var Item,
-            Site,
-            Codes.ParallelEffect,
-            'array.GenerateParallel Item has a forbidden effect: ' + Reason
-          );
-          State.Units[Slot] := Item;
-        end if;
-      end if;
-
-      if Use.ContractAt < 0 then
-        continue;
-      end if;
-
-      const HostTarget: int64 := FindHostTarget(
-        State,
-        var KeyCache,
-        Targets,
-        CleanTargetsBySig,
-        ContractForbidden,
-        Use.Signature
-      );
-      if HostTarget >= 0 then
-        var Item: Model.UnitSemantics := State.Units[Slot];
-        CheckContract(
-          var Item,
-          Use.ContractAt,
-          Graphs.FindRestriction(HostTarget, Dependencies, Restrictions)
-        );
-        State.Units[Slot] := Item;
-      end if;
-    end for;
-
-    var Item: Model.UnitSemantics := State.Units[Slot];
-    Graphs.Check(
-      var State,
-      var Item,
-      Restricted,
-      MutableReads,
-      Unresolved,
-      Dependencies,
-      Restrictions
-    );
-    State.Units[Slot] := Item;
-  end for;
-
-  Initialization.Check(var State, Dependencies, Unprovable);
-
-  var Roots: Graphs.FlagSet := Maps.Empty(Maps.HashInt64);
-  for Row: Maps.Entry of (int64, string) in Maps.Entries(Reasons) do
-    AddFlag(var Roots, Row.Key);
+  var Roots: Graphs.FlagSet := [:];
+  for Id: int64 in Reasons do
+    Roots[Id] := true;
   end for;
   const Forbidden: Graphs.FlagSet := Graphs.Propagate(Roots, PureCallers);
   Purity.Check(
@@ -1046,324 +381,10 @@ begin
     )
   );
 
-  // Aggregate concrete callable targets per dirty unit.
-  var CallablesByUnit: array of Maps.Table of (string, Model.CallableEffect) := array.CreateFilled(
-    State.Units.Length(),
-    Maps.Empty(Maps.HashText)
+  Summaries.Publish(
+    var State, Implied, var KeyCache, Targets, Callers, Dependencies, Known, Restrictions,
+    Written, Forbidden, Required
   );
-  for UnitId: int64 := 0 to State.Units.Length() - 1 do
-    // Replace shared empty table with an independent empty map per dirty unit.
-    if not State.Units[UnitId].FlowValidated then
-      CallablesByUnit[UnitId] := Maps.Empty(Maps.HashText);
-    end if;
-  end for;
-
-  for Group: Maps.Entry of (int64, dict of int64 to boolean) in Maps.Entries(Targets) do
-    if Types.Generic(State.TypeTable, Group.Key) or Types.Open(State.TypeTable, Group.Key) then
-      continue;
-    end if;
-
-    const SigKey: string := Graphs.CanonicalTypeKeyCached(var KeyCache, State, Group.Key);
-    for TargetId: int64 in Group.Value do
-      const OwnerUnit: int64 := TargetOwnerUnit(State, Implied, TargetId);
-      if (OwnerUnit < 0) or (OwnerUnit >= State.Units.Length())
-        or State.Units[OwnerUnit].FlowValidated
-      then
-        continue;
-      end if;
-
-      const Bits: int64 := EffectBitsOf(
-        TargetId,
-        Host,
-        MutableReads,
-        CpuRestricted,
-        Restricted,
-        Unresolved,
-        Unprovable,
-        GlobalWrites,
-        Nondet,
-        RawOps,
-        ForeignOps,
-        EscapeOps
-      );
-      const Restriction: string := if (Bits and Model.EffectRestricted) <> 0 then
-        Graphs.FindRestriction(TargetId, Dependencies, Restrictions)
-      else
-        ''
-      end if;
-      var Table: Maps.Table of (string, Model.CallableEffect) := CallablesByUnit[OwnerUnit];
-      var Agg: Model.CallableEffect := case Maps.TryGet(Table, SigKey) of
-        when Some(const Prev: Model.CallableEffect): Prev;
-        when None: Model.CallableEffect(SigKey := SigKey);
-      end case;
-      Agg.Bits := Agg.Bits or Bits;
-      if (Agg.Restriction = '') and (Restriction <> '') then
-        Agg.Restriction := Restriction;
-      end if;
-
-      Maps.Set(var Table, SigKey, Agg);
-      CallablesByUnit[OwnerUnit] := Table;
-    end for;
-  end for;
-
-  // Group implied dispatches by owning unit for indirect export and check summaries.
-  var DispatchesByUnit: array of ArrayList.Buffer of Calls.Dispatch := array.CreateFilled(
-    State.Units.Length(),
-    ArrayList.Empty()
-  );
-  for Slot: int64 := 0 to ArrayList.Length(Implied.Dispatches) - 1 do
-    const Use: Calls.Dispatch := ArrayList.Get(Implied.Dispatches, Slot);
-    if (Use.UnitId >= 0) and (Use.UnitId < State.Units.Length())
-      and not State.Units[Use.UnitId].FlowValidated
-    then
-      var Buf: ArrayList.Buffer of Calls.Dispatch := DispatchesByUnit[Use.UnitId];
-      ArrayList.Append(var Buf, Use);
-      DispatchesByUnit[Use.UnitId] := Buf;
-    end if;
-  end for;
-
-  // Record deterministic exported flow summaries onto each dirty unit.
-  for UnitId: int64 := 0 to State.Units.Length() - 1 do
-    var Item: Model.UnitSemantics := State.Units[UnitId];
-    if Item.FlowValidated then
-      continue;
-    end if;
-
-    const InterfaceLimit: int64 := if (Item.InterfaceSymbols > 0)
-      and (Item.InterfaceSymbols <= Item.Symbols.Length())
-    then
-      Item.InterfaceSymbols
-    else
-      Item.Symbols.Length()
-    end if;
-    var NoReturnSet: dict of int64 to boolean := [:];
-    for NoRetSlot: int64 in Item.NoReturnFacts do
-      NoReturnSet[NoRetSlot] := true;
-    end for;
-
-    var ExportEffectsBuf: ArrayList.Buffer of Model.SymbolEffect := ArrayList.Empty();
-    for Slot: int64 := 0 to InterfaceLimit - 1 do
-      const SymId: int64 := Item.Symbols[Slot];
-      var Bits: int64 := EffectBitsOf(
-        SymId,
-        Host,
-        MutableReads,
-        CpuRestricted,
-        Restricted,
-        Unresolved,
-        Unprovable,
-        GlobalWrites,
-        Nondet,
-        RawOps,
-        ForeignOps,
-        EscapeOps
-      );
-      if Slot in NoReturnSet then
-        Bits := Bits or Model.EffectNoReturn;
-      end if;
-
-      const Sym: Model.Symbol := Model.SymbolAt(State, SymId);
-      if Maps.Contains(Forbidden, SymId) then
-        Bits := Bits or Model.EffectForbidden;
-      end if;
-      const Slots: array of int64 := WrittenSlots(Sym, Written);
-      const Callbacks: array of int64 := case Maps.TryGet(Required, SymId) of
-        when Some(const Positions: array of int64) if not Maps.Contains(
-          Forbidden,
-          SymId
-        ): Positions;
-        when Some(_), None: [];
-      end case;
-      if (Bits <> 0) or (Slots.Length() > 0) or (Callbacks.Length() > 0) then
-        const Restriction: string := if (Bits and Model.EffectRestricted) <> 0 then
-          Graphs.FindRestriction(SymId, Dependencies, Restrictions)
-        else
-          ''
-        end if;
-        ArrayList.Append(
-          var ExportEffectsBuf,
-          Model.SymbolEffect(
-            Slot := Slot,
-            Bits := Bits,
-            WrittenSlots := Slots,
-            CallbackSlots := Callbacks,
-            Restriction := Restriction
-          )
-        );
-      end if;
-    end for;
-
-    Item.ExportEffects := ArrayList.Finish(ExportEffectsBuf);
-
-    // Build CallableTargets list sorted by SigKey.
-    var CallableBuf: ArrayList.Buffer of Model.CallableEffect := ArrayList.Empty();
-    for Row: Maps.Entry of (string, Model.CallableEffect) in Maps.Entries(
-      CallablesByUnit[UnitId]
-    ) do
-      ArrayList.Append(var CallableBuf, Row.Value);
-    end for;
-
-    Item.CallableTargets := Arrays.SortBy(
-      ArrayList.Finish(CallableBuf),
-      CallableEffectBefore
-    );
-
-    // Build ExportIndirects and IndirectCheckSigs only if this unit has indirect calls.
-    const UnitDispatches: ArrayList.Buffer of Calls.Dispatch := DispatchesByUnit[UnitId];
-    var IndirectOwners: Maps.Table of (string, dict of int64 to boolean) := Maps.Empty(
-      Maps.HashText
-    );
-    var CheckSigSet: dict of string to boolean := [:];
-    var SensitiveSeeds: ArrayList.Buffer of int64 := ArrayList.Empty();
-    if (Item.IndirectCalls.Length() > 0) or (ArrayList.Length(UnitDispatches) > 0) then
-      for Group: array of int64 in Item.ParallelGroups do
-        for Binding: int64 in Group do
-          ArrayList.Append(var SensitiveSeeds, Binding);
-        end for;
-      end for;
-
-      for Name: string in Item.TopLevel do
-        const SymId: int64 := Item.TopLevel[Name];
-        if Initialization.IsGlobal(Model.SymbolAt(State, SymId)) then
-          ArrayList.Append(var SensitiveSeeds, SymId);
-        end if;
-      end for;
-
-      var Sensitive: Graphs.FlagSet := Maps.Empty(Maps.HashInt64);
-      var SeedPos: int64 := 0;
-      while SeedPos < ArrayList.Length(SensitiveSeeds) do
-        const NodeId: int64 := ArrayList.Get(SensitiveSeeds, SeedPos);
-        SeedPos := SeedPos + 1;
-        if Maps.Contains(Sensitive, NodeId) then
-          continue;
-        end if;
-
-        Maps.Set(var Sensitive, NodeId, true);
-        case Maps.TryGet(Dependencies, NodeId) of
-          when Some(const Next: dict of int64 to boolean):
-            for TargetId: int64 in Next do
-              if (TargetId < State.SymbolCount)
-                and (Model.SymbolAt(State, TargetId).OwnerUnit = UnitId)
-                and not Maps.Contains(Sensitive, TargetId)
-              then
-                ArrayList.Append(var SensitiveSeeds, TargetId);
-              end if;
-            end for;
-          when None:
-            null;
-        end case;
-      end while;
-
-      for Use: Model.IndirectCall in Item.IndirectCalls do
-        if (Use.Owner < 0) or Types.Generic(State.TypeTable, Use.Signature)
-          or Types.Open(State.TypeTable, Use.Signature)
-        then
-          continue;
-        end if;
-
-        const SigKey: string := Graphs.CanonicalTypeKeyCached(var KeyCache, State, Use.Signature);
-        AddSigNode(var IndirectOwners, SigKey, Use.Owner);
-        if (Use.ContractAt >= 0) or Use.CpuOnly or Maps.Contains(Sensitive, Use.Owner) then
-          CheckSigSet[SigKey] := true;
-        end if;
-      end for;
-
-      for DispatchAt: int64 := 0 to ArrayList.Length(UnitDispatches) - 1 do
-        const Use: Calls.Dispatch := ArrayList.Get(UnitDispatches, DispatchAt);
-        if Types.Generic(State.TypeTable, Use.Signature)
-          or Types.Open(State.TypeTable, Use.Signature)
-        then
-          continue;
-        end if;
-
-        const SigKey: string := Graphs.CanonicalTypeKeyCached(var KeyCache, State, Use.Signature);
-        AddSigNode(var IndirectOwners, SigKey, Use.Caller);
-        if (Use.ContractAt >= 0) or Maps.Contains(Sensitive, Use.Caller) then
-          CheckSigSet[SigKey] := true;
-        end if;
-      end for;
-    end if;
-
-    var IndirectBuf: ArrayList.Buffer of Model.SymbolIndirect := ArrayList.Empty();
-    if Maps.Length(IndirectOwners) > 0 then
-      var InterfaceSlotBySym: Maps.Table of (int64, int64) := Maps.Empty(Maps.HashInt64);
-      for Slot: int64 := 0 to InterfaceLimit - 1 do
-        Maps.Set(var InterfaceSlotBySym, Item.Symbols[Slot], Slot);
-      end for;
-
-      var SigsByOwner: Maps.Table of (int64, ArrayList.Buffer of string) := Maps.Empty(
-        Maps.HashInt64
-      );
-      for Row: Maps.Entry of (string, dict of int64 to boolean) in Maps.Entries(IndirectOwners) do
-        for OwnerId: int64 in Row.Value do
-          var List: ArrayList.Buffer of string := case Maps.TryGet(SigsByOwner, OwnerId) of
-            when Some(const Existing: ArrayList.Buffer of string): Existing;
-            when None: ArrayList.Empty();
-          end case;
-          ArrayList.Append(var List, Row.Key);
-          Maps.Set(var SigsByOwner, OwnerId, List);
-        end for;
-      end for;
-
-      var Emitted: Maps.Table of (string, boolean) := Maps.Empty(Maps.HashText);
-      for Row: Maps.Entry of (int64, ArrayList.Buffer of string) in Maps.Entries(SigsByOwner) do
-        const OwnerSigs: array of string := ArrayList.Finish(Row.Value);
-        var Seen: Graphs.FlagSet := Maps.Empty(Maps.HashInt64);
-        var Queue: ArrayList.Buffer of int64 := ArrayList.Empty();
-        ArrayList.Append(var Queue, Row.Key);
-
-        var Pos: int64 := 0;
-        while Pos < ArrayList.Length(Queue) do
-          const Current: int64 := ArrayList.Get(Queue, Pos);
-          Pos := Pos + 1;
-          if Maps.Contains(Seen, Current) then
-            continue;
-          end if;
-
-          Maps.Set(var Seen, Current, true);
-          case Maps.TryGet(InterfaceSlotBySym, Current) of
-            when Some(const Slot: int64):
-              for SigKey: string in OwnerSigs do
-                const DedupKey: string := Format.Int64(Slot, Format.Radix.Decimal) + ':' + SigKey;
-                if not Maps.Contains(Emitted, DedupKey) then
-                  Maps.Set(var Emitted, DedupKey, true);
-                  ArrayList.Append(
-                    var IndirectBuf,
-                    Model.SymbolIndirect(Slot := Slot, SigKey := SigKey)
-                  );
-                end if;
-              end for;
-            when None:
-              null;
-          end case;
-
-          case Maps.TryGet(Callers, Current) of
-            when Some(const Next: dict of int64 to boolean):
-              for CallerId: int64 in Next do
-                if (CallerId < State.SymbolCount)
-                  and (Model.SymbolAt(State, CallerId).OwnerUnit = UnitId)
-                  and not Maps.Contains(Seen, CallerId)
-                then
-                  ArrayList.Append(var Queue, CallerId);
-                end if;
-              end for;
-            when None:
-              null;
-          end case;
-        end while;
-      end for;
-    end if;
-
-    Item.ExportIndirects := Arrays.SortBy(ArrayList.Finish(IndirectBuf), IndirectBefore);
-
-    var CheckSigBuf: ArrayList.Buffer of string := ArrayList.Empty();
-    for SigKey: string in CheckSigSet do
-      ArrayList.Append(var CheckSigBuf, SigKey);
-    end for;
-
-    Item.IndirectCheckSigs := Arrays.SortBy(ArrayList.Finish(CheckSigBuf), StringBefore);
-    State.Units[UnitId] := Item;
-  end for;
 end procedure;
 
 end unit;

@@ -7,6 +7,7 @@ uses Std.Test.Assert as Assert;
 
 uses Compiler.Ssa.Model as Ssa;
 uses Compiler.Ssa.Opcodes as Op;
+uses Compiler.Ssa.Passes.PackedLoads as Packed;
 uses Compiler.Ssa.SpanRanges as Ranges;
 uses Compiler.Ssa.Verify as Verify;
 uses Compiler.Ssa.Word as Word;
@@ -68,6 +69,93 @@ function Fork(Yes: int64; No: int64): array of Ssa.Edge;
 begin
   return [Ssa.Edge(Target := Yes), Ssa.Edge(Target := No)];
 end function;
+
+function BytePair(): Ssa.Graph;
+begin
+  const T: uint64 := Op.TypeUInt16;
+  var G: Ssa.Graph := Graph(
+    [U, U, Byte, Byte, T, T, T, T, T], [
+      Ssa.Block(
+        Parameters := [0, 1, 2], Operations := [
+          K(3, 1), WordOp(4, Word.Add, 2, 3), Read(5, 4), Read(6, 2),
+          Ssa.Instruction(Kind := Op.KernelCast, Destination := 7, Inputs := [6]),
+          Ssa.Instruction(Kind := Op.KernelCast, Destination := 8, Inputs := [5]),
+          K(9, 8), WordOp(10, Word.ShiftLeft, 8, 9),
+          Ssa.Instruction(Kind := Op.BitOr, Destination := 11, Inputs := [7, 10])
+        ], Terminator := Op.TermReturn, Operand := 11
+      )
+    ]
+  );
+  G.ResultType := T;
+  G.Blocks[0].Operations[2].Pc := 13;
+  G.Blocks[0].Operations[3].Pc := 14;
+  return G;
+end function;
+
+@Test.Fact
+procedure PacksOnlyAnIndependentLittleEndianLoad();
+begin
+  const Original: Ssa.Graph := BytePair();
+  Assert.Equal('', Verify.Check(Original));
+  const G: Ssa.Graph := Packed.Optimize(Original);
+  Assert.Equal('', Verify.Check(G));
+  const Ops: array of Ssa.Instruction := G.Blocks[0].Operations;
+  Assert.Equal(3, Ops.Length());
+  Assert.Equal(Op.SpanLoad, Ops[2].Kind);
+  Assert.Equal([0, 1, 2], Ops[2].Inputs);
+  Assert.Equal(cast 2 as uint64, Ops[2].Aux0);
+  Assert.Equal(13, Ops[2].Pc);
+  Assert.IsFalse(Flags(G)[0][2]);
+
+  for CaseId: int64 := 0 to 5 do
+    var Other: Ssa.Graph := Original;
+    case CaseId of
+      when 0:
+        Other.Blocks[0].Operations[0] := K(3, 2);
+      when 1:
+        Other.Blocks[0].Operations[2].Inputs[1] := 3;
+      when 2:
+        Other.Blocks[0].Operations[6] := K(9, 7);
+      when 3:
+        Other.Blocks[0].Operations[8].Inputs[1] := 8;
+      when 4:
+        Other.Blocks[0].Operations[3].Pc := 17;
+      else
+        Other.Blocks[0].Operations := Other.Blocks[0].Operations + [Write(6, 2)];
+    end case;
+
+    Assert.Equal('', Verify.Check(Other));
+    Assert.Equal(Other.Blocks, Packed.Optimize(Other).Blocks);
+  end for;
+end procedure;
+
+@Test.Fact
+procedure PackedWidthsMustMatchTheResultAndGuard();
+begin
+  var G: Ssa.Graph := Packed.Optimize(BytePair());
+  for Bad: uint64 in [cast 1 as uint64, 3, 4, 8, $ffffffffffffffff] do
+    G.Blocks[0].Operations[2].Aux0 := Bad;
+    Assert.IsTrue(Verify.Check(G) <> '');
+  end for;
+
+  G := Graph(
+    [Byte, Op.TypeUInt16], [
+      Ssa.Block(
+        Parameters := [0, 1, 2],
+        Operations := [Read(3, 2), Read(4, 2)],
+        Terminator := Op.TermReturnVoid
+      )
+    ]
+  );
+  G.Blocks[0].Operations[1].Aux0 := 2;
+  Assert.Equal([false, false], Flags(G)[0]);
+  G.Blocks[0].Operations[0].Aux0 := 4;
+  G.ValueTypes[3] := Op.TypeUInt32;
+  Assert.Equal([false, true], Flags(G)[0]);
+  G.Blocks[0].Operations := G.Blocks[0].Operations + [Write(4, 2)];
+  G.Blocks[0].Operations[2].Aux0 := 2;
+  Assert.IsTrue(Verify.Check(G) <> '');
+end procedure;
 
 @Test.Fact
 procedure OnlyTheStrictUnsignedEdgeProvesARead();

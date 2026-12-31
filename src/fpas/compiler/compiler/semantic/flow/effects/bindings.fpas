@@ -1,0 +1,180 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/build/compiler-source.md#semantic-model)
+
+unit Compiler.Semantic.Flow.Effects.Bindings;
+
+uses Std.Collections.ArrayList as ArrayList;
+
+uses Compiler.Semantic.Flow.Effects.Graphs as Graphs;
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Source.DiagnosticCodes as Codes;
+uses Compiler.Source.Diagnostics as Diagnostics;
+uses Compiler.Source.Directives as Directives;
+
+function FindCycle(
+  Id: int64;
+  Edges: Graphs.EdgeMap;
+  var Marks: dict of int64 to int64;
+  var Path: ArrayList.Buffer of int64
+): array of int64;
+begin
+  if not (Id in Marks) then
+    return [];
+  elsif Marks[Id] <> 0 then
+    if Marks[Id] <> 1 then
+      return [];
+    end if;
+    var Start: int64 := 0;
+    while ArrayList.Get(Path, Start) <> Id do
+      Start := Start + 1;
+    end while;
+    const Count: int64 := ArrayList.Length(Path) - Start;
+    var Segment: array of int64 := array.CreateFilled(Count, Id);
+    for Slot: int64 := 0 to Count - 1 do
+      Segment[Slot] := ArrayList.Get(Path, Start + Slot);
+    end for;
+
+    return Segment;
+  end if;
+
+  Marks[Id] := 1;
+  ArrayList.Append(var Path, Id);
+  for Target: int64 in Graphs.Adjacent(Edges, Id) do
+    const Cycle: array of int64 := FindCycle(Target, Edges, var Marks, var Path);
+    if Cycle.Length() > 0 then
+      return Cycle;
+    end if;
+  end for;
+
+  discard ArrayList.Pop(var Path);
+  Marks[Id] := 2;
+  return [];
+end function;
+
+function CycleIn(Group: array of int64; Dependencies: Graphs.EdgeMap): array of int64;
+begin
+  // Absence excludes nodes outside this group. Zero marks an unvisited member.
+  var Marks: dict of int64 to int64 := [:];
+  for Id: int64 in Group do
+    Marks[Id] := 0;
+  end for;
+  var Path: ArrayList.Buffer of int64 := ArrayList.Empty();
+  for Id: int64 in Group do
+    const Cycle: array of int64 := FindCycle(Id, Dependencies, var Marks, var Path);
+    if Cycle.Length() > 0 then
+      return Cycle;
+    end if;
+  end for;
+
+  return [];
+end function;
+
+function CycleDiagnostic(
+  State: Model.WorkspaceSemantics;
+  UnitData: Model.UnitSemantics;
+  Cycle: array of int64
+): Diagnostics.Diagnostic;
+begin
+  const Document: Directives.Document := UnitData.Source.Document;
+  var Message: string := 'Parallel dependency cycle: ';
+  for Id: int64 in Cycle do
+    const Entry: Model.Symbol := Model.SymbolAt(State, Id);
+    const Site: Diagnostics.Location := Diagnostics.Locate(
+      Document.Path,
+      Document.Text,
+      Entry.NameSpan.StartByte
+    );
+    Message := Message + Entry.Name + ' (' + Diagnostics.FormatLocation(Site) + ') -> ';
+  end for;
+  const First: Model.Symbol := Model.SymbolAt(State, Cycle[0]);
+  return Diagnostics.AtRange(
+    Document.Path, Document.Text, First.NameSpan.StartByte, First.NameSpan.EndByte,
+    Message + First.Name, Codes.ParallelCycle, 'compile'
+  );
+end function;
+
+// Diagnose cycles and effects in the parallel bindings of UnitData. Use State
+// for symbols, Known for effects, and Calls and Restrictions for explanations.
+public procedure Check(
+  var State: Model.WorkspaceSemantics;
+  var UnitData: Model.UnitSemantics;
+  Known: Graphs.Facts;
+  Calls: Graphs.EdgeMap;
+  Restrictions: Graphs.LabelMap
+);
+begin
+  if UnitData.ParallelGroups.Length() = 0 then
+    return;
+  end if;
+  var Dependencies: Graphs.EdgeMap := [:];
+  const Groups: array of array of int64 := UnitData.ParallelGroups;
+  var Members: dict of int64 to boolean := [:];
+  for Group: array of int64 in Groups do
+    for Id: int64 in Group do
+      Members[Id] := true;
+    end for;
+  end for;
+
+  // Creating a closure reads each captured binding before the initializer can finish.
+  for Closure: int64 in UnitData.Closures do
+    const Routine: Model.Symbol := Model.SymbolAt(State, Closure);
+    if Routine.EnclosingSymbol in Members then
+      for Capture: Model.CapturedBinding in Routine.Captures do
+        Graphs.AddEdge(var Dependencies, Routine.EnclosingSymbol, Capture.Binding);
+      end for;
+    end if;
+  end for;
+
+  for Page: array of Model.RefRecord in UnitData.References do
+    for Use: Model.RefRecord in Page do
+      const Id: int64 := Use.EnclosingSymbol;
+      if not (Id in Members) then
+        continue;
+      end if;
+
+      Graphs.AddEdge(var Dependencies, Id, Use.TargetSymbol);
+    end for;
+  end for;
+  const Document: Directives.Document := UnitData.Source.Document;
+  for Group: array of int64 in Groups do
+    const Cycle: array of int64 := CycleIn(Group, Dependencies);
+    if Cycle.Length() > 0 then
+      UnitData.Problems := UnitData.Problems + [CycleDiagnostic(State, UnitData, Cycle)];
+      continue;
+    end if;
+
+    for Id: int64 in Group do
+      const Mask: int64 := Graphs.Bits(Known, Id);
+      const IsUnresolved: boolean := (Mask and Model.EffectUnresolved) <> 0;
+      const IsMutable: boolean := (Mask and Model.EffectMayReadMutableGlobal) <> 0;
+      const IsRestricted: boolean := (Mask and Model.EffectRestricted) <> 0;
+      if not (IsRestricted or IsMutable or IsUnresolved) then
+        continue;
+      end if;
+      const Entry: Model.Symbol := Model.SymbolAt(State, Id);
+      const Site: Diagnostics.Location := Diagnostics.Locate(
+        Document.Path,
+        Document.Text,
+        Entry.NameSpan.StartByte
+      );
+      var Reason: string := '';
+      if IsUnresolved then
+        Reason := 'unresolved indirect call';
+      elsif IsRestricted then
+        Reason := Graphs.FindRestriction(Id, Calls, Restrictions);
+      else
+        Reason := 'read of a mutable global';
+      end if;
+
+      UnitData.Problems := UnitData.Problems + [
+        Diagnostics.Diagnostic(
+          Code := Codes.ParallelEffect,
+          Source := Site,
+          Message := 'Parallel initializer ' + Entry.Name + ' has a forbidden effect: ' + Reason
+        )
+      ];
+    end for;
+  end for;
+end procedure;
+
+end unit;
+

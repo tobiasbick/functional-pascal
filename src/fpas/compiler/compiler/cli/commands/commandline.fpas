@@ -13,7 +13,7 @@ uses Compiler.Cli.Commands.SourceCommands as SourceCommands;
 uses Compiler.Cli.Docs.Requests as Requests;
 uses Compiler.Cli.Format.Command as FormatCommand;
 uses Compiler.Cli.Run.DebugOptions as DebugOptions;
-uses Compiler.Cli.Run.ProfileOptions as ProfileOptions;
+uses Compiler.Cli.Run.Profile.Options as ProfileOptions;
 uses Compiler.Cli.Shared.Options as Options;
 uses Compiler.Cli.Shared.Toolchain as Toolchain;
 

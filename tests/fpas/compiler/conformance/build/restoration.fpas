@@ -1,0 +1,68 @@
+// [Documentation](../../../../../docs/pascal/program-structure/build/compiler-tests.md#conformance-units)
+
+unit Tests.Fpas.Compiler.Conformance.Build.Restoration;
+
+uses Std.Io.Fs.File as File;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+uses Compiler.Workspace.Cache as Cache;
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+
+const Args: array of string := ['build', '--json', 'app.fpasproj', 'app.exe'];
+
+procedure WriteProgram(Home: string; Message: string);
+begin
+  Harness.Write(
+    Home, 'main.fpas', 'program Demo; uses Std.Console as Console; begin Console.WriteLn(''' +
+      Message + '''); end; end program;'
+  );
+end procedure;
+
+procedure ExpectBuild(Home: string; Status: string);
+begin
+  const Run: Harness.Execution := Harness.Compiler(Home, Args, 0);
+  Assert.ContainsText('"status":"' + Status + '"', Run.Output);
+end procedure;
+
+@Test.Fact
+procedure RestoresOnlyMatchingNativeImages();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Home: string := Work.Directory;
+  const Path: string := Harness.Join(Home, 'app.exe');
+  const Receipt: string := Cache.LocationFor(Harness.Join(Home, 'cache'), Path, '.build');
+  Harness.Write(
+    Home, 'app.fpasproj',
+    '{"version":1,"name":"app","kind":"program","entry":"main.fpas","cacheDir":"cache"}'
+  );
+  WriteProgram(Home, 'one');
+
+  ExpectBuild(Home, 'built');
+  const Original: array of uint8 := File.ReadBytes(Path).Unwrap();
+  discard File.Delete(Path).Unwrap();
+  ExpectBuild(Home, 'reused');
+  Assert.IsTrue(Original = File.ReadBytes(Path).Unwrap());
+  Harness.Run(Home, 'app.exe', [], 0, 'one'#10, []);
+
+  discard File.Delete(Path).Unwrap();
+  var Corrupt: array of uint8 := File.ReadBytes(Receipt).Unwrap();
+  const Last: int64 := Corrupt.Length() - 1;
+  Corrupt[Last] := Corrupt[Last] xor 1;
+  discard File.WriteBytes(Receipt, Corrupt).Unwrap();
+  ExpectBuild(Home, 'built');
+  Assert.IsTrue(Original = File.ReadBytes(Path).Unwrap());
+
+  discard File.Delete(Path).Unwrap();
+  WriteProgram(Home, 'two');
+  ExpectBuild(Home, 'built');
+  Harness.Run(Home, 'app.exe', [], 0, 'two'#10, []);
+
+  discard File.Delete(Path).Unwrap();
+  Harness.Write(Home, 'app.exe', 'unrelated');
+  discard Harness.Compiler(Home, Args, 1);
+  Assert.Equal('unrelated', File.ReadText(Path).Unwrap());
+end procedure;
+
+end unit;
+

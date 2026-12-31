@@ -9,8 +9,15 @@ uses Compiler.Ssa.Scratch as Scratch;
 uses Runtime.Memory as Mem;
 
 // Count or number checked var parameters of Graph using the formal Modes.
-// A null Ids buffer selects counting only. Resource parameters retain their checks.
-public function Entries(Graph: Ssa.Graph; Modes: array of uint64; Ids: Mem.Address): int64;
+// A null Ids buffer selects counting only. Mark Roots for zero incoming Prefixes.
+// A resource parameter retains its checks.
+public function Entries(
+  Graph: Ssa.Graph;
+  Modes: array of uint64;
+  Ids: Mem.Address;
+  Prefixes: array of int64;
+  Roots: Mem.Address
+): int64;
 begin
   if (Modes.Length() <> Graph.ParameterCount) or (Modes.Length() = 0) then
     return 0;
@@ -24,6 +31,9 @@ begin
       then
         if Ids <> Mem.NullAddress then
           Scratch.SetIdx(Ids, Graph.Blocks[0].Parameters[Cursor], Count);
+          if (I < Prefixes.Length()) and (Prefixes[I] = 0) then
+            Scratch.BitSet(Roots, 0, Count);
+          end if;
         end if;
 
         Count := Count + 1;
@@ -54,10 +64,12 @@ begin
 end function;
 
 // Number the non-resource borrows of Graph after the EntryCount incoming
-// handles in Ids. Count is the total number of handles. Keep a block argument
+// handles in Ids. Keep a block argument
 // exact only when every incoming value names the same handle.
-public procedure Resolve(Graph: Ssa.Graph; Ids: Mem.Address; EntryCount: int64; Count: int64);
+public procedure Resolve(Graph: Ssa.Graph; Ids: Mem.Address; EntryCount: int64);
 begin
+  // Each handle has a distinct SSA value. This sentinel cannot name a handle.
+  const Count: int64 := Graph.ValueRoles.Length();
   for Id: int64 in Graph.Blocks[0].Parameters do
     if (Graph.ValueRoles[Id] = Op.RoleBorrow) and (Scratch.GetIdx(Ids, Id) < 0) then
       Scratch.SetIdx(Ids, Id, Count);

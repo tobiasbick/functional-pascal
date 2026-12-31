@@ -1,0 +1,217 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/build/compiler-source.md#semantic-model)
+
+unit Compiler.Semantic.Flow.Effects.Checks;
+
+uses Std.Collections.ArrayList as ArrayList;
+
+uses Compiler.Semantic.Flow.Effects as Effects;
+uses Compiler.Semantic.Flow.Effects.Bindings as Bindings;
+uses Compiler.Semantic.Flow.Effects.Callables as Callables;
+uses Compiler.Semantic.Flow.Effects.Graphs as Graphs;
+uses Compiler.Semantic.Flow.Effects.Implied as Calls;
+uses Compiler.Semantic.Flow.Effects.Initialization as Initialization;
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Source.DiagnosticCodes as Codes;
+uses Compiler.Source.Diagnostics as Diagnostics;
+uses Compiler.Source.Directives as Directives;
+uses Compiler.Syntax.Nodes as Nodes;
+
+const ContractMask: int64 := Model.EffectMayPerformIo or Model.EffectMutableGlobalWrite;
+
+function FindHostTarget(
+  State: Model.WorkspaceSemantics;
+  var KeyCache: Callables.KeyCache;
+  Targets: Callables.ByKey;
+  Known: Graphs.Facts;
+  Signature: int64
+): int64;
+begin
+  for Id: int64 in Callables.Matching(State, var KeyCache, Targets, Signature) do
+    if (Graphs.Bits(Known, Id) and ContractMask) <> 0 then
+      return Id;
+    end if;
+  end for;
+
+  return -1;
+end function;
+
+procedure CheckContract(var UnitData: Model.UnitSemantics; Position: int64; Restriction: string);
+begin
+  const Document: Directives.Document := UnitData.Source.Document;
+  const Site: Diagnostics.Location := Diagnostics.Locate(Document.Path, Document.Text, Position);
+  const Message: string := Effects.ContractMessage(Restriction);
+  for Issue: Diagnostics.Diagnostic in UnitData.Problems do
+    if (Issue.Source.Line = Site.Line) and (Issue.Source.Column = Site.Column) and (Issue.Message =
+      Message)
+    then
+      return;
+    end if;
+  end for;
+
+  UnitData.Problems := UnitData.Problems + [
+    Diagnostics.Diagnostic(Source := Site, Code := Codes.ContractIo, Message := Message)
+  ];
+end procedure;
+
+procedure RejectContract(
+  var State: Model.WorkspaceSemantics;
+  UnitId: int64;
+  Position: int64;
+  Restriction: string
+);
+begin
+  var Item: Model.UnitSemantics := State.Units[UnitId];
+  CheckContract(var Item, Position, Restriction);
+  State.Units[UnitId] := Item;
+end procedure;
+
+// Update symbol effects and check contracts, parallel work and global initializers
+// in State. Implied supplies instance calls. Match Targets
+// with KeyCache. Known supplies the effects, Dependencies and Restrictions explain them.
+public procedure Validate(
+  var State: Model.WorkspaceSemantics;
+  Implied: Calls.Findings;
+  var KeyCache: Callables.KeyCache;
+  Targets: Callables.ByKey;
+  Known: Graphs.Facts;
+  Dependencies: Graphs.EdgeMap;
+  Restrictions: Graphs.LabelMap
+);
+begin
+  for Id: int64 := 0 to State.SymbolCount - 1 do
+    var Entry: Model.Symbol := Model.SymbolAt(State, Id);
+    if State.Units[Entry.OwnerUnit].FlowValidated then
+      continue;
+    end if;
+
+    const Mask: int64 := Graphs.Bits(Known, Id);
+    const PerformsIo: boolean := (Mask and Model.EffectMayPerformIo) <> 0;
+    const ReadsGlobal: boolean := (Mask and Model.EffectMayReadMutableGlobal) <> 0;
+    if (Entry.MayPerformIo <> PerformsIo) or (Entry.MayReadMutableGlobal <> ReadsGlobal) then
+      Entry.MayPerformIo := PerformsIo;
+      Entry.MayReadMutableGlobal := ReadsGlobal;
+      Model.SaveSymbol(var State, Entry);
+    end if;
+  end for;
+
+  for Slot: int64 := 0 to ArrayList.Length(Implied.Contracts) - 1 do
+    const Found: Calls.ContractLink := ArrayList.Get(Implied.Contracts, Slot);
+    if not State.Units[Found.UnitId].FlowValidated
+      and ((Graphs.Bits(Known, Found.Callee) and ContractMask) <> 0)
+    then
+      RejectContract(
+        var State,
+        Found.UnitId,
+        Found.ContractAt,
+        Graphs.FindRestriction(Found.Callee, Dependencies, Restrictions)
+      );
+    end if;
+  end for;
+
+  for Slot: int64 := 0 to ArrayList.Length(Implied.Dispatches) - 1 do
+    const Use: Calls.Dispatch := ArrayList.Get(Implied.Dispatches, Slot);
+    if State.Units[Use.UnitId].FlowValidated or (Use.ContractAt < 0) then
+      continue;
+    end if;
+
+    const HostTarget: int64 := FindHostTarget(
+      State,
+      var KeyCache,
+      Targets,
+      Known,
+      Use.Signature
+    );
+    if HostTarget >= 0 then
+      RejectContract(
+        var State,
+        Use.UnitId,
+        Use.ContractAt,
+        Graphs.FindRestriction(HostTarget, Dependencies, Restrictions)
+      );
+    end if;
+  end for;
+
+  for Slot: int64 := 0 to State.Units.Length() - 1 do
+    if State.Units[Slot].FlowValidated then
+      continue;
+    end if;
+
+    const ContractCalls: array of Model.EffectUse := State.Units[Slot].ContractCalls;
+    for Use: Model.EffectUse in ContractCalls do
+      if ((Graphs.Bits(Known, Use.Owner) and ContractMask) <> 0) then
+        var Item: Model.UnitSemantics := State.Units[Slot];
+        CheckContract(
+          var Item,
+          Use.Site.StartByte,
+          Graphs.FindRestriction(Use.Owner, Dependencies, Restrictions)
+        );
+        State.Units[Slot] := Item;
+      end if;
+    end for;
+
+    const IndirectCalls: array of Model.IndirectCall := State.Units[Slot].IndirectCalls;
+    for Use: Model.IndirectCall in IndirectCalls do
+      if Use.CpuOnly then
+        const Origin: Callables.Origin := Callables.Resolve(var State, Slot, Use.CalleeNode);
+        const Actual: int64 := Origin.Target;
+        const Mask: int64 := Graphs.Bits(Known, Actual);
+        var Reason: string := '';
+        if Actual < 0 then
+          if not Origin.Intrinsic then
+            Reason := 'unresolved indirect call';
+          end if;
+        elsif (Mask and Model.EffectUnresolved) <> 0 then
+          Reason := 'unresolved indirect call';
+        elsif (Mask and Model.EffectMayReadMutableGlobal) <> 0 then
+          Reason := 'mutable global';
+        elsif Model.SymbolAt(State, Actual).Kind = Model.SymbolKind.CImport then
+          Reason := 'native C call';
+        elsif (Mask and Model.EffectCpuRestricted) <> 0 then
+          Reason := Graphs.FindRestriction(Actual, Dependencies, Restrictions);
+        end if;
+
+        if Reason <> '' then
+          var Item: Model.UnitSemantics := State.Units[Slot];
+          const Site: Nodes.Span := Model.NameRange(Model.NodeAt(Item, Use.CalleeNode));
+          Model.Problem(
+            var Item,
+            Site,
+            Codes.ParallelEffect,
+            'array.GenerateParallel Item has a forbidden effect: ' + Reason
+          );
+          State.Units[Slot] := Item;
+        end if;
+      end if;
+
+      if Use.ContractAt < 0 then
+        continue;
+      end if;
+
+      const HostTarget: int64 := FindHostTarget(
+        State,
+        var KeyCache,
+        Targets,
+        Known,
+        Use.Signature
+      );
+      if HostTarget >= 0 then
+        var Item: Model.UnitSemantics := State.Units[Slot];
+        CheckContract(
+          var Item,
+          Use.ContractAt,
+          Graphs.FindRestriction(HostTarget, Dependencies, Restrictions)
+        );
+        State.Units[Slot] := Item;
+      end if;
+    end for;
+
+    var Item: Model.UnitSemantics := State.Units[Slot];
+    Bindings.Check(var State, var Item, Known, Dependencies, Restrictions);
+    State.Units[Slot] := Item;
+  end for;
+
+  Initialization.Check(var State, Dependencies, Known);
+end procedure;
+
+end unit;
+

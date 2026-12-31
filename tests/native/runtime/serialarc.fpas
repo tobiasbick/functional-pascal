@@ -124,6 +124,29 @@ begin
   Assert.ContainsText(' live=0 ', Run.Diagnostic);
 end procedure;
 
+// Growing a full buffer cannot benefit from a local reference count transfer.
+@Test.Fact
+procedure GrowsFullArraysWithoutSettling();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  discard Harness.Compiler(
+    Work.Directory,
+    ['build', '--release', Repo('tests/native/arc/full_array.fpas'), 'full_array.exe'],
+    0
+  );
+  const Run: Harness.Execution := Harness.RunWithEnv(
+    Work.Directory,
+    'full_array.exe',
+    [],
+    ['FPAS_NATIVE_ARC_STATS': '1', 'FPAS_NATIVE_ARC_AUDIT': '1'],
+    ['FPAS_NATIVE_ARC_STRESS'],
+    0,
+    'chunks-ok'#10
+  );
+  Assert.ContainsText(' live=0 ', Run.Diagnostic);
+  Assert.ContainsText(' settles=0 ', Run.Diagnostic);
+end procedure;
+
 // Updating a large array of records in a loop must not trigger repeated speculative settles.
 @Test.Fact
 procedure UpdatesLargeRecordArrayWithoutSettleStorm();

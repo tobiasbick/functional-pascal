@@ -1,0 +1,232 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/build/compiler-source.md#cli)
+
+unit Compiler.Cli.Run.Profile.Difference;
+
+uses Std.Collections.Arrays as Arrays;
+
+uses Compiler.Cli.Run.Profile.Model as Model;
+uses Compiler.Cli.Run.Profile.Reader as Reader;
+
+function AbsI64(Value: int64): int64;
+begin
+  return if Value < 0 then
+    -Value
+  else
+    Value
+  end if;
+end function;
+
+function RoutineDeltaBefore(Left: Model.RoutineDelta; Right: Model.RoutineDelta): boolean;
+begin
+  const LA: int64 := AbsI64(Left.DeltaSelfNs);
+  const RA: int64 := AbsI64(Right.DeltaSelfNs);
+  if LA <> RA then
+    return LA > RA;
+  end if;
+  const LB: int64 := AbsI64(Left.DeltaBytes);
+  const RB: int64 := AbsI64(Right.DeltaBytes);
+  if LB <> RB then
+    return LB > RB;
+  end if;
+
+  return Left.Name < Right.Name;
+end function;
+
+function LineDeltaBefore(Left: Model.LineDelta; Right: Model.LineDelta): boolean;
+begin
+  const LA: int64 := AbsI64(Left.DeltaSelfNs);
+  const RA: int64 := AbsI64(Right.DeltaSelfNs);
+  if LA <> RA then
+    return LA > RA;
+  end if;
+
+  if Left.FilePath <> Right.FilePath then
+    return Left.FilePath < Right.FilePath;
+  end if;
+
+  return Left.Line < Right.Line;
+end function;
+
+function MakeEntry(Name: string; Before: int64; After: int64): Model.DeltaEntry;
+begin
+  return Model.DeltaEntry(Name := Name, Before := Before, After := After, Delta := After - Before);
+end function;
+
+function ComputeRoutineDeltas(
+  BaseRows: array of Model.RoutineRow;
+  AfterRows: array of Model.RoutineRow
+): array of Model.RoutineDelta;
+begin
+  var Pairs: dict of string to Model.RoutineDelta := [:];
+  for Row: Model.RoutineRow in BaseRows do
+    Pairs[Row.Name] := Model.RoutineDelta(
+      Name := Row.Name, BeforeSelfNs := Row.SelfNs,
+      BeforeBytes := Row.AllocatedBytes, BeforeCalls := Row.Calls
+    );
+  end for;
+
+  for Row: Model.RoutineRow in AfterRows do
+    const Prev: Model.RoutineDelta := if Row.Name in Pairs then
+      Pairs[Row.Name]
+    else
+      Model.RoutineDelta(Name := Row.Name)
+    end if;
+    Pairs[Row.Name] := Prev with
+      AfterSelfNs := Row.SelfNs;
+      AfterBytes := Row.AllocatedBytes;
+      AfterCalls := Row.Calls;
+    end with;
+  end for;
+
+  var Diffs: array of Model.RoutineDelta := [];
+  for Name: string in Pairs do
+    const Pair: Model.RoutineDelta := Pairs[Name];
+    if (Pair.AfterSelfNs <> Pair.BeforeSelfNs) or (Pair.AfterBytes <> Pair.BeforeBytes)
+      or (Pair.AfterCalls <> Pair.BeforeCalls)
+    then
+      Diffs := Diffs + [
+        Pair with
+          DeltaSelfNs := Pair.AfterSelfNs - Pair.BeforeSelfNs;
+          DeltaBytes := Pair.AfterBytes - Pair.BeforeBytes;
+          DeltaCalls := Pair.AfterCalls - Pair.BeforeCalls;
+        end with
+      ];
+    end if;
+  end for;
+
+  return Arrays.SortBy(Diffs, RoutineDeltaBefore);
+end function;
+
+type SourceLine = record
+  FilePath: string;
+  Line: int64;
+  Routine: string;
+end record;
+
+function LineKey(Row: Model.LineRow): SourceLine;
+begin
+  return SourceLine(FilePath := Row.FilePath, Line := Row.Line, Routine := Row.Routine);
+end function;
+
+function ComputeLineDeltas(
+  BaseRows: array of Model.LineRow;
+  AfterRows: array of Model.LineRow
+): array of Model.LineDelta;
+begin
+  var Pairs: dict of SourceLine to Model.LineDelta := [:];
+  for Row: Model.LineRow in BaseRows do
+    Pairs[LineKey(Row)] := Model.LineDelta(
+      FilePath := Row.FilePath, Line := Row.Line,
+      Routine := Row.Routine, BeforeSelfNs := Row.SelfNs
+    );
+  end for;
+
+  for Row: Model.LineRow in AfterRows do
+    const Key: SourceLine := LineKey(Row);
+    const Prev: int64 := if Key in Pairs then
+      Pairs[Key].BeforeSelfNs
+    else
+      0
+    end if;
+    Pairs[Key] := Model.LineDelta(
+      FilePath := Key.FilePath, Line := Key.Line,
+      Routine := Key.Routine, BeforeSelfNs := Prev, AfterSelfNs := Row.SelfNs
+    );
+  end for;
+
+  var Diffs: array of Model.LineDelta := [];
+  for Key: SourceLine in Pairs do
+    const Pair: Model.LineDelta := Pairs[Key];
+    if Pair.BeforeSelfNs <> Pair.AfterSelfNs then
+      Diffs := Diffs + [
+        Pair with
+          DeltaSelfNs := Pair.AfterSelfNs - Pair.BeforeSelfNs;
+        end with
+      ];
+    end if;
+  end for;
+
+  return Arrays.SortBy(Diffs, LineDeltaBefore);
+end function;
+
+// Compute full signed changes between Data and a validated baseline report.
+public function CompareReports(Data: Model.Report; Base: Model.Report): option of Model.Report;
+begin
+  if (Base.TargetName <> Data.TargetName) or (Base.TargetKind <> Data.TargetKind)
+    or (Base.Sampling <> Data.Sampling)
+  then
+    return None;
+  end if;
+
+  const Core: array of int64 := [
+    Data.WallNs - Base.WallNs,
+    Data.AllocatedBytes - Base.AllocatedBytes,
+    Data.PeakHeapBytes - Base.PeakHeapBytes,
+    Data.PeakResidentBytes - Base.PeakResidentBytes,
+    Data.NativeAllocatedBytes - Base.NativeAllocatedBytes,
+    Data.ArcNs - Base.ArcNs
+  ];
+  const SummaryDeltas: array of Model.DeltaEntry := [
+    MakeEntry('wallNs', Base.WallNs, Data.WallNs),
+    MakeEntry('activeNs', Base.ActiveNs, Data.ActiveNs),
+    MakeEntry('arcNs', Base.ArcNs, Data.ArcNs),
+    MakeEntry('arcSettleNs', Base.ArcSettleNs, Data.ArcSettleNs),
+    MakeEntry('hostNs', Base.HostNs, Data.HostNs),
+    MakeEntry('hostCalls', Base.HostCalls, Data.HostCalls),
+    MakeEntry('calls', Base.Calls, Data.Calls),
+    MakeEntry('allocations', Base.Allocations, Data.Allocations),
+    MakeEntry('allocatedBytes', Base.AllocatedBytes, Data.AllocatedBytes),
+    MakeEntry('peakHeapBytes', Base.PeakHeapBytes, Data.PeakHeapBytes),
+    MakeEntry('peakResidentBytes', Base.PeakResidentBytes, Data.PeakResidentBytes),
+    MakeEntry('nativeAllocations', Base.NativeAllocations, Data.NativeAllocations),
+    MakeEntry('nativeAllocatedBytes', Base.NativeAllocatedBytes, Data.NativeAllocatedBytes),
+    MakeEntry('nativeFrees', Base.NativeFrees, Data.NativeFrees),
+    MakeEntry('liveNativeBytes', Base.LiveNativeBytes, Data.LiveNativeBytes),
+    MakeEntry('peakNativeBytes', Base.PeakNativeBytes, Data.PeakNativeBytes),
+    MakeEntry('arcCommits', Base.ArcCommits, Data.ArcCommits),
+    MakeEntry('arcSettles', Base.ArcSettles, Data.ArcSettles),
+    MakeEntry('arcPublished', Base.ArcPublished, Data.ArcPublished),
+    MakeEntry('arcReleased', Base.ArcReleased, Data.ArcReleased),
+    MakeEntry('arcRecovered', Base.ArcRecovered, Data.ArcRecovered),
+    MakeEntry('arcReused', Base.ArcReused, Data.ArcReused),
+    MakeEntry('taskSpawns', Base.TaskSpawns, Data.TaskSpawns),
+    MakeEntry('taskYields', Base.TaskYields, Data.TaskYields),
+    MakeEntry('samples', Base.Samples, Data.Samples),
+    MakeEntry('droppedEdges', Base.DroppedEdges, Data.DroppedEdges)
+  ];
+  var PhaseDeltas: array of Model.DeltaEntry := [];
+  const Names: array of string := Model.PhaseNames();
+  if (Base.Phases.Length() = Names.Length()) and (Data.Phases.Length() = Names.Length()) then
+    for I: int64 := 0 to Names.Length() - 1 do
+      PhaseDeltas := PhaseDeltas + [MakeEntry(Names[I], Base.Phases[I], Data.Phases[I])];
+    end for;
+  end if;
+
+  return Some(
+    Data with
+      Deltas := Core;
+      Compare := Some(
+        Model.Comparison(
+          BeforeDigest := Base.TargetDigest,
+          AfterDigest := Data.TargetDigest,
+          SummaryDeltas := SummaryDeltas,
+          PhaseDeltas := PhaseDeltas,
+          RoutineDeltas := ComputeRoutineDeltas(Base.Routines, Data.Routines),
+          LineDeltas := ComputeLineDeltas(Base.Lines, Data.Lines)
+        )
+      );
+    end with
+  );
+end function;
+
+// Return Data with signed changes from Path, or None for incompatible reports.
+public function CompareWith(Data: Model.Report; Path: string): option of Model.Report;
+begin
+  return case Reader.Saved(Path) of
+    when Some(const Base: Model.Report): CompareReports(Data, Base);
+    when None: None;
+  end case;
+end function;
+
+end unit;
+

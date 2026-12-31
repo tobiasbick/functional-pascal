@@ -6,6 +6,7 @@ uses Std.Collections.ArrayList as ArrayList;
 uses Std.Collections.Iterators as Iterators;
 uses Std.Collections.LinkedHashMap.Hashing as Hashing;
 uses Std.Collections.LinkedHashMap.Order as Order;
+uses Std.Collections.Native as Native;
 
 const Vacant: int64 := -1;
 const Deleted: int64 := -2;
@@ -77,7 +78,7 @@ end function;
 // Return a hash of the UTF-8 bytes of Key, including embedded zero bytes.
 public function HashText(Key: string): uint64;
 begin
-  return Hashing.HashText(Key);
+  return Native.String_Hash(Key);
 end function;
 
 // Return a hash of the bits of the int64 Key.

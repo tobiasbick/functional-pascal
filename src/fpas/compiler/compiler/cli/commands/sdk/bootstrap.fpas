@@ -1,0 +1,145 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/build/sdk-driver.md#bootstrap)
+
+unit Compiler.Cli.Commands.Sdk.Bootstrap;
+
+uses Std.Console as Console;
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.File as File;
+uses Std.Process as Process;
+uses Std.Text.Strings as S;
+
+uses Compiler.Cli.Commands.Sdk.Assets as Assets;
+uses Compiler.Cli.Commands.Sdk.Compiler as Compiler;
+uses Compiler.Cli.Commands.Sdk.Inputs as Inputs;
+uses Compiler.Cli.Commands.Sdk.Inventory as Inventory;
+uses Compiler.Cli.Commands.Sdk.Layout as Layout;
+uses Compiler.Cli.Commands.Sdk.Native as Tools;
+uses Compiler.Cli.Commands.Sdk.Processes as Steps;
+uses Compiler.Cli.Commands.Sdk.Storage as Storage;
+uses Compiler.Cli.Shared.SdkImports as Imports;
+uses Compiler.Source.Files.PathIdentity as Paths;
+
+const Guides: array of string := [
+  'projects=program-structure/projects/projects.md',
+  'fpasm=agents/fpasm.md',
+  'testing=program-structure/cli/testing.md',
+  'terminal-testing=program-structure/cli/terminal-testing.md',
+  'gui=std/ui/gui/first-app.md',
+  'gui-testing=std/ui/gui/testing.md',
+  'tui=std/ui/tui/first-app.md',
+  'mvu=std/ui/mvu.md',
+  'patterns=agents/patterns.md',
+  'common-errors=agents/common-errors.md'
+];
+
+const Native: string := Layout.Native;
+const Driver: string := Native + Layout.Stage1;
+const SeedFiles: array of string := [Layout.Stage1, Layout.Cui];
+
+function Current(Image: string; Rows: string): result of (boolean, string);
+begin
+  if (Inputs.HostKey() is Error(_)) or (Image <> (try Storage.Key(Driver)))
+    or (Rows <> (try Storage.Read(Layout.Host + 'sources')))
+    or ((try Storage.Key(Native + Layout.Runtime)) <> (try Storage.Key(
+    Layout.Host + Layout.Runtime
+  )))
+    or ((try Inventory.Receipt(Native, SeedFiles)) <> (try Storage.Read(Layout.Host + 'seed')))
+  then
+    return Ok(false);
+  end if;
+  const Expected: dict of string to string := try Inventory.Parse(
+    try Storage.Read(Layout.Host + 'assets')
+  );
+  for Name: string in Expected do
+    discard try Storage.Local(Layout.Sdk + Name);
+    if Expected[Name] <> (try Storage.Key(Layout.Sdk + Name)) then
+      return Ok(false);
+    end if;
+  end for;
+
+  return Ok(true);
+end function;
+
+// Build the host and immutable assets with Stage 1 from Directory.
+// Return false when the existing host still matches. Write the receipt last.
+public function Prepare(Directory: string): result of (boolean, string);
+requires Directory <> '';
+begin
+  const Source: string := Directory + '/' + Layout.Stage1;
+  if not S.StartsWith(Directory, '.bootstrap/seed-') or (Paths.Key(
+    Process.ExecutablePath()
+  ) <> Paths.Key(Source))
+  then
+    return Error('Run ' + Layout.Bootstrap + ' to start Stage 1.');
+  end if;
+
+  discard try Storage.Local(Source);
+  discard try Storage.Local(Driver);
+  discard try Storage.Local(Native + Layout.Cui);
+  discard try Storage.Local(Native + Layout.Runtime);
+  const Image: string := try Storage.Key(Source);
+  const Owner: string := Process.Platform() + '-x86_64';
+  if (try Storage.Read(Layout.State + 'managed')) <> Owner then
+    if try Storage.Present(Layout.Tree, Fs.EntryKind.Directory) then
+      return Error('Refusing to overwrite an unmanaged build tree.');
+    end if;
+
+    discard try Storage.Save(Layout.State + 'managed', Owner);
+  end if;
+
+  const Sources: dict of string to string := try Inputs.Collect(Guides);
+  const Rows: string := Inventory.Encode(Sources);
+  if try Current(Image, Rows) then
+    Console.WriteErrorLn('-- Reusing verified Release host');
+    return Ok(false);
+  end if;
+
+  discard try Storage.Copy(Source, Driver);
+  discard try Steps.RunWith(
+    'Build runtime',
+    Driver,
+    try Compiler.RuntimeArguments(Sources, Native),
+    Tools.BuildCui
+  );
+  const Seed: string := try Inventory.Receipt(Native, SeedFiles);
+  if (Seed = '') or (Image <> (try Storage.Key(Driver))) then
+    return Error('Missing CUI library or changed Stage 1.');
+  end if;
+
+  discard try Steps.Run(Compiler.RebuildStep, Driver, try Compiler.RebuildArguments(Native));
+  const Candidate: string := Native + 'rebuilt-' + Layout.Exe;
+  discard try Steps.Run('Validate Release host', Candidate, ['--version']);
+
+  discard try Storage.Remove(Layout.Host + 'ready');
+  discard try Storage.Copy(Candidate, Layout.Host + Layout.Exe);
+  discard try Storage.Copy(Native + Layout.Runtime, Layout.Host + Layout.Runtime);
+  const Producer: string := try Inventory.Receipt(Layout.Host, [Layout.Exe, Layout.Runtime]);
+  discard try Compiler.Identify(Layout.Host + Layout.Exe, Producer);
+  const Build: Inputs.Snapshot := Inputs.Snapshot(
+    HostKey := Seed, Producer := Producer, Sources := Sources, Guides := Guides,
+    Assets := [:], ProgramKey := '', GuidesChanged := false, ReuseIndex := true
+  );
+  const Prepared: dict of string to string := try Assets.Bootstrap(Build, Layout.Host, Native);
+  const Standard: array of string := Imports.Collect(Sources, File.ReadBytes);
+  if (Seed <> (try Inventory.Receipt(Native, SeedFiles)))
+    or (Rows <> Inventory.Encode(try Inputs.Collect(Guides)))
+  then
+    return Error('Build inputs changed during bootstrap. Run ' + Layout.Bootstrap + ' again.');
+  end if;
+
+  discard try Storage.Save(Layout.Host + 'seed', Seed);
+  discard try Storage.Save(Layout.Host + 'producer', Producer);
+  discard try Storage.Save(Layout.Host + 'sources', Rows);
+  discard try Storage.Save(Layout.Host + 'imports', S.Join(Standard, ';'));
+  discard try Storage.Save(Layout.Host + 'guides', S.Join(Guides, ';'));
+  discard try Storage.Save(Layout.Host + 'assets', Inventory.Encode(Prepared));
+  const Key: string := try Inventory.Receipt(Layout.Host, Layout.HostFiles);
+  if Key = '' then
+    return Error('Incomplete FPAS host.');
+  end if;
+
+  return Storage.Save(Layout.Host + 'ready', Key);
+end function;
+
+end unit;
+

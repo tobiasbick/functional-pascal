@@ -180,8 +180,11 @@ begin
     end function
   );
 
+  Assert.IsFalse(Log.IsEnabled(Logger, Log.Severity.Trace));
+  Assert.IsFalse(Log.IsEnabled(Logger, Log.Severity.Debug));
   Assert.IsFalse(Log.IsEnabled(Logger, Log.Severity.Info));
   Assert.IsTrue(Log.IsEnabled(Logger, Log.Severity.Warn));
+  Assert.IsTrue(Log.IsEnabled(Logger, Log.Severity.Err));
   Assert.IsTrue(Log.IsEnabled(Logger, Log.Severity.Fatal));
 
   const FilteredEager: result of (boolean, Log.LogError) := Log.Emit(

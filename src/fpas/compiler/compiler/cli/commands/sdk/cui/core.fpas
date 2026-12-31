@@ -1,0 +1,60 @@
+// [Documentation](../../../../../../../../docs/pascal/program-structure/build/cui-build.md)
+
+unit Compiler.Cli.Commands.Sdk.Cui.Core;
+
+uses Std.Text.Strings as S;
+
+uses Compiler.Cli.Commands.Sdk.Storage as Storage;
+
+// The directory that supplies the upstream header and implementation.
+public const Upstream: string := 'third-party/cui/upstream/';
+
+function Rewrite(Data: string; Original: string; Replacement: string): result of (string, string);
+begin
+  case S.SplitOnce(Data, Original) of
+    when Some(const Parts: S.SplitResult) if not (Original in Parts.After):
+      return Ok(Parts.Before + Replacement + Parts.After);
+    when Some(_), None:
+      return Error('Expected one CUI definition: ' + Original);
+  end case;
+end function;
+
+function WithoutGl(Data: string): result of (string, string);
+begin
+  const App: string := '#ifndef CUI_NO_APP';
+  case S.SplitOnce(Data, '/* ==== src/render/cui_render_gl.c ==== */') of
+    when Some(const Gl: S.SplitResult) if (Gl.Before <> '') and not (App in Gl.Before):
+      case S.SplitOnce(Gl.After, App) of
+        when Some(const Rest: S.SplitResult):
+          return Ok(Gl.Before + App + Rest.After);
+        when None:
+          return Error('Missing CUI application marker');
+      end case;
+    when Some(_), None:
+      return Error('Missing or unordered CUI renderer marker');
+  end case;
+end function;
+
+// Write the software renderer to Path. Route browser controls through the adapter for Web.
+// Return true on success. A changed upstream boundary fails before the compiler starts.
+public function Generate(Path: string; Web: boolean): result of (boolean, string);
+requires Path <> '';
+begin
+  var Code: string := try WithoutGl(try Storage.Read(Upstream + 'cui.c'));
+  if Web then
+    Code := try Rewrite(
+      Code, 'cui_interact cui__interact(cui_ctx *ui, cui_id id, int flags) {',
+      'static cui_interact web_interact(cui_ctx *ui, cui_id id, int flags) {'
+    );
+    Code := try Rewrite(
+      Code, 'cui_file_browser_result cui_file_browser_ex(',
+      'static cui_file_browser_result web_browser('
+    );
+  end if;
+
+  discard try Storage.Save(Path, Code);
+  return Ok(true);
+end function;
+
+end unit;
+

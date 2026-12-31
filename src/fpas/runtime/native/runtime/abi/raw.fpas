@@ -63,8 +63,7 @@ begin
   const ResultBlock: Mem.Address := Allocate(Bytes);
   const Monitor: Mem.Address := State.Monitor();
   if (ResultBlock <> Mem.NullAddress) and (Monitor <> Mem.NullAddress) then
-    Metrics.NativeAlloc(Monitor, ResultBlock, Bytes);
-    Metrics.ChargeNative(Monitor, ActiveExecution(), Bytes);
+    Metrics.NativeAlloc(Monitor, ActiveExecution(), ResultBlock, Bytes);
   end if;
 
   return ResultBlock;
@@ -108,8 +107,7 @@ begin
   Mem.Zero(Aligned, Bytes);
   const Monitor: Mem.Address := State.Monitor();
   if Monitor <> Mem.NullAddress then
-    Metrics.NativeAlloc(Monitor, Aligned, Bytes);
-    Metrics.ChargeNative(Monitor, ActiveExecution(), Bytes);
+    Metrics.NativeAlloc(Monitor, ActiveExecution(), Aligned, Bytes);
   end if;
 
   return Aligned;

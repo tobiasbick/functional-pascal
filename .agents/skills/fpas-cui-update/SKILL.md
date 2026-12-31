@@ -46,7 +46,7 @@ Obtain the matched amalgamation from the selected revision using its upstream ge
 Keep temporary checkouts and outputs in the project scratch area according to the host rules.
 Replace `third-party/cui/upstream/cui.h` and `cui.c` together. Preserve LF endings.
 Update the revision, version, generation procedure, SHA-256 values, licenses and upstream comparison in the manifest.
-Review [build definitions](../../../cmake/cui.cmake), the [`cmake/cui-core.cmake`](../../../cmake/cui-core.cmake) markers (omitting `cui_render_gl.c` with `CUI_NO_APP`), exported symbols and packaged notices.
+Review the [native build](../../../src/fpas/compiler/compiler/cli/commands/sdk/native.fpas), the [CUI core markers](../../../src/fpas/compiler/compiler/cli/commands/sdk/cui/core.fpas) (omitting `cui_render_gl.c` with `CUI_NO_APP`), exported symbols and packaged notices.
 Follow the project's approval rule before adding any third-party DLL.
 
 Update affected private bindings and adapters together. Keep public behavior consistent with the new contract.

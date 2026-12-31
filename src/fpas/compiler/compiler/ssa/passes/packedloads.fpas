@@ -1,0 +1,181 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler/fpasm.md#checked-spans)
+
+unit Compiler.Ssa.Passes.PackedLoads;
+
+uses Compiler.Ssa.ControlFlow as Flow;
+uses Compiler.Ssa.Model as Ssa;
+uses Compiler.Ssa.Opcodes as Op;
+uses Compiler.Ssa.Passes.Simplify as Simplify;
+uses Compiler.Ssa.Scratch as Scratch;
+uses Compiler.Ssa.Word as Word;
+uses Runtime.Memory as Mem;
+
+// A descending run probes the last byte first. All other loads use the same span.
+function Offset(
+  G: Ssa.Graph;
+  Defs: Flow.DefTable;
+  Index: int64;
+  Base: int64;
+  Delta: int64
+): boolean;
+begin
+  if Delta = 0 then
+    return Index = Base;
+  end if;
+
+  if not Flow.HasDef(Defs, Index) then
+    return false;
+  end if;
+  const Add: Ssa.Instruction := Flow.GetDef(G, Defs, Index);
+  return (Add.Kind = Op.WordIntrinsic) and (Add.Aux0 = Word.Add) and (Add.Inputs[0] = Base)
+    and Flow.IsLiteral(G, Defs, Add.Inputs[1], cast Delta as uint64);
+end function;
+
+// Match only uninterrupted groups of loads, extensions, literal shifts and ORs.
+// Each intermediate must have exactly one use, including edge and return operands.
+function Match(
+  G: Ssa.Graph;
+  Defs: Flow.DefTable;
+  Uses: Mem.Address;
+  Ops: array of Ssa.Instruction;
+  First: int64;
+  N: int64
+): boolean;
+begin
+  const Past: int64 := First + 5 * N - 3;
+  if not (N in [2, 4, 8]) or (Past > Ops.Length()) then
+    return false;
+  end if;
+  const Low: Ssa.Instruction := Ops[First + N - 1];
+  const T: uint64 := case N of
+    when 2: Op.TypeUInt16;
+    when 4: Op.TypeUInt32;
+    else Op.TypeUInt64;
+  end case;
+  var Parts: array of int64 := [];
+  for I: int64 := 0 to N - 1 do
+    const Read: Ssa.Instruction := Ops[First + N - 1 - I];
+    const Widen: Ssa.Instruction := Ops[First + N + I];
+    if (Read.Pc <> Ops[First].Pc + (N - 1 - I)) or (Read.Aux0 <> 0) or (G.ValueTypes[
+      Read.Destination
+    ] <> Op.TypeUInt8)
+      or (Read.Inputs[0] <> Low.Inputs[0]) or (Read.Inputs[1] <> Low.Inputs[1])
+      or not Offset(G, Defs, Read.Inputs[2], Low.Inputs[2], I)
+      or (Widen.Kind <> Op.KernelCast) or (Widen.Inputs[0] <> Read.Destination)
+      or (G.ValueTypes[Widen.Destination] <> T)
+    then
+      return false;
+    end if;
+
+    if I = 0 then
+      Parts := [Widen.Destination];
+    else
+      const Literal: Ssa.Instruction := Ops[First + 2 * (N + I - 1)];
+      const Shift: Ssa.Instruction := Ops[First + 2 * (N + I - 1) + 1];
+      if (Literal.Kind <> Op.ConstBits) or (Literal.Bits <> cast (8 * I) as uint64)
+        or (Shift.Kind <> Op.WordIntrinsic) or (Shift.Aux0 <> Word.ShiftLeft)
+        or (Shift.Inputs[0] <> Widen.Destination) or (Shift.Inputs[1] <> Literal.Destination)
+      then
+        return false;
+      end if;
+
+      Parts := Parts + [Shift.Destination];
+    end if;
+  end for;
+
+  for I: int64 := Past - N + 1 to Past - 1 do
+    const Join: Ssa.Instruction := Ops[I];
+    if (Join.Kind <> Op.BitOr) or not (Join.Inputs[
+      0
+    ] in Parts) or not (Join.Inputs[1] in Parts)
+    then
+      return false;
+    end if;
+
+    Parts := Parts + [Join.Destination];
+  end for;
+
+  for I: int64 := First to Past - 2 do
+    if Scratch.GetU64(Uses, Ops[I].Destination) <> 1 then
+      return false;
+    end if;
+  end for;
+
+  return true;
+end function;
+
+// Combine checked little-endian byte reads in the FPASM Graph before generic SSA passes.
+// Aux0 records the number of bytes at the original unscaled offset. Keep the first trap site.
+public function Optimize(Graph: Ssa.Graph): Ssa.Graph;
+requires Graph.Blocks.Length() > 0;
+ensures (Out: Ssa.Graph): (Out.Blocks.Length() > 0) and (Out.Blocks.Length() <=
+  Graph.Blocks.Length());
+begin
+  var Defs: Flow.DefTable := Flow.DefTable(Block := Mem.NullAddress, Pos := Mem.NullAddress);
+  var Uses: Mem.Address := Mem.NullAddress;
+  var Output: Ssa.Graph := Graph;
+  var Changed: boolean := false;
+  for B: int64 := 0 to Graph.Blocks.Length() - 1 do
+    const Ops: array of Ssa.Instruction := Graph.Blocks[B].Operations;
+    var NewOps: array of Ssa.Instruction := [];
+    var Kept: int64 := 0;
+    var At: int64 := 0;
+    while At + 7 <= Ops.Length() do
+      if Ops[At].Kind <> Op.SpanLoad then
+        At := At + 1;
+        continue;
+      end if;
+      const First: int64 := At;
+      while (At < Ops.Length()) and (Ops[At].Kind = Op.SpanLoad) do
+        At := At + 1;
+      end while;
+      const N: int64 := At - First;
+      if N < 2 then
+        continue;
+      end if;
+
+      if Uses = Mem.NullAddress then
+        Defs := Flow.BuildDefs(Graph);
+        Uses := Flow.CountUses(Graph);
+      end if;
+
+      if Match(Graph, Defs, Uses, Ops, First, N) then
+        for I: int64 := Kept to First - 1 do
+          NewOps := NewOps + [Ops[I]];
+        end for;
+
+        At := First + 5 * N - 3;
+        const Read: Ssa.Instruction := Ops[First + N - 1] with
+          Destination := Ops[At - 1].Destination;
+          Aux0 := cast N as uint64;
+          Pc := Ops[First].Pc;
+        end with;
+        NewOps := NewOps + [Read];
+        Kept := At;
+      end if;
+    end while;
+
+    if Kept > 0 then
+      for I: int64 := Kept to Ops.Length() - 1 do
+        NewOps := NewOps + [Ops[I]];
+      end for;
+
+      Output.Blocks[B].Operations := NewOps;
+      Changed := true;
+    end if;
+  end for;
+
+  if Uses <> Mem.NullAddress then
+    Scratch.Free(Uses);
+    Flow.FreeDefs(Defs);
+  end if;
+
+  return if Changed then
+    Simplify.Compact(Output)
+  else
+    Graph
+  end if;
+end function;
+
+end unit;
+

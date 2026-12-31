@@ -1,0 +1,94 @@
+// [Documentation](../../../../../docs/pascal/std/bytes/binary.md)
+
+unit Std.Bytes.Binary.Words;
+
+// Interpret the bits of Raw as a two's complement int8.
+public function U8ToI8(Raw: uint8): int8;
+begin
+  block entry:
+    %value: int8 := i8.from_u8 Raw
+    return %value
+end function;
+
+// Return the unsigned 8-bit representation of Value.
+public function I8ToU8(Value: int8): uint8;
+begin
+  block entry:
+    %bits: uint8 := u8.from_i8 Value
+    return %bits
+end function;
+
+// Interpret the bits of Raw as a two's complement int16.
+public function U16ToI16(Raw: uint16): int16;
+begin
+  block entry:
+    %value: int16 := i16.from_u16 Raw
+    return %value
+end function;
+
+// Return the unsigned 16-bit representation of Value.
+public function I16ToU16(Value: int16): uint16;
+begin
+  block entry:
+    %bits: uint16 := u16.from_i16 Value
+    return %bits
+end function;
+
+// Interpret the bits of Raw as a two's complement int32.
+public function U32ToI32(Raw: uint32): int32;
+begin
+  block entry:
+    %value: int32 := i32.from_u32 Raw
+    return %value
+end function;
+
+// Return the unsigned 32-bit representation of Value.
+public function I32ToU32(Value: int32): uint32;
+begin
+  block entry:
+    %bits: uint32 := u32.from_i32 Value
+    return %bits
+end function;
+
+// Interpret the bits of Raw as a two's complement int64.
+public function U64ToI64(Raw: uint64): int64;
+begin
+  block entry:
+    %value: int64 := i64.from_u64 Raw
+    return %value
+end function;
+
+// Return the unsigned 64-bit representation of Value.
+public function I64ToU64(Value: int64): uint64;
+begin
+  block entry:
+    %bits: uint64 := u64.from_i64 Value
+    return %bits
+end function;
+
+// Read four little-endian bytes from Data starting at the checked Offset.
+public function Load32(Data: array of uint8; Offset: uint64): uint32;
+begin
+  block entry:
+    %p1: uint64 := u64.add Offset, 1
+    %p2: uint64 := u64.add Offset, 2
+    %p3: uint64 := u64.add Offset, 3
+    %b3: uint8 := span.load<uint8> Data, %p3
+    %b2: uint8 := span.load<uint8> Data, %p2
+    %b1: uint8 := span.load<uint8> Data, %p1
+    %b0: uint8 := span.load<uint8> Data, Offset
+    %w0: uint32 := u32.zext_u8 %b0
+    %w1: uint32 := u32.zext_u8 %b1
+    %w2: uint32 := u32.zext_u8 %b2
+    %w3: uint32 := u32.zext_u8 %b3
+    %a: uint32 := u32.shl %w1, 8
+    %b: uint32 := u32.shl %w2, 16
+    %c: uint32 := u32.shl %w3, 24
+    %lo: uint32 := u32.or %w0, %a
+    %hi: uint32 := u32.or %b, %c
+    %value: uint32 := u32.or %lo, %hi
+    return %value
+end function;
+
+end unit;
+

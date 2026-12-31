@@ -52,7 +52,10 @@ public type Library = Libraries.Library;
 public type LoadError = Libraries.LoadError;
 
 // Open the library at Path and return its owner or a load error.
-public const Open: function(Path: string): result of (Library, LoadError) := Libraries.Open;
+public function Open(Path: string): result of (Library, LoadError);
+begin
+  return Libraries.Open(Path);
+end function;
 
 // UTF-16 C wide string passed to or returned from Windows C imports.
 public type WString = distinct string;

@@ -1,0 +1,433 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/build/compiler-source.md#cli)
+
+unit Compiler.Cli.Run.Profile.Reader;
+
+uses Std.Collections.Arrays as Arrays;
+uses Std.Io.Fs as Fs;
+uses Std.Text.Json as Json;
+
+uses Compiler.Cli.Run.Profile.Model as Model;
+uses Compiler.Cli.Run.Profile.View as Ranking;
+uses Compiler.Cli.Shared.OutputPaths as OutputPaths;
+uses Compiler.Source.Diagnostics.JsonFields as Fields;
+
+function StackBefore(Left: Model.StackRow; Right: Model.StackRow): boolean;
+begin
+  if Left.SelfNs <> Right.SelfNs then
+    return Left.SelfNs > Right.SelfNs;
+  end if;
+
+  return Left.Samples > Right.Samples;
+end function;
+
+function IntField(Doc: Json.JsonDocument; Node: int64; Key: string): int64;
+begin
+  if Node < 0 then
+    return 0;
+  end if;
+  const At: int64 := Fields.Field(Doc, Node, Key);
+  if At < 0 then
+    return 0;
+  end if;
+
+  return case Json.TryToInt64(Doc.GetNode(At).Value) of
+    when Some(const Number: int64): Number;
+    when None: 0;
+  end case;
+end function;
+
+function StringField(Doc: Json.JsonDocument; Node: int64; Key: string): string;
+begin
+  const At: int64 := Fields.Field(Doc, Node, Key);
+  if At < 0 then
+    return '';
+  end if;
+
+  return case Doc.GetNode(At).Value of
+    when Json.JsonValue.StringValue(const Text: string): Text;
+    when Json.JsonValue.NullValue, Json.JsonValue.BoolValue(_), Json.JsonValue.NumberValue(_), Json.JsonValue.ArrayValue(_), Json.JsonValue.ObjectValue(_, _): '';
+  end case;
+end function;
+
+function ArrayItems(Doc: Json.JsonDocument; Node: int64): array of int64;
+begin
+  if Node < 0 then
+    return [];
+  end if;
+
+  return case Doc.GetNode(Node).Value of
+    when Json.JsonValue.ArrayValue(const Items: array of int64): Items;
+    when Json.JsonValue.NullValue, Json.JsonValue.BoolValue(_), Json.JsonValue.NumberValue(_), Json.JsonValue.StringValue(_), Json.JsonValue.ObjectValue(_, _): [];
+  end case;
+end function;
+
+function SavedRows(Doc: Json.JsonDocument; Name: string): int64;
+begin
+  const Group: int64 := Fields.Field(Doc, Doc.Root, Name);
+  return if Group < 0 then
+    -1
+  else
+    Fields.Field(Doc, Group, 'rows')
+  end if;
+end function;
+
+// A saved report can express a duration in fractional milliseconds.
+// Scale the fraction to six digits once and reject values outside signed nanoseconds.
+function TimeNs(Doc: Json.JsonDocument; Row: int64; Ns: string; Ms: string): int64;
+begin
+  const At: int64 := Fields.Field(Doc, Row, Ns);
+  if At >= 0 then
+    return case Json.TryToInt64(Doc.GetNode(At).Value) of
+      when Some(const Number: int64): Number;
+      when None: 0;
+    end case;
+  end if;
+
+  const Decimal: int64 := Fields.Field(Doc, Row, Ms);
+  if Decimal < 0 then
+    return 0;
+  end if;
+
+  var Value: int64 := 0;
+  var Digits: int64 := -1;
+  for B: uint8 in Fields.Render(Doc, Decimal).ToUtf8Bytes() do
+    if (B = 46) and (Digits < 0) then
+      Digits := 0;
+    elsif (B >= 48) and (B <= 57) then
+      if Digits < 6 then
+        const Digit: int64 := cast (B - 48) as int64;
+        if Value > (9223372036854775807 - Digit) div 10 then
+          return 0;
+        end if;
+
+        Value := Value * 10 + Digit;
+        if Digits >= 0 then
+          Digits := Digits + 1;
+        end if;
+      end if;
+    else
+      return 0;
+    end if;
+  end for;
+
+  if Digits < 0 then
+    Digits := 0;
+  end if;
+
+  while Digits < 6 do
+    if Value > 922337203685477580 then
+      return 0;
+    end if;
+
+    Value := Value * 10;
+    Digits := Digits + 1;
+  end while;
+
+  return Value;
+end function;
+
+type Sources = record
+  Resolve: boolean := false;
+  Paths: dict of string to string := [:];
+end record;
+
+function SourcePath(var Known: Sources; Path: string): string;
+begin
+  if not Known.Resolve or (Path = '') then
+    return Path;
+  end if;
+
+  if not (Path in Known.Paths) then
+    Known.Paths[Path] := OutputPaths.Absolute(Path);
+  end if;
+
+  return Known.Paths[Path];
+end function;
+
+function ParseRoutines(
+  Doc: Json.JsonDocument;
+  Node: int64;
+  var Known: Sources
+): array of Model.RoutineRow;
+begin
+  var Items: array of Model.RoutineRow := [];
+  for Row: int64 in ArrayItems(Doc, Node) do
+    Items := Items + [
+      Model.RoutineRow(
+        Name := StringField(Doc, Row, 'name'),
+        FilePath := SourcePath(var Known, StringField(Doc, Row, 'file')),
+        Line := IntField(Doc, Row, 'line'),
+        Calls := IntField(Doc, Row, 'calls'),
+        SelfNs := TimeNs(Doc, Row, 'selfNs', 'selfMs'),
+        InclusiveNs := TimeNs(Doc, Row, 'inclusiveNs', 'inclusiveMs'),
+        HostCalls := IntField(Doc, Row, 'hostCalls'),
+        HostNs := TimeNs(Doc, Row, 'hostNs', 'hostMs'),
+        Allocations := IntField(Doc, Row, 'allocations'),
+        AllocatedBytes := IntField(Doc, Row, 'allocatedBytes'),
+        ArcSettles := IntField(Doc, Row, 'arcSettles'),
+        ArcSettleNs := IntField(Doc, Row, 'arcSettleNs'),
+        NativeAllocations := IntField(Doc, Row, 'nativeAllocations'),
+        NativeAllocatedBytes := IntField(Doc, Row, 'nativeAllocatedBytes'),
+        Samples := IntField(Doc, Row, 'samples'),
+        TopCaller := StringField(Doc, Row, 'topCaller')
+      )
+    ];
+  end for;
+
+  return Items;
+end function;
+
+function ParseLines(
+  Doc: Json.JsonDocument;
+  Node: int64;
+  var Known: Sources
+): array of Model.LineRow;
+begin
+  var Items: array of Model.LineRow := [];
+  for Row: int64 in ArrayItems(Doc, Node) do
+    Items := Items + [
+      Model.LineRow(
+        FilePath := SourcePath(var Known, StringField(Doc, Row, 'file')),
+        Line := IntField(Doc, Row, 'line'),
+        Routine := StringField(Doc, Row, 'routine'),
+        SelfNs := TimeNs(Doc, Row, 'selfNs', 'selfMs'),
+        Allocations := IntField(Doc, Row, 'allocations'),
+        AllocatedBytes := IntField(Doc, Row, 'allocatedBytes'),
+        ArcSettles := IntField(Doc, Row, 'arcSettles'),
+        ArcSettleNs := IntField(Doc, Row, 'arcSettleNs'),
+        Samples := IntField(Doc, Row, 'samples')
+      )
+    ];
+  end for;
+
+  return Items;
+end function;
+
+function ParseCategories(Doc: Json.JsonDocument; Node: int64): array of Model.HostCategoryRow;
+begin
+  if Node < 0 then
+    return [];
+  end if;
+  var Items: array of Model.HostCategoryRow := [];
+  for Name: string in ['fs', 'console', 'process', 'network', 'pipe', 'other'] do
+    const Entry: int64 := Fields.Field(Doc, Node, Name);
+    if Entry >= 0 then
+      Items := Items + [
+        Model.HostCategoryRow(
+          Name := Name,
+          Calls := IntField(Doc, Entry, 'calls'),
+          Ns := IntField(Doc, Entry, 'ns')
+        )
+      ];
+    end if;
+  end for;
+
+  return Items;
+end function;
+
+function ParseStacks(Doc: Json.JsonDocument; Node: int64): array of Model.StackRow;
+begin
+  var Items: array of Model.StackRow := [];
+  for Row: int64 in ArrayItems(Doc, Node) do
+    var Frames: array of string := [];
+    for Frame: int64 in ArrayItems(Doc, Fields.Field(Doc, Row, 'frames')) do
+      case Doc.GetNode(Frame).Value of
+        when Json.JsonValue.StringValue(const Name: string):
+          Frames := Frames + [Name];
+        when Json.JsonValue.NullValue, Json.JsonValue.BoolValue(_), Json.JsonValue.NumberValue(_), Json.JsonValue.ArrayValue(_), Json.JsonValue.ObjectValue(_, _):
+          null;
+      end case;
+    end for;
+
+    Items := Items + [
+      Model.StackRow(
+        Frames := Frames,
+        SelfNs := IntField(Doc, Row, 'selfNs'),
+        Samples := IntField(Doc, Row, 'samples'),
+        Truncated := IntField(Doc, Row, 'truncated') <> 0
+      )
+    ];
+  end for;
+
+  return Arrays.SortBy(Items, StackBefore);
+end function;
+
+function Totals(
+  Doc: Json.JsonDocument;
+  Summary: int64;
+  Counters: int64;
+  Base: Model.Report
+): Model.Report;
+begin
+  return Base with
+    WallNs := IntField(Doc, Summary, 'wallNs');
+    ActiveNs := TimeNs(Doc, Summary, 'activeNs', 'activeMs');
+    ArcNs := IntField(Doc, Summary, 'arcNs');
+    HostNs := TimeNs(Doc, Summary, 'hostNs', 'hostMs');
+    Calls := IntField(Doc, Summary, 'calls');
+    Allocations := IntField(Doc, Summary, 'allocations');
+    AllocatedBytes := IntField(Doc, Summary, 'allocatedBytes');
+    LiveHeapBytes := IntField(Doc, Counters, 'liveHeapBytes');
+    PeakHeapBytes := IntField(Doc, Summary, 'peakHeapBytes');
+    PeakResidentBytes := IntField(Doc, Summary, 'peakResidentBytes');
+    NativeAllocations := IntField(Doc, Summary, 'nativeAllocations');
+    NativeAllocatedBytes := IntField(Doc, Summary, 'nativeAllocatedBytes');
+    NativeFrees := IntField(Doc, Summary, 'nativeFrees');
+    LiveNativeBytes := IntField(Doc, Summary, 'liveNativeBytes');
+    PeakNativeBytes := IntField(Doc, Summary, 'peakNativeBytes');
+    ArcRecovered := IntField(Doc, Summary, 'arcRecovered');
+    ArcReused := IntField(Doc, Summary, 'arcReused');
+    ArcSettles := IntField(Doc, Summary, 'arcSettles');
+    ArcSettleNs := IntField(Doc, Summary, 'arcSettleNs');
+    Sampling := IntField(Doc, Summary, 'sampling');
+    Samples := IntField(Doc, Summary, 'samples');
+    DroppedEdges := IntField(Doc, Summary, 'droppedEdges');
+    DroppedRoutines := IntField(Doc, Summary, 'droppedRoutines');
+    DroppedLines := IntField(Doc, Summary, 'droppedLines');
+    DroppedStacks := IntField(Doc, Summary, 'droppedStacks');
+    HeapBeforeCleanupBytes := IntField(Doc, Summary, 'heapBeforeCleanupBytes');
+    ArcCommits := IntField(Doc, Summary, 'arcCommits');
+    ArcPublished := IntField(Doc, Counters, 'arcPublished');
+    ArcReleased := IntField(Doc, Counters, 'arcReleased');
+    HostCalls := IntField(Doc, Counters, 'hostCalls');
+    TaskSpawns := IntField(Doc, Counters, 'taskSpawns');
+    TaskYields := IntField(Doc, Counters, 'taskYields');
+  end with;
+end function;
+
+// Parse raw runtime profile JSON bytes into a report sorted by direct time.
+public function ParseRaw(RawBytes: array of uint8; Base: Model.Report): option of Model.Report;
+begin
+  const Parsed: result of (Json.JsonDocument, Json.ParseError) := Json.Parse(RawBytes);
+  case Parsed of
+    when Error(_):
+      return None;
+    when Ok(const Doc: Json.JsonDocument):
+      const RoutinesNode: int64 := Fields.Field(Doc, Doc.Root, 'routines');
+      const LinesNode: int64 := Fields.Field(Doc, Doc.Root, 'lines');
+      const Graph: int64 := Fields.Field(Doc, Doc.Root, 'callGraph');
+      if (Graph < 0) or (RoutinesNode < 0) or (LinesNode < 0)
+        or (Fields.Field(Doc, Doc.Root, 'wallNs') < 0)
+      then
+        return None;
+      end if;
+      var Known: Sources := Sources(Resolve := true);
+      const Measured: Model.Report := Totals(Doc, Doc.Root, Doc.Root, Base);
+      return Some(
+        Measured with
+          HostCategories := ParseCategories(Doc, Fields.Field(Doc, Doc.Root, 'hostCategories'));
+          GraphJson := Fields.Render(Doc, Graph);
+          Stacks := ParseStacks(Doc, Fields.Field(Doc, Doc.Root, 'stacks'));
+          Routines := Arrays.SortBy(
+            ParseRoutines(Doc, RoutinesNode, var Known),
+            Ranking.RoutineBeforeSelf
+          );
+          Lines := Arrays.SortBy(ParseLines(Doc, LinesNode, var Known), Ranking.LineBeforeSelf);
+        end with
+      );
+  end case;
+end function;
+
+// Return a JSON document from Path or None for unreadable or malformed data.
+function ReadDocument(Path: string): option of Json.JsonDocument;
+begin
+  case Fs.ReadBytes(Path) of
+    when Ok(const Content: array of uint8):
+      case Json.Parse(Content) of
+        when Ok(const Doc: Json.JsonDocument):
+          return Some(Doc);
+        when Error(_):
+          return None;
+      end case;
+    when Error(_):
+      return None;
+  end case;
+end function;
+
+// Add the build intervals from Path to Data. Keep any earlier diagnosis when the file is absent.
+public function ReadPhases(Data: Model.Report; Path: string): Model.Report;
+begin
+  case ReadDocument(Path) of
+    when Some(const Doc: Json.JsonDocument):
+      var Items: array of int64 := [];
+      for Key: string in Model.PhaseNames() do
+        Items := Items + [IntField(Doc, Doc.Root, Key)];
+      end for;
+
+      return Data with
+        Phases := Items;
+      end with;
+    when None:
+      if Data.Status <> 'ok' then
+        return Data;
+      end if;
+
+      return Data with
+        Status := 'error';
+        Message := 'Missing compiler phase data';
+      end with;
+  end case;
+end function;
+
+// Read the validated data from a successful profile at Path. Return None on failure.
+public function Saved(Path: string): option of Model.Report;
+begin
+  case ReadDocument(Path) of
+    when None:
+      return None;
+    when Some(const Doc: Json.JsonDocument):
+      const Target: int64 := Fields.Field(Doc, Doc.Root, 'target');
+      const Summary: int64 := Fields.Field(Doc, Doc.Root, 'summary');
+      if (Target < 0) or (Summary < 0) or (StringField(Doc, Doc.Root, 'format') <> 'fpas-profile')
+        or (StringField(Doc, Doc.Root, 'status') <> 'ok')
+        or (StringField(Doc, Target, 'name') = '')
+        or (StringField(Doc, Target, 'kind') = '')
+        or (IntField(Doc, Doc.Root, 'version') <> 1)
+        or (IntField(Doc, Summary, 'sampling') > 1)
+      then
+        return None;
+      end if;
+
+      for Key: string in [
+        'wallNs', 'arcNs', 'allocatedBytes', 'peakHeapBytes', 'peakResidentBytes',
+        'nativeAllocatedBytes', 'sampling'
+      ] do
+        const At: int64 := Fields.Field(Doc, Summary, Key);
+        if At < 0 then
+          return None;
+        end if;
+
+        case Json.TryToInt64(Doc.GetNode(At).Value) of
+          when Some(const Number: int64) if Number >= 0:
+            null;
+          when Some(_), None:
+            return None;
+        end case;
+      end for;
+
+      const Counters: int64 := Fields.Field(Doc, Doc.Root, 'counters');
+      var SavedPhases: array of int64 := [];
+      const PhasesNode: int64 := Fields.Field(Doc, Doc.Root, 'phasesNs');
+      if PhasesNode >= 0 then
+        for Key: string in Model.PhaseNames() do
+          SavedPhases := SavedPhases + [IntField(Doc, PhasesNode, Key)];
+        end for;
+      end if;
+
+      var Known: Sources := Sources();
+      const Measured: Model.Report := Totals(Doc, Summary, Counters, Model.Report());
+      return Some(
+        Measured with
+          TargetName := StringField(Doc, Target, 'name');
+          TargetKind := StringField(Doc, Target, 'kind');
+          TargetDigest := StringField(Doc, Target, 'digest');
+          Phases := SavedPhases;
+          Routines := ParseRoutines(Doc, SavedRows(Doc, 'routines'), var Known);
+          Lines := ParseLines(Doc, SavedRows(Doc, 'lines'), var Known);
+        end with
+      );
+  end case;
+end function;
+
+end unit;
+

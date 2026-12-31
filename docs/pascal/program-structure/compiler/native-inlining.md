@@ -17,15 +17,15 @@ This check excludes setup code before a loop.
 
 The call must have a direct target and a result.
 The target cannot be the caller or the program entry.
-The target must have at most 8 blocks and 16 operations.
+The target can have up to eight blocks.
+A target with ordinary value parameters can have up to 16 operations.
 It can contain up to two direct calls or one block with a scheduler poll.
 A target with a poll cannot contain calls.
 A nested call cannot target the caller or the target itself.
 The pass skips a target that returns the result of a nested call unchanged.
 This rule also applies if a postcondition separates the call and the return.
 
-The pass accepts only ordinary values.
-It rejects captures, frame slots, raw stack storage, borrows and owners.
+For these calls the pass rejects captures, frame slots, raw stack storage, borrows and owners.
 It also rejects indirect calls and reads from global variables.
 It keeps tail transfers and aggregate updates in the original routine.
 This preserves the call boundary for copy-on-write decisions.
@@ -34,6 +34,16 @@ It accepts a traced constant only as the direct operand of a raise.
 This keeps allocation counts for constants on the normal path in the callee.
 The pass can copy integer division and remainder operations in the loop setup.
 It skips a callee that repeats either operation in its own loop.
+
+## Local variables
+
+A helper can take a single mutable local variable by reference.
+The [splice](../../../../src/fpas/compiler/compiler/ssa/passes/inlinesplice.fpas) must find the local address, exclusive borrow, call and end of the borrow in one block.
+The handle cannot escape the call.
+The helper can have up to 24 operations and one direct call.
+It can only load and store through the handle.
+It cannot forward the handle, capture state, raise an error directly or contain a loop.
+The splice replaces the borrow with direct accesses to the caller's slot.
 
 ## Expand a call
 

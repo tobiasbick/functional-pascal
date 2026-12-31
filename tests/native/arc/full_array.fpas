@@ -1,0 +1,40 @@
+// [Documentation](../../../docs/pascal/program-structure/compiler/native-heap.md#exclusive-values)
+
+program FullArray;
+
+uses Std.Collections.ArrayList as List;
+uses Std.Console as Console;
+
+type Writer = record
+  // Active chunk of at most 16 numbers.
+  public Pending: array of int64 := [];
+  // Completed chunks in order.
+  public Chunks: List.Buffer of array of int64 := List.Empty();
+end record;
+
+procedure Append(var Output: Writer; Value: int64);
+begin
+  Output.Pending := Output.Pending + [Value];
+  if Output.Pending.Length() = 16 then
+    const Ready: array of int64 := Output.Pending;
+    Output.Pending := [];
+    List.Append(var Output.Chunks, Ready);
+  end if;
+end procedure;
+
+begin
+  var Output: Writer := Writer();
+  for I: int64 := 1 to 64 do
+    Append(var Output, I);
+  end for;
+
+  const Chunks: array of array of int64 := List.Finish(Output.Chunks);
+  if (Chunks.Length() <> 4) or (Chunks[0][15] <> 16) or (Chunks[3][0] <> 49) then
+    panic('unexpected chunk contents');
+  end if;
+
+  Console.WriteLn('chunks-ok');
+end;
+
+end program;
+

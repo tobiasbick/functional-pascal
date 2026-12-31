@@ -5,108 +5,8 @@ unit Tests.Fpas.Std.Compress.Zstd;
 uses Std.Bytes as Bytes;
 uses Std.Collections.Arrays as Arrays;
 uses Std.Compress.Zstd as Zstd;
-uses Std.Math.Bits as Bits;
-uses Std.Math.Integer as Integer;
 uses Std.Test as Test;
 uses Std.Test.Assert as Assert;
-
-const XxhP1: uint64 := $9E3779B185EBCA87;
-const XxhP2: uint64 := $C2B2AE3D27D4EB4F;
-const XxhP3: uint64 := $165667B19E3779F9;
-const XxhP4: uint64 := $85EBCA77C2B2AE63;
-const XxhP5: uint64 := $27D4EB2F165667C5;
-
-function XxhMul(Left: uint64; Right: uint64): uint64;
-begin
-  const Mask: uint64 := $FFFFFFFF;
-  const ALo: uint64 := Left and Mask;
-  const AHi: uint64 := Left shr 32;
-  const BLo: uint64 := Right and Mask;
-  const BHi: uint64 := Right shr 32;
-  const Low: uint64 := ALo * BLo;
-  const Mid: uint64 := (((ALo * BHi) and Mask) + ((AHi * BLo) and Mask)) shl 32;
-  return Integer.WrappingAdd(Low, Mid);
-end function;
-
-function RefU32Le(Data: array of uint8; Offset: int64): uint32;
-begin
-  return (cast Data[Offset] as uint32) or ((cast Data[Offset + 1] as uint32) shl 8)
-    or ((cast Data[Offset + 2] as uint32) shl 16) or ((cast Data[Offset + 3] as uint32) shl 24);
-end function;
-
-function RefU64Le(Data: array of uint8; Offset: int64): uint64;
-begin
-  return (cast RefU32Le(Data, Offset) as uint64)
-    or ((cast RefU32Le(Data, Offset + 4) as uint64) shl 32);
-end function;
-
-function RefRound(Acc: uint64; Lane: uint64): uint64;
-begin
-  const Mixed: uint64 := Integer.WrappingAdd(Acc, XxhMul(Lane, XxhP2));
-  return XxhMul(Bits.RotateLeft(Mixed, 31), XxhP1);
-end function;
-
-function RefMerge(Acc: uint64; Val: uint64): uint64;
-begin
-  return Integer.WrappingAdd(XxhMul(Acc xor RefRound(0, Val), XxhP1), XxhP4);
-end function;
-
-function RefXxh64Low32(Data: array of uint8): uint32;
-begin
-  const Len: int64 := Data.Length();
-  var Pos: int64 := 0;
-  var H: uint64 := 0;
-  if Len >= 32 then
-    var V1: uint64 := Integer.WrappingAdd(XxhP1, XxhP2);
-    var V2: uint64 := XxhP2;
-    var V3: uint64 := 0;
-    var V4: uint64 := Integer.WrappingSubtract(0, XxhP1);
-    while Pos + 32 <= Len do
-      V1 := RefRound(V1, RefU64Le(Data, Pos));
-      V2 := RefRound(V2, RefU64Le(Data, Pos + 8));
-      V3 := RefRound(V3, RefU64Le(Data, Pos + 16));
-      V4 := RefRound(V4, RefU64Le(Data, Pos + 24));
-      Pos := Pos + 32;
-    end while;
-
-    H := Integer.WrappingAdd(
-      Integer.WrappingAdd(Bits.RotateLeft(V1, 1), Bits.RotateLeft(V2, 7)),
-      Integer.WrappingAdd(Bits.RotateLeft(V3, 12), Bits.RotateLeft(V4, 18))
-    );
-    H := RefMerge(H, V1);
-    H := RefMerge(H, V2);
-    H := RefMerge(H, V3);
-    H := RefMerge(H, V4);
-  else
-    H := XxhP5;
-  end if;
-
-  H := Integer.WrappingAdd(H, cast Len as uint64);
-  while Pos + 8 <= Len do
-    H := H xor RefRound(0, RefU64Le(Data, Pos));
-    H := Integer.WrappingAdd(XxhMul(Bits.RotateLeft(H, 27), XxhP1), XxhP4);
-    Pos := Pos + 8;
-  end while;
-
-  if Pos + 4 <= Len then
-    H := H xor XxhMul(cast RefU32Le(Data, Pos) as uint64, XxhP1);
-    H := Integer.WrappingAdd(XxhMul(Bits.RotateLeft(H, 23), XxhP2), XxhP3);
-    Pos := Pos + 4;
-  end if;
-
-  while Pos < Len do
-    H := H xor XxhMul(cast Data[Pos] as uint64, XxhP5);
-    H := XxhMul(Bits.RotateLeft(H, 11), XxhP1);
-    Pos := Pos + 1;
-  end while;
-
-  H := H xor (H shr 33);
-  H := XxhMul(H, XxhP2);
-  H := H xor (H shr 29);
-  H := XxhMul(H, XxhP3);
-  H := H xor (H shr 32);
-  return cast (H and $FFFFFFFF) as uint32;
-end function;
 
 function AppendU32Le(Data: array of uint8; Value: uint32): array of uint8;
 begin
@@ -118,26 +18,17 @@ begin
   ];
 end function;
 
-function MakeRawFrame(Payload: array of uint8; WithChecksum: boolean): array of uint8;
+// Use fixed checksum vectors so the encoder cannot mask a decoder error.
+function MakeRawFrame(Payload: array of uint8; Checksum: uint32): array of uint8;
 begin
-  var Out: array of uint8 := [$28, $B5, $2F, $FD];
-  const Fhd: uint8 := if WithChecksum then
-    $24
-  else
-    $20
-  end if;
-  Out := Out + [Fhd, cast Payload.Length() as uint8];
+  var Out: array of uint8 := [$28, $B5, $2F, $FD, $24, cast Payload.Length() as uint8];
   const Hdr: int64 := (Payload.Length() shl 3) or 1;
   Out := Out + [
     cast (Hdr and $FF) as uint8,
     cast ((Hdr shr 8) and $FF) as uint8,
     cast ((Hdr shr 16) and $FF) as uint8
   ] + Payload;
-  if WithChecksum then
-    Out := AppendU32Le(Out, RefXxh64Low32(Payload));
-  end if;
-
-  return Out;
+  return AppendU32Le(Out, Checksum);
 end function;
 
 function MakeSkippableFrame(MagicLow: uint8; Payload: array of uint8): array of uint8;
@@ -240,14 +131,14 @@ end procedure;
 procedure DecodesRawRleSkippableAndConcatenatedFrames();
 begin
   const RawPlain: array of uint8 := 'Hello, zstd!'.ToUtf8Bytes();
-  const RawFrame: array of uint8 := MakeRawFrame(RawPlain, true);
+  const RawFrame: array of uint8 := MakeRawFrame(RawPlain, $0A67D96D);
   Assert.Equal(RawPlain, Zstd.Decompress(RawFrame, 64).Unwrap());
   Assert.Equal(RawPlain, DecodeInChunks(RawFrame, 1, Zstd.DecoderOptions()).Unwrap());
 
   // RLE block of 1000 'A' bytes with 2-byte FCS (1000 - 256 = 744 = 0x02E8).
   const ExpectedRle: array of uint8 := array.CreateFilled(1000, cast 65 as uint8);
   var RleFrame: array of uint8 := [$28, $B5, $2F, $FD, $64, $E8, $02, $43, $1F, $00, $41];
-  RleFrame := AppendU32Le(RleFrame, RefXxh64Low32(ExpectedRle));
+  RleFrame := AppendU32Le(RleFrame, $391208E2);
   Assert.Equal(ExpectedRle, DecodeInChunks(RleFrame, 1, Zstd.DecoderOptions()).Unwrap());
 
   // Concatenated frames with skippable frames before and between them.
@@ -367,7 +258,7 @@ begin
   );
 
   // FrameLimit enforced.
-  const OneFrame: array of uint8 := MakeRawFrame('hi'.ToUtf8Bytes(), true);
+  const OneFrame: array of uint8 := MakeRawFrame('hi'.ToUtf8Bytes(), $EA2638FA);
   Assert.IsTrue(
     Zstd.DecompressWith(OneFrame + OneFrame, Zstd.DecoderOptions(MaxFrames := 1)) is
     Error(Zstd.ZstdError.FrameLimit)

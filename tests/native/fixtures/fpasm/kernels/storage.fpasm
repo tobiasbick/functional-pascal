@@ -96,5 +96,19 @@ begin
     jump read(%step)
 end procedure;
 
+// Read the word at byte Offset in Data. The high byte is checked first.
+public function ReadPair(Data: array of uint8; Offset: uint64): uint16;
+begin
+  block entry:
+    %next: uint64 := u64.add Offset, 1
+    %high: uint8 := span.load<uint8> Data, %next
+    %low: uint8 := span.load<uint8> Data, Offset
+    %lo: uint16 := u16.zext_u8 %low
+    %hi: uint16 := u16.zext_u8 %high
+    %upper: uint16 := u16.shl %hi, 8
+    %value: uint16 := u16.or %lo, %upper
+    return %value
+end function;
+
 end unit;
 

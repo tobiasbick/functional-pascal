@@ -136,13 +136,14 @@ begin
       null;
   end case;
 
-  Inputs.BeginDigestCapture(Seed, Fingerprints.ContentDigest);
+  Inputs.BeginDigestCapture(Seed);
   const Tool: array of uint8 := Cache.ToolDigest(Exe);
-  var Compiled: SsaProgram.Module := if Selection = Mode.Debug then
-    Native.CompileDebugProgram(Source, Project)
-  else
-    Native.CompileNativeProgram(Source, Project, Optimize)
-  end if;
+  var Compiled: SsaProgram.Module := Native.Compile(
+    Source,
+    Project,
+    Selection = Mode.Debug,
+    Optimize
+  );
   const Snapshot: Inputs.Snapshot := Inputs.EndCapture();
   Diagnostics.FinishCompilation();
 

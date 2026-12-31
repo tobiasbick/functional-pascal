@@ -56,6 +56,7 @@ Build and run the [standard library examples](../../../examples/std/README.md). 
 | [Std.Bytes](bytes.md) | Build a packed byte buffer |
 | [Std.Bytes.Binary](bytes/binary.md) | Read and write checked multi-byte integers, float bit patterns and bounded ranges |
 | [Std.Bytes.Scan](bytes/scan.md) | Find the next occurrence of either of two bytes |
+| [Std.Bytes.Xxh64](bytes/xxh64.md) | Compute an XXH64 checksum for a byte range or a stream |
 | [Std.Chemistry.Elements](chemistry.md#stdchemistryelements) | Pinned IUPAC CIAAW 2024 element catalogue (Z = 1..118) with interval, uncertainty, and missing weights |
 | [Std.Chemistry.Formula](chemistry.md#stdchemistryformula) | Parse neutral formulas, ions and hydrates with nested groups and safety limits |
 | [Std.Chemistry.Isotopes](chemistry.md#stdchemistryisotopes) | Curated offline nuclide catalogue with separate CIAAW 2024 abundances and AME2020 masses |

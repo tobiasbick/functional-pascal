@@ -27,6 +27,27 @@ begin
 end procedure;
 
 @Test.Fact
+procedure JoinsEmptyAndUnalignedBlocksWithoutSharingWrites();
+begin
+  const Empty: array of uint8 := [];
+  const Part: array of uint8 := array.Generate(
+    33, function(I: int64): uint8 begin
+      return cast I as uint8;
+    end function
+  );
+  Assert.Equal(Empty, Bytes.Join([]));
+  Assert.Equal(Part, Bytes.Join([Part]));
+  Assert.Equal(Part + Part, Bytes.Join([Part, Part]));
+  for N: int64 := 0 to Part.Length() do
+    const Tail: array of uint8 := Arrays.Slice(Part, 0, N);
+    var Combined: array of uint8 := Bytes.Join([Part, Empty, Tail, Part, Empty]);
+    Assert.Equal(Part + Tail + Part, Combined);
+    Combined[0] := 255;
+    Assert.Equal(cast 0 as uint8, Part[0]);
+  end for;
+end procedure;
+
+@Test.Fact
 procedure MixedChunkSizesKeepAllBytesInOrder();
 begin
   const Items: array of uint8 := array.Generate(

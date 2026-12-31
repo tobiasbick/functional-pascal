@@ -2,7 +2,6 @@
 
 unit Compiler.Semantic.Driver.Capabilities;
 
-uses Std.Collections.LinkedHashMap as Maps;
 uses Std.Text.Strings as Strings;
 
 uses Compiler.Semantic.Driver.Workers as Workers;
@@ -80,14 +79,9 @@ begin
       'Floor',
       'Ceiling',
       'Truncate',
-      'CopySign',
       'Sqrt'
     ])
     then
-      return '';
-    end if;
-
-    if (Library = 'Std.Text.Format.Scale') and (Entry.Name = 'CopySign') then
       return '';
     end if;
 
@@ -136,10 +130,10 @@ end procedure;
 // A unit can still expose a portable routine beside a host-specific wrapper.
 public procedure Check(var State: Model.WorkspaceSemantics);
 begin
-  var Direct: Graphs.FlagSet := Maps.Empty(Maps.HashInt64);
-  var Labels: Graphs.LabelMap := Maps.Empty(Maps.HashInt64);
-  var Calls: Graphs.EdgeMap := Maps.Empty(Maps.HashInt64);
-  var Callers: Graphs.EdgeMap := Maps.Empty(Maps.HashInt64);
+  var Direct: Graphs.FlagSet := [:];
+  var Labels: Graphs.LabelMap := [:];
+  var Calls: Graphs.EdgeMap := [:];
+  var Callers: Graphs.EdgeMap := [:];
   for Item: Model.UnitSemantics in State.Units do
     for Closure: int64 in Item.Closures do
       const Parent: int64 := Model.SymbolAt(State, Closure).EnclosingSymbol;
@@ -150,8 +144,8 @@ begin
     end for;
 
     for Use: Model.EffectUse in Item.TargetUses do
-      Maps.Set(var Direct, Use.Owner, true);
-      Maps.Set(var Labels, Use.Owner, Use.Restriction);
+      Direct[Use.Owner] := true;
+      Labels[Use.Owner] := Use.Restriction;
     end for;
 
     for Page: array of Model.RefRecord in Item.References do
@@ -167,8 +161,8 @@ begin
             State.BuildTarget
           );
           if Requirement <> '' then
-            Maps.Set(var Direct, Entry.Id, true);
-            Maps.Set(var Labels, Entry.Id, Requirement);
+            Direct[Entry.Id] := true;
+            Labels[Entry.Id] := Requirement;
           end if;
         elsif not (Entry.Kind in [Model.SymbolKind.Routine, Model.SymbolKind.Method]) then
           continue;
@@ -180,7 +174,7 @@ begin
     end for;
   end for;
 
-  State.Restricted := Graphs.Propagate(Direct, Callers);
+  const Restricted: Graphs.FlagSet := Graphs.Propagate(Direct, Callers);
   for Id: int64 := 0 to State.Units.Length() - 1 do
     var Item: Model.UnitSemantics := State.Units[Id];
     if Item.Standard then
@@ -199,10 +193,8 @@ begin
 
     for Page: array of Model.RefRecord in Item.References do
       for Ref: Model.RefRecord in Page do
-        if (Root or (Ref.EnclosingSymbol = Item.HeaderSymbol)) and Maps.Contains(
-          State.Restricted,
-          Ref.TargetSymbol
-        )
+        if (Root or (Ref.EnclosingSymbol = Item.HeaderSymbol)) and (Ref.TargetSymbol in
+          Restricted)
         then
           const Reason: string := Graphs.FindRestriction(Ref.TargetSymbol, Calls, Labels);
           Reject(var Item, Ref.UseSpan, Reason, State.BuildTarget.Name);

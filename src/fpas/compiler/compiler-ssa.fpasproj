@@ -34,6 +34,7 @@
     "Compiler.Ssa.Passes.RecursiveInline",
     "Compiler.Ssa.Passes.RuntimeInline",
     "Compiler.Ssa.Passes.Mem2Reg",
+    "Compiler.Ssa.Passes.PackedLoads",
     "Compiler.Ssa.Passes.Simplify",
     "Compiler.Ssa.Passes.Specialize",
     "Compiler.Ssa.Passes.Sroa",
@@ -44,8 +45,6 @@
     "Compiler.Ssa.Program",
     "Compiler.Ssa.Scratch",
     "Compiler.Ssa.SpanRanges",
-    "Compiler.Ssa.UnitObject",
-    "Compiler.Ssa.UnitSpecs",
     "Compiler.Ssa.Verify",
     "Compiler.Ssa.Word"
   ],

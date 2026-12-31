@@ -34,7 +34,7 @@ begin
   );
   const Plan: Arc.Plan := Planner.Build(Prog, Graph);
   Assert.Equal('', Verify.CheckOwnership(Prog, 0, Graph, Plan));
-  const Live: Liveness.Intervals := Liveness.Compute(Prog, Graph, true, true);
+  using const Live: Liveness.Intervals := Liveness.Compute(Graph, true, true, false);
   const Base: int64 := Live.LiveOutWords * 64;
   const Slots: Mem.Address := Scratch.NewIdx(Base + Graph.Slots.Length());
   Scratch.SetIdx(Slots, 0, 0);
@@ -44,7 +44,7 @@ begin
   end if;
 
   const Points: Maps.Safepoints := Maps.Compute(
-    Prog, Graph, Plan, true, true, Live.LiveOut, Live.LiveOutWords,
+    Graph, Plan, Live,
     Slots, Graph.Slots.Length() > 0, Fields, true
   );
   Scratch.Free(Slots);

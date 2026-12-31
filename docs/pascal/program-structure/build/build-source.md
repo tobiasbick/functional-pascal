@@ -5,38 +5,28 @@ See the [native compiler guide](../compiler/native-compiler.md) for the target a
 
 ## Build configuration
 
-- [CMakeLists.txt](../../../../CMakeLists.txt) Checks the C toolchain, builds the bootstrap chain, and registers the C tests.
-- [cmake/native.cmake](../../../../cmake/native.cmake) builds the [C11 snapshot](snapshot.md), the target runtime archive and the native compiler.
-- [cmake/native-target.cmake](../../../../cmake/native-target.cmake) selects the supported native target (`linux-x86_64` or `windows-x86_64`).
+The [Windows](../../../../bootstrap.ps1) and [Linux](../../../../bootstrap.sh) scripts compile the [C11 snapshot](snapshot.md).
+The [support header](../../../../src/snapshot/support/words.h) checks the processor, pointer size, integer widths and host runtime.
+The [SDK paths](../../../../src/fpas/compiler/compiler/cli/commands/sdk/layout.fpas) separate the native files for each platform.
 
 ## Build driver
 
-- The [SDK commands](sdk-driver.md) build and test the working SDK.
+- The [MSVC launcher](../../../../tools/bootstrap/msvc.ps1) selects an x64 developer prompt or locates the installed C++ build tools.
+- The [native builder](../../../../src/fpas/compiler/compiler/cli/commands/sdk/native.fpas) compiles the CUI library, the C test executable and the foreign test libraries.
+- The [bootstrap command](sdk-driver.md#bootstrap) builds the native compiler and records its inputs.
+- The [SDK commands](sdk-driver.md) update and test the working SDK.
   The [PowerShell](../../../../build.ps1) and [shell](../../../../build.sh) wrappers select the saved host.
-- The [native driver](../../../../cmake/build.cmake) runs the full bootstrap or the release build.
-  Use the [Windows](../../../../bootstrap.ps1) or [Linux](../../../../bootstrap.sh) bootstrap script to create the host.
-- [State](../../../../cmake/build/state.cmake) checks file contents and records completed steps.
-- [Inputs](../../../../cmake/build/inputs.cmake) identifies compiler, runtime, library and guide changes. [Imports](../../../../cmake/build/imports.cmake) finds the standard units each producer reads.
-  The driver reads the [public and internal built-in names](../../../../src/fpas/compiler/compiler/source/units/builtins.fpas), including the [atomics unit name](../../../../src/fpas/compiler/compiler/source/units/atomics.fpas).
-  It follows source imports recursively. If it cannot resolve an import, it tracks the entire standard library.
-- [Host](../../../../cmake/build/host.cmake) builds the native prerequisites and selects the compiler and runtime for this invocation.
-- [SDK assembly](../../../../cmake/build/publish.cmake) stages sources, notices, binaries and guides. [Standard library](../../../../cmake/build/standard.cmake) checks the archive.
-- [Installation](../../../../cmake/build/install.cmake) replaces changed files and restores the previous SDK after an interrupted update.
-- [Test selection](sdk-driver.md#test-selection) compares inputs with the last successful run.
-- [Release verification](../../../../cmake/build/release.cmake) checks the self-builds and the package.
-- [Driver tests](../../../../tests/native/toolchain/builddriver.fpas) check import tracking, argument handling, host validation, SDK repair, recovery of the running executable and cleanup.
+- The [driver tests](../../../../tests/native/toolchain/builddriver.fpas) check argument handling, host validation, SDK repair, recovery of the running executable and cleanup.
 
 ## Third-party builds
 
-- [cmake/cui.cmake](../../../../cmake/cui.cmake) builds the [core-only CUI shared library](cui-build.md).
-  [cmake/cui-core.cmake](../../../../cmake/cui-core.cmake) generates `cui_core.c` without `cui_render_gl.c` at build time.
-  The [library source](../../../../src/cui/library.c) includes `cui_core.c` and
-  [layout inspection](../../../../src/cui/inspection.c).
+The [CUI build](cui-build.md) generates `cui_core.c` from the vendored source.
+The [library source](../../../../src/cui/library.c) includes this file and the [inspection helpers](../../../../src/cui/inspection.c).
 
 ## Compiler and SDK publication
 
-- [cmake/bootstrap.cmake](../../../../cmake/bootstrap.cmake) publishes the SDK for direct CMake builds and runs the distribution mismatch checks.
-- [cmake/package.cmake](../../../../cmake/package.cmake) Creates the [release archive](distribution.md#release-archives) from the list of published files.
+The [installer](sdk-driver.md#development-build) updates the SDK.
+The [distribution command](distribution.md#verification) checks both self-builds and packages the published files.
 
 ### SDK guides
 
@@ -44,8 +34,8 @@ Before publication, the driver uses the staged compiler to build the [generator]
 The generator renders up to four source pages concurrently with [Tasks.MapBounded](../../std/execution/tasks.md#bounded-batches).
 It writes the guides after all pages finish and keeps the chapter order from `LanguagePages`.
 The generator combines the [agent reference](../../agents/README.md) into `language.md`.
-It reads the other [offline guides](../cli/api-lookup.md#sdk-guides) from the `FPAS_GUIDES` list in
-[CMakeLists.txt](../../../../CMakeLists.txt). Each entry maps a topic to one page under `docs/pascal/`.
+It reads the other [offline guides](../cli/api-lookup.md#sdk-guides) from the `Guides` list in the
+[bootstrap command](../../../../src/fpas/compiler/compiler/cli/commands/sdk/bootstrap.fpas). Each entry maps a topic to one page under `docs/pascal/`.
 It writes Markdown guides in the build tree. Publication copies them to `bin/docs/`.
 Add a chapter of the agent reference to the generator's ordered `LanguagePages` list.
 For a standalone guide, add its mapping and the corresponding [topic summary](../../../../src/fpas/compiler/compiler/cli/docs/guides.fpas).

@@ -67,8 +67,8 @@ Indirect calls can retain every argument unless all definitions identify one clo
 The [slot analysis](../../../../src/fpas/compiler/compiler/ssa/passes/mem2reg.fpas) excludes slots accessible through an address, owner, or graph.
 
 Records, payload variants and small arrays can contain frame objects. Heap objects cannot contain frame references.
-Managed field and element reads propagate escapes to the container except for fields of records from direct calls.
-The callee treats the returned payload as escaping, so the caller can keep a field and reuse the [record storage](native-layout.md#caller-storage).
+Managed field and element reads propagate escapes to the container except for fields of records, options, and results from direct calls that permit nested storage.
+The callee treats the returned payload as escaping, so the caller can keep a field and reuse the [caller storage](native-layout.md#caller-storage).
 Both inputs to record updates and all closure captures must be safe for heap storage.
 Call summaries allow nested containers in acyclic routines if all containers qualify and no tail transfer takes a traced input.
 

@@ -12,7 +12,9 @@ uses Compiler.Backend.X64.Frames.ReadHolds as ReadHolds;
 uses Compiler.Backend.X64.Frames.Registers as Registers;
 uses Compiler.Backend.X64.Frames.Returns as Returns;
 uses Compiler.Backend.X64.Frames.Reuse as Reuse;
+uses Compiler.Backend.X64.Machine.Select as SelectMachine;
 uses Compiler.Backend.X64.Xmm as Xmm;
+uses Compiler.Ssa.Allocation.Liveness as Liveness;
 uses Compiler.Ssa.Allocation.RegAlloc as RegAlloc;
 uses Compiler.Ssa.Allocation.StackMaps as StackMaps;
 uses Compiler.Ssa.Model as Ssa;
@@ -137,9 +139,9 @@ begin
     and (Code.Slot(State, Code.ImportRoutines, Imports.FpnProvenElement) <> Code.Missing);
   return RegAlloc.TargetDesc(
     CallerSaved := [10, 11],
-    // The scan pops from the end. Use volatile registers first.
+    // Prefer volatile registers and the shorter two-byte VEX encoding.
     FloatRegisters := if Vectors then
-      [15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2]
+      [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
     else
       [1, 2, 3, 4, 5]
     end if,
@@ -169,33 +171,32 @@ begin
   return false;
 end function;
 
-function IsPureLeaf(Graph: Ssa.Graph; Poll: boolean): boolean;
+// Inline entry excludes worker polling. Keep a linked frame at every possible failure site.
+function IsPureLeaf(Graph: Ssa.Graph): boolean;
 begin
-  if Graph.Slots.Length() <> 0 then
+  if Graph.Debugging or (Graph.Slots.Length() <> 0) then
     return false;
   end if;
 
   for Body: Ssa.Block in Graph.Blocks do
-    if (Poll and Body.Backward)
-      or not (Body.Terminator in [Op.TermJump, Op.TermBranch, Op.TermReturn, Op.TermReturnVoid])
+    if not (Body.Terminator in [Op.TermJump, Op.TermBranch, Op.TermReturn, Op.TermReturnVoid])
       or ((Body.Terminator = Op.TermReturn) and (Body.Aux <> cast 0 as uint64))
     then
       return false;
     end if;
 
     for Step: Ssa.Instruction in Body.Operations do
-      const K: uint64 := Step.Kind;
-      const Safe: boolean := (K = Op.ConstBits) or (K = Op.CopyValue) or (K = Op.BoolNot) or (K =
-        Op.InMask)
-        or (K = Op.StaticText) or (K = Op.RuntimeCallback) or (K = Op.Share) or (K =
-        Op.WordIntrinsic)
-        or (K = Op.LoadU8) or (K = Op.LoadU64) or (K = Op.LoadAddress)
-        or (K = Op.StoreU8) or (K = Op.StoreU64) or (K = Op.StoreAddress)
-        or ((K = Op.LoadConst) and Step.HasBits)
-        or ((K in [Op.BitAnd, Op.BitOr, Op.BitXor, Op.BitNot])
-        and (Step.Destination >= 0) and Op.IsMachineInt(Graph.ValueTypes[Step.Destination]))
-        or ((K = Op.Compare) and Op.IsUnboxedScalar(Graph.ValueTypes[Step.Inputs[0]]));
-      if not Safe then
+      // Raw runtime memory accesses have source locations but introduce no managed traps.
+      if not (Step.Kind in [
+        Op.LoadU8,
+        Op.LoadU64,
+        Op.LoadAddress,
+        Op.StoreU8,
+        Op.StoreU64,
+        Op.StoreAddress
+      ])
+        and not SelectMachine.InlineOnly(Graph, Step)
+      then
         return false;
       end if;
     end for;
@@ -322,11 +323,14 @@ begin
   if Scalar and (RegisterEntry <> cast 0 as uint64) then
     Target.NextRegister := Registers.Destinations(Graph);
   end if;
-  const Alloc: RegAlloc.Assignment := if FastDev then
-    RegAlloc.AllocateFast(Code.Program(), Graph)
-  else
-    RegAlloc.Allocate(Code.Program(), Graph, Target, Poll)
-  end if;
+
+  using const Live: Liveness.Intervals := Liveness.Compute(
+    Graph,
+    Poll,
+    Target.InlineReads,
+    FastDev
+  );
+  const Alloc: RegAlloc.Assignment := RegAlloc.Allocate(Code.Program(), Graph, Target, Live);
   const SlotCount: int64 := Graph.Slots.Length();
   const ValCount: int64 := Graph.ValueTypes.Length();
   const SlotFrameBuf: Mem.Address := Scratch.NewIdx(SlotCount);
@@ -367,8 +371,7 @@ begin
     Escapes,
     Prefixes,
     Shapes,
-    Alloc.LiveOut,
-    Alloc.LiveOutWords,
+    Live,
     var HeapResults,
     var Next
   );
@@ -380,9 +383,7 @@ begin
     end if;
   end for;
 
-  const Mapped: boolean := not FastDev and not Graph.Runtime and not Graph.Debugging
-    and (Alloc.LiveOutWords > 0)
-    and (Alloc.LiveOut.Length() = Graph.Blocks.Length() * Alloc.LiveOutWords);
+  const Mapped: boolean := not Graph.Runtime and (Live.LiveOutWords > 0);
   // The fields of a frame object are roots in their own right. An optional
   // caller buffer can still produce a heap result and must keep its count.
   // Move non-root frame objects off shared FrameDirect spill slots so they
@@ -456,7 +457,7 @@ begin
     const SlotBase: int64 := if SlotCount = 0 then
       ValCount
     else
-      Alloc.LiveOutWords * 64
+      Live.LiveOutWords * 64
     end if;
     const MapSlotBuf: Mem.Address := Scratch.NewIdx(SlotBase + SlotCount);
     var MapEntry: boolean := false;
@@ -499,13 +500,7 @@ begin
     end for;
 
     Points := StackMaps.Compute(
-      Code.Program(),
-      Graph,
-      Plan,
-      Poll,
-      Target.InlineReads,
-      Alloc.LiveOut,
-      Alloc.LiveOutWords,
+      Graph, Plan, Live,
       MapSlotBuf,
       TrackSlots,
       Fields,
@@ -649,7 +644,7 @@ begin
     Mapped := Mapped,
     InlineReads := Target.InlineReads,
     Inline := Inline,
-    PureLeaf := not Relocatable and Inline and IsPureLeaf(Graph, Poll),
+    PureLeaf := not Relocatable and Inline and IsPureLeaf(Graph),
     ScalarFrame := not Relocatable and Inline and not Consumes and (ResultSlot < 0)
       and (Objects.Length() = 0) and (Points.Maps.Length() = 0) and Scalar,
     Borrows := CreatesBorrows(Graph),

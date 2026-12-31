@@ -4,12 +4,12 @@ unit Compiler.Ssa.Allocation.StackMaps;
 
 uses Std.Collections.ArrayList as ArrayList;
 uses Std.Collections.LinkedHashMap as Maps;
+uses Std.Math.Bits as WordBits;
 
 uses Compiler.Ssa.Allocation.Liveness as Liveness;
 uses Compiler.Ssa.Model as Ssa;
 uses Compiler.Ssa.Opcodes as Op;
 uses Compiler.Ssa.Ownership.Model as Arc;
-uses Compiler.Ssa.Program as Program;
 uses Compiler.Ssa.Scratch as Scratch;
 uses Runtime.Memory as Mem;
 
@@ -33,13 +33,10 @@ public type Safepoints = record
   public Maps: array of array of int64 := [];
 end record;
 
-// Report whether the terminator of Body calls the runtime.
-// Poll states whether backward branches poll the scheduler.
-public function TerminatorCalls(Body: Ssa.Block; Poll: boolean): boolean;
+// Return whether the operation or terminator at Index increments the call count.
+function CallsAt(Live: Liveness.Intervals; Index: int64): boolean;
 begin
-  return (Poll and Body.Backward) or (Body.Terminator = Op.TermReturn)
-    or (Body.Terminator = Op.TermReturnVoid) or (Body.Terminator = Op.TermRaise)
-    or (Body.Terminator = Op.TermRawAbort);
+  return Scratch.GetU64(Live.Calls, Index) <> Scratch.GetU64(Live.Calls, Index + 1);
 end function;
 
 function HashSlots(Key: array of int64): uint64;
@@ -68,18 +65,15 @@ begin
   var Count: int64 := 0;
   for W: int64 := 0 to Words - 1 do
     var Word: uint64 := Scratch.GetU64(Cur, W);
-    var Bit: int64 := W * 64;
-    while Word <> cast 0 as uint64 do
-      if (Word and cast 1 as uint64) <> cast 0 as uint64 then
-        const Slot: int64 := Scratch.GetIdx(MapSlotBuf, Bit);
-        if Slot >= 0 then
-          Scratch.SetIdx(SortBuf, Count, Slot);
-          Count := Count + 1;
-        end if;
+    while Word <> 0 do
+      const Id: int64 := W * 64 + cast WordBits.TrailingZeros(Word) as int64;
+      const Slot: int64 := Scratch.GetIdx(MapSlotBuf, Id);
+      if Slot >= 0 then
+        Scratch.SetIdx(SortBuf, Count, Slot);
+        Count := Count + 1;
       end if;
 
-      Word := Word shr cast 1 as uint64;
-      Bit := Bit + 1;
+      Word := Word and (Word - 1);
     end while;
   end for;
 
@@ -164,29 +158,27 @@ begin
 end procedure;
 
 // Lower Plan to the outstanding frame holds at each call in Graph.
-// LiveOut supplies the union of obligations before selecting an outgoing edge.
+// Live supplies call positions and the union of obligations at each exit.
 // MapSlotBuf maps SSA IDs and, at LiveOutWords * 64, local slots to frame slots or -1.
 // TrackSlots enables slot liveness. Fields lists reference fields with direct SSA owners.
 // MapEntry requests a map before the inline entry hook.
 // A map holds the values live into its instruction, so the inputs of a call stay roots during it.
 public function Compute(
-  Prog: Program.Module;
   Graph: Ssa.Graph;
   Plan: Arc.Plan;
-  Poll: boolean;
-  InlineReads: boolean;
-  LiveOut: array of uint64;
-  LiveOutWords: int64;
+  Live: Liveness.Intervals;
   MapSlotBuf: Mem.Address;
   TrackSlots: boolean;
   Fields: array of FieldRoot;
   MapEntry: boolean
 ): Safepoints;
-requires LiveOut.Length() = Graph.Blocks.Length() * LiveOutWords;
+requires (Live.Blocks = Graph.Blocks.Length()) and (Live.Values = Graph.ValueTypes.Length())
+  and (Live.LiveOutWords > 0);
 requires Plan.Blocks.Length() = Graph.Blocks.Length();
 begin
   const N: int64 := Graph.ValueTypes.Length();
   const BCount: int64 := Graph.Blocks.Length();
+  const LiveOutWords: int64 := Live.LiveOutWords;
   const SlotWords: int64 := if TrackSlots then
     (Graph.Slots.Length() + 63) div 64
   else
@@ -209,12 +201,10 @@ begin
   end for;
 
   const PointsBuf: Mem.Address := Scratch.NewIdx(MaxOps);
+  var First: int64 := 0;
   for B: int64 := 0 to BCount - 1 do
     const Body: Ssa.Block := Graph.Blocks[B];
-    const Base: int64 := B * LiveOutWords;
-    for W: int64 := 0 to LiveOutWords - 1 do
-      Scratch.SetU64(Cur, W, LiveOut[Base + W]);
-    end for;
+    Scratch.BitCopy(Cur, 0, Live.LiveOut, B * LiveOutWords, LiveOutWords);
 
     if TrackSlots then
       Scratch.BitZero(Cur, LiveOutWords, SlotWords);
@@ -228,7 +218,8 @@ begin
       BeforeOneTransfer(Cur, Body.Operand, Block.ExitSite);
     end if;
 
-    if TerminatorCalls(Body, Poll) then
+    const OpLen: int64 := Body.Operations.Length();
+    if CallsAt(Live, First + OpLen) then
       Scratch.SetIdx(
         TermBuf,
         B,
@@ -238,7 +229,6 @@ begin
       Scratch.SetIdx(TermBuf, B, -1);
     end if;
 
-    const OpLen: int64 := Body.Operations.Length();
     var HasCall: boolean := false;
     for I: int64 := OpLen - 1 downto 0 do
       const Step: Ssa.Instruction := Body.Operations[I];
@@ -248,7 +238,7 @@ begin
         Liveness.BeforeSlot(Step, Cur, LiveOutWords);
       end if;
 
-      if not Liveness.CallFree(Prog, Graph, Step, InlineReads) then
+      if CallsAt(Live, First + I) then
         const ResultId: int64 := if Step.Kind = Op.Call then
           Step.Destination
         else
@@ -269,6 +259,7 @@ begin
       end if;
     end for;
 
+    First := First + OpLen + 1;
     if (B = 0) and MapEntry then
       Entry := Intern(
         var Ids,

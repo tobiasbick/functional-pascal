@@ -20,7 +20,7 @@ Run `fpas env` to check the target and SDK paths. Run `fpas doc --topics` for th
 
 ## Build from source
 
-Install CMake 3.20 or later and a C11 toolchain.
+Install a C11 toolchain.
 On Windows, use MSVC. On Linux and WSL, install the [OpenSSL prerequisites](docs/pascal/program-structure/build/bootstrap.md).
 CUI builds without window-system headers or GPU development libraries; see [CUI build](docs/pascal/program-structure/build/cui-build.md).
 Run the command for your platform from the repository root.

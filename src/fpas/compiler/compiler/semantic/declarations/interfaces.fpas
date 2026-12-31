@@ -326,7 +326,6 @@ begin
       'Std.Collections.Dictionaries',
       'Std.Collections.ArrayList',
       'Std.Collections.LinkedHashMap',
-      'Std.Collections.LinkedHashMap.Hashing',
       'Std.Text.Utf8',
       'Compiler.Source.Scanner.Characters'
     ])

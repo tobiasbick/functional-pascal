@@ -6,8 +6,6 @@ uses Compiler.Ssa.ControlFlow as Flow;
 uses Compiler.Ssa.Model as Ssa;
 uses Compiler.Ssa.Opcodes as Op;
 uses Compiler.Ssa.Passes.InlineSplice as Splice;
-uses Compiler.Ssa.Scratch as Scratch;
-uses Runtime.Memory as Mem;
 
 const MaxCalleeOps: int64 := 72;
 const MaxCalleeBlocks: int64 := 32;
@@ -38,10 +36,16 @@ begin
     return false;
   end if;
 
-  var BorrowParam: array of boolean := array.CreateFilled(Callee.ValueTypes.Length(), false);
+  // A direct local borrow must end immediately after the call. Only one
+  // handle can occupy that position. Ordinary parameters need no bitmap.
+  var Borrow: int64 := -1;
   for P: int64 in Callee.Blocks[0].Parameters do
     if Callee.ValueRoles[P] = Op.RoleBorrow then
-      BorrowParam[P] := true;
+      if Borrow >= 0 then
+        return false;
+      end if;
+
+      Borrow := P;
     elsif Callee.ValueRoles[P] <> Op.RoleValue then
       return false;
     end if;
@@ -53,6 +57,7 @@ begin
     end if;
   end for;
 
+  var Calls: int64 := 0;
   var OpCount: int64 := 0;
   var HasReturn: boolean := false;
   for Body: Ssa.Block in Callee.Blocks do
@@ -71,17 +76,17 @@ begin
       HasReturn := true;
     end if;
 
-    if (Body.Operand >= 0) and BorrowParam[Body.Operand] then
-      return false;
-    end if;
+    if Borrow >= 0 then
+      if Body.Operand = Borrow then
+        return false;
+      end if;
 
-    for Edge: Ssa.Edge in Body.Edges do
-      for Arg: int64 in Edge.Arguments do
-        if BorrowParam[Arg] then
+      for Edge: Ssa.Edge in Body.Edges do
+        if Borrow in Edge.Arguments then
           return false;
         end if;
       end for;
-    end for;
+    end if;
 
     OpCount := OpCount + Body.Operations.Length();
     if OpCount > MaxCalleeOps then
@@ -90,7 +95,8 @@ begin
 
     for Step: Ssa.Instruction in Body.Operations do
       if (Step.Kind = Op.Call) or (Step.Kind = Op.CallValue) then
-        if not AllowCalls then
+        Calls := Calls + 1;
+        if not AllowCalls or (not AllowCaptures and ((Step.Kind <> Op.Call) or (Calls > 1))) then
           return false;
         elsif (Step.Kind = Op.Call) and ((Step.Aux0 = CallerId) or (Step.Aux0 = CalleeId)) then
           return false;
@@ -106,14 +112,14 @@ begin
         return false;
       end if;
 
-      if (Step.Kind <> Op.LoadBorrow) and (Step.Kind <> Op.StoreBorrow) then
-        for Id: int64 in Step.Inputs do
-          if BorrowParam[Id] then
+      if Borrow >= 0 then
+        if Step.Kind = Op.StoreBorrow then
+          if Step.Inputs[1] = Borrow then
             return false;
           end if;
-        end for;
-      elsif (Step.Kind = Op.StoreBorrow) and BorrowParam[Step.Inputs[1]] then
-        return false;
+        elsif (Step.Kind <> Op.LoadBorrow) and (Borrow in Step.Inputs) then
+          return false;
+        end if;
       end if;
     end for;
   end for;
@@ -133,40 +139,18 @@ begin
   return CheckInlineable(Callee, false, false, true, cast 0 as uint64, cast 0 as uint64);
 end function;
 
+// Check a local var helper with at most one nested direct call. CallerId
+// and CalleeId exclude immediate recursion. The splice checks the actual slot.
+public function CanInlineBorrow(Callee: Ssa.Graph; CallerId: uint64; CalleeId: uint64): boolean;
+begin
+  return (Op.RoleBorrow in Callee.EntryRoles)
+    and CheckInlineable(Callee, false, true, false, CallerId, CalleeId);
+end function;
+
 // Report whether closure Callee is a small, loop-free routine eligible for call-site splicing.
 public function CanInlineClosure(Callee: Ssa.Graph; CallerId: uint64; CalleeId: uint64): boolean;
 begin
   return CheckInlineable(Callee, true, true, false, CallerId, CalleeId);
-end function;
-
-// Report whether control can return to block Start through at least one outgoing path.
-function Repeats(Graph: Ssa.Graph; Start: int64): boolean;
-begin
-  const Count: int64 := Graph.Blocks.Length();
-  using const Storage: Scratch.Region := Scratch.Reserve(2 * Count);
-  const Seen: Mem.Address := Scratch.Slice(Storage, 0, Count);
-  const Stack: Mem.Address := Scratch.Slice(Storage, Count, Count);
-
-  var Pending: int64 := 1;
-  Scratch.SetIdx(Stack, 0, Start);
-  while Pending > 0 do
-    Pending := Pending - 1;
-    const Block: int64 := Scratch.GetIdx(Stack, Pending);
-    for Edge: Ssa.Edge in Graph.Blocks[Block].Edges do
-      const Next: int64 := Edge.Target;
-      if Next = Start then
-        return true;
-      end if;
-
-      if Scratch.GetIdx(Seen, Next) < 0 then
-        Scratch.SetIdx(Seen, Next, 0);
-        Scratch.SetIdx(Stack, Pending, Next);
-        Pending := Pending + 1;
-      end if;
-    end for;
-  end while;
-
-  return false;
 end function;
 
 // Inline eligible hot small leaf callees into Caller. Sets Changed when at least one site inlines.
@@ -217,7 +201,7 @@ begin
         and (Callee.Blocks.Length() <= TinyCalleeBlocks);
       if not IsTrivial and (CallCounts[CalleeId] < 2) then
         if not LoopKnown then
-          BlockInLoop := Repeats(Output, B);
+          BlockInLoop := Flow.Repeats(Output, B);
           LoopKnown := true;
         end if;
 
@@ -227,7 +211,7 @@ begin
       end if;
 
       if not IsTiny and not LoopKnown then
-        BlockInLoop := Repeats(Output, B);
+        BlockInLoop := Flow.Repeats(Output, B);
         LoopKnown := true;
       end if;
       const InLoop: boolean := BlockInLoop;

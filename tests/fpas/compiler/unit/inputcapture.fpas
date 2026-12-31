@@ -30,7 +30,7 @@ begin
   Inputs.Observe('manifest', Data);
   const Seed: Inputs.Snapshot := Inputs.EndCapture();
 
-  Inputs.BeginDigestCapture(Seed, Fingerprints.ContentDigest);
+  Inputs.BeginDigestCapture(Seed);
   Inputs.Observe('manifest', Data);
   Inputs.Observe('unit', Data);
   const Saved: Inputs.Snapshot := Inputs.EndCapture();
@@ -39,7 +39,7 @@ begin
   Assert.Equal(Fingerprints.ContentDigest(Data), Saved.Digests['manifest']);
   Assert.Equal(Saved.Digests['manifest'], Saved.Digests['unit']);
 
-  Inputs.BeginDigestCapture(Seed, Fingerprints.ContentDigest);
+  Inputs.BeginDigestCapture(Seed);
   Inputs.Observe('manifest', [cast 0 as uint8]);
   Assert.IsTrue(not Inputs.EndCapture().Consistent);
 
@@ -65,7 +65,7 @@ begin
   Assert.Equal(Digest, Seed.Digests['std.fplib']);
 
   for Name: string in ['one.fpas', 'two.fpas'] do
-    Inputs.BeginDigestCapture(Seed, Fingerprints.ContentDigest);
+    Inputs.BeginDigestCapture(Seed);
     Inputs.Observe(Name, Name.ToUtf8Bytes());
     const Saved: Inputs.Snapshot := Inputs.EndCapture();
     Assert.IsTrue(Saved.Consistent);
@@ -92,7 +92,7 @@ begin
   const Seed: Inputs.Snapshot := Inputs.EndCapture();
   Assert.IsFalse(Seed.Consistent);
   Assert.Equal(First, Seed.Digests['std.fplib']);
-  Inputs.BeginDigestCapture(Seed, Fingerprints.ContentDigest);
+  Inputs.BeginDigestCapture(Seed);
   Assert.IsFalse(Inputs.EndCapture().Consistent);
 
   Inputs.BeginBuildCapture();

@@ -5,6 +5,7 @@ unit Tests.Fpas.Compiler.Unit.SsaRecursiveInline;
 uses Std.Test as Test;
 uses Std.Test.Assert as Assert;
 
+uses Compiler.Ssa.Allocation.Liveness as Liveness;
 uses Compiler.Ssa.Allocation.RegAlloc as RegAlloc;
 uses Compiler.Ssa.Model as Ssa;
 uses Compiler.Ssa.Opcodes as Op;
@@ -58,8 +59,9 @@ end function;
 function Analyze(Graph: Ssa.Graph; Capacity: int64): Inline.Plan;
 begin
   Assert.Equal('', Verify.Check(Graph));
+  using const Live: Liveness.Intervals := Liveness.Compute(Graph, false, false, false);
   const Registers: RegAlloc.Assignment := RegAlloc.Allocate(
-    Program.Module(), Graph, RegAlloc.TargetDesc(CallerSaved := [10, 11], CalleeSaved := [3]), false
+    Program.Module(), Graph, RegAlloc.TargetDesc(CallerSaved := [10, 11], CalleeSaved := [3]), Live
   );
   return Inline.Analyze(Graph, RoutineId, Registers.Constant, Registers.ConstantBits, Capacity);
 end function;

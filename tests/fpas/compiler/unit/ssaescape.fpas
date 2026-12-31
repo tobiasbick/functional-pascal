@@ -45,7 +45,7 @@ begin
 end function;
 
 @Test.Fact
-procedure OnlyDirectRecordResultsCanReleaseTheHeaderAfterAFieldRead();
+procedure DirectRecordAndVariantReadsKeepOnlyThePayloadWithNestedStorage();
 begin
   const Graph: Ssa.Graph := RefGraph(
     [], Op.TypeString, [Program.FirstDescriptor, Op.TypeString], [true, true],
@@ -63,14 +63,16 @@ begin
     const Prog: Program.Module := Program.Module(
       Types := [Program.TypeDesc(Kind := Kind, FieldTypes := [Op.TypeString])]
     );
-    const Flags: Mem.Address := Scratch.NewBool(2);
-    Escape.MarkValues(Graph, Escape.Analyze(Prog, Graph, true), [], Flags);
-    const Header: boolean := Scratch.GetBool(Flags, 0);
-    const Payload: boolean := Scratch.GetBool(Flags, 1);
-    Scratch.Free(Flags);
+    for Nested: boolean in [false, true] do
+      const Flags: Mem.Address := Scratch.NewBool(2);
+      Escape.MarkValues(Graph, Escape.Analyze(Prog, Graph, Nested), [], Flags);
+      const Header: boolean := Scratch.GetBool(Flags, 0);
+      const Payload: boolean := Scratch.GetBool(Flags, 1);
+      Scratch.Free(Flags);
 
-    Assert.Equal(Kind <> Program.KindRecord, Header);
-    Assert.IsTrue(Payload);
+      Assert.Equal(not Nested, Header);
+      Assert.IsTrue(Payload);
+    end for;
   end for;
 end procedure;
 
@@ -254,15 +256,14 @@ end procedure;
 
 function Overlaps(Graph: Ssa.Graph; B: int64; I: int64; Id: int64): boolean;
 begin
-  const Live: Liveness.Intervals := Liveness.Compute(Program.Module(), Graph, false, true);
+  using const Live: Liveness.Intervals := Liveness.Compute(Graph, false, true, false);
   return Escape.OverlapsSelf(
     Graph,
     Escape.Analyze(Program.Module(), Graph, true),
     B,
     I,
     Id,
-    Live.LiveOut,
-    Live.LiveOutWords
+    Live
   );
 end function;
 

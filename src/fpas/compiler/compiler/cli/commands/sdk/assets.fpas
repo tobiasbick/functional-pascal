@@ -59,16 +59,12 @@ begin
   if Docs then
     const Generator: string := Layout.Assets + 'generate-' + Layout.Exe;
     discard try Storage.Local(Generator);
-    discard try Storage.Local(Layout.Tree + 'dev-cache/.check');
+    discard try Storage.Local(Layout.Cache + '/.check');
     discard try Steps.Run(
-      'Compile guide generator', Compiler + Layout.Exe, Layout.Options +
-        [
-        'build',
-        '--cache-dir',
-        Layout.Tree + 'dev-cache',
-        'tools/sdk-docs/generate.fpasproj',
-        Generator
-      ]
+      'Compile guide generator',
+      Compiler + Layout.Exe,
+      Layout.Options + ['build'] + Layout.CacheOptions +
+      ['tools/sdk-docs/generate.fpasproj', Generator]
     );
     discard try Steps.Run(
       'Generate offline guides',
@@ -88,6 +84,47 @@ begin
 
   discard try Storage.Save(Stamp, Key + ':' + Receipt);
   return Ok(Layout.Assets);
+end function;
+
+// Build the immutable SDK assets with Compiler for Build. Copy CUI from Native.
+// Return the inventory of generated guides, licenses, CUI and the standard library.
+public function Bootstrap(
+  Build: Inputs.Snapshot;
+  Compiler: string;
+  Native: string
+): result of (dict of string to string, string);
+requires (Compiler <> '') and (Native <> '');
+begin
+  var Guides: array of string := ['docs/language.md'];
+  for Guide: string in Build.Guides do
+    const Name: string := S.SplitOnce(Guide, '=').Unwrap().Before;
+    Guides := Guides + ['docs/' + Name + '.md'];
+  end for;
+
+  const Docs: string := try Generate(Build, Compiler, true, Guides);
+  const Std: string := try Generate(Build, Compiler, false, [Layout.Library]);
+  const Names: array of string := Guides + [Layout.Library, Layout.Cui];
+  var Assets: dict of string to string := [:];
+  for Name: string in Names do
+    const Root: string := if Name = Layout.Cui then
+      Native
+    elsif Name = Layout.Library then
+      Std
+    else
+      Docs
+    end if;
+    discard try Storage.Copy(Root + Name, Layout.Sdk + Name);
+    Assets[Name] := try Storage.Key(Layout.Sdk + Name);
+  end for;
+
+  for License: string in ['CUI', 'Geist', 'Inter', 'Lucide', 'stb', 'Unicode'] do
+    const Name: string := 'LICENSE-' + License + '.txt';
+    const Path: string := 'LICENSE/' + Name;
+    discard try Storage.Copy('third-party/cui/' + Name, Layout.Sdk + Path);
+    Assets[Path] := try Storage.Key(Layout.Sdk + Path);
+  end for;
+
+  return Ok(Assets);
 end function;
 
 // Map each SDK path to a validated input, generated asset or binary from Compiler for Build.

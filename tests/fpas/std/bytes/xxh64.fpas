@@ -1,0 +1,79 @@
+// [Documentation](../../../../docs/pascal/std/bytes/xxh64.md)
+
+unit Tests.Fpas.Std.Bytes.Xxh64;
+
+uses Std.Bytes.Xxh64 as Xxh64;
+uses Std.Collections.Arrays as Arrays;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+const Seed: uint64 := $FA8899DDEE664422;
+
+function Sequence(N: int64): array of uint8;
+begin
+  return array.Generate(
+    N, function(I: int64): uint8 begin
+      return cast (I and 255) as uint8;
+    end function
+  );
+end function;
+
+@Test.Fact
+procedure MatchesFixedVectorsAtStripeBoundaries();
+begin
+  Assert.Equal(cast $EF46DB3751D8E999 as uint64, Xxh64.Sum([], 0, 0, 0));
+  Assert.Equal(cast $44BC2CF5AD770999 as uint64, Xxh64.Sum('abc'.ToUtf8Bytes(), 0, 3, 0));
+  const Sizes: array of int64 := [1, 4, 8, 15, 31, 32, 33, 63, 64, 65, 247, 257];
+  const Plain: array of uint64 := [
+    $E934A84ADB052768,
+    $FFCED8604453CC1E,
+    $884A173614B81B8D,
+    $A948F5F0F6ABAC2D,
+    $C346D2B59B4D8EE1,
+    $CBF59C5116FF32B4,
+    $0C535D1ACAFB8EAD,
+    $E26AA9E2A95F8E4F,
+    $F7C67301DB6713F0,
+    $C31EB63B2AE4465B,
+    $47C9F2EFDDA4D916,
+    $80381162756D40E6
+  ];
+  const Seeded: array of uint64 := [
+    $DAEF9A211EAC7131,
+    $536EBBA486C9F26A,
+    $8F81781F41168716,
+    $6B9044E019D279FD,
+    $D998F54B1D2DFF61,
+    $95A1363B0EC90E1C,
+    $254E60D834C5B0C3,
+    $3A31E6ECD954048F,
+    $9BF6516140A9E3A1,
+    $F1F174A8EDA901CF,
+    $EFAE7EDE3FA70B24,
+    $BD9D74AD08EA73BE
+  ];
+  const Data: array of uint8 := [7, 9, 255] + Sequence(257) + [31];
+  for I: int64 := 0 to Sizes.Length() - 1 do
+    Assert.Equal(Plain[I], Xxh64.Sum(Data, 3, Sizes[I] + 3, 0));
+    Assert.Equal(Seeded[I], Xxh64.Sum(Data, 3, Sizes[I] + 3, Seed));
+  end for;
+end procedure;
+
+@Test.Fact
+procedure AcceptsEverySplitAndPreservesPreviousStates();
+begin
+  const Data: array of uint8 := Sequence(257);
+  const Expected: uint64 := $BD9D74AD08EA73BE;
+  for N: int64 := 0 to Data.Length() do
+    var Active: Xxh64.State := Xxh64.Start(Seed);
+    Xxh64.Update(var Active, Arrays.Slice(Data, 0, N));
+    const Before: Xxh64.State := Active;
+    Xxh64.Update(var Active, []);
+    Xxh64.Update(var Active, Arrays.Slice(Data, N, Data.Length() - N));
+    Assert.Equal(Expected, Xxh64.Digest(Active));
+    Assert.Equal(Xxh64.Sum(Data, 0, N, Seed), Xxh64.Digest(Before));
+  end for;
+end procedure;
+
+end unit;
+

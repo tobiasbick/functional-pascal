@@ -92,7 +92,7 @@ begin
       );
     end if;
 
-    Bindings.CheckDeclaration(Spelling, Position);
+    discard Bindings.DeclarationKey(Spelling, Position);
     if Spelling in Names then
       SourceOrigin.FailAt(Position, 'Duplicate name ' + Spelling);
     end if;
@@ -171,12 +171,10 @@ begin
   var Names: dict of string to boolean := [:];
   var CaptureRegisters: array of int64 := [];
   var CaptureTypes: array of int64 := [];
-  for Key: string in Sym.ActiveLocalKeys() do
-    if Key in Names then
-      continue;
-    end if;
-
-    case Sym.SymbolAt(Key) of
+  for I: int64 := 0 to Sym.Mark() - 1 do
+    const Local: Sym.Declaration := Sym.LocalAt(I);
+    const Key: string := Local.Key;
+    case Local.Entry of
       when Sym.Symbol.Binding(const Slot: int64, const Layout: int64, false, false):
         if ImageTypes.TypeOwns(Layout) then
           Candidates[Key] := Input(

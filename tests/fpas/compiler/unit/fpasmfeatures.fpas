@@ -6,6 +6,7 @@ uses Std.Test as Test;
 uses Std.Test.Assert as Assert;
 
 uses Compiler.Source.Target.Features as Cpu;
+uses Compiler.Ssa.Allocation.Liveness as Liveness;
 uses Compiler.Ssa.Allocation.RegAlloc as RegAlloc;
 uses Compiler.Ssa.FeatureGuards as Guards;
 uses Compiler.Ssa.Model as Ssa;
@@ -146,17 +147,20 @@ procedure WideSpillsAreFourUntracedWordsAndDyingInputsCanBeReused();
 begin
   var G: Ssa.Graph := Packed();
   const Prog: Program.Module := Program.Module();
+  using const Live: Liveness.Intervals := Liveness.Compute(G, false, false, false);
   const Regs: RegAlloc.Assignment := RegAlloc.Allocate(
     Prog, G,
-    RegAlloc.TargetDesc(FloatRegisters := [2, 3]), false
+    RegAlloc.TargetDesc(FloatRegisters := [2, 3]), Live
   );
   Assert.IsTrue((Regs.ValueFloat[2] >= 2) and (Regs.ValueFloat[3] >= 2));
   Assert.IsTrue(Regs.ValueFloat[2] <> Regs.ValueFloat[3]);
   Assert.IsTrue(Regs.ValueFloat[4] in [2, 3]);
-  const Normal: RegAlloc.Assignment := RegAlloc.Allocate(Prog, G, RegAlloc.TargetDesc(), false);
-  const Fast: RegAlloc.Assignment := RegAlloc.AllocateFast(Prog, G);
+  const Normal: RegAlloc.Assignment := RegAlloc.Allocate(Prog, G, RegAlloc.TargetDesc(), Live);
+  using const Quick: Liveness.Intervals := Liveness.Compute(G, false, false, true);
+  const Fast: RegAlloc.Assignment := RegAlloc.Allocate(Prog, G, RegAlloc.TargetDesc(), Quick);
   G.Debugging := true;
-  const Debug: RegAlloc.Assignment := RegAlloc.Allocate(Prog, G, RegAlloc.TargetDesc(), false);
+  using const Traced: Liveness.Intervals := Liveness.Compute(G, false, false, false);
+  const Debug: RegAlloc.Assignment := RegAlloc.Allocate(Prog, G, RegAlloc.TargetDesc(), Traced);
   for Plan: RegAlloc.Assignment in [Normal, Fast, Debug] do
     Assert.IsTrue(Plan.ValueSpill[2] <> Plan.ValueSpill[3]);
     for Id: int64 := 2 to 4 do

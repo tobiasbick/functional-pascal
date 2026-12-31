@@ -140,14 +140,6 @@ begin
   if FileName <> ExpectedFile.ToUtf8Bytes() then
     return false;
   end if;
-  const CopySignName: string := if Windows then
-    '_copysign'
-  else
-    'copysign'
-  end if;
-  if LibraryName = 'Std.Text.Format.Scale.Math'.ToUtf8Bytes() then
-    return (Symbol = CopySignName.ToUtf8Bytes()) and (Types = ['float64', 'float64', 'float64']);
-  end if;
 
   if LibraryName <> 'Std.Math.PlatformMath'.ToUtf8Bytes() then
     return false;
@@ -167,14 +159,14 @@ begin
         return Types = ['float64', 'float64', 'float64', 'float64'];
       end if;
 
-      if (Name = CopySignName) or (Name in [
+      if Name in [
         'atan2',
         'fmod',
         'hypot',
         'nextafter',
         'pow',
         'remainder'
-      ])
+      ]
       then
         return Types = ['float64', 'float64', 'float64'];
       end if;

@@ -144,7 +144,7 @@ end function;
 public function Magic(): string;
 ensures (Value: string): Value <> '';
 begin
-  return 'FPAS ARC archive 3 ' + Target.HostTarget();
+  return 'FPAS ARC archive 4 ' + Target.HostTarget();
 end function;
 
 // Encode LibraryData for this toolchain ABI and target, with a content digest and member TOC.

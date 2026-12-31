@@ -4,6 +4,7 @@ unit Compiler.Ssa.Passes.Escape;
 
 uses Std.Collections.ArrayList as ArrayList;
 
+uses Compiler.Ssa.Allocation.Liveness as Liveness;
 uses Compiler.Ssa.Model as Ssa;
 uses Compiler.Ssa.Opcodes as Op;
 uses Compiler.Ssa.Passes.Mem2Reg as Mem2Reg;
@@ -98,7 +99,7 @@ begin
   return Result;
 end function;
 
-// Build the reference graph for Graph using the record types in Prog.
+// Build the reference graph for Graph using the return types in Prog.
 // Nested permits containment edges when the
 // backend also marks every ineligible or overlapping container as escaping.
 public function Analyze(Prog: Program.Module; Graph: Ssa.Graph; Nested: boolean): Plan;
@@ -108,7 +109,7 @@ begin
   var Flows: ArrayList.Buffer of Flow := ArrayList.Empty();
   var Indirect: boolean := false;
   var Calls: boolean := false;
-  var RecordResults: Mem.Address := Mem.NullAddress;
+  var CallResults: Mem.Address := Mem.NullAddress;
   var MayLoop: boolean := false;
   for B: int64 := 0 to Graph.Blocks.Length() - 1 do
     const Body: Ssa.Block := Graph.Blocks[B];
@@ -131,13 +132,17 @@ begin
       elsif Step.Kind = Op.Call then
         Calls := true;
         if Nested and (D >= 0) and Graph.ValueTraced[D]
-          and (Program.TypeKind(Prog, Graph.ValueTypes[D]) = Program.KindRecord)
+          and (Program.TypeKind(Prog, Graph.ValueTypes[D]) in [
+          Program.KindRecord,
+          Program.KindOption,
+          Program.KindResult
+        ])
         then
-          if RecordResults = Mem.NullAddress then
-            RecordResults := Scratch.NewBool(N);
+          if CallResults = Mem.NullAddress then
+            CallResults := Scratch.NewBool(N);
           end if;
 
-          Scratch.SetBool(RecordResults, D, true);
+          Scratch.SetBool(CallResults, D, true);
         end if;
       elsif Step.Kind = Op.SlotStore then
         const S: int64 := cast Step.Aux0 as int64;
@@ -150,8 +155,8 @@ begin
           if not Exposed[S] then
             ArrayList.Append(var Flows, Flow(Source := N + S, Destination := D));
           end if;
-        elsif (Step.Kind = Op.GetField) and (RecordResults <> Mem.NullAddress)
-          and Scratch.GetBool(RecordResults, Step.Inputs[0])
+        elsif (Step.Kind = Op.GetField) and (CallResults <> Mem.NullAddress)
+          and Scratch.GetBool(CallResults, Step.Inputs[0])
         then
           // The callee already treats the returned payload as escaping. Keeping a
           // field does not retain the caller's temporary object header.
@@ -177,7 +182,7 @@ begin
     end for;
   end for;
 
-  Scratch.Free(RecordResults);
+  Scratch.Free(CallResults);
   const Edges: array of Flow := ArrayList.Finish(Flows);
   const Targets: array of int64 := if Indirect then
     ResolveTargets(Graph, Edges, Exposed)
@@ -334,15 +339,14 @@ end function;
 // Report whether a single frame slot for Candidate (defined at OpIdx in BlockIdx) can overlap
 // an earlier live instance of itself across a control-flow cycle.
 // Data contains the reference flows of Graph.
-// LiveOut is the flat block live-out bitset (BCount * LiveOutWords words).
+// Live supplies the live values at each block exit.
 public function OverlapsSelf(
   Graph: Ssa.Graph;
   Data: Plan;
   BlockIdx: int64;
   OpIdx: int64;
   Candidate: int64;
-  LiveOut: array of uint64;
-  LiveOutWords: int64
+  Live: Liveness.Intervals
 ): boolean;
 requires (BlockIdx >= 0) and (BlockIdx < Graph.Blocks.Length()) and (OpIdx >= 0)
   and (OpIdx < Graph.Blocks[BlockIdx].Operations.Length());
@@ -351,7 +355,9 @@ begin
     return false;
   end if;
 
-  if (LiveOutWords <= 0) or (LiveOut.Length() <> Graph.Blocks.Length() * LiveOutWords) then
+  if (Live.LiveOutWords = 0) or (Live.Blocks <> Graph.Blocks.Length()) or (Live.Values <>
+    Graph.ValueTypes.Length())
+  then
     return true;
   end if;
 
@@ -389,12 +395,9 @@ begin
     end for;
   end while;
 
-  const Cur: Mem.Address := Scratch.NewU64(LiveOutWords);
+  const Cur: Mem.Address := Scratch.NewU64(Live.LiveOutWords);
   const Body: Ssa.Block := Graph.Blocks[BlockIdx];
-  const Base: int64 := BlockIdx * LiveOutWords;
-  for W: int64 := 0 to LiveOutWords - 1 do
-    Scratch.SetU64(Cur, W, LiveOut[Base + W]);
-  end for;
+  Scratch.BitCopy(Cur, 0, Live.LiveOut, BlockIdx * Live.LiveOutWords, Live.LiveOutWords);
 
   if Body.Operand >= 0 then
     Scratch.BitSet(Cur, 0, Body.Operand);

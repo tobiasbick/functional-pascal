@@ -5,7 +5,7 @@ unit Compiler.Source.Scanner.Characters;
 uses Std.Collections.Native as Native;
 uses Std.Text.Builder as Builder;
 
-// Single-character strings for ASCII byte values 0 through 127.
+// Printable ASCII characters indexed by byte. Control bytes have empty entries.
 public const Ascii: array of string := [
   '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '',
   '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '',
@@ -34,6 +34,13 @@ begin
   end while;
 
   return At;
+end function;
+
+// Decode Count UTF-8 bytes from Source at Start. Return None on a malformed sequence.
+public function TryRead(Source: array of uint8; Start: int64; Count: int64): option of string;
+requires (Start >= 0) and (Count >= 0) and (Start <= Source.Length() - Count);
+begin
+  return Native.String_TryFromUtf8(Source, Start, Count);
 end function;
 
 // Return the text of the ASCII identifier or symbol in Source[Start..EndAt).

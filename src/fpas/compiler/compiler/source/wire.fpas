@@ -2,21 +2,26 @@
 
 unit Compiler.Source.Wire;
 
-const FnvOffset: int64 := 2166136261;
-const FnvPrime: int64 := 16777619;
-const WordMask: int64 := 4294967295;
+uses Std.Bytes.Binary as Binary;
+uses Std.Bytes.Xxh64 as Xxh64;
 
-// Return the 32-bit FNV-1a checksum of Data from Start up to, but excluding, Past.
+uses Compiler.Source.Wire.Kernel as Kernel;
+
+// Return the low 32 bits of XXH64 for Data from Start up to, but excluding, Past.
 public function Checksum(Data: array of uint8; Start: int64; Past: int64): int64;
 requires (Start >= 0) and (Start <= Past) and (Past <= Data.Length());
 ensures (Out: int64): (Out >= 0) and (Out < 4294967296);
 begin
-  var Value: int64 := FnvOffset;
-  for Index: int64 := Start to Past - 1 do
-    Value := ((Value xor cast Data[Index] as int64) * FnvPrime) and WordMask;
-  end for;
+  return cast (Xxh64.Sum(Data, Start, Past, 0) and cast $ffffffff as uint64) as int64;
+end function;
 
-  return Value;
+// Return the FNV-1a owner checksum of Data from Start up to, but excluding, Past.
+// The native image writer appends this checksum directly from its output buffer.
+public function ImageChecksum(Data: array of uint8; Start: int64; Past: int64): int64;
+requires (Start >= 0) and (Start <= Past) and (Past <= Data.Length());
+ensures (Out: int64): (Out >= 0) and (Out < 4294967296);
+begin
+  return cast Kernel.Fnv1a(Data, cast Start as uint64, cast Past as uint64) as int64;
 end function;
 
 // Return Payload followed by its four-byte little-endian checksum.
@@ -32,8 +37,8 @@ requires Number >= 0;
 ensures (Out: array of uint8): Out.Length() = 4;
 begin
   return [
-    cast (Number mod 256) as uint8, cast ((Number div 256) mod 256) as uint8,
-    cast ((Number div 65536) mod 256) as uint8, cast ((Number div 16777216) mod 256) as uint8
+    cast (Number and 255) as uint8, cast ((Number shr 8) and 255) as uint8,
+    cast ((Number shr 16) and 255) as uint8, cast ((Number shr 24) and 255) as uint8
   ];
 end function;
 
@@ -44,20 +49,12 @@ begin
   return U32(Payload.Length()) + Payload;
 end function;
 
-// Encode signed Number as an eight-byte little-endian integer.
-public function I64(Number: int64): array of uint8;
-ensures (Out: array of uint8): Out.Length() = 8;
-begin
-  return U32(Number and $ffffffff) + U32((Number shr 32) and $ffffffff);
-end function;
-
 // Decode an unsigned little-endian word from Bytes beginning at offset Start.
 public function ReadWord(Bytes: array of uint8; Start: int64): int64;
 requires (Start >= 0) and (Start <= Bytes.Length() - 4);
 ensures (Out: int64): Out >= 0;
 begin
-  return cast Bytes[Start] as int64 + cast Bytes[Start + 1] as int64 * 256 +
-    cast Bytes[Start + 2] as int64 * 65536 + cast Bytes[Start + 3] as int64 * 16777216;
+  return cast Binary.GetU32(Bytes, Start, Binary.ByteOrder.LittleEndian).Unwrap() as int64;
 end function;
 
 // Encode Numbers as a sequence of unsigned little-endian words.
@@ -75,6 +72,13 @@ begin
   end for;
 
   return Output;
+end function;
+
+// Encode signed Number as an eight-byte little-endian integer.
+public function I64(Number: int64): array of uint8;
+ensures (Out: array of uint8): Out.Length() = 8;
+begin
+  return Words([Number, Number shr 32]);
 end function;
 
 end unit;

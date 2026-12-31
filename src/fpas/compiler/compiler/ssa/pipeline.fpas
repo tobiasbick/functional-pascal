@@ -13,6 +13,7 @@ uses Compiler.Ssa.Passes.CommonSubexpressions as Cse;
 uses Compiler.Ssa.Passes.ConstantPropagation as Propagation;
 uses Compiler.Ssa.Passes.DeadCodeElimination as Dce;
 uses Compiler.Ssa.Passes.Enumerations as Enumerations;
+uses Compiler.Ssa.Passes.Exclusive as Exclusive;
 uses Compiler.Ssa.Passes.GuardedArithmetic as Guarded;
 uses Compiler.Ssa.Passes.Inline as SsaInline;
 uses Compiler.Ssa.Passes.Mem2Reg as Mem2Reg;
@@ -302,6 +303,33 @@ begin
   );
 end function;
 
+// Optimize a single Graph in Prog with the built-in runtime. A Snapshot
+// needs copy propagation and uses ordinary array stores in C11.
+public function RunSingle(Prog: Program.Module; Graph: Ssa.Graph; Snapshot: boolean): Ssa.Graph;
+requires not Prog.Debugging;
+begin
+  if Graph.Blocks.Length() = 0 then
+    return Graph;
+  end if;
+
+  var Forwarded: boolean := false;
+  var Out: Ssa.Graph := Mem2Reg.ForwardBorrows(Graph, var Forwarded);
+  if Snapshot or Forwarded then
+    Out := Simplify.Optimize(Out);
+  end if;
+
+  var ArrChanged: boolean := false;
+  if not Snapshot then
+    Out := ArrayInit.Optimize(Out, var ArrChanged, false);
+  end if;
+
+  if ArrChanged or Forwarded then
+    Out := Dce.Optimize(Out);
+  end if;
+
+  return Exclusive.OptimizeSingle(Prog, Out);
+end function;
+
 // Optimize Graph after specialization. Inlined selects cleanup. AllowProven enables
 // checked array rewrites. Direct allows serial reference initialization. Return the final graph.
 public function RunLate(
@@ -313,6 +341,10 @@ public function RunLate(
 begin
   var MemChanged: boolean := false;
   var Out: Ssa.Graph := Mem2Reg.Optimize(Graph, var MemChanged);
+  if AllowProven then
+    Out := Mem2Reg.ForwardBorrows(Out, var MemChanged);
+  end if;
+
   if Inlined or MemChanged then
     Out := Simplify.Optimize(Out);
   end if;

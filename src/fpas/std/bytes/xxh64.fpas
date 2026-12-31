@@ -1,0 +1,161 @@
+// [Documentation](../../../../docs/pascal/std/bytes/xxh64.md)
+
+unit Std.Bytes.Xxh64;
+
+uses Std.Bytes.Binary.Codec as Codec;
+uses Std.Bytes.Xxh64.Stripes as Stripes;
+uses Std.Math.Bits as Bits;
+uses Std.Math.Integer as Integer;
+
+const Prime1: uint64 := $9E3779B185EBCA87;
+const Prime2: uint64 := $C2B2AE3D27D4EB4F;
+const Prime3: uint64 := $165667B19E3779F9;
+const Prime4: uint64 := $85EBCA77C2B2AE63;
+const Prime5: uint64 := $27D4EB2F165667C5;
+
+// Incremental XXH64 checksum. Use Start to prepare the four lanes and partial stripe.
+public type State = record
+  Seed: uint64 := 0;
+  TotalLen: uint64 := 0;
+  Lanes: array of uint64 := [];
+  Buf: array of uint8 := [];
+  BufLen: int64 := 0;
+end record;
+
+pure function Round(Acc: uint64; Lane: uint64): uint64;
+begin
+  const Mixed: uint64 := Integer.WrappingAdd(Acc, Integer.WrappingMultiply(Lane, Prime2));
+  return Integer.WrappingMultiply(Bits.RotateLeft(Mixed, 31), Prime1);
+end function;
+
+pure function MergeRound(Acc: uint64; Val: uint64): uint64;
+begin
+  const H: uint64 := Acc xor Round(0, Val);
+  return Integer.WrappingAdd(Integer.WrappingMultiply(H, Prime1), Prime4);
+end function;
+
+// Create a fresh XXH64 state initialized with Seed.
+public function Start(Seed: uint64): State;
+ensures (Fresh: State): (Fresh.TotalLen = 0) and (Fresh.BufLen = 0) and (Fresh.Lanes.Length() = 4)
+  and (Fresh.Buf.Length() = 32);
+begin
+  return State(
+    Seed := Seed,
+    TotalLen := 0,
+    Lanes := [
+      Integer.WrappingAdd(Integer.WrappingAdd(Seed, Prime1), Prime2),
+      Integer.WrappingAdd(Seed, Prime2), Seed, Integer.WrappingSubtract(Seed, Prime1)
+    ],
+    Buf := array.CreateFilled(32, cast 0 as uint8),
+    BufLen := 0
+  );
+end function;
+
+procedure Feed(var S: State; Data: array of uint8; First: int64; Past: int64);
+begin
+  if First = Past then
+    return;
+  end if;
+
+  S.TotalLen := Integer.WrappingAdd(S.TotalLen, cast (Past - First) as uint64);
+  var Pos: int64 := First;
+
+  if S.BufLen > 0 then
+    const Need: int64 := 32 - S.BufLen;
+    const Take: int64 := if Past - First < Need then
+      Past - First
+    else
+      Need
+    end if;
+    for I: int64 := 0 to Take - 1 do
+      S.Buf[S.BufLen + I] := Data[First + I];
+    end for;
+
+    S.BufLen := S.BufLen + Take;
+    if Take < Need then
+      return;
+    end if;
+
+    Stripes.Accumulate(S.Buf, 0, 32, Prime1, Prime2, var S.Lanes);
+    Pos := Pos + Need;
+  end if;
+
+  const Limit: int64 := Past - ((Past - Pos) mod 32);
+  if Pos < Limit then
+    Stripes.Accumulate(Data, cast Pos as uint64, cast Limit as uint64, Prime1, Prime2, var S.Lanes);
+  end if;
+
+  S.BufLen := Past - Limit;
+  for I: int64 := 0 to S.BufLen - 1 do
+    S.Buf[I] := Data[Limit + I];
+  end for;
+end procedure;
+
+// Include all bytes of Data in the running checksum S.
+public procedure Update(var S: State; Data: array of uint8);
+requires (S.Lanes.Length() = 4) and (S.BufLen >= 0) and (S.BufLen < 32) and (S.Buf.Length() = 32);
+ensures (S.BufLen >= 0) and (S.BufLen < 32);
+begin
+  Feed(var S, Data, 0, Data.Length());
+end procedure;
+
+// Compute the 64-bit XXH64 digest for the bytes fed into S so far.
+public function Digest(S: State): uint64;
+requires (S.Lanes.Length() = 4) and (S.BufLen >= 0) and (S.BufLen < 32) and (S.Buf.Length() = 32);
+begin
+  var H: uint64 := 0;
+  if S.TotalLen >= 32 then
+    H := Integer.WrappingAdd(
+      Integer.WrappingAdd(Bits.RotateLeft(S.Lanes[0], 1), Bits.RotateLeft(S.Lanes[1], 7)),
+      Integer.WrappingAdd(Bits.RotateLeft(S.Lanes[2], 12), Bits.RotateLeft(S.Lanes[3], 18))
+    );
+    for Lane: uint64 in S.Lanes do
+      H := MergeRound(H, Lane);
+    end for;
+  else
+    H := Integer.WrappingAdd(S.Seed, Prime5);
+  end if;
+
+  H := Integer.WrappingAdd(H, S.TotalLen);
+  var Pos: int64 := 0;
+  while Pos + 8 <= S.BufLen do
+    const K1: uint64 := Round(0, Codec.DecodeU64(S.Buf, Pos, Codec.ByteOrder.LittleEndian));
+    H := H xor K1;
+    H := Integer.WrappingAdd(Integer.WrappingMultiply(Bits.RotateLeft(H, 27), Prime1), Prime4);
+    Pos := Pos + 8;
+  end while;
+
+  if Pos + 4 <= S.BufLen then
+    H := H xor Integer.WrappingMultiply(
+      cast Codec.DecodeU32(S.Buf, Pos, Codec.ByteOrder.LittleEndian) as uint64,
+      Prime1
+    );
+    H := Integer.WrappingAdd(Integer.WrappingMultiply(Bits.RotateLeft(H, 23), Prime2), Prime3);
+    Pos := Pos + 4;
+  end if;
+
+  while Pos < S.BufLen do
+    H := H xor Integer.WrappingMultiply(cast S.Buf[Pos] as uint64, Prime5);
+    H := Integer.WrappingMultiply(Bits.RotateLeft(H, 11), Prime1);
+    Pos := Pos + 1;
+  end while;
+
+  H := H xor (H shr 33);
+  H := Integer.WrappingMultiply(H, Prime2);
+  H := H xor (H shr 29);
+  H := Integer.WrappingMultiply(H, Prime3);
+  H := H xor (H shr 32);
+  return H;
+end function;
+
+// Return the XXH64 checksum with Seed for Data from First up to, but excluding, Past.
+public function Sum(Data: array of uint8; First: int64; Past: int64; Seed: uint64): uint64;
+requires (First >= 0) and (First <= Past) and (Past <= Data.Length());
+begin
+  var S: State := Start(Seed);
+  Feed(var S, Data, First, Past);
+  return Digest(S);
+end function;
+
+end unit;
+

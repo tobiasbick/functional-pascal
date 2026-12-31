@@ -1,0 +1,204 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/build/compiler-source.md#unit-cache)
+
+unit Compiler.Analysis.CheckCache.Stamps;
+
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Source.Files.Fingerprints as Fingerprints;
+uses Compiler.Source.Wire as RawWire;
+uses Compiler.Source.Wire.Stream as Wire;
+uses Compiler.Syntax.Nodes as Nodes;
+uses Compiler.Syntax.Pool as Pool;
+uses Compiler.Workspace.FpUnit as FpUnit;
+
+const DigestLength: int64 := FpUnit.DigestLength;
+
+// Report whether Item exports a generic routine or a record with a generic method.
+function HasGenericExport(Item: Model.UnitSemantics): boolean;
+begin
+  if Item.Source.Root < 0 then
+    return false;
+  end if;
+
+  const Tree: Pool.Pool := Item.Source.Tree;
+  var Child: int64 := Pool.Read(Tree, Item.Source.Root).FirstChild;
+  while Child >= 0 do
+    const Decl: Nodes.Node := Pool.Read(Tree, Child);
+    if Decl.Exported and (Pool.ChildOf(Tree, Decl, Nodes.Kind.TypeParameter) >= 0) then
+      return true;
+    end if;
+
+    if Decl.Exported and (Decl.Tag = Nodes.Kind.RecordType) then
+      var Member: int64 := Decl.FirstChild;
+      while Member >= 0 do
+        const Node: Nodes.Node := Pool.Read(Tree, Member);
+        if (Node.Tag = Nodes.Kind.Method)
+          and (Pool.ChildOf(Tree, Node, Nodes.Kind.TypeParameter) >= 0)
+        then
+          return true;
+        end if;
+
+        Member := Node.NextSibling;
+      end while;
+    end if;
+
+    Child := Decl.NextSibling;
+  end while;
+
+  return false;
+end function;
+
+// Fingerprints derived from the imported units in one pass through the uses list.
+public type Inputs = record
+  // Ordered public interface digests, all with the same width.
+  Interfaces: array of uint8 := [];
+  // Import position and generic body digest for each generic dependency.
+  Generics: array of uint8 := [];
+  // Native object key. Empty for checks and unresolved imports.
+  Code: array of uint8 := [];
+  // Expected flow stamp. Empty while an imported interface is unavailable.
+  public Flow: array of uint8 := [];
+end record;
+
+// Collect the imported fingerprints of Item in State. SourceDigest and Dependencies
+// bind the result to this file and project. Build also requests a native object key.
+public function Collect(
+  State: Model.WorkspaceSemantics;
+  Item: Model.UnitSemantics;
+  SourceDigest: array of uint8;
+  Dependencies: array of uint8;
+  Build: boolean
+): Inputs;
+requires Dependencies.Length() = DigestLength;
+ensures (Out: Inputs): (Out.Flow.Length() = 0) or (Out.Flow.Length() = DigestLength);
+begin
+  if SourceDigest.Length() <> DigestLength then
+    return Inputs();
+  end if;
+
+  var Interfaces: array of uint8 := [];
+  var Generics: array of uint8 := [];
+  var Standard: array of uint8 := [];
+  const Library: boolean := Build and Item.Standard;
+  var Position: int64 := 0;
+  for Use: Nodes.UsesItem in Item.Source.Heading.UsesItems do
+    if Use.Alias in Item.Imports then
+      const Dep: Model.UnitSemantics := State.Units[Item.Imports[Use.Alias]];
+      if Dep.InterfaceDigest.Length() <> DigestLength then
+        return Inputs();
+      end if;
+
+      Interfaces := Interfaces + Dep.InterfaceDigest;
+      if Dep.GenericDigest.Length() > 0 then
+        Generics := Generics + RawWire.U32(Position) + Dep.GenericDigest;
+      end if;
+
+      if Library then
+        if not Dep.Standard or (Dep.CodeStamp.Length() <> DigestLength) then
+          return Inputs();
+        end if;
+
+        Standard := Standard + Dep.CodeStamp;
+      end if;
+    end if;
+
+    Position := Position + 1;
+  end for;
+
+  const Source: array of uint8 := SourceDigest + Dependencies;
+  const Direct: array of uint8 := Fingerprints.ContentDigest(Source + Interfaces);
+  const Code: array of uint8 := if Library then
+    Fingerprints.ContentDigest(Source + Standard)
+  elsif Build then
+    Direct
+  else
+    []
+  end if;
+  const Flow: array of uint8 := if Generics.Length() = 0 then
+    Direct
+  else
+    Fingerprints.ContentDigest(Direct + Generics)
+  end if;
+  return Inputs(Interfaces := Interfaces, Generics := Generics, Code := Code, Flow := Flow);
+end function;
+
+// Set the code, interface and generic fingerprints of Item from the same imported Facts.
+// SurfaceHash covers the public declarations. SourceDigest also covers generic bodies.
+public procedure Publish(
+  var Item: Model.UnitSemantics;
+  Facts: Inputs;
+  SurfaceHash: array of uint8;
+  SourceDigest: array of uint8
+);
+requires (SurfaceHash.Length() = DigestLength) and (Item.ExportFlowDigest.Length() = DigestLength);
+begin
+  Item.CodeStamp := Facts.Code;
+  if Facts.Flow.Length() = 0 then
+    Item.InterfaceDigest := [];
+    Item.GenericDigest := [];
+    return;
+  end if;
+
+  Item.InterfaceDigest := Fingerprints.ContentDigest(
+    SurfaceHash + Item.ExportFlowDigest + Facts.Interfaces
+  );
+  Item.GenericDigest := if HasGenericExport(Item) then
+    Fingerprints.ContentDigest(SourceDigest + Item.InterfaceDigest + Facts.Generics)
+  else
+    []
+  end if;
+end procedure;
+
+// Combine the flags of Item in State with the fingerprints in InterfacesByUnit.
+// Return the dependency digest in declaration order.
+public function DependencyStamp(
+  State: Model.WorkspaceSemantics;
+  Item: Model.UnitSemantics;
+  InterfacesByUnit: array of array of uint8
+): array of uint8;
+requires InterfacesByUnit.Length() = State.Units.Length();
+ensures (Out: array of uint8): Out.Length() = DigestLength;
+begin
+  var Output: Wire.Writer := Wire.Writer();
+  Wire.Text(
+    var Output,
+    if Item.Standard then
+      'std:' + Item.ProjectName
+    else
+      Item.Project
+    end if
+  );
+  Wire.Text(var Output, Item.ProjectName);
+  Wire.Flag(var Output, Item.InternalOnly);
+  Wire.Flag(var Output, Item.Standard);
+  for Use: Nodes.UsesItem in Item.Source.Heading.UsesItems do
+    Wire.Text(var Output, Use.Alias);
+    if Use.Alias in Item.Imports then
+      const Target: int64 := Item.Imports[Use.Alias];
+      const Imported: Model.UnitSemantics := State.Units[Target];
+      if Imported.Standard then
+        Wire.Text(var Output, Imported.Source.Heading.Name);
+        Wire.Text(var Output, 'std:' + Imported.ProjectName);
+      else
+        Wire.Text(var Output, Imported.Source.Document.Path);
+        Wire.Text(var Output, Imported.Project);
+      end if;
+
+      Wire.Frame(var Output, InterfacesByUnit[Target]);
+    else
+      Wire.Text(var Output, '');
+      const Name: string := Use.UnitName;
+      Wire.Text(
+        var Output, if Name in Item.RejectedImports then
+          Item.RejectedImports[Name]
+        else
+          ''
+        end if
+      );
+    end if;
+  end for;
+
+  return Fingerprints.ContentDigest(Wire.Finish(Output));
+end function;
+
+end unit;
+

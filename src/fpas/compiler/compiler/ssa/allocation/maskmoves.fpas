@@ -2,6 +2,8 @@
 
 unit Compiler.Ssa.Allocation.MaskMoves;
 
+uses Std.Math.Bits as WordBits;
+
 uses Compiler.Ssa.Allocation.Liveness as Liveness;
 uses Compiler.Ssa.Model as Ssa;
 uses Compiler.Ssa.Opcodes as Op;
@@ -29,15 +31,14 @@ begin
   end for;
 
   for W: int64 := 0 to Live.LiveOutWords - 1 do
-    var Bits: uint64 := Live.LiveOut[B * Live.LiveOutWords + W];
-    var Id: int64 := W * 64;
+    var Bits: uint64 := Scratch.GetU64(Live.LiveOut, B * Live.LiveOutWords + W);
     while Bits <> 0 do
-      if ((Bits and 1) <> 0) and (Scratch.GetIdx(Registers, Id) = Reg) then
+      const Id: int64 := W * 64 + cast WordBits.TrailingZeros(Bits) as int64;
+      if Scratch.GetIdx(Registers, Id) = Reg then
         return false;
       end if;
 
-      Bits := Bits shr 1;
-      Id := Id + 1;
+      Bits := Bits and (Bits - 1);
     end while;
   end for;
 
@@ -74,7 +75,10 @@ begin
   end if;
   const Id: int64 := Ops[I].Destination;
   if not (Id in Ops[Last].Inputs) or (Scratch.GetIdx(Spills, Id) < 0)
-    or (Live.Ends[Id] - Live.Starts[Id] <> (Ops.Length() - I) * Liveness.InstructionStride)
+    or (Scratch.GetIdx(
+    Live.Ends,
+    Id
+  ) - Scratch.GetIdx(Live.Starts, Id) <> (Ops.Length() - I) * Liveness.InstructionStride)
   then
     return;
   end if;

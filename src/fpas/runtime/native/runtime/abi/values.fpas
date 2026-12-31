@@ -295,77 +295,47 @@ begin
   return SlowReplace(Source, Index, Value, cast 6 as uint64);
 end function;
 
-// A consuming update can regain uniqueness after its aliases die. The caller has published
-// the last use in its frame. A single heap edge through a shared parent cannot grant reuse.
-@Rt.Routine
-function Consume(Heap: Mem.Address; Value: uint64): Mem.Address;
-begin
-  const Source: Mem.Address := Objects.Get(Heap, Value);
-  if Objects.Exclusive(Source) or Objects.Owned(Source)
-    or (Mem.LoadU64(Source, Layout.ObjectStrong) = cast 0 as uint64)
-    or ((Objects.Kind(Source) = Layout.KindDict) and (Snapshots.Words(Source) <> cast 0 as uint64))
-  then
-    return Source;
-  end if;
-
-  if Reuse.Unique(Heap, Source, false) then
-    Objects.SetExclusive(Source);
-    Mem.StoreU64(
-      Heap,
-      Layout.HeapRecovered,
-      Mem.LoadU64(Heap, Layout.HeapRecovered) + cast 1 as uint64
-    );
-  end if;
-
-  return Source;
-end function;
-
 // The compiler calls the update entries only in programs without runtime bindings.
 @Rt.Routine
 function fpn_field_update(Source: uint64; Index: uint64; Value: uint64): uint64;
 begin
   const Heap: Mem.Address := Execution.Heap();
-  return Updates.Store(Heap, Consume(Heap, Source), Index, Value, false);
+  return Updates.Store(Heap, Objects.Get(Heap, Source), Index, Value, false);
 end function;
 
 @Rt.Routine
 function fpn_array_update(Source: uint64; Index: uint64; Value: uint64): uint64;
 begin
   const Heap: Mem.Address := Execution.Heap();
-  return Updates.Store(Heap, Consume(Heap, Source), Index, Value, true);
+  return Updates.Store(Heap, Objects.Get(Heap, Source), Index, Value, true);
 end function;
 
 @Rt.Routine
 function fpn_array_append(Left: uint64; Right: uint64): uint64;
 begin
   const Heap: Mem.Address := Execution.Heap();
-  return Updates.Append(Consume(Heap, Left), Objects.Get(Heap, Right));
+  return Updates.Append(Heap, Objects.Get(Heap, Left), Objects.Get(Heap, Right));
 end function;
 
 @Rt.Routine
 function fpn_array_append_one(Left: uint64; Item: uint64; Consumes: boolean): uint64;
 begin
   const Heap: Mem.Address := Execution.Heap();
-  const Source: Mem.Address := if Consumes then
-    Consume(Heap, Left)
-  else
-    Objects.Get(Heap, Left)
-  end if;
-  return Updates.AppendOne(Source, Item, Consumes);
+  return Updates.AppendOne(Heap, Objects.Get(Heap, Left), Item, Consumes);
 end function;
 
 @Rt.Routine
 function fpn_dict_update(Source: uint64; Key: uint64; Value: uint64): uint64;
 begin
   const Heap: Mem.Address := Execution.Heap();
-  return Dictionaries.Update(Heap, Consume(Heap, Source), Key, Value);
+  return Dictionaries.Update(Heap, Objects.Get(Heap, Source), Key, Value);
 end function;
 
 @Rt.Routine
 function fpn_dict_erase(Source: uint64; Key: uint64): uint64;
 begin
   const Heap: Mem.Address := Execution.Heap();
-  return Dictionaries.Remove(Heap, Consume(Heap, Source), Key, true);
+  return Dictionaries.Remove(Heap, Objects.Get(Heap, Source), Key, true);
 end function;
 
 @Rt.Routine
@@ -657,6 +627,37 @@ begin
   end if;
 
   return SlowMake(Kind, Count, Fields, References, Code, Shape, OwnedFields);
+end function;
+
+// Construct a plain array in one allocation. The allocator zeroes the payload.
+// Fill each additional range from the initialized prefix without another managed call.
+@Rt.Routine
+function fpn_array_fill(Kind: uint32; Count: uint64; Value: uint64; Format: uint64): uint64;
+begin
+  const Target: uint64 := fpn_make(Kind, Count, Mem.NullAddress, Format, Mem.NullAddress, 0, 0);
+  if (Value = 0) or (Count = 0) then
+    return Target;
+  end if;
+
+  if cast Kind as uint64 = Layout.KindReferenceArray then
+    Objects.ClearExclusive(Value);
+  end if;
+  const ArrayObject: Mem.Address := Mem.AddressFromBits(Target);
+  Aggregates.WritePacked(ArrayObject, 0, Format, Value);
+  const Data: Mem.Address := Objects.Fields(ArrayObject);
+  var Written: uint64 := Objects.Stride(Format);
+  const Total: uint64 := Count * Written;
+  while Written < Total do
+    const Part: uint64 := if Written <= Total - Written then
+      Written
+    else
+      Total - Written
+    end if;
+    Mem.Copy(Addressing.At(Data, Written), Data, Part);
+    Written := Written + Part;
+  end while;
+
+  return Target;
 end function;
 
 @Rt.Routine

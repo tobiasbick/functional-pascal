@@ -438,6 +438,80 @@ begin
 end procedure;
 
 @Test.Fact
+procedure InternsCompleteShapesAcrossPagesAndSnapshots();
+begin
+  var Store: Types.Table := Types.Empty();
+  Assert.Equal(Types.Pending, Types.Intern(var Store, Types.TypeInfo(Tag := Types.Kind.Unknown)));
+  const Parameter: Types.TypeInfo := Types.TypeInfo(
+    Tag := Types.Kind.TypeParameter,
+    Declaration := 7
+  );
+  const ParamId: int64 := Types.Intern(var Store, Parameter);
+  const Shape: Types.TypeInfo := Types.TypeInfo(
+    Tag := Types.Kind.Instance, Declaration := 9, Parts := [ParamId, Types.Pending]
+  );
+  const Id: int64 := Types.Intern(var Store, Shape);
+  const Before: Types.Table := Store;
+  for I: int64 := 0 to 519 do
+    const Named: Types.TypeInfo := Types.TypeInfo(Tag := Types.Kind.RecordValue, Declaration := I);
+    Assert.Equal(Before.Count + I, Types.Intern(var Store, Named));
+  end for;
+
+  const Copy: int64 := Types.Intern(
+    var Store, Types.TypeInfo(
+      Tag := Types.Kind.Instance, Declaration := 9, Parts := [ParamId, Types.Pending]
+    )
+  );
+  Assert.Equal(Id, Copy);
+  Assert.Equal(Shape, Types.Read(Store, Copy));
+  Assert.IsTrue(Types.Generic(Store, Id) and Types.Open(Store, Id));
+  Assert.Equal(3, Before.Count);
+  Assert.Equal(Before.Count + 520, Store.Count);
+  Assert.Equal(Types.Kind.Unknown, Types.Read(Before, Store.Count - 1).Tag);
+end procedure;
+
+@Test.Fact
+procedure ChecksMetadataOnTypeHashCollisions();
+begin
+  var Store: Types.Table := Types.Empty();
+  const Scalar: int64 := Types.Intern(
+    var Store,
+    Types.TypeInfo(Tag := Types.Kind.BoolValue, Name := 'boolean')
+  );
+  const Parts: array of int64 := [Scalar, Scalar];
+  const Shapes: array of Types.TypeInfo := [
+    Types.TypeInfo(Tag := Types.Kind.Callable, Parts := Parts),
+    Types.TypeInfo(Tag := Types.Kind.Callable, Parts := Parts, IsPure := true),
+    Types.TypeInfo(Tag := Types.Kind.Callable, Parts := Parts, Borrows := [true]),
+    Types.TypeInfo(Tag := Types.Kind.Callable, Parts := Parts, Escaping := [0]),
+    Types.TypeInfo(Tag := Types.Kind.Callable, Parts := Parts, ParameterNames := ['Left']),
+    Types.TypeInfo(Tag := Types.Kind.Callable, Parts := Parts, ParameterNames := ['Right']),
+    Types.TypeInfo(Tag := Types.Kind.RecordValue, Declaration := 3, Name := 'First'),
+    Types.TypeInfo(Tag := Types.Kind.RecordValue, Declaration := 3, Name := 'Second'),
+    Types.TypeInfo(Tag := Types.Kind.RecordValue, Declaration := 4, Name := 'Second'),
+    Types.TypeInfo(Tag := Types.Kind.TypeParameter, Declaration := 5),
+    Types.TypeInfo(
+      Tag := Types.Kind.TypeParameter,
+      Declaration := 5,
+      Bound := Types.Constraint.NumberValue
+    ),
+    Types.TypeInfo(Tag := Types.Kind.SubrangeValue, HasBounds := true, Lowest := 0, Highest := 4),
+    Types.TypeInfo(Tag := Types.Kind.SubrangeValue, HasBounds := true, Lowest := 0, Highest := 5)
+  ];
+  const First: int64 := Store.Count;
+  for I: int64 := 0 to Shapes.Length() - 1 do
+    Assert.Equal(First + I, Types.Intern(var Store, Shapes[I]));
+  end for;
+
+  for I: int64 := 0 to Shapes.Length() - 1 do
+    Assert.Equal(First + I, Types.Intern(var Store, Shapes[I]));
+  end for;
+
+  Assert.IsTrue(Types.Same(Store, First + 4, First + 5));
+  Assert.Equal(First + Shapes.Length(), Store.Count);
+end procedure;
+
+@Test.Fact
 procedure ResolvesScalarIdsInEachWorkspace();
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();

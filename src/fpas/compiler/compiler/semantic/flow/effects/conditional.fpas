@@ -146,7 +146,7 @@ public function Collect(
 ): Requirements;
 begin
   var Found: Requirements := Maps.Empty(Maps.HashInt64);
-  var Calls: Graphs.FlagSet := Maps.Empty(Maps.HashInt64);
+  var Calls: Graphs.FlagSet := [:];
   var Candidates: dict of int64 to boolean := [:];
   for Item: Model.UnitSemantics in State.Units do
     if Item.FlowValidated and not (Item.UnitId in Expanded) then
@@ -158,7 +158,7 @@ begin
         const Target: Model.Symbol := Model.SymbolAt(State, Item.Symbols[Summary.Slot]);
         Maps.Set(var Found, Target.Id, Summary.CallbackSlots);
         for Slot: int64 in Summary.CallbackSlots do
-          Maps.Set(var Calls, Target.Parameters[Slot], true);
+          Calls[Target.Parameters[Slot]] := true;
         end for;
       end for;
 
@@ -170,14 +170,14 @@ begin
       if Id >= 0 then
         const Owner: int64 := Model.SymbolAt(State, Id).EnclosingSymbol;
         if Owner >= 0 then
-          Maps.Set(var Calls, Id, true);
+          Calls[Id] := true;
           Candidates[Owner] := true;
         end if;
       end if;
     end for;
   end for;
 
-  var Edges: Graphs.EdgeMap := Maps.Empty(Maps.HashInt64);
+  var Edges: Graphs.EdgeMap := [:];
   for Site: Sites.Application in ArrayList.Finish(Applications) do
     Forwarding(State, Site, var Edges, var Candidates);
   end for;
@@ -187,7 +187,7 @@ begin
     const Required: array of int64 := Positions(State, Sym);
     var Complete: boolean := Required.Length() > 0;
     for Slot: int64 in Required do
-      if not Maps.Contains(Invoked, Sym.Parameters[Slot]) then
+      if not (Sym.Parameters[Slot] in Invoked) then
         Complete := false;
         break;
       end if;
@@ -381,8 +381,8 @@ begin
           State, Required, Site, Info, Slots,
           var Callers, var Dependencies
         );
-        if (Bad <> '') and not Maps.Contains(Reasons, Site.Owner) then
-          Maps.Set(var Reasons, Site.Owner, Bad);
+        if (Bad <> '') and not (Site.Owner in Reasons) then
+          Reasons[Site.Owner] := Bad;
         end if;
       when None:
         null;

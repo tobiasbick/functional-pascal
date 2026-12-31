@@ -116,19 +116,6 @@ public type LogError = error
   Closed;
 end error;
 
-// Return the numeric rank of Level for minimum-severity comparisons.
-public function SeverityRank(Level: Severity): int64;
-begin
-  return case Level of
-    when Severity.Trace: 0;
-    when Severity.Debug: 1;
-    when Severity.Info: 2;
-    when Severity.Warn: 3;
-    when Severity.Err: 4;
-    when Severity.Fatal: 5;
-  end case;
-end function;
-
 function SeverityLower(Level: Severity): string;
 begin
   return case Level of

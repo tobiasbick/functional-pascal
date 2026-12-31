@@ -6,11 +6,12 @@ uses Compiler.Backend.Code as Code;
 uses Compiler.Backend.Routines as Routines;
 uses Compiler.Backend.Types as Types;
 uses Compiler.Backend.X64.Object.Link as ObjectLink;
+uses Compiler.Backend.X64.Object.Model as UnitObject;
 uses Compiler.Backend.X64.Stubs as Stubs;
 uses Compiler.Ssa.Model as Ssa;
 uses Compiler.Ssa.Opcodes as Op;
 uses Compiler.Ssa.Program as Program;
-uses Compiler.Ssa.UnitObject as UnitObject;
+uses Compiler.Ssa.Scratch as Scratch;
 uses Runtime.Memory as Mem;
 
 // Flag for a reachable task graph or task batch.
@@ -26,7 +27,7 @@ function Add(
   Index: uint64
 ): uint64;
 begin
-  if Index >= cast Prog.Routines.Length() as uint64 then
+  if (Tail = Code.Missing) or (Index >= cast Prog.Routines.Length() as uint64) then
     return Code.Missing;
   end if;
 
@@ -39,6 +40,83 @@ begin
   return Tail + cast 1 as uint64;
 end function;
 
+// A constructor can store a closure entry or a record finalizer.
+function ConstructorTarget(Prog: Program.Module; Graph: Ssa.Graph; Step: Ssa.Instruction): uint64;
+begin
+  const Owned: boolean := Step.Kind = Op.MakeOwnedObject;
+  const Kind: uint64 := if Owned then
+    Step.Aux0
+  else
+    Step.Kind
+  end if;
+  if Kind = Op.MakeClosure then
+    return if Owned then
+      Step.Aux1
+    else
+      Step.Aux0
+    end if;
+  elsif Kind = Op.MakeAggregate then
+    const Release: uint64 := Types.ReleaseIndex(Prog, Graph.ValueTypes[Step.Destination]);
+    if Release <> 0 then
+      return Release - 1;
+    end if;
+  end if;
+
+  return Code.Missing;
+end function;
+
+// Return one flag per routine needed by the C11 snapshot of verified Prog.
+// The C entry point calls every initializer. The generated C support code
+// also calls runtime routines through names that do not occur in the SSA.
+public function Snapshot(Prog: Program.Module): array of boolean;
+requires Prog.Entry < cast Prog.Routines.Length() as uint64;
+ensures (Live: array of boolean): Live.Length() = Prog.Routines.Length();
+begin
+  const Count: int64 := Prog.Routines.Length();
+  const Marks: Mem.Address := Scratch.NewBool(Count);
+  const Queue: Mem.Address := Scratch.AllocZero(Count * 8);
+  var Past: uint64 := Add(Prog, Marks, Queue, 0, Prog.Entry);
+  for Index: int64 := 0 to Count - 1 do
+    if Prog.Routines[Index].Runtime then
+      Past := Add(Prog, Marks, Queue, Past, cast Index as uint64);
+    end if;
+  end for;
+
+  for Item: Program.Global in Prog.Globals do
+    Past := Add(Prog, Marks, Queue, Past, Item.Initializer);
+  end for;
+
+  var Read: uint64 := 0;
+  while (Read < Past) and (Past <> Code.Missing) do
+    const Index: int64 := cast Mem.LoadU64(Queue, Read * 8) as int64;
+    const Graph: Ssa.Graph := Prog.Routines[Index].Graph;
+    for Body: Ssa.Block in Graph.Blocks do
+      for Step: Ssa.Instruction in Body.Operations do
+        if Step.Kind in [Op.Call, Op.RuntimeCallback, Op.CCallback] then
+          Past := Add(Prog, Marks, Queue, Past, Step.Aux0);
+        elsif Step.Kind in [Op.MakeClosure, Op.MakeAggregate, Op.MakeOwnedObject] then
+          const Target: uint64 := ConstructorTarget(Prog, Graph, Step);
+          if Target <> Code.Missing then
+            Past := Add(Prog, Marks, Queue, Past, Target);
+          end if;
+        end if;
+      end for;
+    end for;
+
+    Read := Read + 1;
+  end while;
+
+  if Past = Code.Missing then
+    Scratch.Free(Queue);
+    Scratch.Free(Marks);
+    panic('Invalid routine index in the verified snapshot');
+  end if;
+  const Live: array of boolean := Scratch.BoolToArray(Marks, Count);
+  Scratch.Free(Queue);
+  Scratch.Free(Marks);
+  return Live;
+end function;
+
 // Report whether the initializer of GlobalItem only returns an unboxed literal.
 function Droppable(Prog: Program.Module; GlobalItem: Program.Global): boolean;
 begin
@@ -49,10 +127,7 @@ begin
   end if;
 
   if Init.Prebuilt then
-    return (ObjectLink.PrebuiltFlags(
-      Prog,
-      GlobalItem.Initializer
-    ) and UnitObject.FlagDroppableInit) <>
+    return (ObjectLink.PrebuiltFlags(GlobalItem.Initializer) and UnitObject.FlagDroppableInit) <>
       0;
   end if;
 
@@ -247,7 +322,7 @@ begin
     const RoutineIndex: uint64 := Mem.LoadU64(Queue, Read * cast 8 as uint64);
     const Routine: Program.Routine := Prog.Routines[cast RoutineIndex as int64];
     if Routine.Prebuilt then
-      const Info: ObjectLink.PrebuiltInfo := ObjectLink.PrebuiltDeps(Prog, RoutineIndex);
+      const Info: ObjectLink.PrebuiltInfo := ObjectLink.PrebuiltDeps(RoutineIndex);
       if (Info.Flags and UnitObject.FlagHasGlobalPlace) <> 0 then
         Flags := Flags or GlobalPlaces;
       end if;
@@ -316,21 +391,10 @@ begin
         elsif (Kind = Op.Call) or (Kind = Op.RuntimeCallback) then
           const Callee: uint64 := Stubs.SelectedRoutine(State, Step.Aux0);
           Past := Add(Prog, Marks, Queue, Past, Callee);
-        elsif Kind = Op.MakeClosure then
-          Past := Add(Prog, Marks, Queue, Past, Step.Aux0);
-        elsif Kind = Op.MakeAggregate then
-          const Release: uint64 := Types.ReleaseIndex(Prog, Graph.ValueTypes[Step.Destination]);
-          if Release <> cast 0 as uint64 then
-            Past := Add(Prog, Marks, Queue, Past, Release - cast 1 as uint64);
-          end if;
-        elsif Kind = Op.MakeOwnedObject then
-          if Step.Aux0 = Op.MakeClosure then
-            Past := Add(Prog, Marks, Queue, Past, Step.Aux1);
-          elsif Step.Aux0 = Op.MakeAggregate then
-            const Release: uint64 := Types.ReleaseIndex(Prog, Graph.ValueTypes[Step.Destination]);
-            if Release <> cast 0 as uint64 then
-              Past := Add(Prog, Marks, Queue, Past, Release - cast 1 as uint64);
-            end if;
+        elsif Kind in [Op.MakeClosure, Op.MakeAggregate, Op.MakeOwnedObject] then
+          const Target: uint64 := ConstructorTarget(Prog, Graph, Step);
+          if Target <> Code.Missing then
+            Past := Add(Prog, Marks, Queue, Past, Target);
           end if;
         end if;
       end for;

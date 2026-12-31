@@ -4,12 +4,12 @@ unit Compiler.Cli.Commands.Sdk.Tests;
 
 uses Std.Console as Console;
 uses Std.Io.Fs as Fs;
-uses Std.Process as Process;
 uses Std.Text.Strings as S;
 
 uses Compiler.Cli.Commands.Sdk.Inputs as Inputs;
 uses Compiler.Cli.Commands.Sdk.Inventory as Inventory;
 uses Compiler.Cli.Commands.Sdk.Layout as Layout;
+uses Compiler.Cli.Commands.Sdk.Native as Native;
 uses Compiler.Cli.Commands.Sdk.Processes as Steps;
 uses Compiler.Cli.Commands.Sdk.Selection as Selection;
 uses Compiler.Cli.Commands.Sdk.Storage as Storage;
@@ -36,7 +36,7 @@ begin
     return Steps.Run(
       'Check ' + Suite.Project,
       'bin/' + Layout.Exe,
-      ['--progress', 'off', 'check', Suite.Project]
+      ['--progress', 'off', 'check'] + Layout.CacheOptions + [Suite.Project]
     );
   end if;
   const Runner: string := if UseHost then
@@ -58,10 +58,8 @@ begin
       '--jobs',
       Workers(),
       '--timeout-ms',
-      '60000',
-      '--cache-dir',
-      Layout.Tests + 'cache'
-    ] +
+      '60000'
+    ] + Layout.CacheOptions +
       Suite.Arguments + [Suite.Project]
   );
 end function;
@@ -69,18 +67,7 @@ end function;
 function Full(UseHost: boolean): result of (boolean, string);
 begin
   discard try Storage.Save(Layout.Tests + 'full.pending', '1');
-  discard try Steps.Run(
-    'Build native test tools', 'cmake',
-    ['--build', Layout.Tree, '--config', 'Release', '--target', 'fpas-test-tools']
-  );
-  var Options: array of string := [
-    '--test-dir', Layout.Tree, '-C', 'Release', '--output-on-failure', '--no-tests=error'
-  ];
-  if Process.Environment('CTEST_PARALLEL_LEVEL') is Error(_) then
-    Options := Options + ['--parallel', Workers()];
-  end if;
-
-  discard try Steps.Run('Bootstrap C tests', 'ctest', Options);
+  discard try Native.TestTools();
   discard try RunSuite(Suites.Suite(Project := 'fpas.workspace', CheckOnly := true), UseHost);
   return RunSuite(Suites.Suite(Project := 'fpas.workspace'), UseHost);
 end function;
@@ -97,7 +84,7 @@ end record;
 public function Choose(Build: Inputs.Snapshot; AllTests: boolean): result of (Request, string);
 requires Build.Producer <> '';
 begin
-  discard try Storage.Local(Layout.Tests + 'cache/.check');
+  discard try Storage.Local(Layout.Cache + '/.check');
   discard try Storage.Prepare(Layout.Tests + 'tested.files');
   const Before: dict of string to string := try TestInputs.Baseline();
   const Current: dict of string to string := try TestInputs.Capture(Build, Before);

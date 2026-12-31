@@ -29,10 +29,11 @@ The [small value test](../../../../tests/native/numerics/ssa_small.fpas) checks 
 The [return analysis](../../../../src/fpas/compiler/compiler/backend/x64/frames/returns.fpas) checks each normal return in a routine without captures.
 A return can use caller storage when its last instruction constructs the returned value.
 The constructor can have at most eight fields. All fields must have value semantics.
-For a record, other branches can return an existing record or the result of another call.
+Other branches can return an existing record, `option` or `result`, including the result of another call.
 These branches return the original address. The caller keeps that address in its stack map while the value is live.
-This rule also applies when a local object holds the returned record.
-For `option` and `result`, every normal return must end with a constructor.
+This rule also applies when a local object holds the returned value.
+A field from a direct call can outlive the temporary wrapper. The callee already keeps the payload outside its frame.
+For `Unwrap` on a copyable `result`, only the failure path creates a persistent wrapper for the panic report.
 Records with a release routine use the ordinary path.
 
 For a direct call, escape analysis checks that the result stays within the caller's lifetime.
@@ -40,7 +41,8 @@ It also checks that the next loop iteration cannot overwrite a live result.
 If both checks pass, the caller reserves the header and fields in its frame.
 The alternate entry takes their address in the closure argument register.
 The ordinary entry clears this address. Both paths return the object address in `RAX`.
-Indirect calls, debug builds, parallel builds and application runtime overrides use the ordinary entry.
+The caller owns the buffer on its stack. This also applies to direct calls from a worker.
+Indirect calls, debug builds and application runtime overrides use the ordinary entry.
 
 If one alternative holds a reference and the other holds a scalar, each has its own header and payload.
 This keeps scalar bits out of the reference bitmap.
@@ -60,6 +62,11 @@ All arguments must fit in the registers for the target.
 |---|---|
 | Windows x86-64 | `RCX`, `RDX`, `R8`, `R9` |
 | Linux x86-64 | `RDI`, `RSI`, `RDX`, `RCX`, `R8`, `R9` |
+
+Instruction selection and frame layout use the same test for inline operations.
+A leaf routine that has no slots or checked failures can skip the frame link when hooks are inactive.
+The rule includes FPASM casts, comparisons and vector operations.
+Checked span access, raw atomic address checks and calls still need the frame.
 
 In serial release builds with default runtime entries, direct calls and [tail jumps](../../../../src/fpas/compiler/compiler/backend/x64/frames/tailcalls.fpas) can use the register entry.
 The caller skips the argument array. The ordinary entry still accepts an array for indirect calls.
@@ -283,6 +290,7 @@ with its authority and previous links. Only the two links are managed references
 | `BorrowOwnerFrame` | 3 | Word index of the owner frame address |
 | `BorrowSlots` | 4 | Word index of the first resolved selector |
 | `BorrowActiveTag` | 1 | Object tag for an active borrow |
+| `BorrowIsolatedTag` | 2 | Active borrow responsible for a private root copy |
 
 ## Heap and task state
 

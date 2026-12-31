@@ -53,6 +53,10 @@ The caller keeps the source memory readable until the copy completes.
 `fpn_dict_update` can return a shared [dictionary snapshot](../compiler/native-compiler.md#runtime-collections).
 Dictionary reads use logical slots. A mutable borrow of a snapshot first copies the entries to flat storage.
 
+`fpn_array_fill` takes the array kind, the element count, one evaluated value and its storage format.
+The allocator clears the payload. For a nonzero value, the runtime writes one element and copies
+the initialized prefix into the remaining space. A repeated reference loses exclusive access.
+
 For arrays, the fourth `fpn_make` argument carries the compact element type ID.
 A null field pointer requests space for later initialization. Literals supply one word per input.
 The batch mode carries the primitive type ID in bits 16 through 23.

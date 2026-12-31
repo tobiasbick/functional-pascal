@@ -2,6 +2,8 @@
 
 unit Tests.Native.Fpasm.Benchmarks;
 
+uses Std.Io.Fs.Directory as Dir;
+uses Std.Io.Fs.File as File;
 uses Std.Process.Child as Child;
 uses Std.Test as Test;
 uses Std.Test.Assert as Assert;
@@ -112,9 +114,35 @@ procedure SpanBenchmarkChecksEachUpdatedByte();
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   RunSamples(Work.Directory, Harness.Join(Harness.Repository(), 'benchmarks/fpasm/spans.fpas'), 12);
-  const Path: string := Harness.Join(Work.Directory, 'sample.exe');
-  Encoding.SpanChecks(Path);
-  CheckRows(Path, '--cost', 18);
+  CheckRows(Harness.Join(Work.Directory, 'sample.exe'), '--cost', 18);
+end procedure;
+
+// The benchmark driver also uses checked vector copies from the standard library.
+// Count the checks in the two kernel families without the timing and output code.
+@Test.Fact
+procedure SpanKernelsShareTheLoadGuardWithTheStore();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const UnitPath: string := 'spans/kernels.fpasm';
+  discard Dir.Create(Harness.Join(Work.Directory, 'spans')).Unwrap();
+  discard File.Copy(
+    Harness.Join(Harness.Repository(), 'benchmarks/fpasm/' + UnitPath),
+    Harness.Join(Work.Directory, UnitPath)
+  ).Unwrap();
+  Harness.Write(
+    Work.Directory, 'entry.fpas',
+    'program SpanGuards;'#10 +
+    'uses Spans.Kernels as Kernels;'#10 +
+    'begin'#10 +
+    '  var Data: array of uint8 := array.CreateFilled(64, 0);'#10 +
+    '  Kernels.GroupsAll(var Data);'#10 +
+    '  Kernels.GroupsPrefix(var Data, 32);'#10 +
+    '  if (Data[31] <> 2) or (Data[32] <> 1) then panic(''span guard''); end if;'#10 +
+    'end; end program;'#10
+  );
+  discard Harness.Compiler(Work.Directory, ['build', '--release', 'entry.fpas', 'guards.exe'], 0);
+  Encoding.SpanChecks(Harness.Join(Work.Directory, 'guards.exe'));
+  Harness.Run(Work.Directory, 'guards.exe', [], 0, '', []);
 end procedure;
 
 function Stage(Directory: string; Name: string; Args: array of string): string;

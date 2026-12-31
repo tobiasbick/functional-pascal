@@ -46,7 +46,7 @@ The decoder supports:
   in both 1-stream and 4-stream layouts.
 - Predefined (`0`), RLE (`1`), FSE-compressed (`2`), and repeat (`3`) sequence
   tables with repeat offsets `[1, 4, 8]` and cross-block sliding history.
-- XXH64 low 32-bit content checksum verification.
+- Verification of the low 32 bits of the [XXH64 checksum](../bytes/xxh64.md).
 
 The decoder treats advertised `Frame_Content_Size` values as untrusted claims.
 It never pre-allocates `Frame_Content_Size` bytes and checks the decoded frame
@@ -113,7 +113,7 @@ compression ratios on repetitive, mixed, and incompressible payloads.
 ## Source
 
 - [Public Zstandard unit](../../../../src/fpas/std/compress/zstd.fpas)
-- [XXH64 checksum](../../../../src/fpas/std/compress/zstd/xxh64.fpas)
+- [XXH64 checksum](../bytes/xxh64.md)
 - [FSE tables and bitstreams](../../../../src/fpas/std/compress/zstd/fse.fpas)
 - [Huffman literals codec](../../../../src/fpas/std/compress/zstd/huffman.fpas)
 - [Incremental decoder](../../../../src/fpas/std/compress/zstd/decode.fpas)

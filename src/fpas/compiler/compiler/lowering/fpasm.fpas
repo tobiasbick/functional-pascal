@@ -5,6 +5,7 @@ unit Compiler.Lowering.Fpasm;
 uses Std.Collections.ArrayList as ArrayList;
 
 uses Compiler.Image.Constants as Constants;
+uses Compiler.Image.DebugBindings as Debug;
 uses Compiler.Image.Routines as Routines;
 uses Compiler.Image.Types as ImageTypes;
 uses Compiler.Lowering.Fpasm.Blocks as Blocks;
@@ -18,8 +19,10 @@ uses Compiler.Semantic.Fpasm.Catalog as Catalog;
 uses Compiler.Semantic.Fpasm.Signatures as Signatures;
 uses Compiler.Semantic.Model as Model;
 uses Compiler.Source.Diagnostics.Origin as Origin;
+uses Compiler.Source.Target as TargetInfo;
 uses Compiler.Ssa.Model as Ssa;
 uses Compiler.Ssa.Opcodes as Op;
+uses Compiler.Ssa.Passes.PackedLoads as PackedLoads;
 uses Compiler.Syntax.Nodes as Nodes;
 
 function ResultType(Entry: Model.Symbol): int64;
@@ -197,6 +200,10 @@ begin
   Graph.ValueTypes := ArrayList.Finish(Work.Types);
   Graph.ValueRoles := ArrayList.Finish(Work.Roles);
   Graph.ValueTraced := ArrayList.Finish(Work.Traced);
+  if not Debug.Enabled and not TargetInfo.Wasm() then
+    Graph := PackedLoads.Optimize(Graph);
+  end if;
+
   Routines.StoreFunction(
     Slot, Routines.CompiledFunction(
       NameIndex := Constants.AddString(Name.ToUtf8Bytes()),

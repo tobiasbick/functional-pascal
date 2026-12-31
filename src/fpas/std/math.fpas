@@ -2,6 +2,8 @@
 
 unit Std.Math;
 
+uses Std.Math.Signs as Signs;
+
 library PlatformMath
   windows 'ucrtbase.dll';
   linux 'libm.so.6';
@@ -163,19 +165,12 @@ public function ScaleByPowerOfTwo(
   Exponent: int32
 ): float64 external PlatformMath name 'ldexp';
 
-#if target.os = 'windows'
 // Return the magnitude of Magnitude with the sign bit of SignSource.
-public function CopySign(
-  Magnitude: float64;
-  SignSource: float64
-): float64 external PlatformMath name '_copysign';
-#else
-// Return the magnitude of Magnitude with the sign bit of SignSource.
-public function CopySign(
-  Magnitude: float64;
-  SignSource: float64
-): float64 external PlatformMath name 'copysign';
-#endif
+public function CopySign(Magnitude: float64; SignSource: float64): float64;
+begin
+  return Signs.Copy(Magnitude, SignSource);
+end function;
+
 // Return the error function at Value.
 public function Erf(Value: float64): float64 external PlatformMath name 'erf';
 
@@ -226,7 +221,7 @@ end function;
 // Return true if Value has a negative sign bit, including negative zero.
 public function SignBit(Value: float64): boolean;
 begin
-  return CopySign(1.0, Value) < 0.0;
+  return Signs.Negative(Value);
 end function;
 
 // Return the smaller of Left and Right. Return Left if they compare equal.

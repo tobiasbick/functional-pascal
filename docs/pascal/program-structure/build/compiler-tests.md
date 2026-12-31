@@ -95,7 +95,7 @@ Diagnostics, syntax and semantic models, lint, and target directives.
 | [Encoding](../../../../tests/fpas/compiler/conformance/analysis/encoding.fpas) | Input encoding and invalid UTF-8 |
 | [Syntax trees](../../../../tests/fpas/compiler/conformance/analysis/syntaxast.fpas) | Repository parsing, byte ranges, recovery, node pages, and tree equality after a cache round trip |
 | [Semantic pages](../../../../tests/fpas/compiler/conformance/analysis/semanticpages.fpas) | Expression snapshots across page changes and flushes |
-| [Semantic model](../../../../tests/fpas/compiler/conformance/analysis/semanticmodel.fpas) | Workspace coverage, scalar IDs, independent symbol and declaration snapshots, indirect effects, dynamic borrows, annotations, ordinal labels, and structured diagnostic parity |
+| [Semantic model](../../../../tests/fpas/compiler/conformance/analysis/semanticmodel.fpas) | Workspace coverage, type interning, scalar IDs, independent symbol and declaration snapshots, indirect effects, dynamic borrows, annotations, ordinal labels, and structured diagnostic parity |
 | [Analysis boundary](../../../../tests/fpas/compiler/conformance/analysis/boundary.fpas) | Check diagnostic imports and test runner signatures before lowering. |
 | [Diagnostic parity](../../../../tests/fpas/compiler/conformance/analysis/diagnosticparity.fpas) | Compare semantic diagnostics with CLI codes, source ranges and metadata |
 | [Semantic types](../../../../tests/fpas/compiler/conformance/analysis/semantictypes.fpas) | Semantic type, ownership, generic constraint, subrange, external routine, and keyword diagnostics through `Compiler.Semantic.Driver.CheckContext` |
@@ -118,6 +118,7 @@ Projects, workspaces, units, caches, runtime entries, and compiled programs.
 | [Programs](../../../../tests/fpas/compiler/conformance/build/programs.fpas) | Compiled language fixtures, including [array factories](../../../../tests/fpas/compiler/array_factories.fpas), [syntax edge cases](../../../../tests/fpas/compiler/syntax_edge_cases.fpas), and [domain types](../../../../tests/fpas/compiler/types_extra.fpas) |
 | [Runtime routines](../../../../tests/fpas/compiler/conformance/build/runtime/routines.fpas) | Raw memory, runtime routines, layout constants, and frame holds |
 | [Runtime entries](../../../../tests/fpas/compiler/conformance/build/entries.fpas) | Runtime import bindings and rejected entry declarations |
+| [Project output restoration](../../../../tests/fpas/compiler/conformance/build/restoration.fpas) | Deleted executables, changed input, cache damage and unrelated files at the destination |
 | [SDK cache](../../../../tests/fpas/compiler/conformance/build/sdkcache.fpas) | Unit checksums, changed exports, source fallback, same-size archive replacements and changes before publication |
 | [Unit cache](../../../../tests/fpas/compiler/conformance/build/unitcache.fpas) | Reuse across check and build, body and interface edits, cached diagnostics, symbol relocation, call substitutions, captures, corruption recovery, cache policy and package replacement before lowering |
 | [Units](../../../../tests/fpas/compiler/conformance/build/units.fpas) | Unit resolution, unit paths, visibility, and import cycles |

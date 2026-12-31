@@ -16,6 +16,7 @@
     "Std.Bytes",
     "Std.Bytes.Binary",
     "Std.Bytes.Scan",
+    "Std.Bytes.Xxh64",
     "Std.Chemistry.Elements",
     "Std.Chemistry.Formula",
     "Std.Chemistry.Isotopes",

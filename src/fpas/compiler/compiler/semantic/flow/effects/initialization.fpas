@@ -3,7 +3,6 @@
 unit Compiler.Semantic.Flow.Effects.Initialization;
 
 uses Std.Collections.ArrayList as ArrayList;
-uses Std.Collections.LinkedHashMap as Maps;
 
 uses Compiler.Semantic.Flow.Effects.Graphs as Graphs;
 uses Compiler.Semantic.Model as Model;
@@ -24,24 +23,19 @@ function Premature(
 ): int64;
 begin
   var Pending: ArrayList.Buffer of int64 := ArrayList.Empty();
-  case Maps.TryGet(Dependencies, Initializer.Id) of
-    when Some(const First: dict of int64 to boolean):
-      for Id: int64 in First do
-        ArrayList.Append(var Pending, Id);
-      end for;
-    when None:
-      return -1;
-  end case;
-  var Seen: Graphs.FlagSet := Maps.Empty(Maps.HashInt64);
+  for Id: int64 in Graphs.Adjacent(Dependencies, Initializer.Id) do
+    ArrayList.Append(var Pending, Id);
+  end for;
+  var Seen: Graphs.FlagSet := [:];
   var Slot: int64 := 0;
   while Slot < ArrayList.Length(Pending) do
     const Id: int64 := ArrayList.Get(Pending, Slot);
     Slot := Slot + 1;
-    if Maps.Contains(Seen, Id) then
+    if Id in Seen then
       continue;
     end if;
 
-    Maps.Set(var Seen, Id, true);
+    Seen[Id] := true;
     // An ID past the last symbol denotes an instance of a generic routine.
     const Named: boolean := Id < State.SymbolCount;
     if Named and IsGlobal(Model.SymbolAt(State, Id)) then
@@ -52,27 +46,23 @@ begin
         return Id;
       end if;
     else
-      case Maps.TryGet(Dependencies, Id) of
-        when Some(const Next: dict of int64 to boolean):
-          for Target: int64 in Next do
-            if not Maps.Contains(Seen, Target) then
-              ArrayList.Append(var Pending, Target);
-            end if;
-          end for;
-        when None:
-          null;
-      end case;
+      for Target: int64 in Graphs.Adjacent(Dependencies, Id) do
+        if not (Target in Seen) then
+          ArrayList.Append(var Pending, Target);
+        end if;
+      end for;
     end if;
   end while;
 
   return -1;
 end function;
 
-// Diagnose global initializers that can read a value before that value is initialized.
+// Check the initializers in State. Follow Dependencies for premature reads and
+// report indirect calls that Known marks as unprovable.
 public procedure Check(
   var State: Model.WorkspaceSemantics;
   Dependencies: Graphs.EdgeMap;
-  Unprovable: Graphs.FlagSet
+  Known: Graphs.Facts
 );
 begin
   for Slot: int64 := 0 to State.Units.Length() - 1 do
@@ -90,7 +80,7 @@ begin
       end if;
       const Blocker: int64 := Premature(State, Entry, Dependencies);
       if Blocker < 0 then
-        if Maps.Contains(Unprovable, Entry.Id) then
+        if (Graphs.Bits(Known, Entry.Id) and Model.EffectUnprovable) <> 0 then
           const Message: string := 'Global initializer ' + Entry.Name +
             ' has an unprovable dependency through an indirect call';
           Item.Problems := Item.Problems + [

@@ -8,6 +8,7 @@ uses Compiler.Backend.Code as Code;
 uses Compiler.Backend.Types as Types;
 uses Compiler.Backend.X64.FieldMasks as Masks;
 uses Compiler.Backend.X64.Frames.Returns as Returns;
+uses Compiler.Ssa.Allocation.Liveness as Liveness;
 uses Compiler.Ssa.Allocation.StackMaps as StackMaps;
 uses Compiler.Ssa.Model as Ssa;
 uses Compiler.Ssa.Opcodes as Op;
@@ -173,7 +174,7 @@ end procedure;
 // Summaries describes the escaping arguments of direct calls.
 // Prefixes gives the maximum selector count per entry slot, or -1 for an unknown path.
 // Shapes supplies caller storage layouts for eligible direct calls.
-// LiveOut and LiveOutWords prevent static frame slots from overlapping loop-carried aliases.
+// Use Live to prevent static frame slots from overlapping loop-carried aliases.
 // HeapResults receives a scratch bitmap for calls that can also return heap objects.
 // The caller frees the bitmap after constructing the stack maps. Next advances past all objects.
 // Return header slots by value ID.
@@ -182,8 +183,7 @@ public function Slots(
   Summaries: array of array of boolean;
   Prefixes: array of int64;
   Shapes: array of Returns.Shape;
-  LiveOut: array of uint64;
-  LiveOutWords: int64;
+  Live: Liveness.Intervals;
   var HeapResults: Mem.Address;
   var Next: int64
 ): array of int64;
@@ -213,7 +213,7 @@ begin
 
       // A heap object must never contain a reference into a frame.
       if (Step.Destination >= 0) and ((not Call and not CanAllocate(Graph, Prog, Step))
-        or Escape.OverlapsSelf(Graph, Data, B, I, Step.Destination, LiveOut, LiveOutWords))
+        or Escape.OverlapsSelf(Graph, Data, B, I, Step.Destination, Live))
       then
         Scratch.SetBool(Escaped, Step.Destination, true);
       end if;

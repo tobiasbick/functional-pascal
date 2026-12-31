@@ -40,6 +40,7 @@ The [SSA tests](../../../../tests/fpas/compiler/unit/scalarssa.fpas) reject inco
 The [span proofs](../../../../tests/fpas/compiler/unit/fpasmranges.fpas) check both branches and operand orders for each unsigned comparison.
 They cover minimum selection, constant offsets, dominating reads and writes, alternate entries, debug builds and every loop back edge.
 They also require an independent length check before the compiler can use the last valid start of a vector.
+The packed load tests check the byte width, the span identity, the shifts and every intermediate use.
 The [array proof tests](../../../../tests/fpas/compiler/unit/ssabounds.fpas) cover the portable search loop.
 The [native tests](../../../../tests/native/numerics/scalarssa.fpas) check the failing line for a replaced array, an unrelated length and an inclusive upper bound.
 The [register allocation tests](../../../../tests/fpas/compiler/unit/ssaregalloc.fpas) check spill alignment and stack maps in all allocation modes.
@@ -91,6 +92,7 @@ The automatic loop test checks the same probe with floating-point arithmetic and
 
 The storage test passes a temporary array to a loop without a return edge.
 The first out-of-range load must report its source line with the runtime count audit active.
+The two-byte test covers a short buffer and the largest unsigned index. Each case must identify the correct byte.
 The test also writes to one 256 KiB array 128 times.
 It checks that managed and native live bytes return to zero.
 For release code, it also checks that the writes allocate less than 4 MiB in total.

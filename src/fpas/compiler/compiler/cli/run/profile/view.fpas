@@ -1,0 +1,204 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/build/compiler-source.md#cli)
+
+unit Compiler.Cli.Run.Profile.View;
+
+uses Std.Collections.Arrays as Arrays;
+uses Std.Text.Strings as Strings;
+
+uses Compiler.Cli.Run.Profile.Model as Model;
+
+// Return whether Left ranks before Right by direct time, with deterministic tie breakers.
+public function RoutineBeforeSelf(Left: Model.RoutineRow; Right: Model.RoutineRow): boolean;
+begin
+  if Left.SelfNs <> Right.SelfNs then
+    return Left.SelfNs > Right.SelfNs;
+  end if;
+
+  if Left.InclusiveNs <> Right.InclusiveNs then
+    return Left.InclusiveNs > Right.InclusiveNs;
+  end if;
+
+  if Left.AllocatedBytes <> Right.AllocatedBytes then
+    return Left.AllocatedBytes > Right.AllocatedBytes;
+  end if;
+
+  if Left.Calls <> Right.Calls then
+    return Left.Calls > Right.Calls;
+  end if;
+
+  return Left.Name < Right.Name;
+end function;
+
+function RoutineBeforeInclusive(Left: Model.RoutineRow; Right: Model.RoutineRow): boolean;
+begin
+  if Left.InclusiveNs <> Right.InclusiveNs then
+    return Left.InclusiveNs > Right.InclusiveNs;
+  end if;
+
+  return RoutineBeforeSelf(Left, Right);
+end function;
+
+function RoutineBeforeAllocations(Left: Model.RoutineRow; Right: Model.RoutineRow): boolean;
+begin
+  if Left.Allocations <> Right.Allocations then
+    return Left.Allocations > Right.Allocations;
+  end if;
+
+  return RoutineBeforeSelf(Left, Right);
+end function;
+
+function RoutineBeforeBytes(Left: Model.RoutineRow; Right: Model.RoutineRow): boolean;
+begin
+  if Left.AllocatedBytes <> Right.AllocatedBytes then
+    return Left.AllocatedBytes > Right.AllocatedBytes;
+  end if;
+
+  return RoutineBeforeSelf(Left, Right);
+end function;
+
+function RoutineBeforeNativeBytes(Left: Model.RoutineRow; Right: Model.RoutineRow): boolean;
+begin
+  if Left.NativeAllocatedBytes <> Right.NativeAllocatedBytes then
+    return Left.NativeAllocatedBytes > Right.NativeAllocatedBytes;
+  end if;
+
+  return RoutineBeforeSelf(Left, Right);
+end function;
+
+function RoutineBeforeCalls(Left: Model.RoutineRow; Right: Model.RoutineRow): boolean;
+begin
+  if Left.Calls <> Right.Calls then
+    return Left.Calls > Right.Calls;
+  end if;
+
+  return RoutineBeforeSelf(Left, Right);
+end function;
+
+function RoutineBeforeHost(Left: Model.RoutineRow; Right: Model.RoutineRow): boolean;
+begin
+  if Left.HostNs <> Right.HostNs then
+    return Left.HostNs > Right.HostNs;
+  end if;
+
+  return RoutineBeforeSelf(Left, Right);
+end function;
+
+// Return whether Left ranks before Right by direct time, with deterministic tie breakers.
+public function LineBeforeSelf(Left: Model.LineRow; Right: Model.LineRow): boolean;
+begin
+  if Left.SelfNs <> Right.SelfNs then
+    return Left.SelfNs > Right.SelfNs;
+  end if;
+
+  if Left.AllocatedBytes <> Right.AllocatedBytes then
+    return Left.AllocatedBytes > Right.AllocatedBytes;
+  end if;
+
+  if Left.FilePath <> Right.FilePath then
+    return Left.FilePath < Right.FilePath;
+  end if;
+
+  return Left.Line < Right.Line;
+end function;
+
+function LineBeforeBytes(Left: Model.LineRow; Right: Model.LineRow): boolean;
+begin
+  if Left.AllocatedBytes <> Right.AllocatedBytes then
+    return Left.AllocatedBytes > Right.AllocatedBytes;
+  end if;
+
+  return LineBeforeSelf(Left, Right);
+end function;
+
+function LineBeforeAllocations(Left: Model.LineRow; Right: Model.LineRow): boolean;
+begin
+  if Left.Allocations <> Right.Allocations then
+    return Left.Allocations > Right.Allocations;
+  end if;
+
+  return LineBeforeSelf(Left, Right);
+end function;
+
+function LineBeforeSettles(Left: Model.LineRow; Right: Model.LineRow): boolean;
+begin
+  if Left.ArcSettleNs <> Right.ArcSettleNs then
+    return Left.ArcSettleNs > Right.ArcSettleNs;
+  end if;
+
+  return LineBeforeSelf(Left, Right);
+end function;
+
+function RoutineBeforeSettles(Left: Model.RoutineRow; Right: Model.RoutineRow): boolean;
+begin
+  if Left.ArcSettleNs <> Right.ArcSettleNs then
+    return Left.ArcSettleNs > Right.ArcSettleNs;
+  end if;
+
+  return RoutineBeforeSelf(Left, Right);
+end function;
+
+function Matches(
+  Name: string;
+  Path: string;
+  Needle: string;
+  SelfNs: int64;
+  ActiveNs: int64;
+  MinPercent: int64
+): boolean;
+begin
+  return ((MinPercent <= 0) or ((ActiveNs > 0) and (SelfNs * 100 >= ActiveNs * MinPercent)))
+    and ((Needle = '') or (Needle in Strings.LowerAscii(
+    Name
+  )) or (Needle in Strings.LowerAscii(Path)));
+end function;
+
+// Filter and sort routines and lines in Data without changing report totals or findings.
+public function ApplyView(
+  Data: Model.Report;
+  SortKey: string;
+  FilterText: string;
+  MinPercent: int64
+): Model.Report;
+begin
+  const Needle: string := Strings.LowerAscii(FilterText);
+  var RawRoutines: array of Model.RoutineRow := Data.Routines;
+  var RawLines: array of Model.LineRow := Data.Lines;
+  if (Needle <> '') or (MinPercent > 0) then
+    RawRoutines := [];
+    for Row: Model.RoutineRow in Data.Routines do
+      if Matches(Row.Name, Row.FilePath, Needle, Row.SelfNs, Data.ActiveNs, MinPercent) then
+        RawRoutines := RawRoutines + [Row];
+      end if;
+    end for;
+
+    RawLines := [];
+    for Row: Model.LineRow in Data.Lines do
+      if Matches(Row.Routine, Row.FilePath, Needle, Row.SelfNs, Data.ActiveNs, MinPercent) then
+        RawLines := RawLines + [Row];
+      end if;
+    end for;
+  end if;
+  const SortedRoutines: array of Model.RoutineRow := case SortKey of
+    when 'inclusive': Arrays.SortBy(RawRoutines, RoutineBeforeInclusive);
+    when 'allocations': Arrays.SortBy(RawRoutines, RoutineBeforeAllocations);
+    when 'bytes': Arrays.SortBy(RawRoutines, RoutineBeforeBytes);
+    when 'native-bytes': Arrays.SortBy(RawRoutines, RoutineBeforeNativeBytes);
+    when 'calls': Arrays.SortBy(RawRoutines, RoutineBeforeCalls);
+    when 'host': Arrays.SortBy(RawRoutines, RoutineBeforeHost);
+    when 'settles': Arrays.SortBy(RawRoutines, RoutineBeforeSettles);
+    else RawRoutines;
+  end case;
+  const SortedLines: array of Model.LineRow := case SortKey of
+    when 'allocations': Arrays.SortBy(RawLines, LineBeforeAllocations);
+    when 'bytes': Arrays.SortBy(RawLines, LineBeforeBytes);
+    when 'settles': Arrays.SortBy(RawLines, LineBeforeSettles);
+    else RawLines;
+  end case;
+  return Data with
+    Routines := SortedRoutines;
+    Lines := SortedLines;
+  end with;
+end function;
+
+end unit;
+

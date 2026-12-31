@@ -39,8 +39,9 @@ See the [runtime environment test](../../../../tests/native/toolchain/runtimeenv
 Each routine has a qualified name, a raw ABI signature, an optional entry binding, machine code, and a writable storage size.
 Branches within a member already have their final displacements. Other references use archive member IDs, text indices, ABI import IDs, or storage offsets.
 A platform import identifies both the library and the symbol.
-The writer prefixes the payload with its eight-byte checksum.
-The payload starts with `FPAS ARC archive 3` and identifies the target.
+The writer stores the low 32 bits of [XXH64](../../std/bytes/xxh64.md) in an eight-byte little-endian word before the payload.
+The checksum covers the entire payload with seed zero.
+The payload starts with `FPAS ARC archive 4` and identifies the target.
 The runtime ABI supports [wide field masks](../compiler/native-layout.md#object-kinds).
 The linker reserves up to 16 MiB for writable runtime data.
 

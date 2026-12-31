@@ -2,37 +2,30 @@
 
 unit Compiler.Image.Routines.RuntimeArchive;
 
-uses Std.Collections.LinkedHashMap as Maps;
-uses Std.Text.Utf8 as Utf8;
-
 uses Compiler.Image.Constants as Constants;
 uses Compiler.Image.Routines as Routines;
 uses Compiler.Image.Types as Types;
 uses Compiler.Source.Diagnostics.Origin as Origin;
 uses Compiler.Source.Files.RuntimeArchive as Archive;
-
-// Routine slots for explicit imports of SDK units, indexed by qualified name.
-var Symbols: Maps.Table of (string, int64) := Maps.Empty(Maps.HashText);
+uses Compiler.Source.Scanner.Characters as Characters;
 
 // Reserve the leading slots in the program image for the selected archive's ABI declarations.
 public procedure DeclareMembers();
 begin
-  Symbols := Maps.Empty(Maps.HashText);
   for Item: Archive.Member in Archive.Selected.Members do
-    const Slot: int64 := Routines.ReserveFunction();
-    Routines.MarkRuntime(Slot);
     const Signature: int64 := Types.SignatureType(Item.Returned, Item.Parameters);
-    Routines.StoreFunction(
-      Slot, Routines.CompiledFunction(
+    const Slot: int64 := Routines.AddFunction(
+      Routines.CompiledFunction(
         NameIndex := Constants.AddString(Item.Name),
         Signature := Signature, Runtime := true, RuntimeDefault := true, Entry := Item.Entry
       )
     );
-    case Utf8.Decode(Item.Name) of
-      when Ok(const MemberName: string):
+    Routines.MarkRuntime(Slot);
+    case Characters.TryRead(Item.Name, 0, Item.Name.Length()) of
+      when Some(const MemberName: string):
         Routines.RecordSlotName(MemberName, Slot);
-      when Error(_):
-        null;
+      when None:
+        Origin.Fail('Invalid runtime archive member name');
     end case;
   end for;
 end procedure;
@@ -47,18 +40,8 @@ public function Resolve(
   Position: int64
 ): int64;
 begin
-  // Only explicit runtime imports need a name index. Archive slots are reserved first.
-  if Raw and (Maps.Length(Symbols) = 0) then
-    for Index: int64 := 0 to Archive.Selected.Members.Length() - 1 do
-      Maps.Set(var Symbols, Utf8.Decode(Archive.Selected.Members[Index].Name).Unwrap(), Index);
-    end for;
-  end if;
-
-  const Slot: int64 := case Maps.TryGet(Symbols, Name) of
-    when Some(const Found: int64): Found;
-    when None: -1;
-  end case;
-  if Raw and (Slot >= 0) then
+  const Slot: int64 := Routines.LookupSlot(Name);
+  if Raw and (Slot >= 0) and (Slot < Archive.Selected.Members.Length()) then
     const Item: Archive.Member := Archive.Selected.Members[Slot];
     if (Returned = Item.Returned) and (Params = Item.Parameters) then
       for Mode: int64 in Modes do

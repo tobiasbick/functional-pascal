@@ -2,8 +2,45 @@
 
 unit Std.Bytes;
 
+uses Std.Bytes.Blocks as Blocks;
+
 // Maximum number of bytes in one buffer.
 public const MaxLength: int64 := 8589934592;
+
+// Combine Parts in order. Their total length must fit in one byte array.
+public function Join(Parts: array of array of uint8): array of uint8;
+ensures (Out: array of uint8): Out.Length() <= MaxLength;
+begin
+  if Parts.Length() = 0 then
+    return [];
+  end if;
+
+  if Parts.Length() = 1 then
+    return Parts[0];
+  end if;
+
+  var Size: int64 := 0;
+  for Part: array of uint8 in Parts do
+    if Part.Length() > MaxLength - Size then
+      panic('Byte array length exceeds the limit');
+    end if;
+
+    Size := Size + Part.Length();
+  end for;
+
+  if Parts.Length() = 2 then
+    return Parts[0] + Parts[1];
+  end if;
+
+  var Out: array of uint8 := array.CreateFilled(Size, cast 0 as uint8);
+  var Offset: uint64 := 0;
+  for Part: array of uint8 in Parts do
+    Blocks.Copy(Part, var Out, Offset);
+    Offset := Offset + cast Part.Length() as uint64;
+  end for;
+
+  return Out;
+end function;
 
 // A growable sequence of bytes. Copy the buffer to keep a snapshot.
 public type Buffer = record
@@ -80,9 +117,9 @@ begin
   end while;
 
   var Grown: array of uint8 := array.CreateFilled(Capacity, cast 0 as uint8);
-  for I: int64 := 0 to At - 1 do
-    Grown[I] := Data.Storage[I];
-  end for;
+  if Current > 0 then
+    Blocks.Copy(Data.Storage, var Grown, 0);
+  end if;
 
   Data.Storage := Grown;
 end procedure;
@@ -113,9 +150,7 @@ begin
     Data.Storage := Items;
   else
     EnsureCapacity(var Data, At + Added);
-    for I: int64 := 0 to Added - 1 do
-      Data.Storage[At + I] := Items[I];
-    end for;
+    Blocks.Copy(Items, var Data.Storage, cast At as uint64);
   end if;
 
   Data.Count := At + Added;

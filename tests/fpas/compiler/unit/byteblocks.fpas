@@ -13,7 +13,19 @@ uses Compiler.Source.Wire.Stream as Stream;
 @Test.Fact
 procedure ReadsWireNumbersOfMixedWidths();
 begin
-  const Values: array of int64 := [-1, 0, 252, 253, -32768, 32767, 32768, -32769, 42];
+  const Values: array of int64 := [
+    -1,
+    0,
+    252,
+    253,
+    -32768,
+    32767,
+    32768,
+    -32769,
+    -2147483648,
+    2147483647,
+    42
+  ];
   const Large: array of int64 := array.Generate(
     4097, function(Index: int64): int64 begin
       return Values[Index mod Values.Length()];
@@ -43,6 +55,19 @@ begin
 
   Assert.Equal(0, Stream.ReadNumbers(var Input).Length());
   Assert.IsTrue(not Input.Valid);
+end procedure;
+
+@Test.Fact
+procedure LimitsEachWireNumberToItsOwnFrame();
+begin
+  var Output: Stream.Writer := Stream.Writer();
+  Stream.Numbers(var Output, [0, -32768, 2147483647]);
+  const Bytes: array of uint8 := Stream.Finish(Output);
+  for Past: int64 := 0 to Bytes.Length() - 1 do
+    var Input: Stream.Reader := Stream.Reader(Data := Bytes, Past := Past);
+    Assert.Equal(0, Stream.ReadNumbers(var Input).Length());
+    Assert.IsFalse(Input.Valid);
+  end for;
 end procedure;
 
 @Test.Fact
@@ -92,6 +117,45 @@ begin
 end procedure;
 
 @Test.Fact
+procedure IsolatesNestedWireSectionsAndRejectsOversizedRows();
+begin
+  var Inner: Stream.Writer := Stream.Writer();
+  Stream.Text(var Inner, 'inner');
+  Stream.Text(var Inner, 'inner');
+  const Section: array of uint8 := Stream.Finish(Inner);
+  var Outer: Stream.Writer := Stream.Writer();
+  Stream.Text(var Outer, 'outer');
+  Stream.Frame(var Outer, Section);
+  Stream.Frame(var Outer, []);
+  Stream.Text(var Outer, 'outer');
+  var Input: Stream.Reader := Stream.Reader(Data := Stream.Finish(Outer));
+  Assert.Equal('outer', Stream.ReadText(var Input));
+  var Sub: Stream.Reader := Stream.ReadSection(var Input);
+  Assert.Equal(Section.Length(), Stream.Remaining(Sub));
+  Assert.IsTrue(Stream.Done(Stream.ReadSection(var Input)));
+  Assert.Equal('outer', Stream.ReadText(var Input));
+  Assert.IsTrue(Stream.Done(Input));
+
+  Assert.Equal('inner', Stream.ReadText(var Sub));
+  Assert.Equal('inner', Stream.ReadText(var Sub));
+  Assert.IsTrue(Stream.Done(Sub));
+  Assert.IsFalse(Stream.ReadSection(var Sub).Valid);
+  Assert.IsFalse(Sub.Valid);
+  Assert.IsTrue(Stream.Done(Input));
+
+  var Broken: Stream.Reader := Stream.Reader(Data := [0, 3, 5, 6], Offset := 1, Past := 3);
+  Assert.IsFalse(Stream.ReadSection(var Broken).Valid);
+  Assert.IsFalse(Broken.Valid);
+  Assert.Equal(0, Stream.Remaining(Broken));
+  var Rows: Stream.Reader := Stream.Reader(Data := [3, 0, 0, 0, 0], Past := 4);
+  Assert.Equal(0, Stream.RowCount(var Rows, 2));
+  Assert.IsFalse(Rows.Valid);
+  Rows := Stream.Reader(Data := Rows.Data);
+  Assert.Equal(2, Stream.RowCount(var Rows, 2));
+  Assert.Equal(4, Stream.Remaining(Rows));
+end procedure;
+
+@Test.Fact
 procedure KeepsPendingBytesIndependentAfterACopy();
 begin
   var A: Stream.Writer := Stream.Writer();
@@ -105,22 +169,45 @@ begin
 end procedure;
 
 @Test.Fact
+procedure KeepsTextDefinitionsLocalToEachReaderAndWriterSnapshot();
+begin
+  var A: Stream.Writer := Stream.Writer();
+  Stream.Text(var A, 'first');
+  var B: Stream.Writer := A;
+  Stream.Texts(var A, ['second', 'first', 'second']);
+  Stream.Texts(var B, ['third', 'second', 'third']);
+  var Left: Stream.Reader := Stream.Reader(Data := Stream.Finish(A));
+  var Right: Stream.Reader := Stream.Reader(Data := Stream.Finish(B));
+  Assert.Equal('first', Stream.ReadText(var Left));
+  Assert.Equal('first', Stream.ReadText(var Right));
+  var Copy: Stream.Reader := Left;
+
+  Assert.Equal(['second', 'first', 'second'], Stream.ReadTexts(var Left));
+  Assert.Equal(['third', 'second', 'third'], Stream.ReadTexts(var Right));
+  Assert.Equal(['second', 'first', 'second'], Stream.ReadTexts(var Copy));
+  Assert.IsTrue(Stream.Done(Left) and Stream.Done(Right) and Stream.Done(Copy));
+end procedure;
+
+@Test.Fact
 procedure KeepsByteOrderAndSnapshotsAcrossAppends();
 begin
   const Prefix: array of uint8 := array.CreateFilled(256, cast 1 as uint8);
-  const Large: array of uint8 := array.CreateFilled(301, cast 2 as uint8);
+  const Large: array of uint8 := array.CreateFilled(4353, cast 2 as uint8);
   const Suffix: array of uint8 := array.CreateFilled(191, cast 3 as uint8);
-  const Last: array of uint8 := array.CreateFilled(256, cast 4 as uint8);
+  const Last: array of uint8 := array.CreateFilled(4096, cast 4 as uint8);
   var Output: Stream.Writer := Stream.Writer();
 
   Stream.Append(var Output, Prefix);
   Stream.Append(var Output, Large);
   const Saved: Stream.Writer := Output;
   const Snapshot: array of uint8 := Stream.Finish(Output);
+  Assert.Equal(Snapshot.Length(), Stream.Written(Output));
 
   Stream.Append(var Output, Suffix);
   Stream.Append(var Output, Last);
   Stream.Flag(var Output, true);
+  Assert.Equal(Stream.Finish(Output).Length(), Stream.Written(Output));
+  Assert.Equal(Snapshot.Length(), Stream.Written(Saved));
   Assert.Equal(Prefix + Large + Suffix + Last + [cast 1 as uint8], Stream.Finish(Output));
   Assert.Equal(Prefix + Large, Stream.Finish(Saved));
   Assert.Equal(Prefix + Large, Snapshot);
@@ -139,6 +226,47 @@ begin
     255, 0, 0, 0, 0, 255, 255, 255, 255, 255, 0, 0, 2, 97, 2
   ];
   Assert.Equal(Expected, Stream.Finish(Output));
+end procedure;
+
+@Test.Fact
+procedure PreservesSingleByteControlCharactersAndRejectsBadUtf8();
+begin
+  const Texts: array of string := [#0, #9, #10, #13, #31, ' ', '~', #127, #0, #10];
+  var Output: Stream.Writer := Stream.Writer();
+  Stream.Texts(var Output, Texts);
+
+  var Input: Stream.Reader := Stream.Reader(Data := Stream.Finish(Output));
+  Assert.Equal(Texts, Stream.ReadTexts(var Input));
+  Assert.IsTrue(Stream.Done(Input));
+
+  var Broken: Stream.Reader := Stream.Reader(Data := [0, 2, 255]);
+  Assert.Equal('', Stream.ReadText(var Broken));
+  Assert.IsFalse(Broken.Valid);
+end procedure;
+
+@Test.Fact
+procedure PreservesImageChecksumsForEmptyAndUnalignedSlices();
+begin
+  const Data: array of uint8 := [0, 97, 98, 99, 255, 0, 128, 16, 200];
+  Assert.Equal(2166136261, Blocks.ImageChecksum(Data, 3, 3));
+  Assert.Equal(440920331, Blocks.ImageChecksum(Data, 1, 4));
+  for Start: int64 := 0 to Data.Length() do
+    var Expected: int64 := 2166136261;
+    for At: int64 := Start to Data.Length() - 1 do
+      Expected := ((Expected xor cast Data[At] as int64) * 16777619) and $ffffffff;
+      Assert.Equal(Expected, Blocks.ImageChecksum(Data, Start, At + 1));
+    end for;
+  end for;
+end procedure;
+
+@Test.Fact
+procedure SealsWirePayloadsWithTheLowWordOfXxh64();
+begin
+  const Data: array of uint8 := [0, 97, 98, 99, 255];
+  Assert.Equal($51D8E999, Blocks.Checksum(Data, 3, 3));
+  Assert.Equal($AD770999, Blocks.Checksum(Data, 1, 4));
+  const Expected: array of uint8 := [97, 98, 99, $99, $09, $77, $AD];
+  Assert.Equal(Expected, Blocks.Seal([97, 98, 99]));
 end procedure;
 
 @Test.Fact
@@ -208,6 +336,25 @@ begin
     Assert.Equal(0, Stream.ReadTexts(var Cut).Length());
     Assert.IsFalse(Cut.Valid);
   end for;
+end procedure;
+
+@Test.Fact
+procedure WritesWideBitsAcrossTheEndOfAPendingChunk();
+begin
+  const Prefix: array of uint8 := array.CreateFilled(4093, cast 42 as uint8);
+  const Tail: array of uint8 := [239, 205, 171, 137, 103, 69, 35, 129];
+  var Output: Stream.Writer := Stream.Writer();
+  Stream.Append(var Output, Prefix);
+  Stream.U64(var Output, cast $8123456789abcdef as uint64);
+  Stream.Wide(var Output, -1);
+
+  const Written: array of uint8 := Stream.Finish(Output);
+  Assert.Equal(Prefix + Tail + Blocks.I64(-1), Written);
+  Assert.Equal(Written.Length(), Stream.Written(Output));
+  var Input: Stream.Reader := Stream.Reader(Data := Written, Offset := Prefix.Length());
+  Assert.Equal(cast $8123456789abcdef as uint64, Stream.ReadU64(var Input));
+  Assert.Equal(-1, Stream.ReadWide(var Input));
+  Assert.IsTrue(Stream.Done(Input));
 end procedure;
 
 @Test.Fact

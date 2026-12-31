@@ -294,7 +294,8 @@ begin
     'procedure Pick(Value: int64);'#10 +
     'begin'#10 +
     '  const Doubled: int64 := Value * 2;'#10 +
-    '  if Doubled <> 18 then panic(''wrong row''); end if;'#10 +
+    '  const Repeated: array of int64 := array.CreateFilled(3, Doubled);'#10 +
+    '  if Repeated[2] <> 18 then panic(''wrong row''); end if;'#10 +
     '  Console.WriteLn(''selected row'');'#10 +
     'end procedure;'#10'end unit;'
   );

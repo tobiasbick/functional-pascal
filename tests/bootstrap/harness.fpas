@@ -2,9 +2,6 @@
 
 unit Tests.Bootstrap.Harness;
 
-uses Std.Io.Fs as Fs;
-uses Std.Io.Fs.Directory as Dir;
-uses Std.Io.Fs.Path as Paths;
 uses Std.Process as Process;
 uses Std.Process.Child as Child;
 uses Std.Test as Test;
@@ -13,100 +10,15 @@ uses Std.Text.Utf8 as Utf8;
 
 uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
 
-function LatestBuild(Root: string; Platform: string; Name: string): string;
-begin
-  var Selected: string := '';
-  var Latest: Fs.FileTime := Fs.FileTime(Seconds := 0, Nanoseconds := 0);
-  for Directory: string in [
-    '.bootstrap/build/' + Platform + '/runtime/Release',
-    '.bootstrap/runtime/Release', '.bootstrap/runtime/Debug'
-  ] do
-    const Candidate: string := Harness.Join(Root, Directory + '/' + Name);
-    case Fs.Stat(Candidate) of
-      when Ok(const Info: Fs.EntryInfo) if Info.Kind = Fs.EntryKind.RegularFile:
-        case Info.ModifiedAt of
-          when Some(const Time: Fs.FileTime):
-            if (Selected = '') or (Time.Seconds > Latest.Seconds)
-              or ((Time.Seconds = Latest.Seconds) and (Time.Nanoseconds > Latest.Nanoseconds))
-            then
-              Selected := Candidate;
-              Latest := Time;
-            end if;
-          when None:
-            if Selected = '' then
-              Selected := Candidate;
-            end if;
-        end case;
-      when Ok(_), Error(_):
-        null;
-    end case;
-  end for;
-
-  return Selected;
-end function;
-
 function Bootstrap(): string;
 begin
-  case Process.Environment('FPAS_TEST_BOOTSTRAP') of
-    when Ok(const Explicit: string):
-      if Paths.IsAbsolute(Explicit, Paths.NativeStyle()) then
-        case Fs.Stat(Explicit) of
-          when Ok(const Info: Fs.EntryInfo) if Info.Kind = Fs.EntryKind.RegularFile:
-            return Explicit;
-          when Ok(_), Error(_):
-            null;
-        end case;
-      end if;
-
-      panic('FPAS_TEST_BOOTSTRAP must name an absolute path to the bootstrap executable');
-    when Error(Fs.IoError.NotFound):
-      null;
-    when Error(_):
-      panic('Cannot read FPAS_TEST_BOOTSTRAP');
-  end case;
-
-  const Platform: string := Process.Platform();
-  const Name: string := if Platform = 'windows' then
+  const Name: string := if Process.Platform() = 'windows' then
     'stage1.exe'
   else
     'stage1'
   end if;
-  const Selected: string := LatestBuild(Harness.Repository(), Platform, Name);
-  if Selected <> '' then
-    return Selected;
-  end if;
-
-  panic('Build stage1 in .bootstrap before running the bootstrap tests');
+  return Harness.NativeTool('FPAS_TEST_BOOTSTRAP', Name, false);
 end function;
-
-@Test.Fact
-procedure SelectsLatestBootstrapBuild();
-begin
-  using const Work: Harness.Scratch := Harness.NewScratch();
-  const Platform: string := Process.Platform();
-  const Driver: string := '.bootstrap/build/' + Platform + '/runtime/Release';
-  const Release: string := '.bootstrap/runtime/Release';
-  const First: Fs.FileTime := Fs.FileTime(Seconds := 1600000000, Nanoseconds := 0);
-  const Later: Fs.FileTime := Fs.FileTime(Seconds := 1600000010, Nanoseconds := 0);
-  for Relative: string in [Driver, Release] do
-    const Directory: string := Harness.Join(Work.Directory, Relative);
-    discard Dir.CreateAll(Directory).Unwrap();
-    Harness.Write(Directory, 'compiler', '');
-    discard Fs.SetTime(
-      Harness.Join(Directory, 'compiler'),
-      Fs.TimeField.Modified,
-      First,
-      false
-    ).Unwrap();
-  end for;
-
-  const Preferred: string := Harness.Join(Work.Directory, Driver + '/compiler');
-  const Newer: string := Harness.Join(Work.Directory, Release + '/compiler');
-  discard Dir.CreateAll(Harness.Join(Work.Directory, '.bootstrap/runtime/Debug/compiler')).Unwrap();
-  Assert.Equal(Preferred, LatestBuild(Work.Directory, Platform, 'compiler'));
-  discard Fs.SetTime(Newer, Fs.TimeField.Modified, Later, false).Unwrap();
-  Assert.Equal(Newer, LatestBuild(Work.Directory, Platform, 'compiler'));
-end procedure;
 
 // Compile Source to the new Output in Directory and check the exit code and diagnostic.
 public procedure CompileTo(
@@ -169,6 +81,22 @@ requires Relative <> '';
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   RunProgram(Work.Directory, Harness.Join(Harness.Repository(), Relative));
+end procedure;
+
+@Test.Fact
+procedure CompilesAndRunsTheBootstrapSmokeTest();
+begin
+  RunFixture('tests/bootstrap/smoke.fpas');
+end procedure;
+
+@Test.Fact
+procedure RejectsDuplicateImportsAtTheSecondName();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Compile(
+    Work.Directory, Harness.Join(Harness.Repository(), 'tests/bootstrap/duplicate_import.fpas'), 1,
+    '6:6: error FP3001: Duplicate import Std.Io.Fs'
+  );
 end procedure;
 
 // Compile the program text in `Source` with the bootstrap and check that it runs successfully.

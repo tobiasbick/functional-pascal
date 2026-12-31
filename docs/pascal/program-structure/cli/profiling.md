@@ -31,7 +31,8 @@ The report includes that wait in wall time.
 
 Run `fpas profile self [INPUT]` to measure the current compiler during an uncached build.
 From the repository root, omit `INPUT` to build `src/fpas/compiler/fpas.fpasproj`.
-The child compiler uses its installed SDK and a temporary output and cache directory.
+The child compiler uses a temporary output and build cache.
+It inherits the SDK selection, including explicit `--std-root`, `--runtime-root` and `--runtime-cache-dir` options.
 Pass `--release` to enable whole-program optimization for the child build.
 Use a separate `.json` file for the report when `--format json` is selected.
 
@@ -70,8 +71,9 @@ Inlining and tail transfers can remove physical calls.
 Use `--sample` to reduce overhead.
 The runtime combines event sampling with a 10 ms OS timer sampler that interrupts even tight CPU loops with no calls or allocations.
 Use line timings to locate candidate code and measure changes again without profiling.
-Sample mode preserves process totals and per-row `samples` hits.
-Per-row call and allocation counts are null in JSON and `-` in text.
+Sample mode counts allocations on each event. Use `--sort bytes` or `--sort native-bytes` to find allocation hotspots.
+The profiler attributes managed bytes to routines and source lines. It attributes native bytes to routines.
+Per-row call counts are null in JSON and `-` in text.
 The call graph is empty in sample mode.
 
 ## Options and streams
@@ -81,7 +83,7 @@ The call graph is empty in sample mode.
 | `--sample` | Select cooperative event and 10 ms OS-timer stack sampling. |
 | `--compare FILE` | Subtract a saved successful JSON profile for the same target and mode. |
 | `--format FORMAT` | Choose `text`, `json`, or `folded` (root-to-leaf flamegraph stacks). |
-| `--sort KEY` | Sort routine rows by `self`, `inclusive`, `allocations`, `bytes`, `native-bytes`, `calls`, or `host`. |
+| `--sort KEY` | Sort routine rows by `self`, `inclusive`, `allocations`, `bytes`, `native-bytes`, `settles`, `calls`, or `host`. |
 | `--filter TEXT` | Keep only routines and lines matching `TEXT` (ASCII case-insensitive). |
 | `--min-percent N` | Exclude rows below `N` percent of active time (`0` through `100`). |
 | `--runs N` | Execute up to `N` measured runs (`1` through `20`). Report the first failure or the upper middle run by wall time. |
@@ -130,17 +132,20 @@ The report omits program arguments, environment variables, and program values.
 | `hostCategories` | Calls and nanoseconds grouped by `fs`, `console`, `process`, `network`, `pipe`, and `other` |
 | `callGraph` | Array of `{ "caller", "callee", "calls" }` edges |
 | `stacks` | Top `N` root-to-leaf stacks `{ "frames", "selfNs", "samples", "truncated" }` |
-| `routines` | `{ "total", "limit", "rows" }` with `name`, `file`, `line`, `calls`, `selfMs`, `inclusiveMs`, `selfPercent`, `inclusivePercent`, `hostCalls`, `hostMs`, `allocations`, `allocatedBytes`, `nativeAllocations`, `nativeAllocatedBytes`, `samples`, and `topCaller` |
-| `lines` | `{ "total", "limit", "rows" }` with `file`, `line`, `routine`, `selfMs`, `selfPercent`, `allocations`, `allocatedBytes`, and `samples` |
+| `routines` | `{ "total", "limit", "rows" }` with `name`, `file`, `line`, `calls`, `selfNs`, `selfMs`, `inclusiveNs`, `inclusiveMs`, `selfPercent`, `inclusivePercent`, `hostCalls`, `hostNs`, `hostMs`, `arcSettles`, `arcSettleNs`, `allocations`, `allocatedBytes`, `nativeAllocations`, `nativeAllocatedBytes`, `samples`, and `topCaller` |
+| `lines` | `{ "total", "limit", "rows" }` with `file`, `line`, `routine`, `selfNs`, `selfMs`, `selfPercent`, `arcSettles`, `arcSettleNs`, `allocations`, `allocatedBytes`, and `samples` |
 | `findings` | Up to twelve structured observations derived from counters and hotspots |
 
 Time categories `activeNs`, `arcNs`, and `hostNs` are disjoint.
-`activeNs` excludes ARC pauses and synchronous host slices.
+Use `--sort settles` to rank routines and lines by time in local ARC transfers.
+`arcSettles` counts these transfers and `arcSettleNs` gives their duration in nanoseconds.
+The duration is part of `arcNs`. `activeNs` excludes ARC pauses and synchronous host slices.
+The comparison uses exact nanoseconds when available. It converts fractional milliseconds to nanoseconds once.
 Native allocation totals exclude direct allocations inside external libraries.
 Managed and native totals can overlap. Do not add them to estimate resident memory.
 
-The [command options](../../../../src/fpas/compiler/compiler/cli/run/profileoptions.fpas),
-[report files](../../../../src/fpas/compiler/compiler/cli/run/profilefiles.fpas), and
+The [command options](../../../../src/fpas/compiler/compiler/cli/run/profile/options.fpas),
+[report files](../../../../src/fpas/compiler/compiler/cli/run/profile/files.fpas), and
 [phase hook](../../../../src/fpas/compiler/compiler/source/phases.fpas) support both commands.
 
 ## Findings

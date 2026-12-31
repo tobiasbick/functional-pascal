@@ -17,8 +17,8 @@ begin
   return Json.TryToInt64(Doc.GetNode(Json.Field(Doc, Doc.Root, Key).Unwrap()).Value).Unwrap();
 end function;
 
-// Probe 1 & 2 & 5 & 6 & 7 & 8: Runtime ARC stress, weak cells, exclusive dict growth,
-// foreign pins, bounded CPU pools, global/stack borrows, and small-integer/float display.
+// Check weak cells, shared dictionaries, foreign pins, borrows and number display
+// under ARC stress. Alternate CPU work with independent scopes to reuse idle workers.
 @Test.Fact
 public procedure RuntimeStressAndBoundaryRegressions();
 begin
@@ -182,7 +182,7 @@ begin
     '  parallel cpu 100% const A: int64 := CpuBurn(1); const B: int64 := CpuBurn(2); const C1: int64 := CpuBurn(3); const D: int64 := CpuBurn(4); end parallel;'#10 +
     '  parallel cpu 25% const E: int64 := CpuBurn(5); const F: int64 := CpuBurn(6); const G: int64 := CpuBurn(7); const H: int64 := CpuBurn(8); end parallel;'#10 +
     '  parallel cpu 1% const J: int64 := CpuBurn(9); const K: int64 := CpuBurn(10); end parallel;'#10 +
-    '  if (A + B + C1 + D + E + F + G + H + J + K) = 0 then panic(''cpu burn zero''); end if;'#10 +
+    '  if (A + B + C1 + D + E + F + G + H + J + K) <> 201055 then panic(''cpu result''); end if;'#10 +
     'end procedure;'#10 +
     'procedure MutateBoth(var A: int64; var B: int64); begin A := A + 100; B := B + 200; end procedure;'#10 +
     'procedure ForwardNested(var G: int64; var L: int64; Depth: int64);'#10 +
@@ -217,7 +217,8 @@ begin
     '    InvokeGlobal(var GlobalNum, ReadGlobal);'#10 +
     '    return;'#10 +
     '  end if;'#10 +
-    '  CheckWeakPin(); CheckDictExclusiveGrowth(); CheckForeignPins();'#10 +
+    '  CheckWeakPin(); CheckDictExclusiveGrowth();'#10 +
+    '  CheckBoundedCpuPool(); CheckForeignPins();'#10 +
     '  CheckBoundedCpuPool(); CheckGlobalBorrows(); CheckNumbersDisplay();'#10 +
     '  Console.WriteLn(''regressions-ok'');'#10 +
     'end; end program;'#10

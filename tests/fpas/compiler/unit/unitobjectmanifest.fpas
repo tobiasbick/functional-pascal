@@ -6,13 +6,17 @@ uses Std.Test as Test;
 uses Std.Test.Assert as Assert;
 uses Std.Text.Utf8 as Utf8;
 
+uses Compiler.Backend.X64.Object.Bundles as Parts;
+uses Compiler.Backend.X64.Object.Codec as ObjectCodec;
+uses Compiler.Backend.X64.Object.Descriptors as Descriptors;
+uses Compiler.Backend.X64.Object.Keys as ObjectKeys;
 uses Compiler.Backend.X64.Object.Link as ObjectLink;
 uses Compiler.Backend.X64.Object.Manifest as ObjectManifest;
+uses Compiler.Backend.X64.Object.Model as UnitObject;
 uses Compiler.Source.Target as Target;
+uses Compiler.Source.Wire.Stream as Stream;
 uses Compiler.Ssa.Opcodes as Op;
 uses Compiler.Ssa.Program as Program;
-uses Compiler.Ssa.UnitObject as UnitObject;
-uses Compiler.Ssa.UnitSpecs as UnitSpecs;
 
 // Relocation tags in the encoded unit-object format.
 const TargetFunction: int64 := 0;
@@ -320,7 +324,7 @@ begin
   var Cache: dict of uint64 to string := [:];
   for I: int64 := 0 to Prog.Types.Length() - 1 do
     const Id: uint64 := Program.FirstDescriptor + cast I as uint64;
-    if UnitObject.TypeKeyCached(Prog, Id, var Cache) = TargetKey then
+    if ObjectKeys.TypeKeyCached(Prog, Id, var Cache) = TargetKey then
       return cast Id as int64;
     end if;
   end for;
@@ -332,7 +336,7 @@ function FindRoutineByKey(Prog: Program.Module; TargetKey: string): int64;
 begin
   var Cache: dict of uint64 to string := [:];
   for I: int64 := 0 to Prog.Routines.Length() - 1 do
-    if UnitObject.RoutineKeyCached(Prog, cast I as uint64, var Cache) = TargetKey then
+    if ObjectKeys.RoutineKeyCached(Prog, cast I as uint64, var Cache) = TargetKey then
       return I;
     end if;
   end for;
@@ -340,13 +344,28 @@ begin
   return -1;
 end function;
 
+function EncodedBundle(Bundle: UnitObject.Bundle): array of uint8;
+begin
+  return ObjectCodec.Encode([Parts.Part(Bundle := Bundle)]);
+end function;
+
+function ReadBundle(Encoded: array of uint8): option of UnitObject.Bundle;
+begin
+  case ObjectCodec.DecodeEmbedded(Encoded, 0, Encoded.Length(), false) of
+    when Some(const Group: array of Parts.Part) if Group.Length() = 1:
+      return Some(Group[0].Bundle);
+    when Some(_), None:
+      return None;
+  end case;
+end function;
+
 @Test.Fact
 procedure RoundTripsBundleManifestAndRejectsCorruptPayload();
 begin
   const Original: UnitObject.Bundle := SampleBundle();
-  const Encoded: array of uint8 := UnitObject.Encode(Original);
-  const DecodedResult: result of (UnitObject.Bundle, string) := UnitObject.Decode(Encoded);
-  Assert.IsTrue(DecodedResult is Ok(_));
+  const Encoded: array of uint8 := EncodedBundle(Original);
+  const DecodedResult: option of UnitObject.Bundle := ReadBundle(Encoded);
+  Assert.IsTrue(DecodedResult is Some(_));
   const Decoded: UnitObject.Bundle := DecodedResult.Unwrap();
   Assert.Equal(Original.Digest, Decoded.Digest);
   Assert.Equal(Original.Routines.Length(), Decoded.Routines.Length());
@@ -362,7 +381,7 @@ begin
   var FilteredCLibs: dict of string to UnitObject.ManifestCLibrary := [:];
   var FilteredCImports: dict of string to UnitObject.ManifestCImport := [:];
   Assert.IsTrue(
-    UnitObject.DecodeManifestInto(
+    Descriptors.DecodeManifestInto(
       Decoded.ManifestBytes,
       Skip,
       var FilteredTypes,
@@ -395,7 +414,7 @@ begin
   // A second bundle can fill the skipped key without overwriting existing entries.
   Skip := [:];
   Assert.IsTrue(
-    UnitObject.DecodeManifestInto(
+    Descriptors.DecodeManifestInto(
       Decoded.ManifestBytes, Skip, var FilteredTypes, var FilteredGlobals,
       var FilteredOwnedByInit, var FilteredCLibs, var FilteredCImports
     ) is Ok(_)
@@ -430,14 +449,77 @@ begin
   Assert.Equal('demo_fn', Imp.Name);
 
   var Corrupt: array of uint8 := Encoded;
-  Corrupt[Corrupt.Length() - 1] := Corrupt[Corrupt.Length() - 1] xor cast 1 as uint8;
-  Assert.IsTrue(UnitObject.Decode(Corrupt) is Error(_));
+  Corrupt[1] := Corrupt[1] xor cast 1 as uint8;
+  Assert.IsTrue(ReadBundle(Corrupt) is None);
+end procedure;
+
+function AcceptsFrames(
+  Sizes: array of int64;
+  Bytes: array of uint8;
+  Lengths: array of int64;
+  Rows: array of int64;
+  Skip: dict of string to uint64
+): boolean;
+begin
+  var Out: Stream.Writer := Stream.Writer();
+  Stream.Numbers(var Out, Sizes);
+  Stream.Append(var Out, Bytes);
+  Stream.Numbers(var Out, Lengths);
+  for Field: int64 in Rows do
+    Stream.Number(var Out, Field);
+  end for;
+
+  var Types: dict of string to UnitObject.ManifestType := [:];
+  var Globals: dict of string to UnitObject.ManifestGlobal := [:];
+  var Owned: dict of string to string := [:];
+  var Libraries: dict of string to UnitObject.ManifestCLibrary := [:];
+  var Imports: dict of string to UnitObject.ManifestCImport := [:];
+  return Descriptors.DecodeManifestInto(
+    Stream.Finish(Out), Skip, var Types,
+    var Globals, var Owned, var Libraries, var Imports
+  ) is Ok(_);
+end function;
+
+@Test.Fact
+procedure BoundsTextAndTypeFramesEvenWhenTypesAreSkipped();
+begin
+  const Text: array of uint8 := 'ä'.ToUtf8Bytes();
+  const Bad: array of uint8 := [195, 40];
+  const Sizes: array of int64 := [0, 2];
+  const Lengths: array of int64 := [3];
+  // Type key, array kind, flags, element key, then three empty tables.
+  const Row: array of int64 := [1, cast Program.KindArray as int64, 0, 1, 0, 0, 0];
+  const Empty: array of int64 := [];
+  const NoBytes: array of uint8 := [];
+  const Skip: dict of string to uint64 := ['ä': cast 1 as uint64];
+
+  Assert.IsTrue(AcceptsFrames([0], NoBytes, Empty, [0, 0, 0], [:]));
+  Assert.IsTrue(AcceptsFrames(Sizes, Text, Lengths, Row, [:]));
+  Assert.IsTrue(AcceptsFrames(Sizes, Text, Lengths, Row, Skip));
+  Assert.IsFalse(AcceptsFrames(Empty, Text, Lengths, Row, [:]));
+  Assert.IsFalse(AcceptsFrames([1, 2], Text, Lengths, Row, [:]));
+  Assert.IsFalse(AcceptsFrames([0, 0], NoBytes, Lengths, Row, [:]));
+  Assert.IsFalse(AcceptsFrames([0, -1], Text, Lengths, Row, [:]));
+  Assert.IsFalse(AcceptsFrames([0, 2147483647], Text, Lengths, Row, [:]));
+  Assert.IsFalse(AcceptsFrames([0, 1, 1], Text, Lengths, Row, [:]));
+  Assert.IsFalse(AcceptsFrames(Sizes, Bad, Lengths, Row, [:]));
+  Assert.IsFalse(AcceptsFrames(Sizes, Text, [2], Row, [:]));
+  Assert.IsFalse(AcceptsFrames(Sizes, Text, [4], Row, [:]));
+  Assert.IsFalse(AcceptsFrames(Sizes, Text, [-1], Row, Skip));
+  Assert.IsFalse(AcceptsFrames(Sizes, Text, [2147483647], Row, Skip));
+
+  var WithBadKey: array of int64 := Row;
+  WithBadKey[3] := 2;
+  Assert.IsFalse(AcceptsFrames(Sizes, Text, Lengths, WithBadKey, [:]));
+  Assert.IsTrue(AcceptsFrames(Sizes, Text, Lengths, WithBadKey, Skip));
+  WithBadKey[0] := -1;
+  Assert.IsFalse(AcceptsFrames(Sizes, Text, Lengths, WithBadKey, Skip));
 end procedure;
 
 @Test.Fact
 procedure MaterializesMissingProgramTablesFromBundleManifests();
 begin
-  const Bundle: UnitObject.Bundle := UnitObject.Decode(UnitObject.Encode(SampleBundle())).Unwrap();
+  const Bundle: UnitObject.Bundle := ReadBundle(EncodedBundle(SampleBundle())).Unwrap();
   var Prog: Program.Module := Program.Module(
     Entry := cast 0 as uint64,
     Strings := [[], 'Program.Main'.ToUtf8Bytes(), 'Feature.Run'.ToUtf8Bytes()],
@@ -521,7 +603,7 @@ end procedure;
 @Test.Fact
 procedure InstallsPreparedIndexForIndexBasedLinkLookups();
 begin
-  const Bundle: UnitObject.Bundle := UnitObject.Decode(UnitObject.Encode(SampleBundle())).Unwrap();
+  const Bundle: UnitObject.Bundle := ReadBundle(EncodedBundle(SampleBundle())).Unwrap();
   var Prog: Program.Module := Program.Module(
     Entry := cast 0 as uint64,
     Strings := [[], 'Program.Main'.ToUtf8Bytes(), 'Feature.Run'.ToUtf8Bytes()],
@@ -539,67 +621,117 @@ begin
   const Prepared: ObjectManifest.PreparedIndex := ObjectManifest.MaterializeWithIndex(
     var Prog, [Bundle]
   ).Unwrap();
-  Assert.IsTrue(Prepared.Valid);
-  Assert.Equal(Prog.Routines.Length(), Prepared.SlotBundle.Length());
-  Assert.Equal(0, Prepared.SlotBundle[1]);
-  Assert.Equal(0, Prepared.SlotRoutine[1]);
+  Assert.Equal(Prog.Routines.Length(), Prepared.Slots.Length());
+  Assert.Equal(0, Prepared.Slots[1].BundleIndex);
+  Assert.Equal(0, Prepared.Slots[1].RoutineIndex);
 
   ObjectLink.Reset();
   ObjectLink.AddBundle(Bundle);
   ObjectLink.InstallIndex(Prepared);
-  ObjectLink.IndexProgram(Prog);
 
-  const Deps: ObjectLink.PrebuiltInfo := ObjectLink.PrebuiltDeps(Prog, cast 1 as uint64);
+  const Deps: ObjectLink.PrebuiltInfo := ObjectLink.PrebuiltDeps(cast 1 as uint64);
   Assert.IsTrue(Deps.Found);
   Assert.Equal(2, Deps.Routines.Length());
   Assert.Equal(1, Deps.Globals.Length());
   Assert.Equal(cast 0 as uint64, Deps.Globals[0]);
-  Assert.Equal(0, ObjectLink.PrebuiltFlags(Prog, cast 1 as uint64));
-  Assert.Equal(2, ObjectLink.TailWords(Prog, cast 1 as uint64));
+  Assert.Equal(0, ObjectLink.PrebuiltFlags(cast 1 as uint64));
+  Assert.Equal(2, ObjectLink.TailWords(cast 1 as uint64));
 
   const InitSlot: int64 := FindRoutineByKey(Prog, 'Feature.InitCount');
   Assert.IsTrue(InitSlot >= 0);
   Assert.Equal(
     UnitObject.FlagDroppableInit,
-    ObjectLink.PrebuiltFlags(Prog, cast InitSlot as uint64)
+    ObjectLink.PrebuiltFlags(cast InitSlot as uint64)
   );
   ObjectLink.Reset();
 end procedure;
 
 @Test.Fact
-procedure RoundTripsUnitSpecsPayloadAndRejectsCorruptData();
+procedure ChecksObjectSectionBoundsAndRoutineStamps();
 begin
-  Assert.IsTrue(UnitSpecs.IsGenericSpecName('g:Feature.Id(p5,)'));
-  Assert.IsTrue(UnitSpecs.IsGenericSpecName('g:Feature.Id#c12(p5,)'));
-  Assert.IsFalse(UnitSpecs.IsGenericSpecName('g:Feature#c12()'));
-  Assert.IsFalse(UnitSpecs.IsGenericSpecName('Feature.Compute'));
+  Assert.IsTrue(Parts.IsGenericSpecName('g:Feature.Id(p5,)'));
+  Assert.IsTrue(Parts.IsGenericSpecName('g:Feature.Id#c12(p5,)'));
+  Assert.IsFalse(Parts.IsGenericSpecName('g:Feature#c12()'));
+  Assert.IsFalse(Parts.IsGenericSpecName('Feature.Compute'));
 
   const Sample: UnitObject.Bundle := SampleBundle();
   const Stamps: array of string := array.CreateFilled(Sample.Routines.Length(), 'stamp-1');
-  const Payload: UnitSpecs.Payload := UnitSpecs.Payload(
-    Bundles := [
-      UnitSpecs.StampedBundle(
-        OwnerKey := 'owner-key-1',
-        RoutineStamps := Stamps,
-        Bundle := Sample
-      )
+  const Item: Parts.Part := Parts.Part(RoutineStamps := Stamps, Bundle := Sample);
+  const Encoded: array of uint8 := ObjectCodec.Encode([Item]);
+  const Decoded: array of Parts.Part := ObjectCodec.DecodeEmbedded(
+    Encoded,
+    0,
+    Encoded.Length(),
+    true
+  ).Unwrap();
+  Assert.Equal(1, Decoded.Length());
+  Assert.Equal(Sample.Digest, Decoded[0].Bundle.Digest);
+  Assert.Equal(Stamps, Decoded[0].RoutineStamps);
+  Assert.Equal(Sample.Routines.Length(), Decoded[0].Bundle.Routines.Length());
+
+  const Embedded: array of uint8 := [0, 0] + Encoded + [1];
+  Assert.IsTrue(ObjectCodec.DecodeEmbedded(Embedded, 2, Encoded.Length(), true) is Some(_));
+  Assert.IsTrue(ObjectCodec.DecodeEmbedded(Embedded, 2, Encoded.Length(), false) is None);
+  Assert.IsTrue(ObjectCodec.DecodeEmbedded(Embedded, 2, Encoded.Length() - 1, true) is None);
+  Assert.IsTrue(ObjectCodec.DecodeEmbedded(Embedded, 2, Encoded.Length() + 1, true) is None);
+  Assert.IsTrue(ObjectCodec.DecodeEmbedded(Embedded, -1, Encoded.Length(), true) is None);
+  Assert.IsTrue(ObjectCodec.DecodeEmbedded(Embedded, 4, Encoded.Length(), true) is None);
+
+  const Short: array of uint8 := ObjectCodec.Encode(
+    [
+      Item with
+        RoutineStamps := ['missing'];
+      end with
     ]
   );
-  const Encoded: array of uint8 := UnitSpecs.Encode(Payload);
-  const DecodedOpt: option of UnitSpecs.Payload := UnitSpecs.Decode(Encoded, false);
-  Assert.IsTrue(DecodedOpt is Some(_));
-  const Decoded: UnitSpecs.Payload := DecodedOpt.Unwrap();
-  Assert.Equal(1, Decoded.Bundles.Length());
-  Assert.Equal('owner-key-1', Decoded.Bundles[0].OwnerKey);
-  Assert.Equal(Stamps, Decoded.Bundles[0].RoutineStamps);
-  Assert.Equal(Sample.Routines.Length(), Decoded.Bundles[0].Bundle.Routines.Length());
+  Assert.IsTrue(ObjectCodec.DecodeEmbedded(Short, 0, Short.Length(), true) is None);
+end procedure;
 
-  const TrustedOpt: option of UnitSpecs.Payload := UnitSpecs.Decode(Encoded, true);
-  Assert.IsTrue(TrustedOpt is Some(_));
+@Test.Fact
+procedure MergesPartialObjectUpdatesWithoutLosingModesOrLocalTables();
+begin
+  var Sample: UnitObject.Bundle := SampleBundle();
+  Sample.Routines[0].Flags := UnitObject.FlagSerialOnly;
+  Sample.Routines[1].Flags := 0;
+  const Original: Parts.Part := Parts.Part(Bundle := Sample);
+  var Next: Parts.Part := Parts.Select(Original, [true, true, false, false]);
+  Next.Bundle.Routines[0].Flags := UnitObject.FlagNoTailCalls;
+  Next.Bundle.Strings := ['new'.ToUtf8Bytes()];
 
-  var Corrupt: array of uint8 := Encoded;
-  Corrupt[Corrupt.Length() - 1] := Corrupt[Corrupt.Length() - 1] xor cast 1 as uint8;
-  Assert.IsTrue(UnitSpecs.Decode(Corrupt, false) is None);
+  const Merged: array of Parts.Part := Parts.Merge([Original], Next);
+  const Bytes: array of uint8 := ObjectCodec.Encode(Parts.Merge(Merged, Next));
+  const Saved: array of Parts.Part := ObjectCodec.DecodeEmbedded(
+    Bytes,
+    0,
+    Bytes.Length(),
+    false
+  ).Unwrap();
+  Assert.Equal(2, Saved.Length());
+  Assert.Equal(3, Saved[0].Bundle.Routines.Length());
+  Assert.Equal(Sample.Routines[2].Name, Saved[0].Bundle.Routines[1].Name);
+  Assert.Equal(Sample.Strings, Saved[0].Bundle.Strings);
+  Assert.Equal(Next.Bundle.Strings, Saved[1].Bundle.Strings);
+  Assert.Equal(2, Saved[1].Bundle.Routines.Length());
+  Assert.Equal(1, Parts.Compatible(Saved[1].Bundle, UnitObject.FlagNoTailCalls).Routines.Length());
+  Assert.Equal(2, Parts.Compatible(Saved[1].Bundle, UnitObject.FlagSerialOnly).Routines.Length());
+
+  Next.Bundle.Digest := 'other';
+  Assert.Equal(1, Parts.Merge(Merged, Next).Length());
+end procedure;
+
+@Test.Fact
+procedure KeepsMatchingStampsAndDropsUncacheableSpecializations();
+begin
+  const Original: Parts.Part := Parts.Part(
+    RoutineStamps := ['a', 'b', 'c', 'd'], Bundle := SampleBundle()
+  );
+  var Fresh: Parts.Part := Parts.Select(Original, [true, false, true, false]);
+  Fresh.RoutineStamps := ['', 'new'];
+  const Merged: array of Parts.Part := Parts.Merge([Original], Fresh);
+  Assert.Equal(2, Merged.Length());
+  Assert.Equal(['b', 'd'], Merged[0].RoutineStamps);
+  Assert.Equal(['new'], Merged[1].RoutineStamps);
+  Assert.Equal(Original.Bundle.Routines[2].Name, Merged[1].Bundle.Routines[0].Name);
 end procedure;
 
 @Test.Fact
@@ -617,7 +749,7 @@ begin
     Mutable := true,
     Owned := false
   );
-  UnitObject.MergeManifestGlobal(Ref, var Globals, var OwnedByInit);
+  Descriptors.MergeManifestGlobal(Ref, var Globals, var OwnedByInit);
   Assert.IsFalse(Globals['Mod.G:1:p5'].Owned);
   Assert.Equal('', Globals['Mod.G:1:p5'].InitializerName);
   Assert.Equal(0, OwnedByInit.Length());
@@ -631,7 +763,7 @@ begin
     Mutable := true,
     Owned := true
   );
-  UnitObject.MergeManifestGlobal(Def, var Globals, var OwnedByInit);
+  Descriptors.MergeManifestGlobal(Def, var Globals, var OwnedByInit);
   Assert.IsTrue(Globals['Mod.G:1:p5'].Owned);
   Assert.Equal('Mod.InitG', Globals['Mod.G:1:p5'].InitializerName);
   Assert.Equal('Mod.G:1:p5', OwnedByInit['Mod.InitG']);
@@ -645,10 +777,44 @@ begin
     Mutable := false,
     Owned := true
   );
-  UnitObject.MergeManifestGlobal(Other, var Globals, var OwnedByInit);
+  Descriptors.MergeManifestGlobal(Other, var Globals, var OwnedByInit);
   Assert.Equal('Mod.InitG', Globals['Mod.G:1:p5'].InitializerName);
   Assert.IsTrue(Globals['Mod.G:1:p5'].Mutable);
   Assert.IsFalse('Mod.OtherInit' in OwnedByInit);
+end procedure;
+
+@Test.Fact
+procedure RejectsUnknownAndContradictoryRoutineFlags();
+begin
+  var Bundle: UnitObject.Bundle := SampleBundle();
+  for Flag: int64 in [1, 256, UnitObject.FlagSerialOnly or UnitObject.FlagNoTailCalls] do
+    Bundle.Routines[0].Flags := Flag;
+    Assert.IsTrue(ReadBundle(EncodedBundle(Bundle)) is None);
+  end for;
+end procedure;
+
+@Test.Fact
+procedure RejectsTruncatedAndInvalidRelocations();
+begin
+  const Original: UnitObject.Bundle := SampleBundle();
+  const BadLinks: array of array of int64 := [
+    [0], [0, TargetFunction], [-1, TargetFunction, 0],
+    [1, TargetFunction, 0], [0, -1, 0], [0, TargetFunction, -1],
+    [0, 2147483647, 0], [0, 2, 2147483647], [0, 3, 4], [0, 12, 1],
+    [0, 14, 99999], [0, 18, 12345], [0, TargetFunction, 99999], [0, TargetGlobalData, 99999],
+    [0, TargetTypeSelector, 99999], [0, TargetSymbolCache, 99999], [0, TargetCLibrary, 99999]
+  ];
+  for Links: array of int64 in BadLinks do
+    const Obj: UnitObject.RoutineObject := Original.Routines[0] with
+      EntryOffset := 0;
+      Code := [0, 0, 0, 0];
+      Links := Links;
+    end with;
+    const Broken: UnitObject.Bundle := Original with
+      Routines := [Obj];
+    end with;
+    Assert.IsTrue(ReadBundle(EncodedBundle(Broken)) is None);
+  end for;
 end procedure;
 
 @Test.Fact
@@ -664,6 +830,8 @@ begin
   const BadLinks: array of array of int64 := [
     [0, TargetFunction, -1],
     [0, TargetFunction, 1],
+    [0, 9223372036854775807, 0],
+    [0, TargetFunction, 9223372036854775807],
     [0, TargetGlobalData, 1],
     [0, TargetSymbolCache, 1],
     [0, TargetCLibrary, 1],
@@ -674,7 +842,7 @@ begin
       Name := 'A.Caller',
       SigKey := 'A:0:f(p0:0:)',
       EntryOffset := 0,
-      Code := [cast $c3 as uint8],
+      Code := [cast $c3 as uint8, 0, 0, 0],
       Links := Links
     );
     const Deps: ObjectLink.RoutineDependencies := ObjectLink.RoutineDeps(Bundle, Obj);
@@ -739,19 +907,21 @@ begin
   // Parallel program skips FlagSerialOnly and picks FlagNoTailCalls (TailWords = 2).
   ObjectLink.Reset();
   ObjectLink.AddBundle(Bundle);
-  ObjectLink.IndexProgram(ParallelProg);
+  ObjectLink.InstallIndex(ObjectManifest.MaterializeWithIndex(var ParallelProg, [Bundle]).Unwrap());
   Assert.Equal(
     UnitObject.FlagNoTailCalls,
-    ObjectLink.PrebuiltFlags(ParallelProg, cast 0 as uint64)
+    ObjectLink.PrebuiltFlags(cast 0 as uint64)
   );
-  Assert.Equal(2, ObjectLink.TailWords(ParallelProg, cast 0 as uint64));
+  Assert.Equal(2, ObjectLink.TailWords(cast 0 as uint64));
 
   // Serial program skips FlagNoTailCalls and picks FlagSerialOnly (TailWords = 1).
   ObjectLink.Reset();
   ObjectLink.AddBundle(ReverseBundle);
-  ObjectLink.IndexProgram(SerialProg);
-  Assert.Equal(UnitObject.FlagSerialOnly, ObjectLink.PrebuiltFlags(SerialProg, cast 0 as uint64));
-  Assert.Equal(1, ObjectLink.TailWords(SerialProg, cast 0 as uint64));
+  ObjectLink.InstallIndex(
+    ObjectManifest.MaterializeWithIndex(var SerialProg, [ReverseBundle]).Unwrap()
+  );
+  Assert.Equal(UnitObject.FlagSerialOnly, ObjectLink.PrebuiltFlags(cast 0 as uint64));
+  Assert.Equal(1, ObjectLink.TailWords(cast 0 as uint64));
   ObjectLink.Reset();
 end procedure;
 

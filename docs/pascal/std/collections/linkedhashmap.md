@@ -34,5 +34,5 @@ See the [collection index](README.md) for maps that sort keys and for sets.
 ## Source
 
 - [Std.Collections.LinkedHashMap](../../../../src/fpas/std/collections/linkedhashmap.fpas)
-- [Std.Collections.LinkedHashMap.Hashing](../../../../src/fpas/std/collections/linkedhashmap/hashing.fpas)
+- [Std.Collections.LinkedHashMap.Hashing](../../../../src/fpas/std/collections/linkedhashmap/hashing.fpasm)
 - [Std.Collections.LinkedHashMap.Order](../../../../src/fpas/std/collections/linkedhashmap/order.fpas)

@@ -493,7 +493,10 @@ begin
     const Row: int64 := Rows[Index];
     Assert.Equal(Name, StringField(Doc, Row, 'name'));
     Assert.Equal(Expected[Name], StringField(Doc, Row, 'checksum'));
-    if Name in ['reuse-record', 'reuse-array'] then
+    if Name in ['binary-reader', 'diagnostics-log-disabled'] then
+      // Even the quick cases process at least 2,048 items. Allow for program startup.
+      Assert.InRange(IntField(Doc, Row, 'allocations'), 1, 1024);
+    elsif Name in ['reuse-record', 'reuse-array'] then
       Assert.IsTrue(IntField(Doc, Row, 'arcReused') >= 60);
     elsif Name in ['unique-expired-4k', 'unique-expired-8k'] then
       Assert.Equal(64, IntField(Doc, Row, 'arcRecovered'));
@@ -592,6 +595,7 @@ begin
       'array-sorted': '357912576',
       'array-filter': '67543040',
       'array-same': '2688',
+      'array-fill': '540800',
       'array-parallel': '283070272512',
       'dict-keys': '178954240',
       'dict-values': '196849664',
@@ -626,6 +630,25 @@ begin
       'serial-read-wide': '2112',
       'serial-release-wide': '65792',
       'serial-mvu-headless': '2080'
+    ],
+    false
+  );
+end procedure;
+
+@Test.Fact
+@Test.TimeLimit(120000)
+procedure AvoidsPerItemAllocationsInBinaryReadsAndFilteredLogs();
+begin
+  CheckProfiles(
+    ['bytes-binary', 'diagnostics'],
+    [
+      'binary-reader': '278189343375360',
+      'encoding-hex': '66420',
+      'encoding-base32': '53364',
+      'uuid': '412893765',
+      'diagnostics-log-disabled': '2048',
+      'diagnostics-log-enabled': '23616',
+      'diagnostics-trace-spans': '3456'
     ],
     false
   );

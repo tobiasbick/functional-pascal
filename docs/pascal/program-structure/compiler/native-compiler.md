@@ -4,8 +4,7 @@
 an ELF binary on x86-64 Linux (with glibc) or a PE32+ `.exe` on x86-64 Windows.
 
 ```sh
-cmake -S . -B .bootstrap -DCMAKE_BUILD_TYPE=Release
-cmake --build .bootstrap --config Release
+./bootstrap.sh
 bin/fpas build --help
 bin/fpas build hello.fpas ./hello
 ./hello
@@ -302,7 +301,7 @@ and pixel bytes through `Std.Io.Streams` and `Std.Io.Fs.File`. The tests
 compare the complete file with reference images at widths 17 and 200.
 
 ```sh
-cmake --build .bootstrap --config Release --target fpas
+bin/fpas sdk build
 bin/fpas build tests/native/numerics/mandelbrot.fpas .bootstrap/mandelbrot-native
 .bootstrap/mandelbrot-native 1000 > .bootstrap/mandelbrot.pbm
 ```
@@ -311,7 +310,7 @@ bin/fpas build tests/native/numerics/mandelbrot.fpas .bootstrap/mandelbrot-nativ
 
 ### Build integration
 
-- [Native build configuration](../../../../cmake/native.cmake)
+- [Native build configuration](../build/build-source.md#build-configuration)
 - [C11 snapshot and generator](../build/snapshot.md)
 - [Native backend and code generation](native-backend.md)
 
@@ -323,7 +322,7 @@ bin/fpas build tests/native/numerics/mandelbrot.fpas .bootstrap/mandelbrot-nativ
 - Object [address arithmetic](../../../../src/fpas/runtime/native/runtime/addressing.fpas), [header access](../../../../src/fpas/runtime/native/runtime/objects.fpas), and [construction](../../../../src/fpas/runtime/native/runtime/construction.fpas)
 - [Managed operations](../../../../src/fpas/runtime/native/runtime/managedvalues.fpas), [payload operations](../../../../src/fpas/runtime/native/runtime/values.fpas), [interning](../../../../src/fpas/runtime/native/runtime/interning.fpas), and [cache storage](../../../../src/fpas/runtime/native/runtime/interning/cache.fpas)
 - [Aggregates](../../../../src/fpas/runtime/native/runtime/aggregates.fpas), [dictionaries](../../../../src/fpas/runtime/native/runtime/dictionaries.fpas) with their [storage](../../../../src/fpas/runtime/native/runtime/dictionaries/storage.fpas), and [comparisons](../../../../src/fpas/runtime/native/runtime/comparison.fpas)
-- [Places](../../../../src/fpas/runtime/native/runtime/places.fpas), [access checks](../../../../src/fpas/runtime/native/runtime/places/guards.fpas), and [exclusive borrows](../../../../src/fpas/runtime/native/runtime/borrows.fpas)
+- [Places](../../../../src/fpas/runtime/native/runtime/places.fpas), [borrowed loads and stores](../../../../src/fpas/runtime/native/runtime/places/access.fpas), [access checks](../../../../src/fpas/runtime/native/runtime/places/guards.fpas), and [exclusive borrows](../../../../src/fpas/runtime/native/runtime/borrows.fpas)
 - [Frames](../../../../src/fpas/runtime/native/runtime/frames.fpas), [temporary roots](../../../../src/fpas/runtime/native/runtime/frames/roots.fpas), [owner links](../../../../src/fpas/runtime/native/runtime/owners.fpas), and [scope cleanup](../../../../src/fpas/runtime/native/runtime/scopes.fpas)
 - [Assertion reports](../../../../src/fpas/runtime/native/runtime/assertions.fpas), [value previews](../../../../src/fpas/runtime/native/runtime/assertions/values.fpas), [text buffers](../../../../src/fpas/runtime/native/runtime/text.fpas), and [standard error output](../../../../src/fpas/runtime/native/runtime/output.fpas)
 

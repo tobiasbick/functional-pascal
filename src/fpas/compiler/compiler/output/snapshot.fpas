@@ -31,8 +31,8 @@ begin
     var Target,
     Analysis.StandardLibraryRoot(),
     Entry,
-    false,
-    true
+    Lower.Mode.Release,
+    false
   );
   Diagnostics.FinishCompilation();
 

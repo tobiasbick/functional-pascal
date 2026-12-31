@@ -42,13 +42,13 @@ public type Findings = record
   // Callback applications in checked bodies, including lazy generic imports.
   public Applications: ArrayList.Buffer of Sites.Application := ArrayList.Empty();
   // Exclusions specific to one concrete callback application, never to its other uses.
-  public Exclusions: Graphs.LabelMap := Maps.Empty(Maps.HashInt64);
+  public Exclusions: Graphs.LabelMap := [:];
   // Direct calls.
   public Links: ArrayList.Buffer of Link := ArrayList.Empty();
   // Calls through callable values in instances of generic routines.
   public Dispatches: ArrayList.Buffer of Dispatch := ArrayList.Empty();
   // Callables of generic routines, keyed by their concrete signature.
-  public Targets: Graphs.EdgeMap := Maps.Empty(Maps.HashInt64);
+  public Targets: Graphs.EdgeMap := [:];
   // Direct calls in contract clauses.
   public Contracts: ArrayList.Buffer of ContractLink := ArrayList.Empty();
   // Clean units whose bodies were loaded on demand to expand generic declarations.
@@ -403,11 +403,7 @@ begin
         Purity.RejectInstance(var State, Template, Bad);
       else
         const Id: int64 := NodeOf(State, var Work, Active, Template.Id);
-        Maps.Set(
-          var Work.Found.Exclusions,
-          Id,
-          Template.Name + ' uses unsupported type (' + Bad + ')'
-        );
+        Work.Found.Exclusions[Id] := Template.Name + ' uses unsupported type (' + Bad + ')';
       end if;
     end if;
 

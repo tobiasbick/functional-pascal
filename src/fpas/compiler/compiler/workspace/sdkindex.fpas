@@ -17,10 +17,7 @@ uses Compiler.Workspace.ProjectChecks as Checks;
 uses Compiler.Workspace.ProjectModel as Model;
 uses Compiler.Workspace.UnitIndex as Units;
 
-// Filename of the prebuilt standard-library index stored inside a standard-library root.
-public const FileName: string := 'std.index';
-
-const Magic: array of uint8 := 'FPASSDKI3'.ToUtf8Bytes();
+const Magic: array of uint8 := 'FPASSDKI4'.ToUtf8Bytes();
 const MaxBytes: int64 := 4194304;
 
 // Decoded standard-library manifest graph and pre-validated unit index.
@@ -35,6 +32,16 @@ public type LoadedSdk = record
   public Projects: array of Model.ProjectSpec := [];
   // Pre-validated canonical unit index ready for direct import lookup.
   public Index: Units.Index := Units.Index();
+end record;
+
+// The portable index and the resolved data used to produce it.
+public type BuiltIndex = record
+  // Validated SDK graph for compilation from the same source cache.
+  public Sdk: LoadedSdk;
+  // Sealed bytes for the manifest section of the library.
+  public Data: array of uint8;
+  // Unique unit names in archive order and their portable source paths.
+  public Paths: dict of string to string;
 end record;
 
 function RelativeKey(Root: string; Path: string): result of (string, string);
@@ -87,7 +94,7 @@ begin
   return ArrayList.Finish(Selected);
 end function;
 
-// Decode a prebuilt std.index payload relative to StandardRoot.
+// Decode a prebuilt SDK index payload relative to StandardRoot.
 public function Decode(StandardRoot: string; Data: array of uint8): option of LoadedSdk;
 begin
   const Limit: int64 := Data.Length() - 4;
@@ -253,15 +260,16 @@ begin
   return Ok(DigestBytes(Stream.Finish(Out)));
 end function;
 
-// Validate StandardRoot and encode a portable, path-independent std.index payload.
-// Retain the indexed file contents in Sources for compilation of the same snapshot.
+// Read StandardRoot with ReadProjectManifest and ReadWorkspaceManifest.
+// Return the resolved index, its encoding, and unit paths. DigestBytes covers the
+// inputs in Sources, which also supplies the matching files for compilation.
 public function Build(
   StandardRoot: string;
   var Sources: Files.Cache;
   ReadProjectManifest: function(Path: string; Bytes: array of uint8): Model.ProjectSpec;
   ReadWorkspaceManifest: function(Path: string; Bytes: array of uint8): Model.WorkspaceSpec;
   DigestBytes: function(Data: array of uint8): array of uint8
-): result of (array of uint8, string);
+): result of (BuiltIndex, string);
 requires StandardRoot <> '';
 begin
   const Style: Paths.Style := Paths.NativeStyle();
@@ -275,6 +283,8 @@ begin
       return Error('Cannot read ' + ManifestPath);
   end case;
   const Spec: Model.WorkspaceSpec := ReadWorkspaceManifest(ManifestPath, RawWorkspace);
+  var Manifests: dict of string to array of uint8 := [:];
+  Manifests[ManifestPath] := RawWorkspace;
   var Pending: array of string := Spec.Projects;
   var Seen: dict of string to string := [:];
   var Projects: array of Model.ProjectSpec := [];
@@ -294,6 +304,7 @@ begin
         return Error('Cannot read ' + Path);
     end case;
     const Project: Model.ProjectSpec := ReadProjectManifest(Path, RawProject);
+    Manifests[Project.Path] := RawProject;
     Seen[Key] := Project.Path;
     Pending := Pending + Project.References;
     var Contents: array of option of array of uint8 := [];
@@ -343,7 +354,7 @@ begin
       try RelativeKey(Root, Project.Root)
     end if;
     Stream.Text(var Out, try RelativeKey(Root, Project.Path));
-    Stream.Frame(var Out, Files.Bytes(var Sources, Project.Path, false).Unwrap());
+    Stream.Frame(var Out, Manifests[Project.Path]);
     Stream.Text(var Out, RelDir);
     Stream.Text(var Out, RelRoot);
     Stream.Text(var Out, Project.Name);
@@ -355,27 +366,46 @@ begin
     Stream.Texts(var Out, try RelativeList(Root, Project.InternalFiles));
   end for;
   var UnitNames: ArrayList.Buffer of string := ArrayList.Empty();
+  var EntryCount: int64 := 0;
   for Row: Maps.Entry of (string, array of Units.Candidate) in Maps.Entries(Catalog.Units) do
     ArrayList.Append(var UnitNames, Row.Key);
+    EntryCount := EntryCount + Row.Value.Length();
   end for;
 
-  const SortedNames: array of string := Arrays.Sort(ArrayList.Finish(UnitNames));
-  var EntryCount: int64 := 0;
-  for Name: string in SortedNames do
-    EntryCount := EntryCount + Maps.TryGet(Catalog.Units, Name).Unwrap().Length();
-  end for;
-
+  var UnitPaths: dict of string to string := [:];
   Stream.Number(var Out, EntryCount);
-  for Name: string in SortedNames do
-    for Candidate: Units.Candidate in Maps.TryGet(Catalog.Units, Name).Unwrap() do
+  for Name: string in Arrays.Sort(ArrayList.Finish(UnitNames)) do
+    const Candidates: array of Units.Candidate := Maps.TryGet(Catalog.Units, Name).Unwrap();
+    for Candidate: Units.Candidate in Candidates do
+      const Path: string := try RelativeKey(Root, Candidate.Path);
+      if Candidates.Length() = 1 then
+        UnitPaths[Name] := Path;
+      end if;
+
       Stream.Text(var Out, Name);
       Stream.Number(var Out, Candidate.Project);
-      Stream.Text(var Out, try RelativeKey(Root, Candidate.Path));
+      Stream.Text(var Out, Path);
       Stream.Flag(var Out, Candidate.InternalOnly);
     end for;
   end for;
 
-  return Ok(Wire.Seal(Stream.Finish(Out)));
+  const Data: array of uint8 := Wire.Seal(Stream.Finish(Out));
+  if Data.Length() > MaxBytes then
+    return Error('Standard-library index exceeds the size limit for ' + Root + '.');
+  end if;
+
+  return Ok(
+    BuiltIndex(
+      Sdk := LoadedSdk(
+        Digest := Digest,
+        Manifests := Manifests,
+        Roots := Roots,
+        Projects := Projects,
+        Index := Catalog
+      ),
+      Data := Data, Paths := UnitPaths
+    )
+  );
 end function;
 
 end unit;

@@ -2,6 +2,8 @@
 
 unit Compiler.Backend.X64.Machine.Updates;
 
+uses Std.Math.Bits as Bits;
+
 uses Compiler.Backend.Bindings.Imports as Imports;
 uses Compiler.Backend.Code as Code;
 uses Compiler.Backend.Code.Buffer as Buffer;
@@ -12,6 +14,7 @@ uses Compiler.Backend.X64.Encoding as Encoding;
 uses Compiler.Backend.X64.Frames.Layout as Frame;
 uses Compiler.Backend.X64.Machine.Indexed as Indexed;
 uses Compiler.Backend.X64.Machine.Objects as Objects;
+uses Compiler.Backend.X64.Machine.Transfers as Transfers;
 uses Compiler.Ssa.Opcodes as Op;
 uses Compiler.Ssa.Passes.Exclusive as Exclusive;
 uses Compiler.Ssa.Program as Program;
@@ -40,11 +43,7 @@ begin
     const Skip: uint64 := Buffer.Reserve(Code.Output(F.State), cast 1 as uint64);
     Frame.LoadValue(F, Encoding.Rax, Step.Inputs[1]);
     ClearFlag(F);
-    if not Code.HasFailed(F.State) then
-      const Dist: int64 := cast Code.Here(F.State) as int64 - cast Skip as int64 - 1;
-      Mem.StoreU8(Buffer.Data(Code.Output(F.State)), Skip, cast Dist as uint8);
-    end if;
-
+    Transfers.PatchShort(F.State, Skip, Code.Here(F.State));
     return;
   end if;
 
@@ -55,13 +54,6 @@ begin
   end if;
 
   ClearFlag(F);
-end procedure;
-
-procedure EmitStoreBorrow(F: Frame.Layout; Step: Machine.Instruction);
-begin
-  Frame.LoadValue(F, Encoding.Arg0, Step.Inputs[0]);
-  Frame.LoadValue(F, Encoding.Arg1, Step.Inputs[1]);
-  Encoding.CallImport(F.State, Imports.FpnBorrowStore);
 end procedure;
 
 // Return the runtime routine for a replace or append operation, or Code.Missing.
@@ -129,153 +121,146 @@ begin
   return cast 0 as uint64;
 end function;
 
-procedure EmitScalarStore(F: Frame.Layout; Import: uint64; Width: uint64);
+function Jump(State: Mem.Address; Opcode: uint64): uint64;
+begin
+  Code.Emit(State, Opcode);
+  return Buffer.Reserve(Code.Output(State), 1);
+end function;
+
+// A proven handle can point to the root slot or to a path inside its value.
+// Only the root case needs no shared-parent or packed-element handling.
+procedure EmitBorrow(F: Frame.Layout; Step: Machine.Instruction);
 begin
   const State: Mem.Address := F.State;
-  const Base: uint64 := Encoding.Arg0 and cast 7 as uint64;
-  Objects.EmitNullCheck(State, Encoding.Arg0);
-  Code.EmitBytes(State, [$0f, $84]);
-  const NullJump: uint64 := Code.Here(State);
-  Code.Emit32(State, cast 0 as uint64);
-  Objects.EmitBoundsCompare(State, Encoding.Arg0, Encoding.Arg1);
-  Code.EmitBytes(State, [$0f, $83]);
-  const BoundsJump: uint64 := Code.Here(State);
-  Code.Emit32(State, cast 0 as uint64);
-  // Require exclusive bit set, strong <= 1 or strong - 1 <= drops, and no weak references.
-  Code.EmitBytes(State, [$f6, cast ($80 or Base) as uint8]);
-  Code.Emit32(State, Layout.ObjectExclusive);
-  Code.Emit(State, cast 1 as uint64);
-  Code.EmitBytes(State, [$0f, $84]);
-  const ExclJump: uint64 := Code.Here(State);
-  Code.Emit32(State, cast 0 as uint64);
-  Code.EmitBytes(State, [$48, $8b, cast ($80 or Base) as uint8]);
-  Code.Emit32(State, Layout.ObjectStrong);
-  Code.EmitBytes(State, [$48, $83, $f8, 1, $76]);
-  const StrongOkJump: uint64 := Buffer.Reserve(Code.Output(State), cast 1 as uint64);
-  Code.EmitBytes(State, [$48, $ff, $c8]);
-  Code.EmitBytes(State, [$48, $3b, cast ($80 or Base) as uint8]);
-  Code.Emit32(State, Layout.ObjectDrops);
-  Code.EmitBytes(State, [$0f, $87]);
-  const StrongJump: uint64 := Code.Here(State);
-  Code.Emit32(State, cast 0 as uint64);
-  if not Code.HasFailed(State) then
-    const Skip: int64 := cast Code.Here(State) as int64 - cast StrongOkJump as int64 - 1;
-    Mem.StoreU8(Buffer.Data(Code.Output(State)), StrongOkJump, cast Skip as uint8);
+  const Store: boolean := Step.Kind = Op.StoreBorrow;
+  Frame.LoadValue(F, Encoding.Arg0, Step.Inputs[0]);
+  if Store then
+    Frame.LoadValue(F, Encoding.Arg1, Step.Inputs[1]);
   end if;
 
-  Code.EmitBytes(State, [$80, cast ($b8 or Base) as uint8]);
-  Code.Emit32(State, Layout.ObjectWeak);
-  Code.Emit(State, cast 0 as uint64);
-  Code.EmitBytes(State, [$0f, $85]);
-  const WeakJump: uint64 := Code.Here(State);
-  Code.Emit32(State, cast 0 as uint64);
+  const Proven: boolean := (Step.Bits and cast 1 as uint64) <> cast 0 as uint64;
+  const Direct: boolean := Step.Bits = Op.DirectBorrow;
+  var Done: uint64 := 0;
+  var Nested: uint64 := 0;
+  if Proven and not Direct then
+    Encoding.IndirectOp(State, $83, 7, Encoding.Arg0, Layout.ObjectLength);
+    Code.Emit(State, Layout.BorrowSlots);
+    Nested := Jump(State, $75);
+  end if;
 
-  Indexed.Store(
+  if Proven then
+    Encoding.IndirectOp(
+      State,
+      $8b,
+      Encoding.Rax,
+      Encoding.Arg0,
+      Layout.ObjectFields + Layout.BorrowRoot * Layout.WordSize
+    );
+    if Store then
+      Encoding.IndirectOp(State, $89, Encoding.Arg1, Encoding.Rax, 0);
+    else
+      Encoding.IndirectOp(State, $8b, Encoding.Rax, Encoding.Rax, 0);
+    end if;
+  end if;
+
+  if not Direct then
+    if Proven then
+      Done := Jump(State, $eb);
+      Transfers.PatchShort(State, Nested, Code.Here(State));
+    end if;
+
+    Encoding.CallImport(
+      State, if Store then
+        Imports.FpnBorrowStore
+      else
+        Imports.FpnBorrowLoad
+      end if
+    );
+    if Proven then
+      Transfers.PatchShort(State, Done, Code.Here(State));
+    end if;
+  end if;
+
+  if not Store then
+    Frame.SaveValue(F, Step.Destination);
+  end if;
+end procedure;
+
+// Keep Arg0..Arg2 intact for the runtime fallback. Only RAX is scratch.
+procedure EmitUpdate(F: Frame.Layout; Import: uint64; Width: uint64; Offset: uint64);
+begin
+  const State: Mem.Address := F.State;
+  const Base: uint64 := Encoding.Arg0 and 7;
+  const Append: boolean := Import = Imports.FpnArrayAppendOne;
+  const Field: boolean := Import = Imports.FpnFieldUpdate;
+  Objects.EmitNullCheck(State, Encoding.Arg0);
+  const NullJump: uint64 := Jump(State, $74);
+
+  if Append then
+    // Compare the length to the capacity in elements before incrementing it.
+    Encoding.IndirectOp(State, $8b, Encoding.Rax, Encoding.Arg0, Layout.ObjectBytes);
+    Encoding.ImmediateOp(State, 5, Encoding.Rax, Layout.ObjectHeader);
+    Encoding.ShiftImmediate(State, Encoding.RightShift, Encoding.Rax, Bits.TrailingZeros(Width));
+    Encoding.IndirectOp(State, $39, Encoding.Rax, Encoding.Arg0, Layout.ObjectLength);
+  else
+    Objects.EmitBoundsCompare(State, Encoding.Arg0, Encoding.Arg1);
+  end if;
+  const BoundsJump: uint64 := Jump(State, $73);
+  var SameJump: uint64 := 0;
+  if Field then
+    Encoding.IndirectOp(State, $8b, Encoding.Rax, Encoding.Arg0, Offset);
+    Encoding.RegisterOp(State, $39, Encoding.Arg2, Encoding.Rax);
+    SameJump := Jump(State, $74);
+  end if;
+
+  // Match Runtime.Objects.Exclusive, including deferred drops and weak references.
+  Code.EmitBytes(
     State,
-    Encoding.Arg0,
-    Encoding.Arg1,
-    Encoding.Arg2,
-    Width,
-    Layout.ObjectFields
+    [$f6, cast ($40 or Base) as uint8, cast Layout.ObjectExclusive as uint8, 1]
   );
-  Encoding.Move(State, Encoding.Rax, Encoding.Arg0);
-  Code.Emit(State, cast $e9 as uint64);
-  const DoneJump: uint64 := Code.Here(State);
-  Code.Emit32(State, cast 0 as uint64);
-
-  const SlowSite: uint64 := Code.Here(State);
-  Encoding.CallImport(State, Import);
-
-  const DoneSite: uint64 := Code.Here(State);
-  if not Code.HasFailed(State) then
-    Buffer.Put32(Code.Output(State), NullJump, SlowSite - NullJump - cast 4 as uint64);
-    Buffer.Put32(Code.Output(State), BoundsJump, SlowSite - BoundsJump - cast 4 as uint64);
-    Buffer.Put32(Code.Output(State), ExclJump, SlowSite - ExclJump - cast 4 as uint64);
-    Buffer.Put32(Code.Output(State), StrongJump, SlowSite - StrongJump - cast 4 as uint64);
-    Buffer.Put32(Code.Output(State), WeakJump, SlowSite - WeakJump - cast 4 as uint64);
-    Buffer.Put32(Code.Output(State), DoneJump, DoneSite - DoneJump - cast 4 as uint64);
-  end if;
-end procedure;
-
-procedure EmitFieldFast(F: Frame.Layout; Import: uint64; Offset: uint64);
-begin
-  const State: Mem.Address := F.State;
-  const Base: uint64 := Encoding.Arg0 and cast 7 as uint64;
-  Objects.EmitNullCheck(State, Encoding.Arg0);
-  Code.EmitBytes(State, [$0f, $84]);
-  const NullJump: uint64 := Code.Here(State);
-  Code.Emit32(State, cast 0 as uint64);
-  Objects.EmitBoundsCompare(State, Encoding.Arg0, Encoding.Arg1);
-  Code.EmitBytes(State, [$0f, $83]);
-  const BoundsJump: uint64 := Code.Here(State);
-  Code.Emit32(State, cast 0 as uint64);
-
-  // Identity fast path: writing an unchanged scalar field leaves the object intact.
-  Encoding.IndirectOp(State, cast $8b as uint64, Encoding.Rax, Encoding.Arg0, Offset);
-  Encoding.RegisterOp(State, cast $39 as uint64, Encoding.Arg2, Encoding.Rax);
-  Code.EmitBytes(State, [$0f, $84]);
-  const SameJump: uint64 := Code.Here(State);
-  Code.Emit32(State, cast 0 as uint64);
-
-  // Require exclusive bit set, strong <= 1 or strong - 1 <= drops, and no weak references.
-  Code.EmitBytes(State, [$f6, cast ($80 or Base) as uint8]);
-  Code.Emit32(State, Layout.ObjectExclusive);
-  Code.Emit(State, cast 1 as uint64);
-  Code.EmitBytes(State, [$0f, $84]);
-  const ExclJump: uint64 := Code.Here(State);
-  Code.Emit32(State, cast 0 as uint64);
-  Code.EmitBytes(State, [$48, $8b, cast ($80 or Base) as uint8]);
-  Code.Emit32(State, Layout.ObjectStrong);
-  Code.EmitBytes(State, [$48, $83, $f8, 1, $76]);
-  const StrongOkJump: uint64 := Buffer.Reserve(Code.Output(State), cast 1 as uint64);
+  const Shared: uint64 := Jump(State, $74);
+  Encoding.IndirectOp(State, $8b, Encoding.Rax, Encoding.Arg0, Layout.ObjectStrong);
+  Encoding.ImmediateOp(State, 7, Encoding.Rax, 1);
+  const Single: uint64 := Jump(State, $76);
   Code.EmitBytes(State, [$48, $ff, $c8]);
-  Code.EmitBytes(State, [$48, $3b, cast ($80 or Base) as uint8]);
-  Code.Emit32(State, Layout.ObjectDrops);
-  Code.EmitBytes(State, [$0f, $87]);
-  const StrongJump: uint64 := Code.Here(State);
-  Code.Emit32(State, cast 0 as uint64);
-  if not Code.HasFailed(State) then
-    const Skip: int64 := cast Code.Here(State) as int64 - cast StrongOkJump as int64 - 1;
-    Mem.StoreU8(Buffer.Data(Code.Output(State)), StrongOkJump, cast Skip as uint8);
+  Encoding.IndirectOp(State, $3b, Encoding.Rax, Encoding.Arg0, Layout.ObjectDrops);
+  const Strong: uint64 := Jump(State, $77);
+  Transfers.PatchShort(State, Single, Code.Here(State));
+  Code.EmitBytes(State, [$80, cast ($78 or Base) as uint8, cast Layout.ObjectWeak as uint8, 0]);
+  const Weak: uint64 := Jump(State, $75);
+
+  if Append then
+    Encoding.IndirectOp(State, $8b, Encoding.Rax, Encoding.Arg0, Layout.ObjectLength);
+    Indexed.Store(State, Encoding.Arg0, Encoding.Rax, Encoding.Arg1, Width, Layout.ObjectFields);
+    Encoding.IndirectOp(State, $ff, 0, Encoding.Arg0, Layout.ObjectLength);
+  elsif Field then
+    Encoding.IndirectOp(State, $89, Encoding.Arg2, Encoding.Arg0, Offset);
+    Transfers.PatchShort(State, SameJump, Code.Here(State));
+  else
+    Indexed.Store(State, Encoding.Arg0, Encoding.Arg1, Encoding.Arg2, Width, Layout.ObjectFields);
   end if;
 
-  Code.EmitBytes(State, [$80, cast ($b8 or Base) as uint8]);
-  Code.Emit32(State, Layout.ObjectWeak);
-  Code.Emit(State, cast 0 as uint64);
-  Code.EmitBytes(State, [$0f, $85]);
-  const WeakJump: uint64 := Code.Here(State);
-  Code.Emit32(State, cast 0 as uint64);
-  Encoding.IndirectOp(State, cast $89 as uint64, Encoding.Arg2, Encoding.Arg0, Offset);
-
-  const SameSite: uint64 := Code.Here(State);
   Encoding.Move(State, Encoding.Rax, Encoding.Arg0);
-  Code.Emit(State, cast $e9 as uint64);
-  const DoneJump: uint64 := Code.Here(State);
-  Code.Emit32(State, cast 0 as uint64);
+  const Done: uint64 := Jump(State, $eb);
 
-  const SlowSite: uint64 := Code.Here(State);
+  const Slow: uint64 := Code.Here(State);
+  Transfers.PatchShort(State, NullJump, Slow);
+  Transfers.PatchShort(State, BoundsJump, Slow);
+  Transfers.PatchShort(State, Shared, Slow);
+  Transfers.PatchShort(State, Strong, Slow);
+  Transfers.PatchShort(State, Weak, Slow);
   Encoding.CallImport(State, Import);
-
-  const DoneSite: uint64 := Code.Here(State);
-  if not Code.HasFailed(State) then
-    Buffer.Put32(Code.Output(State), NullJump, SlowSite - NullJump - cast 4 as uint64);
-    Buffer.Put32(Code.Output(State), BoundsJump, SlowSite - BoundsJump - cast 4 as uint64);
-    Buffer.Put32(Code.Output(State), SameJump, SameSite - SameJump - cast 4 as uint64);
-    Buffer.Put32(Code.Output(State), ExclJump, SlowSite - ExclJump - cast 4 as uint64);
-    Buffer.Put32(Code.Output(State), StrongJump, SlowSite - StrongJump - cast 4 as uint64);
-    Buffer.Put32(Code.Output(State), WeakJump, SlowSite - WeakJump - cast 4 as uint64);
-    Buffer.Put32(Code.Output(State), DoneJump, DoneSite - DoneJump - cast 4 as uint64);
-  end if;
+  Transfers.PatchShort(State, Done, Code.Here(State));
 end procedure;
 
-// Emit a share, replace, append, or borrowed store operation.
+// Emit a share, replace, append or borrow access. Return false for unsupported types.
 public function Emit(F: Frame.Layout; Graph: Machine.Routine; Step: Machine.Instruction): boolean;
 begin
   if Step.Kind = Op.Share then
     EmitShare(F, Step);
     return true;
-  elsif Step.Kind = Op.StoreBorrow then
-    EmitStoreBorrow(F, Step);
+  elsif Step.Kind in [Op.LoadBorrow, Op.StoreBorrow] then
+    EmitBorrow(F, Step);
     return true;
   end if;
 
@@ -303,8 +288,9 @@ begin
     end if;
   end if;
 
-  const Width: uint64 := if (Step.Kind = Op.ReplaceIndex)
-    and (Import = Imports.FpnArrayUpdate)
+  const Width: uint64 := if ((Import = Imports.FpnArrayUpdate) or ((Import =
+    Imports.FpnArrayAppendOne)
+    and (Step.Aux1 = Exclusive.Consumes)))
     and (Code.Get(F.State, Code.ApplicationEntries) = cast 0 as uint64)
   then
     ScalarElementWidth(Graph, Step)
@@ -320,11 +306,8 @@ begin
     and not Types.Managed(
     Prog, Types.Desc(Prog, Graph.RegisterTypes[Step.Inputs[0]]).FieldTypes[cast Step.Aux0 as int64]
   );
-  if Width <> cast 0 as uint64 then
-    EmitScalarStore(F, Import, Width);
-  elsif FieldFast then
-    const Offset: uint64 := Layout.ObjectFields + Step.Aux0 * Layout.WordSize;
-    EmitFieldFast(F, Import, Offset);
+  if (Width <> 0) or FieldFast then
+    EmitUpdate(F, Import, Width, Layout.ObjectFields + Step.Aux0 * Layout.WordSize);
   else
     Encoding.CallImport(F.State, Import);
   end if;

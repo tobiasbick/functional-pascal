@@ -1,0 +1,87 @@
+// [Documentation](../../../../../../../../docs/pascal/program-structure/build/distribution.md#release-archives)
+
+unit Compiler.Cli.Commands.Sdk.Distribution.Archive;
+
+uses Std.Collections.Arrays as Arrays;
+uses Std.Collections.Dictionaries as Dict;
+uses Std.Console as Console;
+uses Std.Io.Fs.File as File;
+uses Std.Text.Strings as S;
+
+uses Compiler.Cli.Commands.Sdk.Inventory as Inventory;
+uses Compiler.Cli.Commands.Sdk.Layout as Layout;
+uses Compiler.Cli.Commands.Sdk.Processes as Steps;
+uses Compiler.Cli.Commands.Sdk.Publication as Publication;
+uses Compiler.Cli.Commands.Sdk.Storage as Storage;
+
+const Output: string := 'build/' + Layout.Package;
+const Pending: string := Output + '.new';
+const Manifest: string := Layout.State + 'package-files';
+const Stamp: string := Layout.State + 'package';
+
+function Pack(): result of (boolean, string);
+begin
+#if target.os = 'windows'
+  const Options: array of string := ['--format=zip'];
+#else
+  const Options: array of string := [
+    '--gzip',
+    '--numeric-owner',
+    '--owner=0',
+    '--group=0',
+    '--no-recursion'
+  ];
+#endif
+  return Steps.RunIn(
+    'Create ' + Layout.Package, 'tar',
+    ['--create'] + Options + ['--file=../' + Pending, '--files-from=../' + Manifest],
+    'bin'
+  );
+end function;
+
+function Signature(Names: array of string): result of (string, string);
+begin
+  var Keys: dict of string to string := [:];
+  var Seen: dict of string to boolean := [:];
+  for Name: string in Names do
+    const Key: string := try Publication.Installed(Name, var Seen);
+    if Key = '' then
+      return Error('Missing SDK archive entry: ' + Name);
+    end if;
+
+    Keys[Name] := Key;
+  end for;
+
+  return Ok(Inventory.Digest(Keys));
+end function;
+
+// Package only the published Files. Return true when the archive changed or a diagnostic.
+public function Package(Files: dict of string to string): result of (boolean, string);
+requires Files.Length() > 0;
+begin
+  const Names: array of string := Arrays.Sort(Dict.Keys(Files));
+  const Key: string := try Signature(Names);
+
+  discard try Storage.Prepare(Output);
+  const Current: string := try Storage.Key(Output);
+  if (Current <> '') and ((try Storage.Read(Stamp)) = Key + ':' + Current) then
+    Console.WriteErrorLn('-- Reusing verified package ' + Layout.Package);
+    return Ok(false);
+  end if;
+
+  discard try Storage.Save(Manifest, S.Join(Names, #10) + #10);
+  discard try Storage.Remove(Pending);
+  discard try Pack();
+  const Digest: string := try Storage.Key(Pending);
+  if (Digest = '') or (Key <> (try Signature(Names))) then
+    discard try Storage.Remove(Pending);
+    return Error('Incomplete archive or changed SDK files during packaging.');
+  end if;
+
+  discard try Storage.AtPath(File.MoveReplacing(Pending, Output), Output);
+  discard try Storage.Save(Stamp, Key + ':' + Digest);
+  return Ok(true);
+end function;
+
+end unit;
+

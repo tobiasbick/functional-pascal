@@ -10,27 +10,10 @@ uses Std.Io.Fs.Temp as Temp;
 uses Std.Test as Test;
 uses Std.Test.Assert as Assert;
 
-uses Compiler.Source.Wire.Stream as Stream;
+uses Compiler.Workspace.Cache as Cache;
 uses Compiler.Workspace.Cache.Gc as Gc;
 uses Compiler.Workspace.Cache.Policy as Policy;
 uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
-
-function EncodeBuildReceipt(
-  Owner: string;
-  Context: string;
-  Image: array of uint8;
-  Target: string
-): array of uint8;
-begin
-  var Out: Stream.Writer := Stream.Writer();
-  Stream.Append(var Out, 'FPASARTIFACT3'.ToUtf8Bytes());
-  Stream.Text(var Out, Owner);
-  Stream.Text(var Out, Context);
-  Stream.Frame(var Out, Image);
-  Stream.Text(var Out, Target);
-  Stream.Number(var Out, 0);
-  return Stream.Finish(Out);
-end function;
 
 const Hex16: string := '0123456789abcdef';
 const Hex80: string := '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
@@ -238,12 +221,23 @@ begin
   // Build receipt pointing at a missing executable target is expired as dead.
   const MissingTarget: string := Paths.Join(Home, 'gone.exe', Paths.NativeStyle());
   const DeadName: string := '1111111111111111.build';
-  WriteAgedFile(
-    Home,
-    DeadName,
-    EncodeBuildReceipt('demo', 'ctx', [1, 2, 3], MissingTarget),
-    Now
-  );
+  const Path: string := Harness.Join(Home, DeadName);
+  discard Cache.Save(
+    Path,
+    Cache.Entry(
+      Owner := 'demo',
+      Context := 'ctx',
+      Image := [1, 2, 3],
+      Target := MissingTarget,
+      Files := [:]
+    )
+  ).Unwrap();
+  discard Fs.SetTime(
+    Path,
+    Fs.TimeField.Modified,
+    Fs.FileTime(Seconds := Now, Nanoseconds := 0),
+    false
+  ).Unwrap();
 
   // Five 250 KiB run artifacts (1250 KiB total > 1024 KiB budget).
   // Evicting oldest two leaves 750 KiB (<= 768 KiB low-water).

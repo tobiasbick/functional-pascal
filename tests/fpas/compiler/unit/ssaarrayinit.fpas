@@ -1,0 +1,171 @@
+// [Documentation](../../../../docs/pascal/program-structure/compiler/native-backend.md#scalar-ssa)
+
+unit Tests.Fpas.Compiler.Unit.SsaArrayInit;
+
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+uses Compiler.Ssa.ControlFlow as Flow;
+uses Compiler.Ssa.Model as Ssa;
+uses Compiler.Ssa.Opcodes as Op;
+uses Compiler.Ssa.Passes.ArrayInit as ArrayInit;
+uses Compiler.Ssa.Passes.DeadCodeElimination as Dce;
+uses Compiler.Ssa.Passes.Simplify as Simplify;
+uses Compiler.Ssa.Scratch as Scratch;
+uses Compiler.Ssa.Verify as Verify;
+
+function AppendLoop(): Ssa.Graph;
+begin
+  const W: uint64 := Op.TypeInt64;
+  const U: uint64 := Op.TypeUInt64;
+  const B: uint64 := Op.TypeBoolean;
+  const Arr: uint64 := cast 200 as uint64;
+  // Block 0: Check := Convert(N -> uint64); Empty := MakeAggregate()[Aux1=2]; Zero := 0; One := 1; jump H(Zero, Empty)
+  // Block 1 (H, params [I=5, Out=6]): Cond := I < N; branch(Cond, Body=2, Exit=3)
+  // Block 2 (Body): Single := MakeAggregate(I)[Aux1=2]; NextOut := Concat(Out, Single); NextI := I + 1; jump H(NextI, NextOut)
+  // Block 3 (Exit): return Out
+  return Ssa.Graph(
+    ParameterCount := 1,
+    EntryTypes := [W],
+    EntryRoles := [Op.RoleValue],
+    EntrySlots := [-1],
+    ResultType := Arr,
+    ValueTypes := [W, U, Arr, W, W, W, Arr, B, Arr, Arr, W],
+    ValueRoles := array.CreateFilled(11, Op.RoleValue),
+    ValueTraced := [false, false, true, false, false, false, true, false, true, true, false],
+    Blocks := [
+      Ssa.Block(
+        Parameters := [0],
+        Operations := [
+          Ssa.Instruction(Kind := Op.Convert, Destination := 1, Inputs := [0], Pc := 1),
+          Ssa.Instruction(Kind := Op.MakeAggregate, Destination := 2, Aux1 := 2, Pc := 2),
+          Ssa.Instruction(
+            Kind := Op.ConstBits,
+            Destination := 3,
+            Bits := 0,
+            HasBits := true,
+            Pc := 3
+          ),
+          Ssa.Instruction(
+            Kind := Op.ConstBits,
+            Destination := 4,
+            Bits := 1,
+            HasBits := true,
+            Pc := 4
+          )
+        ],
+        Terminator := Op.TermJump,
+        Edges := [Ssa.Edge(Target := 1, Arguments := [3, 2])]
+      ),
+      Ssa.Block(
+        Parameters := [5, 6],
+        Operations := [
+          Ssa.Instruction(
+            Kind := Op.Compare,
+            Destination := 7,
+            Inputs := [5, 0],
+            Aux0 := 2,
+            Pc := 5
+          )
+        ],
+        Terminator := Op.TermBranch,
+        Operand := 7,
+        Edges := [Ssa.Edge(Target := 2), Ssa.Edge(Target := 3)]
+      ),
+      Ssa.Block(
+        Operations := [
+          Ssa.Instruction(
+            Kind := Op.MakeAggregate,
+            Destination := 8,
+            Inputs := [5],
+            Aux1 := 2,
+            Pc := 6
+          ),
+          Ssa.Instruction(Kind := Op.Concat, Destination := 9, Inputs := [6, 8], Pc := 7),
+          Ssa.Instruction(Kind := Op.Add, Destination := 10, Inputs := [5, 4], Pc := 8)
+        ],
+        Terminator := Op.TermJump,
+        Backward := true,
+        Edges := [Ssa.Edge(Target := 1, Arguments := [10, 9])]
+      ),
+      Ssa.Block(Terminator := Op.TermReturn, Operand := 6)
+    ]
+  );
+end function;
+
+@Test.Fact
+procedure ConvertsEmptyAppendLoopIntoPreAllocatedInitElement();
+begin
+  const Graph: Ssa.Graph := AppendLoop();
+  Assert.Equal('', Verify.Check(Graph));
+
+  var Changed: boolean := false;
+  var Out: Ssa.Graph := ArrayInit.Optimize(Graph, var Changed, false);
+  Assert.IsTrue(Changed);
+  Assert.Equal('', Verify.Check(Out));
+
+  Out := Dce.Optimize(Simplify.Optimize(Out));
+  Assert.Equal('', Verify.Check(Out));
+  var SawAlloc: boolean := false;
+  var SawInit: boolean := false;
+  for Body: Ssa.Block in Out.Blocks do
+    for Step: Ssa.Instruction in Body.Operations do
+      Assert.IsTrue(Step.Kind <> Op.Concat);
+      if Step.Kind = Op.AllocArray then
+        SawAlloc := true;
+      elsif Step.Kind = Op.InitElement then
+        SawInit := true;
+      end if;
+    end for;
+  end for;
+
+  Assert.IsTrue(SawAlloc);
+  Assert.IsTrue(SawInit);
+end procedure;
+
+procedure CheckUnchanged(Graph: Ssa.Graph);
+begin
+  Assert.Equal('', Verify.Check(Graph));
+
+  var Changed: boolean := false;
+  const Out: Ssa.Graph := ArrayInit.Optimize(Graph, var Changed, false);
+  Assert.IsFalse(Changed);
+  Assert.Equal(Graph, Out);
+end procedure;
+
+@Test.Fact
+procedure KeepsAnAppendWithANonUnitStep();
+begin
+  var Graph: Ssa.Graph := AppendLoop();
+  Graph.Blocks[0].Operations[3].Bits := 2;
+  CheckUnchanged(Graph);
+end procedure;
+
+@Test.Fact
+procedure KeepsAnAppendOfALoopParameter();
+begin
+  var Graph: Ssa.Graph := AppendLoop();
+  Graph.Blocks[2].Operations[1].Inputs[1] := 6;
+  CheckUnchanged(Graph);
+end procedure;
+
+@Test.Fact
+procedure DistinguishesParametersFromOperationsAndNewValues();
+begin
+  const Graph: Ssa.Graph := AppendLoop();
+  const Defs: Flow.DefTable := Flow.BuildDefs(Graph);
+  Assert.Equal(0, Flow.DefiningBlock(Defs, 0));
+  Assert.Equal(1, Flow.DefiningBlock(Defs, 6));
+  Assert.IsFalse(Flow.HasDef(Defs, 6));
+  Assert.IsTrue(Flow.HasDef(Defs, 7));
+  Assert.Equal(-1, Flow.DefiningBlock(Defs, Graph.ValueTypes.Length()));
+  Assert.IsFalse(Flow.HasDef(Defs, Graph.ValueTypes.Length()));
+  Flow.FreeDefs(Defs);
+
+  using const Storage: Scratch.Region := Scratch.Reserve(3 * Graph.Blocks.Length());
+  const Inc: Flow.IncomingTable := Flow.Incoming(Graph, Storage);
+  Assert.Equal(Flow.ComputeDominators(Graph.Blocks), Flow.IndexedDominators(Graph.Blocks, Inc));
+end procedure;
+
+end unit;
+

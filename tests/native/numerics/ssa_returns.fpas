@@ -127,6 +127,77 @@ begin
   end case;
 end function;
 
+function ForwardResult(
+  N: int64;
+  Text: string;
+  Previous: result of (int64, string)
+): result of (int64, string);
+begin
+  var Flag: int64 := N;
+  while Flag > 3 do
+    Flag := Flag - 4;
+  end while;
+
+  if Flag = 0 then
+    return Error(Text);
+  elsif Flag = 1 then
+    return Ok(N);
+  end if;
+
+  return Previous;
+end function;
+
+function ForwardOption(N: int64; Text: string; Previous: option of string): option of string;
+begin
+  var Flag: int64 := N;
+  while Flag > 3 do
+    Flag := Flag - 4;
+  end while;
+
+  if Flag = 1 then
+    return Some(Text);
+  elsif Flag = 0 then
+    return None;
+  end if;
+
+  return Previous;
+end function;
+
+procedure CheckForwardedVariants();
+begin
+  for I: int64 := 0 to 8 do
+    const Prior: result of (int64, string) := if I mod 2 = 0 then
+      Error(Fresh(I))
+    else
+      Ok(I)
+    end if;
+    const Maybe: option of string := if I mod 2 = 0 then
+      None
+    else
+      Some(Fresh(I))
+    end if;
+    const Outcome: result of (int64, string) := ForwardResult(I, Fresh(I), Prior);
+    const Choice: option of string := ForwardOption(I, Fresh(I), Maybe);
+    const Expected: string := Fresh(I);
+    if I mod 2 = 1 then
+      if (Outcome.Unwrap() <> I) or (Choice.Unwrap() <> Expected) then
+        panic('Lost a successful variant during an ARC commit');
+      end if;
+    else
+      case Outcome of
+        when Error(const Message: string):
+          Kept := Message;
+        when Ok(_):
+          panic('Lost the error tag');
+      end case;
+
+      if (Kept <> Expected) or (Choice is Some(_)) then
+        panic('Lost an error payload or option tag');
+      end if;
+    end if;
+  end for;
+end procedure;
+
 procedure CheckMixedReturns();
 begin
   for I: int64 := 0 to 8 do
@@ -176,6 +247,7 @@ end procedure;
 begin
   CheckLocal();
   CheckMixedReturns();
+  CheckForwardedVariants();
   CheckProjection();
   CheckEscapes();
   if (Kept <> Fresh(8)) or (Saved.Number <> 2) or (Saved.Text <> Fresh(1)) then

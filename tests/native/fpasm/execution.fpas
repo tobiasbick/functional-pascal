@@ -45,6 +45,8 @@ begin
       Failure(Directory, 'mixed', 'FP5102', 'storage.fpas:');
       Failure(Directory, 'last', 'FP5102', 'storage.fpas:');
       Failure(Directory, 'trap', 'FP5103: kernel failure', 'storage.fpasm:68)');
+      Failure(Directory, 'pair-short', 'FP5101', 'storage.fpasm:104)');
+      Failure(Directory, 'pair-wrap', 'FP5101', 'storage.fpasm:105)');
       Failure(Directory, 'no-exit', 'FP5101', 'storage.fpasm:92)');
     when 'scalars':
       Failure(Directory, 'return', 'FP5101', 'floating.fpasm:72)');

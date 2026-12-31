@@ -5,46 +5,60 @@ unit Compiler.Backend.X64.Object.Manifest;
 uses Std.Collections.ArrayList as ArrayList;
 uses Std.Collections.Arrays as Arrays;
 uses Std.Text.Strings as Strings;
-uses Std.Text.Utf8 as Utf8;
 
 uses Compiler.Backend.Code as Code;
+uses Compiler.Backend.X64.Object.Descriptors as Descriptors;
+uses Compiler.Backend.X64.Object.Keys as ObjectKeys;
+uses Compiler.Backend.X64.Object.Model as UnitObject;
 uses Compiler.Source.Files.RuntimeArchive as Archive;
-uses Compiler.Ssa.Model as Ssa;
-uses Compiler.Ssa.Opcodes as Op;
+uses Compiler.Source.Scanner.Characters as Characters;
 uses Compiler.Ssa.Program as Program;
-uses Compiler.Ssa.UnitObject as UnitObject;
 
-// Precomputed program and bundle-slot lookup tables returned by MaterializeWithIndex.
-public type PreparedIndex = record
-  // True when MaterializeWithIndex built valid lookup tables for the active bundles.
-  public Valid: boolean := false;
-  // Bundle index per Program.Routines slot, or -1 when absent or ambiguous.
-  public SlotBundle: array of int64 := [];
-  // Routine index inside SlotBundle[slot] per Program.Routines slot, or -1 when absent.
-  public SlotRoutine: array of int64 := [];
-  // Unique canonical routine keys mapped to Program.Routines indices (or Code.Missing).
-  public ProgRoutines: dict of string to uint64 := [:];
-  // Canonical type keys mapped to Program type IDs.
-  public ProgTypes: dict of string to uint64 := [:];
-  // Unique canonical global keys mapped to Program.Globals indices (or Code.Missing).
-  public ProgGlobals: dict of string to uint64 := [:];
-  // Canonical C import keys mapped to Program.CImports indices.
-  public ProgCImports: dict of string to uint64 := [:];
-  // Canonical C library keys mapped to Program.CLibraries indices.
-  public ProgCLibraries: dict of string to uint64 := [:];
-  // Memoized canonical type keys keyed by Program type ID.
-  public TypeKeyCache: dict of uint64 to string := [:];
+// Location of a routine object. Negative indices mean absent or ambiguous.
+public type RoutineRef = record
+  // Bundle in the order supplied to MaterializeWithIndex.
+  public BundleIndex: int64 := -1;
+  // Routine in that bundle.
+  public RoutineIndex: int64 := -1;
 end record;
 
-public type RoutineRef = record
-  public BundleIndex: int64;
-  public RoutineIndex: int64;
+// First slot for each kind of relocation in a bundle.
+public type Offsets = record
+  // Start of routine targets.
+  public Names: int64 := 0;
+  // Start of type IDs.
+  public TypeIds: int64 := 0;
+  // Start of global slots.
+  public Globals: int64 := 0;
+  // Start of C import slots.
+  public CImports: int64 := 0;
+  // Start of C library slots.
+  public CLibraries: int64 := 0;
+  // Start in the separate output string table.
+  public Strings: int64 := 0;
+end record;
+
+// Link inputs shared by reachability, object selection and code emission.
+public type PreparedIndex = record
+  // One object location for each program routine.
+  public Slots: array of RoutineRef := [];
+  // Offsets for each bundle in load order.
+  public Tables: array of Offsets := [];
+  // Program IDs, or Code.Missing for unresolved keys.
+  public Targets: array of uint64 := [];
+  // Number of string positions to allocate when linking.
+  public StringCount: int64 := 0;
+  // Canonical type keys needed to check optional object signatures.
+  public TypeKeyCache: dict of uint64 to string := [:];
 end record;
 
 // Standalone module-private globals keep each dictionary and buffer an independent exclusive root
 // so mutating one container never shares sibling containers through a borrowed record field.
 var MBundles: array of UnitObject.Bundle := [];
 var MByName: dict of string to RoutineRef := [:];
+// The original program already provides these types. Each decoded manifest
+// adds its new types to MTypesByKey, even before the linker needs their IDs.
+var MProgramTypes: dict of string to uint64 := [:];
 var MTypesByKey: dict of string to UnitObject.ManifestType := [:];
 var MGlobalsByKey: dict of string to UnitObject.ManifestGlobal := [:];
 var MCLibsByKey: dict of string to UnitObject.ManifestCLibrary := [:];
@@ -69,8 +83,8 @@ var MNewGlobals: ArrayList.Buffer of Program.Global := ArrayList.Empty();
 var MNewCLibs: ArrayList.Buffer of Program.CLibrary := ArrayList.Empty();
 var MNewCImports: ArrayList.Buffer of Program.CImport := ArrayList.Empty();
 var MNewRoutines: ArrayList.Buffer of Program.Routine := ArrayList.Empty();
-var MUsedBundles: dict of int64 to boolean := [:];
-var MDecodedBundles: dict of int64 to boolean := [:];
+var MUsedBundles: array of boolean := [];
+var MDecodedBundles: array of boolean := [];
 var MAllManifestsDecoded: boolean := false;
 var MActiveBundle: int64 := -1;
 var MGlobalInitPresent: dict of string to boolean := [:];
@@ -83,6 +97,7 @@ procedure ResetMaterializer();
 begin
   MBundles := [];
   MByName := [:];
+  MProgramTypes := [:];
   MTypesByKey := [:];
   MGlobalsByKey := [:];
   MCLibsByKey := [:];
@@ -107,8 +122,8 @@ begin
   MNewCLibs := ArrayList.Empty();
   MNewCImports := ArrayList.Empty();
   MNewRoutines := ArrayList.Empty();
-  MUsedBundles := [:];
-  MDecodedBundles := [:];
+  MUsedBundles := [];
+  MDecodedBundles := [];
   MAllManifestsDecoded := false;
   MActiveBundle := -1;
   MGlobalInitPresent := [:];
@@ -129,49 +144,48 @@ begin
   return false;
 end function;
 
-public function ProgramUsesParallel(Prog: Program.Module): boolean;
+// Index the routines in Bundle at Position by their canonical name in ByName.
+// Skip flags in ModeReject during lookup. Fallback retains the first mismatched
+// candidate for the final link, where prebuilt code can require a parallel program.
+public procedure IndexBundle(
+  var ByName: dict of string to RoutineRef;
+  Bundle: UnitObject.Bundle;
+  Position: int64;
+  ModeReject: int64;
+  Fallback: boolean
+);
+requires Position >= 0;
 begin
-  if Prog.Graphs.Length() > 0 then
-    return true;
-  end if;
-
-  for Routine: Program.Routine in Prog.Routines do
-    if Routine.Runtime or Routine.Omitted or Routine.Prebuilt then
+  for I: int64 := 0 to Bundle.Routines.Length() - 1 do
+    const Name: string := Bundle.Routines[I].Name;
+    const Compatible: boolean := (Bundle.Routines[I].Flags and ModeReject) = 0;
+    if not Compatible and not Fallback then
       continue;
     end if;
 
-    for Body: Ssa.Block in Routine.Graph.Blocks do
-      for Step: Ssa.Instruction in Body.Operations do
-        if Step.Kind in [Op.RunGraph, Op.RunBatch, Op.TaskCall, Op.GenerateParallel] then
-          return true;
-        end if;
-      end for;
-    end for;
+    if Name in ByName then
+      if not Strings.StartsWith(Name, 'g:') then
+        ByName[Name] := RoutineRef();
+        continue;
+      end if;
+
+      if not Fallback or not Compatible then
+        continue;
+      end if;
+    end if;
+
+    ByName[Name] := RoutineRef(BundleIndex := Position, RoutineIndex := I);
   end for;
+end procedure;
 
-  return false;
-end function;
-
-public function BuildRoutineIndex(
+function BuildRoutineIndex(
   Bundles: array of UnitObject.Bundle;
   ModeReject: int64
 ): dict of string to RoutineRef;
 begin
   var ByName: dict of string to RoutineRef := [:];
   for B: int64 := 0 to Bundles.Length() - 1 do
-    const Bundle: UnitObject.Bundle := Bundles[B];
-    for I: int64 := 0 to Bundle.Routines.Length() - 1 do
-      const Name: string := Bundle.Routines[I].Name;
-      if Name in ByName then
-        if not Strings.StartsWith(Name, 'g:') then
-          ByName[Name] := RoutineRef(BundleIndex := -1, RoutineIndex := -1);
-        elsif (Bundle.Routines[I].Flags and ModeReject) = 0 then
-          ByName[Name] := RoutineRef(BundleIndex := B, RoutineIndex := I);
-        end if;
-      else
-        ByName[Name] := RoutineRef(BundleIndex := B, RoutineIndex := I);
-      end if;
-    end for;
+    IndexBundle(var ByName, Bundles[B], B, ModeReject, true);
   end for;
 
   return ByName;
@@ -180,10 +194,10 @@ end function;
 function BuildIndex(
   Prog: Program.Module;
   Bundles: array of UnitObject.Bundle;
-  var TypeKeyCache: dict of uint64 to string
+  Names: array of string
 ): dict of string to RoutineRef;
 begin
-  const ParallelProgram: boolean := ProgramUsesParallel(Prog);
+  const ParallelProgram: boolean := Program.UsesParallel(Prog);
   const FirstReject: int64 := if ParallelProgram then
     UnitObject.FlagSerialOnly
   else
@@ -196,7 +210,7 @@ begin
         continue;
       end if;
 
-      const Name: string := UnitObject.RoutineKeyCached(Prog, cast I as uint64, var TypeKeyCache);
+      const Name: string := Names[I];
       if (Name <> '') and (Name in ByName) then
         const Ref: RoutineRef := ByName[Name];
         if (Ref.BundleIndex >= 0)
@@ -230,7 +244,7 @@ begin
   end for;
 
   for Item: UnitObject.ManifestGlobal in Bundle.Manifest.Globals do
-    UnitObject.MergeManifestGlobal(Item, var GlobalsOut, var OwnedGlobalByInitOut);
+    Descriptors.MergeManifestGlobal(Item, var GlobalsOut, var OwnedGlobalByInitOut);
   end for;
 
   for Item: UnitObject.ManifestCLibrary in Bundle.Manifest.CLibraries do
@@ -248,17 +262,16 @@ end procedure;
 
 function EnsureBundleManifestDecoded(BundleIdx: int64): result of (boolean, string);
 begin
-  if (BundleIdx < 0) or (BundleIdx >= MBundles.Length()) or (BundleIdx in MDecodedBundles) then
+  if (BundleIdx < 0) or (BundleIdx >= MBundles.Length()) or MDecodedBundles[BundleIdx] then
     return Ok(true);
   end if;
 
   MDecodedBundles[BundleIdx] := true;
   const Bundle: UnitObject.Bundle := MBundles[BundleIdx];
-  // Pass MTypeByKey directly without copying so its exclusive reference count stays 1.
   if Bundle.ManifestBytes.Length() > 0 then
-    return UnitObject.DecodeManifestInto(
+    return Descriptors.DecodeManifestInto(
       Bundle.ManifestBytes,
-      MTypeByKey,
+      MProgramTypes,
       var MTypesByKey,
       var MGlobalsByKey,
       var MOwnedGlobalByInit,
@@ -269,7 +282,7 @@ begin
 
   MergeInMemoryManifest(
     Bundle,
-    MTypeByKey,
+    MProgramTypes,
     var MTypesByKey,
     var MGlobalsByKey,
     var MOwnedGlobalByInit,
@@ -302,12 +315,12 @@ begin
   MStringsSeeded := true;
   const Limit: int64 := cast MBaseStrings as int64;
   for I: int64 := 0 to Limit - 1 do
-    case Utf8.Decode(Prog.Strings[I]) of
-      when Ok(const Text: string):
+    case Characters.TryRead(Prog.Strings[I], 0, Prog.Strings[I].Length()) of
+      when Some(const Text: string):
         if not (Text in MStringIds) then
           MStringIds[Text] := cast I as uint64;
         end if;
-      when Error(_):
+      when None:
         null;
     end case;
   end for;
@@ -337,10 +350,6 @@ end function;
 
 function EnsureStrings(Prog: Program.Module; Texts: array of string): array of uint64;
 begin
-  if Texts.Length() = 0 then
-    return [];
-  end if;
-
   var Ids: array of uint64 := array.CreateFilled(Texts.Length(), cast 0 as uint64);
   for I: int64 := 0 to Texts.Length() - 1 do
     Ids[I] := EnsureString(Prog, Texts[I]);
@@ -351,7 +360,7 @@ end function;
 
 procedure MarkBundleUsed(BundleIndex: int64);
 begin
-  if (BundleIndex < 0) or (BundleIndex in MUsedBundles) then
+  if (BundleIndex < 0) or MUsedBundles[BundleIndex] then
     return;
   end if;
 
@@ -380,14 +389,6 @@ begin
     const Existing: uint64 := MRoutineByKey[Name];
     if Existing = Code.Missing then
       return Error('ambiguous routine key in link manifest: ' + Name);
-    end if;
-
-    if (Existing < cast Prog.Routines.Length() as uint64)
-      and Prog.Routines[cast Existing as int64].Prebuilt
-      and (Name in MByName)
-    then
-      const ExistingRef: RoutineRef := MByName[Name];
-      EnqueueRoutineRef(Name, ExistingRef);
     end if;
 
     return Ok(Existing);
@@ -434,11 +435,7 @@ begin
   );
 
   if Obj.GenericTemplate <> '' then
-    var Args: array of int64 := if Obj.GenericArgs.Length() > 0 then
-      array.CreateFilled(Obj.GenericArgs.Length(), 0)
-    else
-      []
-    end if;
+    var Args: array of int64 := array.CreateFilled(Obj.GenericArgs.Length(), 0);
     for I: int64 := 0 to Obj.GenericArgs.Length() - 1 do
       Args[I] := cast (try EnsureType(var Prog, Obj.GenericArgs[I])) as int64;
     end for;
@@ -504,11 +501,10 @@ begin
       Desc.High := Mt.High;
     when Program.KindRecord:
       Desc.FieldNames := EnsureStrings(Prog, Mt.FieldNames);
-      var FieldTypes: array of uint64 := if Mt.FieldTypes.Length() > 0 then
-        array.CreateFilled(Mt.FieldTypes.Length(), cast 0 as uint64)
-      else
-        []
-      end if;
+      var FieldTypes: array of uint64 := array.CreateFilled(
+        Mt.FieldTypes.Length(),
+        cast 0 as uint64
+      );
       for I: int64 := 0 to Mt.FieldTypes.Length() - 1 do
         FieldTypes[I] := try EnsureType(var Prog, Mt.FieldTypes[I]);
       end for;
@@ -521,18 +517,16 @@ begin
       end if;
     when Program.KindEnum:
       Desc.First := Mt.FlavorOrArity;
-      var Variants: array of Program.VariantDesc := if Mt.Variants.Length() > 0 then
-        array.CreateFilled(Mt.Variants.Length(), Program.VariantDesc())
-      else
-        []
-      end if;
+      var Variants: array of Program.VariantDesc := array.CreateFilled(
+        Mt.Variants.Length(),
+        Program.VariantDesc()
+      );
       for I: int64 := 0 to Mt.Variants.Length() - 1 do
         const Mv: UnitObject.ManifestVariant := Mt.Variants[I];
-        var VarTypes: array of uint64 := if Mv.FieldTypes.Length() > 0 then
-          array.CreateFilled(Mv.FieldTypes.Length(), cast 0 as uint64)
-        else
-          []
-        end if;
+        var VarTypes: array of uint64 := array.CreateFilled(
+          Mv.FieldTypes.Length(),
+          cast 0 as uint64
+        );
         for J: int64 := 0 to Mv.FieldTypes.Length() - 1 do
           VarTypes[J] := try EnsureType(var Prog, Mv.FieldTypes[J]);
         end for;
@@ -549,11 +543,10 @@ begin
     when Program.KindCallable:
       Desc.First := try EnsureType(var Prog, Mt.FirstKey);
       Desc.Second := Mt.FlavorOrArity;
-      var ParamTypes: array of uint64 := if Mt.FieldTypes.Length() > 0 then
-        array.CreateFilled(Mt.FieldTypes.Length(), cast 0 as uint64)
-      else
-        []
-      end if;
+      var ParamTypes: array of uint64 := array.CreateFilled(
+        Mt.FieldTypes.Length(),
+        cast 0 as uint64
+      );
       for I: int64 := 0 to Mt.FieldTypes.Length() - 1 do
         ParamTypes[I] := try EnsureType(var Prog, Mt.FieldTypes[I]);
       end for;
@@ -568,11 +561,7 @@ begin
 
   ArrayList.Set(var MNewTypes, LocalIndex, Desc);
   if Mt.GenericTemplate <> '' then
-    var Args: array of int64 := if Mt.GenericArgs.Length() > 0 then
-      array.CreateFilled(Mt.GenericArgs.Length(), 0)
-    else
-      []
-    end if;
+    var Args: array of int64 := array.CreateFilled(Mt.GenericArgs.Length(), 0);
     for I: int64 := 0 to Mt.GenericArgs.Length() - 1 do
       Args[I] := cast (try EnsureType(var Prog, Mt.GenericArgs[I])) as int64;
     end for;
@@ -584,11 +573,10 @@ begin
   end if;
 
   if Mt.HasCAggregate then
-    var Parts: array of Program.CEightbyte := if Mt.CAggParts.Length() > 0 then
-      array.CreateFilled(Mt.CAggParts.Length(), Program.CEightbyte.Padding)
-    else
-      []
-    end if;
+    var Parts: array of Program.CEightbyte := array.CreateFilled(
+      Mt.CAggParts.Length(),
+      Program.CEightbyte.Padding
+    );
     for I: int64 := 0 to Mt.CAggParts.Length() - 1 do
       Parts[I] := case Mt.CAggParts[I] of
         when 1: Program.CEightbyte.Vector;
@@ -648,9 +636,7 @@ begin
     )
   );
   MGlobalByKey[Key] := GlobalIdx;
-  if Mg.InitializerName <> '' then
-    MGlobalInitPresent[Mg.InitializerName] := true;
-  end if;
+  MGlobalInitPresent[Mg.InitializerName] := true;
 
   return Ok(GlobalIdx);
 end function;
@@ -723,30 +709,26 @@ begin
   return Ok(ImportIdx);
 end function;
 
-procedure SeedProgramTables(Prog: Program.Module);
+function SeedProgramTables(Prog: Program.Module): array of string;
 begin
   for P: int64 := 0 to cast Program.FirstDescriptor as int64 - 1 do
     MTypeByKey[
-      UnitObject.TypeKeyCached(Prog, cast P as uint64, var MTypeKeyCache)
+      ObjectKeys.TypeKeyCached(Prog, cast P as uint64, var MTypeKeyCache)
     ] := cast P as uint64;
   end for;
 
   for I: int64 := 0 to Prog.Types.Length() - 1 do
     const TypeId: uint64 := Program.FirstDescriptor + cast I as uint64;
-    const Key: string := UnitObject.TypeKeyCached(Prog, TypeId, var MTypeKeyCache);
+    const Key: string := ObjectKeys.TypeKeyCached(Prog, TypeId, var MTypeKeyCache);
     if not (Key in MTypeByKey) then
       MTypeByKey[Key] := TypeId;
     end if;
   end for;
 
   const RoutineCount: int64 := Prog.Routines.Length();
-  var RoutineNames: array of string := if RoutineCount > 0 then
-    array.CreateFilled(RoutineCount, '')
-  else
-    []
-  end if;
+  var RoutineNames: array of string := array.CreateFilled(RoutineCount, '');
   for I: int64 := 0 to RoutineCount - 1 do
-    const Name: string := UnitObject.RoutineKeyCached(
+    const Name: string := ObjectKeys.RoutineKeyCached(
       Prog, cast I as uint64, var MTypeKeyCache
     );
     if Name = '' then
@@ -762,7 +744,7 @@ begin
   end for;
 
   for I: int64 := 0 to Prog.Globals.Length() - 1 do
-    const Key: string := UnitObject.GlobalKeyCached(
+    const Key: string := ObjectKeys.GlobalKeyCached(
       Prog, cast I as uint64, var MTypeKeyCache
     );
     if Key = '' then
@@ -782,21 +764,23 @@ begin
   end for;
 
   for I: int64 := 0 to Prog.CLibraries.Length() - 1 do
-    const Key: string := UnitObject.CLibraryKey(Prog, cast I as uint64);
+    const Key: string := ObjectKeys.CLibraryKey(Prog, cast I as uint64);
     if not (Key in MCLibByKey) then
       MCLibByKey[Key] := cast I as uint64;
     end if;
   end for;
 
   for I: int64 := 0 to Prog.CImports.Length() - 1 do
-    const Key: string := UnitObject.CImportKeyCached(
+    const Key: string := ObjectKeys.CImportKeyCached(
       Prog, cast I as uint64, var MTypeKeyCache
     );
     if (Key <> '') and not (Key in MCImportByKey) then
       MCImportByKey[Key] := cast I as uint64;
     end if;
   end for;
-end procedure;
+
+  return RoutineNames;
+end function;
 
 // A caller can reference the last global in a cached unit first. Keep existing
 // slots fixed and append newly linked globals in their owner's declaration order.
@@ -838,12 +822,27 @@ begin
   Prog.Globals := Prog.Globals + ArrayList.Finish(Ordered);
 end procedure;
 
+// Prebuilt references are resolved during traversal. A routine with a graph
+// can also reuse an object, but only if all its keys already exist in Prog.
+procedure MatchKeys(
+  var Targets: array of uint64;
+  Start: int64;
+  Keys: array of string;
+  Available: dict of string to uint64
+);
+begin
+  for I: int64 := 0 to Keys.Length() - 1 do
+    if (Targets[Start + I] = Code.Missing) and (Keys[I] in Available) then
+      Targets[Start + I] := Available[Keys[I]];
+    end if;
+  end for;
+end procedure;
+
 function MaterializeBody(
   var Prog: Program.Module;
   Bundles: array of UnitObject.Bundle
 ): result of (PreparedIndex, string);
 begin
-  var TypeKeyCache: dict of uint64 to string := [:];
   const TailCount: int64 := Archive.Selected.Texts.Length();
   const AppStringsLen: int64 := if (TailCount > 0) and (TailCount <= Prog.Strings.Length()) then
     Prog.Strings.Length() - TailCount
@@ -851,29 +850,48 @@ begin
     Prog.Strings.Length()
   end if;
   MBundles := Bundles;
-  MByName := BuildIndex(Prog, Bundles, var TypeKeyCache);
-  MTypeKeyCache := TypeKeyCache;
+  MUsedBundles := array.CreateFilled(Bundles.Length(), false);
+  MDecodedBundles := array.CreateFilled(Bundles.Length(), false);
   MBaseStrings := cast AppStringsLen as uint64;
   MBaseTypes := cast Prog.Types.Length() as uint64;
   MBaseGlobals := cast Prog.Globals.Length() as uint64;
   MBaseCLibs := cast Prog.CLibraries.Length() as uint64;
   MBaseCImports := cast Prog.CImports.Length() as uint64;
   MBaseRoutines := cast Prog.Routines.Length() as uint64;
-  SeedProgramTables(Prog);
+  const Names: array of string := SeedProgramTables(Prog);
+  MProgramTypes := MTypeByKey;
+  MByName := BuildIndex(Prog, Bundles, Names);
 
   for I: int64 := 0 to Prog.Routines.Length() - 1 do
     if not Prog.Routines[I].Prebuilt then
       continue;
     end if;
 
-    const Name: string := UnitObject.RoutineKeyCached(
-      Prog, cast I as uint64, var MTypeKeyCache
-    );
+    const Name: string := Names[I];
     if (Name <> '') and (Name in MByName) then
       const SeedRef: RoutineRef := MByName[Name];
       EnqueueRoutineRef(Name, SeedRef);
     end if;
   end for;
+
+  // One flat table avoids a copy of a bundle for each new target.
+  var Tables: array of Offsets := array.CreateFilled(Bundles.Length(), Offsets());
+  var TargetCount: int64 := 0;
+  var StringCount: int64 := 0;
+  for I: int64 := 0 to Bundles.Length() - 1 do
+    const Bundle: UnitObject.Bundle := Bundles[I];
+    const TypeIds: int64 := TargetCount + Bundle.Names.Length();
+    const Globals: int64 := TypeIds + Bundle.TypeKeys.Length();
+    const CImports: int64 := Globals + Bundle.Globals.Length();
+    const CLibs: int64 := CImports + Bundle.CImports.Length();
+    Tables[I] := Offsets(
+      Names := TargetCount, TypeIds := TypeIds, Globals := Globals,
+      CImports := CImports, CLibraries := CLibs, Strings := StringCount
+    );
+    TargetCount := CLibs + Bundle.CLibraries.Length();
+    StringCount := StringCount + Bundle.Strings.Length();
+  end for;
+  var Targets: array of uint64 := array.CreateFilled(TargetCount, Code.Missing);
 
   var BundleCursor: int64 := 0;
   var QueueCursor: int64 := 0;
@@ -930,6 +948,7 @@ begin
       MActiveBundle := Ref.BundleIndex;
       const Bundle: UnitObject.Bundle := MBundles[Ref.BundleIndex];
       const Obj: UnitObject.RoutineObject := Bundle.Routines[Ref.RoutineIndex];
+      const Base: Offsets := Tables[Ref.BundleIndex];
       var At: int64 := 0;
       while At + 2 < Obj.Links.Length() do
         const LinkKind: uint64 := cast Obj.Links[At + 1] as uint64;
@@ -937,24 +956,43 @@ begin
         At := At + 3;
         case LinkKind of
           when Code.TargetFunction, Code.TargetCallback:
-            if (LinkRef >= 0) and (LinkRef < Bundle.Names.Length()) then
-              discard try EnsureRoutine(var Prog, Bundle.Names[LinkRef]);
+            if (LinkRef >= 0) and (LinkRef < Bundle.Names.Length())
+              and (Targets[Base.Names + LinkRef] = Code.Missing)
+            then
+              Targets[Base.Names + LinkRef] := try EnsureRoutine(var Prog, Bundle.Names[LinkRef]);
             end if;
           when Code.TargetTypeSelector, Code.TargetTypeId32:
-            if (LinkRef >= 0) and (LinkRef < Bundle.TypeKeys.Length()) then
-              discard try EnsureType(var Prog, Bundle.TypeKeys[LinkRef]);
+            if (LinkRef >= 0) and (LinkRef < Bundle.TypeKeys.Length())
+              and (Targets[Base.TypeIds + LinkRef] = Code.Missing)
+            then
+              Targets[Base.TypeIds + LinkRef] := try EnsureType(var Prog, Bundle.TypeKeys[LinkRef]);
             end if;
           when Code.TargetGlobalData:
-            if (LinkRef >= 0) and (LinkRef < Bundle.Globals.Length()) then
-              discard try EnsureGlobal(var Prog, Bundle.Globals[LinkRef]);
+            if (LinkRef >= 0) and (LinkRef < Bundle.Globals.Length())
+              and (Targets[Base.Globals + LinkRef] = Code.Missing)
+            then
+              Targets[Base.Globals + LinkRef] := try EnsureGlobal(
+                var Prog,
+                Bundle.Globals[LinkRef]
+              );
             end if;
           when Code.TargetSymbolCache:
-            if (LinkRef >= 0) and (LinkRef < Bundle.CImports.Length()) then
-              discard try EnsureCImport(var Prog, Bundle.CImports[LinkRef]);
+            if (LinkRef >= 0) and (LinkRef < Bundle.CImports.Length())
+              and (Targets[Base.CImports + LinkRef] = Code.Missing)
+            then
+              Targets[Base.CImports + LinkRef] := try EnsureCImport(
+                var Prog,
+                Bundle.CImports[LinkRef]
+              );
             end if;
           when Code.TargetCLibrary:
-            if (LinkRef >= 0) and (LinkRef < Bundle.CLibraries.Length()) then
-              discard try EnsureCLibrary(Prog, Bundle.CLibraries[LinkRef]);
+            if (LinkRef >= 0) and (LinkRef < Bundle.CLibraries.Length())
+              and (Targets[Base.CLibraries + LinkRef] = Code.Missing)
+            then
+              Targets[Base.CLibraries + LinkRef] := try EnsureCLibrary(
+                Prog,
+                Bundle.CLibraries[LinkRef]
+              );
             end if;
           else
             null;
@@ -995,42 +1033,46 @@ begin
     Prog.Routines := Prog.Routines + ArrayList.Finish(MNewRoutines);
   end if;
 
-  const RoutineCount: int64 := Prog.Routines.Length();
-  var SlotBundle: array of int64 := if RoutineCount > 0 then
-    array.CreateFilled(RoutineCount, -1)
-  else
-    []
-  end if;
-  var SlotRoutine: array of int64 := if RoutineCount > 0 then
-    array.CreateFilled(RoutineCount, -1)
-  else
-    []
-  end if;
+  var Slots: array of RoutineRef := array.CreateFilled(Prog.Routines.Length(), RoutineRef());
+  var Optional: array of boolean := array.CreateFilled(Bundles.Length(), false);
   for Name: string in MRoutineByKey do
     const Slot: uint64 := MRoutineByKey[Name];
-    if (Slot <> Code.Missing) and (cast Slot as int64 < RoutineCount)
-      and (Name in MByName)
-    then
+    if (Slot <> Code.Missing) and (Name in MByName) then
       const Ref: RoutineRef := MByName[Name];
       if Ref.BundleIndex >= 0 then
-        const SlotIdx: int64 := cast Slot as int64;
-        SlotBundle[SlotIdx] := Ref.BundleIndex;
-        SlotRoutine[SlotIdx] := Ref.RoutineIndex;
+        const I: int64 := cast Slot as int64;
+        Slots[I] := Ref;
+        if not Prog.Routines[I].Prebuilt then
+          Optional[Ref.BundleIndex] := true;
+        end if;
       end if;
     end if;
   end for;
 
+  for I: int64 := 0 to Bundles.Length() - 1 do
+    const Bundle: UnitObject.Bundle := Bundles[I];
+    const Base: Offsets := Tables[I];
+    if Optional[I] then
+      MatchKeys(var Targets, Base.Names, Bundle.Names, MRoutineByKey);
+      MatchKeys(var Targets, Base.TypeIds, Bundle.TypeKeys, MTypeByKey);
+      MatchKeys(var Targets, Base.CImports, Bundle.CImports, MCImportByKey);
+      MatchKeys(var Targets, Base.CLibraries, Bundle.CLibraries, MCLibByKey);
+    end if;
+
+    // AppendGlobals can change provisional slots to preserve initializer order.
+    for J: int64 := 0 to Bundle.Globals.Length() - 1 do
+      if (Optional[I] or (Targets[Base.Globals + J] <> Code.Missing))
+        and (Bundle.Globals[J] in MGlobalByKey)
+      then
+        Targets[Base.Globals + J] := MGlobalByKey[Bundle.Globals[J]];
+      end if;
+    end for;
+  end for;
+
   return Ok(
     PreparedIndex(
-      Valid := true,
-      SlotBundle := SlotBundle,
-      SlotRoutine := SlotRoutine,
-      ProgRoutines := MRoutineByKey,
-      ProgTypes := MTypeByKey,
-      ProgGlobals := MGlobalByKey,
-      ProgCImports := MCImportByKey,
-      ProgCLibraries := MCLibByKey,
-      TypeKeyCache := MTypeKeyCache
+      Slots := Slots, Tables := Tables, Targets := Targets,
+      StringCount := StringCount, TypeKeyCache := MTypeKeyCache
     )
   );
 end function;

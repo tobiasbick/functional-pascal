@@ -2,14 +2,17 @@
 
 unit Tests.Fpas.Compiler.Unit.FpUnit;
 
+uses Std.Collections.Arrays as Arrays;
+uses Std.Io.Fs.File as Files;
 uses Std.Test as Test;
 uses Std.Test.Assert as Assert;
 
 uses Compiler.Source.Wire as RawWire;
 uses Compiler.Source.Wire.Stream as Stream;
+uses Compiler.Workspace.Cache.Units as UnitCache;
 uses Compiler.Workspace.FpLib as FpLib;
 uses Compiler.Workspace.FpUnit as FpUnit;
-uses Compiler.Workspace.StdUnits as StdUnits;
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
 
 function SealFpUnit(Payload: array of uint8): array of uint8;
 begin
@@ -38,7 +41,7 @@ procedure WriteUnitHeader(
   BodyDigest: array of uint8
 );
 begin
-  Stream.Append(var Out, 'FPASUNT1'.ToUtf8Bytes());
+  Stream.Append(var Out, 'FPASUNIT'.ToUtf8Bytes());
   Stream.Number(var Out, Version);
   Stream.Text(var Out, TargetName);
   Stream.Frame(var Out, CompilerDigest);
@@ -74,7 +77,7 @@ begin
     Imports := [
       FpUnit.ImportEntry(UnitName := 'Std.Text.Strings', InterfaceDigest := Digest(4))
     ],
-    Sections := [Iface, Code, [], Body, []]
+    Sections := [Iface, Code, Body, []]
   );
 end function;
 
@@ -95,7 +98,6 @@ begin
   Assert.Equal(1, Header.Imports.Length());
   Assert.IsTrue(FpUnit.SliceSection(Header, FpUnit.SectionInterface).Unwrap() = Iface);
   Assert.IsTrue(FpUnit.SliceSection(Header, FpUnit.SectionCode).Unwrap() = Code);
-  Assert.IsTrue(FpUnit.SliceSection(Header, FpUnit.SectionTemplates) is None);
   Assert.IsTrue(FpUnit.SliceSection(Header, FpUnit.SectionBody).Unwrap() = Body);
   Assert.IsTrue(FpUnit.SliceSection(Header, FpUnit.SectionSpecs) is None);
 
@@ -159,6 +161,7 @@ begin
         RelPath := 'alpha.fpas',
         InterfaceDigest := Digest(2),
         BodyDigest := Digest(3),
+        Specializations := ['g:Std.Alpha.Map(p5,)', 'g:Std.Alpha.Map(p5,)'],
         Payload := EmbeddedA
       ),
       FpLib.UnitEntry(
@@ -166,6 +169,7 @@ begin
         RelPath := 'beta.fpas',
         InterfaceDigest := Digest(2),
         BodyDigest := Digest(3),
+        Specializations := ['g:Std.Alpha.Map(p5,)', 'g:Std.Beta.From(p3,)'],
         Payload := EmbeddedB
       )
     ]
@@ -175,6 +179,9 @@ begin
   Assert.IsTrue(Opened is Some(_));
   const Index: FpLib.ArchiveIndex := Opened.Unwrap();
   Assert.IsTrue(FpLib.SliceManifest(Index).Unwrap() = Manifest);
+  Assert.Equal(['Std.Alpha', 'Std.Beta'], Index.Owners['g:Std.Alpha.Map(p5,)']);
+  Assert.Equal(['Std.Beta'], Index.Owners['g:Std.Beta.From(p3,)']);
+  Assert.IsFalse('g:Std.Alpha.Map(p4,)' in Index.Owners);
 
   const Alpha: FpUnit.PackageHeader := FpLib.OpenUnit(Index, 'Std.Alpha').Unwrap();
   Assert.IsTrue(FpUnit.SliceSection(Alpha, FpUnit.SectionInterface).Unwrap() = AlphaIface);
@@ -188,6 +195,34 @@ begin
   var Corrupt: array of uint8 := ArchiveBytes;
   Corrupt[Corrupt.Length() - 1] := Corrupt[Corrupt.Length() - 1] xor 2;
   Assert.IsTrue(FpLib.Open(Corrupt) is None);
+end procedure;
+
+@Test.Fact
+procedure RejectsInvalidSpecializationIndexKeysAndArchiveVersions();
+begin
+  const Data: FpUnit.UnitPackage := SamplePackage('Std.Alpha', [1], [2]);
+  const Entry: FpLib.UnitEntry := FpLib.UnitEntry(
+    UnitName := Data.UnitName, RelPath := 'alpha.fpas',
+    InterfaceDigest := Data.InterfaceDigest, BodyDigest := Data.BodyDigest,
+    Payload := FpUnit.Encode(Data, true)
+  );
+  for Key: string in ['', 'g:', 'p:Std.Alpha.Map(p5,)', 'g.Std.Alpha.Map(p5,)'] do
+    const Bad: FpLib.UnitEntry := Entry with
+      Specializations := [Key];
+    end with;
+    const Bytes: array of uint8 := FpLib.Encode(
+      Data.TargetName, Data.CompilerDigest, Digest(7), [1], [Bad]
+    );
+    Assert.IsTrue(FpLib.Open(Bytes) is None);
+  end for;
+
+  const Encoded: array of uint8 := FpLib.Encode(
+    Data.TargetName, Data.CompilerDigest, Digest(7), [1], [Entry]
+  );
+  Assert.Equal(FpLib.FormatVersion, FpLib.Open(Encoded).Unwrap().Version);
+  var Wrong: array of uint8 := Arrays.Slice(Encoded, 0, Encoded.Length() - 4);
+  Wrong['FPASLIB'.Length()] := cast FpLib.FormatVersion as uint8;
+  Assert.IsTrue(FpLib.Open(RawWire.Seal(Wrong)) is None);
 end procedure;
 
 @Test.Fact
@@ -222,8 +257,6 @@ begin
     const Index: FpLib.ArchiveIndex := FpLib.Open(Encoded).Unwrap();
     Assert.IsTrue(FpLib.OpenUnit(Index, Entry.UnitName) is None);
     Assert.IsTrue(FpLib.OpenUnitByPath(Index, Entry.RelPath) is None);
-    Assert.IsTrue(FpLib.LookupInterfaceByPath(Index, Entry.RelPath, Entry.BodyDigest) is None);
-    Assert.IsTrue(FpLib.SliceUnitSection(Index, Entry.UnitName, FpUnit.SectionCode) is None);
   end for;
 end procedure;
 
@@ -232,7 +265,9 @@ end procedure;
 procedure ReadsLargeUnitsAndLibrariesWithinTheirDeclaredRanges();
 begin
   const Block: array of uint8 := array.CreateFilled(64 * 1024 * 1024, cast 42 as uint8);
-  const UnitData: FpUnit.UnitPackage := SamplePackage('Std.Large', [1], Block);
+  const UnitData: FpUnit.UnitPackage := SamplePackage('Std.Large', [1], [2]) with
+    Sections := [[1], [2], Block, []];
+  end with;
   const Payload: array of uint8 := FpUnit.Encode(UnitData, true);
   const Entry: FpLib.UnitEntry := FpLib.UnitEntry(
     UnitName := UnitData.UnitName, RelPath := 'large.fpas',
@@ -243,42 +278,54 @@ begin
     FpLib.Encode(UnitData.TargetName, UnitData.CompilerDigest, Digest(7), Block, [Entry])
   ).Unwrap();
   const Header: FpUnit.PackageHeader := FpLib.OpenUnit(Library, Entry.UnitName).Unwrap();
-  Assert.Equal(Block.Length(), Header.Sections[FpUnit.SectionCode].Length);
+  Assert.Equal(Block.Length(), Header.Sections[FpUnit.SectionBody].Length);
   Assert.IsTrue(
     FpUnit.OpenRange(Library.Raw, Library.Base + Block.Length(), Payload.Length() - 1, true) is None
   );
 
-  const Semantic: StdUnits.UnitEntry := StdUnits.UnitEntry(
-    RelPath := Entry.RelPath, SourceDigest := Entry.BodyDigest,
-    InterfacePayload := [1], BodyPayload := Block
-  );
-  const Bundle: StdUnits.BundleIndex := StdUnits.Open(
-    StdUnits.Encode('test', UnitData.TargetName, UnitData.CompilerDigest, Digest(7), [Semantic])
-  ).Unwrap();
-  const Hit: StdUnits.InterfaceHit := StdUnits.LookupInterface(
-    Bundle, Entry.RelPath, Entry.BodyDigest
-  ).Unwrap();
-  Assert.Equal(Block.Length(), Hit.BodySize);
+  const Hit: FpUnit.PackageHeader := FpLib.OpenUnitByPath(Library, Entry.RelPath).Unwrap();
+  Assert.Equal(Entry.BodyDigest, Hit.BodyDigest);
+  Assert.Equal(Block.Length(), Hit.Sections[FpUnit.SectionBody].Length);
 end procedure;
 
 @Test.Fact
-procedure RetainsAndTakesInMemorySpecsSections();
+procedure ReusesOnlyTheVerifiedPackageForTheCurrentAnalysis();
 begin
-  const Tool: array of uint8 := Digest(5);
-  const Specs: array of uint8 := [11, 22, 33, 44];
-  FpUnit.ClearCodeSections();
-  FpUnit.RetainCodeSections := true;
-  FpUnit.RememberSpecsSection('demo/unit.fpunit', Tool, Specs);
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Path: string := Harness.Join(Work.Directory, 'demo.fpunit');
+  const Code: array of uint8 := [1, 2, 3];
+  const Package: FpUnit.UnitPackage := SamplePackage('Demo', [7], Code);
+  const Target: string := Package.TargetName;
+  const Tool: array of uint8 := Package.CompilerDigest;
+  discard Files.WriteBytes(Path, FpUnit.Encode(Package, false)).Unwrap();
+  UnitCache.Clear();
+  UnitCache.Retain := true;
+  const First: FpUnit.PackageHeader := UnitCache.Snapshot(Path, Target, Tool).Unwrap();
+  UnitCache.LibraryUnits[Package.UnitName] := First;
+  UnitCache.LibraryOwners['g:Demo'] := [Package.UnitName];
+  UnitCache.Retain := false;
 
-  Assert.IsTrue(FpUnit.PeekSpecsSection('demo/unit.fpunit', Tool) = Specs);
-  Assert.IsTrue(FpUnit.PeekSpecsSection('demo/unit.fpunit', Digest(6)).Length() = 0);
-  Assert.IsTrue(FpUnit.TakeSpecsSection('demo/unit.fpunit', Tool).Unwrap() = Specs);
-  Assert.IsTrue(FpUnit.TakeSpecsSection('demo/unit.fpunit', Tool) is None);
+  var Next: FpUnit.UnitPackage := Package;
+  Next.Sections[FpUnit.SectionCode] := [];
+  Next.Sections[FpUnit.SectionSpecs] := [4, 5];
+  discard Files.WriteBytes(Path, FpUnit.Encode(Next, false)).Unwrap();
+  const Saved: FpUnit.PackageHeader := UnitCache.Snapshot(Path, Target, Tool).Unwrap();
+  Assert.Equal(First.Raw, Saved.Raw);
+  Assert.Equal(Code, FpUnit.SliceSection(Saved, FpUnit.SectionCode).Unwrap());
+  Assert.IsTrue(FpUnit.SliceSection(Saved, FpUnit.SectionSpecs) is None);
+  Assert.IsTrue(UnitCache.Snapshot(Path, Target, Digest(6)) is None);
+  Assert.IsTrue(UnitCache.Snapshot(Path, 'other', Tool) is None);
 
-  FpUnit.RememberSpecsSection('demo/unit.fpunit', Tool, Specs);
-  FpUnit.ClearCodeSections();
-  Assert.IsTrue(FpUnit.PeekSpecsSection('demo/unit.fpunit', Tool).Length() = 0);
-  FpUnit.RetainCodeSections := false;
+  const Current: FpUnit.PackageHeader := UnitCache.Read(Path, Target, Tool).Unwrap();
+  Assert.IsTrue(FpUnit.SliceSection(Current, FpUnit.SectionCode) is None);
+  Assert.Equal(
+    Next.Sections[FpUnit.SectionSpecs],
+    FpUnit.SliceSection(Current, FpUnit.SectionSpecs).Unwrap()
+  );
+  UnitCache.Clear();
+  Assert.Equal(0, UnitCache.LibraryUnits.Length());
+  Assert.Equal(0, UnitCache.LibraryOwners.Length());
+  Assert.Equal(Current.Raw, UnitCache.Snapshot(Path, Target, Tool).Unwrap().Raw);
 end procedure;
 
 @Test.Fact
@@ -286,7 +333,7 @@ procedure RejectsValidChecksumStructuralCorruptions();
 begin
   const GoodDigest: array of uint8 := Digest(1);
   const ShortDigest: array of uint8 := [1, 2, 3];
-  const ZeroRanges: array of int64 := [0, 0, 0, 0, 0];
+  const ZeroRanges: array of int64 := [0, 0, 0, 0];
 
   // Bad format version.
   var BadVer: Stream.Writer := Stream.Writer();
@@ -333,7 +380,7 @@ begin
     GoodDigest,
     GoodDigest
   );
-  WriteSectionTable(var BadEmptyOff, [4, 0, 0, 0, 0], ZeroRanges);
+  WriteSectionTable(var BadEmptyOff, [4, 0, 0, 0], ZeroRanges);
   Assert.IsTrue(FpUnit.Open(SealFpUnit(Stream.Finish(BadEmptyOff)), false) is None);
 
   // Gapped non-empty section offset.
@@ -347,7 +394,7 @@ begin
     GoodDigest,
     GoodDigest
   );
-  WriteSectionTable(var Gapped, [0, 3, 0, 0, 0], [2, 2, 0, 0, 0]);
+  WriteSectionTable(var Gapped, [0, 3, 0, 0], [2, 2, 0, 0]);
   Stream.Append(var Gapped, [1, 2, 3, 4, 5]);
   Assert.IsTrue(FpUnit.Open(SealFpUnit(Stream.Finish(Gapped)), false) is None);
 
@@ -362,30 +409,24 @@ begin
     GoodDigest,
     GoodDigest
   );
-  WriteSectionTable(var Trailing, [0, 0, 0, 0, 0], [2, 0, 0, 0, 0]);
+  WriteSectionTable(var Trailing, [0, 0, 0, 0], [2, 0, 0, 0]);
   Stream.Append(var Trailing, [1, 2, 99]);
   Assert.IsTrue(FpUnit.Open(SealFpUnit(Stream.Finish(Trailing)), false) is None);
 end procedure;
 
 @Test.Fact
-procedure OpenHeaderSkipsChecksumAndCachesCodeSections();
+procedure RejectsDamagedSpecializationsBeforeExposingOtherSections();
 begin
-  const Code: array of uint8 := [10, 20, 30];
-  var Bytes: array of uint8 := FpUnit.Encode(SamplePackage('Demo.Hdr', [1, 2], Code), false);
-  // Flip a byte inside the trailing section payload (before the 4-byte checksum).
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Path: string := Harness.Join(Work.Directory, 'damaged.fpunit');
+  var Package: FpUnit.UnitPackage := SamplePackage('Demo.Hdr', [1, 2], [10, 20, 30]);
+  Package.Sections[FpUnit.SectionSpecs] := [31, 32, 33];
+  var Bytes: array of uint8 := FpUnit.Encode(Package, false);
   Bytes[Bytes.Length() - 5] := Bytes[Bytes.Length() - 5] xor 1;
-  Assert.IsTrue(FpUnit.Open(Bytes, false) is None);
-  Assert.IsTrue(FpUnit.OpenHeader(Bytes) is Some(_));
+  discard Files.WriteBytes(Path, Bytes).Unwrap();
 
-  const Tool: array of uint8 := Digest(8);
-  FpUnit.ClearCodeSections();
-  FpUnit.RetainCodeSections := true;
-  FpUnit.RememberCodeSection('demo/code.fpunit', Tool, Code);
-  Assert.IsTrue(FpUnit.TakeCodeSection('demo/code.fpunit', Digest(9)) is None);
-  FpUnit.RememberCodeSection('demo/code.fpunit', Tool, Code);
-  Assert.IsTrue(FpUnit.TakeCodeSection('demo/code.fpunit', Tool).Unwrap() = Code);
-  Assert.IsTrue(FpUnit.TakeCodeSection('demo/code.fpunit', Tool) is None);
-  FpUnit.RetainCodeSections := false;
+  Assert.IsTrue(FpUnit.Open(Bytes, false) is None);
+  Assert.IsTrue(UnitCache.Snapshot(Path, Package.TargetName, Package.CompilerDigest) is None);
 end procedure;
 
 end unit;

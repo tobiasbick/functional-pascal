@@ -53,6 +53,12 @@ When the build mode changes, FPAS rebuilds the executable and replaces its saved
 Development builds can reuse [unit objects](../build/unit-objects.md) from local `.fpunit` packages or `std/std.fplib`.
 Release builds (`--release`) optimize across reachable routines.
 
+A native development build of a program project keeps the executable in its `.build` record if the record fits in the cache budget and the 128 MiB entry limit.
+FPAS reads only the receipt when the output exists. If the output is missing, FPAS checks the inputs, toolchain, build settings, destination, owner and image digest before it restores the executable.
+The build reports `target.reused` after a successful restore. A missing or damaged record causes a normal build.
+Standalone source files, test projects, release builds and WebAssembly builds keep only the receipt.
+A cache sweep can remove the record when its output is missing.
+
 After a routine body changes, FPAS checks the edited unit and can reuse
 the checked bodies of its callers. A changed public interface invalidates
 dependent units. A change to a transitive import invalidates saved return facts and

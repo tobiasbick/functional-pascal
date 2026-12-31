@@ -230,12 +230,20 @@ begin
       discard Kernel.Mark(Items[0], var Items[1], var Items[I]);
     when 'trap':
       Kernel.Fail();
+    when 'pair-short':
+      discard Kernel.ReadPair([1], 0);
+    when 'pair-wrap':
+      discard Kernel.ReadPair([1], $FFFFFFFFFFFFFFFF);
     when 'no-exit':
       Kernel.WalkPast(array.CreateFilled(1024, cast 1 as uint8));
     when 'repeat':
       Repeated();
       Console.WriteLn('repeat ok');
     else
+      if Kernel.ReadPair([7, 88, 241], 1) <> $F158 then
+        panic('Wrong unaligned word.');
+      end if;
+
       Distinct();
       Snapshots();
       CallerAliases();

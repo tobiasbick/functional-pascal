@@ -15,6 +15,16 @@ begin
       Examples := ['fpas sdk build', 'fpas sdk test']
     ),
     Cli.Command(
+      Name := 'bootstrap', Parent := ['sdk'],
+      Description := 'Build and publish the SDK with Stage 1. Run the bootstrap script to start this command.',
+      Arguments := [
+        Cli.ArgumentSpec(
+          Name := 'SEED',
+          Description := 'Directory of the running C11 compiler under .bootstrap.'
+        )
+      ]
+    ),
+    Cli.Command(
       Name := 'build', Parent := ['sdk'],
       Description := 'Update the local SDK with the stable FPAS host. Run bootstrap.sh or bootstrap.ps1 first.',
       Examples := ['fpas sdk build']
@@ -32,6 +42,17 @@ begin
       Description := 'Generate C11 bootstrap sources for the current host from this checkout.',
       Arguments := [Cli.ArgumentSpec(Name := 'DIRECTORY', Description := 'New output directory.')],
       Examples := ['fpas sdk snapshot .temp-data/snapshot']
+    ),
+    Cli.Command(
+      Name := 'web', Parent := ['sdk'],
+      Description := 'Build and verify the CUI web module and the C test caller.',
+      Options := [
+        Cli.OptionSpec(
+          Name := '--update',
+          Description := 'Replace the bundled module with the fresh build.'
+        )
+      ],
+      Examples := ['fpas sdk web']
     ),
     Cli.Command(
       Name := 'dist', Parent := ['sdk'],

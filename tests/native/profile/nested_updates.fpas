@@ -1,0 +1,58 @@
+// [Documentation](../../../docs/pascal/program-structure/compiler/native-ownership.md#borrowed-reads)
+
+program NestedUpdates;
+
+uses Std.Console as Console;
+
+type Table = record
+  Keys: dict of int64 to int64 := [:];
+  Items: dict of int64 to int64 := [:];
+end record;
+
+type Snapshot = record
+  Data: Table := Table();
+  Count: int64 := 0;
+end record;
+
+// Both dictionaries start below a shared record. Only the first write needs a copy.
+procedure Insert(var Values: Table; First: int64; Past: int64);
+begin
+  for I: int64 := First to Past - 1 do
+    Values.Keys[I] := 2 * I;
+    Values.Items[2 * I] := I;
+  end for;
+end procedure;
+
+// The two borrows remain active across a second borrow of the table.
+procedure Grow(var Values: Table; var Count: int64; Past: int64);
+begin
+  Insert(var Values, Count, Past);
+  Count := Past;
+end procedure;
+
+procedure Check();
+begin
+  var State: Snapshot := Snapshot();
+  Grow(var State.Data, var State.Count, 32);
+  const Small: Snapshot := State;
+  Grow(var State.Data, var State.Count, 1024);
+  const Large: Snapshot := State;
+  Grow(var State.Data, var State.Count, 2048);
+  State.Data.Items[10] := -1;
+
+  if (Small.Count <> 32) or (Small.Data.Keys.Length() <> 32) or (64 in Small.Data.Items)
+    or (Large.Count <> 1024) or (Large.Data.Keys[1023] <> 2046) or (2048 in Large.Data.Items)
+    or (State.Count <> 2048) or (State.Data.Items[4094] <> 2047)
+    or (State.Data.Items[10] <> -1) or (Small.Data.Items[10] <> 5) or (Large.Data.Items[10] <> 5)
+  then
+    panic('A borrowed update changed a snapshot');
+  end if;
+end procedure;
+
+begin
+  Check();
+  Console.WriteLn('ok');
+end;
+
+end program;
+

@@ -324,7 +324,10 @@ begin
       when Machine.Transfer.Jump:
         Transfers.Follow(F, Body.Edges[0], B, 0, NextBlock, var Jumps);
       when Machine.Transfer.Branch:
-        Transfers.Branch(F, Body, B, NextBlock, var Jumps);
+        // Vector loop rotation can place a higher numbered block before this one.
+        const TrueTarget: int64 := Body.Edges[0].Target;
+        const TrueBack: boolean := (TrueTarget < Labels.Length()) and (Labels[TrueTarget] <> 0);
+        Transfers.Branch(F, Body, B, NextBlock, TrueBack, var Jumps);
       when Machine.Transfer.ReturnValue:
         if Graph.Runtime then
           Frame.LoadValue(F, Encoding.Rax, Body.Operand);

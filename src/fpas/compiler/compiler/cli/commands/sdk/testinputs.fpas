@@ -36,8 +36,6 @@ public function Capture(
 begin
   const Extra: array of string := [
     'fpas.workspace',
-    'bootstrap.sh',
-    'bootstrap.ps1',
     'build.sh',
     'build.ps1'
   ] +

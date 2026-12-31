@@ -2,36 +2,22 @@
 
 unit Compiler.Semantic.Driver.Cache;
 
-uses Std.Collections.ArrayList as ArrayList;
 uses Std.Collections.Arrays as Arrays;
-uses Std.Collections.LinkedHashMap as Maps;
 
 uses Compiler.Semantic.Driver.Cache.Body as Body;
 uses Compiler.Semantic.Driver.Cache.Identities as Ids;
-uses Compiler.Semantic.Driver.Cache.Summary as Summary;
-uses Compiler.Semantic.Driver.Cache.Surface as Surface;
 uses Compiler.Semantic.Driver.Cache.Syntax as Tree;
-uses Compiler.Semantic.Flow.Effects.Conditional as Conditional;
 uses Compiler.Semantic.Model as Model;
-uses Compiler.Source.Directives as Directives;
-uses Compiler.Source.Files.Fingerprints as Fingerprints;
 uses Compiler.Source.Wire.Stream as Wire;
 uses Compiler.Syntax.Nodes as Nodes;
 uses Compiler.Syntax.Pool as Pool;
 
 const DigestLength: int64 := 40;
 
-// Decoded full syntax and checked body sections from a companion body payload.
-public type DecodedBody = record
-  // True when Data decoded cleanly into a valid body payload.
-  public Valid: boolean := false;
-  // Encoded full syntax tree for a unit, or empty for a program file.
-  public SyntaxBytes: array of uint8 := [];
-  // Encoded local symbols, expressions, places, references, and effect tables.
-  public BodyBytes: array of uint8 := [];
+type DecodedBody = record
+  public Syntax: Wire.Reader;
+  public Tables: Wire.Reader;
 end record;
-
-var ActiveRegistry: Maps.Table of (string, int64) := Maps.Empty(Maps.HashText);
 
 // Decode a cached unit interface payload for SourceDigest, or return a miss record when malformed.
 public function DecodeInterfacePayload(
@@ -48,7 +34,6 @@ begin
   const BodyTag: string := Wire.ReadText(var Input);
   if Wire.Done(Input) and (SavedInterfaceDigest.Length() = DigestLength)
     and (Dependencies.Length() = DigestLength)
-    and (SummaryBytes.Length() > 0)
     and (InterfaceBytes.Length() > 0)
     and (BodyTag <> '')
   then
@@ -66,33 +51,28 @@ begin
   return Model.RecordData(SourceDigest := SourceDigest);
 end function;
 
-// Local packages keep only their body section. SDK units share an immutable archive.
-function PayloadBytes(Pending: Model.DeferredBody): array of uint8;
+function ValidRange(Pending: Model.DeferredBody): boolean;
 begin
-  if (Pending.Size <= 0) or (Pending.Offset < 0)
-    or (Pending.Offset > Pending.Data.Length() - Pending.Size)
-  then
-    return [];
-  end if;
-
-  if Pending.Size = Pending.Data.Length() then
-    return Pending.Data;
-  end if;
-
-  return Arrays.Slice(Pending.Data, Pending.Offset, Pending.Size);
+  return (Pending.Size > 0) and (Pending.Offset >= 0)
+    and (Pending.Offset <= Pending.Data.Length() - Pending.Size);
 end function;
 
-// Decode the full syntax and checked body frames in Pending. Return an invalid result for malformed frames.
-public function DecodeBodyPayload(Pending: Model.DeferredBody): DecodedBody;
+// Keep both frames in the same immutable buffer as the package or SDK archive.
+function OpenBody(Pending: Model.DeferredBody): option of DecodedBody;
 begin
-  var Input: Wire.Reader := Wire.Reader(Data := PayloadBytes(Pending));
-  const SyntaxBytes: array of uint8 := Wire.ReadFrame(var Input);
-  const BodyBytes: array of uint8 := Wire.ReadFrame(var Input);
-  if Wire.Done(Input) and (BodyBytes.Length() > 0) then
-    return DecodedBody(Valid := true, SyntaxBytes := SyntaxBytes, BodyBytes := BodyBytes);
+  if not ValidRange(Pending) then
+    return None;
+  end if;
+  var Input: Wire.Reader := Wire.Reader(
+    Data := Pending.Data, Offset := Pending.Offset, Past := Pending.Offset + Pending.Size
+  );
+  const Syntax: Wire.Reader := Wire.ReadSection(var Input);
+  const Tables: Wire.Reader := Wire.ReadSection(var Input);
+  if not Wire.Done(Input) or (Wire.Remaining(Tables) = 0) then
+    return None;
   end if;
 
-  return DecodedBody();
+  return Some(DecodedBody(Syntax := Syntax, Tables := Tables));
 end function;
 
 // Encode the lightweight interface payload of Item for fast warm loading.
@@ -102,17 +82,15 @@ public function EncodeInterfacePayload(
   Saved: Model.RecordData;
   Own: array of uint8;
   Dependencies: array of uint8;
-  BodyTag: string;
-  IncludeSyntax: boolean
+  BodyTag: string
 ): array of uint8;
 requires (Own.Length() = DigestLength) and (Dependencies.Length() = DigestLength) and (BodyTag <>
-  '');
+  '')
+  and (not Item.FlowValidated or (Saved.SummaryBytes.Length() > 0));
 ensures (Out: array of uint8): Out.Length() > 0;
 begin
   const DeclSyntaxBytes: array of uint8 := if Saved.DeclSyntaxBytes.Length() > 0 then
     Saved.DeclSyntaxBytes
-  elsif not IncludeSyntax then
-    []
   elsif Item.Source.Heading.Kind = Nodes.FileKind.UnitFile then
     Tree.EncodeDecl(Item.Source)
   else
@@ -121,226 +99,83 @@ begin
   var Output: Wire.Writer := Wire.Writer();
   Wire.Frame(var Output, Own);
   Wire.Frame(var Output, Dependencies);
-  Wire.Frame(var Output, Summary.Encode(Item));
+  Wire.Frame(
+    var Output, if Item.FlowValidated then
+      Saved.SummaryBytes
+    else
+      []
+    end if
+  );
   Wire.Frame(var Output, DeclSyntaxBytes);
   if (Item.Checks = 0) and (Saved.InterfaceBytes.Length() > 0) then
     Wire.Frame(var Output, Saved.InterfaceBytes);
   else
-    Wire.Frame(var Output, Body.EncodeInterface(State, Item));
+    Wire.Frame(var Output, Body.Encode(State, Item, Body.Part.Declarations));
   end if;
 
   Wire.Text(var Output, BodyTag);
   return Wire.Finish(Output);
 end function;
 
-// Encode the checked body of Item in State. IncludeSyntax adds full unit syntax.
+// Encode the checked body of Item in State. Include the full syntax for units.
 // Reuse the saved bytes when only the validation summary changes.
 public function EncodeBodyPayload(
   State: Model.WorkspaceSemantics;
   Item: Model.UnitSemantics;
-  Saved: Model.RecordData;
-  IncludeSyntax: boolean
+  Saved: Model.RecordData
 ): array of uint8;
 ensures (Out: array of uint8): Out.Length() > 0;
 begin
   if (Item.Checks = 0) and (Saved.Body.Size > 0) then
-    return PayloadBytes(Saved.Body);
+    const Pending: Model.DeferredBody := Saved.Body;
+    if ValidRange(Pending) then
+      if Pending.Size = Pending.Data.Length() then
+        return Pending.Data;
+      end if;
+
+      return Arrays.Slice(Pending.Data, Pending.Offset, Pending.Size);
+    end if;
   end if;
 
-  const SyntaxBytes: array of uint8 := if IncludeSyntax and (Item.Source.Heading.Kind =
-    Nodes.FileKind.UnitFile)
-  then
+  const SyntaxBytes: array of uint8 := if Item.Source.Heading.Kind = Nodes.FileKind.UnitFile then
     Tree.Encode(Item.Source)
   else
     []
   end if;
   var Output: Wire.Writer := Wire.Writer();
   Wire.Frame(var Output, SyntaxBytes);
-  Wire.Frame(var Output, Body.EncodeBody(State, Item));
+  Wire.Frame(var Output, Body.Encode(State, Item, Body.Part.Locals));
   return Wire.Finish(Output);
 end function;
 
-function FlowDigest(Item: Model.FlowSummary): array of uint8;
+// Restore the public declarations of Item from Saved into State. Keep the matching
+// body with Item only if the interface binds to this workspace.
+public function RestoreInterface(
+  Saved: Model.RecordData;
+  var State: Model.WorkspaceSemantics;
+  var Item: Model.UnitSemantics
+): boolean;
+ensures (Out: boolean): not Out or (Item.Checked and (Item.PendingBody.Size > 0));
 begin
-  var Output: Wire.Writer := Wire.Writer();
-  Wire.Numbers(var Output, Item.NoReturnFacts);
-  Wire.Number(var Output, Item.ExportEffects.Length());
-  for Eff: Model.SymbolEffect in Item.ExportEffects do
-    Wire.Number(var Output, Eff.Slot);
-    Wire.Number(var Output, Eff.Bits);
-    Wire.Numbers(var Output, Eff.WrittenSlots);
-    Wire.Numbers(var Output, Eff.CallbackSlots);
-    Wire.Text(var Output, Eff.Restriction);
-  end for;
-
-  Wire.Number(var Output, Item.ExportIndirects.Length());
-  for Ind: Model.SymbolIndirect in Item.ExportIndirects do
-    Wire.Number(var Output, Ind.Slot);
-    Wire.Text(var Output, Ind.SigKey);
-  end for;
-
-  Wire.Flag(var Output, Item.HasParallel);
-  return Fingerprints.ContentDigest(Wire.Finish(Output));
-end function;
-
-// Fingerprint the exported flow facts of Item.
-public function ExportFlowDigest(Item: Model.UnitSemantics): array of uint8;
-ensures (Out: array of uint8): Out.Length() = DigestLength;
-begin
-  return FlowDigest(
-    Model.FlowSummary(
-      NoReturnFacts := Item.NoReturnFacts,
-      ExportEffects := Item.ExportEffects,
-      ExportIndirects := Item.ExportIndirects,
-      HasParallel := Item.HasParallel
-    )
-  );
-end function;
-
-// Fingerprint Item's exported generic bodies and transitive generic imports, or return empty bytes
-// when Item exports no generic declarations.
-public function GenericDigest(
-  State: Model.WorkspaceSemantics;
-  Item: Model.UnitSemantics;
-  SourceDigest: array of uint8;
-  GenericExport: boolean
-): array of uint8;
-ensures (Out: array of uint8): (Out.Length() = 0) or (Out.Length() = DigestLength);
-begin
-  if not GenericExport or (SourceDigest.Length() <> DigestLength)
-    or (Item.InterfaceDigest.Length() <> DigestLength)
+  if not ValidRange(Saved.Body) then
+    return false;
+  end if;
+  var Candidate: Model.UnitSemantics := Item;
+  Candidate.PendingBody := Saved.Body;
+  if not Body.Restore(
+    Wire.Reader(Data := Saved.InterfaceBytes), Body.Part.Declarations, var State, var Candidate
+  )
   then
-    return [];
+    return false;
   end if;
 
-  var Output: Wire.Writer := Wire.Writer();
-  Wire.Frame(var Output, SourceDigest);
-  Wire.Frame(var Output, Item.InterfaceDigest);
-  for Use: Nodes.UsesItem in Item.Source.Heading.UsesItems do
-    if Use.Alias in Item.Imports then
-      Wire.Frame(var Output, State.Units[Item.Imports[Use.Alias]].GenericDigest);
-    end if;
-  end for;
-
-  return Fingerprints.ContentDigest(Wire.Finish(Output));
+  Item := Candidate;
+  return true;
 end function;
 
-// Fingerprint the public interface of Item: surface syntax, exported flow facts, and imported
-// InterfaceDigest values in UsesItems order.
-public function InterfaceDigest(
-  State: Model.WorkspaceSemantics;
-  Item: Model.UnitSemantics;
-  SurfaceHash: array of uint8;
-  ExportFlow: array of uint8
-): array of uint8;
-requires (SurfaceHash.Length() = DigestLength) and (ExportFlow.Length() = DigestLength);
-ensures (Out: array of uint8): (Out.Length() = 0) or (Out.Length() = DigestLength);
+function Upgrade(Section: Wire.Reader; var Item: Model.UnitSemantics): boolean;
 begin
-  var Output: Wire.Writer := Wire.Writer();
-  Wire.Frame(var Output, SurfaceHash);
-  Wire.Frame(var Output, ExportFlow);
-  for Use: Nodes.UsesItem in Item.Source.Heading.UsesItems do
-    if Use.Alias in Item.Imports then
-      const Stamp: array of uint8 := State.Units[Item.Imports[Use.Alias]].InterfaceDigest;
-      if Stamp.Length() <> DigestLength then
-        return [];
-      end if;
-
-      Wire.Frame(var Output, Stamp);
-    end if;
-  end for;
-
-  return Fingerprints.ContentDigest(Wire.Finish(Output));
-end function;
-
-// Fingerprint the inputs to Item's flow validation: raw source bytes, project flags, and imported
-// InterfaceDigest and GenericDigest values in UsesItems order.
-public function FlowStamp(
-  State: Model.WorkspaceSemantics;
-  Item: Model.UnitSemantics;
-  SourceDigest: array of uint8;
-  Dependencies: array of uint8
-): array of uint8;
-requires Dependencies.Length() = DigestLength;
-ensures (Out: array of uint8): (Out.Length() = 0) or (Out.Length() = DigestLength);
-begin
-  if SourceDigest.Length() <> DigestLength then
-    return [];
-  end if;
-
-  var Output: Wire.Writer := Wire.Writer();
-  Wire.Frame(var Output, SourceDigest);
-  Wire.Frame(var Output, Dependencies);
-  for Use: Nodes.UsesItem in Item.Source.Heading.UsesItems do
-    if Use.Alias in Item.Imports then
-      const Dep: Model.UnitSemantics := State.Units[Item.Imports[Use.Alias]];
-      const Stamp: array of uint8 := Dep.InterfaceDigest;
-      if Stamp.Length() <> DigestLength then
-        return [];
-      end if;
-
-      Wire.Frame(var Output, Stamp);
-      Wire.Frame(var Output, Dep.GenericDigest);
-    end if;
-  end for;
-
-  return Fingerprints.ContentDigest(Wire.Finish(Output));
-end function;
-
-// Fingerprint the source bytes and resolved imports of Item in declaration order.
-// Kept for std.fpstd archive lookups.
-public function ValidationStamp(
-  State: Model.WorkspaceSemantics;
-  Item: Model.UnitSemantics;
-  SourceDigest: array of uint8;
-  Dependencies: array of uint8
-): array of uint8;
-requires Dependencies.Length() = DigestLength;
-ensures (Out: array of uint8): (Out.Length() = 0) or (Out.Length() = DigestLength);
-begin
-  if SourceDigest.Length() <> DigestLength then
-    return [];
-  end if;
-
-  var Data: array of uint8 := SourceDigest + Dependencies;
-  for Use: Nodes.UsesItem in Item.Source.Heading.UsesItems do
-    if Use.Alias in Item.Imports then
-      const Stamp: array of uint8 := State.Units[Item.Imports[Use.Alias]].ValidationStamp;
-      if Stamp.Length() <> DigestLength then
-        return [];
-      end if;
-
-      Data := Data + Stamp;
-    end if;
-  end for;
-
-  return Fingerprints.ContentDigest(Data);
-end function;
-
-// Restore a cached syntax tree over Document and Heading.
-public function DecodeSyntax(
-  Bytes: array of uint8;
-  Document: Directives.Document;
-  Heading: Pool.Header
-): option of Pool.SyntaxFile;
-begin
-  return Tree.Decode(Bytes, Document, Heading);
-end function;
-
-// Restore a cached declaration-only syntax tree over Document and Heading.
-public function DecodeDeclSyntax(
-  Bytes: array of uint8;
-  Document: Directives.Document;
-  Heading: Pool.Header
-): option of Pool.SyntaxFile;
-begin
-  return Tree.DecodeDecl(Bytes, Document, Heading);
-end function;
-
-// Upgrade a declaration-only unit syntax tree to its full cached tree from Bytes.
-public function UpgradeSyntax(Bytes: array of uint8; var Item: Model.UnitSemantics): boolean;
-begin
-  case Tree.Decode(Bytes, Item.Source.Document, Item.Source.Heading) of
+  case Tree.Decode(Section, Item.Source.Document, Item.Source.Heading, 0) of
     when Some(const Full: Pool.SyntaxFile):
       Item.Source := Full;
       return true;
@@ -349,217 +184,52 @@ begin
   end case;
 end function;
 
-// Compute the public interface fingerprint of Source.
-public function SurfaceDigest(Source: Pool.SyntaxFile): array of uint8;
+// Restore full syntax from Pending into Item for a fresh body check. Return false on a miss.
+public function UpgradeSyntax(Pending: Model.DeferredBody; var Item: Model.UnitSemantics): boolean;
 begin
-  return Surface.Digest(Source);
-end function;
-
-// Index all declared symbols in State by their cache identity keys.
-public function BuildRegistry(State: Model.WorkspaceSemantics): Maps.Table of (string, int64);
-begin
-  const UnitCount: int64 := State.Units.Length();
-  var UnitPrefixes: array of string := if UnitCount > 0 then
-    array.CreateFilled(UnitCount, '')
-  else
-    []
-  end if;
-  for UnitId: int64 := 0 to UnitCount - 1 do
-    UnitPrefixes[UnitId] := Ids.UnitKeyPrefix(State.Units[UnitId]);
-  end for;
-
-  var Registry: Maps.Table of (string, int64) := Maps.Empty(Maps.HashText);
-  for Id: int64 := 0 to State.SymbolCount - 1 do
-    const Entry: Model.Symbol := Model.SymbolAt(State, Id);
-    const Prefix: string := UnitPrefixes[Entry.OwnerUnit];
-    const FullKey: string := if Entry.Kind = Model.SymbolKind.UsesAlias then
-      Prefix + 'alias:' + Entry.QualifiedName
-    else
-      Prefix + Entry.QualifiedName
-    end if;
-    Maps.Set(var Registry, FullKey, Id);
-  end for;
-
-  return Registry;
-end function;
-
-// Restore only the resolved interface symbols and problems of Item from Bytes.
-public function RestoreInterface(
-  Bytes: array of uint8;
-  Registry: Maps.Table of (string, int64);
-  var State: Model.WorkspaceSemantics;
-  var Item: Model.UnitSemantics
-): boolean;
-begin
-  return Body.RestoreInterface(Bytes, Registry, var State, var Item);
-end function;
-
-// Restore a checked unit's deferred body tables from Bytes using Registry.
-public function RestoreBody(
-  Bytes: array of uint8;
-  Registry: Maps.Table of (string, int64);
-  var State: Model.WorkspaceSemantics;
-  var Item: Model.UnitSemantics
-): boolean;
-begin
-  return Body.RestoreBody(Bytes, Registry, var State, var Item);
+  case OpenBody(Pending) of
+    when Some(const Decoded: DecodedBody):
+      return Upgrade(Decoded.Syntax, var Item);
+    when None:
+      return false;
+  end case;
 end function;
 
 procedure RestoreUnitBody(var State: Model.WorkspaceSemantics; UnitId: int64);
 begin
-  if (UnitId < 0) or (UnitId >= State.Units.Length()) then
-    return;
-  end if;
-
   var Item: Model.UnitSemantics := State.Units[UnitId];
-  if not Model.HasPendingBody(Item) then
-    return;
-  end if;
+  case OpenBody(Item.PendingBody) of
+    when Some(const Decoded: DecodedBody):
+      if (Wire.Remaining(Decoded.Syntax) > 0) and not Upgrade(Decoded.Syntax, var Item) then
+        panic('Corrupt deferred unit syntax cache entry');
+      end if;
 
-  const Decoded: DecodedBody := DecodeBodyPayload(Item.PendingBody);
-  if not Decoded.Valid then
-    panic('Corrupt unit body cache entry');
-  end if;
+      if not Body.Restore(Decoded.Tables, Body.Part.Locals, var State, var Item) then
+        panic('Corrupt deferred unit body cache entry');
+      end if;
 
-  if (Decoded.SyntaxBytes.Length() > 0) and not UpgradeSyntax(Decoded.SyntaxBytes, var Item) then
-    panic('Corrupt deferred unit syntax cache entry');
-  end if;
-
-  if not Body.RestoreBody(Decoded.BodyBytes, ActiveRegistry, var State, var Item) then
-    panic('Corrupt deferred unit body cache entry');
-  end if;
-
-  State.Units[UnitId] := Item;
+      State.Units[UnitId] := Item;
+    when None:
+      panic('Corrupt unit body cache entry');
+  end case;
 end procedure;
 
-// Install Registry as the active symbol table for on-demand deferred body restoration.
-public procedure UseLazyBodies(Registry: Maps.Table of (string, int64));
+// Register the declarations in State for on-demand body restoration.
+public procedure UseLazyBodies(var State: Model.WorkspaceSemantics);
 begin
-  ActiveRegistry := Registry;
+  State.DeferredSymbols := Ids.Registry(State);
   Model.BodyLoader := RestoreUnitBody;
 end procedure;
 
-// Restore all remaining deferred unit syntax trees and bodies in State using the active registry.
+// Restore all remaining unit bodies in State and release the relocation index.
 public procedure LoadAllBodies(var State: Model.WorkspaceSemantics);
 begin
   for Id: int64 := 0 to State.Units.Length() - 1 do
-    if Model.HasPendingBody(State.Units[Id]) then
-      RestoreUnitBody(var State, Id);
-    end if;
+    Model.EnsureUnitBody(var State, Id);
   end for;
+
+  State.DeferredSymbols := [:];
 end procedure;
-
-// Report whether cached summary Bytes came from a previously flow-validated unit package.
-public function SummaryWasValidated(Bytes: array of uint8): boolean;
-begin
-  return Summary.HasValidatedStamp(Bytes);
-end function;
-
-// Decode Bytes within InterfaceLimit. Refuse summaries whose exported facts
-// no longer match their fingerprint, even when the fields are well formed.
-public function DecodeSummary(
-  Bytes: array of uint8;
-  InterfaceLimit: int64
-): option of Model.FlowSummary;
-begin
-  const Decoded: Model.FlowSummary := try Summary.Decode(Bytes, InterfaceLimit);
-  if FlowDigest(Decoded) <> Decoded.ExportFlowDigest then
-    return None;
-  end if;
-
-  return Some(Decoded);
-end function;
-
-// Validate Bytes against the restored declarations of Item in State. Return None
-// if a write or callback slot is missing, misplaced or out of range.
-public function ValidatedSummary(
-  State: Model.WorkspaceSemantics;
-  Item: Model.UnitSemantics;
-  Bytes: array of uint8
-): option of Model.FlowSummary;
-begin
-  const Data: Model.FlowSummary := try DecodeSummary(Bytes, Item.InterfaceSymbols);
-  for Fact: Model.SymbolEffect in Data.ExportEffects do
-    if (Fact.CallbackSlots.Length() = 0) and (Fact.WrittenSlots.Length() = 0) then
-      continue;
-    end if;
-    const Routine: Model.Symbol := Model.SymbolAt(State, Item.Symbols[Fact.Slot]);
-    for Slot: int64 in Fact.WrittenSlots do
-      if Slot >= Routine.Parameters.Length() then
-        return None;
-      end if;
-    end for;
-
-    if (Fact.CallbackSlots.Length() > 0) and (Conditional.Positions(
-      State,
-      Routine
-    ) <> Fact.CallbackSlots)
-    then
-      return None;
-    end if;
-  end for;
-
-  return Some(Data);
-end function;
-
-// Apply a decoded flow-validation summary to Item and its interface symbols.
-public procedure ApplySummary(
-  var State: Model.WorkspaceSemantics;
-  var Item: Model.UnitSemantics;
-  Data: Model.FlowSummary
-);
-begin
-  Summary.Apply(var State, var Item, Data);
-end procedure;
-
-// Compute the dependency fingerprint of Item from its project flags and imported interfaces.
-public function DependencyStamp(
-  State: Model.WorkspaceSemantics;
-  Item: Model.UnitSemantics;
-  InterfacesByUnit: ArrayList.Buffer of array of uint8
-): array of uint8;
-begin
-  var Output: Wire.Writer := Wire.Writer();
-  Wire.Text(
-    var Output,
-    if Item.Standard then
-      'std:' + Item.ProjectName
-    else
-      Item.Project
-    end if
-  );
-  Wire.Text(var Output, Item.ProjectName);
-  Wire.Flag(var Output, Item.InternalOnly);
-  Wire.Flag(var Output, Item.Standard);
-  for Use: Nodes.UsesItem in Item.Source.Heading.UsesItems do
-    Wire.Text(var Output, Use.Alias);
-    if Use.Alias in Item.Imports then
-      const Target: int64 := Item.Imports[Use.Alias];
-      const Imported: Model.UnitSemantics := State.Units[Target];
-      if Imported.Standard then
-        Wire.Text(var Output, Imported.Source.Heading.Name);
-        Wire.Text(var Output, 'std:' + Imported.ProjectName);
-      else
-        Wire.Text(var Output, Imported.Source.Document.Path);
-        Wire.Text(var Output, Imported.Project);
-      end if;
-
-      Wire.Frame(var Output, ArrayList.Get(InterfacesByUnit, Target));
-    else
-      Wire.Text(var Output, '');
-      const Name: string := Use.UnitName;
-      Wire.Text(
-        var Output, if Name in Item.RejectedImports then
-          Item.RejectedImports[Name]
-        else
-          ''
-        end if
-      );
-    end if;
-  end for;
-
-  return Fingerprints.ContentDigest(Wire.Finish(Output));
-end function;
 
 end unit;
 

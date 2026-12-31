@@ -2,41 +2,25 @@
 
 unit Compiler.Image.Types;
 
-uses Std.Collections.ArrayList as ArrayList;
-uses Std.Collections.LinkedHashMap as Maps;
-
 uses Compiler.Image.Constants as ImageConstants;
 uses Compiler.Image.TypeTable as Table;
 uses Compiler.Metadata.Encoding as ImageWire;
 uses Compiler.Ssa.Program as Program;
 
-procedure WriteU32(var Buf: array of uint8; At: int64; Value: int64);
-begin
-  Buf[At] := cast (Value and 255) as uint8;
-  Buf[At + 1] := cast ((Value shr 8) and 255) as uint8;
-  Buf[At + 2] := cast ((Value shr 16) and 255) as uint8;
-  Buf[At + 3] := cast ((Value shr 24) and 255) as uint8;
-end procedure;
-
-function HashBytes(Key: array of uint8): uint64;
-begin
-  var Code: uint64 := 2166136261;
-  for Byte: uint8 in Key do
-    Code := (Code * 257 + cast Byte as uint64 + 1) mod 4294967291;
-  end for;
-
-  return Code xor (Code shr 13);
-end function;
+type Shape = record
+  public Kind: int64;
+  public First: int64;
+  public Second: int64;
+end record;
 
 function ToU64Array(Values: array of int64): array of uint64;
 begin
-  var Out: ArrayList.Buffer of uint64 := ArrayList.Empty();
-  ArrayList.Reserve(var Out, Values.Length());
-  for Value: int64 in Values do
-    ArrayList.Append(var Out, cast Value as uint64);
+  var Out: array of uint64 := array.CreateFilled(Values.Length(), cast 0 as uint64);
+  for I: int64 := 0 to Values.Length() - 1 do
+    Out[I] := cast Values[I] as uint64;
   end for;
 
-  return ArrayList.Finish(Out);
+  return Out;
 end function;
 
 // Resolved return type and argument descriptors for a callable type.
@@ -59,8 +43,9 @@ public type SubrangeInfo = record
   public High: int64;
 end record;
 
-var TypeIndex: Maps.Table of (array of uint8, int64) := Maps.Empty(HashBytes);
-var Callables: Maps.Table of (int64, CallableSignature) := Maps.Empty(Maps.HashInt64);
+var TypeIndex: dict of Shape to int64 := [:];
+var Signatures: dict of CallableSignature to int64 := [:];
+var Callables: dict of int64 to CallableSignature := [:];
 var Subranges: dict of int64 to SubrangeInfo := [:];
 
 // Record type indices mapped to their cleanup function slots.
@@ -99,10 +84,10 @@ public function AddPreludeCallable(
   Modes: array of int64
 ): int64;
 begin
-  return Table.AddPreludeCallable(
+  return Table.AddCallable(
     cast Returned as uint64,
     ToU64Array(Parameters),
-    ToU64Array(Modes)
+    ToU64Array(Modes), 0
   );
 end function;
 
@@ -131,24 +116,10 @@ end procedure;
 // Intern a structural descriptor by Kind, First, and Second. Zero means no second component.
 public function InternType(Kind: int64; First: int64; Second: int64): int64;
 begin
-  const Size: int64 := if Second <> 0 then
-    12
-  else
-    8
+  const Key: Shape := Shape(Kind := Kind, First := First, Second := Second);
+  if Key in TypeIndex then
+    return TypeIndex[Key];
   end if;
-  var Key: array of uint8 := array.CreateFilled(Size, cast 0 as uint8);
-  WriteU32(var Key, 0, Kind);
-  WriteU32(var Key, 4, First);
-  if Second <> 0 then
-    WriteU32(var Key, 8, Second);
-  end if;
-
-  case Maps.TryGet(TypeIndex, Key) of
-    when Some(const Existing: int64):
-      return Existing;
-    when None:
-      null;
-  end case;
   const Desc: Program.TypeDesc := Program.TypeDesc(
     Kind := cast Kind as uint64,
     First := cast First as uint64,
@@ -168,7 +139,7 @@ begin
   end if;
 
   const Interned: int64 := Table.Add(Item);
-  Maps.Set(var TypeIndex, Key, Interned);
+  TypeIndex[Key] := Interned;
   return Interned;
 end function;
 
@@ -326,72 +297,44 @@ begin
   return CallSignature(Returned, Parameters, Modes, 0);
 end function;
 
-// Intern a call signature. VariadicPrefix gives the number of fixed C parameters, or zero.
+// Intern the signature for Returned and the aligned Parameters and Modes.
+// VariadicPrefix gives the number of fixed C parameters, or zero.
 public function CallSignature(
   Returned: int64;
   Parameters: array of int64;
   Modes: array of int64;
   VariadicPrefix: int64
 ): int64;
+requires Parameters.Length() = Modes.Length();
+ensures (Out: int64): Out >= ImageWire.FirstDescriptor;
 begin
-  const Count: int64 := Parameters.Length();
-  var Key: array of uint8 := array.CreateFilled(16 + Count * 8, cast 0 as uint8);
-  WriteU32(var Key, 0, ImageWire.KindCallable);
-  WriteU32(var Key, 4, Returned);
-  WriteU32(var Key, 8, Count);
-  WriteU32(var Key, 12, VariadicPrefix);
-  for I: int64 := 0 to Count - 1 do
-    const At: int64 := 16 + I * 8;
-    WriteU32(var Key, At, Parameters[I]);
-    WriteU32(var Key, At + 4, Modes[I]);
-  end for;
+  const Key: CallableSignature := CallableSignature(
+    ResultType := Returned, ParamTypes := Parameters, ParamModes := Modes,
+    VariadicPrefix := VariadicPrefix
+  );
+  if Key in Signatures then
+    return Signatures[Key];
+  end if;
 
-  case Maps.TryGet(TypeIndex, Key) of
-    when Some(const Existing: int64):
-      return Existing;
-    when None:
-      null;
-  end case;
-  const Desc: Program.TypeDesc := Program.TypeDesc(
-    Kind := Program.KindCallable,
-    First := cast Returned as uint64,
-    Second := cast VariadicPrefix as uint64,
-    FieldTypes := ToU64Array(Parameters),
-    ParamModes := ToU64Array(Modes)
+  const Id: int64 := Table.AddCallable(
+    cast Returned as uint64,
+    ToU64Array(Parameters),
+    ToU64Array(Modes),
+    cast VariadicPrefix as uint64
   );
-  const Interned: int64 := Table.Add(
-    Table.Entry(
-      Desc := Desc,
-      Kind := ImageWire.KindCallable,
-      First := 0,
-      Second := 0,
-      Owns := false,
-      BlocksEquality := true
-    )
-  );
-  Maps.Set(var TypeIndex, Key, Interned);
-  Maps.Set(
-    var Callables,
-    Interned,
-    CallableSignature(
-      ResultType := Returned, ParamTypes := Parameters, ParamModes := Modes,
-      VariadicPrefix := VariadicPrefix
-    )
-  );
-  return Interned;
+  Signatures[Key] := Id;
+  Callables[Id] := Key;
+  return Id;
 end function;
 
 // Return the registered signature of callable type index Described.
 public function CallableOf(Described: int64): CallableSignature;
 begin
-  return case Maps.TryGet(Callables, Described) of
-    when Some(const Found: CallableSignature): Found;
-    when None: CallableSignature(
-      ResultType := ImageWire.VoidType,
-      ParamTypes := [],
-      ParamModes := []
-    );
-  end case;
+  if Described in Callables then
+    return Callables[Described];
+  end if;
+
+  return CallableSignature(ResultType := ImageWire.VoidType, ParamTypes := [], ParamModes := []);
 end function;
 
 // Return a callable type index with result Returned and by-value parameter types Parameters.
@@ -431,8 +374,9 @@ end function;
 public procedure Reset();
 begin
   Table.Reset();
-  TypeIndex := Maps.Empty(HashBytes);
-  Callables := Maps.Empty(Maps.HashInt64);
+  TypeIndex := [:];
+  Signatures := [:];
+  Callables := [:];
   Subranges := [:];
   RecordReleases := [:];
 end procedure;

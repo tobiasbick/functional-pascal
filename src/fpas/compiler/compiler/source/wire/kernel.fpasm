@@ -1,0 +1,28 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/build/compiler-source.md#source)
+
+unit Compiler.Source.Wire.Kernel;
+
+// Return the 32-bit FNV-1a checksum for Data from Start up to, but excluding, Past.
+public function Fnv1a(Data: array of uint8; Start: uint64; Past: uint64): uint32;
+begin
+  block entry:
+    jump test(Start, 2166136261)
+
+  block test(%at: uint64, %hash: uint32):
+    %more: boolean := u64.ult %at, Past
+    branch %more, update, done
+
+  block update:
+    %byte: uint8 := span.load<uint8> Data, %at
+    %word: uint32 := u32.zext_u8 %byte
+    %mixed: uint32 := u32.xor %hash, %word
+    %value: uint32 := u32.mul %mixed, 16777619
+    %next: uint64 := u64.add %at, 1
+    jump test(%next, %value)
+
+  block done:
+    return %hash
+end function;
+
+end unit;
+

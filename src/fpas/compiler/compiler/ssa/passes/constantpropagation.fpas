@@ -2,6 +2,7 @@
 
 unit Compiler.Ssa.Passes.ConstantPropagation;
 
+uses Compiler.Ssa.ControlFlow as Flow;
 uses Compiler.Ssa.Model as Ssa;
 uses Compiler.Ssa.Opcodes as Op;
 uses Compiler.Ssa.Passes.ConstantCalls as Calls;
@@ -24,12 +25,6 @@ type Analysis = record
   public WorkPos: Mem.Address;
 end record;
 
-procedure BumpUse(UseCount: Mem.Address; Id: int64; var Total: int64);
-begin
-  Scratch.SetU64(UseCount, Id, Scratch.GetU64(UseCount, Id) + cast 1 as uint64);
-  Total := Total + 1;
-end procedure;
-
 procedure PutUse(
   UseCur: Mem.Address;
   UseBlock: Mem.Address;
@@ -49,29 +44,12 @@ function IndexUses(Graph: Ssa.Graph): Analysis;
 begin
   const N: int64 := Graph.ValueTypes.Length();
   const BCount: int64 := Graph.Blocks.Length();
-  const UseCount: Mem.Address := Scratch.NewU64(N);
+  const UseCount: Mem.Address := Flow.CountUses(Graph);
   const BlockBase: Mem.Address := Scratch.NewIdx(BCount + 1);
   var TotalSites: int64 := 0;
-  var TotalUses: int64 := 0;
   for B: int64 := 0 to BCount - 1 do
     Scratch.SetIdx(BlockBase, B, TotalSites);
-    const Body: Ssa.Block := Graph.Blocks[B];
-    TotalSites := TotalSites + Body.Operations.Length() + 1;
-    for Step: Ssa.Instruction in Body.Operations do
-      for Id: int64 in Step.Inputs do
-        BumpUse(UseCount, Id, var TotalUses);
-      end for;
-    end for;
-
-    if Body.Operand >= 0 then
-      BumpUse(UseCount, Body.Operand, var TotalUses);
-    end if;
-
-    for Edge: Ssa.Edge in Body.Edges do
-      for Id: int64 in Edge.Arguments do
-        BumpUse(UseCount, Id, var TotalUses);
-      end for;
-    end for;
+    TotalSites := TotalSites + Graph.Blocks[B].Operations.Length() + 1;
   end for;
 
   Scratch.SetIdx(BlockBase, BCount, TotalSites);
@@ -87,8 +65,8 @@ begin
   Scratch.SetIdx(UseOff, N, Cursor);
   Scratch.Free(UseCount);
 
-  const UseBlock: Mem.Address := Scratch.NewIdx(TotalUses);
-  const UsePos: Mem.Address := Scratch.NewIdx(TotalUses);
+  const UseBlock: Mem.Address := Scratch.NewIdx(Cursor);
+  const UsePos: Mem.Address := Scratch.NewIdx(Cursor);
   for B: int64 := 0 to BCount - 1 do
     const Body: Ssa.Block := Graph.Blocks[B];
     const Last: int64 := Body.Operations.Length();

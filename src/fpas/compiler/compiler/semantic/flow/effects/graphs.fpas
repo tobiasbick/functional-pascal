@@ -2,370 +2,105 @@
 
 unit Compiler.Semantic.Flow.Effects.Graphs;
 
-uses Std.Collections.ArrayList as ArrayList;
-uses Std.Collections.LinkedHashMap as Maps;
-uses Std.Text.Builder as Builder;
-uses Std.Text.Format as Format;
+// A set of symbol or instance IDs.
+public type FlagSet = dict of int64 to boolean;
 
-uses Compiler.Semantic.Driver.Cache.Identities as Ids;
-uses Compiler.Semantic.Model as Model;
-uses Compiler.Semantic.Types as Types;
-uses Compiler.Source.DiagnosticCodes as Codes;
-uses Compiler.Source.Diagnostics as Diagnostics;
-uses Compiler.Source.Directives as Directives;
-uses Compiler.Source.Scanner.Lexeme as Lexeme;
-uses Compiler.Source.Target as TargetInfo;
-uses Compiler.Syntax.Nodes as Nodes;
-uses Compiler.Syntax.Pool as Syntax;
-
-// Map from a symbol ID to its boolean effect flag.
-public type FlagSet = Maps.Table of (int64, boolean);
-
-// Map from a symbol ID to its adjacent symbol IDs.
-public type EdgeMap = Maps.Table of (int64, dict of int64 to boolean);
+// Adjacent node IDs for each source node, in reference order.
+public type EdgeMap = dict of int64 to FlagSet;
 
 // Record a directed edge from FromId to ToId in Edges without duplicates.
 public procedure AddEdge(var Edges: EdgeMap; FromId: int64; ToId: int64);
 begin
-  var Next: dict of int64 to boolean := case Maps.TryGet(Edges, FromId) of
-    when Some(const Found: dict of int64 to boolean): Found;
-    when None: [:];
-  end case;
-  if not (ToId in Next) then
-    Next[ToId] := true;
-    Maps.Set(var Edges, FromId, Next);
-  end if;
-end procedure;
-
-// Map from a symbol ID to its parallel restriction label.
-public type LabelMap = Maps.Table of (int64, string);
-
-// Match a source C declaration against the native worker math ABI before lowering.
-public function WorkerMath(State: Model.WorkspaceSemantics; Entry: Model.Symbol): boolean;
-begin
-  const UnitData: Model.UnitSemantics := State.Units[Entry.OwnerUnit];
-  const Tree: Syntax.Pool := UnitData.Source.Tree;
-  const Decl: Nodes.Node := Syntax.Read(Tree, Entry.NodeId);
-  const LibRef: int64 := Syntax.ChildOf(Tree, Decl, Nodes.Kind.Name);
-  const Sym: int64 := Syntax.ChildOf(Tree, Decl, Nodes.Kind.Literal);
-  if (LibRef < 0) or (Sym < 0) then
-    return false;
-  end if;
-  const Name: string := Syntax.Read(Tree, LibRef).Name;
-  if not (Name in UnitData.TopLevel) then
-    return false;
-  end if;
-  const Lib: Model.Symbol := Model.SymbolAt(State, UnitData.TopLevel[Name]);
-  const Doc: Directives.Document := UnitData.Source.Document;
-  const Shape: Types.TypeInfo := Types.Read(State.TypeTable, Entry.TypeId);
-  var Abi: array of string := [];
-  for Part: int64 in Shape.Parts do
-    Abi := Abi + [Types.Read(State.TypeTable, Part).Name];
-  end for;
-  var Child: int64 := Syntax.Read(Tree, Lib.NodeId).FirstChild;
-  while Child >= 0 do
-    const Group: Nodes.Node := Syntax.Read(Tree, Child);
-    if (Group.Name = TargetInfo.Current().Os) and (Group.FirstChild >= 0)
-      and (Group.FirstChild = Group.LastChild)
-    then
-      return TargetInfo.WorkerMathImport(
-        Lib.QualifiedName.ToUtf8Bytes(),
-        Lexeme.ScanText(
-          Doc.Tokens,
-          Doc.Path,
-          Syntax.Read(Tree, Group.FirstChild).StartByte,
-          true
-        ).Bytes,
-        Lexeme.ScanText(Doc.Tokens, Doc.Path, Syntax.Read(Tree, Sym).StartByte, true).Bytes,
-        Abi
-      );
-    end if;
-
-    Child := Group.NextSibling;
-  end while;
-
-  return false;
-end function;
-
-// Build a deterministic structural key matching Types.Same semantics across unit caches.
-procedure AppendCanonicalTypeKey(
-  var Out: Builder.Buffer;
-  State: Model.WorkspaceSemantics;
-  Id: int64
-);
-begin
-  if Id = Types.Pending then
-    Builder.Append(var Out, '?');
-    return;
-  end if;
-
-  const Shape: Types.TypeInfo := Types.Read(State.TypeTable, Id);
-  Builder.Append(var Out, Format.Int64(Types.TagCode(Shape.Tag), Format.Radix.Decimal));
-  Builder.Append(var Out, ':');
-  Builder.Append(var Out, Format.Int64(Shape.Name.Length(), Format.Radix.Decimal));
-  Builder.Append(var Out, ':');
-  Builder.Append(var Out, Shape.Name);
-  Builder.Append(var Out, ':');
-  if Shape.Declaration >= 0 then
-    const DeclKey: string := Ids.Key(State, Model.SymbolAt(State, Shape.Declaration));
-    Builder.Append(var Out, Format.Int64(DeclKey.Length(), Format.Radix.Decimal));
-    Builder.Append(var Out, ':');
-    Builder.Append(var Out, DeclKey);
+  if FromId in Edges then
+    Edges[FromId][ToId] := true;
   else
-    Builder.Append(var Out, '-');
-  end if;
-
-  Builder.Append(var Out, '(');
-  for Slot: int64 := 0 to Shape.Parts.Length() - 1 do
-    if Slot > 0 then
-      Builder.Append(var Out, ',');
-    end if;
-
-    AppendCanonicalTypeKey(var Out, State, Shape.Parts[Slot]);
-  end for;
-
-  Builder.Append(var Out, ')');
-  if Shape.Borrows.Length() > 0 then
-    Builder.Append(var Out, 'b');
-    for Mutable: boolean in Shape.Borrows do
-      Builder.Append(
-        var Out, if Mutable then
-          'v'
-        else
-          'c'
-        end if
-      );
-    end for;
-  end if;
-
-  if Shape.Escaping.Length() > 0 then
-    Builder.Append(var Out, 'e');
-    for Slot: int64 in Shape.Escaping do
-      Builder.Append(var Out, Format.Int64(Slot, Format.Radix.Decimal));
-      Builder.Append(var Out, ';');
-    end for;
-  end if;
-
-  if Shape.IsPure then
-    Builder.Append(var Out, 'p');
+    Edges[FromId] := [ToId: true];
   end if;
 end procedure;
 
-// Return a deterministic key matching Types.Same semantics (ignoring labels and bounds).
-public function CanonicalTypeKey(State: Model.WorkspaceSemantics; Id: int64): string;
+// Return the neighbors of Id in Edges, or the empty set for a leaf.
+public function Adjacent(Edges: EdgeMap; Id: int64): FlagSet;
 begin
-  var Out: Builder.Buffer := Builder.Empty();
-  AppendCanonicalTypeKey(var Out, State, Id);
-  return Builder.Finish(Out);
+  return if Id in Edges then
+    Edges[Id]
+  else
+    [:]
+  end if;
 end function;
 
-// Return a memoized canonical type key for Id using Cache.
-public function CanonicalTypeKeyCached(
-  var Cache: Maps.Table of (int64, string);
-  State: Model.WorkspaceSemantics;
-  Id: int64
-): string;
+// A parallel restriction label per symbol.
+public type LabelMap = dict of int64 to string;
+
+// The transitive effects of each symbol or instantiated call node.
+// A node with no effects has no entry. Cached IDs can leave large gaps.
+public type Facts = dict of int64 to int64;
+
+// Return all propagated effects of Id in Known.
+public function Bits(Known: Facts; Id: int64): int64;
 begin
-  case Maps.TryGet(Cache, Id) of
-    when Some(const Hit: string):
-      return Hit;
-    when None:
-      const Key: string := CanonicalTypeKey(State, Id);
-      Maps.Set(var Cache, Id, Key);
-      return Key;
-  end case;
+  return if Id in Known then
+    Known[Id]
+  else
+    0
+  end if;
 end function;
 
-// Resolve the item of a parallel factory through immutable callable aliases.
-public function ItemTarget(
-  var State: Model.WorkspaceSemantics;
-  UnitId: int64;
-  NodeId: int64
-): int64;
+// Add Mask to the effects of Id in Known. Return true only if a new bit appeared.
+public function Include(var Known: Facts; Id: int64; Mask: int64): boolean;
 begin
-  var Owner: int64 := UnitId;
-  var Current: int64 := NodeId;
-  var Seen: array of int64 := [];
-  while Current >= 0 do
-    Model.EnsureUnitBody(var State, Owner);
-    const UnitData: Model.UnitSemantics := State.Units[Owner];
-    const Node: Nodes.Node := Model.NodeAt(UnitData, Current);
-    if Node.Tag in [Nodes.Kind.Group, Nodes.Kind.NamedArg] then
-      Current := Node.FirstChild;
-      continue;
-    end if;
-    const Id: int64 := Model.ExpressionAt(UnitData, Current).SymbolId;
-    if (Id < 0) or (Id in Seen) then
-      return -1;
-    end if;
-    const Entry: Model.Symbol := Model.SymbolAt(State, Id);
-    if Entry.Kind in [
-      Model.SymbolKind.Routine,
-      Model.SymbolKind.Method,
-      Model.SymbolKind.CImport
-    ]
-    then
-      return Id;
-    end if;
+  const Before: int64 := Bits(Known, Id);
+  const After: int64 := Before or Mask;
+  if Before = After then
+    return false;
+  end if;
 
-    if Entry.IsMutable or (Entry.NodeId < 0) or not (Entry.Kind in [
-      Model.SymbolKind.Constant,
-      Model.SymbolKind.LocalBinding
-    ])
-    then
-      return -1;
-    end if;
+  Known[Id] := After;
+  return true;
+end function;
 
-    Seen := Seen + [Id];
-    Owner := Entry.OwnerUnit;
-    Current := Model.NodeAt(State.Units[Owner], Entry.NodeId).LastChild;
+// Propagate all effects in Known together along the reverse edges in Callers.
+// A cycle stops when a full pass adds no bit to any caller.
+public procedure PropagateEffects(var Known: Facts; Callers: EdgeMap);
+begin
+  var Pending: array of int64 := [];
+  for Id: int64 in Known do
+    Pending := Pending + [Id];
+  end for;
+
+  var Slot: int64 := 0;
+  while Slot < Pending.Length() do
+    const Id: int64 := Pending[Slot];
+    Slot := Slot + 1;
+    const Mask: int64 := Known[Id];
+    for Caller: int64 in Adjacent(Callers, Id) do
+      if Include(var Known, Caller, Mask) then
+        Pending := Pending + [Caller];
+      end if;
+    end for;
   end while;
+end procedure;
 
-  return -1;
-end function;
-
-// Propagate direct effects from callees to their callers. The keys of Direct are the effect roots.
+// Return all nodes reachable from Direct along Callers, including Direct itself.
 public function Propagate(Direct: FlagSet; Callers: EdgeMap): FlagSet;
 begin
-  var ResultRows: Maps.Table of (int64, boolean) := Direct;
-  const Empty: ArrayList.Buffer of int64 := ArrayList.Empty();
-  var Pending: ArrayList.Buffer of int64 := Maps.Fold(
-    Direct, Empty,
-    function(
-      State: ArrayList.Buffer of int64;
-      Row: Maps.Entry of (int64, boolean)
-    ): ArrayList.Buffer of int64 begin
-      var Output: ArrayList.Buffer of int64 := State;
-      ArrayList.Append(var Output, Row.Key);
-      return Output;
-    end function
-  );
+  var Found: FlagSet := Direct;
+  var Pending: array of int64 := [];
+  for Id: int64 in Direct do
+    Pending := Pending + [Id];
+  end for;
   var Slot: int64 := 0;
-  while Slot < ArrayList.Length(Pending) do
-    const Id: int64 := ArrayList.Get(Pending, Slot);
+  while Slot < Pending.Length() do
+    const Id: int64 := Pending[Slot];
     Slot := Slot + 1;
-    case Maps.TryGet(Callers, Id) of
-      when Some(const Targets: dict of int64 to boolean):
-        for Caller: int64 in Targets do
-          if Maps.Contains(ResultRows, Caller) then
-            continue;
-          end if;
-
-          Maps.Set(var ResultRows, Caller, true);
-          ArrayList.Append(var Pending, Caller);
-        end for;
-      when None:
-        null;
-    end case;
+    for Caller: int64 in Adjacent(Callers, Id) do
+      if not (Caller in Found) then
+        Found[Caller] := true;
+        Pending := Pending + [Caller];
+      end if;
+    end for;
   end while;
 
-  return ResultRows;
-end function;
-
-function FindCycle(
-  Id: int64;
-  Edges: EdgeMap;
-  var Marks: Maps.Table of (int64, int64);
-  var Path: ArrayList.Buffer of int64
-): array of int64;
-begin
-  case Maps.TryGet(Marks, Id) of
-    when Some(const Mark: int64):
-      if Mark <> 1 then
-        return [];
-      end if;
-      var Start: int64 := 0;
-      while ArrayList.Get(Path, Start) <> Id do
-        Start := Start + 1;
-      end while;
-      const Count: int64 := ArrayList.Length(Path) - Start;
-      var Segment: array of int64 := array.CreateFilled(Count, Id);
-      for Slot: int64 := 0 to Count - 1 do
-        Segment[Slot] := ArrayList.Get(Path, Start + Slot);
-      end for;
-
-      return Segment;
-    when None:
-      null;
-  end case;
-
-  Maps.Set(var Marks, Id, 1);
-  ArrayList.Append(var Path, Id);
-  case Maps.TryGet(Edges, Id) of
-    when Some(const Targets: dict of int64 to boolean):
-      for Target: int64 in Targets do
-        const Cycle: array of int64 := FindCycle(Target, Edges, var Marks, var Path);
-        if Cycle.Length() > 0 then
-          return Cycle;
-        end if;
-      end for;
-    when None:
-      null;
-  end case;
-
-  discard ArrayList.Pop(var Path);
-  Maps.Set(var Marks, Id, 2);
-  return [];
-end function;
-
-function CycleIn(Group: array of int64; Dependencies: EdgeMap): array of int64;
-begin
-  var Members: FlagSet := Maps.Empty(Maps.HashInt64);
-  for Id: int64 in Group do
-    Maps.Set(var Members, Id, true);
-  end for;
-  var Edges: EdgeMap := Maps.Empty(Maps.HashInt64);
-  for Id: int64 in Group do
-    case Maps.TryGet(Dependencies, Id) of
-      when Some(const Targets: dict of int64 to boolean):
-        var Filtered: dict of int64 to boolean := [:];
-        for Target: int64 in Targets do
-          if Maps.Contains(Members, Target) then
-            Filtered[Target] := true;
-          end if;
-        end for;
-
-        if Filtered.Length() > 0 then
-          Maps.Set(var Edges, Id, Filtered);
-        end if;
-      when None:
-        null;
-    end case;
-  end for;
-  var Marks: Maps.Table of (int64, int64) := Maps.Empty(Maps.HashInt64);
-  var Path: ArrayList.Buffer of int64 := ArrayList.Empty();
-  for Id: int64 in Group do
-    const Cycle: array of int64 := FindCycle(Id, Edges, var Marks, var Path);
-    if Cycle.Length() > 0 then
-      return Cycle;
-    end if;
-  end for;
-
-  return [];
-end function;
-
-function CycleDiagnostic(
-  State: Model.WorkspaceSemantics;
-  UnitData: Model.UnitSemantics;
-  Cycle: array of int64
-): Diagnostics.Diagnostic;
-begin
-  const Document: Directives.Document := UnitData.Source.Document;
-  var Message: string := 'Parallel dependency cycle: ';
-  for Id: int64 in Cycle do
-    const Entry: Model.Symbol := Model.SymbolAt(State, Id);
-    const Site: Diagnostics.Location := Diagnostics.Locate(
-      Document.Path,
-      Document.Text,
-      Entry.NameSpan.StartByte
-    );
-    Message := Message + Entry.Name + ' (' + Diagnostics.FormatLocation(Site) + ') -> ';
-  end for;
-  const First: Model.Symbol := Model.SymbolAt(State, Cycle[0]);
-  return Diagnostics.AtRange(
-    Document.Path, Document.Text, First.NameSpan.StartByte, First.NameSpan.EndByte,
-    Message + First.Name, Codes.ParallelCycle, 'compile'
-  );
+  return Found;
 end function;
 
 // Return a shortest path from Owner to Targets, or an empty array if none exists.
@@ -377,193 +112,68 @@ public function FindShortestPath(
   Callers: EdgeMap
 ): array of int64;
 begin
-  if Maps.Contains(Targets, Owner) then
-    return [Owner];
-  end if;
-
-  var Pending: ArrayList.Buffer of int64 := ArrayList.Empty();
-  ArrayList.Append(var Pending, Owner);
-  var Parent: Maps.Table of (int64, int64) := Maps.Empty(Maps.HashInt64);
-  Maps.Set(var Parent, Owner, -1);
+  var Parent: dict of int64 to int64 := [Owner: -1];
+  var Pending: array of int64 := [Owner];
   var Slot: int64 := 0;
-  var Found: int64 := -1;
-  while (Slot < ArrayList.Length(Pending)) and (Found < 0) do
-    const Id: int64 := ArrayList.Get(Pending, Slot);
+  while Slot < Pending.Length() do
+    const Id: int64 := Pending[Slot];
     Slot := Slot + 1;
-    case Maps.TryGet(Dependencies, Id) of
-      when Some(const Neighbors: dict of int64 to boolean):
-        for Next: int64 in Neighbors do
-          if Maps.Contains(Parent, Next) then
-            continue;
-          end if;
+    if Id in Targets then
+      var Count: int64 := 0;
+      var Cursor: int64 := Id;
+      while Cursor >= 0 do
+        Count := Count + 1;
+        Cursor := Parent[Cursor];
+      end while;
+      var Path: array of int64 := array.CreateFilled(Count, 0);
+      Cursor := Id;
+      for At: int64 := Count - 1 downto 0 do
+        Path[At] := Cursor;
+        Cursor := Parent[Cursor];
+      end for;
 
-          case Maps.TryGet(Callers, Next) of
-            when Some(const Verified: dict of int64 to boolean) if Id in Verified:
-              null;
-            when Some(_), None:
-              continue;
-          end case;
+      return Path;
+    end if;
 
-          Maps.Set(var Parent, Next, Id);
-          if Maps.Contains(Targets, Next) then
-            Found := Next;
-            break;
-          end if;
-
-          ArrayList.Append(var Pending, Next);
-        end for;
-      when None:
-        null;
-    end case;
+    for Next: int64 in Adjacent(Dependencies, Id) do
+      if not (Next in Parent) and (Next in Callers) and (Id in Callers[Next]) then
+        Parent[Next] := Id;
+        Pending := Pending + [Next];
+      end if;
+    end for;
   end while;
 
-  if Found < 0 then
-    return [];
-  end if;
-
-  var Reversed: ArrayList.Buffer of int64 := ArrayList.Empty();
-  var Cursor: int64 := Found;
-  while Cursor >= 0 do
-    ArrayList.Append(var Reversed, Cursor);
-    Cursor := case Maps.TryGet(Parent, Cursor) of
-      when Some(const Prev: int64): Prev;
-      when None: -1;
-    end case;
-  end while;
-
-  const Raw: array of int64 := ArrayList.Finish(Reversed);
-  var ResultPath: array of int64 := array.CreateFilled(Raw.Length(), 0);
-  for I: int64 := 0 to Raw.Length() - 1 do
-    ResultPath[I] := Raw[Raw.Length() - 1 - I];
-  end for;
-
-  return ResultPath;
+  return [];
 end function;
 
-// Return the first parallel restriction label reachable from Owner along Dependencies.
+// Return the first parallel restriction label in Restrictions that Owner can
+// reach along Dependencies. Preserve the order of references at each depth.
 public function FindRestriction(
   Owner: int64;
   Dependencies: EdgeMap;
   Restrictions: LabelMap
 ): string;
 begin
-  var Pending: ArrayList.Buffer of int64 := ArrayList.Empty();
-  ArrayList.Append(var Pending, Owner);
-  var Seen: FlagSet := Maps.Empty(Maps.HashInt64);
+  var Seen: FlagSet := [Owner: true];
+  var Pending: array of int64 := [Owner];
   var Slot: int64 := 0;
-  while Slot < ArrayList.Length(Pending) do
-    const Id: int64 := ArrayList.Get(Pending, Slot);
+  while Slot < Pending.Length() do
+    const Id: int64 := Pending[Slot];
     Slot := Slot + 1;
-    if Maps.Contains(Seen, Id) then
-      continue;
+    if Id in Restrictions then
+      return Restrictions[Id];
     end if;
 
-    Maps.Set(var Seen, Id, true);
-    case Maps.TryGet(Restrictions, Id) of
-      when Some(const Text: string):
-        return Text;
-      when None:
-        null;
-    end case;
-
-    case Maps.TryGet(Dependencies, Id) of
-      when Some(const Targets: dict of int64 to boolean):
-        for Next: int64 in Targets do
-          if not Maps.Contains(Seen, Next) then
-            ArrayList.Append(var Pending, Next);
-          end if;
-        end for;
-      when None:
-        null;
-    end case;
+    for Next: int64 in Adjacent(Dependencies, Id) do
+      if not (Next in Seen) then
+        Seen[Next] := true;
+        Pending := Pending + [Next];
+      end if;
+    end for;
   end while;
 
   return 'host I/O';
 end function;
-
-// Diagnose dependency cycles and forbidden effects in this unit's parallel initializers.
-public procedure Check(
-  var State: Model.WorkspaceSemantics;
-  var UnitData: Model.UnitSemantics;
-  Restricted: FlagSet;
-  MutableReads: FlagSet;
-  Unresolved: FlagSet;
-  Calls: EdgeMap;
-  Restrictions: LabelMap
-);
-begin
-  if UnitData.ParallelGroups.Length() = 0 then
-    return;
-  end if;
-  var Dependencies: EdgeMap := Maps.Empty(Maps.HashInt64);
-  const Groups: array of array of int64 := UnitData.ParallelGroups;
-  var Members: dict of int64 to boolean := [:];
-  for Group: array of int64 in Groups do
-    for Id: int64 in Group do
-      Members[Id] := true;
-    end for;
-  end for;
-
-  // Creating a closure reads each captured binding before the initializer can finish.
-  for Closure: int64 in UnitData.Closures do
-    const Routine: Model.Symbol := Model.SymbolAt(State, Closure);
-    if Routine.EnclosingSymbol in Members then
-      for Capture: Model.CapturedBinding in Routine.Captures do
-        AddEdge(var Dependencies, Routine.EnclosingSymbol, Capture.Binding);
-      end for;
-    end if;
-  end for;
-
-  for Page: array of Model.RefRecord in UnitData.References do
-    for Use: Model.RefRecord in Page do
-      const Id: int64 := Use.EnclosingSymbol;
-      if not (Id in Members) then
-        continue;
-      end if;
-
-      AddEdge(var Dependencies, Id, Use.TargetSymbol);
-    end for;
-  end for;
-  const Document: Directives.Document := UnitData.Source.Document;
-  for Group: array of int64 in Groups do
-    const Cycle: array of int64 := CycleIn(Group, Dependencies);
-    if Cycle.Length() > 0 then
-      UnitData.Problems := UnitData.Problems + [CycleDiagnostic(State, UnitData, Cycle)];
-      continue;
-    end if;
-
-    for Id: int64 in Group do
-      const IsUnresolved: boolean := Maps.Contains(Unresolved, Id);
-      const IsMutable: boolean := Maps.Contains(MutableReads, Id);
-      const IsRestricted: boolean := Maps.Contains(Restricted, Id);
-      if not (IsRestricted or IsMutable or IsUnresolved) then
-        continue;
-      end if;
-      const Entry: Model.Symbol := Model.SymbolAt(State, Id);
-      const Site: Diagnostics.Location := Diagnostics.Locate(
-        Document.Path,
-        Document.Text,
-        Entry.NameSpan.StartByte
-      );
-      var Reason: string := '';
-      if IsUnresolved then
-        Reason := 'unresolved indirect call';
-      elsif IsRestricted then
-        Reason := FindRestriction(Id, Calls, Restrictions);
-      else
-        Reason := 'read of a mutable global';
-      end if;
-
-      UnitData.Problems := UnitData.Problems + [
-        Diagnostics.Diagnostic(
-          Code := Codes.ParallelEffect,
-          Source := Site,
-          Message := 'Parallel initializer ' + Entry.Name + ' has a forbidden effect: ' + Reason
-        )
-      ];
-    end for;
-  end for;
-end procedure;
 
 end unit;
 

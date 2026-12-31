@@ -2,6 +2,9 @@
 
 unit Compiler.Ssa.Passes.BorrowCheckElimination;
 
+uses Std.Collections.Arrays as Arrays;
+
+uses Compiler.Ssa.ControlFlow as Flow;
 uses Compiler.Ssa.Model as Ssa;
 uses Compiler.Ssa.Opcodes as Op;
 uses Compiler.Ssa.Passes.BorrowGlobals as GlobalRoots;
@@ -86,27 +89,30 @@ begin
   return false;
 end function;
 
-function CanSkipCallBorrow(
-  BorrowIdx: int64;
-  BorrowCount: int64;
-  BorrowInput: Mem.Address;
+// Scratch views for active handles at one instruction. The owning routine keeps the region alive.
+type Active = record
+  Count: int64;
+  Words: int64;
+  Ids: Mem.Address;
+  Inputs: Mem.Address;
   Derived: Mem.Address;
-  BorrowWords: int64;
-  MayCur: Mem.Address;
-  MustCur: Mem.Address;
-  MultiActive: Mem.Address
-): boolean;
+  May: Mem.Address;
+  Must: Mem.Address;
+  Multi: Mem.Address;
+end record;
+
+function CanAccessBorrow(State: Active; BorrowIdx: int64): boolean;
 begin
-  if (BorrowIdx < 0) or not Scratch.BitTest(MustCur, 0, BorrowIdx)
-    or Scratch.BitTest(MultiActive, 0, BorrowIdx)
+  if (BorrowIdx < 0) or not Scratch.BitTest(State.Must, 0, BorrowIdx)
+    or Scratch.BitTest(State.Multi, 0, BorrowIdx)
   then
     return false;
   end if;
 
-  for Other: int64 := 0 to BorrowCount - 1 do
-    if (Other <> BorrowIdx) and Scratch.BitTest(MayCur, 0, Other) then
-      const InputVal: int64 := Scratch.GetIdx(BorrowInput, Other);
-      if (InputVal >= 0) and Scratch.BitTest(Derived, InputVal * BorrowWords, BorrowIdx) then
+  for Other: int64 := 0 to State.Count - 1 do
+    if (Other <> BorrowIdx) and Scratch.BitTest(State.May, 0, Other) then
+      const InputVal: int64 := Scratch.GetIdx(State.Inputs, Other);
+      if (InputVal >= 0) and Scratch.BitTest(State.Derived, InputVal * State.Words, BorrowIdx) then
         return false;
       end if;
     end if;
@@ -115,50 +121,69 @@ begin
   return true;
 end function;
 
-procedure StepActive(
-  Step: Ssa.Instruction;
-  ValToBorrow: Mem.Address;
-  Derived: Mem.Address;
-  BorrowWords: int64;
-  MayCur: Mem.Address;
-  MustCur: Mem.Address;
-  MultiActive: Mem.Address;
-  var MultiChanged: boolean
-);
+procedure StepActive(State: Active; Step: Ssa.Instruction; var MultiChanged: boolean);
 begin
   if (Step.Kind = Op.Borrow) and (Step.Aux0 <> ResourceMode) and (Step.Destination >= 0) then
-    const BIdx: int64 := Scratch.GetIdx(ValToBorrow, Step.Destination);
-    if Scratch.BitTest(MayCur, 0, BIdx) and not Scratch.BitTest(MultiActive, 0, BIdx) then
-      Scratch.BitSet(MultiActive, 0, BIdx);
+    const BIdx: int64 := Scratch.GetIdx(State.Ids, Step.Destination);
+    if Scratch.BitTest(State.May, 0, BIdx) and not Scratch.BitTest(State.Multi, 0, BIdx) then
+      Scratch.BitSet(State.Multi, 0, BIdx);
       MultiChanged := true;
     end if;
 
-    Scratch.BitSet(MayCur, 0, BIdx);
-    Scratch.BitSet(MustCur, 0, BIdx);
+    Scratch.BitSet(State.May, 0, BIdx);
+    Scratch.BitSet(State.Must, 0, BIdx);
   elsif Step.Kind = Op.EndBorrow then
     const Handle: int64 := Step.Inputs[0];
-    const BIdx: int64 := Scratch.GetIdx(ValToBorrow, Handle);
-    if (BIdx >= 0) and not Scratch.BitTest(MultiActive, 0, BIdx) then
-      Scratch.BitClear(MayCur, 0, BIdx);
-      Scratch.BitClear(MustCur, 0, BIdx);
+    const BIdx: int64 := Scratch.GetIdx(State.Ids, Handle);
+    if (BIdx >= 0) and not Scratch.BitTest(State.Multi, 0, BIdx) then
+      Scratch.BitClear(State.May, 0, BIdx);
+      Scratch.BitClear(State.Must, 0, BIdx);
     else
-      for W: int64 := 0 to BorrowWords - 1 do
-        const Mask: uint64 := Scratch.GetU64(Derived, Handle * BorrowWords + W);
+      for W: int64 := 0 to State.Words - 1 do
+        const Mask: uint64 := Scratch.GetU64(State.Derived, Handle * State.Words + W);
         if Mask <> cast 0 as uint64 then
-          Scratch.SetU64(MustCur, W, Scratch.GetU64(MustCur, W) and not Mask);
+          Scratch.SetU64(State.Must, W, Scratch.GetU64(State.Must, W) and not Mask);
         end if;
       end for;
     end if;
   end if;
 end procedure;
 
+// A direct call can use its caller's active handle for an unchanged path. Match only a
+// single var argument whose new handle dies immediately after the call.
+function ForwardsHandle(Graph: Ssa.Graph; Ops: array of Ssa.Instruction; I: int64): boolean;
+begin
+  const Step: Ssa.Instruction := Ops[I];
+  if (Step.Aux0 <> 1) or (Graph.ValueRoles[Step.Inputs[0]] <> Op.RoleBorrow)
+    or (I + 2 >= Ops.Length()) or (Ops[I + 1].Kind <> Op.Call)
+    or (Ops[I + 2].Kind <> Op.EndBorrow) or (Ops[I + 2].Inputs[0] <> Step.Destination)
+  then
+    return false;
+  end if;
+
+  var Found: boolean := false;
+  for Id: int64 in Ops[I + 1].Inputs do
+    if Graph.ValueRoles[Id] = Op.RoleBorrow then
+      if Found or (Id <> Step.Destination) then
+        return false;
+      end if;
+
+      Found := true;
+    end if;
+  end for;
+
+  return Found;
+end function;
+
 // Return Graph with proven root and call checks removed. Globals describes
 // the global places. Modes gives the formal passing modes. Finish restores checks
 // for conflicts with the caller after the local proofs are complete.
+// A zero bound in Prefixes proves that every incoming handle for that formal is a root.
 function OptimizeRoutine(
   Graph: Ssa.Graph;
   Globals: GlobalRoots.Summary;
-  Modes: array of uint64
+  Modes: array of uint64;
+  Prefixes: array of int64
 ): Ssa.Graph;
 requires Graph.Blocks.Length() > 0;
 begin
@@ -172,7 +197,7 @@ begin
 
   const ValCount: int64 := Graph.ValueTypes.Length();
   const BCount: int64 := Graph.Blocks.Length();
-  const EntryCount: int64 := Origins.Entries(Graph, Modes, Mem.NullAddress);
+  const EntryCount: int64 := Origins.Entries(Graph, Modes, Mem.NullAddress, [], Mem.NullAddress);
   var BorrowCount: int64 := EntryCount;
   var HasGlobals: boolean := false;
   for Body: Ssa.Block in Graph.Blocks do
@@ -195,24 +220,39 @@ begin
   else
     Graph.Slots.Length()
   end if;
-  const ValToBorrow: Mem.Address := Scratch.NewIdx(ValCount);
-  discard Origins.Entries(Graph, Modes, ValToBorrow);
-  Origins.Resolve(Graph, ValToBorrow, EntryCount, BorrowCount);
-  const BorrowDest: Mem.Address := Scratch.NewIdx(BorrowCount);
-  const BorrowInput: Mem.Address := Scratch.NewIdx(BorrowCount);
-  const SlotWords: int64 := if SlotCount > 0 then
-    (SlotCount + 63) div 64
-  else
-    0
-  end if;
+  const SlotWords: int64 := (SlotCount + 63) div 64;
   const BorrowWords: int64 := (BorrowCount + 63) div 64;
-  const SlotRoots: Mem.Address := if SlotWords > 0 then
-    Scratch.NewU64(ValCount * SlotWords)
-  else
-    Mem.NullAddress
-  end if;
-  const Derived: Mem.Address := Scratch.NewU64(ValCount * BorrowWords);
-
+  const BlockWords: int64 := BCount * BorrowWords;
+  const Flags: int64 := (BCount + 7) div 8;
+  const Rows: int64 := ValCount + 2 * BorrowCount;
+  const Blocks: int64 := Rows + ValCount * (SlotWords + BorrowWords);
+  const Current: int64 := Blocks + 2 * BlockWords;
+  using const Data: Scratch.Region := Scratch.Reserve(Current + 4 * BorrowWords + Flags);
+  const ValToBorrow: Mem.Address := Data.Base;
+  const BorrowDest: Mem.Address := Scratch.Slice(Data, ValCount, BorrowCount);
+  const BorrowInput: Mem.Address := Scratch.Slice(Data, ValCount + BorrowCount, BorrowCount);
+  const SlotRoots: Mem.Address := Scratch.Slice(Data, Rows, ValCount * SlotWords);
+  const Derived: Mem.Address := Scratch.Slice(
+    Data,
+    Rows + ValCount * SlotWords,
+    ValCount * BorrowWords
+  );
+  const MayIn: Mem.Address := Scratch.Slice(Data, Blocks, BlockWords);
+  const MustIn: Mem.Address := Scratch.Slice(Data, Blocks + BlockWords, BlockWords);
+  const State: Active := Active(
+    Count := BorrowCount,
+    Words := BorrowWords,
+    Ids := ValToBorrow,
+    Inputs := BorrowInput,
+    Derived := Derived,
+    May := Scratch.Slice(Data, Current, BorrowWords),
+    Must := Scratch.Slice(Data, Current + BorrowWords, BorrowWords),
+    Multi := Scratch.Slice(Data, Current + 2 * BorrowWords, BorrowWords)
+  );
+  const Roots: Mem.Address := Scratch.Slice(Data, Current + 3 * BorrowWords, BorrowWords);
+  const Visited: Mem.Address := Scratch.Slice(Data, Current + 4 * BorrowWords, Flags);
+  discard Origins.Entries(Graph, Modes, ValToBorrow, Prefixes, Roots);
+  Origins.Resolve(Graph, ValToBorrow, EntryCount);
   Origins.Propagate(
     Graph,
     Globals,
@@ -228,12 +268,6 @@ begin
   );
 
   // Forward dataflow for may-active and must-active borrows across the CFG.
-  const MayIn: Mem.Address := Scratch.NewU64(BCount * BorrowWords);
-  const MustIn: Mem.Address := Scratch.NewU64(BCount * BorrowWords);
-  const Visited: Mem.Address := Scratch.NewBool(BCount);
-  const MultiActive: Mem.Address := Scratch.NewU64(BorrowWords);
-  const MayCur: Mem.Address := Scratch.NewU64(BorrowWords);
-  const MustCur: Mem.Address := Scratch.NewU64(BorrowWords);
   Scratch.SetBool(Visited, 0, true);
 
   for Id: int64 := 0 to EntryCount - 1 do
@@ -249,35 +283,26 @@ begin
         continue;
       end if;
 
-      Scratch.BitCopy(MayCur, 0, MayIn, B * BorrowWords, BorrowWords);
-      Scratch.BitCopy(MustCur, 0, MustIn, B * BorrowWords, BorrowWords);
+      Scratch.BitCopy(State.May, 0, MayIn, B * BorrowWords, BorrowWords);
+      Scratch.BitCopy(State.Must, 0, MustIn, B * BorrowWords, BorrowWords);
       const Body: Ssa.Block := Graph.Blocks[B];
       for Step: Ssa.Instruction in Body.Operations do
-        StepActive(
-          Step,
-          ValToBorrow,
-          Derived,
-          BorrowWords,
-          MayCur,
-          MustCur,
-          MultiActive,
-          var Changed
-        );
+        StepActive(State, Step, var Changed);
       end for;
 
       for Edge: Ssa.Edge in Body.Edges do
         const T: int64 := Edge.Target;
         if not Scratch.GetBool(Visited, T) then
           Scratch.SetBool(Visited, T, true);
-          Scratch.BitCopy(MayIn, T * BorrowWords, MayCur, 0, BorrowWords);
-          Scratch.BitCopy(MustIn, T * BorrowWords, MustCur, 0, BorrowWords);
+          Scratch.BitCopy(MayIn, T * BorrowWords, State.May, 0, BorrowWords);
+          Scratch.BitCopy(MustIn, T * BorrowWords, State.Must, 0, BorrowWords);
           Changed := true;
         else
-          if Origins.BitOrDiff(MayIn, T * BorrowWords, MayCur, 0, BorrowWords) then
+          if Origins.BitOrDiff(MayIn, T * BorrowWords, State.May, 0, BorrowWords) then
             Changed := true;
           end if;
 
-          if BitAndDiff(MustIn, T * BorrowWords, MustCur, 0, BorrowWords) then
+          if BitAndDiff(MustIn, T * BorrowWords, State.Must, 0, BorrowWords) then
             Changed := true;
           end if;
         end if;
@@ -285,18 +310,21 @@ begin
     end for;
   end while;
 
-  // Rewrite proven slot checks and call borrow checks using the converged active sets.
+  // Mark proven slot and borrow accesses using the converged active sets.
   var Output: Ssa.Graph := Graph;
   var DummyMulti: boolean := false;
+  var UseCounts: Mem.Address := Mem.NullAddress;
   for B: int64 := 0 to BCount - 1 do
     if not Scratch.GetBool(Visited, B) then
       continue;
     end if;
 
-    Scratch.BitCopy(MayCur, 0, MayIn, B * BorrowWords, BorrowWords);
-    Scratch.BitCopy(MustCur, 0, MustIn, B * BorrowWords, BorrowWords);
+    Scratch.BitCopy(State.May, 0, MayIn, B * BorrowWords, BorrowWords);
+    Scratch.BitCopy(State.Must, 0, MustIn, B * BorrowWords, BorrowWords);
     var Ops: array of Ssa.Instruction := Output.Blocks[B].Operations;
     var BlockChanged: boolean := false;
+    var DropAt: int64 := -1;
+    var Kept: int64 := 0;
     for I: int64 := 0 to Ops.Length() - 1 do
       const Step: Ssa.Instruction := Ops[I];
       if HasGlobals and (Globals.Count > 0) and (Step.Kind in [
@@ -304,7 +332,7 @@ begin
       ])
       then
         for Handle: int64 := 0 to BorrowCount - 1 do
-          if Scratch.BitTest(MayCur, 0, Handle) then
+          if Scratch.BitTest(State.May, 0, Handle) then
             const Dest: int64 := Scratch.GetIdx(BorrowDest, Handle);
             GlobalRoots.RecordCall(Globals, Step, SlotRoots, Dest * SlotWords + GlobalBase div 64);
           end if;
@@ -320,7 +348,7 @@ begin
           BorrowDest,
           SlotRoots,
           SlotWords,
-          MayCur
+          State.May
         )
         then
           Ops[I].Aux1 := cast 0 as uint64;
@@ -331,34 +359,61 @@ begin
       then
         const Root: int64 := Globals.Roots[cast Step.Aux0 as int64];
         if not HasGlobals or (Root < 0) or not SlotHasActiveBorrow(
-          GlobalBase + Root, BorrowCount, BorrowDest, SlotRoots, SlotWords, MayCur
+          GlobalBase + Root, BorrowCount, BorrowDest, SlotRoots, SlotWords, State.May
         )
         then
           Ops[I].Aux1 := cast 1 as uint64;
           BlockChanged := true;
         end if;
-      elsif Step.Kind in [Op.Call, Op.CallValue, Op.HostCall, Op.CallC, Op.CallCPointer] then
+      elsif (Step.Kind = Op.Borrow) and ForwardsHandle(Graph, Ops, I)
+        and CanAccessBorrow(State, Scratch.GetIdx(ValToBorrow, Step.Inputs[0]))
+      then
+        if UseCounts = Mem.NullAddress then
+          UseCounts := Flow.CountUses(Graph);
+        end if;
+
+        if Scratch.GetU64(UseCounts, Step.Destination) = 2 then
+          Ops[I] := Ssa.Instruction(
+            Kind := Op.CopyValue, Destination := Step.Destination,
+            Inputs := Step.Inputs, Pc := Step.Pc
+          );
+          DropAt := I + 2;
+          BlockChanged := true;
+        end if;
+      elsif Step.Kind in [
+        Op.Call,
+        Op.CallValue,
+        Op.HostCall,
+        Op.CallC,
+        Op.CallCPointer,
+        Op.LoadBorrow,
+        Op.StoreBorrow
+      ]
+      then
         const Start: int64 := if Step.Kind in [Op.CallValue, Op.CallCPointer] then
           1
         else
           0
         end if;
+        const Last: int64 := if Step.Kind = Op.StoreBorrow then
+          0
+        else
+          Step.Inputs.Length() - 1
+        end if;
         var Mask: uint64 := Step.Bits;
-        for Arg: int64 := Start to Step.Inputs.Length() - 1 do
+        for Arg: int64 := Start to Last do
           if (Arg < 64) and (Graph.ValueRoles[Step.Inputs[Arg]] = Op.RoleBorrow) then
             const BIdx: int64 := Scratch.GetIdx(ValToBorrow, Step.Inputs[Arg]);
-            if CanSkipCallBorrow(
-              BIdx,
-              BorrowCount,
-              BorrowInput,
-              Derived,
-              BorrowWords,
-              MayCur,
-              MustCur,
-              MultiActive
-            )
-            then
-              Mask := Mask or (cast 1 as uint64 shl cast Arg as uint64);
+            if CanAccessBorrow(State, BIdx) then
+              if (Step.Kind in [
+                Op.LoadBorrow,
+                Op.StoreBorrow
+              ]) and Scratch.BitTest(Roots, 0, BIdx)
+              then
+                Mask := Op.DirectBorrow;
+              else
+                Mask := Mask or (cast 1 as uint64 shl cast Arg as uint64);
+              end if;
             end if;
           end if;
         end for;
@@ -369,34 +424,24 @@ begin
         end if;
       end if;
 
-      StepActive(
-        Step,
-        ValToBorrow,
-        Derived,
-        BorrowWords,
-        MayCur,
-        MustCur,
-        MultiActive,
-        var DummyMulti
-      );
+      StepActive(State, Step, var DummyMulti);
+      if I <> DropAt then
+        if Kept <> I then
+          Ops[Kept] := Ops[I];
+        end if;
+
+        Kept := Kept + 1;
+      end if;
     end for;
 
-    if BlockChanged then
+    if Kept < Ops.Length() then
+      Output.Blocks[B].Operations := Arrays.Slice(Ops, 0, Kept);
+    elsif BlockChanged then
       Output.Blocks[B].Operations := Ops;
     end if;
   end for;
 
-  Scratch.Free(ValToBorrow);
-  Scratch.Free(BorrowDest);
-  Scratch.Free(BorrowInput);
-  Scratch.Free(SlotRoots);
-  Scratch.Free(Derived);
-  Scratch.Free(MayIn);
-  Scratch.Free(MustIn);
-  Scratch.Free(Visited);
-  Scratch.Free(MultiActive);
-  Scratch.Free(MayCur);
-  Scratch.Free(MustCur);
+  Scratch.Free(UseCounts);
   return Output;
 end function;
 
@@ -404,16 +449,18 @@ end function;
 public function Optimize(Graph: Ssa.Graph): Ssa.Graph;
 requires Graph.Blocks.Length() > 0;
 begin
-  return OptimizeRoutine(Graph, GlobalRoots.Summary(), []);
+  return OptimizeRoutine(Graph, GlobalRoots.Summary(), [], []);
 end function;
 
 // Apply the borrow proofs to the final Graphs of Prog. Original maps specialized
 // routines to their signatures. TrackGlobals indicates reachable global places.
+// Prefixes contains the selector bounds from BorrowPaths or is empty for unknown paths.
 public function OptimizeModule(
   Prog: Program.Module;
   Graphs: array of Ssa.Graph;
   Original: array of uint64;
-  TrackGlobals: boolean
+  TrackGlobals: boolean;
+  Prefixes: array of array of int64
 ): array of Ssa.Graph;
 begin
   const Data: GlobalRoots.Summary := if TrackGlobals then
@@ -435,7 +482,13 @@ begin
         end if;
       end if;
 
-      return OptimizeRoutine(Graph, Data, Modes);
+      return OptimizeRoutine(
+        Graph, Data, Modes, if Prefixes.Length() > 0 then
+          Prefixes[I]
+        else
+          []
+        end if
+      );
     end function
   );
   return GlobalRoots.Finish(Prog, Local, Data);

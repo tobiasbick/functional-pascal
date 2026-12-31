@@ -363,11 +363,8 @@ public type UnitSemantics = record
   public Checks: int64 := 0;
   // True after body checking completes.
   public Checked: boolean := false;
-  // Content fingerprint of this unit, its project flags and all transitive imports.
-  // Empty when a source digest is unavailable.
-  public ValidationStamp: array of uint8 := [];
-  // Content fingerprint for dev-mode native code: raw source bytes, imported interfaces,
-  // and imported validation stamps only when an import exports a generic declaration.
+  // A local object covers its source, project flags and imported public interfaces.
+  // Standard library objects also depend on all transitive source changes.
   public CodeStamp: array of uint8 := [];
   // True when generic instance checks, entry checks, and return-flow validation succeeded for this
   // unit and its imported interfaces.
@@ -376,11 +373,7 @@ public type UnitSemantics = record
   public InterfaceDigest: array of uint8 := [];
   // Fingerprint of exported generic declaration bodies and transitive generic imports.
   public GenericDigest: array of uint8 := [];
-  // True when public declarations, layouts, and exported generic bodies match a validated cache.
-  public SpecClean: boolean := false;
-  // True when this unit's own source bytes matched a previously flow-validated package.
-  public SourceValidatedClean: boolean := false;
-  // Digest of this unit's source bytes, project flags, and imported InterfaceDigest and GenericDigest values.
+  // The flow stamp covers source bytes, project flags, imported interfaces and generic bodies.
   public FlowStamp: array of uint8 := [];
   // Digest of this unit's exported flow facts.
   public ExportFlowDigest: array of uint8 := [];
@@ -415,19 +408,17 @@ public type WorkspaceSemantics = record
   public TargetRoots: dict of int64 to boolean := [:];
   // Validated library function names in CLI order.
   public SelectedExports: array of string := [];
-  // Routines that transitively depend on an unavailable target operation.
-  public Restricted: Maps.Table of (int64, boolean) := Maps.Empty(Maps.HashInt64);
   // Unit IDs that supply the test runner for annotation-based suites.
   public TestRunners: array of int64 := [];
   // Project identity of the runtime sources in a native build.
   public RuntimeSource: string := '';
-  // SDK content fingerprint from the selected standard-library index, when available.
-  public StandardDigest: array of uint8 := [];
   // Units in discovery order and a canonical unit-name lookup.
   public Units: array of UnitSemantics := [];
   public Names: dict of string to array of int64 := [:];
   // Unit IDs with dependencies before their importers.
   public UnitOrder: array of int64 := [];
+  // Declaration keys for deferred bodies belong to this workspace and its symbol IDs.
+  public DeferredSymbols: dict of string to int64 := [:];
   // Shared symbol and type pools.
   public SymbolPages: array of array of Symbol := [];
   public SymbolCount: int64 := 0;

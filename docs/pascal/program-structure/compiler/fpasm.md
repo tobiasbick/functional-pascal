@@ -204,6 +204,12 @@ The length must cover all lanes and the index must be at most the length minus t
 This rule also covers an empty span and the largest unsigned index.
 A failed access raises `FP5101` before it reads or writes a lane.
 
+On x86-64, the compiler can combine two, four or eight descending byte reads into one little-endian word load.
+The code must read consecutive bytes from the same span, extend each byte, shift it into position and combine the parts with OR.
+The compiler keeps the individual reads when an intermediate value has another use or when you debug the program.
+The combined load checks the byte range before it reads memory.
+A failure identifies the first invalid read in source order, even when the index wraps.
+
 Read-only parameters can share a location.
 For a `var` parameter, pass a location that is separate from all other array arguments.
 The compiler reports a known overlap as `FP3062`. A dynamic overlap raises `FP5102` before the body runs.
@@ -319,6 +325,7 @@ Use the [test matrix](fpasm-tests.md) and the [benchmark results](fpasm-benchmar
 - The [CPU probe](../../../../src/fpas/compiler/compiler/backend/x64/machine/cpu.fpas) supplies the cached mask for variants and automatic loops.
   The [VEX encoder](../../../../src/fpas/compiler/compiler/backend/x64/vex.fpas) handles optional vector instructions.
 - The x86-64 backend emits [scalar operations](../../../../src/fpas/compiler/compiler/backend/x64/machine/kernels.fpas), [checked spans](../../../../src/fpas/compiler/compiler/backend/x64/machine/spans.fpas) and [SSE2 and AVX2 byte vectors](../../../../src/fpas/compiler/compiler/backend/x64/machine/bytevectors.fpas).
+- The [packed load pass](../../../../src/fpas/compiler/compiler/ssa/passes/packedloads.fpas) recognizes little-endian word assembly in FPASM.
 - The [range analysis](../../../../src/fpas/compiler/compiler/ssa/spanranges.fpas) proves individual accesses.
   The [loop guards](../../../../src/fpas/compiler/compiler/backend/x64/machine/spanloops.fpas) select a checked or a fast loop at entry.
 - The [XMM encoder](../../../../src/fpas/compiler/compiler/backend/x64/xmm.fpas) handles registers and spills.

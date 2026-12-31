@@ -4,8 +4,11 @@ unit Compiler.Ssa.Passes.ExclusiveLoads;
 
 uses Std.Collections.ArrayList as ArrayList;
 
+uses Compiler.Ssa.ControlFlow as Flow;
 uses Compiler.Ssa.Model as Ssa;
 uses Compiler.Ssa.Opcodes as Op;
+uses Compiler.Ssa.Passes.ReadPaths as Paths;
+uses Compiler.Ssa.Passes.Simplify as Simplify;
 uses Compiler.Ssa.Program as Program;
 uses Compiler.Ssa.Scratch as Scratch;
 uses Runtime.Memory as Mem;
@@ -19,53 +22,10 @@ public const Peeked: uint8 := cast 2 as uint8;
 // An update consumes the value and its result returns to the same storage.
 public const Taken: uint8 := cast 3 as uint8;
 
-// Longest distance in operations between a load and the last use that the analysis follows.
-const Window: int64 := 256;
-
 // Return the load state of value Id in States.
 public function StateOf(States: Mem.Address; Id: int64): uint8;
 begin
   return Mem.LoadU8(States, cast Id as uint64);
-end function;
-
-// Report whether Step only reads the object in input Index and keeps no reference to it.
-public function Reads(Step: Ssa.Instruction; Index: int64): boolean;
-begin
-  case Step.Kind of
-    // Checked kernels cannot store an address, return a span or retain a managed root.
-    when Op.SpanAddress, Op.SpanLength, Op.SpanKeep:
-      return true;
-    when Op.GetField, Op.GetTag, Op.EnumOrdinal, Op.Length, Op.ProvenElementRead, Op.DictKeyAt, Op.StringHash, Op.StringFromUtf8, Op.Compare, Op.Contains, Op.GetIndex, Op.DictTryGet, Op.BytesSlice, Op.ArraySlice, Op.Share:
-      return true;
-    when Op.ReplaceField, Op.ReplaceIndex:
-      return Index = 0;
-    when Op.Concat:
-      return (Step.Aux0 = cast 0 as uint64) or (Index = 0);
-    when Op.DictRemove:
-      // The key stays borrowed. The update analysis checks the dictionary's last use.
-      return true;
-    else
-      return false;
-  end case;
-end function;
-
-// Report whether Step reads input Index without escaping it, including known read-only callees.
-public function ReadsCall(
-  ReadOnly: ArrayList.Buffer of array of boolean;
-  Step: Ssa.Instruction;
-  Index: int64
-): boolean;
-begin
-  if Reads(Step, Index) then
-    return true;
-  end if;
-
-  if (Step.Kind = Op.Call) and (Step.Aux0 < cast ReadOnly.Count as uint64) then
-    const Params: array of boolean := ArrayList.Get(ReadOnly, cast Step.Aux0 as int64);
-    return (Index < Params.Length()) and Params[Index];
-  end if;
-
-  return false;
 end function;
 
 // Report whether Value was loaded directly or transitively from Ancestor.
@@ -321,7 +281,7 @@ function Judge(
 begin
   const Load: Ssa.Instruction := Body.Operations[At];
   const Value: int64 := Load.Destination;
-  if (Body.Operand = Value) or Scratch.BitTest(LiveOut, Row, Value) then
+  if Body.Operand = Value then
     return Shared;
   end if;
 
@@ -333,7 +293,7 @@ begin
       const Step: Ssa.Instruction := Body.Operations[I];
       for Index: int64 := 0 to Step.Inputs.Length() - 1 do
         if Step.Inputs[Index] = Value then
-          if not ReadsCall(ReadOnly, Step, Index) or (I - At > Window) then
+          if not Paths.ReadsCall(ReadOnly, Step, Index) or (I - At > Paths.Window) then
             return Shared;
           end if;
 
@@ -378,21 +338,28 @@ begin
 end function;
 
 // Store in States how Graph uses each value in Tracked that it loads from a slot, a global, a
-// borrow, or a tracked parent container. LiveOut holds one row of Words words for the values live
-// after each block.
+// borrow, or a tracked parent container. LiveIn and LiveOut hold Words words per block.
 public procedure Classify(
   ReadOnly: ArrayList.Buffer of array of boolean;
   Graph: Ssa.Graph;
   Tracked: Mem.Address;
+  LiveIn: Mem.Address;
   LiveOut: Mem.Address;
   Words: int64;
   States: Mem.Address
 );
 begin
   const N: int64 := Graph.ValueTypes.Length();
-  const ParentOf: Mem.Address := Scratch.NewU64(N);
-  const DefOp: Mem.Address := Scratch.NewIdx(N);
-  const LastUse: Mem.Address := Scratch.NewIdx(N);
+  const Blocks: int64 := Graph.Blocks.Length();
+  using const Storage: Scratch.Region := Scratch.Reserve(3 * N + 2 * Blocks);
+  const ParentOf: Mem.Address := Storage.Base;
+  const DefOp: Mem.Address := Scratch.Slice(Storage, N, N);
+  const LastUse: Mem.Address := Scratch.Slice(Storage, N * 2, N);
+  const Work: Paths.Search := Paths.Search(
+    LiveIn := LiveIn, LiveOut := LiveOut, Words := Words,
+    Seen := Scratch.Slice(Storage, N * 3, Blocks),
+    Pending := Scratch.Slice(Storage, N * 3 + Blocks, Blocks)
+  );
   for Body: Ssa.Block in Graph.Blocks do
     for Step: Ssa.Instruction in Body.Operations do
       if (Step.Destination >= 0) and Scratch.GetBool(Tracked, Step.Destination) then
@@ -424,6 +391,16 @@ begin
     for At: int64 := 0 to Body.Operations.Length() - 1 do
       const Id: int64 := Body.Operations[At].Destination;
       if (Id >= 0) and (StateOf(States, Id) <> Direct) then
+        if Scratch.BitTest(LiveOut, B * Words, Id) then
+          if (Body.Operations[At].Kind in [Op.SlotLoad, Op.LoadBorrow, Op.GlobalGet])
+            and Paths.OnlyReads(Graph, Work, B, At, Id)
+          then
+            Mem.StoreU8(States, cast Id as uint64, Peeked);
+          end if;
+
+          continue;
+        end if;
+
         Mem.StoreU8(
           States,
           cast Id as uint64,
@@ -454,133 +431,82 @@ begin
       end for;
     end for;
   end for;
-
-  Scratch.Free(LastUse);
-  Scratch.Free(DefOp);
-  Scratch.Free(ParentOf);
 end procedure;
 
 // Fold `arr + [item]` where `[item]` is a single-use one-element array literal in the same block.
 public function FoldAppendOne(Prog: Program.Module; Graph: Ssa.Graph): Ssa.Graph;
 begin
-  const N: int64 := Graph.ValueTypes.Length();
-  const Uses: Mem.Address := Scratch.NewU64(N);
-  var AnyConcat: boolean := false;
-  for Body: Ssa.Block in Graph.Blocks do
-    for Step: Ssa.Instruction in Body.Operations do
-      if (Step.Kind = Op.Concat) and (Step.Aux0 = cast 0 as uint64) and (Step.Destination >= 0)
-        and (Program.TypeKind(
-        Prog, Program.TypeStorage(Prog, Graph.ValueTypes[Step.Destination])
-      ) = Program.KindArray)
-      then
-        AnyConcat := true;
-      end if;
-
-      for Id: int64 in Step.Inputs do
-        Scratch.SetU64(Uses, Id, Scratch.GetU64(Uses, Id) + cast 1 as uint64);
-      end for;
-    end for;
-
-    if Body.Operand >= 0 then
-      Scratch.SetU64(Uses, Body.Operand, Scratch.GetU64(Uses, Body.Operand) + cast 1 as uint64);
-    end if;
-
-    for Edge: Ssa.Edge in Body.Edges do
-      for Id: int64 in Edge.Arguments do
-        Scratch.SetU64(Uses, Id, Scratch.GetU64(Uses, Id) + cast 1 as uint64);
-      end for;
-    end for;
-  end for;
-
-  if not AnyConcat then
-    Scratch.Free(Uses);
-    return Graph;
-  end if;
-
-  const SingleItem: Mem.Address := Scratch.NewU64(N);
-  const SingleOp: Mem.Address := Scratch.NewU64(N);
-  var Changed: boolean := false;
-  var Blocks: ArrayList.Buffer of Ssa.Block := ArrayList.Empty();
-  for Body: Ssa.Block in Graph.Blocks do
-    const Count: int64 := Body.Operations.Length();
-    const Drop: Mem.Address := Scratch.NewBool(Count);
-    var BlockChanged: boolean := false;
-    for I: int64 := 0 to Count - 1 do
-      const Step: Ssa.Instruction := Body.Operations[I];
-      if (Step.Kind = Op.MakeAggregate) and (Step.Destination >= 0) and (Step.Inputs.Length() = 1)
-        and (Scratch.GetU64(Uses, Step.Destination) = cast 1 as uint64)
-        and (Program.TypeKind(
-        Prog, Program.TypeStorage(Prog, Graph.ValueTypes[Step.Destination])
-      ) = Program.KindArray)
-        and (Graph.ValueRoles[Step.Inputs[0]] = Op.RoleValue)
-      then
-        Scratch.SetU64(SingleItem, Step.Destination, cast (Step.Inputs[0] + 1) as uint64);
-        Scratch.SetU64(SingleOp, Step.Destination, cast (I + 1) as uint64);
-      elsif (Step.Kind = Op.Concat) and (Step.Aux0 = cast 0 as uint64) and (Step.Destination >= 0)
-        and (Program.TypeKind(
-        Prog, Program.TypeStorage(Prog, Graph.ValueTypes[Step.Destination])
-      ) = Program.KindArray)
-      then
-        const Right: int64 := Step.Inputs[1];
-        const OpPos: uint64 := Scratch.GetU64(SingleOp, Right);
-        if OpPos <> cast 0 as uint64 then
-          Scratch.SetBool(Drop, cast OpPos as int64 - 1, true);
-          BlockChanged := true;
-          Changed := true;
-        end if;
-      end if;
-    end for;
-
-    if BlockChanged then
-      var Ops: ArrayList.Buffer of Ssa.Instruction := ArrayList.Empty();
-      for I: int64 := 0 to Count - 1 do
-        if Scratch.GetBool(Drop, I) then
-          continue;
-        end if;
-
-        var Step: Ssa.Instruction := Body.Operations[I];
-        if (Step.Kind = Op.Concat) and (Step.Aux0 = cast 0 as uint64) and (Step.Destination >= 0)
-          and (Program.TypeKind(
-          Prog, Program.TypeStorage(Prog, Graph.ValueTypes[Step.Destination])
-        ) = Program.KindArray)
-        then
-          const Stored: uint64 := Scratch.GetU64(SingleItem, Step.Inputs[1]);
-          if Stored <> cast 0 as uint64 then
-            Step.Aux0 := cast 1 as uint64;
-            Step.Inputs := [Step.Inputs[0], cast Stored as int64 - 1];
-          end if;
-        end if;
-
-        ArrayList.Append(var Ops, Step);
-      end for;
-
-      var Updated: Ssa.Block := Body;
-      Updated.Operations := ArrayList.Finish(Ops);
-      ArrayList.Append(var Blocks, Updated);
-    else
-      ArrayList.Append(var Blocks, Body);
-    end if;
-
-    for Step: Ssa.Instruction in Body.Operations do
-      if Step.Destination >= 0 then
-        Scratch.SetU64(SingleItem, Step.Destination, cast 0 as uint64);
-        Scratch.SetU64(SingleOp, Step.Destination, cast 0 as uint64);
-      end if;
-    end for;
-
-    Scratch.Free(Drop);
-  end for;
-
-  Scratch.Free(Uses);
-  Scratch.Free(SingleItem);
-  Scratch.Free(SingleOp);
-  if not Changed then
-    return Graph;
-  end if;
-
   var Output: Ssa.Graph := Graph;
-  Output.Blocks := ArrayList.Finish(Blocks);
-  return Output;
+  var Counts: Mem.Address := Mem.NullAddress;
+  var Defs: Flow.DefTable := Flow.DefTable(Block := Mem.NullAddress, Pos := Mem.NullAddress);
+  var Changed: boolean := false;
+  for B: int64 := 0 to Graph.Blocks.Length() - 1 do
+    const Steps: array of Ssa.Instruction := Graph.Blocks[B].Operations;
+    var Drop: Mem.Address := Mem.NullAddress;
+    for I: int64 := 0 to Steps.Length() - 1 do
+      const Step: Ssa.Instruction := Steps[I];
+      if (Step.Kind <> Op.Concat) or (Step.Aux0 <> 0) or (Step.Destination < 0)
+        or (Program.TypeKind(Prog, Program.TypeStorage(Prog, Graph.ValueTypes[Step.Destination])) <>
+        Program.KindArray)
+      then
+        continue;
+      end if;
+
+      if Counts = Mem.NullAddress then
+        Counts := Flow.CountUses(Graph);
+        Defs := Flow.BuildDefs(Graph);
+      end if;
+
+      const Right: int64 := Step.Inputs[1];
+      if (Scratch.GetU64(Counts, Right) <> 1) or not Flow.HasDef(Defs, Right)
+        or (Scratch.GetIdx(Defs.Block, Right) <> B)
+      then
+        continue;
+      end if;
+      const Position: int64 := Scratch.GetIdx(Defs.Pos, Right);
+      const Item: Ssa.Instruction := Steps[Position];
+      if (Item.Kind <> Op.MakeAggregate) or (Item.Inputs.Length() <> 1)
+        or (Graph.ValueRoles[Item.Inputs[0]] <> Op.RoleValue)
+        or (Program.TypeKind(
+        Prog,
+        Program.TypeStorage(Prog, Graph.ValueTypes[Right])
+      ) <> Program.KindArray)
+      then
+        continue;
+      end if;
+
+      if Drop = Mem.NullAddress then
+        Drop := Scratch.NewBool(Steps.Length());
+      end if;
+
+      Scratch.SetBool(Drop, Position, true);
+      Output.Blocks[B].Operations[I] := Step with
+        Aux0 := 1;
+        Inputs := [Step.Inputs[0], Item.Inputs[0]];
+      end with;
+    end for;
+
+    if Drop <> Mem.NullAddress then
+      var Ops: ArrayList.Buffer of Ssa.Instruction := ArrayList.Empty();
+      for I: int64 := 0 to Steps.Length() - 1 do
+        if not Scratch.GetBool(Drop, I) then
+          ArrayList.Append(var Ops, Output.Blocks[B].Operations[I]);
+        end if;
+      end for;
+
+      Scratch.Free(Drop);
+      Output.Blocks[B].Operations := ArrayList.Finish(Ops);
+      Changed := true;
+    end if;
+  end for;
+
+  Scratch.Free(Counts);
+  Flow.FreeDefs(Defs);
+  if Changed then
+    return Simplify.Compact(Output);
+  end if;
+
+  return Graph;
 end function;
 
 end unit;

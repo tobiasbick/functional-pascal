@@ -2,15 +2,8 @@
 /.bootstrap/
 /build/
 /build-*/
-/cmake-build-*/
 /bin/
 
-# CMake-generated files
-CMakeCache.txt
-CMakeFiles/
-CMakeUserPresets.json
-CTestTestfile.cmake
-cmake_install.cmake
 compile_commands.json
 
 # C compiler, linker and debugger outputs

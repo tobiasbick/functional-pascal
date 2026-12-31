@@ -143,8 +143,15 @@ The [FPASM verifier](fpasm.md#compiler-sources) uses the same integer operations
 The [frontend](../build/compiler-source.md#image) emits typed SSA operations into basic blocks as it visits the checked AST.
 Loop labels and terminators close blocks. Forward branches refer to source sites until the frontend resolves their targets.
 At routine completion, the frontend removes unreachable blocks and assigns frame slots.
+One word per register holds its type ID, role, pin flag and address flag.
 A later address use also pins earlier reads and writes of the same binding.
 SSA construction renames definitions, adds block parameters at joins, and initializes undefined live-in values to zero.
+It assigns definition IDs in source order. Each ID identifies its original register in a temporary list.
+The compiler reads all operands before it installs the destination ID of an instruction.
+After it knows the number of IDs, it copies the types, roles and tracing flags into arrays of that size.
+Each block stores IDs only for live or defined registers.
+The position of a register equals its word offset plus the count of lower set bits in that word.
+When an outgoing ID changes, only the successor blocks need another visit.
 The verifier builds a dominator tree for each graph. It stores each subtree as an interval in preorder.
 An interval comparison checks dominance in constant time per use. Common subexpression elimination visits blocks in the same order.
 For a single block or an entry with one edge to the only other block, the compiler constructs the tree without temporary traversal buffers.
@@ -154,6 +161,11 @@ The solver visits blocks in descending order.
 The first pass schedules blocks with an edge to themselves or to a lower block ID.
 When the live values at a block entry change, the solver schedules its predecessors.
 Each block can have only one pending visit, even if both branch edges reach the same target.
+
+Frame construction owns the live intervals and the live-out bit sets until it finishes the stack maps.
+The solver visits only the set bits when it extends an interval. It counts calls through each operation
+and terminator. Two equal counts at the ends of an interval mean that no call crosses the interval.
+The register allocator and stack maps read these same counts, including scheduler polls.
 
 In release builds, the driver runs a two-phase SSA pipeline across all reachable program routines.
 Phase one lowers `Std.Math.Sqrt` to `Op.FloatSqrt` and `Std.Math.Abs` to `Op.FloatAbs`, lowers self-recursive tail calls to loop back-edges, runs constant propagation, CFG simplification,
@@ -175,6 +187,9 @@ It elides direct local `var` borrows into slot accesses, promotes non-escaping
 local slots with `mem2reg`, replaces non-escaping records and variants with SROA, lowers fixed-length array-append
 loops into single pre-allocated `AllocArray` and inline `InitElement` stores, cleans up with scalar passes,
 reduces power-of-two division and remainder, and removes proven bounds checks.
+For the built-in runtime, two reads of the same `var` handle can share the first checked value within a block.
+A call, a write or a change to the active borrows ends reuse. This lets a field update use the same receiver on both sides.
+Development builds and the C11 snapshot apply the same rule.
 Debug builds verify SSA construction and skip optimization passes.
 
 Copy propagation, graph compaction and dead code elimination each own a zeroed scratch region for one pass.
@@ -198,10 +213,12 @@ This also handles a record inside an option or a payload enum. Field initializer
 
 At a branch merge, [scalar replacement](../../../../src/fpas/compiler/compiler/ssa/passes/sroajoins.fpas) checks each incoming argument of a block parameter.
 If all arguments come from known local constructors or record updates, the compiler can pass only the fields and tags that later instructions read.
-Repeated reads of the same field share a parameter. Each field must have the expected type and reference flag.
-For an empty variant, the compiler can pass zero in place of a payload only if a tag comparison prevents every payload read.
-The matching branch must be the only way to enter the block that reads the payload.
-After splitting a variant join, `ThreadConstBranches` redirects constant-tag dispatch edges directly to their targets and removes the empty placeholder before the next SROA round eliminates an inner record.
+Reads of the same field with the same type and reference flag share a parameter.
+Two variants can use field zero for different payload types, such as a number and an error.
+The compiler can pass zero for a missing or differently typed field only when the tag test excludes every read of that type.
+The test must be the only way to enter the block that reads the payload.
+The [branch pass](../../../../src/fpas/compiler/compiler/ssa/passes/tagbranches.fpas) sends each known tag directly to its target.
+This removes unused placeholders before scalar replacement checks nested records.
 The [SSA tests](../../../../tests/fpas/compiler/unit/ssasroajoins.fpas) check these conditions.
 The [native fixture](../../../../tests/native/numerics/ssa_joins.fpas) checks initializer order, tags, nested option records, inlined linear loops, and managed fields under ARC stress.
 
@@ -216,6 +233,13 @@ The [borrow origin analysis](../../../../src/fpas/compiler/compiler/ssa/passes/b
 follows copies, field and index paths, and block arguments.
 A checked `var` parameter starts active. A call can skip its argument check when
 the handle is active on every path and no active child borrow can conflict.
+A direct call with one such `var` argument can use the existing handle for the same path.
+The new handle must have exactly two uses, the call and its immediate end.
+The compiler counts instruction operands, terminator operands, and arguments on every edge.
+A read or write with the same proof uses the root slot directly for an empty path.
+If the [path analysis](#frame-allocation) proves that all callers supply a root, no length test or runtime call remains.
+Otherwise the generated code checks the path length at run time.
+Access to a field or an element still goes through the runtime to handle packed arrays and shared parents.
 Resource arguments, ambiguous handles, and loop-carried handles retain their checks.
 The first 64 input positions use a bit mask. Indirect calls include the target at position zero.
 
@@ -228,6 +252,9 @@ incoming borrows permit the access. [Global initialization and task checks](nati
 
 The linear-scan allocator assigns no location to a word constant. The encoder writes the constant at each use.
 The allocator maps other scalar values to caller-saved and callee-saved general-purpose registers.
+It visits interval starts in program order. At each position it releases registers and slots from the previous position before assigning new values in value ID order.
+Each value needs one link for its start, its release and its spill slot. The scan takes linear time in the number of values and program positions.
+A bit mask for each register pool selects the first available register in target order. This favors volatile registers and short vector encodings.
 Each instruction has two positions in a live interval. A byte vector operation with two inputs can write its result at the second position, after both reads.
 The result can reuse the register of an input that has no further uses.
 For a spilled [byte mask](../../../../src/fpas/compiler/compiler/ssa/allocation/maskmoves.fpas), the allocator checks which registers the comparison and both exits still need.
@@ -258,7 +285,7 @@ Larger constructions use the heap path and can refer to immutable bitmaps in the
 - [SSA opcodes and effects](../../../../src/fpas/compiler/compiler/ssa/opcodes.fpas), [SSA model](../../../../src/fpas/compiler/compiler/ssa/model.fpas), [raw-memory scratch buffers](../../../../src/fpas/compiler/compiler/ssa/scratch.fpas), [construction](../../../../src/fpas/compiler/compiler/ssa/build.fpas), and [verification](../../../../src/fpas/compiler/compiler/ssa/verify.fpas)
 - [CFG simplification](../../../../src/fpas/compiler/compiler/ssa/passes/simplify.fpas), [live intervals](../../../../src/fpas/compiler/compiler/ssa/allocation/liveness.fpas), [linear-scan register allocation](../../../../src/fpas/compiler/compiler/ssa/allocation/regalloc.fpas), and [regalloc and simplify tests](../../../../tests/fpas/compiler/unit/ssaregalloc.fpas)
 - [Self tail-call lowering](../../../../src/fpas/compiler/compiler/ssa/passes/tailcalls.fpas), [leaf inlining](../../../../src/fpas/compiler/compiler/ssa/passes/inline.fpas), [call splicing and borrow elision](../../../../src/fpas/compiler/compiler/ssa/passes/inlinesplice.fpas), [slot promotion](../../../../src/fpas/compiler/compiler/ssa/passes/mem2reg.fpas), [scalar replacement](../../../../src/fpas/compiler/compiler/ssa/passes/sroa.fpas), and [high-level SSA tests](../../../../tests/fpas/compiler/unit/ssahighlevel.fpas)
-- [Array initialization lowering](../../../../src/fpas/compiler/compiler/ssa/passes/arrayinit.fpas), [closure devirtualization and splicing](../../../../src/fpas/compiler/compiler/ssa/passes/closures.fpas), [higher-order specialization](../../../../src/fpas/compiler/compiler/ssa/passes/specialize.fpas), [SSA pipeline driver](../../../../src/fpas/compiler/compiler/ssa/pipeline.fpas), [closure and array-init tests](../../../../tests/fpas/compiler/unit/ssaclosures.fpas), and [native closure fixture](../../../../tests/native/numerics/ssa_closures.fpas)
+- [Array initialization lowering](../../../../src/fpas/compiler/compiler/ssa/passes/arrayinit.fpas), [closure devirtualization and splicing](../../../../src/fpas/compiler/compiler/ssa/passes/closures.fpas), [higher-order specialization](../../../../src/fpas/compiler/compiler/ssa/passes/specialize.fpas), [SSA pipeline driver](../../../../src/fpas/compiler/compiler/ssa/pipeline.fpas), [array initialization tests](../../../../tests/fpas/compiler/unit/ssaarrayinit.fpas), [closure tests](../../../../tests/fpas/compiler/unit/ssaclosures.fpas), and [native closure fixture](../../../../tests/native/numerics/ssa_closures.fpas)
 - [Constant propagation](../../../../src/fpas/compiler/compiler/ssa/passes/constantpropagation.fpas), [constant evaluation](../../../../src/fpas/compiler/compiler/ssa/passes/constantevaluation.fpas), [constant calls](../../../../src/fpas/compiler/compiler/ssa/passes/constantcalls.fpas), [strength reduction](../../../../src/fpas/compiler/compiler/ssa/passes/strengthreduction.fpas), [graph tests](../../../../tests/fpas/compiler/unit/ssaconstants.fpas), and [native fixture](../../../../tests/native/numerics/ssa_constants.fpas)
 - [Common subexpression elimination](../../../../src/fpas/compiler/compiler/ssa/passes/commonsubexpressions.fpas), [dominance and value-numbering tests](../../../../tests/fpas/compiler/unit/ssacse.fpas), and [native overflow fixture](../../../../tests/native/numerics/ssa_cse.fpas)
 - [Dead code elimination](../../../../src/fpas/compiler/compiler/ssa/passes/deadcodeelimination.fpas), [liveness and edge tests](../../../../tests/fpas/compiler/unit/ssadce.fpas), and [discarded sum fixture](../../../../tests/native/numerics/ssa_dce.fpas)
@@ -305,10 +332,18 @@ The load analysis covers values in slots, globals, and borrows. A load stays exc
 - The routine only reads the value while the storage is unchanged.
 - An update consumes the value and its result returns to the same storage.
 
+The read check follows the live value through branches and loops.
+It stops at a write, an argument to a block or a call, or the search limit.
+
+For a scalar append, the x64 backend checks the available capacity in elements.
+It writes the element and increases the length only if the array is exclusive and has space.
+The runtime handles shared arrays, full arrays and reference elements.
+
 A dictionary removal reads the key. It can consume the dictionary when it writes the result back to the same storage.
 If the source stays live, the pass inserts `Share` before removal. A missing key can return the source itself.
 
 - [Consuming updates and sharing](../../../../src/fpas/compiler/compiler/ssa/passes/exclusive.fpas)
+- [Read paths](../../../../src/fpas/compiler/compiler/ssa/passes/readpaths.fpas)
 - [Load analysis](../../../../src/fpas/compiler/compiler/ssa/passes/exclusiveloads.fpas)
 - [Encodings for updates](../../../../src/fpas/compiler/compiler/backend/x64/machine/updates.fpas)
 - [Value semantics fixture](../../../../tests/native/runtime/exclusive_values.fpas)
@@ -430,7 +465,7 @@ The callee copies the arguments into its own slots before the next safepoint. Th
 - [Operand and edge move fixture](../../../../tests/native/numerics/ssa_operands.fpas)
 - [Managed calls and objects](../../../../src/fpas/compiler/compiler/backend/x64/machine/managed.fpas)
 - [Foreign calls](../../../../src/fpas/compiler/compiler/backend/x64/machine/foreign.fpas)
-- [Inline object operations](../../../../src/fpas/compiler/compiler/backend/x64/machine/objects.fpas)
+- [Array construction and inline object operations](../../../../src/fpas/compiler/compiler/backend/x64/machine/objects.fpas)
 - [Runtime and memory operations](../../../../src/fpas/compiler/compiler/backend/x64/machine/runtimeops.fpas)
 
 ### Frame allocation

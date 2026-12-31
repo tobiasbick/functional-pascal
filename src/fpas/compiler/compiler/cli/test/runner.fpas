@@ -12,6 +12,7 @@ uses Std.Text.Builder as Builder;
 uses Std.Text.Utf8 as Utf8;
 
 uses Compiler.Analysis as Analysis;
+uses Compiler.Backend.X64.Object.Model as UnitObject;
 uses Compiler.Cli.Run.DebugOptions as DebugOptions;
 uses Compiler.Cli.Shared.Diagnostics as CliDiagnostics;
 uses Compiler.Cli.Shared.Options as CliOptions;
@@ -33,7 +34,6 @@ uses Compiler.Source.Diagnostics as Diagnostics;
 uses Compiler.Source.Files.Fingerprints as Fingerprints;
 uses Compiler.Source.Files.Inputs as Inputs;
 uses Compiler.Ssa.Program as SsaProgram;
-uses Compiler.Ssa.UnitObject as UnitObject;
 uses Compiler.Workspace.Cache as Locations;
 uses Compiler.Workspace.Cache.Policy as CachePolicy;
 uses Compiler.Workspace.Capture as Capture;
@@ -94,20 +94,9 @@ end record;
 function CompileTests(Graph: Store.Snapshot; Settings: Options): CompiledTests;
 begin
   const Entries: array of string := Build.Entries(Graph.Projects[0]);
-  if Entries[0] = '' then
-    const Suite: SsaProgram.Module := NativeOutput.CompileTestSuite(
-      Graph,
-      false,
-      Settings.Optimize = Some(true)
-    );
-    return CompiledTests(
-      Programs := [TestImage(Program := Suite, Bundles := NativeOutput.TakeDevObjects())]
-    );
-  end if;
-
   var Programs: array of TestImage := [];
   for Entry: string in Entries do
-    if Settings.ListOnly or (Settings.Debug <> None) then
+    if (Entry <> '') and (Settings.ListOnly or (Settings.Debug <> None)) then
       // A page must capture the same SDK inputs as a saved test build.
       const World: SemanticModel.WorkspaceSemantics := if Settings.Limit > 0 then
         Analysis.CheckNativeTarget(Entry, Some(Graph))
@@ -116,8 +105,8 @@ begin
       end if;
       Diagnostics.Reject(Analysis.Problems(World, 0).Problems);
     else
-      const Program: SsaProgram.Module := NativeOutput.CompileNativeProgram(
-        Entry, Some(Graph), Settings.Optimize = Some(true)
+      const Program: SsaProgram.Module := NativeOutput.Compile(
+        Entry, Some(Graph), false, Settings.Optimize = Some(true)
       );
       // The next compilation resets the linker. Keep each entry's bundles with its program.
       Programs := Programs + [
@@ -126,7 +115,13 @@ begin
     end if;
   end for;
 
-  return CompiledTests(Entries := Entries, Programs := Programs);
+  return CompiledTests(
+    Entries := if Entries[0] = '' then
+      []
+    else
+      Entries
+    end if, Programs := Programs
+  );
 end function;
 
 function EmitTestExecutables(var Compiled: CompiledTests; Scratch: string): Cache.Artifacts;

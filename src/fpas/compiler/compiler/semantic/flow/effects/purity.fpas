@@ -203,10 +203,11 @@ begin
   else
     Id
   end if;
-  const Reason: string := case Maps.TryGet(Data.Reasons, Culprit) of
-    when Some(const Text: string): Text;
-    when None: 'unverified call target';
-  end case;
+  const Reason: string := if Culprit in Data.Reasons then
+    Data.Reasons[Culprit]
+  else
+    'unverified call target'
+  end if;
   const Name: string := if Sym.Name = '' then
     '<closure>'
   else
@@ -377,7 +378,7 @@ begin
         end for;
       end if;
 
-      if not Failed and Maps.Contains(Data.Forbidden, SymId) then
+      if not Failed and (SymId in Data.Forbidden) then
         ReportEffect(State, var Item, Sym, SymId, Data);
       end if;
     end for;
@@ -387,7 +388,7 @@ begin
 
   // Walk the instance table once, independently of the number of checked units.
   for Row: Maps.Entry of (int64, int64) in Maps.Entries(Data.TemplateOfNode) do
-    if not Maps.Contains(Data.Forbidden, Row.Key) or Maps.Contains(Data.Forbidden, Row.Value) then
+    if not (Row.Key in Data.Forbidden) or (Row.Value in Data.Forbidden) then
       continue;
     end if;
     const Sym: Model.Symbol := Model.SymbolAt(State, Row.Value);

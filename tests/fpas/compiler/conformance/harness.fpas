@@ -66,6 +66,38 @@ begin
   panic('Cannot locate the conformance repository');
 end function;
 
+// Resolve Name in the current platform's native build. Variable can override the file
+// or name a file next to it when Sibling is true. Return an absolute regular file path.
+public function NativeTool(Variable: string; Name: string; Sibling: boolean): string;
+requires (Variable <> '') and (Name <> '');
+ensures (Found: string): Found <> '';
+begin
+  var Candidate: string := '';
+  case Process.Environment(Variable) of
+    when Ok(const Explicit: string):
+      if not Path.IsAbsolute(Explicit, Path.NativeStyle()) then
+        panic(Variable + ' must name an absolute file path');
+      end if;
+
+      Candidate := if Sibling then
+        Join(Path.Parent(Explicit, Path.NativeStyle()), Name)
+      else
+        Explicit
+      end if;
+    when Error(Fs.IoError.NotFound):
+      Candidate := Join(Repository(), '.bootstrap/build/' + Process.Platform() + '/native/' + Name);
+    when Error(_):
+      panic('Cannot read ' + Variable);
+  end case;
+
+  case Fs.Stat(Candidate) of
+    when Ok(const Info: Fs.EntryInfo) if Info.Kind = Fs.EntryKind.RegularFile:
+      return Candidate;
+    when Ok(_), Error(_):
+      panic('Missing native tool ' + Candidate + '. Run fpas sdk test --all.');
+  end case;
+end function;
+
 // Resolves a fixture path `Relative` to the repository's `tests/fpas` directory.
 public function Fixture(Relative: string): string;
 begin

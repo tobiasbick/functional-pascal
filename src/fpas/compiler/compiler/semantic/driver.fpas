@@ -6,6 +6,7 @@ uses Std.Collections.ArrayList as ArrayList;
 
 uses Compiler.Semantic.Declarations.Interfaces as Interfaces;
 uses Compiler.Semantic.Driver.Capabilities as Capabilities;
+uses Compiler.Semantic.Driver.Execution as Execution;
 uses Compiler.Semantic.Driver.Exports as Exports;
 uses Compiler.Semantic.Driver.Sources as Sources;
 uses Compiler.Semantic.Flow.Captures as Captures;
@@ -114,13 +115,7 @@ begin
     return;
   end if;
   const Top: dict of string to int64 := Item.TopLevel;
-  const Frame: Scopes.Frame := Scopes.Frame(Owner := Item.HeaderSymbol);
-  var Done: dict of int64 to boolean := [:];
-  for Name: string in Top do
-    Inputs.OnPulse();
-    Signatures.ResolveTop(var State, var Item, Frame, Top[Name], var Done);
-  end for;
-
+  Signatures.ResolveTop(var State, var Item);
   Interfaces.PropagateFlags(var State, Item);
   for Name: string in Top do
     Inputs.OnPulse();
@@ -217,7 +212,6 @@ public function Prepare(
 ): array of Model.RecordData;
 begin
   const Payloads: array of Model.RecordData := Sources.Load(var State, var Snapshot, ReadSource);
-  State.StandardDigest := Snapshot.StandardDigest;
   RegisterInterfaces(var State);
 
   var Ordered: ArrayList.Buffer of int64 := ArrayList.Empty();
@@ -254,8 +248,8 @@ begin
   State.Units[Id] := Item;
 end procedure;
 
-// Run generic instance checks, entry checks, test runner checks, and return-flow validation.
-public procedure FinishValidation(var State: Model.WorkspaceSemantics);
+// Check instances, entry points, test runners, flow and effects after body resolution.
+public procedure Finish(var State: Model.WorkspaceSemantics);
 begin
   Inputs.OnActivity('phase.started', 'Flow', '', 0, 0);
   Instances.Check(var State);
@@ -265,19 +259,8 @@ begin
   end for;
 
   Flow.Validate(var State);
-end procedure;
-
-// Propagate transitive effects and check contract restrictions across all units.
-public procedure FinishEffects(var State: Model.WorkspaceSemantics);
-begin
   Effects.Finish(var State);
-end procedure;
-
-// Check flow and effects after every required unit body is available.
-public procedure Finish(var State: Model.WorkspaceSemantics);
-begin
-  FinishValidation(var State);
-  FinishEffects(var State);
+  Execution.RecordFlags(var State);
 end procedure;
 
 // Check registered units without using cached bodies. Selected restricts body checks when supplied.

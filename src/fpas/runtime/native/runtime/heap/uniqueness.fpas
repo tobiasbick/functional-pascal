@@ -1,0 +1,85 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler/native-heap.md#exclusive-values)
+
+unit Native.Runtime.Heap.Uniqueness;
+
+uses Native.Runtime.Dictionaries.Snapshots as Snapshots;
+uses Native.Runtime.Heap.Policy as Policy;
+uses Native.Runtime.Objects as Objects;
+uses Native.Runtime.Tasks.Threads as Threads;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+// Return whether a consuming instruction owns the only live reference to Value in Heap.
+// A paired constructor can justify checking an untracked input. For an ordinary write,
+// check only when a published alias has been retired since the previous transfer.
+@Rt.Routine
+public function CanReuse(Heap: Mem.Address; Value: Mem.Address; Paired: boolean): boolean;
+begin
+  const Strong: uint64 := Mem.LoadU64(Value, Layout.ObjectStrong);
+  const Drops: uint64 := Mem.LoadU64(Value, Layout.ObjectDrops);
+  if (Strong = cast 0 as uint64) or (Strong - cast 1 as uint64 > Drops)
+    or (Threads.Current() <> Mem.NullAddress)
+    or ((Objects.Kind(Value) = Layout.KindReferenceArray)
+    and (Mem.LoadAddress(Value, Layout.ObjectRoutine) <> Mem.NullAddress))
+    or (Mem.LoadU8(Value, Layout.ObjectWeak) <> cast 0 as uint8)
+  then
+    return false;
+  end if;
+
+  if Objects.Counted(Value) then
+    return Strong = cast 1 as uint64;
+  end if;
+  const State: uint8 := Mem.LoadU8(Value, Layout.ObjectState);
+  // State 1 marks a deferred drop from a live container mutation or live root transfer,
+  // not a dead parent (State 5). Settling on State 1 inside a container-update loop
+  // causes O(N^2) full commits while the container remains dirty.
+  if (State = cast 1 as uint8)
+    or (not Paired and (State <> cast 5 as uint8)
+    and ((State <> cast 2 as uint8) or (Drops <= cast 1 as uint64)))
+  then
+    return false;
+  end if;
+
+  if not Policy.Settle(Heap) or (Mem.LoadU64(Value, Layout.ObjectStrong) <> cast 1 as uint64)
+    or (Mem.LoadU64(Value, Layout.ObjectDrops) <> cast 0 as uint64)
+    or (Mem.LoadU8(Value, Layout.ObjectWeak) <> cast 0 as uint8)
+  then
+    return false;
+  end if;
+
+  // A sole direct owner can carry the count proof through later snapshots.
+  if Objects.Kind(Value) = Layout.KindArray then
+    Mem.StoreU8(Value, Layout.ObjectExclusive, cast 2 as uint8);
+  end if;
+
+  return true;
+end function;
+
+// Return whether a consuming update can change Value in Heap. Restore the permission
+// only after the last alias has died. A shared parent cannot give it to a child.
+@Rt.Routine
+public function Acquire(Heap: Mem.Address; Value: Mem.Address): boolean;
+begin
+  if Objects.Exclusive(Value) then
+    return true;
+  end if;
+
+  if Objects.Owned(Value)
+    or ((Objects.Kind(Value) = Layout.KindDict) and (Snapshots.Words(Value) <> cast 0 as uint64))
+    or not CanReuse(Heap, Value, false)
+  then
+    return false;
+  end if;
+
+  Objects.SetExclusive(Value);
+  Mem.StoreU64(
+    Heap,
+    Layout.HeapRecovered,
+    Mem.LoadU64(Heap, Layout.HeapRecovered) + cast 1 as uint64
+  );
+  return true;
+end function;
+
+end unit;
+

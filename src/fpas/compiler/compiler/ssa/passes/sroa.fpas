@@ -10,6 +10,7 @@ uses Compiler.Ssa.Opcodes as Op;
 uses Compiler.Ssa.Passes.DeadCodeElimination as Dce;
 uses Compiler.Ssa.Passes.Simplify as Simplify;
 uses Compiler.Ssa.Passes.SroaJoins as Joins;
+uses Compiler.Ssa.Passes.TagBranches as TagBranches;
 uses Compiler.Ssa.Scratch as Scratch;
 uses Runtime.Memory as Mem;
 
@@ -437,7 +438,7 @@ begin
   while Nested do
     Output := Dce.Optimize(Simplify.Optimize(Output));
     var Threaded: boolean := false;
-    Output := Joins.ThreadConstBranches(Output, var Threaded);
+    Output := TagBranches.Optimize(Output, var Threaded);
     if Threaded then
       Output := Dce.Optimize(Simplify.Optimize(Output));
     end if;

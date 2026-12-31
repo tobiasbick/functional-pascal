@@ -100,10 +100,13 @@ CLI projects live under `compiler/cli/` and use the shared CLI project. The test
 - [debugger.fpas](../../../../src/fpas/compiler/compiler/cli/run/debugger.fpas) Compiles and supervises debug sessions and forwards JSON Lines events.
 - [debugoptions.fpas](../../../../src/fpas/compiler/compiler/cli/run/debugoptions.fpas) Reads debugger commands and output settings for programs and tests.
 - [launch.fpas](../../../../src/fpas/compiler/compiler/cli/run/launch.fpas) Builds a temporary executable and starts it with inherited streams and SDK library paths.
-- [profilefindings.fpas](../../../../src/fpas/compiler/compiler/cli/run/profilefindings.fpas) Derives evidence-backed profiler findings from runtime measurements.
-- [profileoutput.fpas](../../../../src/fpas/compiler/compiler/cli/run/profileoutput.fpas) Formats profile reports as JSON or aligned text.
-- [profiler.fpas](../../../../src/fpas/compiler/compiler/cli/run/profiler.fpas) Compiles, launches, and supervises profiled native executions.
-- [profilereport.fpas](../../../../src/fpas/compiler/compiler/cli/run/profilereport.fpas) Parses, normalizes, and ranks raw runtime profile data.
+- [profile/difference.fpas](../../../../src/fpas/compiler/compiler/cli/run/profile/difference.fpas) Compares matching routines, source lines, and summary counters.
+- [profile/findings.fpas](../../../../src/fpas/compiler/compiler/cli/run/profile/findings.fpas) Derives profiler findings from runtime measurements.
+- [profile/model.fpas](../../../../src/fpas/compiler/compiler/cli/run/profile/model.fpas) Defines the report data and time formats.
+- [profile/output.fpas](../../../../src/fpas/compiler/compiler/cli/run/profile/output.fpas) Formats profile reports as JSON, folded stacks, or aligned text.
+- [profile/reader.fpas](../../../../src/fpas/compiler/compiler/cli/run/profile/reader.fpas) Reads raw measurements and saved profiles.
+- [profile/runner.fpas](../../../../src/fpas/compiler/compiler/cli/run/profile/runner.fpas) Compiles programs and supervises profiled native executions.
+- [profile/view.fpas](../../../../src/fpas/compiler/compiler/cli/run/profile/view.fpas) Filters and ranks routines and source lines.
 
 ### Test runner
 
@@ -153,13 +156,13 @@ See [diagnostic help](../cli/diagnostics.md#explain-a-diagnostic) for the error 
 - [processabi.fpas](../../../../src/fpas/compiler/compiler/image/processabi.fpas) Defines the host ABI used by process intrinsics.
 - [routines.fpas](../../../../src/fpas/compiler/compiler/image/routines.fpas) Tracks routine builders and finalizes each routine directly into constructed SSA.
 - [compound.fpas](../../../../src/fpas/compiler/compiler/image/routines/compound.fpas) Builds register windows, copies, constants, comparisons, and jump patches from the routine primitives.
-- [archive.fpas](../../../../src/fpas/compiler/compiler/image/routines/archive.fpas) Converts finalized routines into `Program.Routine` entries with normalized source trace paths.
+- [archive.fpas](../../../../src/fpas/compiler/compiler/image/routines/archive.fpas) Converts finalized routines into `Program.Routine` entries and interns source paths in the same pass.
 - [entries.fpas](../../../../src/fpas/compiler/compiler/image/routines/entries.fpas) Binds runtime entry points to runtime routines.
 - [runtimeentries.fpas](../../../../src/fpas/compiler/compiler/metadata/runtimeentries.fpas) Lists the runtime entries and their import signatures.
 - [ssalower.fpas](../../../../src/fpas/compiler/compiler/image/ssalower.fpas) Records source transitions, resolves frame slots, and constructs block-parameter SSA.
 - [ssablocks.fpas](../../../../src/fpas/compiler/compiler/image/ssablocks.fpas) Closes blocks at labels and terminators, resolves edges and literal updates, and numbers reachable blocks.
 - [ssalowerops.fpas](../../../../src/fpas/compiler/compiler/image/ssalowerops.fpas) Builds SSA operations and records which values need frame slots.
-- [types.fpas](../../../../src/fpas/compiler/compiler/image/types.fpas) Interns typed `Program.TypeDesc` layouts and callable descriptors.
+- [types.fpas](../../../../src/fpas/compiler/compiler/image/types.fpas) Interns structural types and callable signatures by their fields. The [image type tests](../../../../tests/fpas/compiler/unit/imagetypes.fpas) check parameter modes, variadic calls, descriptor growth and reset.
 - [typetable.fpas](../../../../src/fpas/compiler/compiler/image/typetable.fpas) Reserves descriptor IDs and resolves properties across recursive data layouts.
 
 ## Lowering
@@ -184,7 +187,7 @@ Use `Origin` for broken lowering invariants (`FP9001`). Keep language diagnostic
 - [prebuilt.fpas](../../../../src/fpas/compiler/compiler/lowering/deferred/prebuilt.fpas) Matches deferred and generic routines against cached unit objects and resolves their symbolic dependencies before lowering.
 - [captures.fpas](../../../../src/fpas/compiler/compiler/lowering/declarations/captures.fpas) Maps checked closure environments to the enclosing frame's registers.
 - [context.fpas](../../../../src/fpas/compiler/compiler/lowering/targets/context.fpas) Holds the checked workspace for one native target.
-- [lower.fpas](../../../../src/fpas/compiler/compiler/lowering/lower.fpas) Lowers checked workspaces to compiler IR for native programs and test suites.
+- [lower.fpas](../../../../src/fpas/compiler/compiler/lowering/lower.fpas) Emits a checked program or test suite. Development, release, debugger and standard library builds use the same path for declarations and deferred routines.
 - [types.fpas](../../../../src/fpas/compiler/compiler/lowering/types.fpas) Maps checked semantic type IDs to image layouts.
 - [units.fpas](../../../../src/fpas/compiler/compiler/lowering/declarations/units.fpas) Installs resolved imports and emits units in dependency order.
 - [declarations.fpas](../../../../src/fpas/compiler/compiler/lowering/declarations.fpas) Reserves image slots, registers layouts, and emits declaration bodies.
@@ -251,7 +254,7 @@ Use `Origin` for broken lowering invariants (`FP9001`). Keep language diagnostic
 - [generics.fpas](../../../../src/fpas/compiler/compiler/lowering/symbols/generics.fpas) Tracks generic declarations, type bindings, and the context needed to specialize templates.
 - [processtypes.fpas](../../../../src/fpas/compiler/compiler/lowering/symbols/processtypes.fpas) Registers the process event record and its visible fields when a `Native.Next` call resolves.
 - [routines.fpas](../../../../src/fpas/compiler/compiler/lowering/symbols/routines.fpas) Tracks concrete routine signatures, captures, and declaration sites.
-- [scope.fpas](../../../../src/fpas/compiler/compiler/lowering/symbols/scope.fpas) Stores lexical symbols and saves or restores their state when the compiler switches frames.
+- [scope.fpas](../../../../src/fpas/compiler/compiler/lowering/symbols/scope.fpas) Indexes local bindings by stack slot. Each nested frame starts at the end of the enclosing frame. Closing a block restores the prior slot of each name. Nested routines stay visible until the enclosing frame ends.
 - [bindings.fpas](../../../../src/fpas/compiler/compiler/lowering/symbols/scope/bindings.fpas) Declares and resolves lexical bindings.
 - [types.fpas](../../../../src/fpas/compiler/compiler/lowering/symbols/types.fpas) Tracks source type declarations, aliases, and constraints.
 - [typerules.fpas](../../../../src/fpas/compiler/compiler/lowering/symbols/typerules.fpas) Identifies numeric layouts and binds checked specialization arguments.
@@ -295,7 +298,7 @@ Use `Origin` for broken lowering invariants (`FP9001`). Keep language diagnostic
 
 - [buildevents.fpas](../../../../src/fpas/compiler/compiler/output/buildevents.fpas) Defines the build phases reported to the caller.
 - [incremental.fpas](../../../../src/fpas/compiler/compiler/output/incremental.fpas) Prepares and publishes verified executables and reports build activity through a callback.
-- [native.fpas](../../../../src/fpas/compiler/compiler/output/native.fpas) Runs analysis and lowering for native targets, calls the [native backend](../compiler/native-backend.md), and reports output errors.
+- [native.fpas](../../../../src/fpas/compiler/compiler/output/native.fpas) Selects the entry point and build mode for each native target, calls the [native backend](../compiler/native-backend.md), and reports output errors.
 - [commands.fpas](../../../../src/fpas/compiler/compiler/output/commands.fpas) Dispatches checks and prepares and publishes project targets.
 - [stdarchive.fpas](../../../../src/fpas/compiler/compiler/output/stdarchive.fpas) Builds the prebuilt standard-library [unit object archive](unit-objects.md).
 - [stdlib.fpas](../../../../src/fpas/compiler/compiler/output/stdlib.fpas) Builds the unified [`std.fplib` archive](unit-format.md) directly from source.
@@ -355,12 +358,13 @@ resolved references, and diagnostics.
 - [captures.fpas](../../../../src/fpas/compiler/compiler/semantic/flow/captures.fpas) Resolves closure environments from checked references.
 - [driver.fpas](../../../../src/fpas/compiler/compiler/semantic/driver.fpas) Checks interfaces and bodies in dependency order. Registration and checking update one workspace model. The cache reader keeps serialized unit data separately.
 - [sources.fpas](../../../../src/fpas/compiler/compiler/semantic/driver/sources.fpas) selects roots and imports. [capabilities.fpas](../../../../src/fpas/compiler/compiler/semantic/driver/capabilities.fpas) checks host requirements through fresh and cached references.
+- [execution.fpas](../../../../src/fpas/compiler/compiler/semantic/driver/execution.fpas) records which units need startup code or parallel execution. Lowering and the object cache use these decisions.
 - [exports.fpas](../../../../src/fpas/compiler/compiler/semantic/driver/exports.fpas) checks explicit library export names, visibility and signatures.
 - [model.fpas](../../../../src/fpas/compiler/compiler/semantic/model.fpas) Shares empty collections across symbols and expressions. Changes to a copy leave the original snapshot intact. `ExpressionAt` sees pending writes to the active page. Call `FlushBuffers` before reading the entire table.
-- [types.fpas](../../../../src/fpas/compiler/compiler/semantic/types.fpas) Interns types and checks compatibility. The table caches scalar IDs on first use. Never carry IDs across workspace analyses.
+- [types.fpas](../../../../src/fpas/compiler/compiler/semantic/types.fpas) Interns types and checks compatibility. The table compares complete type shapes, including callable labels. It caches scalar IDs on first use. Never carry IDs across workspace analyses.
 - [interfaces.fpas](../../../../src/fpas/compiler/compiler/semantic/declarations/interfaces.fpas) Registers declarations and resolves uses aliases.
 - [shapes.fpas](../../../../src/fpas/compiler/compiler/semantic/declarations/shapes.fpas) Checks the structure of records, enums, errors, and annotations.
-- [signatures.fpas](../../../../src/fpas/compiler/compiler/semantic/types/signatures.fpas) Resolves declared types and callable signatures. It detects cycles in type aliases.
+- [signatures.fpas](../../../../src/fpas/compiler/compiler/semantic/types/signatures.fpas) Resolves declared types and callable signatures. It uses one table per unit to track completed declarations and detects cycles in type aliases.
 - [spelling.fpas](../../../../src/fpas/compiler/compiler/semantic/types/spelling.fpas) Formats checked types with local import names.
 - [typecheck.fpas](../../../../src/fpas/compiler/compiler/semantic/types/typecheck.fpas) Validates type expressions, generic constraints, ownership rules, and declaration modifiers.
 - [signatures/ordinals.fpas](../../../../src/fpas/compiler/compiler/semantic/types/signatures/ordinals.fpas) Resolves enum values and subrange bounds.
@@ -397,11 +401,15 @@ resolved references, and diagnostics.
 - [patterns/values.fpas](../../../../src/fpas/compiler/compiler/semantic/expressions/patterns/values.fpas) Evaluates constant labels for the checker and for lowering.
 - [ownership.fpas](../../../../src/fpas/compiler/compiler/semantic/flow/ownership.fpas) Tracks storage roots through field and index projections and checks exclusive borrows.
 - [effects.fpas](../../../../src/fpas/compiler/compiler/semantic/flow/effects.fpas) Records the host effects, global accesses, and calls of each routine.
-- [effects/graphs.fpas](../../../../src/fpas/compiler/compiler/semantic/flow/effects/graphs.fpas) Propagates effects and validates parallel bindings.
+- [effects/graphs.fpas](../../../../src/fpas/compiler/compiler/semantic/flow/effects/graphs.fpas) Propagates effect masks along the call graph.
+- [effects/bindings.fpas](../../../../src/fpas/compiler/compiler/semantic/flow/effects/bindings.fpas) Checks dependency cycles and effects in parallel bindings.
+- [effects/callables.fpas](../../../../src/fpas/compiler/compiler/semantic/flow/effects/callables.fpas) Resolves callable aliases and matches call targets by signature.
+- [effects/checks.fpas](../../../../src/fpas/compiler/compiler/semantic/flow/effects/checks.fpas) Checks contract calls and parallel generators.
+- [effects/summaries.fpas](../../../../src/fpas/compiler/compiler/semantic/flow/effects/summaries.fpas) Writes the effect summaries of checked units.
 - [effects/initialization.fpas](../../../../src/fpas/compiler/compiler/semantic/flow/effects/initialization.fpas) Checks dependencies of global initializers.
 - [effects/sites.fpas](../../../../src/fpas/compiler/compiler/semantic/flow/effects/sites.fpas) Collects the explicit and implicit calls in routine bodies.
 - [effects/implied.fpas](../../../../src/fpas/compiler/compiler/semantic/flow/effects/implied.fpas) Resolves implicit calls for each instance of a generic routine.
-- [effects/propagation.fpas](../../../../src/fpas/compiler/compiler/semantic/flow/effects/propagation.fpas) Propagates effects through the call graph and checks contract clauses.
+- [effects/propagation.fpas](../../../../src/fpas/compiler/compiler/semantic/flow/effects/propagation.fpas) Collects the direct effects and the call graph.
 - [effects/conditional.fpas](../../../../src/fpas/compiler/compiler/semantic/flow/effects/conditional.fpas) Checks generic callback requirements against the arguments of each call.
 - [effects/purity.fpas](../../../../src/fpas/compiler/compiler/semantic/flow/effects/purity.fpas) Verifies `pure function` declarations, closures, generic instantiations, value domain, and shortest call paths.
 - [rules.fpas](../../../../src/fpas/compiler/compiler/semantic/rules.fpas) Applies the value rules below to checked bodies and generic instances. Only `None`, empty collections and calls need checks for missing type context.
@@ -441,7 +449,7 @@ resolved references, and diagnostics.
 - [text.fpas](../../../../src/fpas/compiler/compiler/source/text.fpas) Extracts UTF-8 source excerpts and attached comments. Directives, the formatter and the linter share its line boundaries. It finds CR or LF with `Std.Bytes.Scan.UntilEither` and advances across CRLF as a single break.
 - [tokens.fpas](../../../../src/fpas/compiler/compiler/source/scanner/tokens.fpas) Reads tokens with the shared lexical routines.
 - [names.fpas](../../../../src/fpas/compiler/compiler/source/units/names.fpas) Reads qualified unit names and recognizes the reserved SDK prefix.
-- [wire.fpas](../../../../src/fpas/compiler/compiler/source/wire.fpas) Encodes little-endian words and length-prefixed payloads and computes checksums for byte ranges.
+- [wire.fpas](../../../../src/fpas/compiler/compiler/source/wire.fpas) Encodes little-endian words and frames. It uses [XXH64](../../std/bytes/xxh64.md) for wire checksums and [kernel.fpasm](../../../../src/fpas/compiler/compiler/source/wire/kernel.fpasm) for the FNV-1a checksum in executable owner records.
 - [diagnostics.fpas](../../../../src/fpas/compiler/compiler/source/wire/diagnostics.fpas) Encodes and restores structured diagnostics on binary streams.
 - [stream.fpas](../../../../src/fpas/compiler/compiler/source/wire/stream.fpas) Reads and writes bounded binary fields and interned strings.
 - [builtins.fpas](../../../../src/fpas/compiler/compiler/source/units/builtins.fpas) Describes the routines of public units implemented by the compiler.
@@ -469,7 +477,10 @@ The node table header stores the previous token's end and the current token's st
 
 [`check` and `build` share checked units](../cli/cache.md#incremental-builds) in `.fpunit` packages.
 Each analysis keeps the encoded body with its verified interface. SDK units share the archive buffer.
-The checker visits imports first. It propagates effects and compares export facts again before it saves new summaries.
+The checker visits imports first. It collects their interface and generic fingerprints in declaration order.
+A local object depends on its source and imported public interfaces.
+A standard library object also depends on all imported source files.
+The checker propagates effects and compares export facts before it saves new summaries.
 The [pure function checker](../../language/functions/pure.md) follows resolved calls, constants and checked inline callbacks.
 The contract and worker checks also track possible targets of indirect calls.
 The cache verifies the flow summary version, exported facts and parameter positions against the restored interface.
@@ -478,15 +489,16 @@ Only matching transitive fingerprints permit reuse of return facts and generic v
 If the public facts and generic dependencies stay the same, callers can keep their bodies undecoded.
 Explicit runtime builds use the [shared runtime cache](../cli/cache.md#runtime-unit-cache). Stage 1 uses `runtime build --force` to rebuild from the checkout.
 
+- [stamps.fpas](../../../../src/fpas/compiler/compiler/analysis/checkcache/stamps.fpas) computes source, interface and flow fingerprints for local units and the standard library.
 - [checkcache.fpas](../../../../src/fpas/compiler/compiler/analysis/checkcache.fpas) Loads and publishes `.fpunit` entries and reads `std.fplib`.
-- [stdunits.fpas](../../../../src/fpas/compiler/compiler/analysis/stdunits.fpas) Builds the standard-library semantic bundle from `std.workspace`.
-- [cache.fpas](../../../../src/fpas/compiler/compiler/semantic/driver/cache.fpas) Exposes unit-cache payloads, syntax restoration, surface digests, and body rebinding for the semantic layer.
-- [summary.fpas](../../../../src/fpas/compiler/compiler/semantic/driver/cache/summary.fpas) Encodes and restores `FlowValidated` and `ReturnFacts` summaries.
+- [stdunits.fpas](../../../../src/fpas/compiler/compiler/analysis/stdunits.fpas) Encodes the checked interfaces and bodies for `std.fplib`.
+- [cache.fpas](../../../../src/fpas/compiler/compiler/semantic/driver/cache.fpas) Reads the interface and restores syntax and checked bodies from bounded sections of the same archive.
+- [summary.fpas](../../../../src/fpas/compiler/compiler/semantic/driver/cache/summary.fpas) Encodes public flow facts once, checks their digest and validates parameter positions before it updates the workspace.
 - [surface.fpas](../../../../src/fpas/compiler/compiler/semantic/driver/cache/surface.fpas) Fingerprints public declarations and local definitions they reference.
 - [syntax.fpas](../../../../src/fpas/compiler/compiler/semantic/driver/cache/syntax.fpas) Encodes validated syntax trees and restores them over current source bytes.
 - [body.fpas](../../../../src/fpas/compiler/compiler/semantic/driver/cache/body.fpas) Saves and restores checked units with transactional rebinding.
 - [places.fpas](../../../../src/fpas/compiler/compiler/semantic/driver/cache/places.fpas) Saves and restores the checked places of a unit.
-- [identities.fpas](../../../../src/fpas/compiler/compiler/semantic/driver/cache/identities.fpas) Relocates symbol and type identities between analysis runs.
+- [identities.fpas](../../../../src/fpas/compiler/compiler/semantic/driver/cache/identities.fpas) Resolves symbol and type identities in the workspace that owns each deferred body. A type layout can refer only to earlier layouts.
 - [symbols.fpas](../../../../src/fpas/compiler/compiler/semantic/driver/cache/symbols.fpas) Encodes declarations, record members, and source spans.
 
 ## Workspace
@@ -494,7 +506,7 @@ Explicit runtime builds use the [shared runtime cache](../cli/cache.md#runtime-u
 The workspace store resolves project references and SDK manifests. It can reuse verified bytes from an existing index.
 The file cache stores source bytes, prepared directives, headings and syntax by normalized path.
 
-- [files.fpas](../../../../src/fpas/compiler/compiler/workspace/files.fpas) Caches each file and its parsed syntax within an invocation.
+- [files.fpas](../../../../src/fpas/compiler/compiler/workspace/files.fpas) keeps each source, its header, its fingerprint and its syntax together for one invocation. The build hashes the bytes it parsed.
 - [store.fpas](../../../../src/fpas/compiler/compiler/workspace/store.fpas) Loads manifests and selects project graphs from the shared snapshot.
 - [capture.fpas](../../../../src/fpas/compiler/compiler/workspace/capture.fpas) Records project manifests, source listings and the fingerprint of the archive that supplied the SDK index.
 - [cachedirectory.fpas](../../../../src/fpas/compiler/compiler/workspace/cachedirectory.fpas) Resolves the configured cache directory for manifests and build artifacts.
@@ -503,7 +515,6 @@ The file cache stores source bytes, prepared directives, headings and syntax by 
 - [projectchecks.fpas](../../../../src/fpas/compiler/compiler/workspace/projectchecks.fpas) Checks project references and overlapping namespaces.
 - [unitindex.fpas](../../../../src/fpas/compiler/compiler/workspace/unitindex.fpas) Validates and indexes unit headings by canonical name.
 - [sdkindex.fpas](../../../../src/fpas/compiler/compiler/workspace/sdkindex.fpas) Builds and reads the standard-library manifest index embedded in `std.fplib`.
-- [stdunits.fpas](../../../../src/fpas/compiler/compiler/workspace/stdunits.fpas) Encodes, opens, and indexes standard-library semantic bundles.
 - [fpunit.fpas](../../../../src/fpas/compiler/compiler/workspace/fpunit.fpas) Encodes, validates, and slices [`.fpunit` packages](unit-format.md).
 - [fplib.fpas](../../../../src/fpas/compiler/compiler/workspace/fplib.fpas) Encodes, validates, and slices [`.fplib` archives](unit-format.md).
 

@@ -1,0 +1,79 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/build/sdk-driver.md#bootstrap)
+
+unit Compiler.Cli.Shared.SdkImports;
+
+uses Std.Collections.Arrays as Arrays;
+uses Std.Collections.Dictionaries as Dict;
+uses Std.Io.Fs as Fs;
+uses Std.Text.Strings as S;
+
+uses Compiler.Source.Directives as Directives;
+uses Compiler.Source.Units.Builtins as Builtins;
+uses Compiler.Source.Units.Names as Names;
+uses Compiler.Syntax.Nodes as Nodes;
+uses Compiler.Syntax.Parser as Parser;
+uses Compiler.Syntax.Pool as Pool;
+
+const Root: string := 'src/fpas/std/';
+
+// Return the sorted standard inputs of the compiler in Files. Read supplies source bytes.
+// Keep all standard inputs if a header or an import cannot be resolved.
+public function Collect(
+  Files: dict of string to string;
+  Read: function(Path: string): result of (array of uint8, Fs.IoError)
+): array of string;
+begin
+  var Standard: array of string := [];
+  var Pending: array of string := [];
+  var Used: dict of string to boolean := [:];
+  for Path: string in Files do
+    if S.StartsWith(Path, Root) then
+      Standard := Standard + [Path];
+      if not S.EndsWith(Path, '.fpas') and not Names.IsKernel(Path) then
+        Used[Path] := true;
+      end if;
+    elsif S.StartsWith(Path, 'src/fpas/compiler/') and S.EndsWith(Path, '.fpas') then
+      Pending := Pending + [Path];
+    end if;
+  end for;
+
+  var Next: int64 := 0;
+  while Next < Pending.Length() do
+    const Path: string := Pending[Next];
+    Next := Next + 1;
+    const Data: result of (array of uint8, Fs.IoError) := Read(Path);
+    if Data is Error(_) then
+      return Arrays.Sort(Standard);
+    end if;
+    const Doc: Directives.Document := Directives.Read(Path, Data.Unwrap());
+    const Header: Pool.Header := Parser.ParseHeader(Doc, true);
+    if (Doc.Failure is Some(_)) or (Header.Problems.Length() <> 0) then
+      return Arrays.Sort(Standard);
+    end if;
+
+    for Use: Nodes.UsesItem in Header.UsesItems do
+      if not Names.IsStandardUnit(Use.UnitName) or Builtins.IsIntrinsic(Use.UnitName) then
+        continue;
+      end if;
+      var Source: string := Root + Names.UnitPath(Use.UnitName, true);
+      if not (Source in Files) then
+        Source := Source + 'm';
+        if not (Source in Files) then
+          return Arrays.Sort(Standard);
+        end if;
+      end if;
+
+      if not (Source in Used) then
+        Used[Source] := true;
+        if not Names.IsKernel(Source) then
+          Pending := Pending + [Source];
+        end if;
+      end if;
+    end for;
+  end while;
+
+  return Arrays.Sort(Dict.Keys(Used));
+end function;
+
+end unit;
+

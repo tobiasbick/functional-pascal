@@ -10,6 +10,7 @@
   ],
   "references": [
     "compiler-analysis.fpasproj",
+    "compiler-backend.fpasproj",
     "compiler-cli.fpasproj",
     "compiler-ssa.fpasproj",
     "compiler-output.fpasproj",

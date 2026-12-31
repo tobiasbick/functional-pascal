@@ -1,0 +1,514 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/build/unit-objects.md)
+
+unit Compiler.Backend.X64.Object.Tables;
+
+uses Std.Collections.ArrayList as ArrayList;
+uses Std.Text.Utf8 as Utf8;
+
+uses Compiler.Backend.X64.Object.Keys as ObjectKeys;
+uses Compiler.Backend.X64.Object.Model as UnitObject;
+uses Compiler.Ssa.Program as Program;
+
+// Routine keys last for a program. Each bundle owns its symbol and manifest tables.
+var BNameCounts: dict of string to int64 := [:];
+var BRoutineNames: array of string := [];
+var BTypeKeyCache: dict of uint64 to string := [:];
+var BStringIds: dict of string to int64 := [:];
+var BStrings: ArrayList.Buffer of array of uint8 := ArrayList.Empty();
+var BLinkNameIds: dict of string to int64 := [:];
+var BLinkNames: ArrayList.Buffer of string := ArrayList.Empty();
+var BTypeIds: dict of string to int64 := [:];
+var BTypeKeys: ArrayList.Buffer of string := ArrayList.Empty();
+var BGlobalIds: dict of string to int64 := [:];
+var BGlobals: ArrayList.Buffer of string := ArrayList.Empty();
+var BGlobalInits: ArrayList.Buffer of string := ArrayList.Empty();
+var BOwnedGlobalInits: ArrayList.Buffer of string := ArrayList.Empty();
+var BSeenReleases: dict of string to boolean := [:];
+var BReleaseRoutines: ArrayList.Buffer of string := ArrayList.Empty();
+var BCImportIds: dict of string to int64 := [:];
+var BCImports: ArrayList.Buffer of string := ArrayList.Empty();
+var BCLibIds: dict of string to int64 := [:];
+var BCLibraries: ArrayList.Buffer of string := ArrayList.Empty();
+var BSeenTypes: dict of string to boolean := [:];
+var BManifestTypes: ArrayList.Buffer of UnitObject.ManifestType := ArrayList.Empty();
+var BSeenGlobals: dict of string to boolean := [:];
+var BManifestGlobals: ArrayList.Buffer of UnitObject.ManifestGlobal := ArrayList.Empty();
+var BSeenCLibs: dict of string to boolean := [:];
+var BManifestCLibs: ArrayList.Buffer of UnitObject.ManifestCLibrary := ArrayList.Empty();
+var BSeenCImports: dict of string to boolean := [:];
+var BManifestCImports: ArrayList.Buffer of UnitObject.ManifestCImport := ArrayList.Empty();
+
+// Clear all symbol and manifest entries for one output bundle.
+public procedure ResetUnitTables();
+begin
+  BStringIds := [:];
+  BStrings := ArrayList.Empty();
+  BLinkNameIds := [:];
+  BLinkNames := ArrayList.Empty();
+  BTypeIds := [:];
+  BTypeKeys := ArrayList.Empty();
+  BGlobalIds := [:];
+  BGlobals := ArrayList.Empty();
+  BGlobalInits := ArrayList.Empty();
+  BOwnedGlobalInits := ArrayList.Empty();
+  BSeenReleases := [:];
+  BReleaseRoutines := ArrayList.Empty();
+  BCImportIds := [:];
+  BCImports := ArrayList.Empty();
+  BCLibIds := [:];
+  BCLibraries := ArrayList.Empty();
+  BSeenTypes := [:];
+  BManifestTypes := ArrayList.Empty();
+  BSeenGlobals := [:];
+  BManifestGlobals := ArrayList.Empty();
+  BSeenCLibs := [:];
+  BManifestCLibs := ArrayList.Empty();
+  BSeenCImports := [:];
+  BManifestCImports := ArrayList.Empty();
+end procedure;
+
+// Release the program keys and any pending bundle tables.
+public procedure ResetBuilder();
+begin
+  BNameCounts := [:];
+  BRoutineNames := [];
+  BTypeKeyCache := [:];
+  ResetUnitTables();
+end procedure;
+
+function DecodeProgString(Prog: Program.Module; Index: uint64): string;
+begin
+  if Index >= cast Prog.Strings.Length() as uint64 then
+    return '';
+  end if;
+
+  case Utf8.Decode(Prog.Strings[cast Index as int64]) of
+    when Ok(const Text: string):
+      return Text;
+    when Error(_):
+      return '';
+  end case;
+end function;
+
+function DecodeProgStrings(Prog: Program.Module; Indices: array of uint64): array of string;
+begin
+  if Indices.Length() = 0 then
+    return [];
+  end if;
+
+  var Out: array of string := array.CreateFilled(Indices.Length(), '');
+  for I: int64 := 0 to Indices.Length() - 1 do
+    Out[I] := DecodeProgString(Prog, Indices[I]);
+  end for;
+
+  return Out;
+end function;
+
+// Record the descriptor for TypeId in Prog and return its canonical key.
+public function CollectType(Prog: Program.Module; TypeId: uint64): string;
+begin
+  const Key: string := ObjectKeys.TypeKeyCached(Prog, TypeId, var BTypeKeyCache);
+  if (TypeId < Program.FirstDescriptor)
+    or (TypeId - Program.FirstDescriptor >= cast Prog.Types.Length() as uint64)
+  then
+    return Key;
+  end if;
+
+  if Key in BSeenTypes then
+    return Key;
+  end if;
+
+  // Mark before recursing so cyclic record/enum definitions terminate.
+  BSeenTypes[Key] := true;
+  const Desc: Program.TypeDesc := Prog.Types[cast (TypeId - Program.FirstDescriptor) as int64];
+  var Item: UnitObject.ManifestType := UnitObject.ManifestType(
+    Key := Key,
+    Kind := Desc.Kind,
+    Name := DecodeProgString(Prog, Desc.Name),
+    Owns := Desc.Owns
+  );
+  case Desc.Kind of
+    when Program.KindArray, Program.KindOption, Program.KindCPointer, Program.KindAtomic, Program.KindDistinct:
+      Item.FirstKey := CollectType(Prog, Desc.First);
+    when Program.KindDictionary, Program.KindResult:
+      Item.FirstKey := CollectType(Prog, Desc.First);
+      Item.SecondKey := CollectType(Prog, Desc.Second);
+    when Program.KindSubrange:
+      Item.Low := Desc.Low;
+      Item.High := Desc.High;
+    when Program.KindRecord:
+      Item.FieldNames := DecodeProgStrings(Prog, Desc.FieldNames);
+      var FieldKeys: array of string := if Desc.FieldTypes.Length() > 0 then
+        array.CreateFilled(Desc.FieldTypes.Length(), '')
+      else
+        []
+      end if;
+      for I: int64 := 0 to Desc.FieldTypes.Length() - 1 do
+        FieldKeys[I] := CollectType(Prog, Desc.FieldTypes[I]);
+      end for;
+
+      Item.FieldTypes := FieldKeys;
+      if Desc.Second <> Program.Absent then
+        const RelIdx: int64 := cast Desc.Second as int64;
+        if (RelIdx >= 0) and (RelIdx < BRoutineNames.Length()) then
+          const RelName: string := BRoutineNames[RelIdx];
+          if (RelName <> '') and (RelName in BNameCounts)
+            and (BNameCounts[RelName] = 1)
+          then
+            Item.ReleaseName := RelName;
+            if not (RelName in BSeenReleases) then
+              BSeenReleases[RelName] := true;
+              ArrayList.Append(var BReleaseRoutines, RelName);
+            end if;
+          end if;
+        end if;
+      end if;
+    when Program.KindEnum:
+      Item.FlavorOrArity := Desc.First;
+      var Variants: array of UnitObject.ManifestVariant := if Desc.Variants.Length() > 0 then
+        array.CreateFilled(Desc.Variants.Length(), UnitObject.ManifestVariant())
+      else
+        []
+      end if;
+      for I: int64 := 0 to Desc.Variants.Length() - 1 do
+        const VarDesc: Program.VariantDesc := Desc.Variants[I];
+        var VarTypes: array of string := if VarDesc.FieldTypes.Length() > 0 then
+          array.CreateFilled(VarDesc.FieldTypes.Length(), '')
+        else
+          []
+        end if;
+        for J: int64 := 0 to VarDesc.FieldTypes.Length() - 1 do
+          VarTypes[J] := CollectType(Prog, VarDesc.FieldTypes[J]);
+        end for;
+
+        Variants[I] := UnitObject.ManifestVariant(
+          Name := DecodeProgString(Prog, VarDesc.Name),
+          Ordinal := VarDesc.Ordinal,
+          FieldNames := DecodeProgStrings(Prog, VarDesc.FieldNames),
+          FieldTypes := VarTypes
+        );
+      end for;
+
+      Item.Variants := Variants;
+    when Program.KindCallable:
+      Item.FirstKey := CollectType(Prog, Desc.First);
+      Item.FlavorOrArity := Desc.Second;
+      var ParamKeys: array of string := if Desc.FieldTypes.Length() > 0 then
+        array.CreateFilled(Desc.FieldTypes.Length(), '')
+      else
+        []
+      end if;
+      for I: int64 := 0 to Desc.FieldTypes.Length() - 1 do
+        ParamKeys[I] := CollectType(Prog, Desc.FieldTypes[I]);
+      end for;
+
+      Item.FieldTypes := ParamKeys;
+      Item.ParamModes := Desc.ParamModes;
+    when Program.KindHostResource:
+      Item.FlavorOrArity := Desc.Second;
+    else
+      null;
+  end case;
+
+  const SignedId: int64 := cast TypeId as int64;
+  if SignedId in Prog.GenericOrigins then
+    const Origin: Program.GenericOrigin := Prog.GenericOrigins[SignedId];
+    Item.GenericTemplate := Origin.Key;
+    var ArgKeys: array of string := if Origin.Arguments.Length() > 0 then
+      array.CreateFilled(Origin.Arguments.Length(), '')
+    else
+      []
+    end if;
+    for I: int64 := 0 to Origin.Arguments.Length() - 1 do
+      ArgKeys[I] := CollectType(Prog, cast Origin.Arguments[I] as uint64);
+    end for;
+
+    Item.GenericArgs := ArgKeys;
+  end if;
+
+  if TypeId in Prog.CAggregates then
+    const Agg: Program.CAggregate := Prog.CAggregates[TypeId];
+    Item.HasCAggregate := true;
+    Item.CAggSize := Agg.Size;
+    Item.CAggAlign := Agg.Align;
+    var Parts: array of uint8 := if Agg.Parts.Length() > 0 then
+      array.CreateFilled(Agg.Parts.Length(), cast 0 as uint8)
+    else
+      []
+    end if;
+    for I: int64 := 0 to Agg.Parts.Length() - 1 do
+      Parts[I] := case Agg.Parts[I] of
+        when Program.CEightbyte.Padding: cast 0 as uint8;
+        when Program.CEightbyte.Vector: cast 1 as uint8;
+        when Program.CEightbyte.Integer: cast 2 as uint8;
+      end case;
+    end for;
+
+    Item.CAggParts := Parts;
+  end if;
+
+  ArrayList.Append(var BManifestTypes, Item);
+  return Key;
+end function;
+
+// Record GlobalId from Prog and its initializer. Owned marks a declaration of this unit.
+public procedure CollectGlobal(Prog: Program.Module; GlobalId: uint64; Owned: boolean);
+begin
+  const Key: string := ObjectKeys.GlobalKeyCached(Prog, GlobalId, var BTypeKeyCache);
+  if (Key = '') or (Key in BSeenGlobals) then
+    return;
+  end if;
+
+  BSeenGlobals[Key] := true;
+  const Item: Program.Global := Prog.Globals[cast GlobalId as int64];
+  const TypeKey: string := CollectType(Prog, Item.TypeId);
+  const InitIdx: int64 := cast Item.Initializer as int64;
+  const InitName: string := if (InitIdx >= 0) and (InitIdx < BRoutineNames.Length()) then
+    BRoutineNames[InitIdx]
+  else
+    ''
+  end if;
+  if Owned and (InitName <> '') then
+    ArrayList.Append(var BOwnedGlobalInits, InitName);
+  end if;
+
+  ArrayList.Append(
+    var BManifestGlobals,
+    UnitObject.ManifestGlobal(
+      Key := Key,
+      Name := DecodeProgString(Prog, Item.Name),
+      TypeKey := TypeKey,
+      InitializerName := InitName,
+      Mutable := Item.Mutable,
+      Owned := Owned
+    )
+  );
+end procedure;
+
+function CollectCLibrary(Prog: Program.Module; LibId: uint64): string;
+begin
+  const Key: string := ObjectKeys.CLibraryKey(Prog, LibId);
+  if (LibId >= cast Prog.CLibraries.Length() as uint64) or (Key in BSeenCLibs) then
+    return Key;
+  end if;
+
+  BSeenCLibs[Key] := true;
+  const Lib: Program.CLibrary := Prog.CLibraries[cast LibId as int64];
+  ArrayList.Append(
+    var BManifestCLibs,
+    UnitObject.ManifestCLibrary(
+      Key := Key,
+      Name := DecodeProgString(Prog, Lib.Name),
+      OsTags := Lib.OsTags,
+      Files := DecodeProgStrings(Prog, Lib.Files)
+    )
+  );
+  return Key;
+end function;
+
+procedure CollectCImport(Prog: Program.Module; ImportId: uint64);
+begin
+  const Key: string := ObjectKeys.CImportKeyCached(Prog, ImportId, var BTypeKeyCache);
+  if (Key = '') or (Key in BSeenCImports) then
+    return;
+  end if;
+
+  BSeenCImports[Key] := true;
+  const Row: Program.CImport := Prog.CImports[cast ImportId as int64];
+  const LibKey: string := CollectCLibrary(Prog, Row.Library);
+  const SigKey: string := CollectType(Prog, Row.Signature);
+  ArrayList.Append(
+    var BManifestCImports,
+    UnitObject.ManifestCImport(
+      Key := Key,
+      LibraryKey := LibKey,
+      Name := DecodeProgString(Prog, Row.Name),
+      SignatureKey := SigKey,
+      SaveError := Row.SaveError
+    )
+  );
+end procedure;
+
+// Add the UTF-8 bytes Data to the bundle. Return the string slot or a decoding error.
+public function InternString(Data: array of uint8): result of (int64, string);
+begin
+  case Utf8.Decode(Data) of
+    when Ok(const Key: string):
+      if Key in BStringIds then
+        return Ok(BStringIds[Key]);
+      end if;
+
+      const Id: int64 := ArrayList.Length(BStrings);
+      BStringIds[Key] := Id;
+      ArrayList.Append(var BStrings, Data);
+      return Ok(Id);
+    when Error(_):
+      return Error('non-UTF-8 string literal');
+  end case;
+end function;
+
+// Return the bundle slot of the routine key Name.
+public function InternLinkName(Name: string): int64;
+begin
+  if Name in BLinkNameIds then
+    return BLinkNameIds[Name];
+  end if;
+
+  const Id: int64 := ArrayList.Length(BLinkNames);
+  BLinkNameIds[Name] := Id;
+  ArrayList.Append(var BLinkNames, Name);
+  return Id;
+end function;
+
+// Record TypeId from Prog and return its bundle slot.
+public function InternType(Prog: Program.Module; TypeId: uint64): int64;
+begin
+  const Key: string := CollectType(Prog, TypeId);
+  if Key in BTypeIds then
+    return BTypeIds[Key];
+  end if;
+
+  const Id: int64 := ArrayList.Length(BTypeKeys);
+  BTypeIds[Key] := Id;
+  ArrayList.Append(var BTypeKeys, Key);
+  return Id;
+end function;
+
+// Return the bundle slot of GlobalId in Prog, or None if the global has no stable key.
+public function InternGlobal(Prog: Program.Module; GlobalId: uint64): option of int64;
+begin
+  const Key: string := ObjectKeys.GlobalKeyCached(Prog, GlobalId, var BTypeKeyCache);
+  if Key = '' then
+    return None;
+  end if;
+
+  CollectGlobal(Prog, GlobalId, false);
+  if Key in BGlobalIds then
+    return Some(BGlobalIds[Key]);
+  end if;
+
+  const Id: int64 := ArrayList.Length(BGlobals);
+  BGlobalIds[Key] := Id;
+  ArrayList.Append(var BGlobals, Key);
+  const Item: Program.Global := Prog.Globals[cast GlobalId as int64];
+  const InitIdx: int64 := cast Item.Initializer as int64;
+  const InitName: string := if (InitIdx >= 0) and (InitIdx < BRoutineNames.Length()) then
+    BRoutineNames[InitIdx]
+  else
+    ''
+  end if;
+  ArrayList.Append(var BGlobalInits, InitName);
+  return Some(Id);
+end function;
+
+// Return the bundle slot of ImportId in Prog, or None if the import has no stable key.
+public function InternCImport(Prog: Program.Module; ImportId: uint64): option of int64;
+begin
+  const Key: string := ObjectKeys.CImportKeyCached(Prog, ImportId, var BTypeKeyCache);
+  if Key = '' then
+    return None;
+  end if;
+
+  CollectCImport(Prog, ImportId);
+  if Key in BCImportIds then
+    return Some(BCImportIds[Key]);
+  end if;
+
+  const Id: int64 := ArrayList.Length(BCImports);
+  BCImportIds[Key] := Id;
+  ArrayList.Append(var BCImports, Key);
+  return Some(Id);
+end function;
+
+// Record LibId from Prog and return its bundle slot.
+public function InternCLibrary(Prog: Program.Module; LibId: uint64): int64;
+begin
+  const Key: string := CollectCLibrary(Prog, LibId);
+  if Key in BCLibIds then
+    return BCLibIds[Key];
+  end if;
+
+  const Id: int64 := ArrayList.Length(BCLibraries);
+  BCLibIds[Key] := Id;
+  ArrayList.Append(var BCLibraries, Key);
+  return Id;
+end function;
+
+// Index the canonical routine names of Prog and count duplicate keys.
+public procedure BuildNames(Prog: Program.Module);
+begin
+  ResetBuilder();
+  var Names: ArrayList.Buffer of string := ArrayList.Empty();
+  ArrayList.Reserve(var Names, Prog.Routines.Length());
+  for I: int64 := 0 to Prog.Routines.Length() - 1 do
+    const Name: string := ObjectKeys.RoutineKeyCached(Prog, cast I as uint64, var BTypeKeyCache);
+    ArrayList.Append(var Names, Name);
+    if Name <> '' then
+      if Name in BNameCounts then
+        BNameCounts[Name] := BNameCounts[Name] + 1;
+      else
+        BNameCounts[Name] := 1;
+      end if;
+    end if;
+  end for;
+
+  BRoutineNames := ArrayList.Finish(Names);
+end procedure;
+
+// Report whether Target has a unique key in the current program.
+public function UniqueTarget(Target: uint64): boolean;
+begin
+  if Target >= cast BRoutineNames.Length() as uint64 then
+    return false;
+  end if;
+
+  const I: int64 := cast Target as int64;
+  const Name: string := BRoutineNames[I];
+  return (Name <> '') and (BNameCounts[Name] = 1);
+end function;
+
+// Return the key of the routine at Index in the current program.
+public function RoutineName(Index: int64): string;
+requires (Index >= 0) and (Index < BRoutineNames.Length());
+begin
+  return BRoutineNames[Index];
+end function;
+
+// Return the structural signature key of routine Index in Prog.
+public function Signature(Prog: Program.Module; Index: uint64): string;
+requires Index < cast Prog.Routines.Length() as uint64;
+begin
+  return ObjectKeys.SignatureKeyCached(Prog, Index, var BTypeKeyCache);
+end function;
+
+// Return Routines and their referenced tables as one bundle with the supplied Digest.
+public function Finish(
+  Digest: string;
+  Routines: array of UnitObject.RoutineObject
+): UnitObject.Bundle;
+requires Digest <> '';
+ensures (Bundle: UnitObject.Bundle): Bundle.Digest = Digest;
+begin
+  return UnitObject.Bundle(
+    Digest := Digest,
+    Strings := ArrayList.Finish(BStrings),
+    Names := ArrayList.Finish(BLinkNames),
+    TypeKeys := ArrayList.Finish(BTypeKeys),
+    Globals := ArrayList.Finish(BGlobals),
+    GlobalInits := ArrayList.Finish(BGlobalInits),
+    OwnedGlobalInits := ArrayList.Finish(BOwnedGlobalInits),
+    ReleaseRoutines := ArrayList.Finish(BReleaseRoutines),
+    CImports := ArrayList.Finish(BCImports),
+    CLibraries := ArrayList.Finish(BCLibraries),
+    Routines := Routines,
+    Manifest := UnitObject.LinkManifest(
+      Types := ArrayList.Finish(BManifestTypes),
+      Globals := ArrayList.Finish(BManifestGlobals),
+      CLibraries := ArrayList.Finish(BManifestCLibs),
+      CImports := ArrayList.Finish(BManifestCImports)
+    )
+  );
+end function;
+
+end unit;
+

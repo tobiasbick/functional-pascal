@@ -9,10 +9,13 @@ uses Std.Process as Process;
 uses Std.Process.CommandLine as Cli;
 
 uses Compiler.Cli.Commands.Sdk.Assets as Assets;
+uses Compiler.Cli.Commands.Sdk.Bootstrap as Bootstrap;
 uses Compiler.Cli.Commands.Sdk.Compiler as Compiler;
+uses Compiler.Cli.Commands.Sdk.Cui.Web as Web;
+uses Compiler.Cli.Commands.Sdk.Distribution.Archive as Archive;
+uses Compiler.Cli.Commands.Sdk.Distribution.Verification as Verification;
 uses Compiler.Cli.Commands.Sdk.Inputs as Inputs;
 uses Compiler.Cli.Commands.Sdk.Layout as Layout;
-uses Compiler.Cli.Commands.Sdk.Processes as Steps;
 uses Compiler.Cli.Commands.Sdk.Publication as Publication;
 uses Compiler.Cli.Commands.Sdk.Storage as Storage;
 uses Compiler.Cli.Commands.Sdk.Tests as Tests;
@@ -32,9 +35,17 @@ begin
   return Ok(true);
 end function;
 
-function Development(Action: string; AllTests: boolean): result of (boolean, string);
+function ExecuteLocked(Call: Cli.Invocation): result of (boolean, string);
 begin
+  const Action: string := Call.CommandName;
+  if Action = 'bootstrap' then
+    discard try Bootstrap.Prepare(Call.Arguments[0]);
+  end if;
   const Key: string := try Inputs.HostKey();
+  if Action = 'web' then
+    return Web.Verify(Call.IsSupplied('--update'));
+  end if;
+
   if Action = 'clean' then
     // Recovery can retire this running executable until the next process starts.
     discard try Storage.Remove(Layout.Tree + 'previous-fpas.exe');
@@ -44,35 +55,40 @@ begin
   if Action = 'clean' then
     return Clean();
   end if;
-  const Snapshot: Inputs.Snapshot := try Inputs.Inspect(Key);
+  const Dist: boolean := Action = 'dist';
+  const Snapshot: Inputs.Snapshot := try Inputs.Inspect(Key, Dist);
   const Testing: boolean := Action = 'test';
   const Work: Tests.Request := if Testing then
-    try Tests.Choose(Snapshot, AllTests)
+    try Tests.Choose(Snapshot, Call.IsSupplied('--all'))
   else
     Tests.Request()
   end if;
-  const Folder: string := try Compiler.Prepare(Snapshot, Testing and (Work.Plan = None));
-  const Files: dict of string to string := try Assets.Prepare(Snapshot, Folder);
+  const Folder: string := try Compiler.Prepare(Snapshot, Dist or (Testing and (Work.Plan = None)));
+  const Files: dict of string to string := if Dist then
+    try Verification.Verify(Snapshot, Folder)
+  else
+    try Assets.Prepare(Snapshot, Folder)
+  end if;
   discard try Storage.Local('.bootstrap/publish.lock');
   discard try (try Storage.AtPath(Publication.Publish(Snapshot, Files), '.bootstrap/publish.lock'));
-  if Testing then
+  if Dist then
+    return Archive.Package(Files);
+  elsif Testing then
     return Tests.Run(Snapshot, Work);
   end if;
 
   return Ok(true);
 end function;
 
-function Locked(
-  Action: string;
-  AllTests: boolean
-): result of (result of (boolean, string), Fs.IoError);
+function Locked(Call: Cli.Invocation): result of (result of (boolean, string), Fs.IoError);
 begin
+  const Action: string := Call.CommandName;
   using const Lock: File.Lock := try File.LockWithin('.bootstrap/build.lock', 900000);
   if Action <> 'clean' then
     Prints.LoadStatCache(Layout.State);
   end if;
-  const Outcome: result of (boolean, string) := Development(Action, AllTests);
-  if Action <> 'clean' then
+  const Outcome: result of (boolean, string) := ExecuteLocked(Call);
+  if (Action <> 'clean') and (Outcome is Ok(_)) then
     Prints.SaveStatCache(Layout.State);
   end if;
 
@@ -99,28 +115,21 @@ begin
 
   discard try Storage.Local(Layout.State + 'managed');
   discard try Storage.Local(Layout.Host + 'ready');
-  if ((try Storage.Read(Layout.State + 'managed')) <> Process.Platform() + '-x86_64')
-    or ((try Storage.Read(Layout.Host + 'ready')) = '')
+  if (Action <> 'bootstrap') and (((try Storage.Read(
+    Layout.State + 'managed'
+  )) <> Process.Platform() + '-x86_64')
+    or ((try Storage.Read(Layout.Host + 'ready')) = ''))
   then
     return Error(Layout.Setup);
   end if;
 
   discard try Storage.Local('.bootstrap/build.lock');
-  if Action = 'dist' then
-    discard try Inputs.HostKey();
-    return Steps.Run(
-      'Verify and package Release SDK',
-      'cmake',
-      ['-P', 'cmake/build.cmake', '--', 'dist']
-    );
-  end if;
-
-  return try Storage.AtPath(Locked(Action, Call.IsSupplied('--all')), '.bootstrap/build.lock');
+  return try Storage.AtPath(Locked(Call), '.bootstrap/build.lock');
 end function;
 
 // Dispatch the SDK action selected by Call. JsonMode requests a machine-readable result on stdout.
 public procedure Execute(Call: Cli.Invocation; JsonMode: boolean);
-requires Call.CommandName in ['build', 'test', 'dist', 'clean', 'snapshot'];
+requires Call.CommandName in ['bootstrap', 'build', 'test', 'dist', 'clean', 'snapshot', 'web'];
 begin
   Diagnostics.SelectedCommand := 'sdk';
   const Action: string := Call.CommandName;

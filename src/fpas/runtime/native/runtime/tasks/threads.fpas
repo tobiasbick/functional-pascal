@@ -2,6 +2,7 @@
 
 unit Native.Runtime.Tasks.Threads;
 
+uses Native.Runtime.Addressing as Addressing;
 uses Native.Runtime.Host.Synchronization as Sync;
 uses Native.Runtime.Tasks.Threads.Platform as Platform;
 uses Runtime as Rt;
@@ -9,9 +10,9 @@ uses Runtime.Layout as Layout;
 uses Runtime.Memory as Mem;
 
 @Rt.Routine
-function Key(): Mem.Address;
+function ActiveGate(): Mem.Address;
 begin
-  return Mem.StaticStorage(16);
+  return Mem.StaticStorage(8);
 end function;
 
 // Return the CPU limit for a graph. Zero Percent selects the process default.
@@ -38,7 +39,7 @@ begin
   end if;
 end function;
 
-// Set up a group gate and shared thread-local key. Serial admits one managed thread at a time.
+// Set up a group gate and its thread-local key. Serial admits one managed thread at a time.
 // Independent gates share a CPU budget among nested groups.
 // Return null on failure.
 @Rt.Routine
@@ -55,13 +56,13 @@ begin
     return Mem.NullAddress;
   end if;
 
-  if not Platform.Open(Key()) then
+  Mem.Zero(Gate, Layout.CpuGateSize);
+  if not Platform.Open(Addressing.At(Gate, Layout.CpuGateKey)) then
     Sync.Close(Lock, cast 1 as uint64);
     Mem.Free(Gate);
     return Mem.NullAddress;
   end if;
 
-  Mem.Zero(Gate, Layout.CpuGateSize);
   Mem.StoreAddress(Gate, Layout.CpuGateLock, Lock);
   if Serial then
     Mem.StoreU8(Gate, Layout.CpuGateSerial, cast 1 as uint8);
@@ -71,7 +72,10 @@ begin
     Mem.StoreU8(Gate, Layout.CpuGateIndependent, cast 1 as uint8);
   end if;
 
-  Mem.StoreU64(Key(), cast 8 as uint64, cast 1 as uint64);
+  // A top-level independent scope can run while an owned pool is idle.
+  // Keep the worker bindings of that pool until its threads have joined.
+  Mem.StoreAddress(Gate, Layout.CpuGatePrevious, Mem.LoadAddress(ActiveGate(), cast 0 as uint64));
+  Mem.StoreAddress(ActiveGate(), cast 0 as uint64, Gate);
   return Gate;
 end function;
 
@@ -79,11 +83,23 @@ end function;
 @Rt.Routine
 public procedure Close(Gate: Mem.Address);
 begin
-  Mem.StoreU64(Key(), cast 8 as uint64, cast 0 as uint64);
-  Platform.Close(cast Mem.LoadU64(Key(), cast 0 as uint64) as uint32);
+  Mem.StoreAddress(ActiveGate(), cast 0 as uint64, Mem.LoadAddress(Gate, Layout.CpuGatePrevious));
+  Platform.Close(cast Mem.LoadU64(Gate, Layout.CpuGateKey) as uint32);
   Sync.Close(Mem.LoadAddress(Gate, Layout.CpuGateLock), cast 1 as uint64);
   Mem.Free(Gate);
 end procedure;
+
+// Return the calling thread's worker storage or null outside CPU work.
+@Rt.Routine
+public function Current(): Mem.Address;
+begin
+  const Gate: Mem.Address := Mem.LoadAddress(ActiveGate(), cast 0 as uint64);
+  if Gate = Mem.NullAddress then
+    return Mem.NullAddress;
+  end if;
+
+  return Platform.Get(cast Mem.LoadU64(Gate, Layout.CpuGateKey) as uint32);
+end function;
 
 // Serialize the first field change in a batch without leaving the running set.
 // An unlinked callback result can be in a register between its return and the store.
@@ -91,12 +107,7 @@ end procedure;
 @Rt.Routine
 public function LockFields(): Mem.Address;
 begin
-  const State: Mem.Address := Key();
-  if Mem.LoadU64(State, cast 8 as uint64) = cast 0 as uint64 then
-    return Mem.NullAddress;
-  end if;
-
-  const Worker: Mem.Address := Platform.Get(cast Mem.LoadU64(State, cast 0 as uint64) as uint32);
+  const Worker: Mem.Address := Current();
   if (Worker = Mem.NullAddress) or (Mem.LoadU64(
     Worker,
     Layout.CpuWorkerExclusive
@@ -122,28 +133,11 @@ begin
   end if;
 end procedure;
 
-// Return the calling thread's worker storage or null outside CPU work.
-@Rt.Routine
-public function Current(): Mem.Address;
-begin
-  const State: Mem.Address := Key();
-  if Mem.LoadU64(State, cast 8 as uint64) = cast 0 as uint64 then
-    return Mem.NullAddress;
-  end if;
-
-  return Platform.Get(cast Mem.LoadU64(State, cast 0 as uint64) as uint32);
-end function;
-
 // Return the independent scope's gate on the calling thread, or null outside such a scope.
 @Rt.Routine
 public function IndependentGate(): Mem.Address;
 begin
-  const State: Mem.Address := Key();
-  if Mem.LoadU64(State, cast 8 as uint64) = cast 0 as uint64 then
-    return Mem.NullAddress;
-  end if;
-
-  const Worker: Mem.Address := Platform.Get(cast Mem.LoadU64(State, cast 0 as uint64) as uint32);
+  const Worker: Mem.Address := Current();
   if Worker <> Mem.NullAddress then
     const Gate: Mem.Address := Mem.LoadAddress(Worker, Layout.CpuWorkerGate);
     if Mem.LoadU8(Gate, Layout.CpuGateIndependent) <> cast 0 as uint8 then
@@ -214,7 +208,8 @@ end procedure;
 @Rt.Routine
 public function Bind(Worker: Mem.Address): boolean;
 begin
-  return Platform.Set(cast Mem.LoadU64(Key(), cast 0 as uint64) as uint32, Worker);
+  const Gate: Mem.Address := Mem.LoadAddress(Worker, Layout.CpuWorkerGate);
+  return Platform.Set(cast Mem.LoadU64(Gate, Layout.CpuGateKey) as uint32, Worker);
 end function;
 
 // Register Worker before running a task slice and wait for an active ARC commit.
@@ -300,12 +295,7 @@ end function;
 @Rt.Routine
 public function Pause(): Mem.Address;
 begin
-  const State: Mem.Address := Key();
-  if Mem.LoadU64(State, cast 8 as uint64) = cast 0 as uint64 then
-    return Mem.NullAddress;
-  end if;
-
-  return PauseWorker(Platform.Get(cast Mem.LoadU64(State, cast 0 as uint64) as uint32));
+  return PauseWorker(Current());
 end function;
 
 // Release the exclusive section previously entered by Pause.

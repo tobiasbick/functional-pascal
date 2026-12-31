@@ -3,7 +3,7 @@
 unit Compiler.Semantic.Rules.Instances;
 
 uses Std.Collections.ArrayList as ArrayList;
-uses Std.Collections.LinkedHashMap as Maps;
+uses Std.Collections.Dictionaries as Dictionaries;
 
 uses Compiler.Semantic.Expressions.Collections as Collections;
 uses Compiler.Semantic.Flow.Ownership as Ownership;
@@ -14,7 +14,6 @@ uses Compiler.Semantic.Rules.Model as Rules;
 uses Compiler.Semantic.Types as Types;
 uses Compiler.Semantic.Types.Generics as Generics;
 uses Compiler.Source.DiagnosticCodes as Codes;
-uses Compiler.Source.Diagnostics as Diagnostics;
 uses Compiler.Source.Files.Inputs as Inputs;
 uses Compiler.Syntax.Nodes as Nodes;
 
@@ -27,14 +26,19 @@ type Edge = record
   public Site: Nodes.Span;
 end record;
 
+// A routine and its resolved type arguments in declaration order.
+type Instantiation = record
+  // ID of the generic declaration.
+  public SymbolId: int64;
+  // Type IDs supplied for that declaration.
+  public Arguments: array of int64 := [];
+end record;
+
 // The instantiations found so far and the type arguments that depend on other type parameters.
 type Survey = record
   public Edges: array of Edge := [];
-  public Seen: Maps.Table of (string, boolean) := Maps.Empty(Maps.HashText);
-  public SeenTypes: Maps.Table of (int64, boolean) := Maps.Empty(Maps.HashInt64);
-  public CleanTypes: dict of int64 to boolean := [:];
-  public VisitingTypes: dict of int64 to boolean := [:];
-  public VisitingDepth: int64 := 0;
+  public Seen: dict of Instantiation to boolean := [:];
+  public SeenTypes: dict of int64 to boolean := [:];
 end record;
 
 function IsInstance(State: Model.WorkspaceSemantics; Info: Model.Expression): boolean;
@@ -48,6 +52,10 @@ end function;
 
 function Parameters(State: Model.WorkspaceSemantics; Id: int64): array of int64;
 begin
+  if not Types.Generic(State.TypeTable, Id) then
+    return [];
+  end if;
+
   const Shape: Types.TypeInfo := Types.Read(State.TypeTable, Id);
   if Shape.Tag = Types.Kind.TypeParameter then
     return [Id];
@@ -87,23 +95,23 @@ begin
   end for;
 end procedure;
 
-function Targets(Edges: array of Edge): Maps.Table of (int64, array of int64);
+function Targets(Edges: array of Edge): dict of int64 to array of int64;
 begin
-  var Found: Maps.Table of (int64, array of int64) := Maps.Empty(Maps.HashInt64);
+  var Found: dict of int64 to array of int64 := [:];
   for Item: Edge in Edges do
-    const Known: array of int64 := case Maps.TryGet(Found, Item.Source) of
+    const Known: array of int64 := case Dictionaries.TryGet(Found, Item.Source) of
       when Some(const Earlier: array of int64): Earlier;
       when None: [];
     end case;
     if not (Item.Target in Known) then
-      Maps.Set(var Found, Item.Source, Known + [Item.Target]);
+      Found[Item.Source] := Known + [Item.Target];
     end if;
   end for;
 
   return Found;
 end function;
 
-function Reaches(Links: Maps.Table of (int64, array of int64); Start: int64; Goal: int64): boolean;
+function Reaches(Links: dict of int64 to array of int64; Start: int64; Goal: int64): boolean;
 begin
   var Queue: ArrayList.Buffer of int64 := ArrayList.Empty();
   ArrayList.Append(var Queue, Start);
@@ -115,7 +123,7 @@ begin
       return true;
     end if;
 
-    case Maps.TryGet(Links, Current) of
+    case Dictionaries.TryGet(Links, Current) of
       when Some(const Next: array of int64):
         for Target: int64 in Next do
           if not (Target in Seen) then
@@ -157,19 +165,19 @@ function Inspect(
 begin
   var Bound: Generics.Arguments := Generics.Arguments();
   var Owned: boolean := false;
-  var Key: string := Diagnostics.FormatDecimal(Info.SymbolId);
+  var Key: Instantiation := Instantiation(SymbolId := Info.SymbolId);
   for Item: Model.TypeSubstitution in Info.Substitutions do
     const Argument: int64 := Generics.Substitute(var State, Item.ArgumentType, Outer);
     Bound.TypesByParameter[Item.ParameterType] := Argument;
     Owned := Owned or Ownership.Owns(State, Argument);
-    Key := Key + ',' + Diagnostics.FormatDecimal(Argument);
+    Key.Arguments := Key.Arguments + [Argument];
   end for;
 
-  if Maps.Contains(Work.Seen, Key) then
+  if Key in Work.Seen then
     return '';
   end if;
 
-  Maps.Set(var Work.Seen, Key, true);
+  Work.Seen[Key] := true;
   const Entry: Model.Symbol := Model.SymbolAt(State, Info.SymbolId);
   if not Owned and (Entry.NodeId >= 0) then
     Model.EnsureUnitBody(var State, Entry.OwnerUnit);
@@ -217,12 +225,12 @@ function InspectRecord(
 begin
   const Shape: Types.TypeInfo := Types.Read(State.TypeTable, TypeId);
   if (Shape.Tag <> Types.Kind.Instance) or (Shape.Declaration < 0)
-    or Maps.Contains(Work.SeenTypes, TypeId)
+    or (TypeId in Work.SeenTypes)
   then
     return '';
   end if;
 
-  Maps.Set(var Work.SeenTypes, TypeId, true);
+  Work.SeenTypes[TypeId] := true;
   const Owner: Model.Symbol := Model.SymbolAt(State, Shape.Declaration);
   const Bound: Generics.Arguments := Generics.Receiver(State, TypeId);
   var Owned: boolean := false;
@@ -298,16 +306,24 @@ function Descend(
 ): string;
 begin
   const Info: Model.Expression := Model.ExpressionAt(UnitData, NodeId);
-  if (Info.Substitutions.Length() > 0) and IsInstance(State, Info) then
+  if IsInstance(State, Info) then
     const Message: string := Inspect(var State, var Work, Info, Bound);
     if Message <> '' then
       return Message;
     end if;
   end if;
 
-  if Info.TypeId <> Types.Pending then
+  // Only a type parameter can become a record instance after substitution.
+  // Pointers and collection literals also check their resolved component types.
+  const Node: Nodes.Node := Model.NodeAt(UnitData, NodeId);
+  if (Info.TypeId <> Types.Pending)
+    and ((Node.Tag in [Nodes.Kind.PointerType, Nodes.Kind.ArrayValue, Nodes.Kind.DictValue])
+    or (Types.Read(State.TypeTable, Info.TypeId).Tag in [
+    Types.Kind.Instance,
+    Types.Kind.TypeParameter
+  ]))
+  then
     const TypeId: int64 := Generics.Substitute(var State, Info.TypeId, Bound);
-    const Node: Nodes.Node := Model.NodeAt(UnitData, NodeId);
     const Shape: Types.TypeInfo := Types.Read(State.TypeTable, TypeId);
     if (Node.Tag = Nodes.Kind.PointerType) and (TypeId <> Info.TypeId) then
       const Problem: string := Pointers.TargetProblem(State, Shape.Parts[0]);
@@ -330,7 +346,7 @@ begin
       end if;
     end if;
   end if;
-  var Child: int64 := Model.NodeAt(UnitData, NodeId).FirstChild;
+  var Child: int64 := Node.FirstChild;
   while Child >= 0 do
     const Message: string := Descend(var State, var Work, UnitData, Child, Bound);
     if Message <> '' then
@@ -350,110 +366,16 @@ begin
     const Items: array of Model.Expression := UnitData.Expressions[Page];
     for Slot: int64 := 0 to Items.Length() - 1 do
       const Info: Model.Expression := Items[Slot];
-      if (Info.Substitutions.Length() > 0) and IsInstance(State, Info) then
+      if IsInstance(State, Info) then
         AddEdges(State, UnitData, Page * Model.PageSize + Slot, Info, var Work);
       end if;
     end for;
   end for;
 end procedure;
 
-function TypeIsSpecClean(State: Model.WorkspaceSemantics; TypeId: int64; var Work: Survey): boolean;
-begin
-  if TypeId = Types.Pending then
-    return false;
-  end if;
-
-  if TypeId in Work.CleanTypes then
-    return Work.CleanTypes[TypeId];
-  end if;
-
-  if (TypeId in Work.VisitingTypes) and Work.VisitingTypes[TypeId] then
-    return true;
-  end if;
-
-  Work.VisitingTypes[TypeId] := true;
-  Work.VisitingDepth := Work.VisitingDepth + 1;
-  var Clean: boolean := true;
-  const Shape: Types.TypeInfo := Types.Read(State.TypeTable, TypeId);
-  if Shape.Declaration >= 0 then
-    const Sym: Model.Symbol := Model.SymbolAt(State, Shape.Declaration);
-    const Owner: int64 := Sym.OwnerUnit;
-    if (Owner < 0) or (Owner >= State.Units.Length()) then
-      Clean := false;
-    elsif not State.Units[Owner].SpecClean then
-      if (Shape.Tag = Types.Kind.Instance) or not State.Units[Owner].SourceValidatedClean then
-        Clean := false;
-      else
-        for MemberName: string in Sym.Members do
-          const Member: Model.Symbol := Model.SymbolAt(State, Sym.Members[MemberName]);
-          if Member.Kind = Model.SymbolKind.RecordField then
-            if not TypeIsSpecClean(State, Member.TypeId, var Work) then
-              Clean := false;
-              break;
-            end if;
-          elsif Member.Kind = Model.SymbolKind.EnumVariant then
-            for ParamId: int64 in Member.Parameters do
-              if not TypeIsSpecClean(State, Model.SymbolAt(State, ParamId).TypeId, var Work) then
-                Clean := false;
-                break;
-              end if;
-            end for;
-
-            if not Clean then
-              break;
-            end if;
-          end if;
-        end for;
-      end if;
-    end if;
-  end if;
-
-  if Clean then
-    for Part: int64 in Shape.Parts do
-      if not TypeIsSpecClean(State, Part, var Work) then
-        Clean := false;
-        break;
-      end if;
-    end for;
-  end if;
-
-  Work.VisitingTypes[TypeId] := false;
-  Work.VisitingDepth := Work.VisitingDepth - 1;
-  if not Clean or (Work.VisitingDepth = 0) then
-    Work.CleanTypes[TypeId] := Clean;
-  end if;
-
-  return Clean;
-end function;
-
-function InstanceIsSpecClean(
-  State: Model.WorkspaceSemantics;
-  Info: Model.Expression;
-  var Work: Survey
-): boolean;
-begin
-  if Info.SymbolId < 0 then
-    return false;
-  end if;
-
-  const Owner: int64 := Model.SymbolAt(State, Info.SymbolId).OwnerUnit;
-  if (Owner < 0) or (Owner >= State.Units.Length()) or not State.Units[Owner].SpecClean then
-    return false;
-  end if;
-
-  for Item: Model.TypeSubstitution in Info.Substitutions do
-    if not TypeIsSpecClean(State, Item.ArgumentType, var Work) then
-      return false;
-    end if;
-  end for;
-
-  return true;
-end function;
-
 procedure CheckUnit(var State: Model.WorkspaceSemantics; UnitId: int64; var Work: Survey);
 begin
   const UnitData: Model.UnitSemantics := State.Units[UnitId];
-  const SkipClean: boolean := UnitData.SourceValidatedClean;
   for Page: int64 := 0 to UnitData.Expressions.Length() - 1 do
     const Items: array of Model.Expression := UnitData.Expressions[Page];
     for Slot: int64 := 0 to Items.Length() - 1 do
@@ -465,15 +387,11 @@ begin
 
       var Message: string := '';
       if HasSubs and IsInstance(State, Info) then
-        if not (SkipClean and InstanceIsSpecClean(State, Info, var Work)) then
-          Message := Inspect(var State, var Work, Info, Generics.Arguments());
-        end if;
+        Message := Inspect(var State, var Work, Info, Generics.Arguments());
       elsif (Info.TypeId <> Types.Pending)
         and (Types.Read(State.TypeTable, Info.TypeId).Tag = Types.Kind.Instance)
       then
-        if not (SkipClean and TypeIsSpecClean(State, Info.TypeId, var Work)) then
-          Message := InspectRecord(var State, var Work, Info.TypeId);
-        end if;
+        Message := InspectRecord(var State, var Work, Info.TypeId);
       end if;
 
       if Message <> '' then
@@ -509,7 +427,7 @@ begin
     Inputs.OnPulse();
     Collect(var State, UnitId, var Work);
   end for;
-  const Links: Maps.Table of (int64, array of int64) := Targets(Work.Edges);
+  const Links: dict of int64 to array of int64 := Targets(Work.Edges);
   var Grows: boolean := false;
   for Item: Edge in Work.Edges do
     if Item.Grows and Reaches(Links, Item.Target, Item.Source) then

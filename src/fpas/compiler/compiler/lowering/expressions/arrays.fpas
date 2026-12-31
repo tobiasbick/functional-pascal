@@ -2,7 +2,6 @@
 
 unit Compiler.Lowering.Expressions.Arrays;
 
-uses Compiler.Image.DebugBindings as Debug;
 uses Compiler.Image.Routines as ImageRoutines;
 uses Compiler.Image.Routines.Compound as Compound;
 uses Compiler.Image.Types as ImageTypes;
@@ -70,19 +69,8 @@ begin
     Factories.ValidateCount(Registers[0]);
     Output := ImageRoutines.AddRegister(Layout);
     discard ImageRoutines.Emit(ImageWire.OpGenerateParallel, Output, Registers[1], Registers[0], 0);
-  elsif Generate or (not TargetInfo.Wasm() and not Debug.Enabled and (Element in [
-    ImageWire.BooleanType, ImageWire.Int8Type, ImageWire.UInt8Type, ImageWire.Int16Type,
-    ImageWire.UInt16Type, ImageWire.Int32Type, ImageWire.UInt32Type, ImageWire.CharType,
-    ImageWire.Float16Type, ImageWire.Float32Type
-  ]))
-  then
-    Output := Factories.GenerateItems(Registers[0], Registers[1], Layout, Generate);
   else
-    const Types: array of int64 := [ImageWire.Int64Type, Element];
-    const Slot: int64 := Factories.Wrapper(false, ImageTypes.SignatureType(Layout, Types));
-    const Base: int64 := Compound.MakeWindow(Registers, Types);
-    Output := ImageRoutines.AddRegister(Layout);
-    discard ImageRoutines.Emit(ImageWire.OpCall, Output, Slot, Base, 2);
+    Output := Factories.GenerateItems(Registers[0], Registers[1], Layout, Generate);
   end if;
 
   Val.SetResult(Output, Layout);

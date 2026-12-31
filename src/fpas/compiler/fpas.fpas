@@ -31,7 +31,7 @@ uses Compiler.Cli.Refactor.Targets as Targets;
 uses Compiler.Cli.Run.DebugOptions as DebugOptions;
 uses Compiler.Cli.Run.Debugger as Debugger;
 uses Compiler.Cli.Run.Launch as RunProgram;
-uses Compiler.Cli.Run.ProfileOptions as ProfileOptions;
+uses Compiler.Cli.Run.Profile.Options as ProfileOptions;
 uses Compiler.Cli.Shared.Diagnostics as CliDiagnostics;
 uses Compiler.Cli.Shared.Options as Options;
 uses Compiler.Cli.Shared.OutputPaths as OutputPaths;

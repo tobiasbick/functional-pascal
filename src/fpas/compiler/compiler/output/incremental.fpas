@@ -13,8 +13,10 @@ uses Std.Text.Strings as Strings;
 
 uses Compiler.Analysis as Analysis;
 uses Compiler.Backend.Wasm.Writer as Wasm;
+uses Compiler.Backend.X64.Object.Model as UnitObject;
 uses Compiler.Lowering.Lower as Lower;
 uses Compiler.Output.BuildEvents as Events;
+uses Compiler.Output.Cache.Session as Session;
 uses Compiler.Output.Native as NativeOutput;
 uses Compiler.Semantic.Driver as Driver;
 uses Compiler.Semantic.Model as Model;
@@ -24,7 +26,6 @@ uses Compiler.Source.Files.Inputs as Inputs;
 uses Compiler.Source.Files.PathIdentity as Identity;
 uses Compiler.Source.Target as TargetInfo;
 uses Compiler.Ssa.Program as SsaProgram;
-uses Compiler.Ssa.UnitObject as UnitObject;
 uses Compiler.Workspace.Cache as Cache;
 uses Compiler.Workspace.Cache.Policy as Policy;
 uses Compiler.Workspace.Store as Workspace;
@@ -43,7 +44,11 @@ public type Plan = record
   public Context: string;
   // Inputs already fingerprinted when the project graph was opened.
   public CapturedDigests: dict of string to array of uint8 := [:];
-  // Captured input metadata for a newly compiled target, absent on a cache hit.
+  // Whether a native development build can store or restore its output.
+  public StoreImage: boolean := false;
+  // Verified native bytes used to replace a missing file without linking.
+  public Restored: array of uint8 := [];
+  // Input metadata for a target that still needs to be written.
   public Built: option of Cache.Entry := None;
   // Lowered typed SSA program for a newly compiled target, absent on a cache hit.
   public Compiled: option of SsaProgram.Module := None;
@@ -79,6 +84,12 @@ begin
   return true;
 end function;
 
+function Fresh(Target: Plan; Saved: Cache.Entry; Exe: string): boolean;
+begin
+  return (Saved.Target = Cache.Absolute(Target.Path)) and IncludesCaptured(Target, Saved)
+    and Cache.Fresh(Saved, Target.Context, Exe);
+end function;
+
 function Inspect(Target: Plan; Exe: string): OutputState;
 begin
   case Fs.Stat(Target.Path) of
@@ -97,8 +108,7 @@ begin
               end if;
               return OutputState(
                 Available := true,
-                Fresh := CorrectMode and IncludesCaptured(Target, Saved)
-                  and Cache.Fresh(Saved, Target.Context, Exe),
+                Fresh := CorrectMode and Fresh(Target, Saved, Exe),
                 Exists := true, Digest := LiveDigest, Files := Saved.Files
               );
             when Some(_), None:
@@ -149,7 +159,12 @@ begin
   );
   var Target: Driver.CheckedTarget := Driver.CheckedTarget.Accept(var World);
   Lower.ClearPrebuilt();
-  return Lower.Program(var Target, Analysis.StandardLibraryRoot(), Owner, false, Optimize);
+  const Mode: Lower.Mode := if Optimize then
+    Lower.Mode.Release
+  else
+    Lower.Mode.Development
+  end if;
+  return Lower.Program(var Target, Analysis.StandardLibraryRoot(), Owner, Mode, false);
 end function;
 
 // Prepare a build of Source at Path with the Exe toolchain. Owner is the project manifest or,
@@ -198,6 +213,8 @@ begin
     Owner := Key,
     OwnerId := Identity.PathId(Owner),
     Context := Context,
+    StoreImage := (Project is Some(_)) and (Source <> '') and not Optimize
+      and not TargetInfo.Wasm() and (Policy.Current().MaxMb > 0),
     CapturedDigests := Seed.Digests
   );
   if Seed.Consistent and Inputs.MatchesAll(Seed.Files) then
@@ -209,21 +226,31 @@ begin
       Inputs.OnReuse(Existing.Files);
       return Target;
     end if;
+
+    if Target.StoreImage and Existing.Available and not Existing.Exists then
+      case Cache.Load(Location) of
+        when Some(const Saved: Cache.Entry) if (Saved.Owner = Key) and (Saved.StoredBytes > 0)
+          and Fresh(Target, Saved, Exe):
+          const Image: array of uint8 := Cache.Restore(Location, Saved, Target.OwnerId);
+          if Image.Length() > 0 then
+            Inputs.OnReuse(Saved.Files);
+            return Target with
+              Built := Some(Saved);
+              Restored := Image;
+            end with;
+          end if;
+        when Some(_), None:
+          null;
+      end case;
+    end if;
   end if;
 
-  Inputs.BeginDigestCapture(Seed, Fingerprints.ContentDigest);
+  Inputs.BeginDigestCapture(Seed);
   const Tool: array of uint8 := Cache.ToolDigest(Exe);
   var Program: SsaProgram.Module := if TargetInfo.Wasm() then
     WasmOutputProgram(Source, Owner, Project, Optimize)
   else
-    case Project of
-      when Some(const Graph: Workspace.Snapshot) if Source = '': NativeOutput.CompileTestSuite(
-        Graph,
-        false,
-        Optimize
-      );
-      when Some(_), None: NativeOutput.CompileNativeProgram(Source, Project, Optimize);
-    end case
+    NativeOutput.Compile(Source, Project, false, Optimize)
   end if;
   Program.GuiSubsystem := GuiSubsystem;
   const Snapshot: Inputs.Snapshot := Inputs.EndCapture();
@@ -281,7 +308,9 @@ begin
   end if;
   using const Lock: Native.FileLock := try File.LockWithin(LockPath, 120000);
   const Existing: OutputState := Inspect(Target, Exe);
-  if not Existing.Available then
+  if not Existing.Available or ((Target.Restored.Length() > 0) and Existing.Exists
+    and not Existing.Fresh)
+  then
     Diagnostics.FailOutput(
       Path, 'Cannot publish executable over an output that FPAS cannot verify.',
       'Choose a new path, or remove the existing output if you own it.'
@@ -323,14 +352,13 @@ begin
             NativeOutput.WriteExecutable(Staged, var ImageProgram);
           end if;
         when None:
-          Diagnostics.FailOutput(
-            Path,
-            'The cached output changed during the build.',
-            'Rerun fpas build.'
-          );
-          return Error(Fs.IoError.Other);
+          Session.RestoreExecutable(Staged, Target.Restored);
       end case;
       const PublishedDigest: array of uint8 := try Native.Digest(Staged);
+      if (Target.Restored.Length() > 0) and (PublishedDigest <> Image.Image) then
+        return Error(Fs.IoError.Other);
+      end if;
+
       if not Fingerprints.MatchesDigests(Image.Files) then
         Diagnostics.FailOutput(
           Path,
@@ -343,17 +371,26 @@ begin
         Diagnostics.FailOutput(Path, 'The output changed during the build.', 'Rerun fpas build.');
       end if;
 
-      const Saved: Cache.Entry := Image with
-        Image := PublishedDigest;
-      end with;
-      discard try Cache.Save(Location, Saved);
+      if Target.Restored.Length() = 0 then
+        const Saved: Cache.Entry := Image with
+          Image := PublishedDigest;
+        end with;
+        discard try Cache.SaveBuild(
+          Location, Saved, if Target.StoreImage then
+            Staged
+          else
+            ''
+          end if
+        );
+      end if;
+
       if not Existing.Exists then
         discard try File.Move(Staged, Path);
       else
         discard try File.MoveReplacing(Staged, Path);
       end if;
 
-      return Ok(TargetResult(Path := Path, Built := true));
+      return Ok(TargetResult(Path := Path, Built := Target.Restored.Length() = 0));
   end case;
 end function;
 

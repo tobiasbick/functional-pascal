@@ -82,6 +82,10 @@ begin
     if Types.ElementWidth(Elem) <> Layout.WordSize then
       Roots := N.Num(Elem);
     end if;
+
+    if K = Op.AllocArray then
+      return 'fpn_array_fill(' + N.Num(Shape) + ',' + Window + ',' + Roots + ')';
+    end if;
   elsif D.Kind = Image.KindDictionary then
     Shape := Layout.KindDict;
     if Types.Managed(Prog, D.First) then

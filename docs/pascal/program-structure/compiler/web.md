@@ -183,10 +183,11 @@ The host recreates borrowed views after memory growth. It destroys the context b
 
 Run the [compiler tests](../../../../tests/fpas/compiler/conformance/build/wasmbrowser.fpas) with `fpas test --filter Wasm --timeout-ms 600000 tests/fpas/compiler/unit/compiler-tests.fpasproj`.
 Each test that builds a group of widgets needs time to compile both profiles.
-For a source verification build, run `cmake -P cmake/cui-web.cmake` with Clang and wasm-ld 21.1.8 on the path.
-The [script](../../../../cmake/cui-web.cmake) compares the result with the packaged module and builds the [C caller](../../../../tests/native/wasm/caller.c).
+Use Clang and wasm-ld 21.1.8 on the path. Run `fpas sdk web` in the checkout.
+The [web build](../../../../src/fpas/compiler/compiler/cli/commands/sdk/cui/web.fpas) compares the result with the packaged module and builds the [C caller](../../../../tests/native/wasm/caller.c).
+Use `fpas sdk web --update` only to replace the bundled module after a source change.
 
-Use an isolated test directory with the SDK web files and `.temp-data/cui-web/caller.wasm`.
+Use an isolated test directory with the SDK web files and `caller.wasm` from `.bootstrap/build/linux/cui-web/` or `.bootstrap/build/windows/cui-web/`.
 Build the [callback fixture](../../../../tests/fpas/compiler/wasm/browser.fpas), [job fixture](../../../../tests/fpas/compiler/wasm/jobs.fpas) and example for `web-wasm32` as `browser.wasm`, `jobs.wasm` and `sample.wasm` there.
 Build the [control fixture](../../../../tests/fpas/compiler/wasm/interaction.fpas) as `interaction.wasm`. Copy the [interaction tests](../../../../tests/native/wasm/interaction.mjs) to the same directory.
 Build the [collection fixture](../../../../tests/fpas/compiler/wasm/collections.fpas) as `collections.wasm`. Copy the [navigation tests](../../../../tests/native/wasm/navigation.mjs) to the same directory.

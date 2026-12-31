@@ -1,0 +1,152 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler/native-backend.md#exclusive-values)
+
+unit Compiler.Ssa.Passes.ReadPaths;
+
+uses Std.Collections.ArrayList as ArrayList;
+
+uses Compiler.Ssa.Model as Ssa;
+uses Compiler.Ssa.Opcodes as Op;
+uses Compiler.Ssa.Scratch as Scratch;
+uses Runtime.Memory as Mem;
+
+// Maximum number of operations and block transitions to inspect for one load.
+public const Window: int64 := 256;
+
+// Report whether Step only reads the object in input Index and keeps no reference to it.
+public function Reads(Step: Ssa.Instruction; Index: int64): boolean;
+begin
+  case Step.Kind of
+    // Checked kernels cannot store an address, return a span or retain a managed root.
+    when Op.SpanAddress, Op.SpanLength, Op.SpanKeep:
+      return true;
+    when Op.GetField, Op.GetTag, Op.EnumOrdinal, Op.Length, Op.ProvenElementRead, Op.DictKeyAt, Op.StringHash, Op.StringFromUtf8, Op.Compare, Op.Contains, Op.GetIndex, Op.DictTryGet, Op.BytesSlice, Op.ArraySlice, Op.Share:
+      return true;
+    when Op.ReplaceField, Op.ReplaceIndex:
+      return Index = 0;
+    when Op.Concat:
+      return (Step.Aux0 = cast 0 as uint64) or (Index = 0);
+    when Op.DictRemove:
+      // The key stays borrowed. The update analysis checks the dictionary's last use.
+      return true;
+    else
+      return false;
+  end case;
+end function;
+
+// Report whether Step reads input Index without escaping it, including known read-only callees.
+public function ReadsCall(
+  ReadOnly: ArrayList.Buffer of array of boolean;
+  Step: Ssa.Instruction;
+  Index: int64
+): boolean;
+begin
+  if Reads(Step, Index) then
+    return true;
+  end if;
+
+  if (Step.Kind = Op.Call) and (Step.Aux0 < cast ReadOnly.Count as uint64) then
+    const Params: array of boolean := ArrayList.Get(ReadOnly, cast Step.Aux0 as int64);
+    return (Index < Params.Length()) and Params[Index];
+  end if;
+
+  return false;
+end function;
+
+// State for traversing the live blocks of each loaded value.
+public type Search = record
+  // Input and output liveness, with Words words for each block.
+  public LiveIn: Mem.Address;
+  // Values live on at least one outgoing edge, including its arguments.
+  public LiveOut: Mem.Address;
+  // Number of words per row.
+  public Words: int64;
+  // Last value for which we visited each block.
+  public Seen: Mem.Address;
+  // Stack of pending block indices, at most one entry per block.
+  public Pending: Mem.Address;
+end record;
+
+// An update can consume its source even if the opcode has no external side effects.
+function MayWrite(Kind: uint64): boolean;
+begin
+  case Kind of
+    when Op.ReplaceField, Op.ReplaceIndex, Op.Concat, Op.DictRemove, Op.TakeField:
+      return true;
+    when Op.MakeAggregate, Op.MakeVariant, Op.MakeClosure, Op.AllocArray, Op.InitElement:
+      // Construction only writes fresh storage.
+      return false;
+    else
+      return (Op.Flags(Kind) and Op.FlagWritesMemory) <> 0;
+  end case;
+end function;
+
+// Return true if all uses of Value loaded at operation At in block Start of Graph
+// are reads before any possible write. Work holds the liveness rows and scratch space.
+// Reject edge arguments because the target parameter can outlive the original name.
+public function OnlyReads(
+  Graph: Ssa.Graph;
+  Work: Search;
+  Start: int64;
+  At: int64;
+  Value: int64
+): boolean;
+requires (Start >= 0) and (Start < Graph.Blocks.Length()) and (Value >= 0);
+begin
+  var Budget: int64 := Window;
+  var Count: int64 := 1;
+  Scratch.SetIdx(Work.Pending, 0, Start);
+  Scratch.SetIdx(Work.Seen, Start, Value);
+  while Count > 0 do
+    Count := Count - 1;
+    const B: int64 := Scratch.GetIdx(Work.Pending, Count);
+    const Body: Ssa.Block := Graph.Blocks[B];
+    const First: int64 := if B = Start then
+      At + 1
+    else
+      0
+    end if;
+    Budget := Budget - 1 - (Body.Operations.Length() - First);
+    if (Budget < 0) or (Body.Operand = Value) then
+      return false;
+    end if;
+
+    var Live: boolean := Scratch.BitTest(Work.LiveOut, B * Work.Words, Value);
+    if Live then
+      for Edge: Ssa.Edge in Body.Edges do
+        if Value in Edge.Arguments then
+          return false;
+        end if;
+        const Target: int64 := Edge.Target;
+        if Scratch.BitTest(Work.LiveIn, Target * Work.Words, Value)
+          and (Scratch.GetIdx(Work.Seen, Target) <> Value)
+        then
+          Scratch.SetIdx(Work.Seen, Target, Value);
+          Scratch.SetIdx(Work.Pending, Count, Target);
+          Count := Count + 1;
+        end if;
+      end for;
+    end if;
+
+    for I: int64 := Body.Operations.Length() - 1 downto First do
+      const Step: Ssa.Instruction := Body.Operations[I];
+      for Index: int64 := 0 to Step.Inputs.Length() - 1 do
+        if Step.Inputs[Index] = Value then
+          if not Reads(Step, Index) then
+            return false;
+          end if;
+
+          Live := true;
+        end if;
+      end for;
+
+      if Live and MayWrite(Step.Kind) then
+        return false;
+      end if;
+    end for;
+  end while;
+
+  return true;
+end function;
+
+end unit;
+

@@ -4,6 +4,7 @@ unit Compiler.Backend.X64.Machine.Spans;
 
 uses Compiler.Backend.Bindings.Imports as Imports;
 uses Compiler.Backend.Code as Code;
+uses Compiler.Backend.Code.Buffer as Buffer;
 uses Compiler.Backend.Machine.Model as Machine;
 uses Compiler.Backend.Types as Types;
 uses Compiler.Backend.X64.Encoding as X;
@@ -12,6 +13,7 @@ uses Compiler.Backend.X64.Machine.ByteVectors as Vectors;
 uses Compiler.Backend.X64.Machine.Indexed as Indexed;
 uses Compiler.Backend.X64.Machine.Objects as Objects;
 uses Compiler.Backend.X64.Machine.Operands as Operands;
+uses Compiler.Backend.X64.Machine.Transfers as Transfers;
 uses Compiler.Backend.X64.PcTable as PcTable;
 uses Compiler.Ssa.Opcodes as Op;
 uses Runtime.Layout as Layout;
@@ -33,6 +35,31 @@ begin
   PcTable.TrapIf(F.State, $87, Code.SpanBounds);
 end procedure;
 
+// The original loads run from high to low. If the high index wraps to K and fits,
+// the next K bytes also fit before the index wraps back to UINT64_MAX.
+// Preserve that failing instruction's source site on the cold path.
+procedure CheckPacked(F: Frame.Layout; Step: Machine.Instruction; Index: uint64);
+begin
+  const Last: uint64 := Step.Aux0 - 1;
+  X.Move(F.State, X.Rdx, Index);
+  X.ImmediateOp(F.State, Operands.Add, X.Rdx, Last);
+  Frame.LoadValue(F, X.Rax, Step.Inputs[1]);
+  X.RegisterOp(F.State, $39, X.Rax, X.Rdx);
+  PcTable.TrapIf(F.State, $83, Code.SpanBounds);
+
+  X.ImmediateOp(F.State, Operands.Compare, X.Rdx, Last);
+  Code.Emit(F.State, $73);
+  const InRange: uint64 := Buffer.Reserve(Code.Output(F.State), 1);
+  for K: int64 := 0 to cast Last as int64 - 1 do
+    PcTable.Mark(F.State, Step.Pc + K + 1);
+    X.ImmediateOp(F.State, Operands.Compare, X.Rdx, cast K as uint64);
+    PcTable.TrapIf(F.State, $84, Code.SpanBounds);
+  end for;
+
+  Transfers.PatchShort(F.State, InRange, Code.Here(F.State));
+  PcTable.Mark(F.State, Step.Pc);
+end procedure;
+
 procedure Access(
   F: Frame.Layout;
   Graph: Machine.Routine;
@@ -41,14 +68,18 @@ procedure Access(
   Store: boolean
 );
 begin
-  const Lanes: int64 := Op.Lanes(Graph.RegisterRoles[Value]);
+  const Role: uint64 := Graph.RegisterRoles[Value];
   const Index: uint64 := Operands.Source(F, Step.Inputs[2], X.Rcx);
   if Step.Aux1 <> 1 then
-    CheckBounds(F, Step.Inputs[1], Index, Lanes);
+    if Step.Aux0 <> 0 then
+      CheckPacked(F, Step, Index);
+    else
+      CheckBounds(F, Step.Inputs[1], Index, Op.Lanes(Role));
+    end if;
   end if;
 
   const Base: uint64 := Operands.Source(F, Step.Inputs[0], X.Rax);
-  if Lanes > 1 then
+  if Op.IsVector(Role) then
     Vectors.Access(F, Value, Base, Index, Store);
     return;
   end if;
@@ -57,11 +88,17 @@ begin
   if Store then
     const Reg: uint64 := Operands.Source(F, Value, X.Rdx);
     Indexed.Store(F.State, Base, Index, Reg, Types.ElementWidth(Id), 0);
-  elsif F.ValueReg[Value] >= 0 then
-    Indexed.Load(F.State, Base, Index, cast F.ValueReg[Value] as uint64, Id, 0);
   else
-    Indexed.Load(F.State, Base, Index, X.Rax, Id, 0);
-    Frame.SaveValue(F, Value);
+    const Target: int64 := F.ValueReg[Value];
+    const Reg: uint64 := if Target >= 0 then
+      cast Target as uint64
+    else
+      X.Rax
+    end if;
+    Indexed.Load(F.State, Base, Index, Reg, Id, 0, Step.Aux0 <> 0);
+    if Target < 0 then
+      Frame.SaveValue(F, Value);
+    end if;
   end if;
 end procedure;
 

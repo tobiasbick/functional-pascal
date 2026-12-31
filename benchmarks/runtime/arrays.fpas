@@ -26,7 +26,19 @@ begin
     16384
   end if;
   var Sum: int64 := 0;
-  if Args[0] = 'array-parallel' then
+  if Args[0] = 'array-fill' then
+    const Rounds: int64 := if '--quick' in Args then
+      64
+    else
+      4096
+    end if;
+    for I: int64 := 1 to Rounds do
+      const Bytes: array of uint8 := array.CreateFilled(Count + 3, cast (I and 255) as uint8);
+      const Words: array of int64 := array.CreateFilled(Count div 8 + 1, I * 257);
+      Sum := Sum + cast Bytes[0] as int64 + cast Bytes[Count div 2] as int64 +
+        cast Bytes[Count + 2] as int64 + Words[Count div 8];
+    end for;
+  elsif Args[0] = 'array-parallel' then
     const ParallelRounds: int64 := if '--quick' in Args then
       8
     else

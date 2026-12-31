@@ -2,7 +2,8 @@
 
 unit Std.Bytes.Binary.Codec;
 
-uses Std.Bytes as Bytes;
+uses Std.Bytes.Binary.Words as Words;
+uses Std.Math.Bits as Bits;
 
 // Byte order for multi-byte integer and floating-point fields.
 public type ByteOrder = enum
@@ -21,186 +22,6 @@ public type BinaryError = error
   // Writing or reserving the requested bytes would exceed the writer limit.
   LimitExceeded(Position: int64; Required: int64) = 'The binary output limit was exceeded';
 end error;
-
-// Status code returned when a bounds check succeeds.
-public const StatusOk: int64 := 0;
-
-// Status code returned when a range, offset, or byte count is invalid.
-public const StatusInvalidRange: int64 := 1;
-
-// Status code returned when fewer bytes remain than a read operation requires.
-public const StatusUnexpectedEof: int64 := 2;
-
-// Status code returned when appending or reserving bytes would exceed the writer limit.
-public const StatusLimitExceeded: int64 := 3;
-
-// Validate bounds and remaining bytes without computing Pos + Count first.
-// Returns StatusOk, StatusInvalidRange, or StatusUnexpectedEof without allocating.
-public function RangeStatus(
-  DataLen: int64;
-  Start: int64;
-  EndPos: int64;
-  Pos: int64;
-  Count: int64
-): int64;
-ensures (Status: int64): (Status = StatusOk) or (Status = StatusInvalidRange)
-  or (Status = StatusUnexpectedEof);
-begin
-  if (Start < 0) or (EndPos < Start) or (EndPos > DataLen) or (Pos < Start)
-    or (Pos > EndPos) or (Count < 0)
-  then
-    return StatusInvalidRange;
-  end if;
-
-  if Count > EndPos - Pos then
-    return StatusUnexpectedEof;
-  end if;
-
-  return StatusOk;
-end function;
-
-// Construct the BinaryError corresponding to a non-zero RangeStatus result.
-public function RangeError(Status: int64; Pos: int64; Count: int64): BinaryError;
-requires (Status = StatusInvalidRange) or (Status = StatusUnexpectedEof);
-begin
-  if Status = StatusUnexpectedEof then
-    return BinaryError.UnexpectedEof(Pos, Count);
-  end if;
-
-  return BinaryError.InvalidRange(Pos, Count);
-end function;
-
-// Validate that Count bytes can be appended or reserved without exceeding Limit.
-// Returns StatusOk, StatusInvalidRange, or StatusLimitExceeded without allocating.
-public function WriteLimitStatus(Written: int64; Limit: int64; Count: int64): int64;
-ensures (Status: int64): (Status = StatusOk) or (Status = StatusInvalidRange)
-  or (Status = StatusLimitExceeded);
-begin
-  if (Written < 0) or (Limit < Written) or (Limit > Bytes.MaxLength) or (Count < 0) then
-    return StatusInvalidRange;
-  end if;
-
-  if Count > Limit - Written then
-    return StatusLimitExceeded;
-  end if;
-
-  return StatusOk;
-end function;
-
-// Construct the BinaryError corresponding to a non-zero WriteLimitStatus result.
-public function WriteLimitError(Status: int64; Pos: int64; Count: int64): BinaryError;
-requires (Status = StatusInvalidRange) or (Status = StatusLimitExceeded);
-begin
-  if Status = StatusLimitExceeded then
-    return BinaryError.LimitExceeded(Pos, Count);
-  end if;
-
-  return BinaryError.InvalidRange(Pos, Count);
-end function;
-
-// Validate that Count bytes at Offset fall inside the already written range.
-// Returns StatusOk or StatusInvalidRange without allocating.
-public function PatchRangeStatus(Written: int64; Offset: int64; Count: int64): int64;
-ensures (Status: int64): (Status = StatusOk) or (Status = StatusInvalidRange);
-begin
-  if (Written < 0) or (Offset < 0) or (Offset > Written) or (Count < 0)
-    or (Count > Written - Offset)
-  then
-    return StatusInvalidRange;
-  end if;
-
-  return StatusOk;
-end function;
-
-// Construct the BinaryError corresponding to a non-zero PatchRangeStatus result.
-public function PatchRangeError(Pos: int64; Count: int64): BinaryError;
-begin
-  return BinaryError.InvalidRange(Pos, Count);
-end function;
-
-// Reinterpret an 8-bit unsigned value as two's complement int8 without overflow traps.
-public function U8ToI8(Raw: uint8): int8;
-begin
-  const SignBit: uint8 := cast 128 as uint8;
-  if Raw >= SignBit then
-    return not (cast (not Raw) as int8);
-  end if;
-
-  return cast Raw as int8;
-end function;
-
-// Reinterpret a two's complement int8 as uint8 without overflow traps.
-public function I8ToU8(Value: int8): uint8;
-begin
-  if Value < 0 then
-    return not (cast (not Value) as uint8);
-  end if;
-
-  return cast Value as uint8;
-end function;
-
-// Reinterpret a 16-bit unsigned value as two's complement int16 without overflow traps.
-public function U16ToI16(Raw: uint16): int16;
-begin
-  const SignBit: uint16 := (cast 1 as uint16) shl 15;
-  if Raw >= SignBit then
-    return not (cast (not Raw) as int16);
-  end if;
-
-  return cast Raw as int16;
-end function;
-
-// Reinterpret a two's complement int16 as uint16 without overflow traps.
-public function I16ToU16(Value: int16): uint16;
-begin
-  if Value < 0 then
-    return not (cast (not Value) as uint16);
-  end if;
-
-  return cast Value as uint16;
-end function;
-
-// Reinterpret a 32-bit unsigned value as two's complement int32 without overflow traps.
-public function U32ToI32(Raw: uint32): int32;
-begin
-  const SignBit: uint32 := (cast 1 as uint32) shl 31;
-  if Raw >= SignBit then
-    return not (cast (not Raw) as int32);
-  end if;
-
-  return cast Raw as int32;
-end function;
-
-// Reinterpret a two's complement int32 as uint32 without overflow traps.
-public function I32ToU32(Value: int32): uint32;
-begin
-  if Value < 0 then
-    return not (cast (not Value) as uint32);
-  end if;
-
-  return cast Value as uint32;
-end function;
-
-// Reinterpret a 64-bit unsigned value as two's complement int64 without overflow traps.
-public function U64ToI64(Raw: uint64): int64;
-begin
-  const SignBit: uint64 := (cast 1 as uint64) shl 63;
-  if Raw >= SignBit then
-    return not (cast (not Raw) as int64);
-  end if;
-
-  return cast Raw as int64;
-end function;
-
-// Reinterpret a two's complement int64 as uint64 without overflow traps.
-public function I64ToU64(Value: int64): uint64;
-begin
-  if Value < 0 then
-    return not (cast (not Value) as uint64);
-  end if;
-
-  return cast Value as uint64;
-end function;
 
 // Reinterpret a 128-bit unsigned value as two's complement int128 without overflow traps.
 public function U128ToI128(Raw: uint128): int128;
@@ -223,156 +44,63 @@ begin
   return cast Value as uint128;
 end function;
 
-// Return the bit shift for byte Index within a Width-byte integer under Order.
-function ByteShift(Index: int64; Width: int64; Order: ByteOrder): int64;
-requires (Index >= 0) and (Index < Width);
-begin
-  return if Order = ByteOrder.LittleEndian then
-    Index * 8
-  else
-    (Width - 1 - Index) * 8
-  end if;
-end function;
-
-// Decode an unsigned 16-bit integer from Data at a validated Offset.
+// Decode an unsigned 16-bit integer from Data at a validated Offset in Order.
 public function DecodeU16(Data: array of uint8; Offset: int64; Order: ByteOrder): uint16;
 requires (Offset >= 0) and (Offset <= Data.Length() - 2);
 begin
-  var Value: uint16 := 0;
-  for I: int64 := 0 to 1 do
-    const Shift: uint16 := cast ByteShift(I, 2, Order) as uint16;
-    Value := Value or ((cast Data[Offset + I] as uint16) shl Shift);
-  end for;
-
-  return Value;
+  const Value: uint16 := (cast Data[Offset] as uint16) or ((cast Data[Offset + 1] as uint16) shl 8);
+  return if Order = ByteOrder.LittleEndian then
+    Value
+  else
+    Bits.ReverseBytes(Value)
+  end if;
 end function;
 
-// Decode an unsigned 32-bit integer from Data at a validated Offset.
+// Decode an unsigned 32-bit integer from Data at a validated Offset in Order.
 public function DecodeU32(Data: array of uint8; Offset: int64; Order: ByteOrder): uint32;
 requires (Offset >= 0) and (Offset <= Data.Length() - 4);
 begin
-  var Value: uint32 := 0;
-  for I: int64 := 0 to 3 do
-    const Shift: uint32 := cast ByteShift(I, 4, Order) as uint32;
-    Value := Value or ((cast Data[Offset + I] as uint32) shl Shift);
-  end for;
-
-  return Value;
+  const Value: uint32 := Words.Load32(Data, cast Offset as uint64);
+  return if Order = ByteOrder.LittleEndian then
+    Value
+  else
+    Bits.ReverseBytes(Value)
+  end if;
 end function;
 
-// Decode an unsigned 64-bit integer from Data at a validated Offset.
+function Little64(Data: array of uint8; Offset: int64): uint64;
+begin
+  const Lo: uint64 := cast Words.Load32(Data, cast Offset as uint64) as uint64;
+  const Hi: uint64 := cast Words.Load32(Data, cast (Offset + 4) as uint64) as uint64;
+  return Lo or (Hi shl 32);
+end function;
+
+// Decode an unsigned 64-bit integer from Data at a validated Offset in Order.
 public function DecodeU64(Data: array of uint8; Offset: int64; Order: ByteOrder): uint64;
 requires (Offset >= 0) and (Offset <= Data.Length() - 8);
 begin
-  var Value: uint64 := 0;
-  for I: int64 := 0 to 7 do
-    const Shift: uint64 := cast ByteShift(I, 8, Order) as uint64;
-    Value := Value or ((cast Data[Offset + I] as uint64) shl Shift);
-  end for;
-
-  return Value;
+  const Value: uint64 := Little64(Data, Offset);
+  return if Order = ByteOrder.LittleEndian then
+    Value
+  else
+    Bits.ReverseBytes(Value)
+  end if;
 end function;
 
-// Decode an unsigned 128-bit integer from Data at a validated Offset.
+// Decode an unsigned 128-bit integer from Data at a validated Offset in Order.
 public function DecodeU128(Data: array of uint8; Offset: int64; Order: ByteOrder): uint128;
 requires (Offset >= 0) and (Offset <= Data.Length() - 16);
 begin
-  var Value: uint128 := 0;
-  for I: int64 := 0 to 15 do
-    const Shift: uint128 := cast ByteShift(I, 16, Order) as uint128;
-    Value := Value or ((cast Data[Offset + I] as uint128) shl Shift);
-  end for;
+  const Lo: uint64 := Little64(Data, Offset);
+  const Hi: uint64 := Little64(Data, Offset + 8);
+  if Order = ByteOrder.LittleEndian then
+    return (cast Lo as uint128) or ((cast Hi as uint128) shl 64);
+  end if;
 
-  return Value;
+  return (cast Bits.ReverseBytes(
+    Hi
+  ) as uint128) or ((cast Bits.ReverseBytes(Lo) as uint128) shl 64);
 end function;
-
-// Append a 16-bit unsigned integer to Data in Order.
-public procedure AppendU16(var Data: Bytes.Buffer; Value: uint16; Order: ByteOrder);
-requires Data.Count <= Bytes.MaxLength - 2;
-begin
-  const Mask: uint16 := cast 255 as uint16;
-  for I: int64 := 0 to 1 do
-    const Shift: uint16 := cast ByteShift(I, 2, Order) as uint16;
-    Bytes.Append(var Data, cast ((Value shr Shift) and Mask) as uint8);
-  end for;
-end procedure;
-
-// Append a 32-bit unsigned integer to Data in Order.
-public procedure AppendU32(var Data: Bytes.Buffer; Value: uint32; Order: ByteOrder);
-requires Data.Count <= Bytes.MaxLength - 4;
-begin
-  const Mask: uint32 := cast 255 as uint32;
-  for I: int64 := 0 to 3 do
-    const Shift: uint32 := cast ByteShift(I, 4, Order) as uint32;
-    Bytes.Append(var Data, cast ((Value shr Shift) and Mask) as uint8);
-  end for;
-end procedure;
-
-// Append a 64-bit unsigned integer to Data in Order.
-public procedure AppendU64(var Data: Bytes.Buffer; Value: uint64; Order: ByteOrder);
-requires Data.Count <= Bytes.MaxLength - 8;
-begin
-  const Mask: uint64 := cast 255 as uint64;
-  for I: int64 := 0 to 7 do
-    const Shift: uint64 := cast ByteShift(I, 8, Order) as uint64;
-    Bytes.Append(var Data, cast ((Value shr Shift) and Mask) as uint8);
-  end for;
-end procedure;
-
-// Append a 128-bit unsigned integer to Data in Order.
-public procedure AppendU128(var Data: Bytes.Buffer; Value: uint128; Order: ByteOrder);
-requires Data.Count <= Bytes.MaxLength - 16;
-begin
-  const Mask: uint128 := cast 255 as uint128;
-  for I: int64 := 0 to 15 do
-    const Shift: uint128 := cast ByteShift(I, 16, Order) as uint128;
-    Bytes.Append(var Data, cast ((Value shr Shift) and Mask) as uint8);
-  end for;
-end procedure;
-
-// Overwrite a 16-bit unsigned integer at a validated Offset in Data using Order.
-public procedure SetU16(var Data: Bytes.Buffer; Offset: int64; Value: uint16; Order: ByteOrder);
-requires (Offset >= 0) and (Offset <= Data.Count - 2);
-begin
-  const Mask: uint16 := cast 255 as uint16;
-  for I: int64 := 0 to 1 do
-    const Shift: uint16 := cast ByteShift(I, 2, Order) as uint16;
-    Bytes.Set(var Data, Offset + I, cast ((Value shr Shift) and Mask) as uint8);
-  end for;
-end procedure;
-
-// Overwrite a 32-bit unsigned integer at a validated Offset in Data using Order.
-public procedure SetU32(var Data: Bytes.Buffer; Offset: int64; Value: uint32; Order: ByteOrder);
-requires (Offset >= 0) and (Offset <= Data.Count - 4);
-begin
-  const Mask: uint32 := cast 255 as uint32;
-  for I: int64 := 0 to 3 do
-    const Shift: uint32 := cast ByteShift(I, 4, Order) as uint32;
-    Bytes.Set(var Data, Offset + I, cast ((Value shr Shift) and Mask) as uint8);
-  end for;
-end procedure;
-
-// Overwrite a 64-bit unsigned integer at a validated Offset in Data using Order.
-public procedure SetU64(var Data: Bytes.Buffer; Offset: int64; Value: uint64; Order: ByteOrder);
-requires (Offset >= 0) and (Offset <= Data.Count - 8);
-begin
-  const Mask: uint64 := cast 255 as uint64;
-  for I: int64 := 0 to 7 do
-    const Shift: uint64 := cast ByteShift(I, 8, Order) as uint64;
-    Bytes.Set(var Data, Offset + I, cast ((Value shr Shift) and Mask) as uint8);
-  end for;
-end procedure;
-
-// Overwrite a 128-bit unsigned integer at a validated Offset in Data using Order.
-public procedure SetU128(var Data: Bytes.Buffer; Offset: int64; Value: uint128; Order: ByteOrder);
-requires (Offset >= 0) and (Offset <= Data.Count - 16);
-begin
-  const Mask: uint128 := cast 255 as uint128;
-  for I: int64 := 0 to 15 do
-    const Shift: uint128 := cast ByteShift(I, 16, Order) as uint128;
-    Bytes.Set(var Data, Offset + I, cast ((Value shr Shift) and Mask) as uint8);
-  end for;
-end procedure;
 
 end unit;
 

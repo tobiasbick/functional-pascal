@@ -14,6 +14,7 @@ uses Compiler.Semantic.Types.Constraints as Constraints;
 uses Compiler.Semantic.Types.Signatures.Ordinals as Ordinals;
 uses Compiler.Semantic.Types.TypeCheck as TypeCheck;
 uses Compiler.Source.DiagnosticCodes as Codes;
+uses Compiler.Source.Files.Inputs as Inputs;
 uses Compiler.Syntax.Nodes as Nodes;
 uses Compiler.Syntax.Pool as Pool;
 
@@ -481,19 +482,17 @@ begin
   end if;
 end procedure;
 
-// Resolve a top-level declaration signature, resolving forward-referenced aliases, distinct types,
-// and subranges in UnitData on demand and recording completed IDs in Done.
-public procedure ResolveTop(
-  var State: Model.WorkspaceSemantics;
-  var UnitData: Model.UnitSemantics;
-  Outer: Scopes.Frame;
-  Id: int64;
-  var Done: dict of int64 to boolean
-);
+// Resolve the declarations in UnitData and their forward type references in State.
+// The unit shares one resolution table across all signatures.
+public procedure ResolveTop(var State: Model.WorkspaceSemantics; var UnitData: Model.UnitSemantics);
 begin
-  var Context: Resolution := Resolution(Forward := true, Done := Done);
-  ResolveSymbol(var State, var UnitData, Outer, Id, var Context);
-  Done := Context.Done;
+  const Top: dict of string to int64 := UnitData.TopLevel;
+  const Frame: Scopes.Frame := Scopes.Frame(Owner := UnitData.HeaderSymbol);
+  var Context: Resolution := Resolution(Forward := true);
+  for Name: string in Top do
+    Inputs.OnPulse();
+    ResolveSymbol(var State, var UnitData, Frame, Top[Name], var Context);
+  end for;
 end procedure;
 
 // Resolve a declaration signature and its fields and formals before checking initializers or bodies.

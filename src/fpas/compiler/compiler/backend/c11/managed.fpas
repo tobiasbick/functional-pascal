@@ -119,6 +119,8 @@ begin
       return Call(var Out, Prog, G, I, Args);
     when Op.TaskCall:
       return 'fpn_task_call(' + X + ',' + Pair + ')';
+    when Op.AllocArray:
+      return Objects.Make(var Out, Prog, G, I, Pair);
     when Op.MakeAggregate, Op.MakeVariant, Op.MakeOwnedObject, Op.MakeClosure:
       const Data: string := Window(var Out, G, I, Args);
       return Objects.Make(var Out, Prog, G, I, Data);
@@ -205,6 +207,8 @@ begin
       return 'fpn_bytes_slice(' + Triple + ')';
     when Op.DictKeyAt:
       return 'fpn_dict_key(' + Pair + ')';
+    when Op.DictTryGet:
+      return 'fpn_dict_try_get(' + Pair + ')';
     when Op.DictRemove:
       return (if Consumes then
         'fpn_dict_erase('

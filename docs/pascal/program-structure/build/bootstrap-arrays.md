@@ -23,7 +23,7 @@ Compare complete files, including that identifier.
 
 ## Chunk benchmark
 
-The [benchmark](../../../../benchmarks/bootstrap/chunks.fpas) reproduces the byte loop in `JoinChunks`.
+The [benchmark](../../../../benchmarks/bootstrap/chunks.fpas) measures a byte loop that joins cache chunks.
 Its [project](../../../../benchmarks/bootstrap/chunks.fpasproj) includes a [monotonic clock](../../../../benchmarks/bootstrap/timer.fpas) that both compilers support.
 Without arguments, the benchmark checks lengths 0, 1, 4,095, 4,096 and 4,097.
 It also checks uneven groups of 127 bytes.
@@ -41,7 +41,7 @@ Choose unused output names.
 
 ```powershell
 New-Item .temp-data/boot -ItemType Directory -Force
-.bootstrap/build/windows/runtime/Release/stage1.exe --std-root src/fpas/std build --release benchmarks/bootstrap/chunks.fpasproj .temp-data/boot/chunks-stage1.exe
+.bootstrap/build/windows/native/stage1.exe --std-root src/fpas/std build --release benchmarks/bootstrap/chunks.fpasproj .temp-data/boot/chunks-stage1.exe
 bin/fpas.exe build --release benchmarks/bootstrap/chunks.fpasproj .temp-data/boot/chunks-release.exe
 .temp-data/boot/chunks-stage1.exe .temp-data/boot/chunks-stage1.csv
 .temp-data/boot/chunks-release.exe .temp-data/boot/chunks-release.csv
@@ -51,7 +51,7 @@ bin/fpas.exe build --release benchmarks/bootstrap/chunks.fpasproj .temp-data/boo
 
 ```sh
 mkdir -p .temp-data/boot
-.bootstrap/build/linux/runtime/Release/stage1 --std-root src/fpas/std build --release benchmarks/bootstrap/chunks.fpasproj .temp-data/boot/chunks-stage1
+.bootstrap/build/linux/native/stage1 --std-root src/fpas/std build --release benchmarks/bootstrap/chunks.fpasproj .temp-data/boot/chunks-stage1
 bin/fpas build --release benchmarks/bootstrap/chunks.fpasproj .temp-data/boot/chunks-release
 .temp-data/boot/chunks-stage1 .temp-data/boot/chunks-stage1.csv
 .temp-data/boot/chunks-release .temp-data/boot/chunks-release.csv

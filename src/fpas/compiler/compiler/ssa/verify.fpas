@@ -138,8 +138,12 @@ begin
       if Step.Inputs.Length() <> 0 then
         return 'has the wrong operand count';
       end if;
-    when Op.CopyValue, Op.BoolNot, Op.InMask, Op.Neg, Op.FloatSqrt, Op.FloatAbs, Op.BitNot, Op.Convert, Op.GetField, Op.GetTag, Op.Length, Op.EnumOrdinal, Op.StringChr, Op.StringUtf8Bytes, Op.StringHash, Op.ValueText, Op.FieldPlace, Op.Borrow, Op.LoadBorrow, Op.TakeField, Op.Alloc, Op.AllocArray, Op.CTextRead, Op.CFloatBits:
+    when Op.CopyValue, Op.BoolNot, Op.InMask, Op.Neg, Op.FloatSqrt, Op.FloatAbs, Op.BitNot, Op.Convert, Op.GetField, Op.GetTag, Op.Length, Op.EnumOrdinal, Op.StringChr, Op.StringUtf8Bytes, Op.StringHash, Op.ValueText, Op.FieldPlace, Op.Borrow, Op.LoadBorrow, Op.TakeField, Op.Alloc, Op.CTextRead, Op.CFloatBits:
       if Step.Inputs.Length() <> 1 then
+        return ValueError(Step.Destination, 'has the wrong operand count');
+      end if;
+    when Op.AllocArray:
+      if not (Step.Inputs.Length() in [1, 2]) then
         return ValueError(Step.Destination, 'has the wrong operand count');
       end if;
     when Op.EndBorrow, Op.Free, Op.GlobalSet, Op.SetExitCode, Op.SlotStore, Op.CFree:
@@ -193,7 +197,14 @@ begin
     end if;
   end for;
 
-  if (Step.Kind >= Op.KernelCast) and (Step.Kind <= Op.CpuPause) then
+  if (Step.Kind = Op.AllocArray) and (Step.Inputs.Length() = 2) then
+    if (Graph.ValueTypes[Step.Inputs[0]] <> Op.TypeInt64)
+      or (Graph.ValueRoles[Step.Inputs[0]] <> Op.RoleValue)
+      or (Graph.ValueRoles[Step.Inputs[1]] <> Op.RoleValue)
+    then
+      return ValueError(Step.Destination, 'expected a count and a copyable array element');
+    end if;
+  elsif (Step.Kind >= Op.KernelCast) and (Step.Kind <= Op.CpuPause) then
     if not Kernels.Accepts(Graph, Step) then
       return 'invalid typed kernel operation';
     end if;

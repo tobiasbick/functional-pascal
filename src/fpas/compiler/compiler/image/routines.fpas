@@ -2,8 +2,6 @@
 
 unit Compiler.Image.Routines;
 
-uses Std.Collections.ArrayList as ArrayList;
-
 uses Compiler.Image.Constants as ImageConstants;
 uses Compiler.Image.DebugBindings as Debug;
 uses Compiler.Image.Routines.Entries as EntryBindings;
@@ -62,10 +60,8 @@ public type CompiledFunction = record
 end record;
 
 // Completed functions in image order.
-var Functions: ArrayList.Buffer of CompiledFunction := ArrayList.Empty();
+var Functions: array of CompiledFunction := [];
 
-// Number of allocated slots, including unfinished functions.
-public var FunctionCount: int64 := 0;
 // Generated constructor functions indexed by their compilation keys.
 public var ConstructorWrappers: dict of string to int64 := [:];
 
@@ -112,13 +108,13 @@ end procedure;
 // Return the compiled function stored at Slot.
 public function FunctionAt(Slot: int64): CompiledFunction;
 begin
-  return ArrayList.Get(Functions, Slot);
+  return Functions[Slot];
 end function;
 
 // Replace the compiled function stored at Slot with Entry.
 public procedure StoreFunction(Slot: int64; Entry: CompiledFunction);
 begin
-  ArrayList.Set(var Functions, Slot, Entry);
+  Functions[Slot] := Entry;
 end procedure;
 
 // Return the known origin for Register, or the unknown-callable sentinel.
@@ -182,10 +178,8 @@ begin
   elsif CurrentRuntime and not EntryBindings.RawScalar(RegisterType) then
     SourceOrigin.Fail('A runtime routine requires an untraced integer, boolean or address');
   end if;
-  const Id: int64 := ArrayList.Length(Values.ValueMeta);
-  ArrayList.Append(var Values.ValueMeta, Values.PackMeta(RegisterType, Role));
 
-  return Id;
+  return Values.Add(RegisterType, Role);
 end function;
 
 // Allocate an ordinary value register with RegisterType and return its index.
@@ -207,17 +201,30 @@ end function;
 // Change the type descriptor of Register to Target.
 public procedure RetypeRegister(Register: int64; Target: int64);
 begin
-  const Role: int64 := cast Values.RoleOf(Register) as int64;
-  ArrayList.Set(var Values.ValueMeta, Register, Values.PackMeta(Target, Role));
+  Values.Retype(Register, Target);
 end procedure;
 
-// Reserve and return the next function slot so existing calls can reference it before its body is
-// compiled.
-public function ReserveFunction(): int64;
+// Return the number of allocated slots, including unfinished functions.
+public function FunctionCount(): int64;
+ensures (Out: int64): Out >= 0;
 begin
-  ArrayList.Append(var Functions, CompiledFunction());
-  FunctionCount := FunctionCount + 1;
-  return FunctionCount - 1;
+  return Functions.Length();
+end function;
+
+// Append Entry to the image and return its stable slot.
+public function AddFunction(Entry: CompiledFunction): int64;
+ensures (Out: int64): Out >= 0;
+begin
+  const Slot: int64 := Functions.Length();
+  Functions := Functions + [Entry];
+  return Slot;
+end function;
+
+// Reserve an unfinished slot for calls that precede the function body.
+public function ReserveFunction(): int64;
+ensures (Out: int64): Out >= 0;
+begin
+  return AddFunction(CompiledFunction());
 end function;
 
 // Record the declaring UnitName of the reserved non-generic Slots outside the runtime archive.
@@ -229,7 +236,7 @@ begin
 
   for Slot: int64 in Slots do
     if Slot >= ArchiveCount then
-      ArrayList.Set(var Functions, Slot, CompiledFunction(ObjectUnit := UnitName));
+      Functions[Slot] := CompiledFunction(ObjectUnit := UnitName);
     end if;
   end for;
 end procedure;
@@ -374,7 +381,7 @@ begin
         SourceOrigin.Fail('A runtime routine cannot call an ordinary routine');
       end if;
     elsif not EntryBindings.OpAllowed(
-      Op, if (A >= 0) and (A < ArrayList.Length(Values.ValueMeta)) then
+      Op, if (A >= 0) and (A < Values.ValueMeta.Length()) then
         Values.TypeOf(A)
       else
         0
@@ -432,8 +439,7 @@ end procedure;
 public procedure Reset();
 begin
   SourceOrigin.ClearLines();
-  Functions := ArrayList.Empty();
-  FunctionCount := 0;
+  Functions := [];
   ConstructorWrappers := [:];
   RuntimePrefix := 0;
   RuntimeFunctions := [:];

@@ -4,6 +4,7 @@ unit Native.Runtime.Updates;
 
 uses Native.Runtime.Addressing as Addressing;
 uses Native.Runtime.Aggregates as Aggregates;
+uses Native.Runtime.Heap.Uniqueness as Uniqueness;
 uses Native.Runtime.Objects as Objects;
 uses Runtime as Rt;
 uses Runtime.Layout as Layout;
@@ -30,23 +31,24 @@ begin
       (Kind = Layout.KindRecord) or (Kind = Layout.KindVariant)
     end if;
     if ValidKind and not Objects.Owned(Source) then
-      if ArrayValue and (Kind = Layout.KindArray) and (Tag <> 0) then
-        if Objects.Exclusive(Source) then
-          Aggregates.WritePacked(Source, Field, Tag, Value);
-          return Mem.AddressBits(Source);
-        end if;
+      const Packed: boolean := (Kind = Layout.KindArray) and (Tag <> 0);
+      if (if Packed then
+        Objects.Scalar(Source, Field)
+      else
+        Objects.ReadField(Source, Field)
+      end if) = Value
+      then
+        // The unchanged child address lets each enclosing update skip its copy as well.
+        return Mem.AddressBits(Source);
+      end if;
 
-        if Objects.Scalar(Source, Field) = Value then
-          return Mem.AddressBits(Source);
-        end if;
-      elsif Objects.Exclusive(Source) then
-        if Objects.ReadField(Source, Field) <> Value then
+      if Uniqueness.Acquire(Heap, Source) then
+        if Packed then
+          Aggregates.WritePacked(Source, Field, Tag, Value);
+        else
           Objects.WriteField(Source, Field, Value);
         end if;
 
-        return Mem.AddressBits(Source);
-      elsif Objects.ReadField(Source, Field) = Value then
-        // The unchanged child address lets each enclosing update skip its copy as well.
         return Mem.AddressBits(Source);
       end if;
     end if;
@@ -57,19 +59,28 @@ begin
   return Copy;
 end function;
 
-// Copy the prefix into a new array with room for Count elements of Width bytes.
-// Extra selects geometric growth for repeated small appends.
+// Prepare storage for Count elements of Width bytes. An append that needs a larger
+// allocation cannot use a local reference count transfer to avoid the copy.
 @Rt.Routine
-function Grow(
+function Prepare(
+  Heap: Mem.Address;
   Left: Mem.Address;
   Count: uint64;
   Width: uint64;
-  Exclusive: boolean;
+  Consumes: boolean;
   Extra: uint64
 ): Mem.Address;
 begin
+  if Consumes and (Count * Width <= Mem.LoadU64(Left, Layout.ObjectBytes) - Layout.ObjectHeader)
+    and Uniqueness.Acquire(Heap, Left)
+  then
+    return Left;
+  end if;
+
+  const First: uint64 := Mem.LoadU64(Left, Layout.ObjectLength);
+  const Exclusive: boolean := Consumes and Objects.Exclusive(Left);
   var Capacity: uint64 := Count;
-  if Exclusive and (Extra <> 0) then
+  if (Extra <> 0) and (Exclusive or (Consumes and (First = 0))) then
     const Larger: uint64 := Count + (Count shr 1) + Extra;
     if Larger <= cast 2305843009213693951 as uint64 then
       Capacity := Larger;
@@ -80,12 +91,8 @@ begin
   const Kind: uint64 := Shape and cast $ffffffff as uint64;
   const Target: Mem.Address := Objects.Allocate(Kind, Count, Capacity * Width);
   Mem.StoreU64(Target, Layout.ObjectKind, Shape);
-  Mem.Copy(
-    Objects.Fields(Target),
-    Objects.Fields(Left),
-    Mem.LoadU64(Left, Layout.ObjectLength) * Width
-  );
-  if Kind = Layout.KindReferenceArray then
+  Mem.Copy(Objects.Fields(Target), Objects.Fields(Left), First * Width);
+  if (Kind = Layout.KindReferenceArray) and (First <> 0) then
     // An exclusive source can transfer the prefix at the next count transfer.
     if Exclusive then
       Objects.ClearExclusive(Mem.AddressBits(Left));
@@ -102,7 +109,7 @@ end function;
 // its capacity lasts. Otherwise return an exclusive copy. A copy of an exclusive array has spare
 // capacity when Right is shorter than half of Left, so repeated appends take amortized constant time.
 @Rt.Routine
-public function Append(Left: Mem.Address; Right: Mem.Address): uint64;
+public function Append(Heap: Mem.Address; Left: Mem.Address; Right: Mem.Address): uint64;
 begin
   const Shape: uint64 := Mem.LoadU64(Left, Layout.ObjectKind);
   const Kind: uint64 := Shape and cast $ffffffff as uint64;
@@ -117,20 +124,12 @@ begin
 
   const Count: uint64 := First + Second;
   const Width: uint64 := Objects.Stride(Shape shr 32);
-  const Exclusive: boolean := Objects.Exclusive(Left);
-  var Target: Mem.Address := Left;
-  if not Exclusive or (Count * Width > Mem.LoadU64(
-    Left,
-    Layout.ObjectBytes
-  ) - Layout.ObjectHeader)
-  then
-    const Extra: uint64 := if Second < (First shr 1) then
-      2
-    else
-      0
-    end if;
-    Target := Grow(Left, Count, Width, Exclusive, Extra);
+  const Extra: uint64 := if Second < (First shr 1) then
+    2
+  else
+    0
   end if;
+  const Target: Mem.Address := Prepare(Heap, Left, Count, Width, true, Extra);
 
   if Kind = Layout.KindReferenceArray then
     Objects.Changing(Target);
@@ -152,7 +151,12 @@ end function;
 // Append one element Item to Left. Extend an exclusive consumed Left in place while its capacity
 // lasts, growing with spare capacity so repeated appends take amortized constant time.
 @Rt.Routine
-public function AppendOne(Left: Mem.Address; Item: uint64; Consumes: boolean): uint64;
+public function AppendOne(
+  Heap: Mem.Address;
+  Left: Mem.Address;
+  Item: uint64;
+  Consumes: boolean
+): uint64;
 begin
   const Shape: uint64 := Mem.LoadU64(Left, Layout.ObjectKind);
   const Kind: uint64 := Shape and cast $ffffffff as uint64;
@@ -166,15 +170,7 @@ begin
   const Tag: uint64 := Shape shr 32;
   const Width: uint64 := Objects.Stride(Tag);
   const Count: uint64 := First + cast 1 as uint64;
-  const Exclusive: boolean := Consumes and Objects.Exclusive(Left);
-  var Target: Mem.Address := Left;
-  if not Exclusive or (Count * Width > Mem.LoadU64(
-    Left,
-    Layout.ObjectBytes
-  ) - Layout.ObjectHeader)
-  then
-    Target := Grow(Left, Count, Width, Exclusive, 7);
-  end if;
+  const Target: Mem.Address := Prepare(Heap, Left, Count, Width, Consumes, 7);
 
   if Kind = Layout.KindReferenceArray then
     Objects.WriteField(Target, First, Item);

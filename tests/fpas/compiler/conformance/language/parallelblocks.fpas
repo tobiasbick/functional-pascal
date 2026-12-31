@@ -71,6 +71,34 @@ begin
 end procedure;
 
 @Test.Fact
+procedure CapturesOnlyLiveBindingsAfterSiblingSlotsAreReused();
+begin
+  Harness.RunSource(
+    'program Scopes;'#10
+    'function Read(Seed: int64): int64;'#10
+    '  function Twice(Value: int64): int64; begin return Value * 2; end function;'#10
+    'begin'#10
+    '  const Outer: int64 := Twice(Seed);'#10
+    '  if Seed > 0 then const First: int64 := 100; discard First; end if;'#10
+    '  if Seed > 0 then'#10
+    '    const Second: int64 := Outer + 1;'#10
+    '    const First: int64 := Outer + 2;'#10
+    '    parallel const Sum: int64 := First + Second; end parallel;'#10
+    '    return Sum;'#10
+    '  end if;'#10
+    '  return Outer;'#10
+    'end function;'#10
+    'function Next(): int64;'#10
+    '  function Twice(Value: int64): int64; begin return Value + Value; end function;'#10
+    'begin return Twice(6); end function;'#10
+    'begin'#10
+    '  if (Read(2) <> 11) or (Read(0) <> 0) or (Next() <> 12) then panic(''Wrong binding''); end if;'#10
+    'end; end program;',
+    0, '', []
+  );
+end procedure;
+
+@Test.Fact
 procedure RejectsShadowingInParallelBlock();
 begin
   Harness.RejectStatements(

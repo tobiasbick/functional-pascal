@@ -2,8 +2,11 @@
 
 unit Compiler.Workspace.Cache.Entries;
 
-uses Std.Test.Native as Bytes;
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.File as File;
+uses Std.Io.Fs.Native as Native;
 
+uses Compiler.Source.Wire as Wire;
 uses Compiler.Source.Wire.Stream as Stream;
 
 // A cached image and the input digests used to produce it.
@@ -18,65 +21,152 @@ public type Entry = record
   public Image: array of uint8;
   // Normalized output executable path for build receipts, or empty for other records.
   public Target: string := '';
+  // Byte length of the optional executable after a build receipt, set by Read.
+  public StoredBytes: int64 := 0;
 end record;
 
 // Largest encoded entry in bytes.
 public const Limit: int64 := 134217728;
 
-const Magic: array of uint8 := 'FPASARTIFACT3'.ToUtf8Bytes();
-const BadCache: string := 'Invalid FPAS cache entry.';
+const Magic: array of uint8 := 'FPASARTIFACT4'.ToUtf8Bytes();
 
-// Encode Saved in the artifact cache format.
-public function Encode(Saved: Entry): array of uint8;
+// Encode Saved with the optional native executable Data. Store the length
+// of the receipt first so a hit on an existing output only reads the receipt.
+public function Encode(Saved: Entry; Data: array of uint8): array of uint8;
+requires (Data.Length() = 0) or (Saved.Target <> '');
 begin
   var Out: Stream.Writer := Stream.Writer();
   Stream.Append(var Out, Magic);
   Stream.Text(var Out, Saved.Owner);
   Stream.Text(var Out, Saved.Context);
-  Stream.Frame(var Out, Saved.Image);
   Stream.Text(var Out, Saved.Target);
+  const Payload: array of uint8 := if Saved.Target = '' then
+    Saved.Image
+  else
+    Data
+  end if;
+  if Saved.Target <> '' then
+    Stream.Frame(var Out, Saved.Image);
+  end if;
+
+  Stream.Number(var Out, Payload.Length());
   Stream.Number(var Out, Saved.Files.Length());
   for Path: string in Saved.Files do
     Stream.Text(var Out, Path);
     Stream.Frame(var Out, Saved.Files[Path]);
   end for;
 
-  return Stream.Finish(Out);
+  const Body: array of uint8 := Stream.Finish(Out);
+  const Header: array of uint8 := Wire.Framed(Wire.Seal(Body));
+  return if Payload.Length() = 0 then
+    Header
+  else
+    Header + Payload
+  end if;
 end function;
 
-// Decode an artifact cache entry, or return an error for malformed or oversized Data.
-public function Decode(Data: array of uint8): result of (Entry, string);
+// Read the last Count bytes at Path. The caller checks the image against
+// the earlier receipt before using it, even if a writer has replaced Path.
+public function ReadPayload(Path: string; Count: int64): result of (array of uint8, Fs.IoError);
+requires (Path <> '') and (Count > 0) and (Count <= Limit);
 begin
-  if (Data.Length() < Magic.Length()) or (Data.Length() > Limit) then
-    return Error(BadCache);
+  using const Input: File.Reader := try File.OpenRead(Path);
+  const Size: uint64 := try File.Size(Input);
+  if (Size < cast Count as uint64) or (Size > cast Limit as uint64) then
+    return Error(Fs.IoError.Limit);
   end if;
 
-  if Bytes.SliceBytes(Data, 0, Magic.Length()) <> Magic then
-    return Error(BadCache);
+  discard try File.Seek(Input, Size - cast Count as uint64);
+  return File.ReadExactly(Input, Count);
+end function;
+
+// A writer publishes by replacement. Read both parts from one open file
+// so a run or test result cannot pick up the image of another generation.
+function ReadEntry(Path: string; Size: int64; MaxBytes: int64): result of (Entry, Fs.IoError);
+begin
+  using const Source: File.Reader := try File.OpenRead(Path);
+  const Actual: uint64 := try File.Size(Source);
+  if Actual <> cast Size as uint64 then
+    return Error(Fs.IoError.Limit);
   end if;
-  var Input: Stream.Reader := Stream.Reader(Data := Data, Offset := Magic.Length());
+  const Prefix: array of uint8 := try File.ReadExactly(Source, 4);
+  const Length: int64 := Wire.ReadWord(Prefix, 0);
+  if (Length > Size - 4) or (Length > MaxBytes) or (Length < Magic.Length() + 4) then
+    return Error(Fs.IoError.Limit);
+  end if;
+
+  const Data: array of uint8 := try File.ReadExactly(Source, Length);
+  const Past: int64 := Data.Length() - 4;
+  if (Native.SliceBytes(Data, 0, Magic.Length()) <> Magic)
+    or (Wire.Checksum(Data, 0, Past) <> Wire.ReadWord(Data, Past))
+  then
+    return Error(Fs.IoError.Other);
+  end if;
+  var Input: Stream.Reader := Stream.Reader(Data := Data, Offset := Magic.Length(), Past := Past);
   const Owner: string := Stream.ReadText(var Input);
   const Context: string := Stream.ReadText(var Input);
-  const Image: array of uint8 := Stream.ReadFrame(var Input);
   const Target: string := Stream.ReadText(var Input);
+  var Image: array of uint8 := if Target = '' then
+    []
+  else
+    Stream.ReadFrame(var Input)
+  end if;
+  const StoredBytes: int64 := Stream.ReadNumber(var Input);
+  if not Input.Valid or (StoredBytes <> Size - Data.Length() - 4)
+    or ((Target = '') and ((StoredBytes = 0) or (Size > MaxBytes)))
+  then
+    return Error(Fs.IoError.Other);
+  end if;
   const Count: int64 := Stream.Count(var Input);
   var Files: dict of string to array of uint8 := [:];
   for Index: int64 := 1 to Count do
-    const Path: string := Stream.ReadText(var Input);
-    if not Input.Valid or (Path = '') or (Path in Files) then
-      return Error(BadCache);
+    const Key: string := Stream.ReadText(var Input);
+    if not Input.Valid or (Key = '') or (Key in Files) then
+      return Error(Fs.IoError.Other);
     end if;
 
-    Files[Path] := Stream.ReadFrame(var Input);
+    Files[Key] := Stream.ReadFrame(var Input);
   end for;
 
-  if not Stream.Done(Input) or (Image.Length() = 0) then
-    return Error(BadCache);
+  if not Stream.Done(Input) then
+    return Error(Fs.IoError.Other);
+  end if;
+
+  if Target = '' then
+    Image := try File.ReadExactly(Source, StoredBytes);
+  end if;
+
+  if Image.Length() = 0 then
+    return Error(Fs.IoError.Other);
   end if;
 
   return Ok(
-    Entry(Owner := Owner, Context := Context, Files := Files, Image := Image, Target := Target)
+    Entry(
+      Owner := Owner,
+      Context := Context,
+      Files := Files,
+      Image := Image,
+      Target := Target,
+      StoredBytes := StoredBytes
+    )
   );
+end function;
+
+// Read the Size-byte record at Path up to MaxBytes of metadata. Leave an
+// attached build executable on disk. A malformed or unavailable entry is a miss.
+public function Read(Path: string; Size: int64; MaxBytes: int64): option of Entry;
+requires (Path <> '') and (MaxBytes > 0);
+begin
+  if (Size < Magic.Length() + 8) or (Size > Limit) then
+    return None;
+  end if;
+
+  case ReadEntry(Path, Size, MaxBytes) of
+    when Ok(const Saved: Entry):
+      return Some(Saved);
+    when Error(_):
+      return None;
+  end case;
 end function;
 
 end unit;

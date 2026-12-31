@@ -2,6 +2,7 @@
 
 unit Std.Io.Fs.File;
 
+uses Std.Bytes as Bytes;
 uses Std.Io.Fs as Fs;
 uses Std.Io.Fs.Native as Native;
 uses Std.Text.Utf8 as Utf8;
@@ -133,6 +134,38 @@ end function;
 public function ReadChunk(Input: Reader; MaxBytes: uint64): result of (array of uint8, Fs.IoError);
 begin
   return Native.ReadChunk(Input, MaxBytes);
+end function;
+
+// Read Count bytes at the current position. Return Limit for an invalid
+// count or Other if EOF occurs before Count bytes have arrived.
+public function ReadExactly(Input: Reader; Count: int64): result of (array of uint8, Fs.IoError);
+ensures (Read: result of (array of uint8, Fs.IoError)): not Read.IsOk() or (Read.Unwrap().Length() =
+  Count);
+begin
+  if (Count < 0) or (Count > Bytes.MaxLength) then
+    return Error(Fs.IoError.Limit);
+  end if;
+
+  var Data: Bytes.Buffer := Bytes.Empty();
+  Bytes.Reserve(var Data, Count);
+  while Data.Count < Count do
+    const Remaining: int64 := Count - Data.Count;
+    const N: int64 := if Remaining > 65536 then
+      65536
+    else
+      Remaining
+    end if;
+    const Chunk: array of uint8 := try ReadChunk(Input, cast N as uint64);
+    if Chunk.Length() = 0 then
+      return Error(Fs.IoError.Other);
+    elsif Chunk.Length() = Count then
+      return Ok(Chunk);
+    end if;
+
+    Bytes.AppendBytes(var Data, Chunk);
+  end while;
+
+  return Ok(Bytes.Finish(Data));
 end function;
 
 // A copyable borrow of a regular file. Join all tasks before the owner closes.

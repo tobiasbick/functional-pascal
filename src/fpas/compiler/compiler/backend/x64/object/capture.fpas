@@ -1,0 +1,316 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/build/unit-objects.md)
+
+unit Compiler.Backend.X64.Object.Capture;
+
+uses Std.Collections.ArrayList as ArrayList;
+
+uses Compiler.Backend.Bindings.HostOperations as Host;
+uses Compiler.Backend.Bindings.Imports as Imports;
+uses Compiler.Backend.Code as Code;
+uses Compiler.Backend.Code.Buffer as Buffer;
+uses Compiler.Backend.Types as Types;
+uses Compiler.Backend.X64.Frames.Layout as Frame;
+uses Compiler.Backend.X64.Machine.Emit as MachineEmit;
+uses Compiler.Backend.X64.Machine.Select as SelectMachine;
+uses Compiler.Backend.X64.Object.Bundles as Parts;
+uses Compiler.Backend.X64.Object.Model as UnitObject;
+uses Compiler.Backend.X64.Object.Tables as Tables;
+uses Compiler.Ssa.Model as Ssa;
+uses Compiler.Ssa.Opcodes as Op;
+uses Compiler.Ssa.Ownership.Model as Arc;
+uses Compiler.Ssa.Ownership.Planner as Ownership;
+uses Compiler.Ssa.Passes.ArrayInit as ArrayInit;
+uses Compiler.Ssa.Passes.DeadCodeElimination as Dce;
+uses Compiler.Ssa.Passes.Exclusive as Exclusive;
+uses Compiler.Ssa.Passes.TailCalls as TailCalls;
+uses Compiler.Ssa.Program as Program;
+uses Compiler.Ssa.Verify as SsaVerify;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+function Eligible(Prog: Program.Module; Index: uint64; var RoutineFlags: int64): boolean;
+begin
+  RoutineFlags := 0;
+  const I: int64 := cast Index as int64;
+  const Routine: Program.Routine := Prog.Routines[I];
+  if Routine.Runtime or Routine.Omitted or (Routine.Entry <> cast 0 as uint64) then
+    return false;
+  end if;
+
+  if not Tables.UniqueTarget(Index) or Parts.CursorState(Tables.RoutineName(I)) then
+    return false;
+  end if;
+
+  const Graph: Ssa.Graph := Routine.Graph;
+  if Graph.Debugging or (Graph.Blocks.Length() = 0) then
+    return false;
+  end if;
+
+  for Body: Ssa.Block in Graph.Blocks do
+    for Step: Ssa.Instruction in Body.Operations do
+      if Step.Kind in [
+        Op.CCallback, Op.RunGraph, Op.RunBatch, Op.TaskCall, Op.GenerateParallel
+      ]
+      then
+        return false;
+      end if;
+
+      if Step.Kind = Op.HostCall then
+        if Host.Operation(Prog, Step.Aux0) = cast 0 as uint64 then
+          return false;
+        end if;
+      elsif Step.Kind = Op.CallC then
+        if (Step.Aux0 >= cast Prog.CImports.Length() as uint64)
+          or Program.WorkerMath(Prog, Step.Aux0)
+        then
+          return false;
+        end if;
+
+        RoutineFlags := RoutineFlags or UnitObject.FlagHasForeignCall;
+      elsif Step.Kind in [Op.CallCPointer, Op.CSymbol, Op.CLibraryHandle] then
+        RoutineFlags := RoutineFlags or UnitObject.FlagHasForeignCall;
+      elsif Step.Kind in [Op.GlobalGet, Op.GlobalSet, Op.GlobalPlace] then
+        if Step.Aux0 >= cast Prog.Globals.Length() as uint64 then
+          return false;
+        end if;
+
+        if Prog.Globals[cast Step.Aux0 as int64].Mutable then
+          RoutineFlags := RoutineFlags or UnitObject.FlagGlobalPlacesOn;
+        end if;
+
+        if Step.Kind = Op.GlobalPlace then
+          RoutineFlags := RoutineFlags or UnitObject.FlagHasGlobalPlace;
+        end if;
+      elsif (Step.Kind = Op.Call) or (Step.Kind = Op.MakeClosure)
+        or (Step.Kind = Op.RuntimeCallback)
+      then
+        if not Tables.UniqueTarget(Step.Aux0) then
+          return false;
+        end if;
+      elsif (Step.Kind = Op.MakeOwnedObject) and (Step.Aux0 = Op.MakeClosure) then
+        if not Tables.UniqueTarget(Step.Aux1) then
+          return false;
+        end if;
+      elsif (Step.Kind = Op.MakeAggregate)
+        or ((Step.Kind = Op.MakeOwnedObject) and (Step.Aux0 = Op.MakeAggregate))
+      then
+        const Release: uint64 := Types.ReleaseIndex(Prog, Graph.ValueTypes[Step.Destination]);
+        if (Release <> cast 0 as uint64) and not Tables.UniqueTarget(
+          Release - cast 1 as uint64
+        )
+        then
+          return false;
+        end if;
+      end if;
+    end for;
+  end for;
+
+  return true;
+end function;
+
+// Emit routine Index into CodeState. TailOrigins maps tail calls and DroppableInits
+// identifies literal initializers. ProgramParallel selects worker-safe code.
+// Return a relocatable object, None for an ineligible routine, or an encoding error.
+public function Emit(
+  CodeState: Mem.Address;
+  TailOrigins: array of uint64;
+  DroppableInits: dict of int64 to boolean;
+  Index: uint64;
+  ProgramParallel: boolean
+): result of (option of UnitObject.RoutineObject, string);
+requires CodeState <> Mem.NullAddress;
+begin
+  const Prog: Program.Module := Code.Program();
+  var RoutineFlags: int64 := 0;
+  if not Eligible(Prog, Index, var RoutineFlags) then
+    return Ok(None);
+  end if;
+
+  if cast Index as int64 in DroppableInits then
+    RoutineFlags := RoutineFlags or UnitObject.FlagDroppableInit;
+  end if;
+
+  if Prog.Routines[cast Index as int64].PureScalar then
+    RoutineFlags := RoutineFlags or UnitObject.FlagPureScalar;
+  end if;
+
+  const Body: Mem.Address := Code.Output(CodeState);
+  const Fixups: Mem.Address := Code.Table(CodeState, Code.Fixups);
+  Buffer.Truncate(Body, cast 0 as uint64);
+  Buffer.Truncate(Fixups, cast 0 as uint64);
+  Code.Put(CodeState, Code.RelocatableFlag, cast 1 as uint64);
+  Code.SetSlot(CodeState, Code.FunctionOffsets, Index, cast 0 as uint64);
+
+  var Graph: Ssa.Graph := TailCalls.Optimize(Prog.Routines[cast Index as int64].Graph, Index);
+  if Code.Slot(CodeState, Code.ImportRoutines, Imports.FpnProvenElement) <> Code.Missing then
+    var ArrChanged: boolean := false;
+    Graph := ArrayInit.Optimize(Graph, var ArrChanged, false);
+    if ArrChanged then
+      Graph := Dce.Optimize(Graph);
+    end if;
+
+    Graph := Exclusive.OptimizeSingle(Prog, Graph);
+  end if;
+
+  var MaxTailWords: int64 := 0;
+  var HasCrossTail: boolean := false;
+  for BlockItem: Ssa.Block in Graph.Blocks do
+    const Arity: int64 := TailCalls.ReturningArity(BlockItem);
+    if Arity >= 0 then
+      HasCrossTail := true;
+      if Arity > MaxTailWords then
+        MaxTailWords := Arity;
+      end if;
+    end if;
+  end for;
+
+  const CanSerialTail: boolean := HasCrossTail and not TailCalls.HasFrameObligations(Graph);
+  const UsePoll: boolean := ProgramParallel or not CanSerialTail;
+  if CanSerialTail then
+    if UsePoll then
+      RoutineFlags := RoutineFlags or UnitObject.FlagNoTailCalls;
+    else
+      RoutineFlags := RoutineFlags or UnitObject.FlagSerialOnly;
+    end if;
+  end if;
+
+  Code.Put(
+    CodeState,
+    Code.ParallelFlag,
+    if UsePoll then
+      cast 1 as uint64
+    else
+      cast 0 as uint64
+    end if
+  );
+  Code.Put(
+    CodeState,
+    Code.RuntimeBytes,
+    Layout.TaskStateSize + cast MaxTailWords as uint64 * Layout.WordSize
+  );
+
+  const Plan: Arc.Plan := Ownership.Build(Prog, Graph);
+  const OwnFailure: string := SsaVerify.CheckOwnership(Prog, Index, Graph, Plan);
+  if OwnFailure <> '' then
+    Code.Put(CodeState, Code.RelocatableFlag, cast 0 as uint64);
+    return Ok(None);
+  end if;
+
+  const FramePlan: Frame.Layout := Frame.Prepare(
+    CodeState, Index, Index, Graph, Plan, UsePoll, [], [], [], [], []
+  );
+  const EmitFailure: string := MachineEmit.Routine(
+    FramePlan,
+    SelectMachine.Select(
+      Prog,
+      Graph,
+      FramePlan.InlineReads,
+      UsePoll,
+      if FramePlan.Inline then
+        TailOrigins
+      else
+        []
+      end if,
+      FramePlan.Objects.Length() <> 0,
+      Index
+    )
+  );
+  Code.Put(CodeState, Code.RelocatableFlag, cast 0 as uint64);
+  if EmitFailure <> '' then
+    return Ok(None);
+  end if;
+
+  var Links: ArrayList.Buffer of int64 := ArrayList.Empty();
+  const Rows: Mem.Address := Buffer.Data(Fixups);
+  var At: uint64 := cast 0 as uint64;
+  while At < Buffer.Length(Fixups) do
+    const Site: uint64 := Mem.LoadU64(Rows, At);
+    const Ref: uint64 := Mem.LoadU64(Rows, At + cast 8 as uint64);
+    const Kind: uint64 := Mem.LoadU64(Rows, At + cast 16 as uint64);
+    At := At + cast 24 as uint64;
+    var MappedRef: int64 := cast Ref as int64;
+    case Kind of
+      when Code.TargetFunction, Code.TargetCallback:
+        if not Tables.UniqueTarget(Ref) then
+          return Ok(None);
+        end if;
+
+        const TargetName: string := Tables.RoutineName(cast Ref as int64);
+        MappedRef := Tables.InternLinkName(TargetName);
+      when Code.TargetString:
+        if Ref >= cast Prog.Strings.Length() as uint64 then
+          return Ok(None);
+        end if;
+
+        MappedRef := try Tables.InternString(Prog.Strings[cast Ref as int64]);
+      when Code.TargetTypeSelector:
+        const LocalType: uint64 := (Ref div cast 8 as uint64) + Program.FirstDescriptor;
+        MappedRef := Tables.InternType(Prog, LocalType);
+      when Code.TargetTypeId32:
+        MappedRef := Tables.InternType(Prog, Ref);
+      when Code.TargetGlobalData:
+        case Tables.InternGlobal(Prog, Ref) of
+          when Some(const GlobalRef: int64):
+            MappedRef := GlobalRef;
+          when None:
+            return Ok(None);
+        end case;
+      when Code.TargetSymbolCache:
+        case Tables.InternCImport(Prog, Ref) of
+          when Some(const ImportRef: int64):
+            MappedRef := ImportRef;
+          when None:
+            return Ok(None);
+        end case;
+      when Code.TargetCLibrary:
+        MappedRef := Tables.InternCLibrary(Prog, Ref);
+      when Code.TargetData, Code.TargetImport, Code.TargetTrap, Code.TargetTypeTable, Code.TargetRuntimeData, Code.TargetExecutionCells:
+        null;
+      else
+        return Ok(None);
+    end case;
+
+    ArrayList.Append(var Links, cast Site as int64);
+    ArrayList.Append(var Links, cast Kind as int64);
+    ArrayList.Append(var Links, MappedRef);
+  end while;
+
+  const EntryOffset: uint64 := Code.Slot(CodeState, Code.FunctionOffsets, Index);
+  const Routine: Program.Routine := Prog.Routines[cast Index as int64];
+  const SignatureKey: string := Tables.CollectType(Prog, Routine.Signature);
+  var GenericTemplate: string := '';
+  var GenericArgs: array of string := [];
+  const SignedIndex: int64 := cast Index as int64;
+  if SignedIndex in Prog.RoutineGenericOrigins then
+    const Origin: Program.GenericOrigin := Prog.RoutineGenericOrigins[SignedIndex];
+    GenericTemplate := Origin.Key;
+    if Origin.Arguments.Length() > 0 then
+      GenericArgs := array.CreateFilled(Origin.Arguments.Length(), '');
+      for G: int64 := 0 to Origin.Arguments.Length() - 1 do
+        GenericArgs[G] := Tables.CollectType(Prog, cast Origin.Arguments[G] as uint64);
+      end for;
+    end if;
+  end if;
+
+  return Ok(
+    Some(
+      UnitObject.RoutineObject(
+        Name := Tables.RoutineName(SignedIndex),
+        SigKey := Tables.Signature(Prog, Index),
+        UnitName := Routine.ObjectUnit,
+        Captures := Routine.Captures,
+        SignatureKey := SignatureKey,
+        GenericTemplate := GenericTemplate,
+        GenericArgs := GenericArgs,
+        Flags := RoutineFlags,
+        TailWords := MaxTailWords,
+        EntryOffset := cast EntryOffset as int64,
+        Code := Buffer.Snapshot(Body),
+        Links := ArrayList.Finish(Links)
+      )
+    )
+  );
+end function;
+
+end unit;
+

@@ -3,6 +3,7 @@
 Import with `uses Std.Bytes as Bytes;`.
 To read and write checked multi-byte fields, use [Std.Bytes.Binary](bytes/binary.md).
 To find a delimiter in a byte array, use [Std.Bytes.Scan](bytes/scan.md).
+For a non-cryptographic checksum of a byte range or stream, use [Std.Bytes.Xxh64](bytes/xxh64.md).
 Create a buffer with `Empty()`. Use `Append` to add one byte and `AppendBytes`
 to add all bytes from an array. `Reserve(var Data, Count)` records the planned
 capacity. The buffer allocates storage as bytes arrive. Pass a capacity from
@@ -13,6 +14,11 @@ than `Length`.
 `Pop` removes the last byte and returns it as an `option`.
 `Finish` returns an `array of uint8` in insertion order.
 All byte values, including zero, pass through unchanged.
+
+Use `Join(Parts)` to combine an array of byte arrays in order.
+The sum of their lengths must be at most `MaxLength`.
+For three or more parts, `Join` computes the total size once and fills one array.
+The [copy routine](../../../src/fpas/std/bytes/blocks.fpasm) transfers 16 bytes at a time and copies the remaining bytes individually.
 
 The buffer stores bytes in an `array of uint8`. `AppendBytes` adds a block
 directly to the array. After `Pop`, the next append can reuse the vacant slots.

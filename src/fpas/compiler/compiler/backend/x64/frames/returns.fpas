@@ -16,7 +16,7 @@ public type Shape = record
   public References: uint64 := 0;
   // Mixed results need a separate object for a scalar alternative.
   public Split: boolean := false;
-  // Some paths return an existing record instead of writing to the buffer.
+  // Some paths return an existing value instead of writing to the buffer.
   public MayReturnHeap: boolean := false;
 end record;
 
@@ -77,10 +77,6 @@ begin
     if (Last < 0) or (Body.Operations[Last].Destination <> Body.Operand)
       or (Body.Operations[Last].Kind <> Constructor)
     then
-      if Kind <> Types.KindRecord then
-        return Empty;
-      end if;
-
       MayReturnHeap := true;
       continue;
     end if;

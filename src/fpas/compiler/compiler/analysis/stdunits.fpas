@@ -2,43 +2,30 @@
 
 unit Compiler.Analysis.StdUnits;
 
-uses Std.Collections.ArrayList as ArrayList;
-uses Std.Io.Fs as Fs;
 uses Std.Io.Fs.Path as Paths;
-uses Std.Process as Process;
 uses Std.Text.Format as Format;
 
-uses Compiler.Analysis.CheckCache as CheckCache;
-uses Compiler.Project.Manifest as Manifest;
+uses Compiler.Analysis.CheckCache.Stamps as Stamps;
 uses Compiler.Semantic.Driver as Driver;
 uses Compiler.Semantic.Driver.Cache as SemanticCache;
+uses Compiler.Semantic.Driver.Cache.Summary as Summary;
+uses Compiler.Semantic.Driver.Cache.Surface as Surface;
 uses Compiler.Semantic.Model as Model;
 uses Compiler.Source.Files.Fingerprints as Fingerprints;
-uses Compiler.Source.Target as Target;
 uses Compiler.Source.Wire as RawWire;
-uses Compiler.Workspace.Cache as Cache;
 uses Compiler.Workspace.Files as SourceFiles;
 uses Compiler.Workspace.ProjectModel as Projects;
-uses Compiler.Workspace.SdkIndex as SdkIndex;
-uses Compiler.Workspace.StdUnits as WorkspaceStdUnits;
 uses Compiler.Workspace.Store as Workspace;
 
-function ReadSdkDigest(StandardRoot: string): result of (array of uint8, string);
-begin
-  const Style: Paths.Style := Paths.NativeStyle();
-  const IndexPath: string := Paths.Join(StandardRoot, SdkIndex.FileName, Style);
-  case Fs.ReadBytes(IndexPath) of
-    when Ok(const Data: array of uint8):
-      case SdkIndex.Decode(StandardRoot, Data) of
-        when Some(const Loaded: SdkIndex.LoadedSdk):
-          return Ok(Loaded.Digest);
-        when None:
-          return Error('Cannot decode standard-library index ' + IndexPath);
-      end case;
-    when Error(_):
-      return Error('Cannot read standard-library index ' + IndexPath);
-  end case;
-end function;
+// Checked sections for one standard unit, keyed by its path relative to the SDK root.
+public type Entry = record
+  // Fingerprint of the bytes that passed validation.
+  public SourceDigest: array of uint8;
+  // Checked declarations for importers.
+  public InterfacePayload: array of uint8;
+  // Deferred syntax and checked routine bodies.
+  public BodyPayload: array of uint8;
+end record;
 
 // Check Snapshot once. Return the semantic entries relative to Root and leave the
 // checked units with their validation stamps in State for native code generation.
@@ -46,7 +33,7 @@ public function Collect(
   Root: string;
   var Snapshot: Workspace.Snapshot;
   var State: Model.WorkspaceSemantics
-): result of (array of WorkspaceStdUnits.UnitEntry, string);
+): result of (dict of string to Entry, string);
 requires Root <> '';
 begin
   const Style: Paths.Style := Paths.NativeStyle();
@@ -62,13 +49,13 @@ begin
     return Error(Report.Problems[0].Message);
   end if;
 
-  var InterfacesByUnit: ArrayList.Buffer of array of uint8 := ArrayList.Empty();
   const EmptyDigest: array of uint8 := [];
-  for I: int64 := 0 to State.Units.Length() - 1 do
-    ArrayList.Append(var InterfacesByUnit, EmptyDigest);
-  end for;
+  var InterfacesByUnit: array of array of uint8 := array.CreateFilled(
+    State.Units.Length(),
+    EmptyDigest
+  );
 
-  var Entries: ArrayList.Buffer of WorkspaceStdUnits.UnitEntry := ArrayList.Empty();
+  var Entries: dict of string to Entry := [:];
   var Sources: SourceFiles.Cache := Snapshot.Sources;
   for Id: int64 in State.UnitOrder do
     var Item: Model.UnitSemantics := State.Units[Id];
@@ -76,14 +63,14 @@ begin
       continue;
     end if;
 
-    const Own: array of uint8 := SemanticCache.SurfaceDigest(Item.Source);
-    const Dependencies: array of uint8 := SemanticCache.DependencyStamp(
+    const Own: array of uint8 := Surface.Digest(Item.Source);
+    const Dependencies: array of uint8 := Stamps.DependencyStamp(
       State,
       Item,
       InterfacesByUnit
     );
     const SurfaceHash: array of uint8 := Fingerprints.ContentDigest(Own + Dependencies);
-    ArrayList.Set(var InterfacesByUnit, Id, SurfaceHash);
+    InterfacesByUnit[Id] := SurfaceHash;
 
     const UnitPath: string := Item.Source.Document.Path;
     var RelPath: string := '';
@@ -104,32 +91,19 @@ begin
     end case;
 
     const SourceDigest: array of uint8 := Fingerprints.ContentDigest(RawBytes);
-    Item.ValidationStamp := SemanticCache.ValidationStamp(State, Item, SourceDigest, Dependencies);
-    Item.HasParallel := CheckCache.UnitHasParallel(Item);
-    Item.HasStartupGlobal := CheckCache.UnitHasStartupGlobal(State, Item);
-    Item.ExportFlowDigest := SemanticCache.ExportFlowDigest(Item);
-    Item.InterfaceDigest := SemanticCache.InterfaceDigest(
-      State,
-      Item,
-      SurfaceHash,
-      Item.ExportFlowDigest
-    );
-    Item.GenericDigest := SemanticCache.GenericDigest(
-      State,
-      Item,
-      SourceDigest,
-      CheckCache.HasGenericExport(Item)
-    );
-    State.Units[Id] := Item;
-    Item.FlowStamp := SemanticCache.FlowStamp(State, Item, SourceDigest, Dependencies);
+    const Facts: Stamps.Inputs := Stamps.Collect(State, Item, SourceDigest, Dependencies, true);
+    Item.FlowStamp := Facts.Flow;
+    const SummaryBytes: array of uint8 := Summary.Prepare(var Item, true);
+    Stamps.Publish(var Item, Facts, SurfaceHash, SourceDigest);
     Item.FlowValidated := true;
     State.Units[Id] := Item;
-    const Saved: Model.RecordData := Model.RecordData(SourceDigest := SourceDigest);
+    const Saved: Model.RecordData := Model.RecordData(
+      SourceDigest := SourceDigest, SummaryBytes := SummaryBytes
+    );
     const BodyPayload: array of uint8 := SemanticCache.EncodeBodyPayload(
       State,
       Item,
-      Saved,
-      true
+      Saved
     );
     const BodyTag: string := Format.Int64(
       RawWire.Checksum(BodyPayload, 0, BodyPayload.Length()),
@@ -141,55 +115,16 @@ begin
       Saved,
       Own,
       Dependencies,
-      BodyTag,
-      true
+      BodyTag
     );
-    ArrayList.Append(
-      var Entries,
-      WorkspaceStdUnits.UnitEntry(
-        RelPath := RelPath,
-        SourceDigest := SourceDigest,
-        InterfacePayload := InterfacePayload,
-        BodyPayload := BodyPayload
-      )
+    Entries[RelPath] := Entry(
+      SourceDigest := SourceDigest,
+      InterfacePayload := InterfacePayload,
+      BodyPayload := BodyPayload
     );
   end for;
 
-  return Ok(ArrayList.Finish(Entries));
-end function;
-
-// Check every unit in StandardRoot/std.workspace using std.index and encode a std.units bundle.
-public function Build(StandardRoot: string): result of (array of uint8, string);
-requires StandardRoot <> '';
-begin
-  const Style: Paths.Style := Paths.NativeStyle();
-  const Root: string := Paths.Normalize(StandardRoot, Style);
-  const SdkDigest: array of uint8 := try ReadSdkDigest(Root);
-  const Readers: Workspace.ManifestReaders := Workspace.ManifestReaders(
-    Project := Manifest.ReadProjectMetadata,
-    Workspace := Manifest.ReadWorkspaceMetadata
-  );
-  const WorkspacePath: string := Paths.Join(Root, 'std.workspace', Style);
-  var Snapshot: Workspace.Snapshot := Workspace.Open(WorkspacePath, '', Readers);
-  var State: Model.WorkspaceSemantics := Model.Empty();
-  const Entries: array of WorkspaceStdUnits.UnitEntry := try Collect(Root, var Snapshot, var State);
-  var CompilerDigest: array of uint8 := [];
-  case Cache.UnitDigest(Process.ExecutablePath()) of
-    when Ok(const Digest: array of uint8):
-      CompilerDigest := Digest;
-    when Error(_):
-      return Error('Cannot digest compiler executable for std.units build.');
-  end case;
-
-  return Ok(
-    WorkspaceStdUnits.Encode(
-      CheckCache.PayloadVersion,
-      Target.HostTarget(),
-      CompilerDigest,
-      SdkDigest,
-      Entries
-    )
-  );
+  return Ok(Entries);
 end function;
 
 end unit;

@@ -1,0 +1,316 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/build/unit-format.md)
+
+unit Compiler.Backend.X64.Object.Codec;
+
+uses Std.Collections.ArrayList as ArrayList;
+
+uses Compiler.Backend.Bindings.Imports as Imports;
+uses Compiler.Backend.Code as Fixup;
+uses Compiler.Backend.X64.Object.Bundles as Bundles;
+uses Compiler.Backend.X64.Object.Descriptors as Descriptors;
+uses Compiler.Backend.X64.Object.Model as UnitObject;
+uses Compiler.Source.Target as Target;
+uses Compiler.Source.Wire.Stream as Stream;
+
+const ModeFlags: int64 := UnitObject.FlagSerialOnly or UnitObject.FlagNoTailCalls;
+const RoutineFlags: int64 := UnitObject.FlagGlobalPlacesOn or UnitObject.FlagHasGlobalPlace
+  or UnitObject.FlagHasForeignCall
+  or ModeFlags or UnitObject.FlagDroppableInit or UnitObject.FlagPureScalar;
+
+function Magic(): string;
+begin
+  return 'FPAS OBJ 10 ' + Target.HostTarget();
+end function;
+
+// Check all offsets, relocation kinds and references of Obj against the local tables in Data.
+// Link resolution can then check only the targets that depend on the complete program.
+public function ValidLinks(Data: UnitObject.Bundle; Obj: UnitObject.RoutineObject): boolean;
+begin
+  if Obj.Links.Length() mod 3 <> 0 then
+    return false;
+  end if;
+  var At: int64 := 0;
+  while At < Obj.Links.Length() do
+    const Site: int64 := Obj.Links[At];
+    const Kind: int64 := Obj.Links[At + 1];
+    const Ref: int64 := Obj.Links[At + 2];
+    if (Site < 0) or (Site > Obj.Code.Length() - 4) or (Kind < 0) or (Ref < 0) then
+      return false;
+    end if;
+
+    At := At + 3;
+    case cast Kind as uint64 of
+      when Fixup.TargetFunction, Fixup.TargetCallback:
+        if Ref >= Data.Names.Length() then
+          return false;
+        end if;
+      when Fixup.TargetTypeSelector, Fixup.TargetTypeId32:
+        if Ref >= Data.TypeKeys.Length() then
+          return false;
+        end if;
+      when Fixup.TargetGlobalData:
+        if Ref >= Data.Globals.Length() then
+          return false;
+        end if;
+      when Fixup.TargetSymbolCache:
+        if Ref >= Data.CImports.Length() then
+          return false;
+        end if;
+      when Fixup.TargetCLibrary:
+        if Ref >= Data.CLibraries.Length() then
+          return false;
+        end if;
+      when Fixup.TargetString:
+        if Ref >= Data.Strings.Length() then
+          return false;
+        end if;
+      when Fixup.TargetData:
+        if Ref >= Obj.Code.Length() then
+          return false;
+        end if;
+      when Fixup.TargetTypeTable:
+        if Ref <> 0 then
+          return false;
+        end if;
+      when Fixup.TargetImport:
+        if cast Ref as uint64 >= Imports.Count then
+          return false;
+        end if;
+      when Fixup.TargetTrap:
+        if Fixup.TrapField(cast Ref as uint64) = Fixup.Missing then
+          return false;
+        end if;
+      when Fixup.TargetRuntimeData, Fixup.TargetExecutionCells:
+        null;
+      else
+        return false;
+    end case;
+  end while;
+
+  return true;
+end function;
+
+procedure WriteBundle(var Out: Stream.Writer; Data: UnitObject.Bundle);
+begin
+  Stream.Text(var Out, Data.Digest);
+  Stream.Number(var Out, Data.Strings.Length());
+  for Bytes: array of uint8 in Data.Strings do
+    Stream.Frame(var Out, Bytes);
+  end for;
+
+  Stream.Texts(var Out, Data.Names);
+  Stream.Texts(var Out, Data.TypeKeys);
+  Stream.Texts(var Out, Data.Globals);
+  Stream.Texts(var Out, Data.GlobalInits);
+  Stream.Texts(var Out, Data.OwnedGlobalInits);
+  Stream.Texts(var Out, Data.ReleaseRoutines);
+  Stream.Texts(var Out, Data.CImports);
+  Stream.Texts(var Out, Data.CLibraries);
+
+  Stream.Number(var Out, Data.Routines.Length());
+  for Item: UnitObject.RoutineObject in Data.Routines do
+    Stream.Text(var Out, Item.Name);
+    Stream.Text(var Out, Item.SigKey);
+    Stream.Text(var Out, Item.UnitName);
+    Stream.Number(var Out, cast Item.Captures as int64);
+    Stream.Text(var Out, Item.SignatureKey);
+    Stream.Text(var Out, Item.GenericTemplate);
+    Stream.Texts(var Out, Item.GenericArgs);
+    Stream.Number(var Out, Item.Flags);
+    Stream.Number(var Out, Item.TailWords);
+    Stream.Number(var Out, Item.EntryOffset);
+    Stream.Frame(var Out, Item.Code);
+    Stream.Numbers(var Out, Item.Links);
+  end for;
+
+  const ManifestBytes: array of uint8 := if Data.ManifestBytes.Length() > 0 then
+    Data.ManifestBytes
+  else
+    Descriptors.EncodeManifest(Data.Manifest)
+  end if;
+  Stream.Frame(var Out, ManifestBytes);
+end procedure;
+
+function ReadBundle(var Input: Stream.Reader): result of (UnitObject.Bundle, string);
+begin
+  const Digest: string := Stream.ReadText(var Input);
+  const StringCount: int64 := Stream.Count(var Input);
+  const EmptyBytes: array of uint8 := [];
+  var Strings: array of array of uint8 := if StringCount > 0 then
+    array.CreateFilled(StringCount, EmptyBytes)
+  else
+    []
+  end if;
+  for I: int64 := 0 to StringCount - 1 do
+    Strings[I] := Stream.ReadFrame(var Input);
+  end for;
+
+  const Names: array of string := Stream.ReadTexts(var Input);
+  const TypeKeys: array of string := Stream.ReadTexts(var Input);
+  const Globals: array of string := Stream.ReadTexts(var Input);
+  const GlobalInits: array of string := Stream.ReadTexts(var Input);
+  const OwnedGlobalInits: array of string := Stream.ReadTexts(var Input);
+  const ReleaseRoutines: array of string := Stream.ReadTexts(var Input);
+  const CImports: array of string := Stream.ReadTexts(var Input);
+  const CLibraries: array of string := Stream.ReadTexts(var Input);
+  if not Input.Valid or (GlobalInits.Length() <> Globals.Length()) then
+    return Error('Unit object global initializer table is invalid.');
+  end if;
+
+  const Tables: UnitObject.Bundle := UnitObject.Bundle(
+    Digest := Digest,
+    Strings := Strings,
+    Names := Names,
+    TypeKeys := TypeKeys,
+    Globals := Globals,
+    GlobalInits := GlobalInits,
+    OwnedGlobalInits := OwnedGlobalInits,
+    ReleaseRoutines := ReleaseRoutines,
+    CImports := CImports,
+    CLibraries := CLibraries
+  );
+  const RoutineCount: int64 := Stream.Count(var Input);
+  // Twelve fields and at least one machine code byte precede any relocations.
+  const MinRoutineBytes: int64 := 13;
+  if not Input.Valid or (RoutineCount > (Input.Past - Input.Offset) div MinRoutineBytes) then
+    return Error('Unit object routine table is truncated.');
+  end if;
+  const EmptyRoutine: UnitObject.RoutineObject := UnitObject.RoutineObject(
+    Name := '',
+    SigKey := '',
+    EntryOffset := 0,
+    Code := [],
+    Links := []
+  );
+  var Routines: array of UnitObject.RoutineObject := if RoutineCount > 0 then
+    array.CreateFilled(RoutineCount, EmptyRoutine)
+  else
+    []
+  end if;
+  for I: int64 := 0 to RoutineCount - 1 do
+    const Name: string := Stream.ReadText(var Input);
+    const SigKey: string := Stream.ReadText(var Input);
+    const UnitName: string := Stream.ReadText(var Input);
+    const Captures: int64 := Stream.ReadNumber(var Input);
+    const SignatureKey: string := Stream.ReadText(var Input);
+    const GenericTemplate: string := Stream.ReadText(var Input);
+    const GenericArgs: array of string := Stream.ReadTexts(var Input);
+    const Flags: int64 := Stream.ReadNumber(var Input);
+    const TailWords: int64 := Stream.ReadNumber(var Input);
+    const EntryOffset: int64 := Stream.ReadNumber(var Input);
+    const Code: array of uint8 := Stream.ReadFrame(var Input);
+    const Links: array of int64 := Stream.ReadNumbers(var Input);
+    if not Input.Valid or (Name = '') or (SigKey = '') or (Captures < 0)
+      or ((Flags and RoutineFlags) <> Flags) or ((Flags and ModeFlags) = ModeFlags) or (TailWords <
+      0)
+      or (EntryOffset < 0)
+      or (EntryOffset >= Code.Length())
+    then
+      return Error('Unit object routine entry is invalid.');
+    end if;
+
+    Routines[I] := UnitObject.RoutineObject(
+      Name := Name,
+      SigKey := SigKey,
+      UnitName := UnitName,
+      Captures := cast Captures as uint64,
+      SignatureKey := SignatureKey,
+      GenericTemplate := GenericTemplate,
+      GenericArgs := GenericArgs,
+      Flags := Flags,
+      TailWords := TailWords,
+      EntryOffset := EntryOffset,
+      Code := Code,
+      Links := Links
+    );
+    if not ValidLinks(Tables, Routines[I]) then
+      return Error('Unit object relocation is invalid.');
+    end if;
+  end for;
+
+  const ManifestBytes: array of uint8 := Stream.ReadFrame(var Input);
+  if not Input.Valid then
+    return Error('Unit object payload is malformed.');
+  end if;
+
+  return Ok(
+    Tables with
+      Routines := Routines;
+      ManifestBytes := ManifestBytes;
+    end with
+  );
+end function;
+
+// Encode Parts as one code or specialization section of a unit package.
+public function Encode(Parts: array of Bundles.Part): array of uint8;
+ensures (Out: array of uint8): Out.Length() > 0;
+begin
+  var Out: Stream.Writer := Stream.Writer();
+  Stream.Text(var Out, Magic());
+  Stream.Number(var Out, Parts.Length());
+  for Item: Bundles.Part in Parts do
+    Stream.Texts(var Out, Item.RoutineStamps);
+    WriteBundle(var Out, Item.Bundle);
+  end for;
+
+  return Stream.Finish(Out);
+end function;
+
+// Decode Size bytes in Raw at Offset. The package checksum covers the entire section.
+// Specializations requires a stamp per routine. Return None on invalid ranges or data.
+public function DecodeEmbedded(
+  Raw: array of uint8;
+  Offset: int64;
+  Size: int64;
+  Specializations: boolean
+): option of array of Bundles.Part;
+ensures (Found: option of array of Bundles.Part): (Found is None) or (Size > 0);
+begin
+  if (Offset < 0) or (Size <= 0) or (Offset > Raw.Length() - Size) then
+    return None;
+  end if;
+
+  var Input: Stream.Reader := Stream.Reader(Data := Raw, Offset := Offset, Past := Offset + Size);
+  if Stream.ReadText(var Input) <> Magic() then
+    return None;
+  end if;
+
+  const Count: int64 := Stream.Count(var Input);
+  if not Input.Valid or (Count > (Offset + Size - Input.Offset) div 13) then
+    return None;
+  end if;
+
+  var Parts: ArrayList.Buffer of Bundles.Part := ArrayList.Empty();
+  for I: int64 := 0 to Count - 1 do
+    const Stamps: array of string := Stream.ReadTexts(var Input);
+    case ReadBundle(var Input) of
+      when Ok(const Bundle: UnitObject.Bundle):
+        if Specializations then
+          if (Stamps.Length() = 0) or (Stamps.Length() <> Bundle.Routines.Length()) then
+            return None;
+          end if;
+
+          for Stamp: string in Stamps do
+            if Stamp = '' then
+              return None;
+            end if;
+          end for;
+        elsif Stamps.Length() <> 0 then
+          return None;
+        end if;
+
+        ArrayList.Append(var Parts, Bundles.Part(RoutineStamps := Stamps, Bundle := Bundle));
+      when Error(_):
+        return None;
+    end case;
+  end for;
+
+  if not Stream.Done(Input) then
+    return None;
+  end if;
+
+  return Some(ArrayList.Finish(Parts));
+end function;
+
+end unit;
+

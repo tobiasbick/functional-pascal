@@ -305,7 +305,9 @@ Tasks yield after a fixed number of polls at routine entries and loop back edges
 The dispatcher can run top-level task batches, task scopes, and eligible
 [parallel graphs](../../language/concurrency/parallel.md#cpu-budget) on several OS
 threads. It starts CPU workers as tasks need them and caches an idle owned pool
-until process shutdown so repeated parallel work avoids spawning new OS threads.
+until process shutdown. Each gate owns its thread-local key. An independent
+scope restores the previous gate when it closes. The idle pool can then reuse
+its OS threads with their existing worker bindings.
 Each task resumes on the same worker, and the number of admitted tasks can exceed the number of workers.
 `Tasks.Cpu.Open` caps `CpuPoolWidth` to the requested maximum while preserving the cached capacity in `CpuPoolBudget`.
 I/O workers continue requests while tasks wait or use the CPU.

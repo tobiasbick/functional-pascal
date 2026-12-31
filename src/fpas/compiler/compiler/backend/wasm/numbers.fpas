@@ -166,8 +166,6 @@ begin
           Buffer.Byte(Out, $9F);
         when 'trunc':
           Buffer.Byte(Out, $9D);
-        when 'copysign', '_copysign':
-          Buffer.Byte(Out, $A6);
         else
           return false;
       end case;

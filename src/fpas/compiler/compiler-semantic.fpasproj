@@ -6,6 +6,9 @@
   "exports": [
     "Compiler.Semantic.Driver",
     "Compiler.Semantic.Driver.Cache",
+    "Compiler.Semantic.Driver.Cache.Summary",
+    "Compiler.Semantic.Driver.Cache.Surface",
+    "Compiler.Semantic.Driver.Cache.Syntax",
     "Compiler.Semantic.Driver.Sources",
     "Compiler.Semantic.Expressions.Patterns.Values",
     "Compiler.Semantic.Fpasm.Catalog",

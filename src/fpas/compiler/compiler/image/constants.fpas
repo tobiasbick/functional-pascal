@@ -2,8 +2,6 @@
 
 unit Compiler.Image.Constants;
 
-uses Std.Collections.ArrayList as ArrayList;
-
 uses Compiler.Image.TypeTable as Table;
 uses Compiler.Metadata.Encoding as ImageWire;
 uses Compiler.Source.Wire as Wire;
@@ -11,8 +9,8 @@ uses Compiler.Ssa.Model as Ssa;
 uses Compiler.Ssa.Opcodes as Op;
 uses Compiler.Ssa.Program as Program;
 
-var Strings: ArrayList.Buffer of array of uint8 := ArrayList.Empty();
-var Entries: ArrayList.Buffer of Program.Constant := ArrayList.Empty();
+var Strings: array of array of uint8 := [];
+var Entries: array of Program.Constant := [];
 
 // UTF-8 line feed bytes for emitted console output.
 public const NewlineText: array of uint8 := #10.ToUtf8Bytes();
@@ -42,8 +40,8 @@ end function;
 // Append UTF-8 Bytes to the string pool and return their string index.
 public function AddString(Bytes: array of uint8): int64;
 begin
-  const Index: int64 := ArrayList.Length(Strings);
-  ArrayList.Append(var Strings, Bytes);
+  const Index: int64 := Strings.Length();
+  Strings := Strings + [Bytes];
   return Index;
 end function;
 
@@ -51,16 +49,14 @@ end function;
 // used by both SSA loads and the assembled program.
 public function AddBits(ValueType: int64; Stored: int64; Low: uint64; High: uint64): int64;
 begin
-  const Index: int64 := ArrayList.Length(Entries);
-  ArrayList.Append(
-    var Entries,
-    Program.Constant(
-      TypeId := cast ValueType as uint64,
-      Low := Low,
-      High := High,
-      Scalar := Op.IsUnboxedScalar(cast Stored as uint64)
-    )
+  const Index: int64 := Entries.Length();
+  const Entry: Program.Constant := Program.Constant(
+    TypeId := cast ValueType as uint64,
+    Low := Low,
+    High := High,
+    Scalar := Op.IsUnboxedScalar(cast Stored as uint64)
   );
+  Entries := Entries + [Entry];
   return Index;
 end function;
 
@@ -110,7 +106,7 @@ end function;
 // Return a load of constant Index into Destination at source instruction Pc.
 public function SsaLoad(Index: int64; Destination: int64; Pc: int64): Ssa.Instruction;
 begin
-  const Data: Program.Constant := ArrayList.Get(Entries, Index);
+  const Data: Program.Constant := Entries[Index];
   const Bits: uint64 := if Data.Scalar then
     Data.Low
   else
@@ -129,32 +125,32 @@ end function;
 // Return the registered constants in index order.
 public function AllConstants(): array of Program.Constant;
 begin
-  return ArrayList.Finish(Entries);
+  return Entries;
 end function;
 
 // Return all interned UTF-8 byte strings in index order.
 public function AllStrings(): array of array of uint8;
 begin
-  return ArrayList.Finish(Strings);
+  return Strings;
 end function;
 
 // Return the number of interned strings currently in the pool.
 public function StringCount(): int64;
 begin
-  return ArrayList.Length(Strings);
+  return Strings.Length();
 end function;
 
 // Return the UTF-8 bytes stored at string index Index.
 public function StringAt(Index: int64): array of uint8;
 begin
-  return ArrayList.Get(Strings, Index);
+  return Strings[Index];
 end function;
 
 // Clear both tables and restart their indices at zero.
 public procedure Reset();
 begin
-  Strings := ArrayList.Empty();
-  Entries := ArrayList.Empty();
+  Strings := [];
+  Entries := [];
 end procedure;
 
 end unit;

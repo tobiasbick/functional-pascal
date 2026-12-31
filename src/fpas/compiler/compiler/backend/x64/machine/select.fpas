@@ -124,7 +124,7 @@ end function;
 function InlineObject(Prog: Program.Module; Graph: Ssa.Graph; Step: Ssa.Instruction): boolean;
 begin
   case Step.Kind of
-    when Op.GetField, Op.GetTag, Op.EnumOrdinal, Op.ProvenElementRead, Op.AllocArray, Op.InitElement:
+    when Op.GetField, Op.GetTag, Op.EnumOrdinal, Op.ProvenElementRead:
       return true;
     when Op.Length, Op.GetIndex:
       return Types.Kind(Prog, Graph.ValueTypes[Step.Inputs[0]]) = Types.KindArray;
@@ -181,34 +181,36 @@ begin
       return Choice(Form := Machine.Form.HostCall);
     when Op.CallC, Op.CallCPointer, Op.CSymbol:
       return Choice(Form := Machine.Form.ForeignCall);
-    when Op.MakeAggregate, Op.MakeVariant, Op.MakeClosure, Op.MakeOwnedObject, Op.GetField, Op.TakeField, Op.GetIndex, Op.ProvenElementRead, Op.GetTag, Op.Length, Op.DictKeyAt, Op.DictTryGet, Op.DictRemove, Op.Contains, Op.EnumOrdinal, Op.StringChr, Op.StringUtf8Bytes, Op.StringHash, Op.ValueText, Op.StringFromUtf8, Op.BytesSlice, Op.ArraySlice, Op.Arguments, Op.Platform, Op.ExecutablePath, Op.SetExitCode:
+    when Op.AllocArray, Op.InitElement, Op.MakeAggregate, Op.MakeVariant, Op.MakeClosure, Op.MakeOwnedObject, Op.GetField, Op.TakeField, Op.GetIndex, Op.ProvenElementRead, Op.GetTag, Op.Length, Op.DictKeyAt, Op.DictTryGet, Op.DictRemove, Op.Contains, Op.EnumOrdinal, Op.StringChr, Op.StringUtf8Bytes, Op.StringHash, Op.ValueText, Op.StringFromUtf8, Op.BytesSlice, Op.ArraySlice, Op.Arguments, Op.Platform, Op.ExecutablePath, Op.SetExitCode:
       return Choice(Form := Machine.Form.ManagedOperation);
-    when Op.ReplaceField, Op.ReplaceIndex, Op.Concat, Op.StoreBorrow, Op.Share:
+    when Op.ReplaceField, Op.ReplaceIndex, Op.Concat, Op.LoadBorrow, Op.StoreBorrow, Op.Share:
       return Choice(Form := Machine.Form.UpdateOperation);
     else
       return Choice(Form := Machine.Form.RuntimeOperation);
   end case;
 end function;
 
-function TraceSite(Graph: Ssa.Graph; Step: Ssa.Instruction): boolean;
+// Report whether Step in Graph emits only inline operations without checked failures.
+// This also permits an unlinked leaf frame when runtime hooks are inactive.
+public function InlineOnly(Graph: Ssa.Graph; Step: Ssa.Instruction): boolean;
 begin
-  if Graph.Debugging then
-    return true;
-  end if;
-
   case Step.Kind of
-    when Op.ConstBits, Op.CopyValue, Op.BoolNot, Op.InMask, Op.FloatAbs, Op.WordIntrinsic, Op.KernelCast, Op.KernelSelect, Op.KernelFloat, Op.SpanAddress, Op.SpanLength, Op.SpanKeep, Op.ByteSplat, Op.ByteBinary, Op.ByteMask, Op.FeatureTest, Op.StaticText, Op.RuntimeCallback, Op.InitElement, Op.Share, Op.AtomicFence, Op.CpuPause:
-      return false;
-    when Op.AtomicLoad, Op.AtomicStore, Op.AtomicExchange, Op.AtomicCompareExchange, Op.AtomicFetchAdd:
-      return Graph.ValueTypes[Step.Inputs[0]] = Op.TypeAddress;
-    when Op.LoadConst:
-      return not Step.HasBits;
-    when Op.BitAnd, Op.BitOr, Op.BitXor, Op.BitNot:
-      return (Step.Destination < 0) or not Op.IsMachineInt(Graph.ValueTypes[Step.Destination]);
-    when Op.Compare:
-      return not Op.IsUnboxedScalar(Graph.ValueTypes[Step.Inputs[0]]);
-    else
+    when Op.ConstBits, Op.CopyValue, Op.BoolNot, Op.InMask, Op.WordIntrinsic, Op.KernelCast, Op.KernelSelect, Op.KernelFloat, Op.SpanAddress, Op.SpanLength, Op.SpanKeep, Op.ByteSplat, Op.ByteBinary, Op.ByteMask, Op.FeatureTest, Op.StaticText, Op.RuntimeCallback, Op.Share, Op.AtomicFence, Op.CpuPause:
       return true;
+    when Op.LoadBorrow, Op.StoreBorrow:
+      return Step.Bits = Op.DirectBorrow;
+    when Op.FloatAbs:
+      return Graph.ValueTypes[Step.Destination] = Op.TypeFloat64;
+    when Op.AtomicLoad, Op.AtomicStore, Op.AtomicExchange, Op.AtomicCompareExchange, Op.AtomicFetchAdd:
+      return Graph.ValueTypes[Step.Inputs[0]] <> Op.TypeAddress;
+    when Op.LoadConst:
+      return Step.HasBits;
+    when Op.BitAnd, Op.BitOr, Op.BitXor, Op.BitNot:
+      return (Step.Destination >= 0) and Op.IsMachineInt(Graph.ValueTypes[Step.Destination]);
+    when Op.Compare:
+      return Op.IsUnboxedScalar(Graph.ValueTypes[Step.Inputs[0]]);
+    else
+      return false;
   end case;
 end function;
 
@@ -232,7 +234,7 @@ begin
     Storage := Selected.Storage,
     InputStorage := Selected.InputStorage,
     Pc := Step.Pc,
-    TraceSite := TraceSite(Graph, Step)
+    TraceSite := Graph.Debugging or ((Step.Kind <> Op.InitElement) and not InlineOnly(Graph, Step))
   );
 end function;
 

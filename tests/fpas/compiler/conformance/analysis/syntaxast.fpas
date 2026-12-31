@@ -11,9 +11,12 @@ uses Std.Test.Assert as Assert;
 
 uses Compiler.Project.Manifest as Manifest;
 uses Compiler.Semantic.Driver.Cache as Cache;
+uses Compiler.Semantic.Driver.Cache.Syntax as Tree;
 uses Compiler.Semantic.Model as Model;
 uses Compiler.Source.Diagnostics as Diagnostics;
 uses Compiler.Source.Directives as Directives;
+uses Compiler.Source.Files.Fingerprints as Fingerprints;
+uses Compiler.Source.Files.Inputs as Inputs;
 uses Compiler.Source.Wire.Stream as Wire;
 uses Compiler.Syntax.Nodes as Nodes;
 uses Compiler.Syntax.Parser as Parser;
@@ -200,11 +203,11 @@ begin
   );
   const Digest: array of uint8 := array.CreateFilled(40, cast 0 as uint8);
   const Payload: array of uint8 := Cache.EncodeInterfacePayload(
-    Model.Empty(), UnitData, Model.RecordData(), Digest, Digest, 'body', true
+    Model.Empty(), UnitData, Model.RecordData(), Digest, Digest, 'body'
   );
   const Saved: Model.RecordData := Cache.DecodeInterfacePayload(Payload, Digest);
-  const Restored: Pool.SyntaxFile := Cache.DecodeSyntax(
-    Saved.DeclSyntaxBytes, File.Document, File.Heading
+  const Restored: Pool.SyntaxFile := Tree.Decode(
+    Wire.Reader(Data := Saved.DeclSyntaxBytes), File.Document, File.Heading, 0
   ).Unwrap();
   Assert.Equal(File, Restored);
 
@@ -215,7 +218,48 @@ begin
   Assert.Equal(File.ProgramBody, Wire.ReadNumber(var Header));
   // The number encoding stores zero (the invalid syntax tag) as byte one.
   Corrupt[Header.Offset] := 1;
-  Assert.IsTrue(Cache.DecodeSyntax(Corrupt, File.Document, File.Heading) = None);
+  Assert.IsTrue(Tree.Decode(Wire.Reader(Data := Corrupt), File.Document, File.Heading, 0) = None);
+end procedure;
+
+function Sparse(Kind: Nodes.Kind; Count: int64; Ids: array of int64): Wire.Reader;
+begin
+  var Output: Wire.Writer := Wire.Writer();
+  Wire.Number(var Output, Count);
+  Wire.Number(var Output, 0);
+  Wire.Number(var Output, -1);
+  Wire.Number(var Output, Ids.Length());
+  for Id: int64 in Ids do
+    Wire.Number(var Output, Id);
+    Wire.Number(var Output, Nodes.KindCode(Kind));
+    Wire.Number(var Output, 0);
+    Wire.Number(var Output, 0);
+    Wire.Number(var Output, 0);
+  end for;
+
+  return Wire.Reader(Data := Wire.Finish(Output));
+end function;
+
+@Test.Fact
+procedure RejectsDuplicateMissingAndUnboundedDeclarationNodes();
+begin
+  const File: Pool.SyntaxFile := Parser.ParseFile(
+    Directives.Prepare('sample.fpas', 'unit Sample; end unit;'.ToUtf8Bytes())
+  );
+  const Kind: Nodes.Kind := File.Tree.Nodes[File.Root].Tag;
+  const Valid: Pool.SyntaxFile := Tree.Decode(
+    Sparse(Kind, 3, [0, 2]), File.Document, File.Heading, 32
+  ).Unwrap();
+  Assert.Equal(3, Valid.Tree.Count);
+  Assert.Equal(Nodes.Kind.Invalid, Valid.Tree.Nodes[1].Tag);
+  for Ids: array of int64 in [[0, 0], [2, 0], [1, 2], [0, 3]] do
+    Assert.IsTrue(Tree.Decode(Sparse(Kind, 3, Ids), File.Document, File.Heading, 32) is None);
+  end for;
+
+  Assert.IsTrue(
+    Tree.Decode(
+      Sparse(Kind, 2147483647, [0, 2]), File.Document, File.Heading, 32
+    ) is None
+  );
 end procedure;
 
 @Test.Fact
@@ -323,6 +367,14 @@ begin
   end if;
 
   Harness.Write(Root, 'same.fpas', 'unit Edited; end unit;');
+
+  Inputs.BeginDigestCapture(Inputs.Snapshot());
+  const Cached: Files.Entry := Files.HeaderWithUses(var State.Sources, UnitPath, true).Unwrap();
+  const Seen: Inputs.Snapshot := Inputs.EndCapture();
+  Assert.IsTrue(Seen.Consistent);
+  Assert.Equal(Fingerprints.ContentDigest('unit Same; end unit;'.ToUtf8Bytes()), Cached.Digest);
+  Assert.Equal(Cached.Digest, Seen.Digests[UnitPath]);
+  Assert.IsFalse(Fingerprints.MatchesDigest(UnitPath, Cached.Digest));
 
   case Workspace.Parse(var State, Root + '/./same.fpas') of
     when Some(const Parsed: Pool.SyntaxFile):

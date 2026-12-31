@@ -2,7 +2,6 @@
 
 unit Compiler.Lowering.Symbols.Units;
 
-uses Std.Collections.LinkedHashMap as Maps;
 uses Std.Text.Strings as Strings;
 
 uses Compiler.Source.Diagnostics.Origin as Origin;
@@ -60,7 +59,7 @@ end record;
 
 var Units: dict of string to int64 := [:];
 var UserUnits: dict of string to string := [:];
-var UnitExports: Maps.Table of (string, boolean) := Maps.Empty(Maps.HashText);
+var UnitExports: dict of string to boolean := [:];
 var CurrentUnit: string := '';
 var CurrentProject: string := '';
 var EntryProject: string := '';
@@ -78,7 +77,7 @@ public procedure Reset();
 begin
   Units := [:];
   UserUnits := [:];
-  UnitExports := Maps.Empty(Maps.HashText);
+  UnitExports := [:];
   CurrentUnit := '';
   CurrentProject := '';
   EntryProject := '';
@@ -198,7 +197,7 @@ end function;
 // Register Name as a public symbol of the active unit.
 public procedure ExportName(Name: string);
 begin
-  Maps.Set(var UnitExports, ScopedName(Name), true);
+  UnitExports[ScopedName(Name)] := true;
 end procedure;
 
 // Split a qualified name at its first dot separator.
@@ -236,7 +235,7 @@ begin
   const UnitName: string := UserUnits[Alias];
   OnLookupUnit(UnitName);
   const Key: string := UnitName + '.' + Member;
-  if not Maps.Contains(UnitExports, Key) then
+  if not (Key in UnitExports) then
     Origin.FailAt(Position, 'Unit does not export ' + Member);
   end if;
 

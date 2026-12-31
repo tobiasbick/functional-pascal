@@ -15,6 +15,18 @@ uses Compiler.Ssa.Scratch as Scratch;
 uses Compiler.Ssa.Verify as Verify;
 uses Runtime.Memory as Mem;
 
+function Assign(
+  Graph: Ssa.Graph;
+  Target: RegAlloc.TargetDesc;
+  Poll: boolean;
+  Fast: boolean
+): RegAlloc.Assignment;
+begin
+  const Prog: Program.Module := Program.Module();
+  using const Live: Liveness.Intervals := Liveness.Compute(Graph, Poll, Target.InlineReads, Fast);
+  return RegAlloc.Allocate(Prog, Graph, Target, Live);
+end function;
+
 function ScalarGraph(
   EntryTypes: array of uint64;
   ResultType: uint64;
@@ -66,20 +78,10 @@ begin
   end for;
 
   Assert.Equal('', Verify.Check(Graph));
-  const Normal: RegAlloc.Assignment := RegAlloc.Allocate(
-    Program.Module(),
-    Graph,
-    RegAlloc.TargetDesc(),
-    false
-  );
-  const Fast: RegAlloc.Assignment := RegAlloc.AllocateFast(Program.Module(), Graph);
+  const Normal: RegAlloc.Assignment := Assign(Graph, RegAlloc.TargetDesc(), false, false);
+  const Fast: RegAlloc.Assignment := Assign(Graph, RegAlloc.TargetDesc(), false, true);
   Graph.Debugging := true;
-  const Debug: RegAlloc.Assignment := RegAlloc.Allocate(
-    Program.Module(),
-    Graph,
-    RegAlloc.TargetDesc(),
-    false
-  );
+  const Debug: RegAlloc.Assignment := Assign(Graph, RegAlloc.TargetDesc(), false, false);
   for Plan: RegAlloc.Assignment in [Normal, Fast, Debug] do
     Assert.IsTrue(Plan.ValueSpill[2] <> Plan.ValueSpill[3]);
     for Id: int64 := 2 to 4 do
@@ -126,32 +128,32 @@ begin
     FloatRegisters := [2]
   );
   Assert.Equal('', Verify.Check(G));
-  const Local: RegAlloc.Assignment := RegAlloc.Allocate(Program.Module(), G, Target, false);
+  const Local: RegAlloc.Assignment := Assign(G, Target, false, false);
   Assert.Equal(10, Local.ValueReg[0]);
   Assert.Equal(10, Local.ValueReg[7]);
   Assert.Equal(10, Local.ValueReg[4]);
   Assert.Equal(-1, Local.ValueSpill[4]);
 
   G.Blocks[1].Backward := true;
-  const Polled: RegAlloc.Assignment := RegAlloc.Allocate(Program.Module(), G, Target, true);
+  const Polled: RegAlloc.Assignment := Assign(G, Target, true, false);
   Assert.Equal(-1, Polled.ValueReg[4]);
   G.Blocks[1].Backward := false;
 
   G.Blocks[1].Edges[1].Arguments := [0];
   Assert.Equal('', Verify.Check(G));
-  const Other: RegAlloc.Assignment := RegAlloc.Allocate(Program.Module(), G, Target, false);
+  const Other: RegAlloc.Assignment := Assign(G, Target, false, false);
   Assert.Equal(-1, Other.ValueReg[4]);
   Assert.IsTrue(Other.ValueSpill[4] >= 0);
 
   G.Blocks[1].Edges[1].Arguments := [5];
   G.Blocks[1].Operations[2].Inputs := [4, 0];
   Assert.Equal('', Verify.Check(G));
-  const Compare: RegAlloc.Assignment := RegAlloc.Allocate(Program.Module(), G, Target, false);
+  const Compare: RegAlloc.Assignment := Assign(G, Target, false, false);
   Assert.Equal(-1, Compare.ValueReg[4]);
   G.Blocks[1].Operations[2].Inputs := [4, 5];
   G.Blocks[3].Operand := 4;
   Assert.Equal('', Verify.Check(G));
-  const Later: RegAlloc.Assignment := RegAlloc.Allocate(Program.Module(), G, Target, false);
+  const Later: RegAlloc.Assignment := Assign(G, Target, false, false);
   Assert.Equal(-1, Later.ValueReg[4]);
 end procedure;
 
@@ -224,6 +226,43 @@ begin
   const Incoming: array of uint64 := [0, 1];
   Assert.Equal(Incoming, Scratch.U64SliceToArray(LiveIn, 0, 2));
   Assert.Equal(cast 7 as uint64, Scratch.GetU64(LiveOut, 0));
+end procedure;
+
+@Test.Fact
+procedure SparseIntervalsShareTheCallPositionsAcrossBlocks();
+begin
+  const Types: array of uint64 := array.CreateFilled(65, Op.TypeInt64);
+  const Graph: Ssa.Graph := ScalarGraph(
+    Types, Op.TypeInt64, Types + [Op.TypeInt64],
+    [
+      Ssa.Block(
+        Parameters := array.Generate(
+          65, function(I: int64): int64 begin
+            return I;
+          end function
+        ),
+        Backward := true, Edges := [Ssa.Edge(Target := 1)]
+      ),
+      Ssa.Block(
+        Operations := [Ssa.Instruction(Kind := Op.Add, Inputs := [63, 64], Destination := 65)],
+        Terminator := Op.TermReturn, Operand := 65
+      )
+    ]
+  );
+  Assert.Equal('', Verify.Check(Graph));
+
+  using const Live: Liveness.Intervals := Liveness.Compute(Graph, true, true, false);
+  Assert.Equal(6, Live.Positions);
+  Assert.Equal(2, Live.LiveOutWords);
+  Assert.Equal(cast 1 as uint64 shl 63, Scratch.GetU64(Live.LiveOut, 0));
+  Assert.Equal(cast 1 as uint64, Scratch.GetU64(Live.LiveOut, 1));
+  Assert.Equal(0, Scratch.GetIdx(Live.Starts, 64));
+  Assert.Equal(3, Scratch.GetIdx(Live.Ends, 64));
+  Assert.Equal(3, Scratch.GetIdx(Live.Starts, 65));
+  Assert.Equal(5, Scratch.GetIdx(Live.Ends, 65));
+
+  const Expected: array of uint64 := [0, 1, 1, 2];
+  Assert.Equal(Expected, Scratch.U64SliceToArray(Live.Calls, 0, 4));
 end procedure;
 
 @Test.Fact
@@ -318,7 +357,7 @@ begin
   const F: uint64 := Op.TypeFloat64;
   const W: uint64 := Op.TypeInt32;
   const Graph: Ssa.Graph := ScalarGraph(
-    [W], W, [W, F, F, F, W],
+    [W], W, [W, F, F, F, W, F, W],
     [
       Ssa.Block(
         Parameters := [0],
@@ -332,22 +371,27 @@ begin
             Inputs := [1, 2],
             Pc := 3
           ),
-          Ssa.Instruction(Kind := Op.KernelConvert, Destination := 4, Inputs := [3], Pc := 4)
+          Ssa.Instruction(Kind := Op.KernelConvert, Destination := 4, Inputs := [3], Pc := 4),
+          Ssa.Instruction(Kind := Op.Convert, Destination := 5, Inputs := [4], Pc := 5),
+          Ssa.Instruction(Kind := Op.KernelConvert, Destination := 6, Inputs := [5], Pc := 6)
         ],
         Terminator := Op.TermReturn,
-        Operand := 4
+        Operand := 6
       )
     ]
   );
   Assert.Equal('', Verify.Check(Graph));
   const Target: RegAlloc.TargetDesc := RegAlloc.TargetDesc(FloatRegisters := [1, 2, 3]);
-  const Plan: RegAlloc.Assignment := RegAlloc.Allocate(Program.Module(), Graph, Target, false);
+  const Plan: RegAlloc.Assignment := Assign(Graph, Target, false, false);
   for Id: int64 := 1 to 3 do
     Assert.IsTrue(Plan.ValueFloat[Id] > 0);
     Assert.Equal(-1, Plan.ValueSpill[Id]);
   end for;
 
-  Assert.IsTrue(Plan.ValueFloat[1] <> Plan.ValueFloat[2]);
+  Assert.Equal(1, Plan.ValueFloat[1]);
+  Assert.Equal(2, Plan.ValueFloat[2]);
+  Assert.Equal(3, Plan.ValueFloat[3]);
+  Assert.Equal(1, Plan.ValueFloat[5]);
 end procedure;
 
 @Test.Fact
@@ -374,7 +418,7 @@ begin
   );
   Assert.Equal('', Verify.Check(Graph));
   const Target: RegAlloc.TargetDesc := RegAlloc.TargetDesc(FloatRegisters := [1]);
-  const Plan: RegAlloc.Assignment := RegAlloc.Allocate(Program.Module(), Graph, Target, false);
+  const Plan: RegAlloc.Assignment := Assign(Graph, Target, false, false);
   Assert.Equal(1, Plan.ValueFloat[1]);
   Assert.Equal(-1, Plan.ValueSpill[1]);
   Assert.IsTrue(Plan.ValueSpill[2] >= 0);
@@ -413,7 +457,7 @@ begin
   const Target: RegAlloc.TargetDesc := RegAlloc.TargetDesc(
     CallerSaved := [10, 11], CalleeSaved := [3, 12], NextRegister := [-1, 7, -1, 7, -1]
   );
-  const Plan: RegAlloc.Assignment := RegAlloc.Allocate(Program.Module(), Graph, Target, false);
+  const Plan: RegAlloc.Assignment := Assign(Graph, Target, false, false);
 
   Assert.IsTrue(Plan.ValueReg[1] in Target.CalleeSaved);
   Assert.Equal(7, Plan.ValueReg[3]);
@@ -475,7 +519,7 @@ begin
     CallerSaved := [10, 11],
     CalleeSaved := [3, 12]
   );
-  const Plan: RegAlloc.Assignment := RegAlloc.Allocate(Program.Module(), Graph, Target, false);
+  const Plan: RegAlloc.Assignment := Assign(Graph, Target, false, false);
   // Entry param 0 receives a caller-saved register before the call.
   Assert.Equal(10, Plan.ValueReg[0]);
   // Word constant 2 has no location, because the encoder writes it at each use.
@@ -496,15 +540,52 @@ begin
   // Debug graphs disable register allocation and assign unique spill slots.
   var DebugGraph: Ssa.Graph := Graph;
   DebugGraph.Debugging := true;
-  const DebugPlan: RegAlloc.Assignment := RegAlloc.Allocate(
-    Program.Module(),
-    DebugGraph,
-    Target,
-    false
-  );
+  const DebugPlan: RegAlloc.Assignment := Assign(DebugGraph, Target, false, false);
   Assert.Equal(-1, DebugPlan.ValueReg[2]);
   Assert.IsFalse(DebugPlan.Constant[2]);
   Assert.Equal(0, DebugPlan.UsedCallee.Length());
+end procedure;
+
+@Test.Fact
+procedure ReusesAllLocationsAfterSimultaneousLastReads();
+begin
+  const Width: int64 := 64;
+  var Steps: array of Ssa.Instruction := [];
+  for Wave: int64 := 0 to 1 do
+    var Args: array of int64 := [];
+    for I: int64 := 1 to Width do
+      const Id: int64 := Wave * Width + I;
+      Steps := Steps + [Ssa.Instruction(Kind := Op.CopyValue, Destination := Id, Inputs := [0])];
+      Args := Args + [Id];
+    end for;
+
+    Steps := Steps + [
+      Ssa.Instruction(Kind := Op.Call, Destination := -1, Inputs := Args, Aux0 := 5)
+    ];
+  end for;
+  const Graph: Ssa.Graph := ScalarGraph(
+    [Op.TypeInt64], Op.TypeInt64, array.CreateFilled(2 * Width + 1, Op.TypeInt64),
+    [Ssa.Block(Parameters := [0], Operations := Steps, Terminator := Op.TermReturn, Operand := 0)]
+  );
+  Assert.Equal('', Verify.Check(Graph));
+
+  const Plan: RegAlloc.Assignment := Assign(
+    Graph, RegAlloc.TargetDesc(CallerSaved := [10], CalleeSaved := [3, 12]), false, false
+  );
+  Assert.Equal([3, 12], Plan.UsedCallee);
+  Assert.Equal(3, Plan.ValueReg[0]);
+  Assert.Equal(Width - 1, Plan.SpillTraced.Length());
+  for Wave: int64 := 0 to 1 do
+    const Start: int64 := Wave * Width + 1;
+    Assert.Equal(12, Plan.ValueReg[Start]);
+    var Seen: dict of int64 to boolean := [:];
+    for I: int64 := Start + 1 to Start + Width - 1 do
+      const Slot: int64 := Plan.ValueSpill[I];
+      Assert.IsTrue((Slot >= 0) and (Slot < Width - 1));
+      Assert.IsFalse(Slot in Seen);
+      Seen[Slot] := true;
+    end for;
+  end for;
 end procedure;
 
 @Test.Fact
@@ -540,7 +621,7 @@ begin
     CalleeSaved := [3, 12],
     InlineReads := true
   );
-  const Plan: RegAlloc.Assignment := RegAlloc.Allocate(Program.Module(), Graph, Target, false);
+  const Plan: RegAlloc.Assignment := Assign(Graph, Target, false, false);
   // Value 0 is live into Call, so it stays in its ABI slot; value 1 is call-free and gets r10.
   Assert.Equal(-1, Plan.ValueReg[0]);
   Assert.Equal(10, Plan.ValueReg[1]);

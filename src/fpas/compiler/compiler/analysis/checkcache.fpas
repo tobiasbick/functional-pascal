@@ -2,41 +2,38 @@
 
 unit Compiler.Analysis.CheckCache;
 
-uses Std.Bytes as ByteBuf;
-uses Std.Collections.ArrayList as ArrayList;
 uses Std.Collections.Arrays as Arrays;
-uses Std.Collections.LinkedHashMap as Maps;
-uses Std.Io.Fs as Fs;
 uses Std.Io.Fs.Path as Paths;
 uses Std.Process as Process;
 uses Std.Text.Format as Format;
 
+uses Compiler.Analysis.CheckCache.Stamps as Stamps;
 uses Compiler.Semantic.Driver as Driver;
 uses Compiler.Semantic.Driver.Cache as SemanticCache;
+uses Compiler.Semantic.Driver.Cache.Summary as Summary;
+uses Compiler.Semantic.Driver.Cache.Surface as Surface;
+uses Compiler.Semantic.Driver.Cache.Syntax as Tree;
 uses Compiler.Semantic.Driver.Sources as Discovery;
 uses Compiler.Semantic.Model as Model;
 uses Compiler.Source.Directives as Directives;
 uses Compiler.Source.Files.Fingerprints as Fingerprints;
 uses Compiler.Source.Files.Inputs as Inputs;
-uses Compiler.Source.Files.Listings as Listings;
 uses Compiler.Source.Target as Target;
 uses Compiler.Source.Wire as RawWire;
+uses Compiler.Source.Wire.Stream as Wire;
 uses Compiler.Syntax.Nodes as Nodes;
 uses Compiler.Syntax.Parser as Parser;
 uses Compiler.Syntax.Pool as Pool;
 uses Compiler.Workspace.Cache as Artifacts;
 uses Compiler.Workspace.Cache.Policy as Policy;
+uses Compiler.Workspace.Cache.Units as UnitCache;
 uses Compiler.Workspace.Files as SourceFiles;
 uses Compiler.Workspace.FpLib as FpLib;
 uses Compiler.Workspace.FpUnit as FpUnit;
-uses Compiler.Workspace.StdUnits as StdUnits;
 uses Compiler.Workspace.Store as Workspace;
 
-// Filename suffix and storage version for one cached source unit package.
-public const Suffix: string := '.fpunit';
-
-// Payload format version for checked unit cache entries and prebuilt std.units bundles.
-public const PayloadVersion: string := '24';
+// Payload format version for checked unit cache entries.
+const PayloadVersion: string := '28';
 
 type UnitMeta = record
   public Cache: Session := Session();
@@ -45,22 +42,11 @@ type UnitMeta = record
   public Dependencies: array of uint8 := [];
   public SurfaceHash: array of uint8 := [];
   public Cacheable: boolean := false;
-  public Restored: boolean := false;
-  public WasDirty: boolean := false;
-  public GenericExport: boolean := false;
-  public PreviouslyValidated: boolean := false;
   public BodyProblemCount: int64 := 0;
-  public DecodedSummary: option of Model.FlowSummary := None;
 end record;
 
-var CachedStdRoot: string := '';
-var CachedStdDigest: array of uint8 := [];
-var CachedCompilerDigest: array of uint8 := [];
 var CachedProcessDigest: array of uint8 := [];
 var CachedProcessDigestLoaded: boolean := false;
-var CachedStdLoaded: boolean := false;
-var CachedStdLib: option of FpLib.ArchiveIndex := None;
-var CachedStdIndex: option of StdUnits.BundleIndex := None;
 
 function CompilerExecutableDigest(): option of array of uint8;
 begin
@@ -106,7 +92,7 @@ begin
     when Some(const Digest: array of uint8):
       return Session(
         Directory := Directory,
-        Tool := Suffix + ':' + PayloadVersion + ':' + Fingerprints.Text(
+        Tool := FpUnit.Extension + ':' + PayloadVersion + ':' + Fingerprints.Text(
           Digest
         ) + ':' + Target.CacheKey(),
         Qualifier := if Target.Wasm() then
@@ -123,7 +109,7 @@ end function;
 
 function Location(Cache: Session; Path: string): string;
 begin
-  return Artifacts.LocationFor(Cache.Directory, Path, Cache.Qualifier + Suffix);
+  return Artifacts.LocationFor(Cache.Directory, Path, Cache.Qualifier + FpUnit.Extension);
 end function;
 
 function RelativeInside(Root: string; Path: string): option of string;
@@ -147,71 +133,21 @@ begin
   end case;
 end function;
 
-function EnsureStdBundle(
-  StandardRoot: string;
-  StandardDigest: array of uint8
-): option of StdUnits.BundleIndex;
+// Use the index already opened and captured by the workspace loader.
+function StandardUnits(Snapshot: Workspace.Snapshot): option of FpLib.ArchiveIndex;
 begin
-  if Target.Wasm() or (StandardRoot = '') or (StandardDigest.Length() <> 40)
-    or (Policy.Current().MaxMb = 0)
-  then
-    return None;
+  if Policy.Current().MaxMb > 0 then
+    case Snapshot.StandardArchive of
+      when Some(const Lib: FpLib.ArchiveIndex) if (Lib.TargetName = Target.Current().Name)
+        and (Lib.LibraryDigest = Snapshot.StandardDigest)
+        and (CompilerExecutableDigest() = Some(Lib.CompilerDigest)):
+        return Some(Lib);
+      when Some(_), None:
+        null;
+    end case;
   end if;
 
-  var CompilerDigest: array of uint8 := [];
-  case CompilerExecutableDigest() of
-    when Some(const Digest: array of uint8):
-      CompilerDigest := Digest;
-    when None:
-      return None;
-  end case;
-
-  if CachedStdLoaded and (CachedStdRoot = StandardRoot)
-    and (CachedStdDigest = StandardDigest)
-    and (CachedCompilerDigest = CompilerDigest)
-  then
-    return CachedStdIndex;
-  end if;
-
-  CachedStdRoot := StandardRoot;
-  CachedStdDigest := StandardDigest;
-  CachedCompilerDigest := CompilerDigest;
-  CachedStdLoaded := true;
-  CachedStdLib := None;
-  CachedStdIndex := None;
-  case FpLib.OpenStd(StandardRoot) of
-    when Some(const Lib: FpLib.ArchiveIndex):
-      if (Lib.TargetName = Target.Current().Name)
-        and (Lib.CompilerDigest = CompilerDigest)
-        and (Lib.LibraryDigest = StandardDigest)
-      then
-        CachedStdLib := Some(Lib);
-        return None;
-      end if;
-    when None:
-      null;
-  end case;
-
-  const BundlePath: string := Paths.Join(StandardRoot, StdUnits.FileName, Paths.NativeStyle());
-  case Fs.ReadBytes(BundlePath) of
-    when Ok(const Data: array of uint8):
-      case StdUnits.Open(Data) of
-        when Some(const Opened: StdUnits.BundleIndex):
-          if (Opened.PayloadVersion = PayloadVersion)
-            and (Opened.TargetName = Target.Current().Name)
-            and (Opened.CompilerDigest = CompilerDigest)
-            and (Opened.SdkDigest = StandardDigest)
-          then
-            CachedStdIndex := Some(Opened);
-          end if;
-        when None:
-          null;
-      end case;
-    when Error(_):
-      null;
-  end case;
-
-  return CachedStdIndex;
+  return None;
 end function;
 
 function PayloadTag(Data: array of uint8): string;
@@ -219,146 +155,83 @@ begin
   return Format.Int64(RawWire.Checksum(Data, 0, Data.Length()), Format.Radix.Hexadecimal);
 end function;
 
-// Load the lightweight interface payload for an unchanged source from std.fplib, std.units, or its .fpunit file.
-function Load(
-  Cache: Session;
-  StandardRoot: string;
-  StdBundle: option of StdUnits.BundleIndex;
-  Path: string;
-  SourceDigest: array of uint8
+// Decode the same interface and body sections for local and embedded packages.
+// A native build keeps this exact publication for the later code lookup.
+function DecodePackage(
+  Header: FpUnit.PackageHeader;
+  SourceDigest: array of uint8;
+  Standard: boolean
 ): Model.RecordData;
 begin
-  const Miss: Model.RecordData := Model.RecordData(SourceDigest := SourceDigest);
-  case CachedStdLib of
-    when Some(const Lib: FpLib.ArchiveIndex):
-      case RelativeInside(StandardRoot, Path) of
-        when Some(const RelPosix: string):
-          case FpLib.LookupInterfaceByPath(Lib, RelPosix, SourceDigest) of
-            when Some(const Hit: FpLib.InterfaceHit):
-              var Decoded: Model.RecordData := SemanticCache.DecodeInterfacePayload(
-                Hit.InterfaceBytes,
-                SourceDigest
-              );
-              if (Decoded.InterfaceBytes.Length() > 0) and (Hit.BodySize > 0) then
-                Decoded.FromStdBundle := true;
-                Decoded.Body := Model.DeferredBody(
-                  Data := Lib.Raw, Offset := Hit.BodyOffset, Size := Hit.BodySize
-                );
-                return Decoded;
-              end if;
-            when None:
-              null;
-          end case;
-        when None:
-          null;
-      end case;
-    when None:
-      null;
-  end case;
-
-  case StdBundle of
-    when Some(const Bundle: StdUnits.BundleIndex):
-      case RelativeInside(StandardRoot, Path) of
-        when Some(const RelPosix: string):
-          case StdUnits.LookupInterface(Bundle, RelPosix, SourceDigest) of
-            when Some(const Hit: StdUnits.InterfaceHit):
-              var Decoded: Model.RecordData := SemanticCache.DecodeInterfacePayload(
-                Hit.InterfaceBytes,
-                SourceDigest
-              );
-              if (Decoded.InterfaceBytes.Length() > 0) and (Hit.BodySize > 0) then
-                Decoded.FromStdBundle := true;
-                Decoded.Body := Model.DeferredBody(
-                  Data := Bundle.Raw, Offset := Hit.BodyOffset, Size := Hit.BodySize
-                );
-                return Decoded;
-              end if;
-            when None:
-              null;
-          end case;
-        when None:
-          null;
-      end case;
-    when None:
-      null;
-  end case;
-
-  if Cache.Directory = '' then
-    return Miss;
-  end if;
-
-  const PackagePath: string := Location(Cache, Path);
-  case Fs.ReadBytes(PackagePath) of
-    when Ok(const Data: array of uint8):
-      case FpUnit.Open(Data, false) of
-        when Some(const Header: FpUnit.PackageHeader):
-          if (Header.TargetName <> Target.Current().Name)
-            or (Header.CompilerDigest <> Cache.CompilerDigest)
-          then
-            return Miss;
+  const Body: FpUnit.SectionRange := Header.Sections[FpUnit.SectionBody];
+  if (Header.BodyDigest = SourceDigest) and (Body.Length > 0) then
+    case FpUnit.SliceSection(Header, FpUnit.SectionInterface) of
+      when Some(const Bytes: array of uint8):
+        var Decoded: Model.RecordData := SemanticCache.DecodeInterfacePayload(Bytes, SourceDigest);
+        if Decoded.InterfaceBytes.Length() > 0 then
+          const Start: int64 := Header.Base + Body.Offset;
+          Decoded.FromStdBundle := Standard;
+          Decoded.Body := if Standard or UnitCache.Retain then
+            Model.DeferredBody(Data := Header.Raw, Offset := Start, Size := Body.Length)
+          else
+            Model.DeferredBody(
+              Data := Arrays.Slice(Header.Raw, Start, Body.Length),
+              Size := Body.Length
+            )
+          end if;
+          if Standard and UnitCache.Retain then
+            UnitCache.LibraryUnits[Header.UnitName] := Header;
           end if;
 
-          case FpUnit.SliceSection(Header, FpUnit.SectionSpecs) of
-            when Some(const SpecsBytes: array of uint8):
-              FpUnit.RememberSpecsSection(PackagePath, Cache.CompilerDigest, SpecsBytes);
-            when None:
-              null;
-          end case;
-
-          if Header.BodyDigest <> SourceDigest then
-            return Miss;
-          end if;
-
-          case FpUnit.SliceSection(Header, FpUnit.SectionInterface) of
-            when Some(const IfaceBytes: array of uint8):
-              var Decoded: Model.RecordData := SemanticCache.DecodeInterfacePayload(
-                IfaceBytes,
-                SourceDigest
-              );
-              if Decoded.InterfaceBytes.Length() > 0 then
-                // A concurrent build can replace this package before lowering starts.
-                // Keep its checked body with the interface and release the rest of the file.
-                case FpUnit.SliceSection(Header, FpUnit.SectionBody) of
-                  when Some(const Bytes: array of uint8):
-                    Decoded.Body := Model.DeferredBody(Data := Bytes, Size := Bytes.Length());
-                  when None:
-                    return Miss;
-                end case;
-
-                case FpUnit.SliceSection(Header, FpUnit.SectionCode) of
-                  when Some(const CodeBytes: array of uint8):
-                    FpUnit.RememberCodeSection(PackagePath, Cache.CompilerDigest, CodeBytes);
-                  when None:
-                    null;
-                end case;
-              end if;
-
-              return Decoded;
-            when None:
-              null;
-          end case;
-        when None:
-          null;
-      end case;
-    when Error(_):
-      null;
-  end case;
-
-  return Miss;
-end function;
-
-function SourceDigestFor(Path: string; Found: SourceFiles.Entry): array of uint8;
-begin
-  if not Found.FromOverlay and not Listings.IsListing(Path) then
-    case Fingerprints.FileDigest(Path) of
-      when Ok(const Digest: array of uint8):
-        return Digest;
-      when Error(_):
+          return Decoded;
+        end if;
+      when None:
         null;
     end case;
   end if;
 
-  return Fingerprints.ContentDigest(Found.Bytes);
+  return Model.RecordData(SourceDigest := SourceDigest);
+end function;
+
+// Prefer the matching SDK package. An edited SDK unit can have its own local package.
+function Load(
+  Cache: Session;
+  StandardRoot: string;
+  StdBundle: option of FpLib.ArchiveIndex;
+  Path: string;
+  SourceDigest: array of uint8
+): Model.RecordData;
+begin
+  case StdBundle of
+    when Some(const Lib: FpLib.ArchiveIndex):
+      case RelativeInside(StandardRoot, Path) of
+        when Some(const RelPosix: string):
+          case FpLib.OpenUnitByPath(Lib, RelPosix) of
+            when Some(const Header: FpUnit.PackageHeader):
+              const Hit: Model.RecordData := DecodePackage(Header, SourceDigest, true);
+              if Hit.FromStdBundle then
+                return Hit;
+              end if;
+            when None:
+              null;
+          end case;
+        when None:
+          null;
+      end case;
+    when None:
+      null;
+  end case;
+
+  if Cache.Directory <> '' then
+    case UnitCache.Snapshot(Location(Cache, Path), Target.Current().Name, Cache.CompilerDigest) of
+      when Some(const Header: FpUnit.PackageHeader):
+        return DecodePackage(Header, SourceDigest, false);
+      when None:
+        null;
+    end case;
+  end if;
+
+  return Model.RecordData(SourceDigest := SourceDigest);
 end function;
 
 // Load a source and reuse its recorded syntax when the source and tool fingerprints match.
@@ -366,39 +239,38 @@ function Source(
   var Snapshot: Workspace.Snapshot;
   Cache: Session;
   StandardRoot: string;
-  StdBundle: option of StdUnits.BundleIndex;
+  StdBundle: option of FpLib.ArchiveIndex;
   Path: string;
   var Saved: Model.RecordData
 ): option of Pool.SyntaxFile;
 begin
-  var Sources: SourceFiles.Cache := Snapshot.Sources;
-  case SourceFiles.HeaderWithUses(var Sources, Path, true) of
+  case SourceFiles.HeaderWithUses(var Snapshot.Sources, Path, true) of
     when Some(const Found: SourceFiles.Entry):
       case Found.Document of
         when Some(const Document: Directives.Document):
-          const Digest: array of uint8 := SourceDigestFor(Path, Found);
+          const Digest: array of uint8 := Found.Digest;
           Saved := Load(Cache, StandardRoot, StdBundle, Path, Digest);
           if (Saved.DeclSyntaxBytes.Length() > 0) and (Document.Failure = None) then
             case Found.Heading of
               when Some(const Heading: Pool.Header) if Heading.Problems.Length() = 0:
-                if Heading.Kind = Nodes.FileKind.UnitFile then
-                  case SemanticCache.DecodeDeclSyntax(Saved.DeclSyntaxBytes, Document, Heading) of
-                    when Some(const Parsed: Pool.SyntaxFile):
-                      Snapshot.Sources := Sources;
-                      return Some(Parsed);
-                    when None:
-                      null;
-                  end case;
+                const Partial: boolean := Heading.Kind = Nodes.FileKind.UnitFile;
+                const Size: int64 := if Partial then
+                  Saved.Body.Size
                 else
-                  case SemanticCache.DecodeSyntax(Saved.DeclSyntaxBytes, Document, Heading) of
-                    when Some(const Parsed: Pool.SyntaxFile):
-                      SourceFiles.RememberSyntax(var Sources, Path, Found, Parsed);
-                      Snapshot.Sources := Sources;
-                      return Some(Parsed);
-                    when None:
-                      null;
-                  end case;
+                  0
                 end if;
+                case Tree.Decode(
+                  Wire.Reader(Data := Saved.DeclSyntaxBytes), Document, Heading, Size
+                ) of
+                  when Some(const Parsed: Pool.SyntaxFile):
+                    if not Partial then
+                      SourceFiles.RememberSyntax(var Snapshot.Sources, Path, Found, Parsed);
+                    end if;
+
+                    return Some(Parsed);
+                  when None:
+                    null;
+                end case;
               when Some(_), None:
                 null;
             end case;
@@ -412,7 +284,6 @@ begin
       null;
   end case;
 
-  Snapshot.Sources := Sources;
   return Workspace.Parse(var Snapshot, Path);
 end function;
 
@@ -427,7 +298,7 @@ begin
     return Saved.SourceDigest;
   end if;
 
-  return SemanticCache.SurfaceDigest(Item.Source);
+  return Surface.Digest(Item.Source);
 end function;
 
 // Write a checked unit interface and body into one .fpunit package.
@@ -450,13 +321,11 @@ begin
     return;
   end if;
 
-  const IncludeSyntax: boolean := true;
   const KeepCode: boolean := (Item.Checks = 0) and (Saved.Body.Size > 0);
   const BodyPayload: array of uint8 := SemanticCache.EncodeBodyPayload(
     State,
     Item,
-    Saved,
-    IncludeSyntax
+    Saved
   );
   const BodyTag: string := if KeepCode then
     Saved.BodyTag
@@ -464,41 +333,27 @@ begin
     PayloadTag(BodyPayload)
   end if;
   var CodePayload: array of uint8 := [];
-  var SpecsPayload: array of uint8 := FpUnit.PeekSpecsSection(Destination, Cache.CompilerDigest);
-  // Only optional code and specializations can come from a later publication.
-  if KeepCode or (SpecsPayload.Length() = 0) then
-    case Fs.ReadBytes(Destination) of
-      when Ok(const ExistingData: array of uint8):
-        case FpUnit.Open(ExistingData, false) of
-          when Some(const Header: FpUnit.PackageHeader):
-            if (Header.TargetName = Target.Current().Name)
-              and (Header.CompilerDigest = Cache.CompilerDigest)
-            then
-              if SpecsPayload.Length() = 0 then
-                case FpUnit.SliceSection(Header, FpUnit.SectionSpecs) of
-                  when Some(const ExistingSpecs: array of uint8):
-                    SpecsPayload := ExistingSpecs;
-                  when None:
-                    null;
-                end case;
-              end if;
+  var SpecsPayload: array of uint8 := [];
+  case UnitCache.Snapshot(Destination, Target.Current().Name, Cache.CompilerDigest) of
+    when Some(const Header: FpUnit.PackageHeader):
+      case FpUnit.SliceSection(Header, FpUnit.SectionSpecs) of
+        when Some(const Existing: array of uint8):
+          SpecsPayload := Existing;
+        when None:
+          null;
+      end case;
 
-              if KeepCode and (Header.BodyDigest = Saved.SourceDigest) then
-                case FpUnit.SliceSection(Header, FpUnit.SectionCode) of
-                  when Some(const ExistingCode: array of uint8):
-                    CodePayload := ExistingCode;
-                  when None:
-                    null;
-                end case;
-              end if;
-            end if;
+      if KeepCode and (Header.BodyDigest = Saved.SourceDigest) then
+        case FpUnit.SliceSection(Header, FpUnit.SectionCode) of
+          when Some(const Existing: array of uint8):
+            CodePayload := Existing;
           when None:
             null;
         end case;
-      when Error(_):
-        null;
-    end case;
-  end if;
+      end if;
+    when None:
+      null;
+  end case;
 
   const Payload: array of uint8 := SemanticCache.EncodeInterfacePayload(
     State,
@@ -506,8 +361,7 @@ begin
     Saved,
     Own,
     Dependencies,
-    BodyTag,
-    IncludeSyntax
+    BodyTag
   );
   const UnitName: string := if Item.Source.Heading.Name <> '' then
     Item.Source.Heading.Name
@@ -528,300 +382,10 @@ begin
     InterfaceDigest := InterfaceDigest,
     BodyDigest := Saved.SourceDigest,
     Imports := [],
-    Sections := [Payload, CodePayload, [], BodyPayload, SpecsPayload]
+    Sections := [Payload, CodePayload, BodyPayload, SpecsPayload]
   );
   discard Artifacts.SaveBytes(Destination, FpUnit.Encode(Package, false));
 end procedure;
-
-// Report whether Item's checked body or imports can emit parallel SSA operations.
-public function UnitHasParallel(Item: Model.UnitSemantics): boolean;
-begin
-  if Item.HasParallel or (Item.ParallelGroups.Length() > 0) then
-    return true;
-  end if;
-
-  for Call: Model.IndirectCall in Item.IndirectCalls do
-    if Call.CpuOnly then
-      return true;
-    end if;
-  end for;
-
-  for Use: Nodes.UsesItem in Item.Source.Heading.UsesItems do
-    if (Use.UnitName = 'Std.Execution.Native') or (Use.UnitName = 'Std.Memory.Native') then
-      return true;
-    end if;
-  end for;
-
-  return false;
-end function;
-
-function UsesUnitName(Heading: Pool.Header; Alias: string): string;
-begin
-  for Use: Nodes.UsesItem in Heading.UsesItems do
-    if Use.Alias = Alias then
-      return Use.UnitName;
-    end if;
-  end for;
-
-  return '';
-end function;
-
-function FirstFieldTypeNode(Tree: Pool.Pool; Field: Nodes.Node): int64;
-begin
-  var Child: int64 := Field.FirstChild;
-  while Child >= 0 do
-    const Node: Nodes.Node := Pool.Read(Tree, Child);
-    if Node.Tag <> Nodes.Kind.Annotation then
-      return Child;
-    end if;
-
-    Child := Node.NextSibling;
-  end while;
-
-  return -1;
-end function;
-
-function IsPureStartupInit(
-  State: Model.WorkspaceSemantics;
-  Item: Model.UnitSemantics;
-  LocalRecords: dict of string to int64;
-  NodeId: int64;
-  Depth: int64
-): boolean;
-begin
-  const File: Pool.SyntaxFile := Item.Source;
-  if (Depth > 16) or (NodeId < 0) or (NodeId >= File.Tree.Count) then
-    return false;
-  end if;
-
-  const Init: Nodes.Node := Pool.Read(File.Tree, NodeId);
-  if Init.Tag in [Nodes.Kind.Literal, Nodes.Kind.Name, Nodes.Kind.Closure] then
-    return true;
-  end if;
-
-  if Init.Tag in [Nodes.Kind.Group, Nodes.Kind.Member, Nodes.Kind.CastValue] then
-    return IsPureStartupInit(State, Item, LocalRecords, Init.FirstChild, Depth + 1);
-  end if;
-
-  if Init.Tag = Nodes.Kind.NamedArg then
-    return IsPureStartupInit(State, Item, LocalRecords, Init.LastChild, Depth + 1);
-  end if;
-
-  if Init.Tag = Nodes.Kind.Unary then
-    return (Init.Name in ['-', '+', 'not'])
-      and IsPureStartupInit(State, Item, LocalRecords, Init.FirstChild, Depth + 1);
-  end if;
-
-  if Init.Tag = Nodes.Kind.Binary then
-    return not (Init.Name in ['/', 'div', 'mod'])
-      and IsPureStartupInit(State, Item, LocalRecords, Init.FirstChild, Depth + 1)
-      and IsPureStartupInit(State, Item, LocalRecords, Init.LastChild, Depth + 1);
-  end if;
-
-  if Init.Tag = Nodes.Kind.ArrayValue then
-    var Child: int64 := Init.FirstChild;
-    while Child >= 0 do
-      if not IsPureStartupInit(State, Item, LocalRecords, Child, Depth + 1) then
-        return false;
-      end if;
-
-      Child := Pool.Read(File.Tree, Child).NextSibling;
-    end while;
-
-    return true;
-  end if;
-
-  if Init.Tag = Nodes.Kind.DictValue then
-    var Child: int64 := Init.FirstChild;
-    while Child >= 0 do
-      const Pair: Nodes.Node := Pool.Read(File.Tree, Child);
-      if (Pair.Tag <> Nodes.Kind.Pair)
-        or not IsPureStartupInit(State, Item, LocalRecords, Pair.FirstChild, Depth + 1)
-        or not IsPureStartupInit(State, Item, LocalRecords, Pair.LastChild, Depth + 1)
-      then
-        return false;
-      end if;
-
-      Child := Pair.NextSibling;
-    end while;
-
-    return true;
-  end if;
-
-  if (Init.Tag = Nodes.Kind.Call) and (Init.FirstChild >= 0) then
-    const Callee: Nodes.Node := Pool.Read(File.Tree, Init.FirstChild);
-    var ProvidedFields: dict of string to boolean := [:];
-    var Arg: int64 := Callee.NextSibling;
-    while Arg >= 0 do
-      const ArgNode: Nodes.Node := Pool.Read(File.Tree, Arg);
-      if (ArgNode.Tag = Nodes.Kind.NamedArg) and (ArgNode.Name <> '') then
-        ProvidedFields[ArgNode.Name] := true;
-      end if;
-
-      if not IsPureStartupInit(State, Item, LocalRecords, Arg, Depth + 1) then
-        return false;
-      end if;
-
-      Arg := ArgNode.NextSibling;
-    end while;
-
-    const ExprInfo: Model.Expression := Model.ExpressionAt(Item, NodeId);
-    if ExprInfo.SymbolId >= 0 then
-      const TargetSym: Model.Symbol := Model.SymbolAt(State, ExprInfo.SymbolId);
-      if TargetSym.Kind = Model.SymbolKind.EnumVariant then
-        return true;
-      end if;
-
-      if (TargetSym.Kind = Model.SymbolKind.TypeName)
-        and (TargetSym.TypeParameters.Length() = 0)
-        and (TargetSym.OwnerUnit >= 0)
-        and (TargetSym.OwnerUnit < State.Units.Length())
-      then
-        const OwnerUnit: Model.UnitSemantics := State.Units[TargetSym.OwnerUnit];
-        const OwnerTree: Pool.Pool := OwnerUnit.Source.Tree;
-        if (TargetSym.NodeId >= 0) and (TargetSym.NodeId < OwnerTree.Count) then
-          const RecNode: Nodes.Node := Pool.Read(OwnerTree, TargetSym.NodeId);
-          if RecNode.Tag in [Nodes.Kind.DistinctType, Nodes.Kind.TypeAlias] then
-            return true;
-          end if;
-
-          if RecNode.Tag = Nodes.Kind.RecordType then
-            var Member: int64 := RecNode.FirstChild;
-            var AllFieldsPure: boolean := true;
-            while Member >= 0 do
-              const Field: Nodes.Node := Pool.Read(OwnerTree, Member);
-              if (Field.Tag = Nodes.Kind.Field) and not (Field.Name in ProvidedFields) then
-                const TypeNode: int64 := FirstFieldTypeNode(OwnerTree, Field);
-                if TypeNode < 0 then
-                  AllFieldsPure := false;
-                  break;
-                elsif TypeNode <> Field.LastChild then
-                  if TargetSym.OwnerUnit = Item.UnitId then
-                    if not IsPureStartupInit(
-                      State, Item, LocalRecords, Field.LastChild, Depth + 1
-                    )
-                    then
-                      AllFieldsPure := false;
-                      break;
-                    end if;
-                  else
-                    const DefNode: Nodes.Node := Pool.Read(OwnerTree, Field.LastChild);
-                    const AtomDefault: boolean := DefNode.Tag in [
-                      Nodes.Kind.Literal, Nodes.Kind.Name, Nodes.Kind.Closure
-                    ];
-                    const EmptyContainer: boolean := (DefNode.Tag in [
-                      Nodes.Kind.ArrayValue, Nodes.Kind.DictValue
-                    ]) and (DefNode.FirstChild < 0);
-                    if not AtomDefault and not EmptyContainer then
-                      AllFieldsPure := false;
-                      break;
-                    end if;
-                  end if;
-                end if;
-              end if;
-
-              Member := Field.NextSibling;
-            end while;
-
-            if AllFieldsPure then
-              return true;
-            end if;
-          end if;
-        end if;
-      end if;
-    end if;
-
-    if Callee.Tag = Nodes.Kind.Member then
-      if (Callee.Name = 'ToUtf8Bytes') and (Callee.NextSibling < 0) then
-        return IsPureStartupInit(State, Item, LocalRecords, Callee.FirstChild, Depth + 1);
-      end if;
-
-      if (Callee.Name = 'Empty') and (Callee.FirstChild >= 0) then
-        const Recv: Nodes.Node := Pool.Read(File.Tree, Callee.FirstChild);
-        if Recv.Tag = Nodes.Kind.Name then
-          const TargetUnit: string := UsesUnitName(File.Heading, Recv.Name);
-          return ((TargetUnit = 'Std.Collections.ArrayList') and (Callee.NextSibling < 0))
-            or (TargetUnit = 'Std.Collections.LinkedHashMap');
-        end if;
-      end if;
-
-      return false;
-    end if;
-
-    if Callee.Tag = Nodes.Kind.Name then
-      if Callee.Name = 'Some' then
-        return true;
-      end if;
-
-      if Callee.Name in LocalRecords then
-        const RecNode: Nodes.Node := Pool.Read(File.Tree, LocalRecords[Callee.Name]);
-        if Pool.ChildOf(File.Tree, RecNode, Nodes.Kind.TypeParameter) >= 0 then
-          return false;
-        end if;
-
-        var Member: int64 := RecNode.FirstChild;
-        while Member >= 0 do
-          const Field: Nodes.Node := Pool.Read(File.Tree, Member);
-          if (Field.Tag = Nodes.Kind.Field) and not (Field.Name in ProvidedFields) then
-            const TypeNode: int64 := FirstFieldTypeNode(File.Tree, Field);
-            if (TypeNode < 0)
-              or ((TypeNode <> Field.LastChild)
-              and not IsPureStartupInit(State, Item, LocalRecords, Field.LastChild, Depth + 1))
-            then
-              return false;
-            end if;
-          end if;
-
-          Member := Field.NextSibling;
-        end while;
-
-        return true;
-      end if;
-    end if;
-  end if;
-
-  return false;
-end function;
-
-// Report whether any top-level global initializer in Item may have observable startup effects.
-public function UnitHasStartupGlobal(
-  State: Model.WorkspaceSemantics;
-  Item: Model.UnitSemantics
-): boolean;
-begin
-  const File: Pool.SyntaxFile := Item.Source;
-  if (File.Heading.Kind <> Nodes.FileKind.UnitFile)
-    or (File.Root < 0)
-    or (File.Root >= File.Tree.Count)
-  then
-    return false;
-  end if;
-
-  var LocalRecords: dict of string to int64 := [:];
-  var Scan: int64 := Pool.Read(File.Tree, File.Root).FirstChild;
-  while (Scan >= 0) and (Scan <> File.ProgramBody) do
-    const Decl: Nodes.Node := Pool.Read(File.Tree, Scan);
-    if (Decl.Tag = Nodes.Kind.RecordType) and (Decl.Name <> '') then
-      LocalRecords[Decl.Name] := Scan;
-    end if;
-
-    Scan := Decl.NextSibling;
-  end while;
-
-  var Child: int64 := Pool.Read(File.Tree, File.Root).FirstChild;
-  while (Child >= 0) and (Child <> File.ProgramBody) do
-    const Decl: Nodes.Node := Pool.Read(File.Tree, Child);
-    Child := Decl.NextSibling;
-    if (Decl.Tag in [Nodes.Kind.VarDecl, Nodes.Kind.ConstDecl])
-      and (Decl.Modifier <> 'external')
-      and not IsPureStartupInit(State, Item, LocalRecords, Decl.LastChild, 0)
-    then
-      return true;
-    end if;
-  end while;
-
-  return false;
-end function;
 
 function AllFlowValidated(State: Model.WorkspaceSemantics): boolean;
 begin
@@ -838,90 +402,37 @@ begin
   return true;
 end function;
 
-// Report whether Item exports a generic routine or a record with a generic method.
-public function HasGenericExport(Item: Model.UnitSemantics): boolean;
-begin
-  if Item.Source.Root < 0 then
-    return false;
-  end if;
-
-  const Tree: Pool.Pool := Item.Source.Tree;
-  var Child: int64 := Pool.Read(Tree, Item.Source.Root).FirstChild;
-  while Child >= 0 do
-    const Decl: Nodes.Node := Pool.Read(Tree, Child);
-    if Decl.Exported and (Pool.ChildOf(Tree, Decl, Nodes.Kind.TypeParameter) >= 0) then
-      return true;
-    end if;
-
-    if Decl.Exported and (Decl.Tag = Nodes.Kind.RecordType) then
-      var Member: int64 := Decl.FirstChild;
-      while Member >= 0 do
-        const Node: Nodes.Node := Pool.Read(Tree, Member);
-        if (Node.Tag = Nodes.Kind.Method)
-          and (Pool.ChildOf(Tree, Node, Nodes.Kind.TypeParameter) >= 0)
-        then
-          return true;
-        end if;
-
-        Member := Node.NextSibling;
-      end while;
-    end if;
-
-    Child := Decl.NextSibling;
-  end while;
-
-  return false;
-end function;
-
-function ComputeCodeStamp(
-  Item: Model.UnitSemantics;
-  SourceDigest: array of uint8;
+// A matching summary can stay provisional while an imported unit has no interface.
+// Once the import is checked, validation compares the transitive stamps in dependency order.
+procedure RestoreFlow(
+  var State: Model.WorkspaceSemantics;
+  var Item: Model.UnitSemantics;
+  Saved: Model.RecordData;
+  SurfaceHash: array of uint8;
   Dependencies: array of uint8;
-  State: Model.WorkspaceSemantics
-): array of uint8;
+  Build: boolean
+);
 begin
-  if (SourceDigest.Length() <> FpUnit.DigestLength)
-    or (Dependencies.Length() <> FpUnit.DigestLength)
-  then
-    return [];
+  if (Item.Problems.Length() <> 0) or (Saved.SourceDigest.Length() <> FpUnit.DigestLength) then
+    return;
   end if;
 
-  var Data: ByteBuf.Buffer := ByteBuf.Empty();
-  ByteBuf.Reserve(
-    var Data,
-    (2 + Item.Source.Heading.UsesItems.Length()) * FpUnit.DigestLength
+  if Saved.SummaryBytes.Length() = 0 then
+    return;
+  end if;
+  const Facts: Stamps.Inputs := Stamps.Collect(
+    State,
+    Item,
+    Saved.SourceDigest,
+    Dependencies,
+    Build
   );
-  ByteBuf.AppendBytes(var Data, SourceDigest);
-  ByteBuf.AppendBytes(var Data, Dependencies);
-  for Use: Nodes.UsesItem in Item.Source.Heading.UsesItems do
-    if Use.Alias in Item.Imports then
-      const DepDigest: array of uint8 := State.Units[Item.Imports[Use.Alias]].InterfaceDigest;
-      if DepDigest.Length() <> FpUnit.DigestLength then
-        return [];
-      end if;
-
-      ByteBuf.AppendBytes(var Data, DepDigest);
-    end if;
-  end for;
-
-  return Fingerprints.ContentDigest(ByteBuf.Finish(Data));
-end function;
-
-function AllImportsHaveInterface(
-  State: Model.WorkspaceSemantics;
-  Item: Model.UnitSemantics
-): boolean;
-begin
-  for Use: Nodes.UsesItem in Item.Source.Heading.UsesItems do
-    if Use.Alias in Item.Imports then
-      if State.Units[Item.Imports[Use.Alias]].InterfaceDigest.Length() <> FpUnit.DigestLength then
-        return false;
-      end if;
-    end if;
-  end for;
-
-  return true;
-end function;
+  if Summary.Restore(var State, var Item, Saved.SummaryBytes, Facts.Flow)
+    and (Facts.Flow.Length() <> 0)
+  then
+    Stamps.Publish(var Item, Facts, SurfaceHash, Saved.SourceDigest);
+  end if;
+end procedure;
 
 function HasAnyIndirectCheckHit(
   Item: Model.UnitSemantics;
@@ -941,26 +452,36 @@ begin
   return false;
 end function;
 
+type Demand = enum
+  Report;
+  Build;
+  Inspect;
+end enum;
+
 function CheckUnits(
   var Snapshot: Workspace.Snapshot;
   ProjectCache: Session;
   RuntimeCache: Session;
-  RequireStamps: boolean;
-  KeepBodiesLazy: boolean
+  Need: Demand
 ): Model.WorkspaceSemantics;
 begin
-  FpUnit.ClearCodeSections();
+  UnitCache.Clear();
   const StandardRoot: string := if Snapshot.StandardManifest <> '' then
     Paths.Parent(Snapshot.StandardManifest, Paths.NativeStyle())
   else
     ''
   end if;
-  const StdBundle: option of StdUnits.BundleIndex := EnsureStdBundle(
-    StandardRoot,
-    Snapshot.StandardDigest
-  );
-  const HasStdBundle: boolean := (StdBundle is Some(_)) or (CachedStdLib is Some(_));
-  if not RequireStamps and (ProjectCache.Directory = '') and (RuntimeCache.Directory = '')
+  const StdBundle: option of FpLib.ArchiveIndex := StandardUnits(Snapshot);
+  if UnitCache.Retain then
+    case StdBundle of
+      when Some(const Library: FpLib.ArchiveIndex):
+        UnitCache.LibraryOwners := Library.Owners;
+      when None:
+        null;
+    end case;
+  end if;
+  const HasStdBundle: boolean := StdBundle is Some(_);
+  if (ProjectCache.Directory = '') and (RuntimeCache.Directory = '')
     and not HasStdBundle
   then
     return Driver.CheckWorkspace(var Snapshot);
@@ -977,7 +498,7 @@ begin
     else
       ProjectCache
     end if;
-    if not RequireStamps and (Cache.Directory = '') and not HasStdBundle then
+    if (Cache.Directory = '') and not HasStdBundle then
       return Workspace.Parse(var Input, Path);
     end if;
 
@@ -996,21 +517,17 @@ begin
     Driver.CheckPrepared(var State, Cyclic, [:]);
     return State;
   end if;
-  var NeedRegistry: boolean := false;
-  var InterfacesByUnit: ArrayList.Buffer of array of uint8 := ArrayList.Empty();
   const EmptyDigest: array of uint8 := [];
+  var InterfacesByUnit: array of array of uint8 := array.CreateFilled(
+    State.Units.Length(),
+    EmptyDigest
+  );
   for Payload: Model.RecordData in Payloads do
-    NeedRegistry := NeedRegistry or (Payload.InterfaceBytes.Length() > 0);
-    ArrayList.Append(var InterfacesByUnit, EmptyDigest);
+    if Payload.InterfaceBytes.Length() > 0 then
+      SemanticCache.UseLazyBodies(var State);
+      break;
+    end if;
   end for;
-  const Registry: Maps.Table of (string, int64) := if NeedRegistry then
-    SemanticCache.BuildRegistry(State)
-  else
-    Maps.Empty(Maps.HashText)
-  end if;
-  if NeedRegistry then
-    SemanticCache.UseLazyBodies(Registry);
-  end if;
 
   var Metas: array of UnitMeta := array.CreateFilled(State.Units.Length(), UnitMeta());
   var Position: int64 := 0;
@@ -1026,19 +543,13 @@ begin
     const Saved: Model.RecordData := Payloads[Id];
     Payloads[Id] := Model.RecordData();
     const Own: array of uint8 := Interface(Item, Saved);
-    const Dependencies: array of uint8 := SemanticCache.DependencyStamp(
+    const Dependencies: array of uint8 := Stamps.DependencyStamp(
       State,
       Item,
       InterfacesByUnit
     );
     const SurfaceHash: array of uint8 := Fingerprints.ContentDigest(Own + Dependencies);
-    ArrayList.Set(var InterfacesByUnit, Id, SurfaceHash);
-    Item.ValidationStamp := SemanticCache.ValidationStamp(
-      State,
-      Item,
-      Saved.SourceDigest,
-      Dependencies
-    );
+    InterfacesByUnit[Id] := SurfaceHash;
     const Path: string := Item.Source.Document.Path;
     // Cached syntax omits parser diagnostics. Restoring an interface also replaces the
     // diagnostics from source discovery and declaration registration.
@@ -1046,25 +557,15 @@ begin
       and (Item.Problems.Length() = 0);
     const Restored: boolean := Cacheable and (Saved.Dependencies = Dependencies)
       and (Saved.BodyTag <> '')
-      and SemanticCache.RestoreInterface(
-      Saved.InterfaceBytes,
-      Registry,
-      var State,
-      var Item
-    );
-    var DecodedSummary: option of Model.FlowSummary := None;
+      and SemanticCache.RestoreInterface(Saved, var State, var Item);
     if Restored then
-      Item.PendingBody := Saved.Body;
-      DecodedSummary := SemanticCache.ValidatedSummary(State, Item, Saved.SummaryBytes);
+      RestoreFlow(var State, var Item, Saved, SurfaceHash, Dependencies, Need = Demand.Build);
       Inputs.OnActivity('phase.started', 'Reuse', Path, Position, Total);
     else
       if (Item.Source.Heading.Kind = Nodes.FileKind.UnitFile)
         and (Saved.DeclSyntaxBytes.Length() > 0)
       then
-        const Decoded: SemanticCache.DecodedBody := SemanticCache.DecodeBodyPayload(Saved.Body);
-        if not Decoded.Valid or (Decoded.SyntaxBytes.Length() = 0)
-          or not SemanticCache.UpgradeSyntax(Decoded.SyntaxBytes, var Item)
-        then
+        if not SemanticCache.UpgradeSyntax(Saved.Body, var Item) then
           Item.Source := Parser.Resume(Item.Source.Document, Item.Source.Heading);
         end if;
       end if;
@@ -1072,13 +573,8 @@ begin
       Inputs.OnActivity('phase.started', 'Check', Path, Position, Total);
       Driver.CheckSignatures(var State, var Item);
       Driver.CheckBody(var State, var Item);
-      Item.HasParallel := UnitHasParallel(Item);
-      Item.HasStartupGlobal := UnitHasStartupGlobal(State, Item);
     end if;
 
-    const PrevValidated: boolean := Saved.FromStdBundle
-      or ((Saved.BodyTag <> '') and SemanticCache.SummaryWasValidated(Saved.SummaryBytes));
-    Item.SourceValidatedClean := false;
     var Retained: Model.RecordData := Saved;
     Retained.SummaryBytes := [];
     if Item.Checks > 0 then
@@ -1093,95 +589,15 @@ begin
       Dependencies := Dependencies,
       SurfaceHash := SurfaceHash,
       Cacheable := Cacheable,
-      Restored := Restored,
-      WasDirty := not Restored,
-      GenericExport := HasGenericExport(Item),
-      PreviouslyValidated := PrevValidated,
-      BodyProblemCount := Item.Problems.Length(),
-      DecodedSummary := DecodedSummary
+      BodyProblemCount := Item.Problems.Length()
     );
     State.Units[Id] := Item;
   end for;
 
-  // Phase 2: apply cached flow summaries. Units whose imports are dirty stay tentatively clean
-  // so Wave 1 does not load their bodies unless an imported InterfaceDigest actually changes.
-  for Id: int64 in State.UnitOrder do
-    var Item: Model.UnitSemantics := State.Units[Id];
-    const Meta: UnitMeta := Metas[Id];
-    var AllImportsSpecClean: boolean := true;
-    for Use: Nodes.UsesItem in Item.Source.Heading.UsesItems do
-      if Use.Alias in Item.Imports then
-        if not State.Units[Item.Imports[Use.Alias]].SpecClean then
-          AllImportsSpecClean := false;
-          break;
-        end if;
-      end if;
-    end for;
-
-    Item.SpecClean := Meta.Saved.FromStdBundle;
-    if not Meta.Restored or (Item.Problems.Length() > 0)
-      or (Meta.Saved.SourceDigest.Length() <> FpUnit.DigestLength)
-    then
-      Metas[Id].WasDirty := true;
-      Item.SpecClean := false;
-      Item.SourceValidatedClean := false;
-      State.Units[Id] := Item;
-      continue;
-    end if;
-
-    case Meta.DecodedSummary of
-      when Some(const Sum: Model.FlowSummary):
-        if AllImportsHaveInterface(State, Item) then
-          const ExpectedFlow: array of uint8 := SemanticCache.FlowStamp(
-            State,
-            Item,
-            Meta.Saved.SourceDigest,
-            Meta.Dependencies
-          );
-          if ExpectedFlow = Sum.FlowStamp then
-            Item.SourceValidatedClean := Meta.PreviouslyValidated;
-            Item.SpecClean := Meta.Saved.FromStdBundle
-              or (Meta.PreviouslyValidated and AllImportsSpecClean);
-            SemanticCache.ApplySummary(var State, var Item, Sum);
-            Item.InterfaceDigest := SemanticCache.InterfaceDigest(
-              State,
-              Item,
-              Meta.SurfaceHash,
-              Sum.ExportFlowDigest
-            );
-            Item.GenericDigest := SemanticCache.GenericDigest(
-              State,
-              Item,
-              Meta.Saved.SourceDigest,
-              Meta.GenericExport
-            );
-            State.Units[Id] := Item;
-          else
-            Metas[Id].WasDirty := true;
-            Item.SpecClean := false;
-            Item.SourceValidatedClean := false;
-            State.Units[Id] := Item;
-          end if;
-        else
-          Item.SourceValidatedClean := Meta.PreviouslyValidated;
-          Item.SpecClean := Meta.Saved.FromStdBundle
-            or (Meta.PreviouslyValidated and AllImportsSpecClean);
-          SemanticCache.ApplySummary(var State, var Item, Sum);
-          State.Units[Id] := Item;
-        end if;
-      when None:
-        Metas[Id].WasDirty := true;
-        Item.SpecClean := false;
-        Item.SourceValidatedClean := false;
-        State.Units[Id] := Item;
-    end case;
-  end for;
-
-  // Phase 3: validate dirty units in waves, keeping clean importers lazy unless an exported
+  // Validate dirty units in waves, keeping clean importers lazy unless an exported
   // flow fact or relevant effectful callable target changes.
-  var RanValidation: boolean := false;
-  if not AllFlowValidated(State) then
-    RanValidation := true;
+  const RanValidation: boolean := not AllFlowValidated(State);
+  if RanValidation then
     var Wave: int64 := 0;
     while true do
       Wave := Wave + 1;
@@ -1199,62 +615,55 @@ begin
         Model.EnsureUnitBody(var State, Id);
       end for;
 
-      Driver.FinishValidation(var State);
-      Driver.FinishEffects(var State);
+      Driver.Finish(var State);
       var DirtyCallableSigs: dict of string to boolean := [:];
       for Id: int64 := 0 to State.Units.Length() - 1 do
         if State.Units[Id].FlowValidated then
           continue;
         end if;
 
-        var DirtyUnit: Model.UnitSemantics := State.Units[Id];
-        if not DirtyUnit.HasParallel and UnitHasParallel(DirtyUnit) then
-          DirtyUnit.HasParallel := true;
-        end if;
-
-        DirtyUnit.HasStartupGlobal := UnitHasStartupGlobal(State, DirtyUnit);
-
-        for Cal: Model.CallableEffect in DirtyUnit.CallableTargets do
+        for Cal: Model.CallableEffect in State.Units[Id].CallableTargets do
           if Cal.Bits <> 0 then
             DirtyCallableSigs[Cal.SigKey] := true;
           end if;
         end for;
-
-        State.Units[Id] := DirtyUnit;
       end for;
 
       var NewlyDirty: boolean := false;
       for Id: int64 in State.UnitOrder do
         var Item: Model.UnitSemantics := State.Units[Id];
-        const Meta: UnitMeta := Metas[Id];
-        const ExpectedFlow: array of uint8 := SemanticCache.FlowStamp(
-          State, Item, Meta.Saved.SourceDigest, Meta.Dependencies
+        const Hit: boolean := Item.FlowValidated and HasAnyIndirectCheckHit(
+          Item,
+          DirtyCallableSigs
         );
-        if not Item.FlowValidated then
-          Metas[Id].WasDirty := true;
-          Item.SpecClean := false;
-          Item.SourceValidatedClean := false;
-          Item.ExportFlowDigest := SemanticCache.ExportFlowDigest(Item);
-          Item.FlowStamp := ExpectedFlow;
-        elsif (ExpectedFlow.Length() <> FpUnit.DigestLength) or (ExpectedFlow <> Item.FlowStamp)
-          or HasAnyIndirectCheckHit(Item, DirtyCallableSigs)
+        // An interface restored in the first pass has no unresolved imports. The first
+        // wave can invalidate it only through a newly effectful indirect call.
+        if (Wave = 1) and Item.FlowValidated and not Hit
+          and (Item.InterfaceDigest.Length() = FpUnit.DigestLength)
         then
-          Item.FlowValidated := false;
-          Item.SpecClean := false;
-          Item.SourceValidatedClean := false;
-          Metas[Id].WasDirty := true;
-          NewlyDirty := true;
+          continue;
         end if;
 
-        // Carry changed import digests through the whole chain in dependency order.
-        // A newly dirty unit keeps its last export facts only until the next pass.
-        // That pass checks its body and compares all cached callers again before saving.
-        Item.InterfaceDigest := SemanticCache.InterfaceDigest(
-          State, Item, Meta.SurfaceHash, Item.ExportFlowDigest
+        const Meta: UnitMeta := Metas[Id];
+        const Facts: Stamps.Inputs := Stamps.Collect(
+          State, Item, Meta.Saved.SourceDigest, Meta.Dependencies, Need = Demand.Build
         );
-        Item.GenericDigest := SemanticCache.GenericDigest(
-          State, Item, Meta.Saved.SourceDigest, Meta.GenericExport
-        );
+        if not Item.FlowValidated then
+          Item.FlowStamp := Facts.Flow;
+          const Encoded: array of uint8 := Summary.Prepare(
+            var Item, Meta.Cacheable and (Meta.Cache.Directory <> '')
+          );
+          Metas[Id].Saved.SummaryBytes := Encoded;
+        elsif (Facts.Flow <> Item.FlowStamp) or Hit then
+          Item.FlowValidated := false;
+          NewlyDirty := true;
+        elsif Item.InterfaceDigest.Length() = FpUnit.DigestLength then
+          // The imported interface and generic stamps match those in this summary.
+          continue;
+        end if;
+
+        // Carry changed import digests through the whole chain before the next wave.
+        Stamps.Publish(var Item, Facts, Meta.SurfaceHash, Meta.Saved.SourceDigest);
         State.Units[Id] := Item;
       end for;
 
@@ -1264,24 +673,12 @@ begin
     end while;
   end if;
 
-  // Phase 4: compute CodeStamp from finalized InterfaceDigest values and save only dirty units.
-  for Id: int64 in State.UnitOrder do
-    var Item: Model.UnitSemantics := State.Units[Id];
-    Item.CodeStamp := ComputeCodeStamp(
-      Item,
-      Metas[Id].Saved.SourceDigest,
-      Metas[Id].Dependencies,
-      State
-    );
-    State.Units[Id] := Item;
-  end for;
-
   if RanValidation then
     // Instance and effect checks can fail in any unit. Only a clean pass certifies new summaries.
     const Validated: boolean := Driver.Problems(State, 1).Problems.Length() = 0;
     for Id: int64 in State.UnitOrder do
       const Meta: UnitMeta := Metas[Id];
-      if not Meta.WasDirty then
+      if State.Units[Id].FlowValidated then
         continue;
       end if;
 
@@ -1308,7 +705,7 @@ begin
     end for;
   end if;
 
-  if not KeepBodiesLazy or Target.Wasm() then
+  if (Need = Demand.Inspect) or Target.Wasm() then
     SemanticCache.LoadAllBodies(var State);
   end if;
 
@@ -1328,31 +725,27 @@ begin
   return Open(Directory);
 end function;
 
-// Analyze Snapshot and reuse checked units from Cache, loading all bodies for query/refactor/lint.
-public function Check(var Snapshot: Workspace.Snapshot; Cache: Session): Model.WorkspaceSemantics;
+// Return diagnostics for Snapshot using Cache without loading validated bodies or computing code stamps.
+public function CheckForReport(
+  var Snapshot: Workspace.Snapshot;
+  Cache: Session
+): Model.WorkspaceSemantics;
 begin
-  return CheckUnits(var Snapshot, Cache, Session(), false, false);
+  return CheckUnits(var Snapshot, Cache, Session(), Demand.Report);
 end function;
 
-// Analyze Snapshot for build/check/test, keeping validated unit bodies deferred until needed.
+// Analyze Snapshot for build and test, keeping validated unit bodies deferred until needed.
 public function CheckForBuild(var Snapshot: Workspace.Snapshot): Model.WorkspaceSemantics;
 begin
   const Cache: Session := OpenProject(Snapshot);
-  return CheckUnits(var Snapshot, Cache, Session(), false, true);
-end function;
-
-// Check Snapshot and compute validation stamps for the native standard-library archive.
-// The temporary driver has no persistent consumers for its per-unit packages.
-public function CheckForArchive(var Snapshot: Workspace.Snapshot): Model.WorkspaceSemantics;
-begin
-  return CheckUnits(var Snapshot, Session(), Session(), true, true);
+  return CheckUnits(var Snapshot, Cache, Session(), Demand.Build);
 end function;
 
 // Analyze Snapshot using its project or workspace cache with full bodies loaded.
 public function CheckProject(var Snapshot: Workspace.Snapshot): Model.WorkspaceSemantics;
 begin
   const Cache: Session := OpenProject(Snapshot);
-  return Check(var Snapshot, Cache);
+  return CheckUnits(var Snapshot, Cache, Session(), Demand.Inspect);
 end function;
 
 // Analyze Snapshot and reuse only SDK runtime units in Directory.
@@ -1372,7 +765,7 @@ begin
     Tool := Context;
     Qualifier := '.' + Fingerprints.Text(Digest[8..15]);
   end with;
-  return CheckUnits(var Snapshot, Session(), RuntimeCache, false, true);
+  return CheckUnits(var Snapshot, Session(), RuntimeCache, Demand.Build);
 end function;
 
 end unit;

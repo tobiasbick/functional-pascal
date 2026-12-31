@@ -7,6 +7,7 @@ uses Std.Io.Fs.Path as Paths;
 uses Compiler.Analysis as Analysis;
 uses Compiler.Backend.Executable as Executable;
 uses Compiler.Backend.X64.Object.Link as ObjectLink;
+uses Compiler.Backend.X64.Object.Model as UnitObject;
 uses Compiler.Lowering.Lower as Lower;
 uses Compiler.Semantic.Driver as Driver;
 uses Compiler.Semantic.Model as Model;
@@ -14,18 +15,15 @@ uses Compiler.Source.Diagnostics as Diagnostics;
 uses Compiler.Source.Files.RuntimeArchive as Archive;
 uses Compiler.Source.Phases as Phases;
 uses Compiler.Ssa.Program as SsaProgram;
-uses Compiler.Ssa.UnitObject as UnitObject;
 uses Compiler.Workspace.Store as Workspace;
 
 procedure NoOpPrepareDev(
   var World: Model.WorkspaceSemantics;
-  StandardRoot: string;
   EntryPath: string;
   Project: option of Workspace.Snapshot
 );
 begin
   discard World;
-  discard StandardRoot;
   discard EntryPath;
   discard Project;
 end procedure;
@@ -38,7 +36,6 @@ end procedure;
 // Callback invoked before lowering a dev build to load prebuilt relocatable object bundles.
 public var PrepareDevObjects: procedure(
   var World: Model.WorkspaceSemantics;
-  StandardRoot: string;
   EntryPath: string;
   Project: option of Workspace.Snapshot
 ) := NoOpPrepareDev;
@@ -76,20 +73,30 @@ begin
   end case;
 end procedure;
 
-function CompileProgram(
+// Check and lower Path in Project to native SSA. An empty Path selects the annotated
+// test suite of Project. DebugInfo requests debugger hooks. Optimize requests a release build.
+public function Compile(
   Path: string;
   Project: option of Workspace.Snapshot;
   DebugInfo: boolean;
   Optimize: boolean
 ): SsaProgram.Module;
+requires (Path <> '') or (Project is Some(_));
+ensures (Out: SsaProgram.Module): Out.Routines.Length() > 0;
 begin
   discard Phases.Switch('semantics');
   RequireRuntime();
+  const Build: Lower.Mode := if DebugInfo then
+    Lower.Mode.Debugging
+  elsif Optimize then
+    Lower.Mode.Release
+  else
+    Lower.Mode.Development
+  end if;
   var World: Model.WorkspaceSemantics := Analysis.CheckNativeTarget(Path, Project);
-  const StandardRoot: string := Analysis.StandardLibraryRoot();
   ObjectLink.Reset();
-  if not Optimize and not DebugInfo then
-    PrepareDevObjects(var World, StandardRoot, Path, Project);
+  if Build = Lower.Mode.Development then
+    PrepareDevObjects(var World, Path, Project);
   end if;
 
   var Target: Driver.CheckedTarget := Driver.CheckedTarget.Accept(var World);
@@ -99,75 +106,10 @@ begin
   end case;
   discard Phases.Switch('lowering');
   const Module: SsaProgram.Module := Lower.Program(
-    var Target,
-    StandardRoot,
-    Owner,
-    DebugInfo,
-    Optimize
+    var Target, Analysis.StandardLibraryRoot(), Owner, Build, Path = ''
   );
   discard Phases.Switch('');
-  if not Optimize and not DebugInfo then
-    SaveDevObjects(Module);
-  end if;
-
-  return Module;
-end function;
-
-// Check and lower Path directly to an in-memory typed SSA program. Project supplies unit
-// resolution when present. Optimize enables whole-program optimization passes.
-public function CompileNativeProgram(
-  Path: string;
-  Project: option of Workspace.Snapshot;
-  Optimize: boolean
-): SsaProgram.Module;
-requires Path <> '';
-ensures (Out: SsaProgram.Module): Out.Routines.Length() > 0;
-begin
-  return CompileProgram(Path, Project, false, Optimize);
-end function;
-
-// Check and lower Path directly to an in-memory typed SSA program with named debug slots and
-// debugger hooks. Project supplies unit resolution when present.
-public function CompileDebugProgram(
-  Path: string;
-  Project: option of Workspace.Snapshot
-): SsaProgram.Module;
-requires Path <> '';
-ensures (Out: SsaProgram.Module): Out.Routines.Length() > 0;
-begin
-  return CompileProgram(Path, Project, true, false);
-end function;
-
-// Check and lower the annotated tests in Graph directly to an in-memory typed SSA program.
-// DebugInfo retains debugger instrumentation. Optimize enables whole-program passes.
-public function CompileTestSuite(
-  Graph: Workspace.Snapshot;
-  DebugInfo: boolean;
-  Optimize: boolean
-): SsaProgram.Module;
-requires Graph.Roots.Length() > 0;
-ensures (Out: SsaProgram.Module): Out.Routines.Length() > 0;
-begin
-  discard Phases.Switch('semantics');
-  RequireRuntime();
-  var World: Model.WorkspaceSemantics := Analysis.CheckNativeTarget('', Some(Graph));
-  const StandardRoot: string := Analysis.StandardLibraryRoot();
-  ObjectLink.Reset();
-  if not Optimize and not DebugInfo then
-    PrepareDevObjects(var World, StandardRoot, '', Some(Graph));
-  end if;
-
-  var Target: Driver.CheckedTarget := Driver.CheckedTarget.Accept(var World);
-  discard Phases.Switch('lowering');
-  const Module: SsaProgram.Module := Lower.TestSuite(
-    var Target,
-    StandardRoot,
-    Graph.Roots[0],
-    DebugInfo,
-    Optimize
-  );
-  discard Phases.Switch('');
-  if not Optimize and not DebugInfo then
+  if Build = Lower.Mode.Development then
     SaveDevObjects(Module);
   end if;
 
@@ -201,8 +143,8 @@ begin
     var Target,
     Analysis.StandardLibraryRoot(),
     Analysis.RuntimeSource(),
-    false,
-    true
+    Lower.Mode.Release,
+    false
   );
   return Executable.BuildArchive(RuntimeProg, Units);
 end function;

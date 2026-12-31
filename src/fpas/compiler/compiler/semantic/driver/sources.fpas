@@ -463,9 +463,7 @@ public function Load(
 ): array of Model.RecordData;
 begin
   const Manifests: array of Projects.ProjectSpec := Snapshot.Projects;
-  var Cached: Files.Cache := Snapshot.Sources;
-  const Catalog: Units.Index := Units.Read(var Cached, Manifests, true);
-  Snapshot.Sources := Cached;
+  const Catalog: Units.Index := Units.Read(var Snapshot.Sources, Manifests, true);
   State.Problems := Checks.Validate(Snapshot.Roots, Manifests, Catalog, false);
   var Work: Discovery := Discovery(Local := Catalog, ReadSource := ReadSource);
   for Project: Projects.ProjectSpec in Manifests do

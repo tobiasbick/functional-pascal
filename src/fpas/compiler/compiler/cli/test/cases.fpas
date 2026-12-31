@@ -195,11 +195,12 @@ begin
   const Graph: Store.Snapshot := Store.SelectProject(Loaded, Invocation.Project);
   using const Temporary: Native.Temporary := Temp.CreateDirectory(Work, '.fpas-test-').Unwrap();
   const Path: string := ImagePath(Temp.Path(Temporary).Unwrap(), 0);
-  var Program: SsaProgram.Module := if Invocation.Symbol = '' then
-    NativeOutput.CompileDebugProgram(Invocation.Source.FilePath, Some(Graph))
+  const Source: string := if Invocation.Symbol = '' then
+    Invocation.Source.FilePath
   else
-    NativeOutput.CompileTestSuite(Graph, true, false)
+    ''
   end if;
+  var Program: SsaProgram.Module := NativeOutput.Compile(Source, Some(Graph), true, false);
   NativeOutput.WriteExecutable(Path, var Program);
   Debugger.RunImage(
     Path, Invocation.Arguments, Invocation.Project, Work, Session,

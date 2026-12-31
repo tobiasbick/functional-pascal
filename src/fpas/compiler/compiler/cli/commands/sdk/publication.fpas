@@ -19,17 +19,30 @@ uses Compiler.Source.Files.PathIdentity as Paths;
 const Work: string := '.bootstrap/install/';
 const Manifest: string := '.bootstrap/sdk-files.txt';
 
-function Check(Path: string): result of (boolean, string);
+function Validate(Path: string): result of (boolean, string);
 begin
   if (Path = '') or S.StartsWith(
     Path,
     '.'
-  ) or ('/.' in Path) or (';' in Path) or S.StartsWith(Path, '/')
+  ) or ('/.' in Path) or (';' in Path) or S.StartsWith(Path, '/') or S.StartsWith(Path, '-')
   then
     return Error('Invalid SDK path: ' + Path);
   end if;
 
-  return Storage.Local('bin/' + Path);
+  return Ok(true);
+end function;
+
+// Return the installed file digest for Name, or an empty string for a missing file.
+// Seen holds directories verified in this scan. Storage.Key rejects a redirected leaf.
+public function Installed(
+  Name: string;
+  var Seen: dict of string to boolean
+): result of (string, string);
+begin
+  discard try Validate(Name);
+  const Target: string := 'bin/' + Name;
+  discard try Storage.Parents(Target, var Seen);
+  return Storage.Key(Target);
 end function;
 
 function RecordManifest(Data: string): result of (boolean, string);
@@ -44,6 +57,10 @@ function Change(Name: string; InstallFile: boolean): result of (boolean, string)
 begin
   const Target: string := 'bin/' + Name;
   const Source: string := Work + 'new/' + Name;
+  discard try Storage.Local(Target);
+  if InstallFile then
+    discard try Storage.Local(Source);
+  end if;
   const Updated: result of (boolean, string) := if InstallFile then
     Storage.AtPath(File.MoveReplacing(Source, Target), Target)
   else
@@ -67,7 +84,7 @@ begin
   return Updated;
 end function;
 
-// Restore an unfinished publication from the journal shared with the bootstrap. Return true after recovery.
+// Restore the last complete installation after an interruption. Return true after recovery.
 public function Recover(): result of (boolean, string);
 begin
   discard try Storage.Local(Work + 'pending');
@@ -80,7 +97,8 @@ begin
   const Previous: string := try Storage.Read(Work + 'previous');
   if Pending <> '' then
     for Name: string in S.Split(Pending, ';') do
-      discard try Check(Name);
+      discard try Validate(Name);
+      discard try Storage.Local('bin/' + Name);
       discard try Storage.Local(Work + 'old/' + Name);
       discard try Storage.Local(Work + 'new/' + Name);
       if try Storage.Present(Work + 'old/' + Name, Fs.EntryKind.RegularFile) then
@@ -120,12 +138,13 @@ function Install(
   Files: dict of string to string
 ): result of (boolean, string);
 begin
-  const Next: string := S.Join(Arrays.Sort(Dict.Keys(Files)), ';');
+  var Candidates: array of string := Arrays.Sort(Dict.Keys(Files));
+  const Next: string := S.Join(Candidates, ';');
   var Previous: string := try Storage.Read(Manifest);
   if Storage.Digest(Previous) <> (try Storage.Read(Manifest + '.sha256')) then
     Previous := '';
   end if;
-  var Candidates: array of string := Dict.Keys(Files);
+
   if Previous <> '' then
     for Old: string in S.Split(Previous, ';') do
       if not (Old in Files) then
@@ -136,10 +155,10 @@ begin
 
   discard try Storage.Clear('.bootstrap/install');
   var Changes: array of string := [];
+  var Seen: dict of string to boolean := [:];
   for Name: string in Candidates do
-    discard try Check(Name);
     const Target: string := 'bin/' + Name;
-    const Original: string := try Storage.Key(Target);
+    const Original: string := try Installed(Name, var Seen);
     if Name in Files then
       const Source: string := Files[Name];
       const Desired: string := if Source in Build.Sources then
@@ -155,13 +174,14 @@ begin
         continue;
       end if;
 
-      discard try Storage.Copy(Files[Name], Work + 'new/' + Name);
+      discard try Storage.Copy(Source, Work + 'new/' + Name);
       discard try Storage.Prepare(Target);
     elsif Original = '' then
       continue;
     end if;
 
     if Original <> '' then
+      discard try Storage.Local(Target);
       discard try Storage.Copy(Target, Work + 'old/' + Name);
     end if;
 
@@ -196,7 +216,7 @@ begin
   end case;
 end function;
 
-// Publish the prepared Files for Build under the same exclusive lock as the native installer.
+// Publish the prepared Files for Build under the exclusive installation lock. Return whether files changed.
 public function Publish(
   Build: Inputs.Snapshot;
   Files: dict of string to string

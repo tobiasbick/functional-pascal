@@ -1,0 +1,64 @@
+// [Documentation](../../../../docs/pascal/program-structure/build/compiler-source.md#image)
+
+unit Tests.Fpas.Compiler.Unit.ImageTypes;
+
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+uses Compiler.Image.Types as Types;
+uses Compiler.Metadata.Encoding as Wire;
+uses Compiler.Ssa.Program as Image;
+
+@Test.Fact
+procedure InternsCompleteSignaturesAndKeepsModeArraysIndependent();
+begin
+  Types.Reset();
+  var Params: array of int64 := [Wire.Int32Type, Wire.BooleanType];
+  var Modes: array of int64 := [Wire.ModeValue, Wire.ModeValue];
+  const Id: int64 := Types.SignatureType(Wire.Int64Type, Params);
+  Assert.Equal(Id, Types.CallSignature(Wire.Int64Type, Params, Modes, 0));
+  Assert.IsTrue(Id <> Types.CallSignature(Wire.Int64Type, Params, Modes, 1));
+  Assert.IsTrue(Id <> Types.SignatureType(Wire.UInt64Type, Params));
+
+  Modes[0] := Wire.ModeVar;
+  const Borrowed: int64 := Types.SignatureWithModes(Wire.Int64Type, Params, Modes);
+  Assert.IsTrue(Id <> Borrowed);
+  Assert.Equal(Borrowed, Types.CallSignature(Wire.Int64Type, Params, Modes, 0));
+  Params[0] := Wire.UInt32Type;
+  Assert.IsTrue(Borrowed <> Types.SignatureWithModes(Wire.Int64Type, Params, Modes));
+  Assert.Equal(Wire.Int32Type, Types.CallableOf(Borrowed).ParamTypes[0]);
+  Assert.Equal(Wire.ModeValue, Types.CallableOf(Id).ParamModes[0]);
+  Assert.Equal(Wire.ModeVar, Types.CallableOf(Borrowed).ParamModes[0]);
+  Assert.Equal(cast Wire.ModeVar as uint64, Types.DescriptorOf(Borrowed).ParamModes[0]);
+  Types.Reset();
+end procedure;
+
+@Test.Fact
+procedure KeepsDescriptorIdsStableAcrossGrowthAndReset();
+begin
+  Types.Reset();
+  const First: int64 := Types.InternType(Wire.KindArray, Wire.UInt8Type, 0);
+  Assert.Equal(Wire.FirstDescriptor, First);
+  const Before: array of Image.TypeDesc := Types.AllDescriptors();
+  var Last: int64 := First;
+  for I: int64 := 1 to 257 do
+    const Id: int64 := Types.InternType(Wire.KindDictionary, Wire.StringType, Last);
+    Assert.Equal(First + I, Id);
+    Assert.Equal(Id, Types.InternType(Wire.KindDictionary, Wire.StringType, Last));
+    Last := Id;
+  end for;
+
+  Assert.Equal(1, Before.Length());
+  Assert.Equal(258, Types.AllDescriptors().Length());
+  Assert.Equal(First, Types.InternType(Wire.KindArray, Wire.UInt8Type, 0));
+  Assert.Equal(Last - 1, Types.TypePart(Last, 2));
+
+  Types.Reset();
+  Assert.Equal(0, Types.AllDescriptors().Length());
+  Assert.Equal(First, Types.SignatureType(Wire.VoidType, []));
+  Assert.Equal(cast Wire.KindArray as uint64, Before[0].Kind);
+  Types.Reset();
+end procedure;
+
+end unit;
+

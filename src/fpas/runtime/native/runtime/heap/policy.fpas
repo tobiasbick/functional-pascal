@@ -82,12 +82,7 @@ begin
   end if;
   Mem.StoreU64(Heap, Layout.HeapThreshold, Next);
   if Monitor <> Mem.NullAddress then
-    Profile.EndCommit(
-      Monitor,
-      Mem.LoadU64(Heap, Layout.HeapAcquired),
-      Mem.LoadU64(Heap, Layout.HeapReleased),
-      Mem.NullAddress
-    );
+    Profile.EndCommit(Monitor, Heap, Mem.NullAddress);
   end if;
 
   return true;
@@ -138,10 +133,7 @@ begin
 
   Mem.StoreU64(Heap, Layout.HeapSettles, Mem.LoadU64(Heap, Layout.HeapSettles) + cast 1 as uint64);
   if Monitor <> Mem.NullAddress then
-    Profile.EndCommit(
-      Monitor, Mem.LoadU64(Heap, Layout.HeapAcquired),
-      Mem.LoadU64(Heap, Layout.HeapReleased), Heap
-    );
+    Profile.EndCommit(Monitor, Heap, Root);
   end if;
 
   return true;

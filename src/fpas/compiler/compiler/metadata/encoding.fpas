@@ -371,6 +371,8 @@ public const OpExecutablePath: int64 := 68;
 public const OpSetExitCode: int64 := 69;
 // Opcode that returns a selected slice of a byte array.
 public const OpBytesSlice: int64 := 70;
+// Allocate a fixed-length array and repeat one already evaluated element.
+public const OpAllocArray: int64 := 107;
 
 // Graph edge kind for an argument supplied by the surrounding scope.
 public const GraphCapture: int64 := 0;

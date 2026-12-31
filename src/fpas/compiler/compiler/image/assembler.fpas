@@ -232,14 +232,13 @@ begin
 end function;
 
 // Assemble the in-memory typed SSA program for Entry. StandardRoot identifies SDK source paths.
-// OwnerId holds the eight-byte build identity. WithLocations retains source locations.
+// OwnerId holds the eight-byte build identity.
 // Optimize enables whole-program passes. GenericOrigins and RoutineGenericOrigins identify concrete
-// type arguments for relocatable unit objects.
+// type arguments for relocatable unit objects. UnitOrder lists units in initialization order.
 public function NativeProgram(
   Entry: int64;
   StandardRoot: string;
   OwnerId: array of uint8;
-  WithLocations: boolean;
   Optimize: boolean;
   GenericOrigins: dict of int64 to Program.GenericOrigin;
   RoutineGenericOrigins: dict of int64 to Program.GenericOrigin;
@@ -250,8 +249,8 @@ begin
     Origin.Fail('Native program owner ID must contain eight bytes');
   end if;
 
-  var Routines: array of Program.Routine := Archive.BuildRoutines(StandardRoot, WithLocations);
-  if Optimize and not Debug.Enabled then
+  var Routines: array of Program.Routine := Archive.BuildRoutines(StandardRoot);
+  if Optimize then
     Intrinsics.Lower(var Routines, RoutineGenericOrigins);
   end if;
 
@@ -260,8 +259,8 @@ begin
   return Program.Module(
     Entry := cast Entry as uint64,
     Owner := PackOwner(OwnerId),
-    Debugging := WithLocations and Debug.Enabled,
-    Optimize := Optimize and not (WithLocations and Debug.Enabled),
+    Debugging := Debug.Enabled,
+    Optimize := Optimize,
     Strings := Strings,
     Types := ImageTypes.AllDescriptors(),
     GenericOrigins := if Optimize or Debug.Enabled then

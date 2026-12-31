@@ -5,19 +5,19 @@
 | Linux (including WSL) | x86-64 | System V AMD64 | ELF | glibc |
 | Windows | x86-64 | Microsoft x64 | PE32+ | UCRT (MSVC) |
 
-Build on the target system. CMake runs the bootstrap tools during the build.
+Build on the target system. The bootstrap runs each compiler it builds.
 The supported targets use little-endian bytes and 64-bit pointers.
 
 ## Add a target
 
 1. Register the OS, CPU, calling convention, executable format, and C runtime
-   in [CMake](../../../../cmake/native-target.cmake). Use the same OS and CPU
+   in the [build configuration](../build/build-source.md#build-configuration). Use the same OS and CPU
    names in the [FPAS target unit](../../../../src/fpas/compiler/compiler/source/target.fpas),
    [target directives](../../language/basics/target-directives.md), and
    [runtime platform query](../../../../src/fpas/runtime/native/runtime/abi/values.fpas).
    Give each operating system a distinct C library selector.
 2. Select the target snapshot and native libraries in the
-   [bootstrap build](../../../../cmake/native.cmake). Select the FPAS executable writer in
+   [bootstrap scripts](../build/bootstrap.md#verification-entry-points). Select the FPAS executable writer in
    [executable output](../../../../src/fpas/compiler/compiler/backend/executable.fpas).
 3. Implement the native services with the target's headers and C library.
    Check process startup, signals, threads, and task contexts. Check native

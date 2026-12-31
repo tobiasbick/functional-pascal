@@ -20,6 +20,26 @@ begin
   end if;
 end procedure;
 
+procedure CheckExactRead(Base: string);
+begin
+  const Path: string := Base + '/exact.bin';
+  const Data: array of uint8 := array.Generate(
+    65553, function(I: int64): uint8 begin
+      return cast (I mod 251) as uint8;
+    end function
+  );
+  discard File.WriteBytes(Path, Data).Unwrap();
+  using const Input: File.Reader := File.OpenRead(Path).Unwrap();
+
+  Check(File.ReadExactly(Input, -1) is Error(Fs.IoError.Limit), 'Reject a negative length');
+  Check(File.ReadExactly(Input, 8589934593) is Error(Fs.IoError.Limit), 'Reject an oversized read');
+  Check(File.ReadExactly(Input, 0).Unwrap() = [], 'Leave the cursor at the first byte');
+  Check(File.ReadExactly(Input, Data.Length()).Unwrap() = Data, 'Join full and partial blocks');
+  discard File.Seek(Input, 65552).Unwrap();
+  Check(File.ReadExactly(Input, 2) is Error(Fs.IoError.Other), 'Report an incomplete value');
+  Check(File.Position(Input).Unwrap() = 65553, 'Keep the actual cursor on a short read');
+end procedure;
+
 procedure CheckHandles(Base: string);
 begin
   const Path: string := Base + '/handle.bin';
@@ -572,6 +592,7 @@ begin
   const Root: string := Temp.Path(Scratch).Unwrap();
 
   CheckHandles(Root);
+  CheckExactRead(Root);
   CheckLines(Root);
   CheckTemp(Root);
   CheckDurableReplacement(Root);

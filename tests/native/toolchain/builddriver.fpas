@@ -10,6 +10,7 @@ uses Std.Process as Process;
 uses Std.Process.Child as Child;
 uses Std.Test as Test;
 uses Std.Test.Assert as Assert;
+uses Std.Text.Strings as S;
 uses Std.Text.Utf8 as Utf8;
 
 uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
@@ -17,9 +18,19 @@ uses Tests.Native.Toolchain.SdkFixture as Fixture;
 
 function Run(Home: string; Arguments: array of string; Success: boolean): string;
 begin
+  const Windows: boolean := Process.Platform() = 'windows';
+  const Shell: string := if Windows then
+    'powershell.exe'
+  else
+    'sh'
+  end if;
+  const Options: array of string := if Windows then
+    ['-NoProfile', '-File', Harness.Join(Home, 'bootstrap.ps1')]
+  else
+    [Harness.Join(Home, 'bootstrap.sh')]
+  end if;
   const Captured: Child.RunOutput := Child.RunWithOptions(
-    'cmake',
-    ['-P', Harness.Join(Home, 'cmake/build.cmake'), '--'] + Arguments,
+    Shell, Options + Arguments,
     Child.StartOptions(WorkingDirectory := Harness.Repository()),
     Child.RunLimits(TimeoutMs := 15000)
   ).Unwrap();
@@ -35,10 +46,13 @@ function Checkout(Parent: string): string;
 begin
   const Root: string := Harness.Join(Parent, 'build driver');
   discard Dir.Create(Root).Unwrap();
-  discard Dir.CopyTree(
-    Harness.Join(Harness.Repository(), 'cmake'),
-    Harness.Join(Root, 'cmake')
-  ).Unwrap();
+  for Script: string in ['bootstrap.ps1', 'bootstrap.sh'] do
+    discard File.Copy(
+      Harness.Join(Harness.Repository(), Script),
+      Harness.Join(Root, Script)
+    ).Unwrap();
+  end for;
+
   return Root;
 end function;
 
@@ -48,65 +62,22 @@ begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   const Home: string := Checkout(Work.Directory);
   Harness.ExpectText(
-    Run(Home, ['bootstrap', '--help'], true),
-    ['bootstrap.ps1', 'bootstrap.sh', 'fpas sdk build']
+    Run(Home, ['--help'], true),
+    ['Usage:', 'bootstrap.', 'fpas sdk build']
   );
   Assert.ContainsText('Usage:', Run(Home, ['test'], false));
   Harness.ExpectText(
     Harness.Compiler(Home, ['sdk', '--help'], 0).Output,
-    ['fpas sdk', 'build', 'test', 'snapshot', 'dist', 'clean']
+    ['fpas sdk', 'build', 'test', 'snapshot', 'web', 'dist', 'clean']
   );
   for Arguments: array of string in [
     ['bootstrap'], ['test', 'full'], ['dist', '--all'], ['test', '--all', 'extra'],
-    ['snapshot'], ['snapshot', 'one', 'two']
+    ['snapshot'], ['snapshot', 'one', 'two'], ['web', '--all']
   ] do
     discard Harness.Compiler(Home, ['sdk'] + Arguments, 2);
   end for;
 
   Assert.IsFalse(Fs.Exists(Harness.Join(Home, '.bootstrap')).Unwrap());
-end procedure;
-
-@Test.Fact
-procedure IntrinsicImportsKeepTheCompilerDependencySetNarrow();
-begin
-  using const Work: Harness.Scratch := Harness.NewScratch();
-  const Home: string := Checkout(Work.Directory);
-  Harness.Write(
-    Home, 'cmake/known.fpas',
-    'uses Std.Process as Process;'#10
-    'uses Std.Execution.Atomics as Atomics;'#10
-    'uses Std.Console.Native as Console;'#10
-    'uses Std.Interop.C as C;'#10
-  );
-  Harness.Write(Home, 'cmake/unknown.fpas', 'uses Std.MissingUnit as Missing;'#10);
-  Harness.Write(
-    Home, 'cmake/build.cmake',
-    'cmake_minimum_required(VERSION 3.20)'#10
-    'set(repository "${CMAKE_CURRENT_SOURCE_DIR}")'#10
-    'include("${CMAKE_CURRENT_LIST_DIR}/build/state.cmake")'#10
-    'include("${CMAKE_CURRENT_LIST_DIR}/build/imports.cmake")'#10
-    'file(RELATIVE_PATH sample "${repository}" "${CMAKE_CURRENT_LIST_DIR}")'#10
-    'fpas_sources(std_files src/fpas/std/*.fpas src/fpas/std/*.fpasm)'#10
-    'foreach(name IN ITEMS known unknown)'#10
-    '  fpas_imports(inputs "${repository}" "${sample}/${name}.fpas")'#10
-    '  if(inputs STREQUAL std_files)'#10
-    '    message("${name}=all")'#10
-    '  else()'#10
-    '    message("${name}=[${inputs}]")'#10
-    '  endif()'#10
-    'endforeach()'#10
-  );
-
-  const Output: string := Run(Home, [], true);
-  Harness.ExpectText(
-    Output, [
-      'known=[',
-      'src/fpas/std/interop/c.fpas',
-      'src/fpas/std/interop/c/libraries.fpas',
-      'unknown=all'
-    ]
-  );
-  Assert.DoesNotContainText('src/fpas/std/math/complex.fpas', Output);
 end procedure;
 
 function Tree(Home: string): string;
@@ -127,20 +98,35 @@ begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   const Home: string := Checkout(Work.Directory);
   Project(Home);
-  Harness.Write(Home, 'cmake/bootstrap.c', 'keep');
+  discard Dir.Create(Harness.Join(Home, 'existing')).Unwrap();
+  Harness.Write(Home, 'existing/bootstrap.c', 'keep');
   Harness.ExpectText(
-    Harness.Compiler(Home, ['sdk', 'snapshot', 'cmake', '--json'], 1).Output,
+    Harness.Compiler(Home, ['sdk', 'snapshot', 'existing', '--json'], 1).Output,
     ['"status":"error"', '"action":"snapshot"', 'Choose a new directory']
   );
-  Assert.IsTrue(File.ReadText(Harness.Join(Home, 'cmake/bootstrap.c')).Unwrap() = 'keep');
+  Assert.IsTrue(File.ReadText(Harness.Join(Home, 'existing/bootstrap.c')).Unwrap() = 'keep');
   Assert.IsFalse(Fs.Exists(Harness.Join(Home, '.bootstrap')).Unwrap());
 end procedure;
 
-function Digest(Data: string): string;
+@Test.Fact
+procedure RefusesAnUnrelatedCompilerAsTheC11Seed();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Project(Work.Directory);
+  discard Dir.Create(Harness.Join(Work.Directory, '.bootstrap')).Unwrap();
+  const Rejected: Harness.Execution := Harness.Compiler(
+    Work.Directory,
+    ['sdk', 'bootstrap', '.bootstrap/seed-other', '--json'], 1
+  );
+  Harness.ExpectText(Rejected.Output, ['"status":"error"', 'to start Stage 1']);
+  Assert.IsFalse(Fs.Exists(Tree(Work.Directory)).Unwrap());
+end procedure;
+
+function ByteDigest(Data: array of uint8): string;
 begin
   const Digits: string := '0123456789abcdef';
   var Text: string := '';
-  for Item: uint8 in Hash.Sha256(Data.ToUtf8Bytes()).Unwrap() do
+  for Item: uint8 in Hash.Sha256(Data).Unwrap() do
     const Byte: int64 := cast Item as int64;
     Text := Text + cast Digits[Byte div 16] as string + cast Digits[Byte mod 16] as string;
   end for;
@@ -148,30 +134,49 @@ begin
   return Text;
 end function;
 
-// A small host receipt exercises validation and cleanup without starting a compiler or CMake.
-procedure Seed(Home: string; Metadata: dict of string to string);
+function Digest(Data: string): string;
 begin
-  const Host: string := Harness.Join(Tree(Home), 'host');
-  const Exe: string := if Process.Platform() = 'windows' then
+  return ByteDigest(Data.ToUtf8Bytes());
+end function;
+
+function ExeName(): string;
+begin
+  return if Process.Platform() = 'windows' then
     'fpas.exe'
   else
     'fpas'
   end if;
+end function;
+
+// A small host receipt exercises validation and cleanup without starting a compiler.
+procedure Seed(Home: string; Metadata: dict of string to string);
+begin
+  const Host: string := Harness.Join(Tree(Home), 'host');
+  const Exe: string := ExeName();
   discard Dir.CreateAll(Harness.Join(Host, 'runtime')).Unwrap();
   discard Dir.CreateAll(Harness.Join(Tree(Home), 'state')).Unwrap();
   Harness.Write(Tree(Home), 'state/managed', Process.Platform() + '-x86_64');
   var Rows: string := '';
   for Name: string in [
     Exe, Exe + '.units', 'runtime/' + Process.Platform() + '-x86_64.fpar',
-    'program', 'producer', 'sources', 'imports', 'guides', 'assets'
+    'seed', 'producer', 'sources', 'imports', 'guides', 'assets'
   ] do
     const Data: string := if Name in Metadata then
       Metadata[Name]
     else
       'stable'
     end if;
-    Harness.Write(Host, Name, Data);
-    Rows := Rows + Name + '=' + Digest(Data) + #10;
+    if (Name = Exe) and (Data = 'fixture') then
+      Harness.Compile(
+        Host,
+        Harness.Join(Harness.Repository(), 'tests/native/toolchain/distribution/producer.fpas'),
+        Exe
+      );
+    else
+      Harness.Write(Host, Name, Data);
+    end if;
+
+    Rows := Rows + Name + '=' + ByteDigest(File.ReadBytes(Harness.Join(Host, Name)).Unwrap()) + #10;
   end for;
 
   Harness.Write(Host, 'ready', Digest(Rows));
@@ -209,11 +214,8 @@ begin
   Assert.Equal('damaged', File.ReadText(Harness.Join(Tree(Home), 'host/producer')).Unwrap());
 end procedure;
 
-@Test.Fact
-procedure BuildRepairsTheSdkWithoutNativeToolsAndRejectsChangedBootstrapInputs();
+procedure PublishedTree(Home: string; Producer: string);
 begin
-  using const Work: Harness.Scratch := Harness.NewScratch();
-  const Home: string := Work.Directory;
   const Sdk: string := Harness.Join(Tree(Home), 'sdk');
   const Cui: string := if Process.Platform() = 'windows' then
     'cui.dll'
@@ -222,7 +224,7 @@ begin
   end if;
   Project(Home);
   for Folder: string in [
-    'cmake',
+    'tools/bootstrap',
     'src/snapshot/support',
     'src/snapshot/' + Process.Platform(),
     'src/cui',
@@ -238,8 +240,8 @@ begin
   end for;
   var Sources: string := Digest('{}') + ' src/fpas/compiler/fpas.fpasproj'#13#10;
   for Path: string in [
-    'CMakeLists.txt', 'LICENSE.md', 'third-party/cui/web/cui-wasm32.wasm',
-    'docs/pascal/agents/help.md'
+    'bootstrap.sh', 'bootstrap.ps1', 'LICENSE.md', 'third-party/cui/web/cui-wasm32.wasm',
+    'docs/pascal/agents/help.md', 'src/fpas/std/demo.fpas'
   ] do
     Harness.Write(Home, Path, 'sample');
     Sources := Sources + Digest('sample') + ' ' + Path + #13#10;
@@ -253,8 +255,104 @@ begin
     Assets := Assets + Digest('original') + ' ' + Path + #10;
   end for;
 
-  Seed(Home, ['sources': Sources, 'assets': Assets, 'guides': 'help=agents/help.md']);
+  Seed(
+    Home, [
+      'sources': Sources, 'assets': Assets, 'guides': 'help=agents/help.md', ExeName(): Producer,
+      'producer': Digest('stable')
+    ]
+  );
   Harness.Write(Home, 'bin/local.txt', 'keep');
+end procedure;
+
+@Test.Fact
+procedure ReleaseRejectsEitherMismatchBeforePublishingAndPackagesOnlyManagedFiles();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Home: string := Work.Directory;
+  PublishedTree(Home, 'fixture');
+  const Args: array of string := ['sdk', 'dist'];
+  const Exe: string := ExeName();
+  const Runtime: string := 'runtime/' + Process.Platform() + '-x86_64.fpar';
+  discard Dir.CreateAll(Harness.Join(Home, 'bin/runtime')).Unwrap();
+  Harness.Write(Home, 'bin/' + Exe, 'installed');
+  Harness.Write(Home, 'bin/' + Runtime, 'installed');
+
+  for Artifact: string in ['runtime', 'compiler'] do
+    const Failure: Harness.Execution := Harness.CompilerWithEnv(
+      Home, Args, ['FPAS_TEST_MISMATCH': Artifact], [], 1
+    );
+    Assert.ContainsText('Self-build mismatch for ' + Artifact, Failure.Diagnostic);
+    for Name: string in [Exe, Runtime] do
+      Assert.Equal('installed', File.ReadText(Harness.Join(Home, 'bin/' + Name)).Unwrap());
+    end for;
+  end for;
+
+  discard Harness.Compiler(Home, Args, 0);
+  const Repeat: Harness.Execution := Harness.Compiler(Home, Args, 0);
+  Harness.ExpectText(
+    Repeat.Diagnostic,
+    ['Reusing verified self-builds', 'Reusing verified package']
+  );
+  const Package: string := if Process.Platform() = 'windows' then
+    'build/fpas-win-x64.zip'
+  else
+    'build/fpas-linux-x64.tar.gz'
+  end if;
+  const Listing: Child.RunOutput := Child.RunWithOptions(
+    'tar', ['-tf', Package], Child.StartOptions(WorkingDirectory := Home),
+    Child.RunLimits(TimeoutMs := 15000)
+  ).Unwrap();
+  Assert.IsTrue(Listing.Status = Child.ExitStatus.Exited(0));
+  const Names: string := S.Replace(Utf8.Decode(Listing.Stdout).Unwrap(), #13, '');
+  const Manifest: string := File.ReadText(Harness.Join(Home, '.bootstrap/sdk-files.txt')).Unwrap();
+  Assert.Equal(S.Replace(Manifest, ';', #10) + #10, Names);
+  Assert.DoesNotContainText('local.txt', Names);
+  Harness.ExpectText(Names, ['docs/help.md', Exe, Runtime, 'std/std.fplib']);
+end procedure;
+
+@Test.Fact
+procedure SharesTheInstalledStandardOnlyWithAnExactInventory();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Home: string := Work.Directory;
+  PublishedTree(Home, 'fixture');
+  const Args: array of string := ['sdk', 'build'];
+  discard Harness.Compiler(Home, Args, 0);
+  const Commands: string := Harness.Join(Home, 'src/fpas/compiler/compiler/cli/commands');
+  discard Dir.CreateAll(Commands).Unwrap();
+
+  for State: string in ['match', 'damaged', 'changed', 'missing', 'repaired', 'extra'] do
+    case State of
+      when 'damaged':
+        Harness.Write(Home, 'bin/std/std.fplib', State);
+      when 'changed':
+        Harness.Write(Home, 'bin/std/demo.fpas', State);
+      when 'missing':
+        discard File.Delete(Harness.Join(Home, 'bin/std/demo.fpas')).Unwrap();
+      when 'extra':
+        Harness.Write(Home, 'bin/std/extra.fpas', State);
+      else
+        null;
+    end case;
+
+    Harness.Write(Commands, 'initproject.fpas', State);
+    discard Harness.Compiler(Home, Args, 0);
+    const Expected: string := if State in ['match', 'repaired'] then
+      'bin/std'
+    else
+      'src/fpas/std'
+    end if;
+    Assert.Equal(Expected, File.ReadText(Harness.Join(Home, 'selected-root')).Unwrap());
+    Assert.Equal('sample', File.ReadText(Harness.Join(Home, 'bin/std/demo.fpas')).Unwrap());
+  end for;
+end procedure;
+
+@Test.Fact
+procedure BuildRepairsTheSdkWithoutNativeToolsAndRejectsChangedBootstrapInputs();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Home: string := Work.Directory;
+  PublishedTree(Home, 'stable');
   const Args: array of string := ['sdk', 'build', '--json'];
   const Env: dict of string to string := ['PATH': ''];
 
@@ -268,9 +366,9 @@ begin
   discard Harness.CompilerWithEnv(Home, Args, Env, [], 0);
   Assert.Equal('original', File.ReadText(Harness.Join(Home, 'bin/std/std.fplib')).Unwrap());
 
-  Harness.Write(Home, 'CMakeLists.txt', 'changed');
+  Harness.Write(Home, 'bootstrap.sh', 'changed');
   const Stale: Harness.Execution := Harness.CompilerWithEnv(Home, Args, Env, [], 1);
-  Harness.ExpectText(Stale.Output, ['"status":"error"', 'CMakeLists.txt changed', 'bootstrap.']);
+  Harness.ExpectText(Stale.Output, ['"status":"error"', 'bootstrap.sh changed', 'bootstrap.']);
   Assert.Equal('keep', File.ReadText(Harness.Join(Home, 'bin/local.txt')).Unwrap());
   Assert.Equal('sample', File.ReadText(Harness.Join(Home, 'bin/LICENSE.md')).Unwrap());
   Assert.IsFalse(Fs.Exists(Harness.Join(Home, '.bootstrap/install')).Unwrap());

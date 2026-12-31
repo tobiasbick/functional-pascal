@@ -1,0 +1,124 @@
+// [Documentation](../../../../../../../../docs/pascal/program-structure/compiler/web.md)
+
+unit Compiler.Cli.Commands.Sdk.Cui.Web;
+
+uses Std.Console as Console;
+uses Std.Io.Fs.File as File;
+uses Std.Process.Child as Child;
+
+uses Compiler.Cli.Commands.Sdk.Cui.Core as Core;
+uses Compiler.Cli.Commands.Sdk.Layout as Layout;
+uses Compiler.Cli.Commands.Sdk.Processes as Steps;
+uses Compiler.Cli.Commands.Sdk.Storage as Storage;
+uses Compiler.Source.Files.PathIdentity as Paths;
+
+const Work: string := Layout.Tree + 'cui-web';
+const Shim: string := 'third-party/cui/web/shim/';
+const Module: string := 'cui-wasm32.wasm';
+const Bundled: string := 'third-party/cui/web/' + Module;
+
+function Tool(Name: string): string;
+begin
+  const Preferred: string := Name + '-21';
+  if Child.Run(Preferred, ['--version'], Child.RunLimits(TimeoutMs := 5000)) is Ok(_) then
+    return Preferred;
+  end if;
+
+  return Name;
+end function;
+
+function Compile(
+  Clang: string;
+  Source: string;
+  ObjectName: string;
+  Flags: array of string
+): result of (boolean, string);
+begin
+  return Steps.RunIn(
+    'Compile ' + Source, Clang,
+    [
+      '--target=wasm32',
+      '-std=c11',
+      '-O2',
+      '-mbulk-memory',
+      '-mnontrapping-fptoint',
+      '-msign-ext',
+      '-mno-simd128',
+      '-fno-stack-protector',
+      '-fno-exceptions',
+      '-ffunction-sections',
+      '-fdata-sections',
+      '-DNDEBUG',
+      '-DCUI_NO_APP',
+      '-isystem',
+      Paths.Absolute(
+        Shim + 'include'
+      ),
+      '-I',
+      Paths.Absolute(Core.Upstream)
+    ] +
+    Flags + ['-c', Paths.Absolute(Source), '-o', ObjectName + '.o'], Work
+  );
+end function;
+
+// Build the browser module and its C caller. Replace the bundled module only for Update.
+// Return true after a byte-for-byte comparison.
+public function Verify(Update: boolean): result of (boolean, string);
+begin
+  discard try Storage.Clear(Work);
+  discard try Core.Generate(Work + '/cui_core.c', true);
+  const Clang: string := Tool('clang');
+  const Linker: string := Tool('wasm-ld');
+  discard try Compile(Clang, 'src/web/widgets.c', 'core', ['-I', '.']);
+  discard try Compile(Clang, Shim + 'libc.c', 'libc', ['-fno-builtin']);
+  discard try Compile(Clang, 'src/web/bridge.c', 'bridge', ['-Wall', '-Wextra', '-Werror']);
+  discard try Compile(Clang, 'tests/native/wasm/caller.c', 'caller', ['-fno-builtin', '-fPIC']);
+
+  const Options: array of string := ['--no-entry', '--gc-sections', '--strip-all'];
+  discard try Steps.RunIn(
+    'Link CUI for the browser', Linker, Options +
+      [
+      '--export-table',
+      '--growable-table',
+      '--export-all',
+      '--export=realloc',
+      '--export=strlen',
+      '--export=memcpy',
+      '--export=malloc',
+      '--export=free',
+      '--export=calloc',
+      '-z',
+      'stack-size=4194304',
+      '--initial-memory=8388608',
+      '--max-memory=268435456',
+      'bridge.o',
+      'core.o',
+      'libc.o',
+      '-o',
+      Module
+    ], Work
+  );
+  discard try Steps.RunIn(
+    'Link the C caller', Linker, Options + [
+      '--experimental-pic', '--shared',
+      '--allow-undefined', '--import-memory', '--import-table', 'caller.o', '-o', 'caller.wasm'
+    ], Work
+  );
+
+  const Output: string := Work + '/' + Module;
+  const Data: array of uint8 := try Storage.AtPath(File.ReadBytes(Output), Output);
+  discard try Storage.Local(Bundled);
+  if Update then
+    discard try Storage.AtPath(File.PublishBytes(Bundled, Data), Bundled);
+  end if;
+
+  if (try Storage.AtPath(File.ReadBytes(Bundled), Bundled)) <> Data then
+    return Error('The CUI web module differs from ' + Bundled);
+  end if;
+
+  Console.WriteErrorLn('-- Verified ' + Output);
+  return Ok(true);
+end function;
+
+end unit;
+

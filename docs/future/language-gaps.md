@@ -30,29 +30,20 @@ Open decision:
 
 - Decide whether qualified member and enum-variant positions should accept `Ok` and `Error`, or keep distinct spellings as language policy.
 
-## Managed allocations on scalar `result` returns
+## Copies across calls and nested `var` updates
 
-Returning a `result` with a payload-bearing error type currently allocates one managed `Ok` wrapper per call on the success path.
-The Release benchmarks show the cost for two workloads.
+A load reused across a call can prevent an update from consuming its original record.
+For example, the [binary reader](../../src/fpas/std/bytes/binary.fpas) saves the input array and advances the cursor after checking the field width.
+It then decodes the field from the saved array.
+If the decoder call separates the read from the cursor update, the optimized loop can copy the reader on every iteration.
 
-- `binary-reader` performs `4,194,878` managed allocations for `4,194,304` `ReadU32` reads ([binary.fpas](../../src/fpas/std/bytes/binary.fpas)).
-- `diagnostics-log-disabled` performs `65,904` managed allocations for `65,536` filtered `EmitLazy` calls ([log.fpas](../../src/fpas/std/diagnostics/log.fpas)).
+The [exclusive-value analysis](../pascal/program-structure/compiler/native-ownership.md) recognizes updates that return to the same storage.
+The [nested update test](../../tests/native/profile/nested_updates.fpas) covers disjoint borrows with live snapshots.
+Check read-only calls between a load and an update separately.
+Preserve aliases across calls that can mutate storage, and verify both successful returns and unwinding.
 
-Open work:
-
-- Unbox non-escaping scalar `result` returns in registers or caller stack slots, keeping the error payload cold.
-
-## Uniqueness loss on nested `var` record fields
-
-Reading a nested buffer field by value before passing the same field by `var` drops uniqueness and triggers copy-on-write cloning on every append.
-In [writer.fpas](../../src/fpas/std/encoding/toml/writer.fpas), reading `ByteBuf.Length(State.Output)` before `ByteBuf.AppendBytes(var State.Output, Raw)` turned `formats-toml-write` into an O(n²) loop (`2,232.41 MiB` managed, `2,127.98 MiB` native, `53,828` native allocations for 200 services).
-Moving `Output` out of `WriterState` and tracking `OutputBytes` separately dropped full allocations to `89.34 MiB` managed, `0.86 MiB` native, and `31` native allocations.
-The same pattern hit [decode.fpas](../../src/fpas/std/compress/zstd/decode.fpas) (`PushHistoryByte` allocated `144.9 MiB` across `27,924` clones on the quick Zstd fixture).
-Hoisting `HistData` out of `State` during block decoding reduced `archives-zstd-decode` from `150.32 MiB` to `3.16 MiB` managed (`47.6×` less).
-
-Open work:
-
-- Preserve uniqueness across non-escaping read-only calls on a nested `var` field, or report an optimization diagnostic when a `var` buffer loses exclusivity in a loop.
+Use the [profiler](../pascal/program-structure/cli/profiling.md) to compare allocation counts and local ARC work for `binary-reader`, `formats-toml-write` and `archives-zstd-decode`.
+Keep the [TOML writer](../../src/fpas/std/encoding/toml/writer.fpas) and [Zstd decoder](../../src/fpas/std/compress/zstd/decode.fpas) benchmarks when changing field access or buffer ownership.
 
 ## Finite-only floating-point types
 

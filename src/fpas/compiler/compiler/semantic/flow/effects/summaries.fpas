@@ -1,0 +1,340 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/build/compiler-source.md#semantic-model)
+
+unit Compiler.Semantic.Flow.Effects.Summaries;
+
+uses Std.Collections.ArrayList as ArrayList;
+uses Std.Collections.Arrays as Arrays;
+uses Std.Collections.LinkedHashMap as Maps;
+
+uses Compiler.Semantic.Flow.Effects.Callables as Callables;
+uses Compiler.Semantic.Flow.Effects.Conditional as Conditional;
+uses Compiler.Semantic.Flow.Effects.Graphs as Graphs;
+uses Compiler.Semantic.Flow.Effects.Implied as Calls;
+uses Compiler.Semantic.Flow.Effects.Initialization as Initialization;
+uses Compiler.Semantic.Model as Model;
+uses Compiler.Semantic.Types as Types;
+
+function TargetOwnerUnit(
+  State: Model.WorkspaceSemantics;
+  Implied: Calls.Findings;
+  TargetId: int64
+): int64;
+begin
+  if TargetId < State.SymbolCount then
+    return Model.SymbolAt(State, TargetId).OwnerUnit;
+  end if;
+
+  return case Maps.TryGet(Implied.NodeOwners, TargetId) of
+    when Some(const Owner: int64): Owner;
+    when None: -1;
+  end case;
+end function;
+
+// Export the actual slots, including those beyond the width of a machine word.
+function WrittenSlots(Sym: Model.Symbol; Written: Graphs.FlagSet): array of int64;
+begin
+  var Slots: array of int64 := [];
+  for Slot: int64 := 0 to Sym.Parameters.Length() - 1 do
+    if (Sym.Parameters[Slot] in Written) then
+      Slots := Slots + [Slot];
+    end if;
+  end for;
+
+  return Slots;
+end function;
+
+function IndirectBefore(Left: Model.SymbolIndirect; Right: Model.SymbolIndirect): boolean;
+begin
+  return (Left.Slot < Right.Slot) or ((Left.Slot = Right.Slot) and (Left.SigKey < Right.SigKey));
+end function;
+
+function CallableEffectBefore(Left: Model.CallableEffect; Right: Model.CallableEffect): boolean;
+begin
+  return Left.SigKey < Right.SigKey;
+end function;
+
+function StringBefore(Left: string; Right: string): boolean;
+begin
+  return Left < Right;
+end function;
+
+// Walk local callers once per signature. Each interface slot is reached at
+// most once, even when two indirect calls have common callers or form a cycle.
+function IndirectExports(
+  State: Model.WorkspaceSemantics;
+  Item: Model.UnitSemantics;
+  InterfaceLimit: int64;
+  Owners: Callables.ByKey;
+  Callers: Graphs.EdgeMap
+): array of Model.SymbolIndirect;
+begin
+  if Owners.Length() = 0 then
+    return [];
+  end if;
+  var Slots: dict of int64 to int64 := [:];
+  for I: int64 := 0 to InterfaceLimit - 1 do
+    Slots[Item.Symbols[I]] := I;
+  end for;
+
+  var Exports: array of Model.SymbolIndirect := [];
+  for Sig: string in Owners do
+    var Queue: array of int64 := [];
+    var Seen: dict of int64 to boolean := [:];
+    for Id: int64 in Owners[Sig] do
+      Queue := Queue + [Id];
+      Seen[Id] := true;
+    end for;
+    var Pos: int64 := 0;
+    while Pos < Queue.Length() do
+      const Current: int64 := Queue[Pos];
+      Pos := Pos + 1;
+      if Current in Slots then
+        Exports := Exports + [Model.SymbolIndirect(Slot := Slots[Current], SigKey := Sig)];
+      end if;
+
+      for Caller: int64 in Graphs.Adjacent(Callers, Current) do
+        if (Caller < State.SymbolCount) and not (Caller in Seen)
+          and (Model.SymbolAt(State, Caller).OwnerUnit = Item.UnitId)
+        then
+          Seen[Caller] := true;
+          Queue := Queue + [Caller];
+        end if;
+      end for;
+    end while;
+  end for;
+
+  return Arrays.SortBy(Exports, IndirectBefore);
+end function;
+
+// Save summaries in State for use by cached importers. Implied and Targets supply
+// callable identities. KeyCache shares their keys. Callers and Dependencies connect
+// those identities to the interface. Record Known effects, Restrictions, Written
+// parameters, Forbidden purity roots and Required callback slots.
+public procedure Publish(
+  var State: Model.WorkspaceSemantics;
+  Implied: Calls.Findings;
+  var KeyCache: Callables.KeyCache;
+  Targets: Graphs.EdgeMap;
+  Callers: Graphs.EdgeMap;
+  Dependencies: Graphs.EdgeMap;
+  Known: Graphs.Facts;
+  Restrictions: Graphs.LabelMap;
+  Written: Graphs.FlagSet;
+  Forbidden: Graphs.FlagSet;
+  Required: Conditional.Requirements
+);
+begin
+  // Aggregate concrete callable targets per dirty unit.
+  var CallablesByUnit: array of Maps.Table of (string, Model.CallableEffect) := array.CreateFilled(
+    State.Units.Length(),
+    Maps.Empty(Maps.HashText)
+  );
+  for UnitId: int64 := 0 to State.Units.Length() - 1 do
+    // Replace shared empty table with an independent empty map per dirty unit.
+    if not State.Units[UnitId].FlowValidated then
+      CallablesByUnit[UnitId] := Maps.Empty(Maps.HashText);
+    end if;
+  end for;
+
+  for Signature: int64 in Targets do
+    if Types.Generic(State.TypeTable, Signature) or Types.Open(State.TypeTable, Signature) then
+      continue;
+    end if;
+
+    const SigKey: string := Callables.SignatureKey(var KeyCache, State, Signature);
+    for TargetId: int64 in Targets[Signature] do
+      const OwnerUnit: int64 := TargetOwnerUnit(State, Implied, TargetId);
+      if (OwnerUnit < 0) or (OwnerUnit >= State.Units.Length())
+        or State.Units[OwnerUnit].FlowValidated
+      then
+        continue;
+      end if;
+
+      const Bits: int64 := Graphs.Bits(Known, TargetId);
+      const Restriction: string := if (Bits and Model.EffectRestricted) <> 0 then
+        Graphs.FindRestriction(TargetId, Dependencies, Restrictions)
+      else
+        ''
+      end if;
+      var Table: Maps.Table of (string, Model.CallableEffect) := CallablesByUnit[OwnerUnit];
+      var Agg: Model.CallableEffect := case Maps.TryGet(Table, SigKey) of
+        when Some(const Prev: Model.CallableEffect): Prev;
+        when None: Model.CallableEffect(SigKey := SigKey);
+      end case;
+      Agg.Bits := Agg.Bits or Bits;
+      if (Agg.Restriction = '') and (Restriction <> '') then
+        Agg.Restriction := Restriction;
+      end if;
+
+      Maps.Set(var Table, SigKey, Agg);
+      CallablesByUnit[OwnerUnit] := Table;
+    end for;
+  end for;
+
+  // Group implied dispatches by owning unit for indirect export and check summaries.
+  var DispatchesByUnit: array of ArrayList.Buffer of Calls.Dispatch := array.CreateFilled(
+    State.Units.Length(),
+    ArrayList.Empty()
+  );
+  for Slot: int64 := 0 to ArrayList.Length(Implied.Dispatches) - 1 do
+    const Use: Calls.Dispatch := ArrayList.Get(Implied.Dispatches, Slot);
+    if (Use.UnitId >= 0) and (Use.UnitId < State.Units.Length())
+      and not State.Units[Use.UnitId].FlowValidated
+    then
+      var Buf: ArrayList.Buffer of Calls.Dispatch := DispatchesByUnit[Use.UnitId];
+      ArrayList.Append(var Buf, Use);
+      DispatchesByUnit[Use.UnitId] := Buf;
+    end if;
+  end for;
+
+  // Record deterministic exported flow summaries onto each dirty unit.
+  for UnitId: int64 := 0 to State.Units.Length() - 1 do
+    var Item: Model.UnitSemantics := State.Units[UnitId];
+    if Item.FlowValidated then
+      continue;
+    end if;
+
+    const InterfaceLimit: int64 := if (Item.InterfaceSymbols > 0)
+      and (Item.InterfaceSymbols <= Item.Symbols.Length())
+    then
+      Item.InterfaceSymbols
+    else
+      Item.Symbols.Length()
+    end if;
+    var NoReturnSet: dict of int64 to boolean := [:];
+    for NoRetSlot: int64 in Item.NoReturnFacts do
+      NoReturnSet[NoRetSlot] := true;
+    end for;
+
+    var ExportEffectsBuf: ArrayList.Buffer of Model.SymbolEffect := ArrayList.Empty();
+    for Slot: int64 := 0 to InterfaceLimit - 1 do
+      const SymId: int64 := Item.Symbols[Slot];
+      var Bits: int64 := Graphs.Bits(Known, SymId);
+      if Slot in NoReturnSet then
+        Bits := Bits or Model.EffectNoReturn;
+      end if;
+
+      const Sym: Model.Symbol := Model.SymbolAt(State, SymId);
+      if (SymId in Forbidden) then
+        Bits := Bits or Model.EffectForbidden;
+      end if;
+      const Slots: array of int64 := WrittenSlots(Sym, Written);
+      const Callbacks: array of int64 := case Maps.TryGet(Required, SymId) of
+        when Some(const Positions: array of int64) if not (SymId in Forbidden): Positions;
+        when Some(_), None: [];
+      end case;
+      if (Bits <> 0) or (Slots.Length() > 0) or (Callbacks.Length() > 0) then
+        const Restriction: string := if (Bits and Model.EffectRestricted) <> 0 then
+          Graphs.FindRestriction(SymId, Dependencies, Restrictions)
+        else
+          ''
+        end if;
+        ArrayList.Append(
+          var ExportEffectsBuf,
+          Model.SymbolEffect(
+            Slot := Slot,
+            Bits := Bits,
+            WrittenSlots := Slots,
+            CallbackSlots := Callbacks,
+            Restriction := Restriction
+          )
+        );
+      end if;
+    end for;
+
+    Item.ExportEffects := ArrayList.Finish(ExportEffectsBuf);
+
+    // Build CallableTargets list sorted by SigKey.
+    var CallableBuf: ArrayList.Buffer of Model.CallableEffect := ArrayList.Empty();
+    for Row: Maps.Entry of (string, Model.CallableEffect) in Maps.Entries(
+      CallablesByUnit[UnitId]
+    ) do
+      ArrayList.Append(var CallableBuf, Row.Value);
+    end for;
+
+    Item.CallableTargets := Arrays.SortBy(
+      ArrayList.Finish(CallableBuf),
+      CallableEffectBefore
+    );
+
+    // Build ExportIndirects and IndirectCheckSigs only if this unit has indirect calls.
+    const UnitDispatches: ArrayList.Buffer of Calls.Dispatch := DispatchesByUnit[UnitId];
+    var IndirectOwners: Callables.ByKey := [:];
+    var CheckSigSet: dict of string to boolean := [:];
+    var SensitiveSeeds: ArrayList.Buffer of int64 := ArrayList.Empty();
+    if (Item.IndirectCalls.Length() > 0) or (ArrayList.Length(UnitDispatches) > 0) then
+      for Group: array of int64 in Item.ParallelGroups do
+        for Binding: int64 in Group do
+          ArrayList.Append(var SensitiveSeeds, Binding);
+        end for;
+      end for;
+
+      for Name: string in Item.TopLevel do
+        const SymId: int64 := Item.TopLevel[Name];
+        if Initialization.IsGlobal(Model.SymbolAt(State, SymId)) then
+          ArrayList.Append(var SensitiveSeeds, SymId);
+        end if;
+      end for;
+
+      var Sensitive: Graphs.FlagSet := [:];
+      var SeedPos: int64 := 0;
+      while SeedPos < ArrayList.Length(SensitiveSeeds) do
+        const NodeId: int64 := ArrayList.Get(SensitiveSeeds, SeedPos);
+        SeedPos := SeedPos + 1;
+        if (NodeId in Sensitive) then
+          continue;
+        end if;
+
+        Sensitive[NodeId] := true;
+        for TargetId: int64 in Graphs.Adjacent(Dependencies, NodeId) do
+          if (TargetId < State.SymbolCount) and (Model.SymbolAt(State, TargetId).OwnerUnit = UnitId)
+            and not (TargetId in Sensitive)
+          then
+            ArrayList.Append(var SensitiveSeeds, TargetId);
+          end if;
+        end for;
+      end while;
+
+      for Use: Model.IndirectCall in Item.IndirectCalls do
+        if (Use.Owner < 0) or Types.Generic(State.TypeTable, Use.Signature)
+          or Types.Open(State.TypeTable, Use.Signature)
+        then
+          continue;
+        end if;
+
+        const SigKey: string := Callables.SignatureKey(var KeyCache, State, Use.Signature);
+        Callables.Add(var IndirectOwners, SigKey, Use.Owner);
+        if (Use.ContractAt >= 0) or Use.CpuOnly or (Use.Owner in Sensitive) then
+          CheckSigSet[SigKey] := true;
+        end if;
+      end for;
+
+      for DispatchAt: int64 := 0 to ArrayList.Length(UnitDispatches) - 1 do
+        const Use: Calls.Dispatch := ArrayList.Get(UnitDispatches, DispatchAt);
+        if Types.Generic(State.TypeTable, Use.Signature)
+          or Types.Open(State.TypeTable, Use.Signature)
+        then
+          continue;
+        end if;
+
+        const SigKey: string := Callables.SignatureKey(var KeyCache, State, Use.Signature);
+        Callables.Add(var IndirectOwners, SigKey, Use.Caller);
+        if (Use.ContractAt >= 0) or (Use.Caller in Sensitive) then
+          CheckSigSet[SigKey] := true;
+        end if;
+      end for;
+    end if;
+
+    Item.ExportIndirects := IndirectExports(State, Item, InterfaceLimit, IndirectOwners, Callers);
+    var Checks: array of string := [];
+    for SigKey: string in CheckSigSet do
+      Checks := Checks + [SigKey];
+    end for;
+
+    Item.IndirectCheckSigs := Arrays.SortBy(Checks, StringBefore);
+    State.Units[UnitId] := Item;
+  end for;
+end procedure;
+
+end unit;
+

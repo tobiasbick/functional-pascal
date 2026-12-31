@@ -81,6 +81,20 @@ It can omit a retain and its matching drops when the parent covers all uses of t
 The pass checks the last read on each arm of a short branch.
 It keeps an independent hold across a call, mutation, loop or transfer to a block parameter.
 
+When a consuming update writes back to the same storage, that storage protects the value.
+The [exclusive load analysis](../../../../src/fpas/compiler/compiler/ssa/passes/exclusiveloads.fpas) checks each root and component.
+The [exclusive pass](../../../../src/fpas/compiler/compiler/ssa/passes/exclusive.fpas) marks the load in `Aux2`.
+The read pass can then omit the extra hold that would force a copy at each update.
+The [global update test](../../../../tests/native/profile/global_updates.fpas) checks that array and
+dictionary growth preserve earlier snapshots and use a bounded number of allocations.
+
+A write below a shared record, array or dictionary copies the shared part of the path.
+The [store](../../../../src/fpas/runtime/native/runtime/places/access.fpas) marks each new parent as exclusive.
+If the root changes, the outermost borrow of a field or element protects that copy.
+The [runtime](../../../../src/fpas/runtime/native/runtime/borrows.fpas) clears its exclusive flag when the borrow ends or unwinds.
+The [nested update test](../../../../tests/native/profile/nested_updates.fpas) checks two disjoint borrows and three snapshots.
+The [suspended borrow test](../../../../tests/native/runtime/suspended_borrow_arc.fpas) covers normal return and panic.
+
 ## Field transfers
 
 A serial constructor can take all strong fields directly from their final input locations.

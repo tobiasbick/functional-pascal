@@ -57,15 +57,14 @@ end function;
 function Overlaps(Graph: Ssa.Graph; Index: int64): boolean;
 begin
   Assert.Equal('', Verify.Check(Graph));
-  const Live: Liveness.Intervals := Liveness.Compute(Program.Module(), Graph, false, true);
+  using const Live: Liveness.Intervals := Liveness.Compute(Graph, false, true, false);
   return Escape.OverlapsSelf(
     Graph,
     Escape.Analyze(Program.Module(), Graph, true),
     1,
     Index,
     4,
-    Live.LiveOut,
-    Live.LiveOutWords
+    Live
   );
 end function;
 

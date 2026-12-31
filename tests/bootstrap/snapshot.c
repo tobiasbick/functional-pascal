@@ -48,8 +48,24 @@ static int memory_ranges(void)
     CHECK(source_load(base, 3, 8) == UINT64_C(0x0123456789abcdef));
     source_zero(base + 3, 8);
     CHECK(source_load(base, 3, 8) == 0 && bytes[0] == 0 && bytes[1] == 0xef);
+    source_store(span_element(base + 1, 2, 1, 8), 0, UINT64_C(0xfedcba9876543210), 8);
+    CHECK(source_load(span_at(base, sizeof bytes, 9, 8), 0, 8) == UINT64_C(0xfedcba9876543210));
+    CHECK(source_load(span_element(base + 1, 4, 2, 4), 0, 4) == UINT64_C(0x76543210));
     source_copy(0, 0, 0);
     source_zero(0, 0);
+    return 0;
+}
+
+static int byte_stores(void)
+{
+    uint8_t bytes[35] = {0};
+    for (unsigned width = 16; width <= 32; width *= 2) {
+        span_write((u)bytes, sizeof bytes, 3, width, splat(227));
+        for (unsigned i = 0; i < sizeof bytes; ++i)
+            CHECK(bytes[i] == ((i >= 3 && i < 3 + width) ? 227 : 0));
+        CHECK(byte_mask(span_read((u)bytes, sizeof bytes, 3, width), width) ==
+              (width == 32 ? UINT32_MAX : UINT16_MAX));
+    }
     return 0;
 }
 
@@ -76,6 +92,7 @@ int main(void)
 {
     CHECK(products() == 0);
     CHECK(memory_ranges() == 0);
+    CHECK(byte_stores() == 0);
     CHECK(masks() == 0);
     CHECK(rotate(1, 0, 64, false, false) == 1);
     CHECK(rotate(1, 65, 64, false, true) == (UINT64_C(1) << 63));

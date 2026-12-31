@@ -376,5 +376,29 @@ begin
   );
 end function;
 
+// Report whether Prog can run parallel work in a graph or an emitted routine.
+public function UsesParallel(Prog: Module): boolean;
+begin
+  if Prog.Graphs.Length() > 0 then
+    return true;
+  end if;
+
+  for Item: Routine in Prog.Routines do
+    if Item.Runtime or Item.Omitted or Item.Prebuilt then
+      continue;
+    end if;
+
+    for Body: Ssa.Block in Item.Graph.Blocks do
+      for Step: Ssa.Instruction in Body.Operations do
+        if Step.Kind in [Op.RunGraph, Op.RunBatch, Op.TaskCall, Op.GenerateParallel] then
+          return true;
+        end if;
+      end for;
+    end for;
+  end for;
+
+  return false;
+end function;
+
 end unit;
 

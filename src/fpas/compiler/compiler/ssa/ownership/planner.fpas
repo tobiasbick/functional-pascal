@@ -2,6 +2,8 @@
 
 unit Compiler.Ssa.Ownership.Planner;
 
+uses Std.Math.Bits as WordBits;
+
 uses Compiler.Ssa.Allocation.Liveness as Liveness;
 uses Compiler.Ssa.Model as Ssa;
 uses Compiler.Ssa.Opcodes as Op;
@@ -66,43 +68,12 @@ begin
     end if;
   end for;
 
-  var EndCount: int64 := 0;
-  var FirstEnd: int64 := -1;
-  var SecondEnd: int64 := -1;
-  var Ends: array of int64 := [];
   for Id: int64 in Names do
     if (Values[Id] <> Arc.Class.Raw) and not Scratch.BitTest(Live, 0, Id) then
       Scratch.BitSet(Live, 0, Id);
-      if EndCount = 0 then
-        FirstEnd := Id;
-      elsif EndCount = 1 then
-        SecondEnd := Id;
-      elsif EndCount = 2 then
-        Ends := [FirstEnd, SecondEnd, Id];
-      else
-        Ends := Ends + [Id];
-      end if;
-
-      EndCount := EndCount + 1;
+      Site.Ends := Site.Ends + [Id];
     end if;
   end for;
-
-  if EndCount = 0 then
-    return;
-  end if;
-
-  const Added: array of int64 := if EndCount = 1 then
-    [FirstEnd]
-  elsif EndCount = 2 then
-    [FirstEnd, SecondEnd]
-  else
-    Ends
-  end if;
-  Site.Ends := if Site.Ends.Length() = 0 then
-    Added
-  else
-    Site.Ends + Added
-  end if;
 end procedure;
 
 function Instruction(
@@ -224,47 +195,17 @@ begin
   end if;
 
   // Values needed only on another arm die here.
-  var EndCount: int64 := 0;
-  var FirstEnd: int64 := -1;
-  var SecondEnd: int64 := -1;
-  var Ends: array of int64 := [];
   for W: int64 := 0 to Words - 1 do
     var Bits: uint64 := Scratch.GetU64(LiveOut, Base + W) and not Scratch.GetU64(Live, W);
-    var Id: int64 := W * 64;
-    while Bits <> cast 0 as uint64 do
-      if ((Bits and cast 1 as uint64) <> cast 0 as uint64) and (Values[Id] <> Arc.Class.Raw) then
-        if EndCount = 0 then
-          FirstEnd := Id;
-        elsif EndCount = 1 then
-          SecondEnd := Id;
-        elsif EndCount = 2 then
-          Ends := [FirstEnd, SecondEnd, Id];
-        else
-          Ends := Ends + [Id];
-        end if;
-
-        EndCount := EndCount + 1;
+    while Bits <> 0 do
+      const Id: int64 := W * 64 + cast WordBits.TrailingZeros(Bits) as int64;
+      if Values[Id] <> Arc.Class.Raw then
+        Site.Ends := Site.Ends + [Id];
       end if;
 
-      Bits := Bits shr cast 1 as uint64;
-      Id := Id + 1;
+      Bits := Bits and (Bits - 1);
     end while;
   end for;
-
-  if EndCount > 0 then
-    const Added: array of int64 := if EndCount = 1 then
-      [FirstEnd]
-    elsif EndCount = 2 then
-      [FirstEnd, SecondEnd]
-    else
-      Ends
-    end if;
-    Site.Ends := if Site.Ends.Length() = 0 then
-      Added
-    else
-      Site.Ends + Added
-    end if;
-  end if;
 
   return Site;
 end function;
@@ -277,9 +218,10 @@ function Blocks(
 begin
   const Words: int64 := (Values.Length() + 63) div 64;
   const Size: int64 := Graph.Blocks.Length() * Words;
-  const LiveIn: Mem.Address := Scratch.NewU64(Size);
-  const LiveOut: Mem.Address := Scratch.NewU64(Size);
-  const Live: Mem.Address := Scratch.NewU64(Words);
+  using const Storage: Scratch.Region := Scratch.Reserve(2 * Size + Words);
+  const LiveIn: Mem.Address := Storage.Base;
+  const LiveOut: Mem.Address := Scratch.Slice(Storage, Size, Size);
+  const Live: Mem.Address := Scratch.Slice(Storage, 2 * Size, Words);
   Liveness.Solve(Graph, LiveIn, LiveOut, Words);
 
   const BlockCount: int64 := Graph.Blocks.Length();
@@ -319,9 +261,6 @@ begin
     Output[B] := Transfers;
   end for;
 
-  Scratch.Free(Live);
-  Scratch.Free(LiveOut);
-  Scratch.Free(LiveIn);
   return Output;
 end function;
 

@@ -2,8 +2,6 @@
 
 unit Compiler.Semantic.Driver.Cache.Syntax;
 
-uses Std.Collections.ArrayList as ArrayList;
-
 uses Compiler.Source.Directives as Directives;
 uses Compiler.Source.Wire.Stream as Wire;
 uses Compiler.Syntax.Nodes as Nodes;
@@ -264,65 +262,33 @@ begin
   return Item;
 end function;
 
-// Restore a cached tree over the verified, current Document and Heading.
+// Decode Section over the current Document and Heading. A positive BodySize selects
+// declaration rows and bounds their sparse node IDs by the accompanying full tree.
 public function Decode(
-  Data: array of uint8;
+  Section: Wire.Reader;
   Document: Directives.Document;
-  Heading: Pool.Header
+  Heading: Pool.Header;
+  BodySize: int64
 ): option of Pool.SyntaxFile;
+requires BodySize >= 0;
 begin
-  var Input: Wire.Reader := Wire.Reader(Data := Data);
+  var Input: Wire.Reader := Section;
+  const Partial: boolean := BodySize > 0;
   const Count: int64 := Wire.ReadNumber(var Input);
   const Root: int64 := Wire.ReadNumber(var Input);
   const Main: int64 := Wire.ReadNumber(var Input);
-  if not Input.Valid or (Count < 0) or (Count > Data.Length() div 4) or (Root < 0) or (Root >=
-    Count)
-    or (Main < -1) or (Main >= Count)
-  then
-    return None;
+  const Rows: int64 := if Partial then
+    Wire.RowCount(var Input, 5)
+  else
+    Count
   end if;
-  var Items: ArrayList.Buffer of Nodes.Node := ArrayList.Empty();
-  ArrayList.Reserve(var Items, Count);
-  const TextSize: int64 := Document.Text.Length();
-  for Id: int64 := 0 to Count - 1 do
-    const Item: Nodes.Node := DecodeNode(var Input, Count, TextSize);
-    if not Input.Valid then
-      return None;
-    end if;
-
-    ArrayList.Append(var Items, Item);
-  end for;
-
-  if not Wire.Done(Input) then
-    return None;
+  const Limit: int64 := if Partial then
+    BodySize
+  else
+    Wire.Remaining(Input)
   end if;
-
-  return Some(
-    Pool.SyntaxFile(
-      Document := Document,
-      Heading := Heading,
-      Tree := Pool.Pool(Nodes := ArrayList.Finish(Items), Count := Count),
-      Root := Root,
-      ProgramBody := Main
-    )
-  );
-end function;
-
-// Restore a cached declaration-only syntax tree over the verified, current Document and Heading.
-public function DecodeDecl(
-  Data: array of uint8;
-  Document: Directives.Document;
-  Heading: Pool.Header
-): option of Pool.SyntaxFile;
-begin
-  var Input: Wire.Reader := Wire.Reader(Data := Data);
-  const Count: int64 := Wire.ReadNumber(var Input);
-  const Root: int64 := Wire.ReadNumber(var Input);
-  const Main: int64 := Wire.ReadNumber(var Input);
-  const KeptCount: int64 := Wire.ReadNumber(var Input);
-  if not Input.Valid or (Count < 0) or (KeptCount < 0) or (KeptCount > Count)
-    or (KeptCount > Data.Length() div 4) or (Root < 0) or (Root >= Count)
-    or (Main < -1) or (Main >= Count)
+  if not Input.Valid or (Count > Limit div 4) or (Rows < 1) or (Rows > Count)
+    or (Root < 0) or (Root >= Count) or (Main < -1) or (Main >= Count)
   then
     return None;
   end if;
@@ -330,17 +296,23 @@ begin
   const Empty: Nodes.Node := Nodes.Node(Tag := Nodes.Kind.Invalid, StartByte := 0, EndByte := 0);
   var Items: array of Nodes.Node := array.CreateFilled(Count, Empty);
   const TextSize: int64 := Document.Text.Length();
-  for Slot: int64 := 1 to KeptCount do
-    const Id: int64 := Wire.Index(var Input, Count);
+  var Previous: int64 := -1;
+  for Slot: int64 := 0 to Rows - 1 do
+    const Id: int64 := if Partial then
+      Wire.Index(var Input, Count)
+    else
+      Slot
+    end if;
     const Item: Nodes.Node := DecodeNode(var Input, Count, TextSize);
-    if not Input.Valid or (Id < 0) then
+    if not Input.Valid or (Id <= Previous) then
       return None;
     end if;
 
     Items[Id] := Item;
+    Previous := Id;
   end for;
 
-  if not Wire.Done(Input) then
+  if not Wire.Done(Input) or (Items[Root].Tag = Nodes.Kind.Invalid) then
     return None;
   end if;
 

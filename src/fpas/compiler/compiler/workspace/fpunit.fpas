@@ -11,7 +11,7 @@ uses Compiler.Source.Wire.Stream as Stream;
 public const Extension: string := '.fpunit';
 
 // Current wire format version for .fpunit packages.
-public const FormatVersion: int64 := 1;
+public const FormatVersion: int64 := 2;
 
 // Required length in bytes for compiler, interface, and body digests.
 public const DigestLength: int64 := 40;
@@ -19,121 +19,11 @@ public const DigestLength: int64 := 40;
 // Section table indices inside a .fpunit package.
 public const SectionInterface: int64 := 0;
 public const SectionCode: int64 := 1;
-public const SectionTemplates: int64 := 2;
-public const SectionBody: int64 := 3;
-public const SectionSpecs: int64 := 4;
-public const SectionCount: int64 := 5;
+public const SectionBody: int64 := 2;
+public const SectionSpecs: int64 := 3;
+public const SectionCount: int64 := 4;
 
-const Magic: array of uint8 := 'FPASUNT1'.ToUtf8Bytes();
-
-type CachedCodeEntry = record
-  public CompilerDigest: array of uint8 := [];
-  public CodeBytes: array of uint8 := [];
-end record;
-
-var VerifiedCodeSections: dict of string to CachedCodeEntry := [:];
-var VerifiedSpecsSections: dict of string to CachedCodeEntry := [:];
-
-// When true, validated .fpunit loads retain their SectionCode and SectionSpecs slices for native codegen reuse.
-public var RetainCodeSections: boolean := false;
-
-// Clear any in-process SectionCode and SectionSpecs slices retained from recent validated .fpunit loads.
-public procedure ClearCodeSections();
-begin
-  VerifiedCodeSections := [:];
-  VerifiedSpecsSections := [:];
-end procedure;
-
-// Retain a validated SectionCode slice for Path so native codegen avoids a second disk read.
-public procedure RememberCodeSection(
-  Path: string;
-  CompilerDigest: array of uint8;
-  CodeBytes: array of uint8
-);
-begin
-  if not RetainCodeSections or (Path = '') or (CompilerDigest.Length() <> DigestLength)
-    or (CodeBytes.Length() = 0)
-  then
-    return;
-  end if;
-
-  VerifiedCodeSections[Path] := CachedCodeEntry(
-    CompilerDigest := CompilerDigest,
-    CodeBytes := CodeBytes
-  );
-end procedure;
-
-// Take a previously validated SectionCode slice for Path and CompilerDigest when present.
-public function TakeCodeSection(
-  Path: string;
-  CompilerDigest: array of uint8
-): option of array of uint8;
-begin
-  if not (Path in VerifiedCodeSections) then
-    return None;
-  end if;
-
-  const Entry: CachedCodeEntry := VerifiedCodeSections[Path];
-  VerifiedCodeSections[Path] := CachedCodeEntry();
-  if (Entry.CodeBytes.Length() = 0) or (Entry.CompilerDigest <> CompilerDigest) then
-    return None;
-  end if;
-
-  return Some(Entry.CodeBytes);
-end function;
-
-// Retain a validated SectionSpecs slice for Path so cache saves and native codegen reuse it without rereading disk.
-public procedure RememberSpecsSection(
-  Path: string;
-  CompilerDigest: array of uint8;
-  SpecsBytes: array of uint8
-);
-begin
-  if not RetainCodeSections or (Path = '') or (CompilerDigest.Length() <> DigestLength)
-    or (SpecsBytes.Length() = 0)
-  then
-    return;
-  end if;
-
-  VerifiedSpecsSections[Path] := CachedCodeEntry(
-    CompilerDigest := CompilerDigest,
-    CodeBytes := SpecsBytes
-  );
-end procedure;
-
-// Return a previously retained SectionSpecs slice for Path and CompilerDigest without removing it, or empty bytes.
-public function PeekSpecsSection(Path: string; CompilerDigest: array of uint8): array of uint8;
-begin
-  if not (Path in VerifiedSpecsSections) then
-    return [];
-  end if;
-
-  const Entry: CachedCodeEntry := VerifiedSpecsSections[Path];
-  if (Entry.CodeBytes.Length() = 0) or (Entry.CompilerDigest <> CompilerDigest) then
-    return [];
-  end if;
-
-  return Entry.CodeBytes;
-end function;
-
-// Take a previously retained SectionSpecs slice for Path and CompilerDigest when present.
-public function TakeSpecsSection(
-  Path: string;
-  CompilerDigest: array of uint8
-): option of array of uint8;
-begin
-  if not (Path in VerifiedSpecsSections) then
-    return None;
-  end if;
-
-  const Entry: CachedCodeEntry := VerifiedSpecsSections[Path];
-  VerifiedSpecsSections[Path] := CachedCodeEntry();
-  if (Entry.CodeBytes.Length() = 0) or (Entry.CompilerDigest <> CompilerDigest) then
-    return None;
-  end if;
-
-  return Some(Entry.CodeBytes);
-end function;
+const Magic: array of uint8 := 'FPASUNIT'.ToUtf8Bytes();
 
 // Imported unit identity checked eagerly against the active workspace.
 public type ImportEntry = record
@@ -246,13 +136,11 @@ end function;
 
 // Validate a .fpunit header inside Data[Offset .. Offset + Size) without decoding section payloads.
 // When Embedded is true, no trailing 4-byte checksum is expected.
-// When VerifyChecksum is false, callers must validate the integrity of any sliced section they use.
-public function OpenRangeWithMode(
+public function OpenRange(
   Data: array of uint8;
   Offset: int64;
   Size: int64;
-  Embedded: boolean;
-  VerifyChecksum: boolean
+  Embedded: boolean
 ): option of PackageHeader;
 begin
   const TrailerSize: int64 := if Embedded then
@@ -274,7 +162,7 @@ begin
 
   const EndOffset: int64 := Offset + Size;
   const PayloadLimit: int64 := EndOffset - TrailerSize;
-  if not Embedded and VerifyChecksum
+  if not Embedded
     and (RawWire.Checksum(Data, Offset, PayloadLimit) <> RawWire.ReadWord(Data, PayloadLimit))
   then
     return None;
@@ -358,29 +246,10 @@ begin
   );
 end function;
 
-// Validate a .fpunit header inside Data[Offset .. Offset + Size) without decoding section payloads.
-// When Embedded is true, no trailing 4-byte checksum is expected.
-public function OpenRange(
-  Data: array of uint8;
-  Offset: int64;
-  Size: int64;
-  Embedded: boolean
-): option of PackageHeader;
-begin
-  return OpenRangeWithMode(Data, Offset, Size, Embedded, true);
-end function;
-
 // Validate a standalone or embedded .fpunit byte array and return its header.
 public function Open(Data: array of uint8; Embedded: boolean): option of PackageHeader;
 begin
-  return OpenRangeWithMode(Data, 0, Data.Length(), Embedded, true);
-end function;
-
-// Validate a standalone .fpunit header without re-checksumming untouched sections.
-// Callers must verify the checksum of any sliced section they consume (for example UnitObject.Decode).
-public function OpenHeader(Data: array of uint8): option of PackageHeader;
-begin
-  return OpenRangeWithMode(Data, 0, Data.Length(), false, false);
+  return OpenRange(Data, 0, Data.Length(), Embedded);
 end function;
 
 // Return the raw payload bytes for Section, or None if the section is absent or out of range.

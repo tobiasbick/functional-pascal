@@ -221,16 +221,6 @@ begin
   return Ok(true);
 end function;
 
-function WriteRaw(Location: string; Saved: Entry): result of (boolean, Fs.IoError);
-begin
-  const Contents: array of uint8 := Entries.Encode(Saved);
-  if Contents.Length() > Entries.Limit then
-    return Error(Fs.IoError.Limit);
-  end if;
-
-  return PublishCache(Location, Contents);
-end function;
-
 // Publish raw reconstructable bytes at Location when persistent caching is enabled, then trigger throttled GC.
 public function SaveBytes(
   Location: string;
@@ -247,16 +237,50 @@ begin
   return Ok(Outcome);
 end function;
 
-// Publish Saved atomically at Location when persistent caching is enabled, then trigger throttled GC.
-public function Save(Location: string; Saved: Entry): result of (boolean, Fs.IoError);
+// Publish Saved at Location. Keep a copy of the development executable at
+// Staged when it fits in this cache. An empty Staged stores only the entry.
+public function SaveBuild(
+  Location: string;
+  Saved: Entry;
+  Staged: string
+): result of (boolean, Fs.IoError);
+requires (Staged = '') or (Saved.Target <> '');
 begin
-  if Policy.Current().MaxMb = 0 then
+  const Budget: int64 := Policy.Current().BudgetBytes;
+  if Budget = 0 then
     return Ok(true);
   end if;
-  const Outcome: boolean := try WriteRaw(Location, Saved);
-  const Style: Paths.Style := Paths.NativeStyle();
-  Gc.MaybeSweep(Paths.Parent(Location, Style), Paths.Name(Location, Style));
-  return Ok(Outcome);
+
+  if Staged <> '' then
+    case Fs.Stat(Staged) of
+      when Ok(const Info: Fs.EntryInfo) if (Info.Kind = Fs.EntryKind.RegularFile)
+        and (Info.Size < cast Entries.Limit as uint64) and (Info.Size < cast Budget as uint64):
+        case Fs.ReadBytes(Staged) of
+          when Ok(const Image: array of uint8):
+            const Combined: array of uint8 := Entries.Encode(Saved, Image);
+            if (Combined.Length() <= Entries.Limit) and (Combined.Length() <= Budget) then
+              return SaveBytes(Location, Combined);
+            end if;
+          when Error(_):
+            null;
+        end case;
+      when Ok(_), Error(_):
+        null;
+    end case;
+  end if;
+
+  const Contents: array of uint8 := Entries.Encode(Saved, []);
+  if Contents.Length() > Entries.Limit then
+    return Error(Fs.IoError.Limit);
+  end if;
+
+  return SaveBytes(Location, Contents);
+end function;
+
+// Publish Saved at Location when persistent caching is enabled.
+public function Save(Location: string; Saved: Entry): result of (boolean, Fs.IoError);
+begin
+  return SaveBuild(Location, Saved, '');
 end function;
 
 // Read the persistent entry at Location when caching is enabled. Touch it for LRU on hit.
@@ -279,18 +303,16 @@ begin
   case Fs.Stat(Location) of
     when Ok(const FileInfo: Fs.EntryInfo) if (FileInfo.Kind = Fs.EntryKind.RegularFile)
       and (FileInfo.Size <= cast Entries.Limit as uint64):
-      case Fs.ReadBytes(Location) of
-        when Ok(const Data: array of uint8):
-          case Entries.Decode(Data) of
-            when Ok(const Saved: Entry):
-              Gc.TouchOnHitInfo(Location, FileInfo);
-              return Some(Saved);
-            when Error(_):
-              return None;
-          end case;
-        when Error(_):
-          return None;
-      end case;
+      const Saved: option of Entry := Entries.Read(
+        Location,
+        cast FileInfo.Size as int64,
+        Entries.Limit
+      );
+      if Saved is Some(_) then
+        Gc.TouchOnHitInfo(Location, FileInfo);
+      end if;
+
+      return Saved;
     when Ok(_), Error(_):
       return None;
   end case;
@@ -318,7 +340,25 @@ begin
     end if;
   end for;
 
-  return Wire.Checksum(Data, 0, Footer + 16) = Wire.ReadWord(Data, Footer + 16);
+  return Wire.ImageChecksum(Data, 0, Footer + 16) = Wire.ReadWord(Data, Footer + 16);
+end function;
+
+// Return the cached executable in Location only when it matches the receipt
+// Saved and the expected owner OwnerId. A missing or corrupt image is a miss.
+public function Restore(Location: string; Saved: Entry; OwnerId: array of uint8): array of uint8;
+requires Location <> '';
+begin
+  if (Saved.Target <> '') and (Saved.StoredBytes > 0) and (Saved.StoredBytes <= Entries.Limit) then
+    case Entries.ReadPayload(Location, Saved.StoredBytes) of
+      when Ok(const Image: array of uint8) if Owns(Image, OwnerId)
+        and (Fingerprints.ContentDigest(Image) = Saved.Image):
+        return Image;
+      when Ok(_), Error(_):
+        null;
+    end case;
+  end if;
+
+  return [];
 end function;
 
 end unit;

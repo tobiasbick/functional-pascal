@@ -45,6 +45,7 @@ The public catalogue is the `exports` list in
 | `Std.Bytes` | Grow a packed byte buffer |
 | [`Std.Bytes.Binary`](../pascal/std/bytes/binary.md) | Read and write checked multi-byte integers, raw float bit patterns and bounded byte ranges |
 | [`Std.Bytes.Scan`](../pascal/std/bytes/scan.md) | Find a delimiter in a packed byte array |
+| [`Std.Bytes.Xxh64`](../pascal/std/bytes/xxh64.md) | Compute a non-cryptographic checksum for a byte range or stream |
 | [`Std.Chemistry.Elements`](../pascal/std/chemistry.md#stdchemistryelements) | Pinned IUPAC CIAAW 2024 element catalogue (Z = 1..118) with interval, uncertainty, and missing weights |
 | [`Std.Chemistry.Formula`](../pascal/std/chemistry.md#stdchemistryformula) | Parse neutral formulas, ions and hydrates with nested groups and explicit notation errors |
 | [`Std.Chemistry.Isotopes`](../pascal/std/chemistry.md#stdchemistryisotopes) | Curated offline nuclide catalogue with separate CIAAW 2024 abundances and AME2020 masses |
@@ -255,7 +256,9 @@ Only that project can import units that are missing from its `exports` list.
 | `Std.Archive.Zip.Format`, `Std.Archive.Zip.Reader`, `Std.Archive.Zip.Writer` | `Std.Archive.Zip` |
 | `Std.Astronomy.Model`, `Std.Astronomy.TimeScales`, `Std.Astronomy.Frames`, `Std.Astronomy.Orbit` | `Std.Astronomy` |
 | `Std.Audio.Device.*`, `Std.Audio.Model`, `Std.Audio.Pcm`, `Std.Audio.Mixer.*`, `Std.Audio.Session.*`, `Std.Audio.Sources`, `Std.Audio.Wav.*` | `Std.Audio` |
-| `Std.Bytes.Binary.Codec` | `Std.Bytes.Binary` |
+| `Std.Bytes.Binary.Codec`, `Std.Bytes.Binary.Words` | `Std.Bytes.Binary` |
+| `Std.Bytes.Blocks`, `Std.Bytes.Chunks` | `Std.Bytes` |
+| `Std.Bytes.Xxh64.Stripes` | `Std.Bytes.Xxh64` |
 | `Std.Db.Sqlite.Errors`, `Std.Db.Sqlite.Native`, `Std.Db.Sqlite.Session`, `Std.Db.Sqlite.Values` | `Std.Db.Sqlite` |
 | `Std.Diagnostics.Benchmark.Stats` | `Std.Diagnostics.Benchmark` |
 | `Std.Diagnostics.Log.Format`, `Std.Diagnostics.Log.Sink` | `Std.Diagnostics.Log` |
@@ -269,7 +272,7 @@ Only that project can import units that are missing from its `exports` list.
 | `Std.Collections.TreeMap.Order` | `Std.Collections.TreeMap` |
 | `Std.Compress.Crc32`, `Std.Compress.Deflate.*` | `Std.Compress.Deflate`, `Std.Compress.Gzip`, `Std.Archive.Zip`, and `Std.Graphics.Png` |
 | `Std.Compress.Deflate.Encode` | `Std.Compress.Deflate` |
-| `Std.Compress.Zstd.Decode`, `Std.Compress.Zstd.Encode`, `Std.Compress.Zstd.Fse`, `Std.Compress.Zstd.Huffman`, `Std.Compress.Zstd.Xxh64` | `Std.Compress.Zstd` |
+| `Std.Compress.Zstd.Decode`, `Std.Compress.Zstd.Encode`, `Std.Compress.Zstd.Fse`, `Std.Compress.Zstd.Huffman` | `Std.Compress.Zstd` |
 | `Std.Execution.Tasks.Combinators` | `Std.Execution.Tasks` |
 | `Std.Graphics.Jpeg.*` | `Std.Graphics.Jpeg` |
 | `Std.Graphics.Png.*` | `Std.Graphics.Png` |
@@ -288,6 +291,7 @@ Only that project can import units that are missing from its `exports` list.
 | `Std.Io.Fs.Mapping.Host` | `Std.Io.Fs.Mapping` |
 | `Std.Io.Fs.Path.Roots` | `Std.Io.Fs.Path` |
 | `Std.Memory.Shared.Host`, `Std.Memory.Shared.Layout` | `Std.Memory.Shared` |
+| `Std.Math.Signs` | `Std.Math` |
 | `Std.Math.Linear.Matrices`, `Std.Math.Linear.Quaternions`, `Std.Math.Linear.Vectors` | `Std.Math.Linear` |
 | `Std.Math.Linear.Dense.Cholesky`, `Std.Math.Linear.Dense.Eigen`, `Std.Math.Linear.Dense.Jacobi`, `Std.Math.Linear.Dense.Lu`, `Std.Math.Linear.Dense.Ops`, `Std.Math.Linear.Dense.Qr`, `Std.Math.Linear.Dense.Rotation`, `Std.Math.Linear.Dense.Storage`, `Std.Math.Linear.Dense.Svd` | `Std.Math.Linear.Dense` |
 | `Std.Math.Numerics.Calculus`, `Std.Math.Numerics.Model`, `Std.Math.Numerics.Optimize`, `Std.Math.Numerics.Summation` | `Std.Math.Numerics` |

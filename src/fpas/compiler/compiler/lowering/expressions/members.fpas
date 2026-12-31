@@ -163,6 +163,13 @@ begin
     Failure := ImageRoutines.AddRegister(ImageWire.StringType);
     const Message: int64 := ImageConstants.TextConstant('Cannot unwrap None'.ToUtf8Bytes());
     discard ImageRoutines.Emit(ImageWire.OpLoadConst, Failure, Message, 0, 0);
+  elsif not ImageTypes.TypeOwns(Described) then
+    // A panic can outlive the caller's frame. Only its failure path needs
+    // a persistent result wrapper. The successful path can use caller storage.
+    const ErrorValue: int64 := ImageRoutines.AddRegister(ImageTypes.TypePart(Described, 2));
+    discard ImageRoutines.Emit(ImageWire.OpGetField, ErrorValue, Value, 0, 0);
+    Failure := ImageRoutines.AddRegister(Described);
+    discard ImageRoutines.Emit(ImageWire.OpMakeVariant, Failure, 1, ErrorValue, 1);
   end if;
 
   discard ImageRoutines.Emit(ImageWire.OpRaise, Failure, ImageWire.PanicCode, 0, 0);

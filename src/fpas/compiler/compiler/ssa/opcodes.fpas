@@ -35,6 +35,9 @@ public const RoleVector: uint64 := 4;
 // Untraced 32-byte body-local register, valid only behind an AVX2 guard.
 public const RoleWideVector: uint64 := 5;
 
+// LoadBorrow and StoreBorrow bits when the handle is active and always names a root.
+public const DirectBorrow: uint64 := 3;
+
 // Block terminator kinds.
 public const TermJump: uint64 := 1;
 public const TermBranch: uint64 := 2;
@@ -134,6 +137,7 @@ public const SlotClear: uint64 := 103;
 public const ProvenElementRead: uint64 := 104;
 public const ConstBits: uint64 := 105;
 public const MakeOwnedObject: uint64 := 106;
+// Allocate an array from a count, with an optional repeated initial value.
 public const AllocArray: uint64 := 107;
 public const InitElement: uint64 := 108;
 // C memory access with the scalar image type in Aux0, and C address arithmetic.
@@ -179,7 +183,8 @@ public const CheckFinite: uint64 := 137;
 public const SpanWritable: uint64 := 138;
 public const SpanAddress: uint64 := 139;
 public const SpanLength: uint64 := 140;
-// The checked range is [index, index + lanes). Store takes a fourth input.
+// A nonzero Aux0 loads that many bytes at an unscaled byte index. Otherwise use the lane count.
+// A store takes a fourth input and always uses the span element type.
 public const SpanLoad: uint64 := 141;
 public const SpanStore: uint64 := 142;
 // Keep the owners of the payload addresses live at a loop back edge or exit.
@@ -268,6 +273,16 @@ begin
     when RoleVector: 16;
     else 1;
   end case;
+end function;
+
+// Return the number of span elements for Role and the packed byte count Bytes of a load.
+public function SpanWidth(Role: uint64; Bytes: uint64): uint64;
+begin
+  return if Bytes = 0 then
+    cast Lanes(Role) as uint64
+  else
+    Bytes
+  end if;
 end function;
 
 // Report whether Id is a signed machine integer type (int8..int64).

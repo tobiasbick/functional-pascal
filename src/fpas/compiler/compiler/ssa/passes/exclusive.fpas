@@ -8,6 +8,7 @@ uses Compiler.Ssa.Allocation.Liveness as Liveness;
 uses Compiler.Ssa.Model as Ssa;
 uses Compiler.Ssa.Opcodes as Op;
 uses Compiler.Ssa.Passes.ExclusiveLoads as Loads;
+uses Compiler.Ssa.Passes.ReadPaths as Paths;
 uses Compiler.Ssa.Program as Program;
 uses Compiler.Ssa.Scratch as Scratch;
 uses Runtime.Memory as Mem;
@@ -16,6 +17,9 @@ uses Runtime.Memory as Mem;
 public const Consumes: uint64 := 4;
 // Aux1 of an update that copies a source with later uses.
 public const Copies: uint64 := 8;
+
+// Aux2 of a load whose storage protects the value up to a matching consuming update.
+public const WriteBack: uint64 := 1;
 
 // Facts about one routine. Each address holds one byte or one bit row for each SSA value.
 type Context = record
@@ -198,21 +202,19 @@ procedure Rewrite(
   var Reversed: ArrayList.Buffer of Ssa.Instruction
 );
 begin
+  var Updated: Ssa.Instruction := Step;
   if Step.Destination >= 0 then
     const State: uint8 := Loads.StateOf(C.Held, Step.Destination);
     if State = Loads.Shared then
       ArrayList.Append(var Reversed, Share(Step.Destination));
-    elsif (State = Loads.Taken) and (Step.Kind in [
-      Op.GetField,
-      Op.GetIndex,
-      Op.ProvenElementRead
-    ])
-    then
-      ArrayList.Append(var Reversed, ShareChild(Step.Inputs[0], Step.Destination));
+    elsif State = Loads.Taken then
+      Updated.Aux2 := WriteBack;
+      if Step.Kind in [Op.GetField, Op.GetIndex, Op.ProvenElementRead] then
+        ArrayList.Append(var Reversed, ShareChild(Step.Inputs[0], Step.Destination));
+      end if;
     end if;
   end if;
 
-  var Updated: Ssa.Instruction := Step;
   if Updates(C, Step) then
     const Source: int64 := Step.Inputs[0];
     Updated.Aux1 := if Scratch.BitTest(Live, 0, Source)
@@ -245,7 +247,7 @@ begin
 
   for Index: int64 := 0 to Step.Inputs.Length() - 1 do
     const Id: int64 := Step.Inputs[Index];
-    if Scratch.GetBool(C.May, Id) and not Loads.ReadsCall(ReadOnly, Step, Index)
+    if Scratch.GetBool(C.May, Id) and not Paths.ReadsCall(ReadOnly, Step, Index)
       and not Moves(C, Graphs, Step, Index, Live)
     then
       ArrayList.Append(var Reversed, Share(Id));
@@ -375,7 +377,7 @@ begin
     LiveOut := Scratch.NewU64(LiveWords), Words := Words, Exposed := Exposed
   );
   Liveness.Solve(Graph, C.LiveIn, C.LiveOut, Words);
-  Loads.Classify(ReadOnly, Graph, Tracked, C.LiveOut, Words, C.Held);
+  Loads.Classify(ReadOnly, Graph, Tracked, C.LiveIn, C.LiveOut, Words, C.Held);
   FindExclusive(C, ReadOnlySelf);
   const Output: Ssa.Graph := RewriteBlocks(Prog, C, Graphs, ReadOnly);
   Scratch.Free(Tracked);
@@ -437,7 +439,7 @@ begin
         if (Step.Inputs[Index] = Id)
           and ((Step.Kind in [Op.ReplaceField, Op.ReplaceIndex, Op.Concat])
           or ((Step.Kind = Op.DictRemove) and (Index = 0))
-          or not Loads.ReadsCall(Flags, Step, Index))
+          or not Paths.ReadsCall(Flags, Step, Index))
         then
           return false;
         end if;

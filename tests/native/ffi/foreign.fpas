@@ -2,9 +2,7 @@
 
 unit Tests.Native.Ffi.Foreign;
 
-uses Std.Io.Fs as Fs;
 uses Std.Io.Fs.File as File;
-uses Std.Io.Fs.Path as Paths;
 uses Std.Process as Process;
 uses Std.Process.Child as Child;
 uses Std.Test as Test;
@@ -24,74 +22,11 @@ begin
   end if;
 end function;
 
-function LatestFixture(Root: string; Platform: string; Name: string): string;
-begin
-  var Selected: string := '';
-  var Latest: Fs.FileTime := Fs.FileTime(Seconds := 0, Nanoseconds := 0);
-  for Directory: string in [
-    '.bootstrap/build/' + Platform + '/runtime/Release',
-    '.bootstrap/runtime/Release',
-    '.bootstrap/runtime/Debug'
-  ] do
-    const Candidate: string := Harness.Join(Root, Directory + '/' + Name);
-    case Fs.Stat(Candidate) of
-      when Ok(const Info: Fs.EntryInfo) if Info.Kind = Fs.EntryKind.RegularFile:
-        case Info.ModifiedAt of
-          when Some(const Time: Fs.FileTime):
-            if (Selected = '') or (Time.Seconds > Latest.Seconds)
-              or ((Time.Seconds = Latest.Seconds) and (Time.Nanoseconds > Latest.Nanoseconds))
-            then
-              Selected := Candidate;
-              Latest := Time;
-            end if;
-          when None:
-            if Selected = '' then
-              Selected := Candidate;
-            end if;
-        end case;
-      when Ok(_), Error(_):
-        null;
-    end case;
-  end for;
-
-  return Selected;
-end function;
-
-// Return the path of the C test library Base. `FPAS_TEST_FOREIGN_FIXTURE` names the fixture
-// library, and the other test libraries sit in its directory. Without it, select the newest build
-// under `.bootstrap`.
+// Return the path of the C test library Base in the current native build.
 public function Library(Base: string): string;
+requires Base <> '';
 begin
-  const Name: string := LibraryFileName(Base);
-  case Process.Environment('FPAS_TEST_FOREIGN_FIXTURE') of
-    when Ok(const Explicit: string):
-      if Paths.IsAbsolute(Explicit, Paths.NativeStyle()) then
-        const Candidate: string := Paths.Join(
-          Paths.Parent(Explicit, Paths.NativeStyle()),
-          Name,
-          Paths.NativeStyle()
-        );
-        case Fs.Stat(Candidate) of
-          when Ok(const Info: Fs.EntryInfo) if Info.Kind = Fs.EntryKind.RegularFile:
-            return Candidate;
-          when Ok(_), Error(_):
-            null;
-        end case;
-      end if;
-
-      panic('FPAS_TEST_FOREIGN_FIXTURE must name an absolute path next to ' + Name);
-    when Error(Fs.IoError.NotFound):
-      null;
-    when Error(_):
-      panic('Cannot read FPAS_TEST_FOREIGN_FIXTURE');
-  end case;
-
-  const Selected: string := LatestFixture(Harness.Repository(), Process.Platform(), Name);
-  if Selected <> '' then
-    return Selected;
-  end if;
-
-  panic('Build ' + Base + ' in .bootstrap before running the C test library tests');
+  return Harness.NativeTool('FPAS_TEST_FOREIGN_FIXTURE', LibraryFileName(Base), true);
 end function;
 
 function ParseCount(Text: string; Label: string): int64;

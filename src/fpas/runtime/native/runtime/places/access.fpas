@@ -1,0 +1,130 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/compiler/native-compiler.md#fpas-runtime-sources)
+
+unit Native.Runtime.Places.Access;
+
+uses Native.Runtime.Addressing as Addressing;
+uses Native.Runtime.Aggregates as Aggregates;
+uses Native.Runtime.Borrows as Borrows;
+uses Native.Runtime.Frames.Roots as Roots;
+uses Native.Runtime.Objects as Objects;
+uses Runtime as Rt;
+uses Runtime.Layout as Layout;
+uses Runtime.Memory as Mem;
+
+// Load the value at the validated Borrow in Heap. Revoke exclusivity below shared parents.
+@Rt.Routine
+public function Load(Heap: Mem.Address; Borrow: Mem.Address): uint64;
+begin
+  const RootSlot: Mem.Address := Mem.AddressFromBits(Objects.ReadField(Borrow, Layout.BorrowRoot));
+  const Count: uint64 := Mem.LoadU64(Borrow, Layout.ObjectLength);
+  var Current: uint64 := Mem.LoadU64(RootSlot, cast 0 as uint64);
+  var Index: uint64 := Layout.BorrowSlots;
+  while Index < Count do
+    const Parent: Mem.Address := Objects.Get(Heap, Current);
+    const Field: uint64 := Objects.ReadField(Borrow, Index);
+    Current := Aggregates.Get(Parent, Field);
+    // A shared ancestor also shares each reference reached through this path.
+    if not Objects.Exclusive(Parent) and Objects.ReferenceField(Parent, Field) then
+      Objects.ClearExclusive(Current);
+    end if;
+
+    Index := Index + cast 1 as uint64;
+  end while;
+
+  return Current;
+end function;
+
+// Store Value through a validated Borrow in Heap. Only a shared ancestor
+// needs a rooted path copy. Root assignments and exclusive writes cannot allocate.
+@Rt.Routine
+public procedure Store(Heap: Mem.Address; Borrow: Mem.Address; Value: uint64);
+begin
+  const RootSlot: Mem.Address := Mem.AddressFromBits(Objects.ReadField(Borrow, Layout.BorrowRoot));
+  const Count: uint64 := Mem.LoadU64(Borrow, Layout.ObjectLength);
+  if Count = Layout.BorrowSlots then
+    Mem.StoreU64(RootSlot, cast 0 as uint64, Value);
+    return;
+  end if;
+
+  // Walk down exclusive parents in place until reaching the leaf or the first shared object.
+  var Parent: Mem.Address := Mem.NullAddress;
+  var ParentField: uint64 := cast 0 as uint64;
+  var Current: Mem.Address := Objects.Get(Heap, Mem.LoadU64(RootSlot, cast 0 as uint64));
+  var Index: uint64 := Layout.BorrowSlots;
+  while Objects.Exclusive(Current) do
+    const Field: uint64 := Objects.ReadField(Borrow, Index);
+    if Index + cast 1 as uint64 = Count then
+      if (Objects.Kind(
+        Current
+      ) = Layout.KindArray) and (Objects.Tag(Current) <> cast 0 as uint64)
+      then
+        Aggregates.WritePacked(Current, Field, Objects.Tag(Current), Value);
+      elsif Objects.ReadField(Current, Field) <> Value then
+        Objects.WriteField(Current, Field, Value);
+      end if;
+
+      return;
+    end if;
+
+    Parent := Current;
+    ParentField := Field;
+    Current := Objects.Get(Heap, Objects.ReadField(Current, Field));
+    Index := Index + cast 1 as uint64;
+  end while;
+
+  const Frame: Mem.Address := Mem.Stack(104);
+  const RootedCopy: Mem.Address := Mem.Stack(8);
+  Mem.StoreU64(RootedCopy, cast 0 as uint64, Mem.AddressBits(Current));
+  Roots.Push(Frame, RootedCopy);
+  var Slot: Mem.Address := RootedCopy;
+  var Container: Mem.Address := Mem.NullAddress;
+  var Packed: boolean := false;
+  while Index < Count do
+    const Copy: Mem.Address := Aggregates.Clone(
+      Heap,
+      Objects.Get(Heap, Mem.LoadU64(Slot, cast 0 as uint64))
+    );
+    Objects.SetExclusive(Copy);
+
+    if Container <> Mem.NullAddress then
+      Objects.Changing(Container);
+    end if;
+
+    Mem.StoreAddress(Slot, cast 0 as uint64, Copy);
+    Container := Copy;
+    if (Objects.Kind(Copy) = Layout.KindArray) and (Objects.Tag(Copy) <> cast 0 as uint64) then
+      Aggregates.WritePacked(
+        Copy,
+        Objects.ReadField(Borrow, Index),
+        Objects.Tag(Copy),
+        Value
+      );
+      Packed := true;
+      break;
+    end if;
+
+    Slot := Addressing.At(Objects.Fields(Copy), Objects.ReadField(Borrow, Index) * Layout.WordSize);
+    Index := Index + cast 1 as uint64;
+  end while;
+
+  if not Packed then
+    if Container <> Mem.NullAddress then
+      Objects.Changing(Container);
+    end if;
+
+    Mem.StoreU64(Slot, cast 0 as uint64, Value);
+  end if;
+  const Updated: Mem.Address := Mem.LoadAddress(RootedCopy, cast 0 as uint64);
+  if Parent <> Mem.NullAddress then
+    Objects.WriteField(Parent, ParentField, Mem.AddressBits(Updated));
+  else
+    // Only the active path owns this replacement. Its caller did not issue an SSA update.
+    Borrows.IsolateRoot(Borrow);
+    Mem.StoreAddress(RootSlot, cast 0 as uint64, Updated);
+  end if;
+
+  Roots.Pop(Frame);
+end procedure;
+
+end unit;
+

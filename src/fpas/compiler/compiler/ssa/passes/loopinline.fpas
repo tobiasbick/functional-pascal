@@ -2,16 +2,17 @@
 
 unit Compiler.Ssa.Passes.LoopInline;
 
+uses Compiler.Ssa.ControlFlow as Flow;
 uses Compiler.Ssa.Model as Ssa;
 uses Compiler.Ssa.Opcodes as Op;
+uses Compiler.Ssa.Passes.Inline as Leaf;
 uses Compiler.Ssa.Passes.InlineSplice as Splice;
-uses Compiler.Ssa.Scratch as Scratch;
-uses Runtime.Memory as Mem;
 
 const MaxCallerBlocks: int64 := 128;
 const MaxCallerOps: int64 := 900;
 const MaxCalleeBlocks: int64 := 8;
 const MaxCalleeOps: int64 := 16;
+const MaxBorrowOps: int64 := 24;
 const GrowthBudget: int64 := 64;
 
 // A scheduler poll is a cheap filter. Repeats checks the actual control flow.
@@ -31,36 +32,6 @@ begin
   end for;
 
   return Poll and (Ops <= MaxCallerOps);
-end function;
-
-// A call can repeat when control can return to this block through at least one edge.
-function Repeats(Graph: Ssa.Graph; Start: int64): boolean;
-begin
-  const Count: int64 := Graph.Blocks.Length();
-  using const Storage: Scratch.Region := Scratch.Reserve(2 * Count);
-  const Seen: Mem.Address := Scratch.Slice(Storage, 0, Count);
-  const Stack: Mem.Address := Scratch.Slice(Storage, Count, Count);
-
-  var Pending: int64 := 1;
-  Scratch.SetIdx(Stack, 0, Start);
-  while Pending > 0 do
-    Pending := Pending - 1;
-    const Block: int64 := Scratch.GetIdx(Stack, Pending);
-    for Edge: Ssa.Edge in Graph.Blocks[Block].Edges do
-      const Next: int64 := Edge.Target;
-      if Next = Start then
-        return true;
-      end if;
-
-      if Scratch.GetIdx(Seen, Next) < 0 then
-        Scratch.SetIdx(Seen, Next, 0);
-        Scratch.SetIdx(Stack, Pending, Next);
-        Pending := Pending + 1;
-      end if;
-    end for;
-  end while;
-
-  return false;
 end function;
 
 // A postcondition can separate a call from the return that forwards its result.
@@ -86,6 +57,15 @@ begin
     or (Graph.Blocks.Length() = 0) or (Graph.Blocks.Length() > MaxCalleeBlocks)
     or (Graph.RuntimeStackBytes <> 0)
   then
+    return -1;
+  end if;
+
+  if Op.RoleBorrow in Graph.EntryRoles then
+    const Size: int64 := Flow.TotalOps(Graph);
+    if (Size <= MaxBorrowOps) and Leaf.CanInlineBorrow(Graph, CallerId, CalleeId) then
+      return Size + Graph.Blocks.Length();
+    end if;
+
     return -1;
   end if;
 
@@ -146,7 +126,7 @@ begin
         end for;
       elsif Step.Kind in [Op.IntegerDivide, Op.Modulo] then
         // Allow division in the setup. Keep it out of the repeated body of a nested loop.
-        if (B > 0) and Repeats(Graph, B) then
+        if (B > 0) and Flow.Repeats(Graph, B) then
           return -1;
         end if;
       elsif not (Step.Kind in [
@@ -234,7 +214,7 @@ begin
         continue;
       end if;
 
-      if not Hot and not Repeats(Caller, B) then
+      if not Hot and not Flow.Repeats(Caller, B) then
         break;
       end if;
 

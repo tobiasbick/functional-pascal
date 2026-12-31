@@ -249,7 +249,7 @@ end function;
 // Return true when Level is at or above Log.Minimum.
 public function IsEnabled(Log: Logger; Level: Severity): boolean;
 begin
-  return LogFormat.SeverityRank(Level) >= LogFormat.SeverityRank(Log.Minimum);
+  return Level >= Log.Minimum;
 end function;
 
 function ReadClock(
@@ -262,6 +262,23 @@ begin
     when Error(const Cause: Time.IoError):
       return Error(LogError.ClockUnavailable(Cause));
   end case;
+end function;
+
+function Deliver(
+  Log: Logger;
+  Level: Severity;
+  Stamp: Time.Instant;
+  Category: string;
+  Message: string;
+  Fields: array of Field
+): result of (boolean, LogError);
+begin
+  return LogSink.WriteEvent(
+    Log.Output, Event(
+      Timestamp := Stamp, Level := Level, Category := Category, Message := Message,
+      Trace := Log.Trace, Fields := Fields
+    )
+  );
 end function;
 
 // Emit a structured event with eager Fields. Returns Ok(false) without reading the clock when
@@ -279,15 +296,7 @@ begin
   end if;
 
   const Timestamp: Time.Instant := try ReadClock(Log.Clock);
-  const Item: Event := Event(
-    Timestamp := Timestamp,
-    Level := Level,
-    Category := Category,
-    Message := Message,
-    Trace := Log.Trace,
-    Fields := Fields
-  );
-  return LogSink.WriteEvent(Log.Output, Item);
+  return Deliver(Log, Level, Timestamp, Category, Message, Fields);
 end function;
 
 // Emit a structured event, calling BuildFields and the clock only when Level is enabled.
@@ -306,15 +315,7 @@ begin
 
   const Timestamp: Time.Instant := try ReadClock(Log.Clock);
   const Fields: array of Field := BuildFields();
-  const Item: Event := Event(
-    Timestamp := Timestamp,
-    Level := Level,
-    Category := Category,
-    Message := Message,
-    Trace := Log.Trace,
-    Fields := Fields
-  );
-  return LogSink.WriteEvent(Log.Output, Item);
+  return Deliver(Log, Level, Timestamp, Category, Message, Fields);
 end function;
 
 // Emit a fully constructed Event. Returns Ok(false) when Item.Level is below Log.Minimum.

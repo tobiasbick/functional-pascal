@@ -38,11 +38,12 @@ The runtime reports managed heap bytes separately.
 
 ```sh
 mkdir -p .temp-data
-r="$PWD/.bootstrap/build/linux/runtime/Release"
+r="$PWD/.bootstrap/build/linux/native"
 FPAS_NATIVE_ARC_STATS=1 /usr/bin/time -f 'max RSS %M KiB, elapsed %e s' \
-  "$r/stage1" "src/fpas/compiler/fpas.fpasproj" \
-  "$PWD/.temp-data/stage1-self-build" "$PWD/src/fpas/std" "$r/linux-x86_64.fpar"
-cmp "$r/fpas" .temp-data/stage1-self-build
+  "$r/stage1" --std-root src/fpas/std --progress off build --release \
+  --cache-max-mb 0 --cache-dir .temp-data/stage1-cache \
+  src/fpas/compiler/fpas.fpasproj .temp-data/stage1-self-build
+cmp .bootstrap/build/linux/host/fpas .temp-data/stage1-self-build
 ```
 
 On Linux with glibc, repeat the measurement with
@@ -117,7 +118,7 @@ See the [scientific computing benchmarks](benchmark-science.md) for paired relea
 | Benchmark | Target | Coverage |
 | --- | --- | --- |
 | `self-build` | [fpas.fpasproj](../../../../src/fpas/compiler/fpas.fpasproj) | Uncached full native compiler self-build and executable size |
-| `wire` | [wire.fpasproj](../../../../benchmarks/bootstrap/wire.fpasproj), [wire.fpas](../../../../benchmarks/bootstrap/wire.fpas) | Encode and verify 131,072 compiler cache rows with mixed integer widths, flags and repeated names. Quick mode uses 4,096 rows. |
+| `wire` | [wire.fpasproj](../../../../benchmarks/bootstrap/wire.fpasproj), [wire.fpas](../../../../benchmarks/bootstrap/wire.fpas) | Encode and verify 131,072 compiler cache rows with mixed integer widths, flags and repeated names. Quick mode uses 4,096 rows. The benchmark reports FNV-1a over the encoded rows so that a change to the archive checksum does not affect the result. |
 | `pure` | [pure.fpasproj](../../../../benchmarks/language/pure/pure.fpasproj), [pure.fpas](../../../../benchmarks/language/pure/pure.fpas) | `pure` repeats scalar calls with varying inputs. `pure-constants` counts the set bits in a fixed mask. Quick mode uses 2,048 and 16,384 rounds respectively. |
 | `collections` | [collections.fpasproj](../../../../benchmarks/std/collections/collections.fpasproj), [collections.fpas](../../../../benchmarks/std/collections/collections.fpas) | List edits, array views, map updates and ranges, sets, queues, dictionaries, and cursor traversal |
 | `strings` | [strings.fpasproj](../../../../benchmarks/std/text/strings.fpasproj), [strings.fpas](../../../../benchmarks/std/text/strings.fpas) | `Builder`, `Json.Quote`, `Json.Parse`, `Utf8.Decode`, `Utf8.DecodeAt`, and string scanning |
@@ -135,7 +136,7 @@ See the [scientific computing benchmarks](benchmark-science.md) for paired relea
 | `membership` | [membership.fpasproj](../../../../benchmarks/runtime/membership.fpasproj), [membership.fpas](../../../../benchmarks/runtime/membership.fpas) | Test 17 constant enum values and integers. Each group of 24 lookups has 17 hits and 7 misses. |
 | `integer` | [integer.fpasproj](../../../../benchmarks/runtime/integer.fpasproj), [integer.fpas](../../../../benchmarks/runtime/integer.fpas) | Measure masked products, signed clock offsets, a base-257 identifier, unsigned time conversions, sample phase updates and absolute differences between successive counter values. Each case uses 33,554,432 iterations or 32,768 in quick mode. |
 | `recursion` | [recursion.fpasproj](../../../../benchmarks/runtime/recursion.fpasproj), [recursion.fpas](../../../../benchmarks/runtime/recursion.fpas) | Count paths with steps of two, six and ten, then count tree nodes with divisors three and nine. A separate case uses steps of two and three that cannot reuse a result along the first branch. |
-| `arrays` | [arrays.fpasproj](../../../../benchmarks/runtime/arrays.fpasproj), [arrays.fpas](../../../../benchmarks/runtime/arrays.fpas) | Stable sorting of mixed and ordered data, filtering and unchanged byte updates |
+| `arrays` | [arrays.fpasproj](../../../../benchmarks/runtime/arrays.fpasproj), [arrays.fpas](../../../../benchmarks/runtime/arrays.fpas) | Stable sorting, filtering, repeated byte and word fills, parallel generation and unchanged byte updates |
 | `dictionary` | [dictionary.fpasproj](../../../../benchmarks/runtime/dictionary.fpasproj), [dictionary.fpas](../../../../benchmarks/runtime/dictionary.fpas) | Key and value arrays, paired 32-bit halves in keys and unchanged updates |
 | `schema` | [schema.fpasproj](../../../../benchmarks/std/text/schema.fpasproj), [schema.fpas](../../../../benchmarks/std/text/schema.fpas) | Validate valid and invalid nested arrays against a compiled JSON schema |
 | `json` | [json.fpasproj](../../../../benchmarks/std/text/json.fpasproj), [json.fpas](../../../../benchmarks/std/text/json.fpas) | Parse and serialize 64 KiB documents. Read JSON Lines in 257-byte chunks and a 1 MiB record with a split CRLF. |
@@ -400,6 +401,8 @@ Run the [native benchmark tests](../../../../tests/native/benchmarks/benchmarks.
 with `fpas test`.
 The [build order fixture](../../../../tests/native/benchmarks/order.fpas) records each invocation.
 It uses different output sizes and allocation profiles to check that each result belongs to the correct compiler.
+The quick `binary-reader` and `diagnostics-log-disabled` cases each allow up to 1,024 managed allocations for the entire process.
+This includes startup and reporting. The quick cases read 131,072 fields and filter 2,048 log calls, respectively.
 The tests also check the quick checksums and the separate event reports for the [lifetime workloads](benchmark-lifetimes.md).
 
 ```sh

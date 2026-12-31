@@ -20,9 +20,6 @@ uses Compiler.Ssa.Program as Program;
 uses Runtime.Layout as Layout;
 uses Runtime.Memory as Mem;
 
-const ArrayObject: uint64 := 1;
-const ReferenceArrayObject: uint64 := 5;
-
 // Set the zero flag in State if Reg contains the null address.
 public procedure EmitNullCheck(State: Mem.Address; Reg: uint64);
 begin
@@ -79,13 +76,32 @@ begin
   end if;
 end procedure;
 
-function EmitAllocArray(
+// Emit allocation or initialization Step in Graph with locations from F.
+// Both operations also run in debug mode, where inline reads are disabled.
+// Return false when the result type is not an array.
+public function EmitArray(
   F: Frame.Layout;
   Graph: Machine.Routine;
   Step: Machine.Instruction
 ): boolean;
+requires Step.Kind in [Op.AllocArray, Op.InitElement];
 begin
   const State: Mem.Address := F.State;
+  if Step.Kind = Op.InitElement then
+    Frame.LoadValue(F, Encoding.Arg0, Step.Inputs[0]);
+    Frame.LoadValue(F, Encoding.Arg1, Step.Inputs[1]);
+    Frame.LoadValue(F, Encoding.Arg2, Step.Inputs[2]);
+    Indexed.Store(
+      State,
+      Encoding.Arg0,
+      Encoding.Arg1,
+      Encoding.Arg2,
+      Types.ElementWidth(Step.Storage),
+      Layout.ObjectFields
+    );
+    return true;
+  end if;
+
   const Prog: Program.Module := Code.Program();
   const Id: uint64 := Graph.RegisterTypes[Step.Destination];
   if Types.Kind(Prog, Id) <> Types.KindArray then
@@ -97,37 +113,48 @@ begin
     Types.Desc(Prog, Id).First
   )
   then
-    ReferenceArrayObject
+    Layout.KindReferenceArray
   else
-    ArrayObject
+    Layout.KindArray
   end if;
-  const Maker: uint64 := if Shape = ReferenceArrayObject then
+  const Maker: uint64 := if Shape = Layout.KindReferenceArray then
     Imports.FpnArcMake
   else
     Imports.FpnMake
   end if;
   Frame.LoadValue(F, Encoding.Arg1, Step.Inputs[0]);
   Encoding.Immediate(State, Encoding.Arg0, Shape);
-  Encoding.Zero(State, Encoding.Arg2);
+  if Step.Inputs.Length() = 2 then
+    Frame.LoadValue(F, Encoding.Arg2, Step.Inputs[1]);
+  else
+    Encoding.Zero(State, Encoding.Arg2);
+  end if;
+
   if Bytes < Layout.WordSize then
     Encoding.Immediate(State, Encoding.Arg3, Step.Storage);
   else
     Encoding.Zero(State, Encoding.Arg3);
   end if;
+
+  if Step.Inputs.Length() = 2 then
+    Encoding.CallImport(State, Imports.FpnArrayFill);
+  else
 #if target.os = 'windows'
-  Encoding.Zero(State, Encoding.Rax);
-  Encoding.StackOp(State, cast $89 as uint64, Encoding.Rax, cast 32 as uint64);
-  Encoding.StackOp(State, cast $89 as uint64, Encoding.Rax, cast 40 as uint64);
-  Encoding.StackOp(State, cast $89 as uint64, Encoding.Rax, cast 48 as uint64);
-  Encoding.CallImport(State, Maker);
+    Encoding.Zero(State, Encoding.Rax);
+    Encoding.StackOp(State, cast $89 as uint64, Encoding.Rax, cast 32 as uint64);
+    Encoding.StackOp(State, cast $89 as uint64, Encoding.Rax, cast 40 as uint64);
+    Encoding.StackOp(State, cast $89 as uint64, Encoding.Rax, cast 48 as uint64);
+    Encoding.CallImport(State, Maker);
 #else
-  Encoding.Zero(State, Encoding.R8);
-  Encoding.Zero(State, Encoding.R9);
-  Encoding.Zero(State, Encoding.Rax);
-  Code.EmitBytes(State, [$48, $83, $ec, $10, $48, $89, $04, $24]);
-  Encoding.CallImport(State, Maker);
-  Code.EmitBytes(State, [$48, $83, $c4, $10]);
+    Encoding.Zero(State, Encoding.R8);
+    Encoding.Zero(State, Encoding.R9);
+    Encoding.Zero(State, Encoding.Rax);
+    Code.EmitBytes(State, [$48, $83, $ec, $10, $48, $89, $04, $24]);
+    Encoding.CallImport(State, Maker);
+    Code.EmitBytes(State, [$48, $83, $c4, $10]);
 #endif
+  end if;
+
   ClaimArray(State, Step.Aux1);
   Frame.SaveValue(F, Step.Destination);
   return true;
@@ -315,24 +342,6 @@ public function Emit(
 ): boolean;
 begin
   const State: Mem.Address := F.State;
-  if Step.Kind = Op.InitElement then
-    Frame.LoadValue(F, Encoding.Arg0, Step.Inputs[0]);
-    Frame.LoadValue(F, Encoding.Arg1, Step.Inputs[1]);
-    Frame.LoadValue(F, Encoding.Arg2, Step.Inputs[2]);
-    Indexed.Store(
-      State,
-      Encoding.Arg0,
-      Encoding.Arg1,
-      Encoding.Arg2,
-      Types.ElementWidth(Step.Storage),
-      Layout.ObjectFields
-    );
-    return true;
-  elsif Step.Kind = Op.AllocArray then
-    EmitColdTrace(State, Trace, Step.Pc);
-    return EmitAllocArray(F, Graph, Step);
-  end if;
-
   Frame.LoadValue(F, Encoding.Arg0, Step.Inputs[0]);
   var Index: uint64 := Encoding.Arg1;
   var Target: uint64 := Encoding.Rax;
@@ -345,7 +354,7 @@ begin
 
   // A proof requires an earlier successful read or length on this same object.
   if Step.Kind = Op.ProvenElementRead then
-    Indexed.Load(State, Encoding.Arg0, Index, Target, Step.Storage, Layout.ObjectFields);
+    Indexed.Load(State, Encoding.Arg0, Index, Target, Step.Storage, Layout.ObjectFields, false);
     if Target = Encoding.Rax then
       Frame.SaveValue(F, Step.Destination);
     end if;
@@ -376,7 +385,7 @@ begin
     when Op.Length:
       EmitBaseLoad64(State, Encoding.Arg0, Layout.ObjectLength);
     when Op.GetIndex:
-      Indexed.Load(State, Encoding.Arg0, Index, Target, Step.Storage, Layout.ObjectFields);
+      Indexed.Load(State, Encoding.Arg0, Index, Target, Step.Storage, Layout.ObjectFields, false);
     else
       return false;
   end case;

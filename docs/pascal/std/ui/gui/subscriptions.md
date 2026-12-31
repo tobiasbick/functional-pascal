@@ -92,5 +92,5 @@ drop input. They check viewport changes, timer behavior, and close routing
 with controlled inputs. They also test modal dismissal.
 
 [Event types](../../../../../src/fpas/std/ui/gui/events.fpas) ·
-[Owner event state](../../../../../src/fpas/std/ui/gui/host/eventstate.fpas) ·
+[Owner event state](../../../../../src/fpas/std/ui/gui/cui/eventstate.fpas) ·
 [Event checks](../../../../../tests/native/gui/eventchecks.fpas)

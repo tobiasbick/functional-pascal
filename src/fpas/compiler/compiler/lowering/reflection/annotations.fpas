@@ -4,11 +4,11 @@ unit Compiler.Lowering.Reflection.Annotations;
 
 uses Compiler.Image.Constants as Constants;
 uses Compiler.Image.Types as ImageTypes;
-uses Compiler.Lowering.Expressions.Values.State as Val;
 uses Compiler.Lowering.Reflection.Arguments as Arguments;
 uses Compiler.Lowering.Symbols.TypeSyntax as TypeSyntax;
 uses Compiler.Lowering.Symbols.Types as Types;
 uses Compiler.Lowering.Symbols.Units as Units;
+uses Compiler.Lowering.Targets.Literals as Literals;
 uses Compiler.Metadata.Encoding as Wire;
 uses Compiler.Source.Diagnostics.Origin as Origin;
 uses Compiler.Source.Scanner.Tokens as Tokens;
@@ -222,7 +222,7 @@ begin
           Origin.FailAt(ArgNode.StartByte, 'Runtime.Entry requires an import name');
         end if;
 
-        case Val.DecodeText(ArgNode.StartByte) of
+        case Literals.DecodeText(ArgNode.StartByte) of
           when Some(const Bytes: array of uint8):
             if Marks.EntryPresent then
               Origin.FailAt(Start, 'Duplicate annotation Runtime.Entry');

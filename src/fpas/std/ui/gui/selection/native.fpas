@@ -3,7 +3,7 @@
 unit Std.Ui.Gui.Selection.Native;
 
 uses Std.Interop.C as C;
-uses Std.Ui.Gui.Host.Cui as Raw;
+uses Std.Ui.Gui.Cui.Bindings as Raw;
 
 library Cui 'cui';
 
@@ -18,23 +18,6 @@ public type CheckOptions = record
   public Disabled: boolean := false;
   // Draw a mixed state.
   public Indeterminate: boolean := false;
-end record;
-
-// Native cui_slider_opts.
-@C.Layout
-public type SliderOptions = record
-  // Reserved by CUI.
-  public Reserved: int32 := 0;
-  // Quantization interval.
-  public Step: float32 := 0.0;
-  // Display the current value.
-  public ShowValue: boolean := true;
-  // Library-owned format string.
-  public Format: option of cpointer of C.Char := None;
-  // Block changes.
-  public Disabled: boolean := false;
-  // Track width.
-  public Width: Raw.Extent := Raw.Extent();
 end record;
 
 // Native cui_choice with frame-local strings.

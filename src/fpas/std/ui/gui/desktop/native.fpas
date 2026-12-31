@@ -3,7 +3,7 @@
 unit Std.Ui.Gui.Desktop.Native;
 
 uses Std.Interop.C as C;
-uses Std.Ui.Gui.Host.Cui as R;
+uses Std.Ui.Gui.Cui.Bindings as R;
 
 library Cui 'cui';
 

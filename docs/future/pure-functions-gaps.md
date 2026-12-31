@@ -48,22 +48,3 @@ Use identical sources and alternate the release compiler under test with the ref
 Start with an empty cache. Repeat the check, then change `Size + Size` to `Size * 2` in `Bits.Width`.
 Record elapsed time, peak memory, cache size and the number of units checked for each run.
 The repeat should check zero units. The edit should check only the changed unit when its public guarantees stay the same.
-
-## Compiler lint findings
-
-Run [syntax lint](../pascal/program-structure/cli/lint.md) from the repository root.
-
-```sh
-bin/fpas lint --syntax-only --limit 1000 src/fpas/compiler/compiler-semantic.fpasproj
-bin/fpas lint --syntax-only --limit 1000 src/fpas/compiler/compiler-backend.fpasproj
-```
-
-The semantic project reports two namespace cycles.
-The backend reports two cycles and no unused imports.
-The shared cycle in [SSA allocation](../../src/fpas/compiler/compiler/ssa/allocation/stackmaps.fpas) appears in both reports.
-
-- Break the shared cycle in SSA allocation and check both reports after the change.
-- Break the other semantic cycles in [declarations](../../src/fpas/compiler/compiler/semantic/declarations/interfaces.fpas) and [call arguments](../../src/fpas/compiler/compiler/semantic/expressions/calls/borrows.fpas).
-- Break the backend cycle between [frames and machine code](../../src/fpas/compiler/compiler/backend/x64/frames/earlyreturn.fpas).
-- Run both commands again. Require zero errors without a baseline.
-  Review the remaining warnings for missing comments, deep nesting and large directories separately.

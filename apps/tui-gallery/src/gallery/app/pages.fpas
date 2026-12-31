@@ -6,41 +6,119 @@ uses Std.Ui.Tui as Tui;
 uses Std.Ui.Tui.Views as Views;
 
 uses Gallery.App.State as G;
+uses Gallery.Pages.Actions.State as ActionsState;
 uses Gallery.Pages.Actions.View as Actions;
 uses Gallery.Pages.Charts.View as Charts;
+uses Gallery.Pages.DataGrid.State as TableState;
 uses Gallery.Pages.DataGrid.View as Table;
+uses Gallery.Pages.Dialogs.State as DialogsState;
 uses Gallery.Pages.Dialogs.View as Dialogs;
+uses Gallery.Pages.Feedback.State as FeedbackState;
 uses Gallery.Pages.Feedback.View as Feedback;
+uses Gallery.Pages.Inputs.State as InputsState;
 uses Gallery.Pages.Inputs.View as Inputs;
 uses Gallery.Pages.Layout.View as Layout;
 uses Gallery.Pages.Navigation.View as Navigation;
+uses Gallery.Pages.Selection.State as SelectionState;
 uses Gallery.Pages.Selection.View as Selection;
 uses Gallery.Pages.Text.View as Text;
 
+type AppView = Views.View of G.Msg;
+
+function MapLayout(Value: Layout.Message): G.Msg;
+begin
+  case Value of
+    when Layout.Message.MoveRow(const Index: int64):
+      return G.Msg.MoveRow(Index);
+    when Layout.Message.OpenRow:
+      return G.Msg.OpenRow;
+  end case;
+end function;
+
+function MapText(Value: Text.Message): G.Msg;
+begin
+  case Value of
+    when Text.Message.Wrap:
+      return G.Msg.Wrap;
+    when Text.Message.Theme:
+      return G.Msg.Theme;
+    when Text.Message.Accent:
+      return G.Msg.Accent;
+  end case;
+end function;
+
+function MapNavigation(Value: Navigation.Message): G.Msg;
+begin
+  case Value of
+    when Navigation.Message.ChooseTab(const Index: int64):
+      return G.Msg.ChooseTab(Index);
+    when Navigation.Message.OpenSearch(const Id: string):
+      return G.Msg.OpenSearch(Id);
+  end case;
+end function;
+
+function MapCharts(Value: Charts.Message): G.Msg;
+begin
+  case Value of
+    when Charts.Message.NextDay:
+      return G.Msg.NextDay;
+  end case;
+end function;
+
 // Build the active page from S for Width cells. Ink is the current accent style.
-public function Content(S: G.State; Width: int64; Ink: Tui.Style): Views.View of G.Msg;
+public function Content(S: G.State; Width: int64; Ink: Tui.Style): AppView;
 begin
   case S.Page of
     when 'Layout':
-      return Layout.Content(S, Width, Ink);
+      return Layout.Content(S.Row, S.FirstStep, S.Opened, Width, Ink, MapLayout);
     when 'Text':
-      return Text.Content(S, Width, Ink);
+      return Text.Content(S.Compact, S.Light, S.Color, Width, Ink, MapText);
     when 'Actions':
-      return Actions.Content(S.Actions, Ink);
+      return Actions.Content(
+        S.Actions, Ink,
+        function(Value: ActionsState.Message): G.Msg begin
+          return G.Msg.Command(Value);
+        end function
+      );
     when 'Inputs':
-      return Inputs.Content(S.Inputs, Width, Ink);
+      return Inputs.Content(
+        S.Inputs, Width, Ink,
+        function(Value: InputsState.Message): G.Msg begin
+          return G.Msg.Inputs(Value);
+        end function
+      );
     when 'Selection':
-      return Selection.Content(S.Selection, Width, Ink);
+      return Selection.Content(
+        S.Selection, Width, Ink,
+        function(Value: SelectionState.Message): G.Msg begin
+          return G.Msg.Selection(Value);
+        end function
+      );
     when 'Navigation':
-      return Navigation.Content(S.Tab, Ink);
+      return Navigation.Content(S.Tab, Ink, MapNavigation);
     when 'Data':
-      return Table.Content(S.Table, Width, Ink);
+      return Table.Content(
+        S.Table, Width, Ink,
+        function(Value: TableState.Message): G.Msg begin
+          return G.Msg.Table(Value);
+        end function
+      );
     when 'Dialogs':
-      return Dialogs.Content(S.Dialogs, Width, Ink);
+      return Dialogs.Content(
+        S.Dialogs, Width, Ink,
+        function(Value: DialogsState.Message): G.Msg begin
+          return G.Msg.Dialogs(Value);
+        end function
+      );
     when 'Feedback':
-      return Feedback.Content(S.Feedback, Ink);
+      return Feedback.Content(
+        S.Feedback, Ink,
+        function(Value: FeedbackState.Message): G.Msg begin
+          return G.Msg.Feedback(Value);
+        end function
+      );
     when 'Visualization':
-      return Charts.Content(S.Day, Ink);
+      return Charts.Content(S.Day, Ink, MapCharts);
     else
       panic('Unknown gallery page.');
   end case;

@@ -2,8 +2,8 @@
 
 unit Std.Ui.Gui.Developer.Validation;
 
+uses Std.Ui.Gui.Cui.Editors as Editors;
 uses Std.Ui.Gui.Developer as D;
-uses Std.Ui.Gui.Host.Editors as Editors;
 
 function Valid(S: string): boolean;
 begin

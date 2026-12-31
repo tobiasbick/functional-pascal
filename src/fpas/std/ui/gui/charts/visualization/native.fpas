@@ -5,8 +5,8 @@ unit Std.Ui.Gui.Charts.Visualization.Native;
 uses Std.Interop.C as C;
 uses Std.Ui.Gui.Charts as V;
 uses Std.Ui.Gui.Charts.Native as Api;
+uses Std.Ui.Gui.Cui.Bindings as Raw;
 uses Std.Ui.Gui.Feedback as F;
-uses Std.Ui.Gui.Host.Cui as Raw;
 uses Std.Ui.Gui.Inputs as I;
 
 library Cui 'cui';

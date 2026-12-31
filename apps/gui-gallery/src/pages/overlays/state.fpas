@@ -1,0 +1,29 @@
+// [Documentation](../../../README.md#overlays)
+
+unit Pages.Overlays.State;
+
+uses Pages.Inputs.State as Inputs;
+uses Pages.Selection.State as Selection;
+
+// Events from the Overlays page and shared gallery dialogs.
+public type Message = enum
+  // Open the shared profile editor dialog.
+  OpenProfile;
+  // Open the notification settings sheet.
+  OpenNotifications;
+  // Request the shared project deletion confirmation dialog.
+  ConfirmDelete;
+  // Show or hide the command palette.
+  TogglePalette;
+  // Dismiss the active dialog or sheet.
+  CloseOverlay;
+  // Forward a shared profile field edit.
+  Edit(Value: Inputs.Message);
+  // Forward a shared preference toggle or slider change.
+  Choose(Value: Selection.Message);
+  // Acknowledge a visual example without changing state.
+  Preview;
+end enum;
+
+end unit;
+

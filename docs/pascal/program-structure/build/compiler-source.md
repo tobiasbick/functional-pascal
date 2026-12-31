@@ -176,12 +176,13 @@ The semantic driver checks return paths, effects, pattern coverage, and generic 
 - [prebuilt.fpas](../../../../src/fpas/compiler/compiler/lowering/deferred/prebuilt.fpas) Matches deferred and generic routines against cached unit objects and resolves their symbolic dependencies before lowering.
 - [captures.fpas](../../../../src/fpas/compiler/compiler/lowering/declarations/captures.fpas) Maps checked closure environments to the enclosing frame's registers.
 - [context.fpas](../../../../src/fpas/compiler/compiler/lowering/targets/context.fpas) Holds the checked workspace for one native target.
+- [literals.fpas](../../../../src/fpas/compiler/compiler/lowering/targets/literals.fpas) Decodes text and numeric literals from the active source document.
 - [lower.fpas](../../../../src/fpas/compiler/compiler/lowering/lower.fpas) Emits a checked program or test suite. Development, release, debugger and standard library builds use the same path for declarations and deferred routines.
 - [types.fpas](../../../../src/fpas/compiler/compiler/lowering/types.fpas) Maps checked semantic type IDs to image layouts.
 - [units.fpas](../../../../src/fpas/compiler/compiler/lowering/declarations/units.fpas) Installs resolved imports and emits units in dependency order.
 - [declarations.fpas](../../../../src/fpas/compiler/compiler/lowering/declarations.fpas) Reserves image slots, registers layouts, and emits declaration bodies.
 - [expressions.fpas](../../../../src/fpas/compiler/compiler/lowering/expressions.fpas) Emits operators and expression chains from the syntax tree.
-- [foreign.fpas](../../../../src/fpas/compiler/compiler/lowering/declarations/foreign.fpas) Emits C libraries and external bindings. Resolves an imported data binding in its declaring unit.
+- [foreign.fpas](../../../../src/fpas/compiler/compiler/lowering/declarations/foreign.fpas) Emits C library declarations and external routine wrappers.
 - [callbacks.fpas](../../../../src/fpas/compiler/compiler/lowering/expressions/intrinsics/foreign/callbacks.fpas) Emits adapters that convert C arguments and results for named FPAS routines.
 - [modifiers.fpas](../../../../src/fpas/compiler/compiler/lowering/declarations/modifiers.fpas) Verifies visibility and method modifiers for image declarations.
 - [patterns.fpas](../../../../src/fpas/compiler/compiler/lowering/patterns.fpas) Emits case arms in syntax order and lowers pattern tests.
@@ -189,7 +190,6 @@ The semantic driver checks return paths, effects, pattern coverage, and generic 
 - [routines.fpas](../../../../src/fpas/compiler/compiler/lowering/declarations/routines.fpas) Emits routine bodies, contracts, and closure construction.
 - [statements.fpas](../../../../src/fpas/compiler/compiler/lowering/statements.fpas) Emits statements and control flow in syntax child order.
 - [specializations.fpas](../../../../src/fpas/compiler/compiler/lowering/specializations.fpas) Emits concrete specializations and resolves the record layout used by each static method.
-- [templates.fpas](../../../../src/fpas/compiler/compiler/lowering/declarations/templates.fpas) Registers checked type parameters and routine templates for specialization.
 - [variants.fpas](../../../../src/fpas/compiler/compiler/lowering/declarations/variants.fpas) Emits enum and error layouts from variant syntax.
 
 ### Expressions
@@ -201,6 +201,7 @@ The semantic driver checks return paths, effects, pattern coverage, and generic 
 - [bits.fpas](../../../../src/fpas/compiler/compiler/lowering/expressions/bits.fpas) Lowers integer bit and slice reads and writes.
 - [branches.fpas](../../../../src/fpas/compiler/compiler/lowering/expressions/branches.fpas) Compiles conditional and case expressions.
 - [calls.fpas](../../../../src/fpas/compiler/compiler/lowering/expressions/calls.fpas) Emits calls to declared routines and their generic instances with the resolved signatures.
+- [foreign/calls.fpas](../../../../src/fpas/compiler/compiler/lowering/expressions/intrinsics/foreign/calls.fpas) Tracks C libraries, resolves bindings in their declaring unit, and emits C calls.
 - [collectionintrinsics.fpas](../../../../src/fpas/compiler/compiler/lowering/expressions/intrinsics/collectionintrinsics.fpas) Checks and emits SDK array and dictionary operations.
 - [fileintrinsics.fpas](../../../../src/fpas/compiler/compiler/lowering/expressions/intrinsics/fileintrinsics.fpas) Compiles filesystem, digest and byte-slice operations.
 - [genericcalls.fpas](../../../../src/fpas/compiler/compiler/lowering/expressions/calls/genericcalls.fpas) Maps checked call substitutions to concrete routine instances.
@@ -216,6 +217,7 @@ The semantic driver checks return paths, effects, pattern coverage, and generic 
 - [pipeintrinsics.fpas](../../../../src/fpas/compiler/compiler/lowering/expressions/intrinsics/pipeintrinsics.fpas) Compiles standalone local-pipe intrinsics.
 - [places.fpas](../../../../src/fpas/compiler/compiler/lowering/expressions/places.fpas) Emits reads, writes, and borrows for the checked places.
 - [processintrinsics.fpas](../../../../src/fpas/compiler/compiler/lowering/expressions/intrinsics/processintrinsics.fpas) Compiles native process operations.
+- [reflection.fpas](../../../../src/fpas/compiler/compiler/lowering/expressions/reflection.fpas) Emits annotation and reflection metadata.
 - [taskintrinsics.fpas](../../../../src/fpas/compiler/compiler/lowering/expressions/intrinsics/taskintrinsics.fpas) Checks and emits the task scope and mailbox operations of `Std.Execution.Native`.
 - [weakintrinsics.fpas](../../../../src/fpas/compiler/compiler/lowering/expressions/intrinsics/weakintrinsics.fpas) Checks and emits the weak reference operations of `Std.Memory.Native`.
 - [variants.fpas](../../../../src/fpas/compiler/compiler/lowering/expressions/variants.fpas) Compiles variant constructors and payloads.
@@ -230,7 +232,6 @@ The semantic driver checks return paths, effects, pattern coverage, and generic 
 
 - [annotations.fpas](../../../../src/fpas/compiler/compiler/lowering/reflection/annotations.fpas) Registers annotation declarations, sites, and applications for reflection.
 - [arguments.fpas](../../../../src/fpas/compiler/compiler/lowering/reflection/arguments.fpas) Reads annotation arguments, policy markers, and target lists into encoded applications.
-- [emit.fpas](../../../../src/fpas/compiler/compiler/lowering/reflection/emit.fpas) Emits annotation and reflection metadata.
 
 ### Statements
 
@@ -245,6 +246,7 @@ The semantic driver checks return paths, effects, pattern coverage, and generic 
 - [routines.fpas](../../../../src/fpas/compiler/compiler/lowering/symbols/routines.fpas) Tracks concrete routine signatures, captures, and declaration sites.
 - [scope.fpas](../../../../src/fpas/compiler/compiler/lowering/symbols/scope.fpas) Indexes local bindings by stack slot. Each nested frame starts at the end of the enclosing frame. Closing a block restores the prior slot of each name. Nested routines stay visible until the enclosing frame ends.
 - [bindings.fpas](../../../../src/fpas/compiler/compiler/lowering/symbols/scope/bindings.fpas) Declares and resolves lexical bindings.
+- [templates.fpas](../../../../src/fpas/compiler/compiler/lowering/symbols/templates.fpas) Registers checked type parameters and routine templates for specialization.
 - [types.fpas](../../../../src/fpas/compiler/compiler/lowering/symbols/types.fpas) Tracks source type declarations, aliases, and constraints.
 - [typerules.fpas](../../../../src/fpas/compiler/compiler/lowering/symbols/typerules.fpas) Identifies numeric layouts and binds checked specialization arguments.
 - [typesyntax.fpas](../../../../src/fpas/compiler/compiler/lowering/symbols/typesyntax.fpas) Maps checked type expressions and declaration signatures to image layouts.
@@ -321,7 +323,7 @@ The [native backend](../compiler/native-backend.md) in `compiler/backend/` lower
 ## Semantic model
 
 - [interop.fpas](../../../../src/fpas/compiler/compiler/semantic/interop.fpas) Resolves C-compatible types and identifies C layout annotations.
-- [interop/pointers.fpas](../../../../src/fpas/compiler/compiler/semantic/interop/pointers.fpas) Checks C pointer targets and callback signatures before and after type substitution.
+- [types/cpointers.fpas](../../../../src/fpas/compiler/compiler/semantic/types/cpointers.fpas) Checks C pointer targets and callback signatures before and after type substitution.
 - [interop/validation.fpas](../../../../src/fpas/compiler/compiler/semantic/interop/validation.fpas) Validates C layout annotations and members.
 - [recursivetypes.fpas](../../../../src/fpas/compiler/compiler/semantic/types/recursivetypes.fpas) Checks finite values and generic expansion in recursive declarations.
 - [calls/binding.fpas](../../../../src/fpas/compiler/compiler/semantic/expressions/calls/binding.fpas) Binds call arguments and supplies contextual types for nested constructors.
@@ -342,7 +344,7 @@ The semantic driver reads syntax trees from the workspace store, assigns stable 
 - [model.fpas](../../../../src/fpas/compiler/compiler/semantic/model.fpas) Shares empty collections across symbols and expressions. Changes to a copy leave the original snapshot intact. `ExpressionAt` sees pending writes to the active page. Call `FlushBuffers` before reading the entire table.
 - [types.fpas](../../../../src/fpas/compiler/compiler/semantic/types.fpas) Interns types and checks compatibility. The table compares complete type shapes, including callable labels. It caches scalar IDs on first use. Never carry IDs across workspace analyses.
 - [interfaces.fpas](../../../../src/fpas/compiler/compiler/semantic/declarations/interfaces.fpas) Registers declarations and resolves uses aliases.
-- [shapes.fpas](../../../../src/fpas/compiler/compiler/semantic/declarations/shapes.fpas) Checks the structure of records, enums, errors, and annotations.
+- [shapes.fpas](../../../../src/fpas/compiler/compiler/semantic/types/shapes.fpas) Checks the structure of records, enums, errors, and annotations.
 - [signatures.fpas](../../../../src/fpas/compiler/compiler/semantic/types/signatures.fpas) Resolves declared types and callable signatures. It uses one table per unit to track completed declarations and detects cycles in type aliases.
 - [spelling.fpas](../../../../src/fpas/compiler/compiler/semantic/types/spelling.fpas) Formats checked types with local import names.
 - [typecheck.fpas](../../../../src/fpas/compiler/compiler/semantic/types/typecheck.fpas) Validates type expressions, generic constraints, ownership rules, and declaration modifiers.
@@ -351,7 +353,7 @@ The semantic driver reads syntax trees from the workspace store, assigns stable 
 - [scopes.fpas](../../../../src/fpas/compiler/compiler/semantic/scopes.fpas) tracks lexical names and references. [namehints.fpas](../../../../src/fpas/compiler/compiler/semantic/namehints.fpas) suggests visible names.
 - [annotations.fpas](../../../../src/fpas/compiler/compiler/semantic/declarations/annotations.fpas) Validates annotation applications and element values against declarations.
 - [policies.fpas](../../../../src/fpas/compiler/compiler/semantic/declarations/annotations/policies.fpas) Reads the Std.Reflection policy markers of annotation types.
-- [runtime.fpas](../../../../src/fpas/compiler/compiler/semantic/declarations/annotations/runtime.fpas) Checks Runtime.Routine declarations and identifies runtime routines and imports.
+- [runtime.fpas](../../../../src/fpas/compiler/compiler/semantic/types/runtime.fpas) Checks Runtime.Routine declarations and identifies runtime routines and imports.
 - [builtins.fpas](../../../../src/fpas/compiler/compiler/semantic/types/builtins.fpas) Describes scalar types, intrinsic source units, and host signatures used for argument and return types.
 - [builtins/values.fpas](../../../../src/fpas/compiler/compiler/semantic/types/builtins/values.fpas) Describes the fields, variants, and constants of intrinsic units.
 - [members.fpas](../../../../src/fpas/compiler/compiler/semantic/expressions/members.fpas) Resolves names and member access.
@@ -378,7 +380,7 @@ The semantic driver reads syntax trees from the workspace store, assigns stable 
 - [patterns/labels.fpas](../../../../src/fpas/compiler/compiler/semantic/expressions/patterns/labels.fpas) Checks case labels and records their types.
 - [patterns/spans.fpas](../../../../src/fpas/compiler/compiler/semantic/expressions/patterns/spans.fpas) Compares the bounds of scalar labels.
 - [patterns/values.fpas](../../../../src/fpas/compiler/compiler/semantic/expressions/patterns/values.fpas) Evaluates constant labels for the checker and for lowering.
-- [ownership.fpas](../../../../src/fpas/compiler/compiler/semantic/flow/ownership.fpas) Tracks storage roots through field and index projections and checks exclusive borrows.
+- [ownership.fpas](../../../../src/fpas/compiler/compiler/semantic/types/ownership.fpas) Tracks storage roots through field and index projections and checks exclusive borrows.
 - [effects.fpas](../../../../src/fpas/compiler/compiler/semantic/flow/effects.fpas) Records the host effects, global accesses, and calls of each routine.
 - [effects/graphs.fpas](../../../../src/fpas/compiler/compiler/semantic/flow/effects/graphs.fpas) Propagates effect masks along the call graph.
 - [effects/bindings.fpas](../../../../src/fpas/compiler/compiler/semantic/flow/effects/bindings.fpas) Checks dependency cycles and effects in parallel bindings.
@@ -411,6 +413,7 @@ The semantic driver reads syntax trees from the workspace store, assigns stable 
 - [directives.fpas](../../../../src/fpas/compiler/compiler/source/directives.fpas) Selects target-specific source without changing source offsets.
 - [conditions.fpas](../../../../src/fpas/compiler/compiler/source/directives/conditions.fpas) Parses target conditions and directive arguments.
 - [fingerprints.fpas](../../../../src/fpas/compiler/compiler/source/files/fingerprints.fpas) Computes content fingerprints and checks whether file metadata permits reuse.
+- [identifiers.fpas](../../../../src/fpas/compiler/compiler/source/identifiers.fpas) Defines ASCII name and digit rules. The scanner, diagnostics and lint checks use the same byte ranges.
 - [inputs.fpas](../../../../src/fpas/compiler/compiler/source/files/inputs.fpas) Records original source bytes and precomputed digests separately. Executable builds keep only digests.
 - [listings.fpas](../../../../src/fpas/compiler/compiler/source/files/listings.fpas) Records the source names in a directory tree as a compiler input.
 - [jsonfields.fpas](../../../../src/fpas/compiler/compiler/source/diagnostics/jsonfields.fpas) Reads and renders fields in compiler JSON documents.

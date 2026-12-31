@@ -3,15 +3,15 @@
 unit Std.Ui.Gui.Grid.Widgets;
 
 uses Std.Interop.C as C;
+uses Std.Ui.Gui.Cui.Editors as Editors;
+uses Std.Ui.Gui.Cui.Layout as Sizes;
+uses Std.Ui.Gui.Cui.Widgets as Widgets;
 uses Std.Ui.Gui.Data as D;
 uses Std.Ui.Gui.Data.Native as Data;
 uses Std.Ui.Gui.Grid as G;
 uses Std.Ui.Gui.Grid.Native as Api;
-uses Std.Ui.Gui.Host.Editors as Editors;
 uses Std.Ui.Gui.Inputs.Buffers as Editing;
-uses Std.Ui.Gui.Layout.Native as Sizes;
 uses Std.Ui.Gui.Navigation.Widgets as Text;
-uses Std.Ui.Gui.Rendering.Widgets as Widgets;
 uses Std.Ui.Gui.Views as Views;
 uses Std.Ui.Mvu.Composition as Composition;
 

@@ -1,9 +1,9 @@
 // [Documentation](../../../../../../docs/pascal/std/ui/gui/layout.md#implementation)
 
-unit Std.Ui.Gui.Layout.Native;
+unit Std.Ui.Gui.Cui.Layout;
 
 uses Std.Interop.C as C;
-uses Std.Ui.Gui.Host.Cui as Raw;
+uses Std.Ui.Gui.Cui.Bindings as Raw;
 uses Std.Ui.Gui.Layout as Layout;
 
 // Convert Value to the corresponding CUI size and unit.

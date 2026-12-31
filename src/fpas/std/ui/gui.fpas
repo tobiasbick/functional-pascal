@@ -3,8 +3,8 @@
 unit Std.Ui.Gui;
 
 #if target.os = 'web'
+uses Std.Ui.Gui.Cui.EventState as EventState;
 uses Std.Ui.Gui.Events as Events;
-uses Std.Ui.Gui.Host.EventState as EventState;
 uses Std.Ui.Gui.Host.Session as Session;
 uses Std.Ui.Gui.Views as Views;
 uses Std.Ui.Mvu as Mvu;
@@ -48,10 +48,10 @@ end procedure;
 #else
 uses Std.Interop.C as C;
 uses Std.Time as Time;
+uses Std.Ui.Gui.Cui.Core as Core;
+uses Std.Ui.Gui.Cui.Editors as Editors;
 uses Std.Ui.Gui.Events as Events;
-uses Std.Ui.Gui.Host.Core as Core;
 uses Std.Ui.Gui.Host.Desktop as HostDesktop;
-uses Std.Ui.Gui.Host.Editors as Editors;
 uses Std.Ui.Gui.Host.Session as Session;
 uses Std.Ui.Gui.Rendering.Frame as Frame;
 uses Std.Ui.Gui.Views as Views;

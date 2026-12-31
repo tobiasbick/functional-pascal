@@ -4,9 +4,9 @@ unit Std.Ui.Gui.Canvas.Native;
 
 uses Std.Interop.C as C;
 uses Std.Ui.Gui.Canvas as D;
+uses Std.Ui.Gui.Cui.Bindings as R;
+uses Std.Ui.Gui.Cui.Core as Core;
 uses Std.Ui.Gui.Feedback as F;
-uses Std.Ui.Gui.Host.Core as Core;
-uses Std.Ui.Gui.Host.Cui as R;
 
 library Cui 'cui';
 

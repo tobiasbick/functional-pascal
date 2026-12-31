@@ -8,10 +8,10 @@ uses Std.Collections.LinkedHashMap as Maps;
 uses Compiler.Semantic.Flow.Effects.Graphs as Graphs;
 uses Compiler.Semantic.Flow.Effects.Purity as Purity;
 uses Compiler.Semantic.Flow.Effects.Sites as Sites;
-uses Compiler.Semantic.Flow.Ownership as Ownership;
 uses Compiler.Semantic.Model as Model;
 uses Compiler.Semantic.Types as Types;
 uses Compiler.Semantic.Types.Generics as Generics;
+uses Compiler.Semantic.Types.Ownership as Ownership;
 uses Compiler.Source.Diagnostics as Diagnostics;
 
 // An edge between two callables of the effect graph. A callable is a symbol ID, or an ID past the

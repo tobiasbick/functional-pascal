@@ -3,19 +3,19 @@
 unit Compiler.Lowering.Expressions.Names;
 
 uses Compiler.Image.Types as ImageTypes;
-uses Compiler.Lowering.Declarations.Templates as Templates;
 uses Compiler.Lowering.Expressions.Aggregates as Aggregates;
 uses Compiler.Lowering.Expressions.Calls as Calls;
 uses Compiler.Lowering.Expressions.Calls.Invocation as Invocation;
 uses Compiler.Lowering.Expressions.Intrinsics as Intrinsics;
 uses Compiler.Lowering.Expressions.Intrinsics.Foreign.Memory as CIntrinsics;
+uses Compiler.Lowering.Expressions.Reflection as Reflection;
 uses Compiler.Lowering.Expressions.Values.State as Val;
 uses Compiler.Lowering.Expressions.Values.State.Payload as Payload;
 uses Compiler.Lowering.Expressions.Variants as Variants;
-uses Compiler.Lowering.Reflection.Emit as Reflection;
 uses Compiler.Lowering.Symbols.Generics as Generics;
 uses Compiler.Lowering.Symbols.Scope as Sym;
 uses Compiler.Lowering.Symbols.Scope.Bindings as Bindings;
+uses Compiler.Lowering.Symbols.Templates as Templates;
 uses Compiler.Lowering.Symbols.Types as TypeSymbols;
 uses Compiler.Lowering.Symbols.Units as UnitSymbols;
 uses Compiler.Lowering.Targets.Context as Context;

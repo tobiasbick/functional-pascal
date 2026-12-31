@@ -7,30 +7,30 @@ uses Std.Ui.Tui as Tui;
 uses Std.Ui.Tui.Editor as Editor;
 uses Std.Ui.Tui.Views as Views;
 
-uses Gallery.App.State as G;
 uses Gallery.Pages.DataGrid.State as Local;
 uses Shared.People as P;
 
-type View = Views.View of G.Msg;
-
-function Line(Text: string): View;
+function Line of M(Text: string): Views.View of M;
 begin
-  return View.Text(Text, Tui.Style());
+  return Views.View.Text(Text, Tui.Style());
 end function;
 
-function Headings(Editing: boolean): View;
-  function Heading(Key: string; Name: string; Width: int64): View;
+function Headings of M(
+  Editing: boolean;
+  Lift: escaping function(Value: Local.Message): M
+): Views.View of M;
+  function Heading(Key: string; Name: string; Width: int64): Views.View of M;
   begin
     const Caption: string := Views.Cell(Name + ' [' + Key + ']', Width);
     if Editing then
       return Line(Caption);
     end if;
 
-    return View.Link('sort-' + Key, Caption, G.Msg.Table(Local.Message.SortBy(Key)), Tui.Style());
+    return Views.View.Link('sort-' + Key, Caption, Lift(Local.Message.SortBy(Key)), Tui.Style());
   end function;
 
 begin
-  return View.Row(
+  return Views.View.Row(
     [
       Line('    '),
       Heading('n', 'Name', 17),
@@ -41,7 +41,12 @@ begin
   );
 end function;
 
-function RecordRow(S: Local.State; Index: int64; Ink: Tui.Style): View;
+function RecordRow of M(
+  S: Local.State;
+  Index: int64;
+  Ink: Tui.Style;
+  Lift: function(Value: Local.Message): M
+): Views.View of M;
 begin
   const Id: int64 := S.Rows[Index];
   const Person: P.Person := S.Data.Items[Id];
@@ -62,18 +67,18 @@ begin
     S.Flags[Id]
   );
   if S.Editing <> Local.Mode.Browse then
-    return View.Text(Label, Style);
+    return Views.View.Text(Label, Style);
   end if;
 
   // TableRow prefixes the values with a cursor cell and a three-cell checkbox.
-  const Pick: G.Msg := G.Msg.Table(Local.Message.Point(Index, false));
-  const Toggle: G.Msg := G.Msg.Table(Local.Message.Point(Index, true));
+  const Pick: M := Lift(Local.Message.Point(Index, false));
+  const Toggle: M := Lift(Local.Message.Point(Index, true));
   const Suffix: string := P.Num(Id);
-  return View.Row(
+  return Views.View.Row(
     [
-      View.Link('cursor-' + Suffix, Strings.Slice(Label, 0, 1), Pick, Style),
-      View.Link('check-' + Suffix, Strings.Slice(Label, 1, 3), Toggle, Style),
-      View.Link(
+      Views.View.Link('cursor-' + Suffix, Strings.Slice(Label, 0, 1), Pick, Style),
+      Views.View.Link('check-' + Suffix, Strings.Slice(Label, 1, 3), Toggle, Style),
+      Views.View.Link(
         if Current then
           'first'
         else
@@ -85,7 +90,11 @@ begin
   );
 end function;
 
-function Contributors(S: Local.State; Ink: Tui.Style): array of View;
+function Contributors of M(
+  S: Local.State;
+  Ink: Tui.Style;
+  Lift: escaping function(Value: Local.Message): M
+): array of Views.View of M;
 begin
   const Names: array of string := ['Name', '', 'Team', 'Commits', 'Score'];
   const Count: int64 := S.Rows.Length();
@@ -100,24 +109,31 @@ begin
   else
     ' ↑'
   end if) + '   Row ' + P.Num(Position) + ' / ' + P.Num(Count);
-  var Lines: array of View := [
+  const Lines: array of Views.View of M := [
     if (Count = 0) or (S.Editing <> Local.Mode.Browse) then
-      View.Link('first', Header, G.Msg.Table(Local.Message.Find), Ink)
+      Views.View.Link('first', Header, Lift(Local.Message.Find), Ink)
     else
-      View.Text(Header, Ink)
+      Views.View.Text(Header, Ink)
     end if,
-    Headings(S.Editing <> Local.Mode.Browse)
+    Headings(S.Editing <> Local.Mode.Browse, Lift)
   ];
   const Start: int64 := (S.Cursor div Local.PageSize) * Local.PageSize;
-  for I: int64 := Start to Start + Local.PageSize - 1 do
-    if I < Count then
-      Lines := Lines + [RecordRow(S, I, Ink)];
-    elsif I = 0 then
-      Lines := Lines + [Line('No matches')];
-    else
-      Lines := Lines + [Line('')];
-    end if;
-  end for;
+  const Rows: array of Views.View of M := array.Generate(
+    Local.PageSize, function(Offset: int64): Views.View of M begin
+      const I: int64 := Start + Offset;
+      if I < Count then
+        return RecordRow(S, I, Ink, Lift);
+      end if;
+
+      return Line(
+        if I = 0 then
+          'No matches'
+        else
+          ''
+        end if
+      );
+    end function
+  );
 
   var Selected: int64 := 0;
   for Marked: boolean in S.Flags do
@@ -130,20 +146,25 @@ begin
   else
     S.Data.Items[S.Rows[S.Cursor]].Email
   end if;
-  return Lines + [View.Text('Selected: ' + P.Num(Selected) + '   ' + Email, Ink)];
+  return Lines + Rows + [Views.View.Text('Selected: ' + P.Num(Selected) + '   ' + Email, Ink)];
 end function;
 
-function Commands(S: Local.State; Width: int64; Ink: Tui.Style): array of View;
+function Commands of M(
+  S: Local.State;
+  Width: int64;
+  Ink: Tui.Style;
+  Lift: function(Value: Local.Message): M
+): array of Views.View of M;
 begin
   if S.Editing = Local.Mode.Filter then
     return [
-      View.Text('Filter: ' + Editor.Line(S.Draft, Width - 8), Ink),
+      Views.View.Text('Filter: ' + Editor.Line(S.Draft, Width - 8), Ink),
       Line('Search by name or team'),
       Line('Enter Apply   Esc Cancel')
     ];
   elsif S.Editing = Local.Mode.Rename then
     return [
-      View.Text('Name: ' + Editor.Line(S.Draft, Width - 6), Ink),
+      Views.View.Text('Name: ' + Editor.Line(S.Draft, Width - 6), Ink),
       Line('Type a nonempty name'),
       Line('Enter Save   Esc Cancel')
     ];
@@ -154,19 +175,28 @@ begin
   else
     '/ Filter: ' + Tui.Clip(S.Query, Width - 10)
   end if;
-  const Filter: View := View.Link('filter', Hint, G.Msg.Table(Local.Message.Find), Tui.Style());
+  const Filter: Views.View of M := Views.View.Link(
+    'filter',
+    Hint,
+    Lift(Local.Message.Find),
+    Tui.Style()
+  );
   if S.Rows.Length() = 0 then
-    return [Filter, View.Text('Enter Edit filter   Esc Clear', Ink), Line('')];
+    return [Filter, Views.View.Text('Enter Edit filter   Esc Clear', Ink), Line('')];
   end if;
 
   return [
     Filter,
-    View.Text('↑↓ Move   Space Select   Enter Rename', Ink),
+    Views.View.Text('↑↓ Move   Space Select   Enter Rename', Ink),
     Line('Shift+↑↓ Range   ^A All   Esc Clear')
   ];
 end function;
 
-function Files(S: Local.State; Ink: Tui.Style): array of View;
+function Files of M(
+  S: Local.State;
+  Ink: Tui.Style;
+  Lift: function(Value: Local.Message): M
+): array of Views.View of M;
 begin
   const Names: array of string := ['src', 'ui', '      button.c', '    main.c', '  README.md'];
   const Sizes: array of string := [
@@ -178,7 +208,9 @@ begin
   ];
   const Paths: array of string := ['', '', 'src/ui/button.c', 'src/main.c', 'README.md'];
   const Rows: array of int64 := Local.Tree(S);
-  var Lines: array of View := [View.Text(#10'File tree               Files        Size', Ink)];
+  var Lines: array of Views.View of M := [
+    Views.View.Text(#10'File tree               Files        Size', Ink)
+  ];
   for I: int64 := 0 to Rows.Length() - 1 do
     const Id: int64 := Rows[I];
     var Caption: string := Names[Id];
@@ -199,13 +231,13 @@ begin
     if S.Editing <> Local.Mode.Browse then
       Lines := Lines + [Line('  ' + Caption)];
     elsif I = S.TreeRow then
-      Lines := Lines + [View.Link('tree', '› ' + Caption, G.Msg.Table(Local.Message.Open), Ink)];
+      Lines := Lines + [Views.View.Link('tree', '› ' + Caption, Lift(Local.Message.Open), Ink)];
     else
       Lines := Lines + [
-        View.Link(
+        Views.View.Link(
           'node-' + P.Num(Id),
           '  ' + Caption,
-          G.Msg.Table(Local.Message.PointTree(I)),
+          Lift(Local.Message.PointTree(I)),
           Tui.Style()
         )
       ];
@@ -213,7 +245,7 @@ begin
   end for;
 
   if S.Details then
-    Lines := Lines + [View.Text('Path: ' + Paths[Rows[S.TreeRow]] + '   Enter Close', Ink)];
+    Lines := Lines + [Views.View.Text('Path: ' + Paths[Rows[S.TreeRow]] + '   Enter Close', Ink)];
   elsif S.Editing = Local.Mode.Browse then
     Lines := Lines + [Line('Tab Focus tree   ↑↓ Move   Enter Open')];
   end if;
@@ -222,7 +254,13 @@ begin
 end function;
 
 // Show the current table page and tree from S. Limit editors to Width cells and mark cursors in Ink.
-public function Content(S: Local.State; Width: int64; Ink: Tui.Style): View;
+// Lift converts each page event to message type M.
+public function Content of M(
+  S: Local.State;
+  Width: int64;
+  Ink: Tui.Style;
+  Lift: escaping function(Value: Local.Message): M
+): Views.View of M;
 begin
   var Preview: Local.State := S;
   if (S.Editing = Local.Mode.Filter) and (S.Draft.Text <> S.Query) then
@@ -230,8 +268,8 @@ begin
     Preview.Cursor := 0;
   end if;
 
-  return View.Column(
-    Contributors(Preview, Ink) + Commands(S, Width, Ink) + Files(S, Ink),
+  return Views.View.Column(
+    Contributors(Preview, Ink, Lift) + Commands(S, Width, Ink, Lift) + Files(S, Ink, Lift),
     Views.Flow()
   );
 end function;

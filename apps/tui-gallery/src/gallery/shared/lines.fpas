@@ -6,18 +6,14 @@ uses Std.Text.Strings as Strings;
 uses Std.Ui.Tui as Tui;
 uses Std.Ui.Tui.Views as Views;
 
-uses Gallery.App.State as G;
-
-type View = Views.View of G.Msg;
-
-// Wrap Label at word boundaries within Width terminal columns.
-public function Wrap(Label: string; Width: int64): array of View;
+// Wrap Label at word boundaries within Width terminal columns. M is the message type.
+public function Wrap of M(Label: string; Width: int64): array of Views.View of M;
 begin
-  var Result: array of View := [];
+  var Result: array of Views.View of M := [];
   var Current: string := '';
   for Word: string in Strings.Split(Label, ' ') do
     if (Current <> '') and (Tui.Width(Current) + Tui.Width(Word) + 1 > Width) then
-      Result := Result + [View.Text(Current, Tui.Style())];
+      Result := Result + [Views.View.Text(Current, Tui.Style())];
       Current := '';
     end if;
 
@@ -28,7 +24,7 @@ begin
     Current := Current + Word;
   end for;
 
-  return Result + [View.Text(Current, Tui.Style())];
+  return Result + [Views.View.Text(Current, Tui.Style())];
 end function;
 
 end unit;

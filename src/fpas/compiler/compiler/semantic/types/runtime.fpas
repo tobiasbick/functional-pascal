@@ -1,6 +1,6 @@
-// [Documentation](../../../../../../../docs/pascal/program-structure/build/compiler-source.md#semantic-model)
+// [Documentation](../../../../../../docs/pascal/program-structure/build/compiler-source.md#semantic-model)
 
-unit Compiler.Semantic.Declarations.Annotations.Runtime;
+unit Compiler.Semantic.Types.Runtime;
 
 uses Std.Text.Strings as Strings;
 

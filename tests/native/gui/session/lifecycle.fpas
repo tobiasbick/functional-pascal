@@ -8,13 +8,13 @@ uses Std.Interop.C as C;
 uses Std.Math as Math;
 uses Std.Test.Assert as Assert;
 uses Std.Text.Format as Format;
+uses Std.Ui.Gui.Cui.Core as Core;
+uses Std.Ui.Gui.Cui.KeyMap as KeyMap;
+uses Std.Ui.Gui.Cui.Platform as Platform;
+uses Std.Ui.Gui.Cui.Router as Router;
 uses Std.Ui.Gui.Desktop as Desktop;
 uses Std.Ui.Gui.Events as Events;
 uses Std.Ui.Gui.Feedback as Feedback;
-uses Std.Ui.Gui.Host.Core as Core;
-uses Std.Ui.Gui.Host.KeyMap as KeyMap;
-uses Std.Ui.Gui.Host.Platform as Platform;
-uses Std.Ui.Gui.Host.Router as Router;
 uses Std.Ui.Gui.Host.Session as GuiSession;
 uses Std.Ui.Gui.Layout as Layout;
 uses Std.Ui.Gui.Navigation as Nav;
@@ -1080,8 +1080,8 @@ begin
   return Threads.Run(RunInScope, 2).Unwrap();
 end function;
 
-// Headless deterministic tests for all 8 Std.Ui.Gui.Host.KeyMap functions and
-// Std.Ui.Gui.Host.Router event translation, focus-loss reset, HitTestGui, and HitTestCaption fallback.
+// Headless deterministic tests for all 8 Std.Ui.Gui.Cui.KeyMap functions and
+// Std.Ui.Gui.Cui.Router event translation, focus-loss reset, HitTestGui, and HitTestCaption fallback.
 public function RunKeyMapAndRouterContracts(): boolean;
 ensures (Passed: boolean): Passed;
 begin

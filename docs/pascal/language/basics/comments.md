@@ -8,11 +8,12 @@
 
 ## Identifiers
 
-- Identifiers are ASCII only: they start with `A..Z`, `a..z`, or `_`, followed
-  by letters, digits, or `_`.
-- A standalone `_` is the pattern wildcard symbol, not an identifier.
+- Start an identifier with an ASCII letter or `_`. Use ASCII letters, digits and `_` for the other characters.
+- A standalone `_` represents the pattern wildcard.
 - Identifiers and keywords are case-sensitive. `Total`, `total`, and `TOTAL`
   can name three different symbols.
+
+The [identifier tests](../../../../tests/fpas/compiler/unit/identifiers.fpas) compare scanner and diagnostic byte ranges.
 
 ## Comments
 

@@ -6,6 +6,7 @@ uses Compiler.Source.DiagnosticCodes as Codes;
 uses Compiler.Source.Diagnostics as Diagnostics;
 uses Compiler.Source.Diagnostics.LineIndex as Lines;
 uses Compiler.Source.Directives as Directives;
+uses Compiler.Source.Identifiers as Identifiers;
 
 // A source coordinate for emitted metadata and internal failures.
 public type SourceLocation = Diagnostics.Location;
@@ -83,33 +84,6 @@ begin
   Lines.Reset();
 end procedure;
 
-function IsAsciiNameStart(Code: int64): boolean;
-begin
-  return ((Code >= 65) and (Code <= 90)) or ((Code >= 97) and (Code <= 122)) or (Code = 95);
-end function;
-
-function IsAsciiDigit(Code: int64): boolean;
-begin
-  return (Code >= 48) and (Code <= 57);
-end function;
-
-function IdentifierPast(Text: array of uint8; Offset: int64): int64;
-begin
-  var Past: int64 := Offset;
-  if (Offset >= 0) and (Offset < Text.Length())
-    and IsAsciiNameStart(cast Text[Offset] as int64)
-  then
-    while (Past < Text.Length())
-      and (IsAsciiNameStart(
-      cast Text[Past] as int64
-    ) or IsAsciiDigit(cast Text[Past] as int64)) do
-      Past := Past + 1;
-    end while;
-  end if;
-
-  return Past;
-end function;
-
 procedure Stop(Issue: Diagnostics.Diagnostic);
 begin
   panic(Diagnostics.Report(
@@ -137,7 +111,7 @@ begin
       ActiveDocument.Path,
       ActiveDocument.Text,
       Position,
-      IdentifierPast(ActiveDocument.Text, Position),
+      Identifiers.Past(ActiveDocument.Text, Position),
       Message,
       Codes.InternalError,
       'lower'

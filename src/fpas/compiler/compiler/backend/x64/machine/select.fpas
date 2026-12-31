@@ -190,30 +190,6 @@ begin
   end case;
 end function;
 
-// Report whether Step in Graph emits only inline operations without checked failures.
-// This also permits an unlinked leaf frame when runtime hooks are inactive.
-public function InlineOnly(Graph: Ssa.Graph; Step: Ssa.Instruction): boolean;
-begin
-  case Step.Kind of
-    when Op.ConstBits, Op.CopyValue, Op.BoolNot, Op.InMask, Op.WordIntrinsic, Op.KernelCast, Op.KernelSelect, Op.KernelFloat, Op.SpanAddress, Op.SpanLength, Op.SpanKeep, Op.ByteSplat, Op.ByteBinary, Op.ByteMask, Op.FeatureTest, Op.StaticText, Op.RuntimeCallback, Op.Share, Op.AtomicFence, Op.CpuPause:
-      return true;
-    when Op.LoadBorrow, Op.StoreBorrow:
-      return Step.Bits = Op.DirectBorrow;
-    when Op.FloatAbs:
-      return Graph.ValueTypes[Step.Destination] = Op.TypeFloat64;
-    when Op.AtomicLoad, Op.AtomicStore, Op.AtomicExchange, Op.AtomicCompareExchange, Op.AtomicFetchAdd:
-      return Graph.ValueTypes[Step.Inputs[0]] <> Op.TypeAddress;
-    when Op.LoadConst:
-      return Step.HasBits;
-    when Op.BitAnd, Op.BitOr, Op.BitXor, Op.BitNot:
-      return (Step.Destination >= 0) and Op.IsMachineInt(Graph.ValueTypes[Step.Destination]);
-    when Op.Compare:
-      return Op.IsUnboxedScalar(Graph.ValueTypes[Step.Inputs[0]]);
-    else
-      return false;
-  end case;
-end function;
-
 function Instruction(
   Prog: Program.Module;
   Graph: Ssa.Graph;
@@ -234,7 +210,8 @@ begin
     Storage := Selected.Storage,
     InputStorage := Selected.InputStorage,
     Pc := Step.Pc,
-    TraceSite := Graph.Debugging or ((Step.Kind <> Op.InitElement) and not InlineOnly(Graph, Step))
+    TraceSite := Graph.Debugging
+      or ((Step.Kind <> Op.InitElement) and not Machine.InlineOnly(Graph, Step))
   );
 end function;
 

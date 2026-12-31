@@ -2,9 +2,9 @@
 
 unit Compiler.Semantic.Rules.Entries;
 
-uses Compiler.Semantic.Declarations.Annotations.Runtime as Marks;
 uses Compiler.Semantic.Model as Model;
 uses Compiler.Semantic.Rules.Runtime as Runtime;
+uses Compiler.Semantic.Types.Runtime as Marks;
 uses Compiler.Source.DiagnosticCodes as Codes;
 uses Compiler.Source.RuntimeContracts as ImageWire;
 

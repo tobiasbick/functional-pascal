@@ -11,34 +11,34 @@ uses Std.Ui.Gui.Navigation as Nav;
 uses Std.Ui.Gui.Selection as Controls;
 uses Std.Ui.Gui.Views as Gui;
 
-uses App.State as Model;
 uses Pages.Inputs.State as Inputs;
+uses Pages.Overview.State as OverviewState;
 uses Pages.Selection.State as Selection;
 
-type View = Gui.View of Model.Message;
+type Message = OverviewState.Message;
 
 const Secondary: L.Color := L.Color.Theme(L.ColorRole.TextSecondary);
 
-function Intro(): View;
+function Intro of M(Browse: M; Palette: M): Gui.View of M;
 begin
-  return View.Container(
+  return Gui.View.Container(
     L.BoxOptions(Gap := 14.0, PadBottom := 8.0), [
-      View.Heading('Components for FPas', 1),
-      View.StyledText(
+      Gui.View.Heading('Components for FPas', 1),
+      Gui.View.StyledText(
         'Forms, tables, charts, planning boards and chat pieces that draw themselves the same way on Windows, macOS and Linux. Most work from the keyboard.',
         Nav.TextStyle(Color := Secondary, Points := 15.0)
       ),
-      View.Container(
+      Gui.View.Container(
         L.BoxOptions(Flow := L.Flow.Row, Gap := 8.0, PadTop := 6.0, Wrap := true), [
-          View.StyledButton(
+          Gui.View.StyledButton(
             'browse', 'Browse components',
             Nav.ButtonStyle(Variant := Nav.ButtonVariant.Primary, IconRight := Icons.ArrowRight),
-            Model.Message.SelectPage(1)
+            Browse
           ),
-          View.StyledButton(
+          Gui.View.StyledButton(
             'palette', 'Open command palette',
             Nav.ButtonStyle(Variant := Nav.ButtonVariant.Outline, Icon := Icons.Command),
-            Model.Message.TogglePalette
+            Palette
           )
         ]
       )
@@ -46,14 +46,14 @@ begin
   );
 end function;
 
-function Metric(Id: string; Data: Charts.Metric): View;
+function Metric of M(Id: string; Data: Charts.Metric): Gui.View of M;
 begin
-  return View.Visualization(Charts.Figure(Id := Id, Plot := Charts.Plot.MetricCard(Data)));
+  return Gui.View.Visualization(Charts.Figure(Id := Id, Plot := Charts.Plot.MetricCard(Data)));
 end function;
 
-function Metrics(): View;
+function Metrics of M(): Gui.View of M;
 begin
-  return View.Container(
+  return Gui.View.Container(
     L.BoxOptions(Flow := L.Flow.Grid, Columns := 3, MinColumnWidth := 200.0, Gap := 16.0), [
       Metric('components', Charts.Metric(Label := 'Components', Value := '210', Icon := Icons.Box)),
       Metric(
@@ -71,95 +71,102 @@ begin
   );
 end function;
 
-function Workspace(Profile: Inputs.State; SummaryEnabled: boolean): View;
+function Workspace of M(
+  Profile: Inputs.State;
+  SummaryEnabled: boolean;
+  Lift: escaping function(Value: Message): M
+): Gui.View of M;
 begin
   const Notice: Nav.Notice := Nav.Notice(
     Title := 'Workspace created',
     Description := 'It is empty for now. Start with a project.', Success := true
   );
   const Summary: string := 'Email me a weekly summary';
-  return View.CardSurface(
+  return Gui.View.CardSurface(
     L.CardOptions(Gap := 16.0), [
-      View.Container(
+      Gui.View.Container(
         L.BoxOptions(Gap := 4.0), [
-          View.Heading('Create a workspace', 4),
-          View.StyledText(
+          Gui.View.Heading('Create a workspace', 4),
+          Gui.View.StyledText(
             'You can invite people once it exists.',
             Nav.TextStyle(Color := Secondary)
           )
         ]
       ),
-      View.Field(
+      Gui.View.Field(
         'ov-name',
         Profile.Name,
         Fields.FieldStyle(Label := 'Name', Placeholder := 'Your name', Capacity := 64),
-        function(Value: string): Model.Message begin
-          return Model.Message.Edit(Inputs.Message.Name(Value));
+        function(Value: string): M begin
+          return Lift(Message.Edit(Inputs.Message.Name(Value)));
         end function
       ),
-      View.Field(
+      Gui.View.Field(
         'ov-email', Profile.Email, Fields.FieldStyle(
           Label := 'Email', Icon := Icons.Mail,
           Placeholder := 'you@company.com', Capacity := 96
         ),
-        function(Value: string): Model.Message begin
-          return Model.Message.Edit(Inputs.Message.Email(Value));
+        function(Value: string): M begin
+          return Lift(Message.Edit(Inputs.Message.Email(Value)));
         end function
       ),
-      View.CheckRow(
+      Gui.View.CheckRow(
         Summary, Summary, SummaryEnabled, Controls.CheckStyle(),
-        function(Value: boolean): Model.Message begin
-          return Model.Message.Choose(Selection.Message.Summary(Value));
+        function(Value: boolean): M begin
+          return Lift(Message.Choose(Selection.Message.Summary(Value)));
         end function
       ),
-      View.StyledButton(
+      Gui.View.StyledButton(
         'create', 'Create workspace', Nav.ButtonStyle(
           Variant := Nav.ButtonVariant.Primary,
           FullWidth := true, Feedback := Notice
-        ), Model.Message.Preview
+        ), Lift(Message.Preview)
       )
     ], None
   );
 end function;
 
-function Member(Name: string; Email: string; Role: string; Status: string): View;
+function Member of M(Name: string; Email: string; Role: string; Status: string): Gui.View of M;
 begin
   const Tone: F.Tone := if Role = 'Owner' then
     F.Tone.Accent
   else
     F.Tone.Neutral
   end if;
-  return View.Container(
+  return Gui.View.Container(
     L.BoxOptions(Flow := L.Flow.Row, Gap := 12.0, PadY := 4.0), [
-      View.Avatar(Name, F.AvatarStyle(Points := 34.0, Status := Status)),
-      View.Container(
+      Gui.View.Avatar(Name, F.AvatarStyle(Points := 34.0, Status := Status)),
+      Gui.View.Container(
         L.BoxOptions(Width := L.Extent.Fill, Gap := 1.0), [
-          View.StyledText(Name, Nav.TextStyle(Typeface := Nav.Font.Medium, NoWrap := true)),
-          View.StyledText(Email, Nav.TextStyle(Points := 12.0, Color := Secondary, NoWrap := true))
+          Gui.View.StyledText(Name, Nav.TextStyle(Typeface := Nav.Font.Medium, NoWrap := true)),
+          Gui.View.StyledText(
+            Email,
+            Nav.TextStyle(Points := 12.0, Color := Secondary, NoWrap := true)
+          )
         ]
       ),
-      View.StyledBadge(Role, F.BadgeStyle(Tone := Tone))
+      Gui.View.StyledBadge(Role, F.BadgeStyle(Tone := Tone))
     ]
   );
 end function;
 
-function Team(): View;
+function Team of M(Preview: M): Gui.View of M;
 begin
-  return View.CardSurface(
+  return Gui.View.CardSurface(
     L.CardOptions(Gap := 12.0), [
-      View.Container(
+      Gui.View.Container(
         L.BoxOptions(Flow := L.Flow.Row), [
-          View.Container(
+          Gui.View.Container(
             L.BoxOptions(Gap := 4.0, Width := L.Extent.Fill), [
-              View.Heading('Team', 4),
-              View.StyledText('Four people, one owner.', Nav.TextStyle(Color := Secondary))
+              Gui.View.Heading('Team', 4),
+              Gui.View.StyledText('Four people, one owner.', Nav.TextStyle(Color := Secondary))
             ]
           ),
-          View.StyledButton(
+          Gui.View.StyledButton(
             'invite',
             'Invite',
             Nav.ButtonStyle(Icon := Icons.UserPlus, Size := Nav.Size.Small),
-            Model.Message.Preview
+            Preview
           )
         ]
       ),
@@ -171,13 +178,19 @@ begin
   );
 end function;
 
-// Build the landing page from the shared profile and weekly summary in S.
-public function Sections(Profile: Inputs.State; SummaryEnabled: boolean): array of View;
+// Build the landing page from Profile and SummaryEnabled. Lift converts each page event to message type M.
+public function Sections of M(
+  Profile: Inputs.State;
+  SummaryEnabled: boolean;
+  Lift: escaping function(Value: Message): M
+): array of Gui.View of M;
 begin
   return [
-    Intro(), Metrics(), View.Container(
+    Intro(Lift(Message.BrowseComponents), Lift(Message.TogglePalette)),
+    Metrics(),
+    Gui.View.Container(
       L.BoxOptions(Flow := L.Flow.Grid, Columns := 2, MinColumnWidth := 260.0, Gap := 16.0),
-      [Workspace(Profile, SummaryEnabled), Team()]
+      [Workspace(Profile, SummaryEnabled, Lift), Team(Lift(Message.Preview))]
     )
   ];
 end function;

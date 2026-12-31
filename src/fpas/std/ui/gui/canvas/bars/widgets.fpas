@@ -6,12 +6,12 @@ uses Std.Interop.C as C;
 uses Std.Text.Format as Numbers;
 uses Std.Ui.Gui.Canvas as D;
 uses Std.Ui.Gui.Canvas.Bars.Native as N;
+uses Std.Ui.Gui.Cui.Bindings as R;
+uses Std.Ui.Gui.Cui.Layout as Layout;
 uses Std.Ui.Gui.Developer.Rows as Rows;
 uses Std.Ui.Gui.Feedback as F;
-uses Std.Ui.Gui.Host.Cui as R;
 uses Std.Ui.Gui.Icons as Icons;
 uses Std.Ui.Gui.Layout as L;
-uses Std.Ui.Gui.Layout.Native as Layout;
 uses Std.Ui.Gui.Navigation.Native as Nav;
 #if target.os = 'web'
 uses Std.Ui.Window.Web as Web;

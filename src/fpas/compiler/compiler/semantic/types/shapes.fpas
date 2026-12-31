@@ -1,6 +1,6 @@
 // [Documentation](../../../../../../docs/pascal/program-structure/build/compiler-source.md#semantic-model)
 
-unit Compiler.Semantic.Declarations.Shapes;
+unit Compiler.Semantic.Types.Shapes;
 
 uses Compiler.Semantic.Model as Model;
 uses Compiler.Semantic.Types as Types;

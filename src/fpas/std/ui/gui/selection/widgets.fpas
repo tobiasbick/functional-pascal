@@ -3,9 +3,9 @@
 unit Std.Ui.Gui.Selection.Widgets;
 
 uses Std.Interop.C as C;
-uses Std.Ui.Gui.Host.Cui as Raw;
+uses Std.Ui.Gui.Cui.Bindings as Raw;
+uses Std.Ui.Gui.Cui.Widgets as Widgets;
 uses Std.Ui.Gui.Navigation.Widgets as Text;
-uses Std.Ui.Gui.Rendering.Widgets as Widgets;
 uses Std.Ui.Gui.Selection as Selection;
 uses Std.Ui.Gui.Selection.Native as Native;
 

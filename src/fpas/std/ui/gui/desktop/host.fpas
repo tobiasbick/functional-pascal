@@ -2,9 +2,9 @@
 
 unit Std.Ui.Gui.Desktop.Host;
 
+uses Std.Ui.Gui.Cui.Editors as Editors;
+uses Std.Ui.Gui.Cui.KeyMap as KeyMap;
 uses Std.Ui.Gui.Desktop as D;
-uses Std.Ui.Gui.Host.Editors as Editors;
-uses Std.Ui.Gui.Host.KeyMap as KeyMap;
 uses Std.Ui.Window as Window;
 
 function StateCode(State: D.WindowState): int32;

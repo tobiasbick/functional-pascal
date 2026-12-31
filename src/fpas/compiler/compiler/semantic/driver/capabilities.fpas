@@ -89,29 +89,24 @@ begin
       if Library in [
         'Std.Ui.Window.Web',
         'Std.Ui.Gui.Host.Session.Workers',
-        'Std.Ui.Gui.Host.Editors'
+        'Std.Ui.Gui.Cui.Editors'
       ]
       then
         return '';
+      end if;
+
+      if Library = 'Std.Ui.Gui.Cui.Platform' then
+        if Entry.Name in ['RawAlloc', 'RawZeroed', 'RawFree'] then
+          return '';
+        end if;
+
+        return 'native C import ' + Entry.Name;
       end if;
 
       if Strings.StartsWith(
         Library,
         'Std.Ui.Gui.'
       ) and not Strings.StartsWith(Library, 'Std.Ui.Gui.Host.')
-      then
-        return '';
-      end if;
-
-      if Library in ['Std.Ui.Gui.Host.Cui', 'Std.Ui.Gui.Host.Core'] then
-        return '';
-      end if;
-
-      if (Library = 'Std.Ui.Gui.Host.Platform') and (Entry.Name in [
-        'RawAlloc',
-        'RawZeroed',
-        'RawFree'
-      ])
       then
         return '';
       end if;

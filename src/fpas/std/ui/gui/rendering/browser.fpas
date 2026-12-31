@@ -3,9 +3,9 @@
 unit Std.Ui.Gui.Rendering.Browser;
 
 #if target.os = 'web'
-uses Std.Ui.Gui.Host.Cui as Raw;
-uses Std.Ui.Gui.Host.Editors as Editors;
-uses Std.Ui.Gui.Host.EventState as EventState;
+uses Std.Ui.Gui.Cui.Bindings as Raw;
+uses Std.Ui.Gui.Cui.Editors as Editors;
+uses Std.Ui.Gui.Cui.EventState as EventState;
 uses Std.Ui.Gui.Rendering.Frame as Paint;
 uses Std.Ui.Gui.Views as Views;
 uses Std.Ui.Mvu as Mvu;

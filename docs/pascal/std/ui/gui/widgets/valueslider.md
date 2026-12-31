@@ -30,4 +30,4 @@ A zero step permits continuous changes.
 
 Tab to the track and press an arrow key. The handler receives a float64. The default step is zero.
 
-[Source](../../../../../../src/fpas/std/ui/gui/rendering/widgets.fpas) · [Tests](../../../../../../tests/native/gui/inputchecks.fpas) · [Selection controls](../selection.md)
+[Source](../../../../../../src/fpas/std/ui/gui/cui/widgets.fpas) · [Tests](../../../../../../tests/native/gui/inputchecks.fpas) · [Selection controls](../selection.md)

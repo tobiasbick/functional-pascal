@@ -8,10 +8,8 @@ uses Std.Ui.Tui as Tui;
 uses Std.Ui.Tui.Editor as Editor;
 uses Std.Ui.Tui.Views as Views;
 
-uses Gallery.App.State as G;
 uses Gallery.Pages.Inputs.State as Local;
-
-type View = Views.View of G.Msg;
+uses Gallery.Shared.Catalog as Catalog;
 
 function Results(Query: string): string;
 begin
@@ -29,18 +27,26 @@ begin
 end function;
 
 // Draw S in Width cells. Use Ink for the heading, live search result and key hints.
-public function Content(S: Local.State; Width: int64; Ink: Tui.Style): View;
-  function Field(Id: string; Label: string; Columns: int64; Rows: int64): View;
+// Lift converts each page event to message type M.
+public function Content of M(
+  S: Local.State;
+  Width: int64;
+  Ink: Tui.Style;
+  Lift: escaping function(Value: Local.Message): M
+): Views.View of M;
+  function Field(Id: string; Label: string; Columns: int64; Rows: int64): Views.View of M;
   begin
     const Draft: Editor.State := Local.Field(S, Id);
-    const Edit: G.Msg := G.Msg.Inputs(Local.Message.Edit(Id));
+    const Edit: M := Lift(Local.Message.Edit(Id));
     if S.Editing = Id then
       return Editor.Field(Id, Label, Draft, true, Columns, Rows, Edit);
     end if;
 
     // Clicks on any value row start the editor. Only the label is a Tab stop.
     const Lines: array of string := Strings.Split(Draft.Text, #10);
-    var Items: array of View := [View.Link(Id, Label, Edit, Tui.Style(Bold := true))];
+    var Items: array of Views.View of M := [
+      Views.View.Link(Id, Label, Edit, Tui.Style(Bold := true))
+    ];
     for I: int64 := 0 to Rows - 1 do
       const Line: string := if I < Lines.Length() then
         Lines[I]
@@ -48,14 +54,14 @@ public function Content(S: Local.State; Width: int64; Ink: Tui.Style): View;
         ''
       end if;
       Items := Items + [
-        View.Link(
-          Id + '/' + G.Num(I), Views.Cell(Line, Columns), Edit,
+        Views.View.Link(
+          Id + '/' + Catalog.Num(I), Views.Cell(Line, Columns), Edit,
           Tui.Style(Underlined := Rows = 1)
         )
       ];
     end for;
 
-    return View.Column(Items, Views.Flow());
+    return Views.View.Column(Items, Views.Flow());
   end function;
 
 begin
@@ -79,24 +85,27 @@ begin
     'Shift+arrows Select   Ctrl+A Select all'
   end if;
 
-  return View.Column(
+  return Views.View.Column(
     [
-      View.Text('Workspace', Ink),
+      Views.View.Text('Workspace', Ink),
       Field('first', 'Name', Columns, 1),
-      View.Column(
+      Views.View.Column(
         [
           Field('seats', 'Seats (0–99)', Int.Min(Columns, 16), 1),
-          View.Text(Seats, Tui.Style())
+          Views.View.Text(Seats, Tui.Style())
         ], Views.Flow()
       ),
-      View.Column(
+      Views.View.Column(
         [
           Field('search', 'Search projects', Columns, 1),
-          View.Text(Results(Search), Ink)
+          Views.View.Text(Results(Search), Ink)
         ], Views.Flow()
       ),
       Field('notes', 'Notes', Columns, 3),
-      View.Column([View.Text(Help, Ink), View.Text(Tips, Tui.Style())], Views.Flow())
+      Views.View.Column(
+        [Views.View.Text(Help, Ink), Views.View.Text(Tips, Tui.Style())],
+        Views.Flow()
+      )
     ], Views.Flow(Gap := 1)
   );
 end function;

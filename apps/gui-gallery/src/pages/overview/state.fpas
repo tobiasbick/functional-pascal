@@ -1,0 +1,23 @@
+// [Documentation](../../../README.md#overview)
+
+unit Pages.Overview.State;
+
+uses Pages.Inputs.State as Inputs;
+uses Pages.Selection.State as Selection;
+
+// Events from the Overview page controls.
+public type Message = enum
+  // Open the Buttons page from the intro banner.
+  BrowseComponents;
+  // Show or hide the command palette.
+  TogglePalette;
+  // Forward a shared profile field edit.
+  Edit(Value: Inputs.Message);
+  // Forward a weekly summary toggle.
+  Choose(Value: Selection.Message);
+  // Acknowledge a visual example without changing state.
+  Preview;
+end enum;
+
+end unit;
+

@@ -5,7 +5,6 @@ unit Compiler.Semantic.Flow.Effects.Callables;
 uses Std.Text.Builder as Builder;
 uses Std.Text.Format as Format;
 
-uses Compiler.Semantic.Driver.Cache.Identities as Ids;
 uses Compiler.Semantic.Flow.Effects as Effects;
 uses Compiler.Semantic.Flow.Effects.Graphs as Graphs;
 uses Compiler.Semantic.Model as Model;
@@ -48,7 +47,7 @@ begin
   Builder.Append(var Out, Shape.Name);
   Builder.Append(var Out, ':');
   if Shape.Declaration >= 0 then
-    const DeclKey: string := Ids.Key(State, Model.SymbolAt(State, Shape.Declaration));
+    const DeclKey: string := Model.SymbolKey(State, Model.SymbolAt(State, Shape.Declaration));
     Builder.Append(var Out, Format.Int64(DeclKey.Length(), Format.Radix.Decimal));
     Builder.Append(var Out, ':');
     Builder.Append(var Out, DeclKey);

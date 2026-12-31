@@ -16,6 +16,18 @@ type View = Gui.View of Model.Message;
 // Brand shared by the docked header, compact header and drawer.
 public const Title: string := 'FPas GUI based on CUI';
 
+const PageIds: array of string := array.Generate(
+  Pages.Items.Length(), function(Index: int64): string begin
+    return 'page-' + Format.Int64(Index, Format.Radix.Decimal);
+  end function
+);
+
+const AccentIds: array of string := array.Generate(
+  Pages.Accents.Length(), function(Index: int64): string begin
+    return 'accent-' + Format.Int64(Index, Format.Radix.Decimal);
+  end function
+);
+
 function Header(): View;
 begin
   const Mark: View := View.Container(
@@ -54,26 +66,28 @@ begin
 end function;
 
 function Menu(Selected: int64): View;
-begin
-  var Items: array of View := [View.NavSection('Components')];
-  for Index: int64 := 0 to Pages.Items.Length() - 1 do
-    if Index = Pages.Extended then
-      Items := Items + [View.Gap(10.0), View.NavSection('Extended')];
-    end if;
-    const Page: Pages.Page := Pages.Items[Index];
-    const Id: string := 'page-' + Format.Int64(Index, Format.Radix.Decimal);
-    Items := Items + [
-      View.NavItem(
-        Id,
-        Page.Caption,
-        Page.Icon,
-        'pages',
-        Index = Selected,
-        Model.Message.SelectPage(Index)
-      )
-    ];
-  end for;
+  function Links(First: int64; Past: int64): array of View;
+  begin
+    return array.Generate(
+      Past - First, function(Offset: int64): View begin
+        const Index: int64 := First + Offset;
+        const Page: Pages.Page := Pages.Items[Index];
+        return View.NavItem(
+          PageIds[Index],
+          Page.Caption,
+          Page.Icon,
+          'pages',
+          Index = Selected,
+          Model.Message.SelectPage(Index)
+        );
+      end function
+    );
+  end function;
 
+begin
+  const Items: array of View := [View.NavSection('Components')] +
+    Links(0, Pages.Extended) + [View.Gap(10.0), View.NavSection('Extended')] +
+    Links(Pages.Extended, Pages.Items.Length());
   return View.ScrollArea(
     Layout.ScrollOptions(Id := Some('nav'), Height := Layout.Extent.Fill, Gap := 2.0), Items
   );
@@ -84,9 +98,9 @@ begin
   return Model.Message.SelectTheme(Index);
 end function;
 
-function Footer(State: Model.State): View;
+function Footer(ThemeMode: Nav.Theme; Selected: Nav.Accent): View;
 begin
-  const Theme: int64 := if State.Theme = Nav.Theme.Dark then
+  const Theme: int64 := if ThemeMode = Nav.Theme.Dark then
     1
   else
     0
@@ -95,14 +109,17 @@ begin
     Nav.Segment(Caption := 'Light', Icon := Icons.Sun),
     Nav.Segment(Caption := 'Dark', Icon := Icons.Moon)
   ];
-  var Swatches: array of View := [];
-  for Index: int64 := 0 to Pages.Accents.Length() - 1 do
-    const Accent: Nav.Accent := Pages.Accents[Index];
-    const Id: string := 'accent-' + Format.Int64(Index, Format.Radix.Decimal);
-    Swatches := Swatches + [
-      View.AccentSwatch(Id, Accent, Accent = State.Accent, Model.Message.SelectAccent(Accent))
-    ];
-  end for;
+  const Swatches: array of View := array.Generate(
+    Pages.Accents.Length(), function(Index: int64): View begin
+      const Accent: Nav.Accent := Pages.Accents[Index];
+      return View.AccentSwatch(
+        AccentIds[Index],
+        Accent,
+        Accent = Selected,
+        Model.Message.SelectAccent(Accent)
+      );
+    end function
+  );
 
   return View.Container(
     Layout.BoxOptions(Gap := 12.0, Padding := 8.0),
@@ -116,17 +133,23 @@ begin
   );
 end function;
 
-// Draw the navigation inside the compact sheet.
-public function Drawer(State: Model.State): View;
+// Build the menu and footer for State once for both responsive layouts.
+public function Sections(State: Model.State): array of View;
+begin
+  return [Menu(State.Page), Footer(State.Theme, State.Accent)];
+end function;
+
+// Wrap Items in the compact sheet layout.
+public function Drawer(Items: array of View): View;
 begin
   return View.Container(
     Layout.BoxOptions(Width := Layout.Extent.Fill, Height := Layout.Extent.Fill, Gap := 2.0),
-    [Menu(State.Page), Footer(State)]
+    Items
   );
 end function;
 
-// Keep Caption above the padded navigation on the same surface.
-public function Docked(State: Model.State; Caption: View): View;
+// Place Caption above the padded header and navigation Items on the same surface.
+public function Docked(Items: array of View; Caption: View): View;
 begin
   const Navigation: View := View.Container(
     Layout.BoxOptions(
@@ -135,7 +158,7 @@ begin
       Padding := 12.0,
       Gap := 2.0
     ),
-    [Header(), Menu(State.Page), Footer(State)]
+    [Header()] + Items
   );
   return View.Container(
     Layout.BoxOptions(

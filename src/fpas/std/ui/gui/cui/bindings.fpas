@@ -1,6 +1,6 @@
 // [Documentation](../../../../../../docs/pascal/std/ui/gui/host.md)
 
-unit Std.Ui.Gui.Host.Cui;
+unit Std.Ui.Gui.Cui.Bindings;
 
 uses Std.Interop.C as C;
 uses Std.Ui.Gui.Layout as Layout;
@@ -328,6 +328,23 @@ public function Switch(
   var Value: boolean;
   Options: option of cpointer of C.Untyped
 ): boolean external Cui name 'cui_switch_ex';
+
+// Native cui_slider_opts.
+@C.Layout
+public type SliderOptions = record
+  // Reserved by CUI.
+  public Reserved: int32 := 0;
+  // Quantization interval.
+  public Step: float32 := 0.0;
+  // Display the current value.
+  public ShowValue: boolean := true;
+  // Library-owned format string.
+  public Format: option of cpointer of C.Char := None;
+  // Block changes.
+  public Disabled: boolean := false;
+  // Track width.
+  public Width: Extent := Extent();
+end record;
 
 // Draw a slider. Return true and write Value on change.
 public function Slider(

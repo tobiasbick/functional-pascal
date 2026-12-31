@@ -3,9 +3,9 @@
 unit Std.Ui.Gui.Developer.Inspection.Api;
 
 uses Std.Interop.C as C;
+uses Std.Ui.Gui.Cui.Bindings as Raw;
 uses Std.Ui.Gui.Developer.Inspection.Native as T;
 uses Std.Ui.Gui.Developer.Native as N;
-uses Std.Ui.Gui.Host.Cui as Raw;
 
 library Cui 'cui';
 

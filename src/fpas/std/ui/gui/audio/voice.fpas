@@ -7,10 +7,10 @@ uses Std.Ui.Gui.Audio as A;
 uses Std.Ui.Gui.Audio.Native as N;
 uses Std.Ui.Gui.Buttons.Widgets as Buttons;
 uses Std.Ui.Gui.Charts.Visualization.Series as S;
-uses Std.Ui.Gui.Layout.Native as L;
+uses Std.Ui.Gui.Cui.Layout as L;
+uses Std.Ui.Gui.Cui.Widgets as W;
 uses Std.Ui.Gui.Navigation as Nav;
 uses Std.Ui.Gui.Navigation.Widgets as Text;
-uses Std.Ui.Gui.Rendering.Widgets as W;
 
 function Valid(Data: A.Signal): boolean;
 begin

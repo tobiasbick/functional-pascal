@@ -4,9 +4,9 @@ unit Std.Ui.Gui.Code.Widgets;
 
 uses Std.Interop.C as C;
 uses Std.Ui.Gui.Code as Code;
-uses Std.Ui.Gui.Host.Cui as Raw;
+uses Std.Ui.Gui.Cui.Bindings as Raw;
+uses Std.Ui.Gui.Cui.Widgets as Widgets;
 uses Std.Ui.Gui.Navigation.Widgets as Text;
-uses Std.Ui.Gui.Rendering.Widgets as Widgets;
 
 library Cui 'cui';
 

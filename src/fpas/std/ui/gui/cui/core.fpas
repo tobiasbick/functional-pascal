@@ -1,10 +1,10 @@
 // [Documentation](../../../../../../docs/pascal/std/ui/gui/host.md)
 
-unit Std.Ui.Gui.Host.Core;
+unit Std.Ui.Gui.Cui.Core;
 
 uses Std.Interop.C as C;
 uses Std.Process as Process;
-uses Std.Ui.Gui.Host.Cui as Raw;
+uses Std.Ui.Gui.Cui.Bindings as Raw;
 uses Std.Ui.Gui.Layout as Layout;
 
 library Cui 'cui';

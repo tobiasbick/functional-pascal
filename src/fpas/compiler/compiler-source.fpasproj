@@ -18,6 +18,7 @@
     "Compiler.Source.Files.Listings",
     "Compiler.Source.Files.PathIdentity",
     "Compiler.Source.Files.RuntimeArchive",
+    "Compiler.Source.Identifiers",
     "Compiler.Source.Numerics.Digits",
     "Compiler.Source.Numerics.Limbs",
     "Compiler.Source.Numerics.Literal",

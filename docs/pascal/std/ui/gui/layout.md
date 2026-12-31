@@ -170,7 +170,7 @@ The [layout renderer](../../../../../src/fpas/std/ui/gui/layout/widgets.fpas) dr
 The [overlay renderer](../../../../../src/fpas/std/ui/gui/layout/overlays.fpas) handles dialogs, popovers and sheets.
 
 The [layout types](../../../../../src/fpas/std/ui/gui/layout.fpas)
-describe views without owning CUI memory. The [native adapter](../../../../../src/fpas/std/ui/gui/layout/native.fpas)
+describe views without owning CUI memory. The [native adapter](../../../../../src/fpas/std/ui/gui/cui/layout.fpas)
 encodes the CUI structs. The [scroll adapter](../../../../../src/fpas/std/ui/gui/layout/scroll.fpas)
 resolves scoped IDs before the host draws the view.
 See the [vendored declarations](../../../../../third-party/cui/upstream/cui.h)

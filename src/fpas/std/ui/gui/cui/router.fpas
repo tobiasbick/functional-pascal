@@ -1,15 +1,15 @@
 // [Documentation](../../../../../../docs/pascal/std/ui/gui/host.md)
 
-unit Std.Ui.Gui.Host.Router;
+unit Std.Ui.Gui.Cui.Router;
 
 uses Std.Collections.ArrayList as ArrayList;
 uses Std.Interop.C as C;
 uses Std.Text.Utf8 as Utf8;
+uses Std.Ui.Gui.Cui.Core as Core;
+uses Std.Ui.Gui.Cui.Editors as Editors;
+uses Std.Ui.Gui.Cui.KeyMap as KeyMap;
+uses Std.Ui.Gui.Cui.Platform as Platform;
 uses Std.Ui.Gui.Events as Events;
-uses Std.Ui.Gui.Host.Core as Core;
-uses Std.Ui.Gui.Host.Editors as Editors;
-uses Std.Ui.Gui.Host.KeyMap as KeyMap;
-uses Std.Ui.Gui.Host.Platform as Platform;
 uses Std.Ui.Window as Window;
 
 // Maximum UTF-8 bytes accepted by CUI's text_in[256] buffer per frame excluding NUL.

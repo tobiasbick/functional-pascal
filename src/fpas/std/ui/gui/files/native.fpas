@@ -3,9 +3,9 @@
 unit Std.Ui.Gui.Files.Native;
 
 uses Std.Interop.C as C;
+uses Std.Ui.Gui.Cui.Bindings as Raw;
 uses Std.Ui.Gui.Data.Native as TableData;
 uses Std.Ui.Gui.Grid.Native as Grid;
-uses Std.Ui.Gui.Host.Cui as Raw;
 
 library Cui 'cui';
 

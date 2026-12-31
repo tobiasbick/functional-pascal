@@ -2,9 +2,9 @@
 
 unit Compiler.Lowering.Reflection.Arguments;
 
-uses Compiler.Lowering.Expressions.Values.State as Val;
 uses Compiler.Lowering.Symbols.Types as Types;
 uses Compiler.Lowering.Symbols.Units as Units;
+uses Compiler.Lowering.Targets.Literals as Literals;
 uses Compiler.Metadata.Encoding as Wire;
 uses Compiler.Numerics.Integer as Integer;
 uses Compiler.Source.Diagnostics.Origin as Origin;
@@ -69,7 +69,7 @@ public function ReadConstant(Tree: Syntax.Pool; ValueId: int64; Wanted: int64): 
 begin
   const Item: Nodes.Node := Syntax.Read(Tree, ValueId);
   if (Wanted = Wire.StringType) and (Item.Tag = Nodes.Kind.Literal) then
-    case Val.DecodeText(Item.StartByte) of
+    case Literals.DecodeText(Item.StartByte) of
       when Some(const Bytes: array of uint8):
         return Bytes;
       when None:
@@ -86,11 +86,11 @@ begin
   elsif Wanted = Wire.Int64Type then
     var Decoded: option of Literal.LiteralSpec := None;
     if Item.Tag = Nodes.Kind.Literal then
-      Decoded := Val.DecodeNumber(Item.StartByte, false);
+      Decoded := Literals.DecodeNumber(Item.StartByte, false);
     elsif (Item.Tag = Nodes.Kind.Unary) and (Item.Name = '-') and (Item.FirstChild >= 0) then
       const Child: Nodes.Node := Syntax.Read(Tree, Item.FirstChild);
       if Child.Tag = Nodes.Kind.Literal then
-        Decoded := Val.DecodeNumber(Child.StartByte, true);
+        Decoded := Literals.DecodeNumber(Child.StartByte, true);
       end if;
     end if;
 

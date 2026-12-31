@@ -1,6 +1,6 @@
 // [Documentation](../../../../../../docs/pascal/program-structure/build/compiler-source.md#semantic-model)
 
-unit Compiler.Semantic.Interop.Pointers;
+unit Compiler.Semantic.Types.CPointers;
 
 uses Compiler.Semantic.Interop as Interop;
 uses Compiler.Semantic.Model as Model;

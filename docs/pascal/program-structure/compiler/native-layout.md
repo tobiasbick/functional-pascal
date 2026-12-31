@@ -68,7 +68,7 @@ A leaf routine that has no slots or checked failures can skip the frame link whe
 The rule includes FPASM casts, comparisons and vector operations.
 Checked span access, raw atomic address checks and calls still need the frame.
 
-In serial release builds with default runtime entries, direct calls and [tail jumps](../../../../src/fpas/compiler/compiler/backend/x64/frames/tailcalls.fpas) can use the register entry.
+In serial release builds with default runtime entries, direct calls and [tail jumps](../../../../src/fpas/compiler/compiler/backend/x64/machine/frames/tailcalls.fpas) can use the register entry.
 The caller skips the argument array. The ordinary entry still accepts an array for indirect calls.
 It loads the first argument last because the first register holds the array address.
 Both entries use the same body and return a value in `RAX`.

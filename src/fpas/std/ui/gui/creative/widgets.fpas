@@ -10,14 +10,14 @@ uses Std.Ui.Gui.Canvas.Validation as Validation;
 uses Std.Ui.Gui.Canvas.Widgets as Drawings;
 uses Std.Ui.Gui.Creative as D;
 uses Std.Ui.Gui.Creative.Native as N;
+uses Std.Ui.Gui.Cui.Bindings as Raw;
+uses Std.Ui.Gui.Cui.Editors as Editors;
+uses Std.Ui.Gui.Cui.Widgets as W;
 uses Std.Ui.Gui.Developer.Rows as Rows;
 uses Std.Ui.Gui.Disclosure as Images;
 uses Std.Ui.Gui.Disclosure.Images as Textures;
 uses Std.Ui.Gui.Feedback as F;
-uses Std.Ui.Gui.Host.Cui as Raw;
-uses Std.Ui.Gui.Host.Editors as Editors;
 uses Std.Ui.Gui.Inputs as Inputs;
-uses Std.Ui.Gui.Rendering.Widgets as W;
 
 function ValidTool(T: D.Tool): boolean;
 begin

@@ -1,11 +1,11 @@
 // [Documentation](../../../../../../docs/pascal/std/ui/gui/host.md)
 
-unit Std.Ui.Gui.Host.Editors;
+unit Std.Ui.Gui.Cui.Editors;
 
 uses Std.Collections.LinkedHashMap as Map;
 uses Std.Interop.C as C;
-uses Std.Ui.Gui.Host.Core as Core;
-uses Std.Ui.Gui.Host.Cui as Raw;
+uses Std.Ui.Gui.Cui.Bindings as Raw;
+uses Std.Ui.Gui.Cui.Core as Core;
 
 #if target.os = 'web'
 library Memory 'cui';

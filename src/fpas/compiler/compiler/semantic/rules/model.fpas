@@ -2,9 +2,9 @@
 
 unit Compiler.Semantic.Rules.Model;
 
-uses Compiler.Semantic.Flow.Ownership as Ownership;
 uses Compiler.Semantic.Model as Model;
 uses Compiler.Semantic.Types as Types;
+uses Compiler.Semantic.Types.Ownership as Ownership;
 uses Compiler.Source.DiagnosticCodes as Codes;
 uses Compiler.Source.Scanner.Tokens as Tokens;
 uses Compiler.Syntax.Nodes as Nodes;

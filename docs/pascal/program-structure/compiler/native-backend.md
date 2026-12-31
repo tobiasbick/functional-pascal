@@ -311,16 +311,16 @@ The maps follow the reference bitmap in the routine layout table. At a commit, A
 With default runtime entries, the emitter can link mapped frames inline outside the [worker call graph](native-ownership.md#worker-reachability).
 Entry clears only unfilled pinned slots. Active tasks and runtime hooks require the entry hook.
 Otherwise, call-free, trap-free, slot-free leaves can skip shadow-frame linking and unlinking.
-A routine with one integer parameter can also [return before the prologue](../../../../src/fpas/compiler/compiler/backend/x64/frames/earlyreturn.fpas).
+A routine with one integer parameter can also [return before the prologue](../../../../src/fpas/compiler/compiler/backend/x64/machine/frames/earlyreturn.fpas).
 The entry must compare the parameter with an immediate and return the parameter or an integer constant without other work.
 Integer leaves and routines that call only themselves can link frames with zero roots if they have no slots, captures, references, owners or borrows.
 Direct integer recursion can also use [partial inlining](native-layout.md#partial-inlining).
 The frame preserves stack traces and hooks. Entry can copy [register arguments](native-layout.md#register-arguments) directly into callee-saved registers.
 The [native tests](../../../../tests/native/numerics/earlyreturn.fpas) check [recursive returns](../../../../tests/native/numerics/ssa_early_return.fpas), writes, integer and stack overflow traces, and profiler counts.
 
-- [Stack-map computation](../../../../src/fpas/compiler/compiler/ssa/allocation/stackmaps.fpas)
+- [Stack-map computation](../../../../src/fpas/compiler/compiler/ssa/ownership/stackmaps.fpas)
 - [Stack-map tests](../../../../tests/fpas/compiler/unit/ssastackmaps.fpas) and [root lifetime fixture](../../../../tests/native/runtime/root_lifetime.fpas)
-- [Inline frame entry and map tables](../../../../src/fpas/compiler/compiler/backend/x64/frames/entry.fpas)
+- [Inline frame entry and map tables](../../../../src/fpas/compiler/compiler/backend/x64/machine/frames/entry.fpas)
 
 ### PC tables
 

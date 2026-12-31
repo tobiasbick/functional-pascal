@@ -4,20 +4,20 @@ unit Compiler.Semantic.Expressions.Calls;
 
 uses Std.Collections.LinkedHashMap as Maps;
 
-uses Compiler.Semantic.Declarations.Annotations.Runtime as RuntimeRoutines;
 uses Compiler.Semantic.Expressions.Calls.Arguments as Calls;
 uses Compiler.Semantic.Expressions.Calls.Binding as Binding;
 uses Compiler.Semantic.Expressions.Calls.Intrinsics as Intrinsics;
 uses Compiler.Semantic.Expressions.Members as Members;
 uses Compiler.Semantic.Expressions.Visitor as Visitor;
 uses Compiler.Semantic.Flow.Effects as Effects;
-uses Compiler.Semantic.Flow.Ownership as Ownership;
 uses Compiler.Semantic.Interop as Interop;
 uses Compiler.Semantic.Model as Model;
 uses Compiler.Semantic.Scopes as Scopes;
 uses Compiler.Semantic.Types as Types;
 uses Compiler.Semantic.Types.Builtins as Builtins;
 uses Compiler.Semantic.Types.Generics as Generics;
+uses Compiler.Semantic.Types.Ownership as Ownership;
+uses Compiler.Semantic.Types.Runtime as RuntimeRoutines;
 uses Compiler.Source.DiagnosticCodes as Codes;
 uses Compiler.Syntax.Nodes as Nodes;
 

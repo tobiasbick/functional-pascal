@@ -182,7 +182,7 @@ An exported C function, a private binding or a heading alone does not establish 
 ## CUI coverage
 
 Use the [vendored header](../../../../third-party/cui/upstream/cui.h) to check signatures and options.
-The [core bindings](../../../../src/fpas/std/ui/gui/host/cui.fpas) and
+The [core bindings](../../../../src/fpas/std/ui/gui/cui/bindings.fpas) and
 [navigation bindings](../../../../src/fpas/std/ui/gui/navigation/native.fpas) expose a subset to the renderer.
 The public views above define which options an application can use.
 

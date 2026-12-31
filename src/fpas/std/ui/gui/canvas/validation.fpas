@@ -3,7 +3,7 @@
 unit Std.Ui.Gui.Canvas.Validation;
 
 uses Std.Ui.Gui.Canvas as D;
-uses Std.Ui.Gui.Host.Editors as Editors;
+uses Std.Ui.Gui.Cui.Editors as Editors;
 
 function Labels(Values: array of string): boolean;
 begin

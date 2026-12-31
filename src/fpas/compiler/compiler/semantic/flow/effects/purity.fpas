@@ -6,9 +6,9 @@ uses Std.Collections.LinkedHashMap as Maps;
 uses Std.Text.Strings as Strings;
 
 uses Compiler.Semantic.Flow.Effects.Graphs as Graphs;
-uses Compiler.Semantic.Flow.Ownership as Ownership;
 uses Compiler.Semantic.Model as Model;
 uses Compiler.Semantic.Types as Types;
+uses Compiler.Semantic.Types.Ownership as Ownership;
 uses Compiler.Source.DiagnosticCodes as Codes;
 uses Compiler.Source.Diagnostics as Diagnostics;
 uses Compiler.Source.Directives as Directives;

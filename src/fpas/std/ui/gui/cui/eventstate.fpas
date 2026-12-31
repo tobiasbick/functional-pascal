@@ -1,16 +1,16 @@
 // [Documentation](../../../../../../docs/pascal/std/ui/gui/subscriptions.md)
 
-unit Std.Ui.Gui.Host.EventState;
+unit Std.Ui.Gui.Cui.EventState;
 
 uses Std.Collections.ArrayList as ArrayList;
 uses Std.Interop.C as C;
 #if target.os = 'web'
 uses Std.Time as Time;
+uses Std.Ui.Gui.Cui.KeyMap as KeyMap;
 uses Std.Ui.Gui.Desktop as Desktop;
-uses Std.Ui.Gui.Host.KeyMap as KeyMap;
 #endif
+uses Std.Ui.Gui.Cui.Core as Core;
 uses Std.Ui.Gui.Events as Events;
-uses Std.Ui.Gui.Host.Core as Core;
 
 type Armed of TMsg = record
   Source: Events.Timer of TMsg;

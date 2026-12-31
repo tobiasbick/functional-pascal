@@ -4,8 +4,8 @@ unit Std.Ui.Gui.Host.Desktop;
 
 uses Std.Execution.Threads as Threads;
 uses Std.Graphics.Vulkan as Vulkan;
+uses Std.Ui.Gui.Cui.Editors as Editors;
 uses Std.Ui.Gui.Events as Events;
-uses Std.Ui.Gui.Host.Editors as Editors;
 uses Std.Ui.Gui.Host.Session as Session;
 uses Std.Ui.Gui.Host.Software as HostSoftware;
 uses Std.Ui.Gui.Host.Vulkan as HostVulkan;

@@ -4,11 +4,11 @@ unit Std.Ui.Gui.Desktop.Inspector;
 
 uses Std.Interop.C as C;
 uses Std.Text.Format as Format;
+uses Std.Ui.Gui.Cui.Bindings as R;
+uses Std.Ui.Gui.Cui.Editors as Buffers;
+uses Std.Ui.Gui.Cui.Widgets as W;
 uses Std.Ui.Gui.Desktop as D;
-uses Std.Ui.Gui.Host.Cui as R;
-uses Std.Ui.Gui.Host.Editors as Buffers;
 uses Std.Ui.Gui.Inputs as Fields;
-uses Std.Ui.Gui.Rendering.Widgets as W;
 
 library Cui 'cui';
 

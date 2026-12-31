@@ -9,10 +9,10 @@ uses Std.Test.Assert as Assert;
 uses Std.Ui.Gui.Navigation as Nav;
 uses Std.Ui.Gui.Views as Gui;
 
+uses Gui.Cui.Bindings as Raw;
+uses Gui.Cui.Editors as Editors;
 uses Gui.DriverChecks as DriverChecks;
 uses Gui.EventChecks as EventChecks;
-uses Gui.Host.Cui as Raw;
-uses Gui.Host.Editors as Editors;
 uses Gui.InputChecks as InputChecks;
 uses Gui.LayoutChecks as LayoutChecks;
 uses Gui.Parity as Parity;

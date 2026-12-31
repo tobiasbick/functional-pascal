@@ -3,12 +3,12 @@
 unit Std.Ui.Gui.Instruments.Widgets;
 
 uses Std.Interop.C as C;
+uses Std.Ui.Gui.Cui.Bindings as Raw;
+uses Std.Ui.Gui.Cui.Editors as Editors;
+uses Std.Ui.Gui.Cui.Widgets as W;
 uses Std.Ui.Gui.Developer.Rows as Rows;
-uses Std.Ui.Gui.Host.Cui as Raw;
-uses Std.Ui.Gui.Host.Editors as Editors;
 uses Std.Ui.Gui.Instruments as I;
 uses Std.Ui.Gui.Instruments.Native as N;
-uses Std.Ui.Gui.Rendering.Widgets as W;
 
 function Optional(Ui: Raw.Context; Value: string): option of cpointer of C.Char;
 begin

@@ -2,7 +2,6 @@
 
 unit Gallery.App.State;
 
-uses Std.Text.Format as Format;
 uses Std.Ui.Mvu as Mvu;
 uses Std.Ui.Tui.Editor as Editor;
 
@@ -107,7 +106,7 @@ public type Transition = Mvu.Transition of (State, Msg, boolean);
 // Return Value in decimal notation.
 public function Num(Value: int64): string;
 begin
-  return Format.Int64(Value, Format.Radix.Decimal);
+  return Catalog.Num(Value);
 end function;
 
 end unit;

@@ -3,7 +3,7 @@
 unit Std.Ui.Gui.Instruments.Native;
 
 uses Std.Interop.C as C;
-uses Std.Ui.Gui.Host.Cui as Raw;
+uses Std.Ui.Gui.Cui.Bindings as Raw;
 
 library Cui 'cui';
 

@@ -3,11 +3,11 @@
 unit Std.Ui.Gui.Editors.Widgets;
 
 uses Std.Interop.C as C;
+uses Std.Ui.Gui.Cui.Bindings as R;
+uses Std.Ui.Gui.Cui.Widgets as W;
 uses Std.Ui.Gui.Desktop as D;
 uses Std.Ui.Gui.Editors as E;
-uses Std.Ui.Gui.Host.Cui as R;
 uses Std.Ui.Gui.Navigation.Widgets as Text;
-uses Std.Ui.Gui.Rendering.Widgets as W;
 
 library Cui 'cui';
 

@@ -1,0 +1,43 @@
+// [Documentation](../../../../../docs/pascal/program-structure/build/compiler-source.md#source)
+
+unit Compiler.Source.Identifiers;
+
+// Report whether Code is an ASCII digit.
+public pure function IsDigit(Code: int64): boolean;
+begin
+  return (Code >= 48) and (Code <= 57);
+end function;
+
+// Report whether Code can start an FPAS name.
+public pure function IsStart(Code: int64): boolean;
+begin
+  // The ASCII case bit maps both letter ranges to a..z. Test '_' on the original byte.
+  const Lower: int64 := Code or 32;
+  return ((Lower >= 97) and (Lower <= 122)) or (Code = 95);
+end function;
+
+// Report whether Code can follow the first byte of a name.
+public pure function IsPart(Code: int64): boolean;
+begin
+  return IsStart(Code) or IsDigit(Code);
+end function;
+
+// Return the first byte after the name at Start in Source. Keep Start if no name starts there.
+public pure function Past(Source: array of uint8; Start: int64): int64;
+ensures (Limit: int64): (Limit = Start) or ((Limit > Start) and (Limit <= Source.Length()));
+begin
+  const Size: int64 := Source.Length();
+  if (Start < 0) or (Start >= Size) or not IsStart(cast Source[Start] as int64) then
+    return Start;
+  end if;
+
+  var At: int64 := Start + 1;
+  while (At < Size) and IsPart(cast Source[At] as int64) do
+    At := At + 1;
+  end while;
+
+  return At;
+end function;
+
+end unit;
+

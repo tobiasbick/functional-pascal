@@ -1,0 +1,85 @@
+// [Documentation](../../../../docs/pascal/language/basics/comments.md#identifiers)
+
+unit Tests.Fpas.Compiler.Unit.Identifiers;
+
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+
+uses Compiler.Source.Directives as Directives;
+uses Compiler.Source.Identifiers as Names;
+uses Compiler.Source.Scanner as Scan;
+uses Compiler.Source.Scanner.Tokens as Tokens;
+
+@Test.Fact
+procedure RecognizesOnlyAsciiNameBytes();
+begin
+  const Initial: array of uint8 := '_ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz'.ToUtf8Bytes();
+  const Digits: array of uint8 := '0123456789'.ToUtf8Bytes();
+  for Code: int64 := 0 to 255 do
+    const Byte: uint8 := cast Code as uint8;
+    const Starts: boolean := Byte in Initial;
+    const Continues: boolean := Starts or (Byte in Digits);
+    Assert.Equal(Starts, Names.IsStart(Code));
+    Assert.Equal(Continues, Names.IsPart(Code));
+    Assert.Equal(
+      if Starts then
+        1
+      else
+        0
+      end if, Names.Past([Byte], 0)
+    );
+    Assert.Equal(
+      if Continues then
+        2
+      else
+        1
+      end if, Names.Past([65, Byte], 0)
+    );
+  end for;
+end procedure;
+
+@Test.Fact
+procedure KeepsOffsetsOutsideNamesAndStopsBeforeUtf8();
+begin
+  const Bytes: array of uint8 := '_A09λx'.ToUtf8Bytes();
+  Assert.Equal(0, Names.Past([], 0));
+  Assert.Equal(4, Names.Past(Bytes, 0));
+  Assert.Equal(4, Names.Past(Bytes, 1));
+  Assert.Equal(7, Names.Past(Bytes, 6));
+  for At: int64 in [-1, 2, 3, 4, 5, 7, 8] do
+    Assert.Equal(At, Names.Past(Bytes, At));
+  end for;
+end procedure;
+
+@Test.Fact
+procedure ScannersAndDiagnosticsAgreeOnSpans();
+begin
+  const Text: array of uint8 := '_a7.b2_ _ end End'.ToUtf8Bytes();
+  const Doc: Directives.Document := Directives.Document(
+    Path := 'names.fpas',
+    Text := Text,
+    Tokens := Text
+  );
+  const Saved: Directives.Document := Scan.SaveSource();
+  Scan.RestoreSource(Doc);
+  for At: int64 in [0, 4, 8, 10, 14] do
+    const Token: Tokens.Token := Tokens.Read(Doc, At);
+    Assert.Equal(At, Token.At);
+    Assert.Equal(Names.Past(Text, At), Token.Past);
+    Assert.Equal(Token.Past, Scan.IdentifierPast(At));
+    Scan.ScanFrom(At);
+    Assert.Equal(Token.Past, Scan.TokenPast());
+  end for;
+
+  Scan.RestoreSource(Saved);
+
+  Assert.Equal(Tokens.Kind.Symbol, Tokens.Read(Doc, 8).Tag);
+  Assert.IsTrue(Scan.IsIdentifier('_a7'));
+  Assert.IsTrue(Scan.IsIdentifier('End'));
+  for Name: string in ['', '_', 'end', '9abc', 'a.b', 'aλ'] do
+    Assert.IsFalse(Scan.IsIdentifier(Name));
+  end for;
+end procedure;
+
+end unit;
+

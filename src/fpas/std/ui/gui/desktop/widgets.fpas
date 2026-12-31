@@ -4,6 +4,9 @@ unit Std.Ui.Gui.Desktop.Widgets;
 
 uses Std.Interop.C as C;
 uses Std.Ui.Gui.Canvas.Bars.Native as Bar;
+uses Std.Ui.Gui.Cui.Bindings as R;
+uses Std.Ui.Gui.Cui.Editors as Editors;
+uses Std.Ui.Gui.Cui.Widgets as W;
 uses Std.Ui.Gui.Desktop as D;
 uses Std.Ui.Gui.Desktop.Inspector as Inspector;
 uses Std.Ui.Gui.Desktop.Log as Log;
@@ -11,11 +14,8 @@ uses Std.Ui.Gui.Desktop.Native as N;
 uses Std.Ui.Gui.Editors as E;
 uses Std.Ui.Gui.Editors.Timeline as Shot;
 uses Std.Ui.Gui.Editors.Widgets as Tools;
-uses Std.Ui.Gui.Host.Cui as R;
-uses Std.Ui.Gui.Host.Editors as Editors;
 uses Std.Ui.Gui.Navigation.Native as Nav;
 uses Std.Ui.Gui.Navigation.Widgets as Text;
-uses Std.Ui.Gui.Rendering.Widgets as W;
 uses Std.Ui.Gui.Views as Views;
 uses Std.Ui.Mvu.Composition as Composition;
 

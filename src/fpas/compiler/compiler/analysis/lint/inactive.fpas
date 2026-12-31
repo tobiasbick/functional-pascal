@@ -4,9 +4,8 @@ unit Compiler.Analysis.Lint.Inactive;
 
 uses Compiler.Analysis.Lint.Model as Lint;
 uses Compiler.Source.Directives as Directives;
+uses Compiler.Source.Identifiers as Identifiers;
 uses Compiler.Source.Query as Query;
-uses Compiler.Source.Scanner.Characters as Characters;
-uses Compiler.Source.Scanner.Lexeme as Lexeme;
 uses Compiler.Source.Text as Text;
 uses Compiler.Syntax.Pool as Pool;
 
@@ -65,10 +64,10 @@ begin
       PreviousWord := '';
       ExternalLib := '';
       Index := Index + 1;
-    elsif Lexeme.IsNameStart(cast Byte as int64) then
+    elsif Identifiers.IsStart(cast Byte as int64) then
       LineStart := false;
       const Start: int64 := Index;
-      Index := Characters.IdentifierEnd(TextBytes, Start);
+      Index := Identifiers.Past(TextBytes, Start);
       const Word: string := Text.Decode(TextBytes, Start, Index);
       if Word = 'uses' then
         InUses := true;

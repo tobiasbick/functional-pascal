@@ -6,11 +6,11 @@ uses Std.Test as Test;
 uses Std.Test.Assert as Assert;
 
 uses Compiler.Ssa.Allocation.Liveness as Liveness;
-uses Compiler.Ssa.Allocation.StackMaps as Maps;
 uses Compiler.Ssa.Model as Ssa;
 uses Compiler.Ssa.Opcodes as Op;
 uses Compiler.Ssa.Ownership.Model as Arc;
 uses Compiler.Ssa.Ownership.Planner as Planner;
+uses Compiler.Ssa.Ownership.StackMaps as Maps;
 uses Compiler.Ssa.Program as Program;
 uses Compiler.Ssa.Scratch as Scratch;
 uses Compiler.Ssa.Verify as Verify;

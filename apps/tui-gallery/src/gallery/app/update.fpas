@@ -3,6 +3,7 @@
 unit Gallery.App.Update;
 
 uses Std.Ui.Mvu as Mvu;
+uses Std.Ui.Mvu.Composition as Compose;
 uses Std.Ui.Tui.Editor as Editor;
 uses Std.Ui.Tui.Views as Views;
 
@@ -26,6 +27,16 @@ uses Gallery.Shared.Catalog as Catalog;
 type Msg = G.Msg;
 
 type Transition = G.Transition;
+
+function WrapFeedback(Value: F.Message): Msg;
+begin
+  return Msg.Feedback(Value);
+end function;
+
+function KeepHost(Value: boolean): boolean;
+begin
+  return Value;
+end function;
 
 function Focused(S: G.State; Id: string): Transition;
 begin
@@ -171,7 +182,14 @@ begin
     when Msg.Dialogs(const Value: D.Message):
       return ApplyDialog(S, Value);
     when Msg.Feedback(const Value: F.Message):
-      return Feedback.Update(S, Value);
+      const Step: Mvu.Transition of (F.State, Msg, boolean) := Compose.MapTransition(
+        Feedback.Update(S.Feedback, Value),
+        WrapFeedback,
+        KeepHost,
+        ''
+      );
+      N.Feedback := Step.Model;
+      return Transition(Model := N, Commands := Step.Commands);
     when Msg.NextDay:
       N.Day := (S.Day + 1) mod 7;
   end case;

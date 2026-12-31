@@ -9,10 +9,8 @@ uses Std.Ui.Tui as Tui;
 uses Std.Ui.Tui.Editor as Editor;
 uses Std.Ui.Tui.Views as Views;
 
-uses Gallery.App.State as G;
 uses Gallery.Pages.Dialogs.State as Local;
-
-type View = Views.View of G.Msg;
+uses Gallery.Shared.Catalog as Catalog;
 
 type State = Local.State;
 
@@ -20,17 +18,17 @@ type Kind = Local.Kind;
 
 type Message = Local.Message;
 
-function Button(Id: string; Caption: string; Action: Message): View;
+function Button of M(Id: string; Caption: string; Action: M): Views.View of M;
 begin
-  return View.Button(Id, Caption, G.Msg.Dialogs(Action), true);
+  return Views.View.Button(Id, Caption, Action, true);
 end function;
 
-function Line(Text: string): View;
+function Line of M(Text: string): Views.View of M;
 begin
-  return View.Text(Text, Tui.Style());
+  return Views.View.Text(Text, Tui.Style());
 end function;
 
-function PathLine(Path: string; Width: int64): View;
+function PathLine of M(Path: string; Width: int64): Views.View of M;
 begin
   return Line(
     if Tui.Width(Path) > Width then
@@ -41,19 +39,24 @@ begin
   );
 end function;
 
-function Choices(S: State; Width: int64; Ink: Tui.Style): View;
+function Choices of M(
+  S: State;
+  Width: int64;
+  Ink: Tui.Style;
+  Lift: function(Value: Message): M
+): Views.View of M;
 begin
-  return View.Column(
+  return Views.View.Column(
     [
-      View.Text('Project', Ink),
+      Views.View.Text('Project', Ink),
       Line(Views.Cell(S.Name, Width)),
-      View.Row(
+      Views.View.Row(
         [
-          Button('first', 'Confirm reset', Message.Show(Kind.Confirm)),
-          Button('rename', 'Enter name', Message.Show(Kind.Rename))
+          Button('first', 'Confirm reset', Lift(Message.Show(Kind.Confirm))),
+          Button('rename', 'Enter name', Lift(Message.Show(Kind.Rename)))
         ], Views.Flow(Gap := 1)
       ),
-      View.Text('File or folder', Ink),
+      Views.View.Text('File or folder', Ink),
       PathLine(
         if S.Chosen = '' then
           'No path selected'
@@ -61,8 +64,8 @@ begin
           S.Chosen
         end if, Width
       ),
-      Button('choose', 'Choose path', Message.Show(Kind.Browse)),
-      View.Text(S.Notice, Ink),
+      Button('choose', 'Choose path', Lift(Message.Show(Kind.Browse))),
+      Views.View.Text(S.Notice, Ink),
       Line('Choices stay in memory. Files stay unchanged.')
     ], Views.Flow(Gap := 1)
   );
@@ -78,32 +81,37 @@ begin
   return Views.Cell(Name, Width);
 end function;
 
-function Browser(S: State; Width: int64; Ink: Tui.Style): View;
+function Browser of M(
+  S: State;
+  Width: int64;
+  Ink: Tui.Style;
+  Lift: function(Value: Message): M
+): Views.View of M;
 begin
   const Start: int64 := Int.Max(0, S.Index - Local.Rows + 1);
   const Last: int64 := Int.Min(Start + Local.Rows, S.Entries.Length()) - 1;
-  var Rows: array of View := [];
-  var Controls: array of View := [];
+  var Rows: array of Views.View of M := [];
+  var Controls: array of Views.View of M := [];
   if S.Loading then
     Rows := [Line('Reading folder...')];
   elsif S.Failed then
     Rows := [Line('Cannot read this folder.')];
-    Controls := [Button('browser', 'Backspace Up', Message.Up)];
+    Controls := [Button('browser', 'Backspace Up', Lift(Message.Up))];
   elsif S.Entries.Length() = 0 then
     Rows := [Line('Empty folder')];
-    Controls := [Button('browser', 'F2 Use folder', Message.UseFolder)];
+    Controls := [Button('browser', 'F2 Use folder', Lift(Message.UseFolder))];
   else
-    Controls := [Button('folder', 'F2 Use folder', Message.UseFolder)];
+    Controls := [Button('folder', 'F2 Use folder', Lift(Message.UseFolder))];
     for I: int64 := Start to Last do
       const Label: string := EntryLabel(S.Entries[I], Int.Max(0, Width - 4));
       Rows := Rows + [
         if I = S.Index then
-          View.Link('browser', '› ' + Label, G.Msg.Dialogs(Message.Activate(I)), Ink)
+          Views.View.Link('browser', '› ' + Label, Lift(Message.Activate(I)), Ink)
         else
-          View.Link(
-            'entry-' + G.Num(I),
+          Views.View.Link(
+            'entry-' + Catalog.Num(I),
             '  ' + Label,
-            G.Msg.Dialogs(Message.Activate(I)),
+            Lift(Message.Activate(I)),
             Tui.Style()
           )
         end if
@@ -117,16 +125,16 @@ begin
         'browser'
       else
         'cancel'
-      end if, 'Esc Cancel', Message.Cancel
+      end if, 'Esc Cancel', Lift(Message.Cancel)
     )
   ];
 
-  return View.Column(
+  return Views.View.Column(
     [
-      View.Text('Choose a file or folder', Ink),
+      Views.View.Text('Choose a file or folder', Ink),
       PathLine(S.Folder, Width),
       Views.ScrollPanel(
-        View.Column(Rows, Views.Flow()), ' Entries ', Width, Local.Rows, Ink,
+        Views.View.Column(Rows, Views.Flow()), ' Entries ', Width, Local.Rows, Ink,
         S.Entries.Length(), Local.Rows, Start
       ),
       Line(
@@ -145,32 +153,41 @@ begin
           ''
         end if
       ),
-      View.Row(Controls, Views.Flow(Gap := 1))
+      Views.View.Row(Controls, Views.Flow(Gap := 1))
     ], Views.Flow()
   );
 end function;
 
 // Show the choices or the active dialog from S. Limit rows to Width cells and use Ink for headings.
-public function Content(S: State; Width: int64; Ink: Tui.Style): View;
+// Lift converts each page event to message type M.
+public function Content of M(
+  S: State;
+  Width: int64;
+  Ink: Tui.Style;
+  Lift: function(Value: Message): M
+): Views.View of M;
 begin
   if not S.Open then
-    return Choices(S, Width, Ink);
+    return Choices(S, Width, Ink, Lift);
   end if;
 
-  const Cancel: View := Button('cancel', 'Cancel', Message.Cancel);
+  const Cancel: Views.View of M := Button('cancel', 'Cancel', Lift(Message.Cancel));
   case S.Dialog of
     when Kind.Confirm:
-      return View.Column(
+      return Views.View.Column(
         [
-          View.Text('Reset the name?', Ink),
+          Views.View.Text('Reset the name?', Ink),
           Line(Views.Cell(S.Name, Width)),
           Line('This restores the default project name.'),
-          View.Row([Cancel, Button('reset', 'Reset', Message.Reset)], Views.Flow(Gap := 1)),
+          Views.View.Row(
+            [Cancel, Button('reset', 'Reset', Lift(Message.Reset))],
+            Views.Flow(Gap := 1)
+          ),
           Line('Tab Choose   Enter Apply   Esc Cancel')
         ], Views.Flow(Gap := 1)
       );
     when Kind.Rename:
-      return View.Column(
+      return Views.View.Column(
         [
           Editor.Field(
             'draft',
@@ -179,15 +196,18 @@ begin
             true,
             Width,
             1,
-            G.Msg.Dialogs(Message.EndOfName)
+            Lift(Message.EndOfName)
           ),
-          View.Text(S.Notice, Ink),
-          View.Row([Button('save', 'Save', Message.Save), Cancel], Views.Flow(Gap := 1)),
+          Views.View.Text(S.Notice, Ink),
+          Views.View.Row(
+            [Button('save', 'Save', Lift(Message.Save)), Cancel],
+            Views.Flow(Gap := 1)
+          ),
           Line('Enter Save   Ctrl+A Select all   Esc Cancel')
         ], Views.Flow(Gap := 1)
       );
     when Kind.Browse:
-      return Browser(S, Width, Ink);
+      return Browser(S, Width, Ink, Lift);
   end case;
 end function;
 

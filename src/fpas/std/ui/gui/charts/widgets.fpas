@@ -5,9 +5,9 @@ unit Std.Ui.Gui.Charts.Widgets;
 uses Std.Interop.C as C;
 uses Std.Ui.Gui.Charts as Charts;
 uses Std.Ui.Gui.Charts.Native as Native;
-uses Std.Ui.Gui.Layout.Native as Layout;
+uses Std.Ui.Gui.Cui.Layout as Layout;
+uses Std.Ui.Gui.Cui.Widgets as Widgets;
 uses Std.Ui.Gui.Navigation.Widgets as Text;
-uses Std.Ui.Gui.Rendering.Widgets as Widgets;
 
 // Keep printf directives under library control. Each format consumes one double.
 function Pattern of TMsg(

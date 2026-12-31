@@ -16,5 +16,5 @@ Each control sends a proposed value when the user changes it.
 [Public types](../../../../../src/fpas/std/ui/gui/selection.fpas) ·
 [Native bindings](../../../../../src/fpas/std/ui/gui/selection/native.fpas) ·
 [Selection controls](../../../../../src/fpas/std/ui/gui/selection/widgets.fpas) ·
-[Slider adapter](../../../../../src/fpas/std/ui/gui/rendering/widgets.fpas) ·
+[Slider adapter](../../../../../src/fpas/std/ui/gui/cui/widgets.fpas) ·
 [Native interaction tests](../../../../../tests/native/gui/inputchecks.fpas)

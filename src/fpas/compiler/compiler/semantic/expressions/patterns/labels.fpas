@@ -5,11 +5,11 @@ unit Compiler.Semantic.Expressions.Patterns.Labels;
 uses Compiler.Semantic.Expressions.Patterns.Heads as Heads;
 uses Compiler.Semantic.Expressions.Patterns.Spans as Spans;
 uses Compiler.Semantic.Expressions.Patterns.Values as Values;
-uses Compiler.Semantic.Flow.Ownership as Ownership;
 uses Compiler.Semantic.Model as Model;
 uses Compiler.Semantic.Scopes as Scopes;
 uses Compiler.Semantic.Types as Types;
 uses Compiler.Semantic.Types.Generics as Generics;
+uses Compiler.Semantic.Types.Ownership as Ownership;
 uses Compiler.Source.DiagnosticCodes as Codes;
 uses Compiler.Syntax.Nodes as Nodes;
 

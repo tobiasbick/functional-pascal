@@ -3,13 +3,13 @@
 unit Std.Ui.Gui.Buttons.Widgets;
 
 uses Std.Interop.C as C;
-uses Std.Ui.Gui.Host.Cui as Raw;
+uses Std.Ui.Gui.Cui.Bindings as Raw;
+uses Std.Ui.Gui.Cui.Layout as LayoutNative;
+uses Std.Ui.Gui.Cui.Widgets as Widgets;
 uses Std.Ui.Gui.Layout as Layout;
-uses Std.Ui.Gui.Layout.Native as LayoutNative;
 uses Std.Ui.Gui.Navigation as Nav;
 uses Std.Ui.Gui.Navigation.Native as Native;
 uses Std.Ui.Gui.Navigation.Widgets as Navigation;
-uses Std.Ui.Gui.Rendering.Widgets as Widgets;
 
 library Cui 'cui';
 

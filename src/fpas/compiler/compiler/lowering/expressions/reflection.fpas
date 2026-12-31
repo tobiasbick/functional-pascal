@@ -1,6 +1,6 @@
 // [Documentation](../../../../../../docs/pascal/program-structure/build/compiler-source.md#lowering)
 
-unit Compiler.Lowering.Reflection.Emit;
+unit Compiler.Lowering.Expressions.Reflection;
 
 uses Compiler.Image.Constants as Constants;
 uses Compiler.Image.Routines as Routines;

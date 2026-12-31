@@ -8,9 +8,9 @@ uses Std.Ui.Gui.Code as Code;
 uses Std.Ui.Gui.Mapping as Mapping;
 uses Std.Ui.Gui.Views as Gui;
 
-uses Gui.Host.Core as Core;
-uses Gui.Host.Cui as Raw;
-uses Gui.Host.Editors as Editors;
+uses Gui.Cui.Bindings as Raw;
+uses Gui.Cui.Core as Core;
+uses Gui.Cui.Editors as Editors;
 uses Gui.Rendering.Frame as Render;
 
 library Cui 'cui';

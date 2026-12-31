@@ -4,12 +4,12 @@ unit Std.Ui.Gui.Disclosure.Images;
 
 uses Std.Collections.LinkedHashMap as Map;
 uses Std.Interop.C as C;
+uses Std.Ui.Gui.Cui.Editors as Editors;
+uses Std.Ui.Gui.Cui.Layout as Layout;
+uses Std.Ui.Gui.Cui.Widgets as Widgets;
 uses Std.Ui.Gui.Disclosure as X;
 uses Std.Ui.Gui.Disclosure.Native as N;
 uses Std.Ui.Gui.Disclosure.Widgets as Disclosure;
-uses Std.Ui.Gui.Host.Editors as Editors;
-uses Std.Ui.Gui.Layout.Native as Layout;
-uses Std.Ui.Gui.Rendering.Widgets as Widgets;
 uses Std.Ui.Mvu.Composition as Composition;
 
 // Display an image in Frame under Scope. Call Load once per scoped Id.

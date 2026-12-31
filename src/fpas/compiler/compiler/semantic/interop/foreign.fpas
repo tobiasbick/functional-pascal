@@ -2,11 +2,11 @@
 
 unit Compiler.Semantic.Interop.Foreign;
 
-uses Compiler.Semantic.Declarations.Annotations.Runtime as RuntimeRoutines;
 uses Compiler.Semantic.Interop as Interop;
 uses Compiler.Semantic.Model as Model;
 uses Compiler.Semantic.Scopes as Scopes;
 uses Compiler.Semantic.Types as Types;
+uses Compiler.Semantic.Types.Runtime as RuntimeRoutines;
 uses Compiler.Source.DiagnosticCodes as Codes;
 uses Compiler.Source.Scanner.Lexeme as Lexeme;
 uses Compiler.Source.Target as TargetInfo;

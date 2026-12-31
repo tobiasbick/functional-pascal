@@ -3,9 +3,9 @@
 unit Std.Ui.Gui.Navigation.Paths;
 
 uses Std.Interop.C as C;
-uses Std.Ui.Gui.Host.Cui as Raw;
+uses Std.Ui.Gui.Cui.Bindings as Raw;
+uses Std.Ui.Gui.Cui.Widgets as Widgets;
 uses Std.Ui.Gui.Navigation.Native as Native;
-uses Std.Ui.Gui.Rendering.Widgets as Widgets;
 uses Std.Ui.Mvu.Composition as Composition;
 
 // Copy each label to frame storage and fill the native pointer array.

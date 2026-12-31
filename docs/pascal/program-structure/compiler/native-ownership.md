@@ -4,7 +4,7 @@ The [x64 generator](../../../../src/fpas/compiler/compiler/backend/x64/generate.
 This includes debug builds, specialized routines and individual routine builds.
 The [frame layout](../../../../src/fpas/compiler/compiler/backend/x64/frames/layout.fpas) assigns a location to each strong reference.
 The x64 emitter uses the verified plan for direct counts.
-The [stack-map pass](../../../../src/fpas/compiler/compiler/ssa/allocation/stackmaps.fpas) describes the remaining references for the [native heap](native-heap.md).
+The [stack-map pass](../../../../src/fpas/compiler/compiler/ssa/ownership/stackmaps.fpas) describes the remaining references for the [native heap](native-heap.md).
 
 ## Transfer plans
 
@@ -61,7 +61,7 @@ On a branch, the [edge emitter](../../../../src/fpas/compiler/compiler/backend/x
 It clears a moved slot only if the assignment left it empty.
 
 The [call emitter](../../../../src/fpas/compiler/compiler/backend/x64/machine/managed.fpas) checks borrows before it transfers arguments.
-The [entry code](../../../../src/fpas/compiler/compiler/backend/x64/frames/entry.fpas) counts parameters and captures before the first hook.
+The [entry code](../../../../src/fpas/compiler/compiler/backend/x64/machine/frames/entry.fpas) counts parameters and captures before the first hook.
 An outstanding hold protects a result across the return to its caller.
 On failure, the [unwinder](../../../../src/fpas/runtime/native/runtime/frames.fpas) retires the initialized direct slots after scope cleanup.
 

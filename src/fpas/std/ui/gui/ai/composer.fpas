@@ -6,11 +6,11 @@ uses Std.Interop.C as C;
 uses Std.Ui.Gui.Ai as A;
 uses Std.Ui.Gui.Ai.Native as N;
 uses Std.Ui.Gui.Charts.Visualization.Series as S;
-uses Std.Ui.Gui.Host.Editors as Editors;
+uses Std.Ui.Gui.Cui.Editors as Editors;
+uses Std.Ui.Gui.Cui.Layout as L;
+uses Std.Ui.Gui.Cui.Widgets as W;
 uses Std.Ui.Gui.Inputs.Buffers as Editing;
-uses Std.Ui.Gui.Layout.Native as L;
 uses Std.Ui.Gui.Navigation.Widgets as Text;
-uses Std.Ui.Gui.Rendering.Widgets as W;
 
 // Render the composer for Id in Scope. Use F and B for frame and editor storage.
 // Return changed text, selections and actions from Style.

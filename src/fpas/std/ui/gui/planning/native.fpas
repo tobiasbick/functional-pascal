@@ -3,8 +3,8 @@
 unit Std.Ui.Gui.Planning.Native;
 
 uses Std.Interop.C as C;
+uses Std.Ui.Gui.Cui.Bindings as Raw;
 uses Std.Ui.Gui.Feedback as F;
-uses Std.Ui.Gui.Host.Cui as Raw;
 uses Std.Ui.Gui.Inputs as I;
 uses Std.Ui.Gui.Planning as P;
 

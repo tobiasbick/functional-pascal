@@ -4,15 +4,15 @@ unit Std.Ui.Gui.Data.Widgets;
 
 uses Std.Interop.C as C;
 uses Std.Ui.Gui.Buttons.Widgets as Buttons;
+uses Std.Ui.Gui.Cui.Bindings as Raw;
+uses Std.Ui.Gui.Cui.Editors as Editors;
+uses Std.Ui.Gui.Cui.Layout as Sizes;
+uses Std.Ui.Gui.Cui.Widgets as Widgets;
 uses Std.Ui.Gui.Data as D;
 uses Std.Ui.Gui.Data.Native as Api;
-uses Std.Ui.Gui.Host.Cui as Raw;
-uses Std.Ui.Gui.Host.Editors as Editors;
 uses Std.Ui.Gui.Layout as Layout;
-uses Std.Ui.Gui.Layout.Native as Sizes;
 uses Std.Ui.Gui.Navigation as Nav;
 uses Std.Ui.Gui.Navigation.Widgets as Navigation;
-uses Std.Ui.Gui.Rendering.Widgets as Widgets;
 uses Std.Ui.Gui.Views as Views;
 
 // Show Rows under Columns for Id. Send OnSort or Choose and highlight Selected.

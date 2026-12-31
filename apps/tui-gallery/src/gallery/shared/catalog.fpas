@@ -2,6 +2,8 @@
 
 unit Gallery.Shared.Catalog;
 
+uses Std.Text.Format as Format;
+
 // Page names double as stable keyboard and pointer targets.
 public const Pages: array of string := [
   'Layout', 'Text', 'Actions', 'Inputs', 'Selection',
@@ -12,6 +14,12 @@ public const Pages: array of string := [
 public const Accents: array of string := [
   'Neutral', 'Violet', 'Blue', 'Green', 'Amber', 'Orange', 'Coral', 'Rose'
 ];
+
+// Return Value in decimal notation.
+public function Num(Value: int64): string;
+begin
+  return Format.Int64(Value, Format.Radix.Decimal);
+end function;
 
 end unit;
 

@@ -69,7 +69,9 @@ See [Files](#files), [App chrome](#app-chrome) and [browser checks](docs/verific
 
 ## Gallery navigation
 
-Each destination has a view under `src/pages/`. Pages with local state own their messages and updates. The [page router](src/app/pages.fpas) maps page messages to [app updates](src/app/update.fpas). The app retains the state of inactive pages. The [entry point](src/main.fpas) uses the [shared host](src/app/host.fpas) for the local date at startup and monotonic timestamps for playback.
+Each destination has a view under `src/pages/`. Pages with local state own their messages and updates. The app retains the state of inactive pages.
+The [page router](src/app/pages.fpas) maps page messages to [app updates](src/app/update.fpas). Overview and Overlays apply this mapping directly to control actions.
+The compact and docked layouts share the page content and navigation items. The [entry point](src/main.fpas) uses the [shared host](src/app/host.fpas) for the local date at startup and monotonic timestamps for playback.
 Overview and Overlays use the same profile and preferences as Inputs and Selection. Pages share [section layouts](src/shared/sections.fpas). The [sample curves](src/shared/curves.fpas) supply the chart, meter and waveform data on both targets.
 
 The window title is **FPas GUI Gallery**. Windows uses a CUI title bar in the navigation scenes. The docked sidebar extends to the top of the window. Its title segment shows the icon and title without a bottom border. The content segment holds the window buttons. In compact mode, one segment spans the window. Linux keeps the system frame. The compact header, drawer and sidebar show **FPas GUI based on CUI**. The layout and controls fixtures keep their system frames.
@@ -84,7 +86,7 @@ Use `navigation 759` for the compact header, `drawer 759` for the drawer, `dark 
 
 ## Overview
 
-Run `overview 1080` for the [landing page](src/pages/overview/view.fpas). Browse components opens Buttons. Open command palette shows the keyboard commands.
+Run `overview 1080` for the [landing page](src/pages/overview/view.fpas) ([state](src/pages/overview/state.fpas)). Browse components opens Buttons. Open command palette shows the keyboard commands.
 The metric cards show fixed sample values. Name and Email also appear in Inputs and the profile dialog. The weekly summary sets the disabled checkbox on Selection.
 Create workspace shows a confirmation. Invite is a sample button. Neither action contacts a service. The [CUI reference](tests/reference/overview.fpas) uses the FPAS heading and example addresses.
 
@@ -164,7 +166,7 @@ Select Overlays or run `overlays 1080`. Use `profile 1080` or `notifications 108
 - Trigger the four native toasts. Hover over the stack to pause it.
   Undo is a sample action label. Hover over the formatting tools to read the shortcut hints.
 
-[Page source](src/pages/overlays/view.fpas) · [Profile capture](docs/images/profile.png) ·
+[Page source](src/pages/overlays/view.fpas) · [State](src/pages/overlays/state.fpas) · [Profile capture](docs/images/profile.png)
 
 ## Feedback
 

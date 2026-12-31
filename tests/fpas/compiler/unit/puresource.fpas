@@ -6,7 +6,7 @@ uses Std.Test as Test;
 uses Std.Test.Assert as Assert;
 
 uses Compiler.Source.Diagnostics as Diagnostics;
-uses Compiler.Source.Scanner.Lexeme as Lexeme;
+uses Compiler.Source.Identifiers as Identifiers;
 
 pure function Position(Text: array of uint8; At: int64): Diagnostics.Location;
 begin
@@ -30,7 +30,7 @@ end procedure;
 @Test.Fact
 procedure ChecksDigitBoundariesThroughAPureCallback();
 begin
-  const Digit: pure function(Code: int64): boolean := Lexeme.IsDigit;
+  const Digit: pure function(Code: int64): boolean := Identifiers.IsDigit;
   Assert.IsFalse(Digit(47));
   Assert.IsTrue(Digit(48));
   Assert.IsTrue(Digit(57));

@@ -1,9 +1,9 @@
 // [Documentation](../../../../../../docs/pascal/std/ui/gui/host.md)
 
-unit Std.Ui.Gui.Host.Platform;
+unit Std.Ui.Gui.Cui.Platform;
 
 uses Std.Interop.C as C;
-uses Std.Ui.Gui.Host.Core as Core;
+uses Std.Ui.Gui.Cui.Core as Core;
 uses Std.Ui.Window.Events as Events;
 
 library Memory

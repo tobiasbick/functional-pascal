@@ -8,6 +8,7 @@ uses Std.Text.Utf8 as Utf8;
 uses Compiler.Source.DiagnosticCodes as Codes;
 uses Compiler.Source.Diagnostics as Diagnostics;
 uses Compiler.Source.Directives.Conditions as Conditions;
+uses Compiler.Source.Identifiers as Identifiers;
 uses Compiler.Source.Scanner.Lexeme as Lexeme;
 uses Compiler.Source.Target as Target;
 uses Compiler.Source.Text as SourceText;
@@ -287,7 +288,7 @@ begin
     const Next: int64 := SourceText.AfterLine(Text, Past);
     const At: int64 := SourceText.SkipIndent(Text, LineStart, Past);
 
-    if not Quoted and (At + 1 < Past) and (Text[At] = 35) and Lexeme.IsNameStart(
+    if not Quoted and (At + 1 < Past) and (Text[At] = 35) and Identifiers.IsStart(
       cast Text[At + 1] as int64
     )
     then

@@ -6,48 +6,70 @@ uses Std.Math.Integer as Int;
 uses Std.Ui.Tui as Tui;
 uses Std.Ui.Tui.Views as Views;
 
-uses Gallery.App.State as G;
 uses Gallery.Shared.Catalog as Catalog;
 uses Gallery.Shared.Lines as Lines;
 
-type View = Views.View of G.Msg;
+// Events from the Text page controls.
+public type Message = enum
+  // Toggle between full width and 30-cell wrapping.
+  Wrap;
+  // Switch between light and dark themes.
+  Theme;
+  // Advance to the next accent color.
+  Accent;
+end enum;
 
-// Show wrapping and styled text at Width cells with the theme and accent in S and Ink.
-public function Content(S: G.State; Width: int64; Ink: Tui.Style): View;
+// Show wrapping and styled text at Width cells.
+// Compact limits wrapping to 30 cells, Light and Color label the appearance buttons, and Ink styles headings.
+// Lift converts each page event to message type M.
+public function Content of M(
+  Compact: boolean;
+  Light: boolean;
+  Color: int64;
+  Width: int64;
+  Ink: Tui.Style;
+  Lift: function(Value: Message): M
+): Views.View of M;
 begin
-  const Size: int64 := if S.Compact then
+  const Size: int64 := if Compact then
     Int.Min(30, Width)
   else
     Width
   end if;
   const Sample: string := 'Build complete. Read the report for the full list of changes and the results of each check.';
-  return View.Column(
+  const Wrapped: array of Views.View of M := Lines.Wrap(Sample, Size);
+  return Views.View.Column(
     [
-      View.Text('Typography', Ink),
-      View.Text('Build report', Tui.Style(Bold := true)),
-      View.Text('reports/latest.txt', Tui.Style(Underlined := true)),
-      View.Text(' PASS ', Tui.Style(Inverse := true)),
-      View.Text(#10'Word wrap · ' + G.Num(Size) + ' cells', Ink)
-    ] + Lines.Wrap(Sample, Size) + [
-      View.Text('', Ink),
-      View.Link(
-        'first', if S.Compact then
+      Views.View.Text('Typography', Ink),
+      Views.View.Text('Build report', Tui.Style(Bold := true)),
+      Views.View.Text('reports/latest.txt', Tui.Style(Underlined := true)),
+      Views.View.Text(' PASS ', Tui.Style(Inverse := true)),
+      Views.View.Text(#10'Word wrap · ' + Catalog.Num(Size) + ' cells', Ink)
+    ] + Wrapped + [
+      Views.View.Text('', Ink),
+      Views.View.Link(
+        'first', if Compact then
           'Use full width'
         else
           'Wrap at 30 cells'
-        end if, G.Msg.Wrap, Ink
+        end if, Lift(Message.Wrap), Ink
       ),
-      View.Text(#10'Appearance', Ink),
-      View.Row(
+      Views.View.Text(#10'Appearance', Ink),
+      Views.View.Row(
         [
-          View.Button(
-            'theme', if S.Light then
+          Views.View.Button(
+            'theme', if Light then
               'Light'
             else
               'Dark'
-            end if, G.Msg.Theme, true
+            end if, Lift(Message.Theme), true
           ),
-          View.Button('accent', 'Accent: ' + Catalog.Accents[S.Color], G.Msg.Accent, true)
+          Views.View.Button(
+            'accent',
+            'Accent: ' + Catalog.Accents[Color],
+            Lift(Message.Accent),
+            true
+          )
         ], Views.Flow(Gap := 1)
       )
     ], Views.Flow()

@@ -10,12 +10,12 @@ uses Std.Ui.Gui.Buttons.Widgets as Buttons;
 uses Std.Ui.Gui.Charts as Charts;
 uses Std.Ui.Gui.Charts.Visualization.Native as V;
 uses Std.Ui.Gui.Charts.Visualization.Series as S;
-uses Std.Ui.Gui.Host.Cui as Raw;
-uses Std.Ui.Gui.Host.Editors as Editors;
+uses Std.Ui.Gui.Cui.Bindings as Raw;
+uses Std.Ui.Gui.Cui.Editors as Editors;
+uses Std.Ui.Gui.Cui.Widgets as W;
 uses Std.Ui.Gui.Motion.Native as Clock;
 uses Std.Ui.Gui.Navigation as Nav;
 uses Std.Ui.Gui.Navigation.Widgets as Text;
-uses Std.Ui.Gui.Rendering.Widgets as W;
 uses Std.Ui.Gui.Views as Views;
 
 procedure Invalid of M(var F: W.FrameState of M);

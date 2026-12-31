@@ -5,12 +5,23 @@ unit Gallery.Pages.Navigation.View;
 uses Std.Ui.Tui as Tui;
 uses Std.Ui.Tui.Views as Views;
 
-uses Gallery.App.State as G;
+uses Gallery.Shared.Catalog as Catalog;
 
-type View = Views.View of G.Msg;
+// Events from the Navigation page controls.
+public type Message = enum
+  // Select the report tab at Index.
+  ChooseTab(Index: int64);
+  // Open the command palette returning focus to Id.
+  OpenSearch(Id: string);
+end enum;
 
 // Show the report chosen by Tab. Ink marks the active tab independently of focus.
-public function Content(Tab: int64; Ink: Tui.Style): View;
+// Lift converts each page event to message type M.
+public function Content of M(
+  Tab: int64;
+  Ink: Tui.Style;
+  Lift: function(Value: Message): M
+): Views.View of M;
 begin
   const Labels: array of string := ['Overview', 'Tests', 'Artifacts'];
   const Reports: array of string := [
@@ -18,29 +29,29 @@ begin
     'Passed        48'#10'Failed         0'#10'Skipped        2',
     'app.zip       2.4 MB'#10'report.txt    6.1 KB'
   ];
-  var Tabs: array of View := [];
+  var Tabs: array of Views.View of M := [];
   for I: int64 := 0 to Labels.Length() - 1 do
     Tabs := Tabs + [
       Views.Tab(
         if I = 0 then
           'first'
         else
-          'tab-' + G.Num(I)
+          'tab-' + Catalog.Num(I)
         end if,
-        Labels[I], G.Msg.ChooseTab(I), I = Tab, Ink
+        Labels[I], Lift(Message.ChooseTab(I)), I = Tab, Ink
       )
     ];
   end for;
 
-  return View.Column(
+  return Views.View.Column(
     [
-      View.Text('Build report', Ink),
-      View.Row(Tabs, Views.Flow(Gap := 2)),
-      View.Text(Reports[Tab], Tui.Style()),
-      View.Text('Tab Move focus   Enter Show report', Ink),
-      View.Text('Command palette', Ink),
-      View.Button('find', 'Find a page', G.Msg.OpenSearch('find'), true),
-      View.Text('Ctrl+K   Search from any page'#10'Esc      Close the palette', Tui.Style())
+      Views.View.Text('Build report', Ink),
+      Views.View.Row(Tabs, Views.Flow(Gap := 2)),
+      Views.View.Text(Reports[Tab], Tui.Style()),
+      Views.View.Text('Tab Move focus   Enter Show report', Ink),
+      Views.View.Text('Command palette', Ink),
+      Views.View.Button('find', 'Find a page', Lift(Message.OpenSearch('find')), true),
+      Views.View.Text('Ctrl+K   Search from any page'#10'Esc      Close the palette', Tui.Style())
     ], Views.Flow(Gap := 1)
   );
 end function;

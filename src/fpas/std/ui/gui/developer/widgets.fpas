@@ -3,18 +3,18 @@
 unit Std.Ui.Gui.Developer.Widgets;
 
 uses Std.Interop.C as C;
+uses Std.Ui.Gui.Cui.Bindings as Raw;
+uses Std.Ui.Gui.Cui.Editors as Editors;
+uses Std.Ui.Gui.Cui.Layout as Native;
+uses Std.Ui.Gui.Cui.Widgets as W;
 uses Std.Ui.Gui.Developer as D;
 uses Std.Ui.Gui.Developer.Api as Api;
 uses Std.Ui.Gui.Developer.Inspection.Widgets as More;
 uses Std.Ui.Gui.Developer.Native as N;
 uses Std.Ui.Gui.Developer.Rows as R;
 uses Std.Ui.Gui.Developer.Validation as Check;
-uses Std.Ui.Gui.Host.Cui as Raw;
-uses Std.Ui.Gui.Host.Editors as Editors;
 uses Std.Ui.Gui.Layout as Layout;
-uses Std.Ui.Gui.Layout.Native as Native;
 uses Std.Ui.Gui.Navigation.Native as Nav;
-uses Std.Ui.Gui.Rendering.Widgets as W;
 
 function Draw(Ui: Raw.Context; Key: N.Text; Content: D.Item): option of D.Event;
 begin

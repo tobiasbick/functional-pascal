@@ -44,10 +44,12 @@ When you close the search with Escape, focus returns to the control that opened 
 | q | Exit when no editor, dialog or search owns the key. |
 
 The bottom bar shows shortcuts for the active task. Each page keeps its committed values when you leave it.
+The [page router](src/gallery/app/pages.fpas) supplies a function that converts each page event to an application message.
+Pages use this function when they create an interactive control. Text and layout elements need no conversion.
 Use the separate `grid` argument to see the [responsive grid](src/gallery/pages/grid/view.fpas) without the sidebar.
 
 [Catalog](src/gallery/shared/catalog.fpas) · [Theme](src/gallery/shared/theme.fpas) ·
-[Sidebar](src/gallery/app/sidebar.fpas) · [Screen](src/gallery/app/view.fpas) · [Pages](src/gallery/app/pages.fpas) ·
+[Sidebar](src/gallery/app/sidebar.fpas) · [Screen](src/gallery/app/view.fpas) ·
 [State](src/gallery/app/state.fpas) · [Update](src/gallery/app/update.fpas) · [Keys](src/gallery/app/keys.fpas)
 
 ## Layout

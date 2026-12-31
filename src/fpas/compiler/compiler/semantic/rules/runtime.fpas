@@ -6,12 +6,12 @@ uses Std.Text.Utf8 as Utf8;
 
 uses Compiler.Metadata.Encoding as ImageWire;
 uses Compiler.Metadata.RuntimeEntries as RuntimeEntries;
-uses Compiler.Semantic.Declarations.Annotations.Runtime as Marks;
 uses Compiler.Semantic.Model as Model;
 uses Compiler.Semantic.Rules.Literals as Literals;
 uses Compiler.Semantic.Rules.Model as Rules;
 uses Compiler.Semantic.Scopes as Scopes;
 uses Compiler.Semantic.Types as Types;
+uses Compiler.Semantic.Types.Runtime as Marks;
 uses Compiler.Source.Scanner.Lexeme as Lexeme;
 uses Compiler.Source.Scanner.Tokens as Tokens;
 uses Compiler.Syntax.Nodes as Nodes;

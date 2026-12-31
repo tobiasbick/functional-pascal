@@ -5,8 +5,8 @@ unit Std.Ui.Gui.Host.Vulkan;
 uses Std.Graphics.Vulkan as Vulkan;
 uses Std.Graphics.Vulkan.Ui.Geometry as Geometry;
 uses Std.Interop.C as C;
+uses Std.Ui.Gui.Cui.Core as Core;
 uses Std.Ui.Gui.Events as Events;
-uses Std.Ui.Gui.Host.Core as Core;
 uses Std.Ui.Gui.Host.Session as Session;
 uses Std.Ui.Window as Window;
 

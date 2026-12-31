@@ -2,15 +2,15 @@
 
 unit Compiler.Semantic.Types.TypeCheck;
 
-uses Compiler.Semantic.Declarations.Shapes as Shapes;
-uses Compiler.Semantic.Flow.Ownership as Ownership;
 uses Compiler.Semantic.Interop as Interop;
-uses Compiler.Semantic.Interop.Pointers as Pointers;
 uses Compiler.Semantic.Model as Model;
 uses Compiler.Semantic.Types as Types;
+uses Compiler.Semantic.Types.CPointers as Pointers;
 uses Compiler.Semantic.Types.Constraints as Constraints;
 uses Compiler.Semantic.Types.Generics as Generics;
+uses Compiler.Semantic.Types.Ownership as Ownership;
 uses Compiler.Semantic.Types.RecursiveTypes as Recursion;
+uses Compiler.Semantic.Types.Shapes as Shapes;
 uses Compiler.Source.DiagnosticCodes as Codes;
 uses Compiler.Source.Scanner.Tokens as Tokens;
 uses Compiler.Syntax.Nodes as Nodes;

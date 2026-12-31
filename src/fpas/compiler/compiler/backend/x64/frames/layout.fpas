@@ -6,20 +6,20 @@ uses Std.Collections.ArrayList as ArrayList;
 
 uses Compiler.Backend.Bindings.Imports as Imports;
 uses Compiler.Backend.Code as Code;
+uses Compiler.Backend.Machine.Model as Machine;
 uses Compiler.Backend.X64.Encoding as Encoding;
 uses Compiler.Backend.X64.Frames.Objects as FrameObjects;
 uses Compiler.Backend.X64.Frames.ReadHolds as ReadHolds;
 uses Compiler.Backend.X64.Frames.Registers as Registers;
 uses Compiler.Backend.X64.Frames.Returns as Returns;
 uses Compiler.Backend.X64.Frames.Reuse as Reuse;
-uses Compiler.Backend.X64.Machine.Select as SelectMachine;
 uses Compiler.Backend.X64.Xmm as Xmm;
 uses Compiler.Ssa.Allocation.Liveness as Liveness;
 uses Compiler.Ssa.Allocation.RegAlloc as RegAlloc;
-uses Compiler.Ssa.Allocation.StackMaps as StackMaps;
 uses Compiler.Ssa.Model as Ssa;
 uses Compiler.Ssa.Opcodes as Op;
 uses Compiler.Ssa.Ownership.Model as Arc;
+uses Compiler.Ssa.Ownership.StackMaps as StackMaps;
 uses Compiler.Ssa.Passes.Mem2Reg as Mem2Reg;
 uses Compiler.Ssa.Passes.RecursiveInline as RecursiveInline;
 uses Compiler.Ssa.Scratch as Scratch;
@@ -195,7 +195,7 @@ begin
         Op.StoreU64,
         Op.StoreAddress
       ])
-        and not SelectMachine.InlineOnly(Graph, Step)
+        and not Machine.InlineOnly(Graph, Step)
       then
         return false;
       end if;

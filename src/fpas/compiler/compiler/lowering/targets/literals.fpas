@@ -1,0 +1,55 @@
+// [Documentation](../../../../../../docs/pascal/program-structure/build/compiler-source.md#lowering)
+
+unit Compiler.Lowering.Targets.Literals;
+
+uses Compiler.Source.Diagnostics.Origin as Origin;
+uses Compiler.Source.Directives as Directives;
+uses Compiler.Source.Identifiers as Identifiers;
+uses Compiler.Source.Numerics.Literal as NumLiteral;
+uses Compiler.Source.Scanner.Lexeme as Lexeme;
+
+// Decode the text literal beginning at StartByte in the active document, or None if not text.
+public function DecodeText(StartByte: int64): option of array of uint8;
+begin
+  const Doc: Directives.Document := Origin.Document();
+  const At: int64 := Lexeme.SkipBlanks(Doc.Tokens, StartByte);
+  if (At >= Doc.Tokens.Length()) or ((Doc.Tokens[At] <> 39) and (Doc.Tokens[At] <> 35)) then
+    return None;
+  end if;
+  const Scanned: Lexeme.TextScan := Lexeme.ScanText(Doc.Tokens, Doc.Path, At, true);
+  Lexeme.ReportFailure(Scanned.Failure);
+  return Some(Scanned.Bytes);
+end function;
+
+// Decode the numeric literal beginning at StartByte in the active document, or None if not numeric.
+public function DecodeNumber(StartByte: int64; Negative: boolean): option of NumLiteral.LiteralSpec;
+begin
+  const Doc: Directives.Document := Origin.Document();
+  const At: int64 := Lexeme.SkipBlanks(Doc.Tokens, StartByte);
+  if At >= Doc.Tokens.Length() then
+    return None;
+  end if;
+  const First: int64 := cast Doc.Tokens[At] as int64;
+  var Scanned: Lexeme.NumberScan := Lexeme.NumberScan(Past := At);
+  if First = 36 then
+    Scanned := Lexeme.ScanNumber(Doc.Tokens, Doc.Path, At + 1, 16, At, true);
+  elsif Identifiers.IsDigit(First) then
+    Scanned := Lexeme.ScanNumber(Doc.Tokens, Doc.Path, At, 10, At, true);
+  else
+    return None;
+  end if;
+
+  Lexeme.ReportFailure(Scanned.Failure);
+  return Some(
+    NumLiteral.MakeLiteral(
+      Scanned.Digits,
+      Scanned.Exponent,
+      Scanned.Hex,
+      Scanned.Fraction,
+      Negative
+    )
+  );
+end function;
+
+end unit;
+

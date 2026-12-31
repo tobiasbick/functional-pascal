@@ -7,8 +7,8 @@ uses Std.Test.Assert as Assert;
 uses Std.Text.Strings as Strings;
 uses Std.Ui.Gui.Events as Events;
 
-uses Gui.Host.Cui as Raw;
-uses Gui.Host.EventState as EventState;
+uses Gui.Cui.Bindings as Raw;
+uses Gui.Cui.EventState as EventState;
 
 library Cui 'cui';
 

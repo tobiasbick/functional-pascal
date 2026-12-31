@@ -4,13 +4,13 @@ unit Std.Ui.Gui.Social.Widgets;
 
 uses Std.Interop.C as C;
 uses Std.Ui.Gui.Buttons.Widgets as Buttons;
+uses Std.Ui.Gui.Cui.Bindings as Raw;
+uses Std.Ui.Gui.Cui.Core as Core;
+uses Std.Ui.Gui.Cui.Editors as Editors;
+uses Std.Ui.Gui.Cui.Layout as L;
+uses Std.Ui.Gui.Cui.Widgets as W;
 uses Std.Ui.Gui.Disclosure.Images as Images;
-uses Std.Ui.Gui.Host.Core as Core;
-uses Std.Ui.Gui.Host.Cui as Raw;
-uses Std.Ui.Gui.Host.Editors as Editors;
-uses Std.Ui.Gui.Layout.Native as L;
 uses Std.Ui.Gui.Navigation.Widgets as Text;
-uses Std.Ui.Gui.Rendering.Widgets as W;
 uses Std.Ui.Gui.Social as S;
 uses Std.Ui.Gui.Social.Native as N;
 uses Std.Ui.Gui.Social.Surface as Surface;

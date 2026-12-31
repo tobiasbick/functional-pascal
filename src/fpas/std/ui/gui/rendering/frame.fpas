@@ -2,12 +2,12 @@
 
 unit Std.Ui.Gui.Rendering.Frame;
 
-uses Std.Ui.Gui.Host.Cui as Raw;
-uses Std.Ui.Gui.Host.Editors as Editors;
+uses Std.Ui.Gui.Cui.Bindings as Raw;
+uses Std.Ui.Gui.Cui.Editors as Editors;
+uses Std.Ui.Gui.Cui.Widgets as Widgets;
 uses Std.Ui.Gui.Layout as Layout;
 uses Std.Ui.Gui.Layout.Scroll as Scroll;
 uses Std.Ui.Gui.Rendering.Dispatch as Renderer;
-uses Std.Ui.Gui.Rendering.Widgets as Widgets;
 uses Std.Ui.Gui.Views as Views;
 uses Std.Ui.Mvu as Mvu;
 

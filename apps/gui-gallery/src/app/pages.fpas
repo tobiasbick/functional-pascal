@@ -55,7 +55,9 @@ uses Pages.Motion.State as MotionState;
 uses Pages.Motion.View as MotionView;
 uses Pages.Navigation.State as NavigationState;
 uses Pages.Navigation.View as NavigationView;
+uses Pages.Overlays.State as OverlaysState;
 uses Pages.Overlays.View as Panels;
+uses Pages.Overview.State as OverviewState;
 uses Pages.Overview.View as Overview;
 uses Pages.Pickers.State as PickersState;
 uses Pages.Pickers.View as PickersView;
@@ -89,22 +91,59 @@ begin
   );
 end function;
 
+function MapOverview(Value: OverviewState.Message): Model.Message;
+begin
+  case Value of
+    when OverviewState.Message.BrowseComponents:
+      return Model.Message.SelectPage(1);
+    when OverviewState.Message.TogglePalette:
+      return Model.Message.TogglePalette;
+    when OverviewState.Message.Edit(const Change: InputsState.Message):
+      return Model.Message.Edit(Change);
+    when OverviewState.Message.Choose(const Change: SelectionState.Message):
+      return Model.Message.Choose(Change);
+    when OverviewState.Message.Preview:
+      return Model.Message.Preview;
+  end case;
+end function;
+
+// Map an Overlays page or shared dialog message Value to the gallery shell message.
+public function MapOverlay(Value: OverlaysState.Message): Model.Message;
+begin
+  case Value of
+    when OverlaysState.Message.OpenProfile:
+      return Model.Message.ShowOverlay(Model.Overlay.Profile);
+    when OverlaysState.Message.OpenNotifications:
+      return Model.Message.ShowOverlay(Model.Overlay.Notifications);
+    when OverlaysState.Message.ConfirmDelete:
+      return Model.Message.ConfirmDelete;
+    when OverlaysState.Message.TogglePalette:
+      return Model.Message.TogglePalette;
+    when OverlaysState.Message.CloseOverlay:
+      return Model.Message.CloseOverlay;
+    when OverlaysState.Message.Edit(const Change: InputsState.Message):
+      return Model.Message.Edit(Change);
+    when OverlaysState.Message.Choose(const Change: SelectionState.Message):
+      return Model.Message.Choose(Change);
+    when OverlaysState.Message.Preview:
+      return Model.Message.Preview;
+  end case;
+end function;
+
 // Build the selected page and map its messages to the gallery.
 public function Sections(State: Model.State): array of View;
 begin
   const Selected: int64 := State.Page;
-  var Items: array of View := [];
   if Selected = 0 then
-    Items := Items + Overview.Sections(State.Fields, State.Choices.Checks[2]);
-  else
-    Items := Items + [
-      View.Container(
-        Layout.BoxOptions(Gap := 6.0, PadBottom := 8.0),
-        [View.Heading(Pages.Items[Selected].Caption, 2)]
-      )
-    ];
+    return Overview.Sections(State.Fields, State.Choices.Checks[2], MapOverview);
   end if;
 
+  var Items: array of View := [
+    View.Container(
+      Layout.BoxOptions(Gap := 6.0, PadBottom := 8.0),
+      [View.Heading(Pages.Items[Selected].Caption, 2)]
+    )
+  ];
   if Selected = 1 then
     Items := Items + Parts(
       ButtonsView.Sections(State.Buttons),
@@ -133,7 +172,7 @@ begin
       end function
     );
   elsif Selected = 5 then
-    Items := Items + Panels.Sections(State.Choices);
+    Items := Items + Panels.Sections(State.Choices, MapOverlay);
   elsif Selected = 6 then
     Items := Items + Parts(
       FeedbackView.Sections(State.Feedback),

@@ -7,19 +7,17 @@ uses Std.Ui.Tui as Tui;
 uses Std.Ui.Tui.Editor as Editor;
 uses Std.Ui.Tui.Views as Views;
 
-uses Gallery.App.State as G;
 uses Gallery.Pages.Selection.State as Local;
+uses Gallery.Shared.Catalog as Catalog;
 uses Shared.People as People;
-
-type View = Views.View of G.Msg;
 
 type Message = Local.Message;
 
 type Picker = Local.Picker;
 
-function Link(Id: string; Caption: string; Action: Message): View;
+function Link of M(Id: string; Caption: string; Action: M): Views.View of M;
 begin
-  return View.Link(Id, Caption, G.Msg.Selection(Action), Tui.Style());
+  return Views.View.Link(Id, Caption, Action, Tui.Style());
 end function;
 
 function TeamNames(Flags: array of boolean): string;
@@ -38,15 +36,20 @@ begin
   return Strings.Join(Names, ', ');
 end function;
 
-function Options(S: Local.State; Width: int64; Ink: Tui.Style): array of View;
+function Options of M(
+  S: Local.State;
+  Width: int64;
+  Ink: Tui.Style;
+  Lift: function(Value: Message): M
+): array of Views.View of M;
 begin
   const Multi: boolean := S.Active = Picker.Teams;
   const Rows: array of int64 := Local.Matches(S);
-  var Items: array of View := [
-    View.Text(#10'Search: ' + Editor.Line(S.Search, Width - 8), Ink)
+  var Items: array of Views.View of M := [
+    Views.View.Text(#10'Search: ' + Editor.Line(S.Search, Width - 8), Ink)
   ];
   if Rows.Length() = 0 then
-    Items := Items + [View.Text('No matches', Tui.Style())];
+    Items := Items + [Views.View.Text('No matches', Tui.Style())];
   end if;
 
   for J: int64 := 0 to Rows.Length() - 1 do
@@ -60,15 +63,15 @@ begin
       'team-'
     else
       'language-'
-    end if) + G.Num(I);
+    end if) + Catalog.Num(I);
     Items := Items + [
-      View.Link(
+      Views.View.Link(
         Id, (if J = S.Cursor then
           '› '
         else
           '  '
         end if) + Label,
-        G.Msg.Selection(Message.Pick(J)), if J = S.Cursor then
+        Lift(Message.Pick(J)), if J = S.Cursor then
           Ink
         else
           Tui.Style()
@@ -82,42 +85,52 @@ begin
   else
     '↑↓ Move   Enter Choose   Esc Cancel'
   end if;
-  return Items + [View.Text(#10 + Hint, Ink)];
+  return Items + [Views.View.Text(#10 + Hint, Ink)];
 end function;
 
 // Render the four focus groups in S within Width cells. Use Ink for headings and search results.
-public function Content(S: Local.State; Width: int64; Ink: Tui.Style): View;
+// Lift converts each page event to message type M.
+public function Content of M(
+  S: Local.State;
+  Width: int64;
+  Ink: Tui.Style;
+  Lift: function(Value: Message): M
+): Views.View of M;
 begin
-  var Choices: array of View := [];
+  var Choices: array of Views.View of M := [];
   for I: int64 := 0 to Local.Intervals.Length() - 1 do
     const Id: string := if S.Frequency = I then
       'frequency'
     else
-      'interval-' + G.Num(I)
+      'interval-' + Catalog.Num(I)
     end if;
     const Mark: string := if S.Frequency = I then
       '(*) '
     else
       '( ) '
     end if;
-    Choices := Choices + [Link(Id, Mark + Local.Intervals[I], Message.Frequency(I))];
+    Choices := Choices + [Link(Id, Mark + Local.Intervals[I], Lift(Message.Frequency(I)))];
   end for;
-  var Items: array of View := [
-    View.Text('Notifications', Ink),
-    Link('first', Views.Check(S.Mail, 'Email notifications'), Message.Toggle),
-    View.Text(#10'Digest frequency   ↑↓ Change', Ink),
-    View.Row(Choices, Views.Flow(Gap := 3)),
-    View.Text(#10'Searchable lists   Enter Open', Ink),
-    Link('language', 'Language: ' + Local.Languages[S.Language], Message.Open(Picker.Language)),
-    Link('teams', 'Teams: ' + TeamNames(S.Selected), Message.Open(Picker.Teams))
+  var Items: array of Views.View of M := [
+    Views.View.Text('Notifications', Ink),
+    Link('first', Views.Check(S.Mail, 'Email notifications'), Lift(Message.Toggle)),
+    Views.View.Text(#10'Digest frequency   ↑↓ Change', Ink),
+    Views.View.Row(Choices, Views.Flow(Gap := 3)),
+    Views.View.Text(#10'Searchable lists   Enter Open', Ink),
+    Link(
+      'language',
+      'Language: ' + Local.Languages[S.Language],
+      Lift(Message.Open(Picker.Language))
+    ),
+    Link('teams', 'Teams: ' + TeamNames(S.Selected), Lift(Message.Open(Picker.Teams)))
   ];
   if S.Active = Picker.Closed then
-    Items := Items + [View.Text(#10'Tab Next group   Space Toggle   Enter Open', Ink)];
+    Items := Items + [Views.View.Text(#10'Tab Next group   Space Toggle   Enter Open', Ink)];
   else
-    Items := Items + Options(S, Width, Ink);
+    Items := Items + Options(S, Width, Ink, Lift);
   end if;
 
-  return View.Column(Items, Views.Flow());
+  return Views.View.Column(Items, Views.Flow());
 end function;
 
 end unit;

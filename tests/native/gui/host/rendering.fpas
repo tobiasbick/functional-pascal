@@ -58,19 +58,19 @@ begin
   const Start: string := '"exports": [';
   Assert.ContainsText(Start, Manifest);
   const ExtraUnits: array of string := [
-    'Std.Ui.Gui.Host.Core',
-    'Std.Ui.Gui.Host.Cui',
+    'Std.Ui.Gui.Cui.Core',
+    'Std.Ui.Gui.Cui.Bindings',
     'Std.Ui.Gui.Host.Desktop',
-    'Std.Ui.Gui.Host.Editors',
-    'Std.Ui.Gui.Host.EventState',
-    'Std.Ui.Gui.Host.KeyMap',
-    'Std.Ui.Gui.Host.Platform',
-    'Std.Ui.Gui.Host.Router',
+    'Std.Ui.Gui.Cui.Editors',
+    'Std.Ui.Gui.Cui.EventState',
+    'Std.Ui.Gui.Cui.KeyMap',
+    'Std.Ui.Gui.Cui.Platform',
+    'Std.Ui.Gui.Cui.Router',
     'Std.Ui.Gui.Host.Session',
     'Std.Ui.Gui.Host.Software',
     'Std.Ui.Gui.Host.Vulkan',
     'Std.Ui.Gui.Rendering.Frame',
-    'Std.Ui.Gui.Rendering.Widgets',
+    'Std.Ui.Gui.Cui.Widgets',
     'Std.Game.Loop.Desktop.Overlay'
   ];
   var Entries: string := Start;

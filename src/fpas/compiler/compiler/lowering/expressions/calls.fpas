@@ -4,10 +4,10 @@ unit Compiler.Lowering.Expressions.Calls;
 
 uses Compiler.Image.Routines.Compound as Compound;
 uses Compiler.Image.Types as ImageTypes;
-uses Compiler.Lowering.Declarations.Foreign as Foreign;
 uses Compiler.Lowering.Expressions.Calls.Arguments as Args;
 uses Compiler.Lowering.Expressions.Calls.GenericCalls as GenericCalls;
 uses Compiler.Lowering.Expressions.Calls.Invocation as Invocation;
+uses Compiler.Lowering.Expressions.Intrinsics.Foreign.Calls as Foreign;
 uses Compiler.Lowering.Expressions.Places as Places;
 uses Compiler.Lowering.Expressions.Values.Ownership as Ownership;
 uses Compiler.Lowering.Expressions.Values.State as Val;

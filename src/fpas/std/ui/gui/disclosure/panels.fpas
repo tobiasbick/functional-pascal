@@ -2,10 +2,10 @@
 
 unit Std.Ui.Gui.Disclosure.Panels;
 
+uses Std.Ui.Gui.Cui.Editors as Editors;
+uses Std.Ui.Gui.Cui.Widgets as Widgets;
 uses Std.Ui.Gui.Disclosure as X;
 uses Std.Ui.Gui.Disclosure.Widgets as Reveal;
-uses Std.Ui.Gui.Host.Editors as Editors;
-uses Std.Ui.Gui.Rendering.Widgets as Widgets;
 uses Std.Ui.Gui.Views as Views;
 
 // Draw Child inside the HoverCard panel when visible in Scope.

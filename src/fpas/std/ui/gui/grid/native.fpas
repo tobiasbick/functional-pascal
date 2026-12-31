@@ -3,8 +3,8 @@
 unit Std.Ui.Gui.Grid.Native;
 
 uses Std.Interop.C as C;
+uses Std.Ui.Gui.Cui.Bindings as Raw;
 uses Std.Ui.Gui.Data.Native as Data;
-uses Std.Ui.Gui.Host.Cui as Raw;
 
 library Cui 'cui';
 

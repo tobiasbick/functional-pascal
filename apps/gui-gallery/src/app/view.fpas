@@ -56,14 +56,13 @@ begin
   );
 end function;
 
-function Content(State: Model.State; Narrow: boolean): View;
+function Content(Sections: array of View; Narrow: boolean): View;
 begin
-  var Items: array of View := [];
-  if Narrow then
-    Items := [CompactHeader()];
+  const Items: array of View := if Narrow then
+    [CompactHeader()] + Sections
+  else
+    Sections
   end if;
-
-  Items := Items + ContentPages.Sections(State);
   const PaddingX: float32 := if Narrow then
     Model.CompactInset
   else
@@ -100,7 +99,12 @@ begin
   );
 end function;
 
-function Shell(State: Model.State; Narrow: boolean): View;
+function Shell(
+  Sections: array of View;
+  Navigation: array of View;
+  Narrow: boolean;
+  DrawerOpen: boolean
+): View;
 begin
   var Side: View := View.Empty;
   var Caption: View := View.Empty;
@@ -126,13 +130,13 @@ begin
 
   var Children: array of View := [];
   if not Narrow then
-    Children := [Sidebar.Docked(State, Side), View.Separator];
+    Children := [Sidebar.Docked(Navigation, Side), View.Separator];
   end if;
 
   Children := Children + [
     View.Container(
       Layout.BoxOptions(Width := Layout.Extent.Fill, Height := Layout.Extent.Fill),
-      [Caption, Content(State, Narrow)]
+      [Caption, Content(Sections, Narrow)]
     )
   ];
   const Row: View := View.Container(
@@ -150,7 +154,7 @@ begin
       Row,
       View.Sheet(
         'drawer', Sidebar.Title, Nav.SheetStyle(Side := Nav.Edge.Left, Points := 280.0),
-        Narrow and State.Drawer, Sidebar.Drawer(State), Model.Message.CloseDrawer
+        DrawerOpen, Sidebar.Drawer(Navigation), Model.Message.CloseDrawer
       )
     ]
   );
@@ -186,9 +190,18 @@ begin
   ];
   return View.Group(
     [
-      Panels.Profile(State.Choices, State.Fields, State.Overlay = Model.Overlay.Profile),
-      Panels.Notifications(State.Choices, State.Overlay = Model.Overlay.Notifications),
-      Panels.Confirmation(State.Overlay = Model.Overlay.Confirm),
+      Panels.Profile(
+        State.Choices,
+        State.Fields,
+        State.Overlay = Model.Overlay.Profile,
+        ContentPages.MapOverlay
+      ),
+      Panels.Notifications(
+        State.Choices,
+        State.Overlay = Model.Overlay.Notifications,
+        ContentPages.MapOverlay
+      ),
+      Panels.Confirmation(State.Overlay = Model.Overlay.Confirm, Model.Message.CloseOverlay),
       View.CommandPalette(
         'commands',
         State.Palette,
@@ -202,10 +215,12 @@ end function;
 
 function DescribeShell(State: Model.State; Framed: boolean): View;
 begin
+  const Sections: array of View := ContentPages.Sections(State);
+  const Navigation: array of View := Sidebar.Sections(State);
   var Body: View := View.Responsive(
     Model.SidebarThreshold,
-    Shell(State, true),
-    Shell(State, false)
+    Shell(Sections, Navigation, true, State.Drawer),
+    Shell(Sections, Navigation, false, false)
   );
   if Framed then
     Body := View.Container(

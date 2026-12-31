@@ -6,46 +6,48 @@ uses Std.Execution.Timers as Timers;
 uses Std.Time as Time;
 uses Std.Ui.Mvu as Mvu;
 
-uses Gallery.App.State as G;
 uses Gallery.Pages.Feedback.State as F;
 
-type Command = Mvu.Command of (G.Msg, boolean);
+type Command = Mvu.Command of (F.Message, boolean);
 
-function Run(Emit: procedure(Value: G.Msg)): option of G.Msg;
+// Result of applying a feedback message.
+public type Transition = Mvu.Transition of (F.State, F.Message, boolean);
+
+function Run(Emit: procedure(Value: F.Message)): option of F.Message;
 begin
   for I: int64 := 1 to F.Total do
     discard Timers.Sleep(Time.FromMilliseconds(120)).Unwrap();
-    Emit(G.Msg.Feedback(F.Message.Progress(I)));
+    Emit(F.Message.Progress(I));
   end for;
 
   return None;
 end function;
 
 // Apply Input to S. Start a finite progress stream or cancel its pending replies.
-public function Update(S: G.State; Input: F.Message): G.Transition;
+public function Update(S: F.State; Input: F.Message): Transition;
 begin
-  var N: G.State := S;
+  var N: F.State := S;
   var Commands: array of Command := [];
   case Input of
     when F.Message.Warning:
-      N.Feedback.Warning := not S.Feedback.Warning;
+      N.Warning := not S.Warning;
     when F.Message.Toggle:
-      if S.Feedback.Status = F.Phase.Running then
-        N.Feedback.Status := F.Phase.Stopped;
+      if S.Status = F.Phase.Running then
+        N.Status := F.Phase.Stopped;
         Commands := [Command.Cancel('batch')];
       else
-        N.Feedback.Status := F.Phase.Running;
-        N.Feedback.Done := 0;
+        N.Status := F.Phase.Running;
+        N.Done := 0;
         Commands := [Command.StartStream('batch', Run)];
       end if;
     when F.Message.Progress(const Count: int64):
-      N.Feedback.Done := Count;
+      N.Done := Count;
       if Count = F.Total then
-        N.Feedback.Status := F.Phase.Complete;
+        N.Status := F.Phase.Complete;
       end if;
   end case;
 
-  return G.Transition(Model := N, Commands := Commands);
+  return Transition(Model := N, Commands := Commands);
 end function;
 
 end unit;

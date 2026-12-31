@@ -6,13 +6,13 @@ uses Std.Collections.ArrayList as ArrayList;
 uses Std.Collections.Dictionaries as Dictionaries;
 
 uses Compiler.Semantic.Expressions.Collections as Collections;
-uses Compiler.Semantic.Flow.Ownership as Ownership;
-uses Compiler.Semantic.Interop.Pointers as Pointers;
 uses Compiler.Semantic.Model as Model;
 uses Compiler.Semantic.Rules as Checks;
 uses Compiler.Semantic.Rules.Model as Rules;
 uses Compiler.Semantic.Types as Types;
+uses Compiler.Semantic.Types.CPointers as Pointers;
 uses Compiler.Semantic.Types.Generics as Generics;
+uses Compiler.Semantic.Types.Ownership as Ownership;
 uses Compiler.Source.DiagnosticCodes as Codes;
 uses Compiler.Source.Files.Inputs as Inputs;
 uses Compiler.Syntax.Nodes as Nodes;

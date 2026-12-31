@@ -76,9 +76,9 @@ After each frame, it copies the focused document and selection to the window ada
 For documents over 4000 UTF-8 bytes, it sends an empty context. Password text stays private.
 See [Windows](../window/windows.md), [Wayland](../window/wayland.md) and [X11](../window/x11.md) for platform support.
 
-The [session engine](../../../../../src/fpas/std/ui/gui/host/session.fpas) uses the [CUI core](../../../../../src/fpas/std/ui/gui/host/core.fpas) for each frame.
-The [input router](../../../../../src/fpas/std/ui/gui/host/router.fpas) uses [key and window maps](../../../../../src/fpas/std/ui/gui/host/keymap.fpas) and the displayed hit regions.
-The [platform bridge](../../../../../src/fpas/std/ui/gui/host/platform.fpas) records cursor, caret, clipboard and title-bar requests.
+The [session engine](../../../../../src/fpas/std/ui/gui/host/session.fpas) uses the [CUI core](../../../../../src/fpas/std/ui/gui/cui/core.fpas) for each frame.
+The [input router](../../../../../src/fpas/std/ui/gui/cui/router.fpas) uses [key and window maps](../../../../../src/fpas/std/ui/gui/cui/keymap.fpas) and the displayed hit regions.
+The [platform bridge](../../../../../src/fpas/std/ui/gui/cui/platform.fpas) records cursor, caret, clipboard and title-bar requests.
 
 The [desktop host](../../../../../src/fpas/std/ui/gui/host/desktop.fpas) selects a [renderer](renderers.md) for the open window.
 The [software presenter](../../../../../src/fpas/std/ui/gui/host/software.fpas) retains a BGRA buffer and updates damaged tiles.
@@ -124,11 +124,11 @@ It shares the host's input router. See [frame ownership](testing.md#frame-owners
 
 [Editor input](../../../../../src/fpas/std/ui/gui/inputs/buffers.fpas) ·
 [Host source](../../../../../src/fpas/std/ui/gui.fpas) ·
-[Widget renderer](../../../../../src/fpas/std/ui/gui/rendering/widgets.fpas) ·
-[CUI bindings](../../../../../src/fpas/std/ui/gui/host/cui.fpas) ·
+[Widget renderer](../../../../../src/fpas/std/ui/gui/cui/widgets.fpas) ·
+[CUI bindings](../../../../../src/fpas/std/ui/gui/cui/bindings.fpas) ·
 [Renderer](../../../../../src/fpas/std/ui/gui/rendering/frame.fpas) ·
 [View dispatch](../../../../../src/fpas/std/ui/gui/rendering/dispatch.fpas) ·
-[Editor buffers](../../../../../src/fpas/std/ui/gui/host/editors.fpas) ·
+[Editor buffers](../../../../../src/fpas/std/ui/gui/cui/editors.fpas) ·
 [Native test](../../../../../tests/native/gui/host.fpas) ·
 [Contract test](../../../../../tests/native/gui/host/contract.fpas) ·
 [Contract probe](../../../../../tests/native/gui/contract/main.fpas) ·

@@ -6,6 +6,7 @@ uses Compiler.Source.DiagnosticCodes as Codes;
 uses Compiler.Source.Diagnostics as Diagnostics;
 uses Compiler.Source.Diagnostics.Hints as Hints;
 uses Compiler.Source.Directives as Directives;
+uses Compiler.Source.Identifiers as Identifiers;
 uses Compiler.Source.Scanner.Characters as Characters;
 uses Compiler.Source.Scanner.Lexeme as Lexeme;
 
@@ -143,19 +144,19 @@ begin
     );
   end if;
 
-  if ((First >= 97) and (First <= 122)) or ((First >= 65) and (First <= 90)) or (First = 95) then
-    const EndAt: int64 := Characters.IdentifierEnd(Bytes, At);
-    const Word: string := Characters.ReadIdent(Bytes, At, EndAt);
+  const NamePast: int64 := Identifiers.Past(Bytes, At);
+  if NamePast > At then
+    const Word: string := Characters.ReadIdent(Bytes, At, NamePast);
     return Token(
       Tag := if Word = '_' then
         Kind.Symbol
       else
         Kind.Identifier
-      end if, Word := Word, At := At, Past := EndAt
+      end if, Word := Word, At := At, Past := NamePast
     );
   end if;
 
-  if ((First >= 48) and (First <= 57)) or (First = 36) then
+  if Identifiers.IsDigit(First) or (First = 36) then
     const NumberToken: Lexeme.NumberScan := if First = 36 then
       Lexeme.ScanNumber(Bytes, Document.Path, At + 1, 16, At, false)
     else
@@ -262,17 +263,14 @@ begin
       Codes.InvalidToken,
       'lex'
     );
-    const Left: string := if (At > 0) and (Lexeme.IsNameStart(
-      cast Bytes[At - 1] as int64
-    ) or Lexeme.IsDigit(cast Bytes[At - 1] as int64))
-    then
+    const Left: string := if (At > 0) and Identifiers.IsPart(cast Bytes[At - 1] as int64) then
       ' '
     else
       ''
     end if;
-    const Right: string := if (At + 2 < Size) and (Lexeme.IsNameStart(
+    const Right: string := if (At + 2 < Size) and Identifiers.IsPart(
       cast Bytes[At + 2] as int64
-    ) or Lexeme.IsDigit(cast Bytes[At + 2] as int64))
+    )
     then
       ' '
     else

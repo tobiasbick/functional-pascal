@@ -26,14 +26,14 @@ Respect a review-only request. A request to adapt bindings to an already updated
 
 - Search the entire checkout for each changed symbol, including generated source strings, fixtures and scripts.
   For example, [the CLI loader test](../../../tests/fpas/compiler/conformance/cli/run.fpas) embeds `cui_create`.
-  Check [core imports](../../../src/fpas/std/ui/gui/host/cui.fpas),
+  Check [core imports](../../../src/fpas/std/ui/gui/cui/bindings.fpas),
   [navigation imports](../../../src/fpas/std/ui/gui/navigation/native.fpas), the host and native parity tests.
   Trace aliases through [rendering](../../../src/fpas/std/ui/gui/rendering/frame.fpas) and
   [public views](../../../src/fpas/std/ui/gui/views.fpas). Include MapView, options, encoders, examples and tests.
 - Check struct order, size, alignment, padding, enum ordinals, flag bits, bool and size_t widths,
   callback signatures, nullability, ownership and string capacities. Check by-value returns and nested option records.
   Compare C and FPAS layout on each affected target when an ABI changes. A successful link cannot detect a shifted field.
-- Check [layout encoding](../../../src/fpas/std/ui/gui/layout/native.fpas), scroll requests, editor buffer ownership,
+- Check [layout encoding](../../../src/fpas/std/ui/gui/cui/layout.fpas), scroll requests, editor buffer ownership,
   ID scopes, begin/end balance and message dispatch. Verify whether a C convenience macro maps to an exported function.
 - Preserve the loop-form window contract. Check live-frame callback registration and removal, cross-thread wake,
   close interception and one-shot close requests. Draw the committed view during live resize without dispatch.

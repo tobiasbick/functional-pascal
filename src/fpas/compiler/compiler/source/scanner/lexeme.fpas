@@ -9,6 +9,7 @@ uses Std.Text.Utf8 as Utf8;
 
 uses Compiler.Source.DiagnosticCodes as Codes;
 uses Compiler.Source.Diagnostics as Diagnostics;
+uses Compiler.Source.Identifiers as Identifiers;
 uses Compiler.Source.Scanner.Characters as Characters;
 
 // Digits and flags from one numeric literal, with the byte offset after it.
@@ -62,22 +63,10 @@ begin
   end case;
 end procedure;
 
-// Report whether Code is an ASCII digit.
-public pure function IsDigit(Code: int64): boolean;
-begin
-  return (Code >= 48) and (Code <= 57);
-end function;
-
-// Report whether Code can start an FPAS name.
-public pure function IsNameStart(Code: int64): boolean;
-begin
-  return ((Code >= 65) and (Code <= 90)) or ((Code >= 97) and (Code <= 122)) or (Code = 95);
-end function;
-
 // Return the digit value of Code in Base, or -1 when Code is not a digit of that base.
 public pure function DigitValue(Code: int64; Base: int64): int64;
 begin
-  if IsDigit(Code) then
+  if Identifiers.IsDigit(Code) then
     return Code - 48;
   end if;
 
@@ -138,14 +127,14 @@ begin
     while At + 1 < Size do
       const Code: uint8 := Source[At];
       if Code = 35 then
-        if IsNameStart(cast Source[At + 1] as int64) then
+        if Identifiers.IsStart(cast Source[At + 1] as int64) then
           return Ok(true);
         end if;
       elsif Code = 36 then
         if Source[At + 1] = 34 then
           return Ok(true);
         end if;
-      elsif not IsDigit(cast Code as int64) then
+      elsif not Identifiers.IsDigit(cast Code as int64) then
         break;
       end if;
 
@@ -237,17 +226,20 @@ begin
     Digits := Characters.ReadDigits(Source, Start, At, WholeLen);
   end if;
 
-  if (Base = 10) and (At + 1 < Size) and (Source[At] = 46) and IsDigit(
+  if (Base = 10) and (At + 1 < Size) and (Source[At] = 46) and Identifiers.IsDigit(
     cast Source[At + 1] as int64
   )
   then
     At := At + 1;
     const FracStart: int64 := At;
     var FracLen: int64 := 0;
-    while (At < Size) and IsDigit(cast Source[At] as int64) do
+    while (At < Size) and Identifiers.IsDigit(cast Source[At] as int64) do
       FracLen := FracLen + 1;
       At := At + 1;
-      if (At + 1 < Size) and (Source[At] = 95) and IsDigit(cast Source[At + 1] as int64) then
+      if (At + 1 < Size) and (Source[At] = 95) and Identifiers.IsDigit(
+        cast Source[At + 1] as int64
+      )
+      then
         At := At + 1;
       end if;
     end while;
@@ -268,7 +260,7 @@ begin
         At := At + 1;
       end if;
 
-      if (At >= Size) or not IsDigit(cast Source[At] as int64) then
+      if (At >= Size) or not Identifiers.IsDigit(cast Source[At] as int64) then
         return NumberScan(
           Past := At,
           Failure := Issue(
@@ -282,13 +274,16 @@ begin
         );
       end if;
 
-      while (At < Size) and IsDigit(cast Source[At] as int64) do
+      while (At < Size) and Identifiers.IsDigit(cast Source[At] as int64) do
         if ExpMag < 1000000 then
           ExpMag := ExpMag * 10 + (cast Source[At] as int64 - 48);
         end if;
 
         At := At + 1;
-        if (At + 1 < Size) and (Source[At] = 95) and IsDigit(cast Source[At + 1] as int64) then
+        if (At + 1 < Size) and (Source[At] = 95) and Identifiers.IsDigit(
+          cast Source[At + 1] as int64
+        )
+        then
           At := At + 1;
         end if;
       end while;
@@ -410,7 +405,7 @@ begin
         end if;
       end while;
     else
-      if (At >= Size) or not IsDigit(cast Source[At] as int64) then
+      if (At >= Size) or not Identifiers.IsDigit(cast Source[At] as int64) then
         return TextScan(
           Past := At,
           Failure := Issue(
@@ -424,7 +419,7 @@ begin
         );
       end if;
       var Scalar: int64 := 0;
-      while (At < Size) and IsDigit(cast Source[At] as int64) do
+      while (At < Size) and Identifiers.IsDigit(cast Source[At] as int64) do
         Scalar := Scalar * 10 + (cast Source[At] as int64 - 48);
         if Scalar > 1114111 then
           return TextScan(
@@ -441,7 +436,10 @@ begin
         end if;
 
         At := At + 1;
-        if (At + 1 < Size) and (Source[At] = 95) and IsDigit(cast Source[At + 1] as int64) then
+        if (At + 1 < Size) and (Source[At] = 95) and Identifiers.IsDigit(
+          cast Source[At + 1] as int64
+        )
+        then
           At := At + 1;
         end if;
       end while;

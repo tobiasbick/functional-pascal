@@ -1,13 +1,12 @@
 // [Documentation](../../../../../../docs/pascal/std/ui/gui/host.md#verification)
 
-unit Std.Ui.Gui.Rendering.Widgets;
+unit Std.Ui.Gui.Cui.Widgets;
 
 uses Std.Interop.C as C;
 uses Std.Text.Strings as Strings;
-uses Std.Ui.Gui.Host.Cui as Raw;
-uses Std.Ui.Gui.Host.Editors as Editors;
+uses Std.Ui.Gui.Cui.Bindings as Raw;
+uses Std.Ui.Gui.Cui.Editors as Editors;
 uses Std.Ui.Gui.Selection as Selection;
-uses Std.Ui.Gui.Selection.Native as Native;
 uses Std.Ui.Mvu.Composition as Composition;
 
 // A control registered for a tour in this frame.
@@ -324,10 +323,10 @@ begin
     Format := Text(var Frame, '%.0f%%');
   end if;
 
-  using const Options: C.Block of Native.SliderOptions := C.Allocate(1);
+  using const Options: C.Block of Raw.SliderOptions := C.Allocate(1);
   Options.Store(
     0,
-    Native.SliderOptions(Step := Style.Step, Format := Format, ShowValue := Style.Label <> '')
+    Raw.SliderOptions(Step := Style.Step, Format := Format, ShowValue := Style.Label <> '')
   );
   case Caption(var Frame, Id, Style.Label) of
     when Some(const Title: cpointer of C.Char):

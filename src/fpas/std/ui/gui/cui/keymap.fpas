@@ -1,8 +1,8 @@
 // [Documentation](../../../../../../docs/pascal/std/ui/gui/host.md)
 
-unit Std.Ui.Gui.Host.KeyMap;
+unit Std.Ui.Gui.Cui.KeyMap;
 
-uses Std.Ui.Gui.Host.Core as Core;
+uses Std.Ui.Gui.Cui.Core as Core;
 #if target.os = 'windows' or target.os = 'linux'
 uses Std.Ui.Gui.Desktop as Desktop;
 uses Std.Ui.Window as Window;

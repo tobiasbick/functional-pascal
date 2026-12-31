@@ -12,8 +12,8 @@ uses Std.Ui.Gui.Navigation as Navigation;
 uses Std.Ui.Gui.Selection as Selection;
 uses Std.Ui.Gui.Views as Gui;
 
-uses Gui.Host.Cui as Raw;
-uses Gui.Host.Editors as Editors;
+uses Gui.Cui.Bindings as Raw;
+uses Gui.Cui.Editors as Editors;
 uses Gui.Navigation.Native as Nav;
 uses Gui.Rendering.Frame as Render;
 

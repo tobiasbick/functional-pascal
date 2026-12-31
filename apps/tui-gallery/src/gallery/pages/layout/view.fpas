@@ -6,55 +6,79 @@ uses Std.Math.Integer as Int;
 uses Std.Ui.Tui as Tui;
 uses Std.Ui.Tui.Views as Views;
 
-uses Gallery.App.State as G;
 uses Gallery.Pages.Layout.List as List;
+uses Gallery.Shared.Catalog as Catalog;
 
-type View = Views.View of G.Msg;
+// Events from the Layout page build list.
+public type Message = enum
+  // Highlight the build step at Index.
+  MoveRow(Index: int64);
+  // Open the currently highlighted build step.
+  OpenRow;
+end enum;
 
-// Draw the scrollable build list and details from S within Width cells. Ink marks the current item.
-public function Content(S: G.State; Width: int64; Ink: Tui.Style): View;
+// Draw the scrollable build list and details within Width cells.
+// Row is the selected step, FirstStep is the first visible step, Opened is the last opened step,
+// and Ink marks the current item.
+// Lift converts each page event to message type M.
+public function Content of M(
+  Row: int64;
+  FirstStep: int64;
+  Opened: int64;
+  Width: int64;
+  Ink: Tui.Style;
+  Lift: escaping function(Value: Message): M
+): Views.View of M;
 begin
   const Left: int64 := Int.Min(25, Width div 2);
   const Right: int64 := Int.Max(0, Width - Left - 1);
-  var Lines: array of View := [];
-  for I: int64 := S.FirstStep to S.FirstStep + List.Visible - 1 do
-    const Caption: string := Views.Cell(List.Jobs[I], Int.Max(0, Left - 5));
-    if S.Row = I then
-      Lines := Lines + [View.Link('first', ' › ' + Caption, G.Msg.OpenRow, Ink)];
-    else
-      Lines := Lines + [
-        View.Link('step-' + G.Num(I), '   ' + Caption, G.Msg.MoveRow(I), Tui.Style())
-      ];
-    end if;
-  end for;
-  const Jobs: View := Views.ScrollPanel(
-    View.Column(Lines, Views.Flow()), ' Steps ', Left, List.Visible,
-    Ink, List.Jobs.Length(), List.Visible, S.FirstStep
+  const Lines: array of Views.View of M := array.Generate(
+    List.Visible, function(Offset: int64): Views.View of M begin
+      const I: int64 := FirstStep + Offset;
+      const Caption: string := Views.Cell(List.Jobs[I], Int.Max(0, Left - 5));
+      if Row = I then
+        return Views.View.Link('first', ' › ' + Caption, Lift(Message.OpenRow), Ink);
+      end if;
+
+      return Views.View.Link(
+        'step-' + Catalog.Num(I), '   ' + Caption, Lift(Message.MoveRow(I)), Tui.Style()
+      );
+    end function
   );
-  const Details: View := Views.Panel(
-    View.Column(
+  const Jobs: Views.View of M := Views.ScrollPanel(
+    Views.View.Column(Lines, Views.Flow()), ' Steps ', Left, List.Visible,
+    Ink, List.Jobs.Length(), List.Visible, FirstStep
+  );
+  const Details: Views.View of M := Views.Panel(
+    Views.View.Column(
       [
-        View.Text('  Step ' + G.Num(S.Row + 1) + ' / ' + G.Num(List.Jobs.Length()), Ink),
-        View.Text('  ' + List.Jobs[S.Row], Tui.Style(Bold := true)),
-        View.Text('  ' + List.Commands[S.Row], Tui.Style()),
-        View.Text(#10'  Last opened', Ink),
-        View.Text(
-          '  ' + (if S.Opened < 0 then
+        Views.View.Text(
+          '  Step ' + Catalog.Num(Row + 1) + ' / ' + Catalog.Num(List.Jobs.Length()),
+          Ink
+        ),
+        Views.View.Text('  ' + List.Jobs[Row], Tui.Style(Bold := true)),
+        Views.View.Text('  ' + List.Commands[Row], Tui.Style()),
+        Views.View.Text(#10'  Last opened', Ink),
+        Views.View.Text(
+          '  ' + (if Opened < 0 then
             'None'
           else
-            List.Jobs[S.Opened]
+            List.Jobs[Opened]
           end if), Tui.Style()
         )
       ], Views.Flow()
     ), ' Details ', Right, List.Visible, Ink
   );
 
-  return View.Column(
+  return Views.View.Column(
     [
-      View.Text('Build pipeline', Ink),
-      View.Row([Jobs, Details], Views.Flow(Gap := 1)),
-      View.Text('↑↓ Select   Enter Open step', Ink),
-      View.Text('Home / End   First / last step'#10'PgUp / PgDn  Scroll by one page', Tui.Style())
+      Views.View.Text('Build pipeline', Ink),
+      Views.View.Row([Jobs, Details], Views.Flow(Gap := 1)),
+      Views.View.Text('↑↓ Select   Enter Open step', Ink),
+      Views.View.Text(
+        'Home / End   First / last step'#10'PgUp / PgDn  Scroll by one page',
+        Tui.Style()
+      )
     ], Views.Flow(Gap := 1)
   );
 end function;

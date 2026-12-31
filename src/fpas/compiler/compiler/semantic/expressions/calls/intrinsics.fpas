@@ -2,7 +2,6 @@
 
 unit Compiler.Semantic.Expressions.Calls.Intrinsics;
 
-uses Compiler.Semantic.Declarations.Annotations.Runtime as RuntimeRoutines;
 uses Compiler.Semantic.Expressions.Calls.Binding as Binding;
 uses Compiler.Semantic.Expressions.Calls.Construction as Construction;
 uses Compiler.Semantic.Expressions.Calls.Diagnostics as Arguments;
@@ -10,6 +9,7 @@ uses Compiler.Semantic.Model as Model;
 uses Compiler.Semantic.Types as Types;
 uses Compiler.Semantic.Types.Builtins as Builtins;
 uses Compiler.Semantic.Types.Constants as Constants;
+uses Compiler.Semantic.Types.Runtime as RuntimeRoutines;
 uses Compiler.Source.DiagnosticCodes as Codes;
 uses Compiler.Source.Target as TargetInfo;
 uses Compiler.Syntax.Nodes as Nodes;

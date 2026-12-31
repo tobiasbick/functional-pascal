@@ -1,6 +1,6 @@
 // [Documentation](../../../../../../docs/pascal/program-structure/build/compiler-source.md#lowering)
 
-unit Compiler.Lowering.Declarations.Templates;
+unit Compiler.Lowering.Symbols.Templates;
 
 uses Compiler.Lowering.Symbols.Generics as Generics;
 uses Compiler.Lowering.Symbols.TypeSyntax as TypeSyntax;

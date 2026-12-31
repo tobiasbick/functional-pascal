@@ -6,13 +6,13 @@ uses Std.Collections.LinkedHashMap as Map;
 uses Std.Interop.C as C;
 uses Std.Ui.Gui.Capture as Cap;
 uses Std.Ui.Gui.Capture.Native as Native;
-uses Std.Ui.Gui.Host.Core as Core;
-uses Std.Ui.Gui.Host.Cui as Raw;
-uses Std.Ui.Gui.Host.Editors as Editors;
-uses Std.Ui.Gui.Host.EventState as Events;
-uses Std.Ui.Gui.Layout.Native as Layout;
+uses Std.Ui.Gui.Cui.Bindings as Raw;
+uses Std.Ui.Gui.Cui.Core as Core;
+uses Std.Ui.Gui.Cui.Editors as Editors;
+uses Std.Ui.Gui.Cui.EventState as Events;
+uses Std.Ui.Gui.Cui.Layout as Layout;
+uses Std.Ui.Gui.Cui.Widgets as Widgets;
 uses Std.Ui.Gui.Navigation.Widgets as Text;
-uses Std.Ui.Gui.Rendering.Widgets as Widgets;
 uses Std.Ui.Mvu.Composition as Composition;
 
 procedure Notify of TMsg(

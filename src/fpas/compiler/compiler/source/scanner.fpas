@@ -6,6 +6,7 @@ uses Compiler.Source.DiagnosticCodes as Codes;
 uses Compiler.Source.Diagnostics as Diagnostics;
 uses Compiler.Source.Diagnostics.LineIndex as Lines;
 uses Compiler.Source.Directives as Directives;
+uses Compiler.Source.Identifiers as Identifiers;
 uses Compiler.Source.Scanner.Characters as Characters;
 uses Compiler.Source.Scanner.Lexeme as Lexeme;
 uses Compiler.Source.Scanner.Tokens as Tokens;
@@ -146,11 +147,8 @@ begin
     SourcePosition := At;
     return;
   end if;
-  const First: int64 := cast Source[At] as int64;
-
-  if ((First >= 97) and (First <= 122)) or ((First >= 65) and (First <= 90)) or (First = 95) then
-    const EndAt: int64 := Characters.IdentifierEnd(Source, At);
-
+  const EndAt: int64 := Identifiers.Past(Source, At);
+  if EndAt > At then
     TokenWord := Characters.ReadIdent(Source, At, EndAt);
     TokenKind := if TokenWord = '_' then
       TokenSymbol
@@ -159,9 +157,11 @@ begin
     end if;
     SourcePosition := EndAt;
     return;
+  end if;
 
-    // Integer and fractional literals with single '_' separators between digits.
-  elsif (First >= 48) and (First <= 57) then
+  // Integer and fractional literals with single '_' separators between digits.
+  const First: int64 := cast Source[At] as int64;
+  if Identifiers.IsDigit(First) then
     const Number: Lexeme.NumberScan := Lexeme.ScanNumber(Source, SourcePath, At, 10, At, true);
     Lexeme.ReportFailure(Number.Failure);
     TokenDigits := Number.Digits;
@@ -330,16 +330,9 @@ end function;
 public function IdentifierKey(Text: string): option of string;
 begin
   const Bytes: array of uint8 := Text.ToUtf8Bytes();
-  if (Bytes.Length() = 0) or not Lexeme.IsNameStart(cast Bytes[0] as int64) then
+  if (Bytes.Length() = 0) or (Identifiers.Past(Bytes, 0) <> Bytes.Length()) then
     return None;
   end if;
-
-  for Byte: uint8 in Bytes do
-    const Code: int64 := cast Byte as int64;
-    if not (Lexeme.IsNameStart(Code) or Lexeme.IsDigit(Code)) then
-      return None;
-    end if;
-  end for;
 
   if (Text = '_') or IsKeyword(Text) then
     return None;
@@ -389,16 +382,7 @@ end procedure;
 // Find the first byte after the identifier at byte offset At.
 public function IdentifierPast(At: int64): int64;
 begin
-  var Past: int64 := At;
-  if (At >= 0) and (At < Source.Length()) and Lexeme.IsNameStart(ByteAt(At)) then
-    while (Past < Source.Length()) and (Lexeme.IsNameStart(
-      ByteAt(Past)
-    ) or Lexeme.IsDigit(ByteAt(Past))) do
-      Past := Past + 1;
-    end while;
-  end if;
-
-  return Past;
+  return Identifiers.Past(Source, At);
 end function;
 
 // Raise a compiler diagnostic at byte offset At with Message.

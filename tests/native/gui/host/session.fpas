@@ -38,12 +38,12 @@ begin
 
   // Confirm host, binding, desktop, and test GUI units omit removed CUI symbols.
   for RelPath: string in [
-    'src/fpas/std/ui/gui/host/core.fpas',
-    'src/fpas/std/ui/gui/host/keymap.fpas',
-    'src/fpas/std/ui/gui/host/platform.fpas',
-    'src/fpas/std/ui/gui/host/router.fpas',
+    'src/fpas/std/ui/gui/cui/core.fpas',
+    'src/fpas/std/ui/gui/cui/keymap.fpas',
+    'src/fpas/std/ui/gui/cui/platform.fpas',
+    'src/fpas/std/ui/gui/cui/router.fpas',
     'src/fpas/std/ui/gui/host/session.fpas',
-    'src/fpas/std/ui/gui/host/cui.fpas',
+    'src/fpas/std/ui/gui/cui/bindings.fpas',
     'src/fpas/std/ui/gui.fpas',
     'src/fpas/std/ui/gui/desktop/host.fpas',
     'src/fpas/std/test/gui.fpas'
@@ -60,15 +60,15 @@ begin
   const Start: string := '"exports": [';
   Assert.ContainsText(Start, Manifest);
   const ExtraUnits: array of string := [
-    'Std.Ui.Gui.Host.Core',
-    'Std.Ui.Gui.Host.KeyMap',
-    'Std.Ui.Gui.Host.Platform',
-    'Std.Ui.Gui.Host.Router',
+    'Std.Ui.Gui.Cui.Core',
+    'Std.Ui.Gui.Cui.KeyMap',
+    'Std.Ui.Gui.Cui.Platform',
+    'Std.Ui.Gui.Cui.Router',
     'Std.Ui.Gui.Host.Session',
-    'Std.Ui.Gui.Host.EventState',
-    'Std.Ui.Gui.Host.Editors',
+    'Std.Ui.Gui.Cui.EventState',
+    'Std.Ui.Gui.Cui.Editors',
     'Std.Ui.Gui.Rendering.Frame',
-    'Std.Ui.Gui.Rendering.Widgets'
+    'Std.Ui.Gui.Cui.Widgets'
   ];
   var Entries: string := Start;
   for Name: string in ExtraUnits do

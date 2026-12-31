@@ -7,12 +7,12 @@ uses Std.Ui.Gui.Actions as A;
 uses Std.Ui.Gui.Actions.Native as Api;
 uses Std.Ui.Gui.Buttons.Menus as Menus;
 uses Std.Ui.Gui.Buttons.Widgets as Buttons;
+uses Std.Ui.Gui.Cui.Bindings as Raw;
+uses Std.Ui.Gui.Cui.Editors as Editors;
+uses Std.Ui.Gui.Cui.Widgets as Widgets;
 uses Std.Ui.Gui.Feedback as F;
-uses Std.Ui.Gui.Host.Cui as Raw;
-uses Std.Ui.Gui.Host.Editors as Editors;
 uses Std.Ui.Gui.Navigation as Nav;
 uses Std.Ui.Gui.Navigation.Widgets as Text;
-uses Std.Ui.Gui.Rendering.Widgets as Widgets;
 uses Std.Ui.Gui.Views as Views;
 uses Std.Ui.Mvu.Composition as Composition;
 

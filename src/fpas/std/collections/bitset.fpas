@@ -4,7 +4,60 @@ unit Std.Collections.BitSet;
 
 uses Std.Collections.ArrayList as ArrayList;
 uses Std.Collections.Iterators as Iterators;
-uses Std.Math.Bits as Bits;
+
+pure function CountOnes(Word: uint64): int64;
+begin
+  const M1: uint64 := cast $5555555555555555 as uint64;
+  const M2: uint64 := cast $3333333333333333 as uint64;
+  const M4: uint64 := cast $0F0F0F0F0F0F0F0F as uint64;
+  var X: uint64 := (Word and M1) + ((Word shr 1) and M1);
+  X := (X and M2) + ((X shr 2) and M2);
+  X := (X + (X shr 4)) and M4;
+  X := X + (X shr 8);
+  X := X + (X shr 16);
+  X := X + (X shr 32);
+  return cast (X and (cast $7F as uint64)) as int64;
+end function;
+
+pure function TrailingZeros(Word: uint64): int64;
+begin
+  if Word = 0 then
+    return 64;
+  end if;
+
+  var Rest: uint64 := Word;
+  var Count: int64 := 0;
+  if (Rest and (cast $FFFFFFFF as uint64)) = 0 then
+    Rest := Rest shr 32;
+    Count := Count + 32;
+  end if;
+
+  if (Rest and (cast $FFFF as uint64)) = 0 then
+    Rest := Rest shr 16;
+    Count := Count + 16;
+  end if;
+
+  if (Rest and (cast $FF as uint64)) = 0 then
+    Rest := Rest shr 8;
+    Count := Count + 8;
+  end if;
+
+  if (Rest and (cast $0F as uint64)) = 0 then
+    Rest := Rest shr 4;
+    Count := Count + 4;
+  end if;
+
+  if (Rest and (cast $03 as uint64)) = 0 then
+    Rest := Rest shr 2;
+    Count := Count + 2;
+  end if;
+
+  if (Rest and (cast $01 as uint64)) = 0 then
+    Count := Count + 1;
+  end if;
+
+  return Count;
+end function;
 
 // A growable set of nonnegative int64 indices stored as packed bits.
 public type Set = record is Iterators.Iterable of int64
@@ -23,7 +76,7 @@ public type Set = record is Iterators.Iterable of int64
           if Pending = 0 then
             Index := (Index div 64 + 1) * 64;
           else
-            const Found: int64 := Index + cast Bits.TrailingZeros(Pending) as int64;
+            const Found: int64 := Index + TrailingZeros(Pending);
             Index := Found + 1;
             return Some(Found);
           end if;
@@ -92,7 +145,7 @@ public function Cardinality(Items: Set): int64;
 begin
   return ArrayList.Fold(
     Items.Words, 0, function(Count: int64; Word: uint64): int64 begin
-      return Count + cast Bits.CountOnes(Word) as int64;
+      return Count + CountOnes(Word);
     end function
   );
 end function;

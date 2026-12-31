@@ -8,8 +8,8 @@ uses Std.Ui.Gui.Layout as Layout;
 uses Std.Ui.Gui.Views as Gui;
 uses Std.Ui.Mvu as Mvu;
 
-uses Gui.Host.Cui as Raw;
-uses Gui.Host.Editors as Editors;
+uses Gui.Cui.Bindings as Raw;
+uses Gui.Cui.Editors as Editors;
 uses Gui.Rendering.Frame as Render;
 
 library Cui 'cui';

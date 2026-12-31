@@ -696,5 +696,31 @@ begin
   return Syntax.Read(Source.Source.Tree, Id);
 end function;
 
+// Return the cache key prefix that identifies Owner across workspaces.
+public function UnitKeyPrefix(Owner: UnitSemantics): string;
+begin
+  if Owner.Standard then
+    return 'std:' + Owner.ProjectName + #0 + Owner.Source.Heading.Name + #0;
+  end if;
+
+  return Owner.Project + #0 + Owner.Source.Document.Path + #0;
+end function;
+
+// Return the cache key for Entity under its owner's Prefix.
+public function QualifiedKey(Prefix: string; Entity: Symbol): string;
+begin
+  if Entity.Kind = SymbolKind.UsesAlias then
+    return Prefix + 'alias:' + Entity.QualifiedName;
+  end if;
+
+  return Prefix + Entity.QualifiedName;
+end function;
+
+// Return the cache key for Entity and its owner in State.
+public function SymbolKey(State: WorkspaceSemantics; Entity: Symbol): string;
+begin
+  return QualifiedKey(UnitKeyPrefix(State.Units[Entity.OwnerUnit]), Entity);
+end function;
+
 end unit;
 

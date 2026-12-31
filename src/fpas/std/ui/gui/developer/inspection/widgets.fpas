@@ -3,6 +3,8 @@
 unit Std.Ui.Gui.Developer.Inspection.Widgets;
 
 uses Std.Interop.C as C;
+uses Std.Ui.Gui.Cui.Bindings as Raw;
+uses Std.Ui.Gui.Cui.Editors as Editors;
 uses Std.Ui.Gui.Developer as D;
 uses Std.Ui.Gui.Developer.Api as Pairs;
 uses Std.Ui.Gui.Developer.Inspection.Api as ApiCalls;
@@ -10,8 +12,6 @@ uses Std.Ui.Gui.Developer.Inspection.Native as T;
 uses Std.Ui.Gui.Developer.Inspection.Rows as R;
 uses Std.Ui.Gui.Developer.Native as N;
 uses Std.Ui.Gui.Developer.Rows as B;
-uses Std.Ui.Gui.Host.Cui as Raw;
-uses Std.Ui.Gui.Host.Editors as Editors;
 
 // Render Tests under Key in Ui with Rows. Return any user action.
 public function Tests(Ui: Raw.Context; Key: N.Text; Rows: array of D.TestCase): option of D.Event;

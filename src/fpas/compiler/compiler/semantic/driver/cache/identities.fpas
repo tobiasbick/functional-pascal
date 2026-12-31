@@ -28,28 +28,10 @@ public type Bound = record
   public Shapes: array of int64 := [Types.Pending];
 end record;
 
-function UnitKeyPrefix(Owner: Model.UnitSemantics): string;
-begin
-  if Owner.Standard then
-    return 'std:' + Owner.ProjectName + #0 + Owner.Source.Heading.Name + #0;
-  end if;
-
-  return Owner.Project + #0 + Owner.Source.Document.Path + #0;
-end function;
-
-function Qualified(Prefix: string; Entity: Model.Symbol): string;
-begin
-  if Entity.Kind = Model.SymbolKind.UsesAlias then
-    return Prefix + 'alias:' + Entity.QualifiedName;
-  end if;
-
-  return Prefix + Entity.QualifiedName;
-end function;
-
 // Return the cache key for Entity and its owner in State.
 public function Key(State: Model.WorkspaceSemantics; Entity: Model.Symbol): string;
 begin
-  return Qualified(UnitKeyPrefix(State.Units[Entity.OwnerUnit]), Entity);
+  return Model.SymbolKey(State, Entity);
 end function;
 
 // Index the declarations of State in symbol order for deferred references.
@@ -57,13 +39,13 @@ public function Registry(State: Model.WorkspaceSemantics): dict of string to int
 begin
   var Prefixes: array of string := array.CreateFilled(State.Units.Length(), '');
   for UnitId: int64 := 0 to State.Units.Length() - 1 do
-    Prefixes[UnitId] := UnitKeyPrefix(State.Units[UnitId]);
+    Prefixes[UnitId] := Model.UnitKeyPrefix(State.Units[UnitId]);
   end for;
 
   var Keys: dict of string to int64 := [:];
   for Id: int64 := 0 to State.SymbolCount - 1 do
     const Entry: Model.Symbol := Model.SymbolAt(State, Id);
-    Keys[Qualified(Prefixes[Entry.OwnerUnit], Entry)] := Id;
+    Keys[Model.QualifiedKey(Prefixes[Entry.OwnerUnit], Entry)] := Id;
   end for;
 
   return Keys;

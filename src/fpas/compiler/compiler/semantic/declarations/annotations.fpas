@@ -3,11 +3,11 @@
 unit Compiler.Semantic.Declarations.Annotations;
 
 uses Compiler.Semantic.Declarations.Annotations.Policies as Policies;
-uses Compiler.Semantic.Declarations.Annotations.Runtime as Runtime;
 uses Compiler.Semantic.Model as Model;
 uses Compiler.Semantic.Scopes as Scopes;
 uses Compiler.Semantic.Types as Types;
 uses Compiler.Semantic.Types.Constants as Constants;
+uses Compiler.Semantic.Types.Runtime as Runtime;
 uses Compiler.Semantic.Types.Signatures as Signatures;
 uses Compiler.Source.DiagnosticCodes as Codes;
 uses Compiler.Source.Scanner.Tokens as Tokens;

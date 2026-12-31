@@ -4,12 +4,12 @@ unit Std.Ui.Gui.Pickers.Dates;
 
 uses Std.Interop.C as C;
 uses Std.Time.Calendar as Calendar;
+uses Std.Ui.Gui.Cui.Layout as Layout;
+uses Std.Ui.Gui.Cui.Widgets as Widgets;
 uses Std.Ui.Gui.Inputs as Inputs;
-uses Std.Ui.Gui.Layout.Native as Layout;
 uses Std.Ui.Gui.Navigation.Widgets as Text;
 uses Std.Ui.Gui.Pickers as P;
 uses Std.Ui.Gui.Pickers.Native as Native;
-uses Std.Ui.Gui.Rendering.Widgets as Widgets;
 
 function Day(D: Inputs.Date): result of (Calendar.Date, Calendar.CalendarError);
 begin

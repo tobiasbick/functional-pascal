@@ -3,13 +3,13 @@
 unit Compiler.Semantic.Expressions.Collections;
 
 uses Compiler.Semantic.Expressions.Visitor as Visitor;
-uses Compiler.Semantic.Flow.Ownership as Ownership;
 uses Compiler.Semantic.Model as Model;
 uses Compiler.Semantic.Scopes as Scopes;
 uses Compiler.Semantic.Types as Types;
 uses Compiler.Semantic.Types.Builtins as Builtins;
 uses Compiler.Semantic.Types.Constants as Constants;
 uses Compiler.Semantic.Types.Operators as Operators;
+uses Compiler.Semantic.Types.Ownership as Ownership;
 uses Compiler.Source.DiagnosticCodes as Codes;
 uses Compiler.Syntax.Nodes as Nodes;
 

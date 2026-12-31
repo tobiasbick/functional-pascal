@@ -60,7 +60,7 @@ begin
     return Fixture.GridScreen(Size);
   end if;
   const Height: int64 := Int.Max(0, Size.Rows - 3);
-  const Ink: Tui.Style := Theme.Accent(S);
+  const Ink: Tui.Style := Theme.Accent(S.Light, S.Color);
   const Base: Tui.Style := Theme.Paper(S.Light);
   const Modal: boolean := S.Dialogs.Open or S.Actions.Menu;
   const Docked: boolean := (Size.Columns >= G.Wide) and not Modal;

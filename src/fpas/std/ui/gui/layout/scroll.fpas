@@ -4,7 +4,7 @@ unit Std.Ui.Gui.Layout.Scroll;
 
 uses Std.Interop.C as C;
 uses Std.Text.Strings as Strings;
-uses Std.Ui.Gui.Host.Cui as Raw;
+uses Std.Ui.Gui.Cui.Bindings as Raw;
 uses Std.Ui.Mvu as Mvu;
 
 function Valid(Parts: array of string): boolean;

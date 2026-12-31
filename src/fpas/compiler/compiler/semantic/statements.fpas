@@ -3,7 +3,6 @@
 unit Compiler.Semantic.Statements;
 
 uses Compiler.Semantic.Declarations.Annotations as Annotations;
-uses Compiler.Semantic.Declarations.Annotations.Runtime as RuntimeRoutines;
 uses Compiler.Semantic.Declarations.Interfaces as Interfaces;
 uses Compiler.Semantic.Expressions as Expressions;
 uses Compiler.Semantic.Expressions.Patterns as Patterns;
@@ -16,6 +15,7 @@ uses Compiler.Semantic.Statements.Iteration as Iteration;
 uses Compiler.Semantic.Statements.Values as Values;
 uses Compiler.Semantic.Types as Types;
 uses Compiler.Semantic.Types.Builtins as Builtins;
+uses Compiler.Semantic.Types.Runtime as RuntimeRoutines;
 uses Compiler.Semantic.Types.Signatures as Signatures;
 uses Compiler.Semantic.Types.TypeCheck as TypeCheck;
 uses Compiler.Source.DiagnosticCodes as Codes;

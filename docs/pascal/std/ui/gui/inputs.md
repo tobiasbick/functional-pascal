@@ -46,6 +46,6 @@ Use `Inputs.Today()` to read the current local day from CUI on the desktop or in
 [Public types](../../../../../src/fpas/std/ui/gui/inputs.fpas) ·
 [Input bindings](../../../../../src/fpas/std/ui/gui/inputs/native.fpas) ·
 [Widget adapter](../../../../../src/fpas/std/ui/gui/inputs/widgets.fpas) ·
-[Editor buffers](../../../../../src/fpas/std/ui/gui/host/editors.fpas) ·
+[Editor buffers](../../../../../src/fpas/std/ui/gui/cui/editors.fpas) ·
 [Headless input tests](../../../../../tests/native/gui/inputchecks.fpas) ·
 [Message mapping](../../../../../tests/fpas/std/ui/mvu/guiviews.fpas)

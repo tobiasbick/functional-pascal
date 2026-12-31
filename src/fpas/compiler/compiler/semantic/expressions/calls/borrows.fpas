@@ -3,7 +3,7 @@
 unit Compiler.Semantic.Expressions.Calls.Borrows;
 
 uses Compiler.Semantic.Expressions.Calls.Binding as Binding;
-uses Compiler.Semantic.Fpasm.Aliases as Aliases;
+uses Compiler.Semantic.Expressions.Calls.KernelAliases as Aliases;
 uses Compiler.Semantic.Model as Model;
 uses Compiler.Semantic.Places as Places;
 uses Compiler.Semantic.Types as Types;

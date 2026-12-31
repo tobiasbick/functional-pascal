@@ -10,9 +10,9 @@ uses Compiler.Image.Routines.Compound as Compound;
 uses Compiler.Image.Types as ImageTypes;
 uses Compiler.Lowering.Declarations.Captures as CaptureLayout;
 uses Compiler.Lowering.Declarations.Foreign as Ffi;
-uses Compiler.Lowering.Declarations.Templates as Templates;
 uses Compiler.Lowering.Expressions as Expr;
 uses Compiler.Lowering.Expressions.Intrinsics.CollectionIntrinsics as Collections;
+uses Compiler.Lowering.Expressions.Intrinsics.Foreign.Calls as ForeignCalls;
 uses Compiler.Lowering.Expressions.Values.Contracts as Contracts;
 uses Compiler.Lowering.Expressions.Values.Ownership as Ownership;
 uses Compiler.Lowering.Expressions.Values.State as Val;
@@ -24,6 +24,7 @@ uses Compiler.Lowering.Symbols.Generics as Generics;
 uses Compiler.Lowering.Symbols.Routines as RoutineSymbols;
 uses Compiler.Lowering.Symbols.Scope as Sym;
 uses Compiler.Lowering.Symbols.Scope.Bindings as Bindings;
+uses Compiler.Lowering.Symbols.Templates as Templates;
 uses Compiler.Lowering.Symbols.TypeSyntax as TypeSyntax;
 uses Compiler.Lowering.Symbols.Units as UnitSymbols;
 uses Compiler.Metadata.Encoding as ImageWire;
@@ -507,7 +508,7 @@ begin
       Origin.FailAt(Item.StartByte, 'Only top-level routines can be external');
     end if;
 
-    Ffi.CompileBinding(Ffi.ExternalBinding(Tree, Item), Heading, Slot, SaveError);
+    Ffi.CompileBinding(ForeignCalls.ExternalBinding(Tree, Item), Heading, Slot, SaveError);
     return;
   end if;
   const IsFunction: boolean := Item.Modifier in [

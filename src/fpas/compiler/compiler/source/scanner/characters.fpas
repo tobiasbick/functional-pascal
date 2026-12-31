@@ -17,25 +17,6 @@ public const Ascii: array of string := [
   'p', 'q', 'r', 's', 't', 'u', 'v', 'w', 'x', 'y', 'z', '{', '|', '}', '~', ''
 ];
 
-// Return the first byte after the identifier that starts at Start in Source.
-public function IdentifierEnd(Source: array of uint8; Start: int64): int64;
-begin
-  var At: int64 := Start + 1;
-  const Size: int64 := Source.Length();
-  while At < Size do
-    const Code: uint8 := Source[At];
-    if not (((Code >= 65) and (Code <= 90)) or ((Code >= 97) and (Code <= 122))
-      or ((Code >= 48) and (Code <= 57)) or (Code = 95))
-    then
-      break;
-    end if;
-
-    At := At + 1;
-  end while;
-
-  return At;
-end function;
-
 // Decode Count UTF-8 bytes from Source at Start. Return None on a malformed sequence.
 public function TryRead(Source: array of uint8; Start: int64; Count: int64): option of string;
 requires (Start >= 0) and (Count >= 0) and (Start <= Source.Length() - Count);

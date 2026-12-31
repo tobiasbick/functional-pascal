@@ -4,7 +4,7 @@ unit Compiler.Source.Directives.Conditions;
 
 uses Compiler.Source.DiagnosticCodes as Codes;
 uses Compiler.Source.Diagnostics as Diagnostics;
-uses Compiler.Source.Scanner.Lexeme as Lexeme;
+uses Compiler.Source.Identifiers as Identifiers;
 
 // Values of the two target properties used in directive comparisons.
 public type Platform = record
@@ -74,11 +74,11 @@ end procedure;
 public function ReadName(var Input: Cursor): string;
 begin
   SkipSpaces(var Input);
-  if not Lexeme.IsNameStart(Current(Input)) then
+  if not Identifiers.IsStart(Current(Input)) then
     return '';
   end if;
   var Name: string := '';
-  while Lexeme.IsNameStart(Current(Input)) or Lexeme.IsDigit(Current(Input)) do
+  while Identifiers.IsPart(Current(Input)) do
     const Code: int64 := Current(Input);
     if (Code >= 65) and (Code <= 90) then
       const Offset: int64 := Input.At;

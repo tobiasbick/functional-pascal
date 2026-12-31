@@ -6,7 +6,6 @@ uses Compiler.Backend.Code.Buffer as Buffer;
 uses Compiler.Backend.Wasm.Machine as M;
 uses Compiler.Ssa.Model as Ssa;
 uses Compiler.Ssa.Opcodes as Op;
-uses Compiler.Ssa.Program as Program;
 uses Runtime.Memory as Mem;
 
 function Matches(Graph: Ssa.Graph; Step: Ssa.Instruction; Target: Ssa.Graph): boolean;

@@ -548,5 +548,19 @@ begin
   RecordFixup(Code, Site, Target, Index);
 end procedure;
 
+// Return the implementation selected for Routine's runtime binding.
+public function SelectedRoutine(State: Mem.Address; Routine: uint64): uint64;
+begin
+  if Routine >= cast ActiveProgram.Routines.Length() as uint64 then
+    return Routine;
+  end if;
+  const Entry: uint64 := ActiveProgram.Routines[cast Routine as int64].Entry;
+  return if Entry = cast 0 as uint64 then
+    Routine
+  else
+    Slot(State, EntryRoutines, Entry)
+  end if;
+end function;
+
 end unit;
 

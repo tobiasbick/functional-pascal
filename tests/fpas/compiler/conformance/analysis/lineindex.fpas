@@ -8,7 +8,7 @@ uses Std.Test.Property as Property;
 uses Std.Text.Strings as Strings;
 
 uses Compiler.Source.Diagnostics as Diagnostics;
-uses Compiler.Source.Scanner.LineIndex as Lines;
+uses Compiler.Source.Diagnostics.LineIndex as Lines;
 uses Compiler.Source.Text as SourceText;
 
 @Test.Fact

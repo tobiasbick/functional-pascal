@@ -276,20 +276,5 @@ begin
   return Here;
 end function;
 
-// Return the implementation selected for Routine's runtime binding.
-public function SelectedRoutine(State: Mem.Address; Routine: uint64): uint64;
-begin
-  const Prog: Program.Module := Code.Program();
-  if Routine >= cast Prog.Routines.Length() as uint64 then
-    return Routine;
-  end if;
-  const Entry: uint64 := Routines.Entry(Prog, Routine);
-  return if Entry = cast 0 as uint64 then
-    Routine
-  else
-    Code.Slot(State, Code.EntryRoutines, Entry)
-  end if;
-end function;
-
 end unit;
 

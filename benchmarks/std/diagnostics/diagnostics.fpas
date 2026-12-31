@@ -46,7 +46,6 @@ end function;
 function NeverBuildFields(): array of Log.Field;
 begin
   panic('Lazy field builder must not run for disabled severity');
-  return [];
 end function;
 
 function RunLogDisabled(Rounds: int64): uint64;

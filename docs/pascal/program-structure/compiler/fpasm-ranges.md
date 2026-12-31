@@ -349,7 +349,7 @@ The results include the compiler and decoder changes.
 The gzip cases took 17% to 22% less time on Windows. The Linux decoder took 3% less time.
 The other two Linux gzip workloads won 7 of 15 pairs each.
 
-The [prefix table](../../std/compress/deflate.md#huffman-symbols-and-matches) uses up to 1 KiB for 512 entries.
+The [prefix table](../../std/compress/deflate.md#block-boundaries-and-memory) uses up to 1 KiB for 512 entries.
 The separate process profiles show the same peak heap values on both systems.
 The image benchmark executable grew by 4 KiB on both systems.
 The gzip executable grew by 4.5 KiB on Windows and 4 KiB on Linux.

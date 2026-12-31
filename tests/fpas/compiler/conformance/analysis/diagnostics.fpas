@@ -10,7 +10,7 @@ uses Std.Text.Json as Json;
 
 uses Compiler.Source.Diagnostics as Diagnostics;
 uses Compiler.Source.Diagnostics.JsonFields as Fields;
-uses Compiler.Source.Scanner.LineIndex as Lines;
+uses Compiler.Source.Diagnostics.LineIndex as Lines;
 uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
 
 @Test.Fact

@@ -4,11 +4,9 @@ unit Tests.Native.Runtime.Regressions;
 
 uses Std.Io.Fs.Directory as Dir;
 uses Std.Io.Fs.File as File;
-uses Std.Process.Child as Child;
 uses Std.Test as Test;
 uses Std.Test.Assert as Assert;
 uses Std.Text.Json as Json;
-uses Std.Text.Utf8 as Utf8;
 
 uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
 

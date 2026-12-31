@@ -19,6 +19,12 @@ const PathReturns: int64 := 2;
 const PathBreaks: int64 := 4;
 const PathContinues: int64 := 8;
 
+type CallerGraph = record
+  public Head: ArrayList.Buffer of int64 := ArrayList.Empty();
+  public Caller: ArrayList.Buffer of int64 := ArrayList.Empty();
+  public Next: ArrayList.Buffer of int64 := ArrayList.Empty();
+end record;
+
 type ReturnFacts = record
   public TypeTable: Types.Table;
   public Bodies: ArrayList.Buffer of int64 := ArrayList.Empty();
@@ -299,15 +305,11 @@ begin
   return -1;
 end function;
 
-function CallersOf(
-  State: Model.WorkspaceSemantics;
-  Facts: ReturnFacts
-): ArrayList.Buffer of ArrayList.Buffer of int64;
+function CallersOf(State: Model.WorkspaceSemantics; Facts: ReturnFacts): CallerGraph;
 begin
-  var Callers: ArrayList.Buffer of ArrayList.Buffer of int64 := ArrayList.Empty();
-  const Empty: ArrayList.Buffer of int64 := ArrayList.Empty();
+  var Callers: CallerGraph := CallerGraph();
   for Id: int64 := 0 to State.SymbolCount - 1 do
-    ArrayList.Append(var Callers, Empty);
+    ArrayList.Append(var Callers.Head, -1);
   end for;
 
   for Item: Model.UnitSemantics in State.Units do
@@ -330,9 +332,11 @@ begin
         then
           continue;
         end if;
-        var List: ArrayList.Buffer of int64 := ArrayList.Get(Callers, Callee);
-        ArrayList.Append(var List, Caller);
-        ArrayList.Set(var Callers, Callee, List);
+        const EdgeId: int64 := ArrayList.Length(Callers.Caller);
+        const Prev: int64 := ArrayList.Get(Callers.Head, Callee);
+        ArrayList.Append(var Callers.Caller, Caller);
+        ArrayList.Append(var Callers.Next, Prev);
+        ArrayList.Set(var Callers.Head, Callee, EdgeId);
       end for;
     end for;
   end for;
@@ -346,7 +350,7 @@ procedure DiscoverReturns(
   var Facts: ReturnFacts
 );
 begin
-  const Callers: ArrayList.Buffer of ArrayList.Buffer of int64 := CallersOf(State, Facts);
+  const Callers: CallerGraph := CallersOf(State, Facts);
   var Pending: ArrayList.Buffer of int64 := Routines;
   var Queued: ArrayList.Buffer of boolean := ArrayList.Empty();
   for Id: int64 := 0 to State.SymbolCount - 1 do
@@ -371,16 +375,17 @@ begin
     end if;
 
     ArrayList.Set(var Facts.MayReturn, Id, true);
-    const Affected: ArrayList.Buffer of int64 := ArrayList.Get(Callers, Id);
-    for Slot: int64 := 0 to ArrayList.Length(Affected) - 1 do
-      const Caller: int64 := ArrayList.Get(Affected, Slot);
+    var Edge: int64 := ArrayList.Get(Callers.Head, Id);
+    while Edge >= 0 do
+      const Caller: int64 := ArrayList.Get(Callers.Caller, Edge);
+      Edge := ArrayList.Get(Callers.Next, Edge);
       if ArrayList.Get(Queued, Caller) or ArrayList.Get(Facts.MayReturn, Caller) then
         continue;
       end if;
 
       ArrayList.Set(var Queued, Caller, true);
       ArrayList.Append(var Pending, Caller);
-    end for;
+    end while;
   end while;
 end procedure;
 

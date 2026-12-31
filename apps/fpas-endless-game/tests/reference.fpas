@@ -4,7 +4,6 @@ unit Tests.Reference;
 
 uses Std.Game as Game;
 uses Std.Game.Scene2D as S;
-uses Std.Game.Tilemap as Tm;
 uses Std.Graphics as G;
 uses Std.Test as Test;
 uses Std.Test.Assert as Assert;

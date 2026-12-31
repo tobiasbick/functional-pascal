@@ -48,7 +48,10 @@ begin
   return S.StartsWith(
     Path,
     'src/snapshot/'
-  ) or S.StartsWith(Path, 'src/cui/') or S.StartsWith(Path, 'third-party/cui/')
+  ) or S.StartsWith(Path, 'src/cui/') or (S.StartsWith(
+    Path,
+    'third-party/cui/'
+  ) and not S.EndsWith(Path, '.md'))
     or S.StartsWith(Path, 'tools/bootstrap/') or S.StartsWith(Path, 'src/fpas/runtime/')
     or (Path in [
     'bootstrap.sh', 'bootstrap.ps1',

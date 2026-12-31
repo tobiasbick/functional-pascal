@@ -4,10 +4,10 @@ unit Compiler.Source.Scanner;
 
 uses Compiler.Source.DiagnosticCodes as Codes;
 uses Compiler.Source.Diagnostics as Diagnostics;
+uses Compiler.Source.Diagnostics.LineIndex as Lines;
 uses Compiler.Source.Directives as Directives;
 uses Compiler.Source.Scanner.Characters as Characters;
 uses Compiler.Source.Scanner.Lexeme as Lexeme;
-uses Compiler.Source.Scanner.LineIndex as Lines;
 uses Compiler.Source.Scanner.Tokens as Tokens;
 
 // End-of-input token kind.

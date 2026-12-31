@@ -30,6 +30,7 @@ The C toolchain builds Stage 1 from the [generated compiler and runtime](../buil
 Stage 1 reads the compiler project and the standard library from the checkout.
 
 Stage 1 builds the [runtime archive](../build/runtime-archive.md) and the native compiler with the [FPAS backend](native-backend.md).
+The runtime entry program is [runtime.fpas](../../../../src/fpas/runtime/runtime.fpas).
 For [distribution](../build/distribution.md#verification), that compiler rebuilds the runtime and then itself.
 Both outputs must match the Stage 1 outputs byte for byte.
 

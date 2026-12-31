@@ -25,7 +25,6 @@ const OpShiftLeftLogical: int64 := 196;
 const OpBitwiseOr: int64 := 197;
 const OpBitwiseXor: int64 := 198;
 const OpSelectionMerge: int64 := 247;
-const OpBranch: int64 := 249;
 const OpBranchConditional: int64 := 250;
 
 const GlslFAbs: int64 := 4;

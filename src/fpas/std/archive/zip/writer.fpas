@@ -3,7 +3,6 @@
 unit Std.Archive.Zip.Writer;
 
 uses Std.Archive.Zip.Format as Format;
-uses Std.Bytes as Bytes;
 uses Std.Bytes.Binary as Binary;
 uses Std.Collections.ArrayList as ArrayList;
 uses Std.Compress.Crc32 as Crc32;

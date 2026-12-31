@@ -28,7 +28,6 @@ uses Compiler.Backend.X64.Machine.Transfers as Transfers;
 uses Compiler.Backend.X64.Machine.Updates as Updates;
 uses Compiler.Backend.X64.Machine.VectorLoop as VectorLoop;
 uses Compiler.Backend.X64.PcTable as PcTable;
-uses Compiler.Backend.X64.Stubs as Stubs;
 uses Compiler.Backend.X64.Vex as Vex;
 uses Compiler.Source.Target.Features as Cpu;
 uses Compiler.Ssa.Opcodes as Op;
@@ -236,7 +235,7 @@ begin
         const Target: uint64 := if Indirect then
           cast 0 as uint64
         else
-          Stubs.SelectedRoutine(State, Step.Aux0)
+          Code.SelectedRoutine(State, Step.Aux0)
         end if;
         TailCalls.Emit(F, Step.Inputs, Target, Indirect, B);
       end if;

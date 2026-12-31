@@ -1,6 +1,6 @@
 // [Documentation](../../../../../../docs/pascal/program-structure/build/compiler-source.md#source)
 
-unit Compiler.Source.Scanner.LineIndex;
+unit Compiler.Source.Diagnostics.LineIndex;
 
 uses Std.Bytes.Scan as Scan;
 uses Std.Collections.ArrayList as ArrayList;

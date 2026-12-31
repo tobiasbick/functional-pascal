@@ -15,7 +15,6 @@ uses Compiler.Backend.X64.Machine.CMemory as CMemory;
 uses Compiler.Backend.X64.Machine.Counts as Counts;
 uses Compiler.Backend.X64.Machine.Objects as Objects;
 uses Compiler.Backend.X64.Raw as Raw;
-uses Compiler.Backend.X64.Stubs as Stubs;
 uses Compiler.Backend.X64.Tasks as Tasks;
 uses Compiler.Source.Files.RuntimeArchive as Archive;
 uses Compiler.Ssa.Opcodes as Op;
@@ -150,7 +149,7 @@ begin
         F.State,
         Encoding.Rax,
         Code.TargetCallback,
-        Stubs.SelectedRoutine(F.State, Step.Aux0)
+        Code.SelectedRoutine(F.State, Step.Aux0)
       );
       Frame.SaveValue(F, Step.Destination);
     when Op.RuntimeStack:

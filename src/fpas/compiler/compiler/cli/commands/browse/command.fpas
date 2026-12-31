@@ -18,8 +18,8 @@ uses Compiler.Cli.Shared.Diagnostics as Reports;
 uses Compiler.Cli.Shared.Options as Options;
 uses Compiler.Cli.Shared.Paging as Paging;
 uses Compiler.Source.Diagnostics as Diag;
+uses Compiler.Source.Diagnostics.LineIndex as Lines;
 uses Compiler.Source.Files.Fingerprints as Hash;
-uses Compiler.Source.Scanner.LineIndex as Lines;
 uses Compiler.Source.Text as Text;
 
 function Optional(Call: Cli.Invocation; Key: string): string;

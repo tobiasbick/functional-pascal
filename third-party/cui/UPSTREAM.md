@@ -16,8 +16,8 @@ See the [native window loop](../../docs/pascal/std/ui/gui/host.md#native-window-
 ## Core-only build
 
 The [CUI build](../../docs/pascal/program-structure/build/cui-build.md) keeps `upstream/cui.c` and `upstream/cui.h` unmodified.
-At build time, [cmake/cui-core.cmake](../../cmake/cui-core.cmake) writes `cui_core.c` without `cui_render_gl.c`.
-[cmake/cui.cmake](../../cmake/cui.cmake) defines `CUI_NO_APP` to omit the CUI window and app layer.
+At build time, [core.fpas](../../src/fpas/compiler/compiler/cli/commands/sdk/cui/core.fpas) writes `cui_core.c` without `cui_render_gl.c`.
+[native.fpas](../../src/fpas/compiler/compiler/cli/commands/sdk/native.fpas) defines `CUI_NO_APP` to omit the CUI window and app layer.
 Desktop windows use `Std.Ui.Window`, FPAS Vulkan, and the CUI software rasterizer.
 
 ## Native integration
@@ -49,7 +49,7 @@ The stb notice reproduces the dual-license text in the amalgamated source.
 ## Browser module
 
 The [web shim](web/shim/libc.c) and its [headers](web/shim/include/) come from `web/shim` at the same revision.
-The [verification build](../../cmake/cui-web.cmake) compiles the core through the [widget bridge](../../src/web/widgets.c).
+The [verification build](../../src/fpas/compiler/compiler/cli/commands/sdk/cui/web.fpas) compiles the core through the [widget bridge](../../src/web/widgets.c).
 It links the result with the shim and the [FPAS adapter](../../src/web/bridge.c).
 The build redirects two definitions in the temporary core for accessible activation and browser file lists.
 The source snapshot stays unchanged.

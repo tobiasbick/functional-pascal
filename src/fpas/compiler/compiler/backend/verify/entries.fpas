@@ -7,7 +7,6 @@ uses Std.Collections.ArrayList as ArrayList;
 uses Compiler.Backend.Bindings.Imports as Imports;
 uses Compiler.Backend.Code as Code;
 uses Compiler.Backend.Routines as Routines;
-uses Compiler.Backend.X64.Stubs as Stubs;
 uses Compiler.Source.Files.RuntimeArchive as Archive;
 uses Compiler.Ssa.Model as Ssa;
 uses Compiler.Ssa.Opcodes as Op;
@@ -34,7 +33,7 @@ begin
     return;
   end if;
 
-  const Callee: uint64 := Stubs.SelectedRoutine(State, Target);
+  const Callee: uint64 := Code.SelectedRoutine(State, Target);
   case Routines.Entry(Prog, Callee) of
     when RawAllocate:
       Work.Access := Work.Access or UsesAllocate;

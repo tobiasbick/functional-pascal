@@ -12,7 +12,6 @@ uses Compiler.Backend.X64.Object.Codec as ObjectCodec;
 uses Compiler.Backend.X64.Object.Keys as ObjectKeys;
 uses Compiler.Backend.X64.Object.Manifest as ObjectManifest;
 uses Compiler.Backend.X64.Object.Model as UnitObject;
-uses Compiler.Backend.X64.Stubs as Stubs;
 uses Compiler.Source.Scanner.Characters as Characters;
 uses Compiler.Ssa.Program as Program;
 uses Runtime.Memory as Mem;
@@ -355,7 +354,7 @@ begin
       when Code.TargetData:
         Code.RecordFixup(State, Site, Code.TargetData, Start + cast LinkRef as uint64);
       when Code.TargetFunction, Code.TargetCallback:
-        const TargetSlot: uint64 := Stubs.SelectedRoutine(State, Targets[Table.Names + LinkRef]);
+        const TargetSlot: uint64 := Code.SelectedRoutine(State, Targets[Table.Names + LinkRef]);
         Code.RecordFixup(State, Site, cast LinkKind as uint64, TargetSlot);
       when Code.TargetString:
         var Offset: uint64 := StringOffsets[Table.Strings + LinkRef];

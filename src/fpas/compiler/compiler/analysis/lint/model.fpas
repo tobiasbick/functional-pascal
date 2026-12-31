@@ -5,8 +5,8 @@ unit Compiler.Analysis.Lint.Model;
 uses Std.Io.Fs.Path as Paths;
 
 uses Compiler.Source.Diagnostics as Diagnostics;
+uses Compiler.Source.Diagnostics.LineIndex as Lines;
 uses Compiler.Source.Query as Query;
-uses Compiler.Source.Scanner.LineIndex as Lines;
 
 // Configurable cutoffs inherited from the CLR lint command.
 public type Limits = record

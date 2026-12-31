@@ -7,7 +7,6 @@ uses Compiler.Ssa.Model as Ssa;
 uses Compiler.Ssa.Opcodes as Op;
 uses Compiler.Ssa.Scratch as Scratch;
 uses Compiler.Ssa.Word as Word;
-uses Runtime.Memory as Mem;
 
 // An unsigned inequality gives Index + Width <= Count in mathematical integers.
 // A subtraction must also have a nonnegative result. Index -1 denotes zero.

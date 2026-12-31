@@ -3,7 +3,6 @@
 unit Std.Archive.Zip;
 
 uses Std.Archive.Extract as Extract;
-uses Std.Archive.Paths as Paths;
 uses Std.Archive.Zip.Format as Format;
 uses Std.Archive.Zip.Reader as Reader;
 uses Std.Archive.Zip.Writer as WriterImpl;

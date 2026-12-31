@@ -58,14 +58,12 @@ bin/fpas lint --syntax-only --limit 1000 src/fpas/compiler/compiler-semantic.fpa
 bin/fpas lint --syntax-only --limit 1000 src/fpas/compiler/compiler-backend.fpasproj
 ```
 
-The semantic project reports four namespace cycles.
-The backend reports four cycles and five unused imports.
-Both reports include the same two cycles in [source diagnostics](../../src/fpas/compiler/compiler/source/diagnostics/origin.fpas) and [SSA allocation](../../src/fpas/compiler/compiler/ssa/allocation/stackmaps.fpas).
+The semantic project reports two namespace cycles.
+The backend reports two cycles and no unused imports.
+The shared cycle in [SSA allocation](../../src/fpas/compiler/compiler/ssa/allocation/stackmaps.fpas) appears in both reports.
 
-- Break the two shared cycles and check both reports after each change.
+- Break the shared cycle in SSA allocation and check both reports after the change.
 - Break the other semantic cycles in [declarations](../../src/fpas/compiler/compiler/semantic/declarations/interfaces.fpas) and [call arguments](../../src/fpas/compiler/compiler/semantic/expressions/calls/borrows.fpas).
-- Break the backend cycles between [verification and x64](../../src/fpas/compiler/compiler/backend/verify/entries.fpas) and between [frames and machine code](../../src/fpas/compiler/compiler/backend/x64/frames/earlyreturn.fpas).
-- Check the unused imports on all targets.
-  Lint flags `Program` in [WebAssembly calls](../../src/fpas/compiler/compiler/backend/wasm/calls.fpas), `Layout` in early returns and `Strings`, `Ssa` and `Op` in the [object linker](../../src/fpas/compiler/compiler/backend/x64/object/link.fpas).
+- Break the backend cycle between [frames and machine code](../../src/fpas/compiler/compiler/backend/x64/frames/earlyreturn.fpas).
 - Run both commands again. Require zero errors without a baseline.
   Review the remaining warnings for missing comments, deep nesting and large directories separately.

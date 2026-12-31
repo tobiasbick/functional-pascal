@@ -4,9 +4,8 @@ unit Compiler.Source.Diagnostics.Origin;
 
 uses Compiler.Source.DiagnosticCodes as Codes;
 uses Compiler.Source.Diagnostics as Diagnostics;
+uses Compiler.Source.Diagnostics.LineIndex as Lines;
 uses Compiler.Source.Directives as Directives;
-uses Compiler.Source.Scanner.Lexeme as Lexeme;
-uses Compiler.Source.Scanner.LineIndex as Lines;
 
 // A source coordinate for emitted metadata and internal failures.
 public type SourceLocation = Diagnostics.Location;
@@ -84,16 +83,26 @@ begin
   Lines.Reset();
 end procedure;
 
+function IsAsciiNameStart(Code: int64): boolean;
+begin
+  return ((Code >= 65) and (Code <= 90)) or ((Code >= 97) and (Code <= 122)) or (Code = 95);
+end function;
+
+function IsAsciiDigit(Code: int64): boolean;
+begin
+  return (Code >= 48) and (Code <= 57);
+end function;
+
 function IdentifierPast(Text: array of uint8; Offset: int64): int64;
 begin
   var Past: int64 := Offset;
   if (Offset >= 0) and (Offset < Text.Length())
-    and Lexeme.IsNameStart(cast Text[Offset] as int64)
+    and IsAsciiNameStart(cast Text[Offset] as int64)
   then
     while (Past < Text.Length())
-      and (Lexeme.IsNameStart(
+      and (IsAsciiNameStart(
       cast Text[Past] as int64
-    ) or Lexeme.IsDigit(cast Text[Past] as int64)) do
+    ) or IsAsciiDigit(cast Text[Past] as int64)) do
       Past := Past + 1;
     end while;
   end if;

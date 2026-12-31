@@ -7,7 +7,6 @@ uses Compiler.Backend.Routines as Routines;
 uses Compiler.Backend.Types as Types;
 uses Compiler.Backend.X64.Object.Link as ObjectLink;
 uses Compiler.Backend.X64.Object.Model as UnitObject;
-uses Compiler.Backend.X64.Stubs as Stubs;
 uses Compiler.Ssa.Model as Ssa;
 uses Compiler.Ssa.Opcodes as Op;
 uses Compiler.Ssa.Program as Program;
@@ -340,7 +339,7 @@ begin
           break;
         end if;
 
-        Past := Add(Prog, Marks, Queue, Past, Stubs.SelectedRoutine(State, Callee));
+        Past := Add(Prog, Marks, Queue, Past, Code.SelectedRoutine(State, Callee));
       end for;
 
       for GlobalIdx: uint64 in Info.Globals do
@@ -389,7 +388,7 @@ begin
           Code.SetSlot(State, Code.CallbackSignatures, Step.Aux0, Step.Aux1);
           Past := Add(Prog, Marks, Queue, Past, Step.Aux0);
         elsif (Kind = Op.Call) or (Kind = Op.RuntimeCallback) then
-          const Callee: uint64 := Stubs.SelectedRoutine(State, Step.Aux0);
+          const Callee: uint64 := Code.SelectedRoutine(State, Step.Aux0);
           Past := Add(Prog, Marks, Queue, Past, Callee);
         elsif Kind in [Op.MakeClosure, Op.MakeAggregate, Op.MakeOwnedObject] then
           const Target: uint64 := ConstructorTarget(Prog, Graph, Step);

@@ -18,7 +18,12 @@ type Arc = record
   public Site: Query.Span;
 end record;
 
-type Adjacency = ArrayList.Buffer of ArrayList.Buffer of Arc;
+type Adjacency = record
+  public Head: ArrayList.Buffer of int64 := ArrayList.Empty();
+  public Tail: ArrayList.Buffer of int64 := ArrayList.Empty();
+  public Items: ArrayList.Buffer of Arc := ArrayList.Empty();
+  public Next: ArrayList.Buffer of int64 := ArrayList.Empty();
+end record;
 
 // A directed graph with stable vertex IDs and the first source location for each edge.
 public type Edges = record
@@ -51,9 +56,15 @@ public function Empty(): Edges;
 begin
   return Edges(
     Ids := Maps.Empty(Maps.HashText), Names := ArrayList.Empty(),
-    Links := Maps.Empty(HashPair), Adjacent := ArrayList.Empty()
+    Links := Maps.Empty(HashPair), Adjacent := Adjacency()
   );
 end function;
+
+procedure AddVertex(var Rows: Adjacency);
+begin
+  ArrayList.Append(var Rows.Head, -1);
+  ArrayList.Append(var Rows.Tail, -1);
+end procedure;
 
 function Vertex(var Graph: Edges; Name: string): int64;
 begin
@@ -64,17 +75,24 @@ begin
       const Id: int64 := ArrayList.Length(Graph.Names);
       Maps.Set(var Graph.Ids, Name, Id);
       ArrayList.Append(var Graph.Names, Name);
-      const Row: ArrayList.Buffer of Arc := ArrayList.Empty();
-      ArrayList.Append(var Graph.Adjacent, Row);
+      AddVertex(var Graph.Adjacent);
       return Id;
   end case;
 end function;
 
 procedure AppendArc(var Rows: Adjacency; FromId: int64; Item: Arc);
 begin
-  var Row: ArrayList.Buffer of Arc := ArrayList.Get(Rows, FromId);
-  ArrayList.Append(var Row, Item);
-  ArrayList.Set(var Rows, FromId, Row);
+  const EdgeId: int64 := ArrayList.Length(Rows.Items);
+  ArrayList.Append(var Rows.Items, Item);
+  ArrayList.Append(var Rows.Next, -1);
+  const Last: int64 := ArrayList.Get(Rows.Tail, FromId);
+  if Last < 0 then
+    ArrayList.Set(var Rows.Head, FromId, EdgeId);
+  else
+    ArrayList.Set(var Rows.Next, Last, EdgeId);
+  end if;
+
+  ArrayList.Set(var Rows.Tail, FromId, EdgeId);
 end procedure;
 
 // Store the first use that connects FromName to ToName. Skip self edges.
@@ -99,13 +117,18 @@ public function Outgoing(Graph: Edges; Name: string): array of Edge;
 begin
   case Maps.TryGet(Graph.Ids, Name) of
     when Some(const Id: int64):
-      const Row: ArrayList.Buffer of Arc := ArrayList.Get(Graph.Adjacent, Id);
-      return array.Generate(
-        ArrayList.Length(Row), function(Index: int64): Edge begin
-          const Item: Arc := ArrayList.Get(Row, Index);
-          return Edge(Name := ArrayList.Get(Graph.Names, Item.Target), Site := Item.Site);
-        end function
-      );
+      var ResultEdges: ArrayList.Buffer of Edge := ArrayList.Empty();
+      var At: int64 := ArrayList.Get(Graph.Adjacent.Head, Id);
+      while At >= 0 do
+        const Item: Arc := ArrayList.Get(Graph.Adjacent.Items, At);
+        ArrayList.Append(
+          var ResultEdges,
+          Edge(Name := ArrayList.Get(Graph.Names, Item.Target), Site := Item.Site)
+        );
+        At := ArrayList.Get(Graph.Adjacent.Next, At);
+      end while;
+
+      return ArrayList.Finish(ResultEdges);
     when None:
       return [];
   end case;
@@ -113,18 +136,18 @@ end function;
 
 function Reverse(Graph: Edges): Adjacency;
 begin
-  var ResultRows: Adjacency := ArrayList.Empty();
-  const EmptyRow: ArrayList.Buffer of Arc := ArrayList.Empty();
+  var ResultRows: Adjacency := Adjacency();
   for Id: int64 := 0 to ArrayList.Length(Graph.Names) - 1 do
-    ArrayList.Append(var ResultRows, EmptyRow);
+    AddVertex(var ResultRows);
   end for;
 
   for FromId: int64 := 0 to ArrayList.Length(Graph.Names) - 1 do
-    const Row: ArrayList.Buffer of Arc := ArrayList.Get(Graph.Adjacent, FromId);
-    for At: int64 := 0 to ArrayList.Length(Row) - 1 do
-      const Item: Arc := ArrayList.Get(Row, At);
+    var At: int64 := ArrayList.Get(Graph.Adjacent.Head, FromId);
+    while At >= 0 do
+      const Item: Arc := ArrayList.Get(Graph.Adjacent.Items, At);
       AppendArc(var ResultRows, Item.Target, Arc(Target := FromId, Site := Item.Site));
-    end for;
+      At := ArrayList.Get(Graph.Adjacent.Next, At);
+    end while;
   end for;
 
   return ResultRows;
@@ -159,13 +182,15 @@ begin
         else
           ArrayList.Append(var Visited, Id);
         end if;
-        const Row: ArrayList.Buffer of Arc := ArrayList.Get(Graph, Id);
-        for At: int64 := 0 to ArrayList.Length(Row) - 1 do
-          const Next: int64 := ArrayList.Get(Row, At).Target;
+        var At: int64 := ArrayList.Get(Graph.Head, Id);
+        while At >= 0 do
+          const Next: int64 := ArrayList.Get(Graph.Items, At).Target;
           if not ArrayList.Get(Seen, Next) then
             ArrayList.Append(var Stack, Step(Vertex := Next));
           end if;
-        end for;
+
+          At := ArrayList.Get(Graph.Next, At);
+        end while;
       when None:
         return;
     end case;
@@ -175,7 +200,7 @@ end procedure;
 // Return the cyclic strongly connected components, with the names in each component sorted.
 public function Cycles(Graph: Edges): array of array of string;
 begin
-  const Reversed: ArrayList.Buffer of ArrayList.Buffer of Arc := Reverse(Graph);
+  const Reversed: Adjacency := Reverse(Graph);
   var Unseen: ArrayList.Buffer of boolean := ArrayList.Empty();
   for Id: int64 := 0 to ArrayList.Length(Graph.Names) - 1 do
     ArrayList.Append(var Unseen, false);

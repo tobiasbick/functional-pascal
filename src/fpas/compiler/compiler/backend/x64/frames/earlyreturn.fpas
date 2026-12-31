@@ -12,7 +12,6 @@ uses Compiler.Backend.X64.Machine.Operands as Operands;
 uses Compiler.Backend.X64.Machine.Transfers as Transfers;
 uses Compiler.Backend.X64.Xmm as Xmm;
 uses Compiler.Ssa.Opcodes as Op;
-uses Runtime.Layout as Layout;
 uses Runtime.Memory as Mem;
 
 // Accept only a direct return of the argument or one rematerialized integer constant.

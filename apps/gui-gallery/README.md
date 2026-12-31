@@ -383,11 +383,7 @@ Select **Take the tour** to inspect the controls and simulated levels. The mixer
 
 ## Files
 
-Select Files or run `files`. Browse a folder, choose a path, move sample rows or type `help`. The dialogs do not write files. For `ls`, the host reads the current folder and sends the entries to the page update.
-In a browser, choose files with F4 or a folder with Shift+F4 while the list has focus. You can also drop files on the canvas.
-The list and `ls` show only entries from the last selection. The gallery does not request file contents.
-A new selection replaces the previous tree.
-
+Select Files or run `files`. Browse a folder, choose a path, move sample rows, or type `help`. Dialogs do not write files; `ls` reads the current folder into the page update. In a browser, use F4 for files, Shift+F4 for a folder, or drop files on the canvas. Only entries from the last selection are shown without reading file contents; a new selection replaces the previous tree.
 [Page](src/pages/files/view.fpas) · [Update](src/pages/files/update.fpas) · [State](src/pages/files/state.fpas) · [Directory access](src/pages/files/host.fpas)
 
 ## Developer tools
@@ -414,8 +410,7 @@ Run `canvas`. [Edit the board](src/pages/canvas/view.fpas), change the text styl
 
 ## Voice
 
-Run `voice` to [play a note, record, cancel or send](src/pages/voice/view.fpas), mute or end the call and seek in the clip. [Update logic](src/pages/voice/update.fpas)
-The [model](src/pages/voice/state.fpas) simulates speech at 20 Hz with no audio device. Leaving Voice stops the clock. The gallery ignores queued ticks while another page is visible. [Tests](tests/voice.fpas) cover playback, recording and timing. See Voice and the [CUI reference](tests/reference/voicepage.fpas).
+Run `voice` to [play a note, record, cancel, or send](src/pages/voice/view.fpas), mute or end the call, and seek. [Update logic](src/pages/voice/update.fpas). The [model](src/pages/voice/state.fpas) simulates speech at 20 Hz without an audio device and stops when leaving Voice; queued ticks are ignored on other pages. [Tests](tests/voice.fpas) cover playback, recording, and timing. See Voice and the [CUI reference](tests/reference/voicepage.fpas).
 
 ## App chrome
 
@@ -443,16 +438,8 @@ Run `fpas run tests/verify.fpasproj -- fast` without a display. Use `full` for [
 
 ### Pixel test
 
-The [capture helper](src/shared/screenshot.fpas) calls `Gui.SavePng` for a requested screenshot.
-It uses the same initial view as the interactive window.
-
-The [test bindings](docs/reference.md) use the installed SDK. Follow the [display and FFmpeg instructions](docs/verification.md#select-a-run).
-For the workspace suite alone, run `fpas test --jobs 1 gui-gallery.workspace`. Nested builds use `fpas` from `PATH` or `FPAS_APP_TEST_COMPILER`.
-The gallery and reference render the same number of frames for the navigation scenes.
-The dark comparison starts the reference with the dark theme and violet accent.
-
-The tests compare every RGBA pixel against direct CUI at scale one with the software renderer.
-They capture frame one for the empty window and grid. Navigation captures wait for animations to settle.
+The [capture helper](src/shared/screenshot.fpas) calls `Gui.SavePng` with the initial view. The [test bindings](docs/reference.md) use the installed SDK; follow the [display and FFmpeg instructions](docs/verification.md#select-a-run). For the workspace suite alone, run `fpas test --jobs 1 gui-gallery.workspace` (nested builds use `fpas` from `PATH` or `FPAS_APP_TEST_COMPILER`). The gallery and reference render the same frame count; the dark comparison uses the dark theme and violet accent.
+Tests compare every RGBA pixel against direct CUI at scale one with the software renderer (frame one for empty window and grid; settled animations for navigation).
 
 | Scene | Capture size in pixels |
 | --- | --- |
@@ -498,49 +485,13 @@ On a mismatch, compare `reference.png` and `actual.png` in the failed capture di
 
 ### CUI reference
 
-For scenes without a fixed clock, the reference program runs `cui_sw_*` and `Std.Ui.Window` directly without `cui_app_*` and submits native CUI widgets. It draws the FPAS branding and Windows caption directly with CUI.
-The [Buttons reference](tests/reference/buttons.fpas) follows `page_buttons` in the pinned CUI gallery. It submits the initial controls and the open confirmation directly to CUI.
-The [scene table](tests/reference/scenes.fpas) maps command names to scenes. It adjusts mouse positions for the 40-point Windows caption.
-The [Planning reference](tests/reference/planningpage.fpas) calls CUI directly for `page_planning`. The [input driver](tests/reference/planninginput.fpas) checks card moves, time changes, task edges and month navigation.
-The [Developer tools reference](tests/reference/devpage.fpas) calls CUI directly for `page_devtools`. It uses the same sample records as the gallery and a masked placeholder for the authorization value.
-The [Canvas reference](tests/reference/canvaspage.fpas) draws the bars and files. Its [editors](tests/reference/canvaseditors.fpas) draw the graph and board.
-The [Creative controls reference](tests/reference/creativepage.fpas) calls CUI directly and checks edits against the gallery model.
-The [Instruments reference](tests/reference/instrumentpage.fpas) submits the shared caffeine samples to CUI directly and checks track edits.
-The [More developer tools reference](tests/reference/inspectpage.fpas) calls CUI directly for `page_devtools2`. It shares the gallery data and native record conversion.
-The [Files reference](tests/reference/filepage.fpas) follows `page_files` with direct CUI calls. Both captures read the same local directory.
-The [Audio reference](tests/reference/audiopage.fpas) follows `page_audio`. The [input driver](tests/reference/audioinput.fpas) checks drags, keys, wheel input and all three tour steps.
-The [AI reference](tests/reference/aipage.fpas) follows `page_ai`. Its [input driver](tests/reference/aiinput.fpas) checks the composer, votes, task progress, sources and disclosures.
-The [Motion reference](tests/reference/motionpage.fpas) follows `page_motion`. Its [input driver](tests/reference/motioninput.fpas) checks controls at 50 ms per frame.
-The [More charts reference](tests/reference/vizpage.fpas) calls CUI directly for `page_viz`. The [input driver](tests/reference/vizinput.fpas) checks hover feedback, Shuffle, the crosshair, pan and zoom.
-If the minute changes during a capture pair, the test captures both images again.
-The week calendar uses the local clock for the current time line.
-The [Social and media reference](tests/reference/socialpage.fpas) calls CUI directly for `page_social`. Both renderers use the same sample strings and generated landscape pixels.
-The [input driver](tests/reference/socialinput.fpas) checks reactions, presence, sales, ticker, slides, zoom, crop, comparison and card flicks.
-The [Code reference](tests/reference/codepage.fpas) calls CUI directly for `page_code`. It checks horizontal scrolling, copy button hover, tree expansion and selected paths and values.
-The [Data grid reference](tests/reference/gridpage.fpas) calls CUI directly for `page_grid`. The [input driver](tests/reference/gridinput.fpas) replays search, chips, sort, resize, scroll, selection, editing and disclosure.
-The [Reader reference](tests/reference/readerpage.fpas) reproduces `page_reader` with CUI calls. It checks nested links, the last heading, the return to the top, wheel input and keyboard activation.
-The [Disclosure reference](tests/reference/disclosurepage.fpas) calls CUI directly for `page_disclosure`. It shares the sample text, step data and landscape generator with the gallery.
-The [input driver](tests/reference/disclosureinput.fpas) checks hover, confirmation, cards, steps, toasts and veils.
-The [Capture reference](tests/reference/capturepage.fpas) follows `page_capture` in `gallery_more.c`.
-The [capture driver](tests/reference/captureinput.fpas) checks drops, clicks, photo changes and strokes.
-The [Pickers reference](tests/reference/pickerpage.fpas) follows `page_pickers` in `gallery_more.c`.
-The [picker driver](tests/reference/pickerinput.fpas) checks the selected values after clicks and drags.
-The [Smart inputs reference](tests/reference/smartpage.fpas) follows `page_inputs` in `gallery_more.c`. The driver compares the final frames for edits, a drag, shortcut capture and the emoji picker.
-The [Actions reference](tests/reference/actionpage.fpas) follows `page_actions` in `gallery_more.c`. The driver compares 32 frames of input at 50 ms per frame by checking the final images.
-It checks the resulting choices, theme, reaction count and confirmation state in the FPAS model.
-The original CUI example keeps a separate switcher value when the moon button changes the theme.
-The reference host updates both controls together to test the [gallery's shared theme](tests/navigationmodel.fpas).
-The [Charts reference](tests/reference/chartpage.fpas) follows `page_charts`. Both paths draw 32 frames at 50 ms per frame. The test compares the initial images at three widths.
-It replays pointer movement, keyboard input and the Grayscale click at width 1080.
-Each input must change the reference image. The gallery must match each result exactly.
-The [Data display reference](tests/reference/datapage.fpas) calls the widgets from `page_data` directly. It uses the original initial selection, sorted rows and invoice values.
-At width 760 the page needs 2400 pixels of height. The fixed frame driver sets this viewport
-independently of the desktop window limit for both captures.
-The other two widths use the gallery executable.
-The [Feedback reference](tests/reference/feedback.fpas) follows `page_feedback`.
-The [fixed frame driver](tests/reference/fixed.fpas) uses 125 ms per frame for Feedback. It draws the reference with CUI and the gallery view with the FPAS renderer.
-The references for [Overlays](tests/reference/overlays.fpas), [Navigation](tests/reference/navigationpage.fpas), [Selection](tests/reference/selection.fpas) and [Inputs](tests/reference/inputs.fpas) follow the corresponding CUI pages. Both captures use the example email address from the CLR gallery.
-The [navigation test](tests/navigationmodel.fpas) checks the captions, order, and icons against the reference catalog.
-[Reference program](tests/cui-reference.fpas) · [Reference navigation](tests/reference/navigation.fpas) ·
-[Reference catalog](tests/navigationcatalog.fpas) ·
-[CUI snapshot](https://github.com/tobiasbick/CUI/tree/f6e58e61ab16ee3f4a51ab1eb6266c65f8a78d25)
+For scenes without a fixed clock, the reference program runs `cui_sw_*` and `Std.Ui.Window` directly without `cui_app_*` and submits native CUI widgets with FPAS branding and the Windows caption.
+- **Navigation and forms:** [Buttons](tests/reference/buttons.fpas) (`page_buttons`, initial controls and confirmation), [scene table](tests/reference/scenes.fpas) (command map and 40-point caption offset), [Overlays](tests/reference/overlays.fpas), [Navigation](tests/reference/navigationpage.fpas), [Selection](tests/reference/selection.fpas), [Inputs](tests/reference/inputs.fpas) (matching CLR gallery example email), [Smart inputs](tests/reference/smartpage.fpas) (`page_inputs` in `gallery_more.c`: edits, drag, shortcut capture, emoji picker), [Actions](tests/reference/actionpage.fpas) (`page_actions` in `gallery_more.c`: 32 frames at 50 ms, syncing switcher and moon theme via the [gallery's shared theme](tests/navigationmodel.fpas)).
+- **Pickers and capture:** [Pickers](tests/reference/pickerpage.fpas) and [driver](tests/reference/pickerinput.fpas) (`page_pickers` in `gallery_more.c`), [Capture](tests/reference/capturepage.fpas) and [driver](tests/reference/captureinput.fpas) (`page_capture` in `gallery_more.c`: drops, clicks, photo changes, strokes).
+- **Disclosure, reading, and data:** [Disclosure](tests/reference/disclosurepage.fpas) and [driver](tests/reference/disclosureinput.fpas) (`page_disclosure`: hover, confirmation, cards, steps, toasts, veils), [Reader](tests/reference/readerpage.fpas) (`page_reader`: nested links, last heading, return to top, wheel, keyboard), [Data grid](tests/reference/gridpage.fpas) and [driver](tests/reference/gridinput.fpas) (`page_grid`: search, chips, sort, resize, scroll, selection, editing, disclosure), [Data display](tests/reference/datapage.fpas) (`page_data`; 2400 px height at width 760 uses the fixed frame driver), [Code](tests/reference/codepage.fpas) (`page_code`: horizontal scroll, copy hover, tree expansion, selection), [Feedback](tests/reference/feedback.fpas) and [fixed frame driver](tests/reference/fixed.fpas) (`page_feedback`, 125 ms per frame).
+- **Charts and planning:** [Charts](tests/reference/chartpage.fpas) (`page_charts`, 32 frames at 50 ms, pointer, keyboard, Grayscale click at 1080), [More charts](tests/reference/vizpage.fpas) and [driver](tests/reference/vizinput.fpas) (`page_viz`: hover, Shuffle, crosshair, pan, zoom), [Planning](tests/reference/planningpage.fpas) and [driver](tests/reference/planninginput.fpas) (`page_planning`: card moves, times, edges, months; recaptures if the minute changes during the week-calendar pair).
+- **Media, motion, and AI:** [Social and media](tests/reference/socialpage.fpas) and [driver](tests/reference/socialinput.fpas) (`page_social`: reactions, presence, sales, ticker, slides, zoom, crop, comparison, card flicks), [Motion](tests/reference/motionpage.fpas) and [driver](tests/reference/motioninput.fpas) (`page_motion`, 50 ms per frame), [AI](tests/reference/aipage.fpas) and [driver](tests/reference/aiinput.fpas) (`page_ai`: composer, votes, task progress, sources, disclosures), [Audio](tests/reference/audiopage.fpas) and [driver](tests/reference/audioinput.fpas) (`page_audio`: drags, keys, wheel, three tour steps).
+- **Files, tools, and editors:** [Files](tests/reference/filepage.fpas) (`page_files`, shared local directory), [Developer tools](tests/reference/devpage.fpas) (`page_devtools`, masked authorization placeholder), [More developer tools](tests/reference/inspectpage.fpas) (`page_devtools2`), [Canvas](tests/reference/canvaspage.fpas) and [editors](tests/reference/canvaseditors.fpas) (bars, files, graph, board), [Creative controls](tests/reference/creativepage.fpas), [Instruments](tests/reference/instrumentpage.fpas) (caffeine samples, track edits).
+
+The [navigation test](tests/navigationmodel.fpas) checks captions, order, and icons against the reference catalog.
+[Reference program](tests/cui-reference.fpas) · [Reference navigation](tests/reference/navigation.fpas) · [Reference catalog](tests/navigationcatalog.fpas) · [CUI snapshot](https://github.com/tobiasbick/CUI/tree/f6e58e61ab16ee3f4a51ab1eb6266c65f8a78d25)

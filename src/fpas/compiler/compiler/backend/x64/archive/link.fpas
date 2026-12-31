@@ -5,7 +5,6 @@ unit Compiler.Backend.X64.Archive.Link;
 uses Compiler.Backend.Bindings.Imports as Imports;
 uses Compiler.Backend.Code as Code;
 uses Compiler.Backend.Code.Platform as Platform;
-uses Compiler.Backend.X64.Stubs as Stubs;
 uses Compiler.Source.Files.RuntimeArchive as Archive;
 uses Compiler.Ssa.Program as Program;
 uses Runtime.Memory as Mem;
@@ -59,7 +58,7 @@ begin
           return 'invalid runtime symbol';
         end if;
 
-        Ref := Stubs.SelectedRoutine(State, cast Value as uint64);
+        Ref := Code.SelectedRoutine(State, cast Value as uint64);
       when Code.TargetString:
         if Value >= TextCount then
           return 'invalid runtime literal';

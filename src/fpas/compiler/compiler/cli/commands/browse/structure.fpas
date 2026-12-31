@@ -7,8 +7,8 @@ uses Std.Text.Strings as S;
 
 uses Compiler.Cli.Commands.Browse.Report as Report;
 uses Compiler.Source.Diagnostics as Diag;
+uses Compiler.Source.Diagnostics.LineIndex as Lines;
 uses Compiler.Source.Directives as Directives;
-uses Compiler.Source.Scanner.LineIndex as Lines;
 uses Compiler.Source.Text as Text;
 uses Compiler.Syntax.Nodes as Nodes;
 uses Compiler.Syntax.Parser as Parser;

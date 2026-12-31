@@ -138,110 +138,34 @@ between assertions, compound comparisons, and dictionary key hashing.
 
 ### Scalar SSA
 
-The [intrinsic pass](../../../../src/fpas/compiler/compiler/ssa/passes/intrinsics.fpas) recognizes resolved SDK specializations and checks the [word signature](../../../../src/fpas/compiler/compiler/ssa/word.fpas).
-The [FPASM verifier](fpasm.md#compiler-sources) uses the same integer operations and separate span and vector checks.
-The [frontend](../build/compiler-source.md#image) emits typed SSA operations into basic blocks as it visits the checked AST.
-Loop labels and terminators close blocks. Forward branches refer to source sites until the frontend resolves their targets.
-At routine completion, the frontend removes unreachable blocks and assigns frame slots.
-One word per register holds its type ID, role, pin flag and address flag.
-A later address use also pins earlier reads and writes of the same binding.
-SSA construction renames definitions, adds block parameters at joins, and initializes undefined live-in values to zero.
-It assigns definition IDs in source order. Each ID identifies its original register in a temporary list.
-The compiler reads all operands before it installs the destination ID of an instruction.
-After it knows the number of IDs, it copies the types, roles and tracing flags into arrays of that size.
-Each block stores IDs only for live or defined registers.
-The position of a register equals its word offset plus the count of lower set bits in that word.
-When an outgoing ID changes, only the successor blocks need another visit.
-The verifier builds a dominator tree for each graph. It stores each subtree as an interval in preorder.
-An interval comparison checks dominance in constant time per use. Common subexpression elimination visits blocks in the same order.
-For a single block or an entry with one edge to the only other block, the compiler constructs the tree without temporary traversal buffers.
+The [intrinsic pass](../../../../src/fpas/compiler/compiler/ssa/passes/intrinsics.fpas) recognizes resolved SDK specializations and checks the [word signature](../../../../src/fpas/compiler/compiler/ssa/word.fpas). The [FPASM verifier](fpasm.md#compiler-sources) shares the integer operations with separate span and vector checks.
+The [frontend](../build/compiler-source.md#image) emits typed SSA into basic blocks as it visits the checked AST. Loop labels and terminators close blocks, and forward branches refer to source sites until resolved. At routine completion, the frontend drops unreachable blocks and assigns frame slots.
+One word per register holds its type ID, role, pin flag, and address flag; a later address use pins earlier accesses of the same binding. SSA construction renames definitions, inserts block parameters at joins, initializes undefined live-ins to zero, and assigns definition IDs in source order. Operands are read before installing the destination ID; once the ID count is known, types, roles, and tracing flags are copied to dense arrays.
+Each block stores IDs only for live or defined registers, indexed by word offset plus the count of lower set bits. When an outgoing ID changes, only successor blocks are revisited. The verifier builds a dominator tree storing each subtree as a preorder interval for constant-time dominance checks; CSE visits blocks in the same order. Single-block and trivial two-block graphs build the tree without temporary traversal buffers.
 
-SSA construction, register allocation and stack maps use the same solver for live values or frame slots.
-The solver visits blocks in descending order.
-The first pass schedules blocks with an edge to themselves or to a lower block ID.
-When the live values at a block entry change, the solver schedules its predecessors.
-Each block can have only one pending visit, even if both branch edges reach the same target.
+SSA construction, register allocation, and stack maps share one solver that visits blocks in descending order. The first pass schedules blocks with self-edges or back-edges; when entry liveness changes, predecessors are queued at most once even if both branch edges share a target.
+Frame construction owns live intervals and live-out bit sets until stack maps finish. The solver extends intervals only over set bits and counts calls across each operation and terminator (including scheduler polls); equal counts at interval ends mean no call crosses the interval.
 
-Frame construction owns the live intervals and the live-out bit sets until it finishes the stack maps.
-The solver visits only the set bits when it extends an interval. It counts calls through each operation
-and terminator. Two equal counts at the ends of an interval mean that no call crosses the interval.
-The register allocator and stack maps read these same counts, including scheduler polls.
+In release builds, the driver runs a two-phase SSA pipeline across reachable program routines. Phase one lowers `Std.Math.Sqrt` to `Op.FloatSqrt` and `Std.Math.Abs` to `Op.FloatAbs`, turns self-recursive tail calls into loop back-edges, runs constant propagation, CFG simplification, CSE (including pure `Op.GetField` reads), and DCE, and marks small loop-free leaf routines for inlining.
 
-In release builds, the driver runs a two-phase SSA pipeline across all reachable program routines.
-Phase one lowers `Std.Math.Sqrt` to `Op.FloatSqrt` and `Std.Math.Abs` to `Op.FloatAbs`, lowers self-recursive tail calls to loop back-edges, runs constant propagation, CFG simplification,
-common subexpression elimination (including pure `Op.GetField` reads), and dead code elimination, and marks small loop-free leaf routines for inlining.
+Constant propagation evaluates direct [pure scalar calls](../../language/functions/pure.md#compiler-optimization) with known integer or Boolean arguments (no captures, pinned slots, or debugger state; limits of 128 SSA values and 512 executed steps). It transfers block arguments simultaneously, follows the selected branch, uses scalar folding rules, and checks `uint64` divisors; any failure, nested call, or exhausted budget keeps the original call. CSE can reuse a dominating call with matching target and operands.
 
-Constant propagation evaluates direct [pure scalar calls](../../language/functions/pure.md#compiler-optimization) with known integer or Boolean arguments.
-The evaluator requires a body without captures, pinned slots or debugger state.
-It limits the graph to 128 SSA values and the executed path to 512 instructions, terminators and block parameter assignments.
-It transfers block arguments simultaneously and follows only the selected branch.
-It uses the scalar folding rules and checks the divisor for `uint64` division and remainder.
-A failure, unknown operation, nested call or exhausted budget leaves the original call in place.
-Common subexpression elimination can reuse a dominating call with the same target and ordered operand IDs.
+Module optimization devirtualizes zero-capture closure calls, splices small capturing closures at call sites, runs up to three bottom-up inlining rounds with SROA and CSE, and specializes higher-order routines with known zero-capture closures. Phase two inlines hot leaf calls (including trivial wrappers and single-use leaf calls in repeating loops, with a separate cap for non-tiny callees) and [direct calls in loops](native-inlining.md), elides direct local `var` borrows into slot accesses, promotes non-escaping slots with `mem2reg`, applies SROA to non-escaping records and variants, lowers fixed-length array-append loops into pre-allocated `AllocArray` and inline `InitElement` stores, runs scalar cleanup, reduces power-of-two division and remainder, and removes proven bounds checks.
+For the built-in runtime, two reads of the same `var` handle share the first checked value within a block until a call, write, or borrow change ends reuse. Development builds and the C11 snapshot apply the same rule; debug builds verify SSA construction and skip optimization passes.
 
-Module optimization devirtualizes zero-capture closure calls, splices small capturing closures at their call sites,
-promotes wrapper routines through up to three bottom-up inlining rounds with SROA and CSE, and specializes higher-order routines called
-with known zero-capture closures.
-Phase two inlines hot leaf calls (including trivial wrappers and single-use leaf calls inside repeating loops, with a separate site cap for non-tiny callees) and [direct calls in loops](native-inlining.md).
-It elides direct local `var` borrows into slot accesses, promotes non-escaping
-local slots with `mem2reg`, replaces non-escaping records and variants with SROA, lowers fixed-length array-append
-loops into single pre-allocated `AllocArray` and inline `InitElement` stores, cleans up with scalar passes,
-reduces power-of-two division and remainder, and removes proven bounds checks.
-For the built-in runtime, two reads of the same `var` handle can share the first checked value within a block.
-A call, a write or a change to the active borrows ends reuse. This lets a field update use the same receiver on both sides.
-Development builds and the C11 snapshot apply the same rule.
-Debug builds verify SSA construction and skip optimization passes.
+Copy propagation, graph compaction, and DCE each own a zeroed scratch region of flags and integer indices (DCE reuses marking buffers for value maps and instruction positions) and release the region on return even when unchanged.
 
-Copy propagation, graph compaction and dead code elimination each own a zeroed scratch region for one pass.
-The region stores only flags and integer indices. Dead code elimination reuses the marking buffers for value maps and instruction positions.
-The pass releases the entire region on return, including when the graph stays unchanged.
+The [membership pass](../../../../src/fpas/compiler/compiler/ssa/passes/membership.fpas) runs after constant propagation and can replace `in` over three or more constants of the same machine integer, character, Boolean, or fieldless enum type (range span at most 63) with a 64-bit mask after an unsigned range check. Scalar replacement drops the array only if unused elsewhere; other lists keep comparison chains or runtime search. See the [native test](../../../../tests/native/numerics/ssa_membership.fpas) and [membership benchmark](../cli/benchmarks.md#workloads).
 
-The [membership pass](../../../../src/fpas/compiler/compiler/ssa/passes/membership.fpas) checks `in` after constant propagation.
-It can replace a list of three or more constants with one 64-bit mask.
-The elements must be machine integers, characters, Booleans or fieldless enums of the same type as the search value.
-The smallest and largest values must differ by at most 63. For enums, the pass uses the declared backing values.
-The x86-64 code checks the full unsigned difference from the minimum before it accepts the bit test.
-Scalar replacement removes the array only if no remaining use needs it.
-Other lists keep the comparison chain or runtime search.
-The [native test](../../../../tests/native/numerics/ssa_membership.fpas) checks boundaries, repeated values and evaluation order.
-The [membership benchmark](../cli/benchmarks.md#workloads) measures integer and enum searches separately.
+Scalar replacement follows field reads through local record updates (returning the replacement for the changed field and the original record otherwise). When removing a wrapper exposes another constructor, copy propagation and DCE re-run first, covering records inside options and payload enums while keeping side-effecting field initializers in source order.
 
-Scalar replacement follows a field read through a local record update.
-For the changed field, it uses the replacement value. For other fields, it reads the original record.
-If removing a wrapper exposes another constructor, the compiler propagates copies and removes dead operations before checking again.
-This also handles a record inside an option or a payload enum. Field initializers with side effects still run in source order.
+At branch merges, [scalar replacement](../../../../src/fpas/compiler/compiler/ssa/passes/sroajoins.fpas) checks incoming arguments of block parameters: if all come from known constructors or record updates, only read fields and tags are passed, sharing parameters for identical field types and reference flags. Zero placeholders for missing or differently typed fields are allowed only when a dominating tag test excludes every conflicting payload read. The [branch pass](../../../../src/fpas/compiler/compiler/ssa/passes/tagbranches.fpas) forwards known tags directly before checking nested records. See the [SSA tests](../../../../tests/fpas/compiler/unit/ssasroajoins.fpas) and [native fixture](../../../../tests/native/numerics/ssa_joins.fpas).
 
-At a branch merge, [scalar replacement](../../../../src/fpas/compiler/compiler/ssa/passes/sroajoins.fpas) checks each incoming argument of a block parameter.
-If all arguments come from known local constructors or record updates, the compiler can pass only the fields and tags that later instructions read.
-Reads of the same field with the same type and reference flag share a parameter.
-Two variants can use field zero for different payload types, such as a number and an error.
-The compiler can pass zero for a missing or differently typed field only when the tag test excludes every read of that type.
-The test must be the only way to enter the block that reads the payload.
-The [branch pass](../../../../src/fpas/compiler/compiler/ssa/passes/tagbranches.fpas) sends each known tag directly to its target.
-This removes unused placeholders before scalar replacement checks nested records.
-The [SSA tests](../../../../tests/fpas/compiler/unit/ssasroajoins.fpas) check these conditions.
-The [native fixture](../../../../tests/native/numerics/ssa_joins.fpas) checks initializer order, tags, nested option records, inlined linear loops, and managed fields under ARC stress.
+Updates stay intact when the receiver cannot be traced to a local constructor, or when values escape through returns, calls, or unresolved edges. Owned objects keep separate instructions and release operations.
 
-The compiler keeps an update if it cannot trace the receiver to a local record constructor.
-It also keeps values that escape through a return, a call or an unresolved control-flow edge.
-Owned objects use separate instructions and keep their release operations.
+The [integer passes](native-integers.md#integer-range-checks) simplify division, reuse quotients, and remove overflow checks proven safe by comparisons.
 
-The [integer passes](native-integers.md#integer-range-checks) simplify division, reuse quotients and remove overflow checks when a comparison proves that the result fits.
-
-After specialization and inlining, the compiler tracks active borrows for each routine.
-The [borrow origin analysis](../../../../src/fpas/compiler/compiler/ssa/passes/borroworigins.fpas)
-follows copies, field and index paths, and block arguments.
-A checked `var` parameter starts active. A call can skip its argument check when
-the handle is active on every path and no active child borrow can conflict.
-A direct call with one such `var` argument can use the existing handle for the same path.
-The new handle must have exactly two uses, the call and its immediate end.
-The compiler counts instruction operands, terminator operands, and arguments on every edge.
-A read or write with the same proof uses the root slot directly for an empty path.
-If the [path analysis](#frame-allocation) proves that all callers supply a root, no length test or runtime call remains.
-Otherwise the generated code checks the path length at run time.
-Access to a field or an element still goes through the runtime to handle packed arrays and shared parents.
-Resource arguments, ambiguous handles, and loop-carried handles retain their checks.
-The first 64 input positions use a bit mask. Indirect calls include the target at position zero.
+After specialization and inlining, [borrow origin analysis](../../../../src/fpas/compiler/compiler/ssa/passes/borroworigins.fpas) follows copies, field/index paths, and block arguments. Checked `var` parameters start active; calls skip argument checks when a handle is active on every path without conflicting child borrows, and direct calls reuse the existing handle when its temporary has exactly two uses (the call and its immediate end) across instructions, terminators, and edge arguments. Empty-path reads and writes use the root slot directly; if [path analysis](#frame-allocation) proves all callers pass a root, the length check is removed. Field/element accesses keep runtime calls for packed arrays and shared parents; resource, ambiguous, and loop-carried handles keep checks. The first 64 input positions use a bit mask, with indirect call targets at position zero.
 
 The [global borrow analysis](../../../../src/fpas/compiler/compiler/ssa/passes/borrowglobals.fpas)
 numbers only globals that have a place. At each call it records the roots of active local borrows.

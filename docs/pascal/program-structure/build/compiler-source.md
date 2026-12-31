@@ -32,10 +32,7 @@ Both stages use [the compiler project](../../../../src/fpas/compiler/fpas.fpaspr
 
 ## Analysis
 
-`check`, `build`, semantic lint, and `refactor` use the same source
-resolution and semantic checker. Native lowering receives the checked units
-in dependency order. `doc` reads SDK exports and declaration syntax from the
-same source store.
+`check`, `build`, semantic lint, and `refactor` share source resolution and semantic checking; native lowering receives checked units in dependency order. `doc` reads SDK exports and declarations from the same store.
 
 - [analysis.fpas](../../../../src/fpas/compiler/compiler/analysis.fpas) Opens source snapshots, checks native targets, and collects diagnostics.
 
@@ -169,16 +166,8 @@ See [diagnostic help](../cli/diagnostics.md#explain-a-diagnostic) for the error 
 
 - [datatypes.fpas](../../../../src/fpas/compiler/compiler/lowering/declarations/datatypes.fpas) Registers named layouts before lowering signatures, fields or payloads.
 
-The [lowering context](../../../../src/fpas/compiler/compiler/lowering/targets/context.fpas) takes ownership of the checked workspace.
-Lowering maps types and symbols to image layouts, registers and routine slots.
-The [unit pass](../../../../src/fpas/compiler/compiler/lowering/declarations/units.fpas) retains checked bodies for deferred routines and generic templates.
-Other units keep their identities, imports, exports, literal initializers for case labels and C binding declarations.
-Lowering emits deferred bodies and concrete generic instances as the target reaches them.
-
-The semantic driver checks return paths, effects, pattern coverage and generic instances.
-`CheckedTarget.Accept` rejects diagnostics and incomplete bodies before lowering.
-Lowering consumes this target and uses the recorded types, places, calls and argument slots.
-Use `Origin` for broken lowering invariants (`FP9001`). Keep language diagnostics in analysis.
+The [lowering context](../../../../src/fpas/compiler/compiler/lowering/targets/context.fpas) takes ownership of the checked workspace and maps types and symbols to image layouts, registers, and routine slots. The [unit pass](../../../../src/fpas/compiler/compiler/lowering/declarations/units.fpas) retains checked bodies for deferred routines and generic templates while other units keep identities, imports, exports, case-label initializers, and C declarations. Lowering emits deferred bodies and generic instances on demand.
+The semantic driver checks return paths, effects, pattern coverage, and generic instances. `CheckedTarget.Accept` rejects diagnostics and incomplete bodies before lowering. Use `Origin` for broken lowering invariants (`FP9001`); keep language diagnostics in analysis.
 
 ### Entry points and declarations
 
@@ -305,11 +294,7 @@ Use `Origin` for broken lowering invariants (`FP9001`). Keep language diagnostic
 
 ### Build caches
 
-Native build records include the selected runtime source entry and the
-compiler fingerprint for the target. The input snapshot covers the runtime
-units read during compilation.
-
-The build caches store their entries in the [artifact cache](#artifact-cache).
+Native build records include the selected runtime entry, target compiler fingerprint, and observed runtime units. Build caches store entries in the [artifact cache](#artifact-cache).
 
 - [objects.fpas](../../../../src/fpas/compiler/compiler/output/cache/objects.fpas) Loads and saves relocatable [unit objects](unit-objects.md) for live units in development builds.
 - [session.fpas](../../../../src/fpas/compiler/compiler/output/cache/session.fpas) Stores and restores native executables for the debugger and profiler.
@@ -325,9 +310,7 @@ The [snapshot generator](snapshot.md#generator) emits the compiler and its runti
 
 ### Native backend
 
-The [native backend](../compiler/native-backend.md) in `compiler/backend/` lowers the
-verified program and runtime IR to x86-64 and writes PE32+ or ELF
-executables.
+The [native backend](../compiler/native-backend.md) in `compiler/backend/` lowers verified IR to x86-64 PE32+ or ELF executables.
 
 ## Project
 
@@ -349,11 +332,7 @@ executables.
 - [expressions/settle.fpas](../../../../src/fpas/compiler/compiler/semantic/expressions/settle.fpas) Gives open literals and constructors their final type.
 - [places.fpas](../../../../src/fpas/compiler/compiler/semantic/places.fpas) Checks writable places and records their steps for lowering.
 
-The semantic driver reads syntax trees from the workspace store. It assigns
-stable IDs to source units and their declarations. It registers names and
-resolves signatures before it checks bodies. The model stores types and
-symbols in pages. Each checked unit retains its interface, expression types,
-resolved references, and diagnostics.
+The semantic driver reads syntax trees from the workspace store, assigns stable IDs, registers names, and resolves signatures before checking bodies. The model stores types and symbols in pages; each unit retains its interface, expression types, references, and diagnostics.
 
 - [captures.fpas](../../../../src/fpas/compiler/compiler/semantic/flow/captures.fpas) Resolves closure environments from checked references.
 - [driver.fpas](../../../../src/fpas/compiler/compiler/semantic/driver.fpas) Checks interfaces and bodies in dependency order. Registration and checking update one workspace model. The cache reader keeps serialized unit data separately.
@@ -443,7 +422,7 @@ resolved references, and diagnostics.
 - [scanner.fpas](../../../../src/fpas/compiler/compiler/source/scanner.fpas) Tokenizes FPAS and tracks token positions.
 - [lexeme.fpas](../../../../src/fpas/compiler/compiler/source/scanner/lexeme.fpas) Scans numbers, text and trivia. It uses [`Std.Bytes.Scan`](../../std/bytes/scan.md) to skip ASCII runs, comments and quoted text. [`Std.Text.Utf8`](../../std/text/utf8.md) checks the remainder after the first non-ASCII byte.
 - [characters.fpas](../../../../src/fpas/compiler/compiler/source/scanner/characters.fpas) Reads ASCII identifiers and digit runs. It skips separators when it assembles grouped digits.
-- [lineindex.fpas](../../../../src/fpas/compiler/compiler/source/scanner/lineindex.fpas) Indexes line starts with `Std.Bytes.Scan.UntilEither` for source locations and stack traces. A CRLF pair starts one new line.
+- [lineindex.fpas](../../../../src/fpas/compiler/compiler/source/diagnostics/lineindex.fpas) Indexes line starts with `Std.Bytes.Scan.UntilEither` for source locations and stack traces. A CRLF pair starts one new line.
 - [suggestions.fpas](../../../../src/fpas/compiler/compiler/source/diagnostics/suggestions.fpas) Ranks close names and reports unknown members with suggestions and fixes.
 - [target.fpas](../../../../src/fpas/compiler/compiler/source/target.fpas) Provides the target OS, CPU architecture, executable suffix, C library candidate tags, and runtime stack limit.
 - [text.fpas](../../../../src/fpas/compiler/compiler/source/text.fpas) Extracts UTF-8 source excerpts and attached comments. Directives, the formatter and the linter share its line boundaries. It finds CR or LF with `Std.Bytes.Scan.UntilEither` and advances across CRLF as a single break.
@@ -456,10 +435,7 @@ resolved references, and diagnostics.
 
 ## Syntax
 
-The parser reads directive-prepared UTF-8 and records original byte offsets in a per-file node pool.
-It can resume after a cached heading and uses clauses.
-The cursor keeps the token kind, spelling and diagnostic in managed fields.
-The node table header stores the previous token's end and the current token's start and end as byte offsets.
+The parser reads directive-prepared UTF-8 and records byte offsets in a per-file node pool. It can resume after a cached heading and `uses` clauses. The cursor keeps token kind, spelling, and diagnostic in managed fields, while the node table header stores previous end and current start/end byte offsets.
 
 - [nodes.fpas](../../../../src/fpas/compiler/compiler/syntax/nodes.fpas) Defines node kinds, category predicates, identifier ranges, and uses items.
 - [pool.fpas](../../../../src/fpas/compiler/compiler/syntax/pool.fpas) Stores syntax files and nodes in pages and collects postfix selector chains.
@@ -475,18 +451,10 @@ The node table header stores the previous token's end and the current token's st
 
 ## Unit cache
 
-[`check` and `build` share checked units](../cli/cache.md#incremental-builds) in `.fpunit` packages.
-Each analysis keeps the encoded body with its verified interface. SDK units share the archive buffer.
-The checker visits imports first. It collects their interface and generic fingerprints in declaration order.
-A local object depends on its source and imported public interfaces.
-A standard library object also depends on all imported source files.
-The checker propagates effects and compares export facts before it saves new summaries.
-The [pure function checker](../../language/functions/pure.md) follows resolved calls, constants and checked inline callbacks.
-The contract and worker checks also track possible targets of indirect calls.
-The cache verifies the flow summary version, exported facts and parameter positions against the restored interface.
-If a callback requirement changes, the export fingerprint changes.
-Only matching transitive fingerprints permit reuse of return facts and generic validation results.
-If the public facts and generic dependencies stay the same, callers can keep their bodies undecoded.
+[`check` and `build` share checked units](../cli/cache.md#incremental-builds) in `.fpunit` packages, keeping encoded bodies alongside verified interfaces; SDK units share the archive buffer.
+The checker visits imports first and collects interface and generic fingerprints in declaration order. Local objects depend on their source and imported public interfaces; SDK objects also depend on all imported sources.
+The checker propagates effects and compares export facts before saving new summaries. The [pure function checker](../../language/functions/pure.md) follows resolved calls, constants, and inline callbacks; contract and worker checks also track indirect call targets.
+The cache validates the flow summary version, exported facts, and parameter positions against the restored interface. Callback requirement changes alter the export fingerprint; only matching transitive fingerprints permit reuse of return facts and generic checks, allowing callers to keep bodies undecoded when public facts stay unchanged.
 Explicit runtime builds use the [shared runtime cache](../cli/cache.md#runtime-unit-cache). Stage 1 uses `runtime build --force` to rebuild from the checkout.
 
 - [stamps.fpas](../../../../src/fpas/compiler/compiler/analysis/checkcache/stamps.fpas) computes source, interface and flow fingerprints for local units and the standard library.
@@ -503,8 +471,7 @@ Explicit runtime builds use the [shared runtime cache](../cli/cache.md#runtime-u
 
 ## Workspace
 
-The workspace store resolves project references and SDK manifests. It can reuse verified bytes from an existing index.
-The file cache stores source bytes, prepared directives, headings and syntax by normalized path.
+The workspace store resolves project references and SDK manifests, reusing verified bytes from an existing index. The file cache stores source bytes, prepared directives, headings, and syntax by normalized path.
 
 - [files.fpas](../../../../src/fpas/compiler/compiler/workspace/files.fpas) keeps each source, its header, its fingerprint and its syntax together for one invocation. The build hashes the bytes it parsed.
 - [store.fpas](../../../../src/fpas/compiler/compiler/workspace/store.fpas) Loads manifests and selects project graphs from the shared snapshot.
@@ -520,9 +487,7 @@ The file cache stores source bytes, prepared directives, headings and syntax by 
 
 ### Artifact cache
 
-`check` and `build` share the artifact cache in the cache directory.
-Cache records use the [stream encoding](#source) of `Compiler.Source.Wire.Stream`.
-`Cache.PublishCache` replaces rebuildable entries atomically. `Cache.Publish` also requests durable writes for SDK and runtime archives.
+`check` and `build` share the artifact cache using the [stream encoding](#source) of `Compiler.Source.Wire.Stream`. `Cache.PublishCache` replaces rebuildable entries atomically; `Cache.Publish` also requests durable writes for SDK and runtime archives.
 
 - [cache.fpas](../../../../src/fpas/compiler/compiler/workspace/cache.fpas) Stores and validates input digests and cached artifacts.
 - [entries.fpas](../../../../src/fpas/compiler/compiler/workspace/cache/entries.fpas) Defines the artifact entry and its single encoding for the store and the garbage collector.

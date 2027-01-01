@@ -10,6 +10,7 @@ uses FfiBindings as Bindings;
 library Fixture
   windows './fpas_ffi_missing_fixture.dll', './fpas_ffi_fixture.dll';
   linux './libfpas_ffi_missing_fixture.so', './libfpas_ffi_fixture.so';
+  freebsd './libfpas_ffi_missing_fixture.so', './libfpas_ffi_fixture.so';
   macos './libfpas_ffi_missing_fixture.dylib', './libfpas_ffi_fixture.dylib';
 end library;
 
@@ -21,6 +22,7 @@ end library;
 
 library PosixOnly
   linux 'libfpas_ffi_fixture.so';
+  freebsd 'libfpas_ffi_fixture.so';
   macos 'libfpas_ffi_fixture.dylib';
 end library;
 

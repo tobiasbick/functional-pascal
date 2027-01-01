@@ -23,7 +23,8 @@ unsigned int _mm_getcsr(void);
 #else
 #error The bundled Windows runtime requires the MSVC x64 intrinsics.
 #endif
-#elif defined(__linux__) && defined(__x86_64__) && defined(__GLIBC__)
+#elif (defined(__linux__) && defined(__x86_64__) && defined(__GLIBC__)) || \
+    (defined(__FreeBSD__) && defined(__x86_64__))
 extern char **environ;
 #define SOURCE_ENVIRONMENT ((uintptr_t)environ)
 #define SOURCE_MXCSR __builtin_ia32_stmxcsr()

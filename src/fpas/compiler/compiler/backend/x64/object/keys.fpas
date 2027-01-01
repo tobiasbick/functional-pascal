@@ -231,7 +231,7 @@ begin
   const Lib: Program.CLibrary := Prog.CLibraries[I];
   var Out: TextBuilder.Buffer := TextBuilder.Empty();
   for Pos: int64 := 0 to Lib.OsTags.Length() - 1 do
-    if Lib.OsTags[Pos] = Target.LibraryOs then
+    if Lib.OsTags[Pos] = Target.LibraryOs() then
       TextBuilder.Append(var Out, DecodeStringAt(Prog, Lib.Files[Pos]) + #0);
     end if;
   end for;

@@ -110,7 +110,7 @@ function Divide(
 
 function BumpVector(Value: Vector): Vector external Aggregates name 'ffi_aggregates_vector';
 
-#if target.os = 'linux'
+#if target.os = 'linux' or target.os = 'freebsd'
 @C.SaveError
 #endif
 function BumpMixed(
@@ -202,7 +202,7 @@ procedure VerifyMixed();
 begin
   const Original: Mixed := Mixed(Fraction := 4.0, Count := 7);
   const Direct: Mixed := BumpMixed(Original, 2);
-#if target.os = 'linux'
+#if target.os = 'linux' or target.os = 'freebsd'
   if C.LastError() = 0 then
     panic('The aggregate call did not save errno');
   end if;

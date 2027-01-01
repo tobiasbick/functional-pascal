@@ -64,12 +64,12 @@ begin
       CheckText(var UnitData, Group, 'A C library name');
       return;
     elsif Group.Tag = Nodes.Kind.LibraryFiles then
-      if not (Group.Name in ['windows', 'linux', 'macos']) then
+      if not (Group.Name in ['windows', 'linux', 'macos', 'freebsd']) then
         Model.TokenProblem(
           Codes.Library,
           var UnitData,
           Group.NameStart,
-          'Expected windows, linux or macos'
+          'Expected windows, linux, macos or freebsd'
         );
       elsif Group.Name in Seen then
         Model.TokenProblem(

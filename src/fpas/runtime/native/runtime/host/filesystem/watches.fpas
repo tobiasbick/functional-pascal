@@ -12,7 +12,7 @@ uses Runtime.Layout as Layout;
 uses Runtime.Memory as Mem;
 #if target.os = 'windows'
 uses Native.Runtime.Host.Filesystem.Watches.Windows as Os;
-#elsif target.os = 'linux'
+#elsif (target.os = 'linux') or (target.os = 'freebsd')
 uses Native.Runtime.Host.Filesystem.Watches.Linux as Os;
 #else
      #error 'Add a directory watch adapter for this target'

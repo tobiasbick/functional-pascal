@@ -235,7 +235,7 @@ begin
     return CLayout.Of(ValueType).Size > 0;
   elsif IsBoundaryString(ValueType) then
     if IsWString(ValueType) or IsOptionWString(ValueType) then
-      return TargetInfo.LibraryOs = cast TargetInfo.OsWindows as uint64;
+      return TargetInfo.LibraryOs() = cast TargetInfo.OsWindows as uint64;
     end if;
 
     return true;

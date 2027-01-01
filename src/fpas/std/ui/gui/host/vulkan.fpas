@@ -13,6 +13,7 @@ uses Std.Ui.Window as Window;
 library Memory
   windows 'ucrtbase.dll';
   linux 'libc.so.6';
+  freebsd 'libc.so.7';
 end library;
 
 function RawAlloc(Bytes: uint64): option of cpointer of uint8 external Memory name 'malloc';

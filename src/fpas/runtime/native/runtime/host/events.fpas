@@ -47,13 +47,28 @@ function ClosePort(Port: Mem.Address): int32 external Kernel name 'CloseHandle';
 #else
 library LibC
   linux 'libc.so.6';
+  freebsd 'libc.so.7';
 end library;
 
+#if target.os = 'freebsd'
 @Rt.Routine
-function CreatePoll(Flags: int32): int32 external LibC name 'epoll_create1';
+function NewKqueue(): int32 external LibC name 'kqueue';
 
 @Rt.Routine
-function CreateWake(Initial: uint32; Flags: int32): int32 external LibC name 'eventfd';
+function Kevent(
+  Queue: int32;
+  Changes: Mem.Address;
+  ChangeCount: int32;
+  Events: Mem.Address;
+  EventCount: int32;
+  Timeout: Mem.Address
+): int32 external LibC name 'kevent';
+
+@Rt.Routine
+function ControlFd(File: int32; Command: int32; Value: int32): int32 external LibC name 'fcntl';
+#else
+@Rt.Routine
+function CreatePoll(Flags: int32): int32 external LibC name 'epoll_create1';
 
 @Rt.Routine
 function Control(
@@ -70,6 +85,9 @@ function Take(
   Count: int32;
   Timeout: int32
 ): int32 external LibC name 'epoll_wait';
+#endif
+@Rt.Routine
+function CreateWake(Initial: uint32; Flags: int32): int32 external LibC name 'eventfd';
 
 @Rt.Routine
 function ReadWake(File: int32; Data: Mem.Address; Count: uint64): int64 external LibC name 'read';
@@ -144,6 +162,18 @@ begin
   end if;
 end procedure;
 #endif
+#if target.os = 'freebsd'
+@Rt.Routine
+procedure SetKevent(Event: Mem.Address; Ident: uint64; Filter: uint64; Flags: uint64; Tag: uint64);
+begin
+  Mem.Zero(Event, cast 64 as uint64);
+  Mem.StoreU64(Event, cast 0 as uint64, Ident);
+  const FilterBits: uint64 := Filter and cast $ffff as uint64;
+  const FlagBits: uint64 := (Flags and cast $ffff as uint64) shl cast 16 as uint64;
+  Mem.StoreU64(Event, cast 8 as uint64, FilterBits or FlagBits);
+  Mem.StoreU64(Event, cast 24 as uint64, Tag);
+end procedure;
+#endif
 @Rt.Routine
 function OpenLocked(): Mem.Address;
 begin
@@ -157,6 +187,43 @@ begin
       cast 0 as uint64,
       cast 1 as uint32
     );
+#elsif target.os = 'freebsd'
+    const Descriptor: int32 := NewKqueue();
+    if Descriptor < cast 0 as int32 then
+      return Mem.NullAddress;
+    end if;
+
+    if ControlFd(Descriptor, cast 2 as int32, cast 1 as int32) <> cast 0 as int32 then
+      discard ClosePoll(Descriptor);
+      return Mem.NullAddress;
+    end if;
+    const WakeFd: int32 := CreateWake(cast 0 as uint32, cast $100004 as int32); // EFD_CLOEXEC | EFD_NONBLOCK.
+    if WakeFd < cast 0 as int32 then
+      discard ClosePoll(Descriptor);
+      return Mem.NullAddress;
+    end if;
+    const Event: Mem.Address := Mem.Stack(64);
+    // EVFILT_READ (-1), EV_ADD (1) | EV_ENABLE (4) | EV_CLEAR ($20) = $25.
+    SetKevent(
+      Event, cast WakeFd as uint64, cast $ffff as uint64, cast $25 as uint64, cast 1 as uint64
+    );
+    if Kevent(
+      Descriptor,
+      Event,
+      cast 1 as int32,
+      Mem.NullAddress,
+      cast 0 as int32,
+      Mem.NullAddress
+    ) <>
+      cast 0 as int32
+    then
+      discard ClosePoll(WakeFd);
+      discard ClosePoll(Descriptor);
+      return Mem.NullAddress;
+    end if;
+
+    Mem.StoreU64(State, cast 24 as uint64, cast WakeFd as uint64 + cast 1 as uint64);
+    Queue := Mem.AddressFromBits(cast Descriptor as uint64 + cast 1 as uint64);
 #else
     const Descriptor: int32 := CreatePoll(cast $80000 as int32); // EPOLL_CLOEXEC.
     if Descriptor < cast 0 as int32 then
@@ -257,7 +324,7 @@ begin
   Sync.Unlock(Lock);
 end procedure;
 
-#if target.os = 'linux'
+#if (target.os = 'linux') or (target.os = 'freebsd')
 // Register one-shot readiness. A late event must never address a task stack.
 @Rt.Routine
 public function Arm(File: int32; Mask: uint64; Shared: Mem.Address): boolean;
@@ -269,6 +336,39 @@ begin
     Sync.Unlock(Lock);
     return false;
   end if;
+#if target.os = 'freebsd'
+  const Changes: Mem.Address := Mem.Stack(128);
+  var ChangeCount: int32 := cast 0 as int32;
+  // EV_ADD (1) | EV_ENABLE (4) | EV_ONESHOT ($10) = $15.
+  if (Mask and cast 1 as uint64) <> cast 0 as uint64 then
+    SetKevent(
+      Addressing.At(Changes, cast ChangeCount as uint64 * cast 64 as uint64),
+      cast File as uint64, cast $ffff as uint64, cast $15 as uint64, cast 0 as uint64
+    );
+    ChangeCount := ChangeCount + cast 1 as int32;
+  end if;
+
+  if (Mask and cast 4 as uint64) <> cast 0 as uint64 then
+    SetKevent(
+      Addressing.At(Changes, cast ChangeCount as uint64 * cast 64 as uint64),
+      cast File as uint64, cast $fffe as uint64, cast $15 as uint64, cast 0 as uint64
+    );
+    ChangeCount := ChangeCount + cast 1 as int32;
+  end if;
+
+  if (ChangeCount > cast 0 as int32) and (Kevent(
+    cast (Mem.AddressBits(Queue) - cast 1 as uint64) as int32,
+    Changes, ChangeCount, Mem.NullAddress, cast 0 as int32, Mem.NullAddress
+  ) <> cast 0 as int32)
+  then
+    Sync.Unlock(Lock);
+    return false;
+  end if;
+
+  if Shared <> Mem.NullAddress then
+    Mem.StoreU64(Shared, cast 24 as uint64, Mem.LoadU64(Shared, cast 24 as uint64) or Mask);
+  end if;
+#else
   const Event: Mem.Address := Mem.Stack(16);
   const Active: uint64 := if Shared = Mem.NullAddress then
     cast 0 as uint64
@@ -295,7 +395,7 @@ begin
   if Shared <> Mem.NullAddress then
     Mem.StoreU64(Shared, cast 24 as uint64, Active or Mask);
   end if;
-
+#endif
   const State: Mem.Address := Cell();
   Mem.StoreU64(State, cast 8 as uint64, Mem.LoadU64(State, cast 8 as uint64) + cast 1 as uint64);
   Sync.Unlock(Lock);
@@ -310,7 +410,6 @@ begin
   const Lock: Mem.Address := Gate();
   Sync.Lock(Lock);
   const Queue: Mem.Address := Mem.LoadAddress(State, cast 0 as uint64);
-  const Event: Mem.Address := Mem.Stack(16);
   var Remaining: uint64 := cast 0 as uint64;
   if Shared <> Mem.NullAddress then
     Remaining := Mem.LoadU64(
@@ -321,6 +420,34 @@ begin
   end if;
 
   if Queue <> Mem.NullAddress then
+#if target.os = 'freebsd'
+    const Changes: Mem.Address := Mem.Stack(128);
+    var ChangeCount: int32 := cast 0 as int32;
+    // EV_DELETE (2).
+    if (Mask and cast 1 as uint64) <> cast 0 as uint64 then
+      SetKevent(
+        Addressing.At(Changes, cast ChangeCount as uint64 * cast 64 as uint64),
+        cast File as uint64, cast $ffff as uint64, cast 2 as uint64, cast 0 as uint64
+      );
+      ChangeCount := ChangeCount + cast 1 as int32;
+    end if;
+
+    if (Mask and cast 4 as uint64) <> cast 0 as uint64 then
+      SetKevent(
+        Addressing.At(Changes, cast ChangeCount as uint64 * cast 64 as uint64),
+        cast File as uint64, cast $fffe as uint64, cast 2 as uint64, cast 0 as uint64
+      );
+      ChangeCount := ChangeCount + cast 1 as int32;
+    end if;
+
+    if ChangeCount > cast 0 as int32 then
+      discard Kevent(
+        cast (Mem.AddressBits(Queue) - cast 1 as uint64) as int32,
+        Changes, ChangeCount, Mem.NullAddress, cast 0 as int32, Mem.NullAddress
+      );
+    end if;
+#else
+    const Event: Mem.Address := Mem.Stack(16);
     Objects.WriteU32(
       Event, cast 0 as uint64, if Remaining = cast 0 as uint64 then
         cast 0 as uint64
@@ -339,6 +466,7 @@ begin
       File,
       Event
     );
+#endif
   end if;
 
   const Count: uint64 := Mem.LoadU64(State, cast 8 as uint64);
@@ -352,8 +480,8 @@ end procedure;
 @Rt.Routine
 procedure PollOnce(Queue: Mem.Address; Timeout: uint64; Indefinite: boolean);
 begin
-  const Event: Mem.Address := Mem.Stack(32);
 #if target.os = 'windows'
+  const Event: Mem.Address := Mem.Stack(32);
   const Slot: Mem.Address := Addressing.At(Event, cast 16 as uint64);
   Mem.StoreAddress(Slot, cast 0 as uint64, Mem.NullAddress);
   const WaitMs: uint32 := if Indefinite then
@@ -385,7 +513,46 @@ begin
     // Socket callbacks post key 0. Key 1 is our own wake signal and must not echo.
     Wakeup.Notify();
   end if;
+#elsif target.os = 'freebsd'
+  const ReadyEvents: Mem.Address := Mem.Stack(256);
+  const Limit: Mem.Address := Mem.Stack(16);
+  var LimitPtr: Mem.Address := Mem.NullAddress;
+  if not Indefinite then
+    const WaitMs: uint64 := if Timeout > cast $7fffffff as uint64 then
+      cast $7fffffff as uint64
+    else
+      Timeout
+    end if;
+    Mem.StoreU64(Limit, cast 0 as uint64, WaitMs div cast 1000 as uint64);
+    Mem.StoreU64(
+      Limit,
+      cast 8 as uint64,
+      (WaitMs mod cast 1000 as uint64) * cast 1000000 as uint64
+    );
+    LimitPtr := Limit;
+  end if;
+  const Ready: int32 := Kevent(
+    cast (Mem.AddressBits(Queue) - cast 1 as uint64) as int32,
+    Mem.NullAddress, cast 0 as int32,
+    ReadyEvents, cast 4 as int32,
+    LimitPtr
+  );
+  DrainWake();
+  var Index: int32 := cast 0 as int32;
+  while Index < Ready do
+    const Tag: uint64 := Mem.LoadU64(
+      Addressing.At(ReadyEvents, cast Index as uint64 * cast 64 as uint64),
+      cast 24 as uint64
+    );
+    if Tag <> cast 1 as uint64 then
+      Wakeup.Notify();
+      break;
+    end if;
+
+    Index := Index + cast 1 as int32;
+  end while;
 #else
+  const Event: Mem.Address := Mem.Stack(32);
   const WaitMs: int32 := if Indefinite then
     cast -1 as int32
   elsif Timeout > cast $7fffffff as uint64 then

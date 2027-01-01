@@ -14,6 +14,7 @@ uses Compiler.Backend.X64.Machine.Frames.Entry as SsaEntry;
 uses Compiler.Backend.X64.Machine.Indexed as Indexed;
 uses Compiler.Backend.X64.Machine.Operands as Operands;
 uses Compiler.Backend.X64.Machine.Transfers as Transfers;
+uses Compiler.Source.Target as TargetInfo;
 uses Compiler.Ssa.Opcodes as Op;
 uses Compiler.Ssa.Passes.Exclusive as Exclusive;
 uses Compiler.Ssa.Program as Program;
@@ -88,14 +89,14 @@ requires Step.Kind in [Op.AllocArray, Op.InitElement];
 begin
   const State: Mem.Address := F.State;
   if Step.Kind = Op.InitElement then
-    Frame.LoadValue(F, Encoding.Arg0, Step.Inputs[0]);
-    Frame.LoadValue(F, Encoding.Arg1, Step.Inputs[1]);
-    Frame.LoadValue(F, Encoding.Arg2, Step.Inputs[2]);
+    Frame.LoadValue(F, Encoding.Arg0(), Step.Inputs[0]);
+    Frame.LoadValue(F, Encoding.Arg1(), Step.Inputs[1]);
+    Frame.LoadValue(F, Encoding.Arg2(), Step.Inputs[2]);
     Indexed.Store(
       State,
-      Encoding.Arg0,
-      Encoding.Arg1,
-      Encoding.Arg2,
+      Encoding.Arg0(),
+      Encoding.Arg1(),
+      Encoding.Arg2(),
       Types.ElementWidth(Step.Storage),
       Layout.ObjectFields
     );
@@ -122,37 +123,37 @@ begin
   else
     Imports.FpnMake
   end if;
-  Frame.LoadValue(F, Encoding.Arg1, Step.Inputs[0]);
-  Encoding.Immediate(State, Encoding.Arg0, Shape);
+  Frame.LoadValue(F, Encoding.Arg1(), Step.Inputs[0]);
+  Encoding.Immediate(State, Encoding.Arg0(), Shape);
   if Step.Inputs.Length() = 2 then
-    Frame.LoadValue(F, Encoding.Arg2, Step.Inputs[1]);
+    Frame.LoadValue(F, Encoding.Arg2(), Step.Inputs[1]);
   else
-    Encoding.Zero(State, Encoding.Arg2);
+    Encoding.Zero(State, Encoding.Arg2());
   end if;
 
   if Bytes < Layout.WordSize then
-    Encoding.Immediate(State, Encoding.Arg3, Step.Storage);
+    Encoding.Immediate(State, Encoding.Arg3(), Step.Storage);
   else
-    Encoding.Zero(State, Encoding.Arg3);
+    Encoding.Zero(State, Encoding.Arg3());
   end if;
 
   if Step.Inputs.Length() = 2 then
     Encoding.CallImport(State, Imports.FpnArrayFill);
   else
-#if target.os = 'windows'
-    Encoding.Zero(State, Encoding.Rax);
-    Encoding.StackOp(State, cast $89 as uint64, Encoding.Rax, cast 32 as uint64);
-    Encoding.StackOp(State, cast $89 as uint64, Encoding.Rax, cast 40 as uint64);
-    Encoding.StackOp(State, cast $89 as uint64, Encoding.Rax, cast 48 as uint64);
-    Encoding.CallImport(State, Maker);
-#else
-    Encoding.Zero(State, Encoding.R8);
-    Encoding.Zero(State, Encoding.R9);
-    Encoding.Zero(State, Encoding.Rax);
-    Code.EmitBytes(State, [$48, $83, $ec, $10, $48, $89, $04, $24]);
-    Encoding.CallImport(State, Maker);
-    Code.EmitBytes(State, [$48, $83, $c4, $10]);
-#endif
+    if TargetInfo.IsWindows() then
+      Encoding.Zero(State, Encoding.Rax);
+      Encoding.StackOp(State, cast $89 as uint64, Encoding.Rax, cast 32 as uint64);
+      Encoding.StackOp(State, cast $89 as uint64, Encoding.Rax, cast 40 as uint64);
+      Encoding.StackOp(State, cast $89 as uint64, Encoding.Rax, cast 48 as uint64);
+      Encoding.CallImport(State, Maker);
+    else
+      Encoding.Zero(State, Encoding.R8);
+      Encoding.Zero(State, Encoding.R9);
+      Encoding.Zero(State, Encoding.Rax);
+      Code.EmitBytes(State, [$48, $83, $ec, $10, $48, $89, $04, $24]);
+      Encoding.CallImport(State, Maker);
+      Code.EmitBytes(State, [$48, $83, $c4, $10]);
+    end if;
   end if;
 
   ClaimArray(State, Step.Aux1);
@@ -174,9 +175,9 @@ begin
     if Tag = cast 0 as uint64 then
       Encoding.CallImport(F.State, Imports.FpnPlaceRoot);
     else
-      Encoding.Immediate(F.State, Encoding.Arg2, Tag);
+      Encoding.Immediate(F.State, Encoding.Arg2(), Tag);
       Encoding.Immediate(
-        F.State, Encoding.Arg3, if Reference then
+        F.State, Encoding.Arg3(), if Reference then
           cast 1 as uint64
         else
           cast 0 as uint64
@@ -188,9 +189,9 @@ begin
     const Base: int64 := Frame.FrameOffset(F, F.Objects[Step.Destination]);
     const Fields: int64 := Base + cast Layout.ObjectFields as int64;
     StoreHeader(F, Base, Layout.ObjectKind, Layout.KindPlace or (Tag shl cast 32 as uint64));
-    Encoding.FrameOp(F.State, cast $89 as uint64, Encoding.Arg0, Fields);
+    Encoding.FrameOp(F.State, cast $89 as uint64, Encoding.Arg0(), Fields);
     if Tag <> cast 0 as uint64 then
-      Encoding.FrameOp(F.State, cast $89 as uint64, Encoding.Arg1, Fields + 8);
+      Encoding.FrameOp(F.State, cast $89 as uint64, Encoding.Arg1(), Fields + 8);
     end if;
 
     Encoding.FrameOp(F.State, cast $8d as uint64, Encoding.Rax, Base);
@@ -202,7 +203,7 @@ end procedure;
 procedure WriteHeader(State: Mem.Address; Offset: uint64; Value: uint64);
 begin
   Encoding.Immediate(State, Encoding.Rax, Value);
-  Encoding.IndirectOp(State, cast $89 as uint64, Encoding.Rax, Encoding.Arg1, Offset);
+  Encoding.IndirectOp(State, cast $89 as uint64, Encoding.Rax, Encoding.Arg1(), Offset);
 end procedure;
 
 // Arg1 points to the reserved object. Match the packed heap layout for all reads.
@@ -234,15 +235,15 @@ begin
     Frame.LoadValue(F, Encoding.Rax, Step.Inputs[Index]);
     if Width = Layout.WordSize then
       Encoding.IndirectOp(
-        State, cast $89 as uint64, Encoding.Rax, Encoding.Arg1,
+        State, cast $89 as uint64, Encoding.Rax, Encoding.Arg1(),
         Layout.ObjectFields + cast Index as uint64 * Width
       );
     else
-      Encoding.Immediate(State, Encoding.Arg0, cast Index as uint64);
+      Encoding.Immediate(State, Encoding.Arg0(), cast Index as uint64);
       Indexed.Store(
         State,
-        Encoding.Arg1,
-        Encoding.Arg0,
+        Encoding.Arg1(),
+        Encoding.Arg0(),
         Encoding.Rax,
         Width,
         Layout.ObjectFields
@@ -250,7 +251,7 @@ begin
     end if;
   end for;
 
-  Encoding.Move(State, Encoding.Rax, Encoding.Arg1);
+  Encoding.Move(State, Encoding.Rax, Encoding.Arg1());
   Frame.SaveValue(F, Step.Destination);
 end procedure;
 
@@ -273,7 +274,7 @@ begin
   end case;
   const Prog: Program.Module := Code.Program();
   if Header >= 0 then
-    Encoding.FrameOp(State, cast $8d as uint64, Encoding.Arg1, Frame.FrameOffset(F, Header));
+    Encoding.FrameOp(State, cast $8d as uint64, Encoding.Arg1(), Frame.FrameOffset(F, Header));
     if (Step.Kind = Op.MakeAggregate) and (Types.Kind(
       Prog,
       Graph.RegisterTypes[Step.Destination]
@@ -288,12 +289,12 @@ begin
     Encoding.IndirectOp(
       State,
       cast $8d as uint64,
-      Encoding.Arg1,
+      Encoding.Arg1(),
       Encoding.Rax,
       Layout.ObjectFields + Layout.WordSize
     );
   else
-    Encoding.Move(State, Encoding.Arg1, Encoding.Rax);
+    Encoding.Move(State, Encoding.Arg1(), Encoding.Rax);
   end if;
 
   WriteHeader(State, Layout.ObjectBytes, Layout.ObjectFields + Count * Layout.WordSize);
@@ -306,7 +307,7 @@ begin
       State,
       cast $89 as uint64,
       Encoding.Rax,
-      Encoding.Arg1,
+      Encoding.Arg1(),
       Layout.ObjectRoutine
     );
   end if;
@@ -323,13 +324,13 @@ begin
       State,
       cast $89 as uint64,
       Encoding.Rax,
-      Encoding.Arg1,
+      Encoding.Arg1(),
       Layout.ObjectFields + cast Index as uint64 * Layout.WordSize
     );
   end for;
 
   WriteHeader(State, Layout.ObjectReferences, Refs);
-  Encoding.Move(State, Encoding.Rax, Encoding.Arg1);
+  Encoding.Move(State, Encoding.Rax, Encoding.Arg1());
   Frame.SaveValue(F, Step.Destination);
 end procedure;
 
@@ -342,11 +343,13 @@ public function Emit(
 ): boolean;
 begin
   const State: Mem.Address := F.State;
-  Frame.LoadValue(F, Encoding.Arg0, Step.Inputs[0]);
-  var Index: uint64 := Encoding.Arg1;
+  const Arg0Reg: uint64 := Encoding.Arg0();
+  const Arg1Reg: uint64 := Encoding.Arg1();
+  Frame.LoadValue(F, Arg0Reg, Step.Inputs[0]);
+  var Index: uint64 := Arg1Reg;
   var Target: uint64 := Encoding.Rax;
   if Step.Kind in [Op.GetIndex, Op.ProvenElementRead] then
-    Index := Operands.Source(F, Step.Inputs[1], Encoding.Arg1);
+    Index := Operands.Source(F, Step.Inputs[1], Arg1Reg);
     if F.ValueReg[Step.Destination] >= 0 then
       Target := cast F.ValueReg[Step.Destination] as uint64;
     end if;
@@ -354,7 +357,7 @@ begin
 
   // A proof requires an earlier successful read or length on this same object.
   if Step.Kind = Op.ProvenElementRead then
-    Indexed.Load(State, Encoding.Arg0, Index, Target, Step.Storage, Layout.ObjectFields, false);
+    Indexed.Load(State, Arg0Reg, Index, Target, Step.Storage, Layout.ObjectFields, false);
     if Target = Encoding.Rax then
       Frame.SaveValue(F, Step.Destination);
     end if;
@@ -363,29 +366,29 @@ begin
   end if;
 
   // Null check: test Arg0, Arg0; jz slow
-  EmitNullCheck(State, Encoding.Arg0);
+  EmitNullCheck(State, Arg0Reg);
   Code.Emit(State, cast $74 as uint64);
   const NullJump: uint64 := Buffer.Reserve(Code.Output(State), cast 1 as uint64);
   var BoundsJump: uint64 := cast 0 as uint64;
   if Step.Kind = Op.GetIndex then
-    EmitBoundsCompare(State, Encoding.Arg0, Index);
+    EmitBoundsCompare(State, Arg0Reg, Index);
     Code.Emit(State, cast $73 as uint64);
     BoundsJump := Buffer.Reserve(Code.Output(State), cast 1 as uint64);
   end if;
 
   case Step.Kind of
     when Op.GetField:
-      EmitBaseLoad64(State, Encoding.Arg0, Layout.ObjectFields + Step.Aux0 * Layout.WordSize);
+      EmitBaseLoad64(State, Arg0Reg, Layout.ObjectFields + Step.Aux0 * Layout.WordSize);
     when Op.EnumOrdinal:
-      EmitBaseLoad64(State, Encoding.Arg0, Layout.ObjectFields);
+      EmitBaseLoad64(State, Arg0Reg, Layout.ObjectFields);
     when Op.GetTag:
       Code.Emit(State, cast $8b as uint64);
-      Code.Emit(State, cast $40 as uint64 or (Encoding.Arg0 and cast 7 as uint64));
+      Code.Emit(State, cast $40 as uint64 or (Arg0Reg and cast 7 as uint64));
       Code.Emit(State, Layout.ObjectTag);
     when Op.Length:
-      EmitBaseLoad64(State, Encoding.Arg0, Layout.ObjectLength);
+      EmitBaseLoad64(State, Arg0Reg, Layout.ObjectLength);
     when Op.GetIndex:
-      Indexed.Load(State, Encoding.Arg0, Index, Target, Step.Storage, Layout.ObjectFields, false);
+      Indexed.Load(State, Arg0Reg, Index, Target, Step.Storage, Layout.ObjectFields, false);
     else
       return false;
   end case;
@@ -400,8 +403,8 @@ begin
     Transfers.PatchShort(State, BoundsJump, SlowSite);
   end if;
 
-  if Index <> Encoding.Arg1 then
-    Encoding.Move(State, Encoding.Arg1, Index);
+  if Index <> Arg1Reg then
+    Encoding.Move(State, Arg1Reg, Index);
   end if;
 
   if F.Mapped then
@@ -411,10 +414,10 @@ begin
   EmitColdTrace(State, Trace, Step.Pc);
   case Step.Kind of
     when Op.GetField:
-      Encoding.Immediate(State, Encoding.Arg1, Step.Aux0);
+      Encoding.Immediate(State, Arg1Reg, Step.Aux0);
       Encoding.CallImport(State, Imports.FpnGet);
     when Op.EnumOrdinal:
-      Encoding.Immediate(State, Encoding.Arg1, cast 0 as uint64);
+      Encoding.Immediate(State, Arg1Reg, cast 0 as uint64);
       Encoding.CallImport(State, Imports.FpnGet);
     when Op.GetTag:
       Encoding.CallImport(State, Imports.FpnTag);

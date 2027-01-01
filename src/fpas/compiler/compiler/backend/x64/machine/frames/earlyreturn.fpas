@@ -80,13 +80,14 @@ begin
 
     // RAX, RDX, R10 and R11 are volatile on both targets. Preserve Arg0 on fallback.
     const State: Mem.Address := F.State;
+    const Arg0Reg: uint64 := Encoding.Arg0();
     const Input: uint64 := if F.RegisterEntry <> 0 then
-      Encoding.Arg0
+      Arg0Reg
     else
       Encoding.Rax
     end if;
     if Input = Encoding.Rax then
-      Encoding.IndirectOp(State, $8b, Input, Encoding.Arg0, 0);
+      Encoding.IndirectOp(State, $8b, Input, Arg0Reg, 0);
     end if;
 
     Operands.Combine(F, Operands.Compare, Input, Bound);

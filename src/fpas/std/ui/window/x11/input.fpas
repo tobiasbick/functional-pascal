@@ -2,7 +2,7 @@
 
 unit Std.Ui.Window.X11.Input;
 
-#if target.os = 'linux'
+#if (target.os = 'linux') or (target.os = 'freebsd')
 uses Std.Interop.C as C;
 uses Std.Ui.Window.Events as Events;
 uses Std.Ui.Window.Linux.Signals as Signals;
@@ -17,6 +17,7 @@ uses Std.Ui.Window.X11.Text as Text;
 
 library Xcb
   linux 'libxcb.so.1';
+  freebsd 'libxcb.so.1';
 end library;
 
 // Core X11 KeyPress, KeyRelease, ButtonPress, ButtonRelease, MotionNotify, EnterNotify,

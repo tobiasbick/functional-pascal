@@ -2,11 +2,12 @@
 
 unit Std.Audio.Device.Linux.PipeWire.Format;
 
-#if target.os = 'linux'
+#if (target.os = 'linux') or (target.os = 'freebsd')
 uses Std.Interop.C as C;
 
 library PipeWire
   linux 'libpipewire-0.3.so.0';
+  freebsd 'libpipewire-0.3.so.0';
 end library;
 
 // Each SPA property contains a key, flags, a typed value and padding to eight bytes.

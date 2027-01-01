@@ -43,7 +43,7 @@ end function;
 
 procedure CallRoutine(State: Mem.Address; Routine: uint64);
 begin
-  Encoding.Zero(State, Encoding.Arg1);
+  Encoding.Zero(State, Encoding.Arg1());
   Code.Emit(State, cast $e8 as uint64);
   Code.Relative(State, Code.TargetFunction, Routine);
 end procedure;
@@ -52,7 +52,9 @@ procedure EmitRawStub(State: Mem.Address; Routine: uint64; Signature: uint64);
 begin
   const Prog: Program.Module := Code.Program();
   const Arity: uint64 := Types.ParameterCount(Prog, Signature);
-  const Bytes: uint64 := (Encoding.ShadowBytes + Arity * cast 8 as uint64 + cast 15 as uint64)
+  const Shadow: uint64 := Encoding.ShadowBytes();
+  const RegCount: uint64 := Encoding.ArgumentRegisters();
+  const Bytes: uint64 := (Shadow + Arity * cast 8 as uint64 + cast 15 as uint64)
     and not cast 15 as uint64;
   const Base: int64 := -cast Arity as int64 * 8;
   Code.EmitBytes(State, [$55, $48, $89, $e5]);
@@ -61,11 +63,11 @@ begin
     const Index: uint64 := cast Offset as uint64;
     const Id: uint64 := Types.ParameterType(Prog, Signature, Index);
     var Register: uint64 := Encoding.Rax;
-    if Index < Encoding.ArgumentRegisters then
+    if Index < RegCount then
       Register := Encoding.ArgumentRegister(Index);
     else
-      const StackOffset: uint64 := cast 16 as uint64 + Encoding.ShadowBytes +
-        (Index - Encoding.ArgumentRegisters) * cast 8 as uint64;
+      const StackOffset: uint64 := cast 16 as uint64 + Shadow + (Index - RegCount) *
+        cast 8 as uint64;
       Encoding.FrameOp(State, cast $8b as uint64, Encoding.Rax, cast StackOffset as int64);
     end if;
 
@@ -90,9 +92,9 @@ begin
   end for;
 
   if Arity = cast 0 as uint64 then
-    Encoding.Zero(State, Encoding.Arg0);
+    Encoding.Zero(State, Encoding.Arg0());
   else
-    Encoding.FrameOp(State, cast $8d as uint64, Encoding.Arg0, Base);
+    Encoding.FrameOp(State, cast $8d as uint64, Encoding.Arg0(), Base);
   end if;
 
   CallRoutine(State, Routine);
@@ -208,13 +210,13 @@ begin
     end if;
   end for;
 
-  const Bytes: uint64 := (Encoding.ShadowBytes + cast (ScratchBytes - Base + 15) as uint64)
+  const Bytes: uint64 := (Encoding.ShadowBytes() + cast (ScratchBytes - Base + 15) as uint64)
     and not cast 15 as uint64;
   Code.EmitBytes(State, [$55, $48, $89, $e5]);
   ReserveStack(State, Bytes);
   var Scratch: int64 := Base - ResultBytes;
   if Layout.Hidden then
-    Encoding.FrameOp(State, cast $89 as uint64, Encoding.Arg0, -8);
+    Encoding.FrameOp(State, cast $89 as uint64, Encoding.Arg0(), -8);
   end if;
 
   for Index: int64 := 0 to Layout.Arguments.Length() - 1 do
@@ -237,7 +239,7 @@ begin
   Encoding.CallImport(State, Imports.FpnCCallbackEnter);
   Encoding.FrameOp(State, cast $8d as uint64, Encoding.Rax, Parameters);
   Encoding.FrameOp(State, cast $89 as uint64, Encoding.Rax, Base);
-  Encoding.FrameOp(State, cast $8d as uint64, Encoding.Arg0, Base);
+  Encoding.FrameOp(State, cast $8d as uint64, Encoding.Arg0(), Base);
   CallRoutine(State, Routine);
   Encoding.CallImport(State, Imports.FpnCCallbackLeave);
   LoadCallbackResult(State, Prog, ResultType, Layout.Hidden);

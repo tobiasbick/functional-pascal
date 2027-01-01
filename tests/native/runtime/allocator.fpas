@@ -80,14 +80,22 @@ begin
     'tests/native/runtime/collection_arc.fpas'
   );
   Harness.Compile(Work.Directory, Source, 'collection.exe');
-  discard Harness.RunWithEnv(
-    Work.Directory, 'collection.exe', ['pacing'],
-    [
-      'FPAS_PROFILE_OUTPUT': 'arc.json',
-      'FPAS_NATIVE_ARC_LIMIT': '80MiB'
-    ],
-    ['FPAS_NATIVE_ARC_STRESS'], 0, ''
-  );
+  const Run: Child.RunOutput := Child.RunWithOptions(
+    Harness.Join(Work.Directory, 'collection.exe'),
+    ['pacing'],
+    Child.StartOptions(
+      WorkingDirectory := Work.Directory,
+      Environment := [
+        'FPAS_PROFILE_OUTPUT': 'arc.json',
+        'FPAS_NATIVE_ARC_LIMIT': '80MiB'
+      ],
+      UnsetEnvironment := ['FPAS_NATIVE_ARC_STRESS']
+    ),
+    Child.RunLimits(TimeoutMs := 60000)
+  ).Unwrap();
+  Assert.Equal(Child.ExitStatus.Exited(0), Run.Status);
+  Assert.Empty(Run.Stdout);
+  Assert.Empty(Run.Stderr);
 
   const Doc: Json.JsonDocument := Json.Parse(
     File.ReadBytes(Harness.Join(Work.Directory, 'arc.json')).Unwrap()

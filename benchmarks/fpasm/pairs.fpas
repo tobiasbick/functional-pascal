@@ -99,7 +99,13 @@ begin
   const Modes: array of string := ['portable', 'scalar', 'sse2', 'auto'];
   if (Args = ['--sample']) or (Args = ['--portable']) then
     for Index: int64 := 0 to Labels.Length() - 1 do
-      const Elapsed: uint64 := Batch(Index, Args[0] = '--portable');
+      var Elapsed: uint64 := Batch(Index, Args[0] = '--portable');
+      var Retry: int64 := 0;
+      while (Elapsed = 0) and (Retry < 4) do
+        Retry := Retry + 1;
+        Elapsed := Batch(Index, Args[0] = '--portable');
+      end while;
+
       if Elapsed = 0 then
         panic('Empty timing sample');
       end if;

@@ -15,8 +15,11 @@ uses Runtime.Memory as Mem;
 #if target.os = 'windows'
 uses Native.Runtime.Host.Filesystem.Directories as Directories;
 uses Native.Runtime.Host.Filesystem.Mutations.WindowsApi as Os;
+#elsif target.os = 'freebsd'
+uses Native.Runtime.Host.Filesystem.Freebsd.Stat as PosixStat;
+uses Native.Runtime.Host.Filesystem.Mutations.PosixApi as Os;
 #else
-uses Native.Runtime.Host.Filesystem.Linux.Stat as LinuxStat;
+uses Native.Runtime.Host.Filesystem.Linux.Stat as PosixStat;
 uses Native.Runtime.Host.Filesystem.Mutations.PosixApi as Os;
 #endif
 
@@ -212,6 +215,7 @@ end procedure;
 #else
 library LibC
   linux 'libc.so.6';
+  freebsd 'libc.so.7';
 end library;
 
 @Rt.Routine
@@ -266,7 +270,12 @@ begin
   else
     Addressing.At(Name, Os.Leaf(Name))
   end if;
-  const File: int32 := Os.OpenAt(ParentFd, Leaf, cast 720896 as int32, cast 0 as uint32);
+#if target.os = 'freebsd'
+  const DirOpenFlags: int32 := cast $120100 as int32;
+#else
+  const DirOpenFlags: int32 := cast 720896 as int32;
+#endif
+  const File: int32 := Os.OpenAt(ParentFd, Leaf, DirOpenFlags, cast 0 as uint32);
   if File < cast 0 as int32 then
     Faults.Native(Reply, Faults.Last());
   end if;
@@ -294,7 +303,12 @@ function ReadLeaf(
 ): Mem.Address;
 begin
   const Info: Mem.Address := Addressing.At(Reply, Layout.HostReplySize);
-  if LinuxStat.At(StreamFile(Cursor), Leaf, Info, cast 256 as int32) <> cast 0 as int32 then
+#if target.os = 'freebsd'
+  const NoFollowFlag: int32 := cast $200 as int32;
+#else
+  const NoFollowFlag: int32 := cast 256 as int32;
+#endif
+  if PosixStat.At(StreamFile(Cursor), Leaf, Info, NoFollowFlag) <> cast 0 as int32 then
     Faults.Native(Reply, Faults.Last());
     return Mem.NullAddress;
   end if;
@@ -310,7 +324,7 @@ begin
   end if;
 
   Mem.Copy(Name, Leaf, Count + cast 1 as uint64);
-  const Bits: uint64 := LinuxStat.Kind(Info);
+  const Bits: uint64 := PosixStat.Kind(Info);
   const Tag: uint64 := if Bits = cast 32768 as uint64 then
     cast 0 as uint64
   elsif Bits = cast 16384 as uint64 then
@@ -350,7 +364,11 @@ begin
 
       return Mem.NullAddress;
     end if;
+#if target.os = 'freebsd'
+    const Leaf: Mem.Address := Addressing.At(Entry, cast 24 as uint64);
+#else
     const Leaf: Mem.Address := Addressing.At(Entry, cast 19 as uint64);
+#endif
     const Count: uint64 := Text.TextLength(Leaf);
     const Dot: boolean := Count <= cast 2 as uint64 and Mem.LoadU8(
       Leaf,
@@ -383,14 +401,14 @@ begin
   const Info: Mem.Address := Addressing.At(Reply, Layout.HostReplySize);
   const Tag: uint64 := Mem.LoadU64(Reply, Layout.HostReplyPayload);
   if Tag = cast 0 as uint64 then
-    const Size: uint64 := LinuxStat.Length(Info);
+    const Size: uint64 := PosixStat.Length(Info);
     if Size <= cast 9223372036854775807 as uint64 then
       Mem.StoreU64(Out, cast 0 as uint64, Size);
     end if;
   end if;
-  const Nanos: uint64 := LinuxStat.Nanoseconds(Info, cast 1 as uint64);
+  const Nanos: uint64 := PosixStat.Nanoseconds(Info, cast 1 as uint64);
   if Nanos < cast 1000000000 as uint64 then
-    Mem.StoreU64(Out, cast 8 as uint64, LinuxStat.Seconds(Info, cast 1 as uint64));
+    Mem.StoreU64(Out, cast 8 as uint64, PosixStat.Seconds(Info, cast 1 as uint64));
     Objects.WriteU32(Out, cast 16 as uint64, Nanos);
     Mem.StoreU8(Out, cast 20 as uint64, cast 1 as uint8);
   end if;

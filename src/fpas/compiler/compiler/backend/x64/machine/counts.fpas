@@ -97,25 +97,26 @@ begin
   end if;
 
   Code.Put(State, Code.ArcRetire, Code.Here(State));
-  const Width: uint8 := cast (Encoding.ShadowBytes + cast 80 as uint64) as uint8;
+  const Shadow: uint64 := Encoding.ShadowBytes();
+  const Width: uint8 := cast (Shadow + cast 80 as uint64) as uint8;
   // Save RAX and R8 through R11. Keep RSP aligned at the ABI call.
   Code.EmitBytes(State, [$50, $41, $50, $41, $51, $41, $52, $41, $53, $48, $83, $ec, Width]);
   for I: int64 := 1 to 5 do
     Code.EmitBytes(
       State, [
         $0f, $11, cast ($44 + I * 8) as uint8, $24,
-        cast (cast Encoding.ShadowBytes as int64 + (I - 1) * 16) as uint8
+        cast (cast Shadow as int64 + (I - 1) * 16) as uint8
       ]
     );
   end for;
 
-  Encoding.Move(State, Encoding.Arg0, Encoding.Rax);
+  Encoding.Move(State, Encoding.Arg0(), Encoding.Rax);
   Encoding.CallImport(State, Imports.FpnArcRetire);
   for I: int64 := 1 to 5 do
     Code.EmitBytes(
       State, [
         $0f, $10, cast ($44 + I * 8) as uint8, $24,
-        cast (cast Encoding.ShadowBytes as int64 + (I - 1) * 16) as uint8
+        cast (cast Shadow as int64 + (I - 1) * 16) as uint8
       ]
     );
   end for;

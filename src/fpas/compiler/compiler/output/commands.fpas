@@ -2,6 +2,8 @@
 
 unit Compiler.Output.Commands;
 
+uses Std.Collections.ArrayList as ArrayList;
+
 uses Compiler.Analysis as Analysis;
 uses Compiler.Output.BuildEvents as Events;
 uses Compiler.Output.Incremental as Incremental;
@@ -28,17 +30,19 @@ begin
 
   Capture.BeginProject(Graph);
   const Seed: Inputs.Snapshot := Inputs.EndCapture();
-  var Artifacts: array of Incremental.Plan := [];
+  var Artifacts: ArrayList.Buffer of Incremental.Plan := ArrayList.Empty();
+  ArrayList.Reserve(var Artifacts, Plan.Targets.Length());
   for Item: Build.Executable in Plan.Targets do
-    Artifacts := Artifacts + [
+    ArrayList.Append(
+      var Artifacts,
       Incremental.Prepare(
         Exe, Plan.Root.Path, Item.Entry, Item.Output, Graph.CacheDir,
         Some(Graph), Seed, Optimize, Item.GuiSubsystem, OnBuild
       )
-    ];
+    );
   end for;
 
-  return Artifacts;
+  return ArrayList.Finish(Artifacts);
 end function;
 
 // Build Context or its selected Member. Override redirects the planned outputs.
@@ -70,13 +74,15 @@ begin
       null;
   end case;
 
-  var Artifacts: array of Incremental.Plan := [];
+  var Artifacts: ArrayList.Buffer of Incremental.Plan := ArrayList.Empty();
   const Total: int64 := Planned.Projects.Length();
   for Index: int64 := 0 to Total - 1 do
     const Plan: Build.ProjectPlan := Planned.Projects[Index];
     OnBuild(Events.Kind.ProjectStarted, Plan.Root.Path, Index + 1, Total);
     const Project: Workspace.Snapshot := Workspace.SelectProject(Loaded, Plan.Root.Path);
-    Artifacts := Artifacts + PrepareProject(Exe, Project, Plan, Optimize, OnBuild);
+    for Item: Incremental.Plan in PrepareProject(Exe, Project, Plan, Optimize, OnBuild) do
+      ArrayList.Append(var Artifacts, Item);
+    end for;
   end for;
 
   if not Inputs.MatchesAll(ManifestInputs.Files) then
@@ -86,7 +92,7 @@ begin
     ));
   end if;
 
-  return Incremental.Publish(Exe, Artifacts, OnBuild);
+  return Incremental.Publish(Exe, ArrayList.Finish(Artifacts), OnBuild);
 end function;
 
 end unit;

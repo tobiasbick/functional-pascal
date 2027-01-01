@@ -2,13 +2,14 @@
 
 unit Std.Ui.Window.Wayland.Client;
 
-#if target.os = 'linux'
+#if (target.os = 'linux') or (target.os = 'freebsd')
 uses Std.Interop.C as C;
 uses Std.Ui.Window.Storage as Storage;
 uses Std.Ui.Window.Wayland.Protocol as Protocol;
 
 library Client
   linux 'libwayland-client.so.0';
+  freebsd 'libwayland-client.so.0';
 end library;
 
 // Borrowed wire arguments for one event.

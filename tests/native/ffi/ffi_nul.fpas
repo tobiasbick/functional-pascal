@@ -6,11 +6,13 @@ uses Std.Process as Process;
 
 library Host
   linux 'libc.so.6';
+  freebsd 'libc.so.7';
   windows 'kernel32.dll';
 end library;
 
 library Missing
   linux './fpas-missing-test-library.so';
+  freebsd './fpas-missing-test-library.so';
   windows './fpas-missing-test-library.dll';
 end library;
 

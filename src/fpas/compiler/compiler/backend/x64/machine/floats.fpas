@@ -411,10 +411,10 @@ begin
   Code.Emit32(State, cast 0 as uint64);
 
   const SlowSite: uint64 := Code.Here(State);
-  Encoding.Immediate(State, Encoding.Arg0, Opcode);
-  Encoding.Immediate(State, Encoding.Arg1, cast 13 as uint64);
-  Frame.LoadValue(F, Encoding.Arg2, Left);
-  Frame.LoadValue(F, Encoding.Arg3, Right);
+  Encoding.Immediate(State, Encoding.Arg0(), Opcode);
+  Encoding.Immediate(State, Encoding.Arg1(), cast 13 as uint64);
+  Frame.LoadValue(F, Encoding.Arg2(), Left);
+  Frame.LoadValue(F, Encoding.Arg3(), Right);
   Encoding.CallImport(State, Imports.FpnNumberOp);
 
   const DoneSite: uint64 := Code.Here(State);

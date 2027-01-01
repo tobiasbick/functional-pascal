@@ -174,7 +174,7 @@ begin
       UnitObject.ManifestCLibrary(
         Key := LibKey,
         Name := 'DemoLib',
-        OsTags := [Target.LibraryOs],
+        OsTags := [Target.LibraryOs()],
         Files := ['libdemo.dll']
       )
     ],

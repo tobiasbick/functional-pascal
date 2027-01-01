@@ -12,6 +12,7 @@ uses Runtime.Memory as Mem;
 
 library LibC
   linux 'libc.so.6';
+  freebsd 'libc.so.7';
 end library;
 
 @Rt.Routine
@@ -42,13 +43,22 @@ function SocketOption(
 @Rt.Routine
 public function Pending(Code: uint64): boolean;
 begin
+#if target.os = 'freebsd'
+  return Code = cast 4 as uint64 or Code = cast 35 as uint64; // EINTR or EAGAIN.
+#else
   return Code = cast 4 as uint64 or Code = cast 11 as uint64; // EINTR or EAGAIN.
+#endif
 end function;
 
 @Rt.Routine
 procedure ConnectionError(Code: uint64; Reply: Mem.Address);
 begin
-  if Code = cast 111 as uint64 then
+#if target.os = 'freebsd'
+  const RefusedCode: uint64 := cast 61 as uint64;
+#else
+  const RefusedCode: uint64 := cast 111 as uint64;
+#endif
+  if Code = RefusedCode then
     Faults.Local(Reply, cast 0 as uint64);
   else
     Faults.Native(Reply, Code);
@@ -64,10 +74,17 @@ begin
   const Data: Mem.Address := Addressing.At(Reply, Layout.HostReplySize);
   Mem.StoreU64(Data, cast 0 as uint64, cast 0 as uint64);
   Mem.StoreU64(Data, cast 8 as uint64, cast 4 as uint64);
+#if target.os = 'freebsd'
+  const SolSocket: int32 := cast $ffff as int32;
+  const SoError: int32 := cast $1007 as int32;
+#else
+  const SolSocket: int32 := cast 1 as int32;
+  const SoError: int32 := cast 4 as int32;
+#endif
   if SocketOption(
     File,
-    cast 1 as int32,
-    cast 4 as int32,
+    SolSocket,
+    SoError,
     Data,
     Addressing.At(Data, cast 8 as uint64)
   ) <> cast 0 as int32
@@ -86,17 +103,36 @@ end procedure;
 public procedure Connect(File: int32; Native: Mem.Address; Timeout: uint64; Reply: Mem.Address);
 begin
   const Started: uint64 := Wait.Start(Timeout, Reply);
+#if target.os = 'freebsd'
+  const StructSize: uint32 := cast 106 as uint32;
+  const InProgressCode: uint64 := cast 36 as uint64;
+  const AlreadyCode: uint64 := cast 37 as uint64;
+#else
+  const StructSize: uint32 := cast 110 as uint32;
+  const InProgressCode: uint64 := cast 115 as uint64;
+  const AlreadyCode: uint64 := cast 114 as uint64;
+#endif
   while not Faults.Failed(Reply) and not Wait.Stopping(Reply) do
-    if BeginConnect(File, Native, cast 110 as uint32) = cast 0 as int32 then
+    if BeginConnect(File, Native, StructSize) = cast 0 as int32 then
       return;
     end if;
     const Code: uint64 := Faults.Last();
-    if Code = cast 115 as uint64 or Code = cast 114 as uint64 then
+    if Code = InProgressCode or Code = AlreadyCode then
       CompleteConnect(File, Started, Timeout, Reply);
       return;
     end if;
 
     if not Pending(Code) then
+#if target.os = 'freebsd'
+      // FreeBSD reports ECONNREFUSED when an AF_UNIX listener backlog is full.
+      if (Code = cast 61 as uint64) and (Timeout > cast 0 as uint64) then
+        if not Wait.Retry(Started, Timeout, Reply) then
+          return;
+        end if;
+
+        continue;
+      end if;
+#endif
       ConnectionError(Code, Reply);
       return;
     end if;
@@ -117,12 +153,17 @@ public function Accept(
   Reply: Mem.Address
 ): int32;
 begin
+#if target.os = 'freebsd'
+  const AcceptFlags: int32 := cast $30000000 as int32;
+#else
+  const AcceptFlags: int32 := cast $80800 as int32;
+#endif
   while not Faults.Failed(Reply) and not Wait.Stopping(Reply) do
     const Accepted: int32 := AcceptStream(
       File,
       Mem.NullAddress,
       Mem.NullAddress,
-      cast $80800 as int32
+      AcceptFlags
     );
     if Accepted >= cast 0 as int32 then
       return Accepted;

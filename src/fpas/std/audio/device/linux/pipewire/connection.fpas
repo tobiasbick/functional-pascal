@@ -2,17 +2,19 @@
 
 unit Std.Audio.Device.Linux.PipeWire.Connection;
 
-#if target.os = 'linux'
+#if (target.os = 'linux') or (target.os = 'freebsd')
 uses Std.Audio.Pcm as Pcm;
 uses Std.Interop.C as C;
 uses Std.Time as Time;
 
 library PipeWire
   linux 'libpipewire-0.3.so.0';
+  freebsd 'libpipewire-0.3.so.0';
 end library;
 
 library System
   linux 'libc.so.6';
+  freebsd 'libc.so.7';
 end library;
 
 // A main loop, local context and remote core owned by one FPAS thread.
@@ -136,8 +138,13 @@ begin
     case Code of
       when 1, 13:
         return Error(Pcm.AudioError.AccessDenied);
+#if target.os = 'freebsd'
+      when 2, 61, 64:
+        return Error(Pcm.AudioError.NoOutput);
+#else
       when 2, 111, 112:
         return Error(Pcm.AudioError.NoOutput);
+#endif
       else
         return Error(Pcm.AudioError.DeviceError(cast Code as int64));
     end case;

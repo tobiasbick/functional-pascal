@@ -4,6 +4,8 @@ unit Compiler.Backend.Executable;
 
 uses Compiler.Backend.Code as Code;
 uses Compiler.Backend.Code.Buffer as Buffer;
+uses Compiler.Backend.Formats.Elf.Writer as ElfWriter;
+uses Compiler.Backend.Formats.Pe.Writer as PeWriter;
 uses Compiler.Backend.Output as Output;
 uses Compiler.Backend.Verify.Entries as Entries;
 uses Compiler.Backend.X64.Archive.Builder as ArchiveBuilder;
@@ -12,20 +14,29 @@ uses Compiler.Backend.X64.Object.Link as ObjectLink;
 uses Compiler.Backend.X64.Object.Manifest as ObjectManifest;
 uses Compiler.Source.Files.RuntimeArchive as Archive;
 uses Compiler.Source.Phases as Phases;
+uses Compiler.Source.Target as Target;
 uses Compiler.Ssa.ModuleVerify as ModuleVerify;
 uses Compiler.Ssa.Passes.GlobalConstants as GlobalConstants;
 uses Compiler.Ssa.Program as Program;
 uses Runtime.Memory as Mem;
-#if target.os = 'windows' and target.arch = 'x86_64'
-uses Compiler.Backend.Formats.Pe.Writer as Writer;
-#elsif target.os = 'linux' and target.arch = 'x86_64'
-uses Compiler.Backend.Formats.Elf.Writer as Writer;
-#else
-#error 'Unsupported native executable target'
-#endif
+
 function Linked(State: Mem.Address): string;
 begin
-  discard Buffer.Reserve(Code.Output(State), Writer.CodeStart);
+  const Build: Target.Description := Target.Current();
+  if Build.Arch <> Target.Architecture then
+    return 'unsupported native architecture ' + Build.Arch;
+  end if;
+
+  var CodeStart: uint64 := cast 0 as uint64;
+  if Build.Format = 'pe32+' then
+    CodeStart := PeWriter.CodeStart;
+  elsif Build.Format = 'elf' then
+    CodeStart := ElfWriter.CodeStart;
+  else
+    return 'unsupported native executable format ' + Build.Format;
+  end if;
+
+  discard Buffer.Reserve(Code.Output(State), CodeStart);
   discard Phases.Switch('generation');
   const Failure: string := Generate.Generate(State);
   discard Phases.Switch('');
@@ -38,7 +49,11 @@ begin
   end if;
 
   discard Phases.Switch('linking');
-  const Linking: string := Writer.Emit(State);
+  const Linking: string := case Build.Format of
+    when 'pe32+': PeWriter.Emit(State);
+    when 'elf': ElfWriter.Emit(State);
+    else 'unsupported native executable format ' + Build.Format;
+  end case;
   discard Phases.Switch('');
   if Linking <> '' then
     return Linking;

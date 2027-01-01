@@ -245,6 +245,7 @@ end procedure;
 #else
 library LibC
   linux 'libc.so.6';
+  freebsd 'libc.so.7';
 end library;
 
 @Rt.Routine
@@ -283,8 +284,13 @@ end procedure;
 @Rt.Routine
 procedure Resend(Kind: int32);
 begin
+#if target.os = 'freebsd'
+  const Action: Mem.Address := Mem.Stack(32);
+  Mem.Zero(Action, cast 32 as uint64);
+#else
   const Action: Mem.Address := Mem.Stack(152);
   Mem.Zero(Action, cast 152 as uint64);
+#endif
   discard SetAction(Kind, Action, Mem.NullAddress);
   discard Raise(Kind);
 end procedure;
@@ -315,11 +321,22 @@ begin
     return;
   end if;
 
+#if target.os = 'freebsd'
+  Mem.Zero(Action, cast 32 as uint64);
+  Mem.StoreAddress(Action, cast 0 as uint64, Mem.Callback(OnSignal));
+  // SA_ONSTACK (1) at offset 8 (int32), sa_mask.__bits[0] ($4003 = SIGHUP|SIGINT|SIGTERM) at offset 12.
+  Mem.StoreU64(
+    Action,
+    cast 8 as uint64,
+    cast 1 as uint64 or (cast $4003 as uint64 shl cast 32 as uint64)
+  );
+#else
   Mem.Zero(Action, cast 152 as uint64);
   Mem.StoreAddress(Action, cast 0 as uint64, Mem.Callback(OnSignal));
   Mem.StoreU64(Action, cast 8 as uint64, cast $4003 as uint64); // Block SIGHUP, SIGINT, and SIGTERM.
   // SA_ONSTACK without SA_RESTART lets a blocking call on the main thread return EINTR.
   Mem.StoreU64(Action, cast 136 as uint64, cast $08000000 as uint64);
+#endif
   discard SetAction(Kind, Action, Mem.NullAddress);
 end procedure;
 

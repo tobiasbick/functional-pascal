@@ -19,7 +19,7 @@ const RoutineFlags: int64 := UnitObject.FlagGlobalPlacesOn or UnitObject.FlagHas
 
 function Magic(): string;
 begin
-  return 'FPAS OBJ 10 ' + Target.HostTarget();
+  return 'FPAS OBJ 10 ' + Target.Current().Name;
 end function;
 
 // Check all offsets, relocation kinds and references of Obj against the local tables in Data.

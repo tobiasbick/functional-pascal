@@ -385,16 +385,16 @@ begin
         else 5;
       end case;
       Payload := ImageWire.UInt64Type;
-      Parameters := Parameters + [ImageWire.BytesType];
+      Parameters := [ImageWire.StringType, ImageWire.BytesType];
     when 'CopyFile':
       Operation := 'fs.copy';
-      Parameters := Parameters + [ImageWire.StringType, ImageWire.UInt64Type];
+      Parameters := [ImageWire.StringType, ImageWire.StringType, ImageWire.UInt64Type];
     when 'MoveEntry':
       Operation := 'fs.move';
-      Parameters := Parameters + [ImageWire.StringType, ImageWire.UInt64Type];
+      Parameters := [ImageWire.StringType, ImageWire.StringType, ImageWire.UInt64Type];
     when 'CreateLink':
       Operation := 'fs.create_link';
-      Parameters := Parameters + [ImageWire.StringType, ImageWire.UInt64Type];
+      Parameters := [ImageWire.StringType, ImageWire.StringType, ImageWire.UInt64Type];
     when 'ReadLink':
       Operation := 'fs.read_link';
       Payload := ImageWire.StringType;
@@ -402,13 +402,14 @@ begin
     when 'ResolvePath':
       Operation := 'fs.resolve_path';
       Payload := ImageWire.StringType;
-      Parameters := Parameters + [ImageWire.BooleanType];
+      Parameters := [ImageWire.StringType, ImageWire.BooleanType];
       ReadOnly := true;
     when 'DeleteFile':
       Operation := 'fs.file_delete';
     when 'SetMetadata':
       Operation := 'fs.set_metadata';
-      Parameters := Parameters + [
+      Parameters := [
+        ImageWire.StringType,
         ImageWire.BooleanType,
         ImageWire.UInt64Type,
         ImageWire.UInt64Type,
@@ -417,7 +418,7 @@ begin
     when 'Stat':
       Operation := 'fs.stat';
       Payload := ImageTypes.InternType(ImageWire.KindArray, ImageWire.UInt64Type, 0);
-      Parameters := Parameters + [ImageWire.BooleanType];
+      Parameters := [ImageWire.StringType, ImageWire.BooleanType];
       ReadOnly := true;
     when 'CreateDirectory', 'DeleteDirectory':
       Operation := if Member = 'CreateDirectory' then
@@ -425,7 +426,7 @@ begin
       else
         'fs.dir_delete'
       end if;
-      Parameters := Parameters + [ImageWire.BooleanType];
+      Parameters := [ImageWire.StringType, ImageWire.BooleanType];
     when 'ListDirectory':
       Operation := 'fs.list';
       Payload := ImageTypes.InternType(ImageWire.KindArray, ImageWire.StringType, 0);
@@ -456,8 +457,8 @@ begin
       ImageWire.OpLoadConst, ModeRegister,
       ImageTypes.NumberConstant(WriteMode, ImageWire.UInt64Type), 0, 0
     );
-    Registers := Registers + [ModeRegister];
-    Parameters := Parameters + [ImageWire.UInt64Type];
+    Registers := [Registers[0], Registers[1], ModeRegister];
+    Parameters := [ImageWire.StringType, ImageWire.BytesType, ImageWire.UInt64Type];
   end if;
   const Returned: int64 := ImageTypes.InternType(
     ImageWire.KindResult,

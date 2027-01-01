@@ -279,9 +279,10 @@ begin
   end case;
   return Select.SelectWindows(Kind, Inputs);
 end function;
-#elsif target.os = 'linux'
+#elsif (target.os = 'linux') or (target.os = 'freebsd')
 library LibC
   linux 'libc.so.6';
+  freebsd 'libc.so.7';
 end library;
 
 const ErrNoAccess: int32 := 13;
@@ -291,6 +292,22 @@ const InitialPasswdBytes: int64 := 1024;
 const MaxPasswdBytes: int64 := 65536;
 const MaxPosixPathBytes: int64 := 65536;
 
+#if target.os = 'freebsd'
+@C.Layout
+type Passwd = record
+  Name: option of cpointer of C.Char;
+  Password: option of cpointer of C.Char;
+  Uid: uint32;
+  Gid: uint32;
+  Change: int64;
+  Class: option of cpointer of C.Char;
+  Gecos: option of cpointer of C.Char;
+  Dir: option of cpointer of C.Char;
+  Shell: option of cpointer of C.Char;
+  Expire: int64;
+  Fields: int32;
+end record;
+#else
 @C.Layout
 type Passwd = record
   Name: option of cpointer of C.Char;
@@ -301,7 +318,7 @@ type Passwd = record
   Dir: option of cpointer of C.Char;
   Shell: option of cpointer of C.Char;
 end record;
-
+#endif
 function GetUid(): uint32 external LibC name 'getuid';
 
 function GetPwUidR(

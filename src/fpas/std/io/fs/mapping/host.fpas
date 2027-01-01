@@ -463,32 +463,46 @@ end function;
 #else
 library LibC
   linux 'libc.so.6';
+  freebsd 'libc.so.7';
 end library;
 
+#if target.os = 'freebsd'
+const OpenReadOnly: int32 := $100100; // O_RDONLY | O_NOFOLLOW | O_CLOEXEC.
+const OpenReadWrite: int32 := $100102; // O_RDWR | O_NOFOLLOW | O_CLOEXEC.
+const StatSize: int64 := 224;
+const StatModeOffset: int64 := 24;
+const StatSizeOffset: int64 := 112;
+const ScPageSize: int32 := 47;
+const MsSync: int32 := 0;
+const ErrAgain: int32 := 35;
+const ErrNameTooLong: int32 := 63;
+const ErrLoop: int32 := 62;
+#else
 const OpenReadOnly: int32 := 655360; // O_RDONLY | O_NOFOLLOW | O_CLOEXEC.
 const OpenReadWrite: int32 := 655362; // O_RDWR | O_NOFOLLOW | O_CLOEXEC.
 const StatSize: int64 := 144;
 const StatModeOffset: int64 := 24;
 const StatSizeOffset: int64 := 48;
+const ScPageSize: int32 := 30;
+const MsSync: int32 := 4;
+const ErrAgain: int32 := 11;
+const ErrNameTooLong: int32 := 36;
+const ErrLoop: int32 := 40;
+#endif
 const FileTypeMask: uint32 := 61440; // S_IFMT.
 const FileTypeRegular: uint32 := 32768; // S_IFREG.
-const ScPageSize: int32 := 30;
 const LockExclusiveNonBlocking: int32 := 6; // LOCK_EX | LOCK_NB.
 const ProtRead: int32 := 1;
 const ProtReadWrite: int32 := 3;
 const MapShared: int32 := 1;
 const MapFailedBits: uint64 := 18446744073709551615;
-const MsSync: int32 := 4;
 const ErrPerm: int32 := 1;
 const ErrNoEnt: int32 := 2;
-const ErrAgain: int32 := 11;
 const ErrNoMem: int32 := 12;
 const ErrAcces: int32 := 13;
 const ErrNotDir: int32 := 20;
 const ErrIsDir: int32 := 21;
 const ErrInval: int32 := 22;
-const ErrNameTooLong: int32 := 36;
-const ErrLoop: int32 := 40;
 
 @C.SaveError
 function PosixOpen(Path: string; Flags: int32; Mode: uint32): int32 external LibC name 'open';
@@ -615,10 +629,17 @@ begin
     return Error(MapPosixError(Code));
   end if;
 
+#if target.os = 'freebsd'
+  const ModePtr: cpointer of uint16 := C.Assume(
+    C.Erase(C.Offset(StatBlock.Address(), StatModeOffset))
+  );
+  const Mode: uint32 := cast C.Load(ModePtr) as uint32;
+#else
   const ModePtr: cpointer of uint32 := C.Assume(
     C.Erase(C.Offset(StatBlock.Address(), StatModeOffset))
   );
   const Mode: uint32 := C.Load(ModePtr);
+#endif
   if (Mode and FileTypeMask) <> FileTypeRegular then
     Release(0, 0, FileBits, 0);
     return Error(MappingError.NotRegularFile);

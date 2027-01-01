@@ -4,7 +4,11 @@ unit Native.Runtime.Host.Filesystem.Mutations.PosixEntries;
 
 uses Native.Runtime.Addressing as Addressing;
 uses Native.Runtime.Host.Filesystem.Faults as Faults;
-uses Native.Runtime.Host.Filesystem.Linux.Stat as LinuxStat;
+#if target.os = 'freebsd'
+uses Native.Runtime.Host.Filesystem.Freebsd.Stat as PosixStat;
+#else
+uses Native.Runtime.Host.Filesystem.Linux.Stat as PosixStat;
+#endif
 uses Native.Runtime.Host.Filesystem.Mutations.PosixApi as Os;
 uses Native.Runtime.Host.Filesystem.Paths as Paths;
 uses Native.Runtime.Host.Workers.Cancellation as Workers;
@@ -14,6 +18,7 @@ uses Runtime.Memory as Mem;
 
 library LibC
   linux 'libc.so.6';
+  freebsd 'libc.so.7';
 end library;
 
 @Rt.Routine
@@ -79,11 +84,11 @@ function CheckEntry(
 ): boolean;
 begin
   const Info: Mem.Address := Addressing.At(Reply, Layout.HostReplySize);
-  if LinuxStat.Link(Name, Info) <> cast 0 as int32 then
+  if PosixStat.Link(Name, Info) <> cast 0 as int32 then
     Faults.Native(Reply, Faults.Last());
-  elsif not LinuxStat.Matches(Info, Expected) then
+  elsif not PosixStat.Matches(Info, Expected) then
     Faults.Local(Reply, cast 0 as uint64);
-  elsif (LinuxStat.Kind(Info) = cast 16384 as uint64) <> Directory then
+  elsif (PosixStat.Kind(Info) = cast 16384 as uint64) <> Directory then
     Faults.Local(Reply, cast 7 as uint64);
   end if;
 
@@ -152,16 +157,16 @@ end function;
 @Rt.Routine
 procedure VerifyOpened(File: int32; Info: Mem.Address; Reply: Mem.Address);
 begin
-  const Volume: uint64 := LinuxStat.Device(Info);
-  const Identity: uint64 := LinuxStat.Inode(Info);
-  if LinuxStat.File(File, Info) <> cast 0 as int32 or LinuxStat.Device(Info) <> Volume
-    or LinuxStat.Inode(Info) <> Identity
+  const Volume: uint64 := PosixStat.Device(Info);
+  const Identity: uint64 := PosixStat.Inode(Info);
+  if PosixStat.File(File, Info) <> cast 0 as int32 or PosixStat.Device(Info) <> Volume
+    or PosixStat.Inode(Info) <> Identity
   then
     Faults.Local(Reply, cast 0 as uint64);
     return;
   end if;
-  const Mode: uint64 := LinuxStat.Mode(Info);
-  if (Mode and cast 128 as uint64) = cast 0 as uint64 and LinuxStat.User(
+  const Mode: uint64 := PosixStat.Mode(Info);
+  if (Mode and cast 128 as uint64) = cast 0 as uint64 and PosixStat.User(
     Info
   ) = cast EffectiveUser() as uint64
     and Os.Chmod(
@@ -194,17 +199,25 @@ begin
     return;
   end if;
   const Info: Mem.Address := Addressing.At(Reply, Layout.HostReplySize);
+#if target.os = 'freebsd'
+  const NoFollow: int32 := cast $200 as int32; // AT_SYMLINK_NOFOLLOW.
+  const DirOpenFlags: int32 := cast $120100 as int32;
+  const RemoveDirFlag: int32 := cast $800 as int32;
+#else
   const NoFollow: int32 := cast 256 as int32; // AT_SYMLINK_NOFOLLOW.
-  if LinuxStat.At(Parent, Name, Info, NoFollow) <> cast 0 as int32 then
+  const DirOpenFlags: int32 := cast 720896 as int32;
+  const RemoveDirFlag: int32 := cast 512 as int32;
+#endif
+  if PosixStat.At(Parent, Name, Info, NoFollow) <> cast 0 as int32 then
     Faults.Native(Reply, Faults.Last());
     return;
   end if;
 
-  if not LinuxStat.Matches(Info, Expected) then
+  if not PosixStat.Matches(Info, Expected) then
     Faults.Local(Reply, cast 0 as uint64);
     return;
   end if;
-  const TypeBits: uint64 := LinuxStat.Kind(Info);
+  const TypeBits: uint64 := PosixStat.Kind(Info);
   if TypeBits <> cast 16384 as uint64 then
     if Depth = cast 0 as uint64 and TypeBits <> cast 40960 as uint64 then
       Faults.Local(Reply, cast 7 as uint64);
@@ -216,7 +229,7 @@ begin
   end if;
 
   // Open the directory without following a final link. Descendants use its descriptor.
-  const File: int32 := Os.OpenAt(Parent, Name, cast 720896 as int32, cast 0 as uint32);
+  const File: int32 := Os.OpenAt(Parent, Name, DirOpenFlags, cast 0 as uint32);
   if File < cast 0 as int32 then
     Faults.Native(Reply, Faults.Last());
     return;
@@ -254,7 +267,11 @@ begin
 
         break;
       end if;
+#if target.os = 'freebsd'
+      const Leaf: Mem.Address := Addressing.At(Entry, cast 24 as uint64);
+#else
       const Leaf: Mem.Address := Addressing.At(Entry, cast 19 as uint64);
+#endif
       if not DotEntry(Leaf) then
         DeleteTree(
           ChildParent,
@@ -284,11 +301,11 @@ begin
     return;
   end if;
 
-  if Expected <> Mem.NullAddress and (LinuxStat.At(Parent, Name, Info, NoFollow) <> cast 0 as int32
-    or not LinuxStat.Matches(Info, Expected))
+  if Expected <> Mem.NullAddress and (PosixStat.At(Parent, Name, Info, NoFollow) <> cast 0 as int32
+    or not PosixStat.Matches(Info, Expected))
   then
     Faults.Local(Reply, cast 0 as uint64);
-  elsif Os.UnlinkAt(Parent, Name, cast 512 as int32) <> cast 0 as int32 then
+  elsif Os.UnlinkAt(Parent, Name, RemoveDirFlag) <> cast 0 as int32 then
     Faults.Native(Reply, Faults.Last());
   end if; // AT_REMOVEDIR.
 end procedure;

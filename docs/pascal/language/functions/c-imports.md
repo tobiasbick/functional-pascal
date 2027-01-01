@@ -16,6 +16,7 @@ uses Std.Process as Process;
 library Console
   windows './console.dll';
   linux './libconsole.so';
+  freebsd './libconsole.so';
 end library;
 
 function WriteLine(Text: string): int32 external Console name 'console_write_line';
@@ -79,6 +80,7 @@ uses Std.Text.Format as Format;
 
 library Host
   linux 'libc.so.6';
+  freebsd 'libc.so.7';
   windows 'kernel32.dll';
 end library;
 
@@ -117,12 +119,13 @@ first one that loads:
 library Sqlite
   windows 'sqlite3.dll';
   linux 'libsqlite3.so.0', 'libsqlite3.so';
+  freebsd 'libsqlite3.so.0', 'libsqlite3.so', '/usr/local/lib/libsqlite3.so';
 end library;
 
 function SqliteVersion(): int32 external Sqlite name 'sqlite3_libversion_number';
 ```
 
-Each of `windows`, `linux` and `macos` appears at most once. See
+Each of `windows`, `linux`, `freebsd`, and `macos` appears at most once. See
 [native targets](../../program-structure/projects/native-targets.md) for supported builds.
 An omitted system has no library candidates. Calls to its bindings report `FP5203`.
 Use an absolute path to select an exact file. Relative paths and bare filenames
@@ -180,8 +183,8 @@ To select a library path at run time, use the scoped
 Use [target directives](../basics/target-directives.md) when the compiler must
 select declarations or C signatures for a target operating system and architecture.
 
-Use `Process.Platform()` to select an operation at run time. It returns `'windows'`
-or `'linux'` for the operating system of the executable. The runtime loads a
+Use `Process.Platform()` to select an operation at run time. It returns `'windows'`,
+`'linux'`, or `'freebsd'` for the operating system of the executable. The runtime loads a
 dynamic library at the first call of one of its bindings. When the C APIs differ,
 declare one binding per system and select the binding with `case`.
 
@@ -192,6 +195,7 @@ end library;
 
 library LibC
   linux 'libc.so.6';
+  freebsd 'libc.so.7';
 end library;
 
 function WindowsProcessId(): uint32 external Kernel32 name 'GetCurrentProcessId';
@@ -297,6 +301,7 @@ target of `cpointer of Buffer`. Each opaque declaration defines a separate type.
 library Memory
   windows 'msvcrt.dll';
   linux 'libc.so.6';
+  freebsd 'libc.so.7';
 end library;
 
 type Buffer = opaque;

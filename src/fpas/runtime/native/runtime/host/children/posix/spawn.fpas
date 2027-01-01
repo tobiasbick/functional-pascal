@@ -14,8 +14,35 @@ uses Runtime.Memory as Mem;
 
 library LibC
   linux 'libc.so.6';
+  freebsd 'libc.so.7';
 end library;
 
+#if target.os = 'freebsd'
+@Rt.Routine
+function SetSession(): int32 external LibC name 'setsid';
+
+@Rt.Routine
+function OpenFile(Path: Mem.Address; Flags: int32; Mode: uint32): int32 external LibC name 'open';
+
+@Rt.Routine
+function Ioctl(File: int32; Request: uint64; Value: Mem.Address): int32 external LibC name 'ioctl';
+
+@Rt.Routine
+function Dup2(File: int32; Target: int32): int32 external LibC name 'dup2';
+
+@Rt.Routine
+function ChangeDirectory(Path: Mem.Address): int32 external LibC name 'chdir';
+
+@Rt.Routine
+function SetSignal(Kind: int32; Handler: Mem.Address): Mem.Address external LibC name 'signal';
+
+@Rt.Routine
+function ExecVpe(
+  File: Mem.Address;
+  Args: Mem.Address;
+  Env: Mem.Address
+): int32 external LibC name 'execvpe';
+#endif
 @Rt.Routine
 function InitAttributes(Attributes: Mem.Address): int32 external LibC name 'posix_spawnattr_init';
 
@@ -193,12 +220,17 @@ begin
   discard Signals.Add(Defaults, cast 13 as int32); // SIGPIPE.
   discard Signals.Add(Defaults, cast 15 as int32); // SIGTERM.
   discard Signals.Add(Defaults, cast 25 as int32); // SIGXFSZ.
+#if target.os = 'freebsd'
+  // POSIX_SPAWN_SETPGROUP (2) | POSIX_SPAWN_SETSIGDEF (16) | POSIX_SPAWN_SETSIGMASK (32) = 50.
+  const Mode: int16 := cast 50 as int16;
+#else
   // Combine SETSIGDEF and SETSIGMASK with SETSID or SETPGROUP.
   const Mode: int16 := if GroupId = cast 0 as int32 then
     cast 140 as int16
   else
     cast 14 as int16
   end if;
+#endif
   var Code: int32 := Flags(Attributes, Mode);
   if Code = cast 0 as int32 and GroupId <> cast 0 as int32 then
     Code := SetGroup(Attributes, GroupId);
@@ -222,6 +254,125 @@ function WriteReport(
   Size: uint64
 ): int64 external LibC name 'write';
 
+#if target.os = 'freebsd'
+@Rt.Routine
+procedure FailSessionChild(ReportPipe: int32; Code: uint64);
+begin
+  const Cell: Mem.Address := Mem.Stack(8);
+  Objects.WriteU32(Cell, cast 0 as uint64, Code);
+  while WriteReport(ReportPipe, Cell, cast 4 as uint64) < 0 and Faults.Last() = cast 4 as uint64 do
+    null;
+  end while;
+
+  Group.ExitProcess(cast 127 as int32);
+end procedure;
+
+@Rt.Routine
+procedure RunSessionChild(
+  ReportPipe: int32;
+  SessionDevice: Mem.Address;
+  Directory: Mem.Address;
+  Args: Mem.Address;
+  Env: Mem.Address;
+  Scratch: Mem.Address
+);
+begin
+  if SetSession() < cast 0 as int32 then
+    FailSessionChild(ReportPipe, Faults.Last());
+  end if;
+  const Fd: int32 := OpenFile(SessionDevice, cast 2 as int32, cast 0 as uint32);
+  if Fd < cast 0 as int32 then
+    FailSessionChild(ReportPipe, Faults.Last());
+  end if;
+
+  discard Ioctl(Fd, cast $20007461 as uint64, Mem.NullAddress); // TIOCSCTTY.
+  if (Dup2(Fd, cast 0 as int32) < cast 0 as int32) or (Dup2(Fd, cast 1 as int32) < cast 0 as int32)
+    or (Dup2(Fd, cast 2 as int32) < cast 0 as int32)
+  then
+    FailSessionChild(ReportPipe, Faults.Last());
+  end if;
+
+  if Fd > cast 2 as int32 then
+    discard Group.Close(Fd);
+  end if;
+
+  if (Directory <> Mem.NullAddress) and (ChangeDirectory(Directory) <> cast 0 as int32) then
+    FailSessionChild(ReportPipe, Faults.Last());
+  end if;
+
+  discard SetSignal(cast 13 as int32, Mem.NullAddress);
+  discard SetSignal(cast 15 as int32, Mem.NullAddress);
+  discard SetSignal(cast 25 as int32, Mem.NullAddress);
+  discard Signals.Empty(Scratch);
+  discard Signals.Mask(cast 3 as int32, Scratch, Mem.NullAddress); // SIG_SETMASK = 3.
+  discard ExecVpe(Mem.LoadAddress(Args, cast 0 as uint64), Args, Env);
+  FailSessionChild(ReportPipe, Faults.Last());
+end procedure;
+
+@Rt.Routine
+function SpawnSession(
+  Pid: Mem.Address;
+  SessionDevice: Mem.Address;
+  Directory: Mem.Address;
+  Args: Mem.Address;
+  Env: Mem.Address;
+  Scratch: Mem.Address
+): uint64;
+begin
+  const Ends: Mem.Address := Mem.Stack(8);
+  const Previous: Mem.Address := Addressing.At(Scratch, cast 128 as uint64);
+  if Group.Pipe2(Ends, cast $100000 as int32) <> cast 0 as int32 then
+    return Faults.Last();
+  end if;
+  const Input: int32 := Group.Descriptor(Ends, cast 0 as uint64);
+  const Output: int32 := Group.Descriptor(Ends, cast 4 as uint64);
+  discard Signals.Fill(Scratch);
+  const Blocked: int32 := Signals.Mask(cast 1 as int32, Scratch, Previous);
+  if Blocked <> cast 0 as int32 then
+    discard Group.Close(Input);
+    discard Group.Close(Output);
+    return cast Blocked as uint64;
+  end if;
+
+  const Process: int32 := Group.Fork();
+  if Process = cast 0 as int32 then
+    discard Group.Close(Input);
+    RunSessionChild(Output, SessionDevice, Directory, Args, Env, Scratch);
+  end if;
+  const ForkError: uint64 := if Process < cast 0 as int32 then
+    Faults.Last()
+  else
+    cast 0 as uint64
+  end if;
+  discard Signals.Mask(cast 3 as int32, Previous, Mem.NullAddress);
+  discard Group.Close(Output);
+  if Process < cast 0 as int32 then
+    discard Group.Close(Input);
+    return ForkError;
+  end if;
+  const Report: Mem.Address := Mem.Stack(8);
+  Mem.StoreU64(Report, cast 0 as uint64, cast 0 as uint64);
+  var Received: int64 := Group.Read(Input, Report, cast 4 as uint64);
+  while Received < 0 and Faults.Last() = cast 4 as uint64 do
+    Received := Group.Read(Input, Report, cast 4 as uint64);
+  end while;
+
+  discard Group.Close(Input);
+  if Received = cast 4 as int64 then
+    discard Group.Wait(Process, Mem.NullAddress);
+    return Objects.ReadU32(Report, cast 0 as uint64);
+  end if;
+
+  if Received < 0 then
+    discard Group.Kill(Process, cast 9 as int32);
+    discard Group.Wait(Process, Mem.NullAddress);
+    return cast 5 as uint64;
+  end if;
+
+  Mem.StoreU64(Pid, cast 0 as uint64, cast Process as uint64);
+  return cast 0 as uint64;
+end function;
+#endif
 // All allocation and spawn setup is complete before fork. The launcher reports
 // one atomic pair of 32-bit words (PID, errno) and exits without running cleanup.
 @Rt.Routine
@@ -235,7 +386,12 @@ function Detached(
 begin
   const Ends: Mem.Address := Mem.Stack(8);
   const Report: Mem.Address := Mem.Stack(8);
-  if Group.Pipe2(Ends, cast $80000 as int32) <> cast 0 as int32 then
+#if target.os = 'freebsd'
+  const PipeCloexec: int32 := cast $100000 as int32;
+#else
+  const PipeCloexec: int32 := cast $80000 as int32;
+#endif
+  if Group.Pipe2(Ends, PipeCloexec) <> cast 0 as int32 then
     return cast Faults.Last() as int32;
   end if;
   const Input: int32 := Group.Descriptor(Ends, cast 0 as uint64);
@@ -279,6 +435,62 @@ begin
   return cast Objects.ReadU32(Report, cast 4 as uint64) as int32;
 end function;
 
+#if target.os = 'freebsd'
+@Rt.Routine
+function DetachedSession(
+  Pid: Mem.Address;
+  Directory: Mem.Address;
+  Args: Mem.Address;
+  Env: Mem.Address;
+  Scratch: Mem.Address
+): uint64;
+begin
+  const Ends: Mem.Address := Mem.Stack(8);
+  const Report: Mem.Address := Mem.Stack(8);
+  if Group.Pipe2(Ends, cast $100000 as int32) <> cast 0 as int32 then
+    return Faults.Last();
+  end if;
+  const Input: int32 := Group.Descriptor(Ends, cast 0 as uint64);
+  const Output: int32 := Group.Descriptor(Ends, cast 4 as uint64);
+  const Launcher: int32 := Group.Fork();
+  if Launcher = cast 0 as int32 then
+    discard Group.Close(Input);
+    Mem.StoreU64(Report, cast 0 as uint64, cast 0 as uint64);
+    const ErrorCode: uint64 := SpawnSession(
+      Report,
+      Mem.Text('/dev/null'),
+      Directory,
+      Args,
+      Env,
+      Scratch
+    );
+    Objects.WriteU32(Report, cast 4 as uint64, ErrorCode);
+    while WriteReport(Output, Report, cast 8 as uint64) < 0 and Faults.Last() = cast 4 as uint64 do
+      null;
+    end while;
+
+    Group.ExitProcess(cast 0 as int32);
+  end if;
+  const Failure: uint64 := Faults.Last();
+  discard Group.Close(Output);
+  if Launcher < cast 0 as int32 then
+    discard Group.Close(Input);
+    return Failure;
+  end if;
+  var Received: int64 := Group.Read(Input, Report, cast 8 as uint64);
+  while Received < 0 and Faults.Last() = cast 4 as uint64 do
+    Received := Group.Read(Input, Report, cast 8 as uint64);
+  end while;
+
+  discard Group.Close(Input);
+  if not Group.Wait(Launcher, Mem.NullAddress) or Received <> 8 then
+    return cast 5 as uint64;
+  end if;
+
+  Mem.StoreU64(Pid, cast 0 as uint64, Objects.ReadU32(Report, cast 0 as uint64));
+  return Objects.ReadU32(Report, cast 4 as uint64);
+end function;
+#endif
 // Scratch holds a spawn attribute object, file actions, and two signal sets.
 @Rt.Routine
 public function Create(
@@ -292,6 +504,32 @@ public function Create(
   Scratch: Mem.Address
 ): uint64;
 begin
+#if target.os = 'freebsd'
+  if cast Mem.LoadU64(Child, cast 40 as uint64) as int32 = cast 0 as int32 then
+    if cast Mem.LoadU8(Request, cast 0 as uint64) as uint64 = Layout.HostOpProcessDetached then
+      return DetachedSession(
+        Addressing.At(Child, cast 32 as uint64),
+        Directory,
+        Args,
+        Env,
+        Scratch
+      );
+    end if;
+
+    return SpawnSession(
+      Addressing.At(Child, cast 32 as uint64),
+      if SessionDevice = Mem.NullAddress then
+        Mem.Text('/dev/null')
+      else
+        SessionDevice
+      end if,
+      Directory,
+      Args,
+      Env,
+      Scratch
+    );
+  end if;
+#endif
   const Actions: Mem.Address := Addressing.At(Scratch, cast 352 as uint64);
   var Code: int32 := InitActions(Actions);
   if Code <> cast 0 as int32 then

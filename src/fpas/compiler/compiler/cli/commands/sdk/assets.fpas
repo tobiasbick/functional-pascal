@@ -86,8 +86,63 @@ begin
   return Ok(Layout.Assets);
 end function;
 
+function GenerateRuntimes(
+  Build: Inputs.Snapshot;
+  Compiler: string;
+  Names: array of string
+): result of (string, string);
+begin
+  var Sources: dict of string to string := [:];
+  for Path: string in Build.Sources do
+    if S.StartsWith(Path, 'src/fpas/runtime/') then
+      Sources[Path] := Build.Sources[Path];
+    end if;
+  end for;
+
+  const Key: string := Storage.Digest(
+    Build.Producer + Inventory.Digest(Sources) + S.Join(Names, ';')
+  );
+  const Stamp: string := Layout.Assets + 'cross-runtimes';
+  const Previous: string := try Storage.Read(Stamp);
+  if S.StartsWith(Previous, Key + ':') then
+    const Current: string := try Inventory.Receipt(Layout.Assets, Names);
+    if (Current <> '') and (Previous = Key + ':' + Current) then
+      return Ok(Layout.Assets);
+    end if;
+  end if;
+
+  discard try Storage.Clear(Layout.Assets + 'runtime');
+  discard try Storage.Clear(Layout.Assets + 'runtime-cache');
+  for Path: string in Sources do
+    discard try Storage.Copy(Path, Layout.Assets + S.Slice(Path, 9, Path.Length() - 9));
+  end for;
+
+  const Builder: string := Layout.Assets + Layout.Exe;
+  discard try Storage.Copy(Compiler + Layout.Exe, Builder);
+  for Name: string in Names do
+    const Target: string := S.Slice(Name, 8, Name.Length() - 13);
+    discard try Steps.Run(
+      'Build ' + Target + ' runtime',
+      Builder,
+      Layout.Options + [
+        'runtime', 'build', '--target', Target, '--force',
+        '--runtime-cache-dir', Layout.Assets + 'runtime-cache'
+      ]
+    );
+  end for;
+
+  discard try Storage.Remove(Builder);
+  const Receipt: string := try Inventory.Receipt(Layout.Assets, Names);
+  if Receipt = '' then
+    return Error('Missing generated cross-target runtime archives.');
+  end if;
+
+  discard try Storage.Save(Stamp, Key + ':' + Receipt);
+  return Ok(Layout.Assets);
+end function;
+
 // Build the immutable SDK assets with Compiler for Build. Copy CUI from Native.
-// Return the inventory of generated guides, licenses, CUI and the standard library.
+// Return the inventory of generated guides, licenses, CUI, standard library and cross runtimes.
 public function Bootstrap(
   Build: Inputs.Snapshot;
   Compiler: string;
@@ -103,13 +158,16 @@ begin
 
   const Docs: string := try Generate(Build, Compiler, true, Guides);
   const Std: string := try Generate(Build, Compiler, false, [Layout.Library]);
-  const Names: array of string := Guides + [Layout.Library, Layout.Cui];
+  const Runtimes: string := try GenerateRuntimes(Build, Compiler, Layout.CrossRuntimes);
+  const Names: array of string := Guides + [Layout.Library, Layout.Cui] + Layout.CrossRuntimes;
   var Assets: dict of string to string := [:];
   for Name: string in Names do
     const Root: string := if Name = Layout.Cui then
       Native
     elsif Name = Layout.Library then
       Std
+    elsif S.StartsWith(Name, 'runtime/') then
+      Runtimes
     else
       Docs
     end if;
@@ -155,9 +213,12 @@ begin
   end for;
 
   var Guides: array of string := [];
+  var Runtimes: array of string := [];
   for Asset: string in Build.Assets do
     if S.StartsWith(Asset, 'docs/') then
       Guides := Guides + [Asset];
+    elsif S.StartsWith(Asset, 'runtime/') then
+      Runtimes := Runtimes + [Asset];
     elsif Asset <> Layout.Library then
       if not try Reusable(Build, [Asset]) then
         return Error(
@@ -187,6 +248,17 @@ begin
   end if;
 
   Files[Layout.Library] := StandardRoot + Layout.Library;
+  if Runtimes.Length() > 0 then
+    var RuntimeRoot: string := Layout.Sdk;
+    if not Build.ReuseIndex or not (try Reusable(Build, Runtimes)) then
+      RuntimeRoot := try GenerateRuntimes(Build, Compiler, Runtimes);
+    end if;
+
+    for RuntimeAsset: string in Runtimes do
+      Files[RuntimeAsset] := RuntimeRoot + RuntimeAsset;
+    end for;
+  end if;
+
   return Ok(Files);
 end function;
 

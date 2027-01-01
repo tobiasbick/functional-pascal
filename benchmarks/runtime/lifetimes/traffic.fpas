@@ -11,6 +11,7 @@ uses Benchmarks.Runtime.Lifetimes.Observations as Observations;
 library Host
   windows 'kernel32.dll';
   linux 'libc.so.6';
+  freebsd 'libthr.so.3', 'libc.so.7';
 end library;
 
 #if target.os = 'windows'

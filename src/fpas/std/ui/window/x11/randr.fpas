@@ -2,7 +2,7 @@
 
 unit Std.Ui.Window.X11.RandR;
 
-#if target.os = 'linux'
+#if (target.os = 'linux') or (target.os = 'freebsd')
 uses Std.Interop.C as C;
 uses Std.Ui.Window.Display as Display;
 uses Std.Ui.Window.Storage as Storage;
@@ -10,10 +10,12 @@ uses Std.Ui.Window.X11.Properties as Properties;
 
 library Xcb
   linux 'libxcb.so.1';
+  freebsd 'libxcb.so.1';
 end library;
 
 library RandR
   linux 'libxcb-randr.so.0';
+  freebsd 'libxcb-randr.so.0';
 end library;
 
 type Cookie = Properties.Cookie;

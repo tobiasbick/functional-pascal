@@ -64,9 +64,10 @@ const MaxProposals: int64 := 8;
 
 function ParseQuery(Name: string): option of Query;
 begin
-  var Keys: array of string := [];
-  for Part: string in Strings.Split(Name, '.') do
-    Keys := Keys + [try Scan.IdentifierKey(Part)];
+  const Parts: array of string := Strings.Split(Name, '.');
+  var Keys: array of string := array.CreateFilled(Parts.Length(), '');
+  for I: int64 := 0 to Parts.Length() - 1 do
+    Keys[I] := try Scan.IdentifierKey(Parts[I]);
   end for;
 
   const Last: int64 := Keys.Length() - 1;
@@ -138,9 +139,9 @@ end function;
 
 function EntryNames(Listing: Catalog.UnitListing): array of string;
 begin
-  var Names: array of string := [];
-  for Item: Catalog.Entry in Listing.Entries do
-    Names := Names + [Item.Name];
+  var Names: array of string := array.CreateFilled(Listing.Entries.Length(), '');
+  for I: int64 := 0 to Listing.Entries.Length() - 1 do
+    Names[I] := Listing.Entries[I].Name;
   end for;
 
   return Names;
@@ -149,24 +150,25 @@ end function;
 // Rank the qualified `Known` names by how closely their last part resembles `Name`.
 function Propose(Name: string; Known: array of string): array of string;
 begin
-  var Parts: array of string := [];
-  for Item: string in Known do
-    Parts := Parts + [Catalog.LastPart(Item)];
+  var Parts: array of string := array.CreateFilled(Known.Length(), '');
+  for I: int64 := 0 to Known.Length() - 1 do
+    Parts[I] := Catalog.LastPart(Known[I]);
   end for;
 
-  var Proposals: array of string := [];
+  var Proposals: ArrayList.Buffer of string := ArrayList.Empty();
+  ArrayList.Reserve(var Proposals, MaxProposals);
   for Part: string in Suggestions.Closest(Name, Parts) do
     for Item: string in Known do
       if Catalog.LastPart(Item) = Part then
-        Proposals := Proposals + [Item];
-        if Proposals.Length() = MaxProposals then
-          return Proposals;
+        ArrayList.Append(var Proposals, Item);
+        if ArrayList.Length(Proposals) = MaxProposals then
+          return ArrayList.Finish(Proposals);
         end if;
       end if;
     end for;
   end for;
 
-  return Proposals;
+  return ArrayList.Finish(Proposals);
 end function;
 
 // Follow only type aliases reached from an exported declaration. Re-exported members
@@ -174,7 +176,7 @@ end function;
 function Members(Owner: Catalog.Entry; var Sdk: SdkCatalog): array of Catalog.Entry;
 begin
   var Target: string := Owner.QualifiedName;
-  var Seen: array of string := [];
+  var Seen: dict of string to boolean := [:];
   while (Target <> '') and not (Target in Seen) do
     const UnitKey: string := Catalog.WithoutLastPart(Target);
     if not (UnitKey in Sdk.Keys) and not (UnitKey in Sdk.HiddenUnits) then
@@ -205,7 +207,7 @@ begin
       return ArrayList.Finish(Found);
     end if;
 
-    Seen := Seen + [Target];
+    Seen[Target] := true;
     Target := Next;
   end while;
 
@@ -214,8 +216,10 @@ end function;
 
 function Declaration(Item: Catalog.Entry; var Sdk: SdkCatalog): Output.Outcome;
 begin
-  var Entries: array of Catalog.Entry := [Item];
-  var Seen: array of string := [Item.QualifiedName];
+  var Entries: ArrayList.Buffer of Catalog.Entry := ArrayList.Empty();
+  ArrayList.Append(var Entries, Item);
+  var Seen: dict of string to boolean := [:];
+  Seen[Item.QualifiedName] := true;
   var Target: string := Item.AliasTarget;
   while (Target <> '') and not (Target in Seen) do
     const UnitKey: string := Catalog.WithoutLastPart(Target);
@@ -224,11 +228,11 @@ begin
     end if;
     const Member: string := Catalog.LastPart(Target);
     const Listing: Catalog.UnitListing := ReadListing(UnitKey, var Sdk, false);
-    Seen := Seen + [Target];
+    Seen[Target] := true;
     Target := '';
     for Candidate: Catalog.Entry in Listing.Entries do
       if (Candidate.Kind = 'type') and (Candidate.Name = Member) then
-        Entries := Entries + [Candidate];
+        ArrayList.Append(var Entries, Candidate);
         Target := Candidate.AliasTarget;
         break;
       end if;
@@ -236,10 +240,12 @@ begin
   end while;
 
   if (Target <> '') and (Catalog.WithoutLastPart(Target) in Sdk.HiddenUnits) then
-    Entries := Entries + Members(Item, var Sdk);
+    for Member: Catalog.Entry in Members(Item, var Sdk) do
+      ArrayList.Append(var Entries, Member);
+    end for;
   end if;
 
-  return Output.Outcome(Declarations := Entries);
+  return Output.Outcome(Declarations := ArrayList.Finish(Entries));
 end function;
 
 function Nested(Owner: string; Member: string; var Sdk: SdkCatalog): option of Output.Outcome;
@@ -251,20 +257,20 @@ begin
   const Listing: Catalog.UnitListing := ReadListing(Key, var Sdk, true);
   for Parent: Catalog.Entry in Listing.Entries do
     if (Parent.QualifiedName = Owner) and (Parent.Kind = 'type') then
-      var Known: array of string := [];
+      var Known: ArrayList.Buffer of string := ArrayList.Empty();
       for Item: Catalog.Entry in Members(Parent, var Sdk) do
         if Item.Name = Member then
           return Some(Output.Outcome(Declarations := [Item]));
         end if;
 
-        Known := Known + [Item.QualifiedName];
+        ArrayList.Append(var Known, Item.QualifiedName);
       end for;
 
       return Some(
         Output.Outcome(
           Status := 'not_found',
           Message := 'No public member named ' + Member + ' in ' + Owner + '.',
-          Proposals := Propose(Member, Known),
+          Proposals := Propose(Member, ArrayList.Finish(Known)),
           Hint := 'Inspect the type with fpas doc ' + Owner + '.'
         )
       );
@@ -298,9 +304,10 @@ begin
   end case;
 
   if not (Target.UnitKey in Sdk.Keys) then
-    var Units: array of string := [];
-    for Item: Output.UnitRef in ChildUnits('', Sdk) do
-      Units := Units + [Item.Name];
+    const Children: array of Output.UnitRef := ChildUnits('', Sdk);
+    var Units: array of string := array.CreateFilled(Children.Length(), '');
+    for I: int64 := 0 to Children.Length() - 1 do
+      Units[I] := Children[I].Name;
     end for;
 
     return Output.Outcome(
@@ -312,25 +319,26 @@ begin
   end if;
 
   const Listing: Catalog.UnitListing := ReadListing(Target.UnitKey, var Sdk, true);
-  var Known: array of string := [];
+  var Known: ArrayList.Buffer of string := ArrayList.Empty();
   for Item: Catalog.Entry in Listing.Entries do
     if Item.Name = Target.MemberKey then
       return Declaration(Item, var Sdk);
     end if;
 
-    Known := Known + [Item.QualifiedName];
+    ArrayList.Append(var Known, Item.QualifiedName);
   end for;
 
   for Child: Output.UnitRef in ChildUnits(Target.UnitKey, Sdk) do
-    Known := Known + [Child.Name];
+    ArrayList.Append(var Known, Child.Name);
   end for;
 
   // A caller can omit the type in a name such as Std.Ui.Gui.Views.View.Button.
-  var NestedNames: array of string := [];
+  var NestedNames: ArrayList.Buffer of string := ArrayList.Empty();
+  ArrayList.Reserve(var NestedNames, MaxProposals);
   for Item: Catalog.Entry in Listing.Members do
     if Item.Name = Target.MemberKey then
-      NestedNames := NestedNames + [Item.QualifiedName];
-      if NestedNames.Length() = MaxProposals then
+      ArrayList.Append(var NestedNames, Item.QualifiedName);
+      if ArrayList.Length(NestedNames) = MaxProposals then
         break;
       end if;
     end if;
@@ -339,10 +347,10 @@ begin
   return Output.Outcome(
     Status := 'not_found',
     Message := 'No public declaration named ' + Member + ' in ' + Listing.Name + '.',
-    Proposals := if NestedNames.Length() > 0 then
-      NestedNames
+    Proposals := if ArrayList.Length(NestedNames) > 0 then
+      ArrayList.Finish(NestedNames)
     else
-      Propose(Member, Known)
+      Propose(Member, ArrayList.Finish(Known))
     end if,
     Hint := 'Available: ' + Suggestions.ListNames(
       EntryNames(Listing)
@@ -353,48 +361,51 @@ end function;
 
 function ShortName(Name: string; MemberKey: string; var Sdk: SdkCatalog): Output.Outcome;
 begin
-  var Matches: array of Catalog.Entry := [];
-  var UnitMatches: array of Output.UnitRef := [];
-  var UnitMatchKeys: array of string := [];
-  var Known: array of string := [];
+  var Matches: ArrayList.Buffer of Catalog.Entry := ArrayList.Empty();
+  var UnitMatches: ArrayList.Buffer of Output.UnitRef := ArrayList.Empty();
+  var UnitMatchKeys: ArrayList.Buffer of string := ArrayList.Empty();
+  var Known: ArrayList.Buffer of string := ArrayList.Empty();
 
   for UnitKey: string in Sdk.Keys do
     const Listing: Catalog.UnitListing := ReadListing(UnitKey, var Sdk, false);
-    Known := Known + [Listing.Name];
+    ArrayList.Append(var Known, Listing.Name);
     if Catalog.LastPart(Listing.Name) = MemberKey then
-      UnitMatches := UnitMatches + [
+      ArrayList.Append(
+        var UnitMatches,
         Output.UnitRef(Name := Listing.Name, Builtin := Listing.Builtin)
-      ];
-      UnitMatchKeys := UnitMatchKeys + [UnitKey];
+      );
+      ArrayList.Append(var UnitMatchKeys, UnitKey);
     end if;
 
     for Item: Catalog.Entry in Listing.Entries do
-      Known := Known + [Item.QualifiedName];
+      ArrayList.Append(var Known, Item.QualifiedName);
       if Item.Name = MemberKey then
-        Matches := Matches + [Item];
+        ArrayList.Append(var Matches, Item);
       end if;
     end for;
   end for;
 
-  const Total: int64 := Matches.Length() + UnitMatches.Length();
+  const MatchCount: int64 := ArrayList.Length(Matches);
+  const UnitMatchCount: int64 := ArrayList.Length(UnitMatches);
+  const Total: int64 := MatchCount + UnitMatchCount;
   if Total = 1 then
-    if Matches.Length() = 1 then
-      return Declaration(Matches[0], var Sdk);
+    if MatchCount = 1 then
+      return Declaration(ArrayList.Get(Matches, 0), var Sdk);
     end if;
 
-    return UnitView(UnitMatchKeys[0], var Sdk);
+    return UnitView(ArrayList.Get(UnitMatchKeys, 0), var Sdk);
   end if;
 
   if Total > 1 then
     return Output.Outcome(
       Status := 'ambiguous', Message := Name + ' matches several public declarations. Choose one:',
-      Declarations := Matches, Units := UnitMatches
+      Declarations := ArrayList.Finish(Matches), Units := ArrayList.Finish(UnitMatches)
     );
   end if;
 
   return Output.Outcome(
     Status := 'not_found', Message := 'No public standard-library declaration named ' + Name + '.',
-    Proposals := Propose(Name, Known), Hint := 'List the units with fpas doc Std.'
+    Proposals := Propose(Name, ArrayList.Finish(Known)), Hint := 'List the units with fpas doc Std.'
   );
 end function;
 

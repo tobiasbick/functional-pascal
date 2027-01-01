@@ -154,7 +154,7 @@ begin
     return false;
   end if;
 
-  case UnitCache.Read(Stamp.Path, Target.HostTarget(), Stamp.ToolDigest) of
+  case UnitCache.Read(Stamp.Path, Target.Current().Name, Stamp.ToolDigest) of
     when Some(const Header: FpUnit.PackageHeader):
       var Sections: array of array of uint8 := [[], [], [], []];
       for I: int64 := 0 to FpUnit.SectionCount - 1 do
@@ -492,10 +492,10 @@ end function;
 function VerifiedSpecs(Stamp: UnitStamp; Group: array of Parts.Part): array of Parts.Part;
 begin
   const Key: string := Stamp.Key + Active.SpecContext;
-  var Valid: array of Parts.Part := [];
+  var Valid: ArrayList.Buffer of Parts.Part := ArrayList.Empty();
   for Item: Parts.Part in Group do
     if Item.Bundle.Digest = Key then
-      Valid := Valid + [Item];
+      ArrayList.Append(var Valid, Item);
       continue;
     end if;
 
@@ -506,11 +506,11 @@ begin
     var Kept: Parts.Part := Parts.Select(Item, Keep);
     if Kept.Bundle.Routines.Length() > 0 then
       Kept.Bundle.Digest := Key;
-      Valid := Valid + [Kept];
+      ArrayList.Append(var Valid, Kept);
     end if;
   end for;
 
-  return Valid;
+  return ArrayList.Finish(Valid);
 end function;
 
 function DecodeParts(
@@ -544,7 +544,7 @@ end function;
 
 function LoadParts(Stamp: UnitStamp; Section: int64): array of Parts.Part;
 begin
-  case UnitCache.Snapshot(Stamp.Path, Target.HostTarget(), Stamp.ToolDigest) of
+  case UnitCache.Snapshot(Stamp.Path, Target.Current().Name, Stamp.ToolDigest) of
     when Some(const Header: FpUnit.PackageHeader):
       const Group: array of Parts.Part := DecodeParts(Header, Stamp, Section);
       if (Section = FpUnit.SectionCode) and (Group.Length() > 0) then
@@ -1006,6 +1006,11 @@ begin
   end if;
 
   ActiveParallel := WorkspaceHasParallel(World);
+  const Qualifier: string := if Target.Current().Name <> Target.HostTarget() then
+    '.' + Target.CacheKey()
+  else
+    ''
+  end if;
 
   var SpecInputs: TextBuilder.Buffer := TextBuilder.Empty();
   var Local: ArrayList.Buffer of UnitStamp := ArrayList.Empty();
@@ -1032,7 +1037,11 @@ begin
     elsif ObjDir <> '' then
       const Source: string := Identity.Key(Item.Source.Document.Path);
       const Key: string := Fingerprints.Bytes(Tool + Item.CodeStamp + Source.ToUtf8Bytes());
-      const Path: string := Cache.LocationFor(ObjDir, Item.Source.Document.Path, FpUnit.Extension);
+      const Path: string := Cache.LocationFor(
+        ObjDir,
+        Item.Source.Document.Path,
+        Qualifier + FpUnit.Extension
+      );
       const Stamp: UnitStamp := UnitStamp(
         Prefix := Prefix,
         Key := Key,
@@ -1066,9 +1075,9 @@ end procedure;
 
 function Specializations(Stamp: UnitStamp; Bundle: UnitObject.Bundle): Parts.Part;
 begin
-  var Stamps: array of string := [];
-  for Obj: UnitObject.RoutineObject in Bundle.Routines do
-    Stamps := Stamps + [ComputeSpecStamp(Active, Obj.Name)];
+  var Stamps: array of string := array.CreateFilled(Bundle.Routines.Length(), '');
+  for I: int64 := 0 to Bundle.Routines.Length() - 1 do
+    Stamps[I] := ComputeSpecStamp(Active, Bundle.Routines[I].Name);
   end for;
 
   return Parts.Part(

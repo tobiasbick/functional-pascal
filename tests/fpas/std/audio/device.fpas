@@ -8,7 +8,7 @@ uses Std.Execution.Timers as Timers;
 uses Std.Process as Process;
 uses Std.Test as Test;
 uses Std.Test.Assert as Assert;
-#if target.os = 'linux'
+#if target.os = 'linux' or target.os = 'freebsd'
 uses Std.Text.Strings as Strings;
 #endif
 uses Std.Time as Time;
@@ -42,7 +42,7 @@ begin
   Assert.Equal(7, Threads.Run(Missing, 1).Unwrap());
 end procedure;
 
-#if target.os = 'linux'
+#if target.os = 'linux' or target.os = 'freebsd'
 function NoServer(Within: Threads.Scope): result of (int64, A.AudioError);
 begin
   for Id: string in ['', 'pipewire:missing', 'pulse:missing'] do
@@ -65,13 +65,13 @@ end procedure;
 #endif
 function Burst(Within: Threads.Scope): result of (int64, A.AudioError);
 begin
-#if target.os = 'linux'
+#if target.os = 'linux' or target.os = 'freebsd'
   // Neither explicit ID can fall back to another client or the default device.
   Assert.IsTrue(TryOpen(Within, 'pipewire:fpas-missing-sink') is Error(A.AudioError.NoOutput));
   Assert.IsTrue(TryOpen(Within, 'pulse:fpas-missing-sink') is Error(A.AudioError.NoOutput));
 #endif
   using const Audio: A.Session := try A.Session.Open(Within, A.Options(BlockFrames := 1));
-#if target.os = 'linux'
+#if target.os = 'linux' or target.os = 'freebsd'
   const Info: A.OutputInfo := Audio.OutputInfo().Unwrap();
   Assert.Equal(48000, Info.SampleRate);
   Assert.Equal(2, Info.Channels);

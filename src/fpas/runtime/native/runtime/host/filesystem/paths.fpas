@@ -11,6 +11,8 @@ uses Runtime.Layout as Layout;
 uses Runtime.Memory as Mem;
 #if target.os = 'windows'
 uses Native.Runtime.Process.Platform as ProcessPlatform;
+#elsif target.os = 'freebsd'
+uses Native.Runtime.Host.Filesystem.Freebsd.CurrentPath as CurrentPath;
 #else
 uses Native.Runtime.Host.Filesystem.Linux.CurrentPath as CurrentPath;
 #endif
@@ -395,12 +397,26 @@ end function;
 #else
 library LibC
   linux 'libc.so.6';
+  freebsd 'libc.so.7';
 end library;
 
+#if target.os = 'freebsd'
+@Rt.Routine
+function RealPath(
+  Name: Mem.Address;
+  Resolved: Mem.Address
+): Mem.Address external LibC name 'realpath';
+
+@Rt.Routine
+function Canonicalize(Name: Mem.Address): Mem.Address;
+begin
+  return RealPath(Name, Mem.NullAddress);
+end function;
+#else
 @Rt.Routine
 // glibc's unversioned realpath relocation can select the ABI that requires an output buffer.
 function Canonicalize(Name: Mem.Address): Mem.Address external LibC name 'canonicalize_file_name';
-
+#endif
 // Remove trailing separators from Name, preserve the root, and return the new byte length.
 @Rt.Routine
 public function Trim(Name: Mem.Address; Count: uint64): uint64;
@@ -424,7 +440,11 @@ begin
   const Data: Mem.Address := Mem.LoadAddress(Span, cast 0 as uint64);
   const Length: uint64 := Mem.LoadU64(Span, Layout.HostSpanLength);
   if Length = cast 18446744073709551615 as uint64 then
+#if target.os = 'freebsd'
+    Faults.Native(Reply, cast 63 as uint64); // ENAMETOOLONG.
+#else
     Faults.Native(Reply, cast 36 as uint64); // ENAMETOOLONG.
+#endif
     return Mem.NullAddress;
   end if;
 

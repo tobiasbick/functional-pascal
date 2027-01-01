@@ -59,12 +59,12 @@ begin
         Encoding.FrameOp(F.State, cast $8b as uint64, Encoding.Rax, Frame.FrameOffset(F, I));
       elsif I < F.Captures then
         Encoding.IndirectOp(
-          F.State, cast $8b as uint64, Encoding.Rax, Encoding.Arg1,
+          F.State, cast $8b as uint64, Encoding.Rax, Encoding.Arg1(),
           Layout.ObjectFields + cast I as uint64 * Layout.WordSize
         );
       else
         Encoding.IndirectOp(
-          F.State, cast $8b as uint64, Encoding.Rax, Encoding.Arg0,
+          F.State, cast $8b as uint64, Encoding.Rax, Encoding.Arg0(),
           cast (I - F.Captures) as uint64 * Layout.WordSize
         );
       end if;
@@ -331,7 +331,7 @@ begin
     // The argument window already protects the children. This helper cannot
     // allocate, poll or fail before the callee links its parameter slots.
     const Offset: int64 := Frame.FrameOffset(F, F.ReuseSlot);
-    Encoding.FrameOp(F.State, cast $8b as uint64, Encoding.Arg0, Offset);
+    Encoding.FrameOp(F.State, cast $8b as uint64, Encoding.Arg0(), Offset);
     Encoding.CallImport(F.State, Imports.FpnArcSplit);
     Encoding.FrameOp(F.State, cast $89 as uint64, Encoding.Rax, Offset);
   end if;

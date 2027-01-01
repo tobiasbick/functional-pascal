@@ -2,6 +2,8 @@
 
 unit Compiler.Lowering.Expressions.Reflection;
 
+uses Std.Collections.ArrayList as ArrayList;
+
 uses Compiler.Image.Constants as Constants;
 uses Compiler.Image.Routines as Routines;
 uses Compiler.Image.Routines.Archive as Archive;
@@ -36,7 +38,7 @@ type CallableLookup = record
   public Slot: int64;
 end record;
 
-var Callables: array of CallableLookup := [];
+var Callables: ArrayList.Buffer of CallableLookup := ArrayList.Empty();
 var CatalogSlot: int64 := -1;
 
 // Clear reserved reflection helper slots before compiling a new image.
@@ -44,7 +46,7 @@ public procedure Reset();
 begin
   Lookups := [:];
   Lists := [:];
-  Callables := [];
+  Callables := ArrayList.Empty();
   CatalogSlot := -1;
 end procedure;
 
@@ -99,24 +101,29 @@ end function;
 
 function ArrayValue(Element: int64; Values: array of int64): int64;
 begin
-  var Layout: array of int64 := [];
-  for Index: int64 := 0 to Values.Length() - 1 do
-    Layout := Layout + [Element];
-  end for;
-
-  return Aggregate(ImageTypes.InternType(Wire.KindArray, Element, 0), Values, Layout);
+  return Aggregate(
+    ImageTypes.InternType(Wire.KindArray, Element, 0),
+    Values,
+    array.CreateFilled(Values.Length(), Element)
+  );
 end function;
 
 function ParameterTypes(Index: int64; IsStatic: boolean): int64;
 begin
   const Info: RoutineSymbols.RoutineInfo := RoutineSymbols.RoutineOf(Index);
-  var Offset: int64 := 1;
-  if IsStatic then
-    Offset := 0;
+  const Offset: int64 := if IsStatic then
+    0
+  else
+    1
   end if;
-  var Parameters: array of int64 := [];
-  for I: int64 := Offset to Info.ParameterTypes.Length() - 1 do
-    Parameters := Parameters + [Number(Info.ParameterTypes[I])];
+  const Count: int64 := Info.ParameterTypes.Length() - Offset;
+  if Count <= 0 then
+    return ArrayValue(Wire.Int64Type, []);
+  end if;
+
+  var Parameters: array of int64 := array.CreateFilled(Count, 0);
+  for I: int64 := 0 to Count - 1 do
+    Parameters[I] := Number(Info.ParameterTypes[Offset + I]);
   end for;
 
   return ArrayValue(Wire.Int64Type, Parameters);
@@ -129,22 +136,23 @@ begin
   const TypeInfo: int64 := ReflectionType('TypeInfo');
   const FieldInfo: int64 := ReflectionType('FieldInfo');
   const MethodInfo: int64 := ReflectionType('MethodInfo');
-  var Fields: array of int64 := [];
-  var Methods: array of int64 := [];
+  var Fields: ArrayList.Buffer of int64 := ArrayList.Empty();
+  var Methods: ArrayList.Buffer of int64 := ArrayList.Empty();
 
   if ImageTypes.TypePart(Described, 0) = Wire.KindRecord then
     const Info: Types.RecordInfo := Types.RecordOf(Described);
     for I: int64 := 0 to Info.FieldNames.Length() - 1 do
       if Info.PublicFields[I] then
         const Member: string := Info.FieldNames[I];
-        Fields := Fields + [
+        ArrayList.Append(
+          var Fields,
           RecordValue(
             FieldInfo, [
               Text(Member), Number(Info.FieldTypes[I]),
               Number(Annotations.FindSite(Described, Arguments.OnField, Member))
             ]
           )
-        ];
+        );
       end if;
     end for;
 
@@ -156,7 +164,8 @@ begin
           Wire.BooleanType,
           Constants.BoolConstant(Method.StaticCall)
         );
-        Methods := Methods + [
+        ArrayList.Append(
+          var Methods,
           RecordValue(
             MethodInfo, [
               Text(Member),
@@ -166,7 +175,7 @@ begin
               Number(Annotations.FindSite(Described, Arguments.OnMethod, Member))
             ]
           )
-        ];
+        );
       end if;
     end for;
   end if;
@@ -174,8 +183,8 @@ begin
     TypeInfo, [
       Text(Name),
       Number(Described),
-      ArrayValue(FieldInfo, Fields),
-      ArrayValue(MethodInfo, Methods),
+      ArrayValue(FieldInfo, ArrayList.Finish(Fields)),
+      ArrayValue(MethodInfo, ArrayList.Finish(Methods)),
       Number(Annotations.FindSite(Described, Arguments.OnType, ''))
     ]
   );
@@ -292,15 +301,17 @@ end procedure;
 
 function CallableSlot(Requested: int64; Signature: int64): int64;
 begin
-  for Lookup: CallableLookup in Callables do
+  for I: int64 := 0 to ArrayList.Length(Callables) - 1 do
+    const Lookup: CallableLookup := ArrayList.Get(Callables, I);
     if (Lookup.Requested = Requested) and (Lookup.Signature = Signature) then
       return Lookup.Slot;
     end if;
   end for;
   const Slot: int64 := Routines.ReserveFunction();
-  Callables := Callables + [
+  ArrayList.Append(
+    var Callables,
     CallableLookup(Requested := Requested, Signature := Signature, Slot := Slot)
-  ];
+  );
   return Slot;
 end function;
 
@@ -351,9 +362,9 @@ end procedure;
 function AnnotationRecord(Described: int64; Entry: Arguments.Application): int64;
 begin
   const Layout: array of int64 := Types.RecordOf(Described).FieldTypes;
-  var Values: array of int64 := [];
+  var Values: array of int64 := array.CreateFilled(Layout.Length(), 0);
   for I: int64 := 0 to Layout.Length() - 1 do
-    Values := Values + [AnnotationValue(Layout[I], Entry.Values[I])];
+    Values[I] := AnnotationValue(Layout[I], Entry.Values[I]);
   end for;
 
   return RecordValue(Described, Values);
@@ -369,28 +380,36 @@ begin
   const Returned: int64 := ImageTypes.InternType(Kind, Described, 0);
   const Site: int64 := Routines.AddRegister(Wire.Int64Type);
   Routines.CurrentResult := Returned;
-  var Groups: dict of int64 to array of Arguments.Application := [:];
+  var Groups: dict of int64 to ArrayList.Buffer of Arguments.Application := [:];
   for Entry: Arguments.Application in Annotations.ApplicationsFor(Described) do
     if Entry.Site in Groups then
       if Many then
-        Groups[Entry.Site] := Groups[Entry.Site] + [Entry];
+        var Group: ArrayList.Buffer of Arguments.Application := Groups[Entry.Site];
+        ArrayList.Append(var Group, Entry);
+        Groups[Entry.Site] := Group;
       end if;
     else
-      Groups[Entry.Site] := [Entry];
+      var Group: ArrayList.Buffer of Arguments.Application := ArrayList.Empty();
+      ArrayList.Append(var Group, Entry);
+      Groups[Entry.Site] := Group;
     end if;
   end for;
 
   for Key: int64 in Groups do
     const Branch: int64 := JumpIfSite(Site, Key);
+    const Entries: ArrayList.Buffer of Arguments.Application := Groups[Key];
     if Many then
-      var Values: array of int64 := [];
-      for Entry: Arguments.Application in Groups[Key] do
-        Values := Values + [AnnotationRecord(Described, Entry)];
+      const Count: int64 := ArrayList.Length(Entries);
+      var Values: array of int64 := array.CreateFilled(Count, 0);
+      for I: int64 := 0 to Count - 1 do
+        Values[I] := AnnotationRecord(Described, ArrayList.Get(Entries, I));
       end for;
 
       ReturnValue(ArrayValue(Described, Values));
     else
-      ReturnValue(OptionValue(Returned, Some(AnnotationRecord(Described, Groups[Key][0]))));
+      ReturnValue(
+        OptionValue(Returned, Some(AnnotationRecord(Described, ArrayList.Get(Entries, 0))))
+      );
     end if;
 
     Routines.Patch(Branch, 2, Routines.CurrentCodeCount);
@@ -447,30 +466,29 @@ begin
   const Returned: int64 := ImageTypes.InternType(Wire.KindArray, Info, 0);
   const Action: int64 := ImageTypes.SignatureType(Wire.VoidType, []);
   Routines.CurrentResult := Returned;
-  var Rows: array of int64 := [];
-  for Entry: Annotations.Routine in Annotations.Routines() do
-    var Bound: array of int64 := [];
-    for Applied: Arguments.Application in Entry.Bindings do
+  const Entries: array of Annotations.Routine := Annotations.Routines();
+  var Rows: array of int64 := array.CreateFilled(Entries.Length(), 0);
+  for RowIndex: int64 := 0 to Entries.Length() - 1 do
+    const Entry: Annotations.Routine := Entries[RowIndex];
+    var Bound: array of int64 := array.CreateFilled(Entry.Bindings.Length(), 0);
+    for BindIndex: int64 := 0 to Entry.Bindings.Length() - 1 do
+      const Applied: Arguments.Application := Entry.Bindings[BindIndex];
       Payload.EmitMakeClosure(Applied.Wrapper, Action, [], []);
       const Closure: int64 := Val.ResultRegister;
-      Bound := Bound + [
-        RecordValue(
-          Binding, [
-            Number(Applied.Described), AnnotationValue(Wire.StringType, Applied.Text),
-            SourceValue(Place, Applied.Source), Closure
-          ]
-        )
-      ];
+      Bound[BindIndex] := RecordValue(
+        Binding, [
+          Number(Applied.Described), AnnotationValue(Wire.StringType, Applied.Text),
+          SourceValue(Place, Applied.Source), Closure
+        ]
+      );
     end for;
 
-    Rows := Rows + [
-      RecordValue(
-        Info, [
-          Text(Entry.Name), Number(Archive.FunctionSignature(Entry.Slot)),
-          SourceValue(Place, Entry.Source), ArrayValue(Binding, Bound), Number(Entry.Site)
-        ]
-      )
-    ];
+    Rows[RowIndex] := RecordValue(
+      Info, [
+        Text(Entry.Name), Number(Archive.FunctionSignature(Entry.Slot)),
+        SourceValue(Place, Entry.Source), ArrayValue(Binding, Bound), Number(Entry.Site)
+      ]
+    );
   end for;
 
   ReturnValue(ArrayValue(Info, Rows));
@@ -491,8 +509,8 @@ begin
     FinishAnnotation(Described, Lists[Described], true);
   end for;
 
-  for Lookup: CallableLookup in Callables do
-    FinishCallables(Lookup);
+  for I: int64 := 0 to ArrayList.Length(Callables) - 1 do
+    FinishCallables(ArrayList.Get(Callables, I));
   end for;
 
   if CatalogSlot >= 0 then

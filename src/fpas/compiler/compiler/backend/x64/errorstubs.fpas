@@ -18,7 +18,7 @@ begin
   Code.Emit(State, cast 0 as uint64);
   const Stub: uint64 := Code.Here(State);
   Code.EmitBytes(State, [$55, $48, $89, $e5, $48, $83, $e4, $f0, $48, $83, $ec, $20]);
-  Encoding.Address(State, Encoding.Arg0, Code.TargetData, Start);
+  Encoding.Address(State, Encoding.Arg0(), Code.TargetData, Start);
   Encoding.CallImport(State, Imports.FpnError);
   Code.EmitBytes(State, [$0f, $0b]);
   return Stub;

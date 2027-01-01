@@ -22,7 +22,7 @@ uses Compiler.Workspace.Store as Workspace;
 public function Build(StandardRoot: string): result of (array of uint8, string);
 requires StandardRoot <> '';
 begin
-  const TargetName: string := Target.HostTarget();
+  const TargetName: string := Target.Current().Name;
   var Sources: Files.Cache := Files.Cache();
   const Built: SdkIndex.BuiltIndex := try SdkIndex.Build(
     StandardRoot,

@@ -8,6 +8,7 @@ uses Std.Interop.C as C;
 library StreamLibrary
   windows 'fpas-ffi-stream.dll';
   linux 'libfpas-ffi-stream.so';
+  freebsd 'libfpas-ffi-stream.so';
 end library;
 
 type State = opaque;

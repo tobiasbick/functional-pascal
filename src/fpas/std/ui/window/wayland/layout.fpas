@@ -2,7 +2,7 @@
 
 unit Std.Ui.Window.Wayland.Layout;
 
-#if target.os = 'linux'
+#if (target.os = 'linux') or (target.os = 'freebsd')
 uses Std.Interop.C as C;
 uses Std.Ui.Window.Wayland.Protocol as Protocol;
 

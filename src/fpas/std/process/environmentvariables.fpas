@@ -248,7 +248,7 @@ begin
       return Error(SnapshotError.Unavailable(C.LastError()));
   end case;
 end function;
-#elsif target.os = 'linux'
+#elsif (target.os = 'linux') or (target.os = 'freebsd')
 const MaxEnvEntries: int64 := 131072;
 const MaxEntryBytes: int64 := 1048576;
 
@@ -281,51 +281,56 @@ begin
   end case;
 end function;
 
+function SnapshotFromEnviron(SymPtr: cpointer of C.Untyped): Snapshot;
+begin
+  const EnvironVar: cpointer of option of cpointer of option of cpointer of C.Char := C.Assume(
+    SymPtr
+  );
+  case C.Load(EnvironVar) of
+    when None:
+      return Snapshot.FromRawEntries([], PlatformRules.CaseSensitive);
+    when Some(const Vector: cpointer of option of cpointer of C.Char):
+      var RawEntries: Lists.Buffer of string := Lists.Empty();
+      var InvalidCount: int64 := 0;
+      var Index: int64 := 0;
+      while Index < MaxEnvEntries do
+        case C.Load(C.Offset(Vector, Index)) of
+          when None:
+            break;
+          when Some(const EntryPtr: cpointer of C.Char):
+            case ReadEnvCString(EntryPtr) of
+              when Some(const Text: string):
+                Lists.Append(var RawEntries, Text);
+              when None:
+                InvalidCount := InvalidCount + 1;
+            end case;
+        end case;
+
+        Index := Index + 1;
+      end while;
+
+      const Built: Snapshot := Snapshot.FromRawEntries(
+        Lists.Finish(RawEntries),
+        PlatformRules.CaseSensitive
+      );
+      return Built with
+        Skipped := Built.Skipped + InvalidCount;
+      end with;
+  end case;
+end function;
+
 function CaptureFromLibC(): result of (option of Snapshot, C.LoadError);
 begin
+#if target.os = 'freebsd'
+  using const Handle: C.Library := try C.Open('libc.so.7');
+#else
   using const Handle: C.Library := try C.Open('libc.so.6');
+#endif
   case Handle.Find('environ') of
     when None:
       return Ok(None);
     when Some(const SymPtr: cpointer of C.Untyped):
-      const EnvironVar: cpointer of option of cpointer of option of cpointer of C.Char := C.Assume(
-        SymPtr
-      );
-      case C.Load(EnvironVar) of
-        when None:
-          return Ok(Some(Snapshot.FromRawEntries([], PlatformRules.CaseSensitive)));
-        when Some(const Vector: cpointer of option of cpointer of C.Char):
-          var RawEntries: Lists.Buffer of string := Lists.Empty();
-          var InvalidCount: int64 := 0;
-          var Index: int64 := 0;
-          while Index < MaxEnvEntries do
-            case C.Load(C.Offset(Vector, Index)) of
-              when None:
-                break;
-              when Some(const EntryPtr: cpointer of C.Char):
-                case ReadEnvCString(EntryPtr) of
-                  when Some(const Text: string):
-                    Lists.Append(var RawEntries, Text);
-                  when None:
-                    InvalidCount := InvalidCount + 1;
-                end case;
-            end case;
-
-            Index := Index + 1;
-          end while;
-
-          const Built: Snapshot := Snapshot.FromRawEntries(
-            Lists.Finish(RawEntries),
-            PlatformRules.CaseSensitive
-          );
-          return Ok(
-            Some(
-              Built with
-                Skipped := Built.Skipped + InvalidCount;
-              end with
-            )
-          );
-      end case;
+      return Ok(Some(SnapshotFromEnviron(SymPtr)));
   end case;
 end function;
 

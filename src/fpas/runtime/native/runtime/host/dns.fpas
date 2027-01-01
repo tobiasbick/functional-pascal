@@ -15,6 +15,7 @@ uses Runtime.Memory as Mem;
 library SocketApi
   windows 'ws2_32.dll';
   linux 'libc.so.6';
+  freebsd 'libc.so.7';
 end library;
 
 @Rt.Routine
@@ -36,6 +37,10 @@ begin
     when 11001, 11004: 0; // WSAHOST_NOT_FOUND, WSANO_DATA.
     when 8: 2; // EAI_MEMORY.
     when 11002: 11; // WSATRY_AGAIN.
+#elsif target.os = 'freebsd'
+    when 8, 7: 0; // EAI_NONAME, EAI_NODATA.
+    when 6: 2; // EAI_MEMORY.
+    when 2: 11; // EAI_AGAIN.
 #else
     when -2, -5: 0; // EAI_NONAME, EAI_NODATA.
     when -10: 2; // EAI_MEMORY.
@@ -106,6 +111,9 @@ begin
 #if target.os = 'windows'
     const Name: Mem.Address := Mem.LoadAddress(Entry, cast 32 as uint64);
     const Size: uint64 := Mem.LoadU64(Entry, cast 16 as uint64);
+#elsif target.os = 'freebsd'
+    const Name: Mem.Address := Mem.LoadAddress(Entry, cast 32 as uint64);
+    const Size: uint64 := Objects.ReadU32(Entry, cast 16 as uint64);
 #else
     const Name: Mem.Address := Mem.LoadAddress(Entry, cast 24 as uint64);
     const Size: uint64 := Objects.ReadU32(Entry, cast 16 as uint64);

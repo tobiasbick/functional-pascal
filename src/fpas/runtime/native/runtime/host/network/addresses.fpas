@@ -14,6 +14,7 @@ uses Runtime.Memory as Mem;
 library SocketApi
   windows 'ws2_32.dll';
   linux 'libc.so.6';
+  freebsd 'libc.so.7';
 end library;
 
 @Rt.Routine
@@ -99,7 +100,12 @@ begin
     Objects.WriteU32(Name, cast 24 as uint64, Scope);
   end if;
 
+#if target.os = 'freebsd'
+  Mem.StoreU8(Name, cast 0 as uint64, cast Size as uint8);
+  Mem.StoreU8(Name, cast 1 as uint64, cast Family as uint8);
+#else
   Mem.StoreU8(Name, cast 0 as uint64, cast Family as uint8);
+#endif
   Mem.StoreU8(Name, cast 2 as uint64, cast (Port shr cast 8 as uint64) as uint8);
   Mem.StoreU8(Name, cast 3 as uint64, cast (Port and cast 255 as uint64) as uint8);
   return Size;
@@ -112,7 +118,11 @@ begin
   if Name = Mem.NullAddress or Size < cast 16 as uint64 then
     return cast 0 as uint64;
   end if;
+#if target.os = 'freebsd'
+  const Family: int32 := cast Mem.LoadU8(Name, cast 1 as uint64) as int32;
+#else
   const Family: int32 := cast Mem.LoadU8(Name, cast 0 as uint64) as int32;
+#endif
   const IsV6: boolean := Family = Abi.Inet6();
   if (Family <> cast 2 as int32) and (not IsV6 or Size < cast 28 as uint64) then
     return cast 0 as uint64;

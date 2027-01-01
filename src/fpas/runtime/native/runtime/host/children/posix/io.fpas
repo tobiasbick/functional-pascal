@@ -15,6 +15,7 @@ uses Runtime.Memory as Mem;
 
 library LibC
   linux 'libc.so.6';
+  freebsd 'libc.so.7';
 end library;
 
 @Rt.Routine
@@ -74,10 +75,15 @@ begin
       break;
     else
       const Code: uint64 := Faults.Last();
+#if target.os = 'freebsd'
+      if Code = cast 35 as uint64 then
+        break;
+      end if;
+#else
       if Code = cast 11 as uint64 then
         break;
       end if;
-
+#endif
       if Code = cast 5 as uint64 and State.IsTerminal(Child) then
         State.Finish(Child, Stream);
         break;
@@ -105,6 +111,25 @@ begin
   const Info: Mem.Address := Addressing.At(Reply, Layout.HostReplySize);
   Mem.Zero(Info, cast 128 as uint64);
   const Process: uint32 := cast Pid(Child) as uint32;
+#if target.os = 'freebsd'
+  // P_PID (0), WEXITED (16) | WNOHANG (1) | WNOWAIT (8) = 25.
+  while WaitId(cast 0 as int32, Process, Info, cast 25 as int32) <> cast 0 as int32 do
+    if Faults.Last() <> cast 4 as uint64 then
+      Faults.Local(Reply, cast 4 as uint64);
+      return false;
+    end if;
+  end while;
+
+  if Objects.ReadU32(Info, cast 12 as uint64) <> cast Process as uint64 then
+    return false;
+  end if;
+  const Code: uint64 := Objects.ReadU32(Info, cast 20 as uint64);
+  Mem.StoreU64(
+    Reply,
+    Value,
+    ExitBits(Code, Objects.ReadU32(Info, cast 8 as uint64) <> cast 1 as uint64)
+  );
+#else
   while WaitId(cast 1 as int32, Process, Info, cast $1000005 as int32) <> cast 0 as int32 do
     if Faults.Last() <> cast 4 as uint64 then
       Faults.Local(Reply, cast 4 as uint64);
@@ -121,6 +146,7 @@ begin
     Value,
     ExitBits(Code, Objects.ReadU32(Info, cast 8 as uint64) <> cast 1 as uint64)
   );
+#endif
   return true;
 end function;
 

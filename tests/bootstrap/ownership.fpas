@@ -173,6 +173,7 @@ begin
     'library Lib'#10
     '  windows ''ucrtbase.dll'';'#10
     '  linux ''libc.so.6'';'#10
+    '  freebsd ''libc.so.7'';'#10
     'end library;'#10
     'type Handle = record release procedure Drop(Self: Handle); begin null; end procedure; end record;'#10
     'const Bad: Handle external Lib name ''sym'';'#10

@@ -1,0 +1,176 @@
+// [Documentation](../../../../../../../../docs/pascal/program-structure/runtime/native-execution.md#native-filesystem)
+
+unit Native.Runtime.Host.Filesystem.Freebsd.Stat;
+
+uses Native.Runtime.Objects as Objects;
+uses Runtime as Rt;
+uses Runtime.Memory as Mem;
+
+#if target.os <> 'freebsd' or target.arch <> 'x86_64'
+#error 'Add the native stat layout for this target'
+#endif
+library LibC
+  freebsd 'libc.so.7';
+end library;
+
+@Rt.Routine
+function RawFollow(Name: Mem.Address; Info: Mem.Address): int32 external LibC name 'stat';
+
+@Rt.Routine
+function RawLink(Name: Mem.Address; Info: Mem.Address): int32 external LibC name 'lstat';
+
+@Rt.Routine
+function RawFile(Descriptor: int32; Info: Mem.Address): int32 external LibC name 'fstat';
+
+@Rt.Routine
+function RawAt(
+  Parent: int32;
+  Name: Mem.Address;
+  Info: Mem.Address;
+  Flags: int32
+): int32 external LibC name 'fstatat';
+
+// Pack the 224-byte FreeBSD struct stat into the 120-byte canonical buffer Info.
+@Rt.Routine
+function Pack(Status: int32; Raw: Mem.Address; Info: Mem.Address): int32;
+begin
+  if Status <> cast 0 as int32 then
+    return Status;
+  end if;
+
+  Mem.StoreU64(Info, cast 0 as uint64, Mem.LoadU64(Raw, cast 0 as uint64)); // st_dev
+  Mem.StoreU64(Info, cast 8 as uint64, Mem.LoadU64(Raw, cast 8 as uint64)); // st_ino
+  Mem.StoreU64(Info, cast 16 as uint64, Mem.LoadU64(Raw, cast 16 as uint64)); // st_nlink
+  const ModeBits: uint64 := cast Mem.LoadU8(Raw, cast 24 as uint64) as uint64
+    or (cast Mem.LoadU8(Raw, cast 25 as uint64) as uint64 shl cast 8 as uint64);
+  Mem.StoreU64(Info, cast 24 as uint64, ModeBits); // st_mode (uint16)
+  Mem.StoreU64(Info, cast 32 as uint64, Objects.ReadU32(Raw, cast 28 as uint64)); // st_uid
+  Mem.StoreU64(Info, cast 40 as uint64, Objects.ReadU32(Raw, cast 32 as uint64)); // st_gid
+  Mem.StoreU64(Info, cast 48 as uint64, Mem.LoadU64(Raw, cast 112 as uint64)); // st_size
+  Mem.Copy(
+    Mem.AddressFromBits(Mem.AddressBits(Info) + cast 56 as uint64),
+    Mem.AddressFromBits(Mem.AddressBits(Raw) + cast 48 as uint64),
+    cast 64 as uint64
+  ); // st_atim, st_mtim, st_ctim, st_birthtim
+  return cast 0 as int32;
+end function;
+
+// Bytes required by the packed FreeBSD stat buffer (fits inside the 144-byte reply scratch).
+@Rt.Routine
+public function BufferSize(): uint64;
+begin
+  return cast 144 as uint64;
+end function;
+
+// Write metadata for Name to Info. Follow the final link. Return zero or -1.
+@Rt.Routine
+public function Follow(Name: Mem.Address; Info: Mem.Address): int32;
+begin
+  const Raw: Mem.Address := Mem.Stack(224);
+  return Pack(RawFollow(Name, Raw), Raw, Info);
+end function;
+
+// Write metadata for the final entry at Name to Info. Return zero or -1.
+@Rt.Routine
+public function Link(Name: Mem.Address; Info: Mem.Address): int32;
+begin
+  const Raw: Mem.Address := Mem.Stack(224);
+  return Pack(RawLink(Name, Raw), Raw, Info);
+end function;
+
+// Write metadata for Descriptor to Info. Return zero or -1.
+@Rt.Routine
+public function File(Descriptor: int32; Info: Mem.Address): int32;
+begin
+  const Raw: Mem.Address := Mem.Stack(224);
+  return Pack(RawFile(Descriptor, Raw), Raw, Info);
+end function;
+
+// Write metadata for Name relative to Parent to Info. Flags select link handling. Return zero or -1.
+@Rt.Routine
+public function At(Parent: int32; Name: Mem.Address; Info: Mem.Address; Flags: int32): int32;
+begin
+  const Raw: Mem.Address := Mem.Stack(224);
+  return Pack(RawAt(Parent, Name, Raw, Flags), Raw, Info);
+end function;
+
+// Read the device from Info.
+@Rt.Routine
+public function Device(Info: Mem.Address): uint64;
+begin
+  return Mem.LoadU64(Info, cast 0 as uint64);
+end function;
+
+// Read the inode from Info.
+@Rt.Routine
+public function Inode(Info: Mem.Address): uint64;
+begin
+  return Mem.LoadU64(Info, cast 8 as uint64);
+end function;
+
+// Read the hard-link count from Info.
+@Rt.Routine
+public function LinkCount(Info: Mem.Address): uint64;
+begin
+  return Mem.LoadU64(Info, cast 16 as uint64);
+end function;
+
+// Read the type and permission bits from Info.
+@Rt.Routine
+public function Mode(Info: Mem.Address): uint64;
+begin
+  return Mem.LoadU64(Info, cast 24 as uint64);
+end function;
+
+// Read the file type bits from Info.
+@Rt.Routine
+public function Kind(Info: Mem.Address): uint64;
+begin
+  return Mode(Info) and cast 61440 as uint64;
+end function;
+
+// Read the owner user ID from Info.
+@Rt.Routine
+public function User(Info: Mem.Address): uint64;
+begin
+  return Mem.LoadU64(Info, cast 32 as uint64);
+end function;
+
+// Read the owner group ID from Info.
+@Rt.Routine
+public function Group(Info: Mem.Address): uint64;
+begin
+  return Mem.LoadU64(Info, cast 40 as uint64);
+end function;
+
+// Read the file length bits from Info.
+@Rt.Routine
+public function Length(Info: Mem.Address): uint64;
+begin
+  return Mem.LoadU64(Info, cast 48 as uint64);
+end function;
+
+// Read seconds from the access (0), modification (1), status change (2), or birth (3) timestamp in Info.
+@Rt.Routine
+public function Seconds(Info: Mem.Address; TimeIndex: uint64): uint64;
+begin
+  return Mem.LoadU64(Info, cast 56 as uint64 + TimeIndex * cast 16 as uint64);
+end function;
+
+// Read nanoseconds from the access (0), modification (1), status change (2), or birth (3) timestamp in Info.
+@Rt.Routine
+public function Nanoseconds(Info: Mem.Address; TimeIndex: uint64): uint64;
+begin
+  return Mem.LoadU64(Info, cast 64 as uint64 + TimeIndex * cast 16 as uint64);
+end function;
+
+// Compare the native identity in Info to the expected host metadata if supplied.
+@Rt.Routine
+public function Matches(Info: Mem.Address; Expected: Mem.Address): boolean;
+begin
+  return Expected = Mem.NullAddress or (Device(Info) = Mem.LoadU64(Expected, cast 32 as uint64)
+    and Inode(Info) = Mem.LoadU64(Expected, cast 40 as uint64));
+end function;
+
+end unit;
+

@@ -60,13 +60,13 @@ function ScalarCall(
   Id: uint64
 ): boolean;
 begin
-  Encoding.Immediate(F.State, Encoding.Arg0, Step.Kind);
-  Encoding.Immediate(F.State, Encoding.Arg1, Id);
-  Frame.LoadValue(F, Encoding.Arg2, Step.Inputs[0]);
+  Encoding.Immediate(F.State, Encoding.Arg0(), Step.Kind);
+  Encoding.Immediate(F.State, Encoding.Arg1(), Id);
+  Frame.LoadValue(F, Encoding.Arg2(), Step.Inputs[0]);
   if (Step.Kind = Op.Neg) or (Step.Kind = Op.BitNot) then
-    Encoding.Immediate(F.State, Encoding.Arg3, cast 0 as uint64);
+    Encoding.Immediate(F.State, Encoding.Arg3(), cast 0 as uint64);
   else
-    Frame.LoadValue(F, Encoding.Arg3, Step.Inputs[1]);
+    Frame.LoadValue(F, Encoding.Arg3(), Step.Inputs[1]);
   end if;
 
   Encoding.CallImport(F.State, Imports.FpnNumberOp);
@@ -153,17 +153,17 @@ begin
   end if;
 
   if Stored = Types.StringType then
-    Encoding.Address(F.State, Encoding.Arg0, Code.TargetString, Low);
+    Encoding.Address(F.State, Encoding.Arg0(), Code.TargetString, Low);
     Encoding.Immediate(
       F.State,
-      Encoding.Arg1,
+      Encoding.Arg1(),
       cast Prog.Strings[cast Low as int64].Length() as uint64
     );
     Encoding.CallImport(F.State, Imports.FpnString);
   elsif Types.Boxed(Stored) then
-    Encoding.Immediate(F.State, Encoding.Arg0, Stored);
-    Encoding.Immediate(F.State, Encoding.Arg1, Low);
-    Encoding.Immediate(F.State, Encoding.Arg2, ConstItem.High);
+    Encoding.Immediate(F.State, Encoding.Arg0(), Stored);
+    Encoding.Immediate(F.State, Encoding.Arg1(), Low);
+    Encoding.Immediate(F.State, Encoding.Arg2(), ConstItem.High);
     Encoding.CallImport(F.State, Imports.FpnBoxNumber);
   elsif (Stored = Types.AddressType) or Types.Integer(Stored)
     or (Stored in [
@@ -200,10 +200,10 @@ begin
       return true;
     end if;
 
-    Encoding.Immediate(F.State, Encoding.Arg0, Stored);
-    Encoding.Immediate(F.State, Encoding.Arg1, Mode);
-    Frame.LoadValue(F, Encoding.Arg2, LeftId);
-    Frame.LoadValue(F, Encoding.Arg3, RightId);
+    Encoding.Immediate(F.State, Encoding.Arg0(), Stored);
+    Encoding.Immediate(F.State, Encoding.Arg1(), Mode);
+    Frame.LoadValue(F, Encoding.Arg2(), LeftId);
+    Frame.LoadValue(F, Encoding.Arg3(), RightId);
     Encoding.CallImport(F.State, Imports.FpnNumberCompare);
     SaveChecked(F, Graph, Step.Destination);
     return true;
@@ -220,17 +220,17 @@ begin
       return false;
     end if;
 
-    Frame.LoadValue(F, Encoding.Arg0, LeftId);
-    Frame.LoadValue(F, Encoding.Arg1, RightId);
-    Encoding.Immediate(F.State, Encoding.Arg2, Mode);
+    Frame.LoadValue(F, Encoding.Arg0(), LeftId);
+    Frame.LoadValue(F, Encoding.Arg1(), RightId);
+    Encoding.Immediate(F.State, Encoding.Arg2(), Mode);
     if FloatArray then
-      Encoding.Immediate(F.State, Encoding.Arg3, cast 2 as uint64);
+      Encoding.Immediate(F.State, Encoding.Arg3(), cast 2 as uint64);
     elsif CmpMode = Comparisons.Typed then
-      Layouts.Selector(F.State, Encoding.Arg3, Stored);
+      Layouts.Selector(F.State, Encoding.Arg3(), Stored);
     elsif Ordered then
-      Encoding.Immediate(F.State, Encoding.Arg3, cast 1 as uint64);
+      Encoding.Immediate(F.State, Encoding.Arg3(), cast 1 as uint64);
     else
-      Encoding.Zero(F.State, Encoding.Arg3);
+      Encoding.Zero(F.State, Encoding.Arg3());
     end if;
 
     Encoding.CallImport(F.State, Imports.FpnCompareValues);
@@ -273,9 +273,9 @@ begin
         return true;
       end if;
     else
-      Encoding.Immediate(F.State, Encoding.Arg0, Step.InputStorage);
-      Encoding.Immediate(F.State, Encoding.Arg1, Step.Storage);
-      Frame.LoadValue(F, Encoding.Arg2, SrcId);
+      Encoding.Immediate(F.State, Encoding.Arg0(), Step.InputStorage);
+      Encoding.Immediate(F.State, Encoding.Arg1(), Step.Storage);
+      Frame.LoadValue(F, Encoding.Arg2(), SrcId);
       Encoding.CallImport(F.State, Imports.FpnNumberConvert);
     end if;
   elsif Step.Form = Machine.Form.WordConvert then

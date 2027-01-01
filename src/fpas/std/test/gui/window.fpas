@@ -397,7 +397,7 @@ begin
     Height,
     Title
   ];
-#if target.os = 'linux'
+#if (target.os = 'linux') or (target.os = 'freebsd')
   Environment['DISPLAY'] := Server;
 #else
   using const PrivateScreen: Desktop.Scope := Desktop.Enter(Title, true);
@@ -437,7 +437,7 @@ begin
 
     panic('Invalid window scenario');
   end if;
-#if target.os = 'linux'
+#if (target.os = 'linux') or (target.os = 'freebsd')
   if Child.Run('Xvfb', ['-help'], Child.RunLimits(TimeoutMs := 3000)) is Error(_) then
     panic('BLOCKED: install Xvfb and XTest');
   end if;

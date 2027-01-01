@@ -186,7 +186,7 @@ begin
     State
   ).Unwrap();
   Terminal.ExpectLine(Session, var State, 0, 'Ready | q quits');
-#if target.os = 'linux'
+#if target.os = 'linux' or target.os = 'freebsd'
   const Held: Console.Modifiers := Console.Modifiers(Shift := false, Alt := false, Ctrl := false);
   Terminal.Click(
     Session,
@@ -238,7 +238,7 @@ begin
   Assert.Empty(Dir.List(Scratch).Unwrap());
 end procedure;
 
-#if target.os = 'linux'
+#if target.os = 'linux' or target.os = 'freebsd'
 @Test.Fact
 procedure InterruptionRemovesTheTemporaryExecutable();
 begin

@@ -11,6 +11,7 @@ uses Runtime.Memory as Mem;
 library SocketApi
   windows 'ws2_32.dll';
   linux 'libc.so.6';
+  freebsd 'libc.so.7';
 end library;
 
 #if target.os = 'windows'
@@ -115,6 +116,15 @@ end function;
 public procedure Fault(Reply: Mem.Address; Code: uint64);
 begin
   const Tag: uint64 := case Code of
+#if target.os = 'freebsd'
+    when 61: 0; // ECONNREFUSED.
+    when 1, 13: 1;
+    when 12, 23, 24, 40, 55: 2;
+    when 60: 3;
+    when 48: 5;
+    when 32, 54, 57, 58: 7;
+    when 49, 51, 65: 8;
+#else
     when 111, 10061: 0; // ECONNREFUSED.
     when 1, 13, 10013: 1;
     when 12, 23, 24, 90, 105, 10024, 10040, 10055: 2;
@@ -122,6 +132,7 @@ begin
     when 98, 10048: 5;
     when 32, 104, 107, 108, 10053, 10054, 10057, 10058: 7;
     when 99, 101, 113, 10049, 10051, 10065: 8;
+#endif
     else 4;
   end case;
   Faults.WithCode(Reply, Tag, Code);
@@ -133,6 +144,8 @@ public function Pending(Code: uint64): boolean;
 begin
 #if target.os = 'windows'
   return Code = cast 10035 as uint64 or Code = cast 10036 as uint64 or Code = cast 10037 as uint64;
+#elsif target.os = 'freebsd'
+  return Code = cast 35 as uint64 or Code = cast 36 as uint64 or Code = cast 37 as uint64;
 #else
   return Code = cast 11 as uint64 or Code = cast 115 as uint64 or Code = cast 114 as uint64;
 #endif
@@ -206,8 +219,15 @@ public function Open(
   Reply: Mem.Address
 ): Abi.Descriptor;
 begin
+#if target.os = 'freebsd'
+  const Family: int32 := cast Mem.LoadU8(Name, cast 1 as uint64) as int32;
+  const File: Abi.Descriptor := MakeSocket(
+    Family,
+    cast $30000000 as int32 or Style,
+    Protocol
+  );
+#elsif target.os = 'windows'
   const Family: int32 := cast Mem.LoadU8(Name, cast 0 as uint64) as int32;
-#if target.os = 'windows'
   const File: Abi.Descriptor := MakeSocket(
     Family,
     Style,
@@ -217,6 +237,7 @@ begin
     cast $80 as uint32
   );
 #else
+  const Family: int32 := cast Mem.LoadU8(Name, cast 0 as uint64) as int32;
   const File: Abi.Descriptor := MakeSocket(
     Family,
     cast $80800 as int32 or Style,

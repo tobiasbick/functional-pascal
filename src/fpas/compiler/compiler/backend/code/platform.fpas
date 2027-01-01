@@ -126,7 +126,7 @@ begin
   const Entry: Program.CImport := Prog.CImports[cast Import as int64];
   const Lib: Program.CLibrary := Prog.CLibraries[cast Entry.Library as int64];
   for Index: int64 := 0 to Lib.OsTags.Length() - 1 do
-    if Lib.OsTags[Index] = Target.LibraryOs then
+    if Lib.OsTags[Index] = Target.LibraryOs() then
       return Lib.Files[Index];
     end if;
   end for;

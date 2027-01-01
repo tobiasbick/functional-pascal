@@ -68,7 +68,7 @@ begin
     Work.Directory, 'fixture.fpas', #65279'program TargetText;'#13#10
     'const Quoted: string := ''a'#13#10'#error not a directive'#13#10'b'';'#13#10
     '#if target.arch = ''X86_64'''#13#10'#error ''String case lost'''#13#10'#endif'#13#10
-    #9'#if not (target.arch <> ''x86_64'') and (target.os = ''windows'' or target.os = ''linux'') // host'#13#10
+    #9'#if not (target.arch <> ''x86_64'') and (target.os = ''windows'' or target.os = ''linux'' or target.os = ''freebsd'') // host'#13#10
     'const Joined: string := ''a'''#13#10
     '  #if target.arch = ''aarch64'''#13#10
     'this is intentionally invalid '''#13#10
@@ -89,7 +89,7 @@ begin
   using const Work: Harness.Scratch := Harness.NewScratch();
   Harness.Write(
     Work.Directory, 'fixture.fpas', 'program ErrorDirective;'#13#10
-    '#if target.os = ''windows'' or target.os = ''linux'''#13#10
+    '#if target.os = ''windows'' or target.os = ''linux'' or target.os = ''freebsd'''#13#10
     #9'#error ''Don''''t build Grüße'' // explicit diagnostic'#13#10'#endif'#13#10
     'begin null; end; end program;'
   );

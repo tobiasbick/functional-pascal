@@ -2,7 +2,6 @@
 
 unit Tests.Fpas.Compiler.Conformance.Language.Foreign;
 
-uses Std.Io.Fs.Path as Paths;
 uses Std.Process as Process;
 uses Std.Test as Test;
 
@@ -22,13 +21,7 @@ begin
     ''
   );
   Harness.Compile(Work.Directory, 'platform.fpas', 'platform.elf');
-  const Extension: string := Paths.Extension(Process.ExecutablePath(), Paths.NativeStyle());
-  const Expected: string := if Extension = '.exe' then
-    'windows'
-  else
-    'linux'
-  end if;
-  Harness.Run(Work.Directory, 'platform.elf', [], 0, Expected + #10, []);
+  Harness.Run(Work.Directory, 'platform.elf', [], 0, Process.Platform() + #10, []);
 end procedure;
 
 @Test.Fact
@@ -57,7 +50,8 @@ end procedure;
 
 function CMemoryLibrary(): string;
 begin
-  return 'library Memory'#10'  windows ''msvcrt.dll'';'#10'  linux ''libc.so.6'';'#10'end library;'#10;
+  return 'library Memory'#10'  windows ''msvcrt.dll'';'#10'  linux ''libc.so.6'';'#10 +
+    '  freebsd ''libc.so.7'';'#10'end library;'#10;
 end function;
 
 @Test.Fact
@@ -220,7 +214,21 @@ begin
     '  bsd ''a.so'';'#10
     'end library;'#10
     'begin end; end program;'#10
-    '', ['Expected windows, linux or macos']
+    '', ['Expected windows, linux, macos or freebsd']
+  );
+end procedure;
+
+@Test.Fact
+procedure RejectsDuplicateFreeBsdOperatingSystem();
+begin
+  Harness.RejectSource(
+    'program Bad;'#10
+    'library Lib'#10
+    '  freebsd ''a.so'';'#10
+    '  freebsd ''b.so'';'#10
+    'end library;'#10
+    'begin end; end program;'#10
+    '', ['already lists this operating system']
   );
 end procedure;
 
@@ -275,7 +283,7 @@ end procedure;
 procedure ParallelMathRejectsApplicationImportsWithTheSameSymbol();
 begin
   Harness.RejectSource(
-    'program Bad; library PlatformMath windows ''ucrtbase.dll''; linux ''libm.so.6''; end library;' +
+    'program Bad; library PlatformMath windows ''ucrtbase.dll''; linux ''libm.so.6''; freebsd ''libm.so.5''; end library;' +
     ' function Sin(X: float64): float64 external PlatformMath name ''sin'';' +
     ' begin parallel const Y: float64 := Sin(0.5); end parallel; end; end program;',
     ['native C call']

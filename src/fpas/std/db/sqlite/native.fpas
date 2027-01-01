@@ -120,10 +120,11 @@ begin
   end case;
 end function;
 
-#if (target.os = 'windows') or (target.os = 'linux')
+#if (target.os = 'windows') or (target.os = 'linux') or (target.os = 'freebsd')
 library SqliteLib
   windows 'winsqlite3.dll', 'sqlite3.dll';
   linux 'libsqlite3.so.0', 'libsqlite3.so';
+  freebsd 'libsqlite3.so.0', 'libsqlite3.so';
 end library;
 
 // Return the SQLite library version string.

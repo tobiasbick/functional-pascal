@@ -553,6 +553,8 @@ function fpn_platform(): uint64;
 begin
   #if target.os = 'windows'
   return fpn_string(Mem.Text('windows'), cast 7 as uint64);
+  #elsif target.os = 'freebsd'
+  return fpn_string(Mem.Text('freebsd'), cast 7 as uint64);
   #else
   return fpn_string(Mem.Text('linux'), cast 5 as uint64);
   #endif

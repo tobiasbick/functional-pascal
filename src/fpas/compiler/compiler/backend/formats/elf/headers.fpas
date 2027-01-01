@@ -11,7 +11,6 @@ public const PageSize: int64 := 4096;
 
 const HeaderSize: int64 := 64;
 const ProgramHeaderSize: int64 := 56;
-const ProgramHeaderCount: int64 := 6;
 
 function Segment(
   Kind: int64;
@@ -26,28 +25,48 @@ begin
     Wire.I64(Size) + Wire.I64(Size) + Wire.I64(Alignment);
 end function;
 
-// Encode the ELF header, program headers, and interpreter path for the linked Layout.
+// Encode the ELF header, program headers, interpreter path, and optional PT_NOTE payload.
 // Layout contains the executable end, writable offset, file length, and dynamic table offset and size.
 public function Header(
   Layout: array of int64;
   Interpreter: string;
   OsAbi: uint8;
-  Machine: uint64
+  Machine: uint64;
+  Note: array of uint8
 ): array of uint8;
 requires Layout.Length() = 5;
 begin
   const Ident: array of uint8 := [127, 69, 76, 70, 2, 1, 1, OsAbi, 0, 0, 0, 0, 0, 0, 0, 0];
   const InterpreterBytes: array of uint8 := (Interpreter + #0).ToUtf8Bytes();
-  const TableSize: int64 := ProgramHeaderCount * ProgramHeaderSize;
+  const HasNote: boolean := Note.Length() > 0;
+  const HeaderCount: int64 := if HasNote then
+    7
+  else
+    6
+  end if;
+  const TableSize: int64 := HeaderCount * ProgramHeaderSize;
+  const InterpOffset: int64 := HeaderSize + TableSize;
+  const InterpEnd: int64 := InterpOffset + InterpreterBytes.Length();
+  const NoteOffset: int64 := (InterpEnd + 3) div 4 * 4;
+  const Padding: array of uint8 := if HasNote and (NoteOffset > InterpEnd) then
+    array.CreateFilled(NoteOffset - InterpEnd, cast 0 as uint8)
+  else
+    []
+  end if;
+  const NoteHeader: array of uint8 := if HasNote then
+    Segment(4, 4, NoteOffset, Note.Length(), 4)
+  else
+    []
+  end if;
   const Writable: int64 := Layout[1];
 
   // ET_EXEC, machine ID, EV_CURRENT, and the program header table extent.
   const FileHeader: array of uint8 := Ident + Wire.Words(
     [(cast Machine as int64 shl 16) or 2, 1]
   ) + Wire.I64(ImageBase + PageSize) +
-    Wire.I64(HeaderSize) + Wire.I64(0) + Wire.Words([0, $00380040, ProgramHeaderCount, 0]);
+    Wire.I64(HeaderSize) + Wire.I64(0) + Wire.Words([0, $00380040, HeaderCount, 0]);
   const ProgramHeaders: array of uint8 := Segment(6, 4, HeaderSize, TableSize, 8) +
-    Segment(3, 4, HeaderSize + TableSize, InterpreterBytes.Length(), 1) +
+    Segment(3, 4, InterpOffset, InterpreterBytes.Length(), 1) +
     Segment(1, 5, 0, Layout[0], PageSize) + Segment(
     1,
     6,
@@ -56,8 +75,8 @@ begin
     PageSize
   ) +
     Segment(2, 6, Layout[3], Layout[4], 8) + Wire.Words([$6474e551, 6]) + Wire.I64(0) +
-    Wire.I64(0) + Wire.I64(0) + Wire.I64(0) + Wire.I64(0) + Wire.I64(16);
-  return FileHeader + ProgramHeaders + InterpreterBytes;
+    Wire.I64(0) + Wire.I64(0) + Wire.I64(0) + Wire.I64(0) + Wire.I64(16) + NoteHeader;
+  return FileHeader + ProgramHeaders + InterpreterBytes + Padding + Note;
 end function;
 
 end unit;

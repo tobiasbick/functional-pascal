@@ -9,6 +9,7 @@ uses Std.Ui.Window.Events as Events;
 library Memory
   windows 'ucrtbase.dll';
   linux 'libc.so.6';
+  freebsd 'libc.so.7';
 end library;
 
 function RawZeroed(

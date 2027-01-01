@@ -2,6 +2,7 @@
 
 unit Compiler.Cli.Commands.Sdk.Selection;
 
+uses Std.Collections.ArrayList as ArrayList;
 uses Std.Collections.Dictionaries as Dict;
 uses Std.Io.Fs as Fs;
 uses Std.Text.Strings as S;
@@ -15,14 +16,25 @@ uses Compiler.Workspace.ProjectModel as Model;
 
 const Full: string := ' Run fpas sdk test --all for a full check.';
 
+function HasSuite(Items: ArrayList.Buffer of Suites.Suite; Target: Suites.Suite): boolean;
+begin
+  for I: int64 := 0 to ArrayList.Length(Items) - 1 do
+    if ArrayList.Get(Items, I) = Target then
+      return true;
+    end if;
+  end for;
+
+  return false;
+end function;
+
 function Targets(
   Selection: Consumers.Selection;
   Files: dict of string to string
 ): result of (array of Suites.Suite, string);
 begin
   const Projects: array of Model.ProjectSpec := try Suites.Projects(Files);
-  var Selected: array of Suites.Suite := [];
-  var Groups: dict of string to array of string := [:];
+  var Selected: ArrayList.Buffer of Suites.Suite := ArrayList.Empty();
+  var Groups: dict of string to ArrayList.Buffer of string := [:];
   for Path: string in Selection.Programs do
     var Target: string := Path;
     for Project: Model.ProjectSpec in Projects do
@@ -32,7 +44,7 @@ begin
       end if;
     end for;
 
-    Selected := Selected + [Suites.Suite(Project := Target, CheckOnly := true)];
+    ArrayList.Append(var Selected, Suites.Suite(Project := Target, CheckOnly := true));
   end for;
 
   for Path: string in Selection.Tests do
@@ -41,28 +53,31 @@ begin
       return Error('Cannot identify the test project for ' + Path + '.' + Full);
     end if;
 
-    if not (Owner in Groups) then
-      Groups[Owner] := [];
+    var Group: ArrayList.Buffer of string := if Owner in Groups then
+      Groups[Owner]
+    else
+      ArrayList.Empty()
     end if;
-
-    Groups[Owner] := Groups[Owner] + [Path];
+    ArrayList.Append(var Group, Path);
+    Groups[Owner] := Group;
   end for;
 
   for Owner: string in Groups do
-    const Paths: array of string := Groups[Owner];
+    const Paths: array of string := ArrayList.Finish(Groups[Owner]);
     if Paths.Length() = 1 then
-      Selected := Selected + [Suites.Matching(Owner, Selection.Tests[Paths[0]] + '.')];
+      ArrayList.Append(var Selected, Suites.Matching(Owner, Selection.Tests[Paths[0]] + '.'));
     else
-      var Args: array of string := ['--affected'];
-      for Path: string in Paths do
-        Args := Args + ['--changed', Path];
+      var Args: array of string := array.CreateFilled(1 + Paths.Length() * 2, '--changed');
+      Args[0] := '--affected';
+      for I: int64 := 0 to Paths.Length() - 1 do
+        Args[2 + I * 2] := Paths[I];
       end for;
 
-      Selected := Selected + [Suites.Suite(Project := Owner, Arguments := Args)];
+      ArrayList.Append(var Selected, Suites.Suite(Project := Owner, Arguments := Args));
     end if;
   end for;
 
-  return Ok(Selected);
+  return Ok(ArrayList.Finish(Selected));
 end function;
 
 // Select the affected checks since Before. Reject unknown inputs without recording success.
@@ -71,7 +86,7 @@ public function Select(
   After: dict of string to string
 ): result of (array of Suites.Suite, string);
 begin
-  var Selected: array of Suites.Suite := [];
+  var Selected: ArrayList.Buffer of Suites.Suite := ArrayList.Empty();
   var Sources: dict of string to boolean := [:];
   const Commands: string := TestInputs.Commands;
   for Name: string in Inventory.Changes(Before, After) do
@@ -80,20 +95,16 @@ begin
     end if;
     const Logic: string := '@' + Name;
     if (Logic in Before) and (Logic in After) and (Before[Logic] = After[Logic]) then
-      Selected := Selected + [Suites.Matching(Suites.Conformance, 'Conformance.Cli.Help')];
+      ArrayList.Append(var Selected, Suites.Matching(Suites.Conformance, 'Conformance.Cli.Help'));
     elsif Name = Commands + 'initproject.fpas' then
-      Selected := Selected + [
-        Suites.Matching(Suites.Conformance, 'InitProject'),
-        Suites.Matching(Suites.Conformance, 'StarterProjects'),
-        Suites.Matching(Suites.Native, 'Starters')
-      ];
+      ArrayList.Append(var Selected, Suites.Matching(Suites.Conformance, 'InitProject'));
+      ArrayList.Append(var Selected, Suites.Matching(Suites.Conformance, 'StarterProjects'));
+      ArrayList.Append(var Selected, Suites.Matching(Suites.Native, 'Starters'));
     elsif S.StartsWith(Name, Commands + 'browse/') or S.StartsWith(Name, Commands + 'editing/')
       or S.StartsWith(Name, Commands + 'transform/') or S.StartsWith(Name, Commands + 'lint')
     then
-      Selected := Selected + [
-        Suites.Matching(Suites.Conformance, 'Conformance.Cli'),
-        Suites.Matching(Suites.Native, 'Native.Toolchain')
-      ];
+      ArrayList.Append(var Selected, Suites.Matching(Suites.Conformance, 'Conformance.Cli'));
+      ArrayList.Append(var Selected, Suites.Matching(Suites.Native, 'Native.Toolchain'));
     elsif S.StartsWith(Name, Commands + 'sdk/') then
       Sources['tests/native/toolchain/builddriver.fpas'] := true;
       if Name = Commands + 'sdk/selection.fpas' then
@@ -114,17 +125,16 @@ begin
     then
       Sources['tests/fpas/compiler/conformance/testing/runner.fpas'] := true;
       Sources['tests/fpas/compiler/conformance/testing/workflow.fpas'] := true;
-      Selected := Selected + [
+      ArrayList.Append(
+        var Selected,
         Suites.Matching(
           Suites.Native,
           'CliProgress.ParallelTestEventsArriveBeforeTheSlowTestCanFinish'
         )
-      ];
+      );
     elsif S.StartsWith(Name, 'docs/pascal/') and S.EndsWith(Name, '.md') then
-      Selected := Selected + [
-        Suites.Matching(Suites.Conformance, 'Documentation'),
-        Suites.Matching(Suites.Native, 'OfflineGuides')
-      ];
+      ArrayList.Append(var Selected, Suites.Matching(Suites.Conformance, 'Documentation'));
+      ArrayList.Append(var Selected, Suites.Matching(Suites.Native, 'OfflineGuides'));
     elsif (Name in After) and (S.EndsWith(Name, '.fpas') or Names.IsKernel(Name))
       and (S.StartsWith(Name, 'src/fpas/std/') or S.StartsWith(Name, 'tests/')
       or S.StartsWith(
@@ -150,16 +160,19 @@ begin
       );
     end if;
 
-    Selected := Selected + (try Targets(Impact, After));
+    for Item: Suites.Suite in try Targets(Impact, After) do
+      ArrayList.Append(var Selected, Item);
+    end for;
   end if;
-  var Unique: array of Suites.Suite := [];
-  for Item: Suites.Suite in Selected do
-    if not (Item in Unique) then
-      Unique := Unique + [Item];
+  var Unique: ArrayList.Buffer of Suites.Suite := ArrayList.Empty();
+  for I: int64 := 0 to ArrayList.Length(Selected) - 1 do
+    const Item: Suites.Suite := ArrayList.Get(Selected, I);
+    if not HasSuite(Unique, Item) then
+      ArrayList.Append(var Unique, Item);
     end if;
   end for;
 
-  return Ok(Unique);
+  return Ok(ArrayList.Finish(Unique));
 end function;
 
 end unit;

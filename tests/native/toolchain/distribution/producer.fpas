@@ -45,7 +45,7 @@ begin
   else
     const Target: string := Args[Args.Length() - 1];
     discard File.Copy(Driver, Target).Unwrap();
-    if Process.Platform() = 'linux' then
+    if Process.Platform() <> 'windows' then
       discard Fs.SetAttribute(Target, Fs.Attribute.Executable, true, false).Unwrap();
     end if;
   end if;

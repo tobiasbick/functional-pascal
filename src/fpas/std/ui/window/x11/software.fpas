@@ -2,7 +2,7 @@
 
 unit Std.Ui.Window.X11.Software;
 
-#if target.os = 'linux'
+#if (target.os = 'linux') or (target.os = 'freebsd')
 uses Std.Interop.C as C;
 uses Std.Ui.Window.Model as Model;
 uses Std.Ui.Window.Storage as Storage;
@@ -10,10 +10,12 @@ uses Std.Ui.Window.X11.Properties as Properties;
 
 library Xcb
   linux 'libxcb.so.1';
+  freebsd 'libxcb.so.1';
 end library;
 
 library Memory
   linux 'libc.so.6';
+  freebsd 'libc.so.7';
 end library;
 
 // XCB graphics context and row-band staging buffer for software pixel presentation.

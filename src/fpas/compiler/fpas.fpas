@@ -375,6 +375,15 @@ begin
     return;
   end if;
 
+  if (Call.CommandPath in ['fpas runtime build', 'fpas runtime std-lib']) and TargetInfo.Wasm() then
+    Options.UsageError(
+      Call.CommandPath,
+      'Runtime archives apply only to native targets.',
+      JsonMode
+    );
+    return;
+  end if;
+
   if Toolchain.PrepareRuntime(Sources, Call, ExecutablePath, JsonMode) then
     return;
   end if;

@@ -18,6 +18,7 @@ uses Runtime.Memory as Mem;
 library SocketApi
   windows 'ws2_32.dll';
   linux 'libc.so.6';
+  freebsd 'libc.so.7';
 end library;
 
 #if target.os = 'windows'
@@ -127,6 +128,8 @@ begin
       Mem.StoreU64(Size, cast 0 as uint64, cast 32 as uint64);
 #if target.os = 'windows'
       Done := cast RecvFrom(File, Data, cast Count as int32, cast 0 as int32, Name, Size) as int64;
+#elsif target.os = 'freebsd'
+      Done := RecvFrom(File, Data, Count, cast 0 as int32, Name, Size);
 #else
       Done := RecvFrom(File, Data, Count, cast 32 as int32, Name, Size); // MSG_TRUNC.
 #endif
@@ -210,8 +213,11 @@ begin
     return;
   end if;
   // Winsock needs room for the whole datagram to preserve the sender on a short read.
+  // FreeBSD lacks Linux MSG_TRUNC length reporting, so read one extra byte to detect truncation.
 #if target.os = 'windows'
   const Capacity: uint64 := Layout.HostByteChunk - cast 1 as uint64;
+#elsif target.os = 'freebsd'
+  const Capacity: uint64 := Limit + cast 1 as uint64;
 #else
   const Capacity: uint64 := Limit;
 #endif

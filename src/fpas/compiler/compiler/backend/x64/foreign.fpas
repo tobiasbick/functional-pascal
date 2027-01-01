@@ -15,7 +15,7 @@ begin
     Code.SetSlot(State, Code.Libraries, cast Owner as uint64, Code.Here(State));
     const Lib: Program.CLibrary := Prog.CLibraries[Owner];
     for Index: int64 := 0 to Lib.OsTags.Length() - 1 do
-      if Lib.OsTags[Index] = Target.LibraryOs then
+      if Lib.OsTags[Index] = Target.LibraryOs() then
         Code.EmitBytes(State, Prog.Strings[cast Lib.Files[Index] as int64]);
         Code.Emit(State, cast 0 as uint64);
       end if;

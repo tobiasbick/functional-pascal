@@ -36,7 +36,7 @@ begin
 
   const HighOffset: uint64 := 4294967297;
   Assert.Equal(0, View.ReadAt(HighOffset, 2).Unwrap().Length());
-#if target.os = 'linux'
+#if target.os = 'linux' or target.os = 'freebsd'
   Assert.Equal(cast 1 as uint64, View.WriteAt(HighOffset, [99]).Unwrap());
   Assert.Equal(HighOffset + 1, File.Size(Output).Unwrap());
   Assert.Equal([cast 0 as uint8, 99], View.ReadAt(HighOffset - 1, 3).Unwrap());

@@ -10,11 +10,13 @@ const Host: string := !!!;
 const Host: string := 'windows';
 #elsif target.os = 'linux'
 const Host: string := 'linux';
+#elsif target.os = 'freebsd'
+const Host: string := 'freebsd';
 #else
 #error 'Unsupported target'
 #endif
 
-#if not (target.arch <> 'x86_64') and (target.os = 'windows' or target.os = 'linux')
+#if not (target.arch <> 'x86_64') and (target.os = 'windows' or target.os = 'linux' or target.os = 'freebsd')
 const Native: boolean := true;
 // #endif
 // #error 'comment'

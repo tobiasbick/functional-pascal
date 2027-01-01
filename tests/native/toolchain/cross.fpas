@@ -1,0 +1,416 @@
+// [Documentation](../../../docs/pascal/program-structure/projects/native-targets.md#cross-compilation)
+
+unit Tests.Native.Toolchain.Cross;
+
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.Directory as Dir;
+uses Std.Io.Fs.File as File;
+uses Std.Process as Process;
+uses Std.Process.Child as Child;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Test.Native as Bytes;
+uses Std.Text.Json as Json;
+uses Std.Text.Strings as Strings;
+uses Std.Text.Utf8 as Utf8;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+uses Tests.Native.Toolchain.Elf as Elf;
+uses Tests.Native.Toolchain.SdkFixture as Fixture;
+
+const DtVersym: int64 := $6ffffff0;
+const DtVerneed: int64 := $6ffffffe;
+const DtVerneedNum: int64 := $6fffffff;
+
+function JsonArchivePath(Report: string): string;
+begin
+  const Document: Json.JsonDocument := Json.Parse(Report.ToUtf8Bytes()).Unwrap();
+  const Node: int64 := Json.Field(Document, Document.Root, 'runtimeArchive').Unwrap();
+  case Document.GetNode(Node).Value of
+    when Json.JsonValue.StringValue(const Path: string):
+      return Path;
+    when Json.JsonValue.NullValue, Json.JsonValue.BoolValue(_), Json.JsonValue.NumberValue(_), Json.JsonValue.ArrayValue(_), Json.JsonValue.ObjectValue(_, _):
+      panic('Expected a runtimeArchive string');
+  end case;
+end function;
+
+function PeWord(Data: array of uint8; Offset: int64; Width: int64): int64;
+begin
+  var Value: int64 := 0;
+  for Index: int64 := 0 to Width - 1 do
+    Value := Value * 256 + cast Data[Offset + Width - 1 - Index] as int64;
+  end for;
+
+  return Value;
+end function;
+
+function ContainsBytes(Haystack: array of uint8; Needle: string): boolean;
+begin
+  const Pattern: array of uint8 := Needle.ToUtf8Bytes();
+  if Pattern.Length() > Haystack.Length() then
+    return false;
+  end if;
+
+  for Start: int64 := 0 to Haystack.Length() - Pattern.Length() do
+    if (Haystack[Start] = Pattern[0]) and (Bytes.SliceBytes(
+      Haystack,
+      Start,
+      Pattern.Length()
+    ) = Pattern)
+    then
+      return true;
+    end if;
+  end for;
+
+  return false;
+end function;
+
+procedure VerifyPeExecutable(Path: string);
+begin
+  const Data: array of uint8 := File.ReadBytes(Path).Unwrap();
+  Assert.Equal([cast 77 as uint8, 90], Bytes.SliceBytes(Data, 0, 2));
+  const Pe: int64 := PeWord(Data, 60, 4);
+  Assert.Equal([cast 80 as uint8, 69, 0, 0], Bytes.SliceBytes(Data, Pe, 4));
+  // COFF Machine = IMAGE_FILE_MACHINE_AMD64 ($8664).
+  Assert.Equal($8664, PeWord(Data, Pe + 4, 2));
+  const Optional: int64 := Pe + 24;
+  // Optional header Magic = PE32+ ($20b), Subsystem = Console (3).
+  Assert.Equal($20b, PeWord(Data, Optional, 2));
+  Assert.Equal(3, PeWord(Data, Optional + 68, 2));
+  Assert.IsTrue(PeWord(Data, Optional + 120, 4) > 0);
+  Assert.IsTrue(ContainsBytes(Data, 'kernel32.dll'));
+  Assert.IsTrue(ContainsBytes(Data, 'ucrtbase.dll'));
+
+  const SectionTable: int64 := Optional + PeWord(Data, Pe + 20, 2);
+  var GeneratedRva: int64 := 0;
+  for Index: int64 := 0 to PeWord(Data, Pe + 6, 2) - 1 do
+    const Section: int64 := SectionTable + Index * 40;
+    if Bytes.SliceBytes(Data, Section, 5) = [cast 46 as uint8, 102, 112, 97, 115] then
+      GeneratedRva := PeWord(Data, Section + 12, 4);
+    end if;
+  end for;
+
+  Assert.IsTrue(GeneratedRva > 0);
+  Assert.Equal(GeneratedRva, PeWord(Data, Optional + 16, 4));
+end procedure;
+
+procedure VerifyLinuxElf(Path: string; ExpectMath: boolean);
+begin
+  Assert.Equal(0, Elf.OsAbi(Path));
+  Assert.Equal('/lib64/ld-linux-x86-64.so.2', Elf.Interpreter(Path));
+  Assert.IsFalse(Elf.HasNote32(Path, 'FreeBSD', 1, 1502000));
+
+  const Needed: array of string := Elf.Dependencies(Path);
+  Assert.IsTrue('libc.so.6' in Needed);
+  if ExpectMath then
+    Assert.IsTrue('libm.so.6' in Needed);
+  end if;
+
+  const Tags: array of int64 := Elf.DynamicTags(Path);
+  Assert.IsTrue(DtVersym in Tags);
+  Assert.IsTrue(DtVerneed in Tags);
+  Assert.IsTrue(DtVerneedNum in Tags);
+  Assert.IsTrue('GLIBC_2.3' in Elf.DynamicStrings(Path));
+end procedure;
+
+procedure VerifyFreeBsdElf(Path: string; ExpectMath: boolean);
+begin
+  Assert.Equal(9, Elf.OsAbi(Path));
+  Assert.Equal('/libexec/ld-elf.so.1', Elf.Interpreter(Path));
+  Assert.IsTrue(Elf.HasNote32(Path, 'FreeBSD', 1, 1502000));
+
+  const Needed: array of string := Elf.Dependencies(Path);
+  Assert.IsTrue('libc.so.7' in Needed);
+  if ExpectMath then
+    Assert.IsTrue('libm.so.5' in Needed);
+  end if;
+
+  const Allowed: array of string := [
+    'libc.so.7',
+    'libm.so.5',
+    'libthr.so.3',
+    'libssl.so.35',
+    'libcrypto.so.35'
+  ];
+  for Dep: string in Needed do
+    Assert.Contains(Dep, Allowed);
+  end for;
+
+  const Tags: array of int64 := Elf.DynamicTags(Path);
+  Assert.IsTrue(DtVersym in Tags);
+  Assert.IsTrue(DtVerneed in Tags);
+  Assert.IsTrue(DtVerneedNum in Tags);
+
+  const DynStrings: array of string := Elf.DynamicStrings(Path);
+  Assert.IsTrue('FBSD_1.0' in DynStrings);
+  Assert.IsTrue('FBSD_1.5' in DynStrings);
+  Assert.IsTrue('FBSD_1.2' in DynStrings);
+  Assert.IsFalse('GLIBC_2.3' in DynStrings);
+  for Entry: string in DynStrings do
+    Assert.IsFalse(Strings.StartsWith(Entry, 'GLIBC_'));
+  end for;
+
+  const Exported: array of string := Elf.ExportedSymbols(Path);
+  Assert.IsTrue('environ' in Exported);
+  Assert.IsTrue('__progname' in Exported);
+end procedure;
+
+function CanRunWsl(): boolean;
+begin
+  if Process.Platform() <> 'windows' then
+    return false;
+  end if;
+
+  case Child.Run('wsl.exe', ['--', '/bin/true'], Child.RunLimits(TimeoutMs := 5000)) of
+    when Ok(const Result: Child.RunOutput):
+      return Result.Status = Child.ExitStatus.Exited(0);
+    when Error(_):
+      return false;
+  end case;
+end function;
+
+function WslPath(Directory: string; Name: string): string;
+begin
+  const Joined: string := Harness.Join(Directory, Name);
+  const Normalized: string := Strings.Replace(Joined, '\', '/');
+  if (Normalized.Length() >= 2) and (Normalized[1] = ':') then
+    const Drive: string := Strings.LowerAscii(cast Normalized[0] as string);
+    return '/mnt/' + Drive + Strings.Slice(Normalized, 2, Normalized.Length() - 2);
+  end if;
+
+  return Normalized;
+end function;
+
+function CrossProbeSource(): string;
+begin
+  return 'program CrossProbe;'#10
+    'uses Std.Console as Console;'#10
+    'uses Std.Math as Math;'#10
+    'uses Std.Process as Process;'#10
+    'uses Std.Time as Time;'#10
+    '#if target.os = ''windows'''#10
+    'library Host windows ''kernel32.dll''; end library;'#10
+    'function Pid(): uint32 external Host name ''GetCurrentProcessId'';'#10
+    '#elsif target.os = ''linux'''#10
+    'library Host linux ''libc.so.6''; end library;'#10
+    'function Pid(): int32 external Host name ''getpid'';'#10
+    '#elsif target.os = ''freebsd'''#10
+    'library Host freebsd ''libc.so.7''; end library;'#10
+    'function Pid(): int32 external Host name ''getpid'';'#10
+    '#else'#10
+    '#error ''Unsupported target'''#10
+    '#endif'#10
+    'begin'#10
+    '  const Now: uint64 := Time.MonotonicMilliseconds().Unwrap();'#10
+    '  if (cast Pid() as int64 <= 0) or (Math.Floor(3.75) <> 3.0) or (Now = 0) then'#10
+    '    panic(''probe check failed'');'#10
+    '  end if;'#10
+    '  Console.WriteLn(Process.Platform() + ''-ok'');'#10
+    'end;'#10
+    'end program;'#10;
+end function;
+
+@Test.Fact
+@Test.TimeLimit(600000)
+procedure CrossBuildsRuntimeArchivesForAllNativeTargets();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const RuntimeRoot: string := Harness.Join(Work.Directory, 'runtime');
+  discard Dir.CopyTree(Harness.Join(Harness.Repository(), 'bin/runtime'), RuntimeRoot).Unwrap();
+  for Name: string in Dir.List(RuntimeRoot).Unwrap() do
+    if Strings.EndsWith(Name, '.fpar') or Strings.EndsWith(Name, '.fpar.inputs')
+      or Strings.EndsWith(Name, '.fpar.lock')
+    then
+      discard File.Delete(Harness.Join(RuntimeRoot, Name)).Unwrap();
+    end if;
+  end for;
+
+  const Targets: array of string := ['windows-x86_64', 'linux-x86_64', 'freebsd-x86_64'];
+  for TargetName: string in Targets do
+    const Build: Harness.Execution := Harness.Compiler(
+      Work.Directory,
+      [
+        'runtime', 'build', '--target', TargetName, '--force',
+        '--runtime-root', RuntimeRoot, '--runtime-cache-dir', 'rt-cache', '--json'
+      ],
+      0
+    );
+    Assert.ContainsText('"status":"built"', Build.Output);
+    const ArchivePath: string := JsonArchivePath(Build.Output);
+    Assert.IsTrue(Strings.EndsWith(ArchivePath, TargetName + '.fpar'));
+    Assert.IsTrue(Fs.Exists(ArchivePath).Unwrap());
+
+    const Header: array of uint8 := File.ReadBytes(ArchivePath).Unwrap();
+    const Magic: string := 'FPAS ARC archive 4 ' + TargetName;
+    const MagicBytes: array of uint8 := Magic.ToUtf8Bytes();
+    Assert.Equal(MagicBytes, Bytes.SliceBytes(Header, 10, MagicBytes.Length()));
+
+    const Reuse: Harness.Execution := Harness.Compiler(
+      Work.Directory,
+      [
+        'runtime', 'build', '--target', TargetName,
+        '--runtime-root', RuntimeRoot, '--runtime-cache-dir', 'rt-cache', '--json'
+      ],
+      0
+    );
+    Assert.ContainsText('"status":"reused"', Reuse.Output);
+  end for;
+
+  // A relocated compiler missing a non-host archive directs the caller to runtime build --target.
+  const MissingTarget: string := if Process.Platform() = 'freebsd' then
+    'linux-x86_64'
+  else
+    'freebsd-x86_64'
+  end if;
+  const SdkDir: string := Harness.Join(Work.Directory, 'relocated');
+  discard Dir.CreateAll(Harness.Join(SdkDir, 'runtime')).Unwrap();
+  const Relocated: string := Fixture.InstallCompiler(SdkDir);
+  Harness.Write(Work.Directory, 'empty.fpas', 'program Empty; begin null; end; end program;');
+  const MissingRun: Child.RunOutput := Child.RunWithOptions(
+    Relocated,
+    [
+      'build', '--target', MissingTarget,
+      '--std-root', Harness.Join(Harness.Repository(), 'bin/std'),
+      'empty.fpas', 'empty.out'
+    ],
+    Child.StartOptions(WorkingDirectory := Work.Directory),
+    Child.RunLimits()
+  ).Unwrap();
+  Assert.Equal(Child.ExitStatus.Exited(1), MissingRun.Status);
+  Assert.ContainsText(
+    'fpas runtime build --target ' + MissingTarget + ' --force',
+    Utf8.Decode(MissingRun.Stderr).Unwrap()
+  );
+end procedure;
+
+@Test.Fact
+@Test.TimeLimit(600000)
+procedure CrossCompilesAndVerifiesAllThreeNativeFormats();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(Work.Directory, 'cross.fpas', CrossProbeSource());
+  const MathFixture: string := Harness.Join(
+    Harness.Repository(),
+    'tests/fpas/runtime/task-batch-math.fpas'
+  );
+
+  const WinOut: string := Harness.Join(Work.Directory, 'probe-win.exe');
+  discard Harness.Compiler(
+    Work.Directory, ['build', '--target', 'windows-x86_64', 'cross.fpas', WinOut], 0
+  );
+  VerifyPeExecutable(WinOut);
+  if Process.Platform() = 'windows' then
+    Harness.Run(Work.Directory, 'probe-win.exe', [], 0, 'windows-ok'#10, []);
+  end if;
+
+  const LinuxOut: string := Harness.Join(Work.Directory, 'probe-linux');
+  const LinuxMath: string := Harness.Join(Work.Directory, 'math-linux');
+  discard Harness.Compiler(
+    Work.Directory, ['build', '--target', 'linux-x86_64', 'cross.fpas', LinuxOut], 0
+  );
+  discard Harness.Compiler(
+    Work.Directory, ['build', '--target', 'linux-x86_64', MathFixture, LinuxMath], 0
+  );
+  VerifyLinuxElf(LinuxOut, false);
+  VerifyLinuxElf(LinuxMath, true);
+  if Process.Platform() = 'linux' then
+    Harness.Run(Work.Directory, 'probe-linux', [], 0, 'linux-ok'#10, []);
+  elsif CanRunWsl() then
+    const WslBin: string := WslPath(Work.Directory, 'probe-linux');
+    const RunWsl: Child.RunOutput := Child.Run(
+      'wsl.exe',
+      ['--', 'sh', '-c', 'chmod +x "$1" && "$1"', 'sh', WslBin],
+      Child.RunLimits(TimeoutMs := 15000)
+    ).Unwrap();
+    Assert.Equal(Child.ExitStatus.Exited(0), RunWsl.Status);
+    Assert.Equal('linux-ok'#10, Utf8.Decode(RunWsl.Stdout).Unwrap());
+  end if;
+
+  const FreeBsdOut: string := Harness.Join(Work.Directory, 'probe-freebsd');
+  const FreeBsdMath: string := Harness.Join(Work.Directory, 'math-freebsd');
+  discard Harness.Compiler(
+    Work.Directory, ['build', '--target', 'freebsd-x86_64', 'cross.fpas', FreeBsdOut], 0
+  );
+  discard Harness.Compiler(
+    Work.Directory, ['build', '--target', 'freebsd-x86_64', MathFixture, FreeBsdMath], 0
+  );
+  VerifyFreeBsdElf(FreeBsdOut, false);
+  VerifyFreeBsdElf(FreeBsdMath, true);
+  if Process.Platform() = 'freebsd' then
+    Harness.Run(Work.Directory, 'probe-freebsd', [], 0, 'freebsd-ok'#10, []);
+  end if;
+end procedure;
+
+@Test.Fact
+@Test.TimeLimit(300000)
+procedure SharedCacheIsolatesCrossTargetObjectsAndExecutables();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory, 'shared.fpas',
+    'unit Shared;'#10
+    'public function Tag(): string;'#10
+    'begin'#10
+    '#if target.os = ''windows'''#10
+    '  return ''win'';'#10
+    '#elsif target.os = ''linux'''#10
+    '  return ''lin'';'#10
+    '#elsif target.os = ''freebsd'''#10
+    '  return ''fbsd'';'#10
+    '#else'#10
+    '  return ''other'';'#10
+    '#endif'#10
+    'end function;'#10
+    'end unit;'#10
+  );
+  Harness.Write(
+    Work.Directory, 'lib.fpasproj',
+    '{"version":1,"kind":"units","name":"shared","namespaces":["Shared"],"exports":["Shared"]}'
+  );
+  Harness.Write(
+    Work.Directory, 'app.fpas',
+    'program App; uses Shared as Shared; uses Std.Console as Console;'#10
+    'begin Console.WriteLn(Shared.Tag()); end; end program;'#10
+  );
+  Harness.Write(
+    Work.Directory, 'app.fpasproj',
+    '{"version":1,"kind":"program","name":"app","entry":"app.fpas","references":["lib.fpasproj"]}'
+  );
+
+  for TargetName: string in [
+    'windows-x86_64',
+    'linux-x86_64',
+    'freebsd-x86_64',
+    'windows-x86_64',
+    'freebsd-x86_64'
+  ] do
+    const OutFile: string := Harness.Join(Work.Directory, 'out-' + TargetName);
+    discard Harness.Compiler(
+      Work.Directory,
+      [
+        'build',
+        '--release',
+        '--cache-dir',
+        'shared-cache',
+        '--target',
+        TargetName,
+        'app.fpasproj',
+        OutFile
+      ],
+      0
+    );
+    case TargetName of
+      when 'windows-x86_64':
+        VerifyPeExecutable(OutFile);
+      when 'linux-x86_64':
+        VerifyLinuxElf(OutFile, false);
+      when 'freebsd-x86_64':
+        VerifyFreeBsdElf(OutFile, false);
+      else
+        null;
+    end case;
+  end for;
+end procedure;
+
+end unit;
+

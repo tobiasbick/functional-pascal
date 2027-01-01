@@ -3,7 +3,8 @@
 ## Targets
 
 - Add [ARM64 Linux and Windows](../pascal/program-structure/projects/native-targets.md#arm64).
-- Add [FreeBSD on x86-64](../pascal/program-structure/projects/native-targets.md#freebsd-on-x86-64).
+  For Linux, verify the [Raspberry Pi 3 minimum requirements](../pascal/program-structure/projects/native-targets.md#linux-arm64-minimum-requirements) in QEMU and on hardware.
+- After ARM64, implement the [native RISC-V backend for the ESP32-C3](../pascal/program-structure/projects/native-targets.md#risc-v-for-the-esp32-c3) in FPAS.
 - Add macOS with Mach-O output and Darwin runtime bindings.
 - Add static ELF linking with a compatible C runtime, such as musl.
 

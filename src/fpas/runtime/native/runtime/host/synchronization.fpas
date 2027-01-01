@@ -64,66 +64,72 @@ procedure AbortProcess() external CRuntime name 'abort';
 #else
 library LibC
   linux 'libc.so.6';
+  freebsd 'libc.so.7';
+end library;
+
+library LibThr
+  linux 'libc.so.6';
+  freebsd 'libthr.so.3';
 end library;
 
 @Rt.Routine
 function InitLock(
   Lock: Mem.Address;
   Attributes: Mem.Address
-): int32 external LibC name 'pthread_mutex_init';
+): int32 external LibThr name 'pthread_mutex_init';
 
 @Rt.Routine
 function InitSignalAttributes(
   Attributes: Mem.Address
-): int32 external LibC name 'pthread_condattr_init';
+): int32 external LibThr name 'pthread_condattr_init';
 
 @Rt.Routine
 function SetSignalClock(
   Attributes: Mem.Address;
   ClockId: int32
-): int32 external LibC name 'pthread_condattr_setclock';
+): int32 external LibThr name 'pthread_condattr_setclock';
 
 @Rt.Routine
 function DisposeSignalAttributes(
   Attributes: Mem.Address
-): int32 external LibC name 'pthread_condattr_destroy';
+): int32 external LibThr name 'pthread_condattr_destroy';
 
 @Rt.Routine
 function InitSignal(
   Condition: Mem.Address;
   Attributes: Mem.Address
-): int32 external LibC name 'pthread_cond_init';
+): int32 external LibThr name 'pthread_cond_init';
 
 @Rt.Routine
-function DisposeLock(Lock: Mem.Address): int32 external LibC name 'pthread_mutex_destroy';
+function DisposeLock(Lock: Mem.Address): int32 external LibThr name 'pthread_mutex_destroy';
 
 @Rt.Routine
-function DisposeSignal(Condition: Mem.Address): int32 external LibC name 'pthread_cond_destroy';
+function DisposeSignal(Condition: Mem.Address): int32 external LibThr name 'pthread_cond_destroy';
 
 @Rt.Routine
-function Acquire(Lock: Mem.Address): int32 external LibC name 'pthread_mutex_lock';
+function Acquire(Lock: Mem.Address): int32 external LibThr name 'pthread_mutex_lock';
 
 @Rt.Routine
-function Release(Lock: Mem.Address): int32 external LibC name 'pthread_mutex_unlock';
+function Release(Lock: Mem.Address): int32 external LibThr name 'pthread_mutex_unlock';
 
 @Rt.Routine
 function Sleep(
   Condition: Mem.Address;
   Lock: Mem.Address
-): int32 external LibC name 'pthread_cond_wait';
+): int32 external LibThr name 'pthread_cond_wait';
 
 @Rt.Routine
 function SleepUntil(
   Condition: Mem.Address;
   Lock: Mem.Address;
   Deadline: Mem.Address
-): int32 external LibC name 'pthread_cond_timedwait';
+): int32 external LibThr name 'pthread_cond_timedwait';
 
 @Rt.Routine
 function ClockGet(Id: int32; Value: Mem.Address): int32 external LibC name 'clock_gettime';
 
 @Rt.Routine
-function Wake(Condition: Mem.Address): int32 external LibC name 'pthread_cond_broadcast';
+function Wake(Condition: Mem.Address): int32 external LibThr name 'pthread_cond_broadcast';
 
 @Rt.Routine
 function BeginThread(
@@ -131,13 +137,13 @@ function BeginThread(
   Attributes: Mem.Address;
   Entry: Mem.Address;
   Context: Mem.Address
-): int32 external LibC name 'pthread_create';
+): int32 external LibThr name 'pthread_create';
 
 @Rt.Routine
 function WaitThread(
   Thread: uint64;
   ReturnValue: Mem.Address
-): int32 external LibC name 'pthread_join';
+): int32 external LibThr name 'pthread_join';
 
 @Rt.Routine
 procedure AbortProcess() external LibC name 'abort';
@@ -153,7 +159,7 @@ function SetMask(
   How: int32;
   Set: Mem.Address;
   Previous: Mem.Address
-): int32 external LibC name 'pthread_sigmask';
+): int32 external LibThr name 'pthread_sigmask';
 
 // Start Entry with SIGHUP, SIGINT, and SIGTERM blocked so termination signals interrupt only the main thread.
 @Rt.Routine
@@ -165,12 +171,19 @@ begin
   discard AddToSet(Blocked, cast 1 as int32);
   discard AddToSet(Blocked, cast 2 as int32);
   discard AddToSet(Blocked, cast 15 as int32);
-  if SetMask(cast 0 as int32, Blocked, Previous) <> cast 0 as int32 then
+#if target.os = 'freebsd'
+  const SigBlock: int32 := cast 1 as int32;
+  const SigSetMask: int32 := cast 3 as int32;
+#else
+  const SigBlock: int32 := cast 0 as int32;
+  const SigSetMask: int32 := cast 2 as int32;
+#endif
+  if SetMask(SigBlock, Blocked, Previous) <> cast 0 as int32 then
     return cast 1 as int32;
   end if;
   const Code: int32 := BeginThread(Thread, Mem.NullAddress, Entry, Context);
   // SIG_SETMASK restores the caller's mask. The new thread keeps the blocked set.
-  if SetMask(cast 2 as int32, Previous, Mem.NullAddress) <> cast 0 as int32 then
+  if SetMask(SigSetMask, Previous, Mem.NullAddress) <> cast 0 as int32 then
     AbortProcess();
   end if;
 
@@ -244,8 +257,13 @@ begin
     return Mem.NullAddress;
   end if;
 
-  // CLOCK_MONOTONIC (1) keeps condition timeouts independent of wall-clock jumps.
-  if SetSignalClock(Attributes, cast 1 as int32) <> cast 0 as int32 then
+  // CLOCK_MONOTONIC (1 on Linux, 4 on FreeBSD) keeps condition timeouts independent of wall-clock jumps.
+#if target.os = 'freebsd'
+  const ClockId: int32 := cast 4 as int32;
+#else
+  const ClockId: int32 := cast 1 as int32;
+#endif
+  if SetSignalClock(Attributes, ClockId) <> cast 0 as int32 then
     discard DisposeSignalAttributes(Attributes);
     Close(Gate, cast 0 as uint64);
     return Mem.NullAddress;
@@ -306,9 +324,16 @@ begin
   end if;
   discard Sleep(Signal(Gate, Index), Gate, Limit, cast 0 as uint32);
 #else
-  // Condition variables are initialized with CLOCK_MONOTONIC (1).
+  // Condition variables are initialized with CLOCK_MONOTONIC.
   const Deadline: Mem.Address := Mem.Stack(16);
-  if ClockGet(cast 1 as int32, Deadline) <> cast 0 as int32 then
+#if target.os = 'freebsd'
+  const ClockId: int32 := cast 4 as int32;
+  const TimedOutCode: int32 := cast 60 as int32;
+#else
+  const ClockId: int32 := cast 1 as int32;
+  const TimedOutCode: int32 := cast 110 as int32;
+#endif
+  if ClockGet(ClockId, Deadline) <> cast 0 as int32 then
     AbortProcess();
   end if;
   const NowSec: uint64 := Mem.LoadU64(Deadline, cast 0 as uint64);
@@ -330,8 +355,7 @@ begin
   Mem.StoreU64(Deadline, cast 0 as uint64, Seconds);
   Mem.StoreU64(Deadline, cast 8 as uint64, Nanos);
   const Code: int32 := SleepUntil(Signal(Gate, Index), Gate, Deadline);
-  // ETIMEDOUT (110) ends the bounded wait like a signal.
-  if (Code <> cast 0 as int32) and (Code <> cast 110 as int32) then
+  if (Code <> cast 0 as int32) and (Code <> TimedOutCode) then
     AbortProcess();
   end if;
 #endif

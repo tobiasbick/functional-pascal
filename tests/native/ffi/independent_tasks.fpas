@@ -12,6 +12,7 @@ uses Std.Time as Time;
 
 library Fixture
   linux 'libfpas-native-fixture.so';
+  freebsd 'libfpas-native-fixture.so';
   windows 'fpas-native-fixture.dll';
 end library;
 

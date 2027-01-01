@@ -2,7 +2,7 @@
 
 unit Tests.Native.Process.PosixPty;
 
-#if target.os = 'linux'
+#if target.os = 'linux' or target.os = 'freebsd'
 uses Std.Time as Time;
 
 uses Runtime.Memory as Mem;

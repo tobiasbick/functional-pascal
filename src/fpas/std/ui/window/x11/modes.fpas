@@ -2,7 +2,7 @@
 
 unit Std.Ui.Window.X11.Modes;
 
-#if target.os = 'linux'
+#if (target.os = 'linux') or (target.os = 'freebsd')
 uses Std.Interop.C as C;
 uses Std.Time as Time;
 uses Std.Ui.Window.Display as Display;
@@ -14,6 +14,7 @@ uses Std.Ui.Window.X11.RandR as RandR;
 
 library Xcb
   linux 'libxcb.so.1';
+  freebsd 'libxcb.so.1';
 end library;
 
 @C.Layout

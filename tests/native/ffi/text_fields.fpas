@@ -8,6 +8,7 @@ uses Std.Process as Process;
 library Values
   windows 'fpas-ffi-values.dll';
   linux 'libfpas-ffi-values.so';
+  freebsd 'libfpas-ffi-values.so';
 end library;
 
 @C.Layout

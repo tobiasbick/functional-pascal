@@ -52,13 +52,13 @@ procedure Decode(F: Frame.Layout; Id: uint64);
 begin
   const Prog: Program.Module := Code.Program();
   if (Id = Types.TypeFloat32) or (Id = Types.TypeFloat64) then
-    Encoding.Move(F.State, Encoding.Arg1, Encoding.Rax);
-    Encoding.Immediate(F.State, Encoding.Arg0, Id);
+    Encoding.Move(F.State, Encoding.Arg1(), Encoding.Rax);
+    Encoding.Immediate(F.State, Encoding.Arg0(), Id);
     Encoding.CallImport(F.State, Imports.FpnForeignFloat);
   elsif Types.COptionPointer(Prog, Id) or (Types.Kind(Prog, Id) = Types.KindCPointer) then
-    Encoding.Move(F.State, Encoding.Arg0, Encoding.Rax);
+    Encoding.Move(F.State, Encoding.Arg0(), Encoding.Rax);
     Encoding.Immediate(
-      F.State, Encoding.Arg1, if Types.COptionPointer(Prog, Id) then
+      F.State, Encoding.Arg1(), if Types.COptionPointer(Prog, Id) then
         cast 1 as uint64
       else
         cast 0 as uint64
@@ -73,10 +73,10 @@ procedure Encode(F: Frame.Layout; Id: uint64; Value: int64);
 begin
   const Prog: Program.Module := Code.Program();
   if Id = Types.TypeFloat32 then
-    Frame.LoadValue(F, Encoding.Arg0, Value);
+    Frame.LoadValue(F, Encoding.Arg0(), Value);
     Encoding.CallImport(F.State, Imports.FpnCFloatArgument);
   elsif Types.COptionPointer(Prog, Id) then
-    Frame.LoadValue(F, Encoding.Arg0, Value);
+    Frame.LoadValue(F, Encoding.Arg0(), Value);
     Encoding.CallImport(F.State, Imports.FpnCPointerArgument);
   else
     Frame.LoadValue(F, Encoding.Rax, Value);
@@ -100,8 +100,10 @@ end procedure;
 
 procedure LibraryOperation(F: Frame.Layout; Step: Machine.Instruction);
 begin
+  const Arg0Reg: uint64 := Encoding.Arg0();
+  const Arg1Reg: uint64 := Encoding.Arg1();
   if Step.Aux0 = cast 2 as uint64 then
-    Frame.LoadValue(F, Encoding.Arg0, Step.Inputs[0]);
+    Frame.LoadValue(F, Arg0Reg, Step.Inputs[0]);
     Encoding.CallImport(F.State, Imports.FpnCLibraryClose);
     Integer.Normalize(F.State, Types.TypeUInt8);
   else
@@ -113,19 +115,19 @@ begin
         0
       end if
     ];
-    Frame.LoadValue(F, Encoding.Arg0, Text);
+    Frame.LoadValue(F, Arg0Reg, Text);
     Encoding.CallImport(F.State, Imports.FpnCstr);
     if Find then
-      Encoding.Move(F.State, Encoding.Arg1, Encoding.Rax);
-      Frame.LoadValue(F, Encoding.Arg0, Step.Inputs[0]);
+      Encoding.Move(F.State, Arg1Reg, Encoding.Rax);
+      Frame.LoadValue(F, Arg0Reg, Step.Inputs[0]);
       Encoding.CallImport(F.State, Imports.FpnCLibraryFind);
     else
-      Encoding.Move(F.State, Encoding.Arg0, Encoding.Rax);
+      Encoding.Move(F.State, Arg0Reg, Encoding.Rax);
       Encoding.CallImport(F.State, Imports.FpnCLibraryOpen);
     end if;
 
-    Encoding.Move(F.State, Encoding.Arg0, Encoding.Rax);
-    Encoding.Immediate(F.State, Encoding.Arg1, cast 1 as uint64);
+    Encoding.Move(F.State, Arg0Reg, Encoding.Rax);
+    Encoding.Immediate(F.State, Arg1Reg, cast 1 as uint64);
     Encoding.CallImport(F.State, Imports.FpnCPointerResult);
   end if;
 
@@ -137,6 +139,8 @@ end procedure;
 // another operation.
 public function Emit(F: Frame.Layout; Graph: Machine.Routine; Step: Machine.Instruction): boolean;
 begin
+  const Arg0Reg: uint64 := Encoding.Arg0();
+  const Arg1Reg: uint64 := Encoding.Arg1();
   case Step.Kind of
     when Op.CLibraryHandle:
       LibraryOperation(F, Step);
@@ -157,20 +161,20 @@ begin
       Code.EmitBytes(F.State, [$48, $01, $c8]);
       Frame.SaveValue(F, Step.Destination);
     when Op.CAllocate:
-      Frame.LoadValue(F, Encoding.Arg0, Step.Inputs[0]);
-      Frame.LoadValue(F, Encoding.Arg1, Step.Inputs[1]);
+      Frame.LoadValue(F, Arg0Reg, Step.Inputs[0]);
+      Frame.LoadValue(F, Arg1Reg, Step.Inputs[1]);
       Encoding.CallImport(F.State, Imports.FpnCAllocate);
       Frame.SaveValue(F, Step.Destination);
     when Op.CFree:
-      Frame.LoadValue(F, Encoding.Arg0, Step.Inputs[0]);
+      Frame.LoadValue(F, Arg0Reg, Step.Inputs[0]);
       Encoding.CallImport(F.State, Imports.FpnCFree);
     when Op.CPin:
       const Id: uint64 := Graph.RegisterTypes[Step.Inputs[0]];
-      Frame.LoadValue(F, Encoding.Arg0, Step.Inputs[0]);
-      Encoding.TypeId32(F.State, Encoding.Arg1, Id);
+      Frame.LoadValue(F, Arg0Reg, Step.Inputs[0]);
+      Encoding.TypeId32(F.State, Arg1Reg, Id);
       Encoding.Immediate(
         F.State,
-        Encoding.Arg2,
+        Encoding.Arg2(),
         if Program.IsManaged(Code.Program(), Id) then
           cast 1 as uint64
         else
@@ -180,19 +184,19 @@ begin
       Encoding.CallImport(F.State, Imports.FpnCPin);
       Frame.SaveValue(F, Step.Destination);
     when Op.CRecall:
-      Frame.LoadValue(F, Encoding.Arg0, Step.Inputs[0]);
-      Encoding.TypeId32(F.State, Encoding.Arg1, Graph.RegisterTypes[Step.Destination]);
+      Frame.LoadValue(F, Arg0Reg, Step.Inputs[0]);
+      Encoding.TypeId32(F.State, Arg1Reg, Graph.RegisterTypes[Step.Destination]);
       Encoding.CallImport(F.State, Imports.FpnCRecall);
       Frame.SaveValue(F, Step.Destination);
     when Op.CUnpin:
-      Frame.LoadValue(F, Encoding.Arg0, Step.Inputs[0]);
+      Frame.LoadValue(F, Arg0Reg, Step.Inputs[0]);
       Encoding.CallImport(F.State, Imports.FpnCUnpin);
     when Op.CLastError:
       Encoding.CallImport(F.State, Imports.FpnCLastError);
       Integer.Normalize(F.State, Types.TypeInt32);
       Frame.SaveValue(F, Step.Destination);
     when Op.CTextRead:
-      Frame.LoadValue(F, Encoding.Arg0, Step.Inputs[0]);
+      Frame.LoadValue(F, Arg0Reg, Step.Inputs[0]);
       if Step.Aux0 = cast 0 as uint64 then
         Encoding.CallImport(F.State, Imports.FpnCCopyText);
       elsif Step.Aux0 = cast 1 as uint64 then
@@ -203,8 +207,8 @@ begin
 
       Frame.SaveValue(F, Step.Destination);
     when Op.CCopySlice:
-      Frame.LoadValue(F, Encoding.Arg0, Step.Inputs[0]);
-      Frame.LoadValue(F, Encoding.Arg1, Step.Inputs[1]);
+      Frame.LoadValue(F, Arg0Reg, Step.Inputs[0]);
+      Frame.LoadValue(F, Arg1Reg, Step.Inputs[1]);
       Encoding.CallImport(
         F.State, if Step.Aux0 = cast 0 as uint64 then
           Imports.FpnCCopyTextBytes
@@ -216,23 +220,23 @@ begin
       );
       Frame.SaveValue(F, Step.Destination);
     when Op.CTextWrite:
-      Frame.LoadValue(F, Encoding.Arg0, Step.Inputs[0]);
-      Frame.LoadValue(F, Encoding.Arg1, Step.Inputs[1]);
+      Frame.LoadValue(F, Arg0Reg, Step.Inputs[0]);
+      Frame.LoadValue(F, Arg1Reg, Step.Inputs[1]);
       Encoding.CallImport(F.State, Imports.FpnCWriteText);
     when Op.CFloatBits:
       if Step.Aux0 = cast 0 as uint64 then
-        Frame.LoadValue(F, Encoding.Arg0, Step.Inputs[0]);
+        Frame.LoadValue(F, Arg0Reg, Step.Inputs[0]);
         Encoding.CallImport(F.State, Imports.FpnCFloatArgument);
         Integer.Normalize(F.State, Types.TypeUInt32);
       elsif Step.Aux0 = cast 1 as uint64 then
-        Frame.LoadValue(F, Encoding.Arg1, Step.Inputs[0]);
-        Encoding.Immediate(F.State, Encoding.Arg0, Types.TypeFloat32);
+        Frame.LoadValue(F, Arg1Reg, Step.Inputs[0]);
+        Encoding.Immediate(F.State, Arg0Reg, Types.TypeFloat32);
         Encoding.CallImport(F.State, Imports.FpnForeignFloat);
       elsif Step.Aux0 = cast 2 as uint64 then
         Frame.LoadValue(F, Encoding.Rax, Step.Inputs[0]);
       else
-        Frame.LoadValue(F, Encoding.Arg1, Step.Inputs[0]);
-        Encoding.Immediate(F.State, Encoding.Arg0, Types.TypeFloat64);
+        Frame.LoadValue(F, Arg1Reg, Step.Inputs[0]);
+        Encoding.Immediate(F.State, Arg0Reg, Types.TypeFloat64);
         Encoding.CallImport(F.State, Imports.FpnForeignFloat);
       end if;
 

@@ -78,7 +78,7 @@ begin
   Assert.Equal('', Invalid.Diagnostic);
 end procedure;
 
-#if target.os = 'linux'
+#if target.os = 'linux' or target.os = 'freebsd'
 @Test.Fact
 procedure EnvAndCheckFollowSdkEntryLinks();
 begin

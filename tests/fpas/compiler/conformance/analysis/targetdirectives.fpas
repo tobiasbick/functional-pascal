@@ -20,6 +20,10 @@ begin
     'library Host linux ''libc.so.6''; end library;'#10
     'function NativeId(): int32 external Host name ''getpid'';'#10
     'const Selected: string := ''linux'';'#10
+    '#elsif target.os = ''freebsd'' and target.arch = ''x86_64'''#10
+    'library Host freebsd ''libc.so.7''; end library;'#10
+    'function NativeId(): int32 external Host name ''getpid'';'#10
+    'const Selected: string := ''freebsd'';'#10
     '#else'#10'#error ''Unsupported target for NativeId'''#10'#endif'#10
     'begin if (cast NativeId() as int64 <= 0) or (Selected <> Process.Platform()) then panic(''Wrong target''); end if; end;'#10
     'end program;', 0, '', []
@@ -33,7 +37,7 @@ begin
     #65279'program TargetText;'#13#10
     'const Quoted: string := ''a'#13#10'#error not a directive'#13#10'b'';'#13#10
     '#if target.arch = ''X86_64'''#13#10'#error ''String case lost'''#13#10'#endif'#13#10
-    #9'#if not (target.arch <> ''x86_64'') and (target.os = ''windows'' or target.os = ''linux'') // host'#13#10
+    #9'#if not (target.arch <> ''x86_64'') and (target.os = ''windows'' or target.os = ''linux'' or target.os = ''freebsd'') // host'#13#10
     'const Joined: string := ''a'''#13#10
     '  #if target.arch = ''aarch64'''#13#10
     'this is intentionally invalid '''#13#10
@@ -51,7 +55,7 @@ procedure ReportsActiveErrorAtOriginalBytePosition();
 begin
   Harness.RejectSource(
     'program ErrorDirective;'#13#10
-    '#if target.os = ''windows'' or target.os = ''linux'''#13#10
+    '#if target.os = ''windows'' or target.os = ''linux'' or target.os = ''freebsd'''#13#10
     #9'#error ''Don''''t build Grüße'' // explicit diagnostic'#13#10'#endif'#13#10
     'begin null; end; end program;', ['fixture.fpas:3:2:', 'FP1111: Don''t build Grüße']
   );
@@ -190,6 +194,58 @@ begin
   );
   Harness.Write(Work.Directory, 'split.fpas', Formatted.Output);
   discard Harness.Compiler(Work.Directory, ['fmt', '--check', 'split.fpas'], 0);
+end procedure;
+
+@Test.Fact
+procedure CrossTargetDirectivesCheckAndBuildAcrossNativeTargets();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  Harness.Write(
+    Work.Directory, 'cross.fpas',
+    'program Cross;'#10
+    '#if target.os = ''windows'' and target.arch = ''x86_64'''#10
+    'library Lib windows ''kernel32.dll''; end library;'#10
+    'function Pid(): uint32 external Lib name ''GetCurrentProcessId'';'#10
+    'const Kind: string := ''win'';'#10
+    '#elsif target.os = ''linux'' and target.arch = ''x86_64'''#10
+    'library Lib linux ''libc.so.6''; end library;'#10
+    'function Pid(): int32 external Lib name ''getpid'';'#10
+    'const Kind: string := ''lin'';'#10
+    '#elsif target.os = ''freebsd'' and target.arch = ''x86_64'''#10
+    'library Lib freebsd ''libc.so.7''; end library;'#10
+    'function Pid(): int32 external Lib name ''getpid'';'#10
+    'const Kind: string := ''fbsd'';'#10
+    '#else'#10
+    '#error ''Unsupported target'''#10
+    '#endif'#10
+    'begin if (cast Pid() as int64 <= 0) or (Kind = '''') then panic(''bad''); end if; end;'#10
+    'end program;'#10
+  );
+  for TargetName: string in ['windows-x86_64', 'linux-x86_64', 'freebsd-x86_64'] do
+    discard Harness.Compiler(Work.Directory, ['check', '--target', TargetName, 'cross.fpas'], 0);
+    discard Harness.Compiler(
+      Work.Directory,
+      ['build', '--target', TargetName, 'cross.fpas', TargetName + '.bin'],
+      0
+    );
+  end for;
+
+  const FreeBsdLibrary: string := 'program BadFreeBsd;'#10
+    '#if target.os = ''freebsd'''#10
+    'library Lib freebsd ''a.so''; freebsd ''b.so''; end library;'#10
+    '#else'#10
+    'library Lib freebsd ''a.so''; end library;'#10
+    '#endif'#10
+    'begin null; end; end program;';
+  Harness.Write(Work.Directory, 'missing-fbsd.fpas', FreeBsdLibrary);
+  const CheckedLinux: Harness.Execution := Harness.Compiler(
+    Work.Directory, ['check', '--target', 'linux-x86_64', 'missing-fbsd.fpas'], 0
+  );
+  Assert.Equal('', CheckedLinux.Diagnostic);
+  const CheckedFreeBsd: Harness.Execution := Harness.Compiler(
+    Work.Directory, ['check', '--target', 'freebsd-x86_64', 'missing-fbsd.fpas'], 1
+  );
+  Assert.ContainsText('FP3090', CheckedFreeBsd.Diagnostic);
 end procedure;
 
 end unit;

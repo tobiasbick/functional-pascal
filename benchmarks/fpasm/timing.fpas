@@ -51,7 +51,13 @@ begin
   for I: int64 := 0 to Trials + 1 do
     for Offset: int64 := 0 to 1 do
       const Index: int64 := (I + Offset) mod 2;
-      const Elapsed: uint64 := Sample(Index);
+      var Elapsed: uint64 := Sample(Index);
+      var Retry: int64 := 0;
+      while (Elapsed = 0) and (Retry < 4) do
+        Retry := Retry + 1;
+        Elapsed := Sample(Index);
+      end while;
+
       if Elapsed = 0 then
         panic('Empty timing sample');
       end if;

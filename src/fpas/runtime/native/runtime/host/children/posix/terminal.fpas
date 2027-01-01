@@ -11,6 +11,7 @@ uses Runtime.Memory as Mem;
 
 library LibC
   linux 'libc.so.6';
+  freebsd 'libc.so.7';
 end library;
 
 @Rt.Routine
@@ -39,7 +40,12 @@ begin
   const Columns: uint64 := Size and cast $ffff as uint64;
   const Rows: uint64 := Size shr cast 16 as uint64;
   Mem.StoreU64(Value, cast 0 as uint64, Rows or (Columns shl cast 16 as uint64));
-  if Ioctl(Master, cast $5414 as uint64, Value) = cast 0 as int32 then
+#if target.os = 'freebsd'
+  const SetWinSz: uint64 := cast $80087467 as uint64;
+#else
+  const SetWinSz: uint64 := cast $5414 as uint64;
+#endif
+  if Ioctl(Master, SetWinSz, Value) = cast 0 as int32 then
     return cast 0 as uint64;
   end if;
 
@@ -51,13 +57,22 @@ end function;
 @Rt.Routine
 public function Prepare(Size: uint64; Name: Mem.Address; Pipes: Mem.Address): uint64;
 begin
-  // O_RDWR | O_NOCTTY | O_NONBLOCK | O_CLOEXEC.
+  // O_RDWR | O_NOCTTY | O_CLOEXEC. FreeBSD rejects O_NONBLOCK in posix_openpt, so set it with fcntl.
+#if target.os = 'freebsd'
+  const Master: int32 := OpenMaster(cast $108002 as int32);
+#else
   const Master: int32 := OpenMaster(cast $80902 as int32);
+#endif
   if Master < cast 0 as int32 then
     return Faults.Last();
   end if;
 
   Objects.WriteU32(Pipes, cast 0 as uint64, cast Master as uint64);
+#if target.os = 'freebsd'
+  if Group.Control(Master, cast 4 as int32, cast 6 as int32) < cast 0 as int32 then
+    return Faults.Last();
+  end if;
+#endif
   if Grant(Master) <> cast 0 as int32 or Unlock(Master) <> cast 0 as int32 then
     return Faults.Last();
   end if;
@@ -69,7 +84,12 @@ begin
   if Changed <> cast 0 as uint64 then
     return Changed;
   end if;
-  const Writer: int32 := Group.Control(Master, cast 1030 as int32, cast 3 as int32);
+#if target.os = 'freebsd'
+  const DupCloexec: int32 := cast 17 as int32;
+#else
+  const DupCloexec: int32 := cast 1030 as int32;
+#endif
+  const Writer: int32 := Group.Control(Master, DupCloexec, cast 3 as int32);
   if Writer < cast 0 as int32 then
     return Faults.Last();
   end if;

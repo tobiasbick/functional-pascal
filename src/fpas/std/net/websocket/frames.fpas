@@ -267,29 +267,49 @@ begin
   const M1: uint8 := Mask[1];
   const M2: uint8 := Mask[2];
   const M3: uint8 := Mask[3];
-  const Frame: array of uint8 := array.Generate(
-    PayloadAt + Size,
-    function(I: int64): uint8 begin
-      if I = 0 then
-        return First;
-      elsif I = 1 then
-        return LengthByte;
-      elsif I < HeaderLen then
-        return cast ((Size shr ((Width - (I - 1)) * 8)) and 255) as uint8;
-      elsif I < PayloadAt then
-        return Mask[I - HeaderLen];
-      end if;
+  var Frame: array of uint8 := array.CreateFilled(PayloadAt + Size, cast 0 as uint8);
+  Frame[0] := First;
+  Frame[1] := LengthByte;
+  for I: int64 := 2 to HeaderLen - 1 do
+    Frame[I] := cast ((Size shr ((Width - (I - 1)) * 8)) and 255) as uint8;
+  end for;
 
-      const Pos: int64 := I - PayloadAt;
-      const KeyByte: uint8 := case Pos and 3 of
-        when 0: M0;
-        when 1: M1;
-        when 2: M2;
-        else M3;
-      end case;
-      return Data[Pos] xor KeyByte;
-    end function
-  );
+  Frame[HeaderLen] := M0;
+  Frame[HeaderLen + 1] := M1;
+  Frame[HeaderLen + 2] := M2;
+  Frame[HeaderLen + 3] := M3;
+  var Pos: int64 := 0;
+  while Pos + 16 <= Size do
+    const Base: int64 := PayloadAt + Pos;
+    Frame[Base] := Data[Pos] xor M0;
+    Frame[Base + 1] := Data[Pos + 1] xor M1;
+    Frame[Base + 2] := Data[Pos + 2] xor M2;
+    Frame[Base + 3] := Data[Pos + 3] xor M3;
+    Frame[Base + 4] := Data[Pos + 4] xor M0;
+    Frame[Base + 5] := Data[Pos + 5] xor M1;
+    Frame[Base + 6] := Data[Pos + 6] xor M2;
+    Frame[Base + 7] := Data[Pos + 7] xor M3;
+    Frame[Base + 8] := Data[Pos + 8] xor M0;
+    Frame[Base + 9] := Data[Pos + 9] xor M1;
+    Frame[Base + 10] := Data[Pos + 10] xor M2;
+    Frame[Base + 11] := Data[Pos + 11] xor M3;
+    Frame[Base + 12] := Data[Pos + 12] xor M0;
+    Frame[Base + 13] := Data[Pos + 13] xor M1;
+    Frame[Base + 14] := Data[Pos + 14] xor M2;
+    Frame[Base + 15] := Data[Pos + 15] xor M3;
+    Pos := Pos + 16;
+  end while;
+
+  while Pos < Size do
+    const KeyByte: uint8 := case Pos and 3 of
+      when 0: M0;
+      when 1: M1;
+      when 2: M2;
+      else M3;
+    end case;
+    Frame[PayloadAt + Pos] := Data[Pos] xor KeyByte;
+    Pos := Pos + 1;
+  end while;
 
   return Ok(Frame);
 end function;

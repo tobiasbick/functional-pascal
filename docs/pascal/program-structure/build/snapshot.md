@@ -6,7 +6,7 @@ It builds the [target runtime archive](runtime-archive.md) and compiles [the sam
 Use the [bootstrap scripts](bootstrap.md) to create and publish the SDK.
 
 The compiler resolves target directives and native imports before it emits C.
-Generate separate source sets on x86-64 Windows and x86-64 Linux with glibc.
+Generate separate source sets on x86-64 Windows, x86-64 Linux with glibc, and x86-64 FreeBSD.
 A new architecture also needs a target description, ABI, runtime and native code generator.
 
 ## Generate a snapshot
@@ -24,7 +24,7 @@ If generation fails, select a fresh directory for the next run.
 Use `--json` for the action result or diagnostics.
 
 1. Inspect the changes to the compiler, runtime and support headers.
-2. Replace the generated files in `src/snapshot/windows/` or `src/snapshot/linux/` with the complete output for that host. Keep shared headers in `src/snapshot/support/`.
+2. Replace the generated files in `src/snapshot/windows/`, `src/snapshot/linux/`, or `src/snapshot/freebsd/` with the complete output for that host. Keep shared headers in `src/snapshot/support/`.
 3. Run the [bootstrap](bootstrap.md#verify-a-change), then `fpas sdk test --all` and [`fpas sdk dist`](distribution.md#verification).
 4. Generate the snapshot again with the resulting native compiler. Compare all files byte for byte with the installed source set.
 
@@ -45,6 +45,14 @@ cc -std=c11 -O0 -fno-builtin -Isrc/snapshot/support src/snapshot/linux/bootstrap
 ```
 
 You can replace `-O0` with `-O2` to optimize Stage 1. This increases the time the C compiler needs to process the single translation unit.
+
+On FreeBSD, run these commands from the checkout root.
+
+```sh
+cc -std=c11 -O0 -fno-builtin -Isrc/snapshot/support src/snapshot/freebsd/bootstrap.c -o stage1 -lm -pthread -lssl -lcrypto
+./stage1 --version
+./stage1 --std-root src/fpas/std check tests/bootstrap/smoke.fpas
+```
 
 On Windows, run these commands from the checkout root in an x64 Native Tools Command Prompt for Visual Studio.
 
@@ -97,31 +105,31 @@ The CLI exposes this backend only for the compiler snapshot.
 
 Regenerate these files as one set. Change the generator or the checked FPAS sources to change their contents.
 
-| Windows | Linux |
-| --- | --- |
-| [bootstrap.c](../../../../src/snapshot/windows/bootstrap.c) | [bootstrap.c](../../../../src/snapshot/linux/bootstrap.c) |
-| [snapshot.h](../../../../src/snapshot/windows/snapshot.h) | [snapshot.h](../../../../src/snapshot/linux/snapshot.h) |
-| [part0.c](../../../../src/snapshot/windows/part0.c) | [part0.c](../../../../src/snapshot/linux/part0.c) |
-| [part1.c](../../../../src/snapshot/windows/part1.c) | [part1.c](../../../../src/snapshot/linux/part1.c) |
-| [part2.c](../../../../src/snapshot/windows/part2.c) | [part2.c](../../../../src/snapshot/linux/part2.c) |
-| [part3.c](../../../../src/snapshot/windows/part3.c) | [part3.c](../../../../src/snapshot/linux/part3.c) |
-| [part4.c](../../../../src/snapshot/windows/part4.c) | [part4.c](../../../../src/snapshot/linux/part4.c) |
-| [part5.c](../../../../src/snapshot/windows/part5.c) | [part5.c](../../../../src/snapshot/linux/part5.c) |
-| [part6.c](../../../../src/snapshot/windows/part6.c) | [part6.c](../../../../src/snapshot/linux/part6.c) |
-| [part7.c](../../../../src/snapshot/windows/part7.c) | [part7.c](../../../../src/snapshot/linux/part7.c) |
-| [part8.c](../../../../src/snapshot/windows/part8.c) | [part8.c](../../../../src/snapshot/linux/part8.c) |
-| [part9.c](../../../../src/snapshot/windows/part9.c) | [part9.c](../../../../src/snapshot/linux/part9.c) |
-| [part10.c](../../../../src/snapshot/windows/part10.c) | [part10.c](../../../../src/snapshot/linux/part10.c) |
-| [part11.c](../../../../src/snapshot/windows/part11.c) | [part11.c](../../../../src/snapshot/linux/part11.c) |
-| [part12.c](../../../../src/snapshot/windows/part12.c) | [part12.c](../../../../src/snapshot/linux/part12.c) |
-| [part13.c](../../../../src/snapshot/windows/part13.c) | [part13.c](../../../../src/snapshot/linux/part13.c) |
-| [part14.c](../../../../src/snapshot/windows/part14.c) | [part14.c](../../../../src/snapshot/linux/part14.c) |
-| [part15.c](../../../../src/snapshot/windows/part15.c) | [part15.c](../../../../src/snapshot/linux/part15.c) |
-| [part16.c](../../../../src/snapshot/windows/part16.c) | [part16.c](../../../../src/snapshot/linux/part16.c) |
-| [part17.c](../../../../src/snapshot/windows/part17.c) | [part17.c](../../../../src/snapshot/linux/part17.c) |
-| [part18.c](../../../../src/snapshot/windows/part18.c) | [part18.c](../../../../src/snapshot/linux/part18.c) |
-| [part19.c](../../../../src/snapshot/windows/part19.c) | [part19.c](../../../../src/snapshot/linux/part19.c) |
-| [part20.c](../../../../src/snapshot/windows/part20.c) | [part20.c](../../../../src/snapshot/linux/part20.c) |
-| [part21.c](../../../../src/snapshot/windows/part21.c) | [part21.c](../../../../src/snapshot/linux/part21.c) |
-| [part22.c](../../../../src/snapshot/windows/part22.c) | [part22.c](../../../../src/snapshot/linux/part22.c) |
-| [part23.c](../../../../src/snapshot/windows/part23.c) | [part23.c](../../../../src/snapshot/linux/part23.c) |
+| Windows | Linux | FreeBSD |
+| --- | --- | --- |
+| [bootstrap.c](../../../../src/snapshot/windows/bootstrap.c) | [bootstrap.c](../../../../src/snapshot/linux/bootstrap.c) | [bootstrap.c](../../../../src/snapshot/freebsd/bootstrap.c) |
+| [snapshot.h](../../../../src/snapshot/windows/snapshot.h) | [snapshot.h](../../../../src/snapshot/linux/snapshot.h) | [snapshot.h](../../../../src/snapshot/freebsd/snapshot.h) |
+| [part0.c](../../../../src/snapshot/windows/part0.c) | [part0.c](../../../../src/snapshot/linux/part0.c) | [part0.c](../../../../src/snapshot/freebsd/part0.c) |
+| [part1.c](../../../../src/snapshot/windows/part1.c) | [part1.c](../../../../src/snapshot/linux/part1.c) | [part1.c](../../../../src/snapshot/freebsd/part1.c) |
+| [part2.c](../../../../src/snapshot/windows/part2.c) | [part2.c](../../../../src/snapshot/linux/part2.c) | [part2.c](../../../../src/snapshot/freebsd/part2.c) |
+| [part3.c](../../../../src/snapshot/windows/part3.c) | [part3.c](../../../../src/snapshot/linux/part3.c) | [part3.c](../../../../src/snapshot/freebsd/part3.c) |
+| [part4.c](../../../../src/snapshot/windows/part4.c) | [part4.c](../../../../src/snapshot/linux/part4.c) | [part4.c](../../../../src/snapshot/freebsd/part4.c) |
+| [part5.c](../../../../src/snapshot/windows/part5.c) | [part5.c](../../../../src/snapshot/linux/part5.c) | [part5.c](../../../../src/snapshot/freebsd/part5.c) |
+| [part6.c](../../../../src/snapshot/windows/part6.c) | [part6.c](../../../../src/snapshot/linux/part6.c) | [part6.c](../../../../src/snapshot/freebsd/part6.c) |
+| [part7.c](../../../../src/snapshot/windows/part7.c) | [part7.c](../../../../src/snapshot/linux/part7.c) | [part7.c](../../../../src/snapshot/freebsd/part7.c) |
+| [part8.c](../../../../src/snapshot/windows/part8.c) | [part8.c](../../../../src/snapshot/linux/part8.c) | [part8.c](../../../../src/snapshot/freebsd/part8.c) |
+| [part9.c](../../../../src/snapshot/windows/part9.c) | [part9.c](../../../../src/snapshot/linux/part9.c) | [part9.c](../../../../src/snapshot/freebsd/part9.c) |
+| [part10.c](../../../../src/snapshot/windows/part10.c) | [part10.c](../../../../src/snapshot/linux/part10.c) | [part10.c](../../../../src/snapshot/freebsd/part10.c) |
+| [part11.c](../../../../src/snapshot/windows/part11.c) | [part11.c](../../../../src/snapshot/linux/part11.c) | [part11.c](../../../../src/snapshot/freebsd/part11.c) |
+| [part12.c](../../../../src/snapshot/windows/part12.c) | [part12.c](../../../../src/snapshot/linux/part12.c) | [part12.c](../../../../src/snapshot/freebsd/part12.c) |
+| [part13.c](../../../../src/snapshot/windows/part13.c) | [part13.c](../../../../src/snapshot/linux/part13.c) | [part13.c](../../../../src/snapshot/freebsd/part13.c) |
+| [part14.c](../../../../src/snapshot/windows/part14.c) | [part14.c](../../../../src/snapshot/linux/part14.c) | [part14.c](../../../../src/snapshot/freebsd/part14.c) |
+| [part15.c](../../../../src/snapshot/windows/part15.c) | [part15.c](../../../../src/snapshot/linux/part15.c) | [part15.c](../../../../src/snapshot/freebsd/part15.c) |
+| [part16.c](../../../../src/snapshot/windows/part16.c) | [part16.c](../../../../src/snapshot/linux/part16.c) | [part16.c](../../../../src/snapshot/freebsd/part16.c) |
+| [part17.c](../../../../src/snapshot/windows/part17.c) | [part17.c](../../../../src/snapshot/linux/part17.c) | [part17.c](../../../../src/snapshot/freebsd/part17.c) |
+| [part18.c](../../../../src/snapshot/windows/part18.c) | [part18.c](../../../../src/snapshot/linux/part18.c) | [part18.c](../../../../src/snapshot/freebsd/part18.c) |
+| [part19.c](../../../../src/snapshot/windows/part19.c) | [part19.c](../../../../src/snapshot/linux/part19.c) | [part19.c](../../../../src/snapshot/freebsd/part19.c) |
+| [part20.c](../../../../src/snapshot/windows/part20.c) | [part20.c](../../../../src/snapshot/linux/part20.c) | [part20.c](../../../../src/snapshot/freebsd/part20.c) |
+| [part21.c](../../../../src/snapshot/windows/part21.c) | [part21.c](../../../../src/snapshot/linux/part21.c) | [part21.c](../../../../src/snapshot/freebsd/part21.c) |
+| [part22.c](../../../../src/snapshot/windows/part22.c) | [part22.c](../../../../src/snapshot/linux/part22.c) | [part22.c](../../../../src/snapshot/freebsd/part22.c) |
+| [part23.c](../../../../src/snapshot/windows/part23.c) | [part23.c](../../../../src/snapshot/linux/part23.c) | [part23.c](../../../../src/snapshot/freebsd/part23.c) |

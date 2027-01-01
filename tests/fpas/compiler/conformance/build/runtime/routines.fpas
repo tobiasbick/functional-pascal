@@ -37,7 +37,7 @@ begin
   Harness.RejectSource(
     'program ManagedCCall;'#10 +
     'uses Runtime as Rt;'#10 +
-    'library LibC'#10'  linux ''libc.so.6'';'#10'  windows ''msvcrt.dll'';'#10'end library;'#10 +
+    'library LibC'#10'  linux ''libc.so.6'';'#10'  freebsd ''libc.so.7'';'#10'  windows ''msvcrt.dll'';'#10'end library;'#10 +
     '@Rt.Routine'#10'function Length(Text: string): uint64 external LibC name ''strlen'';'#10 +
     'begin'#10'  null;'#10'end;'#10'end program;',
     ['Unsupported runtime C parameter type or mode']

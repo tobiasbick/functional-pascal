@@ -133,6 +133,7 @@ end procedure;
 #else
 library LibC
   linux 'libc.so.6';
+  freebsd 'libc.so.7';
 end library;
 
 @Rt.Routine
@@ -190,7 +191,11 @@ end procedure;
 @Rt.Routine
 public function Host(): Mem.Address;
 begin
+#if target.os = 'freebsd'
+  return Allocate(Layout.ContextFreebsdSize);
+#else
   return Allocate(Layout.ContextLinuxSize);
+#endif
 end function;
 
 // Create a context with StackBytes writable bytes between two guard pages and the C callback EntryPoint.
@@ -209,11 +214,19 @@ begin
     return Mem.NullAddress;
   end if;
 
+#if target.os = 'freebsd'
+  const Context: Mem.Address := Allocate(Layout.ContextFreebsdSize);
+  if Context = Mem.NullAddress then
+    return Mem.NullAddress;
+  end if;
+  const Machine: Mem.Address := Addressing.At(Context, cast 64 as uint64);
+#else
   const Context: Mem.Address := Allocate(Layout.ContextLinuxSize);
   if Context = Mem.NullAddress then
     return Mem.NullAddress;
   end if;
   const Machine: Mem.Address := Addressing.At(Context, Layout.ContextMachine);
+#endif
   if Capture(Machine) <> cast 0 as int32 then
     Mem.Free(Context);
     return Mem.NullAddress;
@@ -221,11 +234,16 @@ begin
 
   const Extent: uint64 := StackBytes + cast 2 as uint64 * Page;
   // PROT_NONE with MAP_PRIVATE | MAP_ANONYMOUS reserves the guard pages.
+#if target.os = 'freebsd'
+  const MapFlags: int32 := cast $1002 as int32;
+#else
+  const MapFlags: int32 := cast 34 as int32;
+#endif
   const Mapping: Mem.Address := MapMemory(
     Mem.NullAddress,
     Extent,
     cast 0 as int32,
-    cast 34 as int32,
+    MapFlags,
     cast -1 as int32,
     cast 0 as int64
   );
@@ -243,10 +261,18 @@ begin
 
   Mem.StoreAddress(Context, Layout.ContextMapping, Mapping);
   Mem.StoreU64(Context, Layout.ContextExtent, Extent);
+#if target.os = 'freebsd'
+  // FreeBSD ucontext_t: uc_link at 816, uc_stack (ss_sp=824, ss_size=832, ss_flags=840).
+  Mem.StoreAddress(Machine, cast 816 as uint64, Mem.NullAddress);
+  Mem.StoreAddress(Machine, cast 824 as uint64, Stack);
+  Mem.StoreU64(Machine, cast 832 as uint64, StackBytes);
+  Mem.StoreU64(Machine, cast 840 as uint64, cast 0 as uint64);
+#else
   Mem.StoreAddress(Context, Layout.ContextLink, Mem.NullAddress);
   Mem.StoreAddress(Context, Layout.ContextStack, Stack);
   Mem.StoreU64(Context, Layout.ContextStackFlags, cast 0 as uint64);
   Mem.StoreU64(Context, Layout.ContextStackSize, StackBytes);
+#endif
   Make(Machine, EntryPoint, cast 0 as int32);
   return Context;
 end function;
@@ -255,11 +281,16 @@ end function;
 @Rt.Routine
 public procedure Switch(SourceContext: Mem.Address; TargetContext: Mem.Address);
 begin
+#if target.os = 'freebsd'
+  const MachineOffset: uint64 := cast 64 as uint64;
+#else
+  const MachineOffset: uint64 := Layout.ContextMachine;
+#endif
   const Source: Mem.Address := Mem.AddressFromBits(
-    Mem.AddressBits(SourceContext) + Layout.ContextMachine
+    Mem.AddressBits(SourceContext) + MachineOffset
   );
   const Destination: Mem.Address := Mem.AddressFromBits(
-    Mem.AddressBits(TargetContext) + Layout.ContextMachine
+    Mem.AddressBits(TargetContext) + MachineOffset
   );
   if Swap(Source, Destination) <> cast 0 as int32 then
     discard Output.WriteError(

@@ -72,6 +72,8 @@ public function Inet6(): int32;
 begin
 #if target.os = 'windows'
   return cast 23 as int32;
+#elsif target.os = 'freebsd'
+  return cast 28 as int32;
 #else
   return cast 10 as int32;
 #endif
@@ -82,6 +84,8 @@ end function;
 public function Inet6Only(): int32;
 begin
 #if target.os = 'windows'
+  return cast 27 as int32;
+#elsif target.os = 'freebsd'
   return cast 27 as int32;
 #else
   return cast 26 as int32;
@@ -94,6 +98,8 @@ public function SocketLevel(): int32;
 begin
 #if target.os = 'windows'
   return cast $ffff as int32;
+#elsif target.os = 'freebsd'
+  return cast $ffff as int32;
 #else
   return cast 1 as int32;
 #endif
@@ -104,6 +110,8 @@ end function;
 public function SocketError(): int32;
 begin
 #if target.os = 'windows'
+  return cast $1007 as int32;
+#elsif target.os = 'freebsd'
   return cast $1007 as int32;
 #else
   return cast 4 as int32;

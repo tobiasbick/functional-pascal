@@ -2,7 +2,7 @@
 
 unit Std.Audio.Device.Linux.Playback;
 
-#if target.os = 'linux'
+#if (target.os = 'linux') or (target.os = 'freebsd')
 uses Std.Audio.Device.Linux.PipeWire.Playback as Native;
 uses Std.Audio.Device.Linux.Pulse.Playback as Pulse;
 uses Std.Audio.Device.Signals as Signals;

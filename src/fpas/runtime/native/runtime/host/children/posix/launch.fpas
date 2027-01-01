@@ -22,9 +22,15 @@ uses Runtime.Memory as Mem;
 procedure LaunchError(Reply: Mem.Address; Code: uint64);
 begin
   const Tag: uint64 := case Code of
+#if target.os = 'freebsd'
+    when 2, 20, 63: cast 0 as uint64;
+    when 1, 13: cast 1 as uint64;
+    when 7, 12, 23, 24, 35: cast 2 as uint64;
+#else
     when 2, 20, 36: cast 0 as uint64;
     when 1, 13: cast 1 as uint64;
     when 7, 11, 12, 23, 24: cast 2 as uint64;
+#endif
     when 22: cast 10 as uint64;
     else cast 4 as uint64;
   end case;

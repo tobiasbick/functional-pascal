@@ -120,21 +120,20 @@ begin
     Ids[Identity.Key(Path)] := Path;
   end for;
   var ResultRows: ArrayList.Buffer of SourceData := ArrayList.Empty();
-  var UnitFiles: array of int64 := [];
-  for Item: Model.UnitSemantics in World.Units do
+  var UnitFiles: array of int64 := array.CreateFilled(World.Units.Length(), -1);
+  for I: int64 := 0 to World.Units.Length() - 1 do
+    const Item: Model.UnitSemantics := World.Units[I];
     Inputs.OnPulse();
     const Key: string := Identity.Key(Item.Source.Document.Path);
     if Key in Ids then
       const Path: string := Ids[Key];
-      UnitFiles := UnitFiles + [ArrayList.Length(ResultRows)];
+      UnitFiles[I] := ArrayList.Length(ResultRows);
       ArrayList.Append(
         var ResultRows, SourceData(
           Source := Sources[Path], Relative := Lint.Relative(ContextRoot, Path),
           Interface := Summarize(World, Item)
         )
       );
-    else
-      UnitFiles := UnitFiles + [-1];
     end if;
   end for;
 

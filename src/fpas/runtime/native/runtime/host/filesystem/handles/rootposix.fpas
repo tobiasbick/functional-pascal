@@ -5,7 +5,11 @@ unit Native.Runtime.Host.Filesystem.Handles.RootPosix;
 uses Native.Runtime.Addressing as Addressing;
 uses Native.Runtime.Host.Filesystem.Faults as Faults;
 uses Native.Runtime.Host.Filesystem.Handles.Posix as Handles;
-uses Native.Runtime.Host.Filesystem.Linux.Stat as LinuxStat;
+#if target.os = 'freebsd'
+uses Native.Runtime.Host.Filesystem.Freebsd.Stat as PosixStat;
+#else
+uses Native.Runtime.Host.Filesystem.Linux.Stat as PosixStat;
+#endif
 uses Native.Runtime.Host.Filesystem.Metadata as Metadata;
 uses Native.Runtime.Host.Filesystem.Mutations.PosixApi as Os;
 uses Native.Runtime.Host.Workers.Cancellation as Workers;
@@ -17,6 +21,7 @@ uses Runtime.Memory as Mem;
 
 library LibC
   linux 'libc.so.6';
+  freebsd 'libc.so.7';
 end library;
 
 @Rt.Routine
@@ -44,7 +49,12 @@ end function;
 @Rt.Routine
 function Directory(Parent: Mem.Address; Leaf: Mem.Address; Reply: Mem.Address): int32;
 begin
-  const Fd: int32 := Os.OpenAt(Descriptor(Parent), Leaf, cast 720896 as int32, cast 0 as uint32); // DIRECTORY | NOFOLLOW | CLOEXEC.
+#if target.os = 'freebsd'
+  const DirOpenFlags: int32 := cast $120100 as int32;
+#else
+  const DirOpenFlags: int32 := cast 720896 as int32;
+#endif
+  const Fd: int32 := Os.OpenAt(Descriptor(Parent), Leaf, DirOpenFlags, cast 0 as uint32); // DIRECTORY | NOFOLLOW | CLOEXEC.
   if Fd < cast 0 as int32 then
     Faults.Native(Reply, Faults.Last());
   end if;
@@ -87,7 +97,12 @@ end function;
 public procedure Stat(Parent: Mem.Address; Leaf: Mem.Address; Reply: Mem.Address);
 begin
   const Info: Mem.Address := Addressing.At(Reply, Layout.HostReplySize);
-  if LinuxStat.At(Descriptor(Parent), Leaf, Info, cast 256 as int32) <> cast 0 as int32 then
+#if target.os = 'freebsd'
+  const NoFollowFlag: int32 := cast $200 as int32;
+#else
+  const NoFollowFlag: int32 := cast 256 as int32;
+#endif
+  if PosixStat.At(Descriptor(Parent), Leaf, Info, NoFollowFlag) <> cast 0 as int32 then
     Faults.Native(Reply, Faults.Last());
   else
     Metadata.Describe(Reply, Info, Leaf, Text.TextLength(Leaf));
@@ -113,7 +128,11 @@ begin
 
       return;
     end if;
+#if target.os = 'freebsd'
+    const Leaf: Mem.Address := Addressing.At(Entry, cast 24 as uint64);
+#else
     const Leaf: Mem.Address := Addressing.At(Entry, cast 19 as uint64);
+#endif
     const Count: uint64 := Text.TextLength(Leaf);
     const Dot: boolean := Count <= cast 2 as uint64 and Mem.LoadU8(
       Leaf,
@@ -174,19 +193,36 @@ end procedure;
 public procedure Change(Parent: Mem.Address; Leaf: Mem.Address; Mode: uint64; Reply: Mem.Address);
 begin
   const Fd: int32 := Descriptor(Parent);
+#if target.os = 'freebsd'
+  const RemoveDirFlag: int32 := cast $800 as int32;
+#else
+  const RemoveDirFlag: int32 := cast 512 as int32;
+#endif
   const Code: int32 := if Mode = cast 0 as uint64 then
     MakeDirectory(Fd, Leaf, cast 511 as uint32)
   else
     Os.UnlinkAt(
       Fd, Leaf, if Mode = cast 2 as uint64 then
-        cast 512 as int32
+        RemoveDirFlag
       else
         cast 0 as int32
       end if
     )
   end if;
   if Code <> cast 0 as int32 then
-    Faults.Native(Reply, Faults.Last());
+    const ErrorCode: uint64 := Faults.Last();
+#if target.os = 'freebsd'
+    if (Mode = cast 1 as uint64) and (ErrorCode = cast 1 as uint64) then
+      const Info: Mem.Address := Addressing.At(Reply, Layout.HostReplySize);
+      if (PosixStat.At(Fd, Leaf, Info, cast $200 as int32) = cast 0 as int32)
+        and (PosixStat.Kind(Info) = cast 16384 as uint64)
+      then
+        Faults.WithCode(Reply, cast 7 as uint64, ErrorCode);
+        return;
+      end if;
+    end if;
+#endif
+    Faults.Native(Reply, ErrorCode);
   end if;
 end procedure;
 

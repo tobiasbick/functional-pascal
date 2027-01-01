@@ -44,6 +44,13 @@ The server drives `SSL_accept` with the same readiness and cancellation loop.
 [OpenSSL provider](../../../../src/fpas/runtime/native/runtime/host/tls/linux.fpas) ·
 [ELF linker](../compiler/native-backend.md#elf-linking)
 
+## FreeBSD
+
+The FreeBSD provider shares the [OpenSSL driver](../../../../src/fpas/runtime/native/runtime/host/tls/linux.fpas) and [server bindings](../../../../src/fpas/runtime/native/runtime/host/tls/server.fpas).
+It loads `libssl.so.35` and `libcrypto.so.35` from the base system.
+Mutex calls in [TLS locking](../../../../src/fpas/runtime/native/runtime/host/tls/linux.fpas) bind `pthread_mutex_init`, `pthread_mutex_lock`, `pthread_mutex_unlock`, and `pthread_mutex_destroy` to `libthr.so.3`.
+The FreeBSD ELF writer includes those three shared libraries when the linked runtime uses their symbols.
+
 ## Windows
 
 The provider uses Schannel with automatic server certificate validation
@@ -65,7 +72,7 @@ The handshake reads the client hello before the first `AcceptSecurityContext` ca
 
 ## Tests
 
-Linux integration tests require the OpenSSL command-line tool. They run
+Linux and FreeBSD integration tests require the OpenSSL command-line tool. They run
 an OpenSSL server on a dynamic loopback port and set trust paths in
 isolated client processes. The tests generate certificates in temporary
 directories and remove them when the test ends. The client fixture also

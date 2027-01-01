@@ -41,8 +41,10 @@ begin
       return TargetInfo.OsLinux;
     when 'macos':
       return TargetInfo.OsMacos;
+    when 'freebsd':
+      return TargetInfo.OsFreebsd;
     else
-      Origin.FailAt(At, 'Expected windows, linux or macos');
+      Origin.FailAt(At, 'Expected windows, linux, macos or freebsd');
   end case;
 end function;
 
@@ -62,7 +64,8 @@ begin
   return [
     LibraryFile(Os := TargetInfo.OsWindows, Bytes := Base + '.dll'.ToUtf8Bytes()),
     LibraryFile(Os := TargetInfo.OsLinux, Bytes := Prefix + Base + '.so'.ToUtf8Bytes()),
-    LibraryFile(Os := TargetInfo.OsMacos, Bytes := Prefix + Base + '.dylib'.ToUtf8Bytes())
+    LibraryFile(Os := TargetInfo.OsMacos, Bytes := Prefix + Base + '.dylib'.ToUtf8Bytes()),
+    LibraryFile(Os := TargetInfo.OsFreebsd, Bytes := Prefix + Base + '.so'.ToUtf8Bytes())
   ];
 end function;
 

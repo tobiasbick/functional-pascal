@@ -20,7 +20,7 @@ function Eligible(Graph: Ssa.Graph): boolean;
 begin
   if Graph.Runtime or Graph.Debugging or (Graph.CaptureCount <> 0)
     or (Graph.ParameterCount < 1) or (Graph.ParameterCount >
-    cast Encoding.ArgumentRegisters as int64)
+    cast Encoding.ArgumentRegisters() as int64)
     or ((Graph.ResultType <> Op.TypeVoid) and not IntegerWord(Graph.ResultType))
   then
     return false;
@@ -104,7 +104,7 @@ begin
       if I + 1 < Body.Operations.Length() then
         const Next: Ssa.Instruction := Body.Operations[I + 1];
         if (Next.Kind = Op.Call) and (Next.Inputs.Length() > 0) and (Next.Inputs[0] = Id) then
-          Locations[Id] := cast Encoding.Arg0 as int64;
+          Locations[Id] := cast Encoding.Arg0() as int64;
         elsif (Next.Destination >= 0) and (Locations[Next.Destination] >= 0) and InPlace(Next)
           and ((Next.Inputs[0] = Id) or ((Next.Inputs[1] = Id) and (Next.Kind <> Op.Sub)
           and not ((Next.Kind = Op.WordIntrinsic) and (Next.Aux0 = Word.Subtract))))
@@ -112,7 +112,7 @@ begin
           Locations[Id] := Locations[Next.Destination];
         end if;
       elsif (Body.Terminator = Op.TermReturn) and (Body.Operand = Id) then
-        Locations[Id] := cast Encoding.Arg0 as int64;
+        Locations[Id] := cast Encoding.Arg0() as int64;
       end if;
     end for;
   end for;
@@ -123,13 +123,13 @@ end function;
 // Emit the array entry in State for indirect callers. Load argument zero last
 // because its register holds the address of all Count words until then.
 public procedure Unpack(State: Mem.Address; Count: int64);
-requires (State <> Mem.NullAddress) and (Count > 0) and (Count <=
-  cast Encoding.ArgumentRegisters as int64);
+requires (State <> Mem.NullAddress) and (Count > 0) and (Count <= 6);
 begin
+  const Arg0Reg: uint64 := Encoding.Arg0();
   for I: int64 := Count - 1 downto 0 do
     Encoding.IndirectOp(
       State, cast $8b as uint64, Encoding.ArgumentRegister(cast I as uint64),
-      Encoding.Arg0, cast I as uint64 * Layout.WordSize
+      Arg0Reg, cast I as uint64 * Layout.WordSize
     );
   end for;
 end procedure;
@@ -139,7 +139,7 @@ end procedure;
 public function CanInheritContext(Graph: Machine.Routine): boolean;
 requires Graph.Blocks.Length() > 0;
 begin
-  if Graph.ParameterCount > cast Encoding.ArgumentRegisters as int64 - 2 then
+  if Graph.ParameterCount > cast Encoding.ArgumentRegisters() as int64 - 2 then
     return false;
   end if;
 

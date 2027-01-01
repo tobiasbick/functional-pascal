@@ -31,7 +31,7 @@ uses Compiler.Workspace.FpLib as FpLib;
 uses Compiler.Workspace.Store as Workspace;
 
 // Return the runtime subcommands and their CLI help.
-public function RuntimeCommands(): array of Cli.Command;
+public function RuntimeCommands(TargetOption: Cli.OptionSpec): array of Cli.Command;
 begin
   return [
     Cli.Command(
@@ -44,6 +44,7 @@ begin
       Parent := ['runtime'],
       Description := 'Prepare the runtime archive for this target.',
       Options := [
+        TargetOption,
         Cli.OptionSpec(
           Name := '--dry-run', Description := 'Show the selected runtime archive without building.'
         ),
@@ -52,12 +53,17 @@ begin
           Description := 'Recompile the selected runtime from source.'
         )
       ],
-      Examples := ['fpas runtime build --force', 'fpas runtime build --runtime-root ./runtime']
+      Examples := [
+        'fpas runtime build --force',
+        'fpas runtime build --target linux-x86_64 --force',
+        'fpas runtime build --runtime-root ./runtime'
+      ]
     ),
     Cli.Command(
       Name := 'std-lib',
       Parent := ['runtime'],
       Description := '[internal] Build the prebuilt standard-library archive std.fplib from source.',
+      Options := [TargetOption],
       Arguments := [
         Cli.ArgumentSpec(Name := 'OUTPUT', Description := 'Destination path for std.fplib.')
       ],
@@ -331,11 +337,14 @@ begin
 
   case RuntimeArchive.Prepare(Path, Custom, Force or (Explicit and not RegularFile(Path)), Exe) of
     when Error(const Message: string):
-      Diagnostics.FailOutput(
-        Path,
-        Message,
+      const Build: Target.Description := Target.Current();
+      const Hint: string := if Build.Name <> Target.HostTarget() then
+        'Run fpas runtime build --target ' + Build.Name +
+        ' --force with the selected runtime sources.'
+      else
         'Run fpas runtime build --force with the selected runtime sources.'
-      );
+      end if;
+      Diagnostics.FailOutput(Path, Message, Hint);
       return true;
     when Ok(const Built: boolean):
       if Explicit and not Built then
@@ -417,7 +426,7 @@ begin
   end if;
 
   if JsonMode then
-    const TargetName: string := Target.HostTarget();
+    const TargetName: string := Target.Current().Name;
     Console.WriteLn(
       CliDiagnostics.JsonHeader + ',"compiler":' + Json.Quote(CompilerPath) +
       ',"target":' + Json.Quote(TargetName) + ',"standardLibrary":' + Json.Quote(
@@ -465,7 +474,7 @@ begin
       CliDiagnostics.Paint(Color, '36', '  Runtime cache     ') + Sources.RuntimeCacheDirectory
     );
     Console.WriteLn(
-      CliDiagnostics.Paint(Color, '36', '  Target            ') + Target.HostTarget()
+      CliDiagnostics.Paint(Color, '36', '  Target            ') + Target.Current().Name
     );
     for Problem: Diagnostics.Diagnostic in Problems do
       Console.WriteErrorLn(CliDiagnostics.TextDiagnostic(Problem));

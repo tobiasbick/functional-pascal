@@ -4,12 +4,17 @@ unit Compiler.Cli.Format.Check;
 
 uses Std.Collections.ArrayList as ArrayList;
 uses Std.Console as Console;
+uses Std.Execution.Tasks as Tasks;
 uses Std.Io.Fs as Fs;
 uses Std.Process as Process;
+uses Std.Process.Child as Child;
 uses Std.Process.Native as Native;
 uses Std.Text.Builder as Builder;
 uses Std.Text.Format as Format;
 uses Std.Text.Json as Json;
+uses Std.Text.Parse as Parse;
+uses Std.Text.Strings as Strings;
+uses Std.Text.Utf8 as Utf8;
 
 uses Compiler.Cli.Format.Diff as Diff;
 uses Compiler.Cli.Format.Input as Input;
@@ -278,10 +283,287 @@ begin
   end if;
 end procedure;
 
-// Format the sources in Paths according to OutputMode.
-// Preview requires one source. Check modes exit with status 3 when any source needs changes.
-public procedure Run(Paths: array of string; OutputMode: Mode);
-requires (OutputMode <> Mode.Preview) or (Paths.Length() = 1);
+const ParallelThreshold: int64 := 64;
+const BatchMaxFiles: int64 := 48;
+const BatchMaxBytes: int64 := 16000;
+
+function DecodeBytes(Bytes: array of uint8): string;
+begin
+  return case Utf8.Decode(Bytes) of
+    when Ok(const Value: string): Value;
+    when Error(_): Text.Decode(Bytes, 0, Bytes.Length());
+  end case;
+end function;
+
+function WorkerLimit(BatchCount: int64): int64;
+begin
+  var Limit: int64 := 8;
+  if Process.Platform() = 'windows' then
+    case Process.Environment('NUMBER_OF_PROCESSORS') of
+      when Ok(const Raw: string):
+        case Parse.Int64(Raw, Format.Radix.Decimal) of
+          when Ok(const Cpus: int64) if Cpus > 0:
+            Limit := if Cpus > 16 then
+              16
+            else
+              Cpus
+            end if;
+          when Ok(_), Error(_):
+            null;
+        end case;
+      when Error(_):
+        null;
+    end case;
+  end if;
+
+  return if BatchCount < Limit then
+    BatchCount
+  else
+    Limit
+  end if;
+end function;
+
+type BatchPlan = record
+  public Arguments: array of string;
+  public Start: int64;
+  public Count: int64;
+end record;
+
+function BatchArguments(Paths: array of string; OutputMode: Mode): array of BatchPlan;
+begin
+  var Prefix: array of string := ['fmt', '--json=false', '--progress=off', '--check'];
+  if OutputMode = Mode.ListChanged then
+    Prefix := ['fmt', '--json=false', '--progress=off', '--check', '--list'];
+  elsif OutputMode = Mode.CheckJson then
+    Prefix := ['fmt', '--progress=off', '--check', '--json'];
+  end if;
+
+  var Batches: ArrayList.Buffer of BatchPlan := ArrayList.Empty();
+  var Current: ArrayList.Buffer of string := ArrayList.Empty();
+  for Arg: string in Prefix do
+    ArrayList.Append(var Current, Arg);
+  end for;
+
+  var BatchStart: int64 := 0;
+  var CurrentFiles: int64 := 0;
+  var CurrentBytes: int64 := 0;
+  for Index: int64 := 0 to Paths.Length() - 1 do
+    const Path: string := Paths[Index];
+    const Needed: int64 := Path.Length() + 3;
+    if (CurrentFiles >= BatchMaxFiles)
+      or ((CurrentFiles > 0) and (CurrentBytes + Needed > BatchMaxBytes))
+    then
+      ArrayList.Append(
+        var Batches,
+        BatchPlan(
+          Arguments := ArrayList.Finish(Current),
+          Start := BatchStart,
+          Count := CurrentFiles
+        )
+      );
+      Current := ArrayList.Empty();
+      for Arg: string in Prefix do
+        ArrayList.Append(var Current, Arg);
+      end for;
+
+      BatchStart := Index;
+      CurrentFiles := 0;
+      CurrentBytes := 0;
+    end if;
+
+    ArrayList.Append(var Current, Path);
+    CurrentFiles := CurrentFiles + 1;
+    CurrentBytes := CurrentBytes + Needed;
+  end for;
+
+  if CurrentFiles > 0 then
+    ArrayList.Append(
+      var Batches,
+      BatchPlan(Arguments := ArrayList.Finish(Current), Start := BatchStart, Count := CurrentFiles)
+    );
+  end if;
+
+  return ArrayList.Finish(Batches);
+end function;
+
+function JsonItems(StdoutText: string): option of string;
+begin
+  case Strings.SplitOnce(StdoutText, ',"files":[') of
+    when Some(const Tail: Strings.SplitResult):
+      case Strings.SplitOnce(Tail.After, '],"diagnostics":') of
+        when Some(const Body: Strings.SplitResult):
+          return Some(Body.Before);
+        when None:
+          return None;
+      end case;
+    when None:
+      return None;
+  end case;
+end function;
+
+function ExitCodeOf(Outcome: Child.RunOutput): int64;
+begin
+  return case Outcome.Status of
+    when Child.ExitStatus.Exited(const Code: int64): Code;
+    when Child.ExitStatus.Signaled(_): -1;
+  end case;
+end function;
+
+procedure EmitProgress(Paths: array of string; Start: int64; Count: int64);
+begin
+  if Progress.Mode = 'off' then
+    return;
+  end if;
+
+  for I: int64 := Start to Start + Count - 1 do
+    Progress.Activity('file.started', 'Format', Paths[I], I + 1, Paths.Length());
+  end for;
+end procedure;
+
+function FinishParallelJson(
+  Paths: array of string;
+  Batches: array of BatchPlan;
+  Outcomes: array of Child.RunOutput
+): boolean;
+begin
+  var MergedFiles: Builder.Buffer := Builder.Empty();
+  var HasFiles: boolean := false;
+  var Changed: boolean := false;
+  var FailureAt: int64 := -1;
+  for B: int64 := 0 to Outcomes.Length() - 1 do
+    const Outcome: Child.RunOutput := Outcomes[B];
+    const Code: int64 := ExitCodeOf(Outcome);
+    if Code = 1 then
+      FailureAt := B;
+      break;
+    end if;
+
+    if Code = 3 then
+      Changed := true;
+    end if;
+
+    case JsonItems(DecodeBytes(Outcome.Stdout)) of
+      when Some(const Items: string):
+        if Items <> '' then
+          if HasFiles then
+            Builder.Append(var MergedFiles, ',');
+          end if;
+
+          Builder.Append(var MergedFiles, Items);
+          HasFiles := true;
+        end if;
+      when None:
+        return false;
+    end case;
+  end for;
+
+  if FailureAt >= 0 then
+    const Plan: BatchPlan := Batches[FailureAt];
+    EmitProgress(Paths, 0, Plan.Start + Plan.Count);
+    Console.Write(DecodeBytes(Outcomes[FailureAt].Stdout));
+    Console.WriteError(DecodeBytes(Outcomes[FailureAt].Stderr));
+    Process.SetExitCode(1);
+    return true;
+  end if;
+
+  EmitProgress(Paths, 0, Paths.Length());
+  Console.WriteLn(JsonReport('check', not Changed, Builder.Finish(MergedFiles), [], ''));
+  if Changed then
+    Process.SetExitCode(3);
+  end if;
+
+  return true;
+end function;
+
+function FinishParallel(
+  Paths: array of string;
+  Batches: array of BatchPlan;
+  Outcomes: array of Child.RunOutput;
+  OutputMode: Mode
+): boolean;
+begin
+  for Outcome: Child.RunOutput in Outcomes do
+    const Code: int64 := ExitCodeOf(Outcome);
+    if not (Code in [0, 1, 3]) then
+      return false;
+    end if;
+  end for;
+
+  if OutputMode = Mode.CheckJson then
+    return FinishParallelJson(Paths, Batches, Outcomes);
+  end if;
+
+  if OutputMode = Mode.ListChanged then
+    for B: int64 := 0 to Outcomes.Length() - 1 do
+      if ExitCodeOf(Outcomes[B]) = 1 then
+        const Plan: BatchPlan := Batches[B];
+        EmitProgress(Paths, 0, Plan.Start + Plan.Count);
+        Console.WriteError(DecodeBytes(Outcomes[B].Stderr));
+        Process.SetExitCode(1);
+        return true;
+      end if;
+    end for;
+  end if;
+
+  var Changed: boolean := false;
+  for B: int64 := 0 to Outcomes.Length() - 1 do
+    const Plan: BatchPlan := Batches[B];
+    const Outcome: Child.RunOutput := Outcomes[B];
+    const Code: int64 := ExitCodeOf(Outcome);
+    EmitProgress(Paths, Plan.Start, Plan.Count);
+    if OutputMode = Mode.CheckText then
+      Console.WriteError(DecodeBytes(Outcome.Stderr));
+    elsif Code = 3 then
+      Console.Write(DecodeBytes(Outcome.Stdout));
+    end if;
+
+    if Code = 1 then
+      Process.SetExitCode(1);
+      return true;
+    elsif Code = 3 then
+      Changed := true;
+    end if;
+  end for;
+
+  if Changed then
+    Process.SetExitCode(3);
+  end if;
+
+  return true;
+end function;
+
+function TryParallel(Paths: array of string; OutputMode: Mode): boolean;
+begin
+  const Executable: string := Process.ExecutablePath();
+  if Executable = '' then
+    return false;
+  end if;
+
+  const Batches: array of BatchPlan := BatchArguments(Paths, OutputMode);
+  if Batches.Length() <= 1 then
+    return false;
+  end if;
+
+  const Options: Child.StartOptions := Child.StartOptions();
+  const Limits: Child.RunLimits := Child.RunLimits(
+    TimeoutMs := cast 120000 as uint64,
+    MaxOutputBytes := cast 16777216 as uint64
+  );
+  case Tasks.MapBounded(
+    Batches,
+    WorkerLimit(Batches.Length()),
+    function(Plan: BatchPlan): result of (Child.RunOutput, Fs.IoError) begin
+      return Child.RunWithOptions(Executable, Plan.Arguments, Options, Limits);
+    end function
+  ) of
+    when Ok(const Outcomes: array of Child.RunOutput):
+      return FinishParallel(Paths, Batches, Outcomes, OutputMode);
+    when Error(_):
+      return false;
+  end case;
+end function;
+
+procedure RunSequential(Paths: array of string; OutputMode: Mode);
 begin
   var Changed: boolean := false;
   var Changes: dict of string to Edits.FilePlan := [:];
@@ -289,7 +571,7 @@ begin
   var Listed: ArrayList.Buffer of string := ArrayList.Empty();
   var ReportFiles: Builder.Buffer := Builder.Empty();
   var ReportCount: int64 := 0;
-  var ReportProblems: array of Diagnostics.Diagnostic := [];
+  var ReportProblems: ArrayList.Buffer of Diagnostics.Diagnostic := ArrayList.Empty();
   for Index: int64 := 0 to Paths.Length() - 1 do
     const Path: string := Paths[Index];
     Progress.Activity('file.started', 'Format', Path, Index + 1, Paths.Length());
@@ -300,7 +582,9 @@ begin
       when Error(const Problems: array of Diagnostics.Diagnostic):
         case OutputMode of
           when Mode.WriteJson:
-            ReportProblems := ReportProblems + Problems;
+            for Problem: Diagnostics.Diagnostic in Problems do
+              ArrayList.Append(var ReportProblems, Problem);
+            end for;
           when Mode.Write:
             for Problem: Diagnostics.Diagnostic in Problems do
               Console.WriteErrorLn(CliDiagnostics.TextDiagnostic(Problem));
@@ -352,7 +636,13 @@ begin
         Batch.Failure(Published)
       );
       if OutputMode = Mode.WriteJson then
-        Console.WriteLn(JsonReport('write', false, '', ReportProblems + Issue, ''));
+        for Problem: Diagnostics.Diagnostic in Issue do
+          ArrayList.Append(var ReportProblems, Problem);
+        end for;
+
+        Console.WriteLn(
+          JsonReport('write', false, '', ArrayList.Finish(ReportProblems), '')
+        );
       else
         Console.WriteErrorLn(Batch.Failure(Published));
       end if;
@@ -370,7 +660,13 @@ begin
     Console.WriteLn(JsonReport('check', not Changed, Builder.Finish(ReportFiles), [], ''));
   elsif OutputMode = Mode.WriteJson then
     Console.WriteLn(
-      JsonReport('write', not Failed, Builder.Finish(ReportFiles), ReportProblems, '')
+      JsonReport(
+        'write',
+        not Failed,
+        Builder.Finish(ReportFiles),
+        ArrayList.Finish(ReportProblems),
+        ''
+      )
     );
   end if;
 
@@ -385,6 +681,20 @@ begin
   then
     Process.SetExitCode(3);
   end if;
+end procedure;
+
+// Format the sources in Paths according to OutputMode.
+// Preview requires one source. Check modes exit with status 3 when any source needs changes.
+public procedure Run(Paths: array of string; OutputMode: Mode);
+requires (OutputMode <> Mode.Preview) or (Paths.Length() = 1);
+begin
+  if (OutputMode in [Mode.CheckText, Mode.ListChanged, Mode.CheckJson])
+    and (Paths.Length() >= ParallelThreshold) and TryParallel(Paths, OutputMode)
+  then
+    return;
+  end if;
+
+  RunSequential(Paths, OutputMode);
 end procedure;
 
 end unit;

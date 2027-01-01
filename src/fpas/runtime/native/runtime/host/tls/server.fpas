@@ -7,6 +7,7 @@ uses Runtime.Memory as Mem;
 
 library Ssl
   linux 'libssl.so.3';
+  freebsd 'libssl.so.35';
 end library;
 
 // Select the server protocol method.

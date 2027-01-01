@@ -20,7 +20,18 @@ uses Compiler.Workspace.Cache as Cache;
 // File name of the SDK archive for the native target.
 public function Name(): string;
 begin
-  return Target.HostTarget() + '.fpar';
+  return Target.Current().Name + '.fpar';
+end function;
+
+function MissingMessage(Path: string): string;
+begin
+  const Build: Target.Description := Target.Current();
+  if Build.Name <> Target.HostTarget() then
+    return 'Missing runtime archive ' + Path + '. Run fpas runtime build --target ' +
+      Build.Name + ' --force.';
+  end if;
+
+  return 'Missing runtime archive ' + Path + '. Run fpas runtime build --force.';
 end function;
 
 function Publish(Path: string; Data: array of uint8): result of (boolean, Fs.IoError);
@@ -104,7 +115,7 @@ begin
             null;
         end case;
       when Ok(_), Error(_):
-        return Error('Missing runtime archive ' + Path + '. Run fpas runtime build --force.');
+        return Error(MissingMessage(Path));
     end case;
   end if;
 
@@ -122,7 +133,7 @@ begin
         return Ok(false);
       end if;
 
-      return Error('Missing runtime archive ' + Path + '. Run fpas runtime build --force.');
+      return Error(MissingMessage(Path));
   end case;
 end function;
 

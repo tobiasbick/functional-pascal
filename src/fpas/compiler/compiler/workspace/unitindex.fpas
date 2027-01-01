@@ -2,6 +2,7 @@
 
 unit Compiler.Workspace.UnitIndex;
 
+uses Std.Collections.ArrayList as ArrayList;
 uses Std.Collections.Arrays as Arrays;
 uses Std.Collections.LinkedHashMap as Maps;
 
@@ -54,6 +55,20 @@ begin
   end if;
 end function;
 
+function HasDiagnostic(
+  Problems: ArrayList.Buffer of Diagnostics.Diagnostic;
+  Issue: Diagnostics.Diagnostic
+): boolean;
+begin
+  for I: int64 := 0 to ArrayList.Length(Problems) - 1 do
+    if ArrayList.Get(Problems, I) = Issue then
+      return true;
+    end if;
+  end for;
+
+  return false;
+end function;
+
 // Index the public and internal units in Specs using the shared source store.
 // Capture includes the headings in an active build or test input snapshot.
 public function Read(
@@ -63,9 +78,17 @@ public function Read(
 ): Index;
 begin
   var Catalog: Index := Index();
+  var Problems: ArrayList.Buffer of Diagnostics.Diagnostic := ArrayList.Empty();
+  var UnitBuffers: Maps.Table of (string, ArrayList.Buffer of Candidate) := Maps.Empty(
+    Maps.HashText
+  );
   for ProjectId: int64 := 0 to Specs.Length() - 1 do
     const Project: Model.ProjectSpec := Specs[ProjectId];
-    const Paths: array of string := Project.Files + Project.InternalFiles;
+    const Paths: array of string := if Project.InternalFiles.Length() = 0 then
+      Project.Files
+    else
+      Project.Files + Project.InternalFiles
+    end if;
     for FileIndex: int64 := 0 to Paths.Length() - 1 do
       const Path: string := Paths[FileIndex];
       const Found: option of Files.Entry := Files.HeaderWithUses(var Sources, Path, Capture);
@@ -76,48 +99,56 @@ begin
       const Heading: Files.UnitHeading := Files.ValidateUnit(Path, Found, Project.Standard);
       case Heading.Problem of
         when Some(const Issue: Diagnostics.Diagnostic):
-          if not (Issue in Catalog.Problems) then
-            Catalog.Problems := Catalog.Problems + [Issue];
+          if not HasDiagnostic(Problems, Issue) then
+            ArrayList.Append(var Problems, Issue);
           end if;
         when None:
           const Name: string := Heading.Name;
           const Message: string := Misplaced(Project, Name, Path);
           if Message <> '' then
-            Catalog.Problems := Catalog.Problems + [
+            ArrayList.Append(
+              var Problems,
               Diagnostics.Diagnostic(
                 Code := Codes.Manifest, Phase := 'project',
                 Source := Diagnostics.Location(FilePath := Path), Message := Message
               )
-            ];
+            );
             continue;
           end if;
-          const Previous: array of Candidate := case Maps.TryGet(Catalog.Units, Name) of
-            when Some(const FoundList: array of Candidate): FoundList;
-            when None: [];
+          var Candidates: ArrayList.Buffer of Candidate := case Maps.TryGet(UnitBuffers, Name) of
+            when Some(const FoundList: ArrayList.Buffer of Candidate): FoundList;
+            when None: ArrayList.Empty();
           end case;
-          for Other: Candidate in Previous do
+          for I: int64 := 0 to ArrayList.Length(Candidates) - 1 do
+            const Other: Candidate := ArrayList.Get(Candidates, I);
             if (Other.Project = ProjectId) and (Other.Path <> Path) then
-              Catalog.Problems := Catalog.Problems + [
+              ArrayList.Append(
+                var Problems,
                 Diagnostics.Diagnostic(
                   Code := Codes.NameConflict, Phase := 'project',
                   Source := Diagnostics.Location(FilePath := Path),
                   Message := 'Unit ' + Name + ' has two sources: ' + Other.Path + ' and ' + Path
                 )
-              ];
+              );
               break;
             end if;
           end for;
 
-          Maps.Set(
-            var Catalog.Units, Name, Previous + [
-              Candidate(
-                Project := ProjectId, Path := Path,
-                InternalOnly := FileIndex >= Project.Files.Length()
-              )
-            ]
+          ArrayList.Append(
+            var Candidates,
+            Candidate(
+              Project := ProjectId, Path := Path,
+              InternalOnly := FileIndex >= Project.Files.Length()
+            )
           );
+          Maps.Set(var UnitBuffers, Name, Candidates);
       end case;
     end for;
+  end for;
+
+  Catalog.Problems := ArrayList.Finish(Problems);
+  for Row: Maps.Entry of (string, ArrayList.Buffer of Candidate) in UnitBuffers do
+    Maps.Set(var Catalog.Units, Row.Key, ArrayList.Finish(Row.Value));
   end for;
 
   return Catalog;

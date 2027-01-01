@@ -2,7 +2,7 @@
 
 program ForegroundGroup;
 
-#if target.os = 'linux'
+#if target.os = 'linux' or target.os = 'freebsd'
 uses Std.Console as Console;
 uses Std.Process as Process;
 uses Std.Process.Child as Child;
@@ -16,6 +16,7 @@ uses Runtime.Memory as Mem;
 
 library LibC
   linux 'libc.so.6';
+  freebsd 'libc.so.7';
 end library;
 
 @Rt.Routine
@@ -27,9 +28,13 @@ function TcGetPgrp(Fd: int32): int32 external LibC name 'tcgetpgrp';
 @Rt.Routine
 function ReadFd(Fd: int32; Buffer: Mem.Address; Count: uint64): int64 external LibC name 'read';
 
+#if target.os = 'freebsd'
+@Rt.Routine
+function Errno(): Mem.Address external LibC name '__error';
+#else
 @Rt.Routine
 function Errno(): Mem.Address external LibC name '__errno_location';
-
+#endif
 @Rt.Routine
 function LastError(): int32;
 begin

@@ -2,7 +2,7 @@
 
 Run the [bootstrap script](bootstrap.md#verify-a-change) once on the current host.
 Run `fpas sdk build` from the checkout root after a compiler edit.
-Use `bin/fpas` on Linux or `.\bin\fpas.exe` on Windows if `bin/` is outside your `PATH`.
+Use `bin/fpas` on Linux or FreeBSD, or `.\bin\fpas.exe` on Windows, if `bin/` is outside your `PATH`.
 Use the [shell](../../../../build.sh) or [PowerShell](../../../../build.ps1) wrapper to start the saved compiler directly.
 
 ## Bootstrap

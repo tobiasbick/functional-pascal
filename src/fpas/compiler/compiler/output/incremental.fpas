@@ -2,6 +2,7 @@
 
 unit Compiler.Output.Incremental;
 
+uses Std.Collections.ArrayList as ArrayList;
 uses Std.Io.Fs as Fs;
 uses Std.Io.Fs.Directory as Directory;
 uses Std.Io.Fs.File as File;
@@ -101,10 +102,10 @@ begin
           case Cache.Load(Target.Location) of
             when Some(const Saved: Cache.Entry) if (Saved.Owner = Target.Owner) and (LiveDigest =
               Saved.Image):
-              const CorrectMode: boolean := if TargetInfo.Wasm() then
-                Info.Attributes.Executable <> Some(true)
-              else
+              const CorrectMode: boolean := if TargetInfo.Current().Format = 'elf' then
                 Info.Attributes.Executable <> Some(false)
+              else
+                Info.Attributes.Executable <> Some(true)
               end if;
               return OutputState(
                 Available := true,
@@ -403,17 +404,18 @@ public function Publish(
 ): array of TargetResult;
 begin
   Diagnostics.FinishCompilation();
-  var Results: array of TargetResult := [];
+  var Results: ArrayList.Buffer of TargetResult := ArrayList.Empty();
+  ArrayList.Reserve(var Results, Targets.Length());
   for Target: Plan in Targets do
     case PublishTarget(Exe, Target, OnBuild) of
       when Ok(const Status: TargetResult):
-        Results := Results + [Status];
+        ArrayList.Append(var Results, Status);
         const Phase: Events.Kind := if Status.Built then
           Events.Kind.TargetBuilt
         else
           Events.Kind.TargetReused
         end if;
-        OnBuild(Phase, Status.Path, Results.Length(), Targets.Length());
+        OnBuild(Phase, Status.Path, ArrayList.Length(Results), Targets.Length());
       when Error(_):
         Diagnostics.FailOutput(
           Target.Path, 'Cannot publish the executable or its build cache.',
@@ -422,7 +424,7 @@ begin
     end case;
   end for;
 
-  return Results;
+  return ArrayList.Finish(Results);
 end function;
 
 end unit;

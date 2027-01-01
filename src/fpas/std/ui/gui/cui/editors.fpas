@@ -13,6 +13,7 @@ library Memory 'cui';
 library Memory
   windows 'ucrtbase.dll';
   linux 'libc.so.6';
+  freebsd 'libc.so.7';
 end library;
 #endif
 function Resize(

@@ -39,7 +39,7 @@ begin
   );
   const TargetOption: Cli.OptionSpec := Options.TextSpec(
     '--target', 'TARGET',
-    'Select the native host, freestanding-wasm32, wasi-wasm32 or web-wasm32.'
+    'Select windows-x86_64, linux-x86_64, freebsd-x86_64, freestanding-wasm32, wasi-wasm32 or web-wasm32.'
   );
   const SimdOption: Cli.OptionSpec := Cli.OptionSpec(
     Name := '--simd128', Description := 'Use SIMD128 instructions for wasm32 byte vectors.'
@@ -506,7 +506,9 @@ begin
       SchemaCmd,
       FormatCommand.Spec(),
       Requests.Spec(PageLimit, PageCursor)
-    ] + InitProject.Commands() + Sdk.Commands() + Toolchain.RuntimeCommands() + Codec.Commands() +
+    ] + InitProject.Commands() + Sdk.Commands() + Toolchain.RuntimeCommands(
+      TargetOption
+    ) + Codec.Commands() +
       Editing.Commands() + Browse.Commands(
       PageLimit,
       PageCursor

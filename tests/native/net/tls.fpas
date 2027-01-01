@@ -2,7 +2,7 @@
 
 unit Tests.Native.Net.Tls;
 
-#if target.os = 'linux'
+#if target.os = 'linux' or target.os = 'freebsd'
 uses Std.Encoding.Base64 as Base64;
 uses Std.Execution.Mailboxes as Boxes;
 uses Std.Execution.Tasks as Tasks;

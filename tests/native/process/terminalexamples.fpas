@@ -11,7 +11,7 @@ uses Std.Text.Utf8 as Utf8;
 uses Std.Ui.Tui as Tui;
 
 uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
-#if target.os = 'linux'
+#if target.os = 'linux' or target.os = 'freebsd'
 uses Tests.Native.Process.PosixPty as Pty;
 #else
 uses Tests.Native.Process.WindowsConPty as Pty;
@@ -79,7 +79,7 @@ begin
   Terminal.ExpectLine(Session, var State, 1, '@');
   Terminal.Send(Session, var State, Console.Event.KeyPressed(Console.Key.Right, Unmodified));
   Terminal.ExpectLine(Session, var State, 1, ' @');
-#if target.os = 'linux'
+#if target.os = 'linux' or target.os = 'freebsd'
   Terminal.ExpectCell(
     Session, var State, Console.Cell(Column := 1, Row := 1),
     Terminal.Cell(Text := '@', Appearance := Terminal.Appearance(Bold := true))
@@ -142,7 +142,7 @@ begin
   Assert.ContainsText('active', Change);
   Assert.DoesNotContainText('Terminal layout', Change);
   Assert.DoesNotContainText('Workspace', Change);
-#if target.os = 'linux'
+#if target.os = 'linux' or target.os = 'freebsd'
   // POSIX passes through the application's ANSI sequences. ConPTY can rewrite them.
   Assert.ContainsText(#27'[2J', Initial);
   Assert.DoesNotContainText(#27'[2J', Change);
@@ -189,7 +189,7 @@ begin
   ).Unwrap();
 
   Terminal.ExpectLine(Session, var State, 2, '界 e'#769);
-#if target.os = 'linux'
+#if target.os = 'linux' or target.os = 'freebsd'
   const Ink: Terminal.Appearance := Terminal.Appearance(
     Foreground := Some(Terminal.Color.Rgb(Tui.Rgb(Red := 0, Green := 200, Blue := 220)))
   );
@@ -222,7 +222,7 @@ begin
   const Output: string := Utf8.Decode(Bytes).Unwrap();
   Assert.ContainsText('Terminal screen', Output);
   Assert.ContainsText('Draw each row', Output);
-#if target.os = 'linux'
+#if target.os = 'linux' or target.os = 'freebsd'
   Assert.ContainsText(#27'[?7l', Output);
   Assert.ContainsText(#27'[?25l', Output);
   Assert.ContainsText(#27'[2;1H', Output);
@@ -230,7 +230,7 @@ begin
   Pty.Write(Session, 'q');
   const Finished: Pty.ExitOutput := Pty.WaitExit(Session, 10000);
   Assert.Equal(0, Finished.ExitCode);
-#if target.os = 'linux'
+#if target.os = 'linux' or target.os = 'freebsd'
   const Restored: string := Utf8.Decode(Finished.Bytes).Unwrap();
   Assert.ContainsText(#27'[?7h', Restored);
   Assert.ContainsText(#27'[?25h', Restored);
@@ -252,7 +252,7 @@ begin
   ).Unwrap();
 
   Terminal.ExpectText(Session, var State, 'Mouse ready');
-#if target.os = 'linux'
+#if target.os = 'linux' or target.os = 'freebsd'
   const At: Console.Cell := Console.Cell(Column := 4, Row := 2);
   Terminal.Click(Session, var State, Console.Button.Left, At, Unmodified);
   Terminal.ExpectText(Session, var State, 'Clicked 4,2');
@@ -265,7 +265,7 @@ begin
   Terminal.ExpectExit(Session, var State, 0);
 end procedure;
 
-#if target.os = 'linux'
+#if target.os = 'linux' or target.os = 'freebsd'
 @Test.Fact
 procedure TerminalSendsKeyModifiersAndPointerMotionWhilePressed();
 begin

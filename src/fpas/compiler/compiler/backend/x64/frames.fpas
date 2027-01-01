@@ -79,7 +79,7 @@ begin
   );
   Code.Emit32(State, Pc);
   if Code.Program().Debugging then
-    Encoding.FrameOp(State, cast $8d as uint64, Encoding.Arg0, -cast Encoding.FrameSize as int64);
+    Encoding.FrameOp(State, cast $8d as uint64, Encoding.Arg0(), -cast Encoding.FrameSize as int64);
     Encoding.CallImport(State, Imports.FpnDebugTick);
   end if;
 end procedure;

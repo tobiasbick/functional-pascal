@@ -2,7 +2,7 @@
 
 unit Std.Audio.Device.Linux.Catalog;
 
-#if target.os = 'linux'
+#if (target.os = 'linux') or (target.os = 'freebsd')
 uses Std.Audio.Model as Model;
 uses Std.Audio.Pcm as Pcm;
 uses Std.Execution.Mailboxes as Boxes;

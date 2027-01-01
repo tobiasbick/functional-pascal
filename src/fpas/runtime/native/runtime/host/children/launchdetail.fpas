@@ -74,7 +74,7 @@ begin
   const Directory: Mem.Address := Paths.Resolve(Folder, Scratch, false);
   if Directory <> Mem.NullAddress then
     var Count: uint64 := Text.TextLength(Directory);
-#if target.os = 'linux'
+#if (target.os = 'linux') or (target.os = 'freebsd')
     if Count > cast 2 as uint64 and Mem.LoadU8(
       Directory,
       Count - cast 1 as uint64

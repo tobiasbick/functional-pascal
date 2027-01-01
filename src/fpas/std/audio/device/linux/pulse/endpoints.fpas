@@ -2,7 +2,7 @@
 
 unit Std.Audio.Device.Linux.Pulse.Endpoints;
 
-#if target.os = 'linux'
+#if (target.os = 'linux') or (target.os = 'freebsd')
 uses Std.Audio.Device.Linux.Catalog as Catalog;
 uses Std.Audio.Device.Linux.Pulse.Connection as Connection;
 uses Std.Audio.Model as Model;
@@ -12,6 +12,7 @@ uses Std.Time as Time;
 
 library Pulse
   linux 'libpulse.so.0';
+  freebsd 'libpulse.so.0';
 end library;
 
 // Prefixes of pa_server_info and pa_sink_info. Borrowed strings expire on return.

@@ -1,0 +1,439 @@
+// [Documentation](../../../../../../../docs/pascal/program-structure/compiler/native-backend.md#elf-linking)
+
+unit Compiler.Backend.Formats.Elf.FreeBsd;
+
+uses Compiler.Backend.Code as Code;
+uses Compiler.Backend.Code.Buffer as Buffer;
+uses Compiler.Backend.Code.Platform as Platform;
+uses Compiler.Backend.Formats.Elf.Headers as Headers;
+uses Compiler.Backend.Formats.Elf.Policy as Policy;
+uses Compiler.Backend.Trace as Trace;
+uses Compiler.Source.Wire as Wire;
+uses Runtime.Memory as Mem;
+
+// ELF interpreter path for x86-64 FreeBSD.
+public const Interpreter: string := '/libexec/ld-elf.so.1';
+// FreeBSD value in EI_OSABI.
+public const OsAbi: uint8 := 9;
+
+// String table offsets of the needed libraries and the run path.
+const LibcName: uint64 := 1;
+const LibmName: uint64 := 11;
+const LibthrName: uint64 := 21;
+const RunPath: uint64 := 33;
+const LibSslName: uint64 := 41;
+const LibCryptoName: uint64 := 54;
+const Version12Name: uint64 := 70;
+const Version15Name: uint64 := 79;
+const Version16Name: uint64 := 88;
+const Version17Name: uint64 := 97;
+const Version18Name: uint64 := 106;
+const Version10Name: uint64 := 115;
+// ELF hashes of FBSD_1.2, FBSD_1.5, FBSD_1.6, FBSD_1.7, FBSD_1.8, and FBSD_1.0.
+const Version12Hash: uint64 := $077a28b2;
+const Version15Hash: uint64 := $077a28b5;
+const Version16Hash: uint64 := $077a28b6;
+const Version17Hash: uint64 := $077a28b7;
+const Version18Hash: uint64 := $077a28b8;
+const Version10Hash: uint64 := $077a28b0;
+
+// FreeBSD 15.2 ABI tag note (NT_FREEBSD_ABI_TAG = 1, __FreeBSD_version = 1502000).
+public function AbiNote(): array of uint8;
+begin
+  return Wire.Words([8, 4, 1]) + 'FreeBSD'#0.ToUtf8Bytes() + Wire.Words([1502000]);
+end function;
+
+// Report whether each platform binding names an allowed FreeBSD system library SONAME
+// or a self-defined CRT object symbol (`environ`, `__progname`).
+public function SupportsBindings(Machine: Mem.Address): boolean;
+begin
+  const Allowed: array of string := [
+    'libc.so.7',
+    'libm.so.5',
+    'libthr.so.3',
+    'libssl.so.35',
+    'libcrypto.so.35'
+  ];
+  var Index: uint64 := cast 0 as uint64;
+  while Index < Platform.Count(Machine) do
+    const Library: Mem.Address := Mem.AddressFromBits(
+      Platform.Field(Machine, Index, cast 0 as uint64)
+    );
+    const LibraryLength: uint64 := Platform.Field(Machine, Index, cast 1 as uint64);
+    const Symbol: Mem.Address := Mem.AddressFromBits(
+      Platform.Field(Machine, Index, cast 2 as uint64)
+    );
+    const SymbolLength: uint64 := Platform.Field(Machine, Index, cast 3 as uint64);
+    if LibraryLength = cast 0 as uint64 then
+      if not Policy.Spelled(Symbol, SymbolLength, 'environ')
+        and not Policy.Spelled(Symbol, SymbolLength, '__progname')
+      then
+        return false;
+      end if;
+    else
+      var Matched: boolean := false;
+      for Expected: string in Allowed do
+        if Policy.Spelled(Library, LibraryLength, Expected) then
+          Matched := true;
+          break;
+        end if;
+      end for;
+
+      if not Matched then
+        return false;
+      end if;
+    end if;
+
+    Index := Index + cast 1 as uint64;
+  end while;
+
+  return true;
+end function;
+
+function ElfHash(Name: Mem.Address; Length: uint64): uint64;
+begin
+  var Hash: uint64 := cast 0 as uint64;
+  var Index: uint64 := cast 0 as uint64;
+  while Index < Length do
+    Hash := ((Hash shl cast 4 as uint64) + cast Mem.LoadU8(Name, Index) as uint64)
+      and cast $ffffffff as uint64;
+    const High: uint64 := Hash and cast $f0000000 as uint64;
+    if High <> cast 0 as uint64 then
+      Hash := Hash xor (High shr cast 24 as uint64);
+    end if;
+
+    Hash := Hash and (not High and cast $ffffffff as uint64);
+    Index := Index + cast 1 as uint64;
+  end while;
+
+  return Hash;
+end function;
+
+function SpelledAny(Name: Mem.Address; Length: uint64; Candidates: array of string): boolean;
+begin
+  for Candidate: string in Candidates do
+    if Policy.Spelled(Name, Length, Candidate) then
+      return true;
+    end if;
+  end for;
+
+  return false;
+end function;
+
+function SymbolVersion(Name: Mem.Address; Length: uint64): uint64;
+begin
+  if SpelledAny(
+    Name,
+    Length,
+    [
+      'openat',
+      'setcontext',
+      'swapcontext',
+      'sem_init',
+      'sem_destroy',
+      'sem_open',
+      'sem_close',
+      'sem_unlink',
+      'sem_wait',
+      'sem_trywait',
+      'sem_timedwait',
+      'sem_post',
+      'sem_getvalue'
+    ]
+  )
+  then
+    return cast 2 as uint64;
+  end if;
+
+  if SpelledAny(
+    Name,
+    Length,
+    [
+      'stat',
+      'lstat',
+      'fstat',
+      'fstatat',
+      'readdir',
+      'readdir_r',
+      'kevent',
+      'getdirentries',
+      'getdents',
+      'statfs',
+      'fstatfs',
+      'getfsstat',
+      'fhstat',
+      'fhstatfs',
+      'getmntinfo',
+      'scandir',
+      'alphasort',
+      'glob',
+      'globfree',
+      'ftw',
+      'nftw',
+      'fts_open',
+      'fts_read',
+      'fts_children',
+      'fts_set',
+      'fts_close',
+      'fts_get_clientptr',
+      'fts_set_clientptr',
+      'fts_get_stream',
+      'basename',
+      'dirname',
+      'devname',
+      'devname_r',
+      'mknod',
+      'mknodat'
+    ]
+  )
+  then
+    return cast 3 as uint64;
+  end if;
+
+  if SpelledAny(Name, Length, ['rand', 'srand', 'regcomp', 'getlogin_r']) then
+    return cast 4 as uint64;
+  end if;
+
+  if SpelledAny(Name, Length, ['qsort_r', 'swapoff']) then
+    return cast 5 as uint64;
+  end if;
+
+  if SpelledAny(Name, Length, ['getgroups', 'setgroups', 'initgroups', 'timezone']) then
+    return cast 6 as uint64;
+  end if;
+
+  if SpelledAny(
+    Name,
+    Length,
+    ['dlopen', 'fdlopen', 'dlsym', 'dlvsym', 'dlclose', 'dlerror', 'dladdr', 'dlinfo', 'dlfunc']
+  )
+  then
+    return cast 7 as uint64;
+  end if;
+
+  return cast 1 as uint64;
+end function;
+
+procedure WriteVernaux(
+  Output: Mem.Address;
+  Hash: uint64;
+  Other: uint64;
+  Name: uint64;
+  Next: uint64
+);
+begin
+  Buffer.U32(Output, Hash);
+  Buffer.U16(Output, cast 0 as uint64);
+  Buffer.U16(Output, Other);
+  Buffer.U32(Output, Name);
+  Buffer.U32(Output, Next);
+end procedure;
+
+procedure ExportObject(
+  Output: Mem.Address;
+  Strings: uint64;
+  SymbolsBuf: Mem.Address;
+  Name: Mem.Address;
+  Length: uint64;
+  Slot: uint64
+);
+begin
+  Trace.Symbol('export', Name, Length);
+  // st_name, st_info = (STB_GLOBAL << 4) | STT_OBJECT ($11), st_other = 0, st_shndx = 1.
+  Buffer.U32(SymbolsBuf, Buffer.Length(Output) - Strings);
+  Buffer.U32(SymbolsBuf, cast $10011 as uint64);
+  Buffer.U64(SymbolsBuf, cast Headers.ImageBase as uint64 + Slot);
+  Buffer.U64(SymbolsBuf, cast 8 as uint64);
+  discard Buffer.AppendFrom(Output, Name, Length);
+  Buffer.Byte(Output, cast 0 as uint64);
+end procedure;
+
+procedure WriteHash(
+  Output: Mem.Address;
+  Count: uint64;
+  ExportSymbols: array of uint64;
+  ExportHashes: array of uint64
+);
+begin
+  const NBucket: uint64 := if Count > cast 0 as uint64 then
+    Count
+  else
+    cast 1 as uint64
+  end if;
+  var Buckets: array of uint64 := array.CreateFilled(cast NBucket as int64, cast 0 as uint64);
+  var Chains: array of uint64 := array.CreateFilled(cast Count as int64, cast 0 as uint64);
+  for I: int64 := 0 to ExportSymbols.Length() - 1 do
+    const SymIndex: uint64 := ExportSymbols[I];
+    const Bucket: int64 := cast (ExportHashes[I] mod NBucket) as int64;
+    Chains[cast SymIndex as int64] := Buckets[Bucket];
+    Buckets[Bucket] := SymIndex;
+  end for;
+
+  Buffer.U32(Output, NBucket);
+  Buffer.U32(Output, Count);
+  for Value: uint64 in Buckets do
+    Buffer.U32(Output, Value);
+  end for;
+
+  for Value: uint64 in Chains do
+    Buffer.U32(Output, Value);
+  end for;
+end procedure;
+
+function Write(
+  Machine: Mem.Address;
+  SymbolsBuf: Mem.Address;
+  VersionsBuf: Mem.Address;
+  RelocsBuf: Mem.Address;
+  Dynamic: Mem.Address
+): boolean;
+begin
+  const Output: Mem.Address := Code.Output(Machine);
+  const Strings: uint64 := Buffer.Length(Output);
+  const Fixed: array of uint8 := (#0'libc.so.7'#0'libm.so.5'#0'libthr.so.3'#0'$ORIGIN'#0'libssl.so.35'#0'libcrypto.so.35'#0'FBSD_1.2'#0'FBSD_1.5'#0'FBSD_1.6'#0'FBSD_1.7'#0'FBSD_1.8'#0'FBSD_1.0'#0).ToUtf8Bytes();
+  Policy.AppendBytes(Output, Fixed);
+
+  // The null symbol and its version.
+  discard Buffer.Reserve(SymbolsBuf, cast 24 as uint64);
+  Buffer.U16(VersionsBuf, cast 0 as uint64);
+
+  var Binding: uint64 := cast 0 as uint64;
+  var NeedsLibm: boolean := false;
+  var NeedsLibthr: boolean := false;
+  var NeedsSsl: boolean := false;
+  var NeedsCrypto: boolean := false;
+  var ExportSymbols: array of uint64 := [];
+  var ExportHashes: array of uint64 := [];
+  while Binding < Platform.Count(Machine) do
+    const Library: Mem.Address := Mem.AddressFromBits(
+      Platform.Field(Machine, Binding, cast 0 as uint64)
+    );
+    const LibraryLength: uint64 := Platform.Field(Machine, Binding, cast 1 as uint64);
+    const Name: Mem.Address := Mem.AddressFromBits(
+      Platform.Field(Machine, Binding, cast 2 as uint64)
+    );
+    const Length: uint64 := Platform.Field(Machine, Binding, cast 3 as uint64);
+    const Slot: uint64 := Platform.Field(Machine, Binding, cast 4 as uint64);
+    if LibraryLength = cast 0 as uint64 then
+      if Policy.Spelled(Name, Length, '__progname') then
+        Mem.StoreU64(Buffer.Data(Output), Slot, cast Headers.ImageBase as uint64 + Strings);
+      end if;
+
+      Buffer.U16(VersionsBuf, cast 1 as uint64);
+      ExportSymbols := ExportSymbols + [Buffer.Length(SymbolsBuf) div cast 24 as uint64];
+      ExportHashes := ExportHashes + [ElfHash(Name, Length)];
+      ExportObject(Output, Strings, SymbolsBuf, Name, Length, Slot);
+    else
+      NeedsLibm := NeedsLibm or Policy.Spelled(Library, LibraryLength, 'libm.so.5');
+      NeedsLibthr := NeedsLibthr or Policy.Spelled(Library, LibraryLength, 'libthr.so.3');
+      NeedsSsl := NeedsSsl or Policy.Spelled(Library, LibraryLength, 'libssl.so.35');
+      NeedsCrypto := NeedsCrypto or Policy.Spelled(Library, LibraryLength, 'libcrypto.so.35');
+      Buffer.U16(VersionsBuf, SymbolVersion(Name, Length));
+      Policy.ImportSymbol(Output, Strings, SymbolsBuf, RelocsBuf, Name, Length, Slot);
+    end if;
+
+    Binding := Binding + cast 1 as uint64;
+  end while;
+  const Count: uint64 := Buffer.Length(SymbolsBuf) div cast 24 as uint64;
+
+  const StringSize: uint64 := Buffer.Length(Output) - Strings;
+  Buffer.Align(Output, cast 8 as uint64);
+  const Symbols: uint64 := Buffer.AppendFrom(
+    Output,
+    Buffer.Data(SymbolsBuf),
+    Buffer.Length(SymbolsBuf)
+  );
+  const Hash: uint64 := Buffer.Length(Output);
+  WriteHash(Output, Count, ExportSymbols, ExportHashes);
+  Buffer.Align(Output, cast 8 as uint64);
+  const RelocationSize: uint64 := Buffer.Length(RelocsBuf);
+  const Relocations: uint64 := Buffer.AppendFrom(Output, Buffer.Data(RelocsBuf), RelocationSize);
+  const Versions: uint64 := Buffer.AppendFrom(
+    Output,
+    Buffer.Data(VersionsBuf),
+    Buffer.Length(VersionsBuf)
+  );
+  Buffer.Align(Output, cast 4 as uint64);
+  // Elf64_Verneed for libc.so.7 with Elf64_Vernaux entries for FBSD_1.2 (2) through FBSD_1.8 (6) and FBSD_1.0 (7).
+  const Needed: uint64 := Buffer.Length(Output);
+  Buffer.U16(Output, cast 1 as uint64);
+  Buffer.U16(Output, cast 6 as uint64);
+  Buffer.U32(Output, LibcName);
+  Buffer.U32(Output, cast 16 as uint64);
+  Buffer.U32(Output, cast 0 as uint64);
+  WriteVernaux(Output, Version12Hash, cast 2 as uint64, Version12Name, cast 16 as uint64);
+  WriteVernaux(Output, Version15Hash, cast 3 as uint64, Version15Name, cast 16 as uint64);
+  WriteVernaux(Output, Version16Hash, cast 4 as uint64, Version16Name, cast 16 as uint64);
+  WriteVernaux(Output, Version17Hash, cast 5 as uint64, Version17Name, cast 16 as uint64);
+  WriteVernaux(Output, Version18Hash, cast 6 as uint64, Version18Name, cast 16 as uint64);
+  WriteVernaux(Output, Version10Hash, cast 7 as uint64, Version10Name, cast 0 as uint64);
+
+  Policy.Entry(Dynamic, cast 1 as uint64, LibcName);
+  if NeedsLibm then
+    Policy.Entry(Dynamic, cast 1 as uint64, LibmName);
+  end if;
+
+  if NeedsLibthr then
+    Policy.Entry(Dynamic, cast 1 as uint64, LibthrName);
+  end if;
+
+  if NeedsSsl then
+    Policy.Entry(Dynamic, cast 1 as uint64, LibSslName);
+  end if;
+
+  if NeedsCrypto then
+    Policy.Entry(Dynamic, cast 1 as uint64, LibCryptoName);
+  end if;
+
+  Policy.WriteCommonDynamic(
+    Dynamic,
+    RunPath,
+    Hash,
+    Strings,
+    StringSize,
+    Symbols,
+    Relocations,
+    RelocationSize
+  );
+  Policy.Entry(Dynamic, cast $6ffffff0 as uint64, cast Headers.ImageBase as uint64 + Versions);
+  Policy.Entry(Dynamic, cast $6ffffffe as uint64, cast Headers.ImageBase as uint64 + Needed);
+  Policy.Entry(Dynamic, cast $6fffffff as uint64, cast 1 as uint64);
+  Policy.Entry(Dynamic, cast 0 as uint64, cast 0 as uint64);
+  return not Buffer.Failed(Output) and not Buffer.Failed(Dynamic);
+end function;
+
+// Write the FreeBSD loader tables for Machine's platform bindings and the entries in Dynamic.
+public function Tables(Machine: Mem.Address; Dynamic: Mem.Address): boolean;
+begin
+  const SymbolsBuf: Mem.Address := Buffer.Create();
+  const VersionsBuf: Mem.Address := Buffer.Create();
+  const RelocsBuf: Mem.Address := Buffer.Create();
+  var Written: boolean := false;
+  if (SymbolsBuf <> Mem.NullAddress) and (VersionsBuf <> Mem.NullAddress)
+    and (RelocsBuf <> Mem.NullAddress)
+  then
+    Written := Write(Machine, SymbolsBuf, VersionsBuf, RelocsBuf, Dynamic)
+      and not Buffer.Failed(SymbolsBuf) and not Buffer.Failed(VersionsBuf)
+      and not Buffer.Failed(RelocsBuf);
+  end if;
+
+  Buffer.Release(SymbolsBuf);
+  Buffer.Release(VersionsBuf);
+  Buffer.Release(RelocsBuf);
+  return Written;
+end function;
+
+// Return the FreeBSD ELF loader policy.
+public function Loader(): Policy.Loader;
+begin
+  return Policy.Loader(
+    Interpreter := Interpreter,
+    OsAbi := OsAbi,
+    Note := AbiNote(),
+    SupportsBindings := SupportsBindings,
+    Tables := Tables
+  );
+end function;
+
+end unit;
+

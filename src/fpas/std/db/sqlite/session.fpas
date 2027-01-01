@@ -82,7 +82,7 @@ public type InterruptHandle = record
     var Issued: boolean := false;
     case Native.BitsToDb(Bits) of
       when Some(const DbPtr: cpointer of Native.DbHandle):
-#if (target.os = 'windows') or (target.os = 'linux')
+#if (target.os = 'windows') or (target.os = 'linux') or (target.os = 'freebsd')
         Native.sqlite3_interrupt(DbPtr);
         Issued := true;
 #else
@@ -148,7 +148,7 @@ begin
   end case;
 end function;
 
-#if (target.os = 'windows') or (target.os = 'linux')
+#if (target.os = 'windows') or (target.os = 'linux') or (target.os = 'freebsd')
 function ResetAndClear(StmtPtr: cpointer of Native.StmtHandle): int32;
 begin
   const ResetRc: int32 := Native.sqlite3_reset(StmtPtr);
@@ -595,7 +595,7 @@ public type Statement = record
   // Reset this statement back to its initial execution state.
   public function Reset(Self: Statement): result of (boolean, Errors.SqliteError);
   begin
-#if (target.os = 'windows') or (target.os = 'linux')
+#if (target.os = 'windows') or (target.os = 'linux') or (target.os = 'freebsd')
     const DbPtr: cpointer of Native.DbHandle := try RequireDb(Self.Closed, Self.DbBits);
     const StmtPtr: cpointer of Native.StmtHandle := try RequireStmt(Self.StmtBits);
     const Rc: int32 := Native.sqlite3_reset(StmtPtr);
@@ -613,7 +613,7 @@ public type Statement = record
   // Reset this statement and clear all bound parameters to SQL NULL.
   public function ClearBindings(Self: Statement): result of (boolean, Errors.SqliteError);
   begin
-#if (target.os = 'windows') or (target.os = 'linux')
+#if (target.os = 'windows') or (target.os = 'linux') or (target.os = 'freebsd')
     const DbPtr: cpointer of Native.DbHandle := try RequireDb(Self.Closed, Self.DbBits);
     const StmtPtr: cpointer of Native.StmtHandle := try RequireStmt(Self.StmtBits);
     const Rc: int32 := ResetAndClear(StmtPtr);
@@ -634,7 +634,7 @@ public type Statement = record
     Params: array of Values.Value
   ): result of (Values.ExecResult, Errors.SqliteError);
   begin
-#if (target.os = 'windows') or (target.os = 'linux')
+#if (target.os = 'windows') or (target.os = 'linux') or (target.os = 'freebsd')
     const DbPtr: cpointer of Native.DbHandle := try RequireDb(Self.Closed, Self.DbBits);
     const StmtPtr: cpointer of Native.StmtHandle := try RequireStmt(Self.StmtBits);
     discard try BindPositionalInternal(DbPtr, StmtPtr, Params);
@@ -652,7 +652,7 @@ public type Statement = record
     Params: array of Values.NamedParam
   ): result of (Values.ExecResult, Errors.SqliteError);
   begin
-#if (target.os = 'windows') or (target.os = 'linux')
+#if (target.os = 'windows') or (target.os = 'linux') or (target.os = 'freebsd')
     const DbPtr: cpointer of Native.DbHandle := try RequireDb(Self.Closed, Self.DbBits);
     const StmtPtr: cpointer of Native.StmtHandle := try RequireStmt(Self.StmtBits);
     discard try BindNamedInternal(DbPtr, StmtPtr, Params);
@@ -670,7 +670,7 @@ public type Statement = record
     Params: array of Values.Value
   ): result of (Values.RowSet, Errors.SqliteError);
   begin
-#if (target.os = 'windows') or (target.os = 'linux')
+#if (target.os = 'windows') or (target.os = 'linux') or (target.os = 'freebsd')
     const DbPtr: cpointer of Native.DbHandle := try RequireDb(Self.Closed, Self.DbBits);
     const StmtPtr: cpointer of Native.StmtHandle := try RequireStmt(Self.StmtBits);
     discard try BindPositionalInternal(DbPtr, StmtPtr, Params);
@@ -688,7 +688,7 @@ public type Statement = record
     Params: array of Values.NamedParam
   ): result of (Values.RowSet, Errors.SqliteError);
   begin
-#if (target.os = 'windows') or (target.os = 'linux')
+#if (target.os = 'windows') or (target.os = 'linux') or (target.os = 'freebsd')
     const DbPtr: cpointer of Native.DbHandle := try RequireDb(Self.Closed, Self.DbBits);
     const StmtPtr: cpointer of Native.StmtHandle := try RequireStmt(Self.StmtBits);
     discard try BindNamedInternal(DbPtr, StmtPtr, Params);
@@ -706,7 +706,7 @@ public type Statement = record
     Params: array of Values.Value
   ): result of (option of Values.Row, Errors.SqliteError);
   begin
-#if (target.os = 'windows') or (target.os = 'linux')
+#if (target.os = 'windows') or (target.os = 'linux') or (target.os = 'freebsd')
     const DbPtr: cpointer of Native.DbHandle := try RequireDb(Self.Closed, Self.DbBits);
     const StmtPtr: cpointer of Native.StmtHandle := try RequireStmt(Self.StmtBits);
     discard try BindPositionalInternal(DbPtr, StmtPtr, Params);
@@ -724,7 +724,7 @@ public type Statement = record
     Params: array of Values.NamedParam
   ): result of (option of Values.Row, Errors.SqliteError);
   begin
-#if (target.os = 'windows') or (target.os = 'linux')
+#if (target.os = 'windows') or (target.os = 'linux') or (target.os = 'freebsd')
     const DbPtr: cpointer of Native.DbHandle := try RequireDb(Self.Closed, Self.DbBits);
     const StmtPtr: cpointer of Native.StmtHandle := try RequireStmt(Self.StmtBits);
     discard try BindNamedInternal(DbPtr, StmtPtr, Params);
@@ -743,7 +743,7 @@ public type Statement = record
     Callback: function(Item: Values.Row): boolean
   ): result of (int64, Errors.SqliteError);
   begin
-#if (target.os = 'windows') or (target.os = 'linux')
+#if (target.os = 'windows') or (target.os = 'linux') or (target.os = 'freebsd')
     const DbPtr: cpointer of Native.DbHandle := try RequireDb(Self.Closed, Self.DbBits);
     const StmtPtr: cpointer of Native.StmtHandle := try RequireStmt(Self.StmtBits);
     discard try BindPositionalInternal(DbPtr, StmtPtr, Params);
@@ -763,7 +763,7 @@ public type Statement = record
     Callback: function(Item: Values.Row): boolean
   ): result of (int64, Errors.SqliteError);
   begin
-#if (target.os = 'windows') or (target.os = 'linux')
+#if (target.os = 'windows') or (target.os = 'linux') or (target.os = 'freebsd')
     const DbPtr: cpointer of Native.DbHandle := try RequireDb(Self.Closed, Self.DbBits);
     const StmtPtr: cpointer of Native.StmtHandle := try RequireStmt(Self.StmtBits);
     discard try BindNamedInternal(DbPtr, StmtPtr, Params);
@@ -782,7 +782,7 @@ public type Statement = record
     const Bits: uint64 := Atomics.ExchangeU64(Self.StmtBits, 0);
     case Native.BitsToStmt(Bits) of
       when Some(const StmtPtr: cpointer of Native.StmtHandle):
-#if (target.os = 'windows') or (target.os = 'linux')
+#if (target.os = 'windows') or (target.os = 'linux') or (target.os = 'freebsd')
         discard Native.sqlite3_finalize(StmtPtr);
 #else
         discard StmtPtr;
@@ -815,7 +815,7 @@ public type Transaction = record
   // Commit the active transaction. Returns `CommitOutcomeUnknown` on ambiguous commit failures.
   public function Commit(Self: Transaction): result of (boolean, Errors.SqliteError);
   begin
-#if (target.os = 'windows') or (target.os = 'linux')
+#if (target.os = 'windows') or (target.os = 'linux') or (target.os = 'freebsd')
     if Atomics.ExchangeU64(Self.Finished, 1) <> 0 then
       return Error(Errors.MisuseError('Transaction is already finished'));
     end if;
@@ -876,7 +876,7 @@ public type Transaction = record
   // Roll back the active transaction if SQLite is still inside a transaction.
   public function Rollback(Self: Transaction): result of (boolean, Errors.SqliteError);
   begin
-#if (target.os = 'windows') or (target.os = 'linux')
+#if (target.os = 'windows') or (target.os = 'linux') or (target.os = 'freebsd')
     if Atomics.ExchangeU64(Self.Finished, 1) <> 0 then
       return Error(Errors.MisuseError('Transaction is already finished'));
     end if;
@@ -927,7 +927,7 @@ public type Transaction = record
   release procedure Cleanup(Self: Transaction);
   begin
     if Atomics.ExchangeU64(Self.Finished, 1) = 0 then
-#if (target.os = 'windows') or (target.os = 'linux')
+#if (target.os = 'windows') or (target.os = 'linux') or (target.os = 'freebsd')
       if Atomics.LoadU64(Self.Closed) = 0 then
         case Native.BitsToDb(Self.DbBits) of
           when Some(const DbPtr: cpointer of Native.DbHandle):
@@ -964,7 +964,7 @@ public type Connection = record
   // Return true when this connection is open and inside an explicit SQLite transaction.
   public function InTransaction(Self: Connection): boolean;
   begin
-#if (target.os = 'windows') or (target.os = 'linux')
+#if (target.os = 'windows') or (target.os = 'linux') or (target.os = 'freebsd')
     if Atomics.LoadU64(Self.Closed) <> 0 then
       return false;
     end if;
@@ -993,7 +993,7 @@ public type Connection = record
     TimeoutMs: int32
   ): result of (boolean, Errors.SqliteError);
   begin
-#if (target.os = 'windows') or (target.os = 'linux')
+#if (target.os = 'windows') or (target.os = 'linux') or (target.os = 'freebsd')
     if TimeoutMs < 0 then
       return Error(Errors.MisuseError('BusyTimeoutMs must be non-negative'));
     end if;
@@ -1019,7 +1019,7 @@ public type Connection = record
     Params: array of Values.Value
   ): result of (Values.ExecResult, Errors.SqliteError);
   begin
-#if (target.os = 'windows') or (target.os = 'linux')
+#if (target.os = 'windows') or (target.os = 'linux') or (target.os = 'freebsd')
     const DbPtr: cpointer of Native.DbHandle := try RequireDb(Self.Closed, Self.DbBits);
     using const Guard: OpGuard := try AcquireOp(Self.ActiveOp);
     const StmtPtr: cpointer of Native.StmtHandle := try Native.PrepareOne(DbPtr, Sql);
@@ -1052,7 +1052,7 @@ public type Connection = record
     Params: array of Values.NamedParam
   ): result of (Values.ExecResult, Errors.SqliteError);
   begin
-#if (target.os = 'windows') or (target.os = 'linux')
+#if (target.os = 'windows') or (target.os = 'linux') or (target.os = 'freebsd')
     const DbPtr: cpointer of Native.DbHandle := try RequireDb(Self.Closed, Self.DbBits);
     using const Guard: OpGuard := try AcquireOp(Self.ActiveOp);
     const StmtPtr: cpointer of Native.StmtHandle := try Native.PrepareOne(DbPtr, Sql);
@@ -1085,7 +1085,7 @@ public type Connection = record
     Params: array of Values.Value
   ): result of (Values.RowSet, Errors.SqliteError);
   begin
-#if (target.os = 'windows') or (target.os = 'linux')
+#if (target.os = 'windows') or (target.os = 'linux') or (target.os = 'freebsd')
     const DbPtr: cpointer of Native.DbHandle := try RequireDb(Self.Closed, Self.DbBits);
     using const Guard: OpGuard := try AcquireOp(Self.ActiveOp);
     const StmtPtr: cpointer of Native.StmtHandle := try Native.PrepareOne(DbPtr, Sql);
@@ -1121,7 +1121,7 @@ public type Connection = record
     Params: array of Values.NamedParam
   ): result of (Values.RowSet, Errors.SqliteError);
   begin
-#if (target.os = 'windows') or (target.os = 'linux')
+#if (target.os = 'windows') or (target.os = 'linux') or (target.os = 'freebsd')
     const DbPtr: cpointer of Native.DbHandle := try RequireDb(Self.Closed, Self.DbBits);
     using const Guard: OpGuard := try AcquireOp(Self.ActiveOp);
     const StmtPtr: cpointer of Native.StmtHandle := try Native.PrepareOne(DbPtr, Sql);
@@ -1157,7 +1157,7 @@ public type Connection = record
     Params: array of Values.Value
   ): result of (option of Values.Row, Errors.SqliteError);
   begin
-#if (target.os = 'windows') or (target.os = 'linux')
+#if (target.os = 'windows') or (target.os = 'linux') or (target.os = 'freebsd')
     const DbPtr: cpointer of Native.DbHandle := try RequireDb(Self.Closed, Self.DbBits);
     using const Guard: OpGuard := try AcquireOp(Self.ActiveOp);
     const StmtPtr: cpointer of Native.StmtHandle := try Native.PrepareOne(DbPtr, Sql);
@@ -1193,7 +1193,7 @@ public type Connection = record
     Params: array of Values.NamedParam
   ): result of (option of Values.Row, Errors.SqliteError);
   begin
-#if (target.os = 'windows') or (target.os = 'linux')
+#if (target.os = 'windows') or (target.os = 'linux') or (target.os = 'freebsd')
     const DbPtr: cpointer of Native.DbHandle := try RequireDb(Self.Closed, Self.DbBits);
     using const Guard: OpGuard := try AcquireOp(Self.ActiveOp);
     const StmtPtr: cpointer of Native.StmtHandle := try Native.PrepareOne(DbPtr, Sql);
@@ -1231,7 +1231,7 @@ public type Connection = record
     Callback: function(Item: Values.Row): boolean
   ): result of (int64, Errors.SqliteError);
   begin
-#if (target.os = 'windows') or (target.os = 'linux')
+#if (target.os = 'windows') or (target.os = 'linux') or (target.os = 'freebsd')
     const DbPtr: cpointer of Native.DbHandle := try RequireDb(Self.Closed, Self.DbBits);
     using const Guard: OpGuard := try AcquireOp(Self.ActiveOp);
     const StmtPtr: cpointer of Native.StmtHandle := try Native.PrepareOne(DbPtr, Sql);
@@ -1271,7 +1271,7 @@ public type Connection = record
     Callback: function(Item: Values.Row): boolean
   ): result of (int64, Errors.SqliteError);
   begin
-#if (target.os = 'windows') or (target.os = 'linux')
+#if (target.os = 'windows') or (target.os = 'linux') or (target.os = 'freebsd')
     const DbPtr: cpointer of Native.DbHandle := try RequireDb(Self.Closed, Self.DbBits);
     using const Guard: OpGuard := try AcquireOp(Self.ActiveOp);
     const StmtPtr: cpointer of Native.StmtHandle := try Native.PrepareOne(DbPtr, Sql);
@@ -1318,7 +1318,7 @@ public type Connection = record
     const Bits: uint64 := Atomics.ExchangeU64(Self.InterruptRef.DbBits, 0);
     case Native.BitsToDb(Bits) of
       when Some(const DbPtr: cpointer of Native.DbHandle):
-#if (target.os = 'windows') or (target.os = 'linux')
+#if (target.os = 'windows') or (target.os = 'linux') or (target.os = 'freebsd')
         discard Native.sqlite3_close_v2(DbPtr);
 #else
         discard DbPtr;
@@ -1336,7 +1336,7 @@ public function OpenWithOptions(
   Options: OpenOptions
 ): result of (Connection, Errors.SqliteError);
 begin
-#if (target.os = 'windows') or (target.os = 'linux')
+#if (target.os = 'windows') or (target.os = 'linux') or (target.os = 'freebsd')
   discard try Values.ValidateLimits(Options.DefaultLimits);
   if Options.BusyTimeoutMs < 0 then
     return Error(Errors.MisuseError('BusyTimeoutMs must be non-negative'));
@@ -1453,7 +1453,7 @@ end function;
 // Bind the result with `using const` inside the lifetime of `Conn`.
 public function Prepare(Conn: Connection; Sql: string): result of (Statement, Errors.SqliteError);
 begin
-#if (target.os = 'windows') or (target.os = 'linux')
+#if (target.os = 'windows') or (target.os = 'linux') or (target.os = 'freebsd')
   const DbPtr: cpointer of Native.DbHandle := try RequireDb(Conn.Closed, Conn.DbBits);
   if Atomics.CompareExchangeI64(Conn.ActiveOp, 0, 1) <> 0 then
     return Error(Errors.MisuseError('Another operation is active on this connection'));
@@ -1491,7 +1491,7 @@ public function BeginTransactionMode(
   Mode: TransactionMode
 ): result of (Transaction, Errors.SqliteError);
 begin
-#if (target.os = 'windows') or (target.os = 'linux')
+#if (target.os = 'windows') or (target.os = 'linux') or (target.os = 'freebsd')
   const DbPtr: cpointer of Native.DbHandle := try RequireDb(Conn.Closed, Conn.DbBits);
   if Atomics.CompareExchangeU64(Conn.ActiveTx, 0, 1) <> 0 then
     return Error(Errors.MisuseError('A transaction is already active on this connection'));

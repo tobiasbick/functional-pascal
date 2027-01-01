@@ -41,7 +41,7 @@ begin
     '@Rt.Routine function Called(): uint32 external ProbeLibrary name ''GetACP'';'#10 +
     '@Rt.Routine function Skipped(): uint32 external ProbeLibrary name ''GetOEMCP'';'#10 +
     '#else'#10 +
-    'library ProbeLibrary linux ''libc.so.6''; end library;'#10 +
+    'library ProbeLibrary linux ''libc.so.6''; freebsd ''libc.so.7''; end library;'#10 +
     '@Rt.Routine function Called(): int32 external ProbeLibrary name ''getpgrp'';'#10 +
     '@Rt.Routine function Skipped(): int32 external ProbeLibrary name ''getppid'';'#10 +
     '#endif'#10 +
@@ -172,7 +172,7 @@ begin
   discard Dir.CreateAll(Harness.Join(Work.Directory, 'native/runtime/abi')).Unwrap();
   Harness.Write(
     Work.Directory, 'native/runtime/abi/raw.fpas',
-    'unit Native.Runtime.Abi.Raw; library CRT windows ''ucrtbase.dll''; linux ''libc.so.6''; ' +
+    'unit Native.Runtime.Abi.Raw; library CRT windows ''ucrtbase.dll''; linux ''libc.so.6''; freebsd ''libc.so.7''; ' +
     'end library; public function Status(): uint8; begin return 17; end function; end unit;'
   );
   Harness.Write(
@@ -197,7 +197,7 @@ begin
     'uses Runtime as Rt; uses Runtime.Memory as Mem; ';
   Harness.Write(
     Sdk, 'app.fpas', Imports +
-      'library C windows ''ucrtbase.dll''; linux ''libc.so.6''; end library; ' +
+      'library C windows ''ucrtbase.dll''; linux ''libc.so.6''; freebsd ''libc.so.7''; end library; ' +
       '@Rt.Routine procedure Stop(Code: int32) external C name ''_exit''; ' +
       '@Rt.Routine @Rt.Entry(''set_exit_code'') procedure Pick(Code: uint8); begin Stop(cast Code as int32); end procedure; ' +
       '@Rt.Routine procedure CheckBinding(); begin if Shared.ExitAddress() = Mem.Callback(Pick) then ' +
@@ -335,7 +335,7 @@ begin
     Work.Directory, 'clock.fpas',
     'program ClockProbe; uses Std.Time as Time; uses Runtime as Rt; ' +
     'uses Runtime.Layout as Layout; uses Runtime.Memory as Mem; ' +
-    'library C windows ''ucrtbase.dll''; linux ''libc.so.6''; end library; ' +
+    'library C windows ''ucrtbase.dll''; linux ''libc.so.6''; freebsd ''libc.so.7''; end library; ' +
     '@Rt.Routine procedure ExitNow(Code: int32) external C name ''_exit''; ' +
     '@Rt.Entry(''managed_host'') @Rt.Routine function Intercept(Heap: Mem.Address; ' +
     'Operation: uint64; Args: Mem.Address): uint64; begin ' +

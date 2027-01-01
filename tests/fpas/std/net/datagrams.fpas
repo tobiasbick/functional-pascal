@@ -196,6 +196,10 @@ begin
   using const Sender: Net.UdpSocket := try Net.BindUdp(
     Net.Endpoint(Address := '127.0.0.1', Port := 0)
   );
+  const SenderAt: Net.Endpoint := Net.Endpoint(
+    Address := '127.0.0.1',
+    Port := try Net.UdpLocalPort(Sender)
+  );
   const Ports: Mailboxes.Mailbox of uint16 := Mailboxes.Open(1);
   for Index: int64 := 1 to 12 do
     const Reader: Tasks.Handle of (Net.Datagram, Net.SocketError) := Tasks.Start(
@@ -215,6 +219,9 @@ begin
         Assert.Fail('Unexpected error while cancelling a ready socket');
       when None:
         Assert.IsTrue(Tasks.Poll(Reader) is Tasks.Status.Cancelled);
+        // Drain any in-flight loopback packet before rebinding the same port.
+        discard try Net.SendTo(Sender, SenderAt, [0], 2000);
+        Assert.Equal([cast 0 as uint8], (try Net.ReceiveFrom(Sender, 1, 2000)).Data);
     end case;
 
     // A queued notification for the first socket must not complete the next read.

@@ -2,7 +2,7 @@
 
 unit Std.Audio.Device.Linux.Pulse.Playback;
 
-#if target.os = 'linux'
+#if (target.os = 'linux') or (target.os = 'freebsd')
 uses Std.Audio.Device.Linux.Pulse.Connection as Connection;
 uses Std.Audio.Device.Linux.Pulse.Endpoints as Endpoints;
 uses Std.Audio.Device.Signals as Signals;
@@ -13,10 +13,12 @@ uses Std.Text.Strings as Strings;
 
 library Pulse
   linux 'libpulse.so.0';
+  freebsd 'libpulse.so.0';
 end library;
 
 library System
   linux 'libc.so.6';
+  freebsd 'libc.so.7';
 end library;
 
 @C.Layout

@@ -2,7 +2,7 @@
 
 unit Std.Ui.Window.X11.Properties;
 
-#if target.os = 'linux'
+#if (target.os = 'linux') or (target.os = 'freebsd')
 uses Std.Interop.C as C;
 uses Std.Ui.Window.Events as Events;
 uses Std.Ui.Window.Model as Model;
@@ -10,10 +10,12 @@ uses Std.Ui.Window.Storage as Storage;
 
 library Xcb
   linux 'libxcb.so.1';
+  freebsd 'libxcb.so.1';
 end library;
 
 library System
   linux 'libc.so.6';
+  freebsd 'libc.so.7';
 end library;
 
 // XCB identifies one asynchronous request by its sequence number.

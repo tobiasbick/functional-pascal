@@ -1,6 +1,6 @@
 # Linux windows
 
-[`Window.Open`](../window.md) selects the protocol once.
+[`Window.Open`](../window.md) selects the protocol once on Linux and FreeBSD.
 The application can run the same event loop on both desktops.
 
 | `Options.Desktop` | Selection |
@@ -19,7 +19,8 @@ FPAS supplies the bindings, the callback state and the event loop.
 
 ## Waiting
 
-The owner creates a nonblocking `eventfd` with close-on-exec.
+The owner creates a nonblocking `eventfd` with close-on-exec (`EFD_CLOEXEC | EFD_NONBLOCK`).
+FreeBSD links `libthr.so.3` for `pthread_self`.
 A producer writes to the descriptor with [`Window.Wake`](events.md#worker-notifications).
 The owner polls the desktop connection and the wake descriptor in one call.
 The Wayland path also requests write readiness if a flush would block.

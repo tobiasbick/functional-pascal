@@ -7,6 +7,7 @@ uses Std.Execution.Atomics as Atomics;
 uses Std.Execution.Mailboxes as Mailboxes;
 uses Std.Execution.Threads as Threads;
 uses Std.Execution.Timers as Timers;
+uses Std.Interop.C as C;
 uses Std.Io.Fs as Fs;
 uses Std.Io.Fs.Directory as Dir;
 uses Std.Io.Fs.File as File;
@@ -542,12 +543,40 @@ function HandleCount(
   Proc: uint64;
   var Value: uint32
 ): int32 external Kernel name 'GetProcessHandleCount';
+#elsif target.os = 'freebsd'
+library FreeBsdLibC
+  freebsd 'libc.so.7';
+end library;
+
+@C.Layout
+type ProcFdMib = record
+  A: int32;
+  B: int32;
+  C: int32;
+  D: int32;
+end record;
+
+function QuerySysctl(
+  var Name: ProcFdMib;
+  NameLen: uint32;
+  var OldValue: int32;
+  var OldLen: uint64;
+  NewPtr: uint64;
+  NewLen: uint64
+): int32 external FreeBsdLibC name 'sysctl';
 #endif
 function OpenHandleCount(): int64;
 begin
 #if target.os = 'windows'
   var Count: uint32 := 0;
   Assert.IsTrue(HandleCount(CurrentProcess(), var Count) <> 0);
+  return cast Count as int64;
+#elsif target.os = 'freebsd'
+  // CTL_KERN (1), KERN_PROC (14), KERN_PROC_NFDS (43).
+  var Mib: ProcFdMib := ProcFdMib(A := 1, B := 14, C := 43, D := 0);
+  var Count: int32 := 0;
+  var Size: uint64 := 4;
+  Assert.Equal(0, QuerySysctl(var Mib, 4, var Count, var Size, 0, 0));
   return cast Count as int64;
 #else
   return Dir.List('/proc/self/fd').Unwrap().Length();

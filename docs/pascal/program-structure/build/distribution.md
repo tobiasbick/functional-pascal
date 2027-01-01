@@ -1,6 +1,6 @@
 # FPAS distribution
 
-Build a Release distribution on x86-64 Windows or Linux. Use the
+Build a Release distribution on x86-64 Windows, Linux, or FreeBSD. Use the
 [bootstrap prerequisites](bootstrap.md) for the target. For WSL, build in a
 checkout on the Linux file system. Run the [bootstrap script](bootstrap.md#verify-a-change) first.
 With `bin/` on your `PATH`, run `fpas sdk dist` from the checkout root. The wrappers below use the saved host.
@@ -9,6 +9,7 @@ With `bin/` on your `PATH`, run `fpas sdk dist` from the checkout root. The wrap
 | --- | --- | --- |
 | Windows x64 | `.\build.ps1 dist` | `build/fpas-win-x64.zip` |
 | Linux x64 | `./build.sh dist` | `build/fpas-linux-x64.tar.gz` |
+| FreeBSD x64 | `./build.sh dist` | `build/fpas-freebsd-x64.tar.gz` |
 
 The driver publishes the verified SDK to `bin/`. It shares the native build tree with
 [local builds](bootstrap.md#verify-a-change).
@@ -18,7 +19,7 @@ Use [`fpas sdk build`](sdk-driver.md) during development.
 
 Distribute the archive for your target. The [packaging step](../../../../src/fpas/compiler/compiler/cli/commands/sdk/distribution/archive.fpas)
 includes only files published by this build. A working `bin/` directory can contain local caches and extra files.
-Linux packaging uses GNU tar with numeric owner and group IDs set to zero.
+Linux and FreeBSD packaging use `tar` (GNU tar or `bsdtar`) with numeric owner and group IDs set to zero.
 The [archive test](../../../../tests/native/toolchain/builddriver.fpas) checks that local files and caches stay out of the archive.
 
 The archive contains the following paths at its root. In a source build, these paths start in `bin/`.
@@ -35,13 +36,13 @@ The archive contains the following paths at its root. In a source build, these p
 | `LICENSE.md` and `LICENSE/` | FPAS license and third-party notices |
 
 Extract the archive into an empty directory. Add that directory to `PATH`.
-Keep the SDK files together when you move them. Preserve the compiler's execute permission on Linux.
+Keep the SDK files together when you move them. Preserve the compiler's execute permission on Linux and FreeBSD.
 Run `fpas env` to check the target and paths. See the [native runtime requirements](../compiler/native-compiler.md).
 
-On Linux, one SDK serves both Wayland and X11.
+On Linux and FreeBSD, one SDK serves both Wayland and X11.
 [Desktop programs](../../std/ui/gui/first-app.md) select Wayland or X11 at runtime through [`Std.Ui.Window`](../../std/ui/window.md).
 The bundled CUI library includes only the core and software rasterizer; see [CUI build](cui-build.md).
-Programs that use the [Linux TLS provider](../runtime/native-tls.md#linux) need `libssl.so.3` and `libcrypto.so.3`.
+Programs that use TLS need `libssl.so.3` and `libcrypto.so.3` on Linux, or `libssl.so.35` and `libcrypto.so.35` on FreeBSD; see the [TLS provider](../runtime/native-tls.md).
 The archive includes CUI. Install these system libraries separately for the features you use.
 
 ## Verification

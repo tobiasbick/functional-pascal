@@ -109,6 +109,7 @@ end procedure;
 #else
 library LibC
   linux 'libc.so.6';
+  freebsd 'libc.so.7';
 end library;
 
 @Rt.Routine
@@ -131,12 +132,76 @@ begin
   return OpenLibrary(File, cast 2 as int32);
 end function;
 
+#if target.os = 'freebsd'
+@Rt.Routine
+function SameText(Left: Mem.Address; Right: Mem.Address): boolean;
+begin
+  var Index: uint64 := cast 0 as uint64;
+  while true do
+    const L: uint8 := Mem.LoadU8(Left, Index);
+    const R: uint8 := Mem.LoadU8(Right, Index);
+    if L <> R then
+      return false;
+    end if;
+
+    if L = cast 0 as uint8 then
+      return true;
+    end if;
+
+    Index := Index + cast 1 as uint64;
+  end while;
+end function;
+
+@Rt.Routine
+function IsRtldSymbol(Symbol: Mem.Address): boolean;
+begin
+  return SameText(Symbol, Mem.Text('dlopen'))
+    or SameText(Symbol, Mem.Text('fdlopen'))
+    or SameText(Symbol, Mem.Text('dlsym'))
+    or SameText(Symbol, Mem.Text('dlvsym'))
+    or SameText(Symbol, Mem.Text('dlclose'))
+    or SameText(Symbol, Mem.Text('dlerror'))
+    or SameText(Symbol, Mem.Text('dladdr'))
+    or SameText(Symbol, Mem.Text('dlinfo'))
+    or SameText(Symbol, Mem.Text('dlfunc'));
+end function;
+
+@Rt.Routine
+function IsCrtSymbol(Symbol: Mem.Address): boolean;
+begin
+  return SameText(Symbol, Mem.Text('environ'))
+    or SameText(Symbol, Mem.Text('__progname'));
+end function;
+#endif
 // Resolve the NUL-terminated Symbol in Handle. Return NullAddress on failure.
 @Rt.Routine
 public function Find(Handle: Mem.Address; Symbol: Mem.Address): Mem.Address;
 begin
   discard LastLoaderError();
+#if target.os = 'freebsd'
+  const Found: Mem.Address := Resolve(Handle, Symbol);
+  if ((Found <> Mem.NullAddress) and IsRtldSymbol(Symbol))
+    or ((Found = Mem.NullAddress) and IsCrtSymbol(Symbol))
+  then
+    if Resolve(Handle, Mem.Text('__libc_start1')) <> Mem.NullAddress then
+      // FreeBSD interposes <dlfcn.h> in rtld and exports CRT globals from the main image.
+      const Global: Mem.Address := Resolve(
+        Mem.AddressFromBits(cast $fffffffffffffffe as uint64),
+        Symbol
+      );
+      if Global <> Mem.NullAddress then
+        return Global;
+      end if;
+    end if;
+
+    discard LastLoaderError();
+    return Resolve(Handle, Symbol);
+  end if;
+
+  return Found;
+#else
   return Resolve(Handle, Symbol);
+#endif
 end function;
 
 // Release one reference to Handle and report whether it closed successfully.
@@ -159,11 +224,15 @@ begin
   );
 end procedure;
 
-// Report that the library has no candidate for Linux.
+// Report that the library has no candidate for this target.
 @Rt.Routine
 public procedure FailNoCandidate();
 begin
+#if target.os = 'freebsd'
+  Messages.FailPrefix(Messages.LibraryPrefix(), Mem.Text('C library has no FreeBSD file'));
+#else
   Messages.FailPrefix(Messages.LibraryPrefix(), Mem.Text('C library has no Linux file'));
+#endif
 end procedure;
 
 // Report the last error that occurred when opening a candidate.

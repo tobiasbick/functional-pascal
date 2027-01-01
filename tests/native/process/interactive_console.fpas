@@ -137,7 +137,7 @@ begin
     ExpectEvent(Term, Console.Event.KeyPressed(Console.Key.Up, NoneHeld), 'up arrow');
     ExpectEvent(Term, Console.Event.KeyPressed(Console.Key.Enter, NoneHeld), 'enter');
     ExpectEvent(Term, Console.Event.KeyPressed(Console.Key.Backspace, NoneHeld), 'backspace');
-#if target.os = 'linux'
+#if target.os = 'linux' or target.os = 'freebsd'
     const ShiftHeld: Console.Modifiers := Console.Modifiers(
       Shift := true,
       Alt := false,

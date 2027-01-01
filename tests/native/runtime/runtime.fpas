@@ -511,7 +511,7 @@ begin
 
     discard Dir.CreateAll(Folder).Unwrap();
   end if;
-  const Flags: array of string := if Process.Platform() = 'linux' then
+  const Flags: array of string := if Process.Platform() <> 'windows' then
     ['--hard-links', '--create-links']
   else
     []

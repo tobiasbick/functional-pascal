@@ -10,6 +10,7 @@ uses Compiler.Backend.X64.Frames.Layout as Frame;
 uses Compiler.Backend.X64.Machine.Integer as Integer;
 uses Compiler.Backend.X64.Raw as Raw;
 uses Compiler.Backend.X64.Stubs as Stubs;
+uses Compiler.Source.Target as Target;
 uses Compiler.Ssa.Opcodes as Op;
 uses Compiler.Ssa.Program as Program;
 
@@ -46,13 +47,14 @@ begin
     return false;
   end if;
 
-  const RegCount: uint64 := Encoding.ArgumentRegisters;
+  const RegCount: uint64 := Encoding.ArgumentRegisters();
+  const Shadow: uint64 := Encoding.ShadowBytes();
   const Stacked: uint64 := if Arity > RegCount then
     Arity - RegCount
   else
     cast 0 as uint64
   end if;
-  const Reserve: uint64 := (Encoding.ShadowBytes + Stacked * cast 8 as uint64 + cast 15 as uint64)
+  const Reserve: uint64 := (Shadow + Stacked * cast 8 as uint64 + cast 15 as uint64)
     and cast $fffffff0 as uint64;
   Stubs.ReserveStack(F.State, Reserve);
   I := cast 0 as uint64;
@@ -62,7 +64,7 @@ begin
       F.State,
       cast $89 as uint64,
       Encoding.Rax,
-      Encoding.ShadowBytes + I * cast 8 as uint64
+      Shadow + I * cast 8 as uint64
     );
     I := I + cast 1 as uint64;
   end while;
@@ -73,9 +75,10 @@ begin
     I := I + cast 1 as uint64;
   end while;
 
-#if target.os <> 'windows'
-  Encoding.Zero(F.State, Encoding.Rax);
-#endif
+  if Target.IsSysv() then
+    Encoding.Zero(F.State, Encoding.Rax);
+  end if;
+
   Code.EmitBytes(F.State, [$ff, $15]);
   Code.Relative(F.State, Code.TargetPlatformSymbol, Symbol);
   if Reserve <> cast 0 as uint64 then

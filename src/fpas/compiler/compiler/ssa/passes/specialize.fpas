@@ -159,10 +159,10 @@ begin
 
   Scratch.Free(ValTarget);
 
-  var NewTypes: array of uint64 := [];
-  var NewRoles: array of uint64 := [];
-  var NewSlots: array of int64 := [];
-  var NewParams: array of int64 := [];
+  var NewTypes: ArrayList.Buffer of uint64 := ArrayList.Empty();
+  var NewRoles: ArrayList.Buffer of uint64 := ArrayList.Empty();
+  var NewSlots: ArrayList.Buffer of int64 := ArrayList.Empty();
+  var NewParams: ArrayList.Buffer of int64 := ArrayList.Empty();
   var EntryCursor: int64 := 0;
   for P: int64 := 0 to Source.ParameterCount - 1 do
     const Bit: uint64 := cast 1 as uint64 shl cast P as uint64;
@@ -173,24 +173,25 @@ begin
       const ParamId: int64 := Source.Blocks[0].Parameters[EntryCursor];
       EntryCursor := EntryCursor + 1;
       if not Drop then
-        NewTypes := NewTypes + [Source.EntryTypes[P]];
-        NewRoles := NewRoles + [Source.EntryRoles[P]];
-        NewSlots := NewSlots + [Source.EntrySlots[P]];
-        NewParams := NewParams + [ParamId];
+        ArrayList.Append(var NewTypes, Source.EntryTypes[P]);
+        ArrayList.Append(var NewRoles, Source.EntryRoles[P]);
+        ArrayList.Append(var NewSlots, Source.EntrySlots[P]);
+        ArrayList.Append(var NewParams, ParamId);
       end if;
     elsif not Drop then
-      NewTypes := NewTypes + [Source.EntryTypes[P]];
-      NewRoles := NewRoles + [Source.EntryRoles[P]];
-      NewSlots := NewSlots + [Source.EntrySlots[P]];
+      ArrayList.Append(var NewTypes, Source.EntryTypes[P]);
+      ArrayList.Append(var NewRoles, Source.EntryRoles[P]);
+      ArrayList.Append(var NewSlots, Source.EntrySlots[P]);
     end if;
   end for;
 
-  Out.ParameterCount := NewTypes.Length();
-  Out.EntryTypes := NewTypes;
-  Out.EntryRoles := NewRoles;
-  Out.EntrySlots := NewSlots;
+  const FinishedTypes: array of uint64 := ArrayList.Finish(NewTypes);
+  Out.ParameterCount := FinishedTypes.Length();
+  Out.EntryTypes := FinishedTypes;
+  Out.EntryRoles := ArrayList.Finish(NewRoles);
+  Out.EntrySlots := ArrayList.Finish(NewSlots);
   var EntryBlock: Ssa.Block := Out.Blocks[0];
-  EntryBlock.Parameters := NewParams;
+  EntryBlock.Parameters := ArrayList.Finish(NewParams);
   Out.Blocks[0] := EntryBlock;
   return Dce.Optimize(Out);
 end function;
@@ -340,20 +341,20 @@ begin
         end if;
 
         if SpecId >= 0 then
-          var NewInputs: array of int64 := [];
+          var NewInputs: ArrayList.Buffer of int64 := ArrayList.Empty();
           for P: int64 := 0 to Step.Inputs.Length() - 1 do
             const Bit: uint64 := cast 1 as uint64 shl cast P as uint64;
             const Dropped: boolean := (Targets[P] >= 0)
               and ((Info.OnlyCalledMask and Bit) <> cast 0 as uint64);
             if not Dropped then
-              NewInputs := NewInputs + [Step.Inputs[P]];
+              ArrayList.Append(var NewInputs, Step.Inputs[P]);
             end if;
           end for;
 
           Body.Operations[I] := Ssa.Instruction(
             Kind := Op.Call,
             Destination := Step.Destination,
-            Inputs := NewInputs,
+            Inputs := ArrayList.Finish(NewInputs),
             Aux0 := cast SpecId as uint64,
             Pc := Step.Pc
           );

@@ -41,7 +41,7 @@ See the [platform adapter](runtime-support.md) for native I/O operations.
 | [host/validation.fpas](../../../../src/fpas/runtime/native/runtime/host/validation.fpas) | Request spans and reply formats |
 | [host/bytes.fpas](../../../../src/fpas/runtime/native/runtime/host/bytes.fpas) | Packed byte transfers |
 | [host/environment.fpas](../../../../src/fpas/runtime/native/runtime/host/environment.fpas) | UTF-8 environment lookup and error reporting |
-| [host/platform.fpas](../../../../src/fpas/runtime/native/runtime/host/platform.fpas) | Linux and Windows clocks and terminal flags |
+| [host/platform.fpas](../../../../src/fpas/runtime/native/runtime/host/platform.fpas) | Linux, FreeBSD, and Windows clocks and terminal flags |
 | [host/zone.fpas](../../../../src/fpas/runtime/native/runtime/host/zone.fpas) | Read Windows system time-zone offsets |
 | [monotonicclock.fpas](../../../../src/fpas/runtime/native/runtime/monotonicclock.fpas) | Shared nanosecond clock for the host import and profiler |
 | [output.fpas](../../../../src/fpas/runtime/native/runtime/output.fpas) | Standard stream text, binary, and diagnostic output |
@@ -114,9 +114,9 @@ Workers close handles on success and failure and transfer result buffers to the 
 | [host/filesystem/contents.fpas](../../../../src/fpas/runtime/native/runtime/host/filesystem/contents.fpas) | Read and hash file contents |
 | [filesystem/platform.fpas](../../../../src/fpas/runtime/native/runtime/host/filesystem/platform.fpas) | Open, read, write, and close native file handles |
 | [filesystem/metadata.fpas](../../../../src/fpas/runtime/native/runtime/host/filesystem/metadata.fpas) | Get and set path metadata |
-| [filesystem/linux/attributes.fpas](../../../../src/fpas/runtime/native/runtime/host/filesystem/linux/attributes.fpas) | Update timestamps and permissions on open Linux files |
-| [filesystem/linux/currentpath.fpas](../../../../src/fpas/runtime/native/runtime/host/filesystem/linux/currentpath.fpas) | Join relative paths to the Linux working directory |
-| [filesystem/linux/stat.fpas](../../../../src/fpas/runtime/native/runtime/host/filesystem/linux/stat.fpas) | Bind Linux stat calls and read the glibc x86-64 stat layout |
+| [filesystem/linux/attributes.fpas](../../../../src/fpas/runtime/native/runtime/host/filesystem/linux/attributes.fpas), [freebsd/attributes.fpas](../../../../src/fpas/runtime/native/runtime/host/filesystem/freebsd/attributes.fpas) | Update timestamps and permissions on open POSIX files |
+| [filesystem/linux/currentpath.fpas](../../../../src/fpas/runtime/native/runtime/host/filesystem/linux/currentpath.fpas), [freebsd/currentpath.fpas](../../../../src/fpas/runtime/native/runtime/host/filesystem/freebsd/currentpath.fpas) | Join relative paths to the POSIX working directory |
+| [filesystem/linux/stat.fpas](../../../../src/fpas/runtime/native/runtime/host/filesystem/linux/stat.fpas), [freebsd/stat.fpas](../../../../src/fpas/runtime/native/runtime/host/filesystem/freebsd/stat.fpas) | Bind stat calls and read the Linux glibc or FreeBSD stat layout |
 | [filesystem/paths.fpas](../../../../src/fpas/runtime/native/runtime/host/filesystem/paths.fpas) | Convert and resolve native paths |
 | [filesystem/links.fpas](../../../../src/fpas/runtime/native/runtime/host/filesystem/links.fpas) | Create links and read stored link targets |
 | [filesystem/directories.fpas](../../../../src/fpas/runtime/native/runtime/host/filesystem/directories.fpas) | Create directories and collect immediate entry names |
@@ -177,9 +177,9 @@ Temporary entries keep an open handle and capture its identity for publication a
 ### Native directory watches
 
 FPAS opens a directory watch, polls to a monotonic deadline, and packs event
-tags and relative paths. Linux uses inotify. Recursive watches rebuild
-registrations after directory additions, removals, or moves and request a
-rescan. Windows uses an overlapped read with `ReadDirectoryChangesW`. When the
+tags and relative paths. Linux and FreeBSD use `inotify`.
+Recursive watches rebuild registrations after directory additions, removals, or moves and request a rescan.
+Windows uses an overlapped read with `ReadDirectoryChangesW`. When the
 watch closes, it drains the pending read before freeing the event buffer.
 A worker checks cancellation between short waits.
 
@@ -192,7 +192,7 @@ A worker checks cancellation between short waits.
 
 ### Native file locks
 
-FPAS acquires exclusive locks with `flock` on Linux and `LockFileEx` on Windows.
+FPAS acquires exclusive locks with `flock` on Linux and FreeBSD and `LockFileEx` on Windows.
 It checks the monotonic deadline and worker cancellation between attempts.
 FPAS keeps the native handle in a resource slot until the guest releases
 the lock or the session closes.

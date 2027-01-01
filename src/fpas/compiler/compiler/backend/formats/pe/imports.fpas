@@ -2,6 +2,9 @@
 
 unit Compiler.Backend.Formats.Pe.Imports;
 
+uses Std.Collections.ArrayList as ArrayList;
+uses Std.Text.Utf8 as Utf8;
+
 uses Compiler.Backend.Code as Code;
 uses Compiler.Backend.Code.Buffer as Buffer;
 uses Compiler.Backend.Code.Bytes as Bytes;
@@ -11,7 +14,12 @@ uses Runtime.Memory as Mem;
 
 const DescriptorSize: uint64 := 20;
 const ThunkSize: uint64 := 8;
-const TagBase: uint64 := $8000000000000000;
+
+type LibraryGroups = record
+  public Heads: array of int64 := [];
+  public Sizes: array of uint64 := [];
+  public Next: array of int64 := [];
+end record;
 
 function Lower(Value: uint8): uint8;
 begin
@@ -22,111 +30,105 @@ begin
   return Value;
 end function;
 
-function SameLibrary(State: Mem.Address; Left: uint64; Right: uint64): boolean;
+function LibraryKey(State: Mem.Address; Index: uint64): string;
 begin
-  const Length: uint64 := Platform.Field(State, Left, cast 1 as uint64);
-  if Length <> Platform.Field(State, Right, cast 1 as uint64) then
-    return false;
-  end if;
-  const First: Mem.Address := Mem.AddressFromBits(Platform.Field(State, Left, cast 0 as uint64));
-  const Second: Mem.Address := Mem.AddressFromBits(Platform.Field(State, Right, cast 0 as uint64));
-  var Index: uint64 := cast 0 as uint64;
-  while Index < Length do
-    if Lower(Mem.LoadU8(First, Index)) <> Lower(Mem.LoadU8(Second, Index)) then
-      return false;
-    end if;
+  const Length: int64 := cast Platform.Field(State, Index, cast 1 as uint64) as int64;
+  const First: Mem.Address := Mem.AddressFromBits(Platform.Field(State, Index, cast 0 as uint64));
+  var BytesList: array of uint8 := array.CreateFilled(Length, cast 0 as uint8);
+  for Offset: int64 := 0 to Length - 1 do
+    BytesList[Offset] := Lower(Mem.LoadU8(First, cast Offset as uint64));
+  end for;
 
-    Index := Index + cast 1 as uint64;
-  end while;
+  case Utf8.Decode(BytesList) of
+    when Ok(const Text: string):
+      return 'u:' + Text;
+    when Error(_):
+      var Raw: string := 'x:';
+      for Offset: int64 := 0 to Length - 1 do
+        const ByteVal: int64 := cast BytesList[Offset] as int64;
+        Raw := Raw + string.FromCodePoint(48 + (ByteVal shr 4)) + string.FromCodePoint(
+          48 + (ByteVal and 15)
+        );
+      end for;
 
-  return true;
+      return Raw;
+  end case;
 end function;
 
-// Tag each binding with its first binding of the same library. Return the number of libraries.
-function Group(State: Mem.Address): uint64;
+// Group bindings by lowercased library name in O(N) while preserving discovery and binding order.
+function Group(State: Mem.Address): LibraryGroups;
 begin
-  const Count: uint64 := Platform.Count(State);
-  var Libraries: uint64 := cast 0 as uint64;
-  var Index: uint64 := cast 0 as uint64;
-  while Index < Count do
-    if Platform.Field(State, Index, cast 4 as uint64) = cast 0 as uint64 then
-      Platform.SetSlot(State, Index, TagBase + Index);
-      Libraries := Libraries + cast 1 as uint64;
-      var Next: uint64 := Index + cast 1 as uint64;
-      while Next < Count do
-        if (Platform.Field(
-          State,
-          Next,
-          cast 4 as uint64
-        ) = cast 0 as uint64) and SameLibrary(State, Index, Next)
-        then
-          Platform.SetSlot(State, Next, TagBase + Index);
-        end if;
+  const Count: int64 := cast Platform.Count(State) as int64;
+  var ByLibrary: dict of string to int64 := [:];
+  var Heads: ArrayList.Buffer of int64 := ArrayList.Empty();
+  var Tails: ArrayList.Buffer of int64 := ArrayList.Empty();
+  var Sizes: ArrayList.Buffer of uint64 := ArrayList.Empty();
+  var Next: array of int64 := array.CreateFilled(Count, -1);
 
-        Next := Next + cast 1 as uint64;
-      end while;
+  for Index: int64 := 0 to Count - 1 do
+    const Key: string := LibraryKey(State, cast Index as uint64);
+    if Key in ByLibrary then
+      const GroupIndex: int64 := ByLibrary[Key];
+      const Tail: int64 := ArrayList.Get(Tails, GroupIndex);
+      Next[Tail] := Index;
+      ArrayList.Set(var Tails, GroupIndex, Index);
+      const NextSize: uint64 := ArrayList.Get(Sizes, GroupIndex) + cast 1 as uint64;
+      ArrayList.Set(var Sizes, GroupIndex, NextSize);
+    else
+      const GroupIndex: int64 := ArrayList.Length(Heads);
+      ByLibrary[Key] := GroupIndex;
+      ArrayList.Append(var Heads, Index);
+      ArrayList.Append(var Tails, Index);
+      ArrayList.Append(var Sizes, cast 1 as uint64);
     end if;
+  end for;
 
-    Index := Index + cast 1 as uint64;
-  end while;
-
-  return Libraries;
-end function;
-
-function Members(State: Mem.Address; First: uint64): uint64;
-begin
-  var Total: uint64 := cast 0 as uint64;
-  var Index: uint64 := First;
-  while Index < Platform.Count(State) do
-    if Platform.Field(State, Index, cast 4 as uint64) = TagBase + First then
-      Total := Total + cast 1 as uint64;
-    end if;
-
-    Index := Index + cast 1 as uint64;
-  end while;
-
-  return Total;
+  return LibraryGroups(
+    Heads := ArrayList.Finish(Heads),
+    Sizes := ArrayList.Finish(Sizes),
+    Next := Next
+  );
 end function;
 
 function WriteLibrary(
   State: Mem.Address;
   Output: Mem.Address;
   Rva: uint64;
-  First: uint64;
+  Groups: LibraryGroups;
+  GroupIndex: int64;
   Descriptor: uint64;
   Start: uint64
 ): uint64;
 begin
-  const Thunks: uint64 := (Members(State, First) + cast 1 as uint64) * ThunkSize;
+  const First: uint64 := cast Groups.Heads[GroupIndex] as uint64;
+  const Thunks: uint64 := (Groups.Sizes[GroupIndex] + cast 1 as uint64) * ThunkSize;
   const Lookup: uint64 := (Start + cast 7 as uint64) and not cast 7 as uint64;
   const Addresses: uint64 := Lookup + Thunks;
   var Cursor: uint64 := Addresses + Thunks;
   discard Buffer.Reserve(Output, Cursor - Buffer.Length(Output));
 
   var Slot: uint64 := cast 0 as uint64;
-  var Index: uint64 := First;
-  while Index < Platform.Count(State) do
-    if Platform.Field(State, Index, cast 4 as uint64) = TagBase + First then
-      const Hint: uint64 := (Cursor + cast 1 as uint64) and not cast 1 as uint64;
-      const Length: uint64 := Platform.Field(State, Index, cast 3 as uint64);
-      Cursor := Hint + Length + cast 3 as uint64;
-      discard Buffer.Reserve(Output, Cursor - Buffer.Length(Output));
-      if Buffer.Failed(Output) then
-        return Code.Missing;
-      end if;
-      const Rows: Mem.Address := Buffer.Data(Output);
-      const Name: Mem.Address := Mem.AddressFromBits(
-        Platform.Field(State, Index, cast 2 as uint64)
-      );
-      Trace.Symbol('import', Name, Length);
-      Mem.Copy(Bytes.At(Rows, Hint + cast 2 as uint64), Name, Length);
-      Mem.StoreU64(Rows, Lookup + Slot * ThunkSize, Rva + Hint);
-      Mem.StoreU64(Rows, Addresses + Slot * ThunkSize, Rva + Hint);
-      Platform.SetSlot(State, Index, Rva + Addresses + Slot * ThunkSize);
-      Slot := Slot + cast 1 as uint64;
+  var Member: int64 := Groups.Heads[GroupIndex];
+  while Member >= 0 do
+    const Index: uint64 := cast Member as uint64;
+    const Hint: uint64 := (Cursor + cast 1 as uint64) and not cast 1 as uint64;
+    const Length: uint64 := Platform.Field(State, Index, cast 3 as uint64);
+    Cursor := Hint + Length + cast 3 as uint64;
+    discard Buffer.Reserve(Output, Cursor - Buffer.Length(Output));
+    if Buffer.Failed(Output) then
+      return Code.Missing;
     end if;
-
-    Index := Index + cast 1 as uint64;
+    const Rows: Mem.Address := Buffer.Data(Output);
+    const Name: Mem.Address := Mem.AddressFromBits(
+      Platform.Field(State, Index, cast 2 as uint64)
+    );
+    Trace.Symbol('import', Name, Length);
+    Mem.Copy(Bytes.At(Rows, Hint + cast 2 as uint64), Name, Length);
+    Mem.StoreU64(Rows, Lookup + Slot * ThunkSize, Rva + Hint);
+    Mem.StoreU64(Rows, Addresses + Slot * ThunkSize, Rva + Hint);
+    Platform.SetSlot(State, Index, Rva + Addresses + Slot * ThunkSize);
+    Slot := Slot + cast 1 as uint64;
+    Member := Groups.Next[Member];
   end while;
 
   const NameLength: uint64 := Platform.Field(State, First, cast 1 as uint64);
@@ -151,23 +153,20 @@ end function;
 // or Code.Missing when the output overflows.
 public function Write(State: Mem.Address; Output: Mem.Address; Rva: uint64): uint64;
 begin
-  const TableSize: uint64 := (Group(State) + cast 1 as uint64) * DescriptorSize;
+  const Groups: LibraryGroups := Group(State);
+  const TableSize: uint64 := (cast Groups.Heads.Length() as uint64 + cast 1 as uint64) *
+    DescriptorSize;
   discard Buffer.Reserve(Output, TableSize);
   var Cursor: uint64 := TableSize;
   var Descriptor: uint64 := cast 0 as uint64;
-  var Index: uint64 := cast 0 as uint64;
-  while Index < Platform.Count(State) do
-    if Platform.Field(State, Index, cast 4 as uint64) = TagBase + Index then
-      Cursor := WriteLibrary(State, Output, Rva, Index, Descriptor, Cursor);
-      if Cursor = Code.Missing then
-        return Code.Missing;
-      end if;
-
-      Descriptor := Descriptor + DescriptorSize;
+  for GroupIndex: int64 := 0 to Groups.Heads.Length() - 1 do
+    Cursor := WriteLibrary(State, Output, Rva, Groups, GroupIndex, Descriptor, Cursor);
+    if Cursor = Code.Missing then
+      return Code.Missing;
     end if;
 
-    Index := Index + cast 1 as uint64;
-  end while;
+    Descriptor := Descriptor + DescriptorSize;
+  end for;
 
   return if Buffer.Failed(Output) then
     Code.Missing

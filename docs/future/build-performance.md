@@ -16,6 +16,7 @@ Run Windows tools on the Windows filesystem and Linux tools on the Linux filesys
 | Private compiler edit and `fpas sdk build` with a warm cache | < 3 s |
 | Same edit and `fpas sdk test` with a warm cache | < 10 s |
 | Standard library leaf edit and `fpas sdk test` | < 5 s |
+| Body-only runtime edit and focused test | < 10 s |
 | Repeat verified `fpas sdk dist` | < 5 s |
 | `fpas sdk dist` after a private compiler edit | ≤ 180 s |
 | [Clean bootstrap](bootstrap-performance.md) | < 120 s |
@@ -25,6 +26,14 @@ For the first edit, change a private CLI description and check that help shows t
 The target for the edit and the eight CLI tests is under four seconds on each host.
 Record the tests selected by the [SDK driver](../pascal/program-structure/build/sdk-driver.md).
 A run without affected tests measures only change detection and SDK preparation.
+
+## Runtime edits
+
+If a change in `src/fpas/runtime/` preserves runtime entry signatures and object layout, development does not need Stage 1.
+When ABI contracts match, let [development builds](../pascal/program-structure/build/sdk-driver.md#development-build) rebuild the affected `.fpar` archive with the saved host compiler.
+Keep the [`fpas sdk test`](../pascal/program-structure/build/sdk-driver.md#test-selection) baseline valid across body-only runtime edits so focused and affected tests run first.
+Also support rebuilding cross-target `.fpar` archives individually so a single-target runtime fix skips unrelated target archives.
+Reserve a full [bootstrap](bootstrap-performance.md) and [C11 snapshot](../pascal/program-structure/build/snapshot.md#generate-a-snapshot) regeneration for ABI changes and final release verification.
 
 ## Compiler builds
 

@@ -44,9 +44,10 @@ begin
 
   return true;
 end function;
-#elsif target.os = 'linux'
+#elsif (target.os = 'linux') or (target.os = 'freebsd')
 library LibC
   linux 'libc.so.6';
+  freebsd 'libc.so.7';
 end library;
 
 @Rt.Routine
@@ -56,9 +57,13 @@ function GetRandom(
   Flags: uint32
 ): int64 external LibC name 'getrandom';
 
+#if target.os = 'freebsd'
+@Rt.Routine
+function Errno(): Mem.Address external LibC name '__error';
+#else
 @Rt.Routine
 function Errno(): Mem.Address external LibC name '__errno_location';
-
+#endif
 // Fill a borrowed buffer. Retry interruptions and continue after short reads.
 @Rt.Routine
 public function Fill(Data: Mem.Address; Count: uint64): boolean;

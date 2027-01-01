@@ -9,6 +9,7 @@ uses Benchmarks.Runner.Model as Model;
 library Host
   windows 'kernel32.dll';
   linux 'libc.so.6';
+  freebsd 'libc.so.7';
 end library;
 
 #if target.os = 'windows'
@@ -39,6 +40,16 @@ function Times(
 ): int32 external Host name 'GetProcessTimes';
 
 var JobHandle: uint64 := 0;
+#elsif target.os = 'freebsd'
+function Pin(
+  Level: int32;
+  Which: int32;
+  Id: int64;
+  Size: uint64;
+  Mask: cpointer of uint64
+): int32 external Host name 'cpuset_setaffinity';
+
+function Usage(Who: int32; Data: cpointer of int64): int32 external Host name 'getrusage';
 #else
 function Pin(
   Pid: int32;
@@ -63,7 +74,11 @@ begin
   end for;
 
   Mask.Store(Index div 64, cast 1 as uint64 shl cast (Index mod 64) as uint64);
+#if target.os = 'freebsd'
+  return Pin(3, 2, -1, 128, Mask.Address()) = 0;
+#else
   return Pin(0, 128, Mask.Address()) = 0;
+#endif
 #endif
 end function;
 

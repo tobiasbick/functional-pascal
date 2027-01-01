@@ -48,7 +48,7 @@ begin
 
   const Clock: Mem.Address := Addressing.At(Profile, Layout.ProfileClock);
   Monotonic.Prepare(Clock);
-  discard Monotonic.Read(Clock, Addressing.At(Profile, Layout.ProfileStart));
+  discard Monotonic.ReadFast(Clock, Addressing.At(Profile, Layout.ProfileStart));
   Mem.StoreU64(Profile, Layout.ProfileLast, Mem.LoadU64(Profile, Layout.ProfileStart));
   Sampler.Start(Profile);
   return Profile;
@@ -59,7 +59,7 @@ function Now(Profile: Mem.Address): uint64;
 begin
   const Last: uint64 := Mem.LoadU64(Profile, Layout.ProfileLast);
   const Sample: Mem.Address := Mem.Stack(8);
-  if not Monotonic.Read(Addressing.At(Profile, Layout.ProfileClock), Sample) then
+  if not Monotonic.ReadFast(Addressing.At(Profile, Layout.ProfileClock), Sample) then
     return Last;
   end if;
   const Time: uint64 := Mem.LoadU64(Sample, cast 0 as uint64);

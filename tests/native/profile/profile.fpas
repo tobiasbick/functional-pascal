@@ -356,8 +356,9 @@ begin
   Assert.Equal(5, IntField(Doc, RoutinesNode, 'limit'));
   Harness.ExpectText(
     JsonRun.Output, [
-      '"name":"Compute"', '"calls":5', '"topCaller":"main"',
-      '"file":' + Harness.JsonPath(Work.Directory, 'profile_fixture.fpas')
+      '"name":"Compute"',
+      '"file":' + Harness.JsonPath(Work.Directory, 'profile_fixture.fpas'),
+      '"calls":5', '"topCaller":"main"'
     ]
   );
 

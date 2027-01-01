@@ -69,7 +69,7 @@ begin
   var F: Frame.Layout := Plan;
   const State: Mem.Address := F.State;
   const MetadataRoutine: uint64 := F.MetadataRoutine;
-  if cast -F.Base as uint64 + F.ScratchBytes + Encoding.FrameReserve + cast 15 as uint64 >
+  if cast -F.Base as uint64 + F.ScratchBytes + Encoding.FrameReserve() + cast 15 as uint64 >
     cast 2147483647 as uint64
   then
     return 'SSA frame exceeds the x64 displacement range';
@@ -333,7 +333,7 @@ begin
           Frame.RestoreCallee(F);
           Code.EmitBytes(State, [$c9, $c3]);
         else
-          Frame.LoadValue(F, Encoding.Arg0, Body.Operand);
+          Frame.LoadValue(F, Encoding.Arg0(), Body.Operand);
           SsaEntry.Leave(F, Body.Aux <> cast 0 as uint64, Arc.Direct(F, Body.Operand));
         end if;
       when Machine.Transfer.ReturnVoid:
@@ -342,20 +342,20 @@ begin
           Frame.RestoreCallee(F);
           Code.EmitBytes(State, [$c9, $c3]);
         else
-          Encoding.Zero(State, Encoding.Arg0);
+          Encoding.Zero(State, Encoding.Arg0());
           SsaEntry.Leave(F, false, false);
         end if;
       when Machine.Transfer.Raise:
-        Frame.LoadValue(F, Encoding.Arg0, Body.Operand);
-        Encoding.Immediate(State, Encoding.Arg1, Body.Aux);
+        Frame.LoadValue(F, Encoding.Arg0(), Body.Operand);
+        Encoding.Immediate(State, Encoding.Arg1(), Body.Aux);
         const Id: uint64 := Graph.RegisterTypes[Body.Operand];
         if Id <> Types.StringType then
           Code.Put(State, Code.AssertionLayouts, Code.Missing);
-          Encoding.Address(State, Encoding.Arg2, Code.TargetTypeTable, cast 0 as uint64);
-          Encoding.TypeId32(State, Encoding.Arg3, Id);
+          Encoding.Address(State, Encoding.Arg2(), Code.TargetTypeTable, cast 0 as uint64);
+          Encoding.TypeId32(State, Encoding.Arg3(), Id);
         else
-          Encoding.Zero(State, Encoding.Arg2);
-          Encoding.Zero(State, Encoding.Arg3);
+          Encoding.Zero(State, Encoding.Arg2());
+          Encoding.Zero(State, Encoding.Arg3());
         end if;
 
         Encoding.CallImport(State, Imports.FpnRaise);

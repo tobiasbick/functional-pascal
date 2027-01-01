@@ -77,7 +77,7 @@ begin
     Assert.ContainsText('"status":"built"', Build(Root, Options + Args, 0));
     const Bytes: array of uint8 := File.ReadBytes(Path).Unwrap();
     CheckSections(Bytes);
-    if Process.Platform() = 'linux' then
+    if Process.Platform() <> 'windows' then
       Assert.Equal(Some(false), Fs.Stat(Path).Unwrap().Attributes.Executable);
     end if;
 

@@ -164,6 +164,39 @@ begin
     cast 0 as uint32
   ) >= cast 0 as int32;
 end function;
+#elsif target.os = 'freebsd'
+// FreeBSD uses the software SHA-256 implementation directly.
+@Rt.Routine
+public procedure Open(State: Mem.Address);
+begin
+  Mem.StoreU64(State, cast 1160 as uint64, cast 0 as uint64);
+end procedure;
+
+// Close is unused when Open leaves the hardware marker clear.
+@Rt.Routine
+public procedure Close(State: Mem.Address);
+begin
+  discard State;
+end procedure;
+
+// Add is unused when Open leaves the hardware marker clear.
+@Rt.Routine
+public function Add(State: Mem.Address; Data: Mem.Address; Count: uint64): boolean;
+begin
+  discard State;
+  discard Data;
+  discard Count;
+  return false;
+end function;
+
+// Finish is unused when Open leaves the hardware marker clear.
+@Rt.Routine
+public function Finish(State: Mem.Address; Out: Mem.Address): boolean;
+begin
+  discard State;
+  discard Out;
+  return false;
+end function;
 #else
 uses Native.Runtime.Objects as Objects;
 

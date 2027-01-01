@@ -4,6 +4,8 @@ unit Compiler.Analysis.Lint.Sources;
 
 uses Std.Collections.ArrayList as ArrayList;
 uses Std.Collections.LinkedHashMap as Maps;
+uses Std.Execution.Tasks as Tasks;
+uses Std.Io.Fs as Fs;
 
 uses Compiler.Analysis.Lint.Inactive as Inactive;
 uses Compiler.Analysis.Lint.Model as Lint;
@@ -176,13 +178,19 @@ begin
   return Summary;
 end function;
 
-procedure Include(
-  var SourcesMap: Maps.Table of (string, Lint.Source);
+type PendingSource = record
+  public Path: string;
+  public Parsed: Pool.SyntaxFile;
+  public Project: Projects.ProjectSpec;
+end record;
+
+function Include(
+  var Pending: ArrayList.Buffer of PendingSource;
   var Problems: ArrayList.Buffer of Diagnostics.Diagnostic;
   var State: Workspace.Snapshot;
   Path: string;
   Project: Projects.ProjectSpec
-);
+): int64;
 begin
   case Workspace.Parse(var State, Path) of
     when Some(const Parsed: Pool.SyntaxFile):
@@ -197,7 +205,12 @@ begin
         ArrayList.Append(var Problems, Issue);
       end for;
 
-      Maps.Set(var SourcesMap, Path, Describe(Parsed, Project));
+      const Index: int64 := ArrayList.Length(Pending);
+      ArrayList.Append(
+        var Pending,
+        PendingSource(Path := Path, Parsed := Parsed, Project := Project)
+      );
+      return Index;
     when None:
       ArrayList.Append(
         var Problems, Diagnostics.Diagnostic(
@@ -207,15 +220,42 @@ begin
           Message := 'Cannot read source file ' + Path
         )
       );
+      return -1;
   end case;
-end procedure;
+end function;
+
+function DescribeItems(Items: array of PendingSource): array of Lint.Source;
+begin
+  if Items.Length() >= 64 then
+    case Tasks.MapBounded(
+      Items,
+      8,
+      function(Item: PendingSource): result of (Lint.Source, Fs.IoError) begin
+        return Ok(Describe(Item.Parsed, Item.Project));
+      end function
+    ) of
+      when Ok(const Results: array of Lint.Source):
+        return Results;
+      when Error(_):
+        null;
+    end case;
+  end if;
+
+  var Results: ArrayList.Buffer of Lint.Source := ArrayList.Empty();
+  ArrayList.Reserve(var Results, Items.Length());
+  for Item: PendingSource in Items do
+    ArrayList.Append(var Results, Describe(Item.Parsed, Item.Project));
+  end for;
+
+  return ArrayList.Finish(Results);
+end function;
 
 // Derive source facts from the invocation's syntax trees and select the first production owner.
 public function Collect(var State: Workspace.Snapshot): Report;
 begin
-  var SourcesMap: Maps.Table of (string, Lint.Source) := Maps.Empty(Maps.HashText);
+  var Pending: ArrayList.Buffer of PendingSource := ArrayList.Empty();
   var Problems: ArrayList.Buffer of Diagnostics.Diagnostic := ArrayList.Empty();
-  var Owners: Maps.Table of (string, string) := Maps.Empty(Maps.HashText);
+  var Owners: Maps.Table of (string, int64) := Maps.Empty(Maps.HashText);
   for Project: Projects.ProjectSpec in State.Projects do
     const Entries: array of string := if Project.Entry = '' then
       Project.Entries
@@ -230,28 +270,26 @@ begin
 
       const Key: string := Paths.Key(Path);
       case Maps.TryGet(Owners, Key) of
-        when Some(const Previous: string):
-          if Project.Kind <> Projects.ProjectKind.Tests then
-            case Maps.TryGet(SourcesMap, Previous) of
-              when Some(const Found: Lint.Source) if Found.TestOnly:
-                var Updated: Lint.Source := Found;
-                Updated.Project := Project.Path;
-                Updated.TestOnly := false;
-                Maps.Set(var SourcesMap, Previous, Updated);
-              when Some(_), None:
-                null;
-            end case;
+        when Some(const Index: int64):
+          if (Index >= 0) and (Project.Kind <> Projects.ProjectKind.Tests) then
+            var Existing: PendingSource := ArrayList.Get(Pending, Index);
+            if Existing.Project.Kind = Projects.ProjectKind.Tests then
+              Existing.Project := Project;
+              ArrayList.Set(var Pending, Index, Existing);
+            end if;
           end if;
         when None:
-          Maps.Set(var Owners, Key, Path);
           Inputs.OnSource(Path);
-          Include(var SourcesMap, var Problems, var State, Path, Project);
+          Maps.Set(var Owners, Key, Include(var Pending, var Problems, var State, Path, Project));
       end case;
     end for;
   end for;
+
+  const Items: array of PendingSource := ArrayList.Finish(Pending);
+  const Summaries: array of Lint.Source := DescribeItems(Items);
   var SourcesDict: dict of string to Lint.Source := [:];
-  for Row: Maps.Entry of (string, Lint.Source) in Maps.Entries(SourcesMap) do
-    SourcesDict[Row.Key] := Row.Value;
+  for I: int64 := 0 to Items.Length() - 1 do
+    SourcesDict[Items[I].Path] := Summaries[I];
   end for;
 
   return Report(Sources := SourcesDict, Problems := ArrayList.Finish(Problems));

@@ -95,7 +95,7 @@ begin
         Tool := FpUnit.Extension + ':' + PayloadVersion + ':' + Fingerprints.Text(
           Digest
         ) + ':' + Target.CacheKey(),
-        Qualifier := if Target.Wasm() then
+        Qualifier := if Target.Current().Name <> Target.HostTarget() then
           '.' + Target.CacheKey()
         else
           ''

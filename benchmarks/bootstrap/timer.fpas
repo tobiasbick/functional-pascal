@@ -19,6 +19,7 @@ function QueryFrequency(Value: Mem.Address): int32 external Clock name 'QueryPer
 #else
 library Clock
   linux 'libc.so.6';
+  freebsd 'libc.so.7';
 end library;
 
 @Rt.Routine
@@ -41,7 +42,12 @@ begin
   const Count: uint64 := Mem.LoadU64(Value, cast 0 as uint64);
   return (Count div Rate) * Second + (Count mod Rate) * Second div Rate;
 #else
-  if GetTime(cast 1 as int32, Value) <> cast 0 as int32 then
+#if target.os = 'freebsd'
+  const MonotonicId: int32 := cast 4 as int32;
+#else
+  const MonotonicId: int32 := cast 1 as int32;
+#endif
+  if GetTime(MonotonicId, Value) <> cast 0 as int32 then
     return cast 0 as uint64;
   end if;
 

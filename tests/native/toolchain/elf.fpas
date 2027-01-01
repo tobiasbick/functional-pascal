@@ -85,5 +85,236 @@ begin
   return Names;
 end function;
 
+function StringTableOffset(Data: array of uint8; VirtualAddress: int64): int64;
+begin
+  const Headers: int64 := Word(Data, 32, 8);
+  const EntrySize: int64 := Word(Data, 54, 2);
+  const Count: int64 := Word(Data, 56, 2);
+  for I: int64 := 0 to Count - 1 do
+    const Header: int64 := Headers + I * EntrySize;
+    if Word(Data, Header, 4) = 1 then
+      const Address: int64 := Word(Data, Header + 16, 8);
+      const Relative: int64 := VirtualAddress - Address;
+      if (Relative >= 0) and (Relative < Word(Data, Header + 32, 8)) then
+        return Word(Data, Header + 8, 8) + Relative;
+      end if;
+    end if;
+  end for;
+
+  return -1;
+end function;
+
+procedure DynamicExtent(Data: array of uint8; var StartOut: int64; var SizeOut: int64);
+begin
+  const Headers: int64 := Word(Data, 32, 8);
+  const EntrySize: int64 := Word(Data, 54, 2);
+  const Count: int64 := Word(Data, 56, 2);
+  StartOut := -1;
+  SizeOut := 0;
+  for I: int64 := 0 to Count - 1 do
+    const Header: int64 := Headers + I * EntrySize;
+    if Word(Data, Header, 4) = 2 then
+      StartOut := Word(Data, Header + 8, 8);
+      SizeOut := Word(Data, Header + 32, 8);
+      return;
+    end if;
+  end for;
+end procedure;
+
+function ReadCString(Data: array of uint8; Start: int64): string;
+begin
+  var Past: int64 := Start;
+  while (Past < Data.Length()) and (Data[Past] <> 0) do
+    Past := Past + 1;
+  end while;
+
+  Assert.InRange(Past, Start, Data.Length() - 1);
+  return Utf8.Decode(Bytes.SliceBytes(Data, Start, Past - Start)).Unwrap();
+end function;
+
+// Return e_ident[EI_OSABI] from the ELF64 header at Path.
+public function OsAbi(Path: string): int64;
+requires Path <> '';
+begin
+  const Data: array of uint8 := File.ReadBytes(Path).Unwrap();
+  Assert.Equal([cast 127 as uint8, 69, 76, 70, 2, 1], Bytes.SliceBytes(Data, 0, 6));
+  return cast Data[7] as int64;
+end function;
+
+// Return the PT_INTERP string from the ELF64 executable at Path.
+public function Interpreter(Path: string): string;
+requires Path <> '';
+begin
+  const Data: array of uint8 := File.ReadBytes(Path).Unwrap();
+  Assert.Equal([cast 127 as uint8, 69, 76, 70, 2, 1], Bytes.SliceBytes(Data, 0, 6));
+  const Headers: int64 := Word(Data, 32, 8);
+  const EntrySize: int64 := Word(Data, 54, 2);
+  const Count: int64 := Word(Data, 56, 2);
+  for I: int64 := 0 to Count - 1 do
+    const Header: int64 := Headers + I * EntrySize;
+    if Word(Data, Header, 4) = 3 then
+      const Offset: int64 := Word(Data, Header + 8, 8);
+      return ReadCString(Data, Offset);
+    end if;
+  end for;
+
+  Assert.Fail('Missing PT_INTERP segment');
+  return '';
+end function;
+
+// Report whether Path contains a PT_NOTE entry with matching owner, type, and 32-bit value.
+public function HasNote32(Path: string; Owner: string; NoteType: int64; Value: int64): boolean;
+requires Path <> '';
+begin
+  const Data: array of uint8 := File.ReadBytes(Path).Unwrap();
+  Assert.Equal([cast 127 as uint8, 69, 76, 70, 2, 1], Bytes.SliceBytes(Data, 0, 6));
+  const Headers: int64 := Word(Data, 32, 8);
+  const EntrySize: int64 := Word(Data, 54, 2);
+  const Count: int64 := Word(Data, 56, 2);
+  const ExpectedOwner: array of uint8 := (Owner + #0).ToUtf8Bytes();
+  for I: int64 := 0 to Count - 1 do
+    const Header: int64 := Headers + I * EntrySize;
+    if Word(Data, Header, 4) = 4 then
+      var At: int64 := Word(Data, Header + 8, 8);
+      const Limit: int64 := At + Word(Data, Header + 32, 8);
+      while At + 12 <= Limit do
+        const NameSize: int64 := Word(Data, At, 4);
+        const DescSize: int64 := Word(Data, At + 4, 4);
+        const Kind: int64 := Word(Data, At + 8, 4);
+        const NameStart: int64 := At + 12;
+        const DescStart: int64 := NameStart + (NameSize + 3) div 4 * 4;
+        if (Kind = NoteType) and (DescSize = 4) and (DescStart + 4 <= Limit) then
+          if (Bytes.SliceBytes(Data, NameStart, NameSize) = ExpectedOwner)
+            and (Word(Data, DescStart, 4) = Value)
+          then
+            return true;
+          end if;
+        end if;
+
+        At := DescStart + (DescSize + 3) div 4 * 4;
+      end while;
+    end if;
+  end for;
+
+  return false;
+end function;
+
+// Return all dynamic section tag IDs (d_tag) before DT_NULL.
+public function DynamicTags(Path: string): array of int64;
+requires Path <> '';
+begin
+  const Data: array of uint8 := File.ReadBytes(Path).Unwrap();
+  Assert.Equal([cast 127 as uint8, 69, 76, 70, 2, 1], Bytes.SliceBytes(Data, 0, 6));
+  var DynamicStart: int64 := -1;
+  var DynamicSize: int64 := 0;
+  DynamicExtent(Data, var DynamicStart, var DynamicSize);
+  Assert.InRange(DynamicStart, 0, Data.Length() - DynamicSize);
+
+  var Tags: array of int64 := [];
+  for I: int64 := 0 to DynamicSize div 16 - 1 do
+    const Entry: int64 := DynamicStart + I * 16;
+    const Tag: int64 := Word(Data, Entry, 8);
+    if Tag = 0 then
+      break;
+    end if;
+
+    Tags := Tags + [Tag];
+  end for;
+
+  return Tags;
+end function;
+
+// Return every non-empty NUL-terminated string in DT_STRTAB.
+public function DynamicStrings(Path: string): array of string;
+requires Path <> '';
+begin
+  const Data: array of uint8 := File.ReadBytes(Path).Unwrap();
+  Assert.Equal([cast 127 as uint8, 69, 76, 70, 2, 1], Bytes.SliceBytes(Data, 0, 6));
+  var DynamicStart: int64 := -1;
+  var DynamicSize: int64 := 0;
+  DynamicExtent(Data, var DynamicStart, var DynamicSize);
+  Assert.InRange(DynamicStart, 0, Data.Length() - DynamicSize);
+
+  var StringsAddress: int64 := -1;
+  var StringsSize: int64 := 0;
+  for I: int64 := 0 to DynamicSize div 16 - 1 do
+    const Entry: int64 := DynamicStart + I * 16;
+    const Tag: int64 := Word(Data, Entry, 8);
+    if Tag = 0 then
+      break;
+    elsif Tag = 5 then
+      StringsAddress := Word(Data, Entry + 8, 8);
+    elsif Tag = 10 then
+      StringsSize := Word(Data, Entry + 8, 8);
+    end if;
+  end for;
+
+  const StringsOffset: int64 := StringTableOffset(Data, StringsAddress);
+  Assert.InRange(StringsOffset, 0, Data.Length() - StringsSize);
+
+  var Result: array of string := [];
+  var Cursor: int64 := 0;
+  while Cursor < StringsSize do
+    if Data[StringsOffset + Cursor] = 0 then
+      Cursor := Cursor + 1;
+    else
+      const Text: string := ReadCString(Data, StringsOffset + Cursor);
+      Result := Result + [Text];
+      Cursor := Cursor + Text.ToUtf8Bytes().Length() + 1;
+    end if;
+  end while;
+
+  return Result;
+end function;
+
+// Return exported defined global symbol names from DT_SYMTAB.
+public function ExportedSymbols(Path: string): array of string;
+requires Path <> '';
+begin
+  const Data: array of uint8 := File.ReadBytes(Path).Unwrap();
+  Assert.Equal([cast 127 as uint8, 69, 76, 70, 2, 1], Bytes.SliceBytes(Data, 0, 6));
+  var DynamicStart: int64 := -1;
+  var DynamicSize: int64 := 0;
+  DynamicExtent(Data, var DynamicStart, var DynamicSize);
+  Assert.InRange(DynamicStart, 0, Data.Length() - DynamicSize);
+
+  var StringsAddress: int64 := -1;
+  var SymTabAddress: int64 := -1;
+  var HashAddress: int64 := -1;
+  for I: int64 := 0 to DynamicSize div 16 - 1 do
+    const Entry: int64 := DynamicStart + I * 16;
+    const Tag: int64 := Word(Data, Entry, 8);
+    if Tag = 0 then
+      break;
+    elsif Tag = 4 then
+      HashAddress := Word(Data, Entry + 8, 8);
+    elsif Tag = 5 then
+      StringsAddress := Word(Data, Entry + 8, 8);
+    elsif Tag = 6 then
+      SymTabAddress := Word(Data, Entry + 8, 8);
+    end if;
+  end for;
+
+  const StringsOffset: int64 := StringTableOffset(Data, StringsAddress);
+  const SymTabOffset: int64 := StringTableOffset(Data, SymTabAddress);
+  const HashOffset: int64 := StringTableOffset(Data, HashAddress);
+  Assert.InRange(StringsOffset, 0, Data.Length() - 1);
+  Assert.InRange(SymTabOffset, 0, Data.Length() - 1);
+  Assert.InRange(HashOffset, 0, Data.Length() - 8);
+  const SymbolCount: int64 := Word(Data, HashOffset + 4, 4);
+  var Exported: array of string := [];
+  for I: int64 := 0 to SymbolCount - 1 do
+    const Sym: int64 := SymTabOffset + I * 24;
+    const NameOffset: int64 := Word(Data, Sym, 4);
+    const Info: int64 := cast Data[Sym + 4] as int64;
+    const Shndx: int64 := Word(Data, Sym + 6, 2);
+    if (NameOffset > 0) and (Shndx <> 0) and (Info div 16 = 1) then
+      Exported := Exported + [ReadCString(Data, StringsOffset + NameOffset)];
+    end if;
+  end for;
+
+  return Exported;
+end function;
+
 end unit;
 

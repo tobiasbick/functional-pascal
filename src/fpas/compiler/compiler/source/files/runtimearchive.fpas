@@ -144,7 +144,7 @@ end function;
 public function Magic(): string;
 ensures (Value: string): Value <> '';
 begin
-  return 'FPAS ARC archive 4 ' + Target.HostTarget();
+  return 'FPAS ARC archive 4 ' + Target.Current().Name;
 end function;
 
 // Encode LibraryData for this toolchain ABI and target, with a content digest and member TOC.
@@ -218,7 +218,7 @@ begin
   end if;
 
   if Stream.ReadText(var Inp) <> Magic() then
-    return Error('incompatible runtime archive for ' + Target.HostTarget());
+    return Error('incompatible runtime archive for ' + Target.Current().Name);
   end if;
 
   var Units: dict of string to string := [:];

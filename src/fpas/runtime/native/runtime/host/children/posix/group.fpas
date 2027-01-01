@@ -12,6 +12,7 @@ uses Runtime.Memory as Mem;
 
 library LibC
   linux 'libc.so.6';
+  freebsd 'libc.so.7';
 end library;
 
 @Rt.Routine
@@ -40,6 +41,27 @@ function Pid(): int32 external LibC name 'getpid';
 @Rt.Routine
 function Dup(File: int32; Target: int32): int32 external LibC name 'dup2';
 
+#if target.os = 'freebsd'
+@Rt.Routine
+function NewKqueue(): int32 external LibC name 'kqueue';
+
+@Rt.Routine
+function Kevent(
+  Queue: int32;
+  Changes: Mem.Address;
+  ChangeCount: int32;
+  Events: Mem.Address;
+  EventCount: int32;
+  Timeout: Mem.Address
+): int32 external LibC name 'kevent';
+
+@Rt.Routine
+function CloseRange(
+  First: uint32;
+  Last: uint32;
+  Flags: int32
+): int32 external LibC name 'close_range';
+#else
 @Rt.Routine
 function Syscall(
   Number: int64;
@@ -47,7 +69,7 @@ function Syscall(
   Last: uint32;
   Flags: uint32
 ): int64 external LibC name 'syscall';
-
+#endif
 @Rt.Routine
 public function Read(File: int32; Data: Mem.Address; Size: uint64): int64 external LibC name 'read';
 
@@ -93,6 +115,31 @@ end function;
 @Rt.Routine
 public function OpenExitDescriptor(Process: int32): int32;
 begin
+#if target.os = 'freebsd'
+  const Queue: int32 := NewKqueue();
+  if Queue < cast 0 as int32 then
+    return cast -1 as int32;
+  end if;
+
+  if Control(Queue, cast 2 as int32, cast 1 as int32) <> cast 0 as int32 then
+    discard Close(Queue);
+    return cast -1 as int32;
+  end if;
+  const Event: Mem.Address := Mem.Stack(64);
+  Mem.Zero(Event, cast 64 as uint64);
+  Mem.StoreU64(Event, cast 0 as uint64, cast Process as uint64);
+  // EVFILT_PROC (-5) = $fffb, flags = EV_ADD | EV_ENABLE | EV_ONESHOT ($15), fflags = NOTE_EXIT ($80000000).
+  const Packed: uint64 := cast $800000000015fffb as uint64;
+  Mem.StoreU64(Event, cast 8 as uint64, Packed);
+  if Kevent(Queue, Event, cast 1 as int32, Mem.NullAddress, cast 0 as int32, Mem.NullAddress) <>
+    cast 0 as int32
+  then
+    discard Close(Queue);
+    return cast -1 as int32;
+  end if;
+
+  return Queue;
+#else
   const PidFdOpen: int64 := 434;
   return cast Syscall(
     PidFdOpen,
@@ -100,6 +147,7 @@ begin
     cast 0 as uint32,
     cast 0 as uint32
   ) as int32;
+#endif
 end function;
 
 // Close a descriptor if present. Return whether the close succeeded.
@@ -115,7 +163,12 @@ begin
   if Fd > cast 2 as int32 then
     return Fd;
   end if;
-  const Moved: int32 := Control(Fd, cast 1030 as int32, cast 3 as int32); // F_DUPFD_CLOEXEC.
+#if target.os = 'freebsd'
+  const DupCloexec: int32 := cast 17 as int32;
+#else
+  const DupCloexec: int32 := cast 1030 as int32;
+#endif
+  const Moved: int32 := Control(Fd, DupCloexec, cast 3 as int32); // F_DUPFD_CLOEXEC.
   if Moved >= cast 0 as int32 then
     discard Close(Fd);
   end if;
@@ -128,7 +181,14 @@ end function;
 @Rt.Routine
 public function Pipe(Ends: Mem.Address; ParentEnd: uint64): uint64;
 begin
-  if Pipe2(Ends, cast $80000 as int32) <> cast 0 as int32 then
+#if target.os = 'freebsd'
+  const CloexecFlag: int32 := cast $100000 as int32;
+  const NonblockFlag: int32 := cast 4 as int32;
+#else
+  const CloexecFlag: int32 := cast $80000 as int32;
+  const NonblockFlag: int32 := cast $800 as int32;
+#endif
+  if Pipe2(Ends, CloexecFlag) <> cast 0 as int32 then
     return Faults.Last();
   end if;
   const First: int32 := cast Objects.ReadU32(Ends, cast 0 as uint64) as int32;
@@ -147,7 +207,7 @@ begin
   if ReadEnd < cast 0 as int32 or WriteEnd < cast 0 as int32 or Control(
     Parent,
     cast 4 as int32,
-    cast $800 as int32
+    NonblockFlag
   ) <> cast 0 as int32
   then
     const Code: uint64 := Faults.Last();
@@ -186,6 +246,9 @@ begin
     ExitProcess(cast 1 as int32);
   end if;
 
+#if target.os = 'freebsd'
+  if CloseRange(cast 1 as uint32, cast $ffffffff as uint32, cast 0 as int32) <> cast 0 as int32 then
+#else
   if Syscall(
     cast 436 as int64,
     cast 1 as uint32,
@@ -193,6 +256,7 @@ begin
     cast 0 as uint32
   ) <> cast 0 as int64
   then // close_range.
+#endif
     var Handle: int32 := cast 1 as int32;
     while Handle < Max do
       discard Close(Handle);
@@ -241,7 +305,16 @@ end function;
 @Rt.Routine
 public function Start(Child: Mem.Address; Scratch: Mem.Address; Target: int32): uint64;
 begin
-  var Max: int64 := MaxFiles(cast 4 as int32); // _SC_OPEN_MAX.
+#if target.os = 'freebsd'
+  const ScOpenMax: int32 := cast 5 as int32;
+  const SigBlock: int32 := cast 1 as int32;
+  const SigSetMask: int32 := cast 3 as int32;
+#else
+  const ScOpenMax: int32 := cast 4 as int32;
+  const SigBlock: int32 := cast 0 as int32;
+  const SigSetMask: int32 := cast 2 as int32;
+#endif
+  var Max: int64 := MaxFiles(ScOpenMax); // _SC_OPEN_MAX.
   if Max <= cast 2 as int64 then
     return cast 22 as uint64;
   end if;
@@ -258,7 +331,7 @@ begin
   const WriteEnd: int32 := cast Objects.ReadU32(Ends, cast 4 as uint64) as int32;
   const Previous: Mem.Address := Addressing.At(Scratch, cast 128 as uint64);
   discard Signals.Fill(Scratch);
-  const Blocked: int32 := Signals.Mask(cast 0 as int32, Scratch, Previous);
+  const Blocked: int32 := Signals.Mask(SigBlock, Scratch, Previous);
   if Blocked <> cast 0 as int32 then
     discard Close(ReadEnd);
     discard Close(WriteEnd);
@@ -274,7 +347,7 @@ begin
     Code := Faults.Last();
   end if;
 
-  discard Signals.Mask(cast 2 as int32, Previous, Mem.NullAddress);
+  discard Signals.Mask(SigSetMask, Previous, Mem.NullAddress);
   discard Close(ReadEnd);
   if Process > cast 0 as int32 and SetGroup(Process, Process) <> cast 0 as int32 then
     Code := Faults.Last();

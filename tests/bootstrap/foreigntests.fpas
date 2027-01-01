@@ -29,11 +29,12 @@ begin
       'library Host'#10 +
       '  windows ''kernel32.dll'';'#10 +
       '  linux ''libc.so.6'';'#10 +
+      '  freebsd ''libc.so.7'';'#10 +
       '  macos ''libSystem.dylib'';'#10 +
       'end library;'#10 +
       '#if target.os = ''windows'''#10 +
       'public function HostId(): uint32 external Host name ''GetCurrentProcessId'';'#10 +
-      '#elsif target.os = ''linux'' or target.os = ''macos'''#10 +
+      '#elsif target.os = ''linux'' or target.os = ''macos'' or target.os = ''freebsd'''#10 +
       'public function HostId(): int32 external Host name ''getpid'';'#10 +
       '#endif'#10 +
       'end unit;'#10
@@ -277,7 +278,7 @@ end procedure;
 )
 @Test.InlineData(
   'library Host'#10'  posix ''a.dll'';'#10'end library;',
-  'Expected windows, linux or macos'
+  'Expected windows, linux, macos or freebsd'
 )
 @Test.InlineData(
   'library Host windows ''''; end library;',

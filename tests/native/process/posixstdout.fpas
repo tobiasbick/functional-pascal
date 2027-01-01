@@ -2,7 +2,7 @@
 
 unit Tests.Native.Process.PosixStdout;
 
-#if target.os = 'linux'
+#if target.os = 'linux' or target.os = 'freebsd'
 uses Std.Text.Utf8 as Utf8;
 uses Std.Time as Time;
 
@@ -12,6 +12,7 @@ uses Tests.Native.Process.PtyBytes as Raw;
 
 library LibC
   linux 'libc.so.6';
+  freebsd 'libc.so.7';
 end library;
 
 // Exit code and captured standard error from a process whose stdout is redirected to a path.
@@ -22,9 +23,13 @@ public type RunResult = record
   public Stderr: string;
 end record;
 
+#if target.os = 'freebsd'
+@Rt.Routine
+function Errno(): Mem.Address external LibC name '__error';
+#else
 @Rt.Routine
 function Errno(): Mem.Address external LibC name '__errno_location';
-
+#endif
 @Rt.Routine
 function Pipe2(Descriptors: Mem.Address; Flags: int32): int32 external LibC name 'pipe2';
 
@@ -108,7 +113,12 @@ begin
   const Pipes: Mem.Address := Mem.Stack(16);
   const Actions: Mem.Address := Mem.Stack(128);
   const PidSlot: Mem.Address := Mem.Stack(8);
-  if Pipe2(Pipes, cast $80000 as int32) <> cast 0 as int32 then
+#if target.os = 'freebsd'
+  const PipeCloexec: int32 := cast $100000 as int32;
+#else
+  const PipeCloexec: int32 := cast $80000 as int32;
+#endif
+  if Pipe2(Pipes, PipeCloexec) <> cast 0 as int32 then
     return cast -1 as int32;
   end if;
 
@@ -164,9 +174,12 @@ begin
   end if;
 
   const Count: int64 := ReadFd(Fd, Buffer, Capacity);
-  if Count < cast 0 as int64 and (LastError() = cast 4 as int32 or LastError() =
-    cast 11 as int32)
-  then
+#if target.os = 'freebsd'
+  const Again: int32 := cast 35 as int32;
+#else
+  const Again: int32 := cast 11 as int32;
+#endif
+  if Count < cast 0 as int64 and (LastError() = cast 4 as int32 or LastError() = Again) then
     return cast -2 as int64;
   end if;
 

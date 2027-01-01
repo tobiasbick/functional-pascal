@@ -51,13 +51,19 @@ function CloseHandle(Handle: Mem.Address): int32 external Kernel32 name 'CloseHa
 #else
 library LibC
   linux 'libc.so.6';
+  freebsd 'libc.so.7';
+end library;
+
+library LibThr
+  linux 'libc.so.6';
+  freebsd 'libthr.so.3';
 end library;
 
 @Rt.Routine
-function PthreadSelf(): uint64 external LibC name 'pthread_self';
+function PthreadSelf(): uint64 external LibThr name 'pthread_self';
 
 @Rt.Routine
-function PthreadKill(Thread: uint64; Sig: int32): int32 external LibC name 'pthread_kill';
+function PthreadKill(Thread: uint64; Sig: int32): int32 external LibThr name 'pthread_kill';
 
 @Rt.Routine
 function SigAction(
@@ -185,7 +191,7 @@ function ReadNow(Profile: Mem.Address): uint64;
 begin
   const Last: uint64 := Mem.LoadU64(Profile, Layout.ProfileLast);
   const Sample: Mem.Address := Mem.Stack(8);
-  if not Monotonic.Read(Addressing.At(Profile, Layout.ProfileClock), Sample) then
+  if not Monotonic.ReadFast(Addressing.At(Profile, Layout.ProfileClock), Sample) then
     return Last;
   end if;
   const Time: uint64 := Mem.LoadU64(Sample, cast 0 as uint64);
@@ -382,8 +388,13 @@ begin
 
   var Rip: uint64 := cast 0 as uint64;
   if UContext <> Mem.NullAddress then
+#if target.os = 'freebsd'
+    // FreeBSD amd64 ucontext_t: uc_mcontext.mc_rip at offset 176.
+    Rip := Mem.LoadU64(UContext, cast 176 as uint64);
+#else
     // Linux x86-64 glibc ucontext_t: uc_mcontext.gregs[REG_RIP] at offset 168.
     Rip := Mem.LoadU64(UContext, cast 168 as uint64);
+#endif
   end if;
   const TruncatedCell: Mem.Address := Mem.Stack(8);
   const Depth: uint64 := WalkShadow(Addressing.At(State, StateMailFrames()), TruncatedCell);
@@ -581,6 +592,22 @@ begin
       end if;
     end if;
 #else
+#if target.os = 'freebsd'
+    const OldAct: Mem.Address := Platform.RawMalloc(cast 32 as uint64);
+    const NewAct: Mem.Address := Mem.Stack(32);
+    if OldAct <> Mem.NullAddress then
+      Mem.Zero(NewAct, cast 32 as uint64);
+      Mem.StoreAddress(NewAct, cast 0 as uint64, Mem.Callback(OnSigProf));
+      // SA_SIGINFO (64) | SA_RESTART (2) = 66 at offset 8 (int32).
+      Mem.StoreU64(NewAct, cast 8 as uint64, cast 66 as uint64);
+      if SigAction(cast 27 as int32, NewAct, OldAct) = cast 0 as int32 then
+        Mem.StoreAddress(State, StateExtra(), OldAct);
+        Mem.StoreU64(State, StateMainThread(), PthreadSelf());
+      else
+        Platform.RawFree(OldAct);
+      end if;
+    end if;
+#else
     const OldAct: Mem.Address := Platform.RawMalloc(cast 152 as uint64);
     const NewAct: Mem.Address := Mem.Stack(152);
     if OldAct <> Mem.NullAddress then
@@ -595,6 +622,7 @@ begin
         Platform.RawFree(OldAct);
       end if;
     end if;
+#endif
 #endif
   end if;
 

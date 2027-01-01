@@ -2,6 +2,7 @@
 
 unit Compiler.Cli.Format.Command;
 
+uses Std.Collections.ArrayList as ArrayList;
 uses Std.Process.CommandLine as Cli;
 
 uses Compiler.Cli.Format.Check as FormatCheck;
@@ -152,7 +153,7 @@ begin
     return;
   end if;
 
-  var Excludes: array of string := [];
+  var Excludes: ArrayList.Buffer of string := ArrayList.Empty();
   for Value: Cli.Value in Call.GetValues('--exclude') do
     case Value of
       when Cli.Value.Text(const Pattern: string):
@@ -161,7 +162,7 @@ begin
           return;
         end if;
 
-        Excludes := Excludes + [Pattern];
+        ArrayList.Append(var Excludes, Pattern);
       when Cli.Value.Integer(_), Cli.Value.Flag(_):
         null;
     end case;
@@ -169,7 +170,7 @@ begin
   const Recursive: boolean := Call.IsSupplied(
     '--recursive'
   ) or not (OutputMode in [FormatCheck.Mode.Write, FormatCheck.Mode.WriteJson]);
-  case FormatSources.Collect(Call.Arguments, Recursive, Excludes) of
+  case FormatSources.Collect(Call.Arguments, Recursive, ArrayList.Finish(Excludes)) of
     when Ok(const Sources: array of string):
       if Preview and (Sources.Length() <> 1) then
         Options.UsageError(

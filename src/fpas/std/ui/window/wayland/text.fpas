@@ -2,7 +2,7 @@
 
 unit Std.Ui.Window.Wayland.Text;
 
-#if target.os = 'linux'
+#if (target.os = 'linux') or (target.os = 'freebsd')
 uses Std.Interop.C as C;
 uses Std.Ui.Window.Events as Events;
 uses Std.Ui.Window.Linux.Signals as Signals;
@@ -11,10 +11,12 @@ uses Std.Ui.Window.Wayland.Layout as Layout;
 
 library System
   linux 'libc.so.6';
+  freebsd 'libc.so.7';
 end library;
 
 library Xkb
   linux 'libxkbcommon.so.0';
+  freebsd 'libxkbcommon.so.0';
 end library;
 
 function Mmap(

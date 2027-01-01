@@ -111,14 +111,16 @@ begin
       return Unwrap(Bytes, Rendered.Content, Prefix, Suffix, Ending, Body, Bom);
     when Error(const Problems: array of Diagnostics.Diagnostic):
       const Offset: int64 := Prefix.ToUtf8Bytes().Length() - Bom.ToUtf8Bytes().Length();
-      var Adjusted: array of Diagnostics.Diagnostic := [];
-      for Issue: Diagnostics.Diagnostic in Problems do
-        Adjusted := Adjusted + [
-          Diagnostics.AtRange(
-            OutputPaths.Stdin, Bytes, Issue.StartByte - Offset, Issue.EndByte - Offset,
-            Issue.Message, Issue.Code, Issue.Phase
-          )
-        ];
+      var Adjusted: array of Diagnostics.Diagnostic := array.CreateFilled(
+        Problems.Length(),
+        Diagnostics.Diagnostic(Message := '')
+      );
+      for I: int64 := 0 to Problems.Length() - 1 do
+        const Issue: Diagnostics.Diagnostic := Problems[I];
+        Adjusted[I] := Diagnostics.AtRange(
+          OutputPaths.Stdin, Bytes, Issue.StartByte - Offset, Issue.EndByte - Offset,
+          Issue.Message, Issue.Code, Issue.Phase
+        );
       end for;
 
       return Error(Adjusted);

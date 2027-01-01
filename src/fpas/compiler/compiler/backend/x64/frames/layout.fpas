@@ -14,6 +14,7 @@ uses Compiler.Backend.X64.Frames.Registers as Registers;
 uses Compiler.Backend.X64.Frames.Returns as Returns;
 uses Compiler.Backend.X64.Frames.Reuse as Reuse;
 uses Compiler.Backend.X64.Xmm as Xmm;
+uses Compiler.Source.Target as TargetInfo;
 uses Compiler.Ssa.Allocation.Liveness as Liveness;
 uses Compiler.Ssa.Allocation.RegAlloc as RegAlloc;
 uses Compiler.Ssa.Model as Ssa;
@@ -125,15 +126,11 @@ begin
     end if;
   end for;
 
-#if target.os = 'windows'
-  const Callee: array of int64 := if HasRep then
-    [3, 12, 13, 14, 15]
-  else
+  const Callee: array of int64 := if TargetInfo.IsWindows() and not HasRep then
     [3, 6, 7, 12, 13, 14, 15]
+  else
+    [3, 12, 13, 14, 15]
   end if;
-#else
-  const Callee: array of int64 := [3, 12, 13, 14, 15];
-#endif
   const InlineReads: boolean := not Graph.Runtime and not Graph.Debugging
     and (Code.Get(State, Code.ApplicationEntries) = cast 0 as uint64)
     and (Code.Slot(State, Code.ImportRoutines, Imports.FpnProvenElement) <> Code.Missing);
@@ -580,8 +577,7 @@ begin
   var ScratchSize: uint64 := cast MaxWindow as uint64 * cast 8 as uint64 +
     Graph.RuntimeStackBytes + CalleeBytes;
   var SavedVectors: int64 := 0;
-#if target.os = 'windows'
-  if Op.HasVectors(Graph.ValueRoles) then
+  if TargetInfo.IsWindows() and Op.HasVectors(Graph.ValueRoles) then
     // The pool assigns every lower register before a higher one can be used.
     for Reg: int64 in Alloc.ValueFloat do
       if Reg > 5 + SavedVectors then
@@ -597,7 +593,7 @@ begin
       ScratchSize := ScratchSize + cast (SavedVectors * 16) as uint64;
     end if;
   end if;
-#endif
+
   return Layout(
     State := State,
     Routine := Routine,
@@ -724,7 +720,7 @@ end procedure;
 // Place Inputs in the platform argument registers before a direct call from F.
 // X64Target reserves these registers, so no move can overwrite a later source.
 public procedure LoadArguments(F: Layout; Inputs: array of int64);
-requires (Inputs.Length() > 0) and (Inputs.Length() <= cast Encoding.ArgumentRegisters as int64);
+requires (Inputs.Length() > 0) and (Inputs.Length() <= 6);
 begin
   for I: int64 := 0 to Inputs.Length() - 1 do
     LoadValue(F, Encoding.ArgumentRegister(cast I as uint64), Inputs[I]);

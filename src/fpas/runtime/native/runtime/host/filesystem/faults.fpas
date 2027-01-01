@@ -68,11 +68,16 @@ end function;
 #else
 library LibC
   linux 'libc.so.6';
+  freebsd 'libc.so.7';
 end library;
 
+#if target.os = 'freebsd'
+@Rt.Routine
+function Errno(): Mem.Address external LibC name '__error';
+#else
 @Rt.Routine
 function Errno(): Mem.Address external LibC name '__errno_location';
-
+#endif
 // Clear the calling thread's errno before a call that can also return EOF.
 @Rt.Routine
 public procedure Clear();
@@ -99,18 +104,35 @@ begin
       return cast 2 as uint64; // ENOMEM, ENFILE, EMFILE, EFBIG.
     when 17:
       return cast 5 as uint64; // EEXIST.
-    when 39:
-      return cast 6 as uint64; // ENOTEMPTY.
-    when 20, 21, 40:
-      return cast 7 as uint64; // ENOTDIR, EISDIR, ELOOP.
     when 18:
       return cast 8 as uint64; // EXDEV.
-    when 22, 36:
-      return cast 9 as uint64; // EINVAL, ENAMETOOLONG.
     when 16, 26:
       return cast 11 as uint64; // EBUSY, ETXTBSY.
-    when 28, 122:
-      return cast 12 as uint64; // ENOSPC, EDQUOT.
+    when 20, 21:
+      return cast 7 as uint64; // ENOTDIR, EISDIR.
+    when 22:
+      return cast 9 as uint64; // EINVAL.
+    when 28:
+      return cast 12 as uint64; // ENOSPC.
+#if target.os = 'freebsd'
+    when 66:
+      return cast 6 as uint64; // ENOTEMPTY.
+    when 31, 62:
+      return cast 7 as uint64; // EMLINK (O_NOFOLLOW), ELOOP.
+    when 63:
+      return cast 9 as uint64; // ENAMETOOLONG.
+    when 69:
+      return cast 12 as uint64; // EDQUOT.
+#else
+    when 39:
+      return cast 6 as uint64; // ENOTEMPTY.
+    when 40:
+      return cast 7 as uint64; // ELOOP.
+    when 36:
+      return cast 9 as uint64; // ENAMETOOLONG.
+    when 122:
+      return cast 12 as uint64; // EDQUOT.
+#endif
     else
       return cast 4 as uint64;
   end case;

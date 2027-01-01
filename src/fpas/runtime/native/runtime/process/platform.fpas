@@ -4,6 +4,9 @@ unit Native.Runtime.Process.Platform;
 
 uses Native.Runtime.Addressing as Addressing;
 uses Native.Runtime.Diagnostics.Messages as Messages;
+#if target.os = 'freebsd'
+uses Native.Runtime.Objects as Objects;
+#endif
 uses Native.Runtime.Utf8 as Utf8;
 uses Runtime as Rt;
 uses Runtime.Layout as Layout;
@@ -201,18 +204,30 @@ end function;
 #else
 library LibC
   linux 'libc.so.6';
+  freebsd 'libc.so.7';
 end library;
 
 @Rt.Routine
 function Signal(Kind: int32; Callback: Mem.Address): Mem.Address external LibC name 'signal';
 
+#if target.os = 'freebsd'
+@Rt.Routine
+function SysCtl(
+  Name: Mem.Address;
+  NameLength: uint32;
+  OldValue: Mem.Address;
+  OldLength: Mem.Address;
+  NewValue: Mem.Address;
+  NewLength: uint64
+): int32 external LibC name 'sysctl';
+#else
 @Rt.Routine
 function ReadLink(
   Path: Mem.Address;
   Buffer: Mem.Address;
   Capacity: uint64
 ): int64 external LibC name 'readlink';
-
+#endif
 // Retain the Linux startup vector in State without the executable name.
 @Rt.Routine
 public procedure OpenArguments(State: Mem.Address; Count: uint64; Values: Mem.Address);
@@ -236,6 +251,48 @@ begin
   if Path = Mem.NullAddress then
     return Path;
   end if;
+#if target.os = 'freebsd'
+  // CTL_KERN = 1, KERN_PROC = 14, KERN_PROC_PATHNAME = 12, pid = -1.
+  const Mib: Mem.Address := Mem.Stack(16);
+  const Length: Mem.Address := Mem.Stack(8);
+  Objects.WriteU32(Mib, cast 0 as uint64, cast 1 as uint64);
+  Objects.WriteU32(Mib, cast 4 as uint64, cast 14 as uint64);
+  Objects.WriteU32(Mib, cast 8 as uint64, cast 12 as uint64);
+  Objects.WriteU32(Mib, cast 12 as uint64, cast $ffffffff as uint64);
+  Mem.StoreU64(Length, cast 0 as uint64, cast 4096 as uint64);
+  if SysCtl(
+    Mib,
+    cast 4 as uint32,
+    Path,
+    Length,
+    Mem.NullAddress,
+    cast 0 as uint64
+  ) <> cast 0 as int32
+  then
+    Mem.Free(Path);
+    return Mem.NullAddress;
+  end if;
+  var Size: uint64 := Mem.LoadU64(Length, cast 0 as uint64);
+  if (Size = cast 0 as uint64) or (Size > cast 4096 as uint64) then
+    Mem.Free(Path);
+    return Mem.NullAddress;
+  end if;
+
+  if Mem.LoadU8(Path, Size - cast 1 as uint64) = cast 0 as uint8 then
+    Size := Size - cast 1 as uint64;
+  elsif Size = cast 4096 as uint64 then
+    Mem.Free(Path);
+    return Mem.NullAddress;
+  end if;
+
+  if (Size = cast 0 as uint64) or not Utf8.Valid(Path, Size) then
+    Mem.Free(Path);
+    return Mem.NullAddress;
+  end if;
+
+  Mem.StoreU8(Path, Size, cast 0 as uint8);
+  return Path;
+#else
   const Size: int64 := ReadLink(Mem.Text('/proc/self/exe'), Path, cast 4096 as uint64);
   if (Size <= cast 0 as int64) or (Size >= cast 4096 as int64) or not Utf8.Valid(
     Path,
@@ -248,6 +305,7 @@ begin
 
   Mem.StoreU8(Path, cast Size as uint64, cast 0 as uint8);
   return Path;
+#endif
 end function;
 #endif
 

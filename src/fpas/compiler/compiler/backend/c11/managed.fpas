@@ -13,6 +13,7 @@ uses Compiler.Ssa.Model as Ssa;
 uses Compiler.Ssa.Opcodes as Op;
 uses Compiler.Ssa.Passes.Exclusive as Exclusive;
 uses Compiler.Ssa.Program as Image;
+uses Runtime.Layout as Layout;
 
 function Window(
   var Out: Text.Buffer;
@@ -119,6 +120,28 @@ begin
       return Call(var Out, Prog, G, I, Args);
     when Op.TaskCall:
       return 'fpn_task_call(' + X + ',' + Pair + ')';
+    when Op.RunBatch, Op.GenerateParallel:
+      const Outcome: uint64 := G.ValueTypes[I.Destination];
+      const Values: uint64 := if I.Kind = Op.GenerateParallel then
+        Outcome
+      else
+        Types.Desc(Prog, Outcome).First
+      end if;
+      const Element: uint64 := Types.Storage(Prog, Types.Desc(Prog, Values).First);
+      var Mode: uint64 := if Types.Managed(Prog, Element) then
+        cast 1 as uint64
+      else
+        cast 0 as uint64
+      end if;
+      if I.Kind = Op.GenerateParallel then
+        Mode := Mode or Layout.TaskGenerateFlag;
+      end if;
+
+      if Element <= Op.TypeChar then
+        Mode := Mode or (Element shl cast 16 as uint64);
+      end if;
+
+      return 'fpn_run_batch(' + Pair + ',' + N.Word(Mode) + ')';
     when Op.AllocArray:
       return Objects.Make(var Out, Prog, G, I, Pair);
     when Op.MakeAggregate, Op.MakeVariant, Op.MakeOwnedObject, Op.MakeClosure:

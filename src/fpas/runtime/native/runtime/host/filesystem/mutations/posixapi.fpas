@@ -9,6 +9,7 @@ uses Runtime.Memory as Mem;
 
 library LibC
   linux 'libc.so.6';
+  freebsd 'libc.so.7';
 end library;
 
 // Open Name with native flags. Return the descriptor or -1.
@@ -92,6 +93,9 @@ begin
 #if target.os = 'linux' and target.arch = 'x86_64'
   // Linux x86-64 renameat2 with RENAME_NOREPLACE.
   return Syscall(cast 316 as int64, Source, From, Destination, Name, cast 1 as uint32) = 0;
+#elsif target.os = 'freebsd' and target.arch = 'x86_64'
+  // FreeBSD 15 x86-64 renameat2 with RENAME_NOREPLACE.
+  return Syscall(cast 602 as int64, Source, From, Destination, Name, cast 1 as uint32) = 0;
 #else
   #error 'Add the exclusive rename binding for this target'
 #endif
@@ -101,7 +105,11 @@ end function;
 @Rt.Routine
 public function UnsupportedRename(Code: uint64): boolean;
 begin
+#if target.os = 'freebsd'
+  return Code = cast 22 as uint64 or Code = cast 45 as uint64 or Code = cast 78 as uint64;
+#else
   return Code = cast 22 as uint64 or Code = cast 95 as uint64 or Code = cast 38 as uint64;
+#endif
 end function;
 
 // Sync File. Retry on interruption. Return zero or the OS error code.
@@ -145,7 +153,11 @@ end function;
 public function OpenParent(Name: Mem.Address; LeafOffset: uint64): int32;
 begin
   // O_RDONLY | O_DIRECTORY | O_CLOEXEC.
+#if target.os = 'freebsd'
+  const Flags: int32 := cast $120000 as int32;
+#else
   const Flags: int32 := cast 589824 as int32;
+#endif
   if LeafOffset = cast 0 as uint64 then
     return Open(Mem.Text('.'), Flags, cast 0 as uint32);
   end if;

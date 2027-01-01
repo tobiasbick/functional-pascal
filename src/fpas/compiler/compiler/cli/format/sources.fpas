@@ -348,14 +348,15 @@ begin
   if Maps.Length(Found.Paths) = 0 then
     return Error('The selected inputs contain no .fpas or .fpasm sources.');
   end if;
-  var Patterns: array of string := [];
-  for Pattern: string in Excludes do
+  var Patterns: array of string := array.CreateFilled(Excludes.Length(), '');
+  for I: int64 := 0 to Excludes.Length() - 1 do
+    const Pattern: string := Excludes[I];
     if ('/' in Pattern) or ((Style = Paths.Style.Windows) and (#92 in Pattern))
       or Paths.IsAbsolute(Pattern, Style)
     then
-      Patterns := Patterns + [Resolve(Pattern)];
+      Patterns[I] := Resolve(Pattern);
     else
-      Patterns := Patterns + [Pattern];
+      Patterns[I] := Pattern;
     end if;
   end for;
   const Exclusions: array of string := Patterns;

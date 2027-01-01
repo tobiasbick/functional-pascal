@@ -201,6 +201,7 @@ end function;
 #else
 library LibC
   linux 'libc.so.6';
+  freebsd 'libc.so.7';
 end library;
 
 @Rt.Routine
@@ -242,14 +243,19 @@ end function;
 function Publish(Staged: Mem.Address; Target: Mem.Address; Image: Mem.Address): string;
 begin
   // O_WRONLY, O_CREAT, O_EXCL, and O_CLOEXEC.
-  const File: int32 := OpenFile(Staged, cast $800c1 as int32, cast 448 as uint32);
+#if target.os = 'freebsd'
+  const OpenFlags: int32 := cast $100a01 as int32;
+#else
+  const OpenFlags: int32 := cast $800c1 as int32;
+#endif
+  const File: int32 := OpenFile(Staged, OpenFlags, cast 448 as uint32);
   if File < cast 0 as int32 then
     return 'retry';
   end if;
-  const Mode: uint32 := if TargetInfo.Wasm() then
-    cast 420 as uint32
-  else
+  const Mode: uint32 := if TargetInfo.Current().Format = 'elf' then
     cast 493 as uint32
+  else
+    cast 420 as uint32
   end if;
   const Complete: boolean := WriteAll(
     File,

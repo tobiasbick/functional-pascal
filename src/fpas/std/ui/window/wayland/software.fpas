@@ -2,7 +2,7 @@
 
 unit Std.Ui.Window.Wayland.Software;
 
-#if target.os = 'linux'
+#if (target.os = 'linux') or (target.os = 'freebsd')
 uses Std.Interop.C as C;
 uses Std.Ui.Window.Model as Model;
 uses Std.Ui.Window.Storage as Storage;
@@ -11,12 +11,19 @@ uses Std.Ui.Window.Wayland.Protocol as Protocol;
 
 library Native
   linux 'libwayland-client.so.0';
+  freebsd 'libwayland-client.so.0';
 end library;
 
 library System
   linux 'libc.so.6';
+  freebsd 'libc.so.7';
 end library;
 
+#if target.os = 'freebsd'
+const ErrAgain: int32 := 35;
+#else
+const ErrAgain: int32 := 11;
+#endif
 @C.Layout
 type MapBits = union
   Raw: int64;
@@ -420,7 +427,7 @@ begin
 
   Client.Send(Surface, 6, []);
   C.Store(Slot.Busy, true);
-  if (Flush(Display) < 0) and (C.LastError() <> 11) then
+  if (Flush(Display) < 0) and (C.LastError() <> ErrAgain) then
     return Error(Model.WindowError.Closed);
   end if;
 

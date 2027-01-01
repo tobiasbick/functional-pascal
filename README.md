@@ -1,6 +1,6 @@
 # Functional Pascal
 
-FPAS compiles Pascal programs to native executables for x86-64 Linux and Windows.
+FPAS compiles Pascal programs to native executables for x86-64 Linux, FreeBSD, and Windows.
 The compiler and standard library are written in FPAS. A C11 compiler builds Stage 1 from a [generated snapshot](docs/pascal/program-structure/build/snapshot.md).
 
 > **⚠️ Disclaimer** — This is a small hobby project, entirely vibe-coded. I have no idea where it will end up.
@@ -13,7 +13,7 @@ The compiler and standard library are written in FPAS. A C11 compiler builds Sta
 
 ## Use a release archive
 
-Choose `fpas-win-x64.zip` for Windows or `fpas-linux-x64.tar.gz` for Linux and WSL with glibc.
+Choose `fpas-win-x64.zip` for Windows, `fpas-linux-x64.tar.gz` for Linux and WSL with glibc, or `fpas-freebsd-x64.tar.gz` for FreeBSD.
 Extract the archive into an empty directory. Keep the compiler, libraries and guides together.
 Add the directory containing `fpas.exe` or `fpas` to your `PATH`.
 Run `fpas env` to check the target and SDK paths. Run `fpas doc --topics` for the offline guides.
@@ -21,13 +21,13 @@ Run `fpas env` to check the target and SDK paths. Run `fpas doc --topics` for th
 ## Build from source
 
 Install a C11 toolchain.
-On Windows, use MSVC. On Linux and WSL, install the [OpenSSL prerequisites](docs/pascal/program-structure/build/bootstrap.md).
+On Windows, use MSVC. On Linux, FreeBSD, and WSL, install the [OpenSSL prerequisites](docs/pascal/program-structure/build/bootstrap.md).
 CUI builds without window-system headers or GPU development libraries; see [CUI build](docs/pascal/program-structure/build/cui-build.md).
 Run the command for your platform from the repository root.
 
 | Platform | Build the SDK | Read the language guide |
 | --- | --- | --- |
-| Linux or WSL | `./bootstrap.sh` | `bin/fpas doc language` |
+| Linux, FreeBSD, or WSL | `./bootstrap.sh` | `bin/fpas doc language` |
 | Windows PowerShell | `.\bootstrap.ps1` | `.\bin\fpas.exe doc language` |
 
 After the build, add the repository's `bin/` directory to your `PATH`.

@@ -22,6 +22,7 @@ procedure Sleep(Milliseconds: uint32) external Kernel32 name 'Sleep';
 #else
 library LibC
   linux 'libc.so.6';
+  freebsd 'libc.so.7';
 end library;
 
 @Rt.Routine
@@ -97,7 +98,7 @@ begin
   end if;
 end procedure;
 
-#if target.os = 'linux'
+#if (target.os = 'linux') or (target.os = 'freebsd')
 // Await one readiness event on File within the original operation deadline.
 @Rt.Routine
 public function FileReady(

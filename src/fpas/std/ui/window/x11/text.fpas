@@ -2,7 +2,7 @@
 
 unit Std.Ui.Window.X11.Text;
 
-#if target.os = 'linux'
+#if (target.os = 'linux') or (target.os = 'freebsd')
 uses Std.Interop.C as C;
 uses Std.Process as Process;
 uses Std.Ui.Window.Events as Events;
@@ -10,14 +10,17 @@ uses Std.Ui.Window.Storage as Storage;
 
 library Xkb
   linux 'libxkbcommon.so.0';
+  freebsd 'libxkbcommon.so.0';
 end library;
 
 library XkbX11
   linux 'libxkbcommon-x11.so.0';
+  freebsd 'libxkbcommon-x11.so.0';
 end library;
 
 library XcbXkb
   linux 'libxcb-xkb.so.1';
+  freebsd 'libxcb-xkb.so.1';
 end library;
 
 @C.Layout

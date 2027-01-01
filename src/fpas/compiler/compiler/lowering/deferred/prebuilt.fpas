@@ -511,7 +511,7 @@ begin
   const PairCount: int64 := Lib.Files.Length() div 2;
   var Out: TextBuilder.Buffer := TextBuilder.Empty();
   for I: int64 := 0 to PairCount - 1 do
-    if cast Lib.Files[I * 2] as uint64 = Target.LibraryOs then
+    if cast Lib.Files[I * 2] as uint64 = Target.LibraryOs() then
       TextBuilder.Append(var Out, DecodeImageString(cast Lib.Files[I * 2 + 1] as uint64) + #0);
     end if;
   end for;

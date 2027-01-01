@@ -376,6 +376,7 @@ begin
     Constant(Name := 'TaskStateFailed', Value := 3),
     Constant(Name := 'TaskStateBlocked', Value := 4),
     Constant(Name := 'ContextLinuxSize', Value := 992),
+    Constant(Name := 'ContextFreebsdSize', Value := 944),
     Constant(Name := 'ContextMapping', Value := 8),
     Constant(Name := 'ContextExtent', Value := 16),
     Constant(Name := 'ContextMachine', Value := 24),

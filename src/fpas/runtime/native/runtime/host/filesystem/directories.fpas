@@ -11,8 +11,10 @@ uses Native.Runtime.Utf8 as Utf8;
 uses Runtime as Rt;
 uses Runtime.Layout as Layout;
 uses Runtime.Memory as Mem;
-#if target.os = 'linux'
-uses Native.Runtime.Host.Filesystem.Linux.Stat as LinuxStat;
+#if target.os = 'freebsd'
+uses Native.Runtime.Host.Filesystem.Freebsd.Stat as PosixStat;
+#elsif target.os = 'linux'
+uses Native.Runtime.Host.Filesystem.Linux.Stat as PosixStat;
 #endif
 
 #if target.os = 'windows'
@@ -323,6 +325,7 @@ end procedure;
 #else
 library LibC
   linux 'libc.so.6';
+  freebsd 'libc.so.7';
 end library;
 
 @Rt.Routine
@@ -348,7 +351,7 @@ begin
     cast 13 as uint64 or Code = cast 21 as uint64)
   then
     const Info: Mem.Address := Addressing.At(Reply, Layout.HostReplySize);
-    if LinuxStat.Follow(Name, Info) <> cast 0 as int32 then
+    if PosixStat.Follow(Name, Info) <> cast 0 as int32 then
       Faults.Native(
         Reply, if Code = cast 17 as uint64 then
           Faults.Last()
@@ -356,7 +359,7 @@ begin
           Code
         end if
       );
-    elsif LinuxStat.Kind(Info) <> cast 16384 as uint64 then
+    elsif PosixStat.Kind(Info) <> cast 16384 as uint64 then
       Faults.Local(Reply, cast 7 as uint64);
     end if;
   else
@@ -423,7 +426,11 @@ begin
 
       break;
     end if;
+#if target.os = 'freebsd'
+    const Leaf: Mem.Address := Addressing.At(Entry, cast 24 as uint64); // struct dirent.d_name on FreeBSD amd64.
+#else
     const Leaf: Mem.Address := Addressing.At(Entry, cast 19 as uint64); // struct dirent.d_name on Linux x86-64.
+#endif
     const Count: uint64 := Text.TextLength(Leaf);
     const Dot: boolean := Count <= cast 2 as uint64 and Mem.LoadU8(
       Leaf,

@@ -11,6 +11,7 @@ uses Tests.Reference.Host.Cui as Raw;
 library Memory
   windows 'ucrtbase.dll';
   linux 'libc.so.6';
+  freebsd 'libc.so.7';
 end library;
 
 // Copy Size bytes including the terminator from Value into Address and return Address.

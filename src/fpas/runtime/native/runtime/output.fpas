@@ -224,6 +224,7 @@ end function;
 #else
 library LibC
   linux 'libc.so.6';
+  freebsd 'libc.so.7';
 end library;
 
 @Rt.Routine
@@ -233,9 +234,13 @@ function Write(
   Count: uint64
 ): int64 external LibC name 'write';
 
+#if target.os = 'freebsd'
+@Rt.Routine
+function Errno(): Mem.Address external LibC name '__error';
+#else
 @Rt.Routine
 function Errno(): Mem.Address external LibC name '__errno_location';
-
+#endif
 @Rt.Routine
 function ErrnoValue(): uint64;
 begin

@@ -16,19 +16,27 @@ public type Action = enum
   Close;
 end enum;
 
-#if target.os = 'linux'
+#if (target.os = 'linux') or (target.os = 'freebsd')
 library X
   linux 'libX11.so.6';
+  freebsd 'libX11.so.6';
 end library;
 
 library Test
   linux 'libXtst.so.6';
+  freebsd 'libXtst.so.6';
 end library;
 
 library System
   linux 'libc.so.6';
+  freebsd 'libc.so.7';
 end library;
 
+#if target.os = 'freebsd'
+const FionRead: uint64 := $4004667f;
+#else
+const FionRead: uint64 := $541B;
+#endif
 // Identify the reporting process.
 public function Pid(): uint32 external System name 'getpid';
 
@@ -42,7 +50,7 @@ function QueryBytes(
 public function Pending(): uint32;
 begin
   var Count: uint32 := 0;
-  if QueryBytes(0, $541B, var Count) <> 0 then
+  if QueryBytes(0, FionRead, var Count) <> 0 then
     panic('Cannot inspect the controller pipe');
   end if;
 

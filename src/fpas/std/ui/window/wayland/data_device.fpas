@@ -2,7 +2,7 @@
 
 unit Std.Ui.Window.Wayland.Data_Device;
 
-#if target.os = 'linux'
+#if (target.os = 'linux') or (target.os = 'freebsd')
 uses Std.Interop.C as C;
 uses Std.Time as Time;
 uses Std.Ui.Window.Clipboard as Clipboard;
@@ -17,12 +17,21 @@ uses Std.Ui.Window.Wayland.Protocol as Protocol;
 
 library System
   linux 'libc.so.6';
+  freebsd 'libc.so.7';
 end library;
 
 library Native
   linux 'libwayland-client.so.0';
+  freebsd 'libwayland-client.so.0';
 end library;
 
+#if target.os = 'freebsd'
+const ErrAgain: int32 := 35;
+const PipeFlags: int32 := $100004;
+#else
+const ErrAgain: int32 := 11;
+const PipeFlags: int32 := $80800;
+#endif
 const MaxDndBytes: int64 := 1048576;
 const DndTimeoutMs: uint64 := 2000;
 
@@ -212,7 +221,7 @@ begin
 
   CloseClipboardPipe(Data);
   using const Fds: C.Block of int32 := C.Allocate(2);
-  if Pipe2(Fds.Address(), $80800) < 0 then
+  if Pipe2(Fds.Address(), PipeFlags) < 0 then
     return false;
   end if;
 
@@ -372,7 +381,7 @@ begin
       const Code: int32 := C.LastError();
       if Code = 4 then
         continue;
-      elsif Code = 11 then
+      elsif Code = ErrAgain then
         return;
       end if;
 
@@ -441,7 +450,7 @@ begin
       const Code: int32 := C.LastError();
       if Code = 4 then
         continue;
-      elsif Code = 11 then
+      elsif Code = ErrAgain then
         return;
       end if;
 
@@ -637,7 +646,7 @@ begin
 
   FinishDndTransfer(Data, false, true);
   using const Fds: C.Block of int32 := C.Allocate(2);
-  if Pipe2(Fds.Address(), $80800) < 0 then
+  if Pipe2(Fds.Address(), PipeFlags) < 0 then
     DestroyOffer(Data, Offer, true);
     return;
   end if;
@@ -686,7 +695,7 @@ begin
         const Code: int32 := C.LastError();
         if Code = 4 then
           continue;
-        elsif Code = 11 then
+        elsif Code = ErrAgain then
           using const WaitItem: C.Block of PollFd := C.Allocate(1);
           WaitItem.Store(0, PollFd(Fd := Fd, Events := 4));
           const Ready: int32 := PollOne(WaitItem.Address(), 1, 200);
@@ -906,7 +915,7 @@ begin
     1,
     [Protocol.Argument(Object := Source), Protocol.Argument(Number := C.Load(Data.LastSerial))]
   );
-  if (Flush(C.Load(Data.Instance)) < 0) and (C.LastError() <> 11) then
+  if (Flush(C.Load(Data.Instance)) < 0) and (C.LastError() <> ErrAgain) then
     return Error(Model.WindowError.Closed);
   end if;
 

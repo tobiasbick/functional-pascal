@@ -29,11 +29,13 @@ uses Compiler.Backend.X64.Machine.Counts as Counts;
 uses Compiler.Backend.X64.Machine.Emit as MachineEmit;
 uses Compiler.Backend.X64.Machine.Select as SelectMachine;
 uses Compiler.Backend.X64.Object.Link as ObjectLink;
+uses Compiler.Backend.X64.Raw as Raw;
 uses Compiler.Backend.X64.Stubs as Stubs;
 uses Compiler.Backend.X64.Tasks as Tasks;
 uses Compiler.Source.Diagnostics.Origin as Origin;
 uses Compiler.Source.Files.RuntimeArchive as Archive;
 uses Compiler.Source.Phases as Phases;
+uses Compiler.Source.Target as TargetInfo;
 uses Compiler.Ssa.Model as Ssa;
 uses Compiler.Ssa.Opcodes as Op;
 uses Compiler.Ssa.Ownership.Model as Arc;
@@ -208,15 +210,63 @@ procedure Entry(State: Mem.Address);
 begin
   const Prog: Program.Module := Code.Program();
   Code.EmitBytes(State, [$48, $31, $ed]);
-#if target.os = 'windows'
-  Code.EmitBytes(State, [$48, $83, $ec, $28]);
-#endif
-#if target.os = 'windows'
-  Encoding.Zero(State, Encoding.Arg0);
-  Encoding.Zero(State, Encoding.Arg1);
-#else
-  Code.EmitBytes(State, [$48, $8b, $3c, $24, $48, $8d, $74, $24, $08]);
-#endif
+  if TargetInfo.IsWindows() then
+    Code.EmitBytes(State, [$48, $83, $ec, $28]);
+    Encoding.Zero(State, Encoding.Arg0());
+    Encoding.Zero(State, Encoding.Arg1());
+  elsif TargetInfo.IsFreebsd() then
+    const EnvironSlot: uint64 := Raw.SelfBinding(State, 'environ'.ToUtf8Bytes());
+    const PrognameSlot: uint64 := Raw.SelfBinding(State, '__progname'.ToUtf8Bytes());
+    Code.EmitBytes(State, [$48, $83, $e4, $f0]);
+    Code.EmitBytes(State, [$48, $63, $07]);
+    Code.EmitBytes(State, [$48, $8d, $77, $08]);
+    Code.EmitBytes(State, [$48, $8d, $54, $c7, $10]);
+    Code.EmitBytes(State, [$48, $89, $15]);
+    Code.Relative(State, Code.TargetPlatformSymbol, EnvironSlot);
+    Code.EmitBytes(State, [$48, $85, $c0, $7e]);
+    const NoArgs: uint64 := Buffer.Reserve(Code.Output(State), cast 1 as uint64);
+    Code.EmitBytes(State, [$48, $8b, $0e, $48, $85, $c9, $74]);
+    const NullArg0: uint64 := Buffer.Reserve(Code.Output(State), cast 1 as uint64);
+    Code.EmitBytes(State, [$49, $89, $c8]);
+    const ScanStart: uint64 := Code.Here(State);
+    Code.EmitBytes(State, [$0f, $b6, $11, $84, $d2, $74]);
+    const ScanDone: uint64 := Buffer.Reserve(Code.Output(State), cast 1 as uint64);
+    Code.EmitBytes(State, [$48, $ff, $c1, $80, $fa, $2f, $75]);
+    const LoopBack: int64 := cast ScanStart as int64 - cast Code.Here(State) as int64 - 1;
+    Code.Emit(State, Code.Bits(LoopBack) and cast $ff as uint64);
+    Code.EmitBytes(State, [$49, $89, $c8, $eb]);
+    const SlashBack: int64 := cast ScanStart as int64 - cast Code.Here(State) as int64 - 1;
+    Code.Emit(State, Code.Bits(SlashBack) and cast $ff as uint64);
+    const StoreSite: uint64 := Code.Here(State);
+    if not Code.HasFailed(State) then
+      Mem.StoreU8(
+        Buffer.Data(Code.Output(State)),
+        ScanDone,
+        cast (StoreSite - ScanDone - cast 1 as uint64) as uint8
+      );
+    end if;
+
+    Code.EmitBytes(State, [$4c, $89, $05]);
+    Code.Relative(State, Code.TargetPlatformSymbol, PrognameSlot);
+    const DoneSite: uint64 := Code.Here(State);
+    if not Code.HasFailed(State) then
+      Mem.StoreU8(
+        Buffer.Data(Code.Output(State)),
+        NoArgs,
+        cast (DoneSite - NoArgs - cast 1 as uint64) as uint8
+      );
+      Mem.StoreU8(
+        Buffer.Data(Code.Output(State)),
+        NullArg0,
+        cast (DoneSite - NullArg0 - cast 1 as uint64) as uint8
+      );
+    end if;
+
+    Encoding.Move(State, Encoding.Arg0(), Encoding.Rax);
+  else
+    Code.EmitBytes(State, [$48, $8b, $3c, $24, $48, $8d, $74, $24, $08]);
+  end if;
+
   Encoding.CallImport(State, Imports.FpnStart);
   if Prog.Debugging then
     Encoding.CallImport(State, Imports.FpnDebugStart);
@@ -224,11 +274,11 @@ begin
 
   Code.EmitBytes(State, [$68, $80, $1f, 0, 0, $0f, $ae, $14, $24, $58]);
   Globals.Start(State);
-  Encoding.Zero(State, Encoding.Arg0);
-  Encoding.Zero(State, Encoding.Arg1);
+  Encoding.Zero(State, Encoding.Arg0());
+  Encoding.Zero(State, Encoding.Arg1());
   Code.Emit(State, cast $e8 as uint64);
   Code.Relative(State, Code.TargetFunction, Prog.Entry);
-  Encoding.Move(State, Encoding.Arg0, Encoding.Rax);
+  Encoding.Move(State, Encoding.Arg0(), Encoding.Rax);
   Encoding.CallImport(State, Imports.FpnFinish);
   Code.EmitBytes(State, [$0f, $0b]);
 end procedure;

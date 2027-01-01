@@ -2,7 +2,7 @@
 
 unit Std.Audio.Device.Linux.Pulse.Connection;
 
-#if target.os = 'linux'
+#if (target.os = 'linux') or (target.os = 'freebsd')
 uses Std.Audio.Device.Signals as Signals;
 uses Std.Audio.Pcm as Pcm;
 uses Std.Interop.C as C;
@@ -10,6 +10,7 @@ uses Std.Time as Time;
 
 library Pulse
   linux 'libpulse.so.0';
+  freebsd 'libpulse.so.0';
 end library;
 
 // One non-threaded PulseAudio loop and its single context.

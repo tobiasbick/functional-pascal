@@ -2,6 +2,7 @@
 
 unit Compiler.Cli.Commands.Lint;
 
+uses Std.Collections.ArrayList as ArrayList;
 uses Std.Collections.Arrays as Arrays;
 uses Std.Console as Console;
 uses Std.Io.Fs as Fs;
@@ -133,12 +134,15 @@ begin
   var Issue: Diagnostics.Diagnostic := Diagnostics.AtRange(
     Site.FilePath, Site.Bytes, Site.StartByte, Site.EndByte, Message, Finding.Rule, 'lint'
   );
+  var Related: ArrayList.Buffer of Diagnostics.RelatedLocation := ArrayList.Empty();
+  ArrayList.Reserve(var Related, Limit);
   for Note: Lint.Note in Finding.Related do
-    if Issue.Related.Length() = Limit then
+    if ArrayList.Length(Related) = Limit then
       break;
     end if;
 
-    Issue.Related := Issue.Related + [
+    ArrayList.Append(
+      var Related,
       Diagnostics.RelatedLocation(
         Source := Lint.Position(Note.Site),
         Message := if Note.ShortMessage = '' then
@@ -147,8 +151,10 @@ begin
           Note.ShortMessage
         end if
       )
-    ];
+    );
   end for;
+
+  Issue.Related := ArrayList.Finish(Related);
 
   const Detail: string := Reports.TextLintFinding(Issue, Severity);
   const Omitted: int64 := Finding.Related.Length() - Issue.Related.Length();
@@ -247,26 +253,28 @@ procedure ReportFindings(
   Maximum: int64
 );
 begin
-  var Active: array of Lint.Finding := [];
-  var Entries: array of Baseline.Entry := [];
+  var Active: ArrayList.Buffer of Lint.Finding := ArrayList.Empty();
+  var Entries: ArrayList.Buffer of Baseline.Entry := ArrayList.Empty();
   var Errors: int64 := 0;
   var Suppressed: int64 := 0;
   for Finding: Lint.Finding in Findings do
     if Finding.Warning then
-      Active := Active + [Finding];
+      ArrayList.Append(var Active, Finding);
       continue;
     end if;
     const Identity: Baseline.Entry := Baseline.Identify(Root, Finding);
     if WriteTo <> '' then
-      Entries := Entries + [Identity];
+      ArrayList.Append(var Entries, Identity);
       Suppressed := Suppressed + 1;
     elsif Baseline.Covers(Known, Identity) then
       Suppressed := Suppressed + 1;
     else
-      Active := Active + [Finding];
+      ArrayList.Append(var Active, Finding);
       Errors := Errors + 1;
     end if;
   end for;
+
+  const ActiveFindings: array of Lint.Finding := ArrayList.Finish(Active);
 
   if WriteTo <> '' then
     const Key: string := PathIdentity.Key(WriteTo);
@@ -307,14 +315,14 @@ begin
     end case;
 
     Progress.Activity('phase.started', 'Baseline', WriteTo, 0, 0);
-    const Data: array of uint8 := Baseline.Encode(ContextName, Limits, Entries);
+    const Data: array of uint8 := Baseline.Encode(ContextName, Limits, ArrayList.Finish(Entries));
     if Data.Length() > 4194304 then
       ErrorResult('invalid_baseline', 'The lint baseline exceeds 4 MiB.', 2);
       return;
     end if;
 
     if Preview then
-      Report(Active, Errors, Suppressed, Maximum, false);
+      Report(ActiveFindings, Errors, Suppressed, Maximum, false);
       return;
     end if;
     const Wrote: result of (uint64, FsNative.IoError) := if Existing then
@@ -328,7 +336,7 @@ begin
     end if;
   end if;
 
-  Report(Active, Errors, Suppressed, Maximum, WriteTo <> '');
+  Report(ActiveFindings, Errors, Suppressed, Maximum, WriteTo <> '');
 end procedure;
 
 procedure Run(

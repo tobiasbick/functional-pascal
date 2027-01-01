@@ -2,10 +2,14 @@
 
 unit Compiler.Backend.Bindings.HostOperations;
 
+uses Std.Text.Utf8 as Utf8;
+
 uses Compiler.Ssa.Program as Program;
 
 // Host import ABI version that the native runtime implements.
 const ApiVersion: uint64 := 1;
+
+var ByName: dict of string to uint64 := [:];
 
 // Return the host catalog names in operation order. Operation zero is unknown.
 function Names(): array of string;
@@ -150,15 +154,23 @@ begin
     return cast 0 as uint64;
   end if;
 
-  const Actual: array of uint8 := Prog.Strings[cast Entry.Name as int64];
-  const Catalog: array of string := Names();
-  for Index: int64 := 1 to Catalog.Length() - 1 do
-    if Actual = Catalog[Index].ToUtf8Bytes() then
-      return cast Index as uint64;
-    end if;
-  end for;
+  if ByName.Length() = 0 then
+    const Catalog: array of string := Names();
+    for Index: int64 := 1 to Catalog.Length() - 1 do
+      ByName[Catalog[Index]] := cast Index as uint64;
+    end for;
+  end if;
 
-  return cast 0 as uint64;
+  case Utf8.Decode(Prog.Strings[cast Entry.Name as int64]) of
+    when Ok(const Name: string):
+      return if Name in ByName then
+        ByName[Name]
+      else
+        cast 0 as uint64
+      end if;
+    when Error(_):
+      return cast 0 as uint64;
+  end case;
 end function;
 
 end unit;

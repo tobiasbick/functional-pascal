@@ -14,9 +14,13 @@ uses Runtime.Memory as Mem;
 uses Native.Runtime.Host.Filesystem.Handles.WindowsRelative as Relative;
 uses Native.Runtime.Host.Filesystem.Mutations.WindowsApi as Os;
 uses Native.Runtime.Host.Filesystem.Platform as Platform;
+#elsif target.os = 'freebsd'
+uses Native.Runtime.Host.Filesystem.Freebsd.Stat as PosixStat;
+uses Native.Runtime.Host.Filesystem.Handles.Posix as Handles;
+uses Native.Runtime.Host.Filesystem.Mutations.PosixApi as Os;
 #else
 uses Native.Runtime.Host.Filesystem.Handles.Posix as Handles;
-uses Native.Runtime.Host.Filesystem.Linux.Stat as LinuxStat;
+uses Native.Runtime.Host.Filesystem.Linux.Stat as PosixStat;
 uses Native.Runtime.Host.Filesystem.Mutations.PosixApi as Os;
 #endif
 
@@ -247,6 +251,7 @@ end function;
 #else
 library LibC
   linux 'libc.so.6';
+  freebsd 'libc.so.7';
 end library;
 
 @Rt.Routine
@@ -320,8 +325,15 @@ end function;
 @Rt.Routine
 function OpenStage(Name: Mem.Address; Reply: Mem.Address; Directory: boolean): int32;
 begin
+#if target.os = 'freebsd'
+  const CloexecFlag: int32 := cast $100000 as int32;
+  const DirOpenFlags: int32 := cast $120100 as int32;
+#else
+  const CloexecFlag: int32 := cast 524288 as int32;
+  const DirOpenFlags: int32 := cast 720896 as int32;
+#endif
   if not Directory then
-    const File: int32 := MakeFile(Name, cast 524288 as int32);
+    const File: int32 := MakeFile(Name, CloexecFlag);
     if File < cast 0 as int32 then
       Faults.Native(Reply, Faults.Last());
     end if;
@@ -333,7 +345,7 @@ begin
     Faults.Native(Reply, Faults.Last());
     return cast -1 as int32;
   end if;
-  const File: int32 := Os.Open(Name, cast 720896 as int32, cast 0 as uint32);
+  const File: int32 := Os.Open(Name, DirOpenFlags, cast 0 as uint32);
   if File < cast 0 as int32 then
     Faults.Native(Reply, Faults.Last());
     discard RemoveDirectory(Name);
@@ -376,7 +388,7 @@ begin
   );
   if Reader <> Mem.NullAddress then
     const Info: Mem.Address := Addressing.At(Reply, Layout.HostReplySize);
-    if LinuxStat.File(File, Info) <> cast 0 as int32 then
+    if PosixStat.File(File, Info) <> cast 0 as int32 then
       Faults.Native(Reply, Faults.Last());
     else
       Metadata.Describe(Reply, Info, Name, Text.TextLength(Name));

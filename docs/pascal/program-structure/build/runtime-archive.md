@@ -2,6 +2,7 @@
 
 The SDK ships one static runtime archive for its target. On Windows the file is
 `runtime/windows-x86_64.fpar`. On Linux it is `runtime/linux-x86_64.fpar`.
+On FreeBSD it is `runtime/freebsd-x86_64.fpar`.
 FPAS checks the installed archive's fingerprint before it reuses an executable.
 When compilation needs the runtime, FPAS decodes the archive and links only reachable members.
 The SDK stores [standard-library unit objects](unit-objects.md) separately in `std/`.
@@ -17,6 +18,7 @@ The [distribution build](distribution.md#verification) installs the byte-identic
 With the default runtime root, FPAS uses the installed archive even when you override the standard-library root.
 Ordinary builds can use a read-only SDK.
 Run `fpas runtime build` to prepare a missing archive or validate an existing one.
+Pass `--target TARGET` to build `windows-x86_64.fpar`, `linux-x86_64.fpar`, or `freebsd-x86_64.fpar` directly from FPAS source without an external cross C compiler.
 After editing installed runtime sources, run `fpas runtime build --force` to rebuild the archive.
 Writing the installed archive requires write access to the runtime directory.
 
@@ -59,7 +61,7 @@ Only the platform symbols referenced by retained code receive loader slots. See 
 
 ## Verify archive member selection
 
-Run this check on Windows x86-64 and Linux x86-64. In WSL, use a checkout on the Linux file system.
+Run this check on Windows x86-64, Linux x86-64, and FreeBSD x86-64. In WSL, use a checkout on the Linux file system.
 Save this program as `clock.fpas` in a writable directory.
 
 ```pascal run
@@ -95,6 +97,7 @@ end program;
 | --- | --- | --- | --- |
 | Windows | `dumpbin /imports clock.exe` | `GetTickCount64` | `ReadDirectoryChangesW` |
 | Linux | `readelf -W -s --use-dynamic clock.exe` | `clock_gettime` | `inotify_add_watch` |
+| FreeBSD | `readelf -W -s --use-dynamic clock.exe` | `clock_gettime` | `kevent` |
 
 Change a line in the clock program and repeat the check with a new cache and output path.
 The edited program must still link against the read-only archive.

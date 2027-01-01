@@ -19,6 +19,7 @@ uses Std.Ui.Window.X11.Layout as X11;
 library Memory
   windows 'ucrtbase.dll';
   linux 'libc.so.6';
+  freebsd 'libc.so.7';
 end library;
 
 // Stable storage shared by the owner and synchronous native callbacks.

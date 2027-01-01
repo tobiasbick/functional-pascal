@@ -2,7 +2,7 @@
 
 unit Std.Ui.Window.Wayland.Services;
 
-#if target.os = 'linux'
+#if (target.os = 'linux') or (target.os = 'freebsd')
 uses Std.Interop.C as C;
 uses Std.Math as Math;
 uses Std.Ui.Window.Model as Model;
@@ -13,12 +13,19 @@ uses Std.Ui.Window.Wayland.Protocol as Protocol;
 
 library Native
   linux 'libwayland-client.so.0';
+  freebsd 'libwayland-client.so.0';
 end library;
 
 library CursorLib
   linux 'libwayland-cursor.so.0';
+  freebsd 'libwayland-cursor.so.0';
 end library;
 
+#if target.os = 'freebsd'
+const ErrAgain: int32 := 35;
+#else
+const ErrAgain: int32 := 11;
+#endif
 @C.Layout
 type PointerBits = union
   public Address: uint64;
@@ -68,7 +75,7 @@ begin
     return Error(Model.WindowError.Closed);
   end if;
 
-  if (Flush(Display) < 0) and (C.LastError() <> 11) then
+  if (Flush(Display) < 0) and (C.LastError() <> ErrAgain) then
     return Error(Model.WindowError.Closed);
   end if;
 

@@ -7,3 +7,4 @@
 /src/snapshot/** text eol=lf
 /src/snapshot/linux/* linguist-generated=true
 /src/snapshot/windows/* linguist-generated=true
+/src/snapshot/freebsd/* linguist-generated=true

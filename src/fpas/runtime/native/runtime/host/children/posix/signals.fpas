@@ -9,6 +9,12 @@ uses Runtime.Memory as Mem;
 
 library LibC
   linux 'libc.so.6';
+  freebsd 'libc.so.7';
+end library;
+
+library LibThr
+  linux 'libc.so.6';
+  freebsd 'libthr.so.3';
 end library;
 
 // Clear the supplied Linux signal set.
@@ -29,7 +35,7 @@ public function Mask(
   How: int32;
   Set: Mem.Address;
   Previous: Mem.Address
-): int32 external LibC name 'pthread_sigmask';
+): int32 external LibThr name 'pthread_sigmask';
 
 @Rt.Routine
 function Pending(Set: Mem.Address): int32 external LibC name 'sigpending';
@@ -55,14 +61,21 @@ public function CurrentGroup(): int32 external LibC name 'getpgrp';
 function ChangeTerminalGroup(File: int32; Group: int32): int32 external LibC name 'tcsetpgrp';
 
 // Set the terminal foreground group with SIGTTOU blocked. Return an errno value or zero.
-// Scratch holds two Linux sigset_t values.
+// Scratch holds two signal sets.
 @Rt.Routine
 public function Foreground(Group: int32; Scratch: Mem.Address): uint64;
 begin
   const Previous: Mem.Address := Addressing.At(Scratch, cast 128 as uint64);
   discard Empty(Scratch);
   discard Add(Scratch, cast 22 as int32); // SIGTTOU.
-  const Blocked: int32 := Mask(cast 0 as int32, Scratch, Previous);
+#if target.os = 'freebsd'
+  const SigBlock: int32 := cast 1 as int32;
+  const SigSetMask: int32 := cast 3 as int32;
+#else
+  const SigBlock: int32 := cast 0 as int32;
+  const SigSetMask: int32 := cast 2 as int32;
+#endif
+  const Blocked: int32 := Mask(SigBlock, Scratch, Previous);
   if Blocked <> cast 0 as int32 then
     return cast Blocked as uint64;
   end if;
@@ -71,7 +84,7 @@ begin
   else
     Faults.Last()
   end if;
-  discard Mask(cast 2 as int32, Previous, Mem.NullAddress);
+  discard Mask(SigSetMask, Previous, Mem.NullAddress);
   return Code;
 end function;
 
@@ -88,6 +101,11 @@ begin
     return cast $ffffffffffffffff as uint64;
   end if;
   const WasPending: boolean := Contains(PendingSet, cast 13 as int32) = cast 1 as int32;
+#if target.os = 'freebsd'
+  const AgainCode: uint64 := cast 35 as uint64;
+#else
+  const AgainCode: uint64 := cast 11 as uint64;
+#endif
   while true do
     const Count: int64 := Write(File, Data, Size);
     if Count >= cast 0 as int64 then
@@ -95,7 +113,7 @@ begin
     end if;
     const Code: uint64 := Faults.Last();
     if Code <> cast 4 as uint64 then
-      if Code = cast 11 as uint64 then
+      if Code = AgainCode then
         return cast 0 as uint64;
       end if;
 
@@ -130,7 +148,14 @@ begin
   discard Empty(Scratch);
   discard Add(Scratch, cast 13 as int32); // SIGPIPE.
   const Previous: Mem.Address := Addressing.At(Scratch, cast 128 as uint64);
-  if Mask(cast 0 as int32, Scratch, Previous) <> cast 0 as int32 then
+#if target.os = 'freebsd'
+  const SigBlock: int32 := cast 1 as int32;
+  const SigSetMask: int32 := cast 3 as int32;
+#else
+  const SigBlock: int32 := cast 0 as int32;
+  const SigSetMask: int32 := cast 2 as int32;
+#endif
+  if Mask(SigBlock, Scratch, Previous) <> cast 0 as int32 then
     Faults.Local(Reply, cast 4 as uint64);
     return cast 0 as uint64;
   end if;
@@ -141,7 +166,7 @@ begin
     Scratch,
     Addressing.At(Scratch, cast 256 as uint64)
   );
-  discard Mask(cast 2 as int32, Previous, Mem.NullAddress);
+  discard Mask(SigSetMask, Previous, Mem.NullAddress);
   if Count = cast $ffffffffffffffff as uint64 then
     Faults.Local(Reply, cast 4 as uint64);
     return cast 0 as uint64;

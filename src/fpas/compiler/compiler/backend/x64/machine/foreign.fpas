@@ -14,6 +14,7 @@ uses Compiler.Backend.X64.Frames.Layout as Frame;
 uses Compiler.Backend.X64.Machine.ForeignRaw as ForeignRaw;
 uses Compiler.Backend.X64.Machine.Integer as Integer;
 uses Compiler.Backend.X64.Stubs as Stubs;
+uses Compiler.Source.Target as Target;
 uses Compiler.Ssa.Opcodes as Op;
 uses Compiler.Ssa.Program as Program;
 uses Runtime.Memory as Mem;
@@ -59,11 +60,11 @@ begin
   Code.EmitBytes(State, [$48, $85, $c0, $75]);
   const Skip: uint64 := Buffer.Reserve(Code.Output(State), cast 1 as uint64);
   if Relocatable then
-    Encoding.Address(State, Encoding.Arg0, Code.TargetCLibrary, Row.Library);
+    Encoding.Address(State, Encoding.Arg0(), Code.TargetCLibrary, Row.Library);
   else
     Encoding.Address(
       State,
-      Encoding.Arg0,
+      Encoding.Arg0(),
       Code.TargetData,
       Code.Slot(State, Code.Libraries, Row.Library)
     );
@@ -71,7 +72,7 @@ begin
 
   Encoding.Address(
     State,
-    Encoding.Arg1,
+    Encoding.Arg1(),
     Code.TargetString,
     Row.Name
   );
@@ -131,7 +132,7 @@ begin
     Code.Missing
   end if;
   if Helper <> Code.Missing then
-    Frame.LoadValue(F, Encoding.Arg0, ValId);
+    Frame.LoadValue(F, Encoding.Arg0(), ValId);
     Encoding.CallImport(F.State, Helper);
     if WideSlot <> cast 0 as uint64 then
       Encoding.StackOp(F.State, cast $89 as uint64, Encoding.Rax, WideSlot * cast 8 as uint64);
@@ -186,7 +187,7 @@ begin
     Encoding.StackOp(
       State,
       cast $8b as uint64,
-      Encoding.Arg0,
+      Encoding.Arg0(),
       (Entry + cast 1 as uint64) * cast 8 as uint64
     );
     Encoding.CallImport(State, Imports.FpnForeignLeave);
@@ -197,7 +198,7 @@ begin
     Encoding.StackOp(
       State,
       cast $8b as uint64,
-      Encoding.Arg0,
+      Encoding.Arg0(),
       (Entry + cast 3 as uint64 + WideIndex) * cast 8 as uint64
     );
     Encoding.CallImport(State, Imports.FpnCFree);
@@ -213,7 +214,7 @@ end procedure;
 function RegisterSlot(StackBytes: uint64; Part: CCalling.Part): uint64;
 begin
   const Register: uint64 := Part.Index + (if Part.Vector then
-    Encoding.ArgumentRegisters
+    Encoding.ArgumentRegisters()
   else
     cast 0 as uint64
   end if);
@@ -242,15 +243,25 @@ begin
 
   Frame.LoadValue(F, Encoding.Rax, Input);
   if Place.StackByte >= 0 then
-#if target.os = 'windows'
-    Encoding.IndirectOp(F.State, cast $8b as uint64, Encoding.Rcx, Encoding.Rax, cast 0 as uint64);
-    Encoding.StackOp(F.State, cast $89 as uint64, Encoding.Rcx, cast Place.StackByte as uint64);
-#else
-    Encoding.Move(F.State, Encoding.Rsi, Encoding.Rax);
-    Encoding.StackOp(F.State, cast $8d as uint64, Encoding.Rdi, cast Place.StackByte as uint64);
-    Encoding.Immediate(F.State, Encoding.Rcx, (Place.Size + cast 7 as uint64) div cast 8 as uint64);
-    Code.EmitBytes(F.State, [$f3, $48, $a5]); // rep movsq
-#endif
+    if Target.IsWindows() then
+      Encoding.IndirectOp(
+        F.State,
+        cast $8b as uint64,
+        Encoding.Rcx,
+        Encoding.Rax,
+        cast 0 as uint64
+      );
+      Encoding.StackOp(F.State, cast $89 as uint64, Encoding.Rcx, cast Place.StackByte as uint64);
+    else
+      Encoding.Move(F.State, Encoding.Rsi, Encoding.Rax);
+      Encoding.StackOp(F.State, cast $8d as uint64, Encoding.Rdi, cast Place.StackByte as uint64);
+      Encoding.Immediate(
+        F.State,
+        Encoding.Rcx,
+        (Place.Size + cast 7 as uint64) div cast 8 as uint64
+      );
+      Code.EmitBytes(F.State, [$f3, $48, $a5]); // rep movsq
+    end if;
   else
     for Part: CCalling.Part in Place.Parts do
       Encoding.IndirectOp(F.State, cast $8b as uint64, Encoding.Rcx, Encoding.Rax, Part.Offset);
@@ -303,7 +314,7 @@ begin
     const Proven: boolean := (I < 64)
       and (((Step.Bits shr cast I as uint64) and cast 1 as uint64) <> cast 0 as uint64);
     if (Graph.RegisterRoles[Step.Inputs[I]] = Op.RoleBorrow) and not Proven then
-      Frame.LoadValue(F, Encoding.Arg0, Step.Inputs[I]);
+      Frame.LoadValue(F, Encoding.Arg0(), Step.Inputs[I]);
       Encoding.CallImport(F.State, Imports.FpnCheckBorrow);
     end if;
   end for;
@@ -353,7 +364,7 @@ begin
     end if;
   end for;
 
-  const Entry: uint64 := Layout.StackBytes div cast 8 as uint64 + Encoding.ArgumentRegisters +
+  const Entry: uint64 := Layout.StackBytes div cast 8 as uint64 + Encoding.ArgumentRegisters() +
     cast 8 as uint64;
   const ResultSlot: uint64 := (Entry + cast 3 as uint64 + WideCount) * cast 8 as uint64;
   const RestoreSlot: uint64 := ResultSlot + cast 8 as uint64;
@@ -395,27 +406,28 @@ begin
   end if;
 
   if Layout.Hidden then
-    Encoding.StackOp(F.State, cast $8b as uint64, Encoding.Arg0, ResultSlot);
+    Encoding.StackOp(F.State, cast $8b as uint64, Encoding.Arg0(), ResultSlot);
   end if;
 
+  const Windows: boolean := Target.IsWindows();
   var VectorCount: uint64 := cast 0 as uint64;
   for Place: CCalling.Argument in Layout.Arguments do
     for Part: CCalling.Part in Place.Parts do
       const Slot: uint64 := RegisterSlot(Layout.StackBytes, Part);
       if Part.Vector then
         VectorArg(F.State, Part.Index, Slot);
-#if target.os = 'windows'
-        if VariadicPrefix > cast 0 as uint64 then
-          Encoding.StackOp(
-            F.State,
-            cast $8b as uint64,
-            Encoding.ArgumentRegister(Part.Index),
-            Slot * cast 8 as uint64
-          );
+        if Windows then
+          if VariadicPrefix > cast 0 as uint64 then
+            Encoding.StackOp(
+              F.State,
+              cast $8b as uint64,
+              Encoding.ArgumentRegister(Part.Index),
+              Slot * cast 8 as uint64
+            );
+          end if;
+        else
+          VectorCount := VectorCount + cast 1 as uint64;
         end if;
-#else
-        VectorCount := VectorCount + cast 1 as uint64;
-#endif
       else
         Encoding.StackOp(
           F.State,
@@ -427,11 +439,7 @@ begin
     end for;
   end for;
 
-#if target.os = 'windows'
-  Encoding.StackOp(F.State, cast $8b as uint64, Encoding.Rax, Entry * cast 8 as uint64);
-  Code.EmitBytes(F.State, [$ff, $d0]); // call rax
-#else
-  if VariadicPrefix > cast 0 as uint64 then
+  if not Windows and (VariadicPrefix > cast 0 as uint64) then
     Encoding.StackOp(F.State, cast $8b as uint64, Encoding.R11, Entry * cast 8 as uint64);
     Encoding.Immediate(F.State, Encoding.Rax, VectorCount);
     Code.EmitBytes(F.State, [$41, $ff, $d3]); // call r11, with the vector count in AL
@@ -439,7 +447,7 @@ begin
     Encoding.StackOp(F.State, cast $8b as uint64, Encoding.Rax, Entry * cast 8 as uint64);
     Code.EmitBytes(F.State, [$ff, $d0]); // call rax
   end if;
-#endif
+
   if AggregateResult and not Layout.Hidden then
     SaveAggregate(F.State, Prog.CAggregates[Returned], ResultSlot);
   end if;
@@ -460,8 +468,8 @@ begin
         Code.EmitBytes(F.State, [$66, $48, $0f, $7e]);
       end if;
 
-      Code.Emit(F.State, cast $c0 as uint64 or Encoding.Arg1);
-      Encoding.Immediate(F.State, Encoding.Arg0, ResultId);
+      Code.Emit(F.State, cast $c0 as uint64 or Encoding.Arg1());
+      Encoding.Immediate(F.State, Encoding.Arg0(), ResultId);
       Encoding.CallImport(F.State, Imports.FpnForeignFloat);
     elsif Types.CRawFloat32(Prog, ResultId) then
       Code.EmitBytes(F.State, [$66, $0f, $7e, $c0]);
@@ -470,9 +478,9 @@ begin
     else
       const Optional: boolean := Types.COptionPointer(Prog, ResultId);
       if Optional or (Types.Kind(Prog, ResultId) = Types.KindCPointer) then
-        Encoding.Move(F.State, Encoding.Arg0, Encoding.Rax);
+        Encoding.Move(F.State, Encoding.Arg0(), Encoding.Rax);
         Encoding.Immediate(
-          F.State, Encoding.Arg1, if Optional then
+          F.State, Encoding.Arg1(), if Optional then
             cast 1 as uint64
           else
             cast 0 as uint64

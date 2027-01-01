@@ -2,7 +2,7 @@
 
 unit Std.Audio.Device.Linux.PipeWire.Stream;
 
-#if target.os = 'linux'
+#if (target.os = 'linux') or (target.os = 'freebsd')
 uses Std.Audio.Device.Linux.PipeWire.Connection as Connection;
 uses Std.Audio.Device.Linux.PipeWire.Endpoints as Endpoints;
 uses Std.Audio.Device.Linux.PipeWire.Format as Format;
@@ -12,6 +12,7 @@ uses Std.Interop.C as C;
 
 library PipeWire
   linux 'libpipewire-0.3.so.0';
+  freebsd 'libpipewire-0.3.so.0';
 end library;
 
 type Pointer = cpointer of int32;

@@ -168,13 +168,19 @@ end function;
 #else
 library TestLibC
   linux 'libc.so.6';
+  freebsd 'libc.so.7';
 end library;
 
 library TestLibRt
   linux 'librt.so.1';
+  freebsd 'libc.so.7';
 end library;
 
+#if target.os = 'freebsd'
+const TestOpenFlags: int32 := 2 or $200 or $800; // O_RDWR | O_CREAT | O_EXCL.
+#else
 const TestOpenFlags: int32 := 2 or 64 or 128; // O_RDWR | O_CREAT | O_EXCL.
+#endif
 const TestMode: uint32 := 384; // 0600.
 const TestProt: int32 := 3; // PROT_READ | PROT_WRITE.
 const TestMapShared: int32 := 1;
@@ -233,6 +239,7 @@ type RawFixture = record
     end if;
 
     if Self.Fd >= 0 then
+      discard PosixFchmod(Self.Fd, TestMode);
       discard PosixClose(Self.Fd);
     end if;
 

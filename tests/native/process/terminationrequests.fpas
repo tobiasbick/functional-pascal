@@ -7,7 +7,7 @@ uses Std.Test.Assert as Assert;
 
 uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
 uses Tests.Native.Process.PtyBytes as Raw;
-#if target.os = 'linux'
+#if target.os = 'linux' or target.os = 'freebsd'
 uses Std.Process.Child as Child;
 uses Std.Text.Utf8 as Utf8;
 
@@ -18,7 +18,7 @@ uses Tests.Native.Process.WindowsConPty as Pty;
 // Return the status that the pseudoterminal helper reports after SIGINT or CTRL_C_EVENT.
 function InterruptStatus(): int64;
 begin
-#if target.os = 'linux'
+#if target.os = 'linux' or target.os = 'freebsd'
   // The POSIX helper reports a signal exit as -1.
   return -1;
 #else
@@ -73,7 +73,7 @@ begin
   Interrupt('spin', 2, false);
 end procedure;
 
-#if target.os = 'linux'
+#if target.os = 'linux' or target.os = 'freebsd'
 @Test.Fact
 procedure LinuxStopRequestRunsCleanupAndEndsWithSigterm();
 begin

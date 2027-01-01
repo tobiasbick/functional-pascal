@@ -7,6 +7,7 @@ uses Std.Interop.C as C;
 library Host
   windows 'kernel32.dll';
   linux 'libc.so.6';
+  freebsd 'libc.so.7';
 end library;
 
 #if target.os = 'windows'
@@ -61,6 +62,19 @@ type Usage = record
 end record;
 
 function Read(Who: int32; var Output: Usage): int32 external Host name 'getrusage';
+
+#if target.os = 'freebsd'
+function CurrentPid(): int32 external Host name 'getpid';
+
+function QuerySysctl(
+  Name: cpointer of int32;
+  NameLen: uint32;
+  OldP: cpointer of uint8;
+  var OldLen: C.Size;
+  NewP: option of cpointer of C.Untyped;
+  NewLen: C.Size
+): int32 external Host name 'sysctl';
+#endif
 #endif
 function CpuTime(WholeProcess: boolean): uint64;
 begin
@@ -125,7 +139,28 @@ begin
     panic('getrusage for process failed');
   end if;
 
-  return (cast Data.PeakKiB as uint64) * 1024;
+  const Peak: uint64 := (cast Data.PeakKiB as uint64) * 1024;
+#if target.os = 'freebsd'
+  if Peak = 0 then
+    using const Mib: C.Block of int32 := C.Allocate(4);
+    Mib.Store(0, 1);
+    Mib.Store(1, 14);
+    Mib.Store(2, 1);
+    Mib.Store(3, CurrentPid());
+    using const ProcInfo: C.Block of uint8 := C.Allocate(1088);
+    var Len: C.Size := C.ToSize(1088);
+    if QuerySysctl(Mib.Address(), 4, ProcInfo.Address(), var Len, None, C.ToSize(0)) = 0 then
+      const RssPtr: cpointer of int64 := C.Assume(
+        C.Erase(C.Offset(ProcInfo.Address(), 264))
+      );
+      const Pages: int64 := C.Load(RssPtr);
+      if Pages > 0 then
+        return (cast Pages as uint64) * 4096;
+      end if;
+    end if;
+  end if;
+#endif
+  return Peak;
 #endif
 end function;
 

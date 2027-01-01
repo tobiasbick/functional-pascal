@@ -4,7 +4,11 @@ unit Native.Runtime.Host.Filesystem.Mutations.PosixPermissions;
 
 uses Native.Runtime.Addressing as Addressing;
 uses Native.Runtime.Host.Filesystem.Faults as Faults;
-uses Native.Runtime.Host.Filesystem.Linux.Stat as LinuxStat;
+#if target.os = 'freebsd'
+uses Native.Runtime.Host.Filesystem.Freebsd.Stat as PosixStat;
+#else
+uses Native.Runtime.Host.Filesystem.Linux.Stat as PosixStat;
+#endif
 uses Native.Runtime.Host.Filesystem.Mutations.PosixApi as Os;
 uses Native.Runtime.Host.Filesystem.Paths as Paths;
 uses Runtime as Rt;
@@ -13,11 +17,51 @@ uses Runtime.Memory as Mem;
 
 library LibC
   linux 'libc.so.6';
+  freebsd 'libc.so.7';
 end library;
 
 @Rt.Routine
 function SetOwner(File: int32; User: uint32; Group: uint32): int32 external LibC name 'fchown';
 
+#if target.os = 'freebsd'
+@Rt.Routine
+function GetAclFd(File: int32; Kind: int32): Mem.Address external LibC name 'acl_get_fd_np';
+
+@Rt.Routine
+function SetAclFd(
+  File: int32;
+  Acl: Mem.Address;
+  Kind: int32
+): int32 external LibC name 'acl_set_fd_np';
+
+@Rt.Routine
+function FreeAcl(Acl: Mem.Address): int32 external LibC name 'acl_free';
+
+@Rt.Routine
+procedure CopyAclKind(Destination: int32; Source: int32; Kind: int32; Reply: Mem.Address);
+begin
+  const Acl: Mem.Address := GetAclFd(Source, Kind);
+  if Acl = Mem.NullAddress then
+    const Code: uint64 := Faults.Last();
+    if (Code <> cast 2 as uint64) and (Code <> cast 22 as uint64) and (Code <>
+      cast 45 as uint64)
+    then
+      Faults.Native(Reply, Code);
+    end if;
+
+    return;
+  end if;
+
+  if SetAclFd(Destination, Acl, Kind) <> cast 0 as int32 then
+    const Code: uint64 := Faults.Last();
+    if Code <> cast 45 as uint64 then
+      Faults.Native(Reply, Code);
+    end if;
+  end if;
+
+  discard FreeAcl(Acl);
+end procedure;
+#else
 @Rt.Routine
 function GetAttribute(
   File: int32;
@@ -91,7 +135,7 @@ begin
 
   Mem.Free(Data);
 end procedure;
-
+#endif
 // Copy permissions and ACLs from Source to Destination. Original is the source stat snapshot.
 // Owner also preserves the owning user and group. Report failures in Reply.
 @Rt.Routine
@@ -105,29 +149,36 @@ public procedure Copy(
 begin
   if Owner then
     const Current: Mem.Address := Addressing.At(Reply, Layout.HostReplySize);
-    if LinuxStat.File(Destination, Current) <> cast 0 as int32 then
+    if PosixStat.File(Destination, Current) <> cast 0 as int32 then
       Faults.Native(Reply, Faults.Last());
       return;
     end if;
-    const User: uint64 := LinuxStat.User(Original);
-    const Group: uint64 := LinuxStat.Group(Original);
-    if (User <> LinuxStat.User(Current) or Group <> LinuxStat.Group(Current))
+    const User: uint64 := PosixStat.User(Original);
+    const Group: uint64 := PosixStat.Group(Original);
+    if (User <> PosixStat.User(Current) or Group <> PosixStat.Group(Current))
       and SetOwner(Destination, cast User as uint32, cast Group as uint32) <> cast 0 as int32
     then
       Faults.Native(Reply, Faults.Last());
       return;
     end if;
   end if;
-  const Mode: uint32 := cast (LinuxStat.Mode(Original) and cast 511 as uint64) as uint32;
+  const Mode: uint32 := cast (PosixStat.Mode(Original) and cast 511 as uint64) as uint32;
   if Os.Chmod(Destination, Mode) <> cast 0 as int32 then
     Faults.Native(Reply, Faults.Last());
     return;
   end if;
 
+#if target.os = 'freebsd'
+  CopyAclKind(Destination, Source, cast 2 as int32, Reply); // ACL_TYPE_ACCESS.
+  if not Faults.Failed(Reply) and PosixStat.Kind(Original) = cast 16384 as uint64 then
+    CopyAclKind(Destination, Source, cast 3 as int32, Reply); // ACL_TYPE_DEFAULT.
+  end if;
+#else
   CopyAcl(Destination, Source, Mem.Text('system.posix_acl_access'), Reply);
-  if not Faults.Failed(Reply) and LinuxStat.Kind(Original) = cast 16384 as uint64 then
+  if not Faults.Failed(Reply) and PosixStat.Kind(Original) = cast 16384 as uint64 then
     CopyAcl(Destination, Source, Mem.Text('system.posix_acl_default'), Reply);
   end if;
+#endif
 end procedure;
 
 @Rt.Routine
@@ -137,7 +188,12 @@ begin
   if Name = Mem.NullAddress then
     return cast -1 as int32;
   end if;
-  const Descriptor: int32 := Os.Open(Name, cast 657664 as int32, cast 0 as uint32);
+#if target.os = 'freebsd'
+  const Flags: int32 := cast $108104 as int32;
+#else
+  const Flags: int32 := cast 657664 as int32;
+#endif
+  const Descriptor: int32 := Os.Open(Name, Flags, cast 0 as uint32);
   if Descriptor < cast 0 as int32 then
     Faults.Native(Reply, Faults.Last());
   end if;
@@ -155,16 +211,16 @@ procedure CompareAndCopy(
 );
 begin
   const Current: Mem.Address := Addressing.At(Reply, Layout.HostReplySize);
-  if LinuxStat.File(
+  if PosixStat.File(
     Source,
     Original
-  ) <> cast 0 as int32 or LinuxStat.File(Destination, Current) <> cast 0 as int32
+  ) <> cast 0 as int32 or PosixStat.File(Destination, Current) <> cast 0 as int32
   then
     Faults.Native(Reply, Faults.Last());
     return;
   end if;
-  const Kind: uint64 := LinuxStat.Kind(Original);
-  if (Kind <> cast 16384 as uint64 and Kind <> cast 32768 as uint64) or LinuxStat.Kind(
+  const Kind: uint64 := PosixStat.Kind(Original);
+  if (Kind <> cast 16384 as uint64 and Kind <> cast 32768 as uint64) or PosixStat.Kind(
     Current
   ) <> Kind
   then
@@ -180,7 +236,7 @@ end procedure;
 @Rt.Routine
 public procedure CopyAccess(Source: Mem.Address; Destination: Mem.Address; Reply: Mem.Address);
 begin
-  const Original: Mem.Address := Mem.Allocate(LinuxStat.BufferSize());
+  const Original: Mem.Address := Mem.Allocate(PosixStat.BufferSize());
   if Original = Mem.NullAddress then
     Faults.Local(Reply, cast 2 as uint64);
     return;

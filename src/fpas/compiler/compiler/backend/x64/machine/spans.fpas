@@ -107,7 +107,7 @@ public function Emit(F: Frame.Layout; Graph: Machine.Routine; Step: Machine.Inst
 begin
   case Step.Kind of
     when Op.SpanWritable:
-      Frame.LoadValue(F, X.Arg0, Step.Inputs[0]);
+      Frame.LoadValue(F, X.Arg0(), Step.Inputs[0]);
       X.CallImport(F.State, Imports.FpnSpanWritable);
       Objects.ClaimArray(F.State, Step.Aux1);
     when Op.SpanAddress, Op.SpanLength:

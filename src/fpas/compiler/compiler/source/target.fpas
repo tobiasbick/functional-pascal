@@ -14,18 +14,12 @@ public const OsWindows: int64 := 1;
 public const OsLinux: int64 := 2;
 // C library candidate tag for macOS.
 public const OsMacos: int64 := 3;
+// C library candidate tag for FreeBSD.
+public const OsFreebsd: int64 := 4;
 
 // Maximum stack allocation byte count accepted by Runtime.Memory.Stack.
 public const RuntimeStackLimit: int64 := 16384;
 
-// C library candidate tag for the native target.
-#if target.os = 'windows'
-public const LibraryOs: uint64 := cast OsWindows as uint64;
-#elsif target.os = 'linux'
-public const LibraryOs: uint64 := cast OsLinux as uint64;
-#else
-public const LibraryOs: uint64 := cast 0 as uint64;
-#endif
 // Target properties shared by source selection, semantics, caches and output.
 public type Description = record
   // Canonical CLI name.
@@ -55,7 +49,14 @@ public var ExportNames: array of string := [];
 // Return the targets accepted by this SDK.
 public function Supported(): array of string;
 begin
-  return [HostTarget(), 'freestanding-wasm32', 'wasi-wasm32', 'web-wasm32'];
+  return [
+    'windows-x86_64',
+    'linux-x86_64',
+    'freebsd-x86_64',
+    'freestanding-wasm32',
+    'wasi-wasm32',
+    'web-wasm32'
+  ];
 end function;
 
 // Select Name once before loading any sources. Return false for an unknown name.
@@ -76,7 +77,7 @@ end function;
 // Return whether this invocation checks a WebAssembly target.
 public function Wasm(): boolean;
 begin
-  return Choice <> '';
+  return Choice in ['freestanding-wasm32', 'wasi-wasm32', 'web-wasm32'];
 end function;
 
 // Return the host default or the selected build description.
@@ -94,21 +95,92 @@ begin
     );
   end if;
 
-  const Windows: boolean := OperatingSystem() = 'windows';
-  return Description(
-    Name := HostTarget(), Os := OperatingSystem(), Arch := Architecture,
-    HostInterface := 'native', Format := if Windows then
-      'pe32+'
+  const SelectedName: string := if Choice = '' then
+    HostTarget()
+  else
+    Choice
+  end if;
+  case SelectedName of
+    when 'windows-x86_64':
+      return Description(
+        Name := 'windows-x86_64', Os := 'windows', Arch := Architecture,
+        HostInterface := 'native', Format := 'pe32+', Suffix := '.exe',
+        Abi := 'win64', PointerBytes := 8
+      );
+    when 'linux-x86_64':
+      return Description(
+        Name := 'linux-x86_64', Os := 'linux', Arch := Architecture,
+        HostInterface := 'native', Format := 'elf', Suffix := '',
+        Abi := 'sysv', PointerBytes := 8
+      );
+    when 'freebsd-x86_64':
+      return Description(
+        Name := 'freebsd-x86_64', Os := 'freebsd', Arch := Architecture,
+        HostInterface := 'native', Format := 'elf', Suffix := '',
+        Abi := 'sysv', PointerBytes := 8
+      );
     else
-      'elf'
-    end if,
-    Suffix := ExecutableSuffix(), Abi := if Windows then
-      'win64'
+      const Windows: boolean := OperatingSystem() = 'windows';
+      return Description(
+        Name := HostTarget(), Os := OperatingSystem(), Arch := Architecture,
+        HostInterface := 'native', Format := if Windows then
+          'pe32+'
+        else
+          'elf'
+        end if,
+        Suffix := ExecutableSuffix(), Abi := if Windows then
+          'win64'
+        else
+          'sysv'
+        end if,
+        PointerBytes := 8
+      );
+  end case;
+end function;
+
+// Return whether the selected build target is Windows.
+public function IsWindows(): boolean;
+begin
+  return Current().Os = 'windows';
+end function;
+
+// Return whether the selected build target is Linux.
+public function IsLinux(): boolean;
+begin
+  return Current().Os = 'linux';
+end function;
+
+// Return whether the selected build target is FreeBSD.
+public function IsFreebsd(): boolean;
+begin
+  return Current().Os = 'freebsd';
+end function;
+
+// Return whether the selected build target uses the System V AMD64 ABI.
+public function IsSysv(): boolean;
+begin
+  return Current().Os in ['linux', 'freebsd'];
+end function;
+
+// Return whether the selected build target is a POSIX environment.
+public function IsPosix(): boolean;
+begin
+  return Current().Os in ['linux', 'freebsd', 'wasi'];
+end function;
+
+// Return the C library candidate tag for the active build target.
+public function LibraryOs(): uint64;
+begin
+  case Current().Os of
+    when 'windows':
+      return cast OsWindows as uint64;
+    when 'linux':
+      return cast OsLinux as uint64;
+    when 'freebsd':
+      return cast OsFreebsd as uint64;
     else
-      'sysv'
-    end if,
-    PointerBytes := 8
-  );
+      return cast 0 as uint64;
+  end case;
 end function;
 
 // Return the identity of the selected target, ABI and instruction profile.
@@ -131,13 +203,13 @@ public function WorkerMathImport(
   Types: array of string
 ): boolean;
 begin
-  const Windows: boolean := LibraryOs = cast OsWindows as uint64;
-  const ExpectedFile: string := if Windows then
-    'ucrtbase.dll'
-  else
-    'libm.so.6'
-  end if;
-  if FileName <> ExpectedFile.ToUtf8Bytes() then
+  const ExpectedFile: string := case Current().Os of
+    when 'windows': 'ucrtbase.dll';
+    when 'linux': 'libm.so.6';
+    when 'freebsd': 'libm.so.5';
+    else '';
+  end case;
+  if (ExpectedFile = '') or (FileName <> ExpectedFile.ToUtf8Bytes()) then
     return false;
   end if;
 

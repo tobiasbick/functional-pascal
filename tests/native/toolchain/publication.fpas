@@ -16,7 +16,7 @@ uses Std.Text.Utf8 as Utf8;
 uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
 uses Tests.Native.Toolchain.Elf as Elf;
 
-#if target.os = 'linux'
+#if target.os = 'linux' or target.os = 'freebsd'
 @Test.Fact
 procedure LoadsScalarSdkMathAtStartForWorkerGroups();
 begin
@@ -26,7 +26,17 @@ begin
     'tests/fpas/runtime/task-batch-math.fpas'
   );
   Harness.Compile(Work.Directory, Fixture, 'grouped');
-  Assert.IsTrue('libm.so.6' in Elf.Dependencies(Harness.Join(Work.Directory, 'grouped')));
+  const MathLib: string := if Process.Platform() = 'freebsd' then
+    'libm.so.5'
+  else
+    'libm.so.6'
+  end if;
+  const LibC: string := if Process.Platform() = 'freebsd' then
+    'libc.so.7'
+  else
+    'libc.so.6'
+  end if;
+  Assert.IsTrue(MathLib in Elf.Dependencies(Harness.Join(Work.Directory, 'grouped')));
 
   Harness.Write(
     Work.Directory, 'scalar.fpas',
@@ -35,7 +45,12 @@ begin
     'end program;'#10
   );
   Harness.Compile(Work.Directory, 'scalar.fpas', 'scalar');
-  Assert.Equal(['libc.so.6'], Elf.Dependencies(Harness.Join(Work.Directory, 'scalar')));
+  const ExpectedDeps: array of string := if Process.Platform() = 'freebsd' then
+    [LibC, 'libthr.so.3']
+  else
+    [LibC]
+  end if;
+  Assert.Equal(ExpectedDeps, Elf.Dependencies(Harness.Join(Work.Directory, 'scalar')));
 end procedure;
 #endif
 // Scan the published bytes once for symbols from the bootstrap emitter.
@@ -187,7 +202,8 @@ begin
     'program CuiSmoke;'#10 +
     'library Cui'#10 +
     '  windows ''./missing.dll'', ''./Grüße-cui.dll'';'#10 +
-    '  linux ''./missing.so'', ''./Grüße-libcui.so'';'#10'end library;'#10 +
+    '  linux ''./missing.so'', ''./Grüße-libcui.so'';'#10 +
+    '  freebsd ''./missing.so'', ''./Grüße-libcui.so'';'#10'end library;'#10 +
     'function HasExtension(Path: string; Accept: string): uint8 external Cui name ''cui_path_has_extension'';'#10 +
     'begin'#10 +
     '  if (HasExtension(''example.PNG'', ''png'') <> 1) or (HasExtension(''example.txt'', ''png'') <> 0) then'#10 +
@@ -259,8 +275,18 @@ begin
   using const Reader: FsNative.Reader := File.OpenRead(Image).Unwrap();
   Assert.Equal(Magic, File.ReadChunk(Reader, cast Magic.Length() as uint64).Unwrap());
   if not Windows then
+    const LibC: string := if Process.Platform() = 'freebsd' then
+      'libc.so.7'
+    else
+      'libc.so.6'
+    end if;
+    const ExpectedDeps: array of string := if Process.Platform() = 'freebsd' then
+      [LibC, 'libthr.so.3']
+    else
+      [LibC]
+    end if;
     for Executable: string in [Image, Compiler] do
-      Assert.Equal(['libc.so.6'], Elf.Dependencies(Executable));
+      Assert.Equal(ExpectedDeps, Elf.Dependencies(Executable));
     end for;
   end if;
   const Run: Child.RunOutput := Child.RunWithOptions(

@@ -18,6 +18,7 @@ uses Runtime.Memory as Mem;
 
 library LibC
   linux 'libc.so.6';
+  freebsd 'libc.so.7';
 end library;
 
 @Rt.Routine
@@ -177,7 +178,12 @@ begin
     Faults.Local(Reply, cast 2 as uint64);
     return;
   end if;
-  const File: int32 := NewQueue(cast 526336 as int32); // IN_CLOEXEC | IN_NONBLOCK.
+#if target.os = 'freebsd'
+  const QueueFlags: int32 := cast $100004 as int32;
+#else
+  const QueueFlags: int32 := cast 526336 as int32;
+#endif
+  const File: int32 := NewQueue(QueueFlags); // IN_CLOEXEC | IN_NONBLOCK.
   if File < cast 0 as int32 then
     Faults.Native(Reply, Faults.Last());
     Mem.Free(Replacement);
@@ -396,7 +402,12 @@ begin
     Faults.Local(Reply, cast 4 as uint64);
   else
     const Code: uint64 := Faults.Last();
-    if Code <> cast 4 as uint64 and Code <> cast 11 as uint64 then
+#if target.os = 'freebsd'
+    const AgainCode: uint64 := cast 35 as uint64;
+#else
+    const AgainCode: uint64 := cast 11 as uint64;
+#endif
+    if Code <> cast 4 as uint64 and Code <> AgainCode then
       Faults.Native(Reply, Code);
     end if;
   end if;

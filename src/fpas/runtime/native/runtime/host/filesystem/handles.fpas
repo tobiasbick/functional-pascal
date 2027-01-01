@@ -255,7 +255,7 @@ begin
       return;
     end if;
     const Body: Mem.Address := Addressing.At(Request, Layout.HostReqBody);
-#if target.os = 'linux'
+#if (target.os = 'linux') or (target.os = 'freebsd')
     if Mode = cast 9 as uint64 then
       const Sent: uint64 := Signals.Send(
         Os.Fd(Reader),

@@ -6,23 +6,36 @@ uses Compiler.Backend.Code as Code;
 uses Compiler.Backend.Code.Buffer as Buffer;
 uses Compiler.Backend.Code.Fixups as Fixups;
 uses Compiler.Backend.Code.Platform as Platform;
-uses Compiler.Backend.Formats.Elf.Glibc as Loader;
+uses Compiler.Backend.Formats.Elf.FreeBsd as FreeBsd;
+uses Compiler.Backend.Formats.Elf.Glibc as Glibc;
 uses Compiler.Backend.Formats.Elf.Headers as Headers;
+uses Compiler.Backend.Formats.Elf.Policy as Policy;
 uses Compiler.Backend.X64.Encoding as Encoding;
 uses Compiler.Backend.X64.Globals as Globals;
+uses Compiler.Source.Target as Target;
 uses Runtime.Memory as Mem;
 
 // Offset of the first emitted byte after reserving the ELF headers.
 public const CodeStart: uint64 := cast Headers.PageSize as uint64;
 
+function SelectLoader(): Policy.Loader;
+begin
+  if Target.IsFreebsd() then
+    return FreeBsd.Loader();
+  end if;
+
+  return Glibc.Loader();
+end function;
+
 // Copy the ELF header and program headers to the start of the image.
-procedure PutHeader(Output: Mem.Address; Layout: array of int64);
+procedure PutHeader(Output: Mem.Address; Loader: Policy.Loader; Layout: array of int64);
 begin
   const Header: array of uint8 := Headers.Header(
     Layout,
     Loader.Interpreter,
     Loader.OsAbi,
-    Encoding.ElfMachine
+    Encoding.ElfMachine,
+    Loader.Note
   );
   var Offset: int64 := 0;
   while Offset < Header.Length() do
@@ -33,6 +46,7 @@ end procedure;
 
 function Assemble(State: Mem.Address; Dynamic: Mem.Address): string;
 begin
+  const Loader: Policy.Loader := SelectLoader();
   const Output: Mem.Address := Code.Output(State);
   const ExecutableEnd: uint64 := Buffer.Length(Output);
   Buffer.Align(Output, cast Headers.PageSize as uint64);
@@ -74,7 +88,7 @@ begin
   end if;
 
   PutHeader(
-    Output, [
+    Output, Loader, [
       cast ExecutableEnd as int64,
       cast Writable as int64,
       cast Buffer.Length(Output) as int64,

@@ -440,11 +440,18 @@ The writer separates code from writable data. Each loader import belongs to the 
 
 ## ELF linking
 
-On Linux the image base is `0x400000` and code starts at file offset 4096.
+On Linux and FreeBSD, the image base is `0x400000` and code starts at file offset 4096.
 The loader resolves symbols into GOT entries in the writable segment.
 The run path includes `$ORIGIN`.
 
+- Linux (`Elf.Glibc`) sets `EI_OSABI` to `0`, `PT_INTERP` to `/lib64/ld-linux-x86-64.so.2`, and GNU symbol versions (`GLIBC_2.3`).
+- FreeBSD (`Elf.FreeBsd`) sets `EI_OSABI` to `9`, `PT_INTERP` to `/libexec/ld-elf.so.1`, and a `NT_FREEBSD_ABI_TAG` `PT_NOTE`.
+  It emits `libc.so.7` `FBSD_1.2` through `FBSD_1.8` symbol version needs (`FBSD_1.5` for 64-bit `stat`, `dirent`, and `kevent`) with zero `GLIBC_*` entries.
+  It exports `environ` and `__progname`, and links `libc.so.7`, `libm.so.5`, `libthr.so.3`, `libssl.so.35`, and `libcrypto.so.35`.
+
+- [Shared ELF loader policy and symbol tables](../../../../src/fpas/compiler/compiler/backend/formats/elf/policy.fpas)
 - [glibc interpreter, supported libraries, and loader tables](../../../../src/fpas/compiler/compiler/backend/formats/elf/glibc.fpas)
+- [FreeBSD interpreter, ABI note, supported libraries, and loader tables](../../../../src/fpas/compiler/compiler/backend/formats/elf/freebsd.fpas)
 - [ELF image assembly](../../../../src/fpas/compiler/compiler/backend/formats/elf/writer.fpas)
 
 ## Executable headers

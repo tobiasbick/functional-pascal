@@ -7,6 +7,7 @@ uses Std.Math.Signs as Signs;
 library PlatformMath
   windows 'ucrtbase.dll';
   linux 'libm.so.6';
+  freebsd 'libm.so.5';
 end library;
 
 // The ratio of a circle's circumference to its diameter.

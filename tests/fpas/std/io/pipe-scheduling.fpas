@@ -145,7 +145,7 @@ function IdleDeadlines(Address: string): result of (boolean, Fs.IoError);
 begin
   using const Listener: Pipes.Handle := try Pipes.Listen(Address);
   using const First: Pipes.Handle := try Pipes.Connect(Address, Deadline);
-#if target.os = 'linux'
+#if target.os = 'linux' or target.os = 'freebsd'
   // The Unix listener accepts one queued connection plus one backlog entry.
   using const Second: Pipes.Handle := try Pipes.Connect(Address, Deadline);
 #endif

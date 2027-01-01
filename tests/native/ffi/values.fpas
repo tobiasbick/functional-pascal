@@ -10,6 +10,7 @@ uses Std.Text.Strings as Strings;
 library Values
   windows 'fpas-ffi-values.dll';
   linux 'libfpas-ffi-values.so';
+  freebsd 'libfpas-ffi-values.so';
 end library;
 
 type Handle = opaque;

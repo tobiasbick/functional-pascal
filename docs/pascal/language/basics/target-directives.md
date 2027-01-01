@@ -21,6 +21,12 @@ library Host
 end library;
 
 function NativeProcessId(): int32 external Host name 'getpid';
+#elsif target.os = 'freebsd' and target.arch = 'x86_64'
+library Host
+  freebsd 'libc.so.7';
+end library;
+
+function NativeProcessId(): int32 external Host name 'getpid';
 #else
 #error 'Unsupported target for ProcessId'
 #endif
@@ -49,7 +55,7 @@ process found
 
 | Property | Native host | [WebAssembly checks](../../program-structure/cli/cli.md#webassembly-checks) |
 | --- | --- | --- |
-| `target.os` | `'windows'` or `'linux'`. WSL uses `'linux'`. | `'freestanding'`, `'wasi'` or `'web'` |
+| `target.os` | `'windows'`, `'linux'`, or `'freebsd'`. WSL uses `'linux'`. | `'freestanding'`, `'wasi'` or `'web'` |
 | `target.arch` | `'x86_64'` | `'wasm32'` |
 
 Compare either property with a single-quoted string using `=` or `<>`. Combine

@@ -6,6 +6,7 @@ uses Std.Process as Process;
 
 library Fixture
   linux 'libfpas-test-missing-file.so', 'libfpas-native-fixture.so';
+  freebsd 'libfpas-test-missing-file.so', 'libfpas-native-fixture.so';
   windows 'fpas-test-missing-file.dll', 'fpas-native-fixture.dll';
 end library;
 

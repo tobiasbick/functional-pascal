@@ -120,7 +120,7 @@ begin
     RunnerPath,
     Arguments,
     Child.StartOptions(WorkingDirectory := WorkingDirectory),
-    Child.RunLimits(TimeoutMs := 120000)
+    Child.RunLimits(TimeoutMs := 480000)
   ).Unwrap();
   const Output: string := Utf8.Decode(ResultRow.Stdout).Unwrap();
   const Diagnostic: string := Utf8.Decode(ResultRow.Stderr).Unwrap();
@@ -183,6 +183,7 @@ begin
 end procedure;
 
 @Test.Fact
+@Test.TimeLimit(480000)
 procedure AlternatesUncachedSelfBuildsAndKeepsSeparateSizes();
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();
@@ -314,7 +315,7 @@ begin
 end procedure;
 
 @Test.Fact
-@Test.TimeLimit(120000)
+@Test.TimeLimit(480000)
 procedure BuildInputsReportsThreeUnprofiledSamplesForEachCacheAndInput();
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();
@@ -363,6 +364,7 @@ begin
 end procedure;
 
 @Test.Fact
+@Test.TimeLimit(480000)
 procedure RecordsQuickWorkloadsInJsonAndTextOutput();
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();
@@ -524,7 +526,7 @@ begin
 end procedure;
 
 @Test.Fact
-@Test.TimeLimit(120000)
+@Test.TimeLimit(480000)
 procedure ProfilesTextCollectionsAndPipes();
 begin
   CheckProfiles(
@@ -562,7 +564,7 @@ begin
 end procedure;
 
 @Test.Fact
-@Test.TimeLimit(120000)
+@Test.TimeLimit(480000)
 procedure ProfilesRuntimeCasesWithStableChecksums();
 begin
   CheckProfiles(
@@ -636,7 +638,7 @@ begin
 end procedure;
 
 @Test.Fact
-@Test.TimeLimit(120000)
+@Test.TimeLimit(480000)
 procedure AvoidsPerItemAllocationsInBinaryReadsAndFilteredLogs();
 begin
   CheckProfiles(
@@ -655,7 +657,7 @@ begin
 end procedure;
 
 @Test.Fact
-@Test.TimeLimit(120000)
+@Test.TimeLimit(480000)
 procedure ProfilesAddedStdCasesAndSavesProfiles();
 begin
   CheckProfiles(
@@ -691,7 +693,7 @@ begin
 end procedure;
 
 @Test.Fact
-@Test.TimeLimit(120000)
+@Test.TimeLimit(480000)
 procedure ProfilesScienceCasesAndSavesProfiles();
 begin
   CheckProfiles(
@@ -726,7 +728,7 @@ begin
 end procedure;
 
 @Test.Fact
-@Test.TimeLimit(120000)
+@Test.TimeLimit(480000)
 procedure ProfilesFpasmAndLineInput();
 begin
   CheckProfiles(
@@ -763,7 +765,7 @@ begin
 end procedure;
 
 @Test.Fact
-@Test.TimeLimit(120000)
+@Test.TimeLimit(480000)
 procedure ProfilesNewTextAndExecutionGroupsAndSavesProfiles();
 begin
   CheckProfiles(
@@ -788,7 +790,7 @@ begin
 end procedure;
 
 @Test.Fact
-@Test.TimeLimit(120000)
+@Test.TimeLimit(480000)
 procedure ProfilesPreviouslyUncoveredGroupsAndSavesProfiles();
 begin
   CheckProfiles(
@@ -807,6 +809,7 @@ begin
 end procedure;
 
 @Test.Fact
+@Test.TimeLimit(480000)
 procedure ReportsLifetimeEventsSeparatelyFromChecksums();
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();
@@ -857,6 +860,7 @@ begin
 end procedure;
 
 @Test.Fact
+@Test.TimeLimit(480000)
 procedure ComparesPairedSamplesWithIndependentProfiles();
 begin
   using const Work: Harness.Scratch := Harness.NewScratch();

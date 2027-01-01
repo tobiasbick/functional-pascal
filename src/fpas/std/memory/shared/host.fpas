@@ -267,19 +267,30 @@ end function;
 #else
 library LibC
   linux 'libc.so.6';
+  freebsd 'libc.so.7';
 end library;
 
+#if target.os = 'freebsd'
+const OpenCreate: int32 := $200; // O_CREAT.
+const OpenExclusive: int32 := $800; // O_EXCL.
+const StatSize: int64 := 224;
+const StatUidOffset: int64 := 28;
+const StatSizeOffset: int64 := 112;
+const ErrNameTooLong: int32 := 63;
+#else
 library LibRt
   linux 'librt.so.1';
 end library;
 
-const OpenReadWrite: int32 := 2; // O_RDWR.
 const OpenCreate: int32 := 64; // O_CREAT.
 const OpenExclusive: int32 := 128; // O_EXCL.
-const ModeOwnerReadWrite: uint32 := 384; // 0600 owner-only.
 const StatSize: int64 := 144;
 const StatUidOffset: int64 := 28;
 const StatSizeOffset: int64 := 48;
+const ErrNameTooLong: int32 := 36;
+#endif
+const OpenReadWrite: int32 := 2; // O_RDWR.
+const ModeOwnerReadWrite: uint32 := 384; // 0600 owner-only.
 const ProtReadWrite: int32 := 3; // PROT_READ | PROT_WRITE.
 const MapShared: int32 := 1; // MAP_SHARED.
 const MapFailedBits: uint64 := 18446744073709551615;
@@ -288,8 +299,18 @@ const ErrNoEnt: int32 := 2;
 const ErrAcces: int32 := 13;
 const ErrExist: int32 := 17;
 const ErrInval: int32 := 22;
-const ErrNameTooLong: int32 := 36;
 
+#if target.os = 'freebsd'
+@C.SaveError
+function PosixShmOpen(
+  Name: string;
+  OFlag: int32;
+  Mode: uint32
+): int32 external LibC name 'shm_open';
+
+@C.SaveError
+function PosixShmUnlink(Name: string): int32 external LibC name 'shm_unlink';
+#else
 @C.SaveError
 function PosixShmOpen(
   Name: string;
@@ -299,7 +320,7 @@ function PosixShmOpen(
 
 @C.SaveError
 function PosixShmUnlink(Name: string): int32 external LibRt name 'shm_unlink';
-
+#endif
 @C.SaveError
 function PosixFtruncate(Fd: int32; Length: int64): int32 external LibC name 'ftruncate';
 

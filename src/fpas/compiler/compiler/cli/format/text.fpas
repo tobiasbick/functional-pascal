@@ -61,16 +61,22 @@ begin
   const Data: array of uint8 := Document.Text;
   var At: int64 := First;
   var Lines: int64 := 0;
-  var Pieces: array of Piece := [];
+  var Pieces: ArrayList.Buffer of Piece := ArrayList.Empty();
   while At < Past do
     const Stop: int64 := Directives.HiddenPast(Document.Hidden, At);
     if Stop > At then
-      Pieces := Pieces + [Piece(First := At, Past := Stop, Lines := Lines, Hidden := true)];
+      ArrayList.Append(
+        var Pieces,
+        Piece(First := At, Past := Stop, Lines := Lines, Hidden := true)
+      );
       Lines := 0;
       At := Stop;
     elsif Data[At] = 47 then
       const EndLine: int64 := Text.LinePast(Data, At);
-      Pieces := Pieces + [Piece(First := At, Past := EndLine, Lines := Lines, Hidden := false)];
+      ArrayList.Append(
+        var Pieces,
+        Piece(First := At, Past := EndLine, Lines := Lines, Hidden := false)
+      );
       Lines := 0;
       At := EndLine;
     else
@@ -82,7 +88,7 @@ begin
     end if;
   end while;
 
-  return Gap(Pieces := Pieces, Lines := Lines);
+  return Gap(Pieces := ArrayList.Finish(Pieces), Lines := Lines);
 end function;
 
 // Read the active tokens and exact comment and directive spans in Document.

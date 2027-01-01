@@ -115,7 +115,7 @@ begin
   );
 end procedure;
 
-#if target.os = 'linux'
+#if target.os = 'linux' or target.os = 'freebsd'
 procedure Configure(Data: Storage.View);
 begin
   const Target: Display.Mode := Display.Mode.Borderless;
@@ -748,7 +748,7 @@ begin
   OverflowPayloads();
   ClipboardMachine();
   SynchronousHooks();
-#if target.os = 'linux'
+#if target.os = 'linux' or target.os = 'freebsd'
   Require(X11.MapWait(false, 0) = 3000, 'X11 map budget');
   Require(X11.MapWait(false, 2999) = 1, 'last X11 millisecond');
   Require(X11.MapWait(false, 3000) = 0, 'X11 map deadline');

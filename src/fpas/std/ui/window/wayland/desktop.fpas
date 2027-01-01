@@ -2,7 +2,7 @@
 
 unit Std.Ui.Window.Wayland.Desktop;
 
-#if target.os = 'linux'
+#if (target.os = 'linux') or (target.os = 'freebsd')
 uses Std.Interop.C as C;
 uses Std.Time as Time;
 uses Std.Ui.Window.Model as Model;
@@ -19,8 +19,14 @@ uses Std.Ui.Window.Wayland.Text as Text;
 
 library Native
   linux 'libwayland-client.so.0';
+  freebsd 'libwayland-client.so.0';
 end library;
 
+#if target.os = 'freebsd'
+const ErrAgain: int32 := 35;
+#else
+const ErrAgain: int32 := 11;
+#endif
 function Connect(Name: uint64): uint64 external Native name 'wl_display_connect';
 
 procedure Disconnect(Display: uint64) external Native name 'wl_display_disconnect';
@@ -35,7 +41,7 @@ public function SetTitle(Data: Storage.View; Title: string): result of (boolean,
 begin
   using const Name: C.Block of C.Char := C.TextBlock(Title);
   Client.Send(C.Load(Data.Wayland.Top), 2, [Protocol.Argument(Text := Some(Name.Address()))]);
-  if (Flush(C.Load(Data.Instance)) < 0) and (C.LastError() <> 11) then
+  if (Flush(C.Load(Data.Instance)) < 0) and (C.LastError() <> ErrAgain) then
     return Error(Model.WindowError.Closed);
   end if;
 

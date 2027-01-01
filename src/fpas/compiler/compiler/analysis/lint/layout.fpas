@@ -47,6 +47,7 @@ end function;
 
 procedure NoteDirectories(
   var Directories: Maps.Table of (string, Directory);
+  var Walked: dict of string to boolean;
   Root: string;
   RootKey: string;
   Source: Lint.Source
@@ -73,10 +74,11 @@ begin
       Maps.Set(var Directories, DirectoryKey, Folder);
     end if;
 
-    if Outside or (DirectoryKey = RootKey) then
+    if Outside or (DirectoryKey = RootKey) or (DirectoryKey in Walked) then
       return;
     end if;
 
+    Walked[DirectoryKey] := true;
     Child := Parent;
   end while;
 end procedure;
@@ -90,6 +92,7 @@ public function Find(
 begin
   var Findings: ArrayList.Buffer of Lint.Finding := ArrayList.Empty();
   var Directories: Maps.Table of (string, Directory) := Maps.Empty(Maps.HashText);
+  var Walked: dict of string to boolean := [:];
   const Root: string := Paths.Absolute(
     if ContextRoot = '' then
       '.'
@@ -102,7 +105,7 @@ begin
     Inputs.OnPulse();
     const Source: Lint.Source := Sources[Path];
     const Key: string := Lint.Relative(ContextRoot, Path);
-    NoteDirectories(var Directories, Root, RootKey, Source);
+    NoteDirectories(var Directories, var Walked, Root, RootKey, Source);
     if not Source.TestOnly then
       const Count: int64 := CodeLines(Source.Header.Bytes);
       if Count > Limits.Lines then

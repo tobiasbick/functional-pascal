@@ -80,7 +80,7 @@ begin
   Harness.Run(Work.Directory, 'fixture.exe', [], 0, '', []);
 end procedure;
 #endif
-#if target.os = 'linux'
+#if target.os = 'linux' or target.os = 'freebsd'
 @Test.Theory
 @Test.InlineData('do', 'CLI001', 2)
 @Test.InlineData('check', 'FP3003', 1)
@@ -149,7 +149,7 @@ begin
   var Status: option of Child.ExitStatus := None;
   Capture(Running, 'CON_READY', var Output, var ErrorOutput, var Status);
   InputText(Running, 'aü'#3#27'[A'#13#127);
-#if target.os = 'linux'
+#if target.os = 'linux' or target.os = 'freebsd'
   InputText(Running, #27'[Z'#27'[15~'#27'[<0;5;3M'#27'[<32;6;4M'#27'[<0;5;3m'#27'[<64;5;3M');
 #endif
   Capture(Running, 'CON_RESIZE', var Output, var ErrorOutput, var Status);
@@ -310,7 +310,7 @@ begin
   Assert.Empty(ErrorOutput);
 end procedure;
 
-#if target.os = 'linux'
+#if target.os = 'linux' or target.os = 'freebsd'
 @Test.Theory
 @Test.InlineData('terminate')
 @Test.InlineData('abandon')
@@ -494,7 +494,7 @@ begin
     'function GetStdHandle(Which: int32): uint64 external Kernel32 name ''GetStdHandle'';'#10
     'function CloseHandle(H: uint64): int32 external Kernel32 name ''CloseHandle'';'#10
     '#else'#10
-    'library LibC linux ''libc.so.6''; end library;'#10
+    'library LibC linux ''libc.so.6''; freebsd ''libc.so.7''; end library;'#10
     'function CloseFd(Fd: int32): int32 external LibC name ''close'';'#10
     '#endif'#10
     'begin'#10

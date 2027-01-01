@@ -112,6 +112,7 @@ end function;
 #else
 library LibC
   linux 'libc.so.6';
+  freebsd 'libc.so.7';
 end library;
 
 @Rt.Routine
@@ -133,10 +134,15 @@ function Compare(A: Mem.Address; B: Mem.Address): int32 external LibC name 'strc
 @Rt.Routine
 public function Clock(Value: Mem.Address; Wall: boolean): boolean;
 begin
+#if target.os = 'freebsd'
+  const MonotonicId: int32 := cast 4 as int32;
+#else
+  const MonotonicId: int32 := cast 1 as int32;
+#endif
   const Id: int32 := if Wall then
     cast 0 as int32
   else
-    cast 1 as int32
+    MonotonicId
   end if;
   // A Linux timespec needs two words. The caller only supplies space for the result.
   const Stamp: Mem.Address := Mem.Stack(16);
@@ -185,9 +191,14 @@ begin
     return Flags;
   end if;
 
+#if target.os = 'freebsd'
+  const WinsizeIoctl: uint64 := cast $40087468 as uint64;
+#else
+  const WinsizeIoctl: uint64 := cast 21523 as uint64;
+#endif
   if not HasColorTerm or Control(
     cast 2 as int32,
-    cast 21523 as uint64,
+    WinsizeIoctl,
     Scratch
   ) <> cast 0 as int32
   then

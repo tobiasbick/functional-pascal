@@ -2,7 +2,7 @@
 
 unit Std.Ui.Window.Wayland.Input;
 
-#if target.os = 'linux'
+#if (target.os = 'linux') or (target.os = 'freebsd')
 uses Std.Interop.C as C;
 uses Std.Time as Time;
 uses Std.Ui.Window.Events as Events;

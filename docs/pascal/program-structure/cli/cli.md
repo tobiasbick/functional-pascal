@@ -3,7 +3,7 @@
 ## Compiler invocation
 
 With an [extracted SDK](../build/distribution.md#release-archives) on your `PATH`, run `fpas`.
-In a source checkout, run `bin/fpas` on Linux or WSL and `.\bin\fpas.exe` in Windows PowerShell.
+In a source checkout, run `bin/fpas` on Linux, FreeBSD, or WSL, and `.\bin\fpas.exe` in Windows PowerShell.
 The examples below use Linux paths in a source checkout.
 To update the compiler itself, [bootstrap the checkout](../build/bootstrap.md#verify-a-change) once.
 Then run [`fpas sdk build`](../build/sdk-driver.md) from the repository root.
@@ -29,8 +29,10 @@ By default, `build`, `run` and `test` use development mode and can reuse [unit o
 Pass `--release` to enable whole-program optimization. Use this mode to measure program performance.
 For a single program source, `--exe` makes the default executable output explicit.
 Use `--target TARGET` with `check` or `build` for a source, project or workspace.
-The default is the native host shown by `fpas env`, either `linux-x86_64` or `windows-x86_64`.
-Only the native host accepts `--exe`.
+Native builds accept `windows-x86_64`, `linux-x86_64`, and `freebsd-x86_64`.
+`runtime build` and `runtime std-lib` also accept `--target TARGET` for those three native targets.
+The default is the native host shown by `fpas env`.
+Native x86-64 targets accept `--exe`. WebAssembly targets reject it.
 
 Project and workspace builds use their manifest output paths by default.
 To override them, pass a filename for a program project or a directory for a test project or workspace.
@@ -150,14 +152,14 @@ The program inherits the caller's working directory and, in text mode, standard 
 Use `--stdin-mode=null` to supply EOF. The default is `--stdin-mode=inherit`.
 `--timeout-ms N` stops the child process tree after N milliseconds of execution
 and returns 124. Compilation time is excluded. Zero disables the timeout by default.
-`fpas run` returns the program's exit code from 0 to 255. On Linux, a signal
+`fpas run` returns the program's exit code from 0 to 255. On Linux and FreeBSD, a signal
 exit uses 128 plus the signal number. Build errors use the compiler
 diagnostics and prevent the program from starting. A runtime failure writes
 its stack trace to stderr. See [runtime diagnostics](../compiler/native-compiler.md#runtime-diagnostics).
 
 FPAS adds the directory containing the compiler to the child's library
 search path. This makes SDK libraries such as `libcui.so` and `cui.dll`
-available. It keeps existing `LD_LIBRARY_PATH` entries on Linux and `PATH`
+available. It keeps existing `LD_LIBRARY_PATH` entries on Linux and FreeBSD and `PATH`
 entries on Windows.
 
 The [launcher](../../../../src/fpas/compiler/compiler/cli/run/launch.fpas) reuses

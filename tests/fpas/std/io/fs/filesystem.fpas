@@ -213,7 +213,7 @@ begin
     File.LockWithin(AliasPath, 0) is Error(Fs.IoError.WrongType),
     'a file lock rejects symbolic links'
   );
-  if Process.Platform() = 'linux' then
+  if Process.Platform() <> 'windows' then
     var LongTarget: string := 'file';
     for Index: int64 := 1 to 40 do
       LongTarget := 'missing/' + LongTarget;

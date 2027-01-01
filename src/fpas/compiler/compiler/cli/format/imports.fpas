@@ -2,6 +2,7 @@
 
 unit Compiler.Cli.Format.Imports;
 
+uses Std.Collections.ArrayList as ArrayList;
 uses Std.Collections.Arrays as Arrays;
 uses Std.Text.Builder as Builder;
 
@@ -175,16 +176,17 @@ end function;
 
 procedure FinishGroup(
   Data: array of uint8;
-  Group: array of Import;
+  Group: ArrayList.Buffer of Import;
   Ending: string;
-  var Edits: array of Edit
+  var Edits: ArrayList.Buffer of Edit
 );
 begin
-  if Group.Length() = 0 then
+  if ArrayList.Length(Group) = 0 then
     return;
   end if;
-  var First: int64 := Group[0].First;
-  var Past: int64 := Group[Group.Length() - 1].Past;
+  const Items: array of Import := ArrayList.Finish(Group);
+  var First: int64 := Items[0].First;
+  var Past: int64 := Items[Items.Length() - 1].Past;
   var Output: Builder.Buffer := Builder.Empty();
   if First > Text.LineStart(Data, First) then
     while (First > 0) and Horizontal(Data[First - 1]) do
@@ -194,7 +196,7 @@ begin
     Builder.Append(var Output, Ending);
   end if;
 
-  const Sorted: array of Import := Arrays.SortBy(Group, Before);
+  const Sorted: array of Import := Arrays.SortBy(Items, Before);
   for Index: int64 := 0 to Sorted.Length() - 1 do
     if Index > 0 then
       Builder.Append(var Output, Ending);
@@ -214,9 +216,10 @@ begin
   end if;
   const Replacement: string := Builder.Finish(Output);
   if Replacement <> Text.Decode(Data, First, Past) then
-    Edits := Edits + [
-      Edit(First := First, Past := Past, Keyword := Group[0].Keyword, Replacement := Replacement)
-    ];
+    ArrayList.Append(
+      var Edits,
+      Edit(First := First, Past := Past, Keyword := Items[0].Keyword, Replacement := Replacement)
+    );
   end if;
 end procedure;
 
@@ -233,8 +236,8 @@ begin
   end if;
 
   var PreviousPast: int64 := Tokens.Read(Document, Heading.Range.EndByte).Past;
-  var Group: array of Import := [];
-  var Edits: array of Edit := [];
+  var Group: ArrayList.Buffer of Import := ArrayList.Empty();
+  var Edits: ArrayList.Buffer of Edit := ArrayList.Empty();
   for Item: Nodes.UsesItem in Heading.UsesItems do
     if Item.Implicit then
       continue;
@@ -243,22 +246,23 @@ begin
     const Past: int64 := Tokens.Read(Document, Item.AliasSpan.EndByte).Past;
     if CrossesDirective(Document, Keyword, Past) then
       FinishGroup(Document.Text, Group, Ending, var Edits);
-      Group := [];
+      ArrayList.Clear(var Group);
       PreviousPast := Past;
       continue;
     end if;
     const Row: Import := ReadImport(Document, Item, Keyword, Past, PreviousPast);
-    if (Group.Length() > 0) and not InSameGroup(Document, Group[Group.Length() - 1], Row) then
+    const GroupLen: int64 := ArrayList.Length(Group);
+    if (GroupLen > 0) and not InSameGroup(Document, ArrayList.Get(Group, GroupLen - 1), Row) then
       FinishGroup(Document.Text, Group, Ending, var Edits);
-      Group := [];
+      ArrayList.Clear(var Group);
     end if;
 
-    Group := Group + [Row];
+    ArrayList.Append(var Group, Row);
     PreviousPast := Row.Past;
   end for;
 
   FinishGroup(Document.Text, Group, Ending, var Edits);
-  return Edits;
+  return ArrayList.Finish(Edits);
 end function;
 
 end unit;

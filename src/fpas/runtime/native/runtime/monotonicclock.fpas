@@ -21,6 +21,7 @@ function QueryCounter(Target: Mem.Address): int32 external Kernel32 name 'QueryP
 #else
 library LibC
   linux 'libc.so.6';
+  freebsd 'libc.so.7';
 end library;
 
 @Rt.Routine
@@ -67,6 +68,13 @@ begin
   end if;
   const Seconds: uint64 := Ticks div Frequency;
   const Fraction: uint64 := ((Ticks mod Frequency) * Second) div Frequency;
+#elsif target.os = 'freebsd'
+  if GetTime(cast 4 as int32, Scratch) <> cast 0 as int32 then
+    return false;
+  end if;
+
+  const Seconds: uint64 := Mem.LoadU64(Scratch, cast 0 as uint64);
+  const Fraction: uint64 := Mem.LoadU64(Scratch, cast 8 as uint64);
 #else
   if GetTime(cast 1 as int32, Scratch) <> cast 0 as int32 then
     return false;
@@ -81,6 +89,31 @@ begin
 
   Mem.StoreU64(Value, cast 0 as uint64, Seconds * Second + Fraction);
   return true;
+end function;
+
+// Write a low-overhead monotonic timestamp in nanoseconds at Value for high-frequency profiling.
+// Uses CLOCK_PROCESS_CPUTIME_ID on FreeBSD so virtualized HPET/ACPI clocks avoid an MMIO read per event.
+@Rt.Routine
+public function ReadFast(Scratch: Mem.Address; Value: Mem.Address): boolean;
+begin
+#if target.os = 'freebsd'
+  const Second: uint64 := cast 1000000000 as uint64;
+  const MaxValue: uint64 := cast 18446744073709551615 as uint64;
+  if GetTime(cast 15 as int32, Scratch) <> cast 0 as int32 then
+    return false;
+  end if;
+
+  const Seconds: uint64 := Mem.LoadU64(Scratch, cast 0 as uint64);
+  const Fraction: uint64 := Mem.LoadU64(Scratch, cast 8 as uint64);
+  if (Fraction >= Second) or (Seconds > (MaxValue - Fraction) div Second) then
+    return false;
+  end if;
+
+  Mem.StoreU64(Value, cast 0 as uint64, Seconds * Second + Fraction);
+  return true;
+#else
+  return Read(Scratch, Value);
+#endif
 end function;
 
 end unit;

@@ -104,7 +104,7 @@ end function;
 function BitWord(Described: int64): int64;
 begin
   if CLayout.IsEnum(Described) then
-    if TargetInfo.LibraryOs = cast TargetInfo.OsWindows as uint64 then
+    if TargetInfo.LibraryOs() = cast TargetInfo.OsWindows as uint64 then
       return Wire.Int64Type;
     end if;
 

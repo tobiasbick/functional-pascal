@@ -14,10 +14,13 @@ uses Std.Ui.Window.Storage as Storage;
 uses Std.Io.Fs.Directory as Directory;
 uses Std.Io.Fs.File as File;
 uses Std.Text.Strings as Strings;
+#endif
+#if target.os = 'linux' or target.os = 'freebsd'
 uses Std.Ui.Window.X11.Properties as Properties;
 
 library Xcb
   linux 'libxcb.so.1';
+  freebsd 'libxcb.so.1';
 end library;
 
 function Configure(
@@ -194,7 +197,7 @@ begin
   end if;
 end procedure;
 
-#if target.os = 'linux'
+#if target.os = 'linux' or target.os = 'freebsd'
 // Use a dedicated 24-bit TrueColor X server. Read one pixel of this window only.
 procedure ExpectColor(Owner: Window.Handle; Expected: uint32);
 begin
@@ -280,12 +283,16 @@ end procedure;
 
 procedure Report(Count: int64);
 begin
+#if target.os = 'linux'
   const Descriptors: int64 := Directory.List('/proc/self/fd').Unwrap().Length();
   for Line: string in Strings.Split(File.ReadText('/proc/self/status').Unwrap(), #10) do
     if Strings.StartsWith(Line, 'VmRSS:') then
       Console.WriteLn($"cycles={Count} descriptors={Descriptors} {Line}");
     end if;
   end for;
+#else
+  Console.WriteLn($"cycles={Count}");
+#endif
 end procedure;
 #else
 procedure Resize(Owner: Window.Handle; View: Vulkan.Presenter);
@@ -343,7 +350,7 @@ function Exercise(
 ): result of (boolean, Vulkan.VulkanError);
 begin
   Draw(Owner, View, Vulkan.Color(Blue := 1.0));
-#if target.os = 'linux'
+#if target.os = 'linux' or target.os = 'freebsd'
   if '--colors' in Process.Arguments() then
     ExpectColor(Owner, $0000ff);
     Draw(Owner, View, Vulkan.Color(Red := 1.0, Green := 1.0));
@@ -390,7 +397,7 @@ begin
 end procedure;
 
 begin
-#if target.os = 'linux'
+#if target.os = 'linux' or target.os = 'freebsd'
   if '--colors' in Process.Arguments() then
     Cycle(Window.Backend.X11);
   elsif '--cycles' in Process.Arguments() then

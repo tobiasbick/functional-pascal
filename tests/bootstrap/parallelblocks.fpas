@@ -142,7 +142,7 @@ end procedure;
   'cannot capture a mutable or resource'
 )
 @Test.InlineData(
-  'library PlatformMath windows ''ucrtbase.dll''; linux ''libm.so.6''; end library; function Sin(X: float64): float64 external PlatformMath name ''sin'';',
+  'library PlatformMath windows ''ucrtbase.dll''; linux ''libm.so.6''; freebsd ''libm.so.5''; end library; function Sin(X: float64): float64 external PlatformMath name ''sin'';',
   'parallel const X: float64 := Sin(0.5); end parallel;',
   'FP3070: Parallel initializer X has a forbidden effect: native C call'
 )

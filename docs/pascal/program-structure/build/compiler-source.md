@@ -427,7 +427,7 @@ The semantic driver reads syntax trees from the workspace store, assigns stable 
 - [characters.fpas](../../../../src/fpas/compiler/compiler/source/scanner/characters.fpas) Reads ASCII identifiers and digit runs. It skips separators when it assembles grouped digits.
 - [lineindex.fpas](../../../../src/fpas/compiler/compiler/source/diagnostics/lineindex.fpas) Indexes line starts with `Std.Bytes.Scan.UntilEither` for source locations and stack traces. A CRLF pair starts one new line.
 - [suggestions.fpas](../../../../src/fpas/compiler/compiler/source/diagnostics/suggestions.fpas) Ranks close names and reports unknown members with suggestions and fixes.
-- [target.fpas](../../../../src/fpas/compiler/compiler/source/target.fpas) Provides the target OS, CPU architecture, executable suffix, C library candidate tags, and runtime stack limit.
+- [target.fpas](../../../../src/fpas/compiler/compiler/source/target.fpas) Provides the target OS, CPU architecture, ABI, format, executable suffix, C library candidate tags, and runtime stack limit.
 - [text.fpas](../../../../src/fpas/compiler/compiler/source/text.fpas) Extracts UTF-8 source excerpts and attached comments. Directives, the formatter and the linter share its line boundaries. It finds CR or LF with `Std.Bytes.Scan.UntilEither` and advances across CRLF as a single break.
 - [tokens.fpas](../../../../src/fpas/compiler/compiler/source/scanner/tokens.fpas) Reads tokens with the shared lexical routines.
 - [names.fpas](../../../../src/fpas/compiler/compiler/source/units/names.fpas) Reads qualified unit names and recognizes the reserved SDK prefix.

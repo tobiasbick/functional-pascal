@@ -7,7 +7,7 @@ uses Std.Test.Assert as Assert;
 
 uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
 uses Tests.Native.Process.PtyBytes as Raw;
-#if target.os = 'linux'
+#if target.os = 'linux' or target.os = 'freebsd'
 uses Tests.Native.Process.PosixPty as Pty;
 uses Tests.Native.Process.PosixStdout as PosixStdout;
 #else
@@ -56,7 +56,9 @@ begin
   Assert.Equal(1, Result.ExitCode);
   Assert.StartsWith('fpas-native: ', Result.Stderr);
 end procedure;
+#endif
 
+#if target.os = 'linux' or target.os = 'freebsd'
 @Test.Fact
 procedure LinuxForegroundProcessGroupReceivesTerminalInputAndRestoresOwner();
 begin
@@ -73,6 +75,15 @@ begin
   Assert.IsTrue(Raw.Contains(Finished.Bytes, 'fg-restored-ok'.ToUtf8Bytes()));
 end procedure;
 
+function EchoCanonMask(): uint64;
+begin
+#if target.os = 'freebsd'
+  return cast 264 as uint64;
+#else
+  return cast 10 as uint64;
+#endif
+end function;
+
 @Test.Fact
 procedure LinuxConsoleInteractiveInputResizeAndRestore();
 begin
@@ -84,8 +95,8 @@ begin
   const Ready: array of uint8 := Pty.ReadUntil(Session, 'CON_READY', 10000);
   Assert.IsTrue(Raw.Contains(Ready, (#27'[?1049h').ToUtf8Bytes()));
   Assert.IsTrue(Raw.Contains(Ready, (#27'[3;5HCON_READY').ToUtf8Bytes()));
-  // Raw mode clears ICANON (2) and ECHO (8) while the session is active.
-  Assert.Equal(cast 0 as uint64, Pty.LocalFlags(Session) and cast 10 as uint64);
+  // Raw mode clears ICANON and ECHO while the session is active.
+  Assert.Equal(cast 0 as uint64, Pty.LocalFlags(Session) and EchoCanonMask());
   Assert.IsFalse(Pty.MatchesInitialMode(Session));
 
   Pty.Write(
@@ -113,7 +124,7 @@ begin
 
   const Ready: array of uint8 := Pty.ReadUntil(Session, 'CON_PANIC_READY', 10000);
   Assert.IsTrue(Raw.Contains(Ready, 'CON_PANIC_READY'.ToUtf8Bytes()));
-  Assert.Equal(cast 0 as uint64, Pty.LocalFlags(Session) and cast 10 as uint64);
+  Assert.Equal(cast 0 as uint64, Pty.LocalFlags(Session) and EchoCanonMask());
 
   Pty.Write(Session, '!');
   const Finished: Pty.ExitOutput := Pty.WaitExit(Session, 10000);

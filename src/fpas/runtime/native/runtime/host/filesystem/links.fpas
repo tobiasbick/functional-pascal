@@ -11,8 +11,10 @@ uses Native.Runtime.Utf8 as Utf8;
 uses Runtime as Rt;
 uses Runtime.Layout as Layout;
 uses Runtime.Memory as Mem;
-#if target.os = 'linux'
-uses Native.Runtime.Host.Filesystem.Linux.Stat as LinuxStat;
+#if target.os = 'freebsd'
+uses Native.Runtime.Host.Filesystem.Freebsd.Stat as PosixStat;
+#elsif target.os = 'linux'
+uses Native.Runtime.Host.Filesystem.Linux.Stat as PosixStat;
 #endif
 
 #if target.os = 'windows'
@@ -262,6 +264,7 @@ end procedure;
 #else
 library LibC
   linux 'libc.so.6';
+  freebsd 'libc.so.7';
 end library;
 
 @Rt.Routine
@@ -344,9 +347,9 @@ procedure CreateAt(Name: Mem.Address; Target: Mem.Address; Reply: Mem.Address; M
 begin
   if Mode = cast 2 as uint64 then
     const Info: Mem.Address := Addressing.At(Reply, Layout.HostReplySize);
-    if LinuxStat.Link(Target, Info) <> cast 0 as int32 then
+    if PosixStat.Link(Target, Info) <> cast 0 as int32 then
       Faults.Native(Reply, Faults.Last());
-    elsif LinuxStat.Kind(Info) <> cast 32768 as uint64 then
+    elsif PosixStat.Kind(Info) <> cast 32768 as uint64 then
       Faults.Local(Reply, cast 7 as uint64);
     elsif LinkAt(
       cast -100 as int32,

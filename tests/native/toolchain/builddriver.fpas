@@ -293,11 +293,11 @@ begin
     Repeat.Diagnostic,
     ['Reusing verified self-builds', 'Reusing verified package']
   );
-  const Package: string := if Process.Platform() = 'windows' then
-    'build/fpas-win-x64.zip'
-  else
-    'build/fpas-linux-x64.tar.gz'
-  end if;
+  const Package: string := case Process.Platform() of
+    when 'windows': 'build/fpas-win-x64.zip';
+    when 'freebsd': 'build/fpas-freebsd-x64.tar.gz';
+    else 'build/fpas-linux-x64.tar.gz';
+  end case;
   const Listing: Child.RunOutput := Child.RunWithOptions(
     'tar', ['-tf', Package], Child.StartOptions(WorkingDirectory := Home),
     Child.RunLimits(TimeoutMs := 15000)

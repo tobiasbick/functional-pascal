@@ -2,7 +2,7 @@
 
 unit Std.Audio.Device.Linux.Discovery;
 
-#if target.os = 'linux'
+#if (target.os = 'linux') or (target.os = 'freebsd')
 uses Std.Audio.Device.Linux.PipeWire.Endpoints as Native;
 uses Std.Audio.Device.Linux.Pulse.Endpoints as Pulse;
 uses Std.Audio.Model as Model;

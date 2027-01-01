@@ -1,6 +1,6 @@
 # AGENTS
 
-FPAS is a functional-first Pascal language with selected Ada conventions.
+FPAS is a functional-first Pascal language with selected Ada conventions. Do not assume compatibility with Delphi or Free Pascal.
 The compiler, runtime and standard library use FPAS. A generated C11 snapshot builds Stage 1.
 Start with the [agent reference](docs/pascal/agents/README.md) and load the topics needed for the task.
 

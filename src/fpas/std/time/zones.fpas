@@ -231,7 +231,7 @@ begin
     when Error(const Failure: Fs.IoError):
       return Error(ZoneError.Io(Failure));
   end case;
-#if target.os = 'linux'
+#if (target.os = 'linux') or (target.os = 'freebsd')
   return OpenFrom('/usr/share/zoneinfo', Name);
 #else
   return Error(ZoneError.MissingDatabase);
@@ -285,7 +285,7 @@ begin
     when Error(const Failure: Fs.IoError):
       return Error(ZoneError.Io(Failure));
   end case;
-#if target.os = 'linux'
+#if (target.os = 'linux') or (target.os = 'freebsd')
   return ReadZone('Local', '/etc/localtime');
 #else
   const Data: Rules.Table := Rules.Table(Types := [], Changes := [], Tail := None);

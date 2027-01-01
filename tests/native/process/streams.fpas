@@ -250,7 +250,7 @@ begin
   Assert.Equal([cast 0 as uint8, cast 255 as uint8], Errors);
 end procedure;
 
-#if target.os = 'linux'
+#if target.os = 'linux' or target.os = 'freebsd'
 procedure ExpectSignal(Running: Child.Handle; Number: uint64);
 begin
   for Index: int64 := 1 to 2 do

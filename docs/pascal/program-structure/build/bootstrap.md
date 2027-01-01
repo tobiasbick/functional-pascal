@@ -1,11 +1,12 @@
 # Compiler bootstrap
 
-Build FPAS on x86-64 Linux or WSL with glibc, or on x86-64 Windows with MSVC.
+Build FPAS on x86-64 Linux or WSL with glibc, on x86-64 FreeBSD, or on x86-64 Windows with MSVC.
 On WSL, check out the repository anywhere on the distribution's Linux filesystem and use Linux tools.
 CUI builds without window-system headers or GPU development libraries.
 Desktop applications select Wayland or X11 at runtime through [`Std.Ui.Window`](../../std/ui/window.md).
 See [CUI build](cui-build.md) for the core-only library configuration.
-The Linux bootstrap uses `cc`, `nproc`, `xargs`, `mktemp` and the OpenSSL 3 shared libraries.
+The Linux bootstrap uses `cc`, `nproc`, `xargs`, `mktemp`, and the OpenSSL 3 shared libraries.
+The FreeBSD bootstrap uses `cc` (Clang), `sysctl`, `xargs`, `mktemp`, and the system OpenSSL shared libraries.
 Set `CC` to the name or absolute path of a C compiler to override `cc`.
 The Linux TLS integration tests also require the OpenSSL command-line tool.
 On Windows, the [TLS provider](../runtime/native-tls.md#windows) uses the system libraries.
@@ -15,14 +16,14 @@ porting steps.
 ## Verify a change
 
 Install a C11 toolchain. On Windows, install the x64 C++ build tools and Windows SDK.
-Run `.\bootstrap.ps1` on Windows or `./bootstrap.sh` on Linux or WSL.
+Run `.\bootstrap.ps1` on Windows or `./bootstrap.sh` on Linux, FreeBSD, or WSL.
 The script builds the Release host from source and publishes the SDK to `bin/`.
 
 Add `bin/` to your `PATH`. Run the [SDK commands](sdk-driver.md) from the checkout root.
 Use `fpas sdk --help` to list the commands.
 The wrappers select the saved Release host even if you remove `bin/` from `PATH`.
 
-| Task | FPAS CLI | Windows PowerShell | Linux or WSL |
+| Task | FPAS CLI | Windows PowerShell | Linux, FreeBSD, or WSL |
 | --- | --- | --- | --- |
 | Update the local SDK | `fpas sdk build` | `.\build.ps1` | `./build.sh` |
 | Check and test affected code | `fpas sdk test` | `.\build.ps1 test` | `./build.sh test` |
@@ -30,7 +31,7 @@ The wrappers select the saved Release host even if you remove `bin/` from `PATH`
 | Verify and package a [release](distribution.md) | `fpas sdk dist` | `.\build.ps1 dist` | `./build.sh dist` |
 | Remove development outputs and caches | `fpas sdk clean` | `.\build.ps1 clean` | `./build.sh clean` |
 
-The [driver](build-source.md#build-driver) keeps the Release host and runtime in `.bootstrap/build/windows/host/` or `.bootstrap/build/linux/host/`.
+The [driver](build-source.md#build-driver) keeps the Release host and runtime under `.bootstrap/build/{windows,linux,freebsd}/host/`.
 An ordinary compiler edit needs only this host and the checkout sources.
 If the host is missing or incompatible, run the bootstrap script again.
 The CLI never starts a bootstrap automatically.
@@ -54,9 +55,9 @@ The C toolchain builds the [C11 snapshot](snapshot.md) as `stage1`.
 Stage 1 runs `runtime build --force` to build the [target runtime archive](runtime-archive.md) from source.
 It then runs `build --release` on [the compiler project](../../../../src/fpas/compiler/fpas.fpasproj) to create the native Stage 2 compiler.
 The [release command](distribution.md#verification) verifies both outputs before publication.
-It writes ELF on Linux or PE32+ on Windows. Compiler IR stays in memory.
+It writes ELF on Linux and FreeBSD or PE32+ on Windows. Compiler IR stays in memory.
 
-The [SDK driver](sdk-driver.md#bootstrap) keeps Stage 1 and its runtime in `.bootstrap/build/windows/native/` or `.bootstrap/build/linux/native/`.
+The [SDK driver](sdk-driver.md#bootstrap) keeps Stage 1 and its runtime under `.bootstrap/build/{windows,linux,freebsd}/native/`.
 The published `bin/` contains `fpas` (`fpas.exe` on Windows), `std/`, `runtime/`, `docs/`,
 a [unit cache identity](unit-objects.md#prebuilt-standard-library-archive) next to the executable, the CUI shared library (`cui.dll` or `libcui.so`), the [FPAS license](../../../../LICENSE.md), and `LICENSE/` with the
 [third-party license notices](../../../../third-party/README.md).
@@ -83,8 +84,8 @@ the `native/` directory for the current host.
 
 ## Verification entry points
 
-- [Linux and WSL bootstrap](../../../../bootstrap.sh) and [Windows bootstrap](../../../../bootstrap.ps1)
-- [Linux and WSL wrapper](../../../../build.sh)
+- [Linux, FreeBSD, and WSL bootstrap](../../../../bootstrap.sh) and [Windows bootstrap](../../../../bootstrap.ps1)
+- [Linux, FreeBSD, and WSL wrapper](../../../../build.sh)
 - [Windows wrapper](../../../../build.ps1)
 - [Bootstrap command](sdk-driver.md#bootstrap) and [release checks](distribution.md#verification)
 - [Smoke test driver](../../../../tests/bootstrap/harness.fpas) and [bootstrap input program](../../../../tests/bootstrap/smoke.fpas)

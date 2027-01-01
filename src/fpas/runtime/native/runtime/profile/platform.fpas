@@ -9,6 +9,7 @@ uses Runtime.Memory as Mem;
 library CRT
   windows 'ucrtbase.dll';
   linux 'libc.so.6';
+  freebsd 'libc.so.7';
 end library;
 
 // Allocate Bytes of untraced CRT storage outside the measured allocator, or return NullAddress.
@@ -186,12 +187,27 @@ end function;
 #else
 library LibC
   linux 'libc.so.6';
+  freebsd 'libc.so.7';
 end library;
 
 @Rt.Routine
 function Usage(Who: int32; Info: Mem.Address): int32 external LibC name 'getrusage';
 
-// Return the Linux peak resident set in bytes, or zero on failure.
+#if target.os = 'freebsd'
+@Rt.Routine
+function ProcessId(): int32 external LibC name 'getpid';
+
+@Rt.Routine
+function Sysctl(
+  Name: Mem.Address;
+  NameLen: uint32;
+  OldP: Mem.Address;
+  OldLenP: Mem.Address;
+  NewP: Mem.Address;
+  NewLen: uint64
+): int32 external LibC name 'sysctl';
+#endif
+// Return the POSIX peak resident set in bytes, or zero on failure.
 @Rt.Routine
 public function PeakResident(): uint64;
 begin
@@ -200,7 +216,43 @@ begin
     return cast 0 as uint64;
   end if;
 
-  return Mem.LoadU64(Info, cast 32 as uint64) * cast 1024 as uint64;
+  const Peak: uint64 := Mem.LoadU64(Info, cast 32 as uint64) * cast 1024 as uint64;
+#if target.os = 'freebsd'
+  if Peak = cast 0 as uint64 then
+    // Short-lived FreeBSD processes can exit before statclock updates ru_maxrss.
+    const Mib: Mem.Address := Mem.Stack(16);
+    const Size: Mem.Address := Mem.Stack(8);
+    const ProcInfo: Mem.Address := RawMalloc(cast 1088 as uint64);
+    if ProcInfo <> Mem.NullAddress then
+      Mem.StoreU64(
+        Mib,
+        cast 0 as uint64,
+        (cast 14 as uint64 shl cast 32 as uint64) or cast 1 as uint64
+      );
+      const PidBits: uint64 := (cast ProcessId() as uint64) and cast $ffffffff as uint64;
+      Mem.StoreU64(Mib, cast 8 as uint64, (PidBits shl cast 32 as uint64) or cast 1 as uint64);
+      Mem.StoreU64(Size, cast 0 as uint64, cast 1088 as uint64);
+      var Current: uint64 := cast 0 as uint64;
+      if Sysctl(
+        Mib,
+        cast 4 as uint32,
+        ProcInfo,
+        Size,
+        Mem.NullAddress,
+        cast 0 as uint64
+      ) = cast 0 as int32
+      then
+        Current := Mem.LoadU64(ProcInfo, cast 264 as uint64) * cast 4096 as uint64;
+      end if;
+
+      RawFree(ProcInfo);
+      if Current <> cast 0 as uint64 then
+        return Current;
+      end if;
+    end if;
+  end if;
+#endif
+  return Peak;
 end function;
 
 @Rt.Routine

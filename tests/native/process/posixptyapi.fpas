@@ -2,17 +2,25 @@
 
 unit Tests.Native.Process.PosixPtyApi;
 
-#if target.os = 'linux'
+#if target.os = 'linux' or target.os = 'freebsd'
 uses Runtime as Rt;
 uses Runtime.Memory as Mem;
 uses Tests.Native.Process.PtyBytes as Raw;
 
 library LibC
   linux 'libc.so.6';
+  freebsd 'libc.so.7';
 end library;
 
+#if target.os = 'freebsd'
+@Rt.Routine
+function Errno(): Mem.Address external LibC name '__error';
+#else
 @Rt.Routine
 function Errno(): Mem.Address external LibC name '__errno_location';
+#endif
+@Rt.Routine
+function OpenMaster(Flags: int32): int32 external LibC name 'posix_openpt';
 
 @Rt.Routine
 function OpenPath(Path: Mem.Address; Flags: int32; Mode: uint32): int32 external LibC name 'open';
@@ -46,6 +54,12 @@ function IoctlInt(
 
 @Rt.Routine
 function GetTermios(Descriptor: int32; Mode: Mem.Address): int32 external LibC name 'tcgetattr';
+
+@Rt.Routine
+function DrainTty(Descriptor: int32): int32 external LibC name 'tcdrain';
+
+@Rt.Routine
+function GetPid(): int32 external LibC name 'getpid';
 
 @Rt.Routine
 function Fork(): int32 external LibC name 'fork';
@@ -110,7 +124,12 @@ begin
   Mem.Zero(Size, cast 8 as uint64);
   Raw.WriteU16(Size, cast 0 as uint64, Rows);
   Raw.WriteU16(Size, cast 2 as uint64, Columns);
-  return IoctlAddr(Master, cast $5414 as uint64, Size) = cast 0 as int32;
+#if target.os = 'freebsd'
+  const SetWinSz: uint64 := cast $80087467 as uint64;
+#else
+  const SetWinSz: uint64 := cast $5414 as uint64;
+#endif
+  return IoctlAddr(Master, SetWinSz, Size) = cast 0 as int32;
 end function;
 
 // Stop any surviving process group, close PTY descriptors, and free State.
@@ -162,7 +181,14 @@ begin
   Mem.Zero(State, cast 96 as uint64);
   Raw.WriteU32(State, cast 0 as uint64, cast $ffffffff as uint64);
   Raw.WriteU32(State, cast 4 as uint64, cast $ffffffff as uint64);
-  const Master: int32 := OpenPath(Mem.Text('/dev/ptmx'), cast $80102 as int32, cast 0 as uint32);
+#if target.os = 'freebsd'
+  const MasterFlags: int32 := cast $108002 as int32;
+  const SetCtty: uint64 := cast $20007461 as uint64;
+#else
+  const MasterFlags: int32 := cast $80102 as int32;
+  const SetCtty: uint64 := cast $540e as uint64;
+#endif
+  const Master: int32 := OpenMaster(MasterFlags);
   if Master < cast 0 as int32 then
     Mem.Free(State);
     return Mem.NullAddress;
@@ -179,14 +205,19 @@ begin
     return Mem.NullAddress;
   end if;
 
-  const Slave: int32 := OpenPath(SlavePath, cast $80102 as int32, cast 0 as uint32);
+  const Slave: int32 := OpenPath(SlavePath, MasterFlags, cast 0 as uint32);
   if Slave < cast 0 as int32 then
     ReleaseState(State);
     return Mem.NullAddress;
   end if;
 
   Raw.WriteU32(State, cast 4 as uint64, cast Slave as uint64);
-  if GetTermios(Slave, Mem.AddressFromBits(Mem.AddressBits(State) + cast 24 as uint64)) <>
+#if target.os = 'freebsd'
+  const TermiosFd: int32 := Master;
+#else
+  const TermiosFd: int32 := Slave;
+#endif
+  if GetTermios(TermiosFd, Mem.AddressFromBits(Mem.AddressBits(State) + cast 24 as uint64)) <>
     cast 0 as int32
   then
     ReleaseState(State);
@@ -206,7 +237,7 @@ begin
       RawExit(cast 126 as int32);
     end if;
 
-    discard IoctlInt(ChildSlave, cast $540e as uint64, cast 0 as int32);
+    discard IoctlInt(ChildSlave, SetCtty, cast 0 as int32);
     discard Dup2(ChildSlave, cast 0 as int32);
     discard Dup2(ChildSlave, cast 1 as int32);
     discard Dup2(ChildSlave, cast 2 as int32);
@@ -216,8 +247,39 @@ begin
 
     discard CloseFd(Master);
     discard CloseFd(Slave);
+#if target.os = 'freebsd'
+    // Keep the session leader alive until the target exits and output drains,
+    // so tty_rel_sess() does not flush unread bytes in ttyoutq.
+    const InnerPid: int32 := Fork();
+    if InnerPid < cast 0 as int32 then
+      RawExit(cast 126 as int32);
+    end if;
+
+    if InnerPid = cast 0 as int32 then
+      discard Execv(Executable, Argv);
+      RawExit(cast 127 as int32);
+    end if;
+
+    const ChildStatus: Mem.Address := Mem.Stack(8);
+    Mem.StoreU64(ChildStatus, cast 0 as uint64, cast 0 as uint64);
+    while WaitPid(InnerPid, ChildStatus, cast 0 as int32) < cast 0 as int32
+      and LastError() = cast 4 as int32 do
+      null;
+    end while;
+
+    discard DrainTty(cast 1 as int32);
+    const RawStatus: uint64 := Raw.ReadU32(ChildStatus, cast 0 as uint64);
+    const Sig: uint64 := RawStatus and cast 127 as uint64;
+    if Sig <> cast 0 as uint64 then
+      discard Kill(GetPid(), cast Sig as int32);
+      RawExit(cast (cast 128 as uint64 + Sig) as int32);
+    end if;
+
+    RawExit(cast ((RawStatus shr cast 8 as uint64) and cast 255 as uint64) as int32);
+#else
     discard Execv(Executable, Argv);
     RawExit(cast 127 as int32);
+#endif
   end if;
 
   Raw.WriteU32(State, cast 8 as uint64, cast Pid as uint64);
@@ -314,7 +376,12 @@ public function ReadLocalFlags(State: Mem.Address): uint64;
 begin
   const Mode: Mem.Address := Mem.Stack(64);
   Mem.Zero(Mode, cast 64 as uint64);
-  if GetTermios(Raw.ReadI32(State, cast 4 as uint64), Mode) <> cast 0 as int32 then
+#if target.os = 'freebsd'
+  const TermiosFd: int32 := Raw.ReadI32(State, cast 0 as uint64);
+#else
+  const TermiosFd: int32 := Raw.ReadI32(State, cast 4 as uint64);
+#endif
+  if GetTermios(TermiosFd, Mode) <> cast 0 as int32 then
     return cast $ffffffffffffffff as uint64;
   end if;
 
@@ -327,17 +394,29 @@ public function SameTermios(State: Mem.Address): boolean;
 begin
   const Mode: Mem.Address := Mem.Stack(64);
   Mem.Zero(Mode, cast 64 as uint64);
-  if GetTermios(Raw.ReadI32(State, cast 4 as uint64), Mode) <> cast 0 as int32 then
+#if target.os = 'freebsd'
+  const TermiosFd: int32 := Raw.ReadI32(State, cast 0 as uint64);
+#else
+  const TermiosFd: int32 := Raw.ReadI32(State, cast 4 as uint64);
+#endif
+  if GetTermios(TermiosFd, Mode) <> cast 0 as int32 then
     return false;
   end if;
 
   const Saved: Mem.Address := Mem.AddressFromBits(Mem.AddressBits(State) + cast 24 as uint64);
+#if target.os = 'freebsd'
+  const MinOffset: uint64 := cast 32 as uint64;
+  const TimeOffset: uint64 := cast 33 as uint64;
+#else
+  const MinOffset: uint64 := cast 22 as uint64;
+  const TimeOffset: uint64 := cast 23 as uint64;
+#endif
   return Raw.ReadU32(Mode, cast 0 as uint64) = Raw.ReadU32(Saved, cast 0 as uint64)
     and Raw.ReadU32(Mode, cast 4 as uint64) = Raw.ReadU32(Saved, cast 4 as uint64)
     and Raw.ReadU32(Mode, cast 8 as uint64) = Raw.ReadU32(Saved, cast 8 as uint64)
     and Raw.ReadU32(Mode, cast 12 as uint64) = Raw.ReadU32(Saved, cast 12 as uint64)
-    and Mem.LoadU8(Mode, cast 22 as uint64) = Mem.LoadU8(Saved, cast 22 as uint64)
-    and Mem.LoadU8(Mode, cast 23 as uint64) = Mem.LoadU8(Saved, cast 23 as uint64);
+    and Mem.LoadU8(Mode, MinOffset) = Mem.LoadU8(Saved, MinOffset)
+    and Mem.LoadU8(Mode, TimeOffset) = Mem.LoadU8(Saved, TimeOffset);
 end function;
 #endif
 

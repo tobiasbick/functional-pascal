@@ -2,11 +2,12 @@
 
 unit Std.Ui.Window.Wayland.Protocol;
 
-#if target.os = 'linux'
+#if (target.os = 'linux') or (target.os = 'freebsd')
 uses Std.Interop.C as C;
 
 library Client
   linux 'libwayland-client.so.0';
+  freebsd 'libwayland-client.so.0';
 end library;
 
 // An opaque interface pointer in a wl_message type array.

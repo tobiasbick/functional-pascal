@@ -132,10 +132,12 @@ end function;
 procedure EmitBorrow(F: Frame.Layout; Step: Machine.Instruction);
 begin
   const State: Mem.Address := F.State;
+  const Arg0Reg: uint64 := Encoding.Arg0();
+  const Arg1Reg: uint64 := Encoding.Arg1();
   const Store: boolean := Step.Kind = Op.StoreBorrow;
-  Frame.LoadValue(F, Encoding.Arg0, Step.Inputs[0]);
+  Frame.LoadValue(F, Arg0Reg, Step.Inputs[0]);
   if Store then
-    Frame.LoadValue(F, Encoding.Arg1, Step.Inputs[1]);
+    Frame.LoadValue(F, Arg1Reg, Step.Inputs[1]);
   end if;
 
   const Proven: boolean := (Step.Bits and cast 1 as uint64) <> cast 0 as uint64;
@@ -143,7 +145,7 @@ begin
   var Done: uint64 := 0;
   var Nested: uint64 := 0;
   if Proven and not Direct then
-    Encoding.IndirectOp(State, $83, 7, Encoding.Arg0, Layout.ObjectLength);
+    Encoding.IndirectOp(State, $83, 7, Arg0Reg, Layout.ObjectLength);
     Code.Emit(State, Layout.BorrowSlots);
     Nested := Jump(State, $75);
   end if;
@@ -153,11 +155,11 @@ begin
       State,
       $8b,
       Encoding.Rax,
-      Encoding.Arg0,
+      Arg0Reg,
       Layout.ObjectFields + Layout.BorrowRoot * Layout.WordSize
     );
     if Store then
-      Encoding.IndirectOp(State, $89, Encoding.Arg1, Encoding.Rax, 0);
+      Encoding.IndirectOp(State, $89, Arg1Reg, Encoding.Rax, 0);
     else
       Encoding.IndirectOp(State, $8b, Encoding.Rax, Encoding.Rax, 0);
     end if;
@@ -190,26 +192,29 @@ end procedure;
 procedure EmitUpdate(F: Frame.Layout; Import: uint64; Width: uint64; Offset: uint64);
 begin
   const State: Mem.Address := F.State;
-  const Base: uint64 := Encoding.Arg0 and 7;
+  const Arg0Reg: uint64 := Encoding.Arg0();
+  const Arg1Reg: uint64 := Encoding.Arg1();
+  const Arg2Reg: uint64 := Encoding.Arg2();
+  const Base: uint64 := Arg0Reg and 7;
   const Append: boolean := Import = Imports.FpnArrayAppendOne;
   const Field: boolean := Import = Imports.FpnFieldUpdate;
-  Objects.EmitNullCheck(State, Encoding.Arg0);
+  Objects.EmitNullCheck(State, Arg0Reg);
   const NullJump: uint64 := Jump(State, $74);
 
   if Append then
     // Compare the length to the capacity in elements before incrementing it.
-    Encoding.IndirectOp(State, $8b, Encoding.Rax, Encoding.Arg0, Layout.ObjectBytes);
+    Encoding.IndirectOp(State, $8b, Encoding.Rax, Arg0Reg, Layout.ObjectBytes);
     Encoding.ImmediateOp(State, 5, Encoding.Rax, Layout.ObjectHeader);
     Encoding.ShiftImmediate(State, Encoding.RightShift, Encoding.Rax, Bits.TrailingZeros(Width));
-    Encoding.IndirectOp(State, $39, Encoding.Rax, Encoding.Arg0, Layout.ObjectLength);
+    Encoding.IndirectOp(State, $39, Encoding.Rax, Arg0Reg, Layout.ObjectLength);
   else
-    Objects.EmitBoundsCompare(State, Encoding.Arg0, Encoding.Arg1);
+    Objects.EmitBoundsCompare(State, Arg0Reg, Arg1Reg);
   end if;
   const BoundsJump: uint64 := Jump(State, $73);
   var SameJump: uint64 := 0;
   if Field then
-    Encoding.IndirectOp(State, $8b, Encoding.Rax, Encoding.Arg0, Offset);
-    Encoding.RegisterOp(State, $39, Encoding.Arg2, Encoding.Rax);
+    Encoding.IndirectOp(State, $8b, Encoding.Rax, Arg0Reg, Offset);
+    Encoding.RegisterOp(State, $39, Arg2Reg, Encoding.Rax);
     SameJump := Jump(State, $74);
   end if;
 
@@ -219,28 +224,28 @@ begin
     [$f6, cast ($40 or Base) as uint8, cast Layout.ObjectExclusive as uint8, 1]
   );
   const Shared: uint64 := Jump(State, $74);
-  Encoding.IndirectOp(State, $8b, Encoding.Rax, Encoding.Arg0, Layout.ObjectStrong);
+  Encoding.IndirectOp(State, $8b, Encoding.Rax, Arg0Reg, Layout.ObjectStrong);
   Encoding.ImmediateOp(State, 7, Encoding.Rax, 1);
   const Single: uint64 := Jump(State, $76);
   Code.EmitBytes(State, [$48, $ff, $c8]);
-  Encoding.IndirectOp(State, $3b, Encoding.Rax, Encoding.Arg0, Layout.ObjectDrops);
+  Encoding.IndirectOp(State, $3b, Encoding.Rax, Arg0Reg, Layout.ObjectDrops);
   const Strong: uint64 := Jump(State, $77);
   Transfers.PatchShort(State, Single, Code.Here(State));
   Code.EmitBytes(State, [$80, cast ($78 or Base) as uint8, cast Layout.ObjectWeak as uint8, 0]);
   const Weak: uint64 := Jump(State, $75);
 
   if Append then
-    Encoding.IndirectOp(State, $8b, Encoding.Rax, Encoding.Arg0, Layout.ObjectLength);
-    Indexed.Store(State, Encoding.Arg0, Encoding.Rax, Encoding.Arg1, Width, Layout.ObjectFields);
-    Encoding.IndirectOp(State, $ff, 0, Encoding.Arg0, Layout.ObjectLength);
+    Encoding.IndirectOp(State, $8b, Encoding.Rax, Arg0Reg, Layout.ObjectLength);
+    Indexed.Store(State, Arg0Reg, Encoding.Rax, Arg1Reg, Width, Layout.ObjectFields);
+    Encoding.IndirectOp(State, $ff, 0, Arg0Reg, Layout.ObjectLength);
   elsif Field then
-    Encoding.IndirectOp(State, $89, Encoding.Arg2, Encoding.Arg0, Offset);
+    Encoding.IndirectOp(State, $89, Arg2Reg, Arg0Reg, Offset);
     Transfers.PatchShort(State, SameJump, Code.Here(State));
   else
-    Indexed.Store(State, Encoding.Arg0, Encoding.Arg1, Encoding.Arg2, Width, Layout.ObjectFields);
+    Indexed.Store(State, Arg0Reg, Arg1Reg, Arg2Reg, Width, Layout.ObjectFields);
   end if;
 
-  Encoding.Move(State, Encoding.Rax, Encoding.Arg0);
+  Encoding.Move(State, Encoding.Rax, Arg0Reg);
   const Done: uint64 := Jump(State, $eb);
 
   const Slow: uint64 := Code.Here(State);
@@ -269,17 +274,17 @@ begin
     return false;
   end if;
 
-  Frame.LoadValue(F, Encoding.Arg0, Step.Inputs[0]);
+  Frame.LoadValue(F, Encoding.Arg0(), Step.Inputs[0]);
   if Step.Kind = Op.ReplaceField then
-    Encoding.Immediate(F.State, Encoding.Arg1, Step.Aux0);
-    Frame.LoadValue(F, Encoding.Arg2, Step.Inputs[1]);
+    Encoding.Immediate(F.State, Encoding.Arg1(), Step.Aux0);
+    Frame.LoadValue(F, Encoding.Arg2(), Step.Inputs[1]);
   else
-    Frame.LoadValue(F, Encoding.Arg1, Step.Inputs[1]);
+    Frame.LoadValue(F, Encoding.Arg1(), Step.Inputs[1]);
     if Step.Kind = Op.ReplaceIndex then
-      Frame.LoadValue(F, Encoding.Arg2, Step.Inputs[2]);
+      Frame.LoadValue(F, Encoding.Arg2(), Step.Inputs[2]);
     elsif Import = Imports.FpnArrayAppendOne then
       Encoding.Immediate(
-        F.State, Encoding.Arg2, if Step.Aux1 = Exclusive.Consumes then
+        F.State, Encoding.Arg2(), if Step.Aux1 = Exclusive.Consumes then
           cast 1 as uint64
         else
           cast 0 as uint64

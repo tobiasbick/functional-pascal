@@ -2,7 +2,7 @@
 
 unit Std.Ui.Window.Wayland.Connection;
 
-#if target.os = 'linux'
+#if (target.os = 'linux') or (target.os = 'freebsd')
 uses Std.Interop.C as C;
 uses Std.Time as Time;
 uses Std.Ui.Window.Linux.Signals as Signals;
@@ -12,8 +12,14 @@ uses Std.Ui.Window.Wayland.Input as Input;
 
 library Client
   linux 'libwayland-client.so.0';
+  freebsd 'libwayland-client.so.0';
 end library;
 
+#if target.os = 'freebsd'
+const ErrAgain: int32 := 35;
+#else
+const ErrAgain: int32 := 11;
+#endif
 function Descriptor(Display: uint64): int32 external Client name 'wl_display_get_fd';
 
 function Prepare(Display: uint64): int32 external Client name 'wl_display_prepare_read';
@@ -67,7 +73,7 @@ begin
   end if;
 
   const Blocked: boolean := Flush(Display) < 0;
-  if Blocked and (C.LastError() <> 11) then
+  if Blocked and (C.LastError() <> ErrAgain) then
     Cancel(Display);
     return Some(Model.WindowError.Closed);
   end if;

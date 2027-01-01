@@ -7,7 +7,7 @@ uses Std.Test.Assert as Assert;
 uses Std.Text.Utf8 as Utf8;
 
 uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
-#if target.os = 'linux'
+#if target.os = 'linux' or target.os = 'freebsd'
 uses Tests.Native.Process.PosixPty as Pty;
 #else
 uses Tests.Native.Process.WindowsConPty as Pty;
@@ -44,7 +44,7 @@ begin
   const Finished: Pty.ExitOutput := Pty.WaitExit(Terminal, 1000);
   Assert.Equal(0, Finished.ExitCode);
   Assert.DoesNotContainText('Time is up', Utf8.Decode(Finished.Bytes).Unwrap());
-#if target.os = 'linux'
+#if target.os = 'linux' or target.os = 'freebsd'
   Assert.IsTrue(Pty.MatchesInitialMode(Terminal));
 #endif
 end procedure;

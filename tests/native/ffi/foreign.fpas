@@ -205,8 +205,8 @@ begin
   const Environment: dict of string to string := PrepareIndependent(Work.Directory);
   Harness.Write(
     Work.Directory, 'commands.txt',
-    'break independent_tasks.fpas:37'#10'continue'#10'stack'#10'locals'#10 +
-    'next'#10'locals'#10'clear'#10'break independent_tasks.fpas:58'#10'continue'#10'locals'#10'detach'#10
+    'break independent_tasks.fpas:38'#10'continue'#10'stack'#10'locals'#10 +
+    'next'#10'locals'#10'clear'#10'break independent_tasks.fpas:59'#10'continue'#10'locals'#10'detach'#10
   );
   const Session: Harness.Execution := Harness.CompilerWithEnv(
     Work.Directory,
@@ -225,10 +225,10 @@ begin
   Assert.Equal('', Session.Diagnostic);
   Harness.ExpectText(
     Session.Output, [
-      '"reason":"breakpoint"', '"line":37,"routine":"Respond"', '"event":"stack"',
+      '"reason":"breakpoint"', '"line":38,"routine":"Respond"', '"event":"stack"',
       '"name":"ReplyPath","kind":"string","value":"reply-42"',
-      '"reason":"step"', '"line":38,"routine":"Respond"',
-      '"line":58,"routine":"Exchange"', '"name":"Suffix","kind":"string","value":"42"',
+      '"reason":"step"', '"line":39,"routine":"Respond"',
+      '"line":59,"routine":"Exchange"', '"name":"Suffix","kind":"string","value":"42"',
       '"event":"exited","exitCode":0'
     ]
   );

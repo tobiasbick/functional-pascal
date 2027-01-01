@@ -34,29 +34,45 @@ function SystemThread(): uint32 external Kernel32 name 'GetCurrentThreadId';
 #else
 library LibC
   linux 'libc.so.6';
+  freebsd 'libc.so.7';
+end library;
+
+library LibThr
+  linux 'libc.so.6';
+  freebsd 'libthr.so.3';
 end library;
 
 @Rt.Routine
 function KeyCreate(
   Key: Mem.Address;
   Destructor: Mem.Address
-): int32 external LibC name 'pthread_key_create';
+): int32 external LibThr name 'pthread_key_create';
 
 @Rt.Routine
-function KeyDelete(Key: uint32): int32 external LibC name 'pthread_key_delete';
+function KeyDelete(Key: uint32): int32 external LibThr name 'pthread_key_delete';
 
 @Rt.Routine
-function KeySet(Key: uint32; Value: Mem.Address): int32 external LibC name 'pthread_setspecific';
+function KeySet(Key: uint32; Value: Mem.Address): int32 external LibThr name 'pthread_setspecific';
 
+#if target.os = 'freebsd'
+@Rt.Routine
+function Affinity(
+  Level: int32;
+  Which: int32;
+  Id: int64;
+  Bytes: uint64;
+  Mask: Mem.Address
+): int32 external LibC name 'cpuset_getaffinity';
+#else
 @Rt.Routine
 function Affinity(
   Pid: int32;
   Bytes: uint64;
   Mask: Mem.Address
 ): int32 external LibC name 'sched_getaffinity';
-
+#endif
 @Rt.Routine
-function SystemThread(): uint64 external LibC name 'pthread_self';
+function SystemThread(): uint64 external LibThr name 'pthread_self';
 #endif
 // Return the platform identity of the calling OS thread.
 @Rt.Routine
@@ -110,7 +126,7 @@ end function;
 #if target.os = 'windows'
 public function Get(Key: uint32): Mem.Address external Kernel32 name 'TlsGetValue';
 #else
-public function Get(Key: uint32): Mem.Address external LibC name 'pthread_getspecific';
+public function Get(Key: uint32): Mem.Address external LibThr name 'pthread_getspecific';
 #endif
 // Count logical CPUs allowed by the operating system's affinity mask.
 @Rt.Routine
@@ -121,6 +137,20 @@ begin
   const System: Mem.Address := Mem.Stack(8);
   const Words: uint64 := cast 1 as uint64;
   if Affinity(CurrentProcess(), Mask, System) = cast 0 as int32 then
+    return cast 1 as uint64;
+  end if;
+#elsif target.os = 'freebsd'
+  const Mask: Mem.Address := Mem.Stack(128);
+  const Words: uint64 := cast 16 as uint64;
+  // CPU_LEVEL_WHICH (3), CPU_WHICH_PID (2), current process (-1).
+  if Affinity(
+    cast 3 as int32,
+    cast 2 as int32,
+    cast -1 as int64,
+    cast 128 as uint64,
+    Mask
+  ) <> cast 0 as int32
+  then
     return cast 1 as uint64;
   end if;
 #else

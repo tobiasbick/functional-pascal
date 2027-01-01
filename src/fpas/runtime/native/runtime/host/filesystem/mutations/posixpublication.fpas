@@ -4,7 +4,11 @@ unit Native.Runtime.Host.Filesystem.Mutations.PosixPublication;
 
 uses Native.Runtime.Addressing as Addressing;
 uses Native.Runtime.Host.Filesystem.Faults as Faults;
-uses Native.Runtime.Host.Filesystem.Linux.Stat as LinuxStat;
+#if target.os = 'freebsd'
+uses Native.Runtime.Host.Filesystem.Freebsd.Stat as PosixStat;
+#else
+uses Native.Runtime.Host.Filesystem.Linux.Stat as PosixStat;
+#endif
 uses Native.Runtime.Host.Filesystem.Mutations.PosixApi as Os;
 uses Native.Runtime.Host.Filesystem.Mutations.PosixPermissions as Permissions;
 uses Native.Runtime.Host.Filesystem.Paths as Paths;
@@ -16,6 +20,7 @@ uses Runtime.Memory as Mem;
 
 library LibC
   linux 'libc.so.6';
+  freebsd 'libc.so.7';
 end library;
 
 @Rt.Routine
@@ -126,41 +131,46 @@ end procedure;
 @Rt.Routine
 function SameTarget(Original: Mem.Address; Current: Mem.Address): boolean;
 begin
-  return LinuxStat.Device(Original) = LinuxStat.Device(Current)
-    and LinuxStat.Inode(Original) = LinuxStat.Inode(Current)
-    and LinuxStat.Length(Original) = LinuxStat.Length(Current)
-    and LinuxStat.Mode(Original) = LinuxStat.Mode(Current)
-    and LinuxStat.User(Original) = LinuxStat.User(Current)
-    and LinuxStat.Group(Original) = LinuxStat.Group(Current)
-    and LinuxStat.Seconds(Original, cast 2 as uint64) = LinuxStat.Seconds(Current, cast 2 as uint64)
-    and LinuxStat.Nanoseconds(
+  return PosixStat.Device(Original) = PosixStat.Device(Current)
+    and PosixStat.Inode(Original) = PosixStat.Inode(Current)
+    and PosixStat.Length(Original) = PosixStat.Length(Current)
+    and PosixStat.Mode(Original) = PosixStat.Mode(Current)
+    and PosixStat.User(Original) = PosixStat.User(Current)
+    and PosixStat.Group(Original) = PosixStat.Group(Current)
+    and PosixStat.Seconds(Original, cast 2 as uint64) = PosixStat.Seconds(Current, cast 2 as uint64)
+    and PosixStat.Nanoseconds(
     Original,
     cast 2 as uint64
-  ) = LinuxStat.Nanoseconds(Current, cast 2 as uint64);
+  ) = PosixStat.Nanoseconds(Current, cast 2 as uint64);
 end function;
 
 @Rt.Routine
 function OpenTarget(Name: Mem.Address; Original: Mem.Address; Reply: Mem.Address): int32;
 begin
-  if LinuxStat.Link(Name, Original) <> cast 0 as int32 then
+  if PosixStat.Link(Name, Original) <> cast 0 as int32 then
     Faults.Native(Reply, Faults.Last());
     return cast -1 as int32;
   end if;
 
-  if LinuxStat.Kind(Original) <> cast 32768 as uint64 then
+  if PosixStat.Kind(Original) <> cast 32768 as uint64 then
     Faults.Local(Reply, cast 7 as uint64);
     return cast -1 as int32;
   end if;
   // O_WRONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC | O_NOCTTY.
-  const Target: int32 := Os.Open(Name, cast 657665 as int32, cast 0 as uint32);
+#if target.os = 'freebsd'
+  const TargetFlags: int32 := cast $108105 as int32;
+#else
+  const TargetFlags: int32 := cast 657665 as int32;
+#endif
+  const Target: int32 := Os.Open(Name, TargetFlags, cast 0 as uint32);
   if Target < cast 0 as int32 then
     Faults.Native(Reply, Faults.Last());
     return Target;
   end if;
 
-  if LinuxStat.File(Target, Original) <> cast 0 as int32 then
+  if PosixStat.File(Target, Original) <> cast 0 as int32 then
     Faults.Native(Reply, Faults.Last());
-  elsif LinuxStat.Kind(Original) <> cast 32768 as uint64 then
+  elsif PosixStat.Kind(Original) <> cast 32768 as uint64 then
     Faults.Local(Reply, cast 7 as uint64);
   end if;
 
@@ -186,7 +196,12 @@ begin
   if Staged = Mem.NullAddress then
     return;
   end if;
-  const File: int32 := MakeStage(Staged, cast 524288 as int32); // O_CLOEXEC.
+#if target.os = 'freebsd'
+  const CloexecFlag: int32 := cast $100000 as int32;
+#else
+  const CloexecFlag: int32 := cast 524288 as int32;
+#endif
+  const File: int32 := MakeStage(Staged, CloexecFlag); // O_CLOEXEC.
   if File < cast 0 as int32 then
     Faults.Native(Reply, Faults.Last());
     Mem.Free(Staged);
@@ -206,7 +221,7 @@ begin
 
   if Target >= cast 0 as int32 and not Faults.Failed(Reply) then
     const Current: Mem.Address := Addressing.At(Reply, Layout.HostReplySize);
-    if LinuxStat.Link(Name, Current) <> cast 0 as int32 then
+    if PosixStat.Link(Name, Current) <> cast 0 as int32 then
       Faults.Native(Reply, Faults.Last());
     elsif not SameTarget(Original, Current) then
       Faults.Local(Reply, cast 11 as uint64);
@@ -235,7 +250,7 @@ begin
   end if;
 
   if Replace then
-    const Original: Mem.Address := Mem.Allocate(LinuxStat.BufferSize());
+    const Original: Mem.Address := Mem.Allocate(PosixStat.BufferSize());
     if Original = Mem.NullAddress then
       Faults.Local(Reply, cast 2 as uint64);
     else
@@ -267,7 +282,12 @@ begin
   if Staged = Mem.NullAddress then
     return;
   end if;
-  const Output: int32 := MakeStage(Staged, cast 524288 as int32);
+#if target.os = 'freebsd'
+  const CloexecFlag: int32 := cast $100000 as int32;
+#else
+  const CloexecFlag: int32 := cast 524288 as int32;
+#endif
+  const Output: int32 := MakeStage(Staged, CloexecFlag);
   if Output < cast 0 as int32 then
     Faults.Native(Reply, Faults.Last());
   else
@@ -293,7 +313,12 @@ begin
   if From = Mem.NullAddress then
     return;
   end if;
-  const File: int32 := Os.Open(From, cast 657664 as int32, cast 0 as uint32);
+#if target.os = 'freebsd'
+  const OpenFlags: int32 := cast $108104 as int32;
+#else
+  const OpenFlags: int32 := cast 657664 as int32;
+#endif
+  const File: int32 := Os.Open(From, OpenFlags, cast 0 as uint32);
   if File < cast 0 as int32 then
     Faults.Native(Reply, Faults.Last());
   end if;
@@ -304,9 +329,9 @@ begin
   end if;
 
   const Info: Mem.Address := Addressing.At(Reply, Layout.HostReplySize);
-  if LinuxStat.File(File, Info) <> cast 0 as int32 then
+  if PosixStat.File(File, Info) <> cast 0 as int32 then
     Faults.Native(Reply, Faults.Last());
-  elsif LinuxStat.Kind(Info) <> cast 32768 as uint64 then
+  elsif PosixStat.Kind(Info) <> cast 32768 as uint64 then
     Faults.Local(Reply, cast 7 as uint64);
   else
     const Name: Mem.Address := Paths.Copy(Destination, Reply);
@@ -336,14 +361,18 @@ begin
   if Faults.Failed(Reply) then
     return;
   end if;
+#if target.os = 'freebsd'
+  const NoFollow: int32 := cast $200 as int32; // AT_SYMLINK_NOFOLLOW.
+#else
   const NoFollow: int32 := cast 256 as int32; // AT_SYMLINK_NOFOLLOW.
-  if LinuxStat.At(TargetDir, Name, Current, NoFollow) <> cast 0 as int32 then
+#endif
+  if PosixStat.At(TargetDir, Name, Current, NoFollow) <> cast 0 as int32 then
     Faults.Native(Reply, Faults.Last());
   elsif not SameTarget(Original, Current) then
     Faults.Local(Reply, cast 11 as uint64);
-  elsif LinuxStat.At(From, Staged, Current, NoFollow) <> cast 0 as int32 then
+  elsif PosixStat.At(From, Staged, Current, NoFollow) <> cast 0 as int32 then
     Faults.Native(Reply, Faults.Last());
-  elsif LinuxStat.Kind(Current) <> cast 32768 as uint64 or not LinuxStat.Matches(
+  elsif PosixStat.Kind(Current) <> cast 32768 as uint64 or not PosixStat.Matches(
     Current,
     Expected
   )
@@ -406,14 +435,14 @@ procedure ReplacePinned(
   Reply: Mem.Address
 );
 begin
-  const Original: Mem.Address := Mem.Allocate(LinuxStat.BufferSize());
+  const Original: Mem.Address := Mem.Allocate(PosixStat.BufferSize());
   if Original = Mem.NullAddress then
     Faults.Local(Reply, cast 2 as uint64);
     return;
   end if;
   const Target: int32 := OpenTarget(Name, Original, Reply);
   if Target >= cast 0 as int32 then
-    if LinuxStat.Matches(Original, Expected) then
+    if PosixStat.Matches(Original, Expected) then
       Faults.Local(Reply, cast 5 as uint64);
     else
       Permissions.Copy(Pin, Target, Original, Reply, true);

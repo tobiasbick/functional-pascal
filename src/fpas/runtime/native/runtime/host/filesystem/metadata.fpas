@@ -9,9 +9,12 @@ uses Native.Runtime.Objects as Objects;
 uses Runtime as Rt;
 uses Runtime.Layout as Layout;
 uses Runtime.Memory as Mem;
-#if target.os = 'linux'
+#if target.os = 'freebsd'
+uses Native.Runtime.Host.Filesystem.Freebsd.Attributes as Attributes;
+uses Native.Runtime.Host.Filesystem.Freebsd.Stat as PosixStat;
+#elsif target.os = 'linux'
 uses Native.Runtime.Host.Filesystem.Linux.Attributes as Attributes;
-uses Native.Runtime.Host.Filesystem.Linux.Stat as LinuxStat;
+uses Native.Runtime.Host.Filesystem.Linux.Stat as PosixStat;
 #endif
 @Rt.Routine
 procedure Timestamp(Info: Mem.Address; Index: uint64; Seconds: uint64; Nanos: uint64);
@@ -299,6 +302,7 @@ end procedure;
 #else
 library LibC
   linux 'libc.so.6';
+  freebsd 'libc.so.7';
 end library;
 
 @Rt.Routine
@@ -322,7 +326,7 @@ begin
     and (Size > cast 2 as uint64 or Mem.LoadU8(Name, First + cast 1 as uint64) <> cast 46 as uint8);
 end function;
 
-// Store metadata from Linux stat storage Source. Name and NameLength determine the hidden flag.
+// Store metadata from stat storage Source. Name and NameLength determine the hidden flag.
 @Rt.Routine
 public procedure Describe(
   Reply: Mem.Address;
@@ -331,7 +335,7 @@ public procedure Describe(
   NameLength: uint64
 );
 begin
-  const Mode: uint64 := LinuxStat.Mode(Source);
+  const Mode: uint64 := PosixStat.Mode(Source);
   const TypeBits: uint64 := Mode and cast 61440 as uint64;
   const Kind: uint64 := if TypeBits = cast 32768 as uint64 then
     cast 0 as uint64
@@ -343,7 +347,7 @@ begin
     cast 3 as uint64
   end if;
   const Length: uint64 := if Kind = cast 0 as uint64 then
-    LinuxStat.Length(Source)
+    PosixStat.Length(Source)
   else
     cast 0 as uint64
   end if;
@@ -374,27 +378,35 @@ begin
   Mem.StoreU64(Info, cast 8 as uint64, Length);
   Mem.StoreU64(Info, cast 16 as uint64, ReadOnly or HiddenFlag or Execute);
   Mem.StoreU8(Info, Layout.HostStatIdentified, cast 1 as uint8);
-  Mem.StoreU64(Info, cast 32 as uint64, LinuxStat.Device(Source));
-  Mem.StoreU64(Info, cast 40 as uint64, LinuxStat.Inode(Source));
-  Mem.StoreU64(Info, cast 56 as uint64, LinuxStat.LinkCount(Source));
+  Mem.StoreU64(Info, cast 32 as uint64, PosixStat.Device(Source));
+  Mem.StoreU64(Info, cast 40 as uint64, PosixStat.Inode(Source));
+  Mem.StoreU64(Info, cast 56 as uint64, PosixStat.LinkCount(Source));
   Timestamp(
     Info,
     cast 0 as uint64,
-    LinuxStat.Seconds(Source, cast 1 as uint64),
-    LinuxStat.Nanoseconds(Source, cast 1 as uint64)
+    PosixStat.Seconds(Source, cast 1 as uint64),
+    PosixStat.Nanoseconds(Source, cast 1 as uint64)
   );
   Timestamp(
     Info,
     cast 1 as uint64,
-    LinuxStat.Seconds(Source, cast 0 as uint64),
-    LinuxStat.Nanoseconds(Source, cast 0 as uint64)
+    PosixStat.Seconds(Source, cast 0 as uint64),
+    PosixStat.Nanoseconds(Source, cast 0 as uint64)
   );
   Timestamp(
     Info,
     cast 2 as uint64,
-    LinuxStat.Seconds(Source, cast 2 as uint64),
-    LinuxStat.Nanoseconds(Source, cast 2 as uint64)
+    PosixStat.Seconds(Source, cast 2 as uint64),
+    PosixStat.Nanoseconds(Source, cast 2 as uint64)
   );
+#if target.os = 'freebsd'
+  Timestamp(
+    Info,
+    cast 3 as uint64,
+    PosixStat.Seconds(Source, cast 3 as uint64),
+    PosixStat.Nanoseconds(Source, cast 3 as uint64)
+  );
+#endif
 end procedure;
 
 // Report metadata for the path span in Reply. Follow controls the final link.
@@ -409,9 +421,9 @@ begin
 
   const Scratch: Mem.Address := Addressing.At(Reply, Layout.HostReplySize);
   const Status: int32 := if Follow then
-    LinuxStat.Follow(Name, Scratch)
+    PosixStat.Follow(Name, Scratch)
   else
-    LinuxStat.Link(Name, Scratch)
+    PosixStat.Link(Name, Scratch)
   end if;
   if Status = cast 0 as int32 then
     Describe(Reply, Scratch, Name, Length);
@@ -441,11 +453,19 @@ begin
 
   discard Paths.Trim(Name, Mem.LoadU64(Span, Layout.HostSpanLength));
   // O_RDONLY | O_CLOEXEC | O_NOCTTY | O_NONBLOCK and optionally O_NOFOLLOW.
+#if target.os = 'freebsd'
+  const Flags: int32 := if Follow then
+    cast $108004 as int32
+  else
+    cast $108104 as int32
+  end if;
+#else
   const Flags: int32 := if Follow then
     cast 526592 as int32
   else
     cast 657664 as int32
   end if;
+#endif
   const File: int32 := OpenFile(Name, Flags, cast 0 as uint32);
   const Code: uint64 := if File < cast 0 as int32 then
     Faults.Last()

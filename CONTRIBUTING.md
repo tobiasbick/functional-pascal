@@ -1,6 +1,6 @@
 # Contributing to Functional Pascal
 
-FPAS compiles itself and produces native executables for x86-64 Linux and Windows.
+FPAS compiles itself and produces native executables for x86-64 Linux, FreeBSD, and Windows.
 The production compiler, runtime and standard library use FPAS. A C11 toolchain compiles the [generated Stage 1 snapshot](docs/pascal/program-structure/build/snapshot.md).
 
 ## Choose a change
@@ -13,10 +13,10 @@ Get explicit approval before changing FPAS syntax or adding a third-party DLL.
 ## Build and test
 
 Install a C11 toolchain. Use MSVC on Windows.
-Check the [bootstrap prerequisites](docs/pascal/program-structure/build/bootstrap.md) for Linux and WSL.
+Check the [bootstrap prerequisites](docs/pascal/program-structure/build/bootstrap.md) for Linux, FreeBSD, and WSL.
 On WSL, choose any checkout directory on the distribution's Linux filesystem.
 
-Run `./bootstrap.sh` on Linux or WSL, or `.\bootstrap.ps1` on Windows, from the checkout root.
+Run `./bootstrap.sh` on Linux, FreeBSD, or WSL, or `.\bootstrap.ps1` on Windows, from the checkout root.
 Add `bin/` to your `PATH`. Use the [SDK commands](docs/pascal/program-structure/build/sdk-driver.md) for subsequent edits.
 
 | Task | Command | Native tools |

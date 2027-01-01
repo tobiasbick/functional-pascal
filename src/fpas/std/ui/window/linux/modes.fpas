@@ -2,7 +2,7 @@
 
 unit Std.Ui.Window.Linux.Modes;
 
-#if target.os = 'linux'
+#if (target.os = 'linux') or (target.os = 'freebsd')
 uses Std.Interop.C as C;
 uses Std.Ui.Window.Display as Display;
 uses Std.Ui.Window.Model as Model;

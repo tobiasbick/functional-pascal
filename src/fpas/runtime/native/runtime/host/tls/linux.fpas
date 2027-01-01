@@ -15,14 +15,17 @@ uses Runtime.Memory as Mem;
 
 library Ssl
   linux 'libssl.so.3';
+  freebsd 'libssl.so.35';
 end library;
 
 library Crypto
   linux 'libcrypto.so.3';
+  freebsd 'libcrypto.so.35';
 end library;
 
 library LibC
   linux 'libc.so.6';
+  freebsd 'libthr.so.3';
 end library;
 
 @Rt.Routine

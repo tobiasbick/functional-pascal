@@ -4,7 +4,11 @@ unit Native.Runtime.Host.Filesystem.Handles.Posix;
 
 uses Native.Runtime.Addressing as Addressing;
 uses Native.Runtime.Host.Filesystem.Faults as Faults;
-uses Native.Runtime.Host.Filesystem.Linux.Stat as LinuxStat;
+#if target.os = 'freebsd'
+uses Native.Runtime.Host.Filesystem.Freebsd.Stat as PosixStat;
+#else
+uses Native.Runtime.Host.Filesystem.Linux.Stat as PosixStat;
+#endif
 uses Native.Runtime.Host.Filesystem.Mutations.PosixApi as Os;
 uses Native.Runtime.Host.Filesystem.Paths as Paths;
 uses Native.Runtime.Objects as Objects;
@@ -14,6 +18,7 @@ uses Runtime.Memory as Mem;
 
 library LibC
   linux 'libc.so.6';
+  freebsd 'libc.so.7';
 end library;
 
 @Rt.Routine
@@ -46,6 +51,35 @@ function PWrite(
 public function Flags(Mode: uint64): int32;
 begin
   const Access: uint64 := Mode and cast 7 as uint64;
+#if target.os = 'freebsd'
+  const NoFollow: int32 := if Mode < cast 8 as uint64 then
+    cast $100 as int32
+  else
+    cast 0 as int32
+  end if;
+  const Base: int32 := cast $108004 as int32 or NoFollow; // O_CLOEXEC | O_NOCTTY | O_NONBLOCK.
+  if Access = cast 5 as uint64 then
+    return Base or cast $20000 as int32;
+  end if; // O_DIRECTORY.
+
+  if Access = cast 0 as uint64 then
+    return Base;
+  end if;
+
+  if Access = cast 4 as uint64 then
+    return Base or cast $209 as int32;
+  end if; // WRONLY | CREAT | APPEND.
+
+  if Access = cast 2 as uint64 then
+    return Base or cast $a02 as int32;
+  end if; // RDWR | CREAT | EXCL.
+
+  return Base or (if Access = cast 3 as uint64 then
+    cast $202 as int32
+  else
+    cast 2 as int32
+  end if);
+#else
   const NoFollow: int32 := if Mode < cast 8 as uint64 then
     cast 131072 as int32
   else
@@ -73,6 +107,7 @@ begin
   else
     cast 2 as int32
   end if);
+#endif
 end function;
 
 // Take ownership of Descriptor and wrap it with Mode. Check file kind and truncate on request.
@@ -82,9 +117,9 @@ public function Adopt(Descriptor: int32; Mode: uint64; Reply: Mem.Address): Mem.
 begin
   const Info: Mem.Address := Addressing.At(Reply, Layout.HostReplySize);
   if Mode < cast 5 as uint64 then
-    if LinuxStat.File(Descriptor, Info) <> cast 0 as int32 then
+    if PosixStat.File(Descriptor, Info) <> cast 0 as int32 then
       Faults.Native(Reply, Faults.Last());
-    elsif LinuxStat.Kind(Info) <> cast 32768 as uint64 then
+    elsif PosixStat.Kind(Info) <> cast 32768 as uint64 then
       Faults.Local(Reply, cast 7 as uint64);
     end if;
   end if;
@@ -168,7 +203,12 @@ begin
       Faults.Local(Reply, cast 9 as uint64);
       return Mem.NullAddress;
     end if;
-    const Input: int32 := Duplicate(cast 0 as int32, cast 1030 as int32, cast 3 as int32); // F_DUPFD_CLOEXEC.
+#if target.os = 'freebsd'
+    const DupCloexec: int32 := cast 17 as int32;
+#else
+    const DupCloexec: int32 := cast 1030 as int32;
+#endif
+    const Input: int32 := Duplicate(cast 0 as int32, DupCloexec, cast 3 as int32); // F_DUPFD_CLOEXEC.
     if Input >= cast 0 as int32 then
       return Adopt(Input, Mode, Reply);
     end if;
@@ -210,11 +250,11 @@ begin
   const Descriptor: int32 := Fd(Reader);
   if Command = cast 0 as uint64 then
     const Info: Mem.Address := Addressing.At(Reply, Layout.HostReplySize);
-    if LinuxStat.File(Descriptor, Info) <> cast 0 as int32 then
+    if PosixStat.File(Descriptor, Info) <> cast 0 as int32 then
       Faults.Native(Reply, Faults.Last());
       return;
     end if;
-    const Size: uint64 := LinuxStat.Length(Info);
+    const Size: uint64 := PosixStat.Length(Info);
     if Size > cast 9223372036854775807 as uint64 then
       Faults.Local(Reply, cast 2 as uint64);
     else

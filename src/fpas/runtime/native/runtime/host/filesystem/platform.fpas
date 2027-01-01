@@ -11,8 +11,10 @@ uses Native.Runtime.Termination as Termination;
 uses Runtime as Rt;
 uses Runtime.Layout as Layout;
 uses Runtime.Memory as Mem;
-#if target.os = 'linux'
-uses Native.Runtime.Host.Filesystem.Linux.Stat as LinuxStat;
+#if target.os = 'freebsd'
+uses Native.Runtime.Host.Filesystem.Freebsd.Stat as PosixStat;
+#elsif target.os = 'linux'
+uses Native.Runtime.Host.Filesystem.Linux.Stat as PosixStat;
 #endif
 
 #if target.os = 'windows'
@@ -284,6 +286,7 @@ end function;
 #else
 library LibC
   linux 'libc.so.6';
+  freebsd 'libc.so.7';
 end library;
 
 @Rt.Routine
@@ -328,7 +331,12 @@ begin
     return Name;
   end if;
   // Always include O_CLOEXEC | O_NOCTTY | O_NONBLOCK.
-  const Fd: int32 := OpenFile(Name, cast 526592 as int32 or Flags, Permissions);
+#if target.os = 'freebsd'
+  const BaseFlags: int32 := cast $108004 as int32;
+#else
+  const BaseFlags: int32 := cast 526592 as int32;
+#endif
+  const Fd: int32 := OpenFile(Name, BaseFlags or Flags, Permissions);
   const Code: uint64 := if Fd < cast 0 as int32 then
     Faults.Last()
   else
@@ -341,9 +349,9 @@ begin
   end if;
 
   const Info: Mem.Address := Addressing.At(Reply, Layout.HostReplySize);
-  if LinuxStat.File(Fd, Info) <> cast 0 as int32 then
+  if PosixStat.File(Fd, Info) <> cast 0 as int32 then
     Faults.Native(Reply, Faults.Last());
-  elsif LinuxStat.Kind(Info) = cast 32768 as uint64 then
+  elsif PosixStat.Kind(Info) = cast 32768 as uint64 then
     return Mem.AddressFromBits(cast Fd as uint64 + cast 1 as uint64);
   else
     Faults.Local(Reply, cast 7 as uint64);
@@ -367,12 +375,21 @@ end function;
 public function OpenWrite(Span: Mem.Address; Reply: Mem.Address; Append: boolean): Mem.Address;
 begin
   // O_WRONLY | O_CREAT and either O_APPEND or O_TRUNC. Permissions are octal 0666.
+#if target.os = 'freebsd'
+  const Mode: int32 := if Append then
+    cast 8 as int32
+  else
+    cast $400 as int32
+  end if;
+  return OpenRegular(Span, Reply, cast $201 as int32 or Mode, cast 438 as uint32);
+#else
   const Mode: int32 := if Append then
     cast 1024 as int32
   else
     cast 512 as int32
   end if;
   return OpenRegular(Span, Reply, cast 65 as int32 or Mode, cast 438 as uint32);
+#endif
 end function;
 
 // Read at most Count bytes. Return -1 and set Reply when the OS read fails.
@@ -441,7 +458,7 @@ begin
   return (Objects.ReadU32(Info, cast 32 as uint64) shl cast 32 as uint64)
     or Objects.ReadU32(Info, cast 36 as uint64);
 #else
-  return LinuxStat.Length(Info);
+  return PosixStat.Length(Info);
 #endif
 end function;
 

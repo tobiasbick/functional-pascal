@@ -115,7 +115,11 @@ begin
   else
     cast Standard as int32
   end if;
-  const CopyFd: int32 := Group.Control(File, cast 1030 as int32, cast 3 as int32);
+#if target.os = 'freebsd'
+  const CopyFd: int32 := Group.Control(File, cast 17 as int32, cast 3 as int32); // F_DUPFD_CLOEXEC.
+#else
+  const CopyFd: int32 := Group.Control(File, cast 1030 as int32, cast 3 as int32); // F_DUPFD_CLOEXEC.
+#endif
   if CopyFd >= cast 0 as int32 then
     return Files.FileAddress(CopyFd);
   end if;

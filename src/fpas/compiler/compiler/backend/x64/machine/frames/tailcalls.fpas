@@ -16,12 +16,13 @@ uses Runtime.Memory as Mem;
 procedure FillWindow(F: Frame.Layout; Inputs: array of int64; Start: int64);
 begin
   const State: Mem.Address := F.State;
+  const Arg0Reg: uint64 := Encoding.Arg0();
   if Start = Inputs.Length() then
-    Encoding.Zero(State, Encoding.Arg0);
+    Encoding.Zero(State, Arg0Reg);
     return;
   end if;
 
-  Encoding.Address(State, Encoding.Arg0, Code.TargetRuntimeData, Layout.TaskStateSize);
+  Encoding.Address(State, Arg0Reg, Code.TargetRuntimeData, Layout.TaskStateSize);
   for I: int64 := Start to Inputs.Length() - 1 do
     const Id: int64 := Inputs[I];
     var Source: uint64 := Encoding.Rax;
@@ -32,7 +33,7 @@ begin
     end if;
 
     Encoding.IndirectOp(
-      State, cast $89 as uint64, Source, Encoding.Arg0, cast (I - Start) as uint64 * Layout.WordSize
+      State, cast $89 as uint64, Source, Arg0Reg, cast (I - Start) as uint64 * Layout.WordSize
     );
   end for;
 end procedure;
@@ -74,7 +75,7 @@ begin
 
   // Resolve the closure before touching the untraced transfer window.
   if Indirect then
-    Frame.LoadValue(F, Encoding.Arg0, Inputs[0]);
+    Frame.LoadValue(F, Encoding.Arg0(), Inputs[0]);
     Encoding.CallImport(State, Imports.FpnClosure);
     Encoding.Move(State, Encoding.R8, Encoding.Rax);
   end if;
@@ -96,11 +97,11 @@ begin
     FillWindow(F, Inputs, Start);
     var Cells: uint64 := Encoding.R8;
     if Indirect then
-      Frame.LoadValue(F, Encoding.Arg1, Inputs[0]);
+      Frame.LoadValue(F, Encoding.Arg1(), Inputs[0]);
       Cells := Encoding.R11;
       Encoding.Address(State, Cells, Code.TargetExecutionCells, cast 0 as uint64);
     else
-      Encoding.Zero(State, Encoding.Arg1);
+      Encoding.Zero(State, Encoding.Arg1());
     end if;
 
     Encoding.IndirectOp(State, cast $8b as uint64, Encoding.Rax, Cells, Layout.TaskStateCurrent);

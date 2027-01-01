@@ -66,6 +66,7 @@ end procedure;
 #else
 library LibC
   linux 'libc.so.6';
+  freebsd 'libc.so.7';
 end library;
 
 @Rt.Routine
@@ -101,6 +102,19 @@ end function;
 @Rt.Routine
 procedure OnFault(Kind: int32; Info: Mem.Address; Context: Mem.Address);
 begin
+#if target.os = 'freebsd'
+  // siginfo_t stores si_addr at offset 24. ucontext_t stores mc_rsp at offset 200 on amd64.
+  const Fault: uint64 := Mem.AddressBits(Mem.LoadAddress(Info, cast 24 as uint64));
+  const Pointer: uint64 := Mem.LoadU64(Context, cast 200 as uint64);
+  if NearStack(Fault, Pointer) then
+    Overflow.Report();
+    ImmediateExit(cast 1 as int32);
+  end if;
+
+  const Action: Mem.Address := Mem.Stack(32);
+  Mem.Zero(Action, cast 32 as uint64);
+  discard SetAction(Kind, Action, Mem.NullAddress);
+#else
   // siginfo_t stores si_addr at offset 16. ucontext_t stores REG_RSP at offset 160 on x86-64.
   const Fault: uint64 := Mem.AddressBits(Mem.LoadAddress(Info, cast 16 as uint64));
   const Pointer: uint64 := Mem.LoadU64(Context, cast 160 as uint64);
@@ -112,6 +126,7 @@ begin
   const Action: Mem.Address := Mem.Stack(152);
   Mem.Zero(Action, cast 152 as uint64);
   discard SetAction(Kind, Action, Mem.NullAddress);
+#endif
 end procedure;
 
 // Install a 64 KiB alternate signal stack on the calling thread. Return null on failure.
@@ -123,11 +138,16 @@ begin
   if Stack = Mem.NullAddress then
     return Stack;
   end if;
-  // stack_t holds ss_sp, ss_flags, and ss_size.
   const Descriptor: Mem.Address := Mem.Stack(24);
   Mem.Zero(Descriptor, cast 24 as uint64);
   Mem.StoreAddress(Descriptor, cast 0 as uint64, Stack);
+#if target.os = 'freebsd'
+  // FreeBSD stack_t holds ss_sp (0), ss_size (8), and ss_flags (16).
+  Mem.StoreU64(Descriptor, cast 8 as uint64, Bytes);
+#else
+  // Linux stack_t holds ss_sp (0), ss_flags (8), and ss_size (16).
   Mem.StoreU64(Descriptor, cast 16 as uint64, Bytes);
+#endif
   if SetAlternateStack(Descriptor, Mem.NullAddress) <> cast 0 as int32 then
     Mem.Free(Stack);
     return Mem.NullAddress;
@@ -145,7 +165,11 @@ begin
   end if;
   const Descriptor: Mem.Address := Mem.Stack(24);
   Mem.Zero(Descriptor, cast 24 as uint64);
-  Mem.StoreU64(Descriptor, cast 8 as uint64, cast 2 as uint64);
+#if target.os = 'freebsd'
+  Mem.StoreU64(Descriptor, cast 16 as uint64, cast 4 as uint64); // SS_DISABLE.
+#else
+  Mem.StoreU64(Descriptor, cast 8 as uint64, cast 2 as uint64); // SS_DISABLE.
+#endif
   if SetAlternateStack(Descriptor, Mem.NullAddress) = cast 0 as int32 then
     Mem.Free(Stack);
   end if;
@@ -158,12 +182,21 @@ begin
   if OpenWorker() = Mem.NullAddress then
     return;
   end if;
+#if target.os = 'freebsd'
+  // SA_SIGINFO (64) | SA_ONSTACK (1).
+  const Action: Mem.Address := Mem.Stack(32);
+  Mem.Zero(Action, cast 32 as uint64);
+  Mem.StoreAddress(Action, cast 0 as uint64, Mem.Callback(OnFault));
+  Mem.StoreU64(Action, cast 8 as uint64, cast 65 as uint64);
+  discard SetAction(cast 11 as int32, Action, Mem.NullAddress);
+#else
   // SA_SIGINFO | SA_ONSTACK.
   const Action: Mem.Address := Mem.Stack(152);
   Mem.Zero(Action, cast 152 as uint64);
   Mem.StoreAddress(Action, cast 0 as uint64, Mem.Callback(OnFault));
   Mem.StoreU64(Action, cast 136 as uint64, cast $08000004 as uint64);
   discard SetAction(cast 11 as int32, Action, Mem.NullAddress);
+#endif
 end procedure;
 
 // Linux task stacks use the alternate signal stack of their current thread.

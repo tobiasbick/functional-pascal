@@ -2,6 +2,8 @@
 
 unit Compiler.Lowering.Declarations.Variants;
 
+uses Std.Collections.ArrayList as ArrayList;
+
 uses Compiler.Image.Constants as ImageConstants;
 uses Compiler.Image.TypeTable as Table;
 uses Compiler.Lowering.Expressions.Values.State as Val;
@@ -34,7 +36,8 @@ end record;
 
 function ReadPayload(Tree: Syntax.Pool; Variant: Nodes.Node): Payload;
 begin
-  var Fields: Payload := Payload();
+  var Names: ArrayList.Buffer of string := ArrayList.Empty();
+  var Layouts: ArrayList.Buffer of int64 := ArrayList.Empty();
   var Child: int64 := Variant.FirstChild;
   while Child >= 0 do
     const ParamId: int64 := Child;
@@ -46,11 +49,11 @@ begin
 
     const Field: string := Item.Name;
     const Layout: int64 := TypeSyntax.DeclarationType(ParamId, Item.FirstChild, false);
-    Fields.Names := Fields.Names + [Field];
-    Fields.Layouts := Fields.Layouts + [Layout];
+    ArrayList.Append(var Names, Field);
+    ArrayList.Append(var Layouts, Layout);
   end while;
 
-  return Fields;
+  return Payload(Names := ArrayList.Finish(Names), Layouts := ArrayList.Finish(Layouts));
 end function;
 
 function ReadEnumDeclaration(Tree: Syntax.Pool; Id: int64; Item: Nodes.Node): EnumMemberDeclaration;
@@ -98,8 +101,9 @@ end function;
 // Register the enum layout under scoped name Key in syntax variant order.
 public procedure PrepareEnum(Tree: Syntax.Pool; EnumNode: Nodes.Node; Key: string);
 begin
-  var Names: array of string := [];
-  var Members: array of EnumMemberDeclaration := [];
+  var Names: ArrayList.Buffer of string := ArrayList.Empty();
+  var SeenNames: dict of string to boolean := [:];
+  var Members: ArrayList.Buffer of EnumMemberDeclaration := ArrayList.Empty();
   var Flavor: int64 := 0;
   var Child: int64 := EnumNode.FirstChild;
   while Child >= 0 do
@@ -110,27 +114,32 @@ begin
       continue;
     end if;
     const Member: EnumMemberDeclaration := ReadEnumDeclaration(Tree, Id, Item);
-    if Member.Spelling in Names then
+    if Member.Spelling in SeenNames then
       Origin.FailAt(Member.Position, 'Duplicate enum variant ' + Member.Spelling);
     end if;
 
-    Names := Names + [Member.Spelling];
-    Members := Members + [Member];
+    SeenNames[Member.Spelling] := true;
+    ArrayList.Append(var Names, Member.Spelling);
+    ArrayList.Append(var Members, Member);
     if Member.Fields.Length() <> 0 then
       Flavor := 1;
     end if;
   end while;
 
-  if Names.Length() = 0 then
+  const MemberCount: int64 := ArrayList.Length(Members);
+  if MemberCount = 0 then
     Origin.FailAt(EnumNode.NameStart, 'An enum needs at least one variant');
   end if;
 
-  var Backings: array of int64 := [];
-  var Variants: array of Program.VariantDesc := [];
-  var FieldNames: array of array of string := [];
-  var FieldTypes: array of array of int64 := [];
+  var Backings: ArrayList.Buffer of int64 := ArrayList.Empty();
+  var SeenBackings: dict of int64 to boolean := [:];
+  var Variants: ArrayList.Buffer of Program.VariantDesc := ArrayList.Empty();
+  ArrayList.Reserve(var Variants, MemberCount);
+  var FieldNames: array of array of string := array.CreateFilled(MemberCount, []);
+  var FieldTypes: array of array of int64 := array.CreateFilled(MemberCount, []);
   var Last: int64 := -1;
-  for Member: EnumMemberDeclaration in Members do
+  for MemberIndex: int64 := 0 to MemberCount - 1 do
+    const Member: EnumMemberDeclaration := ArrayList.Get(Members, MemberIndex);
     var Backing: int64 := 0;
     case Member.Backing of
       when Some(const ExplicitValue: int64):
@@ -150,42 +159,49 @@ begin
     end case;
 
     if Flavor = 0 then
-      if Backing in Backings then
+      if Backing in SeenBackings then
         Origin.FailAt(Member.Position, 'Duplicate enum backing value');
       end if;
 
-      Backings := Backings + [Backing];
+      SeenBackings[Backing] := true;
+      ArrayList.Append(var Backings, Backing);
       Last := Backing;
     end if;
 
     const StringIndex: int64 := ImageConstants.AddString(Member.Spelling.ToUtf8Bytes());
-    var VariantFieldNames: array of uint64 := [];
-    var VariantFieldTypes: array of uint64 := [];
-    for I: int64 := 0 to Member.Fields.Length() - 1 do
-      VariantFieldNames := VariantFieldNames + [
-        cast ImageConstants.AddString(Member.Fields[I].ToUtf8Bytes()) as uint64
-      ];
-      VariantFieldTypes := VariantFieldTypes + [cast Member.FieldTypes[I] as uint64];
+    const FieldCount: int64 := Member.Fields.Length();
+    var VariantFieldNames: array of uint64 := array.CreateFilled(FieldCount, cast 0 as uint64);
+    var VariantFieldTypes: array of uint64 := array.CreateFilled(FieldCount, cast 0 as uint64);
+    for I: int64 := 0 to FieldCount - 1 do
+      VariantFieldNames[I] := cast ImageConstants.AddString(
+        Member.Fields[I].ToUtf8Bytes()
+      ) as uint64;
+      VariantFieldTypes[I] := cast Member.FieldTypes[I] as uint64;
     end for;
 
-    Variants := Variants + [
+    ArrayList.Append(
+      var Variants,
       Program.VariantDesc(
         Name := cast StringIndex as uint64,
         Ordinal := Program.SignedBits(Backing),
         FieldNames := VariantFieldNames,
         FieldTypes := VariantFieldTypes
       )
-    ];
-    FieldNames := FieldNames + [Member.Fields];
-    FieldTypes := FieldTypes + [Member.FieldTypes];
+    );
+    FieldNames[MemberIndex] := Member.Fields;
+    FieldTypes[MemberIndex] := Member.FieldTypes;
   end for;
 
   const Described: int64 := TypeSymbols.ReservedType(Key, EnumNode.NameStart);
-  Table.DefineVariants(Described, Flavor, Variants, FieldTypes);
+  Table.DefineVariants(Described, Flavor, ArrayList.Finish(Variants), FieldTypes);
   TypeSymbols.RegisterEnum(
     Key,
     Described,
-    TypeSymbols.EnumInfo(VariantNames := Names, Backings := Backings, FieldNames := FieldNames)
+    TypeSymbols.EnumInfo(
+      VariantNames := ArrayList.Finish(Names),
+      Backings := ArrayList.Finish(Backings),
+      FieldNames := FieldNames
+    )
   );
 end procedure;
 
@@ -212,10 +228,11 @@ end function;
 // Register the error layout under scoped name Key in syntax variant order.
 public procedure PrepareError(Tree: Syntax.Pool; ErrorNode: Nodes.Node; Key: string);
 begin
-  var Names: array of string := [];
-  var FieldNames: array of array of string := [];
-  var FieldTypes: array of array of int64 := [];
-  var Variants: array of Program.VariantDesc := [];
+  var Names: ArrayList.Buffer of string := ArrayList.Empty();
+  var SeenNames: dict of string to boolean := [:];
+  var FieldNames: ArrayList.Buffer of array of string := ArrayList.Empty();
+  var FieldTypes: ArrayList.Buffer of array of int64 := ArrayList.Empty();
+  var Variants: ArrayList.Buffer of Program.VariantDesc := ArrayList.Empty();
   var Child: int64 := ErrorNode.FirstChild;
   while Child >= 0 do
     const Item: Nodes.Node := Syntax.Read(Tree, Child);
@@ -232,7 +249,7 @@ begin
       );
     end if;
 
-    if Spelling in Names then
+    if Spelling in SeenNames then
       Origin.FailAt(Item.NameStart, 'Duplicate error variant ' + Spelling);
     end if;
     const Fields: Payload := ReadPayload(Tree, Item);
@@ -244,39 +261,47 @@ begin
       end if;
     end if;
 
-    Names := Names + [Spelling];
-    FieldNames := FieldNames + [Fields.Names];
-    FieldTypes := FieldTypes + [Fields.Layouts];
+    SeenNames[Spelling] := true;
+    ArrayList.Append(var Names, Spelling);
+    ArrayList.Append(var FieldNames, Fields.Names);
+    ArrayList.Append(var FieldTypes, Fields.Layouts);
     const VariantName: int64 := ImageConstants.AddString(Spelling.ToUtf8Bytes());
-    var VariantFieldNames: array of uint64 := [];
-    var VariantFieldTypes: array of uint64 := [];
-    for I: int64 := 0 to Fields.Names.Length() - 1 do
-      VariantFieldNames := VariantFieldNames + [
-        cast ImageConstants.AddString(Fields.Names[I].ToUtf8Bytes()) as uint64
-      ];
-      VariantFieldTypes := VariantFieldTypes + [cast Fields.Layouts[I] as uint64];
+    const FieldCount: int64 := Fields.Names.Length();
+    var VariantFieldNames: array of uint64 := array.CreateFilled(FieldCount, cast 0 as uint64);
+    var VariantFieldTypes: array of uint64 := array.CreateFilled(FieldCount, cast 0 as uint64);
+    for I: int64 := 0 to FieldCount - 1 do
+      VariantFieldNames[I] := cast ImageConstants.AddString(
+        Fields.Names[I].ToUtf8Bytes()
+      ) as uint64;
+      VariantFieldTypes[I] := cast Fields.Layouts[I] as uint64;
     end for;
 
-    Variants := Variants + [
+    ArrayList.Append(
+      var Variants,
       Program.VariantDesc(
         Name := cast VariantName as uint64,
         Ordinal := cast 0 as uint64,
         FieldNames := VariantFieldNames,
         FieldTypes := VariantFieldTypes
       )
-    ];
+    );
   end while;
 
-  if Names.Length() = 0 then
+  if ArrayList.Length(Names) = 0 then
     Origin.FailAt(ErrorNode.NameStart, 'An error type needs at least one variant');
   end if;
 
   const Described: int64 := TypeSymbols.ReservedType(Key, ErrorNode.NameStart);
-  Table.DefineVariants(Described, 2, Variants, FieldTypes);
+  const FinishedFieldTypes: array of array of int64 := ArrayList.Finish(FieldTypes);
+  Table.DefineVariants(Described, 2, ArrayList.Finish(Variants), FinishedFieldTypes);
   TypeSymbols.RegisterEnum(
     Key,
     Described,
-    TypeSymbols.EnumInfo(VariantNames := Names, Backings := [], FieldNames := FieldNames)
+    TypeSymbols.EnumInfo(
+      VariantNames := ArrayList.Finish(Names),
+      Backings := [],
+      FieldNames := ArrayList.Finish(FieldNames)
+    )
   );
 end procedure;
 

@@ -399,7 +399,7 @@ begin
   if not Storage.SetDocument(Data, Value) then
     return Ok(false);
   end if;
-#if target.os = 'linux'
+#if (target.os = 'linux') or (target.os = 'freebsd')
   if C.Load(Data.Protocol) = 3 then
     Composition.Publish(Data);
   end if;

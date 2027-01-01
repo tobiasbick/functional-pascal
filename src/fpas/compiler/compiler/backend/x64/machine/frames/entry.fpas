@@ -14,6 +14,7 @@ uses Compiler.Backend.X64.Machine.Arc as Arc;
 uses Compiler.Backend.X64.Machine.Frames.EarlyReturn as EarlyReturn;
 uses Compiler.Backend.X64.Machine.Transfers as Transfers;
 uses Compiler.Backend.X64.Stubs as Stubs;
+uses Compiler.Source.Target as Target;
 uses Runtime.Layout as Layout;
 uses Runtime.Memory as Mem;
 
@@ -133,12 +134,14 @@ end function;
 function LinkInline(F: Frame.Layout; Metadata: uint64; References: uint64; Saved: boolean): uint64;
 begin
   const State: Mem.Address := F.State;
+  const Arg0Reg: uint64 := Encoding.Arg0();
+  const Arg1Reg: uint64 := Encoding.Arg1();
   for J: int64 := 0 to F.Captures - 1 do
     Encoding.IndirectOp(
       State,
       cast $8b as uint64,
       Encoding.Rax,
-      Encoding.Arg1,
+      Arg1Reg,
       Layout.ObjectFields + cast J as uint64 * cast 8 as uint64
     );
     Encoding.FrameOp(State, cast $89 as uint64, Encoding.Rax, Frame.FrameOffset(F, J));
@@ -158,7 +161,7 @@ begin
       end if;
     else
       Encoding.IndirectOp(
-        State, cast $8b as uint64, Destination, Encoding.Arg0, cast I as uint64 * Layout.WordSize
+        State, cast $8b as uint64, Destination, Arg0Reg, cast I as uint64 * Layout.WordSize
       );
     end if;
 
@@ -249,19 +252,20 @@ procedure LinkRuntime(F: Frame.Layout; Metadata: uint64);
 begin
   const State: Mem.Address := F.State;
   Arc.Enter(F);
-#if target.os = 'windows'
-  Encoding.StackOp(State, cast $89 as uint64, Encoding.Rdx, cast 32 as uint64);
-  Encoding.Move(State, Encoding.R9, Encoding.Rcx);
-  Encoding.FrameOp(State, cast $8d as uint64, Encoding.Rcx, -cast Encoding.FrameSize as int64);
-  Encoding.FrameOp(State, cast $8d as uint64, Encoding.Rdx, F.Base);
-  Encoding.Address(State, Encoding.R8, Code.TargetData, Metadata);
-#else
-  Encoding.Move(State, Encoding.Rcx, Encoding.Rdi);
-  Encoding.Move(State, Encoding.R8, Encoding.Rsi);
-  Encoding.FrameOp(State, cast $8d as uint64, Encoding.Rdi, -cast Encoding.FrameSize as int64);
-  Encoding.FrameOp(State, cast $8d as uint64, Encoding.Rsi, F.Base);
-  Encoding.Address(State, Encoding.Rdx, Code.TargetData, Metadata);
-#endif
+  if Target.IsWindows() then
+    Encoding.StackOp(State, cast $89 as uint64, Encoding.Rdx, cast 32 as uint64);
+    Encoding.Move(State, Encoding.R9, Encoding.Rcx);
+    Encoding.FrameOp(State, cast $8d as uint64, Encoding.Rcx, -cast Encoding.FrameSize as int64);
+    Encoding.FrameOp(State, cast $8d as uint64, Encoding.Rdx, F.Base);
+    Encoding.Address(State, Encoding.R8, Code.TargetData, Metadata);
+  else
+    Encoding.Move(State, Encoding.Rcx, Encoding.Rdi);
+    Encoding.Move(State, Encoding.R8, Encoding.Rsi);
+    Encoding.FrameOp(State, cast $8d as uint64, Encoding.Rdi, -cast Encoding.FrameSize as int64);
+    Encoding.FrameOp(State, cast $8d as uint64, Encoding.Rsi, F.Base);
+    Encoding.Address(State, Encoding.Rdx, Code.TargetData, Metadata);
+  end if;
+
   Encoding.CallImport(State, Imports.FpnEnter);
 end procedure;
 
@@ -269,9 +273,10 @@ end procedure;
 procedure LoadRuntimeParameters(F: Frame.Layout; Parameters: uint64);
 begin
   const State: Mem.Address := F.State;
+  const Arg0Reg: uint64 := Encoding.Arg0();
   var Index: uint64 := cast 0 as uint64;
   while Index < Parameters do
-    Encoding.IndirectOp(State, $8b, Encoding.Rax, Encoding.Arg0, Index * Layout.WordSize);
+    Encoding.IndirectOp(State, $8b, Encoding.Rax, Arg0Reg, Index * Layout.WordSize);
     Encoding.FrameOp(
       State,
       cast $89 as uint64,
@@ -334,7 +339,7 @@ begin
 
   if F.ResultSlot >= 0 then
     // Normal calls, including indirect calls, always use the heap path.
-    Encoding.Zero(State, Encoding.Arg1);
+    Encoding.Zero(State, Encoding.Arg1());
     Code.SetSlot(
       State,
       Code.FunctionOffsets,
@@ -344,11 +349,16 @@ begin
   end if;
 
   Code.EmitBytes(State, [$55, $48, $89, $e5]);
-  const Bytes: uint64 := (cast -F.Base as uint64 + F.ScratchBytes + Encoding.FrameReserve +
+  const Bytes: uint64 := (cast -F.Base as uint64 + F.ScratchBytes + Encoding.FrameReserve() +
     cast 15 as uint64) and cast $fffffffffffffff0 as uint64;
   Stubs.ReserveStack(State, Bytes);
   if F.ResultSlot >= 0 then
-    Encoding.FrameOp(State, cast $89 as uint64, Encoding.Arg1, Frame.FrameOffset(F, F.ResultSlot));
+    Encoding.FrameOp(
+      State,
+      cast $89 as uint64,
+      Encoding.Arg1(),
+      Frame.FrameOffset(F, F.ResultSlot)
+    );
   end if;
 
   for I: int64 := 0 to F.UsedCallee.Length() - 1 do
@@ -482,7 +492,7 @@ begin
       );
     end if;
 
-    Encoding.Move(State, Encoding.Rax, Encoding.Arg0);
+    Encoding.Move(State, Encoding.Rax, Encoding.Arg0());
     if Direct then
       Arc.Returned(F);
     end if;
@@ -493,7 +503,7 @@ begin
   end if;
 
   Encoding.Immediate(
-    State, Encoding.Arg1, if Owned then
+    State, Encoding.Arg1(), if Owned then
       cast 1 as uint64
     else
       cast 0 as uint64

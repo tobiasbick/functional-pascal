@@ -12,6 +12,7 @@ uses Runtime.Memory as Mem;
 library SocketApi
   windows 'ws2_32.dll';
   linux 'libc.so.6';
+  freebsd 'libc.so.7';
 end library;
 
 #if target.os = 'windows'
@@ -139,6 +140,13 @@ public function Accept(File: Abi.Descriptor; Status: Mem.Address): Abi.Descripto
 begin
 #if target.os = 'windows'
   const Peer: Abi.Descriptor := AcceptSocket(File, Mem.NullAddress, Mem.NullAddress);
+#elsif target.os = 'freebsd'
+  const Peer: Abi.Descriptor := AcceptSocket(
+    File,
+    Mem.NullAddress,
+    Mem.NullAddress,
+    cast $30000000 as int32
+  );
 #else
   const Peer: Abi.Descriptor := AcceptSocket(
     File,
@@ -191,6 +199,12 @@ begin
   end if;
 
   return cast Send(File, Data, cast Count as int32, cast 0 as int32) as int64;
+#elsif target.os = 'freebsd'
+  if Reading then
+    return Receive(File, Data, Count, cast 0 as int32);
+  end if;
+
+  return Send(File, Data, Count, cast $20000 as int32); // MSG_NOSIGNAL.
 #else
   if Reading then
     return Receive(File, Data, Count, cast 0 as int32);

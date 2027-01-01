@@ -2,7 +2,7 @@
 
 unit Std.Ui.Window.X11.Layout;
 
-#if target.os = 'linux'
+#if (target.os = 'linux') or (target.os = 'freebsd')
 uses Std.Interop.C as C;
 
 // Connection-specific X11 identifiers and request state.

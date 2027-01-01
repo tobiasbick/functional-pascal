@@ -14,12 +14,39 @@ public const Stage1: string := 'stage1.exe';
 public const Package: string := 'fpas-win-x64.zip';
 // Runtime archive relative to an SDK root.
 public const Runtime: string := 'runtime/windows-x86_64.fpar';
+// Cross-target runtime archives published alongside the host runtime.
+public const CrossRuntimes: array of string := [
+  'runtime/linux-x86_64.fpar',
+  'runtime/freebsd-x86_64.fpar'
+];
 // Native window library.
 public const Cui: string := 'cui.dll';
 // First command to run when the host is missing.
 public const Bootstrap: string := '.\bootstrap.ps1';
 // Native library used by the foreign call tests.
 public const Fixture: string := 'fpas-native-fixture.dll';
+#elsif target.os = 'freebsd'
+// Native build output for this host.
+public const Tree: string := '.bootstrap/build/freebsd/';
+// Name of the native compiler.
+public const Exe: string := 'fpas';
+// Executable built from the C11 snapshot.
+public const Stage1: string := 'stage1';
+// Name of the release archive.
+public const Package: string := 'fpas-freebsd-x64.tar.gz';
+// Runtime archive relative to an SDK root.
+public const Runtime: string := 'runtime/freebsd-x86_64.fpar';
+// Cross-target runtime archives published alongside the host runtime.
+public const CrossRuntimes: array of string := [
+  'runtime/windows-x86_64.fpar',
+  'runtime/linux-x86_64.fpar'
+];
+// Native window library.
+public const Cui: string := 'libcui.so';
+// First command to run when the host is missing.
+public const Bootstrap: string := './bootstrap.sh';
+// Native library used by the foreign call tests.
+public const Fixture: string := 'libfpas-native-fixture.so';
 #else
 // Native build output for this host.
 public const Tree: string := '.bootstrap/build/linux/';
@@ -31,6 +58,11 @@ public const Stage1: string := 'stage1';
 public const Package: string := 'fpas-linux-x64.tar.gz';
 // Runtime archive relative to an SDK root.
 public const Runtime: string := 'runtime/linux-x86_64.fpar';
+// Cross-target runtime archives published alongside the host runtime.
+public const CrossRuntimes: array of string := [
+  'runtime/windows-x86_64.fpar',
+  'runtime/freebsd-x86_64.fpar'
+];
 // Native window library.
 public const Cui: string := 'libcui.so';
 // First command to run when the host is missing.

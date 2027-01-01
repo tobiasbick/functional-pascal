@@ -9,6 +9,7 @@ uses Std.Text.Format as Format;
 
 library Layout
   linux 'libfpas-ffi-layout.so';
+  freebsd 'libfpas-ffi-layout.so';
   windows 'fpas-ffi-layout.dll';
 end library;
 

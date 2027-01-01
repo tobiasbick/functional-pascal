@@ -2,6 +2,8 @@
 
 unit Compiler.Lowering.Reflection.Annotations;
 
+uses Std.Collections.ArrayList as ArrayList;
+
 uses Compiler.Image.Constants as Constants;
 uses Compiler.Image.Types as ImageTypes;
 uses Compiler.Lowering.Reflection.Arguments as Arguments;
@@ -58,8 +60,8 @@ end record;
 var Definitions: dict of int64 to Arguments.Definition := [:];
 var Sites: dict of int64 to dict of string to int64 := [:];
 var SiteCount: int64 := 0;
-var Applications: array of Arguments.Application := [];
-var Catalog: array of Routine := [];
+var Applications: ArrayList.Buffer of Arguments.Application := ArrayList.Empty();
+var Catalog: ArrayList.Buffer of Routine := ArrayList.Empty();
 
 // Clear annotation definitions, sites, retained applications, and the routine catalog.
 public procedure Reset();
@@ -67,14 +69,14 @@ begin
   Definitions := [:];
   Sites := [:];
   SiteCount := 0;
-  Applications := [];
-  Catalog := [];
+  Applications := ArrayList.Empty();
+  Catalog := ArrayList.Empty();
 end procedure;
 
 // Return catalog entries for annotated routines belonging to the root project.
 public function Routines(): array of Routine;
 begin
-  return Catalog;
+  return ArrayList.Finish(Catalog);
 end function;
 
 // Return whether Described identifies a registered annotation type.
@@ -86,14 +88,15 @@ end function;
 // Return retained applications with annotation type Described in registration order.
 public function ApplicationsFor(Described: int64): array of Arguments.Application;
 begin
-  var Matches: array of Arguments.Application := [];
-  for Entry: Arguments.Application in Applications do
+  var Matches: ArrayList.Buffer of Arguments.Application := ArrayList.Empty();
+  for I: int64 := 0 to ArrayList.Length(Applications) - 1 do
+    const Entry: Arguments.Application := ArrayList.Get(Applications, I);
     if Entry.Described = Described then
-      Matches := Matches + [Entry];
+      ArrayList.Append(var Matches, Entry);
     end if;
   end for;
 
-  return Matches;
+  return ArrayList.Finish(Matches);
 end function;
 
 function SiteKey(Target: int64; Member: string): string;
@@ -146,11 +149,12 @@ begin
         Sites[Owner][SiteKey(Target, Member)] := Site;
       end if;
 
-      Applications := Applications + [
+      ArrayList.Append(
+        var Applications,
         Entry with
           Site := Site;
         end with
-      ];
+      );
     end if;
   end for;
 end procedure;
@@ -163,19 +167,20 @@ begin
   if (Site = 0) or (Units.ActiveProject() <> Units.RootProject()) then
     return;
   end if;
-  var Bindings: array of Arguments.Application := [];
+  var Bindings: ArrayList.Buffer of Arguments.Application := ArrayList.Empty();
   for Entry: Arguments.Application in Marks.Values do
     if Entry.Wrapper >= 0 then
-      Bindings := Bindings + [Entry];
+      ArrayList.Append(var Bindings, Entry);
     end if;
   end for;
 
-  Catalog := Catalog + [
+  ArrayList.Append(
+    var Catalog,
     Routine(
       Name := Units.ScopedName(Name), Source := Origin.PositionAt(Marks.Position),
-      Slot := Slot, TypeId := TypeId, Site := Site, Bindings := Bindings
+      Slot := Slot, TypeId := TypeId, Site := Site, Bindings := ArrayList.Finish(Bindings)
     )
-  ];
+  );
 end procedure;
 
 // Read the annotations on Declaration in Tree. During reservation, only runtime markers
@@ -183,7 +188,8 @@ end procedure;
 public function Read(Tree: Syntax.Pool; Declaration: Nodes.Node; ReserveRoutine: boolean): Markers;
 begin
   var Marks: Markers := Markers(Position := Declaration.StartByte);
-  var Seen: array of int64 := [];
+  var Values: ArrayList.Buffer of Arguments.Application := ArrayList.Empty();
+  var Seen: dict of int64 to boolean := [:];
   var Child: int64 := Declaration.FirstChild;
   while Child >= 0 do
     const NoteId: int64 := Child;
@@ -289,28 +295,31 @@ begin
             Origin.FailAt(Start, 'Duplicate annotation ' + Key);
           end if;
 
-          Seen := Seen + [Described];
-          Marks.Values := Marks.Values + [
+          Seen[Described] := true;
+          ArrayList.Append(
+            var Values,
             Arguments.ReadApplication(Tree, NoteId, Note, Described, Definitions[Described])
-          ];
+          );
         when None:
           Origin.FailAt(Start, 'Unknown annotation ' + Key);
       end case;
     end if;
   end while;
 
+  Marks.Values := ArrayList.Finish(Values);
   return Marks;
 end function;
 
 // Register annotation declaration Decl in Tree under scoped type Key using the policies in Marks.
 public procedure Define(Tree: Syntax.Pool; Decl: Nodes.Node; Key: string; Marks: Markers);
 begin
-  var Names: array of string := [];
-  var NameIds: array of int64 := [];
-  var ValueTypes: array of int64 := [];
-  var Defaults: array of option of array of uint8 := [];
-  var RecordDefaults: array of int64 := [];
-  var PublicFields: array of boolean := [];
+  var Names: ArrayList.Buffer of string := ArrayList.Empty();
+  var SeenNames: dict of string to boolean := [:];
+  var NameIds: ArrayList.Buffer of int64 := ArrayList.Empty();
+  var ValueTypes: ArrayList.Buffer of int64 := ArrayList.Empty();
+  var Defaults: ArrayList.Buffer of option of array of uint8 := ArrayList.Empty();
+  var RecordDefaults: ArrayList.Buffer of int64 := ArrayList.Empty();
+  var PublicFields: ArrayList.Buffer of boolean := ArrayList.Empty();
   var Child: int64 := Decl.FirstChild;
   while Child >= 0 do
     const FieldId: int64 := Child;
@@ -331,7 +340,7 @@ begin
       );
     end if;
 
-    if Item.Name in Names then
+    if Item.Name in SeenNames then
       Origin.FailAt(Item.NameStart, 'Duplicate annotation element ' + Item.Name);
     end if;
     var TypeNodeId: int64 := Item.FirstChild;
@@ -348,25 +357,31 @@ begin
       DefaultValue := Some(Arguments.ReadConstant(Tree, Item.LastChild, Element));
     end if;
 
-    Names := Names + [Item.Name];
-    NameIds := NameIds + [Constants.AddString(Item.Name.ToUtf8Bytes())];
-    ValueTypes := ValueTypes + [Element];
-    Defaults := Defaults + [DefaultValue];
-    RecordDefaults := RecordDefaults + [-1];
-    PublicFields := PublicFields + [true];
+    SeenNames[Item.Name] := true;
+    ArrayList.Append(var Names, Item.Name);
+    ArrayList.Append(var NameIds, Constants.AddString(Item.Name.ToUtf8Bytes()));
+    ArrayList.Append(var ValueTypes, Element);
+    ArrayList.Append(var Defaults, DefaultValue);
+    ArrayList.Append(var RecordDefaults, -1);
+    ArrayList.Append(var PublicFields, true);
   end while;
 
+  const FinishedNames: array of string := ArrayList.Finish(Names);
+  const FinishedValueTypes: array of int64 := ArrayList.Finish(ValueTypes);
   const Described: int64 := ImageTypes.AddRecord(
     Constants.AddString(Key.ToUtf8Bytes()),
-    NameIds,
-    ValueTypes,
+    ArrayList.Finish(NameIds),
+    FinishedValueTypes,
     false,
     false
   );
   Types.RegisterRecord(
     Key, Described, Types.RecordInfo(
-      FieldNames := Names, FieldTypes := ValueTypes,
-      Defaults := RecordDefaults, UnitName := Units.ActiveUnit(), PublicFields := PublicFields
+      FieldNames := FinishedNames,
+      FieldTypes := FinishedValueTypes,
+      Defaults := ArrayList.Finish(RecordDefaults),
+      UnitName := Units.ActiveUnit(),
+      PublicFields := ArrayList.Finish(PublicFields)
     )
   );
   var Targets: array of int64 := Marks.Targets;
@@ -376,7 +391,7 @@ begin
 
   if Marks.BindArguments and ((Marks.Retention <> 1) or (Targets <> [
     Arguments.OnRoutine
-  ]) or (Names.Length() <> 0))
+  ]) or (FinishedNames.Length() <> 0))
   then
     Origin.FailAt(
       Marks.Position,
@@ -385,9 +400,9 @@ begin
   end if;
 
   Definitions[Described] := Arguments.Definition(
-    Names := Names,
-    ValueTypes := ValueTypes,
-    Defaults := Defaults,
+    Names := FinishedNames,
+    ValueTypes := FinishedValueTypes,
+    Defaults := ArrayList.Finish(Defaults),
     Runtime := Marks.Retention = 1,
     Targets := Targets,
     Repeatable := Marks.Repeatable,

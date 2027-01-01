@@ -359,7 +359,7 @@ begin
   end for;
   var File: array of uint8 := [];
   for Index: int64 := 0 to Lib.OsTags.Length() - 1 do
-    if Lib.OsTags[Index] = Target.LibraryOs then
+    if Lib.OsTags[Index] = Target.LibraryOs() then
       if File.Length() > 0 then
         return false;
       end if;

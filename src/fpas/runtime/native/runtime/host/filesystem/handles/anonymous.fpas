@@ -71,7 +71,12 @@ begin
   end if;
 #else
   const Ends: Mem.Address := Mem.Stack(8);
-  if Group.Pipe2(Ends, cast $80000 as int32) <> cast 0 as int32 then
+#if target.os = 'freebsd'
+  const PipeCloexec: int32 := cast $100000 as int32;
+#else
+  const PipeCloexec: int32 := cast $80000 as int32;
+#endif
+  if Group.Pipe2(Ends, PipeCloexec) <> cast 0 as int32 then
     Faults.Native(Reply, Faults.Last());
     Mem.Free(Pair);
     return;

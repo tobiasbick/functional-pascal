@@ -3,6 +3,7 @@
 unit Compiler.Backend.X64.Encoding;
 
 uses Compiler.Backend.Code as Code;
+uses Compiler.Source.Target as TargetInfo;
 uses Compiler.Ssa.Program as Program;
 uses Runtime.Memory as Mem;
 
@@ -45,54 +46,93 @@ public const RightShift: uint64 := 5;
 // Sign-extending right shift.
 public const ArithmeticShift: uint64 := 7;
 
-#if target.os = 'windows'
-// Register number for the first integer argument.
-public const Arg0: uint64 := Rcx;
-// Register number for the second integer argument.
-public const Arg1: uint64 := Rdx;
-// Register number for the third integer argument.
-public const Arg2: uint64 := R8;
-// Register number for the fourth integer argument.
-public const Arg3: uint64 := R9;
-// Bytes reserved below a routine frame for calls.
-public const FrameReserve: uint64 := 64;
-// Bytes required for C argument shadow space.
-public const ShadowBytes: uint64 := 32;
-// Number of registers used for integer arguments.
-public const ArgumentRegisters: uint64 := 4;
-#else
-// Register number for the first integer argument.
-public const Arg0: uint64 := Rdi;
-// Register number for the second integer argument.
-public const Arg1: uint64 := Rsi;
-// Register number for the third integer argument.
-public const Arg2: uint64 := Rdx;
-// Register number for the fourth integer argument.
-public const Arg3: uint64 := Rcx;
-// Bytes reserved below a routine frame for calls.
-public const FrameReserve: uint64 := 0;
-// Bytes required for C argument shadow space.
-public const ShadowBytes: uint64 := 0;
-// Number of registers used for integer arguments.
-public const ArgumentRegisters: uint64 := 6;
-#endif
 // Size of the shadow frame of a managed routine.
 public const FrameSize: uint64 := 104;
 // Offset of the current instruction in the shadow frame.
 public const FrameInstruction: uint64 := 80;
 
-// Return the register number for C integer argument Index. Index is below ArgumentRegisters.
+// Return the register number for the first C/runtime integer argument.
+public function Arg0(): uint64;
+begin
+  return if TargetInfo.IsWindows() then
+    Rcx
+  else
+    Rdi
+  end if;
+end function;
+
+// Return the register number for the second C/runtime integer argument.
+public function Arg1(): uint64;
+begin
+  return if TargetInfo.IsWindows() then
+    Rdx
+  else
+    Rsi
+  end if;
+end function;
+
+// Return the register number for the third C/runtime integer argument.
+public function Arg2(): uint64;
+begin
+  return if TargetInfo.IsWindows() then
+    R8
+  else
+    Rdx
+  end if;
+end function;
+
+// Return the register number for the fourth C/runtime integer argument.
+public function Arg3(): uint64;
+begin
+  return if TargetInfo.IsWindows() then
+    R9
+  else
+    Rcx
+  end if;
+end function;
+
+// Return the bytes reserved below a routine frame for calls.
+public function FrameReserve(): uint64;
+begin
+  return if TargetInfo.IsWindows() then
+    cast 64 as uint64
+  else
+    cast 0 as uint64
+  end if;
+end function;
+
+// Return the bytes required for C argument shadow space.
+public function ShadowBytes(): uint64;
+begin
+  return if TargetInfo.IsWindows() then
+    cast 32 as uint64
+  else
+    cast 0 as uint64
+  end if;
+end function;
+
+// Return the number of registers used for integer arguments.
+public function ArgumentRegisters(): uint64;
+begin
+  return if TargetInfo.IsWindows() then
+    cast 4 as uint64
+  else
+    cast 6 as uint64
+  end if;
+end function;
+
+// Return the register number for C integer argument Index. Index is below ArgumentRegisters().
 public function ArgumentRegister(Index: uint64): uint64;
 begin
   case Index of
     when 0:
-      return Arg0;
+      return Arg0();
     when 1:
-      return Arg1;
+      return Arg1();
     when 2:
-      return Arg2;
+      return Arg2();
     when 3:
-      return Arg3;
+      return Arg3();
     when 4:
       return R8;
     else

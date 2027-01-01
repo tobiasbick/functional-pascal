@@ -41,8 +41,14 @@ function WaitMany(
 #else
 library System
   linux 'libc.so.6';
+  freebsd 'libc.so.7';
 end library;
 
+#if target.os = 'freebsd'
+const EventFdFlags: int32 := $100004;
+#else
+const EventFdFlags: int32 := $80800;
+#endif
 @C.Layout
 type Descriptor = record
   Id: int32;
@@ -92,7 +98,7 @@ begin
 
   return Ok(Pair(Control := Control, Buffer := Buffer));
 #else
-  const Id: int32 := EventFd(0, $80800);
+  const Id: int32 := EventFd(0, EventFdFlags);
   if Id < 0 then
     return Error(Failure());
   end if;
@@ -133,7 +139,7 @@ begin
 #endif
 end procedure;
 
-#if target.os = 'linux'
+#if (target.os = 'linux') or (target.os = 'freebsd')
 // Consume the queued notifications on the nonblocking eventfd Id.
 public procedure Consume(Id: int32);
 requires Id >= 0;

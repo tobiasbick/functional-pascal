@@ -2,7 +2,7 @@
 
 unit Pages.Controls.View;
 
-#if target.os = 'windows' or target.os = 'linux'
+#if target.os <> 'web'
 uses Std.Ui.Gui as Gui;
 uses Std.Ui.Gui.Layout as Layout;
 uses Std.Ui.Gui.Navigation as Nav;

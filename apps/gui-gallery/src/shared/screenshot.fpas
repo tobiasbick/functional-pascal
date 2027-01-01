@@ -2,7 +2,7 @@
 
 unit Shared.Screenshot;
 
-#if target.os = 'windows' or target.os = 'linux'
+#if target.os <> 'web'
 uses Std.Process as Process;
 uses Std.Text.Format as Format;
 uses Std.Text.Parse as Parse;

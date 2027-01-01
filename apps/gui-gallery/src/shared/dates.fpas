@@ -3,7 +3,7 @@
 unit Shared.Dates;
 
 uses Std.Time.Calendar as Cal;
-#if target.os = 'windows' or target.os = 'linux'
+#if target.os <> 'web'
 uses Std.Time as Time;
 uses Std.Time.Zones as Zones;
 #endif

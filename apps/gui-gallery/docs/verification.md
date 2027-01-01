@@ -2,7 +2,7 @@
 
 Run the [verification project](../tests/verify.fpasproj) from the directory that contains
 [gui-gallery.workspace](../gui-gallery.workspace). Use the installed native SDK and its matching CUI library.
-Put the SDK directory first on `PATH`. On Linux, add the same directory to `LD_LIBRARY_PATH`.
+Put the SDK directory first on `PATH`. On Linux and FreeBSD, add the same directory to `LD_LIBRARY_PATH`.
 The gallery contains all test sources, reference programs and expected images.
 It can run outside a compiler checkout. Git supplies optional revision information.
 

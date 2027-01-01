@@ -2,7 +2,7 @@
 
 See [gallery verification](verification.md) for the automated runs and failure reports.
 Use a native SDK with `Std.Test.Gui.Run` and its matching CUI library.
-Put the SDK on `PATH`. On Linux, add its library directory to `LD_LIBRARY_PATH`.
+Put the SDK on `PATH`. On Linux and FreeBSD, add its library directory to `LD_LIBRARY_PATH`.
 Run these commands in the directory that contains [the workspace](../gui-gallery.workspace).
 
 ```sh
@@ -205,7 +205,7 @@ It stays outside the application workspace while the installed library has known
 - [Menus](../tests/diagnostics/menus.fpas) checks trigger focus, dismissal and disabled input.
 - [Hover](../tests/diagnostics/disclosure.fpas) checks idle deadlines with and without another timer.
 
-Run from the application directory. On Linux, set `CUI_DIR` to an isolated directory containing the candidate `libcui.so` built with the SDK inspection entry point.
+Run from the application directory. On Linux and FreeBSD, set `CUI_DIR` to an isolated directory containing the candidate `libcui.so` built with the SDK inspection entry point.
 
 ```sh
 sha256sum "$CUI_DIR/libcui.so"

@@ -66,7 +66,7 @@ begin
     Console.Cell(Column := 17, Row := 1)
   ).Unwrap();
   Assert.Equal('▀', Pixel.Text);
-#if target.os = 'linux'
+#if target.os <> 'windows'
   Assert.IsTrue(Pixel.Appearance.Foreground is Some(Terminal.Color.Rgb(_)));
   Assert.IsTrue(Pixel.Appearance.Background is Some(Terminal.Color.Rgb(_)));
   const At: Console.Cell := Console.Cell(Column := 17, Row := 1);
@@ -115,7 +115,7 @@ begin
   Terminal.ExpectText(Session, var Screen, 'Ready   Center (0, 0)   Root basins');
   Terminal.TypeText(Session, var Screen, 'q');
   Terminal.ExpectExit(Session, var Screen, 0);
-#if target.os = 'linux'
+#if target.os <> 'windows'
   Assert.IsFalse(Terminal.AlternateScreen(Screen));
   Assert.IsTrue(Terminal.CursorVisible(Screen));
 #endif

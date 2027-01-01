@@ -244,7 +244,7 @@ begin
   return DescribeShell(State, false);
 end function;
 
-#if target.os = 'windows' or target.os = 'linux'
+#if target.os <> 'web'
 // Return the gallery view for State with an edge around the custom Windows caption and content.
 function DescribeFramed(State: Model.State): View;
 requires (State.Page >= 0) and (State.Page < Pages.Items.Length());

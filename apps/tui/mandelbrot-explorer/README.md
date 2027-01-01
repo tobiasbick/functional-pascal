@@ -80,5 +80,5 @@ The [update tests](tests/update.fpas) check navigation, camera limits, pointer c
 The [frame tests](tests/view.fpas) check all five families, full, compact and tiny layouts, focus styling, help and the three Newton root colors.
 The [terminal test](tests/terminal.fpas) builds the app and drives it with `Std.Test.Terminal`.
 It checks keyboard controls, all five families, help, resize and exit.
-On Linux, it also checks mouse input, 24-bit colors and terminal restoration.
+On Linux and FreeBSD, it also checks mouse input, 24-bit colors and terminal restoration.
 [Test project](tests/mandelbrot-explorer-tests.fpasproj)

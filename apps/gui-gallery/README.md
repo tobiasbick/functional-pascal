@@ -13,11 +13,11 @@ Require **zero differing RGBA pixels**. Investigate differences before accepting
 ## Build and run
 
 Add the native FPAS SDK directory to `PATH`. On Windows, the same directory supplies `cui.dll`.
-On Linux, add the SDK directory to `LD_LIBRARY_PATH` for `libcui.so`.
+On Linux and FreeBSD, add the SDK directory to `LD_LIBRARY_PATH` for `libcui.so`, or start with `fpas run gui-gallery.fpasproj`.
 Use an X11 display for the default SDK or a Wayland session for a native Wayland build.
 See [window renderer tests](docs/verification.md#choose-a-window-renderer) to check software and Vulkan.
 
-Run these commands from this directory on Linux.
+Run these commands from this directory on Linux or FreeBSD.
 
 ```sh
 mkdir -p .temp-data
@@ -38,7 +38,7 @@ fpas build gui-gallery.fpasproj .temp-data/gui-gallery.exe
 ## Browser
 
 Use an FPAS SDK with `web/cui-wasm32.wasm` and the matching browser modules.
-Put the SDK directory first on `PATH`. From the directory that contains `gui-gallery.fpasproj`, run this command on Windows or Linux.
+Put the SDK directory first on `PATH`. From the directory that contains `gui-gallery.fpasproj`, run this command on Windows, Linux or FreeBSD.
 
 ```sh
 fpas run tools/web.fpas
@@ -74,7 +74,7 @@ The [page router](src/app/pages.fpas) maps page messages to [app updates](src/ap
 The compact and docked layouts share the page content and navigation items. The [entry point](src/main.fpas) uses the [shared host](src/app/host.fpas) for the local date at startup and monotonic timestamps for playback.
 Overview and Overlays use the same profile and preferences as Inputs and Selection. Pages share [section layouts](src/shared/sections.fpas). The [sample curves](src/shared/curves.fpas) supply the chart, meter and waveform data on both targets.
 
-The window title is **FPas GUI Gallery**. Windows uses a CUI title bar in the navigation scenes. The docked sidebar extends to the top of the window. Its title segment shows the icon and title without a bottom border. The content segment holds the window buttons. In compact mode, one segment spans the window. Linux keeps the system frame. The compact header, drawer and sidebar show **FPas GUI based on CUI**. The layout and controls fixtures keep their system frames.
+The window title is **FPas GUI Gallery**. Windows uses a CUI title bar in the navigation scenes. The docked sidebar extends to the top of the window. Its title segment shows the icon and title without a bottom border. The content segment holds the window buttons. In compact mode, one segment spans the window. Linux and FreeBSD keep the system frame. The compact header, drawer and sidebar show **FPas GUI based on CUI**. The layout and controls fixtures keep their system frames.
 
 ![Desktop overview](docs/images/overview.png)
 

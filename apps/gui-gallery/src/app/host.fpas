@@ -25,7 +25,7 @@ begin
   return Initial;
 end function;
 
-#if target.os = 'windows' or target.os = 'linux'
+#if target.os <> 'web'
 procedure ReportDisplay(Display: option of cpointer of C.Untyped);
 begin
   if Process.Environment('FPAS_GALLERY_DISPLAY') is Ok('1') then
